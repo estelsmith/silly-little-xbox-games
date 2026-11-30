@@ -13,11 +13,8 @@ export class UiSoundPlayer {
 
   constructor(private readonly createContext?: () => AudioContextLike | null) {}
 
-  private getContext(): AudioContextLike | null {
+  private ensureContext(): AudioContextLike | null {
     if (this.context) {
-      if (this.context.state === "suspended") {
-        void this.context.resume();
-      }
       return this.context;
     }
 
@@ -27,26 +24,38 @@ export class UiSoundPlayer {
       this.context = new window.AudioContext();
     }
 
-    if (this.context?.state === "suspended") {
-      void this.context.resume();
-    }
-
     return this.context;
   }
 
-  private playTone(
+  unlock(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) {
+      return;
+    }
+    if (ctx.state === "suspended") {
+      void ctx.resume();
+    }
+    // Prime the audio hardware synchronously inside the user gesture handler
+    // so subsequent tones triggered from rAF/keyboard/gamepad play immediately.
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.00001, now);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.001);
+  }
+
+  private scheduleTone(
+    ctx: AudioContextLike,
     startFreq: number,
     endFreq: number,
     durationSec: number,
     volume: number,
-    type: OscillatorType = "triangle",
-    delaySec = 0,
+    type: OscillatorType,
+    delaySec: number,
   ): void {
-    const ctx = this.getContext();
-    if (!ctx) {
-      return;
-    }
-
     const now = ctx.currentTime + delaySec;
     const oscillator = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -68,6 +77,29 @@ export class UiSoundPlayer {
     oscillator.stop(now + durationSec + 0.01);
   }
 
+  private playTone(
+    startFreq: number,
+    endFreq: number,
+    durationSec: number,
+    volume: number,
+    type: OscillatorType = "triangle",
+    delaySec = 0,
+  ): void {
+    const ctx = this.ensureContext();
+    if (!ctx) {
+      return;
+    }
+
+    if (ctx.state === "suspended") {
+      void ctx.resume().then(() => {
+        this.scheduleTone(ctx, startFreq, endFreq, durationSec, volume, type, delaySec);
+      });
+      return;
+    }
+
+    this.scheduleTone(ctx, startFreq, endFreq, durationSec, volume, type, delaySec);
+  }
+
   playMove(): void {
     this.playTone(440, 540, 0.055, 0.12, "triangle");
   }
@@ -78,7 +110,8 @@ export class UiSoundPlayer {
   }
 
   playBack(): void {
-    this.playTone(440, 310, 0.09, 0.12, "triangle");
+    this.playTone(523.25, 440, 0.075, 0.14, "sine", 0);
+    this.playTone(392, 349.23, 0.11, 0.13, "sine", 0.055);
   }
 
   dispose(): void {

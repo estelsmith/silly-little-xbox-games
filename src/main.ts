@@ -1,9 +1,12 @@
 import "./styles/main.css";
-import { Color, DisplayMode, Engine } from "excalibur";
+import { Color, DisplayMode, Engine, ImageSource, Loader } from "excalibur";
 import { games } from "./games/registry.ts";
 import { LauncherScene } from "./launcher/launcherScene.ts";
+import { SplashScene } from "./launcher/splashScene.ts";
+import { UiSoundPlayer } from "./shared/audio.ts";
 import { ExcaliburInput } from "./shared/input.ts";
 
+const SPLASH_SCENE_KEY = "splash";
 const LAUNCHER_SCENE_KEY = "launcher";
 
 const engine = new Engine({
@@ -16,16 +19,44 @@ const engine = new Engine({
 });
 
 const input = new ExcaliburInput(engine);
+const sounds = new UiSoundPlayer();
+
+const unlockAudio = (): void => {
+  sounds.unlock();
+};
+window.addEventListener("pointerdown", unlockAudio, { passive: true });
+window.addEventListener("keydown", unlockAudio, { passive: true });
 
 engine.on("preupdate", () => {
   input.poll();
 });
 
 const returnToLauncher = (): void => {
+  sounds.playBack();
   void engine.goToScene(LAUNCHER_SCENE_KEY);
 };
 
-engine.addScene(LAUNCHER_SCENE_KEY, new LauncherScene(games, input));
+const previewImages = new Map<string, ImageSource>();
+const resourcesToPreload: ImageSource[] = [];
+
+for (const game of games) {
+  const image = new ImageSource(game.previewImage);
+  previewImages.set(game.id, image);
+  resourcesToPreload.push(image);
+}
+
+const loader = new Loader(resourcesToPreload);
+loader.backgroundColor = "#0c0f14";
+loader.loadingBarColor = Color.fromHex("#2ec24f");
+loader.suppressPlayButton = true;
+
+engine.addScene(
+  SPLASH_SCENE_KEY,
+  new SplashScene(input, sounds, () => {
+    void engine.goToScene(LAUNCHER_SCENE_KEY);
+  }),
+);
+engine.addScene(LAUNCHER_SCENE_KEY, new LauncherScene(games, input, previewImages, sounds));
 
 for (const game of games) {
   engine.addScene(
@@ -37,6 +68,6 @@ for (const game of games) {
   );
 }
 
-void engine.start().then(() => {
-  void engine.goToScene(LAUNCHER_SCENE_KEY);
+void engine.start(loader).then(() => {
+  void engine.goToScene(SPLASH_SCENE_KEY);
 });

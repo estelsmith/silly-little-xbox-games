@@ -38,13 +38,14 @@ interface CardVisual {
 export class LauncherScene extends Scene {
   private selectedIndex = 0;
   private readonly cards: CardVisual[] = [];
-  private readonly sounds = new UiSoundPlayer();
   private statusLabel: Label | null = null;
   private lastGamepadConnected: boolean | null = null;
 
   constructor(
     private readonly games: readonly GameModule[],
     private readonly sharedInput: ExcaliburInput,
+    private readonly previewImages: ReadonlyMap<string, ImageSource>,
+    private readonly sounds: UiSoundPlayer,
   ) {
     super();
     validateGameRegistry(games);
@@ -155,12 +156,19 @@ export class LauncherScene extends Scene {
       height: PREVIEW_HEIGHT,
     });
 
-    const imageSource = new ImageSource(game.previewImage);
-    void imageSource.load().then(() => {
-      const sprite = imageSource.toSprite();
+    const preloadedImage = this.previewImages.get(game.id);
+    if (preloadedImage && preloadedImage.isLoaded) {
+      const sprite = preloadedImage.toSprite();
       sprite.destSize = { width: PREVIEW_WIDTH, height: PREVIEW_HEIGHT };
       previewActor.graphics.use(sprite);
-    });
+    } else {
+      const imageSource = preloadedImage ?? new ImageSource(game.previewImage);
+      void imageSource.load().then(() => {
+        const sprite = imageSource.toSprite();
+        sprite.destSize = { width: PREVIEW_WIDTH, height: PREVIEW_HEIGHT };
+        previewActor.graphics.use(sprite);
+      });
+    }
     card.addChild(previewActor);
 
     const title = new Label({

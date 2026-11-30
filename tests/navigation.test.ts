@@ -1,7 +1,9 @@
 import { Scene } from "excalibur";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { games } from "../src/games/registry.ts";
 import { moveSelection, validateGameRegistry } from "../src/launcher/navigation.ts";
+import { SplashScene } from "../src/launcher/splashScene.ts";
+import { UiSoundPlayer } from "../src/shared/audio.ts";
 import { createEmptyActionMap, type InputReader } from "../src/shared/input.ts";
 import type { GameModule } from "../src/shared/types.ts";
 
@@ -65,5 +67,30 @@ describe("validateGameRegistry", () => {
     expect(() => {
       validateGameRegistry([duplicate, duplicate]);
     }).toThrow(/Duplicate game id/);
+  });
+});
+
+describe("SplashScene", () => {
+  it("unlocks audio and invokes onStart once", () => {
+    const mockInput: InputReader = {
+      getSnapshot: () => ({
+        held: createEmptyActionMap(),
+        justPressed: createEmptyActionMap(),
+        moveX: 0,
+        moveY: 0,
+        gamepadConnected: false,
+      }),
+      isHeld: () => false,
+      justPressed: () => false,
+    };
+
+    const sounds = new UiSoundPlayer(() => null);
+    const onStart = vi.fn();
+    const splash = new SplashScene(mockInput, sounds, onStart);
+
+    splash.triggerStart();
+    splash.triggerStart();
+
+    expect(onStart).toHaveBeenCalledOnce();
   });
 });
