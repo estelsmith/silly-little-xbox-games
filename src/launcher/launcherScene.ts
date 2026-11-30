@@ -11,6 +11,7 @@ import {
   vec,
   type Engine,
 } from "excalibur";
+import { UiSoundPlayer } from "../shared/audio.ts";
 import type { ExcaliburInput } from "../shared/input.ts";
 import type { GameModule } from "../shared/types.ts";
 import { moveSelection, validateGameRegistry } from "./navigation.ts";
@@ -37,6 +38,7 @@ interface CardVisual {
 export class LauncherScene extends Scene {
   private selectedIndex = 0;
   private readonly cards: CardVisual[] = [];
+  private readonly sounds = new UiSoundPlayer();
   private statusLabel: Label | null = null;
   private lastGamepadConnected: boolean | null = null;
 
@@ -189,8 +191,11 @@ export class LauncherScene extends Scene {
     card.addChild(desc);
 
     card.on("pointerenter", () => {
-      this.selectedIndex = index;
-      this.updateSelectionVisuals();
+      if (this.selectedIndex !== index) {
+        this.selectedIndex = index;
+        this.updateSelectionVisuals();
+        this.sounds.playMove();
+      }
     });
 
     card.on("pointerup", () => {
@@ -220,6 +225,7 @@ export class LauncherScene extends Scene {
     if (!selected) {
       return;
     }
+    this.sounds.playConfirm();
     void engine.goToScene(selected.id);
   }
 
@@ -250,6 +256,7 @@ export class LauncherScene extends Scene {
     if (nextIndex !== this.selectedIndex) {
       this.selectedIndex = nextIndex;
       this.updateSelectionVisuals();
+      this.sounds.playMove();
     }
 
     if (snapshot.justPressed.confirm) {
