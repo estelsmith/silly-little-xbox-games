@@ -188,7 +188,13 @@ function readExcaliburGamepad(
   return { actions, moveX, moveY };
 }
 
-export class ExcaliburInput {
+export interface InputReader {
+  getSnapshot(): InputSnapshot;
+  isHeld(action: InputAction): boolean;
+  justPressed(action: InputAction): boolean;
+}
+
+export class ExcaliburInput implements InputReader {
   private previousHeld: ActionMap = createEmptyActionMap();
   private currentHeld: ActionMap = createEmptyActionMap();
   private currentJustPressed: ActionMap = createEmptyActionMap();

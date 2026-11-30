@@ -2,6 +2,7 @@ import { Scene } from "excalibur";
 import { describe, expect, it } from "vitest";
 import { games } from "../src/games/registry.ts";
 import { moveSelection, validateGameRegistry } from "../src/launcher/navigation.ts";
+import { createEmptyActionMap, type InputReader } from "../src/shared/input.ts";
 import type { GameModule } from "../src/shared/types.ts";
 
 describe("moveSelection", () => {
@@ -24,11 +25,33 @@ describe("moveSelection", () => {
 });
 
 describe("validateGameRegistry", () => {
-  it("validates the registered example games", () => {
+  it("validates the registered example games and creates scenes", () => {
     expect(() => {
       validateGameRegistry(games);
     }).not.toThrow();
     expect(games.length).toBe(2);
+
+    const mockInput: InputReader = {
+      getSnapshot: () => ({
+        held: createEmptyActionMap(),
+        justPressed: createEmptyActionMap(),
+        moveX: 0,
+        moveY: 0,
+        gamepadConnected: false,
+      }),
+      isHeld: () => false,
+      justPressed: () => false,
+    };
+
+    const mockContext = {
+      input: mockInput,
+      returnToLauncher: () => {},
+    };
+
+    for (const game of games) {
+      expect(game.previewImage.length).toBeGreaterThan(0);
+      expect(game.createScene(mockContext)).toBeInstanceOf(Scene);
+    }
   });
 
   it("throws on duplicate game ids", () => {

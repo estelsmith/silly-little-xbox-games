@@ -1,8 +1,8 @@
 import type { Scene } from "excalibur";
-import type { ExcaliburInput } from "./input.ts";
+import type { InputReader } from "./input.ts";
 
 export interface GameContext {
-  readonly input: ExcaliburInput;
+  readonly input: InputReader;
   readonly returnToLauncher: () => void;
 }
 
