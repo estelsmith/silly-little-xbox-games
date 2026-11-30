@@ -27,17 +27,17 @@ Build a modular collection of small, fun browser games that run full-screen in *
 
 ## Architecture & Modularity
 
-- **Launcher (`src/launcher/`)**: Renders the game registry as selectable cards (title, description, preview image). Handles gamepad/keyboard/mouse navigation and mounts/unmounts the active game.
+- **Unified Excalibur.js Engine (`src/main.ts`)**: Both the launcher and all 2D games run inside a single `excalibur` `Engine` (16:9 `1280×720` with `DisplayMode.FitScreen`), sharing rendering, input, and scene lifecycle.
+- **Launcher (`src/launcher/`)**: An Excalibur `Scene` (`LauncherScene`) that renders the game registry as selectable cards (title, description, preview image). Handles gamepad/keyboard/mouse navigation and switches to the selected game scene via `engine.goToScene(game.id)`.
 - **Shared Core (`src/shared/`)**: Reusable, game-agnostic modules:
-  - Input manager (unified Gamepad + Keyboard + Mouse state)
-  - Fixed-timestep or delta-time game loop
-  - Canvas/viewport scaling & full-screen helpers
-  - Lightweight audio / Web Audio helpers
+  - Input manager (`ExcaliburInput` wrapping Excalibur's Gamepad + Keyboard state into semantic actions)
+  - Shared `GameModule` / `GameContext` contracts
+  - Lightweight audio / gameplay helpers
 - **Game Modules (`src/games/<game-id>/`)**:
-  - Each game lives in its own isolated directory with its own logic, preview image, styles/assets, and unit tests.
+  - Each game lives in its own isolated directory with its own Excalibur `Scene`(s), pure simulation logic, preview image, assets, and unit tests.
   - Games should not import internals from other games.
-  - Each game exports a standard metadata + lifecycle interface (e.g., `id`, `title`, `description`, `previewImage`, `mount(container, context)`, `unmount()`).
-  - Properly clean up `requestAnimationFrame` loops, event listeners, audio nodes, and timers on `unmount()`.
+  - Each game exports a standard `GameModule` interface (`id`, `title`, `description`, `previewImage`, `createScene(context)`).
+  - Properly clean up custom listeners/timers in Excalibur's `onDeactivate` lifecycle hook.
 
 ## Coding Standards
 

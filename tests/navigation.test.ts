@@ -1,3 +1,4 @@
+import { Scene } from "excalibur";
 import { describe, expect, it } from "vitest";
 import { games } from "../src/games/registry.ts";
 import { moveSelection, validateGameRegistry } from "../src/launcher/navigation.ts";
@@ -36,8 +37,7 @@ describe("validateGameRegistry", () => {
       title: "Dup",
       description: "Duplicate",
       previewImage: "",
-      mount: () => {},
-      unmount: () => {},
+      createScene: () => new Scene(),
     };
     expect(() => {
       validateGameRegistry([duplicate, duplicate]);

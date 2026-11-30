@@ -33,6 +33,7 @@ The project compiles to static distributable files that can be hosted anywhere (
 ## Tech Stack
 
 - **Package Manager**: Yarn 1 (Classic)
+- **Game Engine**: Excalibur.js (powers both the launcher scene and all 2D game scenes)
 - **Language**: Latest TypeScript (`strict` mode, ES modules)
 - **Bundler**: Vite (static production output in `dist/`)
 - **Linting**: ESLint (flat config) with TypeScript rules

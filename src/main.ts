@@ -1,10 +1,42 @@
 import "./styles/main.css";
+import { Color, DisplayMode, Engine } from "excalibur";
 import { games } from "./games/registry.ts";
-import { GameLauncher } from "./launcher/launcher.ts";
+import { LauncherScene } from "./launcher/launcherScene.ts";
+import { ExcaliburInput } from "./shared/input.ts";
 
-const appContainer = document.getElementById("app");
-if (!appContainer) {
-  throw new Error("Missing #app container element.");
+const LAUNCHER_SCENE_KEY = "launcher";
+
+const engine = new Engine({
+  width: 1280,
+  height: 720,
+  displayMode: DisplayMode.FitScreen,
+  backgroundColor: Color.fromHex("#0c0f14"),
+  antialiasing: true,
+  suppressPlayButton: true,
+});
+
+const input = new ExcaliburInput(engine);
+
+engine.on("preupdate", () => {
+  input.poll();
+});
+
+const returnToLauncher = (): void => {
+  void engine.goToScene(LAUNCHER_SCENE_KEY);
+};
+
+engine.addScene(LAUNCHER_SCENE_KEY, new LauncherScene(games, input));
+
+for (const game of games) {
+  engine.addScene(
+    game.id,
+    game.createScene({
+      input,
+      returnToLauncher,
+    }),
+  );
 }
 
-new GameLauncher(appContainer, games);
+void engine.start().then(() => {
+  void engine.goToScene(LAUNCHER_SCENE_KEY);
+});

@@ -1,8 +1,9 @@
-import type { InputManager } from "./input.ts";
+import type { Scene } from "excalibur";
+import type { ExcaliburInput } from "./input.ts";
 
 export interface GameContext {
-  readonly input: InputManager;
-  readonly exitToLauncher: () => void;
+  readonly input: ExcaliburInput;
+  readonly returnToLauncher: () => void;
 }
 
 export interface GameModule {
@@ -10,6 +11,5 @@ export interface GameModule {
   readonly title: string;
   readonly description: string;
   readonly previewImage: string;
-  mount(container: HTMLElement, context: GameContext): void;
-  unmount(): void;
+  createScene(context: GameContext): Scene;
 }

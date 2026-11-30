@@ -1,3 +1,5 @@
+import { Axes, Buttons, Keys, type Engine, type Gamepad } from "excalibur";
+
 export type InputAction =
   | "up"
   | "down"
@@ -64,7 +66,10 @@ export function applyDeadzone(value: number, deadzone = DEFAULT_DEADZONE): numbe
   return Math.max(-1, Math.min(1, sign * scaled));
 }
 
-export function computeJustPressed(previous: Readonly<ActionMap>, current: Readonly<ActionMap>): ActionMap {
+export function computeJustPressed(
+  previous: Readonly<ActionMap>,
+  current: Readonly<ActionMap>,
+): ActionMap {
   const result = createEmptyActionMap();
   for (const action of ALL_INPUT_ACTIONS) {
     result[action] = current[action] && !previous[action];
@@ -95,7 +100,8 @@ export function mapKeysToInput(pressedKeys: ReadonlySet<string>): {
 
   const cancel = pressedKeys.has("Backspace") || pressedKeys.has("Escape");
   actions.cancel = cancel;
-  actions.actionSecondary = pressedKeys.has("ShiftLeft") || pressedKeys.has("ShiftRight") || pressedKeys.has("KeyX");
+  actions.actionSecondary =
+    pressedKeys.has("ShiftLeft") || pressedKeys.has("ShiftRight") || pressedKeys.has("KeyX");
   actions.pause = pressedKeys.has("Escape");
 
   const moveX = (right ? 1 : 0) - (left ? 1 : 0);
@@ -126,7 +132,6 @@ export function mapGamepadToInput(
   const moveX = applyDeadzone(rawX, deadzone);
   const moveY = applyDeadzone(rawY, deadzone);
 
-  // Standard Xbox / Web Gamepad API mapping
   const buttonA = isButtonPressed(gamepad, 0);
   const buttonB = isButtonPressed(gamepad, 1);
   const buttonX = isButtonPressed(gamepad, 2);
@@ -151,8 +156,39 @@ export function mapGamepadToInput(
   return { actions, moveX, moveY };
 }
 
-export class InputManager {
-  private readonly pressedKeys = new Set<string>();
+function readExcaliburGamepad(
+  pad: Gamepad,
+  deadzone: number,
+): {
+  actions: ActionMap;
+  moveX: number;
+  moveY: number;
+} {
+  const actions = createEmptyActionMap();
+  const moveX = applyDeadzone(pad.getAxes(Axes.LeftStickX), deadzone);
+  const moveY = applyDeadzone(pad.getAxes(Axes.LeftStickY), deadzone);
+
+  const buttonA = pad.isButtonHeld(Buttons.Face1);
+  const buttonB = pad.isButtonHeld(Buttons.Face2);
+  const buttonX = pad.isButtonHeld(Buttons.Face3);
+  const buttonView = pad.isButtonHeld(Buttons.Select);
+  const buttonMenu = pad.isButtonHeld(Buttons.Start);
+
+  actions.up = pad.isButtonHeld(Buttons.DpadUp) || moveY < -STICK_DIGITAL_THRESHOLD;
+  actions.down = pad.isButtonHeld(Buttons.DpadDown) || moveY > STICK_DIGITAL_THRESHOLD;
+  actions.left = pad.isButtonHeld(Buttons.DpadLeft) || moveX < -STICK_DIGITAL_THRESHOLD;
+  actions.right = pad.isButtonHeld(Buttons.DpadRight) || moveX > STICK_DIGITAL_THRESHOLD;
+
+  actions.confirm = buttonA;
+  actions.actionPrimary = buttonA;
+  actions.cancel = buttonB;
+  actions.actionSecondary = buttonB || buttonX;
+  actions.pause = buttonMenu || buttonView;
+
+  return { actions, moveX, moveY };
+}
+
+export class ExcaliburInput {
   private previousHeld: ActionMap = createEmptyActionMap();
   private currentHeld: ActionMap = createEmptyActionMap();
   private currentJustPressed: ActionMap = createEmptyActionMap();
@@ -160,38 +196,44 @@ export class InputManager {
   private moveY = 0;
   private gamepadConnected = false;
 
-  private readonly handleKeyDown = (event: KeyboardEvent): void => {
-    this.pressedKeys.add(event.code);
-  };
-
-  private readonly handleKeyUp = (event: KeyboardEvent): void => {
-    this.pressedKeys.delete(event.code);
-  };
-
-  private readonly handleWindowBlur = (): void => {
-    this.pressedKeys.clear();
-  };
-
-  constructor(private readonly deadzone = DEFAULT_DEADZONE) {
-    window.addEventListener("keydown", this.handleKeyDown);
-    window.addEventListener("keyup", this.handleKeyUp);
-    window.addEventListener("blur", this.handleWindowBlur);
-  }
+  constructor(
+    private readonly engine: Engine,
+    private readonly deadzone = DEFAULT_DEADZONE,
+  ) {}
 
   poll(): InputSnapshot {
-    const keyInput = mapKeysToInput(this.pressedKeys);
+    const kb = this.engine.input.keyboard;
+    const pressedKeys = new Set<string>();
+    if (kb.isHeld(Keys.ArrowUp)) pressedKeys.add("ArrowUp");
+    if (kb.isHeld(Keys.KeyW)) pressedKeys.add("KeyW");
+    if (kb.isHeld(Keys.ArrowDown)) pressedKeys.add("ArrowDown");
+    if (kb.isHeld(Keys.KeyS)) pressedKeys.add("KeyS");
+    if (kb.isHeld(Keys.ArrowLeft)) pressedKeys.add("ArrowLeft");
+    if (kb.isHeld(Keys.KeyA)) pressedKeys.add("KeyA");
+    if (kb.isHeld(Keys.ArrowRight)) pressedKeys.add("ArrowRight");
+    if (kb.isHeld(Keys.KeyD)) pressedKeys.add("KeyD");
+    if (kb.isHeld(Keys.Enter)) pressedKeys.add("Enter");
+    if (kb.isHeld(Keys.Space)) pressedKeys.add("Space");
+    if (kb.isHeld(Keys.Escape)) pressedKeys.add("Escape");
+    if (kb.isHeld(Keys.Backspace)) pressedKeys.add("Backspace");
+    if (kb.isHeld(Keys.ShiftLeft)) pressedKeys.add("ShiftLeft");
+    if (kb.isHeld(Keys.ShiftRight)) pressedKeys.add("ShiftRight");
+    if (kb.isHeld(Keys.KeyX)) pressedKeys.add("KeyX");
+
+    const keyInput = mapKeysToInput(pressedKeys);
     const mergedActions: ActionMap = { ...keyInput.actions };
     let moveX = keyInput.moveX;
     let moveY = keyInput.moveY;
     let hasConnectedGamepad = false;
 
-    const gamepads = typeof navigator.getGamepads === "function" ? navigator.getGamepads() : [];
-    for (const pad of gamepads) {
-      if (!pad?.connected) {
+    const gamepads = this.engine.input.gamepads;
+    for (let i = 0; i < 4; i += 1) {
+      const pad = gamepads.at(i);
+      if (!pad.isConnected) {
         continue;
       }
       hasConnectedGamepad = true;
-      const padInput = mapGamepadToInput(pad, this.deadzone);
+      const padInput = readExcaliburGamepad(pad, this.deadzone);
       for (const action of ALL_INPUT_ACTIONS) {
         mergedActions[action] = mergedActions[action] || padInput.actions[action];
       }
@@ -229,12 +271,5 @@ export class InputManager {
 
   justPressed(action: InputAction): boolean {
     return this.currentJustPressed[action];
-  }
-
-  destroy(): void {
-    window.removeEventListener("keydown", this.handleKeyDown);
-    window.removeEventListener("keyup", this.handleKeyUp);
-    window.removeEventListener("blur", this.handleWindowBlur);
-    this.pressedKeys.clear();
   }
 }
