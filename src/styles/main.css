@@ -1,0 +1,221 @@
+:root {
+  --bg: #0c0f14;
+  --surface: #171c26;
+  --surface-hover: #1f2633;
+  --text: #f3f6fb;
+  --text-muted: #9aa7bd;
+  --xbox-green: #107c10;
+  --xbox-green-bright: #2ec24f;
+  --border: #2a3344;
+  --radius: 16px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: radial-gradient(circle at top, #172030 0%, var(--bg) 65%);
+  color: var(--text);
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  overflow: hidden;
+}
+
+.hidden {
+  display: none !important;
+}
+
+.launcher {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 2.5rem 4rem;
+  gap: 2rem;
+}
+
+.launcher-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1.5rem;
+}
+
+.launcher-title {
+  margin: 0;
+  font-size: clamp(2rem, 3.2vw, 3.25rem);
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.launcher-subtitle {
+  margin: 0.4rem 0 0;
+  font-size: clamp(1rem, 1.4vw, 1.35rem);
+  color: var(--text-muted);
+}
+
+.input-status {
+  padding: 0.65rem 1.25rem;
+  border-radius: 999px;
+  border: 2px solid var(--border);
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: 1rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.input-status.is-gamepad {
+  border-color: var(--xbox-green-bright);
+  color: #dfffe6;
+  background: rgba(16, 124, 16, 0.25);
+}
+
+.game-grid {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+  gap: 2rem;
+  align-content: start;
+  overflow-y: auto;
+  padding: 0.5rem;
+}
+
+.game-card {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  border: 3px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  transition: transform 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+}
+
+.game-card:hover,
+.game-card.is-selected {
+  transform: translateY(-4px) scale(1.02);
+  border-color: var(--xbox-green-bright);
+  box-shadow: 0 0 0 4px rgba(46, 194, 79, 0.28), 0 18px 36px rgba(0, 0, 0, 0.45);
+  background: var(--surface-hover);
+  outline: none;
+}
+
+.game-card-preview {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #090c10;
+  overflow: hidden;
+}
+
+.game-card-image {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.game-card-body {
+  padding: 1.25rem 1.5rem 1.5rem;
+}
+
+.game-card-title {
+  margin: 0 0 0.5rem;
+  font-size: 1.6rem;
+  font-weight: 700;
+}
+
+.game-card-description {
+  margin: 0;
+  font-size: 1.05rem;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.launcher-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.5rem 2.5rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 1.05rem;
+}
+
+.hint kbd {
+  display: inline-block;
+  padding: 0.2rem 0.55rem;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-family: inherit;
+  font-weight: 700;
+  font-size: 0.95rem;
+}
+
+.game-stage {
+  width: 100%;
+  height: 100%;
+}
+
+.placeholder-game {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1.5rem;
+  text-align: center;
+  padding: 2rem;
+}
+
+.placeholder-game--one {
+  background: radial-gradient(circle at center, #14532d 0%, #071b10 75%);
+}
+
+.placeholder-game--two {
+  background: radial-gradient(circle at center, #1d4ed8 0%, #0b1433 75%);
+}
+
+.placeholder-game-title {
+  margin: 0;
+  font-size: clamp(3.5rem, 8vw, 7rem);
+  font-weight: 900;
+  letter-spacing: -0.03em;
+}
+
+.placeholder-game-hint {
+  margin: 0;
+  font-size: clamp(1.1rem, 1.8vw, 1.5rem);
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.placeholder-back-button {
+  margin-top: 0.5rem;
+  padding: 0.9rem 2rem;
+  border: 3px solid var(--xbox-green-bright);
+  border-radius: 12px;
+  background: rgba(16, 124, 16, 0.35);
+  color: #ffffff;
+  font-size: 1.2rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 120ms ease, background-color 120ms ease;
+}
+
+.placeholder-back-button:hover,
+.placeholder-back-button:focus-visible {
+  transform: scale(1.05);
+  background: var(--xbox-green);
+  outline: none;
+}

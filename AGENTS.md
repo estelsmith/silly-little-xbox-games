@@ -42,6 +42,7 @@ Build a modular collection of small, fun browser games that run full-screen in *
 ## Coding Standards
 
 - **Package Manager**: Use **Yarn 1 (Classic)** (`yarn install`, `yarn add`, `yarn dev`, `yarn test`, `yarn lint`, `yarn build`)—do not use `npm` or Yarn Berry (v2+/v4).
+- **Local Toolchain (`mise`)**: Node and Yarn are managed via `mise` at `~/bin/mise`. When running commands in non-interactive shells, invoke them via `~/bin/mise exec -- yarn <command>` (e.g., `~/bin/mise exec -- yarn install`, `~/bin/mise exec -- yarn test`).
 - **TypeScript**: Use the latest TypeScript with `strict: true` and strict compiler flags (`noUncheckedIndexedAccess`, `noImplicitOverride`, etc.). Avoid `any`; prefer explicit types and discriminated unions.
 - **Modern Conventions**: Use ES modules, `const` by default, pure functions for game state/logic where practical, and clear separation between pure logic (easy to unit test) and DOM/Canvas rendering.
 - **ESLint**: Keep ESLint (flat config) clean with zero warnings or errors.

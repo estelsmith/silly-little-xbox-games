@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" width="640" height="360">
+  <defs>
+    <linearGradient id="bg2" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1b2a4a" />
+      <stop offset="100%" stop-color="#2563eb" />
+    </linearGradient>
+  </defs>
+  <rect width="640" height="360" fill="url(#bg2)" />
+  <rect x="440" y="-40" width="220" height="220" rx="28" transform="rotate(18 440 -40)" fill="#ffffff" fill-opacity="0.08" />
+  <circle cx="120" cy="290" r="130" fill="#000000" fill-opacity="0.18" />
+  <text x="320" y="195" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="72" font-weight="800" fill="#ffffff">GAME 2</text>
+  <text x="320" y="245" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="22" fill="#dbeafe">Placeholder Demo</text>
+</svg>

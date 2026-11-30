@@ -40,8 +40,6 @@ The project compiles to static distributable files that can be hosted anywhere (
 
 ## Getting Started
 
-> *Project scaffolding is in progress. Commands below reflect the planned scripts once initialized.*
-
 ```bash
 # Install dependencies
 yarn install
@@ -54,6 +52,9 @@ yarn test
 
 # Lint codebase
 yarn lint
+
+# Type-check
+yarn typecheck
 
 # Build static production bundle
 yarn build
