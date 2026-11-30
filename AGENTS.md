@@ -1,0 +1,57 @@
+# AGENTS.md
+
+Guidelines and conventions for AI agents and contributors working on **Silly Little Xbox Games**.
+
+## Project Goal
+
+Build a modular collection of small, fun browser games that run full-screen in **Microsoft Edge on Xbox** and can be tested seamlessly on **PC**. The app deploys as a static web bundle (e.g., GitHub Pages or a personal site) with a controller-friendly launcher showing selectable game cards with preview images.
+
+## Non-Negotiable Requirements
+
+1. **Dual Input Support (Gamepad + Keyboard/Mouse)**
+   - Every UI screen and every game **must** support:
+     - **Xbox Gamepad** via the standard Web Gamepad API (`mapping === "standard"`).
+     - **Keyboard & Mouse** for PC testing and desktop play.
+   - Always route input through a shared input abstraction so games react to semantic actions (e.g. `confirm`, `cancel`, `moveX`, `moveY`, `actionPrimary`) rather than raw keycodes or button indices.
+   - Handle gamepad deadzones (typically `~0.15–0.2`) and edge-triggered button presses (`justPressed` vs `held`) cleanly.
+
+2. **Xbox Edge & 10-Foot UI Compatibility**
+   - Design layouts for 16:9 displays and full-screen Edge on Xbox.
+   - Keep text, focus indicators, and HUD elements large and legible from couch distance.
+   - Always show clear visual focus states when navigating with a gamepad or keyboard.
+   - Provide a reliable way to pause and return to the launcher from any game.
+
+3. **Static Distribution**
+   - The production build must output purely static assets (`dist/`) with no required backend server.
+   - Use relative asset paths (or configurable base path) so deployments to subpaths like GitHub Pages work without broken assets.
+
+## Architecture & Modularity
+
+- **Launcher (`src/launcher/`)**: Renders the game registry as selectable cards (title, description, preview image). Handles gamepad/keyboard/mouse navigation and mounts/unmounts the active game.
+- **Shared Core (`src/shared/`)**: Reusable, game-agnostic modules:
+  - Input manager (unified Gamepad + Keyboard + Mouse state)
+  - Fixed-timestep or delta-time game loop
+  - Canvas/viewport scaling & full-screen helpers
+  - Lightweight audio / Web Audio helpers
+- **Game Modules (`src/games/<game-id>/`)**:
+  - Each game lives in its own isolated directory with its own logic, preview image, styles/assets, and unit tests.
+  - Games should not import internals from other games.
+  - Each game exports a standard metadata + lifecycle interface (e.g., `id`, `title`, `description`, `previewImage`, `mount(container, context)`, `unmount()`).
+  - Properly clean up `requestAnimationFrame` loops, event listeners, audio nodes, and timers on `unmount()`.
+
+## Coding Standards
+
+- **Package Manager**: Use **Yarn 1 (Classic)** (`yarn install`, `yarn add`, `yarn dev`, `yarn test`, `yarn lint`, `yarn build`)—do not use `npm` or Yarn Berry (v2+/v4).
+- **TypeScript**: Use the latest TypeScript with `strict: true` and strict compiler flags (`noUncheckedIndexedAccess`, `noImplicitOverride`, etc.). Avoid `any`; prefer explicit types and discriminated unions.
+- **Modern Conventions**: Use ES modules, `const` by default, pure functions for game state/logic where practical, and clear separation between pure logic (easy to unit test) and DOM/Canvas rendering.
+- **ESLint**: Keep ESLint (flat config) clean with zero warnings or errors.
+- **Formatting**: Use LF line endings (`.gitattributes` enforces `eol=lf`).
+
+## Testing Expectations
+
+- Write unit tests (Vitest) for:
+  - Shared input mapping, deadzone handling, and button edge detection.
+  - Core game logic, state transitions, collision/scoring math, and edge cases.
+  - Launcher navigation and game registry validation.
+- Keep game simulation logic decoupled from DOM/Canvas APIs so it can be tested headlessly and fast.
+- Before finishing any change, run the linter, type-check, unit tests, and production build.
