@@ -48,11 +48,15 @@ Build a modular collection of small, fun browser games that run full-screen in *
 - **ESLint**: Keep ESLint (flat config) clean with zero warnings or errors.
 - **Formatting**: Use LF line endings (`.gitattributes` enforces `eol=lf`).
 
-## Testing Expectations
+## Testing & Verification Gate (Mandatory)
 
-- Write unit tests (Vitest) for:
+- **Unit Tests Required for All Changes**: Every new feature, bug fix, or behavioral change **must** include or update unit tests (Vitest) covering:
   - Shared input mapping, deadzone handling, and button edge detection.
   - Core game logic, state transitions, collision/scoring math, and edge cases.
-  - Launcher navigation and game registry validation.
+  - Launcher navigation, audio/UI helpers, and game registry validation.
 - Keep game simulation logic decoupled from DOM/Canvas APIs so it can be tested headlessly and fast.
-- Before finishing any change, run the linter, type-check, unit tests, and production build.
+- **Zero-Error Verification Loop**: Before finishing any change, **always** run type-checking, linting, unit tests, and the production build (`~/bin/mise exec -- yarn check`, or `yarn typecheck`, `yarn lint`, `yarn test`, and `yarn build`).
+  - All unit tests **must** pass.
+  - ESLint **must** pass with zero errors and zero warnings (`--max-warnings 0`).
+  - TypeScript type-checking and the production build **must** succeed.
+  - If any test, lint, type-check, or build fails, **iterate and fix the issues** until the entire verification gate passes cleanly—never finish a task with failing tests or lint errors.
