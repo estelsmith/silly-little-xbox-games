@@ -48,13 +48,31 @@ Build a modular collection of small, fun browser games that run full-screen in *
 - **ESLint**: Keep ESLint (flat config) clean with zero warnings or errors.
 - **Formatting**: Use LF line endings (`.gitattributes` enforces `eol=lf`).
 
+## Excalibur.js, Lifecycle & Gameplay Guardrails
+
+- **Label Centering**: Excalibur `Label` defaults to `BaseAlign.Top`. When centering text inside buttons or overlays, always set `baseAlign: BaseAlign.Middle`, `textAlign: TextAlign.Center`, and `pos: vec(0, 0)`.
+- **Rotated Multi-Part Graphics (`GraphicsGroup`)**: `GraphicsGroup` positions members by their **top-left corner** and defaults to `useAnchor: true`. For rotated entities (e.g., player/enemy bodies with directional indicators), use `useAnchor: false` and offset members relative to `(0, 0)` (e.g., `-width / 2, -height / 2`) so the rotation pivot remains centered.
+- **Custom `onPostDraw` Overlays**: Always assign explicit `graphics.localBounds` (e.g., full arena dimensions) so Excalibur's `OffscreenSystem` does not cull custom-drawn overlays.
+- **Zero Per-Frame HUD Churn**: Hoist `Color` constants to module scope and cache previous HUD values so `.text`, `.width`, `.color`, and visibility are only mutated when underlying values actually change.
+- **Input Coexistence & Scene Transitions**:
+  - Keep runtime input polling and unit-tested mapping functions unified in a single code path so gamepad/keyboard mappings cannot drift.
+  - Preserve the last gamepad aim direction when the right stick returns to neutral; only switch back to mouse aiming when the pointer actually moves.
+  - Match `pointerdown` → `pointerup` on the same target to prevent cross-scene click bleed, and guard gameplay combat actions for one frame after unpausing or restarting so confirm/cancel keys never trigger stray shots or grenades.
+- **Resource & Lifecycle Cleanup**:
+  - In `onDeactivate()` / `dispose()`, unsubscribe Excalibur `Subscription`s (`sub.close()`), remove `window` listeners, stop/dispose `AudioContext`s, clear scene actors and camera strategies, and restore `canvas.style.cursor`.
+  - Keep audio unlocking idempotent (do not spawn nodes on every input event once running) and attach `.catch(() => {})` to `AudioContext.resume()` and `close()`.
+- **ECS Simulation Safety**:
+  - Guard against double-processing killed entities (`entity.isKilled`) and check boolean/numeric return values from `applyDamage`, `heal`, and inventory mutations before awarding score, spawning drops, or consuming pickups.
+  - Clamp moving entities (including strafing enemies) within arena bounds and cap transient visual entities (shell casings, hit particles).
+
 ## Testing & Verification Gate (Mandatory)
 
 - **Unit Tests Required for All Changes**: Every new feature, bug fix, or behavioral change **must** include or update unit tests (Vitest) covering:
   - Shared input mapping, deadzone handling, and button edge detection.
-  - Core game logic, state transitions, collision/scoring math, and edge cases.
+  - Core game logic, ECS systems, state transitions, collision/scoring math, and edge cases (test ECS systems directly, not only isolated helper functions).
   - Launcher navigation, audio/UI helpers, and game registry validation.
 - Keep game simulation logic decoupled from DOM/Canvas APIs so it can be tested headlessly and fast.
+- **Visual & Interactive Smoke Test (UI / Rendering / Gameplay Changes)**: Before finishing any change that affects visuals, layout, controls, or gameplay feel, start the Vite dev server (`~/bin/mise exec -- yarn dev`), open the running app in the browser, exercise the affected flows (e.g., Splash → Launcher → gameplay → Pause / Game Over), and visually inspect screenshots for alignment, text centering, rotation/aiming, and overlay/cursor behavior. Stop the dev server cleanly once verification is complete.
 - **Zero-Error Verification Loop**: Before finishing any change, **always** run strict TypeScript compilation, linting, unit tests, and the production build (`~/bin/mise exec -- yarn verify`, or `yarn typecheck`, `yarn lint`, `yarn test`, and `yarn build`).
   - **Strict TypeScript compilation (`tsc --noEmit` with `strict: true`) must succeed with zero errors** in order for any change to be accepted.
   - All unit tests **must** pass.
