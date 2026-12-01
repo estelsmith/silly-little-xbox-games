@@ -106,7 +106,8 @@ export function mapKeysToInput(pressedKeys: ReadonlySet<string>): {
   actions.confirm = confirm;
   actions.actionPrimary = confirm;
 
-  const cancel = pressedKeys.has("Backspace") || pressedKeys.has("Escape");
+  const cancel =
+    pressedKeys.has("Backspace") || pressedKeys.has("Escape") || pressedKeys.has("KeyB");
   actions.cancel = cancel;
   actions.actionSecondary =
     pressedKeys.has("ShiftLeft") || pressedKeys.has("ShiftRight") || pressedKeys.has("KeyX");
@@ -232,23 +233,41 @@ export class ExcaliburInput implements InputReader {
   private gamepadConnected = false;
   private mouseLeftHeld = false;
   private mouseRightHeld = false;
+  private mouseLeftQueued = false;
+  private mouseRightQueued = false;
 
   constructor(
     private readonly engine: Engine,
     private readonly deadzone = DEFAULT_DEADZONE,
   ) {
     if (typeof window !== "undefined") {
-      window.addEventListener("mousedown", (event) => {
-        if (event.button === 0) this.mouseLeftHeld = true;
-        if (event.button === 2) this.mouseRightHeld = true;
-      });
-      window.addEventListener("mouseup", (event) => {
-        if (event.button === 0) this.mouseLeftHeld = false;
-        if (event.button === 2) this.mouseRightHeld = false;
-      });
+      window.addEventListener(
+        "pointerdown",
+        (event) => {
+          if (event.button === 0) {
+            this.mouseLeftHeld = true;
+            this.mouseLeftQueued = true;
+          }
+          if (event.button === 2) {
+            this.mouseRightHeld = true;
+            this.mouseRightQueued = true;
+          }
+        },
+        { capture: true },
+      );
+      window.addEventListener(
+        "pointerup",
+        (event) => {
+          if (event.button === 0) this.mouseLeftHeld = false;
+          if (event.button === 2) this.mouseRightHeld = false;
+        },
+        { capture: true },
+      );
       window.addEventListener("blur", () => {
         this.mouseLeftHeld = false;
         this.mouseRightHeld = false;
+        this.mouseLeftQueued = false;
+        this.mouseRightQueued = false;
       });
       window.addEventListener("contextmenu", (event) => {
         event.preventDefault();
@@ -271,12 +290,21 @@ export class ExcaliburInput implements InputReader {
     if (kb.isHeld(Keys.Space)) pressedKeys.add("Space");
     if (kb.isHeld(Keys.Escape)) pressedKeys.add("Escape");
     if (kb.isHeld(Keys.Backspace)) pressedKeys.add("Backspace");
+    if (kb.isHeld(Keys.KeyB)) pressedKeys.add("KeyB");
     if (kb.isHeld(Keys.ShiftLeft)) pressedKeys.add("ShiftLeft");
     if (kb.isHeld(Keys.ShiftRight)) pressedKeys.add("ShiftRight");
     if (kb.isHeld(Keys.KeyX)) pressedKeys.add("KeyX");
     if (kb.isHeld(Keys.KeyE)) pressedKeys.add("KeyE");
-    if (this.mouseLeftHeld) pressedKeys.add("MouseLeft");
-    if (this.mouseRightHeld) pressedKeys.add("MouseRight");
+    const leftClickQueued = this.mouseLeftQueued;
+    const rightClickQueued = this.mouseRightQueued;
+    if (this.mouseLeftHeld || leftClickQueued) {
+      pressedKeys.add("MouseLeft");
+      this.mouseLeftQueued = false;
+    }
+    if (this.mouseRightHeld || rightClickQueued) {
+      pressedKeys.add("MouseRight");
+      this.mouseRightQueued = false;
+    }
 
     const keyInput = mapKeysToInput(pressedKeys);
     const mergedActions: ActionMap = { ...keyInput.actions };
@@ -314,6 +342,12 @@ export class ExcaliburInput implements InputReader {
     this.previousHeld = this.currentHeld;
     this.currentHeld = mergedActions;
     this.currentJustPressed = computeJustPressed(this.previousHeld, this.currentHeld);
+    if (leftClickQueued) {
+      this.currentJustPressed.fire = true;
+    }
+    if (rightClickQueued) {
+      this.currentJustPressed.grenade = true;
+    }
     this.moveX = moveX;
     this.moveY = moveY;
     this.aimX = aimX;

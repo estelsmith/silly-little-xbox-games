@@ -1,8 +1,10 @@
+import { Actor, vec } from "excalibur";
 import { describe, expect, it } from "vitest";
 import { EnemyComponent } from "../src/games/riff-and-reload/components/enemyComponent.ts";
 import { GrenadeComponent } from "../src/games/riff-and-reload/components/grenadeComponent.ts";
 import { HealthComponent } from "../src/games/riff-and-reload/components/healthComponent.ts";
 import { WeaponComponent } from "../src/games/riff-and-reload/components/weaponComponent.ts";
+import { freezeActors, unfreezeActors } from "../src/games/riff-and-reload/scene/pauseFreeze.ts";
 import {
   ARENA_HEIGHT,
   ARENA_MARGIN,
@@ -122,5 +124,22 @@ describe("Riff & Reload MatchState & Helpers", () => {
     expect(spreader.fireCooldownSec).toBeGreaterThan(0);
     const grenade = new GrenadeComponent();
     expect(grenade.explosionRadius).toBeGreaterThan(0);
+  });
+
+  it("freezes and restores all actor velocities on pause and resume", () => {
+    const enemy = new Actor({ vel: vec(120, -80), angularVelocity: 4 });
+    const stationary = new Actor({ vel: vec(0, 0), angularVelocity: 0 });
+
+    const saved = freezeActors([enemy, stationary]);
+    expect(saved.size).toBe(1);
+    expect(enemy.vel.x).toBe(0);
+    expect(enemy.vel.y).toBe(0);
+    expect(enemy.angularVelocity).toBe(0);
+
+    unfreezeActors(saved);
+    expect(saved.size).toBe(0);
+    expect(enemy.vel.x).toBe(120);
+    expect(enemy.vel.y).toBe(-80);
+    expect(enemy.angularVelocity).toBe(4);
   });
 });

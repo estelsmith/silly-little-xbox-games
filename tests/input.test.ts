@@ -63,6 +63,14 @@ describe("mapKeysToInput", () => {
     expect(result.moveX).toBe(1);
     expect(result.moveY).toBe(0);
   });
+
+  it("maps KeyB to cancel without pause, and MouseLeft/MouseRight to fire/grenade", () => {
+    const result = mapKeysToInput(new Set(["KeyB", "MouseLeft", "MouseRight"]));
+    expect(result.actions.cancel).toBe(true);
+    expect(result.actions.pause).toBe(false);
+    expect(result.actions.fire).toBe(true);
+    expect(result.actions.grenade).toBe(true);
+  });
 });
 
 describe("mapGamepadToInput", () => {

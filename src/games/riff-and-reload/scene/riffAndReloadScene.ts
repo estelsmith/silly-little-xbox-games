@@ -14,6 +14,7 @@ import { PickupSystem } from "../systems/pickupSystem.ts";
 import { PlayerControlSystem } from "../systems/playerControlSystem.ts";
 import { SpawnWaveSystem } from "../systems/spawnWaveSystem.ts";
 import { ArenaHud } from "./hud.ts";
+import { freezeActors, unfreezeActors, type SavedMotion } from "./pauseFreeze.ts";
 
 export class RiffAndReloadScene extends Scene {
   private readonly state = new MatchState();
@@ -21,6 +22,8 @@ export class RiffAndReloadScene extends Scene {
   private hud: ArenaHud | null = null;
   private player: Actor | null = null;
   private spawnSystem: SpawnWaveSystem | null = null;
+  private frozenMotion = new Map<Actor, SavedMotion>();
+  private wasFrozenForGameOver = false;
   private initialized = false;
 
   constructor(private readonly context: GameContext) {
@@ -53,8 +56,24 @@ export class RiffAndReloadScene extends Scene {
     this.audio.stop();
   }
 
+  private setPaused(paused: boolean): void {
+    if (this.state.isPaused === paused) {
+      return;
+    }
+    this.state.isPaused = paused;
+    if (paused) {
+      this.frozenMotion = freezeActors(this.actors);
+      this.audio.stop();
+    } else {
+      unfreezeActors(this.frozenMotion);
+      this.audio.start();
+    }
+  }
+
   private resetMatch(): void {
     this.clear();
+    this.frozenMotion.clear();
+    this.wasFrozenForGameOver = false;
     this.state.reset();
     this.spawnSystem?.reset();
 
@@ -84,6 +103,8 @@ export class RiffAndReloadScene extends Scene {
     this.add(border);
 
     this.player = createPlayerEntity();
+    // Brief grace cooldown so clicking the launcher card doesn't fire a stray shot on frame 1
+    this.player.get(WeaponComponent).fireCooldownSec = 0.2;
     this.add(this.player);
 
     this.hud = new ArenaHud(this);
@@ -93,19 +114,25 @@ export class RiffAndReloadScene extends Scene {
     const snapshot = this.context.input.getSnapshot();
 
     if (this.state.isGameOver) {
+      if (!this.wasFrozenForGameOver) {
+        this.wasFrozenForGameOver = true;
+        this.frozenMotion = freezeActors(this.actors);
+        this.audio.stop();
+      }
       if (snapshot.justPressed.confirm) {
         this.resetMatch();
+        this.audio.start();
       } else if (snapshot.justPressed.cancel || snapshot.justPressed.pause) {
         this.context.returnToLauncher();
       }
     } else if (this.state.isPaused) {
       if (snapshot.justPressed.pause || snapshot.justPressed.confirm) {
-        this.state.isPaused = false;
+        this.setPaused(false);
       } else if (snapshot.justPressed.cancel) {
         this.context.returnToLauncher();
       }
     } else if (snapshot.justPressed.pause) {
-      this.state.isPaused = true;
+      this.setPaused(true);
     }
 
     if (this.player && this.hud) {
