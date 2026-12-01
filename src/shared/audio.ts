@@ -43,6 +43,11 @@ export class UiSoundPlayer {
     gain.gain.setValueAtTime(0.00001, now);
     osc.connect(gain);
     gain.connect(ctx.destination);
+    osc.onended = (): void => {
+      osc.onended = null;
+      osc.disconnect();
+      gain.disconnect();
+    };
     osc.start(now);
     osc.stop(now + 0.001);
   }
@@ -72,6 +77,11 @@ export class UiSoundPlayer {
 
     oscillator.connect(gain);
     gain.connect(ctx.destination);
+    oscillator.onended = (): void => {
+      oscillator.onended = null;
+      oscillator.disconnect();
+      gain.disconnect();
+    };
 
     oscillator.start(now);
     oscillator.stop(now + durationSec + 0.01);

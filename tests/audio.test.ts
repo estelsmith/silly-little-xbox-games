@@ -1,13 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
+import { MetalAudioEngine } from "../src/games/riff-and-reload/audio/metalAudio.ts";
 import { UiSoundPlayer, type AudioContextLike } from "../src/shared/audio.ts";
 
 function createMockAudioContext(): {
   context: AudioContextLike;
   oscillatorsStarted: number;
+  disconnectCount: number;
+  triggerAllEnded: () => void;
   closeSpy: ReturnType<typeof vi.fn>;
 } {
-  const tracker = { oscillatorsStarted: 0 };
+  const tracker = { oscillatorsStarted: 0, disconnectCount: 0 };
   const closeSpy = vi.fn(() => Promise.resolve());
+  const createdOscillators: { onended: (() => void) | null }[] = [];
 
   const context: AudioContextLike = {
     state: "running",
@@ -16,18 +20,24 @@ function createMockAudioContext(): {
     resume: vi.fn(() => Promise.resolve()),
     close: closeSpy,
     createOscillator: vi.fn(() => {
-      return {
+      const osc = {
         type: "sine",
+        onended: null as (() => void) | null,
         frequency: {
           setValueAtTime: vi.fn(),
           exponentialRampToValueAtTime: vi.fn(),
         },
         connect: vi.fn(),
+        disconnect: vi.fn(() => {
+          tracker.disconnectCount += 1;
+        }),
         start: vi.fn(() => {
           tracker.oscillatorsStarted += 1;
         }),
         stop: vi.fn(),
-      } as unknown as OscillatorNode;
+      };
+      createdOscillators.push(osc);
+      return osc as unknown as OscillatorNode;
     }),
     createGain: vi.fn(() => {
       return {
@@ -37,6 +47,9 @@ function createMockAudioContext(): {
           exponentialRampToValueAtTime: vi.fn(),
         },
         connect: vi.fn(),
+        disconnect: vi.fn(() => {
+          tracker.disconnectCount += 1;
+        }),
       } as unknown as GainNode;
     }),
   };
@@ -44,8 +57,16 @@ function createMockAudioContext(): {
   return {
     context,
     closeSpy,
+    triggerAllEnded: () => {
+      for (const osc of createdOscillators) {
+        osc.onended?.();
+      }
+    },
     get oscillatorsStarted() {
       return tracker.oscillatorsStarted;
+    },
+    get disconnectCount() {
+      return tracker.disconnectCount;
     },
   };
 }
@@ -77,8 +98,24 @@ describe("UiSoundPlayer", () => {
     player.unlock();
     expect(mock.oscillatorsStarted).toBe(6);
 
+    mock.triggerAllEnded();
+    expect(mock.disconnectCount).toBe(12);
+
     player.dispose();
     expect(mock.closeSpy).toHaveBeenCalledOnce();
+  });
+
+  it("handles MetalAudioEngine lifecycle cleanly without AudioContext", () => {
+    const metal = new MetalAudioEngine();
+    expect(() => {
+      metal.setIntensity(0.8);
+      metal.start();
+      metal.playPistolShot();
+      metal.playEnemyHit();
+      metal.playGrenadeExplosion();
+      metal.stop();
+      metal.dispose();
+    }).not.toThrow();
   });
 
   it("waits for resume before playing when AudioContext is suspended", async () => {
