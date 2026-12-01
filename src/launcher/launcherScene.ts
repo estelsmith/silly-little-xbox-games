@@ -117,8 +117,8 @@ export class LauncherScene extends Scene {
     this.add(subtitleLabel);
 
     this.statusLabel = new Label({
-      text: "Keyboard & Mouse",
-      pos: vec(engine.drawWidth - 72, 78),
+      text: "Keyboard & Mouse ",
+      pos: vec(engine.drawWidth - 68, 78),
       font: new Font({
         family: "Segoe UI, system-ui, sans-serif",
         size: 18,
@@ -305,8 +305,8 @@ export class LauncherScene extends Scene {
     if (this.statusLabel && snapshot.gamepadConnected !== this.lastGamepadConnected) {
       this.lastGamepadConnected = snapshot.gamepadConnected;
       this.statusLabel.text = snapshot.gamepadConnected
-        ? "Xbox Gamepad Connected"
-        : "Keyboard & Mouse";
+        ? "Xbox Gamepad Connected "
+        : "Keyboard & Mouse ";
       this.statusLabel.font.color = snapshot.gamepadConnected ? COLOR_XBOX_GREEN : COLOR_MUTED;
     }
 

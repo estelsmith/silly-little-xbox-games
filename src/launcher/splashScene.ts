@@ -1,5 +1,6 @@
 import {
   Actor,
+  BaseAlign,
   Color,
   Font,
   FontUnit,
@@ -81,7 +82,7 @@ export class SplashScene extends Scene {
 
     const prompt = new Label({
       text: "Press A, Enter, or Click to Start",
-      pos: vec(0, 9),
+      pos: vec(0, 0),
       font: new Font({
         family: "Segoe UI, system-ui, sans-serif",
         size: 24,
@@ -89,6 +90,7 @@ export class SplashScene extends Scene {
         bold: true,
         color: COLOR_TEXT,
         textAlign: TextAlign.Center,
+        baseAlign: BaseAlign.Middle,
       }),
     });
     button.addChild(prompt);

@@ -100,7 +100,7 @@ export class ArenaHud {
 
     this.hpText = new Label({
       text: `HP ${String(PLAYER_MAX_HP)}`,
-      pos: vec(264, 37),
+      pos: vec(264, 30),
       z: 51,
       font: new Font({
         family: "Segoe UI, system-ui, sans-serif",
@@ -108,6 +108,7 @@ export class ArenaHud {
         unit: FontUnit.Px,
         bold: true,
         color: Color.White,
+        baseAlign: BaseAlign.Middle,
       }),
     });
     scene.add(this.hpText);
@@ -115,7 +116,7 @@ export class ArenaHud {
     // 3 Grenade Slots (Below HP Bar)
     const grenadeTitle = new Label({
       text: "GRENADES",
-      pos: vec(30, 64),
+      pos: vec(30, 59),
       z: 51,
       font: new Font({
         family: "Segoe UI, system-ui, sans-serif",
@@ -123,6 +124,7 @@ export class ArenaHud {
         unit: FontUnit.Px,
         bold: true,
         color: COLOR_MUTED,
+        baseAlign: BaseAlign.Middle,
       }),
     });
     scene.add(grenadeTitle);
@@ -146,7 +148,7 @@ export class ArenaHud {
     // Wave & Metal Intensity Meter (Top-Center)
     this.waveLabel = new Label({
       text: "GET READY",
-      pos: vec(ARENA_WIDTH / 2, 34),
+      pos: vec(ARENA_WIDTH / 2, 22),
       z: 51,
       font: new Font({
         family: "Segoe UI, system-ui, sans-serif",
@@ -155,12 +157,13 @@ export class ArenaHud {
         bold: true,
         color: Color.White,
         textAlign: TextAlign.Center,
+        baseAlign: BaseAlign.Middle,
       }),
     });
     scene.add(this.waveLabel);
 
     const intensityBg = new Actor({
-      pos: vec(ARENA_WIDTH / 2, 54),
+      pos: vec(ARENA_WIDTH / 2, 48),
       width: INTENSITY_BAR_WIDTH,
       height: INTENSITY_BAR_HEIGHT,
       z: 50,
@@ -182,7 +185,7 @@ export class ArenaHud {
       color: COLOR_INTENSITY_LOW,
     });
     const intensityActor = new Actor({
-      pos: vec(ARENA_WIDTH / 2 - INTENSITY_BAR_WIDTH / 2, 54),
+      pos: vec(ARENA_WIDTH / 2 - INTENSITY_BAR_WIDTH / 2, 48),
       anchor: vec(0, 0.5),
       z: 51,
     });
@@ -191,8 +194,8 @@ export class ArenaHud {
 
     // Score (Top-Right)
     this.scoreLabel = new Label({
-      text: "SCORE 0",
-      pos: vec(ARENA_WIDTH - 32, 36),
+      text: "SCORE 0 ",
+      pos: vec(ARENA_WIDTH - 30, 22),
       z: 51,
       font: new Font({
         family: "Segoe UI, system-ui, sans-serif",
@@ -201,6 +204,7 @@ export class ArenaHud {
         bold: true,
         color: COLOR_SCORE,
         textAlign: TextAlign.Right,
+        baseAlign: BaseAlign.Middle,
       }),
     });
     scene.add(this.scoreLabel);
@@ -208,7 +212,7 @@ export class ArenaHud {
     // Controls hint (Bottom-Center)
     const controlsHint = new Label({
       text: "L-Stick/WASD: Move  |  R-Stick/Mouse: Aim  |  RT/LMB: Pistol  |  LT/RMB/Space: Grenade  |  Menu/Esc: Pause",
-      pos: vec(ARENA_WIDTH / 2, ARENA_HEIGHT - 16),
+      pos: vec(ARENA_WIDTH / 2, ARENA_HEIGHT - 18),
       z: 51,
       font: new Font({
         family: "Segoe UI, system-ui, sans-serif",
@@ -216,6 +220,7 @@ export class ArenaHud {
         unit: FontUnit.Px,
         color: COLOR_MUTED,
         textAlign: TextAlign.Center,
+        baseAlign: BaseAlign.Middle,
       }),
     });
     scene.add(controlsHint);
@@ -379,7 +384,7 @@ export class ArenaHud {
 
     if (state.score !== this.lastScore) {
       this.lastScore = state.score;
-      this.scoreLabel.text = `SCORE ${String(state.score)}`;
+      this.scoreLabel.text = `SCORE ${String(state.score)} `;
     }
 
     const intensityWidth = Math.max(2, Math.round(INTENSITY_BAR_WIDTH * state.intensity));

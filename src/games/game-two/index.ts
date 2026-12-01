@@ -1,5 +1,6 @@
 import {
   Actor,
+  BaseAlign,
   Color,
   Font,
   FontUnit,
@@ -29,7 +30,7 @@ class GameTwoScene extends Scene {
 
     const title = new Label({
       text: "Game 2",
-      pos: vec(engine.drawWidth / 2, engine.drawHeight / 2 - 40),
+      pos: vec(engine.drawWidth / 2, engine.drawHeight / 2 - 58),
       font: new Font({
         family: "Segoe UI, system-ui, sans-serif",
         size: 96,
@@ -70,7 +71,7 @@ class GameTwoScene extends Scene {
     );
     const backLabel = new Label({
       text: "Back to Launcher",
-      pos: vec(0, 8),
+      pos: vec(0, 0),
       font: new Font({
         family: "Segoe UI, system-ui, sans-serif",
         size: 22,
@@ -78,6 +79,7 @@ class GameTwoScene extends Scene {
         bold: true,
         color: Color.White,
         textAlign: TextAlign.Center,
+        baseAlign: BaseAlign.Middle,
       }),
     });
     backButton.addChild(backLabel);
