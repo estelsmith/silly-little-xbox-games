@@ -4,6 +4,7 @@ import { games } from "./games/registry.ts";
 import { LauncherScene } from "./launcher/launcherScene.ts";
 import { SplashScene } from "./launcher/splashScene.ts";
 import { UiSoundPlayer } from "./shared/audio.ts";
+import { requestAppFullscreen } from "./shared/fullscreen.ts";
 import { ExcaliburInput } from "./shared/input.ts";
 
 const SPLASH_SCENE_KEY = "splash";
@@ -53,6 +54,7 @@ loader.suppressPlayButton = true;
 engine.addScene(
   SPLASH_SCENE_KEY,
   new SplashScene(input, sounds, () => {
+    void requestAppFullscreen();
     void engine.goToScene(LAUNCHER_SCENE_KEY);
   }),
 );
