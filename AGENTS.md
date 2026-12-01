@@ -55,7 +55,7 @@ Build a modular collection of small, fun browser games that run full-screen in *
   - Core game logic, state transitions, collision/scoring math, and edge cases.
   - Launcher navigation, audio/UI helpers, and game registry validation.
 - Keep game simulation logic decoupled from DOM/Canvas APIs so it can be tested headlessly and fast.
-- **Zero-Error Verification Loop**: Before finishing any change, **always** run strict TypeScript compilation, linting, unit tests, and the production build (`~/bin/mise exec -- yarn check`, or `yarn typecheck`, `yarn lint`, `yarn test`, and `yarn build`).
+- **Zero-Error Verification Loop**: Before finishing any change, **always** run strict TypeScript compilation, linting, unit tests, and the production build (`~/bin/mise exec -- yarn verify`, or `yarn typecheck`, `yarn lint`, `yarn test`, and `yarn build`).
   - **Strict TypeScript compilation (`tsc --noEmit` with `strict: true`) must succeed with zero errors** in order for any change to be accepted.
   - All unit tests **must** pass.
   - ESLint **must** pass with zero errors and zero warnings (`--max-warnings 0`).
