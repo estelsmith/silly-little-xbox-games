@@ -1,0 +1,120 @@
+export interface DebugToggleControl {
+  readonly kind: "toggle";
+  readonly id: string;
+  readonly label: string;
+  get(): boolean;
+  set(value: boolean): void;
+}
+
+export interface DebugActionControl {
+  readonly kind: "action";
+  readonly id: string;
+  readonly label: string;
+  run(): void;
+}
+
+export interface DebugNumberControl {
+  readonly kind: "number";
+  readonly id: string;
+  readonly label: string;
+  readonly min: number;
+  readonly max: number;
+  readonly step?: number;
+  readonly presets?: readonly number[];
+  get(): number;
+  set(value: number): void;
+}
+
+export type DebugControl = DebugToggleControl | DebugActionControl | DebugNumberControl;
+
+export interface GameDebugHandle {
+  readonly gameId: string;
+  readonly title: string;
+  readonly controls: readonly DebugControl[];
+  readonly actions?: Readonly<Record<string, (...args: unknown[]) => unknown>>;
+  getState(): Record<string, unknown>;
+}
+
+export class DebugRegistry {
+  private activeHandle: GameDebugHandle | null = null;
+  private readonly listeners = new Set<() => void>();
+
+  register(handle: GameDebugHandle): void {
+    this.activeHandle = handle;
+    this.notify();
+  }
+
+  unregister(gameId: string): void {
+    if (this.activeHandle?.gameId === gameId) {
+      this.activeHandle = null;
+      this.notify();
+    }
+  }
+
+  getActive(): GameDebugHandle | null {
+    return this.activeHandle;
+  }
+
+  getState(): Record<string, unknown> | null {
+    return this.activeHandle ? this.activeHandle.getState() : null;
+  }
+
+  invoke(controlId: string, value?: unknown): boolean {
+    const handle = this.activeHandle;
+    if (!handle) {
+      return false;
+    }
+
+    const control = handle.controls.find((c) => c.id === controlId);
+    if (!control) {
+      return false;
+    }
+
+    switch (control.kind) {
+      case "action":
+        control.run();
+        return true;
+      case "toggle": {
+        const next = typeof value === "boolean" ? value : !control.get();
+        control.set(next);
+        return true;
+      }
+      case "number": {
+        if (typeof value !== "number" || Number.isNaN(value)) {
+          return false;
+        }
+        const clamped = Math.max(control.min, Math.min(control.max, value));
+        control.set(clamped);
+        return true;
+      }
+    }
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  private notify(): void {
+    for (const listener of this.listeners) {
+      listener();
+    }
+  }
+}
+
+export interface WindowDebugBridge {
+  getActive(): GameDebugHandle | null;
+  getState(): Record<string, unknown> | null;
+  invoke(controlId: string, value?: unknown): boolean;
+  isPanelOpen(): boolean;
+  setPanelOpen(open: boolean): void;
+  togglePanel(): void;
+}
+
+declare global {
+  interface Window {
+    __GAME_DEBUG__?: WindowDebugBridge;
+  }
+}

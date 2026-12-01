@@ -22,7 +22,7 @@ export class PickupSystem extends System {
   }
 
   override onUpdate(elapsedMs: number): void {
-    if (this.state.isPaused || this.state.isGameOver) {
+    if (this.state.isSimulationHalted) {
       return;
     }
 

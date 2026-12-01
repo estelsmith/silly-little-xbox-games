@@ -4,6 +4,8 @@ import { games } from "./games/registry.ts";
 import { LauncherScene } from "./launcher/launcherScene.ts";
 import { SplashScene } from "./launcher/splashScene.ts";
 import { UiSoundPlayer } from "./shared/audio.ts";
+import { DebugRegistry } from "./shared/debug.ts";
+import { DebugPanel } from "./shared/debugPanel.ts";
 import { requestAppFullscreen } from "./shared/fullscreen.ts";
 import { ExcaliburInput } from "./shared/input.ts";
 
@@ -21,6 +23,21 @@ const engine = new Engine({
 
 const input = new ExcaliburInput(engine);
 const sounds = new UiSoundPlayer();
+const debug = new DebugRegistry();
+const debugPanel = new DebugPanel(debug);
+
+window.__GAME_DEBUG__ = {
+  getActive: () => debug.getActive(),
+  getState: () => debug.getState(),
+  invoke: (controlId: string, value?: unknown) => debug.invoke(controlId, value),
+  isPanelOpen: () => debugPanel.isOpen(),
+  setPanelOpen: (open: boolean) => {
+    debugPanel.setOpen(open);
+  },
+  togglePanel: () => {
+    debugPanel.toggle();
+  },
+};
 
 const unlockAudio = (): void => {
   sounds.unlock();
@@ -70,6 +87,7 @@ for (const game of games) {
     game.createScene({
       input,
       returnToLauncher,
+      debug,
     }),
   );
 }

@@ -21,7 +21,13 @@ export class MatchState {
   intensity = 0;
   isPaused = false;
   isGameOver = false;
+  isSimFrozen = false;
+  isGodMode = false;
   inputConsumedThisFrame = false;
+
+  get isSimulationHalted(): boolean {
+    return this.isPaused || this.isGameOver || this.isSimFrozen;
+  }
 
   addIntensity(amount: number): void {
     this.intensity = Math.max(0, Math.min(1, this.intensity + amount));
@@ -43,6 +49,7 @@ export class MatchState {
     this.intensity = 0;
     this.isPaused = false;
     this.isGameOver = false;
+    this.isSimFrozen = false;
     this.inputConsumedThisFrame = false;
   }
 }

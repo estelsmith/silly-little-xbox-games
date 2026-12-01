@@ -1,9 +1,11 @@
 import type { Scene } from "excalibur";
+import type { DebugRegistry } from "./debug.ts";
 import type { InputReader } from "./input.ts";
 
 export interface GameContext {
   readonly input: InputReader;
   readonly returnToLauncher: () => void;
+  readonly debug?: DebugRegistry;
 }
 
 export interface GameModule {

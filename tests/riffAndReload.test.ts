@@ -33,6 +33,7 @@ import { GrenadeSystem } from "../src/games/riff-and-reload/systems/grenadeSyste
 import { LifetimeSystem } from "../src/games/riff-and-reload/systems/lifetimeSystem.ts";
 import { PickupSystem } from "../src/games/riff-and-reload/systems/pickupSystem.ts";
 import { PlayerControlSystem } from "../src/games/riff-and-reload/systems/playerControlSystem.ts";
+import { SpawnWaveSystem } from "../src/games/riff-and-reload/systems/spawnWaveSystem.ts";
 import {
   createEmptyActionMap,
   type InputReader,
@@ -403,5 +404,39 @@ describe("Riff & Reload ECS Systems", () => {
 
     const alive = spawned.filter((p) => !p.isKilled).length;
     expect(alive).toBe(MAX_HIT_PARTICLES);
+  });
+
+  it("halts simulation when state.isSimFrozen is true without opening Pause, and blocks damage in God Mode", () => {
+    const scene = new Scene();
+    const state = new MatchState();
+    const audio = new MetalAudioEngine();
+    const combat = new CombatSystem(scene.world, scene, state, audio);
+    const spawn = new SpawnWaveSystem(scene.world, scene, state);
+
+    const player = createPlayerEntity();
+    player.pos = vec(300, 300);
+    scene.add(player);
+
+    const enemy = createEnemyEntity("rusher", 300, 300);
+    scene.add(enemy);
+
+    // Frozen simulation halts combat without setting isPaused
+    state.isSimFrozen = true;
+    expect(state.isPaused).toBe(false);
+    expect(state.isSimulationHalted).toBe(true);
+    combat.onUpdate(16);
+    expect(player.get(HealthComponent).hp).toBe(100);
+
+    // Unfreeze with God Mode enabled -> player still takes no contact damage
+    state.isSimFrozen = false;
+    state.isGodMode = true;
+    combat.onUpdate(16);
+    expect(player.get(HealthComponent).hp).toBe(100);
+
+    // Jump to Wave 5 clears active enemies and populates wave 5 roster
+    spawn.jumpToWave(5);
+    expect(state.wave).toBe(5);
+    expect(enemy.isKilled).toBe(true);
+    expect(state.enemiesRemainingInWave).toBe(buildWaveRoster(5).length);
   });
 });

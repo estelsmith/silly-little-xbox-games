@@ -37,8 +37,24 @@ export class SpawnWaveSystem extends System {
     this.waveBreatherTimerSec = 0.8;
   }
 
+  jumpToWave(wave: number): void {
+    const safeWave = Math.max(1, Math.floor(wave));
+    for (const entity of this.enemyQuery.entities) {
+      entity.kill();
+    }
+    for (const entity of this.telegraphQuery.entities) {
+      entity.kill();
+    }
+    this.state.wave = safeWave;
+    this.pendingSpawns = buildWaveRoster(safeWave);
+    this.spawnIntervalSec = Math.max(0.32, 0.82 - safeWave * 0.05);
+    this.spawnTimerSec = 0.05;
+    this.waveBreatherTimerSec = WAVE_BREATHER_SEC;
+    this.state.enemiesRemainingInWave = this.pendingSpawns.length;
+  }
+
   override onUpdate(elapsedMs: number): void {
-    if (this.state.isPaused || this.state.isGameOver) {
+    if (this.state.isSimulationHalted) {
       return;
     }
 

@@ -257,6 +257,13 @@ export class ExcaliburInput implements InputReader {
   private mouseRightQueued = false;
 
   private readonly handlePointerDown = (event: PointerEvent): void => {
+    if (
+      typeof Element !== "undefined" &&
+      event.target instanceof Element &&
+      event.target.closest("#game-debug-panel") !== null
+    ) {
+      return;
+    }
     if (event.button === 0) {
       this.mouseLeftHeld = true;
       this.mouseLeftQueued = true;

@@ -28,7 +28,7 @@ export class CombatSystem extends System {
   }
 
   override onUpdate(elapsedMs: number): void {
-    if (this.state.isPaused || this.state.isGameOver) {
+    if (this.state.isSimulationHalted) {
       return;
     }
 
@@ -97,7 +97,7 @@ export class CombatSystem extends System {
           playerHealth &&
           bullet.pos.distance(player.pos) <= proj.radius + PLAYER_RADIUS
         ) {
-          if (playerHealth.applyDamage(proj.damage, PLAYER_INVULN_SEC)) {
+          if (!this.state.isGodMode && playerHealth.applyDamage(proj.damage, PLAYER_INVULN_SEC)) {
             this.onPlayerDamaged(playerHealth);
           }
           bullet.kill();
@@ -106,7 +106,7 @@ export class CombatSystem extends System {
     }
 
     // 2. Enemy contact damage vs Player
-    if (player && playerHealth && !playerHealth.isDead) {
+    if (player && playerHealth && !playerHealth.isDead && !this.state.isGodMode) {
       for (const enemyEntity of this.enemyQuery.entities) {
         if (!(enemyEntity instanceof Actor) || enemyEntity.isKilled) {
           continue;
