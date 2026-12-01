@@ -1,0 +1,48 @@
+import { Component } from "excalibur";
+
+export class HealthComponent extends Component {
+  hp: number;
+  readonly maxHp: number;
+  invulnerableTimerSec = 0;
+  hitFlashTimerSec = 0;
+
+  constructor(maxHp: number) {
+    super();
+    this.maxHp = maxHp;
+    this.hp = maxHp;
+  }
+
+  get isDead(): boolean {
+    return this.hp <= 0;
+  }
+
+  applyDamage(amount: number, invulnDurationSec = 0): boolean {
+    if (this.isDead || this.invulnerableTimerSec > 0 || amount <= 0) {
+      return false;
+    }
+    this.hp = Math.max(0, this.hp - amount);
+    this.hitFlashTimerSec = 0.1;
+    if (invulnDurationSec > 0) {
+      this.invulnerableTimerSec = invulnDurationSec;
+    }
+    return true;
+  }
+
+  heal(amount: number): number {
+    if (this.isDead || amount <= 0) {
+      return 0;
+    }
+    const before = this.hp;
+    this.hp = Math.min(this.maxHp, this.hp + amount);
+    return this.hp - before;
+  }
+
+  tickTimers(dtSec: number): void {
+    if (this.invulnerableTimerSec > 0) {
+      this.invulnerableTimerSec = Math.max(0, this.invulnerableTimerSec - dtSec);
+    }
+    if (this.hitFlashTimerSec > 0) {
+      this.hitFlashTimerSec = Math.max(0, this.hitFlashTimerSec - dtSec);
+    }
+  }
+}

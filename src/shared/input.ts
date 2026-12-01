@@ -9,7 +9,9 @@ export type InputAction =
   | "cancel"
   | "pause"
   | "actionPrimary"
-  | "actionSecondary";
+  | "actionSecondary"
+  | "fire"
+  | "grenade";
 
 export const ALL_INPUT_ACTIONS: readonly InputAction[] = [
   "up",
@@ -21,6 +23,8 @@ export const ALL_INPUT_ACTIONS: readonly InputAction[] = [
   "pause",
   "actionPrimary",
   "actionSecondary",
+  "fire",
+  "grenade",
 ];
 
 export type ActionMap = Record<InputAction, boolean>;
@@ -30,6 +34,8 @@ export interface InputSnapshot {
   readonly justPressed: Readonly<ActionMap>;
   readonly moveX: number;
   readonly moveY: number;
+  readonly aimX: number;
+  readonly aimY: number;
   readonly gamepadConnected: boolean;
 }
 
@@ -54,6 +60,8 @@ export function createEmptyActionMap(): ActionMap {
     pause: false,
     actionPrimary: false,
     actionSecondary: false,
+    fire: false,
+    grenade: false,
   };
 }
 
@@ -103,6 +111,9 @@ export function mapKeysToInput(pressedKeys: ReadonlySet<string>): {
   actions.actionSecondary =
     pressedKeys.has("ShiftLeft") || pressedKeys.has("ShiftRight") || pressedKeys.has("KeyX");
   actions.pause = pressedKeys.has("Escape");
+  actions.fire = pressedKeys.has("MouseLeft");
+  actions.grenade =
+    pressedKeys.has("MouseRight") || pressedKeys.has("Space") || pressedKeys.has("KeyE");
 
   const moveX = (right ? 1 : 0) - (left ? 1 : 0);
   const moveY = (down ? 1 : 0) - (up ? 1 : 0);
@@ -121,20 +132,26 @@ export function mapGamepadToInput(
   actions: ActionMap;
   moveX: number;
   moveY: number;
+  aimX: number;
+  aimY: number;
 } {
   const actions = createEmptyActionMap();
   if (!gamepad.connected) {
-    return { actions, moveX: 0, moveY: 0 };
+    return { actions, moveX: 0, moveY: 0, aimX: 0, aimY: 0 };
   }
 
   const rawX = gamepad.axes[0] ?? 0;
   const rawY = gamepad.axes[1] ?? 0;
   const moveX = applyDeadzone(rawX, deadzone);
   const moveY = applyDeadzone(rawY, deadzone);
+  const aimX = applyDeadzone(gamepad.axes[2] ?? 0, deadzone);
+  const aimY = applyDeadzone(gamepad.axes[3] ?? 0, deadzone);
 
   const buttonA = isButtonPressed(gamepad, 0);
   const buttonB = isButtonPressed(gamepad, 1);
   const buttonX = isButtonPressed(gamepad, 2);
+  const leftTrigger = isButtonPressed(gamepad, 6);
+  const rightTrigger = isButtonPressed(gamepad, 7);
   const buttonView = isButtonPressed(gamepad, 8);
   const buttonMenu = isButtonPressed(gamepad, 9);
   const dpadUp = isButtonPressed(gamepad, 12);
@@ -152,8 +169,10 @@ export function mapGamepadToInput(
   actions.cancel = buttonB;
   actions.actionSecondary = buttonB || buttonX;
   actions.pause = buttonMenu || buttonView;
+  actions.fire = rightTrigger;
+  actions.grenade = leftTrigger;
 
-  return { actions, moveX, moveY };
+  return { actions, moveX, moveY, aimX, aimY };
 }
 
 function readExcaliburGamepad(
@@ -163,14 +182,20 @@ function readExcaliburGamepad(
   actions: ActionMap;
   moveX: number;
   moveY: number;
+  aimX: number;
+  aimY: number;
 } {
   const actions = createEmptyActionMap();
   const moveX = applyDeadzone(pad.getAxes(Axes.LeftStickX), deadzone);
   const moveY = applyDeadzone(pad.getAxes(Axes.LeftStickY), deadzone);
+  const aimX = applyDeadzone(pad.getAxes(Axes.RightStickX), deadzone);
+  const aimY = applyDeadzone(pad.getAxes(Axes.RightStickY), deadzone);
 
   const buttonA = pad.isButtonHeld(Buttons.Face1);
   const buttonB = pad.isButtonHeld(Buttons.Face2);
   const buttonX = pad.isButtonHeld(Buttons.Face3);
+  const leftTrigger = pad.isButtonHeld(Buttons.LeftTrigger, 0.35);
+  const rightTrigger = pad.isButtonHeld(Buttons.RightTrigger, 0.35);
   const buttonView = pad.isButtonHeld(Buttons.Select);
   const buttonMenu = pad.isButtonHeld(Buttons.Start);
 
@@ -184,8 +209,10 @@ function readExcaliburGamepad(
   actions.cancel = buttonB;
   actions.actionSecondary = buttonB || buttonX;
   actions.pause = buttonMenu || buttonView;
+  actions.fire = rightTrigger;
+  actions.grenade = leftTrigger;
 
-  return { actions, moveX, moveY };
+  return { actions, moveX, moveY, aimX, aimY };
 }
 
 export interface InputReader {
@@ -200,12 +227,34 @@ export class ExcaliburInput implements InputReader {
   private currentJustPressed: ActionMap = createEmptyActionMap();
   private moveX = 0;
   private moveY = 0;
+  private aimX = 0;
+  private aimY = 0;
   private gamepadConnected = false;
+  private mouseLeftHeld = false;
+  private mouseRightHeld = false;
 
   constructor(
     private readonly engine: Engine,
     private readonly deadzone = DEFAULT_DEADZONE,
-  ) {}
+  ) {
+    if (typeof window !== "undefined") {
+      window.addEventListener("mousedown", (event) => {
+        if (event.button === 0) this.mouseLeftHeld = true;
+        if (event.button === 2) this.mouseRightHeld = true;
+      });
+      window.addEventListener("mouseup", (event) => {
+        if (event.button === 0) this.mouseLeftHeld = false;
+        if (event.button === 2) this.mouseRightHeld = false;
+      });
+      window.addEventListener("blur", () => {
+        this.mouseLeftHeld = false;
+        this.mouseRightHeld = false;
+      });
+      window.addEventListener("contextmenu", (event) => {
+        event.preventDefault();
+      });
+    }
+  }
 
   poll(): InputSnapshot {
     const kb = this.engine.input.keyboard;
@@ -225,11 +274,16 @@ export class ExcaliburInput implements InputReader {
     if (kb.isHeld(Keys.ShiftLeft)) pressedKeys.add("ShiftLeft");
     if (kb.isHeld(Keys.ShiftRight)) pressedKeys.add("ShiftRight");
     if (kb.isHeld(Keys.KeyX)) pressedKeys.add("KeyX");
+    if (kb.isHeld(Keys.KeyE)) pressedKeys.add("KeyE");
+    if (this.mouseLeftHeld) pressedKeys.add("MouseLeft");
+    if (this.mouseRightHeld) pressedKeys.add("MouseRight");
 
     const keyInput = mapKeysToInput(pressedKeys);
     const mergedActions: ActionMap = { ...keyInput.actions };
     let moveX = keyInput.moveX;
     let moveY = keyInput.moveY;
+    let aimX = 0;
+    let aimY = 0;
     let hasConnectedGamepad = false;
 
     const gamepads = this.engine.input.gamepads;
@@ -249,6 +303,12 @@ export class ExcaliburInput implements InputReader {
       if (Math.abs(padInput.moveY) > Math.abs(moveY)) {
         moveY = padInput.moveY;
       }
+      if (Math.abs(padInput.aimX) > Math.abs(aimX)) {
+        aimX = padInput.aimX;
+      }
+      if (Math.abs(padInput.aimY) > Math.abs(aimY)) {
+        aimY = padInput.aimY;
+      }
     }
 
     this.previousHeld = this.currentHeld;
@@ -256,6 +316,8 @@ export class ExcaliburInput implements InputReader {
     this.currentJustPressed = computeJustPressed(this.previousHeld, this.currentHeld);
     this.moveX = moveX;
     this.moveY = moveY;
+    this.aimX = aimX;
+    this.aimY = aimY;
     this.gamepadConnected = hasConnectedGamepad;
 
     return this.getSnapshot();
@@ -267,6 +329,8 @@ export class ExcaliburInput implements InputReader {
       justPressed: this.currentJustPressed,
       moveX: this.moveX,
       moveY: this.moveY,
+      aimX: this.aimX,
+      aimY: this.aimY,
       gamepadConnected: this.gamepadConnected,
     };
   }

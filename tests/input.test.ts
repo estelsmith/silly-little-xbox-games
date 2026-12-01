@@ -86,4 +86,14 @@ describe("mapGamepadToInput", () => {
     expect(result.actions.left).toBe(true);
     expect(result.actions.right).toBe(false);
   });
+
+  it("maps right stick aim and left/right triggers for twin-stick shooting", () => {
+    const pad = makeGamepad({ pressedButtons: [6, 7], axes: [0, 0, 0.8, -0.6] });
+    const result = mapGamepadToInput(pad, 0.2);
+
+    expect(result.actions.grenade).toBe(true);
+    expect(result.actions.fire).toBe(true);
+    expect(result.aimX).toBeGreaterThan(0.7);
+    expect(result.aimY).toBeLessThan(-0.4);
+  });
 });

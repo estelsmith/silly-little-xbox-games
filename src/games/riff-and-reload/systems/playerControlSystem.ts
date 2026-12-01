@@ -1,0 +1,137 @@
+import {
+  Actor,
+  System,
+  SystemType,
+  TransformComponent,
+  vec,
+  type Query,
+  type Scene,
+  type World,
+} from "excalibur";
+import type { InputReader } from "../../../shared/input.ts";
+import type { MetalAudioEngine } from "../audio/metalAudio.ts";
+import { HealthComponent } from "../components/healthComponent.ts";
+import { WeaponComponent } from "../components/weaponComponent.ts";
+import {
+  ARENA_HEIGHT,
+  ARENA_MARGIN,
+  ARENA_WIDTH,
+  PISTOL_BULLET_SPEED,
+  PISTOL_DAMAGE,
+  PISTOL_SHAKE_DURATION_MS,
+  PISTOL_SHAKE_INTENSITY,
+  PLAYER_RADIUS,
+  PLAYER_SPEED,
+} from "../config.ts";
+import { createBulletEntity } from "../entities/bulletEntity.ts";
+import { createGrenadeEntity } from "../entities/grenadeEntity.ts";
+import { createShellCasingEntity } from "../entities/shellCasingEntity.ts";
+import type { MatchState } from "../state/matchState.ts";
+
+export class PlayerControlSystem extends System {
+  override readonly systemType = SystemType.Update;
+  private readonly query: Query<typeof WeaponComponent | typeof HealthComponent | typeof TransformComponent>;
+
+  constructor(
+    world: World,
+    private readonly scene: Scene,
+    private readonly input: InputReader,
+    private readonly state: MatchState,
+    private readonly audio: MetalAudioEngine,
+  ) {
+    super();
+    this.query = world.query([WeaponComponent, HealthComponent, TransformComponent]);
+  }
+
+  override onUpdate(elapsedMs: number): void {
+    if (this.state.isPaused || this.state.isGameOver) {
+      return;
+    }
+
+    const dtSec = elapsedMs / 1000;
+    const snapshot = this.input.getSnapshot();
+
+    for (const entity of this.query.entities) {
+      if (!(entity instanceof Actor)) {
+        continue;
+      }
+      const player = entity;
+      const weapon = entity.get(WeaponComponent);
+      const health = entity.get(HealthComponent);
+      if (health.isDead) {
+        continue;
+      }
+
+      health.tickTimers(dtSec);
+      weapon.tick(dtSec);
+
+      // Blink slightly while invulnerable
+      player.graphics.opacity =
+        health.invulnerableTimerSec > 0 ? (Math.floor(health.invulnerableTimerSec * 20) % 2 === 0 ? 0.45 : 1) : 1;
+
+      // Movement (Left stick or WASD)
+      let vx = snapshot.moveX;
+      let vy = snapshot.moveY;
+      const mag = Math.hypot(vx, vy);
+      if (mag > 1) {
+        vx /= mag;
+        vy /= mag;
+      }
+      player.vel = vec(vx * PLAYER_SPEED, vy * PLAYER_SPEED);
+
+      // Clamp to arena bounds
+      const minX = ARENA_MARGIN + PLAYER_RADIUS;
+      const maxX = ARENA_WIDTH - ARENA_MARGIN - PLAYER_RADIUS;
+      const minY = ARENA_MARGIN + PLAYER_RADIUS;
+      const maxY = ARENA_HEIGHT - ARENA_MARGIN - PLAYER_RADIUS;
+      player.pos.x = Math.max(minX, Math.min(maxX, player.pos.x));
+      player.pos.y = Math.max(minY, Math.min(maxY, player.pos.y));
+
+      // Aiming: Right Stick takes priority when pushed, otherwise Mouse pointer
+      if (Math.hypot(snapshot.aimX, snapshot.aimY) > 0.15) {
+        weapon.aimAngle = Math.atan2(snapshot.aimY, snapshot.aimX);
+      } else {
+        const pointerPos = this.scene.engine.input.pointers.primary.lastWorldPos;
+        const dx = pointerPos.x - player.pos.x;
+        const dy = pointerPos.y - player.pos.y;
+        if (Math.hypot(dx, dy) > 4) {
+          weapon.aimAngle = Math.atan2(dy, dx);
+        }
+      }
+
+      player.rotation = weapon.aimAngle;
+
+      // Semi-auto pistol: one shot per trigger squeeze
+      if (snapshot.justPressed.fire && weapon.canFire()) {
+        weapon.consumeShot();
+        const muzzleX = player.pos.x + Math.cos(weapon.aimAngle) * (PLAYER_RADIUS + 10);
+        const muzzleY = player.pos.y + Math.sin(weapon.aimAngle) * (PLAYER_RADIUS + 10);
+
+        this.scene.add(
+          createBulletEntity({
+            x: muzzleX,
+            y: muzzleY,
+            angle: weapon.aimAngle,
+            speed: PISTOL_BULLET_SPEED,
+            damage: PISTOL_DAMAGE,
+            faction: "player",
+          }),
+        );
+
+        this.scene.add(createShellCasingEntity(player.pos.x, player.pos.y, weapon.aimAngle));
+        this.scene.camera.shake(PISTOL_SHAKE_INTENSITY, PISTOL_SHAKE_INTENSITY, PISTOL_SHAKE_DURATION_MS);
+        this.audio.playPistolShot();
+        this.state.addIntensity(0.08);
+      }
+
+      // Throw grenade (Left trigger / Right click / Space / E)
+      if (snapshot.justPressed.grenade && weapon.consumeGrenade()) {
+        const startX = player.pos.x + Math.cos(weapon.aimAngle) * (PLAYER_RADIUS + 8);
+        const startY = player.pos.y + Math.sin(weapon.aimAngle) * (PLAYER_RADIUS + 8);
+        this.scene.add(createGrenadeEntity(startX, startY, weapon.aimAngle));
+        this.audio.playGrenadeThrow();
+        this.state.addIntensity(0.12);
+      }
+    }
+  }
+}
