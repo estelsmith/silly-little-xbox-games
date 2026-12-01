@@ -21,6 +21,7 @@ export class MatchState {
   intensity = 0;
   isPaused = false;
   isGameOver = false;
+  inputConsumedThisFrame = false;
 
   addIntensity(amount: number): void {
     this.intensity = Math.max(0, Math.min(1, this.intensity + amount));
@@ -42,6 +43,7 @@ export class MatchState {
     this.intensity = 0;
     this.isPaused = false;
     this.isGameOver = false;
+    this.inputConsumedThisFrame = false;
   }
 }
 

@@ -12,16 +12,16 @@ import {
   type Engine,
 } from "excalibur";
 import { UiSoundPlayer } from "../shared/audio.ts";
-import type { ExcaliburInput } from "../shared/input.ts";
+import type { InputReader } from "../shared/input.ts";
 import type { GameModule } from "../shared/types.ts";
 import { moveSelection, validateGameRegistry } from "./navigation.ts";
 
 const CARD_WIDTH = 360;
-const CARD_HEIGHT = 310;
-const CARD_GAP = 44;
-const PREVIEW_WIDTH = 336;
-const PREVIEW_HEIGHT = 189;
+const DEFAULT_CARD_HEIGHT = 310;
+const CARD_GAP_X = 44;
 const GRID_COLUMNS = 3;
+const GRID_TOP_Y = 160;
+const GRID_BOTTOM_MARGIN = 76;
 
 const COLOR_SURFACE = Color.fromHex("#171c26");
 const COLOR_SURFACE_SELECTED = Color.fromHex("#1f2838");
@@ -30,6 +30,40 @@ const COLOR_XBOX_GREEN = Color.fromHex("#2ec24f");
 const COLOR_TEXT = Color.fromHex("#f3f6fb");
 const COLOR_MUTED = Color.fromHex("#9aa7bd");
 
+function wrapDescription(text: string, maxCharsPerLine = 42, maxLines = 2): string {
+  const words = text.trim().split(/\s+/);
+  const lines: string[] = [];
+  let current = "";
+
+  for (const word of words) {
+    const candidate = current.length === 0 ? word : `${current} ${word}`;
+    if (candidate.length <= maxCharsPerLine) {
+      current = candidate;
+    } else {
+      if (current.length > 0) {
+        lines.push(current);
+      }
+      current = word;
+      if (lines.length === maxLines - 1) {
+        break;
+      }
+    }
+  }
+  if (current.length > 0 && lines.length < maxLines) {
+    lines.push(current);
+  }
+
+  const joined = lines.join("\n");
+  if (joined.replace(/\n/g, " ").length < text.trim().length) {
+    const last = lines[lines.length - 1] ?? "";
+    lines[lines.length - 1] =
+      last.length > maxCharsPerLine - 3
+        ? `${last.slice(0, maxCharsPerLine - 3)}...`
+        : `${last}...`;
+  }
+  return lines.join("\n");
+}
+
 interface CardVisual {
   readonly root: Actor;
   readonly background: Rectangle;
@@ -37,18 +71,23 @@ interface CardVisual {
 
 export class LauncherScene extends Scene {
   private selectedIndex = 0;
+  private pressedCardIndex: number | null = null;
   private readonly cards: CardVisual[] = [];
   private statusLabel: Label | null = null;
   private lastGamepadConnected: boolean | null = null;
 
   constructor(
     private readonly games: readonly GameModule[],
-    private readonly sharedInput: ExcaliburInput,
+    private readonly sharedInput: InputReader,
     private readonly previewImages: ReadonlyMap<string, ImageSource>,
     private readonly sounds: UiSoundPlayer,
   ) {
     super();
     validateGameRegistry(games);
+  }
+
+  override onActivate(): void {
+    this.pressedCardIndex = null;
   }
 
   override onInitialize(engine: Engine): void {
@@ -92,9 +131,17 @@ export class LauncherScene extends Scene {
     this.add(this.statusLabel);
 
     const columns = Math.min(GRID_COLUMNS, Math.max(1, this.games.length));
-    const totalWidth = columns * CARD_WIDTH + (columns - 1) * CARD_GAP;
+    const rows = Math.max(1, Math.ceil(this.games.length / columns));
+    const availableHeight = engine.drawHeight - GRID_BOTTOM_MARGIN - GRID_TOP_Y;
+    const cardGapY = rows > 1 ? 24 : 44;
+    const cardHeight =
+      rows > 1
+        ? Math.min(DEFAULT_CARD_HEIGHT, Math.floor((availableHeight - (rows - 1) * cardGapY) / rows))
+        : DEFAULT_CARD_HEIGHT;
+    const totalWidth = columns * CARD_WIDTH + (columns - 1) * CARD_GAP_X;
+    const totalHeight = rows * cardHeight + (rows - 1) * cardGapY;
     const startX = (engine.drawWidth - totalWidth) / 2 + CARD_WIDTH / 2;
-    const startY = 340;
+    const startY = GRID_TOP_Y + (availableHeight - totalHeight) / 2 + cardHeight / 2;
 
     for (let i = 0; i < this.games.length; i += 1) {
       const game = this.games[i];
@@ -104,10 +151,10 @@ export class LauncherScene extends Scene {
 
       const col = i % columns;
       const row = Math.floor(i / columns);
-      const x = startX + col * (CARD_WIDTH + CARD_GAP);
-      const y = startY + row * (CARD_HEIGHT + CARD_GAP);
+      const x = startX + col * (CARD_WIDTH + CARD_GAP_X);
+      const y = startY + row * (cardHeight + cardGapY);
 
-      const cardVisual = this.createCard(engine, game, i, x, y);
+      const cardVisual = this.createCard(engine, game, i, x, y, cardHeight);
       this.cards.push(cardVisual);
       this.add(cardVisual.root);
     }
@@ -134,10 +181,14 @@ export class LauncherScene extends Scene {
     index: number,
     x: number,
     y: number,
+    cardHeight: number,
   ): CardVisual {
+    const previewHeight = Math.min(189, Math.max(96, Math.round(cardHeight * 0.58)));
+    const previewWidth = Math.min(CARD_WIDTH - 24, Math.round(previewHeight * (16 / 9)));
+
     const background = new Rectangle({
       width: CARD_WIDTH,
-      height: CARD_HEIGHT,
+      height: cardHeight,
       color: COLOR_SURFACE,
       strokeColor: COLOR_BORDER,
       lineWidth: 4,
@@ -146,37 +197,41 @@ export class LauncherScene extends Scene {
     const card = new Actor({
       pos: vec(x, y),
       width: CARD_WIDTH,
-      height: CARD_HEIGHT,
+      height: cardHeight,
     });
     card.graphics.use(background);
 
     const previewActor = new Actor({
-      pos: vec(0, -CARD_HEIGHT / 2 + PREVIEW_HEIGHT / 2 + 12),
-      width: PREVIEW_WIDTH,
-      height: PREVIEW_HEIGHT,
+      pos: vec(0, -cardHeight / 2 + previewHeight / 2 + 12),
+      width: previewWidth,
+      height: previewHeight,
     });
 
     const preloadedImage = this.previewImages.get(game.id);
     if (preloadedImage && preloadedImage.isLoaded) {
       const sprite = preloadedImage.toSprite();
-      sprite.destSize = { width: PREVIEW_WIDTH, height: PREVIEW_HEIGHT };
+      sprite.destSize = { width: previewWidth, height: previewHeight };
       previewActor.graphics.use(sprite);
     } else {
       const imageSource = preloadedImage ?? new ImageSource(game.previewImage);
-      void imageSource.load().then(() => {
-        const sprite = imageSource.toSprite();
-        sprite.destSize = { width: PREVIEW_WIDTH, height: PREVIEW_HEIGHT };
-        previewActor.graphics.use(sprite);
-      });
+      void imageSource
+        .load()
+        .then(() => {
+          const sprite = imageSource.toSprite();
+          sprite.destSize = { width: previewWidth, height: previewHeight };
+          previewActor.graphics.use(sprite);
+        })
+        .catch(() => {});
     }
     card.addChild(previewActor);
 
+    const titleY = -cardHeight / 2 + previewHeight + 34;
     const title = new Label({
       text: game.title,
-      pos: vec(-CARD_WIDTH / 2 + 18, 66),
+      pos: vec(-CARD_WIDTH / 2 + 18, titleY),
       font: new Font({
         family: "Segoe UI, system-ui, sans-serif",
-        size: 26,
+        size: cardHeight < 250 ? 22 : 26,
         unit: FontUnit.Px,
         bold: true,
         color: COLOR_TEXT,
@@ -184,14 +239,12 @@ export class LauncherScene extends Scene {
     });
     card.addChild(title);
 
-    const shortDesc =
-      game.description.length > 46 ? `${game.description.slice(0, 43)}...` : game.description;
     const desc = new Label({
-      text: shortDesc,
-      pos: vec(-CARD_WIDTH / 2 + 18, 102),
+      text: wrapDescription(game.description, 40, cardHeight < 250 ? 1 : 2),
+      pos: vec(-CARD_WIDTH / 2 + 18, titleY + (cardHeight < 250 ? 28 : 34)),
       font: new Font({
         family: "Segoe UI, system-ui, sans-serif",
-        size: 15,
+        size: 14,
         unit: FontUnit.Px,
         color: COLOR_MUTED,
       }),
@@ -206,7 +259,16 @@ export class LauncherScene extends Scene {
       }
     });
 
+    card.on("pointerdown", () => {
+      this.pressedCardIndex = index;
+    });
+
     card.on("pointerup", () => {
+      if (this.pressedCardIndex !== index) {
+        this.pressedCardIndex = null;
+        return;
+      }
+      this.pressedCardIndex = null;
       this.selectedIndex = index;
       this.launchSelectedGame(engine);
     });

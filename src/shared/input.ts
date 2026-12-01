@@ -42,12 +42,13 @@ export interface InputSnapshot {
 export interface GamepadLike {
   readonly connected: boolean;
   readonly mapping: string;
-  readonly buttons: readonly { readonly pressed: boolean }[];
+  readonly buttons: readonly { readonly pressed: boolean; readonly value?: number }[];
   readonly axes: readonly number[];
 }
 
 export const DEFAULT_DEADZONE = 0.2;
 export const STICK_DIGITAL_THRESHOLD = 0.5;
+export const TRIGGER_THRESHOLD = 0.35;
 
 export function createEmptyActionMap(): ActionMap {
   return {
@@ -126,6 +127,17 @@ function isButtonPressed(gamepad: GamepadLike, index: number): boolean {
   return gamepad.buttons[index]?.pressed ?? false;
 }
 
+function isTriggerPressed(gamepad: GamepadLike, index: number): boolean {
+  const button = gamepad.buttons[index];
+  if (!button) {
+    return false;
+  }
+  if (button.value !== undefined) {
+    return button.value >= TRIGGER_THRESHOLD;
+  }
+  return button.pressed;
+}
+
 export function mapGamepadToInput(
   gamepad: GamepadLike,
   deadzone = DEFAULT_DEADZONE,
@@ -151,8 +163,8 @@ export function mapGamepadToInput(
   const buttonA = isButtonPressed(gamepad, 0);
   const buttonB = isButtonPressed(gamepad, 1);
   const buttonX = isButtonPressed(gamepad, 2);
-  const leftTrigger = isButtonPressed(gamepad, 6);
-  const rightTrigger = isButtonPressed(gamepad, 7);
+  const leftTrigger = isTriggerPressed(gamepad, 6);
+  const rightTrigger = isTriggerPressed(gamepad, 7);
   const buttonView = isButtonPressed(gamepad, 8);
   const buttonMenu = isButtonPressed(gamepad, 9);
   const dpadUp = isButtonPressed(gamepad, 12);
@@ -176,6 +188,41 @@ export function mapGamepadToInput(
   return { actions, moveX, moveY, aimX, aimY };
 }
 
+function excaliburGamepadToLike(pad: Gamepad): GamepadLike {
+  const buttons: { pressed: boolean; value?: number }[] = Array.from({ length: 16 }, () => ({
+    pressed: false,
+  }));
+  buttons[0] = { pressed: pad.isButtonHeld(Buttons.Face1) };
+  buttons[1] = { pressed: pad.isButtonHeld(Buttons.Face2) };
+  buttons[2] = { pressed: pad.isButtonHeld(Buttons.Face3) };
+  buttons[6] = {
+    pressed: pad.isButtonHeld(Buttons.LeftTrigger, TRIGGER_THRESHOLD),
+    value: pad.getButton(Buttons.LeftTrigger),
+  };
+  buttons[7] = {
+    pressed: pad.isButtonHeld(Buttons.RightTrigger, TRIGGER_THRESHOLD),
+    value: pad.getButton(Buttons.RightTrigger),
+  };
+  buttons[8] = { pressed: pad.isButtonHeld(Buttons.Select) };
+  buttons[9] = { pressed: pad.isButtonHeld(Buttons.Start) };
+  buttons[12] = { pressed: pad.isButtonHeld(Buttons.DpadUp) };
+  buttons[13] = { pressed: pad.isButtonHeld(Buttons.DpadDown) };
+  buttons[14] = { pressed: pad.isButtonHeld(Buttons.DpadLeft) };
+  buttons[15] = { pressed: pad.isButtonHeld(Buttons.DpadRight) };
+
+  return {
+    connected: pad.isConnected,
+    mapping: "standard",
+    buttons,
+    axes: [
+      pad.getAxes(Axes.LeftStickX),
+      pad.getAxes(Axes.LeftStickY),
+      pad.getAxes(Axes.RightStickX),
+      pad.getAxes(Axes.RightStickY),
+    ],
+  };
+}
+
 function readExcaliburGamepad(
   pad: Gamepad,
   deadzone: number,
@@ -186,34 +233,7 @@ function readExcaliburGamepad(
   aimX: number;
   aimY: number;
 } {
-  const actions = createEmptyActionMap();
-  const moveX = applyDeadzone(pad.getAxes(Axes.LeftStickX), deadzone);
-  const moveY = applyDeadzone(pad.getAxes(Axes.LeftStickY), deadzone);
-  const aimX = applyDeadzone(pad.getAxes(Axes.RightStickX), deadzone);
-  const aimY = applyDeadzone(pad.getAxes(Axes.RightStickY), deadzone);
-
-  const buttonA = pad.isButtonHeld(Buttons.Face1);
-  const buttonB = pad.isButtonHeld(Buttons.Face2);
-  const buttonX = pad.isButtonHeld(Buttons.Face3);
-  const leftTrigger = pad.isButtonHeld(Buttons.LeftTrigger, 0.35);
-  const rightTrigger = pad.isButtonHeld(Buttons.RightTrigger, 0.35);
-  const buttonView = pad.isButtonHeld(Buttons.Select);
-  const buttonMenu = pad.isButtonHeld(Buttons.Start);
-
-  actions.up = pad.isButtonHeld(Buttons.DpadUp) || moveY < -STICK_DIGITAL_THRESHOLD;
-  actions.down = pad.isButtonHeld(Buttons.DpadDown) || moveY > STICK_DIGITAL_THRESHOLD;
-  actions.left = pad.isButtonHeld(Buttons.DpadLeft) || moveX < -STICK_DIGITAL_THRESHOLD;
-  actions.right = pad.isButtonHeld(Buttons.DpadRight) || moveX > STICK_DIGITAL_THRESHOLD;
-
-  actions.confirm = buttonA;
-  actions.actionPrimary = buttonA;
-  actions.cancel = buttonB;
-  actions.actionSecondary = buttonB || buttonX;
-  actions.pause = buttonMenu || buttonView;
-  actions.fire = rightTrigger;
-  actions.grenade = leftTrigger;
-
-  return { actions, moveX, moveY, aimX, aimY };
+  return mapGamepadToInput(excaliburGamepadToLike(pad), deadzone);
 }
 
 export interface InputReader {
@@ -236,43 +256,60 @@ export class ExcaliburInput implements InputReader {
   private mouseLeftQueued = false;
   private mouseRightQueued = false;
 
+  private readonly handlePointerDown = (event: PointerEvent): void => {
+    if (event.button === 0) {
+      this.mouseLeftHeld = true;
+      this.mouseLeftQueued = true;
+    }
+    if (event.button === 2) {
+      this.mouseRightHeld = true;
+      this.mouseRightQueued = true;
+    }
+  };
+
+  private readonly handlePointerUp = (event: PointerEvent): void => {
+    if (event.button === 0) this.mouseLeftHeld = false;
+    if (event.button === 2) this.mouseRightHeld = false;
+  };
+
+  private readonly handlePointerCancel = (): void => {
+    this.mouseLeftHeld = false;
+    this.mouseRightHeld = false;
+  };
+
+  private readonly handleBlur = (): void => {
+    this.mouseLeftHeld = false;
+    this.mouseRightHeld = false;
+    this.mouseLeftQueued = false;
+    this.mouseRightQueued = false;
+  };
+
+  private readonly handleContextMenu = (event: MouseEvent): void => {
+    event.preventDefault();
+  };
+
   constructor(
     private readonly engine: Engine,
     private readonly deadzone = DEFAULT_DEADZONE,
   ) {
     if (typeof window !== "undefined") {
-      window.addEventListener(
-        "pointerdown",
-        (event) => {
-          if (event.button === 0) {
-            this.mouseLeftHeld = true;
-            this.mouseLeftQueued = true;
-          }
-          if (event.button === 2) {
-            this.mouseRightHeld = true;
-            this.mouseRightQueued = true;
-          }
-        },
-        { capture: true },
-      );
-      window.addEventListener(
-        "pointerup",
-        (event) => {
-          if (event.button === 0) this.mouseLeftHeld = false;
-          if (event.button === 2) this.mouseRightHeld = false;
-        },
-        { capture: true },
-      );
-      window.addEventListener("blur", () => {
-        this.mouseLeftHeld = false;
-        this.mouseRightHeld = false;
-        this.mouseLeftQueued = false;
-        this.mouseRightQueued = false;
-      });
-      window.addEventListener("contextmenu", (event) => {
-        event.preventDefault();
-      });
+      window.addEventListener("pointerdown", this.handlePointerDown, { capture: true });
+      window.addEventListener("pointerup", this.handlePointerUp, { capture: true });
+      window.addEventListener("pointercancel", this.handlePointerCancel, { capture: true });
+      window.addEventListener("blur", this.handleBlur);
+      window.addEventListener("contextmenu", this.handleContextMenu);
     }
+  }
+
+  dispose(): void {
+    if (typeof window !== "undefined") {
+      window.removeEventListener("pointerdown", this.handlePointerDown, { capture: true });
+      window.removeEventListener("pointerup", this.handlePointerUp, { capture: true });
+      window.removeEventListener("pointercancel", this.handlePointerCancel, { capture: true });
+      window.removeEventListener("blur", this.handleBlur);
+      window.removeEventListener("contextmenu", this.handleContextMenu);
+    }
+    this.handleBlur();
   }
 
   poll(): InputSnapshot {

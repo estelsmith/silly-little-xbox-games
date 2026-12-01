@@ -4,6 +4,7 @@ import {
   SystemType,
   TransformComponent,
   vec,
+  type Engine,
   type Query,
   type Scene,
   type World,
@@ -16,6 +17,7 @@ import {
   ARENA_HEIGHT,
   ARENA_MARGIN,
   ARENA_WIDTH,
+  GAMEPAD_RETICLE_DISTANCE,
   PISTOL_BULLET_SPEED,
   PISTOL_DAMAGE,
   PISTOL_SHAKE_DURATION_MS,
@@ -31,6 +33,10 @@ import type { MatchState } from "../state/matchState.ts";
 export class PlayerControlSystem extends System {
   override readonly systemType = SystemType.Update;
   private readonly query: Query<typeof WeaponComponent | typeof HealthComponent | typeof TransformComponent>;
+  private lastPointerX: number | null = null;
+  private lastPointerY: number | null = null;
+  private hasPointerMoved = false;
+  private aimMode: "mouse" | "gamepad" = "mouse";
 
   constructor(
     world: World,
@@ -47,6 +53,9 @@ export class PlayerControlSystem extends System {
     if (this.state.isPaused || this.state.isGameOver) {
       return;
     }
+
+    const suppressCombatActions = this.state.inputConsumedThisFrame;
+    this.state.inputConsumedThisFrame = false;
 
     const dtSec = elapsedMs / 1000;
     const snapshot = this.input.getSnapshot();
@@ -87,11 +96,33 @@ export class PlayerControlSystem extends System {
       player.pos.x = Math.max(minX, Math.min(maxX, player.pos.x));
       player.pos.y = Math.max(minY, Math.min(maxY, player.pos.y));
 
-      // Aiming: Right Stick takes priority when pushed, otherwise Mouse pointer
+      // Aiming: Right Stick takes priority when pushed; preserve last gamepad aim when released
+      // until the mouse pointer actually moves.
+      const engine = this.scene.engine as Engine | undefined;
+      const pointerPos = engine ? engine.input.pointers.primary.lastWorldPos : null;
+      const pointerChanged =
+        pointerPos !== null &&
+        this.lastPointerX !== null &&
+        this.lastPointerY !== null &&
+        Math.hypot(pointerPos.x - this.lastPointerX, pointerPos.y - this.lastPointerY) > 1;
+
+      if (pointerPos !== null) {
+        if (pointerChanged) {
+          this.hasPointerMoved = true;
+          this.aimMode = "mouse";
+        }
+        this.lastPointerX = pointerPos.x;
+        this.lastPointerY = pointerPos.y;
+      }
+
       if (Math.hypot(snapshot.aimX, snapshot.aimY) > 0.15) {
+        this.aimMode = "gamepad";
         weapon.aimAngle = Math.atan2(snapshot.aimY, snapshot.aimX);
-      } else {
-        const pointerPos = this.scene.engine.input.pointers.primary.lastWorldPos;
+      } else if (
+        pointerPos !== null &&
+        this.aimMode === "mouse" &&
+        (!snapshot.gamepadConnected || this.hasPointerMoved)
+      ) {
         const dx = pointerPos.x - player.pos.x;
         const dy = pointerPos.y - player.pos.y;
         if (Math.hypot(dx, dy) > 4) {
@@ -99,10 +130,25 @@ export class PlayerControlSystem extends System {
         }
       }
 
+      if (
+        pointerPos !== null &&
+        this.aimMode === "mouse" &&
+        (!snapshot.gamepadConnected || this.hasPointerMoved)
+      ) {
+        weapon.aimTargetX = Math.max(0, Math.min(ARENA_WIDTH, pointerPos.x));
+        weapon.aimTargetY = Math.max(0, Math.min(ARENA_HEIGHT, pointerPos.y));
+      } else {
+        const projectedX = player.pos.x + Math.cos(weapon.aimAngle) * GAMEPAD_RETICLE_DISTANCE;
+        const projectedY = player.pos.y + Math.sin(weapon.aimAngle) * GAMEPAD_RETICLE_DISTANCE;
+        weapon.aimTargetX = Math.max(ARENA_MARGIN, Math.min(ARENA_WIDTH - ARENA_MARGIN, projectedX));
+        weapon.aimTargetY = Math.max(ARENA_MARGIN, Math.min(ARENA_HEIGHT - ARENA_MARGIN, projectedY));
+      }
+
       player.rotation = weapon.aimAngle;
 
-      // Semi-auto pistol: one shot per trigger squeeze
-      if (snapshot.justPressed.fire && weapon.canFire()) {
+      // Semi-auto pistol: one shot per trigger squeeze, with recoil spread
+      if (!suppressCombatActions && snapshot.justPressed.fire && weapon.canFire()) {
+        const shotAngle = weapon.computeShotAngle();
         weapon.consumeShot();
         const muzzleX = player.pos.x + Math.cos(weapon.aimAngle) * (PLAYER_RADIUS + 10);
         const muzzleY = player.pos.y + Math.sin(weapon.aimAngle) * (PLAYER_RADIUS + 10);
@@ -111,7 +157,7 @@ export class PlayerControlSystem extends System {
           createBulletEntity({
             x: muzzleX,
             y: muzzleY,
-            angle: weapon.aimAngle,
+            angle: shotAngle,
             speed: PISTOL_BULLET_SPEED,
             damage: PISTOL_DAMAGE,
             faction: "player",
@@ -125,7 +171,7 @@ export class PlayerControlSystem extends System {
       }
 
       // Throw grenade (Left trigger / Right click / Space / E)
-      if (snapshot.justPressed.grenade && weapon.consumeGrenade()) {
+      if (!suppressCombatActions && snapshot.justPressed.grenade && weapon.consumeGrenade()) {
         const startX = player.pos.x + Math.cos(weapon.aimAngle) * (PLAYER_RADIUS + 8);
         const startY = player.pos.y + Math.sin(weapon.aimAngle) * (PLAYER_RADIUS + 8);
         this.scene.add(createGrenadeEntity(startX, startY, weapon.aimAngle));

@@ -46,7 +46,7 @@ export class MetalAudioEngine {
   private ensureContext(): AudioContext | null {
     if (this.ctx) {
       if (this.ctx.state === "suspended") {
-        void this.ctx.resume();
+        void this.ctx.resume().catch(() => {});
       }
       return this.ctx;
     }
@@ -99,7 +99,7 @@ export class MetalAudioEngine {
     this.noiseBuffer = buffer;
 
     if (ctx.state === "suspended") {
-      void ctx.resume();
+      void ctx.resume().catch(() => {});
     }
 
     return ctx;
@@ -132,7 +132,7 @@ export class MetalAudioEngine {
   dispose(): void {
     this.stop();
     if (this.ctx) {
-      void this.ctx.close();
+      void this.ctx.close().catch(() => {});
       this.ctx = null;
       this.masterBus = null;
       this.guitarBus = null;

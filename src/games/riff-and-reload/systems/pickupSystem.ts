@@ -50,13 +50,14 @@ export class PickupSystem extends System {
       }
 
       if (player && playerHealth && playerWeapon && pickup.pos.distance(player.pos) <= PICKUP_COLLECT_RADIUS) {
-        if (comp.kind === "health") {
-          playerHealth.heal(PICKUP_HEALTH_AMOUNT);
-        } else {
-          playerWeapon.addGrenade(1);
+        const collected =
+          comp.kind === "health"
+            ? playerHealth.heal(PICKUP_HEALTH_AMOUNT) > 0
+            : playerWeapon.addGrenade(1);
+        if (collected) {
+          this.audio.playPickup();
+          pickup.kill();
         }
-        this.audio.playPickup();
-        pickup.kill();
       }
     }
   }

@@ -80,15 +80,18 @@ export class GrenadeSystem extends System {
   private detonate(grenade: Actor, comp: GrenadeComponent): void {
     // Area-of-effect damage to all enemies in blast radius
     for (const enemyEntity of this.enemyQuery.entities) {
-      if (!(enemyEntity instanceof Actor)) {
+      if (!(enemyEntity instanceof Actor) || enemyEntity.isKilled) {
         continue;
       }
       const enemy = enemyEntity;
+      const health = enemyEntity.get(HealthComponent);
+      const enemyComp = enemyEntity.get(EnemyComponent);
+
       const dist = enemy.pos.distance(grenade.pos);
-      if (dist <= comp.explosionRadius) {
-        const health = enemyEntity.get(HealthComponent);
-        const enemyComp = enemyEntity.get(EnemyComponent);
-        health.applyDamage(comp.damage);
+      if (dist <= comp.explosionRadius + enemyComp.radius) {
+        if (!health.applyDamage(comp.damage)) {
+          continue;
+        }
 
         const pushAngle = Math.atan2(enemy.pos.y - grenade.pos.y, enemy.pos.x - grenade.pos.x);
         for (let i = 0; i < 6; i += 1) {

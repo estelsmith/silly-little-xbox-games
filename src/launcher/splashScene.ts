@@ -9,6 +9,8 @@ import {
   TextAlign,
   vec,
   type Engine,
+  type SceneActivationContext,
+  type Subscription,
 } from "excalibur";
 import type { UiSoundPlayer } from "../shared/audio.ts";
 import type { InputReader } from "../shared/input.ts";
@@ -22,6 +24,9 @@ export class SplashScene extends Scene {
   private started = false;
   private pulseTime = 0;
   private startButton: Actor | null = null;
+  private pointerPressedOnSplash = false;
+  private pointerDownSub: Subscription | null = null;
+  private pointerUpSub: Subscription | null = null;
 
   constructor(
     private readonly sharedInput: InputReader,
@@ -88,18 +93,31 @@ export class SplashScene extends Scene {
     });
     button.addChild(prompt);
 
-    button.on("pointerdown", () => {
-      this.triggerStart();
-    });
-
     this.startButton = button;
     this.add(button);
+  }
 
-    engine.input.pointers.primary.on("down", () => {
-      if (engine.currentScene === this) {
+  override onActivate(context: SceneActivationContext<unknown>): void {
+    this.started = false;
+    this.pointerPressedOnSplash = false;
+    const pointers = context.engine.input.pointers.primary;
+    this.pointerDownSub = pointers.on("down", () => {
+      this.pointerPressedOnSplash = true;
+    });
+    this.pointerUpSub = pointers.on("up", () => {
+      if (this.pointerPressedOnSplash) {
+        this.pointerPressedOnSplash = false;
         this.triggerStart();
       }
     });
+  }
+
+  override onDeactivate(): void {
+    this.pointerPressedOnSplash = false;
+    this.pointerDownSub?.close();
+    this.pointerDownSub = null;
+    this.pointerUpSub?.close();
+    this.pointerUpSub = null;
   }
 
   triggerStart(): void {

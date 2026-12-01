@@ -24,6 +24,10 @@ const sounds = new UiSoundPlayer();
 
 const unlockAudio = (): void => {
   sounds.unlock();
+  if (sounds.isUnlocked) {
+    window.removeEventListener("pointerdown", unlockAudio);
+    window.removeEventListener("keydown", unlockAudio);
+  }
 };
 window.addEventListener("pointerdown", unlockAudio, { passive: true });
 window.addEventListener("keydown", unlockAudio, { passive: true });

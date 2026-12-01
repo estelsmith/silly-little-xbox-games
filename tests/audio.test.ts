@@ -98,11 +98,53 @@ describe("UiSoundPlayer", () => {
     player.unlock();
     expect(mock.oscillatorsStarted).toBe(6);
 
+    // Subsequent unlock calls once running should not allocate extra oscillators
+    player.unlock();
+    player.unlock();
+    expect(mock.oscillatorsStarted).toBe(6);
+    expect(player.isUnlocked).toBe(true);
+
     mock.triggerAllEnded();
     expect(mock.disconnectCount).toBe(12);
 
     player.dispose();
+    expect(player.isUnlocked).toBe(false);
     expect(mock.closeSpy).toHaveBeenCalledOnce();
+  });
+
+  it("handles rejected AudioContext.resume() without throwing", async () => {
+    const rejectedContext: AudioContextLike = {
+      state: "suspended",
+      currentTime: 0,
+      destination: {} as AudioDestinationNode,
+      resume: vi.fn(() => Promise.reject(new Error("Autoplay blocked"))),
+      close: vi.fn(() => Promise.resolve()),
+      createOscillator: vi.fn(() => ({
+        type: "sine",
+        onended: null,
+        frequency: { setValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+        start: vi.fn(),
+        stop: vi.fn(),
+      })) as unknown as () => OscillatorNode,
+      createGain: vi.fn(() => ({
+        gain: {
+          setValueAtTime: vi.fn(),
+          linearRampToValueAtTime: vi.fn(),
+          exponentialRampToValueAtTime: vi.fn(),
+        },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      })) as unknown as () => GainNode,
+    };
+
+    const player = new UiSoundPlayer(() => rejectedContext);
+    expect(() => {
+      player.playMove();
+      player.unlock();
+    }).not.toThrow();
+    await Promise.resolve();
   });
 
   it("handles MetalAudioEngine lifecycle cleanly without AudioContext", () => {

@@ -2,6 +2,7 @@ import { Actor, System, SystemType, vec, type Query, type Scene, type World } fr
 import { EnemyComponent } from "../components/enemyComponent.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
+import { ARENA_HEIGHT, ARENA_MARGIN, ARENA_WIDTH } from "../config.ts";
 import { createBulletEntity } from "../entities/bulletEntity.ts";
 import type { MatchState } from "../state/matchState.ts";
 
@@ -49,6 +50,7 @@ export class EnemyAiSystem extends System {
       const dy = player.pos.y - enemy.pos.y;
       const dist = Math.hypot(dx, dy) || 1;
       const angle = Math.atan2(dy, dx);
+      enemy.rotation = angle;
 
       // Steering by archetype
       if (ai.preferredRange > 0 && dist < ai.preferredRange) {
@@ -58,6 +60,14 @@ export class EnemyAiSystem extends System {
       } else {
         enemy.vel = vec((dx / dist) * ai.speed, (dy / dist) * ai.speed);
       }
+
+      // Clamp to arena bounds so strafing enemies cannot walk off-screen
+      const minX = ARENA_MARGIN + ai.radius;
+      const maxX = ARENA_WIDTH - ARENA_MARGIN - ai.radius;
+      const minY = ARENA_MARGIN + ai.radius;
+      const maxY = ARENA_HEIGHT - ARENA_MARGIN - ai.radius;
+      enemy.pos.x = Math.max(minX, Math.min(maxX, enemy.pos.x));
+      enemy.pos.y = Math.max(minY, Math.min(maxY, enemy.pos.y));
 
       // Shooting archetypes
       if (ai.fireCooldownSec > 0) {

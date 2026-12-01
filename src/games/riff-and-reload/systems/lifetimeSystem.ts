@@ -2,7 +2,12 @@ import { Actor, System, SystemType, type Query, type World } from "excalibur";
 import { HitParticleComponent } from "../components/hitParticleComponent.ts";
 import { ProjectileComponent } from "../components/projectileComponent.ts";
 import { ShellCasingComponent } from "../components/shellCasingComponent.ts";
-import { ARENA_HEIGHT, ARENA_WIDTH, MAX_SHELL_CASINGS } from "../config.ts";
+import {
+  ARENA_HEIGHT,
+  ARENA_WIDTH,
+  MAX_HIT_PARTICLES,
+  MAX_SHELL_CASINGS,
+} from "../config.ts";
 import type { MatchState } from "../state/matchState.ts";
 
 export class LifetimeSystem extends System {
@@ -49,13 +54,13 @@ export class LifetimeSystem extends System {
 
     // 2. Shell casings: settle on floor, cap total count, fade out
     const casings = this.casingQuery.entities;
-    const excess = casings.length - MAX_SHELL_CASINGS;
-    for (let i = 0; i < excess; i += 1) {
+    const excessCasings = casings.length - MAX_SHELL_CASINGS;
+    for (let i = 0; i < excessCasings; i += 1) {
       casings[i]?.kill();
     }
 
     for (const entity of casings) {
-      if (!(entity instanceof Actor)) {
+      if (!(entity instanceof Actor) || entity.isKilled) {
         continue;
       }
       const casing = entity;
@@ -75,9 +80,15 @@ export class LifetimeSystem extends System {
       }
     }
 
-    // 3. Directional hit particles
-    for (const entity of this.particleQuery.entities) {
-      if (!(entity instanceof Actor)) {
+    // 3. Directional hit particles (capped to avoid unbounded bursts)
+    const particles = this.particleQuery.entities;
+    const excessParticles = particles.length - MAX_HIT_PARTICLES;
+    for (let i = 0; i < excessParticles; i += 1) {
+      particles[i]?.kill();
+    }
+
+    for (const entity of particles) {
+      if (!(entity instanceof Actor) || entity.isKilled) {
         continue;
       }
       const particle = entity;

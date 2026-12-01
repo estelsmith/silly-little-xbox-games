@@ -104,4 +104,21 @@ describe("mapGamepadToInput", () => {
     expect(result.aimX).toBeGreaterThan(0.7);
     expect(result.aimY).toBeLessThan(-0.4);
   });
+
+  it("respects analog trigger threshold when button value is provided", () => {
+    const pad: GamepadLike = {
+      connected: true,
+      mapping: "standard",
+      axes: [0, 0, 0, 0],
+      buttons: Array.from({ length: 16 }, (_, index) => {
+        if (index === 6) return { pressed: false, value: 0.2 };
+        if (index === 7) return { pressed: false, value: 0.5 };
+        return { pressed: false };
+      }),
+    };
+
+    const result = mapGamepadToInput(pad, 0.2);
+    expect(result.actions.grenade).toBe(false);
+    expect(result.actions.fire).toBe(true);
+  });
 });

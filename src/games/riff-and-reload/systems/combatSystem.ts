@@ -39,7 +39,7 @@ export class CombatSystem extends System {
 
     // 1. Projectiles vs Enemies & Player
     for (const projEntity of this.projectileQuery.entities) {
-      if (!(projEntity instanceof Actor)) {
+      if (!(projEntity instanceof Actor) || projEntity.isKilled) {
         continue;
       }
       const bullet = projEntity;
@@ -47,7 +47,7 @@ export class CombatSystem extends System {
 
       if (proj.faction === "player") {
         for (const enemyEntity of this.enemyQuery.entities) {
-          if (!(enemyEntity instanceof Actor)) {
+          if (!(enemyEntity instanceof Actor) || enemyEntity.isKilled) {
             continue;
           }
           const enemy = enemyEntity;
@@ -55,7 +55,9 @@ export class CombatSystem extends System {
           const enemyHealth = enemyEntity.get(HealthComponent);
 
           if (bullet.pos.distance(enemy.pos) <= proj.radius + enemyComp.radius) {
-            enemyHealth.applyDamage(proj.damage);
+            if (!enemyHealth.applyDamage(proj.damage)) {
+              continue;
+            }
             this.audio.playEnemyHit();
             this.state.addIntensity(0.06);
 
@@ -106,7 +108,7 @@ export class CombatSystem extends System {
     // 2. Enemy contact damage vs Player
     if (player && playerHealth && !playerHealth.isDead) {
       for (const enemyEntity of this.enemyQuery.entities) {
-        if (!(enemyEntity instanceof Actor)) {
+        if (!(enemyEntity instanceof Actor) || enemyEntity.isKilled) {
           continue;
         }
         const enemy = enemyEntity;

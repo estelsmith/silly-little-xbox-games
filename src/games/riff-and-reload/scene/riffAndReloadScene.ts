@@ -4,6 +4,7 @@ import { MetalAudioEngine } from "../audio/metalAudio.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
 import { ARENA_HEIGHT, ARENA_MARGIN, ARENA_WIDTH } from "../config.ts";
+import { createAimOverlayEntity } from "../entities/aimOverlayEntity.ts";
 import { createPlayerEntity } from "../entities/playerEntity.ts";
 import { MatchState } from "../state/matchState.ts";
 import { CombatSystem } from "../systems/combatSystem.ts";
@@ -52,8 +53,22 @@ export class RiffAndReloadScene extends Scene {
     this.audio.start();
   }
 
+  private setCanvasCursor(cursor: "none" | "default"): void {
+    const engine = this.engine as Engine | undefined;
+    if (engine) {
+      engine.canvas.style.cursor = cursor;
+    }
+  }
+
   override onDeactivate(): void {
-    this.audio.stop();
+    this.setCanvasCursor("default");
+    this.audio.dispose();
+    this.frozenMotion.clear();
+    this.clear();
+    this.player = null;
+    this.hud = null;
+    this.camera.clearAllStrategies();
+    this.camera.pos = vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2);
   }
 
   private setPaused(paused: boolean): void {
@@ -62,9 +77,12 @@ export class RiffAndReloadScene extends Scene {
     }
     this.state.isPaused = paused;
     if (paused) {
+      this.setCanvasCursor("default");
       this.frozenMotion = freezeActors(this.actors);
       this.audio.stop();
     } else {
+      this.setCanvasCursor("none");
+      this.state.inputConsumedThisFrame = true;
       unfreezeActors(this.frozenMotion);
       this.audio.start();
     }
@@ -75,7 +93,11 @@ export class RiffAndReloadScene extends Scene {
     this.frozenMotion.clear();
     this.wasFrozenForGameOver = false;
     this.state.reset();
+    this.state.inputConsumedThisFrame = true;
     this.spawnSystem?.reset();
+    this.camera.clearAllStrategies();
+    this.camera.pos = vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2);
+    this.setCanvasCursor("none");
 
     // Arena floor & border
     const floor = new Actor({
@@ -106,8 +128,21 @@ export class RiffAndReloadScene extends Scene {
     // Brief grace cooldown so clicking the launcher card doesn't fire a stray shot on frame 1
     this.player.get(WeaponComponent).fireCooldownSec = 0.2;
     this.add(this.player);
+    this.add(createAimOverlayEntity(this.player, this.state));
 
-    this.hud = new ArenaHud(this);
+    this.hud = new ArenaHud(this, {
+      onPrimaryAction: () => {
+        if (this.state.isGameOver) {
+          this.resetMatch();
+          this.audio.start();
+        } else if (this.state.isPaused) {
+          this.setPaused(false);
+        }
+      },
+      onReturnToLauncher: () => {
+        this.context.returnToLauncher();
+      },
+    });
   }
 
   override onPreUpdate(): void {
@@ -116,6 +151,7 @@ export class RiffAndReloadScene extends Scene {
     if (this.state.isGameOver) {
       if (!this.wasFrozenForGameOver) {
         this.wasFrozenForGameOver = true;
+        this.setCanvasCursor("default");
         this.frozenMotion = freezeActors(this.actors);
         this.audio.stop();
       }

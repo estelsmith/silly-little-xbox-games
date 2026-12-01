@@ -12,6 +12,10 @@ export const PISTOL_BULLET_SPEED = 860;
 export const PISTOL_DAMAGE = 25;
 export const PISTOL_SHAKE_INTENSITY = 3.5;
 export const PISTOL_SHAKE_DURATION_MS = 75;
+export const PISTOL_RECOIL_PER_SHOT = 0.24;
+export const PISTOL_RECOIL_RECOVERY_PER_SEC = 1.35;
+export const PISTOL_MAX_SPREAD_RAD = 0.14;
+export const GAMEPAD_RETICLE_DISTANCE = 220;
 
 export const MAX_GRENADES = 3;
 export const GRENADE_THROW_SPEED = 520;
@@ -32,6 +36,7 @@ export const PICKUP_COLLECT_RADIUS = 28;
 
 export const SHELL_CASING_LIFETIME_SEC = 7;
 export const MAX_SHELL_CASINGS = 60;
+export const MAX_HIT_PARTICLES = 120;
 
 export type EnemyArchetype = "rusher" | "shooter" | "spreader" | "brute";
 

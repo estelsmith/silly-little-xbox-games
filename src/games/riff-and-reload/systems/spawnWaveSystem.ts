@@ -32,6 +32,7 @@ export class SpawnWaveSystem extends System {
 
   reset(): void {
     this.pendingSpawns = [];
+    this.spawnIntervalSec = 0.75;
     this.spawnTimerSec = 0;
     this.waveBreatherTimerSec = 0.8;
   }

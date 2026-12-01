@@ -10,8 +10,13 @@ export interface AudioContextLike {
 
 export class UiSoundPlayer {
   private context: AudioContextLike | null = null;
+  private unlocked = false;
 
   constructor(private readonly createContext?: () => AudioContextLike | null) {}
+
+  get isUnlocked(): boolean {
+    return this.unlocked && this.context?.state === "running";
+  }
 
   private ensureContext(): AudioContextLike | null {
     if (this.context) {
@@ -32,9 +37,13 @@ export class UiSoundPlayer {
     if (!ctx) {
       return;
     }
-    if (ctx.state === "suspended") {
-      void ctx.resume();
+    if (this.unlocked && ctx.state === "running") {
+      return;
     }
+    if (ctx.state === "suspended") {
+      void ctx.resume().catch(() => {});
+    }
+    this.unlocked = true;
     // Prime the audio hardware synchronously inside the user gesture handler
     // so subsequent tones triggered from rAF/keyboard/gamepad play immediately.
     const now = ctx.currentTime;
@@ -101,9 +110,12 @@ export class UiSoundPlayer {
     }
 
     if (ctx.state === "suspended") {
-      void ctx.resume().then(() => {
-        this.scheduleTone(ctx, startFreq, endFreq, durationSec, volume, type, delaySec);
-      });
+      void ctx
+        .resume()
+        .then(() => {
+          this.scheduleTone(ctx, startFreq, endFreq, durationSec, volume, type, delaySec);
+        })
+        .catch(() => {});
       return;
     }
 
@@ -125,8 +137,9 @@ export class UiSoundPlayer {
   }
 
   dispose(): void {
+    this.unlocked = false;
     if (this.context) {
-      void this.context.close();
+      void this.context.close().catch(() => {});
       this.context = null;
     }
   }
