@@ -1,5 +1,7 @@
 # Silly Little Xbox Games
 
+**Play now:** https://estelsmith.github.io/silly-little-xbox-games
+
 A collection of bite-sized browser games built to run full-screen in Microsoft Edge on Xbox—with full **Xbox Gamepad** support as well as **keyboard and mouse** controls for easy PC testing.
 
 ## Overview
