@@ -10,8 +10,7 @@
             x:Name="GameWebView"
             HorizontalAlignment="Stretch"
             VerticalAlignment="Stretch"
-            IsTabStop="False"
-            DefaultBackgroundColor="#FF0C0F14" />
+            IsTabStop="False" />
 
         <!-- Initial startup / reload overlay -->
         <Grid

@@ -258,7 +258,7 @@ namespace SillyLittleXboxGames.Xbox
             {
                 if (_gamepadBridge.PollOverlayConfirmJustPressed())
                 {
-                    var _ = InitializeAndLoadAsync();
+                    _ = InitializeAndLoadAsync();
                 }
 
                 return;
