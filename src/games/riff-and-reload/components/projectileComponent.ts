@@ -2,17 +2,46 @@ import { Component } from "excalibur";
 
 export type ProjectileFaction = "player" | "enemy";
 
+export interface ProjectileOptions {
+  readonly pierce?: number;
+  readonly ricochets?: number;
+  readonly knockback?: number;
+  readonly amped?: boolean;
+  readonly onBeat?: boolean;
+  readonly bypassShield?: boolean;
+  readonly lifetimeSec?: number;
+}
+
 export class ProjectileComponent extends Component {
   readonly faction: ProjectileFaction;
   readonly damage: number;
   readonly radius: number;
+  readonly knockback: number;
+  readonly amped: boolean;
+  readonly onBeat: boolean;
+  readonly bypassShield: boolean;
+  pierceRemaining: number;
+  ricochetsRemaining: number;
   remainingLifetimeSec: number;
+  readonly hitEntityIds = new Set<number>();
 
-  constructor(faction: ProjectileFaction, damage: number, radius: number, lifetimeSec = 2.5) {
+  constructor(
+    faction: ProjectileFaction,
+    damage: number,
+    radius: number,
+    lifetimeSec = 2.5,
+    options: ProjectileOptions = {},
+  ) {
     super();
     this.faction = faction;
     this.damage = damage;
     this.radius = radius;
-    this.remainingLifetimeSec = lifetimeSec;
+    this.remainingLifetimeSec = options.lifetimeSec ?? lifetimeSec;
+    this.pierceRemaining = options.pierce ?? 0;
+    this.ricochetsRemaining = options.ricochets ?? 0;
+    this.knockback = options.knockback ?? 120;
+    this.amped = options.amped ?? false;
+    this.onBeat = options.onBeat ?? false;
+    this.bypassShield = options.bypassShield ?? false;
   }
 }

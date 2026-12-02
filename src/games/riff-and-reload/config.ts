@@ -7,15 +7,40 @@ export const PLAYER_SPEED = 290;
 export const PLAYER_MAX_HP = 100;
 export const PLAYER_INVULN_SEC = 0.65;
 
-export const PISTOL_COOLDOWN_SEC = 0.13;
-export const PISTOL_BULLET_SPEED = 860;
+export const DASH_SPEED = 780;
+export const DASH_DURATION_SEC = 0.16;
+export const DASH_INVULN_SEC = 0.22;
+export const DASH_COOLDOWN_SEC = 1.1;
+export const DASH_SHOCKWAVE_RADIUS = 95;
+export const DASH_SHOCKWAVE_DAMAGE = 45;
+
+export const PISTOL_COOLDOWN_SEC = 0.14;
+export const PISTOL_BULLET_SPEED = 880;
 export const PISTOL_DAMAGE = 25;
 export const PISTOL_SHAKE_INTENSITY = 3.5;
 export const PISTOL_SHAKE_DURATION_MS = 75;
-export const PISTOL_RECOIL_PER_SHOT = 0.24;
-export const PISTOL_RECOIL_RECOVERY_PER_SEC = 1.35;
+export const PISTOL_RECOIL_PER_SHOT = 0.22;
+export const PISTOL_RECOIL_RECOVERY_PER_SEC = 1.45;
 export const PISTOL_MAX_SPREAD_RAD = 0.14;
 export const GAMEPAD_RETICLE_DISTANCE = 220;
+
+export const ACTIVE_RELOAD_SWEET_START = 0.52;
+export const ACTIVE_RELOAD_SWEET_END = 0.72;
+export const ACTIVE_RELOAD_JAM_PENALTY_SEC = 0.35;
+export const AMPED_DAMAGE_MULT = 1.35;
+
+export const BEAT_DAMAGE_MULT = 1.15;
+export const BEAT_INTENSITY_BONUS = 0.04;
+
+export const OVERDRIVE_THRESHOLD = 0.85;
+export const OVERDRIVE_DAMAGE_MULT = 1.2;
+export const OVERDRIVE_FIRE_RATE_MULT = 1.25;
+export const AMP_SHOCKWAVE_RADIUS = 260;
+export const AMP_SHOCKWAVE_DAMAGE = 75;
+export const AMP_SHOCKWAVE_KNOCKBACK = 460;
+
+export const COMBO_DECAY_SEC = 3.5;
+export const HITSTOP_BIG_KILL_SEC = 0.032;
 
 export const MAX_GRENADES = 3;
 export const GRENADE_THROW_SPEED = 520;
@@ -29,16 +54,147 @@ export const GRENADE_SHAKE_DURATION_MS = 260;
 export const SPAWN_TELEGRAPH_SEC = 1.0;
 export const WAVE_BREATHER_SEC = 2.0;
 
-export const PICKUP_DROP_CHANCE = 0.22;
+export const PICKUP_DROP_CHANCE = 0.24;
 export const PICKUP_HEALTH_AMOUNT = 25;
-export const PICKUP_LIFETIME_SEC = 10;
-export const PICKUP_COLLECT_RADIUS = 28;
+export const PICKUP_LIFETIME_SEC = 11;
+export const PICKUP_COLLECT_RADIUS = 30;
 
 export const SHELL_CASING_LIFETIME_SEC = 7;
 export const MAX_SHELL_CASINGS = 60;
-export const MAX_HIT_PARTICLES = 120;
+export const MAX_HIT_PARTICLES = 140;
+export const MAX_VFX_ENTITIES = 64;
+export const MAX_FLOATING_TEXTS = 24;
+export const MAX_SCORCH_MARKS = 18;
 
-export type EnemyArchetype = "rusher" | "shooter" | "spreader" | "brute";
+export const AMP_PILLAR_HALF_SIZE = 24;
+export const AMP_PILLAR_POSITIONS: readonly { readonly x: number; readonly y: number }[] = [
+  { x: 310, y: 210 },
+  { x: 970, y: 210 },
+  { x: 310, y: 510 },
+  { x: 970, y: 510 },
+];
+
+export const PYRO_BARREL_RADIUS = 17;
+export const PYRO_BARREL_HP = 30;
+export const PYRO_BARREL_BLAST_RADIUS = 160;
+export const PYRO_BARREL_BLAST_DAMAGE = 140;
+export const PYRO_BARREL_SLOTS: readonly { readonly x: number; readonly y: number }[] = [
+  { x: 470, y: 170 },
+  { x: 810, y: 550 },
+  { x: 215, y: 360 },
+  { x: 1065, y: 360 },
+];
+
+export type WeaponId = "pistol" | "shotgun" | "smg" | "railgun";
+
+export const ALL_WEAPON_IDS: readonly WeaponId[] = ["pistol", "shotgun", "smg", "railgun"];
+
+export interface WeaponStats {
+  readonly id: WeaponId;
+  readonly name: string;
+  readonly magSize: number;
+  readonly fireCooldownSec: number;
+  readonly bulletSpeed: number;
+  readonly damage: number;
+  readonly pellets: number;
+  readonly baseSpreadRad: number;
+  readonly maxRecoilSpreadRad: number;
+  readonly recoilPerShot: number;
+  readonly reloadDurationSec: number;
+  readonly pierce: number;
+  readonly knockback: number;
+  readonly shakeIntensity: number;
+  readonly shakeDurationMs: number;
+  readonly autoFire: boolean;
+  readonly unlockWave: number;
+  readonly colorHex: string;
+}
+
+export const WEAPON_STATS: Readonly<Record<WeaponId, WeaponStats>> = {
+  pistol: {
+    id: "pistol",
+    name: "HEAVY PISTOL",
+    magSize: 12,
+    fireCooldownSec: PISTOL_COOLDOWN_SEC,
+    bulletSpeed: PISTOL_BULLET_SPEED,
+    damage: PISTOL_DAMAGE,
+    pellets: 1,
+    baseSpreadRad: 0,
+    maxRecoilSpreadRad: PISTOL_MAX_SPREAD_RAD,
+    recoilPerShot: PISTOL_RECOIL_PER_SHOT,
+    reloadDurationSec: 1.05,
+    pierce: 0,
+    knockback: 130,
+    shakeIntensity: PISTOL_SHAKE_INTENSITY,
+    shakeDurationMs: PISTOL_SHAKE_DURATION_MS,
+    autoFire: false,
+    unlockWave: 1,
+    colorHex: "#fde047",
+  },
+  shotgun: {
+    id: "shotgun",
+    name: "SAWED-OFF",
+    magSize: 4,
+    fireCooldownSec: 0.48,
+    bulletSpeed: 760,
+    damage: 18,
+    pellets: 5,
+    baseSpreadRad: 0.22,
+    maxRecoilSpreadRad: 0.1,
+    recoilPerShot: 0.45,
+    reloadDurationSec: 1.3,
+    pierce: 0,
+    knockback: 220,
+    shakeIntensity: 7.5,
+    shakeDurationMs: 125,
+    autoFire: false,
+    unlockWave: 2,
+    colorHex: "#fb923c",
+  },
+  smg: {
+    id: "smg",
+    name: "AUTO-RIFF SMG",
+    magSize: 28,
+    fireCooldownSec: 0.085,
+    bulletSpeed: 840,
+    damage: 14,
+    pellets: 1,
+    baseSpreadRad: 0.04,
+    maxRecoilSpreadRad: 0.2,
+    recoilPerShot: 0.12,
+    reloadDurationSec: 1.15,
+    pierce: 0,
+    knockback: 75,
+    shakeIntensity: 2.2,
+    shakeDurationMs: 55,
+    autoFire: true,
+    unlockWave: 3,
+    colorHex: "#38bdf8",
+  },
+  railgun: {
+    id: "railgun",
+    name: "AMP RAILGUN",
+    magSize: 5,
+    fireCooldownSec: 0.56,
+    bulletSpeed: 1320,
+    damage: 72,
+    pellets: 1,
+    baseSpreadRad: 0,
+    maxRecoilSpreadRad: 0.03,
+    recoilPerShot: 0.38,
+    reloadDurationSec: 1.35,
+    pierce: 4,
+    knockback: 260,
+    shakeIntensity: 8.5,
+    shakeDurationMs: 140,
+    autoFire: false,
+    unlockWave: 4,
+    colorHex: "#f43f5e",
+  },
+};
+
+export type EnemyArchetype =
+  "rusher" | "shooter" | "spreader" | "brute" | "pyro" | "shielded" | "boss";
 
 export interface EnemyArchetypeStats {
   readonly hp: number;
@@ -49,6 +205,7 @@ export interface EnemyArchetypeStats {
   readonly preferredRange: number;
   readonly scoreValue: number;
   readonly colorHex: string;
+  readonly knockbackResist: number;
 }
 
 export const ENEMY_STATS: Readonly<Record<EnemyArchetype, EnemyArchetypeStats>> = {
@@ -61,6 +218,7 @@ export const ENEMY_STATS: Readonly<Record<EnemyArchetype, EnemyArchetypeStats>> 
     preferredRange: 0,
     scoreValue: 100,
     colorHex: "#ef4444",
+    knockbackResist: 0,
   },
   shooter: {
     hp: 55,
@@ -71,6 +229,7 @@ export const ENEMY_STATS: Readonly<Record<EnemyArchetype, EnemyArchetypeStats>> 
     preferredRange: 300,
     scoreValue: 150,
     colorHex: "#f97316",
+    knockbackResist: 0.2,
   },
   spreader: {
     hp: 75,
@@ -81,6 +240,7 @@ export const ENEMY_STATS: Readonly<Record<EnemyArchetype, EnemyArchetypeStats>> 
     preferredRange: 340,
     scoreValue: 225,
     colorHex: "#a855f7",
+    knockbackResist: 0.35,
   },
   brute: {
     hp: 150,
@@ -91,5 +251,39 @@ export const ENEMY_STATS: Readonly<Record<EnemyArchetype, EnemyArchetypeStats>> 
     preferredRange: 0,
     scoreValue: 300,
     colorHex: "#b91c1c",
+    knockbackResist: 0.72,
+  },
+  pyro: {
+    hp: 45,
+    speed: 165,
+    radius: 16,
+    contactDamage: 20,
+    fireCooldownSec: 0,
+    preferredRange: 0,
+    scoreValue: 200,
+    colorHex: "#eab308",
+    knockbackResist: 0.15,
+  },
+  shielded: {
+    hp: 95,
+    speed: 112,
+    radius: 20,
+    contactDamage: 18,
+    fireCooldownSec: 0,
+    preferredRange: 0,
+    scoreValue: 275,
+    colorHex: "#06b6d4",
+    knockbackResist: 0.6,
+  },
+  boss: {
+    hp: 750,
+    speed: 88,
+    radius: 40,
+    contactDamage: 32,
+    fireCooldownSec: 1.45,
+    preferredRange: 260,
+    scoreValue: 1500,
+    colorHex: "#dc2626",
+    knockbackResist: 0.92,
   },
 };

@@ -1,4 +1,4 @@
-import { Actor, Color, Rectangle, Scene, vec, type Engine, type System } from "excalibur";
+import { Actor, Color, Scene, vec, type Engine, type System } from "excalibur";
 import type { GameContext } from "../../../shared/types.ts";
 import { MetalAudioEngine } from "../audio/metalAudio.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
@@ -6,11 +6,22 @@ import { HealthComponent } from "../components/healthComponent.ts";
 import { ProjectileComponent } from "../components/projectileComponent.ts";
 import { SpawnTelegraphComponent } from "../components/spawnTelegraphComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
-import { ARENA_HEIGHT, ARENA_MARGIN, ARENA_WIDTH, type EnemyArchetype } from "../config.ts";
+import {
+  AMP_PILLAR_POSITIONS,
+  ARENA_HEIGHT,
+  ARENA_MARGIN,
+  ARENA_WIDTH,
+  PYRO_BARREL_SLOTS,
+  type EnemyArchetype,
+} from "../config.ts";
 import { createAimOverlayEntity } from "../entities/aimOverlayEntity.ts";
+import { createAmpPillarEntity, createPyroBarrelEntity } from "../entities/arenaPropEntity.ts";
 import { createEnemyEntity } from "../entities/enemyEntity.ts";
+import { createFloatingTextEntity } from "../entities/floatingTextEntity.ts";
 import { createPlayerEntity } from "../entities/playerEntity.ts";
+import { createStageOverlayEntity } from "../entities/stageOverlayEntity.ts";
 import { MatchState } from "../state/matchState.ts";
+import { rollEncorePerkChoices, type EncorePerkDefinition } from "../state/perks.ts";
 import { CombatSystem } from "../systems/combatSystem.ts";
 import { EnemyAiSystem } from "../systems/enemyAiSystem.ts";
 import { GrenadeSystem } from "../systems/grenadeSystem.ts";
@@ -32,6 +43,7 @@ export class RiffAndReloadScene extends Scene {
   private ecsSystems: System[] = [];
   private frozenMotion = new Map<Actor, SavedMotion>();
   private wasFrozenForGameOver = false;
+  private wasHitstopped = false;
   private initialized = false;
 
   constructor(private readonly context: GameContext) {
@@ -52,14 +64,19 @@ export class RiffAndReloadScene extends Scene {
       this.state,
       this.audio,
     );
-    this.spawnSystem = new SpawnWaveSystem(this.world, this, this.state);
+    this.spawnSystem = new SpawnWaveSystem(this.world, this, this.state, {
+      audio: this.audio,
+      onOfferEncorePerk: () => {
+        this.openPerkPicker();
+      },
+    });
     this.ecsSystems = [
       this.playerControlSystem,
       this.spawnSystem,
       new EnemyAiSystem(this.world, this, this.state),
-      new GrenadeSystem(this.world, this, this.state, this.audio),
-      new CombatSystem(this.world, this, this.state, this.audio),
-      new PickupSystem(this.world, this.state, this.audio),
+      new GrenadeSystem(this.world, this, this.state, this.audio, this.context.input),
+      new CombatSystem(this.world, this, this.state, this.audio, this.context.input),
+      new PickupSystem(this.world, this.state, this.audio, this),
       new LifetimeSystem(this.world, this.state),
     ];
     for (const system of this.ecsSystems) {
@@ -90,6 +107,9 @@ export class RiffAndReloadScene extends Scene {
         },
         setPaused: (paused) => {
           this.setPaused(paused);
+        },
+        openPerkPicker: () => {
+          this.openPerkPicker(true);
         },
         triggerGameOver: () => {
           this.triggerGameOver();
@@ -128,18 +148,18 @@ export class RiffAndReloadScene extends Scene {
     }
     this.state.isSimFrozen = frozen;
     if (frozen) {
-      if (!this.state.isPaused && !this.state.isGameOver) {
+      if (!this.state.isPaused && !this.state.isGameOver && !this.state.isChoosingPerk) {
         this.frozenMotion = freezeActors(this.actors);
         this.audio.stop();
       }
-    } else if (!this.state.isPaused && !this.state.isGameOver) {
+    } else if (!this.state.isPaused && !this.state.isGameOver && !this.state.isChoosingPerk) {
       unfreezeActors(this.frozenMotion);
       this.audio.start();
     }
   }
 
   private stepSimulationFrame(dtMs = 16): void {
-    if (this.state.isPaused || this.state.isGameOver) {
+    if (this.state.isPaused || this.state.isGameOver || this.state.isChoosingPerk) {
       return;
     }
     const wasFrozen = this.state.isSimFrozen;
@@ -166,6 +186,9 @@ export class RiffAndReloadScene extends Scene {
         actor.kill();
       }
     }
+    this.state.bossHp = 0;
+    this.state.bossMaxHp = 0;
+    this.audio.setBossMode(false);
   }
 
   private spawnDebugEnemy(archetype: EnemyArchetype, x?: number, y?: number): Actor {
@@ -190,12 +213,80 @@ export class RiffAndReloadScene extends Scene {
     if (health) {
       health.hp = 0;
     }
+    this.state.persistRecord();
     this.state.isPaused = false;
+    this.state.isChoosingPerk = false;
     this.state.isGameOver = true;
   }
 
+  private openPerkPicker(deterministic = false): void {
+    if (this.state.isGameOver || this.state.isChoosingPerk) {
+      return;
+    }
+    this.state.perkChoices = rollEncorePerkChoices(
+      this.state.ownedPerks,
+      3,
+      deterministic ? () => 0 : Math.random,
+    );
+    this.state.selectedPerkIndex = 1;
+    this.state.isChoosingPerk = true;
+    this.state.isPaused = false;
+    this.setCanvasCursor("default");
+    if (!this.state.isSimFrozen) {
+      this.frozenMotion = freezeActors(this.actors);
+    }
+  }
+
+  private applySelectedPerk(index: number): void {
+    if (!this.state.isChoosingPerk) {
+      return;
+    }
+    const choice: EncorePerkDefinition | undefined = this.state.perkChoices[index];
+    if (!choice) {
+      return;
+    }
+    this.state.ownedPerks.add(choice.id);
+    this.state.isChoosingPerk = false;
+    this.state.perkChoices = [];
+    this.state.inputConsumedThisFrame = true;
+    this.setCanvasCursor("none");
+
+    const player = this.player;
+    const health = player?.get(HealthComponent);
+    const weapon = player?.get(WeaponComponent);
+
+    if (choice.id === "overclocked_mag" && weapon) {
+      weapon.applyExtendedMagPerk();
+    } else if (choice.id === "shockwave_dash" && weapon) {
+      weapon.dashCooldownMultiplier = 0.75;
+    } else if (choice.id === "mega_blast" && weapon) {
+      weapon.maxGrenades += 1;
+      weapon.addGrenade(1);
+    } else if (choice.id === "heavy_metal_jacket" && health) {
+      health.increaseMaxHp(25, 35);
+    }
+
+    if (player) {
+      this.add(
+        createFloatingTextEntity(
+          player.pos.x,
+          player.pos.y - 34,
+          `PERK: ${choice.title}!`,
+          choice.accentHex,
+          22,
+          1.2,
+        ),
+      );
+    }
+    this.audio.playReloadPerfect();
+
+    if (!this.state.isSimFrozen) {
+      unfreezeActors(this.frozenMotion);
+    }
+  }
+
   private setPaused(paused: boolean): void {
-    if (this.state.isPaused === paused) {
+    if (this.state.isPaused === paused || this.state.isChoosingPerk) {
       return;
     }
     this.state.isPaused = paused;
@@ -219,15 +310,19 @@ export class RiffAndReloadScene extends Scene {
     this.clear();
     this.frozenMotion.clear();
     this.wasFrozenForGameOver = false;
+    this.wasHitstopped = false;
     this.state.reset();
     this.state.inputConsumedThisFrame = true;
+    this.audio.setBossMode(false);
+    this.audio.setOverdrive(false);
+    this.audio.setIntensity(0);
     this.playerControlSystem?.reset();
     this.spawnSystem?.reset();
     this.camera.clearAllStrategies();
     this.camera.pos = vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2);
     this.setCanvasCursor("none");
 
-    // Arena floor & border
+    // Arena floor + concert stage overlay (grid, spotlights, beat border)
     const floor = new Actor({
       pos: vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2),
       width: ARENA_WIDTH,
@@ -236,21 +331,18 @@ export class RiffAndReloadScene extends Scene {
       z: 0,
     });
     this.add(floor);
+    this.add(createStageOverlayEntity(this.state));
 
-    const border = new Actor({
-      pos: vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2),
-      z: 1,
-    });
-    border.graphics.use(
-      new Rectangle({
-        width: ARENA_WIDTH - ARENA_MARGIN * 2,
-        height: ARENA_HEIGHT - ARENA_MARGIN * 2,
-        color: Color.Transparent,
-        strokeColor: Color.fromHex("#3b1d2a"),
-        lineWidth: 4,
-      }),
-    );
-    this.add(border);
+    // Tactical Props: 4 solid 4x12 Amp Pillars + 2 starting Explosive Pyro Barrels
+    for (const pos of AMP_PILLAR_POSITIONS) {
+      this.add(createAmpPillarEntity(pos.x, pos.y));
+    }
+    for (let i = 0; i < 2; i += 1) {
+      const slot = PYRO_BARREL_SLOTS[i];
+      if (slot) {
+        this.add(createPyroBarrelEntity(slot.x, slot.y));
+      }
+    }
 
     this.player = createPlayerEntity();
     // Brief grace cooldown so clicking the launcher card doesn't fire a stray shot on frame 1
@@ -270,11 +362,30 @@ export class RiffAndReloadScene extends Scene {
       onReturnToLauncher: () => {
         this.context.returnToLauncher();
       },
+      onSelectPerk: (idx) => {
+        this.applySelectedPerk(idx);
+      },
     });
   }
 
-  override onPreUpdate(): void {
+  override onPreUpdate(_engine: Engine, elapsedMs: number): void {
     const snapshot = this.context.input.getSnapshot();
+
+    // Micro-hitstop handling for big kills (only when actively playing)
+    if (!this.state.isPaused && !this.state.isGameOver && !this.state.isChoosingPerk) {
+      if (this.state.hitstopTimerSec > 0) {
+        this.state.hitstopTimerSec = Math.max(0, this.state.hitstopTimerSec - elapsedMs / 1000);
+        if (!this.wasHitstopped && !this.state.isSimFrozen) {
+          this.wasHitstopped = true;
+          this.frozenMotion = freezeActors(this.actors);
+        }
+      } else if (this.wasHitstopped) {
+        this.wasHitstopped = false;
+        if (!this.state.isSimFrozen) {
+          unfreezeActors(this.frozenMotion);
+        }
+      }
+    }
 
     if (this.state.isGameOver) {
       if (!this.wasFrozenForGameOver) {
@@ -291,6 +402,15 @@ export class RiffAndReloadScene extends Scene {
       } else if (snapshot.justPressed.cancel || snapshot.justPressed.pause) {
         this.context.returnToLauncher();
       }
+    } else if (this.state.isChoosingPerk) {
+      const count = Math.max(1, this.state.perkChoices.length);
+      if (snapshot.justPressed.left) {
+        this.state.selectedPerkIndex = (this.state.selectedPerkIndex + count - 1) % count;
+      } else if (snapshot.justPressed.right) {
+        this.state.selectedPerkIndex = (this.state.selectedPerkIndex + 1) % count;
+      } else if (snapshot.justPressed.confirm) {
+        this.applySelectedPerk(this.state.selectedPerkIndex);
+      }
     } else if (this.state.isPaused) {
       if (snapshot.justPressed.pause || snapshot.justPressed.confirm) {
         this.setPaused(false);
@@ -304,7 +424,7 @@ export class RiffAndReloadScene extends Scene {
     if (this.player && this.hud) {
       const health = this.player.get(HealthComponent);
       const weapon = this.player.get(WeaponComponent);
-      this.hud.sync(health.hp, weapon.grenades, this.state);
+      this.hud.sync(health.hp, health.maxHp, weapon, this.state);
     }
   }
 }

@@ -1,6 +1,8 @@
 import { Component } from "excalibur";
 import { ENEMY_STATS, type EnemyArchetype } from "../config.ts";
 
+export type EnemyChargeState = "none" | "windup" | "charging";
+
 export class EnemyComponent extends Component {
   readonly archetype: EnemyArchetype;
   readonly speed: number;
@@ -10,7 +12,22 @@ export class EnemyComponent extends Component {
   readonly fireCooldownSec: number;
   readonly scoreValue: number;
   readonly baseColorHex: string;
+  readonly knockbackResist: number;
   fireTimerSec: number;
+
+  // Knockback velocity applied by bullets, dashes, and shockwaves
+  knockbackVelX = 0;
+  knockbackVelY = 0;
+
+  // Brute & Boss telegraphed charge state
+  chargeState: EnemyChargeState = "none";
+  chargeTimerSec = 0;
+  chargeCooldownSec: number;
+  chargeAngle = 0;
+
+  // Boss phase & pattern state
+  bossPatternIndex = 0;
+  bossSummonedMinions = false;
 
   constructor(archetype: EnemyArchetype) {
     super();
@@ -23,7 +40,28 @@ export class EnemyComponent extends Component {
     this.fireCooldownSec = stats.fireCooldownSec;
     this.scoreValue = stats.scoreValue;
     this.baseColorHex = stats.colorHex;
+    this.knockbackResist = stats.knockbackResist;
     // Slight stagger before first shot
     this.fireTimerSec = stats.fireCooldownSec > 0 ? stats.fireCooldownSec * 0.65 : 0;
+    this.chargeCooldownSec = archetype === "brute" ? 2.6 : archetype === "boss" ? 5.2 : 0;
+  }
+
+  applyKnockback(angle: number, impulse: number): void {
+    const effective = impulse * (1 - this.knockbackResist);
+    if (effective <= 0) {
+      return;
+    }
+    this.knockbackVelX += Math.cos(angle) * effective;
+    this.knockbackVelY += Math.sin(angle) * effective;
+  }
+
+  decayKnockback(dtSec: number): void {
+    const damping = Math.max(0, 1 - 10 * dtSec);
+    this.knockbackVelX *= damping;
+    this.knockbackVelY *= damping;
+    if (Math.hypot(this.knockbackVelX, this.knockbackVelY) < 4) {
+      this.knockbackVelX = 0;
+      this.knockbackVelY = 0;
+    }
   }
 }

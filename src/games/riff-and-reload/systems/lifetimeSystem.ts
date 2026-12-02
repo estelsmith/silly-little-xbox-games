@@ -1,8 +1,18 @@
-import { Actor, System, SystemType, type Query, type World } from "excalibur";
+import { Actor, Label, System, SystemType, vec, type Query, type World } from "excalibur";
+import { FloatingTextComponent } from "../components/floatingTextComponent.ts";
 import { HitParticleComponent } from "../components/hitParticleComponent.ts";
 import { ProjectileComponent } from "../components/projectileComponent.ts";
 import { ShellCasingComponent } from "../components/shellCasingComponent.ts";
-import { ARENA_HEIGHT, ARENA_WIDTH, MAX_HIT_PARTICLES, MAX_SHELL_CASINGS } from "../config.ts";
+import { VfxComponent } from "../components/vfxComponent.ts";
+import {
+  ARENA_HEIGHT,
+  ARENA_WIDTH,
+  MAX_FLOATING_TEXTS,
+  MAX_HIT_PARTICLES,
+  MAX_SCORCH_MARKS,
+  MAX_SHELL_CASINGS,
+  MAX_VFX_ENTITIES,
+} from "../config.ts";
 import type { MatchState } from "../state/matchState.ts";
 
 export class LifetimeSystem extends System {
@@ -10,6 +20,8 @@ export class LifetimeSystem extends System {
   private readonly projectileQuery: Query<typeof ProjectileComponent>;
   private readonly casingQuery: Query<typeof ShellCasingComponent>;
   private readonly particleQuery: Query<typeof HitParticleComponent>;
+  private readonly vfxQuery: Query<typeof VfxComponent>;
+  private readonly textQuery: Query<typeof FloatingTextComponent>;
 
   constructor(
     world: World,
@@ -19,6 +31,8 @@ export class LifetimeSystem extends System {
     this.projectileQuery = world.query([ProjectileComponent]);
     this.casingQuery = world.query([ShellCasingComponent]);
     this.particleQuery = world.query([HitParticleComponent]);
+    this.vfxQuery = world.query([VfxComponent]);
+    this.textQuery = world.query([FloatingTextComponent]);
   }
 
   override onUpdate(elapsedMs: number): void {
@@ -30,7 +44,7 @@ export class LifetimeSystem extends System {
 
     // 1. Projectiles: TTL + out-of-bounds cleanup
     for (const entity of this.projectileQuery.entities) {
-      if (!(entity instanceof Actor)) {
+      if (!(entity instanceof Actor) || entity.isKilled) {
         continue;
       }
       const bullet = entity;
@@ -96,6 +110,61 @@ export class LifetimeSystem extends System {
 
       if (comp.remainingSec <= 0) {
         particle.kill();
+      }
+    }
+
+    // 4. VFX entities (shockwave rings, muzzle flashes, dash ghosts, scorch marks)
+    const vfxList = this.vfxQuery.entities;
+    const scorchMarks = vfxList.filter((e) => !e.isKilled && e.get(VfxComponent).kind === "scorch");
+    const excessScorch = scorchMarks.length - MAX_SCORCH_MARKS;
+    for (let i = 0; i < excessScorch; i += 1) {
+      scorchMarks[i]?.kill();
+    }
+    const excessVfx = vfxList.length - MAX_VFX_ENTITIES;
+    for (let i = 0; i < excessVfx; i += 1) {
+      vfxList[i]?.kill();
+    }
+
+    for (const entity of vfxList) {
+      if (!(entity instanceof Actor) || entity.isKilled) {
+        continue;
+      }
+      const comp = entity.get(VfxComponent);
+      comp.remainingSec -= dtSec;
+      const progress = 1 - Math.max(0, comp.remainingSec) / comp.totalSec;
+      const scale = comp.startScale + (comp.endScale - comp.startScale) * progress;
+      entity.scale = vec(scale, scale);
+
+      if (comp.kind === "scorch") {
+        // Scorch stays visible, then gently fades during final 3s
+        const fade = comp.remainingSec < 3 ? Math.max(0, comp.remainingSec / 3) : 1;
+        entity.graphics.opacity = comp.startOpacity * fade;
+      } else {
+        entity.graphics.opacity = Math.max(0, comp.startOpacity * (1 - progress));
+      }
+
+      if (comp.remainingSec <= 0) {
+        entity.kill();
+      }
+    }
+
+    // 5. Floating text popups
+    const texts = this.textQuery.entities;
+    const excessTexts = texts.length - MAX_FLOATING_TEXTS;
+    for (let i = 0; i < excessTexts; i += 1) {
+      texts[i]?.kill();
+    }
+
+    for (const entity of texts) {
+      if (!(entity instanceof Label) || entity.isKilled) {
+        continue;
+      }
+      const comp = entity.get(FloatingTextComponent);
+      comp.remainingSec -= dtSec;
+      entity.pos.y -= comp.riseSpeedPxPerSec * dtSec;
+      entity.graphics.opacity = Math.max(0, comp.remainingSec / comp.totalSec);
+      if (comp.remainingSec <= 0) {
+        entity.kill();
       }
     }
   }

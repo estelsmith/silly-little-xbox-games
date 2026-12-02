@@ -7,6 +7,7 @@ export class GrenadeComponent extends Component {
   readonly explosionRadius: number;
   readonly damage: number;
   readonly drag: number;
+  readonly isClusterBomblet: boolean;
   blinkPhase = 0;
 
   constructor(
@@ -14,6 +15,7 @@ export class GrenadeComponent extends Component {
     explosionRadius = GRENADE_RADIUS,
     damage = GRENADE_DAMAGE,
     drag = GRENADE_DRAG,
+    isClusterBomblet = false,
   ) {
     super();
     this.remainingFuseSec = fuseSec;
@@ -21,5 +23,6 @@ export class GrenadeComponent extends Component {
     this.explosionRadius = explosionRadius;
     this.damage = damage;
     this.drag = drag;
+    this.isClusterBomblet = isClusterBomblet;
   }
 }

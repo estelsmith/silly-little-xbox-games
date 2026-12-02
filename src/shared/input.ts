@@ -10,6 +10,9 @@ export type InputAction =
   | "pause"
   | "actionPrimary"
   | "actionSecondary"
+  | "actionTertiary"
+  | "bumperLeft"
+  | "bumperRight"
   | "triggerRight"
   | "triggerLeft";
 
@@ -23,6 +26,9 @@ export const ALL_INPUT_ACTIONS: readonly InputAction[] = [
   "pause",
   "actionPrimary",
   "actionSecondary",
+  "actionTertiary",
+  "bumperLeft",
+  "bumperRight",
   "triggerRight",
   "triggerLeft",
 ];
@@ -61,6 +67,9 @@ export function createEmptyActionMap(): ActionMap {
     pause: false,
     actionPrimary: false,
     actionSecondary: false,
+    actionTertiary: false,
+    bumperLeft: false,
+    bumperRight: false,
     triggerRight: false,
     triggerLeft: false,
   };
@@ -110,8 +119,10 @@ export function mapKeysToInput(pressedKeys: ReadonlySet<string>): {
   const cancel =
     pressedKeys.has("Backspace") || pressedKeys.has("Escape") || pressedKeys.has("KeyB");
   actions.cancel = cancel;
-  actions.actionSecondary =
-    pressedKeys.has("ShiftLeft") || pressedKeys.has("ShiftRight") || pressedKeys.has("KeyX");
+  actions.actionSecondary = pressedKeys.has("KeyR") || pressedKeys.has("KeyX");
+  actions.actionTertiary = pressedKeys.has("KeyQ");
+  actions.bumperLeft = pressedKeys.has("ShiftLeft") || pressedKeys.has("ShiftRight");
+  actions.bumperRight = pressedKeys.has("KeyF");
   actions.pause = pressedKeys.has("Escape");
   actions.triggerRight = pressedKeys.has("MouseLeft");
   actions.triggerLeft =
@@ -163,6 +174,9 @@ export function mapGamepadToInput(
   const buttonA = isButtonPressed(gamepad, 0);
   const buttonB = isButtonPressed(gamepad, 1);
   const buttonX = isButtonPressed(gamepad, 2);
+  const buttonY = isButtonPressed(gamepad, 3);
+  const leftBumper = isButtonPressed(gamepad, 4);
+  const rightBumper = isButtonPressed(gamepad, 5);
   const leftTrigger = isTriggerPressed(gamepad, 6);
   const rightTrigger = isTriggerPressed(gamepad, 7);
   const buttonView = isButtonPressed(gamepad, 8);
@@ -180,7 +194,10 @@ export function mapGamepadToInput(
   actions.confirm = buttonA;
   actions.actionPrimary = buttonA;
   actions.cancel = buttonB;
-  actions.actionSecondary = buttonB || buttonX;
+  actions.actionSecondary = buttonX;
+  actions.actionTertiary = buttonY;
+  actions.bumperLeft = leftBumper;
+  actions.bumperRight = rightBumper;
   actions.pause = buttonMenu || buttonView;
   actions.triggerRight = rightTrigger;
   actions.triggerLeft = leftTrigger;
@@ -195,6 +212,9 @@ function excaliburGamepadToLike(pad: Gamepad): GamepadLike {
   buttons[0] = { pressed: pad.isButtonHeld(Buttons.Face1) };
   buttons[1] = { pressed: pad.isButtonHeld(Buttons.Face2) };
   buttons[2] = { pressed: pad.isButtonHeld(Buttons.Face3) };
+  buttons[3] = { pressed: pad.isButtonHeld(Buttons.Face4) };
+  buttons[4] = { pressed: pad.isButtonHeld(Buttons.LeftBumper) };
+  buttons[5] = { pressed: pad.isButtonHeld(Buttons.RightBumper) };
   buttons[6] = {
     pressed: pad.isButtonHeld(Buttons.LeftTrigger, TRIGGER_THRESHOLD),
     value: pad.getButton(Buttons.LeftTrigger),
@@ -236,10 +256,17 @@ function readExcaliburGamepad(
   return mapGamepadToInput(excaliburGamepadToLike(pad), deadzone);
 }
 
+export interface RumbleOptions {
+  readonly durationMs: number;
+  readonly weakMagnitude?: number;
+  readonly strongMagnitude?: number;
+}
+
 export interface InputReader {
   getSnapshot(): InputSnapshot;
   isHeld(action: InputAction): boolean;
   justPressed(action: InputAction): boolean;
+  rumble?(options: RumbleOptions): void;
 }
 
 export class ExcaliburInput implements InputReader {
@@ -335,6 +362,9 @@ export class ExcaliburInput implements InputReader {
     if (kb.isHeld(Keys.ShiftLeft)) pressedKeys.add("ShiftLeft");
     if (kb.isHeld(Keys.ShiftRight)) pressedKeys.add("ShiftRight");
     if (kb.isHeld(Keys.KeyX)) pressedKeys.add("KeyX");
+    if (kb.isHeld(Keys.KeyR)) pressedKeys.add("KeyR");
+    if (kb.isHeld(Keys.KeyQ)) pressedKeys.add("KeyQ");
+    if (kb.isHeld(Keys.KeyF)) pressedKeys.add("KeyF");
     if (kb.isHeld(Keys.KeyE)) pressedKeys.add("KeyE");
     const leftClickQueued = this.mouseLeftQueued;
     const rightClickQueued = this.mouseRightQueued;
@@ -416,5 +446,53 @@ export class ExcaliburInput implements InputReader {
 
   justPressed(action: InputAction): boolean {
     return this.currentJustPressed[action];
+  }
+
+  rumble(options: RumbleOptions): void {
+    if (typeof navigator === "undefined" || typeof navigator.getGamepads !== "function") {
+      return;
+    }
+    const duration = Math.max(0, Math.min(1000, options.durationMs));
+    const weakMagnitude = Math.max(0, Math.min(1, options.weakMagnitude ?? 0.35));
+    const strongMagnitude = Math.max(0, Math.min(1, options.strongMagnitude ?? 0.25));
+    if (duration <= 0 || (weakMagnitude <= 0 && strongMagnitude <= 0)) {
+      return;
+    }
+
+    try {
+      const pads = navigator.getGamepads();
+      for (const pad of pads) {
+        if (!pad?.connected) {
+          continue;
+        }
+        const actuator = (
+          pad as unknown as {
+            vibrationActuator?: {
+              playEffect?: (
+                type: string,
+                params: {
+                  startDelay: number;
+                  duration: number;
+                  weakMagnitude: number;
+                  strongMagnitude: number;
+                },
+              ) => Promise<unknown>;
+            };
+          }
+        ).vibrationActuator;
+        if (actuator && typeof actuator.playEffect === "function") {
+          void actuator
+            .playEffect("dual-rumble", {
+              startDelay: 0,
+              duration,
+              weakMagnitude,
+              strongMagnitude,
+            })
+            .catch(() => {});
+        }
+      }
+    } catch {
+      // Ignore unsupported gamepad haptics errors
+    }
   }
 }

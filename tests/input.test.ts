@@ -74,15 +74,27 @@ describe("mapKeysToInput", () => {
     expect(result.actions.triggerRight).toBe(true);
     expect(result.actions.triggerLeft).toBe(true);
   });
+
+  it("maps reload, swap, dash, and bumper actions on keyboard", () => {
+    const result = mapKeysToInput(new Set(["KeyR", "KeyQ", "ShiftLeft", "KeyF"]));
+    expect(result.actions.actionSecondary).toBe(true);
+    expect(result.actions.actionTertiary).toBe(true);
+    expect(result.actions.bumperLeft).toBe(true);
+    expect(result.actions.bumperRight).toBe(true);
+  });
 });
 
 describe("mapGamepadToInput", () => {
   it("maps standard Xbox buttons and D-pad", () => {
-    const pad = makeGamepad({ pressedButtons: [0, 9, 15] });
+    const pad = makeGamepad({ pressedButtons: [0, 2, 3, 4, 5, 9, 15] });
     const result = mapGamepadToInput(pad);
 
     expect(result.actions.confirm).toBe(true);
     expect(result.actions.actionPrimary).toBe(true);
+    expect(result.actions.actionSecondary).toBe(true);
+    expect(result.actions.actionTertiary).toBe(true);
+    expect(result.actions.bumperLeft).toBe(true);
+    expect(result.actions.bumperRight).toBe(true);
     expect(result.actions.pause).toBe(true);
     expect(result.actions.right).toBe(true);
     expect(result.actions.left).toBe(false);

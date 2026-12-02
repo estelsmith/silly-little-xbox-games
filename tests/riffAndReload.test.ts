@@ -14,20 +14,33 @@ import {
   MAX_GRENADES,
   MAX_HIT_PARTICLES,
 } from "../src/games/riff-and-reload/config.ts";
+import {
+  createAmpPillarEntity,
+  createPyroBarrelEntity,
+} from "../src/games/riff-and-reload/entities/arenaPropEntity.ts";
 import { createBulletEntity } from "../src/games/riff-and-reload/entities/bulletEntity.ts";
 import { createEnemyEntity } from "../src/games/riff-and-reload/entities/enemyEntity.ts";
+import { createFloatingTextEntity } from "../src/games/riff-and-reload/entities/floatingTextEntity.ts";
 import { createGrenadeEntity } from "../src/games/riff-and-reload/entities/grenadeEntity.ts";
 import { createHitParticleEntity } from "../src/games/riff-and-reload/entities/hitParticleEntity.ts";
 import { createPickupEntity } from "../src/games/riff-and-reload/entities/pickupEntity.ts";
 import { createPlayerEntity } from "../src/games/riff-and-reload/entities/playerEntity.ts";
+import { createShockwaveRingEntity } from "../src/games/riff-and-reload/entities/vfxEntity.ts";
 import { freezeActors, unfreezeActors } from "../src/games/riff-and-reload/scene/pauseFreeze.ts";
 import {
+  loadHighScoreRecord,
+  saveHighScoreRecord,
+} from "../src/games/riff-and-reload/state/highScore.ts";
+import {
   buildWaveRoster,
+  computeComboMultiplier,
   computeGrenadeBlinkRateHz,
   MatchState,
   pickEdgeSpawnPoint,
   rollPickupDrop,
 } from "../src/games/riff-and-reload/state/matchState.ts";
+import { rollEncorePerkChoices } from "../src/games/riff-and-reload/state/perks.ts";
+import { isBlockedByFrontalShield } from "../src/games/riff-and-reload/systems/arenaCollision.ts";
 import { CombatSystem } from "../src/games/riff-and-reload/systems/combatSystem.ts";
 import { EnemyAiSystem } from "../src/games/riff-and-reload/systems/enemyAiSystem.ts";
 import { GrenadeSystem } from "../src/games/riff-and-reload/systems/grenadeSystem.ts";
@@ -409,10 +422,245 @@ describe("Riff & Reload ECS Systems", () => {
     combat.onUpdate(16);
     expect(player.get(HealthComponent).hp).toBe(100);
 
-    // Jump to Wave 5 clears active enemies and populates wave 5 roster
+    // Jump to Wave 5 clears active enemies and populates wave 5 roster (including boss)
     spawn.jumpToWave(5);
     expect(state.wave).toBe(5);
     expect(enemy.isKilled).toBe(true);
     expect(state.enemiesRemainingInWave).toBe(buildWaveRoster(5).length);
+    expect(buildWaveRoster(5)).toContain("boss");
+  });
+
+  it("supports Active Reload sweet-spot perfect reload, jam penalty, weapon cycling, and Dash", () => {
+    const weapon = new WeaponComponent();
+    expect(weapon.currentAmmo).toBe(weapon.maxAmmo);
+
+    // Spend one shot and start reload
+    weapon.consumeShot();
+    expect(weapon.currentAmmo).toBe(weapon.maxAmmo - 1);
+    expect(weapon.startReload()).toBe(true);
+    expect(weapon.isReloading).toBe(true);
+
+    // Advance into sweet spot (0.52..0.72) and trigger perfect active reload
+    weapon.tick(weapon.reloadDurationSec * 0.6);
+    expect(weapon.attemptActiveReload()).toBe("perfect");
+    expect(weapon.isReloading).toBe(false);
+    expect(weapon.currentAmmo).toBe(weapon.maxAmmo);
+    expect(weapon.isAmped).toBe(true);
+
+    // Jammed reload extends duration when attempted early
+    weapon.consumeShot();
+    weapon.startReload();
+    const beforeDur = weapon.reloadDurationSec;
+    weapon.tick(0.05);
+    expect(weapon.attemptActiveReload()).toBe("jam");
+    expect(weapon.reloadJammed).toBe(true);
+    expect(weapon.reloadDurationSec).toBeGreaterThan(beforeDur);
+
+    // Weapon unlocking and cycling
+    expect(weapon.unlockWeapon("shotgun")).toBe(true);
+    expect(weapon.cycleWeapon()).toBe("shotgun");
+    expect(weapon.weaponId).toBe("shotgun");
+    expect(weapon.cycleWeapon()).toBe("pistol");
+
+    // Dash triggers invuln/velocity window and goes on cooldown
+    expect(weapon.startDash(1, 0)).toBe(true);
+    expect(weapon.isDashing).toBe(true);
+    expect(weapon.canDash).toBe(false);
+    weapon.tick(0.2);
+    expect(weapon.isDashing).toBe(false);
+    weapon.tick(1.5);
+    expect(weapon.canDash).toBe(true);
+  });
+
+  it("tracks combo multipliers, vampiric heals, overdrive charge, perks, and high scores", () => {
+    expect(computeComboMultiplier(0)).toBe(1);
+    expect(computeComboMultiplier(3)).toBe(2);
+    expect(computeComboMultiplier(10)).toBe(4);
+    expect(computeComboMultiplier(24)).toBe(8);
+
+    const state = new MatchState();
+    state.ownedPerks.add("vampiric_riff");
+
+    let healedCount = 0;
+    for (let i = 0; i < 4; i += 1) {
+      const res = state.registerKill(100);
+      if (res.shouldVampHeal) healedCount += 1;
+    }
+    expect(healedCount).toBe(1);
+    expect(state.combo).toBe(4);
+    expect(state.comboMultiplier).toBe(2);
+    expect(state.overdriveCharge).toBeGreaterThan(0);
+
+    // Encore perk choices return 3 unique definitions
+    const choices = rollEncorePerkChoices(state.ownedPerks, 3);
+    expect(choices.length).toBe(3);
+    expect(new Set(choices.map((c) => c.id)).size).toBe(3);
+
+    // High score record handles safe load/save
+    const saved = saveHighScoreRecord(2500, 6);
+    expect(saved.bestScore).toBeGreaterThanOrEqual(2500);
+    expect(loadHighScoreRecord().bestWave).toBeGreaterThanOrEqual(0);
+  });
+
+  it("blocks frontal bullets on Shielded Roadies, allows piercing/flank shots, and detonates Pyro Barrels & Pillars", () => {
+    const scene = new Scene();
+    const state = new MatchState();
+    const audio = new MetalAudioEngine();
+    const combat = new CombatSystem(scene.world, scene, state, audio);
+
+    const player = createPlayerEntity();
+    player.pos = vec(200, 300);
+    scene.add(player);
+
+    // Shielded Roadie facing left (PI) toward player at x=200
+    const shielded = createEnemyEntity("shielded", 350, 300);
+    shielded.rotation = Math.PI;
+    scene.add(shielded);
+    const initialHp = shielded.get(HealthComponent).hp;
+
+    expect(isBlockedByFrontalShield(Math.PI, 330, 300, 350, 300)).toBe(true);
+    expect(isBlockedByFrontalShield(Math.PI, 370, 300, 350, 300)).toBe(false);
+
+    // Normal frontal bullet is blocked by shield
+    const frontBullet = createBulletEntity({
+      x: 332,
+      y: 300,
+      angle: 0,
+      speed: 800,
+      damage: 25,
+      faction: "player",
+    });
+    scene.add(frontBullet);
+    combat.onUpdate(16);
+    expect(frontBullet.isKilled).toBe(true);
+    expect(shielded.get(HealthComponent).hp).toBe(initialHp);
+
+    // Shield-bypassing (Railgun/Amped) bullet penetrates shield
+    const railBullet = createBulletEntity({
+      x: 332,
+      y: 300,
+      angle: 0,
+      speed: 1200,
+      damage: 50,
+      faction: "player",
+      bypassShield: true,
+      pierce: 2,
+    });
+    scene.add(railBullet);
+    combat.onUpdate(16);
+    expect(shielded.get(HealthComponent).hp).toBe(initialHp - 50);
+
+    // Amp Pillar blocks normal bullets
+    const pillar = createAmpPillarEntity(600, 300);
+    scene.add(pillar);
+    const pillarBullet = createBulletEntity({
+      x: 590,
+      y: 300,
+      angle: 0,
+      speed: 800,
+      damage: 25,
+      faction: "player",
+    });
+    scene.add(pillarBullet);
+    combat.onUpdate(16);
+    expect(pillarBullet.isKilled).toBe(true);
+
+    // Pyro Barrel explodes when destroyed and kills nearby rusher
+    const barrel = createPyroBarrelEntity(800, 300);
+    const nearbyRusher = createEnemyEntity("rusher", 850, 300);
+    scene.add(barrel);
+    scene.add(nearbyRusher);
+    const barrelShot = createBulletEntity({
+      x: 800,
+      y: 300,
+      angle: 0,
+      speed: 800,
+      damage: 40,
+      faction: "player",
+    });
+    scene.add(barrelShot);
+    combat.onUpdate(16);
+    expect(barrel.isKilled).toBe(true);
+    expect(nearbyRusher.isKilled).toBe(true);
+  });
+
+  it("handles Amp Shockwave, Cluster Grenades, Weapon Crate pickups, and VFX/FloatingText lifetimes", () => {
+    const scene = new Scene();
+    const state = new MatchState();
+    const audio = new MetalAudioEngine();
+
+    let currentSnapshot: InputSnapshot = {
+      held: createEmptyActionMap(),
+      justPressed: createEmptyActionMap(),
+      moveX: 0,
+      moveY: 0,
+      aimX: 1,
+      aimY: 0,
+      gamepadConnected: true,
+    };
+    const input: InputReader = {
+      getSnapshot: () => currentSnapshot,
+      isHeld: (action) => currentSnapshot.held[action],
+      justPressed: (action) => currentSnapshot.justPressed[action],
+    };
+
+    const control = new PlayerControlSystem(scene.world, scene, input, state, audio);
+    const grenades = new GrenadeSystem(scene.world, scene, state, audio);
+    const pickups = new PickupSystem(scene.world, state, audio, scene);
+    const lifetime = new LifetimeSystem(scene.world, state);
+
+    const player = createPlayerEntity();
+    player.pos = vec(400, 400);
+    scene.add(player);
+
+    // Amp Shockwave vaporizes enemy bullets and damages enemies
+    const enemyBullet = createBulletEntity({
+      x: 450,
+      y: 400,
+      angle: Math.PI,
+      speed: 250,
+      damage: 14,
+      faction: "enemy",
+    });
+    const rusher = createEnemyEntity("rusher", 460, 400);
+    scene.add(enemyBullet);
+    scene.add(rusher);
+
+    state.overdriveCharge = 1;
+    const jp = createEmptyActionMap();
+    jp.bumperRight = true;
+    currentSnapshot = { ...currentSnapshot, justPressed: jp };
+    control.onUpdate(16);
+
+    expect(state.overdriveCharge).toBe(0);
+    expect(enemyBullet.isKilled).toBe(true);
+    expect(rusher.isKilled).toBe(true);
+
+    // Cluster Grenade splits into 3 mini-bomblets
+    state.ownedPerks.add("cluster_grenades");
+    const clusterGrenade = createGrenadeEntity(600, 400, 0);
+    clusterGrenade.get(GrenadeComponent).remainingFuseSec = 0.005;
+    scene.add(clusterGrenade);
+    grenades.onUpdate(16);
+    const bomblets = scene.actors.filter(
+      (a) => !a.isKilled && a.has(GrenadeComponent) && a.get(GrenadeComponent).isClusterBomblet,
+    );
+    expect(bomblets.length).toBe(3);
+
+    // Weapon Crate unlocks next locked weapon
+    const weaponCrate = createPickupEntity("weapon", 400, 400);
+    scene.add(weaponCrate);
+    pickups.onUpdate(16);
+    expect(weaponCrate.isKilled).toBe(true);
+    expect(player.get(WeaponComponent).unlockedWeapons.length).toBe(2);
+
+    // LifetimeSystem cleans up expired VFX and floating text
+    const ring = createShockwaveRingEntity(400, 400, 60, "#fde047", 0.05);
+    const text = createFloatingTextEntity(400, 400, "TEST", "#fde047", 18, 0.05);
+    scene.add(ring);
+    scene.add(text);
+    lifetime.onUpdate(100);
+    expect(ring.isKilled).toBe(true);
+    expect(text.isKilled).toBe(true);
   });
 });

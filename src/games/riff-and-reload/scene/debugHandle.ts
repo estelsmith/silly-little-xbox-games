@@ -3,7 +3,13 @@ import type { GameDebugHandle } from "../../../shared/debug.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
-import { MAX_GRENADES, PLAYER_MAX_HP, type EnemyArchetype } from "../config.ts";
+import {
+  ALL_WEAPON_IDS,
+  MAX_GRENADES,
+  PLAYER_MAX_HP,
+  type EnemyArchetype,
+  type WeaponId,
+} from "../config.ts";
 import type { MatchState } from "../state/matchState.ts";
 
 export interface RiffDebugSceneBridge {
@@ -16,11 +22,20 @@ export interface RiffDebugSceneBridge {
   spawnDebugEnemy(archetype: EnemyArchetype, x?: number, y?: number): Actor;
   clearEnemiesAndBullets(): void;
   setPaused(paused: boolean): void;
+  openPerkPicker(): void;
   triggerGameOver(): void;
   restartMatch(): void;
 }
 
-const VALID_ARCHETYPES: readonly EnemyArchetype[] = ["rusher", "shooter", "spreader", "brute"];
+const VALID_ARCHETYPES: readonly EnemyArchetype[] = [
+  "rusher",
+  "shooter",
+  "spreader",
+  "brute",
+  "pyro",
+  "shielded",
+  "boss",
+];
 
 export function createRiffDebugHandle(bridge: RiffDebugSceneBridge): GameDebugHandle {
   return {
@@ -36,11 +51,19 @@ export function createRiffDebugHandle(bridge: RiffDebugSceneBridge): GameDebugHa
       return {
         wave: bridge.state.wave,
         score: bridge.state.score,
+        bestScore: bridge.state.bestScore,
+        combo: bridge.state.combo,
         hp: health?.hp ?? 0,
+        maxHp: health?.maxHp ?? PLAYER_MAX_HP,
+        weapon: weapon?.weaponId ?? "pistol",
+        ammo: weapon?.currentAmmo ?? 0,
         grenades: weapon?.grenades ?? 0,
         recoil: weapon ? Number(weapon.recoil.toFixed(2)) : 0,
+        intensity: Number(bridge.state.intensity.toFixed(2)),
+        overdriveCharge: Number(bridge.state.overdriveCharge.toFixed(2)),
         enemyCount,
         isPaused: bridge.state.isPaused,
+        isChoosingPerk: bridge.state.isChoosingPerk,
         isGameOver: bridge.state.isGameOver,
         isSimFrozen: bridge.state.isSimFrozen,
         isGodMode: bridge.state.isGodMode,
@@ -78,7 +101,7 @@ export function createRiffDebugHandle(bridge: RiffDebugSceneBridge): GameDebugHa
         id: "hp",
         label: "Player HP",
         min: 0,
-        max: PLAYER_MAX_HP,
+        max: 200,
         step: 5,
         presets: [100, 50, 15, 1],
         get: () => bridge.getPlayer()?.get(HealthComponent).hp ?? 0,
@@ -97,7 +120,7 @@ export function createRiffDebugHandle(bridge: RiffDebugSceneBridge): GameDebugHa
         id: "grenades",
         label: "Grenades",
         min: 0,
-        max: MAX_GRENADES,
+        max: MAX_GRENADES + 1,
         step: 1,
         presets: [0, 1, 2, 3],
         get: () => bridge.getPlayer()?.get(WeaponComponent).grenades ?? 0,
@@ -126,6 +149,19 @@ export function createRiffDebugHandle(bridge: RiffDebugSceneBridge): GameDebugHa
       },
       {
         kind: "number",
+        id: "intensity",
+        label: "Metal Intensity",
+        min: 0,
+        max: 1,
+        step: 0.1,
+        presets: [0, 0.5, 0.9],
+        get: () => Number(bridge.state.intensity.toFixed(2)),
+        set: (value) => {
+          bridge.state.intensity = Math.max(0, Math.min(1, value));
+        },
+      },
+      {
+        kind: "number",
         id: "wave",
         label: "Jump to Wave",
         min: 1,
@@ -135,6 +171,36 @@ export function createRiffDebugHandle(bridge: RiffDebugSceneBridge): GameDebugHa
         get: () => Math.max(1, bridge.state.wave),
         set: (value) => {
           bridge.jumpToWave(value);
+        },
+      },
+      {
+        kind: "action",
+        id: "unlockAllWeapons",
+        label: "Unlock All Weapons",
+        run: () => {
+          const weapon = bridge.getPlayer()?.get(WeaponComponent);
+          if (weapon) {
+            for (const id of ALL_WEAPON_IDS) {
+              weapon.unlockWeapon(id);
+            }
+          }
+        },
+      },
+      {
+        kind: "action",
+        id: "fillAmpBlast",
+        label: "Fill Amp Blast + Overdrive",
+        run: () => {
+          bridge.state.overdriveCharge = 1;
+          bridge.state.intensity = 0.95;
+        },
+      },
+      {
+        kind: "action",
+        id: "openPerkPicker",
+        label: "Open Encore Perk Picker",
+        run: () => {
+          bridge.openPerkPicker();
         },
       },
       {
@@ -167,6 +233,30 @@ export function createRiffDebugHandle(bridge: RiffDebugSceneBridge): GameDebugHa
         label: "Spawn Brute",
         run: () => {
           bridge.spawnDebugEnemy("brute");
+        },
+      },
+      {
+        kind: "action",
+        id: "spawnPyro",
+        label: "Spawn Pyro Bomber",
+        run: () => {
+          bridge.spawnDebugEnemy("pyro");
+        },
+      },
+      {
+        kind: "action",
+        id: "spawnShielded",
+        label: "Spawn Shielded Roadie",
+        run: () => {
+          bridge.spawnDebugEnemy("shielded");
+        },
+      },
+      {
+        kind: "action",
+        id: "spawnBoss",
+        label: "Spawn Amp Golem Boss",
+        run: () => {
+          bridge.spawnDebugEnemy("boss");
         },
       },
       {
@@ -214,6 +304,12 @@ export function createRiffDebugHandle(bridge: RiffDebugSceneBridge): GameDebugHa
           typeof x === "number" ? x : undefined,
           typeof y === "number" ? y : undefined,
         );
+      },
+      setWeapon: (weaponId: unknown) => {
+        const weapon = bridge.getPlayer()?.get(WeaponComponent);
+        if (weapon && ALL_WEAPON_IDS.includes(weaponId as WeaponId)) {
+          weapon.setWeapon(weaponId as WeaponId);
+        }
       },
       setPlayerPos: (x: unknown, y: unknown) => {
         const player = bridge.getPlayer();

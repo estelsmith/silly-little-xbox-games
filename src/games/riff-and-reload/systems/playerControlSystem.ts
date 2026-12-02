@@ -11,30 +11,54 @@ import {
 } from "excalibur";
 import type { InputReader } from "../../../shared/input.ts";
 import type { MetalAudioEngine } from "../audio/metalAudio.ts";
+import { ArenaPropComponent } from "../components/arenaPropComponent.ts";
+import { EnemyComponent } from "../components/enemyComponent.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
+import { ProjectileComponent } from "../components/projectileComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
 import {
+  AMPED_DAMAGE_MULT,
+  AMP_SHOCKWAVE_DAMAGE,
+  AMP_SHOCKWAVE_KNOCKBACK,
+  AMP_SHOCKWAVE_RADIUS,
   ARENA_HEIGHT,
   ARENA_MARGIN,
   ARENA_WIDTH,
+  BEAT_DAMAGE_MULT,
+  BEAT_INTENSITY_BONUS,
+  DASH_INVULN_SEC,
+  DASH_SHOCKWAVE_DAMAGE,
+  DASH_SHOCKWAVE_RADIUS,
+  DASH_SPEED,
   GAMEPAD_RETICLE_DISTANCE,
-  PISTOL_BULLET_SPEED,
-  PISTOL_DAMAGE,
-  PISTOL_SHAKE_DURATION_MS,
-  PISTOL_SHAKE_INTENSITY,
+  GRENADE_RADIUS,
+  HITSTOP_BIG_KILL_SEC,
+  OVERDRIVE_DAMAGE_MULT,
   PLAYER_RADIUS,
   PLAYER_SPEED,
 } from "../config.ts";
 import { createBulletEntity } from "../entities/bulletEntity.ts";
+import { createFloatingTextEntity } from "../entities/floatingTextEntity.ts";
 import { createGrenadeEntity } from "../entities/grenadeEntity.ts";
+import { createHitParticleEntity } from "../entities/hitParticleEntity.ts";
+import { createPickupEntity } from "../entities/pickupEntity.ts";
 import { createShellCasingEntity } from "../entities/shellCasingEntity.ts";
-import type { MatchState } from "../state/matchState.ts";
+import {
+  createDashGhostEntity,
+  createMuzzleFlashEntity,
+  createShockwaveRingEntity,
+} from "../entities/vfxEntity.ts";
+import { rollPickupDrop, type MatchState } from "../state/matchState.ts";
+import { resolveActorAgainstPillars } from "./arenaCollision.ts";
 
 export class PlayerControlSystem extends System {
   override readonly systemType = SystemType.Update;
   private readonly query: Query<
     typeof WeaponComponent | typeof HealthComponent | typeof TransformComponent
   >;
+  private readonly propQuery: Query<typeof ArenaPropComponent>;
+  private readonly enemyQuery: Query<typeof EnemyComponent | typeof HealthComponent>;
+  private readonly projectileQuery: Query<typeof ProjectileComponent>;
   private lastPointerX: number | null = null;
   private lastPointerY: number | null = null;
   private hasPointerMoved = false;
@@ -49,6 +73,9 @@ export class PlayerControlSystem extends System {
   ) {
     super();
     this.query = world.query([WeaponComponent, HealthComponent, TransformComponent]);
+    this.propQuery = world.query([ArenaPropComponent]);
+    this.enemyQuery = world.query([EnemyComponent, HealthComponent]);
+    this.projectileQuery = world.query([ProjectileComponent]);
   }
 
   reset(): void {
@@ -68,6 +95,7 @@ export class PlayerControlSystem extends System {
 
     const dtSec = elapsedMs / 1000;
     const snapshot = this.input.getSnapshot();
+    const props = this.propQuery.entities.filter((e): e is Actor => e instanceof Actor);
 
     for (const entity of this.query.entities) {
       if (!(entity instanceof Actor)) {
@@ -81,33 +109,56 @@ export class PlayerControlSystem extends System {
       }
 
       health.tickTimers(dtSec);
-      weapon.tick(dtSec);
+      const reloadFinished = weapon.tick(dtSec);
+      if (reloadFinished) {
+        this.audio.playReloadComplete();
+      }
 
-      // Blink slightly while invulnerable
+      // Blink slightly while invulnerable (unless dashing, where ghosts show invuln)
       player.graphics.opacity =
-        health.invulnerableTimerSec > 0
+        !weapon.isDashing && health.invulnerableTimerSec > 0
           ? Math.floor(health.invulnerableTimerSec * 20) % 2 === 0
             ? 0.45
             : 1
           : 1;
 
-      // Movement (Left stick or WASD)
-      let vx = snapshot.moveX;
-      let vy = snapshot.moveY;
-      const mag = Math.hypot(vx, vy);
-      if (mag > 1) {
-        vx /= mag;
-        vy /= mag;
+      // Stage-Dive / Dash trigger (LB / Shift)
+      if (!suppressCombatActions && snapshot.justPressed.bumperLeft && weapon.canDash) {
+        if (weapon.startDash(snapshot.moveX, snapshot.moveY)) {
+          health.invulnerableTimerSec = Math.max(health.invulnerableTimerSec, DASH_INVULN_SEC);
+          this.audio.playDash();
+          this.input.rumble?.({ durationMs: 65, weakMagnitude: 0.4, strongMagnitude: 0.2 });
+          if (this.audio.isOnBeat()) {
+            this.state.addIntensity(BEAT_INTENSITY_BONUS);
+          }
+        }
       }
-      player.vel = vec(vx * PLAYER_SPEED, vy * PLAYER_SPEED);
 
-      // Clamp to arena bounds
-      const minX = ARENA_MARGIN + PLAYER_RADIUS;
-      const maxX = ARENA_WIDTH - ARENA_MARGIN - PLAYER_RADIUS;
-      const minY = ARENA_MARGIN + PLAYER_RADIUS;
-      const maxY = ARENA_HEIGHT - ARENA_MARGIN - PLAYER_RADIUS;
-      player.pos.x = Math.max(minX, Math.min(maxX, player.pos.x));
-      player.pos.y = Math.max(minY, Math.min(maxY, player.pos.y));
+      // Movement (Left stick or WASD, overridden by Dash velocity while dashing)
+      if (weapon.isDashing) {
+        player.vel = vec(weapon.dashDirX * DASH_SPEED, weapon.dashDirY * DASH_SPEED);
+        weapon.dashAfterimageTimerSec -= dtSec;
+        if (weapon.dashAfterimageTimerSec <= 0) {
+          weapon.dashAfterimageTimerSec = 0.032;
+          this.scene.add(createDashGhostEntity(player.pos.x, player.pos.y, player.rotation));
+        }
+        // Shockwave Dash Encore Perk: damage & knockback nearby foes while dashing
+        if (this.state.hasPerk("shockwave_dash")) {
+          this.applyShockwaveDashDamage(player, weapon, health);
+        }
+      } else {
+        let vx = snapshot.moveX;
+        let vy = snapshot.moveY;
+        const mag = Math.hypot(vx, vy);
+        if (mag > 1) {
+          vx /= mag;
+          vy /= mag;
+        }
+        player.vel = vec(vx * PLAYER_SPEED, vy * PLAYER_SPEED);
+      }
+
+      // Clamp to arena bounds & push out of solid amp pillars
+      resolveActorAgainstPillars(player, PLAYER_RADIUS, props);
 
       // Aiming: Right Stick takes priority when pushed; preserve last gamepad aim when released
       // until the mouse pointer actually moves.
@@ -165,42 +216,315 @@ export class PlayerControlSystem extends System {
 
       player.rotation = weapon.aimAngle;
 
-      // Semi-auto pistol: one shot per trigger squeeze, with recoil spread
-      if (!suppressCombatActions && snapshot.justPressed.triggerRight && weapon.canFire()) {
-        const shotAngle = weapon.computeShotAngle();
-        weapon.consumeShot();
-        const muzzleX = player.pos.x + Math.cos(weapon.aimAngle) * (PLAYER_RADIUS + 10);
-        const muzzleY = player.pos.y + Math.sin(weapon.aimAngle) * (PLAYER_RADIUS + 10);
-
-        this.scene.add(
-          createBulletEntity({
-            x: muzzleX,
-            y: muzzleY,
-            angle: shotAngle,
-            speed: PISTOL_BULLET_SPEED,
-            damage: PISTOL_DAMAGE,
-            faction: "player",
-          }),
-        );
-
-        this.scene.add(createShellCasingEntity(player.pos.x, player.pos.y, weapon.aimAngle));
-        this.scene.camera.shake(
-          PISTOL_SHAKE_INTENSITY,
-          PISTOL_SHAKE_INTENSITY,
-          PISTOL_SHAKE_DURATION_MS,
-        );
-        this.audio.playPistolShot();
-        this.state.addIntensity(0.08);
+      if (suppressCombatActions) {
+        continue;
       }
 
-      // Throw grenade (Left trigger / Right click / Space / E)
-      if (!suppressCombatActions && snapshot.justPressed.triggerLeft && weapon.consumeGrenade()) {
+      // Swap Weapon (Y / Q)
+      if (snapshot.justPressed.actionTertiary && weapon.unlockedWeapons.length > 1) {
+        weapon.cycleWeapon();
+        this.audio.playReloadStart();
+        this.scene.add(
+          createFloatingTextEntity(
+            player.pos.x,
+            player.pos.y - 26,
+            weapon.stats.name,
+            weapon.stats.colorHex,
+            17,
+            0.75,
+          ),
+        );
+      }
+
+      // Active Reload (X / R, or RT/LMB while already reloading to hit the sweet spot)
+      if (snapshot.justPressed.actionSecondary) {
+        if (weapon.isReloading) {
+          this.handleActiveReloadAttempt(player, weapon);
+        } else if (weapon.startReload()) {
+          this.audio.playReloadStart();
+        }
+      } else if (weapon.isReloading && snapshot.justPressed.triggerRight) {
+        this.handleActiveReloadAttempt(player, weapon);
+      }
+
+      // Amp Shockwave Ultimate (RB / F / A when charge is full)
+      if (
+        (snapshot.justPressed.bumperRight || snapshot.justPressed.actionPrimary) &&
+        this.state.isAmpBlastReady
+      ) {
+        this.triggerAmpShockwave(player, health);
+      }
+
+      // Firing Weapon (semi-auto on justPressed, or full-auto on held for auto weapons)
+      const wantsFire = weapon.stats.autoFire
+        ? snapshot.held.triggerRight
+        : snapshot.justPressed.triggerRight;
+
+      if (wantsFire) {
+        if (weapon.canFire()) {
+          this.fireCurrentWeapon(player, weapon);
+        } else if (!weapon.isReloading && weapon.currentAmmo <= 0) {
+          if (weapon.startReload()) {
+            this.audio.playReloadStart();
+          }
+        }
+      }
+
+      // Throw Grenade (Left trigger / Right click / Space / E)
+      if (snapshot.justPressed.triggerLeft && weapon.consumeGrenade()) {
         const startX = player.pos.x + Math.cos(weapon.aimAngle) * (PLAYER_RADIUS + 8);
         const startY = player.pos.y + Math.sin(weapon.aimAngle) * (PLAYER_RADIUS + 8);
-        this.scene.add(createGrenadeEntity(startX, startY, weapon.aimAngle));
+        const radiusMult = this.state.hasPerk("mega_blast") ? 1.35 : 1;
+        this.scene.add(
+          createGrenadeEntity(startX, startY, weapon.aimAngle, {
+            explosionRadius: Math.round(GRENADE_RADIUS * radiusMult),
+          }),
+        );
         this.audio.playGrenadeThrow();
         this.state.addIntensity(0.12);
       }
+    }
+  }
+
+  private handleActiveReloadAttempt(player: Actor, weapon: WeaponComponent): void {
+    const result = weapon.attemptActiveReload();
+    if (result === "perfect") {
+      this.audio.playReloadPerfect();
+      this.state.addIntensity(0.2);
+      this.state.addOverdriveCharge(0.15);
+      this.input.rumble?.({ durationMs: 90, weakMagnitude: 0.65, strongMagnitude: 0.35 });
+      this.scene.add(createShockwaveRingEntity(player.pos.x, player.pos.y, 68, "#fde047", 0.24, 3));
+      this.scene.add(
+        createFloatingTextEntity(
+          player.pos.x,
+          player.pos.y - 28,
+          "POWER CHORD RELOAD!",
+          "#fde047",
+          19,
+          0.95,
+        ),
+      );
+    } else if (result === "jam") {
+      this.audio.playReloadJam();
+      this.scene.add(
+        createFloatingTextEntity(player.pos.x, player.pos.y - 26, "JAMMED!", "#ef4444", 16, 0.6),
+      );
+    }
+  }
+
+  private fireCurrentWeapon(player: Actor, weapon: WeaponComponent): void {
+    const stats = weapon.stats;
+    const isOverdrive = this.state.isOverdrive;
+    const onBeat = this.audio.isOnBeat();
+    const amped = weapon.consumeShot(isOverdrive);
+
+    const muzzleX = player.pos.x + Math.cos(weapon.aimAngle) * (PLAYER_RADIUS + 11);
+    const muzzleY = player.pos.y + Math.sin(weapon.aimAngle) * (PLAYER_RADIUS + 11);
+
+    let damage = stats.damage;
+    if (amped) damage *= AMPED_DAMAGE_MULT;
+    if (isOverdrive) damage *= OVERDRIVE_DAMAGE_MULT;
+    if (onBeat) damage *= BEAT_DAMAGE_MULT;
+    const finalDamage = Math.round(damage);
+
+    const pierce = stats.pierce + (amped ? 1 : 0) + (isOverdrive ? 1 : 0);
+    const ricochets = this.state.hasPerk("ricochet_rounds") ? 1 : 0;
+    const bypassShield = stats.id === "railgun" || amped;
+
+    for (let i = 0; i < stats.pellets; i += 1) {
+      let shotAngle: number;
+      if (stats.pellets > 1) {
+        const fanOffset =
+          ((i / (stats.pellets - 1)) * 2 - 1) * stats.baseSpreadRad +
+          (Math.random() * 2 - 1) * 0.05;
+        shotAngle = weapon.aimAngle + fanOffset;
+      } else {
+        shotAngle = weapon.computeShotAngle();
+      }
+
+      this.scene.add(
+        createBulletEntity({
+          x: muzzleX,
+          y: muzzleY,
+          angle: shotAngle,
+          speed: stats.bulletSpeed,
+          damage: finalDamage,
+          faction: "player",
+          isRailgun: stats.id === "railgun",
+          pierce,
+          ricochets,
+          knockback: stats.knockback,
+          amped,
+          onBeat,
+          bypassShield,
+        }),
+      );
+    }
+
+    this.scene.add(
+      createMuzzleFlashEntity(
+        muzzleX,
+        muzzleY,
+        weapon.aimAngle,
+        amped ? "#fb7185" : onBeat ? "#67e8f9" : stats.colorHex,
+        stats.id === "shotgun" || stats.id === "railgun" ? 1.45 : 1,
+      ),
+    );
+    this.scene.add(createShellCasingEntity(player.pos.x, player.pos.y, weapon.aimAngle));
+
+    this.scene.camera.shake(stats.shakeIntensity, stats.shakeIntensity, stats.shakeDurationMs);
+
+    if (stats.id === "shotgun") {
+      this.audio.playShotgunBlast(amped);
+      this.input.rumble?.({ durationMs: 85, weakMagnitude: 0.55, strongMagnitude: 0.45 });
+    } else if (stats.id === "smg") {
+      this.audio.playSmgShot(amped);
+      this.input.rumble?.({ durationMs: 28, weakMagnitude: 0.22, strongMagnitude: 0.1 });
+    } else if (stats.id === "railgun") {
+      this.audio.playRailgunBlast();
+      this.input.rumble?.({ durationMs: 110, weakMagnitude: 0.7, strongMagnitude: 0.55 });
+    } else {
+      this.audio.playPistolShot(amped);
+      this.input.rumble?.({ durationMs: 42, weakMagnitude: 0.3, strongMagnitude: 0.15 });
+    }
+
+    this.state.addIntensity(0.065 + (onBeat ? BEAT_INTENSITY_BONUS : 0));
+
+    // Auto-start reload when emptying the magazine so active reload bar pops immediately!
+    if (weapon.currentAmmo === 0) {
+      weapon.startReload();
+    }
+  }
+
+  private applyShockwaveDashDamage(
+    player: Actor,
+    weapon: WeaponComponent,
+    playerHealth: HealthComponent,
+  ): void {
+    for (const entity of this.enemyQuery.entities) {
+      if (!(entity instanceof Actor) || entity.isKilled) continue;
+      if (weapon.dashDamageHitIds.has(entity.id)) continue;
+
+      const enemyComp = entity.get(EnemyComponent);
+      const enemyHealth = entity.get(HealthComponent);
+      if (player.pos.distance(entity.pos) <= DASH_SHOCKWAVE_RADIUS + enemyComp.radius) {
+        weapon.dashDamageHitIds.add(entity.id);
+        if (enemyHealth.applyDamage(DASH_SHOCKWAVE_DAMAGE)) {
+          const pushAngle = Math.atan2(entity.pos.y - player.pos.y, entity.pos.x - player.pos.x);
+          enemyComp.applyKnockback(pushAngle, 340);
+          this.audio.playEnemyHit();
+          if (enemyHealth.isDead) {
+            const { pointsAwarded, shouldVampHeal } = this.state.registerKill(enemyComp.scoreValue);
+            if (shouldVampHeal) playerHealth.heal(6);
+            this.scene.add(
+              createFloatingTextEntity(
+                entity.pos.x,
+                entity.pos.y - 12,
+                `+${String(pointsAwarded)}`,
+                "#4ade80",
+                16,
+              ),
+            );
+            const drop = rollPickupDrop();
+            if (drop) {
+              this.scene.add(createPickupEntity(drop, entity.pos.x, entity.pos.y));
+            }
+            entity.kill();
+          }
+        }
+      }
+    }
+  }
+
+  private triggerAmpShockwave(player: Actor, playerHealth: HealthComponent): void {
+    if (!this.state.consumeAmpBlast()) {
+      return;
+    }
+
+    const radius = this.state.hasPerk("amp_surge")
+      ? Math.round(AMP_SHOCKWAVE_RADIUS * 1.32)
+      : AMP_SHOCKWAVE_RADIUS;
+
+    // 1. Vaporize all enemy bullets in radius
+    for (const entity of this.projectileQuery.entities) {
+      if (!(entity instanceof Actor) || entity.isKilled) continue;
+      const proj = entity.get(ProjectileComponent);
+      if (proj.faction === "enemy" && entity.pos.distance(player.pos) <= radius) {
+        entity.kill();
+      }
+    }
+
+    // 2. Blast & knock back all enemies in radius
+    let kills = 0;
+    for (const entity of this.enemyQuery.entities) {
+      if (!(entity instanceof Actor) || entity.isKilled) continue;
+      const enemyComp = entity.get(EnemyComponent);
+      const enemyHealth = entity.get(HealthComponent);
+      if (entity.pos.distance(player.pos) <= radius + enemyComp.radius) {
+        const pushAngle = Math.atan2(entity.pos.y - player.pos.y, entity.pos.x - player.pos.x);
+        enemyComp.applyKnockback(pushAngle, AMP_SHOCKWAVE_KNOCKBACK);
+        if (enemyHealth.applyDamage(AMP_SHOCKWAVE_DAMAGE)) {
+          for (let i = 0; i < 6; i += 1) {
+            this.scene.add(
+              createHitParticleEntity({
+                x: entity.pos.x,
+                y: entity.pos.y,
+                directionAngle: pushAngle,
+                colorHex: "#a855f7",
+                speed: 350,
+                radius: 4.5,
+                lifetimeSec: 0.35,
+              }),
+            );
+          }
+          if (enemyHealth.isDead) {
+            kills += 1;
+            const { pointsAwarded, shouldVampHeal } = this.state.registerKill(
+              enemyComp.scoreValue,
+              false,
+            );
+            if (shouldVampHeal) playerHealth.heal(6);
+            this.scene.add(
+              createFloatingTextEntity(
+                entity.pos.x,
+                entity.pos.y - 14,
+                `+${String(pointsAwarded)}`,
+                "#c084fc",
+                17,
+              ),
+            );
+            const drop = rollPickupDrop();
+            if (drop) {
+              this.scene.add(createPickupEntity(drop, entity.pos.x, entity.pos.y));
+            }
+            entity.kill();
+          }
+        }
+      }
+    }
+
+    this.scene.add(
+      createShockwaveRingEntity(player.pos.x, player.pos.y, radius, "#c084fc", 0.35, 6),
+    );
+    this.scene.add(
+      createShockwaveRingEntity(player.pos.x, player.pos.y, radius * 0.72, "#fde047", 0.28, 3),
+    );
+    this.scene.add(
+      createFloatingTextEntity(
+        player.pos.x,
+        player.pos.y - 34,
+        kills >= 2 ? `AMP BLAST x${String(kills)}!` : "AMP SHOCKWAVE!",
+        "#e879f9",
+        24,
+        1.0,
+      ),
+    );
+    this.scene.camera.shake(13, 13, 240);
+    this.audio.playAmpShockwave();
+    this.input.rumble?.({ durationMs: 220, weakMagnitude: 0.9, strongMagnitude: 0.85 });
+    this.state.addIntensity(0.35);
+    if (kills >= 2) {
+      this.state.triggerHitstop(HITSTOP_BIG_KILL_SEC);
     }
   }
 }

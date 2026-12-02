@@ -12,7 +12,7 @@ import {
 const PAUSE_LAUNCHER_BUTTON = { x: 780, y: 442 };
 
 test.describe("Riff & Reload Visual Regression", () => {
-  test("renders deterministic gameplay, HUD states, debug panel, Pause, and Game Over", async ({
+  test("renders deterministic gameplay, new enemies & props, Boss/Overdrive HUD, Encore Perks, Pause, and Game Over", async ({
     page,
   }) => {
     const errors = attachErrorCollectors(page);
@@ -28,7 +28,7 @@ test.describe("Riff & Reload Visual Regression", () => {
       { timeout: 10_000 },
     );
 
-    // 1. Deterministic gameplay state with all 4 enemy archetypes + aim line + recoil bloom
+    // 1. Deterministic gameplay state with distinct enemy silhouettes, stage props, aim line + recoil bloom
     const gameplaySnapshot = await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
       if (!dbg) throw new Error("Debug bridge missing");
@@ -44,6 +44,8 @@ test.describe("Riff & Reload Visual Regression", () => {
       actions.spawnEnemy?.("shooter", 900, 420);
       actions.spawnEnemy?.("spreader", 420, 240);
       actions.spawnEnemy?.("brute", 400, 460);
+      actions.spawnEnemy?.("pyro", 760, 490);
+      actions.spawnEnemy?.("shielded", 520, 230);
 
       dbg.invoke("stepFrame");
       dbg.invoke("stepFrame");
@@ -55,18 +57,21 @@ test.describe("Riff & Reload Visual Regression", () => {
     });
 
     expect(gameplaySnapshot.cursor).toBe("none");
-    expect(gameplaySnapshot.state?.enemyCount).toBe(4);
+    expect(gameplaySnapshot.state?.enemyCount).toBe(6);
     expect(gameplaySnapshot.state?.hp).toBe(100);
     await waitForAnimationFrames(page, 3);
     await expect(page).toHaveScreenshot("01-riff-gameplay.png");
 
-    // 2. Low HP, 1 grenade, Wave 5, and PC Debug Panel open
+    // 2. Low HP, 1 grenade, Wave 5, Boss Amp Golem + Overdrive + Amp Blast Ready + PC Debug Panel
     const debugPanelSnapshot = await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
       if (!dbg) throw new Error("Debug bridge missing");
       dbg.invoke("hp", 15);
       dbg.invoke("grenades", 1);
       dbg.invoke("wave", 5);
+      dbg.invoke("fillAmpBlast");
+      const actions = dbg.getActive()?.actions;
+      actions?.spawnEnemy?.("boss", 640, 200);
       dbg.invoke("stepFrame");
       dbg.invoke("stepFrame");
       dbg.setPanelOpen(true);
@@ -88,7 +93,30 @@ test.describe("Riff & Reload Visual Regression", () => {
     });
     await waitForAnimationFrames(page, 2);
 
-    // 3. Pause Overlay
+    // 3. Encore Perk Picker Overlay (controller navigation + confirm)
+    const perkSnapshot = await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      if (!dbg) throw new Error("Debug bridge missing");
+      dbg.invoke("openPerkPicker");
+      return {
+        state: dbg.getState(),
+        cursor: document.querySelector("canvas")?.style.cursor ?? null,
+      };
+    });
+    expect(perkSnapshot.state?.isChoosingPerk).toBe(true);
+    expect(perkSnapshot.cursor).toBe("default");
+    await waitForAnimationFrames(page, 3);
+    await expect(page).toHaveScreenshot("05-riff-perk-picker.png");
+
+    // Select the focused Encore Perk with Enter
+    await pressKeyHeld(page, "Enter");
+    await page.waitForFunction(
+      () => window.__GAME_DEBUG__?.getState()?.isChoosingPerk === false,
+      undefined,
+      { timeout: 5_000 },
+    );
+
+    // 4. Pause Overlay
     const pauseSnapshot = await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
       if (!dbg) throw new Error("Debug bridge missing");
@@ -104,7 +132,7 @@ test.describe("Riff & Reload Visual Regression", () => {
     await waitForAnimationFrames(page, 3);
     await expect(page).toHaveScreenshot("03-riff-pause.png");
 
-    // 4. Game Over Overlay
+    // 5. Game Over Overlay
     const gameOverSnapshot = await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
       if (!dbg) throw new Error("Debug bridge missing");
@@ -120,7 +148,7 @@ test.describe("Riff & Reload Visual Regression", () => {
     await waitForAnimationFrames(page, 3);
     await expect(page).toHaveScreenshot("04-riff-gameover.png");
 
-    // 5. Retry resets HP to 100, then Pause -> Launcher cleans up debug handle & cursor
+    // 6. Retry resets HP to 100, then Pause -> Launcher cleans up debug handle & cursor
     await pressKeyHeld(page, "Enter");
     await page.waitForFunction(
       () => window.__GAME_DEBUG__?.getState()?.isGameOver === false,

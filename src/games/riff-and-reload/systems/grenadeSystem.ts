@@ -1,8 +1,11 @@
 import { Actor, System, SystemType, vec, type Query, type Scene, type World } from "excalibur";
+import type { InputReader } from "../../../shared/input.ts";
 import type { MetalAudioEngine } from "../audio/metalAudio.ts";
+import { ArenaPropComponent } from "../components/arenaPropComponent.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
 import { GrenadeComponent } from "../components/grenadeComponent.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
+import { WeaponComponent } from "../components/weaponComponent.ts";
 import {
   ARENA_HEIGHT,
   ARENA_MARGIN,
@@ -10,24 +13,29 @@ import {
   GRENADE_SHAKE_DURATION_MS,
   GRENADE_SHAKE_INTENSITY,
 } from "../config.ts";
-import { createHitParticleEntity } from "../entities/hitParticleEntity.ts";
-import { createPickupEntity } from "../entities/pickupEntity.ts";
-import { computeGrenadeBlinkRateHz, rollPickupDrop, type MatchState } from "../state/matchState.ts";
+import { createGrenadeEntity } from "../entities/grenadeEntity.ts";
+import { computeGrenadeBlinkRateHz, type MatchState } from "../state/matchState.ts";
+import { detonateAreaBlast, testBulletAgainstPillar } from "./arenaCollision.ts";
 
 export class GrenadeSystem extends System {
   override readonly systemType = SystemType.Update;
   private readonly grenadeQuery: Query<typeof GrenadeComponent>;
   private readonly enemyQuery: Query<typeof EnemyComponent | typeof HealthComponent>;
+  private readonly propQuery: Query<typeof ArenaPropComponent>;
+  private readonly playerQuery: Query<typeof WeaponComponent | typeof HealthComponent>;
 
   constructor(
     world: World,
     private readonly scene: Scene,
     private readonly state: MatchState,
     private readonly audio: MetalAudioEngine,
+    private readonly input?: InputReader,
   ) {
     super();
     this.grenadeQuery = world.query([GrenadeComponent]);
     this.enemyQuery = world.query([EnemyComponent, HealthComponent]);
+    this.propQuery = world.query([ArenaPropComponent]);
+    this.playerQuery = world.query([WeaponComponent, HealthComponent]);
   }
 
   override onUpdate(elapsedMs: number): void {
@@ -36,9 +44,10 @@ export class GrenadeSystem extends System {
     }
 
     const dtSec = elapsedMs / 1000;
+    const props = this.propQuery.entities.filter((e): e is Actor => e instanceof Actor);
 
     for (const entity of this.grenadeQuery.entities) {
-      if (!(entity instanceof Actor)) {
+      if (!(entity instanceof Actor) || entity.isKilled) {
         continue;
       }
       const grenade = entity;
@@ -61,6 +70,22 @@ export class GrenadeSystem extends System {
         );
       }
 
+      // Bounce off solid amp pillars
+      for (const prop of props) {
+        if (prop.isKilled) continue;
+        const hitNormal = testBulletAgainstPillar(grenade.pos.x, grenade.pos.y, 9, prop);
+        if (hitNormal) {
+          if (hitNormal.nx !== 0) {
+            grenade.vel.x = Math.abs(grenade.vel.x) * hitNormal.nx * 0.65;
+            grenade.pos.x += hitNormal.nx * 4;
+          }
+          if (hitNormal.ny !== 0) {
+            grenade.vel.y = Math.abs(grenade.vel.y) * hitNormal.ny * 0.65;
+            grenade.pos.y += hitNormal.ny * 4;
+          }
+        }
+      }
+
       // Fuse countdown + accelerating blink
       comp.remainingFuseSec -= dtSec;
       const blinkHz = computeGrenadeBlinkRateHz(comp.remainingFuseSec, comp.totalFuseSec);
@@ -71,77 +96,58 @@ export class GrenadeSystem extends System {
       grenade.scale = vec(scale, scale);
 
       if (comp.remainingFuseSec <= 0) {
-        this.detonate(grenade, comp);
+        this.detonate(grenade, comp, props);
       }
     }
   }
 
-  private detonate(grenade: Actor, comp: GrenadeComponent): void {
-    // Area-of-effect damage to all enemies in blast radius
-    for (const enemyEntity of this.enemyQuery.entities) {
-      if (!(enemyEntity instanceof Actor) || enemyEntity.isKilled) {
-        continue;
-      }
-      const enemy = enemyEntity;
-      const health = enemyEntity.get(HealthComponent);
-      const enemyComp = enemyEntity.get(EnemyComponent);
+  private detonate(grenade: Actor, comp: GrenadeComponent, props: readonly Actor[]): void {
+    const enemies = this.enemyQuery.entities.filter((e): e is Actor => e instanceof Actor);
+    const firstPlayer = this.playerQuery.entities[0];
+    const player = firstPlayer instanceof Actor ? firstPlayer : undefined;
 
-      const dist = enemy.pos.distance(grenade.pos);
-      if (dist <= comp.explosionRadius + enemyComp.radius) {
-        if (!health.applyDamage(comp.damage)) {
-          continue;
-        }
+    detonateAreaBlast({
+      scene: this.scene,
+      state: this.state,
+      audio: this.audio,
+      x: grenade.pos.x,
+      y: grenade.pos.y,
+      radius: comp.explosionRadius,
+      damage: comp.damage,
+      ringColorHex: comp.isClusterBomblet ? "#fde047" : "#f97316",
+      enemies,
+      props,
+      player,
+    });
 
-        const pushAngle = Math.atan2(enemy.pos.y - grenade.pos.y, enemy.pos.x - grenade.pos.x);
-        for (let i = 0; i < 6; i += 1) {
-          this.scene.add(
-            createHitParticleEntity({
-              x: enemy.pos.x,
-              y: enemy.pos.y,
-              directionAngle: pushAngle,
-              colorHex: "#fde047",
-              speed: 320,
-              radius: 4,
-              lifetimeSec: 0.35,
-            }),
-          );
-        }
-
-        if (health.isDead) {
-          this.state.score += enemyComp.scoreValue;
-          const drop = rollPickupDrop();
-          if (drop) {
-            this.scene.add(createPickupEntity(drop, enemy.pos.x, enemy.pos.y));
-          }
-          enemy.kill();
-        }
+    // Cluster Bombs Encore Perk: split primary grenade into 3 fast mini-bomblets
+    if (!comp.isClusterBomblet && this.state.hasPerk("cluster_grenades")) {
+      for (let i = 0; i < 3; i += 1) {
+        const angle = (i / 3) * Math.PI * 2 + 0.35;
+        this.scene.add(
+          createGrenadeEntity(grenade.pos.x, grenade.pos.y, angle, {
+            speed: 250,
+            fuseSec: 0.55,
+            explosionRadius: 90,
+            damage: 65,
+            isClusterBomblet: true,
+          }),
+        );
       }
     }
 
-    // Radial explosion burst particles
-    const burstCount = 24;
-    for (let i = 0; i < burstCount; i += 1) {
-      const angle = (i / burstCount) * Math.PI * 2;
-      this.scene.add(
-        createHitParticleEntity({
-          x: grenade.pos.x,
-          y: grenade.pos.y,
-          directionAngle: angle,
-          colorHex: i % 2 === 0 ? "#f97316" : "#fde047",
-          speed: 380,
-          radius: 5.5,
-          lifetimeSec: 0.38,
-        }),
-      );
-    }
-
+    const shakeScale = comp.isClusterBomblet ? 0.55 : 1;
     this.scene.camera.shake(
-      GRENADE_SHAKE_INTENSITY,
-      GRENADE_SHAKE_INTENSITY,
+      GRENADE_SHAKE_INTENSITY * shakeScale,
+      GRENADE_SHAKE_INTENSITY * shakeScale,
       GRENADE_SHAKE_DURATION_MS,
     );
-    this.audio.playGrenadeExplosion();
-    this.state.addIntensity(0.35);
+    this.input?.rumble?.({
+      durationMs: comp.isClusterBomblet ? 110 : 210,
+      weakMagnitude: comp.isClusterBomblet ? 0.5 : 0.85,
+      strongMagnitude: comp.isClusterBomblet ? 0.45 : 0.8,
+    });
+    this.state.addIntensity(comp.isClusterBomblet ? 0.14 : 0.35);
     grenade.kill();
   }
 }

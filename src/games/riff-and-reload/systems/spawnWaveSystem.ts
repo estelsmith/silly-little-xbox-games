@@ -1,29 +1,55 @@
 import { Actor, System, SystemType, vec, type Query, type Scene, type World } from "excalibur";
+import type { MetalAudioEngine } from "../audio/metalAudio.ts";
+import { ArenaPropComponent } from "../components/arenaPropComponent.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
 import { SpawnTelegraphComponent } from "../components/spawnTelegraphComponent.ts";
-import { WAVE_BREATHER_SEC, type EnemyArchetype } from "../config.ts";
+import { WeaponComponent } from "../components/weaponComponent.ts";
+import {
+  ALL_WEAPON_IDS,
+  ARENA_HEIGHT,
+  ARENA_WIDTH,
+  ENEMY_STATS,
+  PYRO_BARREL_SLOTS,
+  WAVE_BREATHER_SEC,
+  WEAPON_STATS,
+  type EnemyArchetype,
+} from "../config.ts";
+import { createPyroBarrelEntity } from "../entities/arenaPropEntity.ts";
 import { createEnemyEntity } from "../entities/enemyEntity.ts";
+import { createFloatingTextEntity } from "../entities/floatingTextEntity.ts";
 import { createSpawnTelegraphEntity } from "../entities/spawnTelegraphEntity.ts";
 import { buildWaveRoster, pickEdgeSpawnPoint, type MatchState } from "../state/matchState.ts";
+
+export interface SpawnWaveCallbacks {
+  readonly audio?: MetalAudioEngine;
+  readonly onOfferEncorePerk?: () => void;
+}
 
 export class SpawnWaveSystem extends System {
   override readonly systemType = SystemType.Update;
   private readonly enemyQuery: Query<typeof EnemyComponent>;
   private readonly telegraphQuery: Query<typeof SpawnTelegraphComponent>;
+  private readonly propQuery: Query<typeof ArenaPropComponent>;
+  private readonly playerQuery: Query<typeof WeaponComponent>;
 
   private pendingSpawns: EnemyArchetype[] = [];
   private spawnIntervalSec = 0.75;
   private spawnTimerSec = 0;
   private waveBreatherTimerSec = 0.8;
+  private waveClearedAnnounced = false;
+  private perkOfferedForWave = 0;
 
   constructor(
     world: World,
     private readonly scene: Scene,
     private readonly state: MatchState,
+    private readonly callbacks: SpawnWaveCallbacks = {},
   ) {
     super();
     this.enemyQuery = world.query([EnemyComponent]);
     this.telegraphQuery = world.query([SpawnTelegraphComponent]);
+    this.propQuery = world.query([ArenaPropComponent]);
+    this.playerQuery = world.query([WeaponComponent]);
   }
 
   reset(): void {
@@ -31,6 +57,8 @@ export class SpawnWaveSystem extends System {
     this.spawnIntervalSec = 0.75;
     this.spawnTimerSec = 0;
     this.waveBreatherTimerSec = 0.8;
+    this.waveClearedAnnounced = false;
+    this.perkOfferedForWave = 0;
   }
 
   jumpToWave(wave: number): void {
@@ -46,7 +74,11 @@ export class SpawnWaveSystem extends System {
     this.spawnIntervalSec = Math.max(0.32, 0.82 - safeWave * 0.05);
     this.spawnTimerSec = 0.05;
     this.waveBreatherTimerSec = WAVE_BREATHER_SEC;
+    this.waveClearedAnnounced = false;
+    this.perkOfferedForWave = safeWave;
     this.state.enemiesRemainingInWave = this.pendingSpawns.length;
+    this.unlockWeaponsForWave(safeWave, false);
+    this.refreshPyroBarrels();
   }
 
   override onUpdate(elapsedMs: number): void {
@@ -58,7 +90,7 @@ export class SpawnWaveSystem extends System {
 
     // 1. Update active edge spawn telegraphs
     for (const entity of this.telegraphQuery.entities) {
-      if (!(entity instanceof Actor)) {
+      if (!(entity instanceof Actor) || entity.isKilled) {
         continue;
       }
       const indicator = entity;
@@ -70,7 +102,13 @@ export class SpawnWaveSystem extends System {
       indicator.scale = vec(pulse, pulse);
 
       if (telegraph.remainingSec <= 0) {
-        this.scene.add(createEnemyEntity(telegraph.archetype, indicator.pos.x, indicator.pos.y));
+        const hpOverride =
+          telegraph.archetype === "boss"
+            ? ENEMY_STATS.boss.hp + Math.max(0, this.state.wave - 5) * 90
+            : undefined;
+        this.scene.add(
+          createEnemyEntity(telegraph.archetype, indicator.pos.x, indicator.pos.y, hpOverride),
+        );
         indicator.kill();
       }
     }
@@ -81,9 +119,12 @@ export class SpawnWaveSystem extends System {
       if (this.spawnTimerSec <= 0) {
         const nextArchetype = this.pendingSpawns.shift();
         if (nextArchetype) {
-          const point = pickEdgeSpawnPoint();
+          const point =
+            nextArchetype === "boss"
+              ? { x: ARENA_WIDTH / 2, y: 120, edge: "top" as const }
+              : pickEdgeSpawnPoint();
           this.scene.add(createSpawnTelegraphEntity(nextArchetype, point.x, point.y));
-          this.state.addIntensity(0.05);
+          this.state.addIntensity(nextArchetype === "boss" ? 0.35 : 0.05);
         }
         this.spawnTimerSec = this.spawnIntervalSec;
       }
@@ -94,6 +135,34 @@ export class SpawnWaveSystem extends System {
     this.state.enemiesRemainingInWave = activeCount + this.pendingSpawns.length;
 
     if (this.state.enemiesRemainingInWave === 0) {
+      // Announce wave clear bonus & offer Encore Perk every 2 waves
+      if (this.state.wave > 0 && !this.waveClearedAnnounced) {
+        this.waveClearedAnnounced = true;
+        const clearBonus = this.state.addScore(this.state.wave * 250, true);
+        this.state.persistRecord();
+        this.callbacks.audio?.playWaveClear();
+        this.scene.add(
+          createFloatingTextEntity(
+            ARENA_WIDTH / 2,
+            ARENA_HEIGHT / 2 - 70,
+            `WAVE ${String(this.state.wave)} CLEAR! +${String(clearBonus)}`,
+            "#4ade80",
+            26,
+            1.4,
+          ),
+        );
+
+        if (
+          this.state.wave % 2 === 0 &&
+          this.perkOfferedForWave < this.state.wave &&
+          this.callbacks.onOfferEncorePerk
+        ) {
+          this.perkOfferedForWave = this.state.wave;
+          this.callbacks.onOfferEncorePerk();
+          return;
+        }
+      }
+
       this.waveBreatherTimerSec -= dtSec;
       if (this.waveBreatherTimerSec <= 0) {
         this.state.wave += 1;
@@ -101,7 +170,71 @@ export class SpawnWaveSystem extends System {
         this.spawnIntervalSec = Math.max(0.32, 0.82 - this.state.wave * 0.05);
         this.spawnTimerSec = 0.2;
         this.waveBreatherTimerSec = WAVE_BREATHER_SEC;
+        this.waveClearedAnnounced = false;
         this.state.enemiesRemainingInWave = this.pendingSpawns.length;
+
+        this.unlockWeaponsForWave(this.state.wave, true);
+        this.refreshPyroBarrels();
+
+        if (this.state.wave % 5 === 0) {
+          this.callbacks.audio?.playBossIntro();
+          this.scene.add(
+            createFloatingTextEntity(
+              ARENA_WIDTH / 2,
+              ARENA_HEIGHT / 2 - 90,
+              "BOSS WAVE: THE AMP GOLEM!",
+              "#ef4444",
+              28,
+              1.6,
+            ),
+          );
+        }
+      }
+    }
+  }
+
+  private unlockWeaponsForWave(wave: number, announce: boolean): void {
+    const firstPlayer = this.playerQuery.entities[0];
+    if (!(firstPlayer instanceof Actor)) {
+      return;
+    }
+    const weapon = firstPlayer.get(WeaponComponent);
+    for (const id of ALL_WEAPON_IDS) {
+      const stats = WEAPON_STATS[id];
+      if (wave >= stats.unlockWave && weapon.unlockWeapon(id) && announce && id !== "pistol") {
+        this.scene.add(
+          createFloatingTextEntity(
+            ARENA_WIDTH / 2,
+            ARENA_HEIGHT / 2 - 115,
+            `NEW WEAPON: ${stats.name} (Y / Q)`,
+            stats.colorHex,
+            22,
+            1.6,
+          ),
+        );
+      }
+    }
+  }
+
+  private refreshPyroBarrels(): void {
+    const existingBarrels = this.propQuery.entities.filter(
+      (e): e is Actor =>
+        e instanceof Actor && !e.isKilled && e.get(ArenaPropComponent).kind === "barrel",
+    );
+    const maxBarrels = 3;
+    if (existingBarrels.length >= maxBarrels) {
+      return;
+    }
+
+    for (const slot of PYRO_BARREL_SLOTS) {
+      if (existingBarrels.length >= maxBarrels) {
+        break;
+      }
+      const occupied = existingBarrels.some((b) => b.pos.distance(vec(slot.x, slot.y)) < 40);
+      if (!occupied) {
+        const barrel = createPyroBarrelEntity(slot.x, slot.y);
+        this.scene.add(barrel);
+        existingBarrels.push(barrel);
       }
     }
   }

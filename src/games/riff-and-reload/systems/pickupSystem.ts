@@ -1,9 +1,10 @@
-import { Actor, System, SystemType, vec, type Query, type World } from "excalibur";
+import { Actor, System, SystemType, vec, type Query, type Scene, type World } from "excalibur";
 import type { MetalAudioEngine } from "../audio/metalAudio.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
 import { PickupComponent } from "../components/pickupComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
-import { PICKUP_COLLECT_RADIUS, PICKUP_HEALTH_AMOUNT } from "../config.ts";
+import { PICKUP_COLLECT_RADIUS, PICKUP_HEALTH_AMOUNT, WEAPON_STATS } from "../config.ts";
+import { createFloatingTextEntity } from "../entities/floatingTextEntity.ts";
 import type { MatchState } from "../state/matchState.ts";
 
 export class PickupSystem extends System {
@@ -15,6 +16,7 @@ export class PickupSystem extends System {
     world: World,
     private readonly state: MatchState,
     private readonly audio: MetalAudioEngine,
+    private readonly scene?: Scene,
   ) {
     super();
     this.pickupQuery = world.query([PickupComponent]);
@@ -33,7 +35,7 @@ export class PickupSystem extends System {
     const playerWeapon = player?.get(WeaponComponent);
 
     for (const entity of this.pickupQuery.entities) {
-      if (!(entity instanceof Actor)) {
+      if (!(entity instanceof Actor) || entity.isKilled) {
         continue;
       }
       const pickup = entity;
@@ -55,12 +57,67 @@ export class PickupSystem extends System {
         playerWeapon &&
         pickup.pos.distance(player.pos) <= PICKUP_COLLECT_RADIUS
       ) {
-        const collected =
-          comp.kind === "health"
-            ? playerHealth.heal(PICKUP_HEALTH_AMOUNT) > 0
-            : playerWeapon.addGrenade(1);
-        if (collected) {
-          this.audio.playPickup();
+        if (comp.kind === "health") {
+          const healed = playerHealth.heal(PICKUP_HEALTH_AMOUNT);
+          if (healed > 0) {
+            this.audio.playPickup();
+            this.scene?.add(
+              createFloatingTextEntity(
+                pickup.pos.x,
+                pickup.pos.y - 16,
+                `+${String(healed)} HP`,
+                "#4ade80",
+                17,
+              ),
+            );
+            pickup.kill();
+          }
+        } else if (comp.kind === "grenade") {
+          if (playerWeapon.addGrenade(1)) {
+            this.audio.playPickup();
+            this.scene?.add(
+              createFloatingTextEntity(
+                pickup.pos.x,
+                pickup.pos.y - 16,
+                "+1 GRENADE",
+                "#fde047",
+                17,
+              ),
+            );
+            pickup.kill();
+          }
+        } else {
+          // Weapon crate: unlock next locked weapon or grant Amped Overcharge magazine!
+          const newlyUnlocked = playerWeapon.unlockNextLockedWeapon();
+          if (newlyUnlocked) {
+            playerWeapon.setWeapon(newlyUnlocked);
+            this.audio.playReloadPerfect();
+            this.scene?.add(
+              createFloatingTextEntity(
+                pickup.pos.x,
+                pickup.pos.y - 22,
+                `UNLOCKED ${WEAPON_STATS[newlyUnlocked].name}!`,
+                WEAPON_STATS[newlyUnlocked].colorHex,
+                19,
+                1.1,
+              ),
+            );
+          } else {
+            playerWeapon.currentAmmo = playerWeapon.maxAmmo;
+            playerWeapon.ampedRoundsRemaining = playerWeapon.maxAmmo;
+            this.state.addOverdriveCharge(0.25);
+            this.audio.playReloadPerfect();
+            this.scene?.add(
+              createFloatingTextEntity(
+                pickup.pos.x,
+                pickup.pos.y - 20,
+                "AMPED MAG + CHARGE!",
+                "#67e8f9",
+                18,
+                1.0,
+              ),
+            );
+          }
           pickup.kill();
         }
       }

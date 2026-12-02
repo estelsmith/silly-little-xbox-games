@@ -10,13 +10,19 @@ import {
   type Scene,
 } from "excalibur";
 import { createUiButton, createUiLabel, type UiButtonHandle } from "../../../shared/ui.ts";
+import type { WeaponComponent } from "../components/weaponComponent.ts";
 import { ARENA_HEIGHT, ARENA_WIDTH, MAX_GRENADES, PLAYER_MAX_HP } from "../config.ts";
 import type { MatchState } from "../state/matchState.ts";
+import type { EncorePerkDefinition } from "../state/perks.ts";
 
 const HP_BAR_WIDTH = 220;
 const HP_BAR_HEIGHT = 18;
-const INTENSITY_BAR_WIDTH = 160;
+const INTENSITY_BAR_WIDTH = 180;
 const INTENSITY_BAR_HEIGHT = 10;
+const AMP_BAR_WIDTH = 180;
+const AMP_BAR_HEIGHT = 7;
+const BOSS_BAR_WIDTH = 440;
+const BOSS_BAR_HEIGHT = 16;
 
 const COLOR_BAR_BG = Color.fromHex("#1e293b");
 const COLOR_BAR_BORDER = Color.fromHex("#475569");
@@ -29,50 +35,95 @@ const COLOR_INTENSITY_BG = Color.fromHex("#1e1b2e");
 const COLOR_INTENSITY_LOW = Color.fromHex("#38bdf8");
 const COLOR_INTENSITY_MID = Color.fromHex("#f97316");
 const COLOR_INTENSITY_HIGH = Color.fromHex("#ef4444");
+const COLOR_INTENSITY_OVERDRIVE = Color.fromHex("#fde047");
+const COLOR_AMP_CHARGING = Color.fromHex("#a855f7");
+const COLOR_AMP_READY = Color.fromHex("#e879f9");
+const COLOR_BOSS_FILL = Color.fromHex("#dc2626");
+const COLOR_BOSS_STROKE = Color.fromHex("#facc15");
 const COLOR_SCORE = Color.fromHex("#fde047");
+const COLOR_COMBO = Color.fromHex("#fb923c");
 const COLOR_MUTED = Color.fromHex("#94a3b8");
 const COLOR_HINT = Color.fromHex("#cbd5e1");
-const COLOR_OVERLAY = Color.fromRGB(8, 10, 16, 0.78);
+const COLOR_OVERLAY = Color.fromRGB(8, 10, 16, 0.82);
 const COLOR_BTN_PRIMARY = Color.fromHex("#15803d");
 const COLOR_BTN_PRIMARY_STROKE = Color.fromHex("#4ade80");
 const COLOR_BTN_SECONDARY = Color.fromHex("#334155");
 const COLOR_BTN_SECONDARY_STROKE = Color.fromHex("#94a3b8");
+const COLOR_PERK_BG = Color.fromHex("#181825");
+const COLOR_PERK_BG_FOCUSED = Color.fromHex("#2e1065");
+const COLOR_PERK_BORDER = Color.fromHex("#475569");
+const COLOR_PERK_BORDER_FOCUSED = Color.fromHex("#fde047");
+const COLOR_WEAPON_DEFAULT = Color.fromHex("#e2e8f0");
+const COLOR_WEAPON_AMPED = Color.fromHex("#fde047");
+const COLOR_WEAPON_RELOAD = Color.fromHex("#38bdf8");
 
 export interface ArenaHudCallbacks {
   readonly onPrimaryAction?: () => void;
   readonly onReturnToLauncher?: () => void;
+  readonly onSelectPerk?: (index: number) => void;
 }
 
-type OverlayMode = "none" | "paused" | "gameover";
+type OverlayMode = "none" | "paused" | "gameover" | "perk";
+
+interface PerkCardHandle {
+  readonly actor: Actor;
+  readonly box: Rectangle;
+  readonly title: Label;
+  readonly subtitle: Label;
+}
 
 export class ArenaHud {
   private readonly hpFill: Rectangle;
   private readonly hpText: Label;
-  private readonly grenadeIcons: Circle[] = [];
+  private readonly grenadeSlots: { readonly actor: Actor; readonly icon: Circle }[] = [];
+  private readonly weaponLabel: Label;
   private readonly waveLabel: Label;
-  private readonly scoreLabel: Label;
   private readonly intensityFill: Rectangle;
+  private readonly ampFill: Rectangle;
+  private readonly statusBadge: Label;
+  private readonly scoreLabel: Label;
+  private readonly bestLabel: Label;
+  private readonly comboLabel: Label;
+
+  private readonly bossBarBg: Actor;
+  private readonly bossBarFillActor: Actor;
+  private readonly bossBarFill: Rectangle;
+  private readonly bossLabel: Label;
+
   private readonly overlayBackdrop: Actor;
   private readonly overlayTitle: Label;
   private readonly overlayHint: Label;
   private readonly primaryButton: UiButtonHandle;
   private readonly launcherButton: UiButtonHandle;
+  private readonly perkCards: PerkCardHandle[] = [];
 
   private lastHpWidth = -1;
   private lastHpColor: Color | null = null;
-  private lastHpDisplay = -1;
+  private lastHpDisplay = "";
   private lastGrenades = -1;
+  private lastMaxGrenades = -1;
+  private lastWeaponText = "";
+  private lastWeaponColor: Color | null = null;
   private lastWave = -1;
   private lastScore = -1;
+  private lastBest = -1;
+  private lastComboText = "";
   private lastIntensityWidth = -1;
   private lastIntensityColor: Color | null = null;
+  private lastAmpWidth = -1;
+  private lastAmpColor: Color | null = null;
+  private lastStatusBadge = "";
+  private lastBossVisible = false;
+  private lastBossWidth = -1;
   private lastOverlayMode: OverlayMode = "none";
   private lastGameOverScore = -1;
+  private lastPerkIndex = -1;
+  private lastPerkSignature = "";
 
   constructor(scene: Scene, callbacks: ArenaHudCallbacks = {}) {
     // Health Bar (Top-Left)
     const hpBg = new Actor({
-      pos: vec(140, 30),
+      pos: vec(140, 28),
       width: HP_BAR_WIDTH,
       height: HP_BAR_HEIGHT,
       z: 50,
@@ -94,7 +145,7 @@ export class ArenaHud {
       color: COLOR_HP_HIGH,
     });
     const hpFillActor = new Actor({
-      pos: vec(30, 30),
+      pos: vec(30, 28),
       anchor: vec(0, 0.5),
       z: 51,
     });
@@ -103,7 +154,7 @@ export class ArenaHud {
 
     this.hpText = createUiLabel({
       text: `HP ${String(PLAYER_MAX_HP)}`,
-      pos: vec(264, 30),
+      pos: vec(264, 28),
       z: 51,
       size: 18,
       bold: true,
@@ -112,10 +163,10 @@ export class ArenaHud {
     });
     scene.add(this.hpText);
 
-    // 3 Grenade Slots (Below HP Bar)
+    // Grenade Slots (up to MAX_GRENADES + 1 with Mega Pyro perk)
     const grenadeTitle = createUiLabel({
       text: "GRENADES",
-      pos: vec(30, 59),
+      pos: vec(48, 58),
       z: 51,
       size: 13,
       bold: true,
@@ -124,26 +175,39 @@ export class ArenaHud {
     });
     scene.add(grenadeTitle);
 
-    for (let i = 0; i < MAX_GRENADES; i += 1) {
+    for (let i = 0; i < MAX_GRENADES + 1; i += 1) {
       const icon = new Circle({
-        radius: 9,
+        radius: 8.5,
         color: COLOR_GRENADE_FILLED,
         strokeColor: COLOR_GRENADE_FILLED_STROKE,
         lineWidth: 2,
       });
       const slot = new Actor({
-        pos: vec(122 + i * 28, 59),
+        pos: vec(140 + i * 26, 58),
         z: 51,
       });
       slot.graphics.use(icon);
-      this.grenadeIcons.push(icon);
+      slot.graphics.isVisible = i < MAX_GRENADES;
+      this.grenadeSlots.push({ actor: slot, icon });
       scene.add(slot);
     }
 
-    // Wave & Metal Intensity Meter (Top-Center)
+    // Active Weapon & Magazine Readout (Below Grenades)
+    this.weaponLabel = createUiLabel({
+      text: "HEAVY PISTOL  12/12",
+      pos: vec(48, 84),
+      z: 51,
+      size: 15,
+      bold: true,
+      color: COLOR_WEAPON_DEFAULT,
+      baseAlign: BaseAlign.Middle,
+    });
+    scene.add(this.weaponLabel);
+
+    // Wave, Shred Intensity & Amp Blast Meter (Top-Center)
     this.waveLabel = createUiLabel({
       text: "GET READY",
-      pos: vec(ARENA_WIDTH / 2, 22),
+      pos: vec(ARENA_WIDTH / 2, 20),
       z: 51,
       size: 26,
       bold: true,
@@ -154,7 +218,7 @@ export class ArenaHud {
     scene.add(this.waveLabel);
 
     const intensityBg = new Actor({
-      pos: vec(ARENA_WIDTH / 2, 48),
+      pos: vec(ARENA_WIDTH / 2, 44),
       width: INTENSITY_BAR_WIDTH,
       height: INTENSITY_BAR_HEIGHT,
       z: 50,
@@ -176,14 +240,57 @@ export class ArenaHud {
       color: COLOR_INTENSITY_LOW,
     });
     const intensityActor = new Actor({
-      pos: vec(ARENA_WIDTH / 2 - INTENSITY_BAR_WIDTH / 2, 48),
+      pos: vec(ARENA_WIDTH / 2 - INTENSITY_BAR_WIDTH / 2, 44),
       anchor: vec(0, 0.5),
       z: 51,
     });
     intensityActor.graphics.use(this.intensityFill);
     scene.add(intensityActor);
 
-    // Score (Top-Right)
+    // Amp Shockwave Charge Bar
+    const ampBg = new Actor({
+      pos: vec(ARENA_WIDTH / 2, 58),
+      width: AMP_BAR_WIDTH,
+      height: AMP_BAR_HEIGHT,
+      z: 50,
+    });
+    ampBg.graphics.use(
+      new Rectangle({
+        width: AMP_BAR_WIDTH,
+        height: AMP_BAR_HEIGHT,
+        color: COLOR_INTENSITY_BG,
+        strokeColor: COLOR_BAR_BORDER,
+        lineWidth: 1,
+      }),
+    );
+    scene.add(ampBg);
+
+    this.ampFill = new Rectangle({
+      width: 2,
+      height: AMP_BAR_HEIGHT - 2,
+      color: COLOR_AMP_CHARGING,
+    });
+    const ampActor = new Actor({
+      pos: vec(ARENA_WIDTH / 2 - AMP_BAR_WIDTH / 2, 58),
+      anchor: vec(0, 0.5),
+      z: 51,
+    });
+    ampActor.graphics.use(this.ampFill);
+    scene.add(ampActor);
+
+    this.statusBadge = createUiLabel({
+      text: "",
+      pos: vec(ARENA_WIDTH / 2, 76),
+      z: 51,
+      size: 14,
+      bold: true,
+      color: COLOR_AMP_READY,
+      textAlign: TextAlign.Center,
+      baseAlign: BaseAlign.Middle,
+    });
+    scene.add(this.statusBadge);
+
+    // Score, Best Score & Combo Multiplier (Top-Right)
     this.scoreLabel = createUiLabel({
       text: "SCORE 0 ",
       pos: vec(ARENA_WIDTH - 30, 22),
@@ -196,19 +303,89 @@ export class ArenaHud {
     });
     scene.add(this.scoreLabel);
 
-    // Controls hint (Bottom-Center)
-    const controlsHint = createUiLabel({
-      text: "L-Stick/WASD: Move  |  R-Stick/Mouse: Aim  |  RT/LMB: Pistol  |  LT/RMB/Space: Grenade  |  Menu/Esc: Pause",
-      pos: vec(ARENA_WIDTH / 2, ARENA_HEIGHT - 18),
+    this.bestLabel = createUiLabel({
+      text: "BEST 0 ",
+      pos: vec(ARENA_WIDTH - 30, 46),
       z: 51,
       size: 14,
+      bold: true,
+      color: COLOR_MUTED,
+      textAlign: TextAlign.Right,
+      baseAlign: BaseAlign.Middle,
+    });
+    scene.add(this.bestLabel);
+
+    this.comboLabel = createUiLabel({
+      text: "",
+      pos: vec(ARENA_WIDTH - 30, 70),
+      z: 51,
+      size: 18,
+      bold: true,
+      color: COLOR_COMBO,
+      textAlign: TextAlign.Right,
+      baseAlign: BaseAlign.Middle,
+    });
+    scene.add(this.comboLabel);
+
+    // Boss HP Bar (Bottom-Center, above Controls Hint — hidden unless Boss is active)
+    this.bossBarBg = new Actor({
+      pos: vec(ARENA_WIDTH / 2, ARENA_HEIGHT - 54),
+      width: BOSS_BAR_WIDTH,
+      height: BOSS_BAR_HEIGHT,
+      z: 50,
+    });
+    this.bossBarBg.graphics.use(
+      new Rectangle({
+        width: BOSS_BAR_WIDTH,
+        height: BOSS_BAR_HEIGHT,
+        color: COLOR_BAR_BG,
+        strokeColor: COLOR_BOSS_STROKE,
+        lineWidth: 2,
+      }),
+    );
+    this.bossBarBg.graphics.isVisible = false;
+    scene.add(this.bossBarBg);
+
+    this.bossBarFill = new Rectangle({
+      width: BOSS_BAR_WIDTH - 4,
+      height: BOSS_BAR_HEIGHT - 4,
+      color: COLOR_BOSS_FILL,
+    });
+    this.bossBarFillActor = new Actor({
+      pos: vec(ARENA_WIDTH / 2 - (BOSS_BAR_WIDTH - 4) / 2, ARENA_HEIGHT - 54),
+      anchor: vec(0, 0.5),
+      z: 51,
+    });
+    this.bossBarFillActor.graphics.use(this.bossBarFill);
+    this.bossBarFillActor.graphics.isVisible = false;
+    scene.add(this.bossBarFillActor);
+
+    this.bossLabel = createUiLabel({
+      text: "THE AMP GOLEM",
+      pos: vec(ARENA_WIDTH / 2, ARENA_HEIGHT - 74),
+      z: 51,
+      size: 16,
+      bold: true,
+      color: COLOR_BOSS_STROKE,
+      textAlign: TextAlign.Center,
+      baseAlign: BaseAlign.Middle,
+    });
+    this.bossLabel.graphics.isVisible = false;
+    scene.add(this.bossLabel);
+
+    // Controls hint (Bottom-Center)
+    const controlsHint = createUiLabel({
+      text: "L-Stick/WASD: Move | R-Stick/Mouse: Aim | RT/LMB: Fire | X/R: Reload | LB/Shift: Dash | Y/Q: Swap | LT/RMB: Grenade | RB/F: Blast",
+      pos: vec(ARENA_WIDTH / 2, ARENA_HEIGHT - 16),
+      z: 51,
+      size: 13,
       color: COLOR_MUTED,
       textAlign: TextAlign.Center,
       baseAlign: BaseAlign.Middle,
     });
     scene.add(controlsHint);
 
-    // Pause / Game Over Overlay (hidden by default)
+    // Pause / Game Over / Encore Perk Overlay (hidden by default)
     this.overlayBackdrop = new Actor({
       pos: vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2),
       width: ARENA_WIDTH,
@@ -227,6 +404,7 @@ export class ArenaHud {
       bold: true,
       color: Color.White,
       textAlign: TextAlign.Center,
+      baseAlign: BaseAlign.Middle,
     });
     this.overlayTitle.graphics.isVisible = false;
     scene.add(this.overlayTitle);
@@ -238,11 +416,12 @@ export class ArenaHud {
       size: 22,
       color: COLOR_HINT,
       textAlign: TextAlign.Center,
+      baseAlign: BaseAlign.Middle,
     });
     this.overlayHint.graphics.isVisible = false;
     scene.add(this.overlayHint);
 
-    // Clickable overlay buttons for mouse play (matched pointerdown -> pointerup)
+    // Clickable overlay buttons for Pause / Game Over
     this.primaryButton = createUiButton({
       text: "Resume",
       pos: vec(ARENA_WIDTH / 2 - 140, ARENA_HEIGHT / 2 + 82),
@@ -253,7 +432,7 @@ export class ArenaHud {
       lineWidth: 3,
       fontSize: 22,
       z: 92,
-      isEnabled: () => this.lastOverlayMode !== "none",
+      isEnabled: () => this.lastOverlayMode === "paused" || this.lastOverlayMode === "gameover",
       onClick: () => {
         callbacks.onPrimaryAction?.();
       },
@@ -271,20 +450,92 @@ export class ArenaHud {
       lineWidth: 3,
       fontSize: 22,
       z: 92,
-      isEnabled: () => this.lastOverlayMode !== "none",
+      isEnabled: () => this.lastOverlayMode === "paused" || this.lastOverlayMode === "gameover",
       onClick: () => {
         callbacks.onReturnToLauncher?.();
       },
     });
     this.launcherButton.setVisible(false);
     scene.add(this.launcherButton.actor);
+
+    // 3 Selectable Encore Perk Cards (shown only when overlayMode === "perk")
+    const cardSpacing = 348;
+    for (let i = 0; i < 3; i += 1) {
+      const cardX = ARENA_WIDTH / 2 + (i - 1) * cardSpacing;
+      const cardY = ARENA_HEIGHT / 2 + 65;
+      const cardActor = new Actor({
+        pos: vec(cardX, cardY),
+        width: 322,
+        height: 170,
+        z: 92,
+      });
+      const cardBox = new Rectangle({
+        width: 322,
+        height: 170,
+        color: COLOR_PERK_BG,
+        strokeColor: COLOR_PERK_BORDER,
+        lineWidth: 3,
+      });
+      cardActor.graphics.use(cardBox);
+      cardActor.graphics.isVisible = false;
+
+      const cardTitle = createUiLabel({
+        text: "",
+        pos: vec(0, -32),
+        z: 93,
+        size: 22,
+        bold: true,
+        color: COLOR_SCORE,
+        textAlign: TextAlign.Center,
+        baseAlign: BaseAlign.Middle,
+      });
+      cardTitle.graphics.isVisible = false;
+      cardActor.addChild(cardTitle);
+
+      const cardSub = createUiLabel({
+        text: "",
+        pos: vec(0, 18),
+        z: 93,
+        size: 16,
+        color: Color.White,
+        textAlign: TextAlign.Center,
+        baseAlign: BaseAlign.Middle,
+      });
+      cardSub.graphics.isVisible = false;
+      cardActor.addChild(cardSub);
+
+      let pressedInside = false;
+      cardActor.on("pointerdown", () => {
+        if (this.lastOverlayMode === "perk") {
+          pressedInside = true;
+        }
+      });
+      cardActor.on("pointerleave", () => {
+        pressedInside = false;
+      });
+      cardActor.on("pointerup", () => {
+        if (pressedInside && this.lastOverlayMode === "perk") {
+          pressedInside = false;
+          callbacks.onSelectPerk?.(i);
+        }
+      });
+
+      this.perkCards.push({
+        actor: cardActor,
+        box: cardBox,
+        title: cardTitle,
+        subtitle: cardSub,
+      });
+      scene.add(cardActor);
+    }
   }
 
-  sync(hp: number, grenades: number, state: MatchState): void {
-    const ratio = Math.max(0, Math.min(1, hp / PLAYER_MAX_HP));
+  sync(hp: number, maxHp: number, weapon: WeaponComponent, state: MatchState): void {
+    const safeMaxHp = Math.max(1, maxHp);
+    const ratio = Math.max(0, Math.min(1, hp / safeMaxHp));
     const hpWidth = Math.max(1, Math.round(HP_BAR_WIDTH * ratio));
     const hpColor = ratio > 0.5 ? COLOR_HP_HIGH : ratio > 0.25 ? COLOR_HP_MID : COLOR_HP_LOW;
-    const hpDisplay = Math.ceil(hp);
+    const hpDisplay = `HP ${String(Math.ceil(hp))}${safeMaxHp > PLAYER_MAX_HP ? `/${String(safeMaxHp)}` : ""}`;
 
     if (hpWidth !== this.lastHpWidth) {
       this.lastHpWidth = hpWidth;
@@ -296,18 +547,40 @@ export class ArenaHud {
     }
     if (hpDisplay !== this.lastHpDisplay) {
       this.lastHpDisplay = hpDisplay;
-      this.hpText.text = `HP ${String(hpDisplay)}`;
+      this.hpText.text = hpDisplay;
     }
 
-    if (grenades !== this.lastGrenades) {
-      this.lastGrenades = grenades;
-      for (let i = 0; i < this.grenadeIcons.length; i += 1) {
-        const icon = this.grenadeIcons[i];
-        if (!icon) continue;
-        const filled = i < grenades;
-        icon.color = filled ? COLOR_GRENADE_FILLED : COLOR_BAR_BG;
-        icon.strokeColor = filled ? COLOR_GRENADE_FILLED_STROKE : COLOR_BAR_BORDER;
+    if (weapon.grenades !== this.lastGrenades || weapon.maxGrenades !== this.lastMaxGrenades) {
+      this.lastGrenades = weapon.grenades;
+      this.lastMaxGrenades = weapon.maxGrenades;
+      for (let i = 0; i < this.grenadeSlots.length; i += 1) {
+        const slot = this.grenadeSlots[i];
+        if (!slot) continue;
+        slot.actor.graphics.isVisible = i < weapon.maxGrenades;
+        const filled = i < weapon.grenades;
+        slot.icon.color = filled ? COLOR_GRENADE_FILLED : COLOR_BAR_BG;
+        slot.icon.strokeColor = filled ? COLOR_GRENADE_FILLED_STROKE : COLOR_BAR_BORDER;
       }
+    }
+
+    const ammoStatus = weapon.isReloading
+      ? weapon.reloadJammed
+        ? "JAMMED..."
+        : "RELOADING [X/R]"
+      : `${String(weapon.currentAmmo)}/${String(weapon.maxAmmo)}${weapon.isAmped ? " AMPED!" : ""}`;
+    const weaponText = `${weapon.stats.name}  ${ammoStatus}`;
+    const weaponColor = weapon.isAmped
+      ? COLOR_WEAPON_AMPED
+      : weapon.isReloading
+        ? COLOR_WEAPON_RELOAD
+        : COLOR_WEAPON_DEFAULT;
+    if (weaponText !== this.lastWeaponText) {
+      this.lastWeaponText = weaponText;
+      this.weaponLabel.text = weaponText;
+    }
+    if (weaponColor !== this.lastWeaponColor) {
+      this.lastWeaponColor = weaponColor;
+      this.weaponLabel.color = weaponColor;
     }
 
     if (state.wave !== this.lastWave) {
@@ -319,15 +592,26 @@ export class ArenaHud {
       this.lastScore = state.score;
       this.scoreLabel.text = `SCORE ${String(state.score)} `;
     }
+    if (state.bestScore !== this.lastBest) {
+      this.lastBest = state.bestScore;
+      this.bestLabel.text = `BEST ${String(state.bestScore)} `;
+    }
+
+    const comboText =
+      state.combo >= 2 ? `${String(state.comboMultiplier)}x COMBO (${String(state.combo)}) ` : "";
+    if (comboText !== this.lastComboText) {
+      this.lastComboText = comboText;
+      this.comboLabel.text = comboText;
+    }
 
     const intensityWidth = Math.max(2, Math.round(INTENSITY_BAR_WIDTH * state.intensity));
-    const intensityColor =
-      state.intensity >= 0.65
+    const intensityColor = state.isOverdrive
+      ? COLOR_INTENSITY_OVERDRIVE
+      : state.intensity >= 0.65
         ? COLOR_INTENSITY_HIGH
         : state.intensity >= 0.28
           ? COLOR_INTENSITY_MID
           : COLOR_INTENSITY_LOW;
-
     if (intensityWidth !== this.lastIntensityWidth) {
       this.lastIntensityWidth = intensityWidth;
       this.intensityFill.width = intensityWidth;
@@ -337,34 +621,123 @@ export class ArenaHud {
       this.intensityFill.color = intensityColor;
     }
 
+    const ampWidth = Math.max(2, Math.round(AMP_BAR_WIDTH * state.overdriveCharge));
+    const ampColor = state.isAmpBlastReady ? COLOR_AMP_READY : COLOR_AMP_CHARGING;
+    if (ampWidth !== this.lastAmpWidth) {
+      this.lastAmpWidth = ampWidth;
+      this.ampFill.width = ampWidth;
+    }
+    if (ampColor !== this.lastAmpColor) {
+      this.lastAmpColor = ampColor;
+      this.ampFill.color = ampColor;
+    }
+
+    const badgeText = state.isAmpBlastReady
+      ? "RB / F: AMP BLAST READY!"
+      : state.isOverdrive
+        ? "OVERDRIVE SHRED!"
+        : "";
+    if (badgeText !== this.lastStatusBadge) {
+      this.lastStatusBadge = badgeText;
+      this.statusBadge.text = badgeText;
+      this.statusBadge.color = state.isAmpBlastReady ? COLOR_AMP_READY : COLOR_SCORE;
+    }
+
+    // Boss HP Bar sync
+    const showBoss = state.bossMaxHp > 0 && state.bossHp > 0;
+    if (showBoss !== this.lastBossVisible) {
+      this.lastBossVisible = showBoss;
+      this.bossBarBg.graphics.isVisible = showBoss;
+      this.bossBarFillActor.graphics.isVisible = showBoss;
+      this.bossLabel.graphics.isVisible = showBoss;
+    }
+    if (showBoss) {
+      const bossWidth = Math.max(
+        2,
+        Math.round((BOSS_BAR_WIDTH - 4) * Math.max(0, Math.min(1, state.bossHp / state.bossMaxHp))),
+      );
+      if (bossWidth !== this.lastBossWidth) {
+        this.lastBossWidth = bossWidth;
+        this.bossBarFill.width = bossWidth;
+      }
+    }
+
+    // Overlays: Game Over > Paused > Encore Perk Picker > None
     const overlayMode: OverlayMode = state.isGameOver
       ? "gameover"
       : state.isPaused
         ? "paused"
-        : "none";
+        : state.isChoosingPerk
+          ? "perk"
+          : "none";
+
+    const perkSig = state.perkChoices.map((p) => p.id).join(",");
 
     if (
       overlayMode !== this.lastOverlayMode ||
-      (overlayMode === "gameover" && state.score !== this.lastGameOverScore)
+      (overlayMode === "gameover" && state.score !== this.lastGameOverScore) ||
+      (overlayMode === "perk" &&
+        (state.selectedPerkIndex !== this.lastPerkIndex || perkSig !== this.lastPerkSignature))
     ) {
       this.lastOverlayMode = overlayMode;
       const showOverlay = overlayMode !== "none";
+      const showStdButtons = overlayMode === "paused" || overlayMode === "gameover";
+      const showPerkCards = overlayMode === "perk";
+
       this.overlayBackdrop.graphics.isVisible = showOverlay;
       this.overlayTitle.graphics.isVisible = showOverlay;
       this.overlayHint.graphics.isVisible = showOverlay;
-      this.primaryButton.setVisible(showOverlay);
-      this.launcherButton.setVisible(showOverlay);
+      this.primaryButton.setVisible(showStdButtons);
+      this.launcherButton.setVisible(showStdButtons);
 
       if (overlayMode === "gameover") {
         this.lastGameOverScore = state.score;
+        this.overlayTitle.pos = vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2 - 72);
+        this.overlayHint.pos = vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2 - 4);
         this.overlayTitle.text = "GAME OVER";
-        this.overlayHint.text = `Final Score: ${String(state.score)}   |   A / Enter: Retry   |   B / Backspace / Esc: Launcher`;
+        this.overlayHint.text = `Score: ${String(state.score)}  (Best: ${String(state.bestScore)})   |   A / Enter: Retry   |   B / Esc: Launcher`;
         this.primaryButton.label.text = "Retry";
       } else if (overlayMode === "paused") {
+        this.overlayTitle.pos = vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2 - 72);
+        this.overlayHint.pos = vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2 - 4);
         this.overlayTitle.text = "PAUSED";
         this.overlayHint.text =
           "A / Enter / Menu / Esc: Resume   |   B / Backspace: Return to Launcher";
         this.primaryButton.label.text = "Resume";
+      } else if (overlayMode === "perk") {
+        this.lastPerkIndex = state.selectedPerkIndex;
+        this.lastPerkSignature = perkSig;
+        this.overlayTitle.pos = vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2 - 155);
+        this.overlayHint.pos = vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2 - 92);
+        this.overlayTitle.text = "ENCORE UPGRADE";
+        this.overlayHint.text = "Choose a perk:  Left / Right + A / Enter   or   Click a Card";
+      }
+
+      this.syncPerkCards(showPerkCards, state.perkChoices, state.selectedPerkIndex);
+    }
+  }
+
+  private syncPerkCards(
+    visible: boolean,
+    choices: readonly EncorePerkDefinition[],
+    selectedIndex: number,
+  ): void {
+    for (let i = 0; i < this.perkCards.length; i += 1) {
+      const card = this.perkCards[i];
+      if (!card) continue;
+      const def = choices[i];
+      const show = visible && def !== undefined;
+      card.actor.graphics.isVisible = show;
+      card.title.graphics.isVisible = show;
+      card.subtitle.graphics.isVisible = show;
+      if (show) {
+        const focused = i === selectedIndex;
+        card.box.color = focused ? COLOR_PERK_BG_FOCUSED : COLOR_PERK_BG;
+        card.box.strokeColor = focused ? COLOR_PERK_BORDER_FOCUSED : COLOR_PERK_BORDER;
+        card.box.lineWidth = focused ? 4 : 2.5;
+        card.title.text = def.title;
+        card.title.color = Color.fromHex(def.accentHex);
+        card.subtitle.text = def.subtitle;
       }
     }
   }
