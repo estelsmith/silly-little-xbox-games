@@ -1,7 +1,6 @@
 import {
   BOSS_ARRANGEMENT,
   NOTE_A2,
-  NOTE_AB2,
   NOTE_D2,
   NOTE_F2,
   STANDARD_ARRANGEMENT,
@@ -669,15 +668,16 @@ export class MetalAudioEngine {
       ctx,
       now,
       0.075,
-      amped ? 2400 : 1950,
-      amped ? 0.62 : 0.52,
+      amped ? 2500 : 1950,
+      amped ? 0.58 : 0.52,
       "bandpass",
       0.9,
     );
     this.triggerSfxNoise(ctx, now, 0.032, 4200, 0.3, "highpass");
-    this.triggerSfxTone(ctx, now, "sine", 190, 48, 0.095, amped ? 0.54 : 0.45);
+    this.triggerSfxTone(ctx, now, "sine", 190, 48, 0.095, amped ? 0.5 : 0.45);
     if (amped) {
-      this.playSample(ctx, "gtr_chug_d2", this.sfxBus, now, 0.34, 2.0, 0.11);
+      // Subtle crisp harmonic ping for Power-Chord rounds (never fights the guitar track)
+      this.triggerSfxTone(ctx, now, "triangle", 1180, 620, 0.07, 0.18);
     }
   }
 
@@ -685,12 +685,12 @@ export class MetalAudioEngine {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    this.duckMusicForBigSfx(now, 0.72, 0.18);
-    this.triggerSfxNoise(ctx, now, 0.22, 950, 0.78, "lowpass");
-    this.triggerSfxNoise(ctx, now, 0.11, 2400, 0.56, "bandpass", 0.8);
-    this.triggerSfxTone(ctx, now, "sine", 145, 30, 0.17, 0.68);
+    this.duckMusicForBigSfx(now, 0.88, 0.14);
+    this.triggerSfxNoise(ctx, now, 0.22, 950, 0.72, "lowpass");
+    this.triggerSfxNoise(ctx, now, 0.11, 2400, 0.52, "bandpass", 0.8);
+    this.triggerSfxTone(ctx, now, "sine", 145, 32, 0.17, 0.62);
     if (amped) {
-      this.playSample(ctx, "gtr_open_d2", this.sfxBus, now, 0.42, 1.0, 0.2);
+      this.triggerSfxTone(ctx, now, "triangle", 980, 420, 0.11, 0.2);
     }
   }
 
@@ -706,11 +706,10 @@ export class MetalAudioEngine {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    this.duckMusicForBigSfx(now, 0.68, 0.22);
-    this.triggerSfxNoise(ctx, now, 0.24, 3000, 0.6, "bandpass", 0.8);
-    this.triggerSfxTone(ctx, now, "sawtooth", 780, 75, 0.2, 0.36);
-    this.triggerSfxTone(ctx, now, "sine", 180, 36, 0.22, 0.58);
-    this.playSample(ctx, "gtr_lead_d5", this.sfxBus, now, 0.48, 1.0, 0.26);
+    this.duckMusicForBigSfx(now, 0.86, 0.16);
+    this.triggerSfxNoise(ctx, now, 0.2, 3100, 0.52, "bandpass", 1.0);
+    this.triggerSfxTone(ctx, now, "sawtooth", 840, 120, 0.18, 0.28);
+    this.triggerSfxTone(ctx, now, "sine", 180, 40, 0.2, 0.48);
   }
 
   playDash(): void {
@@ -741,30 +740,29 @@ export class MetalAudioEngine {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    this.duckMusicForBigSfx(now, 0.65, 0.32);
-    this.playSample(ctx, "gtr_open_d2", this.sfxBus, now, 0.56, 1.0, 0.38);
-    this.playSample(ctx, "gtr_lead_d5", this.sfxBus, now, 0.5, 1.0, 0.36);
-    this.playSample(ctx, "drum_crash", this.sfxBus, now, 0.42);
+    // Crisp lock-in bolt click + clean ascending fifth shimmer (no jarring chord slam)
+    this.triggerSfxNoise(ctx, now, 0.055, 3400, 0.38, "bandpass", 1.5);
+    this.triggerSfxTone(ctx, now, "triangle", 587.33, 587.33, 0.11, 0.26);
+    this.triggerSfxTone(ctx, now + 0.055, "triangle", 880, 880, 0.18, 0.28);
   }
 
   playReloadJam(): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    this.triggerSfxTone(ctx, now, "square", 155, 82, 0.1, 0.36);
-    this.triggerSfxNoise(ctx, now, 0.05, 1100, 0.3, "bandpass");
+    this.triggerSfxTone(ctx, now, "square", 155, 82, 0.1, 0.34);
+    this.triggerSfxNoise(ctx, now, 0.05, 1100, 0.28, "bandpass");
   }
 
   playAmpShockwave(): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    this.duckMusicForBigSfx(now, 0.45, 0.45);
-    this.playSample(ctx, "gtr_open_d2", this.sfxBus, now, 0.68, 1.0, 0.55);
-    this.playSample(ctx, "bass_e1", this.sfxBus, now, 0.72, (NOTE_D2 * 0.5) / E1_SAMPLE_HZ, 0.42);
-    this.playSample(ctx, "drum_china", this.sfxBus, now, 0.55);
-    this.triggerSfxNoise(ctx, now, 0.36, 680, 0.55, "lowpass");
-    this.triggerSfxTone(ctx, now, "sine", 115, 28, 0.38, 0.66);
+    // Subtle, deep shockwave pulse + airy energy sweep that blends smoothly with the soundtrack
+    this.duckMusicForBigSfx(now, 0.8, 0.24);
+    this.triggerSfxTone(ctx, now, "sine", 140, 36, 0.32, 0.48);
+    this.triggerSfxTone(ctx, now, "triangle", 420, 95, 0.22, 0.24);
+    this.triggerSfxNoise(ctx, now, 0.26, 950, 0.36, "bandpass", 0.7);
   }
 
   playShieldBlock(): void {
@@ -779,22 +777,22 @@ export class MetalAudioEngine {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    this.duckMusicForBigSfx(now, 0.55, 0.55);
-    this.playSample(ctx, "gtr_open_d2", this.sfxBus, now, 0.54, 1.0, 0.2);
-    this.playSample(ctx, "gtr_open_f2", this.sfxBus, now + 0.14, 0.58, 1.0, 0.2);
-    this.playSample(ctx, "gtr_open_a2", this.sfxBus, now + 0.28, 0.64, 1.0, 0.46);
-    this.playSample(ctx, "drum_crash", this.sfxBus, now + 0.28, 0.48);
+    // Clean, subtle ascending triad chime that sits lightly above the groove
+    this.duckMusicForBigSfx(now, 0.86, 0.3);
+    this.triggerSfxTone(ctx, now, "triangle", 587.33, 587.33, 0.12, 0.24);
+    this.triggerSfxTone(ctx, now + 0.09, "triangle", 698.46, 698.46, 0.12, 0.25);
+    this.triggerSfxTone(ctx, now + 0.18, "triangle", 880.0, 880.0, 0.26, 0.28);
   }
 
   playBossIntro(): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    this.duckMusicForBigSfx(now, 0.48, 0.6);
-    this.playSample(ctx, "gtr_open_d2", this.sfxBus, now, 0.62, 1.0, 0.32);
-    this.playSample(ctx, "gtr_open_a2", this.sfxBus, now + 0.25, 0.68, NOTE_AB2 / NOTE_A2, 0.55);
-    this.playSample(ctx, "bass_e1", this.sfxBus, now, 0.72, (NOTE_D2 * 0.5) / E1_SAMPLE_HZ, 0.42);
-    this.playSample(ctx, "drum_china", this.sfxBus, now, 0.56);
+    // Low tense sub-rumble + metallic warning sweep while the soundtrack enters the Boss Breakdown
+    this.duckMusicForBigSfx(now, 0.82, 0.35);
+    this.triggerSfxTone(ctx, now, "sine", 92, 42, 0.42, 0.42);
+    this.triggerSfxTone(ctx, now, "triangle", 220, 110, 0.36, 0.2);
+    this.triggerSfxNoise(ctx, now, 0.3, 620, 0.26, "bandpass", 1.2);
   }
 
   playEnemyHit(): void {
@@ -826,19 +824,19 @@ export class MetalAudioEngine {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    this.duckMusicForBigSfx(now, 0.5, 0.4);
-    this.triggerSfxNoise(ctx, now, 0.42, 620, 0.82, "lowpass");
-    this.triggerSfxNoise(ctx, now, 0.16, 1800, 0.45, "bandpass");
-    this.triggerSfxTone(ctx, now, "sine", 132, 26, 0.36, 0.78);
+    this.duckMusicForBigSfx(now, 0.78, 0.28);
+    this.triggerSfxNoise(ctx, now, 0.42, 620, 0.78, "lowpass");
+    this.triggerSfxNoise(ctx, now, 0.16, 1800, 0.42, "bandpass");
+    this.triggerSfxTone(ctx, now, "sine", 132, 26, 0.36, 0.72);
   }
 
   playPlayerHit(): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    this.duckMusicForBigSfx(now, 0.52, 0.32);
-    this.triggerSfxTone(ctx, now, "sawtooth", 175, 48, 0.2, 0.6);
-    this.triggerSfxNoise(ctx, now, 0.14, 900, 0.46, "lowpass");
+    this.duckMusicForBigSfx(now, 0.78, 0.22);
+    this.triggerSfxTone(ctx, now, "sawtooth", 175, 48, 0.2, 0.56);
+    this.triggerSfxNoise(ctx, now, 0.14, 900, 0.42, "lowpass");
   }
 
   playPickup(): void {
