@@ -491,10 +491,14 @@ describe("Riff & Reload ECS Systems", () => {
     expect(state.comboMultiplier).toBe(2);
     expect(state.overdriveCharge).toBeGreaterThan(0);
 
-    // Encore perk choices return 3 unique definitions
+    // Encore perk choices return 3 unique definitions and lockout resets cleanly
     const choices = rollEncorePerkChoices(state.ownedPerks, 3);
     expect(choices.length).toBe(3);
     expect(new Set(choices.map((c) => c.id)).size).toBe(3);
+    state.perkSelectLockoutSec = 0.65;
+    state.reset();
+    expect(state.perkSelectLockoutSec).toBe(0);
+    expect(state.selectedOverlayButtonIndex).toBe(0);
 
     // High score record handles safe load/save
     const saved = saveHighScoreRecord(2500, 6);

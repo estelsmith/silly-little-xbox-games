@@ -49,6 +49,8 @@ export class MatchState {
   isChoosingPerk = false;
   perkChoices: EncorePerkDefinition[] = [];
   selectedPerkIndex = 0;
+  perkSelectLockoutSec = 0;
+  selectedOverlayButtonIndex = 0;
   readonly ownedPerks = new Set<EncorePerkId>();
   inputConsumedThisFrame = false;
 
@@ -192,6 +194,8 @@ export class MatchState {
     this.isChoosingPerk = false;
     this.perkChoices = [];
     this.selectedPerkIndex = 0;
+    this.perkSelectLockoutSec = 0;
+    this.selectedOverlayButtonIndex = 0;
     this.ownedPerks.clear();
     this.inputConsumedThisFrame = false;
   }

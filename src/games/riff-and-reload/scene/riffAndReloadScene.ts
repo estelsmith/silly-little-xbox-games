@@ -1,4 +1,5 @@
 import { Actor, Color, Scene, vec, type Engine, type System } from "excalibur";
+import { requestAppFullscreen } from "../../../shared/fullscreen.ts";
 import type { GameContext } from "../../../shared/types.ts";
 import { MetalAudioEngine } from "../audio/metalAudio.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
@@ -11,6 +12,7 @@ import {
   ARENA_HEIGHT,
   ARENA_MARGIN,
   ARENA_WIDTH,
+  PERK_SELECT_LOCKOUT_SEC,
   PYRO_BARREL_SLOTS,
   type EnemyArchetype,
 } from "../config.ts";
@@ -229,6 +231,7 @@ export class RiffAndReloadScene extends Scene {
       deterministic ? () => 0 : Math.random,
     );
     this.state.selectedPerkIndex = 1;
+    this.state.perkSelectLockoutSec = deterministic ? 0 : PERK_SELECT_LOCKOUT_SEC;
     this.state.isChoosingPerk = true;
     this.state.isPaused = false;
     this.setCanvasCursor("default");
@@ -238,7 +241,7 @@ export class RiffAndReloadScene extends Scene {
   }
 
   private applySelectedPerk(index: number): void {
-    if (!this.state.isChoosingPerk) {
+    if (!this.state.isChoosingPerk || this.state.perkSelectLockoutSec > 0) {
       return;
     }
     const choice: EncorePerkDefinition | undefined = this.state.perkChoices[index];
@@ -247,6 +250,7 @@ export class RiffAndReloadScene extends Scene {
     }
     this.state.ownedPerks.add(choice.id);
     this.state.isChoosingPerk = false;
+    this.state.perkSelectLockoutSec = 0;
     this.state.perkChoices = [];
     this.state.inputConsumedThisFrame = true;
     this.setCanvasCursor("none");
@@ -291,12 +295,14 @@ export class RiffAndReloadScene extends Scene {
     }
     this.state.isPaused = paused;
     if (paused) {
+      this.state.selectedOverlayButtonIndex = 0;
       this.setCanvasCursor("default");
       if (!this.state.isSimFrozen) {
         this.frozenMotion = freezeActors(this.actors);
         this.audio.stop();
       }
     } else {
+      void requestAppFullscreen();
       this.setCanvasCursor("none");
       this.state.inputConsumedThisFrame = true;
       if (!this.state.isSimFrozen) {
@@ -353,6 +359,7 @@ export class RiffAndReloadScene extends Scene {
     this.hud = new ArenaHud(this, {
       onPrimaryAction: () => {
         if (this.state.isGameOver) {
+          void requestAppFullscreen();
           this.resetMatch();
           this.audio.start();
         } else if (this.state.isPaused) {
@@ -364,6 +371,16 @@ export class RiffAndReloadScene extends Scene {
       },
       onSelectPerk: (idx) => {
         this.applySelectedPerk(idx);
+      },
+      onHoverPerk: (idx) => {
+        if (this.state.isChoosingPerk && idx >= 0 && idx < this.state.perkChoices.length) {
+          this.state.selectedPerkIndex = idx;
+        }
+      },
+      onHoverOverlayButton: (idx) => {
+        if ((this.state.isPaused || this.state.isGameOver) && (idx === 0 || idx === 1)) {
+          this.state.selectedOverlayButtonIndex = idx;
+        }
       },
     });
   }
@@ -390,30 +407,54 @@ export class RiffAndReloadScene extends Scene {
     if (this.state.isGameOver) {
       if (!this.wasFrozenForGameOver) {
         this.wasFrozenForGameOver = true;
+        this.state.selectedOverlayButtonIndex = 0;
         this.setCanvasCursor("default");
         if (!this.state.isSimFrozen && !this.state.isPaused) {
           this.frozenMotion = freezeActors(this.actors);
         }
         this.audio.stop();
       }
-      if (snapshot.justPressed.confirm) {
-        this.resetMatch();
-        this.audio.start();
+      if (snapshot.justPressed.left || snapshot.justPressed.right) {
+        this.state.selectedOverlayButtonIndex = this.state.selectedOverlayButtonIndex === 0 ? 1 : 0;
+      } else if (snapshot.justPressed.confirm) {
+        if (this.state.selectedOverlayButtonIndex === 1) {
+          this.context.returnToLauncher();
+        } else {
+          void requestAppFullscreen();
+          this.resetMatch();
+          this.audio.start();
+        }
       } else if (snapshot.justPressed.cancel || snapshot.justPressed.pause) {
         this.context.returnToLauncher();
       }
     } else if (this.state.isChoosingPerk) {
+      if (this.state.perkSelectLockoutSec > 0) {
+        this.state.perkSelectLockoutSec = Math.max(
+          0,
+          this.state.perkSelectLockoutSec - elapsedMs / 1000,
+        );
+      }
       const count = Math.max(1, this.state.perkChoices.length);
-      if (snapshot.justPressed.left) {
+      const canNavigate =
+        this.state.perkSelectLockoutSec <= Math.max(0, PERK_SELECT_LOCKOUT_SEC - 0.3);
+      if (canNavigate && snapshot.justPressed.left) {
         this.state.selectedPerkIndex = (this.state.selectedPerkIndex + count - 1) % count;
-      } else if (snapshot.justPressed.right) {
+      } else if (canNavigate && snapshot.justPressed.right) {
         this.state.selectedPerkIndex = (this.state.selectedPerkIndex + 1) % count;
-      } else if (snapshot.justPressed.confirm) {
+      } else if (this.state.perkSelectLockoutSec <= 0 && snapshot.justPressed.confirm) {
         this.applySelectedPerk(this.state.selectedPerkIndex);
       }
     } else if (this.state.isPaused) {
-      if (snapshot.justPressed.pause || snapshot.justPressed.confirm) {
+      if (snapshot.justPressed.left || snapshot.justPressed.right) {
+        this.state.selectedOverlayButtonIndex = this.state.selectedOverlayButtonIndex === 0 ? 1 : 0;
+      } else if (snapshot.justPressed.pause) {
         this.setPaused(false);
+      } else if (snapshot.justPressed.confirm) {
+        if (this.state.selectedOverlayButtonIndex === 1) {
+          this.context.returnToLauncher();
+        } else {
+          this.setPaused(false);
+        }
       } else if (snapshot.justPressed.cancel) {
         this.context.returnToLauncher();
       }

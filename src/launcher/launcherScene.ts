@@ -46,6 +46,7 @@ export class LauncherScene extends Scene {
     private readonly sharedInput: InputReader,
     private readonly previewImages: ReadonlyMap<string, ImageSource>,
     private readonly sounds: UiSoundPlayer,
+    private readonly onBeforeLaunch?: () => void,
   ) {
     super();
     validateGameRegistry(games);
@@ -239,6 +240,7 @@ export class LauncherScene extends Scene {
     if (!selected) {
       return;
     }
+    this.onBeforeLaunch?.();
     this.sounds.playConfirm();
     void engine.goToScene(selected.id);
   }

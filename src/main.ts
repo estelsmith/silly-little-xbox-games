@@ -91,7 +91,12 @@ engine.addScene(
     void engine.goToScene(LAUNCHER_SCENE_KEY);
   }),
 );
-engine.addScene(LAUNCHER_SCENE_KEY, new LauncherScene(games, input, previewImages, sounds));
+engine.addScene(
+  LAUNCHER_SCENE_KEY,
+  new LauncherScene(games, input, previewImages, sounds, () => {
+    void requestAppFullscreen();
+  }),
+);
 
 for (const game of games) {
   engine.addScene(

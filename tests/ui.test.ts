@@ -63,4 +63,33 @@ describe("createUiButton", () => {
     expect(btn.actor.graphics.isVisible).toBe(false);
     expect(btn.label.graphics.isVisible).toBe(false);
   });
+
+  it("supports hover callbacks and focused highlight scaling", () => {
+    const onHover = vi.fn();
+    let enabled = true;
+    const btn = createUiButton({
+      text: "Launcher",
+      pos: vec(100, 100),
+      width: 200,
+      height: 50,
+      color: Color.Gray,
+      strokeColor: Color.White,
+      selectedScale: 1.06,
+      isEnabled: () => enabled,
+      onHover,
+      onClick: vi.fn(),
+    });
+
+    btn.actor.emit("pointerenter", {} as never);
+    expect(onHover).toHaveBeenCalledOnce();
+
+    enabled = false;
+    btn.actor.emit("pointerenter", {} as never);
+    expect(onHover).toHaveBeenCalledOnce();
+
+    btn.setFocused(true);
+    expect(btn.actor.scale.x).toBeCloseTo(1.06);
+    btn.setFocused(false);
+    expect(btn.actor.scale.x).toBe(1);
+  });
 });

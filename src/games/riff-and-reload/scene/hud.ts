@@ -46,8 +46,10 @@ const COLOR_MUTED = Color.fromHex("#94a3b8");
 const COLOR_HINT = Color.fromHex("#cbd5e1");
 const COLOR_OVERLAY = Color.fromRGB(8, 10, 16, 0.82);
 const COLOR_BTN_PRIMARY = Color.fromHex("#15803d");
+const COLOR_BTN_PRIMARY_FOCUSED = Color.fromHex("#16a34a");
 const COLOR_BTN_PRIMARY_STROKE = Color.fromHex("#4ade80");
 const COLOR_BTN_SECONDARY = Color.fromHex("#334155");
+const COLOR_BTN_SECONDARY_FOCUSED = Color.fromHex("#475569");
 const COLOR_BTN_SECONDARY_STROKE = Color.fromHex("#94a3b8");
 const COLOR_PERK_BG = Color.fromHex("#181825");
 const COLOR_PERK_BG_FOCUSED = Color.fromHex("#2e1065");
@@ -111,6 +113,8 @@ export interface ArenaHudCallbacks {
   readonly onPrimaryAction?: () => void;
   readonly onReturnToLauncher?: () => void;
   readonly onSelectPerk?: (index: number) => void;
+  readonly onHoverPerk?: (index: number) => void;
+  readonly onHoverOverlayButton?: (index: number) => void;
 }
 
 type OverlayMode = "none" | "paused" | "gameover" | "perk";
@@ -170,6 +174,8 @@ export class ArenaHud {
   private lastGameOverScore = -1;
   private lastPerkIndex = -1;
   private lastPerkSignature = "";
+  private lastPerkLocked = false;
+  private lastOverlayButtonIndex = -1;
 
   constructor(scene: Scene, callbacks: ArenaHudCallbacks = {}) {
     // Health Bar (Top-Left)
@@ -472,7 +478,7 @@ export class ArenaHud {
     this.overlayHint.graphics.isVisible = false;
     scene.add(this.overlayHint);
 
-    // Clickable overlay buttons for Pause / Game Over
+    // Clickable & selectable overlay buttons for Pause / Game Over
     this.primaryButton = createUiButton({
       text: "Resume",
       pos: vec(ARENA_WIDTH / 2 - 140, ARENA_HEIGHT / 2 + 82),
@@ -480,10 +486,17 @@ export class ArenaHud {
       height: 56,
       color: COLOR_BTN_PRIMARY,
       strokeColor: COLOR_BTN_PRIMARY_STROKE,
+      selectedColor: COLOR_BTN_PRIMARY_FOCUSED,
+      selectedStrokeColor: COLOR_PERK_BORDER_FOCUSED,
       lineWidth: 3,
+      selectedLineWidth: 5,
+      selectedScale: 1.05,
       fontSize: 22,
       z: 92,
       isEnabled: () => this.lastOverlayMode === "paused" || this.lastOverlayMode === "gameover",
+      onHover: () => {
+        callbacks.onHoverOverlayButton?.(0);
+      },
       onClick: () => {
         callbacks.onPrimaryAction?.();
       },
@@ -498,10 +511,17 @@ export class ArenaHud {
       height: 56,
       color: COLOR_BTN_SECONDARY,
       strokeColor: COLOR_BTN_SECONDARY_STROKE,
+      selectedColor: COLOR_BTN_SECONDARY_FOCUSED,
+      selectedStrokeColor: COLOR_PERK_BORDER_FOCUSED,
       lineWidth: 3,
+      selectedLineWidth: 5,
+      selectedScale: 1.05,
       fontSize: 22,
       z: 92,
       isEnabled: () => this.lastOverlayMode === "paused" || this.lastOverlayMode === "gameover",
+      onHover: () => {
+        callbacks.onHoverOverlayButton?.(1);
+      },
       onClick: () => {
         callbacks.onReturnToLauncher?.();
       },
@@ -556,6 +576,11 @@ export class ArenaHud {
       cardActor.addChild(cardSub);
 
       let pressedInside = false;
+      cardActor.on("pointerenter", () => {
+        if (this.lastOverlayMode === "perk") {
+          callbacks.onHoverPerk?.(i);
+        }
+      });
       cardActor.on("pointerdown", () => {
         if (this.lastOverlayMode === "perk") {
           pressedInside = true;
@@ -880,12 +905,17 @@ export class ArenaHud {
           : "none";
 
     const perkSig = state.perkChoices.map((p) => p.id).join(",");
+    const perkLocked = state.perkSelectLockoutSec > 0;
 
     if (
       overlayMode !== this.lastOverlayMode ||
       (overlayMode === "gameover" && state.score !== this.lastGameOverScore) ||
+      ((overlayMode === "paused" || overlayMode === "gameover") &&
+        state.selectedOverlayButtonIndex !== this.lastOverlayButtonIndex) ||
       (overlayMode === "perk" &&
-        (state.selectedPerkIndex !== this.lastPerkIndex || perkSig !== this.lastPerkSignature))
+        (state.selectedPerkIndex !== this.lastPerkIndex ||
+          perkSig !== this.lastPerkSignature ||
+          perkLocked !== this.lastPerkLocked))
     ) {
       this.lastOverlayMode = overlayMode;
       const showOverlay = overlayMode !== "none";
@@ -902,6 +932,12 @@ export class ArenaHud {
         guideActor.graphics.isVisible = showPauseGuide;
       }
 
+      if (showStdButtons) {
+        this.lastOverlayButtonIndex = state.selectedOverlayButtonIndex;
+        this.primaryButton.setFocused(state.selectedOverlayButtonIndex === 0);
+        this.launcherButton.setFocused(state.selectedOverlayButtonIndex === 1);
+      }
+
       if (overlayMode === "gameover") {
         this.lastGameOverScore = state.score;
         this.overlayTitle.pos = vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2 - 72);
@@ -909,7 +945,7 @@ export class ArenaHud {
         this.primaryButton.actor.pos = vec(ARENA_WIDTH / 2 - 140, ARENA_HEIGHT / 2 + 82);
         this.launcherButton.actor.pos = vec(ARENA_WIDTH / 2 + 140, ARENA_HEIGHT / 2 + 82);
         this.overlayTitle.text = "GAME OVER";
-        this.overlayHint.text = `Score: ${String(state.score)}  (Best: ${String(state.bestScore)})   |   A / Enter: Retry   |   B / Esc: Launcher`;
+        this.overlayHint.text = `Score: ${String(state.score)}  (Best: ${String(state.bestScore)})   |   Left / Right: Select   |   A / Enter / Click: Confirm`;
         this.primaryButton.label.text = "Retry";
       } else if (overlayMode === "paused") {
         this.overlayTitle.pos = vec(ARENA_WIDTH / 2, 74);
@@ -918,15 +954,18 @@ export class ArenaHud {
         this.launcherButton.actor.pos = vec(ARENA_WIDTH / 2 + 140, 582);
         this.overlayTitle.text = "PAUSED";
         this.overlayHint.text =
-          "A / Enter / Menu / Esc: Resume   |   B / Backspace: Return to Launcher";
+          "Left / Right / Hover: Select   |   A / Enter / Click: Confirm   |   Menu / Esc: Resume";
         this.primaryButton.label.text = "Resume";
       } else if (overlayMode === "perk") {
         this.lastPerkIndex = state.selectedPerkIndex;
         this.lastPerkSignature = perkSig;
+        this.lastPerkLocked = perkLocked;
         this.overlayTitle.pos = vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2 - 155);
         this.overlayHint.pos = vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2 - 92);
         this.overlayTitle.text = "ENCORE UPGRADE";
-        this.overlayHint.text = "Choose a perk:  Left / Right + A / Enter   or   Click a Card";
+        this.overlayHint.text = perkLocked
+          ? "Read your upgrade choices..."
+          : "Choose a perk:  Left / Right / Hover + A / Enter / Click";
       }
 
       this.syncPerkCards(showPerkCards, state.perkChoices, state.selectedPerkIndex);
@@ -950,7 +989,8 @@ export class ArenaHud {
         const focused = i === selectedIndex;
         card.box.color = focused ? COLOR_PERK_BG_FOCUSED : COLOR_PERK_BG;
         card.box.strokeColor = focused ? COLOR_PERK_BORDER_FOCUSED : COLOR_PERK_BORDER;
-        card.box.lineWidth = focused ? 4 : 2.5;
+        card.box.lineWidth = focused ? 5 : 2.5;
+        card.actor.scale = focused ? vec(1.04, 1.04) : vec(1, 1);
         card.title.text = def.title;
         card.title.color = Color.fromHex(def.accentHex);
         card.subtitle.text = def.subtitle;

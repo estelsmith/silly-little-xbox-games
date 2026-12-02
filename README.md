@@ -86,3 +86,27 @@ yarn verify:all
 | Launch game        | **A**                                  | **Enter** / **Space** / Click |
 | Return to launcher | **Menu** / **View** (or in-game pause) | **Escape**                    |
 | Debug panel (dev)  | —                                      | **`~`** (or `?debug=1`)       |
+
+## Playing on Xbox (Quick Access & Gamepad Mode)
+
+Microsoft Edge on Xbox does not allow pinning standalone web shortcuts directly to the Xbox Home dashboard, but you can set up **one-click access** so you never have to retype the URL:
+
+### Option 1: Set as Edge's Startup Page (Fastest — 1 Click from Xbox Home)
+
+1. Pin the **Microsoft Edge** app itself to your Xbox Home screen or a Group (**My games & apps → Apps → highlight Microsoft Edge → press Menu ☰ → Add to Home / Add to group**).
+2. Open **Microsoft Edge** and select **`...` (Settings and more)** in the top-right corner → **Settings**.
+3. Open **Start, home, and new tabs** (or **On startup**).
+4. Choose **Open these pages** → **Add a new page**, enter `https://estelsmith.github.io/silly-little-xbox-games`, and save.
+5. Now clicking the **Microsoft Edge** tile on Xbox Home launches directly into the game launcher!
+
+### Option 2: Pin to the Edge Favorites Bar (One-Click Bookmark Icon)
+
+1. In Microsoft Edge on Xbox, navigate to `https://estelsmith.github.io/silly-little-xbox-games`.
+2. Select the **Star (`★+`)** icon on the right side of the address bar.
+3. Choose **Favorites bar** as the folder and select **Done**.
+4. In **`...` → Settings → Appearance**, set **Show favorites bar** to **Always** so the **Silly Little Xbox Games** icon stays one click away at the top of Edge.
+
+### Xbox Gamepad Mode & Fullscreen Tip
+
+- In Microsoft Edge on Xbox, press **Menu (☰)** and select **Use game controls** to switch from cursor mode to direct Xbox controller input.
+- Switching into **Use game controls** exits Edge's browser fullscreen temporarily—do this on the Splash or Launcher screen, then launch a game (or press **Resume** from Pause) and the app will automatically re-enter fullscreen.

@@ -55,11 +55,16 @@ export interface UiButtonOptions {
   readonly height: number;
   readonly color: Color;
   readonly strokeColor: Color;
+  readonly selectedColor?: Color;
+  readonly selectedStrokeColor?: Color;
   readonly lineWidth?: number;
+  readonly selectedLineWidth?: number;
+  readonly selectedScale?: number;
   readonly fontSize?: number;
   readonly textColor?: Color;
   readonly z?: number;
   readonly isEnabled?: () => boolean;
+  readonly onHover?: () => void;
   readonly onClick: () => void;
 }
 
@@ -67,6 +72,7 @@ export interface UiButtonHandle {
   readonly actor: Actor;
   readonly label: Label;
   setVisible(visible: boolean): void;
+  setFocused(focused: boolean): void;
   resetPointer(): void;
 }
 
@@ -78,15 +84,20 @@ export function createUiButton(options: UiButtonOptions): UiButtonHandle {
     z: options.z,
   });
 
-  actor.graphics.use(
-    new Rectangle({
-      width: options.width,
-      height: options.height,
-      color: options.color,
-      strokeColor: options.strokeColor,
-      lineWidth: options.lineWidth ?? 3,
-    }),
-  );
+  const baseLineWidth = options.lineWidth ?? 3;
+  const focusedLineWidth = options.selectedLineWidth ?? 5;
+  const focusedScale = options.selectedScale ?? 1.05;
+  const focusedColor = options.selectedColor ?? options.color;
+  const focusedStrokeColor = options.selectedStrokeColor ?? Color.fromHex("#fde047");
+
+  const background = new Rectangle({
+    width: options.width,
+    height: options.height,
+    color: options.color,
+    strokeColor: options.strokeColor,
+    lineWidth: baseLineWidth,
+  });
+  actor.graphics.use(background);
 
   const label = new Label({
     text: options.text,
@@ -103,6 +114,13 @@ export function createUiButton(options: UiButtonOptions): UiButtonHandle {
   actor.addChild(label);
 
   let pointerDownOnButton = false;
+
+  actor.on("pointerenter", () => {
+    if (options.isEnabled && !options.isEnabled()) {
+      return;
+    }
+    options.onHover?.();
+  });
 
   actor.on("pointerdown", () => {
     if (options.isEnabled && !options.isEnabled()) {
@@ -135,6 +153,12 @@ export function createUiButton(options: UiButtonOptions): UiButtonHandle {
       if (!visible) {
         pointerDownOnButton = false;
       }
+    },
+    setFocused(focused: boolean): void {
+      background.color = focused ? focusedColor : options.color;
+      background.strokeColor = focused ? focusedStrokeColor : options.strokeColor;
+      background.lineWidth = focused ? focusedLineWidth : baseLineWidth;
+      actor.scale = focused ? vec(focusedScale, focusedScale) : vec(1, 1);
     },
     resetPointer(): void {
       pointerDownOnButton = false;
