@@ -14,15 +14,15 @@ const COLOR_BARREL_STROKE = Color.fromHex("#fde047");
 const COLOR_BARREL_BAND = Color.fromHex("#18181b");
 const COLOR_BARREL_CORE = Color.fromHex("#fef08a");
 
-export function createAmpPillarEntity(x: number, y: number): Actor {
-  const size = AMP_PILLAR_HALF_SIZE * 2;
-  const pillar = new Actor({
-    pos: vec(x, y),
-    width: size,
-    height: size,
-    z: 12,
-  });
+let cachedAmpPillarGraphic: GraphicsGroup | null = null;
+let cachedPyroBarrelGraphics: { readonly normal: GraphicsGroup; readonly flash: Circle } | null =
+  null;
 
+function getAmpPillarGraphic(): GraphicsGroup {
+  if (cachedAmpPillarGraphic) {
+    return cachedAmpPillarGraphic;
+  }
+  const size = AMP_PILLAR_HALF_SIZE * 2;
   const body = new Rectangle({
     width: size,
     height: size,
@@ -67,26 +67,18 @@ export function createAmpPillarEntity(x: number, y: number): Actor {
     });
   }
 
-  pillar.graphics.use(
-    new GraphicsGroup({
-      useAnchor: false,
-      members,
-    }),
-  );
-
-  pillar.addComponent(new ArenaPropComponent("pillar"));
-  return pillar;
+  cachedAmpPillarGraphic = new GraphicsGroup({
+    useAnchor: false,
+    members,
+  });
+  return cachedAmpPillarGraphic;
 }
 
-export function createPyroBarrelEntity(x: number, y: number): Actor {
+function getPyroBarrelGraphics(): { readonly normal: GraphicsGroup; readonly flash: Circle } {
+  if (cachedPyroBarrelGraphics) {
+    return cachedPyroBarrelGraphics;
+  }
   const r = PYRO_BARREL_RADIUS;
-  const barrel = new Actor({
-    pos: vec(x, y),
-    width: r * 2,
-    height: r * 2,
-    z: 12,
-  });
-
   const base = new Circle({
     radius: r,
     color: COLOR_BARREL_BODY,
@@ -103,7 +95,7 @@ export function createPyroBarrelEntity(x: number, y: number): Actor {
     color: COLOR_BARREL_CORE,
   });
 
-  const defaultGraphic = new GraphicsGroup({
+  const normal = new GraphicsGroup({
     useAnchor: false,
     members: [
       { graphic: base, offset: vec(-base.width / 2, -base.height / 2) },
@@ -112,15 +104,43 @@ export function createPyroBarrelEntity(x: number, y: number): Actor {
     ],
   });
 
-  const flashGraphic = new Circle({
+  const flash = new Circle({
     radius: r + 1,
     color: Color.White,
     strokeColor: COLOR_BARREL_STROKE,
     lineWidth: 2.5,
   });
 
-  barrel.graphics.add("default", defaultGraphic);
-  barrel.graphics.add("flash", flashGraphic);
+  cachedPyroBarrelGraphics = { normal, flash };
+  return cachedPyroBarrelGraphics;
+}
+
+export function createAmpPillarEntity(x: number, y: number): Actor {
+  const size = AMP_PILLAR_HALF_SIZE * 2;
+  const pillar = new Actor({
+    pos: vec(x, y),
+    width: size,
+    height: size,
+    z: 12,
+  });
+
+  pillar.graphics.use(getAmpPillarGraphic());
+  pillar.addComponent(new ArenaPropComponent("pillar"));
+  return pillar;
+}
+
+export function createPyroBarrelEntity(x: number, y: number): Actor {
+  const r = PYRO_BARREL_RADIUS;
+  const barrel = new Actor({
+    pos: vec(x, y),
+    width: r * 2,
+    height: r * 2,
+    z: 12,
+  });
+
+  const graphics = getPyroBarrelGraphics();
+  barrel.graphics.add("default", graphics.normal);
+  barrel.graphics.add("flash", graphics.flash);
   barrel.graphics.use("default");
 
   barrel.addComponent(new ArenaPropComponent("barrel"));

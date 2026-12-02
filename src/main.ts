@@ -18,6 +18,10 @@ const engine = new Engine({
   displayMode: DisplayMode.FitScreen,
   backgroundColor: Color.fromHex("#0c0f14"),
   antialiasing: true,
+  pixelRatio: typeof window !== "undefined" ? Math.min(window.devicePixelRatio || 1, 1.5) : 1,
+  garbageCollection: {
+    textureCollectInterval: 10_000,
+  },
   suppressPlayButton: true,
 });
 
@@ -87,14 +91,20 @@ loader.suppressPlayButton = true;
 engine.addScene(
   SPLASH_SCENE_KEY,
   new SplashScene(input, sounds, () => {
-    void requestAppFullscreen();
+    // Only request fullscreen when not already in Xbox Edge Gamepad Mode,
+    // because a fullscreen transition kicks Edge out of "Use game controls".
+    if (!input.getSnapshot().gamepadConnected) {
+      void requestAppFullscreen();
+    }
     void engine.goToScene(LAUNCHER_SCENE_KEY);
   }),
 );
 engine.addScene(
   LAUNCHER_SCENE_KEY,
   new LauncherScene(games, input, previewImages, sounds, () => {
-    void requestAppFullscreen();
+    if (!input.getSnapshot().gamepadConnected) {
+      void requestAppFullscreen();
+    }
   }),
 );
 

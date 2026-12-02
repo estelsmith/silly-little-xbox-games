@@ -1,4 +1,13 @@
-import { Actor, Circle, Color, GraphicsGroup, Rectangle, Vector, vec } from "excalibur";
+import {
+  Actor,
+  Circle,
+  Color,
+  GraphicsGroup,
+  Rectangle,
+  Vector,
+  vec,
+  type Graphic,
+} from "excalibur";
 import {
   ProjectileComponent,
   type ProjectileFaction,
@@ -14,6 +23,69 @@ const COLOR_RAILGUN = Color.fromHex("#f43f5e");
 const COLOR_RAILGUN_CORE = Color.fromHex("#ffffff");
 const COLOR_ENEMY_FILL = Color.fromHex("#fb7185");
 const COLOR_ENEMY_STROKE = Color.fromHex("#fff1f2");
+
+type BulletVisualKind =
+  "player_default" | "player_amped" | "player_beat" | "player_railgun" | "enemy";
+
+const bulletGraphicCache = new Map<BulletVisualKind, Graphic>();
+
+function getBulletGraphic(kind: BulletVisualKind): Graphic {
+  const existing = bulletGraphicCache.get(kind);
+  if (existing) {
+    return existing;
+  }
+
+  let graphic: Graphic;
+  if (kind === "enemy") {
+    graphic = new Circle({
+      radius: 6,
+      color: COLOR_ENEMY_FILL,
+      strokeColor: COLOR_ENEMY_STROKE,
+      lineWidth: 2,
+    });
+  } else {
+    const isRailgun = kind === "player_railgun";
+    const isAmped = kind === "player_amped";
+    const isBeat = kind === "player_beat";
+    const length = isRailgun ? 34 : isAmped ? 18 : 14;
+    const thickness = isRailgun ? 7 : isAmped ? 5.5 : 4.5;
+    const mainColor = isRailgun
+      ? COLOR_RAILGUN
+      : isAmped
+        ? COLOR_PLAYER_AMPED
+        : isBeat
+          ? COLOR_PLAYER_BEAT
+          : COLOR_PLAYER_DEFAULT;
+    const strokeColor = isRailgun
+      ? COLOR_RAILGUN_CORE
+      : isAmped
+        ? COLOR_PLAYER_AMPED_STROKE
+        : COLOR_PLAYER_STROKE;
+
+    const tracer = new Rectangle({
+      width: length,
+      height: thickness,
+      color: mainColor,
+      strokeColor,
+      lineWidth: 1.5,
+    });
+    const tip = new Circle({
+      radius: thickness * 0.55,
+      color: COLOR_RAILGUN_CORE,
+    });
+
+    graphic = new GraphicsGroup({
+      useAnchor: false,
+      members: [
+        { graphic: tracer, offset: vec(-length * 0.72, -thickness / 2) },
+        { graphic: tip, offset: vec(length * 0.12 - tip.width / 2, -tip.height / 2) },
+      ],
+    });
+  }
+
+  bulletGraphicCache.set(kind, graphic);
+  return graphic;
+}
 
 export function createBulletEntity(options: {
   x: number;
@@ -44,53 +116,16 @@ export function createBulletEntity(options: {
     z: 18,
   });
 
-  if (isPlayer) {
-    const length = isRailgun ? 34 : options.amped ? 18 : 14;
-    const thickness = isRailgun ? 7 : options.amped ? 5.5 : 4.5;
-    const mainColor = isRailgun
-      ? COLOR_RAILGUN
+  const visualKind: BulletVisualKind = !isPlayer
+    ? "enemy"
+    : isRailgun
+      ? "player_railgun"
       : options.amped
-        ? COLOR_PLAYER_AMPED
+        ? "player_amped"
         : options.onBeat
-          ? COLOR_PLAYER_BEAT
-          : COLOR_PLAYER_DEFAULT;
-    const strokeColor = isRailgun
-      ? COLOR_RAILGUN_CORE
-      : options.amped
-        ? COLOR_PLAYER_AMPED_STROKE
-        : COLOR_PLAYER_STROKE;
-
-    const tracer = new Rectangle({
-      width: length,
-      height: thickness,
-      color: mainColor,
-      strokeColor,
-      lineWidth: 1.5,
-    });
-    const tip = new Circle({
-      radius: thickness * 0.55,
-      color: COLOR_RAILGUN_CORE,
-    });
-
-    bullet.graphics.use(
-      new GraphicsGroup({
-        useAnchor: false,
-        members: [
-          { graphic: tracer, offset: vec(-length * 0.72, -thickness / 2) },
-          { graphic: tip, offset: vec(length * 0.12 - tip.width / 2, -tip.height / 2) },
-        ],
-      }),
-    );
-  } else {
-    bullet.graphics.use(
-      new Circle({
-        radius,
-        color: COLOR_ENEMY_FILL,
-        strokeColor: COLOR_ENEMY_STROKE,
-        lineWidth: 2,
-      }),
-    );
-  }
+          ? "player_beat"
+          : "player_default";
+  bullet.graphics.use(getBulletGraphic(visualKind));
 
   const projOptions: ProjectileOptions = {
     pierce: options.pierce,

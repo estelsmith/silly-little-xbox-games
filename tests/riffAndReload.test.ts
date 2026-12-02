@@ -25,7 +25,14 @@ import { createGrenadeEntity } from "../src/games/riff-and-reload/entities/grena
 import { createHitParticleEntity } from "../src/games/riff-and-reload/entities/hitParticleEntity.ts";
 import { createPickupEntity } from "../src/games/riff-and-reload/entities/pickupEntity.ts";
 import { createPlayerEntity } from "../src/games/riff-and-reload/entities/playerEntity.ts";
-import { createShockwaveRingEntity } from "../src/games/riff-and-reload/entities/vfxEntity.ts";
+import { createShellCasingEntity } from "../src/games/riff-and-reload/entities/shellCasingEntity.ts";
+import { createSpawnTelegraphEntity } from "../src/games/riff-and-reload/entities/spawnTelegraphEntity.ts";
+import {
+  createDashGhostEntity,
+  createMuzzleFlashEntity,
+  createScorchMarkEntity,
+  createShockwaveRingEntity,
+} from "../src/games/riff-and-reload/entities/vfxEntity.ts";
 import { freezeActors, unfreezeActors } from "../src/games/riff-and-reload/scene/pauseFreeze.ts";
 import {
   loadHighScoreRecord,
@@ -666,5 +673,92 @@ describe("Riff & Reload ECS Systems", () => {
     lifetime.onUpdate(100);
     expect(ring.isKilled).toBe(true);
     expect(text.isKilled).toBe(true);
+  });
+
+  it("reuses cached Graphic and Font instances across transient entities to avoid WebGL texture exhaustion", () => {
+    const p1 = createHitParticleEntity({
+      x: 100,
+      y: 100,
+      directionAngle: 0,
+      colorHex: "#ef4444",
+      speed: 100,
+      radius: 3,
+    });
+    const p2 = createHitParticleEntity({
+      x: 200,
+      y: 200,
+      directionAngle: 1,
+      colorHex: "#ef4444",
+      speed: 100,
+      radius: 3,
+    });
+    expect(p1.graphics.current).toBe(p2.graphics.current);
+
+    const c1 = createShellCasingEntity(100, 100, 0);
+    const c2 = createShellCasingEntity(200, 200, 1);
+    expect(c1.graphics.current).toBe(c2.graphics.current);
+
+    const b1 = createBulletEntity({
+      x: 0,
+      y: 0,
+      angle: 0,
+      speed: 500,
+      damage: 10,
+      faction: "player",
+    });
+    const b2 = createBulletEntity({
+      x: 10,
+      y: 10,
+      angle: 1,
+      speed: 500,
+      damage: 10,
+      faction: "player",
+    });
+    expect(b1.graphics.current).toBe(b2.graphics.current);
+
+    const r1 = createShockwaveRingEntity(100, 100, 260, "#fde047", 0.2);
+    const r2 = createShockwaveRingEntity(200, 200, 260, "#fde047", 0.2);
+    expect(r1.graphics.current).toBe(r2.graphics.current);
+
+    const m1 = createMuzzleFlashEntity(100, 100, 0, "#fde047", 1);
+    const m2 = createMuzzleFlashEntity(200, 200, 1, "#fde047", 1);
+    expect(m1.graphics.current).toBe(m2.graphics.current);
+
+    const g1 = createDashGhostEntity(100, 100, 0);
+    const g2 = createDashGhostEntity(200, 200, 1);
+    expect(g1.graphics.current).toBe(g2.graphics.current);
+
+    const s1 = createScorchMarkEntity(100, 100, 32);
+    const s2 = createScorchMarkEntity(200, 200, 54);
+    expect(s1.graphics.current).toBe(s2.graphics.current);
+
+    const t1 = createSpawnTelegraphEntity("rusher", 100, 100);
+    const t2 = createSpawnTelegraphEntity("rusher", 200, 200);
+    expect(t1.graphics.current).toBe(t2.graphics.current);
+
+    const e1 = createEnemyEntity("shooter", 100, 100);
+    const e2 = createEnemyEntity("shooter", 200, 200);
+    expect(e1.graphics.getGraphic("default")).toBe(e2.graphics.getGraphic("default"));
+    expect(e1.graphics.getGraphic("flash")).toBe(e2.graphics.getGraphic("flash"));
+
+    const pk1 = createPickupEntity("health", 100, 100);
+    const pk2 = createPickupEntity("health", 200, 200);
+    expect(pk1.graphics.current).toBe(pk2.graphics.current);
+
+    const gr1 = createGrenadeEntity(100, 100, 0);
+    const gr2 = createGrenadeEntity(200, 200, 1);
+    expect(gr1.graphics.current).toBe(gr2.graphics.current);
+
+    const pil1 = createAmpPillarEntity(100, 100);
+    const pil2 = createAmpPillarEntity(200, 200);
+    expect(pil1.graphics.current).toBe(pil2.graphics.current);
+
+    const bar1 = createPyroBarrelEntity(100, 100);
+    const bar2 = createPyroBarrelEntity(200, 200);
+    expect(bar1.graphics.getGraphic("default")).toBe(bar2.graphics.getGraphic("default"));
+
+    const ft1 = createFloatingTextEntity(100, 100, "CRIT!", "#fde047", 18);
+    const ft2 = createFloatingTextEntity(200, 200, "AMPED!", "#fde047", 18);
+    expect(ft1.font).toBe(ft2.font);
   });
 });

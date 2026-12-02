@@ -1,15 +1,25 @@
-import { Actor, Circle, Color, GraphicsGroup, Polygon, Rectangle, vec } from "excalibur";
+import {
+  Actor,
+  Circle,
+  Color,
+  GraphicsGroup,
+  Polygon,
+  Rectangle,
+  vec,
+  type Graphic,
+} from "excalibur";
 import { PickupComponent } from "../components/pickupComponent.ts";
 import type { PickupKind } from "../state/matchState.ts";
 
-export function createPickupEntity(kind: PickupKind, x: number, y: number): Actor {
-  const pickup = new Actor({
-    pos: vec(x, y),
-    width: 24,
-    height: 24,
-    z: 10,
-  });
+const pickupGraphicCache = new Map<PickupKind, Graphic>();
 
+function getPickupGraphic(kind: PickupKind): Graphic {
+  const cached = pickupGraphicCache.get(kind);
+  if (cached) {
+    return cached;
+  }
+
+  let graphic: Graphic;
   if (kind === "health") {
     const base = new Circle({
       radius: 12,
@@ -20,15 +30,13 @@ export function createPickupEntity(kind: PickupKind, x: number, y: number): Acto
     const hBar = new Rectangle({ width: 12, height: 4, color: Color.White });
     const vBar = new Rectangle({ width: 4, height: 12, color: Color.White });
 
-    pickup.graphics.use(
-      new GraphicsGroup({
-        members: [
-          { graphic: base, offset: vec(0, 0) },
-          { graphic: hBar, offset: vec(0, 0) },
-          { graphic: vBar, offset: vec(0, 0) },
-        ],
-      }),
-    );
+    graphic = new GraphicsGroup({
+      members: [
+        { graphic: base, offset: vec(0, 0) },
+        { graphic: hBar, offset: vec(0, 0) },
+        { graphic: vBar, offset: vec(0, 0) },
+      ],
+    });
   } else if (kind === "grenade") {
     const base = new Circle({
       radius: 12,
@@ -41,14 +49,12 @@ export function createPickupEntity(kind: PickupKind, x: number, y: number): Acto
       color: Color.fromHex("#fef08a"),
     });
 
-    pickup.graphics.use(
-      new GraphicsGroup({
-        members: [
-          { graphic: base, offset: vec(0, 0) },
-          { graphic: core, offset: vec(0, 0) },
-        ],
-      }),
-    );
+    graphic = new GraphicsGroup({
+      members: [
+        { graphic: base, offset: vec(0, 0) },
+        { graphic: core, offset: vec(0, 0) },
+      ],
+    });
   } else {
     // Weapon crate / Guitar Pick emblem
     const crate = new Rectangle({
@@ -62,17 +68,28 @@ export function createPickupEntity(kind: PickupKind, x: number, y: number): Acto
       points: [vec(4, 0), vec(0, 7), vec(5, 7), vec(2, 14), vec(10, 5), vec(5, 5)],
       color: Color.fromHex("#fde047"),
     });
-    pickup.graphics.use(
-      new GraphicsGroup({
-        useAnchor: false,
-        members: [
-          { graphic: crate, offset: vec(-12, -12) },
-          { graphic: bolt, offset: vec(-5, -7) },
-        ],
-      }),
-    );
+    graphic = new GraphicsGroup({
+      useAnchor: false,
+      members: [
+        { graphic: crate, offset: vec(-12, -12) },
+        { graphic: bolt, offset: vec(-5, -7) },
+      ],
+    });
   }
 
+  pickupGraphicCache.set(kind, graphic);
+  return graphic;
+}
+
+export function createPickupEntity(kind: PickupKind, x: number, y: number): Actor {
+  const pickup = new Actor({
+    pos: vec(x, y),
+    width: 24,
+    height: 24,
+    z: 10,
+  });
+
+  pickup.graphics.use(getPickupGraphic(kind));
   pickup.addComponent(new PickupComponent(kind));
   return pickup;
 }

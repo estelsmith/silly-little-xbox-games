@@ -1,5 +1,4 @@
-import { Actor, Color, Scene, vec, type Engine, type System } from "excalibur";
-import { requestAppFullscreen } from "../../../shared/fullscreen.ts";
+import { Actor, Color, FontCache, Scene, vec, type Engine, type System } from "excalibur";
 import type { GameContext } from "../../../shared/types.ts";
 import { MetalAudioEngine } from "../audio/metalAudio.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
@@ -138,6 +137,7 @@ export class RiffAndReloadScene extends Scene {
     this.playerControlSystem?.reset();
     this.frozenMotion.clear();
     this.clear();
+    FontCache.clearCache();
     this.player = null;
     this.hud = null;
     this.camera.clearAllStrategies();
@@ -302,7 +302,6 @@ export class RiffAndReloadScene extends Scene {
         this.audio.stop();
       }
     } else {
-      void requestAppFullscreen();
       this.setCanvasCursor("none");
       this.state.inputConsumedThisFrame = true;
       if (!this.state.isSimFrozen) {
@@ -314,6 +313,7 @@ export class RiffAndReloadScene extends Scene {
 
   private resetMatch(): void {
     this.clear();
+    FontCache.clearCache();
     this.frozenMotion.clear();
     this.wasFrozenForGameOver = false;
     this.wasHitstopped = false;
@@ -359,7 +359,6 @@ export class RiffAndReloadScene extends Scene {
     this.hud = new ArenaHud(this, {
       onPrimaryAction: () => {
         if (this.state.isGameOver) {
-          void requestAppFullscreen();
           this.resetMatch();
           this.audio.start();
         } else if (this.state.isPaused) {
@@ -420,7 +419,6 @@ export class RiffAndReloadScene extends Scene {
         if (this.state.selectedOverlayButtonIndex === 1) {
           this.context.returnToLauncher();
         } else {
-          void requestAppFullscreen();
           this.resetMatch();
           this.audio.start();
         }

@@ -246,6 +246,48 @@ function buildEnemyGraphic(archetype: EnemyArchetype, r: number, colorHex: strin
   });
 }
 
+interface EnemyGraphicSet {
+  readonly normal: Graphic;
+  readonly flash: Graphic;
+  readonly windup: Graphic;
+}
+
+const enemyGraphicCache = new Map<EnemyArchetype, EnemyGraphicSet>();
+
+function getEnemyGraphicSet(archetype: EnemyArchetype): EnemyGraphicSet {
+  const cached = enemyGraphicCache.get(archetype);
+  if (cached) {
+    return cached;
+  }
+  const stats = ENEMY_STATS[archetype];
+  const r = stats.radius;
+  const normal = buildEnemyGraphic(archetype, r, stats.colorHex);
+  const flash = new Circle({
+    radius: r * 1.05,
+    color: COLOR_WHITE,
+    strokeColor: COLOR_FLASH_STROKE,
+    lineWidth: 3,
+  });
+  const windup = new GraphicsGroup({
+    useAnchor: false,
+    members: [
+      {
+        graphic: new Circle({
+          radius: r * 1.38,
+          color: COLOR_CHARGE_AURA,
+          strokeColor: COLOR_BOSS_GOLD,
+          lineWidth: 2.5,
+        }),
+        offset: vec(-r * 1.38, -r * 1.38),
+      },
+      { graphic: normal, offset: vec(0, 0) },
+    ],
+  });
+  const set: EnemyGraphicSet = { normal, flash, windup };
+  enemyGraphicCache.set(archetype, set);
+  return set;
+}
+
 export function createEnemyEntity(
   archetype: EnemyArchetype,
   x: number,
@@ -262,32 +304,10 @@ export function createEnemyEntity(
     z: archetype === "boss" ? 17 : 15,
   });
 
-  const normalGraphic = buildEnemyGraphic(archetype, r, stats.colorHex);
-  const flashGraphic = new Circle({
-    radius: r * 1.05,
-    color: COLOR_WHITE,
-    strokeColor: COLOR_FLASH_STROKE,
-    lineWidth: 3,
-  });
-  const windupGraphic = new GraphicsGroup({
-    useAnchor: false,
-    members: [
-      {
-        graphic: new Circle({
-          radius: r * 1.38,
-          color: COLOR_CHARGE_AURA,
-          strokeColor: COLOR_BOSS_GOLD,
-          lineWidth: 2.5,
-        }),
-        offset: vec(-r * 1.38, -r * 1.38),
-      },
-      { graphic: normalGraphic, offset: vec(0, 0) },
-    ],
-  });
-
-  enemy.graphics.add("default", normalGraphic);
-  enemy.graphics.add("flash", flashGraphic);
-  enemy.graphics.add("windup", windupGraphic);
+  const graphics = getEnemyGraphicSet(archetype);
+  enemy.graphics.add("default", graphics.normal);
+  enemy.graphics.add("flash", graphics.flash);
+  enemy.graphics.add("windup", graphics.windup);
   enemy.graphics.use("default");
 
   enemy.addComponent(new HealthComponent(hpOverride ?? stats.hp));

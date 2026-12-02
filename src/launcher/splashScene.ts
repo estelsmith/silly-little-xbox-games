@@ -37,9 +37,9 @@ export class SplashScene extends Scene {
 
   override onInitialize(engine: Engine): void {
     const title = createUiLabel({
-      text: "Silly Little Xbox Games",
+      text: "Estel's Silly Little Xbox Games",
       pos: vec(engine.drawWidth / 2, engine.drawHeight / 2 - 70),
-      size: 64,
+      size: 56,
       bold: true,
       color: COLOR_TEXT,
       textAlign: TextAlign.Center,

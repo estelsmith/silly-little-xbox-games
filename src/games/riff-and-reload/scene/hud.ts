@@ -384,9 +384,9 @@ export class ArenaHud {
     });
     scene.add(this.comboLabel);
 
-    // Boss HP Bar (Bottom-Center, above Controls Hint — hidden unless Boss is active)
+    // Boss HP Bar (Bottom-Center — hidden unless Boss is active)
     this.bossBarBg = new Actor({
-      pos: vec(ARENA_WIDTH / 2, ARENA_HEIGHT - 54),
+      pos: vec(ARENA_WIDTH / 2, ARENA_HEIGHT - 36),
       width: BOSS_BAR_WIDTH,
       height: BOSS_BAR_HEIGHT,
       z: 50,
@@ -409,7 +409,7 @@ export class ArenaHud {
       color: COLOR_BOSS_FILL,
     });
     this.bossBarFillActor = new Actor({
-      pos: vec(ARENA_WIDTH / 2 - (BOSS_BAR_WIDTH - 4) / 2, ARENA_HEIGHT - 54),
+      pos: vec(ARENA_WIDTH / 2 - (BOSS_BAR_WIDTH - 4) / 2, ARENA_HEIGHT - 36),
       anchor: vec(0, 0.5),
       z: 51,
     });
@@ -419,7 +419,7 @@ export class ArenaHud {
 
     this.bossLabel = createUiLabel({
       text: "THE AMP GOLEM",
-      pos: vec(ARENA_WIDTH / 2, ARENA_HEIGHT - 74),
+      pos: vec(ARENA_WIDTH / 2, ARENA_HEIGHT - 56),
       z: 51,
       size: 16,
       bold: true,
@@ -429,18 +429,6 @@ export class ArenaHud {
     });
     this.bossLabel.graphics.isVisible = false;
     scene.add(this.bossLabel);
-
-    // Controls hint (Bottom-Center)
-    const controlsHint = createUiLabel({
-      text: "L-Stick/WASD: Move | R-Stick/Mouse: Aim | RT/LMB: Fire | X/R: Reload | LB/Shift: Dash | Y/Q: Swap | LT/RMB: Grenade | RB/F: Blast",
-      pos: vec(ARENA_WIDTH / 2, ARENA_HEIGHT - 16),
-      z: 51,
-      size: 13,
-      color: COLOR_MUTED,
-      textAlign: TextAlign.Center,
-      baseAlign: BaseAlign.Middle,
-    });
-    scene.add(controlsHint);
 
     // Pause / Game Over / Encore Perk Overlay (hidden by default)
     this.overlayBackdrop = new Actor({

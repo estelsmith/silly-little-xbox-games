@@ -1,4 +1,4 @@
-# Silly Little Xbox Games
+# Estel's Silly Little Xbox Games
 
 **Play now:** https://estelsmith.github.io/silly-little-xbox-games
 
@@ -104,9 +104,10 @@ Microsoft Edge on Xbox does not allow pinning standalone web shortcuts directly 
 1. In Microsoft Edge on Xbox, navigate to `https://estelsmith.github.io/silly-little-xbox-games`.
 2. Select the **Star (`★+`)** icon on the right side of the address bar.
 3. Choose **Favorites bar** as the folder and select **Done**.
-4. In **`...` → Settings → Appearance**, set **Show favorites bar** to **Always** so the **Silly Little Xbox Games** icon stays one click away at the top of Edge.
+4. In **`...` → Settings → Appearance**, set **Show favorites bar** to **Always** so the **Estel's Silly Little Xbox Games** icon stays one click away at the top of Edge.
 
 ### Xbox Gamepad Mode & Fullscreen Tip
 
-- In Microsoft Edge on Xbox, press **Menu (☰)** and select **Use game controls** to switch from cursor mode to direct Xbox controller input.
-- Switching into **Use game controls** exits Edge's browser fullscreen temporarily—do this on the Splash or Launcher screen, then launch a game (or press **Resume** from Pause) and the app will automatically re-enter fullscreen.
+- On Xbox Edge, start on the Splash screen in **Cursor Mode** and click **Start** to enter fullscreen first.
+- Once in fullscreen, **press and hold the Menu (☰) button for ~2 seconds** (or open **Menu → Use game controls**) to switch into **Gamepad Mode**. Holding **Menu (☰)** toggles game controls directly without exiting fullscreen.
+- Once your Xbox controller is active in Gamepad Mode, the launcher and games will **not** re-trigger fullscreen requests so Edge will never kick you back out to Cursor Mode when launching, pausing, or restarting games.

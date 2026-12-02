@@ -58,9 +58,9 @@ export class LauncherScene extends Scene {
 
   override onInitialize(engine: Engine): void {
     const titleLabel = createUiLabel({
-      text: "Silly Little Xbox Games",
+      text: "Estel's Silly Little Xbox Games",
       pos: vec(72, 64),
-      size: 44,
+      size: 40,
       bold: true,
       color: COLOR_TEXT,
     });

@@ -22,6 +22,28 @@ const COLOR_GRENADE_STROKE = Color.fromHex("#fef08a");
 const COLOR_CLUSTER_FILL = Color.fromHex("#fb923c");
 const COLOR_WARNING_RING = Color.fromRGB(249, 115, 22, 0.55);
 
+let cachedNormalGrenadeGraphic: Circle | null = null;
+let cachedBombletGrenadeGraphic: Circle | null = null;
+
+function getGrenadeGraphic(isBomblet: boolean): Circle {
+  if (isBomblet) {
+    cachedBombletGrenadeGraphic ??= new Circle({
+      radius: 6,
+      color: COLOR_CLUSTER_FILL,
+      strokeColor: COLOR_GRENADE_STROKE,
+      lineWidth: 2,
+    });
+    return cachedBombletGrenadeGraphic;
+  }
+  cachedNormalGrenadeGraphic ??= new Circle({
+    radius: 9,
+    color: COLOR_GRENADE_FILL,
+    strokeColor: COLOR_GRENADE_STROKE,
+    lineWidth: 2.5,
+  });
+  return cachedNormalGrenadeGraphic;
+}
+
 export function createGrenadeEntity(
   x: number,
   y: number,
@@ -46,14 +68,7 @@ export function createGrenadeEntity(
     z: 19,
   });
 
-  grenade.graphics.use(
-    new Circle({
-      radius,
-      color: isBomblet ? COLOR_CLUSTER_FILL : COLOR_GRENADE_FILL,
-      strokeColor: COLOR_GRENADE_STROKE,
-      lineWidth: isBomblet ? 2 : 2.5,
-    }),
-  );
+  grenade.graphics.use(getGrenadeGraphic(isBomblet));
 
   const comp = new GrenadeComponent(
     options?.fuseSec ?? GRENADE_FUSE_SEC,

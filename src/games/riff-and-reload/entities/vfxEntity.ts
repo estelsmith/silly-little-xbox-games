@@ -2,9 +2,69 @@ import { Actor, Circle, Color, Polygon, vec } from "excalibur";
 import { VfxComponent } from "../components/vfxComponent.ts";
 import { PLAYER_RADIUS } from "../config.ts";
 
+const UNIT_RING_RADIUS = 64;
+const UNIT_SCORCH_RADIUS = 40;
+
 const COLOR_GHOST = Color.fromRGB(74, 222, 128, 0.55);
+const COLOR_GHOST_STROKE = Color.fromHex("#86efac");
 const COLOR_SCORCH_OUTER = Color.fromRGB(10, 6, 8, 0.65);
 const COLOR_SCORCH_RING = Color.fromRGB(68, 30, 18, 0.45);
+
+const shockwaveGraphicCache = new Map<string, Circle>();
+const muzzleFlashGraphicCache = new Map<string, Polygon>();
+let sharedDashGhostGraphic: Circle | null = null;
+let sharedScorchGraphic: Circle | null = null;
+
+function getShockwaveGraphic(colorHex: string, lineWidth: number): Circle {
+  const key = `${colorHex}|${String(lineWidth)}`;
+  let graphic = shockwaveGraphicCache.get(key);
+  if (!graphic) {
+    graphic = new Circle({
+      radius: UNIT_RING_RADIUS,
+      color: Color.Transparent,
+      strokeColor: Color.fromHex(colorHex),
+      lineWidth,
+    });
+    shockwaveGraphicCache.set(key, graphic);
+  }
+  return graphic;
+}
+
+function getMuzzleFlashGraphic(colorHex: string): Polygon {
+  let graphic = muzzleFlashGraphicCache.get(colorHex);
+  if (!graphic) {
+    graphic = new Polygon({
+      points: [vec(0, -6), vec(18, 0), vec(0, 6), vec(4, 0)],
+      color: Color.fromHex(colorHex),
+    });
+    muzzleFlashGraphicCache.set(colorHex, graphic);
+  }
+  return graphic;
+}
+
+function getDashGhostGraphic(): Circle {
+  if (!sharedDashGhostGraphic) {
+    sharedDashGhostGraphic = new Circle({
+      radius: PLAYER_RADIUS * 0.95,
+      color: COLOR_GHOST,
+      strokeColor: COLOR_GHOST_STROKE,
+      lineWidth: 2,
+    });
+  }
+  return sharedDashGhostGraphic;
+}
+
+function getScorchGraphic(): Circle {
+  if (!sharedScorchGraphic) {
+    sharedScorchGraphic = new Circle({
+      radius: UNIT_SCORCH_RADIUS,
+      color: COLOR_SCORCH_OUTER,
+      strokeColor: COLOR_SCORCH_RING,
+      lineWidth: 4,
+    });
+  }
+  return sharedScorchGraphic;
+}
 
 export function createShockwaveRingEntity(
   x: number,
@@ -14,25 +74,22 @@ export function createShockwaveRingEntity(
   lifetimeSec = 0.28,
   lineWidth = 4,
 ): Actor {
+  const scaleFactor = Math.max(0.25, maxRadius / UNIT_RING_RADIUS);
+  const startScale = 0.15 * scaleFactor;
   const ring = new Actor({
     pos: vec(x, y),
-    scale: vec(0.15, 0.15),
+    scale: vec(startScale, startScale),
     z: 24,
   });
-  ring.graphics.use(
-    new Circle({
-      radius: maxRadius,
-      color: Color.Transparent,
-      strokeColor: Color.fromHex(colorHex),
-      lineWidth,
-    }),
-  );
+  // Scale stroke proportionally down for compact unit-radius texture
+  const normalizedLine = Math.max(1.5, Math.round((lineWidth / scaleFactor) * 2) / 2);
+  ring.graphics.use(getShockwaveGraphic(colorHex, normalizedLine));
   ring.addComponent(
     new VfxComponent({
       kind: "ring",
       lifetimeSec,
-      startScale: 0.15,
-      endScale: 1.0,
+      startScale,
+      endScale: scaleFactor,
       startOpacity: 0.95,
     }),
   );
@@ -52,12 +109,7 @@ export function createMuzzleFlashEntity(
     scale: vec(scale, scale),
     z: 22,
   });
-  flash.graphics.use(
-    new Polygon({
-      points: [vec(0, -6), vec(18, 0), vec(0, 6), vec(4, 0)],
-      color: Color.fromHex(colorHex),
-    }),
-  );
+  flash.graphics.use(getMuzzleFlashGraphic(colorHex));
   flash.addComponent(
     new VfxComponent({
       kind: "flash",
@@ -76,14 +128,7 @@ export function createDashGhostEntity(x: number, y: number, rotation: number): A
     rotation,
     z: 19,
   });
-  ghost.graphics.use(
-    new Circle({
-      radius: PLAYER_RADIUS * 0.95,
-      color: COLOR_GHOST,
-      strokeColor: Color.fromHex("#86efac"),
-      lineWidth: 2,
-    }),
-  );
+  ghost.graphics.use(getDashGhostGraphic());
   ghost.addComponent(
     new VfxComponent({
       kind: "ghost",
@@ -97,24 +142,19 @@ export function createDashGhostEntity(x: number, y: number, rotation: number): A
 }
 
 export function createScorchMarkEntity(x: number, y: number, radius = 36): Actor {
+  const scale = Math.max(0.25, radius / UNIT_SCORCH_RADIUS);
   const scorch = new Actor({
     pos: vec(x, y),
+    scale: vec(scale, scale),
     z: 2,
   });
-  scorch.graphics.use(
-    new Circle({
-      radius,
-      color: COLOR_SCORCH_OUTER,
-      strokeColor: COLOR_SCORCH_RING,
-      lineWidth: 4,
-    }),
-  );
+  scorch.graphics.use(getScorchGraphic());
   scorch.addComponent(
     new VfxComponent({
       kind: "scorch",
       lifetimeSec: 16,
-      startScale: 1,
-      endScale: 1,
+      startScale: scale,
+      endScale: scale,
       startOpacity: 0.72,
     }),
   );

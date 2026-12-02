@@ -1,6 +1,21 @@
 import { Actor, Circle, Color, Vector, vec } from "excalibur";
 import { HitParticleComponent } from "../components/hitParticleComponent.ts";
 
+const particleGraphicCache = new Map<string, Circle>();
+
+function getParticleGraphic(colorHex: string, radius: number): Circle {
+  const key = `${colorHex}|${String(radius)}`;
+  let graphic = particleGraphicCache.get(key);
+  if (!graphic) {
+    graphic = new Circle({
+      radius,
+      color: Color.fromHex(colorHex),
+    });
+    particleGraphicCache.set(key, graphic);
+  }
+  return graphic;
+}
+
 export function createHitParticleEntity(options: {
   x: number;
   y: number;
@@ -22,12 +37,7 @@ export function createHitParticleEntity(options: {
     z: 22,
   });
 
-  particle.graphics.use(
-    new Circle({
-      radius,
-      color: Color.fromHex(options.colorHex),
-    }),
-  );
+  particle.graphics.use(getParticleGraphic(options.colorHex, radius));
 
   particle.addComponent(new HitParticleComponent(options.lifetimeSec ?? 0.28));
   return particle;

@@ -62,9 +62,9 @@ export const PICKUP_COLLECT_RADIUS = 30;
 
 export const SHELL_CASING_LIFETIME_SEC = 7;
 export const MAX_SHELL_CASINGS = 60;
-export const MAX_HIT_PARTICLES = 140;
+export const MAX_HIT_PARTICLES = 96;
 export const MAX_VFX_ENTITIES = 64;
-export const MAX_FLOATING_TEXTS = 24;
+export const MAX_FLOATING_TEXTS = 12;
 export const MAX_SCORCH_MARKS = 18;
 
 export const AMP_PILLAR_HALF_SIZE = 24;
