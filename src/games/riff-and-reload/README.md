@@ -109,26 +109,24 @@ After clearing every 2nd wave (Waves 2, 4, 6, …), gameplay pauses to present *
 
 ## Audio & Soundtrack Design
 
-### CC0-1.0 Sample-Backed Heavy Metal Engine
+### DOOM-Inspired Death Metal Web Audio DSP Engine (`160 BPM`, D Phrygian Dominant)
 
-Instead of raw oscillator synthesis, the soundtrack (`src/games/riff-and-reload/audio/`) sequences **16 lossless `.flac` studio samples** sourced exclusively from **CC0 1.0 Universal (Public Domain)** libraries (see [CREDITS.md](./audio/samples/CREDITS.md)):
+Riff & Reload synthesizes a dark, menacing, **DOOM (2016) / Death Metal** soundtrack directly in Web Audio (`src/games/riff-and-reload/audio/`) using strict DSP signal chains and clock decoupling:
 
-- **Guitars:** Double-tracked stereo Drop-D palm-muted chugs, multi-sampled open power chords (`D2`, `F2`, `A2`), and bridge-pickup lead shred notes (`FreePats Electric Guitar FSBS dist2`).
-- **Bass:** Picked Yamaha RBX electric bass (`E1`, `F1`, `A1`) playing a full octave beneath the guitars (`FreePats Electric Bass YR`).
-- **Drums:** Close + overhead studio-mixed 24" kick, 14" rimshot snare, 14" hi-hat, 17" crash, 18" china, and 14"/18" toms (`Karoryfer Big Rusty Drums`).
+- **Web Worker Lookahead Scheduler (`workerScheduler.ts`):** Uses Chris Wilson's lookahead pattern—a dedicated Blob Web Worker fires a `25ms` tick off the main game thread while scheduling 16th-note subdivisions `100ms` ahead against hardware `AudioContext.currentTime`, keeping double-kick drums and chugs rock-solid even during dense bullet-hell frames.
+- **Heavy Metal Guitar DSP Chain (`metalAudio.ts`):** Dual detuned `sawtooth` oscillators (`±6 cents` in Drop D, `D2 = 73.42 Hz`) + unmuted perfect fifth (`A2 = 110 Hz`) at Tier 1+ → per-note **60ms palm-mute low-pass envelope (`2800 Hz → 450 Hz`)** → **110 Hz pre-distortion tightener** → **4× oversampled asymmetric `tanh` `WaveShaperNode`** → **4×12 cabinet emulation** (`3800 Hz` `Q = 1.2` lowpass, `750 Hz` `-4 dB` mid-scoop, `165 Hz` cab resonance) → kick-sidechained sub-bus.
+- **Punchy Synthesized Metal Drums & Sub-Bass:** Kick drum pairs a rapid `140 Hz → 48 Hz` (`45ms`) sub-drop with a `12ms` `3.5 kHz` beater-click burst so 16th-note double-kicks cut cleanly through distorted guitars; snare layers a `185 Hz` triangle shell with `900 Hz` highpass noise into a `WaveShaperNode` soft-clipper; plus metallic hi-hat, crash, china, bar-4 tom fills, and seismic `105 Hz → 38 Hz` 808 sub-drops.
 
-### Evolving Song Structure (`148 BPM`, Drop-D / D-Minor / D-Phrygian)
+### Deterministic Riff-Mask Escalation (Quantized to 2-Bar Boundaries)
 
-To avoid short-loop fatigue, `arrangements.ts` progresses through a **24-bar (~39s) 6-section song** with per-section drum grooves and 4 rotating bar-4 drum fills:
+In `riffEngine.ts`, a 16-step binary rhythmic mask (`[1, 0, 0, 1, 0, 0, 1, 0, 1, 0, 0, 1, 0, 0, 0, 0]`) and 4 rotating 2-bar **D Phrygian Dominant** (`[0, 1, 4, 5, 7, 8, 10]` + tritone) contours escalate deterministically across 4 tiers—shifting strictly on **2-bar (`32-step`) boundaries**:
 
-1. **Thrash Gallop Verse** — tight palm-muted gallops, deliberate 16th-note rests, Phrygian stabs.
-2. **Melodic Pre-Chorus** — open driving chord lift (`Bb → C → D → A`).
-3. **Anthemic Chorus** — ringing progression (`D → Bb → F → C` / `G → A`) with an always-on melodic lead hook.
-4. **Syncopated Groove Bridge** — hard stops, chromatic climbs, and 18" china accents.
-5. **Shred Guitar Solo** — fast multi-octave lead runs over driving chords.
-6. **Chorus Return** (and **12-bar Boss Suite** starting with a crushing **Half-Time Breakdown** during Boss Waves).
+1. **Tier 0 (`0.0–0.3`, Low Action):** Palm-muted Drop-D root pedals on the sparse syncopated mask with crushing half-time drums (snare on beat 3).
+2. **Tier 1 (`0.3–0.6`, Building Wave):** Unmutes the fifth (`A2`) for roaring power chords, opens the cabinet filter on accents, and drives beats 2 & 4 snare + bar-4 fills.
+3. **Tier 2 (`0.6–0.85`, High Density):** Fills mask `0`s with continuous 16th-note palm-muted chug gallops and engages continuous 16th-note double-kick drums.
+4. **Tier 3 (`0.85–1.0`, Overdrive / Boss):** Adds an octave-higher harmonized Phrygian Dominant lead guitar/synth layer (updating scale degrees on 2-bar boundaries) and alternates Boss Half-Time Breakdowns with Full Double-Kick Chaos during Boss Waves.
 
 ### Mix Balance & Stinger Philosophy
 
-- **Isolated Buses:** Music routes through `musicMasterBus` (`0.30`–`0.40` gain, dedicated warmth & glue compressor), while all combat SFX route directly to an uncompressed `sfxBus` (`1.05` gain) ahead of a gentle `-3 dB` master limiter. Music can never pump or drown out gunshots, hit impacts, or explosions.
-- **Groove-Friendly Stingers:** Gameplay triggers (Amp Shockwave, Perfect Reload, Wave Clear, Boss Intro, Amped Shots) use clean, non-clashing pulses, chimes, clicks, and gentle music ducking (`0.78`–`0.88`) rather than loud out-of-tempo guitar/cymbal slams, preserving musical flow at all times.
+- **Isolated Buses:** Music routes through `musicMasterBus` (`0.34`–`0.44` gain, glue compressor, big-SFX ducking), while all combat SFX route directly to an uncompressed `sfxBus` (`1.05` gain) ahead of a `-2.5 dB` master limiter so gunshots, reloads, shield blocks, and explosions always cut cleanly above the metal mix.
+- **Groove-Friendly Stingers:** Gameplay triggers (Amp Shockwave, Perfect Reload, Wave Clear, Boss Intro, Grenade Explosion) use crisp pulses, chimes, and gentle music ducking (`0.70`–`0.86`) rather than clashing slams.
