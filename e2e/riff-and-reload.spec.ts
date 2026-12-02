@@ -9,7 +9,7 @@ import {
   waitForScene,
 } from "./helpers.ts";
 
-const PAUSE_LAUNCHER_BUTTON = { x: 780, y: 442 };
+const PAUSE_LAUNCHER_BUTTON = { x: 780, y: 582 };
 
 test.describe("Riff & Reload Visual Regression", () => {
   test("renders deterministic gameplay, new enemies & props, Boss/Overdrive HUD, Encore Perks, Pause, and Game Over", async ({
