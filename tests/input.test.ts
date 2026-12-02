@@ -2,6 +2,7 @@ import { Buttons, type Engine, Keys } from "excalibur";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   applyDeadzone,
+  applyRadialDeadzone,
   computeJustPressed,
   createEmptyActionMap,
   DEFAULT_DEADZONE,
@@ -118,6 +119,14 @@ describe("mapGamepadToInput", () => {
     expect(result.actions.triggerRight).toBe(true);
     expect(result.aimX).toBeGreaterThan(0.7);
     expect(result.aimY).toBeLessThan(-0.4);
+  });
+
+  it("applies radial deadzone to right stick so subtle off-axis angles do not snap to cardinals", () => {
+    expect(applyRadialDeadzone(0.1, 0.1, 0.2)).toEqual({ x: 0, y: 0 });
+    const subtleOffAxis = applyRadialDeadzone(0.9, 0.1, 0.2);
+    expect(subtleOffAxis.x).toBeGreaterThan(0.8);
+    expect(subtleOffAxis.y).toBeGreaterThan(0.08);
+    expect(Math.atan2(subtleOffAxis.y, subtleOffAxis.x)).toBeCloseTo(Math.atan2(0.1, 0.9), 5);
   });
 
   it("respects analog trigger threshold when button value is provided", () => {

@@ -30,6 +30,9 @@ import {
   DASH_SHOCKWAVE_DAMAGE,
   DASH_SHOCKWAVE_RADIUS,
   DASH_SPEED,
+  GAMEPAD_AIM_MAX_TURN_RATE_RAD_PER_SEC,
+  GAMEPAD_AIM_SMOOTH_SPEED,
+  GAMEPAD_AIM_THRESHOLD,
   GAMEPAD_RETICLE_DISTANCE,
   GRENADE_RADIUS,
   HITSTOP_BIG_KILL_SEC,
@@ -50,6 +53,50 @@ import {
 } from "../entities/vfxEntity.ts";
 import { rollPickupDrop, type MatchState } from "../state/matchState.ts";
 import { resolveActorAgainstPillars } from "./arenaCollision.ts";
+
+/** Wraps an angle or angular delta into the shortest signed range [-PI, PI]. */
+export function normalizeAngleDelta(angle: number): number {
+  let wrapped = (angle + Math.PI) % (Math.PI * 2);
+  if (wrapped < 0) {
+    wrapped += Math.PI * 2;
+  }
+  return wrapped - Math.PI;
+}
+
+/**
+ * Smoothly rotates the player's aim toward the right-stick direction using a
+ * deflection-weighted exponential damper + max angular turn rate cap so gamepad
+ * aiming feels steady and precise instead of snapping instantaneously.
+ */
+export function stepGamepadAimAngle(
+  currentAngle: number,
+  aimX: number,
+  aimY: number,
+  dtSec: number,
+): { readonly angle: number; readonly active: boolean } {
+  const mag = Math.hypot(aimX, aimY);
+  if (mag <= GAMEPAD_AIM_THRESHOLD) {
+    return { angle: currentAngle, active: false };
+  }
+
+  const targetAngle = Math.atan2(aimY, aimX);
+  const delta = normalizeAngleDelta(targetAngle - currentAngle);
+  if (Math.abs(delta) < 0.001 || dtSec <= 0) {
+    return { angle: targetAngle, active: true };
+  }
+
+  const deflection = Math.min(1, (mag - GAMEPAD_AIM_THRESHOLD) / (1 - GAMEPAD_AIM_THRESHOLD));
+  const speedScale = 0.3 + 0.7 * Math.pow(deflection, 1.5);
+  const expAlpha = 1 - Math.exp(-GAMEPAD_AIM_SMOOTH_SPEED * speedScale * dtSec);
+  const expStep = delta * expAlpha;
+  const maxStep = GAMEPAD_AIM_MAX_TURN_RATE_RAD_PER_SEC * speedScale * dtSec;
+  const clampedStep = Math.sign(delta) * Math.min(Math.abs(expStep), maxStep);
+
+  return {
+    angle: normalizeAngleDelta(currentAngle + clampedStep),
+    active: true,
+  };
+}
 
 export class PlayerControlSystem extends System {
   override readonly systemType = SystemType.Update;
@@ -179,9 +226,10 @@ export class PlayerControlSystem extends System {
         this.lastPointerY = pointerPos.y;
       }
 
-      if (Math.hypot(snapshot.aimX, snapshot.aimY) > 0.15) {
+      const gamepadAim = stepGamepadAimAngle(weapon.aimAngle, snapshot.aimX, snapshot.aimY, dtSec);
+      if (gamepadAim.active) {
         this.aimMode = "gamepad";
-        weapon.aimAngle = Math.atan2(snapshot.aimY, snapshot.aimX);
+        weapon.aimAngle = gamepadAim.angle;
       } else if (
         pointerPos !== null &&
         this.aimMode === "mouse" &&

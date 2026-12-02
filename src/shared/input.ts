@@ -91,6 +91,23 @@ export function applyDeadzone(value: number, deadzone = DEFAULT_DEADZONE): numbe
   return Math.max(-1, Math.min(1, sign * scaled));
 }
 
+export function applyRadialDeadzone(
+  x: number,
+  y: number,
+  deadzone = DEFAULT_DEADZONE,
+): { readonly x: number; readonly y: number } {
+  const mag = Math.hypot(x, y);
+  if (mag < deadzone || mag === 0) {
+    return { x: 0, y: 0 };
+  }
+  const scaledMag = Math.min(1, (mag - deadzone) / (1 - deadzone));
+  const scale = scaledMag / mag;
+  return {
+    x: x * scale,
+    y: y * scale,
+  };
+}
+
 export function computeJustPressed(
   previous: Readonly<ActionMap>,
   current: Readonly<ActionMap>,
@@ -175,8 +192,9 @@ export function mapGamepadToInput(
   const rawY = gamepad.axes[1] ?? 0;
   const moveX = applyDeadzone(rawX, deadzone);
   const moveY = applyDeadzone(rawY, deadzone);
-  const aimX = applyDeadzone(gamepad.axes[2] ?? 0, deadzone);
-  const aimY = applyDeadzone(gamepad.axes[3] ?? 0, deadzone);
+  const aim = applyRadialDeadzone(gamepad.axes[2] ?? 0, gamepad.axes[3] ?? 0, deadzone);
+  const aimX = aim.x;
+  const aimY = aim.y;
 
   const buttonA = isButtonPressed(gamepad, 0);
   const buttonB = isButtonPressed(gamepad, 1);

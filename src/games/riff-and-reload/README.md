@@ -19,7 +19,7 @@ A heavy-metal twin-stick arena shooter built for full-screen Xbox Edge couch pla
 | **Pause / Tutorial**    | `Menu` / `View`             | `Esc`                                   |
 | **Menu Confirm / Back** | `A` / `B`                   | `Enter` / `Backspace` / `Esc`           |
 
-- **Aim Coexistence:** Pushing the Right Stick switches immediately to gamepad aiming (preserving your last aim angle when released) until the mouse pointer actually moves.
+- **Aim Coexistence & Controller Smoothing:** Pushing the Right Stick switches immediately to smoothed, deflection-weighted gamepad aiming (using a radial deadzone so gentle tilts give steady fine aim and full deflection sweeps smoothly without snapping) and preserves your last aim angle on release until the mouse pointer actually moves.
 - **Gamepad Haptics:** Triggers dual-rumble feedback on weapon shots, dashes, Perfect Reloads, grenades, Amp Shockwave, and player hits.
 
 ---

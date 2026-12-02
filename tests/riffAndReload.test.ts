@@ -53,7 +53,11 @@ import { EnemyAiSystem } from "../src/games/riff-and-reload/systems/enemyAiSyste
 import { GrenadeSystem } from "../src/games/riff-and-reload/systems/grenadeSystem.ts";
 import { LifetimeSystem } from "../src/games/riff-and-reload/systems/lifetimeSystem.ts";
 import { PickupSystem } from "../src/games/riff-and-reload/systems/pickupSystem.ts";
-import { PlayerControlSystem } from "../src/games/riff-and-reload/systems/playerControlSystem.ts";
+import {
+  normalizeAngleDelta,
+  PlayerControlSystem,
+  stepGamepadAimAngle,
+} from "../src/games/riff-and-reload/systems/playerControlSystem.ts";
 import { SpawnWaveSystem } from "../src/games/riff-and-reload/systems/spawnWaveSystem.ts";
 import { createEmptyActionMap, type InputReader, type InputSnapshot } from "../src/shared/input.ts";
 
@@ -355,9 +359,17 @@ describe("Riff & Reload ECS Systems", () => {
     const player = createPlayerEntity();
     scene.add(player);
 
-    // Push right stick down (+Y => angle PI/2)
+    // Push right stick down (+Y => angle PI/2): smooths toward target instead of snapping in 1 frame
     control.onUpdate(16);
-    expect(player.get(WeaponComponent).aimAngle).toBeCloseTo(Math.PI / 2);
+    const afterOneFrame = player.get(WeaponComponent).aimAngle;
+    expect(afterOneFrame).toBeGreaterThan(0.05);
+    expect(afterOneFrame).toBeLessThan(Math.PI / 2 - 0.5);
+
+    // Holding the stick down smoothly converges onto PI/2
+    for (let i = 0; i < 45; i += 1) {
+      control.onUpdate(16);
+    }
+    expect(player.get(WeaponComponent).aimAngle).toBeCloseTo(Math.PI / 2, 2);
 
     // Release right stick while inputConsumedThisFrame is true and left trigger (grenade) is justPressed
     const justPressed = createEmptyActionMap();
@@ -373,9 +385,30 @@ describe("Riff & Reload ECS Systems", () => {
     control.onUpdate(16);
 
     // Aim angle must stay at PI/2 (not snap to top-left) and grenade must not be consumed
-    expect(player.get(WeaponComponent).aimAngle).toBeCloseTo(Math.PI / 2);
+    expect(player.get(WeaponComponent).aimAngle).toBeCloseTo(Math.PI / 2, 2);
     expect(player.get(WeaponComponent).grenades).toBe(MAX_GRENADES);
     expect(state.inputConsumedThisFrame).toBe(false);
+  });
+
+  it("stepGamepadAimAngle smooths turns, weights speed by stick deflection, and wraps shortest path", () => {
+    // Below threshold => inactive, keeps current angle
+    expect(stepGamepadAimAngle(0.75, 0.05, 0.05, 0.016)).toEqual({ angle: 0.75, active: false });
+
+    // Shortest-path wrap across the -PI / +PI seam
+    expect(normalizeAngleDelta(Math.PI * 1.9)).toBeCloseTo(-Math.PI * 0.1, 5);
+    const wrappedStep = stepGamepadAimAngle(Math.PI - 0.1, -1, -0.2, 0.016);
+    expect(wrappedStep.active).toBe(true);
+    // Moving from +3.04 rad toward -2.94 rad should step across +PI into negative angles
+    expect(Math.abs(normalizeAngleDelta(wrappedStep.angle - Math.atan2(-0.2, -1)))).toBeLessThan(
+      Math.abs(normalizeAngleDelta(Math.PI - 0.1 - Math.atan2(-0.2, -1))),
+    );
+
+    // Gentle tilt rotates slower than full stick deflection for finer precision
+    const gentle = stepGamepadAimAngle(0, 0, 0.4, 0.016);
+    const full = stepGamepadAimAngle(0, 0, 1.0, 0.016);
+    expect(gentle.angle).toBeGreaterThan(0);
+    expect(gentle.angle).toBeLessThan(full.angle);
+    expect(full.angle).toBeLessThan(Math.PI / 2);
   });
 
   it("LifetimeSystem caps excess hit particles at MAX_HIT_PARTICLES", () => {
