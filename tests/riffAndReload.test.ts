@@ -794,4 +794,58 @@ describe("Riff & Reload ECS Systems", () => {
     const ft2 = createFloatingTextEntity(200, 200, "AMPED!", "#fde047", 18);
     expect(ft1.font).toBe(ft2.font);
   });
+
+  it("only activates active reload attempts on the reload button (actionSecondary), never on triggerRight", () => {
+    const scene = new Scene();
+    const state = new MatchState();
+    const audio = new MetalAudioEngine();
+
+    let currentSnapshot: InputSnapshot = {
+      held: createEmptyActionMap(),
+      justPressed: createEmptyActionMap(),
+      moveX: 0,
+      moveY: 0,
+      aimX: 1,
+      aimY: 0,
+      gamepadConnected: true,
+    };
+    const input: InputReader = {
+      getSnapshot: () => currentSnapshot,
+      isHeld: (action) => currentSnapshot.held[action],
+      justPressed: (action) => currentSnapshot.justPressed[action],
+    };
+
+    const control = new PlayerControlSystem(scene.world, scene, input, state, audio);
+    const player = createPlayerEntity();
+    scene.add(player);
+
+    const weapon = player.get(WeaponComponent);
+    weapon.consumeShot(false);
+    expect(weapon.startReload()).toBe(true);
+    expect(weapon.isReloading).toBe(true);
+    expect(weapon.reloadJammed).toBe(false);
+
+    // Pulling the fire trigger early during reload must NOT trigger or jam active reload
+    const firePress = createEmptyActionMap();
+    firePress.triggerRight = true;
+    currentSnapshot = { ...currentSnapshot, held: firePress, justPressed: firePress };
+    control.onUpdate(50);
+    expect(weapon.isReloading).toBe(true);
+    expect(weapon.reloadJammed).toBe(false);
+
+    // Advance into sweet spot (52%..72% of reloadDurationSec) and press dedicated reload button
+    const idle = createEmptyActionMap();
+    currentSnapshot = { ...currentSnapshot, held: idle, justPressed: idle };
+    while (weapon.reloadProgress < weapon.reloadSweetStart + 0.04) {
+      control.onUpdate(50);
+    }
+    expect(weapon.isReloading).toBe(true);
+
+    const reloadPress = createEmptyActionMap();
+    reloadPress.actionSecondary = true;
+    currentSnapshot = { ...currentSnapshot, held: reloadPress, justPressed: reloadPress };
+    control.onUpdate(16);
+    expect(weapon.isReloading).toBe(false);
+    expect(weapon.ampedRoundsRemaining).toBe(weapon.maxAmmo);
+  });
 });

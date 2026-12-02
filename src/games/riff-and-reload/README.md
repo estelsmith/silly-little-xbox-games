@@ -6,18 +6,18 @@ A heavy-metal twin-stick arena shooter built for full-screen Xbox Edge couch pla
 
 ## Controls
 
-| Action                  | Xbox Gamepad                | Keyboard / Mouse                        |
-| :---------------------- | :-------------------------- | :-------------------------------------- |
-| **Move**                | Left Stick                  | `W` `A` `S` `D` / Arrow Keys            |
-| **Aim**                 | Right Stick                 | Mouse Pointer                           |
-| **Fire Weapon**         | `RT` (Right Trigger)        | Left Click                              |
-| **Throw Grenade**       | `LT` (Left Trigger)         | Right Click / `Space` / `E`             |
-| **Active Reload**       | `X` (or `RT` during reload) | `R` / `X` (or Left Click during reload) |
-| **Stage-Dive Dash**     | `LB` (Left Bumper)          | `Shift`                                 |
-| **Swap Weapon**         | `Y`                         | `Q`                                     |
-| **Amp Shockwave**       | `RB` or `A` (when charged)  | `F` or `Enter` (when charged)           |
-| **Pause / Tutorial**    | `Menu` / `View`             | `Esc`                                   |
-| **Menu Confirm / Back** | `A` / `B`                   | `Enter` / `Backspace` / `Esc`           |
+| Action                  | Xbox Gamepad               | Keyboard / Mouse              |
+| :---------------------- | :------------------------- | :---------------------------- |
+| **Move**                | Left Stick                 | `W` `A` `S` `D` / Arrow Keys  |
+| **Aim**                 | Right Stick                | Mouse Pointer                 |
+| **Fire Weapon**         | `RT` (Right Trigger)       | Left Click                    |
+| **Throw Grenade**       | `LT` (Left Trigger)        | Right Click / `Space` / `E`   |
+| **Active Reload**       | `X`                        | `R` / `X`                     |
+| **Stage-Dive Dash**     | `LB` (Left Bumper)         | `Shift`                       |
+| **Swap Weapon**         | `Y`                        | `Q`                           |
+| **Amp Shockwave**       | `RB` or `A` (when charged) | `F` or `Enter` (when charged) |
+| **Pause / Tutorial**    | `Menu` / `View`            | `Esc`                         |
+| **Menu Confirm / Back** | `A` / `B`                  | `Enter` / `Backspace` / `Esc` |
 
 - **Aim Coexistence & Controller Smoothing:** Pushing the Right Stick switches immediately to smoothed, deflection-weighted gamepad aiming (using a radial deadzone so gentle tilts give steady fine aim and full deflection sweeps smoothly without snapping) and preserves your last aim angle on release until the mouse pointer actually moves.
 - **Gamepad Haptics:** Triggers dual-rumble feedback on weapon shots, dashes, Perfect Reloads, grenades, Amp Shockwave, and player hits.
@@ -38,7 +38,7 @@ Every weapon uses a finite magazine. Reloading starts automatically when empty o
 | **Amp Railgun**       | Wave 4 (or crate) |  5  | Semi-auto        |       72       | High-velocity bolt, pierces 4 foes & frontal shields |
 
 - **Active Reload Bar:** While reloading, a progress bar appears below the player with a golden **Sweet Spot** (`52%–72%`, widened by the _Extended Mag_ perk).
-  - **Perfect Reload:** Pressing **`X` / `R`** (or **`RT` / LMB**) inside the sweet spot refills the magazine immediately, grants `+0.20` Intensity + `+15%` Amp Charge, and turns the entire magazine into **Amped Power-Chord Rounds** (`+35%` damage, `+1` pierce, bypasses Shielded Roadies).
+  - **Perfect Reload:** Pressing **`X` / `R`** inside the sweet spot refills the magazine immediately, grants `+0.20` Intensity + `+15%` Amp Charge, and turns the entire magazine into **Amped Power-Chord Rounds** (`+35%` damage, `+1` pierce, bypasses Shielded Roadies).
   - **Jam Penalty:** Pressing outside the sweet spot briefly jams the reload (`+0.35s` penalty). Doing nothing completes a normal reload cleanly.
 
 ### 2. Stage-Dive Dash (`LB` / `Shift`)

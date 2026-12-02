@@ -284,15 +284,13 @@ export class PlayerControlSystem extends System {
         );
       }
 
-      // Active Reload (X / R, or RT/LMB while already reloading to hit the sweet spot)
+      // Active Reload (dedicated reload button X / R only — firing never jams an active reload)
       if (snapshot.justPressed.actionSecondary) {
         if (weapon.isReloading) {
           this.handleActiveReloadAttempt(player, weapon);
         } else if (weapon.startReload()) {
           this.audio.playReloadStart();
         }
-      } else if (weapon.isReloading && snapshot.justPressed.triggerRight) {
-        this.handleActiveReloadAttempt(player, weapon);
       }
 
       // Amp Shockwave Ultimate (RB / F / A when charge is full)
