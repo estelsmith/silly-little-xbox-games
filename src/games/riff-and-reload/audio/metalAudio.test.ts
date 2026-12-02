@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { BEAT_DURATION_SEC, MetalAudioEngine, STEP_DURATION_SEC } from "./metalAudio.ts";
+import { ALL_METAL_SAMPLE_IDS, MetalSampleBank, type MetalSampleId } from "./sampleBank.ts";
 
 interface MockAudioEnv {
   context: AudioContext;
@@ -8,6 +9,7 @@ interface MockAudioEnv {
   getStartedSources: () => number;
   getDisconnectCount: () => number;
   closeSpy: ReturnType<typeof vi.fn>;
+  sampleBuffers: Map<MetalSampleId, AudioBuffer>;
 }
 
 function createMockWebAudio(): MockAudioEnv {
@@ -30,6 +32,18 @@ function createMockWebAudio(): MockAudioEnv {
     exponentialRampToValueAtTime: vi.fn(),
   });
 
+  const dummyBuffer = {
+    length: 4410,
+    sampleRate: 44100,
+    duration: 0.1,
+    numberOfChannels: 2,
+    getChannelData: () => new Float32Array(4410),
+  } as unknown as AudioBuffer;
+
+  const sampleBuffers = new Map<MetalSampleId, AudioBuffer>(
+    ALL_METAL_SAMPLE_IDS.map((id) => [id, dummyBuffer]),
+  );
+
   const context = {
     state: "running",
     sampleRate: 44100,
@@ -39,6 +53,7 @@ function createMockWebAudio(): MockAudioEnv {
     destination: makeNode(),
     resume: vi.fn(() => Promise.resolve()),
     close: closeSpy,
+    decodeAudioData: vi.fn(() => Promise.resolve(dummyBuffer)),
     createGain: vi.fn(() => ({ ...makeNode(), gain: makeParam() })),
     createDynamicsCompressor: vi.fn(() => ({
       ...makeNode(),
@@ -48,7 +63,6 @@ function createMockWebAudio(): MockAudioEnv {
       attack: makeParam(),
       release: makeParam(),
     })),
-    createWaveShaper: vi.fn(() => ({ ...makeNode(), curve: null, oversample: "none" })),
     createBiquadFilter: vi.fn(() => ({
       ...makeNode(),
       type: "lowpass",
@@ -79,6 +93,7 @@ function createMockWebAudio(): MockAudioEnv {
       const src = {
         ...makeNode(),
         buffer: null,
+        playbackRate: makeParam(),
         onended: null as (() => void) | null,
         start: vi.fn(() => {
           startedSources += 1;
@@ -105,10 +120,11 @@ function createMockWebAudio(): MockAudioEnv {
     getStartedSources: () => startedSources,
     getDisconnectCount: () => disconnectCount,
     closeSpy,
+    sampleBuffers,
   };
 }
 
-describe("MetalAudioEngine", () => {
+describe("MetalAudioEngine (CC0 Sample-Backed)", () => {
   it("handles lifecycle cleanly when AudioContext is unavailable", () => {
     const metal = new MetalAudioEngine(() => null);
     expect(() => {
@@ -143,9 +159,9 @@ describe("MetalAudioEngine", () => {
     }).not.toThrow();
   });
 
-  it("schedules 4-bar power-chord riffs, boss/overdrive modes, beat phase, SFX, and node cleanup", () => {
+  it("schedules 4-bar CC0 sample-backed riffs, boss/overdrive modes, beat phase, SFX, and node cleanup", () => {
     const env = createMockWebAudio();
-    const metal = new MetalAudioEngine(() => env.context);
+    const metal = new MetalAudioEngine(() => env.context, env.sampleBuffers);
 
     metal.setIntensity(0.85);
     metal.setOverdrive(true);
@@ -172,7 +188,7 @@ describe("MetalAudioEngine", () => {
     }
     expect(env.getStartedSources()).toBeGreaterThan(beforeAdvance + 20);
 
-    // Trigger all new heavy SFX
+    // Trigger all heavy sample-backed stingers & SFX
     const beforeSfx = env.getStartedSources();
     metal.playPistolShot(true);
     metal.playShotgunBlast(true);
@@ -195,5 +211,29 @@ describe("MetalAudioEngine", () => {
 
     metal.dispose();
     expect(env.closeSpy).toHaveBeenCalledOnce();
+  });
+
+  it("loads and caches all CC0 sample buffers cleanly via MetalSampleBank", async () => {
+    const env = createMockWebAudio();
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(() =>
+      Promise.resolve({
+        ok: true,
+        arrayBuffer: () => Promise.resolve(new ArrayBuffer(16)),
+      } as Response),
+    );
+    try {
+      const bank = new MetalSampleBank();
+      expect(bank.loadedCount).toBe(0);
+      await bank.load(env.context);
+      expect(bank.loadedCount).toBe(ALL_METAL_SAMPLE_IDS.length);
+      expect(bank.getBuffer("gtr_open_d2")).not.toBeNull();
+      expect(bank.getBuffer("drum_kick")).not.toBeNull();
+      expect(bank.getBuffer("bass_e1")).not.toBeNull();
+      bank.clear();
+      expect(bank.loadedCount).toBe(0);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });

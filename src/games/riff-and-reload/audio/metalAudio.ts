@@ -1,5 +1,6 @@
+import { MetalSampleBank, type MetalSampleId } from "./sampleBank.ts";
+
 // Drop-D / D-Phrygian heavy metal frequencies (Hz)
-const D1 = 36.71;
 const D2 = 73.42;
 const EB2 = 77.78;
 const F2 = 87.31;
@@ -8,6 +9,14 @@ const AB2 = 103.83;
 const A2 = 110.0;
 const BB2 = 116.54;
 
+// Recorded sample root frequencies (Hz) for accurate multi-sample pitch-shifting
+const E1_SAMPLE_HZ = 41.2;
+const F1_SAMPLE_HZ = 43.65;
+const A1_SAMPLE_HZ = 55.0;
+const E4_SAMPLE_HZ = 329.63;
+const D5_SAMPLE_HZ = 587.33;
+
+// Lead shred notes (Hz)
 const D4 = 293.66;
 const EB4 = 311.13;
 const F4 = 349.23;
@@ -53,7 +62,7 @@ const pinch = (freq: number, steps = 2): RiffNote => ({
 // 4-bar (64 x 16th-note) Drop-D heavy groove/thrash riff
 // Mixes tight palm-muted gallops with ringing open power chords and a bar-4 turnaround
 const MAIN_RIFF: readonly RiffStep[] = [
-  // Bar 1: Gallop D -> Open F -> Chugs -> Open Eb
+  // Bar 1: Heavy Drop-D gallop -> Open F -> Chugs -> Open Eb
   open(D2, 2),
   null,
   chug(D2),
@@ -70,7 +79,7 @@ const MAIN_RIFF: readonly RiffStep[] = [
   chug(D2),
   chug(D2, true),
   chug(D2),
-  // Bar 2: Syncopated chug -> Open G -> Open F -> Open Eb slam
+  // Bar 2: Syncopated groove -> Open G -> Open F -> Open Eb slam
   open(D2, 2),
   null,
   chug(D2),
@@ -267,20 +276,6 @@ const LEAD_RIFF: readonly number[] = [
   0,
 ];
 
-function createMetalTubeCurve(drive: number): Float32Array<ArrayBuffer> {
-  const samples = 512;
-  const buffer = new ArrayBuffer(samples * Float32Array.BYTES_PER_ELEMENT);
-  const curve = new Float32Array(buffer);
-  for (let i = 0; i < samples; i += 1) {
-    const x = (i * 2) / samples - 1;
-    // Asymmetric tube-style saturation: harder positive clipping + warm even harmonics
-    const biased = x + 0.08 * x * x;
-    const k = drive;
-    curve[i] = Math.tanh(biased * k) / Math.tanh(k);
-  }
-  return curve;
-}
-
 function disconnectOnEnded(source: AudioScheduledSourceNode, nodes: readonly AudioNode[]): void {
   source.onended = (): void => {
     source.onended = null;
@@ -288,6 +283,44 @@ function disconnectOnEnded(source: AudioScheduledSourceNode, nodes: readonly Aud
       node.disconnect();
     }
   };
+}
+
+function selectOpenChordSample(targetFreq: number): {
+  readonly id: MetalSampleId;
+  readonly rate: number;
+} {
+  if (targetFreq < 82) {
+    return { id: "gtr_open_d2", rate: targetFreq / D2 };
+  }
+  if (targetFreq < 98) {
+    return { id: "gtr_open_f2", rate: targetFreq / F2 };
+  }
+  return { id: "gtr_open_a2", rate: targetFreq / A2 };
+}
+
+function selectBassSample(targetGuitarFreq: number): {
+  readonly id: MetalSampleId;
+  readonly rate: number;
+} {
+  // Bass plays one octave below the guitar root (Drop D1 = 36.71 Hz up to Bb1 = 58.27 Hz)
+  const bassFreq = targetGuitarFreq * 0.5;
+  if (bassFreq < 42.4) {
+    return { id: "bass_e1", rate: bassFreq / E1_SAMPLE_HZ };
+  }
+  if (bassFreq < 49.0) {
+    return { id: "bass_f1", rate: bassFreq / F1_SAMPLE_HZ };
+  }
+  return { id: "bass_a1", rate: bassFreq / A1_SAMPLE_HZ };
+}
+
+function selectLeadSample(targetFreq: number): {
+  readonly id: MetalSampleId;
+  readonly rate: number;
+} {
+  if (targetFreq >= 450) {
+    return { id: "gtr_lead_d5", rate: targetFreq / D5_SAMPLE_HZ };
+  }
+  return { id: "gtr_lead_e4", rate: targetFreq / E4_SAMPLE_HZ };
 }
 
 export const METAL_BPM = 148;
@@ -300,12 +333,11 @@ export class MetalAudioEngine {
   private ctx: AudioContext | null = null;
   private masterBus: GainNode | null = null;
   private guitarBus: GainNode | null = null;
-  private guitarDuckBus: GainNode | null = null;
-  private bassSubBus: GainNode | null = null;
-  private bassGritBus: GainNode | null = null;
-  private bassDuckBus: GainNode | null = null;
-  private leadBus: GainNode | null = null;
+  private bassBus: GainNode | null = null;
+  private drumBus: GainNode | null = null;
+  private musicDuckBus: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
+  private readonly sampleBank: MetalSampleBank;
   private stepTimerId: ReturnType<typeof setInterval> | null = null;
   private nextStepTime = 0;
   private beatAnchorTime = 0;
@@ -315,7 +347,12 @@ export class MetalAudioEngine {
   private overdriveMode = false;
   private running = false;
 
-  constructor(private readonly createContext?: () => AudioContext | null) {}
+  constructor(
+    private readonly createContext?: () => AudioContext | null,
+    preloadedSamples?: ReadonlyMap<MetalSampleId, AudioBuffer>,
+  ) {
+    this.sampleBank = new MetalSampleBank(preloadedSamples);
+  }
 
   setIntensity(value: number): void {
     this.intensity = Math.max(0, Math.min(1, value));
@@ -354,16 +391,7 @@ export class MetalAudioEngine {
     return phase <= tolerance || phase >= 1 - tolerance;
   }
 
-  private configurePeakingFilter(
-    filter: BiquadFilterNode,
-    now: number,
-    frequency: number,
-    q: number,
-    gainDb: number,
-  ): void {
-    filter.type = "peaking";
-    filter.frequency.setValueAtTime(frequency, now);
-    filter.Q.setValueAtTime(q, now);
+  private setFilterGain(filter: BiquadFilterNode, now: number, gainDb: number): void {
     const maybeGain = (filter as { gain?: AudioParam }).gain;
     maybeGain?.setValueAtTime(gainDb, now);
   }
@@ -388,9 +416,18 @@ export class MetalAudioEngine {
     this.ctx = ctx;
     const now = ctx.currentTime;
 
-    // 1. Master Bus with punchy metal bus compressor
+    // Kick off async decoding of all CC0 FLAC guitar/bass/drum samples immediately
+    void this.sampleBank.load(ctx);
+
+    // 1. Warm Master Bus + Studio Glue Compressor
     const masterGain = ctx.createGain();
-    masterGain.gain.setValueAtTime(0.88, now);
+    masterGain.gain.setValueAtTime(0.9, now);
+
+    const masterWarmth = ctx.createBiquadFilter();
+    masterWarmth.type = "lowshelf";
+    masterWarmth.frequency.setValueAtTime(110, now);
+    this.setFilterGain(masterWarmth, now, 3.0);
+
     const compressor = ctx.createDynamicsCompressor();
     const compParams = compressor as unknown as {
       threshold?: AudioParam;
@@ -399,126 +436,68 @@ export class MetalAudioEngine {
       attack?: AudioParam;
       release?: AudioParam;
     };
-    compParams.threshold?.setValueAtTime(-14, now);
-    compParams.knee?.setValueAtTime(12, now);
-    compParams.ratio?.setValueAtTime(6, now);
-    compParams.attack?.setValueAtTime(0.004, now);
-    compParams.release?.setValueAtTime(0.14, now);
+    compParams.threshold?.setValueAtTime(-12, now);
+    compParams.knee?.setValueAtTime(14, now);
+    compParams.ratio?.setValueAtTime(4, now);
+    compParams.attack?.setValueAtTime(0.008, now);
+    compParams.release?.setValueAtTime(0.16, now);
 
-    masterGain.connect(compressor);
+    masterGain.connect(masterWarmth);
+    masterWarmth.connect(compressor);
     compressor.connect(ctx.destination);
     this.masterBus = masterGain;
 
-    // 2. High-Gain Rhythm Guitar Amp + 4x12 Cabinet Stack
+    // 2. Kick-Sidechained Music Bus
+    const musicDuck = ctx.createGain();
+    musicDuck.gain.setValueAtTime(1, now);
+    musicDuck.connect(masterGain);
+    this.musicDuckBus = musicDuck;
+
+    // 3. Real Recorded Guitar Bus (clean HPF + smooth top-end warmth — no harsh synth waveshaper!)
     const guitarInput = ctx.createGain();
-    const guitarPreHp = ctx.createBiquadFilter();
-    guitarPreHp.type = "highpass";
-    guitarPreHp.frequency.setValueAtTime(115, now);
+    guitarInput.gain.setValueAtTime(0.72, now);
+    const guitarHp = ctx.createBiquadFilter();
+    guitarHp.type = "highpass";
+    guitarHp.frequency.setValueAtTime(75, now);
+    const guitarBody = ctx.createBiquadFilter();
+    guitarBody.type = "peaking";
+    guitarBody.frequency.setValueAtTime(175, now);
+    guitarBody.Q.setValueAtTime(0.9, now);
+    this.setFilterGain(guitarBody, now, 2.5);
+    const guitarLp = ctx.createBiquadFilter();
+    guitarLp.type = "lowpass";
+    guitarLp.frequency.setValueAtTime(6200, now);
 
-    const guitarPreDrive = ctx.createGain();
-    guitarPreDrive.gain.setValueAtTime(12, now);
-
-    const guitarShaper = ctx.createWaveShaper();
-    guitarShaper.curve = createMetalTubeCurve(18);
-    guitarShaper.oversample = "4x";
-
-    // 4x12 cabinet EQ: low-end chest thump + scooped mids + aggressive presence + smooth top roll-off
-    const cabHp = ctx.createBiquadFilter();
-    cabHp.type = "highpass";
-    cabHp.frequency.setValueAtTime(85, now);
-    cabHp.Q.setValueAtTime(0.8, now);
-
-    const cabLowBody = ctx.createBiquadFilter();
-    this.configurePeakingFilter(cabLowBody, now, 150, 1.1, 4.5);
-
-    const cabMidScoop = ctx.createBiquadFilter();
-    this.configurePeakingFilter(cabMidScoop, now, 470, 1.0, -5.5);
-
-    const cabPresence = ctx.createBiquadFilter();
-    this.configurePeakingFilter(cabPresence, now, 2350, 1.2, 4.0);
-
-    const cabLp = ctx.createBiquadFilter();
-    cabLp.type = "lowpass";
-    cabLp.frequency.setValueAtTime(4600, now);
-    cabLp.Q.setValueAtTime(0.9, now);
-
-    const guitarPost = ctx.createGain();
-    guitarPost.gain.setValueAtTime(0.16, now);
-
-    const guitarDuck = ctx.createGain();
-    guitarDuck.gain.setValueAtTime(1, now);
-
-    guitarInput.connect(guitarPreHp);
-    guitarPreHp.connect(guitarPreDrive);
-    guitarPreDrive.connect(guitarShaper);
-    guitarShaper.connect(cabHp);
-    cabHp.connect(cabLowBody);
-    cabLowBody.connect(cabMidScoop);
-    cabMidScoop.connect(cabPresence);
-    cabPresence.connect(cabLp);
-    cabLp.connect(guitarPost);
-    guitarPost.connect(guitarDuck);
-    guitarDuck.connect(masterGain);
-
+    guitarInput.connect(guitarHp);
+    guitarHp.connect(guitarBody);
+    guitarBody.connect(guitarLp);
+    guitarLp.connect(musicDuck);
     this.guitarBus = guitarInput;
-    this.guitarDuckBus = guitarDuck;
 
-    // 3. Dedicated Lead Shred Amp (mid-forward so leads soar over rhythm chords)
-    const leadInput = ctx.createGain();
-    const leadDrive = ctx.createGain();
-    leadDrive.gain.setValueAtTime(14, now);
-    const leadShaper = ctx.createWaveShaper();
-    leadShaper.curve = createMetalTubeCurve(22);
-    leadShaper.oversample = "2x";
-    const leadTone = ctx.createBiquadFilter();
-    this.configurePeakingFilter(leadTone, now, 1650, 1.1, 5.5);
-    const leadLp = ctx.createBiquadFilter();
-    leadLp.type = "lowpass";
-    leadLp.frequency.setValueAtTime(4200, now);
-    const leadPost = ctx.createGain();
-    leadPost.gain.setValueAtTime(0.12, now);
+    // 4. Real Picked Electric Bass Bus (deep sub shelf + controlled upper lows)
+    const bassInput = ctx.createGain();
+    bassInput.gain.setValueAtTime(0.92, now);
+    const bassShelf = ctx.createBiquadFilter();
+    bassShelf.type = "lowshelf";
+    bassShelf.frequency.setValueAtTime(95, now);
+    this.setFilterGain(bassShelf, now, 4.0);
+    const bassLp = ctx.createBiquadFilter();
+    bassLp.type = "lowpass";
+    bassLp.frequency.setValueAtTime(1600, now);
 
-    leadInput.connect(leadDrive);
-    leadDrive.connect(leadShaper);
-    leadShaper.connect(leadTone);
-    leadTone.connect(leadLp);
-    leadLp.connect(leadPost);
-    leadPost.connect(masterGain);
-    this.leadBus = leadInput;
+    bassInput.connect(bassShelf);
+    bassShelf.connect(bassLp);
+    bassLp.connect(musicDuck);
+    this.bassBus = bassInput;
 
-    // 4. Dual-Band Heavy Metal Bass Bus (Clean Sub-Low + Overdriven Mid Clank)
-    const bassDuck = ctx.createGain();
-    bassDuck.gain.setValueAtTime(1, now);
-    bassDuck.connect(masterGain);
-    this.bassDuckBus = bassDuck;
+    // 5. Real Acoustic Rock/Metal Drum Bus
+    const drumInput = ctx.createGain();
+    drumInput.gain.setValueAtTime(1.05, now);
+    drumInput.connect(masterGain);
+    this.drumBus = drumInput;
 
-    const bassSub = ctx.createGain();
-    const bassSubLp = ctx.createBiquadFilter();
-    bassSubLp.type = "lowpass";
-    bassSubLp.frequency.setValueAtTime(240, now);
-    bassSub.connect(bassSubLp);
-    bassSubLp.connect(bassDuck);
-    this.bassSubBus = bassSub;
-
-    const bassGrit = ctx.createGain();
-    const bassGritBp = ctx.createBiquadFilter();
-    bassGritBp.type = "bandpass";
-    bassGritBp.frequency.setValueAtTime(920, now);
-    bassGritBp.Q.setValueAtTime(0.9, now);
-    const bassShaper = ctx.createWaveShaper();
-    bassShaper.curve = createMetalTubeCurve(9);
-    bassShaper.oversample = "2x";
-    const bassGritPost = ctx.createGain();
-    bassGritPost.gain.setValueAtTime(0.26, now);
-
-    bassGrit.connect(bassGritBp);
-    bassGritBp.connect(bassShaper);
-    bassShaper.connect(bassGritPost);
-    bassGritPost.connect(bassDuck);
-    this.bassGritBus = bassGrit;
-
-    // 5. Pre-generated 0.6s white noise buffer for pick transients, drums, and explosions
-    const length = Math.floor(ctx.sampleRate * 0.6);
+    // 6. White noise buffer for non-musical combat SFX (gunshots, explosions)
+    const length = Math.floor(ctx.sampleRate * 0.5);
     const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
     const data = buffer.getChannelData(0);
     for (let i = 0; i < length; i += 1) {
@@ -560,16 +539,15 @@ export class MetalAudioEngine {
 
   dispose(): void {
     this.stop();
+    this.sampleBank.clear();
     if (this.ctx) {
       void this.ctx.close().catch(() => {});
       this.ctx = null;
       this.masterBus = null;
       this.guitarBus = null;
-      this.guitarDuckBus = null;
-      this.bassSubBus = null;
-      this.bassGritBus = null;
-      this.bassDuckBus = null;
-      this.leadBus = null;
+      this.bassBus = null;
+      this.drumBus = null;
+      this.musicDuckBus = null;
       this.noiseBuffer = null;
     }
   }
@@ -594,6 +572,45 @@ export class MetalAudioEngine {
     }
   }
 
+  private playSample(
+    ctx: AudioContext,
+    sampleId: MetalSampleId,
+    destination: AudioNode | null,
+    now: number,
+    volume: number,
+    playbackRate = 1,
+    maxDurationSec?: number,
+  ): boolean {
+    if (!destination) {
+      return false;
+    }
+    const buffer = this.sampleBank.getBuffer(sampleId);
+    if (!buffer) {
+      return false;
+    }
+
+    const src = ctx.createBufferSource();
+    src.buffer = buffer;
+    const rateParam = (src as { playbackRate?: AudioParam }).playbackRate;
+    rateParam?.setValueAtTime(Math.max(0.25, Math.min(4, playbackRate)), now);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(volume, now);
+
+    src.connect(gain);
+    gain.connect(destination);
+    disconnectOnEnded(src, [src, gain]);
+
+    src.start(now);
+    if (maxDurationSec !== undefined) {
+      const fadeStart = Math.max(now + 0.015, now + maxDurationSec - 0.035);
+      gain.gain.setValueAtTime(volume, fadeStart);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + maxDurationSec);
+      src.stop(now + maxDurationSec + 0.01);
+    }
+    return true;
+  }
+
   private playSequencerStep(ctx: AudioContext, now: number): void {
     const step = this.stepIndex % 64;
     const barStep = step % 16;
@@ -607,19 +624,44 @@ export class MetalAudioEngine {
     const riff = this.bossMode ? BOSS_RIFF : MAIN_RIFF;
     const note = riff[step] ?? null;
 
-    // 1. Heavy Metal Bass + Rhythm Power Chords
+    // 1. Real CC0 Picked Electric Bass + Double-Tracked Distorted Guitar Power Chords
     if (note) {
-      const durSec = note.steps * STEP_DURATION_SEC * (note.articulation === "chug" ? 0.82 : 1.05);
-      const bassGain = (note.accent ? 0.24 : 0.18) + level * 0.08;
-      this.triggerMetalBass(ctx, now, note.freq, durSec, bassGain, note.articulation === "open");
+      const durSec =
+        note.articulation === "chug"
+          ? STEP_DURATION_SEC * 1.45
+          : note.steps * STEP_DURATION_SEC * 1.15;
 
-      // Rhythm guitars always chug lightly at low intensity, roaring full power at medium+
+      // Bass hit (one octave below guitar, real picked Yamaha RBX bass)
+      const bass = selectBassSample(note.freq);
+      const bassVol = (note.accent ? 0.85 : 0.65) + level * 0.2;
+      this.playSample(ctx, bass.id, this.bassBus, now, bassVol, bass.rate, durSec + 0.04);
+
+      // Rhythm guitar power chord (always chugs warmly at low intensity, full roar at medium+)
       const guitarVol =
-        level >= 0.22 ? (note.accent ? 0.24 : 0.17) + level * 0.1 : note.accent ? 0.14 : 0.09;
-      this.triggerPowerChord(ctx, now, note.freq, durSec, guitarVol, note.articulation);
+        level >= 0.22 ? (note.accent ? 0.72 : 0.56) + level * 0.22 : note.accent ? 0.44 : 0.32;
+
+      if (note.articulation === "chug") {
+        this.playSample(ctx, "gtr_chug_d2", this.guitarBus, now, guitarVol, note.freq / D2, durSec);
+      } else if (note.articulation === "pinch") {
+        const chord = selectOpenChordSample(note.freq);
+        this.playSample(ctx, chord.id, this.guitarBus, now, guitarVol * 0.85, chord.rate, durSec);
+        const lead = selectLeadSample(note.freq * 6);
+        this.playSample(
+          ctx,
+          lead.id,
+          this.guitarBus,
+          now,
+          guitarVol * 0.62,
+          lead.rate,
+          durSec * 1.1,
+        );
+      } else {
+        const chord = selectOpenChordSample(note.freq);
+        this.playSample(ctx, chord.id, this.guitarBus, now, guitarVol, chord.rate, durSec);
+      }
     }
 
-    // 2. Drums (Kick, Snare, Hi-Hat, Crash, Bar-4 Tom Fills)
+    // 2. Real CC0 1980s Rock/Metal Acoustic Drums (Big Rusty Drums)
     const isBar4Fill = bar === 3 && barStep >= 12 && level >= 0.28;
     const isDoubleKick =
       this.overdriveMode ||
@@ -630,296 +672,66 @@ export class MetalAudioEngine {
       : barStep === 0 || barStep === 2 || barStep === 6 || barStep === 8 || barStep === 10;
 
     if (!isBar4Fill && (isGrooveKick || isDoubleKick)) {
-      this.triggerKick(ctx, now, 0.26 + level * 0.12);
+      this.triggerDrumKick(ctx, now, 0.82 + level * 0.24);
     }
 
-    // Snare on backbeats (half-time on beat 3 during boss breakdown, standard 2 & 4 otherwise)
+    // Snare rimshot on backbeats (half-time on beat 3 during Boss Breakdown, 2 & 4 otherwise)
     const isSnareStep = this.bossMode ? barStep === 8 : barStep === 4 || barStep === 12;
-    if (!isBar4Fill && level >= 0.2 && isSnareStep) {
-      this.triggerSnare(ctx, now, 0.2 + level * 0.09);
+    if (!isBar4Fill && level >= 0.18 && isSnareStep) {
+      this.playSample(ctx, "drum_snare", this.drumBus, now, 0.88 + level * 0.22);
     }
 
-    // Bar-4 turnaround tom/snare fill
+    // Bar-4 turnaround snare + tom fill
     if (isBar4Fill) {
-      if (barStep === 12) this.triggerSnare(ctx, now, 0.24);
-      if (barStep === 13) this.triggerTom(ctx, now, 185, 92, 0.22);
-      if (barStep === 14) this.triggerTom(ctx, now, 145, 72, 0.24);
-      if (barStep === 15) this.triggerTom(ctx, now, 112, 54, 0.26);
+      if (barStep === 12) this.playSample(ctx, "drum_snare", this.drumBus, now, 0.95);
+      if (barStep === 13) this.playSample(ctx, "drum_tom_hi", this.drumBus, now, 0.82, 1.12);
+      if (barStep === 14) this.playSample(ctx, "drum_tom_hi", this.drumBus, now, 0.85, 0.95);
+      if (barStep === 15) this.playSample(ctx, "drum_tom_lo", this.drumBus, now, 0.92, 0.96);
     }
 
-    // Tight hi-hat on 8ths
+    // Tight closed hi-hat on 8ths
     if (barStep % 2 === 0) {
-      this.triggerNoise(ctx, now, 0.032, 8200, 0.035 + level * 0.025, "highpass");
+      const hatAccent = barStep % 4 === 0 ? 1.15 : 0.82;
+      this.playSample(ctx, "drum_hihat", this.drumBus, now, (0.34 + level * 0.16) * hatAccent);
     }
 
-    // Crash cymbal on bar 1 / bar 3 accents
-    if (barStep === 0 && (bar === 0 || (bar === 2 && level >= 0.45))) {
-      this.triggerCrash(ctx, now, 0.075 + level * 0.045);
+    // Crash / China cymbal accents
+    if (barStep === 0 && (bar === 0 || (bar === 2 && level >= 0.42))) {
+      const cymbalId: MetalSampleId = this.bossMode ? "drum_china" : "drum_crash";
+      this.playSample(ctx, cymbalId, this.drumBus, now, 0.56 + level * 0.18);
     }
 
-    // 3. Lead Shred Guitar (High intensity >= 0.62 or Overdrive)
+    // 3. Real Recorded Lead Shred Guitar (High intensity >= 0.62 or Overdrive)
     if (level >= 0.62 || this.overdriveMode) {
       const leadFreq = LEAD_RIFF[step] ?? 0;
       if (leadFreq > 0) {
-        const freq = this.overdriveMode && bar >= 2 ? leadFreq * 2 : leadFreq;
-        this.triggerLeadNote(
+        const freq = this.overdriveMode && bar >= 2 ? leadFreq * 1.5 : leadFreq;
+        const lead = selectLeadSample(freq);
+        this.playSample(
           ctx,
+          lead.id,
+          this.guitarBus,
           now,
-          freq,
-          STEP_DURATION_SEC * 1.45,
-          this.overdriveMode ? 0.18 : 0.13,
+          this.overdriveMode ? 0.52 : 0.38,
+          lead.rate,
+          STEP_DURATION_SEC * 1.9,
         );
       }
     }
   }
 
   private duckForKick(now: number): void {
-    if (this.bassDuckBus) {
-      this.bassDuckBus.gain.setValueAtTime(0.76, now);
-      this.bassDuckBus.gain.linearRampToValueAtTime(1.0, now + 0.055);
-    }
-    if (this.guitarDuckBus) {
-      this.guitarDuckBus.gain.setValueAtTime(0.86, now);
-      this.guitarDuckBus.gain.linearRampToValueAtTime(1.0, now + 0.05);
+    if (this.musicDuckBus) {
+      this.musicDuckBus.gain.setValueAtTime(0.84, now);
+      this.musicDuckBus.gain.linearRampToValueAtTime(1.0, now + 0.055);
     }
   }
 
-  private triggerMetalBass(
-    ctx: AudioContext,
-    now: number,
-    freq: number,
-    duration: number,
-    volume: number,
-    isOpen: boolean,
-  ): void {
-    if (!this.bassSubBus || !this.bassGritBus) return;
-
-    // Layer A: Deep sub-sine with pitch-drop punch (chest thump)
-    const subOsc = ctx.createOscillator();
-    const subGain = ctx.createGain();
-    subOsc.type = "sine";
-    const subFreq = freq >= 95 ? freq * 0.5 : Math.max(D1, freq);
-    subOsc.frequency.setValueAtTime(subFreq * 1.14, now);
-    subOsc.frequency.exponentialRampToValueAtTime(subFreq, now + 0.018);
-
-    subGain.gain.setValueAtTime(0.0001, now);
-    subGain.gain.linearRampToValueAtTime(volume * 0.95, now + 0.005);
-    subGain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
-
-    subOsc.connect(subGain);
-    subGain.connect(this.bassSubBus);
-    disconnectOnEnded(subOsc, [subOsc, subGain]);
-    subOsc.start(now);
-    subOsc.stop(now + duration + 0.015);
-
-    // Layer B: Metallic pick-clank sawtooth through overdrive grit bus
-    const gritOsc = ctx.createOscillator();
-    const gritGain = ctx.createGain();
-    gritOsc.type = "sawtooth";
-    gritOsc.frequency.setValueAtTime(freq, now);
-
-    gritGain.gain.setValueAtTime(0.0001, now);
-    gritGain.gain.linearRampToValueAtTime(volume * (isOpen ? 0.65 : 0.48), now + 0.004);
-    gritGain.gain.exponentialRampToValueAtTime(
-      0.0001,
-      now + Math.min(duration, isOpen ? 0.24 : 0.1),
-    );
-
-    gritOsc.connect(gritGain);
-    gritGain.connect(this.bassGritBus);
-    disconnectOnEnded(gritOsc, [gritOsc, gritGain]);
-    gritOsc.start(now);
-    gritOsc.stop(now + duration + 0.015);
-  }
-
-  private triggerPowerChord(
-    ctx: AudioContext,
-    now: number,
-    rootFreq: number,
-    duration: number,
-    volume: number,
-    articulation: GuitarArticulation,
-  ): void {
-    if (!this.guitarBus) return;
-
-    // Articulation filter: palm-muted chugs stay dark and tight, open chords roar wide
-    const noteFilter = ctx.createBiquadFilter();
-    noteFilter.type = "lowpass";
-    const startCutoff = articulation === "chug" ? 1350 : articulation === "pinch" ? 4800 : 3800;
-    const endCutoff = articulation === "chug" ? 520 : 2100;
-    noteFilter.frequency.setValueAtTime(startCutoff, now);
-    noteFilter.frequency.exponentialRampToValueAtTime(endCutoff, now + duration);
-
-    const noteGain = ctx.createGain();
-    noteGain.gain.setValueAtTime(0.0001, now);
-    noteGain.gain.linearRampToValueAtTime(volume, now + 0.004);
-    noteGain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
-
-    noteFilter.connect(noteGain);
-    noteGain.connect(this.guitarBus);
-
-    // Build real power chord ratios: root + detuned double-track root + perfect 5th (+ octave on open)
-    const freqs: number[] =
-      articulation === "pinch"
-        ? [rootFreq * 2, rootFreq * 3.01, rootFreq * 6.02]
-        : articulation === "open"
-          ? [rootFreq, rootFreq * 1.0045, rootFreq * 1.498, rootFreq * 2.0]
-          : [rootFreq, rootFreq * 1.004, rootFreq * 1.498];
-
-    const createdNodes: AudioNode[] = [noteFilter, noteGain];
-    for (let i = 0; i < freqs.length; i += 1) {
-      const f = freqs[i];
-      if (f === undefined) continue;
-      const osc = ctx.createOscillator();
-      osc.type = i === freqs.length - 1 && articulation === "pinch" ? "square" : "sawtooth";
-      if (articulation === "pinch" && i === freqs.length - 1) {
-        osc.frequency.setValueAtTime(f * 0.94, now);
-        osc.frequency.exponentialRampToValueAtTime(f * 1.05, now + duration * 0.65);
-      } else {
-        osc.frequency.setValueAtTime(f, now);
-      }
-      osc.connect(noteFilter);
-      createdNodes.push(osc);
-      if (i === 0) {
-        disconnectOnEnded(osc, createdNodes);
-      }
-      osc.start(now);
-      osc.stop(now + duration + 0.015);
-    }
-
-    // Crisp plectrum/pick scrape transient fed directly into the distortion amp
-    if (this.noiseBuffer) {
-      const pick = ctx.createBufferSource();
-      pick.buffer = this.noiseBuffer;
-      const pickBp = ctx.createBiquadFilter();
-      pickBp.type = "bandpass";
-      pickBp.frequency.setValueAtTime(2600, now);
-      pickBp.Q.setValueAtTime(1.5, now);
-      const pickGain = ctx.createGain();
-      pickGain.gain.setValueAtTime(volume * 0.55, now);
-      pickGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.014);
-      pick.connect(pickBp);
-      pickBp.connect(pickGain);
-      pickGain.connect(noteFilter);
-      disconnectOnEnded(pick, [pick, pickBp, pickGain]);
-      pick.start(now);
-      pick.stop(now + 0.018);
-    }
-  }
-
-  private triggerLeadNote(
-    ctx: AudioContext,
-    now: number,
-    freq: number,
-    duration: number,
-    volume: number,
-  ): void {
-    if (!this.leadBus) return;
-
-    const osc1 = ctx.createOscillator();
-    const osc2 = ctx.createOscillator();
-    const gain = ctx.createGain();
-
-    osc1.type = "sawtooth";
-    osc2.type = "sawtooth";
-    osc1.frequency.setValueAtTime(freq, now);
-    osc2.frequency.setValueAtTime(freq * 1.005, now);
-
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(volume, now + 0.008);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
-
-    osc1.connect(gain);
-    osc2.connect(gain);
-    gain.connect(this.leadBus);
-    disconnectOnEnded(osc1, [osc1, osc2, gain]);
-
-    osc1.start(now);
-    osc2.start(now);
-    osc1.stop(now + duration + 0.015);
-    osc2.stop(now + duration + 0.015);
-  }
-
-  private triggerKick(ctx: AudioContext, now: number, volume: number): void {
-    if (!this.masterBus) return;
+  private triggerDrumKick(ctx: AudioContext, now: number, volume: number): void {
     this.duckForKick(now);
-
-    // Sub-thump body
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = "sine";
-    osc.frequency.setValueAtTime(155, now);
-    osc.frequency.exponentialRampToValueAtTime(38, now + 0.095);
-
-    gain.gain.setValueAtTime(volume, now);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.13);
-
-    osc.connect(gain);
-    gain.connect(this.masterBus);
-    disconnectOnEnded(osc, [osc, gain]);
-    osc.start(now);
-    osc.stop(now + 0.14);
-
-    // Metal kick beater click (cuts cleanly through distorted guitars)
-    const clickOsc = ctx.createOscillator();
-    const clickGain = ctx.createGain();
-    clickOsc.type = "triangle";
-    clickOsc.frequency.setValueAtTime(1900, now);
-    clickOsc.frequency.exponentialRampToValueAtTime(320, now + 0.016);
-    clickGain.gain.setValueAtTime(volume * 0.42, now);
-    clickGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.018);
-    clickOsc.connect(clickGain);
-    clickGain.connect(this.masterBus);
-    disconnectOnEnded(clickOsc, [clickOsc, clickGain]);
-    clickOsc.start(now);
-    clickOsc.stop(now + 0.022);
-  }
-
-  private triggerSnare(ctx: AudioContext, now: number, volume: number): void {
-    if (!this.masterBus) return;
-    // Snappy wire crack + short room tail
-    this.triggerNoise(ctx, now, 0.13, 2100, volume * 0.9, "bandpass");
-    this.triggerNoise(ctx, now, 0.18, 950, volume * 0.35, "bandpass");
-
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = "triangle";
-    osc.frequency.setValueAtTime(215, now);
-    osc.frequency.exponentialRampToValueAtTime(108, now + 0.065);
-    gain.gain.setValueAtTime(volume * 0.72, now);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.085);
-    osc.connect(gain);
-    gain.connect(this.masterBus);
-    disconnectOnEnded(osc, [osc, gain]);
-    osc.start(now);
-    osc.stop(now + 0.095);
-  }
-
-  private triggerTom(
-    ctx: AudioContext,
-    now: number,
-    startHz: number,
-    endHz: number,
-    volume: number,
-  ): void {
-    if (!this.masterBus) return;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = "sine";
-    osc.frequency.setValueAtTime(startHz, now);
-    osc.frequency.exponentialRampToValueAtTime(endHz, now + 0.14);
-    gain.gain.setValueAtTime(volume, now);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
-    osc.connect(gain);
-    gain.connect(this.masterBus);
-    disconnectOnEnded(osc, [osc, gain]);
-    osc.start(now);
-    osc.stop(now + 0.17);
-  }
-
-  private triggerCrash(ctx: AudioContext, now: number, volume: number): void {
-    this.triggerNoise(ctx, now, 0.42, 4600, volume, "highpass");
-    this.triggerNoise(ctx, now, 0.28, 7600, volume * 0.65, "bandpass");
+    // Tiny ±1.5% pitch variation prevents machine-gun robotic sound during double-kick bursts
+    const humanize = 0.985 + Math.random() * 0.03;
+    this.playSample(ctx, "drum_kick", this.drumBus, now, volume, humanize);
   }
 
   private triggerNoise(
@@ -953,16 +765,39 @@ export class MetalAudioEngine {
     source.stop(now + duration + 0.01);
   }
 
+  private triggerSubThump(
+    ctx: AudioContext,
+    now: number,
+    startHz: number,
+    endHz: number,
+    dur: number,
+    vol: number,
+  ): void {
+    if (!this.masterBus) return;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(startHz, now);
+    osc.frequency.exponentialRampToValueAtTime(endHz, now + dur);
+    gain.gain.setValueAtTime(vol, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + dur + 0.015);
+    osc.connect(gain);
+    gain.connect(this.masterBus);
+    disconnectOnEnded(osc, [osc, gain]);
+    osc.start(now);
+    osc.stop(now + dur + 0.02);
+  }
+
   // --- Combat & Gameplay SFX ---
 
   playPistolShot(amped = false): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    this.triggerNoise(ctx, now, 0.065, amped ? 2400 : 1850, amped ? 0.24 : 0.19, "bandpass");
-    this.triggerKick(ctx, now, amped ? 0.19 : 0.14);
+    this.triggerNoise(ctx, now, 0.065, amped ? 2200 : 1750, amped ? 0.24 : 0.19, "bandpass");
+    this.triggerSubThump(ctx, now, 150, 42, 0.09, amped ? 0.24 : 0.18);
     if (amped) {
-      this.triggerPowerChord(ctx, now, D2 * 2, 0.075, 0.16, "pinch");
+      this.playSample(ctx, "gtr_chug_d2", this.guitarBus, now, 0.45, 2.0, 0.12);
     }
   }
 
@@ -970,11 +805,11 @@ export class MetalAudioEngine {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    this.triggerNoise(ctx, now, 0.18, 900, 0.34, "lowpass");
-    this.triggerNoise(ctx, now, 0.09, 2400, 0.24, "bandpass");
-    this.triggerKick(ctx, now, 0.32);
+    this.triggerNoise(ctx, now, 0.19, 860, 0.36, "lowpass");
+    this.triggerNoise(ctx, now, 0.09, 2200, 0.24, "bandpass");
+    this.triggerSubThump(ctx, now, 130, 32, 0.16, 0.34);
     if (amped) {
-      this.triggerPowerChord(ctx, now, D2, 0.14, 0.24, "open");
+      this.playSample(ctx, "gtr_open_d2", this.guitarBus, now, 0.55, 1.0, 0.22);
     }
   }
 
@@ -982,28 +817,17 @@ export class MetalAudioEngine {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    this.triggerNoise(ctx, now, 0.04, amped ? 2800 : 2200, 0.14, "bandpass");
-    this.triggerKick(ctx, now, 0.09);
+    this.triggerNoise(ctx, now, 0.04, amped ? 2600 : 2100, 0.14, "bandpass");
+    this.triggerSubThump(ctx, now, 165, 55, 0.055, 0.12);
   }
 
   playRailgunBlast(): void {
     const ctx = this.ensureContext();
-    if (!ctx || !this.masterBus) return;
+    if (!ctx) return;
     const now = ctx.currentTime;
-    this.triggerNoise(ctx, now, 0.22, 3000, 0.26, "bandpass");
-    this.triggerPowerChord(ctx, now, A2 * 2, 0.24, 0.28, "pinch");
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = "sawtooth";
-    osc.frequency.setValueAtTime(920, now);
-    osc.frequency.exponentialRampToValueAtTime(95, now + 0.22);
-    gain.gain.setValueAtTime(0.18, now);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
-    osc.connect(gain);
-    gain.connect(this.masterBus);
-    disconnectOnEnded(osc, [osc, gain]);
-    osc.start(now);
-    osc.stop(now + 0.25);
+    this.triggerNoise(ctx, now, 0.22, 2800, 0.24, "bandpass");
+    this.triggerSubThump(ctx, now, 180, 38, 0.22, 0.28);
+    this.playSample(ctx, "gtr_lead_d5", this.guitarBus, now, 0.65, 1.0, 0.28);
   }
 
   playDash(): void {
@@ -1011,31 +835,32 @@ export class MetalAudioEngine {
     if (!ctx) return;
     const now = ctx.currentTime;
     this.triggerNoise(ctx, now, 0.14, 1400, 0.18, "bandpass");
-    this.triggerTom(ctx, now, 220, 75, 0.14);
+    this.triggerSubThump(ctx, now, 210, 72, 0.12, 0.16);
   }
 
   playReloadStart(): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    this.triggerNoise(ctx, now, 0.045, 3600, 0.14, "bandpass");
+    this.triggerNoise(ctx, now, 0.045, 3400, 0.14, "bandpass");
   }
 
   playReloadComplete(): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    this.triggerNoise(ctx, now, 0.055, 2900, 0.18, "bandpass");
-    this.triggerTom(ctx, now, 260, 140, 0.12);
+    this.triggerNoise(ctx, now, 0.055, 2800, 0.18, "bandpass");
+    this.triggerSubThump(ctx, now, 240, 120, 0.07, 0.12);
   }
 
   playReloadPerfect(): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    // Screaming guitar power-chord + pinch harmonic fanfare!
-    this.triggerPowerChord(ctx, now, D2 * 2, 0.28, 0.34, "pinch");
-    this.triggerCrash(ctx, now, 0.11);
+    // Real recorded power chord + high lead harmonic + crash!
+    this.playSample(ctx, "gtr_open_d2", this.guitarBus, now, 0.78, 1.0, 0.42);
+    this.playSample(ctx, "gtr_lead_d5", this.guitarBus, now, 0.58, 1.0, 0.38);
+    this.playSample(ctx, "drum_crash", this.drumBus, now, 0.52);
   }
 
   playReloadJam(): void {
@@ -1058,13 +883,14 @@ export class MetalAudioEngine {
 
   playAmpShockwave(): void {
     const ctx = this.ensureContext();
-    if (!ctx || !this.masterBus) return;
+    if (!ctx) return;
     const now = ctx.currentTime;
-    // Massive Drop-D power chord slam + sub-bass drop + crash
-    this.triggerPowerChord(ctx, now, D2, 0.45, 0.42, "open");
-    this.triggerMetalBass(ctx, now, D1, 0.48, 0.4, true);
-    this.triggerCrash(ctx, now, 0.18);
-    this.triggerNoise(ctx, now, 0.34, 680, 0.28, "lowpass");
+    // Crushing real Drop-D power chord + low D1 bass slam + 18" china cymbal + sub boom
+    this.playSample(ctx, "gtr_open_d2", this.guitarBus, now, 0.92, 1.0, 0.58);
+    this.playSample(ctx, "bass_e1", this.bassBus, now, 0.95, (D2 * 0.5) / E1_SAMPLE_HZ, 0.42);
+    this.playSample(ctx, "drum_china", this.drumBus, now, 0.72);
+    this.triggerNoise(ctx, now, 0.34, 620, 0.26, "lowpass");
+    this.triggerSubThump(ctx, now, 110, 28, 0.36, 0.34);
   }
 
   playShieldBlock(): void {
@@ -1089,20 +915,22 @@ export class MetalAudioEngine {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    this.triggerPowerChord(ctx, now, D2 * 2, 0.22, 0.28, "open");
-    this.triggerPowerChord(ctx, now + 0.14, F2 * 2, 0.22, 0.3, "open");
-    this.triggerPowerChord(ctx, now + 0.28, A2 * 2, 0.38, 0.34, "open");
-    this.triggerCrash(ctx, now + 0.28, 0.14);
+    // Real recorded 3-chord victory riff (D2 -> F2 -> A2) + crash!
+    this.playSample(ctx, "gtr_open_d2", this.guitarBus, now, 0.72, 1.0, 0.2);
+    this.playSample(ctx, "gtr_open_f2", this.guitarBus, now + 0.14, 0.76, 1.0, 0.2);
+    this.playSample(ctx, "gtr_open_a2", this.guitarBus, now + 0.28, 0.84, 1.0, 0.48);
+    this.playSample(ctx, "drum_crash", this.drumBus, now + 0.28, 0.62);
   }
 
   playBossIntro(): void {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    this.triggerPowerChord(ctx, now, D2, 0.42, 0.36, "open");
-    this.triggerPowerChord(ctx, now + 0.25, AB2, 0.48, 0.38, "open");
-    this.triggerMetalBass(ctx, now, D1, 0.5, 0.36, true);
-    this.triggerCrash(ctx, now, 0.15);
+    // Menacing real Drop-D -> Ab tritone slam + low bass + 18" china!
+    this.playSample(ctx, "gtr_open_d2", this.guitarBus, now, 0.85, 1.0, 0.32);
+    this.playSample(ctx, "gtr_open_a2", this.guitarBus, now + 0.25, 0.9, AB2 / A2, 0.55);
+    this.playSample(ctx, "bass_e1", this.bassBus, now, 0.95, (D2 * 0.5) / E1_SAMPLE_HZ, 0.42);
+    this.playSample(ctx, "drum_china", this.drumBus, now, 0.7);
   }
 
   playEnemyHit(): void {
@@ -1150,21 +978,10 @@ export class MetalAudioEngine {
 
   playGrenadeExplosion(): void {
     const ctx = this.ensureContext();
-    if (!ctx || !this.masterBus) return;
+    if (!ctx) return;
     const now = ctx.currentTime;
     this.triggerNoise(ctx, now, 0.38, 560, 0.34, "lowpass");
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = "sine";
-    osc.frequency.setValueAtTime(125, now);
-    osc.frequency.exponentialRampToValueAtTime(28, now + 0.34);
-    gain.gain.setValueAtTime(0.34, now);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.36);
-    osc.connect(gain);
-    gain.connect(this.masterBus);
-    disconnectOnEnded(osc, [osc, gain]);
-    osc.start(now);
-    osc.stop(now + 0.38);
+    this.triggerSubThump(ctx, now, 125, 28, 0.34, 0.36);
   }
 
   playPlayerHit(): void {
