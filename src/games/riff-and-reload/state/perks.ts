@@ -84,8 +84,7 @@ export function rollEncorePerkChoices(
   count = 3,
   rng: () => number = Math.random,
 ): EncorePerkDefinition[] {
-  const unowned = ENCORE_PERKS.filter((p) => !owned.has(p.id));
-  const pool = [...(unowned.length >= count ? unowned : ENCORE_PERKS)];
+  const pool = ENCORE_PERKS.filter((p) => !owned.has(p.id));
   const choices: EncorePerkDefinition[] = [];
   while (choices.length < count && pool.length > 0) {
     const idx = Math.floor(rng() * pool.length);

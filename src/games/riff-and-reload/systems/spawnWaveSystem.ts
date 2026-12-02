@@ -19,6 +19,7 @@ import { createEnemyEntity } from "../entities/enemyEntity.ts";
 import { createFloatingTextEntity } from "../entities/floatingTextEntity.ts";
 import { createSpawnTelegraphEntity } from "../entities/spawnTelegraphEntity.ts";
 import { buildWaveRoster, pickEdgeSpawnPoint, type MatchState } from "../state/matchState.ts";
+import { ENCORE_PERKS } from "../state/perks.ts";
 
 export interface SpawnWaveCallbacks {
   readonly audio?: MetalAudioEngine;
@@ -155,6 +156,7 @@ export class SpawnWaveSystem extends System {
         if (
           this.state.wave % 2 === 0 &&
           this.perkOfferedForWave < this.state.wave &&
+          this.state.ownedPerks.size < ENCORE_PERKS.length &&
           this.callbacks.onOfferEncorePerk
         ) {
           this.perkOfferedForWave = this.state.wave;

@@ -13,7 +13,12 @@ import { createUiButton, createUiLabel, type UiButtonHandle } from "../../../sha
 import type { WeaponComponent } from "../components/weaponComponent.ts";
 import { ARENA_HEIGHT, ARENA_WIDTH, MAX_GRENADES, PLAYER_MAX_HP } from "../config.ts";
 import type { MatchState } from "../state/matchState.ts";
-import type { EncorePerkDefinition } from "../state/perks.ts";
+import {
+  ENCORE_PERKS,
+  getPerkDefinition,
+  type EncorePerkDefinition,
+  type EncorePerkId,
+} from "../state/perks.ts";
 
 const HP_BAR_WIDTH = 220;
 const HP_BAR_HEIGHT = 18;
@@ -23,6 +28,12 @@ const AMP_BAR_WIDTH = 180;
 const AMP_BAR_HEIGHT = 7;
 const BOSS_BAR_WIDTH = 440;
 const BOSS_BAR_HEIGHT = 16;
+const OWNED_PERK_BADGE_WIDTH = 158;
+const OWNED_PERK_BADGE_HEIGHT = 20;
+const OWNED_PERK_BADGE_X = 48 + OWNED_PERK_BADGE_WIDTH / 2;
+const OWNED_PERK_START_Y = 128;
+const OWNED_PERK_ROW_STEP = 24;
+const PERK_CARD_SPACING = 348;
 
 const COLOR_BAR_BG = Color.fromHex("#1e293b");
 const COLOR_BAR_BORDER = Color.fromHex("#475569");
@@ -64,6 +75,18 @@ const COLOR_GUIDE_KEY = Color.fromHex("#f8fafc");
 const COLOR_GUIDE_BODY = Color.fromHex("#cbd5e1");
 const COLOR_GUIDE_DASH = Color.fromHex("#4ade80");
 const COLOR_GUIDE_PERK = Color.fromHex("#fb923c");
+const COLOR_PERK_CHIP_BG = Color.fromRGB(15, 23, 42, 0.84);
+
+const PERK_ACCENT_COLORS: Readonly<Record<EncorePerkId, Color>> = {
+  cluster_grenades: Color.fromHex("#f97316"),
+  ricochet_rounds: Color.fromHex("#fde047"),
+  vampiric_riff: Color.fromHex("#ef4444"),
+  shockwave_dash: Color.fromHex("#22c55e"),
+  overclocked_mag: Color.fromHex("#38bdf8"),
+  mega_blast: Color.fromHex("#f59e0b"),
+  amp_surge: Color.fromHex("#a855f7"),
+  heavy_metal_jacket: Color.fromHex("#10b981"),
+};
 
 const PAUSE_CONTROL_ROWS: readonly { readonly action: string; readonly binding: string }[] = [
   { action: "Move", binding: "L-Stick  /  WASD" },
@@ -86,7 +109,7 @@ const PAUSE_GUIDE_TIPS: readonly {
   {
     title: "POWER-CHORD RELOAD",
     color: COLOR_SCORE,
-    line1: "Press X / R (or Fire) in the gold bar zone for an",
+    line1: "Press X / R in the gold bar zone for an",
     line2: "instant mag of +35% dmg, shield-piercing rounds.",
   },
   {
@@ -126,11 +149,21 @@ interface PerkCardHandle {
   readonly subtitle: Label;
 }
 
+interface OwnedPerkBadgeHandle {
+  readonly actor: Actor;
+  readonly box: Rectangle;
+  readonly accentBar: Actor;
+  readonly accentRect: Rectangle;
+  readonly label: Label;
+}
+
 export class ArenaHud {
   private readonly hpFill: Rectangle;
   private readonly hpText: Label;
   private readonly grenadeSlots: { readonly actor: Actor; readonly icon: Circle }[] = [];
   private readonly weaponLabel: Label;
+  private readonly ownedPerksHeader: Label;
+  private readonly ownedPerkBadges: OwnedPerkBadgeHandle[] = [];
   private readonly waveLabel: Label;
   private readonly intensityFill: Rectangle;
   private readonly ampFill: Rectangle;
@@ -159,6 +192,7 @@ export class ArenaHud {
   private lastMaxGrenades = -1;
   private lastWeaponText = "";
   private lastWeaponColor: Color | null = null;
+  private lastOwnedPerksSignature = "";
   private lastWave = -1;
   private lastScore = -1;
   private lastBest = -1;
@@ -260,6 +294,72 @@ export class ArenaHud {
       baseAlign: BaseAlign.Middle,
     });
     scene.add(this.weaponLabel);
+
+    // Owned Power-Ups / Encore Perks List (Top-Left, below weapon readout; hidden until earned)
+    this.ownedPerksHeader = createUiLabel({
+      text: "POWER-UPS",
+      pos: vec(48, 108),
+      z: 51,
+      size: 12,
+      bold: true,
+      color: COLOR_MUTED,
+      baseAlign: BaseAlign.Middle,
+    });
+    this.ownedPerksHeader.graphics.isVisible = false;
+    scene.add(this.ownedPerksHeader);
+
+    for (let i = 0; i < ENCORE_PERKS.length; i += 1) {
+      const badgeActor = new Actor({
+        pos: vec(OWNED_PERK_BADGE_X, OWNED_PERK_START_Y + i * OWNED_PERK_ROW_STEP),
+        width: OWNED_PERK_BADGE_WIDTH,
+        height: OWNED_PERK_BADGE_HEIGHT,
+        z: 50,
+      });
+      const badgeBox = new Rectangle({
+        width: OWNED_PERK_BADGE_WIDTH,
+        height: OWNED_PERK_BADGE_HEIGHT,
+        color: COLOR_PERK_CHIP_BG,
+        strokeColor: COLOR_BAR_BORDER,
+        lineWidth: 1.5,
+      });
+      badgeActor.graphics.use(badgeBox);
+      badgeActor.graphics.isVisible = false;
+
+      const accentRect = new Rectangle({
+        width: 4,
+        height: OWNED_PERK_BADGE_HEIGHT - 2,
+        color: COLOR_SCORE,
+      });
+      const accentBar = new Actor({
+        pos: vec(-OWNED_PERK_BADGE_WIDTH / 2 + 3, 0),
+        z: 1,
+      });
+      accentBar.graphics.use(accentRect);
+      accentBar.graphics.isVisible = false;
+      badgeActor.addChild(accentBar);
+
+      const badgeLabel = createUiLabel({
+        text: "",
+        pos: vec(-OWNED_PERK_BADGE_WIDTH / 2 + 12, 0),
+        z: 1,
+        size: 12,
+        bold: true,
+        color: COLOR_SCORE,
+        textAlign: TextAlign.Left,
+        baseAlign: BaseAlign.Middle,
+      });
+      badgeLabel.graphics.isVisible = false;
+      badgeActor.addChild(badgeLabel);
+
+      this.ownedPerkBadges.push({
+        actor: badgeActor,
+        box: badgeBox,
+        accentBar,
+        accentRect,
+        label: badgeLabel,
+      });
+      scene.add(badgeActor);
+    }
 
     // Wave, Shred Intensity & Amp Blast Meter (Top-Center)
     this.waveLabel = createUiLabel({
@@ -804,6 +904,31 @@ export class ArenaHud {
       this.weaponLabel.color = weaponColor;
     }
 
+    // Owned Power-Ups (Top-Left)
+    const ownedPerksList = Array.from(state.ownedPerks);
+    const ownedPerksSig = ownedPerksList.join(",");
+    if (ownedPerksSig !== this.lastOwnedPerksSignature) {
+      this.lastOwnedPerksSignature = ownedPerksSig;
+      this.ownedPerksHeader.graphics.isVisible = ownedPerksList.length > 0;
+      for (let i = 0; i < this.ownedPerkBadges.length; i += 1) {
+        const badge = this.ownedPerkBadges[i];
+        if (!badge) continue;
+        const perkId = ownedPerksList[i];
+        const show = perkId !== undefined;
+        badge.actor.graphics.isVisible = show;
+        badge.accentBar.graphics.isVisible = show;
+        badge.label.graphics.isVisible = show;
+        if (show) {
+          const def = getPerkDefinition(perkId);
+          const accentColor = PERK_ACCENT_COLORS[def.id];
+          badge.box.strokeColor = accentColor;
+          badge.accentRect.color = accentColor;
+          badge.label.text = def.title;
+          badge.label.color = accentColor;
+        }
+      }
+    }
+
     if (state.wave !== this.lastWave) {
       this.lastWave = state.wave;
       this.waveLabel.text = state.wave > 0 ? `WAVE ${String(state.wave)}` : "GET READY";
@@ -965,6 +1090,7 @@ export class ArenaHud {
     choices: readonly EncorePerkDefinition[],
     selectedIndex: number,
   ): void {
+    const visibleCount = Math.min(this.perkCards.length, choices.length);
     for (let i = 0; i < this.perkCards.length; i += 1) {
       const card = this.perkCards[i];
       if (!card) continue;
@@ -974,13 +1100,15 @@ export class ArenaHud {
       card.title.graphics.isVisible = show;
       card.subtitle.graphics.isVisible = show;
       if (show) {
+        const cardX = ARENA_WIDTH / 2 + (i - (visibleCount - 1) / 2) * PERK_CARD_SPACING;
+        card.actor.pos = vec(cardX, ARENA_HEIGHT / 2 + 65);
         const focused = i === selectedIndex;
         card.box.color = focused ? COLOR_PERK_BG_FOCUSED : COLOR_PERK_BG;
         card.box.strokeColor = focused ? COLOR_PERK_BORDER_FOCUSED : COLOR_PERK_BORDER;
         card.box.lineWidth = focused ? 5 : 2.5;
         card.actor.scale = focused ? vec(1.04, 1.04) : vec(1, 1);
         card.title.text = def.title;
-        card.title.color = Color.fromHex(def.accentHex);
+        card.title.color = PERK_ACCENT_COLORS[def.id];
         card.subtitle.text = def.subtitle;
       }
     }

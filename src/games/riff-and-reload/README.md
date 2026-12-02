@@ -72,7 +72,7 @@ Every weapon uses a finite magazine. Reloading starts automatically when empty o
 
 ## Encore Upgrade Perks
 
-After clearing every 2nd wave (Waves 2, 4, 6, …), gameplay pauses to present **3 Encore Upgrade cards** (navigate with Left/Right or hover, and confirm with `A`/`Enter`/Click). A brief `0.65s` input grace lockout prevents accidental mid-combat button presses from picking a card before you can read it:
+After clearing every 2nd wave (Waves 2, 4, 6, …), gameplay pauses to present up to **3 unowned Encore Upgrade cards** (navigate with Left/Right or hover, and confirm with `A`/`Enter`/Click). Owned power-ups display in the **top-left HUD** (`POWER-UPS`), already-owned perks are never offered again, and the selector stops appearing once all 8 perks have been collected. A brief `0.65s` input grace lockout prevents accidental mid-combat button presses from picking a card before you can read it:
 
 | Perk                | Effect                                                                       |
 | :------------------ | :--------------------------------------------------------------------------- |

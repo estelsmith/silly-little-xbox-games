@@ -225,12 +225,16 @@ export class RiffAndReloadScene extends Scene {
     if (this.state.isGameOver || this.state.isChoosingPerk) {
       return;
     }
-    this.state.perkChoices = rollEncorePerkChoices(
+    const choices = rollEncorePerkChoices(
       this.state.ownedPerks,
       3,
       deterministic ? () => 0 : Math.random,
     );
-    this.state.selectedPerkIndex = 1;
+    if (choices.length === 0) {
+      return;
+    }
+    this.state.perkChoices = choices;
+    this.state.selectedPerkIndex = Math.floor((choices.length - 1) / 2);
     this.state.perkSelectLockoutSec = deterministic ? 0 : PERK_SELECT_LOCKOUT_SEC;
     this.state.isChoosingPerk = true;
     this.state.isPaused = false;

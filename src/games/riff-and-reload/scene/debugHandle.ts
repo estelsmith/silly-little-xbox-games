@@ -67,6 +67,8 @@ export function createRiffDebugHandle(bridge: RiffDebugSceneBridge): GameDebugHa
         isGameOver: bridge.state.isGameOver,
         isSimFrozen: bridge.state.isSimFrozen,
         isGodMode: bridge.state.isGodMode,
+        ownedPerks: Array.from(bridge.state.ownedPerks),
+        perkChoices: bridge.state.perkChoices.map((p) => p.id),
       };
     },
     controls: [

@@ -1,5 +1,5 @@
-import { Actor, Scene, vec } from "excalibur";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { Actor, Label, Scene, vec } from "excalibur";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { installCanvasMock } from "./helpers/canvasMock.ts";
 import { MetalAudioEngine } from "../src/games/riff-and-reload/audio/metalAudio.ts";
 import { EnemyComponent } from "../src/games/riff-and-reload/components/enemyComponent.ts";
@@ -33,6 +33,7 @@ import {
   createScorchMarkEntity,
   createShockwaveRingEntity,
 } from "../src/games/riff-and-reload/entities/vfxEntity.ts";
+import { ArenaHud } from "../src/games/riff-and-reload/scene/hud.ts";
 import { freezeActors, unfreezeActors } from "../src/games/riff-and-reload/scene/pauseFreeze.ts";
 import {
   loadHighScoreRecord,
@@ -46,7 +47,11 @@ import {
   pickEdgeSpawnPoint,
   rollPickupDrop,
 } from "../src/games/riff-and-reload/state/matchState.ts";
-import { rollEncorePerkChoices } from "../src/games/riff-and-reload/state/perks.ts";
+import {
+  ENCORE_PERKS,
+  rollEncorePerkChoices,
+  type EncorePerkId,
+} from "../src/games/riff-and-reload/state/perks.ts";
 import { isBlockedByFrontalShield } from "../src/games/riff-and-reload/systems/arenaCollision.ts";
 import { CombatSystem } from "../src/games/riff-and-reload/systems/combatSystem.ts";
 import { EnemyAiSystem } from "../src/games/riff-and-reload/systems/enemyAiSystem.ts";
@@ -847,5 +852,62 @@ describe("Riff & Reload ECS Systems", () => {
     control.onUpdate(16);
     expect(weapon.isReloading).toBe(false);
     expect(weapon.ampedRoundsRemaining).toBe(weapon.maxAmmo);
+  });
+
+  it("only offers unowned Encore Perks, stops offering once all are owned, and displays owned power-ups in top-left HUD", () => {
+    const allIds = ENCORE_PERKS.map((p) => p.id);
+
+    // When 6 of 8 perks are owned, only the 2 remaining unowned perks are offered
+    const sixOwned = new Set<EncorePerkId>(allIds.slice(0, 6));
+    const twoLeft = rollEncorePerkChoices(sixOwned, 3, () => 0);
+    expect(twoLeft.map((p) => p.id)).toEqual(allIds.slice(6, 8));
+    expect(twoLeft.every((p) => !sixOwned.has(p.id))).toBe(true);
+
+    // When 7 of 8 perks are owned, only the final 1 unowned perk is offered
+    const sevenOwned = new Set<EncorePerkId>(allIds.slice(0, 7));
+    const oneLeft = rollEncorePerkChoices(sevenOwned, 3, () => 0);
+    expect(oneLeft.map((p) => p.id)).toEqual(allIds.slice(7, 8));
+
+    // When all perks are owned, rollEncorePerkChoices returns empty []
+    const allOwned = new Set<EncorePerkId>(allIds);
+    expect(rollEncorePerkChoices(allOwned, 3, () => 0)).toEqual([]);
+
+    // SpawnWaveSystem does not trigger onOfferEncorePerk on an even wave once all perks are owned
+    const scene = new Scene();
+    const state = new MatchState();
+    for (const id of allIds) {
+      state.ownedPerks.add(id);
+    }
+    state.wave = 2;
+    const onOfferEncorePerk = vi.fn();
+    const spawner = new SpawnWaveSystem(scene.world, scene, state, { onOfferEncorePerk });
+    spawner.onUpdate(16);
+    expect(onOfferEncorePerk).not.toHaveBeenCalled();
+
+    // ArenaHud shows top-left POWER-UPS header & badges strictly for owned perks
+    const hudScene = new Scene();
+    const hud = new ArenaHud(hudScene);
+    const hudState = new MatchState();
+    const weapon = new WeaponComponent();
+
+    hud.sync(100, 100, weapon, hudState);
+    const findVisibleLabels = (): string[] =>
+      hudScene.actors
+        .flatMap((a) => [a, ...a.children])
+        .filter((a): a is Label => a instanceof Label && a.graphics.isVisible)
+        .map((l) => l.text);
+
+    expect(findVisibleLabels()).not.toContain("POWER-UPS");
+    expect(findVisibleLabels()).not.toContain("CLUSTER BOMBS");
+
+    hudState.ownedPerks.add("cluster_grenades");
+    hudState.ownedPerks.add("ricochet_rounds");
+    hud.sync(100, 100, weapon, hudState);
+
+    const visibleAfterPerks = findVisibleLabels();
+    expect(visibleAfterPerks).toContain("POWER-UPS");
+    expect(visibleAfterPerks).toContain("CLUSTER BOMBS");
+    expect(visibleAfterPerks).toContain("RICOCHET ROUNDS");
+    expect(visibleAfterPerks).not.toContain("VAMPIRIC RIFF");
   });
 });

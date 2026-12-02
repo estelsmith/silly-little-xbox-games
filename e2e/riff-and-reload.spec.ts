@@ -116,6 +116,32 @@ test.describe("Riff & Reload Visual Regression", () => {
       { timeout: 5_000 },
     );
 
+    // Verify owned perk appears in state and top-left HUD, and is excluded from future offers
+    const afterFirstPerk = await page.evaluate(() => window.__GAME_DEBUG__?.getState() ?? null);
+    expect(afterFirstPerk?.ownedPerks).toEqual(["ricochet_rounds"]);
+    await waitForAnimationFrames(page, 3);
+    await expect(page).toHaveScreenshot("06-riff-owned-perks.png");
+
+    // Open a second picker, verify ricochet_rounds is NOT re-offered, and pick a second perk
+    const secondOffer = await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      if (!dbg) throw new Error("Debug bridge missing");
+      dbg.invoke("openPerkPicker");
+      return dbg.getState();
+    });
+    expect(secondOffer?.isChoosingPerk).toBe(true);
+    expect(secondOffer?.perkChoices).not.toContain("ricochet_rounds");
+    await pressKeyHeld(page, "Enter");
+    await page.waitForFunction(
+      () => window.__GAME_DEBUG__?.getState()?.isChoosingPerk === false,
+      undefined,
+      { timeout: 5_000 },
+    );
+
+    const afterSecondPerk = await page.evaluate(() => window.__GAME_DEBUG__?.getState() ?? null);
+    expect(Array.isArray(afterSecondPerk?.ownedPerks)).toBe(true);
+    expect((afterSecondPerk?.ownedPerks as string[]).length).toBe(2);
+
     // 4. Pause Overlay
     const pauseSnapshot = await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
@@ -158,6 +184,32 @@ test.describe("Riff & Reload Visual Regression", () => {
     const afterRetry = await page.evaluate(() => window.__GAME_DEBUG__?.getState() ?? null);
     expect(afterRetry?.isGameOver).toBe(false);
     expect(afterRetry?.hp).toBe(100);
+    expect(afterRetry?.ownedPerks).toEqual([]);
+
+    // Exhaust all 8 Encore Perks, then verify the selector stops opening once none remain
+    for (let i = 0; i < 8; i += 1) {
+      const opened = await page.evaluate(() => {
+        const dbg = window.__GAME_DEBUG__;
+        if (!dbg) throw new Error("Debug bridge missing");
+        dbg.invoke("openPerkPicker");
+        return dbg.getState();
+      });
+      expect(opened?.isChoosingPerk).toBe(true);
+      await pressKeyHeld(page, "Enter");
+      await page.waitForFunction(
+        () => window.__GAME_DEBUG__?.getState()?.isChoosingPerk === false,
+        undefined,
+        { timeout: 5_000 },
+      );
+    }
+    const afterAllPerks = await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      if (!dbg) throw new Error("Debug bridge missing");
+      dbg.invoke("openPerkPicker");
+      return dbg.getState();
+    });
+    expect(afterAllPerks?.isChoosingPerk).toBe(false);
+    expect((afterAllPerks?.ownedPerks as string[]).length).toBe(8);
 
     await page.evaluate(() => {
       window.__GAME_DEBUG__?.invoke("togglePause");
