@@ -64,7 +64,12 @@ function selectLeadSample(targetFreq: number): {
   return { id: "gtr_lead_e4", rate: targetFreq / E4_SAMPLE_HZ };
 }
 
-function isKickStep(style: DrumStyle, barStep: number, doubleKick: boolean): boolean {
+function isKickStep(
+  style: DrumStyle,
+  barStep: number,
+  doubleKick: boolean,
+  hasNote: boolean,
+): boolean {
   if (doubleKick) {
     return barStep % 2 === 0 || barStep === 15;
   }
@@ -79,12 +84,38 @@ function isKickStep(style: DrumStyle, barStep: number, doubleKick: boolean): boo
       return barStep === 0 || barStep === 3 || barStep === 4 || barStep === 10 || barStep === 12;
     case "solo":
       return barStep % 2 === 0;
+    case "dbeat":
+      return (
+        barStep === 0 ||
+        barStep === 3 ||
+        barStep === 6 ||
+        barStep === 8 ||
+        barStep === 10 ||
+        barStep === 14
+      );
+    case "tribal":
+      return barStep === 0 || barStep === 4 || barStep === 8 || barStep === 10;
+    case "stomp":
+      if (!hasNote && barStep !== 0 && barStep !== 8) {
+        return false;
+      }
+      return (
+        barStep === 0 ||
+        barStep === 2 ||
+        barStep === 4 ||
+        barStep === 8 ||
+        barStep === 10 ||
+        barStep === 12
+      );
   }
 }
 
-function isSnareStep(style: DrumStyle, barStep: number): boolean {
+function isSnareStep(style: DrumStyle, barStep: number, bar: number): boolean {
   if (style === "halftime") {
     return barStep === 8;
+  }
+  if (style === "tribal") {
+    return bar >= 2 && barStep === 8;
   }
   return barStep === 4 || barStep === 12;
 }
@@ -115,7 +146,11 @@ export class MetalAudioEngine {
   private nextStepTime = 0;
   private beatAnchorTime = 0;
   private stepIndex = 0;
-  private sectionIndex = 0;
+  private standardSectionIndex = 0;
+  private bossSectionIndex = 0;
+  private standardLoopCount = 0;
+  private bossLoopCount = 0;
+  private bossStepsPlayed = 0;
   private intensity = 0;
   private bossMode = false;
   private overdriveMode = false;
@@ -132,8 +167,20 @@ export class MetalAudioEngine {
 
   get currentSectionId(): string {
     const arrangement = this.bossMode ? BOSS_ARRANGEMENT : STANDARD_ARRANGEMENT;
-    const section = arrangement[this.sectionIndex % arrangement.length];
+    const activeSectionIndex = this.bossMode ? this.bossSectionIndex : this.standardSectionIndex;
+    const section = arrangement[activeSectionIndex % arrangement.length];
     return section?.id ?? "verse-thrash";
+  }
+
+  resetArrangement(): void {
+    this.stepIndex = 0;
+    this.standardSectionIndex = 0;
+    this.bossSectionIndex = 0;
+    this.standardLoopCount = 0;
+    this.bossLoopCount = 0;
+    this.bossStepsPlayed = 0;
+    this.bossMode = false;
+    this.overdriveMode = false;
   }
 
   setIntensity(value: number): void {
@@ -146,8 +193,35 @@ export class MetalAudioEngine {
 
   setBossMode(active: boolean): void {
     if (this.bossMode !== active) {
-      this.bossMode = active;
-      this.sectionIndex = 0;
+      if (active) {
+        this.bossMode = true;
+        this.stepIndex = 0;
+        this.bossStepsPlayed = 0;
+      } else {
+        this.bossMode = false;
+        this.stepIndex = 0;
+        if (this.bossStepsPlayed > 0) {
+          this.bossStepsPlayed = 0;
+          this.advanceSectionIndex(false);
+          this.advanceSectionIndex(true);
+        }
+      }
+    }
+  }
+
+  private advanceSectionIndex(forBoss: boolean): void {
+    if (forBoss) {
+      this.bossSectionIndex += 1;
+      if (this.bossSectionIndex >= BOSS_ARRANGEMENT.length) {
+        this.bossSectionIndex = 0;
+        this.bossLoopCount += 1;
+      }
+    } else {
+      this.standardSectionIndex += 1;
+      if (this.standardSectionIndex >= STANDARD_ARRANGEMENT.length) {
+        this.standardSectionIndex = 0;
+        this.standardLoopCount += 1;
+      }
     }
   }
 
@@ -336,11 +410,9 @@ export class MetalAudioEngine {
       return;
     }
     this.running = true;
-    this.stepIndex = 0;
-    this.sectionIndex = 0;
     const ctx = this.ensureContext();
     this.nextStepTime = ctx ? ctx.currentTime : 0;
-    this.beatAnchorTime = this.nextStepTime;
+    this.beatAnchorTime = this.nextStepTime - (this.stepIndex % 4) * STEP_DURATION_SEC;
 
     this.scheduler.start(() => {
       this.schedulePendingSteps();
@@ -356,6 +428,7 @@ export class MetalAudioEngine {
     this.running = false;
     this.scheduler.dispose();
     this.sampleBank.clear();
+    this.resetArrangement();
     if (this.ctx) {
       void this.ctx.close().catch(() => {});
       this.ctx = null;
@@ -444,11 +517,17 @@ export class MetalAudioEngine {
     }
 
     const arrangement = this.bossMode ? BOSS_ARRANGEMENT : STANDARD_ARRANGEMENT;
-    const section: SongSection | undefined = arrangement[this.sectionIndex % arrangement.length];
+    const activeSectionIndex = this.bossMode ? this.bossSectionIndex : this.standardSectionIndex;
+    const loopCount = this.bossMode ? this.bossLoopCount : this.standardLoopCount;
+    const section: SongSection | undefined = arrangement[activeSectionIndex % arrangement.length];
+
+    if (this.bossMode) {
+      this.bossStepsPlayed += 1;
+    }
 
     this.stepIndex += 1;
     if (this.stepIndex % 64 === 0) {
-      this.sectionIndex += 1;
+      this.advanceSectionIndex(this.bossMode);
     }
     if (!section) {
       return;
@@ -456,8 +535,9 @@ export class MetalAudioEngine {
 
     const level = this.overdriveMode ? Math.max(0.9, this.intensity) : this.intensity;
     const note = section.riff[step] ?? null;
+    const guitarDropped = section.guitarDropBars?.includes(bar) ?? false;
 
-    // 1. Real CC0 Picked Electric Bass + Double-Tracked Distorted Guitar Power Chords
+    // 1. Real CC0 Picked Electric Bass + Distorted Guitar Power Chords
     if (note) {
       const durSec =
         note.articulation === "chug"
@@ -465,84 +545,128 @@ export class MetalAudioEngine {
           : note.steps * STEP_DURATION_SEC * 1.15;
 
       const bass = selectBassSample(note.freq);
-      const bassVol = (note.accent ? 0.85 : 0.64) + level * 0.16;
+      const baseBassVol = (note.accent ? 0.85 : 0.64) + level * 0.16;
+      const bassVol = guitarDropped ? baseBassVol * 1.16 : baseBassVol;
       this.playSample(ctx, bass.id, this.bassBus, now, bassVol, bass.rate, durSec + 0.04);
 
-      const guitarVol =
-        level >= 0.22 ? (note.accent ? 0.72 : 0.54) + level * 0.18 : note.accent ? 0.48 : 0.34;
+      if (!guitarDropped) {
+        const guitarVol =
+          level >= 0.22 ? (note.accent ? 0.72 : 0.54) + level * 0.18 : note.accent ? 0.48 : 0.34;
 
-      if (note.articulation === "chug") {
-        this.playSample(
-          ctx,
-          "gtr_chug_d2",
-          this.guitarBus,
-          now,
-          guitarVol,
-          note.freq / NOTE_D2,
-          durSec,
-        );
-      } else if (note.articulation === "pinch") {
-        const chord = selectOpenChordSample(note.freq);
-        this.playSample(ctx, chord.id, this.guitarBus, now, guitarVol * 0.82, chord.rate, durSec);
-        const lead = selectLeadSample(note.freq * 6);
-        this.playSample(
-          ctx,
-          lead.id,
-          this.guitarBus,
-          now,
-          guitarVol * 0.56,
-          lead.rate,
-          durSec * 1.1,
-        );
-      } else {
-        const chord = selectOpenChordSample(note.freq);
-        this.playSample(ctx, chord.id, this.guitarBus, now, guitarVol, chord.rate, durSec);
+        if (note.articulation === "chug") {
+          this.playSample(
+            ctx,
+            "gtr_chug_d2",
+            this.guitarBus,
+            now,
+            guitarVol,
+            note.freq / NOTE_D2,
+            durSec,
+          );
+        } else if (note.articulation === "pinch") {
+          const chord = selectOpenChordSample(note.freq);
+          this.playSample(ctx, chord.id, this.guitarBus, now, guitarVol * 0.82, chord.rate, durSec);
+          const lead = selectLeadSample(note.freq * 6);
+          this.playSample(
+            ctx,
+            lead.id,
+            this.guitarBus,
+            now,
+            guitarVol * 0.56,
+            lead.rate,
+            durSec * 1.1,
+          );
+        } else {
+          const chord = selectOpenChordSample(note.freq);
+          this.playSample(ctx, chord.id, this.guitarBus, now, guitarVol, chord.rate, durSec);
+        }
       }
     }
 
     // 2. Real CC0 Acoustic Drums with Per-Section Grooves & Rotating Bar-4 Fills
     const isBar4Fill = bar === 3 && barStep >= 12 && level >= 0.25;
+    const allowDoubleKick = section.drumStyle !== "stomp" && section.drumStyle !== "tribal";
     const isDoubleKick =
-      this.overdriveMode ||
-      (this.bossMode && section.drumStyle === "halftime" && bar >= 2 && barStep % 2 === 0) ||
-      (level >= 0.68 && bar >= 2 && (barStep % 2 === 0 || barStep === 15));
+      allowDoubleKick &&
+      (this.overdriveMode ||
+        (this.bossMode && section.drumStyle === "halftime" && bar >= 2 && barStep % 2 === 0) ||
+        (level >= 0.68 && bar >= 2 && (barStep % 2 === 0 || barStep === 15)));
 
-    if (!isBar4Fill && isKickStep(section.drumStyle, barStep, isDoubleKick)) {
+    if (!isBar4Fill && isKickStep(section.drumStyle, barStep, isDoubleKick, note !== null)) {
       this.triggerDrumKick(ctx, now, 0.8 + level * 0.2);
     }
 
-    if (!isBar4Fill && level >= 0.14 && isSnareStep(section.drumStyle, barStep)) {
+    if (!isBar4Fill && level >= 0.14 && isSnareStep(section.drumStyle, barStep, bar)) {
       this.playSample(ctx, "drum_snare", this.drumBus, now, 0.84 + level * 0.18);
     }
 
     if (isBar4Fill) {
-      this.triggerBar4Fill(ctx, now, barStep, this.sectionIndex % 4);
+      this.triggerBar4Fill(ctx, now, barStep, (activeSectionIndex + loopCount * 3) % 6);
     }
 
-    // Hi-hat / riding pattern (groove rests on offbeats during halftime)
-    if (section.drumStyle === "halftime") {
+    // Per-style cymbal & war-tom riding patterns
+    if (section.drumStyle === "tribal") {
+      if (!isBar4Fill) {
+        if (barStep === 2 || barStep === 6 || barStep === 14) {
+          this.playSample(ctx, "drum_tom_lo", this.drumBus, now, 0.62 + level * 0.14, 0.95);
+        } else if (barStep === 3 || barStep === 11) {
+          this.playSample(ctx, "drum_tom_hi", this.drumBus, now, 0.54 + level * 0.12, 1.06);
+        } else if (bar < 2 && barStep === 12) {
+          this.playSample(ctx, "drum_tom_lo", this.drumBus, now, 0.72, 0.92);
+        }
+        if (bar >= 2 && barStep % 4 === 0) {
+          this.playSample(ctx, "drum_china", this.drumBus, now, 0.34 + level * 0.14);
+        }
+      }
+    } else if (section.drumStyle === "stomp") {
+      // Respect full-band silence gaps on rest steps so stop-start slams hit hard
+      if (note !== null) {
+        if (note.articulation === "open") {
+          this.playSample(ctx, "drum_china", this.drumBus, now, 0.36 + level * 0.14);
+        } else if (barStep % 2 === 0) {
+          this.playSample(ctx, "drum_hihat", this.drumBus, now, 0.34 + level * 0.12);
+        }
+      }
+    } else if (section.drumStyle === "halftime") {
       if (barStep % 4 === 0) {
         this.playSample(ctx, "drum_china", this.drumBus, now, 0.36 + level * 0.14);
+      }
+    } else if (section.drumStyle === "dbeat") {
+      if (barStep % 2 === 0) {
+        const hatAccent = barStep % 4 === 0 ? 1.24 : 0.84;
+        this.playSample(ctx, "drum_hihat", this.drumBus, now, (0.34 + level * 0.14) * hatAccent);
+      }
+      if (level >= 0.65 && bar >= 2 && barStep % 4 === 0) {
+        this.playSample(ctx, "drum_china", this.drumBus, now, 0.32 + level * 0.12);
       }
     } else if (barStep % 2 === 0) {
       const hatAccent = barStep % 4 === 0 ? 1.15 : 0.78;
       this.playSample(ctx, "drum_hihat", this.drumBus, now, (0.32 + level * 0.14) * hatAccent);
+      if (loopCount > 0 && level >= 0.7 && bar === 3 && barStep % 4 === 0 && !isBar4Fill) {
+        this.playSample(ctx, "drum_china", this.drumBus, now, 0.32);
+      }
     }
 
-    // Section-start Crash / China accents
+    // Section-start Crash / China accents (with subtle pass-over-pass variation on bar 2)
     if (barStep === 0 && (bar === 0 || bar === 2)) {
-      const cymbalId: MetalSampleId =
-        section.useChinaAccent || this.bossMode ? "drum_china" : "drum_crash";
+      const preferChina = (section.useChinaAccent ?? false) || this.bossMode;
+      const useChina = bar === 2 && loopCount % 2 === 1 ? !preferChina : preferChina;
+      const cymbalId: MetalSampleId = useChina ? "drum_china" : "drum_crash";
       this.playSample(ctx, cymbalId, this.drumBus, now, bar === 0 ? 0.62 : 0.44 + level * 0.14);
     }
 
-    // 3. Melodic Chorus Hook / Shred Solo Lead Guitar
+    // 3. Melodic Chorus Hook / Twin-Guitar Harmony / Shred Solo Lead Guitar
     const playLead = section.leadAlwaysOn === true || level >= 0.52 || this.overdriveMode;
     if (playLead) {
       const leadFreq = section.lead[step] ?? 0;
       if (leadFreq > 0) {
+        const harmonyFreq = section.leadHarmony?.[step] ?? 0;
+        const playHarmony =
+          harmonyFreq > 0 && (!section.harmonyOnRepeatOnly || loopCount > 0 || this.overdriveMode);
+
         const lead = selectLeadSample(leadFreq);
-        const leadVol = section.drumStyle === "solo" ? 0.58 : this.overdriveMode ? 0.5 : 0.42;
+        const baseLeadVol = section.drumStyle === "solo" ? 0.58 : this.overdriveMode ? 0.5 : 0.42;
+        const leadVol = playHarmony ? baseLeadVol * 0.9 : baseLeadVol;
         this.playSample(
           ctx,
           lead.id,
@@ -552,6 +676,19 @@ export class MetalAudioEngine {
           lead.rate,
           STEP_DURATION_SEC * 2.1,
         );
+
+        if (playHarmony) {
+          const harmony = selectLeadSample(harmonyFreq);
+          this.playSample(
+            ctx,
+            harmony.id,
+            this.guitarBus,
+            now,
+            baseLeadVol * 0.68,
+            harmony.rate,
+            STEP_DURATION_SEC * 2.1,
+          );
+        }
       }
     }
   }
@@ -575,13 +712,33 @@ export class MetalAudioEngine {
       if (barStep === 13) this.triggerDrumKick(ctx, now, 0.88);
       if (barStep === 14) this.playSample(ctx, "drum_tom_lo", this.drumBus, now, 0.92, 1.0);
       if (barStep === 15) this.playSample(ctx, "drum_snare", this.drumBus, now, 0.95);
-    } else {
+    } else if (variant === 3) {
       // Heavy snare flam + china stab turnaround
       if (barStep === 12) this.playSample(ctx, "drum_snare", this.drumBus, now, 0.92);
       if (barStep === 14) this.playSample(ctx, "drum_snare", this.drumBus, now, 0.98);
       if (barStep === 15) {
         this.triggerDrumKick(ctx, now, 0.95);
         this.playSample(ctx, "drum_china", this.drumBus, now, 0.56);
+      }
+    } else if (variant === 4) {
+      // Fast 16th-note kick-tom-kick-snare+china metal cascade
+      if (barStep === 12) this.triggerDrumKick(ctx, now, 0.9);
+      if (barStep === 13) this.playSample(ctx, "drum_tom_hi", this.drumBus, now, 0.88, 1.08);
+      if (barStep === 14) this.triggerDrumKick(ctx, now, 0.92);
+      if (barStep === 15) {
+        this.playSample(ctx, "drum_snare", this.drumBus, now, 0.98);
+        this.playSample(ctx, "drum_china", this.drumBus, now, 0.52);
+      }
+    } else {
+      // Dramatic stop-pause + heavy double floor-tom & crash slam
+      if (barStep === 12) this.playSample(ctx, "drum_snare", this.drumBus, now, 0.95);
+      if (barStep === 14) {
+        this.triggerDrumKick(ctx, now, 0.92);
+        this.playSample(ctx, "drum_tom_lo", this.drumBus, now, 0.94, 0.92);
+      }
+      if (barStep === 15) {
+        this.playSample(ctx, "drum_snare", this.drumBus, now, 0.98);
+        this.playSample(ctx, "drum_crash", this.drumBus, now, 0.56);
       }
     }
   }

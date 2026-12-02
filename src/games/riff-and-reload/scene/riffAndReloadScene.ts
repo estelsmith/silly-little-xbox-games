@@ -319,6 +319,7 @@ export class RiffAndReloadScene extends Scene {
     this.wasHitstopped = false;
     this.state.reset();
     this.state.inputConsumedThisFrame = true;
+    this.audio.resetArrangement();
     this.audio.setBossMode(false);
     this.audio.setOverdrive(false);
     this.audio.setIntensity(0);

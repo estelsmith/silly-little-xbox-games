@@ -117,16 +117,20 @@ Instead of raw oscillator synthesis, the soundtrack (`src/games/riff-and-reload/
 - **Bass:** Picked Yamaha RBX electric bass (`E1`, `F1`, `A1`) playing a full octave beneath the guitars (`FreePats Electric Bass YR`).
 - **Drums:** Close + overhead studio-mixed 24" kick, 14" rimshot snare, 14" hi-hat, 17" crash, 18" china, and 14"/18" toms (`Karoryfer Big Rusty Drums`).
 
-### Evolving Song Structure (`148 BPM`, Drop-D / D-Minor / D-Phrygian)
+### Evolving Song Structure (`148 BPM`, Drop-D / D-Phrygian with E-Minor Modulation)
 
-To avoid short-loop fatigue, `arrangements.ts` progresses through a **24-bar (~39s) 6-section song** with per-section drum grooves and 4 rotating bar-4 drum fills:
+To prevent short-loop fatigue, `arrangements.ts` progresses through a **56-bar (~91s) 14-section multi-movement metal suite** with 8 distinct drum grooves (`thrash`, `driving`, `groove`, `halftime`, `solo`, `dbeat`, `tribal`, `stomp`), 6 rotating bar-4 drum fills, and pass-over-pass harmony/cymbal evolution (preserving your spot across pauses and advancing after Boss waves instead of rewinding to bar 1):
 
-1. **Thrash Gallop Verse** — tight palm-muted gallops, deliberate 16th-note rests, Phrygian stabs.
+1. **Thrash Gallop Verse** — tight palm-muted gallops, deliberate 16th-note rests, and Phrygian stabs.
 2. **Melodic Pre-Chorus** — open driving chord lift (`Bb → C → D → A`).
-3. **Anthemic Chorus** — ringing progression (`D → Bb → F → C` / `G → A`) with an always-on melodic lead hook.
+3. **Anthemic Chorus** — ringing progression (`D → Bb → F → C` / `G → A`) with a melodic lead hook that blooms into twin-guitar harmony on repeat passes and Overdrive.
 4. **Syncopated Groove Bridge** — hard stops, chromatic climbs, and 18" china accents.
-5. **Shred Guitar Solo** — fast multi-octave lead runs over driving chords.
-6. **Chorus Return** (and **12-bar Boss Suite** starting with a crushing **Half-Time Breakdown** during Boss Waves).
+5. **Punk-Thrash Gallop Verse B** — relentless D-beat drive and pedal-point climbs.
+6. **Tribal War-Tom & Bass Interlude** — guitars drop out for bars 1–2 so picked electric bass and pounding war-toms carry the groove, then slam back in on bars 3–4 with a `B2` pickup into E Minor.
+7. **Modulated E-Minor Assault** — whole-step key-center shift up to E Minor / E Phrygian over D-beat drums.
+8. **Twin-Guitar Harmony Duel** — harmonized dual-lead melody in E Minor pivoting back to Drop D via `A2`.
+9. **Chorus Return** → **Stop-Start Chug Stomp** (full-band dead stops) → **Shred Guitar Solo** → **Half-Time Crusher** → **Double-Kick Climax Chorus** (with octave `D3` slams and twin-guitar harmony) → **Descending Thrash Turnaround**.
+10. **Dedicated 24-bar (~39s) Boss Suite** — **Half-Time Breakdown** → **Boss Phrygian Blitz** → **Chug Stomp** → **Modulated E Assault** → **Harmony Duel** → **Shred Solo**.
 
 ### Mix Balance & Stinger Philosophy
 

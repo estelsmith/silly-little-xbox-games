@@ -277,10 +277,63 @@ describe("MetalAudioEngine (CC0 Sample-Backed)", () => {
     expect(disposeSpy).toHaveBeenCalledOnce();
   });
 
-  it("ensures every song arrangement section has exact 64-step (4-bar) riff and lead grids", () => {
+  it("ensures every song arrangement section has exact 64-step (4-bar) riff, lead, and harmony grids", () => {
+    expect(STANDARD_ARRANGEMENT.length).toBeGreaterThanOrEqual(12);
+    expect(BOSS_ARRANGEMENT.length).toBeGreaterThanOrEqual(6);
     for (const section of [...STANDARD_ARRANGEMENT, ...BOSS_ARRANGEMENT]) {
       expect(section.riff.length).toBe(64);
       expect(section.lead.length).toBe(64);
+      if (section.leadHarmony) {
+        expect(section.leadHarmony.length).toBe(64);
+      }
     }
+  });
+
+  it("cycles through the full multi-movement suite, preserves position across pause/boss transitions, and resets cleanly", () => {
+    const env = createMockWebAudio();
+    const metal = new MetalAudioEngine(() => env.context, env.sampleBuffers);
+
+    metal.setIntensity(0.8);
+    metal.start();
+
+    // Advance across all 14 sections of STANDARD_ARRANGEMENT plus wrap into Pass 2
+    const seenStandard = new Set<string>([metal.currentSectionId]);
+    const totalStandardSteps = STANDARD_ARRANGEMENT.length * 64 + 64;
+    for (let i = 0; i < totalStandardSteps; i += 1) {
+      env.advanceTime(STEP_DURATION_SEC);
+      metal.schedulePendingSteps();
+      seenStandard.add(metal.currentSectionId);
+    }
+    expect(seenStandard.has("tribal-interlude")).toBe(true);
+    expect(seenStandard.has("modulated-riff-e")).toBe(true);
+    expect(seenStandard.has("harmony-duel-solo")).toBe(true);
+    expect(seenStandard.has("chug-stomp-bridge")).toBe(true);
+    expect(seenStandard.has("climax-chorus")).toBe(true);
+    expect(seenStandard.has("outro-thrash-drive")).toBe(true);
+
+    // Pause and resume preserves current section instead of rewinding to verse-thrash
+    const sectionBeforePause = metal.currentSectionId;
+    expect(sectionBeforePause).not.toBe("verse-thrash");
+    metal.stop();
+    metal.start();
+    expect(metal.currentSectionId).toBe(sectionBeforePause);
+
+    // Boss wave starts at breakdown-heavy, plays through boss sections, and advances standard suite on exit
+    metal.setBossMode(true);
+    expect(metal.currentSectionId).toBe("breakdown-heavy");
+    for (let i = 0; i < 64; i += 1) {
+      env.advanceTime(STEP_DURATION_SEC);
+      metal.schedulePendingSteps();
+    }
+    expect(metal.currentSectionId).toBe("boss-blitz-riff");
+
+    metal.setBossMode(false);
+    expect(metal.currentSectionId).not.toBe(sectionBeforePause);
+
+    // Explicit resetArrangement returns cleanly to the opening verse
+    metal.resetArrangement();
+    expect(metal.currentSectionId).toBe("verse-thrash");
+
+    metal.dispose();
   });
 });
