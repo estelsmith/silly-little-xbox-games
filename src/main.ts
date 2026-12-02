@@ -4,10 +4,10 @@ import { games } from "./games/registry.ts";
 import { LauncherScene } from "./launcher/launcherScene.ts";
 import { SplashScene } from "./launcher/splashScene.ts";
 import { UiSoundPlayer } from "./shared/audio.ts";
-import { DebugRegistry } from "./shared/debug.ts";
+import { DebugRegistry, isDebugEnabled } from "./shared/debug.ts";
 import { DebugPanel } from "./shared/debugPanel.ts";
 import { requestAppFullscreen } from "./shared/fullscreen.ts";
-import { ExcaliburInput } from "./shared/input.ts";
+import { DEFAULT_DEADZONE, ExcaliburInput } from "./shared/input.ts";
 
 const SPLASH_SCENE_KEY = "splash";
 const LAUNCHER_SCENE_KEY = "launcher";
@@ -21,23 +21,32 @@ const engine = new Engine({
   suppressPlayButton: true,
 });
 
-const input = new ExcaliburInput(engine);
-const sounds = new UiSoundPlayer();
-const debug = new DebugRegistry();
-const debugPanel = new DebugPanel(debug);
+const debugEnabled = isDebugEnabled();
+const debug = debugEnabled ? new DebugRegistry() : undefined;
+const debugPanel = debug ? new DebugPanel(debug) : undefined;
 
-window.__GAME_DEBUG__ = {
-  getActive: () => debug.getActive(),
-  getState: () => debug.getState(),
-  invoke: (controlId: string, value?: unknown) => debug.invoke(controlId, value),
-  isPanelOpen: () => debugPanel.isOpen(),
-  setPanelOpen: (open: boolean) => {
-    debugPanel.setOpen(open);
-  },
-  togglePanel: () => {
-    debugPanel.toggle();
-  },
-};
+const input = new ExcaliburInput(
+  engine,
+  DEFAULT_DEADZONE,
+  debugPanel ? (target) => debugPanel.containsTarget(target) : undefined,
+);
+const sounds = new UiSoundPlayer();
+
+if (debug && debugPanel) {
+  window.__GAME_DEBUG__ = {
+    getScene: () => debug.getScene(),
+    getActive: () => debug.getActive(),
+    getState: () => debug.getState(),
+    invoke: (controlId: string, value?: unknown) => debug.invoke(controlId, value),
+    isPanelOpen: () => debugPanel.isOpen(),
+    setPanelOpen: (open: boolean) => {
+      debugPanel.setOpen(open);
+    },
+    togglePanel: () => {
+      debugPanel.toggle();
+    },
+  };
+}
 
 const unlockAudio = (): void => {
   sounds.unlock();
@@ -51,6 +60,9 @@ window.addEventListener("keydown", unlockAudio, { passive: true });
 
 engine.on("preupdate", () => {
   input.poll();
+  if (debug && engine.currentSceneName) {
+    debug.setScene(engine.currentSceneName);
+  }
 });
 
 const returnToLauncher = (): void => {

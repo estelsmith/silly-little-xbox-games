@@ -50,6 +50,7 @@ export class MatchState {
     this.isPaused = false;
     this.isGameOver = false;
     this.isSimFrozen = false;
+    this.isGodMode = false;
     this.inputConsumedThisFrame = false;
   }
 }

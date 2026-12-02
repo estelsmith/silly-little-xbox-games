@@ -12,11 +12,7 @@ import {
 } from "../config.ts";
 import { createHitParticleEntity } from "../entities/hitParticleEntity.ts";
 import { createPickupEntity } from "../entities/pickupEntity.ts";
-import {
-  computeGrenadeBlinkRateHz,
-  rollPickupDrop,
-  type MatchState,
-} from "../state/matchState.ts";
+import { computeGrenadeBlinkRateHz, rollPickupDrop, type MatchState } from "../state/matchState.ts";
 
 export class GrenadeSystem extends System {
   override readonly systemType = SystemType.Update;
@@ -59,7 +55,10 @@ export class GrenadeSystem extends System {
       }
       if (grenade.pos.y < ARENA_MARGIN || grenade.pos.y > ARENA_HEIGHT - ARENA_MARGIN) {
         grenade.vel.y *= -0.6;
-        grenade.pos.y = Math.max(ARENA_MARGIN, Math.min(ARENA_HEIGHT - ARENA_MARGIN, grenade.pos.y));
+        grenade.pos.y = Math.max(
+          ARENA_MARGIN,
+          Math.min(ARENA_HEIGHT - ARENA_MARGIN, grenade.pos.y),
+        );
       }
 
       // Fuse countdown + accelerating blink

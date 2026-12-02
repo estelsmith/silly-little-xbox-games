@@ -1,7 +1,11 @@
 import { Scene } from "excalibur";
 import { describe, expect, it, vi } from "vitest";
 import { games } from "../src/games/registry.ts";
-import { moveSelection, validateGameRegistry } from "../src/launcher/navigation.ts";
+import {
+  moveSelection,
+  validateGameRegistry,
+  wrapDescription,
+} from "../src/launcher/navigation.ts";
 import { SplashScene } from "../src/launcher/splashScene.ts";
 import { UiSoundPlayer } from "../src/shared/audio.ts";
 import { createEmptyActionMap, type InputReader } from "../src/shared/input.ts";
@@ -96,5 +100,40 @@ describe("SplashScene", () => {
     splash.triggerStart();
 
     expect(onStart).toHaveBeenCalledOnce();
+  });
+});
+
+describe("wrapDescription", () => {
+  it("wraps cleanly within maxLines and normalizes repeated whitespace without bogus ellipsis", () => {
+    expect(wrapDescription("Short   description  text", 40, 2)).toBe("Short description text");
+    expect(
+      wrapDescription(
+        "Twin-stick bullet-hell arena shooter with grenades and reactive heavy metal.",
+        40,
+        2,
+      ),
+    ).toBe("Twin-stick bullet-hell arena shooter\nwith grenades and reactive heavy metal.");
+    expect(
+      wrapDescription(
+        "Twin-stick bullet-hell arena shooter with grenades and reactive heavy metal music.",
+        32,
+        2,
+      ),
+    ).toBe("Twin-stick bullet-hell arena\nshooter with grenades and...");
+  });
+
+  it("enforces maxLines = 1 without overflowing into extra lines", () => {
+    const wrapped = wrapDescription(
+      "Twin-stick bullet-hell arena shooter with grenades and reactive heavy metal.",
+      30,
+      1,
+    );
+    expect(wrapped.split("\n")).toHaveLength(1);
+    expect(wrapped.endsWith("...")).toBe(true);
+    expect(wrapped.length).toBeLessThanOrEqual(30);
+  });
+
+  it("handles empty or whitespace-only input", () => {
+    expect(wrapDescription("   ", 40, 2)).toBe("");
   });
 });

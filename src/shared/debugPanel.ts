@@ -34,6 +34,15 @@ export class DebugPanel {
     return this.open;
   }
 
+  containsTarget(target: EventTarget | null): boolean {
+    return (
+      this.container !== null &&
+      typeof Node !== "undefined" &&
+      target instanceof Node &&
+      this.container.contains(target)
+    );
+  }
+
   toggle(): void {
     this.setOpen(!this.open);
   }

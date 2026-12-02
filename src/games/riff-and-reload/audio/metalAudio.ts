@@ -1,12 +1,12 @@
 // Drop-D / D-Phrygian heavy metal riff frequencies (Hz)
 const BASS_RIFF: readonly number[] = [
-  73.42, 73.42, 73.42, 87.31, 73.42, 73.42, 82.41, 73.42,
-  73.42, 73.42, 110.0, 103.83, 87.31, 82.41, 77.78, 73.42,
+  73.42, 73.42, 73.42, 87.31, 73.42, 73.42, 82.41, 73.42, 73.42, 73.42, 110.0, 103.83, 87.31, 82.41,
+  77.78, 73.42,
 ];
 
 const LEAD_RIFF: readonly number[] = [
-  293.66, 0, 311.13, 349.23, 440.0, 0, 466.16, 440.0,
-  349.23, 311.13, 293.66, 349.23, 440.0, 523.25, 466.16, 440.0,
+  293.66, 0, 311.13, 349.23, 440.0, 0, 466.16, 440.0, 349.23, 311.13, 293.66, 349.23, 440.0, 523.25,
+  466.16, 440.0,
 ];
 
 function createDistortionCurve(amount: number): Float32Array<ArrayBuffer> {
@@ -29,15 +29,22 @@ function disconnectOnEnded(source: AudioScheduledSourceNode, nodes: readonly Aud
   };
 }
 
+const STEP_DURATION_SEC = 0.1; // 150 BPM -> 16th note = 100ms
+const SCHEDULER_INTERVAL_MS = 25;
+const SCHEDULE_AHEAD_SEC = 0.12;
+
 export class MetalAudioEngine {
   private ctx: AudioContext | null = null;
   private masterBus: GainNode | null = null;
   private guitarBus: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
-  private stepTimerId: number | null = null;
+  private stepTimerId: ReturnType<typeof setInterval> | null = null;
+  private nextStepTime = 0;
   private stepIndex = 0;
   private intensity = 0;
   private running = false;
+
+  constructor(private readonly createContext?: () => AudioContext | null) {}
 
   setIntensity(value: number): void {
     this.intensity = Math.max(0, Math.min(1, value));
@@ -51,11 +58,15 @@ export class MetalAudioEngine {
       return this.ctx;
     }
 
-    if (typeof window === "undefined" || typeof window.AudioContext !== "function") {
+    let ctx: AudioContext | null = null;
+    if (this.createContext) {
+      ctx = this.createContext();
+    } else if (typeof window !== "undefined" && typeof window.AudioContext === "function") {
+      ctx = new window.AudioContext();
+    }
+    if (!ctx) {
       return null;
     }
-
-    const ctx = new window.AudioContext();
     this.ctx = ctx;
 
     // Single persistent master bus with limiter/compressor
@@ -111,20 +122,20 @@ export class MetalAudioEngine {
     }
     this.running = true;
     this.stepIndex = 0;
-    this.ensureContext();
+    const ctx = this.ensureContext();
+    this.nextStepTime = ctx ? ctx.currentTime : 0;
 
-    // 150 BPM -> 16th note = 100ms
-    if (typeof window !== "undefined") {
-      this.stepTimerId = window.setInterval(() => {
-        this.playSequencerStep();
-      }, 100);
+    if (typeof globalThis.setInterval === "function") {
+      this.stepTimerId = globalThis.setInterval(() => {
+        this.schedulePendingSteps();
+      }, SCHEDULER_INTERVAL_MS);
     }
   }
 
   stop(): void {
     this.running = false;
-    if (this.stepTimerId !== null && typeof window !== "undefined") {
-      window.clearInterval(this.stepTimerId);
+    if (this.stepTimerId !== null && typeof globalThis.clearInterval === "function") {
+      globalThis.clearInterval(this.stepTimerId);
       this.stepTimerId = null;
     }
   }
@@ -140,15 +151,29 @@ export class MetalAudioEngine {
     }
   }
 
-  private playSequencerStep(): void {
+  schedulePendingSteps(): void {
+    if (!this.running) {
+      return;
+    }
     const ctx = this.ensureContext();
     if (!ctx || ctx.state !== "running") {
       return;
     }
 
+    // Resync if the tab was backgrounded and nextStepTime fell far behind
+    if (this.nextStepTime < ctx.currentTime - STEP_DURATION_SEC) {
+      this.nextStepTime = ctx.currentTime;
+    }
+
+    while (this.nextStepTime < ctx.currentTime + SCHEDULE_AHEAD_SEC) {
+      this.playSequencerStep(ctx, this.nextStepTime);
+      this.nextStepTime += STEP_DURATION_SEC;
+    }
+  }
+
+  private playSequencerStep(ctx: AudioContext, now: number): void {
     const step = this.stepIndex % 16;
     this.stepIndex += 1;
-    const now = ctx.currentTime;
     const level = this.intensity;
 
     // Layer 1 (Always): Chugging palm-muted bass + steady kick/hat

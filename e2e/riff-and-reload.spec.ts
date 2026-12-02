@@ -4,10 +4,11 @@ import {
   clickCanvasAt,
   enterLauncherFromSplash,
   pressKeyHeld,
+  waitForAnimationFrames,
   waitForAppReady,
+  waitForScene,
 } from "./helpers.ts";
 
-const CARD_1_CENTER = { x: 438, y: 402 };
 const PAUSE_LAUNCHER_BUTTON = { x: 780, y: 442 };
 
 test.describe("Riff & Reload Visual Regression", () => {
@@ -18,8 +19,9 @@ test.describe("Riff & Reload Visual Regression", () => {
     await waitForAppReady(page);
     await enterLauncherFromSplash(page);
 
-    // Launch Riff & Reload
-    await clickCanvasAt(page, CARD_1_CENTER.x, CARD_1_CENTER.y);
+    // Launch Riff & Reload (Card 1 is focused by default)
+    await pressKeyHeld(page, "Enter");
+    await waitForScene(page, "riff-and-reload");
     await page.waitForFunction(
       () => window.__GAME_DEBUG__?.getActive()?.gameId === "riff-and-reload",
       undefined,
@@ -55,7 +57,7 @@ test.describe("Riff & Reload Visual Regression", () => {
     expect(gameplaySnapshot.cursor).toBe("none");
     expect(gameplaySnapshot.state?.enemyCount).toBe(4);
     expect(gameplaySnapshot.state?.hp).toBe(100);
-    await page.waitForTimeout(150);
+    await waitForAnimationFrames(page, 3);
     await expect(page).toHaveScreenshot("01-riff-gameplay.png");
 
     // 2. Low HP, 1 grenade, Wave 5, and PC Debug Panel open
@@ -78,13 +80,13 @@ test.describe("Riff & Reload Visual Regression", () => {
     expect(debugPanelSnapshot.state?.hp).toBe(15);
     expect(debugPanelSnapshot.state?.grenades).toBe(1);
     expect(debugPanelSnapshot.state?.wave).toBe(5);
-    await page.waitForTimeout(200);
+    await waitForAnimationFrames(page, 3);
     await expect(page).toHaveScreenshot("02-riff-debug-panel.png");
 
     await page.evaluate(() => {
       window.__GAME_DEBUG__?.setPanelOpen(false);
     });
-    await page.waitForTimeout(150);
+    await waitForAnimationFrames(page, 2);
 
     // 3. Pause Overlay
     const pauseSnapshot = await page.evaluate(() => {
@@ -99,7 +101,7 @@ test.describe("Riff & Reload Visual Regression", () => {
 
     expect(pauseSnapshot.state?.isPaused).toBe(true);
     expect(pauseSnapshot.cursor).toBe("default");
-    await page.waitForTimeout(200);
+    await waitForAnimationFrames(page, 3);
     await expect(page).toHaveScreenshot("03-riff-pause.png");
 
     // 4. Game Over Overlay
@@ -115,12 +117,16 @@ test.describe("Riff & Reload Visual Regression", () => {
 
     expect(gameOverSnapshot.state?.isGameOver).toBe(true);
     expect(gameOverSnapshot.cursor).toBe("default");
-    await page.waitForTimeout(200);
+    await waitForAnimationFrames(page, 3);
     await expect(page).toHaveScreenshot("04-riff-gameover.png");
 
     // 5. Retry resets HP to 100, then Pause -> Launcher cleans up debug handle & cursor
     await pressKeyHeld(page, "Enter");
-    await page.waitForTimeout(300);
+    await page.waitForFunction(
+      () => window.__GAME_DEBUG__?.getState()?.isGameOver === false,
+      undefined,
+      { timeout: 5_000 },
+    );
     const afterRetry = await page.evaluate(() => window.__GAME_DEBUG__?.getState() ?? null);
     expect(afterRetry?.isGameOver).toBe(false);
     expect(afterRetry?.hp).toBe(100);
@@ -128,8 +134,9 @@ test.describe("Riff & Reload Visual Regression", () => {
     await page.evaluate(() => {
       window.__GAME_DEBUG__?.invoke("togglePause");
     });
-    await page.waitForTimeout(200);
+    await waitForAnimationFrames(page, 3);
     await clickCanvasAt(page, PAUSE_LAUNCHER_BUTTON.x, PAUSE_LAUNCHER_BUTTON.y);
+    await waitForScene(page, "launcher", 5_000);
     await page.waitForFunction(() => window.__GAME_DEBUG__?.getActive() === null, undefined, {
       timeout: 5_000,
     });

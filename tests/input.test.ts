@@ -1,8 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { Buttons, type Engine, Keys } from "excalibur";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   applyDeadzone,
   computeJustPressed,
   createEmptyActionMap,
+  DEFAULT_DEADZONE,
+  ExcaliburInput,
   mapGamepadToInput,
   mapKeysToInput,
   type GamepadLike,
@@ -64,12 +67,12 @@ describe("mapKeysToInput", () => {
     expect(result.moveY).toBe(0);
   });
 
-  it("maps KeyB to cancel without pause, and MouseLeft/MouseRight to fire/grenade", () => {
+  it("maps KeyB to cancel without pause, and MouseLeft/MouseRight to right/left triggers", () => {
     const result = mapKeysToInput(new Set(["KeyB", "MouseLeft", "MouseRight"]));
     expect(result.actions.cancel).toBe(true);
     expect(result.actions.pause).toBe(false);
-    expect(result.actions.fire).toBe(true);
-    expect(result.actions.grenade).toBe(true);
+    expect(result.actions.triggerRight).toBe(true);
+    expect(result.actions.triggerLeft).toBe(true);
   });
 });
 
@@ -95,12 +98,12 @@ describe("mapGamepadToInput", () => {
     expect(result.actions.right).toBe(false);
   });
 
-  it("maps right stick aim and left/right triggers for twin-stick shooting", () => {
+  it("maps right stick aim and left/right triggers for twin-stick controls", () => {
     const pad = makeGamepad({ pressedButtons: [6, 7], axes: [0, 0, 0.8, -0.6] });
     const result = mapGamepadToInput(pad, 0.2);
 
-    expect(result.actions.grenade).toBe(true);
-    expect(result.actions.fire).toBe(true);
+    expect(result.actions.triggerLeft).toBe(true);
+    expect(result.actions.triggerRight).toBe(true);
     expect(result.aimX).toBeGreaterThan(0.7);
     expect(result.aimY).toBeLessThan(-0.4);
   });
@@ -118,7 +121,96 @@ describe("mapGamepadToInput", () => {
     };
 
     const result = mapGamepadToInput(pad, 0.2);
-    expect(result.actions.grenade).toBe(false);
-    expect(result.actions.fire).toBe(true);
+    expect(result.actions.triggerLeft).toBe(false);
+    expect(result.actions.triggerRight).toBe(true);
+  });
+});
+
+describe("ExcaliburInput", () => {
+  const originalWindow = globalThis.window;
+
+  afterEach(() => {
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: originalWindow,
+    });
+  });
+
+  it("polls keyboard + gamepad state, queues mouse clicks, ignores filtered targets, and disposes listeners", () => {
+    const listeners = new Map<string, Set<(event: unknown) => void>>();
+    const mockWindow = {
+      addEventListener: vi.fn((type: string, cb: (event: unknown) => void) => {
+        const set = listeners.get(type) ?? new Set();
+        set.add(cb);
+        listeners.set(type, set);
+      }),
+      removeEventListener: vi.fn((type: string, cb: (event: unknown) => void) => {
+        listeners.get(type)?.delete(cb);
+      }),
+    };
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: mockWindow,
+    });
+
+    const heldKeys = new Set<Keys>();
+    let padConnected = false;
+    let padConfirm = false;
+    const mockEngine = {
+      input: {
+        keyboard: {
+          isHeld: (key: Keys) => heldKeys.has(key),
+        },
+        gamepads: {
+          at: (index: number) => ({
+            isConnected: index === 0 && padConnected,
+            isButtonHeld: (button: Buttons) => padConfirm && button === Buttons.Face1,
+            getButton: () => 0,
+            getAxes: () => 0,
+          }),
+        },
+      },
+    } as unknown as Engine;
+
+    const ignoredTarget = new EventTarget();
+    const input = new ExcaliburInput(
+      mockEngine,
+      DEFAULT_DEADZONE,
+      (target) => target === ignoredTarget,
+    );
+
+    // Ignored target click does not fire triggerRight
+    for (const cb of listeners.get("pointerdown") ?? []) {
+      cb({ button: 0, target: ignoredTarget });
+    }
+    let snap = input.poll();
+    expect(snap.justPressed.triggerRight).toBe(false);
+
+    // Rapid click + release between frames is still captured via mouseLeftQueued
+    for (const cb of listeners.get("pointerdown") ?? []) {
+      cb({ button: 0, target: {} });
+    }
+    for (const cb of listeners.get("pointerup") ?? []) {
+      cb({ button: 0 });
+    }
+    snap = input.poll();
+    expect(snap.justPressed.triggerRight).toBe(true);
+
+    // Next frame clears edge
+    snap = input.poll();
+    expect(snap.justPressed.triggerRight).toBe(false);
+
+    // Gamepad + keyboard merge
+    heldKeys.add(Keys.KeyD);
+    padConnected = true;
+    padConfirm = true;
+    snap = input.poll();
+    expect(snap.gamepadConnected).toBe(true);
+    expect(snap.moveX).toBe(1);
+    expect(input.justPressed("confirm")).toBe(true);
+    expect(input.isHeld("right")).toBe(true);
+
+    input.dispose();
+    expect(mockWindow.removeEventListener).toHaveBeenCalledTimes(5);
   });
 });

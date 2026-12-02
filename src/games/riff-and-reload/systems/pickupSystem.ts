@@ -49,7 +49,12 @@ export class PickupSystem extends System {
         continue;
       }
 
-      if (player && playerHealth && playerWeapon && pickup.pos.distance(player.pos) <= PICKUP_COLLECT_RADIUS) {
+      if (
+        player &&
+        playerHealth &&
+        playerWeapon &&
+        pickup.pos.distance(player.pos) <= PICKUP_COLLECT_RADIUS
+      ) {
         const collected =
           comp.kind === "health"
             ? playerHealth.heal(PICKUP_HEALTH_AMOUNT) > 0

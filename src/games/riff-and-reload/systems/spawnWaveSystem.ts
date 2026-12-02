@@ -4,11 +4,7 @@ import { SpawnTelegraphComponent } from "../components/spawnTelegraphComponent.t
 import { WAVE_BREATHER_SEC, type EnemyArchetype } from "../config.ts";
 import { createEnemyEntity } from "../entities/enemyEntity.ts";
 import { createSpawnTelegraphEntity } from "../entities/spawnTelegraphEntity.ts";
-import {
-  buildWaveRoster,
-  pickEdgeSpawnPoint,
-  type MatchState,
-} from "../state/matchState.ts";
+import { buildWaveRoster, pickEdgeSpawnPoint, type MatchState } from "../state/matchState.ts";
 
 export class SpawnWaveSystem extends System {
   override readonly systemType = SystemType.Update;

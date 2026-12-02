@@ -1,0 +1,236 @@
+import { vec, type Actor } from "excalibur";
+import type { GameDebugHandle } from "../../../shared/debug.ts";
+import { EnemyComponent } from "../components/enemyComponent.ts";
+import { HealthComponent } from "../components/healthComponent.ts";
+import { WeaponComponent } from "../components/weaponComponent.ts";
+import { MAX_GRENADES, PLAYER_MAX_HP, type EnemyArchetype } from "../config.ts";
+import type { MatchState } from "../state/matchState.ts";
+
+export interface RiffDebugSceneBridge {
+  readonly state: MatchState;
+  getPlayer(): Actor | null;
+  getActors(): readonly Actor[];
+  setSimFrozen(frozen: boolean): void;
+  stepSimulationFrame(dtMs?: number): void;
+  jumpToWave(wave: number): void;
+  spawnDebugEnemy(archetype: EnemyArchetype, x?: number, y?: number): Actor;
+  clearEnemiesAndBullets(): void;
+  setPaused(paused: boolean): void;
+  triggerGameOver(): void;
+  restartMatch(): void;
+}
+
+const VALID_ARCHETYPES: readonly EnemyArchetype[] = ["rusher", "shooter", "spreader", "brute"];
+
+export function createRiffDebugHandle(bridge: RiffDebugSceneBridge): GameDebugHandle {
+  return {
+    gameId: "riff-and-reload",
+    title: "Riff & Reload",
+    getState: () => {
+      const player = bridge.getPlayer();
+      const health = player?.get(HealthComponent);
+      const weapon = player?.get(WeaponComponent);
+      const enemyCount = bridge
+        .getActors()
+        .filter((a) => !a.isKilled && a.has(EnemyComponent)).length;
+      return {
+        wave: bridge.state.wave,
+        score: bridge.state.score,
+        hp: health?.hp ?? 0,
+        grenades: weapon?.grenades ?? 0,
+        recoil: weapon ? Number(weapon.recoil.toFixed(2)) : 0,
+        enemyCount,
+        isPaused: bridge.state.isPaused,
+        isGameOver: bridge.state.isGameOver,
+        isSimFrozen: bridge.state.isSimFrozen,
+        isGodMode: bridge.state.isGodMode,
+      };
+    },
+    controls: [
+      {
+        kind: "toggle",
+        id: "freezeSim",
+        label: "Freeze Simulation (no Pause UI)",
+        get: () => bridge.state.isSimFrozen,
+        set: (value) => {
+          bridge.setSimFrozen(value);
+        },
+      },
+      {
+        kind: "action",
+        id: "stepFrame",
+        label: "Step 1 Frame (16ms)",
+        run: () => {
+          bridge.stepSimulationFrame(16);
+        },
+      },
+      {
+        kind: "toggle",
+        id: "godMode",
+        label: "God Mode (Invincible)",
+        get: () => bridge.state.isGodMode,
+        set: (value) => {
+          bridge.state.isGodMode = value;
+        },
+      },
+      {
+        kind: "number",
+        id: "hp",
+        label: "Player HP",
+        min: 0,
+        max: PLAYER_MAX_HP,
+        step: 5,
+        presets: [100, 50, 15, 1],
+        get: () => bridge.getPlayer()?.get(HealthComponent).hp ?? 0,
+        set: (value) => {
+          const health = bridge.getPlayer()?.get(HealthComponent);
+          if (health) {
+            health.hp = value;
+            if (value <= 0) {
+              bridge.triggerGameOver();
+            }
+          }
+        },
+      },
+      {
+        kind: "number",
+        id: "grenades",
+        label: "Grenades",
+        min: 0,
+        max: MAX_GRENADES,
+        step: 1,
+        presets: [0, 1, 2, 3],
+        get: () => bridge.getPlayer()?.get(WeaponComponent).grenades ?? 0,
+        set: (value) => {
+          const weapon = bridge.getPlayer()?.get(WeaponComponent);
+          if (weapon) {
+            weapon.grenades = Math.round(value);
+          }
+        },
+      },
+      {
+        kind: "number",
+        id: "recoil",
+        label: "Recoil Bloom",
+        min: 0,
+        max: 1,
+        step: 0.1,
+        presets: [0, 0.5, 1],
+        get: () => Number((bridge.getPlayer()?.get(WeaponComponent).recoil ?? 0).toFixed(2)),
+        set: (value) => {
+          const weapon = bridge.getPlayer()?.get(WeaponComponent);
+          if (weapon) {
+            weapon.recoil = value;
+          }
+        },
+      },
+      {
+        kind: "number",
+        id: "wave",
+        label: "Jump to Wave",
+        min: 1,
+        max: 99,
+        step: 1,
+        presets: [1, 2, 3, 4, 5, 10],
+        get: () => Math.max(1, bridge.state.wave),
+        set: (value) => {
+          bridge.jumpToWave(value);
+        },
+      },
+      {
+        kind: "action",
+        id: "spawnRusher",
+        label: "Spawn Rusher",
+        run: () => {
+          bridge.spawnDebugEnemy("rusher");
+        },
+      },
+      {
+        kind: "action",
+        id: "spawnShooter",
+        label: "Spawn Shooter",
+        run: () => {
+          bridge.spawnDebugEnemy("shooter");
+        },
+      },
+      {
+        kind: "action",
+        id: "spawnSpreader",
+        label: "Spawn Spreader",
+        run: () => {
+          bridge.spawnDebugEnemy("spreader");
+        },
+      },
+      {
+        kind: "action",
+        id: "spawnBrute",
+        label: "Spawn Brute",
+        run: () => {
+          bridge.spawnDebugEnemy("brute");
+        },
+      },
+      {
+        kind: "action",
+        id: "clearEnemies",
+        label: "Clear Enemies & Bullets",
+        run: () => {
+          bridge.clearEnemiesAndBullets();
+        },
+      },
+      {
+        kind: "action",
+        id: "togglePause",
+        label: "Toggle Pause Screen",
+        run: () => {
+          if (!bridge.state.isGameOver) {
+            bridge.setPaused(!bridge.state.isPaused);
+          }
+        },
+      },
+      {
+        kind: "action",
+        id: "triggerGameOver",
+        label: "Trigger Game Over",
+        run: () => {
+          bridge.triggerGameOver();
+        },
+      },
+      {
+        kind: "action",
+        id: "resetMatch",
+        label: "Reset Match",
+        run: () => {
+          bridge.restartMatch();
+        },
+      },
+    ],
+    actions: {
+      spawnEnemy: (archetype: unknown, x?: unknown, y?: unknown) => {
+        const kind = VALID_ARCHETYPES.includes(archetype as EnemyArchetype)
+          ? (archetype as EnemyArchetype)
+          : "rusher";
+        bridge.spawnDebugEnemy(
+          kind,
+          typeof x === "number" ? x : undefined,
+          typeof y === "number" ? y : undefined,
+        );
+      },
+      setPlayerPos: (x: unknown, y: unknown) => {
+        const player = bridge.getPlayer();
+        if (player && typeof x === "number" && typeof y === "number") {
+          player.pos = vec(x, y);
+        }
+      },
+      setAimTarget: (x: unknown, y: unknown) => {
+        const player = bridge.getPlayer();
+        if (player && typeof x === "number" && typeof y === "number") {
+          const weapon = player.get(WeaponComponent);
+          weapon.aimTargetX = x;
+          weapon.aimTargetY = y;
+          weapon.aimAngle = Math.atan2(y - player.pos.y, x - player.pos.x);
+          player.rotation = weapon.aimAngle;
+        }
+      },
+    },
+  };
+}

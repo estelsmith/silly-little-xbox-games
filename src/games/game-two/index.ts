@@ -1,22 +1,22 @@
-import {
-  Actor,
-  BaseAlign,
-  Color,
-  Font,
-  FontUnit,
-  Label,
-  Rectangle,
-  Scene,
-  TextAlign,
-  vec,
-  type Engine,
-} from "excalibur";
+import { Actor, Color, Scene, TextAlign, vec, type Engine } from "excalibur";
 import type { GameContext, GameModule } from "../../shared/types.ts";
+import { createUiButton, createUiLabel, type UiButtonHandle } from "../../shared/ui.ts";
 import previewUrl from "./preview.svg";
 
+const COLOR_BG = Color.fromHex("#142857");
+const COLOR_HINT = Color.fromHex("#dbeafe");
+const COLOR_BTN = Color.fromHex("#1d4ed8");
+const COLOR_BTN_STROKE = Color.fromHex("#60a5fa");
+
 class GameTwoScene extends Scene {
+  private backButton: UiButtonHandle | null = null;
+
   constructor(private readonly context: GameContext) {
     super();
+  }
+
+  override onActivate(): void {
+    this.backButton?.resetPointer();
   }
 
   override onInitialize(engine: Engine): void {
@@ -24,69 +24,43 @@ class GameTwoScene extends Scene {
       pos: vec(engine.drawWidth / 2, engine.drawHeight / 2),
       width: engine.drawWidth,
       height: engine.drawHeight,
-      color: Color.fromHex("#142857"),
+      color: COLOR_BG,
     });
     this.add(bg);
 
-    const title = new Label({
+    const title = createUiLabel({
       text: "Game 2",
       pos: vec(engine.drawWidth / 2, engine.drawHeight / 2 - 58),
-      font: new Font({
-        family: "Segoe UI, system-ui, sans-serif",
-        size: 96,
-        unit: FontUnit.Px,
-        bold: true,
-        color: Color.White,
-        textAlign: TextAlign.Center,
-      }),
+      size: 96,
+      bold: true,
+      color: Color.White,
+      textAlign: TextAlign.Center,
     });
     this.add(title);
 
-    const hint = new Label({
+    const hint = createUiLabel({
       text: "Press B / Menu / Esc or click Back to return to the launcher",
       pos: vec(engine.drawWidth / 2, engine.drawHeight / 2 + 44),
-      font: new Font({
-        family: "Segoe UI, system-ui, sans-serif",
-        size: 24,
-        unit: FontUnit.Px,
-        color: Color.fromHex("#dbeafe"),
-        textAlign: TextAlign.Center,
-      }),
+      size: 24,
+      color: COLOR_HINT,
+      textAlign: TextAlign.Center,
     });
     this.add(hint);
 
-    const backButton = new Actor({
+    this.backButton = createUiButton({
+      text: "Back to Launcher",
       pos: vec(engine.drawWidth / 2, engine.drawHeight / 2 + 124),
       width: 260,
       height: 58,
+      color: COLOR_BTN,
+      strokeColor: COLOR_BTN_STROKE,
+      lineWidth: 3,
+      fontSize: 22,
+      onClick: () => {
+        this.context.returnToLauncher();
+      },
     });
-    backButton.graphics.use(
-      new Rectangle({
-        width: 260,
-        height: 58,
-        color: Color.fromHex("#1d4ed8"),
-        strokeColor: Color.fromHex("#60a5fa"),
-        lineWidth: 3,
-      }),
-    );
-    const backLabel = new Label({
-      text: "Back to Launcher",
-      pos: vec(0, 0),
-      font: new Font({
-        family: "Segoe UI, system-ui, sans-serif",
-        size: 22,
-        unit: FontUnit.Px,
-        bold: true,
-        color: Color.White,
-        textAlign: TextAlign.Center,
-        baseAlign: BaseAlign.Middle,
-      }),
-    });
-    backButton.addChild(backLabel);
-    backButton.on("pointerup", () => {
-      this.context.returnToLauncher();
-    });
-    this.add(backButton);
+    this.add(this.backButton.actor);
   }
 
   override onPreUpdate(): void {

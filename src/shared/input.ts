@@ -10,8 +10,8 @@ export type InputAction =
   | "pause"
   | "actionPrimary"
   | "actionSecondary"
-  | "fire"
-  | "grenade";
+  | "triggerRight"
+  | "triggerLeft";
 
 export const ALL_INPUT_ACTIONS: readonly InputAction[] = [
   "up",
@@ -23,8 +23,8 @@ export const ALL_INPUT_ACTIONS: readonly InputAction[] = [
   "pause",
   "actionPrimary",
   "actionSecondary",
-  "fire",
-  "grenade",
+  "triggerRight",
+  "triggerLeft",
 ];
 
 export type ActionMap = Record<InputAction, boolean>;
@@ -61,8 +61,8 @@ export function createEmptyActionMap(): ActionMap {
     pause: false,
     actionPrimary: false,
     actionSecondary: false,
-    fire: false,
-    grenade: false,
+    triggerRight: false,
+    triggerLeft: false,
   };
 }
 
@@ -113,8 +113,8 @@ export function mapKeysToInput(pressedKeys: ReadonlySet<string>): {
   actions.actionSecondary =
     pressedKeys.has("ShiftLeft") || pressedKeys.has("ShiftRight") || pressedKeys.has("KeyX");
   actions.pause = pressedKeys.has("Escape");
-  actions.fire = pressedKeys.has("MouseLeft");
-  actions.grenade =
+  actions.triggerRight = pressedKeys.has("MouseLeft");
+  actions.triggerLeft =
     pressedKeys.has("MouseRight") || pressedKeys.has("Space") || pressedKeys.has("KeyE");
 
   const moveX = (right ? 1 : 0) - (left ? 1 : 0);
@@ -182,8 +182,8 @@ export function mapGamepadToInput(
   actions.cancel = buttonB;
   actions.actionSecondary = buttonB || buttonX;
   actions.pause = buttonMenu || buttonView;
-  actions.fire = rightTrigger;
-  actions.grenade = leftTrigger;
+  actions.triggerRight = rightTrigger;
+  actions.triggerLeft = leftTrigger;
 
   return { actions, moveX, moveY, aimX, aimY };
 }
@@ -257,11 +257,7 @@ export class ExcaliburInput implements InputReader {
   private mouseRightQueued = false;
 
   private readonly handlePointerDown = (event: PointerEvent): void => {
-    if (
-      typeof Element !== "undefined" &&
-      event.target instanceof Element &&
-      event.target.closest("#game-debug-panel") !== null
-    ) {
+    if (this.shouldIgnorePointerTarget?.(event.target)) {
       return;
     }
     if (event.button === 0) {
@@ -298,6 +294,7 @@ export class ExcaliburInput implements InputReader {
   constructor(
     private readonly engine: Engine,
     private readonly deadzone = DEFAULT_DEADZONE,
+    private readonly shouldIgnorePointerTarget?: (target: EventTarget | null) => boolean,
   ) {
     if (typeof window !== "undefined") {
       window.addEventListener("pointerdown", this.handlePointerDown, { capture: true });
@@ -387,10 +384,10 @@ export class ExcaliburInput implements InputReader {
     this.currentHeld = mergedActions;
     this.currentJustPressed = computeJustPressed(this.previousHeld, this.currentHeld);
     if (leftClickQueued) {
-      this.currentJustPressed.fire = true;
+      this.currentJustPressed.triggerRight = true;
     }
     if (rightClickQueued) {
-      this.currentJustPressed.grenade = true;
+      this.currentJustPressed.triggerLeft = true;
     }
     this.moveX = moveX;
     this.moveY = moveY;

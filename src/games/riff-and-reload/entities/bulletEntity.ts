@@ -1,8 +1,5 @@
 import { Actor, Circle, Color, Vector, vec } from "excalibur";
-import {
-  ProjectileComponent,
-  type ProjectileFaction,
-} from "../components/projectileComponent.ts";
+import { ProjectileComponent, type ProjectileFaction } from "../components/projectileComponent.ts";
 
 export function createBulletEntity(options: {
   x: number;

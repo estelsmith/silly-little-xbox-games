@@ -1,5 +1,4 @@
 import { Actor, Color, Rectangle, Scene, vec, type Engine, type System } from "excalibur";
-import type { GameDebugHandle } from "../../../shared/debug.ts";
 import type { GameContext } from "../../../shared/types.ts";
 import { MetalAudioEngine } from "../audio/metalAudio.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
@@ -7,14 +6,7 @@ import { HealthComponent } from "../components/healthComponent.ts";
 import { ProjectileComponent } from "../components/projectileComponent.ts";
 import { SpawnTelegraphComponent } from "../components/spawnTelegraphComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
-import {
-  ARENA_HEIGHT,
-  ARENA_MARGIN,
-  ARENA_WIDTH,
-  MAX_GRENADES,
-  PLAYER_MAX_HP,
-  type EnemyArchetype,
-} from "../config.ts";
+import { ARENA_HEIGHT, ARENA_MARGIN, ARENA_WIDTH, type EnemyArchetype } from "../config.ts";
 import { createAimOverlayEntity } from "../entities/aimOverlayEntity.ts";
 import { createEnemyEntity } from "../entities/enemyEntity.ts";
 import { createPlayerEntity } from "../entities/playerEntity.ts";
@@ -26,6 +18,7 @@ import { LifetimeSystem } from "../systems/lifetimeSystem.ts";
 import { PickupSystem } from "../systems/pickupSystem.ts";
 import { PlayerControlSystem } from "../systems/playerControlSystem.ts";
 import { SpawnWaveSystem } from "../systems/spawnWaveSystem.ts";
+import { createRiffDebugHandle } from "./debugHandle.ts";
 import { ArenaHud } from "./hud.ts";
 import { freezeActors, unfreezeActors, type SavedMotion } from "./pauseFreeze.ts";
 
@@ -34,6 +27,7 @@ export class RiffAndReloadScene extends Scene {
   private readonly audio = new MetalAudioEngine();
   private hud: ArenaHud | null = null;
   private player: Actor | null = null;
+  private playerControlSystem: PlayerControlSystem | null = null;
   private spawnSystem: SpawnWaveSystem | null = null;
   private ecsSystems: System[] = [];
   private frozenMotion = new Map<Actor, SavedMotion>();
@@ -51,9 +45,16 @@ export class RiffAndReloadScene extends Scene {
     this.initialized = true;
 
     // Register composable ECS systems
+    this.playerControlSystem = new PlayerControlSystem(
+      this.world,
+      this,
+      this.context.input,
+      this.state,
+      this.audio,
+    );
     this.spawnSystem = new SpawnWaveSystem(this.world, this, this.state);
     this.ecsSystems = [
-      new PlayerControlSystem(this.world, this, this.context.input, this.state, this.audio),
+      this.playerControlSystem,
       this.spawnSystem,
       new EnemyAiSystem(this.world, this, this.state),
       new GrenadeSystem(this.world, this, this.state, this.audio),
@@ -69,7 +70,36 @@ export class RiffAndReloadScene extends Scene {
   override onActivate(): void {
     this.resetMatch();
     this.audio.start();
-    this.context.debug?.register(this.createDebugHandle());
+    this.context.debug?.register(
+      createRiffDebugHandle({
+        state: this.state,
+        getPlayer: () => this.player,
+        getActors: () => this.actors,
+        setSimFrozen: (frozen) => {
+          this.setSimFrozen(frozen);
+        },
+        stepSimulationFrame: (dtMs) => {
+          this.stepSimulationFrame(dtMs);
+        },
+        jumpToWave: (wave) => {
+          this.spawnSystem?.jumpToWave(wave);
+        },
+        spawnDebugEnemy: (archetype, x, y) => this.spawnDebugEnemy(archetype, x, y),
+        clearEnemiesAndBullets: () => {
+          this.clearEnemiesAndBullets();
+        },
+        setPaused: (paused) => {
+          this.setPaused(paused);
+        },
+        triggerGameOver: () => {
+          this.triggerGameOver();
+        },
+        restartMatch: () => {
+          this.resetMatch();
+          this.audio.start();
+        },
+      }),
+    );
   }
 
   private setCanvasCursor(cursor: "none" | "default"): void {
@@ -83,6 +113,7 @@ export class RiffAndReloadScene extends Scene {
     this.context.debug?.unregister("riff-and-reload");
     this.setCanvasCursor("default");
     this.audio.dispose();
+    this.playerControlSystem?.reset();
     this.frozenMotion.clear();
     this.clear();
     this.player = null;
@@ -154,219 +185,13 @@ export class RiffAndReloadScene extends Scene {
     return enemy;
   }
 
-  private createDebugHandle(): GameDebugHandle {
-    return {
-      gameId: "riff-and-reload",
-      title: "Riff & Reload",
-      getState: () => {
-        const health = this.player?.get(HealthComponent);
-        const weapon = this.player?.get(WeaponComponent);
-        const enemyCount = this.actors.filter((a) => !a.isKilled && a.has(EnemyComponent)).length;
-        return {
-          wave: this.state.wave,
-          score: this.state.score,
-          hp: health?.hp ?? 0,
-          grenades: weapon?.grenades ?? 0,
-          recoil: weapon ? Number(weapon.recoil.toFixed(2)) : 0,
-          enemyCount,
-          isPaused: this.state.isPaused,
-          isGameOver: this.state.isGameOver,
-          isSimFrozen: this.state.isSimFrozen,
-          isGodMode: this.state.isGodMode,
-        };
-      },
-      controls: [
-        {
-          kind: "toggle",
-          id: "freezeSim",
-          label: "Freeze Simulation (no Pause UI)",
-          get: () => this.state.isSimFrozen,
-          set: (value) => {
-            this.setSimFrozen(value);
-          },
-        },
-        {
-          kind: "action",
-          id: "stepFrame",
-          label: "Step 1 Frame (16ms)",
-          run: () => {
-            this.stepSimulationFrame(16);
-          },
-        },
-        {
-          kind: "toggle",
-          id: "godMode",
-          label: "God Mode (Invincible)",
-          get: () => this.state.isGodMode,
-          set: (value) => {
-            this.state.isGodMode = value;
-          },
-        },
-        {
-          kind: "number",
-          id: "hp",
-          label: "Player HP",
-          min: 0,
-          max: PLAYER_MAX_HP,
-          step: 5,
-          presets: [100, 50, 15, 1],
-          get: () => this.player?.get(HealthComponent).hp ?? 0,
-          set: (value) => {
-            const health = this.player?.get(HealthComponent);
-            if (health) {
-              health.hp = value;
-              if (value <= 0) {
-                this.state.isGameOver = true;
-              }
-            }
-          },
-        },
-        {
-          kind: "number",
-          id: "grenades",
-          label: "Grenades",
-          min: 0,
-          max: MAX_GRENADES,
-          step: 1,
-          presets: [0, 1, 2, 3],
-          get: () => this.player?.get(WeaponComponent).grenades ?? 0,
-          set: (value) => {
-            const weapon = this.player?.get(WeaponComponent);
-            if (weapon) {
-              weapon.grenades = Math.round(value);
-            }
-          },
-        },
-        {
-          kind: "number",
-          id: "recoil",
-          label: "Recoil Bloom",
-          min: 0,
-          max: 1,
-          step: 0.1,
-          presets: [0, 0.5, 1],
-          get: () => Number((this.player?.get(WeaponComponent).recoil ?? 0).toFixed(2)),
-          set: (value) => {
-            const weapon = this.player?.get(WeaponComponent);
-            if (weapon) {
-              weapon.recoil = value;
-            }
-          },
-        },
-        {
-          kind: "number",
-          id: "wave",
-          label: "Jump to Wave",
-          min: 1,
-          max: 99,
-          step: 1,
-          presets: [1, 2, 3, 4, 5, 10],
-          get: () => Math.max(1, this.state.wave),
-          set: (value) => {
-            this.spawnSystem?.jumpToWave(value);
-          },
-        },
-        {
-          kind: "action",
-          id: "spawnRusher",
-          label: "Spawn Rusher",
-          run: () => {
-            this.spawnDebugEnemy("rusher");
-          },
-        },
-        {
-          kind: "action",
-          id: "spawnShooter",
-          label: "Spawn Shooter",
-          run: () => {
-            this.spawnDebugEnemy("shooter");
-          },
-        },
-        {
-          kind: "action",
-          id: "spawnSpreader",
-          label: "Spawn Spreader",
-          run: () => {
-            this.spawnDebugEnemy("spreader");
-          },
-        },
-        {
-          kind: "action",
-          id: "spawnBrute",
-          label: "Spawn Brute",
-          run: () => {
-            this.spawnDebugEnemy("brute");
-          },
-        },
-        {
-          kind: "action",
-          id: "clearEnemies",
-          label: "Clear Enemies & Bullets",
-          run: () => {
-            this.clearEnemiesAndBullets();
-          },
-        },
-        {
-          kind: "action",
-          id: "togglePause",
-          label: "Toggle Pause Screen",
-          run: () => {
-            if (!this.state.isGameOver) {
-              this.setPaused(!this.state.isPaused);
-            }
-          },
-        },
-        {
-          kind: "action",
-          id: "triggerGameOver",
-          label: "Trigger Game Over",
-          run: () => {
-            const health = this.player?.get(HealthComponent);
-            if (health) {
-              health.hp = 0;
-            }
-            this.state.isPaused = false;
-            this.state.isGameOver = true;
-          },
-        },
-        {
-          kind: "action",
-          id: "resetMatch",
-          label: "Reset Match",
-          run: () => {
-            this.resetMatch();
-            this.audio.start();
-          },
-        },
-      ],
-      actions: {
-        spawnEnemy: (archetype: unknown, x?: unknown, y?: unknown) => {
-          const valid: readonly EnemyArchetype[] = ["rusher", "shooter", "spreader", "brute"];
-          const kind = valid.includes(archetype as EnemyArchetype)
-            ? (archetype as EnemyArchetype)
-            : "rusher";
-          this.spawnDebugEnemy(
-            kind,
-            typeof x === "number" ? x : undefined,
-            typeof y === "number" ? y : undefined,
-          );
-        },
-        setPlayerPos: (x: unknown, y: unknown) => {
-          if (this.player && typeof x === "number" && typeof y === "number") {
-            this.player.pos = vec(x, y);
-          }
-        },
-        setAimTarget: (x: unknown, y: unknown) => {
-          if (this.player && typeof x === "number" && typeof y === "number") {
-            const weapon = this.player.get(WeaponComponent);
-            weapon.aimTargetX = x;
-            weapon.aimTargetY = y;
-            weapon.aimAngle = Math.atan2(y - this.player.pos.y, x - this.player.pos.x);
-            this.player.rotation = weapon.aimAngle;
-          }
-        },
-      },
-    };
+  private triggerGameOver(): void {
+    const health = this.player?.get(HealthComponent);
+    if (health) {
+      health.hp = 0;
+    }
+    this.state.isPaused = false;
+    this.state.isGameOver = true;
   }
 
   private setPaused(paused: boolean): void {
@@ -396,6 +221,7 @@ export class RiffAndReloadScene extends Scene {
     this.wasFrozenForGameOver = false;
     this.state.reset();
     this.state.inputConsumedThisFrame = true;
+    this.playerControlSystem?.reset();
     this.spawnSystem?.reset();
     this.camera.clearAllStrategies();
     this.camera.pos = vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2);
@@ -454,7 +280,9 @@ export class RiffAndReloadScene extends Scene {
       if (!this.wasFrozenForGameOver) {
         this.wasFrozenForGameOver = true;
         this.setCanvasCursor("default");
-        this.frozenMotion = freezeActors(this.actors);
+        if (!this.state.isSimFrozen && !this.state.isPaused) {
+          this.frozenMotion = freezeActors(this.actors);
+        }
         this.audio.stop();
       }
       if (snapshot.justPressed.confirm) {

@@ -37,7 +37,19 @@ export interface GameDebugHandle {
 
 export class DebugRegistry {
   private activeHandle: GameDebugHandle | null = null;
+  private currentScene: string | null = null;
   private readonly listeners = new Set<() => void>();
+
+  setScene(sceneKey: string): void {
+    if (this.currentScene !== sceneKey) {
+      this.currentScene = sceneKey;
+      this.notify();
+    }
+  }
+
+  getScene(): string | null {
+    return this.currentScene;
+  }
 
   register(handle: GameDebugHandle): void {
     this.activeHandle = handle;
@@ -104,7 +116,18 @@ export class DebugRegistry {
   }
 }
 
+export function isDebugEnabled(
+  env: { readonly DEV?: boolean; readonly VITE_ENABLE_DEBUG?: string } = import.meta.env,
+  search: string = typeof window !== "undefined" ? window.location.search : "",
+): boolean {
+  if (env.DEV === true || env.VITE_ENABLE_DEBUG === "true") {
+    return true;
+  }
+  return new URLSearchParams(search).get("debug") === "1";
+}
+
 export interface WindowDebugBridge {
+  getScene(): string | null;
   getActive(): GameDebugHandle | null;
   getState(): Record<string, unknown> | null;
   invoke(controlId: string, value?: unknown): boolean;

@@ -2,9 +2,6 @@ import {
   Actor,
   BaseAlign,
   Color,
-  Font,
-  FontUnit,
-  Label,
   Rectangle,
   Scene,
   TextAlign,
@@ -15,6 +12,7 @@ import {
 } from "excalibur";
 import type { UiSoundPlayer } from "../shared/audio.ts";
 import type { InputReader } from "../shared/input.ts";
+import { createUiLabel } from "../shared/ui.ts";
 
 const COLOR_TEXT = Color.fromHex("#f3f6fb");
 const COLOR_MUTED = Color.fromHex("#9aa7bd");
@@ -38,30 +36,22 @@ export class SplashScene extends Scene {
   }
 
   override onInitialize(engine: Engine): void {
-    const title = new Label({
+    const title = createUiLabel({
       text: "Silly Little Xbox Games",
       pos: vec(engine.drawWidth / 2, engine.drawHeight / 2 - 70),
-      font: new Font({
-        family: "Segoe UI, system-ui, sans-serif",
-        size: 64,
-        unit: FontUnit.Px,
-        bold: true,
-        color: COLOR_TEXT,
-        textAlign: TextAlign.Center,
-      }),
+      size: 64,
+      bold: true,
+      color: COLOR_TEXT,
+      textAlign: TextAlign.Center,
     });
     this.add(title);
 
-    const subtitle = new Label({
+    const subtitle = createUiLabel({
       text: "Gamepad + Keyboard & Mouse Ready",
       pos: vec(engine.drawWidth / 2, engine.drawHeight / 2 - 6),
-      font: new Font({
-        family: "Segoe UI, system-ui, sans-serif",
-        size: 24,
-        unit: FontUnit.Px,
-        color: COLOR_MUTED,
-        textAlign: TextAlign.Center,
-      }),
+      size: 24,
+      color: COLOR_MUTED,
+      textAlign: TextAlign.Center,
     });
     this.add(subtitle);
 
@@ -80,18 +70,14 @@ export class SplashScene extends Scene {
       }),
     );
 
-    const prompt = new Label({
+    const prompt = createUiLabel({
       text: "Press A, Enter, or Click to Start",
       pos: vec(0, 0),
-      font: new Font({
-        family: "Segoe UI, system-ui, sans-serif",
-        size: 24,
-        unit: FontUnit.Px,
-        bold: true,
-        color: COLOR_TEXT,
-        textAlign: TextAlign.Center,
-        baseAlign: BaseAlign.Middle,
-      }),
+      size: 24,
+      bold: true,
+      color: COLOR_TEXT,
+      textAlign: TextAlign.Center,
+      baseAlign: BaseAlign.Middle,
     });
     button.addChild(prompt);
 

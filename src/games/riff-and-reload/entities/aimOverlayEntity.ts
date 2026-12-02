@@ -8,6 +8,16 @@ const SIGHT_LINE_SEGMENTS = 16;
 const SIGHT_LINE_MAX_ALPHA = 0.32;
 const RETICLE_RING_SEGMENTS = 20;
 
+const SIGHT_LINE_COLORS: readonly (Color | null)[] = Array.from(
+  { length: SIGHT_LINE_SEGMENTS },
+  (_, i) => {
+    const tMid = (i + 0.5) / SIGHT_LINE_SEGMENTS;
+    const fade = 1 - tMid;
+    const alpha = SIGHT_LINE_MAX_ALPHA * fade * fade;
+    return alpha > 0.005 ? Color.fromRGB(220, 252, 231, alpha) : null;
+  },
+);
+
 export function createAimOverlayEntity(player: Actor, state: MatchState): Actor {
   // Positioned at world origin so onPostDraw coordinates map 1:1 to arena world coordinates
   const overlay = new Actor({
@@ -45,18 +55,16 @@ export function createAimOverlayEntity(player: Actor, state: MatchState): Actor 
       const spanY = ty - startY;
 
       for (let i = 0; i < SIGHT_LINE_SEGMENTS; i += 1) {
-        const t0 = i / SIGHT_LINE_SEGMENTS;
-        const t1 = (i + 1) / SIGHT_LINE_SEGMENTS;
-        const tMid = (t0 + t1) * 0.5;
-        const fade = 1 - tMid;
-        const alpha = SIGHT_LINE_MAX_ALPHA * fade * fade;
-        if (alpha <= 0.005) {
+        const segmentColor = SIGHT_LINE_COLORS[i];
+        if (!segmentColor) {
           continue;
         }
+        const t0 = i / SIGHT_LINE_SEGMENTS;
+        const t1 = (i + 1) / SIGHT_LINE_SEGMENTS;
         ctx.drawLine(
           vec(startX + spanX * t0, startY + spanY * t0),
           vec(startX + spanX * t1, startY + spanY * t1),
-          Color.fromRGB(220, 252, 231, alpha),
+          segmentColor,
           1.75,
         );
       }

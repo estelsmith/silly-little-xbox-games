@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { DebugRegistry, type GameDebugHandle } from "../src/shared/debug.ts";
+import { DebugRegistry, isDebugEnabled, type GameDebugHandle } from "../src/shared/debug.ts";
 
 describe("DebugRegistry", () => {
-  it("registers, invokes controls with clamping, notifies listeners, and unregisters cleanly", () => {
+  it("tracks active scene, registers/invokes controls with clamping, notifies listeners, and unregisters cleanly", () => {
     const registry = new DebugRegistry();
     const listener = vi.fn();
     const unsubscribe = registry.subscribe(listener);
@@ -45,11 +45,19 @@ describe("DebugRegistry", () => {
       ],
     };
 
+    expect(registry.getScene()).toBeNull();
+    registry.setScene("splash");
+    expect(registry.getScene()).toBe("splash");
+    expect(listener).toHaveBeenCalledTimes(1);
+    // Setting the same scene again is a no-op
+    registry.setScene("splash");
+    expect(listener).toHaveBeenCalledTimes(1);
+
     expect(registry.getActive()).toBeNull();
     expect(registry.invoke("freeze", true)).toBe(false);
 
     registry.register(handle);
-    expect(listener).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledTimes(2);
     expect(registry.getActive()?.gameId).toBe("test-game");
 
     // Toggle explicit & implicit flip
@@ -79,10 +87,20 @@ describe("DebugRegistry", () => {
     // Unregister active id clears handle
     registry.unregister("test-game");
     expect(registry.getActive()).toBeNull();
-    expect(listener).toHaveBeenCalledTimes(2);
+    expect(listener).toHaveBeenCalledTimes(3);
 
     unsubscribe();
     registry.register(handle);
-    expect(listener).toHaveBeenCalledTimes(2);
+    expect(listener).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe("isDebugEnabled", () => {
+  it("enables debug in DEV, when VITE_ENABLE_DEBUG=true, or via ?debug=1 query param", () => {
+    expect(isDebugEnabled({ DEV: true }, "")).toBe(true);
+    expect(isDebugEnabled({ DEV: false, VITE_ENABLE_DEBUG: "true" }, "")).toBe(true);
+    expect(isDebugEnabled({ DEV: false }, "?debug=1")).toBe(true);
+    expect(isDebugEnabled({ DEV: false }, "?debug=0")).toBe(false);
+    expect(isDebugEnabled({ DEV: false }, "")).toBe(false);
   });
 });

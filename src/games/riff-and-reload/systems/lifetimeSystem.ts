@@ -2,12 +2,7 @@ import { Actor, System, SystemType, type Query, type World } from "excalibur";
 import { HitParticleComponent } from "../components/hitParticleComponent.ts";
 import { ProjectileComponent } from "../components/projectileComponent.ts";
 import { ShellCasingComponent } from "../components/shellCasingComponent.ts";
-import {
-  ARENA_HEIGHT,
-  ARENA_WIDTH,
-  MAX_HIT_PARTICLES,
-  MAX_SHELL_CASINGS,
-} from "../config.ts";
+import { ARENA_HEIGHT, ARENA_WIDTH, MAX_HIT_PARTICLES, MAX_SHELL_CASINGS } from "../config.ts";
 import type { MatchState } from "../state/matchState.ts";
 
 export class LifetimeSystem extends System {

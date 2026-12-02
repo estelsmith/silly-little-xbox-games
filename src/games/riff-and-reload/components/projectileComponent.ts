@@ -8,12 +8,7 @@ export class ProjectileComponent extends Component {
   readonly radius: number;
   remainingLifetimeSec: number;
 
-  constructor(
-    faction: ProjectileFaction,
-    damage: number,
-    radius: number,
-    lifetimeSec = 2.5,
-  ) {
+  constructor(faction: ProjectileFaction, damage: number, radius: number, lifetimeSec = 2.5) {
     super();
     this.faction = faction;
     this.damage = damage;

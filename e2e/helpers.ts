@@ -34,16 +34,38 @@ export function attachErrorCollectors(page: Page): ErrorCollector {
   };
 }
 
+export async function waitForAnimationFrames(page: Page, count = 2): Promise<void> {
+  await page.evaluate(
+    (frames) =>
+      new Promise<void>((resolve) => {
+        let remaining = frames;
+        const tick = (): void => {
+          remaining -= 1;
+          if (remaining <= 0) {
+            resolve();
+          } else {
+            requestAnimationFrame(tick);
+          }
+        };
+        requestAnimationFrame(tick);
+      }),
+    count,
+  );
+}
+
+export async function waitForScene(page: Page, sceneKey: string, timeout = 15_000): Promise<void> {
+  await page.waitForFunction(
+    (expected) => window.__GAME_DEBUG__?.getScene() === expected,
+    sceneKey,
+    { timeout },
+  );
+  await waitForAnimationFrames(page, 2);
+}
+
 export async function waitForAppReady(page: Page): Promise<void> {
   await page.goto("/");
   await expect(page.locator("canvas")).toBeVisible();
-
-  await page.waitForFunction(() => window.__GAME_DEBUG__ !== undefined, undefined, {
-    timeout: 15_000,
-  });
-
-  // Wait for Excalibur's loader to finish transitioning to SplashScene.
-  await page.waitForTimeout(1800);
+  await waitForScene(page, "splash");
 }
 
 export async function pressKeyHeld(page: Page, key: string, holdMs = 110): Promise<void> {
@@ -54,13 +76,13 @@ export async function pressKeyHeld(page: Page, key: string, holdMs = 110): Promi
 
 export async function clickCanvasAt(page: Page, x: number, y: number): Promise<void> {
   await page.mouse.move(x, y);
-  await page.waitForTimeout(40);
+  await waitForAnimationFrames(page, 1);
   await page.mouse.down();
-  await page.waitForTimeout(60);
+  await waitForAnimationFrames(page, 2);
   await page.mouse.up();
 }
 
 export async function enterLauncherFromSplash(page: Page): Promise<void> {
   await clickCanvasAt(page, 640, 360);
-  await page.waitForTimeout(500);
+  await waitForScene(page, "launcher");
 }

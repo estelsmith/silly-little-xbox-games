@@ -3,14 +3,13 @@ import {
   BaseAlign,
   Circle,
   Color,
-  Font,
-  FontUnit,
   Label,
   Rectangle,
   TextAlign,
   vec,
   type Scene,
 } from "excalibur";
+import { createUiButton, createUiLabel, type UiButtonHandle } from "../../../shared/ui.ts";
 import { ARENA_HEIGHT, ARENA_WIDTH, MAX_GRENADES, PLAYER_MAX_HP } from "../config.ts";
 import type { MatchState } from "../state/matchState.ts";
 
@@ -56,9 +55,8 @@ export class ArenaHud {
   private readonly overlayBackdrop: Actor;
   private readonly overlayTitle: Label;
   private readonly overlayHint: Label;
-  private readonly primaryButton: Actor;
-  private readonly primaryButtonLabel: Label;
-  private readonly launcherButton: Actor;
+  private readonly primaryButton: UiButtonHandle;
+  private readonly launcherButton: UiButtonHandle;
 
   private lastHpWidth = -1;
   private lastHpColor: Color | null = null;
@@ -73,7 +71,12 @@ export class ArenaHud {
 
   constructor(scene: Scene, callbacks: ArenaHudCallbacks = {}) {
     // Health Bar (Top-Left)
-    const hpBg = new Actor({ pos: vec(140, 30), width: HP_BAR_WIDTH, height: HP_BAR_HEIGHT, z: 50 });
+    const hpBg = new Actor({
+      pos: vec(140, 30),
+      width: HP_BAR_WIDTH,
+      height: HP_BAR_HEIGHT,
+      z: 50,
+    });
     hpBg.graphics.use(
       new Rectangle({
         width: HP_BAR_WIDTH,
@@ -98,34 +101,26 @@ export class ArenaHud {
     hpFillActor.graphics.use(this.hpFill);
     scene.add(hpFillActor);
 
-    this.hpText = new Label({
+    this.hpText = createUiLabel({
       text: `HP ${String(PLAYER_MAX_HP)}`,
       pos: vec(264, 30),
       z: 51,
-      font: new Font({
-        family: "Segoe UI, system-ui, sans-serif",
-        size: 18,
-        unit: FontUnit.Px,
-        bold: true,
-        color: Color.White,
-        baseAlign: BaseAlign.Middle,
-      }),
+      size: 18,
+      bold: true,
+      color: Color.White,
+      baseAlign: BaseAlign.Middle,
     });
     scene.add(this.hpText);
 
     // 3 Grenade Slots (Below HP Bar)
-    const grenadeTitle = new Label({
+    const grenadeTitle = createUiLabel({
       text: "GRENADES",
       pos: vec(30, 59),
       z: 51,
-      font: new Font({
-        family: "Segoe UI, system-ui, sans-serif",
-        size: 13,
-        unit: FontUnit.Px,
-        bold: true,
-        color: COLOR_MUTED,
-        baseAlign: BaseAlign.Middle,
-      }),
+      size: 13,
+      bold: true,
+      color: COLOR_MUTED,
+      baseAlign: BaseAlign.Middle,
     });
     scene.add(grenadeTitle);
 
@@ -146,19 +141,15 @@ export class ArenaHud {
     }
 
     // Wave & Metal Intensity Meter (Top-Center)
-    this.waveLabel = new Label({
+    this.waveLabel = createUiLabel({
       text: "GET READY",
       pos: vec(ARENA_WIDTH / 2, 22),
       z: 51,
-      font: new Font({
-        family: "Segoe UI, system-ui, sans-serif",
-        size: 26,
-        unit: FontUnit.Px,
-        bold: true,
-        color: Color.White,
-        textAlign: TextAlign.Center,
-        baseAlign: BaseAlign.Middle,
-      }),
+      size: 26,
+      bold: true,
+      color: Color.White,
+      textAlign: TextAlign.Center,
+      baseAlign: BaseAlign.Middle,
     });
     scene.add(this.waveLabel);
 
@@ -193,35 +184,27 @@ export class ArenaHud {
     scene.add(intensityActor);
 
     // Score (Top-Right)
-    this.scoreLabel = new Label({
+    this.scoreLabel = createUiLabel({
       text: "SCORE 0 ",
       pos: vec(ARENA_WIDTH - 30, 22),
       z: 51,
-      font: new Font({
-        family: "Segoe UI, system-ui, sans-serif",
-        size: 24,
-        unit: FontUnit.Px,
-        bold: true,
-        color: COLOR_SCORE,
-        textAlign: TextAlign.Right,
-        baseAlign: BaseAlign.Middle,
-      }),
+      size: 24,
+      bold: true,
+      color: COLOR_SCORE,
+      textAlign: TextAlign.Right,
+      baseAlign: BaseAlign.Middle,
     });
     scene.add(this.scoreLabel);
 
     // Controls hint (Bottom-Center)
-    const controlsHint = new Label({
+    const controlsHint = createUiLabel({
       text: "L-Stick/WASD: Move  |  R-Stick/Mouse: Aim  |  RT/LMB: Pistol  |  LT/RMB/Space: Grenade  |  Menu/Esc: Pause",
       pos: vec(ARENA_WIDTH / 2, ARENA_HEIGHT - 18),
       z: 51,
-      font: new Font({
-        family: "Segoe UI, system-ui, sans-serif",
-        size: 14,
-        unit: FontUnit.Px,
-        color: COLOR_MUTED,
-        textAlign: TextAlign.Center,
-        baseAlign: BaseAlign.Middle,
-      }),
+      size: 14,
+      color: COLOR_MUTED,
+      textAlign: TextAlign.Center,
+      baseAlign: BaseAlign.Middle,
     });
     scene.add(controlsHint);
 
@@ -236,115 +219,65 @@ export class ArenaHud {
     this.overlayBackdrop.graphics.isVisible = false;
     scene.add(this.overlayBackdrop);
 
-    this.overlayTitle = new Label({
+    this.overlayTitle = createUiLabel({
       text: "",
       pos: vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2 - 72),
       z: 91,
-      font: new Font({
-        family: "Segoe UI, system-ui, sans-serif",
-        size: 64,
-        unit: FontUnit.Px,
-        bold: true,
-        color: Color.White,
-        textAlign: TextAlign.Center,
-      }),
+      size: 64,
+      bold: true,
+      color: Color.White,
+      textAlign: TextAlign.Center,
     });
     this.overlayTitle.graphics.isVisible = false;
     scene.add(this.overlayTitle);
 
-    this.overlayHint = new Label({
+    this.overlayHint = createUiLabel({
       text: "",
       pos: vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2 - 4),
       z: 91,
-      font: new Font({
-        family: "Segoe UI, system-ui, sans-serif",
-        size: 22,
-        unit: FontUnit.Px,
-        color: COLOR_HINT,
-        textAlign: TextAlign.Center,
-      }),
+      size: 22,
+      color: COLOR_HINT,
+      textAlign: TextAlign.Center,
     });
     this.overlayHint.graphics.isVisible = false;
     scene.add(this.overlayHint);
 
-    // Clickable overlay buttons for mouse play
-    this.primaryButton = new Actor({
+    // Clickable overlay buttons for mouse play (matched pointerdown -> pointerup)
+    this.primaryButton = createUiButton({
+      text: "Resume",
       pos: vec(ARENA_WIDTH / 2 - 140, ARENA_HEIGHT / 2 + 82),
       width: 240,
       height: 56,
+      color: COLOR_BTN_PRIMARY,
+      strokeColor: COLOR_BTN_PRIMARY_STROKE,
+      lineWidth: 3,
+      fontSize: 22,
       z: 92,
-    });
-    this.primaryButton.graphics.use(
-      new Rectangle({
-        width: 240,
-        height: 56,
-        color: COLOR_BTN_PRIMARY,
-        strokeColor: COLOR_BTN_PRIMARY_STROKE,
-        lineWidth: 3,
-      }),
-    );
-    this.primaryButtonLabel = new Label({
-      text: "Resume",
-      pos: vec(0, 0),
-      z: 93,
-      font: new Font({
-        family: "Segoe UI, system-ui, sans-serif",
-        size: 22,
-        unit: FontUnit.Px,
-        bold: true,
-        color: Color.White,
-        textAlign: TextAlign.Center,
-        baseAlign: BaseAlign.Middle,
-      }),
-    });
-    this.primaryButton.addChild(this.primaryButtonLabel);
-    this.primaryButton.graphics.isVisible = false;
-    this.primaryButtonLabel.graphics.isVisible = false;
-    this.primaryButton.on("pointerup", () => {
-      if (this.lastOverlayMode !== "none") {
+      isEnabled: () => this.lastOverlayMode !== "none",
+      onClick: () => {
         callbacks.onPrimaryAction?.();
-      }
+      },
     });
-    scene.add(this.primaryButton);
+    this.primaryButton.setVisible(false);
+    scene.add(this.primaryButton.actor);
 
-    this.launcherButton = new Actor({
+    this.launcherButton = createUiButton({
+      text: "Launcher",
       pos: vec(ARENA_WIDTH / 2 + 140, ARENA_HEIGHT / 2 + 82),
       width: 240,
       height: 56,
+      color: COLOR_BTN_SECONDARY,
+      strokeColor: COLOR_BTN_SECONDARY_STROKE,
+      lineWidth: 3,
+      fontSize: 22,
       z: 92,
-    });
-    this.launcherButton.graphics.use(
-      new Rectangle({
-        width: 240,
-        height: 56,
-        color: COLOR_BTN_SECONDARY,
-        strokeColor: COLOR_BTN_SECONDARY_STROKE,
-        lineWidth: 3,
-      }),
-    );
-    const launcherButtonLabel = new Label({
-      text: "Launcher",
-      pos: vec(0, 0),
-      z: 93,
-      font: new Font({
-        family: "Segoe UI, system-ui, sans-serif",
-        size: 22,
-        unit: FontUnit.Px,
-        bold: true,
-        color: Color.White,
-        textAlign: TextAlign.Center,
-        baseAlign: BaseAlign.Middle,
-      }),
-    });
-    this.launcherButton.addChild(launcherButtonLabel);
-    this.launcherButton.graphics.isVisible = false;
-    launcherButtonLabel.graphics.isVisible = false;
-    this.launcherButton.on("pointerup", () => {
-      if (this.lastOverlayMode !== "none") {
+      isEnabled: () => this.lastOverlayMode !== "none",
+      onClick: () => {
         callbacks.onReturnToLauncher?.();
-      }
+      },
     });
-    scene.add(this.launcherButton);
+    this.launcherButton.setVisible(false);
+    scene.add(this.launcherButton.actor);
   }
 
   sync(hp: number, grenades: number, state: MatchState): void {
@@ -419,25 +352,19 @@ export class ArenaHud {
       this.overlayBackdrop.graphics.isVisible = showOverlay;
       this.overlayTitle.graphics.isVisible = showOverlay;
       this.overlayHint.graphics.isVisible = showOverlay;
-      this.primaryButton.graphics.isVisible = showOverlay;
-      this.primaryButtonLabel.graphics.isVisible = showOverlay;
-      this.launcherButton.graphics.isVisible = showOverlay;
-      for (const child of this.launcherButton.children) {
-        if (child instanceof Actor) {
-          child.graphics.isVisible = showOverlay;
-        }
-      }
+      this.primaryButton.setVisible(showOverlay);
+      this.launcherButton.setVisible(showOverlay);
 
       if (overlayMode === "gameover") {
         this.lastGameOverScore = state.score;
         this.overlayTitle.text = "GAME OVER";
         this.overlayHint.text = `Final Score: ${String(state.score)}   |   A / Enter: Retry   |   B / Backspace / Esc: Launcher`;
-        this.primaryButtonLabel.text = "Retry";
+        this.primaryButton.label.text = "Retry";
       } else if (overlayMode === "paused") {
         this.overlayTitle.text = "PAUSED";
         this.overlayHint.text =
           "A / Enter / Menu / Esc: Resume   |   B / Backspace: Return to Launcher";
-        this.primaryButtonLabel.text = "Resume";
+        this.primaryButton.label.text = "Resume";
       }
     }
   }

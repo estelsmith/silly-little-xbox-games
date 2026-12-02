@@ -56,7 +56,10 @@ export class EnemyAiSystem extends System {
       if (ai.preferredRange > 0 && dist < ai.preferredRange) {
         // Strafe around player at preferred firing range
         const strafeAngle = angle + Math.PI / 2;
-        enemy.vel = vec(Math.cos(strafeAngle) * ai.speed * 0.75, Math.sin(strafeAngle) * ai.speed * 0.75);
+        enemy.vel = vec(
+          Math.cos(strafeAngle) * ai.speed * 0.75,
+          Math.sin(strafeAngle) * ai.speed * 0.75,
+        );
       } else {
         enemy.vel = vec((dx / dist) * ai.speed, (dy / dist) * ai.speed);
       }

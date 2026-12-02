@@ -1,5 +1,6 @@
 import { Actor, Scene, vec } from "excalibur";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { installCanvasMock } from "./helpers/canvasMock.ts";
 import { MetalAudioEngine } from "../src/games/riff-and-reload/audio/metalAudio.ts";
 import { EnemyComponent } from "../src/games/riff-and-reload/components/enemyComponent.ts";
 import { GrenadeComponent } from "../src/games/riff-and-reload/components/grenadeComponent.ts";
@@ -34,11 +35,7 @@ import { LifetimeSystem } from "../src/games/riff-and-reload/systems/lifetimeSys
 import { PickupSystem } from "../src/games/riff-and-reload/systems/pickupSystem.ts";
 import { PlayerControlSystem } from "../src/games/riff-and-reload/systems/playerControlSystem.ts";
 import { SpawnWaveSystem } from "../src/games/riff-and-reload/systems/spawnWaveSystem.ts";
-import {
-  createEmptyActionMap,
-  type InputReader,
-  type InputSnapshot,
-} from "../src/shared/input.ts";
+import { createEmptyActionMap, type InputReader, type InputSnapshot } from "../src/shared/input.ts";
 
 describe("HealthComponent", () => {
   it("applies damage, respects invulnerability frames, and caps healing", () => {
@@ -157,9 +154,11 @@ describe("Riff & Reload MatchState & Helpers", () => {
     state.decayIntensity(1.0, 0, 0);
     expect(state.intensity).toBeLessThan(0.9);
 
+    state.isGodMode = true;
     state.reset();
     expect(state.intensity).toBe(0);
     expect(state.score).toBe(0);
+    expect(state.isGodMode).toBe(false);
   });
 
   it("initializes EnemyComponent and GrenadeComponent with valid stats", () => {
@@ -188,37 +187,14 @@ describe("Riff & Reload MatchState & Helpers", () => {
 });
 
 describe("Riff & Reload ECS Systems", () => {
-  const originalDocument = globalThis.document;
+  let restoreCanvas: () => void;
 
   beforeAll(() => {
-    const noop = (): void => {};
-    const fakeCtx = new Proxy<Record<string, unknown>>(
-      {},
-      {
-        get: () => noop,
-      },
-    );
-    const fakeCanvas = (): HTMLCanvasElement =>
-      ({
-        width: 0,
-        height: 0,
-        style: {},
-        setAttribute: vi.fn(),
-        getAttribute: vi.fn(),
-        getContext: () => fakeCtx,
-      }) as unknown as HTMLCanvasElement;
-
-    Object.defineProperty(globalThis, "document", {
-      configurable: true,
-      value: { createElement: () => fakeCanvas() },
-    });
+    restoreCanvas = installCanvasMock();
   });
 
   afterAll(() => {
-    Object.defineProperty(globalThis, "document", {
-      configurable: true,
-      value: originalDocument,
-    });
+    restoreCanvas();
   });
   it("CombatSystem does not double-score an enemy killed by two bullets in one frame or apply post-death contact damage", () => {
     const scene = new Scene();
@@ -363,9 +339,9 @@ describe("Riff & Reload ECS Systems", () => {
     control.onUpdate(16);
     expect(player.get(WeaponComponent).aimAngle).toBeCloseTo(Math.PI / 2);
 
-    // Release right stick while inputConsumedThisFrame is true and grenade is justPressed
+    // Release right stick while inputConsumedThisFrame is true and left trigger (grenade) is justPressed
     const justPressed = createEmptyActionMap();
-    justPressed.grenade = true;
+    justPressed.triggerLeft = true;
     currentSnapshot = {
       ...currentSnapshot,
       justPressed,

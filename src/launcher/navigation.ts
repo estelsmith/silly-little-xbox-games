@@ -46,3 +46,63 @@ export function validateGameRegistry(games: readonly GameModule[]): void {
     seenIds.add(game.id);
   }
 }
+
+export function wrapDescription(text: string, maxCharsPerLine = 42, maxLines = 2): string {
+  const safeMaxLines = Math.max(1, Math.floor(maxLines));
+  const safeMaxChars = Math.max(4, Math.floor(maxCharsPerLine));
+  const normalized = text.trim().replace(/\s+/g, " ");
+  if (normalized.length === 0) {
+    return "";
+  }
+
+  const words = normalized.split(" ");
+  const lines: string[] = [];
+  let current = "";
+  let truncated = false;
+
+  for (let i = 0; i < words.length; i += 1) {
+    const word = words[i];
+    if (!word) {
+      continue;
+    }
+
+    const candidate = current.length === 0 ? word : `${current} ${word}`;
+    if (candidate.length <= safeMaxChars) {
+      current = candidate;
+      continue;
+    }
+
+    if (lines.length === safeMaxLines - 1) {
+      // On the final allowed line: truncate and stop.
+      const base = current.length > 0 ? current : word;
+      lines.push(base);
+      current = "";
+      truncated = true;
+      break;
+    }
+
+    if (current.length > 0) {
+      lines.push(current);
+      current = word;
+    } else {
+      lines.push(word.slice(0, safeMaxChars));
+      current = "";
+      truncated = true;
+    }
+  }
+
+  if (current.length > 0 && lines.length < safeMaxLines) {
+    lines.push(current);
+  }
+
+  if (truncated && lines.length > 0) {
+    const lastIndex = lines.length - 1;
+    const last = lines[lastIndex] ?? "";
+    lines[lastIndex] =
+      last.length > safeMaxChars - 3
+        ? `${last.slice(0, safeMaxChars - 3).trimEnd()}...`
+        : `${last}...`;
+  }
+
+  return lines.join("\n");
+}

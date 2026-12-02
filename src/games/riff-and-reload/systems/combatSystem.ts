@@ -122,11 +122,7 @@ export class CombatSystem extends System {
     }
 
     // 3. Update reactive metal intensity
-    this.state.decayIntensity(
-      elapsedMs / 1000,
-      this.enemyQuery.entities.length,
-      enemyBulletCount,
-    );
+    this.state.decayIntensity(elapsedMs / 1000, this.enemyQuery.entities.length, enemyBulletCount);
     this.audio.setIntensity(this.state.intensity);
   }
 

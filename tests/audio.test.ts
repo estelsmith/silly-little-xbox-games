@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import { MetalAudioEngine } from "../src/games/riff-and-reload/audio/metalAudio.ts";
 import { UiSoundPlayer, type AudioContextLike } from "../src/shared/audio.ts";
 
 function createMockAudioContext(): {
@@ -145,19 +144,6 @@ describe("UiSoundPlayer", () => {
       player.unlock();
     }).not.toThrow();
     await Promise.resolve();
-  });
-
-  it("handles MetalAudioEngine lifecycle cleanly without AudioContext", () => {
-    const metal = new MetalAudioEngine();
-    expect(() => {
-      metal.setIntensity(0.8);
-      metal.start();
-      metal.playPistolShot();
-      metal.playEnemyHit();
-      metal.playGrenadeExplosion();
-      metal.stop();
-      metal.dispose();
-    }).not.toThrow();
   });
 
   it("waits for resume before playing when AudioContext is suspended", async () => {

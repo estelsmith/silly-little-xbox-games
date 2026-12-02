@@ -1,8 +1,6 @@
 import {
   Actor,
   Color,
-  Font,
-  FontUnit,
   ImageSource,
   Label,
   Rectangle,
@@ -14,7 +12,8 @@ import {
 import { UiSoundPlayer } from "../shared/audio.ts";
 import type { InputReader } from "../shared/input.ts";
 import type { GameModule } from "../shared/types.ts";
-import { moveSelection, validateGameRegistry } from "./navigation.ts";
+import { createUiLabel } from "../shared/ui.ts";
+import { moveSelection, validateGameRegistry, wrapDescription } from "./navigation.ts";
 
 const CARD_WIDTH = 360;
 const DEFAULT_CARD_HEIGHT = 310;
@@ -29,40 +28,6 @@ const COLOR_BORDER = Color.fromHex("#2a3344");
 const COLOR_XBOX_GREEN = Color.fromHex("#2ec24f");
 const COLOR_TEXT = Color.fromHex("#f3f6fb");
 const COLOR_MUTED = Color.fromHex("#9aa7bd");
-
-function wrapDescription(text: string, maxCharsPerLine = 42, maxLines = 2): string {
-  const words = text.trim().split(/\s+/);
-  const lines: string[] = [];
-  let current = "";
-
-  for (const word of words) {
-    const candidate = current.length === 0 ? word : `${current} ${word}`;
-    if (candidate.length <= maxCharsPerLine) {
-      current = candidate;
-    } else {
-      if (current.length > 0) {
-        lines.push(current);
-      }
-      current = word;
-      if (lines.length === maxLines - 1) {
-        break;
-      }
-    }
-  }
-  if (current.length > 0 && lines.length < maxLines) {
-    lines.push(current);
-  }
-
-  const joined = lines.join("\n");
-  if (joined.replace(/\n/g, " ").length < text.trim().length) {
-    const last = lines[lines.length - 1] ?? "";
-    lines[lines.length - 1] =
-      last.length > maxCharsPerLine - 3
-        ? `${last.slice(0, maxCharsPerLine - 3)}...`
-        : `${last}...`;
-  }
-  return lines.join("\n");
-}
 
 interface CardVisual {
   readonly root: Actor;
@@ -91,42 +56,30 @@ export class LauncherScene extends Scene {
   }
 
   override onInitialize(engine: Engine): void {
-    const titleLabel = new Label({
+    const titleLabel = createUiLabel({
       text: "Silly Little Xbox Games",
       pos: vec(72, 64),
-      font: new Font({
-        family: "Segoe UI, system-ui, sans-serif",
-        size: 44,
-        unit: FontUnit.Px,
-        bold: true,
-        color: COLOR_TEXT,
-      }),
+      size: 44,
+      bold: true,
+      color: COLOR_TEXT,
     });
     this.add(titleLabel);
 
-    const subtitleLabel = new Label({
+    const subtitleLabel = createUiLabel({
       text: "Select a game with your Xbox controller or keyboard & mouse",
       pos: vec(72, 118),
-      font: new Font({
-        family: "Segoe UI, system-ui, sans-serif",
-        size: 20,
-        unit: FontUnit.Px,
-        color: COLOR_MUTED,
-      }),
+      size: 20,
+      color: COLOR_MUTED,
     });
     this.add(subtitleLabel);
 
-    this.statusLabel = new Label({
+    this.statusLabel = createUiLabel({
       text: "Keyboard & Mouse ",
       pos: vec(engine.drawWidth - 68, 78),
-      font: new Font({
-        family: "Segoe UI, system-ui, sans-serif",
-        size: 18,
-        unit: FontUnit.Px,
-        bold: true,
-        color: COLOR_MUTED,
-        textAlign: TextAlign.Right,
-      }),
+      size: 18,
+      bold: true,
+      color: COLOR_MUTED,
+      textAlign: TextAlign.Right,
     });
     this.add(this.statusLabel);
 
@@ -136,7 +89,10 @@ export class LauncherScene extends Scene {
     const cardGapY = rows > 1 ? 24 : 44;
     const cardHeight =
       rows > 1
-        ? Math.min(DEFAULT_CARD_HEIGHT, Math.floor((availableHeight - (rows - 1) * cardGapY) / rows))
+        ? Math.min(
+            DEFAULT_CARD_HEIGHT,
+            Math.floor((availableHeight - (rows - 1) * cardGapY) / rows),
+          )
         : DEFAULT_CARD_HEIGHT;
     const totalWidth = columns * CARD_WIDTH + (columns - 1) * CARD_GAP_X;
     const totalHeight = rows * cardHeight + (rows - 1) * cardGapY;
@@ -159,16 +115,12 @@ export class LauncherScene extends Scene {
       this.add(cardVisual.root);
     }
 
-    const footerLabel = new Label({
+    const footerLabel = createUiLabel({
       text: "D-Pad / Stick / Arrows: Navigate    |    A / Enter / Click: Play    |    Menu / Esc: Return to Launcher",
       pos: vec(engine.drawWidth / 2, engine.drawHeight - 44),
-      font: new Font({
-        family: "Segoe UI, system-ui, sans-serif",
-        size: 18,
-        unit: FontUnit.Px,
-        color: COLOR_MUTED,
-        textAlign: TextAlign.Center,
-      }),
+      size: 18,
+      color: COLOR_MUTED,
+      textAlign: TextAlign.Center,
     });
     this.add(footerLabel);
 
@@ -226,28 +178,20 @@ export class LauncherScene extends Scene {
     card.addChild(previewActor);
 
     const titleY = -cardHeight / 2 + previewHeight + 34;
-    const title = new Label({
+    const title = createUiLabel({
       text: game.title,
       pos: vec(-CARD_WIDTH / 2 + 18, titleY),
-      font: new Font({
-        family: "Segoe UI, system-ui, sans-serif",
-        size: cardHeight < 250 ? 22 : 26,
-        unit: FontUnit.Px,
-        bold: true,
-        color: COLOR_TEXT,
-      }),
+      size: cardHeight < 250 ? 22 : 26,
+      bold: true,
+      color: COLOR_TEXT,
     });
     card.addChild(title);
 
-    const desc = new Label({
+    const desc = createUiLabel({
       text: wrapDescription(game.description, 40, cardHeight < 250 ? 1 : 2),
       pos: vec(-CARD_WIDTH / 2 + 18, titleY + (cardHeight < 250 ? 28 : 34)),
-      font: new Font({
-        family: "Segoe UI, system-ui, sans-serif",
-        size: 14,
-        unit: FontUnit.Px,
-        color: COLOR_MUTED,
-      }),
+      size: 14,
+      color: COLOR_MUTED,
     });
     card.addChild(desc);
 
