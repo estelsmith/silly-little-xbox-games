@@ -1,0 +1,272 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Text;
+using Windows.Gaming.Input;
+
+namespace SillyLittleXboxGames.Xbox
+{
+    /// <summary>
+    /// Reads native Xbox controllers via Windows.Gaming.Input and serializes them into
+    /// W3C standard Gamepad API JSON snapshots for the hosted WebView2 game engine.
+    /// </summary>
+    internal sealed class NativeGamepadBridge
+    {
+        private const int MaxGamepads = 4;
+        private const double TriggerThreshold = 0.35;
+
+        private readonly StringBuilder _builder = new StringBuilder(1024);
+        private string _lastSentJson;
+        private bool _previousOverlayConfirmPressed;
+        private DateTime _rumbleEndUtc = DateTime.MinValue;
+        private bool _rumbleActive;
+
+        public void ResetLastSent()
+        {
+            _lastSentJson = null;
+        }
+
+        public void ResetOverlayConfirmState()
+        {
+            _previousOverlayConfirmPressed = IsAnyGamepadButtonHeld(GamepadButtons.A);
+        }
+
+        public bool PollOverlayConfirmJustPressed()
+        {
+            bool currentlyPressed = IsAnyGamepadButtonHeld(GamepadButtons.A);
+            bool justPressed = currentlyPressed && !_previousOverlayConfirmPressed;
+            _previousOverlayConfirmPressed = currentlyPressed;
+            return justPressed;
+        }
+
+        public string TryBuildStateJson()
+        {
+            IReadOnlyList<Gamepad> gamepads = Gamepad.Gamepads;
+            int count = Math.Min(gamepads.Count, MaxGamepads);
+
+            _builder.Clear();
+            _builder.Append("{\"type\":\"gamepad-state\",\"gamepads\":[");
+
+            for (int i = 0; i < count; i++)
+            {
+                if (i > 0)
+                {
+                    _builder.Append(',');
+                }
+
+                GamepadReading reading = gamepads[i].GetCurrentReading();
+                AppendGamepadJson(_builder, reading);
+            }
+
+            _builder.Append("]}");
+
+            string json = _builder.ToString();
+            if (string.Equals(json, _lastSentJson, StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            _lastSentJson = json;
+            return json;
+        }
+
+        public void TriggerRumble(double durationMs, double weakMagnitude, double strongMagnitude)
+        {
+            double clampedDuration = Clamp(durationMs, 0.0, 1000.0);
+            double clampedWeak = Clamp(weakMagnitude, 0.0, 1.0);
+            double clampedStrong = Clamp(strongMagnitude, 0.0, 1.0);
+
+            if (clampedDuration <= 0.0 || (clampedWeak <= 0.0 && clampedStrong <= 0.0))
+            {
+                return;
+            }
+
+            GamepadVibration vibration = new GamepadVibration
+            {
+                LeftMotor = clampedStrong,
+                RightMotor = clampedWeak,
+                LeftTrigger = 0.0,
+                RightTrigger = 0.0
+            };
+
+            ApplyVibration(vibration);
+            _rumbleEndUtc = DateTime.UtcNow.AddMilliseconds(clampedDuration);
+            _rumbleActive = true;
+        }
+
+        public void UpdateRumbleTimeout()
+        {
+            if (_rumbleActive && DateTime.UtcNow >= _rumbleEndUtc)
+            {
+                StopRumble();
+            }
+        }
+
+        public void StopRumble()
+        {
+            if (!_rumbleActive)
+            {
+                return;
+            }
+
+            _rumbleActive = false;
+            _rumbleEndUtc = DateTime.MinValue;
+            ApplyVibration(new GamepadVibration
+            {
+                LeftMotor = 0.0,
+                RightMotor = 0.0,
+                LeftTrigger = 0.0,
+                RightTrigger = 0.0
+            });
+        }
+
+        private static bool IsAnyGamepadButtonHeld(GamepadButtons button)
+        {
+            IReadOnlyList<Gamepad> gamepads = Gamepad.Gamepads;
+            int count = Math.Min(gamepads.Count, MaxGamepads);
+            for (int i = 0; i < count; i++)
+            {
+                GamepadReading reading = gamepads[i].GetCurrentReading();
+                if ((reading.Buttons & button) == button)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static void ApplyVibration(GamepadVibration vibration)
+        {
+            IReadOnlyList<Gamepad> gamepads = Gamepad.Gamepads;
+            int count = Math.Min(gamepads.Count, MaxGamepads);
+            for (int i = 0; i < count; i++)
+            {
+                try
+                {
+                    gamepads[i].Vibration = vibration;
+                }
+                catch
+                {
+                    // Ignore controller disconnect races during vibration updates.
+                }
+            }
+        }
+
+        private static void AppendGamepadJson(StringBuilder sb, GamepadReading reading)
+        {
+            GamepadButtons buttons = reading.Buttons;
+
+            // Windows.Gaming.Input uses +1 = up on thumbstick Y; W3C Gamepad API uses -1 = up.
+            double leftX = QuantizeAxis(reading.LeftThumbstickX);
+            double leftY = QuantizeAxis(-reading.LeftThumbstickY);
+            double rightX = QuantizeAxis(reading.RightThumbstickX);
+            double rightY = QuantizeAxis(-reading.RightThumbstickY);
+            double leftTrigger = QuantizeTrigger(reading.LeftTrigger);
+            double rightTrigger = QuantizeTrigger(reading.RightTrigger);
+
+            sb.Append("{\"connected\":true,\"mapping\":\"standard\",\"axes\":[");
+            AppendNumber(sb, leftX);
+            sb.Append(',');
+            AppendNumber(sb, leftY);
+            sb.Append(',');
+            AppendNumber(sb, rightX);
+            sb.Append(',');
+            AppendNumber(sb, rightY);
+            sb.Append("],\"buttons\":[");
+
+            AppendDigitalButton(sb, (buttons & GamepadButtons.A) != 0);
+            sb.Append(',');
+            AppendDigitalButton(sb, (buttons & GamepadButtons.B) != 0);
+            sb.Append(',');
+            AppendDigitalButton(sb, (buttons & GamepadButtons.X) != 0);
+            sb.Append(',');
+            AppendDigitalButton(sb, (buttons & GamepadButtons.Y) != 0);
+            sb.Append(',');
+            AppendDigitalButton(sb, (buttons & GamepadButtons.LeftShoulder) != 0);
+            sb.Append(',');
+            AppendDigitalButton(sb, (buttons & GamepadButtons.RightShoulder) != 0);
+            sb.Append(',');
+            AppendAnalogButton(sb, leftTrigger >= TriggerThreshold, leftTrigger);
+            sb.Append(',');
+            AppendAnalogButton(sb, rightTrigger >= TriggerThreshold, rightTrigger);
+            sb.Append(',');
+            AppendDigitalButton(sb, (buttons & GamepadButtons.View) != 0);
+            sb.Append(',');
+            AppendDigitalButton(sb, (buttons & GamepadButtons.Menu) != 0);
+            sb.Append(',');
+            AppendDigitalButton(sb, (buttons & GamepadButtons.LeftThumbstick) != 0);
+            sb.Append(',');
+            AppendDigitalButton(sb, (buttons & GamepadButtons.RightThumbstick) != 0);
+            sb.Append(',');
+            AppendDigitalButton(sb, (buttons & GamepadButtons.DPadUp) != 0);
+            sb.Append(',');
+            AppendDigitalButton(sb, (buttons & GamepadButtons.DPadDown) != 0);
+            sb.Append(',');
+            AppendDigitalButton(sb, (buttons & GamepadButtons.DPadLeft) != 0);
+            sb.Append(',');
+            AppendDigitalButton(sb, (buttons & GamepadButtons.DPadRight) != 0);
+
+            sb.Append("]}");
+        }
+
+        private static void AppendDigitalButton(StringBuilder sb, bool pressed)
+        {
+            sb.Append(pressed ? "{\"pressed\":true}" : "{\"pressed\":false}");
+        }
+
+        private static void AppendAnalogButton(StringBuilder sb, bool pressed, double value)
+        {
+            sb.Append(pressed ? "{\"pressed\":true,\"value\":" : "{\"pressed\":false,\"value\":");
+            AppendNumber(sb, value);
+            sb.Append('}');
+        }
+
+        private static void AppendNumber(StringBuilder sb, double value)
+        {
+            sb.Append(value.ToString("0.###", CultureInfo.InvariantCulture));
+        }
+
+        private static double QuantizeAxis(double value)
+        {
+            double clamped = Clamp(value, -1.0, 1.0);
+            if (Math.Abs(clamped) < 0.02)
+            {
+                return 0.0;
+            }
+
+            return Math.Round(clamped, 3);
+        }
+
+        private static double QuantizeTrigger(double value)
+        {
+            double clamped = Clamp(value, 0.0, 1.0);
+            if (clamped < 0.01)
+            {
+                return 0.0;
+            }
+
+            return Math.Round(clamped, 3);
+        }
+
+        private static double Clamp(double value, double min, double max)
+        {
+            if (double.IsNaN(value) || double.IsInfinity(value))
+            {
+                return min;
+            }
+
+            if (value < min)
+            {
+                return min;
+            }
+
+            if (value > max)
+            {
+                return max;
+            }
+
+            return value;
+        }
+    }
+}

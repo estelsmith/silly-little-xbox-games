@@ -1,0 +1,102 @@
+<Page
+    x:Class="SillyLittleXboxGames.Xbox.MainPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Microsoft.UI.Xaml.Controls"
+    Background="#0C0F14">
+
+    <Grid Background="#0C0F14">
+        <controls:WebView2
+            x:Name="GameWebView"
+            HorizontalAlignment="Stretch"
+            VerticalAlignment="Stretch"
+            IsTabStop="False"
+            DefaultBackgroundColor="#FF0C0F14" />
+
+        <!-- Initial startup / reload overlay -->
+        <Grid
+            x:Name="LoadingOverlay"
+            Background="#0C0F14"
+            Visibility="Visible">
+            <StackPanel
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center"
+                Spacing="24">
+                <TextBlock
+                    Text="Estel's Silly Little Xbox Games"
+                    FontSize="44"
+                    FontWeight="Bold"
+                    Foreground="#F3F6FB"
+                    HorizontalAlignment="Center"
+                    TextAlignment="Center" />
+                <ProgressRing
+                    IsActive="True"
+                    Width="56"
+                    Height="56"
+                    Foreground="#2EC24F"
+                    HorizontalAlignment="Center" />
+                <TextBlock
+                    x:Name="LoadingStatusText"
+                    Text="Loading games..."
+                    FontSize="22"
+                    Foreground="#9AA7BD"
+                    HorizontalAlignment="Center" />
+            </StackPanel>
+        </Grid>
+
+        <!-- Controller-friendly offline / load error overlay -->
+        <Grid
+            x:Name="ErrorOverlay"
+            Background="#F20C0F14"
+            Visibility="Collapsed">
+            <Border
+                Background="#151B24"
+                BorderBrush="#2EC24F"
+                BorderThickness="3"
+                CornerRadius="16"
+                Padding="48,40"
+                MaxWidth="780"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Center">
+                <StackPanel Spacing="20" HorizontalAlignment="Center">
+                    <TextBlock
+                        Text="Unable to Load Games"
+                        FontSize="40"
+                        FontWeight="Bold"
+                        Foreground="#F3F6FB"
+                        HorizontalAlignment="Center"
+                        TextAlignment="Center" />
+                    <TextBlock
+                        Text="Make sure your Xbox is connected to the internet, then try again."
+                        FontSize="24"
+                        Foreground="#C6D0E0"
+                        TextWrapping="Wrap"
+                        HorizontalAlignment="Center"
+                        TextAlignment="Center" />
+                    <TextBlock
+                        x:Name="ErrorDetailText"
+                        Text=""
+                        FontSize="18"
+                        Foreground="#9AA7BD"
+                        TextWrapping="Wrap"
+                        HorizontalAlignment="Center"
+                        TextAlignment="Center" />
+                    <Button
+                        x:Name="RetryButton"
+                        Content="Retry  (Press A)"
+                        Click="OnRetryClicked"
+                        Margin="0,12,0,0"
+                        Padding="44,18"
+                        FontSize="24"
+                        FontWeight="Bold"
+                        Background="#107C10"
+                        Foreground="#F3F6FB"
+                        BorderBrush="#2EC24F"
+                        BorderThickness="3"
+                        CornerRadius="10"
+                        HorizontalAlignment="Center" />
+                </StackPanel>
+            </Border>
+        </Grid>
+    </Grid>
+</Page>

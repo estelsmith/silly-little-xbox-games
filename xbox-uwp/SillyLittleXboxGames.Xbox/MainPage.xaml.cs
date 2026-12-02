@@ -1,0 +1,309 @@
+using System;
+using Microsoft.Web.WebView2.Core;
+using Windows.ApplicationModel;
+using Windows.Data.Json;
+using Windows.System;
+using Windows.UI.Core;
+using Windows.UI.Xaml;
+using Windows.UI.Xaml.Controls;
+using Windows.UI.Xaml.Media;
+
+namespace SillyLittleXboxGames.Xbox
+{
+    public sealed partial class MainPage : Page
+    {
+        private static readonly Uri GameLauncherUri = new Uri("https://estelsmith.github.io/silly-little-xbox-games/");
+        private const string AllowedHost = "estelsmith.github.io";
+
+        private readonly NativeGamepadBridge _gamepadBridge = new NativeGamepadBridge();
+        private bool _coreInitialized;
+        private bool _isGameActive;
+
+        public MainPage()
+        {
+            // Must be set before WebView2 initializes so Web Audio unlocks cleanly on controller input.
+            Environment.SetEnvironmentVariable(
+                "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+                "--autoplay-policy=no-user-gesture-required");
+
+            this.InitializeComponent();
+            this.Loaded += OnPageLoaded;
+            this.Unloaded += OnPageUnloaded;
+        }
+
+        private async void OnPageLoaded(object sender, RoutedEventArgs e)
+        {
+            CompositionTarget.Rendering += OnCompositionRendering;
+            Application.Current.Suspending += OnApplicationSuspending;
+
+            CoreWindow coreWindow = Window.Current?.CoreWindow;
+            if (coreWindow != null)
+            {
+                coreWindow.KeyDown += OnCoreWindowKeyDown;
+            }
+
+            await InitializeAndLoadAsync();
+        }
+
+        private async System.Threading.Tasks.Task InitializeAndLoadAsync()
+        {
+            if (!_coreInitialized)
+            {
+                ErrorOverlay.Visibility = Visibility.Collapsed;
+                LoadingStatusText.Text = "Starting game host...";
+                LoadingOverlay.Visibility = Visibility.Visible;
+
+                try
+                {
+                    await GameWebView.EnsureCoreWebView2Async();
+                    ConfigureWebView(GameWebView.CoreWebView2);
+                    _coreInitialized = true;
+                }
+                catch (Exception ex)
+                {
+                    ShowErrorOverlay("WebView2 could not start: " + ex.Message);
+                    return;
+                }
+            }
+
+            LoadGameLauncher();
+        }
+
+        private void OnPageUnloaded(object sender, RoutedEventArgs e)
+        {
+            CompositionTarget.Rendering -= OnCompositionRendering;
+            Application.Current.Suspending -= OnApplicationSuspending;
+
+            CoreWindow coreWindow = Window.Current?.CoreWindow;
+            if (coreWindow != null)
+            {
+                coreWindow.KeyDown -= OnCoreWindowKeyDown;
+            }
+
+            _gamepadBridge.StopRumble();
+        }
+
+        private void OnApplicationSuspending(object sender, SuspendingEventArgs e)
+        {
+            _gamepadBridge.StopRumble();
+        }
+
+        private void ConfigureWebView(CoreWebView2 core)
+        {
+            core.Settings.AreDefaultContextMenusEnabled = false;
+            core.Settings.IsStatusBarEnabled = false;
+            core.Settings.IsZoomControlEnabled = false;
+            core.Settings.IsWebMessageEnabled = true;
+            core.Settings.IsScriptEnabled = true;
+            core.Settings.AreDefaultScriptDialogsEnabled = false;
+#if !DEBUG
+            core.Settings.AreDevToolsEnabled = false;
+#endif
+
+            core.NavigationStarting += OnNavigationStarting;
+            core.NavigationCompleted += OnNavigationCompleted;
+            core.NewWindowRequested += OnNewWindowRequested;
+            core.ProcessFailed += OnProcessFailed;
+            core.WebMessageReceived += OnWebMessageReceived;
+        }
+
+        private void LoadGameLauncher()
+        {
+            _isGameActive = false;
+            _gamepadBridge.StopRumble();
+            _gamepadBridge.ResetLastSent();
+
+            ErrorOverlay.Visibility = Visibility.Collapsed;
+            LoadingStatusText.Text = "Loading games...";
+            LoadingOverlay.Visibility = Visibility.Visible;
+
+            if (_coreInitialized && GameWebView.CoreWebView2 != null)
+            {
+                GameWebView.CoreWebView2.Navigate(GameLauncherUri.AbsoluteUri);
+            }
+            else
+            {
+                GameWebView.Source = GameLauncherUri;
+            }
+        }
+
+        private void ShowErrorOverlay(string detail)
+        {
+            _isGameActive = false;
+            _gamepadBridge.StopRumble();
+            _gamepadBridge.ResetOverlayConfirmState();
+
+            LoadingOverlay.Visibility = Visibility.Collapsed;
+            ErrorDetailText.Text = detail;
+            ErrorOverlay.Visibility = Visibility.Visible;
+            RetryButton.Focus(FocusState.Programmatic);
+        }
+
+        private async void OnRetryClicked(object sender, RoutedEventArgs e)
+        {
+            await InitializeAndLoadAsync();
+        }
+
+        private void OnNavigationStarting(CoreWebView2 sender, CoreWebView2NavigationStartingEventArgs args)
+        {
+            if (string.IsNullOrEmpty(args.Uri))
+            {
+                return;
+            }
+
+            Uri targetUri;
+            if (!Uri.TryCreate(args.Uri, UriKind.Absolute, out targetUri))
+            {
+                args.Cancel = true;
+                return;
+            }
+
+            if (string.Equals(targetUri.Scheme, "about", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            if (!string.Equals(targetUri.Scheme, "https", StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(targetUri.Host, AllowedHost, StringComparison.OrdinalIgnoreCase))
+            {
+                args.Cancel = true;
+            }
+        }
+
+        private void OnNavigationCompleted(CoreWebView2 sender, CoreWebView2NavigationCompletedEventArgs args)
+        {
+            if (!args.IsSuccess)
+            {
+                if (args.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled)
+                {
+                    return;
+                }
+
+                ShowErrorOverlay(DescribeWebError(args.WebErrorStatus));
+                return;
+            }
+
+            ErrorOverlay.Visibility = Visibility.Collapsed;
+            LoadingOverlay.Visibility = Visibility.Collapsed;
+            _isGameActive = true;
+            _gamepadBridge.ResetLastSent();
+        }
+
+        private void OnNewWindowRequested(CoreWebView2 sender, CoreWebView2NewWindowRequestedEventArgs args)
+        {
+            args.Handled = true;
+        }
+
+        private void OnProcessFailed(CoreWebView2 sender, CoreWebView2ProcessFailedEventArgs args)
+        {
+            ShowErrorOverlay("The game view stopped unexpectedly (" + args.ProcessFailedKind + ").");
+        }
+
+        private void OnWebMessageReceived(CoreWebView2 sender, CoreWebView2WebMessageReceivedEventArgs args)
+        {
+            string rawJson = args.WebMessageAsJson;
+            if (string.IsNullOrEmpty(rawJson))
+            {
+                return;
+            }
+
+            JsonObject payload;
+            if (!JsonObject.TryParse(rawJson, out payload))
+            {
+                return;
+            }
+
+            string messageType = payload.GetNamedString("type", string.Empty);
+            if (string.Equals(messageType, "host-ready", StringComparison.Ordinal))
+            {
+                ErrorOverlay.Visibility = Visibility.Collapsed;
+                LoadingOverlay.Visibility = Visibility.Collapsed;
+                _isGameActive = true;
+                _gamepadBridge.ResetLastSent();
+                return;
+            }
+
+            if (string.Equals(messageType, "rumble", StringComparison.Ordinal))
+            {
+                double durationMs = payload.GetNamedNumber("durationMs", 0.0);
+                double weakMagnitude = payload.GetNamedNumber("weakMagnitude", 0.35);
+                double strongMagnitude = payload.GetNamedNumber("strongMagnitude", 0.25);
+                _gamepadBridge.TriggerRumble(durationMs, weakMagnitude, strongMagnitude);
+            }
+        }
+
+        private void OnCoreWindowKeyDown(CoreWindow sender, KeyEventArgs args)
+        {
+            if (ErrorOverlay.Visibility == Visibility.Visible)
+            {
+                return;
+            }
+
+            // Swallow Xbox gamepad navigation keys at the XAML host layer while the game is active
+            // so native Windows.Gaming.Input owns all controller input without XY-focus interference.
+            VirtualKey key = args.VirtualKey;
+            if ((key >= VirtualKey.GamepadA && key <= VirtualKey.GamepadRightThumbstickLeft) ||
+                key == VirtualKey.GoBack ||
+                key == VirtualKey.NavigationCancel)
+            {
+                args.Handled = true;
+            }
+        }
+
+        private void OnCompositionRendering(object sender, object e)
+        {
+            _gamepadBridge.UpdateRumbleTimeout();
+
+            if (ErrorOverlay.Visibility == Visibility.Visible)
+            {
+                if (_gamepadBridge.PollOverlayConfirmJustPressed())
+                {
+                    var _ = InitializeAndLoadAsync();
+                }
+
+                return;
+            }
+
+            if (!_isGameActive || !_coreInitialized || GameWebView.CoreWebView2 == null)
+            {
+                return;
+            }
+
+            string json = _gamepadBridge.TryBuildStateJson();
+            if (json != null)
+            {
+                try
+                {
+                    GameWebView.CoreWebView2.PostWebMessageAsJson(json);
+                }
+                catch
+                {
+                    // Ignore transient postMessage failures during navigation/teardown.
+                }
+            }
+        }
+
+        private static string DescribeWebError(CoreWebView2WebErrorStatus status)
+        {
+            switch (status)
+            {
+                case CoreWebView2WebErrorStatus.Disconnected:
+                    return "No internet connection detected.";
+                case CoreWebView2WebErrorStatus.HostNameNotResolved:
+                    return "Could not reach estelsmith.github.io (DNS lookup failed).";
+                case CoreWebView2WebErrorStatus.Timeout:
+                    return "Connection to GitHub Pages timed out.";
+                case CoreWebView2WebErrorStatus.CannotConnect:
+                case CoreWebView2WebErrorStatus.ConnectionAborted:
+                case CoreWebView2WebErrorStatus.ConnectionReset:
+                    return "Connection was interrupted while loading the launcher.";
+                case CoreWebView2WebErrorStatus.ServerUnreachable:
+                    return "GitHub Pages is currently unreachable.";
+                case CoreWebView2WebErrorStatus.ErrorHttpInvalidServerResponse:
+                    return "Received an invalid HTTP response from the server.";
+                default:
+                    return "Network error: " + status;
+            }
+        }
+    }
+}

@@ -87,7 +87,13 @@ yarn verify:all
 | Return to launcher | **Menu** / **View** (or in-game pause) | **Escape**                    |
 | Debug panel (dev)  | —                                      | **`~`** (or `?debug=1`)       |
 
-## Playing on Xbox (Quick Access & Gamepad Mode)
+## Playing on Xbox (Standalone App or Edge)
+
+### Standalone Xbox Dashboard Tile (UWP + WebView2 Private Store App)
+
+If you want a dedicated icon on your retail Xbox Home screen (without Developer Mode or Edge's browser UI), see [`xbox-uwp/README.md`](xbox-uwp/README.md) for the included UWP + WebView2 host wrapper and GitHub Actions `.msixupload` Store build workflow. It points directly at the live GitHub Pages site so pushing new games updates your Xbox app automatically.
+
+### Quick Access via Microsoft Edge on Xbox
 
 Microsoft Edge on Xbox does not allow pinning standalone web shortcuts directly to the Xbox Home dashboard, but you can set up **one-click access** so you never have to retype the URL:
 

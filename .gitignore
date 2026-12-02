@@ -20,3 +20,13 @@ yarn-error.log*
 !.vscode/extensions.json
 .idea/
 *.local
+
+# Xbox UWP build artifacts
+xbox-uwp/**/bin/
+xbox-uwp/**/obj/
+xbox-uwp/**/AppPackages/
+xbox-uwp/**/BundleArtifacts/
+xbox-uwp/**/.vs/
+xbox-uwp/**/*.pfx
+xbox-uwp/**/*.cer
+xbox-uwp/**/*.user

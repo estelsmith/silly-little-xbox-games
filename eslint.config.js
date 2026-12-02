@@ -50,6 +50,7 @@ export default tseslint.config(
       "coverage/**",
       "playwright-report/**",
       "test-results/**",
+      "xbox-uwp/**",
     ],
   },
   js.configs.recommended,

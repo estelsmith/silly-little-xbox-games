@@ -7,6 +7,7 @@ import { UiSoundPlayer } from "./shared/audio.ts";
 import { DebugRegistry, isDebugEnabled } from "./shared/debug.ts";
 import { DebugPanel } from "./shared/debugPanel.ts";
 import { requestAppFullscreen } from "./shared/fullscreen.ts";
+import { getWebView2Host, isXboxHostApp, postHostReady } from "./shared/hostBridge.ts";
 import { DEFAULT_DEADZONE, ExcaliburInput } from "./shared/input.ts";
 
 const SPLASH_SCENE_KEY = "splash";
@@ -91,9 +92,9 @@ loader.suppressPlayButton = true;
 engine.addScene(
   SPLASH_SCENE_KEY,
   new SplashScene(input, sounds, () => {
-    // Only request fullscreen when not already in Xbox Edge Gamepad Mode,
+    // Only request fullscreen when not already in Xbox Edge Gamepad Mode or the UWP host app,
     // because a fullscreen transition kicks Edge out of "Use game controls".
-    if (!input.getSnapshot().gamepadConnected) {
+    if (!input.getSnapshot().gamepadConnected && !isXboxHostApp()) {
       void requestAppFullscreen();
     }
     void engine.goToScene(LAUNCHER_SCENE_KEY);
@@ -102,7 +103,7 @@ engine.addScene(
 engine.addScene(
   LAUNCHER_SCENE_KEY,
   new LauncherScene(games, input, previewImages, sounds, () => {
-    if (!input.getSnapshot().gamepadConnected) {
+    if (!input.getSnapshot().gamepadConnected && !isXboxHostApp()) {
       void requestAppFullscreen();
     }
   }),
@@ -120,5 +121,9 @@ for (const game of games) {
 }
 
 void engine.start(loader).then(() => {
+  const host = getWebView2Host();
+  if (host) {
+    postHostReady(host);
+  }
   void engine.goToScene(SPLASH_SCENE_KEY);
 });

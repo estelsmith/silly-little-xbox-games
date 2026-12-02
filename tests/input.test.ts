@@ -225,4 +225,89 @@ describe("ExcaliburInput", () => {
     input.dispose();
     expect(mockWindow.removeEventListener).toHaveBeenCalledTimes(5);
   });
+
+  it("consumes native WebView2 gamepad messages, forwards rumble, and unsubscribes on dispose", () => {
+    const hostListeners: ((event: { data: unknown }) => void)[] = [];
+    const postMessage = vi.fn();
+    const removeHostListener = vi.fn();
+
+    const mockWindow = {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      chrome: {
+        webview: {
+          postMessage,
+          addEventListener: vi.fn((_type: string, cb: (event: { data: unknown }) => void) => {
+            hostListeners.push(cb);
+          }),
+          removeEventListener: removeHostListener,
+        },
+      },
+    };
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: mockWindow,
+    });
+
+    const mockEngine = {
+      input: {
+        keyboard: {
+          isHeld: () => false,
+        },
+        gamepads: {
+          at: () => ({
+            isConnected: false,
+            isButtonHeld: () => false,
+            getButton: () => 0,
+            getAxes: () => 0,
+          }),
+        },
+      },
+    } as unknown as Engine;
+
+    const input = new ExcaliburInput(mockEngine, DEFAULT_DEADZONE);
+    expect(hostListeners).toHaveLength(1);
+
+    const buttons = Array.from({ length: 16 }, (_, idx) => {
+      if (idx === 0) return { pressed: true };
+      if (idx === 7) return { pressed: true, value: 0.85 };
+      return { pressed: false };
+    });
+
+    for (const listener of hostListeners) {
+      listener({
+        data: {
+          type: "gamepad-state",
+          gamepads: [
+            {
+              connected: true,
+              mapping: "standard",
+              axes: [0.8, -0.6, -0.7, 0.5],
+              buttons,
+            },
+          ],
+        },
+      });
+    }
+
+    const snap = input.poll();
+    expect(snap.gamepadConnected).toBe(true);
+    expect(snap.justPressed.confirm).toBe(true);
+    expect(snap.held.triggerRight).toBe(true);
+    expect(snap.moveX).toBeGreaterThan(0.7);
+    expect(snap.moveY).toBeLessThan(-0.4);
+    expect(snap.aimX).toBeLessThan(-0.5);
+    expect(snap.aimY).toBeGreaterThan(0.3);
+
+    input.rumble({ durationMs: 140, weakMagnitude: 0.4, strongMagnitude: 0.7 });
+    expect(postMessage).toHaveBeenCalledWith({
+      type: "rumble",
+      durationMs: 140,
+      weakMagnitude: 0.4,
+      strongMagnitude: 0.7,
+    });
+
+    input.dispose();
+    expect(removeHostListener).toHaveBeenCalledOnce();
+  });
 });

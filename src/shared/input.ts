@@ -1,4 +1,11 @@
 import { Axes, Buttons, Keys, type Engine, type Gamepad } from "excalibur";
+import {
+  getWebView2Host,
+  parseNativeGamepadMessage,
+  postHostRumble,
+  type WebView2Host,
+  type WebView2MessageEvent,
+} from "./hostBridge.ts";
 
 export type InputAction =
   | "up"
@@ -282,6 +289,15 @@ export class ExcaliburInput implements InputReader {
   private mouseRightHeld = false;
   private mouseLeftQueued = false;
   private mouseRightQueued = false;
+  private hostBridge: WebView2Host | null = null;
+  private nativeGamepads: readonly GamepadLike[] = [];
+
+  private readonly handleHostMessage = (event: WebView2MessageEvent): void => {
+    const parsed = parseNativeGamepadMessage(event.data);
+    if (parsed !== null) {
+      this.nativeGamepads = parsed;
+    }
+  };
 
   private readonly handlePointerDown = (event: PointerEvent): void => {
     if (this.shouldIgnorePointerTarget?.(event.target)) {
@@ -329,6 +345,8 @@ export class ExcaliburInput implements InputReader {
       window.addEventListener("pointercancel", this.handlePointerCancel, { capture: true });
       window.addEventListener("blur", this.handleBlur);
       window.addEventListener("contextmenu", this.handleContextMenu);
+      this.hostBridge = getWebView2Host(window);
+      this.hostBridge?.addEventListener("message", this.handleHostMessage);
     }
   }
 
@@ -340,6 +358,9 @@ export class ExcaliburInput implements InputReader {
       window.removeEventListener("blur", this.handleBlur);
       window.removeEventListener("contextmenu", this.handleContextMenu);
     }
+    this.hostBridge?.removeEventListener("message", this.handleHostMessage);
+    this.hostBridge = null;
+    this.nativeGamepads = [];
     this.handleBlur();
   }
 
@@ -385,14 +406,7 @@ export class ExcaliburInput implements InputReader {
     let aimY = 0;
     let hasConnectedGamepad = false;
 
-    const gamepads = this.engine.input.gamepads;
-    for (let i = 0; i < 4; i += 1) {
-      const pad = gamepads.at(i);
-      if (!pad.isConnected) {
-        continue;
-      }
-      hasConnectedGamepad = true;
-      const padInput = readExcaliburGamepad(pad, this.deadzone);
+    const mergeGamepadInput = (padInput: ReturnType<typeof mapGamepadToInput>): void => {
       for (const action of ALL_INPUT_ACTIONS) {
         mergedActions[action] = mergedActions[action] || padInput.actions[action];
       }
@@ -408,6 +422,24 @@ export class ExcaliburInput implements InputReader {
       if (Math.abs(padInput.aimY) > Math.abs(aimY)) {
         aimY = padInput.aimY;
       }
+    };
+
+    const gamepads = this.engine.input.gamepads;
+    for (let i = 0; i < 4; i += 1) {
+      const pad = gamepads.at(i);
+      if (!pad.isConnected) {
+        continue;
+      }
+      hasConnectedGamepad = true;
+      mergeGamepadInput(readExcaliburGamepad(pad, this.deadzone));
+    }
+
+    for (const nativePad of this.nativeGamepads) {
+      if (!nativePad.connected) {
+        continue;
+      }
+      hasConnectedGamepad = true;
+      mergeGamepadInput(mapGamepadToInput(nativePad, this.deadzone));
     }
 
     this.previousHeld = this.currentHeld;
@@ -449,6 +481,10 @@ export class ExcaliburInput implements InputReader {
   }
 
   rumble(options: RumbleOptions): void {
+    if (this.hostBridge) {
+      postHostRumble(this.hostBridge, options);
+      return;
+    }
     if (typeof navigator === "undefined" || typeof navigator.getGamepads !== "function") {
       return;
     }

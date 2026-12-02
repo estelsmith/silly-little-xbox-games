@@ -1,0 +1,112 @@
+name: Build Xbox UWP Store Package
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Optional 4-part version override ending in .0 (leave blank to use Package.appxmanifest)"
+        required: false
+        default: ""
+
+jobs:
+  build-uwp:
+    runs-on: windows-2022
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v3
+
+      - name: Detect installed Windows UAP SDK
+        id: sdk
+        shell: pwsh
+        run: |
+          $uapRoot = "C:\Program Files (x86)\Windows Kits\10\Platforms\UAP"
+          if (-not (Test-Path $uapRoot)) {
+            Write-Error "Windows UAP SDK directory not found at $uapRoot"
+            exit 1
+          }
+          $latest = Get-ChildItem $uapRoot -Directory |
+            Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+$' } |
+            Sort-Object { [version]$_.Name } -Descending |
+            Select-Object -First 1
+          if (-not $latest) {
+            Write-Error "No Windows UAP SDK versions found under $uapRoot"
+            exit 1
+          }
+          Write-Host "Detected UAP SDK version: $($latest.Name)"
+          "version=$($latest.Name)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Sync SDK version (and optional version override) in Package.appxmanifest
+        id: manifest
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ inputs.version }}
+          SDK_VERSION: ${{ steps.sdk.outputs.version }}
+        run: |
+          $manifestPath = "xbox-uwp\SillyLittleXboxGames.Xbox\Package.appxmanifest"
+          [xml]$xml = Get-Content -Path $manifestPath -Raw -Encoding UTF8
+          $ns = New-Object System.Xml.XmlNamespaceManager($xml.NameTable)
+          $ns.AddNamespace("p", "http://schemas.microsoft.com/appx/manifest/foundation/windows10")
+
+          $identity = $xml.SelectSingleNode("/p:Package/p:Identity", $ns)
+          if (-not [string]::IsNullOrWhiteSpace($env:APP_VERSION)) {
+            if ($env:APP_VERSION -notmatch '^\d+\.\d+\.\d+\.0$') {
+              Write-Error "Version '$($env:APP_VERSION)' must be a 4-part version ending in .0 (e.g. 1.0.0.0) for Microsoft Store uploads."
+              exit 1
+            }
+            $identity.SetAttribute("Version", $env:APP_VERSION.Trim())
+          }
+
+          $finalVersion = $identity.GetAttribute("Version")
+          $tdf = $xml.SelectSingleNode("/p:Package/p:Dependencies/p:TargetDeviceFamily", $ns)
+          $tdf.SetAttribute("MaxVersionTested", $env:SDK_VERSION.Trim())
+
+          $xml.Save((Resolve-Path $manifestPath))
+          Write-Host "Using Package.appxmanifest Identity Name=$($identity.GetAttribute('Name')), Version=$finalVersion, MaxVersionTested=$($env:SDK_VERSION)"
+          "version=$finalVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Restore NuGet packages
+        shell: pwsh
+        run: |
+          msbuild xbox-uwp\SillyLittleXboxGames.sln `
+            /t:Restore `
+            /p:Configuration=Release `
+            /p:Platform=x64 `
+            /p:TargetPlatformVersion=${{ steps.sdk.outputs.version }}
+
+      - name: Build Store upload package (.msixupload)
+        shell: pwsh
+        run: |
+          $packageDir = Join-Path $PWD "xbox-uwp\AppPackages\"
+          msbuild xbox-uwp\SillyLittleXboxGames.sln `
+            /p:Configuration=Release `
+            /p:Platform=x64 `
+            /p:TargetPlatformVersion=${{ steps.sdk.outputs.version }} `
+            /p:AppxBundlePlatforms="x64" `
+            /p:AppxBundle=Always `
+            /p:UapAppxPackageBuildMode=StoreUpload `
+            /p:AppxPackageSigningEnabled=false `
+            /p:GenerateAppxPackageOnBuild=true `
+            /p:AppxPackageDir="$packageDir"
+
+      - name: Verify Store upload artifact exists
+        shell: pwsh
+        run: |
+          $uploads = Get-ChildItem -Path "xbox-uwp\AppPackages" -Recurse -Include *.msixupload,*.appxupload
+          if (-not $uploads) {
+            Write-Error "No .msixupload or .appxupload package was produced."
+            exit 1
+          }
+          $uploads | ForEach-Object { Write-Host "Built Store upload package: $($_.FullName)" }
+
+      - name: Upload Store package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: xbox-uwp-store-package-${{ steps.manifest.outputs.version }}
+          path: |
+            xbox-uwp/AppPackages/**/*.msixupload
+            xbox-uwp/AppPackages/**/*.appxupload
+          if-no-files-found: error
