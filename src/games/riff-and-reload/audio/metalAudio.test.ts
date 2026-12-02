@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { BOSS_ARRANGEMENT, STANDARD_ARRANGEMENT } from "./arrangements.ts";
 import { BEAT_DURATION_SEC, MetalAudioEngine, STEP_DURATION_SEC } from "./metalAudio.ts";
 import { ALL_METAL_SAMPLE_IDS, MetalSampleBank, type MetalSampleId } from "./sampleBank.ts";
 
@@ -175,18 +176,23 @@ describe("MetalAudioEngine (CC0 Sample-Backed)", () => {
     expect(metal.isOnBeat(0.15)).toBe(false);
     expect(metal.getBeatPhase()).toBeCloseTo(0.5, 1);
 
-    // Advance across multiple bars (including bar-4 tom fill) and switch to boss mode
+    // Advance across multiple 4-bar sections to verify song arrangement progression & boss switch
     const beforeAdvance = env.getStartedSources();
-    for (let i = 0; i < 48; i += 1) {
+    const seenSections = new Set<string>([metal.currentSectionId]);
+    for (let i = 0; i < 192; i += 1) {
       env.advanceTime(STEP_DURATION_SEC);
       metal.schedulePendingSteps();
+      seenSections.add(metal.currentSectionId);
     }
+    expect(seenSections.size).toBeGreaterThanOrEqual(3);
+
     metal.setBossMode(true);
-    for (let i = 0; i < 16; i += 1) {
+    expect(metal.currentSectionId).toBe("breakdown-heavy");
+    for (let i = 0; i < 64; i += 1) {
       env.advanceTime(STEP_DURATION_SEC);
       metal.schedulePendingSteps();
     }
-    expect(env.getStartedSources()).toBeGreaterThan(beforeAdvance + 20);
+    expect(env.getStartedSources()).toBeGreaterThan(beforeAdvance + 40);
 
     // Trigger all heavy sample-backed stingers & SFX
     const beforeSfx = env.getStartedSources();
@@ -234,6 +240,13 @@ describe("MetalAudioEngine (CC0 Sample-Backed)", () => {
       expect(bank.loadedCount).toBe(0);
     } finally {
       globalThis.fetch = originalFetch;
+    }
+  });
+
+  it("ensures every song arrangement section has exact 64-step (4-bar) riff and lead grids", () => {
+    for (const section of [...STANDARD_ARRANGEMENT, ...BOSS_ARRANGEMENT]) {
+      expect(section.riff.length).toBe(64);
+      expect(section.lead.length).toBe(64);
     }
   });
 });
