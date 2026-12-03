@@ -5,6 +5,7 @@ import { HealthComponent } from "../components/healthComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
 import {
   ALL_WEAPON_IDS,
+  COMBO_DECAY_SEC,
   MAX_GRENADES,
   PLAYER_MAX_HP,
   type EnemyArchetype,
@@ -53,6 +54,7 @@ export function createRiffDebugHandle(bridge: RiffDebugSceneBridge): GameDebugHa
         score: bridge.state.score,
         bestScore: bridge.state.bestScore,
         combo: bridge.state.combo,
+        comboMultiplier: bridge.state.comboMultiplier,
         hp: health?.hp ?? 0,
         maxHp: health?.maxHp ?? PLAYER_MAX_HP,
         weapon: weapon?.weaponId ?? "pistol",
@@ -160,6 +162,21 @@ export function createRiffDebugHandle(bridge: RiffDebugSceneBridge): GameDebugHa
         get: () => Number(bridge.state.intensity.toFixed(2)),
         set: (value) => {
           bridge.state.intensity = Math.max(0, Math.min(1, value));
+        },
+      },
+      {
+        kind: "number",
+        id: "combo",
+        label: "Combo Streak",
+        min: 0,
+        max: 30,
+        step: 1,
+        presets: [0, 3, 6, 10, 16, 24],
+        get: () => bridge.state.combo,
+        set: (value) => {
+          const safe = Math.max(0, Math.round(value));
+          bridge.state.combo = safe;
+          bridge.state.comboTimerSec = safe > 0 ? COMBO_DECAY_SEC : 0;
         },
       },
       {

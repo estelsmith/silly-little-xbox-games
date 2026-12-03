@@ -64,7 +64,7 @@ Every weapon uses a finite magazine. Reloading starts automatically when empty o
 
 ### 6. Combo Multiplier, Wave Clear Bonus & Persistent High Score
 
-- Chaining kills within a `3.5s` decay window ramps the score multiplier: `1× → 2× (3 kills) → 3× (6) → 4× (10) → 6× (16) → 8× (24)` (doubled up to `8×` during Overdrive). Taking damage resets combo to 0.
+- Chaining kills within a `3.5s` decay window ramps the score multiplier (`1× → 2× (3 kills) → 3× (6) → 4× (10) → 6× (16) → 8× (24)`, doubled up to `8×` during Overdrive), displayed in a prominent upper-center **Multiplier Badge** with escalating tier ranks (`AMPED`, `RIFFING`, `SHREDDING`, `FACE MELTER`, `METAL GOD`), a live decay timer bar, kill scale-pops, and on-screen tier-up callouts. Taking damage resets combo to 0.
 - Clearing a wave awards `wave × 250 × multiplier` bonus points.
 - **Best Score** and **Highest Wave** persist locally in `localStorage` and display on both the HUD and Game Over overlay.
 
@@ -72,7 +72,7 @@ Every weapon uses a finite magazine. Reloading starts automatically when empty o
 
 ## Encore Upgrade Perks
 
-After clearing every 2nd wave (Waves 2, 4, 6, …), gameplay pauses to present up to **3 unowned Encore Upgrade cards** (navigate with Left/Right or hover, and confirm with `A`/`Enter`/Click). Owned power-ups display in the **top-left HUD** (`POWER-UPS`), already-owned perks are never offered again, and the selector stops appearing once all 8 perks have been collected. A brief `0.65s` input grace lockout prevents accidental mid-combat button presses from picking a card before you can read it:
+After clearing every 2nd wave (Waves 2, 4, 6, …), gameplay pauses to present up to **3 unowned Encore Upgrade cards** (navigate with Left/Right or hover, and confirm with `A`/`Enter`/Click). Owned power-ups display as a compact row of matching **top-left HUD icons**, already-owned perks are never offered again, and the selector stops appearing once all 8 perks have been collected. A brief `0.65s` input grace lockout prevents accidental mid-combat button presses from picking a card before you can read it:
 
 | Perk                | Effect                                                                       |
 | :------------------ | :--------------------------------------------------------------------------- |

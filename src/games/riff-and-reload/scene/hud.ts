@@ -11,14 +11,16 @@ import {
 } from "excalibur";
 import { createUiButton, createUiLabel, type UiButtonHandle } from "../../../shared/ui.ts";
 import type { WeaponComponent } from "../components/weaponComponent.ts";
-import { ARENA_HEIGHT, ARENA_WIDTH, MAX_GRENADES, PLAYER_MAX_HP } from "../config.ts";
-import type { MatchState } from "../state/matchState.ts";
 import {
-  ENCORE_PERKS,
-  getPerkDefinition,
-  type EncorePerkDefinition,
-  type EncorePerkId,
-} from "../state/perks.ts";
+  ARENA_HEIGHT,
+  ARENA_WIDTH,
+  COMBO_DECAY_SEC,
+  MAX_GRENADES,
+  PLAYER_MAX_HP,
+} from "../config.ts";
+import { getComboTierInfo, type MatchState } from "../state/matchState.ts";
+import { ENCORE_PERKS, type EncorePerkDefinition, type EncorePerkId } from "../state/perks.ts";
+import { getPerkIconGraphic } from "./perkIcons.ts";
 
 const HP_BAR_WIDTH = 220;
 const HP_BAR_HEIGHT = 18;
@@ -28,12 +30,18 @@ const AMP_BAR_WIDTH = 180;
 const AMP_BAR_HEIGHT = 7;
 const BOSS_BAR_WIDTH = 440;
 const BOSS_BAR_HEIGHT = 16;
-const OWNED_PERK_BADGE_WIDTH = 158;
-const OWNED_PERK_BADGE_HEIGHT = 20;
-const OWNED_PERK_BADGE_X = 48 + OWNED_PERK_BADGE_WIDTH / 2;
-const OWNED_PERK_START_Y = 128;
-const OWNED_PERK_ROW_STEP = 24;
+const OWNED_PERK_ICON_SIZE = 28;
+const OWNED_PERK_ICON_START_X = 48 + OWNED_PERK_ICON_SIZE / 2;
+const OWNED_PERK_ICON_Y = 116;
+const OWNED_PERK_ICON_STEP = 34;
+const PERK_CARD_ICON_SIZE = 38;
 const PERK_CARD_SPACING = 348;
+const COMBO_BADGE_WIDTH = 166;
+const COMBO_BADGE_HEIGHT = 56;
+const COMBO_TIMER_BAR_WIDTH = 144;
+const COMBO_TIMER_BAR_HEIGHT = 5;
+const COMBO_BADGE_X = 842;
+const COMBO_BADGE_Y = 68;
 
 const COLOR_BAR_BG = Color.fromHex("#1e293b");
 const COLOR_BAR_BORDER = Color.fromHex("#475569");
@@ -52,7 +60,14 @@ const COLOR_AMP_READY = Color.fromHex("#e879f9");
 const COLOR_BOSS_FILL = Color.fromHex("#dc2626");
 const COLOR_BOSS_STROKE = Color.fromHex("#facc15");
 const COLOR_SCORE = Color.fromHex("#fde047");
-const COLOR_COMBO = Color.fromHex("#fb923c");
+const COLOR_COMBO_1X = Color.fromHex("#38bdf8");
+const COLOR_COMBO_2X = Color.fromHex("#fde047");
+const COLOR_COMBO_3X = Color.fromHex("#fb923c");
+const COLOR_COMBO_4X = Color.fromHex("#f97316");
+const COLOR_COMBO_6X = Color.fromHex("#f43f5e");
+const COLOR_COMBO_8X = Color.fromHex("#e879f9");
+const COLOR_COMBO_BG = Color.fromRGB(15, 23, 42, 0.9);
+const COLOR_COMBO_BG_HOT = Color.fromRGB(46, 16, 48, 0.94);
 const COLOR_MUTED = Color.fromHex("#94a3b8");
 const COLOR_HINT = Color.fromHex("#cbd5e1");
 const COLOR_OVERLAY = Color.fromRGB(8, 10, 16, 0.82);
@@ -75,7 +90,6 @@ const COLOR_GUIDE_KEY = Color.fromHex("#f8fafc");
 const COLOR_GUIDE_BODY = Color.fromHex("#cbd5e1");
 const COLOR_GUIDE_DASH = Color.fromHex("#4ade80");
 const COLOR_GUIDE_PERK = Color.fromHex("#fb923c");
-const COLOR_PERK_CHIP_BG = Color.fromRGB(15, 23, 42, 0.84);
 
 const PERK_ACCENT_COLORS: Readonly<Record<EncorePerkId, Color>> = {
   cluster_grenades: Color.fromHex("#f97316"),
@@ -132,6 +146,15 @@ const PAUSE_GUIDE_TIPS: readonly {
   },
 ];
 
+function getComboTierColor(multiplier: number): Color {
+  if (multiplier >= 8) return COLOR_COMBO_8X;
+  if (multiplier >= 6) return COLOR_COMBO_6X;
+  if (multiplier >= 4) return COLOR_COMBO_4X;
+  if (multiplier >= 3) return COLOR_COMBO_3X;
+  if (multiplier >= 2) return COLOR_COMBO_2X;
+  return COLOR_COMBO_1X;
+}
+
 export interface ArenaHudCallbacks {
   readonly onPrimaryAction?: () => void;
   readonly onReturnToLauncher?: () => void;
@@ -145,16 +168,9 @@ type OverlayMode = "none" | "paused" | "gameover" | "perk";
 interface PerkCardHandle {
   readonly actor: Actor;
   readonly box: Rectangle;
+  readonly icon: Actor;
   readonly title: Label;
   readonly subtitle: Label;
-}
-
-interface OwnedPerkBadgeHandle {
-  readonly actor: Actor;
-  readonly box: Rectangle;
-  readonly accentBar: Actor;
-  readonly accentRect: Rectangle;
-  readonly label: Label;
 }
 
 export class ArenaHud {
@@ -162,15 +178,21 @@ export class ArenaHud {
   private readonly hpText: Label;
   private readonly grenadeSlots: { readonly actor: Actor; readonly icon: Circle }[] = [];
   private readonly weaponLabel: Label;
-  private readonly ownedPerksHeader: Label;
-  private readonly ownedPerkBadges: OwnedPerkBadgeHandle[] = [];
+  private readonly ownedPerkIcons: Actor[] = [];
   private readonly waveLabel: Label;
   private readonly intensityFill: Rectangle;
   private readonly ampFill: Rectangle;
   private readonly statusBadge: Label;
   private readonly scoreLabel: Label;
   private readonly bestLabel: Label;
-  private readonly comboLabel: Label;
+  private readonly comboBadgeActor: Actor;
+  private readonly comboBadgeBox: Rectangle;
+  private readonly comboMultLabel: Label;
+  private readonly comboRankLabel: Label;
+  private readonly comboStreakLabel: Label;
+  private readonly comboTimerBgActor: Actor;
+  private readonly comboTimerFillActor: Actor;
+  private readonly comboTimerFill: Rectangle;
 
   private readonly bossBarBg: Actor;
   private readonly bossBarFillActor: Actor;
@@ -196,7 +218,15 @@ export class ArenaHud {
   private lastWave = -1;
   private lastScore = -1;
   private lastBest = -1;
-  private lastComboText = "";
+  private lastComboVisible = false;
+  private lastComboMultText = "";
+  private lastComboRankText = "";
+  private lastComboStreakText = "";
+  private lastComboColor: Color | null = null;
+  private lastComboBgColor: Color | null = null;
+  private lastComboBorderWidth = -1;
+  private lastComboTimerWidth = -1;
+  private lastComboScale = -1;
   private lastIntensityWidth = -1;
   private lastIntensityColor: Color | null = null;
   private lastAmpWidth = -1;
@@ -295,70 +325,18 @@ export class ArenaHud {
     });
     scene.add(this.weaponLabel);
 
-    // Owned Power-Ups / Encore Perks List (Top-Left, below weapon readout; hidden until earned)
-    this.ownedPerksHeader = createUiLabel({
-      text: "POWER-UPS",
-      pos: vec(48, 108),
-      z: 51,
-      size: 12,
-      bold: true,
-      color: COLOR_MUTED,
-      baseAlign: BaseAlign.Middle,
-    });
-    this.ownedPerksHeader.graphics.isVisible = false;
-    scene.add(this.ownedPerksHeader);
-
+    // Owned Power-Up Icons (compact horizontal row below weapon readout; hidden until earned)
     for (let i = 0; i < ENCORE_PERKS.length; i += 1) {
-      const badgeActor = new Actor({
-        pos: vec(OWNED_PERK_BADGE_X, OWNED_PERK_START_Y + i * OWNED_PERK_ROW_STEP),
-        width: OWNED_PERK_BADGE_WIDTH,
-        height: OWNED_PERK_BADGE_HEIGHT,
-        z: 50,
+      const iconActor = new Actor({
+        name: `owned-perk-icon-${String(i)}`,
+        pos: vec(OWNED_PERK_ICON_START_X + i * OWNED_PERK_ICON_STEP, OWNED_PERK_ICON_Y),
+        width: OWNED_PERK_ICON_SIZE,
+        height: OWNED_PERK_ICON_SIZE,
+        z: 51,
       });
-      const badgeBox = new Rectangle({
-        width: OWNED_PERK_BADGE_WIDTH,
-        height: OWNED_PERK_BADGE_HEIGHT,
-        color: COLOR_PERK_CHIP_BG,
-        strokeColor: COLOR_BAR_BORDER,
-        lineWidth: 1.5,
-      });
-      badgeActor.graphics.use(badgeBox);
-      badgeActor.graphics.isVisible = false;
-
-      const accentRect = new Rectangle({
-        width: 4,
-        height: OWNED_PERK_BADGE_HEIGHT - 2,
-        color: COLOR_SCORE,
-      });
-      const accentBar = new Actor({
-        pos: vec(-OWNED_PERK_BADGE_WIDTH / 2 + 3, 0),
-        z: 1,
-      });
-      accentBar.graphics.use(accentRect);
-      accentBar.graphics.isVisible = false;
-      badgeActor.addChild(accentBar);
-
-      const badgeLabel = createUiLabel({
-        text: "",
-        pos: vec(-OWNED_PERK_BADGE_WIDTH / 2 + 12, 0),
-        z: 1,
-        size: 12,
-        bold: true,
-        color: COLOR_SCORE,
-        textAlign: TextAlign.Left,
-        baseAlign: BaseAlign.Middle,
-      });
-      badgeLabel.graphics.isVisible = false;
-      badgeActor.addChild(badgeLabel);
-
-      this.ownedPerkBadges.push({
-        actor: badgeActor,
-        box: badgeBox,
-        accentBar,
-        accentRect,
-        label: badgeLabel,
-      });
-      scene.add(badgeActor);
+      iconActor.graphics.isVisible = false;
+      this.ownedPerkIcons.push(iconActor);
+      scene.add(iconActor);
     }
 
     // Wave, Shred Intensity & Amp Blast Meter (Top-Center)
@@ -472,17 +450,94 @@ export class ArenaHud {
     });
     scene.add(this.bestLabel);
 
-    this.comboLabel = createUiLabel({
-      text: "",
-      pos: vec(ARENA_WIDTH - 30, 70),
-      z: 51,
-      size: 18,
+    // Prominent Arcade Score Multiplier & Combo Decay Badge (Upper Center-Right, beside Wave/Intensity)
+    this.comboBadgeActor = new Actor({
+      name: "combo-multiplier-badge",
+      pos: vec(COMBO_BADGE_X, COMBO_BADGE_Y),
+      width: COMBO_BADGE_WIDTH,
+      height: COMBO_BADGE_HEIGHT,
+      z: 50,
+    });
+    this.comboBadgeBox = new Rectangle({
+      width: COMBO_BADGE_WIDTH,
+      height: COMBO_BADGE_HEIGHT,
+      color: COLOR_COMBO_BG,
+      strokeColor: COLOR_COMBO_2X,
+      lineWidth: 2.5,
+    });
+    this.comboBadgeActor.graphics.use(this.comboBadgeBox);
+    this.comboBadgeActor.graphics.isVisible = false;
+
+    this.comboMultLabel = createUiLabel({
+      text: "2x",
+      pos: vec(-46, -4),
+      z: 1,
+      size: 32,
       bold: true,
-      color: COLOR_COMBO,
-      textAlign: TextAlign.Right,
+      color: COLOR_COMBO_2X,
+      textAlign: TextAlign.Center,
       baseAlign: BaseAlign.Middle,
     });
-    scene.add(this.comboLabel);
+    this.comboMultLabel.graphics.isVisible = false;
+    this.comboBadgeActor.addChild(this.comboMultLabel);
+
+    this.comboRankLabel = createUiLabel({
+      text: "AMPED",
+      pos: vec(26, -11),
+      z: 1,
+      size: 12,
+      bold: true,
+      color: Color.White,
+      textAlign: TextAlign.Center,
+      baseAlign: BaseAlign.Middle,
+    });
+    this.comboRankLabel.graphics.isVisible = false;
+    this.comboBadgeActor.addChild(this.comboRankLabel);
+
+    this.comboStreakLabel = createUiLabel({
+      text: "",
+      pos: vec(26, 6),
+      z: 1,
+      size: 12,
+      bold: true,
+      color: COLOR_HINT,
+      textAlign: TextAlign.Center,
+      baseAlign: BaseAlign.Middle,
+    });
+    this.comboStreakLabel.graphics.isVisible = false;
+    this.comboBadgeActor.addChild(this.comboStreakLabel);
+
+    this.comboTimerBgActor = new Actor({
+      pos: vec(0, 20),
+      width: COMBO_TIMER_BAR_WIDTH,
+      height: COMBO_TIMER_BAR_HEIGHT,
+      z: 1,
+    });
+    this.comboTimerBgActor.graphics.use(
+      new Rectangle({
+        width: COMBO_TIMER_BAR_WIDTH,
+        height: COMBO_TIMER_BAR_HEIGHT,
+        color: COLOR_BAR_BG,
+      }),
+    );
+    this.comboTimerBgActor.graphics.isVisible = false;
+    this.comboBadgeActor.addChild(this.comboTimerBgActor);
+
+    this.comboTimerFill = new Rectangle({
+      width: COMBO_TIMER_BAR_WIDTH,
+      height: COMBO_TIMER_BAR_HEIGHT,
+      color: COLOR_COMBO_2X,
+    });
+    this.comboTimerFillActor = new Actor({
+      pos: vec(-COMBO_TIMER_BAR_WIDTH / 2, 20),
+      anchor: vec(0, 0.5),
+      z: 2,
+    });
+    this.comboTimerFillActor.graphics.use(this.comboTimerFill);
+    this.comboTimerFillActor.graphics.isVisible = false;
+    this.comboBadgeActor.addChild(this.comboTimerFillActor);
+
+    scene.add(this.comboBadgeActor);
 
     // Boss HP Bar (Bottom-Center — hidden unless Boss is active)
     this.bossBarBg = new Actor({
@@ -638,11 +693,20 @@ export class ArenaHud {
       cardActor.graphics.use(cardBox);
       cardActor.graphics.isVisible = false;
 
+      const cardIcon = new Actor({
+        pos: vec(0, -42),
+        width: PERK_CARD_ICON_SIZE,
+        height: PERK_CARD_ICON_SIZE,
+        z: 1,
+      });
+      cardIcon.graphics.isVisible = false;
+      cardActor.addChild(cardIcon);
+
       const cardTitle = createUiLabel({
         text: "",
-        pos: vec(0, -32),
-        z: 93,
-        size: 22,
+        pos: vec(0, 6),
+        z: 1,
+        size: 21,
         bold: true,
         color: COLOR_SCORE,
         textAlign: TextAlign.Center,
@@ -653,9 +717,9 @@ export class ArenaHud {
 
       const cardSub = createUiLabel({
         text: "",
-        pos: vec(0, 18),
-        z: 93,
-        size: 16,
+        pos: vec(0, 42),
+        z: 1,
+        size: 15,
         color: Color.White,
         textAlign: TextAlign.Center,
         baseAlign: BaseAlign.Middle,
@@ -687,6 +751,7 @@ export class ArenaHud {
       this.perkCards.push({
         actor: cardActor,
         box: cardBox,
+        icon: cardIcon,
         title: cardTitle,
         subtitle: cardSub,
       });
@@ -904,28 +969,20 @@ export class ArenaHud {
       this.weaponLabel.color = weaponColor;
     }
 
-    // Owned Power-Ups (Top-Left)
+    // Owned Power-Up Icons (Top-Left compact horizontal row)
     const ownedPerksList = Array.from(state.ownedPerks);
     const ownedPerksSig = ownedPerksList.join(",");
     if (ownedPerksSig !== this.lastOwnedPerksSignature) {
       this.lastOwnedPerksSignature = ownedPerksSig;
-      this.ownedPerksHeader.graphics.isVisible = ownedPerksList.length > 0;
-      for (let i = 0; i < this.ownedPerkBadges.length; i += 1) {
-        const badge = this.ownedPerkBadges[i];
-        if (!badge) continue;
+      for (let i = 0; i < this.ownedPerkIcons.length; i += 1) {
+        const iconActor = this.ownedPerkIcons[i];
+        if (!iconActor) continue;
         const perkId = ownedPerksList[i];
         const show = perkId !== undefined;
-        badge.actor.graphics.isVisible = show;
-        badge.accentBar.graphics.isVisible = show;
-        badge.label.graphics.isVisible = show;
         if (show) {
-          const def = getPerkDefinition(perkId);
-          const accentColor = PERK_ACCENT_COLORS[def.id];
-          badge.box.strokeColor = accentColor;
-          badge.accentRect.color = accentColor;
-          badge.label.text = def.title;
-          badge.label.color = accentColor;
+          iconActor.graphics.use(getPerkIconGraphic(perkId, OWNED_PERK_ICON_SIZE));
         }
+        iconActor.graphics.isVisible = show;
       }
     }
 
@@ -943,11 +1000,75 @@ export class ArenaHud {
       this.bestLabel.text = `BEST ${String(state.bestScore)} `;
     }
 
-    const comboText =
-      state.combo >= 2 ? `${String(state.comboMultiplier)}x COMBO (${String(state.combo)}) ` : "";
-    if (comboText !== this.lastComboText) {
-      this.lastComboText = comboText;
-      this.comboLabel.text = comboText;
+    // Prominent Arcade Multiplier & Combo Decay Badge sync
+    const showCombo = state.combo >= 2 || state.comboMultiplier >= 2;
+    if (showCombo !== this.lastComboVisible) {
+      this.lastComboVisible = showCombo;
+      this.comboBadgeActor.graphics.isVisible = showCombo;
+      this.comboMultLabel.graphics.isVisible = showCombo;
+      this.comboRankLabel.graphics.isVisible = showCombo;
+      this.comboStreakLabel.graphics.isVisible = showCombo;
+      this.comboTimerBgActor.graphics.isVisible = showCombo;
+      this.comboTimerFillActor.graphics.isVisible = showCombo;
+    }
+
+    if (showCombo) {
+      const mult = state.comboMultiplier;
+      const tierInfo = getComboTierInfo(mult);
+      const tierColor = getComboTierColor(mult);
+      const bgColor = mult >= 6 ? COLOR_COMBO_BG_HOT : COLOR_COMBO_BG;
+      const borderWidth = mult >= 6 ? 3.5 : mult >= 4 ? 3 : 2.5;
+      const multText = `${String(mult)}x`;
+      const rankText = state.combo < 2 && state.isOverdrive ? "OVERDRIVE" : tierInfo.rank;
+      const streakText = state.combo >= 2 ? `${String(state.combo)} HITS` : "2x BOOST";
+      const timerRatio =
+        state.comboTimerSec > 0
+          ? Math.max(0, Math.min(1, state.comboTimerSec / COMBO_DECAY_SEC))
+          : state.isOverdrive
+            ? 1
+            : 0;
+      const timerWidth = Math.max(2, Math.round(COMBO_TIMER_BAR_WIDTH * timerRatio));
+
+      if (multText !== this.lastComboMultText) {
+        this.lastComboMultText = multText;
+        this.comboMultLabel.text = multText;
+      }
+      if (rankText !== this.lastComboRankText) {
+        this.lastComboRankText = rankText;
+        this.comboRankLabel.text = rankText;
+      }
+      if (streakText !== this.lastComboStreakText) {
+        this.lastComboStreakText = streakText;
+        this.comboStreakLabel.text = streakText;
+      }
+      if (tierColor !== this.lastComboColor) {
+        this.lastComboColor = tierColor;
+        this.comboBadgeBox.strokeColor = tierColor;
+        this.comboMultLabel.color = tierColor;
+        this.comboRankLabel.color = tierColor;
+        this.comboTimerFill.color = tierColor;
+      }
+      if (bgColor !== this.lastComboBgColor) {
+        this.lastComboBgColor = bgColor;
+        this.comboBadgeBox.color = bgColor;
+      }
+      if (borderWidth !== this.lastComboBorderWidth) {
+        this.lastComboBorderWidth = borderWidth;
+        this.comboBadgeBox.lineWidth = borderWidth;
+      }
+      if (timerWidth !== this.lastComboTimerWidth) {
+        this.lastComboTimerWidth = timerWidth;
+        this.comboTimerFill.width = timerWidth;
+      }
+
+      const popRatio = Math.min(1, state.comboPopTimerSec / 0.4);
+      const beatPulse =
+        mult >= 4 ? Math.max(0, 1 - Math.min(state.beatPhase, 1 - state.beatPhase) * 6) : 0;
+      const targetScale = Math.round((1 + popRatio * 0.28 + beatPulse * 0.05) * 1000) / 1000;
+      if (targetScale !== this.lastComboScale) {
+        this.lastComboScale = targetScale;
+        this.comboBadgeActor.scale = vec(targetScale, targetScale);
+      }
     }
 
     const intensityWidth = Math.max(2, Math.round(INTENSITY_BAR_WIDTH * state.intensity));
@@ -1097,6 +1218,7 @@ export class ArenaHud {
       const def = choices[i];
       const show = visible && def !== undefined;
       card.actor.graphics.isVisible = show;
+      card.icon.graphics.isVisible = show;
       card.title.graphics.isVisible = show;
       card.subtitle.graphics.isVisible = show;
       if (show) {
@@ -1107,6 +1229,7 @@ export class ArenaHud {
         card.box.strokeColor = focused ? COLOR_PERK_BORDER_FOCUSED : COLOR_PERK_BORDER;
         card.box.lineWidth = focused ? 5 : 2.5;
         card.actor.scale = focused ? vec(1.04, 1.04) : vec(1, 1);
+        card.icon.graphics.use(getPerkIconGraphic(def.id, PERK_CARD_ICON_SIZE));
         card.title.text = def.title;
         card.title.color = PERK_ACCENT_COLORS[def.id];
         card.subtitle.text = def.subtitle;

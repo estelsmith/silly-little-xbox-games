@@ -21,7 +21,8 @@ import { createEnemyEntity } from "../entities/enemyEntity.ts";
 import { createFloatingTextEntity } from "../entities/floatingTextEntity.ts";
 import { createPlayerEntity } from "../entities/playerEntity.ts";
 import { createStageOverlayEntity } from "../entities/stageOverlayEntity.ts";
-import { MatchState } from "../state/matchState.ts";
+import { createShockwaveRingEntity } from "../entities/vfxEntity.ts";
+import { getComboTierInfo, MatchState } from "../state/matchState.ts";
 import { rollEncorePerkChoices, type EncorePerkDefinition } from "../state/perks.ts";
 import { CombatSystem } from "../systems/combatSystem.ts";
 import { EnemyAiSystem } from "../systems/enemyAiSystem.ts";
@@ -463,6 +464,38 @@ export class RiffAndReloadScene extends Scene {
       }
     } else if (snapshot.justPressed.pause) {
       this.setPaused(true);
+    }
+
+    if (
+      this.player &&
+      !this.state.isPaused &&
+      !this.state.isGameOver &&
+      !this.state.isChoosingPerk
+    ) {
+      const tierUp = this.state.consumeTierUpMultiplier();
+      if (tierUp !== null) {
+        const tierInfo = getComboTierInfo(tierUp);
+        this.add(
+          createFloatingTextEntity(
+            this.player.pos.x,
+            this.player.pos.y - 38,
+            `${String(tierUp)}x ${tierInfo.rank}!`,
+            tierInfo.colorHex,
+            tierUp >= 6 ? 24 : 21,
+            1.05,
+          ),
+        );
+        this.add(
+          createShockwaveRingEntity(
+            this.player.pos.x,
+            this.player.pos.y,
+            54 + tierUp * 4,
+            tierInfo.colorHex,
+            0.24,
+            2.5,
+          ),
+        );
+      }
     }
 
     if (this.player && this.hud) {

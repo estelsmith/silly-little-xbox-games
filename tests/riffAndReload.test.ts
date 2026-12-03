@@ -1,4 +1,4 @@
-import { Actor, Label, Scene, vec } from "excalibur";
+import { Actor, Scene, vec } from "excalibur";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { installCanvasMock } from "./helpers/canvasMock.ts";
 import { MetalAudioEngine } from "../src/games/riff-and-reload/audio/metalAudio.ts";
@@ -34,6 +34,7 @@ import {
   createShockwaveRingEntity,
 } from "../src/games/riff-and-reload/entities/vfxEntity.ts";
 import { ArenaHud } from "../src/games/riff-and-reload/scene/hud.ts";
+import { getPerkIconGraphic } from "../src/games/riff-and-reload/scene/perkIcons.ts";
 import { freezeActors, unfreezeActors } from "../src/games/riff-and-reload/scene/pauseFreeze.ts";
 import {
   loadHighScoreRecord,
@@ -43,6 +44,7 @@ import {
   buildWaveRoster,
   computeComboMultiplier,
   computeGrenadeBlinkRateHz,
+  getComboTierInfo,
   MatchState,
   pickEdgeSpawnPoint,
   rollPickupDrop,
@@ -884,30 +886,68 @@ describe("Riff & Reload ECS Systems", () => {
     spawner.onUpdate(16);
     expect(onOfferEncorePerk).not.toHaveBeenCalled();
 
-    // ArenaHud shows top-left POWER-UPS header & badges strictly for owned perks
+    // ArenaHud shows compact top-left perk icons strictly for owned perks (and caches icon graphics)
     const hudScene = new Scene();
     const hud = new ArenaHud(hudScene);
     const hudState = new MatchState();
     const weapon = new WeaponComponent();
 
     hud.sync(100, 100, weapon, hudState);
-    const findVisibleLabels = (): string[] =>
-      hudScene.actors
-        .flatMap((a) => [a, ...a.children])
-        .filter((a): a is Label => a instanceof Label && a.graphics.isVisible)
-        .map((l) => l.text);
+    const getVisibleOwnedPerkIcons = (): Actor[] =>
+      hudScene.actors.filter((a) => a.name.startsWith("owned-perk-icon-") && a.graphics.isVisible);
 
-    expect(findVisibleLabels()).not.toContain("POWER-UPS");
-    expect(findVisibleLabels()).not.toContain("CLUSTER BOMBS");
+    expect(getVisibleOwnedPerkIcons().length).toBe(0);
 
     hudState.ownedPerks.add("cluster_grenades");
     hudState.ownedPerks.add("ricochet_rounds");
     hud.sync(100, 100, weapon, hudState);
 
-    const visibleAfterPerks = findVisibleLabels();
-    expect(visibleAfterPerks).toContain("POWER-UPS");
-    expect(visibleAfterPerks).toContain("CLUSTER BOMBS");
-    expect(visibleAfterPerks).toContain("RICOCHET ROUNDS");
-    expect(visibleAfterPerks).not.toContain("VAMPIRIC RIFF");
+    const visibleAfterPerks = getVisibleOwnedPerkIcons();
+    expect(visibleAfterPerks.length).toBe(2);
+    expect(visibleAfterPerks[0]?.graphics.current).toBe(getPerkIconGraphic("cluster_grenades", 28));
+    expect(visibleAfterPerks[1]?.graphics.current).toBe(getPerkIconGraphic("ricochet_rounds", 28));
+    // All 8 perks have cached distinct icon graphics
+    const cachedIcons = new Set(allIds.map((id) => getPerkIconGraphic(id, 28)));
+    expect(cachedIcons.size).toBe(allIds.length);
+  });
+
+  it("tracks combo tier-up pop announcements and updates the prominent multiplier HUD badge", () => {
+    expect(getComboTierInfo(1).rank).toBe("STREAK");
+    expect(getComboTierInfo(2).rank).toBe("AMPED");
+    expect(getComboTierInfo(4).rank).toBe("SHREDDING");
+    expect(getComboTierInfo(6).rank).toBe("FACE MELTER");
+    expect(getComboTierInfo(8).rank).toBe("METAL GOD");
+
+    const state = new MatchState();
+    // Kills 1 & 2 stay at 1x
+    expect(state.registerKill(100).tierUpMultiplier).toBeNull();
+    expect(state.registerKill(100).tierUpMultiplier).toBeNull();
+    expect(state.consumeTierUpMultiplier()).toBeNull();
+    // Kill 3 crosses into 2x tier and sets pop timer + pending announcement
+    expect(state.registerKill(100).tierUpMultiplier).toBe(2);
+    expect(state.consumeTierUpMultiplier()).toBe(2);
+    expect(state.consumeTierUpMultiplier()).toBeNull();
+    expect(state.comboPopTimerSec).toBeGreaterThan(0.2);
+
+    const hudScene = new Scene();
+    const hud = new ArenaHud(hudScene);
+    const weapon = new WeaponComponent();
+    const badge = hudScene.actors.find((a) => a.name === "combo-multiplier-badge");
+    expect(badge).toBeDefined();
+
+    // Visible and scaled up during pop animation at 2x
+    hud.sync(100, 100, weapon, state);
+    expect(badge?.graphics.isVisible).toBe(true);
+    expect(badge?.scale.x).toBeGreaterThan(1.05);
+
+    // Decays smoothly back to 1.0 scale, then hides when combo resets
+    state.tickCombo(0.5);
+    expect(state.comboPopTimerSec).toBe(0);
+    hud.sync(100, 100, weapon, state);
+    expect(badge?.scale.x).toBe(1);
+
+    state.resetCombo();
+    hud.sync(100, 100, weapon, state);
+    expect(badge?.graphics.isVisible).toBe(false);
   });
 });

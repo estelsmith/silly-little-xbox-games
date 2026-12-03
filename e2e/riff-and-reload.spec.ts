@@ -116,9 +116,15 @@ test.describe("Riff & Reload Visual Regression", () => {
       { timeout: 5_000 },
     );
 
-    // Verify owned perk appears in state and top-left HUD, and is excluded from future offers
-    const afterFirstPerk = await page.evaluate(() => window.__GAME_DEBUG__?.getState() ?? null);
+    // Verify owned perk appears in state and top-left HUD, and showcase a hot 6x multiplier badge
+    const afterFirstPerk = await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      if (!dbg) throw new Error("Debug bridge missing");
+      dbg.invoke("combo", 6);
+      return dbg.getState();
+    });
     expect(afterFirstPerk?.ownedPerks).toEqual(["ricochet_rounds"]);
+    expect(afterFirstPerk?.comboMultiplier).toBe(6);
     await waitForAnimationFrames(page, 3);
     await expect(page).toHaveScreenshot("06-riff-owned-perks.png");
 

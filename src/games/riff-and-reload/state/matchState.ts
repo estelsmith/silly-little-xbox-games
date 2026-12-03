@@ -18,6 +18,11 @@ export interface SpawnEdgePoint {
   readonly edge: "top" | "bottom" | "left" | "right";
 }
 
+export interface ComboTierInfo {
+  readonly rank: string;
+  readonly colorHex: string;
+}
+
 export function computeComboMultiplier(combo: number): number {
   if (combo >= 24) return 8;
   if (combo >= 16) return 6;
@@ -25,6 +30,15 @@ export function computeComboMultiplier(combo: number): number {
   if (combo >= 6) return 3;
   if (combo >= 3) return 2;
   return 1;
+}
+
+export function getComboTierInfo(multiplier: number): ComboTierInfo {
+  if (multiplier >= 8) return { rank: "METAL GOD", colorHex: "#e879f9" };
+  if (multiplier >= 6) return { rank: "FACE MELTER", colorHex: "#f43f5e" };
+  if (multiplier >= 4) return { rank: "SHREDDING", colorHex: "#f97316" };
+  if (multiplier >= 3) return { rank: "RIFFING", colorHex: "#fb923c" };
+  if (multiplier >= 2) return { rank: "AMPED", colorHex: "#fde047" };
+  return { rank: "STREAK", colorHex: "#38bdf8" };
 }
 
 export class MatchState {
@@ -37,6 +51,8 @@ export class MatchState {
   overdriveCharge = 0;
   combo = 0;
   comboTimerSec = 0;
+  comboPopTimerSec = 0;
+  private pendingTierUpMultiplier: number | null = null;
   killsSinceHeal = 0;
   hitstopTimerSec = 0;
   beatPhase = 0;
@@ -102,10 +118,22 @@ export class MatchState {
   ): {
     readonly pointsAwarded: number;
     readonly shouldVampHeal: boolean;
+    readonly tierUpMultiplier: number | null;
   } {
+    const prevMultiplier = this.comboMultiplier;
     const pointsAwarded = this.addScore(basePoints, true);
     this.combo += 1;
     this.comboTimerSec = COMBO_DECAY_SEC;
+    const nextMultiplier = this.comboMultiplier;
+    let tierUpMultiplier: number | null = null;
+    if (nextMultiplier > prevMultiplier) {
+      this.comboPopTimerSec = 0.4;
+      this.pendingTierUpMultiplier = nextMultiplier;
+      tierUpMultiplier = nextMultiplier;
+    } else {
+      this.comboPopTimerSec = Math.max(this.comboPopTimerSec, 0.2);
+    }
+
     if (grantOverdriveCharge) {
       const chargeStep = this.hasPerk("amp_surge") ? 0.11 : 0.08;
       this.addOverdriveCharge(chargeStep);
@@ -119,15 +147,26 @@ export class MatchState {
         shouldVampHeal = true;
       }
     }
-    return { pointsAwarded, shouldVampHeal };
+    return { pointsAwarded, shouldVampHeal, tierUpMultiplier };
+  }
+
+  consumeTierUpMultiplier(): number | null {
+    const value = this.pendingTierUpMultiplier;
+    this.pendingTierUpMultiplier = null;
+    return value;
   }
 
   resetCombo(): void {
     this.combo = 0;
     this.comboTimerSec = 0;
+    this.comboPopTimerSec = 0;
+    this.pendingTierUpMultiplier = null;
   }
 
   tickCombo(dtSec: number): void {
+    if (this.comboPopTimerSec > 0) {
+      this.comboPopTimerSec = Math.max(0, this.comboPopTimerSec - dtSec);
+    }
     if (this.comboTimerSec > 0) {
       this.comboTimerSec = Math.max(0, this.comboTimerSec - dtSec);
       if (this.comboTimerSec === 0) {
@@ -182,6 +221,8 @@ export class MatchState {
     this.overdriveCharge = 0;
     this.combo = 0;
     this.comboTimerSec = 0;
+    this.comboPopTimerSec = 0;
+    this.pendingTierUpMultiplier = null;
     this.killsSinceHeal = 0;
     this.hitstopTimerSec = 0;
     this.beatPhase = 0;
