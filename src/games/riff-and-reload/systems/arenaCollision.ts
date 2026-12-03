@@ -13,6 +13,7 @@ import {
   PLAYER_RADIUS,
   PYRO_BARREL_BLAST_DAMAGE,
   PYRO_BARREL_BLAST_RADIUS,
+  SCAVENGER_DROP_CHANCE_MULT,
 } from "../config.ts";
 import { createFloatingTextEntity } from "../entities/floatingTextEntity.ts";
 import { createHitParticleEntity } from "../entities/hitParticleEntity.ts";
@@ -134,7 +135,8 @@ export function resolveEnemyDeath(opts: EnemyDeathOptions): void {
     scene.camera.shake(16, 16, 320);
     opts.input?.rumble?.({ durationMs: 280, weakMagnitude: 1, strongMagnitude: 0.9 });
   } else {
-    const drop = rollPickupDrop();
+    const dropChanceMult = state.hasPerk("scavenger") ? SCAVENGER_DROP_CHANCE_MULT : 1;
+    const drop = rollPickupDrop(Math.random, dropChanceMult);
     if (drop) {
       scene.add(createPickupEntity(drop, enemy.pos.x, enemy.pos.y));
     }

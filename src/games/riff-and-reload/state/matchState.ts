@@ -277,8 +277,12 @@ export function computeGrenadeBlinkRateHz(remainingFuseSec: number, totalFuseSec
   return 3 + progress * progress * 15;
 }
 
-export function rollPickupDrop(rng: () => number = Math.random): PickupKind | null {
-  if (rng() >= PICKUP_DROP_CHANCE) {
+export function rollPickupDrop(
+  rng: () => number = Math.random,
+  dropChanceMultiplier = 1,
+): PickupKind | null {
+  const effectiveChance = Math.min(1, PICKUP_DROP_CHANCE * Math.max(0, dropChanceMultiplier));
+  if (rng() >= effectiveChance) {
     return null;
   }
   const roll = rng();

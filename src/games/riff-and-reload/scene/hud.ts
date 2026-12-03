@@ -56,6 +56,7 @@ const OWNED_PERK_ICON_SIZE = 28;
 const OWNED_PERK_ICON_START_X = 48 + OWNED_PERK_ICON_SIZE / 2;
 const OWNED_PERK_ICON_Y = 62;
 const OWNED_PERK_ICON_STEP = 34;
+const OWNED_PERK_ICONS_PER_ROW = 8;
 const LOADOUT_LEFT_X = 1008;
 const GRENADE_HUD_START_X = LOADOUT_LEFT_X + GRENADE_HUD_ICON_SIZE / 2;
 const GRENADE_HUD_Y = 592;
@@ -367,11 +368,16 @@ export class ArenaHud {
     });
     scene.add(this.hpText);
 
-    // Owned Power-Up Icons (Top-Left compact horizontal row below HP bar; hidden until earned)
+    // Owned Power-Up Icons (Top-Left compact rows wrapping every 8 perks; hidden until earned)
     for (let i = 0; i < ENCORE_PERKS.length; i += 1) {
+      const col = i % OWNED_PERK_ICONS_PER_ROW;
+      const row = Math.floor(i / OWNED_PERK_ICONS_PER_ROW);
       const iconActor = new Actor({
         name: `owned-perk-icon-${String(i)}`,
-        pos: vec(OWNED_PERK_ICON_START_X + i * OWNED_PERK_ICON_STEP, OWNED_PERK_ICON_Y),
+        pos: vec(
+          OWNED_PERK_ICON_START_X + col * OWNED_PERK_ICON_STEP,
+          OWNED_PERK_ICON_Y + row * OWNED_PERK_ICON_STEP,
+        ),
         width: OWNED_PERK_ICON_SIZE,
         height: OWNED_PERK_ICON_SIZE,
         z: 51,

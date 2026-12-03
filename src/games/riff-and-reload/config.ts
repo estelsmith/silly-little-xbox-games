@@ -32,6 +32,9 @@ export const ACTIVE_RELOAD_SWEET_END = 0.72;
 export const ACTIVE_RELOAD_JAM_PENALTY_SEC = 0.35;
 export const AMPED_DAMAGE_MULT = 1.35;
 export const STEADY_HANDS_RECOIL_MULT = 0.5;
+export const SCAVENGER_DROP_CHANCE_MULT = 2;
+export const QUICK_HANDS_RELOAD_MULT = 0.5;
+export const QUICK_HANDS_AUTO_PERFECT_CHANCE = 0.5;
 
 export const BEAT_DAMAGE_MULT = 1.15;
 export const BEAT_INTENSITY_BONUS = 0.04;
@@ -59,7 +62,7 @@ export const SPAWN_TELEGRAPH_SEC = 1.0;
 export const WAVE_BREATHER_SEC = 2.0;
 export const PERK_SELECT_LOCKOUT_SEC = 0.65;
 
-export const PICKUP_DROP_CHANCE = 0.24;
+export const PICKUP_DROP_CHANCE = 0.1;
 export const PICKUP_HEALTH_AMOUNT = 25;
 export const PICKUP_LIFETIME_SEC = 11;
 export const PICKUP_COLLECT_RADIUS = 30;

@@ -25,6 +25,9 @@ import {
   GRENADE_FUSE_SEC,
   MAX_GRENADES,
   MAX_HIT_PARTICLES,
+  PICKUP_DROP_CHANCE,
+  QUICK_HANDS_RELOAD_MULT,
+  SCAVENGER_DROP_CHANCE_MULT,
   STEADY_HANDS_RECOIL_MULT,
   WEAPON_STATS,
 } from "./config.ts";
@@ -152,9 +155,21 @@ describe("Riff & Reload MatchState & Helpers", () => {
     expect(late).toBeGreaterThan(mid);
   });
 
-  it("rolls pickup drops deterministically with injected rng", () => {
+  it("rolls pickup drops deterministically with 10% base chance and 20% with Scavenger", () => {
+    expect(PICKUP_DROP_CHANCE).toBe(0.1);
+    expect(rollPickupDrop(() => 0.15)).toBeNull();
     expect(rollPickupDrop(() => 0.9)).toBeNull();
+
+    // Scavenger doubles drop chance from 10% -> 20%
     let calls = 0;
+    const scavDrop = rollPickupDrop(() => {
+      calls += 1;
+      return calls === 1 ? 0.15 : 0.2;
+    }, SCAVENGER_DROP_CHANCE_MULT);
+    expect(scavDrop).toBe("health");
+    expect(rollPickupDrop(() => 0.25, SCAVENGER_DROP_CHANCE_MULT)).toBeNull();
+
+    calls = 0;
     const healthDrop = rollPickupDrop(() => {
       calls += 1;
       return calls === 1 ? 0.05 : 0.2;
@@ -1502,5 +1517,90 @@ describe("Riff & Reload ECS Systems", () => {
         gfx.rasterize();
       }
     }
+  });
+
+  it("wraps top-left owned perk icons onto a new row every 8 perks", () => {
+    const hudScene = new Scene();
+    const hud = new ArenaHud(hudScene);
+    const state = new MatchState();
+    const weapon = new WeaponComponent();
+
+    for (const perk of ENCORE_PERKS) {
+      state.ownedPerks.add(perk.id);
+    }
+    hud.sync(100, 100, weapon, state);
+
+    const icons = ENCORE_PERKS.map((_, i) =>
+      hudScene.actors.find((actor) => actor.name === `owned-perk-icon-${String(i)}`),
+    );
+    expect(icons.length).toBeGreaterThanOrEqual(11);
+
+    const row0Y = icons[0]?.pos.y ?? 0;
+    const col0X = icons[0]?.pos.x ?? 0;
+
+    // First 8 perks (0..7) stay on row 0 in ascending X
+    for (let i = 0; i < 8; i += 1) {
+      expect(icons[i]?.graphics.isVisible).toBe(true);
+      expect(icons[i]?.pos.y).toBe(row0Y);
+      if (i > 0) {
+        expect(icons[i]?.pos.x ?? 0).toBeGreaterThan(icons[i - 1]?.pos.x ?? 0);
+      }
+    }
+
+    // 9th perk (index 8) wraps cleanly onto row 1 directly underneath index 0
+    expect(icons[8]?.pos.x).toBe(col0X);
+    expect(icons[8]?.pos.y ?? 0).toBeGreaterThan(row0Y);
+    expect(icons[9]?.pos.y).toBe(icons[8]?.pos.y);
+    expect(icons[10]?.pos.y).toBe(icons[8]?.pos.y);
+  });
+
+  it("Quick Hands perk halves reload time, auto-perfects 50% of reloads, and cleanly reverts when removed", () => {
+    const weapon = new WeaponComponent();
+    weapon.consumeShot(false);
+    weapon.setQuickHandsPerk(true);
+    expect(weapon.startReload()).toBe(true);
+    expect(weapon.reloadDurationSec).toBeCloseTo(
+      WEAPON_STATS.pistol.reloadDurationSec * QUICK_HANDS_RELOAD_MULT,
+      5,
+    );
+
+    // Completing reload with rng < 0.5 triggers automatic Perfect Reload (amped mag)
+    const perfectTick = weapon.tick(weapon.reloadDurationSec + 0.01, () => 0.25);
+    expect(perfectTick).toBe("perfect");
+    expect(weapon.isAmped).toBe(true);
+    expect(weapon.currentAmmo).toBe(weapon.maxAmmo);
+
+    // Completing reload with rng >= 0.5 performs a standard reload
+    weapon.ampedRoundsRemaining = 0;
+    weapon.consumeShot(false);
+    weapon.startReload();
+    const normalTick = weapon.tick(weapon.reloadDurationSec + 0.01, () => 0.75);
+    expect(normalTick).toBe("complete");
+    expect(weapon.isAmped).toBe(false);
+
+    // Mistimed active reload saves as Perfect when rng < 0.5, jams when rng >= 0.5 (without double-rolling)
+    weapon.consumeShot(false);
+    weapon.startReload();
+    weapon.tick(0.02);
+    expect(weapon.attemptActiveReload(() => 0.2)).toBe("perfect");
+    expect(weapon.isAmped).toBe(true);
+
+    weapon.ampedRoundsRemaining = 0;
+    weapon.consumeShot(false);
+    weapon.startReload();
+    weapon.tick(0.02);
+    expect(weapon.attemptActiveReload(() => 0.8)).toBe("jam");
+    expect(weapon.reloadJammed).toBe(true);
+    // Jammed reload finishing does NOT get a second auto-perfect roll even if rng < 0.5
+    expect(weapon.tick(weapon.reloadDurationSec + 1, () => 0.1)).toBe("complete");
+    expect(weapon.isAmped).toBe(false);
+
+    // Reverting Quick Hands restores full base reload duration and disables auto-perfect
+    weapon.setQuickHandsPerk(false);
+    weapon.consumeShot(false);
+    weapon.startReload();
+    expect(weapon.reloadDurationSec).toBeCloseTo(WEAPON_STATS.pistol.reloadDurationSec, 5);
+    expect(weapon.tick(weapon.reloadDurationSec + 0.01, () => 0.01)).toBe("complete");
+    expect(weapon.isAmped).toBe(false);
   });
 });

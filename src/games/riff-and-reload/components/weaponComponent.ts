@@ -11,6 +11,8 @@ import {
   GAMEPAD_RETICLE_DISTANCE,
   MAX_GRENADES,
   OVERDRIVE_FIRE_RATE_MULT,
+  QUICK_HANDS_AUTO_PERFECT_CHANCE,
+  QUICK_HANDS_RELOAD_MULT,
   STEADY_HANDS_RECOIL_MULT,
   WEAPON_STATS,
   type WeaponId,
@@ -18,6 +20,7 @@ import {
 } from "../config.ts";
 
 export type ActiveReloadResult = "none" | "perfect" | "jam";
+export type ReloadTickResult = "none" | "complete" | "perfect";
 
 export class WeaponComponent extends Component {
   aimAngle = 0;
@@ -33,6 +36,8 @@ export class WeaponComponent extends Component {
   private readonly ammoByWeapon: Record<WeaponId, number>;
   magMultiplier = 1;
   recoilMultiplier = 1;
+  reloadDurationMultiplier = 1;
+  autoPerfectReloadChance = 0;
   wideReloadWindow = false;
 
   // Active Reload state
@@ -151,17 +156,20 @@ export class WeaponComponent extends Component {
     }
     this.isReloading = true;
     this.reloadElapsedSec = 0;
-    this.reloadDurationSec = this.stats.reloadDurationSec;
+    this.reloadDurationSec = this.stats.reloadDurationSec * this.reloadDurationMultiplier;
     this.reloadJammed = false;
     return true;
   }
 
-  attemptActiveReload(): ActiveReloadResult {
+  attemptActiveReload(rng: () => number = Math.random): ActiveReloadResult {
     if (!this.isReloading || this.reloadJammed) {
       return "none";
     }
     const progress = this.reloadProgress;
-    if (progress >= this.reloadSweetStart && progress <= this.reloadSweetEnd) {
+    const inSweetSpot = progress >= this.reloadSweetStart && progress <= this.reloadSweetEnd;
+    const autoPerfect =
+      !inSweetSpot && this.autoPerfectReloadChance > 0 && rng() < this.autoPerfectReloadChance;
+    if (inSweetSpot || autoPerfect) {
       // Perfect Power-Chord Reload!
       this.isReloading = false;
       this.reloadElapsedSec = 0;
@@ -245,6 +253,18 @@ export class WeaponComponent extends Component {
     this.recoilMultiplier = enabled ? STEADY_HANDS_RECOIL_MULT : 1;
   }
 
+  setQuickHandsPerk(enabled: boolean): void {
+    this.reloadDurationMultiplier = enabled ? QUICK_HANDS_RELOAD_MULT : 1;
+    this.autoPerfectReloadChance = enabled ? QUICK_HANDS_AUTO_PERFECT_CHANCE : 0;
+    if (this.isReloading) {
+      const progress = this.reloadProgress;
+      this.reloadDurationSec =
+        this.stats.reloadDurationSec * this.reloadDurationMultiplier +
+        (this.reloadJammed ? ACTIVE_RELOAD_JAM_PENALTY_SEC : 0);
+      this.reloadElapsedSec = progress * this.reloadDurationSec;
+    }
+  }
+
   startDash(dirX: number, dirY: number): boolean {
     if (!this.canDash) {
       return false;
@@ -286,9 +306,10 @@ export class WeaponComponent extends Component {
 
   /**
    * Advances cooldowns, recoil recovery, dash, and active reload.
-   * Returns true if a normal reload completed on this tick.
+   * Returns "complete" on a normal reload finish, "perfect" when Quick Hands auto-perfects,
+   * or "none" otherwise.
    */
-  tick(dtSec: number): boolean {
+  tick(dtSec: number, rng: () => number = Math.random): ReloadTickResult {
     if (this.fireCooldownSec > 0) {
       this.fireCooldownSec = Math.max(0, this.fireCooldownSec - dtSec);
     }
@@ -304,13 +325,22 @@ export class WeaponComponent extends Component {
     if (this.isReloading) {
       this.reloadElapsedSec += dtSec;
       if (this.reloadElapsedSec >= this.reloadDurationSec) {
+        const autoPerfect =
+          !this.reloadJammed &&
+          this.autoPerfectReloadChance > 0 &&
+          rng() < this.autoPerfectReloadChance;
         this.isReloading = false;
         this.reloadElapsedSec = 0;
         this.reloadJammed = false;
         this.ammoByWeapon[this.weaponId] = this.maxAmmo;
-        return true;
+        if (autoPerfect) {
+          this.ampedRoundsRemaining = this.maxAmmo;
+          this.fireCooldownSec = 0;
+          return "perfect";
+        }
+        return "complete";
       }
     }
-    return false;
+    return "none";
   }
 }

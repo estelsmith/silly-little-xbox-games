@@ -211,6 +211,119 @@ function drawPerkGlyph(
       ctx.fill();
       break;
     }
+
+    case "scavenger": {
+      // Guy leaning over & digging inside a ribbed metal trash can with loot glint
+      // Metal trash can body on the right
+      ctx.fillStyle = "#64748b";
+      ctx.beginPath();
+      ctx.moveTo(cx - 0.5 * s, cy - 1.2 * s);
+      ctx.lineTo(cx + 8.0 * s, cy - 1.2 * s);
+      ctx.lineTo(cx + 7.1 * s, cy + 8.6 * s);
+      ctx.lineTo(cx + 0.4 * s, cy + 8.6 * s);
+      ctx.closePath();
+      ctx.fill();
+
+      // Can rim + vertical corrugation ribs
+      ctx.strokeStyle = "#cbd5e1";
+      ctx.lineWidth = 1.6 * s;
+      ctx.beginPath();
+      ctx.moveTo(cx - 1.2 * s, cy - 1.2 * s);
+      ctx.lineTo(cx + 8.6 * s, cy - 1.2 * s);
+      ctx.stroke();
+
+      ctx.strokeStyle = "#334155";
+      ctx.lineWidth = 1.1 * s;
+      ctx.beginPath();
+      ctx.moveTo(cx + 2.4 * s, cy + 0.6 * s);
+      ctx.lineTo(cx + 2.7 * s, cy + 7.4 * s);
+      ctx.moveTo(cx + 5.2 * s, cy + 0.6 * s);
+      ctx.lineTo(cx + 4.9 * s, cy + 7.4 * s);
+      ctx.stroke();
+
+      // Flipped-open lid leaning on the far right rim
+      ctx.strokeStyle = "#cbd5e1";
+      ctx.lineWidth = 1.6 * s;
+      ctx.beginPath();
+      ctx.moveTo(cx + 7.6 * s, cy - 1.4 * s);
+      ctx.lineTo(cx + 9.2 * s, cy - 6.8 * s);
+      ctx.stroke();
+
+      // Little scavenger figure on the left, leaning forward reaching into the can
+      ctx.fillStyle = accentHex;
+      ctx.beginPath();
+      ctx.arc(cx - 3.6 * s, cy - 5.4 * s, 2.3 * s, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = accentHex;
+      ctx.lineWidth = 2.2 * s;
+      ctx.beginPath();
+      // Leaning torso
+      ctx.moveTo(cx - 6.2 * s, cy + 3.0 * s);
+      ctx.lineTo(cx - 3.2 * s, cy - 2.6 * s);
+      // Reaching arm diving down into the can
+      ctx.moveTo(cx - 3.2 * s, cy - 2.6 * s);
+      ctx.lineTo(cx + 1.8 * s, cy - 3.2 * s);
+      ctx.lineTo(cx + 3.4 * s, cy + 1.4 * s);
+      // Legs planted beside the can
+      ctx.moveTo(cx - 6.2 * s, cy + 3.0 * s);
+      ctx.lineTo(cx - 8.2 * s, cy + 8.4 * s);
+      ctx.moveTo(cx - 6.2 * s, cy + 3.0 * s);
+      ctx.lineTo(cx - 3.6 * s, cy + 8.4 * s);
+      ctx.stroke();
+
+      // Bright loot sparkle popping out of the can
+      ctx.fillStyle = "#fef08a";
+      ctx.beginPath();
+      ctx.arc(cx + 4.4 * s, cy - 5.4 * s, 1.5 * s, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+
+    case "quick_hands": {
+      // Stylized hand in swift forward motion with crisp speed streaks trailing behind
+      // Trailing motion streaks on the left
+      ctx.strokeStyle = "#fbcfe8";
+      ctx.lineWidth = 1.6 * s;
+      ctx.beginPath();
+      ctx.moveTo(cx - 9.2 * s, cy - 4.4 * s);
+      ctx.lineTo(cx - 3.6 * s, cy - 4.4 * s);
+      ctx.moveTo(cx - 8.0 * s, cy - 0.6 * s);
+      ctx.lineTo(cx - 4.2 * s, cy - 0.6 * s);
+      ctx.moveTo(cx - 9.0 * s, cy + 3.2 * s);
+      ctx.lineTo(cx - 3.2 * s, cy + 3.2 * s);
+      ctx.stroke();
+
+      // Palm silhouette angled forward
+      ctx.fillStyle = accentHex;
+      traceRoundedRect(ctx, cx - 2.8 * s, cy - 2.4 * s, 6.2 * s, 7.2 * s, 2.0 * s);
+      ctx.fill();
+
+      // Swift extended fingers & thumb sweeping right
+      ctx.strokeStyle = accentHex;
+      ctx.lineWidth = 2.0 * s;
+      ctx.beginPath();
+      // Thumb sweeping up-right
+      ctx.moveTo(cx - 0.6 * s, cy - 2.0 * s);
+      ctx.lineTo(cx + 2.4 * s, cy - 6.4 * s);
+      // Three forward-sweeping fingers
+      ctx.moveTo(cx + 2.8 * s, cy - 1.8 * s);
+      ctx.lineTo(cx + 8.6 * s, cy - 3.0 * s);
+      ctx.moveTo(cx + 3.0 * s, cy + 0.8 * s);
+      ctx.lineTo(cx + 9.0 * s, cy + 0.2 * s);
+      ctx.moveTo(cx + 2.6 * s, cy + 3.4 * s);
+      ctx.lineTo(cx + 7.6 * s, cy + 3.4 * s);
+      ctx.stroke();
+
+      // Bright wrist cuff accent
+      ctx.strokeStyle = "#ffffff";
+      ctx.lineWidth = 1.4 * s;
+      ctx.beginPath();
+      ctx.moveTo(cx - 2.4 * s, cy - 1.4 * s);
+      ctx.lineTo(cx - 2.4 * s, cy + 3.8 * s);
+      ctx.stroke();
+      break;
+    }
   }
 
   ctx.restore();

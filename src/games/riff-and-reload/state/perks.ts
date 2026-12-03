@@ -7,7 +7,9 @@ export type EncorePerkId =
   | "mega_blast"
   | "amp_surge"
   | "heavy_metal_jacket"
-  | "steady_hands";
+  | "steady_hands"
+  | "scavenger"
+  | "quick_hands";
 
 export interface EncorePerkDefinition {
   readonly id: EncorePerkId;
@@ -70,6 +72,18 @@ const ENCORE_PERKS_BY_ID: Readonly<Record<EncorePerkId, EncorePerkDefinition>> =
     title: "STEADY HANDS",
     subtitle: "-50% weapon recoil & tighter spread",
     accentHex: "#2dd4bf",
+  },
+  scavenger: {
+    id: "scavenger",
+    title: "SCAVENGER",
+    subtitle: "+100% pickup drop chance (10% → 20%)",
+    accentHex: "#84cc16",
+  },
+  quick_hands: {
+    id: "quick_hands",
+    title: "QUICK HANDS",
+    subtitle: "-50% reload time & 50% auto Perfect Reload",
+    accentHex: "#ec4899",
   },
 };
 

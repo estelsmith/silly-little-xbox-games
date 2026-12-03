@@ -171,7 +171,7 @@ test.describe("Riff & Reload Visual Regression", () => {
     await page.locator('#game-debug-panel [data-debug-control-id="perks:all"]').click();
     expect(
       await page.evaluate(() => (window.__GAME_DEBUG__?.getState()?.ownedPerks as string[]).length),
-    ).toBe(9);
+    ).toBe(11);
 
     await page.locator('#game-debug-panel [data-debug-control-id="perks:clear"]').click();
     expect(await page.evaluate(() => window.__GAME_DEBUG__?.getState()?.ownedPerks ?? [])).toEqual(
@@ -285,8 +285,8 @@ test.describe("Riff & Reload Visual Regression", () => {
     expect(afterRetry?.hp).toBe(100);
     expect(afterRetry?.ownedPerks).toEqual([]);
 
-    // Exhaust all 9 Encore Perks, then verify the selector stops opening once none remain
-    for (let i = 0; i < 9; i += 1) {
+    // Exhaust all 11 Encore Perks, then verify the selector stops opening once none remain
+    for (let i = 0; i < 11; i += 1) {
       const opened = await page.evaluate(() => {
         const dbg = window.__GAME_DEBUG__;
         if (!dbg) throw new Error("Debug bridge missing");
@@ -308,7 +308,7 @@ test.describe("Riff & Reload Visual Regression", () => {
       return dbg.getState();
     });
     expect(afterAllPerks?.isChoosingPerk).toBe(false);
-    expect((afterAllPerks?.ownedPerks as string[]).length).toBe(9);
+    expect((afterAllPerks?.ownedPerks as string[]).length).toBe(11);
 
     await page.evaluate(() => {
       window.__GAME_DEBUG__?.invoke("togglePause");

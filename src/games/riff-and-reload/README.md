@@ -73,7 +73,7 @@ Every weapon uses a finite magazine. Reloading starts automatically when empty o
 
 ## Encore Upgrade Perks
 
-After clearing every 2nd wave (Waves 2, 4, 6, …), gameplay pauses to present up to **3 unowned Encore Upgrade cards** (navigate with Left/Right or hover, and confirm with `A`/`Enter`/Click). Owned power-ups display as a compact row of matching **top-left HUD icons**, already-owned perks are never offered again, and the selector stops appearing once all 9 perks have been collected. A brief `0.65s` input grace lockout prevents accidental mid-combat button presses from picking a card before you can read it:
+After clearing every 2nd wave (Waves 2, 4, 6, …), gameplay pauses to present up to **3 unowned Encore Upgrade cards** (navigate with Left/Right or hover, and confirm with `A`/`Enter`/Click). Owned power-ups display as compact rows of matching **top-left HUD icons** (wrapping every 8 perks), already-owned perks are never offered again, and the selector stops appearing once all 11 perks have been collected. A brief `0.65s` input grace lockout prevents accidental mid-combat button presses from picking a card before you can read it:
 
 | Perk                | Effect                                                                       |
 | :------------------ | :--------------------------------------------------------------------------- |
@@ -86,6 +86,8 @@ After clearing every 2nd wave (Waves 2, 4, 6, …), gameplay pauses to present u
 | **Amp Surge**       | `+35%` faster Amp Shockwave charge & `+32%` larger blast radius              |
 | **Metal Jacket**    | `+25` Max HP & instant `+35 HP` heal                                         |
 | **Steady Hands**    | `-50%` weapon recoil & tighter sustained spread                              |
+| **Scavenger**       | `+100%` pickup drop chance (`10%` → `20%`)                                   |
+| **Quick Hands**     | `-50%` reload time & `50%` chance to always trigger a Perfect Reload         |
 
 ---
 
@@ -105,7 +107,7 @@ After clearing every 2nd wave (Waves 2, 4, 6, …), gameplay pauses to present u
 
 - **4×12 Amp Pillars (4 corners):** Solid speaker cabinets that block enemy/player bullets (and bounce Ricochet rounds) for tactical cover.
 - **Explosive Pyro Barrels:** Respawn up to 3 active per wave. Shooting or blasting them triggers a `160 px` / `140` damage chain explosion with scorch marks and micro-hitstop.
-- **Pickups (24% drop chance):** **Health** (`+25 HP`), **Grenade** (`+1`), and **Weapon Crate** (unlocks the next locked weapon early, or grants an Amped magazine + `+25%` Amp Charge if all weapons are unlocked).
+- **Pickups (10% base drop chance; 20% with _Scavenger_):** **Health** (`+25 HP`), **Grenade** (`+1`), and **Weapon Crate** (unlocks the next locked weapon early, or grants an Amped magazine + `+25%` Amp Charge if all weapons are unlocked).
 
 ---
 

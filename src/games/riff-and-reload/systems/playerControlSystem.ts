@@ -162,8 +162,10 @@ export class PlayerControlSystem extends System {
       }
 
       health.tickTimers(dtSec);
-      const reloadFinished = weapon.tick(dtSec);
-      if (reloadFinished) {
+      const reloadResult = weapon.tick(dtSec);
+      if (reloadResult === "perfect") {
+        this.triggerPerfectReloadEffects(player);
+      } else if (reloadResult === "complete") {
         this.audio.playReloadComplete();
       }
 
@@ -338,24 +340,28 @@ export class PlayerControlSystem extends System {
     }
   }
 
+  private triggerPerfectReloadEffects(player: Actor): void {
+    this.audio.playReloadPerfect();
+    this.state.addIntensity(0.2);
+    this.state.addOverdriveCharge(0.15);
+    this.input.rumble?.({ durationMs: 90, weakMagnitude: 0.65, strongMagnitude: 0.35 });
+    this.scene.add(createShockwaveRingEntity(player.pos.x, player.pos.y, 68, "#fde047", 0.24, 3));
+    this.scene.add(
+      createFloatingTextEntity(
+        player.pos.x,
+        player.pos.y - 28,
+        "POWER CHORD RELOAD!",
+        "#fde047",
+        19,
+        0.95,
+      ),
+    );
+  }
+
   private handleActiveReloadAttempt(player: Actor, weapon: WeaponComponent): void {
     const result = weapon.attemptActiveReload();
     if (result === "perfect") {
-      this.audio.playReloadPerfect();
-      this.state.addIntensity(0.2);
-      this.state.addOverdriveCharge(0.15);
-      this.input.rumble?.({ durationMs: 90, weakMagnitude: 0.65, strongMagnitude: 0.35 });
-      this.scene.add(createShockwaveRingEntity(player.pos.x, player.pos.y, 68, "#fde047", 0.24, 3));
-      this.scene.add(
-        createFloatingTextEntity(
-          player.pos.x,
-          player.pos.y - 28,
-          "POWER CHORD RELOAD!",
-          "#fde047",
-          19,
-          0.95,
-        ),
-      );
+      this.triggerPerfectReloadEffects(player);
     } else if (result === "jam") {
       this.audio.playReloadJam();
       this.scene.add(

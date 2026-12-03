@@ -337,6 +337,8 @@ export class RiffAndReloadScene extends Scene {
         health.increaseMaxHp(25, 35);
       } else if (perkId === "steady_hands" && weapon) {
         weapon.setSteadyHandsPerk(true);
+      } else if (perkId === "quick_hands" && weapon) {
+        weapon.setQuickHandsPerk(true);
       }
     } else {
       this.state.ownedPerks.delete(perkId);
@@ -352,6 +354,8 @@ export class RiffAndReloadScene extends Scene {
         health.hp = Math.min(health.hp, health.maxHp);
       } else if (perkId === "steady_hands" && weapon) {
         weapon.setSteadyHandsPerk(false);
+      } else if (perkId === "quick_hands" && weapon) {
+        weapon.setQuickHandsPerk(false);
       }
     }
   }
