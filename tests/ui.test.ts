@@ -1,6 +1,12 @@
 import { Actor, BaseAlign, Color, TextAlign, vec } from "excalibur";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { bindPointerClick, createUiButton, traceRoundedRect } from "../src/shared/ui.ts";
+import {
+  drawInlineHintLine,
+  drawXboxGlyph,
+  measureXboxGlyphWidth,
+  type XboxGlyphId,
+} from "../src/shared/xboxIcons.ts";
 import { installCanvasMock } from "./helpers/canvasMock.ts";
 
 describe("createUiButton", () => {
@@ -118,5 +124,69 @@ describe("createUiButton", () => {
     // Radius 50 on a 40x20 rect must clamp to 10 (half of min dimension)
     traceRoundedRect(fakeCtx, 0, 0, 40, 20, 50);
     expect(moveTo).toHaveBeenCalledWith(10, 0);
+  });
+
+  it("measures and draws all Xbox controller button glyphs and inline hint lines", () => {
+    const allGlyphs: readonly XboxGlyphId[] = [
+      "A",
+      "B",
+      "X",
+      "Y",
+      "LB",
+      "RB",
+      "LT",
+      "RT",
+      "LS",
+      "RS",
+      "DPAD",
+      "MENU",
+    ];
+    const fillText = vi.fn();
+    const fakeCtx = new Proxy<Record<string, unknown>>(
+      {},
+      {
+        get: (_target, prop) => {
+          if (prop === "measureText") {
+            return (text: string) => ({ width: text.length * 8 });
+          }
+          if (prop === "fillText") {
+            return fillText;
+          }
+          return vi.fn();
+        },
+      },
+    ) as unknown as CanvasRenderingContext2D;
+
+    for (const glyph of allGlyphs) {
+      expect(measureXboxGlyphWidth(glyph, 22)).toBeGreaterThanOrEqual(22);
+      expect(() => {
+        drawXboxGlyph(fakeCtx, glyph, 40, 40, 22);
+      }).not.toThrow();
+    }
+
+    const leftW = drawInlineHintLine(fakeCtx, ["Press ", { glyph: "X" }, " to reload"], 20, 20, {
+      fontSize: 14,
+      color: "#cbd5e1",
+      align: "left",
+    });
+    expect(leftW).toBeGreaterThan(100);
+    drawInlineHintLine(
+      fakeCtx,
+      [{ glyph: "DPAD" }, " Select ", { glyph: "A" }, " Confirm"],
+      200,
+      20,
+      {
+        fontSize: 18,
+        bold: true,
+        color: "#cbd5e1",
+        align: "center",
+      },
+    );
+    drawInlineHintLine(fakeCtx, [{ glyph: "RB" }, " / ", { glyph: "A" }], 400, 20, {
+      fontSize: 15,
+      color: "#cbd5e1",
+      align: "right",
+    });
+    expect(fillText).toHaveBeenCalled();
   });
 });

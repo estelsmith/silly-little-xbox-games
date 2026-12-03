@@ -1488,5 +1488,19 @@ describe("Riff & Reload ECS Systems", () => {
     hud.sync(100, 100, weapon, state, 0.016);
     expect(ampGlow?.graphics.isVisible).toBe(false);
     expect(ampBg?.scale.y).toBe(1);
+
+    // Pause screen displays Xbox-controller icon cards & bottom icon hint bar cleanly
+    state.isPaused = true;
+    hud.sync(100, 100, weapon, state, 0.016);
+    for (const name of ["pause-controls-card", "pause-tips-card", "pause-hint-bar"]) {
+      const card = hudScene.actors.find((actor) => actor.name === name);
+      expect(card?.graphics.isVisible).toBe(true);
+      const gfx = card?.graphics.current;
+      expect(gfx).toBeInstanceOf(Canvas);
+      if (gfx instanceof Canvas) {
+        gfx.flagDirty();
+        gfx.rasterize();
+      }
+    }
   });
 });

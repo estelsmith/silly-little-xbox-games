@@ -13,9 +13,12 @@ import {
   bindPointerClick,
   createUiButton,
   createUiLabel,
+  traceRoundedRect,
+  UI_FONT_FAMILY,
   type PointerClickHandle,
   type UiButtonHandle,
 } from "../../../shared/ui.ts";
+import { drawInlineHintLine, type InlineHintToken } from "../../../shared/xboxIcons.ts";
 import type { WeaponComponent } from "../components/weaponComponent.ts";
 import {
   ARENA_HEIGHT,
@@ -137,59 +140,77 @@ const COLOR_WEAPON_DEFAULT = Color.fromHex("#e2e8f0");
 const COLOR_WEAPON_AMPED = Color.fromHex("#fde047");
 const COLOR_WEAPON_RELOAD = Color.fromHex("#38bdf8");
 const COLOR_WEAPON_JAMMED = Color.fromHex("#ef4444");
-const COLOR_GUIDE_BG = Color.fromRGB(15, 23, 42, 0.94);
-const COLOR_GUIDE_BORDER = Color.fromHex("#475569");
-const COLOR_GUIDE_KEY = Color.fromHex("#f8fafc");
-const COLOR_GUIDE_BODY = Color.fromHex("#cbd5e1");
-const COLOR_GUIDE_DASH = Color.fromHex("#4ade80");
-const COLOR_GUIDE_PERK = Color.fromHex("#fb923c");
+
+const PAUSE_GUIDE_BG_HEX = "rgba(15, 23, 42, 0.94)";
+const PAUSE_GUIDE_BORDER_HEX = "#475569";
+const PAUSE_GUIDE_BODY_HEX = "#cbd5e1";
 
 const PERK_ACCENT_COLORS = new Map<EncorePerkId, Color>(
   ENCORE_PERKS.map((perk) => [perk.id, Color.fromHex(perk.accentHex)]),
 );
 
-const PAUSE_CONTROL_ROWS: readonly { readonly action: string; readonly binding: string }[] = [
-  { action: "Move", binding: "L-Stick  /  WASD" },
-  { action: "Aim", binding: "R-Stick  /  Mouse" },
-  { action: "Fire Weapon", binding: "RT  /  Left Click" },
-  { action: "Throw Grenade", binding: "LT  /  Right Click / E" },
-  { action: "Active Reload", binding: "X  /  R" },
-  { action: "Stage-Dive Dash", binding: "LB  /  Shift" },
-  { action: "Swap Weapon", binding: "Y  /  Q" },
-  { action: "Amp Shockwave", binding: "RB / A  /  F" },
-  { action: "Pause / Resume", binding: "Menu  /  Esc" },
+const PAUSE_CONTROL_ROWS: readonly {
+  readonly action: string;
+  readonly tokens: readonly InlineHintToken[];
+}[] = [
+  { action: "Move", tokens: [{ glyph: "LS" }] },
+  { action: "Aim", tokens: [{ glyph: "RS" }] },
+  { action: "Fire Weapon", tokens: [{ glyph: "RT" }] },
+  { action: "Throw Grenade", tokens: [{ glyph: "LT" }] },
+  { action: "Active Reload", tokens: [{ glyph: "X" }] },
+  { action: "Stage-Dive Dash", tokens: [{ glyph: "LB" }] },
+  { action: "Swap Weapon", tokens: [{ glyph: "Y" }] },
+  { action: "Amp Shockwave", tokens: [{ glyph: "RB" }, " / ", { glyph: "A" }] },
+  { action: "Pause / Resume", tokens: [{ glyph: "MENU" }] },
 ];
 
 const PAUSE_GUIDE_TIPS: readonly {
   readonly title: string;
-  readonly color: Color;
-  readonly line1: string;
-  readonly line2: string;
+  readonly colorHex: string;
+  readonly line1: readonly InlineHintToken[];
+  readonly line2: readonly InlineHintToken[];
 }[] = [
   {
     title: "POWER-CHORD RELOAD",
-    color: COLOR_SCORE,
-    line1: "Press X / R in the gold bar zone for an",
-    line2: "instant mag of +35% dmg, shield-piercing rounds.",
+    colorHex: "#fde047",
+    line1: ["Press ", { glyph: "X" }, " in the gold bar zone for an"],
+    line2: ["instant mag of +35% dmg, shield-piercing rounds."],
   },
   {
     title: "OVERDRIVE & AMP SHOCKWAVE",
-    color: AMP_READY_BORDER_COLORS[0] ?? COLOR_AMP_CHARGING,
-    line1: "High aggression triggers Overdrive (+25% fire rate).",
-    line2: "Full purple bar: RB / F clears bullets & blasts foes.",
+    colorHex: "#e879f9",
+    line1: ["High aggression triggers Overdrive (+25% fire rate)."],
+    line2: [
+      "Pulsing purple bar: ",
+      { glyph: "RB" },
+      " / ",
+      { glyph: "A" },
+      " blasts foes & clears fire.",
+    ],
   },
   {
     title: "STAGE-DIVE DASH & BEAT SYNC",
-    color: COLOR_GUIDE_DASH,
-    line1: "LB / Shift dashes through fire with brief i-frames.",
-    line2: "Shots timed on the beat deal +15% bonus damage.",
+    colorHex: "#4ade80",
+    line1: [{ glyph: "LB" }, " dashes through fire with brief i-frames."],
+    line2: ["Shots timed on the beat deal +15% bonus damage."],
   },
   {
     title: "WEAPONS, PROPS & ENCORE PERKS",
-    color: COLOR_GUIDE_PERK,
-    line1: "Unlock Shotgun, SMG, Rifle & Railgun across waves.",
-    line2: "Shoot Pyro Barrels & pick Encore Perks every 2 waves.",
+    colorHex: "#fb923c",
+    line1: ["Unlock Shotgun, SMG, Rifle & Railgun across waves."],
+    line2: ["Shoot Pyro Barrels & pick Encore Perks every 2 waves."],
   },
+];
+
+const PAUSE_BOTTOM_HINT_TOKENS: readonly InlineHintToken[] = [
+  { glyph: "DPAD" },
+  " Select      ",
+  { glyph: "A" },
+  " Confirm      ",
+  { glyph: "B" },
+  " Launcher      ",
+  { glyph: "MENU" },
+  " Resume",
 ];
 
 function getComboTierColor(multiplier: number): Color {
@@ -863,154 +884,163 @@ export class ArenaHud {
     const cardWidth = 516;
     const cardHeight = 388;
     const cardY = 326;
+    const drawCardFrame = (ctx: CanvasRenderingContext2D): void => {
+      traceRoundedRect(ctx, 1.5, 1.5, cardWidth - 3, cardHeight - 3, 10);
+      ctx.fillStyle = PAUSE_GUIDE_BG_HEX;
+      ctx.fill();
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = PAUSE_GUIDE_BORDER_HEX;
+      ctx.stroke();
+    };
 
-    // Left Card: Controls Reference
+    // Left Card: Xbox Controller Reference (with authentic button icons)
     const controlsCard = new Actor({
+      name: "pause-controls-card",
       pos: vec(356, cardY),
       width: cardWidth,
       height: cardHeight,
       z: 91,
     });
     controlsCard.graphics.use(
-      new Rectangle({
+      new Canvas({
         width: cardWidth,
         height: cardHeight,
-        color: COLOR_GUIDE_BG,
-        strokeColor: COLOR_GUIDE_BORDER,
-        lineWidth: 2.5,
+        cache: true,
+        draw: (ctx: CanvasRenderingContext2D) => {
+          drawCardFrame(ctx);
+
+          ctx.font = `700 20px ${UI_FONT_FAMILY}`;
+          ctx.fillStyle = "#fde047";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText("CONTROLS", cardWidth / 2, 30);
+
+          for (let i = 0; i < PAUSE_CONTROL_ROWS.length; i += 1) {
+            const row = PAUSE_CONTROL_ROWS[i];
+            if (!row) continue;
+            const rowY = 72 + i * 33;
+
+            ctx.font = `700 16px ${UI_FONT_FAMILY}`;
+            ctx.fillStyle = PAUSE_GUIDE_BODY_HEX;
+            ctx.textAlign = "left";
+            ctx.textBaseline = "middle";
+            ctx.fillText(row.action, 28, rowY);
+            const actionWidth = ctx.measureText(row.action).width;
+
+            const iconsWidth = drawInlineHintLine(ctx, row.tokens, cardWidth - 28, rowY, {
+              fontSize: 15,
+              bold: true,
+              color: "#94a3b8",
+              align: "right",
+              glyphHeight: 23,
+            });
+
+            // Subtle vertically-aligned dotted leader line connecting action label to Xbox button icon
+            const dotGrid = 8;
+            const dotStartX = Math.ceil((28 + actionWidth + 14) / dotGrid) * dotGrid;
+            const dotEndX = Math.floor((cardWidth - 28 - iconsWidth - 14) / dotGrid) * dotGrid;
+            if (dotEndX > dotStartX) {
+              ctx.save();
+              ctx.strokeStyle = "rgba(148, 163, 184, 0.24)";
+              ctx.lineWidth = 1.6;
+              ctx.lineCap = "round";
+              ctx.setLineDash([1, 7]);
+              ctx.beginPath();
+              ctx.moveTo(dotStartX, rowY + 1);
+              ctx.lineTo(dotEndX, rowY + 1);
+              ctx.stroke();
+              ctx.restore();
+            }
+          }
+        },
       }),
     );
     controlsCard.graphics.isVisible = false;
     this.pauseGuideActors.push(controlsCard);
     scene.add(controlsCard);
 
-    const controlsHeader = createUiLabel({
-      text: "CONTROLS",
-      pos: vec(356, cardY - 164),
-      z: 92,
-      size: 20,
-      bold: true,
-      color: COLOR_SCORE,
-      textAlign: TextAlign.Center,
-      baseAlign: BaseAlign.Middle,
-    });
-    controlsHeader.graphics.isVisible = false;
-    this.pauseGuideActors.push(controlsHeader);
-    scene.add(controlsHeader);
-
-    for (let i = 0; i < PAUSE_CONTROL_ROWS.length; i += 1) {
-      const row = PAUSE_CONTROL_ROWS[i];
-      if (!row) continue;
-      const rowY = cardY - 122 + i * 33;
-
-      const actionLabel = createUiLabel({
-        text: row.action,
-        pos: vec(356 - 230, rowY),
-        z: 92,
-        size: 16,
-        bold: true,
-        color: COLOR_GUIDE_BODY,
-        textAlign: TextAlign.Left,
-        baseAlign: BaseAlign.Middle,
-      });
-      actionLabel.graphics.isVisible = false;
-      this.pauseGuideActors.push(actionLabel);
-      scene.add(actionLabel);
-
-      const bindLabel = createUiLabel({
-        text: `${row.binding} `,
-        pos: vec(356 + 230, rowY),
-        z: 92,
-        size: 16,
-        bold: true,
-        color: COLOR_GUIDE_KEY,
-        textAlign: TextAlign.Right,
-        baseAlign: BaseAlign.Middle,
-      });
-      bindLabel.graphics.isVisible = false;
-      this.pauseGuideActors.push(bindLabel);
-      scene.add(bindLabel);
-    }
-
-    // Right Card: How To Play / Mechanics Mini-Tutorial
+    // Right Card: How To Play / Mechanics Mini-Tutorial (with inline Xbox icons)
     const tipsCard = new Actor({
+      name: "pause-tips-card",
       pos: vec(924, cardY),
       width: cardWidth,
       height: cardHeight,
       z: 91,
     });
     tipsCard.graphics.use(
-      new Rectangle({
+      new Canvas({
         width: cardWidth,
         height: cardHeight,
-        color: COLOR_GUIDE_BG,
-        strokeColor: COLOR_GUIDE_BORDER,
-        lineWidth: 2.5,
+        cache: true,
+        draw: (ctx: CanvasRenderingContext2D) => {
+          drawCardFrame(ctx);
+
+          ctx.font = `700 20px ${UI_FONT_FAMILY}`;
+          ctx.fillStyle = "#38bdf8";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText("HOW TO PLAY", cardWidth / 2, 30);
+
+          for (let i = 0; i < PAUSE_GUIDE_TIPS.length; i += 1) {
+            const tip = PAUSE_GUIDE_TIPS[i];
+            if (!tip) continue;
+            const baseY = 72 + i * 84;
+
+            ctx.font = `700 15px ${UI_FONT_FAMILY}`;
+            ctx.fillStyle = tip.colorHex;
+            ctx.textAlign = "left";
+            ctx.textBaseline = "middle";
+            ctx.fillText(tip.title, 28, baseY);
+
+            drawInlineHintLine(ctx, tip.line1, 28, baseY + 24, {
+              fontSize: 14,
+              color: PAUSE_GUIDE_BODY_HEX,
+              align: "left",
+              glyphHeight: 19,
+            });
+            drawInlineHintLine(ctx, tip.line2, 28, baseY + 47, {
+              fontSize: 14,
+              color: PAUSE_GUIDE_BODY_HEX,
+              align: "left",
+              glyphHeight: 19,
+            });
+          }
+        },
       }),
     );
     tipsCard.graphics.isVisible = false;
     this.pauseGuideActors.push(tipsCard);
     scene.add(tipsCard);
 
-    const tipsHeader = createUiLabel({
-      text: "HOW TO PLAY",
-      pos: vec(924, cardY - 164),
+    // Bottom Xbox Navigation Hint Bar (icons only for Xbox controller)
+    const hintBarWidth = 820;
+    const hintBarHeight = 36;
+    const pauseHintBar = new Actor({
+      name: "pause-hint-bar",
+      pos: vec(ARENA_WIDTH / 2, 650),
+      width: hintBarWidth,
+      height: hintBarHeight,
       z: 92,
-      size: 20,
-      bold: true,
-      color: COLOR_WEAPON_RELOAD,
-      textAlign: TextAlign.Center,
-      baseAlign: BaseAlign.Middle,
     });
-    tipsHeader.graphics.isVisible = false;
-    this.pauseGuideActors.push(tipsHeader);
-    scene.add(tipsHeader);
-
-    for (let i = 0; i < PAUSE_GUIDE_TIPS.length; i += 1) {
-      const tip = PAUSE_GUIDE_TIPS[i];
-      if (!tip) continue;
-      const baseY = cardY - 122 + i * 84;
-
-      const titleLabel = createUiLabel({
-        text: tip.title,
-        pos: vec(924 - 230, baseY),
-        z: 92,
-        size: 15,
-        bold: true,
-        color: tip.color,
-        textAlign: TextAlign.Left,
-        baseAlign: BaseAlign.Middle,
-      });
-      titleLabel.graphics.isVisible = false;
-      this.pauseGuideActors.push(titleLabel);
-      scene.add(titleLabel);
-
-      const line1Label = createUiLabel({
-        text: tip.line1,
-        pos: vec(924 - 230, baseY + 23),
-        z: 92,
-        size: 14,
-        color: COLOR_GUIDE_BODY,
-        textAlign: TextAlign.Left,
-        baseAlign: BaseAlign.Middle,
-      });
-      line1Label.graphics.isVisible = false;
-      this.pauseGuideActors.push(line1Label);
-      scene.add(line1Label);
-
-      const line2Label = createUiLabel({
-        text: tip.line2,
-        pos: vec(924 - 230, baseY + 43),
-        z: 92,
-        size: 14,
-        color: COLOR_GUIDE_BODY,
-        textAlign: TextAlign.Left,
-        baseAlign: BaseAlign.Middle,
-      });
-      line2Label.graphics.isVisible = false;
-      this.pauseGuideActors.push(line2Label);
-      scene.add(line2Label);
-    }
+    pauseHintBar.graphics.use(
+      new Canvas({
+        width: hintBarWidth,
+        height: hintBarHeight,
+        cache: true,
+        draw: (ctx: CanvasRenderingContext2D) => {
+          drawInlineHintLine(ctx, PAUSE_BOTTOM_HINT_TOKENS, hintBarWidth / 2, hintBarHeight / 2, {
+            fontSize: 19,
+            bold: true,
+            color: PAUSE_GUIDE_BODY_HEX,
+            align: "center",
+            glyphHeight: 24,
+          });
+        },
+      }),
+    );
+    pauseHintBar.graphics.isVisible = false;
+    this.pauseGuideActors.push(pauseHintBar);
+    scene.add(pauseHintBar);
   }
 
   reset(): void {
@@ -1405,7 +1435,7 @@ export class ArenaHud {
 
       this.overlayBackdrop.graphics.isVisible = showOverlay;
       this.overlayTitle.graphics.isVisible = showOverlay;
-      this.overlayHint.graphics.isVisible = showOverlay;
+      this.overlayHint.graphics.isVisible = showOverlay && !showPauseGuide;
       this.primaryButton.setVisible(showStdButtons);
       this.launcherButton.setVisible(showStdButtons);
       for (const guideActor of this.pauseGuideActors) {
@@ -1429,12 +1459,9 @@ export class ArenaHud {
         this.primaryButton.label.text = "Retry";
       } else if (overlayMode === "paused") {
         this.overlayTitle.pos = vec(ARENA_WIDTH / 2, 74);
-        this.overlayHint.pos = vec(ARENA_WIDTH / 2, 650);
         this.primaryButton.actor.pos = vec(ARENA_WIDTH / 2 - 140, 582);
         this.launcherButton.actor.pos = vec(ARENA_WIDTH / 2 + 140, 582);
         this.overlayTitle.text = "PAUSED";
-        this.overlayHint.text =
-          "Left / Right / Hover: Select   |   A / Enter / Click: Confirm   |   Menu / Esc: Resume";
         this.primaryButton.label.text = "Resume";
       } else if (overlayMode === "perk") {
         this.lastPerkIndex = state.selectedPerkIndex;
