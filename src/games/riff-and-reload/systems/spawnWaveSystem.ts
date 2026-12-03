@@ -216,7 +216,7 @@ export class SpawnWaveSystem extends System {
           createFloatingTextEntity(
             ARENA_WIDTH / 2,
             ARENA_HEIGHT / 2 - 115,
-            `NEW WEAPON: ${stats.name} (Y / Q)`,
+            `NEW WEAPON: ${stats.name}`,
             stats.colorHex,
             22,
             1.6,

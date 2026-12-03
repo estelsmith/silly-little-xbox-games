@@ -11,7 +11,6 @@ import {
   GAMEPAD_RETICLE_DISTANCE,
   MAX_GRENADES,
   OVERDRIVE_FIRE_RATE_MULT,
-  PISTOL_RECOIL_RECOVERY_PER_SEC,
   WEAPON_STATS,
   type WeaponId,
   type WeaponStats,
@@ -278,7 +277,7 @@ export class WeaponComponent extends Component {
       this.fireCooldownSec = Math.max(0, this.fireCooldownSec - dtSec);
     }
     if (this.recoil > 0) {
-      this.recoil = Math.max(0, this.recoil - PISTOL_RECOIL_RECOVERY_PER_SEC * dtSec);
+      this.recoil = Math.max(0, this.recoil - this.stats.recoilRecoveryPerSec * dtSec);
     }
     if (this.dashTimerSec > 0) {
       this.dashTimerSec = Math.max(0, this.dashTimerSec - dtSec);

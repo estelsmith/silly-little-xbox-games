@@ -20,7 +20,7 @@ const PISTOL_DAMAGE = 25;
 const PISTOL_SHAKE_INTENSITY = 3.5;
 const PISTOL_SHAKE_DURATION_MS = 75;
 const PISTOL_RECOIL_PER_SHOT = 0.22;
-export const PISTOL_RECOIL_RECOVERY_PER_SEC = 1.45;
+const PISTOL_RECOIL_RECOVERY_PER_SEC = 1.45;
 const PISTOL_MAX_SPREAD_RAD = 0.14;
 export const GAMEPAD_RETICLE_DISTANCE = 220;
 export const GAMEPAD_AIM_THRESHOLD = 0.15;
@@ -104,6 +104,7 @@ export interface WeaponStats {
   readonly baseSpreadRad: number;
   readonly maxRecoilSpreadRad: number;
   readonly recoilPerShot: number;
+  readonly recoilRecoveryPerSec: number;
   readonly reloadDurationSec: number;
   readonly pierce: number;
   readonly knockback: number;
@@ -126,6 +127,7 @@ export const WEAPON_STATS: Readonly<Record<WeaponId, WeaponStats>> = {
     baseSpreadRad: 0,
     maxRecoilSpreadRad: PISTOL_MAX_SPREAD_RAD,
     recoilPerShot: PISTOL_RECOIL_PER_SHOT,
+    recoilRecoveryPerSec: PISTOL_RECOIL_RECOVERY_PER_SEC,
     reloadDurationSec: 1.05,
     pierce: 0,
     knockback: 130,
@@ -146,6 +148,7 @@ export const WEAPON_STATS: Readonly<Record<WeaponId, WeaponStats>> = {
     baseSpreadRad: 0.22,
     maxRecoilSpreadRad: 0.1,
     recoilPerShot: 0.45,
+    recoilRecoveryPerSec: PISTOL_RECOIL_RECOVERY_PER_SEC,
     reloadDurationSec: 1.3,
     pierce: 0,
     knockback: 220,
@@ -164,8 +167,9 @@ export const WEAPON_STATS: Readonly<Record<WeaponId, WeaponStats>> = {
     damage: 14,
     pellets: 1,
     baseSpreadRad: 0.04,
-    maxRecoilSpreadRad: 0.2,
-    recoilPerShot: 0.12,
+    maxRecoilSpreadRad: 0.32,
+    recoilPerShot: 0.22,
+    recoilRecoveryPerSec: 1.05,
     reloadDurationSec: 1.15,
     pierce: 0,
     knockback: 75,
@@ -186,6 +190,7 @@ export const WEAPON_STATS: Readonly<Record<WeaponId, WeaponStats>> = {
     baseSpreadRad: 0,
     maxRecoilSpreadRad: 0.03,
     recoilPerShot: 0.38,
+    recoilRecoveryPerSec: PISTOL_RECOIL_RECOVERY_PER_SEC,
     reloadDurationSec: 1.35,
     pierce: 4,
     knockback: 260,

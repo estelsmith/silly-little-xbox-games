@@ -2,6 +2,7 @@ import {
   Actor,
   Canvas,
   GraphicsGroup,
+  Label,
   Scene,
   vec,
   type Color,
@@ -1159,5 +1160,89 @@ describe("Riff & Reload ECS Systems", () => {
       grenadeDraw.lines[12]?.start.y ?? 0,
     );
     expect(g2Radius).toBeGreaterThan(g1Radius * 1.5);
+  });
+
+  it("builds sustained SMG recoil bloom under held full-auto fire and recovers when released", () => {
+    const scene = new Scene();
+    const state = new MatchState();
+    const audio = new MetalAudioEngine();
+
+    let holdingFire = true;
+    const getSnapshot = (): InputSnapshot => {
+      const held = createEmptyActionMap();
+      held.triggerRight = holdingFire;
+      return {
+        held,
+        justPressed: createEmptyActionMap(),
+        moveX: 0,
+        moveY: 0,
+        aimX: 0,
+        aimY: 0,
+        gamepadConnected: false,
+      };
+    };
+    const input: InputReader = {
+      getSnapshot,
+      isHeld: (action) => getSnapshot().held[action],
+      justPressed: (action) => getSnapshot().justPressed[action],
+    };
+
+    const control = new PlayerControlSystem(scene.world, scene, input, state, audio);
+    const player = createPlayerEntity();
+    const weapon = player.get(WeaponComponent);
+    weapon.unlockWeapon("smg");
+    weapon.setWeapon("smg");
+    weapon.aimAngle = 0;
+    scene.add(player);
+
+    // First frame fires shot 1
+    control.onUpdate(16.67);
+    const recoilAfterFirstShot = weapon.recoil;
+    const spreadAfterFirstShot = weapon.computeShotAngle(() => 1);
+    expect(recoilAfterFirstShot).toBeGreaterThan(0);
+
+    // Hold full-auto fire for ~1 second at 60 FPS (60 frames)
+    let peakRecoil = recoilAfterFirstShot;
+    for (let frame = 0; frame < 60; frame += 1) {
+      control.onUpdate(16.67);
+      if (weapon.recoil > peakRecoil) {
+        peakRecoil = weapon.recoil;
+      }
+    }
+
+    // Recoil should climb all the way to full bloom and noticeably widen shot spread
+    expect(peakRecoil).toBeGreaterThanOrEqual(0.95);
+    expect(weapon.recoil).toBeGreaterThanOrEqual(0.8);
+    expect(weapon.computeShotAngle(() => 1)).toBeGreaterThan(spreadAfterFirstShot * 2);
+
+    // Releasing fire recovers recoil cleanly back to 0
+    holdingFire = false;
+    for (let frame = 0; frame < 90; frame += 1) {
+      control.onUpdate(16.67);
+    }
+    expect(weapon.recoil).toBe(0);
+  });
+
+  it("announces wave-unlocked weapons without button hints", () => {
+    const scene = new Scene();
+    const state = new MatchState();
+    const spawn = new SpawnWaveSystem(scene.world, scene, state);
+
+    const player = createPlayerEntity();
+    scene.add(player);
+
+    // Advance from wave 1 (already cleared) into wave 2 to unlock SAWED-OFF
+    state.wave = 1;
+    spawn.onUpdate(1000);
+    spawn.onUpdate(1000);
+
+    expect(state.wave).toBe(2);
+    expect(player.get(WeaponComponent).unlockedWeapons).toContain("shotgun");
+
+    const announcementTexts = scene.actors
+      .filter((actor): actor is Label => actor instanceof Label)
+      .map((label) => label.text);
+    expect(announcementTexts).toContain("NEW WEAPON: SAWED-OFF");
+    expect(announcementTexts.some((text) => /\(Y \/ Q\)|\(Q \/ Y\)/i.test(text))).toBe(false);
   });
 });
