@@ -1,7 +1,7 @@
 import {
   Actor,
   BaseAlign,
-  Circle,
+  Canvas,
   Color,
   Label,
   Rectangle,
@@ -23,10 +23,23 @@ import {
   COMBO_DECAY_SEC,
   MAX_GRENADES,
   PLAYER_MAX_HP,
+  WEAPON_STATS,
 } from "../config.ts";
 import { getComboTierInfo, type MatchState } from "../state/matchState.ts";
 import { ENCORE_PERKS, type EncorePerkDefinition, type EncorePerkId } from "../state/perks.ts";
 import { getPerkIconGraphic } from "./perkIcons.ts";
+import {
+  createMagazineGraphic,
+  getGrenadeHudIconGraphic,
+  getWeaponIconGraphic,
+  GRENADE_HUD_ICON_SIZE,
+  MAGAZINE_ICON_HEIGHT,
+  MAGAZINE_ICON_WIDTH,
+  WEAPON_ICON_HEIGHT,
+  WEAPON_ICON_WIDTH,
+  type MagazineRenderState,
+  type WeaponHudVisualState,
+} from "./weaponHudIcons.ts";
 
 const HP_BAR_WIDTH = 220;
 const HP_BAR_HEIGHT = 18;
@@ -38,8 +51,17 @@ const BOSS_BAR_WIDTH = 440;
 const BOSS_BAR_HEIGHT = 16;
 const OWNED_PERK_ICON_SIZE = 28;
 const OWNED_PERK_ICON_START_X = 48 + OWNED_PERK_ICON_SIZE / 2;
-const OWNED_PERK_ICON_Y = 116;
+const OWNED_PERK_ICON_Y = 62;
 const OWNED_PERK_ICON_STEP = 34;
+const LOADOUT_LEFT_X = 1008;
+const GRENADE_HUD_START_X = LOADOUT_LEFT_X + GRENADE_HUD_ICON_SIZE / 2;
+const GRENADE_HUD_Y = 592;
+const GRENADE_HUD_STEP = 34;
+const WEAPON_HUD_Y = 642;
+const WEAPON_ICON_X = LOADOUT_LEFT_X + WEAPON_ICON_WIDTH / 2;
+const MAGAZINE_ICON_X = LOADOUT_LEFT_X + WEAPON_ICON_WIDTH + 8 + MAGAZINE_ICON_WIDTH / 2;
+const AMMO_COUNT_X = LOADOUT_LEFT_X + WEAPON_ICON_WIDTH + 8 + MAGAZINE_ICON_WIDTH + 10;
+const AMMO_STATUS_Y = 657;
 const PERK_CARD_ICON_SIZE = 38;
 const PERK_CARD_SPACING = 348;
 const COMBO_BADGE_WIDTH = 166;
@@ -54,8 +76,6 @@ const COLOR_BAR_BORDER = Color.fromHex("#475569");
 const COLOR_HP_HIGH = Color.fromHex("#22c55e");
 const COLOR_HP_MID = Color.fromHex("#f59e0b");
 const COLOR_HP_LOW = Color.fromHex("#ef4444");
-const COLOR_GRENADE_FILLED = Color.fromHex("#f59e0b");
-const COLOR_GRENADE_FILLED_STROKE = Color.fromHex("#fef08a");
 const COLOR_INTENSITY_BG = Color.fromHex("#1e1b2e");
 const COLOR_INTENSITY_LOW = Color.fromHex("#38bdf8");
 const COLOR_INTENSITY_MID = Color.fromHex("#f97316");
@@ -90,6 +110,7 @@ const COLOR_PERK_BORDER_FOCUSED = Color.fromHex("#fde047");
 const COLOR_WEAPON_DEFAULT = Color.fromHex("#e2e8f0");
 const COLOR_WEAPON_AMPED = Color.fromHex("#fde047");
 const COLOR_WEAPON_RELOAD = Color.fromHex("#38bdf8");
+const COLOR_WEAPON_JAMMED = Color.fromHex("#ef4444");
 const COLOR_GUIDE_BG = Color.fromRGB(15, 23, 42, 0.94);
 const COLOR_GUIDE_BORDER = Color.fromHex("#475569");
 const COLOR_GUIDE_KEY = Color.fromHex("#f8fafc");
@@ -176,8 +197,13 @@ interface PerkCardHandle {
 export class ArenaHud {
   private readonly hpFill: Rectangle;
   private readonly hpText: Label;
-  private readonly grenadeSlots: { readonly actor: Actor; readonly icon: Circle }[] = [];
-  private readonly weaponLabel: Label;
+  private readonly grenadeSlots: Actor[] = [];
+  private readonly weaponIconActor: Actor;
+  private readonly magazineActor: Actor;
+  private readonly magazineGraphic: Canvas;
+  private readonly magazineState: MagazineRenderState;
+  private readonly ammoCountLabel: Label;
+  private readonly ammoStatusLabel: Label;
   private readonly ownedPerkIcons: Actor[] = [];
   private readonly waveLabel: Label;
   private readonly intensityFill: Rectangle;
@@ -212,8 +238,12 @@ export class ArenaHud {
   private lastHpDisplay = "";
   private lastGrenades = -1;
   private lastMaxGrenades = -1;
-  private lastWeaponText = "";
-  private lastWeaponColor: Color | null = null;
+  private lastWeaponIconKey = "";
+  private lastMagazineSignature = "";
+  private lastAmmoCountText = "";
+  private lastAmmoCountColor: Color | null = null;
+  private lastAmmoStatusText = "";
+  private lastAmmoStatusColor: Color | null = null;
   private lastOwnedPerksSignature = "";
   private lastWave = -1;
   private lastScore = -1;
@@ -284,48 +314,7 @@ export class ArenaHud {
     });
     scene.add(this.hpText);
 
-    // Grenade Slots (up to MAX_GRENADES + 1 with Mega Pyro perk)
-    const grenadeTitle = createUiLabel({
-      text: "GRENADES",
-      pos: vec(48, 58),
-      z: 51,
-      size: 13,
-      bold: true,
-      color: COLOR_MUTED,
-      baseAlign: BaseAlign.Middle,
-    });
-    scene.add(grenadeTitle);
-
-    for (let i = 0; i < MAX_GRENADES + 1; i += 1) {
-      const icon = new Circle({
-        radius: 8.5,
-        color: COLOR_GRENADE_FILLED,
-        strokeColor: COLOR_GRENADE_FILLED_STROKE,
-        lineWidth: 2,
-      });
-      const slot = new Actor({
-        pos: vec(140 + i * 26, 58),
-        z: 51,
-      });
-      slot.graphics.use(icon);
-      slot.graphics.isVisible = i < MAX_GRENADES;
-      this.grenadeSlots.push({ actor: slot, icon });
-      scene.add(slot);
-    }
-
-    // Active Weapon & Magazine Readout (Below Grenades)
-    this.weaponLabel = createUiLabel({
-      text: "HEAVY PISTOL  12/12",
-      pos: vec(48, 84),
-      z: 51,
-      size: 15,
-      bold: true,
-      color: COLOR_WEAPON_DEFAULT,
-      baseAlign: BaseAlign.Middle,
-    });
-    scene.add(this.weaponLabel);
-
-    // Owned Power-Up Icons (compact horizontal row below weapon readout; hidden until earned)
+    // Owned Power-Up Icons (Top-Left compact horizontal row below HP bar; hidden until earned)
     for (let i = 0; i < ENCORE_PERKS.length; i += 1) {
       const iconActor = new Actor({
         name: `owned-perk-icon-${String(i)}`,
@@ -338,6 +327,74 @@ export class ArenaHud {
       this.ownedPerkIcons.push(iconActor);
       scene.add(iconActor);
     }
+
+    // Bottom-Right Loadout Cluster: Grenade Icons + Active Weapon Icon + Stacked Magazine + Ammo Count
+    for (let i = 0; i < MAX_GRENADES + 1; i += 1) {
+      const slot = new Actor({
+        name: `hud-grenade-slot-${String(i)}`,
+        pos: vec(GRENADE_HUD_START_X + i * GRENADE_HUD_STEP, GRENADE_HUD_Y),
+        width: GRENADE_HUD_ICON_SIZE,
+        height: GRENADE_HUD_ICON_SIZE,
+        z: 51,
+      });
+      slot.graphics.use(getGrenadeHudIconGraphic(true));
+      slot.graphics.isVisible = i < MAX_GRENADES;
+      this.grenadeSlots.push(slot);
+      scene.add(slot);
+    }
+
+    this.weaponIconActor = new Actor({
+      name: "hud-weapon-icon",
+      pos: vec(WEAPON_ICON_X, WEAPON_HUD_Y),
+      width: WEAPON_ICON_WIDTH,
+      height: WEAPON_ICON_HEIGHT,
+      z: 51,
+    });
+    this.weaponIconActor.graphics.use(getWeaponIconGraphic("pistol", "normal"));
+    scene.add(this.weaponIconActor);
+
+    this.magazineState = {
+      weaponId: "pistol",
+      currentAmmo: WEAPON_STATS.pistol.magSize,
+      maxAmmo: WEAPON_STATS.pistol.magSize,
+      visualState: "normal",
+    };
+    this.magazineGraphic = createMagazineGraphic(this.magazineState);
+    this.magazineActor = new Actor({
+      name: "hud-ammo-magazine",
+      pos: vec(MAGAZINE_ICON_X, WEAPON_HUD_Y),
+      width: MAGAZINE_ICON_WIDTH,
+      height: MAGAZINE_ICON_HEIGHT,
+      z: 51,
+    });
+    this.magazineActor.graphics.use(this.magazineGraphic);
+    scene.add(this.magazineActor);
+
+    this.ammoCountLabel = createUiLabel({
+      text: `${String(WEAPON_STATS.pistol.magSize)}/${String(WEAPON_STATS.pistol.magSize)}`,
+      pos: vec(AMMO_COUNT_X, WEAPON_HUD_Y),
+      z: 51,
+      size: 20,
+      bold: true,
+      color: COLOR_WEAPON_DEFAULT,
+      textAlign: TextAlign.Left,
+      baseAlign: BaseAlign.Middle,
+    });
+    this.ammoCountLabel.name = "hud-ammo-count";
+    scene.add(this.ammoCountLabel);
+
+    this.ammoStatusLabel = createUiLabel({
+      text: "",
+      pos: vec(AMMO_COUNT_X, AMMO_STATUS_Y),
+      z: 51,
+      size: 12,
+      bold: true,
+      color: COLOR_WEAPON_AMPED,
+      textAlign: TextAlign.Left,
+      baseAlign: BaseAlign.Middle,
+    });
+    this.ammoStatusLabel.name = "hud-ammo-status";
+    scene.add(this.ammoStatusLabel);
 
     // Wave, Shred Intensity & Amp Blast Meter (Top-Center)
     this.waveLabel = createUiLabel({
@@ -912,8 +969,12 @@ export class ArenaHud {
     this.lastHpDisplay = "";
     this.lastGrenades = -1;
     this.lastMaxGrenades = -1;
-    this.lastWeaponText = "";
-    this.lastWeaponColor = null;
+    this.lastWeaponIconKey = "";
+    this.lastMagazineSignature = "";
+    this.lastAmmoCountText = "";
+    this.lastAmmoCountColor = null;
+    this.lastAmmoStatusText = "__reset__";
+    this.lastAmmoStatusColor = null;
     this.lastOwnedPerksSignature = "__reset__";
     this.lastWave = -1;
     this.lastScore = -1;
@@ -999,31 +1060,72 @@ export class ArenaHud {
       for (let i = 0; i < this.grenadeSlots.length; i += 1) {
         const slot = this.grenadeSlots[i];
         if (!slot) continue;
-        slot.actor.graphics.isVisible = i < weapon.maxGrenades;
-        const filled = i < weapon.grenades;
-        slot.icon.color = filled ? COLOR_GRENADE_FILLED : COLOR_BAR_BG;
-        slot.icon.strokeColor = filled ? COLOR_GRENADE_FILLED_STROKE : COLOR_BAR_BORDER;
+        const visible = i < weapon.maxGrenades;
+        slot.graphics.isVisible = visible;
+        if (visible) {
+          slot.graphics.use(getGrenadeHudIconGraphic(i < weapon.grenades));
+        }
       }
     }
 
-    const ammoStatus = weapon.isReloading
+    const visualState: WeaponHudVisualState = weapon.isReloading
       ? weapon.reloadJammed
-        ? "JAMMED..."
-        : "RELOADING [X/R]"
-      : `${String(weapon.currentAmmo)}/${String(weapon.maxAmmo)}${weapon.isAmped ? " AMPED!" : ""}`;
-    const weaponText = `${weapon.stats.name}  ${ammoStatus}`;
-    const weaponColor = weapon.isAmped
-      ? COLOR_WEAPON_AMPED
-      : weapon.isReloading
-        ? COLOR_WEAPON_RELOAD
-        : COLOR_WEAPON_DEFAULT;
-    if (weaponText !== this.lastWeaponText) {
-      this.lastWeaponText = weaponText;
-      this.weaponLabel.text = weaponText;
+        ? "jammed"
+        : "reloading"
+      : weapon.isAmped
+        ? "amped"
+        : "normal";
+
+    const weaponIconKey = `${weapon.weaponId}:${visualState}`;
+    if (weaponIconKey !== this.lastWeaponIconKey) {
+      this.lastWeaponIconKey = weaponIconKey;
+      this.weaponIconActor.graphics.use(getWeaponIconGraphic(weapon.weaponId, visualState));
     }
-    if (weaponColor !== this.lastWeaponColor) {
-      this.lastWeaponColor = weaponColor;
-      this.weaponLabel.color = weaponColor;
+
+    const magazineSignature = `${weapon.weaponId}:${String(weapon.currentAmmo)}/${String(weapon.maxAmmo)}:${visualState}`;
+    if (magazineSignature !== this.lastMagazineSignature) {
+      this.lastMagazineSignature = magazineSignature;
+      this.magazineState.weaponId = weapon.weaponId;
+      this.magazineState.currentAmmo = weapon.currentAmmo;
+      this.magazineState.maxAmmo = weapon.maxAmmo;
+      this.magazineState.visualState = visualState;
+      this.magazineGraphic.flagDirty();
+    }
+
+    const ammoCountText = `${String(weapon.currentAmmo)}/${String(weapon.maxAmmo)}`;
+    const ammoColor =
+      visualState === "jammed"
+        ? COLOR_WEAPON_JAMMED
+        : visualState === "reloading"
+          ? COLOR_WEAPON_RELOAD
+          : visualState === "amped"
+            ? COLOR_WEAPON_AMPED
+            : COLOR_WEAPON_DEFAULT;
+    if (ammoCountText !== this.lastAmmoCountText) {
+      this.lastAmmoCountText = ammoCountText;
+      this.ammoCountLabel.text = ammoCountText;
+    }
+    if (ammoColor !== this.lastAmmoCountColor) {
+      this.lastAmmoCountColor = ammoColor;
+      this.ammoCountLabel.color = ammoColor;
+    }
+
+    const statusText =
+      visualState === "jammed"
+        ? "JAMMED"
+        : visualState === "reloading"
+          ? "RELOAD"
+          : visualState === "amped"
+            ? "AMPED!"
+            : "";
+    if (statusText !== this.lastAmmoStatusText) {
+      this.lastAmmoStatusText = statusText;
+      this.ammoStatusLabel.text = statusText;
+      this.ammoCountLabel.pos.y = statusText.length > 0 ? WEAPON_HUD_Y - 8 : WEAPON_HUD_Y;
+    }
+    if (ammoColor !== this.lastAmmoStatusColor) {
+      this.lastAmmoStatusColor = ammoColor;
+      this.ammoStatusLabel.color = ammoColor;
     }
 
     // Owned Power-Up Icons (Top-Left compact horizontal row)

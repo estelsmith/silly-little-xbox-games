@@ -49,6 +49,7 @@ import {
 import { ArenaHud } from "./scene/hud.ts";
 import { freezeActors, unfreezeActors } from "./scene/pauseFreeze.ts";
 import { getPerkIconGraphic } from "./scene/perkIcons.ts";
+import { getGrenadeHudIconGraphic, getWeaponIconGraphic } from "./scene/weaponHudIcons.ts";
 import { loadHighScoreRecord, saveHighScoreRecord } from "./state/highScore.ts";
 import {
   buildWaveRoster,
@@ -1372,5 +1373,74 @@ describe("Riff & Reload ECS Systems", () => {
     spawn.onUpdate(1000);
     expect(waveState.wave).toBe(4);
     expect(player.get(WeaponComponent).unlockedWeapons).toContain("assault_rifle");
+  });
+
+  it("renders weapon icon, stacked magazine, numeric ammo count, and grenade icons in the bottom-right while keeping power-ups top-left", () => {
+    const hudScene = new Scene();
+    const hud = new ArenaHud(hudScene);
+    const state = new MatchState();
+    const weapon = new WeaponComponent();
+
+    state.ownedPerks.add("steady_hands");
+    hud.sync(100, 100, weapon, state);
+
+    const perkIcon = hudScene.actors.find((a) => a.name === "owned-perk-icon-0");
+    const weaponIcon = hudScene.actors.find((a) => a.name === "hud-weapon-icon");
+    const magazine = hudScene.actors.find((a) => a.name === "hud-ammo-magazine");
+    const ammoCount = hudScene.actors.find((a) => a.name === "hud-ammo-count") as Label | undefined;
+    const ammoStatus = hudScene.actors.find((a) => a.name === "hud-ammo-status") as
+      Label | undefined;
+    const grenade0 = hudScene.actors.find((a) => a.name === "hud-grenade-slot-0");
+    const grenade2 = hudScene.actors.find((a) => a.name === "hud-grenade-slot-2");
+
+    expect(perkIcon).toBeDefined();
+    expect(weaponIcon).toBeDefined();
+    expect(magazine).toBeDefined();
+    expect(ammoCount).toBeDefined();
+    expect(ammoStatus).toBeDefined();
+    expect(grenade0).toBeDefined();
+    expect(grenade2).toBeDefined();
+
+    // Power-ups stay top-left; loadout icons & ammo live bottom-right
+    expect(perkIcon?.pos.x ?? 9999).toBeLessThan(ARENA_WIDTH / 2);
+    expect(perkIcon?.pos.y ?? 9999).toBeLessThan(ARENA_HEIGHT / 2);
+    expect(weaponIcon?.pos.x ?? 0).toBeGreaterThan(ARENA_WIDTH / 2);
+    expect(weaponIcon?.pos.y ?? 0).toBeGreaterThan(ARENA_HEIGHT / 2);
+    expect(magazine?.pos.x ?? 0).toBeGreaterThan(weaponIcon?.pos.x ?? 9999);
+    expect(ammoCount?.pos.x ?? 0).toBeGreaterThan(magazine?.pos.x ?? 9999);
+    expect(grenade0?.pos.x ?? 0).toBeGreaterThan(ARENA_WIDTH / 2);
+    expect(grenade0?.pos.y ?? 0).toBeGreaterThan(ARENA_HEIGHT / 2);
+
+    // Sync reflects weapon switch, firing, amped rounds, reload/jam states, and grenade consumption
+    expect(ammoCount?.text).toBe("12/12");
+    expect(ammoStatus?.text).toBe("");
+    expect(grenade2?.graphics.current).toBe(getGrenadeHudIconGraphic(true));
+
+    weapon.unlockWeapon("assault_rifle");
+    weapon.setWeapon("assault_rifle");
+    weapon.consumeShot(false);
+    weapon.consumeGrenade();
+    hud.sync(100, 100, weapon, state);
+
+    expect(weaponIcon?.graphics.current).toBe(getWeaponIconGraphic("assault_rifle", "normal"));
+    expect(ammoCount?.text).toBe("19/20");
+    expect(grenade0?.graphics.current).toBe(getGrenadeHudIconGraphic(true));
+    expect(grenade2?.graphics.current).toBe(getGrenadeHudIconGraphic(false));
+
+    weapon.ampedRoundsRemaining = 5;
+    hud.sync(100, 100, weapon, state);
+    expect(weaponIcon?.graphics.current).toBe(getWeaponIconGraphic("assault_rifle", "amped"));
+    expect(ammoStatus?.text).toBe("AMPED!");
+
+    weapon.ampedRoundsRemaining = 0;
+    weapon.startReload();
+    hud.sync(100, 100, weapon, state);
+    expect(weaponIcon?.graphics.current).toBe(getWeaponIconGraphic("assault_rifle", "reloading"));
+    expect(ammoStatus?.text).toBe("RELOAD");
+
+    weapon.attemptActiveReload();
+    hud.sync(100, 100, weapon, state);
+    expect(weaponIcon?.graphics.current).toBe(getWeaponIconGraphic("assault_rifle", "jammed"));
+    expect(ammoStatus?.text).toBe("JAMMED");
   });
 });

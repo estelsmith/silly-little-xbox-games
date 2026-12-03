@@ -9,6 +9,7 @@ import {
   type InputSnapshot,
 } from "../../../shared/input.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
+import { ALL_WEAPON_IDS, WEAPON_STATS } from "../config.ts";
 import { createAimOverlayEntity } from "../entities/aimOverlayEntity.ts";
 import { createGrenadeEntity } from "../entities/grenadeEntity.ts";
 import { createPlayerEntity } from "../entities/playerEntity.ts";
@@ -17,6 +18,11 @@ import { MatchState } from "../state/matchState.ts";
 import { ENCORE_PERKS } from "../state/perks.ts";
 import { getPerkIconGraphic } from "./perkIcons.ts";
 import { RiffAndReloadScene } from "./riffAndReloadScene.ts";
+import {
+  createMagazineGraphic,
+  getGrenadeHudIconGraphic,
+  getWeaponIconGraphic,
+} from "./weaponHudIcons.ts";
 
 function createTestInput(): {
   readonly reader: InputReader;
@@ -231,6 +237,28 @@ describe("RiffAndReloadScene, DebugHandle, and Overlays", () => {
       const icon = getPerkIconGraphic(perk.id, 28);
       icon.flagDirty();
       icon.rasterize();
+    }
+
+    // Rasterize every weapon icon, grenade HUD icon, and single/double-stack magazine state
+    for (const weaponId of ALL_WEAPON_IDS) {
+      for (const visualState of ["normal", "amped", "reloading", "jammed"] as const) {
+        const icon = getWeaponIconGraphic(weaponId, visualState);
+        icon.flagDirty();
+        icon.rasterize();
+      }
+      const mag = createMagazineGraphic({
+        weaponId,
+        currentAmmo: Math.max(0, WEAPON_STATS[weaponId].magSize - 2),
+        maxAmmo: WEAPON_STATS[weaponId].magSize,
+        visualState: weaponId === "smg" ? "amped" : "normal",
+      });
+      mag.flagDirty();
+      mag.rasterize();
+    }
+    for (const filled of [true, false]) {
+      const grenadeIcon = getGrenadeHudIconGraphic(filled);
+      grenadeIcon.flagDirty();
+      grenadeIcon.rasterize();
     }
   });
 });
