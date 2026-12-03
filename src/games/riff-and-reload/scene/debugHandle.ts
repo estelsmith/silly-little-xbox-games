@@ -11,7 +11,7 @@ import {
   type EnemyArchetype,
   type WeaponId,
 } from "../config.ts";
-import type { MatchState } from "../state/matchState.ts";
+import type { MatchState, PickupKind } from "../state/matchState.ts";
 
 export interface RiffDebugSceneBridge {
   readonly state: MatchState;
@@ -21,6 +21,8 @@ export interface RiffDebugSceneBridge {
   stepSimulationFrame(dtMs?: number): void;
   jumpToWave(wave: number): void;
   spawnDebugEnemy(archetype: EnemyArchetype, x?: number, y?: number): Actor;
+  spawnDebugPickup(kind: PickupKind, x?: number, y?: number): Actor;
+  spawnDebugGrenade(x?: number, y?: number, fuseSec?: number): Actor;
   clearEnemiesAndBullets(): void;
   setPaused(paused: boolean): void;
   openPerkPicker(): void;
@@ -37,6 +39,8 @@ const VALID_ARCHETYPES: readonly EnemyArchetype[] = [
   "shielded",
   "boss",
 ];
+
+const VALID_PICKUP_KINDS: readonly PickupKind[] = ["health", "grenade", "weapon"];
 
 export function createRiffDebugHandle(bridge: RiffDebugSceneBridge): GameDebugHandle {
   return {
@@ -59,6 +63,10 @@ export function createRiffDebugHandle(bridge: RiffDebugSceneBridge): GameDebugHa
         maxHp: health?.maxHp ?? PLAYER_MAX_HP,
         weapon: weapon?.weaponId ?? "pistol",
         ammo: weapon?.currentAmmo ?? 0,
+        isReloading: weapon?.isReloading ?? false,
+        reloadProgress: weapon ? Number(weapon.reloadProgress.toFixed(2)) : 0,
+        aimTargetX: weapon ? Math.round(weapon.aimTargetX) : 0,
+        aimTargetY: weapon ? Math.round(weapon.aimTargetY) : 0,
         grenades: weapon?.grenades ?? 0,
         recoil: weapon ? Number(weapon.recoil.toFixed(2)) : 0,
         intensity: Number(bridge.state.intensity.toFixed(2)),
@@ -344,6 +352,49 @@ export function createRiffDebugHandle(bridge: RiffDebugSceneBridge): GameDebugHa
           weapon.aimTargetY = y;
           weapon.aimAngle = Math.atan2(y - player.pos.y, x - player.pos.x);
           player.rotation = weapon.aimAngle;
+        }
+      },
+      spawnPickup: (kind: unknown, x?: unknown, y?: unknown) => {
+        const safeKind = VALID_PICKUP_KINDS.includes(kind as PickupKind)
+          ? (kind as PickupKind)
+          : "grenade";
+        bridge.spawnDebugPickup(
+          safeKind,
+          typeof x === "number" ? x : undefined,
+          typeof y === "number" ? y : undefined,
+        );
+      },
+      spawnGrenade: (x?: unknown, y?: unknown, fuseSec?: unknown) => {
+        bridge.spawnDebugGrenade(
+          typeof x === "number" ? x : undefined,
+          typeof y === "number" ? y : undefined,
+          typeof fuseSec === "number" ? fuseSec : undefined,
+        );
+      },
+      setReloadProgress: (progress: unknown) => {
+        const weapon = bridge.getPlayer()?.get(WeaponComponent);
+        if (!weapon || typeof progress !== "number") {
+          return;
+        }
+        if (progress < 0) {
+          weapon.isReloading = false;
+          weapon.reloadElapsedSec = 0;
+          weapon.reloadJammed = false;
+          return;
+        }
+        if (!weapon.isReloading) {
+          if (weapon.currentAmmo >= weapon.maxAmmo) {
+            weapon.consumeShot(false);
+          }
+          weapon.startReload();
+        }
+        const clamped = Math.max(0, Math.min(0.99, progress));
+        weapon.reloadElapsedSec = weapon.reloadDurationSec * clamped;
+        weapon.reloadJammed = false;
+      },
+      setBeatPhase: (phase: unknown) => {
+        if (typeof phase === "number") {
+          bridge.state.beatPhase = Math.max(0, Math.min(1, phase));
         }
       },
     },

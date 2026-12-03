@@ -28,8 +28,21 @@ test.describe("Riff & Reload Visual Regression", () => {
       { timeout: 10_000 },
     );
 
-    // 1. Deterministic gameplay state with distinct enemy silhouettes, stage props, aim line + recoil bloom
-    const gameplaySnapshot = await page.evaluate(() => {
+    // 0. Verify real mouse movement aims the reticle & keeps the OS cursor hidden,
+    //    then snapshot a strict-tolerance crop covering all thin-line overlays & pickup icons:
+    //    center beat ring, fading sight line + reticle, active reload sweet-spot bar,
+    //    health/grenade/weapon pickups, and armed grenade blast warning ring.
+    await page.mouse.move(920, 310);
+    await waitForAnimationFrames(page, 3);
+    const liveMouseAim = await page.evaluate(() => ({
+      state: window.__GAME_DEBUG__?.getState() ?? null,
+      cursor: document.querySelector("canvas")?.style.cursor ?? null,
+    }));
+    expect(liveMouseAim.cursor).toBe("none");
+    expect(Number(liveMouseAim.state?.aimTargetX)).toBeGreaterThan(880);
+    expect(Number(liveMouseAim.state?.aimTargetY)).toBeLessThan(340);
+
+    const overlayShowcase = await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
       if (!dbg) throw new Error("Debug bridge missing");
       dbg.invoke("freezeSim", true);
@@ -38,7 +51,43 @@ test.describe("Riff & Reload Visual Regression", () => {
       const actions = dbg.getActive()?.actions;
       if (!actions) throw new Error("Game debug actions missing");
       actions.setPlayerPos?.(640, 360);
-      actions.setAimTarget?.(920, 300);
+      actions.setBeatPhase?.(0.5);
+      actions.setAimTarget?.(920, 310);
+      dbg.invoke("recoil", 0.3);
+      actions.setReloadProgress?.(0.25);
+      actions.spawnPickup?.("health", 560, 290);
+      actions.spawnPickup?.("grenade", 640, 290);
+      actions.spawnPickup?.("weapon", 720, 290);
+      actions.spawnGrenade?.(410, 360, 0.2);
+
+      return {
+        state: dbg.getState(),
+        cursor: document.querySelector("canvas")?.style.cursor ?? null,
+      };
+    });
+
+    expect(overlayShowcase.cursor).toBe("none");
+    expect(overlayShowcase.state?.isReloading).toBe(true);
+    expect(overlayShowcase.state?.reloadProgress).toBe(0.25);
+    await waitForAnimationFrames(page, 3);
+    await expect(page).toHaveScreenshot("07-riff-overlays-and-pickups.png", {
+      clip: { x: 260, y: 220, width: 720, height: 280 },
+      maxDiffPixelRatio: 0.001,
+    });
+
+    // 1. Deterministic gameplay state with distinct enemy silhouettes, stage props, aim line + recoil bloom
+    await page.mouse.move(920, 300);
+    const gameplaySnapshot = await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      if (!dbg) throw new Error("Debug bridge missing");
+      dbg.invoke("freezeSim", true);
+      dbg.invoke("clearEnemies");
+
+      const actions = dbg.getActive()?.actions;
+      if (!actions) throw new Error("Game debug actions missing");
+      actions.setReloadProgress?.(-1);
+      actions.setPlayerPos?.(640, 360);
+      actions.setBeatPhase?.(0.5);
       dbg.invoke("recoil", 0.5);
       actions.spawnEnemy?.("rusher", 850, 220);
       actions.spawnEnemy?.("shooter", 900, 420);
@@ -49,6 +98,8 @@ test.describe("Riff & Reload Visual Regression", () => {
 
       dbg.invoke("stepFrame");
       dbg.invoke("stepFrame");
+      actions.setAimTarget?.(920, 300);
+      actions.setBeatPhase?.(0.5);
 
       return {
         state: dbg.getState(),

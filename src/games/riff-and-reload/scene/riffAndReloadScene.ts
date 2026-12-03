@@ -2,7 +2,9 @@ import { Actor, FontCache, Scene, vec, type Engine, type System } from "excalibu
 import type { GameContext } from "../../../shared/types.ts";
 import { MetalAudioEngine } from "../audio/metalAudio.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
+import { GrenadeComponent } from "../components/grenadeComponent.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
+import { PickupComponent } from "../components/pickupComponent.ts";
 import { ProjectileComponent } from "../components/projectileComponent.ts";
 import { SpawnTelegraphComponent } from "../components/spawnTelegraphComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
@@ -19,10 +21,12 @@ import { createAimOverlayEntity } from "../entities/aimOverlayEntity.ts";
 import { createAmpPillarEntity, createPyroBarrelEntity } from "../entities/arenaPropEntity.ts";
 import { createEnemyEntity } from "../entities/enemyEntity.ts";
 import { createFloatingTextEntity } from "../entities/floatingTextEntity.ts";
+import { createGrenadeEntity } from "../entities/grenadeEntity.ts";
+import { createPickupEntity } from "../entities/pickupEntity.ts";
 import { createPlayerEntity } from "../entities/playerEntity.ts";
 import { createStageOverlayEntity, getStageFloorGraphic } from "../entities/stageOverlayEntity.ts";
 import { createShockwaveRingEntity } from "../entities/vfxEntity.ts";
-import { getComboTierInfo, MatchState } from "../state/matchState.ts";
+import { getComboTierInfo, MatchState, type PickupKind } from "../state/matchState.ts";
 import { rollEncorePerkChoices, type EncorePerkDefinition } from "../state/perks.ts";
 import { CombatSystem } from "../systems/combatSystem.ts";
 import { EnemyAiSystem } from "../systems/enemyAiSystem.ts";
@@ -110,6 +114,8 @@ export class RiffAndReloadScene extends Scene {
           this.spawnSystem?.jumpToWave(wave);
         },
         spawnDebugEnemy: (archetype, x, y) => this.spawnDebugEnemy(archetype, x, y),
+        spawnDebugPickup: (kind, x, y) => this.spawnDebugPickup(kind, x, y),
+        spawnDebugGrenade: (x, y, fuseSec) => this.spawnDebugGrenade(x, y, fuseSec),
         clearEnemiesAndBullets: () => {
           this.clearEnemiesAndBullets();
         },
@@ -205,7 +211,9 @@ export class RiffAndReloadScene extends Scene {
       if (
         actor.has(EnemyComponent) ||
         actor.has(SpawnTelegraphComponent) ||
-        actor.has(ProjectileComponent)
+        actor.has(ProjectileComponent) ||
+        actor.has(PickupComponent) ||
+        actor.has(GrenadeComponent)
       ) {
         actor.kill();
       }
@@ -230,6 +238,34 @@ export class RiffAndReloadScene extends Scene {
     }
     this.add(enemy);
     return enemy;
+  }
+
+  private spawnDebugPickup(kind: PickupKind, x?: number, y?: number): Actor {
+    const spawnX =
+      typeof x === "number"
+        ? Math.max(ARENA_MARGIN + 24, Math.min(ARENA_WIDTH - ARENA_MARGIN - 24, x))
+        : ARENA_WIDTH / 2 + 80;
+    const spawnY =
+      typeof y === "number"
+        ? Math.max(ARENA_MARGIN + 24, Math.min(ARENA_HEIGHT - ARENA_MARGIN - 24, y))
+        : ARENA_HEIGHT / 2;
+    const pickup = createPickupEntity(kind, spawnX, spawnY);
+    this.add(pickup);
+    return pickup;
+  }
+
+  private spawnDebugGrenade(x?: number, y?: number, fuseSec = 0.25): Actor {
+    const spawnX =
+      typeof x === "number"
+        ? Math.max(ARENA_MARGIN + 24, Math.min(ARENA_WIDTH - ARENA_MARGIN - 24, x))
+        : ARENA_WIDTH / 2 - 180;
+    const spawnY =
+      typeof y === "number"
+        ? Math.max(ARENA_MARGIN + 24, Math.min(ARENA_HEIGHT - ARENA_MARGIN - 24, y))
+        : ARENA_HEIGHT / 2;
+    const grenade = createGrenadeEntity(spawnX, spawnY, 0, { speed: 0, fuseSec });
+    this.add(grenade);
+    return grenade;
   }
 
   private triggerGameOver(): void {

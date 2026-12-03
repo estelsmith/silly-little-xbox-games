@@ -113,10 +113,21 @@ describe("RiffAndReloadScene, DebugHandle, and Overlays", () => {
 
     const actions = debug.getActive()?.actions;
     actions?.["spawnEnemy"]?.("rusher", 500, 300);
+    actions?.["spawnPickup"]?.("grenade", 600, 300);
+    actions?.["spawnPickup"]?.("health");
+    actions?.["spawnGrenade"]?.(450, 360, 0.2);
+    actions?.["spawnGrenade"]?.();
     actions?.["setWeapon"]?.("railgun");
     actions?.["setPlayerPos"]?.(640, 360);
     actions?.["setAimTarget"]?.(800, 360);
+    actions?.["setBeatPhase"]?.(0.5);
+    actions?.["setReloadProgress"]?.(0.25);
     expect(debug.getState()?.["weapon"]).toBe("railgun");
+    expect(debug.getState()?.["isReloading"]).toBe(true);
+    expect(debug.getState()?.["reloadProgress"]).toBe(0.25);
+    expect(debug.getState()?.["aimTargetX"]).toBe(800);
+    actions?.["setReloadProgress"]?.(-1);
+    expect(debug.getState()?.["isReloading"]).toBe(false);
 
     expect(debug.invoke("clearEnemies")).toBe(true);
     expect(debug.invoke("freezeSim", false)).toBe(true);
