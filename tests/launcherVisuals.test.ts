@@ -1,0 +1,332 @@
+import {
+  EventEmitter,
+  Rectangle,
+  Scene,
+  type Engine,
+  type ImageSource,
+  type SceneActivationContext,
+} from "excalibur";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  drawInputStatusPill,
+  drawXboxBackdrop,
+  drawXboxControllerEmblem,
+  drawXboxFaceButton,
+  drawXboxWordmark,
+  traceRoundedRect,
+  XBOX_THEME,
+} from "../src/launcher/brandArt.ts";
+import { LauncherScene } from "../src/launcher/launcherScene.ts";
+import { SplashScene } from "../src/launcher/splashScene.ts";
+import {
+  clampProgress,
+  computeDisplayProgress,
+  DEFAULT_MIN_LOADING_MS,
+  drawXboxLoadingScreen,
+  XboxLoader,
+} from "../src/launcher/xboxLoader.ts";
+import { UiSoundPlayer } from "../src/shared/audio.ts";
+import {
+  createEmptyActionMap,
+  type InputAction,
+  type InputReader,
+  type InputSnapshot,
+} from "../src/shared/input.ts";
+import type { GameModule } from "../src/shared/types.ts";
+import { installCanvasMock } from "./helpers/canvasMock.ts";
+
+function createMockContext2D(): CanvasRenderingContext2D {
+  const noop = (): void => {};
+  const fakeGradient = { addColorStop: noop };
+  return new Proxy<Record<string, unknown>>(
+    {},
+    {
+      get: (_target, prop) => {
+        if (prop === "measureText") {
+          return (text: string) => ({
+            width: text.length * 10,
+            actualBoundingBoxAscent: 12,
+            actualBoundingBoxDescent: 4,
+          });
+        }
+        if (prop === "createLinearGradient" || prop === "createRadialGradient") {
+          return () => fakeGradient;
+        }
+        return noop;
+      },
+    },
+  ) as unknown as CanvasRenderingContext2D;
+}
+
+function createControllableInput(
+  initial: Partial<{
+    gamepadConnected: boolean;
+    justPressed: Partial<Record<InputAction, boolean>>;
+  }> = {},
+): {
+  readonly reader: InputReader;
+  setGamepadConnected(connected: boolean): void;
+  setJustPressed(actions: Partial<Record<InputAction, boolean>>): void;
+} {
+  let gamepadConnected = initial.gamepadConnected ?? false;
+  let justPressed = { ...createEmptyActionMap(), ...initial.justPressed };
+
+  const reader: InputReader = {
+    getSnapshot: (): InputSnapshot => ({
+      held: createEmptyActionMap(),
+      justPressed: { ...justPressed },
+      moveX: 0,
+      moveY: 0,
+      aimX: 0,
+      aimY: 0,
+      gamepadConnected,
+    }),
+    isHeld: () => false,
+    justPressed: (action: InputAction) => justPressed[action],
+  };
+
+  return {
+    reader,
+    setGamepadConnected(connected: boolean): void {
+      gamepadConnected = connected;
+    },
+    setJustPressed(actions: Partial<Record<InputAction, boolean>>): void {
+      justPressed = { ...createEmptyActionMap(), ...actions };
+    },
+  };
+}
+
+function createFakeEngine(): {
+  readonly engine: Engine;
+  readonly pointers: EventEmitter<{ down: unknown; up: unknown }>;
+  readonly goToScene: ReturnType<typeof vi.fn>;
+} {
+  const pointers = new EventEmitter<{ down: unknown; up: unknown }>();
+  const goToScene = vi.fn().mockResolvedValue(undefined);
+  const engine = {
+    drawWidth: 1280,
+    drawHeight: 720,
+    screen: {
+      resolution: { width: 1280, height: 720 },
+    },
+    input: {
+      pointers: {
+        primary: pointers,
+      },
+    },
+    goToScene,
+  } as unknown as Engine;
+  return { engine, pointers, goToScene };
+}
+
+describe("Xbox brand artwork & loading screen", () => {
+  let restoreCanvas: () => void;
+
+  beforeAll(() => {
+    restoreCanvas = installCanvasMock();
+  });
+
+  afterAll(() => {
+    restoreCanvas();
+  });
+
+  it("clamps loader progress cleanly across edge cases", () => {
+    expect(clampProgress(0)).toBe(0);
+    expect(clampProgress(0.45)).toBe(0.45);
+    expect(clampProgress(1)).toBe(1);
+    expect(clampProgress(-0.5)).toBe(0);
+    expect(clampProgress(2.5)).toBe(1);
+    expect(clampProgress(Number.NaN)).toBe(0);
+    expect(clampProgress(Number.POSITIVE_INFINITY)).toBe(0);
+  });
+
+  it("paces display progress smoothly across the 5s minimum duration without exceeding actual progress", () => {
+    expect(DEFAULT_MIN_LOADING_MS).toBe(5_000);
+    expect(computeDisplayProgress(1, 0, 5)).toBe(0);
+    const midProgress = computeDisplayProgress(1, 2.5, 5);
+    expect(midProgress).toBeGreaterThan(0.4);
+    expect(midProgress).toBeLessThan(0.8);
+    // Never exceeds actual loaded progress even if elapsed time is further along
+    expect(computeDisplayProgress(0.25, 4.5, 5)).toBe(0.25);
+    expect(computeDisplayProgress(1, 5, 5)).toBe(1);
+    expect(computeDisplayProgress(0.8, 0, 0)).toBe(0.8);
+  });
+
+  it("draws Xbox brand primitives without throwing", () => {
+    const ctx = createMockContext2D();
+
+    expect(() => {
+      traceRoundedRect(ctx, 10, 10, 120, 60, 12);
+      drawXboxBackdrop(ctx, 1280, 720, {
+        secondaryGlowX: 640,
+        secondaryGlowY: 360,
+      });
+      drawXboxControllerEmblem(ctx, 320, 320, 1.2, { showAura: true, tileFrame: true });
+      drawXboxWordmark(ctx, 480, 220);
+      drawXboxFaceButton(ctx, 200, 200, 14, "A", XBOX_THEME.buttonA);
+      drawInputStatusPill(ctx, 260, 42, false);
+      drawInputStatusPill(ctx, 260, 42, true);
+    }).not.toThrow();
+  });
+
+  it("renders XboxLoader across 0%, 50%, and 100% progress and marks canvas dirty on update", async () => {
+    const ctx = createMockContext2D();
+    const { engine } = createFakeEngine();
+    const loader = new XboxLoader([], 5_000);
+    loader.onInitialize(engine);
+    await loader.onBeforeLoad();
+
+    expect(loader.displayProgress).toBe(0);
+
+    const flagDirtySpy = vi.spyOn(loader.canvas, "flagDirty");
+    loader.onUpdate(engine, 2_500);
+    expect(flagDirtySpy).toHaveBeenCalledOnce();
+    expect(loader.displayProgress).toBeGreaterThan(0.4);
+    expect(loader.displayProgress).toBeLessThan(1);
+
+    loader.onUpdate(engine, 2_500);
+    expect(loader.displayProgress).toBe(1);
+
+    expect(() => {
+      loader.onDraw(ctx);
+      drawXboxLoadingScreen(ctx, 1280, 720, 0, 0);
+      drawXboxLoadingScreen(ctx, 1280, 720, 0.5, 0.75);
+      drawXboxLoadingScreen(ctx, 1280, 720, 1, 1.5);
+    }).not.toThrow();
+  });
+
+  it("enforces the minimum loading duration in onAfterLoad", async () => {
+    vi.useFakeTimers();
+    try {
+      const loader = new XboxLoader([], 5_000);
+      await loader.onBeforeLoad();
+
+      let finished = false;
+      const donePromise = loader.onAfterLoad().then(() => {
+        finished = true;
+      });
+
+      await vi.advanceTimersByTimeAsync(4_900);
+      expect(finished).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(300);
+      await donePromise;
+      expect(finished).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("SplashScene lifecycle & input handling", () => {
+  let restoreCanvas: () => void;
+
+  beforeAll(() => {
+    restoreCanvas = installCanvasMock();
+  });
+
+  afterAll(() => {
+    restoreCanvas();
+  });
+
+  it("initializes Xbox visuals, responds to confirm/pointer, and cleans up pointer listeners", () => {
+    const input = createControllableInput({ gamepadConnected: false });
+    const sounds = new UiSoundPlayer(() => null);
+    const onStart = vi.fn();
+    const splash = new SplashScene(input.reader, sounds, onStart);
+    const { engine, pointers } = createFakeEngine();
+
+    splash.onInitialize(engine);
+    splash.onActivate({ engine } as SceneActivationContext<unknown>);
+
+    // Stray pointerup without pointerdown does not start
+    pointers.emit("up", {});
+    expect(onStart).not.toHaveBeenCalled();
+
+    // Update with gamepad toggling does not throw or trigger start
+    splash.onPreUpdate(engine, 16);
+    input.setGamepadConnected(true);
+    splash.onPreUpdate(engine, 16);
+    expect(onStart).not.toHaveBeenCalled();
+
+    // Matched pointerdown -> pointerup starts once
+    pointers.emit("down", {});
+    pointers.emit("up", {});
+    expect(onStart).toHaveBeenCalledOnce();
+
+    // Deactivating removes listeners cleanly
+    splash.onDeactivate();
+    splash.onActivate({ engine } as SceneActivationContext<unknown>);
+    input.setJustPressed({ confirm: true });
+    splash.onPreUpdate(engine, 16);
+    expect(onStart).toHaveBeenCalledTimes(2);
+    splash.onDeactivate();
+  });
+});
+
+describe("LauncherScene navigation & selection", () => {
+  let restoreCanvas: () => void;
+
+  beforeAll(() => {
+    restoreCanvas = installCanvasMock();
+  });
+
+  afterAll(() => {
+    restoreCanvas();
+  });
+
+  const testGames: readonly GameModule[] = [
+    {
+      id: "game-alpha",
+      title: "Alpha",
+      description: "First arcade title for launcher tests.",
+      previewImage: "data:image/svg+xml,<svg/>",
+      createScene: () => new Scene(),
+    },
+    {
+      id: "game-beta",
+      title: "Beta",
+      description: "Second arcade title for launcher tests.",
+      previewImage: "data:image/svg+xml,<svg/>",
+      createScene: () => new Scene(),
+    },
+  ];
+
+  it("navigates between cards with directional input and launches the focused game on confirm", () => {
+    const input = createControllableInput({ gamepadConnected: false });
+    const sounds = new UiSoundPlayer(() => null);
+    const onBeforeLaunch = vi.fn();
+    const previewImages = new Map<string, ImageSource>(
+      testGames.map((game) => [
+        game.id,
+        {
+          isLoaded: true,
+          toSprite: () => new Rectangle({ width: 320, height: 180 }),
+        } as unknown as ImageSource,
+      ]),
+    );
+    const launcher = new LauncherScene(
+      testGames,
+      input.reader,
+      previewImages,
+      sounds,
+      onBeforeLaunch,
+    );
+    const { engine, goToScene } = createFakeEngine();
+
+    launcher.onInitialize(engine);
+    launcher.onActivate();
+
+    // Move selection right from index 0 -> 1
+    input.setJustPressed({ right: true });
+    launcher.onPreUpdate(engine);
+
+    // Toggle gamepad connection and press confirm to launch game-beta
+    input.setGamepadConnected(true);
+    input.setJustPressed({ confirm: true });
+    launcher.onPreUpdate(engine);
+
+    expect(onBeforeLaunch).toHaveBeenCalledOnce();
+    expect(goToScene).toHaveBeenCalledWith("game-beta");
+  });
+});

@@ -1,8 +1,9 @@
 import "./styles/main.css";
-import { Color, DisplayMode, Engine, ImageSource, Loader } from "excalibur";
+import { Color, DisplayMode, Engine, ImageSource } from "excalibur";
 import { games } from "./games/registry.ts";
 import { LauncherScene } from "./launcher/launcherScene.ts";
 import { SplashScene } from "./launcher/splashScene.ts";
+import { XboxLoader } from "./launcher/xboxLoader.ts";
 import { UiSoundPlayer } from "./shared/audio.ts";
 import { DebugRegistry, isDebugEnabled } from "./shared/debug.ts";
 import { DebugPanel } from "./shared/debugPanel.ts";
@@ -84,10 +85,7 @@ for (const game of games) {
   resourcesToPreload.push(image);
 }
 
-const loader = new Loader(resourcesToPreload);
-loader.backgroundColor = "#0c0f14";
-loader.loadingBarColor = Color.fromHex("#2ec24f");
-loader.suppressPlayButton = true;
+const loader = new XboxLoader(resourcesToPreload);
 
 engine.addScene(
   SPLASH_SCENE_KEY,

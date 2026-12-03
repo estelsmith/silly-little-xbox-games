@@ -3,6 +3,7 @@ import { vi } from "vitest";
 export function installCanvasMock(): () => void {
   const originalDocument = globalThis.document;
   const noop = (): void => {};
+  const fakeGradient = { addColorStop: noop };
   const fakeCtx = new Proxy<Record<string, unknown>>(
     {},
     {
@@ -13,6 +14,9 @@ export function installCanvasMock(): () => void {
             actualBoundingBoxAscent: 12,
             actualBoundingBoxDescent: 4,
           });
+        }
+        if (prop === "createLinearGradient" || prop === "createRadialGradient") {
+          return () => fakeGradient;
         }
         return noop;
       },

@@ -9,6 +9,42 @@ import {
 } from "./helpers.ts";
 
 test.describe("Shell: Splash, Launcher & Game Switching", () => {
+  test("renders Xbox loading screen before entering Splash", async ({ page }) => {
+    const errors = attachErrorCollectors(page);
+    let releaseSvg: () => void = () => {};
+    let notifyIntercepted: () => void = () => {};
+    const svgIntercepted = new Promise<void>((resolve) => {
+      notifyIntercepted = resolve;
+    });
+    const svgHold = new Promise<void>((resolve) => {
+      releaseSvg = resolve;
+    });
+
+    await page.route("**/*.svg", async (route) => {
+      notifyIntercepted();
+      await svgHold;
+      await route.continue();
+    });
+
+    const loadStartedAt = Date.now();
+    try {
+      await page.goto("/");
+      await expect(page.locator("canvas")).toBeVisible();
+      await svgIntercepted;
+      await waitForAnimationFrames(page, 4);
+
+      await expect(page).toHaveScreenshot("00-loading.png", {
+        maxDiffPixelRatio: 0.04,
+      });
+    } finally {
+      releaseSvg();
+    }
+
+    await waitForScene(page, "splash");
+    expect(Date.now() - loadStartedAt).toBeGreaterThanOrEqual(4_800);
+    errors.assertNoErrors();
+  });
+
   test("renders Splash, Launcher navigation, and Game 2 without visual regressions", async ({
     page,
   }) => {

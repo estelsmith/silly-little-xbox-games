@@ -1,44 +1,311 @@
-import {
-  Actor,
-  Color,
-  ImageSource,
-  Label,
-  Rectangle,
-  Scene,
-  TextAlign,
-  vec,
-  type Engine,
-} from "excalibur";
+import { Actor, Canvas, ImageSource, Scene, vec, type Engine } from "excalibur";
 import { UiSoundPlayer } from "../shared/audio.ts";
 import type { InputReader } from "../shared/input.ts";
 import type { GameModule } from "../shared/types.ts";
-import { createUiLabel } from "../shared/ui.ts";
+import { UI_FONT_FAMILY } from "../shared/ui.ts";
+import {
+  drawInputStatusPill,
+  drawTrackedText,
+  drawXboxBackdrop,
+  drawXboxControllerEmblem,
+  drawXboxFaceButton,
+  traceRoundedRect,
+  XBOX_THEME,
+} from "./brandArt.ts";
 import { moveSelection, validateGameRegistry, wrapDescription } from "./navigation.ts";
 
-const CARD_WIDTH = 360;
-const DEFAULT_CARD_HEIGHT = 310;
-const CARD_GAP_X = 44;
 const GRID_COLUMNS = 3;
-const GRID_TOP_Y = 160;
-const GRID_BOTTOM_MARGIN = 76;
+const GRID_TOP_Y = 140;
+const GRID_BOTTOM_MARGIN = 84;
+const CARD_GLOW_PAD = 24;
 
-const COLOR_SURFACE = Color.fromHex("#171c26");
-const COLOR_SURFACE_SELECTED = Color.fromHex("#1f2838");
-const COLOR_BORDER = Color.fromHex("#2a3344");
-const COLOR_XBOX_GREEN = Color.fromHex("#2ec24f");
-const COLOR_TEXT = Color.fromHex("#f3f6fb");
-const COLOR_MUTED = Color.fromHex("#9aa7bd");
+const STATUS_PILL_CANVAS_WIDTH = 276;
+const STATUS_PILL_HEIGHT = 42;
+const HEADER_HEIGHT = 112;
+
+interface CardLayout {
+  readonly width: number;
+  readonly height: number;
+  readonly previewWidth: number;
+  readonly previewHeight: number;
+  readonly previewTopPad: number;
+  readonly compact: boolean;
+}
 
 interface CardVisual {
   readonly root: Actor;
-  readonly background: Rectangle;
+  readonly normalGraphic: Canvas;
+  readonly selectedGraphic: Canvas;
+}
+
+function computeCardLayout(cardWidth: number, cardHeight: number): CardLayout {
+  const compact = cardHeight < 290;
+  const previewTopPad = compact ? 10 : 16;
+  const maxPreviewHeight = compact
+    ? Math.max(88, Math.round(cardHeight * 0.52))
+    : Math.min(212, Math.round(cardHeight * 0.58));
+  const maxPreviewWidth = cardWidth - (compact ? 24 : 36);
+
+  let previewWidth = Math.min(maxPreviewWidth, Math.round(maxPreviewHeight * (16 / 9)));
+  let previewHeight = Math.round(previewWidth * (9 / 16));
+  if (previewHeight > maxPreviewHeight) {
+    previewHeight = maxPreviewHeight;
+    previewWidth = Math.round(previewHeight * (16 / 9));
+  }
+
+  return {
+    width: cardWidth,
+    height: cardHeight,
+    previewWidth,
+    previewHeight,
+    previewTopPad,
+    compact,
+  };
+}
+
+function createLauncherBackdropGraphic(width: number, height: number): Canvas {
+  return new Canvas({
+    width,
+    height,
+    cache: true,
+    draw: (ctx: CanvasRenderingContext2D) => {
+      drawXboxBackdrop(ctx, width, height, {
+        glowX: 168,
+        glowY: 70,
+        glowRadius: 340,
+        secondaryGlowX: width / 2,
+        secondaryGlowY: height * 0.54,
+        secondaryGlowRadius: 520,
+      });
+
+      // Frosted console header strip
+      const headerGrad = ctx.createLinearGradient(0, 0, 0, HEADER_HEIGHT);
+      headerGrad.addColorStop(0, "rgba(15, 20, 29, 0.88)");
+      headerGrad.addColorStop(1, "rgba(12, 15, 20, 0.25)");
+      ctx.fillStyle = headerGrad;
+      ctx.fillRect(0, 0, width, HEADER_HEIGHT);
+
+      // Header bottom divider with emerald accent on the left
+      const dividerGrad = ctx.createLinearGradient(0, HEADER_HEIGHT, width, HEADER_HEIGHT);
+      dividerGrad.addColorStop(0, "rgba(46, 194, 79, 0.08)");
+      dividerGrad.addColorStop(0.18, "rgba(46, 194, 79, 0.55)");
+      dividerGrad.addColorStop(0.55, "rgba(37, 49, 69, 0.7)");
+      dividerGrad.addColorStop(1, "rgba(37, 49, 69, 0.15)");
+      ctx.fillStyle = dividerGrad;
+      ctx.fillRect(0, HEADER_HEIGHT, width, 1.5);
+
+      // Top-left Xbox UWP tile badge (mirrors Square150x150Logo.scale-200.png)
+      const headerMidY = 58;
+      drawXboxControllerEmblem(ctx, 90, headerMidY, 0.25, {
+        showAura: false,
+        guideGlow: 0.7,
+        tileFrame: true,
+      });
+
+      // Two-tone brand header vertically centered beside the controller tile
+      ctx.save();
+      ctx.textAlign = "left";
+      ctx.textBaseline = "middle";
+      ctx.font = `800 34px ${UI_FONT_FAMILY}`;
+      const prefix = "Estel's Silly Little ";
+      ctx.fillStyle = XBOX_THEME.text;
+      ctx.fillText(prefix, 142, headerMidY + 1);
+      const prefixWidth = ctx.measureText(prefix).width;
+      ctx.fillStyle = XBOX_THEME.green;
+      ctx.fillText("Xbox Games", 142 + prefixWidth, headerMidY + 1);
+      ctx.restore();
+    },
+  });
+}
+
+function createStatusPillGraphic(gamepadConnected: boolean): Canvas {
+  return new Canvas({
+    width: STATUS_PILL_CANVAS_WIDTH,
+    height: STATUS_PILL_HEIGHT,
+    cache: true,
+    draw: (ctx: CanvasRenderingContext2D) => {
+      const pillWidth = gamepadConnected ? 272 : 206;
+      const offsetX = STATUS_PILL_CANVAS_WIDTH - pillWidth;
+      ctx.save();
+      ctx.translate(offsetX, 0);
+      drawInputStatusPill(ctx, pillWidth, STATUS_PILL_HEIGHT, gamepadConnected);
+      ctx.restore();
+    },
+  });
+}
+
+function createCardGraphic(
+  game: GameModule,
+  index: number,
+  layout: CardLayout,
+  selected: boolean,
+): Canvas {
+  const canvasW = layout.width + CARD_GLOW_PAD * 2;
+  const canvasH = layout.height + CARD_GLOW_PAD * 2;
+
+  return new Canvas({
+    width: canvasW,
+    height: canvasH,
+    cache: true,
+    draw: (ctx: CanvasRenderingContext2D) => {
+      const x = CARD_GLOW_PAD;
+      const y = CARD_GLOW_PAD;
+      const w = layout.width;
+      const h = layout.height;
+      const radius = 18;
+
+      // Card body with elevation shadow (or emerald focus aura when selected)
+      ctx.save();
+      if (selected) {
+        ctx.shadowColor = "rgba(46, 194, 79, 0.44)";
+        ctx.shadowBlur = 24;
+        ctx.shadowOffsetY = 2;
+      } else {
+        ctx.shadowColor = "rgba(0, 0, 0, 0.48)";
+        ctx.shadowBlur = 16;
+        ctx.shadowOffsetY = 8;
+      }
+
+      traceRoundedRect(ctx, x, y, w, h, radius);
+      const bodyGrad = ctx.createLinearGradient(x, y, x, y + h);
+      if (selected) {
+        bodyGrad.addColorStop(0, "#1e2a3d");
+        bodyGrad.addColorStop(1, "#131b28");
+      } else {
+        bodyGrad.addColorStop(0, "#161e2b");
+        bodyGrad.addColorStop(1, "#101620");
+      }
+      ctx.fillStyle = bodyGrad;
+      ctx.fill();
+      ctx.restore();
+
+      // Subtle inner sheen along top of card
+      ctx.save();
+      traceRoundedRect(ctx, x + 2, y + 2, w - 4, 52, radius - 2);
+      const topSheen = ctx.createLinearGradient(x, y, x, y + 52);
+      topSheen.addColorStop(0, selected ? "rgba(90, 224, 119, 0.12)" : "rgba(255, 255, 255, 0.04)");
+      topSheen.addColorStop(1, "rgba(255, 255, 255, 0)");
+      ctx.fillStyle = topSheen;
+      ctx.fill();
+      ctx.restore();
+
+      // Preview frame backdrop (sits behind the Sprite child actor)
+      const framePad = 3;
+      const previewX = x + (w - layout.previewWidth) / 2;
+      const previewY = y + layout.previewTopPad;
+      traceRoundedRect(
+        ctx,
+        previewX - framePad,
+        previewY - framePad,
+        layout.previewWidth + framePad * 2,
+        layout.previewHeight + framePad * 2,
+        10,
+      );
+      ctx.fillStyle = "#0a0d13";
+      ctx.fill();
+      ctx.lineWidth = selected ? 2 : 1.5;
+      ctx.strokeStyle = selected ? "rgba(46, 194, 79, 0.65)" : "rgba(51, 67, 92, 0.7)";
+      ctx.stroke();
+
+      // Game title
+      const textX = x + (layout.compact ? 16 : 20);
+      const titleY = previewY + layout.previewHeight + (layout.compact ? 14 : 18);
+      const titleSize = layout.compact ? 21 : 25;
+      ctx.save();
+      ctx.textAlign = "left";
+      ctx.textBaseline = "top";
+      ctx.font = `800 ${String(titleSize)}px ${UI_FONT_FAMILY}`;
+      ctx.fillStyle = selected ? XBOX_THEME.text : "#dce4f0";
+      ctx.fillText(game.title, textX, titleY);
+
+      // Wrapped description
+      const maxChars = layout.width >= 400 ? 44 : 38;
+      const maxLines = layout.compact ? 1 : 2;
+      const wrapped = wrapDescription(game.description, maxChars, maxLines);
+      const descLines = wrapped.length > 0 ? wrapped.split("\n") : [];
+      const descSize = layout.compact ? 13 : 14.5;
+      const descY = titleY + (layout.compact ? 27 : 33);
+      ctx.font = `400 ${String(descSize)}px ${UI_FONT_FAMILY}`;
+      ctx.fillStyle = selected ? XBOX_THEME.textSecondary : XBOX_THEME.muted;
+      for (let lineIdx = 0; lineIdx < descLines.length; lineIdx += 1) {
+        const line = descLines[lineIdx];
+        if (line) {
+          ctx.fillText(line, textX, descY + lineIdx * 20);
+        }
+      }
+      ctx.restore();
+
+      // Bottom card footer strip (slot index + live Play CTA on focused card)
+      if (!layout.compact) {
+        const footerTopY = y + h - 46;
+        ctx.fillStyle = selected ? "rgba(46, 194, 79, 0.24)" : "rgba(37, 49, 69, 0.55)";
+        ctx.fillRect(x + 20, footerTopY, w - 40, 1);
+
+        const stripMidY = footerTopY + 23;
+        const slotNumber = String(index + 1).padStart(2, "0");
+        ctx.save();
+        ctx.font = `700 13px ${UI_FONT_FAMILY}`;
+        ctx.fillStyle = selected ? XBOX_THEME.green : "#607089";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        drawTrackedText(ctx, `ARCADE ${slotNumber}`, x + 20, stripMidY, 1.4);
+        ctx.restore();
+
+        if (selected) {
+          const pillW = 104;
+          const pillH = 28;
+          const pillX = x + w - 20 - pillW;
+          const pillY = stripMidY - pillH / 2;
+
+          traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 14);
+          const pillGrad = ctx.createLinearGradient(pillX, pillY, pillX, pillY + pillH);
+          pillGrad.addColorStop(0, "#1c982c");
+          pillGrad.addColorStop(1, XBOX_THEME.greenDark);
+          ctx.fillStyle = pillGrad;
+          ctx.fill();
+          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = XBOX_THEME.greenBright;
+          ctx.stroke();
+
+          drawXboxFaceButton(ctx, pillX + 18, stripMidY, 9.5, "A", XBOX_THEME.buttonA);
+
+          ctx.save();
+          ctx.font = `800 13px ${UI_FONT_FAMILY}`;
+          ctx.fillStyle = XBOX_THEME.text;
+          ctx.textAlign = "left";
+          ctx.textBaseline = "middle";
+          drawTrackedText(ctx, "PLAY", pillX + 35, stripMidY + 0.5, 1.4);
+          ctx.restore();
+        }
+      }
+
+      // Outer border stroke
+      traceRoundedRect(ctx, x, y, w, h, radius);
+      ctx.lineWidth = selected ? 3.5 : 2;
+      ctx.strokeStyle = selected ? XBOX_THEME.green : XBOX_THEME.border;
+      ctx.stroke();
+
+      // Top green highlight bar on focused card
+      if (selected) {
+        const barGrad = ctx.createLinearGradient(x + 28, y, x + w - 28, y);
+        barGrad.addColorStop(0, "rgba(90, 224, 119, 0)");
+        barGrad.addColorStop(0.5, "rgba(90, 224, 119, 0.95)");
+        barGrad.addColorStop(1, "rgba(90, 224, 119, 0)");
+        ctx.fillStyle = barGrad;
+        ctx.fillRect(x + 28, y - 0.5, w - 56, 3);
+      }
+    },
+  });
 }
 
 export class LauncherScene extends Scene {
   private selectedIndex = 0;
   private pressedCardIndex: number | null = null;
   private readonly cards: CardVisual[] = [];
-  private statusLabel: Label | null = null;
+  private statusPillActor: Actor | null = null;
+  private keyboardPillGraphic: Canvas | null = null;
+  private gamepadPillGraphic: Canvas | null = null;
+  private indicatorGraphic: Canvas | null = null;
   private lastGamepadConnected: boolean | null = null;
 
   constructor(
@@ -54,50 +321,54 @@ export class LauncherScene extends Scene {
 
   override onActivate(): void {
     this.pressedCardIndex = null;
+    this.lastGamepadConnected = null;
+    this.updateSelectionVisuals();
   }
 
   override onInitialize(engine: Engine): void {
-    const titleLabel = createUiLabel({
-      text: "Estel's Silly Little Xbox Games",
-      pos: vec(72, 64),
-      size: 40,
-      bold: true,
-      color: COLOR_TEXT,
-    });
-    this.add(titleLabel);
+    const width = engine.drawWidth;
+    const height = engine.drawHeight;
 
-    const subtitleLabel = createUiLabel({
-      text: "Select a game with your Xbox controller or keyboard & mouse",
-      pos: vec(72, 118),
-      size: 20,
-      color: COLOR_MUTED,
+    // Atmospheric backdrop + header chrome
+    const backdrop = new Actor({
+      pos: vec(width / 2, height / 2),
+      width,
+      height,
+      z: 0,
     });
-    this.add(subtitleLabel);
+    backdrop.graphics.use(createLauncherBackdropGraphic(width, height));
+    this.add(backdrop);
 
-    this.statusLabel = createUiLabel({
-      text: "Keyboard & Mouse ",
-      pos: vec(engine.drawWidth - 68, 78),
-      size: 18,
-      bold: true,
-      color: COLOR_MUTED,
-      textAlign: TextAlign.Right,
+    // Top-right live input status pill (zero per-frame redraw)
+    this.keyboardPillGraphic = createStatusPillGraphic(false);
+    this.gamepadPillGraphic = createStatusPillGraphic(true);
+    const statusPill = new Actor({
+      pos: vec(width - 52 - STATUS_PILL_CANVAS_WIDTH / 2, 58),
+      width: STATUS_PILL_CANVAS_WIDTH,
+      height: STATUS_PILL_HEIGHT,
+      z: 2,
     });
-    this.add(this.statusLabel);
+    statusPill.graphics.use(this.keyboardPillGraphic);
+    this.statusPillActor = statusPill;
+    this.add(statusPill);
 
+    // Adaptive card grid layout
     const columns = Math.min(GRID_COLUMNS, Math.max(1, this.games.length));
     const rows = Math.max(1, Math.ceil(this.games.length / columns));
-    const availableHeight = engine.drawHeight - GRID_BOTTOM_MARGIN - GRID_TOP_Y;
-    const cardGapY = rows > 1 ? 24 : 44;
+    const availableHeight = height - GRID_BOTTOM_MARGIN - GRID_TOP_Y;
+    const cardWidth = columns <= 2 ? 420 : 366;
+    const cardGapX = columns <= 2 ? 48 : 32;
+    const cardGapY = rows > 1 ? 22 : 40;
+    const defaultCardHeight = columns <= 2 ? 368 : 344;
     const cardHeight =
       rows > 1
-        ? Math.min(
-            DEFAULT_CARD_HEIGHT,
-            Math.floor((availableHeight - (rows - 1) * cardGapY) / rows),
-          )
-        : DEFAULT_CARD_HEIGHT;
-    const totalWidth = columns * CARD_WIDTH + (columns - 1) * CARD_GAP_X;
+        ? Math.min(defaultCardHeight, Math.floor((availableHeight - (rows - 1) * cardGapY) / rows))
+        : defaultCardHeight;
+
+    const layout = computeCardLayout(cardWidth, cardHeight);
+    const totalWidth = columns * cardWidth + (columns - 1) * cardGapX;
     const totalHeight = rows * cardHeight + (rows - 1) * cardGapY;
-    const startX = (engine.drawWidth - totalWidth) / 2 + CARD_WIDTH / 2;
+    const startX = (width - totalWidth) / 2 + cardWidth / 2;
     const startY = GRID_TOP_Y + (availableHeight - totalHeight) / 2 + cardHeight / 2;
 
     for (let i = 0; i < this.games.length; i += 1) {
@@ -108,22 +379,53 @@ export class LauncherScene extends Scene {
 
       const col = i % columns;
       const row = Math.floor(i / columns);
-      const x = startX + col * (CARD_WIDTH + CARD_GAP_X);
+      const x = startX + col * (cardWidth + cardGapX);
       const y = startY + row * (cardHeight + cardGapY);
 
-      const cardVisual = this.createCard(engine, game, i, x, y, cardHeight);
+      const cardVisual = this.createCard(engine, game, i, x, y, layout);
       this.cards.push(cardVisual);
       this.add(cardVisual.root);
     }
 
-    const footerLabel = createUiLabel({
-      text: "D-Pad / Stick / Arrows: Navigate    |    A / Enter / Click: Play    |    Menu / Esc: Return to Launcher",
-      pos: vec(engine.drawWidth / 2, engine.drawHeight - 44),
-      size: 18,
-      color: COLOR_MUTED,
-      textAlign: TextAlign.Center,
-    });
-    this.add(footerLabel);
+    // Centered pagination / selection pill indicator below the cards
+    if (this.games.length > 1) {
+      const indicatorWidth = Math.max(120, this.games.length * 44);
+      const indicatorHeight = 20;
+      const indicatorGraphic = new Canvas({
+        width: indicatorWidth,
+        height: indicatorHeight,
+        cache: true,
+        draw: (ctx: CanvasRenderingContext2D) => {
+          const activeW = 34;
+          const inactiveW = 9;
+          const dotH = 8;
+          const gap = 12;
+          const total =
+            activeW + (this.games.length - 1) * inactiveW + (this.games.length - 1) * gap;
+          let cursorX = (indicatorWidth - total) / 2;
+          const cy = (indicatorHeight - dotH) / 2;
+
+          for (let i = 0; i < this.games.length; i += 1) {
+            const isSelected = i === this.selectedIndex;
+            const segW = isSelected ? activeW : inactiveW;
+            traceRoundedRect(ctx, cursorX, cy, segW, dotH, dotH / 2);
+            ctx.fillStyle = isSelected ? XBOX_THEME.green : "#2d3b52";
+            ctx.fill();
+            cursorX += segW + gap;
+          }
+        },
+      });
+      this.indicatorGraphic = indicatorGraphic;
+
+      const indicatorActor = new Actor({
+        pos: vec(width / 2, height - 52),
+        width: indicatorWidth,
+        height: indicatorHeight,
+        z: 2,
+      });
+      indicatorActor.graphics.use(indicatorGraphic);
+      this.add(indicatorActor);
+    }
 
     this.updateSelectionVisuals();
   }
@@ -134,36 +436,30 @@ export class LauncherScene extends Scene {
     index: number,
     x: number,
     y: number,
-    cardHeight: number,
+    layout: CardLayout,
   ): CardVisual {
-    const previewHeight = Math.min(189, Math.max(96, Math.round(cardHeight * 0.58)));
-    const previewWidth = Math.min(CARD_WIDTH - 24, Math.round(previewHeight * (16 / 9)));
-
-    const background = new Rectangle({
-      width: CARD_WIDTH,
-      height: cardHeight,
-      color: COLOR_SURFACE,
-      strokeColor: COLOR_BORDER,
-      lineWidth: 4,
-    });
+    const normalGraphic = createCardGraphic(game, index, layout, false);
+    const selectedGraphic = createCardGraphic(game, index, layout, true);
 
     const card = new Actor({
       pos: vec(x, y),
-      width: CARD_WIDTH,
-      height: cardHeight,
+      width: layout.width,
+      height: layout.height,
+      z: 1,
     });
-    card.graphics.use(background);
+    card.graphics.use(normalGraphic);
 
     const previewActor = new Actor({
-      pos: vec(0, -cardHeight / 2 + previewHeight / 2 + 12),
-      width: previewWidth,
-      height: previewHeight,
+      pos: vec(0, -layout.height / 2 + layout.previewTopPad + layout.previewHeight / 2),
+      width: layout.previewWidth,
+      height: layout.previewHeight,
+      z: 2,
     });
 
     const preloadedImage = this.previewImages.get(game.id);
     if (preloadedImage && preloadedImage.isLoaded) {
       const sprite = preloadedImage.toSprite();
-      sprite.destSize = { width: previewWidth, height: previewHeight };
+      sprite.destSize = { width: layout.previewWidth, height: layout.previewHeight };
       previewActor.graphics.use(sprite);
     } else {
       const imageSource = preloadedImage ?? new ImageSource(game.previewImage);
@@ -171,30 +467,12 @@ export class LauncherScene extends Scene {
         .load()
         .then(() => {
           const sprite = imageSource.toSprite();
-          sprite.destSize = { width: previewWidth, height: previewHeight };
+          sprite.destSize = { width: layout.previewWidth, height: layout.previewHeight };
           previewActor.graphics.use(sprite);
         })
         .catch(() => {});
     }
     card.addChild(previewActor);
-
-    const titleY = -cardHeight / 2 + previewHeight + 34;
-    const title = createUiLabel({
-      text: game.title,
-      pos: vec(-CARD_WIDTH / 2 + 18, titleY),
-      size: cardHeight < 250 ? 22 : 26,
-      bold: true,
-      color: COLOR_TEXT,
-    });
-    card.addChild(title);
-
-    const desc = createUiLabel({
-      text: wrapDescription(game.description, 40, cardHeight < 250 ? 1 : 2),
-      pos: vec(-CARD_WIDTH / 2 + 18, titleY + (cardHeight < 250 ? 28 : 34)),
-      size: 14,
-      color: COLOR_MUTED,
-    });
-    card.addChild(desc);
 
     card.on("pointerenter", () => {
       if (this.selectedIndex !== index) {
@@ -218,7 +496,7 @@ export class LauncherScene extends Scene {
       this.launchSelectedGame(engine);
     });
 
-    return { root: card, background };
+    return { root: card, normalGraphic, selectedGraphic };
   }
 
   private updateSelectionVisuals(): void {
@@ -228,11 +506,11 @@ export class LauncherScene extends Scene {
         continue;
       }
       const isSelected = i === this.selectedIndex;
-      card.background.color = isSelected ? COLOR_SURFACE_SELECTED : COLOR_SURFACE;
-      card.background.strokeColor = isSelected ? COLOR_XBOX_GREEN : COLOR_BORDER;
-      card.background.lineWidth = isSelected ? 6 : 3;
-      card.root.scale = isSelected ? vec(1.04, 1.04) : vec(1, 1);
+      card.root.graphics.use(isSelected ? card.selectedGraphic : card.normalGraphic);
+      card.root.scale = isSelected ? vec(1.035, 1.035) : vec(1, 1);
+      card.root.z = isSelected ? 3 : 1;
     }
+    this.indicatorGraphic?.flagDirty();
   }
 
   private launchSelectedGame(engine: Engine): void {
@@ -248,12 +526,16 @@ export class LauncherScene extends Scene {
   override onPreUpdate(engine: Engine): void {
     const snapshot = this.sharedInput.getSnapshot();
 
-    if (this.statusLabel && snapshot.gamepadConnected !== this.lastGamepadConnected) {
+    if (
+      this.statusPillActor &&
+      this.keyboardPillGraphic &&
+      this.gamepadPillGraphic &&
+      snapshot.gamepadConnected !== this.lastGamepadConnected
+    ) {
       this.lastGamepadConnected = snapshot.gamepadConnected;
-      this.statusLabel.text = snapshot.gamepadConnected
-        ? "Xbox Gamepad Connected "
-        : "Keyboard & Mouse ";
-      this.statusLabel.font.color = snapshot.gamepadConnected ? COLOR_XBOX_GREEN : COLOR_MUTED;
+      this.statusPillActor.graphics.use(
+        snapshot.gamepadConnected ? this.gamepadPillGraphic : this.keyboardPillGraphic,
+      );
     }
 
     const columns = Math.min(GRID_COLUMNS, Math.max(1, this.games.length));
