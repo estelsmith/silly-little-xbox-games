@@ -17,6 +17,7 @@ namespace SillyLittleXboxGames.Xbox
 
         private readonly StringBuilder _builder = new StringBuilder(1024);
         private string _lastSentJson;
+        private int _lastActiveGamepadIndex = -1;
         private bool _previousOverlayConfirmPressed;
         private DateTime _rumbleEndUtc = DateTime.MinValue;
         private bool _rumbleActive;
@@ -55,6 +56,11 @@ namespace SillyLittleXboxGames.Xbox
                 }
 
                 GamepadReading reading = gamepads[i].GetCurrentReading();
+                if (HasActiveInput(reading))
+                {
+                    _lastActiveGamepadIndex = i;
+                }
+
                 AppendGamepadJson(_builder, reading);
             }
 
@@ -136,21 +142,58 @@ namespace SillyLittleXboxGames.Xbox
             return false;
         }
 
-        private static void ApplyVibration(GamepadVibration vibration)
+        private void ApplyVibration(GamepadVibration vibration)
         {
             IReadOnlyList<Gamepad> gamepads = Gamepad.Gamepads;
             int count = Math.Min(gamepads.Count, MaxGamepads);
-            for (int i = 0; i < count; i++)
+            if (count <= 0)
             {
-                try
-                {
-                    gamepads[i].Vibration = vibration;
-                }
-                catch
-                {
-                    // Ignore controller disconnect races during vibration updates.
-                }
+                return;
             }
+
+            bool isZero =
+                vibration.LeftMotor <= 0.0 &&
+                vibration.RightMotor <= 0.0 &&
+                vibration.LeftTrigger <= 0.0 &&
+                vibration.RightTrigger <= 0.0;
+
+            if (isZero)
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    TrySetVibration(gamepads[i], vibration);
+                }
+
+                return;
+            }
+
+            int targetIndex = _lastActiveGamepadIndex >= 0 && _lastActiveGamepadIndex < count
+                ? _lastActiveGamepadIndex
+                : 0;
+            TrySetVibration(gamepads[targetIndex], vibration);
+        }
+
+        private static void TrySetVibration(Gamepad pad, GamepadVibration vibration)
+        {
+            try
+            {
+                pad.Vibration = vibration;
+            }
+            catch
+            {
+                // Ignore controller disconnect races during vibration updates.
+            }
+        }
+
+        private static bool HasActiveInput(GamepadReading reading)
+        {
+            return reading.Buttons != GamepadButtons.None ||
+                   Math.Abs(reading.LeftThumbstickX) >= 0.2 ||
+                   Math.Abs(reading.LeftThumbstickY) >= 0.2 ||
+                   Math.Abs(reading.RightThumbstickX) >= 0.2 ||
+                   Math.Abs(reading.RightThumbstickY) >= 0.2 ||
+                   reading.LeftTrigger >= TriggerThreshold ||
+                   reading.RightTrigger >= TriggerThreshold;
         }
 
         private static void AppendGamepadJson(StringBuilder sb, GamepadReading reading)

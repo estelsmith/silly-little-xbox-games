@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { BOSS_ARRANGEMENT, STANDARD_ARRANGEMENT } from "./arrangements.ts";
 import { BEAT_DURATION_SEC, MetalAudioEngine, STEP_DURATION_SEC } from "./metalAudio.ts";
 import { ALL_METAL_SAMPLE_IDS, MetalSampleBank, type MetalSampleId } from "./sampleBank.ts";
-import type { LookaheadScheduler } from "./workerScheduler.ts";
+import { WorkerLookaheadScheduler, type LookaheadScheduler } from "./workerScheduler.ts";
 
 interface MockAudioEnv {
   context: AudioContext;
@@ -30,8 +30,10 @@ function createMockWebAudio(): MockAudioEnv {
 
   const makeParam = () => ({
     setValueAtTime: vi.fn(),
+    setTargetAtTime: vi.fn(),
     linearRampToValueAtTime: vi.fn(),
     exponentialRampToValueAtTime: vi.fn(),
+    cancelScheduledValues: vi.fn(),
   });
 
   const dummyBuffer = {
@@ -335,5 +337,73 @@ describe("MetalAudioEngine (CC0 Sample-Backed)", () => {
     expect(metal.currentSectionId).toBe("verse-thrash");
 
     metal.dispose();
+  });
+
+  it("does not close a borrowed shared AudioContext on dispose", () => {
+    const env = createMockWebAudio();
+    const metal = new MetalAudioEngine(() => env.context, env.sampleBuffers, undefined, false);
+    metal.start();
+    metal.setIntensity(0.5);
+    // Repeated identical setIntensity calls are skipped without error
+    metal.setIntensity(0.5);
+    metal.dispose();
+    expect(env.closeSpy).not.toHaveBeenCalled();
+  });
+
+  it("drives ticks via Web Worker when available and falls back cleanly to setInterval", () => {
+    const originalWorker = globalThis.Worker;
+    const postMessageSpy = vi.fn();
+    const terminateSpy = vi.fn();
+    let onMessageHandler: (() => void) | null = null;
+
+    class MockWorker {
+      set onmessage(cb: (() => void) | null) {
+        onMessageHandler = cb;
+      }
+      get onmessage(): (() => void) | null {
+        return onMessageHandler;
+      }
+      postMessage = postMessageSpy;
+      terminate = terminateSpy;
+    }
+
+    Object.defineProperty(globalThis, "Worker", { configurable: true, value: MockWorker });
+    try {
+      const scheduler = new WorkerLookaheadScheduler(25);
+      const tickSpy = vi.fn();
+      scheduler.start(tickSpy);
+      expect(postMessageSpy).toHaveBeenCalledWith({ type: "start", intervalMs: 25 });
+
+      (onMessageHandler as (() => void) | null)?.();
+      expect(tickSpy).toHaveBeenCalledOnce();
+
+      scheduler.stop();
+      expect(postMessageSpy).toHaveBeenCalledWith({ type: "stop" });
+
+      scheduler.dispose();
+      expect(terminateSpy).toHaveBeenCalledOnce();
+    } finally {
+      Object.defineProperty(globalThis, "Worker", { configurable: true, value: originalWorker });
+    }
+
+    // Fallback path when Worker constructor throws
+    Object.defineProperty(globalThis, "Worker", {
+      configurable: true,
+      value: vi.fn(() => {
+        throw new Error("Blocked by CSP");
+      }),
+    });
+    vi.useFakeTimers();
+    try {
+      const fallback = new WorkerLookaheadScheduler(25);
+      const tickSpy = vi.fn();
+      fallback.start(tickSpy);
+      vi.advanceTimersByTime(60);
+      expect(tickSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+      fallback.dispose();
+    } finally {
+      vi.useRealTimers();
+      Object.defineProperty(globalThis, "Worker", { configurable: true, value: originalWorker });
+    }
   });
 });

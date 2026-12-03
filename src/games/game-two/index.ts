@@ -1,7 +1,6 @@
 import { Actor, Color, Scene, TextAlign, vec, type Engine } from "excalibur";
-import type { GameContext, GameModule } from "../../shared/types.ts";
+import type { GameContext } from "../../shared/types.ts";
 import { createUiButton, createUiLabel, type UiButtonHandle } from "../../shared/ui.ts";
-import previewUrl from "./preview.svg";
 
 const COLOR_BG = Color.fromHex("#142857");
 const COLOR_HINT = Color.fromHex("#dbeafe");
@@ -17,6 +16,29 @@ class GameTwoScene extends Scene {
 
   override onActivate(): void {
     this.backButton?.resetPointer();
+    this.context.debug?.register({
+      gameId: "game-two",
+      title: "Game 2",
+      getState: () => ({ status: "ready" }),
+      controls: [
+        {
+          kind: "action",
+          id: "returnToLauncher",
+          label: "Return to Launcher",
+          run: () => {
+            this.context.returnToLauncher();
+          },
+        },
+      ],
+    });
+  }
+
+  override onDeactivate(): void {
+    this.context.debug?.unregister("game-two");
+    const engine = this.engine as Engine | undefined;
+    if (engine) {
+      engine.canvas.style.cursor = "default";
+    }
   }
 
   override onInitialize(engine: Engine): void {
@@ -70,12 +92,6 @@ class GameTwoScene extends Scene {
   }
 }
 
-export const gameTwo: GameModule = {
-  id: "game-two",
-  title: "Game 2",
-  description: "Second example Excalibur.js scene to verify switching between games.",
-  previewImage: previewUrl,
-  createScene(context: GameContext): Scene {
-    return new GameTwoScene(context);
-  },
-};
+export function createGameTwoScene(context: GameContext): Scene {
+  return new GameTwoScene(context);
+}

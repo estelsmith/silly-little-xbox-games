@@ -3,7 +3,6 @@ import {
   System,
   SystemType,
   TransformComponent,
-  vec,
   type Engine,
   type Query,
   type Scene,
@@ -44,15 +43,14 @@ import { createBulletEntity } from "../entities/bulletEntity.ts";
 import { createFloatingTextEntity } from "../entities/floatingTextEntity.ts";
 import { createGrenadeEntity } from "../entities/grenadeEntity.ts";
 import { createHitParticleEntity } from "../entities/hitParticleEntity.ts";
-import { createPickupEntity } from "../entities/pickupEntity.ts";
 import { createShellCasingEntity } from "../entities/shellCasingEntity.ts";
 import {
   createDashGhostEntity,
   createMuzzleFlashEntity,
   createShockwaveRingEntity,
 } from "../entities/vfxEntity.ts";
-import { rollPickupDrop, type MatchState } from "../state/matchState.ts";
-import { resolveActorAgainstPillars } from "./arenaCollision.ts";
+import type { MatchState } from "../state/matchState.ts";
+import { resolveActorAgainstPillars, resolveEnemyDeath } from "./arenaCollision.ts";
 
 /** Wraps an angle or angular delta into the shortest signed range [-PI, PI]. */
 export function normalizeAngleDelta(angle: number): number {
@@ -106,6 +104,8 @@ export class PlayerControlSystem extends System {
   private readonly propQuery: Query<typeof ArenaPropComponent>;
   private readonly enemyQuery: Query<typeof EnemyComponent | typeof HealthComponent>;
   private readonly projectileQuery: Query<typeof ProjectileComponent>;
+  private readonly propsScratch: Actor[] = [];
+  private readonly enemiesScratch: Actor[] = [];
   private lastPointerX: number | null = null;
   private lastPointerY: number | null = null;
   private hasPointerMoved = false;
@@ -142,10 +142,16 @@ export class PlayerControlSystem extends System {
 
     const dtSec = elapsedMs / 1000;
     const snapshot = this.input.getSnapshot();
-    const props = this.propQuery.entities.filter((e): e is Actor => e instanceof Actor);
+    const props = this.propsScratch;
+    props.length = 0;
+    for (const e of this.propQuery.entities) {
+      if (e instanceof Actor && !e.isKilled) {
+        props.push(e);
+      }
+    }
 
     for (const entity of this.query.entities) {
-      if (!(entity instanceof Actor)) {
+      if (!(entity instanceof Actor) || entity.isKilled) {
         continue;
       }
       const player = entity;
@@ -183,7 +189,7 @@ export class PlayerControlSystem extends System {
 
       // Movement (Left stick or WASD, overridden by Dash velocity while dashing)
       if (weapon.isDashing) {
-        player.vel = vec(weapon.dashDirX * DASH_SPEED, weapon.dashDirY * DASH_SPEED);
+        player.vel.setTo(weapon.dashDirX * DASH_SPEED, weapon.dashDirY * DASH_SPEED);
         weapon.dashAfterimageTimerSec -= dtSec;
         if (weapon.dashAfterimageTimerSec <= 0) {
           weapon.dashAfterimageTimerSec = 0.032;
@@ -191,7 +197,7 @@ export class PlayerControlSystem extends System {
         }
         // Shockwave Dash Encore Perk: damage & knockback nearby foes while dashing
         if (this.state.hasPerk("shockwave_dash")) {
-          this.applyShockwaveDashDamage(player, weapon, health);
+          this.applyShockwaveDashDamage(player, weapon, health, props);
         }
       } else {
         let vx = snapshot.moveX;
@@ -201,7 +207,7 @@ export class PlayerControlSystem extends System {
           vx /= mag;
           vy /= mag;
         }
-        player.vel = vec(vx * PLAYER_SPEED, vy * PLAYER_SPEED);
+        player.vel.setTo(vx * PLAYER_SPEED, vy * PLAYER_SPEED);
       }
 
       // Clamp to arena bounds & push out of solid amp pillars
@@ -298,7 +304,7 @@ export class PlayerControlSystem extends System {
         (snapshot.justPressed.bumperRight || snapshot.justPressed.actionPrimary) &&
         this.state.isAmpBlastReady
       ) {
-        this.triggerAmpShockwave(player, health);
+        this.triggerAmpShockwave(player, health, props);
       }
 
       // Firing Weapon (semi-auto on justPressed, or full-auto on held for auto weapons)
@@ -442,47 +448,64 @@ export class PlayerControlSystem extends System {
     }
   }
 
+  private collectLiveEnemies(): Actor[] {
+    const enemies = this.enemiesScratch;
+    enemies.length = 0;
+    for (const entity of this.enemyQuery.entities) {
+      if (entity instanceof Actor && !entity.isKilled) {
+        enemies.push(entity);
+      }
+    }
+    return enemies;
+  }
+
   private applyShockwaveDashDamage(
     player: Actor,
     weapon: WeaponComponent,
     playerHealth: HealthComponent,
+    props: readonly Actor[],
   ): void {
-    for (const entity of this.enemyQuery.entities) {
-      if (!(entity instanceof Actor) || entity.isKilled) continue;
-      if (weapon.dashDamageHitIds.has(entity.id)) continue;
+    const enemies = this.collectLiveEnemies();
+    for (const enemy of enemies) {
+      if (enemy.isKilled || weapon.dashDamageHitIds.has(enemy.id)) continue;
 
-      const enemyComp = entity.get(EnemyComponent);
-      const enemyHealth = entity.get(HealthComponent);
-      if (player.pos.distance(entity.pos) <= DASH_SHOCKWAVE_RADIUS + enemyComp.radius) {
-        weapon.dashDamageHitIds.add(entity.id);
+      const enemyComp = enemy.get(EnemyComponent);
+      const enemyHealth = enemy.get(HealthComponent);
+      const dx = enemy.pos.x - player.pos.x;
+      const dy = enemy.pos.y - player.pos.y;
+      const maxDist = DASH_SHOCKWAVE_RADIUS + enemyComp.radius;
+      if (dx * dx + dy * dy <= maxDist * maxDist) {
+        weapon.dashDamageHitIds.add(enemy.id);
         if (enemyHealth.applyDamage(DASH_SHOCKWAVE_DAMAGE)) {
-          const pushAngle = Math.atan2(entity.pos.y - player.pos.y, entity.pos.x - player.pos.x);
+          const pushAngle = Math.atan2(dy, dx);
           enemyComp.applyKnockback(pushAngle, 340);
           this.audio.playEnemyHit();
           if (enemyHealth.isDead) {
-            const { pointsAwarded, shouldVampHeal } = this.state.registerKill(enemyComp.scoreValue);
-            if (shouldVampHeal) playerHealth.heal(6);
-            this.scene.add(
-              createFloatingTextEntity(
-                entity.pos.x,
-                entity.pos.y - 12,
-                `+${String(pointsAwarded)}`,
-                "#4ade80",
-                16,
-              ),
-            );
-            const drop = rollPickupDrop();
-            if (drop) {
-              this.scene.add(createPickupEntity(drop, entity.pos.x, entity.pos.y));
-            }
-            entity.kill();
+            resolveEnemyDeath({
+              scene: this.scene,
+              state: this.state,
+              audio: this.audio,
+              input: this.input,
+              enemy,
+              enemyComp,
+              enemies,
+              props,
+              player,
+              playerHealth,
+              scoreColorHex: "#4ade80",
+              scoreSize: 16,
+            });
           }
         }
       }
     }
   }
 
-  private triggerAmpShockwave(player: Actor, playerHealth: HealthComponent): void {
+  private triggerAmpShockwave(
+    player: Actor,
+    playerHealth: HealthComponent,
+    props: readonly Actor[],
+  ): void {
     if (!this.state.consumeAmpBlast()) {
       return;
     }
@@ -490,31 +513,40 @@ export class PlayerControlSystem extends System {
     const radius = this.state.hasPerk("amp_surge")
       ? Math.round(AMP_SHOCKWAVE_RADIUS * 1.32)
       : AMP_SHOCKWAVE_RADIUS;
+    const radiusSq = radius * radius;
 
     // 1. Vaporize all enemy bullets in radius
     for (const entity of this.projectileQuery.entities) {
       if (!(entity instanceof Actor) || entity.isKilled) continue;
       const proj = entity.get(ProjectileComponent);
-      if (proj.faction === "enemy" && entity.pos.distance(player.pos) <= radius) {
-        entity.kill();
+      if (proj.faction === "enemy") {
+        const dx = entity.pos.x - player.pos.x;
+        const dy = entity.pos.y - player.pos.y;
+        if (dx * dx + dy * dy <= radiusSq) {
+          entity.kill();
+        }
       }
     }
 
     // 2. Blast & knock back all enemies in radius
+    const enemies = this.collectLiveEnemies();
     let kills = 0;
-    for (const entity of this.enemyQuery.entities) {
-      if (!(entity instanceof Actor) || entity.isKilled) continue;
-      const enemyComp = entity.get(EnemyComponent);
-      const enemyHealth = entity.get(HealthComponent);
-      if (entity.pos.distance(player.pos) <= radius + enemyComp.radius) {
-        const pushAngle = Math.atan2(entity.pos.y - player.pos.y, entity.pos.x - player.pos.x);
+    for (const enemy of enemies) {
+      if (enemy.isKilled) continue;
+      const enemyComp = enemy.get(EnemyComponent);
+      const enemyHealth = enemy.get(HealthComponent);
+      const dx = enemy.pos.x - player.pos.x;
+      const dy = enemy.pos.y - player.pos.y;
+      const maxDist = radius + enemyComp.radius;
+      if (dx * dx + dy * dy <= maxDist * maxDist) {
+        const pushAngle = Math.atan2(dy, dx);
         enemyComp.applyKnockback(pushAngle, AMP_SHOCKWAVE_KNOCKBACK);
         if (enemyHealth.applyDamage(AMP_SHOCKWAVE_DAMAGE)) {
           for (let i = 0; i < 6; i += 1) {
             this.scene.add(
               createHitParticleEntity({
-                x: entity.pos.x,
-                y: entity.pos.y,
+                x: enemy.pos.x,
+                y: enemy.pos.y,
                 directionAngle: pushAngle,
                 colorHex: "#a855f7",
                 speed: 350,
@@ -525,25 +557,21 @@ export class PlayerControlSystem extends System {
           }
           if (enemyHealth.isDead) {
             kills += 1;
-            const { pointsAwarded, shouldVampHeal } = this.state.registerKill(
-              enemyComp.scoreValue,
-              false,
-            );
-            if (shouldVampHeal) playerHealth.heal(6);
-            this.scene.add(
-              createFloatingTextEntity(
-                entity.pos.x,
-                entity.pos.y - 14,
-                `+${String(pointsAwarded)}`,
-                "#c084fc",
-                17,
-              ),
-            );
-            const drop = rollPickupDrop();
-            if (drop) {
-              this.scene.add(createPickupEntity(drop, entity.pos.x, entity.pos.y));
-            }
-            entity.kill();
+            resolveEnemyDeath({
+              scene: this.scene,
+              state: this.state,
+              audio: this.audio,
+              input: this.input,
+              enemy,
+              enemyComp,
+              enemies,
+              props,
+              player,
+              playerHealth,
+              grantOverdriveCharge: false,
+              scoreColorHex: "#c084fc",
+              scoreSize: 17,
+            });
           }
         }
       }

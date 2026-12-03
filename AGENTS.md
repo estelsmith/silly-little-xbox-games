@@ -39,7 +39,7 @@ Build a modular collection of small, fun browser games that run full-screen in *
 - **Game Modules (`src/games/<game-id>/`)**:
   - Each game lives in its own isolated directory with its own Excalibur `Scene`(s), pure simulation logic, preview image, assets, and colocated unit tests (`*.test.ts`).
   - Games cannot import internals from other games or `src/launcher/` (enforced by ESLint `no-restricted-imports`).
-  - Each game exports a standard `GameModule` interface (`id`, `title`, `description`, `previewImage`, `createScene(context)`).
+  - Each game exports a standard `GameModule` interface (`id`, `title`, `description`, `previewImage`, `createScene(context)` returning `Scene | Promise<Scene>` for lazy code-splitting via dynamic `import()`).
   - Properly clean up custom listeners/timers, unregister debug handles, and reset state in Excalibur's `onDeactivate` lifecycle hook.
 
 ## Adding a New Game Checklist
@@ -63,7 +63,7 @@ Build a modular collection of small, fun browser games that run full-screen in *
 
 - **Label Centering & Buttons**: Excalibur `Label` defaults to `BaseAlign.Top`. Prefer `createUiButton()` / `createUiLabel()` from `src/shared/ui.ts`; when creating raw `Label`s inside buttons or overlays, always set `baseAlign: BaseAlign.Middle`, `textAlign: TextAlign.Center`, and `pos: vec(0, 0)`.
 - **Rotated Multi-Part Graphics (`GraphicsGroup`)**: `GraphicsGroup` positions members by their **top-left corner** and defaults to `useAnchor: true`. For rotated entities, use `useAnchor: false` and offset members relative to `(0, 0)` (e.g., `-width / 2, -height / 2`) so the rotation pivot remains centered.
-- **Custom `onPostDraw` Overlays**: Always assign explicit `graphics.localBounds` so Excalibur's `OffscreenSystem` does not cull custom-drawn overlays, and precompute constant `Color` values at module scope to avoid per-frame allocations.
+- **Custom `onPostDraw` Overlays**: Always assign explicit `graphics.localBounds` so Excalibur's `OffscreenSystem` does not cull custom-drawn overlays, and precompute constant `Color` values at module scope to avoid per-frame allocations. Because Excalibur's WebGL context queues `ctx.drawLine`/`ctx.drawCircle` `Vector` arguments by reference until end-of-frame `flush()`, never reuse a single mutable scratch `Vector` across multiple draw calls in the same frame—use distinct per-entity pre-allocated vertex pools instead.
 - **Zero Per-Frame HUD Churn**: Hoist `Color` constants to module scope and cache previous HUD values so `.text`, `.width`, `.color`, and visibility are only mutated when underlying values actually change.
 - **Input Coexistence & Scene Transitions**:
   - Keep runtime input polling and unit-tested mapping functions unified in a single code path so gamepad/keyboard mappings cannot drift.
@@ -91,7 +91,8 @@ Build a modular collection of small, fun browser games that run full-screen in *
   - Prettier formatting (`yarn format:check`) **must** pass.
   - Strict TypeScript compilation (`tsc --noEmit` with `strict: true`) **must** succeed with zero errors.
   - ESLint (`yarn lint`) **must** pass with zero errors and zero warnings (`--max-warnings 0`).
-  - All unit tests (`yarn test`) **must** pass.
+  - Unused export/file/dependency detection (`yarn lint:unused` via Knip) **must** pass cleanly.
+  - All unit tests and coverage thresholds (`yarn test:coverage`) **must** pass.
   - The production build (`vite build`) **must** succeed.
   - All Playwright visual regression E2E tests (`yarn test:e2e`) **must** pass after unit tests and build succeed.
   - If any check fails, **iterate and fix the issues** until the entire verification gate passes cleanly—never finish a task with formatting drift, compilation errors, failing tests, lint errors, or visual regressions.

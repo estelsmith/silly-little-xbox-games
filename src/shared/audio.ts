@@ -18,6 +18,23 @@ export class UiSoundPlayer {
     return this.unlocked && this.context?.state === "running";
   }
 
+  /**
+   * Returns the shared browser AudioContext (creating it lazily if available) so
+   * games can reuse the hardware context already unlocked during the Splash gesture.
+   */
+  getAudioContext(): AudioContext | null {
+    const ctx = this.ensureContext();
+    if (
+      ctx &&
+      typeof window !== "undefined" &&
+      typeof window.AudioContext === "function" &&
+      ctx instanceof window.AudioContext
+    ) {
+      return ctx;
+    }
+    return null;
+  }
+
   private ensureContext(): AudioContextLike | null {
     if (this.context) {
       return this.context;

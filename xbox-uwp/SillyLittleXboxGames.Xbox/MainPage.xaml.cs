@@ -16,7 +16,9 @@ namespace SillyLittleXboxGames.Xbox
         private const string AllowedHost = "estelsmith.github.io";
 
         private readonly NativeGamepadBridge _gamepadBridge = new NativeGamepadBridge();
+        private readonly DispatcherTimer _hostReadyFallbackTimer = new DispatcherTimer();
         private bool _coreInitialized;
+        private bool _isInitializing;
         private bool _isGameActive;
 
         public MainPage()
@@ -27,6 +29,8 @@ namespace SillyLittleXboxGames.Xbox
                 "--autoplay-policy=no-user-gesture-required");
 
             this.InitializeComponent();
+            _hostReadyFallbackTimer.Interval = TimeSpan.FromSeconds(2.5);
+            _hostReadyFallbackTimer.Tick += OnHostReadyFallbackTick;
             this.Loaded += OnPageLoaded;
             this.Unloaded += OnPageUnloaded;
         }
@@ -40,6 +44,7 @@ namespace SillyLittleXboxGames.Xbox
             if (coreWindow != null)
             {
                 coreWindow.KeyDown += OnCoreWindowKeyDown;
+                coreWindow.Activated += OnCoreWindowActivated;
             }
 
             await InitializeAndLoadAsync();
@@ -47,30 +52,46 @@ namespace SillyLittleXboxGames.Xbox
 
         private async System.Threading.Tasks.Task InitializeAndLoadAsync()
         {
-            if (!_coreInitialized)
+            if (_isInitializing)
             {
-                ErrorOverlay.Visibility = Visibility.Collapsed;
-                LoadingStatusText.Text = "Starting game host...";
-                LoadingOverlay.Visibility = Visibility.Visible;
-
-                try
-                {
-                    await GameWebView.EnsureCoreWebView2Async();
-                    ConfigureWebView(GameWebView.CoreWebView2);
-                    _coreInitialized = true;
-                }
-                catch (Exception ex)
-                {
-                    ShowErrorOverlay("WebView2 could not start: " + ex.Message);
-                    return;
-                }
+                return;
             }
 
-            LoadGameLauncher();
+            _isInitializing = true;
+            _hostReadyFallbackTimer.Stop();
+            ErrorOverlay.Visibility = Visibility.Collapsed;
+
+            try
+            {
+                if (!_coreInitialized)
+                {
+                    LoadingStatusText.Text = "Starting game host...";
+                    LoadingOverlay.Visibility = Visibility.Visible;
+
+                    try
+                    {
+                        await GameWebView.EnsureCoreWebView2Async();
+                        ConfigureWebView(GameWebView.CoreWebView2);
+                        _coreInitialized = true;
+                    }
+                    catch (Exception ex)
+                    {
+                        ShowErrorOverlay("WebView2 could not start: " + ex.Message);
+                        return;
+                    }
+                }
+
+                LoadGameLauncher();
+            }
+            finally
+            {
+                _isInitializing = false;
+            }
         }
 
         private void OnPageUnloaded(object sender, RoutedEventArgs e)
         {
+            _hostReadyFallbackTimer.Stop();
             CompositionTarget.Rendering -= OnCompositionRendering;
             Application.Current.Suspending -= OnApplicationSuspending;
 
@@ -78,9 +99,36 @@ namespace SillyLittleXboxGames.Xbox
             if (coreWindow != null)
             {
                 coreWindow.KeyDown -= OnCoreWindowKeyDown;
+                coreWindow.Activated -= OnCoreWindowActivated;
             }
 
             _gamepadBridge.StopRumble();
+        }
+
+        private void OnCoreWindowActivated(CoreWindow sender, WindowActivatedEventArgs args)
+        {
+            if (args.WindowActivationState == CoreWindowActivationState.Deactivated)
+            {
+                _gamepadBridge.StopRumble();
+            }
+        }
+
+        private void OnHostReadyFallbackTick(object sender, object e)
+        {
+            _hostReadyFallbackTimer.Stop();
+            if (ErrorOverlay.Visibility != Visibility.Visible)
+            {
+                MarkGameReady();
+            }
+        }
+
+        private void MarkGameReady()
+        {
+            _hostReadyFallbackTimer.Stop();
+            ErrorOverlay.Visibility = Visibility.Collapsed;
+            LoadingOverlay.Visibility = Visibility.Collapsed;
+            _isGameActive = true;
+            _gamepadBridge.ResetLastSent();
         }
 
         private void OnApplicationSuspending(object sender, SuspendingEventArgs e)
@@ -129,6 +177,7 @@ namespace SillyLittleXboxGames.Xbox
 
         private void ShowErrorOverlay(string detail)
         {
+            _hostReadyFallbackTimer.Stop();
             _isGameActive = false;
             _gamepadBridge.StopRumble();
             _gamepadBridge.ResetOverlayConfirmState();
@@ -183,10 +232,12 @@ namespace SillyLittleXboxGames.Xbox
                 return;
             }
 
-            ErrorOverlay.Visibility = Visibility.Collapsed;
-            LoadingOverlay.Visibility = Visibility.Collapsed;
-            _isGameActive = true;
-            _gamepadBridge.ResetLastSent();
+            // Wait briefly for the web app's "host-ready" message so WebGL paints cleanly
+            // before hiding the native loading overlay, with a fallback timeout.
+            if (!_isGameActive)
+            {
+                _hostReadyFallbackTimer.Start();
+            }
         }
 
         private void OnNewWindowRequested(CoreWebView2 sender, CoreWebView2NewWindowRequestedEventArgs args)
@@ -216,10 +267,7 @@ namespace SillyLittleXboxGames.Xbox
             string messageType = payload.GetNamedString("type", string.Empty);
             if (string.Equals(messageType, "host-ready", StringComparison.Ordinal))
             {
-                ErrorOverlay.Visibility = Visibility.Collapsed;
-                LoadingOverlay.Visibility = Visibility.Collapsed;
-                _isGameActive = true;
-                _gamepadBridge.ResetLastSent();
+                MarkGameReady();
                 return;
             }
 

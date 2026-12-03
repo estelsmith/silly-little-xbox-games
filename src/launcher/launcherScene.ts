@@ -2,14 +2,18 @@ import { Actor, Canvas, ImageSource, Scene, vec, type Engine } from "excalibur";
 import { UiSoundPlayer } from "../shared/audio.ts";
 import type { InputReader } from "../shared/input.ts";
 import type { GameModule } from "../shared/types.ts";
-import { UI_FONT_FAMILY } from "../shared/ui.ts";
+import {
+  bindPointerClick,
+  traceRoundedRect,
+  UI_FONT_FAMILY,
+  type PointerClickHandle,
+} from "../shared/ui.ts";
 import {
   drawInputStatusPill,
   drawTrackedText,
   drawXboxBackdrop,
   drawXboxControllerEmblem,
   drawXboxFaceButton,
-  traceRoundedRect,
   XBOX_THEME,
 } from "./brandArt.ts";
 import { moveSelection, validateGameRegistry, wrapDescription } from "./navigation.ts";
@@ -36,6 +40,7 @@ interface CardVisual {
   readonly root: Actor;
   readonly normalGraphic: Canvas;
   readonly selectedGraphic: Canvas;
+  readonly pointerClick: PointerClickHandle;
 }
 
 function computeCardLayout(cardWidth: number, cardHeight: number): CardLayout {
@@ -300,7 +305,6 @@ function createCardGraphic(
 
 export class LauncherScene extends Scene {
   private selectedIndex = 0;
-  private pressedCardIndex: number | null = null;
   private readonly cards: CardVisual[] = [];
   private statusPillActor: Actor | null = null;
   private keyboardPillGraphic: Canvas | null = null;
@@ -314,13 +318,16 @@ export class LauncherScene extends Scene {
     private readonly previewImages: ReadonlyMap<string, ImageSource>,
     private readonly sounds: UiSoundPlayer,
     private readonly onBeforeLaunch?: () => void,
+    private readonly onLaunchGame?: (game: GameModule, engine: Engine) => Promise<void> | void,
   ) {
     super();
     validateGameRegistry(games);
   }
 
   override onActivate(): void {
-    this.pressedCardIndex = null;
+    for (const card of this.cards) {
+      card.pointerClick.resetPointer();
+    }
     this.lastGamepadConnected = null;
     this.updateSelectionVisuals();
   }
@@ -474,29 +481,21 @@ export class LauncherScene extends Scene {
     }
     card.addChild(previewActor);
 
-    card.on("pointerenter", () => {
-      if (this.selectedIndex !== index) {
+    const pointerClick = bindPointerClick(card, {
+      onHover: () => {
+        if (this.selectedIndex !== index) {
+          this.selectedIndex = index;
+          this.updateSelectionVisuals();
+          this.sounds.playMove();
+        }
+      },
+      onClick: () => {
         this.selectedIndex = index;
-        this.updateSelectionVisuals();
-        this.sounds.playMove();
-      }
+        this.launchSelectedGame(engine);
+      },
     });
 
-    card.on("pointerdown", () => {
-      this.pressedCardIndex = index;
-    });
-
-    card.on("pointerup", () => {
-      if (this.pressedCardIndex !== index) {
-        this.pressedCardIndex = null;
-        return;
-      }
-      this.pressedCardIndex = null;
-      this.selectedIndex = index;
-      this.launchSelectedGame(engine);
-    });
-
-    return { root: card, normalGraphic, selectedGraphic };
+    return { root: card, normalGraphic, selectedGraphic, pointerClick };
   }
 
   private updateSelectionVisuals(): void {
@@ -507,7 +506,11 @@ export class LauncherScene extends Scene {
       }
       const isSelected = i === this.selectedIndex;
       card.root.graphics.use(isSelected ? card.selectedGraphic : card.normalGraphic);
-      card.root.scale = isSelected ? vec(1.035, 1.035) : vec(1, 1);
+      if (isSelected) {
+        card.root.scale.setTo(1.035, 1.035);
+      } else {
+        card.root.scale.setTo(1, 1);
+      }
       card.root.z = isSelected ? 3 : 1;
     }
     this.indicatorGraphic?.flagDirty();
@@ -520,7 +523,11 @@ export class LauncherScene extends Scene {
     }
     this.onBeforeLaunch?.();
     this.sounds.playConfirm();
-    void engine.goToScene(selected.id);
+    if (this.onLaunchGame) {
+      void this.onLaunchGame(selected, engine);
+    } else {
+      void engine.goToScene(selected.id);
+    }
   }
 
   override onPreUpdate(engine: Engine): void {

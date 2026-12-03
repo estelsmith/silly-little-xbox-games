@@ -1,4 +1,4 @@
-import { Actor, System, SystemType, vec, type Query, type Scene, type World } from "excalibur";
+import { Actor, System, SystemType, type Query, type Scene, type World } from "excalibur";
 import type { InputReader } from "../../../shared/input.ts";
 import type { MetalAudioEngine } from "../audio/metalAudio.ts";
 import { ArenaPropComponent } from "../components/arenaPropComponent.ts";
@@ -23,6 +23,8 @@ export class GrenadeSystem extends System {
   private readonly enemyQuery: Query<typeof EnemyComponent | typeof HealthComponent>;
   private readonly propQuery: Query<typeof ArenaPropComponent>;
   private readonly playerQuery: Query<typeof WeaponComponent | typeof HealthComponent>;
+  private readonly propsScratch: Actor[] = [];
+  private readonly enemiesScratch: Actor[] = [];
 
   constructor(
     world: World,
@@ -44,7 +46,13 @@ export class GrenadeSystem extends System {
     }
 
     const dtSec = elapsedMs / 1000;
-    const props = this.propQuery.entities.filter((e): e is Actor => e instanceof Actor);
+    const props = this.propsScratch;
+    props.length = 0;
+    for (const e of this.propQuery.entities) {
+      if (e instanceof Actor && !e.isKilled) {
+        props.push(e);
+      }
+    }
 
     for (const entity of this.grenadeQuery.entities) {
       if (!(entity instanceof Actor) || entity.isKilled) {
@@ -53,9 +61,9 @@ export class GrenadeSystem extends System {
       const grenade = entity;
       const comp = entity.get(GrenadeComponent);
 
-      // Apply friction so grenade slides to a stop
-      const damping = Math.max(0, 1 - comp.drag * dtSec);
-      grenade.vel = grenade.vel.scale(damping);
+      // Apply frame-rate-independent exponential friction so grenade slides to a stop
+      const damping = Math.exp(-comp.drag * dtSec);
+      grenade.vel.scaleEqual(damping);
 
       // Bounce off arena walls
       if (grenade.pos.x < ARENA_MARGIN || grenade.pos.x > ARENA_WIDTH - ARENA_MARGIN) {
@@ -93,7 +101,7 @@ export class GrenadeSystem extends System {
       const isLit = Math.sin(comp.blinkPhase) >= 0;
       grenade.graphics.opacity = isLit ? 1 : 0.25;
       const scale = isLit ? 1.18 : 0.92;
-      grenade.scale = vec(scale, scale);
+      grenade.scale.setTo(scale, scale);
 
       if (comp.remainingFuseSec <= 0) {
         this.detonate(grenade, comp, props);
@@ -102,14 +110,22 @@ export class GrenadeSystem extends System {
   }
 
   private detonate(grenade: Actor, comp: GrenadeComponent, props: readonly Actor[]): void {
-    const enemies = this.enemyQuery.entities.filter((e): e is Actor => e instanceof Actor);
-    const firstPlayer = this.playerQuery.entities[0];
-    const player = firstPlayer instanceof Actor ? firstPlayer : undefined;
+    const enemies = this.enemiesScratch;
+    enemies.length = 0;
+    for (const e of this.enemyQuery.entities) {
+      if (e instanceof Actor && !e.isKilled) {
+        enemies.push(e);
+      }
+    }
+    const player = this.playerQuery.entities.find(
+      (e): e is Actor => e instanceof Actor && !e.isKilled,
+    );
 
     detonateAreaBlast({
       scene: this.scene,
       state: this.state,
       audio: this.audio,
+      input: this.input,
       x: grenade.pos.x,
       y: grenade.pos.y,
       radius: comp.explosionRadius,

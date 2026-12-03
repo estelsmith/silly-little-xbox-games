@@ -1,6 +1,6 @@
-import { BaseAlign, Color, TextAlign, vec } from "excalibur";
+import { Actor, BaseAlign, Color, TextAlign, vec } from "excalibur";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { createUiButton } from "../src/shared/ui.ts";
+import { bindPointerClick, createUiButton, traceRoundedRect } from "../src/shared/ui.ts";
 import { installCanvasMock } from "./helpers/canvasMock.ts";
 
 describe("createUiButton", () => {
@@ -91,5 +91,32 @@ describe("createUiButton", () => {
     expect(btn.actor.scale.x).toBeCloseTo(1.06);
     btn.setFocused(false);
     expect(btn.actor.scale.x).toBe(1);
+  });
+
+  it("supports bindPointerClick and clamps traceRoundedRect radii", () => {
+    const actor = new Actor({ pos: vec(0, 0), width: 100, height: 40 });
+    const onClick = vi.fn();
+    const handle = bindPointerClick(actor, { onClick });
+
+    actor.emit("pointerdown", {} as never);
+    handle.resetPointer();
+    actor.emit("pointerup", {} as never);
+    expect(onClick).not.toHaveBeenCalled();
+
+    actor.emit("pointerdown", {} as never);
+    actor.emit("pointerup", {} as never);
+    expect(onClick).toHaveBeenCalledOnce();
+
+    const moveTo = vi.fn();
+    const fakeCtx = {
+      beginPath: vi.fn(),
+      moveTo,
+      lineTo: vi.fn(),
+      quadraticCurveTo: vi.fn(),
+      closePath: vi.fn(),
+    } as unknown as CanvasRenderingContext2D;
+    // Radius 50 on a 40x20 rect must clamp to 10 (half of min dimension)
+    traceRoundedRect(fakeCtx, 0, 0, 40, 20, 50);
+    expect(moveTo).toHaveBeenCalledWith(10, 0);
   });
 });

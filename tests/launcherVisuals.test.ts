@@ -13,7 +13,6 @@ import {
   drawXboxControllerEmblem,
   drawXboxFaceButton,
   drawXboxWordmark,
-  traceRoundedRect,
   XBOX_THEME,
 } from "../src/launcher/brandArt.ts";
 import { LauncherScene } from "../src/launcher/launcherScene.ts";
@@ -33,6 +32,7 @@ import {
   type InputSnapshot,
 } from "../src/shared/input.ts";
 import type { GameModule } from "../src/shared/types.ts";
+import { traceRoundedRect } from "../src/shared/ui.ts";
 import { installCanvasMock } from "./helpers/canvasMock.ts";
 
 function createMockContext2D(): CanvasRenderingContext2D {

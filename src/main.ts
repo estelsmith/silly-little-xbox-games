@@ -10,6 +10,7 @@ import { DebugPanel } from "./shared/debugPanel.ts";
 import { requestAppFullscreen } from "./shared/fullscreen.ts";
 import { getWebView2Host, isXboxHostApp, postHostReady } from "./shared/hostBridge.ts";
 import { DEFAULT_DEADZONE, ExcaliburInput } from "./shared/input.ts";
+import type { GameContext, GameModule } from "./shared/types.ts";
 
 const SPLASH_SCENE_KEY = "splash";
 const LAUNCHER_SCENE_KEY = "launcher";
@@ -98,25 +99,50 @@ engine.addScene(
     void engine.goToScene(LAUNCHER_SCENE_KEY);
   }),
 );
+const loadedGameScenes = new Set<string>();
+const pendingGameLoads = new Map<string, Promise<void>>();
+
+const gameContext: GameContext = {
+  input,
+  returnToLauncher,
+  debug,
+  getAudioContext: () => sounds.getAudioContext(),
+};
+
+async function launchGameModule(game: GameModule, targetEngine: Engine): Promise<void> {
+  if (!loadedGameScenes.has(game.id)) {
+    let pending = pendingGameLoads.get(game.id);
+    if (!pending) {
+      pending = Promise.resolve(game.createScene(gameContext))
+        .then((scene) => {
+          targetEngine.addScene(game.id, scene);
+          loadedGameScenes.add(game.id);
+        })
+        .finally(() => {
+          pendingGameLoads.delete(game.id);
+        });
+      pendingGameLoads.set(game.id, pending);
+    }
+    await pending;
+  }
+  await targetEngine.goToScene(game.id);
+}
+
 engine.addScene(
   LAUNCHER_SCENE_KEY,
-  new LauncherScene(games, input, previewImages, sounds, () => {
-    if (!input.getSnapshot().gamepadConnected && !isXboxHostApp()) {
-      void requestAppFullscreen();
-    }
-  }),
+  new LauncherScene(
+    games,
+    input,
+    previewImages,
+    sounds,
+    () => {
+      if (!input.getSnapshot().gamepadConnected && !isXboxHostApp()) {
+        void requestAppFullscreen();
+      }
+    },
+    launchGameModule,
+  ),
 );
-
-for (const game of games) {
-  engine.addScene(
-    game.id,
-    game.createScene({
-      input,
-      returnToLauncher,
-      debug,
-    }),
-  );
-}
 
 void engine.start(loader).then(() => {
   const host = getWebView2Host();

@@ -10,11 +10,11 @@ export interface WebView2Host {
   removeEventListener(type: "message", listener: (event: WebView2MessageEvent) => void): void;
 }
 
-export interface HostReadyMessage {
+interface HostReadyMessage {
   readonly type: "host-ready";
 }
 
-export interface HostRumbleMessage {
+interface HostRumbleMessage {
   readonly type: "rumble";
   readonly durationMs: number;
   readonly weakMagnitude: number;

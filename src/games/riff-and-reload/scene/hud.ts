@@ -9,7 +9,13 @@ import {
   vec,
   type Scene,
 } from "excalibur";
-import { createUiButton, createUiLabel, type UiButtonHandle } from "../../../shared/ui.ts";
+import {
+  bindPointerClick,
+  createUiButton,
+  createUiLabel,
+  type PointerClickHandle,
+  type UiButtonHandle,
+} from "../../../shared/ui.ts";
 import type { WeaponComponent } from "../components/weaponComponent.ts";
 import {
   ARENA_HEIGHT,
@@ -91,16 +97,9 @@ const COLOR_GUIDE_BODY = Color.fromHex("#cbd5e1");
 const COLOR_GUIDE_DASH = Color.fromHex("#4ade80");
 const COLOR_GUIDE_PERK = Color.fromHex("#fb923c");
 
-const PERK_ACCENT_COLORS: Readonly<Record<EncorePerkId, Color>> = {
-  cluster_grenades: Color.fromHex("#f97316"),
-  ricochet_rounds: Color.fromHex("#fde047"),
-  vampiric_riff: Color.fromHex("#ef4444"),
-  shockwave_dash: Color.fromHex("#22c55e"),
-  overclocked_mag: Color.fromHex("#38bdf8"),
-  mega_blast: Color.fromHex("#f59e0b"),
-  amp_surge: Color.fromHex("#a855f7"),
-  heavy_metal_jacket: Color.fromHex("#10b981"),
-};
+const PERK_ACCENT_COLORS = new Map<EncorePerkId, Color>(
+  ENCORE_PERKS.map((perk) => [perk.id, Color.fromHex(perk.accentHex)]),
+);
 
 const PAUSE_CONTROL_ROWS: readonly { readonly action: string; readonly binding: string }[] = [
   { action: "Move", binding: "L-Stick  /  WASD" },
@@ -171,6 +170,7 @@ interface PerkCardHandle {
   readonly icon: Actor;
   readonly title: Label;
   readonly subtitle: Label;
+  readonly pointerClick: PointerClickHandle;
 }
 
 export class ArenaHud {
@@ -727,25 +727,14 @@ export class ArenaHud {
       cardSub.graphics.isVisible = false;
       cardActor.addChild(cardSub);
 
-      let pressedInside = false;
-      cardActor.on("pointerenter", () => {
-        if (this.lastOverlayMode === "perk") {
+      const pointerClick = bindPointerClick(cardActor, {
+        isEnabled: () => this.lastOverlayMode === "perk",
+        onHover: () => {
           callbacks.onHoverPerk?.(i);
-        }
-      });
-      cardActor.on("pointerdown", () => {
-        if (this.lastOverlayMode === "perk") {
-          pressedInside = true;
-        }
-      });
-      cardActor.on("pointerleave", () => {
-        pressedInside = false;
-      });
-      cardActor.on("pointerup", () => {
-        if (pressedInside && this.lastOverlayMode === "perk") {
-          pressedInside = false;
+        },
+        onClick: () => {
           callbacks.onSelectPerk?.(i);
-        }
+        },
       });
 
       this.perkCards.push({
@@ -754,6 +743,7 @@ export class ArenaHud {
         icon: cardIcon,
         title: cardTitle,
         subtitle: cardSub,
+        pointerClick,
       });
       scene.add(cardActor);
     }
@@ -916,6 +906,73 @@ export class ArenaHud {
     }
   }
 
+  reset(): void {
+    this.lastHpWidth = -1;
+    this.lastHpColor = null;
+    this.lastHpDisplay = "";
+    this.lastGrenades = -1;
+    this.lastMaxGrenades = -1;
+    this.lastWeaponText = "";
+    this.lastWeaponColor = null;
+    this.lastOwnedPerksSignature = "__reset__";
+    this.lastWave = -1;
+    this.lastScore = -1;
+    this.lastBest = -1;
+    this.lastComboVisible = false;
+    this.lastComboMultText = "";
+    this.lastComboRankText = "";
+    this.lastComboStreakText = "";
+    this.lastComboColor = null;
+    this.lastComboBgColor = null;
+    this.lastComboBorderWidth = -1;
+    this.lastComboTimerWidth = -1;
+    this.lastComboScale = -1;
+    this.lastIntensityWidth = -1;
+    this.lastIntensityColor = null;
+    this.lastAmpWidth = -1;
+    this.lastAmpColor = null;
+    this.lastStatusBadge = "__reset__";
+    this.lastBossVisible = false;
+    this.lastBossWidth = -1;
+    this.lastOverlayMode = "none";
+    this.lastGameOverScore = -1;
+    this.lastPerkIndex = -1;
+    this.lastPerkSignature = "";
+    this.lastPerkLocked = false;
+    this.lastOverlayButtonIndex = -1;
+
+    this.comboBadgeActor.graphics.isVisible = false;
+    this.comboMultLabel.graphics.isVisible = false;
+    this.comboRankLabel.graphics.isVisible = false;
+    this.comboStreakLabel.graphics.isVisible = false;
+    this.comboTimerBgActor.graphics.isVisible = false;
+    this.comboTimerFillActor.graphics.isVisible = false;
+    this.comboBadgeActor.scale.setTo(1, 1);
+
+    this.bossBarBg.graphics.isVisible = false;
+    this.bossBarFillActor.graphics.isVisible = false;
+    this.bossLabel.graphics.isVisible = false;
+
+    this.overlayBackdrop.graphics.isVisible = false;
+    this.overlayTitle.graphics.isVisible = false;
+    this.overlayHint.graphics.isVisible = false;
+    this.primaryButton.setVisible(false);
+    this.launcherButton.setVisible(false);
+    for (const guideActor of this.pauseGuideActors) {
+      guideActor.graphics.isVisible = false;
+    }
+    for (const iconActor of this.ownedPerkIcons) {
+      iconActor.graphics.isVisible = false;
+    }
+    for (const card of this.perkCards) {
+      card.actor.graphics.isVisible = false;
+      card.icon.graphics.isVisible = false;
+      card.title.graphics.isVisible = false;
+      card.subtitle.graphics.isVisible = false;
+      card.pointerClick.resetPointer();
+    }
+  }
+
   sync(hp: number, maxHp: number, weapon: WeaponComponent, state: MatchState): void {
     const safeMaxHp = Math.max(1, maxHp);
     const ratio = Math.max(0, Math.min(1, hp / safeMaxHp));
@@ -1067,7 +1124,7 @@ export class ArenaHud {
       const targetScale = Math.round((1 + popRatio * 0.28 + beatPulse * 0.05) * 1000) / 1000;
       if (targetScale !== this.lastComboScale) {
         this.lastComboScale = targetScale;
-        this.comboBadgeActor.scale = vec(targetScale, targetScale);
+        this.comboBadgeActor.scale.setTo(targetScale, targetScale);
       }
     }
 
@@ -1223,16 +1280,22 @@ export class ArenaHud {
       card.subtitle.graphics.isVisible = show;
       if (show) {
         const cardX = ARENA_WIDTH / 2 + (i - (visibleCount - 1) / 2) * PERK_CARD_SPACING;
-        card.actor.pos = vec(cardX, ARENA_HEIGHT / 2 + 65);
+        card.actor.pos.setTo(cardX, ARENA_HEIGHT / 2 + 65);
         const focused = i === selectedIndex;
         card.box.color = focused ? COLOR_PERK_BG_FOCUSED : COLOR_PERK_BG;
         card.box.strokeColor = focused ? COLOR_PERK_BORDER_FOCUSED : COLOR_PERK_BORDER;
         card.box.lineWidth = focused ? 5 : 2.5;
-        card.actor.scale = focused ? vec(1.04, 1.04) : vec(1, 1);
+        if (focused) {
+          card.actor.scale.setTo(1.04, 1.04);
+        } else {
+          card.actor.scale.setTo(1, 1);
+        }
         card.icon.graphics.use(getPerkIconGraphic(def.id, PERK_CARD_ICON_SIZE));
         card.title.text = def.title;
-        card.title.color = PERK_ACCENT_COLORS[def.id];
+        card.title.color = PERK_ACCENT_COLORS.get(def.id) ?? COLOR_SCORE;
         card.subtitle.text = def.subtitle;
+      } else {
+        card.pointerClick.resetPointer();
       }
     }
   }

@@ -16,8 +16,8 @@ const gameIsolationConfigs = gameIds.map((gameId) => {
     .flatMap((otherId) => [
       `../${otherId}`,
       `../${otherId}/**`,
-      `../../${otherId}/**`,
-      `../../../${otherId}/**`,
+      `**/games/${otherId}`,
+      `**/games/${otherId}/**`,
     ]);
 
   return {
@@ -32,8 +32,12 @@ const gameIsolationConfigs = gameIds.map((gameId) => {
               message: `Games must stay isolated and cannot import internals from another game module.`,
             },
             {
-              group: ["../launcher/**", "../../launcher/**", "../../../launcher/**"],
+              group: ["../launcher/**", "../../launcher/**", "**/launcher/**"],
               message: "Games cannot import internals from src/launcher/.",
+            },
+            {
+              group: ["../registry*", "../../registry*", "**/games/registry*"],
+              message: "Games cannot import the central game registry.",
             },
           ],
         },
@@ -102,10 +106,47 @@ export default tseslint.config(
         {
           patterns: [
             {
-              group: ["../games/**", "../launcher/**"],
+              group: ["../games/**", "../launcher/**", "**/games/**", "**/launcher/**"],
               message: "Shared modules in src/shared/ must remain game-agnostic.",
             },
           ],
+        },
+      ],
+    },
+  },
+  {
+    files: ["src/games/**/*.ts", "src/launcher/**/*.ts"],
+    ignores: ["**/*.test.ts"],
+    rules: {
+      "no-restricted-properties": [
+        "error",
+        {
+          object: "navigator",
+          property: "getGamepads",
+          message: "Route all gamepad polling through src/shared/input.ts.",
+        },
+        {
+          object: "input",
+          property: "keyboard",
+          message: "Route all keyboard polling through src/shared/input.ts.",
+        },
+        {
+          object: "input",
+          property: "gamepads",
+          message: "Route all gamepad polling through src/shared/input.ts.",
+        },
+      ],
+    },
+  },
+  {
+    files: ["e2e/**/*.ts"],
+    rules: {
+      "no-restricted-properties": [
+        "error",
+        {
+          property: "waitForTimeout",
+          message:
+            "Avoid fixed waitForTimeout sleeps in E2E tests; use waitForAnimationFrames or waitForFunction.",
         },
       ],
     },

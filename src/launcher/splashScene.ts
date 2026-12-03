@@ -9,13 +9,12 @@ import {
 } from "excalibur";
 import type { UiSoundPlayer } from "../shared/audio.ts";
 import type { InputReader } from "../shared/input.ts";
-import { UI_FONT_FAMILY } from "../shared/ui.ts";
+import { traceRoundedRect, UI_FONT_FAMILY } from "../shared/ui.ts";
 import {
   drawXboxBackdrop,
   drawXboxControllerEmblem,
   drawXboxFaceButton,
   drawXboxWordmark,
-  traceRoundedRect,
   XBOX_THEME,
 } from "./brandArt.ts";
 
@@ -283,7 +282,7 @@ export class SplashScene extends Scene {
     const wave = Math.sin(this.pulseTime * 3.5);
     if (this.startButton) {
       const scale = 1 + wave * 0.02;
-      this.startButton.scale = vec(scale, scale);
+      this.startButton.scale.setTo(scale, scale);
     }
     if (this.guidePulseActor) {
       this.guidePulseActor.graphics.opacity = 0.5 + (wave * 0.5 + 0.5) * 0.45;

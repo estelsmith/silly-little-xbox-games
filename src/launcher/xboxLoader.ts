@@ -1,11 +1,10 @@
 import { DefaultLoader, type Engine, type Loadable } from "excalibur";
-import { UI_FONT_FAMILY } from "../shared/ui.ts";
+import { traceRoundedRect, UI_FONT_FAMILY } from "../shared/ui.ts";
 import {
   drawTrackedText,
   drawXboxBackdrop,
   drawXboxControllerEmblem,
   drawXboxWordmark,
-  traceRoundedRect,
   XBOX_THEME,
 } from "./brandArt.ts";
 

@@ -1,4 +1,4 @@
-import { Actor, Label, System, SystemType, vec, type Query, type World } from "excalibur";
+import { Actor, Label, System, SystemType, type Query, type World } from "excalibur";
 import { FloatingTextComponent } from "../components/floatingTextComponent.ts";
 import { HitParticleComponent } from "../components/hitParticleComponent.ts";
 import { ProjectileComponent } from "../components/projectileComponent.ts";
@@ -76,8 +76,8 @@ export class LifetimeSystem extends System {
       const comp = entity.get(ShellCasingComponent);
       comp.remainingLifetimeSec -= dtSec;
 
-      const damping = Math.max(0, 1 - comp.drag * dtSec);
-      casing.vel = casing.vel.scale(damping);
+      const damping = Math.exp(-comp.drag * dtSec);
+      casing.vel.scaleEqual(damping);
       casing.angularVelocity *= damping;
 
       if (comp.remainingLifetimeSec < 1.5) {
@@ -104,8 +104,8 @@ export class LifetimeSystem extends System {
       const comp = entity.get(HitParticleComponent);
       comp.remainingSec -= dtSec;
 
-      const damping = Math.max(0, 1 - comp.drag * dtSec);
-      particle.vel = particle.vel.scale(damping);
+      const damping = Math.exp(-comp.drag * dtSec);
+      particle.vel.scaleEqual(damping);
       particle.graphics.opacity = Math.max(0, comp.remainingSec / comp.totalSec);
 
       if (comp.remainingSec <= 0) {
@@ -115,10 +115,21 @@ export class LifetimeSystem extends System {
 
     // 4. VFX entities (shockwave rings, muzzle flashes, dash ghosts, scorch marks)
     const vfxList = this.vfxQuery.entities;
-    const scorchMarks = vfxList.filter((e) => !e.isKilled && e.get(VfxComponent).kind === "scorch");
-    const excessScorch = scorchMarks.length - MAX_SCORCH_MARKS;
-    for (let i = 0; i < excessScorch; i += 1) {
-      scorchMarks[i]?.kill();
+    let scorchCount = 0;
+    for (const entity of vfxList) {
+      if (!entity.isKilled && entity.get(VfxComponent).kind === "scorch") {
+        scorchCount += 1;
+      }
+    }
+    let excessScorch = scorchCount - MAX_SCORCH_MARKS;
+    if (excessScorch > 0) {
+      for (const entity of vfxList) {
+        if (excessScorch <= 0) break;
+        if (!entity.isKilled && entity.get(VfxComponent).kind === "scorch") {
+          entity.kill();
+          excessScorch -= 1;
+        }
+      }
     }
     const excessVfx = vfxList.length - MAX_VFX_ENTITIES;
     for (let i = 0; i < excessVfx; i += 1) {
@@ -133,7 +144,7 @@ export class LifetimeSystem extends System {
       comp.remainingSec -= dtSec;
       const progress = 1 - Math.max(0, comp.remainingSec) / comp.totalSec;
       const scale = comp.startScale + (comp.endScale - comp.startScale) * progress;
-      entity.scale = vec(scale, scale);
+      entity.scale.setTo(scale, scale);
 
       if (comp.kind === "scorch") {
         // Scorch stays visible, then gently fades during final 3s

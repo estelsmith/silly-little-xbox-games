@@ -33,7 +33,7 @@ export type MetalSampleId =
   | "drum_tom_hi"
   | "drum_tom_lo";
 
-export const METAL_SAMPLE_URLS: Readonly<Record<MetalSampleId, string>> = {
+const METAL_SAMPLE_URLS: Readonly<Record<MetalSampleId, string>> = {
   gtr_chug_d2: gtrChugD2Url,
   gtr_open_d2: gtrOpenD2Url,
   gtr_open_f2: gtrOpenF2Url,

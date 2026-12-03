@@ -6,6 +6,7 @@ export interface GameContext {
   readonly input: InputReader;
   readonly returnToLauncher: () => void;
   readonly debug?: DebugRegistry;
+  readonly getAudioContext?: () => AudioContext | null;
 }
 
 export interface GameModule {
@@ -13,5 +14,5 @@ export interface GameModule {
   readonly title: string;
   readonly description: string;
   readonly previewImage: string;
-  createScene(context: GameContext): Scene;
+  createScene(context: GameContext): Scene | Promise<Scene>;
 }

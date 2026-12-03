@@ -17,6 +17,13 @@ import {
 } from "../config.ts";
 
 const BLAST_RING_SEGMENTS = 24;
+const BLAST_RING_COS: readonly number[] = Array.from({ length: BLAST_RING_SEGMENTS }, (_, i) =>
+  Math.cos((i / BLAST_RING_SEGMENTS) * Math.PI * 2),
+);
+const BLAST_RING_SIN: readonly number[] = Array.from({ length: BLAST_RING_SEGMENTS }, (_, i) =>
+  Math.sin((i / BLAST_RING_SEGMENTS) * Math.PI * 2),
+);
+
 const COLOR_GRENADE_FILL = Color.fromHex("#f59e0b");
 const COLOR_GRENADE_STROKE = Color.fromHex("#fef08a");
 const COLOR_CLUSTER_FILL = Color.fromHex("#fb923c");
@@ -79,7 +86,12 @@ export function createGrenadeEntity(
   );
   grenade.addComponent(comp);
 
-  // Faint expanding blast-radius preview ring during the final 0.5s of fuse
+  // Faint expanding blast-radius preview ring during the final 0.5s of fuse.
+  // Each grenade owns distinct vertex Vectors so Excalibur's deferred WebGL queue
+  // and concurrent cluster grenades never overwrite each other's endpoints.
+  const ringPoints: readonly Vector[] = Array.from({ length: BLAST_RING_SEGMENTS }, () =>
+    vec(0, 0),
+  );
   grenade.graphics.localBounds = BoundingBox.fromDimension(
     explosionRadius * 2 + 12,
     explosionRadius * 2 + 12,
@@ -91,16 +103,19 @@ export function createGrenadeEntity(
     }
     const t = 1 - comp.remainingFuseSec / 0.5;
     const ringR = explosionRadius * (0.45 + t * 0.55);
-    for (let i = 0; i < BLAST_RING_SEGMENTS; i += 1) {
-      if (i % 2 === 1) continue;
-      const a0 = (i / BLAST_RING_SEGMENTS) * Math.PI * 2;
-      const a1 = ((i + 1) / BLAST_RING_SEGMENTS) * Math.PI * 2;
-      ctx.drawLine(
-        vec(Math.cos(a0) * ringR, Math.sin(a0) * ringR),
-        vec(Math.cos(a1) * ringR, Math.sin(a1) * ringR),
-        COLOR_WARNING_RING,
-        2,
-      );
+    for (let i = 0; i < BLAST_RING_SEGMENTS; i += 2) {
+      const p0 = ringPoints[i];
+      const p1 = ringPoints[i + 1];
+      if (!p0 || !p1) {
+        continue;
+      }
+      const c0 = BLAST_RING_COS[i] ?? 1;
+      const s0 = BLAST_RING_SIN[i] ?? 0;
+      const c1 = BLAST_RING_COS[i + 1] ?? 1;
+      const s1 = BLAST_RING_SIN[i + 1] ?? 0;
+      p0.setTo(c0 * ringR, s0 * ringR);
+      p1.setTo(c1 * ringR, s1 * ringR);
+      ctx.drawLine(p0, p1, COLOR_WARNING_RING, 2);
     }
   };
 

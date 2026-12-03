@@ -68,9 +68,9 @@ export async function waitForAppReady(page: Page): Promise<void> {
   await waitForScene(page, "splash");
 }
 
-export async function pressKeyHeld(page: Page, key: string, holdMs = 110): Promise<void> {
+export async function pressKeyHeld(page: Page, key: string, frames = 2): Promise<void> {
   await page.keyboard.down(key);
-  await page.waitForTimeout(holdMs);
+  await waitForAnimationFrames(page, frames);
   await page.keyboard.up(key);
 }
 

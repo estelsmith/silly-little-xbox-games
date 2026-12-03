@@ -1,4 +1,4 @@
-import { Actor, System, SystemType, vec, type Query, type Scene, type World } from "excalibur";
+import { Actor, System, SystemType, type Query, type Scene, type World } from "excalibur";
 import { ArenaPropComponent } from "../components/arenaPropComponent.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
@@ -14,6 +14,7 @@ export class EnemyAiSystem extends System {
   private readonly enemyQuery: Query<typeof EnemyComponent | typeof HealthComponent>;
   private readonly playerQuery: Query<typeof WeaponComponent | typeof HealthComponent>;
   private readonly propQuery: Query<typeof ArenaPropComponent>;
+  private readonly propsScratch: Actor[] = [];
 
   constructor(
     world: World,
@@ -31,12 +32,19 @@ export class EnemyAiSystem extends System {
       return;
     }
 
-    const firstPlayer = this.playerQuery.entities[0];
-    if (!(firstPlayer instanceof Actor)) {
+    const player = this.playerQuery.entities.find(
+      (e): e is Actor => e instanceof Actor && !e.isKilled,
+    );
+    if (!player) {
       return;
     }
-    const player = firstPlayer;
-    const props = this.propQuery.entities.filter((e): e is Actor => e instanceof Actor);
+    const props = this.propsScratch;
+    props.length = 0;
+    for (const e of this.propQuery.entities) {
+      if (e instanceof Actor && !e.isKilled) {
+        props.push(e);
+      }
+    }
 
     const dtSec = elapsedMs / 1000;
 
@@ -70,7 +78,7 @@ export class EnemyAiSystem extends System {
           ai.chargeTimerSec -= dtSec;
           enemy.rotation = angle;
           ai.chargeAngle = angle;
-          enemy.vel = vec(ai.knockbackVelX, ai.knockbackVelY);
+          enemy.vel.setTo(ai.knockbackVelX, ai.knockbackVelY);
           if (ai.chargeTimerSec <= 0) {
             ai.chargeState = "charging";
             ai.chargeTimerSec = ai.archetype === "boss" ? 0.65 : 0.55;
@@ -82,7 +90,7 @@ export class EnemyAiSystem extends System {
           ai.chargeTimerSec -= dtSec;
           const chargeSpeed = ai.archetype === "boss" ? 390 : 340;
           enemy.rotation = ai.chargeAngle;
-          enemy.vel = vec(
+          enemy.vel.setTo(
             Math.cos(ai.chargeAngle) * chargeSpeed + ai.knockbackVelX,
             Math.sin(ai.chargeAngle) * chargeSpeed + ai.knockbackVelY,
           );
@@ -98,7 +106,7 @@ export class EnemyAiSystem extends System {
           ai.chargeState = "windup";
           ai.chargeTimerSec = 0.55;
           ai.chargeAngle = angle;
-          enemy.vel = vec(0, 0);
+          enemy.vel.setTo(0, 0);
           continue;
         }
       }
@@ -116,7 +124,7 @@ export class EnemyAiSystem extends System {
         baseVx = (dx / dist) * ai.speed;
         baseVy = (dy / dist) * ai.speed;
       }
-      enemy.vel = vec(baseVx + ai.knockbackVelX, baseVy + ai.knockbackVelY);
+      enemy.vel.setTo(baseVx + ai.knockbackVelX, baseVy + ai.knockbackVelY);
 
       // Push out of Amp Pillars and clamp to arena bounds
       resolveActorAgainstPillars(enemy, ai.radius, props);

@@ -60,14 +60,15 @@ yarn format:check
 yarn test
 yarn test:coverage
 
-# Type-check & lint
+# Type-check, lint & unused-code check
 yarn typecheck
 yarn lint
+yarn lint:unused
 
 # Build static production bundle
 yarn build
 
-# Run full CI verification (format, typecheck, lint, unit tests, build)
+# Run full CI verification (format, typecheck, lint, knip, unit test coverage, build)
 yarn verify
 
 # Run local Playwright visual regression E2E tests (rebuilds with debug enabled)

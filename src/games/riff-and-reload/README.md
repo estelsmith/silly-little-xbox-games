@@ -11,7 +11,7 @@ A heavy-metal twin-stick arena shooter built for full-screen Xbox Edge couch pla
 | **Move**                | Left Stick                 | `W` `A` `S` `D` / Arrow Keys  |
 | **Aim**                 | Right Stick                | Mouse Pointer                 |
 | **Fire Weapon**         | `RT` (Right Trigger)       | Left Click                    |
-| **Throw Grenade**       | `LT` (Left Trigger)        | Right Click / `Space` / `E`   |
+| **Throw Grenade**       | `LT` (Left Trigger)        | Right Click / `E`             |
 | **Active Reload**       | `X`                        | `R` / `X`                     |
 | **Stage-Dive Dash**     | `LB` (Left Bumper)         | `Shift`                       |
 | **Swap Weapon**         | `Y`                        | `Q`                           |
@@ -58,7 +58,7 @@ Every weapon uses a finite magazine. Reloading starts automatically when empty o
 - Shooting or dashing near the quarter-note beat of the soundtrack (telegraphed by a subtle cyan pulse on the reticle ring and center-stage floor ring) awards a **Beat Sync** bonus: **`+15%` shot damage**, cyan tracer tint, and extra Metal Intensity.
 - Off-beat play is never penalized—controls remain 100% responsive and free-form.
 
-### 5. Grenades (`LT` / Right Click / `Space` / `E`)
+### 5. Grenades (`LT` / Right Click / `E`)
 
 - Start with 3 grenade slots (up to 4 with _Mega Pyro_). Grenades slide with friction, bounce off arena walls and Amp Pillars, blink faster as the `1.5s` fuse runs down, show a dashed blast-radius preview during the final `0.5s`, and detonate for `120` AOE damage (`155 px` radius).
 

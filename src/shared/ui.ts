@@ -13,6 +13,81 @@ import {
 
 export const UI_FONT_FAMILY = "Segoe UI, system-ui, sans-serif";
 
+export function traceRoundedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  radius: number,
+): void {
+  const r = Math.max(0, Math.min(radius, width / 2, height / 2));
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + width - r, y);
+  ctx.quadraticCurveTo(x + width, y, x + width, y + r);
+  ctx.lineTo(x + width, y + height - r);
+  ctx.quadraticCurveTo(x + width, y + height, x + width - r, y + height);
+  ctx.lineTo(x + r, y + height);
+  ctx.quadraticCurveTo(x, y + height, x, y + height - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+}
+
+export interface PointerClickOptions {
+  readonly isEnabled?: () => boolean;
+  readonly onHover?: () => void;
+  readonly onClick: () => void;
+}
+
+export interface PointerClickHandle {
+  resetPointer(): void;
+}
+
+/**
+ * Attaches matched pointerdown -> pointerup click handling (with pointerleave cancellation)
+ * to any interactive Excalibur Actor so clicks never bleed across scene/overlay transitions.
+ */
+export function bindPointerClick(actor: Actor, options: PointerClickOptions): PointerClickHandle {
+  let pointerDownInside = false;
+
+  actor.on("pointerenter", () => {
+    if (options.isEnabled && !options.isEnabled()) {
+      return;
+    }
+    options.onHover?.();
+  });
+
+  actor.on("pointerdown", () => {
+    if (options.isEnabled && !options.isEnabled()) {
+      return;
+    }
+    pointerDownInside = true;
+  });
+
+  actor.on("pointerleave", () => {
+    pointerDownInside = false;
+  });
+
+  actor.on("pointerup", () => {
+    if (!pointerDownInside) {
+      return;
+    }
+    pointerDownInside = false;
+    if (options.isEnabled && !options.isEnabled()) {
+      return;
+    }
+    options.onClick();
+  });
+
+  return {
+    resetPointer(): void {
+      pointerDownInside = false;
+    },
+  };
+}
+
 export interface UiFontOptions {
   readonly size: number;
   readonly color: Color;
@@ -113,35 +188,10 @@ export function createUiButton(options: UiButtonOptions): UiButtonHandle {
   });
   actor.addChild(label);
 
-  let pointerDownOnButton = false;
-
-  actor.on("pointerenter", () => {
-    if (options.isEnabled && !options.isEnabled()) {
-      return;
-    }
-    options.onHover?.();
-  });
-
-  actor.on("pointerdown", () => {
-    if (options.isEnabled && !options.isEnabled()) {
-      return;
-    }
-    pointerDownOnButton = true;
-  });
-
-  actor.on("pointerleave", () => {
-    pointerDownOnButton = false;
-  });
-
-  actor.on("pointerup", () => {
-    if (!pointerDownOnButton) {
-      return;
-    }
-    pointerDownOnButton = false;
-    if (options.isEnabled && !options.isEnabled()) {
-      return;
-    }
-    options.onClick();
+  const pointerClick = bindPointerClick(actor, {
+    isEnabled: options.isEnabled,
+    onHover: options.onHover,
+    onClick: options.onClick,
   });
 
   return {
@@ -151,17 +201,21 @@ export function createUiButton(options: UiButtonOptions): UiButtonHandle {
       actor.graphics.isVisible = visible;
       label.graphics.isVisible = visible;
       if (!visible) {
-        pointerDownOnButton = false;
+        pointerClick.resetPointer();
       }
     },
     setFocused(focused: boolean): void {
       background.color = focused ? focusedColor : options.color;
       background.strokeColor = focused ? focusedStrokeColor : options.strokeColor;
       background.lineWidth = focused ? focusedLineWidth : baseLineWidth;
-      actor.scale = focused ? vec(focusedScale, focusedScale) : vec(1, 1);
+      if (focused) {
+        actor.scale.setTo(focusedScale, focusedScale);
+      } else {
+        actor.scale.setTo(1, 1);
+      }
     },
     resetPointer(): void {
-      pointerDownOnButton = false;
+      pointerClick.resetPointer();
     },
   };
 }

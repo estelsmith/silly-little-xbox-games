@@ -1,5 +1,6 @@
 import {
   Actor,
+  Canvas,
   Circle,
   Color,
   GraphicsGroup,
@@ -31,29 +32,74 @@ function getPickupGraphic(kind: PickupKind): Graphic {
     const vBar = new Rectangle({ width: 4, height: 12, color: Color.White });
 
     graphic = new GraphicsGroup({
+      useAnchor: false,
       members: [
-        { graphic: base, offset: vec(0, 0) },
-        { graphic: hBar, offset: vec(0, 0) },
-        { graphic: vBar, offset: vec(0, 0) },
+        { graphic: base, offset: vec(-base.width / 2, -base.height / 2) },
+        { graphic: hBar, offset: vec(-hBar.width / 2, -hBar.height / 2) },
+        { graphic: vBar, offset: vec(-vBar.width / 2, -vBar.height / 2) },
       ],
     });
   } else if (kind === "grenade") {
-    const base = new Circle({
-      radius: 12,
-      color: Color.fromHex("#b45309"),
-      strokeColor: Color.fromHex("#fde047"),
-      lineWidth: 2,
-    });
-    const core = new Circle({
-      radius: 5,
-      color: Color.fromHex("#fef08a"),
-    });
+    graphic = new Canvas({
+      width: 28,
+      height: 28,
+      cache: true,
+      draw: (ctx: CanvasRenderingContext2D) => {
+        const cx = 14;
+        const cy = 14;
 
-    graphic = new GraphicsGroup({
-      members: [
-        { graphic: base, offset: vec(0, 0) },
-        { graphic: core, offset: vec(0, 0) },
-      ],
+        // Matching circular amber/gold pickup badge
+        ctx.beginPath();
+        ctx.arc(cx, cy, 12, 0, Math.PI * 2);
+        ctx.fillStyle = "#78350f";
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = "#fde047";
+        ctx.stroke();
+
+        // Safety lever ("spoon") curving over the right shoulder
+        ctx.strokeStyle = "#e2e8f0";
+        ctx.lineWidth = 1.8;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.moveTo(15.2, 8.6);
+        ctx.quadraticCurveTo(19.6, 8.8, 19.6, 14.8);
+        ctx.stroke();
+
+        // Segmented frag grenade body
+        ctx.beginPath();
+        ctx.ellipse(13.4, 16.6, 5.1, 6.0, 0, 0, Math.PI * 2);
+        ctx.fillStyle = "#fbbf24";
+        ctx.fill();
+        ctx.lineWidth = 1.2;
+        ctx.strokeStyle = "#451a03";
+        ctx.stroke();
+
+        // Pineapple segmentation grooves across grenade body
+        ctx.strokeStyle = "#92400e";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(8.8, 15.2);
+        ctx.lineTo(18.0, 15.2);
+        ctx.moveTo(9.1, 18.2);
+        ctx.lineTo(17.7, 18.2);
+        ctx.moveTo(13.4, 11.2);
+        ctx.lineTo(13.4, 22.0);
+        ctx.stroke();
+
+        // Metallic fuse collar / neck
+        ctx.fillStyle = "#e2e8f0";
+        ctx.fillRect(11.1, 8.2, 4.6, 2.7);
+        ctx.fillStyle = "#94a3b8";
+        ctx.fillRect(11.1, 10.1, 4.6, 0.9);
+
+        // Circular pull-pin ring on the top-left
+        ctx.beginPath();
+        ctx.arc(9.1, 8.8, 2.1, 0, Math.PI * 2);
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      },
     });
   } else {
     // Weapon crate / Guitar Pick emblem

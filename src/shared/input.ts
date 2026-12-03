@@ -23,7 +23,7 @@ export type InputAction =
   | "triggerRight"
   | "triggerLeft";
 
-export const ALL_INPUT_ACTIONS: readonly InputAction[] = [
+const ALL_INPUT_ACTIONS: readonly InputAction[] = [
   "up",
   "down",
   "left",
@@ -60,8 +60,8 @@ export interface GamepadLike {
 }
 
 export const DEFAULT_DEADZONE = 0.2;
-export const STICK_DIGITAL_THRESHOLD = 0.5;
-export const TRIGGER_THRESHOLD = 0.35;
+const STICK_DIGITAL_THRESHOLD = 0.5;
+const TRIGGER_THRESHOLD = 0.35;
 
 export function createEmptyActionMap(): ActionMap {
   return {
@@ -108,24 +108,28 @@ export function applyRadialDeadzone(
   };
 }
 
+function writeJustPressed(
+  previous: Readonly<ActionMap>,
+  current: Readonly<ActionMap>,
+  out: ActionMap,
+): ActionMap {
+  for (const action of ALL_INPUT_ACTIONS) {
+    out[action] = current[action] && !previous[action];
+  }
+  return out;
+}
+
 export function computeJustPressed(
   previous: Readonly<ActionMap>,
   current: Readonly<ActionMap>,
 ): ActionMap {
-  const result = createEmptyActionMap();
-  for (const action of ALL_INPUT_ACTIONS) {
-    result[action] = current[action] && !previous[action];
-  }
-  return result;
+  return writeJustPressed(previous, current, createEmptyActionMap());
 }
 
-export function mapKeysToInput(pressedKeys: ReadonlySet<string>): {
-  actions: ActionMap;
-  moveX: number;
-  moveY: number;
-} {
-  const actions = createEmptyActionMap();
-
+function writeKeysToInput(
+  pressedKeys: ReadonlySet<string>,
+  actions: ActionMap,
+): { moveX: number; moveY: number } {
   const up = pressedKeys.has("ArrowUp") || pressedKeys.has("KeyW");
   const down = pressedKeys.has("ArrowDown") || pressedKeys.has("KeyS");
   const left = pressedKeys.has("ArrowLeft") || pressedKeys.has("KeyA");
@@ -149,12 +153,21 @@ export function mapKeysToInput(pressedKeys: ReadonlySet<string>): {
   actions.bumperRight = pressedKeys.has("KeyF");
   actions.pause = pressedKeys.has("Escape");
   actions.triggerRight = pressedKeys.has("MouseLeft");
-  actions.triggerLeft =
-    pressedKeys.has("MouseRight") || pressedKeys.has("Space") || pressedKeys.has("KeyE");
+  actions.triggerLeft = pressedKeys.has("MouseRight") || pressedKeys.has("KeyE");
 
   const moveX = (right ? 1 : 0) - (left ? 1 : 0);
   const moveY = (down ? 1 : 0) - (up ? 1 : 0);
 
+  return { moveX, moveY };
+}
+
+export function mapKeysToInput(pressedKeys: ReadonlySet<string>): {
+  actions: ActionMap;
+  moveX: number;
+  moveY: number;
+} {
+  const actions = createEmptyActionMap();
+  const { moveX, moveY } = writeKeysToInput(pressedKeys, actions);
   return { actions, moveX, moveY };
 }
 
@@ -173,28 +186,53 @@ function isTriggerPressed(gamepad: GamepadLike, index: number): boolean {
   return button.pressed;
 }
 
-export function mapGamepadToInput(
-  gamepad: GamepadLike,
-  deadzone = DEFAULT_DEADZONE,
-): {
-  actions: ActionMap;
+interface AnalogAxesResult {
   moveX: number;
   moveY: number;
   aimX: number;
   aimY: number;
-} {
-  const actions = createEmptyActionMap();
-  if (!gamepad.connected) {
-    return { actions, moveX: 0, moveY: 0, aimX: 0, aimY: 0 };
+  hasActivity: boolean;
+}
+
+function clearActionMap(actions: ActionMap): void {
+  for (const action of ALL_INPUT_ACTIONS) {
+    actions[action] = false;
+  }
+}
+
+function writeGamepadToInput(
+  gamepad: GamepadLike,
+  deadzone: number,
+  actions: ActionMap,
+  outAxes: AnalogAxesResult,
+): boolean {
+  clearActionMap(actions);
+  outAxes.moveX = 0;
+  outAxes.moveY = 0;
+  outAxes.aimX = 0;
+  outAxes.aimY = 0;
+  outAxes.hasActivity = false;
+
+  if (!gamepad.connected || gamepad.mapping !== "standard") {
+    return false;
   }
 
   const rawX = gamepad.axes[0] ?? 0;
   const rawY = gamepad.axes[1] ?? 0;
   const moveX = applyDeadzone(rawX, deadzone);
   const moveY = applyDeadzone(rawY, deadzone);
-  const aim = applyRadialDeadzone(gamepad.axes[2] ?? 0, gamepad.axes[3] ?? 0, deadzone);
-  const aimX = aim.x;
-  const aimY = aim.y;
+
+  const rawAimX = gamepad.axes[2] ?? 0;
+  const rawAimY = gamepad.axes[3] ?? 0;
+  const aimMag = Math.hypot(rawAimX, rawAimY);
+  let aimX = 0;
+  let aimY = 0;
+  if (aimMag >= deadzone && aimMag > 0) {
+    const scaledMag = Math.min(1, (aimMag - deadzone) / (1 - deadzone));
+    const scale = scaledMag / aimMag;
+    aimX = rawAimX * scale;
+    aimY = rawAimY * scale;
+  }
 
   const buttonA = isButtonPressed(gamepad, 0);
   const buttonB = isButtonPressed(gamepad, 1);
@@ -227,50 +265,36 @@ export function mapGamepadToInput(
   actions.triggerRight = rightTrigger;
   actions.triggerLeft = leftTrigger;
 
-  return { actions, moveX, moveY, aimX, aimY };
+  outAxes.moveX = moveX;
+  outAxes.moveY = moveY;
+  outAxes.aimX = aimX;
+  outAxes.aimY = aimY;
+  outAxes.hasActivity =
+    moveX !== 0 ||
+    moveY !== 0 ||
+    aimX !== 0 ||
+    aimY !== 0 ||
+    buttonA ||
+    buttonB ||
+    buttonX ||
+    buttonY ||
+    leftBumper ||
+    rightBumper ||
+    leftTrigger ||
+    rightTrigger ||
+    buttonView ||
+    buttonMenu ||
+    dpadUp ||
+    dpadDown ||
+    dpadLeft ||
+    dpadRight;
+
+  return true;
 }
 
-function excaliburGamepadToLike(pad: Gamepad): GamepadLike {
-  const buttons: { pressed: boolean; value?: number }[] = Array.from({ length: 16 }, () => ({
-    pressed: false,
-  }));
-  buttons[0] = { pressed: pad.isButtonHeld(Buttons.Face1) };
-  buttons[1] = { pressed: pad.isButtonHeld(Buttons.Face2) };
-  buttons[2] = { pressed: pad.isButtonHeld(Buttons.Face3) };
-  buttons[3] = { pressed: pad.isButtonHeld(Buttons.Face4) };
-  buttons[4] = { pressed: pad.isButtonHeld(Buttons.LeftBumper) };
-  buttons[5] = { pressed: pad.isButtonHeld(Buttons.RightBumper) };
-  buttons[6] = {
-    pressed: pad.isButtonHeld(Buttons.LeftTrigger, TRIGGER_THRESHOLD),
-    value: pad.getButton(Buttons.LeftTrigger),
-  };
-  buttons[7] = {
-    pressed: pad.isButtonHeld(Buttons.RightTrigger, TRIGGER_THRESHOLD),
-    value: pad.getButton(Buttons.RightTrigger),
-  };
-  buttons[8] = { pressed: pad.isButtonHeld(Buttons.Select) };
-  buttons[9] = { pressed: pad.isButtonHeld(Buttons.Start) };
-  buttons[12] = { pressed: pad.isButtonHeld(Buttons.DpadUp) };
-  buttons[13] = { pressed: pad.isButtonHeld(Buttons.DpadDown) };
-  buttons[14] = { pressed: pad.isButtonHeld(Buttons.DpadLeft) };
-  buttons[15] = { pressed: pad.isButtonHeld(Buttons.DpadRight) };
-
-  return {
-    connected: pad.isConnected,
-    mapping: "standard",
-    buttons,
-    axes: [
-      pad.getAxes(Axes.LeftStickX),
-      pad.getAxes(Axes.LeftStickY),
-      pad.getAxes(Axes.RightStickX),
-      pad.getAxes(Axes.RightStickY),
-    ],
-  };
-}
-
-function readExcaliburGamepad(
-  pad: Gamepad,
-  deadzone: number,
+export function mapGamepadToInput(
+  gamepad: GamepadLike,
+  deadzone = DEFAULT_DEADZONE,
 ): {
   actions: ActionMap;
   moveX: number;
@@ -278,7 +302,86 @@ function readExcaliburGamepad(
   aimX: number;
   aimY: number;
 } {
-  return mapGamepadToInput(excaliburGamepadToLike(pad), deadzone);
+  const actions = createEmptyActionMap();
+  const axes: AnalogAxesResult = { moveX: 0, moveY: 0, aimX: 0, aimY: 0, hasActivity: false };
+  writeGamepadToInput(gamepad, deadzone, actions, axes);
+  return {
+    actions,
+    moveX: axes.moveX,
+    moveY: axes.moveY,
+    aimX: axes.aimX,
+    aimY: axes.aimY,
+  };
+}
+
+interface MutableGamepadButton {
+  pressed: boolean;
+  value?: number;
+}
+
+interface MutableGamepadLike {
+  connected: boolean;
+  mapping: string;
+  readonly buttons: MutableGamepadButton[];
+  readonly axes: number[];
+}
+
+function createMutableGamepadLike(): MutableGamepadLike {
+  const buttons: MutableGamepadButton[] = Array.from({ length: 16 }, () => ({ pressed: false }));
+  return {
+    connected: false,
+    mapping: "standard",
+    buttons,
+    axes: [0, 0, 0, 0],
+  };
+}
+
+function fillExcaliburGamepadLike(pad: Gamepad, mapping: string, target: MutableGamepadLike): void {
+  const b = target.buttons;
+  const setDigital = (idx: number, pressed: boolean): void => {
+    const slot = b[idx];
+    if (slot) {
+      slot.pressed = pressed;
+      slot.value = undefined;
+    }
+  };
+  const setAnalog = (idx: number, pressed: boolean, value: number): void => {
+    const slot = b[idx];
+    if (slot) {
+      slot.pressed = pressed;
+      slot.value = value;
+    }
+  };
+
+  setDigital(0, pad.isButtonHeld(Buttons.Face1));
+  setDigital(1, pad.isButtonHeld(Buttons.Face2));
+  setDigital(2, pad.isButtonHeld(Buttons.Face3));
+  setDigital(3, pad.isButtonHeld(Buttons.Face4));
+  setDigital(4, pad.isButtonHeld(Buttons.LeftBumper));
+  setDigital(5, pad.isButtonHeld(Buttons.RightBumper));
+  setAnalog(
+    6,
+    pad.isButtonHeld(Buttons.LeftTrigger, TRIGGER_THRESHOLD),
+    pad.getButton(Buttons.LeftTrigger),
+  );
+  setAnalog(
+    7,
+    pad.isButtonHeld(Buttons.RightTrigger, TRIGGER_THRESHOLD),
+    pad.getButton(Buttons.RightTrigger),
+  );
+  setDigital(8, pad.isButtonHeld(Buttons.Select));
+  setDigital(9, pad.isButtonHeld(Buttons.Start));
+  setDigital(12, pad.isButtonHeld(Buttons.DpadUp));
+  setDigital(13, pad.isButtonHeld(Buttons.DpadDown));
+  setDigital(14, pad.isButtonHeld(Buttons.DpadLeft));
+  setDigital(15, pad.isButtonHeld(Buttons.DpadRight));
+
+  target.connected = pad.isConnected;
+  target.mapping = mapping;
+  target.axes[0] = pad.getAxes(Axes.LeftStickX);
+  target.axes[1] = pad.getAxes(Axes.LeftStickY);
+  target.axes[2] = pad.getAxes(Axes.RightStickX);
+  target.axes[3] = pad.getAxes(Axes.RightStickY);
 }
 
 export interface RumbleOptions {
@@ -297,12 +400,27 @@ export interface InputReader {
 export class ExcaliburInput implements InputReader {
   private previousHeld: ActionMap = createEmptyActionMap();
   private currentHeld: ActionMap = createEmptyActionMap();
-  private currentJustPressed: ActionMap = createEmptyActionMap();
-  private moveX = 0;
-  private moveY = 0;
-  private aimX = 0;
-  private aimY = 0;
-  private gamepadConnected = false;
+  private readonly currentJustPressed: ActionMap = createEmptyActionMap();
+  private readonly scratchPadActions: ActionMap = createEmptyActionMap();
+  private readonly scratchPadAxes: AnalogAxesResult = {
+    moveX: 0,
+    moveY: 0,
+    aimX: 0,
+    aimY: 0,
+    hasActivity: false,
+  };
+  private readonly excaliburPadBuffer: MutableGamepadLike = createMutableGamepadLike();
+  private readonly pressedKeys = new Set<string>();
+  private readonly snapshot: {
+    held: Readonly<ActionMap>;
+    justPressed: Readonly<ActionMap>;
+    moveX: number;
+    moveY: number;
+    aimX: number;
+    aimY: number;
+    gamepadConnected: boolean;
+  };
+  private lastActiveGamepadIndex: number | null = null;
   private mouseLeftHeld = false;
   private mouseRightHeld = false;
   private mouseLeftQueued = false;
@@ -357,6 +475,16 @@ export class ExcaliburInput implements InputReader {
     private readonly deadzone = DEFAULT_DEADZONE,
     private readonly shouldIgnorePointerTarget?: (target: EventTarget | null) => boolean,
   ) {
+    this.snapshot = {
+      held: this.currentHeld,
+      justPressed: this.currentJustPressed,
+      moveX: 0,
+      moveY: 0,
+      aimX: 0,
+      aimY: 0,
+      gamepadConnected: false,
+    };
+
     if (typeof window !== "undefined") {
       window.addEventListener("pointerdown", this.handlePointerDown, { capture: true });
       window.addEventListener("pointerup", this.handlePointerUp, { capture: true });
@@ -379,12 +507,14 @@ export class ExcaliburInput implements InputReader {
     this.hostBridge?.removeEventListener("message", this.handleHostMessage);
     this.hostBridge = null;
     this.nativeGamepads = [];
+    this.lastActiveGamepadIndex = null;
     this.handleBlur();
   }
 
   poll(): InputSnapshot {
     const kb = this.engine.input.keyboard;
-    const pressedKeys = new Set<string>();
+    const pressedKeys = this.pressedKeys;
+    pressedKeys.clear();
     if (kb.isHeld(Keys.ArrowUp)) pressedKeys.add("ArrowUp");
     if (kb.isHeld(Keys.KeyW)) pressedKeys.add("KeyW");
     if (kb.isHeld(Keys.ArrowDown)) pressedKeys.add("ArrowDown");
@@ -416,31 +546,49 @@ export class ExcaliburInput implements InputReader {
       this.mouseRightQueued = false;
     }
 
-    const keyInput = mapKeysToInput(pressedKeys);
-    const mergedActions: ActionMap = { ...keyInput.actions };
-    let moveX = keyInput.moveX;
-    let moveY = keyInput.moveY;
+    // Double-buffer held maps in place (zero per-frame ActionMap allocations)
+    const nextHeld = this.previousHeld;
+    this.previousHeld = this.currentHeld;
+    this.currentHeld = nextHeld;
+
+    const keyAxes = writeKeysToInput(pressedKeys, nextHeld);
+    let moveX = keyAxes.moveX;
+    let moveY = keyAxes.moveY;
     let aimX = 0;
     let aimY = 0;
     let hasConnectedGamepad = false;
 
-    const mergeGamepadInput = (padInput: ReturnType<typeof mapGamepadToInput>): void => {
+    const mergeScratchPad = (padIndex: number): void => {
       for (const action of ALL_INPUT_ACTIONS) {
-        mergedActions[action] = mergedActions[action] || padInput.actions[action];
+        if (this.scratchPadActions[action]) {
+          nextHeld[action] = true;
+        }
       }
-      if (Math.abs(padInput.moveX) > Math.abs(moveX)) {
-        moveX = padInput.moveX;
+      if (Math.abs(this.scratchPadAxes.moveX) > Math.abs(moveX)) {
+        moveX = this.scratchPadAxes.moveX;
       }
-      if (Math.abs(padInput.moveY) > Math.abs(moveY)) {
-        moveY = padInput.moveY;
+      if (Math.abs(this.scratchPadAxes.moveY) > Math.abs(moveY)) {
+        moveY = this.scratchPadAxes.moveY;
       }
-      if (Math.abs(padInput.aimX) > Math.abs(aimX)) {
-        aimX = padInput.aimX;
+      if (Math.abs(this.scratchPadAxes.aimX) > Math.abs(aimX)) {
+        aimX = this.scratchPadAxes.aimX;
       }
-      if (Math.abs(padInput.aimY) > Math.abs(aimY)) {
-        aimY = padInput.aimY;
+      if (Math.abs(this.scratchPadAxes.aimY) > Math.abs(aimY)) {
+        aimY = this.scratchPadAxes.aimY;
+      }
+      if (this.scratchPadAxes.hasActivity) {
+        this.lastActiveGamepadIndex = padIndex;
       }
     };
+
+    let browserPads: (globalThis.Gamepad | null)[] | null = null;
+    if (typeof navigator !== "undefined" && typeof navigator.getGamepads === "function") {
+      try {
+        browserPads = navigator.getGamepads();
+      } catch {
+        browserPads = null;
+      }
+    }
 
     const gamepads = this.engine.input.gamepads;
     for (let i = 0; i < 4; i += 1) {
@@ -448,46 +596,59 @@ export class ExcaliburInput implements InputReader {
       if (!pad.isConnected) {
         continue;
       }
-      hasConnectedGamepad = true;
-      mergeGamepadInput(readExcaliburGamepad(pad, this.deadzone));
-    }
-
-    for (const nativePad of this.nativeGamepads) {
-      if (!nativePad.connected) {
+      const rawBrowserPad = browserPads?.[i];
+      const mapping = rawBrowserPad ? rawBrowserPad.mapping : "standard";
+      if (mapping !== "standard") {
         continue;
       }
-      hasConnectedGamepad = true;
-      mergeGamepadInput(mapGamepadToInput(nativePad, this.deadzone));
+      fillExcaliburGamepadLike(pad, mapping, this.excaliburPadBuffer);
+      if (
+        writeGamepadToInput(
+          this.excaliburPadBuffer,
+          this.deadzone,
+          this.scratchPadActions,
+          this.scratchPadAxes,
+        )
+      ) {
+        hasConnectedGamepad = true;
+        mergeScratchPad(i);
+      }
     }
 
-    this.previousHeld = this.currentHeld;
-    this.currentHeld = mergedActions;
-    this.currentJustPressed = computeJustPressed(this.previousHeld, this.currentHeld);
+    for (let i = 0; i < this.nativeGamepads.length; i += 1) {
+      const nativePad = this.nativeGamepads[i];
+      if (!nativePad?.connected) {
+        continue;
+      }
+      if (
+        writeGamepadToInput(nativePad, this.deadzone, this.scratchPadActions, this.scratchPadAxes)
+      ) {
+        hasConnectedGamepad = true;
+        mergeScratchPad(i);
+      }
+    }
+
+    writeJustPressed(this.previousHeld, this.currentHeld, this.currentJustPressed);
     if (leftClickQueued) {
       this.currentJustPressed.triggerRight = true;
     }
     if (rightClickQueued) {
       this.currentJustPressed.triggerLeft = true;
     }
-    this.moveX = moveX;
-    this.moveY = moveY;
-    this.aimX = aimX;
-    this.aimY = aimY;
-    this.gamepadConnected = hasConnectedGamepad;
 
-    return this.getSnapshot();
+    this.snapshot.held = this.currentHeld;
+    this.snapshot.justPressed = this.currentJustPressed;
+    this.snapshot.moveX = moveX;
+    this.snapshot.moveY = moveY;
+    this.snapshot.aimX = aimX;
+    this.snapshot.aimY = aimY;
+    this.snapshot.gamepadConnected = hasConnectedGamepad;
+
+    return this.snapshot;
   }
 
   getSnapshot(): InputSnapshot {
-    return {
-      held: this.currentHeld,
-      justPressed: this.currentJustPressed,
-      moveX: this.moveX,
-      moveY: this.moveY,
-      aimX: this.aimX,
-      aimY: this.aimY,
-      gamepadConnected: this.gamepadConnected,
-    };
+    return this.snapshot;
   }
 
   isHeld(action: InputAction): boolean {
@@ -515,38 +676,54 @@ export class ExcaliburInput implements InputReader {
 
     try {
       const pads = navigator.getGamepads();
-      for (const pad of pads) {
-        if (!pad?.connected) {
-          continue;
+      const targetPad = this.selectRumbleTargetPad(pads);
+      if (!targetPad) {
+        return;
+      }
+      const actuator = (
+        targetPad as unknown as {
+          vibrationActuator?: {
+            playEffect?: (
+              type: string,
+              params: {
+                startDelay: number;
+                duration: number;
+                weakMagnitude: number;
+                strongMagnitude: number;
+              },
+            ) => Promise<unknown>;
+          };
         }
-        const actuator = (
-          pad as unknown as {
-            vibrationActuator?: {
-              playEffect?: (
-                type: string,
-                params: {
-                  startDelay: number;
-                  duration: number;
-                  weakMagnitude: number;
-                  strongMagnitude: number;
-                },
-              ) => Promise<unknown>;
-            };
-          }
-        ).vibrationActuator;
-        if (actuator && typeof actuator.playEffect === "function") {
-          void actuator
-            .playEffect("dual-rumble", {
-              startDelay: 0,
-              duration,
-              weakMagnitude,
-              strongMagnitude,
-            })
-            .catch(() => {});
-        }
+      ).vibrationActuator;
+      if (actuator && typeof actuator.playEffect === "function") {
+        void actuator
+          .playEffect("dual-rumble", {
+            startDelay: 0,
+            duration,
+            weakMagnitude,
+            strongMagnitude,
+          })
+          .catch(() => {});
       }
     } catch {
       // Ignore unsupported gamepad haptics errors
     }
+  }
+
+  private selectRumbleTargetPad(
+    pads: readonly (globalThis.Gamepad | null)[],
+  ): globalThis.Gamepad | null {
+    if (this.lastActiveGamepadIndex !== null) {
+      const preferred = pads[this.lastActiveGamepadIndex];
+      if (preferred?.connected && preferred.mapping === "standard") {
+        return preferred;
+      }
+    }
+    for (const pad of pads) {
+      if (pad?.connected && pad.mapping === "standard") {
+        return pad;
+      }
+    }
+    return null;
   }
 }

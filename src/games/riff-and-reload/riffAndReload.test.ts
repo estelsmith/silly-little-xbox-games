@@ -1,11 +1,22 @@
-import { Actor, Scene, vec } from "excalibur";
+import {
+  Actor,
+  Canvas,
+  GraphicsGroup,
+  Scene,
+  vec,
+  type Color,
+  type ExcaliburGraphicsContext,
+  type Vector,
+} from "excalibur";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { installCanvasMock } from "./helpers/canvasMock.ts";
-import { MetalAudioEngine } from "../src/games/riff-and-reload/audio/metalAudio.ts";
-import { EnemyComponent } from "../src/games/riff-and-reload/components/enemyComponent.ts";
-import { GrenadeComponent } from "../src/games/riff-and-reload/components/grenadeComponent.ts";
-import { HealthComponent } from "../src/games/riff-and-reload/components/healthComponent.ts";
-import { WeaponComponent } from "../src/games/riff-and-reload/components/weaponComponent.ts";
+import { installCanvasMock } from "../../../tests/helpers/canvasMock.ts";
+import { createEmptyActionMap, type InputReader, type InputSnapshot } from "../../shared/input.ts";
+import { MetalAudioEngine } from "./audio/metalAudio.ts";
+import { EnemyComponent } from "./components/enemyComponent.ts";
+import { GrenadeComponent } from "./components/grenadeComponent.ts";
+import { HealthComponent } from "./components/healthComponent.ts";
+import { PickupComponent } from "./components/pickupComponent.ts";
+import { WeaponComponent } from "./components/weaponComponent.ts";
 import {
   ARENA_HEIGHT,
   ARENA_MARGIN,
@@ -13,33 +24,29 @@ import {
   GRENADE_FUSE_SEC,
   MAX_GRENADES,
   MAX_HIT_PARTICLES,
-} from "../src/games/riff-and-reload/config.ts";
-import {
-  createAmpPillarEntity,
-  createPyroBarrelEntity,
-} from "../src/games/riff-and-reload/entities/arenaPropEntity.ts";
-import { createBulletEntity } from "../src/games/riff-and-reload/entities/bulletEntity.ts";
-import { createEnemyEntity } from "../src/games/riff-and-reload/entities/enemyEntity.ts";
-import { createFloatingTextEntity } from "../src/games/riff-and-reload/entities/floatingTextEntity.ts";
-import { createGrenadeEntity } from "../src/games/riff-and-reload/entities/grenadeEntity.ts";
-import { createHitParticleEntity } from "../src/games/riff-and-reload/entities/hitParticleEntity.ts";
-import { createPickupEntity } from "../src/games/riff-and-reload/entities/pickupEntity.ts";
-import { createPlayerEntity } from "../src/games/riff-and-reload/entities/playerEntity.ts";
-import { createShellCasingEntity } from "../src/games/riff-and-reload/entities/shellCasingEntity.ts";
-import { createSpawnTelegraphEntity } from "../src/games/riff-and-reload/entities/spawnTelegraphEntity.ts";
+} from "./config.ts";
+import { createAimOverlayEntity } from "./entities/aimOverlayEntity.ts";
+import { createAmpPillarEntity, createPyroBarrelEntity } from "./entities/arenaPropEntity.ts";
+import { createBulletEntity } from "./entities/bulletEntity.ts";
+import { createEnemyEntity } from "./entities/enemyEntity.ts";
+import { createFloatingTextEntity } from "./entities/floatingTextEntity.ts";
+import { createGrenadeEntity } from "./entities/grenadeEntity.ts";
+import { createHitParticleEntity } from "./entities/hitParticleEntity.ts";
+import { createPickupEntity } from "./entities/pickupEntity.ts";
+import { createPlayerEntity } from "./entities/playerEntity.ts";
+import { createShellCasingEntity } from "./entities/shellCasingEntity.ts";
+import { createSpawnTelegraphEntity } from "./entities/spawnTelegraphEntity.ts";
+import { createStageOverlayEntity } from "./entities/stageOverlayEntity.ts";
 import {
   createDashGhostEntity,
   createMuzzleFlashEntity,
   createScorchMarkEntity,
   createShockwaveRingEntity,
-} from "../src/games/riff-and-reload/entities/vfxEntity.ts";
-import { ArenaHud } from "../src/games/riff-and-reload/scene/hud.ts";
-import { getPerkIconGraphic } from "../src/games/riff-and-reload/scene/perkIcons.ts";
-import { freezeActors, unfreezeActors } from "../src/games/riff-and-reload/scene/pauseFreeze.ts";
-import {
-  loadHighScoreRecord,
-  saveHighScoreRecord,
-} from "../src/games/riff-and-reload/state/highScore.ts";
+} from "./entities/vfxEntity.ts";
+import { ArenaHud } from "./scene/hud.ts";
+import { freezeActors, unfreezeActors } from "./scene/pauseFreeze.ts";
+import { getPerkIconGraphic } from "./scene/perkIcons.ts";
+import { loadHighScoreRecord, saveHighScoreRecord } from "./state/highScore.ts";
 import {
   buildWaveRoster,
   computeComboMultiplier,
@@ -48,25 +55,20 @@ import {
   MatchState,
   pickEdgeSpawnPoint,
   rollPickupDrop,
-} from "../src/games/riff-and-reload/state/matchState.ts";
-import {
-  ENCORE_PERKS,
-  rollEncorePerkChoices,
-  type EncorePerkId,
-} from "../src/games/riff-and-reload/state/perks.ts";
-import { isBlockedByFrontalShield } from "../src/games/riff-and-reload/systems/arenaCollision.ts";
-import { CombatSystem } from "../src/games/riff-and-reload/systems/combatSystem.ts";
-import { EnemyAiSystem } from "../src/games/riff-and-reload/systems/enemyAiSystem.ts";
-import { GrenadeSystem } from "../src/games/riff-and-reload/systems/grenadeSystem.ts";
-import { LifetimeSystem } from "../src/games/riff-and-reload/systems/lifetimeSystem.ts";
-import { PickupSystem } from "../src/games/riff-and-reload/systems/pickupSystem.ts";
+} from "./state/matchState.ts";
+import { ENCORE_PERKS, rollEncorePerkChoices, type EncorePerkId } from "./state/perks.ts";
+import { isBlockedByFrontalShield } from "./systems/arenaCollision.ts";
+import { CombatSystem } from "./systems/combatSystem.ts";
+import { EnemyAiSystem } from "./systems/enemyAiSystem.ts";
+import { GrenadeSystem } from "./systems/grenadeSystem.ts";
+import { LifetimeSystem } from "./systems/lifetimeSystem.ts";
+import { PickupSystem } from "./systems/pickupSystem.ts";
 import {
   normalizeAngleDelta,
   PlayerControlSystem,
   stepGamepadAimAngle,
-} from "../src/games/riff-and-reload/systems/playerControlSystem.ts";
-import { SpawnWaveSystem } from "../src/games/riff-and-reload/systems/spawnWaveSystem.ts";
-import { createEmptyActionMap, type InputReader, type InputSnapshot } from "../src/shared/input.ts";
+} from "./systems/playerControlSystem.ts";
+import { SpawnWaveSystem } from "./systems/spawnWaveSystem.ts";
 
 describe("HealthComponent", () => {
   it("applies damage, respects invulnerability frames, and caps healing", () => {
@@ -949,5 +951,213 @@ describe("Riff & Reload ECS Systems", () => {
     state.resetCombo();
     hud.sync(100, 100, weapon, state);
     expect(badge?.graphics.isVisible).toBe(false);
+  });
+
+  it("triggers Game Over cleanly when a grenade-killed Pyro chain blast kills the player", () => {
+    const scene = new Scene();
+    const state = new MatchState();
+    const audio = new MetalAudioEngine(() => null);
+    const grenades = new GrenadeSystem(scene.world, scene, state, audio);
+
+    const player = createPlayerEntity();
+    player.pos = vec(430, 400);
+    player.get(HealthComponent).hp = 10;
+    scene.add(player);
+
+    const pyro = createEnemyEntity("pyro", 400, 400);
+    scene.add(pyro);
+
+    const grenade = createGrenadeEntity(400, 400, 0);
+    grenade.get(GrenadeComponent).remainingFuseSec = 0.005;
+    scene.add(grenade);
+
+    grenades.onUpdate(16);
+
+    expect(pyro.isKilled).toBe(true);
+    expect(player.get(HealthComponent).isDead).toBe(true);
+    expect(state.isGameOver).toBe(true);
+  });
+
+  it("applies Boss guaranteed drops and Pyro chain blasts even when killed via Amp Shockwave", () => {
+    const scene = new Scene();
+    const state = new MatchState();
+    const audio = new MetalAudioEngine(() => null);
+
+    const jp = createEmptyActionMap();
+    jp.bumperRight = true;
+    const snap: InputSnapshot = {
+      held: createEmptyActionMap(),
+      justPressed: jp,
+      moveX: 0,
+      moveY: 0,
+      aimX: 1,
+      aimY: 0,
+      gamepadConnected: true,
+    };
+    const input: InputReader = {
+      getSnapshot: () => snap,
+      isHeld: () => false,
+      justPressed: (a) => jp[a],
+    };
+
+    const control = new PlayerControlSystem(scene.world, scene, input, state, audio);
+    const player = createPlayerEntity();
+    player.pos = vec(400, 400);
+    scene.add(player);
+
+    const boss = createEnemyEntity("boss", 460, 400, 30);
+    scene.add(boss);
+
+    state.overdriveCharge = 1;
+    control.onUpdate(16);
+
+    expect(boss.isKilled).toBe(true);
+    const pickups = scene.actors.filter((a) => !a.isKilled && a.has(PickupComponent));
+    expect(pickups.some((p) => p.get(PickupComponent).kind === "health")).toBe(true);
+    expect(pickups.some((p) => p.get(PickupComponent).kind === "grenade")).toBe(true);
+    expect(state.hitstopTimerSec).toBeGreaterThan(0);
+  });
+
+  it("uses centered GraphicsGroups for health/weapon pickups, a cached grenade Canvas icon, and non-clobbering freezeActors", () => {
+    for (const kind of ["health", "weapon"] as const) {
+      const pickup = createPickupEntity(kind, 100, 100);
+      expect(pickup.graphics.current).toBeInstanceOf(GraphicsGroup);
+      expect((pickup.graphics.current as GraphicsGroup).useAnchor).toBe(false);
+    }
+
+    const grenadeA = createPickupEntity("grenade", 100, 100);
+    const grenadeB = createPickupEntity("grenade", 200, 200);
+    expect(grenadeA.graphics.current).toBeInstanceOf(Canvas);
+    expect(grenadeA.graphics.current).toBe(grenadeB.graphics.current);
+    const grenadeCanvas = grenadeA.graphics.current as Canvas;
+    grenadeCanvas.flagDirty();
+    grenadeCanvas.rasterize();
+    expect(grenadeCanvas.width).toBe(28);
+    expect(grenadeCanvas.height).toBe(28);
+
+    const bullet = new Actor({ vel: vec(500, 0), angularVelocity: 2 });
+    const saved = freezeActors([bullet]);
+    // Calling freezeActors a second time while already frozen must preserve saved velocity
+    freezeActors([bullet], saved);
+    expect(saved.get(bullet)?.vel.x).toBe(500);
+    unfreezeActors(saved);
+    expect(bullet.vel.x).toBe(500);
+  });
+
+  it("passes distinct Vector references to Excalibur deferred drawLine/drawCircle calls across all onPostDraw overlays", () => {
+    interface QueuedLine {
+      readonly start: Vector;
+      readonly end: Vector;
+      readonly color: Color;
+      readonly width: number;
+    }
+    interface QueuedCircle {
+      readonly pos: Vector;
+      readonly radius: number;
+    }
+
+    const createDeferredCtx = (): {
+      readonly ctx: ExcaliburGraphicsContext;
+      readonly lines: QueuedLine[];
+      readonly circles: QueuedCircle[];
+    } => {
+      const lines: QueuedLine[] = [];
+      const circles: QueuedCircle[] = [];
+      const ctx = {
+        drawLine(start: Vector, end: Vector, color: Color, width = 1) {
+          // Retain raw references exactly as Excalibur's WebGL draw queue does before flush()
+          lines.push({ start, end, color, width });
+        },
+        drawCircle(pos: Vector, radius: number) {
+          circles.push({ pos, radius });
+        },
+      } as unknown as ExcaliburGraphicsContext;
+      return { ctx, lines, circles };
+    };
+
+    // 1. Stage overlay: all 32 center beat-ring segments must preserve distinct circular vertices after onPostDraw
+    const state = new MatchState();
+    const stageOverlay = createStageOverlayEntity(state);
+    const stageDraw = createDeferredCtx();
+    stageOverlay.graphics.onPostDraw?.(stageDraw.ctx, 16);
+    // First 32 lines are the center ring, last 4 are the arena perimeter border
+    const ringLines = stageDraw.lines.slice(0, 32);
+    expect(ringLines).toHaveLength(32);
+    const uniqueRingStarts = new Set(
+      ringLines.map((l) => `${l.start.x.toFixed(2)},${l.start.y.toFixed(2)}`),
+    );
+    expect(uniqueRingStarts.size).toBe(32);
+    // Ring spans both sides of arena center (640, 360)
+    expect(Math.min(...ringLines.map((l) => l.start.x))).toBeLessThan(ARENA_WIDTH / 2 - 100);
+    expect(Math.max(...ringLines.map((l) => l.start.x))).toBeGreaterThan(ARENA_WIDTH / 2 + 100);
+
+    // 2. Aim overlay: sight line, reticle ring, 4 crosshair ticks, center pip, and reload bar must not alias
+    const player = createPlayerEntity();
+    player.pos = vec(400, 360);
+    const weapon = player.get(WeaponComponent);
+    weapon.aimTargetX = 760;
+    weapon.aimTargetY = 300;
+    weapon.consumeShot(false);
+    weapon.startReload();
+    weapon.reloadElapsedSec = weapon.reloadDurationSec * 0.25;
+
+    const aimOverlay = createAimOverlayEntity(player, state);
+    const aimDraw = createDeferredCtx();
+    aimOverlay.graphics.onPostDraw?.(aimDraw.ctx, 16);
+
+    // Last 3 drawLine calls when reloading: bg bar, sweet-spot bar, vertical needle
+    const reloadBg = aimDraw.lines.at(-3);
+    const reloadSweet = aimDraw.lines.at(-2);
+    const reloadNeedle = aimDraw.lines.at(-1);
+    expect(reloadBg).toBeDefined();
+    expect(reloadSweet).toBeDefined();
+    expect(reloadNeedle).toBeDefined();
+    // Background and sweet spot must be horizontal bars (same y, spanning width), NOT collapsed onto vertical needle
+    expect(reloadBg?.start.y).toBeCloseTo(reloadBg?.end.y ?? 0, 5);
+    expect((reloadBg?.end.x ?? 0) - (reloadBg?.start.x ?? 0)).toBeCloseTo(58, 3);
+    expect(reloadSweet?.start.y).toBeCloseTo(reloadSweet?.end.y ?? 0, 5);
+    expect((reloadSweet?.end.x ?? 0) - (reloadSweet?.start.x ?? 0)).toBeGreaterThan(8);
+    expect(reloadNeedle?.start.x).toBeCloseTo(reloadNeedle?.end.x ?? 0, 5);
+    expect((reloadNeedle?.end.y ?? 0) - (reloadNeedle?.start.y ?? 0)).toBeCloseTo(12, 3);
+    // Sweet spot stays fixed at ~52%..72% while needle is at 25%
+    expect(reloadSweet?.start.x ?? 0).toBeGreaterThan((reloadNeedle?.start.x ?? 0) + 10);
+
+    // Sight line + reticle ring + 4 ticks must span horizontally & vertically around (760, 300), not collapse onto the reload bar
+    const sightAndReticle = aimDraw.lines.slice(0, -3);
+    expect(sightAndReticle.length).toBeGreaterThan(30);
+    expect(Math.min(...sightAndReticle.map((l) => l.start.x))).toBeLessThan(450);
+    expect(Math.max(...sightAndReticle.map((l) => l.end.x))).toBeGreaterThan(765);
+    expect(
+      aimDraw.circles.some((c) => Math.abs(c.pos.x - 760) < 0.01 && Math.abs(c.pos.y - 300) < 0.01),
+    ).toBe(true);
+
+    // 3. Grenade warning rings: two simultaneous grenades must keep distinct dashed ring vertices
+    const grenade1 = createGrenadeEntity(300, 300, 0, { explosionRadius: 120 });
+    const grenade2 = createGrenadeEntity(600, 400, 0, { explosionRadius: 200 });
+    grenade1.get(GrenadeComponent).remainingFuseSec = 0.2;
+    grenade2.get(GrenadeComponent).remainingFuseSec = 0.2;
+
+    const grenadeDraw = createDeferredCtx();
+    grenade1.graphics.onPostDraw?.(grenadeDraw.ctx, 16);
+    grenade2.graphics.onPostDraw?.(grenadeDraw.ctx, 16);
+    expect(grenadeDraw.lines).toHaveLength(24);
+    const g1Starts = new Set(
+      grenadeDraw.lines.slice(0, 12).map((l) => `${l.start.x.toFixed(2)},${l.start.y.toFixed(2)}`),
+    );
+    const g2Starts = new Set(
+      grenadeDraw.lines.slice(12, 24).map((l) => `${l.start.x.toFixed(2)},${l.start.y.toFixed(2)}`),
+    );
+    expect(g1Starts.size).toBe(12);
+    expect(g2Starts.size).toBe(12);
+    // Grenade 1's radius must not have been overwritten by Grenade 2's larger radius
+    const g1Radius = Math.hypot(
+      grenadeDraw.lines[0]?.start.x ?? 0,
+      grenadeDraw.lines[0]?.start.y ?? 0,
+    );
+    const g2Radius = Math.hypot(
+      grenadeDraw.lines[12]?.start.x ?? 0,
+      grenadeDraw.lines[12]?.start.y ?? 0,
+    );
+    expect(g2Radius).toBeGreaterThan(g1Radius * 1.5);
   });
 });

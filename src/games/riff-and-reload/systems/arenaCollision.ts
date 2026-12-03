@@ -1,4 +1,5 @@
-import { Actor, vec, type Scene } from "excalibur";
+import { Actor, type Scene } from "excalibur";
+import type { InputReader } from "../../../shared/input.ts";
 import type { MetalAudioEngine } from "../audio/metalAudio.ts";
 import { ArenaPropComponent } from "../components/arenaPropComponent.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
@@ -18,6 +19,155 @@ import { createHitParticleEntity } from "../entities/hitParticleEntity.ts";
 import { createPickupEntity } from "../entities/pickupEntity.ts";
 import { createScorchMarkEntity, createShockwaveRingEntity } from "../entities/vfxEntity.ts";
 import { rollPickupDrop, type MatchState } from "../state/matchState.ts";
+
+export interface PlayerDamagedOptions {
+  readonly scene: Scene;
+  readonly state: MatchState;
+  readonly audio: MetalAudioEngine;
+  readonly input?: InputReader;
+  readonly playerHealth: HealthComponent;
+}
+
+/**
+ * Single authoritative player-damage handler shared by enemy bullets, enemy contact,
+ * and Pyro death blasts so Game Over and combo reset can never be bypassed.
+ */
+export function handlePlayerDamaged(opts: PlayerDamagedOptions): void {
+  opts.state.resetCombo();
+  opts.audio.playPlayerHit();
+  opts.scene.camera.shake(9, 9, 180);
+  opts.input?.rumble?.({ durationMs: 190, weakMagnitude: 0.75, strongMagnitude: 0.8 });
+  opts.state.addIntensity(0.25);
+
+  if (opts.playerHealth.isDead) {
+    opts.state.persistRecord();
+    opts.state.isGameOver = true;
+  }
+}
+
+export interface EnemyDeathOptions {
+  readonly scene: Scene;
+  readonly state: MatchState;
+  readonly audio: MetalAudioEngine;
+  readonly input?: InputReader;
+  readonly enemy: Actor;
+  readonly enemyComp: EnemyComponent;
+  readonly enemies: readonly Actor[];
+  readonly props: readonly Actor[];
+  readonly player?: Actor;
+  readonly playerHealth?: HealthComponent;
+  readonly grantOverdriveCharge?: boolean;
+  readonly playDeathSfx?: boolean;
+  readonly addKillIntensity?: boolean;
+  readonly scoreColorHex?: string;
+  readonly scoreSize?: number;
+  readonly chainDepth?: number;
+  readonly onPlayerDamaged?: (playerHealth: HealthComponent) => void;
+}
+
+/**
+ * Single authoritative enemy-death resolver shared by bullets, grenades, barrels,
+ * Stage-Dive Slam, and Amp Shockwave so Boss drops, Pyro chain explosions, Brute hitstop,
+ * and Vampiric heals behave consistently across every damage source.
+ */
+export function resolveEnemyDeath(opts: EnemyDeathOptions): void {
+  const { scene, state, audio, enemy, enemyComp } = opts;
+  const chainDepth = opts.chainDepth ?? 0;
+
+  const { pointsAwarded, shouldVampHeal } = state.registerKill(
+    enemyComp.scoreValue,
+    opts.grantOverdriveCharge ?? true,
+  );
+  if (shouldVampHeal && opts.playerHealth) {
+    const healed = opts.playerHealth.heal(6);
+    if (healed > 0) {
+      scene.add(
+        createFloatingTextEntity(
+          enemy.pos.x,
+          enemy.pos.y - 24,
+          `+${String(healed)} HP`,
+          "#4ade80",
+          16,
+        ),
+      );
+    }
+  }
+
+  const scoreColor = opts.scoreColorHex ?? (state.comboMultiplier >= 3 ? "#fb923c" : "#fde047");
+  const scoreSize = opts.scoreSize ?? (state.comboMultiplier >= 3 ? 18 : 15);
+  scene.add(
+    createFloatingTextEntity(
+      enemy.pos.x,
+      enemy.pos.y - 10,
+      `+${String(pointsAwarded)}`,
+      scoreColor,
+      scoreSize,
+      0.65,
+    ),
+  );
+
+  if (opts.playDeathSfx !== false) {
+    audio.playEnemyDeath();
+  }
+  if (opts.addKillIntensity) {
+    state.addIntensity(0.1);
+  }
+
+  const isBoss = enemyComp.archetype === "boss";
+  const isPyro = enemyComp.archetype === "pyro";
+  const isBrute = enemyComp.archetype === "brute";
+
+  if (isBoss) {
+    scene.add(createPickupEntity("health", enemy.pos.x - 20, enemy.pos.y));
+    scene.add(createPickupEntity("grenade", enemy.pos.x + 20, enemy.pos.y));
+    scene.add(
+      createFloatingTextEntity(
+        enemy.pos.x,
+        enemy.pos.y - 36,
+        "AMP GOLEM SHREDDED!",
+        "#fde047",
+        24,
+        1.3,
+      ),
+    );
+    state.triggerHitstop(HITSTOP_BIG_KILL_SEC * 1.8);
+    scene.camera.shake(16, 16, 320);
+    opts.input?.rumble?.({ durationMs: 280, weakMagnitude: 1, strongMagnitude: 0.9 });
+  } else {
+    const drop = rollPickupDrop();
+    if (drop) {
+      scene.add(createPickupEntity(drop, enemy.pos.x, enemy.pos.y));
+    }
+    if (isBrute) {
+      state.triggerHitstop(HITSTOP_BIG_KILL_SEC);
+    }
+  }
+
+  enemy.kill();
+
+  // Pyro enemy chain-explodes on death, damaging nearby enemies (and player if too close)
+  if (isPyro && chainDepth < 3) {
+    detonateAreaBlast({
+      scene,
+      state,
+      audio,
+      input: opts.input,
+      x: enemy.pos.x,
+      y: enemy.pos.y,
+      radius: 115,
+      damage: 85,
+      ringColorHex: "#eab308",
+      enemies: opts.enemies,
+      props: opts.props,
+      player: opts.player,
+      damagePlayerAmount: 18,
+      labelText: "PYRO BOOM!",
+      onPlayerDamaged: opts.onPlayerDamaged,
+      chainDepth: chainDepth + 1,
+    });
+    scene.camera.shake(10, 10, 180);
+  }
+}
 
 /**
  * Pushes a circular actor smoothly out of any solid Amp Pillar props and clamps to arena bounds.
@@ -114,6 +264,7 @@ export interface AreaBlastOptions {
   readonly scene: Scene;
   readonly state: MatchState;
   readonly audio: MetalAudioEngine;
+  readonly input?: InputReader;
   readonly x: number;
   readonly y: number;
   readonly radius: number;
@@ -144,13 +295,15 @@ export function detonateAreaBlast(opts: AreaBlastOptions): number {
     const health = enemy.get(HealthComponent);
     const enemyComp = enemy.get(EnemyComponent);
 
-    const dist = enemy.pos.distance(vec(x, y));
-    if (dist <= radius + enemyComp.radius) {
+    const dx = enemy.pos.x - x;
+    const dy = enemy.pos.y - y;
+    const maxDist = radius + enemyComp.radius;
+    if (dx * dx + dy * dy <= maxDist * maxDist) {
       if (!health.applyDamage(damage)) {
         continue;
       }
 
-      const pushAngle = Math.atan2(enemy.pos.y - y, enemy.pos.x - x);
+      const pushAngle = Math.atan2(dy, dx);
       enemyComp.applyKnockback(pushAngle, opts.knockback ?? 320);
 
       for (let i = 0; i < 6; i += 1) {
@@ -169,58 +322,23 @@ export function detonateAreaBlast(opts: AreaBlastOptions): number {
 
       if (health.isDead) {
         killCount += 1;
-        const { pointsAwarded, shouldVampHeal } = state.registerKill(enemyComp.scoreValue);
-        if (shouldVampHeal && playerHealth) {
-          playerHealth.heal(6);
-          scene.add(
-            createFloatingTextEntity(enemy.pos.x, enemy.pos.y - 16, "+6 HP", "#4ade80", 16),
-          );
-        }
-        scene.add(
-          createFloatingTextEntity(
-            enemy.pos.x,
-            enemy.pos.y - 10,
-            `+${String(pointsAwarded)}`,
-            "#fde047",
-            16,
-            0.65,
-          ),
-        );
-
-        const isBoss = enemyComp.archetype === "boss";
-        const isPyro = enemyComp.archetype === "pyro";
-        const isBrute = enemyComp.archetype === "brute";
-
-        if (isBoss) {
-          scene.add(createPickupEntity("health", enemy.pos.x - 18, enemy.pos.y));
-          scene.add(createPickupEntity("grenade", enemy.pos.x + 18, enemy.pos.y));
-          state.triggerHitstop(HITSTOP_BIG_KILL_SEC * 1.6);
-        } else {
-          const drop = rollPickupDrop();
-          if (drop) {
-            scene.add(createPickupEntity(drop, enemy.pos.x, enemy.pos.y));
-          }
-          if (isBrute) {
-            state.triggerHitstop(HITSTOP_BIG_KILL_SEC);
-          }
-        }
-
-        enemy.kill();
-
-        // Pyro enemy chain-explodes on death!
-        if (isPyro && chainDepth < 3) {
-          detonateAreaBlast({
-            ...opts,
-            x: enemy.pos.x,
-            y: enemy.pos.y,
-            radius: 115,
-            damage: 85,
-            ringColorHex: "#eab308",
-            damagePlayerAmount: 18,
-            labelText: "PYRO BOOM!",
-            chainDepth: chainDepth + 1,
-          });
-        }
+        resolveEnemyDeath({
+          scene,
+          state,
+          audio,
+          input: opts.input,
+          enemy,
+          enemyComp,
+          enemies: opts.enemies,
+          props: opts.props,
+          player: opts.player,
+          playerHealth,
+          playDeathSfx: false,
+          scoreColorHex: "#fde047",
+          scoreSize: 16,
+          chainDepth,
+          onPlayerDamaged: opts.onPlayerDamaged,
+        });
       }
     }
   }
@@ -233,10 +351,22 @@ export function detonateAreaBlast(opts: AreaBlastOptions): number {
     opts.damagePlayerAmount > 0 &&
     !state.isGodMode
   ) {
-    const distToPlayer = opts.player.pos.distance(vec(x, y));
-    if (distToPlayer <= radius + PLAYER_RADIUS) {
+    const pdx = opts.player.pos.x - x;
+    const pdy = opts.player.pos.y - y;
+    const playerMaxDist = radius + PLAYER_RADIUS;
+    if (pdx * pdx + pdy * pdy <= playerMaxDist * playerMaxDist) {
       if (playerHealth.applyDamage(opts.damagePlayerAmount, PLAYER_INVULN_SEC)) {
-        opts.onPlayerDamaged?.(playerHealth);
+        if (opts.onPlayerDamaged) {
+          opts.onPlayerDamaged(playerHealth);
+        } else {
+          handlePlayerDamaged({
+            scene,
+            state,
+            audio,
+            input: opts.input,
+            playerHealth,
+          });
+        }
       }
     }
   }
@@ -247,7 +377,10 @@ export function detonateAreaBlast(opts: AreaBlastOptions): number {
       if (prop.isKilled) continue;
       const propComp = prop.get(ArenaPropComponent);
       if (propComp.kind !== "barrel") continue;
-      if (prop.pos.distance(vec(x, y)) <= radius + propComp.radius) {
+      const bdx = prop.pos.x - x;
+      const bdy = prop.pos.y - y;
+      const barrelMaxDist = radius + propComp.radius;
+      if (bdx * bdx + bdy * bdy <= barrelMaxDist * barrelMaxDist) {
         propComp.hp = 0;
         prop.kill();
         killCount += detonateAreaBlast({

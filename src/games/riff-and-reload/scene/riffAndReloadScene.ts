@@ -1,4 +1,4 @@
-import { Actor, Color, FontCache, Scene, vec, type Engine, type System } from "excalibur";
+import { Actor, FontCache, Scene, vec, type Engine, type System } from "excalibur";
 import type { GameContext } from "../../../shared/types.ts";
 import { MetalAudioEngine } from "../audio/metalAudio.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
@@ -20,7 +20,7 @@ import { createAmpPillarEntity, createPyroBarrelEntity } from "../entities/arena
 import { createEnemyEntity } from "../entities/enemyEntity.ts";
 import { createFloatingTextEntity } from "../entities/floatingTextEntity.ts";
 import { createPlayerEntity } from "../entities/playerEntity.ts";
-import { createStageOverlayEntity } from "../entities/stageOverlayEntity.ts";
+import { createStageOverlayEntity, getStageFloorGraphic } from "../entities/stageOverlayEntity.ts";
 import { createShockwaveRingEntity } from "../entities/vfxEntity.ts";
 import { getComboTierInfo, MatchState } from "../state/matchState.ts";
 import { rollEncorePerkChoices, type EncorePerkDefinition } from "../state/perks.ts";
@@ -37,19 +37,25 @@ import { freezeActors, unfreezeActors, type SavedMotion } from "./pauseFreeze.ts
 
 export class RiffAndReloadScene extends Scene {
   private readonly state = new MatchState();
-  private readonly audio = new MetalAudioEngine();
+  private readonly audio: MetalAudioEngine;
+  private readonly staticActors = new Set<Actor>();
   private hud: ArenaHud | null = null;
   private player: Actor | null = null;
   private playerControlSystem: PlayerControlSystem | null = null;
   private spawnSystem: SpawnWaveSystem | null = null;
   private ecsSystems: System[] = [];
-  private frozenMotion = new Map<Actor, SavedMotion>();
-  private wasFrozenForGameOver = false;
-  private wasHitstopped = false;
+  private readonly frozenMotion = new Map<Actor, SavedMotion>();
+  private isMotionFrozen = false;
+  private wasGameOverHandled = false;
+  private wasGamepadConnected = false;
   private initialized = false;
 
   constructor(private readonly context: GameContext) {
     super();
+    const getSharedCtx = context.getAudioContext;
+    this.audio = getSharedCtx
+      ? new MetalAudioEngine(getSharedCtx, undefined, undefined, false)
+      : new MetalAudioEngine();
   }
 
   override onInitialize(_engine: Engine): void {
@@ -134,9 +140,14 @@ export class RiffAndReloadScene extends Scene {
   override onDeactivate(): void {
     this.context.debug?.unregister("riff-and-reload");
     this.setCanvasCursor("default");
-    this.audio.dispose();
+    // Stop playback without disposing the shared AudioContext or decoded FLAC sample cache
+    this.audio.stop();
     this.playerControlSystem?.reset();
     this.frozenMotion.clear();
+    this.isMotionFrozen = false;
+    this.wasGameOverHandled = false;
+    this.wasGamepadConnected = false;
+    this.staticActors.clear();
     this.clear();
     FontCache.clearCache();
     this.player = null;
@@ -145,18 +156,28 @@ export class RiffAndReloadScene extends Scene {
     this.camera.pos = vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2);
   }
 
+  private syncMotionFreeze(): void {
+    const shouldFreeze = this.state.isSimulationHalted;
+    if (shouldFreeze) {
+      freezeActors(this.actors, this.frozenMotion);
+      this.isMotionFrozen = true;
+    } else if (this.isMotionFrozen) {
+      unfreezeActors(this.frozenMotion);
+      this.isMotionFrozen = false;
+    }
+  }
+
   private setSimFrozen(frozen: boolean): void {
     if (this.state.isSimFrozen === frozen) {
       return;
     }
     this.state.isSimFrozen = frozen;
+    this.syncMotionFreeze();
     if (frozen) {
       if (!this.state.isPaused && !this.state.isGameOver && !this.state.isChoosingPerk) {
-        this.frozenMotion = freezeActors(this.actors);
         this.audio.stop();
       }
     } else if (!this.state.isPaused && !this.state.isGameOver && !this.state.isChoosingPerk) {
-      unfreezeActors(this.frozenMotion);
       this.audio.start();
     }
   }
@@ -167,15 +188,15 @@ export class RiffAndReloadScene extends Scene {
     }
     const wasFrozen = this.state.isSimFrozen;
     if (wasFrozen) {
-      unfreezeActors(this.frozenMotion);
       this.state.isSimFrozen = false;
+      this.syncMotionFreeze();
     }
     for (const system of this.ecsSystems) {
       system.onUpdate(dtMs);
     }
     if (wasFrozen) {
       this.state.isSimFrozen = true;
-      this.frozenMotion = freezeActors(this.actors);
+      this.syncMotionFreeze();
     }
   }
 
@@ -220,6 +241,7 @@ export class RiffAndReloadScene extends Scene {
     this.state.isPaused = false;
     this.state.isChoosingPerk = false;
     this.state.isGameOver = true;
+    this.syncMotionFreeze();
   }
 
   private openPerkPicker(deterministic = false): void {
@@ -240,9 +262,7 @@ export class RiffAndReloadScene extends Scene {
     this.state.isChoosingPerk = true;
     this.state.isPaused = false;
     this.setCanvasCursor("default");
-    if (!this.state.isSimFrozen) {
-      this.frozenMotion = freezeActors(this.actors);
-    }
+    this.syncMotionFreeze();
   }
 
   private applySelectedPerk(index: number): void {
@@ -288,79 +308,51 @@ export class RiffAndReloadScene extends Scene {
       );
     }
     this.audio.playReloadPerfect();
-
-    if (!this.state.isSimFrozen) {
-      unfreezeActors(this.frozenMotion);
-    }
+    this.syncMotionFreeze();
   }
 
   private setPaused(paused: boolean): void {
-    if (this.state.isPaused === paused || this.state.isChoosingPerk) {
+    if (this.state.isPaused === paused || this.state.isChoosingPerk || this.state.isGameOver) {
       return;
     }
     this.state.isPaused = paused;
     if (paused) {
       this.state.selectedOverlayButtonIndex = 0;
       this.setCanvasCursor("default");
+      this.syncMotionFreeze();
       if (!this.state.isSimFrozen) {
-        this.frozenMotion = freezeActors(this.actors);
         this.audio.stop();
       }
     } else {
       this.setCanvasCursor("none");
       this.state.inputConsumedThisFrame = true;
+      this.syncMotionFreeze();
       if (!this.state.isSimFrozen) {
-        unfreezeActors(this.frozenMotion);
         this.audio.start();
       }
     }
   }
 
-  private resetMatch(): void {
-    this.clear();
-    FontCache.clearCache();
-    this.frozenMotion.clear();
-    this.wasFrozenForGameOver = false;
-    this.wasHitstopped = false;
-    this.state.reset();
-    this.state.inputConsumedThisFrame = true;
-    this.audio.resetArrangement();
-    this.audio.setBossMode(false);
-    this.audio.setOverdrive(false);
-    this.audio.setIntensity(0);
-    this.playerControlSystem?.reset();
-    this.spawnSystem?.reset();
-    this.camera.clearAllStrategies();
-    this.camera.pos = vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2);
-    this.setCanvasCursor("none");
+  private ensureStaticStageAndHud(): void {
+    if (this.hud) {
+      return;
+    }
 
-    // Arena floor + concert stage overlay (grid, spotlights, beat border)
+    // Arena floor (cached static grid) + reactive concert stage overlay
     const floor = new Actor({
       pos: vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2),
       width: ARENA_WIDTH,
       height: ARENA_HEIGHT,
-      color: Color.fromHex("#0e0c14"),
       z: 0,
     });
+    floor.graphics.use(getStageFloorGraphic());
     this.add(floor);
     this.add(createStageOverlayEntity(this.state));
 
-    // Tactical Props: 4 solid 4x12 Amp Pillars + 2 starting Explosive Pyro Barrels
+    // Solid 4x12 Amp Pillars persist across match retries
     for (const pos of AMP_PILLAR_POSITIONS) {
       this.add(createAmpPillarEntity(pos.x, pos.y));
     }
-    for (let i = 0; i < 2; i += 1) {
-      const slot = PYRO_BARREL_SLOTS[i];
-      if (slot) {
-        this.add(createPyroBarrelEntity(slot.x, slot.y));
-      }
-    }
-
-    this.player = createPlayerEntity();
-    // Brief grace cooldown so clicking the launcher card doesn't fire a stray shot on frame 1
-    this.player.get(WeaponComponent).fireCooldownSec = 0.2;
-    this.add(this.player);
-    this.add(createAimOverlayEntity(this.player, this.state));
 
     this.hud = new ArenaHud(this, {
       onPrimaryAction: () => {
@@ -388,35 +380,90 @@ export class RiffAndReloadScene extends Scene {
         }
       },
     });
+
+    this.staticActors.clear();
+    for (const actor of this.actors) {
+      this.staticActors.add(actor);
+    }
+  }
+
+  private clearTransientActors(): void {
+    for (const actor of this.actors) {
+      if (!this.staticActors.has(actor) && !actor.isKilled) {
+        actor.kill();
+      }
+    }
+  }
+
+  private resetMatch(): void {
+    this.ensureStaticStageAndHud();
+    this.clearTransientActors();
+    this.frozenMotion.clear();
+    this.isMotionFrozen = false;
+    this.wasGameOverHandled = false;
+    this.wasGamepadConnected = this.context.input.getSnapshot().gamepadConnected;
+    this.state.reset();
+    this.state.inputConsumedThisFrame = true;
+    this.hud?.reset();
+    this.audio.resetArrangement();
+    this.audio.setBossMode(false);
+    this.audio.setOverdrive(false);
+    this.audio.setIntensity(0);
+    this.playerControlSystem?.reset();
+    this.spawnSystem?.reset();
+    this.camera.clearAllStrategies();
+    this.camera.pos = vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2);
+    this.setCanvasCursor("none");
+
+    // 2 starting Explosive Pyro Barrels
+    for (let i = 0; i < 2; i += 1) {
+      const slot = PYRO_BARREL_SLOTS[i];
+      if (slot) {
+        this.add(createPyroBarrelEntity(slot.x, slot.y));
+      }
+    }
+
+    this.player = createPlayerEntity();
+    // Brief grace cooldown so clicking the launcher card doesn't fire a stray shot on frame 1
+    this.player.get(WeaponComponent).fireCooldownSec = 0.2;
+    this.add(this.player);
+    this.add(createAimOverlayEntity(this.player, this.state));
   }
 
   override onPreUpdate(_engine: Engine, elapsedMs: number): void {
     const snapshot = this.context.input.getSnapshot();
 
+    // Auto-pause if an active Xbox controller disconnects mid-match (e.g., dead battery)
+    if (
+      this.wasGamepadConnected &&
+      !snapshot.gamepadConnected &&
+      !this.state.isPaused &&
+      !this.state.isGameOver &&
+      !this.state.isChoosingPerk &&
+      !this.state.isSimFrozen
+    ) {
+      this.setPaused(true);
+    }
+    this.wasGamepadConnected = snapshot.gamepadConnected;
+
+    // Safety invariant: if player HP reached 0 from any source, always enter Game Over
+    if (this.player && !this.state.isGameOver && this.player.get(HealthComponent).isDead) {
+      this.triggerGameOver();
+    }
+
     // Micro-hitstop handling for big kills (only when actively playing)
     if (!this.state.isPaused && !this.state.isGameOver && !this.state.isChoosingPerk) {
       if (this.state.hitstopTimerSec > 0) {
         this.state.hitstopTimerSec = Math.max(0, this.state.hitstopTimerSec - elapsedMs / 1000);
-        if (!this.wasHitstopped && !this.state.isSimFrozen) {
-          this.wasHitstopped = true;
-          this.frozenMotion = freezeActors(this.actors);
-        }
-      } else if (this.wasHitstopped) {
-        this.wasHitstopped = false;
-        if (!this.state.isSimFrozen) {
-          unfreezeActors(this.frozenMotion);
-        }
       }
     }
+    this.syncMotionFreeze();
 
     if (this.state.isGameOver) {
-      if (!this.wasFrozenForGameOver) {
-        this.wasFrozenForGameOver = true;
+      if (!this.wasGameOverHandled) {
+        this.wasGameOverHandled = true;
         this.state.selectedOverlayButtonIndex = 0;
         this.setCanvasCursor("default");
-        if (!this.state.isSimFrozen && !this.state.isPaused) {
-          this.frozenMotion = freezeActors(this.actors);
-        }
         this.audio.stop();
       }
       if (snapshot.justPressed.left || snapshot.justPressed.right) {

@@ -1,4 +1,4 @@
-export interface FullscreenTarget {
+interface FullscreenTarget {
   requestFullscreen?: () => Promise<void>;
 }
 

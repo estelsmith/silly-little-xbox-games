@@ -31,7 +31,7 @@ describe("moveSelection", () => {
 });
 
 describe("validateGameRegistry", () => {
-  it("validates the registered example games and creates scenes", () => {
+  it("validates the registered example games and creates scenes", async () => {
     expect(() => {
       validateGameRegistry(games);
     }).not.toThrow();
@@ -58,7 +58,7 @@ describe("validateGameRegistry", () => {
 
     for (const game of games) {
       expect(game.previewImage.length).toBeGreaterThan(0);
-      expect(game.createScene(mockContext)).toBeInstanceOf(Scene);
+      expect(await game.createScene(mockContext)).toBeInstanceOf(Scene);
     }
   });
 

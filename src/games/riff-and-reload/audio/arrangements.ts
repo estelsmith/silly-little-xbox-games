@@ -1,16 +1,16 @@
 // Drop-D / D-Minor / D-Phrygian / E-Minor heavy metal frequencies (Hz)
 export const NOTE_D2 = 73.42;
-export const NOTE_EB2 = 77.78;
-export const NOTE_E2 = 82.41;
+const NOTE_EB2 = 77.78;
+const NOTE_E2 = 82.41;
 export const NOTE_F2 = 87.31;
-export const NOTE_FS2 = 92.5;
-export const NOTE_G2 = 98.0;
-export const NOTE_AB2 = 103.83;
+const NOTE_FS2 = 92.5;
+const NOTE_G2 = 98.0;
+const NOTE_AB2 = 103.83;
 export const NOTE_A2 = 110.0;
-export const NOTE_BB2 = 116.54;
-export const NOTE_B2 = 123.47;
-export const NOTE_C3 = 130.81;
-export const NOTE_D3 = 146.83;
+const NOTE_BB2 = 116.54;
+const NOTE_B2 = 123.47;
+const NOTE_C3 = 130.81;
+const NOTE_D3 = 146.83;
 
 // Lead guitar notes (D4..G5)
 const D4 = 293.66;
@@ -31,16 +31,16 @@ const E5 = 659.25;
 const F5 = 698.46;
 const G5 = 783.99;
 
-export type GuitarArticulation = "chug" | "open" | "pinch";
+type GuitarArticulation = "chug" | "open" | "pinch";
 
-export interface RiffNote {
+interface RiffNote {
   readonly freq: number;
   readonly articulation: GuitarArticulation;
   readonly steps: number;
   readonly accent?: boolean;
 }
 
-export type RiffStep = RiffNote | null;
+type RiffStep = RiffNote | null;
 
 export type DrumStyle =
   "thrash" | "driving" | "groove" | "halftime" | "solo" | "dbeat" | "tribal" | "stomp";

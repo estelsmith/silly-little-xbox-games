@@ -1,4 +1,4 @@
-import { Actor, System, SystemType, vec, type Query, type Scene, type World } from "excalibur";
+import { Actor, System, SystemType, type Query, type Scene, type World } from "excalibur";
 import type { MetalAudioEngine } from "../audio/metalAudio.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
 import { PickupComponent } from "../components/pickupComponent.ts";
@@ -29,8 +29,9 @@ export class PickupSystem extends System {
     }
 
     const dtSec = elapsedMs / 1000;
-    const firstPlayer = this.playerQuery.entities[0];
-    const player = firstPlayer instanceof Actor ? firstPlayer : undefined;
+    const player = this.playerQuery.entities.find(
+      (e): e is Actor => e instanceof Actor && !e.isKilled,
+    );
     const playerHealth = player?.get(HealthComponent);
     const playerWeapon = player?.get(WeaponComponent);
 
@@ -44,19 +45,19 @@ export class PickupSystem extends System {
       comp.remainingLifetimeSec -= dtSec;
       comp.bobPhase += dtSec * 5;
       const scale = 1 + Math.sin(comp.bobPhase) * 0.1;
-      pickup.scale = vec(scale, scale);
+      pickup.scale.setTo(scale, scale);
 
       if (comp.remainingLifetimeSec <= 0) {
         pickup.kill();
         continue;
       }
 
-      if (
-        player &&
-        playerHealth &&
-        playerWeapon &&
-        pickup.pos.distance(player.pos) <= PICKUP_COLLECT_RADIUS
-      ) {
+      if (player && playerHealth && playerWeapon) {
+        const dx = pickup.pos.x - player.pos.x;
+        const dy = pickup.pos.y - player.pos.y;
+        if (dx * dx + dy * dy > PICKUP_COLLECT_RADIUS * PICKUP_COLLECT_RADIUS) {
+          continue;
+        }
         if (comp.kind === "health") {
           const healed = playerHealth.heal(PICKUP_HEALTH_AMOUNT);
           if (healed > 0) {

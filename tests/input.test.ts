@@ -76,16 +76,34 @@ describe("mapKeysToInput", () => {
     expect(result.actions.triggerLeft).toBe(true);
   });
 
-  it("maps reload, swap, dash, and bumper actions on keyboard", () => {
-    const result = mapKeysToInput(new Set(["KeyR", "KeyQ", "ShiftLeft", "KeyF"]));
+  it("maps reload, swap, dash, and bumper actions on keyboard without colliding Space with triggerLeft", () => {
+    const result = mapKeysToInput(new Set(["KeyR", "KeyQ", "ShiftLeft", "KeyF", "Space"]));
     expect(result.actions.actionSecondary).toBe(true);
     expect(result.actions.actionTertiary).toBe(true);
     expect(result.actions.bumperLeft).toBe(true);
     expect(result.actions.bumperRight).toBe(true);
+    expect(result.actions.confirm).toBe(true);
+    expect(result.actions.actionPrimary).toBe(true);
+    expect(result.actions.triggerLeft).toBe(false);
+
+    const grenadeKey = mapKeysToInput(new Set(["KeyE"]));
+    expect(grenadeKey.actions.triggerLeft).toBe(true);
   });
 });
 
 describe("mapGamepadToInput", () => {
+  it("ignores non-standard gamepad mappings", () => {
+    const nonStandard: GamepadLike = {
+      connected: true,
+      mapping: "",
+      axes: [1, -1, 1, -1],
+      buttons: Array.from({ length: 16 }, () => ({ pressed: true, value: 1 })),
+    };
+    const result = mapGamepadToInput(nonStandard);
+    expect(result.actions.confirm).toBe(false);
+    expect(result.moveX).toBe(0);
+    expect(result.aimX).toBe(0);
+  });
   it("maps standard Xbox buttons and D-pad", () => {
     const pad = makeGamepad({ pressedButtons: [0, 2, 3, 4, 5, 9, 15] });
     const result = mapGamepadToInput(pad);
@@ -318,5 +336,61 @@ describe("ExcaliburInput", () => {
 
     input.dispose();
     expect(removeHostListener).toHaveBeenCalledOnce();
+  });
+
+  it("reuses snapshot object across polls and targets only the active standard gamepad for rumble", () => {
+    const originalNavigator = globalThis.navigator;
+    const playEffect0 = vi.fn(() => Promise.resolve());
+    const playEffect1 = vi.fn(() => Promise.resolve());
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        getGamepads: () => [
+          {
+            connected: true,
+            mapping: "standard",
+            vibrationActuator: { playEffect: playEffect0 },
+          },
+          {
+            connected: true,
+            mapping: "standard",
+            vibrationActuator: { playEffect: playEffect1 },
+          },
+        ],
+      },
+    });
+
+    try {
+      const mockEngine = {
+        input: {
+          keyboard: { isHeld: () => false },
+          gamepads: {
+            at: (idx: number) => ({
+              isConnected: idx === 0 || idx === 1,
+              isButtonHeld: (button: Buttons) => idx === 1 && button === Buttons.Face1,
+              getButton: () => 0,
+              getAxes: () => 0,
+            }),
+          },
+        },
+      } as unknown as Engine;
+
+      const input = new ExcaliburInput(mockEngine, DEFAULT_DEADZONE);
+      const snap1 = input.poll();
+      const snap2 = input.getSnapshot();
+      expect(snap1).toBe(snap2);
+
+      // Pad 1 had Face1 active, so rumble targets pad 1 rather than rattling idle pad 0
+      input.rumble({ durationMs: 100, weakMagnitude: 0.5, strongMagnitude: 0.4 });
+      expect(playEffect1).toHaveBeenCalledOnce();
+      expect(playEffect0).not.toHaveBeenCalled();
+
+      input.dispose();
+    } finally {
+      Object.defineProperty(globalThis, "navigator", {
+        configurable: true,
+        value: originalNavigator,
+      });
+    }
   });
 });

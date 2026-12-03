@@ -100,7 +100,7 @@ export class SpawnWaveSystem extends System {
 
       const progress = 1 - Math.max(0, telegraph.remainingSec) / telegraph.totalSec;
       const pulse = 0.75 + Math.sin(progress * Math.PI * 8) * 0.25;
-      indicator.scale = vec(pulse, pulse);
+      indicator.scale.setTo(pulse, pulse);
 
       if (telegraph.remainingSec <= 0) {
         const hpOverride =
@@ -132,7 +132,13 @@ export class SpawnWaveSystem extends System {
     }
 
     // 3. Check if wave is cleared and start next wave after breather
-    const activeCount = this.enemyQuery.entities.length + this.telegraphQuery.entities.length;
+    let activeCount = 0;
+    for (const entity of this.enemyQuery.entities) {
+      if (!entity.isKilled) activeCount += 1;
+    }
+    for (const entity of this.telegraphQuery.entities) {
+      if (!entity.isKilled) activeCount += 1;
+    }
     this.state.enemiesRemainingInWave = activeCount + this.pendingSpawns.length;
 
     if (this.state.enemiesRemainingInWave === 0) {
@@ -196,11 +202,13 @@ export class SpawnWaveSystem extends System {
   }
 
   private unlockWeaponsForWave(wave: number, announce: boolean): void {
-    const firstPlayer = this.playerQuery.entities[0];
-    if (!(firstPlayer instanceof Actor)) {
+    const player = this.playerQuery.entities.find(
+      (e): e is Actor => e instanceof Actor && !e.isKilled,
+    );
+    if (!player) {
       return;
     }
-    const weapon = firstPlayer.get(WeaponComponent);
+    const weapon = player.get(WeaponComponent);
     for (const id of ALL_WEAPON_IDS) {
       const stats = WEAPON_STATS[id];
       if (wave >= stats.unlockWave && weapon.unlockWeapon(id) && announce && id !== "pistol") {

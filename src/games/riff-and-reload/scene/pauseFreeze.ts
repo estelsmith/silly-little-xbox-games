@@ -5,11 +5,16 @@ export interface SavedMotion {
   readonly angularVelocity: number;
 }
 
-export function freezeActors(actors: readonly Actor[]): Map<Actor, SavedMotion> {
-  const saved = new Map<Actor, SavedMotion>();
+export function freezeActors(
+  actors: readonly Actor[],
+  existing: Map<Actor, SavedMotion> = new Map<Actor, SavedMotion>(),
+): Map<Actor, SavedMotion> {
   for (const actor of actors) {
+    if (existing.has(actor)) {
+      continue;
+    }
     if (actor.vel.x !== 0 || actor.vel.y !== 0 || actor.angularVelocity !== 0) {
-      saved.set(actor, {
+      existing.set(actor, {
         vel: actor.vel.clone(),
         angularVelocity: actor.angularVelocity,
       });
@@ -17,7 +22,7 @@ export function freezeActors(actors: readonly Actor[]): Map<Actor, SavedMotion> 
       actor.angularVelocity = 0;
     }
   }
-  return saved;
+  return existing;
 }
 
 export function unfreezeActors(saved: Map<Actor, SavedMotion>): void {

@@ -1,4 +1,4 @@
-export interface DebugToggleControl {
+interface DebugToggleControl {
   readonly kind: "toggle";
   readonly id: string;
   readonly label: string;
@@ -6,14 +6,14 @@ export interface DebugToggleControl {
   set(value: boolean): void;
 }
 
-export interface DebugActionControl {
+interface DebugActionControl {
   readonly kind: "action";
   readonly id: string;
   readonly label: string;
   run(): void;
 }
 
-export interface DebugNumberControl {
+interface DebugNumberControl {
   readonly kind: "number";
   readonly id: string;
   readonly label: string;
@@ -126,7 +126,7 @@ export function isDebugEnabled(
   return new URLSearchParams(search).get("debug") === "1";
 }
 
-export interface WindowDebugBridge {
+interface WindowDebugBridge {
   getScene(): string | null;
   getActive(): GameDebugHandle | null;
   getState(): Record<string, unknown> | null;

@@ -120,7 +120,7 @@ function isSnareStep(style: DrumStyle, barStep: number, bar: number): boolean {
   return barStep === 4 || barStep === 12;
 }
 
-export const METAL_BPM = 148;
+const METAL_BPM = 148;
 export const STEP_DURATION_SEC = 60 / METAL_BPM / 4; // ~0.10135s per 16th note
 export const BEAT_DURATION_SEC = STEP_DURATION_SEC * 4;
 const SCHEDULER_INTERVAL_MS = 25;
@@ -133,6 +133,7 @@ const SFX_MASTER_GAIN = 1.05;
 
 export class MetalAudioEngine {
   private ctx: AudioContext | null = null;
+  private finalLimiter: DynamicsCompressorNode | null = null;
   private sfxBus: GainNode | null = null;
   private musicMasterBus: GainNode | null = null;
   private musicDuckBus: GainNode | null = null;
@@ -152,6 +153,7 @@ export class MetalAudioEngine {
   private bossLoopCount = 0;
   private bossStepsPlayed = 0;
   private intensity = 0;
+  private lastAppliedMusicGain = -1;
   private bossMode = false;
   private overdriveMode = false;
   private running = false;
@@ -160,6 +162,7 @@ export class MetalAudioEngine {
     private readonly createContext?: () => AudioContext | null,
     preloadedSamples?: ReadonlyMap<MetalSampleId, AudioBuffer>,
     scheduler?: LookaheadScheduler,
+    private readonly ownsContext = true,
   ) {
     this.sampleBank = new MetalSampleBank(preloadedSamples);
     this.scheduler = scheduler ?? new WorkerLookaheadScheduler(SCHEDULER_INTERVAL_MS);
@@ -187,7 +190,18 @@ export class MetalAudioEngine {
     this.intensity = Math.max(0, Math.min(1, value));
     if (this.ctx && this.musicMasterBus) {
       const target = MUSIC_BASE_GAIN + this.intensity * (MUSIC_MAX_GAIN - MUSIC_BASE_GAIN);
-      this.musicMasterBus.gain.setValueAtTime(target, this.ctx.currentTime);
+      if (Math.abs(target - this.lastAppliedMusicGain) < 0.002) {
+        return;
+      }
+      this.lastAppliedMusicGain = target;
+      const param = this.musicMasterBus.gain as AudioParam & {
+        setTargetAtTime?: (target: number, startTime: number, timeConstant: number) => AudioParam;
+      };
+      if (typeof param.setTargetAtTime === "function") {
+        param.setTargetAtTime(target, this.ctx.currentTime, 0.03);
+      } else {
+        param.setValueAtTime(target, this.ctx.currentTime);
+      }
     }
   }
 
@@ -297,6 +311,7 @@ export class MetalAudioEngine {
     limParams.attack?.setValueAtTime(0.002, now);
     limParams.release?.setValueAtTime(0.08, now);
     finalLimiter.connect(ctx.destination);
+    this.finalLimiter = finalLimiter;
 
     // 2. Dedicated SFX Bus (bypasses music compressor so gunshots & hits always punch on top!)
     const sfxGain = ctx.createGain();
@@ -306,10 +321,9 @@ export class MetalAudioEngine {
 
     // 3. Dedicated Music Master Bus (tucked cleanly beneath SFX, with its own warmth & glue)
     const musicMaster = ctx.createGain();
-    musicMaster.gain.setValueAtTime(
-      MUSIC_BASE_GAIN + this.intensity * (MUSIC_MAX_GAIN - MUSIC_BASE_GAIN),
-      now,
-    );
+    const initialMusicGain = MUSIC_BASE_GAIN + this.intensity * (MUSIC_MAX_GAIN - MUSIC_BASE_GAIN);
+    musicMaster.gain.setValueAtTime(initialMusicGain, now);
+    this.lastAppliedMusicGain = initialMusicGain;
     const musicDuck = ctx.createGain();
     musicDuck.gain.setValueAtTime(1, now);
 
@@ -429,8 +443,15 @@ export class MetalAudioEngine {
     this.scheduler.dispose();
     this.sampleBank.clear();
     this.resetArrangement();
+    this.lastAppliedMusicGain = -1;
+    if (this.finalLimiter) {
+      this.finalLimiter.disconnect();
+      this.finalLimiter = null;
+    }
     if (this.ctx) {
-      void this.ctx.close().catch(() => {});
+      if (this.ownsContext) {
+        void this.ctx.close().catch(() => {});
+      }
       this.ctx = null;
       this.sfxBus = null;
       this.musicMasterBus = null;
@@ -504,8 +525,14 @@ export class MetalAudioEngine {
 
   private duckMusicForBigSfx(now: number, dipLevel = 0.62, recoverSec = 0.28): void {
     if (!this.musicDuckBus) return;
-    this.musicDuckBus.gain.setValueAtTime(dipLevel, now);
-    this.musicDuckBus.gain.linearRampToValueAtTime(1.0, now + recoverSec);
+    const gain = this.musicDuckBus.gain;
+    const cancel = (gain as { cancelScheduledValues?: (t: number) => AudioParam })
+      .cancelScheduledValues;
+    if (typeof cancel === "function") {
+      cancel.call(gain, now);
+    }
+    gain.setValueAtTime(dipLevel, now);
+    gain.linearRampToValueAtTime(1.0, now + recoverSec);
   }
 
   private playSequencerStep(ctx: AudioContext, now: number): void {
@@ -745,8 +772,14 @@ export class MetalAudioEngine {
 
   private duckForKick(now: number): void {
     if (this.kickDuckBus) {
-      this.kickDuckBus.gain.setValueAtTime(0.84, now);
-      this.kickDuckBus.gain.linearRampToValueAtTime(1.0, now + 0.055);
+      const gain = this.kickDuckBus.gain;
+      const cancel = (gain as { cancelScheduledValues?: (t: number) => AudioParam })
+        .cancelScheduledValues;
+      if (typeof cancel === "function") {
+        cancel.call(gain, now);
+      }
+      gain.setValueAtTime(0.84, now);
+      gain.linearRampToValueAtTime(1.0, now + 0.055);
     }
   }
 

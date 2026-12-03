@@ -1,0 +1,218 @@
+import { Actor, vec, type Engine, type ExcaliburGraphicsContext } from "excalibur";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { installCanvasMock } from "../../../../tests/helpers/canvasMock.ts";
+import { DebugRegistry } from "../../../shared/debug.ts";
+import {
+  createEmptyActionMap,
+  type InputAction,
+  type InputReader,
+  type InputSnapshot,
+} from "../../../shared/input.ts";
+import { WeaponComponent } from "../components/weaponComponent.ts";
+import { createAimOverlayEntity } from "../entities/aimOverlayEntity.ts";
+import { createGrenadeEntity } from "../entities/grenadeEntity.ts";
+import { createPlayerEntity } from "../entities/playerEntity.ts";
+import { createStageOverlayEntity, getStageFloorGraphic } from "../entities/stageOverlayEntity.ts";
+import { MatchState } from "../state/matchState.ts";
+import { ENCORE_PERKS } from "../state/perks.ts";
+import { getPerkIconGraphic } from "./perkIcons.ts";
+import { RiffAndReloadScene } from "./riffAndReloadScene.ts";
+
+function createTestInput(): {
+  readonly reader: InputReader;
+  setGamepadConnected(connected: boolean): void;
+  setJustPressed(actions: Partial<Record<InputAction, boolean>>): void;
+} {
+  let gamepadConnected = false;
+  let justPressed = createEmptyActionMap();
+  const held = createEmptyActionMap();
+
+  const reader: InputReader = {
+    getSnapshot: (): InputSnapshot => ({
+      held,
+      justPressed,
+      moveX: 0,
+      moveY: 0,
+      aimX: 0,
+      aimY: 0,
+      gamepadConnected,
+    }),
+    isHeld: (a) => held[a],
+    justPressed: (a) => justPressed[a],
+  };
+
+  return {
+    reader,
+    setGamepadConnected(connected: boolean): void {
+      gamepadConnected = connected;
+    },
+    setJustPressed(actions: Partial<Record<InputAction, boolean>>): void {
+      justPressed = { ...createEmptyActionMap(), ...actions };
+    },
+  };
+}
+
+describe("RiffAndReloadScene, DebugHandle, and Overlays", () => {
+  let restoreCanvas: () => void;
+
+  beforeAll(() => {
+    restoreCanvas = installCanvasMock();
+  });
+
+  afterAll(() => {
+    restoreCanvas();
+  });
+
+  it("handles lifecycle, hitstop+pause freeze preservation, perk selection, controller disconnect auto-pause, debug controls, and retry", () => {
+    const input = createTestInput();
+    input.setGamepadConnected(true);
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+
+    const scene = new RiffAndReloadScene({
+      input: input.reader,
+      returnToLauncher,
+      debug,
+      getAudioContext: () => null,
+    });
+
+    const canvasStyle = { cursor: "default" };
+    const fakeEngine = {
+      drawWidth: 1280,
+      drawHeight: 720,
+      canvas: { style: canvasStyle },
+      input: { pointers: { primary: { lastWorldPos: null } } },
+    } as unknown as Engine;
+    Object.defineProperty(scene, "engine", { configurable: true, value: fakeEngine });
+
+    scene.onInitialize(fakeEngine);
+    scene.onActivate();
+    expect(debug.getActive()?.gameId).toBe("riff-and-reload");
+    expect(canvasStyle.cursor).toBe("none");
+
+    // Verify debug controls & actions work cleanly
+    expect(debug.invoke("freezeSim", true)).toBe(true);
+    expect(debug.getState()?.["isSimFrozen"]).toBe(true);
+    expect(debug.invoke("stepFrame")).toBe(true);
+    expect(debug.invoke("godMode", true)).toBe(true);
+    expect(debug.invoke("hp", 50)).toBe(true);
+    expect(debug.invoke("grenades", 2)).toBe(true);
+    expect(debug.invoke("recoil", 0.5)).toBe(true);
+    expect(debug.invoke("intensity", 0.9)).toBe(true);
+    expect(debug.invoke("combo", 6)).toBe(true);
+    expect(debug.invoke("wave", 3)).toBe(true);
+    expect(debug.invoke("unlockAllWeapons")).toBe(true);
+    expect(debug.invoke("fillAmpBlast")).toBe(true);
+    expect(debug.invoke("spawnRusher")).toBe(true);
+    expect(debug.invoke("spawnShooter")).toBe(true);
+    expect(debug.invoke("spawnSpreader")).toBe(true);
+    expect(debug.invoke("spawnBrute")).toBe(true);
+    expect(debug.invoke("spawnPyro")).toBe(true);
+    expect(debug.invoke("spawnShielded")).toBe(true);
+    expect(debug.invoke("spawnBoss")).toBe(true);
+
+    const actions = debug.getActive()?.actions;
+    actions?.["spawnEnemy"]?.("rusher", 500, 300);
+    actions?.["setWeapon"]?.("railgun");
+    actions?.["setPlayerPos"]?.(640, 360);
+    actions?.["setAimTarget"]?.(800, 360);
+    expect(debug.getState()?.["weapon"]).toBe("railgun");
+
+    expect(debug.invoke("clearEnemies")).toBe(true);
+    expect(debug.invoke("freezeSim", false)).toBe(true);
+
+    // Hitstop -> Pause -> Unpause preserves moving actor velocity without clobbering
+    const flyingActor = new Actor({ pos: vec(200, 200), vel: vec(420, -100) });
+    scene.add(flyingActor);
+    debug.invoke("togglePause");
+    expect(debug.getState()?.["isPaused"]).toBe(true);
+    expect(flyingActor.vel.x).toBe(0);
+    // Calling pause transition via controller unpause restores exact velocity
+    input.setJustPressed({ pause: true });
+    scene.onPreUpdate(fakeEngine, 16);
+    expect(debug.getState()?.["isPaused"]).toBe(false);
+    expect(flyingActor.vel.x).toBe(420);
+    expect(flyingActor.vel.y).toBe(-100);
+    input.setJustPressed({});
+
+    // Disconnecting an active gamepad auto-pauses gameplay
+    input.setGamepadConnected(false);
+    scene.onPreUpdate(fakeEngine, 16);
+    expect(debug.getState()?.["isPaused"]).toBe(true);
+    debug.invoke("togglePause");
+    expect(debug.getState()?.["isPaused"]).toBe(false);
+
+    // Open Encore Perk Picker, navigate, and select a perk
+    debug.invoke("openPerkPicker");
+    expect(debug.getState()?.["isChoosingPerk"]).toBe(true);
+    input.setJustPressed({ right: true });
+    scene.onPreUpdate(fakeEngine, 16);
+    input.setJustPressed({ confirm: true });
+    scene.onPreUpdate(fakeEngine, 16);
+    expect(debug.getState()?.["isChoosingPerk"]).toBe(false);
+    expect((debug.getState()?.["ownedPerks"] as string[]).length).toBe(1);
+    input.setJustPressed({});
+
+    // Trigger Game Over and Retry via resetMatch (reusing persistent static HUD actors)
+    const aliveCountBeforeRetry = scene.actors.filter((a) => !a.isKilled).length;
+    debug.invoke("triggerGameOver");
+    scene.onPreUpdate(fakeEngine, 16);
+    expect(debug.getState()?.["isGameOver"]).toBe(true);
+    expect(canvasStyle.cursor).toBe("default");
+
+    debug.invoke("resetMatch");
+    expect(debug.getState()?.["isGameOver"]).toBe(false);
+    expect(debug.getState()?.["hp"]).toBe(100);
+    expect(scene.actors.filter((a) => !a.isKilled).length).toBeLessThanOrEqual(
+      aliveCountBeforeRetry,
+    );
+
+    scene.onDeactivate();
+    expect(debug.getActive()).toBeNull();
+    expect(canvasStyle.cursor).toBe("default");
+  });
+
+  it("renders aim overlay, stage floor/overlay, grenade warning ring, and all perk icons cleanly", () => {
+    const drawLine = vi.fn();
+    const drawCircle = vi.fn();
+    const fakeGfxCtx = {
+      drawLine,
+      drawCircle,
+    } as unknown as ExcaliburGraphicsContext;
+
+    const state = new MatchState();
+    state.intensity = 0.92;
+    state.beatPhase = 0.02;
+    const player = createPlayerEntity();
+    const weapon = player.get(WeaponComponent);
+    weapon.recoil = 0.5;
+    weapon.dashCooldownSec = 0.4;
+
+    const aimOverlay = createAimOverlayEntity(player, state);
+    aimOverlay.graphics.onPostDraw?.(fakeGfxCtx, 16);
+    expect(drawLine).toHaveBeenCalled();
+    expect(drawCircle).toHaveBeenCalled();
+
+    // Exercise reloading branch as well
+    weapon.consumeShot(false);
+    weapon.startReload();
+    aimOverlay.graphics.onPostDraw?.(fakeGfxCtx, 16);
+
+    const stageFloor = getStageFloorGraphic();
+    expect(stageFloor.width).toBe(1280);
+    stageFloor.flagDirty();
+    stageFloor.rasterize();
+    const stageOverlay = createStageOverlayEntity(state);
+    stageOverlay.graphics.onPostDraw?.(fakeGfxCtx, 16);
+
+    const grenade = createGrenadeEntity(300, 300, 0, { fuseSec: 0.25 });
+    grenade.graphics.onPostDraw?.(fakeGfxCtx, 16);
+
+    // Rasterize every perk icon glyph directly on the mocked 2D canvas
+    for (const perk of ENCORE_PERKS) {
+      const icon = getPerkIconGraphic(perk.id, 28);
+      icon.flagDirty();
+      icon.rasterize();
+    }
+  });
+});

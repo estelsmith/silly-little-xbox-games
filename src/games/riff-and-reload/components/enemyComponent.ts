@@ -56,10 +56,10 @@ export class EnemyComponent extends Component {
   }
 
   decayKnockback(dtSec: number): void {
-    const damping = Math.max(0, 1 - 10 * dtSec);
+    const damping = Math.exp(-10 * dtSec);
     this.knockbackVelX *= damping;
     this.knockbackVelY *= damping;
-    if (Math.hypot(this.knockbackVelX, this.knockbackVelY) < 4) {
+    if (this.knockbackVelX * this.knockbackVelX + this.knockbackVelY * this.knockbackVelY < 16) {
       this.knockbackVelX = 0;
       this.knockbackVelY = 0;
     }
