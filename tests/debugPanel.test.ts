@@ -12,6 +12,8 @@ class FakeElement {
   max = "";
   step = "";
   checked = false;
+  tabIndex = 0;
+  readonly blur = vi.fn();
   readonly style: Record<string, string> = {};
   readonly dataset: Record<string, string> = {};
   readonly children: FakeElement[] = [];
@@ -63,11 +65,14 @@ class FakeElement {
   }
 
   querySelector(selector: string): FakeElement | null {
-    const match = /\[data-debug-control-id="([^"]+)"\]/.exec(selector);
-    const wantedId = match?.[1];
-    if (!wantedId) return null;
+    const controlMatch = /\[data-debug-control-id="([^"]+)"\]/.exec(selector);
+    const countMatch = /\[data-debug-checklist-count="([^"]+)"\]/.exec(selector);
+    const wantedControl = controlMatch?.[1];
+    const wantedCount = countMatch?.[1];
+    if (!wantedControl && !wantedCount) return null;
     const visit = (el: FakeElement): FakeElement | null => {
-      if (el.dataset["debugControlId"] === wantedId) return el;
+      if (wantedControl && el.dataset["debugControlId"] === wantedControl) return el;
+      if (wantedCount && el.dataset["debugChecklistCount"] === wantedCount) return el;
       for (const child of el.children) {
         const found = visit(child);
         if (found) return found;
@@ -153,14 +158,15 @@ describe("DebugPanel", () => {
     expect(panel.containsTarget(panelEl as unknown as EventTarget)).toBe(true);
     expect(panel.containsTarget(new FakeElement("canvas") as unknown as EventTarget)).toBe(false);
 
-    // Registering a game handle dynamically renders its toggle, action, and number+preset controls
+    // Registering a game handle dynamically renders toggle, action, checklist, and number+preset controls
     let flag = false;
     let level = 2;
+    const enabledPerks = new Set<string>();
     const actionSpy = vi.fn();
     registry.register({
       gameId: "demo",
       title: "Demo Game",
-      getState: () => ({ flag, level }),
+      getState: () => ({ flag, level, perks: Array.from(enabledPerks) }),
       controls: [
         {
           kind: "toggle",
@@ -176,6 +182,40 @@ describe("DebugPanel", () => {
           id: "ping",
           label: "Ping",
           run: actionSpy,
+        },
+        {
+          kind: "checklist",
+          id: "perks",
+          label: "Perks",
+          selectAllLabel: "Give All Perks",
+          clearAllLabel: "Clear",
+          selectAll: () => {
+            enabledPerks.add("alpha");
+            enabledPerks.add("beta");
+          },
+          clearAll: () => {
+            enabledPerks.clear();
+          },
+          items: [
+            {
+              id: "perk:alpha",
+              label: "Alpha",
+              get: () => enabledPerks.has("alpha"),
+              set: (v) => {
+                if (v) enabledPerks.add("alpha");
+                else enabledPerks.delete("alpha");
+              },
+            },
+            {
+              id: "perk:beta",
+              label: "Beta",
+              get: () => enabledPerks.has("beta"),
+              set: (v) => {
+                if (v) enabledPerks.add("beta");
+                else enabledPerks.delete("beta");
+              },
+            },
+          ],
         },
         {
           kind: "number",
@@ -194,33 +234,93 @@ describe("DebugPanel", () => {
 
     const toggleEl = panelEl?.querySelector('[data-debug-control-id="flag"]');
     expect(toggleEl).not.toBeNull();
+    expect(toggleEl?.tabIndex).toBe(-1);
     if (toggleEl) {
+      toggleEl.dispatch("focus");
+      expect(toggleEl.blur).toHaveBeenCalled();
       toggleEl.checked = true;
       toggleEl.dispatch("change");
     }
     expect(flag).toBe(true);
 
+    // Panel mousedown prevents focus theft on checkboxes/buttons, while allowing number input editing
+    const checkboxMouseDown = {
+      target: toggleEl,
+      stopPropagation: vi.fn(),
+      preventDefault: vi.fn(),
+    };
+    panelEl?.dispatch("mousedown", checkboxMouseDown);
+    expect(checkboxMouseDown.preventDefault).toHaveBeenCalledOnce();
+
     const actionEl = panelEl?.querySelector('[data-debug-control-id="ping"]');
+    expect(actionEl?.tabIndex).toBe(-1);
     actionEl?.dispatch("click");
     expect(actionSpy).toHaveBeenCalledOnce();
+    expect(actionEl?.blur).toHaveBeenCalled();
+
+    // Checklist supports individual toggles, Give All Perks, Clear, and registry.invoke
+    const perkAlphaEl = panelEl?.querySelector('[data-debug-control-id="perk:alpha"]');
+    const perkAllBtn = panelEl?.querySelector('[data-debug-control-id="perks:all"]');
+    const perkClearBtn = panelEl?.querySelector('[data-debug-control-id="perks:clear"]');
+    const perkCountEl = panelEl?.querySelector('[data-debug-checklist-count="perks"]');
+    expect(perkCountEl?.textContent).toBe("Perks (0/2)");
+    if (perkAlphaEl) {
+      perkAlphaEl.checked = true;
+      perkAlphaEl.dispatch("change");
+    }
+    expect(enabledPerks.has("alpha")).toBe(true);
+    expect(perkCountEl?.textContent).toBe("Perks (1/2)");
+
+    perkAllBtn?.dispatch("click");
+    expect(enabledPerks.size).toBe(2);
+    expect(perkCountEl?.textContent).toBe("Perks (2/2)");
+
+    perkClearBtn?.dispatch("click");
+    expect(enabledPerks.size).toBe(0);
+    expect(perkCountEl?.textContent).toBe("Perks (0/2)");
+
+    expect(registry.invoke("perk:beta", true)).toBe(true);
+    expect(enabledPerks.has("beta")).toBe(true);
+    expect(registry.invoke("perks", true)).toBe(true);
+    expect(enabledPerks.size).toBe(2);
+    expect(registry.invoke("perks", false)).toBe(true);
+    expect(enabledPerks.size).toBe(0);
 
     const numEl = panelEl?.querySelector('[data-debug-control-id="level"]');
+    const numMouseDown = {
+      target: numEl,
+      stopPropagation: vi.fn(),
+      preventDefault: vi.fn(),
+    };
+    panelEl?.dispatch("mousedown", numMouseDown);
+    expect(numMouseDown.preventDefault).not.toHaveBeenCalled();
     if (numEl) {
+      const enterEvent = { key: "Enter", stopPropagation: vi.fn() };
+      numEl.dispatch("keydown", enterEvent);
+      expect(enterEvent.stopPropagation).toHaveBeenCalledOnce();
+      expect(numEl.blur).toHaveBeenCalled();
       numEl.value = "99";
       numEl.dispatch("change");
     }
     expect(level).toBe(10);
 
-    // Preset button sets exact value
+    // Preset button sets exact value and never keeps focus
     const preset5 = panelEl?.findAllByTag("button").find((b) => b.textContent === "5");
+    expect(preset5?.tabIndex).toBe(-1);
     preset5?.dispatch("click");
     expect(level).toBe(5);
+    expect(preset5?.blur).toHaveBeenCalled();
 
     // Refresh interval syncs state cleanly
     intervalCallbacks[0]?.();
 
-    // Disposing closes timer, unsubscribes listener, and removes DOM node
+    // Closing the panel blurs any focused input still inside the panel
+    if (numEl) {
+      numEl.blur.mockClear();
+      Object.defineProperty(document, "activeElement", { configurable: true, value: numEl });
+    }
     panel.dispose();
+    expect(numEl?.blur).toHaveBeenCalledOnce();
     expect(panel.isOpen()).toBe(false);
     expect(clearIntervalSpy).toHaveBeenCalledOnce();
     expect(body.children).toHaveLength(0);

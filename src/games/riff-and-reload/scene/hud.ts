@@ -1259,7 +1259,7 @@ export class ArenaHud {
     }
 
     const badgeText = state.isAmpBlastReady
-      ? "RB / F: AMP BLAST READY!"
+      ? "AMP BLAST READY!"
       : state.isOverdrive
         ? "OVERDRIVE SHRED!"
         : "";

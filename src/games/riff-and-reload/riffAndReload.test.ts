@@ -1244,11 +1244,28 @@ describe("Riff & Reload ECS Systems", () => {
     expect(state.wave).toBe(2);
     expect(player.get(WeaponComponent).unlockedWeapons).toContain("shotgun");
 
-    const announcementTexts = scene.actors
-      .filter((actor): actor is Label => actor instanceof Label)
-      .map((label) => label.text);
-    expect(announcementTexts).toContain("NEW WEAPON: SAWED-OFF");
-    expect(announcementTexts.some((text) => /\(Y \/ Q\)|\(Q \/ Y\)/i.test(text))).toBe(false);
+    const announcementLabels = scene.actors.filter(
+      (actor): actor is Label => actor instanceof Label,
+    );
+    const weaponBanner = announcementLabels.find((label) => label.text === "NEW WEAPON: SAWED-OFF");
+    expect(weaponBanner).toBeDefined();
+    expect(announcementLabels.some((label) => /\(Y \/ Q\)|\(Q \/ Y\)/i.test(label.text))).toBe(
+      false,
+    );
+
+    // Weapon announcement includes the weapon icon positioned directly before the text
+    const iconChild = weaponBanner?.children.find(
+      (child): child is Actor => child instanceof Actor,
+    );
+    expect(iconChild).toBeDefined();
+    expect(iconChild?.pos.x ?? 0).toBeLessThan(0);
+    expect(iconChild?.graphics.current).toBe(getWeaponIconGraphic("shotgun", "normal"));
+
+    // LifetimeSystem fades both the label and its attached weapon icon cleanly
+    const lifetime = new LifetimeSystem(scene.world, state);
+    lifetime.onUpdate(800);
+    expect(weaponBanner?.graphics.opacity ?? 1).toBeLessThan(0.6);
+    expect(iconChild?.graphics.opacity ?? 1).toBeCloseTo(weaponBanner?.graphics.opacity ?? 0, 5);
   });
 
   it("Steady Hands perk halves per-shot recoil and keeps sustained SMG bloom low", () => {
@@ -1442,5 +1459,13 @@ describe("Riff & Reload ECS Systems", () => {
     hud.sync(100, 100, weapon, state);
     expect(weaponIcon?.graphics.current).toBe(getWeaponIconGraphic("assault_rifle", "jammed"));
     expect(ammoStatus?.text).toBe("JAMMED");
+
+    // Amp Blast ready status badge shows cleanly without button hints
+    state.overdriveCharge = 1;
+    hud.sync(100, 100, weapon, state);
+    const ampBadge = hudScene.actors.find(
+      (actor): actor is Label => actor instanceof Label && actor.text.includes("AMP BLAST READY"),
+    );
+    expect(ampBadge?.text).toBe("AMP BLAST READY!");
   });
 });

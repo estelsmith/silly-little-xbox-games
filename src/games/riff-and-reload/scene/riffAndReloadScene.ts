@@ -13,7 +13,9 @@ import {
   ARENA_HEIGHT,
   ARENA_MARGIN,
   ARENA_WIDTH,
+  MAX_GRENADES,
   PERK_SELECT_LOCKOUT_SEC,
+  PLAYER_MAX_HP,
   PYRO_BARREL_SLOTS,
   type EnemyArchetype,
 } from "../config.ts";
@@ -27,7 +29,12 @@ import { createPlayerEntity } from "../entities/playerEntity.ts";
 import { createStageOverlayEntity, getStageFloorGraphic } from "../entities/stageOverlayEntity.ts";
 import { createShockwaveRingEntity } from "../entities/vfxEntity.ts";
 import { getComboTierInfo, MatchState, type PickupKind } from "../state/matchState.ts";
-import { rollEncorePerkChoices, type EncorePerkDefinition } from "../state/perks.ts";
+import {
+  ENCORE_PERKS,
+  rollEncorePerkChoices,
+  type EncorePerkDefinition,
+  type EncorePerkId,
+} from "../state/perks.ts";
 import { CombatSystem } from "../systems/combatSystem.ts";
 import { EnemyAiSystem } from "../systems/enemyAiSystem.ts";
 import { GrenadeSystem } from "../systems/grenadeSystem.ts";
@@ -124,6 +131,12 @@ export class RiffAndReloadScene extends Scene {
         },
         openPerkPicker: () => {
           this.openPerkPicker(true);
+        },
+        setPerkEnabled: (perkId, enabled) => {
+          this.setPerkEnabled(perkId, enabled);
+        },
+        setAllPerksEnabled: (enabled) => {
+          this.setAllPerksEnabled(enabled);
         },
         triggerGameOver: () => {
           this.triggerGameOver();
@@ -301,6 +314,54 @@ export class RiffAndReloadScene extends Scene {
     this.syncMotionFreeze();
   }
 
+  private setPerkEnabled(perkId: EncorePerkId, enabled: boolean): void {
+    const alreadyOwned = this.state.ownedPerks.has(perkId);
+    if (alreadyOwned === enabled) {
+      return;
+    }
+
+    const player = this.player;
+    const health = player?.get(HealthComponent);
+    const weapon = player?.get(WeaponComponent);
+
+    if (enabled) {
+      this.state.ownedPerks.add(perkId);
+      if (perkId === "overclocked_mag" && weapon) {
+        weapon.setExtendedMagPerk(true);
+      } else if (perkId === "shockwave_dash" && weapon) {
+        weapon.dashCooldownMultiplier = 0.75;
+      } else if (perkId === "mega_blast" && weapon) {
+        weapon.maxGrenades = MAX_GRENADES + 1;
+        weapon.addGrenade(1);
+      } else if (perkId === "heavy_metal_jacket" && health) {
+        health.increaseMaxHp(25, 35);
+      } else if (perkId === "steady_hands" && weapon) {
+        weapon.setSteadyHandsPerk(true);
+      }
+    } else {
+      this.state.ownedPerks.delete(perkId);
+      if (perkId === "overclocked_mag" && weapon) {
+        weapon.setExtendedMagPerk(false);
+      } else if (perkId === "shockwave_dash" && weapon) {
+        weapon.dashCooldownMultiplier = 1;
+      } else if (perkId === "mega_blast" && weapon) {
+        weapon.maxGrenades = MAX_GRENADES;
+        weapon.grenades = Math.min(weapon.grenades, weapon.maxGrenades);
+      } else if (perkId === "heavy_metal_jacket" && health) {
+        health.maxHp = PLAYER_MAX_HP;
+        health.hp = Math.min(health.hp, health.maxHp);
+      } else if (perkId === "steady_hands" && weapon) {
+        weapon.setSteadyHandsPerk(false);
+      }
+    }
+  }
+
+  private setAllPerksEnabled(enabled: boolean): void {
+    for (const perk of ENCORE_PERKS) {
+      this.setPerkEnabled(perk.id, enabled);
+    }
+  }
+
   private applySelectedPerk(index: number): void {
     if (!this.state.isChoosingPerk || this.state.perkSelectLockoutSec > 0) {
       return;
@@ -309,30 +370,15 @@ export class RiffAndReloadScene extends Scene {
     if (!choice) {
       return;
     }
-    this.state.ownedPerks.add(choice.id);
     this.state.isChoosingPerk = false;
     this.state.perkSelectLockoutSec = 0;
     this.state.perkChoices = [];
     this.state.inputConsumedThisFrame = true;
     this.setCanvasCursor("none");
 
+    this.setPerkEnabled(choice.id, true);
+
     const player = this.player;
-    const health = player?.get(HealthComponent);
-    const weapon = player?.get(WeaponComponent);
-
-    if (choice.id === "overclocked_mag" && weapon) {
-      weapon.applyExtendedMagPerk();
-    } else if (choice.id === "shockwave_dash" && weapon) {
-      weapon.dashCooldownMultiplier = 0.75;
-    } else if (choice.id === "mega_blast" && weapon) {
-      weapon.maxGrenades += 1;
-      weapon.addGrenade(1);
-    } else if (choice.id === "heavy_metal_jacket" && health) {
-      health.increaseMaxHp(25, 35);
-    } else if (choice.id === "steady_hands" && weapon) {
-      weapon.applySteadyHandsPerk();
-    }
-
     if (player) {
       this.add(
         createFloatingTextEntity(

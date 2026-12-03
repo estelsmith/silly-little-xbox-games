@@ -4,7 +4,10 @@ import { HealthComponent } from "../components/healthComponent.ts";
 import { PickupComponent } from "../components/pickupComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
 import { PICKUP_COLLECT_RADIUS, PICKUP_HEALTH_AMOUNT, WEAPON_STATS } from "../config.ts";
-import { createFloatingTextEntity } from "../entities/floatingTextEntity.ts";
+import {
+  createFloatingTextEntity,
+  createWeaponFloatingTextEntity,
+} from "../entities/floatingTextEntity.ts";
 import type { MatchState } from "../state/matchState.ts";
 
 export class PickupSystem extends System {
@@ -94,9 +97,10 @@ export class PickupSystem extends System {
             playerWeapon.setWeapon(newlyUnlocked);
             this.audio.playReloadPerfect();
             this.scene?.add(
-              createFloatingTextEntity(
+              createWeaponFloatingTextEntity(
                 pickup.pos.x,
-                pickup.pos.y - 22,
+                pickup.pos.y - 24,
+                newlyUnlocked,
                 `UNLOCKED ${WEAPON_STATS[newlyUnlocked].name}!`,
                 WEAPON_STATS[newlyUnlocked].colorHex,
                 19,

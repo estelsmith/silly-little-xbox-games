@@ -177,6 +177,25 @@ describe("RiffAndReloadScene, DebugHandle, and Overlays", () => {
     expect((debug.getState()?.["ownedPerks"] as string[]).length).toBe(ENCORE_PERKS.length);
     expect(debug.getState()?.["ownedPerks"]).toContain("steady_hands");
 
+    // Debug panel perk checklist supports clearing all, granting all, and toggling individual perks
+    expect(debug.invoke("perks", false)).toBe(true);
+    expect(debug.getState()?.["ownedPerks"]).toEqual([]);
+    expect(debug.getState()?.["maxHp"]).toBe(100);
+
+    expect(debug.invoke("perk:steady_hands", true)).toBe(true);
+    expect(debug.getState()?.["ownedPerks"]).toEqual(["steady_hands"]);
+    expect(debug.invoke("perk:steady_hands", false)).toBe(true);
+    expect(debug.getState()?.["ownedPerks"]).toEqual([]);
+
+    expect(debug.invoke("perks", true)).toBe(true);
+    expect((debug.getState()?.["ownedPerks"] as string[]).length).toBe(ENCORE_PERKS.length);
+    expect(debug.getState()?.["maxHp"]).toBe(125);
+
+    actions?.["setPerk"]?.("heavy_metal_jacket", false);
+    expect(debug.getState()?.["maxHp"]).toBe(100);
+    actions?.["giveAllPerks"]?.();
+    expect((debug.getState()?.["ownedPerks"] as string[]).length).toBe(ENCORE_PERKS.length);
+
     // Trigger Game Over and Retry via resetMatch (reusing persistent static HUD actors)
     const aliveCountBeforeRetry = scene.actors.filter((a) => !a.isKilled).length;
     debug.invoke("triggerGameOver");

@@ -12,6 +12,7 @@ import {
   type WeaponId,
 } from "../config.ts";
 import type { MatchState, PickupKind } from "../state/matchState.ts";
+import { ENCORE_PERKS, type EncorePerkId } from "../state/perks.ts";
 
 export interface RiffDebugSceneBridge {
   readonly state: MatchState;
@@ -26,6 +27,8 @@ export interface RiffDebugSceneBridge {
   clearEnemiesAndBullets(): void;
   setPaused(paused: boolean): void;
   openPerkPicker(): void;
+  setPerkEnabled(perkId: EncorePerkId, enabled: boolean): void;
+  setAllPerksEnabled(enabled: boolean): void;
   triggerGameOver(): void;
   restartMatch(): void;
 }
@@ -231,6 +234,27 @@ export function createRiffDebugHandle(bridge: RiffDebugSceneBridge): GameDebugHa
         },
       },
       {
+        kind: "checklist",
+        id: "perks",
+        label: "Encore Perks",
+        selectAllLabel: "Give All Perks",
+        clearAllLabel: "Clear",
+        selectAll: () => {
+          bridge.setAllPerksEnabled(true);
+        },
+        clearAll: () => {
+          bridge.setAllPerksEnabled(false);
+        },
+        items: ENCORE_PERKS.map((perk) => ({
+          id: `perk:${perk.id}`,
+          label: perk.title,
+          get: () => bridge.state.ownedPerks.has(perk.id),
+          set: (enabled: boolean) => {
+            bridge.setPerkEnabled(perk.id, enabled);
+          },
+        })),
+      },
+      {
         kind: "action",
         id: "spawnRusher",
         label: "Spawn Rusher",
@@ -395,6 +419,14 @@ export function createRiffDebugHandle(bridge: RiffDebugSceneBridge): GameDebugHa
       setBeatPhase: (phase: unknown) => {
         if (typeof phase === "number") {
           bridge.state.beatPhase = Math.max(0, Math.min(1, phase));
+        }
+      },
+      giveAllPerks: () => {
+        bridge.setAllPerksEnabled(true);
+      },
+      setPerk: (perkId: unknown, enabled: unknown) => {
+        if (typeof enabled === "boolean" && ENCORE_PERKS.some((perk) => perk.id === perkId)) {
+          bridge.setPerkEnabled(perkId as EncorePerkId, enabled);
         }
       },
     },

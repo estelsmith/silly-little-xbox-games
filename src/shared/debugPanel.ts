@@ -73,6 +73,10 @@ export class DebugPanel {
         this.refreshTimerId = null;
       }
       if (this.container) {
+        const active = document.activeElement;
+        if (active && this.containsTarget(active) && "blur" in active) {
+          (active as HTMLElement).blur();
+        }
         this.container.style.display = "none";
       }
     }
@@ -131,6 +135,17 @@ export class DebugPanel {
     panel.addEventListener("pointerup", stopPropagation);
     panel.addEventListener("click", stopPropagation);
     panel.addEventListener("contextmenu", stopPropagation);
+    // Never let clicking checkboxes, labels, or buttons steal keyboard focus from the game
+    panel.addEventListener("mousedown", (event: Event) => {
+      event.stopPropagation();
+      const target = event.target as { tagName?: string; type?: string } | null;
+      const isTextEntry =
+        target?.tagName?.toUpperCase() === "INPUT" &&
+        (target.type === "number" || target.type === "text");
+      if (!isTextEntry) {
+        event.preventDefault();
+      }
+    });
 
     const header = document.createElement("div");
     header.style.cssText =
@@ -146,7 +161,9 @@ export class DebugPanel {
     closeBtn.textContent = "×";
     closeBtn.style.cssText =
       "background: #1e293b; color: #cbd5e1; border: 1px solid #475569; border-radius: 4px; cursor: pointer; padding: 1px 7px; font-size: 14px;";
+    this.preventFocusSteal(closeBtn);
     closeBtn.addEventListener("click", () => {
+      closeBtn.blur();
       this.setOpen(false);
     });
     header.appendChild(closeBtn);
@@ -192,6 +209,13 @@ export class DebugPanel {
     }
   }
 
+  private preventFocusSteal(el: HTMLElement): void {
+    el.tabIndex = -1;
+    el.addEventListener("focus", () => {
+      el.blur();
+    });
+  }
+
   private buildControlRow(control: DebugControl): HTMLElement {
     const row = document.createElement("div");
     row.style.cssText = "display: flex; flex-direction: column; gap: 4px;";
@@ -206,8 +230,10 @@ export class DebugPanel {
       checkbox.type = "checkbox";
       checkbox.checked = control.get();
       checkbox.dataset["debugControlId"] = control.id;
+      this.preventFocusSteal(checkbox);
       checkbox.addEventListener("change", () => {
         control.set(checkbox.checked);
+        checkbox.blur();
         this.refreshState();
       });
       label.appendChild(span);
@@ -223,12 +249,95 @@ export class DebugPanel {
       button.dataset["debugControlId"] = control.id;
       button.style.cssText =
         "background: #1e293b; color: #f8fafc; border: 1px solid #475569; border-radius: 4px; padding: 5px 8px; cursor: pointer; text-align: left; font-family: inherit; font-size: 12px;";
+      this.preventFocusSteal(button);
       button.addEventListener("click", () => {
         control.run();
+        button.blur();
         this.syncControlInputs();
         this.refreshState();
       });
       row.appendChild(button);
+      return row;
+    }
+
+    if (control.kind === "checklist") {
+      const box = document.createElement("div");
+      box.style.cssText =
+        "display: flex; flex-direction: column; gap: 6px; padding: 7px; background: rgba(15, 23, 42, 0.85); border: 1px solid #334155; border-radius: 6px;";
+
+      const header = document.createElement("div");
+      header.style.cssText = "display: flex; align-items: center; justify-content: space-between;";
+      const title = document.createElement("span");
+      title.style.cssText = "font-weight: 700; color: #fde047; font-size: 12px;";
+      title.dataset["debugChecklistCount"] = control.id;
+      const selectedCount = control.items.filter((item) => item.get()).length;
+      title.textContent = `${control.label} (${String(selectedCount)}/${String(control.items.length)})`;
+      header.appendChild(title);
+      box.appendChild(header);
+
+      if (control.selectAll || control.clearAll) {
+        const btnBar = document.createElement("div");
+        btnBar.style.cssText = "display: flex; gap: 6px;";
+        if (control.selectAll) {
+          const allBtn = document.createElement("button");
+          allBtn.type = "button";
+          allBtn.textContent = control.selectAllLabel ?? "Select All";
+          allBtn.dataset["debugControlId"] = `${control.id}:all`;
+          allBtn.style.cssText =
+            "flex: 1; background: #1e293b; color: #f8fafc; border: 1px solid #475569; border-radius: 4px; padding: 4px 6px; cursor: pointer; font-family: inherit; font-size: 11px;";
+          this.preventFocusSteal(allBtn);
+          allBtn.addEventListener("click", () => {
+            control.selectAll?.();
+            allBtn.blur();
+            this.syncControlInputs();
+            this.refreshState();
+          });
+          btnBar.appendChild(allBtn);
+        }
+        if (control.clearAll) {
+          const clearBtn = document.createElement("button");
+          clearBtn.type = "button";
+          clearBtn.textContent = control.clearAllLabel ?? "Clear";
+          clearBtn.dataset["debugControlId"] = `${control.id}:clear`;
+          clearBtn.style.cssText =
+            "background: #0f172a; color: #cbd5e1; border: 1px solid #334155; border-radius: 4px; padding: 4px 8px; cursor: pointer; font-family: inherit; font-size: 11px;";
+          this.preventFocusSteal(clearBtn);
+          clearBtn.addEventListener("click", () => {
+            control.clearAll?.();
+            clearBtn.blur();
+            this.syncControlInputs();
+            this.refreshState();
+          });
+          btnBar.appendChild(clearBtn);
+        }
+        box.appendChild(btnBar);
+      }
+
+      const list = document.createElement("div");
+      list.style.cssText = "display: grid; grid-template-columns: 1fr; gap: 3px;";
+      for (const item of control.items) {
+        const itemLabel = document.createElement("label");
+        itemLabel.style.cssText =
+          "display: flex; align-items: center; justify-content: space-between; cursor: pointer; padding: 3px 6px; background: #1e293b; border-radius: 4px; font-size: 11px;";
+        const span = document.createElement("span");
+        span.textContent = item.label;
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.checked = item.get();
+        checkbox.dataset["debugControlId"] = item.id;
+        this.preventFocusSteal(checkbox);
+        checkbox.addEventListener("change", () => {
+          item.set(checkbox.checked);
+          checkbox.blur();
+          this.syncControlInputs();
+          this.refreshState();
+        });
+        itemLabel.appendChild(span);
+        itemLabel.appendChild(checkbox);
+        list.appendChild(itemLabel);
+      }
+      box.appendChild(list);
+      row.appendChild(box);
       return row;
     }
 
@@ -246,6 +355,12 @@ export class DebugPanel {
     input.dataset["debugControlId"] = control.id;
     input.style.cssText =
       "width: 68px; background: #0f172a; color: #f8fafc; border: 1px solid #475569; border-radius: 4px; padding: 2px 5px; font-family: inherit; font-size: 12px;";
+    input.addEventListener("keydown", (event: KeyboardEvent) => {
+      event.stopPropagation();
+      if (event.key === "Enter" || event.key === "Escape") {
+        input.blur();
+      }
+    });
     input.addEventListener("change", () => {
       const parsed = Number(input.value);
       if (!Number.isNaN(parsed)) {
@@ -254,6 +369,7 @@ export class DebugPanel {
         input.value = String(control.get());
         this.refreshState();
       }
+      input.blur();
     });
     header.appendChild(lbl);
     header.appendChild(input);
@@ -268,9 +384,11 @@ export class DebugPanel {
         btn.textContent = String(preset);
         btn.style.cssText =
           "background: #0f172a; color: #cbd5e1; border: 1px solid #334155; border-radius: 4px; padding: 2px 7px; cursor: pointer; font-family: inherit; font-size: 11px;";
+        this.preventFocusSteal(btn);
         btn.addEventListener("click", () => {
           control.set(preset);
           input.value = String(control.get());
+          btn.blur();
           this.refreshState();
         });
         presetBar.appendChild(btn);
@@ -287,6 +405,27 @@ export class DebugPanel {
       return;
     }
     for (const control of handle.controls) {
+      if (control.kind === "checklist") {
+        let selectedCount = 0;
+        for (const item of control.items) {
+          const checked = item.get();
+          if (checked) selectedCount += 1;
+          const el = this.controlsHost.querySelector<HTMLInputElement>(
+            `[data-debug-control-id="${item.id}"]`,
+          );
+          if (el) {
+            el.checked = checked;
+          }
+        }
+        const countEl = this.controlsHost.querySelector<HTMLSpanElement>(
+          `[data-debug-checklist-count="${control.id}"]`,
+        );
+        if (countEl) {
+          countEl.textContent = `${control.label} (${String(selectedCount)}/${String(control.items.length)})`;
+        }
+        continue;
+      }
+
       const el = this.controlsHost.querySelector<HTMLInputElement>(
         `[data-debug-control-id="${control.id}"]`,
       );

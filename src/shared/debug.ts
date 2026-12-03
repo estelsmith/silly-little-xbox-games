@@ -25,7 +25,26 @@ interface DebugNumberControl {
   set(value: number): void;
 }
 
-export type DebugControl = DebugToggleControl | DebugActionControl | DebugNumberControl;
+interface DebugChecklistItem {
+  readonly id: string;
+  readonly label: string;
+  get(): boolean;
+  set(value: boolean): void;
+}
+
+interface DebugChecklistControl {
+  readonly kind: "checklist";
+  readonly id: string;
+  readonly label: string;
+  readonly items: readonly DebugChecklistItem[];
+  readonly selectAllLabel?: string;
+  readonly clearAllLabel?: string;
+  selectAll?(): void;
+  clearAll?(): void;
+}
+
+export type DebugControl =
+  DebugToggleControl | DebugActionControl | DebugNumberControl | DebugChecklistControl;
 
 export interface GameDebugHandle {
   readonly gameId: string;
@@ -79,6 +98,15 @@ export class DebugRegistry {
 
     const control = handle.controls.find((c) => c.id === controlId);
     if (!control) {
+      for (const candidate of handle.controls) {
+        if (candidate.kind !== "checklist") continue;
+        const item = candidate.items.find((entry) => entry.id === controlId);
+        if (item) {
+          const next = typeof value === "boolean" ? value : !item.get();
+          item.set(next);
+          return true;
+        }
+      }
       return false;
     }
 
@@ -97,6 +125,26 @@ export class DebugRegistry {
         }
         const clamped = Math.max(control.min, Math.min(control.max, value));
         control.set(clamped);
+        return true;
+      }
+      case "checklist": {
+        if (value === false) {
+          if (control.clearAll) {
+            control.clearAll();
+          } else {
+            for (const item of control.items) {
+              item.set(false);
+            }
+          }
+          return true;
+        }
+        if (control.selectAll) {
+          control.selectAll();
+        } else {
+          for (const item of control.items) {
+            item.set(true);
+          }
+        }
         return true;
       }
     }

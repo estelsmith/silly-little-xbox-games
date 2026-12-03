@@ -225,15 +225,24 @@ export class WeaponComponent extends Component {
   }
 
   applyExtendedMagPerk(): void {
-    this.magMultiplier = 1.35;
-    this.wideReloadWindow = true;
+    this.setExtendedMagPerk(true);
+  }
+
+  setExtendedMagPerk(enabled: boolean): void {
+    this.magMultiplier = enabled ? 1.35 : 1;
+    this.wideReloadWindow = enabled;
     for (const id of ALL_WEAPON_IDS) {
-      this.ammoByWeapon[id] = this.maxAmmoFor(id);
+      const cap = this.maxAmmoFor(id);
+      this.ammoByWeapon[id] = enabled ? cap : Math.min(this.ammoByWeapon[id], cap);
     }
   }
 
   applySteadyHandsPerk(): void {
-    this.recoilMultiplier = STEADY_HANDS_RECOIL_MULT;
+    this.setSteadyHandsPerk(true);
+  }
+
+  setSteadyHandsPerk(enabled: boolean): void {
+    this.recoilMultiplier = enabled ? STEADY_HANDS_RECOIL_MULT : 1;
   }
 
   startDash(dirX: number, dirY: number): boolean {

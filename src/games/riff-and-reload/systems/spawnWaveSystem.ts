@@ -16,7 +16,10 @@ import {
 } from "../config.ts";
 import { createPyroBarrelEntity } from "../entities/arenaPropEntity.ts";
 import { createEnemyEntity } from "../entities/enemyEntity.ts";
-import { createFloatingTextEntity } from "../entities/floatingTextEntity.ts";
+import {
+  createFloatingTextEntity,
+  createWeaponFloatingTextEntity,
+} from "../entities/floatingTextEntity.ts";
 import { createSpawnTelegraphEntity } from "../entities/spawnTelegraphEntity.ts";
 import { buildWaveRoster, pickEdgeSpawnPoint, type MatchState } from "../state/matchState.ts";
 import { ENCORE_PERKS } from "../state/perks.ts";
@@ -213,9 +216,10 @@ export class SpawnWaveSystem extends System {
       const stats = WEAPON_STATS[id];
       if (wave >= stats.unlockWave && weapon.unlockWeapon(id) && announce && id !== "pistol") {
         this.scene.add(
-          createFloatingTextEntity(
+          createWeaponFloatingTextEntity(
             ARENA_WIDTH / 2,
             ARENA_HEIGHT / 2 - 115,
+            id,
             `NEW WEAPON: ${stats.name}`,
             stats.colorHex,
             22,

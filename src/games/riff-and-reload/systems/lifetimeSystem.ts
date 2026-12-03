@@ -173,7 +173,13 @@ export class LifetimeSystem extends System {
       const comp = entity.get(FloatingTextComponent);
       comp.remainingSec -= dtSec;
       entity.pos.y -= comp.riseSpeedPxPerSec * dtSec;
-      entity.graphics.opacity = Math.max(0, comp.remainingSec / comp.totalSec);
+      const opacity = Math.max(0, comp.remainingSec / comp.totalSec);
+      entity.graphics.opacity = opacity;
+      for (const child of entity.children) {
+        if (child instanceof Actor) {
+          child.graphics.opacity = opacity;
+        }
+      }
       if (comp.remainingSec <= 0) {
         entity.kill();
       }

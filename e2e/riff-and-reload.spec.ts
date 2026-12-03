@@ -139,8 +139,50 @@ test.describe("Riff & Reload Visual Regression", () => {
     await waitForAnimationFrames(page, 3);
     await expect(page).toHaveScreenshot("02-riff-debug-panel.png");
 
+    // Clicking a debug checkbox or perk toggle must never steal keyboard focus (Space must not re-toggle it)
+    const godModeCheckbox = page.locator('#game-debug-panel [data-debug-control-id="godMode"]');
+    await godModeCheckbox.click();
+    const afterGodClick = await page.evaluate(() => {
+      const panel = document.getElementById("game-debug-panel");
+      return {
+        isGodMode: window.__GAME_DEBUG__?.getState()?.isGodMode ?? false,
+        panelHasFocus: panel !== null && panel.contains(document.activeElement),
+      };
+    });
+    expect(afterGodClick.isGodMode).toBe(true);
+    expect(afterGodClick.panelHasFocus).toBe(false);
+
+    await page.keyboard.press("Space");
+    const afterSpaceKey = await page.evaluate(
+      () => window.__GAME_DEBUG__?.getState()?.isGodMode ?? false,
+    );
+    expect(afterSpaceKey).toBe(true);
+    await godModeCheckbox.click();
+
+    // Verify debug panel perk checklist: toggle individual perk, Give All Perks, then Clear
+    const steadyHandsBox = page.locator(
+      '#game-debug-panel [data-debug-control-id="perk:steady_hands"]',
+    );
+    await steadyHandsBox.click();
+    expect(await page.evaluate(() => window.__GAME_DEBUG__?.getState()?.ownedPerks ?? [])).toEqual([
+      "steady_hands",
+    ]);
+
+    await page.locator('#game-debug-panel [data-debug-control-id="perks:all"]').click();
+    expect(
+      await page.evaluate(() => (window.__GAME_DEBUG__?.getState()?.ownedPerks as string[]).length),
+    ).toBe(9);
+
+    await page.locator('#game-debug-panel [data-debug-control-id="perks:clear"]').click();
+    expect(await page.evaluate(() => window.__GAME_DEBUG__?.getState()?.ownedPerks ?? [])).toEqual(
+      [],
+    );
+
     await page.evaluate(() => {
-      window.__GAME_DEBUG__?.setPanelOpen(false);
+      const dbg = window.__GAME_DEBUG__;
+      dbg?.invoke("hp", 15);
+      dbg?.invoke("grenades", 1);
+      dbg?.setPanelOpen(false);
     });
     await waitForAnimationFrames(page, 2);
 
