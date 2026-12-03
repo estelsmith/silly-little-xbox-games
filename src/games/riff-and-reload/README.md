@@ -52,7 +52,7 @@ Every weapon uses a finite magazine. Reloading starts automatically when empty o
 - **Metal Intensity Bar (Top-Center):** Rises from shooting, kills, grenades, Perfect Reloads, and active threats; decays smoothly toward an activity floor during lulls.
   - Reaching **`>= 85%`** activates **OVERDRIVE SHRED**: glowing crimson player aura & stage border, `+25%` fire rate, `+20%` bullet damage, `+1` bullet pierce, and `2×` combo multiplier (capped at `8×`).
 - **Amp Shockwave Charge Bar (Purple bar under Intensity):** Fills steadily from kills and Perfect Reloads (does not decay over time).
-  - When full (`AMP BLAST READY!`), pressing **`RB` / `A` / `F`** unleashes a `260 px` shockwave that **vaporizes all enemy projectiles**, deals `75` damage, and knocks back all enemies in range. (Kills from the shockwave itself do not self-refill the bar.)
+  - When full (the purple bar pulses with a bright glow), pressing **`RB` / `A` / `F`** unleashes a `260 px` shockwave that **vaporizes all enemy projectiles**, deals `75` damage, and knocks back all enemies in range. (Kills from the shockwave itself do not self-refill the bar.)
 
 ### 4. Soft On-Beat Rhythm Sync
 

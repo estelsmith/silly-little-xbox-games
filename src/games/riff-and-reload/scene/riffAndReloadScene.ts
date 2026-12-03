@@ -632,7 +632,7 @@ export class RiffAndReloadScene extends Scene {
     if (this.player && this.hud) {
       const health = this.player.get(HealthComponent);
       const weapon = this.player.get(WeaponComponent);
-      this.hud.sync(health.hp, health.maxHp, weapon, this.state);
+      this.hud.sync(health.hp, health.maxHp, weapon, this.state, elapsedMs / 1000);
     }
   }
 }

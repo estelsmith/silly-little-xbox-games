@@ -140,15 +140,15 @@ describe("Xbox brand artwork & loading screen", () => {
     expect(clampProgress(Number.POSITIVE_INFINITY)).toBe(0);
   });
 
-  it("paces display progress smoothly across the 5s minimum duration without exceeding actual progress", () => {
-    expect(DEFAULT_MIN_LOADING_MS).toBe(5_000);
-    expect(computeDisplayProgress(1, 0, 5)).toBe(0);
-    const midProgress = computeDisplayProgress(1, 2.5, 5);
+  it("paces display progress smoothly across the 2.5s minimum duration without exceeding actual progress", () => {
+    expect(DEFAULT_MIN_LOADING_MS).toBe(2_500);
+    expect(computeDisplayProgress(1, 0, 2.5)).toBe(0);
+    const midProgress = computeDisplayProgress(1, 1.25, 2.5);
     expect(midProgress).toBeGreaterThan(0.4);
     expect(midProgress).toBeLessThan(0.8);
     // Never exceeds actual loaded progress even if elapsed time is further along
-    expect(computeDisplayProgress(0.25, 4.5, 5)).toBe(0.25);
-    expect(computeDisplayProgress(1, 5, 5)).toBe(1);
+    expect(computeDisplayProgress(0.25, 2.25, 2.5)).toBe(0.25);
+    expect(computeDisplayProgress(1, 2.5, 2.5)).toBe(1);
     expect(computeDisplayProgress(0.8, 0, 0)).toBe(0.8);
   });
 
@@ -172,19 +172,19 @@ describe("Xbox brand artwork & loading screen", () => {
   it("renders XboxLoader across 0%, 50%, and 100% progress and marks canvas dirty on update", async () => {
     const ctx = createMockContext2D();
     const { engine } = createFakeEngine();
-    const loader = new XboxLoader([], 5_000);
+    const loader = new XboxLoader([], 2_500);
     loader.onInitialize(engine);
     await loader.onBeforeLoad();
 
     expect(loader.displayProgress).toBe(0);
 
     const flagDirtySpy = vi.spyOn(loader.canvas, "flagDirty");
-    loader.onUpdate(engine, 2_500);
+    loader.onUpdate(engine, 1_250);
     expect(flagDirtySpy).toHaveBeenCalledOnce();
     expect(loader.displayProgress).toBeGreaterThan(0.4);
     expect(loader.displayProgress).toBeLessThan(1);
 
-    loader.onUpdate(engine, 2_500);
+    loader.onUpdate(engine, 1_250);
     expect(loader.displayProgress).toBe(1);
 
     expect(() => {
@@ -198,7 +198,7 @@ describe("Xbox brand artwork & loading screen", () => {
   it("enforces the minimum loading duration in onAfterLoad", async () => {
     vi.useFakeTimers();
     try {
-      const loader = new XboxLoader([], 5_000);
+      const loader = new XboxLoader([], 2_500);
       await loader.onBeforeLoad();
 
       let finished = false;
@@ -206,7 +206,7 @@ describe("Xbox brand artwork & loading screen", () => {
         finished = true;
       });
 
-      await vi.advanceTimersByTimeAsync(4_900);
+      await vi.advanceTimersByTimeAsync(2_400);
       expect(finished).toBe(false);
 
       await vi.advanceTimersByTimeAsync(300);

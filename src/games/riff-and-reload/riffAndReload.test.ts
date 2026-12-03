@@ -1460,12 +1460,33 @@ describe("Riff & Reload ECS Systems", () => {
     expect(weaponIcon?.graphics.current).toBe(getWeaponIconGraphic("assault_rifle", "jammed"));
     expect(ammoStatus?.text).toBe("JAMMED");
 
-    // Amp Blast ready status badge shows cleanly without button hints
+    // Amp Blast ready pulses the amp bar & outer glow halo with no ready text hint
+    const ampGlow = hudScene.actors.find((actor) => actor.name === "hud-amp-glow");
+    const ampBg = hudScene.actors.find((actor) => actor.name === "hud-amp-bg");
+    expect(ampGlow?.graphics.isVisible).toBe(false);
+
     state.overdriveCharge = 1;
-    hud.sync(100, 100, weapon, state);
-    const ampBadge = hudScene.actors.find(
-      (actor): actor is Label => actor instanceof Label && actor.text.includes("AMP BLAST READY"),
-    );
-    expect(ampBadge?.text).toBe("AMP BLAST READY!");
+    hud.sync(100, 100, weapon, state, 0);
+    expect(ampGlow?.graphics.isVisible).toBe(true);
+    const peakOpacity = ampGlow?.graphics.opacity ?? 0;
+    const peakScaleY = ampBg?.scale.y ?? 1;
+    expect(peakOpacity).toBeGreaterThan(0.8);
+    expect(peakScaleY).toBeGreaterThan(1.1);
+    expect(
+      hudScene.actors.some(
+        (actor): actor is Label => actor instanceof Label && actor.text.includes("AMP BLAST READY"),
+      ),
+    ).toBe(false);
+
+    // Advancing time pulses the glow opacity & bar scale down and back up
+    hud.sync(100, 100, weapon, state, 0.21);
+    expect(ampGlow?.graphics.opacity ?? 1).toBeLessThan(peakOpacity);
+    expect(ampBg?.scale.y ?? 2).toBeLessThan(peakScaleY);
+
+    // Spending the Amp Blast stops pulsing and hides the glow halo
+    state.consumeAmpBlast();
+    hud.sync(100, 100, weapon, state, 0.016);
+    expect(ampGlow?.graphics.isVisible).toBe(false);
+    expect(ampBg?.scale.y).toBe(1);
   });
 });

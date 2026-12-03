@@ -82,7 +82,33 @@ const COLOR_INTENSITY_MID = Color.fromHex("#f97316");
 const COLOR_INTENSITY_HIGH = Color.fromHex("#ef4444");
 const COLOR_INTENSITY_OVERDRIVE = Color.fromHex("#fde047");
 const COLOR_AMP_CHARGING = Color.fromHex("#a855f7");
-const COLOR_AMP_READY = Color.fromHex("#e879f9");
+const COLOR_AMP_GLOW = Color.fromRGB(232, 121, 249, 0.55);
+const AMP_PULSE_HZ = 2.4;
+const AMP_PULSE_STEPS = 12;
+const AMP_READY_FILL_COLORS: readonly Color[] = Array.from(
+  { length: AMP_PULSE_STEPS + 1 },
+  (_, i) => {
+    const t = i / AMP_PULSE_STEPS;
+    return Color.fromRGB(
+      Math.round(217 + t * 38),
+      Math.round(70 + t * 174),
+      Math.round(239 + t * 16),
+      1,
+    );
+  },
+);
+const AMP_READY_BORDER_COLORS: readonly Color[] = Array.from(
+  { length: AMP_PULSE_STEPS + 1 },
+  (_, i) => {
+    const t = i / AMP_PULSE_STEPS;
+    return Color.fromRGB(
+      Math.round(232 + t * 23),
+      Math.round(121 + t * 134),
+      Math.round(249 + t * 6),
+      1,
+    );
+  },
+);
 const COLOR_BOSS_FILL = Color.fromHex("#dc2626");
 const COLOR_BOSS_STROKE = Color.fromHex("#facc15");
 const COLOR_SCORE = Color.fromHex("#fde047");
@@ -148,7 +174,7 @@ const PAUSE_GUIDE_TIPS: readonly {
   },
   {
     title: "OVERDRIVE & AMP SHOCKWAVE",
-    color: COLOR_AMP_READY,
+    color: AMP_READY_BORDER_COLORS[0] ?? COLOR_AMP_CHARGING,
     line1: "High aggression triggers Overdrive (+25% fire rate).",
     line2: "Full purple bar: RB / F clears bullets & blasts foes.",
   },
@@ -207,6 +233,10 @@ export class ArenaHud {
   private readonly ownedPerkIcons: Actor[] = [];
   private readonly waveLabel: Label;
   private readonly intensityFill: Rectangle;
+  private readonly ampGlowActor: Actor;
+  private readonly ampBgActor: Actor;
+  private readonly ampBgBox: Rectangle;
+  private readonly ampFillActor: Actor;
   private readonly ampFill: Rectangle;
   private readonly statusBadge: Label;
   private readonly scoreLabel: Label;
@@ -260,7 +290,9 @@ export class ArenaHud {
   private lastIntensityWidth = -1;
   private lastIntensityColor: Color | null = null;
   private lastAmpWidth = -1;
-  private lastAmpColor: Color | null = null;
+  private lastAmpReady = false;
+  private lastAmpPulseStep = -1;
+  private ampPulsePhase = 0;
   private lastStatusBadge = "";
   private lastBossVisible = false;
   private lastBossWidth = -1;
@@ -439,36 +471,54 @@ export class ArenaHud {
     intensityActor.graphics.use(this.intensityFill);
     scene.add(intensityActor);
 
-    // Amp Shockwave Charge Bar
-    const ampBg = new Actor({
+    // Amp Shockwave Charge Bar (pulses with glow halo when fully charged)
+    this.ampGlowActor = new Actor({
+      name: "hud-amp-glow",
+      pos: vec(ARENA_WIDTH / 2, 58),
+      width: AMP_BAR_WIDTH + 10,
+      height: AMP_BAR_HEIGHT + 8,
+      z: 49,
+    });
+    this.ampGlowActor.graphics.use(
+      new Rectangle({
+        width: AMP_BAR_WIDTH + 10,
+        height: AMP_BAR_HEIGHT + 8,
+        color: COLOR_AMP_GLOW,
+      }),
+    );
+    this.ampGlowActor.graphics.isVisible = false;
+    scene.add(this.ampGlowActor);
+
+    this.ampBgBox = new Rectangle({
+      width: AMP_BAR_WIDTH,
+      height: AMP_BAR_HEIGHT,
+      color: COLOR_INTENSITY_BG,
+      strokeColor: COLOR_BAR_BORDER,
+      lineWidth: 1,
+    });
+    this.ampBgActor = new Actor({
+      name: "hud-amp-bg",
       pos: vec(ARENA_WIDTH / 2, 58),
       width: AMP_BAR_WIDTH,
       height: AMP_BAR_HEIGHT,
       z: 50,
     });
-    ampBg.graphics.use(
-      new Rectangle({
-        width: AMP_BAR_WIDTH,
-        height: AMP_BAR_HEIGHT,
-        color: COLOR_INTENSITY_BG,
-        strokeColor: COLOR_BAR_BORDER,
-        lineWidth: 1,
-      }),
-    );
-    scene.add(ampBg);
+    this.ampBgActor.graphics.use(this.ampBgBox);
+    scene.add(this.ampBgActor);
 
     this.ampFill = new Rectangle({
       width: 2,
       height: AMP_BAR_HEIGHT - 2,
       color: COLOR_AMP_CHARGING,
     });
-    const ampActor = new Actor({
+    this.ampFillActor = new Actor({
+      name: "hud-amp-fill",
       pos: vec(ARENA_WIDTH / 2 - AMP_BAR_WIDTH / 2, 58),
       anchor: vec(0, 0.5),
       z: 51,
     });
-    ampActor.graphics.use(this.ampFill);
-    scene.add(ampActor);
+    this.ampFillActor.graphics.use(this.ampFill);
+    scene.add(this.ampFillActor);
 
     this.statusBadge = createUiLabel({
       text: "",
@@ -476,7 +526,7 @@ export class ArenaHud {
       z: 51,
       size: 14,
       bold: true,
-      color: COLOR_AMP_READY,
+      color: COLOR_SCORE,
       textAlign: TextAlign.Center,
       baseAlign: BaseAlign.Middle,
     });
@@ -991,7 +1041,9 @@ export class ArenaHud {
     this.lastIntensityWidth = -1;
     this.lastIntensityColor = null;
     this.lastAmpWidth = -1;
-    this.lastAmpColor = null;
+    this.lastAmpReady = false;
+    this.lastAmpPulseStep = -1;
+    this.ampPulsePhase = 0;
     this.lastStatusBadge = "__reset__";
     this.lastBossVisible = false;
     this.lastBossWidth = -1;
@@ -1009,6 +1061,14 @@ export class ArenaHud {
     this.comboTimerBgActor.graphics.isVisible = false;
     this.comboTimerFillActor.graphics.isVisible = false;
     this.comboBadgeActor.scale.setTo(1, 1);
+
+    this.ampGlowActor.graphics.isVisible = false;
+    this.ampGlowActor.scale.setTo(1, 1);
+    this.ampBgActor.scale.setTo(1, 1);
+    this.ampFillActor.scale.setTo(1, 1);
+    this.ampBgBox.strokeColor = COLOR_BAR_BORDER;
+    this.ampBgBox.lineWidth = 1;
+    this.ampFill.color = COLOR_AMP_CHARGING;
 
     this.bossBarBg.graphics.isVisible = false;
     this.bossBarFillActor.graphics.isVisible = false;
@@ -1034,7 +1094,7 @@ export class ArenaHud {
     }
   }
 
-  sync(hp: number, maxHp: number, weapon: WeaponComponent, state: MatchState): void {
+  sync(hp: number, maxHp: number, weapon: WeaponComponent, state: MatchState, dtSec = 0): void {
     const safeMaxHp = Math.max(1, maxHp);
     const ratio = Math.max(0, Math.min(1, hp / safeMaxHp));
     const hpWidth = Math.max(1, Math.round(HP_BAR_WIDTH * ratio));
@@ -1248,25 +1308,52 @@ export class ArenaHud {
     }
 
     const ampWidth = Math.max(2, Math.round(AMP_BAR_WIDTH * state.overdriveCharge));
-    const ampColor = state.isAmpBlastReady ? COLOR_AMP_READY : COLOR_AMP_CHARGING;
     if (ampWidth !== this.lastAmpWidth) {
       this.lastAmpWidth = ampWidth;
       this.ampFill.width = ampWidth;
     }
-    if (ampColor !== this.lastAmpColor) {
-      this.lastAmpColor = ampColor;
-      this.ampFill.color = ampColor;
+
+    const ampReady = state.isAmpBlastReady;
+    if (ampReady) {
+      if (!this.lastAmpReady) {
+        this.lastAmpReady = true;
+        this.ampPulsePhase = 0;
+        this.ampGlowActor.graphics.isVisible = true;
+        this.ampBgBox.lineWidth = 2;
+      } else if (!state.isSimulationHalted && dtSec > 0) {
+        this.ampPulsePhase = (this.ampPulsePhase + dtSec * AMP_PULSE_HZ) % 1;
+      }
+      const pulse = 0.5 + 0.5 * Math.cos(this.ampPulsePhase * Math.PI * 2);
+      const pulseStep = Math.round(pulse * AMP_PULSE_STEPS);
+      if (pulseStep !== this.lastAmpPulseStep) {
+        this.lastAmpPulseStep = pulseStep;
+        const norm = pulseStep / AMP_PULSE_STEPS;
+        this.ampFill.color = AMP_READY_FILL_COLORS[pulseStep] ?? COLOR_AMP_CHARGING;
+        this.ampBgBox.strokeColor = AMP_READY_BORDER_COLORS[pulseStep] ?? COLOR_BAR_BORDER;
+        this.ampGlowActor.graphics.opacity = 0.22 + norm * 0.78;
+        this.ampGlowActor.scale.setTo(1 + norm * 0.05, 1 + norm * 0.45);
+        const barScaleY = 1 + norm * 0.3;
+        this.ampBgActor.scale.setTo(1, barScaleY);
+        this.ampFillActor.scale.setTo(1, barScaleY);
+      }
+    } else if (this.lastAmpReady || this.lastAmpPulseStep !== -1) {
+      this.lastAmpReady = false;
+      this.lastAmpPulseStep = -1;
+      this.ampPulsePhase = 0;
+      this.ampGlowActor.graphics.isVisible = false;
+      this.ampGlowActor.scale.setTo(1, 1);
+      this.ampBgActor.scale.setTo(1, 1);
+      this.ampFillActor.scale.setTo(1, 1);
+      this.ampBgBox.strokeColor = COLOR_BAR_BORDER;
+      this.ampBgBox.lineWidth = 1;
+      this.ampFill.color = COLOR_AMP_CHARGING;
     }
 
-    const badgeText = state.isAmpBlastReady
-      ? "AMP BLAST READY!"
-      : state.isOverdrive
-        ? "OVERDRIVE SHRED!"
-        : "";
+    const badgeText = state.isOverdrive ? "OVERDRIVE SHRED!" : "";
     if (badgeText !== this.lastStatusBadge) {
       this.lastStatusBadge = badgeText;
       this.statusBadge.text = badgeText;
-      this.statusBadge.color = state.isAmpBlastReady ? COLOR_AMP_READY : COLOR_SCORE;
+      this.statusBadge.color = COLOR_SCORE;
     }
 
     // Boss HP Bar sync

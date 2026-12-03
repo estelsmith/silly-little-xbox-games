@@ -10,7 +10,7 @@ import {
 
 const DEFAULT_WIDTH = 1280;
 const DEFAULT_HEIGHT = 720;
-export const DEFAULT_MIN_LOADING_MS = 5_000;
+export const DEFAULT_MIN_LOADING_MS = 2_500;
 const COMPLETE_HOLD_MS = 160;
 
 export function clampProgress(progress: number): number {

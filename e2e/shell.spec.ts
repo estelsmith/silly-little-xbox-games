@@ -41,7 +41,7 @@ test.describe("Shell: Splash, Launcher & Game Switching", () => {
     }
 
     await waitForScene(page, "splash");
-    expect(Date.now() - loadStartedAt).toBeGreaterThanOrEqual(4_800);
+    expect(Date.now() - loadStartedAt).toBeGreaterThanOrEqual(2_300);
     errors.assertNoErrors();
   });
 
