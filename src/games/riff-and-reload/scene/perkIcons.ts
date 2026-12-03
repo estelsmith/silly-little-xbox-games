@@ -183,6 +183,34 @@ function drawPerkGlyph(
       ctx.stroke();
       break;
     }
+
+    case "steady_hands": {
+      // Stabilized precision reticle (ring + 4 inward crosshair ticks + center pip)
+      ctx.strokeStyle = accentHex;
+      ctx.lineWidth = 2.0 * s;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 6.2 * s, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.strokeStyle = "#ccfbf1";
+      ctx.lineWidth = 1.9 * s;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy - 8.6 * s);
+      ctx.lineTo(cx, cy - 3.8 * s);
+      ctx.moveTo(cx, cy + 3.8 * s);
+      ctx.lineTo(cx, cy + 8.6 * s);
+      ctx.moveTo(cx - 8.6 * s, cy);
+      ctx.lineTo(cx - 3.8 * s, cy);
+      ctx.moveTo(cx + 3.8 * s, cy);
+      ctx.lineTo(cx + 8.6 * s, cy);
+      ctx.stroke();
+
+      ctx.fillStyle = accentHex;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 1.9 * s, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
   }
 
   ctx.restore();

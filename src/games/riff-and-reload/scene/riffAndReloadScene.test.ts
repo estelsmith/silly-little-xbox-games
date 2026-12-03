@@ -117,6 +117,8 @@ describe("RiffAndReloadScene, DebugHandle, and Overlays", () => {
     actions?.["spawnPickup"]?.("health");
     actions?.["spawnGrenade"]?.(450, 360, 0.2);
     actions?.["spawnGrenade"]?.();
+    actions?.["setWeapon"]?.("assault_rifle");
+    expect(debug.getState()?.["weapon"]).toBe("assault_rifle");
     actions?.["setWeapon"]?.("railgun");
     actions?.["setPlayerPos"]?.(640, 360);
     actions?.["setAimTarget"]?.(800, 360);
@@ -153,16 +155,21 @@ describe("RiffAndReloadScene, DebugHandle, and Overlays", () => {
     debug.invoke("togglePause");
     expect(debug.getState()?.["isPaused"]).toBe(false);
 
-    // Open Encore Perk Picker, navigate, and select a perk
-    debug.invoke("openPerkPicker");
-    expect(debug.getState()?.["isChoosingPerk"]).toBe(true);
-    input.setJustPressed({ right: true });
-    scene.onPreUpdate(fakeEngine, 16);
-    input.setJustPressed({ confirm: true });
-    scene.onPreUpdate(fakeEngine, 16);
-    expect(debug.getState()?.["isChoosingPerk"]).toBe(false);
-    expect((debug.getState()?.["ownedPerks"] as string[]).length).toBe(1);
-    input.setJustPressed({});
+    // Open Encore Perk Picker, navigate, and select all perks (verifying steady_hands & every perk branch)
+    for (let i = 0; i < ENCORE_PERKS.length; i += 1) {
+      debug.invoke("openPerkPicker");
+      expect(debug.getState()?.["isChoosingPerk"]).toBe(true);
+      if (i === 0) {
+        input.setJustPressed({ right: true });
+        scene.onPreUpdate(fakeEngine, 16);
+      }
+      input.setJustPressed({ confirm: true });
+      scene.onPreUpdate(fakeEngine, 16);
+      expect(debug.getState()?.["isChoosingPerk"]).toBe(false);
+      input.setJustPressed({});
+    }
+    expect((debug.getState()?.["ownedPerks"] as string[]).length).toBe(ENCORE_PERKS.length);
+    expect(debug.getState()?.["ownedPerks"]).toContain("steady_hands");
 
     // Trigger Game Over and Retry via resetMatch (reusing persistent static HUD actors)
     const aliveCountBeforeRetry = scene.actors.filter((a) => !a.isKilled).length;

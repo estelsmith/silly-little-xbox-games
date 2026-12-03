@@ -31,6 +31,7 @@ export const ACTIVE_RELOAD_SWEET_START = 0.52;
 export const ACTIVE_RELOAD_SWEET_END = 0.72;
 export const ACTIVE_RELOAD_JAM_PENALTY_SEC = 0.35;
 export const AMPED_DAMAGE_MULT = 1.35;
+export const STEADY_HANDS_RECOIL_MULT = 0.5;
 
 export const BEAT_DAMAGE_MULT = 1.15;
 export const BEAT_INTENSITY_BONUS = 0.04;
@@ -89,9 +90,15 @@ export const PYRO_BARREL_SLOTS: readonly { readonly x: number; readonly y: numbe
   { x: 1065, y: 360 },
 ];
 
-export type WeaponId = "pistol" | "shotgun" | "smg" | "railgun";
+export type WeaponId = "pistol" | "shotgun" | "smg" | "assault_rifle" | "railgun";
 
-export const ALL_WEAPON_IDS: readonly WeaponId[] = ["pistol", "shotgun", "smg", "railgun"];
+export const ALL_WEAPON_IDS: readonly WeaponId[] = [
+  "pistol",
+  "shotgun",
+  "smg",
+  "assault_rifle",
+  "railgun",
+];
 
 export interface WeaponStats {
   readonly id: WeaponId;
@@ -179,6 +186,27 @@ export const WEAPON_STATS: Readonly<Record<WeaponId, WeaponStats>> = {
     unlockWave: 3,
     colorHex: "#38bdf8",
   },
+  assault_rifle: {
+    id: "assault_rifle",
+    name: "ASSAULT RIFLE",
+    magSize: 20,
+    fireCooldownSec: 0.17,
+    bulletSpeed: 980,
+    damage: 26,
+    pellets: 1,
+    baseSpreadRad: 0.01,
+    maxRecoilSpreadRad: 0.11,
+    recoilPerShot: 0.2,
+    recoilRecoveryPerSec: 1.15,
+    reloadDurationSec: 1.2,
+    pierce: 0,
+    knockback: 145,
+    shakeIntensity: 3.2,
+    shakeDurationMs: 65,
+    autoFire: true,
+    unlockWave: 4,
+    colorHex: "#4ade80",
+  },
   railgun: {
     id: "railgun",
     name: "AMP RAILGUN",
@@ -197,7 +225,7 @@ export const WEAPON_STATS: Readonly<Record<WeaponId, WeaponStats>> = {
     shakeIntensity: 8.5,
     shakeDurationMs: 140,
     autoFire: false,
-    unlockWave: 4,
+    unlockWave: 5,
     colorHex: "#f43f5e",
   },
 };

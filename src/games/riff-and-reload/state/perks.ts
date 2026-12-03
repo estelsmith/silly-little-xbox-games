@@ -6,7 +6,8 @@ export type EncorePerkId =
   | "overclocked_mag"
   | "mega_blast"
   | "amp_surge"
-  | "heavy_metal_jacket";
+  | "heavy_metal_jacket"
+  | "steady_hands";
 
 export interface EncorePerkDefinition {
   readonly id: EncorePerkId;
@@ -63,6 +64,12 @@ const ENCORE_PERKS_BY_ID: Readonly<Record<EncorePerkId, EncorePerkDefinition>> =
     title: "METAL JACKET",
     subtitle: "+25 Max HP & heal +35 HP now",
     accentHex: "#10b981",
+  },
+  steady_hands: {
+    id: "steady_hands",
+    title: "STEADY HANDS",
+    subtitle: "-50% weapon recoil & tighter spread",
+    accentHex: "#2dd4bf",
   },
 };
 

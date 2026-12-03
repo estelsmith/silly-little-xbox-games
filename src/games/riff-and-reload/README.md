@@ -34,8 +34,9 @@ Every weapon uses a finite magazine. Reloading starts automatically when empty o
 | :-------------------- | :---------------- | :-: | :--------------- | :------------: | :--------------------------------------------------- |
 | **Heavy Pistol**      | Wave 1            | 12  | Semi-auto        |       25       | Accurate opener, low recoil                          |
 | **Sawed-Off Shotgun** | Wave 2 (or crate) |  4  | Semi-auto        | 18 × 5 pellets | Heavy close-range burst & knockback                  |
-| **Auto-Riff SMG**     | Wave 3 (or crate) | 28  | Full-auto (hold) |       14       | Rapid crowd shredder                                 |
-| **Amp Railgun**       | Wave 4 (or crate) |  5  | Semi-auto        |       72       | High-velocity bolt, pierces 4 foes & frontal shields |
+| **Auto-Riff SMG**     | Wave 3 (or crate) | 28  | Full-auto (hold) |       14       | Rapid crowd shredder with heavy sustained recoil     |
+| **Assault Rifle**     | Wave 4 (or crate) | 20  | Full-auto (hold) |       26       | Controlled full-auto (~½ SMG fire rate, low recoil)  |
+| **Amp Railgun**       | Wave 5 (or crate) |  5  | Semi-auto        |       72       | High-velocity bolt, pierces 4 foes & frontal shields |
 
 - **Active Reload Bar:** While reloading, a progress bar appears below the player with a golden **Sweet Spot** (`52%–72%`, widened by the _Extended Mag_ perk).
   - **Perfect Reload:** Pressing **`X` / `R`** inside the sweet spot refills the magazine immediately, grants `+0.20` Intensity + `+15%` Amp Charge, and turns the entire magazine into **Amped Power-Chord Rounds** (`+35%` damage, `+1` pierce, bypasses Shielded Roadies).
@@ -72,7 +73,7 @@ Every weapon uses a finite magazine. Reloading starts automatically when empty o
 
 ## Encore Upgrade Perks
 
-After clearing every 2nd wave (Waves 2, 4, 6, …), gameplay pauses to present up to **3 unowned Encore Upgrade cards** (navigate with Left/Right or hover, and confirm with `A`/`Enter`/Click). Owned power-ups display as a compact row of matching **top-left HUD icons**, already-owned perks are never offered again, and the selector stops appearing once all 8 perks have been collected. A brief `0.65s` input grace lockout prevents accidental mid-combat button presses from picking a card before you can read it:
+After clearing every 2nd wave (Waves 2, 4, 6, …), gameplay pauses to present up to **3 unowned Encore Upgrade cards** (navigate with Left/Right or hover, and confirm with `A`/`Enter`/Click). Owned power-ups display as a compact row of matching **top-left HUD icons**, already-owned perks are never offered again, and the selector stops appearing once all 9 perks have been collected. A brief `0.65s` input grace lockout prevents accidental mid-combat button presses from picking a card before you can read it:
 
 | Perk                | Effect                                                                       |
 | :------------------ | :--------------------------------------------------------------------------- |
@@ -84,6 +85,7 @@ After clearing every 2nd wave (Waves 2, 4, 6, …), gameplay pauses to present u
 | **Mega Pyro**       | `+35%` grenade blast radius & `+1` max grenade slot                          |
 | **Amp Surge**       | `+35%` faster Amp Shockwave charge & `+32%` larger blast radius              |
 | **Metal Jacket**    | `+25` Max HP & instant `+35 HP` heal                                         |
+| **Steady Hands**    | `-50%` weapon recoil & tighter sustained spread                              |
 
 ---
 

@@ -891,6 +891,19 @@ export class MetalAudioEngine {
     this.triggerSfxTone(ctx, now, "triangle", 210, 62, 0.055, 0.34);
   }
 
+  playAssaultRifleShot(amped = false): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    // Controlled tactical rifle bark: crisp upper snap + deeper punch than SMG
+    this.triggerSfxNoise(ctx, now, 0.068, amped ? 2350 : 1750, amped ? 0.56 : 0.5, "bandpass", 1.0);
+    this.triggerSfxNoise(ctx, now, 0.03, 3900, 0.28, "highpass");
+    this.triggerSfxTone(ctx, now, "sine", 165, 44, 0.088, amped ? 0.48 : 0.44);
+    if (amped) {
+      this.triggerSfxTone(ctx, now, "triangle", 1100, 560, 0.065, 0.17);
+    }
+  }
+
   playRailgunBlast(): void {
     const ctx = this.ensureContext();
     if (!ctx) return;

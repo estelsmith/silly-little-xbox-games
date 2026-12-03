@@ -25,6 +25,8 @@ import {
   GRENADE_FUSE_SEC,
   MAX_GRENADES,
   MAX_HIT_PARTICLES,
+  STEADY_HANDS_RECOIL_MULT,
+  WEAPON_STATS,
 } from "./config.ts";
 import { createAimOverlayEntity } from "./entities/aimOverlayEntity.ts";
 import { createAmpPillarEntity, createPyroBarrelEntity } from "./entities/arenaPropEntity.ts";
@@ -862,16 +864,18 @@ describe("Riff & Reload ECS Systems", () => {
   it("only offers unowned Encore Perks, stops offering once all are owned, and displays owned power-ups in top-left HUD", () => {
     const allIds = ENCORE_PERKS.map((p) => p.id);
 
-    // When 6 of 8 perks are owned, only the 2 remaining unowned perks are offered
-    const sixOwned = new Set<EncorePerkId>(allIds.slice(0, 6));
-    const twoLeft = rollEncorePerkChoices(sixOwned, 3, () => 0);
-    expect(twoLeft.map((p) => p.id)).toEqual(allIds.slice(6, 8));
-    expect(twoLeft.every((p) => !sixOwned.has(p.id))).toBe(true);
+    // When all but 2 perks are owned, only the 2 remaining unowned perks are offered
+    const twoRemainingStart = allIds.length - 2;
+    const mostOwned = new Set<EncorePerkId>(allIds.slice(0, twoRemainingStart));
+    const twoLeft = rollEncorePerkChoices(mostOwned, 3, () => 0);
+    expect(twoLeft.map((p) => p.id)).toEqual(allIds.slice(twoRemainingStart));
+    expect(twoLeft.every((p) => !mostOwned.has(p.id))).toBe(true);
 
-    // When 7 of 8 perks are owned, only the final 1 unowned perk is offered
-    const sevenOwned = new Set<EncorePerkId>(allIds.slice(0, 7));
-    const oneLeft = rollEncorePerkChoices(sevenOwned, 3, () => 0);
-    expect(oneLeft.map((p) => p.id)).toEqual(allIds.slice(7, 8));
+    // When all but 1 perk are owned, only the final 1 unowned perk is offered
+    const oneRemainingStart = allIds.length - 1;
+    const almostAllOwned = new Set<EncorePerkId>(allIds.slice(0, oneRemainingStart));
+    const oneLeft = rollEncorePerkChoices(almostAllOwned, 3, () => 0);
+    expect(oneLeft.map((p) => p.id)).toEqual(allIds.slice(oneRemainingStart));
 
     // When all perks are owned, rollEncorePerkChoices returns empty []
     const allOwned = new Set<EncorePerkId>(allIds);
@@ -909,7 +913,7 @@ describe("Riff & Reload ECS Systems", () => {
     expect(visibleAfterPerks.length).toBe(2);
     expect(visibleAfterPerks[0]?.graphics.current).toBe(getPerkIconGraphic("cluster_grenades", 28));
     expect(visibleAfterPerks[1]?.graphics.current).toBe(getPerkIconGraphic("ricochet_rounds", 28));
-    // All 8 perks have cached distinct icon graphics
+    // All perks have cached distinct icon graphics
     const cachedIcons = new Set(allIds.map((id) => getPerkIconGraphic(id, 28)));
     expect(cachedIcons.size).toBe(allIds.length);
   });
@@ -1244,5 +1248,129 @@ describe("Riff & Reload ECS Systems", () => {
       .map((label) => label.text);
     expect(announcementTexts).toContain("NEW WEAPON: SAWED-OFF");
     expect(announcementTexts.some((text) => /\(Y \/ Q\)|\(Q \/ Y\)/i.test(text))).toBe(false);
+  });
+
+  it("Steady Hands perk halves per-shot recoil and keeps sustained SMG bloom low", () => {
+    const baseWeapon = new WeaponComponent();
+    baseWeapon.unlockWeapon("smg");
+    baseWeapon.setWeapon("smg");
+
+    const steadyWeapon = new WeaponComponent();
+    steadyWeapon.unlockWeapon("smg");
+    steadyWeapon.setWeapon("smg");
+    steadyWeapon.applySteadyHandsPerk();
+    expect(steadyWeapon.recoilMultiplier).toBe(STEADY_HANDS_RECOIL_MULT);
+
+    // Single shot recoil is halved
+    baseWeapon.consumeShot(false);
+    steadyWeapon.consumeShot(false);
+    expect(steadyWeapon.recoil).toBeCloseTo(baseWeapon.recoil * STEADY_HANDS_RECOIL_MULT, 5);
+
+    // Sustained full-auto fire builds much less bloom and spread with Steady Hands
+    for (let frame = 0; frame < 60; frame += 1) {
+      baseWeapon.tick(1 / 60);
+      steadyWeapon.tick(1 / 60);
+      if (baseWeapon.canFire()) baseWeapon.consumeShot(false);
+      if (steadyWeapon.canFire()) steadyWeapon.consumeShot(false);
+    }
+    expect(baseWeapon.recoil).toBeGreaterThan(0.8);
+    expect(steadyWeapon.recoil).toBeLessThan(baseWeapon.recoil * 0.35);
+    expect(steadyWeapon.computeShotAngle(() => 1)).toBeLessThan(
+      baseWeapon.computeShotAngle(() => 1) * 0.45,
+    );
+  });
+
+  it("Assault Rifle fires full-auto at ~half the SMG fire rate with much lower recoil and unlocks at wave 4", () => {
+    expect(WEAPON_STATS.assault_rifle.autoFire).toBe(true);
+    expect(WEAPON_STATS.assault_rifle.fireCooldownSec).toBeCloseTo(
+      WEAPON_STATS.smg.fireCooldownSec * 2,
+      4,
+    );
+
+    const makeHeldFireInput = (): InputReader => {
+      const getSnapshot = (): InputSnapshot => {
+        const held = createEmptyActionMap();
+        held.triggerRight = true;
+        return {
+          held,
+          justPressed: createEmptyActionMap(),
+          moveX: 0,
+          moveY: 0,
+          aimX: 0,
+          aimY: 0,
+          gamepadConnected: false,
+        };
+      };
+      return {
+        getSnapshot,
+        isHeld: (action) => getSnapshot().held[action],
+        justPressed: (action) => getSnapshot().justPressed[action],
+      };
+    };
+
+    const audio = new MetalAudioEngine();
+    const rifleSfxSpy = vi.spyOn(audio, "playAssaultRifleShot");
+
+    // Simulate 1.2s of held full-auto fire on both SMG and Assault Rifle
+    const smgScene = new Scene();
+    const smgControl = new PlayerControlSystem(
+      smgScene.world,
+      smgScene,
+      makeHeldFireInput(),
+      new MatchState(),
+      audio,
+    );
+    const smgPlayer = createPlayerEntity();
+    const smgWeapon = smgPlayer.get(WeaponComponent);
+    smgWeapon.unlockWeapon("smg");
+    smgWeapon.setWeapon("smg");
+    smgWeapon.aimAngle = 0;
+    smgScene.add(smgPlayer);
+
+    const rifleScene = new Scene();
+    const rifleControl = new PlayerControlSystem(
+      rifleScene.world,
+      rifleScene,
+      makeHeldFireInput(),
+      new MatchState(),
+      audio,
+    );
+    const riflePlayer = createPlayerEntity();
+    const rifleWeapon = riflePlayer.get(WeaponComponent);
+    rifleWeapon.unlockWeapon("assault_rifle");
+    rifleWeapon.setWeapon("assault_rifle");
+    rifleWeapon.aimAngle = 0;
+    rifleScene.add(riflePlayer);
+
+    let smgPeakRecoil = 0;
+    let riflePeakRecoil = 0;
+    for (let frame = 0; frame < 72; frame += 1) {
+      smgControl.onUpdate(16.67);
+      rifleControl.onUpdate(16.67);
+      smgPeakRecoil = Math.max(smgPeakRecoil, smgWeapon.recoil);
+      riflePeakRecoil = Math.max(riflePeakRecoil, rifleWeapon.recoil);
+    }
+
+    const smgShotsFired = smgWeapon.maxAmmo - smgWeapon.currentAmmo;
+    const rifleShotsFired = rifleWeapon.maxAmmo - rifleWeapon.currentAmmo;
+    expect(rifleSfxSpy).toHaveBeenCalledTimes(rifleShotsFired);
+    expect(rifleShotsFired).toBeGreaterThanOrEqual(5);
+    expect(rifleShotsFired).toBeLessThanOrEqual(Math.ceil(smgShotsFired * 0.65));
+    expect(riflePeakRecoil).toBeLessThan(smgPeakRecoil * 0.35);
+    expect(rifleWeapon.computeShotAngle(() => 1)).toBeLessThan(
+      smgWeapon.computeShotAngle(() => 1) * 0.25,
+    );
+
+    // Wave 4 unlocks Assault Rifle via SpawnWaveSystem
+    const waveScene = new Scene();
+    const waveState = new MatchState();
+    const spawn = new SpawnWaveSystem(waveScene.world, waveScene, waveState);
+    const player = createPlayerEntity();
+    waveScene.add(player);
+    waveState.wave = 3;
+    spawn.onUpdate(1000);
+    spawn.onUpdate(1000);
+    expect(waveState.wave).toBe(4);
+    expect(player.get(WeaponComponent).unlockedWeapons).toContain("assault_rifle");
   });
 });

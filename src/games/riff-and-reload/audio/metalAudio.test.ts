@@ -142,6 +142,7 @@ describe("MetalAudioEngine (CC0 Sample-Backed)", () => {
       metal.playPistolShot(true);
       metal.playShotgunBlast(true);
       metal.playSmgShot();
+      metal.playAssaultRifleShot(true);
       metal.playRailgunBlast();
       metal.playDash();
       metal.playReloadStart();
@@ -202,6 +203,7 @@ describe("MetalAudioEngine (CC0 Sample-Backed)", () => {
     metal.playPistolShot(true);
     metal.playShotgunBlast(true);
     metal.playSmgShot();
+    metal.playAssaultRifleShot(true);
     metal.playRailgunBlast();
     metal.playDash();
     metal.playReloadPerfect();

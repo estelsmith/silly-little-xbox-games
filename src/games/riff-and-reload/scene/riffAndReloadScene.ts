@@ -329,6 +329,8 @@ export class RiffAndReloadScene extends Scene {
       weapon.addGrenade(1);
     } else if (choice.id === "heavy_metal_jacket" && health) {
       health.increaseMaxHp(25, 35);
+    } else if (choice.id === "steady_hands" && weapon) {
+      weapon.applySteadyHandsPerk();
     }
 
     if (player) {

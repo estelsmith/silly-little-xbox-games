@@ -432,6 +432,9 @@ export class PlayerControlSystem extends System {
     } else if (stats.id === "smg") {
       this.audio.playSmgShot(amped);
       this.input.rumble?.({ durationMs: 28, weakMagnitude: 0.22, strongMagnitude: 0.1 });
+    } else if (stats.id === "assault_rifle") {
+      this.audio.playAssaultRifleShot(amped);
+      this.input.rumble?.({ durationMs: 38, weakMagnitude: 0.28, strongMagnitude: 0.16 });
     } else if (stats.id === "railgun") {
       this.audio.playRailgunBlast();
       this.input.rumble?.({ durationMs: 110, weakMagnitude: 0.7, strongMagnitude: 0.55 });

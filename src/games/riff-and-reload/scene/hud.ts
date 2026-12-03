@@ -140,7 +140,7 @@ const PAUSE_GUIDE_TIPS: readonly {
   {
     title: "WEAPONS, PROPS & ENCORE PERKS",
     color: COLOR_GUIDE_PERK,
-    line1: "Unlock Shotgun, SMG & Railgun as waves escalate.",
+    line1: "Unlock Shotgun, SMG, Rifle & Railgun across waves.",
     line2: "Shoot Pyro Barrels & pick Encore Perks every 2 waves.",
   },
 ];

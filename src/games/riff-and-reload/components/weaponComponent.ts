@@ -11,6 +11,7 @@ import {
   GAMEPAD_RETICLE_DISTANCE,
   MAX_GRENADES,
   OVERDRIVE_FIRE_RATE_MULT,
+  STEADY_HANDS_RECOIL_MULT,
   WEAPON_STATS,
   type WeaponId,
   type WeaponStats,
@@ -31,6 +32,7 @@ export class WeaponComponent extends Component {
   readonly unlockedWeapons: WeaponId[] = ["pistol"];
   private readonly ammoByWeapon: Record<WeaponId, number>;
   magMultiplier = 1;
+  recoilMultiplier = 1;
   wideReloadWindow = false;
 
   // Active Reload state
@@ -57,6 +59,7 @@ export class WeaponComponent extends Component {
       pistol: WEAPON_STATS.pistol.magSize,
       shotgun: WEAPON_STATS.shotgun.magSize,
       smg: WEAPON_STATS.smg.magSize,
+      assault_rifle: WEAPON_STATS.assault_rifle.magSize,
       railgun: WEAPON_STATS.railgun.magSize,
     };
   }
@@ -137,7 +140,7 @@ export class WeaponComponent extends Component {
     }
     const rateDivisor = isOverdrive ? OVERDRIVE_FIRE_RATE_MULT : 1;
     this.fireCooldownSec = this.stats.fireCooldownSec / rateDivisor;
-    this.recoil = Math.min(1, this.recoil + this.stats.recoilPerShot);
+    this.recoil = Math.min(1, this.recoil + this.stats.recoilPerShot * this.recoilMultiplier);
     this.ammoByWeapon[this.weaponId] = Math.max(0, this.ammoByWeapon[this.weaponId] - 1);
     return usedAmped;
   }
@@ -227,6 +230,10 @@ export class WeaponComponent extends Component {
     for (const id of ALL_WEAPON_IDS) {
       this.ammoByWeapon[id] = this.maxAmmoFor(id);
     }
+  }
+
+  applySteadyHandsPerk(): void {
+    this.recoilMultiplier = STEADY_HANDS_RECOIL_MULT;
   }
 
   startDash(dirX: number, dirY: number): boolean {
