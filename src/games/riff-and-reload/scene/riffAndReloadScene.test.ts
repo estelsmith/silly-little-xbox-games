@@ -1,4 +1,4 @@
-import { Actor, vec, type Engine, type ExcaliburGraphicsContext } from "excalibur";
+import { Actor, Label, vec, type Engine, type ExcaliburGraphicsContext } from "excalibur";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { installCanvasMock } from "../../../../tests/helpers/canvasMock.ts";
 import { DebugRegistry } from "../../../shared/debug.ts";
@@ -9,6 +9,7 @@ import {
   type InputSnapshot,
 } from "../../../shared/input.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
+import { FloatingTextComponent } from "../components/floatingTextComponent.ts";
 import { SpawnTelegraphComponent } from "../components/spawnTelegraphComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
 import {
@@ -102,6 +103,7 @@ describe("RiffAndReloadScene, DebugHandle, and Overlays", () => {
       drawHeight: 720,
       canvas: { style: canvasStyle },
       input: { pointers: { primary: { lastWorldPos: null } } },
+      stats: { currFrame: { actors: { killed: 0 } } },
     } as unknown as Engine;
     Object.defineProperty(scene, "engine", { configurable: true, value: fakeEngine });
 
@@ -271,6 +273,19 @@ describe("RiffAndReloadScene, DebugHandle, and Overlays", () => {
       input.setJustPressed({ confirm: true });
       scene.onPreUpdate(fakeEngine, 16);
       expect(debug.getState()?.["isChoosingPerk"]).toBe(false);
+      if (i === 0) {
+        const perkCallout = scene.actors.find(
+          (a): a is Label =>
+            a instanceof Label &&
+            a.has(FloatingTextComponent) &&
+            ENCORE_PERKS.some((p) => p.title === a.text),
+        );
+        expect(perkCallout).toBeDefined();
+        const perkIconChild = perkCallout?.children.find((child) =>
+          child.name.startsWith("perk-announcement-icon-"),
+        );
+        expect(perkIconChild).toBeDefined();
+      }
       input.setJustPressed({});
     }
     expect(uiSounds.playConfirm).toHaveBeenCalledTimes(ENCORE_PERKS.length);

@@ -26,7 +26,6 @@ import {
   ARENA_WIDTH,
   COMBO_DECAY_SEC,
   MAX_GRENADES,
-  PLAYER_MAX_HP,
   WEAPON_STATS,
 } from "../config.ts";
 import { getComboTierInfo, type MatchState } from "../state/matchState.ts";
@@ -234,7 +233,6 @@ interface PerkCardHandle {
 
 export class ArenaHud {
   private readonly hpFill: Rectangle;
-  private readonly hpText: Label;
   private readonly grenadeSlots: Actor[] = [];
   private readonly weaponIconActor: Actor;
   private readonly magazineActor: Actor;
@@ -277,7 +275,6 @@ export class ArenaHud {
 
   private lastHpWidth = -1;
   private lastHpColor: Color | null = null;
-  private lastHpDisplay = "";
   private lastGrenades = -1;
   private lastMaxGrenades = -1;
   private lastWeaponIconKey = "";
@@ -345,17 +342,6 @@ export class ArenaHud {
     });
     hpFillActor.graphics.use(this.hpFill);
     scene.add(hpFillActor);
-
-    this.hpText = createUiLabel({
-      text: `HP ${String(PLAYER_MAX_HP)}`,
-      pos: vec(264, 28),
-      z: 51,
-      size: 18,
-      bold: true,
-      color: Color.White,
-      baseAlign: BaseAlign.Middle,
-    });
-    scene.add(this.hpText);
 
     // Owned Power-Up Icons (Top-Left compact rows wrapping every 8 perks; hidden until earned)
     for (let i = 0; i < ENCORE_PERKS.length; i += 1) {
@@ -1011,7 +997,6 @@ export class ArenaHud {
   reset(): void {
     this.lastHpWidth = -1;
     this.lastHpColor = null;
-    this.lastHpDisplay = "";
     this.lastGrenades = -1;
     this.lastMaxGrenades = -1;
     this.lastWeaponIconKey = "";
@@ -1093,7 +1078,6 @@ export class ArenaHud {
     const ratio = Math.max(0, Math.min(1, hp / safeMaxHp));
     const hpWidth = Math.max(1, Math.round(HP_BAR_WIDTH * ratio));
     const hpColor = ratio > 0.5 ? COLOR_HP_HIGH : ratio > 0.25 ? COLOR_HP_MID : COLOR_HP_LOW;
-    const hpDisplay = `HP ${String(Math.ceil(hp))}${safeMaxHp > PLAYER_MAX_HP ? `/${String(safeMaxHp)}` : ""}`;
 
     if (hpWidth !== this.lastHpWidth) {
       this.lastHpWidth = hpWidth;
@@ -1102,10 +1086,6 @@ export class ArenaHud {
     if (hpColor !== this.lastHpColor) {
       this.lastHpColor = hpColor;
       this.hpFill.color = hpColor;
-    }
-    if (hpDisplay !== this.lastHpDisplay) {
-      this.lastHpDisplay = hpDisplay;
-      this.hpText.text = hpDisplay;
     }
 
     if (weapon.grenades !== this.lastGrenades || weapon.maxGrenades !== this.lastMaxGrenades) {

@@ -22,7 +22,10 @@ import {
 import { createAimOverlayEntity } from "../entities/aimOverlayEntity.ts";
 import { createAmpPillarEntity, createPyroBarrelEntity } from "../entities/arenaPropEntity.ts";
 import { createEnemyEntity } from "../entities/enemyEntity.ts";
-import { createFloatingTextEntity } from "../entities/floatingTextEntity.ts";
+import {
+  createFloatingTextEntity,
+  createPerkFloatingTextEntity,
+} from "../entities/floatingTextEntity.ts";
 import { createGrenadeEntity } from "../entities/grenadeEntity.ts";
 import { createPickupEntity } from "../entities/pickupEntity.ts";
 import { createPlayerEntity } from "../entities/playerEntity.ts";
@@ -432,10 +435,11 @@ export class RiffAndReloadScene extends Scene {
     const player = this.player;
     if (player) {
       this.add(
-        createFloatingTextEntity(
+        createPerkFloatingTextEntity(
           player.pos.x,
           player.pos.y - 34,
-          `PERK: ${choice.title}!`,
+          choice.id,
+          choice.title,
           choice.accentHex,
           22,
           1.2,
@@ -530,7 +534,7 @@ export class RiffAndReloadScene extends Scene {
   }
 
   private clearTransientActors(): void {
-    for (const actor of this.actors) {
+    for (const actor of [...this.actors]) {
       if (!this.staticActors.has(actor) && !actor.isKilled) {
         actor.kill();
       }

@@ -1433,6 +1433,12 @@ describe("Riff & Reload ECS Systems", () => {
     expect(grenade0).toBeDefined();
     expect(grenade2).toBeDefined();
 
+    // Top-left HP display is bar-only (no numeric "HP ..." text label)
+    const hpLabels = hudScene.actors.filter(
+      (a): a is Label => a instanceof Label && a.text.startsWith("HP "),
+    );
+    expect(hpLabels).toHaveLength(0);
+
     // Power-ups stay top-left; loadout icons & ammo live bottom-right
     expect(perkIcon?.pos.x ?? 9999).toBeLessThan(ARENA_WIDTH / 2);
     expect(perkIcon?.pos.y ?? 9999).toBeLessThan(ARENA_HEIGHT / 2);
@@ -1603,5 +1609,48 @@ describe("Riff & Reload ECS Systems", () => {
     expect(weapon.reloadDurationSec).toBeCloseTo(WEAPON_STATS.pistol.reloadDurationSec, 5);
     expect(weapon.tick(weapon.reloadDurationSec + 0.01, () => 0.01)).toBe("complete");
     expect(weapon.isAmped).toBe(false);
+  });
+
+  it("attaches a weapon icon next to the floating call-out when cycling weapons", () => {
+    const scene = new Scene();
+    const state = new MatchState();
+    const audio = new MetalAudioEngine(() => null);
+    const getSnapshot = (): InputSnapshot => {
+      const justPressed = createEmptyActionMap();
+      justPressed.actionTertiary = true;
+      return {
+        held: createEmptyActionMap(),
+        justPressed,
+        moveX: 0,
+        moveY: 0,
+        aimX: 0,
+        aimY: 0,
+        gamepadConnected: false,
+      };
+    };
+    const input: InputReader = {
+      getSnapshot,
+      isHeld: (action) => getSnapshot().held[action],
+      justPressed: (action) => getSnapshot().justPressed[action],
+    };
+
+    const player = createPlayerEntity();
+    const weapon = player.get(WeaponComponent);
+    weapon.unlockWeapon("shotgun");
+    scene.add(player);
+
+    const playerSystem = new PlayerControlSystem(scene.world, scene, input, state, audio);
+    scene.world.add(playerSystem);
+    playerSystem.onUpdate(16);
+
+    expect(weapon.weaponId).toBe("shotgun");
+    const callout = scene.actors.find(
+      (a): a is Label => a instanceof Label && a.text === WEAPON_STATS.shotgun.name,
+    );
+    expect(callout).toBeDefined();
+    const iconChild = callout?.children.find(
+      (child) => child.name === "weapon-announcement-icon-shotgun",
+    );
+    expect(iconChild).toBeDefined();
   });
 });

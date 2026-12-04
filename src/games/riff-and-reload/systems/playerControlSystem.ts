@@ -40,7 +40,10 @@ import {
   PLAYER_SPEED,
 } from "../config.ts";
 import { createBulletEntity } from "../entities/bulletEntity.ts";
-import { createFloatingTextEntity } from "../entities/floatingTextEntity.ts";
+import {
+  createFloatingTextEntity,
+  createWeaponFloatingTextEntity,
+} from "../entities/floatingTextEntity.ts";
 import { createGrenadeEntity } from "../entities/grenadeEntity.ts";
 import { createHitParticleEntity } from "../entities/hitParticleEntity.ts";
 import { createShellCasingEntity } from "../entities/shellCasingEntity.ts";
@@ -281,9 +284,10 @@ export class PlayerControlSystem extends System {
         weapon.cycleWeapon();
         this.audio.playReloadStart();
         this.scene.add(
-          createFloatingTextEntity(
+          createWeaponFloatingTextEntity(
             player.pos.x,
             player.pos.y - 26,
+            weapon.weaponId,
             weapon.stats.name,
             weapon.stats.colorHex,
             17,
