@@ -1,6 +1,6 @@
 # Estel's Silly Little Xbox Games
 
-**Play now:** https://estelsmith.github.io/silly-little-xbox-games
+[Play now on the web](https://estelsmith.github.io/silly-little-xbox-games/)
 
 A collection of bite-sized web games built to run on Xbox via UWP—with full **Xbox Gamepad** support as well as **keyboard and mouse** controls for easy PC testing.
 
