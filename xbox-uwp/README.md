@@ -62,28 +62,34 @@ Commit and push to `main`.
 
 ### 4. Submit as a Private Audience App in Partner Center
 
-1. In Partner Center, open your reserved product and click **Start your submission**.
-2. **Pricing and availability**:
+1. In Partner Center, open your reserved product and enable the **Xbox Live Creators Program** so you can publish in the **Games** category for the **Xbox** device family:
+   - Open **Services → Xbox Live** (or **Xbox services**) and click **Enable Xbox Live Creators Program**.
+   - If the overview screen reports _"The access policies document is not present in the config set"_, open **Xbox services → Gameplay settings → Access policies** and click **Save** once (even with default/empty settings) to initialize the required baseline config document.
+2. Click **Start your submission** (or **Update** for future package updates).
+3. **Pricing and availability**:
    - **Pricing**: Free.
-   - **Distribution and visibility**: choose **Private audience** (unlisted, not searchable in the public Store) and select a **Known User Group** containing the Microsoft Account email you sign into on your Xbox.
-   - _(Tip: under **Manage your known user groups**, create a group containing your Xbox Microsoft Account email if you haven't already.)_
-3. **Properties**:
-   - Select **Games** (or **Entertainment** if submitting outside Xbox Creators Program) and check **Xbox** under **System requirements / Device families** (the uploaded `x64` UWP package targets `Windows.Universal`, which covers Xbox One and Xbox Series X|S).
-   - Fill out the quick **Age ratings** (IARC) questionnaire (free, takes ~2 minutes).
-4. **Packages**:
-   - Upload the `.msixupload` file from Step 3.
-5. **Store listings**:
-   - Fill in a short description and upload at least one screenshot (you can reuse screenshots from `e2e/__screenshots__/` or the generated logos in `xbox-uwp/SillyLittleXboxGames.Xbox/Assets/`).
-6. **Submission options → Notes for certification**:
+   - **Distribution and visibility**: choose **Private audience** (unlisted, not searchable in the public Store) and select a **Known User Group** (created under **Engage → Customer groups**) containing the personal Microsoft Account email you sign into on your Xbox.
+4. **Properties**:
+   - Select **Games** and ensure **Xbox** is checked under device families.
+   - Complete the quick, free **Age ratings** (IARC) questionnaire (~2 minutes).
+5. **Packages**:
+   - Upload the `.msixupload` file from Step 3 and verify **Xbox** is checked.
+6. **Store listings**:
+   - Fill in a short description and upload at least one screenshot (you can reuse screenshots from `e2e/__screenshots__/` and the `300×300` logo at `xbox-uwp/SillyLittleXboxGames.Xbox/Assets/Square150x150Logo.scale-200.png`).
+7. **Submission options → Notes for certification**:
    - Briefly mention: _"Private personal arcade launcher hosting original HTML5 games at https://estelsmith.github.io/silly-little-xbox-games/. Requires an internet connection; fully navigable with an Xbox controller (D-pad/Left Stick + A/B/Menu)."_
-7. Click **Submit to the Store**.
+8. Click **Submit to the Store**.
 
 ### 5. Install on Your Retail Xbox
 
-Once certification completes (usually a few hours to a couple of days):
+Once Partner Center shows **In Microsoft Store**, allow up to **24 hours** for Private Audience permissions and Store CDN caches to propagate to Xbox.
 
-1. In Partner Center, open **Product management → Product Identity** and copy the **URL** (or **Store ID**, e.g., `9N...`).
-2. While signed into your Xbox Microsoft Account (the one in your Private Audience group):
-   - Open the Store URL in a desktop browser (`https://apps.microsoft.com/detail/<StoreId>`) and click **Install to devices** → select your Xbox, **or**
-   - Open Microsoft Edge on your Xbox and visit that same Store URL—it will launch the Xbox Store page directly so you can click **Install**.
-3. Once installed, pin it to your Xbox Home screen or a Group—it will appear as a native Xbox tile! From then on, pushing new games to `main` deploys to GitHub Pages and appears in your Xbox app automatically with no resubmission needed.
+1. Find your **Store ID** in Partner Center under **Product management → Product Identity** (for this app: `9NKJWSS6WWK7`).
+2. Sign into `https://www.xbox.com` using the personal Microsoft Account in your Private Audience group, then open the **Xbox Store** product URL directly:
+   ```text
+   https://www.xbox.com/en-US/games/store/-/<StoreId>
+   ```
+   _(For this app: `https://www.xbox.com/en-US/games/store/-/9NKJWSS6WWK7`.)_
+   - **Important:** Do **not** rely on `apps.microsoft.com` or `microsoft.com/store/productId/...` for Private Audience Xbox titles—the web app store often returns **404** because it doesn't pass Private Audience MSA auth. Use `xbox.com` instead.
+3. Click **Get / Install** (or **Install to** → choose your Xbox). Once claimed on your account, it also appears on your Xbox under **My games & apps → Full library → Owned games**.
+4. Pin the tile to your Xbox Home screen (**My games & apps → highlight tile → Menu ☰ → Add to Home**). From then on, pushing new games or fixes to `main` deploys to GitHub Pages and appears in your Xbox app automatically with no Store resubmission needed.
