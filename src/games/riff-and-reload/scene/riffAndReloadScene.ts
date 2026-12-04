@@ -7,6 +7,7 @@ import { HealthComponent } from "../components/healthComponent.ts";
 import { PickupComponent } from "../components/pickupComponent.ts";
 import { ProjectileComponent } from "../components/projectileComponent.ts";
 import { SpawnTelegraphComponent } from "../components/spawnTelegraphComponent.ts";
+import { StageHazardComponent } from "../components/stageHazardComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
 import {
   AMP_PILLAR_POSITIONS,
@@ -17,6 +18,7 @@ import {
   PERK_SELECT_LOCKOUT_SEC,
   PLAYER_MAX_HP,
   PYRO_BARREL_SLOTS,
+  isBossArchetype,
   type EnemyArchetype,
 } from "../config.ts";
 import { createAimOverlayEntity } from "../entities/aimOverlayEntity.ts";
@@ -30,7 +32,13 @@ import { createGrenadeEntity } from "../entities/grenadeEntity.ts";
 import { createPickupEntity } from "../entities/pickupEntity.ts";
 import { createPlayerEntity } from "../entities/playerEntity.ts";
 import { createSpawnTelegraphEntity } from "../entities/spawnTelegraphEntity.ts";
-import { createStageOverlayEntity, getStageFloorGraphic } from "../entities/stageOverlayEntity.ts";
+import {
+  createDamageVignetteEntity,
+  createStageOverlayEntity,
+  getStageFloorGraphic,
+  type StageSpotlightTargets,
+} from "../entities/stageOverlayEntity.ts";
+import { createTelegraphOverlayEntity } from "../entities/telegraphOverlayEntity.ts";
 import { createShockwaveRingEntity } from "../entities/vfxEntity.ts";
 import {
   getComboTierInfo,
@@ -132,6 +140,10 @@ export class RiffAndReloadScene extends Scene {
         },
         jumpToWave: (wave) => {
           this.spawnSystem?.jumpToWave(wave);
+        },
+        startMutatorWave: (mutatorId) => {
+          this.clearEnemiesAndBullets();
+          this.spawnSystem?.startMutatorWave(mutatorId);
         },
         spawnDebugEnemy: (archetype, x, y) => this.spawnDebugEnemy(archetype, x, y),
         spawnDebugPickup: (kind, x, y) => this.spawnDebugPickup(kind, x, y),
@@ -272,6 +284,7 @@ export class RiffAndReloadScene extends Scene {
       if (
         actor.has(EnemyComponent) ||
         actor.has(SpawnTelegraphComponent) ||
+        actor.has(StageHazardComponent) ||
         actor.has(ProjectileComponent) ||
         actor.has(PickupComponent) ||
         actor.has(GrenadeComponent)
@@ -281,6 +294,7 @@ export class RiffAndReloadScene extends Scene {
     }
     this.state.bossHp = 0;
     this.state.bossMaxHp = 0;
+    this.state.bossEnraged = false;
     this.audio.setBossMode(false);
   }
 
@@ -296,7 +310,9 @@ export class RiffAndReloadScene extends Scene {
       return enemy;
     }
 
-    const point = archetype === "boss" ? { x: ARENA_WIDTH / 2, y: 120 } : pickEdgeSpawnPoint();
+    const point = isBossArchetype(archetype)
+      ? { x: ARENA_WIDTH / 2, y: 120 }
+      : pickEdgeSpawnPoint();
     const telegraph = createSpawnTelegraphEntity(archetype, point.x, point.y);
     this.add(telegraph);
     return telegraph;
@@ -466,12 +482,37 @@ export class RiffAndReloadScene extends Scene {
     this.syncAudioPlayback();
   }
 
+  private getStageSpotlightTargets(): StageSpotlightTargets {
+    let bossPos: Actor["pos"] | undefined;
+    for (const actor of this.actors) {
+      if (!actor.isKilled && actor.has(EnemyComponent)) {
+        const comp = actor.get(EnemyComponent);
+        if (isBossArchetype(comp.archetype)) {
+          bossPos = actor.pos;
+          break;
+        }
+      }
+    }
+    return {
+      playerPos: this.player && !this.player.isKilled ? this.player.pos : undefined,
+      bossPos,
+    };
+  }
+
+  private getPlayerHpRatio(): number {
+    if (!this.player || this.player.isKilled) {
+      return 1;
+    }
+    const health = this.player.get(HealthComponent);
+    return health.maxHp > 0 ? health.hp / health.maxHp : 0;
+  }
+
   private ensureStaticStageAndHud(): void {
     if (this.hud) {
       return;
     }
 
-    // Arena floor (cached static grid) + reactive concert stage overlay
+    // Arena floor (cached static grid) + reactive concert stage overlay + telegraphs + vignette
     const floor = new Actor({
       pos: vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2),
       width: ARENA_WIDTH,
@@ -480,7 +521,9 @@ export class RiffAndReloadScene extends Scene {
     });
     floor.graphics.use(getStageFloorGraphic());
     this.add(floor);
-    this.add(createStageOverlayEntity(this.state));
+    this.add(createStageOverlayEntity(this.state, () => this.getStageSpotlightTargets()));
+    this.add(createTelegraphOverlayEntity(this.world));
+    this.add(createDamageVignetteEntity(this.state, () => this.getPlayerHpRatio()));
 
     // Solid 4x12 Amp Pillars persist across match retries
     for (const pos of AMP_PILLAR_POSITIONS) {
@@ -601,7 +644,7 @@ export class RiffAndReloadScene extends Scene {
       this.triggerGameOver();
     }
 
-    // Micro-hitstop handling for big kills (only when actively playing)
+    // Micro-hitstop & damage vignette decay (only when actively playing)
     if (
       !this.state.isPaused &&
       !this.state.isGameOver &&
@@ -611,6 +654,12 @@ export class RiffAndReloadScene extends Scene {
     ) {
       if (this.state.hitstopTimerSec > 0) {
         this.state.hitstopTimerSec = Math.max(0, this.state.hitstopTimerSec - elapsedMs / 1000);
+      }
+      if (this.state.damageFlashTimerSec > 0) {
+        this.state.damageFlashTimerSec = Math.max(
+          0,
+          this.state.damageFlashTimerSec - elapsedMs / 1000,
+        );
       }
     }
     this.syncMotionFreeze();

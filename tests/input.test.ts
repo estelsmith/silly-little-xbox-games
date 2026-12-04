@@ -393,4 +393,44 @@ describe("ExcaliburInput", () => {
       });
     }
   });
+
+  it("maps D-Pad buttons (12-15) and number keys (Digit1-Digit4) to directional weapon-switch actions", () => {
+    const heldKeys = new Set<Keys>([Keys.Digit1, Keys.Digit3]);
+    let dpadRightHeld = false;
+    let dpadLeftHeld = false;
+    const mockEngine = {
+      input: {
+        keyboard: {
+          isHeld: (key: Keys) => heldKeys.has(key),
+        },
+        gamepads: {
+          at: (index: number) => ({
+            isConnected: index === 0,
+            isButtonHeld: (button: Buttons) =>
+              (dpadRightHeld && button === Buttons.DpadRight) ||
+              (dpadLeftHeld && button === Buttons.DpadLeft),
+            getButton: () => 0,
+            getAxes: () => 0,
+          }),
+        },
+      },
+    } as unknown as Engine;
+
+    const input = new ExcaliburInput(mockEngine, DEFAULT_DEADZONE);
+    let snap = input.poll();
+    expect(snap.justPressed.dpadUp).toBe(true);
+    expect(snap.justPressed.dpadDown).toBe(true);
+    expect(snap.justPressed.dpadLeft).toBe(false);
+    expect(snap.justPressed.dpadRight).toBe(false);
+
+    heldKeys.clear();
+    dpadRightHeld = true;
+    dpadLeftHeld = true;
+    snap = input.poll();
+    expect(snap.justPressed.dpadRight).toBe(true);
+    expect(snap.justPressed.dpadLeft).toBe(true);
+    expect(snap.held.dpadUp).toBe(false);
+
+    input.dispose();
+  });
 });

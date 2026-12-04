@@ -3,7 +3,14 @@ import type { MetalAudioEngine } from "../audio/metalAudio.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
 import { PickupComponent } from "../components/pickupComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
-import { PICKUP_COLLECT_RADIUS, PICKUP_HEALTH_AMOUNT, WEAPON_STATS } from "../config.ts";
+import {
+  PICKUP_BLINK_THRESHOLD_SEC,
+  PICKUP_COLLECT_RADIUS,
+  PICKUP_HEALTH_AMOUNT,
+  PICKUP_MAGNET_RADIUS,
+  PICKUP_MAGNET_SPEED,
+  WEAPON_STATS,
+} from "../config.ts";
 import {
   createFloatingTextEntity,
   createWeaponFloatingTextEntity,
@@ -55,10 +62,39 @@ export class PickupSystem extends System {
         continue;
       }
 
+      // Despawn warning blink during final seconds
+      if (comp.remainingLifetimeSec <= PICKUP_BLINK_THRESHOLD_SEC) {
+        pickup.graphics.opacity = Math.sin(comp.remainingLifetimeSec * 28) >= 0 ? 1 : 0.22;
+      } else {
+        pickup.graphics.opacity = 1;
+      }
+
       if (player && playerHealth && playerWeapon) {
-        const dx = pickup.pos.x - player.pos.x;
-        const dy = pickup.pos.y - player.pos.y;
-        if (dx * dx + dy * dy > PICKUP_COLLECT_RADIUS * PICKUP_COLLECT_RADIUS) {
+        const canUse =
+          comp.kind === "weapon" ||
+          (comp.kind === "health" && playerHealth.hp < playerHealth.maxHp) ||
+          (comp.kind === "grenade" && playerWeapon.grenades < playerWeapon.maxGrenades);
+
+        let dx = pickup.pos.x - player.pos.x;
+        let dy = pickup.pos.y - player.pos.y;
+        let distSq = dx * dx + dy * dy;
+
+        // Magnetic pull toward player when pickup is usable and nearby
+        if (
+          canUse &&
+          distSq > PICKUP_COLLECT_RADIUS * PICKUP_COLLECT_RADIUS &&
+          distSq <= PICKUP_MAGNET_RADIUS * PICKUP_MAGNET_RADIUS
+        ) {
+          const dist = Math.sqrt(distSq);
+          const step = Math.min(dist, PICKUP_MAGNET_SPEED * dtSec);
+          pickup.pos.x -= (dx / dist) * step;
+          pickup.pos.y -= (dy / dist) * step;
+          dx = pickup.pos.x - player.pos.x;
+          dy = pickup.pos.y - player.pos.y;
+          distSq = dx * dx + dy * dy;
+        }
+
+        if (distSq > PICKUP_COLLECT_RADIUS * PICKUP_COLLECT_RADIUS) {
           continue;
         }
         if (comp.kind === "health") {

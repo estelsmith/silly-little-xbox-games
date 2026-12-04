@@ -28,7 +28,12 @@ import {
   MAX_GRENADES,
   WEAPON_STATS,
 } from "../config.ts";
-import { getComboTierInfo, type MatchState } from "../state/matchState.ts";
+import {
+  getComboTierInfo,
+  WAVE_MUTATORS,
+  type MatchState,
+  type WaveMutatorId,
+} from "../state/matchState.ts";
 import { ENCORE_PERKS, type EncorePerkDefinition, type EncorePerkId } from "../state/perks.ts";
 import { getPerkIconGraphic } from "./perkIcons.ts";
 import {
@@ -149,6 +154,9 @@ const PAUSE_GUIDE_BODY_HEX = "#cbd5e1";
 const PERK_ACCENT_COLORS = new Map<EncorePerkId, Color>(
   ENCORE_PERKS.map((perk) => [perk.id, Color.fromHex(perk.accentHex)]),
 );
+const MUTATOR_COLORS = new Map<WaveMutatorId, Color>(
+  Object.values(WAVE_MUTATORS).map((mutator) => [mutator.id, Color.fromHex(mutator.colorHex)]),
+);
 
 const PAUSE_CONTROL_ROWS: readonly {
   readonly action: string;
@@ -160,7 +168,7 @@ const PAUSE_CONTROL_ROWS: readonly {
   { action: "Throw Grenade", tokens: [{ glyph: "LT" }] },
   { action: "Active Reload", tokens: [{ glyph: "X" }] },
   { action: "Stage-Dive Dash", tokens: [{ glyph: "LB" }] },
-  { action: "Swap Weapon", tokens: [{ glyph: "Y" }] },
+  { action: "Swap Weapon", tokens: [{ glyph: "Y" }, " / ", { glyph: "DPAD" }] },
   { action: "Amp Shockwave", tokens: [{ glyph: "RB" }, " / ", { glyph: "A" }] },
   { action: "Pause / Resume", tokens: [{ glyph: "MENU" }] },
 ];
@@ -199,7 +207,7 @@ const PAUSE_GUIDE_TIPS: readonly {
     title: "WEAPONS, PROPS & ENCORE PERKS",
     colorHex: "#fb923c",
     line1: ["Unlock Shotgun, SMG, Rifle & Railgun across waves."],
-    line2: ["Shoot Pyro Barrels & pick Encore Perks every 2 waves."],
+    line2: ["Overcharge Amp Pillars, blast Barrels & pick Perks."],
   },
 ];
 
@@ -249,6 +257,7 @@ export class ArenaHud {
   private readonly ampFillActor: Actor;
   private readonly ampFill: Rectangle;
   private readonly statusBadge: Label;
+  private readonly mutatorBadge: Label;
   private readonly scoreLabel: Label;
   private readonly bestLabel: Label;
   private readonly comboBadgeActor: Actor;
@@ -267,7 +276,9 @@ export class ArenaHud {
 
   private readonly overlayBackdrop: Actor;
   private readonly overlayTitle: Label;
+  private readonly newBestBadge: Label;
   private readonly overlayHint: Label;
+  private readonly gameOverStatsLabel: Label;
   private readonly primaryButton: UiButtonHandle;
   private readonly launcherButton: UiButtonHandle;
   private readonly perkCards: PerkCardHandle[] = [];
@@ -303,10 +314,13 @@ export class ArenaHud {
   private lastAmpPulseStep = -1;
   private ampPulsePhase = 0;
   private lastStatusBadge = "";
+  private lastMutatorId: WaveMutatorId | null = null;
   private lastBossVisible = false;
   private lastBossWidth = -1;
+  private lastBossTitle = "";
   private lastOverlayMode: OverlayMode = "none";
   private lastGameOverScore = -1;
+  private lastGameOverStatsSig = "";
   private lastPerkIndex = -1;
   private lastPerkSignature = "";
   private lastOverlayButtonIndex = -1;
@@ -534,6 +548,20 @@ export class ArenaHud {
     });
     scene.add(this.statusBadge);
 
+    this.mutatorBadge = createUiLabel({
+      text: "",
+      pos: vec(ARENA_WIDTH / 2, 92),
+      z: 51,
+      size: 13,
+      bold: true,
+      color: COLOR_SCORE,
+      textAlign: TextAlign.Center,
+      baseAlign: BaseAlign.Middle,
+    });
+    this.mutatorBadge.name = "hud-mutator-badge";
+    this.mutatorBadge.graphics.isVisible = false;
+    scene.add(this.mutatorBadge);
+
     // Score, Best Score & Combo Multiplier (Top-Right)
     this.scoreLabel = createUiLabel({
       text: "SCORE 0 ",
@@ -718,17 +746,45 @@ export class ArenaHud {
     this.overlayTitle.graphics.isVisible = false;
     scene.add(this.overlayTitle);
 
+    this.newBestBadge = createUiLabel({
+      text: "★ NEW BEST! ★",
+      pos: vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2 - 46),
+      z: 91,
+      size: 20,
+      bold: true,
+      color: COLOR_SCORE,
+      textAlign: TextAlign.Center,
+      baseAlign: BaseAlign.Middle,
+    });
+    this.newBestBadge.name = "gameover-new-best";
+    this.newBestBadge.graphics.isVisible = false;
+    scene.add(this.newBestBadge);
+
     this.overlayHint = createUiLabel({
       text: "",
-      pos: vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2 - 4),
+      pos: vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2 - 12),
       z: 91,
-      size: 22,
-      color: COLOR_HINT,
+      size: 24,
+      bold: true,
+      color: Color.White,
       textAlign: TextAlign.Center,
       baseAlign: BaseAlign.Middle,
     });
     this.overlayHint.graphics.isVisible = false;
     scene.add(this.overlayHint);
+
+    this.gameOverStatsLabel = createUiLabel({
+      text: "",
+      pos: vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2 + 24),
+      z: 91,
+      size: 17,
+      color: COLOR_HINT,
+      textAlign: TextAlign.Center,
+      baseAlign: BaseAlign.Middle,
+    });
+    this.gameOverStatsLabel.name = "gameover-stats";
+    this.gameOverStatsLabel.graphics.isVisible = false;
+    scene.add(this.gameOverStatsLabel);
 
     // Clickable & selectable overlay buttons for Pause / Game Over
     this.primaryButton = createUiButton({
@@ -1025,10 +1081,13 @@ export class ArenaHud {
     this.lastAmpPulseStep = -1;
     this.ampPulsePhase = 0;
     this.lastStatusBadge = "__reset__";
+    this.lastMutatorId = null;
     this.lastBossVisible = false;
     this.lastBossWidth = -1;
+    this.lastBossTitle = "";
     this.lastOverlayMode = "none";
     this.lastGameOverScore = -1;
+    this.lastGameOverStatsSig = "";
     this.lastPerkIndex = -1;
     this.lastPerkSignature = "";
     this.lastOverlayButtonIndex = -1;
@@ -1052,10 +1111,13 @@ export class ArenaHud {
     this.bossBarBg.graphics.isVisible = false;
     this.bossBarFillActor.graphics.isVisible = false;
     this.bossLabel.graphics.isVisible = false;
+    this.mutatorBadge.graphics.isVisible = false;
 
     this.overlayBackdrop.graphics.isVisible = false;
     this.overlayTitle.graphics.isVisible = false;
+    this.newBestBadge.graphics.isVisible = false;
     this.overlayHint.graphics.isVisible = false;
+    this.gameOverStatsLabel.graphics.isVisible = false;
     this.primaryButton.setVisible(false);
     this.launcherButton.setVisible(false);
     for (const guideActor of this.pauseGuideActors) {
@@ -1330,6 +1392,20 @@ export class ArenaHud {
       this.statusBadge.color = COLOR_SCORE;
     }
 
+    const activeMutator = state.activeMutator;
+    const mutatorId = activeMutator?.id ?? null;
+    if (mutatorId !== this.lastMutatorId) {
+      this.lastMutatorId = mutatorId;
+      if (activeMutator) {
+        this.mutatorBadge.text = activeMutator.title;
+        this.mutatorBadge.color = MUTATOR_COLORS.get(activeMutator.id) ?? COLOR_SCORE;
+        this.mutatorBadge.graphics.isVisible = true;
+      } else {
+        this.mutatorBadge.text = "";
+        this.mutatorBadge.graphics.isVisible = false;
+      }
+    }
+
     // Boss HP Bar sync
     const showBoss = state.bossMaxHp > 0 && state.bossHp > 0;
     if (showBoss !== this.lastBossVisible) {
@@ -1347,6 +1423,11 @@ export class ArenaHud {
         this.lastBossWidth = bossWidth;
         this.bossBarFill.width = bossWidth;
       }
+      const bossTitle = state.bossEnraged ? `${state.bossName} • OVERLOAD` : state.bossName;
+      if (bossTitle !== this.lastBossTitle) {
+        this.lastBossTitle = bossTitle;
+        this.bossLabel.text = bossTitle;
+      }
     }
 
     // Overlays: Game Over > Paused > Encore Perk Picker > None
@@ -1359,10 +1440,13 @@ export class ArenaHud {
           : "none";
 
     const perkSig = state.perkChoices.map((p) => p.id).join(",");
+    const gameOverStatsSig = `${String(state.wave)}|${String(state.totalKills)}|${String(state.bestCombo)}|${String(state.perfectReloads)}|${String(state.isNewBestScore)}`;
 
     if (
       overlayMode !== this.lastOverlayMode ||
-      (overlayMode === "gameover" && state.score !== this.lastGameOverScore) ||
+      (overlayMode === "gameover" &&
+        (state.score !== this.lastGameOverScore ||
+          gameOverStatsSig !== this.lastGameOverStatsSig)) ||
       ((overlayMode === "paused" || overlayMode === "gameover") &&
         state.selectedOverlayButtonIndex !== this.lastOverlayButtonIndex) ||
       (overlayMode === "perk" &&
@@ -1373,10 +1457,13 @@ export class ArenaHud {
       const showStdButtons = overlayMode === "paused" || overlayMode === "gameover";
       const showPerkCards = overlayMode === "perk";
       const showPauseGuide = overlayMode === "paused";
+      const showGameOver = overlayMode === "gameover";
 
       this.overlayBackdrop.graphics.isVisible = showOverlay;
       this.overlayTitle.graphics.isVisible = showOverlay;
-      this.overlayHint.graphics.isVisible = overlayMode === "gameover";
+      this.overlayHint.graphics.isVisible = showGameOver;
+      this.gameOverStatsLabel.graphics.isVisible = showGameOver;
+      this.newBestBadge.graphics.isVisible = showGameOver && state.isNewBestScore;
       this.primaryButton.setVisible(showStdButtons);
       this.launcherButton.setVisible(showStdButtons);
       for (const guideActor of this.pauseGuideActors) {
@@ -1391,12 +1478,16 @@ export class ArenaHud {
 
       if (overlayMode === "gameover") {
         this.lastGameOverScore = state.score;
-        this.overlayTitle.pos = vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2 - 72);
-        this.overlayHint.pos = vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2 - 4);
-        this.primaryButton.actor.pos = vec(ARENA_WIDTH / 2 - 140, ARENA_HEIGHT / 2 + 82);
-        this.launcherButton.actor.pos = vec(ARENA_WIDTH / 2 + 140, ARENA_HEIGHT / 2 + 82);
+        this.lastGameOverStatsSig = gameOverStatsSig;
+        this.overlayTitle.pos = vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2 - 104);
+        this.newBestBadge.pos = vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2 - 48);
+        this.overlayHint.pos = vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2 - 14);
+        this.gameOverStatsLabel.pos = vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2 + 24);
+        this.primaryButton.actor.pos = vec(ARENA_WIDTH / 2 - 140, ARENA_HEIGHT / 2 + 98);
+        this.launcherButton.actor.pos = vec(ARENA_WIDTH / 2 + 140, ARENA_HEIGHT / 2 + 98);
         this.overlayTitle.text = "GAME OVER";
         this.overlayHint.text = `Score: ${String(state.score)}  (Best: ${String(state.bestScore)})`;
+        this.gameOverStatsLabel.text = `Wave ${String(Math.max(1, state.wave))}  •  Kills ${String(state.totalKills)}  •  Best Combo ${String(state.bestCombo)}x  •  Perfect Reloads ${String(state.perfectReloads)}`;
         this.primaryButton.label.text = "Retry";
       } else if (overlayMode === "paused") {
         this.overlayTitle.pos = vec(ARENA_WIDTH / 2, 74);

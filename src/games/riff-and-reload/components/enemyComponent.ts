@@ -28,6 +28,11 @@ export class EnemyComponent extends Component {
   // Boss phase & pattern state
   bossPatternIndex = 0;
   bossSummonedMinions = false;
+  bossEnraged = false;
+  mortarCooldownSec: number;
+
+  // Shielded Roadie deflection flash timer
+  shieldFlashTimerSec = 0;
 
   constructor(archetype: EnemyArchetype) {
     super();
@@ -44,6 +49,7 @@ export class EnemyComponent extends Component {
     // Slight stagger before first shot
     this.fireTimerSec = stats.fireCooldownSec > 0 ? stats.fireCooldownSec * 0.65 : 0;
     this.chargeCooldownSec = archetype === "brute" ? 2.6 : archetype === "boss" ? 5.2 : 0;
+    this.mortarCooldownSec = archetype === "pyro_rig" ? 2.2 : 0;
   }
 
   applyKnockback(angle: number, impulse: number): void {

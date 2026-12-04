@@ -38,6 +38,10 @@ export const QUICK_HANDS_AUTO_PERFECT_CHANCE = 0.5;
 
 export const BEAT_DAMAGE_MULT = 1.15;
 export const BEAT_INTENSITY_BONUS = 0.04;
+export const BEAT_STREAK_CHARGE_BONUS = 0.025;
+export const BEAT_STREAK_MILESTONE = 4;
+export const BEAT_STREAK_MILESTONE_CHARGE = 0.05;
+export const SHOTGUN_KICKBACK_SPEED = 175;
 
 export const OVERDRIVE_THRESHOLD = 0.85;
 export const OVERDRIVE_DAMAGE_MULT = 1.2;
@@ -66,6 +70,9 @@ export const PICKUP_DROP_CHANCE = 0.1;
 export const PICKUP_HEALTH_AMOUNT = 25;
 export const PICKUP_LIFETIME_SEC = 11;
 export const PICKUP_COLLECT_RADIUS = 30;
+export const PICKUP_MAGNET_RADIUS = 135;
+export const PICKUP_MAGNET_SPEED = 290;
+export const PICKUP_BLINK_THRESHOLD_SEC = 2.5;
 
 export const SHELL_CASING_LIFETIME_SEC = 7;
 export const MAX_SHELL_CASINGS = 60;
@@ -75,12 +82,36 @@ export const MAX_FLOATING_TEXTS = 12;
 export const MAX_SCORCH_MARKS = 18;
 
 export const AMP_PILLAR_HALF_SIZE = 24;
+export const AMP_PILLAR_ARC_RADIUS = 260;
+export const AMP_PILLAR_ARC_DAMAGE = 55;
+export const AMP_PILLAR_ARC_MAX_TARGETS = 3;
+export const AMP_PILLAR_ARC_COOLDOWN_SEC = 3.0;
 export const AMP_PILLAR_POSITIONS: readonly { readonly x: number; readonly y: number }[] = [
   { x: 310, y: 210 },
   { x: 970, y: 210 },
   { x: 310, y: 510 },
   { x: 970, y: 510 },
 ];
+
+export const STAGE_FLAME_VENT_SLOTS: readonly { readonly x: number; readonly y: number }[] = [
+  { x: 420, y: ARENA_MARGIN + 34 },
+  { x: 860, y: ARENA_MARGIN + 34 },
+  { x: 420, y: ARENA_HEIGHT - ARENA_MARGIN - 34 },
+  { x: 860, y: ARENA_HEIGHT - ARENA_MARGIN - 34 },
+  { x: ARENA_MARGIN + 34, y: 360 },
+  { x: ARENA_WIDTH - ARENA_MARGIN - 34, y: 360 },
+];
+export const FLAME_VENT_RADIUS = 58;
+export const FLAME_VENT_TELEGRAPH_SEC = 1.0;
+export const FLAME_VENT_ACTIVE_SEC = 0.65;
+export const FLAME_VENT_ENEMY_DAMAGE = 65;
+export const FLAME_VENT_PLAYER_DAMAGE = 16;
+
+export const MORTAR_RADIUS = 72;
+export const MORTAR_TELEGRAPH_SEC = 0.95;
+export const MORTAR_ACTIVE_SEC = 0.45;
+export const MORTAR_PLAYER_DAMAGE = 20;
+export const MORTAR_ENEMY_DAMAGE = 55;
 
 export const PYRO_BARREL_RADIUS = 17;
 export const PYRO_BARREL_HP = 30;
@@ -234,7 +265,11 @@ export const WEAPON_STATS: Readonly<Record<WeaponId, WeaponStats>> = {
 };
 
 export type EnemyArchetype =
-  "rusher" | "shooter" | "spreader" | "brute" | "pyro" | "shielded" | "boss";
+  "rusher" | "shooter" | "spreader" | "brute" | "pyro" | "shielded" | "boss" | "pyro_rig";
+
+export function isBossArchetype(archetype: EnemyArchetype): boolean {
+  return archetype === "boss" || archetype === "pyro_rig";
+}
 
 export interface EnemyArchetypeStats {
   readonly hp: number;
@@ -325,5 +360,16 @@ export const ENEMY_STATS: Readonly<Record<EnemyArchetype, EnemyArchetypeStats>> 
     scoreValue: 1500,
     colorHex: "#dc2626",
     knockbackResist: 0.92,
+  },
+  pyro_rig: {
+    hp: 820,
+    speed: 74,
+    radius: 38,
+    contactDamage: 30,
+    fireCooldownSec: 1.75,
+    preferredRange: 340,
+    scoreValue: 1800,
+    colorHex: "#ea580c",
+    knockbackResist: 0.94,
   },
 };

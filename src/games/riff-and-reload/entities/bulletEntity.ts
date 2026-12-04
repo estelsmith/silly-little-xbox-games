@@ -128,6 +128,7 @@ export function createBulletEntity(options: {
   bullet.graphics.use(getBulletGraphic(visualKind));
 
   const projOptions: ProjectileOptions = {
+    isRailgun,
     pierce: options.pierce,
     ricochets: options.ricochets,
     knockback: options.knockback,

@@ -3,11 +3,22 @@ import { ArenaPropComponent } from "../components/arenaPropComponent.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
+import { ARENA_HEIGHT, ARENA_MARGIN, ARENA_WIDTH, isBossArchetype } from "../config.ts";
 import { createBulletEntity } from "../entities/bulletEntity.ts";
 import { createEnemyEntity } from "../entities/enemyEntity.ts";
 import { createFloatingTextEntity } from "../entities/floatingTextEntity.ts";
+import { createStageHazardEntity } from "../entities/stageHazardEntity.ts";
+import { createShockwaveRingEntity } from "../entities/vfxEntity.ts";
 import type { MatchState } from "../state/matchState.ts";
 import { resolveActorAgainstPillars } from "./arenaCollision.ts";
+
+function clampHazardX(x: number): number {
+  return Math.max(ARENA_MARGIN + 52, Math.min(ARENA_WIDTH - ARENA_MARGIN - 52, x));
+}
+
+function clampHazardY(y: number): number {
+  return Math.max(ARENA_MARGIN + 52, Math.min(ARENA_HEIGHT - ARENA_MARGIN - 52, y));
+}
 
 export class EnemyAiSystem extends System {
   override readonly systemType = SystemType.Update;
@@ -57,22 +68,53 @@ export class EnemyAiSystem extends System {
       const health = entity.get(HealthComponent);
       health.tickTimers(dtSec);
       ai.decayKnockback(dtSec);
+      if (ai.shieldFlashTimerSec > 0) {
+        ai.shieldFlashTimerSec = Math.max(0, ai.shieldFlashTimerSec - dtSec);
+      }
 
       const dx = player.pos.x - enemy.pos.x;
       const dy = player.pos.y - enemy.pos.y;
       const dist = Math.hypot(dx, dy) || 1;
       const angle = Math.atan2(dy, dx);
 
-      // Update white hit-flash or charge windup graphic (zero per-frame allocations)
+      // Update enemy visual state (zero per-frame allocations)
       if (health.hitFlashTimerSec > 0) {
         enemy.graphics.use("flash");
+      } else if (ai.shieldFlashTimerSec > 0 && ai.archetype === "shielded") {
+        enemy.graphics.use("shield_flash");
       } else if (ai.chargeState === "windup") {
         enemy.graphics.use("windup");
+      } else if (ai.bossEnraged && isBossArchetype(ai.archetype)) {
+        enemy.graphics.use("enraged");
       } else {
         enemy.graphics.use("default");
       }
 
-      // Brute & Boss telegraphed bull-charge
+      // Boss Phase 2 Enrage transition at <= 50% HP
+      if (isBossArchetype(ai.archetype) && !ai.bossEnraged && health.hp <= health.maxHp * 0.5) {
+        ai.bossEnraged = true;
+        ai.bossSummonedMinions = true;
+        this.state.bossEnraged = true;
+        const minionType = ai.archetype === "pyro_rig" ? "pyro" : "rusher";
+        this.scene.add(createEnemyEntity(minionType, enemy.pos.x - 58, enemy.pos.y));
+        this.scene.add(createEnemyEntity(minionType, enemy.pos.x + 58, enemy.pos.y));
+        this.scene.add(
+          createShockwaveRingEntity(enemy.pos.x, enemy.pos.y, 155, "#ef4444", 0.35, 5),
+        );
+        this.scene.add(
+          createFloatingTextEntity(
+            enemy.pos.x,
+            enemy.pos.y - 52,
+            ai.archetype === "pyro_rig" ? "MELTDOWN PHASE!" : "OVERLOAD PHASE!",
+            "#ef4444",
+            22,
+            1.25,
+          ),
+        );
+        this.scene.camera.shake(11, 11, 200);
+      }
+
+      // Brute & Amp Golem Boss telegraphed bull-charge
       if (ai.archetype === "brute" || ai.archetype === "boss") {
         if (ai.chargeState === "windup") {
           ai.chargeTimerSec -= dtSec;
@@ -88,7 +130,7 @@ export class EnemyAiSystem extends System {
         }
         if (ai.chargeState === "charging") {
           ai.chargeTimerSec -= dtSec;
-          const chargeSpeed = ai.archetype === "boss" ? 390 : 340;
+          const chargeSpeed = ai.archetype === "boss" ? (ai.bossEnraged ? 430 : 390) : 340;
           enemy.rotation = ai.chargeAngle;
           enemy.vel.setTo(
             Math.cos(ai.chargeAngle) * chargeSpeed + ai.knockbackVelX,
@@ -96,7 +138,7 @@ export class EnemyAiSystem extends System {
           );
           if (ai.chargeTimerSec <= 0) {
             ai.chargeState = "none";
-            ai.chargeCooldownSec = ai.archetype === "boss" ? 5.2 : 3.2;
+            ai.chargeCooldownSec = ai.archetype === "boss" ? (ai.bossEnraged ? 3.8 : 5.2) : 3.2;
           }
           resolveActorAgainstPillars(enemy, ai.radius, props);
           continue;
@@ -113,37 +155,47 @@ export class EnemyAiSystem extends System {
 
       enemy.rotation = angle;
 
-      // Steering by archetype
+      // Steering by archetype (enraged bosses move 22% faster)
+      const effectiveSpeed = ai.bossEnraged ? ai.speed * 1.22 : ai.speed;
       let baseVx: number;
       let baseVy: number;
       if (ai.preferredRange > 0 && dist < ai.preferredRange) {
         const strafeAngle = angle + Math.PI / 2;
-        baseVx = Math.cos(strafeAngle) * ai.speed * 0.75;
-        baseVy = Math.sin(strafeAngle) * ai.speed * 0.75;
+        baseVx = Math.cos(strafeAngle) * effectiveSpeed * 0.75;
+        baseVy = Math.sin(strafeAngle) * effectiveSpeed * 0.75;
       } else {
-        baseVx = (dx / dist) * ai.speed;
-        baseVy = (dy / dist) * ai.speed;
+        baseVx = (dx / dist) * effectiveSpeed;
+        baseVy = (dy / dist) * effectiveSpeed;
       }
       enemy.vel.setTo(baseVx + ai.knockbackVelX, baseVy + ai.knockbackVelY);
 
       // Push out of Amp Pillars and clamp to arena bounds
       resolveActorAgainstPillars(enemy, ai.radius, props);
 
-      // Boss phase 2 minion summon at <= 50% HP
-      if (ai.archetype === "boss" && !ai.bossSummonedMinions && health.hp <= health.maxHp * 0.5) {
-        ai.bossSummonedMinions = true;
-        this.scene.add(createEnemyEntity("rusher", enemy.pos.x - 55, enemy.pos.y));
-        this.scene.add(createEnemyEntity("rusher", enemy.pos.x + 55, enemy.pos.y));
-        this.scene.add(
-          createFloatingTextEntity(enemy.pos.x, enemy.pos.y - 48, "STAGE CREW!", "#ef4444", 20),
-        );
+      // Pyro Stage Rig Boss telegraphed mortar barrages
+      if (ai.archetype === "pyro_rig") {
+        ai.mortarCooldownSec -= dtSec;
+        if (ai.mortarCooldownSec <= 0) {
+          ai.mortarCooldownSec = ai.bossEnraged ? 2.6 : 3.4;
+          const mortarCount = ai.bossEnraged ? 3 : 2;
+          for (let i = 0; i < mortarCount; i += 1) {
+            const scatterAngle = angle + (i - (mortarCount - 1) / 2) * 1.25;
+            const scatterDist = i === 0 ? 20 : 95;
+            const targetX = clampHazardX(player.pos.x + Math.cos(scatterAngle) * scatterDist);
+            const targetY = clampHazardY(player.pos.y + Math.sin(scatterAngle) * scatterDist);
+            this.scene.add(createStageHazardEntity("mortar", targetX, targetY));
+          }
+          this.state.addIntensity(0.14);
+        }
       }
 
       // Shooting archetypes
       if (ai.fireCooldownSec > 0) {
         ai.fireTimerSec -= dtSec;
         if (ai.fireTimerSec <= 0) {
-          ai.fireTimerSec = ai.fireCooldownSec;
+          const cadenceMult = ai.bossEnraged ? 0.78 : 1;
+          ai.fireTimerSec = ai.fireCooldownSec * cadenceMult;
+
           if (ai.archetype === "shooter") {
             this.scene.add(
               createBulletEntity({
@@ -172,10 +224,11 @@ export class EnemyAiSystem extends System {
             }
             this.state.addIntensity(0.1);
           } else if (ai.archetype === "boss") {
-            ai.bossPatternIndex = (ai.bossPatternIndex + 1) % 2;
+            const patternCount = ai.bossEnraged ? 3 : 2;
+            ai.bossPatternIndex = (ai.bossPatternIndex + 1) % patternCount;
             if (ai.bossPatternIndex === 0) {
-              // Radial 10-bullet spiral burst
-              const count = 10;
+              // Radial spiral burst
+              const count = ai.bossEnraged ? 12 : 10;
               for (let i = 0; i < count; i += 1) {
                 const a = angle + (i / count) * Math.PI * 2;
                 this.scene.add(
@@ -183,13 +236,13 @@ export class EnemyAiSystem extends System {
                     x: enemy.pos.x,
                     y: enemy.pos.y,
                     angle: a,
-                    speed: 245,
+                    speed: ai.bossEnraged ? 265 : 245,
                     damage: 15,
                     faction: "enemy",
                   }),
                 );
               }
-            } else {
+            } else if (ai.bossPatternIndex === 1) {
               // Heavy 5-shot aimed fan
               const offsets = [-0.42, -0.21, 0, 0.21, 0.42];
               for (const offset of offsets) {
@@ -204,8 +257,45 @@ export class EnemyAiSystem extends System {
                   }),
                 );
               }
+            } else {
+              // Enraged Pattern 2: Staggered crimson overload ring + visual shockwave
+              this.scene.add(
+                createShockwaveRingEntity(enemy.pos.x, enemy.pos.y, 130, "#ef4444", 0.3, 4),
+              );
+              const count = 8;
+              for (let i = 0; i < count; i += 1) {
+                const a = angle + (i / count) * Math.PI * 2 + 0.2;
+                this.scene.add(
+                  createBulletEntity({
+                    x: enemy.pos.x,
+                    y: enemy.pos.y,
+                    angle: a,
+                    speed: 300,
+                    damage: 16,
+                    faction: "enemy",
+                  }),
+                );
+              }
             }
             this.state.addIntensity(0.16);
+          } else if (ai.archetype === "pyro_rig") {
+            // Pyro Stage Rig ember fan
+            const offsets = ai.bossEnraged
+              ? [-0.54, -0.36, -0.18, 0, 0.18, 0.36, 0.54]
+              : [-0.42, -0.21, 0, 0.21, 0.42];
+            for (const offset of offsets) {
+              this.scene.add(
+                createBulletEntity({
+                  x: enemy.pos.x,
+                  y: enemy.pos.y,
+                  angle: angle + offset,
+                  speed: ai.bossEnraged ? 305 : 275,
+                  damage: 15,
+                  faction: "enemy",
+                }),
+              );
+            }
+            this.state.addIntensity(0.14);
           }
         }
       }

@@ -1,6 +1,6 @@
 import { Component } from "excalibur";
 
-export type VfxKind = "ring" | "flash" | "ghost" | "scorch";
+export type VfxKind = "ring" | "flash" | "ghost" | "scorch" | "beam";
 
 export class VfxComponent extends Component {
   readonly kind: VfxKind;

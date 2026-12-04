@@ -3,6 +3,7 @@ import { Component } from "excalibur";
 export type ProjectileFaction = "player" | "enemy";
 
 export interface ProjectileOptions {
+  readonly isRailgun?: boolean;
   readonly pierce?: number;
   readonly ricochets?: number;
   readonly knockback?: number;
@@ -17,6 +18,7 @@ export class ProjectileComponent extends Component {
   readonly damage: number;
   readonly radius: number;
   readonly knockback: number;
+  readonly isRailgun: boolean;
   readonly amped: boolean;
   readonly onBeat: boolean;
   readonly bypassShield: boolean;
@@ -37,6 +39,7 @@ export class ProjectileComponent extends Component {
     this.damage = damage;
     this.radius = radius;
     this.remainingLifetimeSec = options.lifetimeSec ?? lifetimeSec;
+    this.isRailgun = options.isRailgun ?? false;
     this.pierceRemaining = options.pierce ?? 0;
     this.ricochetsRemaining = options.ricochets ?? 0;
     this.knockback = options.knockback ?? 120;

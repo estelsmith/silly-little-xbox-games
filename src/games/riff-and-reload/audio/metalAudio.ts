@@ -1052,4 +1052,30 @@ export class MetalAudioEngine {
       this.triggerSfxTone(ctx, now + idx * 0.045, "triangle", freq, freq * 1.02, 0.11, 0.38);
     }
   }
+
+  playBeatHit(streak = 1): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const step = Math.min(7, Math.max(0, streak - 1));
+    const baseFreq = 587.33 * Math.pow(1.06, step);
+    this.triggerSfxTone(ctx, now, "triangle", baseFreq, baseFreq * 1.25, 0.085, 0.22);
+  }
+
+  playAmpArc(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    this.triggerSfxNoise(ctx, now, 0.12, 3800, 0.42, "bandpass", 2.0);
+    this.triggerSfxTone(ctx, now, "sawtooth", 980, 320, 0.14, 0.26);
+    this.triggerSfxTone(ctx, now + 0.04, "triangle", 1320, 660, 0.12, 0.22);
+  }
+
+  playFlameVent(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    this.triggerSfxNoise(ctx, now, 0.34, 950, 0.48, "bandpass", 0.65);
+    this.triggerSfxTone(ctx, now, "sawtooth", 120, 52, 0.28, 0.3);
+  }
 }

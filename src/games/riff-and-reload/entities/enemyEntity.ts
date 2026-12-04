@@ -10,7 +10,7 @@ import {
 } from "excalibur";
 import { EnemyComponent } from "../components/enemyComponent.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
-import { ENEMY_STATS, type EnemyArchetype } from "../config.ts";
+import { ENEMY_STATS, isBossArchetype, type EnemyArchetype } from "../config.ts";
 
 const COLOR_WHITE = Color.fromHex("#ffffff");
 const COLOR_DARK = Color.fromHex("#111827");
@@ -18,11 +18,22 @@ const COLOR_FLASH_STROKE = Color.fromHex("#fef08a");
 const COLOR_HORN = Color.fromHex("#f8fafc");
 const COLOR_SHIELD = Color.fromHex("#67e8f9");
 const COLOR_SHIELD_GLOW = Color.fromHex("#ecfeff");
+const COLOR_SHIELD_FLASH_HALO = Color.fromRGB(34, 211, 238, 0.45);
 const COLOR_PYRO_RING = Color.fromHex("#713f12");
 const COLOR_BOSS_GOLD = Color.fromHex("#facc15");
 const COLOR_CHARGE_AURA = Color.fromRGB(239, 68, 68, 0.35);
+const COLOR_ENRAGED_AURA = Color.fromRGB(239, 68, 68, 0.42);
+const COLOR_ENRAGED_EYE = Color.fromHex("#ef4444");
+const COLOR_ENRAGED_CORE = Color.fromHex("#fef08a");
+const COLOR_MOLTEN = Color.fromHex("#dc2626");
+const COLOR_MORTAR_STEEL = Color.fromHex("#334155");
 
-function buildEnemyGraphic(archetype: EnemyArchetype, r: number, colorHex: string): Graphic {
+function buildEnemyGraphic(
+  archetype: EnemyArchetype,
+  r: number,
+  colorHex: string,
+  enraged = false,
+): Graphic {
   const fill = Color.fromHex(colorHex);
 
   if (archetype === "rusher") {
@@ -151,7 +162,7 @@ function buildEnemyGraphic(archetype: EnemyArchetype, r: number, colorHex: strin
     });
     const inner = new Circle({
       radius: r * 0.48,
-      color: Color.fromHex("#dc2626"),
+      color: COLOR_MOLTEN,
       strokeColor: COLOR_FLASH_STROKE,
       lineWidth: 2,
     });
@@ -201,24 +212,96 @@ function buildEnemyGraphic(archetype: EnemyArchetype, r: number, colorHex: strin
     });
   }
 
-  // Boss: "THE AMP GOLEM" — massive horned speaker stack
+  if (archetype === "pyro_rig") {
+    // Boss 2: "THE PYRO STAGE RIG" — industrial flame furnace with twin mortar tubes
+    const s = r * 0.45;
+    const hull = new Polygon({
+      points: [
+        vec(r, -s),
+        vec(r, s),
+        vec(s, r),
+        vec(-s, r),
+        vec(-r, s),
+        vec(-r, -s),
+        vec(-s, -r),
+        vec(s, -r),
+      ],
+      color: enraged ? COLOR_MOLTEN : fill,
+      strokeColor: enraged ? COLOR_ENRAGED_CORE : COLOR_BOSS_GOLD,
+      lineWidth: 4,
+    });
+    const topMortar = new Rectangle({
+      width: 24,
+      height: 12,
+      color: COLOR_MORTAR_STEEL,
+      strokeColor: COLOR_BOSS_GOLD,
+      lineWidth: 2,
+    });
+    const botMortar = new Rectangle({
+      width: 24,
+      height: 12,
+      color: COLOR_MORTAR_STEEL,
+      strokeColor: COLOR_BOSS_GOLD,
+      lineWidth: 2,
+    });
+    const furnace = new Circle({
+      radius: r * 0.44,
+      color: enraged ? COLOR_ENRAGED_CORE : COLOR_MOLTEN,
+      strokeColor: COLOR_BOSS_GOLD,
+      lineWidth: 3,
+    });
+    const core = new Circle({
+      radius: r * 0.22,
+      color: enraged ? COLOR_WHITE : COLOR_ENRAGED_CORE,
+    });
+    const nozzle = new Polygon({
+      points: [vec(0, -10), vec(16, -6), vec(16, 6), vec(0, 10)],
+      color: COLOR_BOSS_GOLD,
+      strokeColor: COLOR_DARK,
+      lineWidth: 2,
+    });
+    const members: { graphic: Graphic; offset: ReturnType<typeof vec> }[] = [];
+    if (enraged) {
+      const aura = new Circle({
+        radius: r * 1.32,
+        color: COLOR_ENRAGED_AURA,
+        strokeColor: COLOR_ENRAGED_EYE,
+        lineWidth: 2.5,
+      });
+      members.push({ graphic: aura, offset: vec(-aura.width / 2, -aura.height / 2) });
+    }
+    members.push(
+      { graphic: hull, offset: vec(-r, -r) },
+      { graphic: topMortar, offset: vec(-12, -r - 4) },
+      { graphic: botMortar, offset: vec(-12, r - 8) },
+      { graphic: nozzle, offset: vec(r - 4, -10) },
+      { graphic: furnace, offset: vec(-furnace.width / 2, -furnace.height / 2) },
+      { graphic: core, offset: vec(-core.width / 2, -core.height / 2) },
+    );
+    return new GraphicsGroup({
+      useAnchor: false,
+      members,
+    });
+  }
+
+  // Boss 1: "THE AMP GOLEM" — massive horned speaker stack
   const chassis = new Rectangle({
     width: r * 1.85,
     height: r * 1.85,
     color: fill,
-    strokeColor: COLOR_BOSS_GOLD,
+    strokeColor: enraged ? COLOR_ENRAGED_CORE : COLOR_BOSS_GOLD,
     lineWidth: 4,
   });
   const coneTop = new Circle({
     radius: r * 0.34,
-    color: COLOR_DARK,
-    strokeColor: COLOR_BOSS_GOLD,
+    color: enraged ? COLOR_ENRAGED_EYE : COLOR_DARK,
+    strokeColor: enraged ? COLOR_ENRAGED_CORE : COLOR_BOSS_GOLD,
     lineWidth: 2.5,
   });
   const coneBot = new Circle({
     radius: r * 0.34,
-    color: COLOR_DARK,
-    strokeColor: COLOR_BOSS_GOLD,
+    color: enraged ? COLOR_ENRAGED_EYE : COLOR_DARK,
+    strokeColor: enraged ? COLOR_ENRAGED_CORE : COLOR_BOSS_GOLD,
     lineWidth: 2.5,
   });
   const hornTop = new Polygon({
@@ -234,14 +317,78 @@ function buildEnemyGraphic(archetype: EnemyArchetype, r: number, colorHex: strin
     lineWidth: 2,
   });
 
+  const members: { graphic: Graphic; offset: ReturnType<typeof vec> }[] = [];
+  if (enraged) {
+    const aura = new Circle({
+      radius: r * 1.32,
+      color: COLOR_ENRAGED_AURA,
+      strokeColor: COLOR_ENRAGED_EYE,
+      lineWidth: 2.5,
+    });
+    members.push({ graphic: aura, offset: vec(-aura.width / 2, -aura.height / 2) });
+  }
+  members.push(
+    { graphic: chassis, offset: vec(-chassis.width / 2, -chassis.height / 2) },
+    { graphic: coneTop, offset: vec(-coneTop.width / 2 - 4, -coneTop.height - 2) },
+    { graphic: coneBot, offset: vec(-coneBot.width / 2 - 4, 2) },
+    { graphic: hornTop, offset: vec(r * 0.78, -r * 0.75) },
+    { graphic: hornBot, offset: vec(r * 0.78, r * 0.45) },
+  );
+  if (enraged) {
+    const eyeTop = new Circle({ radius: r * 0.14, color: COLOR_ENRAGED_CORE });
+    const eyeBot = new Circle({ radius: r * 0.14, color: COLOR_ENRAGED_CORE });
+    members.push(
+      {
+        graphic: eyeTop,
+        offset: vec(-eyeTop.width / 2 - 4, -coneTop.height / 2 - eyeTop.height / 2 - 2),
+      },
+      {
+        graphic: eyeBot,
+        offset: vec(-eyeBot.width / 2 - 4, coneBot.height / 2 - eyeBot.height / 2 + 2),
+      },
+    );
+  }
+
+  return new GraphicsGroup({
+    useAnchor: false,
+    members,
+  });
+}
+
+function buildShieldFlashGraphic(r: number, colorHex: string): Graphic {
+  const halo = new Circle({
+    radius: r * 1.28,
+    color: COLOR_SHIELD_FLASH_HALO,
+    strokeColor: COLOR_SHIELD_GLOW,
+    lineWidth: 2.5,
+  });
+  const body = new Circle({
+    radius: r * 0.88,
+    color: Color.fromHex(colorHex),
+    strokeColor: COLOR_WHITE,
+    lineWidth: 2.2,
+  });
+  const brightShield = new Polygon({
+    points: [
+      vec(0, -r * 1.1),
+      vec(11, -r * 0.7),
+      vec(14, 0),
+      vec(11, r * 0.7),
+      vec(0, r * 1.1),
+      vec(-3, r * 0.78),
+      vec(4, 0),
+      vec(-3, -r * 0.78),
+    ],
+    color: COLOR_SHIELD_GLOW,
+    strokeColor: COLOR_WHITE,
+    lineWidth: 2.5,
+  });
   return new GraphicsGroup({
     useAnchor: false,
     members: [
-      { graphic: chassis, offset: vec(-chassis.width / 2, -chassis.height / 2) },
-      { graphic: coneTop, offset: vec(-coneTop.width / 2 - 4, -coneTop.height - 2) },
-      { graphic: coneBot, offset: vec(-coneBot.width / 2 - 4, 2) },
-      { graphic: hornTop, offset: vec(r * 0.78, -r * 0.75) },
-      { graphic: hornBot, offset: vec(r * 0.78, r * 0.45) },
+      { graphic: halo, offset: vec(-halo.width / 2, -halo.height / 2) },
+      { graphic: body, offset: vec(-body.width / 2, -body.height / 2) },
+      { graphic: brightShield, offset: vec(r * 0.5, -r * 1.1) },
     ],
   });
 }
@@ -250,6 +397,8 @@ interface EnemyGraphicSet {
   readonly normal: Graphic;
   readonly flash: Graphic;
   readonly windup: Graphic;
+  readonly enraged?: Graphic;
+  readonly shieldFlash?: Graphic;
 }
 
 const enemyGraphicCache = new Map<EnemyArchetype, EnemyGraphicSet>();
@@ -261,7 +410,7 @@ function getEnemyGraphicSet(archetype: EnemyArchetype): EnemyGraphicSet {
   }
   const stats = ENEMY_STATS[archetype];
   const r = stats.radius;
-  const normal = buildEnemyGraphic(archetype, r, stats.colorHex);
+  const normal = buildEnemyGraphic(archetype, r, stats.colorHex, false);
   const flash = new Circle({
     radius: r * 1.05,
     color: COLOR_WHITE,
@@ -283,7 +432,15 @@ function getEnemyGraphicSet(archetype: EnemyArchetype): EnemyGraphicSet {
       { graphic: normal, offset: vec(0, 0) },
     ],
   });
-  const set: EnemyGraphicSet = { normal, flash, windup };
+  const set: EnemyGraphicSet = {
+    normal,
+    flash,
+    windup,
+    enraged: isBossArchetype(archetype)
+      ? buildEnemyGraphic(archetype, r, stats.colorHex, true)
+      : undefined,
+    shieldFlash: archetype === "shielded" ? buildShieldFlashGraphic(r, stats.colorHex) : undefined,
+  };
   enemyGraphicCache.set(archetype, set);
   return set;
 }
@@ -301,13 +458,19 @@ export function createEnemyEntity(
     pos: vec(x, y),
     width: r * 2,
     height: r * 2,
-    z: archetype === "boss" ? 17 : 15,
+    z: isBossArchetype(archetype) ? 17 : 15,
   });
 
   const graphics = getEnemyGraphicSet(archetype);
   enemy.graphics.add("default", graphics.normal);
   enemy.graphics.add("flash", graphics.flash);
   enemy.graphics.add("windup", graphics.windup);
+  if (graphics.enraged) {
+    enemy.graphics.add("enraged", graphics.enraged);
+  }
+  if (graphics.shieldFlash) {
+    enemy.graphics.add("shield_flash", graphics.shieldFlash);
+  }
   enemy.graphics.use("default");
 
   enemy.addComponent(new HealthComponent(hpOverride ?? stats.hp));

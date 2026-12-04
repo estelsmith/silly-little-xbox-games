@@ -132,14 +132,15 @@ describe("RiffAndReloadScene, DebugHandle, and Overlays", () => {
     expect(debug.invoke("spawnPyro")).toBe(true);
     expect(debug.invoke("spawnShielded")).toBe(true);
     expect(debug.invoke("spawnBoss")).toBe(true);
+    expect(debug.invoke("spawnPyroRig")).toBe(true);
 
     // Debug panel enemy buttons queue telegraphed edge spawns instead of instant fixed-spot enemies
     const telegraphs = scene.actors.filter((a) => !a.isKilled && a.has(SpawnTelegraphComponent));
-    expect(telegraphs).toHaveLength(7);
+    expect(telegraphs).toHaveLength(8);
     expect(scene.actors.filter((a) => !a.isKilled && a.has(EnemyComponent))).toHaveLength(0);
     for (const telegraph of telegraphs) {
       const archetype = telegraph.get(SpawnTelegraphComponent).archetype;
-      if (archetype === "boss") {
+      if (archetype === "boss" || archetype === "pyro_rig") {
         expect(telegraph.pos.x).toBe(ARENA_WIDTH / 2);
         expect(telegraph.pos.y).toBe(120);
       } else {
@@ -151,6 +152,10 @@ describe("RiffAndReloadScene, DebugHandle, and Overlays", () => {
         expect(onEdge).toBe(true);
       }
     }
+    expect(debug.getState()?.["beatStreak"]).toBe(0);
+    expect(debug.getState()?.["totalKills"]).toBe(0);
+    expect(debug.getState()?.["perfectReloads"]).toBe(0);
+    expect(debug.getState()?.["activeMutator"]).toBeNull();
 
     // Explicit coordinates still spawn immediate enemies for deterministic scene setups
     const actions = debug.getActive()?.actions;
@@ -177,6 +182,27 @@ describe("RiffAndReloadScene, DebugHandle, and Overlays", () => {
     actions?.["setReloadProgress"]?.(-1);
     expect(debug.getState()?.["isReloading"]).toBe(false);
 
+    expect(debug.invoke("clearEnemies")).toBe(true);
+
+    // Encore wave mutator debug shortcuts jump straight into each themed round cleanly
+    expect(debug.invoke("startMoshPit")).toBe(true);
+    expect(debug.getState()?.["wave"]).toBe(6);
+    expect(debug.getState()?.["activeMutator"]).toBe("mosh_pit");
+    expect(scene.actors.some((a) => a instanceof Label && a.text === "MOSH PIT")).toBe(true);
+
+    expect(debug.invoke("startPyroShow")).toBe(true);
+    expect(debug.getState()?.["wave"]).toBe(8);
+    expect(debug.getState()?.["activeMutator"]).toBe("pyro_show");
+
+    expect(debug.invoke("startDoubleTime")).toBe(true);
+    expect(debug.getState()?.["wave"]).toBe(12);
+    expect(debug.getState()?.["activeMutator"]).toBe("double_time");
+
+    actions?.["startMutator"]?.("mosh_pit");
+    expect(debug.getState()?.["activeMutator"]).toBe("mosh_pit");
+
+    expect(debug.invoke("wave", 3)).toBe(true);
+    expect(debug.getState()?.["activeMutator"]).toBeNull();
     expect(debug.invoke("clearEnemies")).toBe(true);
     expect(debug.invoke("freezeSim", false)).toBe(true);
 

@@ -38,6 +38,8 @@ import {
   OVERDRIVE_DAMAGE_MULT,
   PLAYER_RADIUS,
   PLAYER_SPEED,
+  SHOTGUN_KICKBACK_SPEED,
+  type WeaponId,
 } from "../config.ts";
 import { createBulletEntity } from "../entities/bulletEntity.ts";
 import {
@@ -48,12 +50,28 @@ import { createGrenadeEntity } from "../entities/grenadeEntity.ts";
 import { createHitParticleEntity } from "../entities/hitParticleEntity.ts";
 import { createShellCasingEntity } from "../entities/shellCasingEntity.ts";
 import {
+  createBeamTrailEntity,
   createDashGhostEntity,
   createMuzzleFlashEntity,
   createShockwaveRingEntity,
 } from "../entities/vfxEntity.ts";
 import type { MatchState } from "../state/matchState.ts";
 import { resolveActorAgainstPillars, resolveEnemyDeath } from "./arenaCollision.ts";
+
+const HEAVY_WEAPON_ORDER: readonly WeaponId[] = [
+  "railgun",
+  "assault_rifle",
+  "smg",
+  "shotgun",
+  "pistol",
+];
+const CLOSE_WEAPON_ORDER: readonly WeaponId[] = [
+  "shotgun",
+  "pistol",
+  "smg",
+  "assault_rifle",
+  "railgun",
+];
 
 /** Wraps an angle or angular delta into the shortest signed range [-PI, PI]. */
 export function normalizeAngleDelta(angle: number): number {
@@ -99,6 +117,69 @@ export function stepGamepadAimAngle(
   };
 }
 
+function traceBeamEndpoint(
+  startX: number,
+  startY: number,
+  angle: number,
+  props: readonly Actor[],
+): { readonly x: number; readonly y: number } {
+  const dx = Math.cos(angle);
+  const dy = Math.sin(angle);
+  let tBest = 1400;
+
+  // Clip against arena walls
+  if (dx > 0.0001) {
+    tBest = Math.min(tBest, (ARENA_WIDTH - ARENA_MARGIN - startX) / dx);
+  } else if (dx < -0.0001) {
+    tBest = Math.min(tBest, (ARENA_MARGIN - startX) / dx);
+  }
+  if (dy > 0.0001) {
+    tBest = Math.min(tBest, (ARENA_HEIGHT - ARENA_MARGIN - startY) / dy);
+  } else if (dy < -0.0001) {
+    tBest = Math.min(tBest, (ARENA_MARGIN - startY) / dy);
+  }
+
+  // Clip against solid Amp Pillars (ray-AABB slab test)
+  for (const prop of props) {
+    if (prop.isKilled) continue;
+    const comp = prop.get(ArenaPropComponent);
+    if (comp.kind !== "pillar") continue;
+    const half = comp.halfSize;
+    const minX = prop.pos.x - half;
+    const maxX = prop.pos.x + half;
+    const minY = prop.pos.y - half;
+    const maxY = prop.pos.y + half;
+
+    let tMin = 0;
+    let tMax = tBest;
+    if (Math.abs(dx) < 0.0001) {
+      if (startX < minX || startX > maxX) continue;
+    } else {
+      const tx1 = (minX - startX) / dx;
+      const tx2 = (maxX - startX) / dx;
+      tMin = Math.max(tMin, Math.min(tx1, tx2));
+      tMax = Math.min(tMax, Math.max(tx1, tx2));
+    }
+    if (Math.abs(dy) < 0.0001) {
+      if (startY < minY || startY > maxY) continue;
+    } else {
+      const ty1 = (minY - startY) / dy;
+      const ty2 = (maxY - startY) / dy;
+      tMin = Math.max(tMin, Math.min(ty1, ty2));
+      tMax = Math.min(tMax, Math.max(ty1, ty2));
+    }
+    if (tMax >= tMin && tMin >= 0 && tMin < tBest) {
+      tBest = tMin;
+    }
+  }
+
+  const safeT = Math.max(8, tBest);
+  return {
+    x: startX + dx * safeT,
+    y: startY + dy * safeT,
+  };
+}
+
 export class PlayerControlSystem extends System {
   override readonly systemType = SystemType.Update;
   private readonly query: Query<
@@ -113,6 +194,9 @@ export class PlayerControlSystem extends System {
   private lastPointerY: number | null = null;
   private hasPointerMoved = false;
   private aimMode: "mouse" | "gamepad" = "mouse";
+  private lastPlayerWeaponId: WeaponId | null = null;
+  private kickVelX = 0;
+  private kickVelY = 0;
 
   constructor(
     world: World,
@@ -133,6 +217,9 @@ export class PlayerControlSystem extends System {
     this.lastPointerY = null;
     this.hasPointerMoved = false;
     this.aimMode = "mouse";
+    this.lastPlayerWeaponId = null;
+    this.kickVelX = 0;
+    this.kickVelY = 0;
   }
 
   override onUpdate(elapsedMs: number): void {
@@ -164,12 +251,27 @@ export class PlayerControlSystem extends System {
         continue;
       }
 
+      // Sync weapon-matched player silhouette whenever active weapon changes
+      if (this.lastPlayerWeaponId !== weapon.weaponId) {
+        player.graphics.use(weapon.weaponId);
+        this.lastPlayerWeaponId = weapon.weaponId;
+      }
+
       health.tickTimers(dtSec);
       const reloadResult = weapon.tick(dtSec);
       if (reloadResult === "perfect") {
         this.triggerPerfectReloadEffects(player);
       } else if (reloadResult === "complete") {
         this.audio.playReloadComplete();
+      }
+
+      // Decay weapon recoil kickback velocity
+      const kickDecay = Math.exp(-14 * dtSec);
+      this.kickVelX *= kickDecay;
+      this.kickVelY *= kickDecay;
+      if (this.kickVelX * this.kickVelX + this.kickVelY * this.kickVelY < 9) {
+        this.kickVelX = 0;
+        this.kickVelY = 0;
       }
 
       // Blink slightly while invulnerable (unless dashing, where ghosts show invuln)
@@ -184,6 +286,8 @@ export class PlayerControlSystem extends System {
       if (!suppressCombatActions && snapshot.justPressed.bumperLeft && weapon.canDash) {
         if (weapon.startDash(snapshot.moveX, snapshot.moveY)) {
           health.invulnerableTimerSec = Math.max(health.invulnerableTimerSec, DASH_INVULN_SEC);
+          this.kickVelX = 0;
+          this.kickVelY = 0;
           this.audio.playDash();
           this.input.rumble?.({ durationMs: 65, weakMagnitude: 0.4, strongMagnitude: 0.2 });
           if (this.audio.isOnBeat()) {
@@ -192,7 +296,7 @@ export class PlayerControlSystem extends System {
         }
       }
 
-      // Movement (Left stick or WASD, overridden by Dash velocity while dashing)
+      // Movement (Left stick or WASD + weapon kickback, overridden by Dash velocity while dashing)
       if (weapon.isDashing) {
         player.vel.setTo(weapon.dashDirX * DASH_SPEED, weapon.dashDirY * DASH_SPEED);
         weapon.dashAfterimageTimerSec -= dtSec;
@@ -212,7 +316,7 @@ export class PlayerControlSystem extends System {
           vx /= mag;
           vy /= mag;
         }
-        player.vel.setTo(vx * PLAYER_SPEED, vy * PLAYER_SPEED);
+        player.vel.setTo(vx * PLAYER_SPEED + this.kickVelX, vy * PLAYER_SPEED + this.kickVelY);
       }
 
       // Clamp to arena bounds & push out of solid amp pillars
@@ -279,21 +383,35 @@ export class PlayerControlSystem extends System {
         continue;
       }
 
-      // Swap Weapon (Y / Q)
-      if (snapshot.justPressed.actionTertiary && weapon.unlockedWeapons.length > 1) {
-        weapon.cycleWeapon();
-        this.audio.playReloadStart();
-        this.scene.add(
-          createWeaponFloatingTextEntity(
-            player.pos.x,
-            player.pos.y - 26,
-            weapon.weaponId,
-            weapon.stats.name,
-            weapon.stats.colorHex,
-            17,
-            0.75,
-          ),
-        );
+      // Fast Weapon Switching: Y / Q cycles forward, D-Pad / 1-4 gives instant directional switching
+      if (weapon.unlockedWeapons.length > 1) {
+        const prevWeaponId = weapon.weaponId;
+        if (snapshot.justPressed.actionTertiary || snapshot.justPressed.dpadRight) {
+          weapon.cycleWeapon(1);
+        } else if (snapshot.justPressed.dpadLeft) {
+          weapon.cycleWeapon(-1);
+        } else if (snapshot.justPressed.dpadUp) {
+          weapon.selectPreferredWeapon(HEAVY_WEAPON_ORDER);
+        } else if (snapshot.justPressed.dpadDown) {
+          weapon.selectPreferredWeapon(CLOSE_WEAPON_ORDER);
+        }
+
+        if (weapon.weaponId !== prevWeaponId) {
+          player.graphics.use(weapon.weaponId);
+          this.lastPlayerWeaponId = weapon.weaponId;
+          this.audio.playReloadStart();
+          this.scene.add(
+            createWeaponFloatingTextEntity(
+              player.pos.x,
+              player.pos.y - 26,
+              weapon.weaponId,
+              weapon.stats.name,
+              weapon.stats.colorHex,
+              17,
+              0.75,
+            ),
+          );
+        }
       }
 
       // Active Reload (dedicated reload button X / R only — firing never jams an active reload)
@@ -320,7 +438,7 @@ export class PlayerControlSystem extends System {
 
       if (wantsFire) {
         if (weapon.canFire()) {
-          this.fireCurrentWeapon(player, weapon);
+          this.fireCurrentWeapon(player, weapon, props);
         } else if (!weapon.isReloading && weapon.currentAmmo <= 0) {
           if (weapon.startReload()) {
             this.audio.playReloadStart();
@@ -345,6 +463,7 @@ export class PlayerControlSystem extends System {
   }
 
   private triggerPerfectReloadEffects(player: Actor): void {
+    this.state.perfectReloads += 1;
     this.audio.playReloadPerfect();
     this.state.addIntensity(0.2);
     this.state.addOverdriveCharge(0.15);
@@ -374,11 +493,12 @@ export class PlayerControlSystem extends System {
     }
   }
 
-  private fireCurrentWeapon(player: Actor, weapon: WeaponComponent): void {
+  private fireCurrentWeapon(player: Actor, weapon: WeaponComponent, props: readonly Actor[]): void {
     const stats = weapon.stats;
     const isOverdrive = this.state.isOverdrive;
     const onBeat = this.audio.isOnBeat();
     const amped = weapon.consumeShot(isOverdrive);
+    const beatResult = this.state.registerBeatShot(onBeat);
 
     const muzzleX = player.pos.x + Math.cos(weapon.aimAngle) * (PLAYER_RADIUS + 11);
     const muzzleY = player.pos.y + Math.sin(weapon.aimAngle) * (PLAYER_RADIUS + 11);
@@ -393,6 +513,7 @@ export class PlayerControlSystem extends System {
     const ricochets = this.state.hasPerk("ricochet_rounds") ? 1 : 0;
     const bypassShield = stats.id === "railgun" || amped;
 
+    let primaryShotAngle = weapon.aimAngle;
     for (let i = 0; i < stats.pellets; i += 1) {
       let shotAngle: number;
       if (stats.pellets > 1) {
@@ -402,6 +523,7 @@ export class PlayerControlSystem extends System {
         shotAngle = weapon.aimAngle + fanOffset;
       } else {
         shotAngle = weapon.computeShotAngle();
+        primaryShotAngle = shotAngle;
       }
 
       this.scene.add(
@@ -423,16 +545,75 @@ export class PlayerControlSystem extends System {
       );
     }
 
+    // Glowing laser beam trail for Railgun shots
+    if (stats.id === "railgun") {
+      const end = traceBeamEndpoint(muzzleX, muzzleY, primaryShotAngle, props);
+      this.scene.add(
+        createBeamTrailEntity(
+          muzzleX,
+          muzzleY,
+          end.x,
+          end.y,
+          amped ? "#fde047" : "#f43f5e",
+          amped ? 10 : 8,
+          0.14,
+        ),
+      );
+    }
+
+    // Subtle backward recoil kickback (strongest on Sawed-Off Shotgun)
+    const kickSpeed =
+      stats.id === "shotgun"
+        ? SHOTGUN_KICKBACK_SPEED
+        : stats.id === "railgun"
+          ? 85
+          : stats.id === "smg"
+            ? 16
+            : 28;
+    this.kickVelX -= Math.cos(weapon.aimAngle) * kickSpeed;
+    this.kickVelY -= Math.sin(weapon.aimAngle) * kickSpeed;
+
     this.scene.add(
       createMuzzleFlashEntity(
         muzzleX,
         muzzleY,
         weapon.aimAngle,
-        amped ? "#fb7185" : onBeat ? "#67e8f9" : stats.colorHex,
-        stats.id === "shotgun" || stats.id === "railgun" ? 1.45 : 1,
+        amped ? "#fb7185" : onBeat ? "#fde047" : stats.colorHex,
+        stats.id === "shotgun" ? 1.35 : stats.id === "railgun" ? 1.45 : 1,
+        stats.id === "shotgun",
       ),
     );
     this.scene.add(createShellCasingEntity(player.pos.x, player.pos.y, weapon.aimAngle));
+
+    // Beat-sync payoff: gold sparks + harmonic chime + milestone callout
+    if (onBeat) {
+      this.audio.playBeatHit(beatResult.beatStreak);
+      for (let i = 0; i < 4; i += 1) {
+        this.scene.add(
+          createHitParticleEntity({
+            x: muzzleX,
+            y: muzzleY,
+            directionAngle: weapon.aimAngle + (i - 1.5) * 0.35,
+            colorHex: "#fde047",
+            speed: 220,
+            radius: 3.2,
+            lifetimeSec: 0.22,
+          }),
+        );
+      }
+      if (beatResult.milestoneReached) {
+        this.scene.add(
+          createFloatingTextEntity(
+            player.pos.x,
+            player.pos.y - 40,
+            `BEAT x${String(beatResult.beatStreak)}!`,
+            "#fde047",
+            19,
+            0.85,
+          ),
+        );
+      }
+    }
 
     this.scene.camera.shake(stats.shakeIntensity, stats.shakeIntensity, stats.shakeDurationMs);
 

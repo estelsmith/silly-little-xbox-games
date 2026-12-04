@@ -5,8 +5,13 @@ import { ArenaPropComponent } from "../components/arenaPropComponent.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
 import { ProjectileComponent } from "../components/projectileComponent.ts";
+import { StageHazardComponent } from "../components/stageHazardComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
 import {
+  AMP_PILLAR_ARC_COOLDOWN_SEC,
+  AMP_PILLAR_ARC_DAMAGE,
+  AMP_PILLAR_ARC_MAX_TARGETS,
+  AMP_PILLAR_ARC_RADIUS,
   ARENA_HEIGHT,
   ARENA_MARGIN,
   ARENA_WIDTH,
@@ -14,8 +19,15 @@ import {
   PLAYER_RADIUS,
   PYRO_BARREL_BLAST_DAMAGE,
   PYRO_BARREL_BLAST_RADIUS,
+  isBossArchetype,
 } from "../config.ts";
+import { createFloatingTextEntity } from "../entities/floatingTextEntity.ts";
 import { createHitParticleEntity } from "../entities/hitParticleEntity.ts";
+import {
+  createBeamTrailEntity,
+  createScorchMarkEntity,
+  createShockwaveRingEntity,
+} from "../entities/vfxEntity.ts";
 import type { MatchState } from "../state/matchState.ts";
 import {
   detonateAreaBlast,
@@ -37,6 +49,7 @@ export class CombatSystem extends System {
   private readonly enemyQuery: Query<typeof EnemyComponent | typeof HealthComponent>;
   private readonly playerQuery: Query<typeof WeaponComponent | typeof HealthComponent>;
   private readonly propQuery: Query<typeof ArenaPropComponent>;
+  private readonly hazardQuery: Query<typeof StageHazardComponent>;
   private readonly enemyActorsScratch: Actor[] = [];
   private readonly enemyEntriesScratch: CachedEnemyEntry[] = [];
   private readonly propsScratch: Actor[] = [];
@@ -53,6 +66,7 @@ export class CombatSystem extends System {
     this.enemyQuery = world.query([EnemyComponent, HealthComponent]);
     this.playerQuery = world.query([WeaponComponent, HealthComponent]);
     this.propQuery = world.query([ArenaPropComponent]);
+    this.hazardQuery = world.query([StageHazardComponent]);
   }
 
   override onUpdate(elapsedMs: number): void {
@@ -93,12 +107,22 @@ export class CombatSystem extends System {
 
     let enemyBulletCount = 0;
 
-    // Tick prop hit flash
+    // Tick prop flashes & Amp Pillar overcharge timers
     for (const prop of props) {
       const comp = prop.get(ArenaPropComponent);
       if (comp.kind === "barrel" && comp.hitFlashTimerSec > 0) {
         comp.hitFlashTimerSec = Math.max(0, comp.hitFlashTimerSec - dtSec);
         prop.graphics.use(comp.hitFlashTimerSec > 0 ? "flash" : "default");
+      } else if (comp.kind === "pillar") {
+        if (comp.overchargeCooldownSec > 0) {
+          comp.overchargeCooldownSec = Math.max(0, comp.overchargeCooldownSec - dtSec);
+        }
+        if (comp.overchargeGlowTimerSec > 0) {
+          comp.overchargeGlowTimerSec = Math.max(0, comp.overchargeGlowTimerSec - dtSec);
+          if (comp.overchargeGlowTimerSec <= 0) {
+            prop.graphics.use("default");
+          }
+        }
       }
     }
 
@@ -147,6 +171,23 @@ export class CombatSystem extends System {
         if (propComp.kind === "pillar") {
           const hitNormal = testBulletAgainstPillar(bullet.pos.x, bullet.pos.y, proj.radius, prop);
           if (hitNormal) {
+            // Amped or Railgun player shots overcharge the Amp Pillar into chain-lightning!
+            if (
+              proj.faction === "player" &&
+              (proj.amped || proj.isRailgun) &&
+              propComp.canOvercharge()
+            ) {
+              this.triggerAmpPillarArc(
+                prop,
+                propComp,
+                enemyEntries,
+                enemies,
+                props,
+                player,
+                playerHealth,
+              );
+            }
+
             if (proj.faction === "player" && proj.ricochetsRemaining > 0) {
               proj.ricochetsRemaining -= 1;
               if (hitNormal.nx !== 0) bullet.vel.x *= -1;
@@ -239,18 +280,20 @@ export class CombatSystem extends System {
               !proj.bypassShield &&
               isBlockedByFrontalShield(enemy.rotation, bx, by, enemy.pos.x, enemy.pos.y)
             ) {
+              enemyComp.shieldFlashTimerSec = 0.14;
+              enemy.graphics.use("shield_flash");
               this.audio.playShieldBlock();
               const bounceAngle = Math.atan2(dy, dx);
-              for (let i = 0; i < 5; i += 1) {
+              for (let i = 0; i < 6; i += 1) {
                 this.scene.add(
                   createHitParticleEntity({
                     x: bx,
                     y: by,
                     directionAngle: bounceAngle,
                     colorHex: "#67e8f9",
-                    speed: 240,
-                    radius: 3,
-                    lifetimeSec: 0.22,
+                    speed: 255,
+                    radius: 3.2,
+                    lifetimeSec: 0.24,
                   }),
                 );
               }
@@ -277,6 +320,21 @@ export class CombatSystem extends System {
                   colorHex: proj.amped ? "#fde047" : enemyComp.baseColorHex,
                 }),
               );
+            }
+            if (proj.onBeat) {
+              for (let i = 0; i < 3; i += 1) {
+                this.scene.add(
+                  createHitParticleEntity({
+                    x: enemy.pos.x,
+                    y: enemy.pos.y,
+                    directionAngle: impactAngle + (i - 1) * 0.45,
+                    colorHex: "#fde047",
+                    speed: 260,
+                    radius: 3.6,
+                    lifetimeSec: 0.24,
+                  }),
+                );
+              }
             }
 
             if (enemyHealth.isDead) {
@@ -325,9 +383,107 @@ export class CombatSystem extends System {
       }
     }
 
-    // 2. Enemy contact damage vs Player + Boss HP tracking
+    // 2. Stage Hazards (Flame Vents & Boss Mortar Strikes)
+    for (const hazardEntity of this.hazardQuery.entities) {
+      if (!(hazardEntity instanceof Actor) || hazardEntity.isKilled) {
+        continue;
+      }
+      const hazard = hazardEntity;
+      const comp = hazardEntity.get(StageHazardComponent);
+      comp.remainingSec -= dtSec;
+
+      if (comp.phase === "telegraph") {
+        if (comp.remainingSec <= 0) {
+          comp.phase = "active";
+          comp.remainingSec = comp.activeSec;
+          this.audio.playFlameVent();
+          this.scene.add(
+            createShockwaveRingEntity(
+              hazard.pos.x,
+              hazard.pos.y,
+              comp.radius,
+              comp.kind === "mortar" ? "#ef4444" : "#f97316",
+              0.28,
+              4,
+            ),
+          );
+          this.scene.add(createScorchMarkEntity(hazard.pos.x, hazard.pos.y, comp.radius * 0.58));
+          if (comp.kind === "mortar") {
+            this.scene.camera.shake(6, 6, 120);
+          }
+        }
+      }
+
+      if (comp.phase === "active") {
+        // Damage enemies inside active hazard zone
+        for (const entry of enemyEntries) {
+          const enemy = entry.actor;
+          if (enemy.isKilled || comp.damagedEnemyIds.has(enemy.id)) {
+            continue;
+          }
+          const dx = enemy.pos.x - hazard.pos.x;
+          const dy = enemy.pos.y - hazard.pos.y;
+          const maxDist = comp.radius + entry.comp.radius;
+          if (dx * dx + dy * dy <= maxDist * maxDist) {
+            comp.damagedEnemyIds.add(enemy.id);
+            if (entry.health.applyDamage(comp.enemyDamage)) {
+              const pushAngle = Math.atan2(dy, dx);
+              entry.comp.applyKnockback(pushAngle, 220);
+              if (entry.health.isDead) {
+                resolveEnemyDeath({
+                  scene: this.scene,
+                  state: this.state,
+                  audio: this.audio,
+                  input: this.input,
+                  enemy,
+                  enemyComp: entry.comp,
+                  enemies,
+                  props,
+                  player,
+                  playerHealth,
+                  scoreColorHex: "#fb923c",
+                });
+              }
+            }
+          }
+        }
+
+        // Damage player inside active hazard zone
+        if (
+          !comp.hasDamagedPlayer &&
+          player &&
+          playerHealth &&
+          !playerHealth.isDead &&
+          !this.state.isGodMode
+        ) {
+          const pdx = player.pos.x - hazard.pos.x;
+          const pdy = player.pos.y - hazard.pos.y;
+          const playerMaxDist = comp.radius + PLAYER_RADIUS;
+          if (pdx * pdx + pdy * pdy <= playerMaxDist * playerMaxDist) {
+            comp.hasDamagedPlayer = true;
+            if (playerHealth.applyDamage(comp.playerDamage, PLAYER_INVULN_SEC)) {
+              handlePlayerDamaged({
+                scene: this.scene,
+                state: this.state,
+                audio: this.audio,
+                input: this.input,
+                playerHealth,
+              });
+            }
+          }
+        }
+
+        if (comp.remainingSec <= 0) {
+          hazard.kill();
+        }
+      }
+    }
+
+    // 3. Enemy contact damage vs Player + Boss HP/Name/Enrage tracking
     let activeBossHp = 0;
     let activeBossMaxHp = 0;
+    let activeBossName = "THE AMP GOLEM";
+    let activeBossEnraged = false;
     let activeEnemyCount = 0;
 
     for (const entry of enemyEntries) {
@@ -339,9 +495,12 @@ export class CombatSystem extends System {
       const enemyComp = entry.comp;
       const enemyHealth = entry.health;
 
-      if (enemyComp.archetype === "boss") {
+      if (isBossArchetype(enemyComp.archetype)) {
         activeBossHp = enemyHealth.hp;
         activeBossMaxHp = enemyHealth.maxHp;
+        activeBossName =
+          enemyComp.archetype === "pyro_rig" ? "THE PYRO STAGE RIG" : "THE AMP GOLEM";
+        activeBossEnraged = enemyComp.bossEnraged;
       }
 
       if (player && playerHealth && !playerHealth.isDead && !this.state.isGodMode) {
@@ -364,12 +523,117 @@ export class CombatSystem extends System {
 
     this.state.bossHp = activeBossHp;
     this.state.bossMaxHp = activeBossMaxHp;
+    this.state.bossName = activeBossName;
+    this.state.bossEnraged = activeBossEnraged;
 
-    // 3. Update reactive metal intensity, overdrive, boss breakdown, and beat phase
+    // 4. Update reactive metal intensity, overdrive, boss breakdown, and beat phase
     this.state.decayIntensity(dtSec, activeEnemyCount, enemyBulletCount);
     this.audio.setIntensity(this.state.intensity);
     this.audio.setOverdrive(this.state.isOverdrive);
     this.audio.setBossMode(activeBossMaxHp > 0);
     this.state.beatPhase = this.audio.getBeatPhase();
+  }
+
+  private triggerAmpPillarArc(
+    pillar: Actor,
+    propComp: ArenaPropComponent,
+    enemyEntries: readonly CachedEnemyEntry[],
+    enemies: readonly Actor[],
+    props: readonly Actor[],
+    player: Actor | undefined,
+    playerHealth: HealthComponent | undefined,
+  ): void {
+    if (!propComp.triggerOvercharge(AMP_PILLAR_ARC_COOLDOWN_SEC)) {
+      return;
+    }
+    pillar.graphics.use("overcharged");
+    this.audio.playAmpArc();
+    this.scene.add(
+      createShockwaveRingEntity(
+        pillar.pos.x,
+        pillar.pos.y,
+        AMP_PILLAR_ARC_RADIUS * 0.55,
+        "#22d3ee",
+        0.26,
+        3.5,
+      ),
+    );
+
+    const maxDistSq = AMP_PILLAR_ARC_RADIUS * AMP_PILLAR_ARC_RADIUS;
+    const candidates: { readonly entry: CachedEnemyEntry; readonly distSq: number }[] = [];
+    for (const entry of enemyEntries) {
+      if (entry.actor.isKilled) continue;
+      const dx = entry.actor.pos.x - pillar.pos.x;
+      const dy = entry.actor.pos.y - pillar.pos.y;
+      const distSq = dx * dx + dy * dy;
+      if (distSq <= maxDistSq) {
+        candidates.push({ entry, distSq });
+      }
+    }
+    candidates.sort((a, b) => a.distSq - b.distSq);
+    const targets = candidates.slice(0, AMP_PILLAR_ARC_MAX_TARGETS);
+
+    for (const { entry } of targets) {
+      const target = entry.actor;
+      if (target.isKilled) continue;
+      this.scene.add(
+        createBeamTrailEntity(
+          pillar.pos.x,
+          pillar.pos.y,
+          target.pos.x,
+          target.pos.y,
+          "#22d3ee",
+          6,
+          0.18,
+        ),
+      );
+      if (entry.health.applyDamage(AMP_PILLAR_ARC_DAMAGE)) {
+        const pushAngle = Math.atan2(target.pos.y - pillar.pos.y, target.pos.x - pillar.pos.x);
+        entry.comp.applyKnockback(pushAngle, 240);
+        for (let i = 0; i < 4; i += 1) {
+          this.scene.add(
+            createHitParticleEntity({
+              x: target.pos.x,
+              y: target.pos.y,
+              directionAngle: pushAngle,
+              colorHex: "#67e8f9",
+              speed: 240,
+              radius: 3.2,
+              lifetimeSec: 0.22,
+            }),
+          );
+        }
+        if (entry.health.isDead) {
+          resolveEnemyDeath({
+            scene: this.scene,
+            state: this.state,
+            audio: this.audio,
+            input: this.input,
+            enemy: target,
+            enemyComp: entry.comp,
+            enemies,
+            props,
+            player,
+            playerHealth,
+            scoreColorHex: "#67e8f9",
+            scoreSize: 17,
+          });
+        }
+      }
+    }
+
+    if (targets.length > 0) {
+      this.scene.add(
+        createFloatingTextEntity(
+          pillar.pos.x,
+          pillar.pos.y - 34,
+          `AMP ARC x${String(targets.length)}!`,
+          "#67e8f9",
+          19,
+          0.85,
+        ),
+      );
+      this.state.addIntensity(0.14);
+    }
   }
 }

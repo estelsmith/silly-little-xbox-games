@@ -159,6 +159,9 @@ describe("MetalAudioEngine (CC0 Sample-Backed)", () => {
       metal.playGrenadeExplosion();
       metal.playPlayerHit();
       metal.playPickup();
+      metal.playBeatHit(4);
+      metal.playAmpArc();
+      metal.playFlameVent();
       metal.stop();
       metal.dispose();
     }).not.toThrow();
@@ -215,6 +218,10 @@ describe("MetalAudioEngine (CC0 Sample-Backed)", () => {
     metal.playEnemyHit();
     metal.playGrenadeExplosion();
     metal.playPickup();
+    metal.playBeatHit(1);
+    metal.playBeatHit(4);
+    metal.playAmpArc();
+    metal.playFlameVent();
     expect(env.getStartedSources()).toBeGreaterThan(beforeSfx + 10);
 
     env.triggerAllEnded();

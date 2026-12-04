@@ -1,0 +1,43 @@
+import { Component } from "excalibur";
+
+export type StageHazardKind = "flame_vent" | "mortar";
+export type StageHazardPhase = "telegraph" | "active";
+
+export class StageHazardComponent extends Component {
+  readonly kind: StageHazardKind;
+  readonly radius: number;
+  readonly telegraphSec: number;
+  readonly activeSec: number;
+  readonly enemyDamage: number;
+  readonly playerDamage: number;
+
+  phase: StageHazardPhase = "telegraph";
+  remainingSec: number;
+  hasDamagedPlayer = false;
+  readonly damagedEnemyIds = new Set<number>();
+
+  constructor(options: {
+    readonly kind: StageHazardKind;
+    readonly radius: number;
+    readonly telegraphSec: number;
+    readonly activeSec: number;
+    readonly enemyDamage: number;
+    readonly playerDamage: number;
+  }) {
+    super();
+    this.kind = options.kind;
+    this.radius = options.radius;
+    this.telegraphSec = Math.max(0.05, options.telegraphSec);
+    this.activeSec = Math.max(0.05, options.activeSec);
+    this.enemyDamage = options.enemyDamage;
+    this.playerDamage = options.playerDamage;
+    this.remainingSec = this.telegraphSec;
+  }
+
+  get progress(): number {
+    if (this.phase === "telegraph") {
+      return Math.max(0, Math.min(1, 1 - this.remainingSec / this.telegraphSec));
+    }
+    return Math.max(0, Math.min(1, 1 - this.remainingSec / this.activeSec));
+  }
+}

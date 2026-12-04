@@ -12,6 +12,10 @@ export type InputAction =
   | "down"
   | "left"
   | "right"
+  | "dpadUp"
+  | "dpadDown"
+  | "dpadLeft"
+  | "dpadRight"
   | "confirm"
   | "cancel"
   | "pause"
@@ -28,6 +32,10 @@ const ALL_INPUT_ACTIONS: readonly InputAction[] = [
   "down",
   "left",
   "right",
+  "dpadUp",
+  "dpadDown",
+  "dpadLeft",
+  "dpadRight",
   "confirm",
   "cancel",
   "pause",
@@ -69,6 +77,10 @@ export function createEmptyActionMap(): ActionMap {
     down: false,
     left: false,
     right: false,
+    dpadUp: false,
+    dpadDown: false,
+    dpadLeft: false,
+    dpadRight: false,
     confirm: false,
     cancel: false,
     pause: false,
@@ -139,6 +151,10 @@ function writeKeysToInput(
   actions.down = down;
   actions.left = left;
   actions.right = right;
+  actions.dpadUp = pressedKeys.has("Digit1");
+  actions.dpadRight = pressedKeys.has("Digit2");
+  actions.dpadDown = pressedKeys.has("Digit3");
+  actions.dpadLeft = pressedKeys.has("Digit4");
 
   const confirm = pressedKeys.has("Enter") || pressedKeys.has("Space");
   actions.confirm = confirm;
@@ -253,6 +269,10 @@ function writeGamepadToInput(
   actions.down = dpadDown || moveY > STICK_DIGITAL_THRESHOLD;
   actions.left = dpadLeft || moveX < -STICK_DIGITAL_THRESHOLD;
   actions.right = dpadRight || moveX > STICK_DIGITAL_THRESHOLD;
+  actions.dpadUp = dpadUp;
+  actions.dpadDown = dpadDown;
+  actions.dpadLeft = dpadLeft;
+  actions.dpadRight = dpadRight;
 
   actions.confirm = buttonA;
   actions.actionPrimary = buttonA;
@@ -535,6 +555,10 @@ export class ExcaliburInput implements InputReader {
     if (kb.isHeld(Keys.KeyQ)) pressedKeys.add("KeyQ");
     if (kb.isHeld(Keys.KeyF)) pressedKeys.add("KeyF");
     if (kb.isHeld(Keys.KeyE)) pressedKeys.add("KeyE");
+    if (kb.isHeld(Keys.Digit1)) pressedKeys.add("Digit1");
+    if (kb.isHeld(Keys.Digit2)) pressedKeys.add("Digit2");
+    if (kb.isHeld(Keys.Digit3)) pressedKeys.add("Digit3");
+    if (kb.isHeld(Keys.Digit4)) pressedKeys.add("Digit4");
     const leftClickQueued = this.mouseLeftQueued;
     const rightClickQueued = this.mouseRightQueued;
     if (this.mouseLeftHeld || leftClickQueued) {

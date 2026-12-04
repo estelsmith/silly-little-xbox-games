@@ -11,7 +11,7 @@ import {
   type EnemyArchetype,
   type WeaponId,
 } from "../config.ts";
-import type { MatchState, PickupKind } from "../state/matchState.ts";
+import type { MatchState, PickupKind, WaveMutatorId } from "../state/matchState.ts";
 import { ENCORE_PERKS, type EncorePerkId } from "../state/perks.ts";
 
 export interface RiffDebugSceneBridge {
@@ -22,6 +22,7 @@ export interface RiffDebugSceneBridge {
   setDebugPanelPaused(paused: boolean): void;
   stepSimulationFrame(dtMs?: number): void;
   jumpToWave(wave: number): void;
+  startMutatorWave(mutatorId: WaveMutatorId): void;
   spawnDebugEnemy(archetype: EnemyArchetype, x?: number, y?: number): Actor;
   spawnDebugPickup(kind: PickupKind, x?: number, y?: number): Actor;
   spawnDebugGrenade(x?: number, y?: number, fuseSec?: number): Actor;
@@ -42,9 +43,11 @@ const VALID_ARCHETYPES: readonly EnemyArchetype[] = [
   "pyro",
   "shielded",
   "boss",
+  "pyro_rig",
 ];
 
 const VALID_PICKUP_KINDS: readonly PickupKind[] = ["health", "grenade", "weapon"];
+const VALID_MUTATORS: readonly WaveMutatorId[] = ["mosh_pit", "pyro_show", "double_time"];
 
 export function createRiffDebugHandle(bridge: RiffDebugSceneBridge): GameDebugHandle {
   return {
@@ -78,6 +81,12 @@ export function createRiffDebugHandle(bridge: RiffDebugSceneBridge): GameDebugHa
         recoil: weapon ? Number(weapon.recoil.toFixed(2)) : 0,
         intensity: Number(bridge.state.intensity.toFixed(2)),
         overdriveCharge: Number(bridge.state.overdriveCharge.toFixed(2)),
+        beatStreak: bridge.state.beatStreak,
+        totalKills: bridge.state.totalKills,
+        perfectReloads: bridge.state.perfectReloads,
+        activeMutator: bridge.state.activeMutator?.id ?? null,
+        bossName: bridge.state.bossMaxHp > 0 ? bridge.state.bossName : null,
+        bossEnraged: bridge.state.bossEnraged,
         enemyCount,
         isPaused: bridge.state.isPaused,
         isChoosingPerk: bridge.state.isChoosingPerk,
@@ -317,6 +326,38 @@ export function createRiffDebugHandle(bridge: RiffDebugSceneBridge): GameDebugHa
       },
       {
         kind: "action",
+        id: "spawnPyroRig",
+        label: "Spawn Pyro Rig Boss",
+        run: () => {
+          bridge.spawnDebugEnemy("pyro_rig");
+        },
+      },
+      {
+        kind: "action",
+        id: "startMoshPit",
+        label: "Start Mosh Pit Round",
+        run: () => {
+          bridge.startMutatorWave("mosh_pit");
+        },
+      },
+      {
+        kind: "action",
+        id: "startPyroShow",
+        label: "Start Pyro Show Round",
+        run: () => {
+          bridge.startMutatorWave("pyro_show");
+        },
+      },
+      {
+        kind: "action",
+        id: "startDoubleTime",
+        label: "Start Double Time Round",
+        run: () => {
+          bridge.startMutatorWave("double_time");
+        },
+      },
+      {
+        kind: "action",
         id: "clearEnemies",
         label: "Clear Enemies & Bullets",
         run: () => {
@@ -432,6 +473,11 @@ export function createRiffDebugHandle(bridge: RiffDebugSceneBridge): GameDebugHa
       setPerk: (perkId: unknown, enabled: unknown) => {
         if (typeof enabled === "boolean" && ENCORE_PERKS.some((perk) => perk.id === perkId)) {
           bridge.setPerkEnabled(perkId as EncorePerkId, enabled);
+        }
+      },
+      startMutator: (mutatorId: unknown) => {
+        if (VALID_MUTATORS.includes(mutatorId as WaveMutatorId)) {
+          bridge.startMutatorWave(mutatorId as WaveMutatorId);
         }
       },
     },

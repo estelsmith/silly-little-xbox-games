@@ -211,15 +211,29 @@ export class WeaponComponent extends Component {
     this.fireCooldownSec = Math.min(this.fireCooldownSec, 0.12);
   }
 
-  cycleWeapon(): WeaponId {
+  cycleWeapon(delta = 1): WeaponId {
     if (this.unlockedWeapons.length <= 1) {
       return this.weaponId;
     }
+    const len = this.unlockedWeapons.length;
     const currentIdx = this.unlockedWeapons.indexOf(this.weaponId);
-    const nextIdx = (currentIdx + 1) % this.unlockedWeapons.length;
+    const nextIdx = (((currentIdx + delta) % len) + len) % len;
     const nextId = this.unlockedWeapons[nextIdx] ?? "pistol";
     this.setWeapon(nextId);
     return nextId;
+  }
+
+  selectPreferredWeapon(preferredOrder: readonly WeaponId[]): WeaponId | null {
+    for (const id of preferredOrder) {
+      if (this.unlockedWeapons.includes(id)) {
+        if (this.weaponId === id) {
+          return null;
+        }
+        this.setWeapon(id);
+        return id;
+      }
+    }
+    return null;
   }
 
   unlockNextLockedWeapon(): WeaponId | null {

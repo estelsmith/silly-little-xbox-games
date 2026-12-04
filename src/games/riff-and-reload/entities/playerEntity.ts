@@ -1,7 +1,204 @@
-import { Actor, Circle, Color, GraphicsGroup, Polygon, vec } from "excalibur";
+import {
+  Actor,
+  Circle,
+  Color,
+  GraphicsGroup,
+  Polygon,
+  Rectangle,
+  vec,
+  type Graphic,
+} from "excalibur";
 import { HealthComponent } from "../components/healthComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
-import { ARENA_HEIGHT, ARENA_WIDTH, PLAYER_MAX_HP, PLAYER_RADIUS } from "../config.ts";
+import {
+  ALL_WEAPON_IDS,
+  ARENA_HEIGHT,
+  ARENA_WIDTH,
+  PLAYER_MAX_HP,
+  PLAYER_RADIUS,
+  type WeaponId,
+} from "../config.ts";
+
+const COLOR_BODY = Color.fromHex("#22c55e");
+const COLOR_BODY_STROKE = Color.fromHex("#dcfce7");
+const COLOR_DARK = Color.fromHex("#0f172a");
+const COLOR_STEEL = Color.fromHex("#cbd5e1");
+const COLOR_GUNMETAL = Color.fromHex("#475569");
+const COLOR_WOOD = Color.fromHex("#b45309");
+const COLOR_PISTOL_ACCENT = Color.fromHex("#fde047");
+const COLOR_SHOTGUN_ACCENT = Color.fromHex("#fb923c");
+const COLOR_SMG_ACCENT = Color.fromHex("#38bdf8");
+const COLOR_RIFLE_ACCENT = Color.fromHex("#4ade80");
+const COLOR_RAIL_CORE = Color.fromHex("#f43f5e");
+const COLOR_RAIL_GLOW = Color.fromHex("#fecdd3");
+
+const playerWeaponGraphicCache = new Map<WeaponId, Graphic>();
+
+function buildPlayerWeaponGraphic(weaponId: WeaponId): Graphic {
+  const cached = playerWeaponGraphicCache.get(weaponId);
+  if (cached) {
+    return cached;
+  }
+
+  const body = new Circle({
+    radius: PLAYER_RADIUS,
+    color: COLOR_BODY,
+    strokeColor: COLOR_BODY_STROKE,
+    lineWidth: 3,
+  });
+
+  const members: { graphic: Graphic; offset: ReturnType<typeof vec> }[] = [
+    { graphic: body, offset: vec(-body.width / 2, -body.height / 2) },
+  ];
+
+  if (weaponId === "pistol") {
+    const slide = new Rectangle({
+      width: 13,
+      height: 6,
+      color: COLOR_STEEL,
+      strokeColor: COLOR_DARK,
+      lineWidth: 1.4,
+    });
+    const tip = new Rectangle({
+      width: 3,
+      height: 4,
+      color: COLOR_PISTOL_ACCENT,
+    });
+    members.push(
+      { graphic: slide, offset: vec(PLAYER_RADIUS - 3, -3) },
+      { graphic: tip, offset: vec(PLAYER_RADIUS + 8, -2) },
+    );
+  } else if (weaponId === "shotgun") {
+    const stock = new Rectangle({
+      width: 8,
+      height: 8,
+      color: COLOR_WOOD,
+      strokeColor: COLOR_DARK,
+      lineWidth: 1.2,
+    });
+    const topBarrel = new Rectangle({
+      width: 15,
+      height: 4.5,
+      color: COLOR_STEEL,
+      strokeColor: COLOR_DARK,
+      lineWidth: 1.2,
+    });
+    const botBarrel = new Rectangle({
+      width: 15,
+      height: 4.5,
+      color: COLOR_STEEL,
+      strokeColor: COLOR_DARK,
+      lineWidth: 1.2,
+    });
+    const band = new Rectangle({
+      width: 3.5,
+      height: 11,
+      color: COLOR_SHOTGUN_ACCENT,
+    });
+    members.push(
+      { graphic: stock, offset: vec(PLAYER_RADIUS - 6, -4) },
+      { graphic: topBarrel, offset: vec(PLAYER_RADIUS - 1, -5.5) },
+      { graphic: botBarrel, offset: vec(PLAYER_RADIUS - 1, 1) },
+      { graphic: band, offset: vec(PLAYER_RADIUS + 9, -5.5) },
+    );
+  } else if (weaponId === "smg") {
+    const receiver = new Rectangle({
+      width: 14,
+      height: 7,
+      color: COLOR_GUNMETAL,
+      strokeColor: COLOR_DARK,
+      lineWidth: 1.4,
+    });
+    const mag = new Rectangle({
+      width: 5,
+      height: 10,
+      color: COLOR_SMG_ACCENT,
+      strokeColor: COLOR_DARK,
+      lineWidth: 1.2,
+    });
+    const barrel = new Rectangle({
+      width: 7,
+      height: 4,
+      color: COLOR_STEEL,
+    });
+    members.push(
+      { graphic: mag, offset: vec(PLAYER_RADIUS + 1, 1) },
+      { graphic: receiver, offset: vec(PLAYER_RADIUS - 3, -3.5) },
+      { graphic: barrel, offset: vec(PLAYER_RADIUS + 10, -2) },
+    );
+  } else if (weaponId === "assault_rifle") {
+    const handguard = new Rectangle({
+      width: 16,
+      height: 6.5,
+      color: COLOR_GUNMETAL,
+      strokeColor: COLOR_DARK,
+      lineWidth: 1.4,
+    });
+    const stripe = new Rectangle({
+      width: 9,
+      height: 2.5,
+      color: COLOR_RIFLE_ACCENT,
+    });
+    const barrel = new Rectangle({
+      width: 10,
+      height: 3.5,
+      color: COLOR_STEEL,
+      strokeColor: COLOR_DARK,
+      lineWidth: 1.1,
+    });
+    members.push(
+      { graphic: barrel, offset: vec(PLAYER_RADIUS + 10, -1.75) },
+      { graphic: handguard, offset: vec(PLAYER_RADIUS - 4, -3.25) },
+      { graphic: stripe, offset: vec(PLAYER_RADIUS, -1.25) },
+    );
+  } else {
+    // Railgun: twin dark electromagnetic rails sandwiching a glowing rose energy core
+    const bodyMount = new Rectangle({
+      width: 10,
+      height: 11,
+      color: COLOR_GUNMETAL,
+      strokeColor: COLOR_DARK,
+      lineWidth: 1.4,
+    });
+    const topRail = new Rectangle({
+      width: 22,
+      height: 3.5,
+      color: COLOR_STEEL,
+      strokeColor: COLOR_DARK,
+      lineWidth: 1.1,
+    });
+    const botRail = new Rectangle({
+      width: 22,
+      height: 3.5,
+      color: COLOR_STEEL,
+      strokeColor: COLOR_DARK,
+      lineWidth: 1.1,
+    });
+    const core = new Rectangle({
+      width: 20,
+      height: 3.2,
+      color: COLOR_RAIL_CORE,
+    });
+    const tip = new Polygon({
+      points: [vec(0, -3), vec(5, 0), vec(0, 3)],
+      color: COLOR_RAIL_GLOW,
+    });
+    members.push(
+      { graphic: bodyMount, offset: vec(PLAYER_RADIUS - 5, -5.5) },
+      { graphic: core, offset: vec(PLAYER_RADIUS + 1, -1.6) },
+      { graphic: topRail, offset: vec(PLAYER_RADIUS + 1, -5.5) },
+      { graphic: botRail, offset: vec(PLAYER_RADIUS + 1, 2) },
+      { graphic: tip, offset: vec(PLAYER_RADIUS + 22, -3) },
+    );
+  }
+
+  const group = new GraphicsGroup({
+    useAnchor: false,
+    members,
+  });
+  playerWeaponGraphicCache.set(weaponId, group);
+  return group;
+}
 
 export function createPlayerEntity(): Actor {
   const player = new Actor({
@@ -12,32 +209,10 @@ export function createPlayerEntity(): Actor {
     z: 20,
   });
 
-  const body = new Circle({
-    radius: PLAYER_RADIUS,
-    color: Color.fromHex("#22c55e"),
-    strokeColor: Color.fromHex("#dcfce7"),
-    lineWidth: 3,
-  });
-
-  const facingIndicator = new Polygon({
-    points: [vec(0, 0), vec(10, 6), vec(0, 12)],
-    color: Color.fromHex("#dcfce7"),
-    strokeColor: Color.fromHex("#166534"),
-    lineWidth: 1.5,
-  });
-
-  player.graphics.use(
-    new GraphicsGroup({
-      useAnchor: false,
-      members: [
-        { graphic: body, offset: vec(-body.width / 2, -body.height / 2) },
-        {
-          graphic: facingIndicator,
-          offset: vec(PLAYER_RADIUS - 1, -facingIndicator.height / 2),
-        },
-      ],
-    }),
-  );
+  for (const weaponId of ALL_WEAPON_IDS) {
+    player.graphics.add(weaponId, buildPlayerWeaponGraphic(weaponId));
+  }
+  player.graphics.use("pistol");
 
   player.addComponent(new HealthComponent(PLAYER_MAX_HP));
   player.addComponent(new WeaponComponent());

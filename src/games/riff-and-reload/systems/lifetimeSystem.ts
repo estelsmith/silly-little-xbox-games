@@ -143,14 +143,16 @@ export class LifetimeSystem extends System {
       const comp = entity.get(VfxComponent);
       comp.remainingSec -= dtSec;
       const progress = 1 - Math.max(0, comp.remainingSec) / comp.totalSec;
-      const scale = comp.startScale + (comp.endScale - comp.startScale) * progress;
-      entity.scale.setTo(scale, scale);
+      if (comp.kind !== "beam") {
+        const scale = comp.startScale + (comp.endScale - comp.startScale) * progress;
+        entity.scale.setTo(scale, scale);
+      }
 
       if (comp.kind === "scorch") {
         // Scorch stays visible, then gently fades during final 3s
         const fade = comp.remainingSec < 3 ? Math.max(0, comp.remainingSec / 3) : 1;
         entity.graphics.opacity = comp.startOpacity * fade;
-      } else {
+      } else if (comp.kind !== "beam") {
         entity.graphics.opacity = Math.max(0, comp.startOpacity * (1 - progress));
       }
 

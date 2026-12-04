@@ -10,8 +10,10 @@ import {
   ARENA_WIDTH,
   ENEMY_STATS,
   PYRO_BARREL_SLOTS,
+  STAGE_FLAME_VENT_SLOTS,
   WAVE_BREATHER_SEC,
   WEAPON_STATS,
+  isBossArchetype,
   type EnemyArchetype,
 } from "../config.ts";
 import { createPyroBarrelEntity } from "../entities/arenaPropEntity.ts";
@@ -21,7 +23,15 @@ import {
   createWeaponFloatingTextEntity,
 } from "../entities/floatingTextEntity.ts";
 import { createSpawnTelegraphEntity } from "../entities/spawnTelegraphEntity.ts";
-import { buildWaveRoster, pickEdgeSpawnPoint, type MatchState } from "../state/matchState.ts";
+import { createStageHazardEntity } from "../entities/stageHazardEntity.ts";
+import {
+  buildWaveRoster,
+  pickEdgeSpawnPoint,
+  pickWaveMutator,
+  WAVE_MUTATORS,
+  type MatchState,
+  type WaveMutatorId,
+} from "../state/matchState.ts";
 import { ENCORE_PERKS } from "../state/perks.ts";
 
 export interface SpawnWaveCallbacks {
@@ -42,6 +52,8 @@ export class SpawnWaveSystem extends System {
   private waveBreatherTimerSec = 0.8;
   private waveClearedAnnounced = false;
   private perkOfferedForWave = 0;
+  private flameVentTimerSec = 3.5;
+  private flameVentSlotIndex = 0;
 
   constructor(
     world: World,
@@ -63,9 +75,17 @@ export class SpawnWaveSystem extends System {
     this.waveBreatherTimerSec = 0.8;
     this.waveClearedAnnounced = false;
     this.perkOfferedForWave = 0;
+    this.flameVentTimerSec = 3.5;
+    this.flameVentSlotIndex = 0;
   }
 
-  jumpToWave(wave: number): void {
+  jumpToWave(
+    wave: number,
+    options: {
+      readonly mutatorOverride?: WaveMutatorId | null;
+      readonly announceMutator?: boolean;
+    } = {},
+  ): void {
     const safeWave = Math.max(1, Math.floor(wave));
     for (const entity of this.enemyQuery.entities) {
       entity.kill();
@@ -73,16 +93,43 @@ export class SpawnWaveSystem extends System {
     for (const entity of this.telegraphQuery.entities) {
       entity.kill();
     }
+    const mutator =
+      options.mutatorOverride !== undefined
+        ? options.mutatorOverride
+          ? WAVE_MUTATORS[options.mutatorOverride]
+          : null
+        : pickWaveMutator(safeWave);
     this.state.wave = safeWave;
-    this.pendingSpawns = buildWaveRoster(safeWave);
-    this.spawnIntervalSec = Math.max(0.32, 0.82 - safeWave * 0.05);
+    this.state.activeMutator = mutator;
+    this.pendingSpawns = buildWaveRoster(safeWave, mutator?.id);
+    const baseInterval = Math.max(0.32, 0.82 - safeWave * 0.05);
+    this.spawnIntervalSec = Math.max(0.24, baseInterval * (mutator?.spawnIntervalMultiplier ?? 1));
     this.spawnTimerSec = 0.05;
     this.waveBreatherTimerSec = WAVE_BREATHER_SEC;
     this.waveClearedAnnounced = false;
     this.perkOfferedForWave = safeWave;
+    this.flameVentTimerSec = mutator?.id === "pyro_show" ? 2.2 : 4.0;
     this.state.enemiesRemainingInWave = this.pendingSpawns.length;
     this.unlockWeaponsForWave(safeWave, false);
-    this.refreshPyroBarrels();
+    this.refreshPyroBarrels(mutator?.id === "pyro_show" ? 4 : 3);
+
+    if (options.announceMutator && mutator) {
+      this.scene.add(
+        createFloatingTextEntity(
+          ARENA_WIDTH / 2,
+          ARENA_HEIGHT / 2 - 90,
+          mutator.title,
+          mutator.colorHex,
+          24,
+          1.6,
+        ),
+      );
+    }
+  }
+
+  startMutatorWave(mutatorId: WaveMutatorId): void {
+    const targetWave = mutatorId === "mosh_pit" ? 6 : mutatorId === "pyro_show" ? 8 : 12;
+    this.jumpToWave(targetWave, { mutatorOverride: mutatorId, announceMutator: true });
   }
 
   override onUpdate(elapsedMs: number): void {
@@ -106,10 +153,9 @@ export class SpawnWaveSystem extends System {
       indicator.scale.setTo(pulse, pulse);
 
       if (telegraph.remainingSec <= 0) {
-        const hpOverride =
-          telegraph.archetype === "boss"
-            ? ENEMY_STATS.boss.hp + Math.max(0, this.state.wave - 5) * 90
-            : undefined;
+        const hpOverride = isBossArchetype(telegraph.archetype)
+          ? ENEMY_STATS[telegraph.archetype].hp + Math.max(0, this.state.wave - 5) * 90
+          : undefined;
         this.scene.add(
           createEnemyEntity(telegraph.archetype, indicator.pos.x, indicator.pos.y, hpOverride),
         );
@@ -123,12 +169,12 @@ export class SpawnWaveSystem extends System {
       if (this.spawnTimerSec <= 0) {
         const nextArchetype = this.pendingSpawns.shift();
         if (nextArchetype) {
-          const point =
-            nextArchetype === "boss"
-              ? { x: ARENA_WIDTH / 2, y: 120, edge: "top" as const }
-              : pickEdgeSpawnPoint();
+          const isBoss = isBossArchetype(nextArchetype);
+          const point = isBoss
+            ? { x: ARENA_WIDTH / 2, y: 120, edge: "top" as const }
+            : pickEdgeSpawnPoint();
           this.scene.add(createSpawnTelegraphEntity(nextArchetype, point.x, point.y));
-          this.state.addIntensity(nextArchetype === "boss" ? 0.35 : 0.05);
+          this.state.addIntensity(isBoss ? 0.35 : 0.05);
         }
         this.spawnTimerSec = this.spawnIntervalSec;
       }
@@ -143,6 +189,28 @@ export class SpawnWaveSystem extends System {
       if (!entity.isKilled) activeCount += 1;
     }
     this.state.enemiesRemainingInWave = activeCount + this.pendingSpawns.length;
+
+    // 4. Beat-synced Stage-Edge Pyrotechnic Flame Vents on Wave 4+
+    if (this.state.wave >= 4 && this.state.enemiesRemainingInWave > 0) {
+      this.flameVentTimerSec -= dtSec;
+      const onBeat = this.callbacks.audio?.isOnBeat() ?? true;
+      if (this.flameVentTimerSec <= 0 && (onBeat || this.flameVentTimerSec <= -0.35)) {
+        const totalSlots = STAGE_FLAME_VENT_SLOTS.length;
+        const slotA = STAGE_FLAME_VENT_SLOTS[this.flameVentSlotIndex % totalSlots];
+        const slotB =
+          STAGE_FLAME_VENT_SLOTS[
+            (this.flameVentSlotIndex + Math.floor(totalSlots / 2)) % totalSlots
+          ];
+        if (slotA) {
+          this.scene.add(createStageHazardEntity("flame_vent", slotA.x, slotA.y));
+        }
+        if (slotB) {
+          this.scene.add(createStageHazardEntity("flame_vent", slotB.x, slotB.y));
+        }
+        this.flameVentSlotIndex = (this.flameVentSlotIndex + 1) % totalSlots;
+        this.flameVentTimerSec = this.state.activeMutator?.id === "pyro_show" ? 3.2 : 5.4;
+      }
+    }
 
     if (this.state.enemiesRemainingInWave === 0) {
       // Announce wave clear bonus & offer Encore Perk every 2 waves
@@ -177,25 +245,47 @@ export class SpawnWaveSystem extends System {
       this.waveBreatherTimerSec -= dtSec;
       if (this.waveBreatherTimerSec <= 0) {
         this.state.wave += 1;
-        this.pendingSpawns = buildWaveRoster(this.state.wave);
-        this.spawnIntervalSec = Math.max(0.32, 0.82 - this.state.wave * 0.05);
+        const mutator = pickWaveMutator(this.state.wave);
+        this.state.activeMutator = mutator;
+        this.pendingSpawns = buildWaveRoster(this.state.wave, mutator?.id);
+        const baseInterval = Math.max(0.32, 0.82 - this.state.wave * 0.05);
+        this.spawnIntervalSec = Math.max(
+          0.24,
+          baseInterval * (mutator?.spawnIntervalMultiplier ?? 1),
+        );
         this.spawnTimerSec = 0.2;
         this.waveBreatherTimerSec = WAVE_BREATHER_SEC;
         this.waveClearedAnnounced = false;
+        this.flameVentTimerSec = mutator?.id === "pyro_show" ? 2.2 : 4.2;
         this.state.enemiesRemainingInWave = this.pendingSpawns.length;
 
         this.unlockWeaponsForWave(this.state.wave, true);
-        this.refreshPyroBarrels();
+        this.refreshPyroBarrels(mutator?.id === "pyro_show" ? 4 : 3);
 
         if (this.state.wave % 5 === 0) {
           this.callbacks.audio?.playBossIntro();
+          const bossBanner =
+            this.state.wave % 10 === 0
+              ? "BOSS WAVE: THE PYRO STAGE RIG!"
+              : "BOSS WAVE: THE AMP GOLEM!";
           this.scene.add(
             createFloatingTextEntity(
               ARENA_WIDTH / 2,
               ARENA_HEIGHT / 2 - 90,
-              "BOSS WAVE: THE AMP GOLEM!",
+              bossBanner,
               "#ef4444",
               28,
+              1.6,
+            ),
+          );
+        } else if (mutator) {
+          this.scene.add(
+            createFloatingTextEntity(
+              ARENA_WIDTH / 2,
+              ARENA_HEIGHT / 2 - 90,
+              mutator.title,
+              mutator.colorHex,
+              24,
               1.6,
             ),
           );
@@ -230,12 +320,11 @@ export class SpawnWaveSystem extends System {
     }
   }
 
-  private refreshPyroBarrels(): void {
+  private refreshPyroBarrels(maxBarrels = 3): void {
     const existingBarrels = this.propQuery.entities.filter(
       (e): e is Actor =>
         e instanceof Actor && !e.isKilled && e.get(ArenaPropComponent).kind === "barrel",
     );
-    const maxBarrels = 3;
     if (existingBarrels.length >= maxBarrels) {
       return;
     }

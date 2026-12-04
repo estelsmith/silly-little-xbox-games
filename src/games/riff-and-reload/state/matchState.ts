@@ -2,6 +2,9 @@ import {
   ARENA_HEIGHT,
   ARENA_MARGIN,
   ARENA_WIDTH,
+  BEAT_STREAK_CHARGE_BONUS,
+  BEAT_STREAK_MILESTONE,
+  BEAT_STREAK_MILESTONE_CHARGE,
   COMBO_DECAY_SEC,
   OVERDRIVE_THRESHOLD,
   PICKUP_DROP_CHANCE,
@@ -11,6 +14,53 @@ import { loadHighScoreRecord, saveHighScoreRecord } from "./highScore.ts";
 import type { EncorePerkDefinition, EncorePerkId } from "./perks.ts";
 
 export type PickupKind = "health" | "grenade" | "weapon";
+
+export type WaveMutatorId = "mosh_pit" | "pyro_show" | "double_time";
+
+export interface WaveMutatorDefinition {
+  readonly id: WaveMutatorId;
+  readonly title: string;
+  readonly colorHex: string;
+  readonly scoreMultiplier: number;
+  readonly spawnIntervalMultiplier: number;
+}
+
+export const WAVE_MUTATORS: Readonly<Record<WaveMutatorId, WaveMutatorDefinition>> = {
+  mosh_pit: {
+    id: "mosh_pit",
+    title: "MOSH PIT",
+    colorHex: "#ef4444",
+    scoreMultiplier: 1.25,
+    spawnIntervalMultiplier: 0.78,
+  },
+  pyro_show: {
+    id: "pyro_show",
+    title: "PYRO SHOW",
+    colorHex: "#f97316",
+    scoreMultiplier: 1.25,
+    spawnIntervalMultiplier: 0.95,
+  },
+  double_time: {
+    id: "double_time",
+    title: "DOUBLE TIME",
+    colorHex: "#c084fc",
+    scoreMultiplier: 1.5,
+    spawnIntervalMultiplier: 0.65,
+  },
+};
+
+const MUTATOR_ROTATION: readonly WaveMutatorId[] = ["mosh_pit", "pyro_show", "double_time"];
+
+export function pickWaveMutator(wave: number): WaveMutatorDefinition | null {
+  const safeWave = Math.floor(wave);
+  if (safeWave < 6 || safeWave % 5 === 0 || safeWave % 2 !== 0) {
+    return null;
+  }
+  const skippedBossTens = Math.floor(safeWave / 10);
+  const idx = ((safeWave - 6) / 2 - skippedBossTens) % MUTATOR_ROTATION.length;
+  const id = MUTATOR_ROTATION[idx] ?? "mosh_pit";
+  return WAVE_MUTATORS[id];
+}
 
 export interface SpawnEdgePoint {
   readonly x: number;
@@ -45,19 +95,30 @@ export class MatchState {
   score = 0;
   bestScore = 0;
   bestWave = 0;
+  private startingBestScore = 0;
+  isNewBestScore = false;
   wave = 0;
   enemiesRemainingInWave = 0;
   intensity = 0;
   overdriveCharge = 0;
   combo = 0;
+  bestCombo = 0;
+  totalKills = 0;
+  perfectReloads = 0;
+  beatStreak = 0;
+  bestBeatStreak = 0;
   comboTimerSec = 0;
   comboPopTimerSec = 0;
+  damageFlashTimerSec = 0;
   private pendingTierUpMultiplier: number | null = null;
   killsSinceHeal = 0;
   hitstopTimerSec = 0;
   beatPhase = 0;
   bossHp = 0;
   bossMaxHp = 0;
+  bossName = "THE AMP GOLEM";
+  bossEnraged = false;
+  activeMutator: WaveMutatorDefinition | null = null;
   isPaused = false;
   isGameOver = false;
   isSimFrozen = false;
@@ -74,6 +135,7 @@ export class MatchState {
   constructor() {
     const record = loadHighScoreRecord();
     this.bestScore = record.bestScore;
+    this.startingBestScore = record.bestScore;
     this.bestWave = record.bestWave;
   }
 
@@ -106,12 +168,35 @@ export class MatchState {
   }
 
   addScore(basePoints: number, useCombo = true): number {
-    const gained = Math.round(basePoints * (useCombo ? this.comboMultiplier : 1));
+    const mutatorMult = this.activeMutator?.scoreMultiplier ?? 1;
+    const gained = Math.round(basePoints * (useCombo ? this.comboMultiplier : 1) * mutatorMult);
     this.score += gained;
     if (this.score > this.bestScore) {
       this.bestScore = this.score;
+      if (this.score > this.startingBestScore) {
+        this.isNewBestScore = true;
+      }
     }
     return gained;
+  }
+
+  registerBeatShot(onBeat: boolean): {
+    readonly beatStreak: number;
+    readonly milestoneReached: boolean;
+  } {
+    if (!onBeat) {
+      this.beatStreak = 0;
+      return { beatStreak: 0, milestoneReached: false };
+    }
+    this.beatStreak += 1;
+    if (this.beatStreak > this.bestBeatStreak) {
+      this.bestBeatStreak = this.beatStreak;
+    }
+    const milestoneReached = this.beatStreak % BEAT_STREAK_MILESTONE === 0;
+    this.addOverdriveCharge(
+      BEAT_STREAK_CHARGE_BONUS + (milestoneReached ? BEAT_STREAK_MILESTONE_CHARGE : 0),
+    );
+    return { beatStreak: this.beatStreak, milestoneReached };
   }
 
   registerKill(
@@ -124,7 +209,11 @@ export class MatchState {
   } {
     const prevMultiplier = this.comboMultiplier;
     const pointsAwarded = this.addScore(basePoints, true);
+    this.totalKills += 1;
     this.combo += 1;
+    if (this.combo > this.bestCombo) {
+      this.bestCombo = this.combo;
+    }
     this.comboTimerSec = COMBO_DECAY_SEC;
     const nextMultiplier = this.comboMultiplier;
     let tierUpMultiplier: number | null = null;
@@ -195,6 +284,9 @@ export class MatchState {
 
   persistRecord(): void {
     const saved = saveHighScoreRecord(this.score, this.wave);
+    if (this.score > 0 && this.score > this.startingBestScore) {
+      this.isNewBestScore = true;
+    }
     this.bestScore = saved.bestScore;
     this.bestWave = saved.bestWave;
   }
@@ -215,21 +307,32 @@ export class MatchState {
   reset(): void {
     const record = loadHighScoreRecord();
     this.bestScore = record.bestScore;
+    this.startingBestScore = record.bestScore;
     this.bestWave = record.bestWave;
+    this.isNewBestScore = false;
     this.score = 0;
     this.wave = 0;
     this.enemiesRemainingInWave = 0;
     this.intensity = 0;
     this.overdriveCharge = 0;
     this.combo = 0;
+    this.bestCombo = 0;
+    this.totalKills = 0;
+    this.perfectReloads = 0;
+    this.beatStreak = 0;
+    this.bestBeatStreak = 0;
     this.comboTimerSec = 0;
     this.comboPopTimerSec = 0;
+    this.damageFlashTimerSec = 0;
     this.pendingTierUpMultiplier = null;
     this.killsSinceHeal = 0;
     this.hitstopTimerSec = 0;
     this.beatPhase = 0;
     this.bossHp = 0;
     this.bossMaxHp = 0;
+    this.bossName = "THE AMP GOLEM";
+    this.bossEnraged = false;
+    this.activeMutator = null;
     this.isPaused = false;
     this.isGameOver = false;
     this.isSimFrozen = false;
@@ -245,17 +348,30 @@ export class MatchState {
   }
 }
 
-export function buildWaveRoster(wave: number): EnemyArchetype[] {
+export function buildWaveRoster(wave: number, mutator?: WaveMutatorId | null): EnemyArchetype[] {
   const safeWave = Math.max(1, Math.floor(wave));
   const isBossWave = safeWave % 5 === 0;
-  const totalCount = isBossWave ? 4 + Math.floor(safeWave * 1.1) : 4 + safeWave * 2;
+  const baseCount = isBossWave ? 4 + Math.floor(safeWave * 1.1) : 4 + safeWave * 2;
+  const totalCount = mutator === "mosh_pit" ? Math.round(baseCount * 1.4) : baseCount;
   const roster: EnemyArchetype[] = [];
 
   if (isBossWave) {
-    roster.push("boss");
+    roster.push(safeWave % 10 === 0 ? "pyro_rig" : "boss");
   }
 
   for (let i = 0; i < totalCount; i += 1) {
+    if (mutator === "mosh_pit") {
+      if (i % 7 === 6) {
+        roster.push("brute");
+      } else {
+        roster.push("rusher");
+      }
+      continue;
+    }
+    if (mutator === "pyro_show" && i % 3 === 1) {
+      roster.push("pyro");
+      continue;
+    }
     if (safeWave >= 4 && i % 6 === 5) {
       roster.push("brute");
     } else if (safeWave >= 4 && i % 7 === 4) {

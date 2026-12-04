@@ -14,6 +14,7 @@ import {
   PYRO_BARREL_BLAST_DAMAGE,
   PYRO_BARREL_BLAST_RADIUS,
   SCAVENGER_DROP_CHANCE_MULT,
+  isBossArchetype,
 } from "../config.ts";
 import { createFloatingTextEntity } from "../entities/floatingTextEntity.ts";
 import { createHitParticleEntity } from "../entities/hitParticleEntity.ts";
@@ -35,6 +36,7 @@ export interface PlayerDamagedOptions {
  */
 export function handlePlayerDamaged(opts: PlayerDamagedOptions): void {
   opts.state.resetCombo();
+  opts.state.damageFlashTimerSec = 0.32;
   opts.audio.playPlayerHit();
   opts.scene.camera.shake(9, 9, 180);
   opts.input?.rumble?.({ durationMs: 190, weakMagnitude: 0.75, strongMagnitude: 0.8 });
@@ -114,7 +116,7 @@ export function resolveEnemyDeath(opts: EnemyDeathOptions): void {
     state.addIntensity(0.1);
   }
 
-  const isBoss = enemyComp.archetype === "boss";
+  const isBoss = isBossArchetype(enemyComp.archetype);
   const isPyro = enemyComp.archetype === "pyro";
   const isBrute = enemyComp.archetype === "brute";
 
@@ -125,7 +127,7 @@ export function resolveEnemyDeath(opts: EnemyDeathOptions): void {
       createFloatingTextEntity(
         enemy.pos.x,
         enemy.pos.y - 36,
-        "AMP GOLEM SHREDDED!",
+        enemyComp.archetype === "pyro_rig" ? "PYRO RIG SCRAPPED!" : "AMP GOLEM SHREDDED!",
         "#fde047",
         24,
         1.3,

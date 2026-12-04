@@ -13,19 +13,27 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { installCanvasMock } from "../../../tests/helpers/canvasMock.ts";
 import { createEmptyActionMap, type InputReader, type InputSnapshot } from "../../shared/input.ts";
 import { MetalAudioEngine } from "./audio/metalAudio.ts";
+import { ArenaPropComponent } from "./components/arenaPropComponent.ts";
 import { EnemyComponent } from "./components/enemyComponent.ts";
 import { GrenadeComponent } from "./components/grenadeComponent.ts";
 import { HealthComponent } from "./components/healthComponent.ts";
 import { PickupComponent } from "./components/pickupComponent.ts";
+import { StageHazardComponent } from "./components/stageHazardComponent.ts";
+import { VfxComponent } from "./components/vfxComponent.ts";
 import { WeaponComponent } from "./components/weaponComponent.ts";
 import {
+  AMP_PILLAR_ARC_COOLDOWN_SEC,
+  AMP_PILLAR_ARC_DAMAGE,
   ARENA_HEIGHT,
   ARENA_MARGIN,
   ARENA_WIDTH,
+  BEAT_STREAK_MILESTONE,
   GRENADE_FUSE_SEC,
   MAX_GRENADES,
   MAX_HIT_PARTICLES,
+  PICKUP_BLINK_THRESHOLD_SEC,
   PICKUP_DROP_CHANCE,
+  PICKUP_MAGNET_RADIUS,
   QUICK_HANDS_RELOAD_MULT,
   SCAVENGER_DROP_CHANCE_MULT,
   STEADY_HANDS_RECOIL_MULT,
@@ -42,8 +50,14 @@ import { createPickupEntity } from "./entities/pickupEntity.ts";
 import { createPlayerEntity } from "./entities/playerEntity.ts";
 import { createShellCasingEntity } from "./entities/shellCasingEntity.ts";
 import { createSpawnTelegraphEntity } from "./entities/spawnTelegraphEntity.ts";
-import { createStageOverlayEntity } from "./entities/stageOverlayEntity.ts";
+import { createStageHazardEntity } from "./entities/stageHazardEntity.ts";
 import {
+  createDamageVignetteEntity,
+  createStageOverlayEntity,
+} from "./entities/stageOverlayEntity.ts";
+import { createTelegraphOverlayEntity } from "./entities/telegraphOverlayEntity.ts";
+import {
+  createBeamTrailEntity,
   createDashGhostEntity,
   createMuzzleFlashEntity,
   createScorchMarkEntity,
@@ -61,6 +75,7 @@ import {
   getComboTierInfo,
   MatchState,
   pickEdgeSpawnPoint,
+  pickWaveMutator,
   rollPickupDrop,
 } from "./state/matchState.ts";
 import { ENCORE_PERKS, rollEncorePerkChoices, type EncorePerkId } from "./state/perks.ts";
@@ -1652,5 +1667,432 @@ describe("Riff & Reload ECS Systems", () => {
       (child) => child.name === "weapon-announcement-icon-shotgun",
     );
     expect(iconChild).toBeDefined();
+  });
+
+  it("rewards on-beat shots with Beat Streaks, Amp charge, gold sparks, milestone callout, and Railgun/Shotgun combat feel", () => {
+    const scene = new Scene();
+    const state = new MatchState();
+    const audio = new MetalAudioEngine(() => null);
+    vi.spyOn(audio, "isOnBeat").mockReturnValue(true);
+    const beatHitSpy = vi.spyOn(audio, "playBeatHit");
+
+    let triggerFire = true;
+    const getSnapshot = (): InputSnapshot => {
+      const justPressed = createEmptyActionMap();
+      justPressed.triggerRight = triggerFire;
+      return {
+        held: createEmptyActionMap(),
+        justPressed,
+        moveX: 0,
+        moveY: 0,
+        aimX: 0,
+        aimY: 0,
+        gamepadConnected: false,
+      };
+    };
+    const input: InputReader = {
+      getSnapshot,
+      isHeld: (a) => getSnapshot().held[a],
+      justPressed: (a) => getSnapshot().justPressed[a],
+    };
+
+    const player = createPlayerEntity();
+    player.pos = vec(640, 360);
+    const weapon = player.get(WeaponComponent);
+    weapon.aimAngle = 0;
+    weapon.unlockWeapon("shotgun");
+    weapon.unlockWeapon("railgun");
+    scene.add(player);
+    // Pillar directly in front of player to verify Railgun beam clipping
+    scene.add(createAmpPillarEntity(840, 360));
+
+    const control = new PlayerControlSystem(scene.world, scene, input, state, audio);
+    scene.world.add(control);
+
+    // Fire 4 on-beat pistol shots to reach BEAT x4 milestone
+    for (let i = 0; i < BEAT_STREAK_MILESTONE; i += 1) {
+      weapon.fireCooldownSec = 0;
+      control.onUpdate(16);
+    }
+    expect(state.beatStreak).toBe(BEAT_STREAK_MILESTONE);
+    expect(state.overdriveCharge).toBeGreaterThan(0.14);
+    expect(beatHitSpy).toHaveBeenCalledTimes(BEAT_STREAK_MILESTONE);
+    expect(
+      scene.actors.some(
+        (a) => a instanceof Label && a.text === `BEAT x${String(BEAT_STREAK_MILESTONE)}!`,
+      ),
+    ).toBe(true);
+
+    // Sawed-Off Shotgun applies noticeable backward recoil kickback & wide muzzle flash
+    weapon.setWeapon("shotgun");
+    weapon.fireCooldownSec = 0;
+    control.onUpdate(16);
+    // Next frame movement velocity reflects negative X kickback (aiming +X)
+    triggerFire = false;
+    control.onUpdate(16);
+    expect(player.vel.x).toBeLessThan(-80);
+    expect(player.graphics.current).toBe(player.graphics.getGraphic("shotgun"));
+
+    // Railgun spawns a glowing laser beam trail VFX clipped against the Amp Pillar
+    weapon.setWeapon("railgun");
+    weapon.fireCooldownSec = 0;
+    triggerFire = true;
+    control.onUpdate(16);
+    const beamActor = scene.actors.find(
+      (a) => !a.isKilled && a.has(VfxComponent) && a.get(VfxComponent).kind === "beam",
+    );
+    expect(beamActor).toBeDefined();
+    expect(player.graphics.current).toBe(player.graphics.getGraphic("railgun"));
+
+    // Verify beam onPostDraw emits outer + core drawLine calls cleanly
+    const drawLine = vi.fn();
+    const beamCtx = {
+      save: vi.fn(),
+      restore: vi.fn(),
+      opacity: 1,
+      drawLine,
+    } as unknown as ExcaliburGraphicsContext;
+    beamActor?.graphics.onPostDraw?.(beamCtx, 16);
+    expect(drawLine).toHaveBeenCalledTimes(2);
+
+    // Standalone beam factory + LifetimeSystem keep beam scale fixed while aging out
+    const lifetime = new LifetimeSystem(scene.world, state);
+    const shortBeam = createBeamTrailEntity(100, 100, 300, 100, "#22d3ee", 6, 0.05);
+    scene.add(shortBeam);
+    lifetime.onUpdate(30);
+    expect(shortBeam.scale.x).toBe(1);
+    lifetime.onUpdate(30);
+    expect(shortBeam.isKilled).toBe(true);
+  });
+
+  it("supports directional D-Pad quick weapon switching and syncs player silhouette", () => {
+    const scene = new Scene();
+    const state = new MatchState();
+    const audio = new MetalAudioEngine(() => null);
+    let activePress: Partial<ReturnType<typeof createEmptyActionMap>> = {};
+    const getSnapshot = (): InputSnapshot => ({
+      held: createEmptyActionMap(),
+      justPressed: { ...createEmptyActionMap(), ...activePress },
+      moveX: 0,
+      moveY: 0,
+      aimX: 0,
+      aimY: 0,
+      gamepadConnected: true,
+    });
+    const input: InputReader = {
+      getSnapshot,
+      isHeld: () => false,
+      justPressed: (a) => getSnapshot().justPressed[a],
+    };
+
+    const player = createPlayerEntity();
+    const weapon = player.get(WeaponComponent);
+    weapon.unlockWeapon("shotgun");
+    weapon.unlockWeapon("smg");
+    weapon.unlockWeapon("assault_rifle");
+    weapon.unlockWeapon("railgun");
+    scene.add(player);
+
+    const control = new PlayerControlSystem(scene.world, scene, input, state, audio);
+
+    // D-Pad Up jumps straight to Heavy (Railgun)
+    activePress = { dpadUp: true };
+    control.onUpdate(16);
+    expect(weapon.weaponId).toBe("railgun");
+    expect(player.graphics.current).toBe(player.graphics.getGraphic("railgun"));
+
+    // D-Pad Down jumps straight to Close-Quarters (Shotgun)
+    activePress = { dpadDown: true };
+    control.onUpdate(16);
+    expect(weapon.weaponId).toBe("shotgun");
+    expect(player.graphics.current).toBe(player.graphics.getGraphic("shotgun"));
+
+    // D-Pad Left cycles backward (Pistol), D-Pad Right cycles forward (Shotgun)
+    activePress = { dpadLeft: true };
+    control.onUpdate(16);
+    expect(weapon.weaponId).toBe("pistol");
+
+    activePress = { dpadRight: true };
+    control.onUpdate(16);
+    expect(weapon.weaponId).toBe("shotgun");
+  });
+
+  it("overcharges Amp Pillars into chain-lightning arcs and flashes Shielded Roadie on frontal blocks", () => {
+    const scene = new Scene();
+    const state = new MatchState();
+    const audio = new MetalAudioEngine(() => null);
+    const ampArcSpy = vi.spyOn(audio, "playAmpArc");
+    const combat = new CombatSystem(scene.world, scene, state, audio);
+
+    const pillar = createAmpPillarEntity(400, 360);
+    const pillarComp = pillar.get(ArenaPropComponent);
+    const enemy1 = createEnemyEntity("rusher", 520, 360, 100);
+    const enemy2 = createEnemyEntity("shooter", 400, 230, 100);
+    const farEnemy = createEnemyEntity("rusher", 950, 360, 100);
+    const ampedBullet = createBulletEntity({
+      x: 380,
+      y: 360,
+      angle: 0,
+      speed: 800,
+      damage: 30,
+      faction: "player",
+      amped: true,
+    });
+    scene.add(pillar);
+    scene.add(enemy1);
+    scene.add(enemy2);
+    scene.add(farEnemy);
+    scene.add(ampedBullet);
+
+    combat.onUpdate(16);
+    expect(ampArcSpy).toHaveBeenCalledOnce();
+    expect(pillarComp.overchargeCooldownSec).toBeCloseTo(AMP_PILLAR_ARC_COOLDOWN_SEC, 2);
+    expect(pillar.graphics.current).toBe(pillar.graphics.getGraphic("overcharged"));
+    expect(enemy1.get(HealthComponent).hp).toBe(100 - AMP_PILLAR_ARC_DAMAGE);
+    expect(enemy2.get(HealthComponent).hp).toBe(100 - AMP_PILLAR_ARC_DAMAGE);
+    expect(farEnemy.get(HealthComponent).hp).toBe(100);
+    expect(
+      scene.actors.filter((a) => a.has(VfxComponent) && a.get(VfxComponent).kind === "beam").length,
+    ).toBe(2);
+
+    // Glow returns to default once timer expires
+    combat.onUpdate(700);
+    expect(pillar.graphics.current).toBe(pillar.graphics.getGraphic("default"));
+
+    // Shielded Roadie flashes electric cyan when blocking frontal non-amped shot
+    const shielded = createEnemyEntity("shielded", 640, 360);
+    shielded.rotation = Math.PI; // facing left
+    const blockedBullet = createBulletEntity({
+      x: 625,
+      y: 360,
+      angle: 0,
+      speed: 800,
+      damage: 25,
+      faction: "player",
+    });
+    scene.add(shielded);
+    scene.add(blockedBullet);
+    combat.onUpdate(16);
+    expect(blockedBullet.isKilled).toBe(true);
+    expect(shielded.get(EnemyComponent).shieldFlashTimerSec).toBeGreaterThan(0);
+    expect(shielded.graphics.current).toBe(shielded.graphics.getGraphic("shield_flash"));
+  });
+
+  it("drives Boss Phase 2 Overload (Amp Golem) and Wave 10 Pyro Stage Rig Meltdown + Mortar Hazards", () => {
+    const scene = new Scene();
+    const state = new MatchState();
+    const audio = new MetalAudioEngine(() => null);
+    const flameVentSpy = vi.spyOn(audio, "playFlameVent");
+    const ai = new EnemyAiSystem(scene.world, scene, state);
+    const combat = new CombatSystem(scene.world, scene, state, audio);
+
+    const player = createPlayerEntity();
+    player.pos = vec(640, 480);
+    scene.add(player);
+
+    // 1. Amp Golem enters OVERLOAD PHASE at <= 50% HP
+    const ampGolem = createEnemyEntity("boss", 640, 180, 750);
+    ampGolem.get(HealthComponent).hp = 360;
+    scene.add(ampGolem);
+
+    ai.onUpdate(16);
+    expect(ampGolem.get(EnemyComponent).bossEnraged).toBe(true);
+    expect(ampGolem.graphics.current).toBe(ampGolem.graphics.getGraphic("default"));
+    ai.onUpdate(16);
+    expect(ampGolem.graphics.current).toBe(ampGolem.graphics.getGraphic("enraged"));
+    expect(state.bossEnraged).toBe(true);
+    expect(scene.actors.some((a) => a instanceof Label && a.text === "OVERLOAD PHASE!")).toBe(true);
+    ampGolem.kill();
+
+    // 2. Pyro Stage Rig (Wave 10 boss) enters MELTDOWN PHASE & launches telegraphed mortars
+    const pyroRig = createEnemyEntity("pyro_rig", 640, 180, 820);
+    pyroRig.get(HealthComponent).hp = 400;
+    pyroRig.get(EnemyComponent).mortarCooldownSec = 0.01;
+    scene.add(pyroRig);
+
+    ai.onUpdate(50);
+    combat.onUpdate(16);
+    expect(pyroRig.get(EnemyComponent).bossEnraged).toBe(true);
+    expect(state.bossName).toBe("THE PYRO STAGE RIG");
+    expect(scene.actors.some((a) => a instanceof Label && a.text === "MELTDOWN PHASE!")).toBe(true);
+    const mortars = scene.actors.filter(
+      (a) =>
+        !a.isKilled && a.has(StageHazardComponent) && a.get(StageHazardComponent).kind === "mortar",
+    );
+    expect(mortars.length).toBeGreaterThanOrEqual(2);
+
+    // 3. Stage Hazard telegraph -> active eruption damages enemies & player then cleans up
+    const vent = createStageHazardEntity("flame_vent", 300, 300, {
+      telegraphSec: 0.1,
+      activeSec: 0.1,
+      enemyDamage: 40,
+      playerDamage: 15,
+    });
+    const nearbyEnemy = createEnemyEntity("rusher", 310, 300, 80);
+    player.pos = vec(310, 300);
+    scene.add(vent);
+    scene.add(nearbyEnemy);
+
+    combat.onUpdate(120);
+    expect(flameVentSpy).toHaveBeenCalled();
+    expect(vent.get(StageHazardComponent).phase).toBe("active");
+    expect(nearbyEnemy.get(HealthComponent).hp).toBe(40);
+    expect(player.get(HealthComponent).hp).toBe(85);
+    expect(state.damageFlashTimerSec).toBeGreaterThan(0);
+
+    combat.onUpdate(120);
+    expect(vent.isKilled).toBe(true);
+  });
+
+  it("magnetically pulls usable pickups toward the player and blinks pickups before despawn", () => {
+    const scene = new Scene();
+    const state = new MatchState();
+    const audio = new MetalAudioEngine(() => null);
+    const pickupSystem = new PickupSystem(scene.world, state, audio, scene);
+
+    const player = createPlayerEntity();
+    player.pos = vec(500, 360);
+    player.get(HealthComponent).hp = 60;
+    scene.add(player);
+
+    const medkit = createPickupEntity("health", 500 + PICKUP_MAGNET_RADIUS - 20, 360);
+    const startX = medkit.pos.x;
+    scene.add(medkit);
+
+    pickupSystem.onUpdate(100);
+    expect(medkit.pos.x).toBeLessThan(startX - 15);
+    expect(medkit.graphics.opacity).toBe(1);
+
+    // Near expiration (< 2.5s) pickup blinks opacity
+    medkit.get(PickupComponent).remainingLifetimeSec = PICKUP_BLINK_THRESHOLD_SEC - 0.3;
+    const seenOpacities = new Set<number>();
+    for (let i = 0; i < 6; i += 1) {
+      pickupSystem.onUpdate(40);
+      if (!medkit.isKilled) {
+        seenOpacities.add(medkit.graphics.opacity);
+      }
+    }
+    expect(seenOpacities.size).toBeGreaterThanOrEqual(2);
+  });
+
+  it("activates Encore Wave Mutators on Wave 6+, spawns Wave 4+ flame vents, and renders Game Over stats + NEW BEST!", () => {
+    expect(pickWaveMutator(4)).toBeNull();
+    expect(pickWaveMutator(5)).toBeNull();
+    expect(pickWaveMutator(6)?.id).toBe("mosh_pit");
+    expect(pickWaveMutator(8)?.id).toBe("pyro_show");
+    expect(pickWaveMutator(10)).toBeNull(); // Boss wave
+    expect(pickWaveMutator(12)?.id).toBe("double_time");
+
+    // Wave 10 roster leads with Pyro Stage Rig boss
+    expect(buildWaveRoster(10)[0]).toBe("pyro_rig");
+    expect(buildWaveRoster(5)[0]).toBe("boss");
+    expect(buildWaveRoster(6, "mosh_pit").every((a) => a === "rusher" || a === "brute")).toBe(true);
+
+    // Mutator score multiplier boosts score & sets isNewBestScore on record break
+    const state = new MatchState();
+    state.activeMutator = pickWaveMutator(12); // double_time = 1.5x
+    const gained = state.addScore(100, false);
+    expect(gained).toBe(150);
+    expect(state.isNewBestScore).toBe(true);
+
+    // Wave 4+ SpawnWaveSystem spawns beat-synced flame vents & sets mutator on wave 6
+    const scene = new Scene();
+    const spawn = new SpawnWaveSystem(scene.world, scene, state);
+    scene.add(createPlayerEntity());
+    spawn.jumpToWave(6);
+    expect(state.activeMutator?.id).toBe("mosh_pit");
+    // Advance enough for flame vent timer to trigger
+    spawn.onUpdate(4500);
+    const vents = scene.actors.filter(
+      (a) =>
+        !a.isKilled &&
+        a.has(StageHazardComponent) &&
+        a.get(StageHazardComponent).kind === "flame_vent",
+    );
+    expect(vents.length).toBeGreaterThanOrEqual(2);
+
+    // HUD displays mutator badge, Pyro Rig boss name, Game Over stats, and NEW BEST! badge
+    const hud = new ArenaHud(scene);
+    const weapon = new WeaponComponent();
+    state.totalKills = 42;
+    state.bestCombo = 12;
+    state.perfectReloads = 7;
+    state.bossHp = 500;
+    state.bossMaxHp = 820;
+    state.bossName = "THE PYRO STAGE RIG";
+    state.bossEnraged = true;
+    hud.sync(80, 100, weapon, state, 0.016);
+
+    const mutatorLabel = scene.actors.find(
+      (a): a is Label => a instanceof Label && a.name === "hud-mutator-badge",
+    );
+    expect(mutatorLabel?.graphics.isVisible).toBe(true);
+    expect(mutatorLabel?.text).toBe("MOSH PIT");
+
+    state.isGameOver = true;
+    hud.sync(0, 100, weapon, state, 0.016);
+    const statsLabel = scene.actors.find(
+      (a): a is Label => a instanceof Label && a.name === "gameover-stats",
+    );
+    const newBestLabel = scene.actors.find(
+      (a): a is Label => a instanceof Label && a.name === "gameover-new-best",
+    );
+    expect(statsLabel?.graphics.isVisible).toBe(true);
+    expect(statsLabel?.text).toContain("Kills 42");
+    expect(statsLabel?.text).toContain("Best Combo 12x");
+    expect(statsLabel?.text).toContain("Perfect Reloads 7");
+    expect(newBestLabel?.graphics.isVisible).toBe(true);
+  });
+
+  it("renders TelegraphOverlay (lasers, charge lanes, hazards), dynamic stage lighting, and low-HP/damage vignette", () => {
+    const scene = new Scene();
+    const state = new MatchState();
+    state.intensity = 0.9;
+    state.bossEnraged = true;
+    state.damageFlashTimerSec = 0.25;
+
+    const shooter = createEnemyEntity("shooter", 400, 300);
+    shooter.get(EnemyComponent).fireTimerSec = 0.2;
+    const spreader = createEnemyEntity("spreader", 500, 300);
+    spreader.get(EnemyComponent).fireTimerSec = 0.15;
+    const brute = createEnemyEntity("brute", 600, 400);
+    brute.get(EnemyComponent).chargeState = "windup";
+    brute.get(EnemyComponent).chargeAngle = 0;
+    const mortar = createStageHazardEntity("mortar", 700, 350);
+    const activeVent = createStageHazardEntity("flame_vent", 350, 500);
+    activeVent.get(StageHazardComponent).phase = "active";
+
+    scene.add(shooter);
+    scene.add(spreader);
+    scene.add(brute);
+    scene.add(mortar);
+    scene.add(activeVent);
+
+    const drawLine = vi.fn();
+    const drawCircle = vi.fn();
+    const drawRectangle = vi.fn();
+    const ctx = {
+      save: vi.fn(),
+      restore: vi.fn(),
+      opacity: 1,
+      drawLine,
+      drawCircle,
+      drawRectangle,
+    } as unknown as ExcaliburGraphicsContext;
+
+    const telegraphOverlay = createTelegraphOverlayEntity(scene.world);
+    telegraphOverlay.graphics.onPostDraw?.(ctx, 16);
+    expect(drawLine).toHaveBeenCalled();
+    expect(drawCircle).toHaveBeenCalled();
+
+    const stageOverlay = createStageOverlayEntity(state, () => ({
+      playerPos: vec(640, 360),
+      bossPos: vec(640, 140),
+    }));
+    stageOverlay.graphics.onPostDraw?.(ctx, 16);
+
+    const vignette = createDamageVignetteEntity(state, () => 0.2);
+    vignette.graphics.onPostDraw?.(ctx, 16);
+    expect(drawRectangle).toHaveBeenCalledTimes(8);
   });
 });

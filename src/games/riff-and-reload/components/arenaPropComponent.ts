@@ -10,6 +10,8 @@ export class ArenaPropComponent extends Component {
   hp: number;
   readonly maxHp: number;
   hitFlashTimerSec = 0;
+  overchargeCooldownSec = 0;
+  overchargeGlowTimerSec = 0;
 
   constructor(kind: ArenaPropKind) {
     super();
@@ -18,6 +20,19 @@ export class ArenaPropComponent extends Component {
     this.halfSize = kind === "pillar" ? AMP_PILLAR_HALF_SIZE : PYRO_BARREL_RADIUS;
     this.maxHp = kind === "barrel" ? PYRO_BARREL_HP : Number.POSITIVE_INFINITY;
     this.hp = this.maxHp;
+  }
+
+  canOvercharge(): boolean {
+    return this.kind === "pillar" && this.overchargeCooldownSec <= 0;
+  }
+
+  triggerOvercharge(cooldownSec: number, glowDurationSec = 0.55): boolean {
+    if (!this.canOvercharge()) {
+      return false;
+    }
+    this.overchargeCooldownSec = Math.max(0.1, cooldownSec);
+    this.overchargeGlowTimerSec = Math.max(0.1, glowDurationSec);
+    return true;
   }
 
   applyDamage(amount: number): boolean {

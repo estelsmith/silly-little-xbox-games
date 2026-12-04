@@ -8,35 +8,39 @@ const COLOR_AMP_TRIM = Color.fromHex("#991b1b");
 const COLOR_SPEAKER_CONE = Color.fromHex("#27272a");
 const COLOR_SPEAKER_RIM = Color.fromHex("#71717a");
 const COLOR_SPEAKER_CAP = Color.fromHex("#09090b");
+const COLOR_AMP_OVERCHARGE_STROKE = Color.fromHex("#67e8f9");
+const COLOR_AMP_OVERCHARGE_TRIM = Color.fromHex("#22d3ee");
+const COLOR_SPEAKER_OVERCHARGE_RIM = Color.fromHex("#38bdf8");
+const COLOR_SPEAKER_OVERCHARGE_CAP = Color.fromHex("#ecfeff");
 
 const COLOR_BARREL_BODY = Color.fromHex("#ea580c");
 const COLOR_BARREL_STROKE = Color.fromHex("#fde047");
 const COLOR_BARREL_BAND = Color.fromHex("#18181b");
 const COLOR_BARREL_CORE = Color.fromHex("#fef08a");
 
-let cachedAmpPillarGraphic: GraphicsGroup | null = null;
+let cachedAmpPillarGraphics: {
+  readonly normal: GraphicsGroup;
+  readonly overcharged: GraphicsGroup;
+} | null = null;
 let cachedPyroBarrelGraphics: { readonly normal: GraphicsGroup; readonly flash: Circle } | null =
   null;
 
-function getAmpPillarGraphic(): GraphicsGroup {
-  if (cachedAmpPillarGraphic) {
-    return cachedAmpPillarGraphic;
-  }
+function buildAmpPillarGraphic(overcharged: boolean): GraphicsGroup {
   const size = AMP_PILLAR_HALF_SIZE * 2;
   const body = new Rectangle({
     width: size,
     height: size,
     color: COLOR_AMP_BODY,
-    strokeColor: COLOR_AMP_STROKE,
-    lineWidth: 3,
+    strokeColor: overcharged ? COLOR_AMP_OVERCHARGE_STROKE : COLOR_AMP_STROKE,
+    lineWidth: overcharged ? 3.5 : 3,
   });
 
   const trim = new Rectangle({
     width: size - 8,
     height: size - 8,
     color: Color.Transparent,
-    strokeColor: COLOR_AMP_TRIM,
-    lineWidth: 1.5,
+    strokeColor: overcharged ? COLOR_AMP_OVERCHARGE_TRIM : COLOR_AMP_TRIM,
+    lineWidth: overcharged ? 2.2 : 1.5,
   });
 
   const coneOffsets = [vec(-10, -10), vec(10, -10), vec(-10, 10), vec(10, 10)];
@@ -50,12 +54,12 @@ function getAmpPillarGraphic(): GraphicsGroup {
     const cone = new Circle({
       radius: 7.5,
       color: COLOR_SPEAKER_CONE,
-      strokeColor: COLOR_SPEAKER_RIM,
-      lineWidth: 1.2,
+      strokeColor: overcharged ? COLOR_SPEAKER_OVERCHARGE_RIM : COLOR_SPEAKER_RIM,
+      lineWidth: overcharged ? 1.8 : 1.2,
     });
     const cap = new Circle({
       radius: 2.8,
-      color: COLOR_SPEAKER_CAP,
+      color: overcharged ? COLOR_SPEAKER_OVERCHARGE_CAP : COLOR_SPEAKER_CAP,
     });
     members.push({
       graphic: cone,
@@ -67,11 +71,23 @@ function getAmpPillarGraphic(): GraphicsGroup {
     });
   }
 
-  cachedAmpPillarGraphic = new GraphicsGroup({
+  return new GraphicsGroup({
     useAnchor: false,
     members,
   });
-  return cachedAmpPillarGraphic;
+}
+
+function getAmpPillarGraphics(): {
+  readonly normal: GraphicsGroup;
+  readonly overcharged: GraphicsGroup;
+} {
+  if (!cachedAmpPillarGraphics) {
+    cachedAmpPillarGraphics = {
+      normal: buildAmpPillarGraphic(false),
+      overcharged: buildAmpPillarGraphic(true),
+    };
+  }
+  return cachedAmpPillarGraphics;
 }
 
 function getPyroBarrelGraphics(): { readonly normal: GraphicsGroup; readonly flash: Circle } {
@@ -124,7 +140,10 @@ export function createAmpPillarEntity(x: number, y: number): Actor {
     z: 12,
   });
 
-  pillar.graphics.use(getAmpPillarGraphic());
+  const graphics = getAmpPillarGraphics();
+  pillar.graphics.add("default", graphics.normal);
+  pillar.graphics.add("overcharged", graphics.overcharged);
+  pillar.graphics.use("default");
   pillar.addComponent(new ArenaPropComponent("pillar"));
   return pillar;
 }
