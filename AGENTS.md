@@ -28,14 +28,14 @@ Build a modular collection of small, fun browser games that run full-screen in *
 ## Architecture & Modularity
 
 - **Unified Excalibur.js Engine (`src/main.ts`)**: Both the launcher and all 2D games run inside a single `excalibur` `Engine` (16:9 `1280×720` with `DisplayMode.FitScreen`), sharing rendering, input, and scene lifecycle.
-- **Launcher (`src/launcher/`)**: Excalibur scenes (`SplashScene`, `LauncherScene`) that unlock audio/fullscreen and render the game registry (`src/games/registry.ts`) as selectable cards. Handles gamepad/keyboard/mouse navigation and switches scenes via `engine.goToScene(game.id)`.
+- **Launcher (`src/launcher/`)**: Excalibur scenes (`SplashScene`, `LauncherScene`) that unlock audio and render the game registry (`src/games/registry.ts`) as selectable cards. Handles gamepad/keyboard/mouse navigation and switches scenes via `engine.goToScene(game.id)`.
 - **Shared Core (`src/shared/`)**: Reusable, game-agnostic modules (enforced by ESLint `no-restricted-imports`):
   - `input.ts`: `ExcaliburInput` wrapping Excalibur's Gamepad + Keyboard + Mouse state into controller-semantic actions.
   - `types.ts`: Shared `GameModule` / `GameContext` contracts.
   - `ui.ts`: Shared 10-foot UI helpers (`createUiFont`, `createUiLabel`, `createUiButton` with centered labels and matched `pointerdown` → `pointerup`).
+  - `xboxIcons.ts`: Shared Xbox controller button glyphs and inline hint renderer.
   - `audio.ts`: Lightweight `UiSoundPlayer` with idempotent audio unlocking.
   - `debug.ts` & `debugPanel.ts`: `DebugRegistry`, `GameDebugHandle`, and PC-only `~` `DebugPanel` (active in dev, when `VITE_ENABLE_DEBUG=true`, or with `?debug=1`; gated off in production builds).
-  - `fullscreen.ts`: Safe fullscreen request wrapper.
 - **Game Modules (`src/games/<game-id>/`)**:
   - Each game lives in its own isolated directory with its own Excalibur `Scene`(s), pure simulation logic, preview image, assets, and colocated unit tests (`*.test.ts`).
   - Games cannot import internals from other games or `src/launcher/` (enforced by ESLint `no-restricted-imports`).

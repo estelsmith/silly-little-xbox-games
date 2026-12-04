@@ -51,6 +51,7 @@ export interface GameDebugHandle {
   readonly title: string;
   readonly controls: readonly DebugControl[];
   readonly actions?: Readonly<Record<string, (...args: unknown[]) => unknown>>;
+  onPanelOpenChange?(open: boolean): void;
   getState(): Record<string, unknown>;
 }
 

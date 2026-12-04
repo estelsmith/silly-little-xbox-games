@@ -163,9 +163,11 @@ describe("DebugPanel", () => {
     let level = 2;
     const enabledPerks = new Set<string>();
     const actionSpy = vi.fn();
+    const panelOpenSpy = vi.fn();
     registry.register({
       gameId: "demo",
       title: "Demo Game",
+      onPanelOpenChange: panelOpenSpy,
       getState: () => ({ flag, level, perks: Array.from(enabledPerks) }),
       controls: [
         {
@@ -231,6 +233,10 @@ describe("DebugPanel", () => {
         },
       ],
     });
+
+    // Panel was already open when handle registered, so it is notified immediately
+    expect(panelOpenSpy).toHaveBeenCalledTimes(1);
+    expect(panelOpenSpy).toHaveBeenLastCalledWith(true);
 
     const toggleEl = panelEl?.querySelector('[data-debug-control-id="flag"]');
     expect(toggleEl).not.toBeNull();
@@ -314,15 +320,36 @@ describe("DebugPanel", () => {
     // Refresh interval syncs state cleanly
     intervalCallbacks[0]?.();
 
-    // Closing the panel blurs any focused input still inside the panel
+    // Closing the panel blurs any focused input still inside the panel and notifies the active handle
     if (numEl) {
       numEl.blur.mockClear();
       Object.defineProperty(document, "activeElement", { configurable: true, value: numEl });
     }
-    panel.dispose();
+    panel.setOpen(false);
     expect(numEl?.blur).toHaveBeenCalledOnce();
+    expect(panelOpenSpy).toHaveBeenLastCalledWith(false);
+    panel.setOpen(true);
+    expect(panelOpenSpy).toHaveBeenLastCalledWith(true);
+
+    // Unregistering while open notifies the outgoing handle with false
+    registry.unregister("demo");
+    expect(panelOpenSpy).toHaveBeenLastCalledWith(false);
+
+    // Re-registering notifies again while open, then dispose closes and notifies false
+    const panelOpenSpy2 = vi.fn();
+    registry.register({
+      gameId: "demo2",
+      title: "Demo Game 2",
+      onPanelOpenChange: panelOpenSpy2,
+      getState: () => ({}),
+      controls: [],
+    });
+    expect(panelOpenSpy2).toHaveBeenCalledWith(true);
+
+    panel.dispose();
+    expect(panelOpenSpy2).toHaveBeenLastCalledWith(false);
     expect(panel.isOpen()).toBe(false);
-    expect(clearIntervalSpy).toHaveBeenCalledOnce();
+    expect(clearIntervalSpy).toHaveBeenCalled();
     expect(body.children).toHaveLength(0);
   });
 });

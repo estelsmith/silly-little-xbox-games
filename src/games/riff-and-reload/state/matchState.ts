@@ -61,6 +61,7 @@ export class MatchState {
   isPaused = false;
   isGameOver = false;
   isSimFrozen = false;
+  isDebugPanelPaused = false;
   isGodMode = false;
   isChoosingPerk = false;
   perkChoices: EncorePerkDefinition[] = [];
@@ -81,6 +82,7 @@ export class MatchState {
       this.isPaused ||
       this.isGameOver ||
       this.isSimFrozen ||
+      this.isDebugPanelPaused ||
       this.isChoosingPerk ||
       this.hitstopTimerSec > 0
     );
@@ -231,6 +233,7 @@ export class MatchState {
     this.isPaused = false;
     this.isGameOver = false;
     this.isSimFrozen = false;
+    this.isDebugPanelPaused = false;
     this.isGodMode = false;
     this.isChoosingPerk = false;
     this.perkChoices = [];

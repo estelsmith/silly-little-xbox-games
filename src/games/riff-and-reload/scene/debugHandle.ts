@@ -19,6 +19,7 @@ export interface RiffDebugSceneBridge {
   getPlayer(): Actor | null;
   getActors(): readonly Actor[];
   setSimFrozen(frozen: boolean): void;
+  setDebugPanelPaused(paused: boolean): void;
   stepSimulationFrame(dtMs?: number): void;
   jumpToWave(wave: number): void;
   spawnDebugEnemy(archetype: EnemyArchetype, x?: number, y?: number): Actor;
@@ -49,6 +50,9 @@ export function createRiffDebugHandle(bridge: RiffDebugSceneBridge): GameDebugHa
   return {
     gameId: "riff-and-reload",
     title: "Riff & Reload",
+    onPanelOpenChange: (open) => {
+      bridge.setDebugPanelPaused(open);
+    },
     getState: () => {
       const player = bridge.getPlayer();
       const health = player?.get(HealthComponent);
@@ -79,6 +83,7 @@ export function createRiffDebugHandle(bridge: RiffDebugSceneBridge): GameDebugHa
         isChoosingPerk: bridge.state.isChoosingPerk,
         isGameOver: bridge.state.isGameOver,
         isSimFrozen: bridge.state.isSimFrozen,
+        isDebugPanelPaused: bridge.state.isDebugPanelPaused,
         isGodMode: bridge.state.isGodMode,
         ownedPerks: Array.from(bridge.state.ownedPerks),
         perkChoices: bridge.state.perkChoices.map((p) => p.id),

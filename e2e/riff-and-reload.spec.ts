@@ -284,6 +284,37 @@ test.describe("Riff & Reload Visual Regression", () => {
     expect(afterRetry?.isGameOver).toBe(false);
     expect(afterRetry?.hp).toBe(100);
     expect(afterRetry?.ownedPerks).toEqual([]);
+    expect(afterRetry?.isSimFrozen).toBe(false);
+    expect(afterRetry?.isDebugPanelPaused).toBe(false);
+
+    // Opening debug panel with Backquote auto-pauses live gameplay & shows cursor; closing resumes
+    await page.keyboard.press("Backquote");
+    const whileDebugOpen = await page.evaluate(() => ({
+      isOpen: window.__GAME_DEBUG__?.isPanelOpen() ?? false,
+      state: window.__GAME_DEBUG__?.getState() ?? null,
+      cursor: document.querySelector("canvas")?.style.cursor ?? null,
+    }));
+    expect(whileDebugOpen.isOpen).toBe(true);
+    expect(whileDebugOpen.state?.isDebugPanelPaused).toBe(true);
+    expect(whileDebugOpen.cursor).toBe("default");
+
+    // Debug spawn button queues a telegraphed edge spawn (enemy appears only after panel closes)
+    const enemiesBeforeSpawn = Number(whileDebugOpen.state?.enemyCount ?? 0);
+    await page.locator('#game-debug-panel [data-debug-control-id="spawnRusher"]').click();
+    const enemiesWhilePaused = await page.evaluate(() =>
+      Number(window.__GAME_DEBUG__?.getState()?.enemyCount ?? 0),
+    );
+    expect(enemiesWhilePaused).toBe(enemiesBeforeSpawn);
+
+    await page.keyboard.press("Backquote");
+    const afterDebugClose = await page.evaluate(() => ({
+      isOpen: window.__GAME_DEBUG__?.isPanelOpen() ?? false,
+      state: window.__GAME_DEBUG__?.getState() ?? null,
+      cursor: document.querySelector("canvas")?.style.cursor ?? null,
+    }));
+    expect(afterDebugClose.isOpen).toBe(false);
+    expect(afterDebugClose.state?.isDebugPanelPaused).toBe(false);
+    expect(afterDebugClose.cursor).toBe("none");
 
     // Exhaust all 11 Encore Perks, then verify the selector stops opening once none remain
     for (let i = 0; i < 11; i += 1) {

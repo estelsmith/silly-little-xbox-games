@@ -7,6 +7,7 @@ export class DebugPanel {
   private controlsHost: HTMLDivElement | null = null;
   private titleEl: HTMLDivElement | null = null;
   private refreshTimerId: number | null = null;
+  private notifiedHandle: GameDebugHandle | null = null;
   private readonly unsubscribeRegistry: () => void;
 
   private readonly handleKeyDown = (event: KeyboardEvent): void => {
@@ -19,6 +20,7 @@ export class DebugPanel {
 
   constructor(private readonly registry: DebugRegistry) {
     this.unsubscribeRegistry = this.registry.subscribe(() => {
+      this.syncHandleOpenState();
       if (this.open) {
         this.renderControls();
         this.refreshState();
@@ -52,6 +54,7 @@ export class DebugPanel {
       return;
     }
     this.open = open;
+    this.syncHandleOpenState();
 
     if (typeof document === "undefined") {
       return;
@@ -94,6 +97,24 @@ export class DebugPanel {
       this.statePre = null;
       this.controlsHost = null;
       this.titleEl = null;
+    }
+  }
+
+  private syncHandleOpenState(): void {
+    const active = this.registry.getActive();
+    if (this.notifiedHandle && this.notifiedHandle !== active) {
+      this.notifiedHandle.onPanelOpenChange?.(false);
+      this.notifiedHandle = null;
+    }
+    if (this.open && active) {
+      if (this.notifiedHandle !== active) {
+        this.notifiedHandle = active;
+        active.onPanelOpenChange?.(true);
+      }
+    } else if (!this.open && this.notifiedHandle) {
+      const prev = this.notifiedHandle;
+      this.notifiedHandle = null;
+      prev.onPanelOpenChange?.(false);
     }
   }
 

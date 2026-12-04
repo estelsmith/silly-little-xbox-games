@@ -7,8 +7,7 @@ import { XboxLoader } from "./launcher/xboxLoader.ts";
 import { UiSoundPlayer } from "./shared/audio.ts";
 import { DebugRegistry, isDebugEnabled } from "./shared/debug.ts";
 import { DebugPanel } from "./shared/debugPanel.ts";
-import { requestAppFullscreen } from "./shared/fullscreen.ts";
-import { getWebView2Host, isXboxHostApp, postHostReady } from "./shared/hostBridge.ts";
+import { getWebView2Host, postHostReady } from "./shared/hostBridge.ts";
 import { DEFAULT_DEADZONE, ExcaliburInput } from "./shared/input.ts";
 import type { GameContext, GameModule } from "./shared/types.ts";
 
@@ -91,11 +90,6 @@ const loader = new XboxLoader(resourcesToPreload);
 engine.addScene(
   SPLASH_SCENE_KEY,
   new SplashScene(input, sounds, () => {
-    // Only request fullscreen when not already in Xbox Edge Gamepad Mode or the UWP host app,
-    // because a fullscreen transition kicks Edge out of "Use game controls".
-    if (!input.getSnapshot().gamepadConnected && !isXboxHostApp()) {
-      void requestAppFullscreen();
-    }
     void engine.goToScene(LAUNCHER_SCENE_KEY);
   }),
 );
@@ -130,18 +124,7 @@ async function launchGameModule(game: GameModule, targetEngine: Engine): Promise
 
 engine.addScene(
   LAUNCHER_SCENE_KEY,
-  new LauncherScene(
-    games,
-    input,
-    previewImages,
-    sounds,
-    () => {
-      if (!input.getSnapshot().gamepadConnected && !isXboxHostApp()) {
-        void requestAppFullscreen();
-      }
-    },
-    launchGameModule,
-  ),
+  new LauncherScene(games, input, previewImages, sounds, undefined, launchGameModule),
 );
 
 void engine.start(loader).then(() => {

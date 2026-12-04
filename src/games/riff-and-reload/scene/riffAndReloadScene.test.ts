@@ -8,8 +8,16 @@ import {
   type InputReader,
   type InputSnapshot,
 } from "../../../shared/input.ts";
+import { EnemyComponent } from "../components/enemyComponent.ts";
+import { SpawnTelegraphComponent } from "../components/spawnTelegraphComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
-import { ALL_WEAPON_IDS, WEAPON_STATS } from "../config.ts";
+import {
+  ALL_WEAPON_IDS,
+  ARENA_HEIGHT,
+  ARENA_MARGIN,
+  ARENA_WIDTH,
+  WEAPON_STATS,
+} from "../config.ts";
 import { createAimOverlayEntity } from "../entities/aimOverlayEntity.ts";
 import { createGrenadeEntity } from "../entities/grenadeEntity.ts";
 import { createPlayerEntity } from "../entities/playerEntity.ts";
@@ -117,8 +125,32 @@ describe("RiffAndReloadScene, DebugHandle, and Overlays", () => {
     expect(debug.invoke("spawnShielded")).toBe(true);
     expect(debug.invoke("spawnBoss")).toBe(true);
 
+    // Debug panel enemy buttons queue telegraphed edge spawns instead of instant fixed-spot enemies
+    const telegraphs = scene.actors.filter((a) => !a.isKilled && a.has(SpawnTelegraphComponent));
+    expect(telegraphs).toHaveLength(7);
+    expect(scene.actors.filter((a) => !a.isKilled && a.has(EnemyComponent))).toHaveLength(0);
+    for (const telegraph of telegraphs) {
+      const archetype = telegraph.get(SpawnTelegraphComponent).archetype;
+      if (archetype === "boss") {
+        expect(telegraph.pos.x).toBe(ARENA_WIDTH / 2);
+        expect(telegraph.pos.y).toBe(120);
+      } else {
+        const onEdge =
+          telegraph.pos.x === ARENA_MARGIN ||
+          telegraph.pos.x === ARENA_WIDTH - ARENA_MARGIN ||
+          telegraph.pos.y === ARENA_MARGIN ||
+          telegraph.pos.y === ARENA_HEIGHT - ARENA_MARGIN;
+        expect(onEdge).toBe(true);
+      }
+    }
+
+    // Explicit coordinates still spawn immediate enemies for deterministic scene setups
     const actions = debug.getActive()?.actions;
     actions?.["spawnEnemy"]?.("rusher", 500, 300);
+    const immediateEnemies = scene.actors.filter((a) => !a.isKilled && a.has(EnemyComponent));
+    expect(immediateEnemies).toHaveLength(1);
+    expect(immediateEnemies[0]?.pos.x).toBe(500);
+    expect(immediateEnemies[0]?.pos.y).toBe(300);
     actions?.["spawnPickup"]?.("grenade", 600, 300);
     actions?.["spawnPickup"]?.("health");
     actions?.["spawnGrenade"]?.(450, 360, 0.2);
@@ -153,6 +185,29 @@ describe("RiffAndReloadScene, DebugHandle, and Overlays", () => {
     expect(flyingActor.vel.x).toBe(420);
     expect(flyingActor.vel.y).toBe(-100);
     input.setJustPressed({});
+
+    // Opening debug panel auto-pauses simulation + shows cursor; closing resumes without breaking manual freezeSim
+    debug.getActive()?.onPanelOpenChange?.(true);
+    expect(debug.getState()?.["isDebugPanelPaused"]).toBe(true);
+    expect(canvasStyle.cursor).toBe("default");
+    expect(flyingActor.vel.x).toBe(0);
+    expect(debug.invoke("stepFrame")).toBe(true);
+    expect(debug.getState()?.["isDebugPanelPaused"]).toBe(true);
+
+    debug.getActive()?.onPanelOpenChange?.(false);
+    expect(debug.getState()?.["isDebugPanelPaused"]).toBe(false);
+    expect(canvasStyle.cursor).toBe("none");
+    expect(flyingActor.vel.x).toBe(420);
+    expect(flyingActor.vel.y).toBe(-100);
+
+    // Manual freezeSim stays frozen even after debug panel opens and closes
+    debug.invoke("freezeSim", true);
+    debug.getActive()?.onPanelOpenChange?.(true);
+    debug.getActive()?.onPanelOpenChange?.(false);
+    expect(debug.getState()?.["isSimFrozen"]).toBe(true);
+    expect(flyingActor.vel.x).toBe(0);
+    debug.invoke("freezeSim", false);
+    expect(flyingActor.vel.x).toBe(420);
 
     // Disconnecting an active gamepad auto-pauses gameplay
     input.setGamepadConnected(false);

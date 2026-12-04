@@ -8,7 +8,7 @@
   <Identity
     Name="EstelSmith.EstelsSillyLittleXboxGames"
     Publisher="CN=E04832FE-879D-459B-A98E-955553B076F6"
-    Version="1.0.0.0" />
+    Version="1.0.1.0" />
 
   <mp:PhoneIdentity PhoneProductId="b7e3e260-7a1e-4a92-9a56-5c4f9b3c8d11" PhonePublisherId="00000000-0000-0000-0000-000000000000" />
 

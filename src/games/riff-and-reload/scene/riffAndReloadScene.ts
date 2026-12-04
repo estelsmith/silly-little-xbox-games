@@ -26,9 +26,15 @@ import { createFloatingTextEntity } from "../entities/floatingTextEntity.ts";
 import { createGrenadeEntity } from "../entities/grenadeEntity.ts";
 import { createPickupEntity } from "../entities/pickupEntity.ts";
 import { createPlayerEntity } from "../entities/playerEntity.ts";
+import { createSpawnTelegraphEntity } from "../entities/spawnTelegraphEntity.ts";
 import { createStageOverlayEntity, getStageFloorGraphic } from "../entities/stageOverlayEntity.ts";
 import { createShockwaveRingEntity } from "../entities/vfxEntity.ts";
-import { getComboTierInfo, MatchState, type PickupKind } from "../state/matchState.ts";
+import {
+  getComboTierInfo,
+  MatchState,
+  pickEdgeSpawnPoint,
+  type PickupKind,
+} from "../state/matchState.ts";
 import {
   ENCORE_PERKS,
   rollEncorePerkChoices,
@@ -59,6 +65,7 @@ export class RiffAndReloadScene extends Scene {
   private isMotionFrozen = false;
   private wasGameOverHandled = false;
   private wasGamepadConnected = false;
+  private isActive = false;
   private initialized = false;
 
   constructor(private readonly context: GameContext) {
@@ -104,8 +111,8 @@ export class RiffAndReloadScene extends Scene {
   }
 
   override onActivate(): void {
+    this.isActive = true;
     this.resetMatch();
-    this.audio.start();
     this.context.debug?.register(
       createRiffDebugHandle({
         state: this.state,
@@ -113,6 +120,9 @@ export class RiffAndReloadScene extends Scene {
         getActors: () => this.actors,
         setSimFrozen: (frozen) => {
           this.setSimFrozen(frozen);
+        },
+        setDebugPanelPaused: (paused) => {
+          this.setDebugPanelPaused(paused);
         },
         stepSimulationFrame: (dtMs) => {
           this.stepSimulationFrame(dtMs);
@@ -143,10 +153,11 @@ export class RiffAndReloadScene extends Scene {
         },
         restartMatch: () => {
           this.resetMatch();
-          this.audio.start();
+          this.syncAudioPlayback();
         },
       }),
     );
+    this.syncAudioPlayback();
   }
 
   private setCanvasCursor(cursor: "none" | "default"): void {
@@ -156,7 +167,31 @@ export class RiffAndReloadScene extends Scene {
     }
   }
 
+  private syncCanvasCursor(): void {
+    const showCursor =
+      this.state.isPaused ||
+      this.state.isGameOver ||
+      this.state.isChoosingPerk ||
+      this.state.isDebugPanelPaused;
+    this.setCanvasCursor(showCursor ? "default" : "none");
+  }
+
+  private syncAudioPlayback(): void {
+    const shouldPlay =
+      this.isActive &&
+      !this.state.isPaused &&
+      !this.state.isGameOver &&
+      !this.state.isSimFrozen &&
+      !this.state.isDebugPanelPaused;
+    if (shouldPlay) {
+      this.audio.start();
+    } else {
+      this.audio.stop();
+    }
+  }
+
   override onDeactivate(): void {
+    this.isActive = false;
     this.context.debug?.unregister("riff-and-reload");
     this.setCanvasCursor("default");
     // Stop playback without disposing the shared AudioContext or decoded FLAC sample cache
@@ -192,13 +227,20 @@ export class RiffAndReloadScene extends Scene {
     }
     this.state.isSimFrozen = frozen;
     this.syncMotionFreeze();
-    if (frozen) {
-      if (!this.state.isPaused && !this.state.isGameOver && !this.state.isChoosingPerk) {
-        this.audio.stop();
-      }
-    } else if (!this.state.isPaused && !this.state.isGameOver && !this.state.isChoosingPerk) {
-      this.audio.start();
+    this.syncAudioPlayback();
+  }
+
+  private setDebugPanelPaused(paused: boolean): void {
+    if (this.state.isDebugPanelPaused === paused) {
+      return;
     }
+    this.state.isDebugPanelPaused = paused;
+    if (!paused) {
+      this.state.inputConsumedThisFrame = true;
+    }
+    this.syncMotionFreeze();
+    this.syncCanvasCursor();
+    this.syncAudioPlayback();
   }
 
   private stepSimulationFrame(dtMs = 16): void {
@@ -206,15 +248,18 @@ export class RiffAndReloadScene extends Scene {
       return;
     }
     const wasFrozen = this.state.isSimFrozen;
-    if (wasFrozen) {
+    const wasDebugPanelPaused = this.state.isDebugPanelPaused;
+    if (wasFrozen || wasDebugPanelPaused) {
       this.state.isSimFrozen = false;
+      this.state.isDebugPanelPaused = false;
       this.syncMotionFreeze();
     }
     for (const system of this.ecsSystems) {
       system.onUpdate(dtMs);
     }
-    if (wasFrozen) {
-      this.state.isSimFrozen = true;
+    if (wasFrozen || wasDebugPanelPaused) {
+      this.state.isSimFrozen = wasFrozen;
+      this.state.isDebugPanelPaused = wasDebugPanelPaused;
       this.syncMotionFreeze();
     }
   }
@@ -237,20 +282,21 @@ export class RiffAndReloadScene extends Scene {
   }
 
   private spawnDebugEnemy(archetype: EnemyArchetype, x?: number, y?: number): Actor {
-    const spawnX =
-      typeof x === "number"
-        ? Math.max(ARENA_MARGIN + 24, Math.min(ARENA_WIDTH - ARENA_MARGIN - 24, x))
-        : ARENA_WIDTH / 2 + 200;
-    const spawnY =
-      typeof y === "number"
-        ? Math.max(ARENA_MARGIN + 24, Math.min(ARENA_HEIGHT - ARENA_MARGIN - 24, y))
-        : ARENA_HEIGHT / 2 - 120;
-    const enemy = createEnemyEntity(archetype, spawnX, spawnY);
-    if (this.player) {
-      enemy.rotation = Math.atan2(this.player.pos.y - spawnY, this.player.pos.x - spawnX);
+    if (typeof x === "number" && typeof y === "number") {
+      const spawnX = Math.max(ARENA_MARGIN + 24, Math.min(ARENA_WIDTH - ARENA_MARGIN - 24, x));
+      const spawnY = Math.max(ARENA_MARGIN + 24, Math.min(ARENA_HEIGHT - ARENA_MARGIN - 24, y));
+      const enemy = createEnemyEntity(archetype, spawnX, spawnY);
+      if (this.player) {
+        enemy.rotation = Math.atan2(this.player.pos.y - spawnY, this.player.pos.x - spawnX);
+      }
+      this.add(enemy);
+      return enemy;
     }
-    this.add(enemy);
-    return enemy;
+
+    const point = archetype === "boss" ? { x: ARENA_WIDTH / 2, y: 120 } : pickEdgeSpawnPoint();
+    const telegraph = createSpawnTelegraphEntity(archetype, point.x, point.y);
+    this.add(telegraph);
+    return telegraph;
   }
 
   private spawnDebugPickup(kind: PickupKind, x?: number, y?: number): Actor {
@@ -290,6 +336,7 @@ export class RiffAndReloadScene extends Scene {
     this.state.isPaused = false;
     this.state.isChoosingPerk = false;
     this.state.isGameOver = true;
+    this.syncCanvasCursor();
     this.syncMotionFreeze();
   }
 
@@ -310,7 +357,7 @@ export class RiffAndReloadScene extends Scene {
     this.state.perkSelectLockoutSec = deterministic ? 0 : PERK_SELECT_LOCKOUT_SEC;
     this.state.isChoosingPerk = true;
     this.state.isPaused = false;
-    this.setCanvasCursor("default");
+    this.syncCanvasCursor();
     this.syncMotionFreeze();
   }
 
@@ -378,7 +425,7 @@ export class RiffAndReloadScene extends Scene {
     this.state.perkSelectLockoutSec = 0;
     this.state.perkChoices = [];
     this.state.inputConsumedThisFrame = true;
-    this.setCanvasCursor("none");
+    this.syncCanvasCursor();
 
     this.setPerkEnabled(choice.id, true);
 
@@ -406,19 +453,12 @@ export class RiffAndReloadScene extends Scene {
     this.state.isPaused = paused;
     if (paused) {
       this.state.selectedOverlayButtonIndex = 0;
-      this.setCanvasCursor("default");
-      this.syncMotionFreeze();
-      if (!this.state.isSimFrozen) {
-        this.audio.stop();
-      }
     } else {
-      this.setCanvasCursor("none");
       this.state.inputConsumedThisFrame = true;
-      this.syncMotionFreeze();
-      if (!this.state.isSimFrozen) {
-        this.audio.start();
-      }
     }
+    this.syncCanvasCursor();
+    this.syncMotionFreeze();
+    this.syncAudioPlayback();
   }
 
   private ensureStaticStageAndHud(): void {
@@ -446,7 +486,7 @@ export class RiffAndReloadScene extends Scene {
       onPrimaryAction: () => {
         if (this.state.isGameOver) {
           this.resetMatch();
-          this.audio.start();
+          this.syncAudioPlayback();
         } else if (this.state.isPaused) {
           this.setPaused(false);
         }
@@ -484,6 +524,7 @@ export class RiffAndReloadScene extends Scene {
   }
 
   private resetMatch(): void {
+    const wasDebugPanelPaused = this.state.isDebugPanelPaused;
     this.ensureStaticStageAndHud();
     this.clearTransientActors();
     this.frozenMotion.clear();
@@ -491,6 +532,7 @@ export class RiffAndReloadScene extends Scene {
     this.wasGameOverHandled = false;
     this.wasGamepadConnected = this.context.input.getSnapshot().gamepadConnected;
     this.state.reset();
+    this.state.isDebugPanelPaused = wasDebugPanelPaused;
     this.state.inputConsumedThisFrame = true;
     this.hud?.reset();
     this.audio.resetArrangement();
@@ -501,7 +543,6 @@ export class RiffAndReloadScene extends Scene {
     this.spawnSystem?.reset();
     this.camera.clearAllStrategies();
     this.camera.pos = vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2);
-    this.setCanvasCursor("none");
 
     // 2 starting Explosive Pyro Barrels
     for (let i = 0; i < 2; i += 1) {
@@ -516,6 +557,8 @@ export class RiffAndReloadScene extends Scene {
     this.player.get(WeaponComponent).fireCooldownSec = 0.2;
     this.add(this.player);
     this.add(createAimOverlayEntity(this.player, this.state));
+    this.syncMotionFreeze();
+    this.syncCanvasCursor();
   }
 
   override onPreUpdate(_engine: Engine, elapsedMs: number): void {
@@ -528,7 +571,8 @@ export class RiffAndReloadScene extends Scene {
       !this.state.isPaused &&
       !this.state.isGameOver &&
       !this.state.isChoosingPerk &&
-      !this.state.isSimFrozen
+      !this.state.isSimFrozen &&
+      !this.state.isDebugPanelPaused
     ) {
       this.setPaused(true);
     }
@@ -540,7 +584,13 @@ export class RiffAndReloadScene extends Scene {
     }
 
     // Micro-hitstop handling for big kills (only when actively playing)
-    if (!this.state.isPaused && !this.state.isGameOver && !this.state.isChoosingPerk) {
+    if (
+      !this.state.isPaused &&
+      !this.state.isGameOver &&
+      !this.state.isChoosingPerk &&
+      !this.state.isSimFrozen &&
+      !this.state.isDebugPanelPaused
+    ) {
       if (this.state.hitstopTimerSec > 0) {
         this.state.hitstopTimerSec = Math.max(0, this.state.hitstopTimerSec - elapsedMs / 1000);
       }
@@ -551,7 +601,7 @@ export class RiffAndReloadScene extends Scene {
       if (!this.wasGameOverHandled) {
         this.wasGameOverHandled = true;
         this.state.selectedOverlayButtonIndex = 0;
-        this.setCanvasCursor("default");
+        this.syncCanvasCursor();
         this.audio.stop();
       }
       if (snapshot.justPressed.left || snapshot.justPressed.right) {
@@ -561,7 +611,7 @@ export class RiffAndReloadScene extends Scene {
           this.context.returnToLauncher();
         } else {
           this.resetMatch();
-          this.audio.start();
+          this.syncAudioPlayback();
         }
       } else if (snapshot.justPressed.cancel || snapshot.justPressed.pause) {
         this.context.returnToLauncher();
@@ -605,7 +655,9 @@ export class RiffAndReloadScene extends Scene {
       this.player &&
       !this.state.isPaused &&
       !this.state.isGameOver &&
-      !this.state.isChoosingPerk
+      !this.state.isChoosingPerk &&
+      !this.state.isSimFrozen &&
+      !this.state.isDebugPanelPaused
     ) {
       const tierUp = this.state.consumeTierUpMultiplier();
       if (tierUp !== null) {

@@ -2,17 +2,17 @@
 
 **Play now:** https://estelsmith.github.io/silly-little-xbox-games
 
-A collection of bite-sized browser games built to run full-screen in Microsoft Edge on Xbox—with full **Xbox Gamepad** support as well as **keyboard and mouse** controls for easy PC testing.
+A collection of bite-sized web games built to run on Xbox via UWP—with full **Xbox Gamepad** support as well as **keyboard and mouse** controls for easy PC testing.
 
 ## Overview
 
-Visiting the app opens a splash screen (which unlocks Web Audio and requests fullscreen) followed by a controller-friendly **Game Launcher** displaying selectable game cards with preview images. Pick any game by navigating with a gamepad (press **A** to launch), keyboard (**Arrow keys / WASD** + **Enter**), or by clicking a card with the mouse.
+Visiting the app opens a splash screen (which unlocks Web Audio) followed by a controller-friendly **Game Launcher** displaying selectable game cards with preview images. Pick any game by navigating with a gamepad (press **A** to launch), keyboard (**Arrow keys / WASD** + **Enter**), or by clicking a card with the mouse.
 
 The project compiles to static distributable files (`dist/`) that can be hosted anywhere (GitHub Pages, Netlify, a personal web server, etc.).
 
 ## Core Requirements
 
-- **Xbox Edge Full-Screen Ready**: Designed for 16:9 TV displays (`1280×720`), 10-foot UI readability, and full-screen play in Microsoft Edge on Xbox.
+- **Xbox TV Ready**: Designed for 16:9 TV displays (`1280×720`), 10-foot UI readability, and full-screen play on Xbox via UWP.
 - **Gamepad-First Controls**: Native Web Gamepad API support mapped to standard Xbox controller layouts (`A`, `B`, `X`, `Y`, D-Pad, thumbsticks, bumpers/triggers, `Menu`/`View`).
 - **PC Keyboard & Mouse Support**: Every game and menu supports keyboard and mouse input for local development and desktop play.
 - **Static Bundle Output**: Built with modern TypeScript into self-contained static assets for simple deployment.
@@ -24,7 +24,7 @@ The project compiles to static distributable files (`dist/`) that can be hosted 
 ├── .mise.toml             # Pinned Node LTS & Yarn 1 toolchain versions
 ├── src/
 │   ├── launcher/          # Splash screen, game card grid, preview UI, focus & navigation
-│   ├── shared/            # Game-agnostic core (input, UI helpers, audio, debug, fullscreen)
+│   ├── shared/            # Game-agnostic core (input, UI helpers, audio, debug, Xbox icons)
 │   ├── games/
 │   │   ├── registry.ts    # Central game module registry
 │   │   └── <game-id>/     # Isolated game module (scene, logic, assets, preview, colocated tests)
@@ -88,33 +88,6 @@ yarn verify:all
 | Return to launcher | **Menu** / **View** (or in-game pause) | **Escape**                    |
 | Debug panel (dev)  | —                                      | **`~`** (or `?debug=1`)       |
 
-## Playing on Xbox (Standalone App or Edge)
+## Playing on Xbox
 
-### Standalone Xbox Dashboard Tile (UWP + WebView2 Private Store App)
-
-If you want a dedicated icon on your retail Xbox Home screen (without Developer Mode or Edge's browser UI), see [`xbox-uwp/README.md`](xbox-uwp/README.md) for the included UWP + WebView2 host wrapper and GitHub Actions `.msixupload` Store build workflow. It points directly at the live GitHub Pages site so pushing new games updates your Xbox app automatically.
-
-### Quick Access via Microsoft Edge on Xbox
-
-Microsoft Edge on Xbox does not allow pinning standalone web shortcuts directly to the Xbox Home dashboard, but you can set up **one-click access** so you never have to retype the URL:
-
-### Option 1: Set as Edge's Startup Page (Fastest — 1 Click from Xbox Home)
-
-1. Pin the **Microsoft Edge** app itself to your Xbox Home screen or a Group (**My games & apps → Apps → highlight Microsoft Edge → press Menu ☰ → Add to Home / Add to group**).
-2. Open **Microsoft Edge** and select **`...` (Settings and more)** in the top-right corner → **Settings**.
-3. Open **Start, home, and new tabs** (or **On startup**).
-4. Choose **Open these pages** → **Add a new page**, enter `https://estelsmith.github.io/silly-little-xbox-games`, and save.
-5. Now clicking the **Microsoft Edge** tile on Xbox Home launches directly into the game launcher!
-
-### Option 2: Pin to the Edge Favorites Bar (One-Click Bookmark Icon)
-
-1. In Microsoft Edge on Xbox, navigate to `https://estelsmith.github.io/silly-little-xbox-games`.
-2. Select the **Star (`★+`)** icon on the right side of the address bar.
-3. Choose **Favorites bar** as the folder and select **Done**.
-4. In **`...` → Settings → Appearance**, set **Show favorites bar** to **Always** so the **Estel's Silly Little Xbox Games** icon stays one click away at the top of Edge.
-
-### Xbox Gamepad Mode & Fullscreen Tip
-
-- On Xbox Edge, start on the Splash screen in **Cursor Mode** and click **Start** to enter fullscreen first.
-- Once in fullscreen, **press and hold the Menu (☰) button for ~2 seconds** (or open **Menu → Use game controls**) to switch into **Gamepad Mode**. Holding **Menu (☰)** toggles game controls directly without exiting fullscreen.
-- Once your Xbox controller is active in Gamepad Mode, the launcher and games will **not** re-trigger fullscreen requests so Edge will never kick you back out to Cursor Mode when launching, pausing, or restarting games.
+The repo includes a UWP + WebView2 host wrapper and GitHub Actions `.msixupload` Store build workflow so the game collection runs as a dedicated tile on your Xbox Home screen. See [`xbox-uwp/README.md`](xbox-uwp/README.md) for setup details. It points directly at the live GitHub Pages site so pushing new games updates your Xbox app automatically.
