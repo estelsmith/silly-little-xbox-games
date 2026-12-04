@@ -125,6 +125,7 @@ const gameContext: GameContext = {
   returnToLauncher,
   debug,
   getAudioContext: () => sounds.getAudioContext(),
+  uiSounds: sounds,
 };
 
 async function launchGameModule(game: GameModule, targetEngine: Engine): Promise<void> {

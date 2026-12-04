@@ -1504,10 +1504,10 @@ describe("Riff & Reload ECS Systems", () => {
     expect(ampGlow?.graphics.isVisible).toBe(false);
     expect(ampBg?.scale.y).toBe(1);
 
-    // Pause screen displays Xbox-controller icon cards & bottom icon hint bar cleanly
+    // Pause screen displays Xbox-controller icon cards without bottom hint text
     state.isPaused = true;
     hud.sync(100, 100, weapon, state, 0.016);
-    for (const name of ["pause-controls-card", "pause-tips-card", "pause-hint-bar"]) {
+    for (const name of ["pause-controls-card", "pause-tips-card"]) {
       const card = hudScene.actors.find((actor) => actor.name === name);
       expect(card?.graphics.isVisible).toBe(true);
       const gfx = card?.graphics.current;
@@ -1517,6 +1517,7 @@ describe("Riff & Reload ECS Systems", () => {
         gfx.rasterize();
       }
     }
+    expect(hudScene.actors.find((actor) => actor.name === "pause-hint-bar")).toBeUndefined();
   });
 
   it("wraps top-left owned perk icons onto a new row every 8 perks", () => {

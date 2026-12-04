@@ -1,3 +1,5 @@
+![Estel's Silly Little Xbox Games](docs/banner.svg)
+
 # Estel's Silly Little Xbox Games
 
 [Play now on the web](https://estelsmith.github.io/silly-little-xbox-games/)
@@ -12,7 +14,7 @@ The project compiles to static distributable files (`dist/`) that can be hosted 
 
 ## Core Requirements
 
-- **Xbox TV Ready**: Designed for 16:9 TV displays (`1280×720`), 10-foot UI readability, and full-screen play on Xbox via UWP.
+- **Xbox TV Ready**: Designed for 16:9 HD/4K TV displays (1080p+ HiDPI rendering), 10-foot UI readability, and full-screen play on Xbox via UWP.
 - **Gamepad-First Controls**: Native Web Gamepad API support mapped to standard Xbox controller layouts (`A`, `B`, `X`, `Y`, D-Pad, thumbsticks, bumpers/triggers, `Menu`/`View`).
 - **PC Keyboard & Mouse Support**: Every game and menu supports keyboard and mouse input for local development and desktop play.
 - **Static Bundle Output**: Built with modern TypeScript into self-contained static assets for simple deployment.

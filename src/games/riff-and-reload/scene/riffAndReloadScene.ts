@@ -442,6 +442,7 @@ export class RiffAndReloadScene extends Scene {
         ),
       );
     }
+    this.context.uiSounds?.playConfirm();
     this.audio.playReloadPerfect();
     this.syncMotionFreeze();
   }
@@ -485,9 +486,11 @@ export class RiffAndReloadScene extends Scene {
     this.hud = new ArenaHud(this, {
       onPrimaryAction: () => {
         if (this.state.isGameOver) {
+          this.context.uiSounds?.playConfirm();
           this.resetMatch();
           this.syncAudioPlayback();
         } else if (this.state.isPaused) {
+          this.context.uiSounds?.playConfirm();
           this.setPaused(false);
         }
       },
@@ -498,13 +501,24 @@ export class RiffAndReloadScene extends Scene {
         this.applySelectedPerk(idx);
       },
       onHoverPerk: (idx) => {
-        if (this.state.isChoosingPerk && idx >= 0 && idx < this.state.perkChoices.length) {
+        if (
+          this.state.isChoosingPerk &&
+          idx >= 0 &&
+          idx < this.state.perkChoices.length &&
+          idx !== this.state.selectedPerkIndex
+        ) {
           this.state.selectedPerkIndex = idx;
+          this.context.uiSounds?.playMove();
         }
       },
       onHoverOverlayButton: (idx) => {
-        if ((this.state.isPaused || this.state.isGameOver) && (idx === 0 || idx === 1)) {
+        if (
+          (this.state.isPaused || this.state.isGameOver) &&
+          (idx === 0 || idx === 1) &&
+          idx !== this.state.selectedOverlayButtonIndex
+        ) {
           this.state.selectedOverlayButtonIndex = idx;
+          this.context.uiSounds?.playMove();
         }
       },
     });
@@ -606,10 +620,12 @@ export class RiffAndReloadScene extends Scene {
       }
       if (snapshot.justPressed.left || snapshot.justPressed.right) {
         this.state.selectedOverlayButtonIndex = this.state.selectedOverlayButtonIndex === 0 ? 1 : 0;
+        this.context.uiSounds?.playMove();
       } else if (snapshot.justPressed.confirm) {
         if (this.state.selectedOverlayButtonIndex === 1) {
           this.context.returnToLauncher();
         } else {
+          this.context.uiSounds?.playConfirm();
           this.resetMatch();
           this.syncAudioPlayback();
         }
@@ -627,25 +643,34 @@ export class RiffAndReloadScene extends Scene {
       const canNavigate =
         this.state.perkSelectLockoutSec <= Math.max(0, PERK_SELECT_LOCKOUT_SEC - 0.3);
       if (canNavigate && snapshot.justPressed.left) {
-        this.state.selectedPerkIndex = (this.state.selectedPerkIndex + count - 1) % count;
+        const nextIndex = (this.state.selectedPerkIndex + count - 1) % count;
+        if (nextIndex !== this.state.selectedPerkIndex) {
+          this.state.selectedPerkIndex = nextIndex;
+          this.context.uiSounds?.playMove();
+        }
       } else if (canNavigate && snapshot.justPressed.right) {
-        this.state.selectedPerkIndex = (this.state.selectedPerkIndex + 1) % count;
+        const nextIndex = (this.state.selectedPerkIndex + 1) % count;
+        if (nextIndex !== this.state.selectedPerkIndex) {
+          this.state.selectedPerkIndex = nextIndex;
+          this.context.uiSounds?.playMove();
+        }
       } else if (this.state.perkSelectLockoutSec <= 0 && snapshot.justPressed.confirm) {
         this.applySelectedPerk(this.state.selectedPerkIndex);
       }
     } else if (this.state.isPaused) {
       if (snapshot.justPressed.left || snapshot.justPressed.right) {
         this.state.selectedOverlayButtonIndex = this.state.selectedOverlayButtonIndex === 0 ? 1 : 0;
-      } else if (snapshot.justPressed.pause) {
+        this.context.uiSounds?.playMove();
+      } else if (snapshot.justPressed.pause || snapshot.justPressed.cancel) {
+        this.context.uiSounds?.playBack();
         this.setPaused(false);
       } else if (snapshot.justPressed.confirm) {
         if (this.state.selectedOverlayButtonIndex === 1) {
           this.context.returnToLauncher();
         } else {
+          this.context.uiSounds?.playConfirm();
           this.setPaused(false);
         }
-      } else if (snapshot.justPressed.cancel) {
-        this.context.returnToLauncher();
       }
     } else if (snapshot.justPressed.pause) {
       this.setPaused(true);

@@ -82,12 +82,18 @@ describe("RiffAndReloadScene, DebugHandle, and Overlays", () => {
     input.setGamepadConnected(true);
     const debug = new DebugRegistry();
     const returnToLauncher = vi.fn();
+    const uiSounds = {
+      playMove: vi.fn(),
+      playConfirm: vi.fn(),
+      playBack: vi.fn(),
+    };
 
     const scene = new RiffAndReloadScene({
       input: input.reader,
       returnToLauncher,
       debug,
       getAudioContext: () => null,
+      uiSounds,
     });
 
     const canvasStyle = { cursor: "default" };
@@ -186,6 +192,41 @@ describe("RiffAndReloadScene, DebugHandle, and Overlays", () => {
     expect(flyingActor.vel.y).toBe(-100);
     input.setJustPressed({});
 
+    // Pressing B (cancel) while paused resumes the game instead of returning to launcher
+    uiSounds.playMove.mockClear();
+    uiSounds.playConfirm.mockClear();
+    uiSounds.playBack.mockClear();
+    debug.invoke("togglePause");
+    expect(debug.getState()?.["isPaused"]).toBe(true);
+    input.setJustPressed({ cancel: true });
+    scene.onPreUpdate(fakeEngine, 16);
+    expect(debug.getState()?.["isPaused"]).toBe(false);
+    expect(returnToLauncher).not.toHaveBeenCalled();
+    expect(uiSounds.playBack).toHaveBeenCalledOnce();
+    input.setJustPressed({});
+
+    // Selecting buttons on the Pause screen plays UI move/confirm sounds and Launcher returns to launcher
+    debug.invoke("togglePause");
+    input.setJustPressed({ right: true });
+    scene.onPreUpdate(fakeEngine, 16);
+    expect(uiSounds.playMove).toHaveBeenCalledTimes(1);
+    input.setJustPressed({ left: true });
+    scene.onPreUpdate(fakeEngine, 16);
+    expect(uiSounds.playMove).toHaveBeenCalledTimes(2);
+    input.setJustPressed({ confirm: true });
+    scene.onPreUpdate(fakeEngine, 16);
+    expect(uiSounds.playConfirm).toHaveBeenCalledTimes(1);
+    expect(debug.getState()?.["isPaused"]).toBe(false);
+
+    debug.invoke("togglePause");
+    input.setJustPressed({ right: true });
+    scene.onPreUpdate(fakeEngine, 16);
+    input.setJustPressed({ confirm: true });
+    scene.onPreUpdate(fakeEngine, 16);
+    expect(returnToLauncher).toHaveBeenCalledOnce();
+    debug.invoke("togglePause");
+    input.setJustPressed({});
+
     // Opening debug panel auto-pauses simulation + shows cursor; closing resumes without breaking manual freezeSim
     debug.getActive()?.onPanelOpenChange?.(true);
     expect(debug.getState()?.["isDebugPanelPaused"]).toBe(true);
@@ -216,19 +257,23 @@ describe("RiffAndReloadScene, DebugHandle, and Overlays", () => {
     debug.invoke("togglePause");
     expect(debug.getState()?.["isPaused"]).toBe(false);
 
-    // Open Encore Perk Picker, navigate, and select all perks (verifying steady_hands & every perk branch)
+    // Open Encore Perk Picker, navigate, and select all perks (verifying steady_hands, UI sounds, & every perk branch)
+    uiSounds.playMove.mockClear();
+    uiSounds.playConfirm.mockClear();
     for (let i = 0; i < ENCORE_PERKS.length; i += 1) {
       debug.invoke("openPerkPicker");
       expect(debug.getState()?.["isChoosingPerk"]).toBe(true);
       if (i === 0) {
         input.setJustPressed({ right: true });
         scene.onPreUpdate(fakeEngine, 16);
+        expect(uiSounds.playMove).toHaveBeenCalledTimes(1);
       }
       input.setJustPressed({ confirm: true });
       scene.onPreUpdate(fakeEngine, 16);
       expect(debug.getState()?.["isChoosingPerk"]).toBe(false);
       input.setJustPressed({});
     }
+    expect(uiSounds.playConfirm).toHaveBeenCalledTimes(ENCORE_PERKS.length);
     expect((debug.getState()?.["ownedPerks"] as string[]).length).toBe(ENCORE_PERKS.length);
     expect(debug.getState()?.["ownedPerks"]).toContain("steady_hands");
 
@@ -251,13 +296,29 @@ describe("RiffAndReloadScene, DebugHandle, and Overlays", () => {
     actions?.["giveAllPerks"]?.();
     expect((debug.getState()?.["ownedPerks"] as string[]).length).toBe(ENCORE_PERKS.length);
 
-    // Trigger Game Over and Retry via resetMatch (reusing persistent static HUD actors)
+    // Trigger Game Over, verify button selection UI sounds, and Retry via resetMatch
     const aliveCountBeforeRetry = scene.actors.filter((a) => !a.isKilled).length;
+    uiSounds.playMove.mockClear();
+    uiSounds.playConfirm.mockClear();
     debug.invoke("triggerGameOver");
     scene.onPreUpdate(fakeEngine, 16);
     expect(debug.getState()?.["isGameOver"]).toBe(true);
     expect(canvasStyle.cursor).toBe("default");
 
+    input.setJustPressed({ right: true });
+    scene.onPreUpdate(fakeEngine, 16);
+    expect(uiSounds.playMove).toHaveBeenCalledTimes(1);
+    input.setJustPressed({ left: true });
+    scene.onPreUpdate(fakeEngine, 16);
+    expect(uiSounds.playMove).toHaveBeenCalledTimes(2);
+    input.setJustPressed({ confirm: true });
+    scene.onPreUpdate(fakeEngine, 16);
+    expect(uiSounds.playConfirm).toHaveBeenCalledTimes(1);
+    expect(debug.getState()?.["isGameOver"]).toBe(false);
+    input.setJustPressed({});
+
+    debug.invoke("triggerGameOver");
+    scene.onPreUpdate(fakeEngine, 16);
     debug.invoke("resetMatch");
     expect(debug.getState()?.["isGameOver"]).toBe(false);
     expect(debug.getState()?.["hp"]).toBe(100);

@@ -204,17 +204,6 @@ const PAUSE_GUIDE_TIPS: readonly {
   },
 ];
 
-const PAUSE_BOTTOM_HINT_TOKENS: readonly InlineHintToken[] = [
-  { glyph: "DPAD" },
-  " Select      ",
-  { glyph: "A" },
-  " Confirm      ",
-  { glyph: "B" },
-  " Launcher      ",
-  { glyph: "MENU" },
-  " Resume",
-];
-
 function getComboTierColor(multiplier: number): Color {
   if (multiplier >= 8) return COLOR_COMBO_8X;
   if (multiplier >= 6) return COLOR_COMBO_6X;
@@ -323,7 +312,6 @@ export class ArenaHud {
   private lastGameOverScore = -1;
   private lastPerkIndex = -1;
   private lastPerkSignature = "";
-  private lastPerkLocked = false;
   private lastOverlayButtonIndex = -1;
 
   constructor(scene: Scene, callbacks: ArenaHudCallbacks = {}) {
@@ -1018,36 +1006,6 @@ export class ArenaHud {
     tipsCard.graphics.isVisible = false;
     this.pauseGuideActors.push(tipsCard);
     scene.add(tipsCard);
-
-    // Bottom Xbox Navigation Hint Bar (icons only for Xbox controller)
-    const hintBarWidth = 820;
-    const hintBarHeight = 36;
-    const pauseHintBar = new Actor({
-      name: "pause-hint-bar",
-      pos: vec(ARENA_WIDTH / 2, 650),
-      width: hintBarWidth,
-      height: hintBarHeight,
-      z: 92,
-    });
-    pauseHintBar.graphics.use(
-      createCrispCanvas({
-        width: hintBarWidth,
-        height: hintBarHeight,
-        cache: true,
-        draw: (ctx: CanvasRenderingContext2D) => {
-          drawInlineHintLine(ctx, PAUSE_BOTTOM_HINT_TOKENS, hintBarWidth / 2, hintBarHeight / 2, {
-            fontSize: 19,
-            bold: true,
-            color: PAUSE_GUIDE_BODY_HEX,
-            align: "center",
-            glyphHeight: 24,
-          });
-        },
-      }),
-    );
-    pauseHintBar.graphics.isVisible = false;
-    this.pauseGuideActors.push(pauseHintBar);
-    scene.add(pauseHintBar);
   }
 
   reset(): void {
@@ -1088,7 +1046,6 @@ export class ArenaHud {
     this.lastGameOverScore = -1;
     this.lastPerkIndex = -1;
     this.lastPerkSignature = "";
-    this.lastPerkLocked = false;
     this.lastOverlayButtonIndex = -1;
 
     this.comboBadgeActor.graphics.isVisible = false;
@@ -1422,7 +1379,6 @@ export class ArenaHud {
           : "none";
 
     const perkSig = state.perkChoices.map((p) => p.id).join(",");
-    const perkLocked = state.perkSelectLockoutSec > 0;
 
     if (
       overlayMode !== this.lastOverlayMode ||
@@ -1430,9 +1386,7 @@ export class ArenaHud {
       ((overlayMode === "paused" || overlayMode === "gameover") &&
         state.selectedOverlayButtonIndex !== this.lastOverlayButtonIndex) ||
       (overlayMode === "perk" &&
-        (state.selectedPerkIndex !== this.lastPerkIndex ||
-          perkSig !== this.lastPerkSignature ||
-          perkLocked !== this.lastPerkLocked))
+        (state.selectedPerkIndex !== this.lastPerkIndex || perkSig !== this.lastPerkSignature))
     ) {
       this.lastOverlayMode = overlayMode;
       const showOverlay = overlayMode !== "none";
@@ -1442,7 +1396,7 @@ export class ArenaHud {
 
       this.overlayBackdrop.graphics.isVisible = showOverlay;
       this.overlayTitle.graphics.isVisible = showOverlay;
-      this.overlayHint.graphics.isVisible = showOverlay && !showPauseGuide;
+      this.overlayHint.graphics.isVisible = overlayMode === "gameover";
       this.primaryButton.setVisible(showStdButtons);
       this.launcherButton.setVisible(showStdButtons);
       for (const guideActor of this.pauseGuideActors) {
@@ -1462,7 +1416,7 @@ export class ArenaHud {
         this.primaryButton.actor.pos = vec(ARENA_WIDTH / 2 - 140, ARENA_HEIGHT / 2 + 82);
         this.launcherButton.actor.pos = vec(ARENA_WIDTH / 2 + 140, ARENA_HEIGHT / 2 + 82);
         this.overlayTitle.text = "GAME OVER";
-        this.overlayHint.text = `Score: ${String(state.score)}  (Best: ${String(state.bestScore)})   |   Left / Right: Select   |   A / Enter / Click: Confirm`;
+        this.overlayHint.text = `Score: ${String(state.score)}  (Best: ${String(state.bestScore)})`;
         this.primaryButton.label.text = "Retry";
       } else if (overlayMode === "paused") {
         this.overlayTitle.pos = vec(ARENA_WIDTH / 2, 74);
@@ -1473,13 +1427,8 @@ export class ArenaHud {
       } else if (overlayMode === "perk") {
         this.lastPerkIndex = state.selectedPerkIndex;
         this.lastPerkSignature = perkSig;
-        this.lastPerkLocked = perkLocked;
-        this.overlayTitle.pos = vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2 - 155);
-        this.overlayHint.pos = vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2 - 92);
+        this.overlayTitle.pos = vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2 - 115);
         this.overlayTitle.text = "ENCORE UPGRADE";
-        this.overlayHint.text = perkLocked
-          ? "Read your upgrade choices..."
-          : "Choose a perk:  Left / Right / Hover + A / Enter / Click";
       }
 
       this.syncPerkCards(showPerkCards, state.perkChoices, state.selectedPerkIndex);
