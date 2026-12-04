@@ -1,16 +1,17 @@
 import {
   Actor,
   BaseAlign,
-  Canvas,
   Color,
   Label,
   Rectangle,
   TextAlign,
   vec,
+  type Canvas,
   type Scene,
 } from "excalibur";
 import {
   bindPointerClick,
+  createCrispCanvas,
   createUiButton,
   createUiLabel,
   traceRoundedRect,
@@ -908,7 +909,7 @@ export class ArenaHud {
       z: 91,
     });
     controlsCard.graphics.use(
-      new Canvas({
+      createCrispCanvas({
         width: cardWidth,
         height: cardHeight,
         cache: true,
@@ -974,7 +975,7 @@ export class ArenaHud {
       z: 91,
     });
     tipsCard.graphics.use(
-      new Canvas({
+      createCrispCanvas({
         width: cardWidth,
         height: cardHeight,
         cache: true,
@@ -1029,7 +1030,7 @@ export class ArenaHud {
       z: 92,
     });
     pauseHintBar.graphics.use(
-      new Canvas({
+      createCrispCanvas({
         width: hintBarWidth,
         height: hintBarHeight,
         cache: true,

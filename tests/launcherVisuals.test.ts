@@ -163,6 +163,7 @@ describe("Xbox brand artwork & loading screen", () => {
       });
       drawXboxControllerEmblem(ctx, 320, 320, 1.2, { showAura: true, tileFrame: true });
       drawXboxWordmark(ctx, 480, 220);
+      drawXboxWordmark(ctx, 480, 220, { subtitle: "CUSTOM SUBTITLE" });
       drawXboxFaceButton(ctx, 200, 200, 14, "A", XBOX_THEME.buttonA);
       drawInputStatusPill(ctx, 260, 42, false);
       drawInputStatusPill(ctx, 260, 42, true);
@@ -174,6 +175,8 @@ describe("Xbox brand artwork & loading screen", () => {
     const { engine } = createFakeEngine();
     const loader = new XboxLoader([], 2_500);
     loader.onInitialize(engine);
+    expect(loader.canvas.quality).toBe(2);
+    expect(loader.canvas.smoothing).toBe(true);
     await loader.onBeforeLoad();
 
     expect(loader.displayProgress).toBe(0);

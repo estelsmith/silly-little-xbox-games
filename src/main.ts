@@ -1,5 +1,5 @@
 import "./styles/main.css";
-import { Color, DisplayMode, Engine, ImageSource } from "excalibur";
+import { Color, DisplayMode, Engine, ImageFiltering, ImageSource } from "excalibur";
 import { games } from "./games/registry.ts";
 import { LauncherScene } from "./launcher/launcherScene.ts";
 import { SplashScene } from "./launcher/splashScene.ts";
@@ -10,22 +10,46 @@ import { DebugPanel } from "./shared/debugPanel.ts";
 import { getWebView2Host, postHostReady } from "./shared/hostBridge.ts";
 import { DEFAULT_DEADZONE, ExcaliburInput } from "./shared/input.ts";
 import type { GameContext, GameModule } from "./shared/types.ts";
+import { computeRenderPixelRatio } from "./shared/ui.ts";
 
 const SPLASH_SCENE_KEY = "splash";
 const LAUNCHER_SCENE_KEY = "launcher";
+const LOGICAL_WIDTH = 1280;
+const LOGICAL_HEIGHT = 720;
+
+const getTargetPixelRatio = (): number =>
+  typeof window !== "undefined"
+    ? computeRenderPixelRatio(
+        window.innerWidth,
+        window.innerHeight,
+        window.devicePixelRatio || 1,
+        LOGICAL_WIDTH,
+        LOGICAL_HEIGHT,
+      )
+    : 1;
 
 const engine = new Engine({
-  width: 1280,
-  height: 720,
+  width: LOGICAL_WIDTH,
+  height: LOGICAL_HEIGHT,
   displayMode: DisplayMode.FitScreen,
   backgroundColor: Color.fromHex("#0c0f14"),
   antialiasing: true,
-  pixelRatio: typeof window !== "undefined" ? Math.min(window.devicePixelRatio || 1, 1.5) : 1,
+  pixelRatio: getTargetPixelRatio(),
   garbageCollection: {
     textureCollectInterval: 10_000,
   },
   suppressPlayButton: true,
 });
+
+if (typeof window !== "undefined") {
+  window.addEventListener("resize", () => {
+    const nextRatio = getTargetPixelRatio();
+    if (Math.abs(engine.screen.pixelRatio - nextRatio) > 0.01) {
+      engine.screen.pixelRatioOverride = nextRatio;
+      engine.screen.applyResolutionAndViewport();
+    }
+  });
+}
 
 const debugEnabled = isDebugEnabled();
 const debug = debugEnabled ? new DebugRegistry() : undefined;
@@ -80,7 +104,7 @@ const previewImages = new Map<string, ImageSource>();
 const resourcesToPreload: ImageSource[] = [];
 
 for (const game of games) {
-  const image = new ImageSource(game.previewImage);
+  const image = new ImageSource(game.previewImage, { filtering: ImageFiltering.Blended });
   previewImages.set(game.id, image);
   resourcesToPreload.push(image);
 }

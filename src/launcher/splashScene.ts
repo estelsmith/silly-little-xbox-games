@@ -1,15 +1,15 @@
 import {
   Actor,
-  Canvas,
   Scene,
   vec,
+  type Canvas,
   type Engine,
   type SceneActivationContext,
   type Subscription,
 } from "excalibur";
 import type { UiSoundPlayer } from "../shared/audio.ts";
 import type { InputReader } from "../shared/input.ts";
-import { traceRoundedRect, UI_FONT_FAMILY } from "../shared/ui.ts";
+import { createCrispCanvas, traceRoundedRect, UI_FONT_FAMILY } from "../shared/ui.ts";
 import {
   drawXboxBackdrop,
   drawXboxControllerEmblem,
@@ -23,7 +23,7 @@ const START_BUTTON_HEIGHT = 72;
 const START_BUTTON_GLOW_PAD = 22;
 
 function createSplashBackdropGraphic(width: number, height: number): Canvas {
-  return new Canvas({
+  return createCrispCanvas({
     width,
     height,
     cache: true,
@@ -82,11 +82,9 @@ function createSplashBackdropGraphic(width: number, height: number): Canvas {
         guideGlow: 0.75,
       });
 
-      drawXboxWordmark(ctx, panelX + 392, centerY - 96, {
+      drawXboxWordmark(ctx, panelX + 392, centerY - 62, {
         titleSize: 54,
         lineGap: 62,
-        subtitle: "ARCADE LAUNCHER",
-        subtitleSize: 19,
       });
     },
   });
@@ -94,7 +92,7 @@ function createSplashBackdropGraphic(width: number, height: number): Canvas {
 
 function createGuidePulseGraphic(): Canvas {
   const size = 96;
-  return new Canvas({
+  return createCrispCanvas({
     width: size,
     height: size,
     cache: true,
@@ -116,7 +114,7 @@ function createStartButtonGraphic(): Canvas {
   const canvasW = START_BUTTON_WIDTH + START_BUTTON_GLOW_PAD * 2;
   const canvasH = START_BUTTON_HEIGHT + START_BUTTON_GLOW_PAD * 2;
 
-  return new Canvas({
+  return createCrispCanvas({
     width: canvasW,
     height: canvasH,
     cache: true,

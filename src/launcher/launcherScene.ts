@@ -1,9 +1,18 @@
-import { Actor, Canvas, ImageSource, Scene, vec, type Engine } from "excalibur";
+import {
+  Actor,
+  ImageFiltering,
+  ImageSource,
+  Scene,
+  vec,
+  type Canvas,
+  type Engine,
+} from "excalibur";
 import { UiSoundPlayer } from "../shared/audio.ts";
 import type { InputReader } from "../shared/input.ts";
 import type { GameModule } from "../shared/types.ts";
 import {
   bindPointerClick,
+  createCrispCanvas,
   traceRoundedRect,
   UI_FONT_FAMILY,
   type PointerClickHandle,
@@ -69,7 +78,7 @@ function computeCardLayout(cardWidth: number, cardHeight: number): CardLayout {
 }
 
 function createLauncherBackdropGraphic(width: number, height: number): Canvas {
-  return new Canvas({
+  return createCrispCanvas({
     width,
     height,
     cache: true,
@@ -124,7 +133,7 @@ function createLauncherBackdropGraphic(width: number, height: number): Canvas {
 }
 
 function createStatusPillGraphic(gamepadConnected: boolean): Canvas {
-  return new Canvas({
+  return createCrispCanvas({
     width: STATUS_PILL_CANVAS_WIDTH,
     height: STATUS_PILL_HEIGHT,
     cache: true,
@@ -148,7 +157,7 @@ function createCardGraphic(
   const canvasW = layout.width + CARD_GLOW_PAD * 2;
   const canvasH = layout.height + CARD_GLOW_PAD * 2;
 
-  return new Canvas({
+  return createCrispCanvas({
     width: canvasW,
     height: canvasH,
     cache: true,
@@ -398,7 +407,7 @@ export class LauncherScene extends Scene {
     if (this.games.length > 1) {
       const indicatorWidth = Math.max(120, this.games.length * 44);
       const indicatorHeight = 20;
-      const indicatorGraphic = new Canvas({
+      const indicatorGraphic = createCrispCanvas({
         width: indicatorWidth,
         height: indicatorHeight,
         cache: true,
@@ -469,7 +478,8 @@ export class LauncherScene extends Scene {
       sprite.destSize = { width: layout.previewWidth, height: layout.previewHeight };
       previewActor.graphics.use(sprite);
     } else {
-      const imageSource = preloadedImage ?? new ImageSource(game.previewImage);
+      const imageSource =
+        preloadedImage ?? new ImageSource(game.previewImage, { filtering: ImageFiltering.Blended });
       void imageSource
         .load()
         .then(() => {

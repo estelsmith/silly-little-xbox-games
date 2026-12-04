@@ -268,7 +268,7 @@ export function drawXboxWordmark(
 ): void {
   const titleSize = options.titleSize ?? 56;
   const lineGap = options.lineGap ?? Math.round(titleSize * 1.14);
-  const subtitle = options.subtitle ?? "ARCADE LAUNCHER";
+  const subtitle = options.subtitle ?? "";
   const subtitleSize = options.subtitleSize ?? Math.max(14, Math.round(titleSize * 0.36));
 
   ctx.save();

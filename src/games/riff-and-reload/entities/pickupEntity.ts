@@ -1,6 +1,5 @@
 import {
   Actor,
-  Canvas,
   Circle,
   Color,
   GraphicsGroup,
@@ -9,6 +8,7 @@ import {
   vec,
   type Graphic,
 } from "excalibur";
+import { createCrispCanvas } from "../../../shared/ui.ts";
 import { PickupComponent } from "../components/pickupComponent.ts";
 import type { PickupKind } from "../state/matchState.ts";
 
@@ -40,7 +40,7 @@ function getPickupGraphic(kind: PickupKind): Graphic {
       ],
     });
   } else if (kind === "grenade") {
-    graphic = new Canvas({
+    graphic = createCrispCanvas({
       width: 28,
       height: 28,
       cache: true,

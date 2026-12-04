@@ -1,9 +1,11 @@
 import {
   Actor,
   BaseAlign,
+  Canvas,
   Color,
   Font,
   FontUnit,
+  ImageFiltering,
   Label,
   Rectangle,
   TextAlign,
@@ -12,6 +14,53 @@ import {
 } from "excalibur";
 
 export const UI_FONT_FAMILY = "Segoe UI, system-ui, sans-serif";
+export const UI_CANVAS_QUALITY = 2;
+
+export interface CrispCanvasOptions {
+  readonly width: number;
+  readonly height: number;
+  readonly draw: (ctx: CanvasRenderingContext2D) => void;
+  readonly cache?: boolean;
+  readonly quality?: number;
+}
+
+/**
+ * Creates a supersampled, blended Excalibur Canvas graphic so procedural vector
+ * shapes and text stay sharp on 1080p, 1440p, Retina, and 4K displays.
+ */
+export function createCrispCanvas(options: CrispCanvasOptions): Canvas {
+  return new Canvas({
+    width: options.width,
+    height: options.height,
+    cache: options.cache ?? true,
+    quality: options.quality ?? UI_CANVAS_QUALITY,
+    smoothing: true,
+    filtering: ImageFiltering.Blended,
+    draw: options.draw,
+  });
+}
+
+/**
+ * Computes the WebGL backing pixel ratio needed to keep a logical 16:9 canvas
+ * sharp across 1080p/1440p monitors, Retina displays, and 4K TVs while capping
+ * GPU fill-rate cost at `maxPixelRatio`.
+ */
+export function computeRenderPixelRatio(
+  viewportWidth: number,
+  viewportHeight: number,
+  devicePixelRatio: number,
+  logicalWidth = 1280,
+  logicalHeight = 720,
+  maxPixelRatio = 2,
+): number {
+  const safeDpr = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
+  const safeW = Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : logicalWidth;
+  const safeH =
+    Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : logicalHeight;
+  const fitScale = Math.min(safeW / logicalWidth, safeH / logicalHeight);
+  const desired = Math.max(safeDpr, fitScale * safeDpr);
+  return Math.max(1, Math.min(maxPixelRatio, desired));
+}
 
 export function traceRoundedRect(
   ctx: CanvasRenderingContext2D,

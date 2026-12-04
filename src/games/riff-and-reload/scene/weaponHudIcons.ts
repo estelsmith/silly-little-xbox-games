@@ -1,5 +1,5 @@
-import { Canvas } from "excalibur";
-import { traceRoundedRect } from "../../../shared/ui.ts";
+import type { Canvas } from "excalibur";
+import { createCrispCanvas, traceRoundedRect } from "../../../shared/ui.ts";
 import { WEAPON_STATS, type WeaponId } from "../config.ts";
 
 export type WeaponHudVisualState = "normal" | "amped" | "reloading" | "jammed";
@@ -314,7 +314,7 @@ export function getWeaponIconGraphic(
   }
 
   const borderColor = resolveBorderColor(weaponId, visualState);
-  const graphic = new Canvas({
+  const graphic = createCrispCanvas({
     width: WEAPON_ICON_WIDTH,
     height: WEAPON_ICON_HEIGHT,
     cache: true,
@@ -342,7 +342,7 @@ export function getGrenadeHudIconGraphic(filled: boolean): Canvas {
   }
 
   const size = GRENADE_HUD_ICON_SIZE;
-  const graphic = new Canvas({
+  const graphic = createCrispCanvas({
     width: size,
     height: size,
     cache: true,
@@ -547,7 +547,7 @@ function drawMagazineGraphic(ctx: CanvasRenderingContext2D, state: MagazineRende
 }
 
 export function createMagazineGraphic(state: MagazineRenderState): Canvas {
-  return new Canvas({
+  return createCrispCanvas({
     width: MAGAZINE_ICON_WIDTH,
     height: MAGAZINE_ICON_HEIGHT,
     cache: true,

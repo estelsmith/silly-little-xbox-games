@@ -1,5 +1,5 @@
-import { Canvas } from "excalibur";
-import { traceRoundedRect } from "../../../shared/ui.ts";
+import type { Canvas } from "excalibur";
+import { createCrispCanvas, traceRoundedRect } from "../../../shared/ui.ts";
 import { getPerkDefinition, type EncorePerkId } from "../state/perks.ts";
 
 const ICON_BG = "rgba(15, 23, 42, 0.92)";
@@ -337,7 +337,7 @@ export function getPerkIconGraphic(perkId: EncorePerkId, size = 28): Canvas {
   }
 
   const def = getPerkDefinition(perkId);
-  const graphic = new Canvas({
+  const graphic = createCrispCanvas({
     width: size,
     height: size,
     cache: true,

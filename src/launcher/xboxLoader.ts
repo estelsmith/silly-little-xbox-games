@@ -1,5 +1,5 @@
-import { DefaultLoader, type Engine, type Loadable } from "excalibur";
-import { traceRoundedRect, UI_FONT_FAMILY } from "../shared/ui.ts";
+import { DefaultLoader, ImageFiltering, type Engine, type Loadable } from "excalibur";
+import { traceRoundedRect, UI_CANVAS_QUALITY, UI_FONT_FAMILY } from "../shared/ui.ts";
 import {
   drawTrackedText,
   drawXboxBackdrop,
@@ -88,11 +88,9 @@ export function drawXboxLoadingScreen(
     guideGlow: 0.55 + pulse * 0.45,
   });
 
-  drawXboxWordmark(ctx, panelX + 392, centerY - 96, {
+  drawXboxWordmark(ctx, panelX + 392, centerY - 62, {
     titleSize: 54,
     lineGap: 62,
-    subtitle: "ARCADE LAUNCHER",
-    subtitleSize: 19,
   });
 
   // Sleek Xbox emerald loading bar (aligned vertically with SplashScene's Start CTA)
@@ -148,13 +146,7 @@ export function drawXboxLoadingScreen(
   ctx.fillStyle = XBOX_THEME.muted;
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
-  drawTrackedText(
-    ctx,
-    pct >= 100 ? "STARTING ARCADE..." : "LOADING ARCADE ASSETS...",
-    barX + 2,
-    statusY,
-    1.8,
-  );
+  drawTrackedText(ctx, pct >= 100 ? "STARTING..." : "LOADING ASSETS...", barX + 2, statusY, 1.8);
 
   ctx.font = `800 18px ${UI_FONT_FAMILY}`;
   ctx.fillStyle = XBOX_THEME.green;
@@ -173,6 +165,16 @@ export class XboxLoader extends DefaultLoader {
   constructor(loadables: Loadable<unknown>[] = [], minDurationMs = DEFAULT_MIN_LOADING_MS) {
     super({ loadables });
     this.minDurationMs = Math.max(0, minDurationMs);
+    this.canvas.quality = UI_CANVAS_QUALITY;
+    this.canvas.smoothing = true;
+    this.canvas.filtering = ImageFiltering.Blended;
+  }
+
+  override onInitialize(engine: Engine): void {
+    super.onInitialize(engine);
+    this.canvas.quality = UI_CANVAS_QUALITY;
+    this.canvas.smoothing = true;
+    this.canvas.filtering = ImageFiltering.Blended;
   }
 
   get displayProgress(): number {

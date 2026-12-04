@@ -1,6 +1,13 @@
-import { Actor, BaseAlign, Color, TextAlign, vec } from "excalibur";
+import { Actor, BaseAlign, Color, ImageFiltering, TextAlign, vec } from "excalibur";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { bindPointerClick, createUiButton, traceRoundedRect } from "../src/shared/ui.ts";
+import {
+  bindPointerClick,
+  computeRenderPixelRatio,
+  createCrispCanvas,
+  createUiButton,
+  traceRoundedRect,
+  UI_CANVAS_QUALITY,
+} from "../src/shared/ui.ts";
 import {
   drawInlineHintLine,
   drawXboxGlyph,
@@ -188,5 +195,29 @@ describe("createUiButton", () => {
       align: "right",
     });
     expect(fillText).toHaveBeenCalled();
+  });
+
+  it("computes HiDPI render pixel ratio across 720p, 1080p, 1440p, Retina, and 4K displays", () => {
+    // 720p at 1x stays 1x
+    expect(computeRenderPixelRatio(1280, 720, 1)).toBe(1);
+    // 1080p monitor at 1x scales to 1.5x (native 1920x1080 backing buffer)
+    expect(computeRenderPixelRatio(1920, 1080, 1)).toBeCloseTo(1.5);
+    // 1440p monitor at 1x scales to 2x (native 2560x1440)
+    expect(computeRenderPixelRatio(2560, 1440, 1)).toBe(2);
+    // Retina MacBook (dpr=2) or 4K TV caps cleanly at 2x
+    expect(computeRenderPixelRatio(1440, 900, 2)).toBe(2);
+    expect(computeRenderPixelRatio(3840, 2160, 2)).toBe(2);
+    // Invalid inputs safely fall back to 1
+    expect(computeRenderPixelRatio(0, Number.NaN, -1)).toBe(1);
+  });
+
+  it("creates supersampled blended Canvas graphics via createCrispCanvas", () => {
+    const draw = vi.fn();
+    const canvas = createCrispCanvas({ width: 320, height: 80, draw });
+    expect(canvas.width).toBe(320);
+    expect(canvas.height).toBe(80);
+    expect(canvas.quality).toBe(UI_CANVAS_QUALITY);
+    expect(canvas.smoothing).toBe(true);
+    expect(canvas.filtering).toBe(ImageFiltering.Blended);
   });
 });
