@@ -83,10 +83,13 @@ const AMMO_STATUS_Y = 657;
 const PERK_CARD_ICON_SIZE = 38;
 const PERK_CARD_SPACING = 348;
 const LOBBY_CARD_WIDTH = 380;
-const LOBBY_CARD_HEIGHT = 248;
-const LOBBY_CARD_Y = 332;
+const LOBBY_CARD_HEIGHT = 256;
+const LOBBY_CARD_Y = 324;
 const LOBBY_P1_CARD_X = 425;
 const LOBBY_P2_CARD_X = 855;
+const LOBBY_HINT_WIDTH = 720;
+const LOBBY_HINT_HEIGHT = 48;
+const LOBBY_HINT_Y = 516;
 const COMBO_BADGE_WIDTH = 166;
 const COMBO_BADGE_HEIGHT = 56;
 const COMBO_TIMER_BAR_WIDTH = 144;
@@ -261,7 +264,8 @@ export interface ArenaHudCallbacks {
   readonly onSelectPerk?: (index: number, slot?: PlayerSlot) => void;
   readonly onHoverPerk?: (index: number, slot?: PlayerSlot) => void;
   readonly onHoverOverlayButton?: (index: number) => void;
-  readonly onToggleLobbyP2?: () => void;
+  readonly onToggleLobbySlot?: (slot: PlayerSlot) => void;
+  readonly onStartFromLobby?: () => void;
 }
 
 type OverlayMode = "none" | "lobby" | "paused" | "gameover" | "perk";
@@ -423,8 +427,13 @@ export class ArenaHud {
   private readonly lobbyP2Card: Actor;
   private readonly lobbyP1Graphic: Canvas;
   private readonly lobbyP2Graphic: Canvas;
+  private readonly lobbyP1Click: PointerClickHandle;
   private readonly lobbyP2Click: PointerClickHandle;
-  private lobbyP1Binding: InputBinding = { kind: "keyboard-mouse" };
+  private readonly lobbyHintActor: Actor;
+  private readonly lobbyHintGraphic: Canvas;
+  private readonly lobbyHintClick: PointerClickHandle;
+  private lobbyP1Joined = true;
+  private lobbyP1Binding: InputBinding | null = { kind: "keyboard-mouse" };
   private lobbyP2Joined = false;
   private lobbyP2Binding: InputBinding | null = null;
   private readonly pauseGuideActors: Actor[] = [];
@@ -1115,10 +1124,7 @@ export class ArenaHud {
       selectedScale: 1.05,
       fontSize: 22,
       z: 92,
-      isEnabled: () =>
-        this.lastOverlayMode === "lobby" ||
-        this.lastOverlayMode === "paused" ||
-        this.lastOverlayMode === "gameover",
+      isEnabled: () => this.lastOverlayMode === "paused" || this.lastOverlayMode === "gameover",
       onHover: () => {
         callbacks.onHoverOverlayButton?.(0);
       },
@@ -1143,10 +1149,7 @@ export class ArenaHud {
       selectedScale: 1.05,
       fontSize: 22,
       z: 92,
-      isEnabled: () =>
-        this.lastOverlayMode === "lobby" ||
-        this.lastOverlayMode === "paused" ||
-        this.lastOverlayMode === "gameover",
+      isEnabled: () => this.lastOverlayMode === "paused" || this.lastOverlayMode === "gameover",
       onHover: () => {
         callbacks.onHoverOverlayButton?.(1);
       },
@@ -1336,13 +1339,13 @@ export class ArenaHud {
       scene.add(cardActor);
     }
 
-    // Co-op Join Lobby Cards (P1 Emerald Left, P2 Cyan / (A) Right)
+    // Co-op Join Lobby Cards (P1 Emerald Left, P2 Cyan Right; either toggles Ready / (A))
     this.lobbyP1Graphic = createCrispCanvas({
       width: LOBBY_CARD_WIDTH,
       height: LOBBY_CARD_HEIGHT,
       cache: true,
       draw: (ctx: CanvasRenderingContext2D) => {
-        drawLobbyPlayerCard(ctx, 0, true, this.lobbyP1Binding);
+        drawLobbyPlayerCard(ctx, 0, this.lobbyP1Joined, this.lobbyP1Binding);
       },
     });
     this.lobbyP1Card = new Actor({
@@ -1354,6 +1357,12 @@ export class ArenaHud {
     });
     this.lobbyP1Card.graphics.use(this.lobbyP1Graphic);
     this.lobbyP1Card.graphics.isVisible = false;
+    this.lobbyP1Click = bindPointerClick(this.lobbyP1Card, {
+      isEnabled: () => this.lastOverlayMode === "lobby",
+      onClick: () => {
+        callbacks.onToggleLobbySlot?.(0);
+      },
+    });
     scene.add(this.lobbyP1Card);
 
     this.lobbyP2Graphic = createCrispCanvas({
@@ -1376,10 +1385,54 @@ export class ArenaHud {
     this.lobbyP2Click = bindPointerClick(this.lobbyP2Card, {
       isEnabled: () => this.lastOverlayMode === "lobby",
       onClick: () => {
-        callbacks.onToggleLobbyP2?.();
+        callbacks.onToggleLobbySlot?.(1);
       },
     });
     scene.add(this.lobbyP2Card);
+
+    // Minimal Xbox controller hint bar below the join cards (Menu to Start, A Join/Leave, B Back)
+    this.lobbyHintGraphic = createCrispCanvas({
+      width: LOBBY_HINT_WIDTH,
+      height: LOBBY_HINT_HEIGHT,
+      cache: true,
+      draw: (ctx: CanvasRenderingContext2D) => {
+        const hasJoined = this.lobbyP1Joined || this.lobbyP2Joined;
+        const tokens: readonly InlineHintToken[] = hasJoined
+          ? [
+              { glyph: "MENU" },
+              " Start      ",
+              { glyph: "A" },
+              " Join / Leave      ",
+              { glyph: "B" },
+              " Back",
+            ]
+          : [{ glyph: "A" }, " Join      ", { glyph: "B" }, " Back"];
+        drawInlineHintLine(ctx, tokens, LOBBY_HINT_WIDTH / 2, LOBBY_HINT_HEIGHT / 2, {
+          fontSize: 19,
+          bold: true,
+          color: "#cbd5e1",
+          align: "center",
+          glyphHeight: 26,
+        });
+      },
+    });
+    this.lobbyHintActor = new Actor({
+      name: "lobby-hint-bar",
+      pos: vec(ARENA_WIDTH / 2, LOBBY_HINT_Y),
+      width: LOBBY_HINT_WIDTH,
+      height: LOBBY_HINT_HEIGHT,
+      z: 92,
+    });
+    this.lobbyHintActor.graphics.use(this.lobbyHintGraphic);
+    this.lobbyHintActor.graphics.isVisible = false;
+    this.lobbyHintClick = bindPointerClick(this.lobbyHintActor, {
+      isEnabled: () =>
+        this.lastOverlayMode === "lobby" && (this.lobbyP1Joined || this.lobbyP2Joined),
+      onClick: () => {
+        callbacks.onStartFromLobby?.();
+      },
+    });
+    scene.add(this.lobbyHintActor);
 
     // Pause Screen Mini-Tutorial: Left = Controls Card, Right = How To Play Card
     this.buildPauseGuideCards(scene);
@@ -1613,7 +1666,10 @@ export class ArenaHud {
     this.launcherButton.setVisible(false);
     this.lobbyP1Card.graphics.isVisible = false;
     this.lobbyP2Card.graphics.isVisible = false;
+    this.lobbyHintActor.graphics.isVisible = false;
+    this.lobbyP1Click.resetPointer();
     this.lobbyP2Click.resetPointer();
+    this.lobbyHintClick.resetPointer();
     this.p1PerkHeader.graphics.isVisible = false;
     this.p2PerkHeader.graphics.isVisible = false;
     for (const guideActor of this.pauseGuideActors) {
@@ -2040,10 +2096,8 @@ export class ArenaHud {
 
     const isCoopPerk = state.playerCount === 2;
     const perkSig = `${String(state.playerCount)}|${state.perkChoices.map((p) => p.id).join(",")}|${state.p2PerkChoices.map((p) => p.id).join(",")}|${String(state.p2SelectedPerkIndex)}|${String(state.perkLockedByPlayer[0])}|${String(state.perkLockedByPlayer[1])}`;
-    const lobbySig = `${String(state.playerCount)}|${formatBindingLabel(state.playerBindings[0])}|${formatBindingLabel(state.playerBindings[1])}|${String(state.lobbySelectedButtonIndex)}`;
+    const lobbySig = `${String(state.joinedPlayerCount)}|${formatBindingLabel(state.playerBindings[0])}|${formatBindingLabel(state.playerBindings[1])}`;
     const gameOverStatsSig = `${String(state.wave)}|${String(state.totalKills)}|${String(state.bestCombo)}|${String(state.perfectReloads)}|${String(state.isNewBestScore)}`;
-    const activeButtonIndex =
-      overlayMode === "lobby" ? state.lobbySelectedButtonIndex : state.selectedOverlayButtonIndex;
 
     if (
       overlayMode !== this.lastOverlayMode ||
@@ -2051,22 +2105,21 @@ export class ArenaHud {
       (overlayMode === "gameover" &&
         (state.score !== this.lastGameOverScore ||
           gameOverStatsSig !== this.lastGameOverStatsSig)) ||
-      ((overlayMode === "lobby" || overlayMode === "paused" || overlayMode === "gameover") &&
-        activeButtonIndex !== this.lastOverlayButtonIndex) ||
+      ((overlayMode === "paused" || overlayMode === "gameover") &&
+        state.selectedOverlayButtonIndex !== this.lastOverlayButtonIndex) ||
       (overlayMode === "perk" &&
         (state.selectedPerkIndex !== this.lastPerkIndex || perkSig !== this.lastPerkSignature))
     ) {
       this.lastOverlayMode = overlayMode;
       const showOverlay = overlayMode !== "none";
-      const showStdButtons =
-        overlayMode === "lobby" || overlayMode === "paused" || overlayMode === "gameover";
+      const showStdButtons = overlayMode === "paused" || overlayMode === "gameover";
       const showPerkCards = overlayMode === "perk";
       const showPauseGuide = overlayMode === "paused";
       const showGameOver = overlayMode === "gameover";
       const showLobby = overlayMode === "lobby";
 
       this.overlayBackdrop.graphics.isVisible = showOverlay;
-      this.overlayTitle.graphics.isVisible = showOverlay;
+      this.overlayTitle.graphics.isVisible = showOverlay && !showLobby;
       this.overlayHint.graphics.isVisible = showGameOver;
       this.gameOverStatsLabel.graphics.isVisible = showGameOver;
       this.newBestBadge.graphics.isVisible = showGameOver && state.isNewBestScore;
@@ -2074,31 +2127,31 @@ export class ArenaHud {
       this.launcherButton.setVisible(showStdButtons);
       this.lobbyP1Card.graphics.isVisible = showLobby;
       this.lobbyP2Card.graphics.isVisible = showLobby;
+      this.lobbyHintActor.graphics.isVisible = showLobby;
       if (!showLobby) {
+        this.lobbyP1Click.resetPointer();
         this.lobbyP2Click.resetPointer();
+        this.lobbyHintClick.resetPointer();
       }
       for (const guideActor of this.pauseGuideActors) {
         guideActor.graphics.isVisible = showPauseGuide;
       }
 
       if (showStdButtons) {
-        this.lastOverlayButtonIndex = activeButtonIndex;
-        this.primaryButton.setFocused(activeButtonIndex === 0);
-        this.launcherButton.setFocused(activeButtonIndex === 1);
+        this.lastOverlayButtonIndex = state.selectedOverlayButtonIndex;
+        this.primaryButton.setFocused(state.selectedOverlayButtonIndex === 0);
+        this.launcherButton.setFocused(state.selectedOverlayButtonIndex === 1);
       }
 
       if (overlayMode === "lobby") {
         this.lastLobbySig = lobbySig;
+        this.lobbyP1Joined = state.playerBindings[0] !== null;
         this.lobbyP1Binding = state.playerBindings[0];
-        this.lobbyP2Joined = state.playerCount === 2;
+        this.lobbyP2Joined = state.playerBindings[1] !== null;
         this.lobbyP2Binding = state.playerBindings[1];
         this.lobbyP1Graphic.flagDirty();
         this.lobbyP2Graphic.flagDirty();
-        this.overlayTitle.pos = vec(ARENA_WIDTH / 2, 118);
-        this.overlayTitle.text = "RIFF & RELOAD";
-        this.primaryButton.actor.pos = vec(ARENA_WIDTH / 2 - 140, 548);
-        this.launcherButton.actor.pos = vec(ARENA_WIDTH / 2 + 140, 548);
-        this.primaryButton.label.text = "Start Show";
+        this.lobbyHintGraphic.flagDirty();
       } else if (overlayMode === "gameover") {
         this.lastGameOverScore = state.score;
         this.lastGameOverStatsSig = gameOverStatsSig;

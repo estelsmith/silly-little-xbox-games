@@ -338,6 +338,77 @@ describe("ExcaliburInput", () => {
     expect(removeHostListener).toHaveBeenCalledOnce();
   });
 
+  it("ignores browser engine.input.gamepads when Xbox UWP host bridge is active so swapped XInput/WinRT orders never cross-wire P1 and P2", () => {
+    const hostListeners: ((event: { data: unknown }) => void)[] = [];
+    const host = {
+      postMessage: vi.fn(),
+      addEventListener: (_type: "message", fn: (event: { data: unknown }) => void) => {
+        hostListeners.push(fn);
+      },
+      removeEventListener: vi.fn(),
+    };
+    const originalWindow = globalThis.window;
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: {
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        chrome: { webview: host },
+      },
+    });
+
+    try {
+      // Simulate Chromium reporting swapped controller axes on slot 0/1 while UWP native bridge reports clean pads
+      const mockEngine = {
+        input: {
+          keyboard: { isHeld: () => false },
+          gamepads: {
+            at: (idx: number) => ({
+              isConnected: idx === 0 || idx === 1,
+              isButtonHeld: (button: Buttons) => idx === 0 && button === Buttons.Face1,
+              getButton: () => 0,
+              getAxes: (axis: number) => (axis === 0 ? (idx === 0 ? 1 : -1) : 0),
+            }),
+          },
+        },
+      } as unknown as Engine;
+
+      const input = new ExcaliburInput(mockEngine, DEFAULT_DEADZONE);
+      const pad0Buttons = Array.from({ length: 16 }, () => ({ pressed: false }));
+      const pad1Buttons = Array.from({ length: 16 }, (_, idx) => ({ pressed: idx === 0 }));
+
+      for (const listener of hostListeners) {
+        listener({
+          data: {
+            type: "gamepad-state",
+            gamepads: [
+              { connected: true, mapping: "standard", axes: [-0.9, 0, 0, 0], buttons: pad0Buttons },
+              { connected: true, mapping: "standard", axes: [0.9, 0, 0, 0], buttons: pad1Buttons },
+            ],
+          },
+        });
+      }
+
+      input.poll();
+      const ch0 = input.getChannelSnapshot({ kind: "gamepad", index: 0 });
+      const ch1 = input.getChannelSnapshot({ kind: "gamepad", index: 1 });
+
+      // Channel 0 gets ONLY native pad 0 (moveX < 0, A not pressed) — Chromium's swapped pad 0 is ignored!
+      expect(ch0.moveX).toBeLessThan(-0.7);
+      expect(ch0.justPressed.confirm).toBe(false);
+      // Channel 1 gets ONLY native pad 1 (moveX > 0, A pressed)
+      expect(ch1.moveX).toBeGreaterThan(0.7);
+      expect(ch1.justPressed.confirm).toBe(true);
+
+      input.dispose();
+    } finally {
+      Object.defineProperty(globalThis, "window", {
+        configurable: true,
+        value: originalWindow,
+      });
+    }
+  });
+
   it("reuses snapshot object across polls and targets only the active standard gamepad for rumble", () => {
     const originalNavigator = globalThis.navigator;
     const playEffect0 = vi.fn(() => Promise.resolve());

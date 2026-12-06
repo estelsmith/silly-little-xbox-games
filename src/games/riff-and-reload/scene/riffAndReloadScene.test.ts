@@ -116,8 +116,8 @@ describe("RiffAndReloadScene, DebugHandle, and Overlays", () => {
     expect(debug.getState()?.["isLobby"]).toBe(true);
     expect(canvasStyle.cursor).toBe("default");
 
-    // Start Show from the Lobby via P1 confirm -> hides cursor and enters live gameplay
-    input.setJustPressed({ confirm: true });
+    // Start Show from the Lobby via Menu (pause) -> hides cursor and enters live gameplay
+    input.setJustPressed({ pause: true });
     scene.onPreUpdate(fakeEngine, 16);
     input.setJustPressed({});
     expect(debug.getState()?.["isLobby"]).toBe(false);
@@ -506,23 +506,36 @@ describe("RiffAndReloadScene, DebugHandle, and Overlays", () => {
     expect(debug.getState()?.["isLobby"]).toBe(true);
     expect(debug.getState()?.["playerCount"]).toBe(1);
 
-    // Controller 1 (unbound) presses A -> joins as P2!
+    // Controller 1 (unbound) presses A -> joins as P2 and stays in Lobby (never auto-starts)
     channels.set("gp:1", makeSnap({ confirm: true }));
     scene.onPreUpdate(fakeEngine, 16);
     expect(debug.getState()?.["playerCount"]).toBe(2);
     expect(debug.getState()?.["isLobby"]).toBe(true);
     expect(uiSounds.playConfirm).toHaveBeenCalledTimes(1);
 
-    // P2 presses B -> leaves slot cleanly
-    channels.set("gp:1", makeSnap({ cancel: true }));
+    // P2 presses A again -> toggles out cleanly
+    channels.set("gp:1", makeSnap({ confirm: true }));
     scene.onPreUpdate(fakeEngine, 16);
     expect(debug.getState()?.["playerCount"]).toBe(1);
+    expect(debug.getState()?.["isLobby"]).toBe(true);
     expect(uiSounds.playBack).toHaveBeenCalledTimes(1);
 
-    // P2 rejoins with A, then P1 presses Start (pause) to begin 2P show
+    // P1 can also toggle out with A and rejoin with A
+    channels.set("gp:1", makeSnap());
+    channels.set("gp:0", makeSnap({ confirm: true }));
+    scene.onPreUpdate(fakeEngine, 16);
+    expect(debug.getState()?.["isLobby"]).toBe(true);
+    expect(uiSounds.playBack).toHaveBeenCalledTimes(2);
+    channels.set("gp:0", makeSnap({ confirm: true }));
+    scene.onPreUpdate(fakeEngine, 16);
+    expect(uiSounds.playConfirm).toHaveBeenCalledTimes(2);
+
+    // P2 rejoins with A, then P1 presses Menu (pause) to begin 2P show
+    channels.set("gp:0", makeSnap());
     channels.set("gp:1", makeSnap({ confirm: true }));
     scene.onPreUpdate(fakeEngine, 16);
     expect(debug.getState()?.["playerCount"]).toBe(2);
+    expect(debug.getState()?.["isLobby"]).toBe(true);
 
     channels.set("gp:1", makeSnap());
     channels.set("gp:0", makeSnap({ pause: true }));

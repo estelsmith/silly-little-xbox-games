@@ -727,51 +727,56 @@ export class ExcaliburInput implements InputReader {
       }
     };
 
-    let browserPads: (globalThis.Gamepad | null)[] | null = null;
-    if (typeof navigator !== "undefined" && typeof navigator.getGamepads === "function") {
-      try {
-        browserPads = navigator.getGamepads();
-      } catch {
-        browserPads = null;
+    // When hosted inside the Xbox UWP WebView2 app, Windows.Gaming.Input (`nativeGamepads`)
+    // is the sole authoritative controller source. Skipping `engine.input.gamepads` prevents
+    // Chromium's XInput ordering from merging/cross-wiring with WinRT's Gamepad.Gamepads order.
+    if (this.hostBridge) {
+      const nativeCount = Math.min(this.nativeGamepads.length, MAX_GAMEPAD_SLOTS);
+      for (let i = 0; i < nativeCount; i += 1) {
+        const nativePad = this.nativeGamepads[i];
+        if (!nativePad?.connected) {
+          continue;
+        }
+        if (
+          writeGamepadToInput(nativePad, this.deadzone, this.scratchPadActions, this.scratchPadAxes)
+        ) {
+          hasConnectedGamepad = true;
+          mergeScratchPad(i);
+        }
       }
-    }
+    } else {
+      let browserPads: (globalThis.Gamepad | null)[] | null = null;
+      if (typeof navigator !== "undefined" && typeof navigator.getGamepads === "function") {
+        try {
+          browserPads = navigator.getGamepads();
+        } catch {
+          browserPads = null;
+        }
+      }
 
-    const gamepads = this.engine.input.gamepads;
-    for (let i = 0; i < MAX_GAMEPAD_SLOTS; i += 1) {
-      const pad = gamepads.at(i);
-      if (!pad.isConnected) {
-        continue;
-      }
-      const rawBrowserPad = browserPads?.[i];
-      const mapping = rawBrowserPad ? rawBrowserPad.mapping : "standard";
-      if (mapping !== "standard") {
-        continue;
-      }
-      fillExcaliburGamepadLike(pad, mapping, this.excaliburPadBuffer);
-      if (
-        writeGamepadToInput(
-          this.excaliburPadBuffer,
-          this.deadzone,
-          this.scratchPadActions,
-          this.scratchPadAxes,
-        )
-      ) {
-        hasConnectedGamepad = true;
-        mergeScratchPad(i);
-      }
-    }
-
-    const nativeCount = Math.min(this.nativeGamepads.length, MAX_GAMEPAD_SLOTS);
-    for (let i = 0; i < nativeCount; i += 1) {
-      const nativePad = this.nativeGamepads[i];
-      if (!nativePad?.connected) {
-        continue;
-      }
-      if (
-        writeGamepadToInput(nativePad, this.deadzone, this.scratchPadActions, this.scratchPadAxes)
-      ) {
-        hasConnectedGamepad = true;
-        mergeScratchPad(i);
+      const gamepads = this.engine.input.gamepads;
+      for (let i = 0; i < MAX_GAMEPAD_SLOTS; i += 1) {
+        const pad = gamepads.at(i);
+        if (!pad.isConnected) {
+          continue;
+        }
+        const rawBrowserPad = browserPads?.[i];
+        const mapping = rawBrowserPad ? rawBrowserPad.mapping : "standard";
+        if (mapping !== "standard") {
+          continue;
+        }
+        fillExcaliburGamepadLike(pad, mapping, this.excaliburPadBuffer);
+        if (
+          writeGamepadToInput(
+            this.excaliburPadBuffer,
+            this.deadzone,
+            this.scratchPadActions,
+            this.scratchPadAxes,
+          )
+        ) {
+          hasConnectedGamepad = true;
+          mergeScratchPad(i);
+        }
       }
     }
 

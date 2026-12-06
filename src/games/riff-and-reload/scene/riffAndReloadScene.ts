@@ -61,6 +61,13 @@ import { RiffEntityPools } from "./entityPools.ts";
 import { ArenaHud, type HudCoopSyncData } from "./hud.ts";
 import { freezeActors, unfreezeActors, type SavedMotion } from "./pauseFreeze.ts";
 
+function bindingsEqual(a: InputBinding | null, b: InputBinding | null): boolean {
+  if (!a || !b || a.kind !== b.kind) {
+    return false;
+  }
+  return a.kind === "keyboard-mouse" || (b.kind === "gamepad" && a.index === b.index);
+}
+
 export class RiffAndReloadScene extends Scene {
   private readonly state = new MatchState();
   private readonly audio: MetalAudioEngine;
@@ -81,6 +88,7 @@ export class RiffAndReloadScene extends Scene {
   private isMotionFrozen = false;
   private wasGameOverHandled = false;
   private wasGamepadConnected = false;
+  private suppressInitialLobbyConfirm = false;
   private isActive = false;
   private initialized = false;
 
@@ -394,15 +402,22 @@ export class RiffAndReloadScene extends Scene {
     return grenade;
   }
 
-  private pickFallbackP2Binding(): InputBinding {
-    const p1 = this.state.playerBindings[0];
+  private pickFallbackBindingExcluding(other: InputBinding | null): InputBinding {
     const connected = this.context.input.getConnectedGamepadIndices?.() ?? [];
     for (const idx of connected) {
-      if (p1.kind !== "gamepad" || p1.index !== idx) {
+      if (other?.kind !== "gamepad" || other.index !== idx) {
         return { kind: "gamepad", index: idx };
       }
     }
-    return { kind: "gamepad", index: p1.kind === "gamepad" && p1.index === 0 ? 1 : 0 };
+    return { kind: "gamepad", index: other?.kind === "gamepad" && other.index === 0 ? 1 : 0 };
+  }
+
+  private pickFallbackP2Binding(): InputBinding {
+    return this.pickFallbackBindingExcluding(this.state.playerBindings[0]);
+  }
+
+  private syncPlayerCountFromBindings(): void {
+    this.state.playerCount = this.state.joinedPlayerCount === 2 ? 2 : 1;
   }
 
   private spawnPlayer2Entity(x: number, y: number, binding: InputBinding): void {
@@ -435,12 +450,14 @@ export class RiffAndReloadScene extends Scene {
 
   private setCoopEnabled(enabled: boolean, explicitP2Binding?: InputBinding): void {
     if (enabled) {
+      const p1Binding = this.state.playerBindings[0] ?? { kind: "keyboard-mouse" as const };
+      this.state.playerBindings[0] = p1Binding;
       const binding =
         explicitP2Binding ?? this.state.playerBindings[1] ?? this.pickFallbackP2Binding();
       this.state.playerBindings[1] = binding;
       this.state.playerCount = 2;
       if (this.player) {
-        this.player.get(PlayerComponent).binding = this.state.playerBindings[0];
+        this.player.get(PlayerComponent).binding = p1Binding;
       }
       if (!this.state.isLobby && !this.player2) {
         const px = this.player
@@ -457,13 +474,20 @@ export class RiffAndReloadScene extends Scene {
   }
 
   private startFromLobby(): void {
-    if (!this.state.isLobby) {
+    if (!this.state.isLobby || this.state.joinedPlayerCount === 0) {
       return;
     }
+    // If P1 dropped out and only P2 stayed ready, promote P2 into P1 for a clean 1P start
+    if (this.state.playerBindings[0] === null && this.state.playerBindings[1] !== null) {
+      this.state.playerBindings = [this.state.playerBindings[1], null];
+    }
+    const p1Binding: InputBinding = this.state.playerBindings[0] ?? { kind: "keyboard-mouse" };
+    this.state.playerBindings[0] = p1Binding;
+    this.state.playerCount = this.state.playerBindings[1] !== null ? 2 : 1;
+
     this.state.isLobby = false;
     this.state.inputConsumedThisFrame = true;
 
-    const p1Binding = this.state.playerBindings[0];
     if (this.player) {
       this.player.get(PlayerComponent).binding = p1Binding;
       this.player.get(WeaponComponent).fireCooldownSec = 0.2;
@@ -744,10 +768,7 @@ export class RiffAndReloadScene extends Scene {
 
     this.hud = new ArenaHud(this, {
       onPrimaryAction: () => {
-        if (this.state.isLobby) {
-          this.context.uiSounds?.playConfirm();
-          this.startFromLobby();
-        } else if (this.state.isGameOver) {
+        if (this.state.isGameOver) {
           this.context.uiSounds?.playConfirm();
           this.resetMatch({ enterLobby: false, preserveCoop: true });
           this.syncAudioPlayback();
@@ -790,15 +811,6 @@ export class RiffAndReloadScene extends Scene {
       },
       onHoverOverlayButton: (idx) => {
         if (
-          this.state.isLobby &&
-          (idx === 0 || idx === 1) &&
-          idx !== this.state.lobbySelectedButtonIndex
-        ) {
-          this.state.lobbySelectedButtonIndex = idx;
-          this.context.uiSounds?.playMove();
-          return;
-        }
-        if (
           (this.state.isPaused || this.state.isGameOver) &&
           (idx === 0 || idx === 1) &&
           idx !== this.state.selectedOverlayButtonIndex
@@ -807,16 +819,29 @@ export class RiffAndReloadScene extends Scene {
           this.context.uiSounds?.playMove();
         }
       },
-      onToggleLobbyP2: () => {
+      onToggleLobbySlot: (slot) => {
         if (!this.state.isLobby) {
           return;
         }
-        const joining = this.state.playerCount === 1;
-        this.setCoopEnabled(joining);
-        if (joining) {
-          this.context.uiSounds?.playConfirm();
-        } else {
+        if (this.state.playerBindings[slot] !== null) {
+          this.state.playerBindings[slot] = null;
+          this.syncPlayerCountFromBindings();
           this.context.uiSounds?.playBack();
+        } else {
+          const otherSlot: PlayerSlot = slot === 0 ? 1 : 0;
+          const otherBinding = this.state.playerBindings[otherSlot];
+          this.state.playerBindings[slot] =
+            slot === 0 && otherBinding?.kind !== "keyboard-mouse"
+              ? { kind: "keyboard-mouse" }
+              : this.pickFallbackBindingExcluding(otherBinding);
+          this.syncPlayerCountFromBindings();
+          this.context.uiSounds?.playConfirm();
+        }
+      },
+      onStartFromLobby: () => {
+        if (this.state.isLobby && this.state.joinedPlayerCount >= 1) {
+          this.context.uiSounds?.playConfirm();
+          this.startFromLobby();
         }
       },
     });
@@ -864,7 +889,9 @@ export class RiffAndReloadScene extends Scene {
       this.state.playerBindings = [lastBinding, null];
       this.state.playerCount = 1;
       this.state.isLobby = true;
-      this.state.lobbySelectedButtonIndex = 0;
+      this.suppressInitialLobbyConfirm = this.context.input.getSnapshot().justPressed.confirm;
+    } else {
+      this.suppressInitialLobbyConfirm = false;
     }
 
     this.hud?.reset();
@@ -886,9 +913,10 @@ export class RiffAndReloadScene extends Scene {
     }
 
     const isCoopMatch = !enterLobby && this.state.playerCount === 2;
+    const p1Binding: InputBinding = this.state.playerBindings[0] ?? { kind: "keyboard-mouse" };
     this.player = createPlayerEntity({
       slot: 0,
-      binding: this.state.playerBindings[0],
+      binding: p1Binding,
       x: isCoopMatch ? ARENA_WIDTH / 2 - 56 : ARENA_WIDTH / 2,
       y: ARENA_HEIGHT / 2,
     });
@@ -907,71 +935,97 @@ export class RiffAndReloadScene extends Scene {
     this.syncCanvasCursor();
   }
 
+  private toggleLobbyDevice(binding: InputBinding): void {
+    const slot0 = this.state.playerBindings[0];
+    const slot1 = this.state.playerBindings[1];
+
+    if (bindingsEqual(slot0, binding)) {
+      this.state.playerBindings[0] = null;
+      this.syncPlayerCountFromBindings();
+      this.context.uiSounds?.playBack();
+      return;
+    }
+    if (bindingsEqual(slot1, binding)) {
+      this.state.playerBindings[1] = null;
+      this.syncPlayerCountFromBindings();
+      this.context.uiSounds?.playBack();
+      return;
+    }
+    if (slot0 === null) {
+      this.state.playerBindings[0] = binding;
+      this.syncPlayerCountFromBindings();
+      this.context.uiSounds?.playConfirm();
+    } else if (slot1 === null) {
+      this.state.playerBindings[1] = binding;
+      this.syncPlayerCountFromBindings();
+      this.context.uiSounds?.playConfirm();
+    }
+  }
+
   private handleLobbyInput(): void {
     const input = this.context.input;
-    const p1Binding = this.state.playerBindings[0];
-    let p2ChangedThisFrame = false;
+    const combinedSnap = input.getSnapshot();
+    const skipConfirmThisFrame = this.suppressInitialLobbyConfirm;
+    this.suppressInitialLobbyConfirm = false;
 
-    // 1. Check any unbound connected gamepad pressing A (confirm) to join as P2
-    if (
-      this.state.playerCount === 1 &&
-      input.getConnectedGamepadIndices &&
-      input.getChannelSnapshot
-    ) {
-      const connectedIndices = input.getConnectedGamepadIndices();
-      for (const padIndex of connectedIndices) {
-        if (p1Binding.kind === "gamepad" && p1Binding.index === padIndex) {
-          continue;
-        }
-        const padSnap = input.getChannelSnapshot({ kind: "gamepad", index: padIndex });
-        if (padSnap.justPressed.confirm) {
-          this.setCoopEnabled(true, { kind: "gamepad", index: padIndex });
+    // Fallback path for minimal single-channel mock InputReaders in tests
+    if (!input.getChannelSnapshot) {
+      if (combinedSnap.justPressed.pause) {
+        if (this.state.joinedPlayerCount >= 1) {
           this.context.uiSounds?.playConfirm();
-          p2ChangedThisFrame = true;
-          break;
+          this.startFromLobby();
+        } else {
+          this.context.returnToLauncher();
         }
+      } else if (!skipConfirmThisFrame && combinedSnap.justPressed.confirm) {
+        const defaultBinding = this.state.playerBindings[0] ?? { kind: "keyboard-mouse" as const };
+        this.toggleLobbyDevice(defaultBinding);
+      } else if (combinedSnap.justPressed.cancel) {
+        this.context.returnToLauncher();
       }
-    } else if (
-      this.state.playerCount === 2 &&
-      this.state.playerBindings[1] &&
-      input.getChannelSnapshot
-    ) {
-      // P2 can press B to leave or Start/Menu to launch the show
-      const p2Snap = input.getChannelSnapshot(this.state.playerBindings[1]);
-      if (p2Snap.justPressed.cancel) {
-        this.setCoopEnabled(false);
-        this.context.uiSounds?.playBack();
-        p2ChangedThisFrame = true;
-      } else if (p2Snap.justPressed.pause) {
-        this.context.uiSounds?.playConfirm();
-        this.startFromLobby();
-        return;
-      }
-    }
-
-    if (p2ChangedThisFrame) {
       return;
     }
 
-    // 2. P1 navigates Start Show / Launcher, starts with A/Enter/Start, or returns with B
-    const p1Snap = input.getChannelSnapshot
-      ? input.getChannelSnapshot(p1Binding)
-      : input.getSnapshot();
-    if (p1Snap.justPressed.left || p1Snap.justPressed.right) {
-      this.state.lobbySelectedButtonIndex = this.state.lobbySelectedButtonIndex === 0 ? 1 : 0;
-      this.context.uiSounds?.playMove();
-    } else if (p1Snap.justPressed.pause) {
-      this.context.uiSounds?.playConfirm();
-      this.startFromLobby();
-    } else if (p1Snap.justPressed.confirm) {
-      if (this.state.lobbySelectedButtonIndex === 1) {
-        this.context.returnToLauncher();
-      } else {
-        this.context.uiSounds?.playConfirm();
-        this.startFromLobby();
+    const candidates: InputBinding[] = [];
+    const connectedIndices = input.getConnectedGamepadIndices?.() ?? [];
+    for (const padIndex of connectedIndices) {
+      candidates.push({ kind: "gamepad", index: padIndex });
+    }
+    candidates.push({ kind: "keyboard-mouse" });
+
+    // 1. Menu / Start on any joined device launches the round immediately
+    if (this.state.joinedPlayerCount >= 1) {
+      for (const slotBinding of this.state.playerBindings) {
+        if (!slotBinding) continue;
+        const snap = input.getChannelSnapshot(slotBinding);
+        if (snap.justPressed.pause) {
+          this.context.uiSounds?.playConfirm();
+          this.startFromLobby();
+          return;
+        }
       }
-    } else if (p1Snap.justPressed.cancel) {
-      this.context.returnToLauncher();
+    }
+
+    // 2. A (confirm) on any device toggles that device between READY and dropped out (never starts game)
+    if (!skipConfirmThisFrame) {
+      for (const binding of candidates) {
+        const snap = input.getChannelSnapshot(binding);
+        if (snap.justPressed.confirm) {
+          this.toggleLobbyDevice(binding);
+        }
+      }
+    }
+
+    // 3. B (cancel) returns to the Launcher (ignoring Escape when pause already handled above)
+    for (const binding of candidates) {
+      const snap = input.getChannelSnapshot(binding);
+      if (
+        snap.justPressed.cancel &&
+        (!snap.justPressed.pause || this.state.joinedPlayerCount === 0)
+      ) {
+        this.context.returnToLauncher();
+        return;
+      }
     }
   }
 
@@ -988,8 +1042,9 @@ export class RiffAndReloadScene extends Scene {
 
     if (this.state.playerCount === 2 && input.getChannelSnapshot) {
       // Player 1 independent row navigation & lock-in
-      if (!this.state.perkLockedByPlayer[0] && this.state.perkChoices.length > 0) {
-        const p1Snap = input.getChannelSnapshot(this.state.playerBindings[0]);
+      const p1Binding = this.state.playerBindings[0];
+      if (!this.state.perkLockedByPlayer[0] && this.state.perkChoices.length > 0 && p1Binding) {
+        const p1Snap = input.getChannelSnapshot(p1Binding);
         const count = this.state.perkChoices.length;
         if (canNavigate && p1Snap.justPressed.left) {
           const next = (this.state.selectedPerkIndex + count - 1) % count;

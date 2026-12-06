@@ -38,8 +38,8 @@ test.describe("Riff & Reload Visual Regression", () => {
     await waitForAnimationFrames(page, 3);
     await expect(page).toHaveScreenshot("00-riff-lobby.png");
 
-    // Confirm "Start Show" to enter live 1P gameplay
-    await pressKeyHeld(page, "Enter");
+    // Press Menu / Escape to start live 1P gameplay from the Lobby
+    await pressKeyHeld(page, "Escape");
     await page.waitForFunction(
       () => window.__GAME_DEBUG__?.getState()?.isLobby === false,
       undefined,

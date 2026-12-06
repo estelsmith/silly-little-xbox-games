@@ -124,8 +124,7 @@ export class MatchState {
   activeMutator: WaveMutatorDefinition | null = null;
   isLobby = false;
   playerCount: 1 | 2 = 1;
-  playerBindings: [InputBinding, InputBinding | null] = [{ kind: "keyboard-mouse" }, null];
-  lobbySelectedButtonIndex = 0;
+  playerBindings: [InputBinding | null, InputBinding | null] = [{ kind: "keyboard-mouse" }, null];
   isPaused = false;
   isGameOver = false;
   isSimFrozen = false;
@@ -172,6 +171,11 @@ export class MatchState {
       this.isChoosingPerk ||
       this.hitstopTimerSec > 0
     );
+  }
+
+  get joinedPlayerCount(): 0 | 1 | 2 {
+    const count = (this.playerBindings[0] ? 1 : 0) + (this.playerBindings[1] ? 1 : 0);
+    return count as 0 | 1 | 2;
   }
 
   get isOverdrive(): boolean {
@@ -367,7 +371,6 @@ export class MatchState {
     this.bossEnraged = false;
     this.activeMutator = null;
     this.isLobby = false;
-    this.lobbySelectedButtonIndex = 0;
     if (options?.preserveCoop !== true) {
       this.playerCount = 1;
       this.playerBindings = [{ kind: "keyboard-mouse" }, null];
