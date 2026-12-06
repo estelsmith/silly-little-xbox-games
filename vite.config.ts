@@ -1,17 +1,85 @@
-import { defineConfig } from "vite";
+import { defineConfig, loadEnv } from "vite";
 
-export default defineConfig({
-  base: "./",
-  server: {
-    port: 5180,
-    open: true,
-  },
-  preview: {
-    port: 4180,
-  },
-  build: {
-    outDir: "dist",
-    assetsDir: "assets",
-    sourcemap: false,
-  },
+interface ChildProcessModule {
+  readonly execSync?: (
+    command: string,
+    options: { readonly encoding: "utf8"; readonly stdio: readonly ["ignore", "pipe", "ignore"] },
+  ) => string;
+}
+
+interface NodeProcessLike {
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly getBuiltinModule?: (id: string) => unknown;
+}
+
+function getNodeProcess(): NodeProcessLike | undefined {
+  return (globalThis as { readonly process?: NodeProcessLike }).process;
+}
+
+function resolveBuildHash(env: Readonly<Record<string, string | undefined>>): string {
+  const override = env["VITE_BUILD_HASH"]?.trim();
+  if (override) {
+    return override;
+  }
+  const ciSha = env["GITHUB_SHA"]?.trim();
+  if (ciSha && ciSha.length >= 7) {
+    return ciSha.slice(0, 7);
+  }
+  try {
+    const cp = getNodeProcess()?.getBuiltinModule?.("node:child_process") as
+      ChildProcessModule | undefined;
+    const hash = cp
+      ?.execSync?.("git rev-parse --short HEAD", {
+        encoding: "utf8",
+        stdio: ["ignore", "pipe", "ignore"],
+      })
+      .trim();
+    if (hash) {
+      return hash;
+    }
+  } catch {
+    // Fallback when git metadata is unavailable
+  }
+  return "dev";
+}
+
+function resolveBuildTime(env: Readonly<Record<string, string | undefined>>): {
+  readonly isoUtc: string;
+  readonly useUtc: boolean;
+} {
+  const override = env["VITE_BUILD_TIME"]?.trim();
+  if (override) {
+    return { isoUtc: override, useUtc: true };
+  }
+  return { isoUtc: new Date().toISOString(), useUtc: false };
+}
+
+export default defineConfig(({ mode }) => {
+  const env: Readonly<Record<string, string | undefined>> = {
+    ...loadEnv(mode, ".", ""),
+    ...getNodeProcess()?.env,
+  };
+  const buildHash = resolveBuildHash(env);
+  const buildTime = resolveBuildTime(env);
+
+  return {
+    base: "./",
+    define: {
+      __BUILD_HASH__: JSON.stringify(buildHash),
+      __BUILD_TIME_UTC__: JSON.stringify(buildTime.isoUtc),
+      __BUILD_TIME_USE_UTC__: JSON.stringify(buildTime.useUtc),
+    },
+    server: {
+      port: 5180,
+      open: true,
+    },
+    preview: {
+      port: 4180,
+    },
+    build: {
+      outDir: "dist",
+      assetsDir: "assets",
+      sourcemap: false,
+    },
+  };
 });

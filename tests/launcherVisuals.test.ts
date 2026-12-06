@@ -1,4 +1,5 @@
 import {
+  Canvas,
   EventEmitter,
   Rectangle,
   Scene,
@@ -25,6 +26,12 @@ import {
   XboxLoader,
 } from "../src/launcher/xboxLoader.ts";
 import { UiSoundPlayer } from "../src/shared/audio.ts";
+import {
+  formatBuildStampLines,
+  formatBuildTimestamp,
+  getWebBuildInfo,
+} from "../src/shared/buildInfo.ts";
+import type { HostBuildInfo } from "../src/shared/hostBridge.ts";
 import {
   createEmptyActionMap,
   type InputAction,
@@ -331,5 +338,92 @@ describe("LauncherScene navigation & selection", () => {
 
     expect(onBeforeLaunch).toHaveBeenCalledOnce();
     expect(goToScene).toHaveBeenCalledWith("game-beta");
+  });
+
+  it("formats web and UWP build stamps and updates the launcher watermark when host-info arrives", () => {
+    expect(formatBuildTimestamp("2026-12-06T11:33:00Z", true)).toBe("2026-12-06 11:33am");
+    expect(formatBuildTimestamp("2026-12-06T00:05:00Z", true)).toBe("2026-12-06 12:05am");
+    expect(formatBuildTimestamp("2026-12-06T12:00:00Z", true)).toBe("2026-12-06 12:00pm");
+    expect(formatBuildTimestamp("2026-12-06T23:45:00Z", true)).toBe("2026-12-06 11:45pm");
+    expect(formatBuildTimestamp("not-a-date", true)).toBe("");
+    expect(formatBuildTimestamp("", true)).toBe("");
+
+    const defaultInfo = getWebBuildInfo();
+    expect(defaultInfo.gitHash.length).toBeGreaterThan(0);
+
+    const webOnly = formatBuildStampLines({
+      gitHash: "a1b2c3d",
+      buildTimeUtc: "2026-12-06T11:33:00Z",
+      useUtc: true,
+    });
+    expect(webOnly).toEqual(["a1b2c3d · 2026-12-06 11:33am"]);
+
+    const withHost = formatBuildStampLines(
+      {
+        gitHash: "e4f5g6h",
+        buildTimeUtc: "2026-12-06T11:45:00Z",
+        useUtc: true,
+      },
+      {
+        version: "1.0.1",
+        gitHash: "a1b2c3d",
+        buildTimeUtc: "2026-12-06T11:33:00Z",
+      },
+    );
+    expect(withHost).toEqual([
+      "web  e4f5g6h · 2026-12-06 11:45am",
+      "uwp  v1.0.1 · a1b2c3d · 2026-12-06 11:33am",
+    ]);
+
+    // LauncherScene renders bottom-right stamp actor and re-flags dirty when host info arrives
+    const input = createControllableInput();
+    const sounds = new UiSoundPlayer(() => null);
+    let currentHost: HostBuildInfo | null = null;
+    const previewImages = new Map<string, ImageSource>(
+      testGames.map((game) => [
+        game.id,
+        {
+          isLoaded: true,
+          toSprite: () => new Rectangle({ width: 320, height: 180 }),
+        } as unknown as ImageSource,
+      ]),
+    );
+    const launcher = new LauncherScene(
+      testGames,
+      input.reader,
+      previewImages,
+      sounds,
+      undefined,
+      undefined,
+      () => currentHost,
+      { gitHash: "e4f5g6h", buildTimeUtc: "2026-12-06T11:45:00Z", useUtc: true },
+    );
+    const { engine } = createFakeEngine();
+    launcher.onInitialize(engine);
+    launcher.onActivate();
+
+    const stampActor = launcher.actors.find((a) => a.name === "launcher-build-info");
+    expect(stampActor).toBeDefined();
+    expect(stampActor?.pos.x ?? 0).toBeGreaterThan(800);
+    expect(stampActor?.pos.y ?? 0).toBeGreaterThan(650);
+
+    const canvas = stampActor?.graphics.current;
+    expect(canvas).toBeInstanceOf(Canvas);
+    if (canvas instanceof Canvas) {
+      canvas.flagDirty();
+      canvas.rasterize();
+      const dirtySpy = vi.spyOn(canvas, "flagDirty");
+      launcher.onPreUpdate(engine);
+      expect(dirtySpy).not.toHaveBeenCalled();
+
+      currentHost = {
+        version: "1.0.1",
+        gitHash: "a1b2c3d",
+        buildTimeUtc: "2026-12-06T11:33:00Z",
+      };
+      launcher.onPreUpdate(engine);
+      expect(dirtySpy).toHaveBeenCalledOnce();
+      canvas.rasterize();
+    }
   });
 });

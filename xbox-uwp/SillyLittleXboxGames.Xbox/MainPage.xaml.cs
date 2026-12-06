@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Globalization;
 using Microsoft.Web.WebView2.Core;
 using Windows.ApplicationModel;
 using Windows.Data.Json;
@@ -17,6 +19,7 @@ namespace SillyLittleXboxGames.Xbox
 
         private readonly NativeGamepadBridge _gamepadBridge = new NativeGamepadBridge();
         private readonly DispatcherTimer _hostReadyFallbackTimer = new DispatcherTimer();
+        private readonly string _appVersion;
         private bool _coreInitialized;
         private bool _isInitializing;
         private bool _isGameActive;
@@ -29,6 +32,10 @@ namespace SillyLittleXboxGames.Xbox
                 "--autoplay-policy=no-user-gesture-required");
 
             this.InitializeComponent();
+            _appVersion = GetAppVersionString();
+            string buildStamp = FormatBuildInfoDisplay(_appVersion, BuildInfo.GitHash, BuildInfo.BuildTimeUtc);
+            LoadingBuildInfoText.Text = buildStamp;
+            ErrorBuildInfoText.Text = buildStamp;
             _hostReadyFallbackTimer.Interval = TimeSpan.FromSeconds(2.5);
             _hostReadyFallbackTimer.Tick += OnHostReadyFallbackTick;
             this.Loaded += OnPageLoaded;
@@ -129,6 +136,91 @@ namespace SillyLittleXboxGames.Xbox
             LoadingOverlay.Visibility = Visibility.Collapsed;
             _isGameActive = true;
             _gamepadBridge.ResetLastSent();
+            PostHostInfo();
+        }
+
+        private void PostHostInfo()
+        {
+            if (!_coreInitialized || GameWebView.CoreWebView2 == null)
+            {
+                return;
+            }
+
+            try
+            {
+                JsonObject info = new JsonObject();
+                info["type"] = JsonValue.CreateStringValue("host-info");
+                if (!string.IsNullOrEmpty(_appVersion))
+                {
+                    info["version"] = JsonValue.CreateStringValue(_appVersion);
+                }
+                if (!string.IsNullOrEmpty(BuildInfo.GitHash))
+                {
+                    info["gitHash"] = JsonValue.CreateStringValue(BuildInfo.GitHash);
+                }
+                if (!string.IsNullOrEmpty(BuildInfo.BuildTimeUtc))
+                {
+                    info["buildTimeUtc"] = JsonValue.CreateStringValue(BuildInfo.BuildTimeUtc);
+                }
+                GameWebView.CoreWebView2.PostWebMessageAsJson(info.Stringify());
+            }
+            catch
+            {
+                // Ignore transient postMessage failures during navigation/teardown.
+            }
+        }
+
+        private static string GetAppVersionString()
+        {
+            try
+            {
+                PackageVersion v = Package.Current.Id.Version;
+                return string.Format(
+                    CultureInfo.InvariantCulture,
+                    "{0}.{1}.{2}",
+                    v.Major,
+                    v.Minor,
+                    v.Build);
+            }
+            catch
+            {
+                return string.Empty;
+            }
+        }
+
+        private static string FormatBuildInfoDisplay(string version, string gitHash, string buildTimeUtc)
+        {
+            List<string> parts = new List<string>(3);
+            if (!string.IsNullOrEmpty(version))
+            {
+                parts.Add("v" + version);
+            }
+            if (!string.IsNullOrEmpty(gitHash))
+            {
+                parts.Add(gitHash);
+            }
+
+            DateTime parsedUtc;
+            if (!string.IsNullOrEmpty(buildTimeUtc) &&
+                DateTime.TryParse(
+                    buildTimeUtc,
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal,
+                    out parsedUtc))
+            {
+                parts.Add(
+                    parsedUtc
+                        .ToLocalTime()
+                        .ToString("yyyy-MM-dd h:mmtt", CultureInfo.InvariantCulture)
+                        .ToLowerInvariant());
+            }
+
+            if (parts.Count == 0)
+            {
+                return string.Empty;
+            }
+
+            return "uwp " + string.Join(" · ", parts);
         }
 
         private void OnApplicationSuspending(object sender, SuspendingEventArgs e)

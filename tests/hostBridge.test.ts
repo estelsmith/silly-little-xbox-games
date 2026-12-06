@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   getWebView2Host,
   isXboxHostApp,
+  parseHostInfoMessage,
   parseNativeGamepadMessage,
   postHostReady,
   postHostRumble,
@@ -126,5 +127,32 @@ describe("postHostReady & postHostRumble", () => {
       postHostReady(throwingHost);
       postHostRumble(throwingHost, { durationMs: 100, weakMagnitude: 0.5 });
     }).not.toThrow();
+  });
+});
+
+describe("parseHostInfoMessage", () => {
+  it("parses object and JSON-string host-info messages and rejects malformed ones", () => {
+    const payload = {
+      type: "host-info",
+      version: "1.0.2",
+      gitHash: "a1b2c3d",
+      buildTimeUtc: "2026-12-06T16:33:00Z",
+    };
+
+    expect(parseHostInfoMessage(payload)).toEqual({
+      version: "1.0.2",
+      gitHash: "a1b2c3d",
+      buildTimeUtc: "2026-12-06T16:33:00Z",
+    });
+    expect(parseHostInfoMessage(JSON.stringify(payload))).toEqual({
+      version: "1.0.2",
+      gitHash: "a1b2c3d",
+      buildTimeUtc: "2026-12-06T16:33:00Z",
+    });
+
+    expect(parseHostInfoMessage(null)).toBeNull();
+    expect(parseHostInfoMessage("{bad")).toBeNull();
+    expect(parseHostInfoMessage({ type: "other", version: "1.0.0" })).toBeNull();
+    expect(parseHostInfoMessage({ type: "host-info", version: "   " })).toBeNull();
   });
 });

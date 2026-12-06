@@ -8,6 +8,8 @@ import {
   type Engine,
 } from "excalibur";
 import { UiSoundPlayer } from "../shared/audio.ts";
+import { formatBuildStampLines, getWebBuildInfo, type WebBuildInfo } from "../shared/buildInfo.ts";
+import type { HostBuildInfo } from "../shared/hostBridge.ts";
 import type { InputReader } from "../shared/input.ts";
 import type { GameModule } from "../shared/types.ts";
 import {
@@ -35,6 +37,8 @@ const CARD_GLOW_PAD = 24;
 const STATUS_PILL_CANVAS_WIDTH = 276;
 const STATUS_PILL_HEIGHT = 42;
 const HEADER_HEIGHT = 112;
+const BUILD_STAMP_WIDTH = 460;
+const BUILD_STAMP_HEIGHT = 40;
 
 interface CardLayout {
   readonly width: number;
@@ -319,6 +323,10 @@ export class LauncherScene extends Scene {
   private keyboardPillGraphic: Canvas | null = null;
   private gamepadPillGraphic: Canvas | null = null;
   private indicatorGraphic: Canvas | null = null;
+  private buildStampGraphic: Canvas | null = null;
+  private buildStampLines: readonly string[] = [];
+  private lastBuildStampSignature = "";
+  private readonly webBuildInfo: WebBuildInfo;
   private lastGamepadConnected: boolean | null = null;
 
   constructor(
@@ -328,8 +336,11 @@ export class LauncherScene extends Scene {
     private readonly sounds: UiSoundPlayer,
     private readonly onBeforeLaunch?: () => void,
     private readonly onLaunchGame?: (game: GameModule, engine: Engine) => Promise<void> | void,
+    private readonly getHostBuildInfo?: () => HostBuildInfo | null,
+    webBuildInfo?: WebBuildInfo,
   ) {
     super();
+    this.webBuildInfo = webBuildInfo ?? getWebBuildInfo();
     validateGameRegistry(games);
   }
 
@@ -443,6 +454,47 @@ export class LauncherScene extends Scene {
       this.add(indicatorActor);
     }
 
+    // Subtle bottom-right build stamp (web commit/time, plus installed UWP build when hosted on Xbox)
+    this.buildStampLines = formatBuildStampLines(
+      this.webBuildInfo,
+      this.getHostBuildInfo?.() ?? null,
+    );
+    this.lastBuildStampSignature = this.buildStampLines.join("\n");
+    const buildStampGraphic = createCrispCanvas({
+      width: BUILD_STAMP_WIDTH,
+      height: BUILD_STAMP_HEIGHT,
+      cache: true,
+      draw: (ctx: CanvasRenderingContext2D) => {
+        if (this.buildStampLines.length === 0) {
+          return;
+        }
+        ctx.save();
+        ctx.font = `500 13px ${UI_FONT_FAMILY}`;
+        ctx.fillStyle = "rgba(154, 167, 189, 0.42)";
+        ctx.textAlign = "right";
+        ctx.textBaseline = "bottom";
+        const lineHeight = 17;
+        for (let i = 0; i < this.buildStampLines.length; i += 1) {
+          const line = this.buildStampLines[i];
+          if (!line) continue;
+          const offsetFromBottom = (this.buildStampLines.length - 1 - i) * lineHeight;
+          ctx.fillText(line, BUILD_STAMP_WIDTH - 2, BUILD_STAMP_HEIGHT - 2 - offsetFromBottom);
+        }
+        ctx.restore();
+      },
+    });
+    this.buildStampGraphic = buildStampGraphic;
+
+    const buildStampActor = new Actor({
+      name: "launcher-build-info",
+      pos: vec(width - 26 - BUILD_STAMP_WIDTH / 2, height - 16 - BUILD_STAMP_HEIGHT / 2),
+      width: BUILD_STAMP_WIDTH,
+      height: BUILD_STAMP_HEIGHT,
+      z: 2,
+    });
+    buildStampActor.graphics.use(buildStampGraphic);
+    this.add(buildStampActor);
+
     this.updateSelectionVisuals();
   }
 
@@ -540,8 +592,19 @@ export class LauncherScene extends Scene {
     }
   }
 
+  private syncBuildStamp(): void {
+    const nextLines = formatBuildStampLines(this.webBuildInfo, this.getHostBuildInfo?.() ?? null);
+    const nextSig = nextLines.join("\n");
+    if (nextSig !== this.lastBuildStampSignature) {
+      this.lastBuildStampSignature = nextSig;
+      this.buildStampLines = nextLines;
+      this.buildStampGraphic?.flagDirty();
+    }
+  }
+
   override onPreUpdate(engine: Engine): void {
     const snapshot = this.sharedInput.getSnapshot();
+    this.syncBuildStamp();
 
     if (
       this.statusPillActor &&

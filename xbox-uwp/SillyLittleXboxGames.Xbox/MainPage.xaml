@@ -41,6 +41,15 @@
                     Foreground="#9AA7BD"
                     HorizontalAlignment="Center" />
             </StackPanel>
+            <TextBlock
+                x:Name="LoadingBuildInfoText"
+                Text=""
+                FontSize="14"
+                Foreground="#9AA7BD"
+                Opacity="0.45"
+                HorizontalAlignment="Right"
+                VerticalAlignment="Bottom"
+                Margin="0,0,28,20" />
         </Grid>
 
         <!-- Controller-friendly offline / load error overlay -->
@@ -96,6 +105,15 @@
                         HorizontalAlignment="Center" />
                 </StackPanel>
             </Border>
+            <TextBlock
+                x:Name="ErrorBuildInfoText"
+                Text=""
+                FontSize="14"
+                Foreground="#9AA7BD"
+                Opacity="0.45"
+                HorizontalAlignment="Right"
+                VerticalAlignment="Bottom"
+                Margin="0,0,28,20" />
         </Grid>
     </Grid>
 </Page>

@@ -7,7 +7,13 @@ import { XboxLoader } from "./launcher/xboxLoader.ts";
 import { UiSoundPlayer } from "./shared/audio.ts";
 import { DebugRegistry, isDebugEnabled } from "./shared/debug.ts";
 import { DebugPanel } from "./shared/debugPanel.ts";
-import { getWebView2Host, postHostReady } from "./shared/hostBridge.ts";
+import {
+  getWebView2Host,
+  parseHostInfoMessage,
+  postHostReady,
+  type HostBuildInfo,
+  type WebView2MessageEvent,
+} from "./shared/hostBridge.ts";
 import { DEFAULT_DEADZONE, ExcaliburInput } from "./shared/input.ts";
 import type { GameContext, GameModule } from "./shared/types.ts";
 import { computeRenderPixelRatio } from "./shared/ui.ts";
@@ -148,9 +154,28 @@ async function launchGameModule(game: GameModule, targetEngine: Engine): Promise
   await targetEngine.goToScene(game.id);
 }
 
+let hostBuildInfo: HostBuildInfo | null = null;
+const initialHost = getWebView2Host();
+if (initialHost) {
+  initialHost.addEventListener("message", (event: WebView2MessageEvent) => {
+    const parsed = parseHostInfoMessage(event.data);
+    if (parsed) {
+      hostBuildInfo = parsed;
+    }
+  });
+}
+
 engine.addScene(
   LAUNCHER_SCENE_KEY,
-  new LauncherScene(games, input, previewImages, sounds, undefined, launchGameModule),
+  new LauncherScene(
+    games,
+    input,
+    previewImages,
+    sounds,
+    undefined,
+    launchGameModule,
+    () => hostBuildInfo,
+  ),
 );
 
 void engine.start(loader).then(() => {

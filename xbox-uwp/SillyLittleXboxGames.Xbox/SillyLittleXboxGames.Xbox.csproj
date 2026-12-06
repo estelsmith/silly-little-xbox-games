@@ -150,4 +150,46 @@
     <VisualStudioVersion>14.0</VisualStudioVersion>
   </PropertyGroup>
   <Import Project="$(MSBuildExtensionsPath)\Microsoft\WindowsXaml\v$(VisualStudioVersion)\Microsoft.Windows.UI.Xaml.CSharp.targets" />
+  <Target Name="GenerateBuildInfo" BeforeTargets="CoreCompile">
+    <PropertyGroup>
+      <_BuildGitHash Condition="'$(BuildGitHash)' != ''">$(BuildGitHash)</_BuildGitHash>
+      <_BuildGitHash Condition="'$(_BuildGitHash)' == '' and $([System.String]::Copy('$(GITHUB_SHA)').Length) &gt;= 7">$([System.String]::Copy('$(GITHUB_SHA)').Substring(0, 7))</_BuildGitHash>
+      <_BuildTimeUtc Condition="'$(BuildTimeUtc)' != ''">$(BuildTimeUtc)</_BuildTimeUtc>
+      <_BuildTimeUtc Condition="'$(_BuildTimeUtc)' == ''">$([System.DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ'))</_BuildTimeUtc>
+      <_GeneratedBuildInfoPath>$(IntermediateOutputPath)BuildInfo.g.cs</_GeneratedBuildInfoPath>
+    </PropertyGroup>
+    <Exec
+      Condition="'$(_BuildGitHash)' == ''"
+      Command="git rev-parse --short HEAD"
+      ConsoleToMSBuild="true"
+      IgnoreExitCode="true"
+      StandardOutputImportance="Low"
+      StandardErrorImportance="Low">
+      <Output TaskParameter="ExitCode" PropertyName="_GitExitCode" />
+      <Output TaskParameter="ConsoleOutput" PropertyName="_GitStdout" />
+    </Exec>
+    <PropertyGroup>
+      <_BuildGitHash Condition="'$(_BuildGitHash)' == '' and '$(_GitExitCode)' == '0' and '$(_GitStdout)' != ''">$([System.String]::Copy('$(_GitStdout)').Trim())</_BuildGitHash>
+      <_BuildGitHash Condition="'$(_BuildGitHash)' == ''">local</_BuildGitHash>
+    </PropertyGroup>
+    <ItemGroup>
+      <_BuildInfoLines Include="namespace SillyLittleXboxGames.Xbox" />
+      <_BuildInfoLines Include="{" />
+      <_BuildInfoLines Include="    internal static class BuildInfo" />
+      <_BuildInfoLines Include="    {" />
+      <_BuildInfoLines Include="        public const string GitHash = &quot;$(_BuildGitHash)&quot;%3B" />
+      <_BuildInfoLines Include="        public const string BuildTimeUtc = &quot;$(_BuildTimeUtc)&quot;%3B" />
+      <_BuildInfoLines Include="    }" />
+      <_BuildInfoLines Include="}" />
+    </ItemGroup>
+    <WriteLinesToFile
+      File="$(_GeneratedBuildInfoPath)"
+      Lines="@(_BuildInfoLines)"
+      Overwrite="true"
+      WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <Compile Include="$(_GeneratedBuildInfoPath)" />
+      <FileWrites Include="$(_GeneratedBuildInfoPath)" />
+    </ItemGroup>
+  </Target>
 </Project>

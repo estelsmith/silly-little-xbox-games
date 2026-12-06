@@ -10,6 +10,12 @@ export interface WebView2Host {
   removeEventListener(type: "message", listener: (event: WebView2MessageEvent) => void): void;
 }
 
+export interface HostBuildInfo {
+  readonly version?: string;
+  readonly gitHash?: string;
+  readonly buildTimeUtc?: string;
+}
+
 interface HostReadyMessage {
   readonly type: "host-ready";
 }
@@ -131,6 +137,40 @@ export function parseNativeGamepadMessage(data: unknown): readonly GamepadLike[]
     }
   }
   return parsedPads;
+}
+
+export function parseHostInfoMessage(data: unknown): HostBuildInfo | null {
+  let payload: unknown = data;
+  if (typeof payload === "string") {
+    try {
+      payload = JSON.parse(payload) as unknown;
+    } catch {
+      return null;
+    }
+  }
+
+  if (!isRecord(payload) || payload["type"] !== "host-info") {
+    return null;
+  }
+
+  const version =
+    typeof payload["version"] === "string" && payload["version"].trim().length > 0
+      ? payload["version"].trim()
+      : undefined;
+  const gitHash =
+    typeof payload["gitHash"] === "string" && payload["gitHash"].trim().length > 0
+      ? payload["gitHash"].trim()
+      : undefined;
+  const buildTimeUtc =
+    typeof payload["buildTimeUtc"] === "string" && payload["buildTimeUtc"].trim().length > 0
+      ? payload["buildTimeUtc"].trim()
+      : undefined;
+
+  if (!version && !gitHash && !buildTimeUtc) {
+    return null;
+  }
+
+  return { version, gitHash, buildTimeUtc };
 }
 
 export function postHostReady(host: WebView2Host): void {
