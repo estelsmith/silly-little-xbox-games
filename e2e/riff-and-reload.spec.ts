@@ -372,6 +372,7 @@ test.describe("Riff & Reload Visual Regression", () => {
       dbg.invoke("wave", 4);
       dbg.invoke("clearEnemies");
       dbg.invoke("combo", 6);
+      dbg.invoke("fillAmpBlast");
       actions.setPlayerPos?.(520, 360);
       actions.setAimTarget?.(760, 300);
       actions.setWeapon?.("shotgun");

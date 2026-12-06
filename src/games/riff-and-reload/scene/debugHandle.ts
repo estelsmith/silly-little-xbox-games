@@ -101,7 +101,8 @@ export function createRiffDebugHandle(bridge: RiffDebugSceneBridge): GameDebugHa
         p2PerkChoices: bridge.state.p2PerkChoices.map((p) => p.id),
         perkLockedByPlayer: [...bridge.state.perkLockedByPlayer],
         intensity: Number(bridge.state.intensity.toFixed(2)),
-        overdriveCharge: Number(bridge.state.overdriveCharge.toFixed(2)),
+        overdriveCharge: Number(bridge.state.getOverdriveCharge(0).toFixed(2)),
+        p2OverdriveCharge: Number(bridge.state.getOverdriveCharge(1).toFixed(2)),
         beatStreak: bridge.state.beatStreak,
         totalKills: bridge.state.totalKills,
         perfectReloads: bridge.state.perfectReloads,
@@ -273,7 +274,10 @@ export function createRiffDebugHandle(bridge: RiffDebugSceneBridge): GameDebugHa
         id: "fillAmpBlast",
         label: "Fill Amp Blast + Overdrive",
         run: () => {
-          bridge.state.overdriveCharge = 1;
+          bridge.state.overdriveChargeByPlayer[0] = 1;
+          if (bridge.state.playerCount === 2) {
+            bridge.state.overdriveChargeByPlayer[1] = 1;
+          }
           bridge.state.intensity = 0.95;
         },
       },

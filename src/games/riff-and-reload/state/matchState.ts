@@ -103,7 +103,7 @@ export class MatchState {
   wave = 0;
   enemiesRemainingInWave = 0;
   intensity = 0;
-  overdriveCharge = 0;
+  overdriveChargeByPlayer: [number, number] = [0, 0];
   combo = 0;
   bestCombo = 0;
   totalKills = 0;
@@ -154,6 +154,18 @@ export class MatchState {
     this.killsSinceHealByPlayer[0] = value;
   }
 
+  get overdriveCharge(): number {
+    return this.overdriveChargeByPlayer[0];
+  }
+
+  set overdriveCharge(value: number) {
+    this.overdriveChargeByPlayer[0] = Math.max(0, Math.min(1, value));
+  }
+
+  getOverdriveCharge(slot: PlayerSlot = 0): number {
+    return this.overdriveChargeByPlayer[slot];
+  }
+
   constructor() {
     const record = loadHighScoreRecord();
     this.bestScore = record.bestScore;
@@ -183,7 +195,11 @@ export class MatchState {
   }
 
   get isAmpBlastReady(): boolean {
-    return this.overdriveCharge >= 1;
+    return this.isAmpBlastReadyFor(0);
+  }
+
+  isAmpBlastReadyFor(slot: PlayerSlot = 0): boolean {
+    return this.overdriveChargeByPlayer[slot] >= 1;
   }
 
   get comboMultiplier(): number {
@@ -216,7 +232,10 @@ export class MatchState {
     return gained;
   }
 
-  registerBeatShot(onBeat: boolean): {
+  registerBeatShot(
+    onBeat: boolean,
+    slot: PlayerSlot = 0,
+  ): {
     readonly beatStreak: number;
     readonly milestoneReached: boolean;
   } {
@@ -231,6 +250,7 @@ export class MatchState {
     const milestoneReached = this.beatStreak % BEAT_STREAK_MILESTONE === 0;
     this.addOverdriveCharge(
       BEAT_STREAK_CHARGE_BONUS + (milestoneReached ? BEAT_STREAK_MILESTONE_CHARGE : 0),
+      slot,
     );
     return { beatStreak: this.beatStreak, milestoneReached };
   }
@@ -264,7 +284,7 @@ export class MatchState {
 
     if (grantOverdriveCharge) {
       const chargeStep = this.hasPerk("amp_surge", killerSlot) ? 0.11 : 0.08;
-      this.addOverdriveCharge(chargeStep);
+      this.addOverdriveCharge(chargeStep, killerSlot);
     }
 
     let shouldVampHeal = false;
@@ -303,15 +323,18 @@ export class MatchState {
     }
   }
 
-  addOverdriveCharge(amount: number): void {
-    this.overdriveCharge = Math.max(0, Math.min(1, this.overdriveCharge + amount));
+  addOverdriveCharge(amount: number, slot: PlayerSlot = 0): void {
+    this.overdriveChargeByPlayer[slot] = Math.max(
+      0,
+      Math.min(1, this.overdriveChargeByPlayer[slot] + amount),
+    );
   }
 
-  consumeAmpBlast(): boolean {
-    if (this.overdriveCharge < 1) {
+  consumeAmpBlast(slot: PlayerSlot = 0): boolean {
+    if (this.overdriveChargeByPlayer[slot] < 1) {
       return false;
     }
-    this.overdriveCharge = 0;
+    this.overdriveChargeByPlayer[slot] = 0;
     return true;
   }
 
@@ -351,7 +374,7 @@ export class MatchState {
     this.wave = 0;
     this.enemiesRemainingInWave = 0;
     this.intensity = 0;
-    this.overdriveCharge = 0;
+    this.overdriveChargeByPlayer = [0, 0];
     this.combo = 0;
     this.bestCombo = 0;
     this.totalKills = 0;

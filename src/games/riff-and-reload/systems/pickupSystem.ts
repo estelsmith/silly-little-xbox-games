@@ -18,7 +18,7 @@ import {
 } from "../entities/floatingTextEntity.ts";
 import type { RiffEntityPools } from "../scene/entityPools.ts";
 import type { MatchState } from "../state/matchState.ts";
-import { isPlayerAlive } from "./arenaCollision.ts";
+import { getPlayerSlot, isPlayerAlive } from "./arenaCollision.ts";
 
 export class PickupSystem extends System {
   override readonly systemType = SystemType.Update;
@@ -163,7 +163,7 @@ export class PickupSystem extends System {
           } else {
             playerWeapon.currentAmmo = playerWeapon.maxAmmo;
             playerWeapon.ampedRoundsRemaining = playerWeapon.maxAmmo;
-            this.state.addOverdriveCharge(0.25);
+            this.state.addOverdriveCharge(0.25, getPlayerSlot(targetPlayer));
             this.audio.playReloadPerfect();
             this.spawnText(px, py - 20, "AMPED MAG + CHARGE!", "#67e8f9", 18, 1.0);
           }

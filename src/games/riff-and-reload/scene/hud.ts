@@ -57,21 +57,26 @@ import {
 
 const HP_BAR_WIDTH = 220;
 const HP_BAR_HEIGHT = 18;
-const INTENSITY_BAR_WIDTH = 180;
+const HP_BAR_Y = 22;
+const INTENSITY_BAR_WIDTH = 300;
 const INTENSITY_BAR_HEIGHT = 10;
-const AMP_BAR_WIDTH = 180;
+const INTENSITY_BAR_Y = 40;
+const AMP_BAR_WIDTH = HP_BAR_WIDTH;
 const AMP_BAR_HEIGHT = 7;
+const AMP_BAR_Y = 40;
 const BOSS_BAR_WIDTH = 440;
 const BOSS_BAR_HEIGHT = 16;
 const OWNED_PERK_ICON_SIZE = 28;
-const OWNED_PERK_ICON_START_X = 48 + OWNED_PERK_ICON_SIZE / 2;
-const OWNED_PERK_ICON_Y = 62;
+const P1_HP_BAR_LEFT_1P_X = 30;
+const P1_HP_BAR_LEFT_COOP_X = 68;
+const OWNED_PERK_ICON_START_X = P1_HP_BAR_LEFT_1P_X + OWNED_PERK_ICON_SIZE / 2;
+const OWNED_PERK_ICON_Y = 68;
 const OWNED_PERK_ICON_STEP = 34;
 const OWNED_PERK_ICONS_PER_ROW = 8;
-const P2_HP_BAR_LEFT_X = 998;
+const P2_HP_BAR_LEFT_X = 992;
 const P2_OWNED_PERK_START_X = P2_HP_BAR_LEFT_X + HP_BAR_WIDTH - OWNED_PERK_ICON_SIZE / 2;
 const LOADOUT_LEFT_X = 1008;
-const P1_COOP_LOADOUT_LEFT_X = 30;
+const P1_COOP_LOADOUT_LEFT_X = 50;
 const GRENADE_HUD_START_X = LOADOUT_LEFT_X + GRENADE_HUD_ICON_SIZE / 2;
 const GRENADE_HUD_Y = 592;
 const GRENADE_HUD_STEP = 34;
@@ -94,8 +99,9 @@ const COMBO_BADGE_WIDTH = 166;
 const COMBO_BADGE_HEIGHT = 56;
 const COMBO_TIMER_BAR_WIDTH = 144;
 const COMBO_TIMER_BAR_HEIGHT = 5;
-const COMBO_BADGE_X = 842;
-const COMBO_BADGE_Y = 68;
+const COMBO_BADGE_X = ARENA_WIDTH / 2;
+const COMBO_BADGE_Y = 84;
+const COMBO_BADGE_OVERDRIVE_Y = 98;
 
 const COLOR_BAR_BG = Color.fromHex("#1e293b");
 const COLOR_BAR_BORDER = Color.fromHex("#475569");
@@ -155,7 +161,6 @@ const COLOR_COMBO_6X = Color.fromHex("#f43f5e");
 const COLOR_COMBO_8X = Color.fromHex("#e879f9");
 const COLOR_COMBO_BG = Color.fromRGB(15, 23, 42, 0.9);
 const COLOR_COMBO_BG_HOT = Color.fromRGB(46, 16, 48, 0.94);
-const COLOR_MUTED = Color.fromHex("#94a3b8");
 const COLOR_HINT = Color.fromHex("#cbd5e1");
 const COLOR_OVERLAY = Color.fromRGB(8, 10, 16, 0.82);
 const COLOR_BTN_PRIMARY = Color.fromHex("#15803d");
@@ -359,11 +364,24 @@ interface PerkCardHandle {
   readonly pointerClick: PointerClickHandle;
 }
 
+interface AmpBarHandle {
+  readonly glowActor: Actor;
+  readonly bgActor: Actor;
+  readonly bgBox: Rectangle;
+  readonly fillActor: Actor;
+  readonly fill: Rectangle;
+  lastWidth: number;
+  lastReady: boolean;
+  lastPulseStep: number;
+  pulsePhase: number;
+}
+
 export class ArenaHud {
   private readonly hpBgActor: Actor;
   private readonly hpFillActor: Actor;
   private readonly hpFill: Rectangle;
   private readonly p1TagLabel: Label;
+  private readonly p1AmpBar: AmpBarHandle;
   private readonly grenadeSlots: Actor[] = [];
   private readonly weaponIconActor: Actor;
   private readonly magazineActor: Actor;
@@ -378,6 +396,7 @@ export class ArenaHud {
   private readonly p2HpBgActor: Actor;
   private readonly p2HpFillActor: Actor;
   private readonly p2HpFill: Rectangle;
+  private readonly p2AmpBar: AmpBarHandle;
   private readonly p2GrenadeSlots: Actor[] = [];
   private readonly p2WeaponIconActor: Actor;
   private readonly p2MagazineActor: Actor;
@@ -389,15 +408,9 @@ export class ArenaHud {
 
   private readonly waveLabel: Label;
   private readonly intensityFill: Rectangle;
-  private readonly ampGlowActor: Actor;
-  private readonly ampBgActor: Actor;
-  private readonly ampBgBox: Rectangle;
-  private readonly ampFillActor: Actor;
-  private readonly ampFill: Rectangle;
   private readonly statusBadge: Label;
   private readonly mutatorBadge: Label;
   private readonly scoreLabel: Label;
-  private readonly bestLabel: Label;
   private readonly comboBadgeActor: Actor;
   private readonly comboBadgeBox: Rectangle;
   private readonly comboMultLabel: Label;
@@ -467,7 +480,6 @@ export class ArenaHud {
 
   private lastWave = -1;
   private lastScore = -1;
-  private lastBest = -1;
   private lastComboVisible = false;
   private lastComboMultText = "";
   private lastComboRankText = "";
@@ -477,14 +489,12 @@ export class ArenaHud {
   private lastComboBorderWidth = -1;
   private lastComboTimerWidth = -1;
   private lastComboScale = -1;
+  private lastComboY = COMBO_BADGE_Y;
   private lastIntensityWidth = -1;
   private lastIntensityColor: Color | null = null;
-  private lastAmpWidth = -1;
-  private lastAmpReady = false;
-  private lastAmpPulseStep = -1;
-  private ampPulsePhase = 0;
   private lastStatusBadge = "";
   private lastMutatorId: WaveMutatorId | null = null;
+  private lastMutatorY = 58;
   private lastBossVisible = false;
   private lastBossWidth = -1;
   private lastBossTitle = "";
@@ -497,10 +507,10 @@ export class ArenaHud {
   private lastOverlayButtonIndex = -1;
 
   constructor(scene: Scene, callbacks: ArenaHudCallbacks = {}) {
-    // Health Bar (Top-Left, P1)
+    // Health & Amp Blast Bars (Top-Left, P1)
     this.p1TagLabel = createUiLabel({
       text: "P1",
-      pos: vec(30, 28),
+      pos: vec(30, 30),
       z: 51,
       size: 16,
       bold: true,
@@ -513,7 +523,7 @@ export class ArenaHud {
     scene.add(this.p1TagLabel);
 
     this.hpBgActor = new Actor({
-      pos: vec(140, 28),
+      pos: vec(P1_HP_BAR_LEFT_1P_X + HP_BAR_WIDTH / 2, HP_BAR_Y),
       width: HP_BAR_WIDTH,
       height: HP_BAR_HEIGHT,
       z: 50,
@@ -535,12 +545,14 @@ export class ArenaHud {
       color: COLOR_HP_HIGH,
     });
     this.hpFillActor = new Actor({
-      pos: vec(30, 28),
+      pos: vec(P1_HP_BAR_LEFT_1P_X, HP_BAR_Y),
       anchor: vec(0, 0.5),
       z: 51,
     });
     this.hpFillActor.graphics.use(this.hpFill);
     scene.add(this.hpFillActor);
+
+    this.p1AmpBar = this.createAmpBar(scene, "hud-amp", P1_HP_BAR_LEFT_1P_X, true);
 
     // Owned Power-Up Icons (Top-Left compact rows wrapping every 8 perks; hidden until earned)
     for (let i = 0; i < ENCORE_PERKS.length; i += 1) {
@@ -629,10 +641,10 @@ export class ArenaHud {
     this.ammoStatusLabel.name = "hud-ammo-status";
     scene.add(this.ammoStatusLabel);
 
-    // P2 Grouped HUD (Top-Right HP + Perks, Bottom-Right Loadout; hidden in 1P)
+    // P2 Grouped HUD (Top-Right HP + Amp + Perks, Bottom-Right Loadout; hidden in 1P)
     this.p2TagLabel = createUiLabel({
-      text: "P2",
-      pos: vec(ARENA_WIDTH - 30, 28),
+      text: "P2 ",
+      pos: vec(ARENA_WIDTH - 28, 30),
       z: 51,
       size: 16,
       bold: true,
@@ -646,7 +658,7 @@ export class ArenaHud {
 
     this.p2HpBgActor = new Actor({
       name: "hud-p2-hp-bg",
-      pos: vec(P2_HP_BAR_LEFT_X + HP_BAR_WIDTH / 2, 28),
+      pos: vec(P2_HP_BAR_LEFT_X + HP_BAR_WIDTH / 2, HP_BAR_Y),
       width: HP_BAR_WIDTH,
       height: HP_BAR_HEIGHT,
       z: 50,
@@ -670,13 +682,15 @@ export class ArenaHud {
     });
     this.p2HpFillActor = new Actor({
       name: "hud-p2-hp-fill",
-      pos: vec(P2_HP_BAR_LEFT_X, 28),
+      pos: vec(P2_HP_BAR_LEFT_X, HP_BAR_Y),
       anchor: vec(0, 0.5),
       z: 51,
     });
     this.p2HpFillActor.graphics.use(this.p2HpFill);
     this.p2HpFillActor.graphics.isVisible = false;
     scene.add(this.p2HpFillActor);
+
+    this.p2AmpBar = this.createAmpBar(scene, "hud-p2-amp", P2_HP_BAR_LEFT_X, false);
 
     for (let i = 0; i < ENCORE_PERKS.length; i += 1) {
       const col = i % OWNED_PERK_ICONS_PER_ROW;
@@ -767,21 +781,36 @@ export class ArenaHud {
     this.p2AmmoStatusLabel.graphics.isVisible = false;
     scene.add(this.p2AmmoStatusLabel);
 
-    // Wave, Shred Intensity & Amp Blast Meter (Top-Center)
+    // Wave (Left of Center), Score (Right of Center), & Overdrive Bar (Top-Center)
     this.waveLabel = createUiLabel({
       text: "GET READY",
-      pos: vec(ARENA_WIDTH / 2, 20),
+      pos: vec(ARENA_WIDTH / 2 - INTENSITY_BAR_WIDTH / 2, 20),
       z: 51,
-      size: 26,
+      size: 22,
       bold: true,
       color: Color.White,
-      textAlign: TextAlign.Center,
+      textAlign: TextAlign.Left,
       baseAlign: BaseAlign.Middle,
     });
+    this.waveLabel.name = "hud-wave-label";
     scene.add(this.waveLabel);
 
+    // Trailing space absorbs Excalibur's TextAlign.Right canvas padding overhang so the last digit is never clipped
+    this.scoreLabel = createUiLabel({
+      text: "SCORE 0 ",
+      pos: vec(ARENA_WIDTH / 2 + INTENSITY_BAR_WIDTH / 2 - 2, 20),
+      z: 51,
+      size: 22,
+      bold: true,
+      color: COLOR_SCORE,
+      textAlign: TextAlign.Right,
+      baseAlign: BaseAlign.Middle,
+    });
+    this.scoreLabel.name = "hud-score-label";
+    scene.add(this.scoreLabel);
+
     const intensityBg = new Actor({
-      pos: vec(ARENA_WIDTH / 2, 44),
+      pos: vec(ARENA_WIDTH / 2, INTENSITY_BAR_Y),
       width: INTENSITY_BAR_WIDTH,
       height: INTENSITY_BAR_HEIGHT,
       z: 50,
@@ -803,67 +832,18 @@ export class ArenaHud {
       color: COLOR_INTENSITY_LOW,
     });
     const intensityActor = new Actor({
-      pos: vec(ARENA_WIDTH / 2 - INTENSITY_BAR_WIDTH / 2, 44),
+      pos: vec(ARENA_WIDTH / 2 - INTENSITY_BAR_WIDTH / 2, INTENSITY_BAR_Y),
       anchor: vec(0, 0.5),
       z: 51,
     });
     intensityActor.graphics.use(this.intensityFill);
     scene.add(intensityActor);
 
-    // Amp Shockwave Charge Bar (pulses with glow halo when fully charged)
-    this.ampGlowActor = new Actor({
-      name: "hud-amp-glow",
-      pos: vec(ARENA_WIDTH / 2, 58),
-      width: AMP_BAR_WIDTH + 10,
-      height: AMP_BAR_HEIGHT + 8,
-      z: 49,
-    });
-    this.ampGlowActor.graphics.use(
-      new Rectangle({
-        width: AMP_BAR_WIDTH + 10,
-        height: AMP_BAR_HEIGHT + 8,
-        color: COLOR_AMP_GLOW,
-      }),
-    );
-    this.ampGlowActor.graphics.isVisible = false;
-    scene.add(this.ampGlowActor);
-
-    this.ampBgBox = new Rectangle({
-      width: AMP_BAR_WIDTH,
-      height: AMP_BAR_HEIGHT,
-      color: COLOR_INTENSITY_BG,
-      strokeColor: COLOR_BAR_BORDER,
-      lineWidth: 1,
-    });
-    this.ampBgActor = new Actor({
-      name: "hud-amp-bg",
-      pos: vec(ARENA_WIDTH / 2, 58),
-      width: AMP_BAR_WIDTH,
-      height: AMP_BAR_HEIGHT,
-      z: 50,
-    });
-    this.ampBgActor.graphics.use(this.ampBgBox);
-    scene.add(this.ampBgActor);
-
-    this.ampFill = new Rectangle({
-      width: 2,
-      height: AMP_BAR_HEIGHT - 2,
-      color: COLOR_AMP_CHARGING,
-    });
-    this.ampFillActor = new Actor({
-      name: "hud-amp-fill",
-      pos: vec(ARENA_WIDTH / 2 - AMP_BAR_WIDTH / 2, 58),
-      anchor: vec(0, 0.5),
-      z: 51,
-    });
-    this.ampFillActor.graphics.use(this.ampFill);
-    scene.add(this.ampFillActor);
-
     this.statusBadge = createUiLabel({
       text: "",
-      pos: vec(ARENA_WIDTH / 2, 76),
+      pos: vec(ARENA_WIDTH / 2, 57),
       z: 51,
-      size: 14,
+      size: 13,
       bold: true,
       color: COLOR_SCORE,
       textAlign: TextAlign.Center,
@@ -873,7 +853,7 @@ export class ArenaHud {
 
     this.mutatorBadge = createUiLabel({
       text: "",
-      pos: vec(ARENA_WIDTH / 2, 92),
+      pos: vec(ARENA_WIDTH / 2, 58),
       z: 51,
       size: 13,
       bold: true,
@@ -885,32 +865,7 @@ export class ArenaHud {
     this.mutatorBadge.graphics.isVisible = false;
     scene.add(this.mutatorBadge);
 
-    // Score, Best Score & Combo Multiplier (Top-Right)
-    this.scoreLabel = createUiLabel({
-      text: "SCORE 0 ",
-      pos: vec(ARENA_WIDTH - 30, 22),
-      z: 51,
-      size: 24,
-      bold: true,
-      color: COLOR_SCORE,
-      textAlign: TextAlign.Right,
-      baseAlign: BaseAlign.Middle,
-    });
-    scene.add(this.scoreLabel);
-
-    this.bestLabel = createUiLabel({
-      text: "BEST 0 ",
-      pos: vec(ARENA_WIDTH - 30, 46),
-      z: 51,
-      size: 14,
-      bold: true,
-      color: COLOR_MUTED,
-      textAlign: TextAlign.Right,
-      baseAlign: BaseAlign.Middle,
-    });
-    scene.add(this.bestLabel);
-
-    // Prominent Arcade Score Multiplier & Combo Decay Badge (Upper Center-Right, beside Wave/Intensity)
+    // Prominent Arcade Score Multiplier & Combo Decay Badge (Centered beneath Overdrive bar)
     this.comboBadgeActor = new Actor({
       name: "combo-multiplier-badge",
       pos: vec(COMBO_BADGE_X, COMBO_BADGE_Y),
@@ -1239,7 +1194,7 @@ export class ArenaHud {
     // 2P Dual-Row Encore Perk Headers & P2 Perk Cards
     this.p1PerkHeader = createUiLabel({
       text: "PLAYER 1",
-      pos: vec(ARENA_WIDTH / 2, 168),
+      pos: vec(ARENA_WIDTH / 2, 158),
       z: 92,
       size: 20,
       bold: true,
@@ -1253,7 +1208,7 @@ export class ArenaHud {
 
     this.p2PerkHeader = createUiLabel({
       text: "PLAYER 2",
-      pos: vec(ARENA_WIDTH / 2, 400),
+      pos: vec(ARENA_WIDTH / 2, 394),
       z: 92,
       size: 20,
       bold: true,
@@ -1438,10 +1393,143 @@ export class ArenaHud {
     this.buildPauseGuideCards(scene);
   }
 
+  private createAmpBar(
+    scene: Scene,
+    namePrefix: string,
+    leftX: number,
+    initialVisible: boolean,
+  ): AmpBarHandle {
+    const centerX = leftX + AMP_BAR_WIDTH / 2;
+    const glowActor = new Actor({
+      name: `${namePrefix}-glow`,
+      pos: vec(centerX, AMP_BAR_Y),
+      width: AMP_BAR_WIDTH + 10,
+      height: AMP_BAR_HEIGHT + 8,
+      z: 49,
+    });
+    glowActor.graphics.use(
+      new Rectangle({
+        width: AMP_BAR_WIDTH + 10,
+        height: AMP_BAR_HEIGHT + 8,
+        color: COLOR_AMP_GLOW,
+      }),
+    );
+    glowActor.graphics.isVisible = false;
+    scene.add(glowActor);
+
+    const bgBox = new Rectangle({
+      width: AMP_BAR_WIDTH,
+      height: AMP_BAR_HEIGHT,
+      color: COLOR_INTENSITY_BG,
+      strokeColor: COLOR_BAR_BORDER,
+      lineWidth: 1,
+    });
+    const bgActor = new Actor({
+      name: `${namePrefix}-bg`,
+      pos: vec(centerX, AMP_BAR_Y),
+      width: AMP_BAR_WIDTH,
+      height: AMP_BAR_HEIGHT,
+      z: 50,
+    });
+    bgActor.graphics.use(bgBox);
+    bgActor.graphics.isVisible = initialVisible;
+    scene.add(bgActor);
+
+    const fill = new Rectangle({
+      width: 2,
+      height: AMP_BAR_HEIGHT - 2,
+      color: COLOR_AMP_CHARGING,
+    });
+    const fillActor = new Actor({
+      name: `${namePrefix}-fill`,
+      pos: vec(leftX, AMP_BAR_Y),
+      anchor: vec(0, 0.5),
+      z: 51,
+    });
+    fillActor.graphics.use(fill);
+    fillActor.graphics.isVisible = initialVisible;
+    scene.add(fillActor);
+
+    return {
+      glowActor,
+      bgActor,
+      bgBox,
+      fillActor,
+      fill,
+      lastWidth: -1,
+      lastReady: false,
+      lastPulseStep: -1,
+      pulsePhase: 0,
+    };
+  }
+
+  private resetAmpBar(bar: AmpBarHandle): void {
+    bar.lastWidth = -1;
+    bar.lastReady = false;
+    bar.lastPulseStep = -1;
+    bar.pulsePhase = 0;
+    bar.glowActor.graphics.isVisible = false;
+    bar.glowActor.scale.setTo(1, 1);
+    bar.bgActor.scale.setTo(1, 1);
+    bar.fillActor.scale.setTo(1, 1);
+    bar.bgBox.strokeColor = COLOR_BAR_BORDER;
+    bar.bgBox.lineWidth = 1;
+    bar.fill.color = COLOR_AMP_CHARGING;
+  }
+
+  private syncAmpBar(
+    bar: AmpBarHandle,
+    charge: number,
+    ready: boolean,
+    isSimulationHalted: boolean,
+    dtSec: number,
+  ): void {
+    const ampWidth = Math.max(2, Math.round(AMP_BAR_WIDTH * charge));
+    if (ampWidth !== bar.lastWidth) {
+      bar.lastWidth = ampWidth;
+      bar.fill.width = ampWidth;
+    }
+
+    if (ready) {
+      if (!bar.lastReady) {
+        bar.lastReady = true;
+        bar.pulsePhase = 0;
+        bar.glowActor.graphics.isVisible = true;
+        bar.bgBox.lineWidth = 2;
+      } else if (!isSimulationHalted && dtSec > 0) {
+        bar.pulsePhase = (bar.pulsePhase + dtSec * AMP_PULSE_HZ) % 1;
+      }
+      const pulse = 0.5 + 0.5 * Math.cos(bar.pulsePhase * Math.PI * 2);
+      const pulseStep = Math.round(pulse * AMP_PULSE_STEPS);
+      if (pulseStep !== bar.lastPulseStep) {
+        bar.lastPulseStep = pulseStep;
+        const norm = pulseStep / AMP_PULSE_STEPS;
+        bar.fill.color = AMP_READY_FILL_COLORS[pulseStep] ?? COLOR_AMP_CHARGING;
+        bar.bgBox.strokeColor = AMP_READY_BORDER_COLORS[pulseStep] ?? COLOR_BAR_BORDER;
+        bar.glowActor.graphics.opacity = 0.22 + norm * 0.78;
+        bar.glowActor.scale.setTo(1 + norm * 0.05, 1 + norm * 0.45);
+        const barScaleY = 1 + norm * 0.3;
+        bar.bgActor.scale.setTo(1, barScaleY);
+        bar.fillActor.scale.setTo(1, barScaleY);
+      }
+    } else if (bar.lastReady || bar.lastPulseStep !== -1) {
+      bar.lastReady = false;
+      bar.lastPulseStep = -1;
+      bar.pulsePhase = 0;
+      bar.glowActor.graphics.isVisible = false;
+      bar.glowActor.scale.setTo(1, 1);
+      bar.bgActor.scale.setTo(1, 1);
+      bar.fillActor.scale.setTo(1, 1);
+      bar.bgBox.strokeColor = COLOR_BAR_BORDER;
+      bar.bgBox.lineWidth = 1;
+      bar.fill.color = COLOR_AMP_CHARGING;
+    }
+  }
+
   private buildPauseGuideCards(scene: Scene): void {
     const cardWidth = 516;
     const cardHeight = 388;
-    const cardY = 326;
+    const cardY = 304;
     const drawCardFrame = (ctx: CanvasRenderingContext2D): void => {
       traceRoundedRect(ctx, 1.5, 1.5, cardWidth - 3, cardHeight - 3, 10);
       ctx.fillStyle = PAUSE_GUIDE_BG_HEX;
@@ -1601,7 +1689,6 @@ export class ArenaHud {
 
     this.lastWave = -1;
     this.lastScore = -1;
-    this.lastBest = -1;
     this.lastComboVisible = false;
     this.lastComboMultText = "";
     this.lastComboRankText = "";
@@ -1611,14 +1698,12 @@ export class ArenaHud {
     this.lastComboBorderWidth = -1;
     this.lastComboTimerWidth = -1;
     this.lastComboScale = -1;
+    this.lastComboY = COMBO_BADGE_Y;
     this.lastIntensityWidth = -1;
     this.lastIntensityColor = null;
-    this.lastAmpWidth = -1;
-    this.lastAmpReady = false;
-    this.lastAmpPulseStep = -1;
-    this.ampPulsePhase = 0;
     this.lastStatusBadge = "__reset__";
     this.lastMutatorId = null;
+    this.lastMutatorY = 58;
     this.lastBossVisible = false;
     this.lastBossWidth = -1;
     this.lastBossTitle = "";
@@ -1633,9 +1718,10 @@ export class ArenaHud {
     this.applyCoopLayout(false);
     this.p1TagLabel.text = "P1";
     this.p1TagLabel.color = COLOR_P1_TAG;
-    this.p2TagLabel.text = "P2";
+    this.p2TagLabel.text = "P2 ";
     this.p2TagLabel.color = COLOR_P2_TAG;
 
+    this.comboBadgeActor.pos.setTo(COMBO_BADGE_X, COMBO_BADGE_Y);
     this.comboBadgeActor.graphics.isVisible = false;
     this.comboMultLabel.graphics.isVisible = false;
     this.comboRankLabel.graphics.isVisible = false;
@@ -1644,17 +1730,13 @@ export class ArenaHud {
     this.comboTimerFillActor.graphics.isVisible = false;
     this.comboBadgeActor.scale.setTo(1, 1);
 
-    this.ampGlowActor.graphics.isVisible = false;
-    this.ampGlowActor.scale.setTo(1, 1);
-    this.ampBgActor.scale.setTo(1, 1);
-    this.ampFillActor.scale.setTo(1, 1);
-    this.ampBgBox.strokeColor = COLOR_BAR_BORDER;
-    this.ampBgBox.lineWidth = 1;
-    this.ampFill.color = COLOR_AMP_CHARGING;
+    this.resetAmpBar(this.p1AmpBar);
+    this.resetAmpBar(this.p2AmpBar);
 
     this.bossBarBg.graphics.isVisible = false;
     this.bossBarFillActor.graphics.isVisible = false;
     this.bossLabel.graphics.isVisible = false;
+    this.mutatorBadge.pos.setTo(ARENA_WIDTH / 2, 58);
     this.mutatorBadge.graphics.isVisible = false;
 
     this.overlayBackdrop.graphics.isVisible = false;
@@ -1699,8 +1781,19 @@ export class ArenaHud {
 
   private applyCoopLayout(isCoop: boolean): void {
     this.p1TagLabel.graphics.isVisible = isCoop;
-    this.hpBgActor.pos.x = isCoop ? 172 : 140;
-    this.hpFillActor.pos.x = isCoop ? 62 : 30;
+    const p1LeftX = isCoop ? P1_HP_BAR_LEFT_COOP_X : P1_HP_BAR_LEFT_1P_X;
+    this.hpBgActor.pos.x = p1LeftX + HP_BAR_WIDTH / 2;
+    this.hpFillActor.pos.x = p1LeftX;
+    this.p1AmpBar.glowActor.pos.x = p1LeftX + AMP_BAR_WIDTH / 2;
+    this.p1AmpBar.bgActor.pos.x = p1LeftX + AMP_BAR_WIDTH / 2;
+    this.p1AmpBar.fillActor.pos.x = p1LeftX;
+    const p1PerkStartX = p1LeftX + OWNED_PERK_ICON_SIZE / 2;
+    for (let i = 0; i < this.ownedPerkIcons.length; i += 1) {
+      const iconActor = this.ownedPerkIcons[i];
+      if (!iconActor) continue;
+      const col = i % OWNED_PERK_ICONS_PER_ROW;
+      iconActor.pos.x = p1PerkStartX + col * OWNED_PERK_ICON_STEP;
+    }
 
     // In 2P mode, group P1's loadout on Bottom-Left so P2 owns Bottom-Right
     const p1LoadoutLeftX = isCoop ? P1_COOP_LOADOUT_LEFT_X : LOADOUT_LEFT_X;
@@ -1719,11 +1812,14 @@ export class ArenaHud {
     this.p2TagLabel.graphics.isVisible = isCoop;
     this.p2HpBgActor.graphics.isVisible = isCoop;
     this.p2HpFillActor.graphics.isVisible = isCoop;
+    this.p2AmpBar.bgActor.graphics.isVisible = isCoop;
+    this.p2AmpBar.fillActor.graphics.isVisible = isCoop;
     this.p2WeaponIconActor.graphics.isVisible = isCoop;
     this.p2MagazineActor.graphics.isVisible = isCoop;
     this.p2AmmoCountLabel.graphics.isVisible = isCoop;
     this.p2AmmoStatusLabel.graphics.isVisible = isCoop;
     if (!isCoop) {
+      this.resetAmpBar(this.p2AmpBar);
       for (const slot of this.p2GrenadeSlots) {
         slot.graphics.isVisible = false;
       }
@@ -1733,29 +1829,6 @@ export class ArenaHud {
       this.lastP2Grenades = -1;
       this.lastP2OwnedPerksSignature = "__reset__";
     }
-
-    // Shared Score & Best Score move to Top-Center in 2P to free Top-Right for P2 HP + Perks
-    if (isCoop) {
-      this.scoreLabel.pos.setTo(ARENA_WIDTH / 2, 78);
-      this.scoreLabel.font.size = 18;
-      this.scoreLabel.font.textAlign = TextAlign.Center;
-      this.bestLabel.pos.setTo(ARENA_WIDTH / 2, 96);
-      this.bestLabel.font.size = 12;
-      this.bestLabel.font.textAlign = TextAlign.Center;
-      this.statusBadge.pos.setTo(ARENA_WIDTH / 2, 114);
-      this.mutatorBadge.pos.setTo(ARENA_WIDTH / 2, 130);
-    } else {
-      this.scoreLabel.pos.setTo(ARENA_WIDTH - 30, 22);
-      this.scoreLabel.font.size = 24;
-      this.scoreLabel.font.textAlign = TextAlign.Right;
-      this.bestLabel.pos.setTo(ARENA_WIDTH - 30, 46);
-      this.bestLabel.font.size = 14;
-      this.bestLabel.font.textAlign = TextAlign.Right;
-      this.statusBadge.pos.setTo(ARENA_WIDTH / 2, 76);
-      this.mutatorBadge.pos.setTo(ARENA_WIDTH / 2, 92);
-    }
-    this.lastScore = -1;
-    this.lastBest = -1;
   }
 
   sync(
@@ -1887,7 +1960,7 @@ export class ArenaHud {
     // P2 Grouped HUD sync (only when in 2P mode)
     const p2Data = coop?.p2;
     if (isCoopLayout && p2Data) {
-      this.syncP2Hud(p2Data, state);
+      this.syncP2Hud(p2Data, state, dtSec);
     }
 
     if (state.wave !== this.lastWave) {
@@ -1897,18 +1970,10 @@ export class ArenaHud {
 
     if (state.score !== this.lastScore) {
       this.lastScore = state.score;
-      this.scoreLabel.text = isCoopLayout
-        ? `SCORE ${String(state.score)}`
-        : `SCORE ${String(state.score)} `;
-    }
-    if (state.bestScore !== this.lastBest) {
-      this.lastBest = state.bestScore;
-      this.bestLabel.text = isCoopLayout
-        ? `BEST ${String(state.bestScore)}`
-        : `BEST ${String(state.bestScore)} `;
+      this.scoreLabel.text = `SCORE ${String(state.score)} `;
     }
 
-    // Prominent Arcade Multiplier & Combo Decay Badge sync
+    // Prominent Arcade Multiplier & Combo Decay Badge sync (centered beneath Overdrive bar)
     const showCombo = state.combo >= 2 || state.comboMultiplier >= 2;
     if (showCombo !== this.lastComboVisible) {
       this.lastComboVisible = showCombo;
@@ -1920,7 +1985,12 @@ export class ArenaHud {
       this.comboTimerFillActor.graphics.isVisible = showCombo;
     }
 
+    const comboY = state.isOverdrive ? COMBO_BADGE_OVERDRIVE_Y : COMBO_BADGE_Y;
     if (showCombo) {
+      if (comboY !== this.lastComboY) {
+        this.lastComboY = comboY;
+        this.comboBadgeActor.pos.y = comboY;
+      }
       const mult = state.comboMultiplier;
       const tierInfo = getComboTierInfo(mult);
       const tierColor = getComboTierColor(mult);
@@ -1996,47 +2066,13 @@ export class ArenaHud {
       this.intensityFill.color = intensityColor;
     }
 
-    const ampWidth = Math.max(2, Math.round(AMP_BAR_WIDTH * state.overdriveCharge));
-    if (ampWidth !== this.lastAmpWidth) {
-      this.lastAmpWidth = ampWidth;
-      this.ampFill.width = ampWidth;
-    }
-
-    const ampReady = state.isAmpBlastReady;
-    if (ampReady) {
-      if (!this.lastAmpReady) {
-        this.lastAmpReady = true;
-        this.ampPulsePhase = 0;
-        this.ampGlowActor.graphics.isVisible = true;
-        this.ampBgBox.lineWidth = 2;
-      } else if (!state.isSimulationHalted && dtSec > 0) {
-        this.ampPulsePhase = (this.ampPulsePhase + dtSec * AMP_PULSE_HZ) % 1;
-      }
-      const pulse = 0.5 + 0.5 * Math.cos(this.ampPulsePhase * Math.PI * 2);
-      const pulseStep = Math.round(pulse * AMP_PULSE_STEPS);
-      if (pulseStep !== this.lastAmpPulseStep) {
-        this.lastAmpPulseStep = pulseStep;
-        const norm = pulseStep / AMP_PULSE_STEPS;
-        this.ampFill.color = AMP_READY_FILL_COLORS[pulseStep] ?? COLOR_AMP_CHARGING;
-        this.ampBgBox.strokeColor = AMP_READY_BORDER_COLORS[pulseStep] ?? COLOR_BAR_BORDER;
-        this.ampGlowActor.graphics.opacity = 0.22 + norm * 0.78;
-        this.ampGlowActor.scale.setTo(1 + norm * 0.05, 1 + norm * 0.45);
-        const barScaleY = 1 + norm * 0.3;
-        this.ampBgActor.scale.setTo(1, barScaleY);
-        this.ampFillActor.scale.setTo(1, barScaleY);
-      }
-    } else if (this.lastAmpReady || this.lastAmpPulseStep !== -1) {
-      this.lastAmpReady = false;
-      this.lastAmpPulseStep = -1;
-      this.ampPulsePhase = 0;
-      this.ampGlowActor.graphics.isVisible = false;
-      this.ampGlowActor.scale.setTo(1, 1);
-      this.ampBgActor.scale.setTo(1, 1);
-      this.ampFillActor.scale.setTo(1, 1);
-      this.ampBgBox.strokeColor = COLOR_BAR_BORDER;
-      this.ampBgBox.lineWidth = 1;
-      this.ampFill.color = COLOR_AMP_CHARGING;
-    }
+    this.syncAmpBar(
+      this.p1AmpBar,
+      state.getOverdriveCharge(0),
+      state.isAmpBlastReadyFor(0),
+      state.isSimulationHalted,
+      dtSec,
+    );
 
     const badgeText = state.isOverdrive ? "OVERDRIVE SHRED!" : "";
     if (badgeText !== this.lastStatusBadge) {
@@ -2056,6 +2092,17 @@ export class ArenaHud {
       } else {
         this.mutatorBadge.text = "";
         this.mutatorBadge.graphics.isVisible = false;
+      }
+    }
+    if (activeMutator) {
+      const mutatorY = showCombo
+        ? comboY + COMBO_BADGE_HEIGHT / 2 + 14
+        : state.isOverdrive
+          ? 74
+          : 58;
+      if (mutatorY !== this.lastMutatorY) {
+        this.lastMutatorY = mutatorY;
+        this.mutatorBadge.pos.y = mutatorY;
       }
     }
 
@@ -2094,7 +2141,6 @@ export class ArenaHud {
             ? "perk"
             : "none";
 
-    const isCoopPerk = state.playerCount === 2;
     const perkSig = `${String(state.playerCount)}|${state.perkChoices.map((p) => p.id).join(",")}|${state.p2PerkChoices.map((p) => p.id).join(",")}|${String(state.p2SelectedPerkIndex)}|${String(state.perkLockedByPlayer[0])}|${String(state.perkLockedByPlayer[1])}`;
     const lobbySig = `${String(state.joinedPlayerCount)}|${formatBindingLabel(state.playerBindings[0])}|${formatBindingLabel(state.playerBindings[1])}`;
     const gameOverStatsSig = `${String(state.wave)}|${String(state.totalKills)}|${String(state.bestCombo)}|${String(state.perfectReloads)}|${String(state.isNewBestScore)}`;
@@ -2119,7 +2165,7 @@ export class ArenaHud {
       const showLobby = overlayMode === "lobby";
 
       this.overlayBackdrop.graphics.isVisible = showOverlay;
-      this.overlayTitle.graphics.isVisible = showOverlay && !showLobby;
+      this.overlayTitle.graphics.isVisible = showGameOver;
       this.overlayHint.graphics.isVisible = showGameOver;
       this.gameOverStatsLabel.graphics.isVisible = showGameOver;
       this.newBestBadge.graphics.isVisible = showGameOver && state.isNewBestScore;
@@ -2166,27 +2212,23 @@ export class ArenaHud {
         this.gameOverStatsLabel.text = `Wave ${String(Math.max(1, state.wave))}  •  Kills ${String(state.totalKills)}  •  Best Combo ${String(state.bestCombo)}x  •  Perfect Reloads ${String(state.perfectReloads)}`;
         this.primaryButton.label.text = "Retry";
       } else if (overlayMode === "paused") {
-        this.overlayTitle.pos = vec(ARENA_WIDTH / 2, 74);
         this.primaryButton.actor.pos = vec(ARENA_WIDTH / 2 - 140, 582);
         this.launcherButton.actor.pos = vec(ARENA_WIDTH / 2 + 140, 582);
-        this.overlayTitle.text = "PAUSED";
         this.primaryButton.label.text = "Resume";
       } else if (overlayMode === "perk") {
         this.lastPerkIndex = state.selectedPerkIndex;
         this.lastPerkSignature = perkSig;
-        this.overlayTitle.pos = vec(ARENA_WIDTH / 2, isCoopPerk ? 116 : ARENA_HEIGHT / 2 - 115);
-        this.overlayTitle.text = "ENCORE UPGRADE";
       }
 
       this.syncPerkPicker(showPerkCards, state);
     }
   }
 
-  private syncP2Hud(p2: HudPlayerSnapshot, state: MatchState): void {
+  private syncP2Hud(p2: HudPlayerSnapshot, state: MatchState, dtSec: number): void {
     const p2Downed = p2.isDowned === true;
     if (p2Downed !== this.lastP2Downed) {
       this.lastP2Downed = p2Downed;
-      this.p2TagLabel.text = p2Downed ? "DOWN" : "P2";
+      this.p2TagLabel.text = p2Downed ? "DOWN " : "P2 ";
       this.p2TagLabel.color = p2Downed ? COLOR_HP_LOW : COLOR_P2_TAG;
     }
 
@@ -2203,6 +2245,14 @@ export class ArenaHud {
       this.lastP2HpColor = hpColor;
       this.p2HpFill.color = hpColor;
     }
+
+    this.syncAmpBar(
+      this.p2AmpBar,
+      state.getOverdriveCharge(1),
+      state.isAmpBlastReadyFor(1),
+      state.isSimulationHalted,
+      dtSec,
+    );
 
     const weapon = p2.weapon;
     if (weapon.grenades !== this.lastP2Grenades || weapon.maxGrenades !== this.lastP2MaxGrenades) {
@@ -2312,7 +2362,7 @@ export class ArenaHud {
       visible,
       state.perkChoices,
       state.selectedPerkIndex,
-      isCoop ? 268 : ARENA_HEIGHT / 2 + 65,
+      isCoop ? 258 : ARENA_HEIGHT / 2,
       isCoop ? 156 : 170,
       isCoop ? 0 : null,
       state.perkLockedByPlayer[0],
@@ -2323,7 +2373,7 @@ export class ArenaHud {
       visible && isCoop,
       state.p2PerkChoices,
       state.p2SelectedPerkIndex,
-      500,
+      494,
       156,
       1,
       state.perkLockedByPlayer[1],

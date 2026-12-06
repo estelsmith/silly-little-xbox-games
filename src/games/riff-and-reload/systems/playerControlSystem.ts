@@ -295,7 +295,7 @@ export class PlayerControlSystem extends System {
       health.tickTimers(dtSec);
       const reloadResult = weapon.tick(dtSec);
       if (reloadResult === "perfect") {
-        this.triggerPerfectReloadEffects(player, gamepadIndex);
+        this.triggerPerfectReloadEffects(player, slot, gamepadIndex);
       } else if (reloadResult === "complete") {
         this.audio.playReloadComplete();
       }
@@ -508,16 +508,16 @@ export class PlayerControlSystem extends System {
       // Active Reload (dedicated reload button X / R only — firing never jams an active reload)
       if (snapshot.justPressed.actionSecondary) {
         if (weapon.isReloading) {
-          this.handleActiveReloadAttempt(player, weapon, gamepadIndex);
+          this.handleActiveReloadAttempt(player, weapon, slot, gamepadIndex);
         } else if (weapon.startReload()) {
           this.audio.playReloadStart();
         }
       }
 
-      // Amp Shockwave Ultimate (RB / F / A when charge is full)
+      // Amp Shockwave Ultimate (RB / F / A when this player's Amp charge is full)
       if (
         (snapshot.justPressed.bumperRight || snapshot.justPressed.actionPrimary) &&
-        this.state.isAmpBlastReady
+        this.state.isAmpBlastReadyFor(slot)
       ) {
         this.triggerAmpShockwave(player, health, props, players, slot, gamepadIndex);
       }
@@ -636,11 +636,15 @@ export class PlayerControlSystem extends System {
     }
   }
 
-  private triggerPerfectReloadEffects(player: Actor, gamepadIndex?: number): void {
+  private triggerPerfectReloadEffects(
+    player: Actor,
+    slot: PlayerSlot,
+    gamepadIndex?: number,
+  ): void {
     this.state.perfectReloads += 1;
     this.audio.playReloadPerfect();
     this.state.addIntensity(0.2);
-    this.state.addOverdriveCharge(0.15);
+    this.state.addOverdriveCharge(0.15, slot);
     this.input.rumble?.({
       durationMs: 90,
       weakMagnitude: 0.65,
@@ -654,11 +658,12 @@ export class PlayerControlSystem extends System {
   private handleActiveReloadAttempt(
     player: Actor,
     weapon: WeaponComponent,
+    slot: PlayerSlot,
     gamepadIndex?: number,
   ): void {
     const result = weapon.attemptActiveReload();
     if (result === "perfect") {
-      this.triggerPerfectReloadEffects(player, gamepadIndex);
+      this.triggerPerfectReloadEffects(player, slot, gamepadIndex);
     } else if (result === "jam") {
       this.audio.playReloadJam();
       this.spawnText(player.pos.x, player.pos.y - 26, "JAMMED!", "#ef4444", 16, 0.6);
@@ -677,7 +682,7 @@ export class PlayerControlSystem extends System {
     const isOverdrive = this.state.isOverdrive;
     const onBeat = this.audio.isOnBeat();
     const amped = weapon.consumeShot(isOverdrive);
-    const beatResult = this.state.registerBeatShot(onBeat);
+    const beatResult = this.state.registerBeatShot(onBeat, slot);
 
     const muzzleX = player.pos.x + Math.cos(weapon.aimAngle) * (PLAYER_RADIUS + 11);
     const muzzleY = player.pos.y + Math.sin(weapon.aimAngle) * (PLAYER_RADIUS + 11);
@@ -947,7 +952,7 @@ export class PlayerControlSystem extends System {
     slot: PlayerSlot,
     gamepadIndex?: number,
   ): void {
-    if (!this.state.consumeAmpBlast()) {
+    if (!this.state.consumeAmpBlast(slot)) {
       return;
     }
 

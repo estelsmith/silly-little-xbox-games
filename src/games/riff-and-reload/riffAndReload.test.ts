@@ -2335,6 +2335,11 @@ describe("Riff & Reload ECS Systems", () => {
     expect(p1Tag?.graphics.isVisible).toBe(true);
     expect(p2Tag?.graphics.isVisible).toBe(true);
     expect(p1WeaponIcon?.pos.x ?? 9999).toBeLessThan(ARENA_WIDTH / 2);
+    expect((p1WeaponIcon?.pos.x ?? 0) - (p1WeaponIcon?.width ?? 0) / 2).toBeGreaterThan(
+      ARENA_MARGIN,
+    );
+    const p1Grenade0 = hudScene.actors.find((a) => a.name === "hud-grenade-slot-0");
+    expect((p1Grenade0?.pos.x ?? 0) - (p1Grenade0?.width ?? 0) / 2).toBeGreaterThan(ARENA_MARGIN);
     expect(p2WeaponIcon?.pos.x ?? 0).toBeGreaterThan(ARENA_WIDTH / 2);
     expect(p2WeaponIcon?.graphics.isVisible).toBe(true);
 
@@ -2357,5 +2362,133 @@ describe("Riff & Reload ECS Systems", () => {
     expect(p1Header?.text).toContain("LOCKED IN");
     expect(p2Header?.graphics.isVisible).toBe(true);
     expect(p2Header?.text).toBe("PLAYER 2");
+    // No "ENCORE UPGRADE" header is displayed on the perk picker overlay
+    expect(
+      hudScene.actors.some(
+        (a): a is Label =>
+          a instanceof Label && a.graphics.isVisible && a.text.includes("ENCORE UPGRADE"),
+      ),
+    ).toBe(false);
+  });
+
+  it("tracks per-player Amp Blast meters independently and places HUD elements cleanly without BEST, PAUSED, or ENCORE UPGRADE verbiage", () => {
+    const state = new MatchState();
+    state.isLobby = false;
+    state.playerBindings = [
+      { kind: "gamepad", index: 0 },
+      { kind: "gamepad", index: 1 },
+    ];
+
+    // Kills and beat shots credit only the acting player's Amp Blast meter
+    state.registerKill(100, true, 0);
+    expect(state.getOverdriveCharge(0)).toBeGreaterThan(0);
+    expect(state.getOverdriveCharge(1)).toBe(0);
+
+    state.registerBeatShot(true, 1);
+    expect(state.getOverdriveCharge(1)).toBeGreaterThan(0);
+    const p1AfterKill = state.getOverdriveCharge(0);
+
+    // Filling both meters and firing P1's Amp Blast leaves P2's Amp Blast ready
+    state.addOverdriveCharge(1, 0);
+    state.addOverdriveCharge(1, 1);
+    expect(state.isAmpBlastReadyFor(0)).toBe(true);
+    expect(state.isAmpBlastReadyFor(1)).toBe(true);
+    expect(p1AfterKill).toBeGreaterThan(0);
+
+    expect(state.consumeAmpBlast(0)).toBe(true);
+    expect(state.getOverdriveCharge(0)).toBe(0);
+    expect(state.isAmpBlastReadyFor(0)).toBe(false);
+    expect(state.getOverdriveCharge(1)).toBe(1);
+    expect(state.isAmpBlastReadyFor(1)).toBe(true);
+
+    // P2 can now fire their own Amp Blast independently
+    expect(state.consumeAmpBlast(1)).toBe(true);
+    expect(state.getOverdriveCharge(1)).toBe(0);
+
+    // ArenaHud positions: P1 Amp left, P2 Amp right (2P only), Wave left-center, Score right-center, Combo centered, no BEST label
+    const hudScene = new Scene();
+    const hud = new ArenaHud(hudScene);
+    const p1Weapon = new WeaponComponent();
+    const p2Weapon = new WeaponComponent();
+
+    state.wave = 3;
+    state.score = 4200;
+    state.bestScore = 9999;
+    state.combo = 12;
+    state.comboTimerSec = 3;
+    state.addOverdriveCharge(0.5, 0);
+    state.addOverdriveCharge(1, 1);
+
+    // 1P layout hides P2's Amp bar
+    state.playerCount = 1;
+    state.playerBindings = [{ kind: "keyboard-mouse" }, null];
+    hud.sync(100, 100, p1Weapon, state, 0.016);
+    const p1AmpBg = hudScene.actors.find((a) => a.name === "hud-amp-bg");
+    const p1AmpGlow = hudScene.actors.find((a) => a.name === "hud-amp-glow");
+    const p2AmpBg = hudScene.actors.find((a) => a.name === "hud-p2-amp-bg");
+    const p2AmpGlow = hudScene.actors.find((a) => a.name === "hud-p2-amp-glow");
+    const waveLabel = hudScene.actors.find(
+      (a): a is Label => a instanceof Label && a.name === "hud-wave-label",
+    );
+    const scoreLabel = hudScene.actors.find(
+      (a): a is Label => a instanceof Label && a.name === "hud-score-label",
+    );
+    const comboBadge = hudScene.actors.find((a) => a.name === "combo-multiplier-badge");
+
+    expect(p1AmpBg?.pos.x ?? 9999).toBeLessThan(ARENA_WIDTH / 2);
+    expect(p2AmpBg?.graphics.isVisible).toBe(false);
+    expect(p2AmpGlow?.graphics.isVisible).toBe(false);
+    expect(waveLabel?.text).toBe("WAVE 3");
+    expect(scoreLabel?.text).toBe("SCORE 4200 ");
+    expect(waveLabel?.pos.x ?? 9999).toBeLessThan(ARENA_WIDTH / 2);
+    expect(scoreLabel?.pos.x ?? 0).toBeGreaterThan(ARENA_WIDTH / 2);
+    expect(comboBadge?.pos.x).toBe(ARENA_WIDTH / 2);
+
+    // No live BEST label in gameplay HUD
+    expect(
+      hudScene.actors.some(
+        (a): a is Label => a instanceof Label && a.graphics.isVisible && a.text.includes("BEST"),
+      ),
+    ).toBe(false);
+
+    // 2P layout reveals P2's Amp bar on the right and pulses P2's glow independently of P1
+    state.playerCount = 2;
+    state.playerBindings = [
+      { kind: "gamepad", index: 0 },
+      { kind: "gamepad", index: 1 },
+    ];
+    hud.sync(100, 100, p1Weapon, state, 0.016, {
+      p1Downed: false,
+      p2: { hp: 85, maxHp: 100, weapon: p2Weapon, isDowned: false },
+    });
+    expect(p2AmpBg?.graphics.isVisible).toBe(true);
+    expect(p2AmpBg?.pos.x ?? 0).toBeGreaterThan(ARENA_WIDTH / 2);
+    expect(p1AmpGlow?.graphics.isVisible).toBe(false);
+    expect(p2AmpGlow?.graphics.isVisible).toBe(true);
+
+    // Pause screen omits "PAUSED" title verbiage
+    state.isPaused = true;
+    hud.sync(100, 100, p1Weapon, state, 0.016, {
+      p1Downed: false,
+      p2: { hp: 85, maxHp: 100, weapon: p2Weapon, isDowned: false },
+    });
+    expect(
+      hudScene.actors.some(
+        (a): a is Label => a instanceof Label && a.graphics.isVisible && a.text.includes("PAUSED"),
+      ),
+    ).toBe(false);
+
+    // Game Over still displays Best score
+    state.isPaused = false;
+    state.isGameOver = true;
+    hud.sync(0, 100, p1Weapon, state, 0.016, {
+      p1Downed: true,
+      p2: { hp: 0, maxHp: 100, weapon: p2Weapon, isDowned: true },
+    });
+    expect(
+      hudScene.actors.some(
+        (a): a is Label => a instanceof Label && a.graphics.isVisible && a.text.includes("Best:"),
+      ),
+    ).toBe(true);
   });
 });
