@@ -5,11 +5,13 @@ import { DebugRegistry } from "../../../shared/debug.ts";
 import {
   createEmptyActionMap,
   type InputAction,
+  type InputBinding,
   type InputReader,
   type InputSnapshot,
 } from "../../../shared/input.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
 import { FloatingTextComponent } from "../components/floatingTextComponent.ts";
+import { PlayerComponent } from "../components/playerComponent.ts";
 import { isLiveActor } from "../components/poolableComponent.ts";
 import { SpawnTelegraphComponent } from "../components/spawnTelegraphComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
@@ -111,6 +113,14 @@ describe("RiffAndReloadScene, DebugHandle, and Overlays", () => {
     scene.onInitialize(fakeEngine);
     scene.onActivate();
     expect(debug.getActive()?.gameId).toBe("riff-and-reload");
+    expect(debug.getState()?.["isLobby"]).toBe(true);
+    expect(canvasStyle.cursor).toBe("default");
+
+    // Start Show from the Lobby via P1 confirm -> hides cursor and enters live gameplay
+    input.setJustPressed({ confirm: true });
+    scene.onPreUpdate(fakeEngine, 16);
+    input.setJustPressed({});
+    expect(debug.getState()?.["isLobby"]).toBe(false);
     expect(canvasStyle.cursor).toBe("none");
 
     // Verify debug controls & actions work cleanly
@@ -437,5 +447,136 @@ describe("RiffAndReloadScene, DebugHandle, and Overlays", () => {
       grenadeIcon.flagDirty();
       grenadeIcon.rasterize();
     }
+  });
+
+  it("supports 2-Player Local Co-op join lobby, dual-row simultaneous Encore Perks, downed/revive, and Retry preserving bindings", () => {
+    const channels = new Map<string, InputSnapshot>();
+    const makeSnap = (justPressed: Partial<Record<InputAction, boolean>> = {}): InputSnapshot => ({
+      held: createEmptyActionMap(),
+      justPressed: { ...createEmptyActionMap(), ...justPressed },
+      moveX: 0,
+      moveY: 0,
+      aimX: 0,
+      aimY: 0,
+      gamepadConnected: true,
+    });
+    const bindingKey = (b: InputBinding): string =>
+      b.kind === "gamepad" ? `gp:${String(b.index)}` : "kbm";
+
+    let connectedPads: number[] = [0, 1];
+    channels.set("gp:0", makeSnap());
+    channels.set("gp:1", makeSnap());
+    channels.set("kbm", makeSnap());
+
+    const coopInput: InputReader = {
+      getSnapshot: () => channels.get("gp:0") ?? makeSnap(),
+      isHeld: () => false,
+      justPressed: () => false,
+      getChannelSnapshot: (binding) => channels.get(bindingKey(binding)) ?? makeSnap(),
+      getConnectedGamepadIndices: () => connectedPads,
+      getLastActiveBinding: () => ({ kind: "gamepad", index: 0 }),
+    };
+
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+    const uiSounds = {
+      playMove: vi.fn(),
+      playConfirm: vi.fn(),
+      playBack: vi.fn(),
+    };
+    const scene = new RiffAndReloadScene({
+      input: coopInput,
+      returnToLauncher,
+      debug,
+      getAudioContext: () => null,
+      uiSounds,
+    });
+    const canvasStyle = { cursor: "default" };
+    const fakeEngine = {
+      drawWidth: 1280,
+      drawHeight: 720,
+      canvas: { style: canvasStyle },
+      input: { pointers: { primary: { lastWorldPos: null } } },
+      stats: { currFrame: { actors: { killed: 0 } } },
+    } as unknown as Engine;
+    Object.defineProperty(scene, "engine", { configurable: true, value: fakeEngine });
+
+    scene.onInitialize(fakeEngine);
+    scene.onActivate();
+    expect(debug.getState()?.["isLobby"]).toBe(true);
+    expect(debug.getState()?.["playerCount"]).toBe(1);
+
+    // Controller 1 (unbound) presses A -> joins as P2!
+    channels.set("gp:1", makeSnap({ confirm: true }));
+    scene.onPreUpdate(fakeEngine, 16);
+    expect(debug.getState()?.["playerCount"]).toBe(2);
+    expect(debug.getState()?.["isLobby"]).toBe(true);
+    expect(uiSounds.playConfirm).toHaveBeenCalledTimes(1);
+
+    // P2 presses B -> leaves slot cleanly
+    channels.set("gp:1", makeSnap({ cancel: true }));
+    scene.onPreUpdate(fakeEngine, 16);
+    expect(debug.getState()?.["playerCount"]).toBe(1);
+    expect(uiSounds.playBack).toHaveBeenCalledTimes(1);
+
+    // P2 rejoins with A, then P1 presses Start (pause) to begin 2P show
+    channels.set("gp:1", makeSnap({ confirm: true }));
+    scene.onPreUpdate(fakeEngine, 16);
+    expect(debug.getState()?.["playerCount"]).toBe(2);
+
+    channels.set("gp:1", makeSnap());
+    channels.set("gp:0", makeSnap({ pause: true }));
+    scene.onPreUpdate(fakeEngine, 16);
+    channels.set("gp:0", makeSnap());
+
+    expect(debug.getState()?.["isLobby"]).toBe(false);
+    expect(debug.getState()?.["playerCount"]).toBe(2);
+    expect(canvasStyle.cursor).toBe("none");
+    const playerActors = scene.actors.filter((a) => !a.isKilled && a.has(PlayerComponent));
+    expect(playerActors).toHaveLength(2);
+
+    // Simultaneous 2P Encore Perk Picker: P1 locks in first -> picker stays open until P2 locks in!
+    debug.invoke("openPerkPicker");
+    expect(debug.getState()?.["isChoosingPerk"]).toBe(true);
+    expect((debug.getState()?.["p2PerkChoices"] as string[]).length).toBe(3);
+
+    channels.set("gp:0", makeSnap({ confirm: true }));
+    channels.set("gp:1", makeSnap({ right: true }));
+    scene.onPreUpdate(fakeEngine, 16);
+    expect(debug.getState()?.["isChoosingPerk"]).toBe(true);
+    expect(debug.getState()?.["perkLockedByPlayer"]).toEqual([true, false]);
+
+    channels.set("gp:0", makeSnap());
+    channels.set("gp:1", makeSnap({ confirm: true }));
+    scene.onPreUpdate(fakeEngine, 16);
+    channels.set("gp:1", makeSnap());
+
+    expect(debug.getState()?.["isChoosingPerk"]).toBe(false);
+    expect((debug.getState()?.["ownedPerks"] as string[]).length).toBe(1);
+    expect((debug.getState()?.["p2OwnedPerks"] as string[]).length).toBe(1);
+
+    // Downing P2 does NOT trigger Game Over while P1 stands; downing both triggers Game Over
+    const actions = debug.getActive()?.actions;
+    actions?.["downPlayer"]?.(1);
+    scene.onPreUpdate(fakeEngine, 16);
+    expect(debug.getState()?.["p2Downed"]).toBe(true);
+    expect(debug.getState()?.["isGameOver"]).toBe(false);
+
+    actions?.["downPlayer"]?.(0);
+    scene.onPreUpdate(fakeEngine, 16);
+    expect(debug.getState()?.["isGameOver"]).toBe(true);
+
+    // Retry preserves 2P co-op bindings and spawns both players immediately (skipping lobby)
+    channels.set("gp:0", makeSnap({ confirm: true }));
+    scene.onPreUpdate(fakeEngine, 16);
+    channels.set("gp:0", makeSnap());
+    expect(debug.getState()?.["isGameOver"]).toBe(false);
+    expect(debug.getState()?.["isLobby"]).toBe(false);
+    expect(debug.getState()?.["playerCount"]).toBe(2);
+    expect(debug.getState()?.["p1Downed"]).toBe(false);
+    expect(debug.getState()?.["p2Downed"]).toBe(false);
+
+    connectedPads = [];
+    scene.onDeactivate();
   });
 });

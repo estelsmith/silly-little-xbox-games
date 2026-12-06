@@ -17,7 +17,7 @@ import {
 import { createGrenadeEntity } from "../entities/grenadeEntity.ts";
 import type { RiffEntityPools } from "../scene/entityPools.ts";
 import { computeGrenadeBlinkRateHz, type MatchState } from "../state/matchState.ts";
-import { detonateAreaBlast, testBulletAgainstPillar } from "./arenaCollision.ts";
+import { detonateAreaBlast, getPlayerSlot, testBulletAgainstPillar } from "./arenaCollision.ts";
 
 export class GrenadeSystem extends System {
   override readonly systemType = SystemType.Update;
@@ -27,6 +27,7 @@ export class GrenadeSystem extends System {
   private readonly playerQuery: Query<typeof WeaponComponent | typeof HealthComponent>;
   private readonly propsScratch: Actor[] = [];
   private readonly enemiesScratch: Actor[] = [];
+  private readonly playersScratch: Actor[] = [];
 
   constructor(
     world: World,
@@ -120,7 +121,14 @@ export class GrenadeSystem extends System {
         enemies.push(e);
       }
     }
-    const player = this.playerQuery.entities.find((e): e is Actor => isLiveActor(e));
+    const players = this.playersScratch;
+    players.length = 0;
+    for (const e of this.playerQuery.entities) {
+      if (isLiveActor(e)) {
+        players.push(e);
+      }
+    }
+    const player = players.find((p) => getPlayerSlot(p) === comp.ownerSlot) ?? players[0];
 
     detonateAreaBlast({
       scene: this.scene,
@@ -136,10 +144,12 @@ export class GrenadeSystem extends System {
       enemies,
       props,
       player,
+      players,
+      killerSlot: comp.ownerSlot,
     });
 
     // Cluster Bombs Encore Perk: split primary grenade into 3 fast mini-bomblets
-    if (!comp.isClusterBomblet && this.state.hasPerk("cluster_grenades")) {
+    if (!comp.isClusterBomblet && this.state.hasPerk("cluster_grenades", comp.ownerSlot)) {
       for (let i = 0; i < 3; i += 1) {
         const angle = (i / 3) * Math.PI * 2 + 0.35;
         this.scene.add(
@@ -149,6 +159,7 @@ export class GrenadeSystem extends System {
             explosionRadius: 90,
             damage: 65,
             isClusterBomblet: true,
+            ownerSlot: comp.ownerSlot,
           }),
         );
       }

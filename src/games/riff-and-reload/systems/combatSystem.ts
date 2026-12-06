@@ -4,6 +4,7 @@ import type { MetalAudioEngine } from "../audio/metalAudio.ts";
 import { ArenaPropComponent } from "../components/arenaPropComponent.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
+import type { PlayerSlot } from "../components/playerComponent.ts";
 import { isLiveActor, releaseEntity } from "../components/poolableComponent.ts";
 import { ProjectileComponent } from "../components/projectileComponent.ts";
 import { StageHazardComponent } from "../components/stageHazardComponent.ts";
@@ -32,8 +33,10 @@ import type { RiffEntityPools } from "../scene/entityPools.ts";
 import type { MatchState } from "../state/matchState.ts";
 import {
   detonateAreaBlast,
+  getPlayerSlot,
   handlePlayerDamaged,
   isBlockedByFrontalShield,
+  isPlayerAlive,
   resolveEnemyDeath,
   testBulletAgainstPillar,
 } from "./arenaCollision.ts";
@@ -54,6 +57,8 @@ export class CombatSystem extends System {
   private readonly enemyActorsScratch: Actor[] = [];
   private readonly enemyEntriesScratch: CachedEnemyEntry[] = [];
   private readonly propsScratch: Actor[] = [];
+  private readonly playersScratch: Actor[] = [];
+  private readonly alivePlayersScratch: Actor[] = [];
 
   constructor(
     world: World,
@@ -71,6 +76,10 @@ export class CombatSystem extends System {
     this.hazardQuery = world.query([StageHazardComponent]);
   }
 
+  private findPlayerBySlot(players: readonly Actor[], slot: PlayerSlot): Actor | undefined {
+    return players.find((p) => getPlayerSlot(p) === slot) ?? players[0];
+  }
+
   override onUpdate(elapsedMs: number): void {
     if (this.state.isSimulationHalted) {
       return;
@@ -79,8 +88,20 @@ export class CombatSystem extends System {
     const dtSec = elapsedMs / 1000;
     this.state.tickCombo(dtSec);
 
-    const player = this.playerQuery.entities.find((e): e is Actor => isLiveActor(e));
-    const playerHealth = player?.get(HealthComponent);
+    const players = this.playersScratch;
+    const alivePlayers = this.alivePlayersScratch;
+    players.length = 0;
+    alivePlayers.length = 0;
+    for (const e of this.playerQuery.entities) {
+      if (isLiveActor(e)) {
+        players.push(e);
+        if (isPlayerAlive(e)) {
+          alivePlayers.push(e);
+        }
+      }
+    }
+    const primaryPlayer = players[0];
+    const primaryPlayerHealth = primaryPlayer?.get(HealthComponent);
 
     const enemies = this.enemyActorsScratch;
     const enemyEntries = this.enemyEntriesScratch;
@@ -177,14 +198,17 @@ export class CombatSystem extends System {
               (proj.amped || proj.isRailgun) &&
               propComp.canOvercharge()
             ) {
+              const shooter = this.findPlayerBySlot(players, proj.ownerSlot);
               this.triggerAmpPillarArc(
                 prop,
                 propComp,
                 enemyEntries,
                 enemies,
                 props,
-                player,
-                playerHealth,
+                shooter,
+                shooter?.get(HealthComponent),
+                players,
+                proj.ownerSlot,
               );
             }
 
@@ -223,6 +247,7 @@ export class CombatSystem extends System {
               this.audio.playEnemyHit();
               if (propComp.isDestroyed) {
                 prop.kill();
+                const shooter = this.findPlayerBySlot(players, proj.ownerSlot);
                 detonateAreaBlast({
                   scene: this.scene,
                   state: this.state,
@@ -236,7 +261,9 @@ export class CombatSystem extends System {
                   ringColorHex: "#f97316",
                   enemies,
                   props,
-                  player,
+                  player: shooter,
+                  players,
+                  killerSlot: proj.ownerSlot,
                   labelText: "PYRO BLAST!",
                 });
                 this.scene.camera.shake(12, 12, 220);
@@ -337,6 +364,7 @@ export class CombatSystem extends System {
             }
 
             if (enemyHealth.isDead) {
+              const shooter = this.findPlayerBySlot(players, proj.ownerSlot);
               resolveEnemyDeath({
                 scene: this.scene,
                 state: this.state,
@@ -347,8 +375,10 @@ export class CombatSystem extends System {
                 enemyComp,
                 enemies,
                 props,
-                player,
-                playerHealth,
+                player: shooter,
+                playerHealth: shooter?.get(HealthComponent),
+                players,
+                killerSlot: proj.ownerSlot,
                 addKillIntensity: true,
               });
             }
@@ -363,21 +393,29 @@ export class CombatSystem extends System {
         }
       } else {
         enemyBulletCount += 1;
-        if (player && playerHealth) {
-          const dx = bullet.pos.x - player.pos.x;
-          const dy = bullet.pos.y - player.pos.y;
+        for (const target of alivePlayers) {
+          if (!isPlayerAlive(target)) {
+            continue;
+          }
+          const dx = bullet.pos.x - target.pos.x;
+          const dy = bullet.pos.y - target.pos.y;
           const hitDist = proj.radius + PLAYER_RADIUS;
           if (dx * dx + dy * dy <= hitDist * hitDist) {
-            if (!this.state.isGodMode && playerHealth.applyDamage(proj.damage, PLAYER_INVULN_SEC)) {
+            const targetHealth = target.get(HealthComponent);
+            if (!this.state.isGodMode && targetHealth.applyDamage(proj.damage, PLAYER_INVULN_SEC)) {
               handlePlayerDamaged({
                 scene: this.scene,
                 state: this.state,
                 audio: this.audio,
                 input: this.input,
-                playerHealth,
+                pools: this.pools,
+                playerHealth: targetHealth,
+                player: target,
+                allPlayers: players,
               });
             }
             releaseEntity(bullet);
+            break;
           }
         }
       }
@@ -453,8 +491,9 @@ export class CombatSystem extends System {
                   enemyComp: entry.comp,
                   enemies,
                   props,
-                  player,
-                  playerHealth,
+                  player: primaryPlayer,
+                  playerHealth: primaryPlayerHealth,
+                  players,
                   scoreColorHex: "#fb923c",
                 });
               }
@@ -462,27 +501,35 @@ export class CombatSystem extends System {
           }
         }
 
-        // Damage player inside active hazard zone
-        if (
-          !comp.hasDamagedPlayer &&
-          player &&
-          playerHealth &&
-          !playerHealth.isDead &&
-          !this.state.isGodMode
-        ) {
-          const pdx = player.pos.x - hazard.pos.x;
-          const pdy = player.pos.y - hazard.pos.y;
+        // Damage alive players inside active hazard zone (at most once per player per hazard)
+        if (!this.state.isGodMode) {
           const playerMaxDist = comp.radius + PLAYER_RADIUS;
-          if (pdx * pdx + pdy * pdy <= playerMaxDist * playerMaxDist) {
-            comp.hasDamagedPlayer = true;
-            if (playerHealth.applyDamage(comp.playerDamage, PLAYER_INVULN_SEC)) {
-              handlePlayerDamaged({
-                scene: this.scene,
-                state: this.state,
-                audio: this.audio,
-                input: this.input,
-                playerHealth,
-              });
+          const playerMaxDistSq = playerMaxDist * playerMaxDist;
+          for (const target of alivePlayers) {
+            if (!isPlayerAlive(target)) {
+              continue;
+            }
+            const targetSlot = getPlayerSlot(target);
+            if (comp.damagedPlayerSlots.has(targetSlot)) {
+              continue;
+            }
+            const pdx = target.pos.x - hazard.pos.x;
+            const pdy = target.pos.y - hazard.pos.y;
+            if (pdx * pdx + pdy * pdy <= playerMaxDistSq) {
+              comp.damagedPlayerSlots.add(targetSlot);
+              const targetHealth = target.get(HealthComponent);
+              if (targetHealth.applyDamage(comp.playerDamage, PLAYER_INVULN_SEC)) {
+                handlePlayerDamaged({
+                  scene: this.scene,
+                  state: this.state,
+                  audio: this.audio,
+                  input: this.input,
+                  pools: this.pools,
+                  playerHealth: targetHealth,
+                  player: target,
+                  allPlayers: players,
+                });
+              }
             }
           }
         }
@@ -517,19 +564,29 @@ export class CombatSystem extends System {
         activeBossEnraged = enemyComp.bossEnraged;
       }
 
-      if (player && playerHealth && !playerHealth.isDead && !this.state.isGodMode) {
-        const dx = enemy.pos.x - player.pos.x;
-        const dy = enemy.pos.y - player.pos.y;
+      if (!this.state.isGodMode) {
         const hitDist = enemyComp.radius + PLAYER_RADIUS;
-        if (dx * dx + dy * dy <= hitDist * hitDist) {
-          if (playerHealth.applyDamage(enemyComp.contactDamage, PLAYER_INVULN_SEC)) {
-            handlePlayerDamaged({
-              scene: this.scene,
-              state: this.state,
-              audio: this.audio,
-              input: this.input,
-              playerHealth,
-            });
+        const hitDistSq = hitDist * hitDist;
+        for (const target of alivePlayers) {
+          if (!isPlayerAlive(target)) {
+            continue;
+          }
+          const dx = enemy.pos.x - target.pos.x;
+          const dy = enemy.pos.y - target.pos.y;
+          if (dx * dx + dy * dy <= hitDistSq) {
+            const targetHealth = target.get(HealthComponent);
+            if (targetHealth.applyDamage(enemyComp.contactDamage, PLAYER_INVULN_SEC)) {
+              handlePlayerDamaged({
+                scene: this.scene,
+                state: this.state,
+                audio: this.audio,
+                input: this.input,
+                pools: this.pools,
+                playerHealth: targetHealth,
+                player: target,
+                allPlayers: players,
+              });
+            }
           }
         }
       }
@@ -556,6 +613,8 @@ export class CombatSystem extends System {
     props: readonly Actor[],
     player: Actor | undefined,
     playerHealth: HealthComponent | undefined,
+    players: readonly Actor[],
+    killerSlot: PlayerSlot,
   ): void {
     if (!propComp.triggerOvercharge(AMP_PILLAR_ARC_COOLDOWN_SEC)) {
       return;
@@ -653,6 +712,8 @@ export class CombatSystem extends System {
             props,
             player,
             playerHealth,
+            players,
+            killerSlot,
             scoreColorHex: "#67e8f9",
             scoreSize: 17,
           });

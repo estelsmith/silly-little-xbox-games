@@ -1,12 +1,14 @@
 import {
   Actor,
   BoundingBox,
+  CollisionType,
   Color,
   vec,
   type ExcaliburGraphicsContext,
   type Vector,
 } from "excalibur";
 import { HealthComponent } from "../components/healthComponent.ts";
+import { PlayerComponent } from "../components/playerComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
 import { ARENA_HEIGHT, ARENA_WIDTH, PLAYER_RADIUS } from "../config.ts";
 import type { MatchState } from "../state/matchState.ts";
@@ -36,6 +38,16 @@ const SIGHT_LINE_COLORS: readonly (Color | null)[] = Array.from(
   },
 );
 
+const P2_SIGHT_LINE_COLORS: readonly (Color | null)[] = Array.from(
+  { length: SIGHT_LINE_SEGMENTS },
+  (_, i) => {
+    const tMid = (i + 0.5) / SIGHT_LINE_SEGMENTS;
+    const fade = 1 - tMid;
+    const alpha = SIGHT_LINE_MAX_ALPHA * fade * fade;
+    return alpha > 0.005 ? Color.fromRGB(186, 230, 253, alpha) : null;
+  },
+);
+
 const RECOIL_TICK_COLORS: readonly Color[] = Array.from(
   { length: RECOIL_PALETTE_STEPS + 1 },
   (_, i) => {
@@ -44,6 +56,45 @@ const RECOIL_TICK_COLORS: readonly Color[] = Array.from(
       Math.round(220 + t * 35),
       Math.round(252 - t * 42),
       Math.round(231 - t * 165),
+      0.92,
+    );
+  },
+);
+
+const P1_COOP_RECOIL_TICK_COLORS: readonly Color[] = Array.from(
+  { length: RECOIL_PALETTE_STEPS + 1 },
+  (_, i) => {
+    const t = i / RECOIL_PALETTE_STEPS;
+    return Color.fromRGB(
+      Math.round(74 + t * 180),
+      Math.round(222 - t * 12),
+      Math.round(128 - t * 62),
+      0.95,
+    );
+  },
+);
+
+const P1_COOP_RECOIL_RING_COLORS: readonly Color[] = Array.from(
+  { length: RECOIL_PALETTE_STEPS + 1 },
+  (_, i) => {
+    const t = i / RECOIL_PALETTE_STEPS;
+    return Color.fromRGB(
+      Math.round(74 + t * 180),
+      Math.round(222 - t * 12),
+      Math.round(128 - t * 62),
+      0.42 + t * 0.25,
+    );
+  },
+);
+
+const P2_RECOIL_TICK_COLORS: readonly Color[] = Array.from(
+  { length: RECOIL_PALETTE_STEPS + 1 },
+  (_, i) => {
+    const t = i / RECOIL_PALETTE_STEPS;
+    return Color.fromRGB(
+      Math.round(125 + t * 130),
+      Math.round(211 - t * 15),
+      Math.round(252 - t * 120),
       0.92,
     );
   },
@@ -62,6 +113,19 @@ const RECOIL_RING_COLORS: readonly Color[] = Array.from(
   },
 );
 
+const P2_RECOIL_RING_COLORS: readonly Color[] = Array.from(
+  { length: RECOIL_PALETTE_STEPS + 1 },
+  (_, i) => {
+    const t = i / RECOIL_PALETTE_STEPS;
+    return Color.fromRGB(
+      Math.round(125 + t * 130),
+      Math.round(211 - t * 15),
+      Math.round(252 - t * 120),
+      0.35 + t * 0.25,
+    );
+  },
+);
+
 const RETICLE_COS: readonly number[] = Array.from({ length: RETICLE_RING_SEGMENTS }, (_, i) =>
   Math.cos((i / RETICLE_RING_SEGMENTS) * Math.PI * 2),
 );
@@ -74,8 +138,13 @@ export function createAimOverlayEntity(player: Actor, state: MatchState): Actor 
   const overlay = new Actor({
     pos: vec(0, 0),
     z: 35,
+    collisionType: CollisionType.PreventCollision,
   });
   overlay.graphics.localBounds = BoundingBox.fromDimension(ARENA_WIDTH, ARENA_HEIGHT, vec(0, 0));
+  const isP2 = player.has(PlayerComponent) && player.get(PlayerComponent).slot === 1;
+  const sightPalette = isP2 ? P2_SIGHT_LINE_COLORS : SIGHT_LINE_COLORS;
+  const tickPalette = isP2 ? P2_RECOIL_TICK_COLORS : RECOIL_TICK_COLORS;
+  const ringPalette = isP2 ? P2_RECOIL_RING_COLORS : RECOIL_RING_COLORS;
 
   // Excalibur's WebGL context queues drawLine/drawCircle Vector arguments by reference
   // until end-of-frame flush(), so every queued draw call must own a distinct Vector.
@@ -106,12 +175,19 @@ export function createAimOverlayEntity(player: Actor, state: MatchState): Actor 
   const dashFill1 = vec(0, 0);
 
   overlay.graphics.onPostDraw = (ctx: ExcaliburGraphicsContext): void => {
-    if (state.isPaused || state.isGameOver || state.isChoosingPerk || player.isKilled) {
+    if (
+      state.isLobby ||
+      state.isPaused ||
+      state.isGameOver ||
+      state.isChoosingPerk ||
+      player.isKilled
+    ) {
       return;
     }
 
     const health = player.get(HealthComponent);
-    if (health.isDead) {
+    const playerComp = player.has(PlayerComponent) ? player.get(PlayerComponent) : null;
+    if (health.isDead || playerComp?.isDowned) {
       return;
     }
 
@@ -147,7 +223,7 @@ export function createAimOverlayEntity(player: Actor, state: MatchState): Actor 
       }
 
       for (let i = 0; i < SIGHT_LINE_SEGMENTS; i += 1) {
-        const segmentColor = SIGHT_LINE_COLORS[i];
+        const segmentColor = sightPalette[i];
         const p0 = sightPoints[i];
         const p1 = sightPoints[i + 1];
         if (!segmentColor || !p0 || !p1) {
@@ -164,12 +240,21 @@ export function createAimOverlayEntity(player: Actor, state: MatchState): Actor 
     const tickLength = 7 + recoil * 3;
     const ringRadius = innerGap + 2 + beatPulse * 2;
 
+    const activeTickPalette = isP2
+      ? P2_RECOIL_TICK_COLORS
+      : state.playerCount === 2
+        ? P1_COOP_RECOIL_TICK_COLORS
+        : tickPalette;
+    const activeRingPalette = isP2
+      ? P2_RECOIL_RING_COLORS
+      : state.playerCount === 2
+        ? P1_COOP_RECOIL_RING_COLORS
+        : ringPalette;
+
     const paletteIndex = Math.round(recoil * RECOIL_PALETTE_STEPS);
-    const tickColor = RECOIL_TICK_COLORS[paletteIndex] ?? COLOR_RELOAD_NEEDLE;
+    const tickColor = activeTickPalette[paletteIndex] ?? COLOR_RELOAD_NEEDLE;
     const ringColor =
-      beatPulse > 0.55
-        ? COLOR_BEAT_RING
-        : (RECOIL_RING_COLORS[paletteIndex] ?? COLOR_RELOAD_NEEDLE);
+      beatPulse > 0.55 ? COLOR_BEAT_RING : (activeRingPalette[paletteIndex] ?? COLOR_RELOAD_NEEDLE);
 
     // Subtle expanding outer ring
     const ringWidth = beatPulse > 0.55 ? 1.8 : 1.25;

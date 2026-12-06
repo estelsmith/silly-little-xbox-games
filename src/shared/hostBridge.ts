@@ -19,6 +19,7 @@ interface HostRumbleMessage {
   readonly durationMs: number;
   readonly weakMagnitude: number;
   readonly strongMagnitude: number;
+  readonly gamepadIndex?: number;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -149,12 +150,21 @@ export function postHostRumble(host: WebView2Host, options: RumbleOptions): void
     return;
   }
 
-  const message: HostRumbleMessage = {
-    type: "rumble",
-    durationMs,
-    weakMagnitude,
-    strongMagnitude,
-  };
+  const message: HostRumbleMessage =
+    options.gamepadIndex !== undefined
+      ? {
+          type: "rumble",
+          durationMs,
+          weakMagnitude,
+          strongMagnitude,
+          gamepadIndex: options.gamepadIndex,
+        }
+      : {
+          type: "rumble",
+          durationMs,
+          weakMagnitude,
+          strongMagnitude,
+        };
   try {
     host.postMessage(message);
   } catch {

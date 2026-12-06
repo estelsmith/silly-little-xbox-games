@@ -93,6 +93,20 @@ describe("postHostReady & postHostRumble", () => {
       weakMagnitude: 1,
       strongMagnitude: 0,
     });
+
+    postHostRumble(host, {
+      durationMs: 150,
+      weakMagnitude: 0.5,
+      strongMagnitude: 0.8,
+      gamepadIndex: 1,
+    });
+    expect(postMessage).toHaveBeenLastCalledWith({
+      type: "rumble",
+      durationMs: 150,
+      weakMagnitude: 0.5,
+      strongMagnitude: 0.8,
+      gamepadIndex: 1,
+    });
   });
 
   it("ignores zero-duration or zero-magnitude rumble and swallows bridge exceptions", () => {

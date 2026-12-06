@@ -1,8 +1,10 @@
 import { Component } from "excalibur";
+import type { PlayerSlot } from "./playerComponent.ts";
 
 export type ProjectileFaction = "player" | "enemy";
 
 export interface ProjectileOptions {
+  readonly ownerSlot?: PlayerSlot;
   readonly isRailgun?: boolean;
   readonly pierce?: number;
   readonly ricochets?: number;
@@ -15,6 +17,7 @@ export interface ProjectileOptions {
 
 export class ProjectileComponent extends Component {
   faction: ProjectileFaction;
+  ownerSlot: PlayerSlot;
   damage: number;
   radius: number;
   knockback: number;
@@ -36,6 +39,7 @@ export class ProjectileComponent extends Component {
   ) {
     super();
     this.faction = faction;
+    this.ownerSlot = options.ownerSlot ?? 0;
     this.damage = damage;
     this.radius = radius;
     this.remainingLifetimeSec = options.lifetimeSec ?? lifetimeSec;
@@ -56,6 +60,7 @@ export class ProjectileComponent extends Component {
     options: ProjectileOptions = {},
   ): void {
     this.faction = faction;
+    this.ownerSlot = options.ownerSlot ?? 0;
     this.damage = damage;
     this.radius = radius;
     this.remainingLifetimeSec = options.lifetimeSec ?? lifetimeSec;

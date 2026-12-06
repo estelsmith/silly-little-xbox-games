@@ -2,12 +2,14 @@ import {
   Actor,
   BoundingBox,
   Circle,
+  CollisionType,
   Color,
   Vector,
   vec,
   type ExcaliburGraphicsContext,
 } from "excalibur";
 import { GrenadeComponent } from "../components/grenadeComponent.ts";
+import type { PlayerSlot } from "../components/playerComponent.ts";
 import {
   GRENADE_DAMAGE,
   GRENADE_DRAG,
@@ -61,6 +63,7 @@ export function createGrenadeEntity(
     readonly explosionRadius?: number;
     readonly damage?: number;
     readonly isClusterBomblet?: boolean;
+    readonly ownerSlot?: PlayerSlot;
   },
 ): Actor {
   const isBomblet = options?.isClusterBomblet === true;
@@ -73,6 +76,7 @@ export function createGrenadeEntity(
     height: radius * 2,
     vel: Vector.fromAngle(angle).scale(options?.speed ?? GRENADE_THROW_SPEED),
     z: 19,
+    collisionType: CollisionType.PreventCollision,
   });
 
   grenade.graphics.use(getGrenadeGraphic(isBomblet));
@@ -83,6 +87,7 @@ export function createGrenadeEntity(
     options?.damage ?? GRENADE_DAMAGE,
     GRENADE_DRAG,
     isBomblet,
+    options?.ownerSlot ?? 0,
   );
   grenade.addComponent(comp);
 

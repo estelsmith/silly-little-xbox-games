@@ -11,13 +11,19 @@ import {
 } from "excalibur";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { installCanvasMock } from "../../../tests/helpers/canvasMock.ts";
-import { createEmptyActionMap, type InputReader, type InputSnapshot } from "../../shared/input.ts";
+import {
+  createEmptyActionMap,
+  type InputBinding,
+  type InputReader,
+  type InputSnapshot,
+} from "../../shared/input.ts";
 import { MetalAudioEngine } from "./audio/metalAudio.ts";
 import { ArenaPropComponent } from "./components/arenaPropComponent.ts";
 import { EnemyComponent } from "./components/enemyComponent.ts";
 import { GrenadeComponent } from "./components/grenadeComponent.ts";
 import { HealthComponent } from "./components/healthComponent.ts";
 import { PickupComponent } from "./components/pickupComponent.ts";
+import { PlayerComponent } from "./components/playerComponent.ts";
 import { isLiveActor, releaseEntity } from "./components/poolableComponent.ts";
 import { StageHazardComponent } from "./components/stageHazardComponent.ts";
 import { VfxComponent } from "./components/vfxComponent.ts";
@@ -29,6 +35,9 @@ import {
   ARENA_MARGIN,
   ARENA_WIDTH,
   BEAT_STREAK_MILESTONE,
+  COOP_REVIVE_DURATION_SEC,
+  COOP_REVIVE_HP_RATIO,
+  COOP_WAVE_CLEAR_REVIVE_HP_RATIO,
   GRENADE_FUSE_SEC,
   MAX_GRENADES,
   MAX_HIT_PARTICLES,
@@ -2184,5 +2193,169 @@ describe("Riff & Reload ECS Systems", () => {
 
     pools.clear();
     expect(pools.getStats().totalPooledEntities).toBe(0);
+  });
+
+  it("scales 2P wave rosters, drives independent P1/P2 controls, nearest-alive-player targeting, downed proximity & wave-clear revives, and grouped 2P HUD", () => {
+    // 1. Co-op wave roster scaling (+35%)
+    const soloWave3 = buildWaveRoster(3, null, 1);
+    const coopWave3 = buildWaveRoster(3, null, 2);
+    expect(coopWave3.length).toBeGreaterThan(soloWave3.length);
+    expect(coopWave3.length).toBe(Math.round(soloWave3.length * 1.35));
+
+    // 2. Independent P1 + P2 control channels, enemy nearest-alive targeting, downed & proximity revive
+    const scene = new Scene();
+    const state = new MatchState();
+    state.playerCount = 2;
+    const p1Binding: InputBinding = { kind: "keyboard-mouse" };
+    const p2Binding: InputBinding = { kind: "gamepad", index: 0 };
+    state.playerBindings = [p1Binding, p2Binding];
+    const audio = new MetalAudioEngine(() => null);
+
+    let p1MoveX = 1;
+    let p2MoveX = -1;
+    const makeChannelSnap = (moveX: number, fire: boolean): InputSnapshot => ({
+      held: { ...createEmptyActionMap(), triggerRight: fire },
+      justPressed: { ...createEmptyActionMap(), triggerRight: fire },
+      moveX,
+      moveY: 0,
+      aimX: moveX,
+      aimY: 0,
+      gamepadConnected: true,
+    });
+    const input: InputReader = {
+      getSnapshot: () => makeChannelSnap(p1MoveX, false),
+      isHeld: () => false,
+      justPressed: () => false,
+      getChannelSnapshot: (b) =>
+        b.kind === "gamepad" ? makeChannelSnap(p2MoveX, true) : makeChannelSnap(p1MoveX, false),
+    };
+
+    const p1 = createPlayerEntity({ slot: 0, binding: p1Binding, x: 420, y: 360 });
+    const p2 = createPlayerEntity({ slot: 1, binding: p2Binding, x: 860, y: 360 });
+    scene.add(p1);
+    scene.add(p2);
+
+    const control = new PlayerControlSystem(scene.world, scene, input, state, audio);
+    const ai = new EnemyAiSystem(scene.world, scene, state);
+    const combat = new CombatSystem(scene.world, scene, state, audio, input);
+    const spawn = new SpawnWaveSystem(scene.world, scene, state);
+
+    control.onUpdate(16);
+    expect(p1.vel.x).toBeGreaterThan(100);
+    expect(p2.vel.x).toBeLessThan(-100);
+
+    // Enemy near P2 targets P2; once P2 is downed, enemy switches target to P1 and Game Over does NOT fire
+    const enemy = createEnemyEntity("rusher", 860, 360, 100);
+    scene.add(enemy);
+    p2.get(HealthComponent).hp = 10;
+    combat.onUpdate(16);
+    expect(p2.get(PlayerComponent).isDowned).toBe(true);
+    expect(state.isGameOver).toBe(false);
+
+    ai.onUpdate(16);
+    expect(enemy.vel.x).toBeLessThan(0); // chasing P1 on the left!
+    enemy.kill();
+
+    // TelegraphOverlay draws downed revive ring cleanly
+    const drawLine = vi.fn();
+    const drawCircle = vi.fn();
+    const fakeCtx = {
+      save: vi.fn(),
+      restore: vi.fn(),
+      opacity: 1,
+      drawLine,
+      drawCircle,
+    } as unknown as ExcaliburGraphicsContext;
+    const telegraphOverlay = createTelegraphOverlayEntity(scene.world);
+    p2.get(PlayerComponent).reviveProgressSec = COOP_REVIVE_DURATION_SEC * 0.5;
+    telegraphOverlay.graphics.onPostDraw?.(fakeCtx, 16);
+    expect(drawCircle).toHaveBeenCalled();
+    expect(drawLine).toHaveBeenCalled();
+
+    // Standing P1 moves within revive radius of downed P2 for 2.0s -> revives P2 at 40% HP!
+    p1MoveX = 0;
+    p2MoveX = 0;
+    p1.pos.setTo(840, 360);
+    p2.get(PlayerComponent).reviveProgressSec = 0;
+    control.onUpdate(1000);
+    expect(p2.get(PlayerComponent).isDowned).toBe(true);
+    expect(p2.get(PlayerComponent).reviveProgressSec).toBeCloseTo(1.0, 2);
+    control.onUpdate(1100);
+    expect(p2.get(PlayerComponent).isDowned).toBe(false);
+    expect(p2.get(HealthComponent).hp).toBe(
+      Math.round(p2.get(HealthComponent).maxHp * COOP_REVIVE_HP_RATIO),
+    );
+
+    // Down P2 again and clear Wave 1 -> wave-clear auto-revives P2 at 50% HP!
+    p2.get(PlayerComponent).lifeState = "downed";
+    p2.get(HealthComponent).hp = 0;
+    state.wave = 1;
+    spawn.onUpdate(16);
+    expect(p2.get(PlayerComponent).isDowned).toBe(false);
+    expect(p2.get(HealthComponent).hp).toBe(
+      Math.round(p2.get(HealthComponent).maxHp * COOP_WAVE_CLEAR_REVIVE_HP_RATIO),
+    );
+
+    // 3. Grouped 2P HUD, Lobby cards, and Dual-Row Encore Perk Picker layout
+    const hudScene = new Scene();
+    const hud = new ArenaHud(hudScene);
+    const p1Weapon = p1.get(WeaponComponent);
+    const p2Weapon = p2.get(WeaponComponent);
+
+    // Lobby cards render & become visible
+    state.isLobby = true;
+    hud.sync(100, 100, p1Weapon, state, 0.016, {
+      p1Downed: false,
+      p2: { hp: 100, maxHp: 100, weapon: p2Weapon, isDowned: false },
+    });
+    const lobbyP1 = hudScene.actors.find((a) => a.name === "lobby-p1-card");
+    const lobbyP2 = hudScene.actors.find((a) => a.name === "lobby-p2-card");
+    expect(lobbyP1?.graphics.isVisible).toBe(true);
+    expect(lobbyP2?.graphics.isVisible).toBe(true);
+    for (const card of [lobbyP1, lobbyP2]) {
+      const gfx = card?.graphics.current;
+      if (gfx instanceof Canvas) {
+        gfx.flagDirty();
+        gfx.rasterize();
+      }
+    }
+
+    // Active 2P gameplay HUD groups P1 on the left and P2 on the right
+    state.isLobby = false;
+    state.ownedPerks.add("steady_hands");
+    state.p2OwnedPerks.add("quick_hands");
+    hud.sync(90, 100, p1Weapon, state, 0.016, {
+      p1Downed: false,
+      p2: { hp: 75, maxHp: 100, weapon: p2Weapon, isDowned: false },
+    });
+    const p1WeaponIcon = hudScene.actors.find((a) => a.name === "hud-weapon-icon");
+    const p2WeaponIcon = hudScene.actors.find((a) => a.name === "hud-p2-weapon-icon");
+    const p1Tag = hudScene.actors.find((a) => a.name === "hud-p1-tag");
+    const p2Tag = hudScene.actors.find((a) => a.name === "hud-p2-tag");
+    expect(p1Tag?.graphics.isVisible).toBe(true);
+    expect(p2Tag?.graphics.isVisible).toBe(true);
+    expect(p1WeaponIcon?.pos.x ?? 9999).toBeLessThan(ARENA_WIDTH / 2);
+    expect(p2WeaponIcon?.pos.x ?? 0).toBeGreaterThan(ARENA_WIDTH / 2);
+    expect(p2WeaponIcon?.graphics.isVisible).toBe(true);
+
+    // 2P Dual-Row Encore Perk Picker shows both PLAYER 1 and PLAYER 2 headers
+    state.isChoosingPerk = true;
+    state.perkChoices = rollEncorePerkChoices(state.ownedPerks, 3, () => 0);
+    state.p2PerkChoices = rollEncorePerkChoices(state.p2OwnedPerks, 3, () => 0);
+    state.perkLockedByPlayer = [true, false];
+    hud.sync(90, 100, p1Weapon, state, 0.016, {
+      p1Downed: false,
+      p2: { hp: 75, maxHp: 100, weapon: p2Weapon, isDowned: false },
+    });
+    const p1Header = hudScene.actors.find(
+      (a): a is Label => a instanceof Label && a.name === "perk-header-p1",
+    );
+    const p2Header = hudScene.actors.find(
+      (a): a is Label => a instanceof Label && a.name === "perk-header-p2",
+    );
+    expect(p1Header?.graphics.isVisible).toBe(true);
+    expect(p1Header?.text).toContain("LOCKED IN");
+    expect(p2Header?.graphics.isVisible).toBe(true);
+    expect(p2Header?.text).toBe("PLAYER 2");
   });
 });

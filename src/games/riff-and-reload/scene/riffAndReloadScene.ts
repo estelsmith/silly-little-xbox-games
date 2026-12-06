@@ -1,10 +1,12 @@
 import { Actor, FontCache, Scene, vec, type Engine, type System } from "excalibur";
+import type { InputBinding } from "../../../shared/input.ts";
 import type { GameContext } from "../../../shared/types.ts";
 import { MetalAudioEngine } from "../audio/metalAudio.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
 import { GrenadeComponent } from "../components/grenadeComponent.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
 import { PickupComponent } from "../components/pickupComponent.ts";
+import { PlayerComponent, type PlayerSlot } from "../components/playerComponent.ts";
 import { isLiveActor } from "../components/poolableComponent.ts";
 import { ProjectileComponent } from "../components/projectileComponent.ts";
 import { SpawnTelegraphComponent } from "../components/spawnTelegraphComponent.ts";
@@ -53,9 +55,10 @@ import { LifetimeSystem } from "../systems/lifetimeSystem.ts";
 import { PickupSystem } from "../systems/pickupSystem.ts";
 import { PlayerControlSystem } from "../systems/playerControlSystem.ts";
 import { SpawnWaveSystem } from "../systems/spawnWaveSystem.ts";
+import { handlePlayerDamaged, isPlayerAlive } from "../systems/arenaCollision.ts";
 import { createRiffDebugHandle } from "./debugHandle.ts";
 import { RiffEntityPools } from "./entityPools.ts";
-import { ArenaHud } from "./hud.ts";
+import { ArenaHud, type HudCoopSyncData } from "./hud.ts";
 import { freezeActors, unfreezeActors, type SavedMotion } from "./pauseFreeze.ts";
 
 export class RiffAndReloadScene extends Scene {
@@ -65,6 +68,12 @@ export class RiffAndReloadScene extends Scene {
   private readonly staticActors = new Set<Actor>();
   private hud: ArenaHud | null = null;
   private player: Actor | null = null;
+  private player2: Actor | null = null;
+  private player2AimOverlay: Actor | null = null;
+  private pendingPerkChoices: [EncorePerkDefinition | null, EncorePerkDefinition | null] = [
+    null,
+    null,
+  ];
   private playerControlSystem: PlayerControlSystem | null = null;
   private spawnSystem: SpawnWaveSystem | null = null;
   private ecsSystems: System[] = [];
@@ -127,12 +136,22 @@ export class RiffAndReloadScene extends Scene {
 
   override onActivate(): void {
     this.isActive = true;
-    this.resetMatch();
+    this.resetMatch({ enterLobby: true });
     this.context.debug?.register(
       createRiffDebugHandle({
         state: this.state,
         getPlayer: () => this.player,
+        getPlayers: () => this.getActivePlayers(),
         getActors: () => this.actors,
+        startFromLobby: () => {
+          this.startFromLobby();
+        },
+        setCoopEnabled: (enabled) => {
+          this.setCoopEnabled(enabled);
+        },
+        downPlayer: (slot) => {
+          this.downPlayer(slot);
+        },
         setSimFrozen: (frozen) => {
           this.setSimFrozen(frozen);
         },
@@ -161,22 +180,37 @@ export class RiffAndReloadScene extends Scene {
         openPerkPicker: () => {
           this.openPerkPicker(true);
         },
-        setPerkEnabled: (perkId, enabled) => {
-          this.setPerkEnabled(perkId, enabled);
+        setPerkEnabled: (perkId, enabled, slot) => {
+          this.setPerkEnabled(perkId, enabled, slot ?? 0);
         },
-        setAllPerksEnabled: (enabled) => {
-          this.setAllPerksEnabled(enabled);
+        setAllPerksEnabled: (enabled, slot) => {
+          this.setAllPerksEnabled(enabled, slot ?? 0);
         },
         triggerGameOver: () => {
           this.triggerGameOver();
         },
         restartMatch: () => {
-          this.resetMatch();
+          this.resetMatch({ enterLobby: false, preserveCoop: true });
           this.syncAudioPlayback();
         },
       }),
     );
     this.syncAudioPlayback();
+  }
+
+  private getActivePlayers(): Actor[] {
+    const list: Actor[] = [];
+    if (this.player && !this.player.isKilled) {
+      list.push(this.player);
+    }
+    if (this.player2 && !this.player2.isKilled) {
+      list.push(this.player2);
+    }
+    return list;
+  }
+
+  private getPlayerBySlot(slot: PlayerSlot): Actor | null {
+    return slot === 1 ? this.player2 : this.player;
   }
 
   private setCanvasCursor(cursor: "none" | "default"): void {
@@ -188,6 +222,7 @@ export class RiffAndReloadScene extends Scene {
 
   private syncCanvasCursor(): void {
     const showCursor =
+      this.state.isLobby ||
       this.state.isPaused ||
       this.state.isGameOver ||
       this.state.isChoosingPerk ||
@@ -198,6 +233,7 @@ export class RiffAndReloadScene extends Scene {
   private syncAudioPlayback(): void {
     const shouldPlay =
       this.isActive &&
+      !this.state.isLobby &&
       !this.state.isPaused &&
       !this.state.isGameOver &&
       !this.state.isSimFrozen &&
@@ -220,11 +256,14 @@ export class RiffAndReloadScene extends Scene {
     this.isMotionFrozen = false;
     this.wasGameOverHandled = false;
     this.wasGamepadConnected = false;
+    this.pendingPerkChoices = [null, null];
     this.staticActors.clear();
     this.clear();
     this.pools.clear();
     FontCache.clearCache();
     this.player = null;
+    this.player2 = null;
+    this.player2AimOverlay = null;
     this.hud = null;
     this.camera.clearAllStrategies();
     this.camera.pos = vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2);
@@ -264,7 +303,12 @@ export class RiffAndReloadScene extends Scene {
   }
 
   private stepSimulationFrame(dtMs = 16): void {
-    if (this.state.isPaused || this.state.isGameOver || this.state.isChoosingPerk) {
+    if (
+      this.state.isLobby ||
+      this.state.isPaused ||
+      this.state.isGameOver ||
+      this.state.isChoosingPerk
+    ) {
       return;
     }
     const wasFrozen = this.state.isSimFrozen;
@@ -350,12 +394,125 @@ export class RiffAndReloadScene extends Scene {
     return grenade;
   }
 
+  private pickFallbackP2Binding(): InputBinding {
+    const p1 = this.state.playerBindings[0];
+    const connected = this.context.input.getConnectedGamepadIndices?.() ?? [];
+    for (const idx of connected) {
+      if (p1.kind !== "gamepad" || p1.index !== idx) {
+        return { kind: "gamepad", index: idx };
+      }
+    }
+    return { kind: "gamepad", index: p1.kind === "gamepad" && p1.index === 0 ? 1 : 0 };
+  }
+
+  private spawnPlayer2Entity(x: number, y: number, binding: InputBinding): void {
+    this.despawnPlayer2Entity();
+    this.player2 = createPlayerEntity({ slot: 1, binding, x, y });
+    const p2Weapon = this.player2.get(WeaponComponent);
+    p2Weapon.fireCooldownSec = 0.2;
+    // Match P1's unlocked weapons when toggled on mid-match
+    const p1Weapon = this.player?.get(WeaponComponent);
+    if (p1Weapon) {
+      for (const id of p1Weapon.unlockedWeapons) {
+        p2Weapon.unlockWeapon(id);
+      }
+    }
+    this.add(this.player2);
+    this.player2AimOverlay = createAimOverlayEntity(this.player2, this.state);
+    this.add(this.player2AimOverlay);
+  }
+
+  private despawnPlayer2Entity(): void {
+    if (this.player2 && !this.player2.isKilled) {
+      this.player2.kill();
+    }
+    if (this.player2AimOverlay && !this.player2AimOverlay.isKilled) {
+      this.player2AimOverlay.kill();
+    }
+    this.player2 = null;
+    this.player2AimOverlay = null;
+  }
+
+  private setCoopEnabled(enabled: boolean, explicitP2Binding?: InputBinding): void {
+    if (enabled) {
+      const binding =
+        explicitP2Binding ?? this.state.playerBindings[1] ?? this.pickFallbackP2Binding();
+      this.state.playerBindings[1] = binding;
+      this.state.playerCount = 2;
+      if (this.player) {
+        this.player.get(PlayerComponent).binding = this.state.playerBindings[0];
+      }
+      if (!this.state.isLobby && !this.player2) {
+        const px = this.player
+          ? Math.min(ARENA_WIDTH - ARENA_MARGIN - 40, this.player.pos.x + 84)
+          : ARENA_WIDTH / 2 + 56;
+        const py = this.player ? this.player.pos.y : ARENA_HEIGHT / 2;
+        this.spawnPlayer2Entity(px, py, binding);
+      }
+    } else {
+      this.state.playerBindings[1] = null;
+      this.state.playerCount = 1;
+      this.despawnPlayer2Entity();
+    }
+  }
+
+  private startFromLobby(): void {
+    if (!this.state.isLobby) {
+      return;
+    }
+    this.state.isLobby = false;
+    this.state.inputConsumedThisFrame = true;
+
+    const p1Binding = this.state.playerBindings[0];
+    if (this.player) {
+      this.player.get(PlayerComponent).binding = p1Binding;
+      this.player.get(WeaponComponent).fireCooldownSec = 0.2;
+    }
+
+    if (this.state.playerCount === 2) {
+      const p2Binding = this.state.playerBindings[1] ?? this.pickFallbackP2Binding();
+      this.state.playerBindings[1] = p2Binding;
+      if (this.player) {
+        this.player.pos.setTo(ARENA_WIDTH / 2 - 56, ARENA_HEIGHT / 2);
+      }
+      this.spawnPlayer2Entity(ARENA_WIDTH / 2 + 56, ARENA_HEIGHT / 2, p2Binding);
+    } else {
+      this.despawnPlayer2Entity();
+      if (this.player) {
+        this.player.pos.setTo(ARENA_WIDTH / 2, ARENA_HEIGHT / 2);
+      }
+    }
+
+    this.syncMotionFreeze();
+    this.syncCanvasCursor();
+    this.syncAudioPlayback();
+  }
+
+  private downPlayer(slot: PlayerSlot): void {
+    const target = this.getPlayerBySlot(slot);
+    if (!target || target.isKilled) {
+      return;
+    }
+    const health = target.get(HealthComponent);
+    health.hp = 0;
+    handlePlayerDamaged({
+      scene: this,
+      state: this.state,
+      audio: this.audio,
+      input: this.context.input,
+      pools: this.pools,
+      playerHealth: health,
+      player: target,
+      allPlayers: this.getActivePlayers(),
+    });
+  }
+
   private triggerGameOver(): void {
-    const health = this.player?.get(HealthComponent);
-    if (health) {
-      health.hp = 0;
+    for (const p of this.getActivePlayers()) {
+      p.get(HealthComponent).hp = 0;
     }
     this.state.persistRecord();
+    this.state.isLobby = false;
     this.state.isPaused = false;
     this.state.isChoosingPerk = false;
     this.state.isGameOver = true;
@@ -364,19 +521,25 @@ export class RiffAndReloadScene extends Scene {
   }
 
   private openPerkPicker(deterministic = false): void {
-    if (this.state.isGameOver || this.state.isChoosingPerk) {
+    if (this.state.isLobby || this.state.isGameOver || this.state.isChoosingPerk) {
       return;
     }
-    const choices = rollEncorePerkChoices(
-      this.state.ownedPerks,
-      3,
-      deterministic ? () => 0 : Math.random,
-    );
-    if (choices.length === 0) {
+    const rng = deterministic ? () => 0 : Math.random;
+    const p1Choices = rollEncorePerkChoices(this.state.ownedPerks, 3, rng);
+    const p2Choices =
+      this.state.playerCount === 2 ? rollEncorePerkChoices(this.state.p2OwnedPerks, 3, rng) : [];
+    if (p1Choices.length === 0 && p2Choices.length === 0) {
       return;
     }
-    this.state.perkChoices = choices;
-    this.state.selectedPerkIndex = Math.floor((choices.length - 1) / 2);
+    this.state.perkChoices = p1Choices;
+    this.state.selectedPerkIndex = Math.max(0, Math.floor((p1Choices.length - 1) / 2));
+    this.state.p2PerkChoices = p2Choices;
+    this.state.p2SelectedPerkIndex = Math.max(0, Math.floor((p2Choices.length - 1) / 2));
+    this.state.perkLockedByPlayer = [
+      p1Choices.length === 0,
+      this.state.playerCount === 1 || p2Choices.length === 0,
+    ];
+    this.pendingPerkChoices = [null, null];
     this.state.perkSelectLockoutSec = deterministic ? 0 : PERK_SELECT_LOCKOUT_SEC;
     this.state.isChoosingPerk = true;
     this.state.isPaused = false;
@@ -384,18 +547,19 @@ export class RiffAndReloadScene extends Scene {
     this.syncMotionFreeze();
   }
 
-  private setPerkEnabled(perkId: EncorePerkId, enabled: boolean): void {
-    const alreadyOwned = this.state.ownedPerks.has(perkId);
+  private setPerkEnabled(perkId: EncorePerkId, enabled: boolean, slot: PlayerSlot = 0): void {
+    const ownedSet = this.state.getOwnedPerks(slot);
+    const alreadyOwned = ownedSet.has(perkId);
     if (alreadyOwned === enabled) {
       return;
     }
 
-    const player = this.player;
+    const player = this.getPlayerBySlot(slot);
     const health = player?.get(HealthComponent);
     const weapon = player?.get(WeaponComponent);
 
     if (enabled) {
-      this.state.ownedPerks.add(perkId);
+      ownedSet.add(perkId);
       if (perkId === "overclocked_mag" && weapon) {
         weapon.setExtendedMagPerk(true);
       } else if (perkId === "shockwave_dash" && weapon) {
@@ -411,7 +575,7 @@ export class RiffAndReloadScene extends Scene {
         weapon.setQuickHandsPerk(true);
       }
     } else {
-      this.state.ownedPerks.delete(perkId);
+      ownedSet.delete(perkId);
       if (perkId === "overclocked_mag" && weapon) {
         weapon.setExtendedMagPerk(false);
       } else if (perkId === "shockwave_dash" && weapon) {
@@ -430,49 +594,80 @@ export class RiffAndReloadScene extends Scene {
     }
   }
 
-  private setAllPerksEnabled(enabled: boolean): void {
+  private setAllPerksEnabled(enabled: boolean, slot: PlayerSlot = 0): void {
     for (const perk of ENCORE_PERKS) {
-      this.setPerkEnabled(perk.id, enabled);
+      this.setPerkEnabled(perk.id, enabled, slot);
     }
   }
 
-  private applySelectedPerk(index: number): void {
+  private applySelectedPerk(index: number, slot: PlayerSlot = 0): void {
     if (!this.state.isChoosingPerk || this.state.perkSelectLockoutSec > 0) {
       return;
     }
-    const choice: EncorePerkDefinition | undefined = this.state.perkChoices[index];
+    if (this.state.perkLockedByPlayer[slot]) {
+      return;
+    }
+    const choices = slot === 1 ? this.state.p2PerkChoices : this.state.perkChoices;
+    const choice: EncorePerkDefinition | undefined = choices[index];
     if (!choice) {
       return;
     }
+
+    if (slot === 1) {
+      this.state.p2SelectedPerkIndex = index;
+    } else {
+      this.state.selectedPerkIndex = index;
+    }
+    this.state.perkLockedByPlayer[slot] = true;
+    this.pendingPerkChoices[slot] = choice;
+    this.context.uiSounds?.playConfirm();
+
+    // Wait for both players to lock in when in 2P mode
+    if (!this.state.perkLockedByPlayer[0] || !this.state.perkLockedByPlayer[1]) {
+      return;
+    }
+
     this.state.isChoosingPerk = false;
     this.state.perkSelectLockoutSec = 0;
     this.state.perkChoices = [];
+    this.state.p2PerkChoices = [];
+    this.state.perkLockedByPlayer = [false, false];
     this.state.inputConsumedThisFrame = true;
     this.syncCanvasCursor();
 
-    this.setPerkEnabled(choice.id, true);
-
-    const player = this.player;
-    if (player) {
-      this.add(
-        createPerkFloatingTextEntity(
-          player.pos.x,
-          player.pos.y - 34,
-          choice.id,
-          choice.title,
-          choice.accentHex,
-          22,
-          1.2,
-        ),
-      );
+    for (const playerSlot of [0, 1] as const) {
+      const picked = this.pendingPerkChoices[playerSlot];
+      if (!picked) {
+        continue;
+      }
+      this.setPerkEnabled(picked.id, true, playerSlot);
+      const targetPlayer = this.getPlayerBySlot(playerSlot);
+      if (targetPlayer) {
+        this.add(
+          createPerkFloatingTextEntity(
+            targetPlayer.pos.x,
+            targetPlayer.pos.y - 34,
+            picked.id,
+            picked.title,
+            picked.accentHex,
+            22,
+            1.2,
+          ),
+        );
+      }
     }
-    this.context.uiSounds?.playConfirm();
+    this.pendingPerkChoices = [null, null];
     this.audio.playReloadPerfect();
     this.syncMotionFreeze();
   }
 
   private setPaused(paused: boolean): void {
-    if (this.state.isPaused === paused || this.state.isChoosingPerk || this.state.isGameOver) {
+    if (
+      this.state.isPaused === paused ||
+      this.state.isLobby ||
+      this.state.isChoosingPerk ||
+      this.state.isGameOver
+    ) {
       return;
     }
     this.state.isPaused = paused;
@@ -504,11 +699,24 @@ export class RiffAndReloadScene extends Scene {
   }
 
   private getPlayerHpRatio(): number {
-    if (!this.player || this.player.isKilled) {
+    const active = this.getActivePlayers();
+    if (active.length === 0) {
       return 1;
     }
-    const health = this.player.get(HealthComponent);
-    return health.maxHp > 0 ? health.hp / health.maxHp : 0;
+    let lowestRatio = 1;
+    let foundAlive = false;
+    for (const p of active) {
+      if (!isPlayerAlive(p)) {
+        continue;
+      }
+      foundAlive = true;
+      const health = p.get(HealthComponent);
+      const ratio = health.maxHp > 0 ? health.hp / health.maxHp : 0;
+      if (ratio < lowestRatio) {
+        lowestRatio = ratio;
+      }
+    }
+    return foundAlive ? lowestRatio : 0;
   }
 
   private ensureStaticStageAndHud(): void {
@@ -536,9 +744,12 @@ export class RiffAndReloadScene extends Scene {
 
     this.hud = new ArenaHud(this, {
       onPrimaryAction: () => {
-        if (this.state.isGameOver) {
+        if (this.state.isLobby) {
           this.context.uiSounds?.playConfirm();
-          this.resetMatch();
+          this.startFromLobby();
+        } else if (this.state.isGameOver) {
+          this.context.uiSounds?.playConfirm();
+          this.resetMatch({ enterLobby: false, preserveCoop: true });
           this.syncAudioPlayback();
         } else if (this.state.isPaused) {
           this.context.uiSounds?.playConfirm();
@@ -548,12 +759,27 @@ export class RiffAndReloadScene extends Scene {
       onReturnToLauncher: () => {
         this.context.returnToLauncher();
       },
-      onSelectPerk: (idx) => {
-        this.applySelectedPerk(idx);
+      onSelectPerk: (idx, slot) => {
+        this.applySelectedPerk(idx, slot ?? 0);
       },
-      onHoverPerk: (idx) => {
-        if (
-          this.state.isChoosingPerk &&
+      onHoverPerk: (idx, slot) => {
+        if (!this.state.isChoosingPerk) {
+          return;
+        }
+        const playerSlot: PlayerSlot = slot ?? 0;
+        if (this.state.perkLockedByPlayer[playerSlot]) {
+          return;
+        }
+        if (playerSlot === 1) {
+          if (
+            idx >= 0 &&
+            idx < this.state.p2PerkChoices.length &&
+            idx !== this.state.p2SelectedPerkIndex
+          ) {
+            this.state.p2SelectedPerkIndex = idx;
+            this.context.uiSounds?.playMove();
+          }
+        } else if (
           idx >= 0 &&
           idx < this.state.perkChoices.length &&
           idx !== this.state.selectedPerkIndex
@@ -564,12 +790,33 @@ export class RiffAndReloadScene extends Scene {
       },
       onHoverOverlayButton: (idx) => {
         if (
+          this.state.isLobby &&
+          (idx === 0 || idx === 1) &&
+          idx !== this.state.lobbySelectedButtonIndex
+        ) {
+          this.state.lobbySelectedButtonIndex = idx;
+          this.context.uiSounds?.playMove();
+          return;
+        }
+        if (
           (this.state.isPaused || this.state.isGameOver) &&
           (idx === 0 || idx === 1) &&
           idx !== this.state.selectedOverlayButtonIndex
         ) {
           this.state.selectedOverlayButtonIndex = idx;
           this.context.uiSounds?.playMove();
+        }
+      },
+      onToggleLobbyP2: () => {
+        if (!this.state.isLobby) {
+          return;
+        }
+        const joining = this.state.playerCount === 1;
+        this.setCoopEnabled(joining);
+        if (joining) {
+          this.context.uiSounds?.playConfirm();
+        } else {
+          this.context.uiSounds?.playBack();
         }
       },
     });
@@ -591,17 +838,35 @@ export class RiffAndReloadScene extends Scene {
     }
   }
 
-  private resetMatch(): void {
+  private resetMatch(
+    options: { readonly enterLobby?: boolean; readonly preserveCoop?: boolean } = {},
+  ): void {
+    const enterLobby = options.enterLobby === true;
+    const preserveCoop = !enterLobby && options.preserveCoop === true;
     const wasDebugPanelPaused = this.state.isDebugPanelPaused;
     this.ensureStaticStageAndHud();
     this.clearTransientActors();
+    this.player2 = null;
+    this.player2AimOverlay = null;
+    this.pendingPerkChoices = [null, null];
     this.frozenMotion.clear();
     this.isMotionFrozen = false;
     this.wasGameOverHandled = false;
     this.wasGamepadConnected = this.context.input.getSnapshot().gamepadConnected;
-    this.state.reset();
+    this.state.reset({ preserveCoop });
     this.state.isDebugPanelPaused = wasDebugPanelPaused;
     this.state.inputConsumedThisFrame = true;
+
+    if (enterLobby) {
+      const lastBinding: InputBinding = this.context.input.getLastActiveBinding?.() ?? {
+        kind: "keyboard-mouse",
+      };
+      this.state.playerBindings = [lastBinding, null];
+      this.state.playerCount = 1;
+      this.state.isLobby = true;
+      this.state.lobbySelectedButtonIndex = 0;
+    }
+
     this.hud?.reset();
     this.audio.resetArrangement();
     this.audio.setBossMode(false);
@@ -620,13 +885,176 @@ export class RiffAndReloadScene extends Scene {
       }
     }
 
-    this.player = createPlayerEntity();
+    const isCoopMatch = !enterLobby && this.state.playerCount === 2;
+    this.player = createPlayerEntity({
+      slot: 0,
+      binding: this.state.playerBindings[0],
+      x: isCoopMatch ? ARENA_WIDTH / 2 - 56 : ARENA_WIDTH / 2,
+      y: ARENA_HEIGHT / 2,
+    });
     // Brief grace cooldown so clicking the launcher card doesn't fire a stray shot on frame 1
     this.player.get(WeaponComponent).fireCooldownSec = 0.2;
     this.add(this.player);
     this.add(createAimOverlayEntity(this.player, this.state));
+
+    if (isCoopMatch) {
+      const p2Binding = this.state.playerBindings[1] ?? this.pickFallbackP2Binding();
+      this.state.playerBindings[1] = p2Binding;
+      this.spawnPlayer2Entity(ARENA_WIDTH / 2 + 56, ARENA_HEIGHT / 2, p2Binding);
+    }
+
     this.syncMotionFreeze();
     this.syncCanvasCursor();
+  }
+
+  private handleLobbyInput(): void {
+    const input = this.context.input;
+    const p1Binding = this.state.playerBindings[0];
+    let p2ChangedThisFrame = false;
+
+    // 1. Check any unbound connected gamepad pressing A (confirm) to join as P2
+    if (
+      this.state.playerCount === 1 &&
+      input.getConnectedGamepadIndices &&
+      input.getChannelSnapshot
+    ) {
+      const connectedIndices = input.getConnectedGamepadIndices();
+      for (const padIndex of connectedIndices) {
+        if (p1Binding.kind === "gamepad" && p1Binding.index === padIndex) {
+          continue;
+        }
+        const padSnap = input.getChannelSnapshot({ kind: "gamepad", index: padIndex });
+        if (padSnap.justPressed.confirm) {
+          this.setCoopEnabled(true, { kind: "gamepad", index: padIndex });
+          this.context.uiSounds?.playConfirm();
+          p2ChangedThisFrame = true;
+          break;
+        }
+      }
+    } else if (
+      this.state.playerCount === 2 &&
+      this.state.playerBindings[1] &&
+      input.getChannelSnapshot
+    ) {
+      // P2 can press B to leave or Start/Menu to launch the show
+      const p2Snap = input.getChannelSnapshot(this.state.playerBindings[1]);
+      if (p2Snap.justPressed.cancel) {
+        this.setCoopEnabled(false);
+        this.context.uiSounds?.playBack();
+        p2ChangedThisFrame = true;
+      } else if (p2Snap.justPressed.pause) {
+        this.context.uiSounds?.playConfirm();
+        this.startFromLobby();
+        return;
+      }
+    }
+
+    if (p2ChangedThisFrame) {
+      return;
+    }
+
+    // 2. P1 navigates Start Show / Launcher, starts with A/Enter/Start, or returns with B
+    const p1Snap = input.getChannelSnapshot
+      ? input.getChannelSnapshot(p1Binding)
+      : input.getSnapshot();
+    if (p1Snap.justPressed.left || p1Snap.justPressed.right) {
+      this.state.lobbySelectedButtonIndex = this.state.lobbySelectedButtonIndex === 0 ? 1 : 0;
+      this.context.uiSounds?.playMove();
+    } else if (p1Snap.justPressed.pause) {
+      this.context.uiSounds?.playConfirm();
+      this.startFromLobby();
+    } else if (p1Snap.justPressed.confirm) {
+      if (this.state.lobbySelectedButtonIndex === 1) {
+        this.context.returnToLauncher();
+      } else {
+        this.context.uiSounds?.playConfirm();
+        this.startFromLobby();
+      }
+    } else if (p1Snap.justPressed.cancel) {
+      this.context.returnToLauncher();
+    }
+  }
+
+  private handlePerkPickerInput(elapsedMs: number): void {
+    if (this.state.perkSelectLockoutSec > 0) {
+      this.state.perkSelectLockoutSec = Math.max(
+        0,
+        this.state.perkSelectLockoutSec - elapsedMs / 1000,
+      );
+    }
+    const canNavigate =
+      this.state.perkSelectLockoutSec <= Math.max(0, PERK_SELECT_LOCKOUT_SEC - 0.3);
+    const input = this.context.input;
+
+    if (this.state.playerCount === 2 && input.getChannelSnapshot) {
+      // Player 1 independent row navigation & lock-in
+      if (!this.state.perkLockedByPlayer[0] && this.state.perkChoices.length > 0) {
+        const p1Snap = input.getChannelSnapshot(this.state.playerBindings[0]);
+        const count = this.state.perkChoices.length;
+        if (canNavigate && p1Snap.justPressed.left) {
+          const next = (this.state.selectedPerkIndex + count - 1) % count;
+          if (next !== this.state.selectedPerkIndex) {
+            this.state.selectedPerkIndex = next;
+            this.context.uiSounds?.playMove();
+          }
+        } else if (canNavigate && p1Snap.justPressed.right) {
+          const next = (this.state.selectedPerkIndex + 1) % count;
+          if (next !== this.state.selectedPerkIndex) {
+            this.state.selectedPerkIndex = next;
+            this.context.uiSounds?.playMove();
+          }
+        } else if (this.state.perkSelectLockoutSec <= 0 && p1Snap.justPressed.confirm) {
+          this.applySelectedPerk(this.state.selectedPerkIndex, 0);
+        }
+      }
+
+      // Player 2 independent row navigation & lock-in
+      const p2Binding = this.state.playerBindings[1];
+      if (
+        this.state.isChoosingPerk &&
+        !this.state.perkLockedByPlayer[1] &&
+        this.state.p2PerkChoices.length > 0 &&
+        p2Binding
+      ) {
+        const p2Snap = input.getChannelSnapshot(p2Binding);
+        const count = this.state.p2PerkChoices.length;
+        if (canNavigate && p2Snap.justPressed.left) {
+          const next = (this.state.p2SelectedPerkIndex + count - 1) % count;
+          if (next !== this.state.p2SelectedPerkIndex) {
+            this.state.p2SelectedPerkIndex = next;
+            this.context.uiSounds?.playMove();
+          }
+        } else if (canNavigate && p2Snap.justPressed.right) {
+          const next = (this.state.p2SelectedPerkIndex + 1) % count;
+          if (next !== this.state.p2SelectedPerkIndex) {
+            this.state.p2SelectedPerkIndex = next;
+            this.context.uiSounds?.playMove();
+          }
+        } else if (this.state.perkSelectLockoutSec <= 0 && p2Snap.justPressed.confirm) {
+          this.applySelectedPerk(this.state.p2SelectedPerkIndex, 1);
+        }
+      }
+      return;
+    }
+
+    // 1P mode: combined input
+    const snapshot = input.getSnapshot();
+    const count = Math.max(1, this.state.perkChoices.length);
+    if (canNavigate && snapshot.justPressed.left) {
+      const nextIndex = (this.state.selectedPerkIndex + count - 1) % count;
+      if (nextIndex !== this.state.selectedPerkIndex) {
+        this.state.selectedPerkIndex = nextIndex;
+        this.context.uiSounds?.playMove();
+      }
+    } else if (canNavigate && snapshot.justPressed.right) {
+      const nextIndex = (this.state.selectedPerkIndex + 1) % count;
+      if (nextIndex !== this.state.selectedPerkIndex) {
+        this.state.selectedPerkIndex = nextIndex;
+        this.context.uiSounds?.playMove();
+      }
+    } else if (this.state.perkSelectLockoutSec <= 0 && snapshot.justPressed.confirm) {
+      this.applySelectedPerk(this.state.selectedPerkIndex, 0);
+    }
   }
 
   override onPreUpdate(_engine: Engine, elapsedMs: number): void {
@@ -636,6 +1064,7 @@ export class RiffAndReloadScene extends Scene {
     if (
       this.wasGamepadConnected &&
       !snapshot.gamepadConnected &&
+      !this.state.isLobby &&
       !this.state.isPaused &&
       !this.state.isGameOver &&
       !this.state.isChoosingPerk &&
@@ -646,13 +1075,17 @@ export class RiffAndReloadScene extends Scene {
     }
     this.wasGamepadConnected = snapshot.gamepadConnected;
 
-    // Safety invariant: if player HP reached 0 from any source, always enter Game Over
-    if (this.player && !this.state.isGameOver && this.player.get(HealthComponent).isDead) {
-      this.triggerGameOver();
+    // Safety invariant: if ALL active players reached 0 HP from any source, enter Game Over
+    if (!this.state.isLobby && !this.state.isGameOver) {
+      const activePlayers = this.getActivePlayers();
+      if (activePlayers.length > 0 && activePlayers.every((p) => p.get(HealthComponent).isDead)) {
+        this.triggerGameOver();
+      }
     }
 
     // Micro-hitstop & damage vignette decay (only when actively playing)
     if (
+      !this.state.isLobby &&
       !this.state.isPaused &&
       !this.state.isGameOver &&
       !this.state.isChoosingPerk &&
@@ -671,7 +1104,9 @@ export class RiffAndReloadScene extends Scene {
     }
     this.syncMotionFreeze();
 
-    if (this.state.isGameOver) {
+    if (this.state.isLobby) {
+      this.handleLobbyInput();
+    } else if (this.state.isGameOver) {
       if (!this.wasGameOverHandled) {
         this.wasGameOverHandled = true;
         this.state.selectedOverlayButtonIndex = 0;
@@ -686,37 +1121,14 @@ export class RiffAndReloadScene extends Scene {
           this.context.returnToLauncher();
         } else {
           this.context.uiSounds?.playConfirm();
-          this.resetMatch();
+          this.resetMatch({ enterLobby: false, preserveCoop: true });
           this.syncAudioPlayback();
         }
       } else if (snapshot.justPressed.cancel || snapshot.justPressed.pause) {
         this.context.returnToLauncher();
       }
     } else if (this.state.isChoosingPerk) {
-      if (this.state.perkSelectLockoutSec > 0) {
-        this.state.perkSelectLockoutSec = Math.max(
-          0,
-          this.state.perkSelectLockoutSec - elapsedMs / 1000,
-        );
-      }
-      const count = Math.max(1, this.state.perkChoices.length);
-      const canNavigate =
-        this.state.perkSelectLockoutSec <= Math.max(0, PERK_SELECT_LOCKOUT_SEC - 0.3);
-      if (canNavigate && snapshot.justPressed.left) {
-        const nextIndex = (this.state.selectedPerkIndex + count - 1) % count;
-        if (nextIndex !== this.state.selectedPerkIndex) {
-          this.state.selectedPerkIndex = nextIndex;
-          this.context.uiSounds?.playMove();
-        }
-      } else if (canNavigate && snapshot.justPressed.right) {
-        const nextIndex = (this.state.selectedPerkIndex + 1) % count;
-        if (nextIndex !== this.state.selectedPerkIndex) {
-          this.state.selectedPerkIndex = nextIndex;
-          this.context.uiSounds?.playMove();
-        }
-      } else if (this.state.perkSelectLockoutSec <= 0 && snapshot.justPressed.confirm) {
-        this.applySelectedPerk(this.state.selectedPerkIndex);
-      }
+      this.handlePerkPickerInput(elapsedMs);
     } else if (this.state.isPaused) {
       if (snapshot.justPressed.left || snapshot.justPressed.right) {
         this.state.selectedOverlayButtonIndex = this.state.selectedOverlayButtonIndex === 0 ? 1 : 0;
@@ -738,6 +1150,7 @@ export class RiffAndReloadScene extends Scene {
 
     if (
       this.player &&
+      !this.state.isLobby &&
       !this.state.isPaused &&
       !this.state.isGameOver &&
       !this.state.isChoosingPerk &&
@@ -769,7 +1182,20 @@ export class RiffAndReloadScene extends Scene {
     if (this.player && this.hud) {
       const health = this.player.get(HealthComponent);
       const weapon = this.player.get(WeaponComponent);
-      this.hud.sync(health.hp, health.maxHp, weapon, this.state, elapsedMs / 1000);
+      const p1Comp = this.player.get(PlayerComponent);
+      const coopData: HudCoopSyncData | undefined =
+        this.player2 && !this.player2.isKilled
+          ? {
+              p1Downed: p1Comp.isDowned,
+              p2: {
+                hp: this.player2.get(HealthComponent).hp,
+                maxHp: this.player2.get(HealthComponent).maxHp,
+                weapon: this.player2.get(WeaponComponent),
+                isDowned: this.player2.get(PlayerComponent).isDowned,
+              },
+            }
+          : undefined;
+      this.hud.sync(health.hp, health.maxHp, weapon, this.state, elapsedMs / 1000, coopData);
     }
   }
 }

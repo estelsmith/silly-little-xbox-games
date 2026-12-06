@@ -433,4 +433,98 @@ describe("ExcaliburInput", () => {
 
     input.dispose();
   });
+
+  it("exposes independent per-device channels for keyboard-mouse and multiple gamepads plus targeted rumble", () => {
+    const originalNavigator = globalThis.navigator;
+    const playEffect0 = vi.fn(() => Promise.resolve());
+    const playEffect1 = vi.fn(() => Promise.resolve());
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        getGamepads: () => [
+          {
+            connected: true,
+            mapping: "standard",
+            vibrationActuator: { playEffect: playEffect0 },
+          },
+          {
+            connected: true,
+            mapping: "standard",
+            vibrationActuator: { playEffect: playEffect1 },
+          },
+        ],
+      },
+    });
+
+    try {
+      const heldKeys = new Set<Keys>([Keys.D]);
+      let pad1Confirm = false;
+      let pad1MoveY = -0.9;
+
+      const mockEngine = {
+        input: {
+          keyboard: {
+            isHeld: (key: Keys) => heldKeys.has(key),
+          },
+          gamepads: {
+            at: (idx: number) => ({
+              isConnected: idx === 0 || idx === 1,
+              isButtonHeld: (button: Buttons) => {
+                if (idx === 0) return button === Buttons.Face1;
+                if (idx === 1) return pad1Confirm && button === Buttons.Face1;
+                return false;
+              },
+              getButton: () => 0,
+              getAxes: (axis: number) => {
+                if (idx === 1 && axis === 1) return pad1MoveY;
+                return 0;
+              },
+            }),
+          },
+        },
+      } as unknown as Engine;
+
+      const input = new ExcaliburInput(mockEngine, DEFAULT_DEADZONE);
+      input.poll();
+
+      expect(input.getConnectedGamepadIndices()).toEqual([0, 1]);
+
+      const kbSnap = input.getChannelSnapshot({ kind: "keyboard-mouse" });
+      const pad0Snap = input.getChannelSnapshot({ kind: "gamepad", index: 0 });
+      const pad1Snap = input.getChannelSnapshot({ kind: "gamepad", index: 1 });
+
+      expect(kbSnap.moveX).toBe(1);
+      expect(kbSnap.justPressed.confirm).toBe(false);
+      expect(pad0Snap.justPressed.confirm).toBe(true);
+      expect(pad0Snap.moveX).toBe(0);
+      expect(pad1Snap.justPressed.confirm).toBe(false);
+      expect(pad1Snap.moveY).toBeLessThan(-0.7);
+      expect(input.getLastActiveBinding()).toEqual({ kind: "gamepad", index: 1 });
+
+      // Frame 2: Pad 0 keeps holding confirm while Pad 1 presses confirm — independent rising edges
+      heldKeys.clear();
+      pad1Confirm = true;
+      pad1MoveY = 0;
+      input.poll();
+
+      expect(pad0Snap.justPressed.confirm).toBe(false);
+      expect(pad0Snap.held.confirm).toBe(true);
+      expect(pad1Snap.justPressed.confirm).toBe(true);
+
+      // Targeted per-controller rumble hits ONLY the specified pad index
+      input.rumble({ durationMs: 120, weakMagnitude: 0.6, strongMagnitude: 0.5, gamepadIndex: 0 });
+      expect(playEffect0).toHaveBeenCalledOnce();
+      expect(playEffect1).not.toHaveBeenCalled();
+
+      input.rumble({ durationMs: 120, weakMagnitude: 0.6, strongMagnitude: 0.5, gamepadIndex: 1 });
+      expect(playEffect1).toHaveBeenCalledOnce();
+
+      input.dispose();
+    } finally {
+      Object.defineProperty(globalThis, "navigator", {
+        configurable: true,
+        value: originalNavigator,
+      });
+    }
+  });
 });

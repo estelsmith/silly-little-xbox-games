@@ -19,13 +19,31 @@ test.describe("Riff & Reload Visual Regression", () => {
     await waitForAppReady(page);
     await enterLauncherFromSplash(page);
 
-    // Launch Riff & Reload (Card 1 is focused by default)
+    // Launch Riff & Reload (Card 1 is focused by default) -> opens Join Lobby
     await pressKeyHeld(page, "Enter");
     await waitForScene(page, "riff-and-reload");
     await page.waitForFunction(
       () => window.__GAME_DEBUG__?.getActive()?.gameId === "riff-and-reload",
       undefined,
       { timeout: 10_000 },
+    );
+
+    const lobbySnapshot = await page.evaluate(() => ({
+      state: window.__GAME_DEBUG__?.getState() ?? null,
+      cursor: document.querySelector("canvas")?.style.cursor ?? null,
+    }));
+    expect(lobbySnapshot.state?.isLobby).toBe(true);
+    expect(lobbySnapshot.state?.playerCount).toBe(1);
+    expect(lobbySnapshot.cursor).toBe("default");
+    await waitForAnimationFrames(page, 3);
+    await expect(page).toHaveScreenshot("00-riff-lobby.png");
+
+    // Confirm "Start Show" to enter live 1P gameplay
+    await pressKeyHeld(page, "Enter");
+    await page.waitForFunction(
+      () => window.__GAME_DEBUG__?.getState()?.isLobby === false,
+      undefined,
+      { timeout: 5_000 },
     );
 
     // 0. Verify real mouse movement aims the reticle & keeps the OS cursor hidden,
@@ -341,8 +359,57 @@ test.describe("Riff & Reload Visual Regression", () => {
     expect(afterAllPerks?.isChoosingPerk).toBe(false);
     expect((afterAllPerks?.ownedPerks as string[]).length).toBe(11);
 
+    // 7. 2-Player Local Co-op showcase: grouped left/right HUD + cyan P2 + dual-row Encore Perk Picker
+    const coopGameplayState = await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      if (!dbg) throw new Error("Debug bridge missing");
+      dbg.invoke("resetMatch");
+      dbg.invoke("freezeSim", true);
+      dbg.invoke("clearEnemies");
+      const actions = dbg.getActive()?.actions;
+      if (!actions) throw new Error("Game debug actions missing");
+      actions.setCoopEnabled?.(true);
+      dbg.invoke("wave", 4);
+      dbg.invoke("clearEnemies");
+      dbg.invoke("combo", 6);
+      actions.setPlayerPos?.(520, 360);
+      actions.setAimTarget?.(760, 300);
+      actions.setWeapon?.("shotgun");
+      actions.setPerk?.("steady_hands", true, 0);
+      actions.setPerk?.("ricochet_rounds", true, 0);
+      actions.setP2Pos?.(760, 420);
+      actions.setP2AimTarget?.(960, 320);
+      actions.setP2Weapon?.("assault_rifle");
+      actions.setPerk?.("quick_hands", true, 1);
+      actions.setPerk?.("vampiric_riff", true, 1);
+      actions.setBeatPhase?.(0.5);
+      actions.spawnEnemy?.("rusher", 940, 260);
+      actions.spawnEnemy?.("shooter", 340, 440);
+      dbg.invoke("stepFrame");
+      return dbg.getState();
+    });
+    expect(coopGameplayState?.playerCount).toBe(2);
+    expect(coopGameplayState?.p2Weapon).toBe("assault_rifle");
+    await waitForAnimationFrames(page, 3);
+    await expect(page).toHaveScreenshot("08-riff-coop-gameplay.png");
+
+    // Dual-row color-coded 2P Encore Perk Picker (P1 green top row, P2 cyan bottom row)
+    const coopPerkState = await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      if (!dbg) throw new Error("Debug bridge missing");
+      dbg.invoke("openPerkPicker");
+      return dbg.getState();
+    });
+    expect(coopPerkState?.isChoosingPerk).toBe(true);
+    expect((coopPerkState?.p2PerkChoices as string[]).length).toBe(3);
+    await waitForAnimationFrames(page, 3);
+    await expect(page).toHaveScreenshot("09-riff-coop-perk-picker.png");
+
+    // Reset back to playable state so Pause -> Launcher flow works identically
     await page.evaluate(() => {
-      window.__GAME_DEBUG__?.invoke("togglePause");
+      const dbg = window.__GAME_DEBUG__;
+      dbg?.invoke("resetMatch");
+      dbg?.invoke("togglePause");
     });
     await waitForAnimationFrames(page, 3);
     await clickCanvasAt(page, PAUSE_LAUNCHER_BUTTON.x, PAUSE_LAUNCHER_BUTTON.y);

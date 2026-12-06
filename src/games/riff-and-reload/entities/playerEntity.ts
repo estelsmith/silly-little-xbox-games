@@ -1,6 +1,7 @@
 import {
   Actor,
   Circle,
+  CollisionType,
   Color,
   GraphicsGroup,
   Polygon,
@@ -8,19 +9,20 @@ import {
   vec,
   type Graphic,
 } from "excalibur";
+import type { InputBinding } from "../../../shared/input.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
+import { PlayerComponent, type PlayerSlot } from "../components/playerComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
 import {
   ALL_WEAPON_IDS,
   ARENA_HEIGHT,
   ARENA_WIDTH,
   PLAYER_MAX_HP,
+  PLAYER_PALETTES,
   PLAYER_RADIUS,
   type WeaponId,
 } from "../config.ts";
 
-const COLOR_BODY = Color.fromHex("#22c55e");
-const COLOR_BODY_STROKE = Color.fromHex("#dcfce7");
 const COLOR_DARK = Color.fromHex("#0f172a");
 const COLOR_STEEL = Color.fromHex("#cbd5e1");
 const COLOR_GUNMETAL = Color.fromHex("#475569");
@@ -31,19 +33,25 @@ const COLOR_SMG_ACCENT = Color.fromHex("#38bdf8");
 const COLOR_RIFLE_ACCENT = Color.fromHex("#4ade80");
 const COLOR_RAIL_CORE = Color.fromHex("#f43f5e");
 const COLOR_RAIL_GLOW = Color.fromHex("#fecdd3");
+const COLOR_DOWNED_FILL = Color.fromHex("#450a0a");
+const COLOR_DOWNED_STROKE = Color.fromHex("#f87171");
+const COLOR_DOWNED_CROSS = Color.fromHex("#fde047");
 
-const playerWeaponGraphicCache = new Map<WeaponId, Graphic>();
+const playerWeaponGraphicCache = new Map<string, Graphic>();
+const playerDownedGraphicCache = new Map<PlayerSlot, Graphic>();
 
-function buildPlayerWeaponGraphic(weaponId: WeaponId): Graphic {
-  const cached = playerWeaponGraphicCache.get(weaponId);
+function buildPlayerWeaponGraphic(slot: PlayerSlot, weaponId: WeaponId): Graphic {
+  const key = `${String(slot)}:${weaponId}`;
+  const cached = playerWeaponGraphicCache.get(key);
   if (cached) {
     return cached;
   }
 
+  const palette = PLAYER_PALETTES[slot];
   const body = new Circle({
     radius: PLAYER_RADIUS,
-    color: COLOR_BODY,
-    strokeColor: COLOR_BODY_STROKE,
+    color: Color.fromHex(palette.fillHex),
+    strokeColor: Color.fromHex(palette.strokeHex),
     lineWidth: 3,
   });
 
@@ -196,24 +204,67 @@ function buildPlayerWeaponGraphic(weaponId: WeaponId): Graphic {
     useAnchor: false,
     members,
   });
-  playerWeaponGraphicCache.set(weaponId, group);
+  playerWeaponGraphicCache.set(key, group);
   return group;
 }
 
-export function createPlayerEntity(): Actor {
+function buildDownedGraphic(slot: PlayerSlot): Graphic {
+  const cached = playerDownedGraphicCache.get(slot);
+  if (cached) {
+    return cached;
+  }
+  const palette = PLAYER_PALETTES[slot];
+  const body = new Circle({
+    radius: PLAYER_RADIUS,
+    color: COLOR_DOWNED_FILL,
+    strokeColor: COLOR_DOWNED_STROKE,
+    lineWidth: 3,
+  });
+  const innerRing = new Circle({
+    radius: PLAYER_RADIUS - 5,
+    color: Color.Transparent,
+    strokeColor: Color.fromHex(palette.accentHex),
+    lineWidth: 2,
+  });
+  const hBar = new Rectangle({ width: 12, height: 3.5, color: COLOR_DOWNED_CROSS });
+  const vBar = new Rectangle({ width: 3.5, height: 12, color: COLOR_DOWNED_CROSS });
+  const group = new GraphicsGroup({
+    useAnchor: false,
+    members: [
+      { graphic: body, offset: vec(-body.width / 2, -body.height / 2) },
+      { graphic: innerRing, offset: vec(-innerRing.width / 2, -innerRing.height / 2) },
+      { graphic: hBar, offset: vec(-hBar.width / 2, -hBar.height / 2) },
+      { graphic: vBar, offset: vec(-vBar.width / 2, -vBar.height / 2) },
+    ],
+  });
+  playerDownedGraphicCache.set(slot, group);
+  return group;
+}
+
+export interface CreatePlayerOptions {
+  readonly slot?: PlayerSlot;
+  readonly binding?: InputBinding;
+  readonly x?: number;
+  readonly y?: number;
+}
+
+export function createPlayerEntity(options: CreatePlayerOptions = {}): Actor {
+  const slot = options.slot ?? 0;
+  const binding: InputBinding = options.binding ?? { kind: "keyboard-mouse" };
   const player = new Actor({
-    name: "player",
-    pos: vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2),
-    width: PLAYER_RADIUS * 2,
-    height: PLAYER_RADIUS * 2,
+    name: slot === 0 ? "player" : "player-2",
+    pos: vec(options.x ?? ARENA_WIDTH / 2, options.y ?? ARENA_HEIGHT / 2),
     z: 20,
+    collisionType: CollisionType.PreventCollision,
   });
 
   for (const weaponId of ALL_WEAPON_IDS) {
-    player.graphics.add(weaponId, buildPlayerWeaponGraphic(weaponId));
+    player.graphics.add(weaponId, buildPlayerWeaponGraphic(slot, weaponId));
   }
+  player.graphics.add("downed", buildDownedGraphic(slot));
   player.graphics.use("pistol");
 
+  player.addComponent(new PlayerComponent(slot, binding));
   player.addComponent(new HealthComponent(PLAYER_MAX_HP));
   player.addComponent(new WeaponComponent());
 

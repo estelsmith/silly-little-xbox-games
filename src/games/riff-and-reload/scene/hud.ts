@@ -9,6 +9,7 @@ import {
   type Canvas,
   type Scene,
 } from "excalibur";
+import type { InputBinding } from "../../../shared/input.ts";
 import {
   bindPointerClick,
   createCrispCanvas,
@@ -19,7 +20,12 @@ import {
   type PointerClickHandle,
   type UiButtonHandle,
 } from "../../../shared/ui.ts";
-import { drawInlineHintLine, type InlineHintToken } from "../../../shared/xboxIcons.ts";
+import {
+  drawInlineHintLine,
+  drawXboxGlyph,
+  type InlineHintToken,
+} from "../../../shared/xboxIcons.ts";
+import type { PlayerSlot } from "../components/playerComponent.ts";
 import type { WeaponComponent } from "../components/weaponComponent.ts";
 import {
   ARENA_HEIGHT,
@@ -62,7 +68,10 @@ const OWNED_PERK_ICON_START_X = 48 + OWNED_PERK_ICON_SIZE / 2;
 const OWNED_PERK_ICON_Y = 62;
 const OWNED_PERK_ICON_STEP = 34;
 const OWNED_PERK_ICONS_PER_ROW = 8;
+const P2_HP_BAR_LEFT_X = 998;
+const P2_OWNED_PERK_START_X = P2_HP_BAR_LEFT_X + HP_BAR_WIDTH - OWNED_PERK_ICON_SIZE / 2;
 const LOADOUT_LEFT_X = 1008;
+const P1_COOP_LOADOUT_LEFT_X = 30;
 const GRENADE_HUD_START_X = LOADOUT_LEFT_X + GRENADE_HUD_ICON_SIZE / 2;
 const GRENADE_HUD_Y = 592;
 const GRENADE_HUD_STEP = 34;
@@ -73,6 +82,11 @@ const AMMO_COUNT_X = LOADOUT_LEFT_X + WEAPON_ICON_WIDTH + 8 + MAGAZINE_ICON_WIDT
 const AMMO_STATUS_Y = 657;
 const PERK_CARD_ICON_SIZE = 38;
 const PERK_CARD_SPACING = 348;
+const LOBBY_CARD_WIDTH = 380;
+const LOBBY_CARD_HEIGHT = 248;
+const LOBBY_CARD_Y = 332;
+const LOBBY_P1_CARD_X = 425;
+const LOBBY_P2_CARD_X = 855;
 const COMBO_BADGE_WIDTH = 166;
 const COMBO_BADGE_HEIGHT = 56;
 const COMBO_TIMER_BAR_WIDTH = 144;
@@ -83,8 +97,17 @@ const COMBO_BADGE_Y = 68;
 const COLOR_BAR_BG = Color.fromHex("#1e293b");
 const COLOR_BAR_BORDER = Color.fromHex("#475569");
 const COLOR_HP_HIGH = Color.fromHex("#22c55e");
+const COLOR_HP_P2_HIGH = Color.fromHex("#38bdf8");
 const COLOR_HP_MID = Color.fromHex("#f59e0b");
 const COLOR_HP_LOW = Color.fromHex("#ef4444");
+const COLOR_P1_TAG = Color.fromHex("#4ade80");
+const COLOR_P2_TAG = Color.fromHex("#38bdf8");
+const COLOR_PERK_BG_P1_FOCUSED = Color.fromHex("#14532d");
+const COLOR_PERK_BG_P1_LOCKED = Color.fromHex("#166534");
+const COLOR_PERK_BG_P2_FOCUSED = Color.fromHex("#0c4a6e");
+const COLOR_PERK_BG_P2_LOCKED = Color.fromHex("#083344");
+const COLOR_PERK_BORDER_P1 = Color.fromHex("#4ade80");
+const COLOR_PERK_BORDER_P2 = Color.fromHex("#38bdf8");
 const COLOR_INTENSITY_BG = Color.fromHex("#1e1b2e");
 const COLOR_INTENSITY_LOW = Color.fromHex("#38bdf8");
 const COLOR_INTENSITY_MID = Color.fromHex("#f97316");
@@ -220,15 +243,108 @@ function getComboTierColor(multiplier: number): Color {
   return COLOR_COMBO_1X;
 }
 
+export interface HudPlayerSnapshot {
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly weapon: WeaponComponent;
+  readonly isDowned?: boolean;
+}
+
+export interface HudCoopSyncData {
+  readonly p1Downed?: boolean;
+  readonly p2?: HudPlayerSnapshot | null;
+}
+
 export interface ArenaHudCallbacks {
   readonly onPrimaryAction?: () => void;
   readonly onReturnToLauncher?: () => void;
-  readonly onSelectPerk?: (index: number) => void;
-  readonly onHoverPerk?: (index: number) => void;
+  readonly onSelectPerk?: (index: number, slot?: PlayerSlot) => void;
+  readonly onHoverPerk?: (index: number, slot?: PlayerSlot) => void;
   readonly onHoverOverlayButton?: (index: number) => void;
+  readonly onToggleLobbyP2?: () => void;
 }
 
-type OverlayMode = "none" | "paused" | "gameover" | "perk";
+type OverlayMode = "none" | "lobby" | "paused" | "gameover" | "perk";
+
+function formatBindingLabel(binding: InputBinding | null): string {
+  if (!binding) {
+    return "";
+  }
+  return binding.kind === "gamepad"
+    ? `CONTROLLER ${String(binding.index + 1)}`
+    : "KEYBOARD & MOUSE";
+}
+
+function drawLobbyPlayerCard(
+  ctx: CanvasRenderingContext2D,
+  slot: PlayerSlot,
+  joined: boolean,
+  binding: InputBinding | null,
+): void {
+  const w = LOBBY_CARD_WIDTH;
+  const h = LOBBY_CARD_HEIGHT;
+  const accentHex = slot === 0 ? "#22c55e" : "#38bdf8";
+  const accentBrightHex = slot === 0 ? "#4ade80" : "#7dd3fc";
+  const pillFillHex = slot === 0 ? "#14532d" : "#0c4a6e";
+
+  ctx.save();
+  traceRoundedRect(ctx, 2, 2, w - 4, h - 4, 14);
+  ctx.fillStyle = joined ? "rgba(15, 23, 42, 0.96)" : "rgba(15, 23, 42, 0.78)";
+  ctx.fill();
+
+  if (joined) {
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = accentHex;
+    ctx.stroke();
+
+    // Top color-coded player strip
+    ctx.save();
+    traceRoundedRect(ctx, 2, 2, w - 4, h - 4, 14);
+    ctx.clip();
+    ctx.fillStyle = accentHex;
+    ctx.fillRect(0, 0, w, 8);
+    ctx.restore();
+  } else {
+    ctx.setLineDash([8, 6]);
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = "#475569";
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // Player header
+  ctx.font = `800 24px ${UI_FONT_FAMILY}`;
+  ctx.fillStyle = joined ? accentBrightHex : "#94a3b8";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(slot === 0 ? "PLAYER 1" : "PLAYER 2", w / 2, 46);
+
+  if (joined) {
+    // READY pill badge
+    const pillW = 196;
+    const pillH = 58;
+    traceRoundedRect(ctx, (w - pillW) / 2, h / 2 - pillH / 2 + 4, pillW, pillH, 12);
+    ctx.fillStyle = pillFillHex;
+    ctx.fill();
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = accentBrightHex;
+    ctx.stroke();
+
+    ctx.font = `800 28px ${UI_FONT_FAMILY}`;
+    ctx.fillStyle = accentBrightHex;
+    ctx.fillText("READY", w / 2, h / 2 + 5);
+
+    // Input device tag
+    ctx.font = `700 15px ${UI_FONT_FAMILY}`;
+    ctx.fillStyle = "#cbd5e1";
+    ctx.fillText(formatBindingLabel(binding), w / 2, h - 38);
+  } else {
+    // Empty P2 card: just the Xbox (A) glyph (clean & unmistakable from couch distance)
+    drawXboxGlyph(ctx, "A", w / 2, h / 2 + 18, 68);
+  }
+
+  ctx.restore();
+}
 
 interface PerkCardHandle {
   readonly actor: Actor;
@@ -240,7 +356,10 @@ interface PerkCardHandle {
 }
 
 export class ArenaHud {
+  private readonly hpBgActor: Actor;
+  private readonly hpFillActor: Actor;
   private readonly hpFill: Rectangle;
+  private readonly p1TagLabel: Label;
   private readonly grenadeSlots: Actor[] = [];
   private readonly weaponIconActor: Actor;
   private readonly magazineActor: Actor;
@@ -249,6 +368,21 @@ export class ArenaHud {
   private readonly ammoCountLabel: Label;
   private readonly ammoStatusLabel: Label;
   private readonly ownedPerkIcons: Actor[] = [];
+
+  // P2 HUD group (hidden in 1P, grouped on right side in 2P)
+  private readonly p2TagLabel: Label;
+  private readonly p2HpBgActor: Actor;
+  private readonly p2HpFillActor: Actor;
+  private readonly p2HpFill: Rectangle;
+  private readonly p2GrenadeSlots: Actor[] = [];
+  private readonly p2WeaponIconActor: Actor;
+  private readonly p2MagazineActor: Actor;
+  private readonly p2MagazineGraphic: Canvas;
+  private readonly p2MagazineState: MagazineRenderState;
+  private readonly p2AmmoCountLabel: Label;
+  private readonly p2AmmoStatusLabel: Label;
+  private readonly p2OwnedPerkIcons: Actor[] = [];
+
   private readonly waveLabel: Label;
   private readonly intensityFill: Rectangle;
   private readonly ampGlowActor: Actor;
@@ -282,8 +416,22 @@ export class ArenaHud {
   private readonly primaryButton: UiButtonHandle;
   private readonly launcherButton: UiButtonHandle;
   private readonly perkCards: PerkCardHandle[] = [];
+  private readonly p2PerkCards: PerkCardHandle[] = [];
+  private readonly p1PerkHeader: Label;
+  private readonly p2PerkHeader: Label;
+  private readonly lobbyP1Card: Actor;
+  private readonly lobbyP2Card: Actor;
+  private readonly lobbyP1Graphic: Canvas;
+  private readonly lobbyP2Graphic: Canvas;
+  private readonly lobbyP2Click: PointerClickHandle;
+  private lobbyP1Binding: InputBinding = { kind: "keyboard-mouse" };
+  private lobbyP2Joined = false;
+  private lobbyP2Binding: InputBinding | null = null;
   private readonly pauseGuideActors: Actor[] = [];
 
+  private lastCoopLayout = false;
+  private lastP1Downed = false;
+  private lastP2Downed = false;
   private lastHpWidth = -1;
   private lastHpColor: Color | null = null;
   private lastGrenades = -1;
@@ -295,6 +443,19 @@ export class ArenaHud {
   private lastAmmoStatusText = "";
   private lastAmmoStatusColor: Color | null = null;
   private lastOwnedPerksSignature = "";
+
+  private lastP2HpWidth = -1;
+  private lastP2HpColor: Color | null = null;
+  private lastP2Grenades = -1;
+  private lastP2MaxGrenades = -1;
+  private lastP2WeaponIconKey = "";
+  private lastP2MagazineSignature = "";
+  private lastP2AmmoCountText = "";
+  private lastP2AmmoCountColor: Color | null = null;
+  private lastP2AmmoStatusText = "";
+  private lastP2AmmoStatusColor: Color | null = null;
+  private lastP2OwnedPerksSignature = "";
+
   private lastWave = -1;
   private lastScore = -1;
   private lastBest = -1;
@@ -323,17 +484,32 @@ export class ArenaHud {
   private lastGameOverStatsSig = "";
   private lastPerkIndex = -1;
   private lastPerkSignature = "";
+  private lastLobbySig = "";
   private lastOverlayButtonIndex = -1;
 
   constructor(scene: Scene, callbacks: ArenaHudCallbacks = {}) {
-    // Health Bar (Top-Left)
-    const hpBg = new Actor({
+    // Health Bar (Top-Left, P1)
+    this.p1TagLabel = createUiLabel({
+      text: "P1",
+      pos: vec(30, 28),
+      z: 51,
+      size: 16,
+      bold: true,
+      color: COLOR_P1_TAG,
+      textAlign: TextAlign.Left,
+      baseAlign: BaseAlign.Middle,
+    });
+    this.p1TagLabel.name = "hud-p1-tag";
+    this.p1TagLabel.graphics.isVisible = false;
+    scene.add(this.p1TagLabel);
+
+    this.hpBgActor = new Actor({
       pos: vec(140, 28),
       width: HP_BAR_WIDTH,
       height: HP_BAR_HEIGHT,
       z: 50,
     });
-    hpBg.graphics.use(
+    this.hpBgActor.graphics.use(
       new Rectangle({
         width: HP_BAR_WIDTH,
         height: HP_BAR_HEIGHT,
@@ -342,20 +518,20 @@ export class ArenaHud {
         lineWidth: 2,
       }),
     );
-    scene.add(hpBg);
+    scene.add(this.hpBgActor);
 
     this.hpFill = new Rectangle({
       width: HP_BAR_WIDTH,
       height: HP_BAR_HEIGHT - 4,
       color: COLOR_HP_HIGH,
     });
-    const hpFillActor = new Actor({
+    this.hpFillActor = new Actor({
       pos: vec(30, 28),
       anchor: vec(0, 0.5),
       z: 51,
     });
-    hpFillActor.graphics.use(this.hpFill);
-    scene.add(hpFillActor);
+    this.hpFillActor.graphics.use(this.hpFill);
+    scene.add(this.hpFillActor);
 
     // Owned Power-Up Icons (Top-Left compact rows wrapping every 8 perks; hidden until earned)
     for (let i = 0; i < ENCORE_PERKS.length; i += 1) {
@@ -443,6 +619,144 @@ export class ArenaHud {
     });
     this.ammoStatusLabel.name = "hud-ammo-status";
     scene.add(this.ammoStatusLabel);
+
+    // P2 Grouped HUD (Top-Right HP + Perks, Bottom-Right Loadout; hidden in 1P)
+    this.p2TagLabel = createUiLabel({
+      text: "P2",
+      pos: vec(ARENA_WIDTH - 30, 28),
+      z: 51,
+      size: 16,
+      bold: true,
+      color: COLOR_P2_TAG,
+      textAlign: TextAlign.Right,
+      baseAlign: BaseAlign.Middle,
+    });
+    this.p2TagLabel.name = "hud-p2-tag";
+    this.p2TagLabel.graphics.isVisible = false;
+    scene.add(this.p2TagLabel);
+
+    this.p2HpBgActor = new Actor({
+      name: "hud-p2-hp-bg",
+      pos: vec(P2_HP_BAR_LEFT_X + HP_BAR_WIDTH / 2, 28),
+      width: HP_BAR_WIDTH,
+      height: HP_BAR_HEIGHT,
+      z: 50,
+    });
+    this.p2HpBgActor.graphics.use(
+      new Rectangle({
+        width: HP_BAR_WIDTH,
+        height: HP_BAR_HEIGHT,
+        color: COLOR_BAR_BG,
+        strokeColor: COLOR_P2_TAG,
+        lineWidth: 2,
+      }),
+    );
+    this.p2HpBgActor.graphics.isVisible = false;
+    scene.add(this.p2HpBgActor);
+
+    this.p2HpFill = new Rectangle({
+      width: HP_BAR_WIDTH,
+      height: HP_BAR_HEIGHT - 4,
+      color: COLOR_HP_P2_HIGH,
+    });
+    this.p2HpFillActor = new Actor({
+      name: "hud-p2-hp-fill",
+      pos: vec(P2_HP_BAR_LEFT_X, 28),
+      anchor: vec(0, 0.5),
+      z: 51,
+    });
+    this.p2HpFillActor.graphics.use(this.p2HpFill);
+    this.p2HpFillActor.graphics.isVisible = false;
+    scene.add(this.p2HpFillActor);
+
+    for (let i = 0; i < ENCORE_PERKS.length; i += 1) {
+      const col = i % OWNED_PERK_ICONS_PER_ROW;
+      const row = Math.floor(i / OWNED_PERK_ICONS_PER_ROW);
+      const iconActor = new Actor({
+        name: `p2-owned-perk-icon-${String(i)}`,
+        pos: vec(
+          P2_OWNED_PERK_START_X - col * OWNED_PERK_ICON_STEP,
+          OWNED_PERK_ICON_Y + row * OWNED_PERK_ICON_STEP,
+        ),
+        width: OWNED_PERK_ICON_SIZE,
+        height: OWNED_PERK_ICON_SIZE,
+        z: 51,
+      });
+      iconActor.graphics.isVisible = false;
+      this.p2OwnedPerkIcons.push(iconActor);
+      scene.add(iconActor);
+    }
+
+    for (let i = 0; i < MAX_GRENADES + 1; i += 1) {
+      const slot = new Actor({
+        name: `hud-p2-grenade-slot-${String(i)}`,
+        pos: vec(GRENADE_HUD_START_X + i * GRENADE_HUD_STEP, GRENADE_HUD_Y),
+        width: GRENADE_HUD_ICON_SIZE,
+        height: GRENADE_HUD_ICON_SIZE,
+        z: 51,
+      });
+      slot.graphics.use(getGrenadeHudIconGraphic(true));
+      slot.graphics.isVisible = false;
+      this.p2GrenadeSlots.push(slot);
+      scene.add(slot);
+    }
+
+    this.p2WeaponIconActor = new Actor({
+      name: "hud-p2-weapon-icon",
+      pos: vec(WEAPON_ICON_X, WEAPON_HUD_Y),
+      width: WEAPON_ICON_WIDTH,
+      height: WEAPON_ICON_HEIGHT,
+      z: 51,
+    });
+    this.p2WeaponIconActor.graphics.use(getWeaponIconGraphic("pistol", "normal"));
+    this.p2WeaponIconActor.graphics.isVisible = false;
+    scene.add(this.p2WeaponIconActor);
+
+    this.p2MagazineState = {
+      weaponId: "pistol",
+      currentAmmo: WEAPON_STATS.pistol.magSize,
+      maxAmmo: WEAPON_STATS.pistol.magSize,
+      visualState: "normal",
+    };
+    this.p2MagazineGraphic = createMagazineGraphic(this.p2MagazineState);
+    this.p2MagazineActor = new Actor({
+      name: "hud-p2-ammo-magazine",
+      pos: vec(MAGAZINE_ICON_X, WEAPON_HUD_Y),
+      width: MAGAZINE_ICON_WIDTH,
+      height: MAGAZINE_ICON_HEIGHT,
+      z: 51,
+    });
+    this.p2MagazineActor.graphics.use(this.p2MagazineGraphic);
+    this.p2MagazineActor.graphics.isVisible = false;
+    scene.add(this.p2MagazineActor);
+
+    this.p2AmmoCountLabel = createUiLabel({
+      text: `${String(WEAPON_STATS.pistol.magSize)}/${String(WEAPON_STATS.pistol.magSize)}`,
+      pos: vec(AMMO_COUNT_X, WEAPON_HUD_Y),
+      z: 51,
+      size: 20,
+      bold: true,
+      color: COLOR_WEAPON_DEFAULT,
+      textAlign: TextAlign.Left,
+      baseAlign: BaseAlign.Middle,
+    });
+    this.p2AmmoCountLabel.name = "hud-p2-ammo-count";
+    this.p2AmmoCountLabel.graphics.isVisible = false;
+    scene.add(this.p2AmmoCountLabel);
+
+    this.p2AmmoStatusLabel = createUiLabel({
+      text: "",
+      pos: vec(AMMO_COUNT_X, AMMO_STATUS_Y),
+      z: 51,
+      size: 12,
+      bold: true,
+      color: COLOR_WEAPON_AMPED,
+      textAlign: TextAlign.Left,
+      baseAlign: BaseAlign.Middle,
+    });
+    this.p2AmmoStatusLabel.name = "hud-p2-ammo-status";
+    this.p2AmmoStatusLabel.graphics.isVisible = false;
+    scene.add(this.p2AmmoStatusLabel);
 
     // Wave, Shred Intensity & Amp Blast Meter (Top-Center)
     this.waveLabel = createUiLabel({
@@ -801,7 +1115,10 @@ export class ArenaHud {
       selectedScale: 1.05,
       fontSize: 22,
       z: 92,
-      isEnabled: () => this.lastOverlayMode === "paused" || this.lastOverlayMode === "gameover",
+      isEnabled: () =>
+        this.lastOverlayMode === "lobby" ||
+        this.lastOverlayMode === "paused" ||
+        this.lastOverlayMode === "gameover",
       onHover: () => {
         callbacks.onHoverOverlayButton?.(0);
       },
@@ -826,7 +1143,10 @@ export class ArenaHud {
       selectedScale: 1.05,
       fontSize: 22,
       z: 92,
-      isEnabled: () => this.lastOverlayMode === "paused" || this.lastOverlayMode === "gameover",
+      isEnabled: () =>
+        this.lastOverlayMode === "lobby" ||
+        this.lastOverlayMode === "paused" ||
+        this.lastOverlayMode === "gameover",
       onHover: () => {
         callbacks.onHoverOverlayButton?.(1);
       },
@@ -895,10 +1215,10 @@ export class ArenaHud {
       const pointerClick = bindPointerClick(cardActor, {
         isEnabled: () => this.lastOverlayMode === "perk",
         onHover: () => {
-          callbacks.onHoverPerk?.(i);
+          callbacks.onHoverPerk?.(i, 0);
         },
         onClick: () => {
-          callbacks.onSelectPerk?.(i);
+          callbacks.onSelectPerk?.(i, 0);
         },
       });
 
@@ -912,6 +1232,154 @@ export class ArenaHud {
       });
       scene.add(cardActor);
     }
+
+    // 2P Dual-Row Encore Perk Headers & P2 Perk Cards
+    this.p1PerkHeader = createUiLabel({
+      text: "PLAYER 1",
+      pos: vec(ARENA_WIDTH / 2, 168),
+      z: 92,
+      size: 20,
+      bold: true,
+      color: COLOR_P1_TAG,
+      textAlign: TextAlign.Center,
+      baseAlign: BaseAlign.Middle,
+    });
+    this.p1PerkHeader.name = "perk-header-p1";
+    this.p1PerkHeader.graphics.isVisible = false;
+    scene.add(this.p1PerkHeader);
+
+    this.p2PerkHeader = createUiLabel({
+      text: "PLAYER 2",
+      pos: vec(ARENA_WIDTH / 2, 400),
+      z: 92,
+      size: 20,
+      bold: true,
+      color: COLOR_P2_TAG,
+      textAlign: TextAlign.Center,
+      baseAlign: BaseAlign.Middle,
+    });
+    this.p2PerkHeader.name = "perk-header-p2";
+    this.p2PerkHeader.graphics.isVisible = false;
+    scene.add(this.p2PerkHeader);
+
+    for (let i = 0; i < 3; i += 1) {
+      const cardX = ARENA_WIDTH / 2 + (i - 1) * cardSpacing;
+      const cardY = 474;
+      const cardActor = new Actor({
+        pos: vec(cardX, cardY),
+        width: 322,
+        height: 156,
+        z: 92,
+      });
+      const cardBox = new Rectangle({
+        width: 322,
+        height: 156,
+        color: COLOR_PERK_BG,
+        strokeColor: COLOR_PERK_BORDER,
+        lineWidth: 3,
+      });
+      cardActor.graphics.use(cardBox);
+      cardActor.graphics.isVisible = false;
+
+      const cardIcon = new Actor({
+        pos: vec(0, -40),
+        width: PERK_CARD_ICON_SIZE,
+        height: PERK_CARD_ICON_SIZE,
+        z: 1,
+      });
+      cardIcon.graphics.isVisible = false;
+      cardActor.addChild(cardIcon);
+
+      const cardTitle = createUiLabel({
+        text: "",
+        pos: vec(0, 6),
+        z: 1,
+        size: 21,
+        bold: true,
+        color: COLOR_SCORE,
+        textAlign: TextAlign.Center,
+        baseAlign: BaseAlign.Middle,
+      });
+      cardTitle.graphics.isVisible = false;
+      cardActor.addChild(cardTitle);
+
+      const cardSub = createUiLabel({
+        text: "",
+        pos: vec(0, 40),
+        z: 1,
+        size: 15,
+        color: Color.White,
+        textAlign: TextAlign.Center,
+        baseAlign: BaseAlign.Middle,
+      });
+      cardSub.graphics.isVisible = false;
+      cardActor.addChild(cardSub);
+
+      const pointerClick = bindPointerClick(cardActor, {
+        isEnabled: () => this.lastOverlayMode === "perk",
+        onHover: () => {
+          callbacks.onHoverPerk?.(i, 1);
+        },
+        onClick: () => {
+          callbacks.onSelectPerk?.(i, 1);
+        },
+      });
+
+      this.p2PerkCards.push({
+        actor: cardActor,
+        box: cardBox,
+        icon: cardIcon,
+        title: cardTitle,
+        subtitle: cardSub,
+        pointerClick,
+      });
+      scene.add(cardActor);
+    }
+
+    // Co-op Join Lobby Cards (P1 Emerald Left, P2 Cyan / (A) Right)
+    this.lobbyP1Graphic = createCrispCanvas({
+      width: LOBBY_CARD_WIDTH,
+      height: LOBBY_CARD_HEIGHT,
+      cache: true,
+      draw: (ctx: CanvasRenderingContext2D) => {
+        drawLobbyPlayerCard(ctx, 0, true, this.lobbyP1Binding);
+      },
+    });
+    this.lobbyP1Card = new Actor({
+      name: "lobby-p1-card",
+      pos: vec(LOBBY_P1_CARD_X, LOBBY_CARD_Y),
+      width: LOBBY_CARD_WIDTH,
+      height: LOBBY_CARD_HEIGHT,
+      z: 92,
+    });
+    this.lobbyP1Card.graphics.use(this.lobbyP1Graphic);
+    this.lobbyP1Card.graphics.isVisible = false;
+    scene.add(this.lobbyP1Card);
+
+    this.lobbyP2Graphic = createCrispCanvas({
+      width: LOBBY_CARD_WIDTH,
+      height: LOBBY_CARD_HEIGHT,
+      cache: true,
+      draw: (ctx: CanvasRenderingContext2D) => {
+        drawLobbyPlayerCard(ctx, 1, this.lobbyP2Joined, this.lobbyP2Binding);
+      },
+    });
+    this.lobbyP2Card = new Actor({
+      name: "lobby-p2-card",
+      pos: vec(LOBBY_P2_CARD_X, LOBBY_CARD_Y),
+      width: LOBBY_CARD_WIDTH,
+      height: LOBBY_CARD_HEIGHT,
+      z: 92,
+    });
+    this.lobbyP2Card.graphics.use(this.lobbyP2Graphic);
+    this.lobbyP2Card.graphics.isVisible = false;
+    this.lobbyP2Click = bindPointerClick(this.lobbyP2Card, {
+      isEnabled: () => this.lastOverlayMode === "lobby",
+      onClick: () => {
+        callbacks.onToggleLobbyP2?.();
+      },
+    });
+    scene.add(this.lobbyP2Card);
 
     // Pause Screen Mini-Tutorial: Left = Controls Card, Right = How To Play Card
     this.buildPauseGuideCards(scene);
@@ -1051,6 +1519,9 @@ export class ArenaHud {
   }
 
   reset(): void {
+    this.lastCoopLayout = false;
+    this.lastP1Downed = false;
+    this.lastP2Downed = false;
     this.lastHpWidth = -1;
     this.lastHpColor = null;
     this.lastGrenades = -1;
@@ -1062,6 +1533,19 @@ export class ArenaHud {
     this.lastAmmoStatusText = "__reset__";
     this.lastAmmoStatusColor = null;
     this.lastOwnedPerksSignature = "__reset__";
+
+    this.lastP2HpWidth = -1;
+    this.lastP2HpColor = null;
+    this.lastP2Grenades = -1;
+    this.lastP2MaxGrenades = -1;
+    this.lastP2WeaponIconKey = "";
+    this.lastP2MagazineSignature = "";
+    this.lastP2AmmoCountText = "";
+    this.lastP2AmmoCountColor = null;
+    this.lastP2AmmoStatusText = "__reset__";
+    this.lastP2AmmoStatusColor = null;
+    this.lastP2OwnedPerksSignature = "__reset__";
+
     this.lastWave = -1;
     this.lastScore = -1;
     this.lastBest = -1;
@@ -1090,7 +1574,14 @@ export class ArenaHud {
     this.lastGameOverStatsSig = "";
     this.lastPerkIndex = -1;
     this.lastPerkSignature = "";
+    this.lastLobbySig = "";
     this.lastOverlayButtonIndex = -1;
+
+    this.applyCoopLayout(false);
+    this.p1TagLabel.text = "P1";
+    this.p1TagLabel.color = COLOR_P1_TAG;
+    this.p2TagLabel.text = "P2";
+    this.p2TagLabel.color = COLOR_P2_TAG;
 
     this.comboBadgeActor.graphics.isVisible = false;
     this.comboMultLabel.graphics.isVisible = false;
@@ -1120,10 +1611,18 @@ export class ArenaHud {
     this.gameOverStatsLabel.graphics.isVisible = false;
     this.primaryButton.setVisible(false);
     this.launcherButton.setVisible(false);
+    this.lobbyP1Card.graphics.isVisible = false;
+    this.lobbyP2Card.graphics.isVisible = false;
+    this.lobbyP2Click.resetPointer();
+    this.p1PerkHeader.graphics.isVisible = false;
+    this.p2PerkHeader.graphics.isVisible = false;
     for (const guideActor of this.pauseGuideActors) {
       guideActor.graphics.isVisible = false;
     }
     for (const iconActor of this.ownedPerkIcons) {
+      iconActor.graphics.isVisible = false;
+    }
+    for (const iconActor of this.p2OwnedPerkIcons) {
       iconActor.graphics.isVisible = false;
     }
     for (const card of this.perkCards) {
@@ -1133,9 +1632,97 @@ export class ArenaHud {
       card.subtitle.graphics.isVisible = false;
       card.pointerClick.resetPointer();
     }
+    for (const card of this.p2PerkCards) {
+      card.actor.graphics.isVisible = false;
+      card.icon.graphics.isVisible = false;
+      card.title.graphics.isVisible = false;
+      card.subtitle.graphics.isVisible = false;
+      card.pointerClick.resetPointer();
+    }
   }
 
-  sync(hp: number, maxHp: number, weapon: WeaponComponent, state: MatchState, dtSec = 0): void {
+  private applyCoopLayout(isCoop: boolean): void {
+    this.p1TagLabel.graphics.isVisible = isCoop;
+    this.hpBgActor.pos.x = isCoop ? 172 : 140;
+    this.hpFillActor.pos.x = isCoop ? 62 : 30;
+
+    // In 2P mode, group P1's loadout on Bottom-Left so P2 owns Bottom-Right
+    const p1LoadoutLeftX = isCoop ? P1_COOP_LOADOUT_LEFT_X : LOADOUT_LEFT_X;
+    for (let i = 0; i < this.grenadeSlots.length; i += 1) {
+      const slot = this.grenadeSlots[i];
+      if (!slot) continue;
+      slot.pos.x = p1LoadoutLeftX + GRENADE_HUD_ICON_SIZE / 2 + i * GRENADE_HUD_STEP;
+    }
+    this.weaponIconActor.pos.x = p1LoadoutLeftX + WEAPON_ICON_WIDTH / 2;
+    this.magazineActor.pos.x = p1LoadoutLeftX + WEAPON_ICON_WIDTH + 8 + MAGAZINE_ICON_WIDTH / 2;
+    const p1AmmoX = p1LoadoutLeftX + WEAPON_ICON_WIDTH + 8 + MAGAZINE_ICON_WIDTH + 10;
+    this.ammoCountLabel.pos.x = p1AmmoX;
+    this.ammoStatusLabel.pos.x = p1AmmoX;
+
+    // P2 HUD group visibility
+    this.p2TagLabel.graphics.isVisible = isCoop;
+    this.p2HpBgActor.graphics.isVisible = isCoop;
+    this.p2HpFillActor.graphics.isVisible = isCoop;
+    this.p2WeaponIconActor.graphics.isVisible = isCoop;
+    this.p2MagazineActor.graphics.isVisible = isCoop;
+    this.p2AmmoCountLabel.graphics.isVisible = isCoop;
+    this.p2AmmoStatusLabel.graphics.isVisible = isCoop;
+    if (!isCoop) {
+      for (const slot of this.p2GrenadeSlots) {
+        slot.graphics.isVisible = false;
+      }
+      for (const iconActor of this.p2OwnedPerkIcons) {
+        iconActor.graphics.isVisible = false;
+      }
+      this.lastP2Grenades = -1;
+      this.lastP2OwnedPerksSignature = "__reset__";
+    }
+
+    // Shared Score & Best Score move to Top-Center in 2P to free Top-Right for P2 HP + Perks
+    if (isCoop) {
+      this.scoreLabel.pos.setTo(ARENA_WIDTH / 2, 78);
+      this.scoreLabel.font.size = 18;
+      this.scoreLabel.font.textAlign = TextAlign.Center;
+      this.bestLabel.pos.setTo(ARENA_WIDTH / 2, 96);
+      this.bestLabel.font.size = 12;
+      this.bestLabel.font.textAlign = TextAlign.Center;
+      this.statusBadge.pos.setTo(ARENA_WIDTH / 2, 114);
+      this.mutatorBadge.pos.setTo(ARENA_WIDTH / 2, 130);
+    } else {
+      this.scoreLabel.pos.setTo(ARENA_WIDTH - 30, 22);
+      this.scoreLabel.font.size = 24;
+      this.scoreLabel.font.textAlign = TextAlign.Right;
+      this.bestLabel.pos.setTo(ARENA_WIDTH - 30, 46);
+      this.bestLabel.font.size = 14;
+      this.bestLabel.font.textAlign = TextAlign.Right;
+      this.statusBadge.pos.setTo(ARENA_WIDTH / 2, 76);
+      this.mutatorBadge.pos.setTo(ARENA_WIDTH / 2, 92);
+    }
+    this.lastScore = -1;
+    this.lastBest = -1;
+  }
+
+  sync(
+    hp: number,
+    maxHp: number,
+    weapon: WeaponComponent,
+    state: MatchState,
+    dtSec = 0,
+    coop?: HudCoopSyncData,
+  ): void {
+    const isCoopLayout = state.playerCount === 2 && !state.isLobby && coop?.p2 != null;
+    if (isCoopLayout !== this.lastCoopLayout) {
+      this.lastCoopLayout = isCoopLayout;
+      this.applyCoopLayout(isCoopLayout);
+    }
+
+    const p1Downed = coop?.p1Downed === true;
+    if (isCoopLayout && p1Downed !== this.lastP1Downed) {
+      this.lastP1Downed = p1Downed;
+      this.p1TagLabel.text = p1Downed ? "DOWN" : "P1";
+      this.p1TagLabel.color = p1Downed ? COLOR_HP_LOW : COLOR_P1_TAG;
+    }
+
     const safeMaxHp = Math.max(1, maxHp);
     const ratio = Math.max(0, Math.min(1, hp / safeMaxHp));
     const hpWidth = Math.max(1, Math.round(HP_BAR_WIDTH * ratio));
@@ -1224,7 +1811,7 @@ export class ArenaHud {
       this.ammoStatusLabel.color = ammoColor;
     }
 
-    // Owned Power-Up Icons (Top-Left compact horizontal row)
+    // Owned Power-Up Icons (Top-Left compact horizontal row for P1)
     const ownedPerksList = Array.from(state.ownedPerks);
     const ownedPerksSig = ownedPerksList.join(",");
     if (ownedPerksSig !== this.lastOwnedPerksSignature) {
@@ -1241,6 +1828,12 @@ export class ArenaHud {
       }
     }
 
+    // P2 Grouped HUD sync (only when in 2P mode)
+    const p2Data = coop?.p2;
+    if (isCoopLayout && p2Data) {
+      this.syncP2Hud(p2Data, state);
+    }
+
     if (state.wave !== this.lastWave) {
       this.lastWave = state.wave;
       this.waveLabel.text = state.wave > 0 ? `WAVE ${String(state.wave)}` : "GET READY";
@@ -1248,11 +1841,15 @@ export class ArenaHud {
 
     if (state.score !== this.lastScore) {
       this.lastScore = state.score;
-      this.scoreLabel.text = `SCORE ${String(state.score)} `;
+      this.scoreLabel.text = isCoopLayout
+        ? `SCORE ${String(state.score)}`
+        : `SCORE ${String(state.score)} `;
     }
     if (state.bestScore !== this.lastBest) {
       this.lastBest = state.bestScore;
-      this.bestLabel.text = `BEST ${String(state.bestScore)} `;
+      this.bestLabel.text = isCoopLayout
+        ? `BEST ${String(state.bestScore)}`
+        : `BEST ${String(state.bestScore)} `;
     }
 
     // Prominent Arcade Multiplier & Combo Decay Badge sync
@@ -1430,34 +2027,43 @@ export class ArenaHud {
       }
     }
 
-    // Overlays: Game Over > Paused > Encore Perk Picker > None
-    const overlayMode: OverlayMode = state.isGameOver
-      ? "gameover"
-      : state.isPaused
-        ? "paused"
-        : state.isChoosingPerk
-          ? "perk"
-          : "none";
+    // Overlays: Lobby > Game Over > Paused > Encore Perk Picker > None
+    const overlayMode: OverlayMode = state.isLobby
+      ? "lobby"
+      : state.isGameOver
+        ? "gameover"
+        : state.isPaused
+          ? "paused"
+          : state.isChoosingPerk
+            ? "perk"
+            : "none";
 
-    const perkSig = state.perkChoices.map((p) => p.id).join(",");
+    const isCoopPerk = state.playerCount === 2;
+    const perkSig = `${String(state.playerCount)}|${state.perkChoices.map((p) => p.id).join(",")}|${state.p2PerkChoices.map((p) => p.id).join(",")}|${String(state.p2SelectedPerkIndex)}|${String(state.perkLockedByPlayer[0])}|${String(state.perkLockedByPlayer[1])}`;
+    const lobbySig = `${String(state.playerCount)}|${formatBindingLabel(state.playerBindings[0])}|${formatBindingLabel(state.playerBindings[1])}|${String(state.lobbySelectedButtonIndex)}`;
     const gameOverStatsSig = `${String(state.wave)}|${String(state.totalKills)}|${String(state.bestCombo)}|${String(state.perfectReloads)}|${String(state.isNewBestScore)}`;
+    const activeButtonIndex =
+      overlayMode === "lobby" ? state.lobbySelectedButtonIndex : state.selectedOverlayButtonIndex;
 
     if (
       overlayMode !== this.lastOverlayMode ||
+      (overlayMode === "lobby" && lobbySig !== this.lastLobbySig) ||
       (overlayMode === "gameover" &&
         (state.score !== this.lastGameOverScore ||
           gameOverStatsSig !== this.lastGameOverStatsSig)) ||
-      ((overlayMode === "paused" || overlayMode === "gameover") &&
-        state.selectedOverlayButtonIndex !== this.lastOverlayButtonIndex) ||
+      ((overlayMode === "lobby" || overlayMode === "paused" || overlayMode === "gameover") &&
+        activeButtonIndex !== this.lastOverlayButtonIndex) ||
       (overlayMode === "perk" &&
         (state.selectedPerkIndex !== this.lastPerkIndex || perkSig !== this.lastPerkSignature))
     ) {
       this.lastOverlayMode = overlayMode;
       const showOverlay = overlayMode !== "none";
-      const showStdButtons = overlayMode === "paused" || overlayMode === "gameover";
+      const showStdButtons =
+        overlayMode === "lobby" || overlayMode === "paused" || overlayMode === "gameover";
       const showPerkCards = overlayMode === "perk";
       const showPauseGuide = overlayMode === "paused";
       const showGameOver = overlayMode === "gameover";
+      const showLobby = overlayMode === "lobby";
 
       this.overlayBackdrop.graphics.isVisible = showOverlay;
       this.overlayTitle.graphics.isVisible = showOverlay;
@@ -1466,17 +2072,34 @@ export class ArenaHud {
       this.newBestBadge.graphics.isVisible = showGameOver && state.isNewBestScore;
       this.primaryButton.setVisible(showStdButtons);
       this.launcherButton.setVisible(showStdButtons);
+      this.lobbyP1Card.graphics.isVisible = showLobby;
+      this.lobbyP2Card.graphics.isVisible = showLobby;
+      if (!showLobby) {
+        this.lobbyP2Click.resetPointer();
+      }
       for (const guideActor of this.pauseGuideActors) {
         guideActor.graphics.isVisible = showPauseGuide;
       }
 
       if (showStdButtons) {
-        this.lastOverlayButtonIndex = state.selectedOverlayButtonIndex;
-        this.primaryButton.setFocused(state.selectedOverlayButtonIndex === 0);
-        this.launcherButton.setFocused(state.selectedOverlayButtonIndex === 1);
+        this.lastOverlayButtonIndex = activeButtonIndex;
+        this.primaryButton.setFocused(activeButtonIndex === 0);
+        this.launcherButton.setFocused(activeButtonIndex === 1);
       }
 
-      if (overlayMode === "gameover") {
+      if (overlayMode === "lobby") {
+        this.lastLobbySig = lobbySig;
+        this.lobbyP1Binding = state.playerBindings[0];
+        this.lobbyP2Joined = state.playerCount === 2;
+        this.lobbyP2Binding = state.playerBindings[1];
+        this.lobbyP1Graphic.flagDirty();
+        this.lobbyP2Graphic.flagDirty();
+        this.overlayTitle.pos = vec(ARENA_WIDTH / 2, 118);
+        this.overlayTitle.text = "RIFF & RELOAD";
+        this.primaryButton.actor.pos = vec(ARENA_WIDTH / 2 - 140, 548);
+        this.launcherButton.actor.pos = vec(ARENA_WIDTH / 2 + 140, 548);
+        this.primaryButton.label.text = "Start Show";
+      } else if (overlayMode === "gameover") {
         this.lastGameOverScore = state.score;
         this.lastGameOverStatsSig = gameOverStatsSig;
         this.overlayTitle.pos = vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2 - 104);
@@ -1498,22 +2121,175 @@ export class ArenaHud {
       } else if (overlayMode === "perk") {
         this.lastPerkIndex = state.selectedPerkIndex;
         this.lastPerkSignature = perkSig;
-        this.overlayTitle.pos = vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2 - 115);
+        this.overlayTitle.pos = vec(ARENA_WIDTH / 2, isCoopPerk ? 116 : ARENA_HEIGHT / 2 - 115);
         this.overlayTitle.text = "ENCORE UPGRADE";
       }
 
-      this.syncPerkCards(showPerkCards, state.perkChoices, state.selectedPerkIndex);
+      this.syncPerkPicker(showPerkCards, state);
     }
   }
 
-  private syncPerkCards(
+  private syncP2Hud(p2: HudPlayerSnapshot, state: MatchState): void {
+    const p2Downed = p2.isDowned === true;
+    if (p2Downed !== this.lastP2Downed) {
+      this.lastP2Downed = p2Downed;
+      this.p2TagLabel.text = p2Downed ? "DOWN" : "P2";
+      this.p2TagLabel.color = p2Downed ? COLOR_HP_LOW : COLOR_P2_TAG;
+    }
+
+    const safeMaxHp = Math.max(1, p2.maxHp);
+    const ratio = Math.max(0, Math.min(1, p2.hp / safeMaxHp));
+    const hpWidth = Math.max(1, Math.round(HP_BAR_WIDTH * ratio));
+    const hpColor = ratio > 0.5 ? COLOR_HP_P2_HIGH : ratio > 0.25 ? COLOR_HP_MID : COLOR_HP_LOW;
+
+    if (hpWidth !== this.lastP2HpWidth) {
+      this.lastP2HpWidth = hpWidth;
+      this.p2HpFill.width = hpWidth;
+    }
+    if (hpColor !== this.lastP2HpColor) {
+      this.lastP2HpColor = hpColor;
+      this.p2HpFill.color = hpColor;
+    }
+
+    const weapon = p2.weapon;
+    if (weapon.grenades !== this.lastP2Grenades || weapon.maxGrenades !== this.lastP2MaxGrenades) {
+      this.lastP2Grenades = weapon.grenades;
+      this.lastP2MaxGrenades = weapon.maxGrenades;
+      for (let i = 0; i < this.p2GrenadeSlots.length; i += 1) {
+        const slot = this.p2GrenadeSlots[i];
+        if (!slot) continue;
+        const visible = i < weapon.maxGrenades;
+        slot.graphics.isVisible = visible;
+        if (visible) {
+          slot.graphics.use(getGrenadeHudIconGraphic(i < weapon.grenades));
+        }
+      }
+    }
+
+    const visualState: WeaponHudVisualState = weapon.isReloading
+      ? weapon.reloadJammed
+        ? "jammed"
+        : "reloading"
+      : weapon.isAmped
+        ? "amped"
+        : "normal";
+
+    const weaponIconKey = `${weapon.weaponId}:${visualState}`;
+    if (weaponIconKey !== this.lastP2WeaponIconKey) {
+      this.lastP2WeaponIconKey = weaponIconKey;
+      this.p2WeaponIconActor.graphics.use(getWeaponIconGraphic(weapon.weaponId, visualState));
+    }
+
+    const magazineSignature = `${weapon.weaponId}:${String(weapon.currentAmmo)}/${String(weapon.maxAmmo)}:${visualState}`;
+    if (magazineSignature !== this.lastP2MagazineSignature) {
+      this.lastP2MagazineSignature = magazineSignature;
+      this.p2MagazineState.weaponId = weapon.weaponId;
+      this.p2MagazineState.currentAmmo = weapon.currentAmmo;
+      this.p2MagazineState.maxAmmo = weapon.maxAmmo;
+      this.p2MagazineState.visualState = visualState;
+      this.p2MagazineGraphic.flagDirty();
+    }
+
+    const ammoCountText = `${String(weapon.currentAmmo)}/${String(weapon.maxAmmo)}`;
+    const ammoColor =
+      visualState === "jammed"
+        ? COLOR_WEAPON_JAMMED
+        : visualState === "reloading"
+          ? COLOR_WEAPON_RELOAD
+          : visualState === "amped"
+            ? COLOR_WEAPON_AMPED
+            : COLOR_WEAPON_DEFAULT;
+    if (ammoCountText !== this.lastP2AmmoCountText) {
+      this.lastP2AmmoCountText = ammoCountText;
+      this.p2AmmoCountLabel.text = ammoCountText;
+    }
+    if (ammoColor !== this.lastP2AmmoCountColor) {
+      this.lastP2AmmoCountColor = ammoColor;
+      this.p2AmmoCountLabel.color = ammoColor;
+    }
+
+    const statusText =
+      visualState === "jammed"
+        ? "JAMMED"
+        : visualState === "reloading"
+          ? "RELOAD"
+          : visualState === "amped"
+            ? "AMPED!"
+            : "";
+    if (statusText !== this.lastP2AmmoStatusText) {
+      this.lastP2AmmoStatusText = statusText;
+      this.p2AmmoStatusLabel.text = statusText;
+      this.p2AmmoCountLabel.pos.y = statusText.length > 0 ? WEAPON_HUD_Y - 8 : WEAPON_HUD_Y;
+    }
+    if (ammoColor !== this.lastP2AmmoStatusColor) {
+      this.lastP2AmmoStatusColor = ammoColor;
+      this.p2AmmoStatusLabel.color = ammoColor;
+    }
+
+    // P2 Owned Power-Up Icons (Top-Right right-aligned rows)
+    const p2OwnedList = Array.from(state.p2OwnedPerks);
+    const p2OwnedSig = p2OwnedList.join(",");
+    if (p2OwnedSig !== this.lastP2OwnedPerksSignature) {
+      this.lastP2OwnedPerksSignature = p2OwnedSig;
+      for (let i = 0; i < this.p2OwnedPerkIcons.length; i += 1) {
+        const iconActor = this.p2OwnedPerkIcons[i];
+        if (!iconActor) continue;
+        const perkId = p2OwnedList[i];
+        const show = perkId !== undefined;
+        if (show) {
+          iconActor.graphics.use(getPerkIconGraphic(perkId, OWNED_PERK_ICON_SIZE));
+        }
+        iconActor.graphics.isVisible = show;
+      }
+    }
+  }
+
+  private syncPerkPicker(visible: boolean, state: MatchState): void {
+    const isCoop = state.playerCount === 2;
+    const showHeaders = visible && isCoop;
+    this.p1PerkHeader.graphics.isVisible = showHeaders;
+    this.p2PerkHeader.graphics.isVisible = showHeaders;
+    if (showHeaders) {
+      this.p1PerkHeader.text = state.perkLockedByPlayer[0] ? "PLAYER 1 — LOCKED IN ✓" : "PLAYER 1";
+      this.p2PerkHeader.text = state.perkLockedByPlayer[1] ? "PLAYER 2 — LOCKED IN ✓" : "PLAYER 2";
+    }
+
+    this.syncPerkRow(
+      this.perkCards,
+      visible,
+      state.perkChoices,
+      state.selectedPerkIndex,
+      isCoop ? 268 : ARENA_HEIGHT / 2 + 65,
+      isCoop ? 156 : 170,
+      isCoop ? 0 : null,
+      state.perkLockedByPlayer[0],
+    );
+
+    this.syncPerkRow(
+      this.p2PerkCards,
+      visible && isCoop,
+      state.p2PerkChoices,
+      state.p2SelectedPerkIndex,
+      500,
+      156,
+      1,
+      state.perkLockedByPlayer[1],
+    );
+  }
+
+  private syncPerkRow(
+    cards: readonly PerkCardHandle[],
     visible: boolean,
     choices: readonly EncorePerkDefinition[],
     selectedIndex: number,
+    rowY: number,
+    cardHeight: number,
+    coopSlot: PlayerSlot | null,
+    isLockedIn: boolean,
   ): void {
-    const visibleCount = Math.min(this.perkCards.length, choices.length);
-    for (let i = 0; i < this.perkCards.length; i += 1) {
-      const card = this.perkCards[i];
+    const visibleCount = Math.min(cards.length, choices.length);
+    for (let i = 0; i < cards.length; i += 1) {
+      const card = cards[i];
       if (!card) continue;
       const def = choices[i];
       const show = visible && def !== undefined;
@@ -1523,11 +2299,37 @@ export class ArenaHud {
       card.subtitle.graphics.isVisible = show;
       if (show) {
         const cardX = ARENA_WIDTH / 2 + (i - (visibleCount - 1) / 2) * PERK_CARD_SPACING;
-        card.actor.pos.setTo(cardX, ARENA_HEIGHT / 2 + 65);
+        card.actor.pos.setTo(cardX, rowY);
+        card.box.height = cardHeight;
         const focused = i === selectedIndex;
-        card.box.color = focused ? COLOR_PERK_BG_FOCUSED : COLOR_PERK_BG;
-        card.box.strokeColor = focused ? COLOR_PERK_BORDER_FOCUSED : COLOR_PERK_BORDER;
+        if (coopSlot === 0) {
+          card.box.color = focused
+            ? isLockedIn
+              ? COLOR_PERK_BG_P1_LOCKED
+              : COLOR_PERK_BG_P1_FOCUSED
+            : COLOR_PERK_BG;
+          card.box.strokeColor = focused
+            ? isLockedIn
+              ? COLOR_PERK_BORDER_P1
+              : COLOR_PERK_BORDER_FOCUSED
+            : COLOR_PERK_BORDER_P1;
+        } else if (coopSlot === 1) {
+          card.box.color = focused
+            ? isLockedIn
+              ? COLOR_PERK_BG_P2_LOCKED
+              : COLOR_PERK_BG_P2_FOCUSED
+            : COLOR_PERK_BG;
+          card.box.strokeColor = focused
+            ? isLockedIn
+              ? COLOR_PERK_BORDER_P2
+              : COLOR_PERK_BORDER_FOCUSED
+            : COLOR_PERK_BORDER_P2;
+        } else {
+          card.box.color = focused ? COLOR_PERK_BG_FOCUSED : COLOR_PERK_BG;
+          card.box.strokeColor = focused ? COLOR_PERK_BORDER_FOCUSED : COLOR_PERK_BORDER;
+        }
         card.box.lineWidth = focused ? 5 : 2.5;
+        card.actor.graphics.opacity = isLockedIn && !focused ? 0.45 : 1;
         if (focused) {
           card.actor.scale.setTo(1.04, 1.04);
         } else {

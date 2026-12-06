@@ -8,6 +8,7 @@ import {
   vec,
   type Graphic,
 } from "excalibur";
+import type { PlayerSlot } from "../components/playerComponent.ts";
 import {
   ProjectileComponent,
   type ProjectileFaction,
@@ -16,6 +17,8 @@ import {
 
 const COLOR_PLAYER_DEFAULT = Color.fromHex("#fde047");
 const COLOR_PLAYER_STROKE = Color.fromHex("#fef9c3");
+const COLOR_PLAYER2_DEFAULT = Color.fromHex("#38bdf8");
+const COLOR_PLAYER2_STROKE = Color.fromHex("#e0f2fe");
 const COLOR_PLAYER_AMPED = Color.fromHex("#fb7185");
 const COLOR_PLAYER_AMPED_STROKE = Color.fromHex("#fde047");
 const COLOR_PLAYER_BEAT = Color.fromHex("#67e8f9");
@@ -25,7 +28,12 @@ const COLOR_ENEMY_FILL = Color.fromHex("#fb7185");
 const COLOR_ENEMY_STROKE = Color.fromHex("#fff1f2");
 
 type BulletVisualKind =
-  "player_default" | "player_amped" | "player_beat" | "player_railgun" | "enemy";
+  | "player_default"
+  | "player2_default"
+  | "player_amped"
+  | "player_beat"
+  | "player_railgun"
+  | "enemy";
 
 const bulletGraphicCache = new Map<BulletVisualKind, Graphic>();
 
@@ -47,6 +55,7 @@ function getBulletGraphic(kind: BulletVisualKind): Graphic {
     const isRailgun = kind === "player_railgun";
     const isAmped = kind === "player_amped";
     const isBeat = kind === "player_beat";
+    const isP2 = kind === "player2_default";
     const length = isRailgun ? 34 : isAmped ? 18 : 14;
     const thickness = isRailgun ? 7 : isAmped ? 5.5 : 4.5;
     const mainColor = isRailgun
@@ -55,12 +64,16 @@ function getBulletGraphic(kind: BulletVisualKind): Graphic {
         ? COLOR_PLAYER_AMPED
         : isBeat
           ? COLOR_PLAYER_BEAT
-          : COLOR_PLAYER_DEFAULT;
+          : isP2
+            ? COLOR_PLAYER2_DEFAULT
+            : COLOR_PLAYER_DEFAULT;
     const strokeColor = isRailgun
       ? COLOR_RAILGUN_CORE
       : isAmped
         ? COLOR_PLAYER_AMPED_STROKE
-        : COLOR_PLAYER_STROKE;
+        : isP2
+          ? COLOR_PLAYER2_STROKE
+          : COLOR_PLAYER_STROKE;
 
     const tracer = new Rectangle({
       width: length,
@@ -94,6 +107,7 @@ export interface BulletSpawnOptions {
   readonly speed: number;
   readonly damage: number;
   readonly faction: ProjectileFaction;
+  readonly ownerSlot?: PlayerSlot;
   readonly isRailgun?: boolean;
   readonly pierce?: number;
   readonly ricochets?: number;
@@ -127,10 +141,13 @@ export function configureBulletEntity(bullet: Actor, options: BulletSpawnOptions
         ? "player_amped"
         : options.onBeat
           ? "player_beat"
-          : "player_default";
+          : options.ownerSlot === 1
+            ? "player2_default"
+            : "player_default";
   bullet.graphics.use(getBulletGraphic(visualKind));
 
   const projOptions: ProjectileOptions = {
+    ownerSlot: options.ownerSlot,
     isRailgun,
     pierce: options.pierce,
     ricochets: options.ricochets,

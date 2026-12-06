@@ -404,23 +404,77 @@ function fillExcaliburGamepadLike(pad: Gamepad, mapping: string, target: Mutable
   target.axes[3] = pad.getAxes(Axes.RightStickY);
 }
 
+export type InputBinding =
+  { readonly kind: "keyboard-mouse" } | { readonly kind: "gamepad"; readonly index: number };
+
 export interface RumbleOptions {
   readonly durationMs: number;
   readonly weakMagnitude?: number;
   readonly strongMagnitude?: number;
+  readonly gamepadIndex?: number;
 }
 
 export interface InputReader {
   getSnapshot(): InputSnapshot;
+  getChannelSnapshot?(binding: InputBinding): InputSnapshot;
+  getConnectedGamepadIndices?(): readonly number[];
+  getLastActiveBinding?(): InputBinding;
   isHeld(action: InputAction): boolean;
   justPressed(action: InputAction): boolean;
   rumble?(options: RumbleOptions): void;
+}
+
+const MAX_GAMEPAD_SLOTS = 4;
+
+interface MutableInputChannel {
+  previousHeld: ActionMap;
+  currentHeld: ActionMap;
+  readonly currentJustPressed: ActionMap;
+  readonly snapshot: {
+    held: Readonly<ActionMap>;
+    justPressed: Readonly<ActionMap>;
+    moveX: number;
+    moveY: number;
+    aimX: number;
+    aimY: number;
+    gamepadConnected: boolean;
+  };
+}
+
+function createMutableInputChannel(): MutableInputChannel {
+  const previousHeld = createEmptyActionMap();
+  const currentHeld = createEmptyActionMap();
+  const currentJustPressed = createEmptyActionMap();
+  return {
+    previousHeld,
+    currentHeld,
+    currentJustPressed,
+    snapshot: {
+      held: currentHeld,
+      justPressed: currentJustPressed,
+      moveX: 0,
+      moveY: 0,
+      aimX: 0,
+      aimY: 0,
+      gamepadConnected: false,
+    },
+  };
 }
 
 export class ExcaliburInput implements InputReader {
   private previousHeld: ActionMap = createEmptyActionMap();
   private currentHeld: ActionMap = createEmptyActionMap();
   private readonly currentJustPressed: ActionMap = createEmptyActionMap();
+  private readonly keyboardChannel: MutableInputChannel = createMutableInputChannel();
+  private readonly gamepadChannels: readonly MutableInputChannel[] = Array.from(
+    { length: MAX_GAMEPAD_SLOTS },
+    () => createMutableInputChannel(),
+  );
+  private readonly connectedGamepadIndices: number[] = [];
+  private readonly padConnectedFlags: boolean[] = Array.from(
+    { length: MAX_GAMEPAD_SLOTS },
+    () => false,
+  );
   private readonly scratchPadActions: ActionMap = createEmptyActionMap();
   private readonly scratchPadAxes: AnalogAxesResult = {
     moveX: 0,
@@ -441,6 +495,7 @@ export class ExcaliburInput implements InputReader {
     gamepadConnected: boolean;
   };
   private lastActiveGamepadIndex: number | null = null;
+  private lastActiveBinding: InputBinding = { kind: "keyboard-mouse" };
   private mouseLeftHeld = false;
   private mouseRightHeld = false;
   private mouseLeftQueued = false;
@@ -528,6 +583,8 @@ export class ExcaliburInput implements InputReader {
     this.hostBridge = null;
     this.nativeGamepads = [];
     this.lastActiveGamepadIndex = null;
+    this.lastActiveBinding = { kind: "keyboard-mouse" };
+    this.connectedGamepadIndices.length = 0;
     this.handleBlur();
   }
 
@@ -570,12 +627,54 @@ export class ExcaliburInput implements InputReader {
       this.mouseRightQueued = false;
     }
 
-    // Double-buffer held maps in place (zero per-frame ActionMap allocations)
+    // Double-buffer combined + per-device held maps in place (zero per-frame ActionMap allocations)
     const nextHeld = this.previousHeld;
     this.previousHeld = this.currentHeld;
     this.currentHeld = nextHeld;
 
-    const keyAxes = writeKeysToInput(pressedKeys, nextHeld);
+    const kbPrev = this.keyboardChannel.currentHeld;
+    const kbNext = this.keyboardChannel.previousHeld;
+    this.keyboardChannel.previousHeld = kbPrev;
+    this.keyboardChannel.currentHeld = kbNext;
+
+    const keyAxes = writeKeysToInput(pressedKeys, kbNext);
+    for (const action of ALL_INPUT_ACTIONS) {
+      nextHeld[action] = kbNext[action];
+    }
+    writeJustPressed(kbPrev, kbNext, this.keyboardChannel.currentJustPressed);
+    if (leftClickQueued) {
+      this.keyboardChannel.currentJustPressed.triggerRight = true;
+    }
+    if (rightClickQueued) {
+      this.keyboardChannel.currentJustPressed.triggerLeft = true;
+    }
+    this.keyboardChannel.snapshot.held = kbNext;
+    this.keyboardChannel.snapshot.justPressed = this.keyboardChannel.currentJustPressed;
+    this.keyboardChannel.snapshot.moveX = keyAxes.moveX;
+    this.keyboardChannel.snapshot.moveY = keyAxes.moveY;
+    this.keyboardChannel.snapshot.aimX = 0;
+    this.keyboardChannel.snapshot.aimY = 0;
+    this.keyboardChannel.snapshot.gamepadConnected = false;
+    if (pressedKeys.size > 0) {
+      this.lastActiveBinding = { kind: "keyboard-mouse" };
+    }
+
+    for (let i = 0; i < MAX_GAMEPAD_SLOTS; i += 1) {
+      const ch = this.gamepadChannels[i];
+      if (!ch) continue;
+      const chPrev = ch.currentHeld;
+      const chNext = ch.previousHeld;
+      ch.previousHeld = chPrev;
+      ch.currentHeld = chNext;
+      clearActionMap(chNext);
+      ch.snapshot.moveX = 0;
+      ch.snapshot.moveY = 0;
+      ch.snapshot.aimX = 0;
+      ch.snapshot.aimY = 0;
+      ch.snapshot.gamepadConnected = false;
+      this.padConnectedFlags[i] = false;
+    }
+
     let moveX = keyAxes.moveX;
     let moveY = keyAxes.moveY;
     let aimX = 0;
@@ -583,9 +682,31 @@ export class ExcaliburInput implements InputReader {
     let hasConnectedGamepad = false;
 
     const mergeScratchPad = (padIndex: number): void => {
+      const ch = this.gamepadChannels[padIndex];
+      if (ch) {
+        this.padConnectedFlags[padIndex] = true;
+        ch.snapshot.gamepadConnected = true;
+      }
       for (const action of ALL_INPUT_ACTIONS) {
         if (this.scratchPadActions[action]) {
           nextHeld[action] = true;
+          if (ch) {
+            ch.currentHeld[action] = true;
+          }
+        }
+      }
+      if (ch) {
+        if (Math.abs(this.scratchPadAxes.moveX) > Math.abs(ch.snapshot.moveX)) {
+          ch.snapshot.moveX = this.scratchPadAxes.moveX;
+        }
+        if (Math.abs(this.scratchPadAxes.moveY) > Math.abs(ch.snapshot.moveY)) {
+          ch.snapshot.moveY = this.scratchPadAxes.moveY;
+        }
+        if (Math.abs(this.scratchPadAxes.aimX) > Math.abs(ch.snapshot.aimX)) {
+          ch.snapshot.aimX = this.scratchPadAxes.aimX;
+        }
+        if (Math.abs(this.scratchPadAxes.aimY) > Math.abs(ch.snapshot.aimY)) {
+          ch.snapshot.aimY = this.scratchPadAxes.aimY;
         }
       }
       if (Math.abs(this.scratchPadAxes.moveX) > Math.abs(moveX)) {
@@ -602,6 +723,7 @@ export class ExcaliburInput implements InputReader {
       }
       if (this.scratchPadAxes.hasActivity) {
         this.lastActiveGamepadIndex = padIndex;
+        this.lastActiveBinding = { kind: "gamepad", index: padIndex };
       }
     };
 
@@ -615,7 +737,7 @@ export class ExcaliburInput implements InputReader {
     }
 
     const gamepads = this.engine.input.gamepads;
-    for (let i = 0; i < 4; i += 1) {
+    for (let i = 0; i < MAX_GAMEPAD_SLOTS; i += 1) {
       const pad = gamepads.at(i);
       if (!pad.isConnected) {
         continue;
@@ -639,7 +761,8 @@ export class ExcaliburInput implements InputReader {
       }
     }
 
-    for (let i = 0; i < this.nativeGamepads.length; i += 1) {
+    const nativeCount = Math.min(this.nativeGamepads.length, MAX_GAMEPAD_SLOTS);
+    for (let i = 0; i < nativeCount; i += 1) {
       const nativePad = this.nativeGamepads[i];
       if (!nativePad?.connected) {
         continue;
@@ -649,6 +772,18 @@ export class ExcaliburInput implements InputReader {
       ) {
         hasConnectedGamepad = true;
         mergeScratchPad(i);
+      }
+    }
+
+    this.connectedGamepadIndices.length = 0;
+    for (let i = 0; i < MAX_GAMEPAD_SLOTS; i += 1) {
+      const ch = this.gamepadChannels[i];
+      if (!ch) continue;
+      writeJustPressed(ch.previousHeld, ch.currentHeld, ch.currentJustPressed);
+      ch.snapshot.held = ch.currentHeld;
+      ch.snapshot.justPressed = ch.currentJustPressed;
+      if (this.padConnectedFlags[i]) {
+        this.connectedGamepadIndices.push(i);
       }
     }
 
@@ -673,6 +808,22 @@ export class ExcaliburInput implements InputReader {
 
   getSnapshot(): InputSnapshot {
     return this.snapshot;
+  }
+
+  getChannelSnapshot(binding: InputBinding): InputSnapshot {
+    if (binding.kind === "keyboard-mouse") {
+      return this.keyboardChannel.snapshot;
+    }
+    const ch = this.gamepadChannels[binding.index];
+    return ch ? ch.snapshot : this.keyboardChannel.snapshot;
+  }
+
+  getConnectedGamepadIndices(): readonly number[] {
+    return this.connectedGamepadIndices;
+  }
+
+  getLastActiveBinding(): InputBinding {
+    return this.lastActiveBinding;
   }
 
   isHeld(action: InputAction): boolean {
@@ -700,7 +851,7 @@ export class ExcaliburInput implements InputReader {
 
     try {
       const pads = navigator.getGamepads();
-      const targetPad = this.selectRumbleTargetPad(pads);
+      const targetPad = this.selectRumbleTargetPad(pads, options.gamepadIndex);
       if (!targetPad) {
         return;
       }
@@ -736,7 +887,12 @@ export class ExcaliburInput implements InputReader {
 
   private selectRumbleTargetPad(
     pads: readonly (globalThis.Gamepad | null)[],
+    requestedIndex?: number,
   ): globalThis.Gamepad | null {
+    if (requestedIndex !== undefined) {
+      const requested = pads[requestedIndex];
+      return requested?.connected && requested.mapping === "standard" ? requested : null;
+    }
     if (this.lastActiveGamepadIndex !== null) {
       const preferred = pads[this.lastActiveGamepadIndex];
       if (preferred?.connected && preferred.mapping === "standard") {

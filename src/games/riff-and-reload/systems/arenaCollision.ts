@@ -4,11 +4,13 @@ import type { MetalAudioEngine } from "../audio/metalAudio.ts";
 import { ArenaPropComponent } from "../components/arenaPropComponent.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
+import { PlayerComponent, type PlayerSlot } from "../components/playerComponent.ts";
 import { isLiveActor, releaseEntity } from "../components/poolableComponent.ts";
 import {
   ARENA_HEIGHT,
   ARENA_MARGIN,
   ARENA_WIDTH,
+  COOP_PICKUP_DROP_MULT,
   HITSTOP_BIG_KILL_SEC,
   PLAYER_INVULN_SEC,
   PLAYER_RADIUS,
@@ -23,27 +25,84 @@ import { createScorchMarkEntity, createShockwaveRingEntity } from "../entities/v
 import type { RiffEntityPools } from "../scene/entityPools.ts";
 import { rollPickupDrop, type MatchState } from "../state/matchState.ts";
 
+export function getPlayerSlot(player?: Actor): PlayerSlot {
+  if (player?.has(PlayerComponent)) {
+    return player.get(PlayerComponent).slot;
+  }
+  return 0;
+}
+
+export function isPlayerAlive(player: Actor): boolean {
+  if (!isLiveActor(player)) {
+    return false;
+  }
+  if (player.has(PlayerComponent) && player.get(PlayerComponent).isDowned) {
+    return false;
+  }
+  return player.has(HealthComponent) && !player.get(HealthComponent).isDead;
+}
+
 export interface PlayerDamagedOptions {
   readonly scene: Scene;
   readonly state: MatchState;
   readonly audio: MetalAudioEngine;
   readonly input?: InputReader;
+  readonly pools?: RiffEntityPools;
   readonly playerHealth: HealthComponent;
+  readonly player?: Actor;
+  readonly allPlayers?: readonly Actor[];
 }
 
 /**
  * Single authoritative player-damage handler shared by enemy bullets, enemy contact,
- * and Pyro death blasts so Game Over and combo reset can never be bypassed.
+ * stage hazards, and Pyro death blasts so Downed state, Game Over, and combo reset
+ * can never be bypassed.
  */
 export function handlePlayerDamaged(opts: PlayerDamagedOptions): void {
+  const playerComp = opts.player?.has(PlayerComponent)
+    ? opts.player.get(PlayerComponent)
+    : undefined;
+
   opts.state.resetCombo();
   opts.state.damageFlashTimerSec = 0.32;
   opts.audio.playPlayerHit();
   opts.scene.camera.shake(9, 9, 180);
-  opts.input?.rumble?.({ durationMs: 190, weakMagnitude: 0.75, strongMagnitude: 0.8 });
+  opts.input?.rumble?.({
+    durationMs: 190,
+    weakMagnitude: 0.75,
+    strongMagnitude: 0.8,
+    gamepadIndex: playerComp?.gamepadIndex,
+  });
   opts.state.addIntensity(0.25);
 
   if (opts.playerHealth.isDead) {
+    if (opts.state.playerCount === 2 && opts.player && playerComp) {
+      if (!playerComp.isDowned) {
+        playerComp.lifeState = "downed";
+        playerComp.reviveProgressSec = 0;
+        opts.player.vel.setTo(0, 0);
+        opts.player.graphics.use("downed");
+        opts.player.graphics.opacity = 1;
+        addFloatingText(
+          opts.scene,
+          opts.pools,
+          opts.player.pos.x,
+          opts.player.pos.y - 32,
+          `${playerComp.label} DOWN!`,
+          "#f87171",
+          22,
+          1.3,
+        );
+      }
+
+      const anyStanding = opts.allPlayers?.some((p) => isPlayerAlive(p)) ?? false;
+      if (!anyStanding) {
+        opts.state.persistRecord();
+        opts.state.isGameOver = true;
+      }
+      return;
+    }
+
     opts.state.persistRecord();
     opts.state.isGameOver = true;
   }
@@ -61,13 +120,15 @@ export interface EnemyDeathOptions {
   readonly props: readonly Actor[];
   readonly player?: Actor;
   readonly playerHealth?: HealthComponent;
+  readonly players?: readonly Actor[];
+  readonly killerSlot?: PlayerSlot;
   readonly grantOverdriveCharge?: boolean;
   readonly playDeathSfx?: boolean;
   readonly addKillIntensity?: boolean;
   readonly scoreColorHex?: string;
   readonly scoreSize?: number;
   readonly chainDepth?: number;
-  readonly onPlayerDamaged?: (playerHealth: HealthComponent) => void;
+  readonly onPlayerDamaged?: (playerHealth: HealthComponent, player?: Actor) => void;
 }
 
 function addFloatingText(
@@ -97,15 +158,27 @@ export function resolveEnemyDeath(opts: EnemyDeathOptions): void {
   const chainDepth = opts.chainDepth ?? 0;
   const deathX = enemy.pos.x;
   const deathY = enemy.pos.y;
+  const killerSlot = opts.killerSlot ?? getPlayerSlot(opts.player);
 
   const { pointsAwarded, shouldVampHeal } = state.registerKill(
     enemyComp.scoreValue,
     opts.grantOverdriveCharge ?? true,
+    killerSlot,
   );
-  if (shouldVampHeal && opts.playerHealth) {
-    const healed = opts.playerHealth.heal(6);
-    if (healed > 0) {
-      addFloatingText(scene, pools, deathX, deathY - 24, `+${String(healed)} HP`, "#4ade80", 16);
+  if (shouldVampHeal) {
+    const killerPlayer =
+      opts.players?.find((p) => getPlayerSlot(p) === killerSlot && isPlayerAlive(p)) ??
+      (opts.player && isPlayerAlive(opts.player) ? opts.player : undefined);
+    const killerHealth = killerPlayer
+      ? killerPlayer.get(HealthComponent)
+      : opts.playerHealth && !opts.playerHealth.isDead
+        ? opts.playerHealth
+        : undefined;
+    if (killerHealth) {
+      const healed = killerHealth.heal(6);
+      if (healed > 0) {
+        addFloatingText(scene, pools, deathX, deathY - 24, `+${String(healed)} HP`, "#4ade80", 16);
+      }
     }
   }
 
@@ -155,8 +228,9 @@ export function resolveEnemyDeath(opts: EnemyDeathOptions): void {
     scene.camera.shake(16, 16, 320);
     opts.input?.rumble?.({ durationMs: 280, weakMagnitude: 1, strongMagnitude: 0.9 });
   } else {
-    const dropChanceMult = state.hasPerk("scavenger") ? SCAVENGER_DROP_CHANCE_MULT : 1;
-    const drop = rollPickupDrop(Math.random, dropChanceMult);
+    const scavengerMult = state.anyPlayerHasPerk("scavenger") ? SCAVENGER_DROP_CHANCE_MULT : 1;
+    const coopMult = state.playerCount === 2 ? COOP_PICKUP_DROP_MULT : 1;
+    const drop = rollPickupDrop(Math.random, scavengerMult * coopMult);
     if (drop) {
       if (pools) {
         pools.spawnPickup(drop, deathX, deathY);
@@ -171,7 +245,7 @@ export function resolveEnemyDeath(opts: EnemyDeathOptions): void {
 
   releaseEntity(enemy);
 
-  // Pyro enemy chain-explodes on death, damaging nearby enemies (and player if too close)
+  // Pyro enemy chain-explodes on death, damaging nearby enemies (and players if too close)
   if (isPyro && chainDepth < 3) {
     detonateAreaBlast({
       scene,
@@ -187,6 +261,8 @@ export function resolveEnemyDeath(opts: EnemyDeathOptions): void {
       enemies: opts.enemies,
       props: opts.props,
       player: opts.player,
+      players: opts.players,
+      killerSlot,
       damagePlayerAmount: 18,
       labelText: "PYRO BOOM!",
       onPlayerDamaged: opts.onPlayerDamaged,
@@ -301,10 +377,12 @@ export interface AreaBlastOptions {
   readonly enemies: readonly Actor[];
   readonly props: readonly Actor[];
   readonly player?: Actor;
+  readonly players?: readonly Actor[];
+  readonly killerSlot?: PlayerSlot;
   readonly damagePlayerAmount?: number;
   readonly knockback?: number;
   readonly labelText?: string;
-  readonly onPlayerDamaged?: (playerHealth: HealthComponent) => void;
+  readonly onPlayerDamaged?: (playerHealth: HealthComponent, player?: Actor) => void;
   readonly chainDepth?: number;
 }
 
@@ -314,9 +392,14 @@ export interface AreaBlastOptions {
 export function detonateAreaBlast(opts: AreaBlastOptions): number {
   const { scene, state, audio, pools, x, y, radius, damage } = opts;
   const chainDepth = opts.chainDepth ?? 0;
+  const killerSlot = opts.killerSlot ?? getPlayerSlot(opts.player);
   let killCount = 0;
 
-  const playerHealth = opts.player?.get(HealthComponent);
+  const allPlayers =
+    opts.players && opts.players.length > 0 ? opts.players : opts.player ? [opts.player] : [];
+  const killerPlayer =
+    opts.player ?? allPlayers.find((p) => getPlayerSlot(p) === killerSlot) ?? allPlayers[0];
+  const playerHealth = killerPlayer?.get(HealthComponent);
 
   for (const enemy of opts.enemies) {
     if (!isLiveActor(enemy)) continue;
@@ -360,8 +443,10 @@ export function detonateAreaBlast(opts: AreaBlastOptions): number {
           enemyComp,
           enemies: opts.enemies,
           props: opts.props,
-          player: opts.player,
+          player: killerPlayer,
           playerHealth,
+          players: allPlayers,
+          killerSlot,
           playDeathSfx: false,
           scoreColorHex: "#fde047",
           scoreSize: 16,
@@ -373,28 +458,32 @@ export function detonateAreaBlast(opts: AreaBlastOptions): number {
   }
 
   // Optional player self/hazard damage (used by Pyro enemy death blasts, not player grenades)
-  if (
-    opts.player &&
-    playerHealth &&
-    opts.damagePlayerAmount &&
-    opts.damagePlayerAmount > 0 &&
-    !state.isGodMode
-  ) {
-    const pdx = opts.player.pos.x - x;
-    const pdy = opts.player.pos.y - y;
+  if (opts.damagePlayerAmount && opts.damagePlayerAmount > 0 && !state.isGodMode) {
     const playerMaxDist = radius + PLAYER_RADIUS;
-    if (pdx * pdx + pdy * pdy <= playerMaxDist * playerMaxDist) {
-      if (playerHealth.applyDamage(opts.damagePlayerAmount, PLAYER_INVULN_SEC)) {
-        if (opts.onPlayerDamaged) {
-          opts.onPlayerDamaged(playerHealth);
-        } else {
-          handlePlayerDamaged({
-            scene,
-            state,
-            audio,
-            input: opts.input,
-            playerHealth,
-          });
+    const playerMaxDistSq = playerMaxDist * playerMaxDist;
+    for (const target of allPlayers) {
+      if (!isPlayerAlive(target)) {
+        continue;
+      }
+      const targetHealth = target.get(HealthComponent);
+      const pdx = target.pos.x - x;
+      const pdy = target.pos.y - y;
+      if (pdx * pdx + pdy * pdy <= playerMaxDistSq) {
+        if (targetHealth.applyDamage(opts.damagePlayerAmount, PLAYER_INVULN_SEC)) {
+          if (opts.onPlayerDamaged) {
+            opts.onPlayerDamaged(targetHealth, target);
+          } else {
+            handlePlayerDamaged({
+              scene,
+              state,
+              audio,
+              input: opts.input,
+              pools,
+              playerHealth: targetHealth,
+              player: target,
+              allPlayers,
+            });
+          }
         }
       }
     }

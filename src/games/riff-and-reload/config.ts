@@ -7,6 +7,37 @@ export const PLAYER_SPEED = 290;
 export const PLAYER_MAX_HP = 100;
 export const PLAYER_INVULN_SEC = 0.65;
 
+export const COOP_WAVE_ENEMY_MULT = 1.35;
+export const COOP_BOSS_HP_MULT = 1.45;
+export const COOP_PICKUP_DROP_MULT = 1.25;
+export const COOP_REVIVE_RADIUS = 78;
+export const COOP_REVIVE_DURATION_SEC = 2.0;
+export const COOP_REVIVE_HP_RATIO = 0.4;
+export const COOP_WAVE_CLEAR_REVIVE_HP_RATIO = 0.5;
+export const COOP_REVIVE_INVULN_SEC = 1.5;
+
+export interface PlayerPalette {
+  readonly label: string;
+  readonly fillHex: string;
+  readonly strokeHex: string;
+  readonly accentHex: string;
+}
+
+export const PLAYER_PALETTES: readonly [PlayerPalette, PlayerPalette] = [
+  {
+    label: "P1",
+    fillHex: "#22c55e",
+    strokeHex: "#dcfce7",
+    accentHex: "#4ade80",
+  },
+  {
+    label: "P2",
+    fillHex: "#0284c7",
+    strokeHex: "#bae6fd",
+    accentHex: "#38bdf8",
+  },
+];
+
 export const DASH_SPEED = 780;
 export const DASH_DURATION_SEC = 0.16;
 export const DASH_INVULN_SEC = 0.22;

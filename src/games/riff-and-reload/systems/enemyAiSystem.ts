@@ -12,7 +12,7 @@ import { createStageHazardEntity } from "../entities/stageHazardEntity.ts";
 import { createShockwaveRingEntity } from "../entities/vfxEntity.ts";
 import type { RiffEntityPools } from "../scene/entityPools.ts";
 import type { MatchState } from "../state/matchState.ts";
-import { resolveActorAgainstPillars } from "./arenaCollision.ts";
+import { isPlayerAlive, resolveActorAgainstPillars } from "./arenaCollision.ts";
 
 function clampHazardX(x: number): number {
   return Math.max(ARENA_MARGIN + 52, Math.min(ARENA_WIDTH - ARENA_MARGIN - 52, x));
@@ -28,6 +28,7 @@ export class EnemyAiSystem extends System {
   private readonly playerQuery: Query<typeof WeaponComponent | typeof HealthComponent>;
   private readonly propQuery: Query<typeof ArenaPropComponent>;
   private readonly propsScratch: Actor[] = [];
+  private readonly alivePlayersScratch: Actor[] = [];
 
   constructor(
     world: World,
@@ -46,8 +47,14 @@ export class EnemyAiSystem extends System {
       return;
     }
 
-    const player = this.playerQuery.entities.find((e): e is Actor => isLiveActor(e));
-    if (!player) {
+    const alivePlayers = this.alivePlayersScratch;
+    alivePlayers.length = 0;
+    for (const e of this.playerQuery.entities) {
+      if (e instanceof Actor && isPlayerAlive(e)) {
+        alivePlayers.push(e);
+      }
+    }
+    if (alivePlayers.length === 0) {
       return;
     }
     const props = this.propsScratch;
@@ -71,6 +78,28 @@ export class EnemyAiSystem extends System {
       ai.decayKnockback(dtSec);
       if (ai.shieldFlashTimerSec > 0) {
         ai.shieldFlashTimerSec = Math.max(0, ai.shieldFlashTimerSec - dtSec);
+      }
+
+      // Pick nearest standing player as target
+      let player = alivePlayers[0];
+      if (!player) {
+        continue;
+      }
+      if (alivePlayers.length > 1) {
+        let bestDistSq =
+          (player.pos.x - enemy.pos.x) * (player.pos.x - enemy.pos.x) +
+          (player.pos.y - enemy.pos.y) * (player.pos.y - enemy.pos.y);
+        for (let i = 1; i < alivePlayers.length; i += 1) {
+          const candidate = alivePlayers[i];
+          if (!candidate) continue;
+          const cdx = candidate.pos.x - enemy.pos.x;
+          const cdy = candidate.pos.y - enemy.pos.y;
+          const cDistSq = cdx * cdx + cdy * cdy;
+          if (cDistSq < bestDistSq) {
+            bestDistSq = cDistSq;
+            player = candidate;
+          }
+        }
       }
 
       const dx = player.pos.x - enemy.pos.x;

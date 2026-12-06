@@ -1,4 +1,4 @@
-import { System, SystemType, type Actor, type Query, type Scene, type World } from "excalibur";
+import { Actor, System, SystemType, type Query, type Scene, type World } from "excalibur";
 import type { MetalAudioEngine } from "../audio/metalAudio.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
 import { PickupComponent } from "../components/pickupComponent.ts";
@@ -18,11 +18,13 @@ import {
 } from "../entities/floatingTextEntity.ts";
 import type { RiffEntityPools } from "../scene/entityPools.ts";
 import type { MatchState } from "../state/matchState.ts";
+import { isPlayerAlive } from "./arenaCollision.ts";
 
 export class PickupSystem extends System {
   override readonly systemType = SystemType.Update;
   private readonly pickupQuery: Query<typeof PickupComponent>;
   private readonly playerQuery: Query<typeof WeaponComponent | typeof HealthComponent>;
+  private readonly alivePlayersScratch: Actor[] = [];
 
   constructor(
     world: World,
@@ -42,9 +44,13 @@ export class PickupSystem extends System {
     }
 
     const dtSec = elapsedMs / 1000;
-    const player = this.playerQuery.entities.find((e): e is Actor => isLiveActor(e));
-    const playerHealth = player?.get(HealthComponent);
-    const playerWeapon = player?.get(WeaponComponent);
+    const alivePlayers = this.alivePlayersScratch;
+    alivePlayers.length = 0;
+    for (const e of this.playerQuery.entities) {
+      if (e instanceof Actor && isPlayerAlive(e)) {
+        alivePlayers.push(e);
+      }
+    }
 
     for (const entity of this.pickupQuery.entities) {
       if (!isLiveActor(entity)) {
@@ -70,19 +76,38 @@ export class PickupSystem extends System {
         pickup.graphics.opacity = 1;
       }
 
-      if (player && playerHealth && playerWeapon) {
+      // Find nearest standing player who can use this pickup
+      let targetPlayer: Actor | undefined;
+      let targetDistSq = Number.POSITIVE_INFINITY;
+      for (const candidate of alivePlayers) {
+        const candidateHealth = candidate.get(HealthComponent);
+        const candidateWeapon = candidate.get(WeaponComponent);
         const canUse =
           comp.kind === "weapon" ||
-          (comp.kind === "health" && playerHealth.hp < playerHealth.maxHp) ||
-          (comp.kind === "grenade" && playerWeapon.grenades < playerWeapon.maxGrenades);
+          (comp.kind === "health" && candidateHealth.hp < candidateHealth.maxHp) ||
+          (comp.kind === "grenade" && candidateWeapon.grenades < candidateWeapon.maxGrenades);
+        if (!canUse) {
+          continue;
+        }
+        const cdx = pickup.pos.x - candidate.pos.x;
+        const cdy = pickup.pos.y - candidate.pos.y;
+        const cDistSq = cdx * cdx + cdy * cdy;
+        if (cDistSq < targetDistSq) {
+          targetDistSq = cDistSq;
+          targetPlayer = candidate;
+        }
+      }
 
-        let dx = pickup.pos.x - player.pos.x;
-        let dy = pickup.pos.y - player.pos.y;
-        let distSq = dx * dx + dy * dy;
+      if (targetPlayer) {
+        const playerHealth = targetPlayer.get(HealthComponent);
+        const playerWeapon = targetPlayer.get(WeaponComponent);
 
-        // Magnetic pull toward player when pickup is usable and nearby
+        let dx = pickup.pos.x - targetPlayer.pos.x;
+        let dy = pickup.pos.y - targetPlayer.pos.y;
+        let distSq = targetDistSq;
+
+        // Magnetic pull toward nearest eligible player
         if (
-          canUse &&
           distSq > PICKUP_COLLECT_RADIUS * PICKUP_COLLECT_RADIUS &&
           distSq <= PICKUP_MAGNET_RADIUS * PICKUP_MAGNET_RADIUS
         ) {
@@ -90,8 +115,8 @@ export class PickupSystem extends System {
           const step = Math.min(dist, PICKUP_MAGNET_SPEED * dtSec);
           pickup.pos.x -= (dx / dist) * step;
           pickup.pos.y -= (dy / dist) * step;
-          dx = pickup.pos.x - player.pos.x;
-          dy = pickup.pos.y - player.pos.y;
+          dx = pickup.pos.x - targetPlayer.pos.x;
+          dy = pickup.pos.y - targetPlayer.pos.y;
           distSq = dx * dx + dy * dy;
         }
 
@@ -114,10 +139,15 @@ export class PickupSystem extends System {
             releaseEntity(pickup);
           }
         } else {
-          // Weapon crate: unlock next locked weapon or grant Amped Overcharge magazine!
+          // Weapon crate: unlock next locked weapon (for team!) or grant Amped Overcharge magazine
           const newlyUnlocked = playerWeapon.unlockNextLockedWeapon();
           if (newlyUnlocked) {
             playerWeapon.setWeapon(newlyUnlocked);
+            for (const other of this.playerQuery.entities) {
+              if (other instanceof Actor && isLiveActor(other) && other !== targetPlayer) {
+                other.get(WeaponComponent).unlockWeapon(newlyUnlocked);
+              }
+            }
             this.audio.playReloadPerfect();
             this.scene?.add(
               createWeaponFloatingTextEntity(

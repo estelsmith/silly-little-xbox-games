@@ -19,8 +19,8 @@ namespace SillyLittleXboxGames.Xbox
         private string _lastSentJson;
         private int _lastActiveGamepadIndex = -1;
         private bool _previousOverlayConfirmPressed;
-        private DateTime _rumbleEndUtc = DateTime.MinValue;
-        private bool _rumbleActive;
+        private readonly DateTime[] _rumbleEndUtcByPad = new DateTime[MaxGamepads];
+        private readonly bool[] _rumbleActiveByPad = new bool[MaxGamepads];
 
         public void ResetLastSent()
         {
@@ -76,7 +76,11 @@ namespace SillyLittleXboxGames.Xbox
             return json;
         }
 
-        public void TriggerRumble(double durationMs, double weakMagnitude, double strongMagnitude)
+        public void TriggerRumble(
+            double durationMs,
+            double weakMagnitude,
+            double strongMagnitude,
+            int? gamepadIndex = null)
         {
             double clampedDuration = Clamp(durationMs, 0.0, 1000.0);
             double clampedWeak = Clamp(weakMagnitude, 0.0, 1.0);
@@ -87,6 +91,29 @@ namespace SillyLittleXboxGames.Xbox
                 return;
             }
 
+            IReadOnlyList<Gamepad> gamepads = Gamepad.Gamepads;
+            int count = Math.Min(gamepads.Count, MaxGamepads);
+            if (count <= 0)
+            {
+                return;
+            }
+
+            int targetIndex;
+            if (gamepadIndex.HasValue)
+            {
+                if (gamepadIndex.Value < 0 || gamepadIndex.Value >= count)
+                {
+                    return;
+                }
+                targetIndex = gamepadIndex.Value;
+            }
+            else
+            {
+                targetIndex = _lastActiveGamepadIndex >= 0 && _lastActiveGamepadIndex < count
+                    ? _lastActiveGamepadIndex
+                    : 0;
+            }
+
             GamepadVibration vibration = new GamepadVibration
             {
                 LeftMotor = clampedStrong,
@@ -95,28 +122,56 @@ namespace SillyLittleXboxGames.Xbox
                 RightTrigger = 0.0
             };
 
-            ApplyVibration(vibration);
-            _rumbleEndUtc = DateTime.UtcNow.AddMilliseconds(clampedDuration);
-            _rumbleActive = true;
+            TrySetVibration(gamepads[targetIndex], vibration);
+            _rumbleEndUtcByPad[targetIndex] = DateTime.UtcNow.AddMilliseconds(clampedDuration);
+            _rumbleActiveByPad[targetIndex] = true;
         }
 
         public void UpdateRumbleTimeout()
         {
-            if (_rumbleActive && DateTime.UtcNow >= _rumbleEndUtc)
+            DateTime now = DateTime.UtcNow;
+            IReadOnlyList<Gamepad> gamepads = Gamepad.Gamepads;
+            int count = Math.Min(gamepads.Count, MaxGamepads);
+            GamepadVibration zero = new GamepadVibration
             {
-                StopRumble();
+                LeftMotor = 0.0,
+                RightMotor = 0.0,
+                LeftTrigger = 0.0,
+                RightTrigger = 0.0
+            };
+
+            for (int i = 0; i < MaxGamepads; i++)
+            {
+                if (_rumbleActiveByPad[i] && now >= _rumbleEndUtcByPad[i])
+                {
+                    _rumbleActiveByPad[i] = false;
+                    _rumbleEndUtcByPad[i] = DateTime.MinValue;
+                    if (i < count)
+                    {
+                        TrySetVibration(gamepads[i], zero);
+                    }
+                }
             }
         }
 
         public void StopRumble()
         {
-            if (!_rumbleActive)
+            bool anyActive = false;
+            for (int i = 0; i < MaxGamepads; i++)
+            {
+                if (_rumbleActiveByPad[i])
+                {
+                    anyActive = true;
+                }
+                _rumbleActiveByPad[i] = false;
+                _rumbleEndUtcByPad[i] = DateTime.MinValue;
+            }
+
+            if (!anyActive)
             {
                 return;
             }
 
-            _rumbleActive = false;
-            _rumbleEndUtc = DateTime.MinValue;
             ApplyVibration(new GamepadVibration
             {
                 LeftMotor = 0.0,

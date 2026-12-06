@@ -22,8 +22,12 @@ export class StageHazardComponent extends Component {
 
   phase: StageHazardPhase = "telegraph";
   remainingSec: number;
-  hasDamagedPlayer = false;
+  readonly damagedPlayerSlots = new Set<number>();
   readonly damagedEnemyIds = new Set<number>();
+
+  get hasDamagedPlayer(): boolean {
+    return this.damagedPlayerSlots.size > 0;
+  }
 
   constructor(options: StageHazardComponentOptions) {
     super();
@@ -45,7 +49,7 @@ export class StageHazardComponent extends Component {
     this.playerDamage = options.playerDamage;
     this.phase = "telegraph";
     this.remainingSec = this.telegraphSec;
-    this.hasDamagedPlayer = false;
+    this.damagedPlayerSlots.clear();
     this.damagedEnemyIds.clear();
   }
 

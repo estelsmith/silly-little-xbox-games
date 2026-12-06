@@ -2,6 +2,7 @@ import { vec, type Actor } from "excalibur";
 import type { GameDebugHandle } from "../../../shared/debug.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
+import { PlayerComponent, type PlayerSlot } from "../components/playerComponent.ts";
 import { isLiveActor } from "../components/poolableComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
 import {
@@ -18,7 +19,11 @@ import { ENCORE_PERKS, type EncorePerkId } from "../state/perks.ts";
 export interface RiffDebugSceneBridge {
   readonly state: MatchState;
   getPlayer(): Actor | null;
+  getPlayers(): readonly Actor[];
   getActors(): readonly Actor[];
+  startFromLobby(): void;
+  setCoopEnabled(enabled: boolean): void;
+  downPlayer(slot: PlayerSlot): void;
   setSimFrozen(frozen: boolean): void;
   setDebugPanelPaused(paused: boolean): void;
   stepSimulationFrame(dtMs?: number): void;
@@ -30,8 +35,8 @@ export interface RiffDebugSceneBridge {
   clearEnemiesAndBullets(): void;
   setPaused(paused: boolean): void;
   openPerkPicker(): void;
-  setPerkEnabled(perkId: EncorePerkId, enabled: boolean): void;
-  setAllPerksEnabled(enabled: boolean): void;
+  setPerkEnabled(perkId: EncorePerkId, enabled: boolean, slot?: PlayerSlot): void;
+  setAllPerksEnabled(enabled: boolean, slot?: PlayerSlot): void;
   triggerGameOver(): void;
   restartMatch(): void;
 }
@@ -58,13 +63,21 @@ export function createRiffDebugHandle(bridge: RiffDebugSceneBridge): GameDebugHa
       bridge.setDebugPanelPaused(open);
     },
     getState: () => {
-      const player = bridge.getPlayer();
+      const players = bridge.getPlayers();
+      const player = players[0] ?? bridge.getPlayer();
+      const player2 = players[1] ?? null;
       const health = player?.get(HealthComponent);
       const weapon = player?.get(WeaponComponent);
+      const p1Comp = player?.has(PlayerComponent) ? player.get(PlayerComponent) : undefined;
+      const p2Health = player2?.get(HealthComponent);
+      const p2Weapon = player2?.get(WeaponComponent);
+      const p2Comp = player2?.has(PlayerComponent) ? player2.get(PlayerComponent) : undefined;
       const enemyCount = bridge
         .getActors()
         .filter((a) => isLiveActor(a) && a.has(EnemyComponent)).length;
       return {
+        isLobby: bridge.state.isLobby,
+        playerCount: bridge.state.playerCount,
         wave: bridge.state.wave,
         score: bridge.state.score,
         bestScore: bridge.state.bestScore,
@@ -80,6 +93,13 @@ export function createRiffDebugHandle(bridge: RiffDebugSceneBridge): GameDebugHa
         aimTargetY: weapon ? Math.round(weapon.aimTargetY) : 0,
         grenades: weapon?.grenades ?? 0,
         recoil: weapon ? Number(weapon.recoil.toFixed(2)) : 0,
+        p1Downed: p1Comp?.isDowned ?? false,
+        p2Downed: p2Comp?.isDowned ?? false,
+        p2Hp: p2Health?.hp ?? 0,
+        p2Weapon: p2Weapon?.weaponId ?? null,
+        p2OwnedPerks: Array.from(bridge.state.p2OwnedPerks),
+        p2PerkChoices: bridge.state.p2PerkChoices.map((p) => p.id),
+        perkLockedByPlayer: [...bridge.state.perkLockedByPlayer],
         intensity: Number(bridge.state.intensity.toFixed(2)),
         overdriveCharge: Number(bridge.state.overdriveCharge.toFixed(2)),
         beatStreak: bridge.state.beatStreak,
@@ -100,6 +120,23 @@ export function createRiffDebugHandle(bridge: RiffDebugSceneBridge): GameDebugHa
       };
     },
     controls: [
+      {
+        kind: "toggle",
+        id: "coopMode",
+        label: "2-Player Local Co-op",
+        get: () => bridge.state.playerCount === 2,
+        set: (value) => {
+          bridge.setCoopEnabled(value);
+        },
+      },
+      {
+        kind: "action",
+        id: "startFromLobby",
+        label: "Start Show (Skip Lobby)",
+        run: () => {
+          bridge.startFromLobby();
+        },
+      },
       {
         kind: "toggle",
         id: "freezeSim",
@@ -223,8 +260,8 @@ export function createRiffDebugHandle(bridge: RiffDebugSceneBridge): GameDebugHa
         id: "unlockAllWeapons",
         label: "Unlock All Weapons",
         run: () => {
-          const weapon = bridge.getPlayer()?.get(WeaponComponent);
-          if (weapon) {
+          for (const p of bridge.getPlayers()) {
+            const weapon = p.get(WeaponComponent);
             for (const id of ALL_WEAPON_IDS) {
               weapon.unlockWeapon(id);
             }
@@ -468,17 +505,50 @@ export function createRiffDebugHandle(bridge: RiffDebugSceneBridge): GameDebugHa
           bridge.state.beatPhase = Math.max(0, Math.min(1, phase));
         }
       },
-      giveAllPerks: () => {
-        bridge.setAllPerksEnabled(true);
+      giveAllPerks: (slot?: unknown) => {
+        bridge.setAllPerksEnabled(true, slot === 1 ? 1 : 0);
       },
-      setPerk: (perkId: unknown, enabled: unknown) => {
+      setPerk: (perkId: unknown, enabled: unknown, slot?: unknown) => {
         if (typeof enabled === "boolean" && ENCORE_PERKS.some((perk) => perk.id === perkId)) {
-          bridge.setPerkEnabled(perkId as EncorePerkId, enabled);
+          bridge.setPerkEnabled(perkId as EncorePerkId, enabled, slot === 1 ? 1 : 0);
         }
       },
       startMutator: (mutatorId: unknown) => {
         if (VALID_MUTATORS.includes(mutatorId as WaveMutatorId)) {
           bridge.startMutatorWave(mutatorId as WaveMutatorId);
+        }
+      },
+      startMatch: () => {
+        bridge.startFromLobby();
+      },
+      setCoopEnabled: (enabled: unknown) => {
+        bridge.setCoopEnabled(Boolean(enabled));
+      },
+      downPlayer: (slot?: unknown) => {
+        bridge.downPlayer(slot === 1 ? 1 : 0);
+      },
+      setP2Pos: (x: unknown, y: unknown) => {
+        const p2 = bridge.getPlayers()[1];
+        if (p2 && typeof x === "number" && typeof y === "number") {
+          p2.pos = vec(x, y);
+        }
+      },
+      setP2AimTarget: (x: unknown, y: unknown) => {
+        const p2 = bridge.getPlayers()[1];
+        if (p2 && typeof x === "number" && typeof y === "number") {
+          const weapon = p2.get(WeaponComponent);
+          weapon.aimTargetX = x;
+          weapon.aimTargetY = y;
+          weapon.aimAngle = Math.atan2(y - p2.pos.y, x - p2.pos.x);
+          p2.rotation = weapon.aimAngle;
+        }
+      },
+      setP2Weapon: (weaponId: unknown) => {
+        const p2 = bridge.getPlayers()[1];
+        const weapon = p2?.get(WeaponComponent);
+        if (weapon && ALL_WEAPON_IDS.includes(weaponId as WeaponId)) {
+          weapon.unlockWeapon(weaponId as WeaponId);
+          weapon.setWeapon(weaponId as WeaponId);
         }
       },
     },

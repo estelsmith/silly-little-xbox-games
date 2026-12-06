@@ -1,3 +1,5 @@
+import type { InputBinding } from "../../../shared/input.ts";
+import type { PlayerSlot } from "../components/playerComponent.ts";
 import {
   ARENA_HEIGHT,
   ARENA_MARGIN,
@@ -6,6 +8,7 @@ import {
   BEAT_STREAK_MILESTONE,
   BEAT_STREAK_MILESTONE_CHARGE,
   COMBO_DECAY_SEC,
+  COOP_WAVE_ENEMY_MULT,
   OVERDRIVE_THRESHOLD,
   PICKUP_DROP_CHANCE,
   type EnemyArchetype,
@@ -111,7 +114,7 @@ export class MatchState {
   comboPopTimerSec = 0;
   damageFlashTimerSec = 0;
   private pendingTierUpMultiplier: number | null = null;
-  killsSinceHeal = 0;
+  killsSinceHealByPlayer: [number, number] = [0, 0];
   hitstopTimerSec = 0;
   beatPhase = 0;
   bossHp = 0;
@@ -119,6 +122,10 @@ export class MatchState {
   bossName = "THE AMP GOLEM";
   bossEnraged = false;
   activeMutator: WaveMutatorDefinition | null = null;
+  isLobby = false;
+  playerCount: 1 | 2 = 1;
+  playerBindings: [InputBinding, InputBinding | null] = [{ kind: "keyboard-mouse" }, null];
+  lobbySelectedButtonIndex = 0;
   isPaused = false;
   isGameOver = false;
   isSimFrozen = false;
@@ -127,10 +134,26 @@ export class MatchState {
   isChoosingPerk = false;
   perkChoices: EncorePerkDefinition[] = [];
   selectedPerkIndex = 0;
+  p2PerkChoices: EncorePerkDefinition[] = [];
+  p2SelectedPerkIndex = 0;
+  perkLockedByPlayer: [boolean, boolean] = [false, false];
   perkSelectLockoutSec = 0;
   selectedOverlayButtonIndex = 0;
   readonly ownedPerks = new Set<EncorePerkId>();
+  readonly p2OwnedPerks = new Set<EncorePerkId>();
+  readonly ownedPerksByPlayer: readonly [Set<EncorePerkId>, Set<EncorePerkId>] = [
+    this.ownedPerks,
+    this.p2OwnedPerks,
+  ];
   inputConsumedThisFrame = false;
+
+  get killsSinceHeal(): number {
+    return this.killsSinceHealByPlayer[0];
+  }
+
+  set killsSinceHeal(value: number) {
+    this.killsSinceHealByPlayer[0] = value;
+  }
 
   constructor() {
     const record = loadHighScoreRecord();
@@ -141,6 +164,7 @@ export class MatchState {
 
   get isSimulationHalted(): boolean {
     return (
+      this.isLobby ||
       this.isPaused ||
       this.isGameOver ||
       this.isSimFrozen ||
@@ -163,8 +187,16 @@ export class MatchState {
     return this.isOverdrive ? Math.min(8, base * 2) : base;
   }
 
-  hasPerk(id: EncorePerkId): boolean {
-    return this.ownedPerks.has(id);
+  getOwnedPerks(slot: PlayerSlot): Set<EncorePerkId> {
+    return this.ownedPerksByPlayer[slot];
+  }
+
+  hasPerk(id: EncorePerkId, slot: PlayerSlot = 0): boolean {
+    return this.ownedPerksByPlayer[slot].has(id);
+  }
+
+  anyPlayerHasPerk(id: EncorePerkId): boolean {
+    return this.ownedPerks.has(id) || (this.playerCount === 2 && this.p2OwnedPerks.has(id));
   }
 
   addScore(basePoints: number, useCombo = true): number {
@@ -202,6 +234,7 @@ export class MatchState {
   registerKill(
     basePoints: number,
     grantOverdriveCharge = true,
+    killerSlot: PlayerSlot = 0,
   ): {
     readonly pointsAwarded: number;
     readonly shouldVampHeal: boolean;
@@ -226,15 +259,15 @@ export class MatchState {
     }
 
     if (grantOverdriveCharge) {
-      const chargeStep = this.hasPerk("amp_surge") ? 0.11 : 0.08;
+      const chargeStep = this.hasPerk("amp_surge", killerSlot) ? 0.11 : 0.08;
       this.addOverdriveCharge(chargeStep);
     }
 
     let shouldVampHeal = false;
-    if (this.hasPerk("vampiric_riff")) {
-      this.killsSinceHeal += 1;
-      if (this.killsSinceHeal >= 4) {
-        this.killsSinceHeal = 0;
+    if (this.hasPerk("vampiric_riff", killerSlot)) {
+      this.killsSinceHealByPlayer[killerSlot] += 1;
+      if (this.killsSinceHealByPlayer[killerSlot] >= 4) {
+        this.killsSinceHealByPlayer[killerSlot] = 0;
         shouldVampHeal = true;
       }
     }
@@ -304,7 +337,7 @@ export class MatchState {
     }
   }
 
-  reset(): void {
+  reset(options?: { readonly preserveCoop?: boolean }): void {
     const record = loadHighScoreRecord();
     this.bestScore = record.bestScore;
     this.startingBestScore = record.bestScore;
@@ -325,7 +358,7 @@ export class MatchState {
     this.comboPopTimerSec = 0;
     this.damageFlashTimerSec = 0;
     this.pendingTierUpMultiplier = null;
-    this.killsSinceHeal = 0;
+    this.killsSinceHealByPlayer = [0, 0];
     this.hitstopTimerSec = 0;
     this.beatPhase = 0;
     this.bossHp = 0;
@@ -333,6 +366,12 @@ export class MatchState {
     this.bossName = "THE AMP GOLEM";
     this.bossEnraged = false;
     this.activeMutator = null;
+    this.isLobby = false;
+    this.lobbySelectedButtonIndex = 0;
+    if (options?.preserveCoop !== true) {
+      this.playerCount = 1;
+      this.playerBindings = [{ kind: "keyboard-mouse" }, null];
+    }
     this.isPaused = false;
     this.isGameOver = false;
     this.isSimFrozen = false;
@@ -341,17 +380,27 @@ export class MatchState {
     this.isChoosingPerk = false;
     this.perkChoices = [];
     this.selectedPerkIndex = 0;
+    this.p2PerkChoices = [];
+    this.p2SelectedPerkIndex = 0;
+    this.perkLockedByPlayer = [false, false];
     this.perkSelectLockoutSec = 0;
     this.selectedOverlayButtonIndex = 0;
     this.ownedPerks.clear();
+    this.p2OwnedPerks.clear();
     this.inputConsumedThisFrame = false;
   }
 }
 
-export function buildWaveRoster(wave: number, mutator?: WaveMutatorId | null): EnemyArchetype[] {
+export function buildWaveRoster(
+  wave: number,
+  mutator?: WaveMutatorId | null,
+  playerCount: 1 | 2 = 1,
+): EnemyArchetype[] {
   const safeWave = Math.max(1, Math.floor(wave));
   const isBossWave = safeWave % 5 === 0;
-  const baseCount = isBossWave ? 4 + Math.floor(safeWave * 1.1) : 4 + safeWave * 2;
+  const rawBaseCount = isBossWave ? 4 + Math.floor(safeWave * 1.1) : 4 + safeWave * 2;
+  const baseCount =
+    playerCount === 2 ? Math.round(rawBaseCount * COOP_WAVE_ENEMY_MULT) : rawBaseCount;
   const totalCount = mutator === "mosh_pit" ? Math.round(baseCount * 1.4) : baseCount;
   const roster: EnemyArchetype[] = [];
 

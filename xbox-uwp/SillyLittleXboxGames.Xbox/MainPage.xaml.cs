@@ -276,7 +276,10 @@ namespace SillyLittleXboxGames.Xbox
                 double durationMs = payload.GetNamedNumber("durationMs", 0.0);
                 double weakMagnitude = payload.GetNamedNumber("weakMagnitude", 0.35);
                 double strongMagnitude = payload.GetNamedNumber("strongMagnitude", 0.25);
-                _gamepadBridge.TriggerRumble(durationMs, weakMagnitude, strongMagnitude);
+                int? gamepadIndex = payload.ContainsKey("gamepadIndex")
+                    ? (int?)Math.Round(payload.GetNamedNumber("gamepadIndex", -1.0))
+                    : null;
+                _gamepadBridge.TriggerRumble(durationMs, weakMagnitude, strongMagnitude, gamepadIndex);
             }
         }
 

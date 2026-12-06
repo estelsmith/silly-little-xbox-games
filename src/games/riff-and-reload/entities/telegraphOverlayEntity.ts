@@ -8,9 +8,16 @@ import {
   type World,
 } from "excalibur";
 import { EnemyComponent } from "../components/enemyComponent.ts";
+import { PlayerComponent } from "../components/playerComponent.ts";
 import { isLiveActor } from "../components/poolableComponent.ts";
 import { StageHazardComponent } from "../components/stageHazardComponent.ts";
-import { ARENA_HEIGHT, ARENA_MARGIN, ARENA_WIDTH } from "../config.ts";
+import {
+  ARENA_HEIGHT,
+  ARENA_MARGIN,
+  ARENA_WIDTH,
+  COOP_REVIVE_DURATION_SEC,
+  COOP_REVIVE_RADIUS,
+} from "../config.ts";
 
 const LASER_TELEGRAPH_WINDOW_SEC = 0.35;
 const LASER_LENGTH = 290;
@@ -18,6 +25,8 @@ const CHARGE_LANE_LENGTH = 230;
 const MAX_LASER_SEGMENTS = 48;
 const MAX_CHARGE_LANES = 12;
 const MAX_HAZARDS = 24;
+const MAX_REVIVE_RINGS = 2;
+const REVIVE_ARC_SEGMENTS = 24;
 
 const COLOR_LASER_GLOW = Color.fromRGB(244, 63, 94, 0.32);
 const COLOR_LASER_CORE = Color.fromRGB(254, 205, 211, 0.85);
@@ -32,6 +41,18 @@ const COLOR_HAZARD_CROSS = Color.fromRGB(254, 240, 138, 0.8);
 const COLOR_HAZARD_ACTIVE_OUTER = Color.fromRGB(249, 115, 22, 0.72);
 const COLOR_HAZARD_ACTIVE_STROKE = Color.fromRGB(254, 240, 138, 0.95);
 const COLOR_HAZARD_ACTIVE_CORE = Color.fromRGB(254, 249, 195, 0.9);
+
+const COLOR_REVIVE_RING_FILL = Color.fromRGB(239, 68, 68, 0.14);
+const COLOR_REVIVE_RING_STROKE = Color.fromRGB(250, 204, 21, 0.85);
+const COLOR_REVIVE_PROGRESS_FILL = Color.fromRGB(34, 197, 94, 0.24);
+const COLOR_REVIVE_PROGRESS_ARC = Color.fromRGB(74, 222, 128, 0.96);
+
+const REVIVE_ARC_COS: readonly number[] = Array.from({ length: REVIVE_ARC_SEGMENTS + 1 }, (_, i) =>
+  Math.cos(-Math.PI / 2 + (i / REVIVE_ARC_SEGMENTS) * Math.PI * 2),
+);
+const REVIVE_ARC_SIN: readonly number[] = Array.from({ length: REVIVE_ARC_SEGMENTS + 1 }, (_, i) =>
+  Math.sin(-Math.PI / 2 + (i / REVIVE_ARC_SEGMENTS) * Math.PI * 2),
+);
 
 function clampArenaX(x: number): number {
   return Math.max(ARENA_MARGIN, Math.min(ARENA_WIDTH - ARENA_MARGIN, x));
@@ -50,6 +71,7 @@ export function createTelegraphOverlayEntity(world: World): Actor {
 
   const enemyQuery = world.query([EnemyComponent]);
   const hazardQuery = world.query([StageHazardComponent]);
+  const playerQuery = world.query([PlayerComponent]);
 
   // Distinct pre-allocated Vector pools so Excalibur's deferred WebGL flush never aliases endpoints
   const laserStarts: readonly Vector[] = Array.from({ length: MAX_LASER_SEGMENTS }, () =>
@@ -68,7 +90,66 @@ export function createTelegraphOverlayEntity(world: World): Actor {
   const hazardCrossB1: readonly Vector[] = Array.from({ length: MAX_HAZARDS }, () => vec(0, 0));
   const hazardCrossB2: readonly Vector[] = Array.from({ length: MAX_HAZARDS }, () => vec(0, 0));
 
+  const reviveCenters: readonly Vector[] = Array.from({ length: MAX_REVIVE_RINGS }, () =>
+    vec(0, 0),
+  );
+  const reviveArcPoints: readonly Vector[] = Array.from(
+    { length: MAX_REVIVE_RINGS * (REVIVE_ARC_SEGMENTS + 1) },
+    () => vec(0, 0),
+  );
+
   overlay.graphics.onPostDraw = (ctx: ExcaliburGraphicsContext): void => {
+    // 0. Co-op Downed Teammate Revive Zones
+    let reviveIdx = 0;
+    for (const entity of playerQuery.entities) {
+      if (reviveIdx >= MAX_REVIVE_RINGS) {
+        break;
+      }
+      if (!isLiveActor(entity)) {
+        continue;
+      }
+      const playerComp = entity.get(PlayerComponent);
+      if (!playerComp.isDowned) {
+        continue;
+      }
+      const center = reviveCenters[reviveIdx];
+      if (!center) {
+        continue;
+      }
+      center.setTo(entity.pos.x, entity.pos.y);
+      const ratio = Math.max(
+        0,
+        Math.min(1, playerComp.reviveProgressSec / COOP_REVIVE_DURATION_SEC),
+      );
+      ctx.drawCircle(
+        center,
+        COOP_REVIVE_RADIUS,
+        ratio > 0 ? COLOR_REVIVE_PROGRESS_FILL : COLOR_REVIVE_RING_FILL,
+        COLOR_REVIVE_RING_STROKE,
+        2.5,
+      );
+      if (ratio > 0) {
+        ctx.drawCircle(center, Math.max(8, COOP_REVIVE_RADIUS * ratio), COLOR_REVIVE_PROGRESS_FILL);
+        const litSegments = Math.max(1, Math.round(ratio * REVIVE_ARC_SEGMENTS));
+        const baseOffset = reviveIdx * (REVIVE_ARC_SEGMENTS + 1);
+        for (let i = 0; i <= litSegments; i += 1) {
+          const pt = reviveArcPoints[baseOffset + i];
+          if (!pt) continue;
+          const c = REVIVE_ARC_COS[i] ?? 0;
+          const s = REVIVE_ARC_SIN[i] ?? -1;
+          pt.setTo(center.x + c * COOP_REVIVE_RADIUS, center.y + s * COOP_REVIVE_RADIUS);
+        }
+        for (let i = 0; i < litSegments; i += 1) {
+          const p0 = reviveArcPoints[baseOffset + i];
+          const p1 = reviveArcPoints[baseOffset + i + 1];
+          if (p0 && p1) {
+            ctx.drawLine(p0, p1, COLOR_REVIVE_PROGRESS_ARC, 5);
+          }
+        }
+      }
+      reviveIdx += 1;
+    }
+
     // 1. Stage Hazards (Flame Vents & Boss Mortar Strikes)
     let hazardIdx = 0;
     for (const entity of hazardQuery.entities) {
