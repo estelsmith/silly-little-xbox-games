@@ -69,21 +69,25 @@ const BOSS_BAR_HEIGHT = 16;
 const OWNED_PERK_ICON_SIZE = 28;
 const P1_HP_BAR_LEFT_1P_X = 30;
 const P1_HP_BAR_LEFT_COOP_X = 68;
-const OWNED_PERK_ICON_START_X = P1_HP_BAR_LEFT_1P_X + OWNED_PERK_ICON_SIZE / 2;
+const P1_LOADOUT_LEFT_X = 50;
+const OWNED_PERK_ICON_START_X = P1_LOADOUT_LEFT_X + OWNED_PERK_ICON_SIZE / 2;
 const OWNED_PERK_ICON_Y = 68;
 const OWNED_PERK_ICON_STEP = 34;
 const OWNED_PERK_ICONS_PER_ROW = 8;
 const P2_HP_BAR_LEFT_X = 992;
 const P2_OWNED_PERK_START_X = P2_HP_BAR_LEFT_X + HP_BAR_WIDTH - OWNED_PERK_ICON_SIZE / 2;
-const LOADOUT_LEFT_X = 1008;
-const P1_COOP_LOADOUT_LEFT_X = 50;
-const GRENADE_HUD_START_X = LOADOUT_LEFT_X + GRENADE_HUD_ICON_SIZE / 2;
+const P2_LOADOUT_LEFT_X = 1008;
+const P1_GRENADE_HUD_START_X = P1_LOADOUT_LEFT_X + GRENADE_HUD_ICON_SIZE / 2;
+const P2_GRENADE_HUD_START_X = P2_LOADOUT_LEFT_X + GRENADE_HUD_ICON_SIZE / 2;
 const GRENADE_HUD_Y = 592;
 const GRENADE_HUD_STEP = 34;
 const WEAPON_HUD_Y = 642;
-const WEAPON_ICON_X = LOADOUT_LEFT_X + WEAPON_ICON_WIDTH / 2;
-const MAGAZINE_ICON_X = LOADOUT_LEFT_X + WEAPON_ICON_WIDTH + 8 + MAGAZINE_ICON_WIDTH / 2;
-const AMMO_COUNT_X = LOADOUT_LEFT_X + WEAPON_ICON_WIDTH + 8 + MAGAZINE_ICON_WIDTH + 10;
+const P1_WEAPON_ICON_X = P1_LOADOUT_LEFT_X + WEAPON_ICON_WIDTH / 2;
+const P1_MAGAZINE_ICON_X = P1_LOADOUT_LEFT_X + WEAPON_ICON_WIDTH + 8 + MAGAZINE_ICON_WIDTH / 2;
+const P1_AMMO_COUNT_X = P1_LOADOUT_LEFT_X + WEAPON_ICON_WIDTH + 8 + MAGAZINE_ICON_WIDTH + 10;
+const P2_WEAPON_ICON_X = P2_LOADOUT_LEFT_X + WEAPON_ICON_WIDTH / 2;
+const P2_MAGAZINE_ICON_X = P2_LOADOUT_LEFT_X + WEAPON_ICON_WIDTH + 8 + MAGAZINE_ICON_WIDTH / 2;
+const P2_AMMO_COUNT_X = P2_LOADOUT_LEFT_X + WEAPON_ICON_WIDTH + 8 + MAGAZINE_ICON_WIDTH + 10;
 const AMMO_STATUS_Y = 657;
 const PERK_CARD_ICON_SIZE = 38;
 const PERK_CARD_SPACING = 348;
@@ -573,11 +577,11 @@ export class ArenaHud {
       scene.add(iconActor);
     }
 
-    // Bottom-Right Loadout Cluster: Grenade Icons + Active Weapon Icon + Stacked Magazine + Ammo Count
+    // P1 Bottom-Left Loadout Cluster (consistent in both 1P and 2P): Grenades + Weapon + Magazine + Ammo
     for (let i = 0; i < MAX_GRENADES + 1; i += 1) {
       const slot = new Actor({
         name: `hud-grenade-slot-${String(i)}`,
-        pos: vec(GRENADE_HUD_START_X + i * GRENADE_HUD_STEP, GRENADE_HUD_Y),
+        pos: vec(P1_GRENADE_HUD_START_X + i * GRENADE_HUD_STEP, GRENADE_HUD_Y),
         width: GRENADE_HUD_ICON_SIZE,
         height: GRENADE_HUD_ICON_SIZE,
         z: 51,
@@ -590,7 +594,7 @@ export class ArenaHud {
 
     this.weaponIconActor = new Actor({
       name: "hud-weapon-icon",
-      pos: vec(WEAPON_ICON_X, WEAPON_HUD_Y),
+      pos: vec(P1_WEAPON_ICON_X, WEAPON_HUD_Y),
       width: WEAPON_ICON_WIDTH,
       height: WEAPON_ICON_HEIGHT,
       z: 51,
@@ -607,7 +611,7 @@ export class ArenaHud {
     this.magazineGraphic = createMagazineGraphic(this.magazineState);
     this.magazineActor = new Actor({
       name: "hud-ammo-magazine",
-      pos: vec(MAGAZINE_ICON_X, WEAPON_HUD_Y),
+      pos: vec(P1_MAGAZINE_ICON_X, WEAPON_HUD_Y),
       width: MAGAZINE_ICON_WIDTH,
       height: MAGAZINE_ICON_HEIGHT,
       z: 51,
@@ -617,7 +621,7 @@ export class ArenaHud {
 
     this.ammoCountLabel = createUiLabel({
       text: `${String(WEAPON_STATS.pistol.magSize)}/${String(WEAPON_STATS.pistol.magSize)}`,
-      pos: vec(AMMO_COUNT_X, WEAPON_HUD_Y),
+      pos: vec(P1_AMMO_COUNT_X, WEAPON_HUD_Y),
       z: 51,
       size: 20,
       bold: true,
@@ -630,7 +634,7 @@ export class ArenaHud {
 
     this.ammoStatusLabel = createUiLabel({
       text: "",
-      pos: vec(AMMO_COUNT_X, AMMO_STATUS_Y),
+      pos: vec(P1_AMMO_COUNT_X, AMMO_STATUS_Y),
       z: 51,
       size: 12,
       bold: true,
@@ -713,7 +717,7 @@ export class ArenaHud {
     for (let i = 0; i < MAX_GRENADES + 1; i += 1) {
       const slot = new Actor({
         name: `hud-p2-grenade-slot-${String(i)}`,
-        pos: vec(GRENADE_HUD_START_X + i * GRENADE_HUD_STEP, GRENADE_HUD_Y),
+        pos: vec(P2_GRENADE_HUD_START_X + i * GRENADE_HUD_STEP, GRENADE_HUD_Y),
         width: GRENADE_HUD_ICON_SIZE,
         height: GRENADE_HUD_ICON_SIZE,
         z: 51,
@@ -726,7 +730,7 @@ export class ArenaHud {
 
     this.p2WeaponIconActor = new Actor({
       name: "hud-p2-weapon-icon",
-      pos: vec(WEAPON_ICON_X, WEAPON_HUD_Y),
+      pos: vec(P2_WEAPON_ICON_X, WEAPON_HUD_Y),
       width: WEAPON_ICON_WIDTH,
       height: WEAPON_ICON_HEIGHT,
       z: 51,
@@ -744,7 +748,7 @@ export class ArenaHud {
     this.p2MagazineGraphic = createMagazineGraphic(this.p2MagazineState);
     this.p2MagazineActor = new Actor({
       name: "hud-p2-ammo-magazine",
-      pos: vec(MAGAZINE_ICON_X, WEAPON_HUD_Y),
+      pos: vec(P2_MAGAZINE_ICON_X, WEAPON_HUD_Y),
       width: MAGAZINE_ICON_WIDTH,
       height: MAGAZINE_ICON_HEIGHT,
       z: 51,
@@ -755,7 +759,7 @@ export class ArenaHud {
 
     this.p2AmmoCountLabel = createUiLabel({
       text: `${String(WEAPON_STATS.pistol.magSize)}/${String(WEAPON_STATS.pistol.magSize)}`,
-      pos: vec(AMMO_COUNT_X, WEAPON_HUD_Y),
+      pos: vec(P2_AMMO_COUNT_X, WEAPON_HUD_Y),
       z: 51,
       size: 20,
       bold: true,
@@ -769,7 +773,7 @@ export class ArenaHud {
 
     this.p2AmmoStatusLabel = createUiLabel({
       text: "",
-      pos: vec(AMMO_COUNT_X, AMMO_STATUS_Y),
+      pos: vec(P2_AMMO_COUNT_X, AMMO_STATUS_Y),
       z: 51,
       size: 12,
       bold: true,
@@ -1787,26 +1791,14 @@ export class ArenaHud {
     this.p1AmpBar.glowActor.pos.x = p1LeftX + AMP_BAR_WIDTH / 2;
     this.p1AmpBar.bgActor.pos.x = p1LeftX + AMP_BAR_WIDTH / 2;
     this.p1AmpBar.fillActor.pos.x = p1LeftX;
-    const p1PerkStartX = p1LeftX + OWNED_PERK_ICON_SIZE / 2;
+    const p1PerkStartX =
+      (isCoop ? P1_HP_BAR_LEFT_COOP_X : P1_LOADOUT_LEFT_X) + OWNED_PERK_ICON_SIZE / 2;
     for (let i = 0; i < this.ownedPerkIcons.length; i += 1) {
       const iconActor = this.ownedPerkIcons[i];
       if (!iconActor) continue;
       const col = i % OWNED_PERK_ICONS_PER_ROW;
       iconActor.pos.x = p1PerkStartX + col * OWNED_PERK_ICON_STEP;
     }
-
-    // In 2P mode, group P1's loadout on Bottom-Left so P2 owns Bottom-Right
-    const p1LoadoutLeftX = isCoop ? P1_COOP_LOADOUT_LEFT_X : LOADOUT_LEFT_X;
-    for (let i = 0; i < this.grenadeSlots.length; i += 1) {
-      const slot = this.grenadeSlots[i];
-      if (!slot) continue;
-      slot.pos.x = p1LoadoutLeftX + GRENADE_HUD_ICON_SIZE / 2 + i * GRENADE_HUD_STEP;
-    }
-    this.weaponIconActor.pos.x = p1LoadoutLeftX + WEAPON_ICON_WIDTH / 2;
-    this.magazineActor.pos.x = p1LoadoutLeftX + WEAPON_ICON_WIDTH + 8 + MAGAZINE_ICON_WIDTH / 2;
-    const p1AmmoX = p1LoadoutLeftX + WEAPON_ICON_WIDTH + 8 + MAGAZINE_ICON_WIDTH + 10;
-    this.ammoCountLabel.pos.x = p1AmmoX;
-    this.ammoStatusLabel.pos.x = p1AmmoX;
 
     // P2 HUD group visibility
     this.p2TagLabel.graphics.isVisible = isCoop;

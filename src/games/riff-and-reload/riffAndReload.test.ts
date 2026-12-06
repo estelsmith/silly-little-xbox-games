@@ -1446,7 +1446,7 @@ describe("Riff & Reload ECS Systems", () => {
     expect(player.get(WeaponComponent).unlockedWeapons).toContain("assault_rifle");
   });
 
-  it("renders weapon icon, stacked magazine, numeric ammo count, and grenade icons in the bottom-right while keeping power-ups top-left", () => {
+  it("renders P1 weapon icon, stacked magazine, numeric ammo count, and grenade icons in the bottom-left while keeping power-ups top-left", () => {
     const hudScene = new Scene();
     const hud = new ArenaHud(hudScene);
     const state = new MatchState();
@@ -1478,14 +1478,16 @@ describe("Riff & Reload ECS Systems", () => {
     );
     expect(hpLabels).toHaveLength(0);
 
-    // Power-ups stay top-left; loadout icons & ammo live bottom-right
+    // P1 power-ups stay top-left; P1 loadout icons & ammo stay bottom-left inside the arena border in both 1P and 2P
     expect(perkIcon?.pos.x ?? 9999).toBeLessThan(ARENA_WIDTH / 2);
     expect(perkIcon?.pos.y ?? 9999).toBeLessThan(ARENA_HEIGHT / 2);
-    expect(weaponIcon?.pos.x ?? 0).toBeGreaterThan(ARENA_WIDTH / 2);
+    expect(weaponIcon?.pos.x ?? 9999).toBeLessThan(ARENA_WIDTH / 2);
+    expect((weaponIcon?.pos.x ?? 0) - (weaponIcon?.width ?? 0) / 2).toBeGreaterThan(ARENA_MARGIN);
     expect(weaponIcon?.pos.y ?? 0).toBeGreaterThan(ARENA_HEIGHT / 2);
     expect(magazine?.pos.x ?? 0).toBeGreaterThan(weaponIcon?.pos.x ?? 9999);
     expect(ammoCount?.pos.x ?? 0).toBeGreaterThan(magazine?.pos.x ?? 9999);
-    expect(grenade0?.pos.x ?? 0).toBeGreaterThan(ARENA_WIDTH / 2);
+    expect(grenade0?.pos.x ?? 9999).toBeLessThan(ARENA_WIDTH / 2);
+    expect((grenade0?.pos.x ?? 0) - (grenade0?.width ?? 0) / 2).toBeGreaterThan(ARENA_MARGIN);
     expect(grenade0?.pos.y ?? 0).toBeGreaterThan(ARENA_HEIGHT / 2);
 
     // Sync reflects weapon switch, firing, amped rounds, reload/jam states, and grenade consumption
