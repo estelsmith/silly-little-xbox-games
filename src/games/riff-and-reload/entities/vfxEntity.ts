@@ -2,10 +2,12 @@ import {
   Actor,
   BoundingBox,
   Circle,
+  CollisionType,
   Color,
   Polygon,
   vec,
   type ExcaliburGraphicsContext,
+  type Vector,
 } from "excalibur";
 import { VfxComponent } from "../components/vfxComponent.ts";
 import { ARENA_HEIGHT, ARENA_WIDTH, PLAYER_RADIUS } from "../config.ts";
@@ -97,6 +99,35 @@ function getScorchGraphic(): Circle {
   return sharedScorchGraphic;
 }
 
+export function configureShockwaveRingEntity(
+  ring: Actor,
+  x: number,
+  y: number,
+  maxRadius: number,
+  colorHex: string,
+  lifetimeSec = 0.28,
+  lineWidth = 4,
+): void {
+  const scaleFactor = Math.max(0.25, maxRadius / UNIT_RING_RADIUS);
+  const startScale = 0.15 * scaleFactor;
+  ring.pos.setTo(x, y);
+  ring.vel.setTo(0, 0);
+  ring.rotation = 0;
+  ring.scale.setTo(startScale, startScale);
+  ring.z = 24;
+  ring.graphics.opacity = 0.95;
+  ring.graphics.isVisible = true;
+  const normalizedLine = Math.max(1.5, Math.round((lineWidth / scaleFactor) * 2) / 2);
+  ring.graphics.use(getShockwaveGraphic(colorHex, normalizedLine));
+  ring.get(VfxComponent).reset({
+    kind: "ring",
+    lifetimeSec,
+    startScale,
+    endScale: scaleFactor,
+    startOpacity: 0.95,
+  });
+}
+
 export function createShockwaveRingEntity(
   x: number,
   y: number,
@@ -105,26 +136,40 @@ export function createShockwaveRingEntity(
   lifetimeSec = 0.28,
   lineWidth = 4,
 ): Actor {
-  const scaleFactor = Math.max(0.25, maxRadius / UNIT_RING_RADIUS);
-  const startScale = 0.15 * scaleFactor;
   const ring = new Actor({
     pos: vec(x, y),
-    scale: vec(startScale, startScale),
     z: 24,
+    collisionType: CollisionType.PreventCollision,
   });
-  // Scale stroke proportionally down for compact unit-radius texture
-  const normalizedLine = Math.max(1.5, Math.round((lineWidth / scaleFactor) * 2) / 2);
-  ring.graphics.use(getShockwaveGraphic(colorHex, normalizedLine));
-  ring.addComponent(
-    new VfxComponent({
-      kind: "ring",
-      lifetimeSec,
-      startScale,
-      endScale: scaleFactor,
-      startOpacity: 0.95,
-    }),
-  );
+  ring.addComponent(new VfxComponent({ kind: "ring", lifetimeSec }));
+  configureShockwaveRingEntity(ring, x, y, maxRadius, colorHex, lifetimeSec, lineWidth);
   return ring;
+}
+
+export function configureMuzzleFlashEntity(
+  flash: Actor,
+  x: number,
+  y: number,
+  angle: number,
+  colorHex = "#fef08a",
+  scale = 1,
+  wideCone = false,
+): void {
+  flash.pos.setTo(x, y);
+  flash.vel.setTo(0, 0);
+  flash.rotation = angle;
+  flash.scale.setTo(scale, scale);
+  flash.z = 22;
+  flash.graphics.opacity = 0.95;
+  flash.graphics.isVisible = true;
+  flash.graphics.use(getMuzzleFlashGraphic(colorHex, wideCone));
+  flash.get(VfxComponent).reset({
+    kind: "flash",
+    lifetimeSec: wideCone ? 0.075 : 0.055,
+    startScale: scale,
+    endScale: scale * 0.4,
+    startOpacity: 0.95,
+  });
 }
 
 export function createMuzzleFlashEntity(
@@ -137,21 +182,101 @@ export function createMuzzleFlashEntity(
 ): Actor {
   const flash = new Actor({
     pos: vec(x, y),
-    rotation: angle,
-    scale: vec(scale, scale),
     z: 22,
+    collisionType: CollisionType.PreventCollision,
   });
-  flash.graphics.use(getMuzzleFlashGraphic(colorHex, wideCone));
-  flash.addComponent(
-    new VfxComponent({
-      kind: "flash",
-      lifetimeSec: wideCone ? 0.075 : 0.055,
-      startScale: scale,
-      endScale: scale * 0.4,
-      startOpacity: 0.95,
-    }),
-  );
+  flash.addComponent(new VfxComponent({ kind: "flash", lifetimeSec: wideCone ? 0.075 : 0.055 }));
+  configureMuzzleFlashEntity(flash, x, y, angle, colorHex, scale, wideCone);
   return flash;
+}
+
+export interface BeamTrailRenderState {
+  readonly start: Vector;
+  readonly end: Vector;
+  outerColor: Color;
+  width: number;
+}
+
+export function createPooledBeamTrailEntity(): {
+  readonly actor: Actor;
+  readonly state: BeamTrailRenderState;
+} {
+  const beam = new Actor({
+    pos: vec(0, 0),
+    z: 23,
+    collisionType: CollisionType.PreventCollision,
+  });
+  beam.graphics.localBounds = BoundingBox.fromDimension(ARENA_WIDTH, ARENA_HEIGHT, vec(0, 0));
+
+  const vfx = new VfxComponent({
+    kind: "beam",
+    lifetimeSec: 0.14,
+    startScale: 1,
+    endScale: 1,
+    startOpacity: 1,
+  });
+  beam.addComponent(vfx);
+
+  const state: BeamTrailRenderState = {
+    start: vec(0, 0),
+    end: vec(0, 0),
+    outerColor: getBeamColor("#f43f5e"),
+    width: 8,
+  };
+
+  beam.graphics.onPostDraw = (ctx: ExcaliburGraphicsContext): void => {
+    const ratio = Math.max(0, Math.min(1, vfx.remainingSec / vfx.totalSec));
+    if (ratio <= 0.01) {
+      return;
+    }
+    ctx.save();
+    ctx.opacity = ratio * 0.92;
+    ctx.drawLine(
+      state.start,
+      state.end,
+      state.outerColor,
+      Math.max(2, state.width * (0.45 + ratio * 0.55)),
+    );
+    ctx.opacity = ratio;
+    ctx.drawLine(
+      state.start,
+      state.end,
+      COLOR_BEAM_CORE,
+      Math.max(1.2, state.width * 0.36 * ratio),
+    );
+    ctx.restore();
+  };
+
+  return { actor: beam, state };
+}
+
+export function configureBeamTrailEntity(
+  beam: Actor,
+  state: BeamTrailRenderState,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  colorHex: string,
+  width = 8,
+  lifetimeSec = 0.14,
+): void {
+  beam.pos.setTo(0, 0);
+  beam.vel.setTo(0, 0);
+  beam.scale.setTo(1, 1);
+  beam.graphics.opacity = 1;
+  beam.graphics.isVisible = true;
+  state.start.setTo(x1, y1);
+  state.end.setTo(x2, y2);
+  state.outerColor = getBeamColor(colorHex);
+  state.width = width;
+  beam.get(VfxComponent).reset({
+    kind: "beam",
+    lifetimeSec,
+    startScale: 1,
+    endScale: 1,
+    startOpacity: 1,
+  });
 }
 
 export function createBeamTrailEntity(
@@ -163,77 +288,71 @@ export function createBeamTrailEntity(
   width = 8,
   lifetimeSec = 0.14,
 ): Actor {
-  const beam = new Actor({
-    pos: vec(0, 0),
-    z: 23,
-  });
-  beam.graphics.localBounds = BoundingBox.fromDimension(ARENA_WIDTH, ARENA_HEIGHT, vec(0, 0));
+  const { actor, state } = createPooledBeamTrailEntity();
+  configureBeamTrailEntity(actor, state, x1, y1, x2, y2, colorHex, width, lifetimeSec);
+  return actor;
+}
 
-  const vfx = new VfxComponent({
-    kind: "beam",
-    lifetimeSec,
+export function configureDashGhostEntity(
+  ghost: Actor,
+  x: number,
+  y: number,
+  rotation: number,
+): void {
+  ghost.pos.setTo(x, y);
+  ghost.vel.setTo(0, 0);
+  ghost.rotation = rotation;
+  ghost.scale.setTo(1, 1);
+  ghost.z = 19;
+  ghost.graphics.opacity = 0.65;
+  ghost.graphics.isVisible = true;
+  ghost.graphics.use(getDashGhostGraphic());
+  ghost.get(VfxComponent).reset({
+    kind: "ghost",
+    lifetimeSec: 0.22,
     startScale: 1,
-    endScale: 1,
-    startOpacity: 1,
+    endScale: 0.55,
+    startOpacity: 0.65,
   });
-  beam.addComponent(vfx);
-
-  // Distinct per-entity Vectors so deferred WebGL flush never aliases endpoints
-  const start = vec(x1, y1);
-  const end = vec(x2, y2);
-  const outerColor = getBeamColor(colorHex);
-
-  beam.graphics.onPostDraw = (ctx: ExcaliburGraphicsContext): void => {
-    const ratio = Math.max(0, Math.min(1, vfx.remainingSec / vfx.totalSec));
-    if (ratio <= 0.01) {
-      return;
-    }
-    ctx.save();
-    ctx.opacity = ratio * 0.92;
-    ctx.drawLine(start, end, outerColor, Math.max(2, width * (0.45 + ratio * 0.55)));
-    ctx.opacity = ratio;
-    ctx.drawLine(start, end, COLOR_BEAM_CORE, Math.max(1.2, width * 0.36 * ratio));
-    ctx.restore();
-  };
-
-  return beam;
 }
 
 export function createDashGhostEntity(x: number, y: number, rotation: number): Actor {
   const ghost = new Actor({
     pos: vec(x, y),
-    rotation,
     z: 19,
+    collisionType: CollisionType.PreventCollision,
   });
-  ghost.graphics.use(getDashGhostGraphic());
-  ghost.addComponent(
-    new VfxComponent({
-      kind: "ghost",
-      lifetimeSec: 0.22,
-      startScale: 1,
-      endScale: 0.55,
-      startOpacity: 0.65,
-    }),
-  );
+  ghost.addComponent(new VfxComponent({ kind: "ghost", lifetimeSec: 0.22 }));
+  configureDashGhostEntity(ghost, x, y, rotation);
   return ghost;
 }
 
-export function createScorchMarkEntity(x: number, y: number, radius = 36): Actor {
+export function configureScorchMarkEntity(scorch: Actor, x: number, y: number, radius = 36): void {
   const scale = Math.max(0.25, radius / UNIT_SCORCH_RADIUS);
+  scorch.pos.setTo(x, y);
+  scorch.vel.setTo(0, 0);
+  scorch.rotation = 0;
+  scorch.scale.setTo(scale, scale);
+  scorch.z = 2;
+  scorch.graphics.opacity = 0.72;
+  scorch.graphics.isVisible = true;
+  scorch.graphics.use(getScorchGraphic());
+  scorch.get(VfxComponent).reset({
+    kind: "scorch",
+    lifetimeSec: 16,
+    startScale: scale,
+    endScale: scale,
+    startOpacity: 0.72,
+  });
+}
+
+export function createScorchMarkEntity(x: number, y: number, radius = 36): Actor {
   const scorch = new Actor({
     pos: vec(x, y),
-    scale: vec(scale, scale),
     z: 2,
+    collisionType: CollisionType.PreventCollision,
   });
-  scorch.graphics.use(getScorchGraphic());
-  scorch.addComponent(
-    new VfxComponent({
-      kind: "scorch",
-      lifetimeSec: 16,
-      startScale: scale,
-      endScale: scale,
-      startOpacity: 0.72,
-    }),
-  );
+  scorch.addComponent(new VfxComponent({ kind: "scorch", lifetimeSec: 16 }));
+  configureScorchMarkEntity(scorch, x, y, radius);
   return scorch;
 }

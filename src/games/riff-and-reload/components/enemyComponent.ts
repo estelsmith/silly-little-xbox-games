@@ -3,7 +3,11 @@ import { ENEMY_STATS, type EnemyArchetype } from "../config.ts";
 
 export type EnemyChargeState = "none" | "windup" | "charging";
 
+let nextEnemyInstanceId = 1;
+
 export class EnemyComponent extends Component {
+  /** Monotonic per-spawn ID so recycled pooled enemies never alias hit-tracking sets. */
+  instanceId: number;
   readonly archetype: EnemyArchetype;
   readonly speed: number;
   readonly radius: number;
@@ -37,6 +41,7 @@ export class EnemyComponent extends Component {
   constructor(archetype: EnemyArchetype) {
     super();
     const stats = ENEMY_STATS[archetype];
+    this.instanceId = nextEnemyInstanceId++;
     this.archetype = archetype;
     this.speed = stats.speed;
     this.radius = stats.radius;
@@ -50,6 +55,22 @@ export class EnemyComponent extends Component {
     this.fireTimerSec = stats.fireCooldownSec > 0 ? stats.fireCooldownSec * 0.65 : 0;
     this.chargeCooldownSec = archetype === "brute" ? 2.6 : archetype === "boss" ? 5.2 : 0;
     this.mortarCooldownSec = archetype === "pyro_rig" ? 2.2 : 0;
+  }
+
+  reset(): void {
+    this.instanceId = nextEnemyInstanceId++;
+    this.fireTimerSec = this.fireCooldownSec > 0 ? this.fireCooldownSec * 0.65 : 0;
+    this.knockbackVelX = 0;
+    this.knockbackVelY = 0;
+    this.chargeState = "none";
+    this.chargeTimerSec = 0;
+    this.chargeCooldownSec = this.archetype === "brute" ? 2.6 : this.archetype === "boss" ? 5.2 : 0;
+    this.chargeAngle = 0;
+    this.bossPatternIndex = 0;
+    this.bossSummonedMinions = false;
+    this.bossEnraged = false;
+    this.mortarCooldownSec = this.archetype === "pyro_rig" ? 2.2 : 0;
+    this.shieldFlashTimerSec = 0;
   }
 
   applyKnockback(angle: number, impulse: number): void {

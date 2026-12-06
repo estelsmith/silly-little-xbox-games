@@ -2,13 +2,15 @@ import { Actor, System, SystemType, type Query, type Scene, type World } from "e
 import { ArenaPropComponent } from "../components/arenaPropComponent.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
+import { isLiveActor } from "../components/poolableComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
 import { ARENA_HEIGHT, ARENA_MARGIN, ARENA_WIDTH, isBossArchetype } from "../config.ts";
-import { createBulletEntity } from "../entities/bulletEntity.ts";
+import { createBulletEntity, type BulletSpawnOptions } from "../entities/bulletEntity.ts";
 import { createEnemyEntity } from "../entities/enemyEntity.ts";
 import { createFloatingTextEntity } from "../entities/floatingTextEntity.ts";
 import { createStageHazardEntity } from "../entities/stageHazardEntity.ts";
 import { createShockwaveRingEntity } from "../entities/vfxEntity.ts";
+import type { RiffEntityPools } from "../scene/entityPools.ts";
 import type { MatchState } from "../state/matchState.ts";
 import { resolveActorAgainstPillars } from "./arenaCollision.ts";
 
@@ -31,6 +33,7 @@ export class EnemyAiSystem extends System {
     world: World,
     private readonly scene: Scene,
     private readonly state: MatchState,
+    private readonly pools?: RiffEntityPools,
   ) {
     super();
     this.enemyQuery = world.query([EnemyComponent, HealthComponent]);
@@ -43,9 +46,7 @@ export class EnemyAiSystem extends System {
       return;
     }
 
-    const player = this.playerQuery.entities.find(
-      (e): e is Actor => e instanceof Actor && !e.isKilled,
-    );
+    const player = this.playerQuery.entities.find((e): e is Actor => isLiveActor(e));
     if (!player) {
       return;
     }
@@ -60,7 +61,7 @@ export class EnemyAiSystem extends System {
     const dtSec = elapsedMs / 1000;
 
     for (const entity of this.enemyQuery.entities) {
-      if (!(entity instanceof Actor) || entity.isKilled) {
+      if (!isLiveActor(entity)) {
         continue;
       }
       const enemy = entity;
@@ -96,21 +97,36 @@ export class EnemyAiSystem extends System {
         ai.bossSummonedMinions = true;
         this.state.bossEnraged = true;
         const minionType = ai.archetype === "pyro_rig" ? "pyro" : "rusher";
-        this.scene.add(createEnemyEntity(minionType, enemy.pos.x - 58, enemy.pos.y));
-        this.scene.add(createEnemyEntity(minionType, enemy.pos.x + 58, enemy.pos.y));
-        this.scene.add(
-          createShockwaveRingEntity(enemy.pos.x, enemy.pos.y, 155, "#ef4444", 0.35, 5),
-        );
-        this.scene.add(
-          createFloatingTextEntity(
+        const bannerText = ai.archetype === "pyro_rig" ? "MELTDOWN PHASE!" : "OVERLOAD PHASE!";
+        if (this.pools) {
+          this.pools.spawnEnemy(minionType, enemy.pos.x - 58, enemy.pos.y);
+          this.pools.spawnEnemy(minionType, enemy.pos.x + 58, enemy.pos.y);
+          this.pools.spawnShockwaveRing(enemy.pos.x, enemy.pos.y, 155, "#ef4444", 0.35, 5);
+          this.pools.spawnFloatingText(
             enemy.pos.x,
             enemy.pos.y - 52,
-            ai.archetype === "pyro_rig" ? "MELTDOWN PHASE!" : "OVERLOAD PHASE!",
+            bannerText,
             "#ef4444",
             22,
             1.25,
-          ),
-        );
+          );
+        } else {
+          this.scene.add(createEnemyEntity(minionType, enemy.pos.x - 58, enemy.pos.y));
+          this.scene.add(createEnemyEntity(minionType, enemy.pos.x + 58, enemy.pos.y));
+          this.scene.add(
+            createShockwaveRingEntity(enemy.pos.x, enemy.pos.y, 155, "#ef4444", 0.35, 5),
+          );
+          this.scene.add(
+            createFloatingTextEntity(
+              enemy.pos.x,
+              enemy.pos.y - 52,
+              bannerText,
+              "#ef4444",
+              22,
+              1.25,
+            ),
+          );
+        }
         this.scene.camera.shake(11, 11, 200);
       }
 
@@ -183,7 +199,11 @@ export class EnemyAiSystem extends System {
             const scatterDist = i === 0 ? 20 : 95;
             const targetX = clampHazardX(player.pos.x + Math.cos(scatterAngle) * scatterDist);
             const targetY = clampHazardY(player.pos.y + Math.sin(scatterAngle) * scatterDist);
-            this.scene.add(createStageHazardEntity("mortar", targetX, targetY));
+            if (this.pools) {
+              this.pools.spawnStageHazard("mortar", targetX, targetY);
+            } else {
+              this.scene.add(createStageHazardEntity("mortar", targetX, targetY));
+            }
           }
           this.state.addIntensity(0.14);
         }
@@ -197,30 +217,26 @@ export class EnemyAiSystem extends System {
           ai.fireTimerSec = ai.fireCooldownSec * cadenceMult;
 
           if (ai.archetype === "shooter") {
-            this.scene.add(
-              createBulletEntity({
-                x: enemy.pos.x,
-                y: enemy.pos.y,
-                angle,
-                speed: 320,
-                damage: 14,
-                faction: "enemy",
-              }),
-            );
+            this.spawnEnemyBullet({
+              x: enemy.pos.x,
+              y: enemy.pos.y,
+              angle,
+              speed: 320,
+              damage: 14,
+              faction: "enemy",
+            });
             this.state.addIntensity(0.06);
           } else if (ai.archetype === "spreader") {
             const offsets = [-0.26, 0, 0.26];
             for (const offset of offsets) {
-              this.scene.add(
-                createBulletEntity({
-                  x: enemy.pos.x,
-                  y: enemy.pos.y,
-                  angle: angle + offset,
-                  speed: 270,
-                  damage: 12,
-                  faction: "enemy",
-                }),
-              );
+              this.spawnEnemyBullet({
+                x: enemy.pos.x,
+                y: enemy.pos.y,
+                angle: angle + offset,
+                speed: 270,
+                damage: 12,
+                faction: "enemy",
+              });
             }
             this.state.addIntensity(0.1);
           } else if (ai.archetype === "boss") {
@@ -231,50 +247,48 @@ export class EnemyAiSystem extends System {
               const count = ai.bossEnraged ? 12 : 10;
               for (let i = 0; i < count; i += 1) {
                 const a = angle + (i / count) * Math.PI * 2;
-                this.scene.add(
-                  createBulletEntity({
-                    x: enemy.pos.x,
-                    y: enemy.pos.y,
-                    angle: a,
-                    speed: ai.bossEnraged ? 265 : 245,
-                    damage: 15,
-                    faction: "enemy",
-                  }),
-                );
+                this.spawnEnemyBullet({
+                  x: enemy.pos.x,
+                  y: enemy.pos.y,
+                  angle: a,
+                  speed: ai.bossEnraged ? 265 : 245,
+                  damage: 15,
+                  faction: "enemy",
+                });
               }
             } else if (ai.bossPatternIndex === 1) {
               // Heavy 5-shot aimed fan
               const offsets = [-0.42, -0.21, 0, 0.21, 0.42];
               for (const offset of offsets) {
-                this.scene.add(
-                  createBulletEntity({
-                    x: enemy.pos.x,
-                    y: enemy.pos.y,
-                    angle: angle + offset,
-                    speed: 315,
-                    damage: 16,
-                    faction: "enemy",
-                  }),
-                );
+                this.spawnEnemyBullet({
+                  x: enemy.pos.x,
+                  y: enemy.pos.y,
+                  angle: angle + offset,
+                  speed: 315,
+                  damage: 16,
+                  faction: "enemy",
+                });
               }
             } else {
               // Enraged Pattern 2: Staggered crimson overload ring + visual shockwave
-              this.scene.add(
-                createShockwaveRingEntity(enemy.pos.x, enemy.pos.y, 130, "#ef4444", 0.3, 4),
-              );
+              if (this.pools) {
+                this.pools.spawnShockwaveRing(enemy.pos.x, enemy.pos.y, 130, "#ef4444", 0.3, 4);
+              } else {
+                this.scene.add(
+                  createShockwaveRingEntity(enemy.pos.x, enemy.pos.y, 130, "#ef4444", 0.3, 4),
+                );
+              }
               const count = 8;
               for (let i = 0; i < count; i += 1) {
                 const a = angle + (i / count) * Math.PI * 2 + 0.2;
-                this.scene.add(
-                  createBulletEntity({
-                    x: enemy.pos.x,
-                    y: enemy.pos.y,
-                    angle: a,
-                    speed: 300,
-                    damage: 16,
-                    faction: "enemy",
-                  }),
-                );
+                this.spawnEnemyBullet({
+                  x: enemy.pos.x,
+                  y: enemy.pos.y,
+                  angle: a,
+                  speed: 300,
+                  damage: 16,
+                  faction: "enemy",
+                });
               }
             }
             this.state.addIntensity(0.16);
@@ -284,21 +298,27 @@ export class EnemyAiSystem extends System {
               ? [-0.54, -0.36, -0.18, 0, 0.18, 0.36, 0.54]
               : [-0.42, -0.21, 0, 0.21, 0.42];
             for (const offset of offsets) {
-              this.scene.add(
-                createBulletEntity({
-                  x: enemy.pos.x,
-                  y: enemy.pos.y,
-                  angle: angle + offset,
-                  speed: ai.bossEnraged ? 305 : 275,
-                  damage: 15,
-                  faction: "enemy",
-                }),
-              );
+              this.spawnEnemyBullet({
+                x: enemy.pos.x,
+                y: enemy.pos.y,
+                angle: angle + offset,
+                speed: ai.bossEnraged ? 305 : 275,
+                damage: 15,
+                faction: "enemy",
+              });
             }
             this.state.addIntensity(0.14);
           }
         }
       }
+    }
+  }
+
+  private spawnEnemyBullet(options: BulletSpawnOptions): void {
+    if (this.pools) {
+      this.pools.spawnBullet(options);
+    } else {
+      this.scene.add(createBulletEntity(options));
     }
   }
 }

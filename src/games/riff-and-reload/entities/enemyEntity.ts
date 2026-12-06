@@ -1,6 +1,7 @@
 import {
   Actor,
   Circle,
+  CollisionType,
   Color,
   GraphicsGroup,
   Polygon,
@@ -445,6 +446,26 @@ function getEnemyGraphicSet(archetype: EnemyArchetype): EnemyGraphicSet {
   return set;
 }
 
+export function configureEnemyEntity(
+  enemy: Actor,
+  archetype: EnemyArchetype,
+  x: number,
+  y: number,
+  hpOverride?: number,
+): void {
+  const stats = ENEMY_STATS[archetype];
+  enemy.pos.setTo(x, y);
+  enemy.vel.setTo(0, 0);
+  enemy.rotation = 0;
+  enemy.angularVelocity = 0;
+  enemy.scale.setTo(1, 1);
+  enemy.graphics.opacity = 1;
+  enemy.graphics.use("default");
+  enemy.graphics.isVisible = true;
+  enemy.get(HealthComponent).reset(hpOverride ?? stats.hp);
+  enemy.get(EnemyComponent).reset();
+}
+
 export function createEnemyEntity(
   archetype: EnemyArchetype,
   x: number,
@@ -452,13 +473,11 @@ export function createEnemyEntity(
   hpOverride?: number,
 ): Actor {
   const stats = ENEMY_STATS[archetype];
-  const r = stats.radius;
 
   const enemy = new Actor({
     pos: vec(x, y),
-    width: r * 2,
-    height: r * 2,
     z: isBossArchetype(archetype) ? 17 : 15,
+    collisionType: CollisionType.PreventCollision,
   });
 
   const graphics = getEnemyGraphicSet(archetype);

@@ -1,6 +1,7 @@
 import {
   Actor,
   Circle,
+  CollisionType,
   Color,
   GraphicsGroup,
   Polygon,
@@ -127,15 +128,24 @@ function getPickupGraphic(kind: PickupKind): Graphic {
   return graphic;
 }
 
+export function configurePickupEntity(pickup: Actor, kind: PickupKind, x: number, y: number): void {
+  pickup.pos.setTo(x, y);
+  pickup.vel.setTo(0, 0);
+  pickup.scale.setTo(1, 1);
+  pickup.graphics.opacity = 1;
+  pickup.graphics.use(getPickupGraphic(kind));
+  pickup.graphics.isVisible = true;
+  pickup.get(PickupComponent).reset(kind);
+}
+
 export function createPickupEntity(kind: PickupKind, x: number, y: number): Actor {
   const pickup = new Actor({
     pos: vec(x, y),
-    width: 24,
-    height: 24,
     z: 10,
+    collisionType: CollisionType.PreventCollision,
   });
 
-  pickup.graphics.use(getPickupGraphic(kind));
   pickup.addComponent(new PickupComponent(kind));
+  configurePickupEntity(pickup, kind, x, y);
   return pickup;
 }

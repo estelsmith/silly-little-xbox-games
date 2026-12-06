@@ -3,27 +3,29 @@ import { Component } from "excalibur";
 export type StageHazardKind = "flame_vent" | "mortar";
 export type StageHazardPhase = "telegraph" | "active";
 
-export class StageHazardComponent extends Component {
+export interface StageHazardComponentOptions {
   readonly kind: StageHazardKind;
   readonly radius: number;
   readonly telegraphSec: number;
   readonly activeSec: number;
   readonly enemyDamage: number;
   readonly playerDamage: number;
+}
+
+export class StageHazardComponent extends Component {
+  kind: StageHazardKind;
+  radius: number;
+  telegraphSec: number;
+  activeSec: number;
+  enemyDamage: number;
+  playerDamage: number;
 
   phase: StageHazardPhase = "telegraph";
   remainingSec: number;
   hasDamagedPlayer = false;
   readonly damagedEnemyIds = new Set<number>();
 
-  constructor(options: {
-    readonly kind: StageHazardKind;
-    readonly radius: number;
-    readonly telegraphSec: number;
-    readonly activeSec: number;
-    readonly enemyDamage: number;
-    readonly playerDamage: number;
-  }) {
+  constructor(options: StageHazardComponentOptions) {
     super();
     this.kind = options.kind;
     this.radius = options.radius;
@@ -32,6 +34,19 @@ export class StageHazardComponent extends Component {
     this.enemyDamage = options.enemyDamage;
     this.playerDamage = options.playerDamage;
     this.remainingSec = this.telegraphSec;
+  }
+
+  reset(options: StageHazardComponentOptions): void {
+    this.kind = options.kind;
+    this.radius = options.radius;
+    this.telegraphSec = Math.max(0.05, options.telegraphSec);
+    this.activeSec = Math.max(0.05, options.activeSec);
+    this.enemyDamage = options.enemyDamage;
+    this.playerDamage = options.playerDamage;
+    this.phase = "telegraph";
+    this.remainingSec = this.telegraphSec;
+    this.hasDamagedPlayer = false;
+    this.damagedEnemyIds.clear();
   }
 
   get progress(): number {

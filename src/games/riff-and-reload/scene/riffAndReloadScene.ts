@@ -5,6 +5,7 @@ import { EnemyComponent } from "../components/enemyComponent.ts";
 import { GrenadeComponent } from "../components/grenadeComponent.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
 import { PickupComponent } from "../components/pickupComponent.ts";
+import { isLiveActor } from "../components/poolableComponent.ts";
 import { ProjectileComponent } from "../components/projectileComponent.ts";
 import { SpawnTelegraphComponent } from "../components/spawnTelegraphComponent.ts";
 import { StageHazardComponent } from "../components/stageHazardComponent.ts";
@@ -23,15 +24,9 @@ import {
 } from "../config.ts";
 import { createAimOverlayEntity } from "../entities/aimOverlayEntity.ts";
 import { createAmpPillarEntity, createPyroBarrelEntity } from "../entities/arenaPropEntity.ts";
-import { createEnemyEntity } from "../entities/enemyEntity.ts";
-import {
-  createFloatingTextEntity,
-  createPerkFloatingTextEntity,
-} from "../entities/floatingTextEntity.ts";
+import { createPerkFloatingTextEntity } from "../entities/floatingTextEntity.ts";
 import { createGrenadeEntity } from "../entities/grenadeEntity.ts";
-import { createPickupEntity } from "../entities/pickupEntity.ts";
 import { createPlayerEntity } from "../entities/playerEntity.ts";
-import { createSpawnTelegraphEntity } from "../entities/spawnTelegraphEntity.ts";
 import {
   createDamageVignetteEntity,
   createStageOverlayEntity,
@@ -39,7 +34,6 @@ import {
   type StageSpotlightTargets,
 } from "../entities/stageOverlayEntity.ts";
 import { createTelegraphOverlayEntity } from "../entities/telegraphOverlayEntity.ts";
-import { createShockwaveRingEntity } from "../entities/vfxEntity.ts";
 import {
   getComboTierInfo,
   MatchState,
@@ -60,12 +54,14 @@ import { PickupSystem } from "../systems/pickupSystem.ts";
 import { PlayerControlSystem } from "../systems/playerControlSystem.ts";
 import { SpawnWaveSystem } from "../systems/spawnWaveSystem.ts";
 import { createRiffDebugHandle } from "./debugHandle.ts";
+import { RiffEntityPools } from "./entityPools.ts";
 import { ArenaHud } from "./hud.ts";
 import { freezeActors, unfreezeActors, type SavedMotion } from "./pauseFreeze.ts";
 
 export class RiffAndReloadScene extends Scene {
   private readonly state = new MatchState();
   private readonly audio: MetalAudioEngine;
+  private readonly pools: RiffEntityPools;
   private readonly staticActors = new Set<Actor>();
   private hud: ArenaHud | null = null;
   private player: Actor | null = null;
@@ -85,6 +81,7 @@ export class RiffAndReloadScene extends Scene {
     this.audio = getSharedCtx
       ? new MetalAudioEngine(getSharedCtx, undefined, undefined, false)
       : new MetalAudioEngine();
+    this.pools = new RiffEntityPools(this);
   }
 
   override onInitialize(_engine: Engine): void {
@@ -93,28 +90,35 @@ export class RiffAndReloadScene extends Scene {
     }
     this.initialized = true;
 
-    // Register composable ECS systems
+    // Register composable ECS systems backed by reusable entity pools & particle batching
     this.playerControlSystem = new PlayerControlSystem(
       this.world,
       this,
       this.context.input,
       this.state,
       this.audio,
+      this.pools,
     );
-    this.spawnSystem = new SpawnWaveSystem(this.world, this, this.state, {
-      audio: this.audio,
-      onOfferEncorePerk: () => {
-        this.openPerkPicker();
+    this.spawnSystem = new SpawnWaveSystem(
+      this.world,
+      this,
+      this.state,
+      {
+        audio: this.audio,
+        onOfferEncorePerk: () => {
+          this.openPerkPicker();
+        },
       },
-    });
+      this.pools,
+    );
     this.ecsSystems = [
       this.playerControlSystem,
       this.spawnSystem,
-      new EnemyAiSystem(this.world, this, this.state),
-      new GrenadeSystem(this.world, this, this.state, this.audio, this.context.input),
-      new CombatSystem(this.world, this, this.state, this.audio, this.context.input),
-      new PickupSystem(this.world, this.state, this.audio, this),
-      new LifetimeSystem(this.world, this.state),
+      new EnemyAiSystem(this.world, this, this.state, this.pools),
+      new GrenadeSystem(this.world, this, this.state, this.audio, this.context.input, this.pools),
+      new CombatSystem(this.world, this, this.state, this.audio, this.context.input, this.pools),
+      new PickupSystem(this.world, this.state, this.audio, this, this.pools),
+      new LifetimeSystem(this.world, this.state, this.pools),
     ];
     for (const system of this.ecsSystems) {
       this.world.add(system);
@@ -218,6 +222,7 @@ export class RiffAndReloadScene extends Scene {
     this.wasGamepadConnected = false;
     this.staticActors.clear();
     this.clear();
+    this.pools.clear();
     FontCache.clearCache();
     this.player = null;
     this.hud = null;
@@ -280,7 +285,11 @@ export class RiffAndReloadScene extends Scene {
   }
 
   private clearEnemiesAndBullets(): void {
+    this.pools.releaseCombatEntities();
     for (const actor of this.actors) {
+      if (actor.isKilled || this.pools.isManagedEntity(actor)) {
+        continue;
+      }
       if (
         actor.has(EnemyComponent) ||
         actor.has(SpawnTelegraphComponent) ||
@@ -302,20 +311,17 @@ export class RiffAndReloadScene extends Scene {
     if (typeof x === "number" && typeof y === "number") {
       const spawnX = Math.max(ARENA_MARGIN + 24, Math.min(ARENA_WIDTH - ARENA_MARGIN - 24, x));
       const spawnY = Math.max(ARENA_MARGIN + 24, Math.min(ARENA_HEIGHT - ARENA_MARGIN - 24, y));
-      const enemy = createEnemyEntity(archetype, spawnX, spawnY);
+      const enemy = this.pools.spawnEnemy(archetype, spawnX, spawnY);
       if (this.player) {
         enemy.rotation = Math.atan2(this.player.pos.y - spawnY, this.player.pos.x - spawnX);
       }
-      this.add(enemy);
       return enemy;
     }
 
     const point = isBossArchetype(archetype)
       ? { x: ARENA_WIDTH / 2, y: 120 }
       : pickEdgeSpawnPoint();
-    const telegraph = createSpawnTelegraphEntity(archetype, point.x, point.y);
-    this.add(telegraph);
-    return telegraph;
+    return this.pools.spawnTelegraph(archetype, point.x, point.y);
   }
 
   private spawnDebugPickup(kind: PickupKind, x?: number, y?: number): Actor {
@@ -327,9 +333,7 @@ export class RiffAndReloadScene extends Scene {
       typeof y === "number"
         ? Math.max(ARENA_MARGIN + 24, Math.min(ARENA_HEIGHT - ARENA_MARGIN - 24, y))
         : ARENA_HEIGHT / 2;
-    const pickup = createPickupEntity(kind, spawnX, spawnY);
-    this.add(pickup);
-    return pickup;
+    return this.pools.spawnPickup(kind, spawnX, spawnY);
   }
 
   private spawnDebugGrenade(x?: number, y?: number, fuseSec = 0.25): Actor {
@@ -485,7 +489,7 @@ export class RiffAndReloadScene extends Scene {
   private getStageSpotlightTargets(): StageSpotlightTargets {
     let bossPos: Actor["pos"] | undefined;
     for (const actor of this.actors) {
-      if (!actor.isKilled && actor.has(EnemyComponent)) {
+      if (isLiveActor(actor) && actor.has(EnemyComponent)) {
         const comp = actor.get(EnemyComponent);
         if (isBossArchetype(comp.archetype)) {
           bossPos = actor.pos;
@@ -570,6 +574,8 @@ export class RiffAndReloadScene extends Scene {
       },
     });
 
+    this.pools.attachAndWarm();
+
     this.staticActors.clear();
     for (const actor of this.actors) {
       this.staticActors.add(actor);
@@ -577,8 +583,9 @@ export class RiffAndReloadScene extends Scene {
   }
 
   private clearTransientActors(): void {
+    this.pools.releaseAll();
     for (const actor of [...this.actors]) {
-      if (!this.staticActors.has(actor) && !actor.isKilled) {
+      if (!this.staticActors.has(actor) && !this.pools.isManagedEntity(actor) && !actor.isKilled) {
         actor.kill();
       }
     }
@@ -740,25 +747,21 @@ export class RiffAndReloadScene extends Scene {
       const tierUp = this.state.consumeTierUpMultiplier();
       if (tierUp !== null) {
         const tierInfo = getComboTierInfo(tierUp);
-        this.add(
-          createFloatingTextEntity(
-            this.player.pos.x,
-            this.player.pos.y - 38,
-            `${String(tierUp)}x ${tierInfo.rank}!`,
-            tierInfo.colorHex,
-            tierUp >= 6 ? 24 : 21,
-            1.05,
-          ),
+        this.pools.spawnFloatingText(
+          this.player.pos.x,
+          this.player.pos.y - 38,
+          `${String(tierUp)}x ${tierInfo.rank}!`,
+          tierInfo.colorHex,
+          tierUp >= 6 ? 24 : 21,
+          1.05,
         );
-        this.add(
-          createShockwaveRingEntity(
-            this.player.pos.x,
-            this.player.pos.y,
-            54 + tierUp * 4,
-            tierInfo.colorHex,
-            0.24,
-            2.5,
-          ),
+        this.pools.spawnShockwaveRing(
+          this.player.pos.x,
+          this.player.pos.y,
+          54 + tierUp * 4,
+          tierInfo.colorHex,
+          0.24,
+          2.5,
         );
       }
     }

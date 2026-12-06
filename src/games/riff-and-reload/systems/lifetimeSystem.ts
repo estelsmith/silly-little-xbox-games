@@ -1,36 +1,33 @@
-import { Actor, Label, System, SystemType, type Query, type World } from "excalibur";
+import { Actor, System, SystemType, type Label, type Query, type World } from "excalibur";
 import { FloatingTextComponent } from "../components/floatingTextComponent.ts";
-import { HitParticleComponent } from "../components/hitParticleComponent.ts";
+import { isLiveActor, isLiveLabel, releaseEntity } from "../components/poolableComponent.ts";
 import { ProjectileComponent } from "../components/projectileComponent.ts";
-import { ShellCasingComponent } from "../components/shellCasingComponent.ts";
 import { VfxComponent } from "../components/vfxComponent.ts";
 import {
   ARENA_HEIGHT,
   ARENA_WIDTH,
   MAX_FLOATING_TEXTS,
-  MAX_HIT_PARTICLES,
   MAX_SCORCH_MARKS,
-  MAX_SHELL_CASINGS,
   MAX_VFX_ENTITIES,
 } from "../config.ts";
+import type { RiffEntityPools } from "../scene/entityPools.ts";
 import type { MatchState } from "../state/matchState.ts";
 
 export class LifetimeSystem extends System {
   override readonly systemType = SystemType.Update;
   private readonly projectileQuery: Query<typeof ProjectileComponent>;
-  private readonly casingQuery: Query<typeof ShellCasingComponent>;
-  private readonly particleQuery: Query<typeof HitParticleComponent>;
   private readonly vfxQuery: Query<typeof VfxComponent>;
   private readonly textQuery: Query<typeof FloatingTextComponent>;
+  private readonly liveVfxScratch: Actor[] = [];
+  private readonly liveTextScratch: Label[] = [];
 
   constructor(
     world: World,
     private readonly state: MatchState,
+    private readonly pools?: RiffEntityPools,
   ) {
     super();
     this.projectileQuery = world.query([ProjectileComponent]);
-    this.casingQuery = world.query([ShellCasingComponent]);
-    this.particleQuery = world.query([HitParticleComponent]);
     this.vfxQuery = world.query([VfxComponent]);
     this.textQuery = world.query([FloatingTextComponent]);
   }
@@ -42,102 +39,59 @@ export class LifetimeSystem extends System {
 
     const dtSec = elapsedMs / 1000;
 
-    // 1. Projectiles: TTL + out-of-bounds cleanup
+    // 1. Fixed-capacity batch particles & shell casings (zero Actor/ECS churn)
+    this.pools?.particles.step(dtSec);
+
+    // 2. Projectiles: TTL + out-of-bounds cleanup
     for (const entity of this.projectileQuery.entities) {
-      if (!(entity instanceof Actor) || entity.isKilled) {
+      if (!isLiveActor(entity)) {
         continue;
       }
-      const bullet = entity;
       const proj = entity.get(ProjectileComponent);
       proj.remainingLifetimeSec -= dtSec;
       if (
         proj.remainingLifetimeSec <= 0 ||
-        bullet.pos.x < -30 ||
-        bullet.pos.x > ARENA_WIDTH + 30 ||
-        bullet.pos.y < -30 ||
-        bullet.pos.y > ARENA_HEIGHT + 30
+        entity.pos.x < -30 ||
+        entity.pos.x > ARENA_WIDTH + 30 ||
+        entity.pos.y < -30 ||
+        entity.pos.y > ARENA_HEIGHT + 30
       ) {
-        bullet.kill();
+        releaseEntity(entity);
       }
     }
 
-    // 2. Shell casings: settle on floor, cap total count, fade out
-    const casings = this.casingQuery.entities;
-    const excessCasings = casings.length - MAX_SHELL_CASINGS;
-    for (let i = 0; i < excessCasings; i += 1) {
-      casings[i]?.kill();
-    }
-
-    for (const entity of casings) {
-      if (!(entity instanceof Actor) || entity.isKilled) {
-        continue;
-      }
-      const casing = entity;
-      const comp = entity.get(ShellCasingComponent);
-      comp.remainingLifetimeSec -= dtSec;
-
-      const damping = Math.exp(-comp.drag * dtSec);
-      casing.vel.scaleEqual(damping);
-      casing.angularVelocity *= damping;
-
-      if (comp.remainingLifetimeSec < 1.5) {
-        casing.graphics.opacity = Math.max(0, comp.remainingLifetimeSec / 1.5);
-      }
-
-      if (comp.remainingLifetimeSec <= 0) {
-        casing.kill();
-      }
-    }
-
-    // 3. Directional hit particles (capped to avoid unbounded bursts)
-    const particles = this.particleQuery.entities;
-    const excessParticles = particles.length - MAX_HIT_PARTICLES;
-    for (let i = 0; i < excessParticles; i += 1) {
-      particles[i]?.kill();
-    }
-
-    for (const entity of particles) {
-      if (!(entity instanceof Actor) || entity.isKilled) {
-        continue;
-      }
-      const particle = entity;
-      const comp = entity.get(HitParticleComponent);
-      comp.remainingSec -= dtSec;
-
-      const damping = Math.exp(-comp.drag * dtSec);
-      particle.vel.scaleEqual(damping);
-      particle.graphics.opacity = Math.max(0, comp.remainingSec / comp.totalSec);
-
-      if (comp.remainingSec <= 0) {
-        particle.kill();
-      }
-    }
-
-    // 4. VFX entities (shockwave rings, muzzle flashes, dash ghosts, scorch marks)
-    const vfxList = this.vfxQuery.entities;
+    // 3. VFX entities (shockwave rings, muzzle flashes, dash ghosts, scorch marks, beams)
+    const liveVfx = this.liveVfxScratch;
+    liveVfx.length = 0;
     let scorchCount = 0;
-    for (const entity of vfxList) {
-      if (!entity.isKilled && entity.get(VfxComponent).kind === "scorch") {
-        scorchCount += 1;
+    for (const entity of this.vfxQuery.entities) {
+      if (isLiveActor(entity)) {
+        liveVfx.push(entity);
+        if (entity.get(VfxComponent).kind === "scorch") {
+          scorchCount += 1;
+        }
       }
     }
     let excessScorch = scorchCount - MAX_SCORCH_MARKS;
     if (excessScorch > 0) {
-      for (const entity of vfxList) {
+      for (const entity of liveVfx) {
         if (excessScorch <= 0) break;
-        if (!entity.isKilled && entity.get(VfxComponent).kind === "scorch") {
-          entity.kill();
+        if (entity.get(VfxComponent).kind === "scorch") {
+          releaseEntity(entity);
           excessScorch -= 1;
         }
       }
     }
-    const excessVfx = vfxList.length - MAX_VFX_ENTITIES;
+    const excessVfx = liveVfx.length - MAX_VFX_ENTITIES;
     for (let i = 0; i < excessVfx; i += 1) {
-      vfxList[i]?.kill();
+      const oldest = liveVfx[i];
+      if (oldest) {
+        releaseEntity(oldest);
+      }
     }
 
-    for (const entity of vfxList) {
-      if (!(entity instanceof Actor) || entity.isKilled) {
+    for (const entity of liveVfx) {
+      if (!isLiveActor(entity)) {
         continue;
       }
       const comp = entity.get(VfxComponent);
@@ -157,19 +111,28 @@ export class LifetimeSystem extends System {
       }
 
       if (comp.remainingSec <= 0) {
-        entity.kill();
+        releaseEntity(entity);
       }
     }
 
-    // 5. Floating text popups
-    const texts = this.textQuery.entities;
-    const excessTexts = texts.length - MAX_FLOATING_TEXTS;
+    // 4. Floating text popups
+    const liveTexts = this.liveTextScratch;
+    liveTexts.length = 0;
+    for (const entity of this.textQuery.entities) {
+      if (isLiveLabel(entity)) {
+        liveTexts.push(entity);
+      }
+    }
+    const excessTexts = liveTexts.length - MAX_FLOATING_TEXTS;
     for (let i = 0; i < excessTexts; i += 1) {
-      texts[i]?.kill();
+      const oldest = liveTexts[i];
+      if (oldest) {
+        releaseEntity(oldest);
+      }
     }
 
-    for (const entity of texts) {
-      if (!(entity instanceof Label) || entity.isKilled) {
+    for (const entity of liveTexts) {
+      if (!isLiveLabel(entity)) {
         continue;
       }
       const comp = entity.get(FloatingTextComponent);
@@ -183,7 +146,7 @@ export class LifetimeSystem extends System {
         }
       }
       if (comp.remainingSec <= 0) {
-        entity.kill();
+        releaseEntity(entity);
       }
     }
   }

@@ -1,4 +1,4 @@
-import { Actor, vec } from "excalibur";
+import { Actor, CollisionType, vec } from "excalibur";
 import { StageHazardComponent, type StageHazardKind } from "../components/stageHazardComponent.ts";
 import {
   FLAME_VENT_ACTIVE_SEC,
@@ -21,12 +21,13 @@ export interface StageHazardOptions {
   readonly playerDamage?: number;
 }
 
-export function createStageHazardEntity(
+export function configureStageHazardEntity(
+  hazard: Actor,
   kind: StageHazardKind,
   x: number,
   y: number,
   options: StageHazardOptions = {},
-): Actor {
+): void {
   const isMortar = kind === "mortar";
   const radius = options.radius ?? (isMortar ? MORTAR_RADIUS : FLAME_VENT_RADIUS);
   const telegraphSec =
@@ -37,21 +38,44 @@ export function createStageHazardEntity(
   const playerDamage =
     options.playerDamage ?? (isMortar ? MORTAR_PLAYER_DAMAGE : FLAME_VENT_PLAYER_DAMAGE);
 
+  hazard.pos.setTo(x, y);
+  hazard.vel.setTo(0, 0);
+  hazard.graphics.isVisible = true;
+  hazard.get(StageHazardComponent).reset({
+    kind,
+    radius,
+    telegraphSec,
+    activeSec,
+    enemyDamage,
+    playerDamage,
+  });
+}
+
+export function createStageHazardEntity(
+  kind: StageHazardKind,
+  x: number,
+  y: number,
+  options: StageHazardOptions = {},
+): Actor {
+  const isMortar = kind === "mortar";
+  const radius = options.radius ?? (isMortar ? MORTAR_RADIUS : FLAME_VENT_RADIUS);
   const hazard = new Actor({
     pos: vec(x, y),
-    width: radius * 2,
-    height: radius * 2,
     z: 9,
+    collisionType: CollisionType.PreventCollision,
   });
 
   hazard.addComponent(
     new StageHazardComponent({
       kind,
       radius,
-      telegraphSec,
-      activeSec,
-      enemyDamage,
-      playerDamage,
+      telegraphSec:
+        options.telegraphSec ?? (isMortar ? MORTAR_TELEGRAPH_SEC : FLAME_VENT_TELEGRAPH_SEC),
+      activeSec: options.activeSec ?? (isMortar ? MORTAR_ACTIVE_SEC : FLAME_VENT_ACTIVE_SEC),
+      enemyDamage:
+        options.enemyDamage ?? (isMortar ? MORTAR_ENEMY_DAMAGE : FLAME_VENT_ENEMY_DAMAGE),
+      playerDamage:
+        options.playerDamage ?? (isMortar ? MORTAR_PLAYER_DAMAGE : FLAME_VENT_PLAYER_DAMAGE),
     }),
   );
 

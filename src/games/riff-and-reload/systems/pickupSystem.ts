@@ -1,7 +1,8 @@
-import { Actor, System, SystemType, type Query, type Scene, type World } from "excalibur";
+import { System, SystemType, type Actor, type Query, type Scene, type World } from "excalibur";
 import type { MetalAudioEngine } from "../audio/metalAudio.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
 import { PickupComponent } from "../components/pickupComponent.ts";
+import { isLiveActor, releaseEntity } from "../components/poolableComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
 import {
   PICKUP_BLINK_THRESHOLD_SEC,
@@ -15,6 +16,7 @@ import {
   createFloatingTextEntity,
   createWeaponFloatingTextEntity,
 } from "../entities/floatingTextEntity.ts";
+import type { RiffEntityPools } from "../scene/entityPools.ts";
 import type { MatchState } from "../state/matchState.ts";
 
 export class PickupSystem extends System {
@@ -27,6 +29,7 @@ export class PickupSystem extends System {
     private readonly state: MatchState,
     private readonly audio: MetalAudioEngine,
     private readonly scene?: Scene,
+    private readonly pools?: RiffEntityPools,
   ) {
     super();
     this.pickupQuery = world.query([PickupComponent]);
@@ -39,14 +42,12 @@ export class PickupSystem extends System {
     }
 
     const dtSec = elapsedMs / 1000;
-    const player = this.playerQuery.entities.find(
-      (e): e is Actor => e instanceof Actor && !e.isKilled,
-    );
+    const player = this.playerQuery.entities.find((e): e is Actor => isLiveActor(e));
     const playerHealth = player?.get(HealthComponent);
     const playerWeapon = player?.get(WeaponComponent);
 
     for (const entity of this.pickupQuery.entities) {
-      if (!(entity instanceof Actor) || entity.isKilled) {
+      if (!isLiveActor(entity)) {
         continue;
       }
       const pickup = entity;
@@ -58,7 +59,7 @@ export class PickupSystem extends System {
       pickup.scale.setTo(scale, scale);
 
       if (comp.remainingLifetimeSec <= 0) {
-        pickup.kill();
+        releaseEntity(pickup);
         continue;
       }
 
@@ -97,34 +98,20 @@ export class PickupSystem extends System {
         if (distSq > PICKUP_COLLECT_RADIUS * PICKUP_COLLECT_RADIUS) {
           continue;
         }
+        const px = pickup.pos.x;
+        const py = pickup.pos.y;
         if (comp.kind === "health") {
           const healed = playerHealth.heal(PICKUP_HEALTH_AMOUNT);
           if (healed > 0) {
             this.audio.playPickup();
-            this.scene?.add(
-              createFloatingTextEntity(
-                pickup.pos.x,
-                pickup.pos.y - 16,
-                `+${String(healed)} HP`,
-                "#4ade80",
-                17,
-              ),
-            );
-            pickup.kill();
+            this.spawnText(px, py - 16, `+${String(healed)} HP`, "#4ade80", 17);
+            releaseEntity(pickup);
           }
         } else if (comp.kind === "grenade") {
           if (playerWeapon.addGrenade(1)) {
             this.audio.playPickup();
-            this.scene?.add(
-              createFloatingTextEntity(
-                pickup.pos.x,
-                pickup.pos.y - 16,
-                "+1 GRENADE",
-                "#fde047",
-                17,
-              ),
-            );
-            pickup.kill();
+            this.spawnText(px, py - 16, "+1 GRENADE", "#fde047", 17);
+            releaseEntity(pickup);
           }
         } else {
           // Weapon crate: unlock next locked weapon or grant Amped Overcharge magazine!
@@ -134,8 +121,8 @@ export class PickupSystem extends System {
             this.audio.playReloadPerfect();
             this.scene?.add(
               createWeaponFloatingTextEntity(
-                pickup.pos.x,
-                pickup.pos.y - 24,
+                px,
+                py - 24,
                 newlyUnlocked,
                 `UNLOCKED ${WEAPON_STATS[newlyUnlocked].name}!`,
                 WEAPON_STATS[newlyUnlocked].colorHex,
@@ -148,20 +135,26 @@ export class PickupSystem extends System {
             playerWeapon.ampedRoundsRemaining = playerWeapon.maxAmmo;
             this.state.addOverdriveCharge(0.25);
             this.audio.playReloadPerfect();
-            this.scene?.add(
-              createFloatingTextEntity(
-                pickup.pos.x,
-                pickup.pos.y - 20,
-                "AMPED MAG + CHARGE!",
-                "#67e8f9",
-                18,
-                1.0,
-              ),
-            );
+            this.spawnText(px, py - 20, "AMPED MAG + CHARGE!", "#67e8f9", 18, 1.0);
           }
-          pickup.kill();
+          releaseEntity(pickup);
         }
       }
+    }
+  }
+
+  private spawnText(
+    x: number,
+    y: number,
+    text: string,
+    colorHex: string,
+    size: number,
+    lifetimeSec?: number,
+  ): void {
+    if (this.pools) {
+      this.pools.spawnFloatingText(x, y, text, colorHex, size, lifetimeSec);
+    } else {
+      this.scene?.add(createFloatingTextEntity(x, y, text, colorHex, size, lifetimeSec));
     }
   }
 }

@@ -1,4 +1,4 @@
-import { Actor, Circle, Color, vec } from "excalibur";
+import { Actor, Circle, CollisionType, Color, vec } from "excalibur";
 import { SpawnTelegraphComponent } from "../components/spawnTelegraphComponent.ts";
 import { ENEMY_STATS, type EnemyArchetype } from "../config.ts";
 
@@ -19,16 +19,29 @@ function getTelegraphGraphic(archetype: EnemyArchetype): Circle {
   return graphic;
 }
 
+export function configureSpawnTelegraphEntity(
+  indicator: Actor,
+  archetype: EnemyArchetype,
+  x: number,
+  y: number,
+): void {
+  indicator.pos.setTo(x, y);
+  indicator.vel.setTo(0, 0);
+  indicator.scale.setTo(1, 1);
+  indicator.graphics.opacity = 1;
+  indicator.graphics.use(getTelegraphGraphic(archetype));
+  indicator.graphics.isVisible = true;
+  indicator.get(SpawnTelegraphComponent).reset(archetype);
+}
+
 export function createSpawnTelegraphEntity(archetype: EnemyArchetype, x: number, y: number): Actor {
   const indicator = new Actor({
     pos: vec(x, y),
-    width: 40,
-    height: 40,
     z: 12,
+    collisionType: CollisionType.PreventCollision,
   });
 
-  indicator.graphics.use(getTelegraphGraphic(archetype));
-
   indicator.addComponent(new SpawnTelegraphComponent(archetype));
+  configureSpawnTelegraphEntity(indicator, archetype, x, y);
   return indicator;
 }

@@ -8,6 +8,7 @@ import {
   type World,
 } from "excalibur";
 import { EnemyComponent } from "../components/enemyComponent.ts";
+import { isLiveActor } from "../components/poolableComponent.ts";
 import { StageHazardComponent } from "../components/stageHazardComponent.ts";
 import { ARENA_HEIGHT, ARENA_MARGIN, ARENA_WIDTH } from "../config.ts";
 
@@ -74,7 +75,7 @@ export function createTelegraphOverlayEntity(world: World): Actor {
       if (hazardIdx >= MAX_HAZARDS) {
         break;
       }
-      if (!(entity instanceof Actor) || entity.isKilled) {
+      if (!isLiveActor(entity)) {
         continue;
       }
       const comp = entity.get(StageHazardComponent);
@@ -127,7 +128,7 @@ export function createTelegraphOverlayEntity(world: World): Actor {
     let laserIdx = 0;
     let chargeIdx = 0;
     for (const entity of enemyQuery.entities) {
-      if (!(entity instanceof Actor) || entity.isKilled) {
+      if (!isLiveActor(entity)) {
         continue;
       }
       const actor = entity;

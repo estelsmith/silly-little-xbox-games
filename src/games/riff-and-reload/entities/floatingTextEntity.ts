@@ -36,6 +36,24 @@ function getFloatingFont(
   return cached;
 }
 
+export function configureFloatingTextEntity(
+  label: Label,
+  x: number,
+  y: number,
+  text: string,
+  colorHex = "#fde047",
+  size = 18,
+  lifetimeSec = 0.8,
+): void {
+  label.pos.setTo(x, y);
+  label.vel.setTo(0, 0);
+  label.text = text;
+  label.font = getFloatingFont(colorHex, size);
+  label.graphics.opacity = 1;
+  label.graphics.isVisible = true;
+  label.get(FloatingTextComponent).reset(lifetimeSec, 48);
+}
+
 export function createFloatingTextEntity(
   x: number,
   y: number,

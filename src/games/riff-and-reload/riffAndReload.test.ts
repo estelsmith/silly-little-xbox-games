@@ -18,6 +18,7 @@ import { EnemyComponent } from "./components/enemyComponent.ts";
 import { GrenadeComponent } from "./components/grenadeComponent.ts";
 import { HealthComponent } from "./components/healthComponent.ts";
 import { PickupComponent } from "./components/pickupComponent.ts";
+import { isLiveActor, releaseEntity } from "./components/poolableComponent.ts";
 import { StageHazardComponent } from "./components/stageHazardComponent.ts";
 import { VfxComponent } from "./components/vfxComponent.ts";
 import { WeaponComponent } from "./components/weaponComponent.ts";
@@ -31,6 +32,7 @@ import {
   GRENADE_FUSE_SEC,
   MAX_GRENADES,
   MAX_HIT_PARTICLES,
+  MAX_SHELL_CASINGS,
   PICKUP_BLINK_THRESHOLD_SEC,
   PICKUP_DROP_CHANCE,
   PICKUP_MAGNET_RADIUS,
@@ -45,10 +47,9 @@ import { createBulletEntity } from "./entities/bulletEntity.ts";
 import { createEnemyEntity } from "./entities/enemyEntity.ts";
 import { createFloatingTextEntity } from "./entities/floatingTextEntity.ts";
 import { createGrenadeEntity } from "./entities/grenadeEntity.ts";
-import { createHitParticleEntity } from "./entities/hitParticleEntity.ts";
+import { ParticleBatch } from "./entities/particleBatchEntity.ts";
 import { createPickupEntity } from "./entities/pickupEntity.ts";
 import { createPlayerEntity } from "./entities/playerEntity.ts";
-import { createShellCasingEntity } from "./entities/shellCasingEntity.ts";
 import { createSpawnTelegraphEntity } from "./entities/spawnTelegraphEntity.ts";
 import { createStageHazardEntity } from "./entities/stageHazardEntity.ts";
 import {
@@ -63,6 +64,7 @@ import {
   createScorchMarkEntity,
   createShockwaveRingEntity,
 } from "./entities/vfxEntity.ts";
+import { RiffEntityPools } from "./scene/entityPools.ts";
 import { ArenaHud } from "./scene/hud.ts";
 import { freezeActors, unfreezeActors } from "./scene/pauseFreeze.ts";
 import { getPerkIconGraphic } from "./scene/perkIcons.ts";
@@ -454,28 +456,54 @@ describe("Riff & Reload ECS Systems", () => {
     expect(full.angle).toBeLessThan(Math.PI / 2);
   });
 
-  it("LifetimeSystem caps excess hit particles at MAX_HIT_PARTICLES", () => {
+  it("ParticleBatch caps hit particles and shell casings without allocating Actors and renders distinct Vectors", () => {
     const scene = new Scene();
     const state = new MatchState();
-    const lifetime = new LifetimeSystem(scene.world, state);
+    const pools = new RiffEntityPools(scene);
+    pools.attachAndWarm();
+    const lifetime = new LifetimeSystem(scene.world, state, pools);
 
-    const total = MAX_HIT_PARTICLES + 25;
-    const spawned: Actor[] = [];
-    for (let i = 0; i < total; i += 1) {
-      const p = createHitParticleEntity({
-        x: 300,
+    for (let i = 0; i < MAX_HIT_PARTICLES + 25; i += 1) {
+      pools.spawnHitParticle({
+        x: 300 + i,
         y: 300,
         directionAngle: 0,
         colorHex: "#fde047",
       });
-      spawned.push(p);
-      scene.add(p);
+    }
+    for (let i = 0; i < MAX_SHELL_CASINGS + 15; i += 1) {
+      pools.spawnShellCasing(200 + i, 200, 0);
     }
 
-    lifetime.onUpdate(16);
+    expect(pools.particles.activeParticleCount).toBe(MAX_HIT_PARTICLES);
+    expect(pools.particles.activeCasingCount).toBe(MAX_SHELL_CASINGS);
 
-    const alive = spawned.filter((p) => !p.isKilled).length;
-    expect(alive).toBe(MAX_HIT_PARTICLES);
+    const circles: Vector[] = [];
+    const lines: { readonly p0: Vector; readonly p1: Vector }[] = [];
+    const ctx = {
+      save: vi.fn(),
+      restore: vi.fn(),
+      opacity: 1,
+      drawCircle: (pos: Vector) => {
+        circles.push(pos);
+      },
+      drawLine: (p0: Vector, p1: Vector) => {
+        lines.push({ p0, p1 });
+      },
+    } as unknown as ExcaliburGraphicsContext;
+
+    pools.particles.particleActor.graphics.onPostDraw?.(ctx, 16);
+    pools.particles.casingActor.graphics.onPostDraw?.(ctx, 16);
+    expect(circles).toHaveLength(MAX_HIT_PARTICLES);
+    expect(new Set(circles).size).toBe(MAX_HIT_PARTICLES);
+    expect(lines).toHaveLength(MAX_SHELL_CASINGS * 2);
+
+    // Stepping past lifetime expires all particles cleanly
+    lifetime.onUpdate(500);
+    expect(pools.particles.activeParticleCount).toBe(0);
+    expect(pools.particles.activeCasingCount).toBe(MAX_SHELL_CASINGS);
+    lifetime.onUpdate(8000);
+    expect(pools.particles.activeCasingCount).toBe(0);
   });
 
   it("halts simulation when state.isSimFrozen is true without opening Pause, and blocks damage in God Mode", () => {
@@ -752,27 +780,14 @@ describe("Riff & Reload ECS Systems", () => {
   });
 
   it("reuses cached Graphic and Font instances across transient entities to avoid WebGL texture exhaustion", () => {
-    const p1 = createHitParticleEntity({
-      x: 100,
-      y: 100,
-      directionAngle: 0,
-      colorHex: "#ef4444",
-      speed: 100,
-      radius: 3,
-    });
-    const p2 = createHitParticleEntity({
-      x: 200,
-      y: 200,
-      directionAngle: 1,
-      colorHex: "#ef4444",
-      speed: 100,
-      radius: 3,
-    });
-    expect(p1.graphics.current).toBe(p2.graphics.current);
-
-    const c1 = createShellCasingEntity(100, 100, 0);
-    const c2 = createShellCasingEntity(200, 200, 1);
-    expect(c1.graphics.current).toBe(c2.graphics.current);
+    const batch = new ParticleBatch();
+    batch.spawnHitParticle({ x: 100, y: 100, directionAngle: 0, colorHex: "#ef4444", radius: 3 });
+    batch.spawnShellCasing(100, 100, 0);
+    expect(batch.activeParticleCount).toBe(1);
+    expect(batch.activeCasingCount).toBe(1);
+    batch.clear();
+    expect(batch.activeParticleCount).toBe(0);
+    expect(batch.activeCasingCount).toBe(0);
 
     const b1 = createBulletEntity({
       x: 0,
@@ -2094,5 +2109,80 @@ describe("Riff & Reload ECS Systems", () => {
     const vignette = createDamageVignetteEntity(state, () => 0.2);
     vignette.graphics.onPostDraw?.(ctx, 16);
     expect(drawRectangle).toHaveBeenCalledTimes(8);
+  });
+
+  it("recycles bullets, enemies, VFX, beams, pickups, telegraphs, hazards, and floating texts via RiffEntityPools without steady-state allocations", () => {
+    const scene = new Scene();
+    const pools = new RiffEntityPools(scene);
+    pools.attachAndWarm();
+
+    const afterWarm = pools.getStats();
+    expect(afterWarm.allocations).toBeGreaterThan(0);
+    expect(afterWarm.reuses).toBe(0);
+
+    // Acquire & release across every pooled category — zero new allocations!
+    const b1 = pools.spawnBullet({
+      x: 100,
+      y: 100,
+      angle: 0,
+      speed: 500,
+      damage: 25,
+      faction: "player",
+    });
+    expect(isLiveActor(b1)).toBe(true);
+    releaseEntity(b1);
+    expect(isLiveActor(b1)).toBe(false);
+    expect(b1.graphics.isVisible).toBe(false);
+
+    const b2 = pools.spawnBullet({
+      x: 200,
+      y: 200,
+      angle: 1,
+      speed: 600,
+      damage: 30,
+      faction: "enemy",
+    });
+    expect(b2).toBe(b1);
+
+    // Recycled enemies increment their monotonic instanceId so piercing bullets never skip them
+    const e1 = pools.spawnEnemy("rusher", 300, 300);
+    const gen1 = e1.get(EnemyComponent).instanceId;
+    releaseEntity(e1);
+    const e2 = pools.spawnEnemy("rusher", 400, 400);
+    expect(e2).toBe(e1);
+    expect(e2.get(EnemyComponent).instanceId).toBeGreaterThan(gen1);
+
+    const ring = pools.spawnShockwaveRing(300, 300, 80, "#fde047");
+    const flash = pools.spawnMuzzleFlash(300, 300, 0);
+    const ghost = pools.spawnDashGhost(300, 300, 0);
+    const scorch = pools.spawnScorchMark(300, 300, 32);
+    const beam = pools.spawnBeamTrail(100, 100, 400, 100, "#22d3ee");
+    const text = pools.spawnFloatingText(300, 300, "+100");
+    const pickup = pools.spawnPickup("grenade", 320, 320);
+    const telegraph = pools.spawnTelegraph("shooter", 100, 100);
+    const hazard = pools.spawnStageHazard("mortar", 500, 500);
+
+    expect(pools.getStats().allocations).toBe(afterWarm.allocations);
+    expect(pools.getStats().reuses).toBe(13);
+
+    pools.releaseCombatEntities();
+    expect(isLiveActor(b2)).toBe(false);
+    expect(isLiveActor(e2)).toBe(false);
+    expect(isLiveActor(pickup)).toBe(false);
+    expect(isLiveActor(telegraph)).toBe(false);
+    expect(isLiveActor(hazard)).toBe(false);
+    // Non-combat VFX stay live until releaseAll()
+    expect(isLiveActor(ring)).toBe(true);
+
+    pools.releaseAll();
+    expect(isLiveActor(ring)).toBe(false);
+    expect(isLiveActor(flash)).toBe(false);
+    expect(isLiveActor(ghost)).toBe(false);
+    expect(isLiveActor(scorch)).toBe(false);
+    expect(isLiveActor(beam)).toBe(false);
+    expect(text.graphics.isVisible).toBe(false);
+
+    pools.clear();
+    expect(pools.getStats().totalPooledEntities).toBe(0);
   });
 });

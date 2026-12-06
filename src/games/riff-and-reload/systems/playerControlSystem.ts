@@ -13,6 +13,7 @@ import type { MetalAudioEngine } from "../audio/metalAudio.ts";
 import { ArenaPropComponent } from "../components/arenaPropComponent.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
+import { isLiveActor, releaseEntity } from "../components/poolableComponent.ts";
 import { ProjectileComponent } from "../components/projectileComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
 import {
@@ -47,14 +48,13 @@ import {
   createWeaponFloatingTextEntity,
 } from "../entities/floatingTextEntity.ts";
 import { createGrenadeEntity } from "../entities/grenadeEntity.ts";
-import { createHitParticleEntity } from "../entities/hitParticleEntity.ts";
-import { createShellCasingEntity } from "../entities/shellCasingEntity.ts";
 import {
   createBeamTrailEntity,
   createDashGhostEntity,
   createMuzzleFlashEntity,
   createShockwaveRingEntity,
 } from "../entities/vfxEntity.ts";
+import type { RiffEntityPools } from "../scene/entityPools.ts";
 import type { MatchState } from "../state/matchState.ts";
 import { resolveActorAgainstPillars, resolveEnemyDeath } from "./arenaCollision.ts";
 
@@ -204,6 +204,7 @@ export class PlayerControlSystem extends System {
     private readonly input: InputReader,
     private readonly state: MatchState,
     private readonly audio: MetalAudioEngine,
+    private readonly pools?: RiffEntityPools,
   ) {
     super();
     this.query = world.query([WeaponComponent, HealthComponent, TransformComponent]);
@@ -241,7 +242,7 @@ export class PlayerControlSystem extends System {
     }
 
     for (const entity of this.query.entities) {
-      if (!(entity instanceof Actor) || entity.isKilled) {
+      if (!isLiveActor(entity)) {
         continue;
       }
       const player = entity;
@@ -302,7 +303,11 @@ export class PlayerControlSystem extends System {
         weapon.dashAfterimageTimerSec -= dtSec;
         if (weapon.dashAfterimageTimerSec <= 0) {
           weapon.dashAfterimageTimerSec = 0.032;
-          this.scene.add(createDashGhostEntity(player.pos.x, player.pos.y, player.rotation));
+          if (this.pools) {
+            this.pools.spawnDashGhost(player.pos.x, player.pos.y, player.rotation);
+          } else {
+            this.scene.add(createDashGhostEntity(player.pos.x, player.pos.y, player.rotation));
+          }
         }
         // Shockwave Dash Encore Perk: damage & knockback nearby foes while dashing
         if (this.state.hasPerk("shockwave_dash")) {
@@ -462,23 +467,44 @@ export class PlayerControlSystem extends System {
     }
   }
 
+  private spawnText(
+    x: number,
+    y: number,
+    text: string,
+    colorHex: string,
+    size: number,
+    lifetimeSec: number,
+  ): void {
+    if (this.pools) {
+      this.pools.spawnFloatingText(x, y, text, colorHex, size, lifetimeSec);
+    } else {
+      this.scene.add(createFloatingTextEntity(x, y, text, colorHex, size, lifetimeSec));
+    }
+  }
+
+  private spawnRing(
+    x: number,
+    y: number,
+    maxRadius: number,
+    colorHex: string,
+    lifetimeSec: number,
+    lineWidth: number,
+  ): void {
+    if (this.pools) {
+      this.pools.spawnShockwaveRing(x, y, maxRadius, colorHex, lifetimeSec, lineWidth);
+    } else {
+      this.scene.add(createShockwaveRingEntity(x, y, maxRadius, colorHex, lifetimeSec, lineWidth));
+    }
+  }
+
   private triggerPerfectReloadEffects(player: Actor): void {
     this.state.perfectReloads += 1;
     this.audio.playReloadPerfect();
     this.state.addIntensity(0.2);
     this.state.addOverdriveCharge(0.15);
     this.input.rumble?.({ durationMs: 90, weakMagnitude: 0.65, strongMagnitude: 0.35 });
-    this.scene.add(createShockwaveRingEntity(player.pos.x, player.pos.y, 68, "#fde047", 0.24, 3));
-    this.scene.add(
-      createFloatingTextEntity(
-        player.pos.x,
-        player.pos.y - 28,
-        "POWER CHORD RELOAD!",
-        "#fde047",
-        19,
-        0.95,
-      ),
-    );
+    this.spawnRing(player.pos.x, player.pos.y, 68, "#fde047", 0.24, 3);
+    this.spawnText(player.pos.x, player.pos.y - 28, "POWER CHORD RELOAD!", "#fde047", 19, 0.95);
   }
 
   private handleActiveReloadAttempt(player: Actor, weapon: WeaponComponent): void {
@@ -487,9 +513,7 @@ export class PlayerControlSystem extends System {
       this.triggerPerfectReloadEffects(player);
     } else if (result === "jam") {
       this.audio.playReloadJam();
-      this.scene.add(
-        createFloatingTextEntity(player.pos.x, player.pos.y - 26, "JAMMED!", "#ef4444", 16, 0.6),
-      );
+      this.spawnText(player.pos.x, player.pos.y - 26, "JAMMED!", "#ef4444", 16, 0.6);
     }
   }
 
@@ -526,30 +550,33 @@ export class PlayerControlSystem extends System {
         primaryShotAngle = shotAngle;
       }
 
-      this.scene.add(
-        createBulletEntity({
-          x: muzzleX,
-          y: muzzleY,
-          angle: shotAngle,
-          speed: stats.bulletSpeed,
-          damage: finalDamage,
-          faction: "player",
-          isRailgun: stats.id === "railgun",
-          pierce,
-          ricochets,
-          knockback: stats.knockback,
-          amped,
-          onBeat,
-          bypassShield,
-        }),
-      );
+      const bulletOpts = {
+        x: muzzleX,
+        y: muzzleY,
+        angle: shotAngle,
+        speed: stats.bulletSpeed,
+        damage: finalDamage,
+        faction: "player" as const,
+        isRailgun: stats.id === "railgun",
+        pierce,
+        ricochets,
+        knockback: stats.knockback,
+        amped,
+        onBeat,
+        bypassShield,
+      };
+      if (this.pools) {
+        this.pools.spawnBullet(bulletOpts);
+      } else {
+        this.scene.add(createBulletEntity(bulletOpts));
+      }
     }
 
     // Glowing laser beam trail for Railgun shots
     if (stats.id === "railgun") {
       const end = traceBeamEndpoint(muzzleX, muzzleY, primaryShotAngle, props);
-      this.scene.add(
-        createBeamTrailEntity(
+      if (this.pools) {
+        this.pools.spawnBeamTrail(
           muzzleX,
           muzzleY,
           end.x,
@@ -557,8 +584,20 @@ export class PlayerControlSystem extends System {
           amped ? "#fde047" : "#f43f5e",
           amped ? 10 : 8,
           0.14,
-        ),
-      );
+        );
+      } else {
+        this.scene.add(
+          createBeamTrailEntity(
+            muzzleX,
+            muzzleY,
+            end.x,
+            end.y,
+            amped ? "#fde047" : "#f43f5e",
+            amped ? 10 : 8,
+            0.14,
+          ),
+        );
+      }
     }
 
     // Subtle backward recoil kickback (strongest on Sawed-Off Shotgun)
@@ -573,24 +612,37 @@ export class PlayerControlSystem extends System {
     this.kickVelX -= Math.cos(weapon.aimAngle) * kickSpeed;
     this.kickVelY -= Math.sin(weapon.aimAngle) * kickSpeed;
 
-    this.scene.add(
-      createMuzzleFlashEntity(
+    const flashColor = amped ? "#fb7185" : onBeat ? "#fde047" : stats.colorHex;
+    const flashScale = stats.id === "shotgun" ? 1.35 : stats.id === "railgun" ? 1.45 : 1;
+    if (this.pools) {
+      this.pools.spawnMuzzleFlash(
         muzzleX,
         muzzleY,
         weapon.aimAngle,
-        amped ? "#fb7185" : onBeat ? "#fde047" : stats.colorHex,
-        stats.id === "shotgun" ? 1.35 : stats.id === "railgun" ? 1.45 : 1,
+        flashColor,
+        flashScale,
         stats.id === "shotgun",
-      ),
-    );
-    this.scene.add(createShellCasingEntity(player.pos.x, player.pos.y, weapon.aimAngle));
+      );
+      this.pools.spawnShellCasing(player.pos.x, player.pos.y, weapon.aimAngle);
+    } else {
+      this.scene.add(
+        createMuzzleFlashEntity(
+          muzzleX,
+          muzzleY,
+          weapon.aimAngle,
+          flashColor,
+          flashScale,
+          stats.id === "shotgun",
+        ),
+      );
+    }
 
     // Beat-sync payoff: gold sparks + harmonic chime + milestone callout
     if (onBeat) {
       this.audio.playBeatHit(beatResult.beatStreak);
-      for (let i = 0; i < 4; i += 1) {
-        this.scene.add(
-          createHitParticleEntity({
+      if (this.pools) {
+        for (let i = 0; i < 4; i += 1) {
+          this.pools.spawnHitParticle({
             x: muzzleX,
             y: muzzleY,
             directionAngle: weapon.aimAngle + (i - 1.5) * 0.35,
@@ -598,19 +650,17 @@ export class PlayerControlSystem extends System {
             speed: 220,
             radius: 3.2,
             lifetimeSec: 0.22,
-          }),
-        );
+          });
+        }
       }
       if (beatResult.milestoneReached) {
-        this.scene.add(
-          createFloatingTextEntity(
-            player.pos.x,
-            player.pos.y - 40,
-            `BEAT x${String(beatResult.beatStreak)}!`,
-            "#fde047",
-            19,
-            0.85,
-          ),
+        this.spawnText(
+          player.pos.x,
+          player.pos.y - 40,
+          `BEAT x${String(beatResult.beatStreak)}!`,
+          "#fde047",
+          19,
+          0.85,
         );
       }
     }
@@ -646,7 +696,7 @@ export class PlayerControlSystem extends System {
     const enemies = this.enemiesScratch;
     enemies.length = 0;
     for (const entity of this.enemyQuery.entities) {
-      if (entity instanceof Actor && !entity.isKilled) {
+      if (isLiveActor(entity)) {
         enemies.push(entity);
       }
     }
@@ -661,15 +711,16 @@ export class PlayerControlSystem extends System {
   ): void {
     const enemies = this.collectLiveEnemies();
     for (const enemy of enemies) {
-      if (enemy.isKilled || weapon.dashDamageHitIds.has(enemy.id)) continue;
-
+      if (!isLiveActor(enemy)) continue;
       const enemyComp = enemy.get(EnemyComponent);
+      if (weapon.dashDamageHitIds.has(enemyComp.instanceId)) continue;
+
       const enemyHealth = enemy.get(HealthComponent);
       const dx = enemy.pos.x - player.pos.x;
       const dy = enemy.pos.y - player.pos.y;
       const maxDist = DASH_SHOCKWAVE_RADIUS + enemyComp.radius;
       if (dx * dx + dy * dy <= maxDist * maxDist) {
-        weapon.dashDamageHitIds.add(enemy.id);
+        weapon.dashDamageHitIds.add(enemyComp.instanceId);
         if (enemyHealth.applyDamage(DASH_SHOCKWAVE_DAMAGE)) {
           const pushAngle = Math.atan2(dy, dx);
           enemyComp.applyKnockback(pushAngle, 340);
@@ -680,6 +731,7 @@ export class PlayerControlSystem extends System {
               state: this.state,
               audio: this.audio,
               input: this.input,
+              pools: this.pools,
               enemy,
               enemyComp,
               enemies,
@@ -711,13 +763,13 @@ export class PlayerControlSystem extends System {
 
     // 1. Vaporize all enemy bullets in radius
     for (const entity of this.projectileQuery.entities) {
-      if (!(entity instanceof Actor) || entity.isKilled) continue;
+      if (!isLiveActor(entity)) continue;
       const proj = entity.get(ProjectileComponent);
       if (proj.faction === "enemy") {
         const dx = entity.pos.x - player.pos.x;
         const dy = entity.pos.y - player.pos.y;
         if (dx * dx + dy * dy <= radiusSq) {
-          entity.kill();
+          releaseEntity(entity);
         }
       }
     }
@@ -726,7 +778,7 @@ export class PlayerControlSystem extends System {
     const enemies = this.collectLiveEnemies();
     let kills = 0;
     for (const enemy of enemies) {
-      if (enemy.isKilled) continue;
+      if (!isLiveActor(enemy)) continue;
       const enemyComp = enemy.get(EnemyComponent);
       const enemyHealth = enemy.get(HealthComponent);
       const dx = enemy.pos.x - player.pos.x;
@@ -736,9 +788,9 @@ export class PlayerControlSystem extends System {
         const pushAngle = Math.atan2(dy, dx);
         enemyComp.applyKnockback(pushAngle, AMP_SHOCKWAVE_KNOCKBACK);
         if (enemyHealth.applyDamage(AMP_SHOCKWAVE_DAMAGE)) {
-          for (let i = 0; i < 6; i += 1) {
-            this.scene.add(
-              createHitParticleEntity({
+          if (this.pools) {
+            for (let i = 0; i < 6; i += 1) {
+              this.pools.spawnHitParticle({
                 x: enemy.pos.x,
                 y: enemy.pos.y,
                 directionAngle: pushAngle,
@@ -746,8 +798,8 @@ export class PlayerControlSystem extends System {
                 speed: 350,
                 radius: 4.5,
                 lifetimeSec: 0.35,
-              }),
-            );
+              });
+            }
           }
           if (enemyHealth.isDead) {
             kills += 1;
@@ -756,6 +808,7 @@ export class PlayerControlSystem extends System {
               state: this.state,
               audio: this.audio,
               input: this.input,
+              pools: this.pools,
               enemy,
               enemyComp,
               enemies,
@@ -771,21 +824,15 @@ export class PlayerControlSystem extends System {
       }
     }
 
-    this.scene.add(
-      createShockwaveRingEntity(player.pos.x, player.pos.y, radius, "#c084fc", 0.35, 6),
-    );
-    this.scene.add(
-      createShockwaveRingEntity(player.pos.x, player.pos.y, radius * 0.72, "#fde047", 0.28, 3),
-    );
-    this.scene.add(
-      createFloatingTextEntity(
-        player.pos.x,
-        player.pos.y - 34,
-        kills >= 2 ? `AMP BLAST x${String(kills)}!` : "AMP SHOCKWAVE!",
-        "#e879f9",
-        24,
-        1.0,
-      ),
+    this.spawnRing(player.pos.x, player.pos.y, radius, "#c084fc", 0.35, 6);
+    this.spawnRing(player.pos.x, player.pos.y, radius * 0.72, "#fde047", 0.28, 3);
+    this.spawnText(
+      player.pos.x,
+      player.pos.y - 34,
+      kills >= 2 ? `AMP BLAST x${String(kills)}!` : "AMP SHOCKWAVE!",
+      "#e879f9",
+      24,
+      1.0,
     );
     this.scene.camera.shake(13, 13, 240);
     this.audio.playAmpShockwave();

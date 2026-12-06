@@ -4,6 +4,7 @@ import type { MetalAudioEngine } from "../audio/metalAudio.ts";
 import { ArenaPropComponent } from "../components/arenaPropComponent.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
+import { isLiveActor, releaseEntity } from "../components/poolableComponent.ts";
 import { ProjectileComponent } from "../components/projectileComponent.ts";
 import { StageHazardComponent } from "../components/stageHazardComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
@@ -22,12 +23,12 @@ import {
   isBossArchetype,
 } from "../config.ts";
 import { createFloatingTextEntity } from "../entities/floatingTextEntity.ts";
-import { createHitParticleEntity } from "../entities/hitParticleEntity.ts";
 import {
   createBeamTrailEntity,
   createScorchMarkEntity,
   createShockwaveRingEntity,
 } from "../entities/vfxEntity.ts";
+import type { RiffEntityPools } from "../scene/entityPools.ts";
 import type { MatchState } from "../state/matchState.ts";
 import {
   detonateAreaBlast,
@@ -60,6 +61,7 @@ export class CombatSystem extends System {
     private readonly state: MatchState,
     private readonly audio: MetalAudioEngine,
     private readonly input?: InputReader,
+    private readonly pools?: RiffEntityPools,
   ) {
     super();
     this.projectileQuery = world.query([ProjectileComponent]);
@@ -77,9 +79,7 @@ export class CombatSystem extends System {
     const dtSec = elapsedMs / 1000;
     this.state.tickCombo(dtSec);
 
-    const player = this.playerQuery.entities.find(
-      (e): e is Actor => e instanceof Actor && !e.isKilled,
-    );
+    const player = this.playerQuery.entities.find((e): e is Actor => isLiveActor(e));
     const playerHealth = player?.get(HealthComponent);
 
     const enemies = this.enemyActorsScratch;
@@ -87,7 +87,7 @@ export class CombatSystem extends System {
     enemies.length = 0;
     enemyEntries.length = 0;
     for (const e of this.enemyQuery.entities) {
-      if (e instanceof Actor && !e.isKilled) {
+      if (isLiveActor(e)) {
         enemies.push(e);
         enemyEntries.push({
           actor: e,
@@ -128,7 +128,7 @@ export class CombatSystem extends System {
 
     // 1. Projectiles vs Arena Walls (Ricochet), Props (Pillars & Barrels), Enemies, and Player
     for (const projEntity of this.projectileQuery.entities) {
-      if (!(projEntity instanceof Actor) || projEntity.isKilled) {
+      if (!isLiveActor(projEntity)) {
         continue;
       }
       const bullet = projEntity;
@@ -195,9 +195,9 @@ export class CombatSystem extends System {
               bullet.rotation = Math.atan2(bullet.vel.y, bullet.vel.x);
               proj.hitEntityIds.clear();
             } else {
-              for (let i = 0; i < 3; i += 1) {
-                this.scene.add(
-                  createHitParticleEntity({
+              if (this.pools) {
+                for (let i = 0; i < 3; i += 1) {
+                  this.pools.spawnHitParticle({
                     x: bullet.pos.x,
                     y: bullet.pos.y,
                     directionAngle: Math.atan2(hitNormal.ny, hitNormal.nx),
@@ -205,10 +205,10 @@ export class CombatSystem extends System {
                     speed: 180,
                     radius: 2.5,
                     lifetimeSec: 0.2,
-                  }),
-                );
+                  });
+                }
               }
-              bullet.kill();
+              releaseEntity(bullet);
               bulletConsumedByProp = true;
             }
             break;
@@ -228,6 +228,7 @@ export class CombatSystem extends System {
                   state: this.state,
                   audio: this.audio,
                   input: this.input,
+                  pools: this.pools,
                   x: prop.pos.x,
                   y: prop.pos.y,
                   radius: PYRO_BARREL_BLAST_RADIUS,
@@ -246,7 +247,7 @@ export class CombatSystem extends System {
             if (proj.pierceRemaining > 0) {
               proj.pierceRemaining -= 1;
             } else {
-              bullet.kill();
+              releaseEntity(bullet);
               bulletConsumedByProp = true;
             }
             break;
@@ -254,7 +255,7 @@ export class CombatSystem extends System {
         }
       }
 
-      if (bulletConsumedByProp || bullet.isKilled) {
+      if (bulletConsumedByProp || !isLiveActor(bullet)) {
         continue;
       }
 
@@ -264,10 +265,10 @@ export class CombatSystem extends System {
         const bRadius = proj.radius;
         for (const entry of enemyEntries) {
           const enemy = entry.actor;
-          if (enemy.isKilled || proj.hitEntityIds.has(enemy.id)) {
+          const enemyComp = entry.comp;
+          if (!isLiveActor(enemy) || proj.hitEntityIds.has(enemyComp.instanceId)) {
             continue;
           }
-          const enemyComp = entry.comp;
           const enemyHealth = entry.health;
 
           const dx = bx - enemy.pos.x;
@@ -283,10 +284,10 @@ export class CombatSystem extends System {
               enemyComp.shieldFlashTimerSec = 0.14;
               enemy.graphics.use("shield_flash");
               this.audio.playShieldBlock();
-              const bounceAngle = Math.atan2(dy, dx);
-              for (let i = 0; i < 6; i += 1) {
-                this.scene.add(
-                  createHitParticleEntity({
+              if (this.pools) {
+                const bounceAngle = Math.atan2(dy, dx);
+                for (let i = 0; i < 6; i += 1) {
+                  this.pools.spawnHitParticle({
                     x: bx,
                     y: by,
                     directionAngle: bounceAngle,
@@ -294,37 +295,35 @@ export class CombatSystem extends System {
                     speed: 255,
                     radius: 3.2,
                     lifetimeSec: 0.24,
-                  }),
-                );
+                  });
+                }
               }
-              bullet.kill();
+              releaseEntity(bullet);
               break;
             }
 
             if (!enemyHealth.applyDamage(proj.damage)) {
               continue;
             }
-            proj.hitEntityIds.add(enemy.id);
+            proj.hitEntityIds.add(enemyComp.instanceId);
             this.audio.playEnemyHit();
             this.state.addIntensity(0.055);
 
             // Directional knockback + impact particles
             const impactAngle = Math.atan2(bullet.vel.y, bullet.vel.x);
             enemyComp.applyKnockback(impactAngle, proj.knockback);
-            for (let i = 0; i < 6; i += 1) {
-              this.scene.add(
-                createHitParticleEntity({
+            if (this.pools) {
+              for (let i = 0; i < 6; i += 1) {
+                this.pools.spawnHitParticle({
                   x: enemy.pos.x,
                   y: enemy.pos.y,
                   directionAngle: impactAngle,
                   colorHex: proj.amped ? "#fde047" : enemyComp.baseColorHex,
-                }),
-              );
-            }
-            if (proj.onBeat) {
-              for (let i = 0; i < 3; i += 1) {
-                this.scene.add(
-                  createHitParticleEntity({
+                });
+              }
+              if (proj.onBeat) {
+                for (let i = 0; i < 3; i += 1) {
+                  this.pools.spawnHitParticle({
                     x: enemy.pos.x,
                     y: enemy.pos.y,
                     directionAngle: impactAngle + (i - 1) * 0.45,
@@ -332,8 +331,8 @@ export class CombatSystem extends System {
                     speed: 260,
                     radius: 3.6,
                     lifetimeSec: 0.24,
-                  }),
-                );
+                  });
+                }
               }
             }
 
@@ -343,6 +342,7 @@ export class CombatSystem extends System {
                 state: this.state,
                 audio: this.audio,
                 input: this.input,
+                pools: this.pools,
                 enemy,
                 enemyComp,
                 enemies,
@@ -356,7 +356,7 @@ export class CombatSystem extends System {
             if (proj.pierceRemaining > 0) {
               proj.pierceRemaining -= 1;
             } else {
-              bullet.kill();
+              releaseEntity(bullet);
               break;
             }
           }
@@ -377,7 +377,7 @@ export class CombatSystem extends System {
                 playerHealth,
               });
             }
-            bullet.kill();
+            releaseEntity(bullet);
           }
         }
       }
@@ -385,7 +385,7 @@ export class CombatSystem extends System {
 
     // 2. Stage Hazards (Flame Vents & Boss Mortar Strikes)
     for (const hazardEntity of this.hazardQuery.entities) {
-      if (!(hazardEntity instanceof Actor) || hazardEntity.isKilled) {
+      if (!isLiveActor(hazardEntity)) {
         continue;
       }
       const hazard = hazardEntity;
@@ -397,17 +397,30 @@ export class CombatSystem extends System {
           comp.phase = "active";
           comp.remainingSec = comp.activeSec;
           this.audio.playFlameVent();
-          this.scene.add(
-            createShockwaveRingEntity(
+          const ringColor = comp.kind === "mortar" ? "#ef4444" : "#f97316";
+          if (this.pools) {
+            this.pools.spawnShockwaveRing(
               hazard.pos.x,
               hazard.pos.y,
               comp.radius,
-              comp.kind === "mortar" ? "#ef4444" : "#f97316",
+              ringColor,
               0.28,
               4,
-            ),
-          );
-          this.scene.add(createScorchMarkEntity(hazard.pos.x, hazard.pos.y, comp.radius * 0.58));
+            );
+            this.pools.spawnScorchMark(hazard.pos.x, hazard.pos.y, comp.radius * 0.58);
+          } else {
+            this.scene.add(
+              createShockwaveRingEntity(
+                hazard.pos.x,
+                hazard.pos.y,
+                comp.radius,
+                ringColor,
+                0.28,
+                4,
+              ),
+            );
+            this.scene.add(createScorchMarkEntity(hazard.pos.x, hazard.pos.y, comp.radius * 0.58));
+          }
           if (comp.kind === "mortar") {
             this.scene.camera.shake(6, 6, 120);
           }
@@ -418,14 +431,14 @@ export class CombatSystem extends System {
         // Damage enemies inside active hazard zone
         for (const entry of enemyEntries) {
           const enemy = entry.actor;
-          if (enemy.isKilled || comp.damagedEnemyIds.has(enemy.id)) {
+          if (!isLiveActor(enemy) || comp.damagedEnemyIds.has(entry.comp.instanceId)) {
             continue;
           }
           const dx = enemy.pos.x - hazard.pos.x;
           const dy = enemy.pos.y - hazard.pos.y;
           const maxDist = comp.radius + entry.comp.radius;
           if (dx * dx + dy * dy <= maxDist * maxDist) {
-            comp.damagedEnemyIds.add(enemy.id);
+            comp.damagedEnemyIds.add(entry.comp.instanceId);
             if (entry.health.applyDamage(comp.enemyDamage)) {
               const pushAngle = Math.atan2(dy, dx);
               entry.comp.applyKnockback(pushAngle, 220);
@@ -435,6 +448,7 @@ export class CombatSystem extends System {
                   state: this.state,
                   audio: this.audio,
                   input: this.input,
+                  pools: this.pools,
                   enemy,
                   enemyComp: entry.comp,
                   enemies,
@@ -474,7 +488,7 @@ export class CombatSystem extends System {
         }
 
         if (comp.remainingSec <= 0) {
-          hazard.kill();
+          releaseEntity(hazard);
         }
       }
     }
@@ -488,7 +502,7 @@ export class CombatSystem extends System {
 
     for (const entry of enemyEntries) {
       const enemy = entry.actor;
-      if (enemy.isKilled) {
+      if (!isLiveActor(enemy)) {
         continue;
       }
       activeEnemyCount += 1;
@@ -548,21 +562,32 @@ export class CombatSystem extends System {
     }
     pillar.graphics.use("overcharged");
     this.audio.playAmpArc();
-    this.scene.add(
-      createShockwaveRingEntity(
+    if (this.pools) {
+      this.pools.spawnShockwaveRing(
         pillar.pos.x,
         pillar.pos.y,
         AMP_PILLAR_ARC_RADIUS * 0.55,
         "#22d3ee",
         0.26,
         3.5,
-      ),
-    );
+      );
+    } else {
+      this.scene.add(
+        createShockwaveRingEntity(
+          pillar.pos.x,
+          pillar.pos.y,
+          AMP_PILLAR_ARC_RADIUS * 0.55,
+          "#22d3ee",
+          0.26,
+          3.5,
+        ),
+      );
+    }
 
     const maxDistSq = AMP_PILLAR_ARC_RADIUS * AMP_PILLAR_ARC_RADIUS;
     const candidates: { readonly entry: CachedEnemyEntry; readonly distSq: number }[] = [];
     for (const entry of enemyEntries) {
-      if (entry.actor.isKilled) continue;
+      if (!isLiveActor(entry.actor)) continue;
       const dx = entry.actor.pos.x - pillar.pos.x;
       const dy = entry.actor.pos.y - pillar.pos.y;
       const distSq = dx * dx + dy * dy;
@@ -575,9 +600,9 @@ export class CombatSystem extends System {
 
     for (const { entry } of targets) {
       const target = entry.actor;
-      if (target.isKilled) continue;
-      this.scene.add(
-        createBeamTrailEntity(
+      if (!isLiveActor(target)) continue;
+      if (this.pools) {
+        this.pools.spawnBeamTrail(
           pillar.pos.x,
           pillar.pos.y,
           target.pos.x,
@@ -585,14 +610,26 @@ export class CombatSystem extends System {
           "#22d3ee",
           6,
           0.18,
-        ),
-      );
+        );
+      } else {
+        this.scene.add(
+          createBeamTrailEntity(
+            pillar.pos.x,
+            pillar.pos.y,
+            target.pos.x,
+            target.pos.y,
+            "#22d3ee",
+            6,
+            0.18,
+          ),
+        );
+      }
       if (entry.health.applyDamage(AMP_PILLAR_ARC_DAMAGE)) {
         const pushAngle = Math.atan2(target.pos.y - pillar.pos.y, target.pos.x - pillar.pos.x);
         entry.comp.applyKnockback(pushAngle, 240);
-        for (let i = 0; i < 4; i += 1) {
-          this.scene.add(
-            createHitParticleEntity({
+        if (this.pools) {
+          for (let i = 0; i < 4; i += 1) {
+            this.pools.spawnHitParticle({
               x: target.pos.x,
               y: target.pos.y,
               directionAngle: pushAngle,
@@ -600,8 +637,8 @@ export class CombatSystem extends System {
               speed: 240,
               radius: 3.2,
               lifetimeSec: 0.22,
-            }),
-          );
+            });
+          }
         }
         if (entry.health.isDead) {
           resolveEnemyDeath({
@@ -609,6 +646,7 @@ export class CombatSystem extends System {
             state: this.state,
             audio: this.audio,
             input: this.input,
+            pools: this.pools,
             enemy: target,
             enemyComp: entry.comp,
             enemies,
@@ -623,16 +661,27 @@ export class CombatSystem extends System {
     }
 
     if (targets.length > 0) {
-      this.scene.add(
-        createFloatingTextEntity(
+      if (this.pools) {
+        this.pools.spawnFloatingText(
           pillar.pos.x,
           pillar.pos.y - 34,
           `AMP ARC x${String(targets.length)}!`,
           "#67e8f9",
           19,
           0.85,
-        ),
-      );
+        );
+      } else {
+        this.scene.add(
+          createFloatingTextEntity(
+            pillar.pos.x,
+            pillar.pos.y - 34,
+            `AMP ARC x${String(targets.length)}!`,
+            "#67e8f9",
+            19,
+            0.85,
+          ),
+        );
+      }
       this.state.addIntensity(0.14);
     }
   }

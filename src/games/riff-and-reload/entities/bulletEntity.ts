@@ -1,10 +1,10 @@
 import {
   Actor,
   Circle,
+  CollisionType,
   Color,
   GraphicsGroup,
   Rectangle,
-  Vector,
   vec,
   type Graphic,
 } from "excalibur";
@@ -87,34 +87,37 @@ function getBulletGraphic(kind: BulletVisualKind): Graphic {
   return graphic;
 }
 
-export function createBulletEntity(options: {
-  x: number;
-  y: number;
-  angle: number;
-  speed: number;
-  damage: number;
-  faction: ProjectileFaction;
-  isRailgun?: boolean;
-  pierce?: number;
-  ricochets?: number;
-  knockback?: number;
-  amped?: boolean;
-  onBeat?: boolean;
-  bypassShield?: boolean;
-  lifetimeSec?: number;
-}): Actor {
+export interface BulletSpawnOptions {
+  readonly x: number;
+  readonly y: number;
+  readonly angle: number;
+  readonly speed: number;
+  readonly damage: number;
+  readonly faction: ProjectileFaction;
+  readonly isRailgun?: boolean;
+  readonly pierce?: number;
+  readonly ricochets?: number;
+  readonly knockback?: number;
+  readonly amped?: boolean;
+  readonly onBeat?: boolean;
+  readonly bypassShield?: boolean;
+  readonly lifetimeSec?: number;
+}
+
+export function configureBulletEntity(bullet: Actor, options: BulletSpawnOptions): void {
   const isPlayer = options.faction === "player";
   const isRailgun = options.isRailgun === true;
   const radius = isRailgun ? 7 : isPlayer ? (options.amped ? 6 : 5) : 6;
 
-  const bullet = new Actor({
-    pos: vec(options.x, options.y),
-    width: radius * 2,
-    height: radius * 2,
-    vel: Vector.fromAngle(options.angle).scale(options.speed),
-    rotation: options.angle,
-    z: 18,
-  });
+  bullet.pos.setTo(options.x, options.y);
+  bullet.vel.setTo(
+    Math.cos(options.angle) * options.speed,
+    Math.sin(options.angle) * options.speed,
+  );
+  bullet.rotation = options.angle;
+  bullet.scale.setTo(1, 1);
+  bullet.graphics.opacity = 1;
+  bullet.graphics.isVisible = true;
 
   const visualKind: BulletVisualKind = !isPlayer
     ? "enemy"
@@ -137,14 +140,25 @@ export function createBulletEntity(options: {
     bypassShield: options.bypassShield,
     lifetimeSec: options.lifetimeSec,
   };
+  bullet
+    .get(ProjectileComponent)
+    .reset(options.faction, options.damage, radius, options.lifetimeSec ?? 2.5, projOptions);
+}
+
+export function createBulletEntity(options: BulletSpawnOptions): Actor {
+  const isPlayer = options.faction === "player";
+  const isRailgun = options.isRailgun === true;
+  const radius = isRailgun ? 7 : isPlayer ? (options.amped ? 6 : 5) : 6;
+
+  const bullet = new Actor({
+    pos: vec(options.x, options.y),
+    z: 18,
+    collisionType: CollisionType.PreventCollision,
+  });
+
   bullet.addComponent(
-    new ProjectileComponent(
-      options.faction,
-      options.damage,
-      radius,
-      options.lifetimeSec ?? 2.5,
-      projOptions,
-    ),
+    new ProjectileComponent(options.faction, options.damage, radius, options.lifetimeSec ?? 2.5),
   );
+  configureBulletEntity(bullet, options);
   return bullet;
 }

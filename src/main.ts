@@ -35,6 +35,7 @@ const engine = new Engine({
   backgroundColor: Color.fromHex("#0c0f14"),
   antialiasing: true,
   pixelRatio: getTargetPixelRatio(),
+  physics: false,
   garbageCollection: {
     textureCollectInterval: 10_000,
   },

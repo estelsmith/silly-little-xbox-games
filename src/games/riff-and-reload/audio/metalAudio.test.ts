@@ -415,4 +415,40 @@ describe("MetalAudioEngine (CC0 Sample-Backed)", () => {
       Object.defineProperty(globalThis, "Worker", { configurable: true, value: originalWorker });
     }
   });
+
+  it("throttles high-frequency combat SFX bursts within their cooldown window", () => {
+    const env = createMockWebAudio();
+    const metal = new MetalAudioEngine(() => env.context, env.sampleBuffers);
+
+    // Rapid enemy hit burst at the exact same timestamp only fires once
+    const beforeHits = env.getStartedSources();
+    for (let i = 0; i < 6; i += 1) {
+      metal.playEnemyHit();
+    }
+    const afterBurstHits = env.getStartedSources();
+    expect(afterBurstHits - beforeHits).toBe(2); // 1 tone + 1 noise
+
+    // Advancing past 35ms allows the next hit SFX
+    env.advanceTime(0.04);
+    metal.playEnemyHit();
+    expect(env.getStartedSources() - afterBurstHits).toBe(2);
+
+    // Same throttling for playEnemyDeath and playShieldBlock
+    const beforeDeaths = env.getStartedSources();
+    metal.playEnemyDeath();
+    metal.playEnemyDeath();
+    metal.playEnemyDeath();
+    expect(env.getStartedSources() - beforeDeaths).toBe(2);
+
+    const beforeBlocks = env.getStartedSources();
+    metal.playShieldBlock();
+    metal.playShieldBlock();
+    expect(env.getStartedSources() - beforeBlocks).toBe(2);
+
+    env.advanceTime(0.05);
+    const afterCooldown = env.getStartedSources();
+    metal.playEnemyDeath();
+    metal.playShieldBlock();
+    expect(env.getStartedSources() - afterCooldown).toBe(4);
+  });
 });

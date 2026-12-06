@@ -157,6 +157,9 @@ export class MetalAudioEngine {
   private bossMode = false;
   private overdriveMode = false;
   private running = false;
+  private lastEnemyHitTimeSec = -1;
+  private lastEnemyDeathTimeSec = -1;
+  private lastShieldBlockTimeSec = -1;
 
   constructor(
     private readonly createContext?: () => AudioContext | null,
@@ -184,6 +187,9 @@ export class MetalAudioEngine {
     this.bossStepsPlayed = 0;
     this.bossMode = false;
     this.overdriveMode = false;
+    this.lastEnemyHitTimeSec = -1;
+    this.lastEnemyDeathTimeSec = -1;
+    this.lastShieldBlockTimeSec = -1;
   }
 
   setIntensity(value: number): void {
@@ -971,6 +977,14 @@ export class MetalAudioEngine {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
+    if (
+      this.lastShieldBlockTimeSec >= 0 &&
+      now >= this.lastShieldBlockTimeSec &&
+      now - this.lastShieldBlockTimeSec < 0.04
+    ) {
+      return;
+    }
+    this.lastShieldBlockTimeSec = now;
     this.triggerSfxTone(ctx, now, "triangle", 1320, 680, 0.08, 0.44);
     this.triggerSfxNoise(ctx, now, 0.04, 4200, 0.3, "bandpass", 2.0);
   }
@@ -1001,6 +1015,14 @@ export class MetalAudioEngine {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
+    if (
+      this.lastEnemyHitTimeSec >= 0 &&
+      now >= this.lastEnemyHitTimeSec &&
+      now - this.lastEnemyHitTimeSec < 0.035
+    ) {
+      return;
+    }
+    this.lastEnemyHitTimeSec = now;
     // Tactile meaty impact thump + crisp hit tick
     this.triggerSfxTone(ctx, now, "triangle", 340, 105, 0.065, 0.38);
     this.triggerSfxNoise(ctx, now, 0.03, 2900, 0.26, "bandpass", 1.2);
@@ -1010,6 +1032,14 @@ export class MetalAudioEngine {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
+    if (
+      this.lastEnemyDeathTimeSec >= 0 &&
+      now >= this.lastEnemyDeathTimeSec &&
+      now - this.lastEnemyDeathTimeSec < 0.045
+    ) {
+      return;
+    }
+    this.lastEnemyDeathTimeSec = now;
     this.triggerSfxNoise(ctx, now, 0.16, 780, 0.44, "lowpass");
     this.triggerSfxTone(ctx, now, "sawtooth", 150, 44, 0.13, 0.34);
   }

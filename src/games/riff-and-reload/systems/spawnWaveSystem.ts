@@ -2,6 +2,7 @@ import { Actor, System, SystemType, vec, type Query, type Scene, type World } fr
 import type { MetalAudioEngine } from "../audio/metalAudio.ts";
 import { ArenaPropComponent } from "../components/arenaPropComponent.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
+import { isLiveActor, releaseEntity } from "../components/poolableComponent.ts";
 import { SpawnTelegraphComponent } from "../components/spawnTelegraphComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
 import {
@@ -24,6 +25,7 @@ import {
 } from "../entities/floatingTextEntity.ts";
 import { createSpawnTelegraphEntity } from "../entities/spawnTelegraphEntity.ts";
 import { createStageHazardEntity } from "../entities/stageHazardEntity.ts";
+import type { RiffEntityPools } from "../scene/entityPools.ts";
 import {
   buildWaveRoster,
   pickEdgeSpawnPoint,
@@ -60,6 +62,7 @@ export class SpawnWaveSystem extends System {
     private readonly scene: Scene,
     private readonly state: MatchState,
     private readonly callbacks: SpawnWaveCallbacks = {},
+    private readonly pools?: RiffEntityPools,
   ) {
     super();
     this.enemyQuery = world.query([EnemyComponent]);
@@ -88,10 +91,14 @@ export class SpawnWaveSystem extends System {
   ): void {
     const safeWave = Math.max(1, Math.floor(wave));
     for (const entity of this.enemyQuery.entities) {
-      entity.kill();
+      if (isLiveActor(entity)) {
+        releaseEntity(entity);
+      }
     }
     for (const entity of this.telegraphQuery.entities) {
-      entity.kill();
+      if (isLiveActor(entity)) {
+        releaseEntity(entity);
+      }
     }
     const mutator =
       options.mutatorOverride !== undefined
@@ -114,15 +121,13 @@ export class SpawnWaveSystem extends System {
     this.refreshPyroBarrels(mutator?.id === "pyro_show" ? 4 : 3);
 
     if (options.announceMutator && mutator) {
-      this.scene.add(
-        createFloatingTextEntity(
-          ARENA_WIDTH / 2,
-          ARENA_HEIGHT / 2 - 90,
-          mutator.title,
-          mutator.colorHex,
-          24,
-          1.6,
-        ),
+      this.spawnText(
+        ARENA_WIDTH / 2,
+        ARENA_HEIGHT / 2 - 90,
+        mutator.title,
+        mutator.colorHex,
+        24,
+        1.6,
       );
     }
   }
@@ -141,7 +146,7 @@ export class SpawnWaveSystem extends System {
 
     // 1. Update active edge spawn telegraphs
     for (const entity of this.telegraphQuery.entities) {
-      if (!(entity instanceof Actor) || entity.isKilled) {
+      if (!isLiveActor(entity)) {
         continue;
       }
       const indicator = entity;
@@ -156,10 +161,15 @@ export class SpawnWaveSystem extends System {
         const hpOverride = isBossArchetype(telegraph.archetype)
           ? ENEMY_STATS[telegraph.archetype].hp + Math.max(0, this.state.wave - 5) * 90
           : undefined;
-        this.scene.add(
-          createEnemyEntity(telegraph.archetype, indicator.pos.x, indicator.pos.y, hpOverride),
-        );
-        indicator.kill();
+        const spawnX = indicator.pos.x;
+        const spawnY = indicator.pos.y;
+        const spawnArchetype = telegraph.archetype;
+        releaseEntity(indicator);
+        if (this.pools) {
+          this.pools.spawnEnemy(spawnArchetype, spawnX, spawnY, hpOverride);
+        } else {
+          this.scene.add(createEnemyEntity(spawnArchetype, spawnX, spawnY, hpOverride));
+        }
       }
     }
 
@@ -173,7 +183,11 @@ export class SpawnWaveSystem extends System {
           const point = isBoss
             ? { x: ARENA_WIDTH / 2, y: 120, edge: "top" as const }
             : pickEdgeSpawnPoint();
-          this.scene.add(createSpawnTelegraphEntity(nextArchetype, point.x, point.y));
+          if (this.pools) {
+            this.pools.spawnTelegraph(nextArchetype, point.x, point.y);
+          } else {
+            this.scene.add(createSpawnTelegraphEntity(nextArchetype, point.x, point.y));
+          }
           this.state.addIntensity(isBoss ? 0.35 : 0.05);
         }
         this.spawnTimerSec = this.spawnIntervalSec;
@@ -183,10 +197,10 @@ export class SpawnWaveSystem extends System {
     // 3. Check if wave is cleared and start next wave after breather
     let activeCount = 0;
     for (const entity of this.enemyQuery.entities) {
-      if (!entity.isKilled) activeCount += 1;
+      if (isLiveActor(entity)) activeCount += 1;
     }
     for (const entity of this.telegraphQuery.entities) {
-      if (!entity.isKilled) activeCount += 1;
+      if (isLiveActor(entity)) activeCount += 1;
     }
     this.state.enemiesRemainingInWave = activeCount + this.pendingSpawns.length;
 
@@ -202,10 +216,18 @@ export class SpawnWaveSystem extends System {
             (this.flameVentSlotIndex + Math.floor(totalSlots / 2)) % totalSlots
           ];
         if (slotA) {
-          this.scene.add(createStageHazardEntity("flame_vent", slotA.x, slotA.y));
+          if (this.pools) {
+            this.pools.spawnStageHazard("flame_vent", slotA.x, slotA.y);
+          } else {
+            this.scene.add(createStageHazardEntity("flame_vent", slotA.x, slotA.y));
+          }
         }
         if (slotB) {
-          this.scene.add(createStageHazardEntity("flame_vent", slotB.x, slotB.y));
+          if (this.pools) {
+            this.pools.spawnStageHazard("flame_vent", slotB.x, slotB.y);
+          } else {
+            this.scene.add(createStageHazardEntity("flame_vent", slotB.x, slotB.y));
+          }
         }
         this.flameVentSlotIndex = (this.flameVentSlotIndex + 1) % totalSlots;
         this.flameVentTimerSec = this.state.activeMutator?.id === "pyro_show" ? 3.2 : 5.4;
@@ -219,15 +241,13 @@ export class SpawnWaveSystem extends System {
         const clearBonus = this.state.addScore(this.state.wave * 250, true);
         this.state.persistRecord();
         this.callbacks.audio?.playWaveClear();
-        this.scene.add(
-          createFloatingTextEntity(
-            ARENA_WIDTH / 2,
-            ARENA_HEIGHT / 2 - 70,
-            `WAVE ${String(this.state.wave)} CLEAR! +${String(clearBonus)}`,
-            "#4ade80",
-            26,
-            1.4,
-          ),
+        this.spawnText(
+          ARENA_WIDTH / 2,
+          ARENA_HEIGHT / 2 - 70,
+          `WAVE ${String(this.state.wave)} CLEAR! +${String(clearBonus)}`,
+          "#4ade80",
+          26,
+          1.4,
         );
 
         if (
@@ -268,36 +288,38 @@ export class SpawnWaveSystem extends System {
             this.state.wave % 10 === 0
               ? "BOSS WAVE: THE PYRO STAGE RIG!"
               : "BOSS WAVE: THE AMP GOLEM!";
-          this.scene.add(
-            createFloatingTextEntity(
-              ARENA_WIDTH / 2,
-              ARENA_HEIGHT / 2 - 90,
-              bossBanner,
-              "#ef4444",
-              28,
-              1.6,
-            ),
-          );
+          this.spawnText(ARENA_WIDTH / 2, ARENA_HEIGHT / 2 - 90, bossBanner, "#ef4444", 28, 1.6);
         } else if (mutator) {
-          this.scene.add(
-            createFloatingTextEntity(
-              ARENA_WIDTH / 2,
-              ARENA_HEIGHT / 2 - 90,
-              mutator.title,
-              mutator.colorHex,
-              24,
-              1.6,
-            ),
+          this.spawnText(
+            ARENA_WIDTH / 2,
+            ARENA_HEIGHT / 2 - 90,
+            mutator.title,
+            mutator.colorHex,
+            24,
+            1.6,
           );
         }
       }
     }
   }
 
+  private spawnText(
+    x: number,
+    y: number,
+    text: string,
+    colorHex: string,
+    size: number,
+    lifetimeSec: number,
+  ): void {
+    if (this.pools) {
+      this.pools.spawnFloatingText(x, y, text, colorHex, size, lifetimeSec);
+    } else {
+      this.scene.add(createFloatingTextEntity(x, y, text, colorHex, size, lifetimeSec));
+    }
+  }
+
   private unlockWeaponsForWave(wave: number, announce: boolean): void {
-    const player = this.playerQuery.entities.find(
-      (e): e is Actor => e instanceof Actor && !e.isKilled,
-    );
+    const player = this.playerQuery.entities.find((e): e is Actor => isLiveActor(e));
     if (!player) {
       return;
     }

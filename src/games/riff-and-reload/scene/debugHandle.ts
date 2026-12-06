@@ -2,6 +2,7 @@ import { vec, type Actor } from "excalibur";
 import type { GameDebugHandle } from "../../../shared/debug.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
+import { isLiveActor } from "../components/poolableComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
 import {
   ALL_WEAPON_IDS,
@@ -62,7 +63,7 @@ export function createRiffDebugHandle(bridge: RiffDebugSceneBridge): GameDebugHa
       const weapon = player?.get(WeaponComponent);
       const enemyCount = bridge
         .getActors()
-        .filter((a) => !a.isKilled && a.has(EnemyComponent)).length;
+        .filter((a) => isLiveActor(a) && a.has(EnemyComponent)).length;
       return {
         wave: bridge.state.wave,
         score: bridge.state.score,

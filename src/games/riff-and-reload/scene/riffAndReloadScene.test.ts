@@ -10,6 +10,7 @@ import {
 } from "../../../shared/input.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
 import { FloatingTextComponent } from "../components/floatingTextComponent.ts";
+import { isLiveActor } from "../components/poolableComponent.ts";
 import { SpawnTelegraphComponent } from "../components/spawnTelegraphComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
 import {
@@ -135,9 +136,9 @@ describe("RiffAndReloadScene, DebugHandle, and Overlays", () => {
     expect(debug.invoke("spawnPyroRig")).toBe(true);
 
     // Debug panel enemy buttons queue telegraphed edge spawns instead of instant fixed-spot enemies
-    const telegraphs = scene.actors.filter((a) => !a.isKilled && a.has(SpawnTelegraphComponent));
+    const telegraphs = scene.actors.filter((a) => isLiveActor(a) && a.has(SpawnTelegraphComponent));
     expect(telegraphs).toHaveLength(8);
-    expect(scene.actors.filter((a) => !a.isKilled && a.has(EnemyComponent))).toHaveLength(0);
+    expect(scene.actors.filter((a) => isLiveActor(a) && a.has(EnemyComponent))).toHaveLength(0);
     for (const telegraph of telegraphs) {
       const archetype = telegraph.get(SpawnTelegraphComponent).archetype;
       if (archetype === "boss" || archetype === "pyro_rig") {
@@ -160,7 +161,7 @@ describe("RiffAndReloadScene, DebugHandle, and Overlays", () => {
     // Explicit coordinates still spawn immediate enemies for deterministic scene setups
     const actions = debug.getActive()?.actions;
     actions?.["spawnEnemy"]?.("rusher", 500, 300);
-    const immediateEnemies = scene.actors.filter((a) => !a.isKilled && a.has(EnemyComponent));
+    const immediateEnemies = scene.actors.filter((a) => isLiveActor(a) && a.has(EnemyComponent));
     expect(immediateEnemies).toHaveLength(1);
     expect(immediateEnemies[0]?.pos.x).toBe(500);
     expect(immediateEnemies[0]?.pos.y).toBe(300);

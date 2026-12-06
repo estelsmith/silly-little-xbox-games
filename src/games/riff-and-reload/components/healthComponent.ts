@@ -12,6 +12,13 @@ export class HealthComponent extends Component {
     this.hp = maxHp;
   }
 
+  reset(maxHp: number): void {
+    this.maxHp = maxHp;
+    this.hp = maxHp;
+    this.invulnerableTimerSec = 0;
+    this.hitFlashTimerSec = 0;
+  }
+
   get isDead(): boolean {
     return this.hp <= 0;
   }

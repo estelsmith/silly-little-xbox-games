@@ -5,6 +5,7 @@ import { ArenaPropComponent } from "../components/arenaPropComponent.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
 import { GrenadeComponent } from "../components/grenadeComponent.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
+import { isLiveActor } from "../components/poolableComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
 import {
   ARENA_HEIGHT,
@@ -14,6 +15,7 @@ import {
   GRENADE_SHAKE_INTENSITY,
 } from "../config.ts";
 import { createGrenadeEntity } from "../entities/grenadeEntity.ts";
+import type { RiffEntityPools } from "../scene/entityPools.ts";
 import { computeGrenadeBlinkRateHz, type MatchState } from "../state/matchState.ts";
 import { detonateAreaBlast, testBulletAgainstPillar } from "./arenaCollision.ts";
 
@@ -32,6 +34,7 @@ export class GrenadeSystem extends System {
     private readonly state: MatchState,
     private readonly audio: MetalAudioEngine,
     private readonly input?: InputReader,
+    private readonly pools?: RiffEntityPools,
   ) {
     super();
     this.grenadeQuery = world.query([GrenadeComponent]);
@@ -113,19 +116,18 @@ export class GrenadeSystem extends System {
     const enemies = this.enemiesScratch;
     enemies.length = 0;
     for (const e of this.enemyQuery.entities) {
-      if (e instanceof Actor && !e.isKilled) {
+      if (isLiveActor(e)) {
         enemies.push(e);
       }
     }
-    const player = this.playerQuery.entities.find(
-      (e): e is Actor => e instanceof Actor && !e.isKilled,
-    );
+    const player = this.playerQuery.entities.find((e): e is Actor => isLiveActor(e));
 
     detonateAreaBlast({
       scene: this.scene,
       state: this.state,
       audio: this.audio,
       input: this.input,
+      pools: this.pools,
       x: grenade.pos.x,
       y: grenade.pos.y,
       radius: comp.explosionRadius,
