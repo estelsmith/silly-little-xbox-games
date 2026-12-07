@@ -20,7 +20,6 @@ import {
 import {
   clearCrossingBackdropCache,
   createCrossingBackdropEntity,
-  createCrossingFrameMaskEntity,
 } from "../entities/crossingBackdropEntity.ts";
 import { clearCrossingGraphicsCache } from "../entities/crossingGraphics.ts";
 import { clearFloatingTextFontCache } from "../entities/floatingTextEntity.ts";
@@ -108,7 +107,6 @@ export class HoppersCrossingScene extends Scene {
     }
 
     this.add(createCrossingBackdropEntity(this.state));
-    this.add(createCrossingFrameMaskEntity(this.state));
     this.particles.attachToScene(this);
     this.pools.warm();
 

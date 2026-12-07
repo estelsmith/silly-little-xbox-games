@@ -1,12 +1,15 @@
 import type { Canvas } from "excalibur";
 import { createCrispCanvas, traceRoundedRect, UI_FONT_FAMILY } from "../../../shared/ui.ts";
 import { drawInlineHintLine, type InlineHintToken } from "../../../shared/xboxIcons.ts";
-import { HOME_BAY_COUNT, MAX_LIVES } from "../config.ts";
+import { MAX_LIVES } from "../config.ts";
 
-export const HUD_SIDE_PANEL_W = 232;
 export const PAUSE_CARD_W = 516;
 export const PAUSE_CARD_H = 388;
+export const LIVES_CANVAS_W = 192;
+const LIVES_CANVAS_H = 34;
 
+const HUD_PILL_BG_HEX = "rgba(9, 15, 29, 0.78)";
+const HUD_PILL_BORDER_HEX = "rgba(148, 163, 184, 0.32)";
 const PAUSE_GUIDE_BG_HEX = "rgba(15, 23, 42, 0.94)";
 const PAUSE_GUIDE_BORDER_HEX = "#475569";
 const PAUSE_GUIDE_BODY_HEX = "#cbd5e1";
@@ -53,19 +56,6 @@ const PAUSE_GUIDE_TIPS: readonly {
   },
 ];
 
-const SCORING_GUIDE_ROWS: readonly {
-  readonly label: string;
-  readonly pts: string;
-  readonly color: string;
-}[] = [
-  { label: "Forward Step", pts: "+10", color: "#cbd5e1" },
-  { label: "Home Bay", pts: "+50", color: "#4ade80" },
-  { label: "Time Bonus", pts: "+10/s", color: "#38bdf8" },
-  { label: "Bonus Fly", pts: "+200", color: "#fde047" },
-  { label: "Lady Frog", pts: "+200", color: "#f472b6" },
-  { label: "Level Clear", pts: "+1000", color: "#fb923c" },
-];
-
 function drawPauseCardFrame(ctx: CanvasRenderingContext2D): void {
   traceRoundedRect(ctx, 1.5, 1.5, PAUSE_CARD_W - 3, PAUSE_CARD_H - 3, 10);
   ctx.fillStyle = PAUSE_GUIDE_BG_HEX;
@@ -75,154 +65,65 @@ function drawPauseCardFrame(ctx: CanvasRenderingContext2D): void {
   ctx.stroke();
 }
 
-export function createHomeBaysCanvas(getFilledCount: () => number): Canvas {
+export function createHudPillCanvas(width: number, height: number): Canvas {
   return createCrispCanvas({
-    width: 190,
-    height: 28,
+    width,
+    height,
     cache: true,
     draw: (ctx: CanvasRenderingContext2D) => {
-      const filledCount = getFilledCount();
-      const spacing = 36;
-      const startX = 23;
-      for (let i = 0; i < HOME_BAY_COUNT; i += 1) {
-        const cx = startX + i * spacing;
-        const filled = i < filledCount;
-        ctx.beginPath();
-        ctx.arc(cx, 14, 10, 0, Math.PI * 2);
-        ctx.fillStyle = filled ? "#22c55e" : "#1e293b";
-        ctx.fill();
-        ctx.lineWidth = 2;
-        ctx.strokeStyle = filled ? "#86efac" : "#475569";
-        ctx.stroke();
-        if (filled) {
-          ctx.beginPath();
-          ctx.arc(cx - 3, 12, 2, 0, Math.PI * 2);
-          ctx.arc(cx + 3, 12, 2, 0, Math.PI * 2);
-          ctx.fillStyle = "#fef08a";
-          ctx.fill();
-        }
-      }
+      traceRoundedRect(ctx, 1, 1, width - 2, height - 2, height / 2);
+      ctx.fillStyle = HUD_PILL_BG_HEX;
+      ctx.fill();
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = HUD_PILL_BORDER_HEX;
+      ctx.stroke();
     },
   });
 }
 
 export function createLivesCanvas(getLivesCount: () => number): Canvas {
   return createCrispCanvas({
-    width: 200,
-    height: 40,
+    width: LIVES_CANVAS_W,
+    height: LIVES_CANVAS_H,
     cache: true,
     draw: (ctx: CanvasRenderingContext2D) => {
       const count = Math.max(0, Math.min(MAX_LIVES, getLivesCount()));
-      const spacing = 36;
-      const totalW = (MAX_LIVES - 1) * spacing;
-      const startX = 100 - totalW / 2;
-      for (let i = 0; i < MAX_LIVES; i += 1) {
-        const cx = startX + i * spacing;
-        const active = i < count;
+      if (count === 0) {
+        return;
+      }
+      const spacing = 34;
+      const pillW = count * spacing + 16;
+      const pillX = LIVES_CANVAS_W - pillW;
+      traceRoundedRect(ctx, pillX + 1, 1, pillW - 2, LIVES_CANVAS_H - 2, LIVES_CANVAS_H / 2);
+      ctx.fillStyle = HUD_PILL_BG_HEX;
+      ctx.fill();
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = HUD_PILL_BORDER_HEX;
+      ctx.stroke();
+
+      const startX = LIVES_CANVAS_W - 24;
+      for (let i = 0; i < count; i += 1) {
+        const cx = startX - i * spacing;
         ctx.beginPath();
-        ctx.ellipse(cx, 22, 11, 10, 0, 0, Math.PI * 2);
-        ctx.fillStyle = active ? "#22c55e" : "#1e293b";
+        ctx.ellipse(cx, 19, 10, 9, 0, 0, Math.PI * 2);
+        ctx.fillStyle = "#22c55e";
         ctx.fill();
-        ctx.lineWidth = 1.6;
-        ctx.strokeStyle = active ? "#86efac" : "#334155";
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = "#86efac";
         ctx.stroke();
-        if (active) {
-          ctx.fillStyle = "#fef08a";
-          ctx.beginPath();
-          ctx.arc(cx - 5, 14, 3, 0, Math.PI * 2);
-          ctx.arc(cx + 5, 14, 3, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.fillStyle = "#090d16";
-          ctx.beginPath();
-          ctx.arc(cx - 5, 14, 1.3, 0, Math.PI * 2);
-          ctx.arc(cx + 5, 14, 1.3, 0, Math.PI * 2);
-          ctx.fill();
-        }
+
+        ctx.fillStyle = "#fef08a";
+        ctx.beginPath();
+        ctx.arc(cx - 4.5, 11.5, 2.8, 0, Math.PI * 2);
+        ctx.arc(cx + 4.5, 11.5, 2.8, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = "#090d16";
+        ctx.beginPath();
+        ctx.arc(cx - 4.5, 11.5, 1.2, 0, Math.PI * 2);
+        ctx.arc(cx + 4.5, 11.5, 1.2, 0, Math.PI * 2);
+        ctx.fill();
       }
-    },
-  });
-}
-
-export function createScoringGuideCanvas(): Canvas {
-  return createCrispCanvas({
-    width: HUD_SIDE_PANEL_W,
-    height: 264,
-    cache: true,
-    draw: (ctx: CanvasRenderingContext2D) => {
-      traceRoundedRect(ctx, 1, 1, HUD_SIDE_PANEL_W - 2, 262, 6);
-      ctx.fillStyle = "rgba(13, 21, 38, 0.94)";
-      ctx.fill();
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = "#334155";
-      ctx.stroke();
-
-      ctx.font = `700 14px ${UI_FONT_FAMILY}`;
-      ctx.fillStyle = "#94a3b8";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText("SCORING GUIDE", HUD_SIDE_PANEL_W / 2, 26);
-
-      for (let i = 0; i < SCORING_GUIDE_ROWS.length; i += 1) {
-        const row = SCORING_GUIDE_ROWS[i];
-        if (!row) continue;
-        const y = 62 + i * 33;
-        ctx.font = `600 14px ${UI_FONT_FAMILY}`;
-        ctx.fillStyle = "#cbd5e1";
-        ctx.textAlign = "left";
-        ctx.fillText(row.label, 18, y);
-
-        ctx.font = `700 14px ${UI_FONT_FAMILY}`;
-        ctx.fillStyle = row.color;
-        ctx.textAlign = "right";
-        ctx.fillText(row.pts, HUD_SIDE_PANEL_W - 18, y);
-      }
-    },
-  });
-}
-
-export function createQuickControlsCanvas(): Canvas {
-  return createCrispCanvas({
-    width: HUD_SIDE_PANEL_W,
-    height: 168,
-    cache: true,
-    draw: (ctx: CanvasRenderingContext2D) => {
-      traceRoundedRect(ctx, 1, 1, HUD_SIDE_PANEL_W - 2, 166, 6);
-      ctx.fillStyle = "rgba(13, 21, 38, 0.94)";
-      ctx.fill();
-      ctx.lineWidth = 2;
-      ctx.strokeStyle = "#334155";
-      ctx.stroke();
-
-      ctx.font = `700 14px ${UI_FONT_FAMILY}`;
-      ctx.fillStyle = "#94a3b8";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText("CONTROLS", HUD_SIDE_PANEL_W / 2, 26);
-
-      drawInlineHintLine(
-        ctx,
-        [{ glyph: "DPAD" }, " / ", { glyph: "LS" }, "  Hop"],
-        HUD_SIDE_PANEL_W / 2,
-        68,
-        {
-          fontSize: 15,
-          bold: true,
-          color: "#e2e8f0",
-          align: "center",
-          glyphHeight: 22,
-        },
-      );
-      drawInlineHintLine(ctx, [{ glyph: "MENU" }, "  Pause & Guide"], HUD_SIDE_PANEL_W / 2, 108, {
-        fontSize: 14,
-        bold: true,
-        color: "#cbd5e1",
-        align: "center",
-        glyphHeight: 20,
-      });
-      ctx.font = `500 12.5px ${UI_FONT_FAMILY}`;
-      ctx.fillStyle = "#94a3b8";
-      ctx.textAlign = "center";
-      ctx.fillText("PC: WASD / Arrows · Esc", HUD_SIDE_PANEL_W / 2, 144);
     },
   });
 }

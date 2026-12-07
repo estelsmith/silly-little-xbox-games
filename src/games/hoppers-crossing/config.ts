@@ -1,18 +1,17 @@
 export const CROSSING_WIDTH = 1280;
 export const CROSSING_HEIGHT = 720;
 
-// 15 columns x 13 rows centered inside 1280x720 with spacious 265px left/right HUD sidebars
-export const GRID_COLS = 15;
+// Full-screen 21x13 widescreen grid filling 1280x720 with no boxed-in side panels
+export const GRID_COLS = 21;
 export const GRID_ROWS = 13;
-export const TILE_WIDTH = 50;
-export const TILE_HEIGHT = 52;
+export const TILE_WIDTH = 60;
+export const TILE_HEIGHT = 55;
 
-export const BOARD_WIDTH = GRID_COLS * TILE_WIDTH; // 750
-export const BOARD_HEIGHT = GRID_ROWS * TILE_HEIGHT; // 676
-export const BOARD_LEFT_X = Math.floor((CROSSING_WIDTH - BOARD_WIDTH) / 2); // 265
-export const BOARD_RIGHT_X = BOARD_LEFT_X + BOARD_WIDTH; // 1015
-export const BOARD_TOP_Y = Math.floor((CROSSING_HEIGHT - BOARD_HEIGHT) / 2); // 22
-export const BOARD_BOTTOM_Y = BOARD_TOP_Y + BOARD_HEIGHT; // 698
+export const BOARD_WIDTH = GRID_COLS * TILE_WIDTH; // 1260
+const BOARD_HEIGHT = GRID_ROWS * TILE_HEIGHT; // 715
+export const BOARD_LEFT_X = Math.floor((CROSSING_WIDTH - BOARD_WIDTH) / 2); // 10
+export const BOARD_RIGHT_X = BOARD_LEFT_X + BOARD_WIDTH; // 1270
+export const BOARD_TOP_Y = Math.floor((CROSSING_HEIGHT - BOARD_HEIGHT) / 2); // 2
 
 // Row indices (0 = top Goal Zone, 12 = bottom Start Bank)
 export const ROW_HOME_BAYS = 0;
@@ -23,10 +22,10 @@ export const ROW_HIGHWAY_TOP = 7;
 export const ROW_HIGHWAY_BOTTOM = 11;
 export const ROW_START = 12;
 
-export const START_COL = 7;
-const HOME_BAY_COLS: readonly number[] = [1, 4, 7, 10, 13];
+export const START_COL = 10;
+const HOME_BAY_COLS: readonly number[] = [4, 7, 10, 13, 16];
 export const HOME_BAY_COUNT = HOME_BAY_COLS.length;
-export const BAY_OPENING_HALF_WIDTH = 30;
+export const BAY_OPENING_HALF_WIDTH = 34;
 
 // Gameplay timing & physics
 export const MAX_FRAME_DT_SEC = 0.05;
@@ -114,46 +113,46 @@ export const HIGHWAY_LANES: readonly HighwayLaneSpec[] = [
     row: 7,
     direction: -1,
     vehicleKind: "semi",
-    width: 112,
-    height: 36,
-    baseSpeedPx: 92,
-    baseCount: 3,
+    width: 124,
+    height: 38,
+    baseSpeedPx: 96,
+    baseCount: 4,
   },
   {
     row: 8,
     direction: 1,
     vehicleKind: "racecar",
-    width: 58,
-    height: 32,
-    baseSpeedPx: 192,
-    baseCount: 2,
+    width: 62,
+    height: 34,
+    baseSpeedPx: 204,
+    baseCount: 3,
   },
   {
     row: 9,
     direction: -1,
     vehicleKind: "sedan",
-    width: 56,
-    height: 32,
-    baseSpeedPx: 118,
-    baseCount: 3,
+    width: 60,
+    height: 34,
+    baseSpeedPx: 124,
+    baseCount: 5,
   },
   {
     row: 10,
     direction: 1,
     vehicleKind: "bulldozer",
-    width: 62,
-    height: 34,
-    baseSpeedPx: 78,
-    baseCount: 3,
+    width: 66,
+    height: 36,
+    baseSpeedPx: 82,
+    baseCount: 4,
   },
   {
     row: 11,
     direction: -1,
     vehicleKind: "compact",
-    width: 50,
-    height: 32,
-    baseSpeedPx: 104,
-    baseCount: 3,
+    width: 54,
+    height: 34,
+    baseSpeedPx: 110,
+    baseCount: 5,
   },
 ];
 
@@ -162,50 +161,50 @@ export const RIVER_LANES: readonly RiverLaneSpec[] = [
     row: 1,
     direction: 1,
     platformKind: "log_medium",
-    width: 176,
-    height: 36,
-    baseSpeedPx: 94,
-    count: 3,
+    width: 200,
+    height: 38,
+    baseSpeedPx: 98,
+    count: 4,
     baseDivingCount: 0,
   },
   {
     row: 2,
     direction: -1,
     platformKind: "turtles_2",
-    width: 96,
-    height: 34,
-    baseSpeedPx: 108,
-    count: 4,
-    baseDivingCount: 1,
+    width: 104,
+    height: 36,
+    baseSpeedPx: 114,
+    count: 6,
+    baseDivingCount: 2,
   },
   {
     row: 3,
     direction: 1,
     platformKind: "log_long",
-    width: 228,
-    height: 36,
-    baseSpeedPx: 112,
-    count: 2,
+    width: 264,
+    height: 38,
+    baseSpeedPx: 118,
+    count: 3,
     baseDivingCount: 0,
   },
   {
     row: 4,
     direction: 1,
     platformKind: "log_short",
-    width: 132,
-    height: 36,
-    baseSpeedPx: 74,
-    count: 3,
+    width: 154,
+    height: 38,
+    baseSpeedPx: 78,
+    count: 5,
     baseDivingCount: 0,
   },
   {
     row: 5,
     direction: -1,
     platformKind: "turtles_3",
-    width: 142,
-    height: 34,
-    baseSpeedPx: 86,
-    count: 3,
+    width: 154,
+    height: 36,
+    baseSpeedPx: 90,
+    count: 4,
     baseDivingCount: 1,
   },
 ];

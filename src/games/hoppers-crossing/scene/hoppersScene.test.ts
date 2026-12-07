@@ -94,7 +94,7 @@ describe("HoppersCrossingScene lifecycle, overlays & debug handle", () => {
     expect(debug.getActive()?.gameId).toBe("hoppers-crossing");
     expect(canvasStyle.cursor).toBe("none");
 
-    // Draw backdrop and frame mask entities cleanly
+    // Draw full-bleed backdrop entity cleanly (no side curtain mask panels)
     const drawRectangle = vi.fn();
     const fakeCtx = {
       save: vi.fn(),
@@ -105,9 +105,8 @@ describe("HoppersCrossingScene lifecycle, overlays & debug handle", () => {
       opacity: 1,
     } as unknown as ExcaliburGraphicsContext;
     const backdrop = scene.actors.find((a) => a.name === "hoppers-backdrop");
-    const frameMask = scene.actors.find((a) => a.name === "hoppers-frame-mask");
     expect(backdrop).toBeDefined();
-    expect(frameMask).toBeDefined();
+    expect(scene.actors.find((a) => a.name === "hoppers-frame-mask")).toBeUndefined();
     const backdropCanvas = backdrop?.graphics.current;
     expect(backdropCanvas).toBeInstanceOf(Canvas);
     if (backdropCanvas instanceof Canvas) {
@@ -120,8 +119,13 @@ describe("HoppersCrossingScene lifecycle, overlays & debug handle", () => {
     }
     backdrop?.graphics.onPreDraw?.(fakeCtx, 16);
     backdrop?.graphics.onPostDraw?.(fakeCtx, 16);
-    frameMask?.graphics.onPostDraw?.(fakeCtx, 16);
     expect(drawRectangle).toHaveBeenCalled();
+
+    // Minimal floating HUD: lives icons sit in the bottom-right, no side panel controls/scoring guide
+    const livesHud = scene.actors.find((a) => a.name === "hoppers-lives-hud");
+    expect(livesHud).toBeDefined();
+    expect(livesHud?.pos.x ?? 0).toBeGreaterThan(1000);
+    expect(livesHud?.pos.y ?? 0).toBeGreaterThan(660);
 
     // Pause guide canvases are lazily allocated only once the Pause overlay is opened
     const pauseControlsActor = scene.actors.find((a) => a.name === "pause-controls-card");

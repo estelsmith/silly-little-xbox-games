@@ -54,7 +54,7 @@ test.describe("Hopper's Crossing Visual Regression", () => {
       actions.setTurtleDiveState?.(5, 0, "surface");
       actions.setTurtleDiveState?.(5, 1, "warning");
       actions.setTurtleDiveState?.(2, 0, "submerged");
-      actions.setFrogState?.(7, 6, "up", false);
+      actions.setFrogState?.(10, 6, "up", false);
       actions.spawnFloatingText?.(640, 290, "+250 FLY!", "#fde047");
       dbg.invoke("stepFrame");
 
@@ -86,7 +86,7 @@ test.describe("Hopper's Crossing Visual Regression", () => {
       actions?.setBayState?.(0, "filled");
       actions?.setBayState?.(2, "croc");
       actions?.setCrocJawsOpen?.(true);
-      actions?.setFrogState?.(6, 6, "up", true);
+      actions?.setFrogState?.(9, 6, "up", true);
       actions?.setBanner?.("LEVEL 2 · GOLDEN BAYOU", "#facc15");
       dbg.invoke("stepFrame");
       dbg.setPanelOpen(true);

@@ -53,12 +53,10 @@ import { createLaneObjectEntity } from "./entities/laneObjectEntity.ts";
 import { CrossingParticleBatch } from "./entities/particleBatchEntity.ts";
 import { HoppersEntityPools } from "./scene/entityPools.ts";
 import {
-  createHomeBaysCanvas,
+  createHudPillCanvas,
   createLivesCanvas,
   createPauseControlsCanvas,
   createPauseTipsCanvas,
-  createQuickControlsCanvas,
-  createScoringGuideCanvas,
 } from "./scene/hudArt.ts";
 import { loadHoppersHighScore, saveHoppersHighScore } from "./state/highScore.ts";
 import { HoppersMatchState } from "./state/matchState.ts";
@@ -110,7 +108,7 @@ describe("Hopper's Crossing config, scaling & pure helpers", () => {
     expect(getNearestCol(getColCenterX(0))).toBe(0);
     expect(getNearestCol(getColCenterX(START_COL))).toBe(START_COL);
     expect(getNearestCol(BOARD_LEFT_X - 50)).toBe(0);
-    expect(getNearestCol(BOARD_RIGHT_X + 50)).toBe(14);
+    expect(getNearestCol(BOARD_RIGHT_X + 50)).toBe(20);
 
     expect(isRiverRow(ROW_RIVER_TOP)).toBe(true);
     expect(isRiverRow(ROW_MEDIAN)).toBe(false);
@@ -120,7 +118,7 @@ describe("Hopper's Crossing config, scaling & pure helpers", () => {
 
     expect(findMatchingHomeBay(getHomeBayCenterX(0))).toBe(0);
     expect(findMatchingHomeBay(getHomeBayCenterX(2) + 12)).toBe(2);
-    expect(findMatchingHomeBay(getHomeBayCenterX(0) + 75)).toBe(-1);
+    expect(findMatchingHomeBay(getHomeBayCenterX(0) + 90)).toBe(-1);
   });
 
   it("scales difficulty cleanly across levels and cycles biome themes", () => {
@@ -287,10 +285,9 @@ describe("Hopper's Crossing graphics, particles, and audio", () => {
         },
       },
     ) as unknown as CanvasRenderingContext2D;
-    createHomeBaysCanvas(() => 3).execute(fake2d);
+    createHudPillCanvas(200, 38).execute(fake2d);
     createLivesCanvas(() => 4).execute(fake2d);
-    createScoringGuideCanvas().execute(fake2d);
-    createQuickControlsCanvas().execute(fake2d);
+    createLivesCanvas(() => 0).execute(fake2d);
     createPauseControlsCanvas().execute(fake2d);
     createPauseTipsCanvas().execute(fake2d);
   });

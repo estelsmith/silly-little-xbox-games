@@ -1,13 +1,12 @@
 import {
   Actor,
   BaseAlign,
-  Canvas,
-  CollisionType,
   Color,
   Label,
   Rectangle,
   TextAlign,
   vec,
+  type Canvas,
   type Scene,
 } from "excalibur";
 import { createUiButton, createUiLabel, type UiButtonHandle } from "../../../shared/ui.ts";
@@ -15,31 +14,26 @@ import {
   CRITICAL_TIME_THRESHOLD_SEC,
   CROSSING_HEIGHT,
   CROSSING_WIDTH,
-  HOME_BAY_COUNT,
   LOW_TIME_THRESHOLD_SEC,
   getBiomeTheme,
 } from "../config.ts";
 import type { HoppersMatchState } from "../state/matchState.ts";
 import {
-  HUD_SIDE_PANEL_W,
+  LIVES_CANVAS_W,
   PAUSE_CARD_H,
   PAUSE_CARD_W,
-  createHomeBaysCanvas,
+  createHudPillCanvas,
   createLivesCanvas,
   createPauseControlsCanvas,
   createPauseTipsCanvas,
-  createQuickControlsCanvas,
-  createScoringGuideCanvas,
 } from "./hudArt.ts";
 
-const LEFT_PANEL_X = 132;
-const RIGHT_PANEL_X = CROSSING_WIDTH - 132;
+const TOP_HUD_Y = 30;
+const BOTTOM_HUD_Y = 691;
+const TIME_BAR_W = 168;
+const TIME_BAR_H = 14;
+const TIME_BAR_LEFT_X = 32;
 
-const TIME_BAR_W = 196;
-const TIME_BAR_H = 22;
-
-const COLOR_PANEL_BG = Color.fromRGB(13, 21, 38, 0.94);
-const COLOR_PANEL_BORDER = Color.fromHex("#334155");
 const COLOR_BAR_BG = Color.fromHex("#1e293b");
 const COLOR_TIME_HIGH = Color.fromHex("#22c55e");
 const COLOR_TIME_MID = Color.fromHex("#f59e0b");
@@ -47,7 +41,6 @@ const COLOR_TIME_LOW = Color.fromHex("#ef4444");
 const COLOR_SCORE = Color.fromHex("#fde047");
 const COLOR_MUTED = Color.fromHex("#94a3b8");
 const COLOR_SUBTEXT = Color.fromHex("#cbd5e1");
-const COLOR_ESCORT_ACTIVE = Color.fromHex("#f472b6");
 const COLOR_BANNER_BG = Color.fromRGB(10, 16, 30, 0.92);
 const COLOR_OVERLAY = Color.fromRGB(6, 10, 20, 0.85);
 const COLOR_BTN_PRIMARY = Color.fromHex("#15803d");
@@ -67,16 +60,10 @@ export interface HoppersHudCallbacks {
 
 export class HoppersHud {
   private readonly levelLabel: Label;
-  private readonly biomeLabel: Label;
   private readonly scoreLabel: Label;
-  private readonly bestScoreLabel: Label;
-  private readonly baysCountLabel: Label;
   private readonly livesGraphic: Canvas;
-  private readonly baysGraphic: Canvas;
-  private readonly escortLabel: Label;
 
   private readonly timeValueLabel: Label;
-  private readonly timeFillActor: Actor;
   private readonly timeFillRect: Rectangle;
 
   private readonly bannerBgActor: Actor;
@@ -87,9 +74,9 @@ export class HoppersHud {
   private readonly pauseControlsCard: Actor;
   private readonly pauseTipsCard: Actor;
   private readonly pauseActors: Actor[] = [];
-  private pauseGuideBuilt = false;
   private readonly pauseResumeBtn: UiButtonHandle;
   private readonly pauseLauncherBtn: UiButtonHandle;
+  private pauseGuideBuilt = false;
 
   private readonly gameOverActors: Actor[] = [];
   private readonly gameOverScoreLabel: Label;
@@ -104,13 +91,9 @@ export class HoppersHud {
 
   // Cached render state for zero-churn updates
   private renderedLives = 3;
-  private renderedBaysFilled = 0;
   private lastScore = -1;
-  private lastBestScore = -1;
   private lastLevel = -1;
   private lastLives = -1;
-  private lastBaysFilled = -1;
-  private lastCarryingLady: boolean | null = null;
   private lastTimeSecCeil = -1;
   private lastTimeBarW = -1;
   private lastTimeColorTier = -1;
@@ -124,206 +107,61 @@ export class HoppersHud {
     scene: Scene,
     private readonly callbacks: HoppersHudCallbacks,
   ) {
-    // --- Left Sidebar: Title / Level Card ---
-    this.addPanel(scene, LEFT_PANEL_X, 92, HUD_SIDE_PANEL_W, 136);
-    scene.add(
-      createUiLabel({
-        text: "HOPPER'S",
-        pos: vec(LEFT_PANEL_X, 46),
-        size: 23,
-        bold: true,
-        color: Color.fromHex("#4ade80"),
-        textAlign: TextAlign.Center,
-        baseAlign: BaseAlign.Middle,
-        z: 51,
-      }),
-    );
-    scene.add(
-      createUiLabel({
-        text: "CROSSING",
-        pos: vec(LEFT_PANEL_X, 72),
-        size: 21,
-        bold: true,
-        color: Color.White,
-        textAlign: TextAlign.Center,
-        baseAlign: BaseAlign.Middle,
-        z: 51,
-      }),
-    );
+    // --- Top-Left Minimal Level Badge ---
+    const levelPill = new Actor({ pos: vec(84, TOP_HUD_Y), z: 50 });
+    levelPill.graphics.use(createHudPillCanvas(132, 34));
+    scene.add(levelPill);
+
     this.levelLabel = createUiLabel({
       text: "LEVEL 1",
-      pos: vec(LEFT_PANEL_X, 110),
+      pos: vec(84, TOP_HUD_Y),
       size: 16,
-      bold: true,
-      color: COLOR_SCORE,
-      textAlign: TextAlign.Center,
-      baseAlign: BaseAlign.Middle,
-      z: 51,
-    });
-    scene.add(this.levelLabel);
-
-    this.biomeLabel = createUiLabel({
-      text: "SUNLIT MARSH",
-      pos: vec(LEFT_PANEL_X, 134),
-      size: 13,
       bold: true,
       color: Color.fromHex("#4ade80"),
       textAlign: TextAlign.Center,
       baseAlign: BaseAlign.Middle,
       z: 51,
     });
-    scene.add(this.biomeLabel);
+    scene.add(this.levelLabel);
 
-    // --- Left Sidebar: Score & Best Card ---
-    this.addPanel(scene, LEFT_PANEL_X, 266, HUD_SIDE_PANEL_W, 172);
+    // --- Top-Right Score Readout ---
+    const scorePill = new Actor({ pos: vec(CROSSING_WIDTH - 118, TOP_HUD_Y), z: 50 });
+    scorePill.graphics.use(createHudPillCanvas(200, 38));
+    scene.add(scorePill);
+
     scene.add(
       createUiLabel({
         text: "SCORE",
-        pos: vec(LEFT_PANEL_X, 200),
+        pos: vec(CROSSING_WIDTH - 202, TOP_HUD_Y),
         size: 13,
         bold: true,
         color: COLOR_MUTED,
-        textAlign: TextAlign.Center,
+        textAlign: TextAlign.Left,
         baseAlign: BaseAlign.Middle,
         z: 51,
       }),
     );
+
     this.scoreLabel = createUiLabel({
       text: "0",
-      pos: vec(LEFT_PANEL_X, 232),
-      size: 32,
+      pos: vec(CROSSING_WIDTH - 34, TOP_HUD_Y),
+      size: 24,
       bold: true,
       color: COLOR_SCORE,
-      textAlign: TextAlign.Center,
+      textAlign: TextAlign.Right,
       baseAlign: BaseAlign.Middle,
       z: 51,
     });
     scene.add(this.scoreLabel);
 
-    this.bestScoreLabel = createUiLabel({
-      text: "BEST  0",
-      pos: vec(LEFT_PANEL_X, 268),
-      size: 14,
-      bold: true,
-      color: COLOR_SUBTEXT,
-      textAlign: TextAlign.Center,
-      baseAlign: BaseAlign.Middle,
-      z: 51,
-    });
-    scene.add(this.bestScoreLabel);
-
-    this.baysCountLabel = createUiLabel({
-      text: "HOME BAYS  0 / 5",
-      pos: vec(LEFT_PANEL_X, 302),
-      size: 13,
-      bold: true,
-      color: COLOR_MUTED,
-      textAlign: TextAlign.Center,
-      baseAlign: BaseAlign.Middle,
-      z: 51,
-    });
-    scene.add(this.baysCountLabel);
-
-    this.baysGraphic = createHomeBaysCanvas(() => this.renderedBaysFilled);
-    const baysActor = new Actor({
-      pos: vec(LEFT_PANEL_X, 328),
-      z: 51,
-      collisionType: CollisionType.PreventCollision,
-    });
-    baysActor.graphics.use(this.baysGraphic);
-    scene.add(baysActor);
-
-    // --- Left Sidebar: Lives & Escort Status Card ---
-    this.addPanel(scene, LEFT_PANEL_X, 518, HUD_SIDE_PANEL_W, 290);
-    scene.add(
-      createUiLabel({
-        text: "FROGS REMAINING",
-        pos: vec(LEFT_PANEL_X, 412),
-        size: 13,
-        bold: true,
-        color: COLOR_MUTED,
-        textAlign: TextAlign.Center,
-        baseAlign: BaseAlign.Middle,
-        z: 51,
-      }),
-    );
-
-    this.livesGraphic = createLivesCanvas(() => this.renderedLives);
-    const livesActor = new Actor({
-      pos: vec(LEFT_PANEL_X, 456),
-      z: 51,
-      collisionType: CollisionType.PreventCollision,
-    });
-    livesActor.graphics.use(this.livesGraphic);
-    scene.add(livesActor);
-
-    scene.add(
-      createUiLabel({
-        text: "BONUS STATUS",
-        pos: vec(LEFT_PANEL_X, 524),
-        size: 13,
-        bold: true,
-        color: COLOR_MUTED,
-        textAlign: TextAlign.Center,
-        baseAlign: BaseAlign.Middle,
-        z: 51,
-      }),
-    );
-
-    this.escortLabel = createUiLabel({
-      text: "SOLO HOPPER",
-      pos: vec(LEFT_PANEL_X, 558),
-      size: 15,
-      bold: true,
-      color: COLOR_SUBTEXT,
-      textAlign: TextAlign.Center,
-      baseAlign: BaseAlign.Middle,
-      z: 51,
-    });
-    scene.add(this.escortLabel);
-
-    scene.add(
-      createUiLabel({
-        text: "1UP at 10,000 pts",
-        pos: vec(LEFT_PANEL_X, 608),
-        size: 13,
-        color: COLOR_MUTED,
-        textAlign: TextAlign.Center,
-        baseAlign: BaseAlign.Middle,
-        z: 51,
-      }),
-    );
-
-    // --- Right Sidebar: Countdown Timer Card ---
-    this.addPanel(scene, RIGHT_PANEL_X, 108, HUD_SIDE_PANEL_W, 168);
-    scene.add(
-      createUiLabel({
-        text: "COUNTDOWN TIME",
-        pos: vec(RIGHT_PANEL_X, 48),
-        size: 13,
-        bold: true,
-        color: COLOR_MUTED,
-        textAlign: TextAlign.Center,
-        baseAlign: BaseAlign.Middle,
-        z: 51,
-      }),
-    );
-    this.timeValueLabel = createUiLabel({
-      text: "30s",
-      pos: vec(RIGHT_PANEL_X, 92),
-      size: 38,
-      bold: true,
-      color: COLOR_TIME_HIGH,
-      textAlign: TextAlign.Center,
-      baseAlign: BaseAlign.Middle,
-      z: 51,
-    });
-    scene.add(this.timeValueLabel);
+    // --- Bottom-Left Countdown Bar + Seconds ---
+    const timePill = new Actor({ pos: vec(142, BOTTOM_HUD_Y), z: 50 });
+    timePill.graphics.use(createHudPillCanvas(248, 34));
+    scene.add(timePill);
 
     const timeBg = new Actor({
-      pos: vec(RIGHT_PANEL_X, 146),
+      pos: vec(TIME_BAR_LEFT_X + TIME_BAR_W / 2, BOTTOM_HUD_Y),
       z: 51,
-      collisionType: CollisionType.PreventCollision,
     });
     timeBg.graphics.use(
       new Rectangle({ width: TIME_BAR_W, height: TIME_BAR_H, color: COLOR_BAR_BG }),
@@ -335,39 +173,38 @@ export class HoppersHud {
       height: TIME_BAR_H,
       color: COLOR_TIME_HIGH,
     });
-    this.timeFillActor = new Actor({
-      pos: vec(RIGHT_PANEL_X - TIME_BAR_W / 2, 146),
+    const timeFillActor = new Actor({
+      pos: vec(TIME_BAR_LEFT_X, BOTTOM_HUD_Y),
       anchor: vec(0, 0.5),
       z: 52,
-      collisionType: CollisionType.PreventCollision,
     });
-    this.timeFillActor.graphics.use(this.timeFillRect);
-    scene.add(this.timeFillActor);
+    timeFillActor.graphics.use(this.timeFillRect);
+    scene.add(timeFillActor);
 
-    // --- Right Sidebar: Classic Scoring Guide Card ---
-    const scoringCard = new Actor({
-      pos: vec(RIGHT_PANEL_X, 344),
-      z: 50,
-      collisionType: CollisionType.PreventCollision,
+    this.timeValueLabel = createUiLabel({
+      text: "30s",
+      pos: vec(TIME_BAR_LEFT_X + TIME_BAR_W + 12, BOTTOM_HUD_Y),
+      size: 18,
+      bold: true,
+      color: COLOR_TIME_HIGH,
+      textAlign: TextAlign.Left,
+      baseAlign: BaseAlign.Middle,
+      z: 52,
     });
-    scoringCard.graphics.use(createScoringGuideCanvas());
-    scene.add(scoringCard);
+    scene.add(this.timeValueLabel);
 
-    // --- Right Sidebar: Compact Controls Hint Card ---
-    const quickControlsCard = new Actor({
-      pos: vec(RIGHT_PANEL_X, 580),
-      z: 50,
-      collisionType: CollisionType.PreventCollision,
+    // --- Bottom-Right Frogs Remaining Icons ---
+    this.livesGraphic = createLivesCanvas(() => this.renderedLives);
+    const livesActor = new Actor({
+      name: "hoppers-lives-hud",
+      pos: vec(CROSSING_WIDTH - 18 - LIVES_CANVAS_W / 2, BOTTOM_HUD_Y),
+      z: 51,
     });
-    quickControlsCard.graphics.use(createQuickControlsCanvas());
-    scene.add(quickControlsCard);
+    livesActor.graphics.use(this.livesGraphic);
+    scene.add(livesActor);
 
-    // --- Center Status Banner (sits cleanly over the top highway border without blocking river/bays) ---
-    this.bannerBgActor = new Actor({
-      pos: vec(CROSSING_WIDTH / 2, 414),
-      z: 53,
-      collisionType: CollisionType.PreventCollision,
-    });
+    // --- Center Status Banner (sits cleanly over top highway border without blocking river/bays) ---
+    this.bannerBgActor = new Actor({ pos: vec(CROSSING_WIDTH / 2, 414), z: 53 });
     this.bannerBgRect = new Rectangle({
       width: 400,
       height: 38,
@@ -393,7 +230,6 @@ export class HoppersHud {
     this.overlayBackdrop = new Actor({
       pos: vec(CROSSING_WIDTH / 2, CROSSING_HEIGHT / 2),
       z: 60,
-      collisionType: CollisionType.PreventCollision,
     });
     this.overlayBackdrop.graphics.use(
       new Rectangle({
@@ -404,7 +240,7 @@ export class HoppersHud {
     );
     scene.add(this.overlayBackdrop);
 
-    // --- Pause Overlay (Dual-panel Xbox + How To Play, canvases rasterized lazily on first pause) ---
+    // --- Pause Overlay (Dual-panel Xbox Controls + How To Play; canvases built lazily on first Pause) ---
     const cardY = 304;
     this.pauseControlsCard = new Actor({
       name: "pause-controls-card",
@@ -412,7 +248,6 @@ export class HoppersHud {
       width: PAUSE_CARD_W,
       height: PAUSE_CARD_H,
       z: 62,
-      collisionType: CollisionType.PreventCollision,
     });
     scene.add(this.pauseControlsCard);
     this.pauseActors.push(this.pauseControlsCard);
@@ -423,7 +258,6 @@ export class HoppersHud {
       width: PAUSE_CARD_W,
       height: PAUSE_CARD_H,
       z: 62,
-      collisionType: CollisionType.PreventCollision,
     });
     scene.add(this.pauseTipsCard);
     this.pauseActors.push(this.pauseTipsCard);
@@ -490,11 +324,7 @@ export class HoppersHud {
     scene.add(gameOverTitle);
     this.gameOverActors.push(gameOverTitle);
 
-    const statsCard = new Actor({
-      pos: vec(CROSSING_WIDTH / 2, 344),
-      z: 62,
-      collisionType: CollisionType.PreventCollision,
-    });
+    const statsCard = new Actor({ pos: vec(CROSSING_WIDTH / 2, 344), z: 62 });
     statsCard.graphics.use(
       new Rectangle({
         width: 560,
@@ -640,33 +470,19 @@ export class HoppersHud {
   }
 
   sync(state: HoppersMatchState): void {
-    // Level & Biome
+    // Level
     if (state.level !== this.lastLevel) {
       this.lastLevel = state.level;
       const theme = getBiomeTheme(state.level);
       this.levelLabel.text = `LEVEL ${String(state.level)}`;
-      this.biomeLabel.text = theme.name;
-      this.biomeLabel.font.color = Color.fromHex(theme.accentHex);
+      this.levelLabel.font.color = Color.fromHex(theme.accentHex);
     }
 
-    // Score & Best
+    // Score
     const score = Math.floor(state.score);
     if (score !== this.lastScore) {
       this.lastScore = score;
       this.scoreLabel.text = score.toLocaleString("en-US");
-    }
-    const best = Math.floor(state.bestScore);
-    if (best !== this.lastBestScore) {
-      this.lastBestScore = best;
-      this.bestScoreLabel.text = `BEST  ${best.toLocaleString("en-US")}`;
-    }
-
-    // Home Bays
-    if (state.baysFilledThisLevel !== this.lastBaysFilled) {
-      this.lastBaysFilled = state.baysFilledThisLevel;
-      this.renderedBaysFilled = state.baysFilledThisLevel;
-      this.baysCountLabel.text = `HOME BAYS  ${String(state.baysFilledThisLevel)} / ${String(HOME_BAY_COUNT)}`;
-      this.baysGraphic.flagDirty();
     }
 
     // Lives
@@ -676,25 +492,13 @@ export class HoppersHud {
       this.livesGraphic.flagDirty();
     }
 
-    // Lady Frog Escort Status
-    if (state.carryingLadyFrog !== this.lastCarryingLady) {
-      this.lastCarryingLady = state.carryingLadyFrog;
-      if (state.carryingLadyFrog) {
-        this.escortLabel.text = "ESCORTING LADY FROG!";
-        this.escortLabel.font.color = COLOR_ESCORT_ACTIVE;
-      } else {
-        this.escortLabel.text = "SOLO HOPPER";
-        this.escortLabel.font.color = COLOR_SUBTEXT;
-      }
-    }
-
     // Countdown Timer
     const secCeil = Math.max(0, Math.ceil(state.timeRemainingSec));
     const ratio =
       state.roundTimeLimitSec > 0
         ? Math.max(0, Math.min(1, state.timeRemainingSec / state.roundTimeLimitSec))
         : 0;
-    const barW = Math.round(TIME_BAR_W * ratio);
+    const barW = Math.max(1, Math.round(TIME_BAR_W * ratio));
     const colorTier =
       state.timeRemainingSec <= CRITICAL_TIME_THRESHOLD_SEC
         ? 0
@@ -708,12 +512,7 @@ export class HoppersHud {
     }
     if (barW !== this.lastTimeBarW) {
       this.lastTimeBarW = barW;
-      if (barW > 0) {
-        this.timeFillActor.graphics.isVisible = true;
-        this.timeFillRect.width = barW;
-      } else {
-        this.timeFillActor.graphics.isVisible = false;
-      }
+      this.timeFillRect.width = barW;
     }
     if (colorTier !== this.lastTimeColorTier) {
       this.lastTimeColorTier = colorTier;
@@ -748,6 +547,7 @@ export class HoppersHud {
     const showGameOver = state.isGameOver;
     if (showPause !== this.lastPauseVisible || showGameOver !== this.lastGameOverVisible) {
       if (showGameOver) {
+        const best = Math.floor(state.bestScore);
         this.gameOverScoreLabel.text = `SCORE  ${score.toLocaleString("en-US")}`;
         this.gameOverBestLabel.text = `BEST  ${best.toLocaleString("en-US")}`;
         const theme = getBiomeTheme(state.level);
@@ -758,36 +558,11 @@ export class HoppersHud {
     }
   }
 
-  private addPanel(scene: Scene, x: number, y: number, width: number, height: number): void {
-    const panel = new Actor({
-      pos: vec(x, y),
-      z: 50,
-      collisionType: CollisionType.PreventCollision,
-    });
-    panel.graphics.use(
-      new Rectangle({
-        width,
-        height,
-        color: COLOR_PANEL_BG,
-        strokeColor: COLOR_PANEL_BORDER,
-        lineWidth: 2,
-      }),
-    );
-    scene.add(panel);
-  }
-
-  private ensurePauseGuideBuilt(): void {
-    if (this.pauseGuideBuilt) {
-      return;
-    }
-    this.pauseGuideBuilt = true;
-    this.pauseControlsCard.graphics.use(createPauseControlsCanvas());
-    this.pauseTipsCard.graphics.use(createPauseTipsCanvas());
-  }
-
   private setOverlaysVisible(showPause: boolean, showGameOver: boolean): void {
-    if (showPause) {
-      this.ensurePauseGuideBuilt();
+    if (showPause && !this.pauseGuideBuilt) {
+      this.pauseGuideBuilt = true;
+      this.pauseControlsCard.graphics.use(createPauseControlsCanvas());
+      this.pauseTipsCard.graphics.use(createPauseTipsCanvas());
     }
     this.lastPauseVisible = showPause;
     this.lastGameOverVisible = showGameOver;

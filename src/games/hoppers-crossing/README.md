@@ -17,7 +17,7 @@ A classic 1981 Frogger–inspired arcade action crossing game built for full-scr
 
 ## Core Loop & Mechanics
 
-1. **Snappy Grid Hopping**: Move one tile at a time on a `15 × 13` grid with a responsive one-step input buffer and 3D leap arc.
+1. **Snappy Grid Hopping**: Move one tile at a time on a full-screen `21 × 13` widescreen grid with a responsive one-step input buffer and 3D leap arc.
 2. **Five-Lane Highway**: Dodge yellow cabs, bulldozers, teal coupes, blazing crimson race cars, and heavy semi-trucks moving in alternating directions and speeds.
 3. **Safe Median**: A hazard-free stone riverwalk separating highway traffic from the rushing river so you can time your jumps.
 4. **Hazardous River**: Ride moving logs and diving turtle groups across five river rows. Diving turtles flash with white ripples before submerging underwater—staying on a submerged turtle, falling into water, or drifting off the screen edge costs a life.
