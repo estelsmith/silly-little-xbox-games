@@ -109,15 +109,39 @@ export class HighwayInterceptorScene extends Scene {
 
     this.hud = new HighwayHud(this, {
       onResume: () => {
+        this.context.uiSounds?.playConfirm();
         this.setPaused(false);
       },
       onRestart: () => {
+        this.context.uiSounds?.playConfirm();
         this.resetMatch();
         this.syncAudioPlayback();
       },
       onReturnToLauncher: () => {
-        this.context.uiSounds?.playBack();
         this.context.returnToLauncher();
+      },
+      onHoverPauseButton: (idx) => {
+        if (
+          this.state.isPaused &&
+          !this.state.isGameOver &&
+          this.hud &&
+          (idx === 0 || idx === 1) &&
+          idx !== this.hud.getPauseFocusIndex()
+        ) {
+          this.hud.setPauseFocus(idx);
+          this.context.uiSounds?.playMove();
+        }
+      },
+      onHoverGameOverButton: (idx) => {
+        if (
+          this.state.isGameOver &&
+          this.hud &&
+          (idx === 0 || idx === 1) &&
+          idx !== this.hud.getGameOverFocusIndex()
+        ) {
+          this.hud.setGameOverFocus(idx);
+          this.context.uiSounds?.playMove();
+        }
       },
     });
   }
@@ -203,6 +227,9 @@ export class HighwayInterceptorScene extends Scene {
     }
 
     if (input.justPressed("pause")) {
+      if (this.state.isPaused) {
+        this.context.uiSounds?.playBack();
+      }
       this.setPaused(!this.state.isPaused);
       this.syncMotionFreeze();
       this.hud?.sync(this.state);
@@ -328,7 +355,6 @@ export class HighwayInterceptorScene extends Scene {
         this.context.uiSounds?.playConfirm();
         this.setPaused(false);
       } else {
-        this.context.uiSounds?.playBack();
         this.context.returnToLauncher();
       }
     }
@@ -342,8 +368,7 @@ export class HighwayInterceptorScene extends Scene {
     if (input.justPressed("left") || input.justPressed("right")) {
       hud.setGameOverFocus(hud.getGameOverFocusIndex() === 0 ? 1 : 0);
       this.context.uiSounds?.playMove();
-    } else if (input.justPressed("cancel")) {
-      this.context.uiSounds?.playBack();
+    } else if (input.justPressed("cancel") || input.justPressed("pause")) {
       this.context.returnToLauncher();
     } else if (input.justPressed("confirm")) {
       if (hud.getGameOverFocusIndex() === 0) {
@@ -351,7 +376,6 @@ export class HighwayInterceptorScene extends Scene {
         this.resetMatch();
         this.syncAudioPlayback();
       } else {
-        this.context.uiSounds?.playBack();
         this.context.returnToLauncher();
       }
     }

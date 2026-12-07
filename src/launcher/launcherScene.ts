@@ -152,12 +152,7 @@ function createStatusPillGraphic(gamepadConnected: boolean): Canvas {
   });
 }
 
-function createCardGraphic(
-  game: GameModule,
-  index: number,
-  layout: CardLayout,
-  selected: boolean,
-): Canvas {
+function createCardGraphic(game: GameModule, layout: CardLayout, selected: boolean): Canvas {
   const canvasW = layout.width + CARD_GLOW_PAD * 2;
   const canvasH = layout.height + CARD_GLOW_PAD * 2;
 
@@ -253,48 +248,37 @@ function createCardGraphic(
       }
       ctx.restore();
 
-      // Bottom card footer strip (slot index + live Play CTA on focused card)
-      if (!layout.compact) {
+      // Bottom card footer strip (live Play CTA on focused card)
+      if (!layout.compact && selected) {
         const footerTopY = y + h - 46;
-        ctx.fillStyle = selected ? "rgba(46, 194, 79, 0.24)" : "rgba(37, 49, 69, 0.55)";
+        ctx.fillStyle = "rgba(46, 194, 79, 0.24)";
         ctx.fillRect(x + 20, footerTopY, w - 40, 1);
 
         const stripMidY = footerTopY + 23;
-        const slotNumber = String(index + 1).padStart(2, "0");
+        const pillW = 104;
+        const pillH = 28;
+        const pillX = x + w - 20 - pillW;
+        const pillY = stripMidY - pillH / 2;
+
+        traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 14);
+        const pillGrad = ctx.createLinearGradient(pillX, pillY, pillX, pillY + pillH);
+        pillGrad.addColorStop(0, "#1c982c");
+        pillGrad.addColorStop(1, XBOX_THEME.greenDark);
+        ctx.fillStyle = pillGrad;
+        ctx.fill();
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = XBOX_THEME.greenBright;
+        ctx.stroke();
+
+        drawXboxFaceButton(ctx, pillX + 18, stripMidY, 9.5, "A", XBOX_THEME.buttonA);
+
         ctx.save();
-        ctx.font = `700 13px ${UI_FONT_FAMILY}`;
-        ctx.fillStyle = selected ? XBOX_THEME.green : "#607089";
+        ctx.font = `800 13px ${UI_FONT_FAMILY}`;
+        ctx.fillStyle = XBOX_THEME.text;
         ctx.textAlign = "left";
         ctx.textBaseline = "middle";
-        drawTrackedText(ctx, `ARCADE ${slotNumber}`, x + 20, stripMidY, 1.4);
+        drawTrackedText(ctx, "PLAY", pillX + 35, stripMidY + 0.5, 1.4);
         ctx.restore();
-
-        if (selected) {
-          const pillW = 104;
-          const pillH = 28;
-          const pillX = x + w - 20 - pillW;
-          const pillY = stripMidY - pillH / 2;
-
-          traceRoundedRect(ctx, pillX, pillY, pillW, pillH, 14);
-          const pillGrad = ctx.createLinearGradient(pillX, pillY, pillX, pillY + pillH);
-          pillGrad.addColorStop(0, "#1c982c");
-          pillGrad.addColorStop(1, XBOX_THEME.greenDark);
-          ctx.fillStyle = pillGrad;
-          ctx.fill();
-          ctx.lineWidth = 1.5;
-          ctx.strokeStyle = XBOX_THEME.greenBright;
-          ctx.stroke();
-
-          drawXboxFaceButton(ctx, pillX + 18, stripMidY, 9.5, "A", XBOX_THEME.buttonA);
-
-          ctx.save();
-          ctx.font = `800 13px ${UI_FONT_FAMILY}`;
-          ctx.fillStyle = XBOX_THEME.text;
-          ctx.textAlign = "left";
-          ctx.textBaseline = "middle";
-          drawTrackedText(ctx, "PLAY", pillX + 35, stripMidY + 0.5, 1.4);
-          ctx.restore();
-        }
       }
 
       // Outer border stroke
@@ -506,8 +490,8 @@ export class LauncherScene extends Scene {
     y: number,
     layout: CardLayout,
   ): CardVisual {
-    const normalGraphic = createCardGraphic(game, index, layout, false);
-    const selectedGraphic = createCardGraphic(game, index, layout, true);
+    const normalGraphic = createCardGraphic(game, layout, false);
+    const selectedGraphic = createCardGraphic(game, layout, true);
 
     const card = new Actor({
       pos: vec(x, y),

@@ -63,38 +63,60 @@ const GADGET_COLORS: Readonly<Record<GadgetKind, Color>> = {
   roof_rockets: Color.fromHex(GADGET_SPECS.roof_rockets.accentHex),
 };
 
-const BOTTOM_HINT_TOKENS: readonly InlineHintToken[] = [
-  { glyph: "LS" },
-  " Steer   ",
-  { glyph: "RT" },
-  " Gas   ",
-  { glyph: "LT" },
-  " Brake   ",
-  { glyph: "RB" },
-  " Guns   ",
-  { glyph: "A" },
-  " Heavy Gadget   ",
-  { glyph: "MENU" },
-  " Pause",
-];
+const PAUSE_GUIDE_BG_HEX = "rgba(15, 23, 42, 0.94)";
+const PAUSE_GUIDE_BORDER_HEX = "#475569";
+const PAUSE_GUIDE_BODY_HEX = "#cbd5e1";
 
 const PAUSE_CONTROL_ROWS: readonly {
   readonly action: string;
-  readonly xbox: readonly InlineHintToken[];
-  readonly kb: string;
+  readonly tokens: readonly InlineHintToken[];
 }[] = [
-  { action: "Steer Left / Right", xbox: [{ glyph: "LS" }], kb: "A / D  or  Left / Right" },
-  { action: "Accelerate", xbox: [{ glyph: "RT" }], kb: "W  or  Up" },
-  { action: "Brake", xbox: [{ glyph: "LT" }], kb: "S  or  Down" },
-  { action: "Forward Machine Guns", xbox: [{ glyph: "RB" }], kb: "Left Click" },
-  { action: "Deploy Heavy Gadget", xbox: [{ glyph: "A" }], kb: "Right Click" },
-  { action: "Pause / Guide", xbox: [{ glyph: "MENU" }], kb: "Esc" },
+  { action: "Steer Left / Right", tokens: [{ glyph: "LS" }] },
+  { action: "Accelerate", tokens: [{ glyph: "RT" }] },
+  { action: "Brake", tokens: [{ glyph: "LT" }] },
+  { action: "Machine Guns", tokens: [{ glyph: "RB" }] },
+  { action: "Heavy Gadget", tokens: [{ glyph: "A" }] },
+  { action: "Pause / Resume", tokens: [{ glyph: "MENU" }] },
+];
+
+const PAUSE_GUIDE_TIPS: readonly {
+  readonly title: string;
+  readonly colorHex: string;
+  readonly line1: readonly InlineHintToken[];
+  readonly line2: readonly InlineHintToken[];
+}[] = [
+  {
+    title: "RAMMING & MACHINE GUNS",
+    colorHex: "#fde047",
+    line1: ["Shove rivals off the road for instant fiery crashes."],
+    line2: ["Hold ", { glyph: "RB" }, " to shred lighter pursuit cars ahead."],
+  },
+  {
+    title: "WEAPONS VAN DOCKING",
+    colorHex: "#4ade80",
+    line1: ["Pull into the moving van's glowing green rear ramp"],
+    line2: ["to repair hull armor and equip heavy gadgets."],
+  },
+  {
+    title: "HEAVY GADGETS & SLINGSHOT",
+    colorHex: "#c084fc",
+    line1: ["Press ", { glyph: "A" }, " for Smoke Screen, Oil Slick, or Rockets."],
+    line2: ["Surge ahead with ", { glyph: "RT" }, " to drop smoke & oil on tails."],
+  },
+  {
+    title: "CIVILIANS & COMBO STREAK",
+    colorHex: "#fb923c",
+    line1: ["Dodge pastel civilians & oil slicks to protect your"],
+    line2: ["multiplier (up to 8×) across four coastal sectors."],
+  },
 ];
 
 export interface HighwayHudCallbacks {
   readonly onResume: () => void;
   readonly onRestart: () => void;
   readonly onReturnToLauncher: () => void;
+  readonly onHoverPauseButton?: (index: number) => void;
+  readonly onHoverGameOverButton?: (index: number) => void;
 }
 
 export class HighwayHud {
@@ -327,7 +349,7 @@ export class HighwayHud {
     // --- Status Banner (Weapons Van approach / Rearm / Sector transition) ---
     this.bannerBgActor = new Actor({ pos: vec(HIGHWAY_WIDTH / 2, 162), z: 53 });
     this.bannerBgRect = new Rectangle({
-      width: 520,
+      width: 390,
       height: 36,
       color: COLOR_BANNER_BG,
       strokeColor: Color.fromHex("#4ade80"),
@@ -420,31 +442,6 @@ export class HighwayHud {
     });
     scene.add(this.bestScoreLabel);
 
-    // --- Bottom Xbox Controls Strip (cached once, zero per-frame draw cost) ---
-    const bottomStrip = new Actor({ pos: vec(HIGHWAY_WIDTH / 2, HIGHWAY_HEIGHT - 22), z: 50 });
-    bottomStrip.graphics.use(
-      createCrispCanvas({
-        width: 780,
-        height: 36,
-        draw: (ctx) => {
-          ctx.fillStyle = "rgba(10, 16, 30, 0.84)";
-          traceRoundedRect(ctx, 2, 2, 776, 32, 16);
-          ctx.fill();
-          ctx.strokeStyle = "rgba(71, 85, 105, 0.7)";
-          ctx.lineWidth = 1.5;
-          ctx.stroke();
-          drawInlineHintLine(ctx, BOTTOM_HINT_TOKENS, 390, 18, {
-            fontSize: 13,
-            bold: true,
-            color: "#e2e8f0",
-            align: "center",
-            glyphHeight: 19,
-          });
-        },
-      }),
-    );
-    scene.add(bottomStrip);
-
     // --- Shared Dim Backdrop for Pause & Game Over ---
     this.overlayBackdrop = new Actor({
       pos: vec(HIGHWAY_WIDTH / 2, HIGHWAY_HEIGHT / 2),
@@ -459,88 +456,141 @@ export class HighwayHud {
     );
     scene.add(this.overlayBackdrop);
 
-    // --- Pause Overlay ---
-    const pauseTitle = createUiLabel({
-      text: "PAUSED",
-      pos: vec(HIGHWAY_WIDTH / 2, 118),
-      size: 56,
-      bold: true,
-      color: Color.White,
-      textAlign: TextAlign.Center,
-      baseAlign: BaseAlign.Middle,
+    // --- Pause Overlay (Dual-panel layout mirroring Riff & Reload) ---
+    const cardWidth = 516;
+    const cardHeight = 388;
+    const cardY = 304;
+    const drawCardFrame = (ctx: CanvasRenderingContext2D): void => {
+      traceRoundedRect(ctx, 1.5, 1.5, cardWidth - 3, cardHeight - 3, 10);
+      ctx.fillStyle = PAUSE_GUIDE_BG_HEX;
+      ctx.fill();
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = PAUSE_GUIDE_BORDER_HEX;
+      ctx.stroke();
+    };
+
+    // Left Card: Xbox Controller Reference with faint dotted leader lines
+    const controlsCard = new Actor({
+      name: "pause-controls-card",
+      pos: vec(356, cardY),
+      width: cardWidth,
+      height: cardHeight,
       z: 62,
     });
-    scene.add(pauseTitle);
-    this.pauseActors.push(pauseTitle);
-
-    const pauseGuideCard = new Actor({ pos: vec(HIGHWAY_WIDTH / 2, 344), z: 62 });
-    pauseGuideCard.graphics.use(
+    controlsCard.graphics.use(
       createCrispCanvas({
-        width: 760,
-        height: 336,
-        draw: (ctx) => {
-          ctx.fillStyle = "rgba(15, 23, 42, 0.95)";
-          traceRoundedRect(ctx, 2, 2, 756, 332, 14);
-          ctx.fill();
-          ctx.strokeStyle = "#475569";
-          ctx.lineWidth = 2;
-          ctx.stroke();
+        width: cardWidth,
+        height: cardHeight,
+        cache: true,
+        draw: (ctx: CanvasRenderingContext2D) => {
+          drawCardFrame(ctx);
 
-          ctx.fillStyle = "#38bdf8";
-          ctx.font = `800 18px ${UI_FONT_FAMILY}`;
-          ctx.textAlign = "left";
+          ctx.font = `700 20px ${UI_FONT_FAMILY}`;
+          ctx.fillStyle = "#fde047";
+          ctx.textAlign = "center";
           ctx.textBaseline = "middle";
-          ctx.fillText("CONTROLS & INTERCEPTOR INTEL", 28, 34);
+          ctx.fillText("CONTROLS", cardWidth / 2, 30);
 
-          ctx.fillStyle = "#94a3b8";
-          ctx.font = `700 13px ${UI_FONT_FAMILY}`;
-          ctx.fillText("ACTION", 28, 68);
-          ctx.fillText("XBOX", 295, 68);
-          ctx.fillText("KEYBOARD / MOUSE", 460, 68);
+          for (let i = 0; i < PAUSE_CONTROL_ROWS.length; i += 1) {
+            const row = PAUSE_CONTROL_ROWS[i];
+            if (!row) continue;
+            const rowY = 86 + i * 48;
 
-          let rowY = 100;
-          for (const row of PAUSE_CONTROL_ROWS) {
-            ctx.fillStyle = "rgba(30, 41, 59, 0.55)";
-            traceRoundedRect(ctx, 22, rowY - 14, 716, 28, 6);
-            ctx.fill();
-
-            ctx.fillStyle = "#f8fafc";
-            ctx.font = `600 15px ${UI_FONT_FAMILY}`;
+            ctx.font = `700 16px ${UI_FONT_FAMILY}`;
+            ctx.fillStyle = PAUSE_GUIDE_BODY_HEX;
             ctx.textAlign = "left";
-            ctx.fillText(row.action, 32, rowY);
+            ctx.textBaseline = "middle";
+            ctx.fillText(row.action, 28, rowY);
+            const actionWidth = ctx.measureText(row.action).width;
 
-            drawInlineHintLine(ctx, row.xbox, 305, rowY, {
-              fontSize: 14,
+            const iconsWidth = drawInlineHintLine(ctx, row.tokens, cardWidth - 28, rowY, {
+              fontSize: 15,
               bold: true,
-              color: "#e2e8f0",
-              align: "left",
-              glyphHeight: 20,
+              color: "#94a3b8",
+              align: "right",
+              glyphHeight: 23,
             });
 
-            ctx.fillStyle = "#cbd5e1";
-            ctx.font = `500 14px ${UI_FONT_FAMILY}`;
-            ctx.fillText(row.kb, 460, rowY);
-            rowY += 32;
+            // Faint vertically-aligned dotted leader line connecting action label to Xbox button icon
+            const dotGrid = 8;
+            const dotStartX = Math.ceil((28 + actionWidth + 14) / dotGrid) * dotGrid;
+            const dotEndX = Math.floor((cardWidth - 28 - iconsWidth - 14) / dotGrid) * dotGrid;
+            if (dotEndX > dotStartX) {
+              ctx.save();
+              ctx.strokeStyle = "rgba(148, 163, 184, 0.24)";
+              ctx.lineWidth = 1.6;
+              ctx.lineCap = "round";
+              ctx.setLineDash([1, 7]);
+              ctx.beginPath();
+              ctx.moveTo(dotStartX, rowY + 1);
+              ctx.lineTo(dotEndX, rowY + 1);
+              ctx.stroke();
+              ctx.restore();
+            }
           }
-
-          ctx.fillStyle = "#4ade80";
-          ctx.font = `700 13px ${UI_FONT_FAMILY}`;
-          ctx.fillText(
-            "TIP: Ram rivals off-road, dodge civilians & oil, and dock the Weapons Van for Smoke, Oil & Rockets!",
-            28,
-            306,
-          );
         },
       }),
     );
-    scene.add(pauseGuideCard);
-    this.pauseActors.push(pauseGuideCard);
+    scene.add(controlsCard);
+    this.pauseActors.push(controlsCard);
+
+    // Right Card: How To Play / Gameplay Instructions
+    const tipsCard = new Actor({
+      name: "pause-tips-card",
+      pos: vec(924, cardY),
+      width: cardWidth,
+      height: cardHeight,
+      z: 62,
+    });
+    tipsCard.graphics.use(
+      createCrispCanvas({
+        width: cardWidth,
+        height: cardHeight,
+        cache: true,
+        draw: (ctx: CanvasRenderingContext2D) => {
+          drawCardFrame(ctx);
+
+          ctx.font = `700 20px ${UI_FONT_FAMILY}`;
+          ctx.fillStyle = "#38bdf8";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText("HOW TO PLAY", cardWidth / 2, 30);
+
+          for (let i = 0; i < PAUSE_GUIDE_TIPS.length; i += 1) {
+            const tip = PAUSE_GUIDE_TIPS[i];
+            if (!tip) continue;
+            const baseY = 72 + i * 84;
+
+            ctx.font = `700 15px ${UI_FONT_FAMILY}`;
+            ctx.fillStyle = tip.colorHex;
+            ctx.textAlign = "left";
+            ctx.textBaseline = "middle";
+            ctx.fillText(tip.title, 28, baseY);
+
+            drawInlineHintLine(ctx, tip.line1, 28, baseY + 24, {
+              fontSize: 14,
+              color: PAUSE_GUIDE_BODY_HEX,
+              align: "left",
+              glyphHeight: 19,
+            });
+            drawInlineHintLine(ctx, tip.line2, 28, baseY + 47, {
+              fontSize: 14,
+              color: PAUSE_GUIDE_BODY_HEX,
+              align: "left",
+              glyphHeight: 19,
+            });
+          }
+        },
+      }),
+    );
+    scene.add(tipsCard);
+    this.pauseActors.push(tipsCard);
 
     this.pauseResumeBtn = createUiButton({
-      text: "Resume Pursuit",
-      pos: vec(HIGHWAY_WIDTH / 2 - 150, 578),
-      width: 260,
-      height: 58,
+      text: "Resume",
+      pos: vec(HIGHWAY_WIDTH / 2 - 140, 582),
+      width: 240,
+      height: 56,
       color: COLOR_BTN_PRIMARY,
       selectedColor: COLOR_BTN_PRIMARY_FOCUSED,
       strokeColor: COLOR_BTN_PRIMARY_STROKE,
@@ -548,7 +598,11 @@ export class HighwayHud {
       z: 63,
       isEnabled: () => this.lastPauseVisible === true,
       onHover: () => {
-        this.setPauseFocus(0);
+        if (this.callbacks.onHoverPauseButton) {
+          this.callbacks.onHoverPauseButton(0);
+        } else {
+          this.setPauseFocus(0);
+        }
       },
       onClick: () => {
         this.callbacks.onResume();
@@ -557,10 +611,10 @@ export class HighwayHud {
     scene.add(this.pauseResumeBtn.actor);
 
     this.pauseLauncherBtn = createUiButton({
-      text: "Return to Launcher",
-      pos: vec(HIGHWAY_WIDTH / 2 + 150, 578),
-      width: 260,
-      height: 58,
+      text: "Launcher",
+      pos: vec(HIGHWAY_WIDTH / 2 + 140, 582),
+      width: 240,
+      height: 56,
       color: COLOR_BTN_SECONDARY,
       selectedColor: COLOR_BTN_SECONDARY_FOCUSED,
       strokeColor: COLOR_BTN_SECONDARY_STROKE,
@@ -568,7 +622,11 @@ export class HighwayHud {
       z: 63,
       isEnabled: () => this.lastPauseVisible === true,
       onHover: () => {
-        this.setPauseFocus(1);
+        if (this.callbacks.onHoverPauseButton) {
+          this.callbacks.onHoverPauseButton(1);
+        } else {
+          this.setPauseFocus(1);
+        }
       },
       onClick: () => {
         this.callbacks.onReturnToLauncher();
@@ -667,7 +725,11 @@ export class HighwayHud {
       z: 63,
       isEnabled: () => this.lastGameOverVisible === true,
       onHover: () => {
-        this.setGameOverFocus(0);
+        if (this.callbacks.onHoverGameOverButton) {
+          this.callbacks.onHoverGameOverButton(0);
+        } else {
+          this.setGameOverFocus(0);
+        }
       },
       onClick: () => {
         this.callbacks.onRestart();
@@ -687,7 +749,11 @@ export class HighwayHud {
       z: 63,
       isEnabled: () => this.lastGameOverVisible === true,
       onHover: () => {
-        this.setGameOverFocus(1);
+        if (this.callbacks.onHoverGameOverButton) {
+          this.callbacks.onHoverGameOverButton(1);
+        } else {
+          this.setGameOverFocus(1);
+        }
       },
       onClick: () => {
         this.callbacks.onReturnToLauncher();

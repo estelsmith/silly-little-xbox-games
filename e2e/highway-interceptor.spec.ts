@@ -9,7 +9,7 @@ import {
   waitForScene,
 } from "./helpers.ts";
 
-const PAUSE_LAUNCHER_BUTTON = { x: 790, y: 578 };
+const PAUSE_LAUNCHER_BUTTON = { x: 780, y: 582 };
 
 test.describe("Highway Interceptor Visual Regression", () => {
   test("renders coastal pursuit gameplay, Weapons Van & heavy gadgets, Debug Panel, Pause, and Game Over", async ({
@@ -48,7 +48,7 @@ test.describe("Highway Interceptor Visual Regression", () => {
       actions.setPlayerPos?.(562.5, 515);
       actions.setGadget?.("roof_rockets");
       actions.setCombo?.(6);
-      actions.setStatusBanner?.("WEAPONS VAN APPROACHING — DOCK REAR RAMP", "#4ade80");
+      actions.setStatusBanner?.("WEAPONS VAN APPROACHING", "#4ade80");
 
       actions.spawnVan?.("oil_slick", 717.5, 250);
       actions.spawnEnemy?.("switcher", 407.5, 455);

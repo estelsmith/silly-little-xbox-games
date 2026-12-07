@@ -126,7 +126,7 @@ export class TrafficSpawnSystem extends System {
       this.state.vanLaneIndex = Math.random() < 0.5 ? 1 : 2;
       this.state.vanApproachTimerSec = VAN_ANNOUNCEMENT_SEC;
       this.vanPendingSpawn = true;
-      this.state.showBanner("WEAPONS VAN APPROACHING — DOCK REAR RAMP", "#4ade80", 2.8);
+      this.state.showBanner("WEAPONS VAN APPROACHING", "#4ade80", 2.8);
       this.audio.playVanAlert();
     } else if (!vanLive && this.vanPendingSpawn) {
       this.state.vanApproachTimerSec = Math.max(0, this.state.vanApproachTimerSec - dtSec);

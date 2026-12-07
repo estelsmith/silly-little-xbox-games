@@ -340,6 +340,49 @@ describe("LauncherScene navigation & selection", () => {
     expect(goToScene).toHaveBeenCalledWith("game-beta");
   });
 
+  it("renders launcher game cards without numbered ARCADE slot labels", () => {
+    const input = createControllableInput({ gamepadConnected: false });
+    const sounds = new UiSoundPlayer(() => null);
+    const previewImages = new Map<string, ImageSource>(
+      testGames.map((game) => [
+        game.id,
+        {
+          isLoaded: true,
+          toSprite: () => new Rectangle({ width: 320, height: 180 }),
+        } as unknown as ImageSource,
+      ]),
+    );
+    const launcher = new LauncherScene(testGames, input.reader, previewImages, sounds);
+    const { engine } = createFakeEngine();
+    launcher.onInitialize(engine);
+    launcher.onActivate();
+
+    const drawnText: string[] = [];
+    const baseCtx = createMockContext2D();
+    const recordingCtx = new Proxy(baseCtx as unknown as Record<string, unknown>, {
+      get(target, prop) {
+        if (prop === "fillText") {
+          return (text: string) => {
+            drawnText.push(text);
+          };
+        }
+        return target[prop as string];
+      },
+    }) as unknown as CanvasRenderingContext2D;
+
+    for (const actor of launcher.actors) {
+      const graphic = actor.graphics.current;
+      if (graphic instanceof Canvas) {
+        graphic.execute(recordingCtx);
+      }
+    }
+
+    const joined = drawnText.join("");
+    expect(joined).toContain("Alpha");
+    expect(joined).toContain("Beta");
+    expect(joined).not.toMatch(/ARCADE\s*0?\d/i);
+  });
+
   it("formats web and UWP build stamps and updates the launcher watermark when host-info arrives", () => {
     expect(formatBuildTimestamp("2026-12-06T11:33:00Z", true)).toBe("2026-12-06 11:33am");
     expect(formatBuildTimestamp("2026-12-06T00:05:00Z", true)).toBe("2026-12-06 12:05am");

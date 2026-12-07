@@ -102,6 +102,9 @@ describe("HighwayInterceptorScene lifecycle, overlays & debug bridge", () => {
     expect(h.debug.getActive()?.gameId).toBe("highway-interceptor");
     expect(h.canvasStyle.cursor).toBe("none");
     expect(h.debug.getState()?.hp).toBe(100);
+    // Gameplay HUD omits any bottom controls instruction strip (controls live on the Pause screen)
+    const bottomHudActor = h.scene.actors.find((actor) => actor.z === 50 && actor.pos.y > 650);
+    expect(bottomHudActor).toBeUndefined();
 
     // Press Escape (sets both pause & cancel on the same frame) -> pauses cleanly without immediately unpausing
     h.setJustPressed({ pause: true, cancel: true });
@@ -160,6 +163,83 @@ describe("HighwayInterceptorScene lifecycle, overlays & debug bridge", () => {
     h.scene.onDeactivate();
     expect(h.debug.getActive()).toBeNull();
     expect(h.canvasStyle.cursor).toBe("default");
+  });
+
+  it("plays UI move, confirm, and back sounds consistently across pause and game-over pointer/keyboard interactions", () => {
+    const h = createTestHarness();
+    h.scene.onInitialize(h.fakeEngine);
+    h.scene.onActivate();
+
+    const findButtonByLabel = (text: string) =>
+      h.scene.actors.find((actor) =>
+        actor.children.some((child) => "text" in child && child.text === text),
+      );
+
+    const resumeBtn = findButtonByLabel("Resume");
+    const launcherBtn = findButtonByLabel("Launcher");
+    const playAgainBtn = findButtonByLabel("Play Again");
+    const gameOverLauncherBtn = findButtonByLabel("Return to Launcher");
+    expect(resumeBtn).toBeDefined();
+    expect(launcherBtn).toBeDefined();
+    expect(playAgainBtn).toBeDefined();
+    expect(gameOverLauncherBtn).toBeDefined();
+
+    // Open Pause (focus starts on Resume = 0)
+    h.setJustPressed({ pause: true });
+    h.scene.onPreUpdate();
+    expect(h.debug.getState()?.isPaused).toBe(true);
+
+    // Hovering already-focused Resume does not play a duplicate move sound
+    resumeBtn?.emit("pointerenter", {} as never);
+    expect(h.uiSounds.playMove).not.toHaveBeenCalled();
+
+    // Hovering Launcher switches focus and plays move sound once
+    launcherBtn?.emit("pointerenter", {} as never);
+    expect(h.uiSounds.playMove).toHaveBeenCalledTimes(1);
+    launcherBtn?.emit("pointerenter", {} as never);
+    expect(h.uiSounds.playMove).toHaveBeenCalledTimes(1);
+
+    // Hovering back to Resume plays move sound again
+    resumeBtn?.emit("pointerenter", {} as never);
+    expect(h.uiSounds.playMove).toHaveBeenCalledTimes(2);
+
+    // Clicking Resume plays confirm sound and unpauses
+    resumeBtn?.emit("pointerdown", {} as never);
+    resumeBtn?.emit("pointerup", {} as never);
+    expect(h.uiSounds.playConfirm).toHaveBeenCalledTimes(1);
+    expect(h.debug.getState()?.isPaused).toBe(false);
+
+    // Pause and press Pause again -> plays back sound and unpauses
+    h.setJustPressed({ pause: true });
+    h.scene.onPreUpdate();
+    expect(h.uiSounds.playBack).not.toHaveBeenCalled();
+    h.setJustPressed({ pause: true });
+    h.scene.onPreUpdate();
+    expect(h.uiSounds.playBack).toHaveBeenCalledTimes(1);
+    expect(h.debug.getState()?.isPaused).toBe(false);
+
+    // Clicking Launcher delegates directly to returnToLauncher without double-playing playBack
+    h.setJustPressed({ pause: true });
+    h.scene.onPreUpdate();
+    launcherBtn?.emit("pointerdown", {} as never);
+    launcherBtn?.emit("pointerup", {} as never);
+    expect(h.returnToLauncher).toHaveBeenCalledTimes(1);
+    expect(h.uiSounds.playBack).toHaveBeenCalledTimes(1);
+
+    // Game Over hover switching & Play Again click sounds
+    h.clearInput();
+    h.debug.invoke("triggerGameOver");
+    playAgainBtn?.emit("pointerenter", {} as never);
+    expect(h.uiSounds.playMove).toHaveBeenCalledTimes(2);
+    gameOverLauncherBtn?.emit("pointerenter", {} as never);
+    expect(h.uiSounds.playMove).toHaveBeenCalledTimes(3);
+    playAgainBtn?.emit("pointerenter", {} as never);
+    expect(h.uiSounds.playMove).toHaveBeenCalledTimes(4);
+
+    playAgainBtn?.emit("pointerdown", {} as never);
+    playAgainBtn?.emit("pointerup", {} as never);
+    expect(h.uiSounds.playConfirm).toHaveBeenCalledTimes(2);
+    expect(h.debug.getState()?.isGameOver).toBe(false);
   });
 
   it("supports all debug panel controls, programmatic actions, and debug-panel auto-pause", () => {

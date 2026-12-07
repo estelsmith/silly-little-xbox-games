@@ -603,9 +603,14 @@ describe("Highway Interceptor core state, graphics, audio & ECS systems", () => 
 
     // Advance highway to trigger civilian, enemy, oil slick, and Weapons Van announcement/spawn
     state.distanceMeters = VAN_FIRST_SPAWN_METERS - 1;
+    let sawVanBanner = false;
     for (let i = 0; i < 120; i += 1) {
       spawner.onUpdate(50);
+      if (state.statusBannerText === "WEAPONS VAN APPROACHING") {
+        sawVanBanner = true;
+      }
     }
+    expect(sawVanBanner).toBe(true);
     expect(state.roadScrollY).toBeGreaterThan(0);
     expect(state.vanActive).toBe(true);
 
@@ -647,8 +652,20 @@ describe("Highway Interceptor core state, graphics, audio & ECS systems", () => 
     for (const civType of ALL_CIVILIAN_ARCHETYPES) {
       expect(getCivilianVehicleGraphic(civType)).toBeDefined();
     }
-    expect(getWeaponsVanGraphic(true)).toBeDefined();
-    expect(getWeaponsVanGraphic(false)).toBeDefined();
+    const vanOpen = getWeaponsVanGraphic(true);
+    const vanClosed = getWeaponsVanGraphic(false);
+    expect(vanOpen).toBeDefined();
+    expect(vanClosed).toBeDefined();
+    const fillText = vi.fn();
+    const vanMockCtx = new Proxy<Record<string, unknown>>(
+      {},
+      {
+        get: (_target, prop) => (prop === "fillText" ? fillText : () => {}),
+      },
+    ) as unknown as CanvasRenderingContext2D;
+    vanOpen.execute(vanMockCtx);
+    vanClosed.execute(vanMockCtx);
+    expect(fillText).not.toHaveBeenCalled();
     expect(getHazardGraphic("world_oil")).toBeDefined();
     expect(getHazardGraphic("player_oil")).toBeDefined();
     expect(getHazardGraphic("smoke_cloud")).toBeDefined();

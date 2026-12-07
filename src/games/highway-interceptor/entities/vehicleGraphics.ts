@@ -415,15 +415,6 @@ export function getWeaponsVanGraphic(rampOpen: boolean): Canvas {
     ctx.fillStyle = "#ef4444";
     ctx.fillRect(cx - 5, trailerTop + 4, 10, trailerH - 8);
 
-    // "SPY" emblem strip
-    ctx.fillStyle = "#0f172a";
-    ctx.fillRect(cx - 18, trailerTop + trailerH * 0.38, 36, 20);
-    ctx.fillStyle = "#fde047";
-    ctx.font = "800 12px Segoe UI, system-ui, sans-serif";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText("ARMORY", cx, trailerTop + trailerH * 0.38 + 10.5);
-
     // Rear loading ramp!
     const rampTop = trailerTop + trailerH - 2;
     if (rampOpen) {
