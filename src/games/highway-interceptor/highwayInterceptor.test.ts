@@ -18,15 +18,21 @@ import {
   ALL_ENEMY_ARCHETYPES,
   CRUISE_SPEED_MPH,
   LANE_CENTERS,
+  MAX_FLOATING_TEXT_POOL_SIZE,
   MAX_SPEED_MPH,
+  MAX_VFX_POOL_SIZE,
   MIN_SPEED_MPH,
   PLAYER_MAX_X,
   PLAYER_MIN_X,
+  ROAD_LEFT_X,
+  ROAD_LORD_INITIAL_FIRE_DELAY_SEC,
   ROAD_RIGHT_X,
   SECTOR_DISTANCE_METERS,
   VAN_DOCK_DURATION_SEC,
   VAN_FIRST_SPAWN_METERS,
+  VAN_LIFETIME_SEC,
   VAN_REPAIR_HP,
+  getLaneCenter,
   getSectorTheme,
 } from "./config.ts";
 import { createHighwayVignetteEntity } from "./entities/damageVignetteEntity.ts";
@@ -126,16 +132,18 @@ function createControllableInput(): {
 
 function createFakeAudioContext(): {
   readonly ctx: AudioContext;
+  readonly resume: ReturnType<typeof vi.fn>;
   readonly oscStart: ReturnType<typeof vi.fn>;
   readonly oscStop: ReturnType<typeof vi.fn>;
 } {
+  const resume = vi.fn().mockResolvedValue(undefined);
   const oscStart = vi.fn();
   const oscStop = vi.fn();
   const ctx = {
     state: "running",
     currentTime: 1,
     destination: {},
-    resume: vi.fn().mockResolvedValue(undefined),
+    resume,
     close: vi.fn().mockResolvedValue(undefined),
     createGain: () => ({
       gain: {
@@ -163,7 +171,7 @@ function createFakeAudioContext(): {
     }),
   } as unknown as AudioContext;
 
-  return { ctx, oscStart, oscStop };
+  return { ctx, resume, oscStart, oscStop };
 }
 
 describe("Highway Interceptor core state, graphics, audio & ECS systems", () => {
@@ -720,6 +728,7 @@ describe("Highway Interceptor core state, graphics, audio & ECS systems", () => 
       audio.playVanDock();
       audio.playCivilianPenalty();
       audio.playPlayerHit();
+      audio.playEnemyShot();
       vi.advanceTimersByTime(320);
       expect(oscStart).toHaveBeenCalled();
       audio.stop();
@@ -729,5 +738,240 @@ describe("Highway Interceptor core state, graphics, audio & ECS systems", () => 
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("accumulates distance trickle score at 60/120 FPS, supports Xbox D-pad steering, and guards gameplay edge cases", () => {
+    // 1. Xbox D-pad steering fallback when Left Stick is neutral
+    const input = createControllableInput();
+    input.state.gamepadConnected = true;
+    input.state.moveX = 0;
+    input.state.held.dpadLeft = true;
+    expect(readDriveControls(input.reader).steerX).toBe(-1);
+    input.state.held.dpadLeft = false;
+    input.state.held.dpadRight = true;
+    expect(readDriveControls(input.reader).steerX).toBe(1);
+    input.state.held.dpadRight = false;
+
+    const scene = new Scene();
+    const state = new HighwayMatchState();
+    state.reset();
+    const audio = new HighwayAudioEngine(() => null);
+    const pools = new HighwayEntityPools(scene);
+    pools.attachAndWarm();
+    const player = createPlayerVehicleEntity();
+    scene.add(player);
+
+    const drive = new PlayerDriveSystem(scene.world, input.reader, state, audio, pools);
+    const spawner = new TrafficSpawnSystem(scene.world, state, audio, pools);
+    const ai = new VehicleAiSystem(scene.world, state, audio, pools, input.reader);
+    const collision = new HighwayCollisionSystem(
+      scene.world,
+      state,
+      audio,
+      input.reader,
+      pools,
+      vi.fn(),
+    );
+
+    // 2. Frame-rate-independent distance score awards points at 60 FPS (16ms) and 120 FPS (8ms)
+    state.score = 0;
+    for (let i = 0; i < 60; i += 1) {
+      spawner.onUpdate(16);
+    }
+    const scoreAt60Fps = state.score;
+    expect(scoreAt60Fps).toBeGreaterThan(0);
+
+    state.reset();
+    spawner.reset();
+    for (let i = 0; i < 120; i += 1) {
+      spawner.onUpdate(8);
+    }
+    expect(state.score).toBe(scoreAt60Fps);
+
+    // 3. Guardrail-hugging exploit fixed: unrammed enemy never steers itself off-road into RAMMED!
+    pools.releaseTrafficAndHazards();
+    state.reset();
+    player.pos.setTo(PLAYER_MIN_X, 520);
+    const chaser = pools.spawnEnemy("switcher", getLaneCenter(0), 520, 0);
+    for (let i = 0; i < 60; i += 1) {
+      ai.onUpdate(30);
+    }
+    expect(chaser.get(VehicleComponent).isSpinningOut).toBe(false);
+    expect(chaser.pos.x).toBeGreaterThanOrEqual(ROAD_LEFT_X);
+    expect(state.enemiesDestroyed).toBe(0);
+    releaseEntity(chaser);
+
+    // 4. Stray player MG bullet does not steal spin-out bonus; spin-out takedown rumbles controller
+    const spinner = pools.spawnEnemy("switcher", getLaneCenter(1), 400, 1);
+    spinner.get(VehicleComponent).startSpinOut(1, "oil", 0.15);
+    pools.spawnProjectile({
+      x: spinner.pos.x,
+      y: spinner.pos.y,
+      vx: 0,
+      vy: -1200,
+      kind: "mg",
+      faction: "player",
+      damage: 200,
+      radius: 6,
+      lifetimeSec: 0.5,
+    });
+    collision.onUpdate();
+    expect(isLiveActor(spinner)).toBe(true);
+    expect(state.enemiesDestroyed).toBe(0);
+    input.rumble.mockClear();
+    for (let i = 0; i < 10; i += 1) {
+      ai.onUpdate(30);
+    }
+    expect(state.enemiesDestroyed).toBe(1);
+    expect(state.score).toBeGreaterThanOrEqual(300);
+    expect(input.rumble).toHaveBeenCalled();
+
+    // 5. Rocket hitting a civilian both penalizes civilian and detonates AOE against nearby enemy
+    pools.releaseTrafficAndHazards();
+    const civ = pools.spawnCivilian("sedan_blue", getLaneCenter(1), 320, 1);
+    const nearbyEnforcer = pools.spawnEnemy("enforcer", getLaneCenter(1) + 45, 320, 1);
+    pools.spawnProjectile({
+      x: civ.pos.x,
+      y: civ.pos.y,
+      vx: 0,
+      vy: -960,
+      kind: "rocket",
+      faction: "player",
+      damage: 145,
+      radius: 10,
+      lifetimeSec: 1,
+      blastRadius: 120,
+    });
+    const killsBefore = state.enemiesDestroyed;
+    collision.onUpdate();
+    expect(civ.get(VehicleComponent).isSpinningOut).toBe(true);
+    expect(state.enemiesDestroyed).toBe(killsBefore + 1);
+    expect(isLiveActor(nearbyEnforcer)).toBe(false);
+
+    // 6. Weapons Van never times out mid-dock and full-HP dock shows READY instead of +35 HULL
+    pools.releaseTrafficAndHazards();
+    const pVeh = player.get(VehicleComponent);
+    pVeh.hp = pVeh.maxHp;
+    const van = pools.spawnWeaponsVan(getLaneCenter(2), 420, 2, "smoke_screen");
+    van.get(VehicleComponent).ageSec = VAN_LIFETIME_SEC + 5;
+    state.isDocking = true;
+    state.dockingTimerSec = VAN_DOCK_DURATION_SEC;
+    ai.onUpdate(16);
+    expect(van.get(VehicleComponent).vanLeaving).toBe(false);
+    for (let i = 0; i < 20; i += 1) {
+      drive.onUpdate(40);
+      ai.onUpdate(40);
+    }
+    expect(state.isDocking).toBe(false);
+    expect(van.get(VehicleComponent).vanLeaving).toBe(true);
+    expect(
+      scene.actors.some(
+        (a) => isLiveActor(a) && "text" in a && (a as { text: string }).text === "SMOKE READY",
+      ),
+    ).toBe(true);
+    releaseEntity(van);
+
+    // 7. Enemy lateral separation pushes overlapping enemies apart, and Road Lord respects initial fire delay
+    const e1 = pools.spawnEnemy("switcher", getLaneCenter(1), 300, 1);
+    const e2 = pools.spawnEnemy("enforcer", getLaneCenter(1), 300, 1);
+    for (let i = 0; i < 15; i += 1) {
+      ai.onUpdate(30);
+    }
+    expect(Math.abs(e1.pos.x - e2.pos.x)).toBeGreaterThan(5);
+    releaseEntity(e1);
+    releaseEntity(e2);
+
+    const roadLord = pools.spawnEnemy("road_lord", getLaneCenter(2), 210, 2);
+    expect(roadLord.get(VehicleComponent).fireCooldownSec).toBe(ROAD_LORD_INITIAL_FIRE_DELAY_SEC);
+    ai.onUpdate(50);
+    expect(
+      scene.actors.some(
+        (a) =>
+          isLiveActor(a) &&
+          a.has(ProjectileComponent) &&
+          a.get(ProjectileComponent).kind === "enemy_shot",
+      ),
+    ).toBe(false);
+    releaseEntity(roadLord);
+
+    // 8. Enemy spin-out skid marks are rate-limited (not 1 per 8ms frame)
+    pools.particles.clear();
+    const skidSpinner = pools.spawnEnemy("switcher", getLaneCenter(1), 350, 1);
+    skidSpinner.get(VehicleComponent).startSpinOut(1, "oil", 0.5);
+    for (let i = 0; i < 10; i += 1) {
+      ai.onUpdate(8);
+    }
+    expect(pools.particles.activeSkids).toBeLessThanOrEqual(2);
+    releaseEntity(skidSpinner);
+  });
+
+  it("keeps pooled entities safe across pauseFreeze, bounds VFX pools, guards suspended audio, and renders top van beacon", () => {
+    const scene = new Scene();
+    const pools = new HighwayEntityPools(scene);
+    pools.attachAndWarm();
+
+    // 1. Releasing a frozen pooled projectile before unfreeze must NOT restore velocity onto the parked entity
+    const proj = pools.spawnProjectile({
+      x: 560,
+      y: 400,
+      vx: 0,
+      vy: -1200,
+      kind: "mg",
+      faction: "player",
+      damage: 15,
+      radius: 6,
+      lifetimeSec: 0.7,
+    });
+    const saved = new Map<Actor, SavedMotion>();
+    freezeActors(scene.actors, saved);
+    expect(proj.vel.y).toBe(0);
+    releaseEntity(proj);
+    unfreezeActors(saved);
+    expect(proj.vel.y).toBe(0);
+
+    // 2. Transient VFX & floating text pools stay strictly bounded under burst spam
+    const actorCountBefore = scene.actors.length;
+    for (let i = 0; i < MAX_VFX_POOL_SIZE + 30; i += 1) {
+      pools.spawnFlash(560, 400, 8, "#fde047", 0.5);
+    }
+    for (let i = 0; i < MAX_FLOATING_TEXT_POOL_SIZE + 20; i += 1) {
+      pools.spawnFloatingText(560, 400, "+250");
+    }
+    const maxAllowedGrowth = MAX_VFX_POOL_SIZE - 24 + (MAX_FLOATING_TEXT_POOL_SIZE - 12);
+    expect(scene.actors.length - actorCountBefore).toBeLessThanOrEqual(maxAllowedGrowth);
+
+    // 3. Suspended AudioContext does not leak oscillators on playTone()
+    const { ctx, resume, oscStart } = createFakeAudioContext();
+    Object.defineProperty(ctx, "state", { value: "suspended", configurable: true });
+    const audio = new HighwayAudioEngine(() => ctx);
+    audio.playMachineGun();
+    audio.playEnemyShot();
+    expect(resume).toHaveBeenCalled();
+    expect(oscStart).not.toHaveBeenCalled();
+    audio.dispose();
+
+    // 4. Weapons Van approach beacon renders near the top edge (y = 64) where the van enters
+    const state = new HighwayMatchState();
+    state.reset();
+    state.vanLaneIndex = 2;
+    state.vanApproachTimerSec = 1.5;
+    state.vanActive = false;
+    const drawCircle = vi.fn();
+    const fakeCtx = {
+      opacity: 1,
+      save: vi.fn(),
+      restore: vi.fn(),
+      drawRectangle: vi.fn(),
+      drawCircle,
+      drawLine: vi.fn(),
+    } as unknown as ExcaliburGraphicsContext;
+    const backdrop = createHighwayBackdropEntity(state);
+    backdrop.graphics.onPostDraw?.(fakeCtx, 16);
+    const beaconCall = drawCircle.mock.calls.find(
+      (call) =>
+        (call[0] as { x: number; y: number }).x === getLaneCenter(2) &&
+        (call[0] as { x: number; y: number }).y === 64,
+    );
+    expect(beaconCall).toBeDefined();
   });
 });

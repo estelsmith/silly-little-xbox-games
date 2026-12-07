@@ -12,21 +12,16 @@ export interface HighwayProjectileConfig {
 }
 
 export class ProjectileComponent extends Component {
-  kind: HighwayProjectileKind;
-  faction: "player" | "enemy";
-  damage: number;
-  radius: number;
-  remainingSec: number;
-  blastRadius: number;
+  kind: HighwayProjectileKind = "mg";
+  faction: "player" | "enemy" = "player";
+  damage = 0;
+  radius = 4;
+  remainingSec = 0;
+  blastRadius = 0;
 
   constructor(config: HighwayProjectileConfig) {
     super();
-    this.kind = config.kind;
-    this.faction = config.faction;
-    this.damage = config.damage;
-    this.radius = config.radius;
-    this.remainingSec = config.lifetimeSec;
-    this.blastRadius = config.blastRadius ?? 0;
+    this.reconfigure(config);
   }
 
   reconfigure(config: HighwayProjectileConfig): void {

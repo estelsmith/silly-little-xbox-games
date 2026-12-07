@@ -1,21 +1,25 @@
 import { Actor, CollisionType, vec } from "excalibur";
 import {
+  CIVILIAN_HP,
+  CIVILIAN_MASS,
   CIVILIAN_SPECS,
   CRUISE_SPEED_MPH,
   ENEMY_SPECS,
-  LANE_CENTERS,
   PLAYER_BASE_Y,
   PLAYER_HEIGHT,
+  PLAYER_MASS,
   PLAYER_MAX_HP,
   PLAYER_WIDTH,
+  ROAD_LORD_INITIAL_FIRE_DELAY_SEC,
   VAN_CRUISE_SPEED_MPH,
   VAN_HEIGHT,
   VAN_WIDTH,
+  getLaneCenter,
   type ActiveGadgetKind,
   type CivilianArchetype,
   type EnemyArchetype,
 } from "../config.ts";
-import { VehicleComponent } from "../components/vehicleComponent.ts";
+import { VehicleComponent, type VehicleConfig } from "../components/vehicleComponent.ts";
 import {
   getCivilianVehicleGraphic,
   getEnemyVehicleGraphic,
@@ -23,9 +27,63 @@ import {
   getWeaponsVanGraphic,
 } from "./vehicleGraphics.ts";
 
+function buildEnemyConfig(
+  archetype: EnemyArchetype,
+  laneIndex: number,
+  initialSpeedMph?: number,
+): VehicleConfig {
+  const spec = ENEMY_SPECS[archetype];
+  return {
+    kind: "enemy",
+    enemyArchetype: archetype,
+    laneIndex,
+    targetLaneX: getLaneCenter(laneIndex),
+    speedMph: initialSpeedMph ?? CRUISE_SPEED_MPH + spec.cruiseOffsetMph,
+    width: spec.width,
+    height: spec.height,
+    hp: spec.hp,
+    maxHp: spec.hp,
+    mass: spec.mass,
+    mgDamageScale: spec.mgDamageScale,
+    scoreValue: spec.score,
+    initialFireCooldownSec: archetype === "road_lord" ? ROAD_LORD_INITIAL_FIRE_DELAY_SEC : 0,
+  };
+}
+
+function buildCivilianConfig(archetype: CivilianArchetype, laneIndex: number): VehicleConfig {
+  const spec = CIVILIAN_SPECS[archetype];
+  return {
+    kind: "civilian",
+    civilianArchetype: archetype,
+    laneIndex,
+    targetLaneX: getLaneCenter(laneIndex),
+    speedMph: spec.speedMph,
+    width: spec.width,
+    height: spec.height,
+    hp: CIVILIAN_HP,
+    maxHp: CIVILIAN_HP,
+    mass: CIVILIAN_MASS,
+  };
+}
+
+function buildWeaponsVanConfig(laneIndex: number, gadget: ActiveGadgetKind): VehicleConfig {
+  return {
+    kind: "weapons_van",
+    laneIndex,
+    targetLaneX: getLaneCenter(laneIndex),
+    speedMph: VAN_CRUISE_SPEED_MPH,
+    width: VAN_WIDTH,
+    height: VAN_HEIGHT,
+    hp: 9999,
+    maxHp: 9999,
+    mass: 10,
+    vanGadget: gadget,
+  };
+}
+
 export function createPlayerVehicleEntity(): Actor {
   const startLane = 1;
-  const startX = LANE_CENTERS[startLane] ?? 562.5;
+  const startX = getLaneCenter(startLane);
   const actor = new Actor({
     name: "highway-player",
     pos: vec(startX, PLAYER_BASE_Y),
@@ -43,7 +101,7 @@ export function createPlayerVehicleEntity(): Actor {
       height: PLAYER_HEIGHT,
       hp: PLAYER_MAX_HP,
       maxHp: PLAYER_MAX_HP,
-      mass: 1.3,
+      mass: PLAYER_MASS,
     }),
   );
   return actor;
@@ -54,6 +112,7 @@ export function createEnemyVehicleEntity(
   x: number,
   y: number,
   laneIndex: number,
+  initialSpeedMph?: number,
 ): Actor {
   const actor = new Actor({
     name: `highway-enemy-${archetype}`,
@@ -61,24 +120,8 @@ export function createEnemyVehicleEntity(
     z: 16,
     collisionType: CollisionType.PreventCollision,
   });
-  const spec = ENEMY_SPECS[archetype];
-  actor.addComponent(
-    new VehicleComponent({
-      kind: "enemy",
-      enemyArchetype: archetype,
-      laneIndex,
-      targetLaneX: LANE_CENTERS[laneIndex] ?? x,
-      speedMph: CRUISE_SPEED_MPH + spec.cruiseOffsetMph,
-      width: spec.width,
-      height: spec.height,
-      hp: spec.hp,
-      maxHp: spec.hp,
-      mass: spec.mass,
-      mgDamageScale: spec.mgDamageScale,
-      scoreValue: spec.score,
-    }),
-  );
-  configureEnemyVehicleEntity(actor, archetype, x, y, laneIndex);
+  actor.graphics.use(getEnemyVehicleGraphic(archetype));
+  actor.addComponent(new VehicleComponent(buildEnemyConfig(archetype, laneIndex, initialSpeedMph)));
   return actor;
 }
 
@@ -88,8 +131,8 @@ export function configureEnemyVehicleEntity(
   x: number,
   y: number,
   laneIndex: number,
+  initialSpeedMph?: number,
 ): void {
-  const spec = ENEMY_SPECS[archetype];
   actor.name = `highway-enemy-${archetype}`;
   actor.pos.setTo(x, y);
   actor.vel.setTo(0, 0);
@@ -100,22 +143,7 @@ export function configureEnemyVehicleEntity(
   actor.graphics.opacity = 1;
   actor.graphics.isVisible = true;
   actor.graphics.use(getEnemyVehicleGraphic(archetype));
-
-  const vehicle = actor.get(VehicleComponent);
-  vehicle.reconfigure({
-    kind: "enemy",
-    enemyArchetype: archetype,
-    laneIndex,
-    targetLaneX: LANE_CENTERS[laneIndex] ?? x,
-    speedMph: CRUISE_SPEED_MPH + spec.cruiseOffsetMph,
-    width: spec.width,
-    height: spec.height,
-    hp: spec.hp,
-    maxHp: spec.hp,
-    mass: spec.mass,
-    mgDamageScale: spec.mgDamageScale,
-    scoreValue: spec.score,
-  });
+  actor.get(VehicleComponent).reconfigure(buildEnemyConfig(archetype, laneIndex, initialSpeedMph));
 }
 
 export function createCivilianVehicleEntity(
@@ -130,22 +158,8 @@ export function createCivilianVehicleEntity(
     z: 14,
     collisionType: CollisionType.PreventCollision,
   });
-  const spec = CIVILIAN_SPECS[archetype];
-  actor.addComponent(
-    new VehicleComponent({
-      kind: "civilian",
-      civilianArchetype: archetype,
-      laneIndex,
-      targetLaneX: LANE_CENTERS[laneIndex] ?? x,
-      speedMph: spec.speedMph,
-      width: spec.width,
-      height: spec.height,
-      hp: 30,
-      maxHp: 30,
-      mass: 0.9,
-    }),
-  );
-  configureCivilianVehicleEntity(actor, archetype, x, y, laneIndex);
+  actor.graphics.use(getCivilianVehicleGraphic(archetype));
+  actor.addComponent(new VehicleComponent(buildCivilianConfig(archetype, laneIndex)));
   return actor;
 }
 
@@ -156,7 +170,6 @@ export function configureCivilianVehicleEntity(
   y: number,
   laneIndex: number,
 ): void {
-  const spec = CIVILIAN_SPECS[archetype];
   actor.name = `highway-civilian-${archetype}`;
   actor.pos.setTo(x, y);
   actor.vel.setTo(0, 0);
@@ -167,20 +180,7 @@ export function configureCivilianVehicleEntity(
   actor.graphics.opacity = 1;
   actor.graphics.isVisible = true;
   actor.graphics.use(getCivilianVehicleGraphic(archetype));
-
-  const vehicle = actor.get(VehicleComponent);
-  vehicle.reconfigure({
-    kind: "civilian",
-    civilianArchetype: archetype,
-    laneIndex,
-    targetLaneX: LANE_CENTERS[laneIndex] ?? x,
-    speedMph: spec.speedMph,
-    width: spec.width,
-    height: spec.height,
-    hp: 30,
-    maxHp: 30,
-    mass: 0.9,
-  });
+  actor.get(VehicleComponent).reconfigure(buildCivilianConfig(archetype, laneIndex));
 }
 
 export function createWeaponsVanEntity(
@@ -195,21 +195,8 @@ export function createWeaponsVanEntity(
     z: 15,
     collisionType: CollisionType.PreventCollision,
   });
-  actor.addComponent(
-    new VehicleComponent({
-      kind: "weapons_van",
-      laneIndex,
-      targetLaneX: LANE_CENTERS[laneIndex] ?? x,
-      speedMph: VAN_CRUISE_SPEED_MPH,
-      width: VAN_WIDTH,
-      height: VAN_HEIGHT,
-      hp: 9999,
-      maxHp: 9999,
-      mass: 10,
-      vanGadget: gadget,
-    }),
-  );
-  configureWeaponsVanEntity(actor, x, y, laneIndex, gadget);
+  actor.graphics.use(getWeaponsVanGraphic(true));
+  actor.addComponent(new VehicleComponent(buildWeaponsVanConfig(laneIndex, gadget)));
   return actor;
 }
 
@@ -230,18 +217,5 @@ export function configureWeaponsVanEntity(
   actor.graphics.opacity = 1;
   actor.graphics.isVisible = true;
   actor.graphics.use(getWeaponsVanGraphic(true));
-
-  const vehicle = actor.get(VehicleComponent);
-  vehicle.reconfigure({
-    kind: "weapons_van",
-    laneIndex,
-    targetLaneX: LANE_CENTERS[laneIndex] ?? x,
-    speedMph: VAN_CRUISE_SPEED_MPH,
-    width: VAN_WIDTH,
-    height: VAN_HEIGHT,
-    hp: 9999,
-    maxHp: 9999,
-    mass: 10,
-    vanGadget: gadget,
-  });
+  actor.get(VehicleComponent).reconfigure(buildWeaponsVanConfig(laneIndex, gadget));
 }

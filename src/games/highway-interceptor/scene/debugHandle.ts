@@ -1,4 +1,4 @@
-import { vec, type Actor } from "excalibur";
+import type { Actor } from "excalibur";
 import type { GameDebugHandle } from "../../../shared/debug.ts";
 import { isLiveActor } from "../components/poolableComponent.ts";
 import { VehicleComponent } from "../components/vehicleComponent.ts";
@@ -9,6 +9,8 @@ import {
   MIN_SPEED_MPH,
   PLAYER_MAX_HP,
   SECTOR_DISTANCE_METERS,
+  VAN_FIRST_SPAWN_METERS,
+  VAN_INTERVAL_METERS,
   type ActiveGadgetKind,
   type CivilianArchetype,
   type EnemyArchetype,
@@ -160,6 +162,13 @@ export function createHighwayDebugHandle(bridge: HighwayDebugSceneBridge): GameD
           const clamped = Math.max(1, Math.min(4, Math.round(value)));
           bridge.state.sector = clamped;
           bridge.state.distanceMeters = (clamped - 1) * SECTOR_DISTANCE_METERS;
+          if (
+            bridge.state.nextVanDistanceMeters >
+            bridge.state.distanceMeters + VAN_INTERVAL_METERS
+          ) {
+            bridge.state.nextVanDistanceMeters =
+              bridge.state.distanceMeters + VAN_FIRST_SPAWN_METERS;
+          }
         },
       },
       {
@@ -273,7 +282,7 @@ export function createHighwayDebugHandle(bridge: HighwayDebugSceneBridge): GameD
       setPlayerPos: (x: unknown, y: unknown) => {
         const player = bridge.getPlayer();
         if (player && typeof x === "number" && typeof y === "number") {
-          player.pos = vec(x, y);
+          player.pos.setTo(x, y);
         }
       },
       setSpeed: (mph: unknown) => {

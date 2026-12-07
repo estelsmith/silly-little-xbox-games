@@ -1,4 +1,4 @@
-import { System, SystemType, type Query, type World } from "excalibur";
+import { System, SystemType, type Actor, type Query, type World } from "excalibur";
 import type { InputReader } from "../../../shared/input.ts";
 import type { HighwayAudioEngine } from "../audio/highwayAudio.ts";
 import { isLiveActor } from "../components/poolableComponent.ts";
@@ -8,6 +8,7 @@ import {
   BRAKE_MPH_PER_SEC,
   COAST_DECEL_MPH_PER_SEC,
   CRUISE_SPEED_MPH,
+  GADGET_SPECS,
   MAX_SPEED_MPH,
   MG_BULLET_DAMAGE,
   MG_BULLET_LIFETIME_SEC,
@@ -28,12 +29,12 @@ import {
   ROCKET_DAMAGE,
   ROCKET_LIFETIME_SEC,
   ROCKET_SPEED,
+  SKID_MARK_INTERVAL_SEC,
   VAN_CRUISE_SPEED_MPH,
   VAN_DOCK_SCORE,
   VAN_REPAIR_HP,
-  GADGET_SPECS,
 } from "../config.ts";
-import { getPlayerVehicleGraphic } from "../entities/vehicleGraphics.ts";
+import { getPlayerVehicleGraphic, getWeaponsVanGraphic } from "../entities/vehicleGraphics.ts";
 import type { HighwayEntityPools } from "../scene/entityPools.ts";
 import type { HighwayMatchState } from "../state/matchState.ts";
 
@@ -59,8 +60,10 @@ export function readDriveControls(input: InputReader): DriveControls {
 
     for (const idx of padIndices) {
       const pad = input.getChannelSnapshot({ kind: "gamepad", index: idx });
-      if (Math.abs(pad.moveX) > Math.abs(padSteerX)) {
-        padSteerX = pad.moveX;
+      const dpadX = (pad.held.dpadRight ? 1 : 0) - (pad.held.dpadLeft ? 1 : 0);
+      const steerCandidate = Math.abs(pad.moveX) >= Math.abs(dpadX) ? pad.moveX : dpadX;
+      if (Math.abs(steerCandidate) > Math.abs(padSteerX)) {
+        padSteerX = steerCandidate;
       }
       if (pad.held.triggerRight) padAccel = true;
       if (pad.held.triggerLeft) padBrake = true;
@@ -83,8 +86,9 @@ export function readDriveControls(input: InputReader): DriveControls {
 
   // Fallback for minimal mock InputReaders without channel separation
   if (snap.gamepadConnected) {
+    const dpadX = (snap.held.dpadRight ? 1 : 0) - (snap.held.dpadLeft ? 1 : 0);
     return {
-      steerX: snap.moveX,
+      steerX: Math.abs(snap.moveX) >= Math.abs(dpadX) ? snap.moveX : dpadX,
       accelerate: snap.held.triggerRight,
       brake: snap.held.triggerLeft,
       fireGuns: snap.held.bumperRight,
@@ -104,7 +108,7 @@ export function readDriveControls(input: InputReader): DriveControls {
 export class PlayerDriveSystem extends System {
   override readonly systemType = SystemType.Update;
   private readonly vehicleQuery: Query<typeof VehicleComponent>;
-  private lastSpriteKey = "";
+  private lastSpriteState = -1;
   private skidAccumSec = 0;
 
   constructor(
@@ -116,6 +120,11 @@ export class PlayerDriveSystem extends System {
   ) {
     super();
     this.vehicleQuery = world.query([VehicleComponent]);
+  }
+
+  reset(): void {
+    this.lastSpriteState = -1;
+    this.skidAccumSec = 0;
   }
 
   override onUpdate(elapsedMs: number): void {
@@ -276,7 +285,7 @@ export class PlayerDriveSystem extends System {
     // Tire skid marks when braking hard, spinning, or carving sharply
     this.skidAccumSec += dtSec;
     if (
-      this.skidAccumSec >= 0.045 &&
+      this.skidAccumSec >= SKID_MARK_INTERVAL_SEC &&
       (this.state.playerBraking || player.spinTimerSec > 0 || Math.abs(player.lateralVel) > 380)
     ) {
       this.skidAccumSec = 0;
@@ -286,9 +295,9 @@ export class PlayerDriveSystem extends System {
 
     // Swap player graphic only when roof-rocket pod or brake lights change
     const hasRockets = this.state.activeGadget === "roof_rockets" && this.state.gadgetAmmo > 0;
-    const nextSpriteKey = `${hasRockets ? "r" : "n"}:${this.state.playerBraking ? "b" : "c"}`;
-    if (nextSpriteKey !== this.lastSpriteKey) {
-      this.lastSpriteKey = nextSpriteKey;
+    const nextSpriteState = (hasRockets ? 2 : 0) | (this.state.playerBraking ? 1 : 0);
+    if (nextSpriteState !== this.lastSpriteState) {
+      this.lastSpriteState = nextSpriteState;
       playerActor.graphics.use(getPlayerVehicleGraphic(hasRockets, this.state.playerBraking));
     }
 
@@ -296,13 +305,13 @@ export class PlayerDriveSystem extends System {
     playerActor.graphics.opacity =
       player.invulnTimerSec > 0 && Math.floor(player.invulnTimerSec * 16) % 2 === 0 ? 0.52 : 1;
 
-    // Forward Twin Machine Guns (RB / F / Shift)
+    // Forward Twin Machine Guns (Xbox RB / Mouse Left Click)
     if (!guardActive && controls.fireGuns && player.fireCooldownSec <= 0) {
       this.fireMachineGuns(playerActor.pos.x, playerActor.pos.y);
       player.fireCooldownSec = MG_FIRE_COOLDOWN_SEC;
     }
 
-    // Rear / Heavy Gadget Deployment (A / Space / Enter)
+    // Rear / Heavy Gadget Deployment (Xbox A / Mouse Right Click / E)
     if (!guardActive && controls.deployGadget) {
       this.deployActiveGadget(playerActor.pos.x, playerActor.pos.y);
     }
@@ -389,10 +398,7 @@ export class PlayerDriveSystem extends System {
     return true;
   }
 
-  private completeDocking(
-    playerActor: import("excalibur").Actor,
-    vanActor: import("excalibur").Actor | null,
-  ): void {
+  private completeDocking(playerActor: Actor, vanActor: Actor | null): void {
     const player = playerActor.get(VehicleComponent);
     const van = vanActor?.get(VehicleComponent);
     const gadget = van?.vanGadget ?? this.state.pickNextVanGadget();
@@ -402,7 +408,7 @@ export class PlayerDriveSystem extends System {
     this.state.dockingTimerSec = 0;
     this.state.vansDocked += 1;
     this.state.equipGadget(gadget);
-    player.heal(VAN_REPAIR_HP);
+    const repaired = player.heal(VAN_REPAIR_HP);
     player.invulnTimerSec = 1.6;
     this.state.playerHp = player.hp;
     this.state.addScore(VAN_DOCK_SCORE, false);
@@ -412,16 +418,19 @@ export class PlayerDriveSystem extends System {
     if (vanActor && van) {
       van.vanDocked = true;
       van.vanLeaving = true;
+      vanActor.graphics.use(getWeaponsVanGraphic(false));
       playerActor.pos.y = Math.min(PLAYER_BASE_Y, vanActor.pos.y + 128);
     }
     playerActor.graphics.opacity = 1;
-    this.lastSpriteKey = "";
+    this.lastSpriteState = -1;
 
     this.state.showBanner(`${spec.label} EQUIPPED!`, spec.accentHex, 2.4);
+    const dockCallout =
+      repaired > 0 ? `${spec.shortLabel} +${String(repaired)} HULL` : `${spec.shortLabel} READY`;
     this.pools.spawnFloatingText(
       playerActor.pos.x,
       playerActor.pos.y - 46,
-      `${spec.shortLabel} +${String(VAN_REPAIR_HP)} HULL`,
+      dockCallout,
       "#4ade80",
       22,
       1.15,

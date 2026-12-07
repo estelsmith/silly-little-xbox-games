@@ -22,9 +22,11 @@ export function createProjectileEntity(options: HighwayProjectileSpawnOptions): 
   const actor = new Actor({
     name: `highway-proj-${options.kind}`,
     pos: vec(options.x, options.y),
-    z: 20,
+    vel: vec(options.vx, options.vy),
+    z: options.kind === "rocket" ? 21 : 20,
     collisionType: CollisionType.PreventCollision,
   });
+  actor.graphics.use(getProjectileGraphic(options.kind));
   actor.addComponent(
     new ProjectileComponent({
       kind: options.kind,
@@ -35,7 +37,6 @@ export function createProjectileEntity(options: HighwayProjectileSpawnOptions): 
       blastRadius: options.blastRadius,
     }),
   );
-  configureProjectileEntity(actor, options);
   return actor;
 }
 

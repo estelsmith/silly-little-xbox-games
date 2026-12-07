@@ -10,19 +10,15 @@ export interface RoadHazardConfig {
 }
 
 export class HazardComponent extends Component {
-  kind: RoadHazardKind;
-  radius: number;
-  remainingSec: number;
-  maxLifetimeSec: number;
-  scrollFactor: number;
+  kind: RoadHazardKind = "world_oil";
+  radius = 30;
+  remainingSec = 0;
+  maxLifetimeSec = 0;
+  scrollFactor = 1;
 
   constructor(config: RoadHazardConfig) {
     super();
-    this.kind = config.kind;
-    this.radius = config.radius;
-    this.remainingSec = config.lifetimeSec;
-    this.maxLifetimeSec = config.lifetimeSec;
-    this.scrollFactor = config.scrollFactor ?? 1;
+    this.reconfigure(config);
   }
 
   reconfigure(config: RoadHazardConfig): void {

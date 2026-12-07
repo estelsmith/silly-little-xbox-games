@@ -12,13 +12,13 @@ import {
   GUARDRAIL_RIGHT_X,
   HIGHWAY_HEIGHT,
   HIGHWAY_WIDTH,
-  LANE_CENTERS,
   LANE_COUNT,
   LANE_WIDTH,
   ROAD_LEFT_X,
   ROAD_RIGHT_X,
   ROAD_WIDTH,
   SHOULDER_WIDTH,
+  getLaneCenter,
   getSectorTheme,
 } from "../config.ts";
 import type { HighwayMatchState } from "../state/matchState.ts";
@@ -32,7 +32,7 @@ interface SectorColorPalette {
   readonly shoulder: Color;
 }
 
-const SECTOR_PALETTES: readonly SectorColorPalette[] = [1, 2, 3, 4].map((sector) => {
+function createPaletteForSector(sector: number): SectorColorPalette {
   const theme = getSectorTheme(sector);
   return {
     oceanDeep: Color.fromHex(theme.oceanDeepHex),
@@ -42,7 +42,14 @@ const SECTOR_PALETTES: readonly SectorColorPalette[] = [1, 2, 3, 4].map((sector)
     road: Color.fromHex(theme.roadHex),
     shoulder: Color.fromHex(theme.shoulderHex),
   };
-});
+}
+
+const SECTOR_PALETTES: readonly [SectorColorPalette, ...SectorColorPalette[]] = [
+  createPaletteForSector(1),
+  createPaletteForSector(2),
+  createPaletteForSector(3),
+  createPaletteForSector(4),
+];
 
 const COLOR_WAVE_FOAM = Color.fromRGB(224, 242, 254, 0.36);
 const COLOR_SURF_EDGE = Color.fromRGB(240, 249, 255, 0.62);
@@ -76,18 +83,10 @@ export function createHighwayBackdropEntity(state: HighwayMatchState): Actor {
   // Pre-allocated distinct Vectors for WebGL queued draw calls (never wrap or alias within a frame!)
   const pointPool: Vector[] = Array.from({ length: INITIAL_POOL_SIZE }, () => vec(0, 0));
 
-  const fallbackPalette: SectorColorPalette = {
-    oceanDeep: Color.fromHex("#0b4f78"),
-    oceanMid: Color.fromHex("#0e7490"),
-    sand: Color.fromHex("#d9b37c"),
-    cliff: Color.fromHex("#2d4a36"),
-    road: Color.fromHex("#272c38"),
-    shoulder: Color.fromHex("#363c4a"),
-  };
-
   actor.graphics.onPostDraw = (ctx: ExcaliburGraphicsContext): void => {
     const palette =
-      SECTOR_PALETTES[(Math.max(1, state.sector) - 1) % SECTOR_PALETTES.length] ?? fallbackPalette;
+      SECTOR_PALETTES[(Math.max(1, state.sector) - 1) % SECTOR_PALETTES.length] ??
+      SECTOR_PALETTES[0];
     const scrollY = state.roadScrollY;
     let ptIdx = 0;
     const nextVec = (x: number, y: number): Vector => {
@@ -117,7 +116,7 @@ export function createHighwayBackdropEntity(state: HighwayMatchState): Actor {
     const waveCycle = 120;
     const waveOffset = (((scrollY * 0.55) % waveCycle) + waveCycle) % waveCycle;
     const sway = Math.sin(state.elapsedSec * 2.2) * 8;
-    for (let y = -waveCycle + waveOffset; y < HIGHWAY_HEIGHT + waveCycle; y += waveCycle) {
+    for (let y = -waveCycle + waveOffset; y < HIGHWAY_HEIGHT; y += waveCycle) {
       ctx.drawRectangle(nextVec(220 + sway * 0.45, y), 14, 58, COLOR_SURF_EDGE);
       ctx.drawRectangle(nextVec(120 + sway, y + 26), 10, 44, COLOR_WAVE_FOAM);
       ctx.drawRectangle(nextVec(52 - sway * 0.7, y + 60), 8, 38, COLOR_WAVE_FOAM);
@@ -136,11 +135,7 @@ export function createHighwayBackdropEntity(state: HighwayMatchState): Actor {
     // 4. Rumble strips along road edges
     const rumblePeriod = 48;
     const rumbleOffset = ((scrollY % rumblePeriod) + rumblePeriod) % rumblePeriod;
-    for (
-      let y = -rumblePeriod + rumbleOffset;
-      y < HIGHWAY_HEIGHT + rumblePeriod;
-      y += rumblePeriod
-    ) {
+    for (let y = -rumblePeriod + rumbleOffset; y < HIGHWAY_HEIGHT; y += rumblePeriod) {
       ctx.drawRectangle(nextVec(ROAD_LEFT_X - 6, y), 6, 24, COLOR_RUMBLE_RED);
       ctx.drawRectangle(nextVec(ROAD_LEFT_X - 6, y + 24), 6, 24, COLOR_RUMBLE_WHITE);
       ctx.drawRectangle(nextVec(ROAD_RIGHT_X, y), 6, 24, COLOR_RUMBLE_RED);
@@ -152,7 +147,7 @@ export function createHighwayBackdropEntity(state: HighwayMatchState): Actor {
     ctx.drawRectangle(nextVec(GUARDRAIL_RIGHT_X - 1, 0), 6, HIGHWAY_HEIGHT, COLOR_GUARDRAIL);
     const postPeriod = 80;
     const postOffset = ((scrollY % postPeriod) + postPeriod) % postPeriod;
-    for (let y = -postPeriod + postOffset; y < HIGHWAY_HEIGHT + postPeriod; y += postPeriod) {
+    for (let y = -postPeriod + postOffset; y < HIGHWAY_HEIGHT; y += postPeriod) {
       ctx.drawRectangle(nextVec(GUARDRAIL_LEFT_X - 9, y), 5, 10, COLOR_GUARDRAIL_POST);
       ctx.drawRectangle(nextVec(GUARDRAIL_RIGHT_X + 4, y), 5, 10, COLOR_GUARDRAIL_POST);
     }
@@ -167,7 +162,7 @@ export function createHighwayBackdropEntity(state: HighwayMatchState): Actor {
     const dashOffset = ((scrollY % dashPeriod) + dashPeriod) % dashPeriod;
     for (let lane = 1; lane < LANE_COUNT; lane += 1) {
       const dividerX = ROAD_LEFT_X + lane * LANE_WIDTH - 2.5;
-      for (let y = -dashPeriod + dashOffset; y < HIGHWAY_HEIGHT + dashPeriod; y += dashPeriod) {
+      for (let y = -dashPeriod + dashOffset; y < HIGHWAY_HEIGHT; y += dashPeriod) {
         ctx.drawRectangle(nextVec(dividerX, y), 5, dashLen, COLOR_LANE_DASH);
       }
     }
@@ -175,11 +170,7 @@ export function createHighwayBackdropEntity(state: HighwayMatchState): Actor {
     // 8. Scrolling palm trees & coastal rocks on the beach and cliffside
     const sceneryPeriod = 220;
     const sceneryOffset = ((scrollY % sceneryPeriod) + sceneryPeriod) % sceneryPeriod;
-    for (
-      let y = -sceneryPeriod + sceneryOffset;
-      y < HIGHWAY_HEIGHT + sceneryPeriod;
-      y += sceneryPeriod
-    ) {
+    for (let y = -sceneryPeriod + sceneryOffset; y < HIGHWAY_HEIGHT; y += sceneryPeriod) {
       // Right cliffside rock outcrop
       ctx.drawCircle(nextVec(1170, y + 40), 30, COLOR_CLIFF_ROCK);
       ctx.drawCircle(nextVec(1195, y + 66), 22, COLOR_CLIFF_ROCK);
@@ -205,35 +196,21 @@ export function createHighwayBackdropEntity(state: HighwayMatchState): Actor {
     if (state.speedMph > 140) {
       const streakPeriod = 140;
       const streakOffset = (((scrollY * 1.6) % streakPeriod) + streakPeriod) % streakPeriod;
-      for (
-        let y = -streakPeriod + streakOffset;
-        y < HIGHWAY_HEIGHT + streakPeriod;
-        y += streakPeriod
-      ) {
+      for (let y = -streakPeriod + streakOffset; y < HIGHWAY_HEIGHT; y += streakPeriod) {
         ctx.drawRectangle(nextVec(306, y), 3, 46, COLOR_SPEED_LINE);
         ctx.drawRectangle(nextVec(970, y + 64), 3, 46, COLOR_SPEED_LINE);
       }
     }
 
-    // 10. Weapons Van approach lane beacon at bottom of highway
+    // 10. Weapons Van approach lane beacon at top of highway (van enters from y = -150)
     if (state.vanApproachTimerSec > 0 && !state.vanActive) {
-      const laneX = LANE_CENTERS[state.vanLaneIndex] ?? LANE_CENTERS[2] ?? 717.5;
+      const laneX = getLaneCenter(state.vanLaneIndex);
       const pulse = 0.55 + 0.45 * Math.sin(state.elapsedSec * 12);
       ctx.save();
       ctx.opacity = pulse;
-      ctx.drawCircle(nextVec(laneX, HIGHWAY_HEIGHT - 64), 22, COLOR_VAN_ARROW_BG);
-      ctx.drawLine(
-        nextVec(laneX - 10, HIGHWAY_HEIGHT - 58),
-        nextVec(laneX, HIGHWAY_HEIGHT - 72),
-        COLOR_VAN_ARROW,
-        4,
-      );
-      ctx.drawLine(
-        nextVec(laneX, HIGHWAY_HEIGHT - 72),
-        nextVec(laneX + 10, HIGHWAY_HEIGHT - 58),
-        COLOR_VAN_ARROW,
-        4,
-      );
+      ctx.drawCircle(nextVec(laneX, 64), 22, COLOR_VAN_ARROW_BG);
+      ctx.drawLine(nextVec(laneX - 10, 58), nextVec(laneX, 72), COLOR_VAN_ARROW, 4);
+      ctx.drawLine(nextVec(laneX, 72), nextVec(laneX + 10, 58), COLOR_VAN_ARROW, 4);
       ctx.restore();
     }
   };

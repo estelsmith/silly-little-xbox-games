@@ -7,12 +7,16 @@ import { ProjectileComponent } from "../components/projectileComponent.ts";
 import { VehicleComponent } from "../components/vehicleComponent.ts";
 import {
   CIVILIAN_PENALTY_SCORE,
+  HIGHWAY_WIDTH,
   PLAYER_INVULN_SEC,
+  PLAYER_MAX_X,
+  PLAYER_MIN_X,
   PLAYER_SPIN_DURATION_SEC,
   VAN_DOCK_DURATION_SEC,
 } from "../config.ts";
 import type { HighwayEntityPools } from "../scene/entityPools.ts";
 import type { HighwayMatchState } from "../state/matchState.ts";
+import { triggerEnemyTakedown } from "./combatEffects.ts";
 
 function rectsOverlap(
   ax: number,
@@ -27,11 +31,17 @@ function rectsOverlap(
   return Math.abs(ax - bx) < (aw + bw) * 0.48 && Math.abs(ay - by) < (ah + bh) * 0.48;
 }
 
+function clampPlayerX(x: number): number {
+  return Math.max(PLAYER_MIN_X, Math.min(PLAYER_MAX_X, x));
+}
+
 export class HighwayCollisionSystem extends System {
   override readonly systemType = SystemType.Update;
   private readonly vehicleQuery: Query<typeof VehicleComponent>;
   private readonly projectileQuery: Query<typeof ProjectileComponent>;
   private readonly hazardQuery: Query<typeof HazardComponent>;
+  private readonly enemies: Actor[] = [];
+  private readonly civilians: Actor[] = [];
 
   constructor(
     world: World,
@@ -54,8 +64,8 @@ export class HighwayCollisionSystem extends System {
 
     let playerActor: Actor | null = null;
     let vanActor: Actor | null = null;
-    const enemies: Actor[] = [];
-    const civilians: Actor[] = [];
+    this.enemies.length = 0;
+    this.civilians.length = 0;
 
     for (const entity of this.vehicleQuery.entities) {
       if (!isLiveActor(entity)) continue;
@@ -65,18 +75,18 @@ export class HighwayCollisionSystem extends System {
       } else if (v.kind === "weapons_van") {
         vanActor = entity;
       } else if (v.kind === "enemy") {
-        enemies.push(entity);
+        this.enemies.push(entity);
       } else {
-        civilians.push(entity);
+        this.civilians.push(entity);
       }
     }
 
-    this.resolveProjectiles(playerActor, enemies, civilians);
-    this.resolveHazards(playerActor, enemies);
+    this.resolveProjectiles(playerActor, this.enemies, this.civilians);
+    this.resolveHazards(playerActor, this.enemies);
 
     if (playerActor && !this.state.isDocking) {
       this.resolveWeaponsVanDocking(playerActor, vanActor);
-      this.resolveVehicleRamming(playerActor, enemies, civilians);
+      this.resolveVehicleRamming(playerActor, this.enemies, this.civilians);
     }
   }
 
@@ -123,7 +133,7 @@ export class HighwayCollisionSystem extends System {
       const overlapX =
         (player.width + van.width) * 0.5 - Math.abs(playerActor.pos.x - vanActor.pos.x);
       if (overlapX > 0) {
-        playerActor.pos.x += pushSign * (overlapX + 2);
+        playerActor.pos.x = clampPlayerX(playerActor.pos.x + pushSign * (overlapX + 2));
       }
       player.lateralVel = pushSign * 140;
     }
@@ -162,7 +172,7 @@ export class HighwayCollisionSystem extends System {
         (player.width + enemy.width) * 0.5 - Math.abs(enemyActor.pos.x - playerActor.pos.x);
       if (overlapX > 0) {
         enemyActor.pos.x += pushSign * (overlapX * 0.68 + 6);
-        playerActor.pos.x -= pushSign * (overlapX * 0.32 + 2);
+        playerActor.pos.x = clampPlayerX(playerActor.pos.x - pushSign * (overlapX * 0.32 + 2));
       }
 
       // Strong player lateral ram shove into enemy!
@@ -170,6 +180,7 @@ export class HighwayCollisionSystem extends System {
         Math.sign(player.lateralVel) === pushSign && Math.abs(player.lateralVel) > 120;
       const enemyShoveImpulse = (playerShoving ? 540 : 340) / Math.max(0.85, enemy.mass * 0.82);
       enemy.lateralVel = pushSign * enemyShoveImpulse;
+      enemy.wasRammedTimerSec = 1.6;
       player.lateralVel = -pushSign * (playerShoving ? 160 : 240);
 
       const sparkX = (playerActor.pos.x + enemyActor.pos.x) * 0.5;
@@ -182,8 +193,7 @@ export class HighwayCollisionSystem extends System {
       if (enemy.ramCooldownSec <= 0) {
         enemy.ramCooldownSec = 0.25;
         // Side-ramming deals light hull damage and rewards aggressive shoving
-        enemy.applyDamage(playerShoving ? 18 : 8);
-        if (enemy.hp <= 0) {
+        if (enemy.applyDamage(playerShoving ? 18 : 8) && enemy.hp <= 0) {
           this.destroyEnemy(enemyActor, enemy, "RAMMED!");
           continue;
         }
@@ -238,10 +248,11 @@ export class HighwayCollisionSystem extends System {
       if (proj.faction === "player") {
         let hit = false;
 
-        // Check enemies first
+        // Check enemies first (skip already-spinning enemies so stray bullets don't steal ram/gadget bonuses)
         for (const enemyActor of enemies) {
           if (!isLiveActor(enemyActor)) continue;
           const enemy = enemyActor.get(VehicleComponent);
+          if (enemy.isSpinningOut) continue;
           if (
             rectsOverlap(
               entity.pos.x,
@@ -265,7 +276,7 @@ export class HighwayCollisionSystem extends System {
               );
             } else {
               const effectiveDmg = Math.max(2, Math.round(proj.damage * enemy.mgDamageScale));
-              enemy.applyDamage(effectiveDmg);
+              const damaged = enemy.applyDamage(effectiveDmg);
               const sparkColor = enemy.mgDamageScale < 0.5 ? "#94a3b8" : "#fde047";
               this.pools.particles.spawnBurst(
                 entity.pos.x,
@@ -276,7 +287,7 @@ export class HighwayCollisionSystem extends System {
                 3,
                 0.2,
               );
-              if (enemy.hp <= 0) {
+              if (damaged && enemy.hp <= 0) {
                 this.destroyEnemy(enemyActor, enemy, "WRECKED!");
               }
             }
@@ -284,7 +295,7 @@ export class HighwayCollisionSystem extends System {
           }
         }
 
-        // Check civilians (shooting civilians triggers Spy Hunter penalty!)
+        // Check civilians (shooting civilians triggers Spy Hunter penalty; rockets still detonate!)
         if (!hit) {
           for (const civActor of civilians) {
             if (!isLiveActor(civActor)) continue;
@@ -303,17 +314,27 @@ export class HighwayCollisionSystem extends System {
               )
             ) {
               hit = true;
-              civ.applyDamage(proj.damage);
-              this.pools.particles.spawnBurst(
-                entity.pos.x,
-                entity.pos.y,
-                5,
-                "#fb7185",
-                160,
-                3,
-                0.22,
-              );
-              if (civ.hp <= 0) {
+              const damaged = civ.applyDamage(proj.damage);
+              if (proj.kind === "rocket") {
+                this.detonateRocket(
+                  entity.pos.x,
+                  entity.pos.y,
+                  proj.damage,
+                  proj.blastRadius,
+                  enemies,
+                );
+              } else {
+                this.pools.particles.spawnBurst(
+                  entity.pos.x,
+                  entity.pos.y,
+                  5,
+                  "#fb7185",
+                  160,
+                  3,
+                  0.22,
+                );
+              }
+              if (damaged && civ.hp <= 0) {
                 civ.startSpinOut(Math.random() < 0.5 ? -1 : 1, "ram", 0.75);
                 this.penalizeCivilianHit(civActor.pos.x, civActor.pos.y);
               }
@@ -357,9 +378,11 @@ export class HighwayCollisionSystem extends System {
           if (!isLiveActor(enemyActor)) continue;
           const enemy = enemyActor.get(VehicleComponent);
           if (enemy.isSpinningOut) continue;
-          const dist = Math.hypot(enemyActor.pos.x - entity.pos.x, enemyActor.pos.y - entity.pos.y);
-          if (dist <= hazard.radius + enemy.width * 0.45) {
-            const spinDir = enemyActor.pos.x >= 640 ? 1 : -1;
+          const dx = enemyActor.pos.x - entity.pos.x;
+          const dy = enemyActor.pos.y - entity.pos.y;
+          const threshold = hazard.radius + enemy.width * 0.45;
+          if (dx * dx + dy * dy <= threshold * threshold) {
+            const spinDir = enemyActor.pos.x >= HIGHWAY_WIDTH / 2 ? 1 : -1;
             enemy.startSpinOut(spinDir, hazard.kind === "player_oil" ? "oil" : "smoke", 0.72);
             this.audio.playSpinOut();
             this.pools.particles.spawnBurst(
@@ -382,8 +405,10 @@ export class HighwayCollisionSystem extends System {
         if (player.invulnTimerSec > 0 || player.spinTimerSec > 0) {
           continue;
         }
-        const dist = Math.hypot(playerActor.pos.x - entity.pos.x, playerActor.pos.y - entity.pos.y);
-        if (dist <= hazard.radius + player.width * 0.35) {
+        const dx = playerActor.pos.x - entity.pos.x;
+        const dy = playerActor.pos.y - entity.pos.y;
+        const threshold = hazard.radius + player.width * 0.35;
+        if (dx * dx + dy * dy <= threshold * threshold) {
           const spinDir = player.lateralVel >= 0 ? 1 : -1;
           player.startSpinOut(spinDir, "oil", PLAYER_SPIN_DURATION_SEC);
           this.audio.playSpinOut();
@@ -416,13 +441,15 @@ export class HighwayCollisionSystem extends System {
     this.audio.playExplosion();
     this.input.rumble?.({ durationMs: 150, weakMagnitude: 0.55, strongMagnitude: 0.55 });
 
+    const effectiveRadius = blastRadius + 24;
+    const effectiveRadiusSq = effectiveRadius * effectiveRadius;
     for (const enemyActor of enemies) {
       if (!isLiveActor(enemyActor)) continue;
-      const dist = Math.hypot(enemyActor.pos.x - x, enemyActor.pos.y - y);
-      if (dist <= blastRadius + 24) {
+      const dx = enemyActor.pos.x - x;
+      const dy = enemyActor.pos.y - y;
+      if (dx * dx + dy * dy <= effectiveRadiusSq) {
         const enemy = enemyActor.get(VehicleComponent);
-        enemy.applyDamage(damage);
-        if (enemy.hp <= 0) {
+        if (enemy.applyDamage(damage) && enemy.hp <= 0) {
           this.destroyEnemy(enemyActor, enemy, "ROCKET KILL!");
         }
       }
@@ -430,39 +457,18 @@ export class HighwayCollisionSystem extends System {
   }
 
   private destroyEnemy(enemyActor: Actor, enemy: VehicleComponent, tag: string): void {
-    const awarded = this.state.registerEnemyTakedown(enemy.scoreValue);
-    this.pools.spawnShockwaveRing(enemyActor.pos.x, enemyActor.pos.y, 68, "#f97316", 0.32, 5);
-    this.pools.spawnScorch(enemyActor.pos.x, enemyActor.pos.y, 34);
-    this.pools.particles.spawnBurst(
-      enemyActor.pos.x,
-      enemyActor.pos.y,
-      16,
-      "#f97316",
-      280,
-      5,
-      0.42,
-    );
-    this.pools.particles.spawnBurst(
-      enemyActor.pos.x,
-      enemyActor.pos.y,
-      8,
-      "#fde047",
-      200,
-      3.5,
-      0.28,
-    );
-    this.pools.spawnFloatingText(
-      enemyActor.pos.x,
-      enemyActor.pos.y - 18,
-      `${tag} +${String(awarded)}`,
-      "#fde047",
-      20,
-      0.95,
-    );
-    this.state.triggerScreenShake(5.5, 0.18);
-    this.audio.playExplosion();
-    this.input.rumble?.({ durationMs: 120, weakMagnitude: 0.45, strongMagnitude: 0.42 });
-    releaseEntity(enemyActor);
+    triggerEnemyTakedown({
+      enemyActor,
+      basePoints: enemy.scoreValue,
+      tag,
+      ringRadius: 68,
+      shakeMagnitude: 5.5,
+      shakeDurationSec: 0.18,
+      state: this.state,
+      audio: this.audio,
+      pools: this.pools,
+      input: this.input,
+    });
   }
 
   private penalizeCivilianHit(x: number, y: number): void {

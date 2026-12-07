@@ -32,6 +32,7 @@ export function createFloatingTextEntity(
     name: "highway-floating-text",
     text,
     pos: vec(x, y),
+    vel: vec(0, -56),
     z: 30,
     font: getFloatingFont(size, colorHex),
   });
@@ -42,9 +43,9 @@ export function createFloatingTextEntity(
       startScale: 1,
       endScale: 1.08,
       fadeOut: true,
+      scrollWithRoad: false,
     }),
   );
-  configureFloatingTextEntity(label, x, y, text, colorHex, size, lifetimeSec);
   return label;
 }
 

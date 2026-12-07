@@ -1,4 +1,4 @@
-import { Actor, Scene, vec, type Engine, type System } from "excalibur";
+import { Actor, Scene, type Engine, type System } from "excalibur";
 import type { GameContext } from "../../../shared/types.ts";
 import { HighwayAudioEngine } from "../audio/highwayAudio.ts";
 import type { RoadHazardKind } from "../components/hazardComponent.ts";
@@ -10,7 +10,9 @@ import {
   HIGHWAY_WIDTH,
   LANE_CENTERS,
   PLAYER_BASE_Y,
+  PLAYER_MASS,
   PLAYER_MAX_HP,
+  getLaneCenter,
   type ActiveGadgetKind,
   type CivilianArchetype,
   type EnemyArchetype,
@@ -82,7 +84,7 @@ export class HighwayInterceptorScene extends Scene {
     this.ecsSystems = [
       this.driveSystem,
       this.spawnSystem,
-      new VehicleAiSystem(this.world, this.state, this.audio, this.pools),
+      new VehicleAiSystem(this.world, this.state, this.audio, this.pools, this.context.input),
       new HighwayCollisionSystem(
         this.world,
         this.state,
@@ -200,12 +202,13 @@ export class HighwayInterceptorScene extends Scene {
 
   override onDeactivate(): void {
     this.isActive = false;
-    this.audio.stop();
+    this.audio.dispose();
     this.context.debug?.unregister("highway-interceptor");
     this.unfreezeSimulationMotion();
     this.pools.releaseAll();
+    this.state.isGodMode = false;
     this.state.persistRecords();
-    this.camera.pos = vec(HIGHWAY_WIDTH / 2, HIGHWAY_HEIGHT / 2);
+    this.camera.pos.setTo(HIGHWAY_WIDTH / 2, HIGHWAY_HEIGHT / 2);
     this.setCanvasCursor("default");
   }
 
@@ -237,7 +240,7 @@ export class HighwayInterceptorScene extends Scene {
     }
 
     if (this.state.isPaused) {
-      this.camera.pos = vec(HIGHWAY_WIDTH / 2, HIGHWAY_HEIGHT / 2);
+      this.camera.pos.setTo(HIGHWAY_WIDTH / 2, HIGHWAY_HEIGHT / 2);
       this.handlePauseInput();
       this.syncMotionFreeze();
       this.hud?.sync(this.state);
@@ -248,7 +251,7 @@ export class HighwayInterceptorScene extends Scene {
     if (this.state.shouldUpdateSim()) {
       this.applyCameraShake();
     } else {
-      this.camera.pos = vec(HIGHWAY_WIDTH / 2, HIGHWAY_HEIGHT / 2);
+      this.camera.pos.setTo(HIGHWAY_WIDTH / 2, HIGHWAY_HEIGHT / 2);
     }
     this.hud?.sync(this.state);
   }
@@ -257,10 +260,11 @@ export class HighwayInterceptorScene extends Scene {
     this.unfreezeSimulationMotion();
     this.pools.releaseAll();
     this.state.reset();
+    this.driveSystem?.reset();
     this.spawnSystem?.reset();
 
     if (this.player) {
-      const startX = LANE_CENTERS[1] ?? 562.5;
+      const startX = getLaneCenter(1);
       this.player.pos.setTo(startX, PLAYER_BASE_Y);
       this.player.vel.setTo(0, 0);
       this.player.rotation = 0;
@@ -278,7 +282,7 @@ export class HighwayInterceptorScene extends Scene {
         height: v.height,
         hp: PLAYER_MAX_HP,
         maxHp: PLAYER_MAX_HP,
-        mass: 1.3,
+        mass: PLAYER_MASS,
       });
     }
 
@@ -287,7 +291,7 @@ export class HighwayInterceptorScene extends Scene {
     this.hud?.setPauseFocus(0);
     this.hud?.setGameOverFocus(0);
     this.hud?.sync(this.state);
-    this.camera.pos = vec(HIGHWAY_WIDTH / 2, HIGHWAY_HEIGHT / 2);
+    this.camera.pos.setTo(HIGHWAY_WIDTH / 2, HIGHWAY_HEIGHT / 2);
     this.syncCanvasCursor();
   }
 
@@ -299,7 +303,7 @@ export class HighwayInterceptorScene extends Scene {
     if (paused) {
       this.hud?.setPauseFocus(0);
       this.hud?.resetPointers();
-      this.camera.pos = vec(HIGHWAY_WIDTH / 2, HIGHWAY_HEIGHT / 2);
+      this.camera.pos.setTo(HIGHWAY_WIDTH / 2, HIGHWAY_HEIGHT / 2);
     } else {
       this.state.pauseResumeGuardFrames = 2;
     }
@@ -329,7 +333,7 @@ export class HighwayInterceptorScene extends Scene {
     this.state.isGameOver = true;
     this.state.isPaused = false;
     this.state.isDocking = false;
-    this.camera.pos = vec(HIGHWAY_WIDTH / 2, HIGHWAY_HEIGHT / 2);
+    this.camera.pos.setTo(HIGHWAY_WIDTH / 2, HIGHWAY_HEIGHT / 2);
     this.state.persistRecords();
     this.hud?.setGameOverFocus(0);
     this.hud?.resetPointers();
@@ -408,19 +412,19 @@ export class HighwayInterceptorScene extends Scene {
   }
 
   private spawnDebugEnemy(archetype: EnemyArchetype, x?: number, y?: number): Actor {
-    const spawnX = x ?? LANE_CENTERS[2] ?? 717.5;
+    const spawnX = x ?? getLaneCenter(2);
     const spawnY = y ?? 220;
     return this.pools.spawnEnemy(archetype, spawnX, spawnY, nearestLaneIndex(spawnX));
   }
 
   private spawnDebugCivilian(archetype: CivilianArchetype, x?: number, y?: number): Actor {
-    const spawnX = x ?? LANE_CENTERS[0] ?? 407.5;
+    const spawnX = x ?? getLaneCenter(0);
     const spawnY = y ?? 260;
     return this.pools.spawnCivilian(archetype, spawnX, spawnY, nearestLaneIndex(spawnX));
   }
 
   private spawnDebugWeaponsVan(gadget?: ActiveGadgetKind, x?: number, y?: number): Actor {
-    const spawnX = x ?? LANE_CENTERS[2] ?? 717.5;
+    const spawnX = x ?? getLaneCenter(2);
     const spawnY = y ?? 250;
     const chosen = gadget ?? this.state.pickNextVanGadget();
     this.state.vanActive = true;
@@ -429,7 +433,7 @@ export class HighwayInterceptorScene extends Scene {
   }
 
   private spawnDebugHazard(kind: RoadHazardKind, x?: number, y?: number): Actor {
-    const spawnX = x ?? LANE_CENTERS[1] ?? 562.5;
+    const spawnX = x ?? getLaneCenter(1);
     const spawnY = y ?? 340;
     return this.pools.spawnHazard({ kind, x: spawnX, y: spawnY });
   }
@@ -468,9 +472,9 @@ export class HighwayInterceptorScene extends Scene {
       const mag = this.state.screenShakeMagnitude;
       const ox = (Math.random() * 2 - 1) * mag;
       const oy = (Math.random() * 2 - 1) * mag;
-      this.camera.pos = vec(HIGHWAY_WIDTH / 2 + ox, HIGHWAY_HEIGHT / 2 + oy);
+      this.camera.pos.setTo(HIGHWAY_WIDTH / 2 + ox, HIGHWAY_HEIGHT / 2 + oy);
     } else {
-      this.camera.pos = vec(HIGHWAY_WIDTH / 2, HIGHWAY_HEIGHT / 2);
+      this.camera.pos.setTo(HIGHWAY_WIDTH / 2, HIGHWAY_HEIGHT / 2);
     }
   }
 

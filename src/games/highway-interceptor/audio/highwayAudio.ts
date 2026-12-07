@@ -52,6 +52,17 @@ export class HighwayAudioEngine {
   private stepIndex = 0;
   private running = false;
   private currentSpeedMph = CRUISE_SPEED_MPH;
+  private visibilityListenerAttached = false;
+  private readonly handleVisibilityChange = (): void => {
+    if (!this.running || typeof document === "undefined") {
+      return;
+    }
+    if (document.visibilityState === "hidden") {
+      this.pauseLoops();
+    } else {
+      this.resumeLoops();
+    }
+  };
 
   constructor(private readonly getSharedAudioContext?: () => AudioContext | null) {}
 
@@ -68,22 +79,16 @@ export class HighwayAudioEngine {
       return;
     }
     this.running = true;
-    if (ctx.state === "suspended") {
-      void ctx.resume().catch(() => {});
+    this.attachVisibilityListener();
+    if (typeof document === "undefined" || document.visibilityState !== "hidden") {
+      this.resumeLoops();
     }
-    this.startEngineLoop(ctx);
-    this.stepTimer = setInterval(() => {
-      this.playMusicStep();
-    }, STEP_INTERVAL_MS);
   }
 
   stop(): void {
     this.running = false;
-    if (this.stepTimer !== null) {
-      clearInterval(this.stepTimer);
-      this.stepTimer = null;
-    }
-    this.stopEngineLoop();
+    this.detachVisibilityListener();
+    this.pauseLoops();
   }
 
   dispose(): void {
@@ -225,6 +230,63 @@ export class HighwayAudioEngine {
     });
   }
 
+  playEnemyShot(): void {
+    this.playTone({
+      type: "sawtooth",
+      startHz: 420,
+      endHz: 160,
+      durationSec: 0.14,
+      gain: 0.16,
+    });
+  }
+
+  private attachVisibilityListener(): void {
+    if (
+      this.visibilityListenerAttached ||
+      typeof document === "undefined" ||
+      typeof document.addEventListener !== "function"
+    ) {
+      return;
+    }
+    document.addEventListener("visibilitychange", this.handleVisibilityChange);
+    this.visibilityListenerAttached = true;
+  }
+
+  private detachVisibilityListener(): void {
+    if (
+      !this.visibilityListenerAttached ||
+      typeof document === "undefined" ||
+      typeof document.removeEventListener !== "function"
+    ) {
+      return;
+    }
+    document.removeEventListener("visibilitychange", this.handleVisibilityChange);
+    this.visibilityListenerAttached = false;
+  }
+
+  private resumeLoops(): void {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state === "closed") {
+      return;
+    }
+    if (ctx.state === "suspended") {
+      void ctx.resume().catch(() => {});
+    } else if (ctx.state === "running") {
+      this.startEngineLoop(ctx);
+    }
+    this.stepTimer ??= setInterval(() => {
+      this.playMusicStep();
+    }, STEP_INTERVAL_MS);
+  }
+
+  private pauseLoops(): void {
+    if (this.stepTimer !== null) {
+      clearInterval(this.stepTimer);
+      this.stepTimer = null;
+    }
+    this.stopEngineLoop();
+  }
+
   private ensureContext(): AudioContext | null {
     if (this.ctx) {
       return this.ctx;
@@ -301,6 +363,9 @@ export class HighwayAudioEngine {
     if (!this.running || !this.ctx || !this.musicBus || this.ctx.state !== "running") {
       return;
     }
+    if (!this.engineOsc) {
+      this.startEngineLoop(this.ctx);
+    }
     const now = this.ctx.currentTime;
     const bassFreq = SPY_BASS_HZ[this.stepIndex % SPY_BASS_HZ.length] ?? 82.41;
 
@@ -349,6 +414,10 @@ export class HighwayAudioEngine {
     }
     if (ctx.state === "suspended") {
       void ctx.resume().catch(() => {});
+      return;
+    }
+    if (ctx.state !== "running") {
+      return;
     }
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();

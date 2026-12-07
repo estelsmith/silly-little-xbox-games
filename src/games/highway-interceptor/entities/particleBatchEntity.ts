@@ -264,28 +264,28 @@ export class HighwayParticleBatch {
     if (this.activeParticleCountValue === 0) {
       return;
     }
+    ctx.save();
     for (const slot of this.particles) {
       if (!slot.active) continue;
       slot.pos.setTo(slot.x, slot.y);
-      ctx.save();
       ctx.opacity = Math.max(0, slot.remainingSec / slot.totalSec);
       ctx.drawCircle(slot.pos, slot.radius, slot.color);
-      ctx.restore();
     }
+    ctx.restore();
   }
 
   private drawSkids(ctx: ExcaliburGraphicsContext): void {
     if (this.activeSkidCountValue === 0) {
       return;
     }
+    ctx.save();
     for (const slot of this.skids) {
       if (!slot.active) continue;
       slot.p0.setTo(slot.x, slot.y - slot.length * 0.5);
       slot.p1.setTo(slot.x, slot.y + slot.length * 0.5);
-      ctx.save();
       ctx.opacity = Math.min(1, slot.remainingSec / 0.6);
       ctx.drawLine(slot.p0, slot.p1, COLOR_SKID, 4);
-      ctx.restore();
     }
+    ctx.restore();
   }
 }

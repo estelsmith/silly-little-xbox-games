@@ -1,7 +1,13 @@
 import { Actor, CollisionType, Label, vec, type Entity, type Scene } from "excalibur";
 import { PoolableComponent } from "../components/poolableComponent.ts";
 import { VfxComponent } from "../components/vfxComponent.ts";
-import type { ActiveGadgetKind, CivilianArchetype, EnemyArchetype } from "../config.ts";
+import {
+  MAX_FLOATING_TEXT_POOL_SIZE,
+  MAX_VFX_POOL_SIZE,
+  type ActiveGadgetKind,
+  type CivilianArchetype,
+  type EnemyArchetype,
+} from "../config.ts";
 import {
   configureFloatingTextEntity,
   createFloatingTextEntity,
@@ -43,7 +49,12 @@ export class HighwayEntityPools {
   private readonly projectileFree: Actor[] = [];
   private readonly hazardFree: Actor[] = [];
   private readonly vfxFree: Actor[] = [];
+  private readonly vfxAll: Actor[] = [];
   private readonly floatingTextFree: Label[] = [];
+  private readonly floatingTextAll: Label[] = [];
+
+  private vfxRecycleCursor = 0;
+  private floatingTextRecycleCursor = 0;
 
   private readonly trafficEntities = new Set<Entity>();
   private readonly allEntities = new Set<Entity>();
@@ -69,23 +80,23 @@ export class HighwayEntityPools {
     }
     for (let i = 0; i < 12; i += 1) {
       this.releaseParked(this.allocateHazard());
-      this.releaseParked(this.allocateVfx());
       this.releaseParked(this.allocateFloatingText());
+    }
+    for (let i = 0; i < 24; i += 1) {
+      this.releaseParked(this.allocateVfx());
     }
   }
 
-  isManagedEntity(entity: Entity): boolean {
-    return (
-      entity === this.particles.skidActor ||
-      entity === this.particles.particleActor ||
-      this.allEntities.has(entity)
-    );
-  }
-
-  spawnEnemy(archetype: EnemyArchetype, x: number, y: number, laneIndex: number): Actor {
+  spawnEnemy(
+    archetype: EnemyArchetype,
+    x: number,
+    y: number,
+    laneIndex: number,
+    initialSpeedMph?: number,
+  ): Actor {
     const actor = this.enemyFree.pop() ?? this.allocateEnemy();
     actor.get(PoolableComponent).inPool = false;
-    configureEnemyVehicleEntity(actor, archetype, x, y, laneIndex);
+    configureEnemyVehicleEntity(actor, archetype, x, y, laneIndex, initialSpeedMph);
     return actor;
   }
 
@@ -150,7 +161,18 @@ export class HighwayEntityPools {
     size = 20,
     lifetimeSec = 0.9,
   ): Label {
-    const label = this.floatingTextFree.pop() ?? this.allocateFloatingText();
+    let label = this.floatingTextFree.pop();
+    if (!label) {
+      if (this.floatingTextAll.length < MAX_FLOATING_TEXT_POOL_SIZE) {
+        label = this.allocateFloatingText();
+      } else {
+        label =
+          this.floatingTextAll[this.floatingTextRecycleCursor % this.floatingTextAll.length] ??
+          this.allocateFloatingText();
+        this.floatingTextRecycleCursor =
+          (this.floatingTextRecycleCursor + 1) % this.floatingTextAll.length;
+      }
+    }
     label.get(PoolableComponent).inPool = false;
     configureFloatingTextEntity(label, x, y, text, colorHex, size, lifetimeSec);
     return label;
@@ -168,20 +190,6 @@ export class HighwayEntityPools {
       this.releaseParked(entity);
     }
     this.particles.clear();
-  }
-
-  clear(): void {
-    this.particles.clear();
-    this.enemyFree.length = 0;
-    this.civilianFree.length = 0;
-    this.vanFree.length = 0;
-    this.projectileFree.length = 0;
-    this.hazardFree.length = 0;
-    this.vfxFree.length = 0;
-    this.floatingTextFree.length = 0;
-    this.trafficEntities.clear();
-    this.allEntities.clear();
-    this.warmed = false;
   }
 
   private parkActor(actor: Actor): void {
@@ -203,98 +211,87 @@ export class HighwayEntityPools {
   }
 
   private acquireVfx(): Actor {
-    const actor = this.vfxFree.pop() ?? this.allocateVfx();
+    let actor = this.vfxFree.pop();
+    if (!actor) {
+      if (this.vfxAll.length < MAX_VFX_POOL_SIZE) {
+        actor = this.allocateVfx();
+      } else {
+        actor = this.vfxAll[this.vfxRecycleCursor % this.vfxAll.length] ?? this.allocateVfx();
+        this.vfxRecycleCursor = (this.vfxRecycleCursor + 1) % this.vfxAll.length;
+      }
+    }
     actor.get(PoolableComponent).inPool = false;
     return actor;
   }
 
-  private allocateEnemy(): Actor {
-    const actor = createEnemyVehicleEntity("switcher", PARK_X, PARK_Y, 0);
+  private registerPooled<T extends Actor>(entity: T, freeList: T[], isTraffic: boolean): T {
     const poolable = new PoolableComponent(() => {
       if (poolable.inPool) return;
       poolable.inPool = true;
-      this.parkActor(actor);
-      this.enemyFree.push(actor);
+      this.parkActor(entity);
+      freeList.push(entity);
     });
-    actor.addComponent(poolable);
-    this.allEntities.add(actor);
-    this.trafficEntities.add(actor);
-    this.scene.add(actor);
-    return actor;
+    entity.addComponent(poolable);
+    this.allEntities.add(entity);
+    if (isTraffic) {
+      this.trafficEntities.add(entity);
+    }
+    this.scene.add(entity);
+    return entity;
+  }
+
+  private allocateEnemy(): Actor {
+    return this.registerPooled(
+      createEnemyVehicleEntity("switcher", PARK_X, PARK_Y, 0),
+      this.enemyFree,
+      true,
+    );
   }
 
   private allocateCivilian(): Actor {
-    const actor = createCivilianVehicleEntity("sedan_blue", PARK_X, PARK_Y, 0);
-    const poolable = new PoolableComponent(() => {
-      if (poolable.inPool) return;
-      poolable.inPool = true;
-      this.parkActor(actor);
-      this.civilianFree.push(actor);
-    });
-    actor.addComponent(poolable);
-    this.allEntities.add(actor);
-    this.trafficEntities.add(actor);
-    this.scene.add(actor);
-    return actor;
+    return this.registerPooled(
+      createCivilianVehicleEntity("sedan_blue", PARK_X, PARK_Y, 0),
+      this.civilianFree,
+      true,
+    );
   }
 
   private allocateWeaponsVan(): Actor {
-    const actor = createWeaponsVanEntity(PARK_X, PARK_Y, 2, "smoke_screen");
-    const poolable = new PoolableComponent(() => {
-      if (poolable.inPool) return;
-      poolable.inPool = true;
-      this.parkActor(actor);
-      this.vanFree.push(actor);
-    });
-    actor.addComponent(poolable);
-    this.allEntities.add(actor);
-    this.trafficEntities.add(actor);
-    this.scene.add(actor);
-    return actor;
+    return this.registerPooled(
+      createWeaponsVanEntity(PARK_X, PARK_Y, 2, "smoke_screen"),
+      this.vanFree,
+      true,
+    );
   }
 
   private allocateProjectile(): Actor {
-    const actor = createProjectileEntity({
-      x: PARK_X,
-      y: PARK_Y,
-      vx: 0,
-      vy: 0,
-      kind: "mg",
-      faction: "player",
-      damage: 1,
-      radius: 4,
-      lifetimeSec: 0.1,
-    });
-    const poolable = new PoolableComponent(() => {
-      if (poolable.inPool) return;
-      poolable.inPool = true;
-      this.parkActor(actor);
-      this.projectileFree.push(actor);
-    });
-    actor.addComponent(poolable);
-    this.allEntities.add(actor);
-    this.trafficEntities.add(actor);
-    this.scene.add(actor);
-    return actor;
+    return this.registerPooled(
+      createProjectileEntity({
+        x: PARK_X,
+        y: PARK_Y,
+        vx: 0,
+        vy: 0,
+        kind: "mg",
+        faction: "player",
+        damage: 1,
+        radius: 4,
+        lifetimeSec: 0.1,
+      }),
+      this.projectileFree,
+      true,
+    );
   }
 
   private allocateHazard(): Actor {
-    const actor = createHazardEntity({
-      kind: "world_oil",
-      x: PARK_X,
-      y: PARK_Y,
-    });
-    const poolable = new PoolableComponent(() => {
-      if (poolable.inPool) return;
-      poolable.inPool = true;
-      this.parkActor(actor);
-      this.hazardFree.push(actor);
-    });
-    actor.addComponent(poolable);
-    this.allEntities.add(actor);
-    this.trafficEntities.add(actor);
-    this.scene.add(actor);
-    return actor;
+    return this.registerPooled(
+      createHazardEntity({
+        kind: "world_oil",
+        x: PARK_X,
+        y: PARK_Y,
+      }),
+      this.hazardFree,
+      true,
+    );
   }
 
   private allocateVfx(): Actor {
@@ -304,29 +301,13 @@ export class HighwayEntityPools {
       collisionType: CollisionType.PreventCollision,
     });
     actor.addComponent(new VfxComponent({ kind: "flash", lifetimeSec: 0.05 }));
-    const poolable = new PoolableComponent(() => {
-      if (poolable.inPool) return;
-      poolable.inPool = true;
-      this.parkActor(actor);
-      this.vfxFree.push(actor);
-    });
-    actor.addComponent(poolable);
-    this.allEntities.add(actor);
-    this.scene.add(actor);
-    return actor;
+    this.vfxAll.push(actor);
+    return this.registerPooled(actor, this.vfxFree, false);
   }
 
   private allocateFloatingText(): Label {
     const label = createFloatingTextEntity(PARK_X, PARK_Y, "");
-    const poolable = new PoolableComponent(() => {
-      if (poolable.inPool) return;
-      poolable.inPool = true;
-      this.parkActor(label);
-      this.floatingTextFree.push(label);
-    });
-    label.addComponent(poolable);
-    this.allEntities.add(label);
-    this.scene.add(label);
-    return label;
+    this.floatingTextAll.push(label);
+    return this.registerPooled(label, this.floatingTextFree, false);
   }
 }

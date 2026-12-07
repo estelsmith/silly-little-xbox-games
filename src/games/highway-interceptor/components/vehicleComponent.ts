@@ -17,30 +17,33 @@ export interface VehicleConfig {
   readonly mass: number;
   readonly mgDamageScale?: number;
   readonly scoreValue?: number;
+  readonly initialFireCooldownSec?: number;
   readonly vanGadget?: ActiveGadgetKind;
 }
 
 export class VehicleComponent extends Component {
-  kind: VehicleKind;
+  kind: VehicleKind = "civilian";
   enemyArchetype: EnemyArchetype | null = null;
   civilianArchetype: CivilianArchetype | null = null;
 
-  laneIndex: number;
-  targetLaneX: number;
-  speedMph: number;
+  laneIndex = 0;
+  targetLaneX = 0;
+  speedMph = 0;
   lateralVel = 0;
   leanAngle = 0;
 
-  width: number;
-  height: number;
-  hp: number;
-  maxHp: number;
-  mass: number;
-  mgDamageScale: number;
-  scoreValue: number;
+  width = 40;
+  height = 72;
+  hp = 1;
+  maxHp = 1;
+  mass = 1;
+  mgDamageScale = 1;
+  scoreValue = 0;
 
   invulnTimerSec = 0;
   ramCooldownSec = 0;
+  wasRammedTimerSec = 0;
+  skidAccumSec = 0;
   fireCooldownSec = 0;
   aiTimerSec = 0;
   hitFlashSec = 0;
@@ -57,20 +60,7 @@ export class VehicleComponent extends Component {
 
   constructor(config: VehicleConfig) {
     super();
-    this.kind = config.kind;
-    this.enemyArchetype = config.enemyArchetype ?? null;
-    this.civilianArchetype = config.civilianArchetype ?? null;
-    this.laneIndex = config.laneIndex;
-    this.targetLaneX = config.targetLaneX;
-    this.speedMph = config.speedMph;
-    this.width = config.width;
-    this.height = config.height;
-    this.hp = config.hp;
-    this.maxHp = config.maxHp;
-    this.mass = config.mass;
-    this.mgDamageScale = config.mgDamageScale ?? 1;
-    this.scoreValue = config.scoreValue ?? 0;
-    this.vanGadget = config.vanGadget ?? "smoke_screen";
+    this.reconfigure(config);
   }
 
   reconfigure(config: VehicleConfig): void {
@@ -91,7 +81,9 @@ export class VehicleComponent extends Component {
     this.scoreValue = config.scoreValue ?? 0;
     this.invulnTimerSec = 0;
     this.ramCooldownSec = 0;
-    this.fireCooldownSec = 0;
+    this.wasRammedTimerSec = 0;
+    this.skidAccumSec = 0;
+    this.fireCooldownSec = config.initialFireCooldownSec ?? 0;
     this.aiTimerSec = 0;
     this.hitFlashSec = 0;
     this.ageSec = 0;

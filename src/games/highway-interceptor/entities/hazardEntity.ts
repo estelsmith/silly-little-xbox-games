@@ -11,21 +11,22 @@ export interface RoadHazardSpawnOptions {
 }
 
 export function createHazardEntity(options: RoadHazardSpawnOptions): Actor {
+  const isSmoke = options.kind === "smoke_cloud";
   const actor = new Actor({
     name: `highway-hazard-${options.kind}`,
     pos: vec(options.x, options.y),
-    z: options.kind === "smoke_cloud" ? 19 : 6,
+    z: isSmoke ? 19 : 6,
     collisionType: CollisionType.PreventCollision,
   });
+  actor.graphics.use(getHazardGraphic(options.kind));
   actor.addComponent(
     new HazardComponent({
       kind: options.kind,
-      radius: options.radius ?? (options.kind === "smoke_cloud" ? 48 : 30),
-      lifetimeSec: options.lifetimeSec ?? (options.kind === "smoke_cloud" ? 2.4 : 4.5),
-      scrollFactor: options.kind === "smoke_cloud" ? 0.58 : 1,
+      radius: options.radius ?? (isSmoke ? 48 : 30),
+      lifetimeSec: options.lifetimeSec ?? (isSmoke ? 2.4 : 4.5),
+      scrollFactor: isSmoke ? 0.58 : 1,
     }),
   );
-  configureHazardEntity(actor, options);
   return actor;
 }
 

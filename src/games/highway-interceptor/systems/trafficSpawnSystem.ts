@@ -4,12 +4,16 @@ import { isLiveActor } from "../components/poolableComponent.ts";
 import { VehicleComponent } from "../components/vehicleComponent.ts";
 import {
   ALL_CIVILIAN_ARCHETYPES,
-  LANE_CENTERS,
+  ENEMY_SPECS,
+  HIGHWAY_HEIGHT,
   LANE_COUNT,
+  LANE_WIDTH,
   METERS_PER_PIXEL,
+  ROAD_LEFT_X,
   SPEED_MPH_TO_PX_PER_SEC,
   VAN_ANNOUNCEMENT_SEC,
   VAN_INTERVAL_METERS,
+  getLaneCenter,
   getSectorTheme,
   type CivilianArchetype,
   type EnemyArchetype,
@@ -37,13 +41,29 @@ export function pickCivilianArchetype(roll = Math.random()): CivilianArchetype {
   return ALL_CIVILIAN_ARCHETYPES[idx] ?? "sedan_blue";
 }
 
+function laneIndexForX(x: number): number {
+  return Math.max(0, Math.min(LANE_COUNT - 1, Math.floor((x - ROAD_LEFT_X) / LANE_WIDTH)));
+}
+
+function countBits(mask: number): number {
+  let count = 0;
+  let m = mask;
+  while (m !== 0) {
+    count += m & 1;
+    m >>>= 1;
+  }
+  return count;
+}
+
 export class TrafficSpawnSystem extends System {
   override readonly systemType = SystemType.Update;
   private readonly vehicleQuery: Query<typeof VehicleComponent>;
+  private readonly laneCandidates: number[] = [];
 
   private civilianCooldownSec = 0.7;
   private enemyCooldownSec = 1.65;
   private hazardCooldownSec = 4.2;
+  private distanceScoreCarry = 0;
   private vanPendingSpawn = false;
 
   constructor(
@@ -60,6 +80,7 @@ export class TrafficSpawnSystem extends System {
     this.civilianCooldownSec = 0.7;
     this.enemyCooldownSec = 1.65;
     this.hazardCooldownSec = 4.2;
+    this.distanceScoreCarry = 0;
     this.vanPendingSpawn = false;
   }
 
@@ -75,11 +96,13 @@ export class TrafficSpawnSystem extends System {
       this.state.bestDistanceMeters = Math.floor(this.state.distanceMeters);
     }
 
-    // Distance trickle score rewards high-speed driving
+    // Frame-rate-independent distance trickle score rewards high-speed driving
     if (scrollPx > 0 && !this.state.isDocking) {
-      const distPoints = scrollPx * 0.015;
-      if (distPoints >= 0.05) {
-        this.state.score += Math.floor(distPoints);
+      this.distanceScoreCarry += scrollPx * 0.015;
+      const wholePoints = Math.floor(this.distanceScoreCarry);
+      if (wholePoints >= 1) {
+        this.distanceScoreCarry -= wholePoints;
+        this.state.score += wholePoints;
         if (this.state.score > this.state.bestScore) {
           this.state.bestScore = this.state.score;
         }
@@ -95,24 +118,33 @@ export class TrafficSpawnSystem extends System {
       this.audio.playVanAlert();
     }
 
-    // Count active vehicles & track occupied lanes near top spawn band
+    // Count active vehicles & track occupied lanes near top and bottom spawn bands via bitmasks
     let activeEnemies = 0;
     let activeCivilians = 0;
     let vanLive = false;
-    const occupiedTopLanes = new Set<number>();
+    let occupiedTopMask = 0;
+    let occupiedBottomMask = 0;
 
     for (const entity of this.vehicleQuery.entities) {
       if (!isLiveActor(entity)) continue;
       const v = entity.get(VehicleComponent);
+      if (v.kind === "player") {
+        occupiedBottomMask |= 1 << laneIndexForX(entity.pos.x);
+        continue;
+      }
       if (v.kind === "enemy") {
         activeEnemies += 1;
       } else if (v.kind === "civilian") {
         activeCivilians += 1;
-      } else if (v.kind === "weapons_van") {
+      } else {
         vanLive = true;
       }
-      if (v.kind !== "player" && entity.pos.y < 180) {
-        occupiedTopLanes.add(v.laneIndex);
+      const laneBit = 1 << Math.max(0, Math.min(LANE_COUNT - 1, v.laneIndex));
+      if (entity.pos.y < 180) {
+        occupiedTopMask |= laneBit;
+      }
+      if (entity.pos.y > HIGHWAY_HEIGHT - 180) {
+        occupiedBottomMask |= laneBit;
       }
     }
     this.state.vanActive = vanLive;
@@ -134,7 +166,7 @@ export class TrafficSpawnSystem extends System {
         this.vanPendingSpawn = false;
         const lane = this.state.vanLaneIndex;
         const gadget = this.state.pickNextVanGadget();
-        this.pools.spawnWeaponsVan(LANE_CENTERS[lane] ?? 717.5, -150, lane, gadget);
+        this.pools.spawnWeaponsVan(getLaneCenter(lane), -150, lane, gadget);
         this.state.vanActive = true;
         this.state.nextVanDistanceMeters = this.state.distanceMeters + VAN_INTERVAL_METERS;
       }
@@ -144,11 +176,11 @@ export class TrafficSpawnSystem extends System {
     this.civilianCooldownSec -= dtSec;
     const maxCivilians = 4;
     if (this.civilianCooldownSec <= 0 && activeCivilians < maxCivilians) {
-      const openLane = this.findSafeSpawnLane(occupiedTopLanes);
+      const openLane = this.findSafeSpawnLane(occupiedTopMask);
       if (openLane !== null) {
         const archetype = pickCivilianArchetype();
-        this.pools.spawnCivilian(archetype, LANE_CENTERS[openLane] ?? 407.5, -90, openLane);
-        occupiedTopLanes.add(openLane);
+        this.pools.spawnCivilian(archetype, getLaneCenter(openLane), -90, openLane);
+        occupiedTopMask |= 1 << openLane;
       }
       this.civilianCooldownSec =
         Math.max(0.85, 1.55 - this.state.sector * 0.1) + Math.random() * 0.45;
@@ -158,15 +190,31 @@ export class TrafficSpawnSystem extends System {
     this.enemyCooldownSec -= dtSec;
     const maxEnemies = Math.min(5, 2 + Math.floor(this.state.sector * 0.8));
     if (this.enemyCooldownSec <= 0 && activeEnemies < maxEnemies && !this.state.isDocking) {
-      const openLane = this.findSafeSpawnLane(occupiedTopLanes);
-      if (openLane !== null) {
-        const archetype = pickEnemyArchetypeForSector(this.state.sector);
-        // Switchers & Tire Slashers occasionally overtake from the rear like Spy Hunter!
-        const spawnFromRear =
-          (archetype === "switcher" || archetype === "tire_slasher") && Math.random() < 0.35;
-        const spawnY = spawnFromRear ? 790 : -95;
-        this.pools.spawnEnemy(archetype, LANE_CENTERS[openLane] ?? 562.5, spawnY, openLane);
-        occupiedTopLanes.add(openLane);
+      const archetype = pickEnemyArchetypeForSector(this.state.sector);
+      const spec = ENEMY_SPECS[archetype];
+      // Switchers & Tire Slashers occasionally overtake from the rear when fast enough to catch up
+      const canOvertakeFromRear =
+        (archetype === "switcher" || archetype === "tire_slasher") &&
+        this.state.speedMph < spec.maxSpeedMph - 8;
+      const spawnFromRear = canOvertakeFromRear && Math.random() < 0.35;
+
+      if (spawnFromRear) {
+        const openRearLane = this.findSafeSpawnLane(occupiedBottomMask);
+        if (openRearLane !== null) {
+          const overtakeSpeed = Math.min(spec.maxSpeedMph, this.state.speedMph + 24);
+          this.pools.spawnEnemy(
+            archetype,
+            getLaneCenter(openRearLane),
+            HIGHWAY_HEIGHT + 70,
+            openRearLane,
+            overtakeSpeed,
+          );
+        }
+      } else {
+        const openLane = this.findSafeSpawnLane(occupiedTopMask);
+        if (openLane !== null) {
+          this.pools.spawnEnemy(archetype, getLaneCenter(openLane), -95, openLane);
+        }
       }
       this.enemyCooldownSec =
         Math.max(1.35, 2.75 - this.state.sector * 0.25) + Math.random() * 0.65;
@@ -178,7 +226,7 @@ export class TrafficSpawnSystem extends System {
       const lane = Math.floor(Math.random() * LANE_COUNT);
       this.pools.spawnHazard({
         kind: "world_oil",
-        x: LANE_CENTERS[lane] ?? 562.5,
+        x: getLaneCenter(lane),
         y: -70,
         radius: 30,
         lifetimeSec: 8,
@@ -187,20 +235,20 @@ export class TrafficSpawnSystem extends System {
     }
   }
 
-  private findSafeSpawnLane(occupiedTopLanes: ReadonlySet<number>): number | null {
+  private findSafeSpawnLane(occupiedMask: number): number | null {
     // Never wall off all 4 lanes simultaneously
-    if (occupiedTopLanes.size >= LANE_COUNT - 1) {
+    if (countBits(occupiedMask) >= LANE_COUNT - 1) {
       return null;
     }
-    const candidates: number[] = [];
+    this.laneCandidates.length = 0;
     for (let lane = 0; lane < LANE_COUNT; lane += 1) {
-      if (!occupiedTopLanes.has(lane)) {
-        candidates.push(lane);
+      if ((occupiedMask & (1 << lane)) === 0) {
+        this.laneCandidates.push(lane);
       }
     }
-    if (candidates.length === 0) {
+    if (this.laneCandidates.length === 0) {
       return null;
     }
-    return candidates[Math.floor(Math.random() * candidates.length)] ?? null;
+    return this.laneCandidates[Math.floor(Math.random() * this.laneCandidates.length)] ?? null;
   }
 }

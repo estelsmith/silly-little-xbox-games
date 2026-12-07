@@ -159,10 +159,15 @@ describe("HighwayInterceptorScene lifecycle, overlays & debug bridge", () => {
     h.scene.onPreUpdate();
     expect(h.returnToLauncher).toHaveBeenCalledTimes(2);
 
-    // Deactivate cleans up debug handle & restores cursor
+    // Deactivate cleans up debug handle, resets God Mode & restores cursor
+    h.debug.invoke("godMode", true);
+    expect(h.debug.getState()?.isGodMode).toBe(true);
     h.scene.onDeactivate();
     expect(h.debug.getActive()).toBeNull();
     expect(h.canvasStyle.cursor).toBe("default");
+    h.scene.onActivate();
+    expect(h.debug.getState()?.isGodMode).toBe(false);
+    h.scene.onDeactivate();
   });
 
   it("plays UI move, confirm, and back sounds consistently across pause and game-over pointer/keyboard interactions", () => {

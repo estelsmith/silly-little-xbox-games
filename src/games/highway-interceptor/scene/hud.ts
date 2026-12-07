@@ -120,6 +120,7 @@ export interface HighwayHudCallbacks {
 }
 
 export class HighwayHud {
+  private readonly hpFillActor: Actor;
   private readonly hpFillRect: Rectangle;
   private readonly hpValueLabel: Label;
   private readonly gadgetTitleLabel: Label;
@@ -167,11 +168,13 @@ export class HighwayHud {
   private lastBestScore = -1;
   private lastSector = -1;
   private lastSpeedMph = -1;
-  private lastDistText = "";
+  private lastDistHundredthsKm = -1;
   private lastCombo = -1;
   private lastComboBarW = -1;
+  private lastComboVisible: boolean | null = null;
   private lastBannerText = "";
   private lastBannerColorHex = "";
+  private lastBannerVisible: boolean | null = null;
   private lastPauseVisible: boolean | null = null;
   private lastGameOverVisible: boolean | null = null;
 
@@ -218,13 +221,13 @@ export class HighwayHud {
     scene.add(hpBg);
 
     this.hpFillRect = new Rectangle({ width: HP_BAR_W, height: HP_BAR_H, color: COLOR_HP_HIGH });
-    const hpFill = new Actor({
+    this.hpFillActor = new Actor({
       pos: vec(LEFT_PANEL_X - HP_BAR_W / 2, TOP_PANEL_Y - 26),
       anchor: vec(0, 0.5),
       z: 52,
     });
-    hpFill.graphics.use(this.hpFillRect);
-    scene.add(hpFill);
+    this.hpFillActor.graphics.use(this.hpFillRect);
+    scene.add(this.hpFillActor);
 
     scene.add(
       createUiLabel({
@@ -801,6 +804,7 @@ export class HighwayHud {
       this.lastHp = hp;
       this.lastMaxHp = maxHp;
       const ratio = Math.max(0, Math.min(1, hp / maxHp));
+      this.hpFillActor.graphics.isVisible = hp > 0;
       this.hpFillRect.width = Math.max(0.01, HP_BAR_W * ratio);
       this.hpFillRect.color =
         ratio > 0.55 ? COLOR_HP_HIGH : ratio > 0.25 ? COLOR_HP_MID : COLOR_HP_LOW;
@@ -860,21 +864,24 @@ export class HighwayHud {
       this.speedValueLabel.font.color = speedColor;
     }
 
-    // Distance
-    const distKm = (state.distanceMeters / 1000).toFixed(2);
-    if (distKm !== this.lastDistText) {
-      this.lastDistText = distKm;
-      this.distanceLabel.text = `DIST  ${distKm} km`;
+    // Distance (integer hundredths-of-a-km check avoids per-frame string allocation)
+    const distHundredthsKm = Math.round(Math.max(0, state.distanceMeters) / 10);
+    if (distHundredthsKm !== this.lastDistHundredthsKm) {
+      this.lastDistHundredthsKm = distHundredthsKm;
+      this.distanceLabel.text = `DIST  ${(distHundredthsKm / 100).toFixed(2)} km`;
     }
 
     // Combo badge
     const showCombo = state.combo >= 2;
-    this.comboActor.graphics.isVisible = showCombo;
-    this.comboTitleLabel.graphics.isVisible = showCombo;
-    this.comboTierLabel.graphics.isVisible = showCombo;
-    for (const child of this.comboActor.children) {
-      if (child instanceof Actor) {
-        child.graphics.isVisible = showCombo;
+    if (showCombo !== this.lastComboVisible) {
+      this.lastComboVisible = showCombo;
+      this.comboActor.graphics.isVisible = showCombo;
+      this.comboTitleLabel.graphics.isVisible = showCombo;
+      this.comboTierLabel.graphics.isVisible = showCombo;
+      for (const child of this.comboActor.children) {
+        if (child instanceof Actor) {
+          child.graphics.isVisible = showCombo;
+        }
       }
     }
     if (showCombo) {
@@ -896,8 +903,11 @@ export class HighwayHud {
 
     // Status Banner
     const bannerVisible = state.statusBannerTimerSec > 0 && state.statusBannerText.length > 0;
-    this.bannerBgActor.graphics.isVisible = bannerVisible;
-    this.bannerLabel.graphics.isVisible = bannerVisible;
+    if (bannerVisible !== this.lastBannerVisible) {
+      this.lastBannerVisible = bannerVisible;
+      this.bannerBgActor.graphics.isVisible = bannerVisible;
+      this.bannerLabel.graphics.isVisible = bannerVisible;
+    }
     if (bannerVisible) {
       if (state.statusBannerText !== this.lastBannerText) {
         this.lastBannerText = state.statusBannerText;

@@ -11,6 +11,11 @@ export const LANE_CENTERS: readonly number[] = Array.from(
   (_, index) => ROAD_LEFT_X + LANE_WIDTH * (index + 0.5),
 );
 
+export function getLaneCenter(index: number): number {
+  const clamped = Math.max(0, Math.min(LANE_COUNT - 1, Math.floor(index)));
+  return ROAD_LEFT_X + LANE_WIDTH * (clamped + 0.5);
+}
+
 export const SHOULDER_WIDTH = 44;
 export const GUARDRAIL_LEFT_X = ROAD_LEFT_X - SHOULDER_WIDTH;
 export const GUARDRAIL_RIGHT_X = ROAD_RIGHT_X + SHOULDER_WIDTH;
@@ -36,8 +41,16 @@ export const PLAYER_LATERAL_FRICTION = 9.0;
 export const PLAYER_MAX_HP = 100;
 export const PLAYER_WIDTH = 42;
 export const PLAYER_HEIGHT = 78;
+export const PLAYER_MASS = 1.3;
 export const PLAYER_INVULN_SEC = 0.9;
 export const PLAYER_SPIN_DURATION_SEC = 0.65;
+
+export const CIVILIAN_HP = 30;
+export const CIVILIAN_MASS = 0.9;
+export const ROAD_LORD_INITIAL_FIRE_DELAY_SEC = 1.2;
+export const SKID_MARK_INTERVAL_SEC = 0.045;
+export const MAX_VFX_POOL_SIZE = 48;
+export const MAX_FLOATING_TEXT_POOL_SIZE = 24;
 
 export const MG_FIRE_COOLDOWN_SEC = 0.105;
 export const MG_BULLET_SPEED = 1200;
@@ -244,7 +257,7 @@ export interface HighwaySectorTheme {
   readonly accentHex: string;
 }
 
-const HIGHWAY_SECTORS: readonly HighwaySectorTheme[] = [
+const HIGHWAY_SECTORS: readonly [HighwaySectorTheme, ...HighwaySectorTheme[]] = [
   {
     sector: 1,
     name: "SUNSET COAST",
@@ -293,16 +306,5 @@ const HIGHWAY_SECTORS: readonly HighwaySectorTheme[] = [
 
 export function getSectorTheme(sector: number): HighwaySectorTheme {
   const index = Math.max(0, sector - 1) % HIGHWAY_SECTORS.length;
-  const fallback: HighwaySectorTheme = {
-    sector: 1,
-    name: "SUNSET COAST",
-    oceanDeepHex: "#0b4f78",
-    oceanMidHex: "#0e7490",
-    sandHex: "#d9b37c",
-    cliffHex: "#2d4a36",
-    roadHex: "#272c38",
-    shoulderHex: "#363c4a",
-    accentHex: "#38bdf8",
-  };
-  return HIGHWAY_SECTORS[index] ?? fallback;
+  return HIGHWAY_SECTORS[index] ?? HIGHWAY_SECTORS[0];
 }

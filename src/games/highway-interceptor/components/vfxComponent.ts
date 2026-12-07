@@ -12,23 +12,17 @@ export interface HighwayVfxConfig {
 }
 
 export class VfxComponent extends Component {
-  kind: HighwayVfxKind;
-  remainingSec: number;
-  totalSec: number;
-  startScale: number;
-  endScale: number;
-  fadeOut: boolean;
-  scrollWithRoad: boolean;
+  kind: HighwayVfxKind = "flash";
+  remainingSec = 0;
+  totalSec = 0.01;
+  startScale = 1;
+  endScale = 1;
+  fadeOut = true;
+  scrollWithRoad = false;
 
   constructor(config: HighwayVfxConfig) {
     super();
-    this.kind = config.kind;
-    this.remainingSec = config.lifetimeSec;
-    this.totalSec = Math.max(0.01, config.lifetimeSec);
-    this.startScale = config.startScale ?? 1;
-    this.endScale = config.endScale ?? 1;
-    this.fadeOut = config.fadeOut ?? true;
-    this.scrollWithRoad = config.scrollWithRoad ?? false;
+    this.reconfigure(config);
   }
 
   reconfigure(config: HighwayVfxConfig): void {
