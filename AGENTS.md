@@ -4,20 +4,20 @@ Guidelines and conventions for AI agents and contributors working on **Silly Lit
 
 ## Project Goal
 
-Build a modular collection of small, fun browser games that run full-screen in **Microsoft Edge on Xbox** and can be tested seamlessly on **PC**. The app deploys as a static web bundle (e.g., GitHub Pages or a personal site) with a controller-friendly launcher showing selectable game cards with preview images.
+Build a modular collection of small, fun browser games that run on **Xbox via the UWP WebView2 host app (`xbox-uwp/`)** as well as desktop/console browsers for seamless **PC** testing. The web app deploys as a static bundle (e.g., GitHub Pages or a personal site) with a controller-friendly launcher showing selectable game cards with preview images.
 
 ## Non-Negotiable Requirements
 
 1. **Dual Input Support (Gamepad + Keyboard/Mouse)**
    - Every UI screen and every game **must** support:
-     - **Xbox Gamepad** via the standard Web Gamepad API (`mapping === "standard"`).
+     - **Xbox Gamepad** via the standard Web Gamepad API (`mapping === "standard"`) and the Xbox UWP native `Windows.Gaming.Input` bridge (`src/shared/hostBridge.ts`, up to 4 controllers with dual-motor `rumble()`).
      - **Keyboard & Mouse** for PC testing and desktop play.
-   - Always route input through the shared input abstraction (`src/shared/input.ts`) using **game-agnostic controller-semantic actions** (`up`, `down`, `left`, `right`, `confirm`, `cancel`, `pause`, `actionPrimary`, `actionSecondary`, `triggerLeft`, `triggerRight`, `moveX`, `moveY`, `aimX`, `aimY`) rather than raw keycodes, button indices, or game-specific verbs.
-   - Handle gamepad deadzones (typically `~0.15–0.2`) and edge-triggered button presses (`justPressed` vs `held`) cleanly.
+   - Always route input through the shared input abstraction (`src/shared/input.ts`) using **game-agnostic controller-semantic actions** (`up`, `down`, `left`, `right`, `dpadUp`, `dpadDown`, `dpadLeft`, `dpadRight`, `confirm`, `cancel`, `pause`, `actionPrimary`, `actionSecondary`, `actionTertiary`, `bumperLeft`, `bumperRight`, `triggerLeft`, `triggerRight`, `moveX`, `moveY`, `aimX`, `aimY`) rather than raw keycodes, button indices, or game-specific verbs. Direct `navigator.getGamepads`, `input.keyboard`, and `input.gamepads` usage inside `src/games/` and `src/launcher/` is blocked by ESLint `no-restricted-properties`.
+   - Handle gamepad deadzones (typically `~0.15–0.2`) and edge-triggered button presses (`justPressed` vs `held`) cleanly, and use per-device channels (`getChannelSnapshot`, `getConnectedGamepadIndices`, `getLastActiveBinding`) when supporting local co-op.
 
-2. **Xbox Edge & 10-Foot UI Compatibility**
-   - Design layouts for 16:9 displays and full-screen Edge on Xbox.
-   - Keep text, focus indicators, and HUD elements large and legible from couch distance.
+2. **Xbox TV & 10-Foot UI Compatibility**
+   - Design layouts for 16:9 HD/4K TV displays (logical `1280×720` with dynamic HiDPI scaling up to `2×`) and full-screen play on Xbox via UWP WebView2 or browser.
+   - Keep text, focus indicators, procedural graphics, and HUD elements large and legible from couch distance.
    - Always show clear visual focus states when navigating with a gamepad or keyboard.
    - Provide a reliable way to pause and return to the launcher from any game.
 
@@ -27,65 +27,72 @@ Build a modular collection of small, fun browser games that run full-screen in *
 
 ## Architecture & Modularity
 
-- **Unified Excalibur.js Engine (`src/main.ts`)**: Both the launcher and all 2D games run inside a single `excalibur` `Engine` (16:9 `1280×720` with `DisplayMode.FitScreen`), sharing rendering, input, and scene lifecycle.
-- **Launcher (`src/launcher/`)**: Excalibur scenes (`SplashScene`, `LauncherScene`) that unlock audio and render the game registry (`src/games/registry.ts`) as selectable cards. Handles gamepad/keyboard/mouse navigation and switches scenes via `engine.goToScene(game.id)`.
+- **Unified Excalibur.js Engine (`src/main.ts`)**: Both the launcher and all 2D games run inside a single `excalibur` `Engine` (logical 16:9 `1280×720` with `DisplayMode.FitScreen`, dynamic HiDPI `pixelRatio` via `computeRenderPixelRatio()` updated on `resize`, `physics: false`, and `garbageCollection.textureCollectInterval`), preloaded with `XboxLoader` and sharing rendering, input, and scene lifecycle.
+- **Launcher (`src/launcher/`)**: Custom `XboxLoader`, `SplashScene`, and `LauncherScene` (plus `brandArt.ts` and `navigation.ts`) that unlock audio, render the game registry (`src/games/registry.ts`) as selectable cards, display web/UWP build stamps, handle gamepad/keyboard/mouse navigation, and lazily load & transition to game scenes via `launchGameModule` (`engine.goToScene(game.id)`).
 - **Shared Core (`src/shared/`)**: Reusable, game-agnostic modules (enforced by ESLint `no-restricted-imports`):
-  - `input.ts`: `ExcaliburInput` wrapping Excalibur's Gamepad + Keyboard + Mouse state into controller-semantic actions.
-  - `types.ts`: Shared `GameModule` / `GameContext` contracts.
-  - `ui.ts`: Shared 10-foot UI helpers (`createUiFont`, `createUiLabel`, `createUiButton` with centered labels and matched `pointerdown` → `pointerup`).
+  - `input.ts`: `ExcaliburInput` wrapping Excalibur's Gamepad + Keyboard + Mouse state (and the Xbox UWP native gamepad bridge) into zero-allocation double-buffered controller-semantic actions, per-device channels (up to 4 gamepads), and dual-motor `rumble()`.
+  - `hostBridge.ts`: Xbox UWP WebView2 (`chrome.webview`) bridge for native `Windows.Gaming.Input` gamepad state, rumble forwarding, `host-ready` handshake, and `HostBuildInfo`.
+  - `types.ts`: Shared `GameModule` and `GameContext` (`input`, `returnToLauncher`, `debug?`, `getAudioContext?`, `uiSounds?`) contracts.
+  - `ui.ts`: Shared 10-foot UI & HiDPI helpers (`createCrispCanvas`, `computeRenderPixelRatio`, `traceRoundedRect`, `bindPointerClick`, `createUiFont`, `createUiLabel`, `createUiButton` with centered labels and matched `pointerdown` → `pointerup`).
   - `xboxIcons.ts`: Shared Xbox controller button glyphs and inline hint renderer.
-  - `audio.ts`: Lightweight `UiSoundPlayer` with idempotent audio unlocking.
+  - `audio.ts`: Lightweight `UiSoundPlayer` with idempotent audio unlocking and shared `getAudioContext()` accessor.
+  - `buildInfo.ts`: Web and optional UWP host build hash/timestamp stamp formatting backed by Vite `define` globals.
   - `debug.ts` & `debugPanel.ts`: `DebugRegistry`, `GameDebugHandle`, and PC-only `~` `DebugPanel` (active in dev, when `VITE_ENABLE_DEBUG=true`, or with `?debug=1`; gated off in production builds).
 - **Game Modules (`src/games/<game-id>/`)**:
   - Each game lives in its own isolated directory with its own Excalibur `Scene`(s), pure simulation logic, preview image, assets, and colocated unit tests (`*.test.ts`).
-  - Games cannot import internals from other games or `src/launcher/` (enforced by ESLint `no-restricted-imports`).
-  - Each game exports a standard `GameModule` interface (`id`, `title`, `description`, `previewImage`, `createScene(context)` returning `Scene | Promise<Scene>` for lazy code-splitting via dynamic `import()`).
+  - Games cannot import internals from other games, `src/launcher/`, or `src/games/registry.ts` (enforced by ESLint `no-restricted-imports`).
+  - Each game's `index.ts` exports a scene factory (e.g., `create<Game>Scene(context: GameContext): Scene`), while `src/games/registry.ts` declares the `GameModule` metadata (`id`, `title`, `description`, `previewImage`) and a lazy `async createScene(context)` using dynamic `import("./<game-id>/index.ts")` for code-splitting.
   - Properly clean up custom listeners/timers, unregister debug handles, and reset state in Excalibur's `onDeactivate` lifecycle hook.
+- **Xbox UWP Host (`xbox-uwp/`)**: Lightweight C# UWP (WinUI 2 + WebView2) wrapper around the live GitHub Pages deployment, handling edge-to-edge TV bounds, native `Windows.Gaming.Input` + rumble (`NativeGamepadBridge.cs`), and Private Audience `.msixupload` packaging via `.github/workflows/build-xbox-uwp.yml` (excluded from ESLint).
 
 ## Adding a New Game Checklist
 
-1. Create `src/games/<game-id>/` with `index.ts` (exporting `GameModule`), `preview.svg` (or image asset), scene/simulation modules, and colocated `*.test.ts` unit tests.
-2. Register the `GameModule` in `src/games/registry.ts`.
+1. Create `src/games/<game-id>/` with `index.ts` (exporting a `create<Game>Scene(context: GameContext): Scene` factory), `preview.svg` (or image asset), scene/simulation modules, and colocated `*.test.ts` unit tests.
+2. Register the `GameModule` entry (metadata, `previewImage`, and lazy `async createScene` dynamic `import()` of `index.ts`) in `src/games/registry.ts`.
 3. Register a `GameDebugHandle` via `context.debug?.register(...)` in `onActivate()` and unregister it via `context.debug?.unregister("<game-id>")` in `onDeactivate()`.
-4. Use `src/shared/ui.ts` (`createUiButton`, `createUiLabel`) for overlays/buttons so text centering and matched `pointerdown` → `pointerup` are guaranteed.
-5. Add unit tests covering core simulation/ECS systems and an E2E visual regression spec in `e2e/`, then run `yarn verify:all`.
+4. Use `src/shared/ui.ts` (`createUiButton`, `createUiLabel`, `bindPointerClick`, `createCrispCanvas`) for overlays, buttons, and procedural graphics so text centering, matched `pointerdown` → `pointerup`, and HiDPI crispness are guaranteed.
+5. If the game adds a Web Worker, register its entry path in `knip.json` (workers matching `src/**/*.worker.ts` are automatically excluded from Vitest coverage).
+6. Add unit tests covering core simulation/ECS systems and an E2E visual regression spec in `e2e/`, then run `yarn verify:all`.
 
 ## Coding Standards
 
 - **Package Manager**: Use **Yarn 1 (Classic)** (`yarn install`, `yarn add`, `yarn dev`, `yarn test`, `yarn lint`, `yarn build`)—do not use `npm` or Yarn Berry (v2+/v4).
 - **Toolchain (`mise`)**: Node and Yarn 1 versions are pinned in `.mise.toml`. In non-interactive shells where `mise` is not on `PATH`, run commands via `mise exec -- yarn <command>` (or `~/bin/mise exec -- yarn <command>`).
 - **Formatting (Prettier)**: Format with `yarn format` and verify with `yarn format:check` (`.prettierrc.json`, `.editorconfig`, and `.gitattributes` enforce consistent style and LF line endings).
-- **TypeScript**: Use strict TypeScript (`strict: true`, `noUncheckedIndexedAccess`, `noImplicitOverride`, `verbatimModuleSyntax`). Avoid `any`; prefer explicit types and discriminated unions.
+- **TypeScript**: Use strict TypeScript (`strict: true`, `noUncheckedIndexedAccess`, `noImplicitOverride`, `verbatimModuleSyntax`, `noUnusedLocals`, `noUnusedParameters`, `noUncheckedSideEffectImports`, `allowImportingTsExtensions`). Use explicit `.ts` extensions on relative TypeScript imports. Avoid `any`; prefer explicit types and discriminated unions.
 - **Modern Conventions**: Use ES modules, `const` by default, pure functions for game state/logic where practical, and clear separation between pure logic and Canvas/DOM rendering.
-- **ESLint**: Keep ESLint (flat config with `strictTypeChecked` and module-boundary rules) clean with zero warnings or errors (`--max-warnings 0`).
+- **ESLint**: Keep ESLint (`eslint.config.js` flat config with `strictTypeChecked`, module-boundary `no-restricted-imports`, and `no-restricted-properties` for input routing and E2E waits) clean with zero warnings or errors (`--max-warnings 0`).
 
 ## Excalibur.js, Lifecycle & Gameplay Guardrails
 
 - **Label Centering & Buttons**: Excalibur `Label` defaults to `BaseAlign.Top`. Prefer `createUiButton()` / `createUiLabel()` from `src/shared/ui.ts`; when creating raw `Label`s inside buttons or overlays, always set `baseAlign: BaseAlign.Middle`, `textAlign: TextAlign.Center`, and `pos: vec(0, 0)`.
+- **HiDPI & Crisp Procedural Graphics**: Use `createCrispCanvas()` (supersampled `quality: 2` + `ImageFiltering.Blended`) for procedural `Canvas` UI/sprites and `ImageFiltering.Blended` for `ImageSource` assets so art and text remain sharp across 1080p, 1440p, Retina, and 4K TV displays.
 - **Rotated Multi-Part Graphics (`GraphicsGroup`)**: `GraphicsGroup` positions members by their **top-left corner** and defaults to `useAnchor: true`. For rotated entities, use `useAnchor: false` and offset members relative to `(0, 0)` (e.g., `-width / 2, -height / 2`) so the rotation pivot remains centered.
 - **Custom `onPostDraw` Overlays**: Always assign explicit `graphics.localBounds` so Excalibur's `OffscreenSystem` does not cull custom-drawn overlays, and precompute constant `Color` values at module scope to avoid per-frame allocations. Because Excalibur's WebGL context queues `ctx.drawLine`/`ctx.drawCircle` `Vector` arguments by reference until end-of-frame `flush()`, never reuse a single mutable scratch `Vector` across multiple draw calls in the same frame—use distinct per-entity pre-allocated vertex pools instead.
+- **GC Stuttering, Object Pooling & Particle Batching**: For high-frequency combat/traffic entities (projectiles, enemies, hazards, VFX, floating text), use pre-warmed entity object pools (`entityPools.ts` + `PoolableComponent`, parking inactive actors offscreen with `graphics.isVisible = false`) and fixed-capacity `ParticleBatch` entities instead of steady-state `new Actor()` / `.kill()` churn.
 - **Zero Per-Frame HUD Churn**: Hoist `Color` constants to module scope and cache previous HUD values so `.text`, `.width`, `.color`, and visibility are only mutated when underlying values actually change.
-- **Input Coexistence & Scene Transitions**:
+- **Input Coexistence, Multi-Controller & Scene Transitions**:
   - Keep runtime input polling and unit-tested mapping functions unified in a single code path so gamepad/keyboard mappings cannot drift.
+  - When hosted inside the Xbox UWP WebView2 app, `hostBridge` native gamepads take exclusive precedence over `engine.input.gamepads` so Chromium XInput and WinRT `Windows.Gaming.Input` indices never cross-wire.
   - Preserve the last gamepad aim direction when the right stick returns to neutral; only switch back to mouse aiming when the pointer actually moves.
-  - Match `pointerdown` → `pointerup` on the same target (built into `createUiButton()`) to prevent cross-scene click bleed, and guard gameplay actions for one frame after unpausing or restarting so confirm/cancel keys never trigger stray actions.
+  - Match `pointerdown` → `pointerup` on the same target (built into `createUiButton()` and `bindPointerClick()`) to prevent cross-scene click bleed, and guard gameplay actions for one frame after unpausing or restarting so confirm/cancel keys never trigger stray actions.
 - **Resource & Lifecycle Cleanup**:
-  - In `onDeactivate()` / `dispose()`, unsubscribe Excalibur `Subscription`s (`sub.close()`), remove `window` listeners, stop/dispose `AudioContext`s, unregister debug handles, clear scene actors and camera strategies, reset system state, and restore `canvas.style.cursor`.
-  - Keep audio unlocking idempotent (do not spawn nodes on every input event once running) and attach `.catch(() => {})` to `AudioContext.resume()` and `close()`.
+  - In `onDeactivate()` / `dispose()`, unsubscribe Excalibur `Subscription`s (`sub.close()`), remove `window`/`document` listeners, stop audio loops/timers/workers, unregister debug handles, clear or park scene actors and camera strategies, reset system state, and restore `canvas.style.cursor`.
+  - Reuse the shared unlocked `AudioContext` from `context.getAudioContext?.()` when available—never `.close()` a shared `AudioContext` (only close a fallback context owned by the game). Disconnect transient Web Audio nodes in `onended`, pause looping audio on `visibilitychange`, keep audio unlocking idempotent, and attach `.catch(() => {})` to `AudioContext.resume()` and `close()`.
 - **ECS Simulation Safety**:
-  - Guard against double-processing killed entities (`entity.isKilled`) and check boolean/numeric return values from damage, heal, and inventory mutations before awarding score, spawning drops, or consuming pickups.
-  - Clamp moving entities within arena bounds and cap transient visual entities (e.g., particles, debris).
+  - Guard against double-processing killed or inactive pooled entities (`entity.isKilled` and `!poolable.active`) and check boolean/numeric return values from damage, heal, and inventory mutations before awarding score, spawning drops, or consuming pickups.
+  - Clamp moving entities within arena bounds and cap transient visual entities (e.g., particles, debris, VFX).
 
 ## Testing & Verification Gate (Mandatory)
 
 - **Unit Tests Required for All Changes**: Vitest discovers tests in both `tests/**/*.test.ts` (shared/shell tests) and `src/**/*.test.ts` (game-colocated tests). Every new feature, bug fix, or behavioral change **must** include or update unit tests covering:
-  - Shared input mapping, runtime polling, deadzone handling, and button edge detection.
-  - Core game logic, ECS systems, state transitions, collision/scoring math, and edge cases (test ECS systems directly, not only isolated helper functions).
-  - Launcher navigation, UI/audio helpers, debug bridge, and game registry validation.
-  - Use `tests/helpers/canvasMock.ts` for headless Excalibur ECS tests, and `yarn test:coverage` to inspect coverage gaps.
-- **Visual Regression E2E Tests (Mandatory After Unit Tests)**: Playwright visual regression tests in `e2e/` run locally on macOS against a fresh debug-enabled build (`VITE_ENABLE_DEBUG=true vite build` + `vite preview`) at `1280×720`, asserting zero console/page/HTTP errors, interactive flows, and screenshot parity against golden baselines in `e2e/__screenshots__/`.
+  - Shared input mapping, runtime polling, multi-controller channels, deadzone handling, rumble/host bridge, and button edge detection.
+  - Core game logic, ECS systems, object pools, state transitions, collision/scoring math, and edge cases (test ECS systems directly, not only isolated helper functions).
+  - Launcher navigation, UI/audio/build-info helpers, debug bridge, and game registry validation.
+  - Use `tests/helpers/canvasMock.ts` for headless Excalibur ECS tests, and `yarn test:coverage` to verify thresholds (`lines`/`statements`/`functions` ≥ 85%, `branches` ≥ 75%) and inspect coverage gaps.
+- **Visual Regression E2E Tests (Mandatory After Unit Tests)**: Playwright visual regression tests in `e2e/` run locally on macOS against a fresh deterministic debug-enabled build (`VITE_ENABLE_DEBUG=true VITE_BUILD_HASH=e2e0000 VITE_BUILD_TIME=2026-01-01T12:00:00Z vite build` + `vite preview`) at `1280×720`, asserting zero console/page/HTTP errors, interactive flows, and screenshot parity against golden baselines in `e2e/__screenshots__/`.
   - **Visual regression E2E tests (`yarn test:e2e`) must always pass after unit tests pass** (and are included in `yarn verify:all`; `yarn verify` excludes E2E so GitHub Actions CI/deploy stays fast and headless).
-  - Use `window.__GAME_DEBUG__` (including `getScene()`, `getActive()`, `invoke()`, and game actions) in `e2e/` specs for deterministic waits and reproducible snapshots—avoid `waitForTimeout` sleeps and hardcoded multi-card layout coordinates.
+  - Use `window.__GAME_DEBUG__` (including `getScene()`, `getActive()`, `invoke()`, and game actions) in `e2e/` specs for deterministic waits and reproducible snapshots—avoid `waitForTimeout` sleeps (blocked by ESLint in `e2e/`) and hardcoded multi-card layout coordinates.
   - When adding a new game or making intentional UI/visual changes, add or update the corresponding `e2e/` spec, regenerate golden baselines with `yarn test:e2e:update`, and visually inspect the updated screenshots for alignment, text centering, rotation/aiming, and overlay/cursor behavior.
 - **Zero-Error Verification Loop**: Before finishing any change, **always** run formatting, strict TypeScript compilation, linting, unit tests, the production build, and visual regression E2E tests (`yarn verify:all`, or `yarn verify` followed by `yarn test:e2e`).
   - Prettier formatting (`yarn format:check`) **must** pass.
