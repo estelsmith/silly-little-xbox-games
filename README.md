@@ -12,10 +12,16 @@ Visiting the app opens a splash screen (which unlocks Web Audio) followed by a c
 
 The project compiles to static distributable files (`dist/`) that can be hosted anywhere (GitHub Pages, Netlify, a personal web server, etc.).
 
+## Games
+
+- **Riff & Reload** — Heavy metal twin-stick arena with active reloads, dash, amp blasts, bosses, and 1–2P local co-op.
+- **Highway Interceptor** — Spy-action coastal pursuit: ram rivals, dodge traffic, and dock the Weapons Van.
+- **Hopper's Crossing** — Dodge busy traffic, ride logs & diving turtles, and fill 5 lily-pad bays.
+
 ## Core Requirements
 
-- **Xbox TV Ready**: Designed for 16:9 HD/4K TV displays (1080p+ HiDPI rendering), 10-foot UI readability, and full-screen play on Xbox via UWP.
-- **Gamepad-First Controls**: Native Web Gamepad API support mapped to standard Xbox controller layouts (`A`, `B`, `X`, `Y`, D-Pad, thumbsticks, bumpers/triggers, `Menu`/`View`).
+- **Xbox TV Ready**: Designed for 16:9 HD/4K TV displays (logical `1280×720` with dynamic HiDPI scaling up to `2×`), 10-foot UI readability, and full-screen play on Xbox via UWP.
+- **Gamepad-First Controls**: Web Gamepad API plus the Xbox UWP native `Windows.Gaming.Input` bridge (up to 4 controllers with dual-motor rumble) mapped to standard Xbox controller layouts (`A`, `B`, `X`, `Y`, D-Pad, thumbsticks, bumpers/triggers, `Menu`/`View`).
 - **PC Keyboard & Mouse Support**: Every game and menu supports keyboard and mouse input for local development and desktop play.
 - **Static Bundle Output**: Built with modern TypeScript into self-contained static assets for simple deployment.
 
@@ -24,26 +30,31 @@ The project compiles to static distributable files (`dist/`) that can be hosted 
 ```text
 .
 ├── .mise.toml             # Pinned Node LTS & Yarn 1 toolchain versions
+├── scripts/
+│   └── assets/            # Deterministic 2D raster sprite-sheet build & validation pipeline
 ├── src/
 │   ├── launcher/          # Splash screen, game card grid, preview UI, focus & navigation
-│   ├── shared/            # Game-agnostic core (input, UI helpers, audio, debug, Xbox icons)
+│   ├── shared/            # Game-agnostic core (input, host bridge, UI, sprite assets, audio, build info, debug, Xbox icons)
 │   ├── games/
-│   │   ├── registry.ts    # Central game module registry
+│   │   ├── registry.ts    # Central lazy-loaded game module registry
 │   │   └── <game-id>/     # Isolated game module (scene, logic, assets, preview, colocated tests)
 │   └── main.ts            # App bootstrap & Excalibur Engine setup
 ├── tests/                 # Shared / integration unit tests & test helpers
 ├── e2e/                   # Playwright visual regression E2E specs & golden screenshots
+├── xbox-uwp/              # C# UWP (WinUI 2 + WebView2) Xbox host wrapper & native gamepad bridge
 └── dist/                  # Production static bundle
 ```
 
 ## Tech Stack
 
-- **Toolchain**: `mise` (`.mise.toml`) with Node LTS & **Yarn 1 (Classic)**
+- **Toolchain**: `mise` (`.mise.toml`) with Node 22 LTS & **Yarn 1 (Classic)**
 - **Game Engine**: Excalibur.js (powers both the launcher scene and all 2D game scenes)
 - **Language**: TypeScript (`strict` mode, ES modules)
 - **Bundler**: Vite (static production output in `dist/`)
-- **Formatting & Linting**: Prettier + ESLint (flat config with `strictTypeChecked` and module-boundary rules)
+- **Asset Pipeline**: `sharp` via `scripts/assets/` (manifest-driven 2D sprite-sheet compilation & checks)
+- **Formatting & Linting**: Prettier + ESLint (flat config with `strictTypeChecked` and module-boundary rules) + Knip
 - **Testing**: Vitest (unit tests + V8 coverage) & Playwright (local visual regression E2E)
+- **Xbox Host**: C# UWP (WinUI 2 + WebView2) with native `Windows.Gaming.Input` bridge
 
 ## Getting Started
 
@@ -53,6 +64,10 @@ yarn install
 
 # Start local dev server (includes ~ debug panel)
 yarn dev
+
+# Build / verify 2D raster sprite assets
+yarn assets:build
+yarn assets:check
 
 # Format code / check formatting
 yarn format
@@ -70,7 +85,7 @@ yarn lint:unused
 # Build static production bundle
 yarn build
 
-# Run full CI verification (format, typecheck, lint, knip, unit test coverage, build)
+# Run full CI verification (assets, format, typecheck, lint, knip, unit test coverage, build)
 yarn verify
 
 # Run local Playwright visual regression E2E tests (rebuilds with debug enabled)
@@ -83,12 +98,12 @@ yarn verify:all
 
 ## Controls (Launcher)
 
-| Action             | Xbox Gamepad                           | Keyboard / Mouse              |
-| :----------------- | :------------------------------------- | :---------------------------- |
-| Navigate cards     | D-Pad / Left Stick                     | Arrow Keys / WASD / Hover     |
-| Launch game        | **A**                                  | **Enter** / **Space** / Click |
-| Return to launcher | **Menu** / **View** (or in-game pause) | **Escape**                    |
-| Debug panel (dev)  | —                                      | **`~`** (or `?debug=1`)       |
+| Action                     | Xbox Gamepad                | Keyboard / Mouse                               |
+| :------------------------- | :-------------------------- | :--------------------------------------------- |
+| Navigate cards             | D-Pad / Left Stick          | Arrow Keys / WASD / Hover                      |
+| Launch game                | **A**                       | **Enter** / **Space** / Click                  |
+| Pause / Return to launcher | **Menu** / **View** (pause) | **Escape** (pause)                             |
+| Debug panel                | —                           | **`` ` ``** / **`~`** (dev, or add `?debug=1`) |
 
 ## Playing on Xbox
 
