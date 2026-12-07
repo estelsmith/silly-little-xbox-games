@@ -1,4 +1,4 @@
-import { type Engine, type ExcaliburGraphicsContext } from "excalibur";
+import { Canvas, Label, type Engine, type ExcaliburGraphicsContext } from "excalibur";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { installCanvasMock } from "../../../../tests/helpers/canvasMock.ts";
 import { DebugRegistry } from "../../../shared/debug.ts";
@@ -112,6 +112,37 @@ describe("HoppersCrossingScene lifecycle, overlays & debug handle", () => {
     frameMask?.graphics.onPostDraw?.(fakeCtx, 16);
     expect(drawRectangle).toHaveBeenCalled();
 
+    // Pause controls card displays Xbox controller bindings only (no keyboard rows)
+    const pauseControlsActor = scene.actors.find((a) => a.name === "pause-controls-card");
+    expect(pauseControlsActor).toBeDefined();
+    const pauseCanvas = pauseControlsActor?.graphics.current;
+    expect(pauseCanvas).toBeInstanceOf(Canvas);
+    if (pauseCanvas instanceof Canvas) {
+      const drawnText: string[] = [];
+      const noop = (): void => {};
+      const recordingCtx = new Proxy<Record<string, unknown>>(
+        {},
+        {
+          get: (_target, prop) => {
+            if (prop === "fillText") {
+              return (text: string) => {
+                drawnText.push(text);
+              };
+            }
+            if (prop === "measureText") {
+              return (text: string) => ({ width: text.length * 8 });
+            }
+            return noop;
+          },
+        },
+      ) as unknown as CanvasRenderingContext2D;
+      pauseCanvas.execute(recordingCtx);
+      const joined = drawnText.join(" ");
+      expect(joined).toContain("Hop (4 Directions)");
+      expect(joined).toContain("Pause / Resume");
+      expect(joined).not.toMatch(/Keyboard|WASD|Arrows|Esc|Enter/i);
+    }
+
     // Pause via Escape/Menu -> right moves focus -> cancel resumes
     input.setJustPressed({ pause: true });
     scene.onPreUpdate();
@@ -136,9 +167,19 @@ describe("HoppersCrossingScene lifecycle, overlays & debug handle", () => {
     scene.onPreUpdate();
     expect(returnToLauncher).toHaveBeenCalledOnce();
 
-    // Trigger Game Over -> confirm Play Again resets cleanly
+    // Trigger Game Over -> title reads "SQUISHED!", buttons read "Retry" and "Launcher"
     expect(debug.invoke("triggerGameOver")).toBe(true);
     expect(debug.getState()?.isGameOver).toBe(true);
+    const gameOverTitle = scene.actors.find(
+      (a): a is Label => a instanceof Label && a.pos.y === 178,
+    );
+    expect(gameOverTitle?.text).toBe("SQUISHED!");
+    const visibleButtonLabels = scene.actors
+      .filter((a) => a.pos.y === 520)
+      .flatMap((a) => a.children)
+      .filter((child): child is Label => child instanceof Label)
+      .map((label) => label.text);
+    expect(visibleButtonLabels).toEqual(["Retry", "Launcher"]);
     input.setJustPressed({ confirm: true });
     scene.onPreUpdate();
     expect(debug.getState()?.isGameOver).toBe(false);

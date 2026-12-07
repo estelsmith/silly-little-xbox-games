@@ -175,18 +175,20 @@ describe("HighwayInterceptorScene lifecycle, overlays & debug bridge", () => {
     h.scene.onInitialize(h.fakeEngine);
     h.scene.onActivate();
 
-    const findButtonByLabel = (text: string) =>
-      h.scene.actors.find((actor) =>
-        actor.children.some((child) => "text" in child && child.text === text),
+    const findButtonByLabel = (text: string, expectedY?: number) =>
+      h.scene.actors.find(
+        (actor) =>
+          actor.children.some((child) => "text" in child && child.text === text) &&
+          (expectedY === undefined || actor.pos.y === expectedY),
       );
 
-    const resumeBtn = findButtonByLabel("Resume");
-    const launcherBtn = findButtonByLabel("Launcher");
-    const playAgainBtn = findButtonByLabel("Play Again");
-    const gameOverLauncherBtn = findButtonByLabel("Return to Launcher");
+    const resumeBtn = findButtonByLabel("Resume", 582);
+    const launcherBtn = findButtonByLabel("Launcher", 582);
+    const retryBtn = findButtonByLabel("Retry", 520);
+    const gameOverLauncherBtn = findButtonByLabel("Launcher", 520);
     expect(resumeBtn).toBeDefined();
     expect(launcherBtn).toBeDefined();
-    expect(playAgainBtn).toBeDefined();
+    expect(retryBtn).toBeDefined();
     expect(gameOverLauncherBtn).toBeDefined();
 
     // Open Pause (focus starts on Resume = 0)
@@ -231,18 +233,18 @@ describe("HighwayInterceptorScene lifecycle, overlays & debug bridge", () => {
     expect(h.returnToLauncher).toHaveBeenCalledTimes(1);
     expect(h.uiSounds.playBack).toHaveBeenCalledTimes(1);
 
-    // Game Over hover switching & Play Again click sounds
+    // Game Over hover switching & Retry click sounds
     h.clearInput();
     h.debug.invoke("triggerGameOver");
-    playAgainBtn?.emit("pointerenter", {} as never);
+    retryBtn?.emit("pointerenter", {} as never);
     expect(h.uiSounds.playMove).toHaveBeenCalledTimes(2);
     gameOverLauncherBtn?.emit("pointerenter", {} as never);
     expect(h.uiSounds.playMove).toHaveBeenCalledTimes(3);
-    playAgainBtn?.emit("pointerenter", {} as never);
+    retryBtn?.emit("pointerenter", {} as never);
     expect(h.uiSounds.playMove).toHaveBeenCalledTimes(4);
 
-    playAgainBtn?.emit("pointerdown", {} as never);
-    playAgainBtn?.emit("pointerup", {} as never);
+    retryBtn?.emit("pointerdown", {} as never);
+    retryBtn?.emit("pointerup", {} as never);
     expect(h.uiSounds.playConfirm).toHaveBeenCalledTimes(2);
     expect(h.debug.getState()?.isGameOver).toBe(false);
   });

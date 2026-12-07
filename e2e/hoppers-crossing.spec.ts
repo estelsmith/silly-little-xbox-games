@@ -39,10 +39,12 @@ test.describe("Hopper's Crossing Visual Regression", () => {
       const dbg = window.__GAME_DEBUG__;
       if (!dbg) throw new Error("Debug bridge missing");
       dbg.invoke("freezeSim", true);
+      dbg.invoke("level", 1);
       dbg.invoke("godMode", true);
 
       const actions = dbg.getActive()?.actions;
       if (!actions) throw new Error("Game debug actions missing");
+      actions.setBanner?.("");
       actions.setWaterScroll?.(24);
       actions.setScore?.(1860);
       actions.setTimeRemaining?.(21);

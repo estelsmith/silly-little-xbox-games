@@ -2057,16 +2057,27 @@ describe("Riff & Reload ECS Systems", () => {
 
     state.isGameOver = true;
     hud.sync(0, 100, weapon, state, 0.016);
+    const titleLabel = scene.actors.find(
+      (a): a is Label => a instanceof Label && a.name === "gameover-title",
+    );
+    const cardActor = scene.actors.find((a) => a.name === "gameover-card");
+    const waveLabel = scene.actors.find(
+      (a): a is Label => a instanceof Label && a.name === "gameover-wave",
+    );
     const statsLabel = scene.actors.find(
       (a): a is Label => a instanceof Label && a.name === "gameover-stats",
     );
     const newBestLabel = scene.actors.find(
       (a): a is Label => a instanceof Label && a.name === "gameover-new-best",
     );
+    expect(titleLabel?.graphics.isVisible).toBe(true);
+    expect(titleLabel?.text).toBe("SHOW'S OVER");
+    expect(cardActor?.graphics.isVisible).toBe(true);
+    expect(waveLabel?.graphics.isVisible).toBe(true);
+    expect(waveLabel?.text).toContain("BEST COMBO: 12x");
     expect(statsLabel?.graphics.isVisible).toBe(true);
-    expect(statsLabel?.text).toContain("Kills 42");
-    expect(statsLabel?.text).toContain("Best Combo 12x");
-    expect(statsLabel?.text).toContain("Perfect Reloads 7");
+    expect(statsLabel?.text).toContain("KILLS: 42");
+    expect(statsLabel?.text).toContain("PERFECT RELOADS: 7");
     expect(newBestLabel?.graphics.isVisible).toBe(true);
   });
 
@@ -2480,7 +2491,7 @@ describe("Riff & Reload ECS Systems", () => {
       ),
     ).toBe(false);
 
-    // Game Over still displays Best score
+    // Game Over still displays Best score inside its framed stats card
     state.isPaused = false;
     state.isGameOver = true;
     hud.sync(0, 100, p1Weapon, state, 0.016, {
@@ -2489,7 +2500,8 @@ describe("Riff & Reload ECS Systems", () => {
     });
     expect(
       hudScene.actors.some(
-        (a): a is Label => a instanceof Label && a.graphics.isVisible && a.text.includes("Best:"),
+        (a): a is Label =>
+          a instanceof Label && a.graphics.isVisible && a.text.includes("BEST SCORE:"),
       ),
     ).toBe(true);
   });

@@ -167,6 +167,9 @@ const COLOR_COMBO_BG = Color.fromRGB(15, 23, 42, 0.9);
 const COLOR_COMBO_BG_HOT = Color.fromRGB(46, 16, 48, 0.94);
 const COLOR_HINT = Color.fromHex("#cbd5e1");
 const COLOR_OVERLAY = Color.fromRGB(8, 10, 16, 0.82);
+const COLOR_GAMEOVER_TITLE = Color.fromHex("#f87171");
+const COLOR_GAMEOVER_CARD_BG = Color.fromRGB(15, 23, 42, 0.95);
+const COLOR_GAMEOVER_WAVE = Color.fromHex("#e879f9");
 const COLOR_BTN_PRIMARY = Color.fromHex("#15803d");
 const COLOR_BTN_PRIMARY_FOCUSED = Color.fromHex("#16a34a");
 const COLOR_BTN_PRIMARY_STROKE = Color.fromHex("#4ade80");
@@ -432,7 +435,10 @@ export class ArenaHud {
   private readonly overlayBackdrop: Actor;
   private readonly overlayTitle: Label;
   private readonly newBestBadge: Label;
+  private readonly gameOverCard: Actor;
   private readonly overlayHint: Label;
+  private readonly gameOverBestLabel: Label;
+  private readonly gameOverWaveLabel: Label;
   private readonly gameOverStatsLabel: Label;
   private readonly primaryButton: UiButtonHandle;
   private readonly launcherButton: UiButtonHandle;
@@ -1016,23 +1022,24 @@ export class ArenaHud {
     scene.add(this.overlayBackdrop);
 
     this.overlayTitle = createUiLabel({
-      text: "",
-      pos: vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2 - 72),
+      text: "SHOW'S OVER",
+      pos: vec(ARENA_WIDTH / 2, 178),
       z: 91,
-      size: 64,
+      size: 56,
       bold: true,
-      color: Color.White,
+      color: COLOR_GAMEOVER_TITLE,
       textAlign: TextAlign.Center,
       baseAlign: BaseAlign.Middle,
     });
+    this.overlayTitle.name = "gameover-title";
     this.overlayTitle.graphics.isVisible = false;
     scene.add(this.overlayTitle);
 
     this.newBestBadge = createUiLabel({
       text: "★ NEW BEST! ★",
-      pos: vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2 - 46),
-      z: 91,
-      size: 20,
+      pos: vec(ARENA_WIDTH / 2, 224),
+      z: 92,
+      size: 18,
       bold: true,
       color: COLOR_SCORE,
       textAlign: TextAlign.Center,
@@ -1042,25 +1049,74 @@ export class ArenaHud {
     this.newBestBadge.graphics.isVisible = false;
     scene.add(this.newBestBadge);
 
+    this.gameOverCard = new Actor({
+      name: "gameover-card",
+      pos: vec(ARENA_WIDTH / 2, 344),
+      width: 560,
+      height: 196,
+      z: 91,
+    });
+    this.gameOverCard.graphics.use(
+      new Rectangle({
+        width: 560,
+        height: 196,
+        color: COLOR_GAMEOVER_CARD_BG,
+        strokeColor: COLOR_BAR_BORDER,
+        lineWidth: 2,
+      }),
+    );
+    this.gameOverCard.graphics.isVisible = false;
+    scene.add(this.gameOverCard);
+
     this.overlayHint = createUiLabel({
       text: "",
-      pos: vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2 - 12),
-      z: 91,
-      size: 24,
+      pos: vec(ARENA_WIDTH / 2, 286),
+      z: 92,
+      size: 28,
       bold: true,
-      color: Color.White,
+      color: COLOR_SCORE,
       textAlign: TextAlign.Center,
       baseAlign: BaseAlign.Middle,
     });
+    this.overlayHint.name = "gameover-score";
     this.overlayHint.graphics.isVisible = false;
     scene.add(this.overlayHint);
 
+    this.gameOverBestLabel = createUiLabel({
+      text: "",
+      pos: vec(ARENA_WIDTH / 2, 326),
+      z: 92,
+      size: 20,
+      bold: true,
+      color: COLOR_HINT,
+      textAlign: TextAlign.Center,
+      baseAlign: BaseAlign.Middle,
+    });
+    this.gameOverBestLabel.name = "gameover-best";
+    this.gameOverBestLabel.graphics.isVisible = false;
+    scene.add(this.gameOverBestLabel);
+
+    this.gameOverWaveLabel = createUiLabel({
+      text: "",
+      pos: vec(ARENA_WIDTH / 2, 366),
+      z: 92,
+      size: 20,
+      bold: true,
+      color: COLOR_GAMEOVER_WAVE,
+      textAlign: TextAlign.Center,
+      baseAlign: BaseAlign.Middle,
+    });
+    this.gameOverWaveLabel.name = "gameover-wave";
+    this.gameOverWaveLabel.graphics.isVisible = false;
+    scene.add(this.gameOverWaveLabel);
+
     this.gameOverStatsLabel = createUiLabel({
       text: "",
-      pos: vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2 + 24),
-      z: 91,
-      size: 17,
-      color: COLOR_HINT,
+      pos: vec(ARENA_WIDTH / 2, 404),
+      z: 92,
+      size: 19,
+      bold: true,
+      color: Color.White,
       textAlign: TextAlign.Center,
       baseAlign: BaseAlign.Middle,
     });
@@ -1746,7 +1802,10 @@ export class ArenaHud {
     this.overlayBackdrop.graphics.isVisible = false;
     this.overlayTitle.graphics.isVisible = false;
     this.newBestBadge.graphics.isVisible = false;
+    this.gameOverCard.graphics.isVisible = false;
     this.overlayHint.graphics.isVisible = false;
+    this.gameOverBestLabel.graphics.isVisible = false;
+    this.gameOverWaveLabel.graphics.isVisible = false;
     this.gameOverStatsLabel.graphics.isVisible = false;
     this.primaryButton.setVisible(false);
     this.launcherButton.setVisible(false);
@@ -2158,7 +2217,10 @@ export class ArenaHud {
 
       this.overlayBackdrop.graphics.isVisible = showOverlay;
       this.overlayTitle.graphics.isVisible = showGameOver;
+      this.gameOverCard.graphics.isVisible = showGameOver;
       this.overlayHint.graphics.isVisible = showGameOver;
+      this.gameOverBestLabel.graphics.isVisible = showGameOver;
+      this.gameOverWaveLabel.graphics.isVisible = showGameOver;
       this.gameOverStatsLabel.graphics.isVisible = showGameOver;
       this.newBestBadge.graphics.isVisible = showGameOver && state.isNewBestScore;
       this.primaryButton.setVisible(showStdButtons);
@@ -2193,15 +2255,13 @@ export class ArenaHud {
       } else if (overlayMode === "gameover") {
         this.lastGameOverScore = state.score;
         this.lastGameOverStatsSig = gameOverStatsSig;
-        this.overlayTitle.pos = vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2 - 104);
-        this.newBestBadge.pos = vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2 - 48);
-        this.overlayHint.pos = vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2 - 14);
-        this.gameOverStatsLabel.pos = vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2 + 24);
-        this.primaryButton.actor.pos = vec(ARENA_WIDTH / 2 - 140, ARENA_HEIGHT / 2 + 98);
-        this.launcherButton.actor.pos = vec(ARENA_WIDTH / 2 + 140, ARENA_HEIGHT / 2 + 98);
-        this.overlayTitle.text = "GAME OVER";
-        this.overlayHint.text = `Score: ${String(state.score)}  (Best: ${String(state.bestScore)})`;
-        this.gameOverStatsLabel.text = `Wave ${String(Math.max(1, state.wave))}  •  Kills ${String(state.totalKills)}  •  Best Combo ${String(state.bestCombo)}x  •  Perfect Reloads ${String(state.perfectReloads)}`;
+        this.primaryButton.actor.pos = vec(ARENA_WIDTH / 2 - 140, 520);
+        this.launcherButton.actor.pos = vec(ARENA_WIDTH / 2 + 140, 520);
+        this.overlayTitle.text = "SHOW'S OVER";
+        this.overlayHint.text = `FINAL SCORE: ${String(state.score)}`;
+        this.gameOverBestLabel.text = `BEST SCORE: ${String(state.bestScore)}`;
+        this.gameOverWaveLabel.text = `WAVE ${String(Math.max(1, state.wave))}  •  BEST COMBO: ${String(state.bestCombo)}x`;
+        this.gameOverStatsLabel.text = `KILLS: ${String(state.totalKills)}  •  PERFECT RELOADS: ${String(state.perfectReloads)}`;
         this.primaryButton.label.text = "Retry";
       } else if (overlayMode === "paused") {
         this.primaryButton.actor.pos = vec(ARENA_WIDTH / 2 - 140, 582);

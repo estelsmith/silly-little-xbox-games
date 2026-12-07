@@ -64,10 +64,9 @@ const PAUSE_CONTROL_ROWS: readonly {
   readonly tokens: readonly InlineHintToken[];
 }[] = [
   { action: "Hop (4 Directions)", tokens: [{ glyph: "DPAD" }, " / ", { glyph: "LS" }] },
-  { action: "Keyboard Move", tokens: ["WASD / Arrows"] },
-  { action: "Pause / Controls", tokens: [{ glyph: "MENU" }, " / Esc"] },
-  { action: "Menu Select", tokens: [{ glyph: "A" }, " / Enter"] },
-  { action: "Menu Back", tokens: [{ glyph: "B" }, " / Esc"] },
+  { action: "Pause / Resume", tokens: [{ glyph: "MENU" }] },
+  { action: "Menu Select", tokens: [{ glyph: "A" }] },
+  { action: "Menu Back", tokens: [{ glyph: "B" }] },
 ];
 
 const PAUSE_GUIDE_TIPS: readonly {
@@ -603,7 +602,7 @@ export class HoppersHud {
           for (let i = 0; i < PAUSE_CONTROL_ROWS.length; i += 1) {
             const row = PAUSE_CONTROL_ROWS[i];
             if (!row) continue;
-            const rowY = 94 + i * 54;
+            const rowY = 112 + i * 64;
 
             ctx.font = `700 16px ${UI_FONT_FAMILY}`;
             ctx.fillStyle = PAUSE_GUIDE_BODY_HEX;
@@ -743,7 +742,7 @@ export class HoppersHud {
 
     // --- Game Over Overlay ---
     const gameOverTitle = createUiLabel({
-      text: "CROSSING OVER",
+      text: "SQUISHED!",
       pos: vec(CROSSING_WIDTH / 2, 178),
       size: 56,
       bold: true,
@@ -821,10 +820,10 @@ export class HoppersHud {
     this.gameOverActors.push(this.gameOverBonusLabel);
 
     this.gameOverRetryBtn = createUiButton({
-      text: "Play Again",
-      pos: vec(CROSSING_WIDTH / 2 - 150, 520),
-      width: 260,
-      height: 58,
+      text: "Retry",
+      pos: vec(CROSSING_WIDTH / 2 - 140, 520),
+      width: 240,
+      height: 56,
       color: COLOR_BTN_PRIMARY,
       selectedColor: COLOR_BTN_PRIMARY_FOCUSED,
       strokeColor: COLOR_BTN_PRIMARY_STROKE,
@@ -845,10 +844,10 @@ export class HoppersHud {
     scene.add(this.gameOverRetryBtn.actor);
 
     this.gameOverLauncherBtn = createUiButton({
-      text: "Return to Launcher",
-      pos: vec(CROSSING_WIDTH / 2 + 150, 520),
-      width: 260,
-      height: 58,
+      text: "Launcher",
+      pos: vec(CROSSING_WIDTH / 2 + 140, 520),
+      width: 240,
+      height: 56,
       color: COLOR_BTN_SECONDARY,
       selectedColor: COLOR_BTN_SECONDARY_FOCUSED,
       strokeColor: COLOR_BTN_SECONDARY_STROKE,

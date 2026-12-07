@@ -717,10 +717,10 @@ export class HighwayHud {
     this.gameOverActors.push(this.gameOverCombatLabel);
 
     this.gameOverRetryBtn = createUiButton({
-      text: "Play Again",
-      pos: vec(HIGHWAY_WIDTH / 2 - 150, 520),
-      width: 260,
-      height: 58,
+      text: "Retry",
+      pos: vec(HIGHWAY_WIDTH / 2 - 140, 520),
+      width: 240,
+      height: 56,
       color: COLOR_BTN_PRIMARY,
       selectedColor: COLOR_BTN_PRIMARY_FOCUSED,
       strokeColor: COLOR_BTN_PRIMARY_STROKE,
@@ -741,10 +741,10 @@ export class HighwayHud {
     scene.add(this.gameOverRetryBtn.actor);
 
     this.gameOverLauncherBtn = createUiButton({
-      text: "Return to Launcher",
-      pos: vec(HIGHWAY_WIDTH / 2 + 150, 520),
-      width: 260,
-      height: 58,
+      text: "Launcher",
+      pos: vec(HIGHWAY_WIDTH / 2 + 140, 520),
+      width: 240,
+      height: 56,
       color: COLOR_BTN_SECONDARY,
       selectedColor: COLOR_BTN_SECONDARY_FOCUSED,
       strokeColor: COLOR_BTN_SECONDARY_STROKE,
