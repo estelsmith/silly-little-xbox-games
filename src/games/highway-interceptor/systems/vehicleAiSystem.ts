@@ -191,13 +191,13 @@ export class VehicleAiSystem extends System {
             ? playerActor.pos.y - 75
             : playerActor.pos.y - 12;
 
-      // Vertical pursuit speed matching
+      // Vertical pursuit speed matching with per-archetype top speed & acceleration caps so
+      // the player's Interceptor can reliably slingshot ahead to deploy rear Smoke & Oil Slicks
       const dy = desiredY - actor.pos.y;
-      const targetSpeed = Math.max(
-        52,
-        Math.min(this.state.speedMph + 42, this.state.speedMph - dy * 0.24),
-      );
-      v.speedMph += (targetSpeed - v.speedMph) * Math.min(1, dtSec * 3.8);
+      const desiredSpeed = Math.max(52, Math.min(spec.maxSpeedMph, this.state.speedMph - dy * 0.2));
+      const speedDiff = desiredSpeed - v.speedMph;
+      const maxDelta = (speedDiff >= 0 ? spec.accelMphPerSec : spec.accelMphPerSec * 1.45) * dtSec;
+      v.speedMph += Math.max(-maxDelta, Math.min(maxDelta, speedDiff));
 
       // Lateral pursuit behavior per archetype
       let targetLatVel: number;

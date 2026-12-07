@@ -550,6 +550,41 @@ describe("Highway Interceptor core state, graphics, audio & ECS systems", () => 
     expect(state.activeGadget).toBe("oil_slick");
   });
 
+  it("lets the player slingshot past enemy pursuit cars to deploy rear gadgets", () => {
+    const scene = new Scene();
+    const state = new HighwayMatchState();
+    state.reset();
+    const audio = new HighwayAudioEngine(() => null);
+    const pools = new HighwayEntityPools(scene);
+    pools.attachAndWarm();
+    const input = createControllableInput();
+    input.state.gamepadConnected = true;
+
+    const player = createPlayerVehicleEntity();
+    scene.add(player);
+
+    const drive = new PlayerDriveSystem(scene.world, input.reader, state, audio, pools);
+    const ai = new VehicleAiSystem(scene.world, state, audio, pools);
+
+    const playerLaneX = LANE_CENTERS[1] ?? 562.5;
+    const enemyLaneX = LANE_CENTERS[2] ?? 717.5;
+    player.pos.setTo(playerLaneX, 540);
+    // Enemy starts ahead of the player at cruise speed
+    const switcher = pools.spawnEnemy("switcher", enemyLaneX, 460, 2);
+    switcher.get(VehicleComponent).speedMph = CRUISE_SPEED_MPH;
+
+    // Floor throttle (RT) to slingshot past the enemy
+    input.state.held.triggerRight = true;
+    for (let i = 0; i < 45; i += 1) {
+      drive.onUpdate(30);
+      ai.onUpdate(30);
+    }
+
+    // Player should now be cleanly ahead of the enemy (enemy behind player's rear bumper)
+    expect(state.speedMph).toBeGreaterThan(switcher.get(VehicleComponent).speedMph + 25);
+    expect(switcher.pos.y).toBeGreaterThan(player.pos.y + 40);
+  });
+
   it("spawns fair traffic, escalates sectors, and spawns the Weapons Van on cadence", () => {
     const scene = new Scene();
     const state = new HighwayMatchState();

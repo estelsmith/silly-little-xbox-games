@@ -24,7 +24,7 @@ export const PLAYER_BRAKE_Y = 582;
 export const MIN_SPEED_MPH = 48;
 export const CRUISE_SPEED_MPH = 102;
 export const MAX_SPEED_MPH = 198;
-export const ACCEL_MPH_PER_SEC = 122;
+export const ACCEL_MPH_PER_SEC = 148;
 export const BRAKE_MPH_PER_SEC = 195;
 export const COAST_DECEL_MPH_PER_SEC = 46;
 export const SPEED_MPH_TO_PX_PER_SEC = 4.9;
@@ -135,6 +135,8 @@ export interface EnemySpec {
   readonly mass: number;
   readonly mgDamageScale: number;
   readonly cruiseOffsetMph: number;
+  readonly maxSpeedMph: number;
+  readonly accelMphPerSec: number;
   readonly steerSpeed: number;
   readonly minSector: number;
 }
@@ -150,6 +152,8 @@ export const ENEMY_SPECS: Readonly<Record<EnemyArchetype, EnemySpec>> = {
     mass: 1.0,
     mgDamageScale: 1.0,
     cruiseOffsetMph: 8,
+    maxSpeedMph: 158,
+    accelMphPerSec: 68,
     steerSpeed: 235,
     minSector: 1,
   },
@@ -163,6 +167,8 @@ export const ENEMY_SPECS: Readonly<Record<EnemyArchetype, EnemySpec>> = {
     mass: 1.7,
     mgDamageScale: 0.35,
     cruiseOffsetMph: -4,
+    maxSpeedMph: 142,
+    accelMphPerSec: 46,
     steerSpeed: 165,
     minSector: 1,
   },
@@ -176,6 +182,8 @@ export const ENEMY_SPECS: Readonly<Record<EnemyArchetype, EnemySpec>> = {
     mass: 1.18,
     mgDamageScale: 0.85,
     cruiseOffsetMph: 14,
+    maxSpeedMph: 166,
+    accelMphPerSec: 74,
     steerSpeed: 285,
     minSector: 2,
   },
@@ -189,6 +197,8 @@ export const ENEMY_SPECS: Readonly<Record<EnemyArchetype, EnemySpec>> = {
     mass: 2.1,
     mgDamageScale: 0.45,
     cruiseOffsetMph: -6,
+    maxSpeedMph: 138,
+    accelMphPerSec: 42,
     steerSpeed: 130,
     minSector: 3,
   },
