@@ -45,7 +45,7 @@ test.describe("Shell: Splash, Launcher & Game Switching", () => {
     errors.assertNoErrors();
   });
 
-  test("renders Splash, Launcher navigation, and Game 2 without visual regressions", async ({
+  test("renders Splash, Launcher navigation, and Highway Interceptor launch without visual regressions", async ({
     page,
   }) => {
     const errors = attachErrorCollectors(page);
@@ -60,20 +60,44 @@ test.describe("Shell: Splash, Launcher & Game Switching", () => {
     await enterLauncherFromSplash(page);
     await expect(page).toHaveScreenshot("02-launcher-card1.png");
 
-    // 3. Keyboard ArrowRight moves focus to Card 2 (Game 2)
+    // 3. Keyboard ArrowRight moves focus to Card 2 (Highway Interceptor)
     await pressKeyHeld(page, "ArrowRight");
     await waitForAnimationFrames(page, 3);
     await expect(page).toHaveScreenshot("03-launcher-card2.png");
 
-    // 4. Press Enter to launch focused Game 2 (independent of card layout coordinates)
+    // 4. Press Enter to launch focused Card 2 (Highway Interceptor)
     await pressKeyHeld(page, "Enter");
-    await waitForScene(page, "game-two");
-    await expect(page).toHaveScreenshot("04-game-two.png");
+    await waitForScene(page, "highway-interceptor");
+    await page.waitForFunction(
+      () => window.__GAME_DEBUG__?.getActive()?.gameId === "highway-interceptor",
+      undefined,
+      { timeout: 10_000 },
+    );
 
-    // 5. Escape returns cleanly to Launcher
+    // Freeze at deterministic initial scroll so shell screenshot is rock-solid
+    await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      dbg?.invoke("freezeSim", true);
+      dbg?.invoke("clearTraffic");
+      dbg?.getActive()?.actions?.setRoadScroll?.(0);
+      dbg?.getActive()?.actions?.setPlayerPos?.(562.5, 540);
+      dbg?.invoke("stepFrame");
+    });
+    await waitForAnimationFrames(page, 3);
+    await expect(page).toHaveScreenshot("04-highway-interceptor.png");
+
+    // 5. Escape opens Pause -> ArrowRight + Enter returns cleanly to Launcher
     await pressKeyHeld(page, "Escape");
+    await page.waitForFunction(
+      () => window.__GAME_DEBUG__?.getState()?.isPaused === true,
+      undefined,
+      { timeout: 5_000 },
+    );
+    await pressKeyHeld(page, "ArrowRight");
+    await waitForAnimationFrames(page, 2);
+    await pressKeyHeld(page, "Enter");
     await waitForScene(page, "launcher");
-    await expect(page).toHaveScreenshot("05-launcher-after-game-two.png");
+    await expect(page).toHaveScreenshot("05-launcher-after-highway.png");
 
     errors.assertNoErrors();
   });

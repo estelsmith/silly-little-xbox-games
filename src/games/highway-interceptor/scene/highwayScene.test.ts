@@ -1,0 +1,237 @@
+import type { Engine } from "excalibur";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { DebugRegistry } from "../../../shared/debug.ts";
+import {
+  createEmptyActionMap,
+  type ActionMap,
+  type InputAction,
+  type InputReader,
+} from "../../../shared/input.ts";
+import { installCanvasMock } from "../../../../tests/helpers/canvasMock.ts";
+import { createHighwayInterceptorScene } from "../index.ts";
+import { HighwayInterceptorScene } from "./highwayScene.ts";
+
+function createTestHarness() {
+  let held: ActionMap = createEmptyActionMap();
+  let justPressed: ActionMap = createEmptyActionMap();
+
+  const input: InputReader = {
+    getSnapshot: () => ({
+      held,
+      justPressed,
+      moveX: 0,
+      moveY: 0,
+      aimX: 0,
+      aimY: 0,
+      gamepadConnected: false,
+    }),
+    isHeld: (action: InputAction) => held[action],
+    justPressed: (action: InputAction) => justPressed[action],
+    rumble: vi.fn(),
+  };
+
+  const debug = new DebugRegistry();
+  const returnToLauncher = vi.fn();
+  const uiSounds = {
+    playMove: vi.fn(),
+    playConfirm: vi.fn(),
+    playBack: vi.fn(),
+  };
+
+  const created = createHighwayInterceptorScene({
+    input,
+    returnToLauncher,
+    debug,
+    getAudioContext: () => null,
+    uiSounds,
+  });
+  if (!(created instanceof HighwayInterceptorScene)) {
+    throw new Error("Expected HighwayInterceptorScene instance");
+  }
+  const scene = created;
+
+  const canvasStyle = { cursor: "default" };
+  const fakeEngine = {
+    drawWidth: 1280,
+    drawHeight: 720,
+    canvas: { style: canvasStyle },
+  } as unknown as Engine;
+
+  Object.defineProperty(scene, "engine", {
+    configurable: true,
+    value: fakeEngine,
+  });
+
+  return {
+    scene,
+    debug,
+    returnToLauncher,
+    uiSounds,
+    fakeEngine,
+    canvasStyle,
+    setJustPressed(partial: Partial<ActionMap>): void {
+      justPressed = { ...createEmptyActionMap(), ...partial };
+    },
+    setHeld(partial: Partial<ActionMap>): void {
+      held = { ...createEmptyActionMap(), ...partial };
+    },
+    clearInput(): void {
+      held = createEmptyActionMap();
+      justPressed = createEmptyActionMap();
+    },
+  };
+}
+
+describe("HighwayInterceptorScene lifecycle, overlays & debug bridge", () => {
+  let restoreCanvas: () => void;
+
+  beforeAll(() => {
+    restoreCanvas = installCanvasMock();
+  });
+
+  afterAll(() => {
+    restoreCanvas();
+  });
+
+  it("initializes, hides cursor during live driving, handles pause/game-over navigation & cleans up on deactivate", () => {
+    const h = createTestHarness();
+
+    h.scene.onInitialize(h.fakeEngine);
+    h.scene.onActivate();
+
+    expect(h.debug.getActive()?.gameId).toBe("highway-interceptor");
+    expect(h.canvasStyle.cursor).toBe("none");
+    expect(h.debug.getState()?.hp).toBe(100);
+
+    // Press Escape (sets both pause & cancel on the same frame) -> pauses cleanly without immediately unpausing
+    h.setJustPressed({ pause: true, cancel: true });
+    h.scene.onPreUpdate();
+    expect(h.debug.getState()?.isPaused).toBe(true);
+    expect(h.canvasStyle.cursor).toBe("default");
+
+    // Navigate Right to focus Return to Launcher, then Left back to Resume, then Confirm to resume
+    h.setJustPressed({ right: true });
+    h.scene.onPreUpdate();
+    expect(h.uiSounds.playMove).toHaveBeenCalledTimes(1);
+
+    h.setJustPressed({ left: true });
+    h.scene.onPreUpdate();
+    h.setJustPressed({ confirm: true });
+    h.scene.onPreUpdate();
+    expect(h.debug.getState()?.isPaused).toBe(false);
+    expect(h.canvasStyle.cursor).toBe("none");
+
+    // Open Pause again and press Cancel -> resumes
+    h.setJustPressed({ pause: true });
+    h.scene.onPreUpdate();
+    h.setJustPressed({ cancel: true });
+    h.scene.onPreUpdate();
+    expect(h.debug.getState()?.isPaused).toBe(false);
+
+    // Open Pause, move right to Launcher, press Confirm -> returns to launcher
+    h.setJustPressed({ pause: true });
+    h.scene.onPreUpdate();
+    h.setJustPressed({ right: true });
+    h.scene.onPreUpdate();
+    h.setJustPressed({ confirm: true });
+    h.scene.onPreUpdate();
+    expect(h.returnToLauncher).toHaveBeenCalledTimes(1);
+
+    // Trigger Game Over -> shows cursor; Confirm on Play Again resets run
+    h.clearInput();
+    h.debug.invoke("triggerGameOver");
+    expect(h.debug.getState()?.isGameOver).toBe(true);
+    expect(h.canvasStyle.cursor).toBe("default");
+
+    h.setJustPressed({ confirm: true });
+    h.scene.onPreUpdate();
+    expect(h.debug.getState()?.isGameOver).toBe(false);
+    expect(h.debug.getState()?.hp).toBe(100);
+
+    // Trigger Game Over -> Right + Confirm returns to launcher
+    h.debug.invoke("triggerGameOver");
+    h.setJustPressed({ right: true });
+    h.scene.onPreUpdate();
+    h.setJustPressed({ confirm: true });
+    h.scene.onPreUpdate();
+    expect(h.returnToLauncher).toHaveBeenCalledTimes(2);
+
+    // Deactivate cleans up debug handle & restores cursor
+    h.scene.onDeactivate();
+    expect(h.debug.getActive()).toBeNull();
+    expect(h.canvasStyle.cursor).toBe("default");
+  });
+
+  it("supports all debug panel controls, programmatic actions, and debug-panel auto-pause", () => {
+    const h = createTestHarness();
+    h.scene.onInitialize(h.fakeEngine);
+    h.scene.onActivate();
+
+    const handle = h.debug.getActive();
+    expect(handle).not.toBeNull();
+
+    // Panel open auto-pauses and shows cursor; closing resumes
+    handle?.onPanelOpenChange?.(true);
+    expect(h.debug.getState()?.isDebugPanelPaused).toBe(true);
+    expect(h.canvasStyle.cursor).toBe("default");
+    h.scene.onPreUpdate();
+    handle?.onPanelOpenChange?.(false);
+    expect(h.debug.getState()?.isDebugPanelPaused).toBe(false);
+    expect(h.canvasStyle.cursor).toBe("none");
+
+    // Exercise debug controls
+    h.debug.invoke("freezeSim", true);
+    expect(h.debug.getState()?.isSimFrozen).toBe(true);
+    h.debug.invoke("godMode", true);
+    expect(h.debug.getState()?.isGodMode).toBe(true);
+    h.debug.invoke("hp", 35);
+    expect(h.debug.getState()?.hp).toBe(35);
+    h.debug.invoke("speedMph", 180);
+    expect(h.debug.getState()?.speedMph).toBe(180);
+    h.debug.invoke("sector", 3);
+    expect(h.debug.getState()?.sector).toBe(3);
+
+    h.debug.invoke("equipSmoke");
+    expect(h.debug.getState()?.activeGadget).toBe("smoke_screen");
+    h.debug.invoke("equipOil");
+    expect(h.debug.getState()?.activeGadget).toBe("oil_slick");
+    h.debug.invoke("equipRockets");
+    expect(h.debug.getState()?.activeGadget).toBe("roof_rockets");
+
+    h.debug.invoke("clearTraffic");
+    h.debug.invoke("spawnSwitcher");
+    h.debug.invoke("spawnEnforcer");
+    h.debug.invoke("spawnSlasher");
+    h.debug.invoke("spawnRoadLord");
+    h.debug.invoke("spawnCivilian");
+    h.debug.invoke("spawnWeaponsVan");
+    expect(h.debug.getState()?.enemyCount).toBe(4);
+    expect(h.debug.getState()?.civilianCount).toBe(1);
+    expect(h.debug.getState()?.vanActive).toBe(true);
+
+    // Programmatic actions
+    handle?.actions?.setPlayerPos?.(562, 530);
+    expect(h.debug.getState()?.playerX).toBe(562);
+    handle?.actions?.setSpeed?.(150);
+    handle?.actions?.setRoadScroll?.(240);
+    handle?.actions?.setGadget?.("oil_slick");
+    handle?.actions?.setCombo?.(6);
+    handle?.actions?.setStatusBanner?.("WEAPONS VAN APPROACHING", "#4ade80");
+    handle?.actions?.spawnEnemy?.("switcher", 408, 280);
+    handle?.actions?.spawnCivilian?.("coupe_mint", 718, 300);
+    handle?.actions?.spawnVan?.("roof_rockets", 872, 240);
+    handle?.actions?.spawnHazard?.("world_oil", 562, 360);
+    handle?.actions?.fireGuns?.();
+    handle?.actions?.deployGadget?.();
+    h.debug.invoke("stepFrame");
+
+    expect(h.debug.getState()?.combo).toBe(6);
+    expect(h.debug.getState()?.comboMultiplier).toBe(3);
+
+    h.debug.invoke("togglePause");
+    expect(h.debug.getState()?.isPaused).toBe(true);
+    h.debug.invoke("resetMatch");
+    expect(h.debug.getState()?.isPaused).toBe(false);
+    expect(h.debug.getState()?.hp).toBe(100);
+  });
+});

@@ -1,5 +1,5 @@
 import type { GameContext, GameModule } from "../shared/types.ts";
-import gameTwoPreviewUrl from "./game-two/preview.svg";
+import highwayInterceptorPreviewUrl from "./highway-interceptor/preview.svg";
 import riffAndReloadPreviewUrl from "./riff-and-reload/preview.svg";
 
 export const games: readonly GameModule[] = [
@@ -14,13 +14,13 @@ export const games: readonly GameModule[] = [
     },
   },
   {
-    id: "game-two",
-    title: "Game 2",
-    description: "Second example Excalibur.js scene to verify switching between games.",
-    previewImage: gameTwoPreviewUrl,
+    id: "highway-interceptor",
+    title: "Highway Interceptor",
+    description: "Spy-action coastal pursuit: ram rivals, dodge traffic & dock the Weapons Van.",
+    previewImage: highwayInterceptorPreviewUrl,
     async createScene(context: GameContext) {
-      const { createGameTwoScene } = await import("./game-two/index.ts");
-      return createGameTwoScene(context);
+      const { createHighwayInterceptorScene } = await import("./highway-interceptor/index.ts");
+      return createHighwayInterceptorScene(context);
     },
   },
 ];

@@ -1,0 +1,681 @@
+import { Actor, Scene, vec, type ExcaliburGraphicsContext } from "excalibur";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import {
+  createEmptyActionMap,
+  type ActionMap,
+  type InputBinding,
+  type InputReader,
+  type InputSnapshot,
+} from "../../shared/input.ts";
+import { installCanvasMock } from "../../../tests/helpers/canvasMock.ts";
+import { HighwayAudioEngine } from "./audio/highwayAudio.ts";
+import { HazardComponent } from "./components/hazardComponent.ts";
+import { isLiveActor, releaseEntity } from "./components/poolableComponent.ts";
+import { ProjectileComponent } from "./components/projectileComponent.ts";
+import { VehicleComponent } from "./components/vehicleComponent.ts";
+import {
+  ALL_CIVILIAN_ARCHETYPES,
+  ALL_ENEMY_ARCHETYPES,
+  CRUISE_SPEED_MPH,
+  LANE_CENTERS,
+  MAX_SPEED_MPH,
+  MIN_SPEED_MPH,
+  PLAYER_MAX_X,
+  PLAYER_MIN_X,
+  ROAD_RIGHT_X,
+  SECTOR_DISTANCE_METERS,
+  VAN_DOCK_DURATION_SEC,
+  VAN_FIRST_SPAWN_METERS,
+  VAN_REPAIR_HP,
+  getSectorTheme,
+} from "./config.ts";
+import { createHighwayVignetteEntity } from "./entities/damageVignetteEntity.ts";
+import { createHighwayBackdropEntity } from "./entities/highwayBackdropEntity.ts";
+import { createPlayerVehicleEntity } from "./entities/vehicleEntity.ts";
+import {
+  getCivilianVehicleGraphic,
+  getEnemyVehicleGraphic,
+  getHazardGraphic,
+  getPlayerVehicleGraphic,
+  getProjectileGraphic,
+  getWeaponsVanGraphic,
+} from "./entities/vehicleGraphics.ts";
+import { HighwayEntityPools } from "./scene/entityPools.ts";
+import { freezeActors, unfreezeActors, type SavedMotion } from "./scene/pauseFreeze.ts";
+import { loadHighwayHighScore, saveHighwayHighScore } from "./state/highScore.ts";
+import {
+  HighwayMatchState,
+  computeComboMultiplier,
+  computeSectorForDistance,
+  getComboTierInfo,
+} from "./state/matchState.ts";
+import { HighwayCollisionSystem } from "./systems/highwayCollisionSystem.ts";
+import { LifetimeSystem } from "./systems/lifetimeSystem.ts";
+import { PlayerDriveSystem, readDriveControls } from "./systems/playerDriveSystem.ts";
+import {
+  TrafficSpawnSystem,
+  pickCivilianArchetype,
+  pickEnemyArchetypeForSector,
+} from "./systems/trafficSpawnSystem.ts";
+import { VehicleAiSystem } from "./systems/vehicleAiSystem.ts";
+
+interface MutableInputState {
+  held: ActionMap;
+  justPressed: ActionMap;
+  moveX: number;
+  moveY: number;
+  gamepadConnected: boolean;
+  kbHeld: ActionMap;
+  kbJustPressed: ActionMap;
+  kbMoveX: number;
+}
+
+function createControllableInput(): {
+  readonly state: MutableInputState;
+  readonly reader: InputReader;
+  readonly rumble: ReturnType<typeof vi.fn>;
+  resetFrame(): void;
+} {
+  const state: MutableInputState = {
+    held: createEmptyActionMap(),
+    justPressed: createEmptyActionMap(),
+    moveX: 0,
+    moveY: 0,
+    gamepadConnected: false,
+    kbHeld: createEmptyActionMap(),
+    kbJustPressed: createEmptyActionMap(),
+    kbMoveX: 0,
+  };
+  const rumble = vi.fn();
+
+  const reader: InputReader = {
+    getSnapshot: (): InputSnapshot => ({
+      held: state.held,
+      justPressed: state.justPressed,
+      moveX: Math.abs(state.moveX) > Math.abs(state.kbMoveX) ? state.moveX : state.kbMoveX,
+      moveY: state.moveY,
+      aimX: 0,
+      aimY: 0,
+      gamepadConnected: state.gamepadConnected,
+    }),
+    getConnectedGamepadIndices: () => (state.gamepadConnected ? [0] : []),
+    getChannelSnapshot: (binding: InputBinding): InputSnapshot => ({
+      held: binding.kind === "keyboard-mouse" ? state.kbHeld : state.held,
+      justPressed: binding.kind === "keyboard-mouse" ? state.kbJustPressed : state.justPressed,
+      moveX: binding.kind === "keyboard-mouse" ? state.kbMoveX : state.moveX,
+      moveY: state.moveY,
+      aimX: 0,
+      aimY: 0,
+      gamepadConnected: binding.kind === "gamepad" && state.gamepadConnected,
+    }),
+    isHeld: (action) => state.held[action] || state.kbHeld[action],
+    justPressed: (action) => state.justPressed[action] || state.kbJustPressed[action],
+    rumble,
+  };
+
+  return {
+    state,
+    reader,
+    rumble,
+    resetFrame(): void {
+      state.justPressed = createEmptyActionMap();
+      state.kbJustPressed = createEmptyActionMap();
+    },
+  };
+}
+
+function createFakeAudioContext(): {
+  readonly ctx: AudioContext;
+  readonly oscStart: ReturnType<typeof vi.fn>;
+  readonly oscStop: ReturnType<typeof vi.fn>;
+} {
+  const oscStart = vi.fn();
+  const oscStop = vi.fn();
+  const ctx = {
+    state: "running",
+    currentTime: 1,
+    destination: {},
+    resume: vi.fn().mockResolvedValue(undefined),
+    close: vi.fn().mockResolvedValue(undefined),
+    createGain: () => ({
+      gain: {
+        value: 1,
+        setValueAtTime: vi.fn(),
+        exponentialRampToValueAtTime: vi.fn(),
+        setTargetAtTime: vi.fn(),
+      },
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+    }),
+    createOscillator: () => ({
+      type: "sine",
+      frequency: {
+        value: 100,
+        setValueAtTime: vi.fn(),
+        exponentialRampToValueAtTime: vi.fn(),
+        setTargetAtTime: vi.fn(),
+      },
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+      start: oscStart,
+      stop: oscStop,
+      onended: null as (() => void) | null,
+    }),
+  } as unknown as AudioContext;
+
+  return { ctx, oscStart, oscStop };
+}
+
+describe("Highway Interceptor core state, graphics, audio & ECS systems", () => {
+  let restoreCanvas: () => void;
+
+  beforeAll(() => {
+    restoreCanvas = installCanvasMock();
+  });
+
+  afterAll(() => {
+    restoreCanvas();
+  });
+
+  it("computes combo multipliers, sector progression, gadgets & high-score persistence", () => {
+    expect(computeComboMultiplier(0)).toBe(1);
+    expect(computeComboMultiplier(2)).toBe(2);
+    expect(computeComboMultiplier(4)).toBe(3);
+    expect(computeComboMultiplier(7)).toBe(4);
+    expect(computeComboMultiplier(11)).toBe(6);
+    expect(computeComboMultiplier(16)).toBe(8);
+    expect(getComboTierInfo(16).label).toBe("INTERCEPTOR ACE");
+    expect(getComboTierInfo(0).label).toBe("");
+
+    expect(computeSectorForDistance(0)).toBe(1);
+    expect(computeSectorForDistance(SECTOR_DISTANCE_METERS)).toBe(2);
+    expect(getSectorTheme(1).name).toBe("SUNSET COAST");
+    expect(getSectorTheme(5).name).toBe("SUNSET COAST");
+
+    const state = new HighwayMatchState();
+    state.reset();
+    expect(state.shouldUpdateSim()).toBe(true);
+    expect(state.pickNextVanGadget()).toBe("smoke_screen");
+    expect(state.pickNextVanGadget()).toBe("oil_slick");
+    expect(state.pickNextVanGadget()).toBe("roof_rockets");
+
+    state.equipGadget("roof_rockets");
+    expect(state.activeGadget).toBe("roof_rockets");
+    expect(state.gadgetAmmo).toBe(5);
+    expect(state.consumeGadgetCharge()).toBe("roof_rockets");
+    // Respects cooldown
+    expect(state.consumeGadgetCharge()).toBeNull();
+    state.stepTimers(1.0);
+    expect(state.consumeGadgetCharge()).toBe("roof_rockets");
+
+    const gained = state.registerEnemyTakedown(250);
+    expect(gained).toBe(250);
+    const gained2 = state.registerEnemyTakedown(250);
+    expect(gained2).toBe(500);
+    state.deductScore(100);
+    expect(state.score).toBe(650);
+    state.stepTimers(6.0);
+    expect(state.combo).toBe(0);
+
+    // High score helpers never throw even without storage
+    saveHighwayHighScore(1200, 900);
+    const rec = loadHighwayHighScore();
+    expect(rec.bestScore).toBeGreaterThanOrEqual(0);
+  });
+
+  it("maps Xbox gamepad controls and desktop keyboard/mouse controls cleanly", () => {
+    const input = createControllableInput();
+    input.state.gamepadConnected = true;
+    input.state.moveX = 0.75;
+    input.state.held.up = true; // Left stick pushed slightly up on Xbox must NOT accelerate
+    input.state.held.triggerRight = false;
+    input.state.held.bumperRight = true;
+    input.state.justPressed.actionPrimary = true;
+
+    const xboxControls = readDriveControls(input.reader);
+    expect(xboxControls.steerX).toBe(0.75);
+    expect(xboxControls.accelerate).toBe(false);
+    expect(xboxControls.brake).toBe(false);
+    expect(xboxControls.fireGuns).toBe(true);
+    expect(xboxControls.deployGadget).toBe(true);
+
+    input.state.held.triggerRight = true;
+    input.state.held.triggerLeft = true;
+    const triggers = readDriveControls(input.reader);
+    expect(triggers.accelerate).toBe(true);
+    expect(triggers.brake).toBe(true);
+
+    // Desktop keyboard/mouse: W/S accelerate/brake, Left Click fires MGs, Right Click deploys gadget;
+    // F (bumperRight), Shift (bumperLeft), Space/Enter (actionPrimary) do nothing!
+    input.state.gamepadConnected = false;
+    input.state.moveX = 0;
+    input.state.held = createEmptyActionMap();
+    input.state.justPressed = createEmptyActionMap();
+
+    input.state.kbHeld.bumperRight = true; // F
+    input.state.kbHeld.bumperLeft = true; // Shift
+    input.state.kbHeld.actionPrimary = true; // Space / Enter
+    input.state.kbJustPressed.actionPrimary = true; // Space / Enter
+    const ignoredKeys = readDriveControls(input.reader);
+    expect(ignoredKeys.accelerate).toBe(false);
+    expect(ignoredKeys.brake).toBe(false);
+    expect(ignoredKeys.fireGuns).toBe(false);
+    expect(ignoredKeys.deployGadget).toBe(false);
+
+    input.state.kbHeld = createEmptyActionMap();
+    input.state.kbJustPressed = createEmptyActionMap();
+    input.state.kbHeld.up = true; // W / Up
+    input.state.kbHeld.triggerRight = true; // Left Click -> fires machine guns, not accelerate
+    input.state.kbJustPressed.triggerLeft = true; // Right Click -> deploys heavy gadget, not brake
+    const kbMouse = readDriveControls(input.reader);
+    expect(kbMouse.accelerate).toBe(true);
+    expect(kbMouse.brake).toBe(false);
+    expect(kbMouse.fireGuns).toBe(true);
+    expect(kbMouse.deployGadget).toBe(true);
+
+    // Left Click alone must NOT accelerate; Right Click alone must NOT brake
+    input.state.kbHeld.up = false;
+    input.state.kbHeld.triggerLeft = true;
+    const mouseOnly = readDriveControls(input.reader);
+    expect(mouseOnly.accelerate).toBe(false);
+    expect(mouseOnly.brake).toBe(false);
+    expect(mouseOnly.fireGuns).toBe(true);
+    expect(mouseOnly.deployGadget).toBe(true);
+  });
+
+  it("drives acceleration, braking, steering, guardrail bounce, twin MGs & all 3 heavy gadgets", () => {
+    const scene = new Scene();
+    const state = new HighwayMatchState();
+    state.reset();
+    const audio = new HighwayAudioEngine(() => null);
+    const pools = new HighwayEntityPools(scene);
+    pools.attachAndWarm();
+    const input = createControllableInput();
+    input.state.gamepadConnected = true;
+    const player = createPlayerVehicleEntity();
+    scene.add(player);
+
+    const drive = new PlayerDriveSystem(scene.world, input.reader, state, audio, pools);
+
+    // Accelerate with RT
+    input.state.held.triggerRight = true;
+    for (let i = 0; i < 25; i += 1) {
+      drive.onUpdate(40);
+    }
+    expect(state.speedMph).toBeGreaterThan(CRUISE_SPEED_MPH + 40);
+    expect(state.speedMph).toBeLessThanOrEqual(MAX_SPEED_MPH);
+
+    // Brake with LT
+    input.state.held.triggerRight = false;
+    input.state.held.triggerLeft = true;
+    for (let i = 0; i < 35; i += 1) {
+      drive.onUpdate(40);
+    }
+    expect(state.speedMph).toBeLessThan(CRUISE_SPEED_MPH);
+    expect(state.speedMph).toBeGreaterThanOrEqual(MIN_SPEED_MPH);
+
+    // Steer left continuously then return to center — Excalibur's [0, 2π) rotation canonicalization
+    // must never cause the car to spin around backward!
+    input.state.held.triggerLeft = false;
+    input.state.moveX = -1;
+    for (let i = 0; i < 30; i += 1) {
+      drive.onUpdate(16);
+      expect(Math.cos(player.rotation)).toBeGreaterThan(0.95);
+      expect(Math.abs(Math.sin(player.rotation))).toBeLessThanOrEqual(0.25);
+    }
+    input.state.moveX = 0;
+    for (let i = 0; i < 30; i += 1) {
+      drive.onUpdate(16);
+      expect(Math.cos(player.rotation)).toBeGreaterThan(0.95);
+      expect(Math.abs(Math.sin(player.rotation))).toBeLessThanOrEqual(0.25);
+    }
+
+    // Steer hard right into guardrail -> clamps to PLAYER_MAX_X and sparks
+    input.state.moveX = 1;
+    for (let i = 0; i < 40; i += 1) {
+      drive.onUpdate(40);
+    }
+    expect(player.pos.x).toBeLessThanOrEqual(PLAYER_MAX_X);
+    expect(player.pos.x).toBeGreaterThanOrEqual(PLAYER_MIN_X);
+
+    // Fire twin machine guns (RB)
+    input.state.moveX = 0;
+    input.state.held.bumperRight = true;
+    drive.onUpdate(16);
+    const mgCount = scene.actors.filter(
+      (a) =>
+        isLiveActor(a) && a.has(ProjectileComponent) && a.get(ProjectileComponent).kind === "mg",
+    ).length;
+    expect(mgCount).toBe(2);
+
+    // Deploy Smoke Screen, Oil Slick, and Roof Rockets via A button
+    input.state.held.bumperRight = false;
+    state.equipGadget("smoke_screen");
+    input.state.justPressed.actionPrimary = true;
+    drive.onUpdate(16);
+    expect(
+      scene.actors.some(
+        (a) =>
+          isLiveActor(a) && a.has(HazardComponent) && a.get(HazardComponent).kind === "smoke_cloud",
+      ),
+    ).toBe(true);
+
+    state.equipGadget("oil_slick");
+    input.state.justPressed.actionPrimary = true;
+    drive.onUpdate(16);
+    expect(
+      scene.actors.some(
+        (a) =>
+          isLiveActor(a) && a.has(HazardComponent) && a.get(HazardComponent).kind === "player_oil",
+      ),
+    ).toBe(true);
+
+    state.equipGadget("roof_rockets");
+    input.state.justPressed.actionPrimary = true;
+    drive.onUpdate(16);
+    const rocketCount = scene.actors.filter(
+      (a) =>
+        isLiveActor(a) &&
+        a.has(ProjectileComponent) &&
+        a.get(ProjectileComponent).kind === "rocket",
+    ).length;
+    expect(rocketCount).toBe(2);
+  });
+
+  it("handles ramming enemies off-road, Weapons Van docking, hazards, civilians & Rocket AOE", () => {
+    const scene = new Scene();
+    const state = new HighwayMatchState();
+    state.reset();
+    const audio = new HighwayAudioEngine(() => null);
+    const pools = new HighwayEntityPools(scene);
+    pools.attachAndWarm();
+    const input = createControllableInput();
+    const onGameOver = vi.fn();
+
+    const player = createPlayerVehicleEntity();
+    scene.add(player);
+
+    const drive = new PlayerDriveSystem(scene.world, input.reader, state, audio, pools);
+    const ai = new VehicleAiSystem(scene.world, state, audio, pools);
+    const collision = new HighwayCollisionSystem(
+      scene.world,
+      state,
+      audio,
+      input.reader,
+      pools,
+      onGameOver,
+    );
+    const lifetime = new LifetimeSystem(scene.world, state, pools);
+
+    // 1. Weapons Van Docking triggers, repairs hull, and equips heavy weapon
+    const pVeh = player.get(VehicleComponent);
+    pVeh.hp = 50;
+    state.playerHp = 50;
+    const van = pools.spawnWeaponsVan(562.5, 430, 1, "roof_rockets");
+    player.pos.setTo(562.5, 535); // Right inside the glowing rear ramp zone
+    collision.onUpdate();
+    expect(state.isDocking).toBe(true);
+
+    for (let i = 0; i < 20; i += 1) {
+      drive.onUpdate((VAN_DOCK_DURATION_SEC * 1000) / 10);
+      ai.onUpdate(30);
+    }
+    expect(state.isDocking).toBe(false);
+    expect(state.vansDocked).toBe(1);
+    expect(state.activeGadget).toBe("roof_rockets");
+    expect(pVeh.hp).toBe(50 + VAN_REPAIR_HP);
+    expect(van.get(VehicleComponent).vanDocked).toBe(true);
+    releaseEntity(van);
+
+    // 2. Ramming an enemy near the right road edge shoves it off-road into a fiery takedown!
+    pVeh.invulnTimerSec = 0;
+    pVeh.lateralVel = 360;
+    player.pos.setTo(ROAD_RIGHT_X - 42, 520);
+    const switcher = pools.spawnEnemy("switcher", ROAD_RIGHT_X - 10, 520, 3);
+    collision.onUpdate();
+    expect(switcher.get(VehicleComponent).lateralVel).toBeGreaterThan(200);
+    // Step AI so switcher slides off road edge, spins out, and detonates
+    for (let i = 0; i < 30; i += 1) {
+      ai.onUpdate(35);
+      lifetime.onUpdate(35);
+    }
+    expect(state.enemiesDestroyed).toBeGreaterThanOrEqual(1);
+    expect(state.score).toBeGreaterThan(0);
+
+    // 3. Player Oil Slick spins out a pursuing enemy
+    const slasher = pools.spawnEnemy("tire_slasher", 562.5, 420, 1);
+    const oil = pools.spawnHazard({ kind: "player_oil", x: 562.5, y: 420 });
+    collision.onUpdate();
+    expect(slasher.get(VehicleComponent).isSpinningOut).toBe(true);
+    releaseEntity(slasher);
+    releaseEntity(oil);
+
+    // 4. World Oil Slick makes player fishtail
+    pVeh.invulnTimerSec = 0;
+    pVeh.spinTimerSec = 0;
+    const worldOil = pools.spawnHazard({ kind: "world_oil", x: player.pos.x, y: player.pos.y });
+    collision.onUpdate();
+    expect(pVeh.isSpinningOut).toBe(true);
+    releaseEntity(worldOil);
+    pVeh.isSpinningOut = false;
+    pVeh.spinTimerSec = 0;
+
+    // 5. Roof Rocket obliterates armored Enforcer in AOE blast
+    const enforcer = pools.spawnEnemy("enforcer", 562.5, 300, 1);
+    pools.spawnProjectile({
+      x: 562.5,
+      y: 300,
+      vx: 0,
+      vy: -900,
+      kind: "rocket",
+      faction: "player",
+      damage: 145,
+      radius: 10,
+      lifetimeSec: 1,
+      blastRadius: 120,
+    });
+    const killsBeforeRocket = state.enemiesDestroyed;
+    collision.onUpdate();
+    expect(state.enemiesDestroyed).toBe(killsBeforeRocket + 1);
+    expect(isLiveActor(enforcer)).toBe(false);
+
+    // 6. Civilian collision deducts score, resets combo, and damages player; 0 HP triggers Game Over
+    pVeh.hp = 8;
+    pVeh.invulnTimerSec = 0;
+    state.combo = 5;
+    const civ = pools.spawnCivilian("hatch_yellow", player.pos.x, player.pos.y, 1);
+    collision.onUpdate();
+    expect(state.civiliansHit).toBe(1);
+    expect(state.combo).toBe(0);
+    expect(civ.get(VehicleComponent).isSpinningOut).toBe(true);
+    expect(onGameOver).toHaveBeenCalledOnce();
+  });
+
+  it("lets the player catch up to the Weapons Van by accelerating and drop back by braking", () => {
+    const scene = new Scene();
+    const state = new HighwayMatchState();
+    state.reset();
+    const audio = new HighwayAudioEngine(() => null);
+    const pools = new HighwayEntityPools(scene);
+    pools.attachAndWarm();
+    const input = createControllableInput();
+    input.state.gamepadConnected = true;
+    const onGameOver = vi.fn();
+
+    const player = createPlayerVehicleEntity();
+    scene.add(player);
+
+    const drive = new PlayerDriveSystem(scene.world, input.reader, state, audio, pools);
+    const ai = new VehicleAiSystem(scene.world, state, audio, pools);
+    const collision = new HighwayCollisionSystem(
+      scene.world,
+      state,
+      audio,
+      input.reader,
+      pools,
+      onGameOver,
+    );
+
+    const laneX = LANE_CENTERS[1] ?? 562.5;
+    player.pos.setTo(laneX, 540);
+    const van = pools.spawnWeaponsVan(laneX, 220, 1, "oil_slick");
+
+    // Braking below the van's cruise speed lets the van pull forward (y decreases)
+    input.state.held.triggerLeft = true;
+    state.speedMph = 60;
+    const yBeforeBrake = van.pos.y;
+    for (let i = 0; i < 10; i += 1) {
+      drive.onUpdate(30);
+      ai.onUpdate(30);
+    }
+    expect(van.pos.y).toBeLessThan(yBeforeBrake);
+
+    // Accelerating (RT) catches up to the van's glowing rear ramp and docks cleanly!
+    input.state.held.triggerLeft = false;
+    input.state.held.triggerRight = true;
+    let dockedStarted = false;
+    for (let i = 0; i < 120; i += 1) {
+      drive.onUpdate(30);
+      ai.onUpdate(30);
+      collision.onUpdate();
+      if (state.isDocking) {
+        dockedStarted = true;
+      }
+      if (state.vansDocked > 0) {
+        break;
+      }
+    }
+    expect(dockedStarted).toBe(true);
+    expect(state.vansDocked).toBe(1);
+    expect(state.activeGadget).toBe("oil_slick");
+  });
+
+  it("spawns fair traffic, escalates sectors, and spawns the Weapons Van on cadence", () => {
+    const scene = new Scene();
+    const state = new HighwayMatchState();
+    state.reset();
+    const audio = new HighwayAudioEngine(() => null);
+    const pools = new HighwayEntityPools(scene);
+    pools.attachAndWarm();
+
+    const spawner = new TrafficSpawnSystem(scene.world, state, audio, pools);
+
+    expect(pickEnemyArchetypeForSector(1, 0.2)).toBe("switcher");
+    expect(pickEnemyArchetypeForSector(1, 0.9)).toBe("enforcer");
+    expect(pickEnemyArchetypeForSector(2, 0.6)).toBe("tire_slasher");
+    expect(pickEnemyArchetypeForSector(3, 0.95)).toBe("road_lord");
+    expect(ALL_CIVILIAN_ARCHETYPES).toContain(pickCivilianArchetype(0.5));
+
+    // Advance highway to trigger civilian, enemy, oil slick, and Weapons Van announcement/spawn
+    state.distanceMeters = VAN_FIRST_SPAWN_METERS - 1;
+    for (let i = 0; i < 120; i += 1) {
+      spawner.onUpdate(50);
+    }
+    expect(state.roadScrollY).toBeGreaterThan(0);
+    expect(state.vanActive).toBe(true);
+
+    // Advance past sector boundary
+    state.distanceMeters = SECTOR_DISTANCE_METERS + 10;
+    spawner.onUpdate(50);
+    expect(state.sector).toBe(2);
+
+    // Road Lord AI fires rear warning bolts when cruising ahead
+    const player = createPlayerVehicleEntity();
+    scene.add(player);
+    const roadLord = pools.spawnEnemy("road_lord", LANE_CENTERS[1] ?? 562.5, 210, 1);
+    const ai = new VehicleAiSystem(scene.world, state, audio, pools);
+    roadLord.get(VehicleComponent).fireCooldownSec = 0;
+    ai.onUpdate(40);
+    const hasEnemyShot = scene.actors.some(
+      (a) =>
+        isLiveActor(a) &&
+        a.has(ProjectileComponent) &&
+        a.get(ProjectileComponent).kind === "enemy_shot",
+    );
+    expect(hasEnemyShot).toBe(true);
+  });
+
+  it("renders cached graphics, backdrop, vignette, particles, pauseFreeze, and audio cleanly", () => {
+    const state = new HighwayMatchState();
+    state.reset();
+    state.speedMph = 175;
+    state.vanApproachTimerSec = 1.5;
+    state.damageFlashAlpha = 0.4;
+    state.dockingFlashAlpha = 0.3;
+
+    // Exercise all cached supersampled vehicle/hazard/projectile canvases
+    expect(getPlayerVehicleGraphic(false, false)).toBe(getPlayerVehicleGraphic(false, false));
+    expect(getPlayerVehicleGraphic(true, true)).toBeDefined();
+    for (const enemyType of ALL_ENEMY_ARCHETYPES) {
+      expect(getEnemyVehicleGraphic(enemyType)).toBeDefined();
+    }
+    for (const civType of ALL_CIVILIAN_ARCHETYPES) {
+      expect(getCivilianVehicleGraphic(civType)).toBeDefined();
+    }
+    expect(getWeaponsVanGraphic(true)).toBeDefined();
+    expect(getWeaponsVanGraphic(false)).toBeDefined();
+    expect(getHazardGraphic("world_oil")).toBeDefined();
+    expect(getHazardGraphic("player_oil")).toBeDefined();
+    expect(getHazardGraphic("smoke_cloud")).toBeDefined();
+    expect(getProjectileGraphic("mg")).toBeDefined();
+    expect(getProjectileGraphic("rocket")).toBeDefined();
+    expect(getProjectileGraphic("enemy_shot")).toBeDefined();
+
+    // Exercise backdrop & vignette custom onPostDraw hooks
+    const drawRectangle = vi.fn();
+    const fakeDrawCtx = {
+      opacity: 1,
+      save: vi.fn(),
+      restore: vi.fn(),
+      drawRectangle,
+      drawCircle: vi.fn(),
+      drawLine: vi.fn(),
+    } as unknown as ExcaliburGraphicsContext;
+
+    const backdrop = createHighwayBackdropEntity(state);
+    backdrop.graphics.onPostDraw?.(fakeDrawCtx, 16);
+    const vignette = createHighwayVignetteEntity(state);
+    vignette.graphics.onPostDraw?.(fakeDrawCtx, 16);
+    expect(drawRectangle).toHaveBeenCalled();
+
+    // Exercise pauseFreeze
+    const mover = new Actor({ pos: vec(100, 100), vel: vec(50, -30) });
+    mover.angularVelocity = 2;
+    const saved = new Map<Actor, SavedMotion>();
+    freezeActors([mover], saved);
+    expect(mover.vel.x).toBe(0);
+    expect(mover.angularVelocity).toBe(0);
+    unfreezeActors(saved);
+    expect(mover.vel.x).toBe(50);
+    expect(mover.angularVelocity).toBe(2);
+
+    // Exercise HighwayAudioEngine with mock AudioContext
+    vi.useFakeTimers();
+    try {
+      const { ctx, oscStart, oscStop } = createFakeAudioContext();
+      const audio = new HighwayAudioEngine(() => ctx);
+      audio.start();
+      expect(audio.isRunning).toBe(true);
+      audio.setSpeedMph(165);
+      audio.playMachineGun();
+      audio.playRocketLaunch();
+      audio.playSmokeDeploy();
+      audio.playOilDeploy();
+      audio.playRamImpact();
+      audio.playExplosion();
+      audio.playSpinOut();
+      audio.playVanAlert();
+      audio.playVanDock();
+      audio.playCivilianPenalty();
+      audio.playPlayerHit();
+      vi.advanceTimersByTime(320);
+      expect(oscStart).toHaveBeenCalled();
+      audio.stop();
+      expect(audio.isRunning).toBe(false);
+      expect(oscStop).toHaveBeenCalled();
+      audio.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" width="1280" height="720">
+  <defs>
+    <linearGradient id="oceanGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#073b5c" />
+      <stop offset="68%" stop-color="#0e7490" />
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.7" />
+    </linearGradient>
+    <linearGradient id="titleShade" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#060a14" stop-opacity="0" />
+      <stop offset="48%" stop-color="#060a14" stop-opacity="0.74" />
+      <stop offset="100%" stop-color="#060a14" stop-opacity="0.94" />
+    </linearGradient>
+  </defs>
+
+  <!-- Coastal Ocean, Beach, Highway, Cliffside -->
+  <rect x="0" y="0" width="126" height="360" fill="url(#oceanGrad)" />
+  <rect x="122" y="0" width="38" height="360" fill="#d9b37c" />
+  <!-- Ocean wave crests -->
+  <rect x="26" y="34" width="6" height="44" rx="3" fill="#e0f2fe" fill-opacity="0.4" />
+  <rect x="68" y="128" width="7" height="52" rx="3" fill="#e0f2fe" fill-opacity="0.45" />
+  <rect x="115" y="18" width="8" height="66" rx="4" fill="#f0f9ff" fill-opacity="0.7" />
+  <rect x="113" y="156" width="8" height="74" rx="4" fill="#f0f9ff" fill-opacity="0.7" />
+
+  <!-- Right Coastal Cliff -->
+  <rect x="480" y="0" width="160" height="360" fill="#2d4a36" />
+  <circle cx="578" cy="70" r="24" fill="#4b5563" />
+  <circle cx="534" cy="146" r="20" fill="#15803d" />
+  <circle cx="524" cy="138" r="10" fill="#22c55e" />
+  <circle cx="544" cy="154" r="10" fill="#22c55e" />
+  <circle cx="138" cy="88" r="15" fill="#15803d" />
+  <circle cx="132" cy="82" r="8" fill="#22c55e" />
+
+  <!-- Highway Shoulders & Asphalt -->
+  <rect x="156" y="0" width="328" height="360" fill="#363c4a" />
+  <rect x="174" y="0" width="292" height="360" fill="#272c38" />
+
+  <!-- Guardrails & Edge Stripes -->
+  <rect x="154" y="0" width="4" height="360" fill="#cbd5e1" />
+  <rect x="482" y="0" width="4" height="360" fill="#cbd5e1" />
+  <rect x="176" y="0" width="3" height="360" fill="#facc15" />
+  <rect x="461" y="0" width="3" height="360" fill="#facc15" />
+
+  <!-- Dashed 4-Lane Dividers -->
+  <g fill="#e2e8f0">
+    <rect x="246" y="12" width="3.5" height="28" />
+    <rect x="246" y="68" width="3.5" height="28" />
+    <rect x="246" y="124" width="3.5" height="28" />
+    <rect x="246" y="180" width="3.5" height="28" />
+    <rect x="246" y="236" width="3.5" height="28" />
+
+    <rect x="319" y="12" width="3.5" height="28" />
+    <rect x="319" y="68" width="3.5" height="28" />
+    <rect x="319" y="124" width="3.5" height="28" />
+    <rect x="319" y="180" width="3.5" height="28" />
+    <rect x="319" y="236" width="3.5" height="28" />
+
+    <rect x="392" y="12" width="3.5" height="28" />
+    <rect x="392" y="68" width="3.5" height="28" />
+    <rect x="392" y="124" width="3.5" height="28" />
+    <rect x="392" y="180" width="3.5" height="28" />
+    <rect x="392" y="236" width="3.5" height="28" />
+  </g>
+
+  <!-- Oil Slick behind Interceptor -->
+  <ellipse cx="282" cy="244" rx="22" ry="14" fill="#140b24" />
+  <ellipse cx="280" cy="242" rx="15" ry="9" fill="none" stroke="#c084fc" stroke-width="1.8" />
+
+  <!-- Weapons Van Semi-Truck (Lane 3, Upper-Right) -->
+  <g transform="translate(356, 86)">
+    <rect x="-18" y="-56" width="36" height="24" rx="5" fill="#dc2626" stroke="#7f1d1d" stroke-width="1.5" />
+    <rect x="-12" y="-48" width="24" height="7" rx="2" fill="#0f172a" />
+    <rect x="-21" y="-29" width="42" height="74" rx="4" fill="#f1f5f9" stroke="#1e293b" stroke-width="1.8" />
+    <rect x="-18" y="-26" width="6" height="68" fill="#1d4ed8" />
+    <rect x="12" y="-26" width="6" height="68" fill="#1d4ed8" />
+    <rect x="-4" y="-26" width="8" height="68" fill="#ef4444" />
+    <!-- Glowing green rear ramp -->
+    <rect x="-16" y="45" width="32" height="16" fill="#1e293b" stroke="#4ade80" stroke-width="2" />
+    <polyline points="-7,55 0,49 7,55" fill="none" stroke="#4ade80" stroke-width="2" />
+  </g>
+
+  <!-- Enemy Pursuit Cars -->
+  <!-- Crimson Switcher (Lane 1, sparks flying!) -->
+  <g transform="translate(212, 134) rotate(-8)">
+    <rect x="-14" y="-26" width="28" height="52" rx="6" fill="#dc2626" stroke="#450a0a" stroke-width="1.8" />
+    <rect x="-4" y="-24" width="8" height="48" fill="#18181b" />
+    <rect x="-1" y="-23" width="2" height="46" fill="#facc15" />
+    <rect x="-9" y="-9" width="18" height="16" rx="3" fill="#090d14" />
+  </g>
+  <!-- Armored Enforcer (Lane 4) -->
+  <g transform="translate(428, 162)">
+    <rect x="-16" y="-28" width="32" height="56" rx="5" fill="#334155" stroke="#0f172a" stroke-width="2" />
+    <rect x="-17" y="-30" width="34" height="4" fill="#cbd5e1" />
+    <rect x="-10" y="-2" width="9" height="4.5" fill="#ef4444" />
+    <rect x="1" y="-2" width="9" height="4.5" fill="#f97316" />
+  </g>
+
+  <!-- Twin Forward Machine Gun Tracers & Roof Rocket -->
+  <rect x="273" y="96" width="3" height="18" rx="1.5" fill="#fef08a" />
+  <rect x="289" y="106" width="3" height="18" rx="1.5" fill="#fef08a" />
+  <g transform="translate(282, 68)">
+    <polygon points="-3,14 0,24 3,14" fill="#f97316" />
+    <rect x="-3" y="0" width="6" height="15" rx="2" fill="#f8fafc" />
+    <polygon points="-3,2 0,-5 3,2" fill="#ef4444" />
+  </g>
+
+  <!-- Player Interceptor (Pearl White Spy Supercar, Center-Left) -->
+  <g transform="translate(282, 174)">
+    <rect x="-15" y="-28" width="30" height="56" rx="8" fill="#f8fafc" stroke="#1e293b" stroke-width="2" />
+    <rect x="-4" y="-25" width="3" height="48" fill="#0284c7" />
+    <rect x="1" y="-25" width="3" height="48" fill="#0284c7" />
+    <rect x="-10" y="-10" width="20" height="18" rx="4" fill="#0f172a" />
+    <rect x="-8" y="-32" width="3" height="6" fill="#475569" />
+    <rect x="5" y="-32" width="3" height="6" fill="#475569" />
+    <rect x="-12" y="25" width="8" height="3" fill="#ef4444" />
+    <rect x="4" y="25" width="8" height="3" fill="#ef4444" />
+  </g>
+
+  <!-- High-Contrast 10-Foot Title Banner -->
+  <rect x="0" y="220" width="640" height="140" fill="url(#titleShade)" />
+  <text x="320" y="294" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="44" font-weight="900" fill="#ffffff" letter-spacing="2">HIGHWAY INTERCEPTOR</text>
+  <text x="320" y="328" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="16" font-weight="700" fill="#38bdf8" letter-spacing="2">SPY-ACTION COASTAL PURSUIT</text>
+</svg>

@@ -9,7 +9,36 @@ interface ChildProcessModule {
 
 interface NodeProcessLike {
   readonly env?: Readonly<Record<string, string | undefined>>;
+  readonly stdout?: { readonly isTTY?: boolean };
   readonly getBuiltinModule?: (id: string) => unknown;
+}
+
+const AGENT_ENV_VARS: readonly string[] = [
+  "ANTIGRAVITY_AGENT",
+  "CLAUDECODE",
+  "CODEX_CI",
+  "CURSOR_AGENT",
+  "GEMINI_CLI",
+];
+
+function shouldAutoOpenBrowser(
+  env: Readonly<Record<string, string | undefined>>,
+  isTTY: boolean,
+): boolean {
+  const explicit = env["VITE_OPEN"]?.trim().toLowerCase();
+  if (explicit === "true" || explicit === "1") {
+    return true;
+  }
+  if (explicit === "false" || explicit === "0" || env["NO_OPEN"] || env["CI"]) {
+    return false;
+  }
+  if (AGENT_ENV_VARS.some((key) => Boolean(env[key]))) {
+    return false;
+  }
+  if (!isTTY || env["TERM"] === "dumb") {
+    return false;
+  }
+  return true;
 }
 
 function getNodeProcess(): NodeProcessLike | undefined {
@@ -55,12 +84,14 @@ function resolveBuildTime(env: Readonly<Record<string, string | undefined>>): {
 }
 
 export default defineConfig(({ mode }) => {
+  const nodeProcess = getNodeProcess();
   const env: Readonly<Record<string, string | undefined>> = {
     ...loadEnv(mode, ".", ""),
-    ...getNodeProcess()?.env,
+    ...nodeProcess?.env,
   };
   const buildHash = resolveBuildHash(env);
   const buildTime = resolveBuildTime(env);
+  const autoOpen = shouldAutoOpenBrowser(env, Boolean(nodeProcess?.stdout?.isTTY));
 
   return {
     base: "./",
@@ -71,10 +102,11 @@ export default defineConfig(({ mode }) => {
     },
     server: {
       port: 5180,
-      open: true,
+      open: autoOpen,
     },
     preview: {
       port: 4180,
+      open: false,
     },
     build: {
       outDir: "dist",
