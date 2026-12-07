@@ -1,0 +1,173 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" width="1280" height="720">
+  <defs>
+    <linearGradient id="riverGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#0b4f82" />
+      <stop offset="50%" stop-color="#0e6ba8" />
+      <stop offset="100%" stop-color="#0b4f82" />
+    </linearGradient>
+    <linearGradient id="titleShade" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#060a14" stop-opacity="0" />
+      <stop offset="46%" stop-color="#060a14" stop-opacity="0.76" />
+      <stop offset="100%" stop-color="#060a14" stop-opacity="0.95" />
+    </linearGradient>
+  </defs>
+
+  <!-- River Zone -->
+  <rect x="0" y="0" width="640" height="176" fill="url(#riverGrad)" />
+  <!-- River Shimmer Streaks -->
+  <g fill="#38bdf8" fill-opacity="0.24">
+    <rect x="34" y="64" width="52" height="4" rx="2" />
+    <rect x="240" y="88" width="64" height="4" rx="2" />
+    <rect x="462" y="70" width="58" height="4" rx="2" />
+    <rect x="118" y="138" width="60" height="4" rx="2" />
+    <rect x="380" y="152" width="54" height="4" rx="2" />
+  </g>
+
+  <!-- Top Embankment & 5 Lily-Pad Home Bays -->
+  <rect x="0" y="0" width="640" height="46" fill="#14532d" />
+  <g fill="#15803d">
+    <circle cx="24" cy="14" r="14" />
+    <circle cx="144" cy="14" r="14" />
+    <circle cx="264" cy="14" r="14" />
+    <circle cx="384" cy="14" r="14" />
+    <circle cx="504" cy="14" r="14" />
+    <circle cx="616" cy="14" r="14" />
+  </g>
+
+  <!-- 5 Recessed Home Bays -->
+  <g>
+    <!-- Bay 1: Occupied by Seated Frog -->
+    <rect x="52" y="8" width="60" height="38" rx="6" fill="#082f49" />
+    <circle cx="82" cy="27" r="14" fill="#16a34a" />
+    <circle cx="82" cy="27" r="9" fill="#22c55e" />
+    <circle cx="77" cy="21" r="2.5" fill="#fef08a" />
+    <circle cx="87" cy="21" r="2.5" fill="#fef08a" />
+
+    <!-- Bay 2: Empty Lily Pad -->
+    <rect x="172" y="8" width="60" height="38" rx="6" fill="#082f49" />
+    <circle cx="202" cy="27" r="14" fill="#16a34a" />
+    <circle cx="200" cy="25" r="10" fill="#4ade80" />
+
+    <!-- Bay 3: Bonus Fly -->
+    <rect x="292" y="8" width="60" height="38" rx="6" fill="#082f49" />
+    <circle cx="322" cy="27" r="14" fill="#16a34a" />
+    <circle cx="322" cy="27" r="11" fill="#fde047" fill-opacity="0.34" />
+    <circle cx="317" cy="24" r="4" fill="#f0f9ff" />
+    <circle cx="327" cy="24" r="4" fill="#f0f9ff" />
+    <circle cx="322" cy="27" r="4" fill="#1e293b" />
+    <circle cx="322" cy="29" r="2" fill="#fde047" />
+
+    <!-- Bay 4: Empty Lily Pad -->
+    <rect x="412" y="8" width="60" height="38" rx="6" fill="#082f49" />
+    <circle cx="442" cy="27" r="14" fill="#16a34a" />
+    <circle cx="440" cy="25" r="10" fill="#4ade80" />
+
+    <!-- Bay 5: Empty Lily Pad -->
+    <rect x="532" y="8" width="60" height="38" rx="6" fill="#082f49" />
+    <circle cx="562" cy="27" r="14" fill="#16a34a" />
+    <circle cx="560" cy="25" r="10" fill="#4ade80" />
+  </g>
+
+  <!-- River Platforms: Logs, Crocodile, Lady Frog & Diving Turtles -->
+  <!-- Row 1: Timber Log + Swimming Crocodile -->
+  <rect x="44" y="56" width="154" height="24" rx="12" fill="#92400e" stroke="#451a03" stroke-width="2" />
+  <rect x="64" y="61" width="114" height="4" rx="2" fill="#f59e0b" fill-opacity="0.28" />
+  <g transform="translate(476, 68)">
+    <ellipse cx="-14" cy="0" rx="56" ry="12" fill="#166534" stroke="#052e16" stroke-width="2" />
+    <polygon points="34,-8 62,-12 62,12 34,8" fill="#dc2626" />
+    <circle cx="36" cy="-6" r="3" fill="#facc15" />
+    <circle cx="36" cy="6" r="3" fill="#facc15" />
+  </g>
+
+  <!-- Row 2: Diving Turtles -->
+  <g transform="translate(220, 100)">
+    <ellipse cx="-24" cy="0" rx="13" ry="10" fill="#ea580c" stroke="#7c2d12" stroke-width="2" />
+    <ellipse cx="14" cy="0" rx="13" ry="10" fill="#ea580c" stroke="#7c2d12" stroke-width="2" />
+    <circle cx="-39" cy="0" r="4" fill="#16a34a" />
+    <circle cx="-1" cy="0" r="4" fill="#16a34a" />
+  </g>
+  <g transform="translate(520, 100)" opacity="0.72">
+    <ellipse cx="-18" cy="0" rx="18" ry="14" fill="none" stroke="#e0f2fe" stroke-width="2" />
+    <ellipse cx="-18" cy="0" rx="12" ry="9" fill="#fb923c" />
+    <ellipse cx="20" cy="0" rx="18" ry="14" fill="none" stroke="#e0f2fe" stroke-width="2" />
+    <ellipse cx="20" cy="0" rx="12" ry="9" fill="#fb923c" />
+  </g>
+
+  <!-- Row 3: Long Log with Pink Lady Frog -->
+  <rect x="242" y="128" width="212" height="26" rx="13" fill="#92400e" stroke="#451a03" stroke-width="2" />
+  <rect x="264" y="133" width="168" height="4" rx="2" fill="#f59e0b" fill-opacity="0.28" />
+  <g transform="translate(362, 141)">
+    <circle cx="0" cy="0" r="14" fill="#f472b6" fill-opacity="0.28" />
+    <ellipse cx="0" cy="1" rx="8" ry="9" fill="#ec4899" stroke="#831843" stroke-width="1.5" />
+    <circle cx="-4" cy="-6" r="2.5" fill="#fef9c3" />
+    <circle cx="4" cy="-6" r="2.5" fill="#fef9c3" />
+    <circle cx="0" cy="-9" r="2.5" fill="#fde047" />
+  </g>
+
+  <!-- Safe Median -->
+  <rect x="0" y="168" width="640" height="32" fill="#3b2f4a" />
+  <rect x="0" y="168" width="640" height="3" fill="#94a3b8" />
+  <rect x="0" y="197" width="640" height="3" fill="#64748b" />
+
+  <!-- Highway Zone -->
+  <rect x="0" y="200" width="640" height="160" fill="#1e2433" />
+  <rect x="0" y="202" width="640" height="2.5" fill="#facc15" />
+  <g fill="#e2e8f0" fill-opacity="0.65">
+    <rect x="20" y="236" width="28" height="2.5" />
+    <rect x="82" y="236" width="28" height="2.5" />
+    <rect x="144" y="236" width="28" height="2.5" />
+    <rect x="206" y="236" width="28" height="2.5" />
+    <rect x="268" y="236" width="28" height="2.5" />
+    <rect x="330" y="236" width="28" height="2.5" />
+    <rect x="392" y="236" width="28" height="2.5" />
+    <rect x="454" y="236" width="28" height="2.5" />
+    <rect x="516" y="236" width="28" height="2.5" />
+    <rect x="578" y="236" width="28" height="2.5" />
+  </g>
+
+  <!-- Highway Vehicles -->
+  <!-- Semi-Truck -->
+  <g transform="translate(132, 219)">
+    <rect x="-46" y="-12" width="64" height="24" rx="3" fill="#f1f5f9" stroke="#1e293b" stroke-width="1.6" />
+    <rect x="-42" y="-3" width="56" height="6" fill="#ef4444" />
+    <rect x="-72" y="-10" width="24" height="20" rx="5" fill="#1d4ed8" stroke="#0f172a" stroke-width="1.6" />
+  </g>
+  <!-- Crimson Race Car -->
+  <g transform="translate(474, 219)">
+    <rect x="-26" y="-10" width="50" height="20" rx="8" fill="#ef4444" stroke="#450a0a" stroke-width="1.6" />
+    <rect x="-22" y="-2" width="42" height="4" fill="#f8fafc" />
+    <rect x="-4" y="-5" width="12" height="10" rx="4" fill="#090d16" />
+  </g>
+  <!-- Yellow Cab -->
+  <g transform="translate(216, 256)">
+    <rect x="-22" y="-11" width="44" height="22" rx="7" fill="#facc15" stroke="#854d0e" stroke-width="1.6" />
+    <rect x="-12" y="-7" width="22" height="14" rx="4" fill="#0f172a" />
+  </g>
+  <!-- Teal Coupe -->
+  <g transform="translate(534, 256)">
+    <rect x="-24" y="-11" width="48" height="22" rx="7" fill="#2dd4bf" stroke="#115e59" stroke-width="1.6" />
+    <rect x="-12" y="-7" width="22" height="14" rx="4" fill="#0f172a" />
+  </g>
+
+  <!-- Hero Player Frog Leaping from Safe Median -->
+  <g transform="translate(320, 184) scale(1.22)">
+    <ellipse cx="0" cy="4" rx="14" ry="12" fill="#050a14" fill-opacity="0.4" />
+    <ellipse cx="-11" cy="6" rx="5" ry="8" fill="#16a34a" stroke="#082f1b" stroke-width="1.5" />
+    <ellipse cx="11" cy="6" rx="5" ry="8" fill="#16a34a" stroke="#082f1b" stroke-width="1.5" />
+    <ellipse cx="-10" cy="-6" rx="3.5" ry="6" fill="#16a34a" stroke="#082f1b" stroke-width="1.5" />
+    <ellipse cx="10" cy="-6" rx="3.5" ry="6" fill="#16a34a" stroke="#082f1b" stroke-width="1.5" />
+    <ellipse cx="0" cy="0" rx="11" ry="13" fill="#22c55e" stroke="#082f1b" stroke-width="1.8" />
+    <ellipse cx="0" cy="0" rx="4" ry="8.5" fill="#a3e635" />
+    <circle cx="-6" cy="-9" r="4.2" fill="#22c55e" stroke="#082f1b" stroke-width="1.4" />
+    <circle cx="6" cy="-9" r="4.2" fill="#22c55e" stroke="#082f1b" stroke-width="1.4" />
+    <circle cx="-6" cy="-9.5" r="2.7" fill="#fef08a" />
+    <circle cx="6" cy="-9.5" r="2.7" fill="#fef08a" />
+    <circle cx="-6" cy="-10" r="1.3" fill="#090d16" />
+    <circle cx="6" cy="-10" r="1.3" fill="#090d16" />
+  </g>
+
+  <!-- High-Contrast 10-Foot Title Banner -->
+  <rect x="0" y="220" width="640" height="140" fill="url(#titleShade)" />
+  <text x="320" y="294" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="44" font-weight="900" fill="#ffffff" letter-spacing="2">HOPPER'S CROSSING</text>
+  <text x="320" y="328" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="16" font-weight="700" fill="#4ade80" letter-spacing="2">HIGHWAY &amp; RIVER ARCADE LEAP</text>
+</svg>

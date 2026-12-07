@@ -1,0 +1,238 @@
+import { type Engine, type ExcaliburGraphicsContext } from "excalibur";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { installCanvasMock } from "../../../../tests/helpers/canvasMock.ts";
+import { DebugRegistry } from "../../../shared/debug.ts";
+import { createEmptyActionMap, type InputAction, type InputReader } from "../../../shared/input.ts";
+import { createHoppersCrossingScene } from "../index.ts";
+import { HoppersCrossingScene } from "./hoppersScene.ts";
+
+function createTestInput(): {
+  readonly reader: InputReader;
+  setJustPressed(actions: Partial<Record<InputAction, boolean>>): void;
+  clear(): void;
+} {
+  let justPressed = createEmptyActionMap();
+  const reader: InputReader = {
+    getSnapshot: () => ({
+      held: createEmptyActionMap(),
+      justPressed: { ...justPressed },
+      moveX: 0,
+      moveY: 0,
+      aimX: 0,
+      aimY: 0,
+      gamepadConnected: false,
+    }),
+    isHeld: () => false,
+    justPressed: (action) => justPressed[action],
+    rumble: vi.fn(),
+  };
+
+  return {
+    reader,
+    setJustPressed(actions): void {
+      justPressed = { ...createEmptyActionMap(), ...actions };
+    },
+    clear(): void {
+      justPressed = createEmptyActionMap();
+    },
+  };
+}
+
+function createFakeEngine(): {
+  readonly engine: Engine;
+  readonly canvasStyle: { cursor: string };
+} {
+  const canvasStyle = { cursor: "default" };
+  const engine = {
+    drawWidth: 1280,
+    drawHeight: 720,
+    canvas: { style: canvasStyle },
+  } as unknown as Engine;
+  return { engine, canvasStyle };
+}
+
+describe("HoppersCrossingScene lifecycle, overlays & debug handle", () => {
+  let restoreCanvas: () => void;
+
+  beforeAll(() => {
+    restoreCanvas = installCanvasMock();
+  });
+
+  afterAll(() => {
+    restoreCanvas();
+  });
+
+  it("initializes, draws backdrop/frame, handles pause & game over navigation, and cleans up on deactivate", () => {
+    const input = createTestInput();
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+    const uiSounds = {
+      playMove: vi.fn(),
+      playConfirm: vi.fn(),
+      playBack: vi.fn(),
+    };
+
+    const createdScene = createHoppersCrossingScene({
+      input: input.reader,
+      returnToLauncher,
+      debug,
+      getAudioContext: () => null,
+      uiSounds,
+    });
+    expect(createdScene).toBeInstanceOf(HoppersCrossingScene);
+    if (!(createdScene instanceof HoppersCrossingScene)) {
+      return;
+    }
+    const scene = createdScene;
+
+    const { engine, canvasStyle } = createFakeEngine();
+    Object.defineProperty(scene, "engine", { configurable: true, value: engine });
+
+    scene.onInitialize(engine);
+    scene.onActivate();
+
+    expect(debug.getActive()?.gameId).toBe("hoppers-crossing");
+    expect(canvasStyle.cursor).toBe("none");
+
+    // Draw backdrop and frame mask entities cleanly
+    const drawRectangle = vi.fn();
+    const fakeCtx = {
+      save: vi.fn(),
+      restore: vi.fn(),
+      drawRectangle,
+      drawCircle: vi.fn(),
+      drawLine: vi.fn(),
+      opacity: 1,
+    } as unknown as ExcaliburGraphicsContext;
+    const backdrop = scene.actors.find((a) => a.name === "hoppers-backdrop");
+    const frameMask = scene.actors.find((a) => a.name === "hoppers-frame-mask");
+    expect(backdrop).toBeDefined();
+    expect(frameMask).toBeDefined();
+    backdrop?.graphics.onPostDraw?.(fakeCtx, 16);
+    frameMask?.graphics.onPostDraw?.(fakeCtx, 16);
+    expect(drawRectangle).toHaveBeenCalled();
+
+    // Pause via Escape/Menu -> right moves focus -> cancel resumes
+    input.setJustPressed({ pause: true });
+    scene.onPreUpdate();
+    expect(debug.getState()?.isPaused).toBe(true);
+    expect(canvasStyle.cursor).toBe("default");
+
+    input.setJustPressed({ right: true });
+    scene.onPreUpdate();
+    expect(uiSounds.playMove).toHaveBeenCalled();
+
+    input.setJustPressed({ cancel: true });
+    scene.onPreUpdate();
+    expect(debug.getState()?.isPaused).toBe(false);
+    expect(canvasStyle.cursor).toBe("none");
+
+    // Pause -> focus Launcher -> Confirm calls returnToLauncher
+    input.setJustPressed({ pause: true });
+    scene.onPreUpdate();
+    input.setJustPressed({ right: true });
+    scene.onPreUpdate();
+    input.setJustPressed({ confirm: true });
+    scene.onPreUpdate();
+    expect(returnToLauncher).toHaveBeenCalledOnce();
+
+    // Trigger Game Over -> confirm Play Again resets cleanly
+    expect(debug.invoke("triggerGameOver")).toBe(true);
+    expect(debug.getState()?.isGameOver).toBe(true);
+    input.setJustPressed({ confirm: true });
+    scene.onPreUpdate();
+    expect(debug.getState()?.isGameOver).toBe(false);
+    expect(debug.getState()?.lives).toBe(3);
+
+    // Game Over -> right -> confirm returns to launcher
+    debug.invoke("triggerGameOver");
+    input.setJustPressed({ right: true });
+    scene.onPreUpdate();
+    input.setJustPressed({ confirm: true });
+    scene.onPreUpdate();
+    expect(returnToLauncher).toHaveBeenCalledTimes(2);
+
+    // Deactivate cleans up debug handle & cursor
+    scene.onDeactivate();
+    expect(debug.getActive()).toBeNull();
+    expect(canvasStyle.cursor).toBe("default");
+  });
+
+  it("supports all debug handle controls and scriptable E2E actions", () => {
+    const input = createTestInput();
+    const debug = new DebugRegistry();
+    const scene = new HoppersCrossingScene({
+      input: input.reader,
+      returnToLauncher: vi.fn(),
+      debug,
+      getAudioContext: () => null,
+    });
+
+    const { engine } = createFakeEngine();
+    Object.defineProperty(scene, "engine", { configurable: true, value: engine });
+
+    scene.onInitialize(engine);
+    scene.onActivate();
+
+    expect(debug.invoke("freezeSim", true)).toBe(true);
+    expect(debug.getState()?.isSimFrozen).toBe(true);
+
+    expect(debug.invoke("godMode", true)).toBe(true);
+    expect(debug.getState()?.isGodMode).toBe(true);
+
+    expect(debug.invoke("level", 2)).toBe(true);
+    expect(debug.getState()?.level).toBe(2);
+    expect(Number(debug.getState()?.predatorCount)).toBeGreaterThanOrEqual(2);
+
+    expect(debug.invoke("lives", 5)).toBe(true);
+    expect(debug.getState()?.lives).toBe(5);
+
+    expect(debug.invoke("fillNextBay")).toBe(true);
+    expect(debug.getState()?.baysFilled).toBe(1);
+
+    expect(debug.invoke("spawnFly")).toBe(true);
+    expect((debug.getState()?.bays as string[])[1]).toBe("fly");
+
+    expect(debug.invoke("spawnBayCroc")).toBe(true);
+    expect((debug.getState()?.bays as string[])[2]).toBe("croc");
+
+    expect(debug.invoke("spawnLadyFrog")).toBe(true);
+    expect(debug.getState()?.ladyFrogActive).toBe(true);
+
+    const actions = debug.getActive()?.actions;
+    expect(actions).toBeDefined();
+    actions?.setFrogState?.(5, 6, "left", true);
+    actions?.setScore?.(4250);
+    actions?.setTimeRemaining?.(12.5);
+    actions?.setBayState?.(2, "fly");
+    actions?.setTurtleDiveState?.(5, 0, "warning");
+    actions?.setCrocJawsOpen?.(true);
+    actions?.setBanner?.("GOLDEN BAYOU", "#facc15");
+    actions?.setWaterScroll?.(40);
+    actions?.spawnFloatingText?.(640, 200, "FLY +200!", "#fde047");
+
+    expect(debug.invoke("stepFrame")).toBe(true);
+    const snapshot = debug.getState();
+    expect(snapshot?.score).toBe(4250);
+    expect(snapshot?.frogCol).toBe(5);
+    expect(snapshot?.frogRow).toBe(6);
+    expect(snapshot?.carryingLadyFrog).toBe(true);
+
+    // Panel open pauses sim cleanly
+    debug.getActive()?.onPanelOpenChange?.(true);
+    expect(debug.getState()?.isDebugPanelPaused).toBe(true);
+    scene.onPreUpdate();
+    debug.getActive()?.onPanelOpenChange?.(false);
+    expect(debug.getState()?.isDebugPanelPaused).toBe(false);
+
+    expect(debug.invoke("togglePause")).toBe(true);
+    expect(debug.getState()?.isPaused).toBe(true);
+
+    expect(debug.invoke("resetMatch")).toBe(true);
+    expect(debug.getState()?.level).toBe(1);
+    expect(debug.getState()?.score).toBe(0);
+    expect(debug.getState()?.isPaused).toBe(false);
+
+    scene.onDeactivate();
+  });
+});

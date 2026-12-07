@@ -1,5 +1,6 @@
 import type { GameContext, GameModule } from "../shared/types.ts";
 import highwayInterceptorPreviewUrl from "./highway-interceptor/preview.svg";
+import hoppersCrossingPreviewUrl from "./hoppers-crossing/preview.svg";
 import riffAndReloadPreviewUrl from "./riff-and-reload/preview.svg";
 
 export const games: readonly GameModule[] = [
@@ -21,6 +22,16 @@ export const games: readonly GameModule[] = [
     async createScene(context: GameContext) {
       const { createHighwayInterceptorScene } = await import("./highway-interceptor/index.ts");
       return createHighwayInterceptorScene(context);
+    },
+  },
+  {
+    id: "hoppers-crossing",
+    title: "Hopper's Crossing",
+    description: "Dodge busy traffic, ride logs & diving turtles, and fill 5 lily-pad bays.",
+    previewImage: hoppersCrossingPreviewUrl,
+    async createScene(context: GameContext) {
+      const { createHoppersCrossingScene } = await import("./hoppers-crossing/index.ts");
+      return createHoppersCrossingScene(context);
     },
   },
 ];
