@@ -64,7 +64,7 @@ export const SCORE_LEVEL_CLEAR = 1_000;
 export const FROG_HITBOX_HALF_W = 14;
 export const RIVER_PLATFORM_GRACE_PX = 10;
 export const BOARD_EDGE_MARGIN_PX = 12;
-export const LADY_FROG_PICKUP_HALF_W = 28;
+export const LADY_FROG_PICKUP_HALF_W = 34;
 export const FLOATING_TEXT_SPEED_Y = -44;
 
 // Bonus timers

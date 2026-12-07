@@ -66,9 +66,17 @@ import {
   evaluateRiverSupport,
   findMatchingHomeBay,
   isPointOnCrocDangerHead,
+  isSegmentTouchingPoint,
 } from "./systems/crossingRulesSystem.ts";
 import { FrogControlSystem } from "./systems/frogControlSystem.ts";
 import { LaneMotionSystem, computeTurtleDiveState, wrapLaneX } from "./systems/laneMotionSystem.ts";
+import {
+  findHorizontalPlatformHopSlot,
+  findPlatformLandingSlot,
+  getNearestPlatformSlotIndex,
+  getPlatformSlotCount,
+  getPlatformSlotLocalX,
+} from "./systems/platformSlots.ts";
 import { VfxSystem } from "./systems/vfxSystem.ts";
 
 function createControllableInput(): {
@@ -882,5 +890,191 @@ describe("Hopper's Crossing ECS Systems", () => {
     expect(lane2).toBe(lane1);
     expect(lane2.get(LaneObjectComponent).active).toBe(true);
     expect(lane2.graphics.isVisible).toBe(true);
+  });
+
+  it("snaps frog jumps onto discrete platform squares on turtles, logs, and crocodiles", () => {
+    const scene = new Scene();
+    const state = new HoppersMatchState();
+    state.reset();
+    const input = createControllableInput();
+    const audio = new CrossingAudioEngine(() => null);
+    const motion = new LaneMotionSystem(scene.world, state);
+    const control = new FrogControlSystem(scene.world, input.reader, state, audio, {
+      onExtraLife: vi.fn(),
+      onSpawnFloatingText: vi.fn(),
+    });
+    const particles = new CrossingParticleBatch();
+    const rules = new CrossingRulesSystem(scene.world, state, audio, input.reader, particles, {
+      onSpawnFloatingText: vi.fn(),
+      onSpawnLadyFrog: vi.fn(),
+      onLevelAdvance: vi.fn(),
+      onGameOver: vi.fn(),
+    });
+
+    // Verify discrete slot counts & centers for turtles, logs, and crocodiles
+    const turtles3 = createLaneObjectEntity(640, {
+      category: "turtle",
+      row: 5,
+      direction: -1,
+      speedPx: 90,
+      width: 154,
+      height: 36,
+      wrapSpan: 1534,
+      platformKind: "turtles_3",
+    });
+    const turtles3Comp = turtles3.get(LaneObjectComponent);
+    expect(getPlatformSlotCount(turtles3Comp)).toBe(3);
+    expect(getPlatformSlotLocalX(turtles3Comp, 0)).toBeCloseTo(-154 / 3, 1);
+    expect(getPlatformSlotLocalX(turtles3Comp, 1)).toBeCloseTo(0, 1);
+    expect(getPlatformSlotLocalX(turtles3Comp, 2)).toBeCloseTo(154 / 3, 1);
+
+    const croc = createLaneObjectEntity(640, {
+      category: "croc",
+      row: 1,
+      direction: 1,
+      speedPx: 98,
+      width: 200,
+      height: 38,
+      wrapSpan: 1580,
+      platformKind: "croc",
+    });
+    const crocComp = croc.get(LaneObjectComponent);
+    crocComp.jawsOpen = true;
+    // Landing safely just behind the crocodile's open jaws should never snap INTO the open jaws
+    const safeBackSlot = getNearestPlatformSlotIndex(crocComp, 30, true);
+    expect(
+      isPointOnCrocDangerHead(
+        croc.pos.x + getPlatformSlotLocalX(crocComp, safeBackSlot),
+        croc.pos.x,
+        crocComp.width,
+        crocComp.direction,
+      ),
+    ).toBe(false);
+
+    scene.add(turtles3);
+    scene.add(croc);
+
+    // 1. Jumping up from the median slightly off-center (between middle & right turtle)
+    //    snaps dead-center onto a full turtle shell instead of landing in-between!
+    const frog = createFrogEntity();
+    frog.pos.setTo(662, getRowCenterY(ROW_MEDIAN));
+    const frogComp = frog.get(FrogComponent);
+    frogComp.row = ROW_MEDIAN;
+    frogComp.prevX = frog.pos.x;
+    frogComp.prevY = frog.pos.y;
+    scene.add(frog);
+
+    const stepAll = (ms: number): void => {
+      motion.onUpdate(ms);
+      control.onUpdate(ms);
+      rules.onUpdate(ms);
+    };
+
+    input.setJustPressed({ up: true });
+    stepAll(20);
+    input.clear();
+    stepAll(50);
+    stepAll(50);
+
+    expect(frogComp.isHopping).toBe(false);
+    expect(frogComp.row).toBe(5);
+    const landedOffset = frog.pos.x - turtles3.pos.x;
+    const expectedSlotOffset = getPlatformSlotLocalX(turtles3Comp, 2);
+    expect(landedOffset).toBeCloseTo(expectedSlotOffset, 1);
+
+    // 2. Hopping left from the rightmost turtle (slot 2) lands dead-center on middle turtle (slot 1)
+    //    even while the turtles keep swimming left!
+    input.setJustPressed({ left: true });
+    stepAll(20);
+    input.clear();
+    stepAll(50);
+    stepAll(50);
+    expect(frog.pos.x - turtles3.pos.x).toBeCloseTo(getPlatformSlotLocalX(turtles3Comp, 1), 1);
+
+    // 3. Hopping left again lands dead-center on leftmost turtle (slot 0)
+    input.setJustPressed({ left: true });
+    stepAll(20);
+    input.clear();
+    stepAll(50);
+    stepAll(50);
+    expect(frog.pos.x - turtles3.pos.x).toBeCloseTo(getPlatformSlotLocalX(turtles3Comp, 0), 1);
+
+    // 4. Hopping left off slot 0 (no turtle there) hops into water and splashes
+    expect(findHorizontalPlatformHopSlot(frog.pos.x, 5, -1, [turtles3], 0.11)).toBeNull();
+    expect(findPlatformLandingSlot(200, 5, [turtles3], 0)).toBeNull();
+    input.setJustPressed({ left: true });
+    stepAll(20);
+    input.clear();
+    stepAll(50);
+    stepAll(50);
+    expect(state.lastDeathReason).toBe("water");
+  });
+
+  it("picks up the Lady Frog even when hopping horizontally over top of her", () => {
+    expect(isSegmentTouchingPoint(580, 200, 660, 200, 620, 200, 34, 30)).toBe(true);
+    expect(isSegmentTouchingPoint(580, 200, 660, 200, 620, 260, 34, 30)).toBe(false);
+
+    const scene = new Scene();
+    const state = new HoppersMatchState();
+    state.reset();
+    const input = createControllableInput();
+    const audio = new CrossingAudioEngine(() => null);
+    const motion = new LaneMotionSystem(scene.world, state);
+    const control = new FrogControlSystem(scene.world, input.reader, state, audio, {
+      onExtraLife: vi.fn(),
+      onSpawnFloatingText: vi.fn(),
+    });
+    const particles = new CrossingParticleBatch();
+    const rules = new CrossingRulesSystem(scene.world, state, audio, input.reader, particles, {
+      onSpawnFloatingText: vi.fn(),
+      onSpawnLadyFrog: vi.fn(),
+      onLevelAdvance: vi.fn(),
+      onGameOver: vi.fn(),
+    });
+
+    const log = createLaneObjectEntity(640, {
+      category: "log",
+      row: 3,
+      direction: 1,
+      speedPx: 118,
+      width: 264,
+      height: 38,
+      wrapSpan: 1644,
+      platformKind: "log_long",
+    });
+    // Place Lady Frog slightly between slot 1 and slot 2 so hopping right crosses straight over her
+    const lady = createLaneObjectEntity(640, {
+      category: "lady_frog",
+      row: 3,
+      direction: 1,
+      speedPx: 118,
+      width: 40,
+      height: 40,
+      wrapSpan: 1644,
+      hostLog: log,
+      localOffsetX: -26,
+    });
+    scene.add(log);
+    scene.add(lady);
+
+    const frog = createFrogEntity();
+    const logComp = log.get(LaneObjectComponent);
+    const slot1X = log.pos.x + getPlatformSlotLocalX(logComp, 1); // -52.8 from log center
+    frog.pos.setTo(slot1X, getRowCenterY(3));
+    const frogComp = frog.get(FrogComponent);
+    frogComp.row = 3;
+    frogComp.prevX = slot1X;
+    frogComp.prevY = frog.pos.y;
+    scene.add(frog);
+
+    // Hop RIGHT from slot 1 (-52.8) to slot 2 (0) — crossing directly over Lady Frog at -26!
+    input.setJustPressed({ right: true });
+    motion.onUpdate(50);
+    control.onUpdate(50);
+    rules.onUpdate(50);
+
+    // Picked up mid-hop while crossing over top of her!
+    expect(state.carryingLadyFrog).toBe(true);
+    expect(lady.get(LaneObjectComponent).collected).toBe(true);
   });
 });

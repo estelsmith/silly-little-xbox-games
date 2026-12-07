@@ -237,8 +237,13 @@ export function createHoppersDebugHandle(bridge: HoppersDebugSceneBridge): GameD
 
         comp.col = safeCol;
         comp.row = safeRow;
+        comp.prevX = x;
+        comp.prevY = y;
         comp.isHopping = false;
         comp.hopElapsedSec = 0;
+        comp.hopTargetPlatform = null;
+        comp.hopTargetSlotOffsetX = 0;
+        comp.justLandedOnPlatform = false;
         comp.bufferedDirection = null;
         comp.lastCarrierVx = 0;
         if (isFacingDirection(facing)) {

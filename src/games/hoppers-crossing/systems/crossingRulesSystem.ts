@@ -26,6 +26,8 @@ import {
   SCORE_LADY_FROG,
   SCORE_LEVEL_CLEAR,
   SCORE_TIME_PER_SEC,
+  TILE_HEIGHT,
+  TILE_WIDTH,
   getBiomeTheme,
   getHomeBayCenterX,
   getNearestCol,
@@ -38,6 +40,7 @@ import {
 import { resetFrogEntityToStart, syncFrogGraphic } from "../entities/frogEntity.ts";
 import type { CrossingParticleBatch } from "../entities/particleBatchEntity.ts";
 import type { HoppersMatchState } from "../state/matchState.ts";
+import { isLocalXOnCrocDangerHead } from "./platformSlots.ts";
 
 export interface CrossingRulesCallbacks {
   readonly onSpawnFloatingText: (
@@ -68,14 +71,33 @@ export function isPointOnCrocDangerHead(
   crocWidth: number,
   direction: -1 | 1,
 ): boolean {
-  const halfW = crocWidth * 0.5;
-  const headLength = crocWidth * 0.32;
-  if (direction > 0) {
-    const headStart = crocX + halfW - headLength;
-    return x >= headStart - 4 && x <= crocX + halfW + 4;
+  return isLocalXOnCrocDangerHead(x - crocX, crocWidth, direction);
+}
+
+/**
+ * Returns true if the line segment `(x1, y1) -> (x2, y2)` passes within `(halfW, halfH)` of `(px, py)`.
+ * Used so hopping directly over/across the Lady Frog always picks her up rather than leaping over her.
+ */
+export function isSegmentTouchingPoint(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  px: number,
+  py: number,
+  halfW: number,
+  halfH: number,
+): boolean {
+  const dx = x2 - x1;
+  const dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy;
+  let t = 0;
+  if (lenSq > 0.0001) {
+    t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
   }
-  const headEnd = crocX - halfW + headLength;
-  return x <= headEnd + 4 && x >= crocX - halfW - 4;
+  const cx = x1 + dx * t;
+  const cy = y1 + dy * t;
+  return Math.abs(cx - px) <= halfW && Math.abs(cy - py) <= halfH;
 }
 
 export interface RiverEvaluationResult {
@@ -317,7 +339,11 @@ export class CrossingRulesSystem extends System {
         }
       } else {
         frog.lastCarrierVx = this.riverEval.carrierVx;
-        frogActor.pos.x += this.riverEval.carrierVx * dtSec;
+        if (frog.justLandedOnPlatform) {
+          frog.justLandedOnPlatform = false;
+        } else {
+          frogActor.pos.x += this.riverEval.carrierVx * dtSec;
+        }
         frog.col = getNearestCol(frogActor.pos.x);
         if (
           frogActor.pos.x < BOARD_LEFT_X + BOARD_EDGE_MARGIN_PX ||
@@ -384,23 +410,37 @@ export class CrossingRulesSystem extends System {
     }
 
     if (activeLadyActor && activeLadyComp) {
-      if (!this.state.carryingLadyFrog && !frog.isHopping && frog.row === activeLadyComp.row) {
-        if (Math.abs(frogActor.pos.x - activeLadyActor.pos.x) <= LADY_FROG_PICKUP_HALF_W) {
-          activeLadyComp.collected = true;
-          activeLadyActor.graphics.isVisible = false;
-          this.state.carryingLadyFrog = true;
-          syncFrogGraphic(frogActor, frog, true);
-          this.audio.playBonusPickup();
-          this.particles.spawnScoreSparkle(frogActor.pos.x, frogActor.pos.y, "#f472b6");
-          this.state.showBanner("ESCORTING LADY FROG! (+200)", "#f472b6", 2.2);
-          this.callbacks.onSpawnFloatingText(
-            frogActor.pos.x,
-            frogActor.pos.y - 18,
-            "ESCORT!",
-            "#f472b6",
-            18,
-          );
-        }
+      const movedDist = Math.hypot(frogActor.pos.x - frog.prevX, frogActor.pos.y - frog.prevY);
+      const useSweep = movedDist <= TILE_WIDTH * 1.6;
+      const startX = useSweep ? frog.prevX : frogActor.pos.x;
+      const startY = useSweep ? frog.prevY : frogActor.pos.y;
+      if (
+        !this.state.carryingLadyFrog &&
+        isSegmentTouchingPoint(
+          startX,
+          startY,
+          frogActor.pos.x,
+          frogActor.pos.y,
+          activeLadyActor.pos.x,
+          activeLadyActor.pos.y,
+          LADY_FROG_PICKUP_HALF_W,
+          TILE_HEIGHT * 0.55,
+        )
+      ) {
+        activeLadyComp.collected = true;
+        activeLadyActor.graphics.isVisible = false;
+        this.state.carryingLadyFrog = true;
+        syncFrogGraphic(frogActor, frog, true);
+        this.audio.playBonusPickup();
+        this.particles.spawnScoreSparkle(frogActor.pos.x, frogActor.pos.y, "#f472b6");
+        this.state.showBanner("ESCORTING LADY FROG! (+200)", "#f472b6", 2.2);
+        this.callbacks.onSpawnFloatingText(
+          frogActor.pos.x,
+          frogActor.pos.y - 18,
+          "ESCORT!",
+          "#f472b6",
+          18,
+        );
       }
       return;
     }
@@ -512,6 +552,9 @@ export class CrossingRulesSystem extends System {
     this.state.carryingLadyFrog = false;
     frog.isHopping = false;
     frog.hopElapsedSec = 0;
+    frog.hopTargetPlatform = null;
+    frog.hopTargetSlotOffsetX = 0;
+    frog.justLandedOnPlatform = false;
     frog.bufferedDirection = null;
     frog.lastCarrierVx = 0;
     frogActor.scale.setTo(1, 1);
