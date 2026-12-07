@@ -108,13 +108,32 @@ describe("HoppersCrossingScene lifecycle, overlays & debug handle", () => {
     const frameMask = scene.actors.find((a) => a.name === "hoppers-frame-mask");
     expect(backdrop).toBeDefined();
     expect(frameMask).toBeDefined();
+    const backdropCanvas = backdrop?.graphics.current;
+    expect(backdropCanvas).toBeInstanceOf(Canvas);
+    if (backdropCanvas instanceof Canvas) {
+      const noop = (): void => {};
+      const stub2d = new Proxy<Record<string, unknown>>(
+        {},
+        { get: () => noop },
+      ) as unknown as CanvasRenderingContext2D;
+      backdropCanvas.execute(stub2d);
+    }
+    backdrop?.graphics.onPreDraw?.(fakeCtx, 16);
     backdrop?.graphics.onPostDraw?.(fakeCtx, 16);
     frameMask?.graphics.onPostDraw?.(fakeCtx, 16);
     expect(drawRectangle).toHaveBeenCalled();
 
-    // Pause controls card displays Xbox controller bindings only (no keyboard rows)
+    // Pause guide canvases are lazily allocated only once the Pause overlay is opened
     const pauseControlsActor = scene.actors.find((a) => a.name === "pause-controls-card");
     expect(pauseControlsActor).toBeDefined();
+    expect(pauseControlsActor?.graphics.current).toBeUndefined();
+
+    // Pause via Escape/Menu -> lazily builds Xbox-only controls card -> right moves focus -> cancel resumes
+    input.setJustPressed({ pause: true });
+    scene.onPreUpdate();
+    expect(debug.getState()?.isPaused).toBe(true);
+    expect(canvasStyle.cursor).toBe("default");
+
     const pauseCanvas = pauseControlsActor?.graphics.current;
     expect(pauseCanvas).toBeInstanceOf(Canvas);
     if (pauseCanvas instanceof Canvas) {
@@ -142,12 +161,6 @@ describe("HoppersCrossingScene lifecycle, overlays & debug handle", () => {
       expect(joined).toContain("Pause / Resume");
       expect(joined).not.toMatch(/Keyboard|WASD|Arrows|Esc|Enter/i);
     }
-
-    // Pause via Escape/Menu -> right moves focus -> cancel resumes
-    input.setJustPressed({ pause: true });
-    scene.onPreUpdate();
-    expect(debug.getState()?.isPaused).toBe(true);
-    expect(canvasStyle.cursor).toBe("default");
 
     input.setJustPressed({ right: true });
     scene.onPreUpdate();
@@ -193,10 +206,15 @@ describe("HoppersCrossingScene lifecycle, overlays & debug handle", () => {
     scene.onPreUpdate();
     expect(returnToLauncher).toHaveBeenCalledTimes(2);
 
-    // Deactivate cleans up debug handle & cursor
+    // Deactivate cleans up debug handle, caches, & cursor, and re-activation rebuilds cleanly
     scene.onDeactivate();
     expect(debug.getActive()).toBeNull();
     expect(canvasStyle.cursor).toBe("default");
+
+    scene.onActivate();
+    expect(debug.getActive()?.gameId).toBe("hoppers-crossing");
+    expect(Number(debug.getState()?.vehicleCount)).toBeGreaterThanOrEqual(10);
+    scene.onDeactivate();
   });
 
   it("supports all debug handle controls and scriptable E2E actions", () => {
@@ -251,6 +269,11 @@ describe("HoppersCrossingScene lifecycle, overlays & debug handle", () => {
     actions?.setBanner?.("GOLDEN BAYOU", "#facc15");
     actions?.setWaterScroll?.(40);
     actions?.spawnFloatingText?.(640, 200, "FLY +200!", "#fde047");
+    // Non-finite debug inputs are ignored safely
+    actions?.setFrogState?.(Number.NaN, 6);
+    actions?.setBayState?.(Number.NaN, "fly");
+    actions?.setTurtleDiveState?.(Number.NaN, 0, "warning");
+    actions?.spawnFloatingText?.(Number.NaN, 200, "BAD");
 
     expect(debug.invoke("stepFrame")).toBe(true);
     const snapshot = debug.getState();

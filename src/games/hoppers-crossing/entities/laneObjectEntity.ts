@@ -24,6 +24,17 @@ function getZForCategory(category: LaneObjectConfig["category"]): number {
   }
 }
 
+export function configureLaneObjectEntity(actor: Actor, x: number, config: LaneObjectConfig): void {
+  const y = getRowCenterY(config.row);
+  actor.name = `hoppers-${config.category}-r${String(config.row)}`;
+  actor.pos.setTo(x, y);
+  actor.z = getZForCategory(config.category);
+  actor.graphics.isVisible = true;
+  const comp = actor.get(LaneObjectComponent);
+  comp.reconfigure(config);
+  syncLaneObjectGraphic(actor, comp);
+}
+
 export function createLaneObjectEntity(x: number, config: LaneObjectConfig): Actor {
   const y = getRowCenterY(config.row);
   const actor = new Actor({

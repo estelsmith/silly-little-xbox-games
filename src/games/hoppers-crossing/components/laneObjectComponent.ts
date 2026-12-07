@@ -24,6 +24,7 @@ export interface LaneObjectConfig {
 }
 
 export class LaneObjectComponent extends Component {
+  active = true;
   category: LaneObjectCategory;
   row: number;
   direction: -1 | 1;
@@ -52,7 +53,7 @@ export class LaneObjectComponent extends Component {
   patrolHalfRange: number;
   collected = false;
 
-  // Cached graphic key to avoid per-frame canvas swaps
+  // Cached graphic key to avoid redundant canvas swaps
   lastGraphicKey = "";
 
   constructor(config: LaneObjectConfig) {
@@ -73,6 +74,39 @@ export class LaneObjectComponent extends Component {
     this.localOffsetX = config.localOffsetX ?? 0;
     this.patrolSpeedPx = config.patrolSpeedPx ?? 48;
     this.patrolHalfRange = config.patrolHalfRange ?? 68;
+  }
+
+  reconfigure(config: LaneObjectConfig): void {
+    this.active = true;
+    this.category = config.category;
+    this.row = config.row;
+    this.direction = config.direction;
+    this.speedPx = config.speedPx;
+    this.width = config.width;
+    this.height = config.height;
+    this.wrapSpan = config.wrapSpan;
+    this.vehicleKind = config.vehicleKind ?? null;
+    this.platformKind = config.platformKind ?? null;
+    this.canDive = config.canDive ?? false;
+    this.divePhaseSec = config.divePhaseSec ?? 0;
+    this.diveCycleSec = config.diveCycleSec ?? 5.6;
+    this.diveState = "surface";
+    this.jawPhaseSec = 0;
+    this.jawsOpen = false;
+    this.hostLog = config.hostLog ?? null;
+    this.localOffsetX = config.localOffsetX ?? 0;
+    this.patrolDir = 1;
+    this.patrolSpeedPx = config.patrolSpeedPx ?? 48;
+    this.patrolHalfRange = config.patrolHalfRange ?? 68;
+    this.collected = false;
+    this.lastGraphicKey = "";
+  }
+
+  deactivate(): void {
+    this.active = false;
+    this.hostLog = null;
+    this.collected = false;
+    this.lastGraphicKey = "";
   }
 
   get velocityX(): number {

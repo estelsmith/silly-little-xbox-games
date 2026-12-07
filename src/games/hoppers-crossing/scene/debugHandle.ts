@@ -3,16 +3,20 @@ import type { GameDebugHandle } from "../../../shared/debug.ts";
 import { FrogComponent } from "../components/frogComponent.ts";
 import { LaneObjectComponent, type TurtleDiveState } from "../components/laneObjectComponent.ts";
 import {
+  CROC_JAW_OPEN_END_SEC,
+  CROC_JAW_OPEN_START_SEC,
   GRID_COLS,
   GRID_ROWS,
   MAX_LIVES,
+  TURTLE_DIVE_SUBMERGED_RATIO,
+  TURTLE_DIVE_SURFACE_RATIO,
+  TURTLE_DIVE_WARNING_RATIO,
   getColCenterX,
   getRowCenterY,
   type BayState,
   type FacingDirection,
 } from "../config.ts";
-import { getFrogGraphic } from "../entities/crossingGraphics.ts";
-import { facingToRadians } from "../entities/frogEntity.ts";
+import { facingToRadians, syncFrogGraphic } from "../entities/frogEntity.ts";
 import { syncLaneObjectGraphic } from "../entities/laneObjectEntity.ts";
 import type { HoppersMatchState } from "../state/matchState.ts";
 
@@ -34,9 +38,21 @@ export interface HoppersDebugSceneBridge {
   restartMatch(): void;
 }
 
-const VALID_BAY_STATES: readonly BayState[] = ["empty", "filled", "fly", "croc"];
-const VALID_FACING: readonly FacingDirection[] = ["up", "down", "left", "right"];
-const VALID_DIVE_STATES: readonly TurtleDiveState[] = ["surface", "warning", "submerged"];
+function isBayState(value: unknown): value is BayState {
+  return value === "empty" || value === "filled" || value === "fly" || value === "croc";
+}
+
+function isFacingDirection(value: unknown): value is FacingDirection {
+  return value === "up" || value === "down" || value === "left" || value === "right";
+}
+
+function isTurtleDiveState(value: unknown): value is TurtleDiveState {
+  return value === "surface" || value === "warning" || value === "submerged";
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
 
 export function createHoppersDebugHandle(bridge: HoppersDebugSceneBridge): GameDebugHandle {
   return {
@@ -56,6 +72,7 @@ export function createHoppersDebugHandle(bridge: HoppersDebugSceneBridge): GameD
       for (const actor of bridge.getLaneActors()) {
         if (actor.isKilled || !actor.has(LaneObjectComponent)) continue;
         const comp = actor.get(LaneObjectComponent);
+        if (!comp.active) continue;
         if (comp.category === "vehicle") vehicleCount += 1;
         else if (comp.category === "log" || comp.category === "turtle") platformCount += 1;
         else if (comp.category === "croc" || comp.category === "snake") predatorCount += 1;
@@ -208,13 +225,13 @@ export function createHoppersDebugHandle(bridge: HoppersDebugSceneBridge): GameD
         exactX?: unknown,
       ) => {
         const frog = bridge.getFrog();
-        if (!frog || typeof col !== "number" || typeof row !== "number") {
+        if (!frog || !isFiniteNumber(col) || !isFiniteNumber(row)) {
           return;
         }
         const safeCol = Math.max(0, Math.min(GRID_COLS - 1, Math.round(col)));
         const safeRow = Math.max(0, Math.min(GRID_ROWS - 1, Math.round(row)));
         const comp = frog.get(FrogComponent);
-        const x = typeof exactX === "number" ? exactX : getColCenterX(safeCol);
+        const x = isFiniteNumber(exactX) ? exactX : getColCenterX(safeCol);
         const y = getRowCenterY(safeRow);
 
         comp.col = safeCol;
@@ -222,22 +239,22 @@ export function createHoppersDebugHandle(bridge: HoppersDebugSceneBridge): GameD
         comp.isHopping = false;
         comp.hopElapsedSec = 0;
         comp.bufferedDirection = null;
-        if (typeof facing === "string" && VALID_FACING.includes(facing as FacingDirection)) {
-          comp.facing = facing as FacingDirection;
+        comp.lastCarrierVx = 0;
+        if (isFacingDirection(facing)) {
+          comp.facing = facing;
         }
         if (typeof carryingLady === "boolean") {
           bridge.state.carryingLadyFrog = carryingLady;
-          comp.carryingLadyFrog = carryingLady;
         }
 
         frog.pos.setTo(x, y);
         frog.scale.setTo(1, 1);
         frog.rotation = facingToRadians(comp.facing);
         frog.graphics.isVisible = true;
-        frog.graphics.use(getFrogGraphic(false, comp.carryingLadyFrog));
+        syncFrogGraphic(frog, comp, bridge.state.carryingLadyFrog);
       },
       setScore: (score: unknown) => {
-        if (typeof score === "number" && Number.isFinite(score)) {
+        if (isFiniteNumber(score)) {
           bridge.state.score = Math.max(0, Math.floor(score));
           if (bridge.state.score > bridge.state.bestScore) {
             bridge.state.bestScore = bridge.state.score;
@@ -245,7 +262,7 @@ export function createHoppersDebugHandle(bridge: HoppersDebugSceneBridge): GameD
         }
       },
       setTimeRemaining: (sec: unknown) => {
-        if (typeof sec === "number" && Number.isFinite(sec)) {
+        if (isFiniteNumber(sec)) {
           bridge.state.timeRemainingSec = Math.max(
             0,
             Math.min(bridge.state.roundTimeLimitSec, sec),
@@ -253,43 +270,32 @@ export function createHoppersDebugHandle(bridge: HoppersDebugSceneBridge): GameD
         }
       },
       setBayState: (index: unknown, next: unknown) => {
-        if (
-          typeof index === "number" &&
-          typeof next === "string" &&
-          VALID_BAY_STATES.includes(next as BayState)
-        ) {
-          bridge.state.setBayState(Math.floor(index), next as BayState);
+        if (isFiniteNumber(index) && isBayState(next)) {
+          bridge.state.setBayState(Math.floor(index), next);
         }
       },
       setTurtleDiveState: (row: unknown, groupIndex: unknown, diveState: unknown) => {
-        if (
-          typeof row !== "number" ||
-          typeof groupIndex !== "number" ||
-          typeof diveState !== "string" ||
-          !VALID_DIVE_STATES.includes(diveState as TurtleDiveState)
-        ) {
+        if (!isFiniteNumber(row) || !isFiniteNumber(groupIndex) || !isTurtleDiveState(diveState)) {
           return;
         }
-        const turtles = bridge
-          .getLaneActors()
-          .filter(
-            (a) =>
-              !a.isKilled &&
-              a.has(LaneObjectComponent) &&
-              a.get(LaneObjectComponent).category === "turtle" &&
-              a.get(LaneObjectComponent).row === row,
-          );
+        const turtles = bridge.getLaneActors().filter((a) => {
+          if (a.isKilled || !a.has(LaneObjectComponent)) return false;
+          const comp = a.get(LaneObjectComponent);
+          return comp.active && comp.category === "turtle" && comp.row === row;
+        });
         const target = turtles[Math.floor(groupIndex)];
         if (target) {
           const comp = target.get(LaneObjectComponent);
           comp.canDive = diveState !== "surface" || comp.canDive;
-          comp.diveState = diveState as TurtleDiveState;
+          comp.diveState = diveState;
           if (diveState === "surface") {
-            comp.divePhaseSec = comp.diveCycleSec * 0.2;
+            comp.divePhaseSec = comp.diveCycleSec * (TURTLE_DIVE_SURFACE_RATIO * 0.5);
           } else if (diveState === "warning") {
-            comp.divePhaseSec = comp.diveCycleSec * 0.64;
+            comp.divePhaseSec =
+              comp.diveCycleSec * ((TURTLE_DIVE_SURFACE_RATIO + TURTLE_DIVE_WARNING_RATIO) * 0.5);
           } else {
-            comp.divePhaseSec = comp.diveCycleSec * 0.82;
+            comp.divePhaseSec =
+              comp.diveCycleSec * ((TURTLE_DIVE_WARNING_RATIO + TURTLE_DIVE_SUBMERGED_RATIO) * 0.5);
           }
           syncLaneObjectGraphic(target, comp);
         }
@@ -299,9 +305,11 @@ export function createHoppersDebugHandle(bridge: HoppersDebugSceneBridge): GameD
         for (const actor of bridge.getLaneActors()) {
           if (actor.isKilled || !actor.has(LaneObjectComponent)) continue;
           const comp = actor.get(LaneObjectComponent);
-          if (comp.category === "croc") {
+          if (comp.active && comp.category === "croc") {
             comp.jawsOpen = open;
-            comp.jawPhaseSec = open ? 2.2 : 0.4;
+            comp.jawPhaseSec = open
+              ? (CROC_JAW_OPEN_START_SEC + CROC_JAW_OPEN_END_SEC) * 0.5
+              : CROC_JAW_OPEN_START_SEC * 0.25;
             syncLaneObjectGraphic(actor, comp);
           }
         }
@@ -316,13 +324,13 @@ export function createHoppersDebugHandle(bridge: HoppersDebugSceneBridge): GameD
         }
       },
       setWaterScroll: (px: unknown) => {
-        if (typeof px === "number" && Number.isFinite(px)) {
+        if (isFiniteNumber(px)) {
           bridge.state.waterScrollPx = px;
           bridge.state.elapsedSec = 0;
         }
       },
       spawnFloatingText: (x: unknown, y: unknown, text: unknown, colorHex?: unknown) => {
-        if (typeof x === "number" && typeof y === "number" && typeof text === "string") {
+        if (isFiniteNumber(x) && isFiniteNumber(y) && typeof text === "string") {
           bridge.spawnDebugFloatingText(
             x,
             y,

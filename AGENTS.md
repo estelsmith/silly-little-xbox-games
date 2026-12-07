@@ -34,6 +34,7 @@ Build a modular collection of small, fun browser games that run on **Xbox via th
   - `hostBridge.ts`: Xbox UWP WebView2 (`chrome.webview`) bridge for native `Windows.Gaming.Input` gamepad state, rumble forwarding, `host-ready` handshake, and `HostBuildInfo`.
   - `types.ts`: Shared `GameModule` and `GameContext` (`input`, `returnToLauncher`, `debug?`, `getAudioContext?`, `uiSounds?`) contracts.
   - `ui.ts`: Shared 10-foot UI & HiDPI helpers (`createCrispCanvas`, `computeRenderPixelRatio`, `traceRoundedRect`, `bindPointerClick`, `createUiFont`, `createUiLabel`, `createUiButton` with centered labels and matched `pointerdown` → `pointerup`).
+  - `spriteAssets.ts`: Shared `ManagedSpriteSheet` & `CompiledSpriteAsset` runtime loader (`ImageFiltering.Blended`, HiDPI logical scaling, deterministic animation frame selection) for assets compiled by `yarn assets:build`.
   - `xboxIcons.ts`: Shared Xbox controller button glyphs and inline hint renderer.
   - `audio.ts`: Lightweight `UiSoundPlayer` with idempotent audio unlocking and shared `getAudioContext()` accessor.
   - `buildInfo.ts`: Web and optional UWP host build hash/timestamp stamp formatting backed by Vite `define` globals.
@@ -66,6 +67,10 @@ Build a modular collection of small, fun browser games that run on **Xbox via th
 ## Excalibur.js, Lifecycle & Gameplay Guardrails
 
 - **Label Centering & Buttons**: Excalibur `Label` defaults to `BaseAlign.Top`. Prefer `createUiButton()` / `createUiLabel()` from `src/shared/ui.ts`; when creating raw `Label`s inside buttons or overlays, always set `baseAlign: BaseAlign.Middle`, `textAlign: TextAlign.Center`, and `pos: vec(0, 0)`.
+- **2D Raster Assets & Sprite Sheets (Workspace Skill Required)**:
+  - Whenever generating, editing, importing, packing, or animating 2D raster sprites, sprite sheets, backgrounds, or raster card previews for any game, **always read and follow the `.agents/skills/2d-game-assets/SKILL.md` workspace skill**.
+  - Place raw source frames and a declarative `manifest.json` under `assets-src/<game-id>/`, compile them deterministically via `yarn assets:build` into `src/games/<game-id>/assets/` (plus typed `assets.generated.ts`), visually inspect the generated `.preview/<id>.contact.png`, and load them at runtime via `src/shared/spriteAssets.ts`.
+  - Never commit untracked raw raster images directly inside `src/games/<game-id>/assets/`—`yarn assets:check` rejects any raster asset not backed by a manifest or out of sync with `assets-src/`.
 - **HiDPI & Crisp Procedural Graphics**: Use `createCrispCanvas()` (supersampled `quality: 2` + `ImageFiltering.Blended`) for procedural `Canvas` UI/sprites and `ImageFiltering.Blended` for `ImageSource` assets so art and text remain sharp across 1080p, 1440p, Retina, and 4K TV displays.
 - **Rotated Multi-Part Graphics (`GraphicsGroup`)**: `GraphicsGroup` positions members by their **top-left corner** and defaults to `useAnchor: true`. For rotated entities, use `useAnchor: false` and offset members relative to `(0, 0)` (e.g., `-width / 2, -height / 2`) so the rotation pivot remains centered.
 - **Custom `onPostDraw` Overlays**: Always assign explicit `graphics.localBounds` so Excalibur's `OffscreenSystem` does not cull custom-drawn overlays, and precompute constant `Color` values at module scope to avoid per-frame allocations. Because Excalibur's WebGL context queues `ctx.drawLine`/`ctx.drawCircle` `Vector` arguments by reference until end-of-frame `flush()`, never reuse a single mutable scratch `Vector` across multiple draw calls in the same frame—use distinct per-entity pre-allocated vertex pools instead.
@@ -94,7 +99,8 @@ Build a modular collection of small, fun browser games that run on **Xbox via th
   - **Visual regression E2E tests (`yarn test:e2e`) must always pass after unit tests pass** (and are included in `yarn verify:all`; `yarn verify` excludes E2E so GitHub Actions CI/deploy stays fast and headless).
   - Use `window.__GAME_DEBUG__` (including `getScene()`, `getActive()`, `invoke()`, and game actions) in `e2e/` specs for deterministic waits and reproducible snapshots—avoid `waitForTimeout` sleeps (blocked by ESLint in `e2e/`) and hardcoded multi-card layout coordinates.
   - When adding a new game or making intentional UI/visual changes, add or update the corresponding `e2e/` spec, regenerate golden baselines with `yarn test:e2e:update`, and visually inspect the updated screenshots for alignment, text centering, rotation/aiming, and overlay/cursor behavior.
-- **Zero-Error Verification Loop**: Before finishing any change, **always** run formatting, strict TypeScript compilation, linting, unit tests, the production build, and visual regression E2E tests (`yarn verify:all`, or `yarn verify` followed by `yarn test:e2e`).
+- **Zero-Error Verification Loop**: Before finishing any change, **always** run asset pipeline checks, formatting, strict TypeScript compilation, linting, unit tests, the production build, and visual regression E2E tests (`yarn verify:all`, or `yarn verify` followed by `yarn test:e2e`).
+  - Asset pipeline verification (`yarn assets:check`) **must** pass (all `assets-src/*/manifest.json` entries valid, compiled outputs byte-for-byte in sync, alpha/edge/budget lints clean, and zero untracked raster files in `src/games/*/assets/`).
   - Prettier formatting (`yarn format:check`) **must** pass.
   - Strict TypeScript compilation (`tsc --noEmit` with `strict: true`) **must** succeed with zero errors.
   - ESLint (`yarn lint`) **must** pass with zero errors and zero warnings (`--max-warnings 0`).

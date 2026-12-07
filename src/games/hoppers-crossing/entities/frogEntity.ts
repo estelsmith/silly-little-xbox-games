@@ -22,6 +22,34 @@ export function facingToRadians(facing: FacingDirection): number {
   }
 }
 
+export function syncFrogGraphic(
+  actor: Actor,
+  frog: FrogComponent,
+  carryingLadyFrog: boolean,
+  force = false,
+): void {
+  const mask = (frog.isHopping ? 1 : 0) | (carryingLadyFrog ? 2 : 0);
+  if (force || frog.lastGraphicMask !== mask) {
+    frog.lastGraphicMask = mask;
+    actor.graphics.use(getFrogGraphic(frog.isHopping, carryingLadyFrog));
+  }
+}
+
+export function resetFrogEntityToStart(
+  actor: Actor,
+  frog: FrogComponent,
+  forceGraphic = false,
+): void {
+  const startX = getColCenterX(START_COL);
+  const startY = getRowCenterY(ROW_START);
+  actor.pos.setTo(startX, startY);
+  actor.scale.setTo(1, 1);
+  actor.rotation = 0;
+  actor.graphics.isVisible = true;
+  frog.resetToStart(startX, startY);
+  syncFrogGraphic(actor, frog, false, forceGraphic);
+}
+
 export function createFrogEntity(): Actor {
   const startX = getColCenterX(START_COL);
   const startY = getRowCenterY(ROW_START);
@@ -38,7 +66,7 @@ export function createFrogEntity(): Actor {
   const frogComp = new FrogComponent();
   frogComp.resetToStart(startX, startY);
   actor.addComponent(frogComp);
-  actor.graphics.use(getFrogGraphic(false, false));
+  syncFrogGraphic(actor, frogComp, false, true);
 
   return actor;
 }

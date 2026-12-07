@@ -8,6 +8,7 @@ import {
   BOARD_RIGHT_X,
   GRID_COLS,
   HOP_DURATION_SEC,
+  MAX_FRAME_DT_SEC,
   ROW_HOME_BAYS,
   ROW_MEDIAN,
   ROW_START,
@@ -19,8 +20,7 @@ import {
   isRiverRow,
   type FacingDirection,
 } from "../config.ts";
-import { getFrogGraphic } from "../entities/crossingGraphics.ts";
-import { facingToRadians } from "../entities/frogEntity.ts";
+import { facingToRadians, syncFrogGraphic } from "../entities/frogEntity.ts";
 import type { HoppersMatchState } from "../state/matchState.ts";
 
 export interface FrogControlCallbacks {
@@ -45,7 +45,6 @@ function readDirectionalPress(input: InputReader): FacingDirection | null {
 export class FrogControlSystem extends System {
   override readonly systemType = SystemType.Update;
   private readonly query: Query<typeof FrogComponent>;
-  private lastFrogGraphicKey = "";
 
   constructor(
     world: World,
@@ -58,17 +57,8 @@ export class FrogControlSystem extends System {
     this.query = world.query([FrogComponent]);
   }
 
-  reset(): void {
-    this.lastFrogGraphicKey = "";
-  }
-
   override onUpdate(elapsedMs: number): void {
     if (!this.state.isFrogControllable()) {
-      return;
-    }
-
-    if (this.state.pauseResumeGuardFrames > 0) {
-      this.state.pauseResumeGuardFrames -= 1;
       return;
     }
 
@@ -77,21 +67,26 @@ export class FrogControlSystem extends System {
       return;
     }
     const frog = frogActor.get(FrogComponent);
-    const dtSec = Math.min(elapsedMs / 1000, 0.05);
+    const dtSec = Math.min(elapsedMs / 1000, MAX_FRAME_DT_SEC);
 
-    const pressedDir = readDirectionalPress(this.input);
-    if (pressedDir) {
-      if (frog.isHopping) {
-        // Buffer a single next hop so rapid tapping feels ultra-responsive
-        frog.bufferedDirection = pressedDir;
-      } else {
+    // Guard only suppresses new directional input so in-flight hops finish smoothly after unpausing
+    if (this.state.pauseResumeGuardFrames > 0) {
+      this.state.pauseResumeGuardFrames -= 1;
+    } else {
+      const pressedDir = readDirectionalPress(this.input);
+      if (pressedDir) {
+        if (frog.isHopping) {
+          // Buffer a single next hop so rapid tapping feels ultra-responsive
+          frog.bufferedDirection = pressedDir;
+        } else {
+          frog.bufferedDirection = null;
+          this.beginHop(frogActor, frog, pressedDir);
+        }
+      } else if (!frog.isHopping && frog.bufferedDirection && frog.row !== ROW_HOME_BAYS) {
+        const nextDir = frog.bufferedDirection;
         frog.bufferedDirection = null;
-        this.beginHop(frogActor, frog, pressedDir);
+        this.beginHop(frogActor, frog, nextDir);
       }
-    } else if (!frog.isHopping && frog.bufferedDirection && frog.row !== ROW_HOME_BAYS) {
-      const nextDir = frog.bufferedDirection;
-      frog.bufferedDirection = null;
-      this.beginHop(frogActor, frog, nextDir);
     }
 
     if (frog.isHopping) {
@@ -134,8 +129,7 @@ export class FrogControlSystem extends System {
     }
 
     frogActor.rotation = facingToRadians(frog.facing);
-    frog.carryingLadyFrog = this.state.carryingLadyFrog;
-    this.syncFrogGraphic(frogActor, frog);
+    syncFrogGraphic(frogActor, frog, this.state.carryingLadyFrog);
   }
 
   private beginHop(actor: Actor, frog: FrogComponent, dir: FacingDirection): void {
@@ -189,16 +183,8 @@ export class FrogControlSystem extends System {
     frog.hopTargetX = targetX;
     frog.hopTargetY = targetY;
     frog.hopTargetRow = targetRow;
+    frog.lastCarrierVx = 0;
 
     this.audio.playHop();
-    this.syncFrogGraphic(actor, frog);
-  }
-
-  private syncFrogGraphic(actor: Actor, frog: FrogComponent): void {
-    const key = `${frog.isHopping ? "hop" : "idle"}:${frog.carryingLadyFrog ? "lady" : "solo"}`;
-    if (this.lastFrogGraphicKey !== key) {
-      this.lastFrogGraphicKey = key;
-      actor.graphics.use(getFrogGraphic(frog.isHopping, frog.carryingLadyFrog));
-    }
   }
 }

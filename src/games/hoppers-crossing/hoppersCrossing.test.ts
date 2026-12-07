@@ -10,6 +10,7 @@ import {
   BOARD_RIGHT_X,
   EXTRA_LIFE_SCORE,
   HOME_BAY_COUNT,
+  MAX_FLOATING_TEXTS,
   ROW_HIGHWAY_BOTTOM,
   ROW_HOME_BAYS,
   ROW_MEDIAN,
@@ -37,6 +38,7 @@ import {
   isRiverRow,
 } from "./config.ts";
 import {
+  clearCrossingGraphicsCache,
   getCrocodileGraphic,
   getFrogGraphic,
   getLadyFrogGraphic,
@@ -49,6 +51,15 @@ import { createFloatingTextEntity } from "./entities/floatingTextEntity.ts";
 import { createFrogEntity, facingToRadians } from "./entities/frogEntity.ts";
 import { createLaneObjectEntity } from "./entities/laneObjectEntity.ts";
 import { CrossingParticleBatch } from "./entities/particleBatchEntity.ts";
+import { HoppersEntityPools } from "./scene/entityPools.ts";
+import {
+  createHomeBaysCanvas,
+  createLivesCanvas,
+  createPauseControlsCanvas,
+  createPauseTipsCanvas,
+  createQuickControlsCanvas,
+  createScoringGuideCanvas,
+} from "./scene/hudArt.ts";
 import { loadHoppersHighScore, saveHoppersHighScore } from "./state/highScore.ts";
 import { HoppersMatchState } from "./state/matchState.ts";
 import {
@@ -192,19 +203,28 @@ describe("HoppersMatchState & High Score persistence", () => {
     expect(state.screenShakeSec).toBe(0);
   });
 
-  it("loads and saves high scores safely across normal and corrupted storage", () => {
+  it("loads and saves high scores safely across normal, non-finite, and corrupted storage", () => {
     const store = new Map<string, string>();
+    const setItem = vi.fn((k: string, v: string) => {
+      store.set(k, v);
+    });
     const fakeStorage = {
       getItem: (k: string) => store.get(k) ?? null,
-      setItem: (k: string, v: string) => {
-        store.set(k, v);
-      },
-    } as Storage;
+      setItem,
+    } as unknown as Storage;
     vi.stubGlobal("window", { localStorage: fakeStorage });
     try {
       expect(loadHoppersHighScore()).toEqual({ bestScore: 0, bestLevel: 1 });
       expect(saveHoppersHighScore(2450, 3)).toEqual({ bestScore: 2450, bestLevel: 3 });
+      expect(setItem).toHaveBeenCalledTimes(1);
+
+      // Lower or NaN/Infinity values never overwrite or trigger redundant storage writes
       expect(saveHoppersHighScore(1200, 2)).toEqual({ bestScore: 2450, bestLevel: 3 });
+      expect(saveHoppersHighScore(Number.NaN, Number.POSITIVE_INFINITY)).toEqual({
+        bestScore: 2450,
+        bestLevel: 3,
+      });
+      expect(setItem).toHaveBeenCalledTimes(1);
       expect(loadHoppersHighScore()).toEqual({ bestScore: 2450, bestLevel: 3 });
 
       store.set("silly-little-xbox-games:hoppers-crossing:records:v1", "{bad-json");
@@ -248,6 +268,31 @@ describe("Hopper's Crossing graphics, particles, and audio", () => {
     }
     expect(getCrocodileGraphic(176, 36, 1, false)).toBe(getCrocodileGraphic(176, 36, 1, false));
     expect(getCrocodileGraphic(176, 36, -1, true)).toBe(getCrocodileGraphic(176, 36, -1, true));
+
+    // Clearing the graphics cache releases cached bitmaps for texture GC
+    const beforeClear = getFrogGraphic(false, false);
+    clearCrossingGraphicsCache();
+    expect(getFrogGraphic(false, false)).not.toBe(beforeClear);
+
+    // Rasterize all static/dynamic HUD canvases cleanly
+    const noop = (): void => {};
+    const fake2d = new Proxy<Record<string, unknown>>(
+      {},
+      {
+        get: (_target, prop) => {
+          if (prop === "measureText") {
+            return (text: string) => ({ width: text.length * 8 });
+          }
+          return noop;
+        },
+      },
+    ) as unknown as CanvasRenderingContext2D;
+    createHomeBaysCanvas(() => 3).execute(fake2d);
+    createLivesCanvas(() => 4).execute(fake2d);
+    createScoringGuideCanvas().execute(fake2d);
+    createQuickControlsCanvas().execute(fake2d);
+    createPauseControlsCanvas().execute(fake2d);
+    createPauseTipsCanvas().execute(fake2d);
   });
 
   it("spawns, steps, draws, and clears particle bursts and ripples", () => {
@@ -490,7 +535,12 @@ describe("Hopper's Crossing ECS Systems", () => {
     input.setJustPressed({ up: true });
     system.onUpdate(16);
     input.clear();
+    // Pause resume guard suppresses new input while letting an in-flight hop finish smoothly
+    state.pauseResumeGuardFrames = 1;
+    input.setJustPressed({ left: true });
     system.onUpdate(50);
+    expect(frog.get(FrogComponent).bufferedDirection).toBeNull();
+    input.clear();
     system.onUpdate(50);
     system.onUpdate(50);
     expect(frog.get(FrogComponent).row).toBe(11);
@@ -690,22 +740,150 @@ describe("Hopper's Crossing ECS Systems", () => {
     expect(state.lastDeathReason).toBe("edge");
   });
 
-  it("VfxSystem fades and kills expired floating text actors", () => {
+  it("evaluates crocodile open vs closed jaws, trailing-edge river carry, and 1UP bay feedback", () => {
+    const scene = new Scene();
+    const state = new HoppersMatchState();
+    state.reset();
+    const input = createControllableInput();
+    const audio = new CrossingAudioEngine(() => null);
+    const particles = new CrossingParticleBatch();
+    const onSpawnFloatingText = vi.fn();
+    const rules = new CrossingRulesSystem(scene.world, state, audio, input.reader, particles, {
+      onSpawnFloatingText,
+      onSpawnLadyFrog: vi.fn(),
+      onLevelAdvance: vi.fn(),
+      onGameOver: vi.fn(),
+    });
+    const motion = new LaneMotionSystem(scene.world, state);
+    const frog = createFrogEntity();
+    scene.add(frog);
+
+    // Crocodile closed jaws are rideable; open jaws are deadly on the head
+    const croc = createLaneObjectEntity(500, {
+      category: "croc",
+      row: 1,
+      direction: 1,
+      speedPx: 90,
+      width: 180,
+      height: 36,
+      wrapSpan: 1000,
+      platformKind: "croc",
+    });
+    croc.get(LaneObjectComponent).jawsOpen = false;
+    expect(evaluateRiverSupport(570, 1, [croc])).toEqual({
+      supported: true,
+      carrierVx: 90,
+      hitPredator: false,
+    });
+    croc.get(LaneObjectComponent).jawsOpen = true;
+    expect(evaluateRiverSupport(570, 1, [croc]).hitPredator).toBe(true);
+
+    // Trailing-edge river carry: log advances before rules run without false water death
+    const fastLog = createLaneObjectEntity(600, {
+      category: "log",
+      row: 3,
+      direction: 1,
+      speedPx: 200,
+      width: 140,
+      height: 36,
+      wrapSpan: 1000,
+      platformKind: "log_short",
+    });
+    scene.add(fastLog);
+
+    // Stand near trailing left edge (halfReach = 70 + 10 = 80 -> 600 - 76 = 524)
+    frog.pos.setTo(524, getRowCenterY(3));
+    frog.get(FrogComponent).row = 3;
+    frog.get(FrogComponent).lastCarrierVx = 200;
+    motion.onUpdate(50); // log advances +10px to 610 (frog at 524 is 86px behind center)
+    rules.onUpdate(50);
+    expect(state.lives).toBe(3);
+    expect(frog.pos.x).toBeCloseTo(534, 1);
+    expect(frog.get(FrogComponent).col).toBe(getNearestCol(534));
+
+    // Crossing 10,000 points on a home bay spawns 1UP! floating text
+    state.score = EXTRA_LIFE_SCORE - 20;
+    state.timeRemainingSec = 5;
+    frog.pos.setTo(getHomeBayCenterX(0), getRowCenterY(ROW_HOME_BAYS));
+    frog.get(FrogComponent).row = ROW_HOME_BAYS;
+    rules.onUpdate(16);
+    expect(state.lives).toBe(4);
+    expect(onSpawnFloatingText).toHaveBeenCalledWith(
+      expect.any(Number),
+      expect.any(Number),
+      "1UP!",
+      "#4ade80",
+      22,
+    );
+  });
+
+  it("VfxSystem moves/fades floating text, freezes while paused, and recycles pooled entities", () => {
     const scene = new Scene();
     const state = new HoppersMatchState();
     state.reset();
     const particles = new CrossingParticleBatch();
     const vfxSystem = new VfxSystem(scene.world, state, particles);
 
+    // Non-pooled label fades, rises, freezes on pause, and kills on expiry
     const text = createFloatingTextEntity(640, 200, "+200!", "#fde047", 20, 0.04);
     scene.add(text);
     particles.spawnScoreSparkle(640, 200);
 
+    state.isPaused = true;
+    vfxSystem.onUpdate(20);
+    expect(text.pos.y).toBe(200);
+    expect(text.graphics.opacity).toBe(1);
+
+    state.isPaused = false;
     vfxSystem.onUpdate(20);
     expect(text.isKilled).toBe(false);
+    expect(text.pos.y).toBeLessThan(200);
     expect(text.graphics.opacity).toBeLessThan(1);
 
     vfxSystem.onUpdate(30);
     expect(text.isKilled).toBe(true);
+
+    // Pooled floating text recycles oldest slot cleanly when full and parks on expiry
+    const pools = new HoppersEntityPools(scene);
+    pools.warm();
+    const firstPooled = pools.spawnFloatingText(640, 220, "FIRST", "#f472b6", 18, 0.5);
+    for (let i = 1; i < MAX_FLOATING_TEXTS; i += 1) {
+      pools.spawnFloatingText(640, 220, `MSG-${String(i)}`, "#fde047", 18, 0.5);
+    }
+    const recycled = pools.spawnFloatingText(640, 220, "RECYCLED", "#4ade80", 18, 0.03);
+    expect(recycled).toBe(firstPooled);
+    expect(recycled.text).toBe("RECYCLED");
+    vfxSystem.onUpdate(50);
+    expect(recycled.isKilled).toBe(false);
+    expect(recycled.graphics.isVisible).toBe(false);
+    pools.releaseAllFloatingTexts();
+
+    const lane1 = pools.acquireLaneActor(500, {
+      category: "vehicle",
+      row: 11,
+      direction: -1,
+      speedPx: 100,
+      width: 50,
+      height: 32,
+      wrapSpan: 950,
+      vehicleKind: "compact",
+    });
+    pools.releaseAllLaneActors();
+    expect(lane1.graphics.isVisible).toBe(false);
+    expect(lane1.get(LaneObjectComponent).active).toBe(false);
+
+    const lane2 = pools.acquireLaneActor(550, {
+      category: "log",
+      row: 3,
+      direction: 1,
+      speedPx: 80,
+      width: 180,
+      height: 36,
+      wrapSpan: 1000,
+      platformKind: "log_medium",
+    });
+    expect(lane2).toBe(lane1);
+    expect(lane2.get(LaneObjectComponent).active).toBe(true);
+    expect(lane2.graphics.isVisible).toBe(true);
   });
 });

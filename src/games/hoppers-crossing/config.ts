@@ -29,13 +29,25 @@ export const HOME_BAY_COUNT = HOME_BAY_COLS.length;
 export const BAY_OPENING_HALF_WIDTH = 30;
 
 // Gameplay timing & physics
+export const MAX_FRAME_DT_SEC = 0.05;
 export const HOP_DURATION_SEC = 0.11;
+export const HOP_MIDPOINT_SEC = HOP_DURATION_SEC * 0.5;
 export const DEATH_FREEZE_SEC = 0.85;
 export const LEVEL_CLEAR_FREEZE_SEC = 1.65;
 export const BASE_ROUND_TIME_SEC = 30;
 const MIN_ROUND_TIME_SEC = 22;
 export const LOW_TIME_THRESHOLD_SEC = 8;
 export const CRITICAL_TIME_THRESHOLD_SEC = 5;
+
+// Lane motion, diving turtle & predator timings
+export const TURTLE_DIVE_SURFACE_RATIO = 0.56;
+export const TURTLE_DIVE_WARNING_RATIO = 0.74;
+export const TURTLE_DIVE_SUBMERGED_RATIO = 0.92;
+export const CROC_JAW_CYCLE_SEC = 3.2;
+export const CROC_JAW_OPEN_START_SEC = 1.8;
+export const CROC_JAW_OPEN_END_SEC = 2.75;
+export const WATER_SCROLL_SPEED_PX = 36;
+export const WATER_SCROLL_CYCLE_PX = 240;
 
 export const STARTING_LIVES = 3;
 export const MAX_LIVES = 5;
@@ -53,6 +65,8 @@ export const SCORE_LEVEL_CLEAR = 1_000;
 export const FROG_HITBOX_HALF_W = 14;
 export const RIVER_PLATFORM_GRACE_PX = 10;
 export const BOARD_EDGE_MARGIN_PX = 12;
+export const LADY_FROG_PICKUP_HALF_W = 28;
+export const FLOATING_TEXT_SPEED_Y = -44;
 
 // Bonus timers
 export const FLY_SPAWN_MIN_SEC = 4.5;

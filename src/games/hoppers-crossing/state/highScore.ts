@@ -43,10 +43,15 @@ export function loadHoppersHighScore(): HoppersHighScoreRecord {
 
 export function saveHoppersHighScore(score: number, level: number): HoppersHighScoreRecord {
   const existing = loadHoppersHighScore();
+  const safeScore = Number.isFinite(score) ? Math.max(0, Math.floor(score)) : 0;
+  const safeLevel = Number.isFinite(level) ? Math.max(1, Math.floor(level)) : 1;
   const next: HoppersHighScoreRecord = {
-    bestScore: Math.max(existing.bestScore, Math.max(0, Math.floor(score))),
-    bestLevel: Math.max(existing.bestLevel, Math.max(1, Math.floor(level))),
+    bestScore: Math.max(existing.bestScore, safeScore),
+    bestLevel: Math.max(existing.bestLevel, safeLevel),
   };
+  if (next.bestScore === existing.bestScore && next.bestLevel === existing.bestLevel) {
+    return existing;
+  }
   const storage = getSafeStorage();
   if (storage) {
     try {

@@ -11,6 +11,20 @@ const crocCache = new Map<string, Canvas>();
 const snakeCache = new Map<string, Canvas>();
 let ladyFrogGraphicCache: Canvas | null = null;
 
+/**
+ * Releases cached offscreen Canvas bitmaps when leaving Hopper's Crossing so
+ * Excalibur's texture GC can reclaim GPU memory between games.
+ */
+export function clearCrossingGraphicsCache(): void {
+  frogCache.clear();
+  vehicleCache.clear();
+  logCache.clear();
+  turtleCache.clear();
+  crocCache.clear();
+  snakeCache.clear();
+  ladyFrogGraphicCache = null;
+}
+
 function drawFrogBody(
   ctx: CanvasRenderingContext2D,
   cx: number,
@@ -456,15 +470,17 @@ export function getVehicleGraphic(
 }
 
 export function getLogGraphic(width: number, height: number): Canvas {
-  const key = `${String(Math.round(width))}x${String(Math.round(height))}`;
+  const w = Math.round(width);
+  const h = Math.round(height);
+  const key = `${String(w)}x${String(h)}`;
   const existing = logCache.get(key);
   if (existing) {
     return existing;
   }
 
   const pad = 4;
-  const cw = Math.round(width) + pad * 2;
-  const ch = Math.round(height) + pad * 2;
+  const cw = w + pad * 2;
+  const ch = h + pad * 2;
 
   const graphic = createCrispCanvas({
     width: cw,
@@ -473,8 +489,6 @@ export function getLogGraphic(width: number, height: number): Canvas {
     draw: (ctx: CanvasRenderingContext2D) => {
       const x = pad;
       const y = pad;
-      const w = width;
-      const h = height;
       const r = h / 2;
 
       // Subtle water wake shadow below log
@@ -665,15 +679,17 @@ export function getCrocodileGraphic(
   direction: -1 | 1,
   jawsOpen: boolean,
 ): Canvas {
-  const key = `${String(Math.round(width))}x${String(Math.round(height))}:${String(direction)}:${jawsOpen ? "open" : "closed"}`;
+  const w = Math.round(width);
+  const h = Math.round(height);
+  const key = `${String(w)}x${String(h)}:${String(direction)}:${jawsOpen ? "open" : "closed"}`;
   const existing = crocCache.get(key);
   if (existing) {
     return existing;
   }
 
   const pad = 6;
-  const cw = Math.round(width) + pad * 2;
-  const ch = Math.round(height) + pad * 2;
+  const cw = w + pad * 2;
+  const ch = h + pad * 2;
 
   const graphic = createCrispCanvas({
     width: cw,
@@ -686,8 +702,8 @@ export function getCrocodileGraphic(
         ctx.scale(-1, 1);
       }
 
-      const hw = width / 2;
-      const hh = height / 2;
+      const hw = w / 2;
+      const hh = h / 2;
 
       // Water shadow
       ctx.fillStyle = "rgba(4, 24, 46, 0.38)";

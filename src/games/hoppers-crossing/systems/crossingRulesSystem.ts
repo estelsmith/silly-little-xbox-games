@@ -14,26 +14,28 @@ import {
   FLY_SPAWN_MIN_SEC,
   FROG_HITBOX_HALF_W,
   HOME_BAY_COUNT,
+  HOP_MIDPOINT_SEC,
+  LADY_FROG_PICKUP_HALF_W,
   LADY_FROG_RESPAWN_SEC,
   LEVEL_CLEAR_FREEZE_SEC,
+  MAX_FRAME_DT_SEC,
   RIVER_PLATFORM_GRACE_PX,
   ROW_HOME_BAYS,
-  ROW_START,
   SCORE_BONUS_FLY,
   SCORE_HOME_BAY,
   SCORE_LADY_FROG,
   SCORE_LEVEL_CLEAR,
   SCORE_TIME_PER_SEC,
-  START_COL,
   getBiomeTheme,
-  getColCenterX,
   getHomeBayCenterX,
+  getNearestCol,
   getRowCenterY,
   hasRiverPredators,
   isHighwayRow,
   isRiverRow,
   type DeathReason,
 } from "../config.ts";
+import { resetFrogEntityToStart, syncFrogGraphic } from "../entities/frogEntity.ts";
 import type { CrossingParticleBatch } from "../entities/particleBatchEntity.ts";
 import type { HoppersMatchState } from "../state/matchState.ts";
 
@@ -82,23 +84,30 @@ export interface RiverEvaluationResult {
   readonly hitPredator: boolean;
 }
 
-export function evaluateRiverSupport(
+interface MutableRiverEvaluation {
+  supported: boolean;
+  carrierVx: number;
+  hitPredator: boolean;
+}
+
+function evaluateRiverSupportInto(
   frogX: number,
   frogRow: number,
   laneActors: readonly Actor[],
-): RiverEvaluationResult {
-  let supported = false;
-  let carrierVx = 0;
-  let hitPredator = false;
+  out: MutableRiverEvaluation,
+): void {
+  out.supported = false;
+  out.carrierVx = 0;
+  out.hitPredator = false;
 
   for (const actor of laneActors) {
     if (actor.isKilled || !actor.has(LaneObjectComponent)) continue;
     const comp = actor.get(LaneObjectComponent);
-    if (comp.row !== frogRow) continue;
+    if (!comp.active || comp.row !== frogRow) continue;
 
     if (comp.category === "snake") {
       if (Math.abs(frogX - actor.pos.x) <= comp.width * 0.45 + FROG_HITBOX_HALF_W * 0.7) {
-        hitPredator = true;
+        out.hitPredator = true;
       }
       continue;
     }
@@ -111,17 +120,26 @@ export function evaluateRiverSupport(
     if (Math.abs(frogX - actor.pos.x) <= halfReach) {
       if (
         comp.category === "croc" &&
+        comp.jawsOpen &&
         isPointOnCrocDangerHead(frogX, actor.pos.x, comp.width, comp.direction)
       ) {
-        hitPredator = true;
+        out.hitPredator = true;
       } else {
-        supported = true;
-        carrierVx = comp.velocityX;
+        out.supported = true;
+        out.carrierVx = comp.velocityX;
       }
     }
   }
+}
 
-  return { supported, carrierVx, hitPredator };
+export function evaluateRiverSupport(
+  frogX: number,
+  frogRow: number,
+  laneActors: readonly Actor[],
+): RiverEvaluationResult {
+  const result: MutableRiverEvaluation = { supported: false, carrierVx: 0, hitPredator: false };
+  evaluateRiverSupportInto(frogX, frogRow, laneActors, result);
+  return result;
 }
 
 export function checkVehicleCollision(
@@ -132,7 +150,7 @@ export function checkVehicleCollision(
   for (const actor of laneActors) {
     if (actor.isKilled || !actor.has(LaneObjectComponent)) continue;
     const comp = actor.get(LaneObjectComponent);
-    if (comp.category !== "vehicle" || comp.row !== frogRow) continue;
+    if (!comp.active || comp.category !== "vehicle" || comp.row !== frogRow) continue;
 
     // Slight forgiveness inset on vehicle bumpers so tight lane squeezes feel great
     const hitHalfW = comp.width * 0.5 - 4 + FROG_HITBOX_HALF_W;
@@ -147,6 +165,12 @@ export class CrossingRulesSystem extends System {
   override readonly systemType = SystemType.Update;
   private readonly frogQuery: Query<typeof FrogComponent>;
   private readonly laneQuery: Query<typeof LaneObjectComponent>;
+  private readonly liveLaneActors: Actor[] = [];
+  private readonly riverEval: MutableRiverEvaluation = {
+    supported: false,
+    carrierVx: 0,
+    hitPredator: false,
+  };
 
   constructor(
     world: World,
@@ -166,7 +190,7 @@ export class CrossingRulesSystem extends System {
       return;
     }
 
-    const dtSec = Math.min(elapsedMs / 1000, 0.05);
+    const dtSec = Math.min(elapsedMs / 1000, MAX_FRAME_DT_SEC);
     this.state.tickTimers(dtSec);
 
     const frogActor = this.frogQuery.entities[0];
@@ -185,7 +209,7 @@ export class CrossingRulesSystem extends System {
         }
         this.state.resetBays();
         this.state.resetAttemptTimer();
-        this.resetFrogPosition(frogActor, frog);
+        resetFrogEntityToStart(frogActor, frog);
         this.callbacks.onLevelAdvance();
         const theme = getBiomeTheme(this.state.level);
         this.state.showBanner(
@@ -206,8 +230,7 @@ export class CrossingRulesSystem extends System {
           return;
         }
         this.state.resetAttemptTimer();
-        this.resetFrogPosition(frogActor, frog);
-        frogActor.graphics.isVisible = true;
+        resetFrogEntityToStart(frogActor, frog);
       }
       return;
     }
@@ -234,45 +257,68 @@ export class CrossingRulesSystem extends System {
     // 4. Update transient Home Bay bonus events (Fly & Level 2+ Bay Crocodile)
     this.updateBayBonusEvents(dtSec);
 
+    // Populate reusable scratch array of live, active lane actors (zero per-frame allocation)
+    this.liveLaneActors.length = 0;
+    for (const entity of this.laneQuery.entities) {
+      if (entity instanceof Actor && !entity.isKilled && entity.get(LaneObjectComponent).active) {
+        this.liveLaneActors.push(entity);
+      }
+    }
+
     // 5. Update optional Lady Frog respawn & pickup
-    const laneActors = this.laneQuery.entities.filter(
-      (entity): entity is Actor => entity instanceof Actor && !entity.isKilled,
-    );
-    this.updateLadyFrogBonus(dtSec, frogActor, frog, laneActors);
+    this.updateLadyFrogBonus(dtSec, frogActor, frog, this.liveLaneActors);
 
     // 6. Resolve Goal Zone (Home Bays) when the frog lands on row 0
     if (frog.row === ROW_HOME_BAYS && !frog.isHopping) {
+      frog.lastCarrierVx = 0;
       this.resolveHomeBayLanding(frogActor, frog);
       return;
     }
 
     // 7. Highway traffic collision check (evaluates on active highway rows)
-    const effectiveRow = frog.isHopping && frog.hopElapsedSec > 0.05 ? frog.hopTargetRow : frog.row;
+    const effectiveRow =
+      frog.isHopping && frog.hopElapsedSec > HOP_MIDPOINT_SEC ? frog.hopTargetRow : frog.row;
     if (isHighwayRow(effectiveRow)) {
-      if (checkVehicleCollision(frogActor.pos.x, effectiveRow, laneActors)) {
+      frog.lastCarrierVx = 0;
+      if (checkVehicleCollision(frogActor.pos.x, effectiveRow, this.liveLaneActors)) {
         if (!this.state.isGodMode) {
           this.triggerFrogDeath(frogActor, frog, "vehicle");
           return;
         }
       }
+      return;
     }
 
     // 8. River platform riding, water splash, predator hazards & screen edge carry-off
     if (isRiverRow(frog.row) && !frog.isHopping) {
-      const river = evaluateRiverSupport(frogActor.pos.x, frog.row, laneActors);
-      if (river.hitPredator) {
+      evaluateRiverSupportInto(frogActor.pos.x, frog.row, this.liveLaneActors, this.riverEval);
+      // Guard against trailing-edge false drowning when LaneMotionSystem advanced the host log first
+      if (!this.riverEval.supported && !this.riverEval.hitPredator && frog.lastCarrierVx !== 0) {
+        evaluateRiverSupportInto(
+          frogActor.pos.x + frog.lastCarrierVx * dtSec,
+          frog.row,
+          this.liveLaneActors,
+          this.riverEval,
+        );
+      }
+
+      if (this.riverEval.hitPredator) {
+        frog.lastCarrierVx = 0;
         if (!this.state.isGodMode) {
           this.triggerFrogDeath(frogActor, frog, "predator");
           return;
         }
       }
-      if (!river.supported) {
+      if (!this.riverEval.supported) {
+        frog.lastCarrierVx = 0;
         if (!this.state.isGodMode) {
           this.triggerFrogDeath(frogActor, frog, "water");
           return;
         }
       } else {
-        frogActor.pos.x += river.carrierVx * dtSec;
+        frog.lastCarrierVx = this.riverEval.carrierVx;
+        frogActor.pos.x += this.riverEval.carrierVx * dtSec;
+        frog.col = getNearestCol(frogActor.pos.x);
         if (
           frogActor.pos.x < BOARD_LEFT_X + BOARD_EDGE_MARGIN_PX ||
           frogActor.pos.x > BOARD_RIGHT_X - BOARD_EDGE_MARGIN_PX
@@ -282,12 +328,15 @@ export class CrossingRulesSystem extends System {
               BOARD_LEFT_X + BOARD_EDGE_MARGIN_PX,
               Math.min(BOARD_RIGHT_X - BOARD_EDGE_MARGIN_PX, frogActor.pos.x),
             );
+            frog.col = getNearestCol(frogActor.pos.x);
           } else {
             this.triggerFrogDeath(frogActor, frog, "edge");
             return;
           }
         }
       }
+    } else if (!isRiverRow(frog.row)) {
+      frog.lastCarrierVx = 0;
     }
   }
 
@@ -324,24 +373,23 @@ export class CrossingRulesSystem extends System {
     laneActors: readonly Actor[],
   ): void {
     let activeLadyActor: Actor | null = null;
+    let activeLadyComp: LaneObjectComponent | null = null;
     for (const actor of laneActors) {
       const comp = actor.get(LaneObjectComponent);
       if (comp.category === "lady_frog" && !comp.collected) {
         activeLadyActor = actor;
+        activeLadyComp = comp;
         break;
       }
     }
 
-    if (activeLadyActor) {
-      if (
-        !this.state.carryingLadyFrog &&
-        frog.row === activeLadyActor.get(LaneObjectComponent).row
-      ) {
-        if (Math.abs(frogActor.pos.x - activeLadyActor.pos.x) <= 28) {
-          activeLadyActor.get(LaneObjectComponent).collected = true;
+    if (activeLadyActor && activeLadyComp) {
+      if (!this.state.carryingLadyFrog && !frog.isHopping && frog.row === activeLadyComp.row) {
+        if (Math.abs(frogActor.pos.x - activeLadyActor.pos.x) <= LADY_FROG_PICKUP_HALF_W) {
+          activeLadyComp.collected = true;
           activeLadyActor.graphics.isVisible = false;
           this.state.carryingLadyFrog = true;
-          frog.carryingLadyFrog = true;
+          syncFrogGraphic(frogActor, frog, true);
           this.audio.playBonusPickup();
           this.particles.spawnScoreSparkle(frogActor.pos.x, frogActor.pos.y, "#f472b6");
           this.state.showBanner("ESCORTING LADY FROG! (+200)", "#f472b6", 2.2);
@@ -370,7 +418,7 @@ export class CrossingRulesSystem extends System {
     const bayIdx = findMatchingHomeBay(frogActor.pos.x);
     if (bayIdx < 0) {
       if (this.state.isGodMode) {
-        this.resetFrogPosition(frogActor, frog);
+        resetFrogEntityToStart(frogActor, frog);
         return;
       }
       this.triggerFrogDeath(frogActor, frog, "bay_wall");
@@ -380,7 +428,7 @@ export class CrossingRulesSystem extends System {
     const bayState = this.state.bays[bayIdx];
     if (bayState === "filled" || bayState === "croc") {
       if (this.state.isGodMode) {
-        this.resetFrogPosition(frogActor, frog);
+        resetFrogEntityToStart(frogActor, frog);
         return;
       }
       this.triggerFrogDeath(frogActor, frog, bayState === "croc" ? "predator" : "bay_wall");
@@ -428,30 +476,31 @@ export class CrossingRulesSystem extends System {
 
     if (this.state.baysFilledThisLevel >= HOME_BAY_COUNT) {
       const extraFromClear = this.state.addScore(SCORE_LEVEL_CLEAR);
-      if (gotExtraLife || extraFromClear) {
+      const earnedExtraLife = gotExtraLife || extraFromClear;
+      if (earnedExtraLife) {
         this.audio.playExtraLife();
+        this.callbacks.onSpawnFloatingText(bayX, bayY + 52, "1UP!", "#4ade80", 22);
       } else {
         this.audio.playLevelClear();
       }
       this.state.levelClearTimerSec = LEVEL_CLEAR_FREEZE_SEC;
       this.state.carryingLadyFrog = false;
-      frog.carryingLadyFrog = false;
       frogActor.graphics.isVisible = false;
       this.particles.spawnScoreSparkle(bayX, bayY, "#fde047");
-      this.state.showBanner(
-        `LEVEL ${String(this.state.level)} CLEAR! +${String(SCORE_LEVEL_CLEAR)}`,
-        "#fde047",
-        LEVEL_CLEAR_FREEZE_SEC,
-      );
+      const clearBanner = earnedExtraLife
+        ? `LEVEL ${String(this.state.level)} CLEAR! +${String(SCORE_LEVEL_CLEAR)} · 1UP!`
+        : `LEVEL ${String(this.state.level)} CLEAR! +${String(SCORE_LEVEL_CLEAR)}`;
+      this.state.showBanner(clearBanner, "#fde047", LEVEL_CLEAR_FREEZE_SEC);
       this.input.rumble?.({ durationMs: 260, weakMagnitude: 0.5, strongMagnitude: 0.35 });
     } else {
       if (gotExtraLife) {
         this.audio.playExtraLife();
+        this.callbacks.onSpawnFloatingText(bayX, bayY + 52, "1UP!", "#4ade80", 22);
       } else {
         this.audio.playBayScored();
       }
       this.state.resetAttemptTimer();
-      this.resetFrogPosition(frogActor, frog);
+      resetFrogEntityToStart(frogActor, frog);
       this.input.rumble?.({ durationMs: 110, weakMagnitude: 0.3, strongMagnitude: 0.15 });
     }
   }
@@ -461,9 +510,11 @@ export class CrossingRulesSystem extends System {
     this.state.lastDeathReason = reason;
     this.state.deathTimerSec = DEATH_FREEZE_SEC;
     this.state.carryingLadyFrog = false;
-    frog.carryingLadyFrog = false;
     frog.isHopping = false;
+    frog.hopElapsedSec = 0;
     frog.bufferedDirection = null;
+    frog.lastCarrierVx = 0;
+    frogActor.scale.setTo(1, 1);
     frogActor.graphics.isVisible = false;
 
     const x = frogActor.pos.x;
@@ -502,15 +553,5 @@ export class CrossingRulesSystem extends System {
 
     this.state.triggerScreenShake(7, 0.25);
     this.input.rumble?.({ durationMs: 220, weakMagnitude: 0.65, strongMagnitude: 0.5 });
-  }
-
-  private resetFrogPosition(actor: Actor, frog: FrogComponent): void {
-    const startX = getColCenterX(START_COL);
-    const startY = getRowCenterY(ROW_START);
-    actor.pos.setTo(startX, startY);
-    actor.scale.setTo(1, 1);
-    actor.rotation = 0;
-    actor.graphics.isVisible = true;
-    frog.resetToStart(startX, startY);
   }
 }

@@ -2,6 +2,7 @@ import {
   Actor,
   BaseAlign,
   Canvas,
+  CollisionType,
   Color,
   Label,
   Rectangle,
@@ -9,27 +10,28 @@ import {
   vec,
   type Scene,
 } from "excalibur";
-import {
-  createCrispCanvas,
-  createUiButton,
-  createUiLabel,
-  traceRoundedRect,
-  UI_FONT_FAMILY,
-  type UiButtonHandle,
-} from "../../../shared/ui.ts";
-import { drawInlineHintLine, type InlineHintToken } from "../../../shared/xboxIcons.ts";
+import { createUiButton, createUiLabel, type UiButtonHandle } from "../../../shared/ui.ts";
 import {
   CRITICAL_TIME_THRESHOLD_SEC,
   CROSSING_HEIGHT,
   CROSSING_WIDTH,
   HOME_BAY_COUNT,
   LOW_TIME_THRESHOLD_SEC,
-  MAX_LIVES,
   getBiomeTheme,
 } from "../config.ts";
 import type { HoppersMatchState } from "../state/matchState.ts";
+import {
+  HUD_SIDE_PANEL_W,
+  PAUSE_CARD_H,
+  PAUSE_CARD_W,
+  createHomeBaysCanvas,
+  createLivesCanvas,
+  createPauseControlsCanvas,
+  createPauseTipsCanvas,
+  createQuickControlsCanvas,
+  createScoringGuideCanvas,
+} from "./hudArt.ts";
 
-const SIDE_PANEL_W = 232;
 const LEFT_PANEL_X = 132;
 const RIGHT_PANEL_X = CROSSING_WIDTH - 132;
 
@@ -55,52 +57,6 @@ const COLOR_BTN_SECONDARY = Color.fromHex("#334155");
 const COLOR_BTN_SECONDARY_FOCUSED = Color.fromHex("#475569");
 const COLOR_BTN_SECONDARY_STROKE = Color.fromHex("#94a3b8");
 
-const PAUSE_GUIDE_BG_HEX = "rgba(15, 23, 42, 0.94)";
-const PAUSE_GUIDE_BORDER_HEX = "#475569";
-const PAUSE_GUIDE_BODY_HEX = "#cbd5e1";
-
-const PAUSE_CONTROL_ROWS: readonly {
-  readonly action: string;
-  readonly tokens: readonly InlineHintToken[];
-}[] = [
-  { action: "Hop (4 Directions)", tokens: [{ glyph: "DPAD" }, " / ", { glyph: "LS" }] },
-  { action: "Pause / Resume", tokens: [{ glyph: "MENU" }] },
-  { action: "Menu Select", tokens: [{ glyph: "A" }] },
-  { action: "Menu Back", tokens: [{ glyph: "B" }] },
-];
-
-const PAUSE_GUIDE_TIPS: readonly {
-  readonly title: string;
-  readonly colorHex: string;
-  readonly line1: readonly InlineHintToken[];
-  readonly line2: readonly InlineHintToken[];
-}[] = [
-  {
-    title: "BUSY HIGHWAY & SAFE MEDIAN",
-    colorHex: "#fde047",
-    line1: ["Hop across 5 lanes of cars, trucks, and race cars."],
-    line2: ["Rest safely on the center median before the river."],
-  },
-  {
-    title: "LOGS, TURTLES & PREDATORS",
-    colorHex: "#38bdf8",
-    line1: ["Ride logs & turtles—watch for flashing turtles diving!"],
-    line2: ["On Level 2+, dodge snakes on logs & crocodile jaws."],
-  },
-  {
-    title: "FIVE HOME BAYS & TIMER",
-    colorHex: "#4ade80",
-    line1: ["Fill all 5 lily-pad bays to clear the level (+1,000)."],
-    line2: ["Beat the countdown clock—unused seconds add points!"],
-  },
-  {
-    title: "BONUS FLIES & LADY FROG",
-    colorHex: "#f472b6",
-    line1: ["Grab shimmering bay flies (+200) before they vanish."],
-    line2: ["Pick up the pink Lady Frog on logs & escort her home!"],
-  },
-];
-
 export interface HoppersHudCallbacks {
   readonly onResume: () => void;
   readonly onRestart: () => void;
@@ -120,6 +76,7 @@ export class HoppersHud {
   private readonly escortLabel: Label;
 
   private readonly timeValueLabel: Label;
+  private readonly timeFillActor: Actor;
   private readonly timeFillRect: Rectangle;
 
   private readonly bannerBgActor: Actor;
@@ -127,7 +84,10 @@ export class HoppersHud {
   private readonly bannerLabel: Label;
 
   private readonly overlayBackdrop: Actor;
+  private readonly pauseControlsCard: Actor;
+  private readonly pauseTipsCard: Actor;
   private readonly pauseActors: Actor[] = [];
+  private pauseGuideBuilt = false;
   private readonly pauseResumeBtn: UiButtonHandle;
   private readonly pauseLauncherBtn: UiButtonHandle;
 
@@ -165,7 +125,7 @@ export class HoppersHud {
     private readonly callbacks: HoppersHudCallbacks,
   ) {
     // --- Left Sidebar: Title / Level Card ---
-    this.addPanel(scene, LEFT_PANEL_X, 92, SIDE_PANEL_W, 136);
+    this.addPanel(scene, LEFT_PANEL_X, 92, HUD_SIDE_PANEL_W, 136);
     scene.add(
       createUiLabel({
         text: "HOPPER'S",
@@ -215,7 +175,7 @@ export class HoppersHud {
     scene.add(this.biomeLabel);
 
     // --- Left Sidebar: Score & Best Card ---
-    this.addPanel(scene, LEFT_PANEL_X, 266, SIDE_PANEL_W, 172);
+    this.addPanel(scene, LEFT_PANEL_X, 266, HUD_SIDE_PANEL_W, 172);
     scene.add(
       createUiLabel({
         text: "SCORE",
@@ -264,39 +224,17 @@ export class HoppersHud {
     });
     scene.add(this.baysCountLabel);
 
-    this.baysGraphic = createCrispCanvas({
-      width: 190,
-      height: 28,
-      cache: true,
-      draw: (ctx: CanvasRenderingContext2D) => {
-        const spacing = 36;
-        const startX = 23;
-        for (let i = 0; i < HOME_BAY_COUNT; i += 1) {
-          const cx = startX + i * spacing;
-          const filled = i < this.renderedBaysFilled;
-          ctx.beginPath();
-          ctx.arc(cx, 14, 10, 0, Math.PI * 2);
-          ctx.fillStyle = filled ? "#22c55e" : "#1e293b";
-          ctx.fill();
-          ctx.lineWidth = 2;
-          ctx.strokeStyle = filled ? "#86efac" : "#475569";
-          ctx.stroke();
-          if (filled) {
-            ctx.beginPath();
-            ctx.arc(cx - 3, 12, 2, 0, Math.PI * 2);
-            ctx.arc(cx + 3, 12, 2, 0, Math.PI * 2);
-            ctx.fillStyle = "#fef08a";
-            ctx.fill();
-          }
-        }
-      },
+    this.baysGraphic = createHomeBaysCanvas(() => this.renderedBaysFilled);
+    const baysActor = new Actor({
+      pos: vec(LEFT_PANEL_X, 328),
+      z: 51,
+      collisionType: CollisionType.PreventCollision,
     });
-    const baysActor = new Actor({ pos: vec(LEFT_PANEL_X, 328), z: 51 });
     baysActor.graphics.use(this.baysGraphic);
     scene.add(baysActor);
 
     // --- Left Sidebar: Lives & Escort Status Card ---
-    this.addPanel(scene, LEFT_PANEL_X, 518, SIDE_PANEL_W, 290);
+    this.addPanel(scene, LEFT_PANEL_X, 518, HUD_SIDE_PANEL_W, 290);
     scene.add(
       createUiLabel({
         text: "FROGS REMAINING",
@@ -310,41 +248,12 @@ export class HoppersHud {
       }),
     );
 
-    this.livesGraphic = createCrispCanvas({
-      width: 200,
-      height: 40,
-      cache: true,
-      draw: (ctx: CanvasRenderingContext2D) => {
-        const count = Math.max(0, Math.min(MAX_LIVES, this.renderedLives));
-        const spacing = 36;
-        const totalW = (MAX_LIVES - 1) * spacing;
-        const startX = 100 - totalW / 2;
-        for (let i = 0; i < MAX_LIVES; i += 1) {
-          const cx = startX + i * spacing;
-          const active = i < count;
-          ctx.beginPath();
-          ctx.ellipse(cx, 22, 11, 10, 0, 0, Math.PI * 2);
-          ctx.fillStyle = active ? "#22c55e" : "#1e293b";
-          ctx.fill();
-          ctx.lineWidth = 1.6;
-          ctx.strokeStyle = active ? "#86efac" : "#334155";
-          ctx.stroke();
-          if (active) {
-            ctx.fillStyle = "#fef08a";
-            ctx.beginPath();
-            ctx.arc(cx - 5, 14, 3, 0, Math.PI * 2);
-            ctx.arc(cx + 5, 14, 3, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.fillStyle = "#090d16";
-            ctx.beginPath();
-            ctx.arc(cx - 5, 14, 1.3, 0, Math.PI * 2);
-            ctx.arc(cx + 5, 14, 1.3, 0, Math.PI * 2);
-            ctx.fill();
-          }
-        }
-      },
+    this.livesGraphic = createLivesCanvas(() => this.renderedLives);
+    const livesActor = new Actor({
+      pos: vec(LEFT_PANEL_X, 456),
+      z: 51,
+      collisionType: CollisionType.PreventCollision,
     });
-    const livesActor = new Actor({ pos: vec(LEFT_PANEL_X, 456), z: 51 });
     livesActor.graphics.use(this.livesGraphic);
     scene.add(livesActor);
 
@@ -386,7 +295,7 @@ export class HoppersHud {
     );
 
     // --- Right Sidebar: Countdown Timer Card ---
-    this.addPanel(scene, RIGHT_PANEL_X, 108, SIDE_PANEL_W, 168);
+    this.addPanel(scene, RIGHT_PANEL_X, 108, HUD_SIDE_PANEL_W, 168);
     scene.add(
       createUiLabel({
         text: "COUNTDOWN TIME",
@@ -411,7 +320,11 @@ export class HoppersHud {
     });
     scene.add(this.timeValueLabel);
 
-    const timeBg = new Actor({ pos: vec(RIGHT_PANEL_X, 146), z: 51 });
+    const timeBg = new Actor({
+      pos: vec(RIGHT_PANEL_X, 146),
+      z: 51,
+      collisionType: CollisionType.PreventCollision,
+    });
     timeBg.graphics.use(
       new Rectangle({ width: TIME_BAR_W, height: TIME_BAR_H, color: COLOR_BAR_BG }),
     );
@@ -422,114 +335,39 @@ export class HoppersHud {
       height: TIME_BAR_H,
       color: COLOR_TIME_HIGH,
     });
-    const timeFillActor = new Actor({
+    this.timeFillActor = new Actor({
       pos: vec(RIGHT_PANEL_X - TIME_BAR_W / 2, 146),
       anchor: vec(0, 0.5),
       z: 52,
+      collisionType: CollisionType.PreventCollision,
     });
-    timeFillActor.graphics.use(this.timeFillRect);
-    scene.add(timeFillActor);
+    this.timeFillActor.graphics.use(this.timeFillRect);
+    scene.add(this.timeFillActor);
 
     // --- Right Sidebar: Classic Scoring Guide Card ---
-    const scoringCard = new Actor({ pos: vec(RIGHT_PANEL_X, 344), z: 50 });
-    scoringCard.graphics.use(
-      createCrispCanvas({
-        width: SIDE_PANEL_W,
-        height: 264,
-        cache: true,
-        draw: (ctx: CanvasRenderingContext2D) => {
-          traceRoundedRect(ctx, 1, 1, SIDE_PANEL_W - 2, 262, 6);
-          ctx.fillStyle = "rgba(13, 21, 38, 0.94)";
-          ctx.fill();
-          ctx.lineWidth = 2;
-          ctx.strokeStyle = "#334155";
-          ctx.stroke();
-
-          ctx.font = `700 14px ${UI_FONT_FAMILY}`;
-          ctx.fillStyle = "#94a3b8";
-          ctx.textAlign = "center";
-          ctx.textBaseline = "middle";
-          ctx.fillText("SCORING GUIDE", SIDE_PANEL_W / 2, 26);
-
-          const rows: readonly { label: string; pts: string; color: string }[] = [
-            { label: "Forward Step", pts: "+10", color: "#cbd5e1" },
-            { label: "Home Bay", pts: "+50", color: "#4ade80" },
-            { label: "Time Bonus", pts: "+10/s", color: "#38bdf8" },
-            { label: "Bonus Fly", pts: "+200", color: "#fde047" },
-            { label: "Lady Frog", pts: "+200", color: "#f472b6" },
-            { label: "Level Clear", pts: "+1000", color: "#fb923c" },
-          ];
-          for (let i = 0; i < rows.length; i += 1) {
-            const row = rows[i];
-            if (!row) continue;
-            const y = 62 + i * 33;
-            ctx.font = `600 14px ${UI_FONT_FAMILY}`;
-            ctx.fillStyle = "#cbd5e1";
-            ctx.textAlign = "left";
-            ctx.fillText(row.label, 18, y);
-
-            ctx.font = `700 14px ${UI_FONT_FAMILY}`;
-            ctx.fillStyle = row.color;
-            ctx.textAlign = "right";
-            ctx.fillText(row.pts, SIDE_PANEL_W - 18, y);
-          }
-        },
-      }),
-    );
+    const scoringCard = new Actor({
+      pos: vec(RIGHT_PANEL_X, 344),
+      z: 50,
+      collisionType: CollisionType.PreventCollision,
+    });
+    scoringCard.graphics.use(createScoringGuideCanvas());
     scene.add(scoringCard);
 
     // --- Right Sidebar: Compact Controls Hint Card ---
-    const quickControlsCard = new Actor({ pos: vec(RIGHT_PANEL_X, 580), z: 50 });
-    quickControlsCard.graphics.use(
-      createCrispCanvas({
-        width: SIDE_PANEL_W,
-        height: 168,
-        cache: true,
-        draw: (ctx: CanvasRenderingContext2D) => {
-          traceRoundedRect(ctx, 1, 1, SIDE_PANEL_W - 2, 166, 6);
-          ctx.fillStyle = "rgba(13, 21, 38, 0.94)";
-          ctx.fill();
-          ctx.lineWidth = 2;
-          ctx.strokeStyle = "#334155";
-          ctx.stroke();
-
-          ctx.font = `700 14px ${UI_FONT_FAMILY}`;
-          ctx.fillStyle = "#94a3b8";
-          ctx.textAlign = "center";
-          ctx.textBaseline = "middle";
-          ctx.fillText("CONTROLS", SIDE_PANEL_W / 2, 26);
-
-          drawInlineHintLine(
-            ctx,
-            [{ glyph: "DPAD" }, " / ", { glyph: "LS" }, "  Hop"],
-            SIDE_PANEL_W / 2,
-            68,
-            {
-              fontSize: 15,
-              bold: true,
-              color: "#e2e8f0",
-              align: "center",
-              glyphHeight: 22,
-            },
-          );
-          drawInlineHintLine(ctx, [{ glyph: "MENU" }, "  Pause & Guide"], SIDE_PANEL_W / 2, 108, {
-            fontSize: 14,
-            bold: true,
-            color: "#cbd5e1",
-            align: "center",
-            glyphHeight: 20,
-          });
-          ctx.font = `500 12.5px ${UI_FONT_FAMILY}`;
-          ctx.fillStyle = "#94a3b8";
-          ctx.textAlign = "center";
-          ctx.fillText("PC: WASD / Arrows · Esc", SIDE_PANEL_W / 2, 144);
-        },
-      }),
-    );
+    const quickControlsCard = new Actor({
+      pos: vec(RIGHT_PANEL_X, 580),
+      z: 50,
+      collisionType: CollisionType.PreventCollision,
+    });
+    quickControlsCard.graphics.use(createQuickControlsCanvas());
     scene.add(quickControlsCard);
 
     // --- Center Status Banner (sits cleanly over the top highway border without blocking river/bays) ---
-    this.bannerBgActor = new Actor({ pos: vec(CROSSING_WIDTH / 2, 414), z: 53 });
+    this.bannerBgActor = new Actor({
+      pos: vec(CROSSING_WIDTH / 2, 414),
+      z: 53,
+      collisionType: CollisionType.PreventCollision,
+    });
     this.bannerBgRect = new Rectangle({
       width: 400,
       height: 38,
@@ -555,6 +393,7 @@ export class HoppersHud {
     this.overlayBackdrop = new Actor({
       pos: vec(CROSSING_WIDTH / 2, CROSSING_HEIGHT / 2),
       z: 60,
+      collisionType: CollisionType.PreventCollision,
     });
     this.overlayBackdrop.graphics.use(
       new Rectangle({
@@ -565,132 +404,29 @@ export class HoppersHud {
     );
     scene.add(this.overlayBackdrop);
 
-    // --- Pause Overlay (Dual-panel Xbox + How To Play matching Highway Interceptor & Riff & Reload) ---
-    const cardWidth = 516;
-    const cardHeight = 388;
+    // --- Pause Overlay (Dual-panel Xbox + How To Play, canvases rasterized lazily on first pause) ---
     const cardY = 304;
-    const drawCardFrame = (ctx: CanvasRenderingContext2D): void => {
-      traceRoundedRect(ctx, 1.5, 1.5, cardWidth - 3, cardHeight - 3, 10);
-      ctx.fillStyle = PAUSE_GUIDE_BG_HEX;
-      ctx.fill();
-      ctx.lineWidth = 2.5;
-      ctx.strokeStyle = PAUSE_GUIDE_BORDER_HEX;
-      ctx.stroke();
-    };
-
-    const controlsCard = new Actor({
+    this.pauseControlsCard = new Actor({
       name: "pause-controls-card",
       pos: vec(356, cardY),
-      width: cardWidth,
-      height: cardHeight,
+      width: PAUSE_CARD_W,
+      height: PAUSE_CARD_H,
       z: 62,
+      collisionType: CollisionType.PreventCollision,
     });
-    controlsCard.graphics.use(
-      createCrispCanvas({
-        width: cardWidth,
-        height: cardHeight,
-        cache: true,
-        draw: (ctx: CanvasRenderingContext2D) => {
-          drawCardFrame(ctx);
+    scene.add(this.pauseControlsCard);
+    this.pauseActors.push(this.pauseControlsCard);
 
-          ctx.font = `700 20px ${UI_FONT_FAMILY}`;
-          ctx.fillStyle = "#fde047";
-          ctx.textAlign = "center";
-          ctx.textBaseline = "middle";
-          ctx.fillText("CONTROLS", cardWidth / 2, 30);
-
-          for (let i = 0; i < PAUSE_CONTROL_ROWS.length; i += 1) {
-            const row = PAUSE_CONTROL_ROWS[i];
-            if (!row) continue;
-            const rowY = 112 + i * 64;
-
-            ctx.font = `700 16px ${UI_FONT_FAMILY}`;
-            ctx.fillStyle = PAUSE_GUIDE_BODY_HEX;
-            ctx.textAlign = "left";
-            ctx.textBaseline = "middle";
-            ctx.fillText(row.action, 28, rowY);
-            const actionWidth = ctx.measureText(row.action).width;
-
-            const iconsWidth = drawInlineHintLine(ctx, row.tokens, cardWidth - 28, rowY, {
-              fontSize: 15,
-              bold: true,
-              color: "#94a3b8",
-              align: "right",
-              glyphHeight: 23,
-            });
-
-            const dotGrid = 8;
-            const dotStartX = Math.ceil((28 + actionWidth + 14) / dotGrid) * dotGrid;
-            const dotEndX = Math.floor((cardWidth - 28 - iconsWidth - 14) / dotGrid) * dotGrid;
-            if (dotEndX > dotStartX) {
-              ctx.save();
-              ctx.strokeStyle = "rgba(148, 163, 184, 0.24)";
-              ctx.lineWidth = 1.6;
-              ctx.lineCap = "round";
-              ctx.setLineDash([1, 7]);
-              ctx.beginPath();
-              ctx.moveTo(dotStartX, rowY + 1);
-              ctx.lineTo(dotEndX, rowY + 1);
-              ctx.stroke();
-              ctx.restore();
-            }
-          }
-        },
-      }),
-    );
-    scene.add(controlsCard);
-    this.pauseActors.push(controlsCard);
-
-    const tipsCard = new Actor({
+    this.pauseTipsCard = new Actor({
       name: "pause-tips-card",
       pos: vec(924, cardY),
-      width: cardWidth,
-      height: cardHeight,
+      width: PAUSE_CARD_W,
+      height: PAUSE_CARD_H,
       z: 62,
+      collisionType: CollisionType.PreventCollision,
     });
-    tipsCard.graphics.use(
-      createCrispCanvas({
-        width: cardWidth,
-        height: cardHeight,
-        cache: true,
-        draw: (ctx: CanvasRenderingContext2D) => {
-          drawCardFrame(ctx);
-
-          ctx.font = `700 20px ${UI_FONT_FAMILY}`;
-          ctx.fillStyle = "#4ade80";
-          ctx.textAlign = "center";
-          ctx.textBaseline = "middle";
-          ctx.fillText("HOW TO PLAY", cardWidth / 2, 30);
-
-          for (let i = 0; i < PAUSE_GUIDE_TIPS.length; i += 1) {
-            const tip = PAUSE_GUIDE_TIPS[i];
-            if (!tip) continue;
-            const baseY = 72 + i * 84;
-
-            ctx.font = `700 15px ${UI_FONT_FAMILY}`;
-            ctx.fillStyle = tip.colorHex;
-            ctx.textAlign = "left";
-            ctx.textBaseline = "middle";
-            ctx.fillText(tip.title, 28, baseY);
-
-            drawInlineHintLine(ctx, tip.line1, 28, baseY + 24, {
-              fontSize: 14,
-              color: PAUSE_GUIDE_BODY_HEX,
-              align: "left",
-              glyphHeight: 19,
-            });
-            drawInlineHintLine(ctx, tip.line2, 28, baseY + 47, {
-              fontSize: 14,
-              color: PAUSE_GUIDE_BODY_HEX,
-              align: "left",
-              glyphHeight: 19,
-            });
-          }
-        },
-      }),
-    );
-    scene.add(tipsCard);
-    this.pauseActors.push(tipsCard);
+    scene.add(this.pauseTipsCard);
+    this.pauseActors.push(this.pauseTipsCard);
 
     this.pauseResumeBtn = createUiButton({
       text: "Resume",
@@ -754,7 +490,11 @@ export class HoppersHud {
     scene.add(gameOverTitle);
     this.gameOverActors.push(gameOverTitle);
 
-    const statsCard = new Actor({ pos: vec(CROSSING_WIDTH / 2, 344), z: 62 });
+    const statsCard = new Actor({
+      pos: vec(CROSSING_WIDTH / 2, 344),
+      z: 62,
+      collisionType: CollisionType.PreventCollision,
+    });
     statsCard.graphics.use(
       new Rectangle({
         width: 560,
@@ -954,7 +694,7 @@ export class HoppersHud {
       state.roundTimeLimitSec > 0
         ? Math.max(0, Math.min(1, state.timeRemainingSec / state.roundTimeLimitSec))
         : 0;
-    const barW = Math.max(1, Math.round(TIME_BAR_W * ratio));
+    const barW = Math.round(TIME_BAR_W * ratio);
     const colorTier =
       state.timeRemainingSec <= CRITICAL_TIME_THRESHOLD_SEC
         ? 0
@@ -968,7 +708,12 @@ export class HoppersHud {
     }
     if (barW !== this.lastTimeBarW) {
       this.lastTimeBarW = barW;
-      this.timeFillRect.width = barW;
+      if (barW > 0) {
+        this.timeFillActor.graphics.isVisible = true;
+        this.timeFillRect.width = barW;
+      } else {
+        this.timeFillActor.graphics.isVisible = false;
+      }
     }
     if (colorTier !== this.lastTimeColorTier) {
       this.lastTimeColorTier = colorTier;
@@ -1014,7 +759,11 @@ export class HoppersHud {
   }
 
   private addPanel(scene: Scene, x: number, y: number, width: number, height: number): void {
-    const panel = new Actor({ pos: vec(x, y), z: 50 });
+    const panel = new Actor({
+      pos: vec(x, y),
+      z: 50,
+      collisionType: CollisionType.PreventCollision,
+    });
     panel.graphics.use(
       new Rectangle({
         width,
@@ -1027,7 +776,19 @@ export class HoppersHud {
     scene.add(panel);
   }
 
+  private ensurePauseGuideBuilt(): void {
+    if (this.pauseGuideBuilt) {
+      return;
+    }
+    this.pauseGuideBuilt = true;
+    this.pauseControlsCard.graphics.use(createPauseControlsCanvas());
+    this.pauseTipsCard.graphics.use(createPauseTipsCanvas());
+  }
+
   private setOverlaysVisible(showPause: boolean, showGameOver: boolean): void {
+    if (showPause) {
+      this.ensurePauseGuideBuilt();
+    }
     this.lastPauseVisible = showPause;
     this.lastGameOverVisible = showGameOver;
     this.overlayBackdrop.graphics.isVisible = showPause || showGameOver;

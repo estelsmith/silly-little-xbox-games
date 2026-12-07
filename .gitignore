@@ -14,6 +14,9 @@ test-results/
 yarn-debug.log*
 yarn-error.log*
 
+# Local asset pipeline contact-sheet previews
+assets-src/**/.preview/
+
 # Editor & OS
 .DS_Store
 .vscode/*

@@ -1,0 +1,379 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import sharp from "sharp";
+import { afterEach, describe, expect, it } from "vitest";
+import { runAssetPipeline } from "../scripts/assets/compiler.ts";
+import {
+  auditCellQuality,
+  blitIntoCell,
+  computeAnchorPlacement,
+  computeOpaqueBounds,
+  cropRgbaRegion,
+  detectCornerChromaKey,
+  parseHexRgb,
+  removeChromaKey,
+  renderContactSheetOverlay,
+} from "../scripts/assets/imageOps.ts";
+import { validateGameAssetManifest } from "../scripts/assets/manifest.ts";
+
+function makeSolidRgba(
+  width: number,
+  height: number,
+  r: number,
+  g: number,
+  b: number,
+  a = 255,
+): Uint8Array {
+  const buf = new Uint8Array(width * height * 4);
+  for (let i = 0; i < width * height; i += 1) {
+    buf[i * 4] = r;
+    buf[i * 4 + 1] = g;
+    buf[i * 4 + 2] = b;
+    buf[i * 4 + 3] = a;
+  }
+  return buf;
+}
+
+function fillRect(
+  rgba: Uint8Array,
+  width: number,
+  x0: number,
+  y0: number,
+  w: number,
+  h: number,
+  r: number,
+  g: number,
+  b: number,
+  a = 255,
+): void {
+  for (let y = y0; y < y0 + h; y += 1) {
+    for (let x = x0; x < x0 + w; x += 1) {
+      const idx = (y * width + x) * 4;
+      rgba[idx] = r;
+      rgba[idx + 1] = g;
+      rgba[idx + 2] = b;
+      rgba[idx + 3] = a;
+    }
+  }
+}
+
+describe("2D asset pipeline manifest validation", () => {
+  it("validates a spritesheet manifest and applies sensible defaults", () => {
+    const manifest = validateGameAssetManifest(
+      {
+        version: 1,
+        gameId: "demo-game",
+        assets: [
+          {
+            id: "hero-frog",
+            kind: "spritesheet",
+            cellSize: [112, 112],
+            frames: [
+              { name: "idle", source: "idle.raw.png" },
+              { name: "leap", source: "leap.raw.png" },
+            ],
+            animations: {
+              hop: { frames: [0, 1], fps: 12 },
+            },
+          },
+        ],
+      },
+      "demo-game",
+    );
+
+    expect(manifest.assets).toHaveLength(1);
+    const frog = manifest.assets[0];
+    expect(frog?.hiDpiScale).toBe(2);
+    expect(frog?.logicalSize).toEqual([56, 56]);
+    expect(frog?.padding).toBe(4);
+    expect(frog?.scaleMode).toBe("match-base");
+    expect(frog?.chromaKey.color).toBe("auto-corner");
+    expect(frog?.columns).toBe(2);
+    expect(frog?.rows).toBe(1);
+    expect(frog?.bleed).toBe(false);
+    expect(frog?.animations["hop"]?.loop).toBe(true);
+  });
+
+  it("rejects malformed manifests, mismatched gameId, out-of-range animations, and path traversal", () => {
+    expect(() => validateGameAssetManifest({ version: 2, gameId: "g", assets: [] }, "g")).toThrow(
+      /version/,
+    );
+    expect(() =>
+      validateGameAssetManifest({ version: 1, gameId: "other", assets: [] }, "expected"),
+    ).toThrow(/match directory/);
+    expect(() =>
+      validateGameAssetManifest(
+        {
+          version: 1,
+          gameId: "g",
+          assets: [
+            {
+              id: "hero",
+              kind: "sprite",
+              cellSize: [64, 64],
+              frames: [{ source: "../escape.png" }],
+            },
+          ],
+        },
+        "g",
+      ),
+    ).toThrow(/stay inside/);
+    expect(() =>
+      validateGameAssetManifest(
+        {
+          version: 1,
+          gameId: "g",
+          assets: [
+            {
+              id: "hero",
+              kind: "spritesheet",
+              cellSize: [64, 64],
+              frames: [{ source: "a.png" }],
+              animations: { run: { frames: [0, 3], fps: 10 } },
+            },
+          ],
+        },
+        "g",
+      ),
+    ).toThrow(/\[0, 0\]/);
+    expect(() =>
+      validateGameAssetManifest(
+        {
+          version: 1,
+          gameId: "g",
+          assets: [
+            {
+              id: "hero",
+              kind: "sprite",
+              cellSize: [64, 64],
+              chromaKey: { color: "not-a-color" as "#ffffff" },
+              frames: [{ source: "a.png" }],
+            },
+          ],
+        },
+        "g",
+      ),
+    ).toThrow(/chromaKey.color/);
+  });
+});
+
+describe("2D asset pipeline imageOps", () => {
+  it("strips exterior magenta chroma-key, removes enclosed pure-key gaps, despills fringes, and drops tiny specks", () => {
+    const w = 32;
+    const h = 32;
+    const rgba = makeSolidRgba(w, h, 255, 0, 255, 255);
+
+    // Draw green frog ring with an enclosed pure magenta gap in the center
+    fillRect(rgba, w, 6, 6, 20, 20, 34, 197, 94, 255);
+    fillRect(rgba, w, 13, 13, 6, 6, 255, 0, 255, 255);
+    // Magenta-tinted anti-aliased fringe pixel adjacent to exterior
+    fillRect(rgba, w, 5, 10, 1, 4, 210, 40, 210, 255);
+    // Tiny 2px stray background noise speck
+    fillRect(rgba, w, 1, 1, 2, 1, 34, 197, 94, 255);
+
+    const detected = detectCornerChromaKey(rgba, w, h);
+    expect(detected).toEqual({ r: 255, g: 0, b: 255 });
+    expect(parseHexRgb("#ff00ff")).toEqual({ r: 255, g: 0, b: 255 });
+
+    const cleaned = removeChromaKey(rgba, w, h, {
+      color: "#ff00ff",
+      tolerance: 52,
+      feather: 32,
+      despill: 0.9,
+      removeInteriorKey: true,
+      minIslandPixels: 6,
+    });
+
+    // Exterior corner is transparent
+    expect(cleaned[3]).toBe(0);
+    // Tiny 2px stray speck was removed
+    expect(cleaned[(1 * w + 1) * 4 + 3]).toBe(0);
+    // Enclosed pure-magenta hole was cleared
+    expect(cleaned[(15 * w + 15) * 4 + 3]).toBe(0);
+    // Solid green interior stays opaque and intact
+    const solidIdx = (8 * w + 8) * 4;
+    expect(cleaned[solidIdx]).toBe(34);
+    expect(cleaned[solidIdx + 1]).toBe(197);
+    expect(cleaned[solidIdx + 2]).toBe(94);
+    expect(cleaned[solidIdx + 3]).toBe(255);
+
+    // Anti-aliased magenta fringe pixel gets soft alpha + green despill
+    const fringeIdx = (10 * w + 5) * 4;
+    expect(cleaned[fringeIdx + 3]).toBeGreaterThan(0);
+    expect(cleaned[fringeIdx + 3]).toBeLessThan(255);
+    expect(cleaned[fringeIdx + 1]).toBeGreaterThan(cleaned[fringeIdx] ?? 0);
+
+    const bounds = computeOpaqueBounds(cleaned, w, h);
+    expect(bounds).toEqual({ left: 5, top: 6, width: 21, height: 20 });
+    if (bounds) {
+      const cropped = cropRgbaRegion(cleaned, w, bounds);
+      expect(cropped.length).toBe(21 * 20 * 4);
+    }
+  });
+
+  it("computes anchor placements, audits quality gates, and renders checkerboard contact overlays", () => {
+    expect(computeAnchorPlacement(64, 64, 40, 30, 4, "center", [2, -1])).toEqual({ x: 14, y: 16 });
+    expect(computeAnchorPlacement(64, 64, 40, 30, 4, "bottom-center", [0, 0])).toEqual({
+      x: 12,
+      y: 30,
+    });
+    expect(computeAnchorPlacement(64, 64, 40, 30, 4, "top-center", [0, 0])).toEqual({
+      x: 12,
+      y: 4,
+    });
+
+    const sprite = makeSolidRgba(16, 16, 40, 200, 80, 255);
+    const cleanCell = blitIntoCell(sprite, 16, 16, 32, 32, 8, 8);
+    const passAudit = auditCellQuality(cleanCell, 32, 32, {
+      expectTransparency: true,
+      allowEdgeBleed: false,
+      frameLabel: "frog/idle",
+    });
+    expect(passAudit.errors).toEqual([]);
+
+    const clippedCell = blitIntoCell(sprite, 16, 16, 32, 32, 0, 8);
+    const clipAudit = auditCellQuality(clippedCell, 32, 32, {
+      expectTransparency: true,
+      allowEdgeBleed: false,
+      frameLabel: "frog/clipped",
+    });
+    expect(clipAudit.clippedSides).toContain("left");
+    expect(clipAudit.errors.length).toBeGreaterThan(0);
+
+    const opaqueBlock = makeSolidRgba(16, 16, 10, 20, 30, 255);
+    const noAlphaAudit = auditCellQuality(opaqueBlock, 16, 16, {
+      expectTransparency: true,
+      allowEdgeBleed: true,
+      frameLabel: "frog/opaque",
+    });
+    expect(noAlphaAudit.errors[0]).toMatch(/0% transparent/);
+
+    const contact = renderContactSheetOverlay(cleanCell, 32, 32, 32, 32, 1, 1, 4, "center");
+    // Top-left pixel is the cyan border
+    expect([contact[0], contact[1], contact[2], contact[3]]).toEqual([14, 165, 233, 255]);
+  });
+});
+
+describe("2D asset pipeline compiler & check mode", () => {
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    for (const dir of tempDirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  async function writeTestRawPng(
+    filePath: string,
+    width: number,
+    height: number,
+    rect: { x: number; y: number; w: number; h: number },
+  ): Promise<void> {
+    const rgba = makeSolidRgba(width, height, 255, 0, 255, 255);
+    fillRect(rgba, width, rect.x, rect.y, rect.w, rect.h, 34, 197, 94, 255);
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const buf = await sharp(rgba, { raw: { width, height, channels: 4 } })
+      .png({ compressionLevel: 9 })
+      .toBuffer();
+    fs.writeFileSync(filePath, buf);
+  }
+
+  it("compiles spritesheets deterministically, enforces sync in check mode, and rejects rogue raster files", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "slxg-assets-test-"));
+    tempDirs.push(tmpRoot);
+
+    fs.mkdirSync(path.join(tmpRoot, "src", "games", "test-game"), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpRoot, ".prettierrc.json"),
+      JSON.stringify({ semi: true, singleQuote: false, trailingComma: "all", printWidth: 100 }),
+    );
+
+    // Frame 0 is tucked (40x40), Frame 1 is stretched taller (40x64) -> match-base preserves width!
+    await writeTestRawPng(path.join(tmpRoot, "assets-src", "test-game", "idle.raw.png"), 96, 96, {
+      x: 28,
+      y: 28,
+      w: 40,
+      h: 40,
+    });
+    await writeTestRawPng(path.join(tmpRoot, "assets-src", "test-game", "leap.raw.png"), 96, 96, {
+      x: 28,
+      y: 16,
+      w: 40,
+      h: 64,
+    });
+
+    fs.writeFileSync(
+      path.join(tmpRoot, "assets-src", "test-game", "manifest.json"),
+      JSON.stringify({
+        version: 1,
+        gameId: "test-game",
+        assets: [
+          {
+            id: "frog",
+            kind: "spritesheet",
+            cellSize: [64, 64],
+            hiDpiScale: 2,
+            padding: 4,
+            anchor: "center",
+            scaleMode: "match-base",
+            chromaKey: { color: "#ff00ff" },
+            frames: [
+              { name: "idle", source: "idle.raw.png" },
+              { name: "leap", source: "leap.raw.png" },
+            ],
+            animations: {
+              hop: { frames: [0, 1], fps: 12, loop: false },
+            },
+          },
+        ],
+      }),
+    );
+
+    const buildRes = await runAssetPipeline({ rootDir: tmpRoot, mode: "build" });
+    expect(buildRes.ok).toBe(true);
+    expect(buildRes.games).toHaveLength(1);
+
+    const sheetPath = path.join(tmpRoot, "src", "games", "test-game", "assets", "frog.png");
+    const generatedTsPath = path.join(
+      tmpRoot,
+      "src",
+      "games",
+      "test-game",
+      "assets",
+      "assets.generated.ts",
+    );
+    const contactPath = path.join(
+      tmpRoot,
+      "assets-src",
+      "test-game",
+      ".preview",
+      "frog.contact.png",
+    );
+    expect(fs.existsSync(sheetPath)).toBe(true);
+    expect(fs.existsSync(generatedTsPath)).toBe(true);
+    expect(fs.existsSync(contactPath)).toBe(true);
+
+    const sheetMeta = await sharp(sheetPath).metadata();
+    expect(sheetMeta.width).toBe(128);
+    expect(sheetMeta.height).toBe(64);
+
+    // Check mode passes cleanly right after build
+    const checkOk = await runAssetPipeline({ rootDir: tmpRoot, mode: "check" });
+    expect(checkOk.ok).toBe(true);
+
+    // Dropping an untracked raster image into src/games/test-game/assets/ must fail check mode
+    const roguePath = path.join(tmpRoot, "src", "games", "test-game", "assets", "rogue.png");
+    fs.copyFileSync(sheetPath, roguePath);
+    const checkRogue = await runAssetPipeline({ rootDir: tmpRoot, mode: "check" });
+    expect(checkRogue.ok).toBe(false);
+    expect(checkRogue.errors.some((e) => e.includes("Untracked raster asset"))).toBe(true);
+    fs.unlinkSync(roguePath);
+
+    // Tampering with generated TS must fail check mode
+    fs.appendFileSync(generatedTsPath, "\n// manual edit\n");
+    const checkDrift = await runAssetPipeline({ rootDir: tmpRoot, mode: "check" });
+    expect(checkDrift.ok).toBe(false);
+    expect(checkDrift.errors.some((e) => e.includes("out of sync"))).toBe(true);
+  });
+});

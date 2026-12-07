@@ -15,7 +15,8 @@ export class FrogComponent extends Component {
   hopTargetRow = ROW_START;
 
   bufferedDirection: FacingDirection | null = null;
-  carryingLadyFrog = false;
+  lastCarrierVx = 0;
+  lastGraphicMask = -1;
 
   resetToStart(startX: number, startY: number): void {
     this.row = ROW_START;
@@ -29,6 +30,6 @@ export class FrogComponent extends Component {
     this.hopTargetY = startY;
     this.hopTargetRow = ROW_START;
     this.bufferedDirection = null;
-    this.carryingLadyFrog = false;
+    this.lastCarrierVx = 0;
   }
 }

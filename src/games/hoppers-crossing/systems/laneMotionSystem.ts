@@ -1,6 +1,16 @@
 import { Actor, System, SystemType, type Query, type World } from "excalibur";
 import { LaneObjectComponent, type TurtleDiveState } from "../components/laneObjectComponent.ts";
-import { BOARD_LEFT_X, BOARD_RIGHT_X } from "../config.ts";
+import {
+  BOARD_LEFT_X,
+  BOARD_RIGHT_X,
+  CROC_JAW_CYCLE_SEC,
+  CROC_JAW_OPEN_END_SEC,
+  CROC_JAW_OPEN_START_SEC,
+  MAX_FRAME_DT_SEC,
+  TURTLE_DIVE_SUBMERGED_RATIO,
+  TURTLE_DIVE_SURFACE_RATIO,
+  TURTLE_DIVE_WARNING_RATIO,
+} from "../config.ts";
 import { syncLaneObjectGraphic } from "../entities/laneObjectEntity.ts";
 import type { HoppersMatchState } from "../state/matchState.ts";
 
@@ -13,13 +23,13 @@ export function computeTurtleDiveState(
     return "surface";
   }
   const normalized = (((phaseSec % cycleSec) + cycleSec) % cycleSec) / cycleSec;
-  if (normalized < 0.56) {
+  if (normalized < TURTLE_DIVE_SURFACE_RATIO) {
     return "surface";
   }
-  if (normalized < 0.74) {
+  if (normalized < TURTLE_DIVE_WARNING_RATIO) {
     return "warning";
   }
-  if (normalized < 0.92) {
+  if (normalized < TURTLE_DIVE_SUBMERGED_RATIO) {
     return "submerged";
   }
   return "warning";
@@ -40,6 +50,7 @@ export function wrapLaneX(x: number, direction: -1 | 1, width: number, wrapSpan:
 export class LaneMotionSystem extends System {
   override readonly systemType = SystemType.Update;
   private readonly query: Query<typeof LaneObjectComponent>;
+  private readonly passengers: Actor[] = [];
 
   constructor(
     world: World,
@@ -53,13 +64,17 @@ export class LaneMotionSystem extends System {
     if (!this.state.shouldUpdateSim()) {
       return;
     }
-    const dtSec = Math.min(elapsedMs / 1000, 0.05);
+    const dtSec = Math.min(elapsedMs / 1000, MAX_FRAME_DT_SEC);
+    this.passengers.length = 0;
 
-    // First pass: advance vehicles, logs, turtles, and crocodiles
+    // Single pass for vehicles/logs/turtles/crocs while collecting log-bound passengers
     for (const entity of this.query.entities) {
       if (!(entity instanceof Actor) || entity.isKilled) continue;
       const comp = entity.get(LaneObjectComponent);
+      if (!comp.active) continue;
+
       if (comp.category === "snake" || comp.category === "lady_frog") {
+        this.passengers.push(entity);
         continue;
       }
 
@@ -67,43 +82,49 @@ export class LaneMotionSystem extends System {
       entity.pos.x = wrapLaneX(entity.pos.x, comp.direction, comp.width, comp.wrapSpan);
 
       if (comp.category === "turtle") {
+        const prevDiveState = comp.diveState;
         if (comp.canDive) {
           comp.divePhaseSec = (comp.divePhaseSec + dtSec) % comp.diveCycleSec;
           comp.diveState = computeTurtleDiveState(true, comp.divePhaseSec, comp.diveCycleSec);
         } else {
           comp.diveState = "surface";
         }
+        if (comp.diveState !== prevDiveState) {
+          syncLaneObjectGraphic(entity, comp);
+        }
       } else if (comp.category === "croc") {
-        comp.jawPhaseSec = (comp.jawPhaseSec + dtSec) % 3.2;
-        comp.jawsOpen = comp.jawPhaseSec >= 1.8 && comp.jawPhaseSec <= 2.75;
+        const prevJawsOpen = comp.jawsOpen;
+        comp.jawPhaseSec = (comp.jawPhaseSec + dtSec) % CROC_JAW_CYCLE_SEC;
+        comp.jawsOpen =
+          comp.jawPhaseSec >= CROC_JAW_OPEN_START_SEC && comp.jawPhaseSec <= CROC_JAW_OPEN_END_SEC;
+        if (comp.jawsOpen !== prevJawsOpen) {
+          syncLaneObjectGraphic(entity, comp);
+        }
       }
-
-      syncLaneObjectGraphic(entity, comp);
     }
 
-    // Second pass: update log-bound passengers (snakes & escortable lady frogs)
-    for (const entity of this.query.entities) {
-      if (!(entity instanceof Actor) || entity.isKilled) continue;
+    // Update log-bound passengers (at most 1-2 entities) after host logs have moved
+    for (const entity of this.passengers) {
       const comp = entity.get(LaneObjectComponent);
-      if (comp.category !== "snake" && comp.category !== "lady_frog") {
-        continue;
-      }
-
       if (comp.category === "lady_frog") {
         if (comp.collected) {
           entity.graphics.isVisible = false;
           continue;
         }
         entity.graphics.isVisible = true;
-        if (comp.hostLog && !comp.hostLog.isKilled) {
+        if (
+          comp.hostLog &&
+          !comp.hostLog.isKilled &&
+          comp.hostLog.get(LaneObjectComponent).active
+        ) {
           entity.pos.x = comp.hostLog.pos.x + comp.localOffsetX;
           entity.pos.y = comp.hostLog.pos.y;
         }
-        syncLaneObjectGraphic(entity, comp);
         continue;
       }
 
       // River snake patrols back and forth along its host log
+      const prevPatrolDir = comp.patrolDir;
       comp.localOffsetX += comp.patrolDir * comp.patrolSpeedPx * dtSec;
       if (comp.localOffsetX > comp.patrolHalfRange) {
         comp.localOffsetX = comp.patrolHalfRange;
@@ -112,11 +133,13 @@ export class LaneMotionSystem extends System {
         comp.localOffsetX = -comp.patrolHalfRange;
         comp.patrolDir = 1;
       }
-      if (comp.hostLog && !comp.hostLog.isKilled) {
+      if (comp.hostLog && !comp.hostLog.isKilled && comp.hostLog.get(LaneObjectComponent).active) {
         entity.pos.x = comp.hostLog.pos.x + comp.localOffsetX;
         entity.pos.y = comp.hostLog.pos.y;
       }
-      syncLaneObjectGraphic(entity, comp);
+      if (comp.patrolDir !== prevPatrolDir) {
+        syncLaneObjectGraphic(entity, comp);
+      }
     }
   }
 }

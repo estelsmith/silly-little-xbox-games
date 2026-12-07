@@ -3,34 +3,28 @@ import type { GameContext } from "../../../shared/types.ts";
 import { CrossingAudioEngine } from "../audio/crossingAudio.ts";
 import { FrogComponent } from "../components/frogComponent.ts";
 import { LaneObjectComponent } from "../components/laneObjectComponent.ts";
-import { VfxComponent } from "../components/vfxComponent.ts";
 import {
   BOARD_LEFT_X,
   BOARD_WIDTH,
   CROSSING_HEIGHT,
   CROSSING_WIDTH,
   HIGHWAY_LANES,
-  MAX_FLOATING_TEXTS,
   RIVER_LANES,
-  ROW_START,
-  START_COL,
   getBiomeTheme,
-  getColCenterX,
   getDivingGroupCount,
   getLevelSpeedMultiplier,
   getLogLengthScale,
   getRiverSpeedMultiplier,
-  getRowCenterY,
   hasRiverPredators,
 } from "../config.ts";
 import {
+  clearCrossingBackdropCache,
   createCrossingBackdropEntity,
   createCrossingFrameMaskEntity,
 } from "../entities/crossingBackdropEntity.ts";
-import { getFrogGraphic } from "../entities/crossingGraphics.ts";
-import { createFloatingTextEntity } from "../entities/floatingTextEntity.ts";
-import { createFrogEntity } from "../entities/frogEntity.ts";
-import { createLaneObjectEntity } from "../entities/laneObjectEntity.ts";
+import { clearCrossingGraphicsCache } from "../entities/crossingGraphics.ts";
+import { clearFloatingTextFontCache } from "../entities/floatingTextEntity.ts";
+import { createFrogEntity, resetFrogEntityToStart } from "../entities/frogEntity.ts";
 import { CrossingParticleBatch } from "../entities/particleBatchEntity.ts";
 import { HoppersMatchState } from "../state/matchState.ts";
 import { CrossingRulesSystem } from "../systems/crossingRulesSystem.ts";
@@ -38,16 +32,16 @@ import { FrogControlSystem } from "../systems/frogControlSystem.ts";
 import { LaneMotionSystem } from "../systems/laneMotionSystem.ts";
 import { VfxSystem } from "../systems/vfxSystem.ts";
 import { createHoppersDebugHandle } from "./debugHandle.ts";
+import { HoppersEntityPools } from "./entityPools.ts";
 import { HoppersHud } from "./hud.ts";
 
 export class HoppersCrossingScene extends Scene {
   private readonly state = new HoppersMatchState();
   private readonly audio: CrossingAudioEngine;
   private readonly particles = new CrossingParticleBatch();
+  private readonly pools = new HoppersEntityPools(this);
   private hud: HoppersHud | null = null;
   private frog: Actor | null = null;
-  private readonly laneActors: Actor[] = [];
-  private frogControlSystem: FrogControlSystem | null = null;
   private ecsSystems: System[] = [];
   private isActive = false;
   private initialized = false;
@@ -63,7 +57,7 @@ export class HoppersCrossingScene extends Scene {
     }
     this.initialized = true;
 
-    this.frogControlSystem = new FrogControlSystem(
+    const frogControlSystem = new FrogControlSystem(
       this.world,
       this.context.input,
       this.state,
@@ -84,7 +78,7 @@ export class HoppersCrossingScene extends Scene {
 
     this.ecsSystems = [
       new LaneMotionSystem(this.world, this.state),
-      this.frogControlSystem,
+      frogControlSystem,
       new CrossingRulesSystem(
         this.world,
         this.state,
@@ -116,6 +110,7 @@ export class HoppersCrossingScene extends Scene {
     this.add(createCrossingBackdropEntity(this.state));
     this.add(createCrossingFrameMaskEntity(this.state));
     this.particles.attachToScene(this);
+    this.pools.warm();
 
     this.frog = createFrogEntity();
     this.add(this.frog);
@@ -167,7 +162,7 @@ export class HoppersCrossingScene extends Scene {
       createHoppersDebugHandle({
         state: this.state,
         getFrog: () => this.frog,
-        getLaneActors: () => this.laneActors,
+        getLaneActors: () => this.pools.activeLaneActors,
         setSimFrozen: (frozen) => {
           this.setSimFrozen(frozen);
         },
@@ -207,9 +202,13 @@ export class HoppersCrossingScene extends Scene {
     this.isActive = false;
     this.audio.dispose();
     this.context.debug?.unregister("hoppers-crossing");
-    this.clearLaneActors();
-    this.clearFloatingTexts();
+    this.pools.releaseAllLaneActors();
+    this.pools.releaseAllFloatingTexts();
     this.particles.clear();
+    clearCrossingGraphicsCache();
+    clearCrossingBackdropCache();
+    clearFloatingTextFontCache();
+    this.hud?.resetPointers();
     this.state.isGodMode = false;
     this.state.persistRecords();
     this.camera.pos.setTo(CROSSING_WIDTH / 2, CROSSING_HEIGHT / 2);
@@ -235,7 +234,6 @@ export class HoppersCrossingScene extends Scene {
         this.context.uiSounds?.playBack();
       }
       this.setPaused(!this.state.isPaused);
-      this.hud?.sync(this.state);
       return;
     }
 
@@ -256,10 +254,9 @@ export class HoppersCrossingScene extends Scene {
   }
 
   private resetMatch(): void {
-    this.clearFloatingTexts();
+    this.pools.releaseAllFloatingTexts();
     this.particles.clear();
     this.state.reset();
-    this.frogControlSystem?.reset();
     this.rebuildLanesForLevel(1);
     this.resetFrogToStart();
 
@@ -274,18 +271,11 @@ export class HoppersCrossingScene extends Scene {
 
   private resetFrogToStart(): void {
     if (!this.frog) return;
-    const startX = getColCenterX(START_COL);
-    const startY = getRowCenterY(ROW_START);
-    this.frog.pos.setTo(startX, startY);
-    this.frog.scale.setTo(1, 1);
-    this.frog.rotation = 0;
-    this.frog.graphics.isVisible = true;
-    this.frog.graphics.use(getFrogGraphic(false, false));
-    this.frog.get(FrogComponent).resetToStart(startX, startY);
+    resetFrogEntityToStart(this.frog, this.frog.get(FrogComponent), true);
   }
 
   private rebuildLanesForLevel(level: number): void {
-    this.clearLaneActors();
+    this.pools.releaseAllLaneActors();
 
     const highwaySpeedMul = getLevelSpeedMultiplier(level);
     const riverSpeedMul = getRiverSpeedMultiplier(level);
@@ -304,7 +294,7 @@ export class HoppersCrossingScene extends Scene {
 
       for (let i = 0; i < count; i += 1) {
         const x = BOARD_LEFT_X + ((laneOffset + i * spacing) % wrapSpan) - spec.width * 0.5;
-        const actor = createLaneObjectEntity(x, {
+        this.pools.acquireLaneActor(x, {
           category: "vehicle",
           row: spec.row,
           direction: spec.direction,
@@ -314,8 +304,6 @@ export class HoppersCrossingScene extends Scene {
           wrapSpan,
           vehicleKind: spec.vehicleKind,
         });
-        this.laneActors.push(actor);
-        this.add(actor);
       }
     }
 
@@ -343,7 +331,7 @@ export class HoppersCrossingScene extends Scene {
         const canDive = isTurtleLane && i < divingGroups;
         const diveCycleSec = Math.max(4.0, 5.6 - (level - 1) * 0.28);
 
-        const actor = createLaneObjectEntity(x, {
+        const actor = this.pools.acquireLaneActor(x, {
           category,
           row: spec.row,
           direction: spec.direction,
@@ -356,8 +344,6 @@ export class HoppersCrossingScene extends Scene {
           divePhaseSec: canDive ? i * 1.9 + 0.8 : 0,
           diveCycleSec,
         });
-        this.laneActors.push(actor);
-        this.add(actor);
 
         if (spec.row === 3 && category === "log") {
           if (!row3HostLog) {
@@ -372,7 +358,7 @@ export class HoppersCrossingScene extends Scene {
     // 3. On Level 2+, spawn a patrolling River Snake on a long log in Row 3
     if (predatorsActive && row3HostLog) {
       const hostComp = row3HostLog.get(LaneObjectComponent);
-      const snake = createLaneObjectEntity(row3HostLog.pos.x, {
+      this.pools.acquireLaneActor(row3HostLog.pos.x, {
         category: "snake",
         row: 3,
         direction: 1,
@@ -385,8 +371,6 @@ export class HoppersCrossingScene extends Scene {
         patrolSpeedPx: 44 + (level - 2) * 8,
         patrolHalfRange: Math.max(36, hostComp.width * 0.5 - 30),
       });
-      this.laneActors.push(snake);
-      this.add(snake);
     }
 
     // Spawn an escortable Lady Frog on the alternate long log in Row 3
@@ -396,12 +380,17 @@ export class HoppersCrossingScene extends Scene {
   }
 
   private attachLadyFrogToLog(hostLog: Actor): void {
-    // Reuse existing lady frog actor if one is already present
-    for (const actor of this.laneActors) {
+    const hostComp = hostLog.get(LaneObjectComponent);
+    // Reuse existing lady frog actor if one is already active in this level
+    for (const actor of this.pools.activeLaneActors) {
       if (actor.isKilled || !actor.has(LaneObjectComponent)) continue;
       const comp = actor.get(LaneObjectComponent);
-      if (comp.category === "lady_frog") {
+      if (comp.active && comp.category === "lady_frog") {
         comp.hostLog = hostLog;
+        comp.row = hostComp.row;
+        comp.direction = hostComp.direction;
+        comp.speedPx = hostComp.speedPx;
+        comp.wrapSpan = hostComp.wrapSpan;
         comp.localOffsetX = 0;
         comp.collected = false;
         actor.pos.setTo(hostLog.pos.x, hostLog.pos.y);
@@ -410,8 +399,7 @@ export class HoppersCrossingScene extends Scene {
       }
     }
 
-    const hostComp = hostLog.get(LaneObjectComponent);
-    const lady = createLaneObjectEntity(hostLog.pos.x, {
+    this.pools.acquireLaneActor(hostLog.pos.x, {
       category: "lady_frog",
       row: hostComp.row,
       direction: hostComp.direction,
@@ -422,35 +410,41 @@ export class HoppersCrossingScene extends Scene {
       hostLog,
       localOffsetX: 0,
     });
-    this.laneActors.push(lady);
-    this.add(lady);
   }
 
   private spawnLadyFrogOnRiver(): boolean {
     if (this.state.carryingLadyFrog) {
       return false;
     }
-    const row3Logs = this.laneActors.filter(
-      (a) =>
-        !a.isKilled &&
-        a.has(LaneObjectComponent) &&
-        a.get(LaneObjectComponent).category === "log" &&
-        a.get(LaneObjectComponent).row === 3,
-    );
-    // Prefer a log that does NOT have a snake patrolling on it
-    const snakeHost = this.laneActors
-      .find(
-        (a) =>
-          !a.isKilled &&
-          a.has(LaneObjectComponent) &&
-          a.get(LaneObjectComponent).category === "snake",
-      )
-      ?.get(LaneObjectComponent).hostLog;
-    const preferred = row3Logs.find((log) => log !== snakeHost) ?? row3Logs[0];
-    if (!preferred) {
+    let snakeHost: Actor | null = null;
+    let firstRow3Log: Actor | null = null;
+    let preferredLog: Actor | null = null;
+
+    for (const actor of this.pools.activeLaneActors) {
+      if (actor.isKilled || !actor.has(LaneObjectComponent)) continue;
+      const comp = actor.get(LaneObjectComponent);
+      if (!comp.active) continue;
+      if (comp.category === "snake") {
+        snakeHost = comp.hostLog;
+      }
+    }
+
+    for (const actor of this.pools.activeLaneActors) {
+      if (actor.isKilled || !actor.has(LaneObjectComponent)) continue;
+      const comp = actor.get(LaneObjectComponent);
+      if (!comp.active || comp.category !== "log" || comp.row !== 3) continue;
+      firstRow3Log ??= actor;
+      if (actor !== snakeHost) {
+        preferredLog = actor;
+        break;
+      }
+    }
+
+    const chosen = preferredLog ?? firstRow3Log;
+    if (!chosen) {
       return false;
     }
-    this.attachLadyFrogToLog(preferred);
+    this.attachLadyFrogToLog(chosen);
     return true;
   }
 
@@ -477,7 +471,7 @@ export class HoppersCrossingScene extends Scene {
 
   private setLevel(level: number): void {
     const safeLevel = Math.max(1, Math.min(4, Math.round(level)));
-    this.clearFloatingTexts();
+    this.pools.releaseAllFloatingTexts();
     this.particles.clear();
     this.state.level = safeLevel;
     if (safeLevel > this.state.bestLevel) {
@@ -492,23 +486,6 @@ export class HoppersCrossingScene extends Scene {
     this.hud?.sync(this.state);
   }
 
-  private clearLaneActors(): void {
-    for (const actor of this.laneActors) {
-      if (!actor.isKilled) {
-        actor.kill();
-      }
-    }
-    this.laneActors.length = 0;
-  }
-
-  private clearFloatingTexts(): void {
-    for (const actor of this.actors) {
-      if (!actor.isKilled && actor.has(VfxComponent)) {
-        actor.kill();
-      }
-    }
-  }
-
   private spawnFloatingText(
     x: number,
     y: number,
@@ -516,19 +493,7 @@ export class HoppersCrossingScene extends Scene {
     colorHex = "#fde047",
     size = 20,
   ): void {
-    // Cap active floating text actors so bursts stay clean
-    let liveCount = 0;
-    let oldest: Actor | null = null;
-    for (const actor of this.actors) {
-      if (!actor.isKilled && actor.has(VfxComponent)) {
-        liveCount += 1;
-        oldest ??= actor;
-      }
-    }
-    if (liveCount >= MAX_FLOATING_TEXTS && oldest) {
-      oldest.kill();
-    }
-    this.add(createFloatingTextEntity(x, y, text, colorHex, size));
+    this.pools.spawnFloatingText(x, y, text, colorHex, size);
   }
 
   private setPaused(paused: boolean): void {
@@ -624,12 +589,6 @@ export class HoppersCrossingScene extends Scene {
 
     for (const system of this.ecsSystems) {
       system.onUpdate(dtMs);
-    }
-    const dtSec = dtMs / 1000;
-    for (const actor of this.actors) {
-      if (actor.isKilled || !actor.has(VfxComponent)) continue;
-      actor.pos.x += actor.vel.x * dtSec;
-      actor.pos.y += actor.vel.y * dtSec;
     }
 
     this.state.isSimFrozen = prevFrozen;

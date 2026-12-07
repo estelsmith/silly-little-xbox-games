@@ -9,6 +9,8 @@ import {
   MAX_LIVES,
   ROW_START,
   STARTING_LIVES,
+  WATER_SCROLL_CYCLE_PX,
+  WATER_SCROLL_SPEED_PX,
   getRoundTimeLimitSec,
   type BayState,
   type DeathReason,
@@ -135,7 +137,7 @@ export class HoppersMatchState {
   }
 
   addScore(points: number): boolean {
-    if (points <= 0) {
+    if (!Number.isFinite(points) || points <= 0) {
       return false;
     }
     this.score += Math.floor(points);
@@ -221,7 +223,8 @@ export class HoppersMatchState {
 
   tickTimers(dtSec: number): void {
     this.elapsedSec += dtSec;
-    this.waterScrollPx = (this.waterScrollPx + dtSec * 36) % 240;
+    this.waterScrollPx =
+      (this.waterScrollPx + dtSec * WATER_SCROLL_SPEED_PX) % WATER_SCROLL_CYCLE_PX;
     if (this.screenShakeSec > 0) {
       this.screenShakeSec = Math.max(0, this.screenShakeSec - dtSec);
       if (this.screenShakeSec === 0) {
