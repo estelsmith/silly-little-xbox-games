@@ -17,6 +17,9 @@ function createFakeAudioContext(initialState: AudioContextState = "running"): {
     disconnect: ReturnType<typeof vi.fn>;
     onended: (() => void) | null;
   }[];
+  filters: {
+    disconnect: ReturnType<typeof vi.fn>;
+  }[];
 } {
   const closeSpy = vi.fn().mockResolvedValue(undefined);
   const resumeSpy = vi.fn().mockResolvedValue(undefined);
@@ -31,6 +34,9 @@ function createFakeAudioContext(initialState: AudioContextState = "running"): {
     stop: ReturnType<typeof vi.fn>;
     disconnect: ReturnType<typeof vi.fn>;
     onended: (() => void) | null;
+  }[] = [];
+  const filters: {
+    disconnect: ReturnType<typeof vi.fn>;
   }[] = [];
 
   const makeParam = () => ({
@@ -81,16 +87,20 @@ function createFakeAudioContext(initialState: AudioContextState = "running"): {
       connect: vi.fn(),
       disconnect: vi.fn(),
     }),
-    createBiquadFilter: () => ({
-      type: "lowpass",
-      frequency: makeParam(),
-      Q: makeParam(),
-      connect: vi.fn(),
-      disconnect: vi.fn(),
-    }),
+    createBiquadFilter: () => {
+      const node = {
+        type: "lowpass",
+        frequency: makeParam(),
+        Q: makeParam(),
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      };
+      filters.push(node);
+      return node;
+    },
   } as unknown as AudioContext;
 
-  return { ctx, closeSpy, resumeSpy, oscillators, sources };
+  return { ctx, closeSpy, resumeSpy, oscillators, sources, filters };
 }
 
 describe("DigSoundPlayer", () => {
@@ -127,10 +137,14 @@ describe("DigSoundPlayer", () => {
       expect(src.disconnect).toHaveBeenCalled();
     }
 
-    // Jetpack loop start + stop
+    // Jetpack loop start + stop explicitly disconnects source, filter & gain
+    const filtersBeforeJet = fake.filters.length;
     player.setJetpackLoop(true);
     player.setJetpackLoop(true); // idempotent
+    expect(fake.filters.length).toBe(filtersBeforeJet + 1);
+    const jetFilter = fake.filters[fake.filters.length - 1];
     player.setJetpackLoop(false);
+    expect(jetFilter?.disconnect).toHaveBeenCalledTimes(1);
 
     player.dispose();
     // Shared AudioContext MUST NOT be closed!

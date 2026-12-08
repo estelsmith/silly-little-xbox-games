@@ -1,4 +1,4 @@
-import { SHOVEL_TIERS } from "./config.ts";
+import { MAX_PLACED_LAMPS, SHOVEL_TIERS } from "./config.ts";
 import type { PlacedLamp, RunStats } from "./simulation.ts";
 
 export const SAVE_STORAGE_KEY = "silly-xbox-games:im-diggin-your-hole:save:v1";
@@ -131,6 +131,14 @@ function isFiniteNum(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value);
 }
 
+function isFiniteVec3(
+  value: unknown,
+): value is { readonly x: number; readonly y: number; readonly z: number } {
+  return (
+    isRecord(value) && isFiniteNum(value["x"]) && isFiniteNum(value["y"]) && isFiniteNum(value["z"])
+  );
+}
+
 export function parseDigSaveData(raw: string): DigSaveData | null {
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -174,14 +182,125 @@ export function parseDigSaveData(raw: string): DigSaveData | null {
       return null;
     }
     if (
-      !Array.isArray(parsed["backpackIds"]) ||
-      !Array.isArray(parsed["lootState"]) ||
-      !Array.isArray(parsed["pipeState"]) ||
-      !Array.isArray(parsed["placedLamps"])
+      !isFiniteNum(stats["maxDepth"]) ||
+      !isFiniteNum(stats["totalCashEarned"]) ||
+      !isFiniteNum(stats["totalDirtDug"]) ||
+      !isFiniteNum(stats["treasuresCollected"]) ||
+      !isFiniteNum(stats["pipesNicked"]) ||
+      !isFiniteNum(stats["elapsedSec"])
     ) {
       return null;
     }
-    return parsed as unknown as DigSaveData;
+
+    const rawBackpack = parsed["backpackIds"];
+    const rawLoot = parsed["lootState"];
+    const rawPipes = parsed["pipeState"];
+    const rawLamps = parsed["placedLamps"];
+    if (
+      !Array.isArray(rawBackpack) ||
+      !Array.isArray(rawLoot) ||
+      !Array.isArray(rawPipes) ||
+      !Array.isArray(rawLamps)
+    ) {
+      return null;
+    }
+
+    const backpackIds: string[] = [];
+    for (const id of rawBackpack) {
+      if (typeof id !== "string") return null;
+      backpackIds.push(id);
+    }
+
+    const lootState: SavedLootEntry[] = [];
+    for (const entry of rawLoot) {
+      if (
+        !isRecord(entry) ||
+        typeof entry["uid"] !== "string" ||
+        typeof entry["revealed"] !== "boolean" ||
+        typeof entry["collected"] !== "boolean"
+      ) {
+        return null;
+      }
+      lootState.push({
+        uid: entry["uid"],
+        revealed: entry["revealed"],
+        collected: entry["collected"],
+      });
+    }
+
+    const pipeState: SavedPipeEntry[] = [];
+    for (const entry of rawPipes) {
+      if (
+        !isRecord(entry) ||
+        typeof entry["id"] !== "string" ||
+        typeof entry["revealed"] !== "boolean" ||
+        typeof entry["triggered"] !== "boolean"
+      ) {
+        return null;
+      }
+      pipeState.push({
+        id: entry["id"],
+        revealed: entry["revealed"],
+        triggered: entry["triggered"],
+      });
+    }
+
+    const placedLamps: PlacedLamp[] = [];
+    for (const entry of rawLamps) {
+      if (
+        !isRecord(entry) ||
+        typeof entry["id"] !== "string" ||
+        !isFiniteVec3(entry["pos"]) ||
+        !isFiniteVec3(entry["normal"])
+      ) {
+        return null;
+      }
+      if (placedLamps.length < MAX_PLACED_LAMPS) {
+        placedLamps.push({
+          id: entry["id"],
+          pos: { x: entry["pos"].x, y: entry["pos"].y, z: entry["pos"].z },
+          normal: { x: entry["normal"].x, y: entry["normal"].y, z: entry["normal"].z },
+        });
+      }
+    }
+
+    return {
+      version: SAVE_VERSION,
+      savedAtIso: parsed["savedAtIso"],
+      seed: parsed["seed"],
+      densityRleBase64: parsed["densityRleBase64"],
+      player: {
+        x: player["x"],
+        y: player["y"],
+        z: player["z"],
+        yaw: player["yaw"],
+        pitch: player["pitch"],
+      },
+      economy: {
+        cash: economy["cash"],
+        battery: economy["battery"],
+        shovelTierIdx: economy["shovelTierIdx"],
+        batteryTierIdx: economy["batteryTierIdx"],
+        backpackTierIdx: economy["backpackTierIdx"],
+        jetpackTierIdx: economy["jetpackTierIdx"],
+        lamps: economy["lamps"],
+        dynamite: economy["dynamite"],
+        headlampEnabled: economy["headlampEnabled"],
+        vaultUnlocked: economy["vaultUnlocked"],
+      },
+      backpackIds,
+      lootState,
+      pipeState,
+      placedLamps,
+      stats: {
+        maxDepth: stats["maxDepth"],
+        totalCashEarned: stats["totalCashEarned"],
+        totalDirtDug: stats["totalDirtDug"],
+        treasuresCollected: stats["treasuresCollected"],
+        pipesNicked: stats["pipesNicked"],
+        elapsedSec: stats["elapsedSec"],
+      },
+    };
   } catch {
     return null;
   }

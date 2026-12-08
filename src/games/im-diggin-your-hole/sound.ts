@@ -3,6 +3,7 @@ export class DigSoundPlayer {
   private ownedCtx: AudioContext | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private jetpackSource: AudioBufferSourceNode | null = null;
+  private jetpackFilter: BiquadFilterNode | null = null;
   private jetpackGain: GainNode | null = null;
   private jetpackActive = false;
   private mutedByVisibility = false;
@@ -315,6 +316,10 @@ export class DigSoundPlayer {
         this.jetpackSource.disconnect();
         this.jetpackSource = null;
       }
+      if (this.jetpackFilter) {
+        this.jetpackFilter.disconnect();
+        this.jetpackFilter = null;
+      }
       if (this.jetpackGain) {
         this.jetpackGain.disconnect();
         this.jetpackGain = null;
@@ -348,6 +353,7 @@ export class DigSoundPlayer {
     };
     src.start();
     this.jetpackSource = src;
+    this.jetpackFilter = filter;
     this.jetpackGain = gain;
   }
 

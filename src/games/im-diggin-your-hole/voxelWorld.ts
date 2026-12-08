@@ -6,6 +6,7 @@ import {
   GRID_X,
   GRID_Y,
   GRID_Z,
+  PIT_CARVE_MARGIN,
   SURFACE_Y_INDEX,
   VOXEL_SIZE,
   type RgbTuple,
@@ -16,6 +17,12 @@ export interface Vec3 {
   readonly x: number;
   readonly y: number;
   readonly z: number;
+}
+
+export interface MutableVec3 {
+  x: number;
+  y: number;
+  z: number;
 }
 
 export interface TerrainRaycastHit {
@@ -41,6 +48,7 @@ export interface CarveResult {
 export interface ChunkGeometry {
   readonly chunkIndex: number;
   readonly positions: Float32Array;
+  readonly normals: Float32Array;
   readonly indices: Uint32Array;
   readonly colors: Float32Array;
   readonly triangleCount: number;
@@ -153,9 +161,13 @@ export class VoxelWorld {
 
   private readonly density: Float32Array;
   private readonly dirtyChunks = new Set<number>();
+  // Reusable scratch buffers for zero-churn Surface Nets chunk meshing
+  private readonly scratchCellToVert: Int32Array;
+  private readonly scratchCornerVals = new Float32Array(8);
 
   constructor() {
     this.density = new Float32Array(GRID_X * GRID_Y * GRID_Z);
+    this.scratchCellToVert = new Int32Array((GRID_X - 1) * (GRID_Z - 1) * (CHUNK_HEIGHT_CELLS + 2));
     this.reset();
   }
 
@@ -264,16 +276,28 @@ export class VoxelWorld {
     return lerp(y0v, y1v, tz);
   }
 
-  sampleGradient(wx: number, wy: number, wz: number): Vec3 {
+  sampleGradientInto(wx: number, wy: number, wz: number, out: MutableVec3): void {
     const eps = 0.22;
     const dx = this.sampleDensity(wx + eps, wy, wz) - this.sampleDensity(wx - eps, wy, wz);
     const dy = this.sampleDensity(wx, wy + eps, wz) - this.sampleDensity(wx, wy - eps, wz);
     const dz = this.sampleDensity(wx, wy, wz + eps) - this.sampleDensity(wx, wy, wz - eps);
-    const len = Math.hypot(dx, dy, dz);
-    if (len < 1e-5) {
-      return { x: 0, y: -1, z: 0 };
+    const lenSq = dx * dx + dy * dy + dz * dz;
+    if (lenSq < 1e-10) {
+      out.x = 0;
+      out.y = -1;
+      out.z = 0;
+      return;
     }
-    return { x: dx / len, y: dy / len, z: dz / len };
+    const invLen = 1 / Math.sqrt(lenSq);
+    out.x = dx * invLen;
+    out.y = dy * invLen;
+    out.z = dz * invLen;
+  }
+
+  sampleGradient(wx: number, wy: number, wz: number): Vec3 {
+    const out: MutableVec3 = { x: 0, y: -1, z: 0 };
+    this.sampleGradientInto(wx, wy, wz, out);
+    return out;
   }
 
   raycastTerrain(origin: Vec3, direction: Vec3, maxDistance: number): TerrainRaycastHit | null {
@@ -417,21 +441,33 @@ export class VoxelWorld {
         continue;
       }
 
+      const maxDist = radius + VOXEL_SIZE * 0.45;
+      const maxDistSq = maxDist * maxDist;
+      const dy = py - wy;
+      const dySq = dy * dy;
+
       for (let iz = minIz; iz <= maxIz; iz += 1) {
         const pz = this.gridToWorldZ(iz);
-        if (Math.abs(pz) > DIG_HALF_EXTENT + 0.15) {
+        if (Math.abs(pz) > DIG_HALF_EXTENT + PIT_CARVE_MARGIN) {
+          continue;
+        }
+        const dz = pz - wz;
+        const dyzSq = dySq + dz * dz;
+        if (dyzSq >= maxDistSq) {
           continue;
         }
         for (let ix = minIx; ix <= maxIx; ix += 1) {
           const px = this.gridToWorldX(ix);
-          if (Math.abs(px) > DIG_HALF_EXTENT + 0.15) {
+          if (Math.abs(px) > DIG_HALF_EXTENT + PIT_CARVE_MARGIN) {
             continue;
           }
 
-          const dist = Math.hypot(px - wx, py - wy, pz - wz);
-          if (dist >= radius + VOXEL_SIZE * 0.45) {
+          const dx = px - wx;
+          const distSq = dx * dx + dyzSq;
+          if (distSq >= maxDistSq) {
             continue;
           }
+          const dist = Math.sqrt(distSq);
 
           const idx = this.indexOf(ix, iy, iz);
           const oldVal = this.density[idx] ?? 0;
@@ -509,8 +545,9 @@ export class VoxelWorld {
   }
 
   /**
-   * Builds watertight Surface Nets mesh geometry for a vertical chunk slice.
-   * Triangle winding is verified for Babylon.js left-handed outward normals.
+   * Builds watertight, single-pass flat-shaded Surface Nets mesh geometry for a vertical chunk.
+   * Precomputes exact Babylon.js left-handed outward face normals so callers can upload directly
+   * without calling ComputeNormals() or convertToFlatShadedMesh().
    */
   buildChunkGeometry(chunkIndex: number): ChunkGeometry {
     const startY = chunkIndex * CHUNK_HEIGHT_CELLS;
@@ -520,16 +557,16 @@ export class VoxelWorld {
 
     const cellsX = GRID_X - 1;
     const cellsZ = GRID_Z - 1;
-    const cellToVert = new Int32Array(cellsX * cellsZ * vertSpanY);
-    cellToVert.fill(-1);
+    const activeCells = cellsX * cellsZ * vertSpanY;
+    const cellToVert = this.scratchCellToVert;
+    cellToVert.fill(-1, 0, activeCells);
 
     const cellKey = (cx: number, cy: number, cz: number): number =>
       cx + cellsX * (cz + cellsZ * (cy - vertMinY));
 
-    const positions: number[] = [];
-    const colors: number[] = [];
-    const indices: number[] = [];
-    const cornerVals = new Float32Array(8);
+    const smoothPositions: number[] = [];
+    const smoothColors: number[] = [];
+    const cornerVals = this.scratchCornerVals;
 
     // 1. Place one smooth vertex inside every sign-changing voxel cell
     for (let cy = vertMinY; cy <= endY; cy += 1) {
@@ -582,28 +619,96 @@ export class VoxelWorld {
           const vy = this.gridToWorldY(cy + sumY / crossings);
           const vz = this.gridToWorldZ(cz + sumZ / crossings);
 
-          const vertIndex = positions.length / 3;
-          positions.push(vx, vy, vz);
+          const vertIndex = smoothPositions.length / 3;
+          smoothPositions.push(vx, vy, vz);
 
           const col = computeTerrainVertexColor(vx, vy, vz, cx, cy, cz);
-          colors.push(col.r, col.g, col.b, 1);
+          smoothColors.push(col.r, col.g, col.b, 1);
           cellToVert[cellKey(cx, cy, cz)] = vertIndex;
         }
       }
     }
+
+    const flatPositions: number[] = [];
+    const flatNormals: number[] = [];
+    const flatColors: number[] = [];
+    const flatIndices: number[] = [];
+
+    const emitFlatTriangle = (i0: number, i1: number, i2: number): void => {
+      const p0 = i0 * 3;
+      const p1 = i1 * 3;
+      const p2 = i2 * 3;
+
+      const x0 = smoothPositions[p0] ?? 0;
+      const y0 = smoothPositions[p0 + 1] ?? 0;
+      const z0 = smoothPositions[p0 + 2] ?? 0;
+      const x1 = smoothPositions[p1] ?? 0;
+      const y1 = smoothPositions[p1 + 1] ?? 0;
+      const z1 = smoothPositions[p1 + 2] ?? 0;
+      const x2 = smoothPositions[p2] ?? 0;
+      const y2 = smoothPositions[p2 + 1] ?? 0;
+      const z2 = smoothPositions[p2 + 2] ?? 0;
+
+      // Exact Babylon.js left-handed face normal: normalize(cross(p0 - p1, p2 - p1))
+      const ax = x0 - x1;
+      const ay = y0 - y1;
+      const az = z0 - z1;
+      const bx = x2 - x1;
+      const by = y2 - y1;
+      const bz = z2 - z1;
+      let nx = ay * bz - az * by;
+      let ny = az * bx - ax * bz;
+      let nz = ax * by - ay * bx;
+      const lenSq = nx * nx + ny * ny + nz * nz;
+      if (lenSq > 1e-12) {
+        const inv = 1 / Math.sqrt(lenSq);
+        nx *= inv;
+        ny *= inv;
+        nz *= inv;
+      } else {
+        nx = 0;
+        ny = 1;
+        nz = 0;
+      }
+
+      const base = flatPositions.length / 3;
+      flatPositions.push(x0, y0, z0, x1, y1, z1, x2, y2, z2);
+      flatNormals.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
+
+      const c0 = i0 * 4;
+      const c1 = i1 * 4;
+      const c2 = i2 * 4;
+      flatColors.push(
+        smoothColors[c0] ?? 1,
+        smoothColors[c0 + 1] ?? 1,
+        smoothColors[c0 + 2] ?? 1,
+        1,
+        smoothColors[c1] ?? 1,
+        smoothColors[c1 + 1] ?? 1,
+        smoothColors[c1 + 2] ?? 1,
+        1,
+        smoothColors[c2] ?? 1,
+        smoothColors[c2 + 1] ?? 1,
+        smoothColors[c2 + 2] ?? 1,
+        1,
+      );
+      flatIndices.push(base, base + 1, base + 2);
+    };
 
     const emitQuad = (v0: number, v1: number, v2: number, v3: number, flip: boolean): void => {
       if (v0 < 0 || v1 < 0 || v2 < 0 || v3 < 0) {
         return;
       }
       if (!flip) {
-        indices.push(v0, v1, v2, v0, v2, v3);
+        emitFlatTriangle(v0, v1, v2);
+        emitFlatTriangle(v0, v2, v3);
       } else {
-        indices.push(v0, v2, v1, v0, v3, v2);
+        emitFlatTriangle(v0, v2, v1);
+        emitFlatTriangle(v0, v3, v2);
       }
     };
 
-    // 2. Emit watertight quads for every sign-changing interior grid edge owned by this chunk
+    // 2. Emit watertight flat-shaded quads for every sign-changing interior grid edge owned by this chunk
     for (let iy = startY; iy <= endY; iy += 1) {
       for (let iz = 0; iz < GRID_Z; iz += 1) {
         for (let ix = 0; ix < GRID_X; ix += 1) {
@@ -657,10 +762,11 @@ export class VoxelWorld {
 
     return {
       chunkIndex,
-      positions: new Float32Array(positions),
-      indices: new Uint32Array(indices),
-      colors: new Float32Array(colors),
-      triangleCount: indices.length / 3,
+      positions: new Float32Array(flatPositions),
+      normals: new Float32Array(flatNormals),
+      indices: new Uint32Array(flatIndices),
+      colors: new Float32Array(flatColors),
+      triangleCount: flatIndices.length / 3,
     };
   }
 }

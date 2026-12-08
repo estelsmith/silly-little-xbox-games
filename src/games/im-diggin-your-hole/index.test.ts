@@ -261,6 +261,11 @@ describe("I'm Diggin' Your Hole Babylon.js Integration (Headless NullEngine)", (
       fn({ stopPropagation: () => {} });
     });
     expect(debug.getState()?.["hasSavedGame"]).toBe(true);
+    // In-place modal reconciliation updates Save Game without replacing button DOM nodes
+    input.setSnapshot({});
+    debug.invoke("stepFrame");
+    const pauseBtnsAfterSave = findNodesByDataset(rootNode, "pauseOption");
+    expect(pauseBtnsAfterSave.find((b) => b.dataset["pauseOption"] === "save")).toBe(saveBtn);
 
     const mainMenuBtn = pauseBtns.find((b) => b.dataset["pauseOption"] === "menu");
     mainMenuBtn?.listeners.get("click")?.forEach((fn) => {

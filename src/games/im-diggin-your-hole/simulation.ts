@@ -21,32 +21,22 @@ import {
   LOOK_SENSITIVITY_MOUSE,
   LOOK_SENSITIVITY_STICK,
   LOOT_CATALOG,
-  MAX_FALL_SPEED,
-  MAX_FLIGHT_HEIGHT,
   MAX_PITCH,
+  MAX_PLACED_LAMPS,
   MIN_PITCH,
-  PLAYER_AIR_CONTROL,
   PLAYER_EYE_HEIGHT,
   PLAYER_GRAVITY,
-  PLAYER_HEIGHT,
-  PLAYER_JUMP_SPEED,
-  PLAYER_RADIUS,
   PLAYER_SPAWN_PITCH,
   PLAYER_SPAWN_X,
   PLAYER_SPAWN_Y,
   PLAYER_SPAWN_YAW,
   PLAYER_SPAWN_Z,
-  PLAYER_WALK_SPEED,
   RESCUE_CASH_PENALTY_RATIO,
   SHED_TERMINAL_POS,
   SHOP_INTERACT_RADIUS,
   SHOVEL_TIERS,
   UTILITY_PIPE_SPECS,
   VICTORY_VAULT_DEPTH,
-  YARD_MAX_X,
-  YARD_MAX_Z,
-  YARD_MIN_X,
-  YARD_MIN_Z,
   type BackpackTier,
   type BatteryTier,
   type JetpackTier,
@@ -56,6 +46,18 @@ import {
   type StratumDef,
   type UtilityPipeDef,
 } from "./config.ts";
+import {
+  buildMainMenuOptions,
+  buildPauseOptions,
+  buildShopItems,
+  buildVictoryOptions,
+  type MainMenuOptionView,
+  type PauseOptionView,
+  type ShopItemId,
+  type ShopItemView,
+  type VictoryOptionView,
+} from "./menus.ts";
+import { stepPlayerPhysics } from "./playerPhysics.ts";
 import {
   clearDigSaveData,
   decodeRleBytes,
@@ -131,35 +133,6 @@ export type SimEvent =
   | { readonly type: "uiConfirm" }
   | { readonly type: "uiBack" };
 
-export type ShopItemId =
-  "sell" | "shovel" | "battery" | "backpack" | "jetpack" | "dynamite" | "lamp";
-
-export interface ShopItemView {
-  readonly id: ShopItemId;
-  readonly title: string;
-  readonly subtitle: string;
-  readonly priceLabel: string;
-  readonly canAfford: boolean;
-  readonly maxed: boolean;
-}
-
-export interface MainMenuOptionView {
-  readonly id: "load" | "new" | "launcher";
-  readonly label: string;
-  readonly subtitle: string;
-}
-
-export interface PauseOptionView {
-  readonly id: "resume" | "save" | "rescue" | "menu";
-  readonly label: string;
-  readonly subtitle: string;
-}
-
-export interface VictoryOptionView {
-  readonly id: "continue" | "restart" | "menu";
-  readonly label: string;
-}
-
 export interface RunStats {
   maxDepth: number;
   totalCashEarned: number;
@@ -225,7 +198,7 @@ export class DigSimulation {
   batteryTierIdx = 0;
   backpackTierIdx = 0;
   jetpackTierIdx = 0;
-  battery = BATTERY_TIERS[0]?.capacity ?? 100;
+  battery = BATTERY_TIERS[0].capacity;
   backpack: LootDef[] = [];
   lamps = INITIAL_LAMPS;
   dynamite = INITIAL_DYNAMITE;
@@ -438,53 +411,25 @@ export class DigSimulation {
   }
 
   getShovelTier(): ShovelTier {
-    const tier = SHOVEL_TIERS[clamp(this.shovelTierIdx, 0, SHOVEL_TIERS.length - 1)];
-    if (tier) {
-      return tier;
-    }
-    return {
-      tier: 1,
-      name: "Rusty Shovel",
-      cost: 0,
-      digRadius: 1.12,
-      digReach: 3.7,
-      cooldownSec: 0.34,
-      maxHardness: 1,
-      energyCost: 4.5,
-      description: "Breaks Topsoil & Clay",
-    };
+    return SHOVEL_TIERS[clamp(this.shovelTierIdx, 0, SHOVEL_TIERS.length - 1)] ?? SHOVEL_TIERS[0];
   }
 
   getBatteryTier(): BatteryTier {
-    const tier = BATTERY_TIERS[clamp(this.batteryTierIdx, 0, BATTERY_TIERS.length - 1)];
-    if (tier) {
-      return tier;
-    }
-    return { tier: 1, name: "Lawnmower Cell", cost: 0, capacity: 100, description: "100 Energy" };
+    return (
+      BATTERY_TIERS[clamp(this.batteryTierIdx, 0, BATTERY_TIERS.length - 1)] ?? BATTERY_TIERS[0]
+    );
   }
 
   getBackpackTier(): BackpackTier {
-    const tier = BACKPACK_TIERS[clamp(this.backpackTierIdx, 0, BACKPACK_TIERS.length - 1)];
-    if (tier) {
-      return tier;
-    }
-    return { tier: 1, name: "Canvas Tote", cost: 0, capacity: 6, description: "Holds 6 items" };
+    return (
+      BACKPACK_TIERS[clamp(this.backpackTierIdx, 0, BACKPACK_TIERS.length - 1)] ?? BACKPACK_TIERS[0]
+    );
   }
 
   getJetpackTier(): JetpackTier {
-    const tier = JETPACK_TIERS[clamp(this.jetpackTierIdx, 0, JETPACK_TIERS.length - 1)];
-    if (tier) {
-      return tier;
-    }
-    return {
-      tier: 1,
-      name: "Leaf-Blower Pack",
-      cost: 0,
-      thrustAccel: 24.5,
-      maxAscentSpeed: 5.2,
-      energyPerSec: 16,
-      description: "Basic shaft lift",
-    };
+    return (
+      JETPACK_TIERS[clamp(this.jetpackTierIdx, 0, JETPACK_TIERS.length - 1)] ?? JETPACK_TIERS[0]
+    );
   }
 
   getPlayerDepth(): number {
@@ -542,127 +487,33 @@ export class DigSimulation {
   }
 
   getShopItems(): readonly ShopItemView[] {
-    const backpackVal = this.getBackpackValue();
-    const nextShovel = SHOVEL_TIERS[this.shovelTierIdx + 1];
-    const nextBattery = BATTERY_TIERS[this.batteryTierIdx + 1];
-    const nextBackpack = BACKPACK_TIERS[this.backpackTierIdx + 1];
-    const nextJetpack = JETPACK_TIERS[this.jetpackTierIdx + 1];
-
-    return [
-      {
-        id: "sell",
-        title: "Sell Backpack Loot",
-        subtitle:
-          this.backpack.length > 0
-            ? `${String(this.backpack.length)} item${this.backpack.length === 1 ? "" : "s"} ready to cash out`
-            : "Dig up buried treasure first",
-        priceLabel: backpackVal > 0 ? `+$${String(backpackVal)}` : "EMPTY",
-        canAfford: this.backpack.length > 0,
-        maxed: false,
-      },
-      {
-        id: "shovel",
-        title: nextShovel ? `Upgrade: ${nextShovel.name}` : `Tool: ${this.getShovelTier().name}`,
-        subtitle: nextShovel ? nextShovel.description : "Maximum dig tier unlocked",
-        priceLabel: nextShovel ? `$${String(nextShovel.cost)}` : "MAX",
-        canAfford: nextShovel ? this.cash >= nextShovel.cost : false,
-        maxed: !nextShovel,
-      },
-      {
-        id: "battery",
-        title: nextBattery
-          ? `Upgrade: ${nextBattery.name}`
-          : `Battery: ${this.getBatteryTier().name}`,
-        subtitle: nextBattery ? nextBattery.description : "Maximum battery unlocked",
-        priceLabel: nextBattery ? `$${String(nextBattery.cost)}` : "MAX",
-        canAfford: nextBattery ? this.cash >= nextBattery.cost : false,
-        maxed: !nextBattery,
-      },
-      {
-        id: "backpack",
-        title: nextBackpack
-          ? `Upgrade: ${nextBackpack.name}`
-          : `Pack: ${this.getBackpackTier().name}`,
-        subtitle: nextBackpack ? nextBackpack.description : "Maximum backpack unlocked",
-        priceLabel: nextBackpack ? `$${String(nextBackpack.cost)}` : "MAX",
-        canAfford: nextBackpack ? this.cash >= nextBackpack.cost : false,
-        maxed: !nextBackpack,
-      },
-      {
-        id: "jetpack",
-        title: nextJetpack
-          ? `Upgrade: ${nextJetpack.name}`
-          : `Jetpack: ${this.getJetpackTier().name}`,
-        subtitle: nextJetpack ? nextJetpack.description : "Maximum jetpack unlocked",
-        priceLabel: nextJetpack ? `$${String(nextJetpack.cost)}` : "MAX",
-        canAfford: nextJetpack ? this.cash >= nextJetpack.cost : false,
-        maxed: !nextJetpack,
-      },
-      {
-        id: "dynamite",
-        title: `Buy Dynamite (${String(this.dynamite)}/${String(DYNAMITE_MAX)})`,
-        subtitle: "Blasts through any hardness",
-        priceLabel: this.dynamite >= DYNAMITE_MAX ? "FULL" : `$${String(DYNAMITE_COST)}`,
-        canAfford: this.dynamite < DYNAMITE_MAX && this.cash >= DYNAMITE_COST,
-        maxed: this.dynamite >= DYNAMITE_MAX,
-      },
-      {
-        id: "lamp",
-        title: `Buy Glow Lamp (${String(this.lamps)}/${String(LAMP_MAX)})`,
-        subtitle: "Lights up dark underground shafts",
-        priceLabel: this.lamps >= LAMP_MAX ? "FULL" : `$${String(LAMP_COST)}`,
-        canAfford: this.lamps < LAMP_MAX && this.cash >= LAMP_COST,
-        maxed: this.lamps >= LAMP_MAX,
-      },
-    ];
+    return buildShopItems({
+      cash: this.cash,
+      backpackCount: this.backpack.length,
+      backpackValue: this.getBackpackValue(),
+      shovelTierIdx: this.shovelTierIdx,
+      batteryTierIdx: this.batteryTierIdx,
+      backpackTierIdx: this.backpackTierIdx,
+      jetpackTierIdx: this.jetpackTierIdx,
+      currentShovel: this.getShovelTier(),
+      currentBattery: this.getBatteryTier(),
+      currentBackpack: this.getBackpackTier(),
+      currentJetpack: this.getJetpackTier(),
+      dynamite: this.dynamite,
+      lamps: this.lamps,
+    });
   }
 
   getMainMenuOptions(): readonly MainMenuOptionView[] {
-    const options: MainMenuOptionView[] = [];
-    if (this.saveSummary) {
-      const s = this.saveSummary;
-      options.push({
-        id: "load",
-        label: "Load Saved Game",
-        subtitle: `Depth ${s.depth.toFixed(1)}m · $${String(s.cash)} · ${s.shovelName}`,
-      });
-    }
-    options.push({
-      id: "new",
-      label: "Start New Game",
-      subtitle: this.saveSummary
-        ? "Fresh backyard excavation (keeps save until you save over it)"
-        : "Grab your shovel and carve into the backyard",
-    });
-    options.push({
-      id: "launcher",
-      label: "Return to Launcher",
-      subtitle: "Back to Xbox Games selection",
-    });
-    return options;
+    return buildMainMenuOptions(this.saveSummary);
   }
 
   getPauseOptions(): readonly PauseOptionView[] {
-    return [
-      { id: "resume", label: "Resume Digging", subtitle: "" },
-      {
-        id: "save",
-        label: "Save Game",
-        subtitle: this.saveJustConfirmed
-          ? "Saved! Progress stored locally."
-          : "Save your carved hole, gear & cash",
-      },
-      { id: "rescue", label: "Surface Winch Rescue", subtitle: "Tow back to Solar Charger Pad" },
-      { id: "menu", label: "Main Menu", subtitle: "Return to the game title screen" },
-    ];
+    return buildPauseOptions(this.saveJustConfirmed);
   }
 
   getVictoryOptions(): readonly VictoryOptionView[] {
-    return [
-      { id: "continue", label: "Keep Digging" },
-      { id: "restart", label: "Start Fresh Yard" },
-      { id: "menu", label: "Main Menu" },
-    ];
+    return buildVictoryOptions();
   }
 
   exportSaveData(): DigSaveData {
@@ -1120,7 +971,7 @@ export class DigSimulation {
     }
 
     // 2. Player Movement, Jump & Jetpack
-    this.updatePlayerMovement(dt, input, guarded);
+    stepPlayerPhysics(this, this.world, dt, input, guarded, this.getJetpackTier());
 
     // 3. Active Dynamite Projectiles & Fuses
     this.updateDynamite(dt);
@@ -1282,179 +1133,6 @@ export class DigSimulation {
     return 0;
   }
 
-  private updatePlayerMovement(dt: number, input: InputSnapshot, guarded: boolean): void {
-    const sinY = Math.sin(this.yaw);
-    const cosY = Math.cos(this.yaw);
-
-    // Forward is -moveY (W / Stick Up is -1), Right is +moveX (D / Stick Right is +1)
-    const forwardInput = -input.moveY;
-    const strafeInput = input.moveX;
-    let moveX = sinY * forwardInput + cosY * strafeInput;
-    let moveZ = cosY * forwardInput - sinY * strafeInput;
-    const moveMag = Math.hypot(moveX, moveZ);
-    if (moveMag > 1) {
-      moveX /= moveMag;
-      moveZ /= moveMag;
-    }
-
-    const control = this.grounded ? 1 : PLAYER_AIR_CONTROL;
-    const targetVx = moveX * PLAYER_WALK_SPEED;
-    const targetVz = moveZ * PLAYER_WALK_SPEED;
-    const blend = Math.min(1, dt * (this.grounded ? 14 : 6) * control);
-    this.velX += (targetVx - this.velX) * blend;
-    this.velZ += (targetVz - this.velZ) * blend;
-
-    if (this.grounded && moveMag > 0.1) {
-      this.walkPhase += dt * 9.5 * Math.min(1, moveMag);
-    }
-
-    // Jump & Jetpack
-    this.jetpackActive = false;
-    if (!guarded && input.justPressed.actionPrimary && this.grounded) {
-      this.velY = PLAYER_JUMP_SPEED;
-      this.grounded = false;
-      this.airborneTime = 0;
-    }
-
-    if (!this.grounded) {
-      this.airborneTime += dt;
-    } else {
-      this.airborneTime = 0;
-    }
-
-    const wantsJetpack =
-      !guarded && input.held.actionPrimary && (!this.grounded || this.getPlayerDepth() > 0.45);
-    if (wantsJetpack && this.battery > 0 && (this.airborneTime > 0.14 || !this.grounded)) {
-      const jet = this.getJetpackTier();
-      const drain = jet.energyPerSec * dt;
-      this.battery = Math.max(0, this.battery - drain);
-      this.velY = Math.min(jet.maxAscentSpeed, this.velY + jet.thrustAccel * dt);
-      this.grounded = false;
-      this.jetpackActive = true;
-    } else {
-      this.velY = Math.max(-MAX_FALL_SPEED, this.velY - PLAYER_GRAVITY * dt);
-    }
-
-    // Integrate with substeps so fast jetpack/falls never tunnel through thin ledges
-    const substeps = 2;
-    const subDt = dt / substeps;
-    for (let s = 0; s < substeps; s += 1) {
-      const wasUnderground = this.playerY < -0.35;
-      this.playerX += this.velX * subDt;
-      this.playerY += this.velY * subDt;
-      this.playerZ += this.velZ * subDt;
-      this.resolvePlayerCollision(wasUnderground);
-    }
-  }
-
-  private resolvePlayerCollision(wasUnderground: boolean): void {
-    // Keep player inside the backyard fence perimeter
-    this.playerX = clamp(this.playerX, YARD_MIN_X + PLAYER_RADIUS, YARD_MAX_X - PLAYER_RADIUS);
-    this.playerZ = clamp(this.playerZ, YARD_MIN_Z + PLAYER_RADIUS, YARD_MAX_Z - PLAYER_RADIUS);
-
-    // While underground below the surface lip, keep player horizontally bounded by the solid pit walls
-    const pitWallLimit = DIG_HALF_EXTENT + 0.1 - PLAYER_RADIUS;
-    if (wasUnderground) {
-      if (this.playerX < -pitWallLimit) {
-        this.playerX = -pitWallLimit;
-        if (this.velX < 0) this.velX = 0;
-      } else if (this.playerX > pitWallLimit) {
-        this.playerX = pitWallLimit;
-        if (this.velX > 0) this.velX = 0;
-      }
-      if (this.playerZ < -pitWallLimit) {
-        this.playerZ = -pitWallLimit;
-        if (this.velZ < 0) this.velZ = 0;
-      } else if (this.playerZ > pitWallLimit) {
-        this.playerZ = pitWallLimit;
-        if (this.velZ > 0) this.velZ = 0;
-      }
-    }
-
-    // Solid shed footprint on the West edge above ground
-    const shedFrontX = SHED_TERMINAL_POS.x - 0.55;
-    if (
-      this.playerY > -1.0 &&
-      this.playerZ > SHED_TERMINAL_POS.z - 2.2 &&
-      this.playerZ < SHED_TERMINAL_POS.z + 2.2 &&
-      this.playerX < shedFrontX
-    ) {
-      this.playerX = shedFrontX;
-      if (this.velX < 0) this.velX = 0;
-    }
-
-    // Keep player above absolute bedrock floor and below the cloud ceiling
-    if (this.playerY < -BEDROCK_DEPTH + 0.15) {
-      this.playerY = -BEDROCK_DEPTH + 0.15;
-      if (this.velY < 0) this.velY = 0;
-    } else if (this.playerY > MAX_FLIGHT_HEIGHT) {
-      this.playerY = MAX_FLIGHT_HEIGHT;
-      if (this.velY > 0) this.velY = 0;
-    }
-
-    let landed = false;
-
-    // Resolve capsule against smooth trilinear scalar terrain density field
-    for (let iter = 0; iter < 3; iter += 1) {
-      // Foot probe
-      const footD = this.world.sampleDensity(this.playerX, this.playerY, this.playerZ);
-      if (footD > 0) {
-        const g = this.world.sampleGradient(this.playerX, this.playerY, this.playerZ);
-        const push = footD * this.world.voxelSize * 0.72;
-        this.playerX -= g.x * push;
-        this.playerY -= g.y * push;
-        this.playerZ -= g.z * push;
-        if (-g.y > 0.42) {
-          landed = true;
-          if (this.velY < 0) this.velY = 0;
-        }
-      }
-
-      // Waist & shoulder ring probes (6 directions around player cylinder)
-      const ringHeights = [0.42, 1.05, PLAYER_HEIGHT - 0.12];
-      for (const h of ringHeights) {
-        const py = this.playerY + h;
-        for (let a = 0; a < 6; a += 1) {
-          const angle = (a * Math.PI) / 3;
-          const ox = Math.cos(angle) * PLAYER_RADIUS;
-          const oz = Math.sin(angle) * PLAYER_RADIUS;
-          const d = this.world.sampleDensity(this.playerX + ox, py, this.playerZ + oz);
-          if (d > 0) {
-            const g = this.world.sampleGradient(this.playerX + ox, py, this.playerZ + oz);
-            const push = Math.min(0.28, d * this.world.voxelSize * 0.55);
-            this.playerX -= g.x * push;
-            this.playerY -= g.y * push;
-            this.playerZ -= g.z * push;
-            if (h > 1.2 && -g.y < -0.5 && this.velY > 0) {
-              this.velY = 0;
-            }
-          }
-        }
-      }
-    }
-
-    // Flat surrounding yard ground outside the dig pit (only when starting on/above surface — never teleport from underground!)
-    if (
-      !wasUnderground &&
-      !this.world.isInsideDigZone(this.playerX, this.playerZ) &&
-      this.playerY <= 0
-    ) {
-      this.playerY = 0;
-      if (this.velY < 0) this.velY = 0;
-      landed = true;
-    }
-
-    // Grounded check slightly beneath feet
-    if (!landed && this.velY <= 0.1) {
-      const belowD = this.world.sampleDensity(this.playerX, this.playerY - 0.1, this.playerZ);
-      if (belowD > -0.04) {
-        landed = true;
-      }
-    }
-
-    this.grounded = landed;
-  }
-
   private tryDig(): void {
     const target = this.currentTarget;
     if (!target) {
@@ -1560,6 +1238,9 @@ export class DigSimulation {
       y: hit.point.y + hit.normal.y * 0.16,
       z: hit.point.z + hit.normal.z * 0.16,
     };
+    if (this.placedLamps.length >= MAX_PLACED_LAMPS) {
+      this.placedLamps.shift();
+    }
     this.placedLamps.push({
       id: `lamp-${String(this.nextEntityUid++)}`,
       pos,

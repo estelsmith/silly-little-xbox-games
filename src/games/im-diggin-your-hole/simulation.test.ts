@@ -10,6 +10,7 @@ import {
   JETPACK_TIERS,
   LAMP_COST,
   MAX_FLIGHT_HEIGHT,
+  MAX_PLACED_LAMPS,
   SHED_TERMINAL_POS,
   SHOVEL_TIERS,
   UTILITY_PIPE_SPECS,
@@ -211,6 +212,15 @@ describe("DigSimulation", () => {
     sim.update(1 / 60, makeInput({ justPressed: { bumperLeft: true } }));
     expect(sim.lamps).toBe(lampsBefore - 1);
     expect(sim.placedLamps.length).toBe(1);
+
+    // Placing more than MAX_PLACED_LAMPS recycles the oldest lamp so memory stays bounded
+    sim.lamps = MAX_PLACED_LAMPS + 3;
+    const firstLampId = sim.placedLamps[0]?.id;
+    for (let i = 0; i < MAX_PLACED_LAMPS + 2; i += 1) {
+      sim.update(1 / 60, makeInput({ justPressed: { bumperLeft: true } }));
+    }
+    expect(sim.placedLamps.length).toBe(MAX_PLACED_LAMPS);
+    expect(sim.placedLamps.some((l) => l.id === firstLampId)).toBe(false);
 
     // Throw Dynamite (RB / F) and step past fuse duration to detonate
     const dynBefore = sim.dynamite;

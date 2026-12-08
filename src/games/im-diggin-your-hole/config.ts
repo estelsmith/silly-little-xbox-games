@@ -9,6 +9,7 @@ export const SURFACE_Y_INDEX = 40.5;
 export const CHUNK_HEIGHT_CELLS = 6;
 
 export const DIG_HALF_EXTENT = 10.8;
+export const PIT_CARVE_MARGIN = 0.15;
 export const YARD_MIN_X = -18.8;
 export const YARD_MAX_X = 12.6;
 export const YARD_MIN_Z = -12.6;
@@ -47,6 +48,7 @@ export const DYNAMITE_THROW_SPEED = 8.2;
 
 export const LAMP_COST = 20;
 export const LAMP_MAX = 12;
+export const MAX_PLACED_LAMPS = 48;
 export const INITIAL_LAMPS = 2;
 export const INITIAL_DYNAMITE = 1;
 export const MAX_ACTIVE_LAMP_LIGHTS = 8;
@@ -74,7 +76,7 @@ export interface StratumDef {
   readonly energyMultiplier: number;
 }
 
-const STRATA: readonly StratumDef[] = [
+const STRATA: readonly [StratumDef, ...StratumDef[]] = [
   {
     id: "topsoil",
     name: "Backyard Topsoil",
@@ -134,20 +136,7 @@ export function getStratumAtDepth(depth: number): StratumDef {
       return stratum;
     }
   }
-  const last = STRATA[STRATA.length - 1];
-  if (last) {
-    return last;
-  }
-  return {
-    id: "deep-cavern",
-    name: "Deep Cavern Slate",
-    minDepth: 26,
-    maxDepth: 34,
-    hardness: 4,
-    color: { r: 0.19, g: 0.14, b: 0.24 },
-    accentColor: { r: 0.42, g: 0.22, b: 0.14 },
-    energyMultiplier: 1.75,
-  };
+  return STRATA[STRATA.length - 1] ?? STRATA[0];
 }
 
 export interface ShovelTier {
@@ -162,7 +151,7 @@ export interface ShovelTier {
   readonly description: string;
 }
 
-export const SHOVEL_TIERS: readonly ShovelTier[] = [
+export const SHOVEL_TIERS: readonly [ShovelTier, ...ShovelTier[]] = [
   {
     tier: 1,
     name: "Rusty Shovel",
@@ -217,7 +206,7 @@ export interface BatteryTier {
   readonly description: string;
 }
 
-export const BATTERY_TIERS: readonly BatteryTier[] = [
+export const BATTERY_TIERS: readonly [BatteryTier, ...BatteryTier[]] = [
   { tier: 1, name: "Lawnmower Cell", cost: 0, capacity: 100, description: "100 Energy" },
   { tier: 2, name: "Dual Lithium Pack", cost: 75, capacity: 170, description: "170 Energy" },
   { tier: 3, name: "Contractor Bank", cost: 190, capacity: 260, description: "260 Energy" },
@@ -232,7 +221,7 @@ export interface BackpackTier {
   readonly description: string;
 }
 
-export const BACKPACK_TIERS: readonly BackpackTier[] = [
+export const BACKPACK_TIERS: readonly [BackpackTier, ...BackpackTier[]] = [
   { tier: 1, name: "Canvas Tote", cost: 0, capacity: 6, description: "Holds 6 items" },
   { tier: 2, name: "Tool Satchel", cost: 65, capacity: 10, description: "Holds 10 items" },
   { tier: 3, name: "Hauler Pack", cost: 170, capacity: 16, description: "Holds 16 items" },
@@ -249,7 +238,7 @@ export interface JetpackTier {
   readonly description: string;
 }
 
-export const JETPACK_TIERS: readonly JetpackTier[] = [
+export const JETPACK_TIERS: readonly [JetpackTier, ...JetpackTier[]] = [
   {
     tier: 1,
     name: "Leaf-Blower Pack",

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { MAX_PLACED_LAMPS } from "./config.ts";
 import {
   clearDigSaveData,
   decodeRleBytes,
@@ -152,5 +153,48 @@ describe("SaveData RLE & Persistence", () => {
     const badStorage = createMemoryStorage();
     badStorage.setItem(SAVE_STORAGE_KEY, "corrupt");
     expect(readDigSaveData(badStorage)).toBeNull();
+  });
+
+  it("strictly validates save array elements, stats fields, and placed lamp bounds", () => {
+    const sim = new DigSimulation(8112026, null, false);
+    const base = sim.exportSaveData();
+    expect(parseDigSaveData(JSON.stringify(base))).not.toBeNull();
+
+    // Malformed backpackIds element
+    expect(parseDigSaveData(JSON.stringify({ ...base, backpackIds: [123] }))).toBeNull();
+
+    // Malformed lootState element
+    expect(
+      parseDigSaveData(JSON.stringify({ ...base, lootState: [{ uid: "x", revealed: "yes" }] })),
+    ).toBeNull();
+
+    // Malformed pipeState element
+    expect(
+      parseDigSaveData(JSON.stringify({ ...base, pipeState: [{ id: 1, revealed: true }] })),
+    ).toBeNull();
+
+    // Malformed placedLamps element (non-finite coordinate)
+    expect(
+      parseDigSaveData(
+        JSON.stringify({
+          ...base,
+          placedLamps: [{ id: "l1", pos: { x: null, y: 0, z: 0 }, normal: { x: 0, y: 1, z: 0 } }],
+        }),
+      ),
+    ).toBeNull();
+
+    // Excessive placedLamps beyond MAX_PLACED_LAMPS are capped cleanly
+    const tooManyLamps = Array.from({ length: MAX_PLACED_LAMPS + 5 }, (_, i) => ({
+      id: `l-${String(i)}`,
+      pos: { x: 0, y: -1, z: 0 },
+      normal: { x: 0, y: 1, z: 0 },
+    }));
+    const clamped = parseDigSaveData(JSON.stringify({ ...base, placedLamps: tooManyLamps }));
+    expect(clamped?.placedLamps.length).toBe(MAX_PLACED_LAMPS);
+
+    // Malformed stats field
+    expect(
+      parseDigSaveData(JSON.stringify({ ...base, stats: { ...base.stats, maxDepth: "deep" } })),
+    ).toBeNull();
   });
 });

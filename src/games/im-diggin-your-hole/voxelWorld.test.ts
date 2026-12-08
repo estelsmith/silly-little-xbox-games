@@ -73,21 +73,26 @@ describe("VoxelWorld & Surface Nets", () => {
     expect(world.consumeDirtyChunks()).toEqual([]);
   });
 
-  it("generates Surface Nets geometry with verified Babylon.js outward +Y normals on the lawn", () => {
+  it("generates single-pass flat-shaded Surface Nets geometry with verified outward +Y normals", () => {
     const world = new VoxelWorld();
     const topChunkIdx = world.chunkCount - 1;
     const geom = world.buildChunkGeometry(topChunkIdx);
 
     expect(geom.triangleCount).toBeGreaterThan(100);
+    expect(geom.normals.length).toBe(geom.positions.length);
     expect(geom.colors.length).toBe((geom.positions.length / 3) * 4);
 
-    const normals = new Float32Array(geom.positions.length);
-    VertexData.ComputeNormals(geom.positions, geom.indices, normals);
+    // Direct flat-shaded normals must match Babylon's VertexData.ComputeNormals
+    const expectedNormals = new Float32Array(geom.positions.length);
+    VertexData.ComputeNormals(geom.positions, geom.indices, expectedNormals);
+    for (let i = 0; i < geom.normals.length; i += 1) {
+      expect(geom.normals[i]).toBeCloseTo(expectedNormals[i] ?? 0, 4);
+    }
 
     // Every surface normal on the flat initial backyard must point upward (+Y)
     let upwardCount = 0;
-    for (let i = 0; i < normals.length; i += 3) {
-      const ny = normals[i + 1] ?? 0;
+    for (let i = 0; i < geom.normals.length; i += 3) {
+      const ny = geom.normals[i + 1] ?? 0;
       if (ny > 0.9) {
         upwardCount += 1;
       }
@@ -100,10 +105,9 @@ describe("VoxelWorld & Surface Nets", () => {
     world.carveSphere(0, -1.8, 0, 2.3, 4);
     world.carveSphere(0, -0.2, 0, 2.3, 4);
 
-    // Check normals on the top chunk after carving a crater
+    // Check precomputed flat-shaded normals directly on the top chunk after carving a crater
     const topGeom = world.buildChunkGeometry(world.chunkCount - 1);
-    const normals = new Float32Array(topGeom.positions.length);
-    VertexData.ComputeNormals(topGeom.positions, topGeom.indices, normals);
+    const normals = topGeom.normals;
 
     let hasPosX = false;
     let hasNegX = false;
