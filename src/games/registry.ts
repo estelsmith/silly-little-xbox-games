@@ -1,6 +1,7 @@
-import type { GameContext, GameModule } from "../shared/types.ts";
+import type { CustomGameContext, GameContext, GameModule } from "../shared/types.ts";
 import highwayInterceptorPreviewUrl from "./highway-interceptor/preview.svg";
 import hoppersCrossingPreviewUrl from "./hoppers-crossing/preview.svg";
+import imDigginYourHolePreviewUrl from "./im-diggin-your-hole/preview.svg";
 import riffAndReloadPreviewUrl from "./riff-and-reload/preview.svg";
 
 export const games: readonly GameModule[] = [
@@ -32,6 +33,17 @@ export const games: readonly GameModule[] = [
     async createScene(context: GameContext) {
       const { createHoppersCrossingScene } = await import("./hoppers-crossing/index.ts");
       return createHoppersCrossingScene(context);
+    },
+  },
+  {
+    id: "im-diggin-your-hole",
+    title: "I'm Diggin' Your Hole",
+    description: "3D backyard excavation: carve deep holes, sell buried loot & upgrade gear.",
+    previewImage: imDigginYourHolePreviewUrl,
+    runtime: "babylon",
+    async mount(container: HTMLElement, context: CustomGameContext) {
+      const { mountImDigginYourHole } = await import("./im-diggin-your-hole/index.ts");
+      return mountImDigginYourHole(container, context);
     },
   },
 ];

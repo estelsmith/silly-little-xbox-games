@@ -1,0 +1,170 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { DigSoundPlayer } from "./sound.ts";
+
+function createFakeAudioContext(initialState: AudioContextState = "running"): {
+  ctx: AudioContext;
+  closeSpy: ReturnType<typeof vi.fn>;
+  resumeSpy: ReturnType<typeof vi.fn>;
+  oscillators: {
+    start: ReturnType<typeof vi.fn>;
+    stop: ReturnType<typeof vi.fn>;
+    disconnect: ReturnType<typeof vi.fn>;
+    onended: (() => void) | null;
+  }[];
+  sources: {
+    start: ReturnType<typeof vi.fn>;
+    stop: ReturnType<typeof vi.fn>;
+    disconnect: ReturnType<typeof vi.fn>;
+    onended: (() => void) | null;
+  }[];
+} {
+  const closeSpy = vi.fn().mockResolvedValue(undefined);
+  const resumeSpy = vi.fn().mockResolvedValue(undefined);
+  const oscillators: {
+    start: ReturnType<typeof vi.fn>;
+    stop: ReturnType<typeof vi.fn>;
+    disconnect: ReturnType<typeof vi.fn>;
+    onended: (() => void) | null;
+  }[] = [];
+  const sources: {
+    start: ReturnType<typeof vi.fn>;
+    stop: ReturnType<typeof vi.fn>;
+    disconnect: ReturnType<typeof vi.fn>;
+    onended: (() => void) | null;
+  }[] = [];
+
+  const makeParam = () => ({
+    setValueAtTime: vi.fn(),
+    exponentialRampToValueAtTime: vi.fn(),
+    linearRampToValueAtTime: vi.fn(),
+  });
+
+  const ctx = {
+    state: initialState,
+    currentTime: 1.0,
+    sampleRate: 44100,
+    destination: {},
+    resume: resumeSpy,
+    close: closeSpy,
+    createBuffer: (_ch: number, len: number, sr: number) => ({
+      sampleRate: sr,
+      getChannelData: () => new Float32Array(len),
+    }),
+    createBufferSource: () => {
+      const node = {
+        buffer: null as unknown,
+        loop: false,
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+        start: vi.fn(),
+        stop: vi.fn(),
+        onended: null as (() => void) | null,
+      };
+      sources.push(node);
+      return node;
+    },
+    createOscillator: () => {
+      const node = {
+        type: "sine",
+        frequency: makeParam(),
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+        start: vi.fn(),
+        stop: vi.fn(),
+        onended: null as (() => void) | null,
+      };
+      oscillators.push(node);
+      return node;
+    },
+    createGain: () => ({
+      gain: makeParam(),
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+    }),
+    createBiquadFilter: () => ({
+      type: "lowpass",
+      frequency: makeParam(),
+      Q: makeParam(),
+      connect: vi.fn(),
+      disconnect: vi.fn(),
+    }),
+  } as unknown as AudioContext;
+
+  return { ctx, closeSpy, resumeSpy, oscillators, sources };
+}
+
+describe("DigSoundPlayer", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("reuses a shared AudioContext, plays all sound effects, and never closes the shared context", () => {
+    const fake = createFakeAudioContext("suspended");
+    const player = new DigSoundPlayer(() => fake.ctx);
+
+    player.playDig(4);
+    player.playHardClink();
+    player.playLoot(200);
+    player.playLoot(80);
+    player.playLoot(20);
+    player.playSellOrUpgrade();
+    player.playExplosion();
+    player.playPipeZap();
+    player.playLampClick();
+    player.playVictory();
+
+    expect(fake.resumeSpy).toHaveBeenCalled();
+    expect(fake.oscillators.length).toBeGreaterThan(10);
+    expect(fake.sources.length).toBeGreaterThanOrEqual(2);
+
+    // Trigger onended callbacks to verify clean disconnection
+    for (const osc of fake.oscillators) {
+      osc.onended?.();
+      expect(osc.disconnect).toHaveBeenCalled();
+    }
+    for (const src of fake.sources) {
+      src.onended?.();
+      expect(src.disconnect).toHaveBeenCalled();
+    }
+
+    // Jetpack loop start + stop
+    player.setJetpackLoop(true);
+    player.setJetpackLoop(true); // idempotent
+    player.setJetpackLoop(false);
+
+    player.dispose();
+    // Shared AudioContext MUST NOT be closed!
+    expect(fake.closeSpy).not.toHaveBeenCalled();
+  });
+
+  it("safely no-ops when AudioContext is unavailable and closes an owned fallback context", () => {
+    const originalAudioCtx = globalThis.AudioContext;
+    try {
+      Object.defineProperty(globalThis, "AudioContext", {
+        configurable: true,
+        value: undefined,
+      });
+      const silent = new DigSoundPlayer(() => null);
+      silent.playDig(0);
+      silent.setJetpackLoop(true);
+      silent.dispose();
+
+      const fake = createFakeAudioContext("running");
+      Object.defineProperty(globalThis, "AudioContext", {
+        configurable: true,
+        value: function OwnedCtx() {
+          return fake.ctx;
+        },
+      });
+      const owned = new DigSoundPlayer(() => null);
+      owned.playLampClick();
+      owned.dispose();
+      expect(fake.closeSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      Object.defineProperty(globalThis, "AudioContext", {
+        configurable: true,
+        value: originalAudioCtx,
+      });
+    }
+  });
+});

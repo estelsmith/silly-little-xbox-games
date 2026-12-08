@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" width="1280" height="720">
+  <defs>
+    <linearGradient id="skyGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="100%" stop-color="#bae6fd" />
+    </linearGradient>
+    <linearGradient id="shaftGlow" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a" />
+      <stop offset="65%" stop-color="#090d16" />
+      <stop offset="100%" stop-color="#1e1b4b" />
+    </linearGradient>
+    <radialGradient id="lampHalo" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#fde047" stop-opacity="0.85" />
+      <stop offset="100%" stop-color="#fde047" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="titleShade" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#060a14" stop-opacity="0" />
+      <stop offset="48%" stop-color="#060a14" stop-opacity="0.78" />
+      <stop offset="100%" stop-color="#060a14" stop-opacity="0.96" />
+    </linearGradient>
+  </defs>
+
+  <!-- Sunny Suburban Sky -->
+  <rect x="0" y="0" width="640" height="122" fill="url(#skyGrad)" />
+  <!-- Sun & Clouds -->
+  <circle cx="556" cy="40" r="24" fill="#fef08a" />
+  <circle cx="556" cy="40" r="17" fill="#fde047" />
+  <g fill="#ffffff" fill-opacity="0.92">
+    <rect x="74" y="22" width="76" height="18" rx="9" />
+    <rect x="92" y="14" width="44" height="16" rx="8" />
+    <rect x="358" y="28" width="90" height="18" rx="9" />
+    <rect x="382" y="18" width="46" height="16" rx="8" />
+  </g>
+
+  <!-- White Picket Fence -->
+  <g fill="#f8fafc" stroke="#cbd5e1" stroke-width="1">
+    <rect x="0" y="96" width="640" height="5" />
+    <rect x="0" y="108" width="640" height="5" />
+    <rect x="14" y="88" width="8" height="32" />
+    <rect x="44" y="88" width="8" height="32" />
+    <rect x="196" y="88" width="8" height="32" />
+    <rect x="226" y="88" width="8" height="32" />
+    <rect x="256" y="88" width="8" height="32" />
+    <rect x="386" y="88" width="8" height="32" />
+    <rect x="416" y="88" width="8" height="32" />
+    <rect x="446" y="88" width="8" height="32" />
+    <rect x="572" y="88" width="8" height="32" />
+    <rect x="602" y="88" width="8" height="32" />
+  </g>
+
+  <!-- Red Backyard Shed (Left) -->
+  <g transform="translate(52, 48)">
+    <polygon points="-8,24 54,-4 116,24" fill="#334155" stroke="#0f172a" stroke-width="2" />
+    <rect x="2" y="24" width="104" height="50" fill="#b91c1c" stroke="#450a0a" stroke-width="2" />
+    <rect x="16" y="34" width="32" height="40" fill="#7f1d1d" stroke="#f8fafc" stroke-width="2" />
+    <rect x="58" y="34" width="38" height="22" rx="3" fill="#0f291e" stroke="#2ec24f" stroke-width="2" />
+    <text x="77" y="49" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="10" font-weight="900" fill="#4ade80">SHOP</text>
+  </g>
+
+  <!-- Yellow 811 Warning Sign (Right) -->
+  <g transform="translate(474, 58)">
+    <rect x="14" y="36" width="7" height="28" fill="#78350f" />
+    <rect x="65" y="36" width="7" height="28" fill="#78350f" />
+    <rect x="2" y="0" width="82" height="44" rx="4" fill="#facc15" stroke="#111827" stroke-width="3" />
+    <text x="43" y="21" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="18" font-weight="900" fill="#111827">811</text>
+    <text x="43" y="35" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="9" font-weight="800" fill="#b91c1c">CALL FIRST!</text>
+  </g>
+
+  <!-- Soil Strata Cutaway -->
+  <!-- Grass Crust -->
+  <rect x="0" y="118" width="640" height="16" fill="#22c55e" />
+  <!-- Topsoil -->
+  <rect x="0" y="132" width="640" height="46" fill="#6b4226" />
+  <!-- Clay -->
+  <rect x="0" y="178" width="640" height="52" fill="#a84c28" />
+  <!-- Limestone -->
+  <rect x="0" y="230" width="640" height="56" fill="#525b68" />
+  <!-- Deep Basalt -->
+  <rect x="0" y="286" width="640" height="74" fill="#232438" />
+
+  <!-- Subtle Strata Texture Pebbles -->
+  <g fill="#000000" fill-opacity="0.18">
+    <circle cx="88" cy="156" r="6" />
+    <circle cx="176" cy="202" r="8" />
+    <circle cx="498" cy="160" r="7" />
+    <circle cx="536" cy="210" r="9" />
+    <circle cx="114" cy="256" r="10" />
+    <circle cx="512" cy="264" r="8" />
+  </g>
+
+  <!-- Carved Central Vertical Backyard Hole -->
+  <path
+    d="M 244,118 L 396,118 Q 382,162 390,206 Q 404,254 388,308 L 250,308 Q 238,258 254,208 Q 262,162 244,118 Z"
+    fill="url(#shaftGlow)"
+    stroke="#090d16"
+    stroke-width="4"
+  />
+
+  <!-- Glowing Tunnel Lamp inside Shaft -->
+  <circle cx="268" cy="202" r="34" fill="url(#lampHalo)" />
+  <circle cx="268" cy="202" r="6" fill="#fef08a" stroke="#f59e0b" stroke-width="2" />
+
+  <!-- Nicked Orange Utility Pipe sticking into Shaft -->
+  <g transform="translate(362, 186)">
+    <rect x="0" y="-8" width="68" height="16" rx="4" fill="#f97316" stroke="#7c2d12" stroke-width="2" />
+    <path d="M -2,-4 L -14,-12 M -2,2 L -16,6 M -2,-1 L -12,-2" stroke="#fef08a" stroke-width="2.5" stroke-linecap="round" />
+  </g>
+
+  <!-- Buried Gems & Ores Embedded in Earth Walls -->
+  <!-- Gold Nugget -->
+  <polygon points="154,196 168,190 176,204 162,212 148,206" fill="#facc15" stroke="#854d0e" stroke-width="2" />
+  <!-- Emerald -->
+  <polygon points="468,244 480,232 492,244 480,260" fill="#22c55e" stroke="#064e3b" stroke-width="2" />
+  <!-- Ruby -->
+  <polygon points="196,262 208,248 220,262 208,278" fill="#f43f5e" stroke="#881337" stroke-width="2" />
+  <!-- Diamond -->
+  <polygon points="442,294 456,282 470,294 456,308" fill="#67e8f9" stroke="#155e75" stroke-width="2" />
+
+  <!-- Glowing Shovel Silhouette at Rim -->
+  <g transform="translate(320, 114) rotate(22)">
+    <rect x="-3" y="-38" width="6" height="44" rx="2" fill="#b45309" stroke="#451a03" stroke-width="1.5" />
+    <path d="M -12,4 L 12,4 L 9,24 Q 0,30 -9,24 Z" fill="#cbd5e1" stroke="#334155" stroke-width="2" />
+  </g>
+
+  <!-- High-Contrast 10-Foot Title Banner -->
+  <rect x="0" y="220" width="640" height="140" fill="url(#titleShade)" />
+  <text x="320" y="294" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="38" font-weight="900" fill="#ffffff" letter-spacing="1.5">I'M DIGGIN' YOUR HOLE</text>
+  <text x="320" y="328" text-anchor="middle" font-family="Segoe UI, system-ui, sans-serif" font-size="16" font-weight="700" fill="#4ade80" letter-spacing="2">3D BACKYARD EXCAVATION</text>
+</svg>

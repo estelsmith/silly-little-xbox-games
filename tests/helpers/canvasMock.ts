@@ -35,7 +35,12 @@ export function installCanvasMock(): () => void {
 
   Object.defineProperty(globalThis, "document", {
     configurable: true,
-    value: { createElement: () => fakeCanvas() },
+    value: {
+      createElement: () => fakeCanvas(),
+      addEventListener: noop,
+      removeEventListener: noop,
+      body: { style: { cursor: "default" } },
+    },
   });
 
   return () => {

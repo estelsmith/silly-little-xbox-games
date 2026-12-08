@@ -1,0 +1,156 @@
+import { describe, expect, it } from "vitest";
+import {
+  clearDigSaveData,
+  decodeRleBytes,
+  encodeRleBytes,
+  parseDigSaveData,
+  readDigSaveData,
+  SAVE_STORAGE_KEY,
+  summarizeSaveData,
+  writeDigSaveData,
+  type SaveStorage,
+} from "./saveData.ts";
+import { DigSimulation } from "./simulation.ts";
+
+function createMemoryStorage(): SaveStorage {
+  const map = new Map<string, string>();
+  return {
+    getItem: (key: string) => map.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      map.set(key, value);
+    },
+    removeItem: (key: string) => {
+      map.delete(key);
+    },
+  };
+}
+
+describe("SaveData RLE & Persistence", () => {
+  it("encodes and decodes RLE voxel density bytes losslessly and compactly", () => {
+    const sample = new Uint8Array(4000);
+    sample.fill(255, 0, 3200);
+    sample.fill(0, 3200, 3900);
+    for (let i = 3900; i < 4000; i += 1) {
+      sample[i] = (i * 17) % 256;
+    }
+
+    const encoded = encodeRleBytes(sample);
+    // High compression ratio on uniform solid/air spans
+    expect(encoded.length).toBeLessThan(800);
+
+    const decoded = decodeRleBytes(encoded, sample.length);
+    expect(decoded).not.toBeNull();
+    expect(decoded).toEqual(sample);
+
+    // Rejects wrong length or corrupt base64
+    expect(decodeRleBytes(encoded, sample.length + 10)).toBeNull();
+    expect(decodeRleBytes("!!!not-base64!!!", 10)).toBeNull();
+  });
+
+  it("saves and restores full carved terrain, player pose, economy, backpack, lamps & stats", () => {
+    const storage = createMemoryStorage();
+    const sim = new DigSimulation(8112026, storage, false);
+
+    // Mutate world & player state richly
+    sim.carveDebugShaft(0, 0, 11, 2.1);
+    sim.playerX = 0.25;
+    sim.playerY = -6.4;
+    sim.playerZ = -0.3;
+    sim.yaw = 0.85;
+    sim.pitch = -0.42;
+    sim.cash = 345;
+    sim.shovelTierIdx = 2;
+    sim.batteryTierIdx = 1;
+    sim.backpackTierIdx = 1;
+    sim.jetpackTierIdx = 2;
+    sim.battery = 122.5;
+    sim.lamps = 4;
+    sim.dynamite = 3;
+    sim.placedLamps.push({
+      id: "lamp-test-1",
+      pos: { x: 1.1, y: -5.2, z: 0.4 },
+      normal: { x: -1, y: 0, z: 0 },
+    });
+    const sampleLoot = sim.lootItems[0];
+    if (sampleLoot) {
+      sampleLoot.revealed = true;
+      sampleLoot.collected = true;
+      sim.backpack.push(sampleLoot.def);
+    }
+    sim.stats.maxDepth = 11.2;
+    sim.stats.totalCashEarned = 510;
+    sim.stats.treasuresCollected = 5;
+
+    expect(sim.saveGame()).toBe(true);
+    const savedRaw = readDigSaveData(storage);
+    expect(savedRaw).not.toBeNull();
+    if (savedRaw) {
+      const summary = summarizeSaveData(savedRaw);
+      expect(summary.cash).toBe(345);
+      expect(summary.depth).toBeCloseTo(6.4, 1);
+      expect(summary.shovelName).toBe("Pneumatic Drill");
+    }
+
+    // Boot a brand-new simulation pointing at the same storage -> starts in Main Menu with Load available!
+    const restored = new DigSimulation(999999, storage, true);
+    expect(restored.mode).toBe("menu");
+    expect(restored.hasSavedGame()).toBe(true);
+    expect(restored.getMainMenuOptions()[0]?.id).toBe("load");
+
+    // Load the saved game
+    expect(restored.loadSavedGame()).toBe(true);
+    expect(restored.mode).toBe("playing");
+    expect(restored.cash).toBe(345);
+    expect(restored.shovelTierIdx).toBe(2);
+    expect(restored.batteryTierIdx).toBe(1);
+    expect(restored.backpackTierIdx).toBe(1);
+    expect(restored.jetpackTierIdx).toBe(2);
+    expect(restored.battery).toBeCloseTo(122.5, 1);
+    expect(restored.lamps).toBe(4);
+    expect(restored.dynamite).toBe(3);
+    expect(restored.playerY).toBeCloseTo(-6.4, 2);
+    expect(restored.placedLamps.length).toBe(1);
+    expect(restored.backpack.length).toBe(1);
+    expect(restored.stats.maxDepth).toBeCloseTo(11.2, 1);
+
+    // Carved 3D shaft must remain open air after loading!
+    expect(restored.world.sampleDensity(0, -6.0, 0)).toBeLessThan(0);
+    // Uncarved outer yard remains solid earth
+    expect(restored.world.sampleDensity(8, -2.0, 8)).toBeGreaterThan(0);
+
+    // Clear save removes Load option from Main Menu
+    restored.clearSavedGame();
+    expect(restored.hasSavedGame()).toBe(false);
+    expect(restored.getMainMenuOptions()[0]?.id).toBe("new");
+  });
+
+  it("handles missing, corrupt, and throwing storage gracefully", () => {
+    expect(parseDigSaveData("{invalid json")).toBeNull();
+    expect(parseDigSaveData(JSON.stringify({ version: 99 }))).toBeNull();
+    expect(parseDigSaveData(JSON.stringify({ version: 1, savedAtIso: "x" }))).toBeNull();
+
+    const throwingStorage: SaveStorage = {
+      getItem: () => {
+        throw new Error("denied");
+      },
+      setItem: () => {
+        throw new Error("quota");
+      },
+      removeItem: () => {
+        throw new Error("denied");
+      },
+    };
+    expect(readDigSaveData(null)).toBeNull();
+    expect(readDigSaveData(throwingStorage)).toBeNull();
+    expect(writeDigSaveData({} as never, null)).toBe(false);
+    expect(writeDigSaveData({} as never, throwingStorage)).toBe(false);
+    expect(() => {
+      clearDigSaveData(null);
+      clearDigSaveData(throwingStorage);
+    }).not.toThrow();
+
+    const badStorage = createMemoryStorage();
+    badStorage.setItem(SAVE_STORAGE_KEY, "corrupt");
+    expect(readDigSaveData(badStorage)).toBeNull();
+  });
+});

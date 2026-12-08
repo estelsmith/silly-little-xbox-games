@@ -1,0 +1,165 @@
+import { VertexData } from "@babylonjs/core/Meshes/mesh.vertexData";
+import { describe, expect, it } from "vitest";
+import {
+  BEDROCK_DEPTH,
+  CHARGER_PAD_POS,
+  DIG_HALF_EXTENT,
+  DYNAMITE_BLAST_RADIUS,
+  getStratumAtDepth,
+  SHED_TERMINAL_POS,
+  SIGN_811_POS,
+} from "./config.ts";
+import { VoxelWorld } from "./voxelWorld.ts";
+
+describe("VoxelWorld & Surface Nets", () => {
+  it("initializes flat backyard surface at y = 0 with air above and solid earth below", () => {
+    const world = new VoxelWorld();
+    expect(world.sampleDensity(0, 0.5, 0)).toBeLessThan(0);
+    expect(world.sampleDensity(0, -0.5, 0)).toBeGreaterThan(0);
+    expect(world.sampleDensity(0, 10, 0)).toBeLessThan(0);
+    expect(world.sampleDensity(0, -40, 0)).toBeGreaterThan(0);
+    // Outside dig pit footprint stays flat ground at y = 0
+    expect(world.sampleDensity(15, 0.4, 15)).toBeLessThan(0);
+    expect(world.sampleDensity(15, -0.4, 15)).toBeGreaterThan(0);
+  });
+
+  it("raycasts downward onto the flat lawn at y ≈ 0 with upward normal", () => {
+    const world = new VoxelWorld();
+    const hit = world.raycastTerrain({ x: 0, y: 1.5, z: 0 }, { x: 0, y: -1, z: 0 }, 4.0);
+    expect(hit).not.toBeNull();
+    expect(hit?.point.y).toBeCloseTo(0, 1);
+    expect(hit?.normal.y).toBeGreaterThan(0.95);
+    expect(hit?.insideDigZone).toBe(true);
+    expect(hit?.isBedrock).toBe(false);
+    expect(hit?.stratum.id).toBe("topsoil");
+
+    // Ray pointing at sky misses
+    expect(world.raycastTerrain({ x: 0, y: 1.5, z: 0 }, { x: 0, y: 1, z: 0 }, 5)).toBeNull();
+    // Zero-length direction returns null safely
+    expect(world.raycastTerrain({ x: 0, y: 1.5, z: 0 }, { x: 0, y: 0, z: 0 }, 5)).toBeNull();
+  });
+
+  it("carves spherical holes, marks chunks dirty, and enforces hardness, dig zone & bedrock limits", () => {
+    const world = new VoxelWorld();
+    world.consumeDirtyChunks();
+
+    // Outside dig zone is rejected
+    const outside = world.carveSphere(DIG_HALF_EXTENT + 1.5, -0.5, 0, 1.2, 4);
+    expect(outside.outsideDigZone).toBe(true);
+    expect(outside.dugVolume).toBe(0);
+
+    // Bedrock is rejected
+    const bedrock = world.carveSphere(0, -(BEDROCK_DEPTH + 0.5), 0, 1.2, 4);
+    expect(bedrock.hitBedrock).toBe(true);
+    expect(bedrock.dugVolume).toBe(0);
+
+    // Limestone (hardness 2) is blocked by Tier 1 shovel
+    const hard = world.carveSphere(0, -14.5, 0, 1.2, 1);
+    expect(hard.blockedByHardness).toBe(true);
+    expect(hard.requiredHardness).toBe(2);
+    expect(hard.dugVolume).toBe(0);
+
+    // Dynamite (ignoreHardness = true) breaks right through Limestone!
+    const blast = world.carveSphere(0, -14.5, 0, 2.2, 1, true);
+    expect(blast.dugVolume).toBeGreaterThan(0);
+    expect(world.sampleDensity(0, -14.5, 0)).toBeLessThan(0);
+
+    // Normal topsoil carve works with Tier 1 shovel
+    const topCarve = world.carveSphere(0, -0.5, 0, 1.3, 1);
+    expect(topCarve.dugVolume).toBeGreaterThan(0);
+    expect(topCarve.dirtyChunks.length).toBeGreaterThan(0);
+    expect(world.sampleDensity(0, -0.5, 0)).toBeLessThan(0);
+    expect(world.consumeDirtyChunks().length).toBeGreaterThan(0);
+    expect(world.consumeDirtyChunks()).toEqual([]);
+  });
+
+  it("generates Surface Nets geometry with verified Babylon.js outward +Y normals on the lawn", () => {
+    const world = new VoxelWorld();
+    const topChunkIdx = world.chunkCount - 1;
+    const geom = world.buildChunkGeometry(topChunkIdx);
+
+    expect(geom.triangleCount).toBeGreaterThan(100);
+    expect(geom.colors.length).toBe((geom.positions.length / 3) * 4);
+
+    const normals = new Float32Array(geom.positions.length);
+    VertexData.ComputeNormals(geom.positions, geom.indices, normals);
+
+    // Every surface normal on the flat initial backyard must point upward (+Y)
+    let upwardCount = 0;
+    for (let i = 0; i < normals.length; i += 3) {
+      const ny = normals[i + 1] ?? 0;
+      if (ny > 0.9) {
+        upwardCount += 1;
+      }
+    }
+    expect(upwardCount).toBeGreaterThan(100);
+  });
+
+  it("generates inward-facing pit wall normals on all 4 cardinal walls when a hole is carved", () => {
+    const world = new VoxelWorld();
+    world.carveSphere(0, -1.8, 0, 2.3, 4);
+    world.carveSphere(0, -0.2, 0, 2.3, 4);
+
+    // Check normals on the top chunk after carving a crater
+    const topGeom = world.buildChunkGeometry(world.chunkCount - 1);
+    const normals = new Float32Array(topGeom.positions.length);
+    VertexData.ComputeNormals(topGeom.positions, topGeom.indices, normals);
+
+    let hasPosX = false;
+    let hasNegX = false;
+    let hasPosZ = false;
+    let hasNegZ = false;
+    for (let i = 0; i < topGeom.positions.length; i += 3) {
+      const px = topGeom.positions[i] ?? 0;
+      const py = topGeom.positions[i + 1] ?? 0;
+      const pz = topGeom.positions[i + 2] ?? 0;
+      const nx = normals[i] ?? 0;
+      const nz = normals[i + 2] ?? 0;
+      if (py < -0.3) {
+        // Wall on -X side of crater must point toward +X (into the pit)
+        if (px < -0.8 && nx > 0.35) hasPosX = true;
+        // Wall on +X side of crater must point toward -X
+        if (px > 0.8 && nx < -0.35) hasNegX = true;
+        // Wall on -Z side of crater must point toward +Z
+        if (pz < -0.8 && nz > 0.35) hasPosZ = true;
+        // Wall on +Z side of crater must point toward -Z
+        if (pz > 0.8 && nz < -0.35) hasNegZ = true;
+      }
+    }
+
+    expect(hasPosX).toBe(true);
+    expect(hasNegX).toBe(true);
+    expect(hasPosZ).toBe(true);
+    expect(hasNegZ).toBe(true);
+  });
+
+  it("keeps the 811 sign, shed terminal, charger pad, and walkway on solid ground even when blasting pit edges", () => {
+    const world = new VoxelWorld();
+    expect(DIG_HALF_EXTENT).toBe(10.8);
+    // Blast right along all 4 edges of the diggable zone with max dynamite radius
+    for (let t = -DIG_HALF_EXTENT; t <= DIG_HALF_EXTENT; t += 1.6) {
+      world.carveSphere(-DIG_HALF_EXTENT, -0.5, t, DYNAMITE_BLAST_RADIUS, 99, true);
+      world.carveSphere(DIG_HALF_EXTENT, -0.5, t, DYNAMITE_BLAST_RADIUS, 99, true);
+      world.carveSphere(t, -0.5, -DIG_HALF_EXTENT, DYNAMITE_BLAST_RADIUS, 99, true);
+      world.carveSphere(t, -0.5, DIG_HALF_EXTENT, DYNAMITE_BLAST_RADIUS, 99, true);
+    }
+
+    expect(world.isInsideDigZone(SIGN_811_POS.x, SIGN_811_POS.z)).toBe(false);
+    expect(world.sampleDensity(SIGN_811_POS.x, -0.25, SIGN_811_POS.z)).toBeGreaterThan(0);
+    expect(world.sampleDensity(SHED_TERMINAL_POS.x, -0.25, SHED_TERMINAL_POS.z)).toBeGreaterThan(0);
+    expect(world.sampleDensity(CHARGER_PAD_POS.x, -0.25, CHARGER_PAD_POS.z)).toBeGreaterThan(0);
+    // Walkable perimeter strip outside North/East/South edges stays solid
+    expect(world.sampleDensity(DIG_HALF_EXTENT + 1.1, -0.25, 0)).toBeGreaterThan(0);
+    expect(world.sampleDensity(0, -0.25, DIG_HALF_EXTENT + 1.1)).toBeGreaterThan(0);
+    expect(world.sampleDensity(0, -0.25, -(DIG_HALF_EXTENT + 1.1))).toBeGreaterThan(0);
+  });
+
+  it("returns expected strata across all depths", () => {
+    expect(getStratumAtDepth(0).id).toBe("topsoil");
+    expect(getStratumAtDepth(7).id).toBe("clay");
+    expect(getStratumAtDepth(15).id).toBe("limestone");
+    expect(getStratumAtDepth(22).id).toBe("basalt");
+    expect(getStratumAtDepth(30).id).toBe("deep-cavern");
+    expect(getStratumAtDepth(999).id).toBe("deep-cavern");
+  });
+});

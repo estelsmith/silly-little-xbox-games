@@ -1,0 +1,416 @@
+import type { AbstractEngine } from "@babylonjs/core/Engines/abstractEngine";
+import { Color4 } from "@babylonjs/core/Maths/math.color";
+import { mountBabylonGame } from "../../shared/babylonHost.ts";
+import type { CustomGameContext, GameRuntimeHandle } from "../../shared/types.ts";
+import {
+  BACKPACK_TIERS,
+  BATTERY_TIERS,
+  GAME_ID,
+  GAME_TITLE,
+  JETPACK_TIERS,
+  SHOVEL_TIERS,
+} from "./config.ts";
+import { DigHud } from "./hud.ts";
+import { getBrowserStorage, type SaveStorage } from "./saveData.ts";
+import { DigSimulation, type SimEvent } from "./simulation.ts";
+import { DigSoundPlayer } from "./sound.ts";
+import { WorldRenderer } from "./worldRenderer.ts";
+
+const FIXED_STEP_SECONDS = 1 / 60;
+
+export interface ImDigginYourHoleOptions {
+  readonly engineFactory?: (canvas: HTMLCanvasElement) => AbstractEngine;
+  readonly seed?: number;
+  readonly storage?: SaveStorage | null;
+}
+
+function exitPointerLockIfOwned(canvas: HTMLCanvasElement): void {
+  if (typeof document === "undefined") {
+    return;
+  }
+  try {
+    if (document.pointerLockElement === canvas && typeof document.exitPointerLock === "function") {
+      document.exitPointerLock();
+    }
+  } catch {
+    // Ignore pointer lock exit failures in restricted contexts
+  }
+}
+
+export function mountImDigginYourHole(
+  container: HTMLElement,
+  context: CustomGameContext,
+  options: ImDigginYourHoleOptions = {},
+): GameRuntimeHandle {
+  return mountBabylonGame(container, context, {
+    gameId: GAME_ID,
+    clearColor: new Color4(0.46, 0.77, 0.96, 1),
+    engineFactory: options.engineFactory,
+    setup({ scene, canvas }) {
+      const storage = options.storage !== undefined ? options.storage : getBrowserStorage();
+      const sim = new DigSimulation(options.seed ?? 8112026, storage, true);
+      const renderer = new WorldRenderer(scene, sim);
+      const hud = new DigHud(container, sim);
+      const sound = new DigSoundPlayer(context.getAudioContext);
+
+      let debugPanelOpen = false;
+
+      const dispatchEvents = (events: readonly SimEvent[]): void => {
+        renderer.handleEvents(events);
+        for (const ev of events) {
+          switch (ev.type) {
+            case "dig":
+              sound.playDig(Math.max(0, -ev.pos.y));
+              context.input.rumble?.({
+                durationMs: 70,
+                weakMagnitude: 0.35,
+                strongMagnitude: 0.25,
+              });
+              break;
+            case "hardBlock":
+              sound.playHardClink();
+              context.input.rumble?.({
+                durationMs: 90,
+                weakMagnitude: 0.55,
+                strongMagnitude: 0.15,
+              });
+              break;
+            case "loot":
+              sound.playLoot(ev.value);
+              context.input.rumble?.({ durationMs: 110, weakMagnitude: 0.4, strongMagnitude: 0.1 });
+              break;
+            case "sell":
+            case "upgrade":
+              sound.playSellOrUpgrade();
+              break;
+            case "lampPlaced":
+              sound.playLampClick();
+              break;
+            case "dynamiteThrown":
+              context.uiSounds?.playMove();
+              break;
+            case "explosion":
+              sound.playExplosion();
+              context.input.rumble?.({
+                durationMs: 260,
+                weakMagnitude: 0.75,
+                strongMagnitude: 0.95,
+              });
+              break;
+            case "pipeHit":
+              sound.playPipeZap();
+              context.input.rumble?.({
+                durationMs: 190,
+                weakMagnitude: 0.85,
+                strongMagnitude: 0.45,
+              });
+              break;
+            case "victory":
+              sound.playVictory();
+              context.input.rumble?.({
+                durationMs: 320,
+                weakMagnitude: 0.5,
+                strongMagnitude: 0.65,
+              });
+              break;
+            case "uiMove":
+              context.uiSounds?.playMove();
+              break;
+            case "uiConfirm":
+              context.uiSounds?.playConfirm();
+              break;
+            case "uiBack":
+              context.uiSounds?.playBack();
+              break;
+            case "rescue":
+              context.uiSounds?.playBack();
+              break;
+          }
+        }
+      };
+
+      const handleCanvasClick = (): void => {
+        if (sim.mode !== "playing" || debugPanelOpen) {
+          return;
+        }
+        if (
+          typeof document !== "undefined" &&
+          document.pointerLockElement !== canvas &&
+          typeof canvas.requestPointerLock === "function"
+        ) {
+          try {
+            const result: unknown = canvas.requestPointerLock();
+            if (result && typeof (result as Promise<void>).catch === "function") {
+              void (result as Promise<void>).catch(() => {});
+            }
+          } catch {
+            // Headless or browser-blocked pointer lock
+          }
+        }
+      };
+
+      const handleMouseMove = (event: MouseEvent): void => {
+        if (sim.mode !== "playing" || sim.frozen || debugPanelOpen) {
+          return;
+        }
+        const isLocked = typeof document !== "undefined" && document.pointerLockElement === canvas;
+        const isRightDrag = (event.buttons & 2) !== 0;
+        if (isLocked || isRightDrag) {
+          sim.applyMouseLook(event.movementX, event.movementY);
+        }
+      };
+
+      if (typeof canvas.addEventListener === "function") {
+        canvas.addEventListener("click", handleCanvasClick);
+      }
+      if (typeof window !== "undefined") {
+        window.addEventListener("mousemove", handleMouseMove);
+      }
+
+      const stepFrame = (dtSeconds: number): void => {
+        const snap = context.input.getSnapshot();
+        sim.update(dtSeconds, snap);
+
+        if (sim.returnToLauncherRequested) {
+          exitPointerLockIfOwned(canvas);
+          context.returnToLauncher();
+          return;
+        }
+
+        if (sim.mode !== "playing") {
+          exitPointerLockIfOwned(canvas);
+        }
+
+        const events = sim.consumeEvents();
+        if (events.length > 0) {
+          dispatchEvents(events);
+        }
+
+        sound.setJetpackLoop(sim.mode === "playing" && sim.jetpackActive);
+        renderer.update(dtSeconds);
+        hud.update(snap.gamepadConnected);
+      };
+
+      context.debug?.register({
+        gameId: GAME_ID,
+        title: GAME_TITLE,
+        onPanelOpenChange(open: boolean) {
+          debugPanelOpen = open;
+          if (open) {
+            exitPointerLockIfOwned(canvas);
+          }
+        },
+        controls: [
+          {
+            kind: "toggle",
+            id: "freezeSim",
+            label: "Freeze Simulation",
+            get: () => sim.frozen,
+            set: (value) => {
+              sim.frozen = value;
+            },
+          },
+          {
+            kind: "action",
+            id: "stepFrame",
+            label: "Step Frame",
+            run: () => {
+              const prevFrozen = sim.frozen;
+              sim.frozen = false;
+              stepFrame(FIXED_STEP_SECONDS);
+              sim.frozen = prevFrozen;
+            },
+          },
+          {
+            kind: "action",
+            id: "giveCash",
+            label: "Add $500 Cash",
+            run: () => {
+              sim.cash += 500;
+              hud.update(context.input.getSnapshot().gamepadConnected);
+            },
+          },
+          {
+            kind: "action",
+            id: "refillBattery",
+            label: "Refill Battery",
+            run: () => {
+              sim.battery = sim.getBatteryTier().capacity;
+              hud.update(context.input.getSnapshot().gamepadConnected);
+            },
+          },
+          {
+            kind: "action",
+            id: "openShop",
+            label: "Open Shed Shop",
+            run: () => {
+              sim.openShop();
+              hud.update(context.input.getSnapshot().gamepadConnected);
+            },
+          },
+          {
+            kind: "action",
+            id: "saveGame",
+            label: "Save Game",
+            run: () => {
+              sim.saveGame();
+              hud.update(context.input.getSnapshot().gamepadConnected);
+            },
+          },
+          {
+            kind: "action",
+            id: "resetRun",
+            label: "Reset Backyard",
+            run: () => {
+              sim.startNewGame();
+              renderer.update(0);
+              hud.update(context.input.getSnapshot().gamepadConnected);
+            },
+          },
+        ],
+        actions: {
+          startNewGame: () => {
+            sim.startNewGame();
+            renderer.update(0);
+            hud.update(context.input.getSnapshot().gamepadConnected);
+          },
+          openMainMenu: () => {
+            sim.openMainMenu();
+            renderer.update(0);
+            hud.update(context.input.getSnapshot().gamepadConnected);
+          },
+          loadGame: () => {
+            const ok = sim.loadSavedGame();
+            renderer.update(0);
+            hud.update(context.input.getSnapshot().gamepadConnected);
+            return ok;
+          },
+          clearSave: () => {
+            sim.clearSavedGame();
+            hud.update(context.input.getSnapshot().gamepadConnected);
+          },
+          setPose: (x: unknown, y: unknown, z: unknown, yaw: unknown, pitch: unknown) => {
+            if (typeof x === "number") sim.playerX = x;
+            if (typeof y === "number") sim.playerY = y;
+            if (typeof z === "number") sim.playerZ = z;
+            if (typeof yaw === "number") sim.yaw = yaw;
+            if (typeof pitch === "number") sim.pitch = pitch;
+            sim.velX = 0;
+            sim.velY = 0;
+            sim.velZ = 0;
+            sim.update(0, context.input.getSnapshot());
+            renderer.update(0);
+            hud.update(context.input.getSnapshot().gamepadConnected);
+          },
+          carveShaft: (x: unknown, z: unknown, depth: unknown, radius: unknown) => {
+            const cx = typeof x === "number" ? x : 0;
+            const cz = typeof z === "number" ? z : 0;
+            const d = typeof depth === "number" ? depth : 8;
+            const r = typeof radius === "number" ? radius : 1.75;
+            sim.carveDebugShaft(cx, cz, d, r);
+            renderer.update(0);
+            hud.update(context.input.getSnapshot().gamepadConnected);
+          },
+          placeLampAt: (x: unknown, y: unknown, z: unknown) => {
+            if (typeof x === "number" && typeof y === "number" && typeof z === "number") {
+              sim.placedLamps.push({
+                id: `debug-lamp-${String(sim.placedLamps.length)}`,
+                pos: { x, y, z },
+                normal: { x: 0, y: 1, z: 0 },
+              });
+              renderer.update(0);
+            }
+          },
+          clearToast: () => {
+            sim.toast = null;
+            hud.update(context.input.getSnapshot().gamepadConnected);
+          },
+          setCash: (amount: unknown) => {
+            if (typeof amount === "number") {
+              sim.cash = Math.max(0, Math.floor(amount));
+              hud.update(context.input.getSnapshot().gamepadConnected);
+            }
+          },
+          setTier: (kind: unknown, tierIdx: unknown) => {
+            if (typeof tierIdx !== "number") return;
+            if (kind === "shovel") {
+              sim.shovelTierIdx = Math.max(0, Math.min(SHOVEL_TIERS.length - 1, tierIdx));
+            } else if (kind === "battery") {
+              sim.batteryTierIdx = Math.max(0, Math.min(BATTERY_TIERS.length - 1, tierIdx));
+              sim.battery = sim.getBatteryTier().capacity;
+            } else if (kind === "backpack") {
+              sim.backpackTierIdx = Math.max(0, Math.min(BACKPACK_TIERS.length - 1, tierIdx));
+            } else if (kind === "jetpack") {
+              sim.jetpackTierIdx = Math.max(0, Math.min(JETPACK_TIERS.length - 1, tierIdx));
+            }
+            renderer.update(0);
+            hud.update(context.input.getSnapshot().gamepadConnected);
+          },
+          triggerVictory: () => {
+            sim.stats.maxDepth = Math.max(sim.stats.maxDepth, 29.6);
+            sim.cash += 1000;
+            sim.stats.totalCashEarned += 1000;
+            sim.stats.treasuresCollected += 1;
+            sim.vaultUnlocked = true;
+            sim.mode = "victory";
+            sim.victorySelectedIndex = 0;
+            hud.update(context.input.getSnapshot().gamepadConnected);
+          },
+        },
+        getState: () => ({
+          runtime: "babylon",
+          mode: sim.mode,
+          isPaused: sim.mode === "paused",
+          frozen: sim.frozen,
+          depth: Number(sim.getPlayerDepth().toFixed(2)),
+          x: Number(sim.playerX.toFixed(2)),
+          y: Number(sim.playerY.toFixed(2)),
+          z: Number(sim.playerZ.toFixed(2)),
+          yaw: Number(sim.yaw.toFixed(3)),
+          pitch: Number(sim.pitch.toFixed(3)),
+          cash: sim.cash,
+          battery: Number(sim.battery.toFixed(1)),
+          maxBattery: sim.getBatteryTier().capacity,
+          backpackCount: sim.backpack.length,
+          backpackCapacity: sim.getBackpackTier().capacity,
+          shovelTier: sim.shovelTierIdx + 1,
+          jetpackTier: sim.jetpackTierIdx + 1,
+          lamps: sim.lamps,
+          dynamite: sim.dynamite,
+          placedLamps: sim.placedLamps.length,
+          maxDepth: Number(sim.stats.maxDepth.toFixed(2)),
+          treasuresCollected: sim.stats.treasuresCollected,
+          totalDirtDug: Number(sim.stats.totalDirtDug.toFixed(2)),
+          nearShop: sim.nearShop,
+          onChargerPad: sim.onChargerPad,
+          vaultUnlocked: sim.vaultUnlocked,
+          hasSavedGame: sim.hasSavedGame(),
+        }),
+      });
+
+      // Render initial HUD state immediately
+      hud.update(context.input.getSnapshot().gamepadConnected);
+
+      return {
+        onUpdate(dtSeconds: number): void {
+          stepFrame(dtSeconds);
+        },
+        onResize(width: number, height: number): void {
+          hud.resize(width, height);
+        },
+        onDispose(): void {
+          exitPointerLockIfOwned(canvas);
+          if (typeof canvas.removeEventListener === "function") {
+            canvas.removeEventListener("click", handleCanvasClick);
+          }
+          if (typeof window !== "undefined") {
+            window.removeEventListener("mousemove", handleMouseMove);
+          }
+          sound.dispose();
+          hud.dispose();
+          renderer.dispose();
+        },
+      };
+    },
+  });
+}

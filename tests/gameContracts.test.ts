@@ -1,3 +1,4 @@
+import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
 import { Scene, type Engine, type SceneActivationContext } from "excalibur";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { games } from "../src/games/registry.ts";
@@ -5,6 +6,10 @@ import { DebugRegistry } from "../src/shared/debug.ts";
 import { createEmptyActionMap, type InputReader } from "../src/shared/input.ts";
 import { isCustomGameModule } from "../src/shared/types.ts";
 import { installCanvasMock } from "./helpers/canvasMock.ts";
+
+vi.mock("@babylonjs/core/Engines/engine", () => ({
+  Engine: class HeadlessBabylonEngine extends NullEngine {},
+}));
 
 describe("Game Module Contracts", () => {
   let restoreCanvas: () => void;
