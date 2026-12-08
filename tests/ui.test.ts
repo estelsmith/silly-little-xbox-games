@@ -9,9 +9,12 @@ import {
   UI_CANVAS_QUALITY,
 } from "../src/shared/ui.ts";
 import {
+  appendInlineHintElements,
+  createXboxGlyphElement,
   drawInlineHintLine,
   drawXboxGlyph,
   measureXboxGlyphWidth,
+  XBOX_ICON_URLS,
   type XboxGlyphId,
 } from "../src/shared/xboxIcons.ts";
 import { installCanvasMock } from "./helpers/canvasMock.ts";
@@ -165,11 +168,50 @@ describe("createUiButton", () => {
     ) as unknown as CanvasRenderingContext2D;
 
     for (const glyph of allGlyphs) {
+      expect(XBOX_ICON_URLS[glyph]).toBeTruthy();
       expect(measureXboxGlyphWidth(glyph, 22)).toBeGreaterThanOrEqual(22);
       expect(() => {
         drawXboxGlyph(fakeCtx, glyph, 40, 40, 22);
       }).not.toThrow();
     }
+
+    // Shared DOM SVG icon helpers for HTML/Babylon HUDs
+    const createdNodes: {
+      tag: string;
+      src?: string;
+      alt?: string;
+      textContent?: string;
+      dataset: Record<string, string>;
+      style: Record<string, string>;
+      children: unknown[];
+      appendChild: (c: unknown) => void;
+    }[] = [];
+    const fakeDoc = {
+      createElement: (tag: string) => {
+        const node = {
+          tag,
+          dataset: {} as Record<string, string>,
+          style: {} as Record<string, string>,
+          children: [] as unknown[],
+          appendChild(child: unknown) {
+            this.children.push(child);
+          },
+        };
+        createdNodes.push(node);
+        return node;
+      },
+    } as unknown as Document;
+
+    const standalone = createXboxGlyphElement(fakeDoc, "RT");
+    expect(standalone.dataset["xboxGlyph"]).toBe("RT");
+    expect(standalone.src).toBe(XBOX_ICON_URLS.RT);
+
+    const parent = fakeDoc.createElement("div");
+    appendInlineHintElements(fakeDoc, parent, ["Hold ", { glyph: "A" }, " to fly"], {
+      sizePx: 20,
+      inline: true,
+    });
+    expect((parent as unknown as { children: unknown[] }).children).toHaveLength(3);
 
     const leftW = drawInlineHintLine(fakeCtx, ["Press ", { glyph: "X" }, " to reload"], 20, 20, {
       fontSize: 14,

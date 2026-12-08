@@ -319,28 +319,21 @@ export function drawXboxFaceButton(
 ): void {
   ctx.save();
 
-  // Dark bezel ring so the button disc pops clearly even on green CTA surfaces
+  // Dark bezel ring so the flat button disc pops clearly even on green CTA surfaces
   ctx.beginPath();
   ctx.arc(cx, cy, radius + 1.5, 0, Math.PI * 2);
-  ctx.fillStyle = "rgba(8, 18, 12, 0.72)";
+  ctx.fillStyle = "rgba(7, 13, 22, 0.85)";
   ctx.fill();
 
-  // Outer glossy disc
+  // Flat colored face button disc
   ctx.beginPath();
   ctx.arc(cx, cy, radius, 0, Math.PI * 2);
   ctx.fillStyle = color;
   ctx.fill();
 
-  // Subtle top highlight arc
-  ctx.beginPath();
-  ctx.arc(cx, cy, radius - 1, Math.PI * 1.12, Math.PI * 1.88);
-  ctx.strokeStyle = "rgba(255, 255, 255, 0.5)";
-  ctx.lineWidth = Math.max(1.2, radius * 0.12);
-  ctx.stroke();
-
   // Centered bold letter
-  ctx.fillStyle = "#07140b";
-  ctx.font = `800 ${String(Math.round(radius * 1.2))}px ${UI_FONT_FAMILY}`;
+  ctx.fillStyle = "#08120c";
+  ctx.font = `900 ${String(Math.round(radius * 1.2))}px ${UI_FONT_FAMILY}`;
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.fillText(letter, cx, cy + 0.5);

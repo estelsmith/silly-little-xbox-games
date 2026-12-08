@@ -1,3 +1,4 @@
+import { appendInlineHintElements, type InlineHintToken } from "../../shared/xboxIcons.ts";
 import { DYNAMITE_MAX, GAME_TITLE, LAMP_MAX, VICTORY_VAULT_DEPTH } from "./config.ts";
 import type {
   MainMenuOptionView,
@@ -19,12 +20,9 @@ interface ModalButtonRefs {
   readonly metaEl: HTMLElement | null;
 }
 
-type PauseGlyphId = "A" | "B" | "X" | "Y" | "LB" | "RB" | "LT" | "RT" | "LS" | "RS" | "MENU";
-type PauseHintToken = string | { readonly glyph: PauseGlyphId };
-
 const PAUSE_CONTROL_ROWS: readonly {
   readonly action: string;
-  readonly tokens: readonly PauseHintToken[];
+  readonly tokens: readonly InlineHintToken[];
 }[] = [
   { action: "Move", tokens: [{ glyph: "LS" }] },
   { action: "Look", tokens: [{ glyph: "RS" }] },
@@ -40,7 +38,7 @@ const PAUSE_CONTROL_ROWS: readonly {
 const PAUSE_HOW_TO_PLAY_TIPS: readonly {
   readonly title: string;
   readonly colorHex: string;
-  readonly tokens: readonly PauseHintToken[];
+  readonly tokens: readonly InlineHintToken[];
 }[] = [
   {
     title: "DIG & DESCEND",
@@ -424,66 +422,6 @@ const HUD_STYLES = `
   font-weight: 600;
   color: #cbd5e1;
   line-height: 1.48;
-}
-.dig-glyph {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  vertical-align: middle;
-  font-weight: 900;
-  line-height: 1;
-  box-shadow: 0 0 0 1.5px rgba(7, 13, 22, 0.85);
-  margin: 0 1px;
-}
-.dig-glyph.face {
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  font-size: 13px;
-  color: #08120c;
-}
-.dig-glyph.face-a {
-  background: #2ec24f;
-}
-.dig-glyph.face-b {
-  background: #e85353;
-}
-.dig-glyph.face-x {
-  background: #4aa3ff;
-}
-.dig-glyph.face-y {
-  background: #f5c542;
-}
-.dig-glyph.stick {
-  width: 25px;
-  height: 25px;
-  border-radius: 50%;
-  font-size: 13px;
-  background: #1e293b;
-  color: #f8fafc;
-  border: 1.8px solid #cbd5e1;
-}
-.dig-glyph.bumper {
-  height: 22px;
-  padding: 0 8px;
-  border-radius: 7px;
-  font-size: 12px;
-  background: #1e293b;
-  color: #f8fafc;
-  border: 1.8px solid #cbd5e1;
-}
-.dig-glyph.trigger {
-  height: 23px;
-  padding: 0 7px;
-  border-radius: 5px 5px 8px 8px;
-  font-size: 12px;
-  background: #1e293b;
-  color: #f8fafc;
-  border: 1.8px solid #cbd5e1;
-}
-.dig-glyph.inline {
-  transform: scale(0.86);
-  margin: 0;
 }
 .dig-sidebar-title {
   font-size: 52px;
@@ -1219,51 +1157,11 @@ export class DigHud {
     }
   }
 
-  private makeXboxGlyphEl(doc: Document, glyph: PauseGlyphId, inline = false): HTMLElement {
-    let cls = "dig-glyph";
-    let label: string = glyph;
-    if (glyph === "A" || glyph === "B" || glyph === "X" || glyph === "Y") {
-      cls += ` face face-${glyph.toLowerCase()}`;
-    } else if (glyph === "LS") {
-      cls += " stick";
-      label = "L";
-    } else if (glyph === "RS") {
-      cls += " stick";
-      label = "R";
-    } else if (glyph === "MENU") {
-      cls += " stick";
-      label = "≡";
-    } else if (glyph === "LB" || glyph === "RB") {
-      cls += " bumper";
-    } else {
-      cls += " trigger";
-    }
-    if (inline) {
-      cls += " inline";
-    }
-    return this.makeEl(doc, "span", cls, label);
-  }
-
-  private appendHintTokens(
-    doc: Document,
-    parent: HTMLElement,
-    tokens: readonly PauseHintToken[],
-    inline: boolean,
-  ): void {
-    for (const token of tokens) {
-      if (typeof token === "string") {
-        parent.appendChild(this.makeEl(doc, "span", "", token));
-      } else {
-        parent.appendChild(this.makeXboxGlyphEl(doc, token.glyph, inline));
-      }
-    }
-  }
-
   private buildPauseGuide(doc: Document): HTMLElement {
     const guide = this.makeEl(doc, "div", "dig-pause-guide");
     guide.dataset["pauseGuide"] = "true";
 
-    // Left card: Xbox Controls Map
+    // Left card: Xbox Controls Map (uses shared flat SVG icons from src/shared/assets/xbox-icons/)
     const ctrlCard = this.makeEl(doc, "div", "dig-guide-card");
     ctrlCard.appendChild(this.makeEl(doc, "div", "dig-guide-heading controls", "CONTROLS"));
     const ctrlList = this.makeEl(doc, "div", "dig-ctrl-list");
@@ -1272,7 +1170,7 @@ export class DigHud {
       rowEl.appendChild(this.makeEl(doc, "span", "dig-ctrl-action", row.action));
       rowEl.appendChild(this.makeEl(doc, "span", "dig-ctrl-dots"));
       const keysEl = this.makeEl(doc, "span", "dig-ctrl-keys");
-      this.appendHintTokens(doc, keysEl, row.tokens, false);
+      appendInlineHintElements(doc, keysEl, row.tokens, { sizePx: 25 });
       rowEl.appendChild(keysEl);
       ctrlList.appendChild(rowEl);
     }
@@ -1288,7 +1186,7 @@ export class DigHud {
       const titleEl = this.makeEl(doc, "div", "dig-tip-title", tip.title);
       titleEl.style.color = tip.colorHex;
       const bodyEl = this.makeEl(doc, "div", "dig-tip-body");
-      this.appendHintTokens(doc, bodyEl, tip.tokens, true);
+      appendInlineHintElements(doc, bodyEl, tip.tokens, { sizePx: 20, inline: true });
       tipEl.appendChild(titleEl);
       tipEl.appendChild(bodyEl);
       tipList.appendChild(tipEl);

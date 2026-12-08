@@ -37,7 +37,7 @@ Build a modular collection of small, fun browser games that run on **Xbox via th
   - `types.ts`: Shared `GameModule` discriminated union (`ExcaliburGameModule | CustomGameModule`), `GameRuntimeHandle`, `GameContext`, and `CustomGameContext` (`pollInput`) contracts.
   - `ui.ts`: Shared 10-foot UI & HiDPI helpers (`createCrispCanvas`, `computeRenderPixelRatio`, `traceRoundedRect`, `bindPointerClick`, `createUiFont`, `createUiLabel`, `createUiButton` with centered labels and matched `pointerdown` → `pointerup`).
   - `spriteAssets.ts`: Shared `ManagedSpriteSheet` & `CompiledSpriteAsset` runtime loader (`ImageFiltering.Blended`, HiDPI logical scaling, deterministic animation frame selection) for assets compiled by `yarn assets:build`.
-  - `xboxIcons.ts`: Shared Xbox controller button glyphs and inline hint renderer.
+  - `xboxIcons.ts` & `assets/xbox-icons/`: Shared flat Xbox controller button SVG assets (`src/shared/assets/xbox-icons/*.svg`) plus unified DOM (`createXboxGlyphElement`, `appendInlineHintElements`) and Canvas 2D (`drawXboxGlyph`, `drawInlineHintLine`) renderers for consistent flat icons across all 2D, 3D, and launcher screens.
   - `audio.ts`: Lightweight `UiSoundPlayer` with idempotent audio unlocking and shared `getAudioContext()` accessor.
   - `buildInfo.ts`: Web and optional UWP host build hash/timestamp stamp formatting backed by Vite `define` globals.
   - `debug.ts` & `debugPanel.ts`: `DebugRegistry`, `GameDebugHandle`, and PC-only `~` `DebugPanel` (active in dev, when `VITE_ENABLE_DEBUG=true`, or with `?debug=1`; gated off in production builds).

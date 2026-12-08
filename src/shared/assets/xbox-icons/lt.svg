@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 34 26">
+  <path
+    d="M6.5 0.5 H27.5 Q33.5 0.5 33.5 6.5 V16 Q33.5 25.5 24 25.5 H10 Q0.5 25.5 0.5 16 V6.5 Q0.5 0.5 6.5 0.5 Z"
+    fill="#070d16"
+    fill-opacity="0.85"
+  />
+  <path
+    d="M7 2 H27 Q32 2 32 7 V16 Q32 24 24 24 H10 Q2 24 2 16 V7 Q2 2 7 2 Z"
+    fill="#1e293b"
+    stroke="#cbd5e1"
+    stroke-width="1.8"
+  />
+  <text
+    x="17"
+    y="13.5"
+    fill="#f8fafc"
+    font-family="Segoe UI, system-ui, -apple-system, sans-serif"
+    font-size="12"
+    font-weight="900"
+    text-anchor="middle"
+    dominant-baseline="central"
+  >LT</text>
+</svg>
