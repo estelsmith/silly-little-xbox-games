@@ -142,6 +142,31 @@ function clearSmallOpaqueIslands(
   }
 }
 
+function computeKeySpillAmount(r: number, g: number, b: number, key: RgbColor): number {
+  const maxKey = Math.max(key.r, key.g, key.b);
+  const minKey = Math.min(key.r, key.g, key.b);
+  if (maxKey - minKey < 60) {
+    return 0;
+  }
+  // Magenta-family key (high R & B, low G): spill is excess of min(R, B) above G
+  if (key.r > key.g + 60 && key.b > key.g + 60) {
+    return Math.max(0, Math.min(r, b) - g) / 255;
+  }
+  // Green-family key (high G, low R & B): spill is excess of G above max(R, B)
+  if (key.g > key.r + 60 && key.g > key.b + 60) {
+    return Math.max(0, g - Math.max(r, b)) / 255;
+  }
+  // Cyan-family key (high G & B, low R): spill is excess of min(G, B) above R
+  if (key.g > key.r + 60 && key.b > key.r + 60) {
+    return Math.max(0, Math.min(g, b) - r) / 255;
+  }
+  // Blue-family key (high B, low R & G)
+  if (key.b > key.r + 60 && key.b > key.g + 60) {
+    return Math.max(0, b - Math.max(r, g)) / 255;
+  }
+  return 0;
+}
+
 export function removeChromaKey(
   sourceRgba: Uint8Array,
   width: number,
@@ -271,7 +296,8 @@ export function removeChromaKey(
         const g = snapshot[offset + 1] ?? 0;
         const b = snapshot[offset + 2] ?? 0;
         const dist = rgbDistance(r, g, b, keyRgb);
-        if (dist > despillRadiusDist && alpha === 255) continue;
+        const hueSpill = computeKeySpillAmount(r, g, b, keyRgb);
+        if (dist > despillRadiusDist && hueSpill <= 0.04 && alpha === 255) continue;
 
         let sumR = 0;
         let sumG = 0;
@@ -291,7 +317,8 @@ export function removeChromaKey(
             const ng = snapshot[nOffset + 1] ?? 0;
             const nb = snapshot[nOffset + 2] ?? 0;
             const nDist = rgbDistance(nr, ng, nb, keyRgb);
-            if (nDist < maxDist * 1.1) continue;
+            const nSpill = computeKeySpillAmount(nr, ng, nb, keyRgb);
+            if (nDist < maxDist * 1.1 || nSpill > 0.06) continue;
             const w = 1 / (Math.abs(dx) + Math.abs(dy));
             sumR += nr * w;
             sumG += ng * w;
@@ -305,7 +332,11 @@ export function removeChromaKey(
           const avgG = sumG / weightSum;
           const avgB = sumB / weightSum;
           const closeness = Math.max(0, Math.min(1, 1 - dist / Math.max(1, despillRadiusDist)));
-          const blend = Math.min(1, config.despill * Math.max(closeness, alpha < 255 ? 0.75 : 0));
+          const spillFactor = Math.min(1, hueSpill * 4.5);
+          const blend = Math.min(
+            1,
+            config.despill * Math.max(closeness, spillFactor, alpha < 255 ? 0.8 : 0),
+          );
           out[offset] = Math.round(r * (1 - blend) + avgR * blend);
           out[offset + 1] = Math.round(g * (1 - blend) + avgG * blend);
           out[offset + 2] = Math.round(b * (1 - blend) + avgB * blend);

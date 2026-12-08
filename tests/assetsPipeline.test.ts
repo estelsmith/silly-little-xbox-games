@@ -169,6 +169,8 @@ describe("2D asset pipeline imageOps", () => {
     fillRect(rgba, w, 13, 13, 6, 6, 255, 0, 255, 255);
     // Magenta-tinted anti-aliased fringe pixel adjacent to exterior
     fillRect(rgba, w, 5, 10, 1, 4, 210, 40, 210, 255);
+    // Dark JPEG-compressed magenta-contaminated outline pixel adjacent to exterior
+    fillRect(rgba, w, 6, 6, 1, 4, 88, 22, 88, 255);
     // Tiny 2px stray background noise speck
     fillRect(rgba, w, 1, 1, 2, 1, 34, 197, 94, 255);
 
@@ -203,6 +205,11 @@ describe("2D asset pipeline imageOps", () => {
     expect(cleaned[fringeIdx + 3]).toBeGreaterThan(0);
     expect(cleaned[fringeIdx + 3]).toBeLessThan(255);
     expect(cleaned[fringeIdx + 1]).toBeGreaterThan(cleaned[fringeIdx] ?? 0);
+
+    // Dark JPEG-blended purple outline pixel is hue-despilled away from magenta toward green
+    const darkFringeIdx = (7 * w + 6) * 4;
+    expect(cleaned[darkFringeIdx + 3]).toBe(255);
+    expect(cleaned[darkFringeIdx + 1]).toBeGreaterThan(cleaned[darkFringeIdx] ?? 0);
 
     const bounds = computeOpaqueBounds(cleaned, w, h);
     expect(bounds).toEqual({ left: 5, top: 6, width: 21, height: 20 });

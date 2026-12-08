@@ -35,9 +35,12 @@ Never commit raw uncompiled PNG/WebP/JPG files directly inside `src/games/<game-
 
 ### 2. Generate or Place Raw Frames in `assets-src/<game-id>/`
 
-When using `image-generator` (or exporting frames from Google Flow / an image editor):
+When using `image-generator` (or exporting 1K frames from Google Flow / an image editor):
 
-- Generate **Frame 0 (Hero Sprite)** first and save it to `assets-src/<game-id>/<id>-<pose>.raw.png`.
+- Generate **Frame 0 (Hero Sprite)** first. Note that `image-generator` saves outputs to the
+  conversation artifact directory (often as `.jpg`), so copy the returned file into
+  `assets-src/<game-id>/<id>-<pose>.raw.jpg` (or `.raw.png`). Both `.png` and `.jpg` raw inputs
+  are supported, and hue-aware edge despill removes JPEG chroma-subsampling fringes automatically.
 - Specify in every prompt:
   - Exact camera angle & facing (e.g., strict 90° top-down facing UP so Excalibur rotation works).
   - Bold readable outlines and arcade color palette legible from 10-foot TV distance.
@@ -107,4 +110,6 @@ yarn verify:all
 `yarn assets:check` (included in `yarn verify`) enforces manifest validity, byte-for-byte
 determinism, alpha sanity, edge-clipping checks, byte budgets, and zero untracked raster files.
 If visual appearance changed intentionally, update Playwright baselines with
-`yarn test:e2e:update` and inspect the updated screenshots.
+`yarn playwright test e2e/<game>.spec.ts --update-snapshots=all` (using `=all` ensures small
+sprite changes below `maxDiffPixelRatio` still overwrite the golden PNG) and visually inspect
+the updated screenshots.
