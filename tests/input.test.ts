@@ -1,4 +1,3 @@
-import { Buttons, type Engine, Keys } from "excalibur";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   applyDeadzone,
@@ -6,26 +5,67 @@ import {
   computeJustPressed,
   createEmptyActionMap,
   DEFAULT_DEADZONE,
-  ExcaliburInput,
   mapGamepadToInput,
   mapKeysToInput,
+  SharedInput,
   type GamepadLike,
 } from "../src/shared/input.ts";
 
 function makeGamepad(overrides: {
   connected?: boolean;
+  mapping?: string;
   pressedButtons?: number[];
   axes?: number[];
-}): GamepadLike {
+  vibrationActuator?: { playEffect: (...args: unknown[]) => Promise<unknown> };
+}): GamepadLike & {
+  vibrationActuator?: { playEffect: (...args: unknown[]) => Promise<unknown> };
+} {
   const buttons = Array.from({ length: 16 }, (_, index) => ({
     pressed: overrides.pressedButtons?.includes(index) ?? false,
   }));
 
   return {
     connected: overrides.connected ?? true,
-    mapping: "standard",
+    mapping: overrides.mapping ?? "standard",
     buttons,
     axes: overrides.axes ?? [0, 0, 0, 0],
+    ...(overrides.vibrationActuator ? { vibrationActuator: overrides.vibrationActuator } : {}),
+  };
+}
+
+function installMockWindow(): {
+  listeners: Map<string, Set<(event: unknown) => void>>;
+  mockWindow: {
+    addEventListener: ReturnType<typeof vi.fn>;
+    removeEventListener: ReturnType<typeof vi.fn>;
+    chrome?: unknown;
+  };
+  emit: (type: string, event: unknown) => void;
+} {
+  const listeners = new Map<string, Set<(event: unknown) => void>>();
+  const mockWindow = {
+    addEventListener: vi.fn((type: string, cb: (event: unknown) => void) => {
+      const set = listeners.get(type) ?? new Set();
+      set.add(cb);
+      listeners.set(type, set);
+    }),
+    removeEventListener: vi.fn((type: string, cb: (event: unknown) => void) => {
+      listeners.get(type)?.delete(cb);
+    }),
+  };
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: mockWindow,
+  });
+  const emit = (type: string, event: unknown): void => {
+    for (const cb of listeners.get(type) ?? []) {
+      cb(event);
+    }
+  };
+  return {
+    listeners,
+    mockWindow,
+    emit,
   };
 }
 
@@ -104,6 +144,7 @@ describe("mapGamepadToInput", () => {
     expect(result.moveX).toBe(0);
     expect(result.aimX).toBe(0);
   });
+
   it("maps standard Xbox buttons and D-pad", () => {
     const pad = makeGamepad({ pressedButtons: [0, 2, 3, 4, 5, 9, 15] });
     const result = mapGamepadToInput(pad);
@@ -165,82 +206,66 @@ describe("mapGamepadToInput", () => {
   });
 });
 
-describe("ExcaliburInput", () => {
+describe("SharedInput", () => {
   const originalWindow = globalThis.window;
+  const originalNavigator = globalThis.navigator;
 
   afterEach(() => {
     Object.defineProperty(globalThis, "window", {
       configurable: true,
       value: originalWindow,
     });
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: originalNavigator,
+    });
   });
 
-  it("polls keyboard + gamepad state, queues mouse clicks, ignores filtered targets, and disposes listeners", () => {
-    const listeners = new Map<string, Set<(event: unknown) => void>>();
-    const mockWindow = {
-      addEventListener: vi.fn((type: string, cb: (event: unknown) => void) => {
-        const set = listeners.get(type) ?? new Set();
-        set.add(cb);
-        listeners.set(type, set);
-      }),
-      removeEventListener: vi.fn((type: string, cb: (event: unknown) => void) => {
-        listeners.get(type)?.delete(cb);
-      }),
-    };
-    Object.defineProperty(globalThis, "window", {
-      configurable: true,
-      value: mockWindow,
-    });
+  it("polls keyboard + browser gamepad state, queues quick key/mouse taps, ignores filtered targets, and disposes listeners", () => {
+    const { mockWindow, emit } = installMockWindow();
 
-    const heldKeys = new Set<Keys>();
     let padConnected = false;
     let padConfirm = false;
-    const mockEngine = {
-      input: {
-        keyboard: {
-          isHeld: (key: Keys) => heldKeys.has(key),
-        },
-        gamepads: {
-          at: (index: number) => ({
-            isConnected: index === 0 && padConnected,
-            isButtonHeld: (button: Buttons) => padConfirm && button === Buttons.Face1,
-            getButton: () => 0,
-            getAxes: () => 0,
-          }),
-        },
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        getGamepads: () => [
+          padConnected ? makeGamepad({ pressedButtons: padConfirm ? [0] : [] }) : null,
+        ],
       },
-    } as unknown as Engine;
+    });
 
     const ignoredTarget = new EventTarget();
-    const input = new ExcaliburInput(
-      mockEngine,
-      DEFAULT_DEADZONE,
-      (target) => target === ignoredTarget,
-    );
+    const input = new SharedInput(DEFAULT_DEADZONE, (target) => target === ignoredTarget);
 
-    // Ignored target click does not fire triggerRight
-    for (const cb of listeners.get("pointerdown") ?? []) {
-      cb({ button: 0, target: ignoredTarget });
-    }
+    // Ignored target pointer and keyboard events do not fire actions
+    emit("pointerdown", { button: 0, target: ignoredTarget });
+    emit("keydown", { code: "KeyD", repeat: false, target: ignoredTarget });
+    emit("keydown", { code: "Backquote", repeat: false, target: {} });
     let snap = input.poll();
     expect(snap.justPressed.triggerRight).toBe(false);
+    expect(snap.held.right).toBe(false);
 
-    // Rapid click + release between frames is still captured via mouseLeftQueued
-    for (const cb of listeners.get("pointerdown") ?? []) {
-      cb({ button: 0, target: {} });
-    }
-    for (const cb of listeners.get("pointerup") ?? []) {
-      cb({ button: 0 });
-    }
+    // Rapid click + release between frames is captured via mouseLeftQueued
+    emit("pointerdown", { button: 0, target: {} });
+    emit("pointerup", { button: 0 });
     snap = input.poll();
     expect(snap.justPressed.triggerRight).toBe(true);
 
-    // Next frame clears edge
+    // Rapid key tap + release between frames is captured via queuedKeyCodes
+    emit("keydown", { code: "Space", repeat: false, target: {} });
+    emit("keyup", { code: "Space" });
     snap = input.poll();
     expect(snap.justPressed.triggerRight).toBe(false);
+    expect(snap.justPressed.confirm).toBe(true);
+
+    // Next frame clears tap edge
+    snap = input.poll();
+    expect(snap.justPressed.confirm).toBe(false);
+    expect(snap.held.confirm).toBe(false);
 
     // Gamepad + keyboard merge
-    heldKeys.add(Keys.KeyD);
+    emit("keydown", { code: "KeyD", repeat: false, target: {} });
     padConnected = true;
     padConfirm = true;
     snap = input.poll();
@@ -249,8 +274,15 @@ describe("ExcaliburInput", () => {
     expect(input.justPressed("confirm")).toBe(true);
     expect(input.isHeld("right")).toBe(true);
 
+    // Window blur clears stuck keyboard and mouse state
+    emit("pointerdown", { button: 2, target: {} });
+    emit("blur", {});
+    snap = input.poll();
+    expect(snap.held.right).toBe(false);
+    expect(snap.held.triggerLeft).toBe(false);
+
     input.dispose();
-    expect(mockWindow.removeEventListener).toHaveBeenCalledTimes(5);
+    expect(mockWindow.removeEventListener).toHaveBeenCalledTimes(7);
   });
 
   it("consumes native WebView2 gamepad messages, forwards rumble, and unsubscribes on dispose", () => {
@@ -276,23 +308,7 @@ describe("ExcaliburInput", () => {
       value: mockWindow,
     });
 
-    const mockEngine = {
-      input: {
-        keyboard: {
-          isHeld: () => false,
-        },
-        gamepads: {
-          at: () => ({
-            isConnected: false,
-            isButtonHeld: () => false,
-            getButton: () => 0,
-            getAxes: () => 0,
-          }),
-        },
-      },
-    } as unknown as Engine;
-
-    const input = new ExcaliburInput(mockEngine, DEFAULT_DEADZONE);
+    const input = new SharedInput(DEFAULT_DEADZONE);
     expect(hostListeners).toHaveLength(1);
 
     const buttons = Array.from({ length: 16 }, (_, idx) => {
@@ -338,7 +354,7 @@ describe("ExcaliburInput", () => {
     expect(removeHostListener).toHaveBeenCalledOnce();
   });
 
-  it("ignores browser engine.input.gamepads when Xbox UWP host bridge is active so swapped XInput/WinRT orders never cross-wire P1 and P2", () => {
+  it("ignores browser navigator.getGamepads when Xbox UWP host bridge is active so swapped XInput/WinRT orders never cross-wire P1 and P2", () => {
     const hostListeners: ((event: { data: unknown }) => void)[] = [];
     const host = {
       postMessage: vi.fn(),
@@ -347,7 +363,6 @@ describe("ExcaliburInput", () => {
       },
       removeEventListener: vi.fn(),
     };
-    const originalWindow = globalThis.window;
     Object.defineProperty(globalThis, "window", {
       configurable: true,
       value: {
@@ -356,147 +371,95 @@ describe("ExcaliburInput", () => {
         chrome: { webview: host },
       },
     });
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        getGamepads: () => [
+          makeGamepad({ pressedButtons: [0], axes: [1, 0, 0, 0] }),
+          makeGamepad({ pressedButtons: [], axes: [-1, 0, 0, 0] }),
+        ],
+      },
+    });
 
-    try {
-      // Simulate Chromium reporting swapped controller axes on slot 0/1 while UWP native bridge reports clean pads
-      const mockEngine = {
-        input: {
-          keyboard: { isHeld: () => false },
-          gamepads: {
-            at: (idx: number) => ({
-              isConnected: idx === 0 || idx === 1,
-              isButtonHeld: (button: Buttons) => idx === 0 && button === Buttons.Face1,
-              getButton: () => 0,
-              getAxes: (axis: number) => (axis === 0 ? (idx === 0 ? 1 : -1) : 0),
-            }),
-          },
+    const input = new SharedInput(DEFAULT_DEADZONE);
+    const pad0Buttons = Array.from({ length: 16 }, () => ({ pressed: false }));
+    const pad1Buttons = Array.from({ length: 16 }, (_, idx) => ({ pressed: idx === 0 }));
+
+    for (const listener of hostListeners) {
+      listener({
+        data: {
+          type: "gamepad-state",
+          gamepads: [
+            { connected: true, mapping: "standard", axes: [-0.9, 0, 0, 0], buttons: pad0Buttons },
+            { connected: true, mapping: "standard", axes: [0.9, 0, 0, 0], buttons: pad1Buttons },
+          ],
         },
-      } as unknown as Engine;
-
-      const input = new ExcaliburInput(mockEngine, DEFAULT_DEADZONE);
-      const pad0Buttons = Array.from({ length: 16 }, () => ({ pressed: false }));
-      const pad1Buttons = Array.from({ length: 16 }, (_, idx) => ({ pressed: idx === 0 }));
-
-      for (const listener of hostListeners) {
-        listener({
-          data: {
-            type: "gamepad-state",
-            gamepads: [
-              { connected: true, mapping: "standard", axes: [-0.9, 0, 0, 0], buttons: pad0Buttons },
-              { connected: true, mapping: "standard", axes: [0.9, 0, 0, 0], buttons: pad1Buttons },
-            ],
-          },
-        });
-      }
-
-      input.poll();
-      const ch0 = input.getChannelSnapshot({ kind: "gamepad", index: 0 });
-      const ch1 = input.getChannelSnapshot({ kind: "gamepad", index: 1 });
-
-      // Channel 0 gets ONLY native pad 0 (moveX < 0, A not pressed) — Chromium's swapped pad 0 is ignored!
-      expect(ch0.moveX).toBeLessThan(-0.7);
-      expect(ch0.justPressed.confirm).toBe(false);
-      // Channel 1 gets ONLY native pad 1 (moveX > 0, A pressed)
-      expect(ch1.moveX).toBeGreaterThan(0.7);
-      expect(ch1.justPressed.confirm).toBe(true);
-
-      input.dispose();
-    } finally {
-      Object.defineProperty(globalThis, "window", {
-        configurable: true,
-        value: originalWindow,
       });
     }
+
+    input.poll();
+    const ch0 = input.getChannelSnapshot({ kind: "gamepad", index: 0 });
+    const ch1 = input.getChannelSnapshot({ kind: "gamepad", index: 1 });
+
+    // Channel 0 gets ONLY native pad 0 (moveX < 0, A not pressed) — Chromium's swapped pad 0 is ignored!
+    expect(ch0.moveX).toBeLessThan(-0.7);
+    expect(ch0.justPressed.confirm).toBe(false);
+    // Channel 1 gets ONLY native pad 1 (moveX > 0, A pressed)
+    expect(ch1.moveX).toBeGreaterThan(0.7);
+    expect(ch1.justPressed.confirm).toBe(true);
+
+    input.dispose();
   });
 
   it("reuses snapshot object across polls and targets only the active standard gamepad for rumble", () => {
-    const originalNavigator = globalThis.navigator;
+    installMockWindow();
     const playEffect0 = vi.fn(() => Promise.resolve());
     const playEffect1 = vi.fn(() => Promise.resolve());
     Object.defineProperty(globalThis, "navigator", {
       configurable: true,
       value: {
         getGamepads: () => [
-          {
-            connected: true,
-            mapping: "standard",
-            vibrationActuator: { playEffect: playEffect0 },
-          },
-          {
-            connected: true,
-            mapping: "standard",
-            vibrationActuator: { playEffect: playEffect1 },
-          },
+          makeGamepad({ pressedButtons: [], vibrationActuator: { playEffect: playEffect0 } }),
+          makeGamepad({ pressedButtons: [0], vibrationActuator: { playEffect: playEffect1 } }),
         ],
       },
     });
 
-    try {
-      const mockEngine = {
-        input: {
-          keyboard: { isHeld: () => false },
-          gamepads: {
-            at: (idx: number) => ({
-              isConnected: idx === 0 || idx === 1,
-              isButtonHeld: (button: Buttons) => idx === 1 && button === Buttons.Face1,
-              getButton: () => 0,
-              getAxes: () => 0,
-            }),
-          },
-        },
-      } as unknown as Engine;
+    const input = new SharedInput(DEFAULT_DEADZONE);
+    const snap1 = input.poll();
+    const snap2 = input.getSnapshot();
+    expect(snap1).toBe(snap2);
 
-      const input = new ExcaliburInput(mockEngine, DEFAULT_DEADZONE);
-      const snap1 = input.poll();
-      const snap2 = input.getSnapshot();
-      expect(snap1).toBe(snap2);
+    // Pad 1 had Face1 active, so rumble targets pad 1 rather than rattling idle pad 0
+    input.rumble({ durationMs: 100, weakMagnitude: 0.5, strongMagnitude: 0.4 });
+    expect(playEffect1).toHaveBeenCalledOnce();
+    expect(playEffect0).not.toHaveBeenCalled();
 
-      // Pad 1 had Face1 active, so rumble targets pad 1 rather than rattling idle pad 0
-      input.rumble({ durationMs: 100, weakMagnitude: 0.5, strongMagnitude: 0.4 });
-      expect(playEffect1).toHaveBeenCalledOnce();
-      expect(playEffect0).not.toHaveBeenCalled();
-
-      input.dispose();
-    } finally {
-      Object.defineProperty(globalThis, "navigator", {
-        configurable: true,
-        value: originalNavigator,
-      });
-    }
+    input.dispose();
   });
 
   it("maps D-Pad buttons (12-15) and number keys (Digit1-Digit4) to directional weapon-switch actions", () => {
-    const heldKeys = new Set<Keys>([Keys.Digit1, Keys.Digit3]);
-    let dpadRightHeld = false;
-    let dpadLeftHeld = false;
-    const mockEngine = {
-      input: {
-        keyboard: {
-          isHeld: (key: Keys) => heldKeys.has(key),
-        },
-        gamepads: {
-          at: (index: number) => ({
-            isConnected: index === 0,
-            isButtonHeld: (button: Buttons) =>
-              (dpadRightHeld && button === Buttons.DpadRight) ||
-              (dpadLeftHeld && button === Buttons.DpadLeft),
-            getButton: () => 0,
-            getAxes: () => 0,
-          }),
-        },
+    const { emit } = installMockWindow();
+    let dpadButtons: number[] = [];
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        getGamepads: () => [makeGamepad({ pressedButtons: dpadButtons })],
       },
-    } as unknown as Engine;
+    });
 
-    const input = new ExcaliburInput(mockEngine, DEFAULT_DEADZONE);
+    const input = new SharedInput(DEFAULT_DEADZONE);
+    emit("keydown", { code: "Digit1", repeat: false, target: {} });
+    emit("keydown", { code: "Digit3", repeat: false, target: {} });
     let snap = input.poll();
     expect(snap.justPressed.dpadUp).toBe(true);
     expect(snap.justPressed.dpadDown).toBe(true);
     expect(snap.justPressed.dpadLeft).toBe(false);
     expect(snap.justPressed.dpadRight).toBe(false);
 
-    heldKeys.clear();
-    dpadRightHeld = true;
-    dpadLeftHeld = true;
+    emit("keyup", { code: "Digit1" });
+    emit("keyup", { code: "Digit3" });
+    dpadButtons = [14, 15];
     snap = input.poll();
     expect(snap.justPressed.dpadRight).toBe(true);
     expect(snap.justPressed.dpadLeft).toBe(true);
@@ -506,96 +469,62 @@ describe("ExcaliburInput", () => {
   });
 
   it("exposes independent per-device channels for keyboard-mouse and multiple gamepads plus targeted rumble", () => {
-    const originalNavigator = globalThis.navigator;
+    const { emit } = installMockWindow();
     const playEffect0 = vi.fn(() => Promise.resolve());
     const playEffect1 = vi.fn(() => Promise.resolve());
+
+    let pad1Confirm = false;
+    let pad1MoveY = -0.9;
     Object.defineProperty(globalThis, "navigator", {
       configurable: true,
       value: {
         getGamepads: () => [
-          {
-            connected: true,
-            mapping: "standard",
-            vibrationActuator: { playEffect: playEffect0 },
-          },
-          {
-            connected: true,
-            mapping: "standard",
+          makeGamepad({ pressedButtons: [0], vibrationActuator: { playEffect: playEffect0 } }),
+          makeGamepad({
+            pressedButtons: pad1Confirm ? [0] : [],
+            axes: [0, pad1MoveY, 0, 0],
             vibrationActuator: { playEffect: playEffect1 },
-          },
+          }),
         ],
       },
     });
 
-    try {
-      const heldKeys = new Set<Keys>([Keys.D]);
-      let pad1Confirm = false;
-      let pad1MoveY = -0.9;
+    const input = new SharedInput(DEFAULT_DEADZONE);
+    emit("keydown", { code: "KeyD", repeat: false, target: {} });
+    input.poll();
 
-      const mockEngine = {
-        input: {
-          keyboard: {
-            isHeld: (key: Keys) => heldKeys.has(key),
-          },
-          gamepads: {
-            at: (idx: number) => ({
-              isConnected: idx === 0 || idx === 1,
-              isButtonHeld: (button: Buttons) => {
-                if (idx === 0) return button === Buttons.Face1;
-                if (idx === 1) return pad1Confirm && button === Buttons.Face1;
-                return false;
-              },
-              getButton: () => 0,
-              getAxes: (axis: number) => {
-                if (idx === 1 && axis === 1) return pad1MoveY;
-                return 0;
-              },
-            }),
-          },
-        },
-      } as unknown as Engine;
+    expect(input.getConnectedGamepadIndices()).toEqual([0, 1]);
 
-      const input = new ExcaliburInput(mockEngine, DEFAULT_DEADZONE);
-      input.poll();
+    const kbSnap = input.getChannelSnapshot({ kind: "keyboard-mouse" });
+    const pad0Snap = input.getChannelSnapshot({ kind: "gamepad", index: 0 });
+    const pad1Snap = input.getChannelSnapshot({ kind: "gamepad", index: 1 });
 
-      expect(input.getConnectedGamepadIndices()).toEqual([0, 1]);
+    expect(kbSnap.moveX).toBe(1);
+    expect(kbSnap.justPressed.confirm).toBe(false);
+    expect(pad0Snap.justPressed.confirm).toBe(true);
+    expect(pad0Snap.moveX).toBe(0);
+    expect(pad1Snap.justPressed.confirm).toBe(false);
+    expect(pad1Snap.moveY).toBeLessThan(-0.7);
+    expect(input.getLastActiveBinding()).toEqual({ kind: "gamepad", index: 1 });
 
-      const kbSnap = input.getChannelSnapshot({ kind: "keyboard-mouse" });
-      const pad0Snap = input.getChannelSnapshot({ kind: "gamepad", index: 0 });
-      const pad1Snap = input.getChannelSnapshot({ kind: "gamepad", index: 1 });
+    // Frame 2: Pad 0 keeps holding confirm while Pad 1 presses confirm — independent rising edges
+    emit("keyup", { code: "KeyD" });
+    pad1Confirm = true;
+    pad1MoveY = 0;
+    input.poll();
 
-      expect(kbSnap.moveX).toBe(1);
-      expect(kbSnap.justPressed.confirm).toBe(false);
-      expect(pad0Snap.justPressed.confirm).toBe(true);
-      expect(pad0Snap.moveX).toBe(0);
-      expect(pad1Snap.justPressed.confirm).toBe(false);
-      expect(pad1Snap.moveY).toBeLessThan(-0.7);
-      expect(input.getLastActiveBinding()).toEqual({ kind: "gamepad", index: 1 });
+    expect(pad0Snap.justPressed.confirm).toBe(false);
+    expect(pad0Snap.held.confirm).toBe(true);
+    expect(pad1Snap.justPressed.confirm).toBe(true);
 
-      // Frame 2: Pad 0 keeps holding confirm while Pad 1 presses confirm — independent rising edges
-      heldKeys.clear();
-      pad1Confirm = true;
-      pad1MoveY = 0;
-      input.poll();
+    // Targeted per-controller rumble hits ONLY the specified pad index
+    input.rumble({ durationMs: 120, weakMagnitude: 0.6, strongMagnitude: 0.5, gamepadIndex: 0 });
+    expect(playEffect0).toHaveBeenCalledOnce();
+    expect(playEffect1).not.toHaveBeenCalled();
 
-      expect(pad0Snap.justPressed.confirm).toBe(false);
-      expect(pad0Snap.held.confirm).toBe(true);
-      expect(pad1Snap.justPressed.confirm).toBe(true);
+    input.rumble({ durationMs: 120, weakMagnitude: 0.6, strongMagnitude: 0.5, gamepadIndex: 1 });
+    expect(playEffect1).toHaveBeenCalledOnce();
 
-      // Targeted per-controller rumble hits ONLY the specified pad index
-      input.rumble({ durationMs: 120, weakMagnitude: 0.6, strongMagnitude: 0.5, gamepadIndex: 0 });
-      expect(playEffect0).toHaveBeenCalledOnce();
-      expect(playEffect1).not.toHaveBeenCalled();
-
-      input.rumble({ durationMs: 120, weakMagnitude: 0.6, strongMagnitude: 0.5, gamepadIndex: 1 });
-      expect(playEffect1).toHaveBeenCalledOnce();
-
-      input.dispose();
-    } finally {
-      Object.defineProperty(globalThis, "navigator", {
-        configurable: true,
-        value: originalNavigator,
-      });
-    }
+    input.dispose();
   });
 });

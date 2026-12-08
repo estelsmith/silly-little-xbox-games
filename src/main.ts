@@ -14,8 +14,9 @@ import {
   type HostBuildInfo,
   type WebView2MessageEvent,
 } from "./shared/hostBridge.ts";
-import { DEFAULT_DEADZONE, ExcaliburInput } from "./shared/input.ts";
-import type { GameContext, GameModule } from "./shared/types.ts";
+import { DEFAULT_DEADZONE, SharedInput } from "./shared/input.ts";
+import { GameRuntimeShell } from "./shared/runtimeShell.ts";
+import type { GameModule } from "./shared/types.ts";
 import { computeRenderPixelRatio } from "./shared/ui.ts";
 
 const SPLASH_SCENE_KEY = "splash";
@@ -62,12 +63,27 @@ const debugEnabled = isDebugEnabled();
 const debug = debugEnabled ? new DebugRegistry() : undefined;
 const debugPanel = debug ? new DebugPanel(debug) : undefined;
 
-const input = new ExcaliburInput(
-  engine,
+const input = new SharedInput(
   DEFAULT_DEADZONE,
   debugPanel ? (target) => debugPanel.containsTarget(target) : undefined,
 );
 const sounds = new UiSoundPlayer();
+
+const customGameHost = document.createElement("div");
+customGameHost.id = "custom-game-host";
+document.body.appendChild(customGameHost);
+
+const runtimeShell = new GameRuntimeShell({
+  engine,
+  input,
+  launcherSceneKey: LAUNCHER_SCENE_KEY,
+  hostContainer: customGameHost,
+  debug,
+  getAudioContext: () => sounds.getAudioContext(),
+  uiSounds: sounds,
+});
+
+const debugSmokeEnabled = import.meta.env.DEV || import.meta.env.VITE_ENABLE_DEBUG === "true";
 
 if (debug && debugPanel) {
   window.__GAME_DEBUG__ = {
@@ -82,6 +98,14 @@ if (debug && debugPanel) {
     togglePanel: () => {
       debugPanel.toggle();
     },
+    ...(debugSmokeEnabled
+      ? {
+          launchBabylonSmokeTest: async () => {
+            const { createBabylonSmokeModule } = await import("./shared/babylonSmokeScene.ts");
+            await runtimeShell.launch(createBabylonSmokeModule());
+          },
+        }
+      : {}),
   };
 }
 
@@ -96,16 +120,14 @@ window.addEventListener("pointerdown", unlockAudio, { passive: true });
 window.addEventListener("keydown", unlockAudio, { passive: true });
 
 engine.on("preupdate", () => {
+  if (runtimeShell.isCustomRuntimeActive()) {
+    return;
+  }
   input.poll();
   if (debug && engine.currentSceneName) {
     debug.setScene(engine.currentSceneName);
   }
 });
-
-const returnToLauncher = (): void => {
-  sounds.playBack();
-  void engine.goToScene(LAUNCHER_SCENE_KEY);
-};
 
 const previewImages = new Map<string, ImageSource>();
 const resourcesToPreload: ImageSource[] = [];
@@ -124,34 +146,9 @@ engine.addScene(
     void engine.goToScene(LAUNCHER_SCENE_KEY);
   }),
 );
-const loadedGameScenes = new Set<string>();
-const pendingGameLoads = new Map<string, Promise<void>>();
 
-const gameContext: GameContext = {
-  input,
-  returnToLauncher,
-  debug,
-  getAudioContext: () => sounds.getAudioContext(),
-  uiSounds: sounds,
-};
-
-async function launchGameModule(game: GameModule, targetEngine: Engine): Promise<void> {
-  if (!loadedGameScenes.has(game.id)) {
-    let pending = pendingGameLoads.get(game.id);
-    if (!pending) {
-      pending = Promise.resolve(game.createScene(gameContext))
-        .then((scene) => {
-          targetEngine.addScene(game.id, scene);
-          loadedGameScenes.add(game.id);
-        })
-        .finally(() => {
-          pendingGameLoads.delete(game.id);
-        });
-      pendingGameLoads.set(game.id, pending);
-    }
-    await pending;
-  }
-  await targetEngine.goToScene(game.id);
+async function launchGameModule(game: GameModule): Promise<void> {
+  await runtimeShell.launch(game);
 }
 
 let hostBuildInfo: HostBuildInfo | null = null;

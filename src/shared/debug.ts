@@ -183,6 +183,7 @@ interface WindowDebugBridge {
   isPanelOpen(): boolean;
   setPanelOpen(open: boolean): void;
   togglePanel(): void;
+  launchBabylonSmokeTest?(): Promise<void>;
 }
 
 declare global {

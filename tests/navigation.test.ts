@@ -9,7 +9,7 @@ import {
 import { SplashScene } from "../src/launcher/splashScene.ts";
 import { UiSoundPlayer } from "../src/shared/audio.ts";
 import { createEmptyActionMap, type InputReader } from "../src/shared/input.ts";
-import type { GameModule } from "../src/shared/types.ts";
+import { isCustomGameModule, type GameModule } from "../src/shared/types.ts";
 
 describe("moveSelection", () => {
   it("wraps left and right across items", () => {
@@ -58,7 +58,11 @@ describe("validateGameRegistry", () => {
 
     for (const game of games) {
       expect(game.previewImage.length).toBeGreaterThan(0);
-      expect(await game.createScene(mockContext)).toBeInstanceOf(Scene);
+      if (isCustomGameModule(game)) {
+        expect(typeof game.mount).toBe("function");
+      } else {
+        expect(await game.createScene(mockContext)).toBeInstanceOf(Scene);
+      }
     }
   });
 

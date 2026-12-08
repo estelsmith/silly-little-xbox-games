@@ -1,4 +1,3 @@
-import { Axes, Buttons, Keys, type Engine, type Gamepad } from "excalibur";
 import {
   getWebView2Host,
   parseNativeGamepadMessage,
@@ -334,75 +333,32 @@ export function mapGamepadToInput(
   };
 }
 
-interface MutableGamepadButton {
-  pressed: boolean;
-  value?: number;
-}
-
-interface MutableGamepadLike {
-  connected: boolean;
-  mapping: string;
-  readonly buttons: MutableGamepadButton[];
-  readonly axes: number[];
-}
-
-function createMutableGamepadLike(): MutableGamepadLike {
-  const buttons: MutableGamepadButton[] = Array.from({ length: 16 }, () => ({ pressed: false }));
-  return {
-    connected: false,
-    mapping: "standard",
-    buttons,
-    axes: [0, 0, 0, 0],
-  };
-}
-
-function fillExcaliburGamepadLike(pad: Gamepad, mapping: string, target: MutableGamepadLike): void {
-  const b = target.buttons;
-  const setDigital = (idx: number, pressed: boolean): void => {
-    const slot = b[idx];
-    if (slot) {
-      slot.pressed = pressed;
-      slot.value = undefined;
-    }
-  };
-  const setAnalog = (idx: number, pressed: boolean, value: number): void => {
-    const slot = b[idx];
-    if (slot) {
-      slot.pressed = pressed;
-      slot.value = value;
-    }
-  };
-
-  setDigital(0, pad.isButtonHeld(Buttons.Face1));
-  setDigital(1, pad.isButtonHeld(Buttons.Face2));
-  setDigital(2, pad.isButtonHeld(Buttons.Face3));
-  setDigital(3, pad.isButtonHeld(Buttons.Face4));
-  setDigital(4, pad.isButtonHeld(Buttons.LeftBumper));
-  setDigital(5, pad.isButtonHeld(Buttons.RightBumper));
-  setAnalog(
-    6,
-    pad.isButtonHeld(Buttons.LeftTrigger, TRIGGER_THRESHOLD),
-    pad.getButton(Buttons.LeftTrigger),
-  );
-  setAnalog(
-    7,
-    pad.isButtonHeld(Buttons.RightTrigger, TRIGGER_THRESHOLD),
-    pad.getButton(Buttons.RightTrigger),
-  );
-  setDigital(8, pad.isButtonHeld(Buttons.Select));
-  setDigital(9, pad.isButtonHeld(Buttons.Start));
-  setDigital(12, pad.isButtonHeld(Buttons.DpadUp));
-  setDigital(13, pad.isButtonHeld(Buttons.DpadDown));
-  setDigital(14, pad.isButtonHeld(Buttons.DpadLeft));
-  setDigital(15, pad.isButtonHeld(Buttons.DpadRight));
-
-  target.connected = pad.isConnected;
-  target.mapping = mapping;
-  target.axes[0] = pad.getAxes(Axes.LeftStickX);
-  target.axes[1] = pad.getAxes(Axes.LeftStickY);
-  target.axes[2] = pad.getAxes(Axes.RightStickX);
-  target.axes[3] = pad.getAxes(Axes.RightStickY);
-}
+const TRACKED_KEY_CODES: ReadonlySet<string> = new Set([
+  "ArrowUp",
+  "KeyW",
+  "ArrowDown",
+  "KeyS",
+  "ArrowLeft",
+  "KeyA",
+  "ArrowRight",
+  "KeyD",
+  "Enter",
+  "Space",
+  "Escape",
+  "Backspace",
+  "KeyB",
+  "ShiftLeft",
+  "ShiftRight",
+  "KeyX",
+  "KeyR",
+  "KeyQ",
+  "KeyF",
+  "KeyE",
+  "Digit1",
+  "Digit2",
+  "Digit3",
+  "Digit4",
+]);
 
 export type InputBinding =
   { readonly kind: "keyboard-mouse" } | { readonly kind: "gamepad"; readonly index: number };
@@ -422,6 +378,11 @@ export interface InputReader {
   isHeld(action: InputAction): boolean;
   justPressed(action: InputAction): boolean;
   rumble?(options: RumbleOptions): void;
+}
+
+export interface InputController extends InputReader {
+  poll(): InputSnapshot;
+  dispose(): void;
 }
 
 const MAX_GAMEPAD_SLOTS = 4;
@@ -461,7 +422,7 @@ function createMutableInputChannel(): MutableInputChannel {
   };
 }
 
-export class ExcaliburInput implements InputReader {
+export class SharedInput implements InputController {
   private previousHeld: ActionMap = createEmptyActionMap();
   private currentHeld: ActionMap = createEmptyActionMap();
   private readonly currentJustPressed: ActionMap = createEmptyActionMap();
@@ -483,7 +444,8 @@ export class ExcaliburInput implements InputReader {
     aimY: 0,
     hasActivity: false,
   };
-  private readonly excaliburPadBuffer: MutableGamepadLike = createMutableGamepadLike();
+  private readonly heldKeyCodes = new Set<string>();
+  private readonly queuedKeyCodes = new Set<string>();
   private readonly pressedKeys = new Set<string>();
   private readonly snapshot: {
     held: Readonly<ActionMap>;
@@ -510,8 +472,25 @@ export class ExcaliburInput implements InputReader {
     }
   };
 
+  private readonly handleKeyDown = (event: KeyboardEvent): void => {
+    if (this.shouldIgnoreTarget?.(event.target)) {
+      return;
+    }
+    if (!TRACKED_KEY_CODES.has(event.code)) {
+      return;
+    }
+    this.heldKeyCodes.add(event.code);
+    if (!event.repeat) {
+      this.queuedKeyCodes.add(event.code);
+    }
+  };
+
+  private readonly handleKeyUp = (event: KeyboardEvent): void => {
+    this.heldKeyCodes.delete(event.code);
+  };
+
   private readonly handlePointerDown = (event: PointerEvent): void => {
-    if (this.shouldIgnorePointerTarget?.(event.target)) {
+    if (this.shouldIgnoreTarget?.(event.target)) {
       return;
     }
     if (event.button === 0) {
@@ -535,6 +514,8 @@ export class ExcaliburInput implements InputReader {
   };
 
   private readonly handleBlur = (): void => {
+    this.heldKeyCodes.clear();
+    this.queuedKeyCodes.clear();
     this.mouseLeftHeld = false;
     this.mouseRightHeld = false;
     this.mouseLeftQueued = false;
@@ -546,9 +527,8 @@ export class ExcaliburInput implements InputReader {
   };
 
   constructor(
-    private readonly engine: Engine,
     private readonly deadzone = DEFAULT_DEADZONE,
-    private readonly shouldIgnorePointerTarget?: (target: EventTarget | null) => boolean,
+    private readonly shouldIgnoreTarget?: (target: EventTarget | null) => boolean,
   ) {
     this.snapshot = {
       held: this.currentHeld,
@@ -561,6 +541,8 @@ export class ExcaliburInput implements InputReader {
     };
 
     if (typeof window !== "undefined") {
+      window.addEventListener("keydown", this.handleKeyDown, { capture: true });
+      window.addEventListener("keyup", this.handleKeyUp, { capture: true });
       window.addEventListener("pointerdown", this.handlePointerDown, { capture: true });
       window.addEventListener("pointerup", this.handlePointerUp, { capture: true });
       window.addEventListener("pointercancel", this.handlePointerCancel, { capture: true });
@@ -573,6 +555,8 @@ export class ExcaliburInput implements InputReader {
 
   dispose(): void {
     if (typeof window !== "undefined") {
+      window.removeEventListener("keydown", this.handleKeyDown, { capture: true });
+      window.removeEventListener("keyup", this.handleKeyUp, { capture: true });
       window.removeEventListener("pointerdown", this.handlePointerDown, { capture: true });
       window.removeEventListener("pointerup", this.handlePointerUp, { capture: true });
       window.removeEventListener("pointercancel", this.handlePointerCancel, { capture: true });
@@ -589,33 +573,16 @@ export class ExcaliburInput implements InputReader {
   }
 
   poll(): InputSnapshot {
-    const kb = this.engine.input.keyboard;
     const pressedKeys = this.pressedKeys;
     pressedKeys.clear();
-    if (kb.isHeld(Keys.ArrowUp)) pressedKeys.add("ArrowUp");
-    if (kb.isHeld(Keys.KeyW)) pressedKeys.add("KeyW");
-    if (kb.isHeld(Keys.ArrowDown)) pressedKeys.add("ArrowDown");
-    if (kb.isHeld(Keys.KeyS)) pressedKeys.add("KeyS");
-    if (kb.isHeld(Keys.ArrowLeft)) pressedKeys.add("ArrowLeft");
-    if (kb.isHeld(Keys.KeyA)) pressedKeys.add("KeyA");
-    if (kb.isHeld(Keys.ArrowRight)) pressedKeys.add("ArrowRight");
-    if (kb.isHeld(Keys.KeyD)) pressedKeys.add("KeyD");
-    if (kb.isHeld(Keys.Enter)) pressedKeys.add("Enter");
-    if (kb.isHeld(Keys.Space)) pressedKeys.add("Space");
-    if (kb.isHeld(Keys.Escape)) pressedKeys.add("Escape");
-    if (kb.isHeld(Keys.Backspace)) pressedKeys.add("Backspace");
-    if (kb.isHeld(Keys.KeyB)) pressedKeys.add("KeyB");
-    if (kb.isHeld(Keys.ShiftLeft)) pressedKeys.add("ShiftLeft");
-    if (kb.isHeld(Keys.ShiftRight)) pressedKeys.add("ShiftRight");
-    if (kb.isHeld(Keys.KeyX)) pressedKeys.add("KeyX");
-    if (kb.isHeld(Keys.KeyR)) pressedKeys.add("KeyR");
-    if (kb.isHeld(Keys.KeyQ)) pressedKeys.add("KeyQ");
-    if (kb.isHeld(Keys.KeyF)) pressedKeys.add("KeyF");
-    if (kb.isHeld(Keys.KeyE)) pressedKeys.add("KeyE");
-    if (kb.isHeld(Keys.Digit1)) pressedKeys.add("Digit1");
-    if (kb.isHeld(Keys.Digit2)) pressedKeys.add("Digit2");
-    if (kb.isHeld(Keys.Digit3)) pressedKeys.add("Digit3");
-    if (kb.isHeld(Keys.Digit4)) pressedKeys.add("Digit4");
+    for (const code of this.heldKeyCodes) {
+      pressedKeys.add(code);
+    }
+    for (const code of this.queuedKeyCodes) {
+      pressedKeys.add(code);
+    }
+    this.queuedKeyCodes.clear();
+
     const leftClickQueued = this.mouseLeftQueued;
     const rightClickQueued = this.mouseRightQueued;
     if (this.mouseLeftHeld || leftClickQueued) {
@@ -728,7 +695,7 @@ export class ExcaliburInput implements InputReader {
     };
 
     // When hosted inside the Xbox UWP WebView2 app, Windows.Gaming.Input (`nativeGamepads`)
-    // is the sole authoritative controller source. Skipping `engine.input.gamepads` prevents
+    // is the sole authoritative controller source. Skipping `navigator.getGamepads()` prevents
     // Chromium's XInput ordering from merging/cross-wiring with WinRT's Gamepad.Gamepads order.
     if (this.hostBridge) {
       const nativeCount = Math.min(this.nativeGamepads.length, MAX_GAMEPAD_SLOTS);
@@ -744,38 +711,27 @@ export class ExcaliburInput implements InputReader {
           mergeScratchPad(i);
         }
       }
-    } else {
-      let browserPads: (globalThis.Gamepad | null)[] | null = null;
-      if (typeof navigator !== "undefined" && typeof navigator.getGamepads === "function") {
-        try {
-          browserPads = navigator.getGamepads();
-        } catch {
-          browserPads = null;
-        }
+    } else if (typeof navigator !== "undefined" && typeof navigator.getGamepads === "function") {
+      let browserPads: (globalThis.Gamepad | null)[] | null;
+      try {
+        browserPads = navigator.getGamepads();
+      } catch {
+        browserPads = null;
       }
 
-      const gamepads = this.engine.input.gamepads;
-      for (let i = 0; i < MAX_GAMEPAD_SLOTS; i += 1) {
-        const pad = gamepads.at(i);
-        if (!pad.isConnected) {
-          continue;
-        }
-        const rawBrowserPad = browserPads?.[i];
-        const mapping = rawBrowserPad ? rawBrowserPad.mapping : "standard";
-        if (mapping !== "standard") {
-          continue;
-        }
-        fillExcaliburGamepadLike(pad, mapping, this.excaliburPadBuffer);
-        if (
-          writeGamepadToInput(
-            this.excaliburPadBuffer,
-            this.deadzone,
-            this.scratchPadActions,
-            this.scratchPadAxes,
-          )
-        ) {
-          hasConnectedGamepad = true;
-          mergeScratchPad(i);
+      if (browserPads) {
+        const count = Math.min(browserPads.length, MAX_GAMEPAD_SLOTS);
+        for (let i = 0; i < count; i += 1) {
+          const pad = browserPads[i];
+          if (!pad?.connected || pad.mapping !== "standard") {
+            continue;
+          }
+          if (
+            writeGamepadToInput(pad, this.deadzone, this.scratchPadActions, this.scratchPadAxes)
+          ) {
+            hasConnectedGamepad = true;
+            mergeScratchPad(i);
+          }
         }
       }
     }

@@ -1,6 +1,6 @@
 import type { Scene } from "excalibur";
 import type { DebugRegistry } from "./debug.ts";
-import type { InputReader } from "./input.ts";
+import type { InputReader, InputSnapshot } from "./input.ts";
 
 interface UiSoundEffects {
   playMove(): void;
@@ -16,10 +16,37 @@ export interface GameContext {
   readonly uiSounds?: UiSoundEffects;
 }
 
-export interface GameModule {
+export interface CustomGameContext extends GameContext {
+  readonly pollInput: () => InputSnapshot;
+}
+
+export interface GameRuntimeHandle {
+  start(): void;
+  dispose(): void;
+}
+
+interface GameMetadata {
   readonly id: string;
   readonly title: string;
   readonly description: string;
   readonly previewImage: string;
+}
+
+export interface ExcaliburGameModule extends GameMetadata {
+  readonly runtime?: "excalibur";
   createScene(context: GameContext): Scene | Promise<Scene>;
+}
+
+export interface CustomGameModule extends GameMetadata {
+  readonly runtime: "babylon";
+  mount(
+    container: HTMLElement,
+    context: CustomGameContext,
+  ): GameRuntimeHandle | Promise<GameRuntimeHandle>;
+}
+
+export type GameModule = ExcaliburGameModule | CustomGameModule;
+
+export function isCustomGameModule(game: GameModule): game is CustomGameModule {
+  return game.runtime === "babylon";
 }

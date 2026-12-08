@@ -1,0 +1,337 @@
+import { Scene } from "excalibur";
+import { describe, expect, it, vi } from "vitest";
+import { DebugRegistry } from "../src/shared/debug.ts";
+import {
+  createEmptyActionMap,
+  type InputController,
+  type InputSnapshot,
+} from "../src/shared/input.ts";
+import { GameRuntimeShell, type ExcaliburHostEngine } from "../src/shared/runtimeShell.ts";
+import type {
+  CustomGameModule,
+  ExcaliburGameModule,
+  GameRuntimeHandle,
+} from "../src/shared/types.ts";
+
+function createFakeHostContainer(): {
+  container: HTMLElement;
+  replaceChildren: ReturnType<typeof vi.fn>;
+} {
+  const replaceChildren = vi.fn();
+  const container = {
+    style: { display: "none" },
+    replaceChildren,
+  } as unknown as HTMLElement;
+  return { container, replaceChildren };
+}
+
+function createFakeEngine(): {
+  engine: ExcaliburHostEngine;
+  scenes: Map<string, Scene>;
+  currentScene: () => string | null;
+  setInputEnabled: ReturnType<typeof vi.fn>;
+  clockStart: ReturnType<typeof vi.fn>;
+  clockStop: ReturnType<typeof vi.fn>;
+  goToScene: ReturnType<typeof vi.fn>;
+} {
+  const scenes = new Map<string, Scene>();
+  let current: string | null = "launcher";
+  let running = true;
+
+  const setInputEnabled = vi.fn();
+  const clockStart = vi.fn(() => {
+    running = true;
+  });
+  const clockStop = vi.fn(() => {
+    running = false;
+  });
+  const goToScene = vi.fn((key: string) => {
+    current = key;
+    return Promise.resolve();
+  });
+
+  const engine: ExcaliburHostEngine = {
+    canvas: { style: { display: "block" } },
+    clock: {
+      get isRunning(): boolean {
+        return running;
+      },
+      start: clockStart,
+      stop: clockStop,
+    },
+    addScene(key: string, scene: Scene): void {
+      scenes.set(key, scene);
+    },
+    goToScene,
+    setInputEnabled,
+  };
+
+  return {
+    engine,
+    scenes,
+    currentScene: () => current,
+    setInputEnabled,
+    clockStart,
+    clockStop,
+    goToScene,
+  };
+}
+
+function createMockInputController(): {
+  input: InputController;
+  poll: ReturnType<typeof vi.fn>;
+} {
+  const snapshot: InputSnapshot = {
+    held: createEmptyActionMap(),
+    justPressed: createEmptyActionMap(),
+    moveX: 0,
+    moveY: 0,
+    aimX: 0,
+    aimY: 0,
+    gamepadConnected: false,
+  };
+  const poll = vi.fn(() => snapshot);
+  const input: InputController = {
+    poll,
+    dispose: vi.fn(),
+    getSnapshot: () => snapshot,
+    isHeld: () => false,
+    justPressed: () => false,
+  };
+  return { input, poll };
+}
+
+describe("GameRuntimeShell", () => {
+  it("lazily loads and deduplicates Excalibur 2D game launches", async () => {
+    const fake = createFakeEngine();
+    const { container } = createFakeHostContainer();
+    const { input } = createMockInputController();
+    const debug = new DebugRegistry();
+    const shell = new GameRuntimeShell({
+      engine: fake.engine,
+      input,
+      launcherSceneKey: "launcher",
+      hostContainer: container,
+      debug,
+    });
+
+    expect(fake.scenes.has("__idle__")).toBe(true);
+
+    const deferred: { resolve?: (scene: Scene) => void } = {};
+    const createScene = vi.fn(
+      () =>
+        new Promise<Scene>((resolve) => {
+          deferred.resolve = resolve;
+        }),
+    );
+
+    const game2d: ExcaliburGameModule = {
+      id: "arcade-2d",
+      title: "Arcade 2D",
+      description: "2D test game",
+      previewImage: "preview.svg",
+      createScene,
+    };
+
+    const launch1 = shell.launch(game2d);
+    const launch2 = shell.launch(game2d);
+    expect(createScene).toHaveBeenCalledOnce();
+
+    deferred.resolve?.(new Scene());
+    await Promise.all([launch1, launch2]);
+
+    expect(fake.scenes.has("arcade-2d")).toBe(true);
+    expect(fake.currentScene()).toBe("arcade-2d");
+    expect(shell.isCustomRuntimeActive()).toBe(false);
+
+    // Subsequent launches reuse already-registered scene
+    await shell.launch(game2d);
+    expect(createScene).toHaveBeenCalledOnce();
+  });
+
+  it("suspends Excalibur when launching a Babylon 3D game and cleanly resumes on returnToLauncher", async () => {
+    const fake = createFakeEngine();
+    const { container, replaceChildren } = createFakeHostContainer();
+    const { input, poll } = createMockInputController();
+    const debug = new DebugRegistry();
+    const playBack = vi.fn();
+
+    const shell = new GameRuntimeShell({
+      engine: fake.engine,
+      input,
+      launcherSceneKey: "launcher",
+      hostContainer: container,
+      debug,
+      uiSounds: { playMove: vi.fn(), playConfirm: vi.fn(), playBack },
+    });
+
+    const start = vi.fn();
+    const dispose = vi.fn();
+    const captured: { returnToLauncher?: () => void } = {};
+
+    const game3d: CustomGameModule = {
+      id: "voxel-racer-3d",
+      title: "Voxel Racer 3D",
+      description: "3D Babylon game",
+      previewImage: "preview.svg",
+      runtime: "babylon",
+      mount(_host, ctx): GameRuntimeHandle {
+        captured.returnToLauncher = ctx.returnToLauncher;
+        ctx.pollInput();
+        ctx.debug?.register({
+          gameId: "voxel-racer-3d",
+          title: "Voxel Racer 3D",
+          controls: [],
+          getState: () => ({ ok: true }),
+        });
+        return { start, dispose };
+      },
+    };
+
+    await shell.launch(game3d);
+
+    expect(fake.goToScene).toHaveBeenCalledWith("__idle__");
+    expect(fake.setInputEnabled).toHaveBeenCalledWith(false);
+    expect(fake.clockStop).toHaveBeenCalledOnce();
+    expect(fake.engine.canvas.style.display).toBe("none");
+    expect(container.style.display).toBe("flex");
+    expect(poll).toHaveBeenCalledOnce();
+    expect(start).toHaveBeenCalledOnce();
+    expect(shell.isCustomRuntimeActive()).toBe(true);
+    expect(shell.getActiveCustomGameId()).toBe("voxel-racer-3d");
+    expect(debug.getScene()).toBe("voxel-racer-3d");
+    expect(debug.getActive()?.gameId).toBe("voxel-racer-3d");
+
+    // Game requests return to launcher via context callback
+    expect(captured.returnToLauncher).toBeDefined();
+    captured.returnToLauncher?.();
+    await Promise.resolve();
+
+    expect(playBack).toHaveBeenCalledOnce();
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(debug.getActive()).toBeNull();
+    expect(debug.getScene()).toBe("launcher");
+    expect(container.style.display).toBe("none");
+    expect(replaceChildren).toHaveBeenCalled();
+    expect(fake.engine.canvas.style.display).toBe("block");
+    expect(fake.setInputEnabled).toHaveBeenCalledWith(true);
+    expect(fake.clockStart).toHaveBeenCalledOnce();
+    expect(fake.currentScene()).toBe("launcher");
+    expect(shell.isCustomRuntimeActive()).toBe(false);
+    expect(shell.getActiveCustomGameId()).toBeNull();
+  });
+
+  it("disposes a stale custom handle if returnToLauncher fires while async mount is still in flight", async () => {
+    const fake = createFakeEngine();
+    const { container } = createFakeHostContainer();
+    const { input } = createMockInputController();
+    const shell = new GameRuntimeShell({
+      engine: fake.engine,
+      input,
+      launcherSceneKey: "launcher",
+      hostContainer: container,
+    });
+
+    const start = vi.fn();
+    const dispose = vi.fn();
+    const deferred: { resolve?: (handle: GameRuntimeHandle) => void } = {};
+
+    const slow3dGame: CustomGameModule = {
+      id: "slow-3d",
+      title: "Slow 3D",
+      description: "Async mount",
+      previewImage: "",
+      runtime: "babylon",
+      mount: () =>
+        new Promise<GameRuntimeHandle>((resolve) => {
+          deferred.resolve = resolve;
+        }),
+    };
+
+    const launchPromise = shell.launch(slow3dGame);
+    await Promise.resolve();
+
+    // User cancels / returns before mount finishes
+    await shell.returnToLauncher();
+    deferred.resolve?.({ start, dispose });
+    await launchPromise;
+
+    expect(start).not.toHaveBeenCalled();
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(shell.isCustomRuntimeActive()).toBe(false);
+    expect(fake.currentScene()).toBe("launcher");
+  });
+
+  it("restores Excalibur launcher cleanly if custom game mount throws", async () => {
+    const fake = createFakeEngine();
+    const { container } = createFakeHostContainer();
+    const { input } = createMockInputController();
+    const debug = new DebugRegistry();
+    const shell = new GameRuntimeShell({
+      engine: fake.engine,
+      input,
+      launcherSceneKey: "launcher",
+      hostContainer: container,
+      debug,
+    });
+
+    const broken3dGame: CustomGameModule = {
+      id: "broken-3d",
+      title: "Broken 3D",
+      description: "Throws during mount",
+      previewImage: "",
+      runtime: "babylon",
+      mount: () => Promise.reject(new Error("WebGL init failed")),
+    };
+
+    await expect(shell.launch(broken3dGame)).rejects.toThrow("WebGL init failed");
+    expect(shell.isCustomRuntimeActive()).toBe(false);
+    expect(fake.engine.canvas.style.display).toBe("block");
+    expect(fake.clockStart).toHaveBeenCalledOnce();
+    expect(fake.currentScene()).toBe("launcher");
+    expect(debug.getScene()).toBe("launcher");
+  });
+
+  it("disposes active custom game when switching directly to a 2D Excalibur game or calling dispose()", async () => {
+    const fake = createFakeEngine();
+    const { container } = createFakeHostContainer();
+    const { input } = createMockInputController();
+    const shell = new GameRuntimeShell({
+      engine: fake.engine,
+      input,
+      launcherSceneKey: "launcher",
+      hostContainer: container,
+    });
+
+    const dispose3d = vi.fn();
+    const game3d: CustomGameModule = {
+      id: "demo-3d",
+      title: "Demo 3D",
+      description: "3D",
+      previewImage: "",
+      runtime: "babylon",
+      mount: () => ({ start: vi.fn(), dispose: dispose3d }),
+    };
+
+    const game2d: ExcaliburGameModule = {
+      id: "demo-2d",
+      title: "Demo 2D",
+      description: "2D",
+      previewImage: "",
+      createScene: () => new Scene(),
+    };
+
+    await shell.launch(game3d);
+    expect(shell.isCustomRuntimeActive()).toBe(true);
+
+    await shell.launch(game2d);
+    expect(dispose3d).toHaveBeenCalledOnce();
+    expect(shell.isCustomRuntimeActive()).toBe(false);
+    expect(fake.currentScene()).toBe("demo-2d");
+
+    await shell.launch(game3d);
+    shell.dispose();
+    expect(dispose3d).toHaveBeenCalledTimes(2);
+    expect(shell.getActiveCustomGameId()).toBeNull();
+  });
+});

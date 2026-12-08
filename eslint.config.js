@@ -71,6 +71,9 @@ export default tseslint.config(
         "error",
         { argsIgnorePattern: "^_", varsIgnorePattern: "^_" },
       ],
+      // Babylon.js 9 uses TypeScript class-mixin declarations (e.g. StandardMaterialBase)
+      // that trigger false positives on valid Material/Mesh subclass assignments.
+      "@typescript-eslint/no-unsafe-class-instance-assignment": "off",
     },
   },
   {

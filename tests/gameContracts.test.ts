@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { games } from "../src/games/registry.ts";
 import { DebugRegistry } from "../src/shared/debug.ts";
 import { createEmptyActionMap, type InputReader } from "../src/shared/input.ts";
+import { isCustomGameModule } from "../src/shared/types.ts";
 import { installCanvasMock } from "./helpers/canvasMock.ts";
 
 describe("Game Module Contracts", () => {
@@ -45,6 +46,46 @@ describe("Game Module Contracts", () => {
     for (const game of games) {
       const debug = new DebugRegistry();
       const returnToLauncher = vi.fn();
+
+      if (isCustomGameModule(game)) {
+        const children: unknown[] = [];
+        const container = {
+          clientWidth: 1280,
+          clientHeight: 720,
+          style: { cursor: "default" },
+          ownerDocument: {
+            createElement: () => ({
+              dataset: {},
+              style: { width: "", height: "", display: "", touchAction: "", outline: "" },
+              width: 0,
+              height: 0,
+              tabIndex: 0,
+              getContext: () => null,
+              remove: () => {},
+            }),
+          },
+          appendChild: (node: unknown) => {
+            children.push(node);
+            return node;
+          },
+        } as unknown as HTMLElement;
+
+        const handle = await game.mount(container, {
+          input: mockInput,
+          pollInput: () => mockInput.getSnapshot(),
+          returnToLauncher,
+          debug,
+          getAudioContext: () => null,
+        });
+        expect(debug.getActive()?.gameId).toBe(game.id);
+        expect(debug.getState()).not.toBeNull();
+
+        handle.dispose();
+        expect(debug.getActive()).toBeNull();
+        expect(container.style.cursor).toBe("default");
+        continue;
+      }
+
       const scene = await game.createScene({
         input: mockInput,
         returnToLauncher,

@@ -1,0 +1,253 @@
+import type { AbstractEngine } from "@babylonjs/core/Engines/abstractEngine";
+import { Engine as BabylonEngine } from "@babylonjs/core/Engines/engine";
+import { Color4 } from "@babylonjs/core/Maths/math.color";
+import { Scene as BabylonScene } from "@babylonjs/core/scene";
+import type { CustomGameContext, GameRuntimeHandle } from "./types.ts";
+import { computeRenderPixelRatio } from "./ui.ts";
+
+const DEFAULT_LOGICAL_WIDTH = 1280;
+const DEFAULT_LOGICAL_HEIGHT = 720;
+const DEFAULT_MAX_PIXEL_RATIO = 2;
+const DEFAULT_MAX_DELTA_SECONDS = 0.1;
+
+export interface FittedViewport {
+  readonly width: number;
+  readonly height: number;
+}
+
+export function computeFittedViewport(
+  viewportWidth: number,
+  viewportHeight: number,
+  logicalWidth = DEFAULT_LOGICAL_WIDTH,
+  logicalHeight = DEFAULT_LOGICAL_HEIGHT,
+): FittedViewport {
+  if (viewportWidth <= 0 || viewportHeight <= 0 || logicalWidth <= 0 || logicalHeight <= 0) {
+    return {
+      width: Math.max(1, Math.round(logicalWidth)),
+      height: Math.max(1, Math.round(logicalHeight)),
+    };
+  }
+
+  const targetAspect = logicalWidth / logicalHeight;
+  const viewportAspect = viewportWidth / viewportHeight;
+
+  if (viewportAspect > targetAspect) {
+    const height = Math.max(1, Math.round(viewportHeight));
+    const width = Math.max(1, Math.round(height * targetAspect));
+    return { width, height };
+  }
+
+  const width = Math.max(1, Math.round(viewportWidth));
+  const height = Math.max(1, Math.round(width / targetAspect));
+  return { width, height };
+}
+
+interface BabylonSetupArgs {
+  readonly engine: AbstractEngine;
+  readonly scene: BabylonScene;
+  readonly canvas: HTMLCanvasElement;
+  readonly context: CustomGameContext;
+  readonly logicalWidth: number;
+  readonly logicalHeight: number;
+}
+
+interface BabylonSceneCallbacks {
+  onUpdate?(dtSeconds: number): void;
+  onResize?(width: number, height: number): void;
+  onDispose?(): void;
+}
+
+export interface BabylonGameConfig {
+  readonly gameId: string;
+  readonly logicalWidth?: number;
+  readonly logicalHeight?: number;
+  readonly maxPixelRatio?: number;
+  readonly clearColor?: Color4;
+  readonly antialias?: boolean;
+  readonly preserveDrawingBuffer?: boolean;
+  readonly stencil?: boolean;
+  readonly maxDeltaSeconds?: number;
+  readonly engineFactory?: (canvas: HTMLCanvasElement) => AbstractEngine;
+  setup(args: BabylonSetupArgs): BabylonSceneCallbacks | undefined;
+}
+
+function getViewportSize(
+  container: HTMLElement,
+  fallbackWidth: number,
+  fallbackHeight: number,
+): { readonly width: number; readonly height: number } {
+  const containerWidth = container.clientWidth;
+  const containerHeight = container.clientHeight;
+  if (containerWidth > 0 && containerHeight > 0) {
+    return { width: containerWidth, height: containerHeight };
+  }
+  if (typeof window !== "undefined" && window.innerWidth > 0 && window.innerHeight > 0) {
+    return { width: window.innerWidth, height: window.innerHeight };
+  }
+  return { width: fallbackWidth, height: fallbackHeight };
+}
+
+function releaseWebGLContext(canvas: HTMLCanvasElement): void {
+  try {
+    const gl = canvas.getContext("webgl2") ?? canvas.getContext("webgl");
+    const loseExt = gl?.getExtension("WEBGL_lose_context");
+    loseExt?.loseContext();
+  } catch {
+    // Headless/NullEngine canvases or already-lost contexts may not support getContext
+  }
+}
+
+export function mountBabylonGame(
+  container: HTMLElement,
+  context: CustomGameContext,
+  config: BabylonGameConfig,
+): GameRuntimeHandle {
+  const logicalWidth = config.logicalWidth ?? DEFAULT_LOGICAL_WIDTH;
+  const logicalHeight = config.logicalHeight ?? DEFAULT_LOGICAL_HEIGHT;
+  const maxPixelRatio = config.maxPixelRatio ?? DEFAULT_MAX_PIXEL_RATIO;
+  const maxDeltaSeconds = config.maxDeltaSeconds ?? DEFAULT_MAX_DELTA_SECONDS;
+
+  const ownerDoc = container.ownerDocument;
+  const canvas = ownerDoc.createElement("canvas");
+  canvas.dataset["gameRuntime"] = "babylon";
+  canvas.dataset["gameId"] = config.gameId;
+  canvas.style.display = "block";
+  canvas.style.touchAction = "none";
+  canvas.style.outline = "none";
+  canvas.tabIndex = 0;
+
+  const applyCanvasSize = (): { readonly fitted: FittedViewport; readonly pixelRatio: number } => {
+    const viewport = getViewportSize(container, logicalWidth, logicalHeight);
+    const fitted = computeFittedViewport(
+      viewport.width,
+      viewport.height,
+      logicalWidth,
+      logicalHeight,
+    );
+    const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
+    const pixelRatio = computeRenderPixelRatio(
+      fitted.width,
+      fitted.height,
+      dpr,
+      logicalWidth,
+      logicalHeight,
+      maxPixelRatio,
+    );
+    canvas.style.width = `${String(fitted.width)}px`;
+    canvas.style.height = `${String(fitted.height)}px`;
+    canvas.width = Math.max(1, Math.round(fitted.width * pixelRatio));
+    canvas.height = Math.max(1, Math.round(fitted.height * pixelRatio));
+    return { fitted, pixelRatio };
+  };
+
+  const initialSizing = applyCanvasSize();
+  container.appendChild(canvas);
+
+  const engine = config.engineFactory
+    ? config.engineFactory(canvas)
+    : new BabylonEngine(
+        canvas,
+        config.antialias ?? true,
+        {
+          preserveDrawingBuffer: config.preserveDrawingBuffer ?? true,
+          stencil: config.stencil ?? true,
+          powerPreference: "high-performance",
+          failIfMajorPerformanceCaveat: false,
+        },
+        false,
+      );
+
+  engine.setHardwareScalingLevel(1 / initialSizing.pixelRatio);
+
+  const scene = new BabylonScene(engine);
+  scene.clearColor = config.clearColor ?? new Color4(12 / 255, 15 / 255, 20 / 255, 1);
+
+  let callbacks: BabylonSceneCallbacks | undefined;
+  try {
+    callbacks = config.setup({
+      engine,
+      scene,
+      canvas,
+      context,
+      logicalWidth,
+      logicalHeight,
+    });
+  } catch (error) {
+    context.debug?.unregister(config.gameId);
+    scene.dispose();
+    engine.dispose();
+    releaseWebGLContext(canvas);
+    canvas.remove();
+    throw error;
+  }
+
+  let started = false;
+  let disposed = false;
+  const isDisposed = (): boolean => disposed;
+
+  const handleResize = (): void => {
+    if (isDisposed()) {
+      return;
+    }
+    const { fitted, pixelRatio } = applyCanvasSize();
+    engine.setHardwareScalingLevel(1 / pixelRatio);
+    engine.resize();
+    callbacks?.onResize?.(fitted.width, fitted.height);
+  };
+
+  if (typeof window !== "undefined") {
+    window.addEventListener("resize", handleResize);
+  }
+
+  const renderFrame = (): void => {
+    if (isDisposed()) {
+      return;
+    }
+    context.pollInput();
+    context.debug?.setScene(config.gameId);
+
+    const rawDtSec = engine.getDeltaTime() / 1000;
+    const clampedDtSec = Number.isFinite(rawDtSec)
+      ? Math.max(0, Math.min(maxDeltaSeconds, rawDtSec))
+      : 0;
+
+    callbacks?.onUpdate?.(clampedDtSec);
+    if (isDisposed()) {
+      return;
+    }
+    scene.render();
+  };
+
+  return {
+    start(): void {
+      if (started || disposed) {
+        return;
+      }
+      started = true;
+      engine.runRenderLoop(renderFrame);
+    },
+    dispose(): void {
+      if (disposed) {
+        return;
+      }
+      disposed = true;
+      if (typeof window !== "undefined") {
+        window.removeEventListener("resize", handleResize);
+      }
+      engine.stopRenderLoop(renderFrame);
+      try {
+        callbacks?.onDispose?.();
+      } finally {
+        context.debug?.unregister(config.gameId);
+        scene.dispose();
+        engine.dispose();
+        releaseWebGLContext(canvas);
+        canvas.remove();
+        container.style.cursor = "default";
+        if (typeof document !== "undefined") {
+          document.body.style.cursor = "default";
+        }
+      }
+    },
+  };
+}

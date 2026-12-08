@@ -42,6 +42,7 @@
     "vitest": "^3.0.8"
   },
   "dependencies": {
+    "@babylonjs/core": "^9.38.1",
     "excalibur": "^1.0.1"
   }
 }
