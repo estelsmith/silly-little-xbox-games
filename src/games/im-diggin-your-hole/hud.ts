@@ -16,7 +16,73 @@ interface ModalButtonRefs {
   readonly titleEl: HTMLElement;
   readonly subEl: HTMLElement | null;
   readonly badgeEl: HTMLElement | null;
+  readonly metaEl: HTMLElement | null;
 }
+
+type PauseGlyphId = "A" | "B" | "X" | "Y" | "LB" | "RB" | "LT" | "RT" | "LS" | "RS" | "MENU";
+type PauseHintToken = string | { readonly glyph: PauseGlyphId };
+
+const PAUSE_CONTROL_ROWS: readonly {
+  readonly action: string;
+  readonly tokens: readonly PauseHintToken[];
+}[] = [
+  { action: "Move", tokens: [{ glyph: "LS" }] },
+  { action: "Look", tokens: [{ glyph: "RS" }] },
+  { action: "Dig", tokens: [{ glyph: "RT" }] },
+  { action: "Jump / Jetpack", tokens: [{ glyph: "A" }] },
+  { action: "Open Shed Shop", tokens: [{ glyph: "X" }, " / ", { glyph: "LT" }] },
+  { action: "Headlamp / Winch", tokens: [{ glyph: "Y" }] },
+  { action: "Place Glow Lamp", tokens: [{ glyph: "LB" }] },
+  { action: "Throw Dynamite", tokens: [{ glyph: "RB" }] },
+  { action: "Pause / Resume", tokens: [{ glyph: "MENU" }] },
+];
+
+const PAUSE_HOW_TO_PLAY_TIPS: readonly {
+  readonly title: string;
+  readonly colorHex: string;
+  readonly tokens: readonly PauseHintToken[];
+}[] = [
+  {
+    title: "DIG & DESCEND",
+    colorHex: "#fde047",
+    tokens: [
+      "Hold ",
+      { glyph: "RT" },
+      " inside the yard to carve through 5 soil & rock layers down to the 30m 811 Vault.",
+    ],
+  },
+  {
+    title: "SELL LOOT & UPGRADE",
+    colorHex: "#4ade80",
+    tokens: [
+      "Press ",
+      { glyph: "X" },
+      " at the Backyard Shed to cash in treasure and upgrade Shovel, Battery, Pack & Jetpack.",
+    ],
+  },
+  {
+    title: "JETPACK, CHARGE & RESCUE",
+    colorHex: "#c084fc",
+    tokens: [
+      "Hold ",
+      { glyph: "A" },
+      " to fly up shafts. Recharge on the Solar Pad, or press ",
+      { glyph: "Y" },
+      " at 0% for Winch Rescue.",
+    ],
+  },
+  {
+    title: "LAMPS, TNT & 811 PIPES",
+    colorHex: "#fb923c",
+    tokens: [
+      "Stick Glow Lamps ",
+      { glyph: "LB" },
+      " in dark tunnels and blast hard rock with TNT ",
+      { glyph: "RB" },
+      ". Watch for buried pipes!",
+    ],
+  },
+];
 
 const HUD_STYLES = `
 .dig-hud-root {
@@ -114,7 +180,7 @@ const HUD_STYLES = `
   bottom: 24px;
   left: 26px;
   padding: 12px 18px;
-  width: 356px;
+  width: 310px;
 }
 .dig-bar-header {
   display: flex;
@@ -154,16 +220,6 @@ const HUD_STYLES = `
   display: flex;
   justify-content: center;
   align-items: center;
-}
-.dig-bottom-right {
-  position: absolute;
-  bottom: 24px;
-  right: 26px;
-  padding: 10px 16px;
-  font-size: 14px;
-  font-weight: 700;
-  color: #cbd5e1;
-  letter-spacing: 0.3px;
 }
 .dig-crosshair {
   position: absolute;
@@ -229,6 +285,26 @@ const HUD_STYLES = `
   justify-content: center;
   pointer-events: auto;
 }
+.dig-modal-backdrop.dig-sidebar-backdrop {
+  background: linear-gradient(
+    90deg,
+    rgba(8, 12, 20, 0.74) 0%,
+    rgba(8, 12, 20, 0.34) 36%,
+    rgba(8, 12, 20, 0) 68%
+  );
+  align-items: stretch;
+  justify-content: flex-start;
+}
+.dig-modal-backdrop.dig-pause-backdrop {
+  background: linear-gradient(
+    90deg,
+    rgba(8, 12, 20, 0.8) 0%,
+    rgba(8, 12, 20, 0.56) 45%,
+    rgba(8, 12, 20, 0.44) 100%
+  );
+  align-items: stretch;
+  justify-content: flex-start;
+}
 .dig-modal {
   width: 680px;
   max-height: 688px;
@@ -237,6 +313,235 @@ const HUD_STYLES = `
   border: 2.5px solid #2ec24f;
   border-radius: 20px;
   box-shadow: 0 20px 56px rgba(0, 0, 0, 0.7);
+}
+.dig-modal.dig-sidebar-modal {
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  padding: 48px 56px 52px;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-start;
+}
+.dig-modal.dig-pause-modal {
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  padding: 48px 48px 52px 56px;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  box-shadow: none;
+  display: flex;
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: stretch;
+  gap: 36px;
+}
+.dig-pause-left {
+  width: 310px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-start;
+}
+.dig-pause-guide {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20px;
+  align-self: center;
+}
+.dig-guide-card {
+  background: rgba(15, 23, 42, 0.92);
+  border: 1.5px solid rgba(71, 85, 105, 0.9);
+  border-radius: 14px;
+  padding: 22px 24px;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+}
+.dig-guide-heading {
+  text-align: center;
+  font-size: 20px;
+  font-weight: 900;
+  letter-spacing: 1px;
+  margin-bottom: 18px;
+}
+.dig-guide-heading.controls {
+  color: #fde047;
+}
+.dig-guide-heading.howto {
+  color: #38bdf8;
+}
+.dig-ctrl-list {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+.dig-ctrl-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.dig-ctrl-action {
+  font-size: 16px;
+  font-weight: 700;
+  color: #f1f5f9;
+  white-space: nowrap;
+}
+.dig-ctrl-dots {
+  flex: 1;
+  border-bottom: 2px dotted rgba(148, 163, 184, 0.25);
+  transform: translateY(2px);
+}
+.dig-ctrl-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #94a3b8;
+  font-size: 14px;
+  font-weight: 700;
+}
+.dig-tip-list {
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+}
+.dig-tip-title {
+  font-size: 14px;
+  font-weight: 900;
+  letter-spacing: 0.7px;
+  margin-bottom: 4px;
+}
+.dig-tip-body {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: #cbd5e1;
+  line-height: 1.48;
+}
+.dig-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: middle;
+  font-weight: 900;
+  line-height: 1;
+  box-shadow: 0 0 0 1.5px rgba(7, 13, 22, 0.85);
+  margin: 0 1px;
+}
+.dig-glyph.face {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  font-size: 13px;
+  color: #08120c;
+}
+.dig-glyph.face-a {
+  background: #2ec24f;
+}
+.dig-glyph.face-b {
+  background: #e85353;
+}
+.dig-glyph.face-x {
+  background: #4aa3ff;
+}
+.dig-glyph.face-y {
+  background: #f5c542;
+}
+.dig-glyph.stick {
+  width: 25px;
+  height: 25px;
+  border-radius: 50%;
+  font-size: 13px;
+  background: #1e293b;
+  color: #f8fafc;
+  border: 1.8px solid #cbd5e1;
+}
+.dig-glyph.bumper {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 7px;
+  font-size: 12px;
+  background: #1e293b;
+  color: #f8fafc;
+  border: 1.8px solid #cbd5e1;
+}
+.dig-glyph.trigger {
+  height: 23px;
+  padding: 0 7px;
+  border-radius: 5px 5px 8px 8px;
+  font-size: 12px;
+  background: #1e293b;
+  color: #f8fafc;
+  border: 1.8px solid #cbd5e1;
+}
+.dig-glyph.inline {
+  transform: scale(0.86);
+  margin: 0;
+}
+.dig-sidebar-title {
+  font-size: 52px;
+  font-weight: 900;
+  letter-spacing: 0.6px;
+  color: #ffffff;
+  line-height: 1.06;
+  text-shadow: 0 4px 20px rgba(0, 0, 0, 0.75);
+}
+.dig-sidebar-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: flex-start;
+}
+.dig-sidebar-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.dig-sidebar-btn {
+  width: 310px;
+  min-height: 54px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 12px 20px;
+  border-radius: 12px;
+  background: rgba(12, 18, 28, 0.84);
+  border: 2px solid rgba(148, 163, 184, 0.35);
+  color: #f1f5f9;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.38);
+}
+.dig-sidebar-btn .dig-btn-price {
+  font-size: 13px;
+  padding: 3px 10px;
+  min-width: 66px;
+}
+.dig-sidebar-btn.selected {
+  background: rgba(20, 62, 34, 0.92);
+  border-color: #2ec24f;
+  box-shadow: 0 0 22px rgba(46, 194, 79, 0.34);
+}
+.dig-save-meta {
+  padding: 10px 16px;
+  border-radius: 10px;
+  background: rgba(12, 18, 28, 0.8);
+  border: 1.5px solid rgba(148, 163, 184, 0.32);
+  color: #dce4f0;
+  font-size: 15px;
+  font-weight: 700;
+  white-space: nowrap;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
 }
 .dig-modal-header {
   display: flex;
@@ -338,29 +643,6 @@ const HUD_STYLES = `
   inset: 0;
   pointer-events: none;
 }
-.dig-hero-kicker {
-  font-size: 13px;
-  font-weight: 900;
-  letter-spacing: 2.2px;
-  text-transform: uppercase;
-  color: #4ade80;
-  margin-bottom: 6px;
-}
-.dig-hero-title {
-  font-size: 40px;
-  font-weight: 900;
-  letter-spacing: 0.6px;
-  color: #ffffff;
-  line-height: 1.08;
-}
-.dig-hero-desc {
-  margin-top: 8px;
-  margin-bottom: 18px;
-  font-size: 15px;
-  font-weight: 600;
-  color: #cbd5e1;
-  line-height: 1.4;
-}
 `;
 
 export class DigHud {
@@ -378,7 +660,6 @@ export class DigHud {
   private readonly batteryFillEl: HTMLElement | null = null;
   private readonly lampCountEl: HTMLElement | null = null;
   private readonly dynCountEl: HTMLElement | null = null;
-  private readonly controlsEl: HTMLElement | null = null;
   private readonly crosshairEl: HTMLElement | null = null;
   private readonly promptEl: HTMLElement | null = null;
   private readonly toastEl: HTMLElement | null = null;
@@ -404,7 +685,6 @@ export class DigHud {
   private lastBatteryColor = "";
   private lastLampText = "";
   private lastDynText = "";
-  private lastControlsText = "";
   private lastCrosshairState = "";
   private lastPromptText = "";
   private lastToastSig = "";
@@ -478,10 +758,10 @@ export class DigHud {
     barTrack.appendChild(batteryFillEl);
     const consumables = this.makeEl(doc, "div", "dig-consumables");
     const lampChip = this.makeEl(doc, "div", "dig-chip");
-    const lampCountEl = this.makeEl(doc, "span", "", "LAMP: 2");
+    const lampCountEl = this.makeEl(doc, "span", "", "Lamp 2/12");
     lampChip.appendChild(lampCountEl);
     const dynChip = this.makeEl(doc, "div", "dig-chip");
-    const dynCountEl = this.makeEl(doc, "span", "", "TNT: 1");
+    const dynCountEl = this.makeEl(doc, "span", "", "TNT 1/9");
     dynChip.appendChild(dynCountEl);
     consumables.appendChild(lampChip);
     consumables.appendChild(dynChip);
@@ -493,11 +773,6 @@ export class DigHud {
     this.batteryFillEl = batteryFillEl;
     this.lampCountEl = lampCountEl;
     this.dynCountEl = dynCountEl;
-
-    // Bottom-right: Controls strip
-    const controlsEl = this.makeEl(doc, "div", "dig-panel dig-bottom-right", "");
-    gameplayHudEl.appendChild(controlsEl);
-    this.controlsEl = controlsEl;
 
     // Center crosshair, prompt & toast
     const crosshairEl = this.makeEl(doc, "div", "dig-crosshair");
@@ -625,27 +900,16 @@ export class DigHud {
       this.lastBatteryColor = batColor;
     }
 
-    // Consumables
-    const lampKey = gamepadConnected ? "LB" : "Shift";
-    const dynKey = gamepadConnected ? "RB" : "F";
-    const lampText = `[${lampKey}] Lamp ${String(this.sim.lamps)}/${String(LAMP_MAX)}`;
+    // Consumables (counts only — no keybind clutter)
+    const lampText = `Lamp ${String(this.sim.lamps)}/${String(LAMP_MAX)}`;
     if (lampText !== this.lastLampText && this.lampCountEl) {
       this.lampCountEl.textContent = lampText;
       this.lastLampText = lampText;
     }
-    const dynText = `[${dynKey}] TNT ${String(this.sim.dynamite)}/${String(DYNAMITE_MAX)}`;
+    const dynText = `TNT ${String(this.sim.dynamite)}/${String(DYNAMITE_MAX)}`;
     if (dynText !== this.lastDynText && this.dynCountEl) {
       this.dynCountEl.textContent = dynText;
       this.lastDynText = dynText;
-    }
-
-    // Controls strip
-    const controlsText = gamepadConnected
-      ? "LS Move · RS Look · RT Dig · A Jump/Jetpack · X Shop · Y Headlamp · Menu Pause"
-      : "WASD Move · Click/Mouse Look · LMB Dig · Space Jetpack · E Shop · Q Lamp · Esc Pause";
-    if (controlsText !== this.lastControlsText && this.controlsEl) {
-      this.controlsEl.textContent = controlsText;
-      this.lastControlsText = controlsText;
     }
 
     // Crosshair state
@@ -726,8 +990,9 @@ export class DigHud {
     if (!this.modalBackdropEl || !this.modalContentEl) return;
 
     const mode = this.sim.mode;
+    const isSidebar = mode === "menu" || mode === "paused";
     if (this.gameplayHudEl) {
-      const expectedDisplay = mode === "menu" ? "none" : "block";
+      const expectedDisplay = isSidebar ? "none" : "block";
       if (this.gameplayHudEl.style.display !== expectedDisplay) {
         this.gameplayHudEl.style.display = expectedDisplay;
       }
@@ -742,16 +1007,35 @@ export class DigHud {
       return;
     }
 
-    let sig = `${mode}:${String(gamepadConnected)}:`;
+    const backdropClass =
+      mode === "menu"
+        ? "dig-modal-backdrop dig-sidebar-backdrop"
+        : mode === "paused"
+          ? "dig-modal-backdrop dig-pause-backdrop"
+          : "dig-modal-backdrop";
+    if (this.modalBackdropEl.className !== backdropClass) {
+      this.modalBackdropEl.className = backdropClass;
+    }
+    const modalClass =
+      mode === "menu"
+        ? "dig-modal dig-sidebar-modal"
+        : mode === "paused"
+          ? "dig-modal dig-pause-modal"
+          : "dig-modal";
+    if (this.modalContentEl.className !== modalClass) {
+      this.modalContentEl.className = modalClass;
+    }
+
+    let sig = `${mode}:`;
     if (mode === "menu") {
       const s = this.sim.saveSummary;
       sig += `${String(this.sim.menuSelectedIndex)}:${s ? `${s.depth.toFixed(1)}:${String(s.cash)}:${s.shovelName}` : "none"}`;
     } else if (mode === "shop") {
-      sig += `${String(this.sim.shopSelectedIndex)}:${String(this.sim.cash)}:${String(this.sim.backpack.length)}:${String(this.sim.shovelTierIdx)}:${String(this.sim.batteryTierIdx)}:${String(this.sim.backpackTierIdx)}:${String(this.sim.jetpackTierIdx)}:${String(this.sim.dynamite)}:${String(this.sim.lamps)}`;
+      sig += `${String(gamepadConnected)}:${String(this.sim.shopSelectedIndex)}:${String(this.sim.cash)}:${String(this.sim.backpack.length)}:${String(this.sim.shovelTierIdx)}:${String(this.sim.batteryTierIdx)}:${String(this.sim.backpackTierIdx)}:${String(this.sim.jetpackTierIdx)}:${String(this.sim.dynamite)}:${String(this.sim.lamps)}`;
     } else if (mode === "paused") {
-      sig += `${String(this.sim.pauseSelectedIndex)}:${String(this.sim.saveJustConfirmed)}:${this.sim.getPlayerDepth().toFixed(1)}`;
+      sig += `${String(this.sim.pauseSelectedIndex)}:${String(this.sim.saveJustConfirmed)}`;
     } else {
-      sig += `${String(this.sim.victorySelectedIndex)}:${String(this.sim.stats.treasuresCollected)}:${String(this.sim.stats.totalCashEarned)}`;
+      sig += `${String(gamepadConnected)}:${String(this.sim.victorySelectedIndex)}:${String(this.sim.stats.treasuresCollected)}:${String(this.sim.stats.totalCashEarned)}`;
     }
 
     if (sig === this.lastModalSig && this.lastMode === mode) {
@@ -764,11 +1048,11 @@ export class DigHud {
     const doc = this.container.ownerDocument;
 
     if (mode === "menu") {
-      this.reconcileMainMenuModal(doc, gamepadConnected);
+      this.reconcileMainMenuModal(doc);
     } else if (mode === "shop") {
       this.reconcileShopModal(doc, gamepadConnected);
     } else if (mode === "paused") {
-      this.reconcilePauseModal(doc, gamepadConnected);
+      this.reconcilePauseModal(doc);
     } else {
       this.reconcileVictoryModal(doc, gamepadConnected);
     }
@@ -783,7 +1067,7 @@ export class DigHud {
     this.modalContentEl?.replaceChildren();
   }
 
-  private reconcileMainMenuModal(doc: Document, gamepadConnected: boolean): void {
+  private reconcileMainMenuModal(doc: Document): void {
     if (!this.modalContentEl) return;
     const options = this.sim.getMainMenuOptions();
     const modalKey = `menu:${this.sim.saveSummary ? "save" : "nosave"}`;
@@ -791,47 +1075,33 @@ export class DigHud {
     if (this.renderedModalKey !== modalKey) {
       this.resetModalContainer(modalKey);
 
-      this.modalContentEl.appendChild(
-        this.makeEl(doc, "div", "dig-hero-kicker", "3D BACKYARD EXCAVATION"),
-      );
-      this.modalContentEl.appendChild(this.makeEl(doc, "div", "dig-hero-title", GAME_TITLE));
-      this.modalContentEl.appendChild(
-        this.makeEl(
-          doc,
-          "div",
-          "dig-hero-desc",
-          "Dig straight down through your suburban backyard, uncover buried treasure, and upgrade your gear to hit rock bottom.",
-        ),
-      );
+      this.modalContentEl.appendChild(this.makeEl(doc, "div", "dig-sidebar-title", GAME_TITLE));
 
-      const list = this.makeEl(doc, "div", "dig-menu-list");
+      const list = this.makeEl(doc, "div", "dig-sidebar-menu");
       for (let i = 0; i < options.length; i += 1) {
         const opt = options[i];
         if (!opt) continue;
+        const row = this.makeEl(doc, "div", "dig-sidebar-row");
         const btn = doc.createElement("button");
         btn.type = "button";
-        btn.className = "dig-menu-btn";
+        btn.tabIndex = -1;
+        btn.className = "dig-sidebar-btn";
         btn.dataset["menuOption"] = opt.id;
 
-        const left = this.makeEl(doc, "div", "");
         const titleEl = this.makeEl(doc, "div", "dig-btn-title", opt.label);
-        left.appendChild(titleEl);
-        const subEl = opt.subtitle ? this.makeEl(doc, "div", "dig-btn-sub", opt.subtitle) : null;
-        if (subEl) {
-          left.appendChild(subEl);
-        }
-        btn.appendChild(left);
+        btn.appendChild(titleEl);
+        row.appendChild(btn);
 
-        const badgeEl =
-          opt.id === "load" ? this.makeEl(doc, "div", "dig-btn-price", "CONTINUE") : null;
-        if (badgeEl) {
-          btn.appendChild(badgeEl);
+        const metaEl =
+          opt.id === "load" ? this.makeEl(doc, "div", "dig-save-meta", opt.saveMeta) : null;
+        if (metaEl) {
+          row.appendChild(metaEl);
         }
 
         const optId: MainMenuOptionView["id"] = opt.id;
         const idx = i;
         btn.addEventListener("mouseenter", () => {
-          this.sim.menuSelectedIndex = idx;
+          this.sim.setMenuSelectedIndex(idx);
         });
         btn.addEventListener("click", (e) => {
           e.stopPropagation();
@@ -839,14 +1109,10 @@ export class DigHud {
           this.sim.activateMainMenuOption(optId);
         });
 
-        list.appendChild(btn);
-        this.modalButtons.push({ id: opt.id, btn, titleEl, subEl, badgeEl });
+        list.appendChild(row);
+        this.modalButtons.push({ id: opt.id, btn, titleEl, subEl: null, badgeEl: null, metaEl });
       }
       this.modalContentEl.appendChild(list);
-
-      const footer = this.makeEl(doc, "div", "dig-modal-footer", "");
-      this.modalContentEl.appendChild(footer);
-      this.modalFooterEl = footer;
     }
 
     // In-place reconciliation (zero DOM tear-down on focus/hover/save-summary updates)
@@ -855,19 +1121,12 @@ export class DigHud {
       const ref = this.modalButtons[i];
       if (!opt || !ref) continue;
       const selected = i === this.sim.menuSelectedIndex;
-      const cls = `dig-menu-btn${selected ? " selected" : ""}`;
+      const cls = `dig-sidebar-btn${selected ? " selected" : ""}`;
       if (ref.btn.className !== cls) ref.btn.className = cls;
       if (ref.titleEl.textContent !== opt.label) ref.titleEl.textContent = opt.label;
-      if (ref.subEl && ref.subEl.textContent !== opt.subtitle) {
-        ref.subEl.textContent = opt.subtitle;
+      if (ref.metaEl && ref.metaEl.textContent !== opt.saveMeta) {
+        ref.metaEl.textContent = opt.saveMeta;
       }
-    }
-
-    const footerText = gamepadConnected
-      ? "D-Pad / LS Navigate  ·  A Select  ·  B Return to Launcher"
-      : "W/S or Arrows Navigate  ·  Enter or Click Select  ·  Esc Launcher";
-    if (this.modalFooterEl && this.modalFooterEl.textContent !== footerText) {
-      this.modalFooterEl.textContent = footerText;
     }
   }
 
@@ -892,6 +1151,7 @@ export class DigHud {
         if (!item) continue;
         const btn = doc.createElement("button");
         btn.type = "button";
+        btn.tabIndex = -1;
         btn.className = "dig-menu-btn";
         btn.dataset["shopItem"] = item.id;
 
@@ -908,7 +1168,7 @@ export class DigHud {
         const itemId: ShopItemId = item.id;
         const idx = i;
         btn.addEventListener("mouseenter", () => {
-          this.sim.shopSelectedIndex = idx;
+          this.sim.setShopSelectedIndex(idx);
         });
         btn.addEventListener("click", (e) => {
           e.stopPropagation();
@@ -917,7 +1177,7 @@ export class DigHud {
         });
 
         list.appendChild(btn);
-        this.modalButtons.push({ id: item.id, btn, titleEl, subEl, badgeEl });
+        this.modalButtons.push({ id: item.id, btn, titleEl, subEl, badgeEl, metaEl: null });
       }
       this.modalContentEl.appendChild(list);
 
@@ -959,7 +1219,87 @@ export class DigHud {
     }
   }
 
-  private reconcilePauseModal(doc: Document, gamepadConnected: boolean): void {
+  private makeXboxGlyphEl(doc: Document, glyph: PauseGlyphId, inline = false): HTMLElement {
+    let cls = "dig-glyph";
+    let label: string = glyph;
+    if (glyph === "A" || glyph === "B" || glyph === "X" || glyph === "Y") {
+      cls += ` face face-${glyph.toLowerCase()}`;
+    } else if (glyph === "LS") {
+      cls += " stick";
+      label = "L";
+    } else if (glyph === "RS") {
+      cls += " stick";
+      label = "R";
+    } else if (glyph === "MENU") {
+      cls += " stick";
+      label = "≡";
+    } else if (glyph === "LB" || glyph === "RB") {
+      cls += " bumper";
+    } else {
+      cls += " trigger";
+    }
+    if (inline) {
+      cls += " inline";
+    }
+    return this.makeEl(doc, "span", cls, label);
+  }
+
+  private appendHintTokens(
+    doc: Document,
+    parent: HTMLElement,
+    tokens: readonly PauseHintToken[],
+    inline: boolean,
+  ): void {
+    for (const token of tokens) {
+      if (typeof token === "string") {
+        parent.appendChild(this.makeEl(doc, "span", "", token));
+      } else {
+        parent.appendChild(this.makeXboxGlyphEl(doc, token.glyph, inline));
+      }
+    }
+  }
+
+  private buildPauseGuide(doc: Document): HTMLElement {
+    const guide = this.makeEl(doc, "div", "dig-pause-guide");
+    guide.dataset["pauseGuide"] = "true";
+
+    // Left card: Xbox Controls Map
+    const ctrlCard = this.makeEl(doc, "div", "dig-guide-card");
+    ctrlCard.appendChild(this.makeEl(doc, "div", "dig-guide-heading controls", "CONTROLS"));
+    const ctrlList = this.makeEl(doc, "div", "dig-ctrl-list");
+    for (const row of PAUSE_CONTROL_ROWS) {
+      const rowEl = this.makeEl(doc, "div", "dig-ctrl-row");
+      rowEl.appendChild(this.makeEl(doc, "span", "dig-ctrl-action", row.action));
+      rowEl.appendChild(this.makeEl(doc, "span", "dig-ctrl-dots"));
+      const keysEl = this.makeEl(doc, "span", "dig-ctrl-keys");
+      this.appendHintTokens(doc, keysEl, row.tokens, false);
+      rowEl.appendChild(keysEl);
+      ctrlList.appendChild(rowEl);
+    }
+    ctrlCard.appendChild(ctrlList);
+    guide.appendChild(ctrlCard);
+
+    // Right card: How To Play
+    const howCard = this.makeEl(doc, "div", "dig-guide-card");
+    howCard.appendChild(this.makeEl(doc, "div", "dig-guide-heading howto", "HOW TO PLAY"));
+    const tipList = this.makeEl(doc, "div", "dig-tip-list");
+    for (const tip of PAUSE_HOW_TO_PLAY_TIPS) {
+      const tipEl = this.makeEl(doc, "div", "");
+      const titleEl = this.makeEl(doc, "div", "dig-tip-title", tip.title);
+      titleEl.style.color = tip.colorHex;
+      const bodyEl = this.makeEl(doc, "div", "dig-tip-body");
+      this.appendHintTokens(doc, bodyEl, tip.tokens, true);
+      tipEl.appendChild(titleEl);
+      tipEl.appendChild(bodyEl);
+      tipList.appendChild(tipEl);
+    }
+    howCard.appendChild(tipList);
+    guide.appendChild(howCard);
+
+    return guide;
+  }
+
+  private reconcilePauseModal(doc: Document): void {
     if (!this.modalContentEl) return;
     const options = this.sim.getPauseOptions();
     const modalKey = "paused";
@@ -967,30 +1307,21 @@ export class DigHud {
     if (this.renderedModalKey !== modalKey) {
       this.resetModalContainer(modalKey);
 
-      const header = this.makeEl(doc, "div", "dig-modal-header");
-      header.appendChild(this.makeEl(doc, "div", "dig-modal-title", "PAUSED"));
-      const depthEl = this.makeEl(doc, "div", "dig-modal-cash", "");
-      header.appendChild(depthEl);
-      this.modalContentEl.appendChild(header);
-      this.modalHeaderValueEl = depthEl;
+      const leftCol = this.makeEl(doc, "div", "dig-pause-left");
+      leftCol.appendChild(this.makeEl(doc, "div", "dig-sidebar-title", "PAUSED"));
 
-      const list = this.makeEl(doc, "div", "dig-menu-list");
+      const list = this.makeEl(doc, "div", "dig-sidebar-menu");
       for (let i = 0; i < options.length; i += 1) {
         const opt = options[i];
         if (!opt) continue;
         const btn = doc.createElement("button");
         btn.type = "button";
-        btn.className = "dig-menu-btn";
+        btn.tabIndex = -1;
+        btn.className = "dig-sidebar-btn";
         btn.dataset["pauseOption"] = opt.id;
 
-        const left = this.makeEl(doc, "div", "");
         const titleEl = this.makeEl(doc, "div", "dig-btn-title", opt.label);
-        left.appendChild(titleEl);
-        const subEl = opt.subtitle ? this.makeEl(doc, "div", "dig-btn-sub", opt.subtitle) : null;
-        if (subEl) {
-          left.appendChild(subEl);
-        }
-        btn.appendChild(left);
+        btn.appendChild(titleEl);
 
         const badgeEl =
           opt.id === "save" ? this.makeEl(doc, "div", "dig-btn-price", "SAVED") : null;
@@ -1002,7 +1333,7 @@ export class DigHud {
         const optId: PauseOptionView["id"] = opt.id;
         const idx = i;
         btn.addEventListener("mouseenter", () => {
-          this.sim.pauseSelectedIndex = idx;
+          this.sim.setPauseSelectedIndex(idx);
         });
         btn.addEventListener("click", (e) => {
           e.stopPropagation();
@@ -1011,18 +1342,11 @@ export class DigHud {
         });
 
         list.appendChild(btn);
-        this.modalButtons.push({ id: opt.id, btn, titleEl, subEl, badgeEl });
+        this.modalButtons.push({ id: opt.id, btn, titleEl, subEl: null, badgeEl, metaEl: null });
       }
-      this.modalContentEl.appendChild(list);
-
-      const footer = this.makeEl(doc, "div", "dig-modal-footer", "");
-      this.modalContentEl.appendChild(footer);
-      this.modalFooterEl = footer;
-    }
-
-    const headerDepth = `DEPTH ${this.sim.getPlayerDepth().toFixed(1)}m`;
-    if (this.modalHeaderValueEl && this.modalHeaderValueEl.textContent !== headerDepth) {
-      this.modalHeaderValueEl.textContent = headerDepth;
+      leftCol.appendChild(list);
+      this.modalContentEl.appendChild(leftCol);
+      this.modalContentEl.appendChild(this.buildPauseGuide(doc));
     }
 
     for (let i = 0; i < options.length; i += 1) {
@@ -1030,24 +1354,14 @@ export class DigHud {
       const ref = this.modalButtons[i];
       if (!opt || !ref) continue;
       const selected = i === this.sim.pauseSelectedIndex;
-      const cls = `dig-menu-btn${selected ? " selected" : ""}`;
+      const cls = `dig-sidebar-btn${selected ? " selected" : ""}`;
       if (ref.btn.className !== cls) ref.btn.className = cls;
-      if (ref.subEl && ref.subEl.textContent !== opt.subtitle) {
-        ref.subEl.textContent = opt.subtitle;
-      }
       if (ref.badgeEl && opt.id === "save") {
         const expectedDisplay = this.sim.saveJustConfirmed ? "" : "none";
         if (ref.badgeEl.style.display !== expectedDisplay) {
           ref.badgeEl.style.display = expectedDisplay;
         }
       }
-    }
-
-    const footerText = gamepadConnected
-      ? "A Select  ·  B / Menu Resume"
-      : "Enter or Click Select  ·  Esc Resume";
-    if (this.modalFooterEl && this.modalFooterEl.textContent !== footerText) {
-      this.modalFooterEl.textContent = footerText;
     }
   }
 
@@ -1087,6 +1401,7 @@ export class DigHud {
         if (!opt) continue;
         const btn = doc.createElement("button");
         btn.type = "button";
+        btn.tabIndex = -1;
         btn.className = "dig-menu-btn";
         btn.dataset["victoryOption"] = opt.id;
         const titleEl = this.makeEl(doc, "div", "dig-btn-title", opt.label);
@@ -1095,7 +1410,7 @@ export class DigHud {
         const optId: VictoryOptionView["id"] = opt.id;
         const idx = i;
         btn.addEventListener("mouseenter", () => {
-          this.sim.victorySelectedIndex = idx;
+          this.sim.setVictorySelectedIndex(idx);
         });
         btn.addEventListener("click", (e) => {
           e.stopPropagation();
@@ -1104,7 +1419,14 @@ export class DigHud {
         });
 
         list.appendChild(btn);
-        this.modalButtons.push({ id: opt.id, btn, titleEl, subEl: null, badgeEl: null });
+        this.modalButtons.push({
+          id: opt.id,
+          btn,
+          titleEl,
+          subEl: null,
+          badgeEl: null,
+          metaEl: null,
+        });
       }
       this.modalContentEl.appendChild(list);
 

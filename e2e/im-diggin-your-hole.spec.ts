@@ -120,10 +120,11 @@ test.describe("I'm Diggin' Your Hole (3D Babylon.js)", () => {
     await waitForAnimationFrames(page, 3);
     await expect(page).toHaveScreenshot("04-pause-saved.png");
 
-    // Return to Game Main Menu from Pause (not directly to Launcher) and verify Load Saved Game appears
+    // Return to Game Main Menu from Pause (not directly to Launcher) and verify Load Game + save metadata appear
     await page.locator('[data-pause-option="menu"]').click();
     await waitForAnimationFrames(page, 3);
     await expect(page.locator('[data-menu-option="load"]')).toBeVisible();
+    await expect(page).toHaveScreenshot("04b-main-menu-with-save.png");
 
     // Load Saved Game and verify progress (cash $375, dynamite 2, 2 placed lamps) is restored
     await page.locator('[data-menu-option="load"]').click();

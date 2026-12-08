@@ -286,12 +286,23 @@ describe("DigSimulation", () => {
     // Pause menu -> Save Game -> Return to Main Menu -> Load Saved Game
     sim.update(1 / 60, makeInput({ justPressed: { pause: true } }));
     expect(sim.mode).toBe("paused");
+    expect(sim.getPauseOptions().map((o) => o.label)).toEqual([
+      "Resume",
+      "Save Game",
+      "Surface Winch Rescue",
+      "Main Menu",
+    ]);
     sim.activatePauseOption("save");
     expect(sim.saveJustConfirmed).toBe(true);
     expect(sim.hasSavedGame()).toBe(true);
     sim.activatePauseOption("menu");
     expect(sim.mode).toBe("menu");
-    expect(sim.getMainMenuOptions()[0]?.id).toBe("load");
+    expect(sim.getMainMenuOptions().map((o) => o.label)).toEqual([
+      "Load Game",
+      "New Game",
+      "Return to Launcher",
+    ]);
+    expect(sim.getMainMenuOptions()[0]?.saveMeta).toContain("$85");
 
     // Load saved game from main menu
     sim.activateMainMenuOption("load");

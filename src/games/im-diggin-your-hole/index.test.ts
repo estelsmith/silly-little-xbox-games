@@ -193,8 +193,23 @@ describe("I'm Diggin' Your Hole Babylon.js Integration (Headless NullEngine)", (
     expect(debug.getState()?.["mode"]).toBe("menu");
     expect(debug.getState()?.["hasSavedGame"]).toBe(false);
 
-    // Start New Game via rendered Main Menu button
+    // Hovering a different Main Menu button triggers uiSounds.playMove (just like Riff & Reload)
     const menuBtns = findNodesByDataset(rootNode, "menuOption");
+    const launcherHoverBtn = menuBtns.find((b) => b.dataset["menuOption"] === "launcher");
+    const moveCallsBefore = uiSounds.playMove.mock.calls.length;
+    launcherHoverBtn?.listeners.get("mouseenter")?.forEach((fn) => {
+      fn({});
+    });
+    debug.invoke("stepFrame");
+    expect(uiSounds.playMove.mock.calls.length).toBe(moveCallsBefore + 1);
+    // Hovering the same already-selected button does not double-play
+    launcherHoverBtn?.listeners.get("mouseenter")?.forEach((fn) => {
+      fn({});
+    });
+    debug.invoke("stepFrame");
+    expect(uiSounds.playMove.mock.calls.length).toBe(moveCallsBefore + 1);
+
+    // Start New Game via rendered Main Menu button
     const startBtn = menuBtns.find((b) => b.dataset["menuOption"] === "new");
     startBtn?.listeners.get("click")?.forEach((fn) => {
       fn({ stopPropagation: () => {} });
@@ -256,7 +271,16 @@ describe("I'm Diggin' Your Hole Babylon.js Integration (Headless NullEngine)", (
     debug.invoke("stepFrame");
     expect(debug.getState()?.["isPaused"]).toBe(true);
     const pauseBtns = findNodesByDataset(rootNode, "pauseOption");
+    expect(findNodesByDataset(rootNode, "pauseGuide").length).toBe(1);
     const saveBtn = pauseBtns.find((b) => b.dataset["pauseOption"] === "save");
+    const pauseMoveBefore = uiSounds.playMove.mock.calls.length;
+    saveBtn?.listeners.get("mouseenter")?.forEach((fn) => {
+      fn({});
+    });
+    input.setSnapshot({});
+    debug.invoke("stepFrame");
+    expect(uiSounds.playMove.mock.calls.length).toBe(pauseMoveBefore + 1);
+
     saveBtn?.listeners.get("click")?.forEach((fn) => {
       fn({ stopPropagation: () => {} });
     });

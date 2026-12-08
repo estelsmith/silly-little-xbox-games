@@ -509,7 +509,7 @@ export class DigSimulation {
   }
 
   getPauseOptions(): readonly PauseOptionView[] {
-    return buildPauseOptions(this.saveJustConfirmed);
+    return buildPauseOptions();
   }
 
   getVictoryOptions(): readonly VictoryOptionView[] {
@@ -825,10 +825,38 @@ export class DigSimulation {
     this.events.push({ type: "uiBack" });
   }
 
-  closePause(): void {
+  closePause(fromBack = false): void {
     this.mode = "playing";
     this.actionGuardFrames = 2;
-    this.events.push({ type: "uiConfirm" });
+    this.events.push({ type: fromBack ? "uiBack" : "uiConfirm" });
+  }
+
+  setMenuSelectedIndex(index: number): void {
+    if (this.menuSelectedIndex !== index) {
+      this.menuSelectedIndex = index;
+      this.events.push({ type: "uiMove" });
+    }
+  }
+
+  setShopSelectedIndex(index: number): void {
+    if (this.shopSelectedIndex !== index) {
+      this.shopSelectedIndex = index;
+      this.events.push({ type: "uiMove" });
+    }
+  }
+
+  setPauseSelectedIndex(index: number): void {
+    if (this.pauseSelectedIndex !== index) {
+      this.pauseSelectedIndex = index;
+      this.events.push({ type: "uiMove" });
+    }
+  }
+
+  setVictorySelectedIndex(index: number): void {
+    if (this.victorySelectedIndex !== index) {
+      this.victorySelectedIndex = index;
+      this.events.push({ type: "uiMove" });
+    }
   }
 
   activatePauseOption(id: PauseOptionView["id"]): void {
@@ -1074,7 +1102,7 @@ export class DigSimulation {
   private updatePauseInput(input: InputSnapshot): void {
     const options = this.getPauseOptions();
     if (input.justPressed.cancel || input.justPressed.pause) {
-      this.closePause();
+      this.closePause(true);
       return;
     }
     const moveDir = this.readMenuVerticalStep(input);

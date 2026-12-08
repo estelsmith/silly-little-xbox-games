@@ -22,6 +22,11 @@ import {
   DIG_HALF_EXTENT,
   MAX_ACTIVE_LAMP_LIGHTS,
   PLAYER_EYE_HEIGHT,
+  PLAYER_SPAWN_PITCH,
+  PLAYER_SPAWN_X,
+  PLAYER_SPAWN_Y,
+  PLAYER_SPAWN_YAW,
+  PLAYER_SPAWN_Z,
   SHED_TERMINAL_POS,
   SIGN_811_POS,
   YARD_MAX_X,
@@ -977,16 +982,19 @@ export class WorldRenderer {
     // 1. Rebuild any terrain chunks carved this frame
     this.rebuildDirtyChunks();
 
-    // 2. Sync camera position & first-person orientation
-    const eyeX = this.sim.playerX;
-    const eyeY = this.sim.playerY + PLAYER_EYE_HEIGHT;
-    const eyeZ = this.sim.playerZ;
+    // 2. Sync camera position & first-person orientation (scenic backyard vista on Title Screen)
+    const isTitleMenu = this.sim.mode === "menu";
+    const eyeX = isTitleMenu ? PLAYER_SPAWN_X : this.sim.playerX;
+    const eyeY = (isTitleMenu ? PLAYER_SPAWN_Y : this.sim.playerY) + PLAYER_EYE_HEIGHT;
+    const eyeZ = isTitleMenu ? PLAYER_SPAWN_Z : this.sim.playerZ;
     this.camera.position.set(eyeX, eyeY, eyeZ);
     // Babylon FreeCamera: rotation.y is yaw around Y, rotation.x is pitch (negative = look up)
-    this.camera.rotation.set(-this.sim.pitch, this.sim.yaw, 0);
+    const camPitch = isTitleMenu ? PLAYER_SPAWN_PITCH : this.sim.pitch;
+    const camYaw = isTitleMenu ? PLAYER_SPAWN_YAW : this.sim.yaw;
+    this.camera.rotation.set(-camPitch, camYaw, 0);
 
     // 3. Dynamic depth-based sky, fog, sun & headlamp blending
-    const depth = this.sim.getPlayerDepth();
+    const depth = isTitleMenu ? 0 : this.sim.getPlayerDepth();
     const darkFactor = clamp((depth - 1.2) / 10.5, 0, 1);
 
     this.scene.clearColor.r = lerp(DAY_SKY.r, CAVE_SKY.r, darkFactor);

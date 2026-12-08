@@ -29,13 +29,12 @@ export interface ShopItemView {
 export interface MainMenuOptionView {
   readonly id: "load" | "new" | "launcher";
   readonly label: string;
-  readonly subtitle: string;
+  readonly saveMeta: string;
 }
 
 export interface PauseOptionView {
   readonly id: "resume" | "save" | "rescue" | "menu";
   readonly label: string;
-  readonly subtitle: string;
 }
 
 export interface VictoryOptionView {
@@ -66,21 +65,19 @@ export function buildMainMenuOptions(
   if (saveSummary) {
     options.push({
       id: "load",
-      label: "Load Saved Game",
-      subtitle: `Depth ${saveSummary.depth.toFixed(1)}m · $${String(saveSummary.cash)} · ${saveSummary.shovelName}`,
+      label: "Load Game",
+      saveMeta: `Depth ${saveSummary.depth.toFixed(1)}m · $${String(saveSummary.cash)} · ${saveSummary.shovelName}`,
     });
   }
   options.push({
     id: "new",
-    label: "Start New Game",
-    subtitle: saveSummary
-      ? "Fresh backyard excavation (keeps save until you save over it)"
-      : "Grab your shovel and carve into the backyard",
+    label: "New Game",
+    saveMeta: "",
   });
   options.push({
     id: "launcher",
     label: "Return to Launcher",
-    subtitle: "Back to Xbox Games selection",
+    saveMeta: "",
   });
   return options;
 }
@@ -154,18 +151,12 @@ export function buildShopItems(view: ShopViewInput): readonly ShopItemView[] {
   ];
 }
 
-export function buildPauseOptions(saveJustConfirmed: boolean): readonly PauseOptionView[] {
+export function buildPauseOptions(): readonly PauseOptionView[] {
   return [
-    { id: "resume", label: "Resume Digging", subtitle: "" },
-    {
-      id: "save",
-      label: "Save Game",
-      subtitle: saveJustConfirmed
-        ? "Saved! Progress stored locally."
-        : "Save your carved hole, gear & cash",
-    },
-    { id: "rescue", label: "Surface Winch Rescue", subtitle: "Tow back to Solar Charger Pad" },
-    { id: "menu", label: "Main Menu", subtitle: "Return to the game title screen" },
+    { id: "resume", label: "Resume" },
+    { id: "save", label: "Save Game" },
+    { id: "rescue", label: "Surface Winch Rescue" },
+    { id: "menu", label: "Main Menu" },
   ];
 }
 
