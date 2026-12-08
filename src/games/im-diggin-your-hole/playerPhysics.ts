@@ -194,8 +194,7 @@ export function stepPlayerPhysics(
     state.walkPhase += dt * 9.5 * Math.min(1, moveMag);
   }
 
-  // Jump & Jetpack
-  state.jetpackActive = false;
+  // Jump (A / Space)
   if (!guarded && input.justPressed.actionPrimary && state.grounded) {
     state.velY = PLAYER_JUMP_SPEED;
     state.grounded = false;
@@ -208,9 +207,9 @@ export function stepPlayerPhysics(
     state.airborneTime = 0;
   }
 
-  const depth = Math.max(0, -state.playerY);
-  const wantsJetpack = !guarded && input.held.actionPrimary && (!state.grounded || depth > 0.45);
-  if (wantsJetpack && state.battery > 0 && (state.airborneTime > 0.14 || !state.grounded)) {
+  // Jetpack (LT / E) — dedicated trigger thrust while held
+  state.jetpackActive = false;
+  if (!guarded && input.held.triggerLeft && state.battery > 0) {
     const drain = jetpack.energyPerSec * dt;
     state.battery = Math.max(0, state.battery - drain);
     state.velY = Math.min(jetpack.maxAscentSpeed, state.velY + jetpack.thrustAccel * dt);

@@ -186,6 +186,8 @@ export function mountImDigginYourHole(
           dispatchEvents(events);
         }
 
+        const musicActive = (sim.mode === "playing" || sim.mode === "shop") && !sim.frozen;
+        sound.setMusicState(musicActive, sim.getPlayerDepth());
         sound.setJetpackLoop(sim.mode === "playing" && sim.jetpackActive);
         renderer.update(dtSeconds);
         hud.update(snap.gamepadConnected);
@@ -375,6 +377,7 @@ export function mountImDigginYourHole(
           backpackCapacity: sim.getBackpackTier().capacity,
           shovelTier: sim.shovelTierIdx + 1,
           jetpackTier: sim.jetpackTierIdx + 1,
+          headlampOwned: sim.headlampOwned,
           lamps: sim.lamps,
           dynamite: sim.dynamite,
           placedLamps: sim.placedLamps.length,

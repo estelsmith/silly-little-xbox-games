@@ -1009,7 +1009,8 @@ export class WorldRenderer {
     this.hemiLight.intensity = lerp(0.78, 0.16, darkFactor);
 
     this.headlamp.position.set(eyeX, eyeY + 0.05, eyeZ);
-    this.headlamp.intensity = this.sim.headlampEnabled ? lerp(0.15, 1.45, darkFactor) : 0;
+    this.headlamp.intensity =
+      this.sim.headlampOwned && this.sim.headlampEnabled ? lerp(0.15, 1.45, darkFactor) : 0;
 
     // 4. First-person tool viewmodel tier, walk bob & swing animation (hidden on Main Menu)
     this.toolRoot.setEnabled(this.sim.mode !== "menu");

@@ -1,3 +1,124 @@
+interface MusicBar {
+  readonly bassHz: number;
+  readonly pickupBassHz: number;
+  readonly chordHz: readonly number[];
+  readonly melodyHz: readonly (number | null)[];
+}
+
+// 76 BPM gentle eighth-note step (~395ms) across a 16-bar (~50s) warm F-major / D-minor acoustic loop
+const MUSIC_STEP_MS = 395;
+const MUSIC_STEPS_PER_BAR = 8;
+const MUSIC_BUS_GAIN = 0.55;
+
+const F_MAJ9: readonly number[] = [220.0, 261.63, 329.63, 392.0];
+const D_MIN9: readonly number[] = [174.61, 220.0, 261.63, 329.63];
+const BB_MAJ7: readonly number[] = [233.08, 293.66, 349.23, 440.0];
+const C_69: readonly number[] = [261.63, 293.66, 329.63, 440.0];
+const A_MIN7: readonly number[] = [220.0, 261.63, 329.63, 392.0];
+const G_MIN9: readonly number[] = [196.0, 233.08, 293.66, 349.23];
+const C_9SUS4: readonly number[] = [233.08, 261.63, 293.66, 349.23];
+
+const BACKYARD_MUSIC_BARS: readonly MusicBar[] = [
+  // Section A — Sunlit Backyard
+  {
+    bassHz: 87.31,
+    pickupBassHz: 110.0,
+    chordHz: F_MAJ9,
+    melodyHz: [523.25, null, null, 587.33, null, 659.25, null, null],
+  },
+  {
+    bassHz: 73.42,
+    pickupBassHz: 87.31,
+    chordHz: D_MIN9,
+    melodyHz: [null, null, 523.25, null, 440.0, null, null, null],
+  },
+  {
+    bassHz: 116.54,
+    pickupBassHz: 98.0,
+    chordHz: BB_MAJ7,
+    melodyHz: [587.33, null, null, 523.25, null, 440.0, null, null],
+  },
+  {
+    bassHz: 130.81,
+    pickupBassHz: 98.0,
+    chordHz: C_69,
+    melodyHz: [null, null, 392.0, null, 440.0, null, 523.25, null],
+  },
+  {
+    bassHz: 87.31,
+    pickupBassHz: 110.0,
+    chordHz: F_MAJ9,
+    melodyHz: [698.46, null, null, 659.25, null, 587.33, null, null],
+  },
+  {
+    bassHz: 110.0,
+    pickupBassHz: 98.0,
+    chordHz: A_MIN7,
+    melodyHz: [null, null, 523.25, null, 440.0, null, null, null],
+  },
+  {
+    bassHz: 98.0,
+    pickupBassHz: 116.54,
+    chordHz: G_MIN9,
+    melodyHz: [587.33, null, 523.25, null, null, 440.0, null, null],
+  },
+  {
+    bassHz: 130.81,
+    pickupBassHz: 116.54,
+    chordHz: C_9SUS4,
+    melodyHz: [null, null, 392.0, null, null, null, 440.0, null],
+  },
+  // Section B — Cozy Subterranean Drift
+  {
+    bassHz: 73.42,
+    pickupBassHz: 110.0,
+    chordHz: D_MIN9,
+    melodyHz: [null, 523.25, null, null, 659.25, null, 587.33, null],
+  },
+  {
+    bassHz: 116.54,
+    pickupBassHz: 87.31,
+    chordHz: BB_MAJ7,
+    melodyHz: [null, null, 523.25, null, null, 440.0, null, null],
+  },
+  {
+    bassHz: 87.31,
+    pickupBassHz: 130.81,
+    chordHz: F_MAJ9,
+    melodyHz: [698.46, null, null, 783.99, null, 659.25, null, null],
+  },
+  {
+    bassHz: 130.81,
+    pickupBassHz: 98.0,
+    chordHz: C_69,
+    melodyHz: [null, null, 587.33, null, 523.25, null, null, null],
+  },
+  {
+    bassHz: 98.0,
+    pickupBassHz: 116.54,
+    chordHz: G_MIN9,
+    melodyHz: [440.0, null, null, 523.25, null, 587.33, null, null],
+  },
+  {
+    bassHz: 110.0,
+    pickupBassHz: 98.0,
+    chordHz: A_MIN7,
+    melodyHz: [null, null, 659.25, null, 523.25, null, null, null],
+  },
+  {
+    bassHz: 116.54,
+    pickupBassHz: 98.0,
+    chordHz: BB_MAJ7,
+    melodyHz: [587.33, null, null, 523.25, null, null, 440.0, null],
+  },
+  {
+    bassHz: 130.81,
+    pickupBassHz: 87.31,
+    chordHz: C_69,
+    melodyHz: [null, null, 392.0, null, null, null, null, null],
+  },
+];
+
 export class DigSoundPlayer {
   private sharedCtx: AudioContext | null = null;
   private ownedCtx: AudioContext | null = null;
@@ -6,6 +127,16 @@ export class DigSoundPlayer {
   private jetpackFilter: BiquadFilterNode | null = null;
   private jetpackGain: GainNode | null = null;
   private jetpackActive = false;
+
+  // Isolated soft music bus & low-pass depth filter
+  private musicBus: GainNode | null = null;
+  private musicFilter: BiquadFilterNode | null = null;
+  private musicTimer: ReturnType<typeof setInterval> | null = null;
+  private musicDesired = false;
+  private musicStepIndex = 0;
+  private musicDepth = 0;
+  private lastMusicCutoffHz = -1;
+
   private mutedByVisibility = false;
   private disposed = false;
 
@@ -16,6 +147,9 @@ export class DigSoundPlayer {
     this.mutedByVisibility = document.hidden;
     if (this.mutedByVisibility) {
       this.setJetpackLoop(false);
+      this.pauseMusicTimer();
+    } else if (this.musicDesired) {
+      this.startMusicTimer();
     }
   };
 
@@ -357,11 +491,176 @@ export class DigSoundPlayer {
     this.jetpackGain = gain;
   }
 
+  setMusicState(active: boolean, depth = 0): void {
+    this.musicDepth = Math.max(0, depth);
+    const shouldPlay = active && !this.disposed;
+    if (shouldPlay !== this.musicDesired) {
+      this.musicDesired = shouldPlay;
+      if (shouldPlay && !this.mutedByVisibility) {
+        this.startMusicTimer();
+      } else {
+        this.pauseMusicTimer();
+      }
+    }
+    this.updateMusicFilterCutoff();
+  }
+
+  private ensureMusicBus(ctx: AudioContext): BiquadFilterNode {
+    if (this.musicFilter && this.musicBus) {
+      return this.musicFilter;
+    }
+    const filter = ctx.createBiquadFilter();
+    filter.type = "lowpass";
+    filter.frequency.setValueAtTime(1950, ctx.currentTime);
+    filter.Q.setValueAtTime(0.65, ctx.currentTime);
+
+    const bus = ctx.createGain();
+    bus.gain.setValueAtTime(MUSIC_BUS_GAIN, ctx.currentTime);
+
+    filter.connect(bus);
+    bus.connect(ctx.destination);
+    this.musicFilter = filter;
+    this.musicBus = bus;
+    this.lastMusicCutoffHz = 1950;
+    return filter;
+  }
+
+  private updateMusicFilterCutoff(): void {
+    const ctx = this.sharedCtx ?? this.ownedCtx;
+    if (!ctx || !this.musicFilter) {
+      return;
+    }
+    // Warm sunlit cutoff on the surface (1950 Hz) -> hushed cozy subterranean tone at depth (820 Hz)
+    const depthFactor = Math.max(0, Math.min(1, this.musicDepth / 28));
+    const targetHz = Math.round(1950 - depthFactor * 1130);
+    if (Math.abs(targetHz - this.lastMusicCutoffHz) < 20) {
+      return;
+    }
+    this.lastMusicCutoffHz = targetHz;
+    this.musicFilter.frequency.linearRampToValueAtTime(targetHz, ctx.currentTime + 0.25);
+  }
+
+  private startMusicTimer(): void {
+    if (this.musicTimer !== null || this.disposed || this.mutedByVisibility) {
+      return;
+    }
+    const ctx = this.resolveContext();
+    if (!ctx) {
+      return;
+    }
+    this.ensureMusicBus(ctx);
+    if (this.musicBus) {
+      this.musicBus.gain.linearRampToValueAtTime(MUSIC_BUS_GAIN, ctx.currentTime + 0.25);
+    }
+    this.playMusicStep();
+    this.musicTimer = setInterval(() => {
+      this.playMusicStep();
+    }, MUSIC_STEP_MS);
+  }
+
+  private pauseMusicTimer(): void {
+    if (this.musicTimer !== null) {
+      clearInterval(this.musicTimer);
+      this.musicTimer = null;
+    }
+    const ctx = this.sharedCtx ?? this.ownedCtx;
+    if (ctx && this.musicBus) {
+      this.musicBus.gain.linearRampToValueAtTime(0.0001, ctx.currentTime + 0.18);
+    }
+  }
+
+  private playMusicStep(): void {
+    if (!this.musicDesired || this.disposed || this.mutedByVisibility) {
+      return;
+    }
+    const ctx = this.resolveContext();
+    if (!ctx) {
+      return;
+    }
+    const dest = this.ensureMusicBus(ctx);
+    const totalSteps = BACKYARD_MUSIC_BARS.length * MUSIC_STEPS_PER_BAR;
+    const step = this.musicStepIndex % totalSteps;
+    this.musicStepIndex = (step + 1) % totalSteps;
+
+    const barIdx = Math.floor(step / MUSIC_STEPS_PER_BAR);
+    const beatStep = step % MUSIC_STEPS_PER_BAR;
+    const bar = BACKYARD_MUSIC_BARS[barIdx];
+    if (!bar) {
+      return;
+    }
+
+    const now = ctx.currentTime;
+
+    // 1. Warm Rhodes-like sine chord pad on beat 1 of each bar
+    if (beatStep === 0) {
+      for (let i = 0; i < bar.chordHz.length; i += 1) {
+        const hz = bar.chordHz[i];
+        if (!hz) continue;
+        // Subtle gentle micro-detune per voice for lush organic warmth
+        const detuneRatio = 1 + (i - 1.5) * 0.0008;
+        this.scheduleSoftVoice(ctx, dest, "sine", hz * detuneRatio, now, 0.22, 2.95, 0.024);
+      }
+      // Deep warm sub-bass root on beat 1
+      this.scheduleSoftVoice(ctx, dest, "sine", bar.bassHz, now, 0.07, 1.75, 0.055);
+    } else if (beatStep === 6) {
+      // Gentle bass pickup note leading smoothly into the next chord
+      this.scheduleSoftVoice(ctx, dest, "sine", bar.pickupBassHz, now, 0.05, 0.72, 0.036);
+    }
+
+    // 2. Sparse soft kalimba / acoustic pluck melody
+    const melodyHz = bar.melodyHz[beatStep];
+    if (melodyHz) {
+      this.scheduleSoftVoice(ctx, dest, "triangle", melodyHz, now, 0.018, 0.82, 0.034);
+      // Very quiet airy harmonic shimmer an octave above
+      this.scheduleSoftVoice(ctx, dest, "sine", melodyHz * 2, now, 0.02, 0.42, 0.007);
+    }
+  }
+
+  private scheduleSoftVoice(
+    ctx: AudioContext,
+    dest: AudioNode,
+    type: OscillatorType,
+    hz: number,
+    startTime: number,
+    attackSec: number,
+    releaseSec: number,
+    peakGain: number,
+  ): void {
+    const osc = ctx.createOscillator();
+    osc.type = type;
+    osc.frequency.setValueAtTime(hz, startTime);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, startTime);
+    gain.gain.linearRampToValueAtTime(peakGain, startTime + attackSec);
+    gain.gain.exponentialRampToValueAtTime(0.0001, startTime + attackSec + releaseSec);
+
+    osc.connect(gain);
+    gain.connect(dest);
+    osc.onended = () => {
+      osc.onended = null;
+      osc.disconnect();
+      gain.disconnect();
+    };
+    osc.start(startTime);
+    osc.stop(startTime + attackSec + releaseSec + 0.02);
+  }
+
   dispose(): void {
     this.disposed = true;
+    this.musicDesired = false;
+    this.pauseMusicTimer();
     this.setJetpackLoop(false);
     if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
       document.removeEventListener("visibilitychange", this.handleVisibilityChange);
+    }
+    if (this.musicFilter) {
+      this.musicFilter.disconnect();
+      this.musicFilter = null;
+    }
+    if (this.musicBus) {
+      this.musicBus.disconnect();
+      this.musicBus = null;
     }
     if (this.ownedCtx) {
       void this.ownedCtx.close().catch(() => {});

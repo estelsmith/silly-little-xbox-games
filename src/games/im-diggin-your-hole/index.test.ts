@@ -266,6 +266,20 @@ describe("I'm Diggin' Your Hole Babylon.js Integration (Headless NullEngine)", (
     }
     expect(input.rumbleSpy).toHaveBeenCalled();
 
+    // Holding B (cancel) displays the center Surface Winch Rescue progress bar and hides on release
+    const winchNodes = findNodesByDataset(rootNode, "winchProgress");
+    expect(winchNodes.length).toBe(1);
+    input.setSnapshot({});
+    debug.invoke("stepFrame");
+    input.setSnapshot({ held: { cancel: true } });
+    for (let i = 0; i < 15; i += 1) {
+      debug.invoke("stepFrame");
+    }
+    expect(winchNodes[0]?.style["display"]).toBe("block");
+    input.setSnapshot({});
+    debug.invoke("stepFrame");
+    expect(winchNodes[0]?.style["display"]).toBe("none");
+
     // Pause -> Save Game -> Return to Main Menu -> Load Saved Game -> Main Menu -> Return to Launcher
     input.setSnapshot({ justPressed: { pause: true } });
     debug.invoke("stepFrame");

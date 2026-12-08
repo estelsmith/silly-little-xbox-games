@@ -48,12 +48,14 @@ export const DYNAMITE_THROW_SPEED = 8.2;
 
 export const LAMP_COST = 20;
 export const LAMP_MAX = 12;
+export const HEADLAMP_COST = 200;
 export const MAX_PLACED_LAMPS = 48;
 export const INITIAL_LAMPS = 2;
 export const INITIAL_DYNAMITE = 1;
 export const MAX_ACTIVE_LAMP_LIGHTS = 8;
 
 export const RESCUE_CASH_PENALTY_RATIO = 0.15;
+export const WINCH_HOLD_SECONDS = 1.0;
 export const LOOK_SENSITIVITY_STICK = 2.35;
 export const LOOK_SENSITIVITY_MOUSE = 0.0026;
 export const MAX_PITCH = 1.46;

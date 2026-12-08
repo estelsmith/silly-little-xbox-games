@@ -13,6 +13,7 @@ import {
   DYNAMITE_MAX,
   DYNAMITE_THROW_SPEED,
   getStratumAtDepth,
+  HEADLAMP_COST,
   INITIAL_DYNAMITE,
   INITIAL_LAMPS,
   JETPACK_TIERS,
@@ -37,6 +38,7 @@ import {
   SHOVEL_TIERS,
   UTILITY_PIPE_SPECS,
   VICTORY_VAULT_DEPTH,
+  WINCH_HOLD_SECONDS,
   type BackpackTier,
   type BatteryTier,
   type JetpackTier,
@@ -190,7 +192,9 @@ export class DigSimulation {
   // Tool & headlamp animation state
   digCooldown = 0;
   swingAnim = 0;
-  headlampEnabled = true;
+  headlampOwned = false;
+  headlampEnabled = false;
+  winchHoldSec = 0;
 
   // Economy & upgrades (0-based tier indices)
   cash = 0;
@@ -239,6 +243,7 @@ export class DigSimulation {
   private readonly events: SimEvent[] = [];
   private readonly storage: SaveStorage | null;
   private actionGuardFrames = 0;
+  private winchLockUntilRelease = false;
   private menuRepeatCooldown = 0;
   private fullBackpackToastCooldown = 0;
   private warnToastCooldown = 0;
@@ -285,7 +290,10 @@ export class DigSimulation {
 
     this.digCooldown = 0;
     this.swingAnim = 0;
-    this.headlampEnabled = true;
+    this.headlampOwned = false;
+    this.headlampEnabled = false;
+    this.winchHoldSec = 0;
+    this.winchLockUntilRelease = true;
 
     this.cash = 0;
     this.shovelTierIdx = 0;
@@ -436,6 +444,14 @@ export class DigSimulation {
     return Math.max(0, -this.playerY);
   }
 
+  getWinchHoldProgress(): number {
+    return clamp(this.winchHoldSec / WINCH_HOLD_SECONDS, 0, 1);
+  }
+
+  getWinchFee(): number {
+    return Math.floor(this.cash * RESCUE_CASH_PENALTY_RATIO);
+  }
+
   getCurrentStratum(): StratumDef {
     return getStratumAtDepth(this.getPlayerDepth());
   }
@@ -499,6 +515,7 @@ export class DigSimulation {
       currentBattery: this.getBatteryTier(),
       currentBackpack: this.getBackpackTier(),
       currentJetpack: this.getJetpackTier(),
+      headlampOwned: this.headlampOwned,
       dynamite: this.dynamite,
       lamps: this.lamps,
     });
@@ -538,6 +555,7 @@ export class DigSimulation {
         jetpackTierIdx: this.jetpackTierIdx,
         lamps: this.lamps,
         dynamite: this.dynamite,
+        headlampOwned: this.headlampOwned,
         headlampEnabled: this.headlampEnabled,
         vaultUnlocked: this.vaultUnlocked,
       },
@@ -629,7 +647,8 @@ export class DigSimulation {
     this.battery = clamp(data.economy.battery, 0, this.getBatteryTier().capacity);
     this.lamps = clamp(Math.floor(data.economy.lamps), 0, LAMP_MAX);
     this.dynamite = clamp(Math.floor(data.economy.dynamite), 0, DYNAMITE_MAX);
-    this.headlampEnabled = data.economy.headlampEnabled;
+    this.headlampOwned = data.economy.headlampOwned;
+    this.headlampEnabled = this.headlampOwned && data.economy.headlampEnabled;
     this.vaultUnlocked = data.economy.vaultUnlocked;
 
     const lootById = new Map<string, LootDef>();
@@ -679,6 +698,8 @@ export class DigSimulation {
     this.saveSummary = summarizeSaveData(data);
     this.mode = "playing";
     this.actionGuardFrames = 2;
+    this.winchHoldSec = 0;
+    this.winchLockUntilRelease = true;
     this.updateProximityAndTarget();
     this.events.push({ type: "uiConfirm" });
     this.pushToast("Loaded saved backyard!", "success", 3.0);
@@ -701,6 +722,7 @@ export class DigSimulation {
     this.mode = "menu";
     this.menuSelectedIndex = 0;
     this.jetpackActive = false;
+    this.winchHoldSec = 0;
     this.toast = null;
     this.actionGuardFrames = 2;
     this.events.push({ type: "uiBack" });
@@ -781,6 +803,15 @@ export class DigSimulation {
         this.pushToast(`Equipped ${next.name}!`, "success", 3.2);
         return true;
       }
+      case "headlamp": {
+        if (this.headlampOwned || this.cash < HEADLAMP_COST) return false;
+        this.cash -= HEADLAMP_COST;
+        this.headlampOwned = true;
+        this.headlampEnabled = true;
+        this.events.push({ type: "upgrade", label: "LED Headlamp" });
+        this.pushToast("Equipped LED Headlamp!", "success", 3.2);
+        return true;
+      }
       case "dynamite": {
         if (this.dynamite >= DYNAMITE_MAX || this.cash < DYNAMITE_COST) return false;
         this.cash -= DYNAMITE_COST;
@@ -808,12 +839,15 @@ export class DigSimulation {
     this.mode = "shop";
     this.shopSelectedIndex = this.backpack.length > 0 ? 0 : 1;
     this.jetpackActive = false;
+    this.winchHoldSec = 0;
     this.events.push({ type: "uiConfirm" });
   }
 
   closeShop(): void {
     this.mode = "playing";
     this.actionGuardFrames = 2;
+    this.winchHoldSec = 0;
+    this.winchLockUntilRelease = true;
     this.events.push({ type: "uiBack" });
   }
 
@@ -822,12 +856,15 @@ export class DigSimulation {
     this.pauseSelectedIndex = 0;
     this.saveJustConfirmed = false;
     this.jetpackActive = false;
+    this.winchHoldSec = 0;
     this.events.push({ type: "uiBack" });
   }
 
   closePause(fromBack = false): void {
     this.mode = "playing";
     this.actionGuardFrames = 2;
+    this.winchHoldSec = 0;
+    this.winchLockUntilRelease = true;
     this.events.push({ type: fromBack ? "uiBack" : "uiConfirm" });
   }
 
@@ -867,11 +904,6 @@ export class DigSimulation {
       case "save":
         this.saveGame();
         break;
-      case "rescue":
-        this.triggerEmergencyRescue();
-        this.mode = "playing";
-        this.actionGuardFrames = 2;
-        break;
       case "menu":
         this.openMainMenu();
         break;
@@ -883,6 +915,8 @@ export class DigSimulation {
       case "continue":
         this.mode = "playing";
         this.actionGuardFrames = 2;
+        this.winchHoldSec = 0;
+        this.winchLockUntilRelease = true;
         this.events.push({ type: "uiConfirm" });
         break;
       case "restart":
@@ -895,7 +929,7 @@ export class DigSimulation {
   }
 
   triggerEmergencyRescue(): void {
-    const penalty = Math.floor(this.cash * RESCUE_CASH_PENALTY_RATIO);
+    const penalty = this.getWinchFee();
     this.cash = Math.max(0, this.cash - penalty);
     this.playerX = CHARGER_PAD_POS.x;
     this.playerY = 0;
@@ -905,6 +939,8 @@ export class DigSimulation {
     this.velZ = 0;
     this.grounded = true;
     this.jetpackActive = false;
+    this.winchHoldSec = 0;
+    this.winchLockUntilRelease = true;
     this.battery = Math.max(this.battery, this.getBatteryTier().capacity * 0.4);
     this.events.push({ type: "rescue", penalty });
     this.pushToast(
@@ -1014,24 +1050,40 @@ export class DigSimulation {
       );
     }
 
-    // 5. Interact with Shed Shop
-    if (
-      !guarded &&
-      this.nearShop &&
-      (input.justPressed.actionSecondary || input.justPressed.triggerLeft)
-    ) {
+    // 5. Interact with Shed Shop (X / R)
+    if (!guarded && this.nearShop && input.justPressed.actionSecondary) {
       this.openShop();
       return;
     }
 
-    // 6. Headlamp Toggle or Emergency Winch Rescue when out of battery underground
+    // 6. Headlamp Toggle (Y / Q — requires purchasing LED Headlamp at the Shed Shop)
     if (!guarded && input.justPressed.actionTertiary) {
-      if (this.battery <= 0.01 && this.getPlayerDepth() > 2.0) {
-        this.triggerEmergencyRescue();
+      if (!this.headlampOwned) {
+        if (this.warnToastCooldown <= 0) {
+          this.pushToast(
+            `No Headlamp yet! Buy one at the Shed Shop ($${String(HEADLAMP_COST)}).`,
+            "info",
+            2.4,
+          );
+          this.warnToastCooldown = 1.6;
+        }
       } else {
         this.headlampEnabled = !this.headlampEnabled;
         this.pushToast(this.headlampEnabled ? "Headlamp ON" : "Headlamp OFF", "info", 1.5);
       }
+    }
+
+    // 6b. Surface Winch Rescue (Hold B / Backspace for 1s to prevent accidental spend)
+    if (!input.held.cancel) {
+      this.winchLockUntilRelease = false;
+      this.winchHoldSec = 0;
+    } else if (!guarded && !this.winchLockUntilRelease && !input.held.pause && !this.onChargerPad) {
+      this.winchHoldSec += dt;
+      if (this.winchHoldSec >= WINCH_HOLD_SECONDS) {
+        this.triggerEmergencyRescue();
+      }
+    } else {
+      this.winchHoldSec = 0;
     }
 
     // 7. Place Glow Lamp (LB / Shift)
@@ -1195,11 +1247,7 @@ export class DigSimulation {
 
     if (this.battery <= 0.01) {
       if (this.warnToastCooldown <= 0) {
-        this.pushToast(
-          "Battery empty! Recharge at the Shed or press Y / Q for Winch.",
-          "warn",
-          3.2,
-        );
+        this.pushToast("Battery empty!", "warn", 2.4);
         this.warnToastCooldown = 2.0;
       }
       return;

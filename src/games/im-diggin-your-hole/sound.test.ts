@@ -105,6 +105,7 @@ function createFakeAudioContext(initialState: AudioContextState = "running"): {
 
 describe("DigSoundPlayer", () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -148,6 +149,42 @@ describe("DigSoundPlayer", () => {
 
     player.dispose();
     // Shared AudioContext MUST NOT be closed!
+    expect(fake.closeSpy).not.toHaveBeenCalled();
+  });
+
+  it("plays soft relaxing gameplay music, adapts low-pass cutoff by depth, and cleans up on pause/dispose", () => {
+    vi.useFakeTimers();
+    const fake = createFakeAudioContext("running");
+    const player = new DigSoundPlayer(() => fake.ctx);
+
+    // Start music at surface depth -> schedules initial beat-1 chord + bass + melody immediately
+    player.setMusicState(true, 0);
+    const oscsAfterBarStart = fake.oscillators.length;
+    expect(oscsAfterBarStart).toBeGreaterThanOrEqual(5);
+    expect(fake.filters.length).toBe(1);
+
+    // Advance across multiple eighth-note steps (including beatStep 6 pickup & next bar)
+    vi.advanceTimersByTime(395 * 8);
+    expect(fake.oscillators.length).toBeGreaterThan(oscsAfterBarStart + 4);
+
+    // Trigger onended on all scheduled music oscillators -> every node disconnects cleanly
+    for (const osc of fake.oscillators) {
+      osc.onended?.();
+      expect(osc.disconnect).toHaveBeenCalled();
+    }
+
+    // Descending deeper updates low-pass filter cutoff smoothly
+    player.setMusicState(true, 22);
+
+    // Pausing stops further scheduled steps
+    const countBeforePause = fake.oscillators.length;
+    player.setMusicState(false, 22);
+    vi.advanceTimersByTime(395 * 4);
+    expect(fake.oscillators.length).toBe(countBeforePause);
+
+    // Disposing disconnects the music filter and never closes the shared context
+    player.dispose();
+    expect(fake.filters[0]?.disconnect).toHaveBeenCalled();
     expect(fake.closeSpy).not.toHaveBeenCalled();
   });
 

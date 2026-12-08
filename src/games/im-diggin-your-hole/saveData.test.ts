@@ -67,6 +67,8 @@ describe("SaveData RLE & Persistence", () => {
     sim.battery = 122.5;
     sim.lamps = 4;
     sim.dynamite = 3;
+    sim.headlampOwned = true;
+    sim.headlampEnabled = true;
     sim.placedLamps.push({
       id: "lamp-test-1",
       pos: { x: 1.1, y: -5.2, z: 0.4 },
@@ -109,6 +111,8 @@ describe("SaveData RLE & Persistence", () => {
     expect(restored.battery).toBeCloseTo(122.5, 1);
     expect(restored.lamps).toBe(4);
     expect(restored.dynamite).toBe(3);
+    expect(restored.headlampOwned).toBe(true);
+    expect(restored.headlampEnabled).toBe(true);
     expect(restored.playerY).toBeCloseTo(-6.4, 2);
     expect(restored.placedLamps.length).toBe(1);
     expect(restored.backpack.length).toBe(1);

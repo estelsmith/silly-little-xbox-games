@@ -27,9 +27,11 @@ const PAUSE_CONTROL_ROWS: readonly {
   { action: "Move", tokens: [{ glyph: "LS" }] },
   { action: "Look", tokens: [{ glyph: "RS" }] },
   { action: "Dig", tokens: [{ glyph: "RT" }] },
-  { action: "Jump / Jetpack", tokens: [{ glyph: "A" }] },
-  { action: "Open Shed Shop", tokens: [{ glyph: "X" }, " / ", { glyph: "LT" }] },
-  { action: "Headlamp / Winch", tokens: [{ glyph: "Y" }] },
+  { action: "Jetpack", tokens: [{ glyph: "LT" }] },
+  { action: "Jump", tokens: [{ glyph: "A" }] },
+  { action: "Open Shed Shop", tokens: [{ glyph: "X" }] },
+  { action: "Toggle Headlamp", tokens: [{ glyph: "Y" }] },
+  { action: "Surface Winch (Hold)", tokens: [{ glyph: "B" }] },
   { action: "Place Glow Lamp", tokens: [{ glyph: "LB" }] },
   { action: "Throw Dynamite", tokens: [{ glyph: "RB" }] },
   { action: "Pause / Resume", tokens: [{ glyph: "MENU" }] },
@@ -63,10 +65,10 @@ const PAUSE_HOW_TO_PLAY_TIPS: readonly {
     colorHex: "#c084fc",
     tokens: [
       "Hold ",
-      { glyph: "A" },
-      " to fly up shafts. Recharge on the Solar Pad, or press ",
-      { glyph: "Y" },
-      " at 0% for Winch Rescue.",
+      { glyph: "LT" },
+      " to fly up shafts. Recharge on the Solar Pad, or hold ",
+      { glyph: "B" },
+      " for 1s for Surface Winch Rescue.",
     ],
   },
   {
@@ -92,7 +94,7 @@ const HUD_STYLES = `
   transform-origin: center center;
   pointer-events: none;
   z-index: 2;
-  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
   color: #f3f6fb;
   user-select: none;
   box-sizing: border-box;
@@ -258,6 +260,53 @@ const HUD_STYLES = `
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
   display: none;
 }
+.dig-winch-overlay {
+  position: absolute;
+  left: 50%;
+  top: 56%;
+  transform: translate(-50%, -50%);
+  min-width: 288px;
+  padding: 12px 18px;
+  background: rgba(12, 16, 24, 0.9);
+  border: 2px solid #f59e0b;
+  border-radius: 14px;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
+  display: none;
+}
+.dig-winch-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 8px;
+}
+.dig-winch-title {
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 1.1px;
+  text-transform: uppercase;
+  color: #fbbf24;
+}
+.dig-winch-fee {
+  font-size: 13px;
+  font-weight: 900;
+  color: #f8fafc;
+  font-variant-numeric: tabular-nums;
+}
+.dig-winch-track {
+  width: 100%;
+  height: 10px;
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 5px;
+  overflow: hidden;
+}
+.dig-winch-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #f59e0b, #facc15);
+  border-radius: 5px;
+}
 .dig-toast {
   position: absolute;
   left: 50%;
@@ -380,7 +429,7 @@ const HUD_STYLES = `
 .dig-ctrl-list {
   display: flex;
   flex-direction: column;
-  gap: 13px;
+  gap: 8px;
 }
 .dig-ctrl-row {
   display: flex;
@@ -600,6 +649,9 @@ export class DigHud {
   private readonly dynCountEl: HTMLElement | null = null;
   private readonly crosshairEl: HTMLElement | null = null;
   private readonly promptEl: HTMLElement | null = null;
+  private readonly winchOverlayEl: HTMLElement | null = null;
+  private readonly winchFeeEl: HTMLElement | null = null;
+  private readonly winchFillEl: HTMLElement | null = null;
   private readonly toastEl: HTMLElement | null = null;
   private readonly modalBackdropEl: HTMLElement | null = null;
   private readonly modalContentEl: HTMLElement | null = null;
@@ -625,6 +677,9 @@ export class DigHud {
   private lastDynText = "";
   private lastCrosshairState = "";
   private lastPromptText = "";
+  private lastWinchVisible = false;
+  private lastWinchPct = -1;
+  private lastWinchFeeText = "";
   private lastToastSig = "";
   private lastModalSig = "";
   private lastMode: GameMode | null = null;
@@ -721,6 +776,22 @@ export class DigHud {
     gameplayHudEl.appendChild(promptEl);
     this.promptEl = promptEl;
 
+    const winchOverlayEl = this.makeEl(doc, "div", "dig-winch-overlay");
+    winchOverlayEl.dataset["winchProgress"] = "true";
+    const winchHeader = this.makeEl(doc, "div", "dig-winch-header");
+    winchHeader.appendChild(this.makeEl(doc, "span", "dig-winch-title", "SURFACE WINCH RESCUE"));
+    const winchFeeEl = this.makeEl(doc, "span", "dig-winch-fee", "FREE");
+    winchHeader.appendChild(winchFeeEl);
+    const winchTrack = this.makeEl(doc, "div", "dig-winch-track");
+    const winchFillEl = this.makeEl(doc, "div", "dig-winch-fill");
+    winchTrack.appendChild(winchFillEl);
+    winchOverlayEl.appendChild(winchHeader);
+    winchOverlayEl.appendChild(winchTrack);
+    gameplayHudEl.appendChild(winchOverlayEl);
+    this.winchOverlayEl = winchOverlayEl;
+    this.winchFeeEl = winchFeeEl;
+    this.winchFillEl = winchFillEl;
+
     const toastEl = this.makeEl(doc, "div", "dig-toast", "");
     root.appendChild(toastEl);
     this.toastEl = toastEl;
@@ -814,11 +885,7 @@ export class DigHud {
     // Battery bar
     const batCap = this.sim.getBatteryTier().capacity;
     const batPct = Math.max(0, Math.min(100, Math.round((this.sim.battery / batCap) * 100)));
-    const batText = this.sim.onChargerPad
-      ? `${String(batPct)}% · CHARGING`
-      : batPct === 0
-        ? "0% · PRESS Y / Q FOR WINCH"
-        : `${String(batPct)}%`;
+    const batText = this.sim.onChargerPad ? `${String(batPct)}% · CHARGING` : `${String(batPct)}%`;
     if (batText !== this.lastBatteryText && this.batteryLabelEl) {
       this.batteryLabelEl.textContent = batText;
       this.lastBatteryText = batText;
@@ -882,21 +949,36 @@ export class DigHud {
     let promptText = "";
     if (this.sim.mode === "playing") {
       if (this.sim.nearShop) {
-        promptText = gamepadConnected
-          ? "Press X — Open Backyard Shed Shop"
-          : "Press E — Open Backyard Shed Shop";
+        promptText = "Press X — Open Backyard Shed Shop";
       } else if (this.sim.onChargerPad && batPct < 100) {
         promptText = "Solar Charger Pad Active — Recharging Battery...";
-      } else if (this.sim.battery <= 0.01 && depth > 2.0) {
-        promptText = gamepadConnected
-          ? "Battery Empty! Press Y for Surface Winch Rescue"
-          : "Battery Empty! Press Q for Surface Winch Rescue";
       }
     }
     if (promptText !== this.lastPromptText && this.promptEl) {
       this.promptEl.textContent = promptText;
       this.promptEl.style.display = promptText ? "block" : "none";
       this.lastPromptText = promptText;
+    }
+
+    // Center-screen hold-B Surface Winch Rescue progress bar
+    const winchProgress = this.sim.mode === "playing" ? this.sim.getWinchHoldProgress() : 0;
+    const winchVisible = winchProgress > 0;
+    if (winchVisible !== this.lastWinchVisible && this.winchOverlayEl) {
+      this.winchOverlayEl.style.display = winchVisible ? "block" : "none";
+      this.lastWinchVisible = winchVisible;
+    }
+    if (winchVisible) {
+      const pct = Math.round(winchProgress * 100);
+      if (pct !== this.lastWinchPct && this.winchFillEl) {
+        this.winchFillEl.style.width = `${String(pct)}%`;
+        this.lastWinchPct = pct;
+      }
+      const fee = this.sim.getWinchFee();
+      const feeText = fee > 0 ? `-$${String(fee)}` : "FREE";
+      if (feeText !== this.lastWinchFeeText && this.winchFeeEl) {
+        this.winchFeeEl.textContent = feeText;
+        this.lastWinchFeeText = feeText;
+      }
     }
 
     // Toast notification
@@ -969,7 +1051,7 @@ export class DigHud {
       const s = this.sim.saveSummary;
       sig += `${String(this.sim.menuSelectedIndex)}:${s ? `${s.depth.toFixed(1)}:${String(s.cash)}:${s.shovelName}` : "none"}`;
     } else if (mode === "shop") {
-      sig += `${String(gamepadConnected)}:${String(this.sim.shopSelectedIndex)}:${String(this.sim.cash)}:${String(this.sim.backpack.length)}:${String(this.sim.shovelTierIdx)}:${String(this.sim.batteryTierIdx)}:${String(this.sim.backpackTierIdx)}:${String(this.sim.jetpackTierIdx)}:${String(this.sim.dynamite)}:${String(this.sim.lamps)}`;
+      sig += `${String(this.sim.shopSelectedIndex)}:${String(this.sim.cash)}:${String(this.sim.backpack.length)}:${String(this.sim.shovelTierIdx)}:${String(this.sim.batteryTierIdx)}:${String(this.sim.backpackTierIdx)}:${String(this.sim.jetpackTierIdx)}:${String(this.sim.headlampOwned)}:${String(this.sim.dynamite)}:${String(this.sim.lamps)}`;
     } else if (mode === "paused") {
       sig += `${String(this.sim.pauseSelectedIndex)}:${String(this.sim.saveJustConfirmed)}`;
     } else {
@@ -988,7 +1070,7 @@ export class DigHud {
     if (mode === "menu") {
       this.reconcileMainMenuModal(doc);
     } else if (mode === "shop") {
-      this.reconcileShopModal(doc, gamepadConnected);
+      this.reconcileShopModal(doc);
     } else if (mode === "paused") {
       this.reconcilePauseModal(doc);
     } else {
@@ -1013,7 +1095,9 @@ export class DigHud {
     if (this.renderedModalKey !== modalKey) {
       this.resetModalContainer(modalKey);
 
-      this.modalContentEl.appendChild(this.makeEl(doc, "div", "dig-sidebar-title", GAME_TITLE));
+      this.modalContentEl.appendChild(
+        this.makeEl(doc, "div", "dig-sidebar-title", `${GAME_TITLE} 🥴`),
+      );
 
       const list = this.makeEl(doc, "div", "dig-sidebar-menu");
       for (let i = 0; i < options.length; i += 1) {
@@ -1068,7 +1152,7 @@ export class DigHud {
     }
   }
 
-  private reconcileShopModal(doc: Document, gamepadConnected: boolean): void {
+  private reconcileShopModal(doc: Document): void {
     if (!this.modalContentEl) return;
     const items = this.sim.getShopItems();
     const modalKey = "shop";
@@ -1118,10 +1202,6 @@ export class DigHud {
         this.modalButtons.push({ id: item.id, btn, titleEl, subEl, badgeEl, metaEl: null });
       }
       this.modalContentEl.appendChild(list);
-
-      const footer = this.makeEl(doc, "div", "dig-modal-footer", "");
-      this.modalContentEl.appendChild(footer);
-      this.modalFooterEl = footer;
     }
 
     const headerCash = `$${String(this.sim.cash)}`;
@@ -1147,13 +1227,6 @@ export class DigHud {
           ref.badgeEl.textContent = item.priceLabel;
         }
       }
-    }
-
-    const footerText = gamepadConnected
-      ? "D-Pad / LS Navigate  ·  A Buy / Sell  ·  B Close Shop"
-      : "W/S or Arrows Navigate  ·  Enter or Click Buy / Sell  ·  Esc Close Shop";
-    if (this.modalFooterEl && this.modalFooterEl.textContent !== footerText) {
-      this.modalFooterEl.textContent = footerText;
     }
   }
 

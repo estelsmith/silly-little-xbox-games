@@ -43,6 +43,7 @@ export interface DigSaveData {
     readonly jetpackTierIdx: number;
     readonly lamps: number;
     readonly dynamite: number;
+    readonly headlampOwned: boolean;
     readonly headlampEnabled: boolean;
     readonly vaultUnlocked: boolean;
   };
@@ -176,6 +177,7 @@ export function parseDigSaveData(raw: string): DigSaveData | null {
       !isFiniteNum(economy["jetpackTierIdx"]) ||
       !isFiniteNum(economy["lamps"]) ||
       !isFiniteNum(economy["dynamite"]) ||
+      (economy["headlampOwned"] !== undefined && typeof economy["headlampOwned"] !== "boolean") ||
       typeof economy["headlampEnabled"] !== "boolean" ||
       typeof economy["vaultUnlocked"] !== "boolean"
     ) {
@@ -285,6 +287,7 @@ export function parseDigSaveData(raw: string): DigSaveData | null {
         jetpackTierIdx: economy["jetpackTierIdx"],
         lamps: economy["lamps"],
         dynamite: economy["dynamite"],
+        headlampOwned: economy["headlampOwned"] === true,
         headlampEnabled: economy["headlampEnabled"],
         vaultUnlocked: economy["vaultUnlocked"],
       },

@@ -7,6 +7,7 @@ import {
   DIG_HALF_EXTENT,
   DYNAMITE_COST,
   DYNAMITE_FUSE_SECONDS,
+  HEADLAMP_COST,
   JETPACK_TIERS,
   LAMP_COST,
   MAX_FLIGHT_HEIGHT,
@@ -62,14 +63,12 @@ describe("DigSimulation", () => {
     sim.applyMouseLook(100, -50);
     expect(sim.pitch).toBeGreaterThan(afterStickPitch);
 
-    // Jump + Jetpack boost drains battery and lifts player upward
+    // Jump (A) lifts player off ground; holding Jetpack (LT / triggerLeft) drains battery & climbs
     const batBefore = sim.battery;
-    sim.update(
-      1 / 60,
-      makeInput({ justPressed: { actionPrimary: true }, held: { actionPrimary: true } }),
-    );
+    sim.update(1 / 60, makeInput({ justPressed: { actionPrimary: true } }));
+    expect(sim.grounded).toBe(false);
     for (let i = 0; i < 30; i += 1) {
-      sim.update(1 / 60, makeInput({ held: { actionPrimary: true } }));
+      sim.update(1 / 60, makeInput({ held: { triggerLeft: true } }));
     }
     expect(sim.playerY).toBeGreaterThan(0.5);
     expect(sim.battery).toBeLessThan(batBefore);
@@ -79,7 +78,7 @@ describe("DigSimulation", () => {
     sim.jetpackTierIdx = JETPACK_TIERS.length - 1;
     sim.battery = 1000;
     for (let i = 0; i < 240; i += 1) {
-      sim.update(1 / 60, makeInput({ held: { actionPrimary: true } }));
+      sim.update(1 / 60, makeInput({ held: { triggerLeft: true } }));
     }
     expect(sim.playerY).toBeLessThanOrEqual(MAX_FLIGHT_HEIGHT);
     expect(sim.playerY).toBeGreaterThan(MAX_FLIGHT_HEIGHT - 0.5);
@@ -147,12 +146,15 @@ describe("DigSimulation", () => {
     expect(sim.onChargerPad).toBe(true);
     expect(sim.battery).toBeGreaterThan(50);
 
-    // Move to Shed Shop terminal and press Interact (E / X)
+    // Move to Shed Shop terminal: LT (Jetpack) does NOT open shop, only X (actionSecondary) does
     sim.playerX = SHED_TERMINAL_POS.x + 0.5;
     sim.playerY = 0;
     sim.playerZ = SHED_TERMINAL_POS.z;
     sim.update(1 / 60, makeInput());
     expect(sim.nearShop).toBe(true);
+
+    sim.update(1 / 60, makeInput({ justPressed: { triggerLeft: true } }));
+    expect(sim.mode).toBe("playing");
 
     sim.update(1 / 60, makeInput({ justPressed: { actionSecondary: true } }));
     expect(sim.mode).toBe("shop");
@@ -176,6 +178,16 @@ describe("DigSimulation", () => {
 
     expect(sim.activateShopItem("jetpack")).toBe(true);
     expect(sim.getJetpackTier().name).toBe(JETPACK_TIERS[1]?.name);
+
+    // Headlamp starts unowned/off; buying it costs $200, enables it, and prevents re-buying
+    expect(sim.headlampOwned).toBe(false);
+    expect(sim.headlampEnabled).toBe(false);
+    const cashBeforeHeadlamp = sim.cash;
+    expect(sim.activateShopItem("headlamp")).toBe(true);
+    expect(sim.headlampOwned).toBe(true);
+    expect(sim.headlampEnabled).toBe(true);
+    expect(sim.cash).toBe(cashBeforeHeadlamp - HEADLAMP_COST);
+    expect(sim.activateShopItem("headlamp")).toBe(false);
 
     const dynBefore = sim.dynamite;
     const cashBeforeDyn = sim.cash;
@@ -266,32 +278,49 @@ describe("DigSimulation", () => {
     sim.update(1 / 60, makeInput());
     sim.update(1 / 60, makeInput());
 
-    // Emergency Winch Rescue when underground with 0 battery
+    // Surface Winch Rescue: brief B tap (< 1s) builds progress & cancels cleanly without charging cash
     sim.carveDebugShaft(0, 0, 10, 1.8);
     sim.playerX = 0;
     sim.playerY = -8;
     sim.playerZ = 0;
     sim.battery = 0;
     sim.cash = 100;
+    // Release guard first, then hold B for 0.4s -> progress ~40%, no rescue yet
+    sim.update(1 / 60, makeInput());
+    sim.update(0.4, makeInput({ held: { cancel: true } }));
+    expect(sim.getWinchHoldProgress()).toBeCloseTo(0.4, 1);
+    expect(sim.cash).toBe(100);
+    expect(sim.getPlayerDepth()).toBeGreaterThan(5);
+    // Releasing B resets hold progress cleanly
+    sim.update(1 / 60, makeInput());
+    expect(sim.getWinchHoldProgress()).toBe(0);
+
+    // Headlamp toggle (Y / Q) stays locked until purchased, then toggles normally once owned
+    expect(sim.headlampOwned).toBe(false);
+    expect(sim.headlampEnabled).toBe(false);
     sim.update(1 / 60, makeInput({ justPressed: { actionTertiary: true } }));
+    expect(sim.headlampEnabled).toBe(false);
+    sim.headlampOwned = true;
+    sim.update(1 / 60, makeInput({ justPressed: { actionTertiary: true } }));
+    expect(sim.headlampEnabled).toBe(true);
+    sim.update(1 / 60, makeInput({ justPressed: { actionTertiary: true } }));
+    expect(sim.headlampEnabled).toBe(false);
+
+    // Holding B for a full 1.0s activates Surface Winch Rescue & locks until release
+    sim.update(0.5, makeInput({ held: { cancel: true } }));
+    sim.update(0.55, makeInput({ held: { cancel: true } }));
     expect(sim.getPlayerDepth()).toBeLessThan(0.5);
     expect(sim.cash).toBe(85);
     expect(sim.battery).toBeGreaterThan(0);
-
-    // Headlamp toggle when battery > 0
-    const wasLampOn = sim.headlampEnabled;
-    sim.update(1 / 60, makeInput({ justPressed: { actionTertiary: true } }));
-    expect(sim.headlampEnabled).toBe(!wasLampOn);
+    expect(sim.getWinchHoldProgress()).toBe(0);
+    // Continuing to hold B does not immediately start another rescue
+    sim.update(0.5, makeInput({ held: { cancel: true } }));
+    expect(sim.getWinchHoldProgress()).toBe(0);
 
     // Pause menu -> Save Game -> Return to Main Menu -> Load Saved Game
     sim.update(1 / 60, makeInput({ justPressed: { pause: true } }));
     expect(sim.mode).toBe("paused");
-    expect(sim.getPauseOptions().map((o) => o.label)).toEqual([
-      "Resume",
-      "Save Game",
-      "Surface Winch Rescue",
-      "Main Menu",
-    ]);
+    expect(sim.getPauseOptions().map((o) => o.label)).toEqual(["Resume", "Save Game", "Main Menu"]);
     sim.activatePauseOption("save");
     expect(sim.saveJustConfirmed).toBe(true);
     expect(sim.hasSavedGame()).toBe(true);

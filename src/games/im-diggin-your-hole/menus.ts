@@ -3,6 +3,7 @@ import {
   BATTERY_TIERS,
   DYNAMITE_COST,
   DYNAMITE_MAX,
+  HEADLAMP_COST,
   JETPACK_TIERS,
   LAMP_COST,
   LAMP_MAX,
@@ -15,7 +16,7 @@ import {
 import type { SaveSummary } from "./saveData.ts";
 
 export type ShopItemId =
-  "sell" | "shovel" | "battery" | "backpack" | "jetpack" | "dynamite" | "lamp";
+  "sell" | "shovel" | "battery" | "backpack" | "jetpack" | "headlamp" | "dynamite" | "lamp";
 
 export interface ShopItemView {
   readonly id: ShopItemId;
@@ -33,7 +34,7 @@ export interface MainMenuOptionView {
 }
 
 export interface PauseOptionView {
-  readonly id: "resume" | "save" | "rescue" | "menu";
+  readonly id: "resume" | "save" | "menu";
   readonly label: string;
 }
 
@@ -54,6 +55,7 @@ export interface ShopViewInput {
   readonly currentBattery: BatteryTier;
   readonly currentBackpack: BackpackTier;
   readonly currentJetpack: JetpackTier;
+  readonly headlampOwned: boolean;
   readonly dynamite: number;
   readonly lamps: number;
 }
@@ -133,6 +135,16 @@ export function buildShopItems(view: ShopViewInput): readonly ShopItemView[] {
       maxed: !nextJetpack,
     },
     {
+      id: "headlamp",
+      title: view.headlampOwned ? "LED Headlamp" : "Buy: LED Headlamp",
+      subtitle: view.headlampOwned
+        ? "Hands-free tunnel beam unlocked"
+        : "Hands-free beam for dark shafts",
+      priceLabel: view.headlampOwned ? "OWNED" : `$${String(HEADLAMP_COST)}`,
+      canAfford: !view.headlampOwned && view.cash >= HEADLAMP_COST,
+      maxed: view.headlampOwned,
+    },
+    {
       id: "dynamite",
       title: `Buy Dynamite (${String(view.dynamite)}/${String(DYNAMITE_MAX)})`,
       subtitle: "Blasts through any hardness",
@@ -155,7 +167,6 @@ export function buildPauseOptions(): readonly PauseOptionView[] {
   return [
     { id: "resume", label: "Resume" },
     { id: "save", label: "Save Game" },
-    { id: "rescue", label: "Surface Winch Rescue" },
     { id: "menu", label: "Main Menu" },
   ];
 }
