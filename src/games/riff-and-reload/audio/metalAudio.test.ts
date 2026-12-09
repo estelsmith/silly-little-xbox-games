@@ -11,6 +11,8 @@ interface MockAudioEnv {
   getStartedSources: () => number;
   getDisconnectCount: () => number;
   closeSpy: ReturnType<typeof vi.fn>;
+  createGainSpy: ReturnType<typeof vi.fn>;
+  createBufferSourceSpy: ReturnType<typeof vi.fn>;
   sampleBuffers: Map<MetalSampleId, AudioBuffer>;
 }
 
@@ -29,6 +31,7 @@ function createMockWebAudio(): MockAudioEnv {
   });
 
   const makeParam = () => ({
+    value: 1,
     setValueAtTime: vi.fn(),
     setTargetAtTime: vi.fn(),
     linearRampToValueAtTime: vi.fn(),
@@ -48,6 +51,24 @@ function createMockWebAudio(): MockAudioEnv {
     ALL_METAL_SAMPLE_IDS.map((id) => [id, dummyBuffer]),
   );
 
+  const createGainSpy = vi.fn(() => ({ ...makeNode(), gain: makeParam() }));
+  const createBufferSourceSpy = vi.fn(() => {
+    const src = {
+      ...makeNode(),
+      buffer: null,
+      playbackRate: makeParam(),
+      onended: null as (() => void) | null,
+      start: vi.fn(() => {
+        startedSources += 1;
+      }),
+      stop: vi.fn(),
+    };
+    endedHandlers.push(() => {
+      src.onended?.();
+    });
+    return src;
+  });
+
   const context = {
     state: "running",
     sampleRate: 44100,
@@ -58,7 +79,7 @@ function createMockWebAudio(): MockAudioEnv {
     resume: vi.fn(() => Promise.resolve()),
     close: closeSpy,
     decodeAudioData: vi.fn(() => Promise.resolve(dummyBuffer)),
-    createGain: vi.fn(() => ({ ...makeNode(), gain: makeParam() })),
+    createGain: createGainSpy,
     createDynamicsCompressor: vi.fn(() => ({
       ...makeNode(),
       threshold: makeParam(),
@@ -93,22 +114,7 @@ function createMockWebAudio(): MockAudioEnv {
       });
       return osc;
     }),
-    createBufferSource: vi.fn(() => {
-      const src = {
-        ...makeNode(),
-        buffer: null,
-        playbackRate: makeParam(),
-        onended: null as (() => void) | null,
-        start: vi.fn(() => {
-          startedSources += 1;
-        }),
-        stop: vi.fn(),
-      };
-      endedHandlers.push(() => {
-        src.onended?.();
-      });
-      return src;
-    }),
+    createBufferSource: createBufferSourceSpy,
   } as unknown as AudioContext;
 
   return {
@@ -124,6 +130,8 @@ function createMockWebAudio(): MockAudioEnv {
     getStartedSources: () => startedSources,
     getDisconnectCount: () => disconnectCount,
     closeSpy,
+    createGainSpy,
+    createBufferSourceSpy,
     sampleBuffers,
   };
 }
@@ -359,39 +367,62 @@ describe("MetalAudioEngine (CC0 Sample-Backed)", () => {
     expect(env.closeSpy).not.toHaveBeenCalled();
   });
 
-  it("drives ticks via Web Worker when available and falls back cleanly to setInterval", () => {
+  it("drives ticks via Web Worker when available, terminates on stop, and falls back cleanly on error or CSP block", () => {
     const originalWorker = globalThis.Worker;
     const postMessageSpy = vi.fn();
     const terminateSpy = vi.fn();
     let onMessageHandler: (() => void) | null = null;
+    let onErrorHandler: (() => void) | null = null;
+    let constructedCount = 0;
 
     class MockWorker {
+      constructor() {
+        constructedCount += 1;
+      }
       set onmessage(cb: (() => void) | null) {
         onMessageHandler = cb;
       }
       get onmessage(): (() => void) | null {
         return onMessageHandler;
       }
+      set onerror(cb: (() => void) | null) {
+        onErrorHandler = cb;
+      }
+      get onerror(): (() => void) | null {
+        return onErrorHandler;
+      }
       postMessage = postMessageSpy;
       terminate = terminateSpy;
     }
 
     Object.defineProperty(globalThis, "Worker", { configurable: true, value: MockWorker });
+    vi.useFakeTimers();
     try {
       const scheduler = new WorkerLookaheadScheduler(25);
       const tickSpy = vi.fn();
       scheduler.start(tickSpy);
+      expect(constructedCount).toBe(1);
       expect(postMessageSpy).toHaveBeenCalledWith({ type: "start", intervalMs: 25 });
 
       (onMessageHandler as (() => void) | null)?.();
       expect(tickSpy).toHaveBeenCalledOnce();
 
+      // stop() posts stop AND terminates the worker so no idle thread lingers
       scheduler.stop();
       expect(postMessageSpy).toHaveBeenCalledWith({ type: "stop" });
+      expect(terminateSpy).toHaveBeenCalledTimes(1);
+
+      // Restarting recreates a fresh worker; worker.onerror falls back to setInterval
+      scheduler.start(tickSpy);
+      expect(constructedCount).toBe(2);
+      (onErrorHandler as (() => void) | null)?.();
+      expect(terminateSpy).toHaveBeenCalledTimes(2);
+      vi.advanceTimersByTime(60);
+      expect(tickSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
 
       scheduler.dispose();
-      expect(terminateSpy).toHaveBeenCalledOnce();
     } finally {
+      vi.useRealTimers();
       Object.defineProperty(globalThis, "Worker", { configurable: true, value: originalWorker });
     }
 
@@ -450,5 +481,118 @@ describe("MetalAudioEngine (CC0 Sample-Backed)", () => {
     metal.playEnemyDeath();
     metal.playShieldBlock();
     expect(env.getStartedSources() - afterCooldown).toBe(4);
+  });
+
+  it("wraps getBeatPhase positively during lookahead when currentTime < beatAnchorTime", () => {
+    const env = createMockWebAudio();
+    const metal = new MetalAudioEngine(() => env.context, env.sampleBuffers);
+    metal.start();
+
+    // Tick the scheduler at 25ms cadence until ~0.10s before beat 1 (BEAT_DURATION_SEC ~ 0.405s)
+    // so lookahead schedules step 4 (setting beatAnchorTime = BEAT_DURATION_SEC > currentTime).
+    metal.schedulePendingSteps();
+    while (env.context.currentTime < BEAT_DURATION_SEC - 0.1) {
+      env.advanceTime(0.025);
+      metal.schedulePendingSteps();
+    }
+
+    const phaseBeforeBeat = metal.getBeatPhase();
+    expect(phaseBeforeBeat).toBeGreaterThan(0.65);
+    expect(phaseBeforeBeat).toBeLessThan(0.85);
+    expect(metal.isOnBeat(0.15)).toBe(false);
+
+    // Advancing closer to the upcoming beat (~0.025s before downbeat) enters the beat window
+    env.advanceTime(0.075);
+    const phaseNearBeat = metal.getBeatPhase();
+    expect(phaseNearBeat).toBeGreaterThan(0.88);
+    expect(metal.isOnBeat(0.15)).toBe(true);
+
+    metal.dispose();
+  });
+
+  it("smoothly fades musicDuckBus to 0 on stop() and restores to 1 on start(), and drops lead guitar in guitarDropBars", () => {
+    const env = createMockWebAudio();
+    const uniqueLeadBuf = {
+      length: 4410,
+      sampleRate: 44100,
+      duration: 0.1,
+      numberOfChannels: 2,
+      getChannelData: () => new Float32Array(4410),
+    } as unknown as AudioBuffer;
+    const buffers = new Map<MetalSampleId, AudioBuffer>(env.sampleBuffers);
+    buffers.set("gtr_lead_e4", uniqueLeadBuf);
+    buffers.set("gtr_lead_d5", uniqueLeadBuf);
+    const metal = new MetalAudioEngine(() => env.context, buffers);
+
+    metal.start();
+    // createGain calls in ensureContext(): [0]=sfx, [1]=musicMaster, [2]=musicDuck
+    const musicDuckNode = env.createGainSpy.mock.results[2]?.value as {
+      gain: {
+        cancelScheduledValues: ReturnType<typeof vi.fn>;
+        setValueAtTime: ReturnType<typeof vi.fn>;
+        linearRampToValueAtTime: ReturnType<typeof vi.fn>;
+      };
+    };
+    expect(musicDuckNode).toBeDefined();
+
+    musicDuckNode.gain.linearRampToValueAtTime.mockClear();
+    musicDuckNode.gain.setValueAtTime.mockClear();
+    metal.stop();
+    expect(musicDuckNode.gain.cancelScheduledValues).toHaveBeenCalled();
+    expect(musicDuckNode.gain.linearRampToValueAtTime).toHaveBeenCalledWith(
+      0,
+      env.context.currentTime + 0.02,
+    );
+
+    musicDuckNode.gain.setValueAtTime.mockClear();
+    metal.start();
+    expect(musicDuckNode.gain.setValueAtTime).toHaveBeenCalledWith(1, env.context.currentTime);
+
+    // Advance to tribal-interlude (which has guitarDropBars: [0, 1]) with overdrive enabled
+    metal.setOverdrive(true);
+    metal.setIntensity(1);
+    while (metal.currentSectionId !== "tribal-interlude") {
+      env.advanceTime(STEP_DURATION_SEC);
+      metal.schedulePendingSteps();
+    }
+    // Verify no lead guitar samples are triggered during bar 0 (steps 0..15) of tribal-interlude
+    const startIdx = env.createBufferSourceSpy.mock.results.length;
+    for (let i = 0; i < 16; i += 1) {
+      env.advanceTime(STEP_DURATION_SEC);
+      metal.schedulePendingSteps();
+    }
+    const bar0Sources = env.createBufferSourceSpy.mock.results
+      .slice(startIdx)
+      .map((r) => (r.value as { buffer: AudioBuffer | null }).buffer);
+    expect(bar0Sources.includes(uniqueLeadBuf)).toBe(false);
+
+    metal.dispose();
+  });
+
+  it("retries partial MetalSampleBank decode failures on subsequent load() calls", async () => {
+    const env = createMockWebAudio();
+    const originalFetch = globalThis.fetch;
+    let failFirstWave = true;
+    globalThis.fetch = vi.fn(() => {
+      if (failFirstWave) {
+        return Promise.resolve({ ok: false } as Response);
+      }
+      return Promise.resolve({
+        ok: true,
+        arrayBuffer: () => Promise.resolve(new ArrayBuffer(16)),
+      } as Response);
+    });
+    try {
+      const bank = new MetalSampleBank();
+      await bank.load(env.context);
+      expect(bank.loadedCount).toBe(0);
+
+      // Because loadingPromise cleared on partial failure, a retry succeeds
+      failFirstWave = false;
+      await bank.load(env.context);
+      expect(bank.loadedCount).toBe(ALL_METAL_SAMPLE_IDS.length);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });

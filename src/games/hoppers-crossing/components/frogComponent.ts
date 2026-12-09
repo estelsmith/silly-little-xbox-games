@@ -18,6 +18,7 @@ export class FrogComponent extends Component {
   hopTargetRow = ROW_START;
   hopTargetPlatform: Actor | null = null;
   hopTargetSlotOffsetX = 0;
+  justLanded = false;
   justLandedOnPlatform = false;
 
   bufferedDirection: FacingDirection | null = null;
@@ -39,6 +40,7 @@ export class FrogComponent extends Component {
     this.hopTargetRow = ROW_START;
     this.hopTargetPlatform = null;
     this.hopTargetSlotOffsetX = 0;
+    this.justLanded = false;
     this.justLandedOnPlatform = false;
     this.bufferedDirection = null;
     this.lastCarrierVx = 0;

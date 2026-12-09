@@ -35,12 +35,15 @@ Build a modular collection of small, fun browser games that run on **Xbox via th
   - `babylonHost.ts`: Tree-shakeable Babylon.js 3D lifecycle host (`mountBabylonGame`, `computeFittedViewport`) providing fitted 16:9 HiDPI canvas sizing, `SharedInput` polling per render frame, clamped delta time, `resize` handling, injectable `NullEngine` for headless Vitest testing, and strict scene/engine/`WEBGL_lose_context` disposal. Only imported by 3D games so `@babylonjs/core` stays code-split out of the launcher bundle.
   - `hostBridge.ts`: Xbox UWP WebView2 (`chrome.webview`) bridge for native `Windows.Gaming.Input` gamepad state, rumble forwarding, `host-ready` handshake, and `HostBuildInfo`.
   - `types.ts`: Shared `GameModule` discriminated union (`ExcaliburGameModule | CustomGameModule`), `GameRuntimeHandle`, `GameContext`, and `CustomGameContext` (`pollInput`) contracts.
-  - `ui.ts`: Shared 10-foot UI & HiDPI helpers (`createCrispCanvas`, `computeRenderPixelRatio`, `traceRoundedRect`, `bindPointerClick`, `createUiFont`, `createUiLabel`, `createUiButton` with centered labels and matched `pointerdown` → `pointerup`).
+  - `ui.ts`: Shared 10-foot UI & HiDPI helpers (`createCrispCanvas`, `computeRenderPixelRatio`, `traceRoundedRect`, `bindPointerClick` with primary-button filtering and `dispose()`, `getCachedUiFont`/`clearCachedUiFonts`, `createUiLabel`, `createUiButton` with centered labels and matched `pointerdown` → `pointerup`).
+  - `pauseGuide.ts`: Shared data-driven `516×388` `@2x` Pause guide card renderers (`createPauseControlsCardCanvas`, `createPauseTipsCardCanvas`) for 2D games.
+  - `poolable.ts` & `vecPool.ts`: Shared Excalibur entity pooling guards & motion freeze helpers (`PoolableComponent`, `isLiveActor`, `isLiveLabel`, `releaseEntity`, `freezeActors`, `unfreezeActors`) and growable `VecPool` for deferred WebGL `onPostDraw` flush safety.
+  - `storage.ts`: Safe `localStorage` JSON persistence helpers (`StorageLike`, `getSafeStorage`, `readStorageJson`, `writeStorageJson`, `sanitizeMinInt`).
   - `spriteAssets.ts`: Shared `ManagedSpriteSheet` & `CompiledSpriteAsset` runtime loader (`ImageFiltering.Blended`, HiDPI logical scaling, deterministic animation frame selection) for assets compiled by `yarn assets:build`.
   - `xboxIcons.ts` & `assets/xbox-icons/`: Shared flat Xbox controller button SVG assets (`src/shared/assets/xbox-icons/*.svg`) plus unified DOM (`createXboxGlyphElement`, `appendInlineHintElements`) and Canvas 2D (`drawXboxGlyph`, `drawInlineHintLine`) renderers for consistent flat icons across all 2D, 3D, and launcher screens.
-  - `audio.ts`: Lightweight `UiSoundPlayer` with idempotent audio unlocking and shared `getAudioContext()` accessor.
+  - `audio.ts`: Lightweight `UiSoundPlayer` with idempotent audio unlocking and shared `getAudioContext()` accessor, plus composable Web Audio helpers (`acquireAudioContext`, `disconnectOnEnded`, `subscribeVisibilityChange`).
   - `buildInfo.ts`: Web and optional UWP host build hash/timestamp stamp formatting backed by Vite `define` globals.
-  - `debug.ts` & `debugPanel.ts`: `DebugRegistry`, `GameDebugHandle`, and PC-only `~` `DebugPanel` (active in dev, when `VITE_ENABLE_DEBUG=true`, or with `?debug=1`; gated off in production builds).
+  - `debug.ts` & `debugPanel.ts`: `DebugRegistry`, `GameDebugHandle`, and PC-only `~` `DebugPanel` (active in dev, when `VITE_ENABLE_DEBUG=true`, or with `?debug=1`; gated off by default in production builds unless `?debug=1` is passed).
 - **Game Modules (`src/games/<game-id>/`)**:
   - Each game lives in its own isolated directory with its own Excalibur `Scene`(s) or Babylon.js 3D setup, pure simulation logic, preview image, assets, and colocated unit tests (`*.test.ts`).
   - Games cannot import internals from other games, `src/launcher/`, or `src/games/registry.ts` (enforced by ESLint `no-restricted-imports`).
@@ -50,8 +53,8 @@ Build a modular collection of small, fun browser games that run on **Xbox via th
 
 ## Adding a New Game Checklist
 
-1. Create `src/games/<game-id>/` with `index.ts` (exporting `create<Game>Scene(context)` for 2D Excalibur games, or `mount<Game>(container, context)` via `mountBabylonGame` for 3D Babylon.js games), `preview.svg` (or image asset), scene/simulation modules, and colocated `*.test.ts` unit tests.
-2. Register the `GameModule` entry in `src/games/registry.ts` with metadata, `previewImage`, and lazy dynamic `import()` (`createScene` for 2D or `runtime: "babylon"` + `mount` for 3D).
+1. Create `src/games/<game-id>/` with `index.ts` (exporting `create<Game>Scene(context)` for 2D Excalibur games, or `mount<Game>(container, context)` via `mountBabylonGame` for 3D Babylon.js games), `README.md`, `preview.svg` (or image asset), scene/simulation modules, and colocated `*.test.ts` unit tests.
+2. Register the `GameModule` entry in `src/games/registry.ts` with metadata, `previewImage`, and lazy dynamic `import()` (`createScene` for 2D or `runtime: "babylon"` + `mount` for 3D), and add the game to the root `README.md` Games list.
 3. Register a `GameDebugHandle` via `context.debug?.register(...)` on activation/mount and unregister it via `context.debug?.unregister("<game-id>")` on deactivation/dispose.
 4. For 2D games, use `src/shared/ui.ts` (`createUiButton`, `createUiLabel`, `bindPointerClick`, `createCrispCanvas`) for overlays, buttons, and procedural graphics. For 3D Babylon.js games, use tree-shakeable `@babylonjs/core/...` subpath imports, disable Babylon's default camera inputs so all input flows through `src/shared/input.ts`, and test scenes headlessly with `@babylonjs/core/Engines/nullEngine`.
 5. If the game adds a Web Worker, register its entry path in `knip.json` (workers matching `src/**/*.worker.ts` are automatically excluded from Vitest coverage).
@@ -66,7 +69,7 @@ Build a modular collection of small, fun browser games that run on **Xbox via th
 - **Modern Conventions**: Use ES modules, `const` by default, pure functions for game state/logic where practical, and clear separation between pure logic and Canvas/DOM rendering.
 - **ESLint**: Keep ESLint (`eslint.config.js` flat config with `strictTypeChecked`, module-boundary `no-restricted-imports`, and `no-restricted-properties` for input routing and E2E waits) clean with zero warnings or errors (`--max-warnings 0`).
 
-## Excalibur.js, Lifecycle & Gameplay Guardrails
+## Engine, Lifecycle & Gameplay Guardrails
 
 - **Label Centering & Buttons**: Excalibur `Label` defaults to `BaseAlign.Top`. Prefer `createUiButton()` / `createUiLabel()` from `src/shared/ui.ts`; when creating raw `Label`s inside buttons or overlays, always set `baseAlign: BaseAlign.Middle`, `textAlign: TextAlign.Center`, and `pos: vec(0, 0)`.
 - **2D Raster Assets & Sprite Sheets (Workspace Skill Required)**:
@@ -80,12 +83,16 @@ Build a modular collection of small, fun browser games that run on **Xbox via th
 - **Zero Per-Frame HUD Churn**: Hoist `Color` constants to module scope and cache previous HUD values so `.text`, `.width`, `.color`, and visibility are only mutated when underlying values actually change.
 - **Input Coexistence, Multi-Controller & Scene Transitions**:
   - Keep runtime input polling and unit-tested mapping functions unified in a single code path so gamepad/keyboard mappings cannot drift.
-  - When hosted inside the Xbox UWP WebView2 app, `hostBridge` native gamepads take exclusive precedence over `engine.input.gamepads` so Chromium XInput and WinRT `Windows.Gaming.Input` indices never cross-wire.
+  - When hosted inside the Xbox UWP WebView2 app, `hostBridge` native gamepads take exclusive precedence over the standard Web Gamepad API (`navigator.getGamepads()`) so Chromium XInput and WinRT `Windows.Gaming.Input` indices never cross-wire.
   - Preserve the last gamepad aim direction when the right stick returns to neutral; only switch back to mouse aiming when the pointer actually moves.
-  - Match `pointerdown` → `pointerup` on the same target (built into `createUiButton()` and `bindPointerClick()`) to prevent cross-scene click bleed, and guard gameplay actions for one frame after unpausing or restarting so confirm/cancel keys never trigger stray actions.
+  - Match `pointerdown` → `pointerup` on the same target (built into `createUiButton()` and `bindPointerClick()`) to prevent cross-scene click bleed, ignore non-primary mouse buttons for UI clicks, and guard gameplay actions for one frame after unpausing or restarting so confirm/cancel keys never trigger stray actions.
+- **3D Babylon.js Guardrails**:
+  - Size Babylon canvases to native viewport resolution (`dpr` clamped by `maxPixelRatio`, handled by `mountBabylonGame()`); never multiply already-fitted CSS dimensions by Excalibur's `computeRenderPixelRatio()` `fitScale`.
+  - Respect Babylon `StandardMaterial.maxSimultaneousLights` (defaults to `4`; enabled lights with `intensity = 0` still consume slots and fragment-shader work—set `maxSimultaneousLights` explicitly and toggle `.setEnabled(false)` for unused lights).
+  - For first-person pointer-lock games, suppress mouse-click gameplay actions on the click that acquires pointer lock, handle `document` `pointerlockchange` (cleaned up on dispose) so `Esc` unlock pauses cleanly, and use `input.setMouseRightAsTriggerLeft(false)` (restored on dispose) if right-mouse drag drives camera look.
 - **Resource & Lifecycle Cleanup**:
-  - In `onDeactivate()` / `dispose()`, unsubscribe Excalibur `Subscription`s (`sub.close()`), remove `window`/`document` listeners, stop audio loops/timers/workers, unregister debug handles, clear or park scene actors and camera strategies, reset system state, and restore `canvas.style.cursor`.
-  - Reuse the shared unlocked `AudioContext` from `context.getAudioContext?.()` when available—never `.close()` a shared `AudioContext` (only close a fallback context owned by the game). Disconnect transient Web Audio nodes in `onended`, pause looping audio on `visibilitychange`, keep audio unlocking idempotent, and attach `.catch(() => {})` to `AudioContext.resume()` and `close()`.
+  - In `onDeactivate()` / `dispose()`, unsubscribe Excalibur `Subscription`s (`sub.close()` / `handle.dispose()`), remove `window`/`document` listeners, stop audio loops/timers and terminate idle Web Workers, unregister debug handles, call `this.clear(false)` (synchronous removal) when clearing a scene—or detach cached procedural graphics (`actor.graphics.remove("default")`) before clearing module canvas caches on retained/pooled actors—clear camera strategies, reset system state, and restore `canvas.style.cursor`.
+  - Reuse the shared unlocked `AudioContext` from `context.getAudioContext?.()` when available—never `.close()` a shared `AudioContext` (only close a fallback context owned by the game). Disconnect transient Web Audio nodes via `disconnectOnEnded()`, pause looping audio via `subscribeVisibilityChange()`, anchor `linearRampToValueAtTime()` calls with `cancelScheduledValues(now)` + `setValueAtTime(param.value, now)`, avoid scheduling repeating timer ticks while `ctx.state !== "running"`, keep audio unlocking idempotent, and attach `.catch(() => {})` to `AudioContext.resume()` and `close()`.
 - **ECS Simulation Safety**:
   - Guard against double-processing killed or inactive pooled entities (`entity.isKilled` and `!poolable.active`) and check boolean/numeric return values from damage, heal, and inventory mutations before awarding score, spawning drops, or consuming pickups.
   - Clamp moving entities within arena bounds and cap transient visual entities (e.g., particles, debris, VFX).

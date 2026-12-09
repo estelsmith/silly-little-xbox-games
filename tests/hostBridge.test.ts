@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   getWebView2Host,
   isXboxHostApp,
+  normalizeRumbleOptions,
   parseHostInfoMessage,
   parseNativeGamepadMessage,
   postHostReady,
@@ -110,11 +111,26 @@ describe("postHostReady & postHostRumble", () => {
     });
   });
 
-  it("ignores zero-duration or zero-magnitude rumble and swallows bridge exceptions", () => {
+  it("ignores zero-duration, zero-magnitude, or non-finite rumble and swallows bridge exceptions", () => {
     const { host, postMessage } = makeHost();
     postHostRumble(host, { durationMs: 0, weakMagnitude: 0.5, strongMagnitude: 0.5 });
     postHostRumble(host, { durationMs: 120, weakMagnitude: 0, strongMagnitude: 0 });
+    postHostRumble(host, { durationMs: Number.NaN, weakMagnitude: 0.5, strongMagnitude: 0.5 });
+    postHostRumble(host, { durationMs: Number.POSITIVE_INFINITY, weakMagnitude: 0.5 });
+    postHostRumble(host, { durationMs: 120, weakMagnitude: Number.NaN });
+    postHostRumble(host, { durationMs: 120, strongMagnitude: Number.NEGATIVE_INFINITY });
+    postHostRumble(host, { durationMs: 120, weakMagnitude: 0.5, gamepadIndex: -1 });
+    postHostRumble(host, { durationMs: 120, weakMagnitude: 0.5, gamepadIndex: Number.NaN });
     expect(postMessage).not.toHaveBeenCalled();
+
+    expect(normalizeRumbleOptions({ durationMs: Number.NaN })).toBeNull();
+    expect(
+      normalizeRumbleOptions({ durationMs: 150, weakMagnitude: 0.4, strongMagnitude: 0.6 }),
+    ).toEqual({
+      durationMs: 150,
+      weakMagnitude: 0.4,
+      strongMagnitude: 0.6,
+    });
 
     const throwingHost: WebView2Host = {
       postMessage: vi.fn(() => {

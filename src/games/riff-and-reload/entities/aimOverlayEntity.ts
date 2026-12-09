@@ -7,6 +7,7 @@ import {
   type ExcaliburGraphicsContext,
   type Vector,
 } from "excalibur";
+import { VecPool } from "../../../shared/vecPool.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
 import { PlayerComponent } from "../components/playerComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
@@ -147,32 +148,10 @@ export function createAimOverlayEntity(player: Actor, state: MatchState): Actor 
   const ringPalette = isP2 ? P2_RECOIL_RING_COLORS : RECOIL_RING_COLORS;
 
   // Excalibur's WebGL context queues drawLine/drawCircle Vector arguments by reference
-  // until end-of-frame flush(), so every queued draw call must own a distinct Vector.
-  const sightPoints: readonly Vector[] = Array.from({ length: SIGHT_LINE_SEGMENTS + 1 }, () =>
-    vec(0, 0),
-  );
-  const reticlePoints: readonly Vector[] = Array.from({ length: RETICLE_RING_SEGMENTS }, () =>
-    vec(0, 0),
-  );
-  const tickLeft0 = vec(0, 0);
-  const tickLeft1 = vec(0, 0);
-  const tickRight0 = vec(0, 0);
-  const tickRight1 = vec(0, 0);
-  const tickTop0 = vec(0, 0);
-  const tickTop1 = vec(0, 0);
-  const tickBottom0 = vec(0, 0);
-  const tickBottom1 = vec(0, 0);
-  const pipPos = vec(0, 0);
-  const barBg0 = vec(0, 0);
-  const barBg1 = vec(0, 0);
-  const barSweet0 = vec(0, 0);
-  const barSweet1 = vec(0, 0);
-  const barNeedle0 = vec(0, 0);
-  const barNeedle1 = vec(0, 0);
-  const dashBg0 = vec(0, 0);
-  const dashBg1 = vec(0, 0);
-  const dashFill0 = vec(0, 0);
-  const dashFill1 = vec(0, 0);
+  // until end-of-frame flush(), so every queued draw call pulls a distinct Vector from VecPool.
+  const points = new VecPool(64);
+  const sightPoints: Vector[] = [];
+  const reticlePoints: Vector[] = [];
 
   overlay.graphics.onPostDraw = (ctx: ExcaliburGraphicsContext): void => {
     if (
@@ -191,6 +170,7 @@ export function createAimOverlayEntity(player: Actor, state: MatchState): Actor 
       return;
     }
 
+    points.reset();
     const weapon = player.get(WeaponComponent);
     const tx = weapon.aimTargetX;
     const ty = weapon.aimTargetY;
@@ -214,12 +194,10 @@ export function createAimOverlayEntity(player: Actor, state: MatchState): Actor 
       const spanX = tx - startX;
       const spanY = ty - startY;
 
+      sightPoints.length = 0;
       for (let i = 0; i <= SIGHT_LINE_SEGMENTS; i += 1) {
-        const pt = sightPoints[i];
-        if (pt) {
-          const t = i / SIGHT_LINE_SEGMENTS;
-          pt.setTo(startX + spanX * t, startY + spanY * t);
-        }
+        const t = i / SIGHT_LINE_SEGMENTS;
+        sightPoints.push(points.next(startX + spanX * t, startY + spanY * t));
       }
 
       for (let i = 0; i < SIGHT_LINE_SEGMENTS; i += 1) {
@@ -258,13 +236,11 @@ export function createAimOverlayEntity(player: Actor, state: MatchState): Actor 
 
     // Subtle expanding outer ring
     const ringWidth = beatPulse > 0.55 ? 1.8 : 1.25;
+    reticlePoints.length = 0;
     for (let i = 0; i < RETICLE_RING_SEGMENTS; i += 1) {
-      const pt = reticlePoints[i];
-      if (pt) {
-        const c = RETICLE_COS[i] ?? 1;
-        const s = RETICLE_SIN[i] ?? 0;
-        pt.setTo(tx + c * ringRadius, ty + s * ringRadius);
-      }
+      const c = RETICLE_COS[i] ?? 1;
+      const s = RETICLE_SIN[i] ?? 0;
+      reticlePoints.push(points.next(tx + c * ringRadius, ty + s * ringRadius));
     }
     for (let i = 0; i < RETICLE_RING_SEGMENTS; i += 1) {
       const p0 = reticlePoints[i];
@@ -275,25 +251,33 @@ export function createAimOverlayEntity(player: Actor, state: MatchState): Actor 
     }
 
     // 4 crosshair ticks
-    tickLeft0.setTo(tx - innerGap - tickLength, ty);
-    tickLeft1.setTo(tx - innerGap, ty);
-    ctx.drawLine(tickLeft0, tickLeft1, tickColor, 2);
-
-    tickRight0.setTo(tx + innerGap, ty);
-    tickRight1.setTo(tx + innerGap + tickLength, ty);
-    ctx.drawLine(tickRight0, tickRight1, tickColor, 2);
-
-    tickTop0.setTo(tx, ty - innerGap - tickLength);
-    tickTop1.setTo(tx, ty - innerGap);
-    ctx.drawLine(tickTop0, tickTop1, tickColor, 2);
-
-    tickBottom0.setTo(tx, ty + innerGap);
-    tickBottom1.setTo(tx, ty + innerGap + tickLength);
-    ctx.drawLine(tickBottom0, tickBottom1, tickColor, 2);
+    ctx.drawLine(
+      points.next(tx - innerGap - tickLength, ty),
+      points.next(tx - innerGap, ty),
+      tickColor,
+      2,
+    );
+    ctx.drawLine(
+      points.next(tx + innerGap, ty),
+      points.next(tx + innerGap + tickLength, ty),
+      tickColor,
+      2,
+    );
+    ctx.drawLine(
+      points.next(tx, ty - innerGap - tickLength),
+      points.next(tx, ty - innerGap),
+      tickColor,
+      2,
+    );
+    ctx.drawLine(
+      points.next(tx, ty + innerGap),
+      points.next(tx, ty + innerGap + tickLength),
+      tickColor,
+      2,
+    );
 
     // Center pip
-    pipPos.setTo(tx, ty);
-    ctx.drawCircle(pipPos, 1.8, tickColor);
+    ctx.drawCircle(points.next(tx, ty), 1.8, tickColor);
 
     // 3. Active "Power-Chord" Reload Bar directly below player when reloading
     if (weapon.isReloading) {
@@ -304,36 +288,33 @@ export function createAimOverlayEntity(player: Actor, state: MatchState): Actor 
       const sweetRight = barLeft + barW * weapon.reloadSweetEnd;
       const needleX = barLeft + barW * weapon.reloadProgress;
 
-      barBg0.setTo(barLeft, barY);
-      barBg1.setTo(barLeft + barW, barY);
-      ctx.drawLine(barBg0, barBg1, COLOR_RELOAD_BG, 7);
-
-      barSweet0.setTo(sweetLeft, barY);
-      barSweet1.setTo(sweetRight, barY);
       ctx.drawLine(
-        barSweet0,
-        barSweet1,
+        points.next(barLeft, barY),
+        points.next(barLeft + barW, barY),
+        COLOR_RELOAD_BG,
+        7,
+      );
+      ctx.drawLine(
+        points.next(sweetLeft, barY),
+        points.next(sweetRight, barY),
         weapon.reloadJammed ? COLOR_RELOAD_JAM : COLOR_RELOAD_SWEET,
         7,
       );
-
-      barNeedle0.setTo(needleX, barY - 6);
-      barNeedle1.setTo(needleX, barY + 6);
-      ctx.drawLine(barNeedle0, barNeedle1, COLOR_RELOAD_NEEDLE, 2.5);
+      ctx.drawLine(
+        points.next(needleX, barY - 6),
+        points.next(needleX, barY + 6),
+        COLOR_RELOAD_NEEDLE,
+        2.5,
+      );
     } else if (weapon.dashCooldownSec > 0) {
       // Compact dash recharge bar under player while on cooldown
       const barW = 36;
       const barY = player.pos.y + PLAYER_RADIUS + 12;
       const barLeft = player.pos.x - barW / 2;
-      dashBg0.setTo(barLeft, barY);
-      dashBg1.setTo(barLeft + barW, barY);
-      ctx.drawLine(dashBg0, dashBg1, COLOR_DASH_BG, 4);
-
-      dashFill0.setTo(barLeft, barY);
-      dashFill1.setTo(barLeft + barW * weapon.dashReadyRatio, barY);
+      ctx.drawLine(points.next(barLeft, barY), points.next(barLeft + barW, barY), COLOR_DASH_BG, 4);
       ctx.drawLine(
-        dashFill0,
-        dashFill1,
+        points.next(barLeft, barY),
+        points.next(barLeft + barW * weapon.dashReadyRatio, barY),
         weapon.dashReadyRatio >= 1 ? COLOR_DASH_READY : COLOR_DASH_CHARGING,
         4,
       );

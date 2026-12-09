@@ -1,32 +1,10 @@
-import { BaseAlign, CollisionType, Color, Label, TextAlign, vec } from "excalibur";
-import { createUiFont } from "../../../shared/ui.ts";
+import { CollisionType, Label, vec } from "excalibur";
+import { getCachedUiFont } from "../../../shared/ui.ts";
 import { VfxComponent } from "../components/vfxComponent.ts";
 import { FLOATING_TEXT_SPEED_Y } from "../config.ts";
 
 export const VFX_PARK_X = -10_000;
 export const VFX_PARK_Y = -10_000;
-
-const fontCache = new Map<string, ReturnType<typeof createUiFont>>();
-
-function getFloatingFont(size: number, colorHex: string): ReturnType<typeof createUiFont> {
-  const key = `${String(size)}:${colorHex}`;
-  let font = fontCache.get(key);
-  if (!font) {
-    font = createUiFont({
-      size,
-      bold: true,
-      color: Color.fromHex(colorHex),
-      textAlign: TextAlign.Center,
-      baseAlign: BaseAlign.Middle,
-    });
-    fontCache.set(key, font);
-  }
-  return font;
-}
-
-export function clearFloatingTextFontCache(): void {
-  fontCache.clear();
-}
 
 export function createFloatingTextEntity(
   x: number,
@@ -42,7 +20,7 @@ export function createFloatingTextEntity(
     pos: vec(x, y),
     z: 34,
     collisionType: CollisionType.PreventCollision,
-    font: getFloatingFont(size, colorHex),
+    font: getCachedUiFont(colorHex, size),
   });
   label.addComponent(new VfxComponent(lifetimeSec, { pooled: false, active: true }));
   return label;
@@ -55,7 +33,7 @@ export function createPooledFloatingTextEntity(): Label {
     pos: vec(VFX_PARK_X, VFX_PARK_Y),
     z: 34,
     collisionType: CollisionType.PreventCollision,
-    font: getFloatingFont(20, "#fde047"),
+    font: getCachedUiFont("#fde047", 20),
   });
   label.graphics.isVisible = false;
   label.addComponent(new VfxComponent(0.95, { pooled: true, active: false }));
@@ -74,7 +52,7 @@ export function configureFloatingTextEntity(
 ): void {
   label.pos.setTo(x, y);
   label.text = text;
-  label.font = getFloatingFont(size, colorHex);
+  label.font = getCachedUiFont(colorHex, size);
   label.graphics.opacity = 1;
   label.graphics.isVisible = true;
   label.get(VfxComponent).reconfigure(lifetimeSec, FLOATING_TEXT_SPEED_Y, spawnOrder);

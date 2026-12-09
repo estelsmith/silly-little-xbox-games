@@ -22,11 +22,13 @@ import {
   LOOK_SENSITIVITY_MOUSE,
   LOOK_SENSITIVITY_STICK,
   LOOT_CATALOG,
+  MAX_FLIGHT_HEIGHT,
   MAX_PITCH,
   MAX_PLACED_LAMPS,
   MIN_PITCH,
   PLAYER_EYE_HEIGHT,
   PLAYER_GRAVITY,
+  PLAYER_RADIUS,
   PLAYER_SPAWN_PITCH,
   PLAYER_SPAWN_X,
   PLAYER_SPAWN_Y,
@@ -39,6 +41,10 @@ import {
   UTILITY_PIPE_SPECS,
   VICTORY_VAULT_DEPTH,
   WINCH_HOLD_SECONDS,
+  YARD_MAX_X,
+  YARD_MAX_Z,
+  YARD_MIN_X,
+  YARD_MIN_Z,
   type BackpackTier,
   type BatteryTier,
   type JetpackTier,
@@ -72,7 +78,12 @@ import {
   type SaveStorage,
   type SaveSummary,
 } from "./saveData.ts";
-import { VoxelWorld, type TerrainRaycastHit, type Vec3 } from "./voxelWorld.ts";
+import {
+  VoxelWorld,
+  type MutableTerrainRaycastHit,
+  type TerrainRaycastHit,
+  type Vec3,
+} from "./voxelWorld.ts";
 
 export type GameMode = "menu" | "playing" | "shop" | "paused" | "victory";
 
@@ -158,6 +169,8 @@ function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
 
+const PIPE_HALF_LENGTH = 4.25;
+
 const VAULT_LOOT_DEF: LootDef = {
   id: "vault-811",
   name: "Ancient 811 Utility Vault",
@@ -192,6 +205,7 @@ export class DigSimulation {
   // Tool & headlamp animation state
   digCooldown = 0;
   swingAnim = 0;
+  suppressDigFrames = 0;
   headlampOwned = false;
   headlampEnabled = false;
   winchHoldSec = 0;
@@ -242,6 +256,15 @@ export class DigSimulation {
 
   private readonly events: SimEvent[] = [];
   private readonly storage: SaveStorage | null;
+  private readonly targetHitScratch: MutableTerrainRaycastHit = {
+    point: { x: 0, y: 0, z: 0 },
+    normal: { x: 0, y: 1, z: 0 },
+    distance: 0,
+    depth: 0,
+    stratum: getStratumAtDepth(0),
+    insideDigZone: false,
+    isBedrock: false,
+  };
   private actionGuardFrames = 0;
   private winchLockUntilRelease = false;
   private menuRepeatCooldown = 0;
@@ -290,6 +313,7 @@ export class DigSimulation {
 
     this.digCooldown = 0;
     this.swingAnim = 0;
+    this.suppressDigFrames = 0;
     this.headlampOwned = false;
     this.headlampEnabled = false;
     this.winchHoldSec = 0;
@@ -618,9 +642,9 @@ export class DigSimulation {
       return false;
     }
 
-    this.playerX = data.player.x;
-    this.playerY = data.player.y;
-    this.playerZ = data.player.z;
+    this.playerX = clamp(data.player.x, YARD_MIN_X + PLAYER_RADIUS, YARD_MAX_X - PLAYER_RADIUS);
+    this.playerY = clamp(data.player.y, -BEDROCK_DEPTH + 0.15, MAX_FLIGHT_HEIGHT);
+    this.playerZ = clamp(data.player.z, YARD_MIN_Z + PLAYER_RADIUS, YARD_MAX_Z - PLAYER_RADIUS);
     this.yaw = data.player.yaw;
     this.pitch = clamp(data.player.pitch, MIN_PITCH, MAX_PITCH);
     this.velX = 0;
@@ -655,8 +679,12 @@ export class DigSimulation {
     for (const def of LOOT_CATALOG) {
       lootById.set(def.id, def);
     }
+    const maxBackpackCap = this.getBackpackTier().capacity;
     this.backpack = [];
     for (const id of data.backpackIds) {
+      if (this.backpack.length >= maxBackpackCap) {
+        break;
+      }
       const def = lootById.get(id);
       if (def) {
         this.backpack.push(def);
@@ -686,13 +714,23 @@ export class DigSimulation {
       pos: { x: l.pos.x, y: l.pos.y, z: l.pos.z },
       normal: { x: l.normal.x, y: l.normal.y, z: l.normal.z },
     }));
-    this.nextEntityUid = this.placedLamps.length + 1;
+    let maxNumericId = 0;
+    for (const l of this.placedLamps) {
+      const match = /(\d+)$/.exec(l.id);
+      if (match?.[1]) {
+        const parsed = Number.parseInt(match[1], 10);
+        if (Number.isFinite(parsed) && parsed > maxNumericId) {
+          maxNumericId = parsed;
+        }
+      }
+    }
+    this.nextEntityUid = Math.max(this.placedLamps.length, maxNumericId) + 1;
 
-    this.stats.maxDepth = data.stats.maxDepth;
-    this.stats.totalCashEarned = data.stats.totalCashEarned;
-    this.stats.totalDirtDug = data.stats.totalDirtDug;
-    this.stats.treasuresCollected = data.stats.treasuresCollected;
-    this.stats.pipesNicked = data.stats.pipesNicked;
+    this.stats.maxDepth = Math.max(0, data.stats.maxDepth);
+    this.stats.totalCashEarned = Math.max(0, data.stats.totalCashEarned);
+    this.stats.totalDirtDug = Math.max(0, data.stats.totalDirtDug);
+    this.stats.treasuresCollected = Math.max(0, Math.floor(data.stats.treasuresCollected));
+    this.stats.pipesNicked = Math.max(0, Math.floor(data.stats.pipesNicked));
     this.stats.elapsedSec = Math.max(0.01, data.stats.elapsedSec);
 
     this.saveSummary = summarizeSaveData(data);
@@ -868,6 +906,14 @@ export class DigSimulation {
     this.events.push({ type: fromBack ? "uiBack" : "uiConfirm" });
   }
 
+  setPaused(paused: boolean): void {
+    if (paused && this.mode === "playing") {
+      this.openPause();
+    } else if (!paused && this.mode === "paused") {
+      this.closePause();
+    }
+  }
+
   setMenuSelectedIndex(index: number): void {
     if (this.menuSelectedIndex !== index) {
       this.menuSelectedIndex = index;
@@ -1023,6 +1069,10 @@ export class DigSimulation {
     if (this.actionGuardFrames > 0) {
       this.actionGuardFrames -= 1;
     }
+    const digSuppressed = this.suppressDigFrames > 0;
+    if (this.suppressDigFrames > 0) {
+      this.suppressDigFrames -= 1;
+    }
 
     // 1. Gamepad Right-Stick Camera Look
     if (Math.abs(input.aimX) > 0 || Math.abs(input.aimY) > 0) {
@@ -1097,7 +1147,7 @@ export class DigSimulation {
     }
 
     // 9. Digging (RT / Left Click)
-    if (!guarded && input.held.triggerRight && this.digCooldown <= 0) {
+    if (!guarded && !digSuppressed && input.held.triggerRight && this.digCooldown <= 0) {
       this.tryDig();
     }
 
@@ -1201,11 +1251,11 @@ export class DigSimulation {
       return 1;
     }
     if (this.menuRepeatCooldown <= 0) {
-      if (input.held.up && input.moveY < -0.5) {
+      if (input.held.dpadUp || (input.held.up && input.moveY < -0.5)) {
         this.menuRepeatCooldown = 0.16;
         return -1;
       }
-      if (input.held.down && input.moveY > 0.5) {
+      if (input.held.dpadDown || (input.held.down && input.moveY > 0.5)) {
         this.menuRepeatCooldown = 0.16;
         return 1;
       }
@@ -1223,6 +1273,8 @@ export class DigSimulation {
     this.digCooldown = shovel.cooldownSec;
     this.swingAnim = 1.0;
 
+    const hitPos: Vec3 = { x: target.point.x, y: target.point.y, z: target.point.z };
+
     if (!target.insideDigZone) {
       if (this.warnToastCooldown <= 0) {
         this.pushToast(
@@ -1232,7 +1284,7 @@ export class DigSimulation {
         );
         this.warnToastCooldown = 1.8;
       }
-      this.events.push({ type: "hardBlock", pos: target.point, requiredHardness: 1 });
+      this.events.push({ type: "hardBlock", pos: hitPos, requiredHardness: 1 });
       return;
     }
 
@@ -1241,7 +1293,7 @@ export class DigSimulation {
         this.pushToast("Solid bedrock! You've reached the absolute bottom.", "info", 2.4);
         this.warnToastCooldown = 1.8;
       }
-      this.events.push({ type: "hardBlock", pos: target.point, requiredHardness: 99 });
+      this.events.push({ type: "hardBlock", pos: hitPos, requiredHardness: 99 });
       return;
     }
 
@@ -1254,12 +1306,25 @@ export class DigSimulation {
     }
 
     const result = this.world.carveSphere(
-      target.point.x,
-      target.point.y,
-      target.point.z,
+      hitPos.x,
+      hitPos.y,
+      hitPos.z,
       shovel.digRadius,
       shovel.maxHardness,
     );
+
+    if (result.hitBedrock) {
+      if (this.warnToastCooldown <= 0) {
+        this.pushToast("Solid bedrock! You've reached the absolute bottom.", "info", 2.4);
+        this.warnToastCooldown = 1.8;
+      }
+      this.events.push({
+        type: "hardBlock",
+        pos: hitPos,
+        requiredHardness: 99,
+      });
+      return;
+    }
 
     if (result.blockedByHardness) {
       const neededTier = SHOVEL_TIERS.find((t) => t.maxHardness >= result.requiredHardness);
@@ -1270,7 +1335,7 @@ export class DigSimulation {
       }
       this.events.push({
         type: "hardBlock",
-        pos: target.point,
+        pos: hitPos,
         requiredHardness: result.requiredHardness,
       });
       return;
@@ -1282,16 +1347,11 @@ export class DigSimulation {
       this.stats.totalDirtDug += result.dugVolume;
       this.events.push({
         type: "dig",
-        pos: target.point,
+        pos: hitPos,
         color: result.stratum.color,
         hard: false,
       });
-      this.revealLootAndPipesNear(
-        target.point.x,
-        target.point.y,
-        target.point.z,
-        shovel.digRadius + 0.9,
-      );
+      this.revealLootAndPipesNear(hitPos.x, hitPos.y, hitPos.z, shovel.digRadius + 0.9);
       this.updateProximityAndTarget();
     }
   }
@@ -1359,7 +1419,7 @@ export class DigSimulation {
 
       if (this.world.sampleDensity(nextX, nextY, nextZ) > 0) {
         stick.vx *= 0.25;
-        stick.vy = Math.abs(stick.vy) * 0.2;
+        stick.vy = -stick.vy * 0.2;
         stick.vz *= 0.25;
       } else {
         stick.x = nextX;
@@ -1392,7 +1452,15 @@ export class DigSimulation {
     }
 
     for (const pipe of this.utilityPipes) {
-      const dist = Math.hypot(pipe.pos.x - cx, pipe.pos.y - cy, pipe.pos.z - cz);
+      const closestX =
+        pipe.spec.axis === "x"
+          ? clamp(cx, pipe.pos.x - PIPE_HALF_LENGTH, pipe.pos.x + PIPE_HALF_LENGTH)
+          : pipe.pos.x;
+      const closestZ =
+        pipe.spec.axis === "z"
+          ? clamp(cz, pipe.pos.z - PIPE_HALF_LENGTH, pipe.pos.z + PIPE_HALF_LENGTH)
+          : pipe.pos.z;
+      const dist = Math.hypot(closestX - cx, pipe.pos.y - cy, closestZ - cz);
       if (dist <= checkRadius + 0.9) {
         pipe.revealed = true;
         if (!pipe.triggered) {
@@ -1400,7 +1468,7 @@ export class DigSimulation {
           this.stats.pipesNicked += 1;
           this.events.push({
             type: "pipeHit",
-            pos: pipe.pos,
+            pos: { x: closestX, y: pipe.pos.y, z: closestZ },
             color: pipe.spec.color,
             label: pipe.spec.label,
           });
@@ -1481,9 +1549,18 @@ export class DigSimulation {
     );
     this.onChargerPad = this.getPlayerDepth() < 0.6 && chargerDist <= CHARGER_PAD_RADIUS;
 
-    const eye = this.getEyePosition();
-    const dir = this.getLookDirection();
-    this.currentTarget = this.world.raycastTerrain(eye, dir, this.getShovelTier().digReach);
+    const cosPitch = Math.cos(this.pitch);
+    const hit = this.world.raycastTerrainInto(
+      this.playerX,
+      this.playerY + PLAYER_EYE_HEIGHT,
+      this.playerZ,
+      Math.sin(this.yaw) * cosPitch,
+      Math.sin(this.pitch),
+      Math.cos(this.yaw) * cosPitch,
+      this.getShovelTier().digReach,
+      this.targetHitScratch,
+    );
+    this.currentTarget = hit ? this.targetHitScratch : null;
 
     // Metal detector distance to nearest uncollected loot within 6.5m
     let closest = Infinity;

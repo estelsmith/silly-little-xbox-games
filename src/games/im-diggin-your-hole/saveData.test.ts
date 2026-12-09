@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { MAX_PLACED_LAMPS } from "./config.ts";
+import { createEmptyActionMap, type InputSnapshot } from "../../shared/input.ts";
+import {
+  BEDROCK_DEPTH,
+  MAX_FLIGHT_HEIGHT,
+  MAX_PLACED_LAMPS,
+  PLAYER_RADIUS,
+  YARD_MAX_X,
+  YARD_MAX_Z,
+  YARD_MIN_X,
+  YARD_MIN_Z,
+} from "./config.ts";
 import {
   clearDigSaveData,
   decodeRleBytes,
@@ -200,5 +210,83 @@ describe("SaveData RLE & Persistence", () => {
     expect(
       parseDigSaveData(JSON.stringify({ ...base, stats: { ...base.stats, maxDepth: "deep" } })),
     ).toBeNull();
+  });
+
+  it("prevents duplicate placed lamp IDs after save/load and clamps out-of-range restored data", () => {
+    const sim = new DigSimulation(8112026, null, false);
+    const base = sim.exportSaveData();
+
+    // Craft a save with high-numbered lamp IDs, out-of-bounds pose, negative stats, and overstuffed backpack
+    const crafted = {
+      ...base,
+      player: {
+        x: YARD_MIN_X - 50,
+        y: MAX_FLIGHT_HEIGHT + 99,
+        z: YARD_MAX_Z + 50,
+        yaw: 0,
+        pitch: -1.2,
+      },
+      economy: {
+        ...base.economy,
+        lamps: 3,
+        backpackTierIdx: 0, // capacity = 6
+      },
+      backpackIds: Array.from({ length: 12 }, () => "bottlecap"),
+      placedLamps: [
+        { id: "lamp-2", pos: { x: 0, y: -1, z: 0 }, normal: { x: 0, y: 1, z: 0 } },
+        { id: "lamp-15", pos: { x: 1, y: -1, z: 0 }, normal: { x: 0, y: 1, z: 0 } },
+      ],
+      stats: {
+        maxDepth: -5,
+        totalCashEarned: -100,
+        totalDirtDug: -12,
+        treasuresCollected: -3,
+        pipesNicked: -2,
+        elapsedSec: -10,
+      },
+    };
+
+    expect(sim.applySaveData(crafted)).toBe(true);
+
+    // Clamped pose, stats, and backpack capacity
+    expect(sim.playerX).toBeGreaterThanOrEqual(YARD_MIN_X + PLAYER_RADIUS);
+    expect(sim.playerX).toBeLessThanOrEqual(YARD_MAX_X - PLAYER_RADIUS);
+    expect(sim.playerY).toBeLessThanOrEqual(MAX_FLIGHT_HEIGHT);
+    expect(sim.playerY).toBeGreaterThanOrEqual(-BEDROCK_DEPTH + 0.15);
+    expect(sim.playerZ).toBeGreaterThanOrEqual(YARD_MIN_Z + PLAYER_RADIUS);
+    expect(sim.playerZ).toBeLessThanOrEqual(YARD_MAX_Z - PLAYER_RADIUS);
+    expect(sim.backpack.length).toBe(sim.getBackpackTier().capacity);
+    expect(sim.stats.maxDepth).toBe(0);
+    expect(sim.stats.totalCashEarned).toBe(0);
+    expect(sim.stats.totalDirtDug).toBe(0);
+    expect(sim.stats.treasuresCollected).toBe(0);
+    expect(sim.stats.pipesNicked).toBe(0);
+    expect(sim.stats.elapsedSec).toBeGreaterThan(0);
+
+    // Placing a new lamp after load must receive an ID strictly greater than restored lamp-15
+    sim.playerX = 0;
+    sim.playerY = 0;
+    sim.playerZ = 0;
+    sim.pitch = -1.2;
+    const idleInput: InputSnapshot = {
+      held: createEmptyActionMap(),
+      justPressed: createEmptyActionMap(),
+      moveX: 0,
+      moveY: 0,
+      aimX: 0,
+      aimY: 0,
+      gamepadConnected: false,
+    };
+    sim.update(1 / 60, idleInput);
+    sim.update(1 / 60, idleInput);
+    sim.update(1 / 60, {
+      ...idleInput,
+      justPressed: { ...createEmptyActionMap(), bumperLeft: true },
+    });
+
+    expect(sim.placedLamps.length).toBe(3);
+    const ids = new Set(sim.placedLamps.map((l) => l.id));
+    expect(ids.size).toBe(3);
+    expect(sim.placedLamps[2]?.id).toBe("lamp-16");
   });
 });

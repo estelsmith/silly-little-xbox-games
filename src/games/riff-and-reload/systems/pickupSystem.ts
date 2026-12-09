@@ -2,7 +2,7 @@ import { Actor, System, SystemType, type Query, type Scene, type World } from "e
 import type { MetalAudioEngine } from "../audio/metalAudio.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
 import { PickupComponent } from "../components/pickupComponent.ts";
-import { isLiveActor, releaseEntity } from "../components/poolableComponent.ts";
+import { isLiveActor, releaseEntity } from "../../../shared/poolable.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
 import {
   PICKUP_BLINK_THRESHOLD_SEC,
@@ -161,8 +161,7 @@ export class PickupSystem extends System {
               ),
             );
           } else {
-            playerWeapon.currentAmmo = playerWeapon.maxAmmo;
-            playerWeapon.ampedRoundsRemaining = playerWeapon.maxAmmo;
+            playerWeapon.refillAmpedMagazine();
             this.state.addOverdriveCharge(0.25, getPlayerSlot(targetPlayer));
             this.audio.playReloadPerfect();
             this.spawnText(px, py - 20, "AMPED MAG + CHARGE!", "#67e8f9", 18, 1.0);

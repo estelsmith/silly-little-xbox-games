@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import {
   attachErrorCollectors,
   enterLauncherFromSplash,
+  launchLauncherCard,
   pressKeyHeld,
   waitForAnimationFrames,
   waitForAppReady,
@@ -16,17 +17,8 @@ test.describe("I'm Diggin' Your Hole (3D Babylon.js)", () => {
     await waitForAppReady(page);
     await enterLauncherFromSplash(page);
 
-    // Navigate from Card 1 to Card 4 (I'm Diggin' Your Hole sits in Row 2, Col 1 => ArrowDown)
-    await pressKeyHeld(page, "ArrowDown");
-    await waitForAnimationFrames(page, 3);
-    await pressKeyHeld(page, "Enter");
-
-    await waitForScene(page, "im-diggin-your-hole");
-    await page.waitForFunction(
-      () => window.__GAME_DEBUG__?.getActive()?.gameId === "im-diggin-your-hole",
-      undefined,
-      { timeout: 15_000 },
-    );
+    // Select Card 4 (I'm Diggin' Your Hole) and launch
+    await launchLauncherCard(page, 3, "im-diggin-your-hole");
 
     const babylonCanvas = page.locator(
       'canvas[data-game-runtime="babylon"][data-game-id="im-diggin-your-hole"]',
@@ -47,9 +39,8 @@ test.describe("I'm Diggin' Your Hole (3D Babylon.js)", () => {
     await expect(page.locator('[data-menu-option="load"]')).toHaveCount(0);
     await expect(page).toHaveScreenshot("00-main-menu.png");
 
-    // 1. Click "Start New Game" -> clean deterministic opening backyard vista
+    // 1. Click "Start New Game" -> clean deterministic opening backyard vista (freeze immediately)
     await page.locator('[data-menu-option="new"]').click();
-    await waitForAnimationFrames(page, 2);
     await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
       dbg?.invoke("freezeSim", true);
@@ -148,6 +139,9 @@ test.describe("I'm Diggin' Your Hole (3D Babylon.js)", () => {
     await waitForAnimationFrames(page, 3);
     await page.locator('[data-menu-option="launcher"]').click();
     await waitForScene(page, "launcher");
+    await page.waitForFunction(() => window.__GAME_DEBUG__?.getActive() === null, undefined, {
+      timeout: 5_000,
+    });
     await expect(babylonCanvas).toHaveCount(0);
 
     errors.assertNoErrors();

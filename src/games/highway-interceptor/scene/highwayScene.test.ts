@@ -8,6 +8,8 @@ import {
   type InputReader,
 } from "../../../shared/input.ts";
 import { installCanvasMock } from "../../../../tests/helpers/canvasMock.ts";
+import { isLiveActor } from "../../../shared/poolable.ts";
+import { ProjectileComponent } from "../components/projectileComponent.ts";
 import { createHighwayInterceptorScene } from "../index.ts";
 import { HighwayInterceptorScene } from "./highwayScene.ts";
 
@@ -320,5 +322,85 @@ describe("HighwayInterceptorScene lifecycle, overlays & debug bridge", () => {
     h.debug.invoke("resetMatch");
     expect(h.debug.getState()?.isPaused).toBe(false);
     expect(h.debug.getState()?.hp).toBe(100);
+  });
+
+  it("lazily builds pause guide cards on first pause, resets pointers on deactivate, and freezes newly spawned debug projectiles", () => {
+    const h = createTestHarness();
+    h.scene.onInitialize(h.fakeEngine);
+    h.scene.onActivate();
+
+    // 1. Pause guide cards are NOT created eagerly before the first Pause
+    expect(h.scene.actors.find((a) => a.name === "pause-controls-card")).toBeUndefined();
+    expect(h.scene.actors.find((a) => a.name === "pause-tips-card")).toBeUndefined();
+
+    // First Pause creates both cards once
+    h.setJustPressed({ pause: true });
+    h.scene.onPreUpdate();
+    expect(h.scene.actors.filter((a) => a.name === "pause-controls-card")).toHaveLength(1);
+    expect(h.scene.actors.filter((a) => a.name === "pause-tips-card")).toHaveLength(1);
+
+    // Unpause and Pause again does not duplicate the guide cards
+    h.setJustPressed({ pause: true });
+    h.scene.onPreUpdate();
+    h.setJustPressed({ pause: true });
+    h.scene.onPreUpdate();
+    expect(h.scene.actors.filter((a) => a.name === "pause-controls-card")).toHaveLength(1);
+    expect(h.scene.actors.filter((a) => a.name === "pause-tips-card")).toHaveLength(1);
+
+    // 2. onDeactivate resets pressed button pointers so stale pointerdown cannot fire on re-entry
+    const launcherBtn = h.scene.actors.find(
+      (actor) =>
+        actor.pos.y === 582 &&
+        actor.children.some((child) => "text" in child && child.text === "Launcher"),
+    );
+    expect(launcherBtn).toBeDefined();
+    launcherBtn?.emit("pointerdown", {} as never);
+    h.scene.onDeactivate();
+    h.scene.onActivate();
+    h.setJustPressed({ pause: true });
+    h.scene.onPreUpdate();
+    launcherBtn?.emit("pointerup", {} as never);
+    expect(h.returnToLauncher).not.toHaveBeenCalled();
+
+    // Unpause for frozen-sim debug projectile test
+    h.setJustPressed({ pause: true });
+    h.scene.onPreUpdate();
+
+    // 3. Freezing sim then firing debug guns / rockets freezes the newly spawned projectiles immediately
+    h.debug.invoke("freezeSim", true);
+    const handle = h.debug.getActive();
+    handle?.actions?.fireGuns?.();
+    const frozenBullets = h.scene.actors.filter(
+      (a) =>
+        isLiveActor(a) && a.has(ProjectileComponent) && a.get(ProjectileComponent).kind === "mg",
+    );
+    expect(frozenBullets).toHaveLength(2);
+    for (const bullet of frozenBullets) {
+      expect(bullet.vel.y).toBe(0);
+    }
+
+    handle?.actions?.setGadget?.("roof_rockets");
+    handle?.actions?.deployGadget?.();
+    const frozenRockets = h.scene.actors.filter(
+      (a) =>
+        isLiveActor(a) &&
+        a.has(ProjectileComponent) &&
+        a.get(ProjectileComponent).kind === "rocket",
+    );
+    expect(frozenRockets).toHaveLength(2);
+    for (const rocket of frozenRockets) {
+      expect(rocket.vel.y).toBe(0);
+    }
+
+    // Unfreezing restores projectile velocities
+    h.debug.invoke("freezeSim", false);
+    for (const bullet of frozenBullets) {
+      expect(bullet.vel.y).toBeLessThan(0);
+    }
+    for (const rocket of frozenRockets) {
+      expect(rocket.vel.y).toBeLessThan(0);
+    }
+
+    h.scene.onDeactivate();
   });
 });

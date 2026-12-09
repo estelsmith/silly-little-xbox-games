@@ -45,6 +45,21 @@ export interface XboxWordmarkOptions {
   readonly lineGap?: number;
 }
 
+export interface ShowcasePanelRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export function getShowcasePanelRect(width: number, height: number): ShowcasePanelRect {
+  const panelWidth = Math.min(940, width - 120);
+  const panelHeight = 356;
+  const panelX = (width - panelWidth) / 2;
+  const panelY = Math.round(height * 0.415 - panelHeight / 2);
+  return { x: panelX, y: panelY, width: panelWidth, height: panelHeight };
+}
+
 export function drawXboxBackdrop(
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -307,38 +322,6 @@ export function drawTrackedText(
     ctx.fillText(ch, cursorX, y);
     cursorX += ctx.measureText(ch).width + letterSpacing;
   }
-}
-
-export function drawXboxFaceButton(
-  ctx: CanvasRenderingContext2D,
-  cx: number,
-  cy: number,
-  radius: number,
-  letter: string,
-  color: string,
-): void {
-  ctx.save();
-
-  // Dark bezel ring so the flat button disc pops clearly even on green CTA surfaces
-  ctx.beginPath();
-  ctx.arc(cx, cy, radius + 1.5, 0, Math.PI * 2);
-  ctx.fillStyle = "rgba(7, 13, 22, 0.85)";
-  ctx.fill();
-
-  // Flat colored face button disc
-  ctx.beginPath();
-  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-  ctx.fillStyle = color;
-  ctx.fill();
-
-  // Centered bold letter
-  ctx.fillStyle = "#08120c";
-  ctx.font = `900 ${String(Math.round(radius * 1.2))}px ${UI_FONT_FAMILY}`;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(letter, cx, cy + 0.5);
-
-  ctx.restore();
 }
 
 export function drawInputStatusPill(

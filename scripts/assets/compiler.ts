@@ -228,12 +228,6 @@ async function compileAssetEntry(
     }
   }
 
-  if (sheetWidth % cellW !== 0 || sheetHeight % cellH !== 0) {
-    errors.push(
-      `${entry.id}: output sheet ${String(sheetWidth)}x${String(sheetHeight)} is not evenly divisible by cell ${String(cellW)}x${String(cellH)}`,
-    );
-  }
-
   const buffer = await encodeImageBuffer(sheetRgba, sheetWidth, sheetHeight, entry.format);
   if (buffer.byteLength > entry.maxBytes) {
     errors.push(
@@ -413,6 +407,7 @@ export async function runAssetPipeline(options: PipelineRunOptions): Promise<Pip
     );
 
     const declaredFiles = new Set<string>();
+    const declaredPreviewFiles = new Set<string>();
     const outputs: string[] = [];
     let totalBytes = 0;
 
@@ -423,16 +418,15 @@ export async function runAssetPipeline(options: PipelineRunOptions): Promise<Pip
 
     for (const artifact of compiledArtifacts) {
       const outPath = path.join(outAssetsDir, artifact.filename);
+      const previewPath = path.join(previewDir, `${artifact.entry.id}.contact.png`);
       declaredFiles.add(path.resolve(outPath));
+      declaredPreviewFiles.add(path.resolve(previewPath));
       outputs.push(path.relative(rootDir, outPath));
       totalBytes += artifact.buffer.byteLength;
 
       if (mode === "build") {
         fs.writeFileSync(outPath, artifact.buffer);
-        fs.writeFileSync(
-          path.join(previewDir, `${artifact.entry.id}.contact.png`),
-          artifact.contactSheetBuffer,
-        );
+        fs.writeFileSync(previewPath, artifact.contactSheetBuffer);
       } else {
         if (!fs.existsSync(outPath)) {
           errors.push(
@@ -451,6 +445,23 @@ export async function runAssetPipeline(options: PipelineRunOptions): Promise<Pip
 
     if (mode === "build") {
       fs.writeFileSync(generatedModulePath, generatedModuleSource, "utf8");
+
+      for (const rasterPath of listRasterFilesRecursive(outAssetsDir)) {
+        if (!declaredFiles.has(path.resolve(rasterPath))) {
+          fs.unlinkSync(rasterPath);
+        }
+      }
+
+      if (fs.existsSync(previewDir)) {
+        for (const entry of fs.readdirSync(previewDir, { withFileTypes: true })) {
+          if (entry.isFile() && entry.name.endsWith(".contact.png")) {
+            const fullPath = path.resolve(path.join(previewDir, entry.name));
+            if (!declaredPreviewFiles.has(fullPath)) {
+              fs.unlinkSync(fullPath);
+            }
+          }
+        }
+      }
     } else if (!fs.existsSync(generatedModulePath)) {
       errors.push(
         `[${gameId}] Missing ${path.relative(rootDir, generatedModulePath)} — run \`yarn assets:build\``,

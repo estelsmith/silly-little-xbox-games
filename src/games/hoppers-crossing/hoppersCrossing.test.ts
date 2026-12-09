@@ -492,11 +492,19 @@ describe("Hopper's Crossing ECS Systems", () => {
     state.reset();
     const input = createControllableInput();
     const audio = new CrossingAudioEngine(() => null);
+    const particles = new CrossingParticleBatch();
     const onSpawnFloatingText = vi.fn();
-    const system = new FrogControlSystem(scene.world, input.reader, state, audio, {
-      onExtraLife: vi.fn(),
+    const control = new FrogControlSystem(scene.world, input.reader, state, audio);
+    const rules = new CrossingRulesSystem(scene.world, state, audio, input.reader, particles, {
       onSpawnFloatingText,
+      onSpawnLadyFrog: vi.fn(),
+      onLevelAdvance: vi.fn(),
+      onGameOver: vi.fn(),
     });
+    const step = (ms: number): void => {
+      control.onUpdate(ms);
+      rules.onUpdate(ms);
+    };
 
     const frog = createFrogEntity();
     scene.add(frog);
@@ -504,52 +512,321 @@ describe("Hopper's Crossing ECS Systems", () => {
     // Pause guard consumes 1 frame cleanly
     state.pauseResumeGuardFrames = 1;
     input.setJustPressed({ up: true });
-    system.onUpdate(16);
+    step(16);
     expect(frog.get(FrogComponent).isHopping).toBe(false);
 
     // Hop up from row 12 -> row 11
-    system.onUpdate(16);
+    step(16);
     expect(frog.get(FrogComponent).isHopping).toBe(true);
 
     // Buffer a right press while mid-hop; 16ms + 50ms + 50ms = 116ms completes the 110ms hop
     input.setJustPressed({ right: true });
-    system.onUpdate(50);
+    step(50);
     input.clear();
-    system.onUpdate(50);
+    step(50);
     expect(frog.get(FrogComponent).isHopping).toBe(false);
     expect(frog.get(FrogComponent).row).toBe(11);
     expect(state.score).toBe(SCORE_FORWARD_STEP);
 
-    // Next frame consumes buffered right hop -> col 8
-    system.onUpdate(16);
+    // Next frame consumes buffered right hop -> col 11
+    step(16);
     expect(frog.get(FrogComponent).isHopping).toBe(true);
-    system.onUpdate(50);
-    system.onUpdate(50);
-    system.onUpdate(50);
+    step(50);
+    step(50);
+    step(50);
     expect(frog.get(FrogComponent).col).toBe(START_COL + 1);
 
     // Stepping down to 12 and back up to 11 does NOT award duplicate forward points
     input.setJustPressed({ down: true });
-    system.onUpdate(16);
+    step(16);
     input.clear();
-    system.onUpdate(50);
-    system.onUpdate(50);
-    system.onUpdate(50);
+    step(50);
+    step(50);
+    step(50);
     expect(frog.get(FrogComponent).row).toBe(12);
 
     input.setJustPressed({ up: true });
-    system.onUpdate(16);
+    step(16);
     input.clear();
     // Pause resume guard suppresses new input while letting an in-flight hop finish smoothly
     state.pauseResumeGuardFrames = 1;
     input.setJustPressed({ left: true });
-    system.onUpdate(50);
+    step(50);
     expect(frog.get(FrogComponent).bufferedDirection).toBeNull();
     input.clear();
-    system.onUpdate(50);
-    system.onUpdate(50);
+    step(50);
+    step(50);
     expect(frog.get(FrogComponent).row).toBe(11);
     expect(state.score).toBe(SCORE_FORWARD_STEP);
+  });
+
+  it("does not award forward-step points or 1UP on fatal landings, but awards them on safe landings", () => {
+    const scene = new Scene();
+    const state = new HoppersMatchState();
+    state.reset();
+    const input = createControllableInput();
+    const audio = new CrossingAudioEngine(() => null);
+    const particles = new CrossingParticleBatch();
+    const onSpawnFloatingText = vi.fn();
+    const control = new FrogControlSystem(scene.world, input.reader, state, audio);
+    const rules = new CrossingRulesSystem(scene.world, state, audio, input.reader, particles, {
+      onSpawnFloatingText,
+      onSpawnLadyFrog: vi.fn(),
+      onLevelAdvance: vi.fn(),
+      onGameOver: vi.fn(),
+    });
+    const step = (ms: number): void => {
+      control.onUpdate(ms);
+      rules.onUpdate(ms);
+    };
+
+    const frog = createFrogEntity();
+    scene.add(frog);
+
+    // 1. Fatal highway landing onto a vehicle at 9,990 pts awards 0 pts and no 1UP!
+    const car = createLaneObjectEntity(getColCenterX(START_COL), {
+      category: "vehicle",
+      row: 11,
+      direction: -1,
+      speedPx: 0,
+      width: 60,
+      height: 34,
+      wrapSpan: 1000,
+      vehicleKind: "sedan",
+    });
+    scene.add(car);
+
+    state.score = EXTRA_LIFE_SCORE - SCORE_FORWARD_STEP;
+    state.lives = 3;
+    input.setJustPressed({ up: true });
+    step(50);
+    input.clear();
+    step(50);
+    step(20);
+    expect(state.lastDeathReason).toBe("vehicle");
+    expect(state.score).toBe(EXTRA_LIFE_SCORE - SCORE_FORWARD_STEP);
+    expect(state.furthestRowReached).toBe(ROW_START);
+    expect(state.lives).toBe(2);
+    expect(state.extraLifeAwarded).toBe(false);
+    expect(onSpawnFloatingText).not.toHaveBeenCalledWith(
+      expect.any(Number),
+      expect.any(Number),
+      "1UP!",
+      expect.anything(),
+      expect.anything(),
+    );
+
+    // 2. Fatal water landing onto submerged turtle awards 0 pts and no 1UP!
+    car.get(LaneObjectComponent).deactivate();
+    const submergedTurtle = createLaneObjectEntity(getColCenterX(START_COL), {
+      category: "turtle",
+      row: 5,
+      direction: -1,
+      speedPx: 0,
+      width: 154,
+      height: 36,
+      wrapSpan: 1000,
+      platformKind: "turtles_3",
+      canDive: true,
+    });
+    submergedTurtle.get(LaneObjectComponent).diveState = "submerged";
+    scene.add(submergedTurtle);
+
+    state.deathTimerSec = 0;
+    state.lives = 3;
+    state.furthestRowReached = ROW_MEDIAN;
+    frog.pos.setTo(getColCenterX(START_COL), getRowCenterY(ROW_MEDIAN));
+    const frogComp = frog.get(FrogComponent);
+    frogComp.row = ROW_MEDIAN;
+    frogComp.col = START_COL;
+    frogComp.prevX = frog.pos.x;
+    frogComp.prevY = frog.pos.y;
+    frog.graphics.isVisible = true;
+
+    input.setJustPressed({ up: true });
+    step(50);
+    input.clear();
+    step(50);
+    step(20);
+    expect(state.lastDeathReason).toBe("water");
+    expect(state.score).toBe(EXTRA_LIFE_SCORE - SCORE_FORWARD_STEP);
+    expect(state.furthestRowReached).toBe(ROW_MEDIAN);
+    expect(state.lives).toBe(2);
+    expect(state.extraLifeAwarded).toBe(false);
+
+    // 3. Fatal predator landing onto a snake awards 0 pts and no 1UP!
+    const log = createLaneObjectEntity(getColCenterX(START_COL), {
+      category: "log",
+      row: 3,
+      direction: 1,
+      speedPx: 0,
+      width: 240,
+      height: 38,
+      wrapSpan: 1000,
+      platformKind: "log_long",
+    });
+    const snake = createLaneObjectEntity(getColCenterX(START_COL), {
+      category: "snake",
+      row: 3,
+      direction: 1,
+      speedPx: 0,
+      width: 50,
+      height: 24,
+      wrapSpan: 1000,
+      hostLog: log,
+    });
+    scene.add(log);
+    scene.add(snake);
+
+    state.deathTimerSec = 0;
+    state.lives = 3;
+    state.furthestRowReached = 4;
+    frog.pos.setTo(getColCenterX(START_COL), getRowCenterY(4));
+    frogComp.row = 4;
+    frogComp.col = START_COL;
+    frogComp.prevX = frog.pos.x;
+    frogComp.prevY = frog.pos.y;
+    frog.graphics.isVisible = true;
+
+    // Add a safe row-4 log underneath so the frog is safe before hopping up onto the row-3 snake
+    const row4Log = createLaneObjectEntity(getColCenterX(START_COL), {
+      category: "log",
+      row: 4,
+      direction: 1,
+      speedPx: 0,
+      width: 154,
+      height: 38,
+      wrapSpan: 1000,
+      platformKind: "log_short",
+    });
+    scene.add(row4Log);
+
+    input.setJustPressed({ up: true });
+    step(50);
+    input.clear();
+    step(50);
+    step(20);
+    expect(state.lastDeathReason).toBe("predator");
+    expect(state.score).toBe(EXTRA_LIFE_SCORE - SCORE_FORWARD_STEP);
+    expect(state.furthestRowReached).toBe(4);
+    expect(state.lives).toBe(2);
+    expect(state.extraLifeAwarded).toBe(false);
+
+    // 4. Safe forward landing at 9,990 pts awards +10 and triggers 1UP!
+    state.deathTimerSec = 0;
+    state.lives = 3;
+    state.furthestRowReached = ROW_START;
+    frog.pos.setTo(getColCenterX(START_COL), getRowCenterY(ROW_START));
+    frogComp.resetToStart(frog.pos.x, frog.pos.y);
+    frog.graphics.isVisible = true;
+
+    input.setJustPressed({ up: true });
+    step(50);
+    input.clear();
+    step(50);
+    step(20);
+    expect(state.score).toBe(EXTRA_LIFE_SCORE);
+    expect(state.furthestRowReached).toBe(11);
+    expect(state.lives).toBe(4);
+    expect(state.extraLifeAwarded).toBe(true);
+    expect(onSpawnFloatingText).toHaveBeenCalledWith(
+      expect.any(Number),
+      expect.any(Number),
+      "1UP!",
+      "#4ade80",
+      22,
+    );
+  });
+
+  it("does not pick up the Lady Frog or play escort feedback on a fatal landing", () => {
+    const scene = new Scene();
+    const state = new HoppersMatchState();
+    state.reset();
+    const input = createControllableInput();
+    const audio = new CrossingAudioEngine(() => null);
+    const particles = new CrossingParticleBatch();
+    const onSpawnFloatingText = vi.fn();
+    const rules = new CrossingRulesSystem(scene.world, state, audio, input.reader, particles, {
+      onSpawnFloatingText,
+      onSpawnLadyFrog: vi.fn(),
+      onLevelAdvance: vi.fn(),
+      onGameOver: vi.fn(),
+    });
+
+    const log = createLaneObjectEntity(640, {
+      category: "log",
+      row: 3,
+      direction: 1,
+      speedPx: 0,
+      width: 220,
+      height: 38,
+      wrapSpan: 1000,
+      platformKind: "log_long",
+    });
+    const lady = createLaneObjectEntity(640, {
+      category: "lady_frog",
+      row: 3,
+      direction: 1,
+      speedPx: 0,
+      width: 40,
+      height: 40,
+      wrapSpan: 1000,
+      hostLog: log,
+    });
+    const snake = createLaneObjectEntity(640, {
+      category: "snake",
+      row: 3,
+      direction: 1,
+      speedPx: 0,
+      width: 50,
+      height: 24,
+      wrapSpan: 1000,
+      hostLog: log,
+    });
+    scene.add(log);
+    scene.add(lady);
+    scene.add(snake);
+
+    const frog = createFrogEntity();
+    frog.pos.setTo(640, getRowCenterY(3));
+    const frogComp = frog.get(FrogComponent);
+    frogComp.row = 3;
+    frogComp.prevX = 640;
+    frogComp.prevY = getRowCenterY(3);
+    scene.add(frog);
+
+    // Landing on a snake co-located with the Lady Frog kills the frog without triggering escort pickup
+    rules.onUpdate(16);
+    expect(state.lastDeathReason).toBe("predator");
+    expect(state.carryingLadyFrog).toBe(false);
+    expect(lady.get(LaneObjectComponent).collected).toBe(false);
+    expect(state.bannerText).not.toContain("ESCORTING");
+    expect(onSpawnFloatingText).not.toHaveBeenCalledWith(
+      expect.any(Number),
+      expect.any(Number),
+      "ESCORT!",
+      expect.anything(),
+      expect.anything(),
+    );
+
+    // Jumping over the Lady Frog directly into water on the landing frame also skips escort pickup
+    state.deathTimerSec = 0;
+    state.lives = 3;
+    state.bannerText = "";
+    snake.get(LaneObjectComponent).deactivate();
+    log.pos.setTo(500, getRowCenterY(3));
+    lady.pos.setTo(600, getRowCenterY(3));
+    frog.pos.setTo(630, getRowCenterY(3)); // outside log [390..610 + 10 grace = 620] -> water
+    frogComp.row = 3;
+    frogComp.prevX = 590;
+    frogComp.prevY = getRowCenterY(3);
+    frog.graphics.isVisible = true;
+
+    rules.onUpdate(16);
+    expect(state.lastDeathReason).toBe("water");
+    expect(state.carryingLadyFrog).toBe(false);
+    expect(lady.get(LaneObjectComponent).collected).toBe(false);
+    expect(state.bannerText).not.toContain("ESCORTING");
   });
 
   it("CrossingRulesSystem enforces traffic collision, river support/carrying, predators, escort, bays & level clear", () => {
@@ -899,10 +1176,7 @@ describe("Hopper's Crossing ECS Systems", () => {
     const input = createControllableInput();
     const audio = new CrossingAudioEngine(() => null);
     const motion = new LaneMotionSystem(scene.world, state);
-    const control = new FrogControlSystem(scene.world, input.reader, state, audio, {
-      onExtraLife: vi.fn(),
-      onSpawnFloatingText: vi.fn(),
-    });
+    const control = new FrogControlSystem(scene.world, input.reader, state, audio);
     const particles = new CrossingParticleBatch();
     const rules = new CrossingRulesSystem(scene.world, state, audio, input.reader, particles, {
       onSpawnFloatingText: vi.fn(),
@@ -1020,10 +1294,7 @@ describe("Hopper's Crossing ECS Systems", () => {
     const input = createControllableInput();
     const audio = new CrossingAudioEngine(() => null);
     const motion = new LaneMotionSystem(scene.world, state);
-    const control = new FrogControlSystem(scene.world, input.reader, state, audio, {
-      onExtraLife: vi.fn(),
-      onSpawnFloatingText: vi.fn(),
-    });
+    const control = new FrogControlSystem(scene.world, input.reader, state, audio);
     const particles = new CrossingParticleBatch();
     const rules = new CrossingRulesSystem(scene.world, state, audio, input.reader, particles, {
       onSpawnFloatingText: vi.fn(),

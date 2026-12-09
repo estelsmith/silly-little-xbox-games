@@ -17,6 +17,7 @@ The project compiles to static distributable files (`dist/`) that can be hosted 
 - **Riff & Reload** — Heavy metal twin-stick arena with active reloads, dash, amp blasts, bosses, and 1–2P local co-op.
 - **Highway Interceptor** — Spy-action coastal pursuit: ram rivals, dodge traffic, and dock the Weapons Van.
 - **Hopper's Crossing** — Dodge busy traffic, ride logs & diving turtles, and fill 5 lily-pad bays.
+- **I'm Diggin' Your Hole** — 3D backyard excavation (Babylon.js): carve deep voxel holes, sell buried loot, and upgrade gear.
 
 ## Core Requirements
 
@@ -34,11 +35,11 @@ The project compiles to static distributable files (`dist/`) that can be hosted 
 │   └── assets/            # Deterministic 2D raster sprite-sheet build & validation pipeline
 ├── src/
 │   ├── launcher/          # Splash screen, game card grid, preview UI, focus & navigation
-│   ├── shared/            # Game-agnostic core (input, host bridge, UI, sprite assets, audio, build info, debug, Xbox icons)
+│   ├── shared/            # Game-agnostic core (input, runtime shell, Babylon host, host bridge, UI, pause guide, pooling, storage, sprite assets, audio, build info, debug, Xbox icons)
 │   ├── games/
 │   │   ├── registry.ts    # Central lazy-loaded game module registry
-│   │   └── <game-id>/     # Isolated game module (scene, logic, assets, preview, colocated tests)
-│   └── main.ts            # App bootstrap & Excalibur Engine setup
+│   │   └── <game-id>/     # Isolated game module (2D Excalibur scene or 3D Babylon module, logic, assets, preview, colocated tests)
+│   └── main.ts            # App bootstrap, Excalibur Engine & multi-runtime shell setup
 ├── tests/                 # Shared / integration unit tests & test helpers
 ├── e2e/                   # Playwright visual regression E2E specs & golden screenshots
 ├── xbox-uwp/              # C# UWP (WinUI 2 + WebView2) Xbox host wrapper & native gamepad bridge
@@ -48,7 +49,7 @@ The project compiles to static distributable files (`dist/`) that can be hosted 
 ## Tech Stack
 
 - **Toolchain**: `mise` (`.mise.toml`) with Node 22 LTS & **Yarn 1 (Classic)**
-- **Game Engine**: Excalibur.js (powers both the launcher scene and all 2D game scenes)
+- **Game Engines**: Excalibur.js (launcher + 2D games) and Babylon.js (`@babylonjs/core`, lazily code-split for 3D games)
 - **Language**: TypeScript (`strict` mode, ES modules)
 - **Bundler**: Vite (static production output in `dist/`)
 - **Asset Pipeline**: `sharp` via `scripts/assets/` (manifest-driven 2D sprite-sheet compilation & checks)

@@ -1,15 +1,13 @@
 import { expect, test } from "@playwright/test";
 import {
   attachErrorCollectors,
-  clickCanvasAt,
   enterLauncherFromSplash,
+  launchLauncherCard,
   pressKeyHeld,
+  returnToLauncherFromPause,
   waitForAnimationFrames,
   waitForAppReady,
-  waitForScene,
 } from "./helpers.ts";
-
-const PAUSE_LAUNCHER_BUTTON = { x: 780, y: 582 };
 
 test.describe("Hopper's Crossing Visual Regression", () => {
   test("renders highway & river gameplay, Level 2 predators & Debug Panel, Pause, and Game Over", async ({
@@ -20,17 +18,7 @@ test.describe("Hopper's Crossing Visual Regression", () => {
     await enterLauncherFromSplash(page);
 
     // Select Card 3 (Hopper's Crossing) and launch
-    await pressKeyHeld(page, "ArrowRight");
-    await waitForAnimationFrames(page, 2);
-    await pressKeyHeld(page, "ArrowRight");
-    await waitForAnimationFrames(page, 2);
-    await pressKeyHeld(page, "Enter");
-    await waitForScene(page, "hoppers-crossing");
-    await page.waitForFunction(
-      () => window.__GAME_DEBUG__?.getActive()?.gameId === "hoppers-crossing",
-      undefined,
-      { timeout: 10_000 },
-    );
+    await launchLauncherCard(page, 2, "hoppers-crossing");
 
     // 1. Deterministic Level 1 Crossing Showcase:
     //    2 filled bays, 1 golden bonus fly bay, diving turtles in surface/warning/submerged states,
@@ -157,11 +145,7 @@ test.describe("Hopper's Crossing Visual Regression", () => {
       window.__GAME_DEBUG__?.invoke("togglePause");
     });
     await waitForAnimationFrames(page, 3);
-    await clickCanvasAt(page, PAUSE_LAUNCHER_BUTTON.x, PAUSE_LAUNCHER_BUTTON.y);
-    await waitForScene(page, "launcher", 5_000);
-    await page.waitForFunction(() => window.__GAME_DEBUG__?.getActive() === null, undefined, {
-      timeout: 5_000,
-    });
+    await returnToLauncherFromPause(page);
 
     const cursorAfterReturn = await page.evaluate(
       () => document.querySelector("canvas")?.style.cursor ?? null,

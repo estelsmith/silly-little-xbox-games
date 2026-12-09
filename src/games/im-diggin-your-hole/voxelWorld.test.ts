@@ -71,6 +71,15 @@ describe("VoxelWorld & Surface Nets", () => {
     expect(world.sampleDensity(0, -0.5, 0)).toBeLessThan(0);
     expect(world.consumeDirtyChunks().length).toBeGreaterThan(0);
     expect(world.consumeDirtyChunks()).toEqual([]);
+
+    // Re-carving purely inside already-excavated clamped air (-1.5) must not dirty any chunks
+    const airCarve1 = world.carveSphere(0, -14.5, 0, 2.2, 4, true);
+    expect(airCarve1.dugVolume).toBe(0);
+    world.consumeDirtyChunks();
+    const airCarve2 = world.carveSphere(0, -14.5, 0, 0.9, 4, true);
+    expect(airCarve2.dugVolume).toBe(0);
+    expect(airCarve2.dirtyChunks).toEqual([]);
+    expect(world.consumeDirtyChunks()).toEqual([]);
   });
 
   it("generates single-pass flat-shaded Surface Nets geometry with verified outward +Y normals", () => {

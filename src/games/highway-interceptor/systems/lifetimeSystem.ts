@@ -1,6 +1,6 @@
 import { System, SystemType, type Query, type World } from "excalibur";
 import { HazardComponent } from "../components/hazardComponent.ts";
-import { isLiveActor, isLiveLabel, releaseEntity } from "../components/poolableComponent.ts";
+import { isLiveActor, isLiveLabel, releaseEntity } from "../../../shared/poolable.ts";
 import { ProjectileComponent } from "../components/projectileComponent.ts";
 import { VfxComponent } from "../components/vfxComponent.ts";
 import { HIGHWAY_HEIGHT, HIGHWAY_WIDTH, SPEED_MPH_TO_PX_PER_SEC } from "../config.ts";

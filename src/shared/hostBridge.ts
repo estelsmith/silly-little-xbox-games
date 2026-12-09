@@ -182,28 +182,71 @@ export function postHostReady(host: WebView2Host): void {
   }
 }
 
-export function postHostRumble(host: WebView2Host, options: RumbleOptions): void {
-  const durationMs = Math.max(0, Math.min(1000, options.durationMs));
-  const weakMagnitude = Math.max(0, Math.min(1, options.weakMagnitude ?? 0.35));
-  const strongMagnitude = Math.max(0, Math.min(1, options.strongMagnitude ?? 0.25));
+export interface NormalizedRumbleOptions {
+  readonly durationMs: number;
+  readonly weakMagnitude: number;
+  readonly strongMagnitude: number;
+  readonly gamepadIndex?: number;
+}
+
+export function normalizeRumbleOptions(options: RumbleOptions): NormalizedRumbleOptions | null {
+  const rawDuration = options.durationMs;
+  if (!Number.isFinite(rawDuration)) {
+    return null;
+  }
+  const rawWeak = options.weakMagnitude ?? 0.35;
+  const rawStrong = options.strongMagnitude ?? 0.25;
+  if (!Number.isFinite(rawWeak) || !Number.isFinite(rawStrong)) {
+    return null;
+  }
+  if (
+    options.gamepadIndex !== undefined &&
+    (!Number.isInteger(options.gamepadIndex) || options.gamepadIndex < 0)
+  ) {
+    return null;
+  }
+
+  const durationMs = Math.max(0, Math.min(1000, rawDuration));
+  const weakMagnitude = Math.max(0, Math.min(1, rawWeak));
+  const strongMagnitude = Math.max(0, Math.min(1, rawStrong));
   if (durationMs <= 0 || (weakMagnitude <= 0 && strongMagnitude <= 0)) {
+    return null;
+  }
+
+  return options.gamepadIndex !== undefined
+    ? {
+        durationMs,
+        weakMagnitude,
+        strongMagnitude,
+        gamepadIndex: options.gamepadIndex,
+      }
+    : {
+        durationMs,
+        weakMagnitude,
+        strongMagnitude,
+      };
+}
+
+export function postHostRumble(host: WebView2Host, options: RumbleOptions): void {
+  const normalized = normalizeRumbleOptions(options);
+  if (!normalized) {
     return;
   }
 
   const message: HostRumbleMessage =
-    options.gamepadIndex !== undefined
+    normalized.gamepadIndex !== undefined
       ? {
           type: "rumble",
-          durationMs,
-          weakMagnitude,
-          strongMagnitude,
-          gamepadIndex: options.gamepadIndex,
+          durationMs: normalized.durationMs,
+          weakMagnitude: normalized.weakMagnitude,
+          strongMagnitude: normalized.strongMagnitude,
+          gamepadIndex: normalized.gamepadIndex,
         }
       : {
           type: "rumble",
-          durationMs,
-          weakMagnitude,
-          strongMagnitude,
+          durationMs: normalized.durationMs,
+          weakMagnitude: normalized.weakMagnitude,
+          strongMagnitude: normalized.strongMagnitude,
         };
   try {
     host.postMessage(message);

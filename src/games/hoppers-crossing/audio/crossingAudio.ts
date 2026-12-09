@@ -1,3 +1,9 @@
+import {
+  acquireAudioContext,
+  disconnectOnEnded,
+  subscribeVisibilityChange,
+} from "../../../shared/audio.ts";
+
 // Playful retro arcade bass & melody in C major / A minor pentatonic
 const ARCADE_BASS_HZ: readonly number[] = [
   130.81, 130.81, 164.81, 196.0, 146.83, 146.83, 174.61, 220.0, 130.81, 130.81, 164.81, 196.0,
@@ -30,14 +36,6 @@ const STEP_INTERVAL_SEC = 0.165;
 const LOOKAHEAD_SEC = 0.1;
 const SCHEDULER_TICK_MS = 40;
 
-function disconnectOnEnded(source: AudioScheduledSourceNode, gain: GainNode): void {
-  source.onended = (): void => {
-    source.onended = null;
-    source.disconnect();
-    gain.disconnect();
-  };
-}
-
 /**
  * Self-contained procedural arcade Web Audio engine for Hopper's Crossing.
  * Separates musicBus and sfxBus so upbeat chiptune grooves never drown out
@@ -53,18 +51,7 @@ export class CrossingAudioEngine {
   private stepIndex = 0;
   private nextStepTime = 0;
   private running = false;
-  private visibilityListenerAttached = false;
-
-  private readonly handleVisibilityChange = (): void => {
-    if (!this.running || typeof document === "undefined") {
-      return;
-    }
-    if (document.visibilityState === "hidden") {
-      this.pauseLoops();
-    } else {
-      this.resumeLoops();
-    }
-  };
+  private unsubscribeVisibility: (() => void) | null = null;
 
   constructor(private readonly getSharedAudioContext?: () => AudioContext | null) {}
 
@@ -157,27 +144,24 @@ export class CrossingAudioEngine {
   }
 
   private attachVisibilityListener(): void {
-    if (
-      this.visibilityListenerAttached ||
-      typeof document === "undefined" ||
-      typeof document.addEventListener !== "function"
-    ) {
+    if (this.unsubscribeVisibility) {
       return;
     }
-    document.addEventListener("visibilitychange", this.handleVisibilityChange);
-    this.visibilityListenerAttached = true;
+    this.unsubscribeVisibility = subscribeVisibilityChange((hidden) => {
+      if (!this.running) {
+        return;
+      }
+      if (hidden) {
+        this.pauseLoops();
+      } else {
+        this.resumeLoops();
+      }
+    });
   }
 
   private detachVisibilityListener(): void {
-    if (
-      !this.visibilityListenerAttached ||
-      typeof document === "undefined" ||
-      typeof document.removeEventListener !== "function"
-    ) {
-      return;
-    }
-    document.removeEventListener("visibilitychange", this.handleVisibilityChange);
-    this.visibilityListenerAttached = false;
+    this.unsubscribeVisibility?.();
+    this.unsubscribeVisibility = null;
   }
 
   private resumeLoops(): void {
@@ -205,25 +189,12 @@ export class CrossingAudioEngine {
     if (this.ctx) {
       return this.ctx;
     }
-    let resolved: AudioContext | null = null;
-    if (this.getSharedAudioContext) {
-      resolved = this.getSharedAudioContext();
-    } else if (typeof window !== "undefined") {
-      const Ctor =
-        (window as { AudioContext?: typeof AudioContext }).AudioContext ??
-        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (Ctor) {
-        try {
-          resolved = new Ctor();
-          this.ownsContext = true;
-        } catch {
-          resolved = null;
-        }
-      }
-    }
-    if (!resolved) {
+    const acquired = acquireAudioContext(this.getSharedAudioContext);
+    if (!acquired) {
       return null;
     }
+    const resolved = acquired.context;
+    this.ownsContext = acquired.owned;
     this.ctx = resolved;
     this.musicBus = resolved.createGain();
     this.musicBus.gain.value = 0.16;
@@ -265,7 +236,7 @@ export class CrossingAudioEngine {
     bassGain.gain.exponentialRampToValueAtTime(0.001, when + 0.14);
     bassOsc.connect(bassGain);
     bassGain.connect(this.musicBus);
-    disconnectOnEnded(bassOsc, bassGain);
+    disconnectOnEnded(bassOsc, [bassOsc, bassGain]);
     bassOsc.start(when);
     bassOsc.stop(when + 0.145);
 
@@ -279,7 +250,7 @@ export class CrossingAudioEngine {
       leadGain.gain.exponentialRampToValueAtTime(0.001, when + 0.13);
       leadOsc.connect(leadGain);
       leadGain.connect(this.musicBus);
-      disconnectOnEnded(leadOsc, leadGain);
+      disconnectOnEnded(leadOsc, [leadOsc, leadGain]);
       leadOsc.start(when);
       leadOsc.stop(when + 0.14);
     }
@@ -323,7 +294,7 @@ export class CrossingAudioEngine {
     gain.gain.exponentialRampToValueAtTime(0.001, startAt + safeDuration);
     osc.connect(gain);
     gain.connect(this.sfxBus);
-    disconnectOnEnded(osc, gain);
+    disconnectOnEnded(osc, [osc, gain]);
     osc.start(startAt);
     osc.stop(startAt + safeDuration + 0.01);
   }

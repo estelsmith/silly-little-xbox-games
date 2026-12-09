@@ -5,7 +5,7 @@ import { ArenaPropComponent } from "../components/arenaPropComponent.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
 import type { PlayerSlot } from "../components/playerComponent.ts";
-import { isLiveActor, releaseEntity } from "../components/poolableComponent.ts";
+import { isLiveActor, releaseEntity } from "../../../shared/poolable.ts";
 import { ProjectileComponent } from "../components/projectileComponent.ts";
 import { StageHazardComponent } from "../components/stageHazardComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
@@ -39,12 +39,13 @@ import {
   isPlayerAlive,
   resolveEnemyDeath,
   testBulletAgainstPillar,
+  type PillarHitNormal,
 } from "./arenaCollision.ts";
 
 interface CachedEnemyEntry {
-  readonly actor: Actor;
-  readonly comp: EnemyComponent;
-  readonly health: HealthComponent;
+  actor: Actor;
+  comp: EnemyComponent;
+  health: HealthComponent;
 }
 
 export class CombatSystem extends System {
@@ -55,10 +56,12 @@ export class CombatSystem extends System {
   private readonly propQuery: Query<typeof ArenaPropComponent>;
   private readonly hazardQuery: Query<typeof StageHazardComponent>;
   private readonly enemyActorsScratch: Actor[] = [];
+  private readonly enemyEntriesPool: CachedEnemyEntry[] = [];
   private readonly enemyEntriesScratch: CachedEnemyEntry[] = [];
   private readonly propsScratch: Actor[] = [];
   private readonly playersScratch: Actor[] = [];
   private readonly alivePlayersScratch: Actor[] = [];
+  private readonly pillarHitNormalScratch: PillarHitNormal = { nx: 0, ny: 0 };
 
   constructor(
     world: World,
@@ -100,21 +103,29 @@ export class CombatSystem extends System {
         }
       }
     }
-    const primaryPlayer = players[0];
-    const primaryPlayerHealth = primaryPlayer?.get(HealthComponent);
-
     const enemies = this.enemyActorsScratch;
     const enemyEntries = this.enemyEntriesScratch;
     enemies.length = 0;
     enemyEntries.length = 0;
+    let enemyEntryIdx = 0;
     for (const e of this.enemyQuery.entities) {
       if (isLiveActor(e)) {
         enemies.push(e);
-        enemyEntries.push({
-          actor: e,
-          comp: e.get(EnemyComponent),
-          health: e.get(HealthComponent),
-        });
+        let entry = this.enemyEntriesPool[enemyEntryIdx];
+        if (!entry) {
+          entry = {
+            actor: e,
+            comp: e.get(EnemyComponent),
+            health: e.get(HealthComponent),
+          };
+          this.enemyEntriesPool.push(entry);
+        } else {
+          entry.actor = e;
+          entry.comp = e.get(EnemyComponent);
+          entry.health = e.get(HealthComponent);
+        }
+        enemyEntries.push(entry);
+        enemyEntryIdx += 1;
       }
     }
 
@@ -190,7 +201,13 @@ export class CombatSystem extends System {
         const propComp = prop.get(ArenaPropComponent);
 
         if (propComp.kind === "pillar") {
-          const hitNormal = testBulletAgainstPillar(bullet.pos.x, bullet.pos.y, proj.radius, prop);
+          const hitNormal = testBulletAgainstPillar(
+            bullet.pos.x,
+            bullet.pos.y,
+            proj.radius,
+            prop,
+            this.pillarHitNormalScratch,
+          );
           if (hitNormal) {
             // Amped or Railgun player shots overcharge the Amp Pillar into chain-lightning!
             if (
@@ -214,8 +231,14 @@ export class CombatSystem extends System {
 
             if (proj.faction === "player" && proj.ricochetsRemaining > 0) {
               proj.ricochetsRemaining -= 1;
-              if (hitNormal.nx !== 0) bullet.vel.x *= -1;
-              if (hitNormal.ny !== 0) bullet.vel.y *= -1;
+              if (hitNormal.nx !== 0) {
+                bullet.pos.x = prop.pos.x + hitNormal.nx * (propComp.halfSize + proj.radius + 1);
+                bullet.vel.x = Math.abs(bullet.vel.x) * hitNormal.nx;
+              }
+              if (hitNormal.ny !== 0) {
+                bullet.pos.y = prop.pos.y + hitNormal.ny * (propComp.halfSize + proj.radius + 1);
+                bullet.vel.y = Math.abs(bullet.vel.y) * hitNormal.ny;
+              }
               bullet.rotation = Math.atan2(bullet.vel.y, bullet.vel.x);
               proj.hitEntityIds.clear();
             } else {
@@ -238,10 +261,15 @@ export class CombatSystem extends System {
             break;
           }
         } else if (proj.faction === "player") {
+          const barrelHitKey = -(prop.id + 1);
+          if (proj.hitEntityIds.has(barrelHitKey)) {
+            continue;
+          }
           const bdx = bullet.pos.x - prop.pos.x;
           const bdy = bullet.pos.y - prop.pos.y;
           const rSum = proj.radius + propComp.radius;
           if (bdx * bdx + bdy * bdy <= rSum * rSum) {
+            proj.hitEntityIds.add(barrelHitKey);
             if (propComp.applyDamage(proj.damage)) {
               prop.graphics.use("flash");
               this.audio.playEnemyHit();
@@ -481,6 +509,18 @@ export class CombatSystem extends System {
               const pushAngle = Math.atan2(dy, dx);
               entry.comp.applyKnockback(pushAngle, 220);
               if (entry.health.isDead) {
+                let creditPlayer: Actor | undefined;
+                let nearestDistSq = Number.POSITIVE_INFINITY;
+                for (const candidate of alivePlayers) {
+                  if (!isPlayerAlive(candidate)) continue;
+                  const cdx = candidate.pos.x - enemy.pos.x;
+                  const cdy = candidate.pos.y - enemy.pos.y;
+                  const distSq = cdx * cdx + cdy * cdy;
+                  if (distSq < nearestDistSq) {
+                    nearestDistSq = distSq;
+                    creditPlayer = candidate;
+                  }
+                }
                 resolveEnemyDeath({
                   scene: this.scene,
                   state: this.state,
@@ -491,9 +531,11 @@ export class CombatSystem extends System {
                   enemyComp: entry.comp,
                   enemies,
                   props,
-                  player: primaryPlayer,
-                  playerHealth: primaryPlayerHealth,
+                  player: creditPlayer,
+                  playerHealth: creditPlayer?.get(HealthComponent),
                   players,
+                  killerSlot: creditPlayer ? getPlayerSlot(creditPlayer) : undefined,
+                  grantOverdriveCharge: creditPlayer !== undefined,
                   scoreColorHex: "#fb923c",
                 });
               }

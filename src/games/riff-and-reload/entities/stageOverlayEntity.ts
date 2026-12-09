@@ -272,7 +272,14 @@ export function createDamageVignetteEntity(
     const damageAlpha = Math.max(0, Math.min(1, state.damageFlashTimerSec / 0.32)) * 0.42;
     const hpRatio = getPlayerHpRatio();
     let lowHpAlpha = 0;
-    if (hpRatio > 0 && hpRatio <= 0.25 && !state.isGameOver && !state.isPaused) {
+    if (
+      hpRatio > 0 &&
+      hpRatio <= 0.25 &&
+      !state.isGameOver &&
+      !state.isPaused &&
+      !state.isChoosingPerk &&
+      !state.isLobby
+    ) {
       const beatPulse = Math.max(0, 1 - Math.min(state.beatPhase, 1 - state.beatPhase) * 6);
       const urgency = 0.5 + ((0.25 - hpRatio) / 0.25) * 0.5;
       lowHpAlpha = (0.12 + beatPulse * 0.16) * urgency;

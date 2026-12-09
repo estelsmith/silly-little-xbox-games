@@ -1,5 +1,6 @@
 import { Actor, CollisionType, Label, vec, type Entity, type Scene } from "excalibur";
-import { PoolableComponent } from "../components/poolableComponent.ts";
+import type { PlayerSlot } from "../components/playerComponent.ts";
+import { PoolableComponent } from "../../../shared/poolable.ts";
 import { VfxComponent } from "../components/vfxComponent.ts";
 import type { EnemyArchetype } from "../config.ts";
 import {
@@ -229,9 +230,9 @@ export class RiffEntityPools {
     return actor;
   }
 
-  spawnDashGhost(x: number, y: number, rotation: number): Actor {
+  spawnDashGhost(x: number, y: number, rotation: number, playerSlot: PlayerSlot = 0): Actor {
     const actor = this.acquireVfxActor();
-    configureDashGhostEntity(actor, x, y, rotation);
+    configureDashGhostEntity(actor, x, y, rotation, playerSlot);
     return actor;
   }
 

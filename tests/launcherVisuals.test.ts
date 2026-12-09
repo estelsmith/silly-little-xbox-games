@@ -1,6 +1,8 @@
 import {
   Canvas,
   EventEmitter,
+  PointerButton,
+  PointerType,
   Rectangle,
   Scene,
   type Engine,
@@ -12,9 +14,8 @@ import {
   drawInputStatusPill,
   drawXboxBackdrop,
   drawXboxControllerEmblem,
-  drawXboxFaceButton,
   drawXboxWordmark,
-  XBOX_THEME,
+  getShowcasePanelRect,
 } from "../src/launcher/brandArt.ts";
 import { LauncherScene } from "../src/launcher/launcherScene.ts";
 import { SplashScene } from "../src/launcher/splashScene.ts";
@@ -171,10 +172,16 @@ describe("Xbox brand artwork & loading screen", () => {
       drawXboxControllerEmblem(ctx, 320, 320, 1.2, { showAura: true, tileFrame: true });
       drawXboxWordmark(ctx, 480, 220);
       drawXboxWordmark(ctx, 480, 220, { subtitle: "CUSTOM SUBTITLE" });
-      drawXboxFaceButton(ctx, 200, 200, 14, "A", XBOX_THEME.buttonA);
       drawInputStatusPill(ctx, 260, 42, false);
       drawInputStatusPill(ctx, 260, 42, true);
     }).not.toThrow();
+
+    expect(getShowcasePanelRect(1280, 720)).toEqual({
+      x: 170,
+      y: 121,
+      width: 940,
+      height: 356,
+    });
   });
 
   it("renders XboxLoader across 0%, 50%, and 100% progress and marks canvas dirty on update", async () => {
@@ -222,6 +229,17 @@ describe("Xbox brand artwork & loading screen", () => {
       await vi.advanceTimersByTimeAsync(300);
       await donePromise;
       expect(finished).toBe(true);
+
+      // P10: minDurationMs === 0 skips COMPLETE_HOLD_MS immediately
+      const zeroLoader = new XboxLoader([], 0);
+      await zeroLoader.onBeforeLoad();
+      let zeroFinished = false;
+      const zeroDone = zeroLoader.onAfterLoad().then(() => {
+        zeroFinished = true;
+      });
+      await Promise.resolve();
+      expect(zeroFinished).toBe(true);
+      await zeroDone;
     } finally {
       vi.useRealTimers();
     }
@@ -253,6 +271,14 @@ describe("SplashScene lifecycle & input handling", () => {
     pointers.emit("up", {});
     expect(onStart).not.toHaveBeenCalled();
 
+    // C13: Non-primary mouse button (right-click) does not start SplashScene
+    pointers.emit("down", { button: PointerButton.Right, pointerType: PointerType.Mouse });
+    pointers.emit("up", { button: PointerButton.Right, pointerType: PointerType.Mouse });
+    expect(onStart).not.toHaveBeenCalled();
+
+    // M5: Re-activating without prior deactivate closes old subscriptions instead of leaking duplicates
+    splash.onActivate({ engine } as SceneActivationContext<unknown>);
+
     // Update with gamepad toggling does not throw or trigger start
     splash.onPreUpdate(engine, 16);
     input.setGamepadConnected(true);
@@ -260,8 +286,8 @@ describe("SplashScene lifecycle & input handling", () => {
     expect(onStart).not.toHaveBeenCalled();
 
     // Matched pointerdown -> pointerup starts once
-    pointers.emit("down", {});
-    pointers.emit("up", {});
+    pointers.emit("down", { button: PointerButton.Left, pointerType: PointerType.Mouse });
+    pointers.emit("up", { button: PointerButton.Left, pointerType: PointerType.Mouse });
     expect(onStart).toHaveBeenCalledOnce();
 
     // Deactivating removes listeners cleanly
@@ -338,6 +364,57 @@ describe("LauncherScene navigation & selection", () => {
 
     expect(onBeforeLaunch).toHaveBeenCalledOnce();
     expect(goToScene).toHaveBeenCalledWith("game-beta");
+
+    // C7: Repeated confirm while launch is in-flight does not double-launch
+    launcher.onPreUpdate(engine);
+    expect(onBeforeLaunch).toHaveBeenCalledOnce();
+    expect(goToScene).toHaveBeenCalledOnce();
+
+    // Deactivate + activate resets launch guard
+    launcher.onDeactivate();
+    launcher.onActivate();
+    launcher.onPreUpdate(engine);
+    expect(onBeforeLaunch).toHaveBeenCalledTimes(2);
+  });
+
+  it("recovers launcher selection guard if onLaunchGame rejects", async () => {
+    const input = createControllableInput({ gamepadConnected: false });
+    const sounds = new UiSoundPlayer(() => null);
+    const previewImages = new Map<string, ImageSource>(
+      testGames.map((game) => [
+        game.id,
+        {
+          isLoaded: true,
+          toSprite: () => new Rectangle({ width: 320, height: 180 }),
+        } as unknown as ImageSource,
+      ]),
+    );
+    const onLaunchGame = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Launch failed"))
+      .mockResolvedValueOnce(undefined);
+    const launcher = new LauncherScene(
+      testGames,
+      input.reader,
+      previewImages,
+      sounds,
+      undefined,
+      onLaunchGame,
+    );
+    const { engine } = createFakeEngine();
+    launcher.onInitialize(engine);
+    launcher.onActivate();
+
+    input.setJustPressed({ confirm: true });
+    launcher.onPreUpdate(engine);
+    expect(onLaunchGame).toHaveBeenCalledTimes(1);
+
+    // Wait for rejection handler to clear isLaunching
+    await Promise.resolve();
+    await Promise.resolve();
+
+    launcher.onPreUpdate(engine);
+    expect(onLaunchGame).toHaveBeenCalledTimes(2);
   });
 
   it("renders launcher game cards without numbered ARCADE slot labels", () => {

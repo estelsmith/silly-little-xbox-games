@@ -1,7 +1,7 @@
 import { System, SystemType, type Actor, type Query, type World } from "excalibur";
 import type { InputReader } from "../../../shared/input.ts";
 import type { HighwayAudioEngine } from "../audio/highwayAudio.ts";
-import { isLiveActor, releaseEntity } from "../components/poolableComponent.ts";
+import { isLiveActor, releaseEntity } from "../../../shared/poolable.ts";
 import { VehicleComponent } from "../components/vehicleComponent.ts";
 import {
   CRUISE_SPEED_MPH,

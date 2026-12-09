@@ -140,4 +140,27 @@ describe("wrapDescription", () => {
   it("handles empty or whitespace-only input", () => {
     expect(wrapDescription("   ", 40, 2)).toBe("");
   });
+
+  it("keeps every line strictly within maxCharsPerLine for long words and only adds ellipsis when truncated", () => {
+    // Word exceeding maxChars on second line is truncated to <= 10 chars
+    const longSecondWord = wrapDescription("hello supercalifragilistic", 10, 2);
+    const linesA = longSecondWord.split("\n");
+    expect(linesA).toEqual(["hello", "superca..."]);
+    for (const line of linesA) {
+      expect(line.length).toBeLessThanOrEqual(10);
+    }
+
+    // Long word that fits cleanly across 2 lines has no bogus ellipsis
+    const exactFit = wrapDescription("supercalifragilistic", 10, 2);
+    expect(exactFit).toBe("supercalif\nragilistic");
+
+    // Long word that still overflows 2 lines truncates cleanly with ellipsis within limit
+    const overflow = wrapDescription("supercalifragilisticexpialidocious", 10, 2);
+    const linesC = overflow.split("\n");
+    expect(linesC).toHaveLength(2);
+    expect(linesC[1]?.endsWith("...")).toBe(true);
+    for (const line of linesC) {
+      expect(line.length).toBeLessThanOrEqual(10);
+    }
+  });
 });

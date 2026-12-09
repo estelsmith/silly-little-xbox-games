@@ -9,7 +9,6 @@ import {
   PIT_CARVE_MARGIN,
   SURFACE_Y_INDEX,
   VOXEL_SIZE,
-  type RgbTuple,
   type StratumDef,
 } from "./config.ts";
 
@@ -33,6 +32,16 @@ export interface TerrainRaycastHit {
   readonly stratum: StratumDef;
   readonly insideDigZone: boolean;
   readonly isBedrock: boolean;
+}
+
+export interface MutableTerrainRaycastHit {
+  point: MutableVec3;
+  normal: MutableVec3;
+  distance: number;
+  depth: number;
+  stratum: StratumDef;
+  insideDigZone: boolean;
+  isBedrock: boolean;
 }
 
 export interface CarveResult {
@@ -100,14 +109,15 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
-function computeTerrainVertexColor(
+function pushTerrainVertexColor(
   wx: number,
   wy: number,
   wz: number,
   cx: number,
   cy: number,
   cz: number,
-): RgbTuple {
+  outColors: number[],
+): void {
   const depth = Math.max(0, -wy);
   const noise = cellNoiseHash(cx, cy, cz);
 
@@ -117,13 +127,16 @@ function computeTerrainVertexColor(
     const edgeDist = Math.max(Math.abs(wx), Math.abs(wz));
     const isChalkLine = Math.abs(edgeDist - DIG_HALF_EXTENT) < 0.16;
     if (isChalkLine) {
-      return { r: 0.86, g: 0.88, b: 0.72 };
+      outColors.push(0.86, 0.88, 0.72, 1);
+      return;
     }
-    return {
-      r: clamp(0.24 + stripe + (noise - 0.5) * 0.05, 0.08, 0.95),
-      g: clamp(0.56 + stripe + (noise - 0.5) * 0.07, 0.15, 0.95),
-      b: clamp(0.18 + (noise - 0.5) * 0.04, 0.06, 0.9),
-    };
+    outColors.push(
+      clamp(0.24 + stripe + (noise - 0.5) * 0.05, 0.08, 0.95),
+      clamp(0.56 + stripe + (noise - 0.5) * 0.07, 0.15, 0.95),
+      clamp(0.18 + (noise - 0.5) * 0.04, 0.06, 0.9),
+      1,
+    );
+    return;
   }
 
   const stratum = getStratumAtDepth(depth);
@@ -145,11 +158,12 @@ function computeTerrainVertexColor(
   const grain = (noise - 0.5) * 0.11;
   const bedrockTint = depth >= BEDROCK_DEPTH - 0.8 ? 0.68 : 1.0;
 
-  return {
-    r: clamp((r + band + grain) * bedrockTint, 0.05, 0.98),
-    g: clamp((g + band * 0.9 + grain) * bedrockTint, 0.05, 0.98),
-    b: clamp((b + band * 0.8 + grain) * bedrockTint, 0.05, 0.98),
-  };
+  outColors.push(
+    clamp((r + band + grain) * bedrockTint, 0.05, 0.98),
+    clamp((g + band * 0.9 + grain) * bedrockTint, 0.05, 0.98),
+    clamp((b + band * 0.8 + grain) * bedrockTint, 0.05, 0.98),
+    1,
+  );
 }
 
 export class VoxelWorld {
@@ -161,9 +175,10 @@ export class VoxelWorld {
 
   private readonly density: Float32Array;
   private readonly dirtyChunks = new Set<number>();
-  // Reusable scratch buffers for zero-churn Surface Nets chunk meshing
+  // Reusable scratch buffers for zero-churn Surface Nets chunk meshing & raycasting
   private readonly scratchCellToVert: Int32Array;
   private readonly scratchCornerVals = new Float32Array(8);
+  private readonly scratchRaycastGrad: MutableVec3 = { x: 0, y: -1, z: 0 };
 
   constructor() {
     this.density = new Float32Array(GRID_X * GRID_Y * GRID_Z);
@@ -300,24 +315,33 @@ export class VoxelWorld {
     return out;
   }
 
-  raycastTerrain(origin: Vec3, direction: Vec3, maxDistance: number): TerrainRaycastHit | null {
-    const dirLen = Math.hypot(direction.x, direction.y, direction.z);
+  raycastTerrainInto(
+    originX: number,
+    originY: number,
+    originZ: number,
+    dirX: number,
+    dirY: number,
+    dirZ: number,
+    maxDistance: number,
+    out: MutableTerrainRaycastHit,
+  ): boolean {
+    const dirLen = Math.hypot(dirX, dirY, dirZ);
     if (dirLen < 1e-6 || maxDistance <= 0) {
-      return null;
+      return false;
     }
-    const dx = direction.x / dirLen;
-    const dy = direction.y / dirLen;
-    const dz = direction.z / dirLen;
+    const dx = dirX / dirLen;
+    const dy = dirY / dirLen;
+    const dz = dirZ / dirLen;
 
     const step = 0.14;
     let prevT = 0;
-    let prevD = this.sampleDensity(origin.x, origin.y, origin.z);
+    let prevD = this.sampleDensity(originX, originY, originZ);
 
     for (let t = step; t <= maxDistance + step * 0.5; t += step) {
       const clampedT = Math.min(t, maxDistance);
-      const px = origin.x + dx * clampedT;
-      const py = origin.y + dy * clampedT;
-      const pz = origin.z + dz * clampedT;
+      const px = originX + dx * clampedT;
+      const py = originY + dy * clampedT;
+      const pz = originZ + dz * clampedT;
       const d = this.sampleDensity(px, py, pz);
 
       if (d > 0 && prevD <= 0) {
@@ -326,11 +350,7 @@ export class VoxelWorld {
         let hi = clampedT;
         for (let iter = 0; iter < 5; iter += 1) {
           const mid = (lo + hi) * 0.5;
-          const md = this.sampleDensity(
-            origin.x + dx * mid,
-            origin.y + dy * mid,
-            origin.z + dz * mid,
-          );
+          const md = this.sampleDensity(originX + dx * mid, originY + dy * mid, originZ + dz * mid);
           if (md > 0) {
             hi = mid;
           } else {
@@ -338,27 +358,54 @@ export class VoxelWorld {
           }
         }
         const hitT = (lo + hi) * 0.5;
-        const hx = origin.x + dx * hitT;
-        const hy = origin.y + dy * hitT;
-        const hz = origin.z + dz * hitT;
-        const grad = this.sampleGradient(hx, hy, hz);
+        const hx = originX + dx * hitT;
+        const hy = originY + dy * hitT;
+        const hz = originZ + dz * hitT;
+        const grad = this.scratchRaycastGrad;
+        this.sampleGradientInto(hx, hy, hz, grad);
         const depth = Math.max(0, -hy);
-        return {
-          point: { x: hx, y: hy, z: hz },
-          normal: { x: -grad.x, y: -grad.y, z: -grad.z },
-          distance: hitT,
-          depth,
-          stratum: getStratumAtDepth(depth),
-          insideDigZone: this.isInsideDigZone(hx, hz),
-          isBedrock: depth >= BEDROCK_DEPTH,
-        };
+        out.point.x = hx;
+        out.point.y = hy;
+        out.point.z = hz;
+        out.normal.x = -grad.x;
+        out.normal.y = -grad.y;
+        out.normal.z = -grad.z;
+        out.distance = hitT;
+        out.depth = depth;
+        out.stratum = getStratumAtDepth(depth);
+        out.insideDigZone = this.isInsideDigZone(hx, hz);
+        out.isBedrock = depth >= BEDROCK_DEPTH;
+        return true;
       }
 
       prevT = clampedT;
       prevD = d;
     }
 
-    return null;
+    return false;
+  }
+
+  raycastTerrain(origin: Vec3, direction: Vec3, maxDistance: number): TerrainRaycastHit | null {
+    const out: MutableTerrainRaycastHit = {
+      point: { x: 0, y: 0, z: 0 },
+      normal: { x: 0, y: 1, z: 0 },
+      distance: 0,
+      depth: 0,
+      stratum: getStratumAtDepth(0),
+      insideDigZone: false,
+      isBedrock: false,
+    };
+    const hit = this.raycastTerrainInto(
+      origin.x,
+      origin.y,
+      origin.z,
+      direction.x,
+      direction.y,
+      direction.z,
+      maxDistance,
+      out,
+    );
+    return hit ? out : null;
   }
 
   carveSphere(
@@ -473,11 +520,11 @@ export class VoxelWorld {
           const oldVal = this.density[idx] ?? 0;
           // Signed distance to carved sphere: negative inside sphere, positive outside
           const sphereVal = (dist - radius) / VOXEL_SIZE;
-          const nextVal = Math.min(oldVal, sphereVal);
-          if (nextVal < oldVal - 1e-4) {
-            this.density[idx] = clamp(nextVal, -1.5, 1.5);
+          const clampedNext = clamp(Math.min(oldVal, sphereVal), -1.5, 1.5);
+          if (clampedNext < oldVal - 1e-4) {
+            this.density[idx] = clampedNext;
             if (oldVal > 0) {
-              dugVolume += Math.max(0, Math.min(oldVal, oldVal - nextVal));
+              dugVolume += Math.max(0, Math.min(oldVal, oldVal - clampedNext));
             }
             // Mark affected vertical chunks dirty (neighbor cells iy-1 and iy)
             const cA = clamp(Math.floor(iy / CHUNK_HEIGHT_CELLS), 0, CHUNK_COUNT - 1);
@@ -622,8 +669,7 @@ export class VoxelWorld {
           const vertIndex = smoothPositions.length / 3;
           smoothPositions.push(vx, vy, vz);
 
-          const col = computeTerrainVertexColor(vx, vy, vz, cx, cy, cz);
-          smoothColors.push(col.r, col.g, col.b, 1);
+          pushTerrainVertexColor(vx, vy, vz, cx, cy, cz, smoothColors);
           cellToVert[cellKey(cx, cy, cz)] = vertIndex;
         }
       }

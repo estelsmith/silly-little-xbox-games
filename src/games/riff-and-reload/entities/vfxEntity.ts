@@ -9,6 +9,7 @@ import {
   type ExcaliburGraphicsContext,
   type Vector,
 } from "excalibur";
+import type { PlayerSlot } from "../components/playerComponent.ts";
 import { VfxComponent } from "../components/vfxComponent.ts";
 import { ARENA_HEIGHT, ARENA_WIDTH, PLAYER_RADIUS } from "../config.ts";
 
@@ -17,6 +18,8 @@ const UNIT_SCORCH_RADIUS = 40;
 
 const COLOR_GHOST = Color.fromRGB(74, 222, 128, 0.55);
 const COLOR_GHOST_STROKE = Color.fromHex("#86efac");
+const COLOR_GHOST_P2 = Color.fromRGB(56, 189, 248, 0.55);
+const COLOR_GHOST_P2_STROKE = Color.fromHex("#7dd3fc");
 const COLOR_SCORCH_OUTER = Color.fromRGB(10, 6, 8, 0.65);
 const COLOR_SCORCH_RING = Color.fromRGB(68, 30, 18, 0.45);
 const COLOR_BEAM_CORE = Color.fromHex("#ffffff");
@@ -25,6 +28,7 @@ const shockwaveGraphicCache = new Map<string, Circle>();
 const muzzleFlashGraphicCache = new Map<string, Polygon>();
 const beamColorCache = new Map<string, Color>();
 let sharedDashGhostGraphic: Circle | null = null;
+let sharedDashGhostGraphicP2: Circle | null = null;
 let sharedScorchGraphic: Circle | null = null;
 
 function getShockwaveGraphic(colorHex: string, lineWidth: number): Circle {
@@ -75,7 +79,18 @@ function getBeamColor(colorHex: string): Color {
   return color;
 }
 
-function getDashGhostGraphic(): Circle {
+function getDashGhostGraphic(playerSlot: PlayerSlot = 0): Circle {
+  if (playerSlot === 1) {
+    if (!sharedDashGhostGraphicP2) {
+      sharedDashGhostGraphicP2 = new Circle({
+        radius: PLAYER_RADIUS * 0.95,
+        color: COLOR_GHOST_P2,
+        strokeColor: COLOR_GHOST_P2_STROKE,
+        lineWidth: 2,
+      });
+    }
+    return sharedDashGhostGraphicP2;
+  }
   if (!sharedDashGhostGraphic) {
     sharedDashGhostGraphic = new Circle({
       radius: PLAYER_RADIUS * 0.95,
@@ -298,6 +313,7 @@ export function configureDashGhostEntity(
   x: number,
   y: number,
   rotation: number,
+  playerSlot: PlayerSlot = 0,
 ): void {
   ghost.pos.setTo(x, y);
   ghost.vel.setTo(0, 0);
@@ -306,7 +322,7 @@ export function configureDashGhostEntity(
   ghost.z = 19;
   ghost.graphics.opacity = 0.65;
   ghost.graphics.isVisible = true;
-  ghost.graphics.use(getDashGhostGraphic());
+  ghost.graphics.use(getDashGhostGraphic(playerSlot));
   ghost.get(VfxComponent).reset({
     kind: "ghost",
     lifetimeSec: 0.22,
@@ -316,14 +332,19 @@ export function configureDashGhostEntity(
   });
 }
 
-export function createDashGhostEntity(x: number, y: number, rotation: number): Actor {
+export function createDashGhostEntity(
+  x: number,
+  y: number,
+  rotation: number,
+  playerSlot: PlayerSlot = 0,
+): Actor {
   const ghost = new Actor({
     pos: vec(x, y),
     z: 19,
     collisionType: CollisionType.PreventCollision,
   });
   ghost.addComponent(new VfxComponent({ kind: "ghost", lifetimeSec: 0.22 }));
-  configureDashGhostEntity(ghost, x, y, rotation);
+  configureDashGhostEntity(ghost, x, y, rotation, playerSlot);
   return ghost;
 }
 

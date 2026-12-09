@@ -1,7 +1,6 @@
 import { Component } from "excalibur";
 import type { InputBinding } from "../../../shared/input.ts";
 import type { WeaponId } from "../config.ts";
-import type { EncorePerkId } from "../state/perks.ts";
 
 export type PlayerSlot = 0 | 1;
 export type PlayerLifeState = "alive" | "downed";
@@ -11,8 +10,6 @@ export class PlayerComponent extends Component {
   binding: InputBinding;
   lifeState: PlayerLifeState = "alive";
   reviveProgressSec = 0;
-  killsSinceHeal = 0;
-  readonly ownedPerks = new Set<EncorePerkId>();
   aimMode: "mouse" | "gamepad";
   lastPointerX: number | null = null;
   lastPointerY: number | null = null;
@@ -38,26 +35,5 @@ export class PlayerComponent extends Component {
 
   get gamepadIndex(): number | undefined {
     return this.binding.kind === "gamepad" ? this.binding.index : undefined;
-  }
-
-  hasPerk(id: EncorePerkId): boolean {
-    return this.ownedPerks.has(id);
-  }
-
-  resetForNewMatch(binding?: InputBinding): void {
-    if (binding) {
-      this.binding = binding;
-    }
-    this.lifeState = "alive";
-    this.reviveProgressSec = 0;
-    this.killsSinceHeal = 0;
-    this.ownedPerks.clear();
-    this.aimMode = this.binding.kind === "gamepad" ? "gamepad" : "mouse";
-    this.lastPointerX = null;
-    this.lastPointerY = null;
-    this.hasPointerMoved = false;
-    this.lastWeaponId = null;
-    this.kickVelX = 0;
-    this.kickVelY = 0;
   }
 }

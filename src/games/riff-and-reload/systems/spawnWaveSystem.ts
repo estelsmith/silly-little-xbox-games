@@ -4,7 +4,7 @@ import { ArenaPropComponent } from "../components/arenaPropComponent.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
 import { PlayerComponent } from "../components/playerComponent.ts";
-import { isLiveActor, releaseEntity } from "../components/poolableComponent.ts";
+import { isLiveActor, releaseEntity } from "../../../shared/poolable.ts";
 import { SpawnTelegraphComponent } from "../components/spawnTelegraphComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
 import {
@@ -40,6 +40,7 @@ import {
   type WaveMutatorId,
 } from "../state/matchState.ts";
 import { ENCORE_PERKS } from "../state/perks.ts";
+import { clearPlayerTransientCombatState } from "./arenaCollision.ts";
 
 export interface SpawnWaveCallbacks {
   readonly audio?: MetalAudioEngine;
@@ -347,6 +348,7 @@ export class SpawnWaveSystem extends System {
       const weapon = entity.get(WeaponComponent);
       playerComp.lifeState = "alive";
       playerComp.reviveProgressSec = 0;
+      clearPlayerTransientCombatState(entity);
       health.hp = Math.max(1, Math.round(health.maxHp * COOP_WAVE_CLEAR_REVIVE_HP_RATIO));
       health.invulnerableTimerSec = COOP_REVIVE_INVULN_SEC;
       entity.graphics.use(weapon.weaponId);

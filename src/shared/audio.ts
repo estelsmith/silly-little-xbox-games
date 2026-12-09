@@ -8,9 +8,83 @@ export interface AudioContextLike {
   close(): Promise<void>;
 }
 
+export interface AcquiredAudioContext {
+  readonly context: AudioContext;
+  readonly owned: boolean;
+}
+
+/**
+ * Disconnects transient Web Audio nodes when a scheduled source finishes playing
+ * and clears its `onended` handler so audio graphs never leak across long runs.
+ */
+export function disconnectOnEnded(
+  source: AudioScheduledSourceNode,
+  nodes: readonly AudioNode[],
+): void {
+  source.onended = (): void => {
+    source.onended = null;
+    for (const node of nodes) {
+      node.disconnect();
+    }
+  };
+}
+
+/**
+ * Resolves either a shared host `AudioContext` (never owned/closed by the caller)
+ * or creates a fallback browser `AudioContext` owned by the caller.
+ */
+export function acquireAudioContext(
+  getShared?: () => AudioContext | null,
+): AcquiredAudioContext | null {
+  if (getShared) {
+    const shared = getShared();
+    return shared ? { context: shared, owned: false } : null;
+  }
+  if (typeof window === "undefined") {
+    return null;
+  }
+  const Ctor =
+    (window as { AudioContext?: typeof AudioContext }).AudioContext ??
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!Ctor) {
+    return null;
+  }
+  try {
+    return { context: new Ctor(), owned: true };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Subscribes to `document`'s `visibilitychange` event and invokes `onChange(hidden)`
+ * whenever tab visibility toggles. Returns an idempotent unsubscribe function.
+ */
+export function subscribeVisibilityChange(onChange: (hidden: boolean) => void): () => void {
+  if (typeof document === "undefined" || typeof document.addEventListener !== "function") {
+    return () => {};
+  }
+  let active = true;
+  const handler = (): void => {
+    const isHidden = document.hidden || document.visibilityState === "hidden";
+    onChange(isHidden);
+  };
+  document.addEventListener("visibilitychange", handler);
+  return (): void => {
+    if (!active) {
+      return;
+    }
+    active = false;
+    if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+      document.removeEventListener("visibilitychange", handler);
+    }
+  };
+}
+
 export class UiSoundPlayer {
   private context: AudioContextLike | null = null;
   private unlocked = false;
+  private resumePending = false;
 
   constructor(private readonly createContext?: () => AudioContextLike | null) {}
 
@@ -49,16 +123,29 @@ export class UiSoundPlayer {
     return this.context;
   }
 
+  private triggerResume(ctx: AudioContextLike): void {
+    if (this.resumePending || ctx.state !== "suspended") {
+      return;
+    }
+    this.resumePending = true;
+    void ctx
+      .resume()
+      .catch(() => {})
+      .finally(() => {
+        this.resumePending = false;
+      });
+  }
+
   unlock(): void {
     const ctx = this.ensureContext();
     if (!ctx) {
       return;
     }
-    if (this.unlocked && ctx.state === "running") {
+    if ((this.unlocked && ctx.state === "running") || this.resumePending) {
       return;
     }
     if (ctx.state === "suspended") {
-      void ctx.resume().catch(() => {});
+      this.triggerResume(ctx);
     }
     this.unlocked = true;
     // Prime the audio hardware synchronously inside the user gesture handler
@@ -69,11 +156,7 @@ export class UiSoundPlayer {
     gain.gain.setValueAtTime(0.00001, now);
     osc.connect(gain);
     gain.connect(ctx.destination);
-    osc.onended = (): void => {
-      osc.onended = null;
-      osc.disconnect();
-      gain.disconnect();
-    };
+    disconnectOnEnded(osc, [osc, gain]);
     osc.start(now);
     osc.stop(now + 0.001);
   }
@@ -103,11 +186,7 @@ export class UiSoundPlayer {
 
     oscillator.connect(gain);
     gain.connect(ctx.destination);
-    oscillator.onended = (): void => {
-      oscillator.onended = null;
-      oscillator.disconnect();
-      gain.disconnect();
-    };
+    disconnectOnEnded(oscillator, [oscillator, gain]);
 
     oscillator.start(now);
     oscillator.stop(now + durationSec + 0.01);
@@ -126,13 +205,10 @@ export class UiSoundPlayer {
       return;
     }
 
-    if (ctx.state === "suspended") {
-      void ctx
-        .resume()
-        .then(() => {
-          this.scheduleTone(ctx, startFreq, endFreq, durationSec, volume, type, delaySec);
-        })
-        .catch(() => {});
+    if (ctx.state !== "running") {
+      if (ctx.state === "suspended") {
+        this.triggerResume(ctx);
+      }
       return;
     }
 
@@ -155,6 +231,7 @@ export class UiSoundPlayer {
 
   dispose(): void {
     this.unlocked = false;
+    this.resumePending = false;
     if (this.context) {
       void this.context.close().catch(() => {});
       this.context = null;

@@ -9,11 +9,7 @@ import {
   type Graphic,
 } from "excalibur";
 import type { PlayerSlot } from "../components/playerComponent.ts";
-import {
-  ProjectileComponent,
-  type ProjectileFaction,
-  type ProjectileOptions,
-} from "../components/projectileComponent.ts";
+import { ProjectileComponent, type ProjectileFaction } from "../components/projectileComponent.ts";
 
 const COLOR_PLAYER_DEFAULT = Color.fromHex("#fde047");
 const COLOR_PLAYER_STROKE = Color.fromHex("#fef9c3");
@@ -146,20 +142,9 @@ export function configureBulletEntity(bullet: Actor, options: BulletSpawnOptions
             : "player_default";
   bullet.graphics.use(getBulletGraphic(visualKind));
 
-  const projOptions: ProjectileOptions = {
-    ownerSlot: options.ownerSlot,
-    isRailgun,
-    pierce: options.pierce,
-    ricochets: options.ricochets,
-    knockback: options.knockback,
-    amped: options.amped,
-    onBeat: options.onBeat,
-    bypassShield: options.bypassShield,
-    lifetimeSec: options.lifetimeSec,
-  };
   bullet
     .get(ProjectileComponent)
-    .reset(options.faction, options.damage, radius, options.lifetimeSec ?? 2.5, projOptions);
+    .reset(options.faction, options.damage, radius, options.lifetimeSec ?? 2.5, options);
 }
 
 export function createBulletEntity(options: BulletSpawnOptions): Actor {

@@ -1,3 +1,4 @@
+import { disconnectOnEnded } from "../../../shared/audio.ts";
 import {
   BOSS_ARRANGEMENT,
   NOTE_A2,
@@ -16,15 +17,6 @@ const F1_SAMPLE_HZ = 43.65;
 const A1_SAMPLE_HZ = 55.0;
 const E4_SAMPLE_HZ = 329.63;
 const D5_SAMPLE_HZ = 587.33;
-
-function disconnectOnEnded(source: AudioScheduledSourceNode, nodes: readonly AudioNode[]): void {
-  source.onended = (): void => {
-    source.onended = null;
-    for (const node of nodes) {
-      node.disconnect();
-    }
-  };
-}
 
 function selectOpenChordSample(targetFreq: number): {
   readonly id: MetalSampleId;
@@ -257,10 +249,8 @@ export class MetalAudioEngine {
       return 0;
     }
     const elapsed = this.ctx.currentTime - this.beatAnchorTime;
-    if (elapsed <= 0) {
-      return 0;
-    }
-    return (elapsed % BEAT_DURATION_SEC) / BEAT_DURATION_SEC;
+    const mod = ((elapsed % BEAT_DURATION_SEC) + BEAT_DURATION_SEC) % BEAT_DURATION_SEC;
+    return mod / BEAT_DURATION_SEC;
   }
 
   /**
@@ -425,12 +415,29 @@ export class MetalAudioEngine {
     return ctx;
   }
 
+  prewarmSamples(): void {
+    const ctx = this.ctx ?? this.createContext?.() ?? null;
+    if (ctx && ctx.state === "running") {
+      void this.sampleBank.load(ctx);
+    }
+  }
+
   start(): void {
     if (this.running) {
       return;
     }
     this.running = true;
     const ctx = this.ensureContext();
+    if (ctx && this.musicDuckBus) {
+      const now = ctx.currentTime;
+      const gain = this.musicDuckBus.gain;
+      const cancel = (gain as { cancelScheduledValues?: (t: number) => AudioParam })
+        .cancelScheduledValues;
+      if (typeof cancel === "function") {
+        cancel.call(gain, now);
+      }
+      gain.setValueAtTime(1, now);
+    }
     this.nextStepTime = ctx ? ctx.currentTime : 0;
     this.beatAnchorTime = this.nextStepTime - (this.stepIndex % 4) * STEP_DURATION_SEC;
 
@@ -442,6 +449,18 @@ export class MetalAudioEngine {
   stop(): void {
     this.running = false;
     this.scheduler.stop();
+    if (this.ctx && this.musicDuckBus) {
+      const now = this.ctx.currentTime;
+      const gain = this.musicDuckBus.gain;
+      const cancel = (gain as { cancelScheduledValues?: (t: number) => AudioParam })
+        .cancelScheduledValues;
+      if (typeof cancel === "function") {
+        cancel.call(gain, now);
+      }
+      const currentVal = typeof gain.value === "number" ? gain.value : 1;
+      gain.setValueAtTime(currentVal, now);
+      gain.linearRampToValueAtTime(0, now + 0.02);
+    }
   }
 
   dispose(): void {
@@ -530,7 +549,7 @@ export class MetalAudioEngine {
   }
 
   private duckMusicForBigSfx(now: number, dipLevel = 0.62, recoverSec = 0.28): void {
-    if (!this.musicDuckBus) return;
+    if (!this.running || !this.musicDuckBus) return;
     const gain = this.musicDuckBus.gain;
     const cancel = (gain as { cancelScheduledValues?: (t: number) => AudioParam })
       .cancelScheduledValues;
@@ -689,7 +708,8 @@ export class MetalAudioEngine {
     }
 
     // 3. Melodic Chorus Hook / Twin-Guitar Harmony / Shred Solo Lead Guitar
-    const playLead = section.leadAlwaysOn === true || level >= 0.52 || this.overdriveMode;
+    const playLead =
+      !guitarDropped && (section.leadAlwaysOn === true || level >= 0.52 || this.overdriveMode);
     if (playLead) {
       const leadFreq = section.lead[step] ?? 0;
       if (leadFreq > 0) {

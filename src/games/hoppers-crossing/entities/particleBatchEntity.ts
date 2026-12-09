@@ -10,6 +10,7 @@ import {
 } from "excalibur";
 import { CROSSING_HEIGHT, CROSSING_WIDTH, MAX_PARTICLES, MAX_RIPPLES } from "../config.ts";
 
+const COLOR_TRANSPARENT = Color.Transparent;
 const colorCache = new Map<string, Color>();
 
 function getColor(hex: string): Color {
@@ -273,7 +274,7 @@ export class CrossingParticleBatch {
       const radius = slot.startRadius + (slot.endRadius - slot.startRadius) * t;
       slot.pos.setTo(slot.x, slot.y);
       ctx.opacity = Math.max(0, (1 - t) * 0.72);
-      ctx.drawCircle(slot.pos, radius, Color.Transparent, slot.color, 3);
+      ctx.drawCircle(slot.pos, radius, COLOR_TRANSPARENT, slot.color, 3);
     }
     ctx.restore();
   }

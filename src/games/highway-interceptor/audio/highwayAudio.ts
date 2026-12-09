@@ -1,3 +1,8 @@
+import {
+  acquireAudioContext,
+  disconnectOnEnded,
+  subscribeVisibilityChange,
+} from "../../../shared/audio.ts";
 import { CRUISE_SPEED_MPH, MAX_SPEED_MPH, MIN_SPEED_MPH } from "../config.ts";
 
 // Driving spy-action bass ostinato in E minor (classic Spy Hunter / Peter Gunn energy)
@@ -27,15 +32,6 @@ const SPY_LEAD_HZ: readonly (number | null)[] = [
 
 const STEP_INTERVAL_MS = 145;
 
-function disconnectOnEnded(source: AudioScheduledSourceNode, nodes: readonly AudioNode[]): void {
-  source.onended = (): void => {
-    source.onended = null;
-    for (const node of nodes) {
-      node.disconnect();
-    }
-  };
-}
-
 /**
  * Self-contained procedural spy-action Web Audio engine for Highway Interceptor.
  * Separates musicBus and sfxBus (inspired by Riff & Reload) so driving basslines
@@ -52,17 +48,7 @@ export class HighwayAudioEngine {
   private stepIndex = 0;
   private running = false;
   private currentSpeedMph = CRUISE_SPEED_MPH;
-  private visibilityListenerAttached = false;
-  private readonly handleVisibilityChange = (): void => {
-    if (!this.running || typeof document === "undefined") {
-      return;
-    }
-    if (document.visibilityState === "hidden") {
-      this.pauseLoops();
-    } else {
-      this.resumeLoops();
-    }
-  };
+  private unsubscribeVisibility: (() => void) | null = null;
 
   constructor(private readonly getSharedAudioContext?: () => AudioContext | null) {}
 
@@ -241,27 +227,24 @@ export class HighwayAudioEngine {
   }
 
   private attachVisibilityListener(): void {
-    if (
-      this.visibilityListenerAttached ||
-      typeof document === "undefined" ||
-      typeof document.addEventListener !== "function"
-    ) {
+    if (this.unsubscribeVisibility) {
       return;
     }
-    document.addEventListener("visibilitychange", this.handleVisibilityChange);
-    this.visibilityListenerAttached = true;
+    this.unsubscribeVisibility = subscribeVisibilityChange((hidden) => {
+      if (!this.running) {
+        return;
+      }
+      if (hidden) {
+        this.pauseLoops();
+      } else {
+        this.resumeLoops();
+      }
+    });
   }
 
   private detachVisibilityListener(): void {
-    if (
-      !this.visibilityListenerAttached ||
-      typeof document === "undefined" ||
-      typeof document.removeEventListener !== "function"
-    ) {
-      return;
-    }
-    document.removeEventListener("visibilitychange", this.handleVisibilityChange);
-    this.visibilityListenerAttached = false;
+    this.unsubscribeVisibility?.();
+    this.unsubscribeVisibility = null;
   }
 
   private resumeLoops(): void {
@@ -291,25 +274,12 @@ export class HighwayAudioEngine {
     if (this.ctx) {
       return this.ctx;
     }
-    let resolved: AudioContext | null = null;
-    if (this.getSharedAudioContext) {
-      resolved = this.getSharedAudioContext();
-    } else if (typeof window !== "undefined") {
-      const Ctor =
-        (window as { AudioContext?: typeof AudioContext }).AudioContext ??
-        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (Ctor) {
-        try {
-          resolved = new Ctor();
-          this.ownsContext = true;
-        } catch {
-          resolved = null;
-        }
-      }
-    }
-    if (!resolved) {
+    const acquired = acquireAudioContext(this.getSharedAudioContext);
+    if (!acquired) {
       return null;
     }
+    const resolved = acquired.context;
+    this.ownsContext = acquired.owned;
     this.ctx = resolved;
     this.musicBus = resolved.createGain();
     this.musicBus.gain.value = 0.22;
@@ -325,9 +295,11 @@ export class HighwayAudioEngine {
     if (this.engineOsc || !this.sfxBus) {
       return;
     }
+    let osc: OscillatorNode | null = null;
+    let gain: GainNode | null = null;
     try {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
+      osc = ctx.createOscillator();
+      gain = ctx.createGain();
       osc.type = "sawtooth";
       osc.frequency.value = 68;
       gain.gain.value = 0.05;
@@ -338,6 +310,8 @@ export class HighwayAudioEngine {
       this.engineGain = gain;
       this.setSpeedMph(this.currentSpeedMph);
     } catch {
+      osc?.disconnect();
+      gain?.disconnect();
       this.engineOsc = null;
       this.engineGain = null;
     }

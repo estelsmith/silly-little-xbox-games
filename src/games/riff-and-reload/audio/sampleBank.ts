@@ -129,8 +129,15 @@ export class MetalSampleBank {
       }
     });
 
-    this.loadingPromise = Promise.all(tasks).then(() => {});
-    return this.loadingPromise;
+    const promise = Promise.all(tasks)
+      .then(() => {})
+      .finally(() => {
+        if (this.loadingPromise === promise && this.buffers.size < ALL_METAL_SAMPLE_IDS.length) {
+          this.loadingPromise = null;
+        }
+      });
+    this.loadingPromise = promise;
+    return promise;
   }
 
   clear(): void {

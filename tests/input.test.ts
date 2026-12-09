@@ -527,4 +527,102 @@ describe("SharedInput", () => {
 
     input.dispose();
   });
+
+  it("ignores modifier-chorded keydowns, preserves single-frame release+tap edges, and returns an empty snapshot for out-of-range gamepad slots", () => {
+    const { emit } = installMockWindow();
+    const playEffect = vi.fn(() => Promise.resolve());
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        getGamepads: () => [makeGamepad({ pressedButtons: [], vibrationActuator: { playEffect } })],
+      },
+    });
+
+    const input = new SharedInput(DEFAULT_DEADZONE);
+
+    // C11: Cmd/Ctrl/Alt chords do not trigger actions or leave stuck keys
+    emit("keydown", { code: "KeyR", metaKey: true, repeat: false, target: {} });
+    emit("keydown", { code: "KeyW", ctrlKey: true, repeat: false, target: {} });
+    emit("keydown", { code: "Space", altKey: true, repeat: false, target: {} });
+    let snap = input.poll();
+    expect(snap.held.actionSecondary).toBe(false);
+    expect(snap.held.up).toBe(false);
+    expect(snap.held.confirm).toBe(false);
+
+    // C12: Single-frame release + tap preserves justPressed edge while key was held on previous frame
+    emit("keydown", { code: "Space", repeat: false, target: {} });
+    snap = input.poll();
+    expect(snap.held.confirm).toBe(true);
+    expect(snap.justPressed.confirm).toBe(true);
+
+    emit("keyup", { code: "Space" });
+    emit("keydown", { code: "Space", repeat: false, target: {} });
+    snap = input.poll();
+    expect(snap.held.confirm).toBe(true);
+    expect(snap.justPressed.confirm).toBe(true);
+    expect(input.getChannelSnapshot({ kind: "keyboard-mouse" }).justPressed.confirm).toBe(true);
+
+    // C25: Out-of-range gamepad indices return a shared immutable empty snapshot, not keyboard snapshot
+    const outOfRangeNeg = input.getChannelSnapshot({ kind: "gamepad", index: -1 });
+    const outOfRangeHigh = input.getChannelSnapshot({ kind: "gamepad", index: 99 });
+    expect(outOfRangeNeg).toBe(outOfRangeHigh);
+    expect(outOfRangeNeg.held.confirm).toBe(false);
+    expect(outOfRangeNeg.gamepadConnected).toBe(false);
+
+    // C25: Non-finite rumble options are rejected cleanly
+    input.rumble({ durationMs: Number.NaN, weakMagnitude: 0.5 });
+    input.rumble({ durationMs: 100, weakMagnitude: Number.POSITIVE_INFINITY });
+    expect(playEffect).not.toHaveBeenCalled();
+
+    // P4: Preallocated binding references remain stable across polls
+    const kbBinding1 = input.getLastActiveBinding();
+    emit("keydown", { code: "KeyD", repeat: false, target: {} });
+    input.poll();
+    const kbBinding2 = input.getLastActiveBinding();
+    expect(kbBinding1).toBe(kbBinding2);
+
+    input.dispose();
+  });
+
+  it("supports disabling right-mouse-as-triggerLeft while preserving KeyE and gamepad LT", () => {
+    const { emit } = installMockWindow();
+    let padLt = false;
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        getGamepads: () => [makeGamepad({ pressedButtons: padLt ? [6] : [] })],
+      },
+    });
+
+    const input = new SharedInput(DEFAULT_DEADZONE);
+    input.setMouseRightAsTriggerLeft(false);
+
+    emit("pointerdown", { button: 2, target: {} });
+    let snap = input.poll();
+    expect(snap.held.triggerLeft).toBe(false);
+    expect(snap.justPressed.triggerLeft).toBe(false);
+    emit("pointerup", { button: 2 });
+
+    // KeyE still fires triggerLeft
+    emit("keydown", { code: "KeyE", repeat: false, target: {} });
+    snap = input.poll();
+    expect(snap.held.triggerLeft).toBe(true);
+    expect(snap.justPressed.triggerLeft).toBe(true);
+    emit("keyup", { code: "KeyE" });
+
+    // Gamepad LT still fires triggerLeft
+    padLt = true;
+    snap = input.poll();
+    expect(snap.held.triggerLeft).toBe(true);
+
+    // Re-enabling restores MouseRight -> triggerLeft
+    padLt = false;
+    input.setMouseRightAsTriggerLeft(true);
+    emit("pointerdown", { button: 2, target: {} });
+    snap = input.poll();
+    expect(snap.held.triggerLeft).toBe(true);
+    expect(snap.justPressed.triggerLeft).toBe(true);
+
+    input.dispose();
+  });
 });

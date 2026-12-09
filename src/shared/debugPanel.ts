@@ -8,6 +8,8 @@ export class DebugPanel {
   private titleEl: HTMLDivElement | null = null;
   private refreshTimerId: number | null = null;
   private notifiedHandle: GameDebugHandle | null = null;
+  private readonly controlInputRefs = new Map<string, HTMLInputElement>();
+  private readonly checklistCountRefs = new Map<string, HTMLSpanElement>();
   private readonly unsubscribeRegistry: () => void;
 
   private readonly handleKeyDown = (event: KeyboardEvent): void => {
@@ -98,6 +100,8 @@ export class DebugPanel {
       this.controlsHost = null;
       this.titleEl = null;
     }
+    this.controlInputRefs.clear();
+    this.checklistCountRefs.clear();
   }
 
   private syncHandleOpenState(): void {
@@ -212,6 +216,8 @@ export class DebugPanel {
     }
 
     const handle: GameDebugHandle | null = this.registry.getActive();
+    this.controlInputRefs.clear();
+    this.checklistCountRefs.clear();
     this.controlsHost.replaceChildren();
 
     if (!handle) {
@@ -251,6 +257,7 @@ export class DebugPanel {
       checkbox.type = "checkbox";
       checkbox.checked = control.get();
       checkbox.dataset["debugControlId"] = control.id;
+      this.controlInputRefs.set(control.id, checkbox);
       this.preventFocusSteal(checkbox);
       checkbox.addEventListener("change", () => {
         control.set(checkbox.checked);
@@ -274,7 +281,6 @@ export class DebugPanel {
       button.addEventListener("click", () => {
         control.run();
         button.blur();
-        this.syncControlInputs();
         this.refreshState();
       });
       row.appendChild(button);
@@ -291,6 +297,7 @@ export class DebugPanel {
       const title = document.createElement("span");
       title.style.cssText = "font-weight: 700; color: #fde047; font-size: 12px;";
       title.dataset["debugChecklistCount"] = control.id;
+      this.checklistCountRefs.set(control.id, title);
       const selectedCount = control.items.filter((item) => item.get()).length;
       title.textContent = `${control.label} (${String(selectedCount)}/${String(control.items.length)})`;
       header.appendChild(title);
@@ -310,7 +317,6 @@ export class DebugPanel {
           allBtn.addEventListener("click", () => {
             control.selectAll?.();
             allBtn.blur();
-            this.syncControlInputs();
             this.refreshState();
           });
           btnBar.appendChild(allBtn);
@@ -326,7 +332,6 @@ export class DebugPanel {
           clearBtn.addEventListener("click", () => {
             control.clearAll?.();
             clearBtn.blur();
-            this.syncControlInputs();
             this.refreshState();
           });
           btnBar.appendChild(clearBtn);
@@ -346,11 +351,11 @@ export class DebugPanel {
         checkbox.type = "checkbox";
         checkbox.checked = item.get();
         checkbox.dataset["debugControlId"] = item.id;
+        this.controlInputRefs.set(item.id, checkbox);
         this.preventFocusSteal(checkbox);
         checkbox.addEventListener("change", () => {
           item.set(checkbox.checked);
           checkbox.blur();
-          this.syncControlInputs();
           this.refreshState();
         });
         itemLabel.appendChild(span);
@@ -374,6 +379,7 @@ export class DebugPanel {
     input.step = String(control.step ?? 1);
     input.value = String(control.get());
     input.dataset["debugControlId"] = control.id;
+    this.controlInputRefs.set(control.id, input);
     input.style.cssText =
       "width: 68px; background: #0f172a; color: #f8fafc; border: 1px solid #475569; border-radius: 4px; padding: 2px 5px; font-family: inherit; font-size: 12px;";
     input.addEventListener("keydown", (event: KeyboardEvent) => {
@@ -383,12 +389,15 @@ export class DebugPanel {
       }
     });
     input.addEventListener("change", () => {
-      const parsed = Number(input.value);
-      if (!Number.isNaN(parsed)) {
+      const trimmed = input.value.trim();
+      const parsed = trimmed.length > 0 ? Number(trimmed) : Number.NaN;
+      if (Number.isFinite(parsed)) {
         const clamped = Math.max(control.min, Math.min(control.max, parsed));
         control.set(clamped);
         input.value = String(control.get());
         this.refreshState();
+      } else {
+        input.value = String(control.get());
       }
       input.blur();
     });
@@ -422,7 +431,7 @@ export class DebugPanel {
 
   private syncControlInputs(): void {
     const handle = this.registry.getActive();
-    if (!handle || !this.controlsHost) {
+    if (!handle) {
       return;
     }
     for (const control of handle.controls) {
@@ -431,25 +440,19 @@ export class DebugPanel {
         for (const item of control.items) {
           const checked = item.get();
           if (checked) selectedCount += 1;
-          const el = this.controlsHost.querySelector<HTMLInputElement>(
-            `[data-debug-control-id="${item.id}"]`,
-          );
+          const el = this.controlInputRefs.get(item.id);
           if (el) {
             el.checked = checked;
           }
         }
-        const countEl = this.controlsHost.querySelector<HTMLSpanElement>(
-          `[data-debug-checklist-count="${control.id}"]`,
-        );
+        const countEl = this.checklistCountRefs.get(control.id);
         if (countEl) {
           countEl.textContent = `${control.label} (${String(selectedCount)}/${String(control.items.length)})`;
         }
         continue;
       }
 
-      const el = this.controlsHost.querySelector<HTMLInputElement>(
-        `[data-debug-control-id="${control.id}"]`,
-      );
+      const el = this.controlInputRefs.get(control.id);
       if (!el) continue;
       if (control.kind === "toggle") {
         el.checked = control.get();

@@ -1,6 +1,6 @@
 import { Actor, System, SystemType, type Label, type Query, type World } from "excalibur";
 import { FloatingTextComponent } from "../components/floatingTextComponent.ts";
-import { isLiveActor, isLiveLabel, releaseEntity } from "../components/poolableComponent.ts";
+import { isLiveActor, isLiveLabel, releaseEntity } from "../../../shared/poolable.ts";
 import { ProjectileComponent } from "../components/projectileComponent.ts";
 import { VfxComponent } from "../components/vfxComponent.ts";
 import {
@@ -72,22 +72,44 @@ export class LifetimeSystem extends System {
         }
       }
     }
+    let evictedVfxCount = 0;
     let excessScorch = scorchCount - MAX_SCORCH_MARKS;
-    if (excessScorch > 0) {
+    while (excessScorch > 0) {
+      let oldestScorch: Actor | null = null;
+      let minRemaining = Number.POSITIVE_INFINITY;
       for (const entity of liveVfx) {
-        if (excessScorch <= 0) break;
-        if (entity.get(VfxComponent).kind === "scorch") {
-          releaseEntity(entity);
-          excessScorch -= 1;
+        if (!isLiveActor(entity)) continue;
+        const comp = entity.get(VfxComponent);
+        if (comp.kind === "scorch" && comp.remainingSec < minRemaining) {
+          minRemaining = comp.remainingSec;
+          oldestScorch = entity;
         }
       }
-    }
-    const excessVfx = liveVfx.length - MAX_VFX_ENTITIES;
-    for (let i = 0; i < excessVfx; i += 1) {
-      const oldest = liveVfx[i];
-      if (oldest) {
-        releaseEntity(oldest);
+      if (!oldestScorch) {
+        break;
       }
+      releaseEntity(oldestScorch);
+      evictedVfxCount += 1;
+      excessScorch -= 1;
+    }
+
+    let excessVfx = liveVfx.length - evictedVfxCount - MAX_VFX_ENTITIES;
+    while (excessVfx > 0) {
+      let oldestVfx: Actor | null = null;
+      let minRemaining = Number.POSITIVE_INFINITY;
+      for (const entity of liveVfx) {
+        if (!isLiveActor(entity)) continue;
+        const remaining = entity.get(VfxComponent).remainingSec;
+        if (remaining < minRemaining) {
+          minRemaining = remaining;
+          oldestVfx = entity;
+        }
+      }
+      if (!oldestVfx) {
+        break;
+      }
+      releaseEntity(oldestVfx);
+      excessVfx -= 1;
     }
 
     for (const entity of liveVfx) {
@@ -123,12 +145,23 @@ export class LifetimeSystem extends System {
         liveTexts.push(entity);
       }
     }
-    const excessTexts = liveTexts.length - MAX_FLOATING_TEXTS;
-    for (let i = 0; i < excessTexts; i += 1) {
-      const oldest = liveTexts[i];
-      if (oldest) {
-        releaseEntity(oldest);
+    let excessTexts = liveTexts.length - MAX_FLOATING_TEXTS;
+    while (excessTexts > 0) {
+      let oldestText: Label | null = null;
+      let minRemaining = Number.POSITIVE_INFINITY;
+      for (const entity of liveTexts) {
+        if (!isLiveLabel(entity)) continue;
+        const remaining = entity.get(FloatingTextComponent).remainingSec;
+        if (remaining < minRemaining) {
+          minRemaining = remaining;
+          oldestText = entity;
+        }
       }
+      if (!oldestText) {
+        break;
+      }
+      releaseEntity(oldestText);
+      excessTexts -= 1;
     }
 
     for (const entity of liveTexts) {

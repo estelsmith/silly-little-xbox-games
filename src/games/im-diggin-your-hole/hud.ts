@@ -1051,11 +1051,11 @@ export class DigHud {
       const s = this.sim.saveSummary;
       sig += `${String(this.sim.menuSelectedIndex)}:${s ? `${s.depth.toFixed(1)}:${String(s.cash)}:${s.shovelName}` : "none"}`;
     } else if (mode === "shop") {
-      sig += `${String(this.sim.shopSelectedIndex)}:${String(this.sim.cash)}:${String(this.sim.backpack.length)}:${String(this.sim.shovelTierIdx)}:${String(this.sim.batteryTierIdx)}:${String(this.sim.backpackTierIdx)}:${String(this.sim.jetpackTierIdx)}:${String(this.sim.headlampOwned)}:${String(this.sim.dynamite)}:${String(this.sim.lamps)}`;
+      sig += `${String(this.sim.shopSelectedIndex)}:${String(this.sim.cash)}:${String(this.sim.backpack.length)}:${String(this.sim.getBackpackValue())}:${String(this.sim.shovelTierIdx)}:${String(this.sim.batteryTierIdx)}:${String(this.sim.backpackTierIdx)}:${String(this.sim.jetpackTierIdx)}:${String(this.sim.headlampOwned)}:${String(this.sim.dynamite)}:${String(this.sim.lamps)}`;
     } else if (mode === "paused") {
       sig += `${String(this.sim.pauseSelectedIndex)}:${String(this.sim.saveJustConfirmed)}`;
     } else {
-      sig += `${String(gamepadConnected)}:${String(this.sim.victorySelectedIndex)}:${String(this.sim.stats.treasuresCollected)}:${String(this.sim.stats.totalCashEarned)}`;
+      sig += `${String(gamepadConnected)}:${String(this.sim.victorySelectedIndex)}:${this.sim.stats.maxDepth.toFixed(1)}:${String(this.sim.stats.treasuresCollected)}:${String(this.sim.stats.totalCashEarned)}:${String(this.sim.stats.pipesNicked)}`;
     }
 
     if (sig === this.lastModalSig && this.lastMode === mode) {

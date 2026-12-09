@@ -156,6 +156,49 @@ describe("2D asset pipeline manifest validation", () => {
       ),
     ).toThrow(/chromaKey.color/);
   });
+
+  it("validates frame source path containment across POSIX, Windows, and traversal forms", () => {
+    const buildManifestWithSource = (source: string) =>
+      validateGameAssetManifest(
+        {
+          version: 1,
+          gameId: "g",
+          assets: [
+            {
+              id: "hero",
+              kind: "sprite",
+              cellSize: [64, 64],
+              frames: [{ source }],
+            },
+          ],
+        },
+        "g",
+      );
+
+    const rejectedSources = [
+      "/etc/passwd.png",
+      "\\rooted\\sprite.png",
+      "C:\\sprites\\hero.png",
+      "C:/sprites/hero.png",
+      "D:hero.png",
+      "../escape.png",
+      "sub/../escape.png",
+      "sub\\..\\escape.png",
+      "..",
+      ".",
+      "./",
+      "hero\0.png",
+    ];
+    for (const badSource of rejectedSources) {
+      expect(() => buildManifestWithSource(badSource), badSource).toThrow(/stay inside/);
+    }
+
+    const allowedSources = ["hero.raw.png", "frames/hero.raw.png", "./frames/hero..v2.raw.png"];
+    for (const goodSource of allowedSources) {
+      const parsed = buildManifestWithSource(goodSource);
+      expect(parsed.assets[0]?.frames[0]?.source).toBe(goodSource);
+    }
+  });
 });
 
 describe("2D asset pipeline imageOps", () => {
@@ -382,5 +425,107 @@ describe("2D asset pipeline compiler & check mode", () => {
     const checkDrift = await runAssetPipeline({ rootDir: tmpRoot, mode: "check" });
     expect(checkDrift.ok).toBe(false);
     expect(checkDrift.errors.some((e) => e.includes("out of sync"))).toBe(true);
+  });
+
+  it("prunes stale compiled raster assets and stale contact previews on build", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "slxg-assets-prune-"));
+    tempDirs.push(tmpRoot);
+
+    fs.mkdirSync(path.join(tmpRoot, "src", "games", "test-game"), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpRoot, ".prettierrc.json"),
+      JSON.stringify({ semi: true, singleQuote: false, trailingComma: "all", printWidth: 100 }),
+    );
+
+    await writeTestRawPng(path.join(tmpRoot, "assets-src", "test-game", "frog.raw.png"), 64, 64, {
+      x: 16,
+      y: 16,
+      w: 32,
+      h: 32,
+    });
+    await writeTestRawPng(path.join(tmpRoot, "assets-src", "test-game", "log.raw.png"), 64, 64, {
+      x: 12,
+      y: 20,
+      w: 40,
+      h: 24,
+    });
+
+    const manifestPath = path.join(tmpRoot, "assets-src", "test-game", "manifest.json");
+    fs.writeFileSync(
+      manifestPath,
+      JSON.stringify({
+        version: 1,
+        gameId: "test-game",
+        assets: [
+          {
+            id: "frog",
+            kind: "sprite",
+            cellSize: [64, 64],
+            chromaKey: { color: "#ff00ff" },
+            frames: [{ name: "idle", source: "frog.raw.png" }],
+          },
+          {
+            id: "legacy-log",
+            kind: "sprite",
+            cellSize: [64, 64],
+            chromaKey: { color: "#ff00ff" },
+            frames: [{ name: "idle", source: "log.raw.png" }],
+          },
+        ],
+      }),
+    );
+
+    const firstBuild = await runAssetPipeline({ rootDir: tmpRoot, mode: "build" });
+    expect(firstBuild.ok).toBe(true);
+
+    const outAssetsDir = path.join(tmpRoot, "src", "games", "test-game", "assets");
+    const previewDir = path.join(tmpRoot, "assets-src", "test-game", ".preview");
+    const frogPng = path.join(outAssetsDir, "frog.png");
+    const legacyLogPng = path.join(outAssetsDir, "legacy-log.png");
+    const frogContact = path.join(previewDir, "frog.contact.png");
+    const legacyLogContact = path.join(previewDir, "legacy-log.contact.png");
+    const staleNestedRaster = path.join(outAssetsDir, "old", "stale.webp");
+    const keepSvg = path.join(outAssetsDir, "keep.svg");
+    const keepPreviewNote = path.join(previewDir, "notes.txt");
+
+    fs.mkdirSync(path.dirname(staleNestedRaster), { recursive: true });
+    fs.copyFileSync(frogPng, staleNestedRaster);
+    fs.writeFileSync(keepSvg, "<svg></svg>", "utf8");
+    fs.writeFileSync(keepPreviewNote, "keep me", "utf8");
+
+    expect(fs.existsSync(legacyLogPng)).toBe(true);
+    expect(fs.existsSync(legacyLogContact)).toBe(true);
+    expect(fs.existsSync(staleNestedRaster)).toBe(true);
+
+    // Remove legacy-log from the manifest and rebuild
+    fs.writeFileSync(
+      manifestPath,
+      JSON.stringify({
+        version: 1,
+        gameId: "test-game",
+        assets: [
+          {
+            id: "frog",
+            kind: "sprite",
+            cellSize: [64, 64],
+            chromaKey: { color: "#ff00ff" },
+            frames: [{ name: "idle", source: "frog.raw.png" }],
+          },
+        ],
+      }),
+    );
+
+    const secondBuild = await runAssetPipeline({ rootDir: tmpRoot, mode: "build" });
+    expect(secondBuild.ok).toBe(true);
+    expect(fs.existsSync(frogPng)).toBe(true);
+    expect(fs.existsSync(frogContact)).toBe(true);
+    expect(fs.existsSync(legacyLogPng)).toBe(false);
+    expect(fs.existsSync(legacyLogContact)).toBe(false);
+    expect(fs.existsSync(staleNestedRaster)).toBe(false);
+    expect(fs.existsSync(keepSvg)).toBe(true);
+    expect(fs.existsSync(keepPreviewNote)).toBe(true);
+
+    const checkAfterPrune = await runAssetPipeline({ rootDir: tmpRoot, mode: "check" });
+    expect(checkAfterPrune.ok).toBe(true);
   });
 });

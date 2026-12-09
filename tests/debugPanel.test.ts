@@ -310,6 +310,14 @@ describe("DebugPanel", () => {
     }
     expect(level).toBe(10);
 
+    // C25: Empty / whitespace-only number input restores previous value instead of coercing to 0
+    if (numEl) {
+      numEl.value = "   ";
+      numEl.dispatch("change");
+      expect(level).toBe(10);
+      expect(numEl.value).toBe("10");
+    }
+
     // Preset button sets exact value and never keeps focus
     const preset5 = panelEl?.findAllByTag("button").find((b) => b.textContent === "5");
     expect(preset5?.tabIndex).toBe(-1);
@@ -317,8 +325,13 @@ describe("DebugPanel", () => {
     expect(level).toBe(5);
     expect(preset5?.blur).toHaveBeenCalled();
 
-    // Refresh interval syncs state cleanly
+    // P11: Refresh interval syncs state cleanly using direct element refs without querySelector polling
+    const controlsHost = panelEl?.children[1];
+    const querySpy = controlsHost ? vi.spyOn(controlsHost, "querySelector") : null;
+    level = 7;
     intervalCallbacks[0]?.();
+    expect(numEl?.value).toBe("7");
+    expect(querySpy).not.toHaveBeenCalled();
 
     // Closing the panel blurs any focused input still inside the panel and notifies the active handle
     if (numEl) {

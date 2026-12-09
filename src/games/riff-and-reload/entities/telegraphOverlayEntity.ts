@@ -7,9 +7,10 @@ import {
   type Vector,
   type World,
 } from "excalibur";
+import { isLiveActor } from "../../../shared/poolable.ts";
+import { VecPool } from "../../../shared/vecPool.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
 import { PlayerComponent } from "../components/playerComponent.ts";
-import { isLiveActor } from "../components/poolableComponent.ts";
 import { StageHazardComponent } from "../components/stageHazardComponent.ts";
 import {
   ARENA_HEIGHT,
@@ -21,6 +22,8 @@ import {
 
 const LASER_TELEGRAPH_WINDOW_SEC = 0.35;
 const LASER_LENGTH = 290;
+const SPREADER_LASER_OFFSETS: readonly number[] = [-0.26, 0, 0.26];
+const SHOOTER_LASER_OFFSETS: readonly number[] = [0];
 const CHARGE_LANE_LENGTH = 230;
 const MAX_LASER_SEGMENTS = 48;
 const MAX_CHARGE_LANES = 12;
@@ -73,32 +76,12 @@ export function createTelegraphOverlayEntity(world: World): Actor {
   const hazardQuery = world.query([StageHazardComponent]);
   const playerQuery = world.query([PlayerComponent]);
 
-  // Distinct pre-allocated Vector pools so Excalibur's deferred WebGL flush never aliases endpoints
-  const laserStarts: readonly Vector[] = Array.from({ length: MAX_LASER_SEGMENTS }, () =>
-    vec(0, 0),
-  );
-  const laserEnds: readonly Vector[] = Array.from({ length: MAX_LASER_SEGMENTS }, () => vec(0, 0));
-
-  const chargeStarts: readonly Vector[] = Array.from({ length: MAX_CHARGE_LANES }, () => vec(0, 0));
-  const chargeEnds: readonly Vector[] = Array.from({ length: MAX_CHARGE_LANES }, () => vec(0, 0));
-  const chargeHeadL: readonly Vector[] = Array.from({ length: MAX_CHARGE_LANES }, () => vec(0, 0));
-  const chargeHeadR: readonly Vector[] = Array.from({ length: MAX_CHARGE_LANES }, () => vec(0, 0));
-
-  const hazardCenters: readonly Vector[] = Array.from({ length: MAX_HAZARDS }, () => vec(0, 0));
-  const hazardCrossA1: readonly Vector[] = Array.from({ length: MAX_HAZARDS }, () => vec(0, 0));
-  const hazardCrossA2: readonly Vector[] = Array.from({ length: MAX_HAZARDS }, () => vec(0, 0));
-  const hazardCrossB1: readonly Vector[] = Array.from({ length: MAX_HAZARDS }, () => vec(0, 0));
-  const hazardCrossB2: readonly Vector[] = Array.from({ length: MAX_HAZARDS }, () => vec(0, 0));
-
-  const reviveCenters: readonly Vector[] = Array.from({ length: MAX_REVIVE_RINGS }, () =>
-    vec(0, 0),
-  );
-  const reviveArcPoints: readonly Vector[] = Array.from(
-    { length: MAX_REVIVE_RINGS * (REVIVE_ARC_SEGMENTS + 1) },
-    () => vec(0, 0),
-  );
+  const points = new VecPool(256);
+  const reviveArcScratch: Vector[] = [];
 
   overlay.graphics.onPostDraw = (ctx: ExcaliburGraphicsContext): void => {
+    points.reset();
+
     // 0. Co-op Downed Teammate Revive Zones
     let reviveIdx = 0;
     for (const entity of playerQuery.entities) {
@@ -112,11 +95,7 @@ export function createTelegraphOverlayEntity(world: World): Actor {
       if (!playerComp.isDowned) {
         continue;
       }
-      const center = reviveCenters[reviveIdx];
-      if (!center) {
-        continue;
-      }
-      center.setTo(entity.pos.x, entity.pos.y);
+      const center = points.next(entity.pos.x, entity.pos.y);
       const ratio = Math.max(
         0,
         Math.min(1, playerComp.reviveProgressSec / COOP_REVIVE_DURATION_SEC),
@@ -131,17 +110,17 @@ export function createTelegraphOverlayEntity(world: World): Actor {
       if (ratio > 0) {
         ctx.drawCircle(center, Math.max(8, COOP_REVIVE_RADIUS * ratio), COLOR_REVIVE_PROGRESS_FILL);
         const litSegments = Math.max(1, Math.round(ratio * REVIVE_ARC_SEGMENTS));
-        const baseOffset = reviveIdx * (REVIVE_ARC_SEGMENTS + 1);
+        reviveArcScratch.length = 0;
         for (let i = 0; i <= litSegments; i += 1) {
-          const pt = reviveArcPoints[baseOffset + i];
-          if (!pt) continue;
           const c = REVIVE_ARC_COS[i] ?? 0;
           const s = REVIVE_ARC_SIN[i] ?? -1;
-          pt.setTo(center.x + c * COOP_REVIVE_RADIUS, center.y + s * COOP_REVIVE_RADIUS);
+          reviveArcScratch.push(
+            points.next(center.x + c * COOP_REVIVE_RADIUS, center.y + s * COOP_REVIVE_RADIUS),
+          );
         }
         for (let i = 0; i < litSegments; i += 1) {
-          const p0 = reviveArcPoints[baseOffset + i];
-          const p1 = reviveArcPoints[baseOffset + i + 1];
+          const p0 = reviveArcScratch[i];
+          const p1 = reviveArcScratch[i + 1];
           if (p0 && p1) {
             ctx.drawLine(p0, p1, COLOR_REVIVE_PROGRESS_ARC, 5);
           }
@@ -160,11 +139,7 @@ export function createTelegraphOverlayEntity(world: World): Actor {
         continue;
       }
       const comp = entity.get(StageHazardComponent);
-      const center = hazardCenters[hazardIdx];
-      if (!center) {
-        continue;
-      }
-      center.setTo(entity.pos.x, entity.pos.y);
+      const center = points.next(entity.pos.x, entity.pos.y);
 
       if (comp.phase === "telegraph") {
         const progress = comp.progress;
@@ -174,18 +149,18 @@ export function createTelegraphOverlayEntity(world: World): Actor {
 
         if (comp.kind === "mortar") {
           const crossHalf = Math.max(8, comp.radius * 0.22);
-          const a1 = hazardCrossA1[hazardIdx];
-          const a2 = hazardCrossA2[hazardIdx];
-          const b1 = hazardCrossB1[hazardIdx];
-          const b2 = hazardCrossB2[hazardIdx];
-          if (a1 && a2 && b1 && b2) {
-            a1.setTo(center.x - crossHalf, center.y - crossHalf);
-            a2.setTo(center.x + crossHalf, center.y + crossHalf);
-            b1.setTo(center.x - crossHalf, center.y + crossHalf);
-            b2.setTo(center.x + crossHalf, center.y - crossHalf);
-            ctx.drawLine(a1, a2, COLOR_HAZARD_CROSS, 2);
-            ctx.drawLine(b1, b2, COLOR_HAZARD_CROSS, 2);
-          }
+          ctx.drawLine(
+            points.next(center.x - crossHalf, center.y - crossHalf),
+            points.next(center.x + crossHalf, center.y + crossHalf),
+            COLOR_HAZARD_CROSS,
+            2,
+          );
+          ctx.drawLine(
+            points.next(center.x - crossHalf, center.y + crossHalf),
+            points.next(center.x + crossHalf, center.y - crossHalf),
+            COLOR_HAZARD_CROSS,
+            2,
+          );
         }
       } else {
         const fade = Math.max(0.05, 1 - comp.progress);
@@ -223,23 +198,22 @@ export function createTelegraphOverlayEntity(world: World): Actor {
         ai.fireTimerSec <= LASER_TELEGRAPH_WINDOW_SEC
       ) {
         const urgency = 1 - ai.fireTimerSec / LASER_TELEGRAPH_WINDOW_SEC;
-        const offsets = ai.archetype === "spreader" ? [-0.26, 0, 0.26] : [0];
+        const offsets =
+          ai.archetype === "spreader" ? SPREADER_LASER_OFFSETS : SHOOTER_LASER_OFFSETS;
         ctx.save();
         ctx.opacity = 0.35 + urgency * 0.65;
         for (const offset of offsets) {
           if (laserIdx >= MAX_LASER_SEGMENTS) {
             break;
           }
-          const start = laserStarts[laserIdx];
-          const end = laserEnds[laserIdx];
-          if (!start || !end) {
-            break;
-          }
           const angle = actor.rotation + offset;
           const cos = Math.cos(angle);
           const sin = Math.sin(angle);
-          start.setTo(actor.pos.x + cos * (ai.radius + 4), actor.pos.y + sin * (ai.radius + 4));
-          end.setTo(
+          const start = points.next(
+            actor.pos.x + cos * (ai.radius + 4),
+            actor.pos.y + sin * (ai.radius + 4),
+          );
+          const end = points.next(
             clampArenaX(actor.pos.x + cos * LASER_LENGTH),
             clampArenaY(actor.pos.y + sin * LASER_LENGTH),
           );
@@ -252,31 +226,25 @@ export function createTelegraphOverlayEntity(world: World): Actor {
 
       // Brute & Boss telegraphed charge-lane arrow
       if (ai.chargeState === "windup" && chargeIdx < MAX_CHARGE_LANES) {
-        const start = chargeStarts[chargeIdx];
-        const end = chargeEnds[chargeIdx];
-        const headL = chargeHeadL[chargeIdx];
-        const headR = chargeHeadR[chargeIdx];
-        if (start && end && headL && headR) {
-          const cos = Math.cos(ai.chargeAngle);
-          const sin = Math.sin(ai.chargeAngle);
-          start.setTo(actor.pos.x + cos * ai.radius, actor.pos.y + sin * ai.radius);
-          const endX = clampArenaX(actor.pos.x + cos * CHARGE_LANE_LENGTH);
-          const endY = clampArenaY(actor.pos.y + sin * CHARGE_LANE_LENGTH);
-          end.setTo(endX, endY);
-          headL.setTo(
-            endX - Math.cos(ai.chargeAngle - 0.52) * 20,
-            endY - Math.sin(ai.chargeAngle - 0.52) * 20,
-          );
-          headR.setTo(
-            endX - Math.cos(ai.chargeAngle + 0.52) * 20,
-            endY - Math.sin(ai.chargeAngle + 0.52) * 20,
-          );
-          ctx.drawLine(start, end, COLOR_CHARGE_LANE, ai.radius * 1.15);
-          ctx.drawLine(start, end, COLOR_CHARGE_LINE, 3);
-          ctx.drawLine(end, headL, COLOR_CHARGE_LINE, 3.5);
-          ctx.drawLine(end, headR, COLOR_CHARGE_LINE, 3.5);
-          chargeIdx += 1;
-        }
+        const cos = Math.cos(ai.chargeAngle);
+        const sin = Math.sin(ai.chargeAngle);
+        const start = points.next(actor.pos.x + cos * ai.radius, actor.pos.y + sin * ai.radius);
+        const endX = clampArenaX(actor.pos.x + cos * CHARGE_LANE_LENGTH);
+        const endY = clampArenaY(actor.pos.y + sin * CHARGE_LANE_LENGTH);
+        const end = points.next(endX, endY);
+        const headL = points.next(
+          endX - Math.cos(ai.chargeAngle - 0.52) * 20,
+          endY - Math.sin(ai.chargeAngle - 0.52) * 20,
+        );
+        const headR = points.next(
+          endX - Math.cos(ai.chargeAngle + 0.52) * 20,
+          endY - Math.sin(ai.chargeAngle + 0.52) * 20,
+        );
+        ctx.drawLine(start, end, COLOR_CHARGE_LANE, ai.radius * 1.15);
+        ctx.drawLine(start, end, COLOR_CHARGE_LINE, 3);
+        ctx.drawLine(end, headL, COLOR_CHARGE_LINE, 3.5);
+        ctx.drawLine(end, headR, COLOR_CHARGE_LINE, 3.5);
+        chargeIdx += 1;
       }
     }
   };

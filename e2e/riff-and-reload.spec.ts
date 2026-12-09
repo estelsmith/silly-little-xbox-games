@@ -1,15 +1,13 @@
 import { expect, test } from "@playwright/test";
 import {
   attachErrorCollectors,
-  clickCanvasAt,
   enterLauncherFromSplash,
+  launchLauncherCard,
   pressKeyHeld,
+  returnToLauncherFromPause,
   waitForAnimationFrames,
   waitForAppReady,
-  waitForScene,
 } from "./helpers.ts";
-
-const PAUSE_LAUNCHER_BUTTON = { x: 780, y: 582 };
 
 test.describe("Riff & Reload Visual Regression", () => {
   test("renders deterministic gameplay, new enemies & props, Boss/Overdrive HUD, Encore Perks, Pause, and Game Over", async ({
@@ -20,13 +18,7 @@ test.describe("Riff & Reload Visual Regression", () => {
     await enterLauncherFromSplash(page);
 
     // Launch Riff & Reload (Card 1 is focused by default) -> opens Join Lobby
-    await pressKeyHeld(page, "Enter");
-    await waitForScene(page, "riff-and-reload");
-    await page.waitForFunction(
-      () => window.__GAME_DEBUG__?.getActive()?.gameId === "riff-and-reload",
-      undefined,
-      { timeout: 10_000 },
-    );
+    await launchLauncherCard(page, 0, "riff-and-reload");
 
     const lobbySnapshot = await page.evaluate(() => ({
       state: window.__GAME_DEBUG__?.getState() ?? null,
@@ -38,8 +30,8 @@ test.describe("Riff & Reload Visual Regression", () => {
     await waitForAnimationFrames(page, 3);
     await expect(page).toHaveScreenshot("00-riff-lobby.png");
 
-    // Press Menu / Escape to start live 1P gameplay from the Lobby
-    await pressKeyHeld(page, "Escape");
+    // Press Enter to start live 1P gameplay from the Lobby (Escape returns to Launcher)
+    await pressKeyHeld(page, "Enter");
     await page.waitForFunction(
       () => window.__GAME_DEBUG__?.getState()?.isLobby === false,
       undefined,
@@ -413,11 +405,7 @@ test.describe("Riff & Reload Visual Regression", () => {
       dbg?.invoke("togglePause");
     });
     await waitForAnimationFrames(page, 3);
-    await clickCanvasAt(page, PAUSE_LAUNCHER_BUTTON.x, PAUSE_LAUNCHER_BUTTON.y);
-    await waitForScene(page, "launcher", 5_000);
-    await page.waitForFunction(() => window.__GAME_DEBUG__?.getActive() === null, undefined, {
-      timeout: 5_000,
-    });
+    await returnToLauncherFromPause(page);
 
     const cursorAfterReturn = await page.evaluate(
       () => document.querySelector("canvas")?.style.cursor ?? null,

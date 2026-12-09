@@ -1,3 +1,5 @@
+import { disconnectOnEnded, subscribeVisibilityChange } from "../../shared/audio.ts";
+
 interface MusicBar {
   readonly bassHz: number;
   readonly pickupBassHz: number;
@@ -137,26 +139,20 @@ export class DigSoundPlayer {
   private musicDepth = 0;
   private lastMusicCutoffHz = -1;
 
-  private mutedByVisibility = false;
+  private mutedByVisibility = typeof document !== "undefined" ? document.hidden : false;
   private disposed = false;
-
-  private readonly handleVisibilityChange = (): void => {
-    if (typeof document === "undefined") {
-      return;
-    }
-    this.mutedByVisibility = document.hidden;
-    if (this.mutedByVisibility) {
-      this.setJetpackLoop(false);
-      this.pauseMusicTimer();
-    } else if (this.musicDesired) {
-      this.startMusicTimer();
-    }
-  };
+  private readonly unsubscribeVisibility: () => void;
 
   constructor(private readonly getSharedContext?: () => AudioContext | null) {
-    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
-      document.addEventListener("visibilitychange", this.handleVisibilityChange);
-    }
+    this.unsubscribeVisibility = subscribeVisibilityChange((hidden) => {
+      this.mutedByVisibility = hidden;
+      if (this.mutedByVisibility) {
+        this.setJetpackLoop(false);
+        this.pauseMusicTimer();
+      } else if (this.musicDesired) {
+        this.startMusicTimer();
+      }
+    });
   }
 
   private resolveContext(): AudioContext | null {
@@ -222,11 +218,7 @@ export class DigSoundPlayer {
     src.connect(filter);
     filter.connect(gain);
     gain.connect(ctx.destination);
-    src.onended = () => {
-      src.disconnect();
-      filter.disconnect();
-      gain.disconnect();
-    };
+    disconnectOnEnded(src, [src, filter, gain]);
     src.start(now);
     src.stop(now + 0.15);
 
@@ -240,10 +232,7 @@ export class DigSoundPlayer {
     oGain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
     osc.connect(oGain);
     oGain.connect(ctx.destination);
-    osc.onended = () => {
-      osc.disconnect();
-      oGain.disconnect();
-    };
+    disconnectOnEnded(osc, [osc, oGain]);
     osc.start(now);
     osc.stop(now + 0.125);
   }
@@ -261,10 +250,7 @@ export class DigSoundPlayer {
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
     osc.connect(gain);
     gain.connect(ctx.destination);
-    osc.onended = () => {
-      osc.disconnect();
-      gain.disconnect();
-    };
+    disconnectOnEnded(osc, [osc, gain]);
     osc.start(now);
     osc.stop(now + 0.11);
   }
@@ -287,10 +273,7 @@ export class DigSoundPlayer {
       gain.gain.exponentialRampToValueAtTime(0.001, start + 0.18);
       osc.connect(gain);
       gain.connect(ctx.destination);
-      osc.onended = () => {
-        osc.disconnect();
-        gain.disconnect();
-      };
+      disconnectOnEnded(osc, [osc, gain]);
       osc.start(start);
       osc.stop(start + 0.19);
     }
@@ -313,10 +296,7 @@ export class DigSoundPlayer {
       gain.gain.exponentialRampToValueAtTime(0.001, start + 0.16);
       osc.connect(gain);
       gain.connect(ctx.destination);
-      osc.onended = () => {
-        osc.disconnect();
-        gain.disconnect();
-      };
+      disconnectOnEnded(osc, [osc, gain]);
       osc.start(start);
       osc.stop(start + 0.17);
     }
@@ -339,11 +319,7 @@ export class DigSoundPlayer {
     src.connect(filter);
     filter.connect(gain);
     gain.connect(ctx.destination);
-    src.onended = () => {
-      src.disconnect();
-      filter.disconnect();
-      gain.disconnect();
-    };
+    disconnectOnEnded(src, [src, filter, gain]);
     src.start(now);
     src.stop(now + 0.5);
 
@@ -356,10 +332,7 @@ export class DigSoundPlayer {
     oGain.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
     osc.connect(oGain);
     oGain.connect(ctx.destination);
-    osc.onended = () => {
-      osc.disconnect();
-      oGain.disconnect();
-    };
+    disconnectOnEnded(osc, [osc, oGain]);
     osc.start(now);
     osc.stop(now + 0.43);
   }
@@ -378,10 +351,7 @@ export class DigSoundPlayer {
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
     osc.connect(gain);
     gain.connect(ctx.destination);
-    osc.onended = () => {
-      osc.disconnect();
-      gain.disconnect();
-    };
+    disconnectOnEnded(osc, [osc, gain]);
     osc.start(now);
     osc.stop(now + 0.27);
   }
@@ -399,10 +369,7 @@ export class DigSoundPlayer {
     gain.gain.exponentialRampToValueAtTime(0.001, now + 0.07);
     osc.connect(gain);
     gain.connect(ctx.destination);
-    osc.onended = () => {
-      osc.disconnect();
-      gain.disconnect();
-    };
+    disconnectOnEnded(osc, [osc, gain]);
     osc.start(now);
     osc.stop(now + 0.08);
   }
@@ -424,10 +391,7 @@ export class DigSoundPlayer {
       gain.gain.exponentialRampToValueAtTime(0.001, start + 0.45);
       osc.connect(gain);
       gain.connect(ctx.destination);
-      osc.onended = () => {
-        osc.disconnect();
-        gain.disconnect();
-      };
+      disconnectOnEnded(osc, [osc, gain]);
       osc.start(start);
       osc.stop(start + 0.47);
     }
@@ -480,11 +444,7 @@ export class DigSoundPlayer {
     src.connect(filter);
     filter.connect(gain);
     gain.connect(ctx.destination);
-    src.onended = () => {
-      src.disconnect();
-      filter.disconnect();
-      gain.disconnect();
-    };
+    disconnectOnEnded(src, [src, filter, gain]);
     src.start();
     this.jetpackSource = src;
     this.jetpackFilter = filter;
@@ -525,6 +485,18 @@ export class DigSoundPlayer {
     return filter;
   }
 
+  private rampParam(
+    ctx: AudioContext,
+    param: AudioParam,
+    target: number,
+    durationSec: number,
+  ): void {
+    const now = ctx.currentTime;
+    param.cancelScheduledValues(now);
+    param.setValueAtTime(param.value, now);
+    param.linearRampToValueAtTime(target, now + durationSec);
+  }
+
   private updateMusicFilterCutoff(): void {
     const ctx = this.sharedCtx ?? this.ownedCtx;
     if (!ctx || !this.musicFilter) {
@@ -537,7 +509,7 @@ export class DigSoundPlayer {
       return;
     }
     this.lastMusicCutoffHz = targetHz;
-    this.musicFilter.frequency.linearRampToValueAtTime(targetHz, ctx.currentTime + 0.25);
+    this.rampParam(ctx, this.musicFilter.frequency, targetHz, 0.25);
   }
 
   private startMusicTimer(): void {
@@ -550,7 +522,7 @@ export class DigSoundPlayer {
     }
     this.ensureMusicBus(ctx);
     if (this.musicBus) {
-      this.musicBus.gain.linearRampToValueAtTime(MUSIC_BUS_GAIN, ctx.currentTime + 0.25);
+      this.rampParam(ctx, this.musicBus.gain, MUSIC_BUS_GAIN, 0.25);
     }
     this.playMusicStep();
     this.musicTimer = setInterval(() => {
@@ -565,7 +537,7 @@ export class DigSoundPlayer {
     }
     const ctx = this.sharedCtx ?? this.ownedCtx;
     if (ctx && this.musicBus) {
-      this.musicBus.gain.linearRampToValueAtTime(0.0001, ctx.currentTime + 0.18);
+      this.rampParam(ctx, this.musicBus.gain, 0.0001, 0.18);
     }
   }
 
@@ -574,7 +546,7 @@ export class DigSoundPlayer {
       return;
     }
     const ctx = this.resolveContext();
-    if (!ctx) {
+    if (!ctx || ctx.state !== "running") {
       return;
     }
     const dest = this.ensureMusicBus(ctx);
@@ -637,11 +609,7 @@ export class DigSoundPlayer {
 
     osc.connect(gain);
     gain.connect(dest);
-    osc.onended = () => {
-      osc.onended = null;
-      osc.disconnect();
-      gain.disconnect();
-    };
+    disconnectOnEnded(osc, [osc, gain]);
     osc.start(startTime);
     osc.stop(startTime + attackSec + releaseSec + 0.02);
   }
@@ -651,9 +619,7 @@ export class DigSoundPlayer {
     this.musicDesired = false;
     this.pauseMusicTimer();
     this.setJetpackLoop(false);
-    if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
-      document.removeEventListener("visibilitychange", this.handleVisibilityChange);
-    }
+    this.unsubscribeVisibility();
     if (this.musicFilter) {
       this.musicFilter.disconnect();
       this.musicFilter = null;

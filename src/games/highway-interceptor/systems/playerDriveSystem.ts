@@ -1,7 +1,7 @@
 import { System, SystemType, type Actor, type Query, type World } from "excalibur";
 import type { InputReader } from "../../../shared/input.ts";
 import type { HighwayAudioEngine } from "../audio/highwayAudio.ts";
-import { isLiveActor } from "../components/poolableComponent.ts";
+import { isLiveActor } from "../../../shared/poolable.ts";
 import { VehicleComponent } from "../components/vehicleComponent.ts";
 import {
   ACCEL_MPH_PER_SEC,
@@ -79,7 +79,7 @@ export function readDriveControls(input: InputReader): DriveControls {
       brake: padBrake || kb.held.down,
       // Xbox: RB fires MGs; Mouse: Left Click fires MGs (F/Shift do nothing)
       fireGuns: padFireGuns || kb.held.triggerRight,
-      // Xbox: A deploys gadget; Mouse: Right Click deploys gadget (Space/Enter do nothing)
+      // Xbox: A deploys gadget; Keyboard/Mouse: Right Click or E deploys gadget (Space/Enter do nothing)
       deployGadget: padDeployGadget || kb.justPressed.triggerLeft,
     };
   }
@@ -166,6 +166,9 @@ export class PlayerDriveSystem extends System {
 
     // Handle active Weapons Van docking lock-in animation
     if (this.state.isDocking) {
+      player.isSpinningOut = false;
+      player.spinTimerSec = 0;
+      player.spinReason = "none";
       this.state.dockingTimerSec = Math.max(0, this.state.dockingTimerSec - dtSec);
       this.state.speedMph += (VAN_CRUISE_SPEED_MPH - this.state.speedMph) * Math.min(1, dtSec * 8);
       if (vanActor) {
@@ -191,7 +194,6 @@ export class PlayerDriveSystem extends System {
     }
 
     // Speed control (RT accelerates, LT brakes, otherwise gently coasts toward cruise speed)
-    this.state.playerAccelerating = controls.accelerate;
     this.state.playerBraking = controls.brake && !controls.accelerate;
     if (controls.accelerate && !controls.brake) {
       this.state.speedMph = Math.min(

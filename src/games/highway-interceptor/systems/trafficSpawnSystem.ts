@@ -1,6 +1,6 @@
 import { System, SystemType, type Query, type World } from "excalibur";
 import type { HighwayAudioEngine } from "../audio/highwayAudio.ts";
-import { isLiveActor } from "../components/poolableComponent.ts";
+import { isLiveActor } from "../../../shared/poolable.ts";
 import { VehicleComponent } from "../components/vehicleComponent.ts";
 import {
   ALL_CIVILIAN_ARCHETYPES,
@@ -84,6 +84,10 @@ export class TrafficSpawnSystem extends System {
     this.vanPendingSpawn = false;
   }
 
+  cancelPendingVan(): void {
+    this.vanPendingSpawn = false;
+  }
+
   override onUpdate(elapsedMs: number): void {
     if (!this.state.shouldUpdateSim()) {
       return;
@@ -139,7 +143,7 @@ export class TrafficSpawnSystem extends System {
       } else {
         vanLive = true;
       }
-      const laneBit = 1 << Math.max(0, Math.min(LANE_COUNT - 1, v.laneIndex));
+      const laneBit = 1 << laneIndexForX(entity.pos.x);
       if (entity.pos.y < 180) {
         occupiedTopMask |= laneBit;
       }

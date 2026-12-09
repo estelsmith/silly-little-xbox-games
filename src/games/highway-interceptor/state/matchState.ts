@@ -87,7 +87,6 @@ export class HighwayMatchState {
   playerHp = PLAYER_MAX_HP;
   playerMaxHp = PLAYER_MAX_HP;
   playerBraking = false;
-  playerAccelerating = false;
 
   constructor() {
     this.syncRecordsFromStorage();
@@ -139,7 +138,6 @@ export class HighwayMatchState {
     this.playerHp = PLAYER_MAX_HP;
     this.playerMaxHp = PLAYER_MAX_HP;
     this.playerBraking = false;
-    this.playerAccelerating = false;
   }
 
   syncRecordsFromStorage(): void {
@@ -149,7 +147,10 @@ export class HighwayMatchState {
   }
 
   persistRecords(): void {
-    const saved = saveHighwayHighScore(this.score, this.distanceMeters);
+    const saved = saveHighwayHighScore(
+      Math.max(this.score, this.bestScore),
+      Math.max(this.distanceMeters, this.bestDistanceMeters),
+    );
     this.bestScore = saved.bestScore;
     this.bestDistanceMeters = saved.bestDistanceMeters;
   }

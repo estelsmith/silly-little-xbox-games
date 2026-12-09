@@ -243,6 +243,7 @@ export function createHoppersDebugHandle(bridge: HoppersDebugSceneBridge): GameD
         comp.hopElapsedSec = 0;
         comp.hopTargetPlatform = null;
         comp.hopTargetSlotOffsetX = 0;
+        comp.justLanded = false;
         comp.justLandedOnPlatform = false;
         comp.bufferedDirection = null;
         comp.lastCarrierVx = 0;

@@ -5,6 +5,7 @@ import {
   drawXboxBackdrop,
   drawXboxControllerEmblem,
   drawXboxWordmark,
+  getShowcasePanelRect,
   XBOX_THEME,
 } from "./brandArt.ts";
 
@@ -35,16 +36,11 @@ export function computeDisplayProgress(
   return Math.min(safeActual, easedTime);
 }
 
-export function drawXboxLoadingScreen(
+function drawXboxLoadingStaticBackdrop(
   ctx: CanvasRenderingContext2D,
   width: number,
   height: number,
-  progress: number,
-  elapsedSeconds = 0,
 ): void {
-  const safeProgress = clampProgress(progress);
-  const pulse = 0.65 + Math.sin(elapsedSeconds * 3.4) * 0.35;
-
   ctx.save();
 
   drawXboxBackdrop(ctx, width, height, {
@@ -57,10 +53,12 @@ export function drawXboxLoadingScreen(
   });
 
   // Wide310x150Logo-inspired green-trimmed rounded showcase frame (aligned with SplashScene)
-  const panelWidth = Math.min(940, width - 120);
-  const panelHeight = 356;
-  const panelX = (width - panelWidth) / 2;
-  const panelY = Math.round(height * 0.415 - panelHeight / 2);
+  const {
+    x: panelX,
+    y: panelY,
+    width: panelWidth,
+    height: panelHeight,
+  } = getShowcasePanelRect(width, height);
 
   traceRoundedRect(ctx, panelX, panelY, panelWidth, panelHeight, 28);
   const panelGrad = ctx.createLinearGradient(panelX, panelY, panelX, panelY + panelHeight);
@@ -80,6 +78,36 @@ export function drawXboxLoadingScreen(
   ctx.fillStyle = rimGrad;
   ctx.fillRect(panelX + 40, panelY + 1, panelWidth - 80, 2);
 
+  // Static emerald loading bar track (aligned vertically with SplashScene's Start CTA)
+  const barWidth = Math.min(620, width - 160);
+  const barHeight = 16;
+  const barX = (width - barWidth) / 2;
+  const barY = panelY + panelHeight + 70;
+
+  traceRoundedRect(ctx, barX, barY, barWidth, barHeight, barHeight / 2);
+  ctx.fillStyle = XBOX_THEME.surface;
+  ctx.fill();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = XBOX_THEME.greenBorder;
+  ctx.stroke();
+
+  ctx.restore();
+}
+
+function drawXboxLoadingForeground(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  progress: number,
+  elapsedSeconds = 0,
+): void {
+  const safeProgress = clampProgress(progress);
+  const pulse = 0.65 + Math.sin(elapsedSeconds * 3.4) * 0.35;
+
+  ctx.save();
+
+  const { x: panelX, y: panelY, height: panelHeight } = getShowcasePanelRect(width, height);
+
   // Xbox controller emblem + two-tone brand wordmark (mirrors SplashScreen.scale-200.png)
   const centerY = panelY + panelHeight / 2;
   drawXboxControllerEmblem(ctx, panelX + 218, centerY, 1.32, {
@@ -93,18 +121,11 @@ export function drawXboxLoadingScreen(
     lineGap: 62,
   });
 
-  // Sleek Xbox emerald loading bar (aligned vertically with SplashScene's Start CTA)
+  // Animated fill + sheen inside the pre-rendered loading bar track
   const barWidth = Math.min(620, width - 160);
   const barHeight = 16;
   const barX = (width - barWidth) / 2;
   const barY = panelY + panelHeight + 70;
-
-  traceRoundedRect(ctx, barX, barY, barWidth, barHeight, barHeight / 2);
-  ctx.fillStyle = XBOX_THEME.surface;
-  ctx.fill();
-  ctx.lineWidth = 2;
-  ctx.strokeStyle = XBOX_THEME.greenBorder;
-  ctx.stroke();
 
   const innerPad = 3;
   const maxFillW = barWidth - innerPad * 2;
@@ -157,10 +178,24 @@ export function drawXboxLoadingScreen(
   ctx.restore();
 }
 
+export function drawXboxLoadingScreen(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  progress: number,
+  elapsedSeconds = 0,
+): void {
+  drawXboxLoadingStaticBackdrop(ctx, width, height);
+  drawXboxLoadingForeground(ctx, width, height, progress, elapsedSeconds);
+}
+
 export class XboxLoader extends DefaultLoader {
   private elapsedSeconds = 0;
   private loadStartTimeMs = 0;
   private readonly minDurationMs: number;
+  private staticBackdropCanvas: HTMLCanvasElement | null = null;
+  private staticBackdropWidth = 0;
+  private staticBackdropHeight = 0;
 
   constructor(loadables: Loadable<unknown>[] = [], minDurationMs = DEFAULT_MIN_LOADING_MS) {
     super({ loadables });
@@ -170,11 +205,43 @@ export class XboxLoader extends DefaultLoader {
     this.canvas.filtering = ImageFiltering.Blended;
   }
 
+  private ensureStaticBackdrop(width: number, height: number): HTMLCanvasElement | null {
+    if (
+      this.staticBackdropCanvas &&
+      this.staticBackdropWidth === width &&
+      this.staticBackdropHeight === height
+    ) {
+      return this.staticBackdropCanvas;
+    }
+    if (typeof document === "undefined") {
+      return null;
+    }
+    const offscreen = document.createElement("canvas");
+    offscreen.width = Math.max(1, Math.round(width * UI_CANVAS_QUALITY));
+    offscreen.height = Math.max(1, Math.round(height * UI_CANVAS_QUALITY));
+    const offCtx = offscreen.getContext("2d");
+    if (!offCtx) {
+      return null;
+    }
+    offCtx.save();
+    offCtx.scale(UI_CANVAS_QUALITY, UI_CANVAS_QUALITY);
+    drawXboxLoadingStaticBackdrop(offCtx, width, height);
+    offCtx.restore();
+
+    this.staticBackdropCanvas = offscreen;
+    this.staticBackdropWidth = width;
+    this.staticBackdropHeight = height;
+    return offscreen;
+  }
+
   override onInitialize(engine: Engine): void {
     super.onInitialize(engine);
     this.canvas.quality = UI_CANVAS_QUALITY;
     this.canvas.smoothing = true;
     this.canvas.filtering = ImageFiltering.Blended;
+    const width = this.canvas.width > 0 ? this.canvas.width : DEFAULT_WIDTH;
+    const height = this.canvas.height > 0 ? this.canvas.height : DEFAULT_HEIGHT;
+    this.ensureStaticBackdrop(width, height);
   }
 
   get displayProgress(): number {
@@ -196,10 +263,19 @@ export class XboxLoader extends DefaultLoader {
   override onDraw(ctx: CanvasRenderingContext2D): void {
     const width = this.canvas.width > 0 ? this.canvas.width : DEFAULT_WIDTH;
     const height = this.canvas.height > 0 ? this.canvas.height : DEFAULT_HEIGHT;
-    drawXboxLoadingScreen(ctx, width, height, this.displayProgress, this.elapsedSeconds);
+    const backdrop = this.ensureStaticBackdrop(width, height);
+    if (backdrop) {
+      ctx.drawImage(backdrop, 0, 0, width, height);
+      drawXboxLoadingForeground(ctx, width, height, this.displayProgress, this.elapsedSeconds);
+    } else {
+      drawXboxLoadingScreen(ctx, width, height, this.displayProgress, this.elapsedSeconds);
+    }
   }
 
   override async onAfterLoad(): Promise<void> {
+    if (this.minDurationMs <= 0) {
+      return;
+    }
     const startedAt = this.loadStartTimeMs > 0 ? this.loadStartTimeMs : Date.now();
     const elapsedMs = Date.now() - startedAt;
     const remainingMs = Math.max(0, this.minDurationMs - elapsedMs);

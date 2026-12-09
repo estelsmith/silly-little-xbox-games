@@ -1,7 +1,7 @@
 import type { Actor } from "excalibur";
 import type { InputReader } from "../../../shared/input.ts";
 import type { HighwayAudioEngine } from "../audio/highwayAudio.ts";
-import { releaseEntity } from "../components/poolableComponent.ts";
+import { releaseEntity } from "../../../shared/poolable.ts";
 import type { HighwayEntityPools } from "../scene/entityPools.ts";
 import type { HighwayMatchState } from "../state/matchState.ts";
 

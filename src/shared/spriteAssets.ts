@@ -45,6 +45,7 @@ export class ManagedSpriteSheet {
   private readonly frameCache = new Map<number, Sprite>();
   private readonly loadedListeners = new Set<() => void>();
   private loadPromise: Promise<boolean> | null = null;
+  private disposalGeneration = 0;
 
   constructor(asset: CompiledSpriteAsset) {
     this.asset = asset;
@@ -80,27 +81,36 @@ export class ManagedSpriteSheet {
     if (this.loadPromise) {
       return this.loadPromise;
     }
+    const generation = this.disposalGeneration;
     this.loadPromise = image
       .load()
       .then(() => {
+        if (generation !== this.disposalGeneration) {
+          return false;
+        }
         this.ensureSheetBuilt(image);
-        for (const listener of this.loadedListeners) {
+        const listeners = Array.from(this.loadedListeners);
+        this.loadedListeners.clear();
+        for (const listener of listeners) {
           listener();
         }
         return true;
       })
       .catch(() => {
-        this.loadPromise = null;
+        if (generation === this.disposalGeneration) {
+          this.loadPromise = null;
+        }
         return false;
       });
     return this.loadPromise;
   }
 
   onLoaded(listener: () => void): () => void {
-    this.loadedListeners.add(listener);
     if (this.isLoaded()) {
       listener();
+      return () => {};
     }
+    this.loadedListeners.add(listener);
     return () => {
       this.loadedListeners.delete(listener);
     };
@@ -111,7 +121,8 @@ export class ManagedSpriteSheet {
     if (!image?.isLoaded) {
       return null;
     }
-    const clampedIndex = Math.max(0, Math.min(this.asset.frameCount - 1, Math.floor(frameIndex)));
+    const safeFrameIndex = Number.isFinite(frameIndex) ? Math.floor(frameIndex) : 0;
+    const clampedIndex = Math.max(0, Math.min(this.asset.frameCount - 1, safeFrameIndex));
     const cached = this.frameCache.get(clampedIndex);
     if (cached) {
       return cached;
@@ -148,9 +159,14 @@ export class ManagedSpriteSheet {
   }
 
   dispose(): void {
+    this.disposalGeneration += 1;
+    this.loadPromise = null;
     this.frameCache.clear();
     this.loadedListeners.clear();
     this.sheet = null;
+    if (this.imageSource && typeof Image !== "undefined") {
+      this.imageSource.unload();
+    }
   }
 
   private ensureSheetBuilt(image: ImageSource): SpriteSheet {

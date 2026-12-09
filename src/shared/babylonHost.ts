@@ -3,7 +3,6 @@ import { Engine as BabylonEngine } from "@babylonjs/core/Engines/engine";
 import { Color4 } from "@babylonjs/core/Maths/math.color";
 import { Scene as BabylonScene } from "@babylonjs/core/scene";
 import type { CustomGameContext, GameRuntimeHandle } from "./types.ts";
-import { computeRenderPixelRatio } from "./ui.ts";
 
 const DEFAULT_LOGICAL_WIDTH = 1280;
 const DEFAULT_LOGICAL_HEIGHT = 720;
@@ -71,6 +70,11 @@ export interface BabylonGameConfig {
   setup(args: BabylonSetupArgs): BabylonSceneCallbacks | undefined;
 }
 
+function computeBabylonPixelRatio(dpr: number, maxPixelRatio: number): number {
+  const safeDpr = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+  return Math.max(1, Math.min(maxPixelRatio, safeDpr));
+}
+
 function getViewportSize(
   container: HTMLElement,
   fallbackWidth: number,
@@ -116,7 +120,7 @@ export function mountBabylonGame(
   canvas.style.outline = "none";
   canvas.tabIndex = 0;
 
-  const applyCanvasSize = (): { readonly fitted: FittedViewport; readonly pixelRatio: number } => {
+  const computeSizing = (): { readonly fitted: FittedViewport; readonly pixelRatio: number } => {
     const viewport = getViewportSize(container, logicalWidth, logicalHeight);
     const fitted = computeFittedViewport(
       viewport.width,
@@ -125,22 +129,15 @@ export function mountBabylonGame(
       logicalHeight,
     );
     const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
-    const pixelRatio = computeRenderPixelRatio(
-      fitted.width,
-      fitted.height,
-      dpr,
-      logicalWidth,
-      logicalHeight,
-      maxPixelRatio,
-    );
-    canvas.style.width = `${String(fitted.width)}px`;
-    canvas.style.height = `${String(fitted.height)}px`;
-    canvas.width = Math.max(1, Math.round(fitted.width * pixelRatio));
-    canvas.height = Math.max(1, Math.round(fitted.height * pixelRatio));
+    const pixelRatio = computeBabylonPixelRatio(dpr, maxPixelRatio);
     return { fitted, pixelRatio };
   };
 
-  const initialSizing = applyCanvasSize();
+  const initialSizing = computeSizing();
+  canvas.style.width = `${String(initialSizing.fitted.width)}px`;
+  canvas.style.height = `${String(initialSizing.fitted.height)}px`;
+  canvas.width = Math.max(1, Math.round(initialSizing.fitted.width * initialSizing.pixelRatio));
+  canvas.height = Math.max(1, Math.round(initialSizing.fitted.height * initialSizing.pixelRatio));
   container.appendChild(canvas);
 
   const engine = config.engineFactory
@@ -189,9 +186,11 @@ export function mountBabylonGame(
     if (isDisposed()) {
       return;
     }
-    const { fitted, pixelRatio } = applyCanvasSize();
+    const { fitted, pixelRatio } = computeSizing();
+    canvas.style.width = `${String(fitted.width)}px`;
+    canvas.style.height = `${String(fitted.height)}px`;
+    // Let Babylon resize the backing buffer and fire onResizeObservable once (setHardwareScalingLevel calls resize()).
     engine.setHardwareScalingLevel(1 / pixelRatio);
-    engine.resize();
     callbacks?.onResize?.(fitted.width, fitted.height);
   };
 

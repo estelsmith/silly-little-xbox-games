@@ -1,5 +1,6 @@
 import { Actor, Scene, type Engine, type System } from "excalibur";
 import type { GameContext } from "../../../shared/types.ts";
+import { clearCachedUiFonts } from "../../../shared/ui.ts";
 import { CrossingAudioEngine } from "../audio/crossingAudio.ts";
 import { FrogComponent } from "../components/frogComponent.ts";
 import { LaneObjectComponent } from "../components/laneObjectComponent.ts";
@@ -9,20 +10,26 @@ import {
   CROSSING_HEIGHT,
   CROSSING_WIDTH,
   HIGHWAY_LANES,
+  HOME_BAY_COUNT,
+  LEVEL_CLEAR_FREEZE_SEC,
   RIVER_LANES,
+  ROW_HOME_BAYS,
+  SCORE_LEVEL_CLEAR,
   getBiomeTheme,
   getDivingGroupCount,
+  getHomeBayCenterX,
   getLevelSpeedMultiplier,
   getLogLengthScale,
   getRiverSpeedMultiplier,
+  getRowCenterY,
   hasRiverPredators,
 } from "../config.ts";
 import {
   clearCrossingBackdropCache,
   createCrossingBackdropEntity,
+  detachCrossingBackdropGraphic,
 } from "../entities/crossingBackdropEntity.ts";
 import { clearCrossingGraphicsCache } from "../entities/crossingGraphics.ts";
-import { clearFloatingTextFontCache } from "../entities/floatingTextEntity.ts";
 import { createFrogEntity, resetFrogEntityToStart } from "../entities/frogEntity.ts";
 import { CrossingParticleBatch } from "../entities/particleBatchEntity.ts";
 import { HoppersMatchState } from "../state/matchState.ts";
@@ -40,6 +47,7 @@ export class HoppersCrossingScene extends Scene {
   private readonly particles = new CrossingParticleBatch();
   private readonly pools = new HoppersEntityPools(this);
   private hud: HoppersHud | null = null;
+  private backdrop: Actor | null = null;
   private frog: Actor | null = null;
   private ecsSystems: System[] = [];
   private isActive = false;
@@ -61,18 +69,6 @@ export class HoppersCrossingScene extends Scene {
       this.context.input,
       this.state,
       this.audio,
-      {
-        onExtraLife: () => {
-          this.particles.spawnScoreSparkle(
-            this.frog?.pos.x ?? CROSSING_WIDTH / 2,
-            this.frog?.pos.y ?? CROSSING_HEIGHT / 2,
-            "#4ade80",
-          );
-        },
-        onSpawnFloatingText: (x, y, text, colorHex, size) => {
-          this.spawnFloatingText(x, y, text, colorHex, size);
-        },
-      },
     );
 
     this.ecsSystems = [
@@ -106,7 +102,8 @@ export class HoppersCrossingScene extends Scene {
       this.world.add(system);
     }
 
-    this.add(createCrossingBackdropEntity(this.state));
+    this.backdrop = createCrossingBackdropEntity(this.state);
+    this.add(this.backdrop);
     this.particles.attachToScene(this);
     this.pools.warm();
 
@@ -200,12 +197,19 @@ export class HoppersCrossingScene extends Scene {
     this.isActive = false;
     this.audio.dispose();
     this.context.debug?.unregister("hoppers-crossing");
-    this.pools.releaseAllLaneActors();
+    if (this.backdrop && !this.backdrop.isKilled) {
+      detachCrossingBackdropGraphic(this.backdrop);
+    }
+    if (this.frog && !this.frog.isKilled) {
+      this.frog.graphics.remove("default");
+      this.frog.get(FrogComponent).lastGraphicMask = -1;
+    }
+    this.pools.detachAllLaneGraphics();
     this.pools.releaseAllFloatingTexts();
     this.particles.clear();
     clearCrossingGraphicsCache();
     clearCrossingBackdropCache();
-    clearFloatingTextFontCache();
+    clearCachedUiFonts();
     this.hud?.resetPointers();
     this.state.isGodMode = false;
     this.state.persistRecords();
@@ -366,7 +370,7 @@ export class HoppersCrossingScene extends Scene {
         wrapSpan: hostComp.wrapSpan,
         hostLog: row3HostLog,
         localOffsetX: -24,
-        patrolSpeedPx: 44 + (level - 2) * 8,
+        patrolSpeedPx: Math.min(92, 44 + (level - 2) * 8),
         patrolHalfRange: Math.max(36, hostComp.width * 0.5 - 30),
       });
     }
@@ -463,6 +467,30 @@ export class HoppersCrossingScene extends Scene {
     }
     this.state.setBayState(target, "filled");
     this.state.totalBaysFilled += 1;
+
+    if (this.state.baysFilledThisLevel >= HOME_BAY_COUNT) {
+      const bayX = getHomeBayCenterX(target);
+      const bayY = getRowCenterY(ROW_HOME_BAYS);
+      const earnedExtraLife = this.state.addScore(SCORE_LEVEL_CLEAR);
+      if (earnedExtraLife) {
+        this.audio.playExtraLife();
+        this.spawnFloatingText(bayX, bayY + 52, "1UP!", "#4ade80", 22);
+      } else {
+        this.audio.playLevelClear();
+      }
+      this.state.levelClearTimerSec = LEVEL_CLEAR_FREEZE_SEC;
+      this.state.carryingLadyFrog = false;
+      if (this.frog && !this.frog.isKilled) {
+        this.frog.graphics.isVisible = false;
+      }
+      this.particles.spawnScoreSparkle(bayX, bayY, "#fde047");
+      const clearBanner = earnedExtraLife
+        ? `LEVEL ${String(this.state.level)} CLEAR! +${String(SCORE_LEVEL_CLEAR)} · 1UP!`
+        : `LEVEL ${String(this.state.level)} CLEAR! +${String(SCORE_LEVEL_CLEAR)}`;
+      this.state.showBanner(clearBanner, "#fde047", LEVEL_CLEAR_FREEZE_SEC);
+      this.context.input.rumble?.({ durationMs: 260, weakMagnitude: 0.5, strongMagnitude: 0.35 });
+    }
+
     this.hud?.sync(this.state);
     return true;
   }
@@ -471,6 +499,8 @@ export class HoppersCrossingScene extends Scene {
     const safeLevel = Math.max(1, Math.min(4, Math.round(level)));
     this.pools.releaseAllFloatingTexts();
     this.particles.clear();
+    this.state.deathTimerSec = 0;
+    this.state.levelClearTimerSec = 0;
     this.state.level = safeLevel;
     if (safeLevel > this.state.bestLevel) {
       this.state.bestLevel = safeLevel;
@@ -500,6 +530,9 @@ export class HoppersCrossingScene extends Scene {
     }
     this.state.isPaused = paused;
     if (paused) {
+      if (this.frog && !this.frog.isKilled) {
+        this.frog.get(FrogComponent).bufferedDirection = null;
+      }
       this.hud?.setPauseFocus(0);
       this.hud?.resetPointers();
       this.camera.pos.setTo(CROSSING_WIDTH / 2, CROSSING_HEIGHT / 2);

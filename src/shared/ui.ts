@@ -7,6 +7,8 @@ import {
   FontUnit,
   ImageFiltering,
   Label,
+  PointerButton,
+  PointerType,
   Rectangle,
   TextAlign,
   vec,
@@ -92,6 +94,17 @@ export interface PointerClickOptions {
 
 export interface PointerClickHandle {
   resetPointer(): void;
+  dispose(): void;
+}
+
+export function isPrimaryPointerButton(
+  event?: { readonly button?: PointerButton; readonly pointerType?: PointerType } | null,
+): boolean {
+  const button = event?.button;
+  if (button === undefined || button === PointerButton.Left) {
+    return true;
+  }
+  return event?.pointerType === PointerType.Touch;
 }
 
 /**
@@ -101,25 +114,31 @@ export interface PointerClickHandle {
 export function bindPointerClick(actor: Actor, options: PointerClickOptions): PointerClickHandle {
   let pointerDownInside = false;
 
-  actor.on("pointerenter", () => {
+  const enterSub = actor.on("pointerenter", () => {
     if (options.isEnabled && !options.isEnabled()) {
       return;
     }
     options.onHover?.();
   });
 
-  actor.on("pointerdown", () => {
+  const downSub = actor.on("pointerdown", (event) => {
+    if (!isPrimaryPointerButton(event)) {
+      return;
+    }
     if (options.isEnabled && !options.isEnabled()) {
       return;
     }
     pointerDownInside = true;
   });
 
-  actor.on("pointerleave", () => {
+  const leaveSub = actor.on("pointerleave", () => {
     pointerDownInside = false;
   });
 
-  actor.on("pointerup", () => {
+  const upSub = actor.on("pointerup", (event) => {
+    if (!isPrimaryPointerButton(event)) {
+      return;
+    }
     if (!pointerDownInside) {
       return;
     }
@@ -134,10 +153,17 @@ export function bindPointerClick(actor: Actor, options: PointerClickOptions): Po
     resetPointer(): void {
       pointerDownInside = false;
     },
+    dispose(): void {
+      pointerDownInside = false;
+      enterSub.close();
+      downSub.close();
+      leaveSub.close();
+      upSub.close();
+    },
   };
 }
 
-export interface UiFontOptions {
+interface UiFontOptions {
   readonly size: number;
   readonly color: Color;
   readonly bold?: boolean;
@@ -145,7 +171,7 @@ export interface UiFontOptions {
   readonly baseAlign?: BaseAlign;
 }
 
-export function createUiFont(options: UiFontOptions): Font {
+function createUiFont(options: UiFontOptions): Font {
   return new Font({
     family: UI_FONT_FAMILY,
     size: options.size,
@@ -155,6 +181,36 @@ export function createUiFont(options: UiFontOptions): Font {
     textAlign: options.textAlign ?? TextAlign.Left,
     baseAlign: options.baseAlign ?? BaseAlign.Top,
   });
+}
+
+const cachedUiFonts = new Map<string, Font>();
+
+/**
+ * Returns a cached bold, vertically-centered UI `Font` (used by pooled floating
+ * text labels across 2D scenes to avoid allocating a new `Font` on every spawn).
+ */
+export function getCachedUiFont(
+  colorHex: string,
+  size: number,
+  textAlign: TextAlign = TextAlign.Center,
+): Font {
+  const key = `${colorHex}|${String(size)}|${textAlign}`;
+  let cached = cachedUiFonts.get(key);
+  if (!cached) {
+    cached = createUiFont({
+      size,
+      bold: true,
+      color: Color.fromHex(colorHex),
+      textAlign,
+      baseAlign: BaseAlign.Middle,
+    });
+    cachedUiFonts.set(key, cached);
+  }
+  return cached;
+}
+
+export function clearCachedUiFonts(): void {
+  cachedUiFonts.clear();
 }
 
 export interface UiLabelOptions extends UiFontOptions {
@@ -198,6 +254,7 @@ export interface UiButtonHandle {
   setVisible(visible: boolean): void;
   setFocused(focused: boolean): void;
   resetPointer(): void;
+  dispose(): void;
 }
 
 export function createUiButton(options: UiButtonOptions): UiButtonHandle {
@@ -243,6 +300,8 @@ export function createUiButton(options: UiButtonOptions): UiButtonHandle {
     onClick: options.onClick,
   });
 
+  let currentFocused: boolean | null = null;
+
   return {
     actor,
     label,
@@ -254,6 +313,10 @@ export function createUiButton(options: UiButtonOptions): UiButtonHandle {
       }
     },
     setFocused(focused: boolean): void {
+      if (focused === currentFocused) {
+        return;
+      }
+      currentFocused = focused;
       background.color = focused ? focusedColor : options.color;
       background.strokeColor = focused ? focusedStrokeColor : options.strokeColor;
       background.lineWidth = focused ? focusedLineWidth : baseLineWidth;
@@ -265,6 +328,9 @@ export function createUiButton(options: UiButtonOptions): UiButtonHandle {
     },
     resetPointer(): void {
       pointerClick.resetPointer();
+    },
+    dispose(): void {
+      pointerClick.dispose();
     },
   };
 }

@@ -2,7 +2,7 @@ import type { Scene } from "excalibur";
 import type { DebugRegistry } from "./debug.ts";
 import type { InputReader, InputSnapshot } from "./input.ts";
 
-interface UiSoundEffects {
+export interface UiSoundEffects {
   playMove(): void;
   playConfirm(): void;
   playBack(): void;

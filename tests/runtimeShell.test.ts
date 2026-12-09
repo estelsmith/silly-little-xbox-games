@@ -16,13 +16,25 @@ import type {
 function createFakeHostContainer(): {
   container: HTMLElement;
   replaceChildren: ReturnType<typeof vi.fn>;
+  createdWrappers: { style: Record<string, string>; remove: ReturnType<typeof vi.fn> }[];
 } {
+  const createdWrappers: { style: Record<string, string>; remove: ReturnType<typeof vi.fn> }[] = [];
   const replaceChildren = vi.fn();
   const container = {
     style: { display: "none" },
     replaceChildren,
+    ownerDocument: {
+      createElement: () => {
+        const wrapper = {
+          style: {} as Record<string, string>,
+          remove: vi.fn(),
+        };
+        createdWrappers.push(wrapper);
+        return wrapper;
+      },
+    },
   } as unknown as HTMLElement;
-  return { container, replaceChildren };
+  return { container, replaceChildren, createdWrappers };
 }
 
 function createFakeEngine(): {
@@ -80,6 +92,7 @@ function createFakeEngine(): {
 function createMockInputController(): {
   input: InputController;
   poll: ReturnType<typeof vi.fn>;
+  setMouseRightAsTriggerLeft: ReturnType<typeof vi.fn>;
 } {
   const snapshot: InputSnapshot = {
     held: createEmptyActionMap(),
@@ -91,14 +104,16 @@ function createMockInputController(): {
     gamepadConnected: false,
   };
   const poll = vi.fn(() => snapshot);
+  const setMouseRightAsTriggerLeft = vi.fn();
   const input: InputController = {
     poll,
     dispose: vi.fn(),
     getSnapshot: () => snapshot,
     isHeld: () => false,
     justPressed: () => false,
+    setMouseRightAsTriggerLeft,
   };
-  return { input, poll };
+  return { input, poll, setMouseRightAsTriggerLeft };
 }
 
 describe("GameRuntimeShell", () => {
@@ -262,10 +277,10 @@ describe("GameRuntimeShell", () => {
     expect(fake.currentScene()).toBe("launcher");
   });
 
-  it("restores Excalibur launcher cleanly if custom game mount throws", async () => {
+  it("restores Excalibur launcher cleanly and hides host container if custom game mount throws", async () => {
     const fake = createFakeEngine();
-    const { container } = createFakeHostContainer();
-    const { input } = createMockInputController();
+    const { container, replaceChildren, createdWrappers } = createFakeHostContainer();
+    const { input, setMouseRightAsTriggerLeft } = createMockInputController();
     const debug = new DebugRegistry();
     const shell = new GameRuntimeShell({
       engine: fake.engine,
@@ -286,8 +301,120 @@ describe("GameRuntimeShell", () => {
 
     await expect(shell.launch(broken3dGame)).rejects.toThrow("WebGL init failed");
     expect(shell.isCustomRuntimeActive()).toBe(false);
+    expect(container.style.display).toBe("none");
+    expect(replaceChildren).toHaveBeenCalled();
+    expect(createdWrappers[0]?.remove).toHaveBeenCalledOnce();
+    expect(setMouseRightAsTriggerLeft).toHaveBeenCalledWith(true);
     expect(fake.engine.canvas.style.display).toBe("block");
     expect(fake.clockStart).toHaveBeenCalledOnce();
+    expect(fake.currentScene()).toBe("launcher");
+    expect(debug.getScene()).toBe("launcher");
+  });
+
+  it("isolates stale custom launches with dedicated mount wrappers and generation-guarded context", async () => {
+    const fake = createFakeEngine();
+    const { container, createdWrappers } = createFakeHostContainer();
+    const { input, setMouseRightAsTriggerLeft } = createMockInputController();
+    const debug = new DebugRegistry();
+    const shell = new GameRuntimeShell({
+      engine: fake.engine,
+      input,
+      launcherSceneKey: "launcher",
+      hostContainer: container,
+      debug,
+    });
+
+    const staleHandleDispose = vi.fn();
+    const staleCtxHolder: { ctx?: Parameters<CustomGameModule["mount"]>[1] } = {};
+    const deferred: { resolve?: (handle: GameRuntimeHandle) => void } = {};
+
+    const slow3dGame: CustomGameModule = {
+      id: "slow-3d",
+      title: "Slow 3D",
+      description: "Async mount",
+      previewImage: "",
+      runtime: "babylon",
+      mount(_host, ctx) {
+        staleCtxHolder.ctx = ctx;
+        return new Promise<GameRuntimeHandle>((resolve) => {
+          deferred.resolve = resolve;
+        });
+      },
+    };
+
+    const fast3dGame: CustomGameModule = {
+      id: "fast-3d",
+      title: "Fast 3D",
+      description: "Sync mount",
+      previewImage: "",
+      runtime: "babylon",
+      mount(_host, ctx) {
+        ctx.debug?.register({
+          gameId: "fast-3d",
+          title: "Fast 3D",
+          controls: [],
+          getState: () => ({ fast: true }),
+        });
+        return { start: vi.fn(), dispose: vi.fn() };
+      },
+    };
+
+    const staleLaunch = shell.launch(slow3dGame);
+    await Promise.resolve();
+    await shell.launch(fast3dGame);
+
+    expect(createdWrappers).toHaveLength(2);
+    expect(debug.getActive()?.gameId).toBe("fast-3d");
+    expect(debug.getScene()).toBe("fast-3d");
+
+    // Stale launch attempts to clobber debug handle, scene, or trigger returnToLauncher
+    staleCtxHolder.ctx?.debug?.register({
+      gameId: "slow-3d",
+      title: "Slow 3D",
+      controls: [],
+      getState: () => ({ slow: true }),
+    });
+    staleCtxHolder.ctx?.debug?.setScene("slow-3d");
+    staleCtxHolder.ctx?.debug?.unregister("fast-3d");
+    staleCtxHolder.ctx?.returnToLauncher();
+
+    expect(debug.getActive()?.gameId).toBe("fast-3d");
+    expect(debug.getScene()).toBe("fast-3d");
+    expect(shell.getActiveCustomGameId()).toBe("fast-3d");
+
+    deferred.resolve?.({ start: vi.fn(), dispose: staleHandleDispose });
+    await staleLaunch;
+
+    expect(staleHandleDispose).toHaveBeenCalledOnce();
+    expect(createdWrappers[0]?.remove).toHaveBeenCalledOnce();
+    expect(shell.getActiveCustomGameId()).toBe("fast-3d");
+
+    await shell.returnToLauncher();
+    expect(setMouseRightAsTriggerLeft).toHaveBeenCalledWith(true);
+  });
+
+  it("returns cleanly to launcher when Excalibur createScene fails", async () => {
+    const fake = createFakeEngine();
+    const { container } = createFakeHostContainer();
+    const { input } = createMockInputController();
+    const debug = new DebugRegistry();
+    const shell = new GameRuntimeShell({
+      engine: fake.engine,
+      input,
+      launcherSceneKey: "launcher",
+      hostContainer: container,
+      debug,
+    });
+
+    const broken2dGame: ExcaliburGameModule = {
+      id: "broken-2d",
+      title: "Broken 2D",
+      description: "Fails to load",
+      previewImage: "",
+      createScene: () => Promise.reject(new Error("Scene import failed")),
+    };
+
+    await expect(shell.launch(broken2dGame)).rejects.toThrow("Scene import failed");
     expect(fake.currentScene()).toBe("launcher");
     expect(debug.getScene()).toBe("launcher");
   });

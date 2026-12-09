@@ -2,7 +2,7 @@ import { System, SystemType, type Actor, type Query, type World } from "excalibu
 import type { InputReader } from "../../../shared/input.ts";
 import type { HighwayAudioEngine } from "../audio/highwayAudio.ts";
 import { HazardComponent } from "../components/hazardComponent.ts";
-import { isLiveActor, releaseEntity } from "../components/poolableComponent.ts";
+import { isLiveActor, releaseEntity } from "../../../shared/poolable.ts";
 import { ProjectileComponent } from "../components/projectileComponent.ts";
 import { VehicleComponent } from "../components/vehicleComponent.ts";
 import {
@@ -82,10 +82,15 @@ export class HighwayCollisionSystem extends System {
     }
 
     this.resolveProjectiles(playerActor, this.enemies, this.civilians);
+    if (this.state.isGameOver) {
+      return;
+    }
     this.resolveHazards(playerActor, this.enemies);
 
     if (playerActor && !this.state.isDocking) {
       this.resolveWeaponsVanDocking(playerActor, vanActor);
+    }
+    if (playerActor && !this.state.isDocking) {
       this.resolveVehicleRamming(playerActor, this.enemies, this.civilians);
     }
   }
@@ -204,6 +209,9 @@ export class HighwayCollisionSystem extends System {
         player.ramCooldownSec = 0.4;
         const dmg = enemy.enemyArchetype === "tire_slasher" ? 14 : 9;
         this.damagePlayer(playerActor, player, dmg);
+        if (this.state.isGameOver) {
+          return;
+        }
       }
     }
 
@@ -233,6 +241,9 @@ export class HighwayCollisionSystem extends System {
       player.lateralVel = -pushSign * 220;
       this.penalizeCivilianHit(civActor.pos.x, civActor.pos.y);
       this.damagePlayer(playerActor, player, 10);
+      if (this.state.isGameOver) {
+        return;
+      }
     }
   }
 
@@ -362,6 +373,9 @@ export class HighwayCollisionSystem extends System {
         ) {
           this.damagePlayer(playerActor, player, proj.damage);
           releaseEntity(entity);
+          if (this.state.isGameOver) {
+            return;
+          }
         }
       }
     }
@@ -445,10 +459,11 @@ export class HighwayCollisionSystem extends System {
     const effectiveRadiusSq = effectiveRadius * effectiveRadius;
     for (const enemyActor of enemies) {
       if (!isLiveActor(enemyActor)) continue;
+      const enemy = enemyActor.get(VehicleComponent);
+      if (enemy.isSpinningOut) continue;
       const dx = enemyActor.pos.x - x;
       const dy = enemyActor.pos.y - y;
       if (dx * dx + dy * dy <= effectiveRadiusSq) {
-        const enemy = enemyActor.get(VehicleComponent);
         if (enemy.applyDamage(damage) && enemy.hp <= 0) {
           this.destroyEnemy(enemyActor, enemy, "ROCKET KILL!");
         }

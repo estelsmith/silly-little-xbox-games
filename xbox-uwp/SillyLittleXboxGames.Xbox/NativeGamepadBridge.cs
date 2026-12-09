@@ -15,8 +15,22 @@ namespace SillyLittleXboxGames.Xbox
         private const int MaxGamepads = 4;
         private const double TriggerThreshold = 0.35;
 
+        private struct QuantizedGamepadState
+        {
+            public GamepadButtons Buttons;
+            public double LeftX;
+            public double LeftY;
+            public double RightX;
+            public double RightY;
+            public double LeftTrigger;
+            public double RightTrigger;
+        }
+
         private readonly StringBuilder _builder = new StringBuilder(1024);
-        private string _lastSentJson;
+        private readonly QuantizedGamepadState[] _currentSnapshot = new QuantizedGamepadState[MaxGamepads];
+        private readonly QuantizedGamepadState[] _lastSentSnapshot = new QuantizedGamepadState[MaxGamepads];
+        private int _lastSentCount;
+        private bool _hasLastSentSnapshot;
         private int _lastActiveGamepadIndex = -1;
         private bool _previousOverlayConfirmPressed;
         private readonly DateTime[] _rumbleEndUtcByPad = new DateTime[MaxGamepads];
@@ -24,7 +38,8 @@ namespace SillyLittleXboxGames.Xbox
 
         public void ResetLastSent()
         {
-            _lastSentJson = null;
+            _hasLastSentSnapshot = false;
+            _lastSentCount = 0;
         }
 
         public void ResetOverlayConfirmState()
@@ -44,6 +59,29 @@ namespace SillyLittleXboxGames.Xbox
         {
             IReadOnlyList<Gamepad> gamepads = Gamepad.Gamepads;
             int count = Math.Min(gamepads.Count, MaxGamepads);
+            bool changed = !_hasLastSentSnapshot || count != _lastSentCount;
+
+            for (int i = 0; i < count; i++)
+            {
+                GamepadReading reading = gamepads[i].GetCurrentReading();
+                if (HasActiveInput(reading))
+                {
+                    _lastActiveGamepadIndex = i;
+                }
+
+                QuantizedGamepadState state = QuantizeReading(reading);
+                _currentSnapshot[i] = state;
+
+                if (!changed && !StatesEqual(state, _lastSentSnapshot[i]))
+                {
+                    changed = true;
+                }
+            }
+
+            if (!changed)
+            {
+                return null;
+            }
 
             _builder.Clear();
             _builder.Append("{\"type\":\"gamepad-state\",\"gamepads\":[");
@@ -55,25 +93,16 @@ namespace SillyLittleXboxGames.Xbox
                     _builder.Append(',');
                 }
 
-                GamepadReading reading = gamepads[i].GetCurrentReading();
-                if (HasActiveInput(reading))
-                {
-                    _lastActiveGamepadIndex = i;
-                }
-
-                AppendGamepadJson(_builder, reading);
+                QuantizedGamepadState state = _currentSnapshot[i];
+                _lastSentSnapshot[i] = state;
+                AppendGamepadJson(_builder, state);
             }
 
             _builder.Append("]}");
 
-            string json = _builder.ToString();
-            if (string.Equals(json, _lastSentJson, StringComparison.Ordinal))
-            {
-                return null;
-            }
-
-            _lastSentJson = json;
-            return json;
+            _lastSentCount = count;
+            _hasLastSentSnapshot = true;
+            return _builder.ToString();
         }
 
         public void TriggerRumble(
@@ -129,7 +158,37 @@ namespace SillyLittleXboxGames.Xbox
 
         public void UpdateRumbleTimeout()
         {
+            bool anyActive = false;
+            for (int i = 0; i < MaxGamepads; i++)
+            {
+                if (_rumbleActiveByPad[i])
+                {
+                    anyActive = true;
+                    break;
+                }
+            }
+
+            if (!anyActive)
+            {
+                return;
+            }
+
             DateTime now = DateTime.UtcNow;
+            bool anyExpired = false;
+            for (int i = 0; i < MaxGamepads; i++)
+            {
+                if (_rumbleActiveByPad[i] && now >= _rumbleEndUtcByPad[i])
+                {
+                    anyExpired = true;
+                    break;
+                }
+            }
+
+            if (!anyExpired)
+            {
+                return;
+            }
+
             IReadOnlyList<Gamepad> gamepads = Gamepad.Gamepads;
             int count = Math.Min(gamepads.Count, MaxGamepads);
             GamepadVibration zero = new GamepadVibration
@@ -172,13 +231,25 @@ namespace SillyLittleXboxGames.Xbox
                 return;
             }
 
-            ApplyVibration(new GamepadVibration
+            IReadOnlyList<Gamepad> gamepads = Gamepad.Gamepads;
+            int count = Math.Min(gamepads.Count, MaxGamepads);
+            if (count <= 0)
+            {
+                return;
+            }
+
+            GamepadVibration zero = new GamepadVibration
             {
                 LeftMotor = 0.0,
                 RightMotor = 0.0,
                 LeftTrigger = 0.0,
                 RightTrigger = 0.0
-            });
+            };
+
+            for (int i = 0; i < count; i++)
+            {
+                TrySetVibration(gamepads[i], zero);
+            }
         }
 
         private static bool IsAnyGamepadButtonHeld(GamepadButtons button)
@@ -195,37 +266,6 @@ namespace SillyLittleXboxGames.Xbox
             }
 
             return false;
-        }
-
-        private void ApplyVibration(GamepadVibration vibration)
-        {
-            IReadOnlyList<Gamepad> gamepads = Gamepad.Gamepads;
-            int count = Math.Min(gamepads.Count, MaxGamepads);
-            if (count <= 0)
-            {
-                return;
-            }
-
-            bool isZero =
-                vibration.LeftMotor <= 0.0 &&
-                vibration.RightMotor <= 0.0 &&
-                vibration.LeftTrigger <= 0.0 &&
-                vibration.RightTrigger <= 0.0;
-
-            if (isZero)
-            {
-                for (int i = 0; i < count; i++)
-                {
-                    TrySetVibration(gamepads[i], vibration);
-                }
-
-                return;
-            }
-
-            int targetIndex = _lastActiveGamepadIndex >= 0 && _lastActiveGamepadIndex < count
-                ? _lastActiveGamepadIndex
-                : 0;
-            TrySetVibration(gamepads[targetIndex], vibration);
         }
 
         private static void TrySetVibration(Gamepad pad, GamepadVibration vibration)
@@ -251,26 +291,44 @@ namespace SillyLittleXboxGames.Xbox
                    reading.RightTrigger >= TriggerThreshold;
         }
 
-        private static void AppendGamepadJson(StringBuilder sb, GamepadReading reading)
+        private static QuantizedGamepadState QuantizeReading(GamepadReading reading)
         {
-            GamepadButtons buttons = reading.Buttons;
-
             // Windows.Gaming.Input uses +1 = up on thumbstick Y; W3C Gamepad API uses -1 = up.
-            double leftX = QuantizeAxis(reading.LeftThumbstickX);
-            double leftY = QuantizeAxis(-reading.LeftThumbstickY);
-            double rightX = QuantizeAxis(reading.RightThumbstickX);
-            double rightY = QuantizeAxis(-reading.RightThumbstickY);
-            double leftTrigger = QuantizeTrigger(reading.LeftTrigger);
-            double rightTrigger = QuantizeTrigger(reading.RightTrigger);
+            return new QuantizedGamepadState
+            {
+                Buttons = reading.Buttons,
+                LeftX = QuantizeAxis(reading.LeftThumbstickX),
+                LeftY = QuantizeAxis(-reading.LeftThumbstickY),
+                RightX = QuantizeAxis(reading.RightThumbstickX),
+                RightY = QuantizeAxis(-reading.RightThumbstickY),
+                LeftTrigger = QuantizeTrigger(reading.LeftTrigger),
+                RightTrigger = QuantizeTrigger(reading.RightTrigger)
+            };
+        }
+
+        private static bool StatesEqual(QuantizedGamepadState a, QuantizedGamepadState b)
+        {
+            return a.Buttons == b.Buttons &&
+                   a.LeftX == b.LeftX &&
+                   a.LeftY == b.LeftY &&
+                   a.RightX == b.RightX &&
+                   a.RightY == b.RightY &&
+                   a.LeftTrigger == b.LeftTrigger &&
+                   a.RightTrigger == b.RightTrigger;
+        }
+
+        private static void AppendGamepadJson(StringBuilder sb, QuantizedGamepadState state)
+        {
+            GamepadButtons buttons = state.Buttons;
 
             sb.Append("{\"connected\":true,\"mapping\":\"standard\",\"axes\":[");
-            AppendNumber(sb, leftX);
+            AppendNumber(sb, state.LeftX);
             sb.Append(',');
-            AppendNumber(sb, leftY);
+            AppendNumber(sb, state.LeftY);
             sb.Append(',');
-            AppendNumber(sb, rightX);
+            AppendNumber(sb, state.RightX);
             sb.Append(',');
-            AppendNumber(sb, rightY);
+            AppendNumber(sb, state.RightY);
             sb.Append("],\"buttons\":[");
 
             AppendDigitalButton(sb, (buttons & GamepadButtons.A) != 0);
@@ -285,9 +343,9 @@ namespace SillyLittleXboxGames.Xbox
             sb.Append(',');
             AppendDigitalButton(sb, (buttons & GamepadButtons.RightShoulder) != 0);
             sb.Append(',');
-            AppendAnalogButton(sb, leftTrigger >= TriggerThreshold, leftTrigger);
+            AppendAnalogButton(sb, state.LeftTrigger >= TriggerThreshold, state.LeftTrigger);
             sb.Append(',');
-            AppendAnalogButton(sb, rightTrigger >= TriggerThreshold, rightTrigger);
+            AppendAnalogButton(sb, state.RightTrigger >= TriggerThreshold, state.RightTrigger);
             sb.Append(',');
             AppendDigitalButton(sb, (buttons & GamepadButtons.View) != 0);
             sb.Append(',');

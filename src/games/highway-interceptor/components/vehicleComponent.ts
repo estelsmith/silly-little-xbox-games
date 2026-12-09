@@ -8,7 +8,6 @@ export interface VehicleConfig {
   readonly enemyArchetype?: EnemyArchetype;
   readonly civilianArchetype?: CivilianArchetype;
   readonly laneIndex: number;
-  readonly targetLaneX: number;
   readonly speedMph: number;
   readonly width: number;
   readonly height: number;
@@ -27,7 +26,6 @@ export class VehicleComponent extends Component {
   civilianArchetype: CivilianArchetype | null = null;
 
   laneIndex = 0;
-  targetLaneX = 0;
   speedMph = 0;
   lateralVel = 0;
   leanAngle = 0;
@@ -68,7 +66,6 @@ export class VehicleComponent extends Component {
     this.enemyArchetype = config.enemyArchetype ?? null;
     this.civilianArchetype = config.civilianArchetype ?? null;
     this.laneIndex = config.laneIndex;
-    this.targetLaneX = config.targetLaneX;
     this.speedMph = config.speedMph;
     this.lateralVel = 0;
     this.leanAngle = 0;

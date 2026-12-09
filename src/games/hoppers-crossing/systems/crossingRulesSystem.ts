@@ -22,6 +22,7 @@ import {
   RIVER_PLATFORM_GRACE_PX,
   ROW_HOME_BAYS,
   SCORE_BONUS_FLY,
+  SCORE_FORWARD_STEP,
   SCORE_HOME_BAY,
   SCORE_LADY_FROG,
   SCORE_LEVEL_CLEAR,
@@ -287,17 +288,15 @@ export class CrossingRulesSystem extends System {
       }
     }
 
-    // 5. Update optional Lady Frog respawn & pickup
-    this.updateLadyFrogBonus(dtSec, frogActor, frog, this.liveLaneActors);
-
-    // 6. Resolve Goal Zone (Home Bays) when the frog lands on row 0
+    // 5. Resolve Goal Zone (Home Bays) when the frog lands on row 0
     if (frog.row === ROW_HOME_BAYS && !frog.isHopping) {
+      frog.justLanded = false;
       frog.lastCarrierVx = 0;
       this.resolveHomeBayLanding(frogActor, frog);
       return;
     }
 
-    // 7. Highway traffic collision check (evaluates on active highway rows)
+    // 6. Highway traffic collision check (evaluates on active highway rows)
     const effectiveRow =
       frog.isHopping && frog.hopElapsedSec > HOP_MIDPOINT_SEC ? frog.hopTargetRow : frog.row;
     if (isHighwayRow(effectiveRow)) {
@@ -308,10 +307,9 @@ export class CrossingRulesSystem extends System {
           return;
         }
       }
-      return;
     }
 
-    // 8. River platform riding, water splash, predator hazards & screen edge carry-off
+    // 7. River platform riding, water splash, predator hazards & screen edge carry-off
     if (isRiverRow(frog.row) && !frog.isHopping) {
       evaluateRiverSupportInto(frogActor.pos.x, frog.row, this.liveLaneActors, this.riverEval);
       // Guard against trailing-edge false drowning when LaneMotionSystem advanced the host log first
@@ -364,6 +362,29 @@ export class CrossingRulesSystem extends System {
     } else if (!isRiverRow(frog.row)) {
       frog.lastCarrierVx = 0;
     }
+
+    // 8. Award forward-step points once per new furthest row after confirming survival
+    if (frog.justLanded) {
+      frog.justLanded = false;
+      if (frog.row > ROW_HOME_BAYS && frog.row < this.state.furthestRowReached) {
+        this.state.furthestRowReached = frog.row;
+        const gotExtraLife = this.state.addScore(SCORE_FORWARD_STEP);
+        if (gotExtraLife) {
+          this.audio.playExtraLife();
+          this.particles.spawnScoreSparkle(frogActor.pos.x, frogActor.pos.y, "#4ade80");
+          this.callbacks.onSpawnFloatingText(
+            frogActor.pos.x,
+            frogActor.pos.y - 20,
+            "1UP!",
+            "#4ade80",
+            22,
+          );
+        }
+      }
+    }
+
+    // 9. Update optional Lady Frog respawn & pickup after confirming survival
+    this.updateLadyFrogBonus(dtSec, frogActor, frog, this.liveLaneActors);
   }
 
   private updateBayBonusEvents(dtSec: number): void {
@@ -554,6 +575,7 @@ export class CrossingRulesSystem extends System {
     frog.hopElapsedSec = 0;
     frog.hopTargetPlatform = null;
     frog.hopTargetSlotOffsetX = 0;
+    frog.justLanded = false;
     frog.justLandedOnPlatform = false;
     frog.bufferedDirection = null;
     frog.lastCarrierVx = 0;

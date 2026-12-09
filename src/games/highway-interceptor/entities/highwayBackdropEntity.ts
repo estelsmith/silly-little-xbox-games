@@ -5,8 +5,8 @@ import {
   Color,
   vec,
   type ExcaliburGraphicsContext,
-  type Vector,
 } from "excalibur";
+import { VecPool } from "../../../shared/vecPool.ts";
 import {
   GUARDRAIL_LEFT_X,
   GUARDRAIL_RIGHT_X,
@@ -68,6 +68,7 @@ const COLOR_VAN_ARROW = Color.fromHex("#4ade80");
 const COLOR_VAN_ARROW_BG = Color.fromRGB(15, 23, 42, 0.82);
 
 const INITIAL_POOL_SIZE = 384;
+const VAN_BEACON_Y = 205;
 
 export function createHighwayBackdropEntity(state: HighwayMatchState): Actor {
   const actor = new Actor({
@@ -80,26 +81,15 @@ export function createHighwayBackdropEntity(state: HighwayMatchState): Actor {
   // Explicit bounds so Excalibur's OffscreenSystem never culls the full-screen road renderer
   actor.graphics.localBounds = BoundingBox.fromDimension(HIGHWAY_WIDTH, HIGHWAY_HEIGHT, vec(0, 0));
 
-  // Pre-allocated distinct Vectors for WebGL queued draw calls (never wrap or alias within a frame!)
-  const pointPool: Vector[] = Array.from({ length: INITIAL_POOL_SIZE }, () => vec(0, 0));
+  const points = new VecPool(INITIAL_POOL_SIZE);
+  const nextVec = (x: number, y: number) => points.next(x, y);
 
   actor.graphics.onPostDraw = (ctx: ExcaliburGraphicsContext): void => {
+    points.reset();
     const palette =
       SECTOR_PALETTES[(Math.max(1, state.sector) - 1) % SECTOR_PALETTES.length] ??
       SECTOR_PALETTES[0];
     const scrollY = state.roadScrollY;
-    let ptIdx = 0;
-    const nextVec = (x: number, y: number): Vector => {
-      let v = pointPool[ptIdx];
-      if (!v) {
-        v = vec(x, y);
-        pointPool.push(v);
-      } else {
-        v.setTo(x, y);
-      }
-      ptIdx += 1;
-      return v;
-    };
 
     // 1. Coastal Ocean (left) & Cliffside Terrain (right)
     ctx.drawRectangle(nextVec(0, 0), 210, HIGHWAY_HEIGHT, palette.oceanDeep);
@@ -202,15 +192,25 @@ export function createHighwayBackdropEntity(state: HighwayMatchState): Actor {
       }
     }
 
-    // 10. Weapons Van approach lane beacon at top of highway (van enters from y = -150)
+    // 10. Weapons Van approach lane beacon below the top HUD stack (van enters from y = -150)
     if (state.vanApproachTimerSec > 0 && !state.vanActive) {
       const laneX = getLaneCenter(state.vanLaneIndex);
       const pulse = 0.55 + 0.45 * Math.sin(state.elapsedSec * 12);
       ctx.save();
       ctx.opacity = pulse;
-      ctx.drawCircle(nextVec(laneX, 64), 22, COLOR_VAN_ARROW_BG);
-      ctx.drawLine(nextVec(laneX - 10, 58), nextVec(laneX, 72), COLOR_VAN_ARROW, 4);
-      ctx.drawLine(nextVec(laneX, 72), nextVec(laneX + 10, 58), COLOR_VAN_ARROW, 4);
+      ctx.drawCircle(nextVec(laneX, VAN_BEACON_Y), 22, COLOR_VAN_ARROW_BG);
+      ctx.drawLine(
+        nextVec(laneX - 10, VAN_BEACON_Y - 6),
+        nextVec(laneX, VAN_BEACON_Y + 8),
+        COLOR_VAN_ARROW,
+        4,
+      );
+      ctx.drawLine(
+        nextVec(laneX, VAN_BEACON_Y + 8),
+        nextVec(laneX + 10, VAN_BEACON_Y - 6),
+        COLOR_VAN_ARROW,
+        4,
+      );
       ctx.restore();
     }
   };

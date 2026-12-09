@@ -227,13 +227,18 @@ describe("mountBabylonGame (with real Babylon NullEngine)", () => {
     expect(receivedDts).toEqual([0.05]);
     expect(debug.getScene()).toBe("test-3d");
 
-    // Window resize updates canvas and notifies Babylon
+    // Window resize updates CSS dimensions and lets Babylon resize once via setHardwareScalingLevel
+    // without pre-mutating canvas.width/height (which would suppress Babylon's onResizeObservable).
     resizeSpy.mockClear();
+    const widthBeforeResize = canvas?.width;
+    const heightBeforeResize = canvas?.height;
     win.setViewport(1024, 768, 1);
     win.emit("resize", {});
     expect(canvas?.style.width).toBe("1024px");
     expect(canvas?.style.height).toBe("576px");
-    expect(resizeSpy).toHaveBeenCalled();
+    expect(canvas?.width).toBe(widthBeforeResize);
+    expect(canvas?.height).toBe(heightBeforeResize);
+    expect(resizeSpy).toHaveBeenCalledOnce();
     expect(onResize).toHaveBeenCalledWith(1024, 576);
 
     // Idempotent dispose cleans up everything once
@@ -246,6 +251,91 @@ describe("mountBabylonGame (with real Babylon NullEngine)", () => {
     expect(canvas?.removed).toBe(true);
     expect(container.style.cursor).toBe("default");
     input.dispose();
+  });
+
+  it("clamps backing buffer to native viewport resolution across 1080p, 4K, Retina, and 720p displays", () => {
+    const cases: readonly {
+      width: number;
+      height: number;
+      dpr: number;
+      expectedCanvasW: number;
+      expectedCanvasH: number;
+      expectedScaling: number;
+    }[] = [
+      {
+        width: 1920,
+        height: 1080,
+        dpr: 1,
+        expectedCanvasW: 1920,
+        expectedCanvasH: 1080,
+        expectedScaling: 1,
+      },
+      {
+        width: 3840,
+        height: 2160,
+        dpr: 1,
+        expectedCanvasW: 3840,
+        expectedCanvasH: 2160,
+        expectedScaling: 1,
+      },
+      {
+        width: 1920,
+        height: 1080,
+        dpr: 2,
+        expectedCanvasW: 3840,
+        expectedCanvasH: 2160,
+        expectedScaling: 0.5,
+      },
+      {
+        width: 1280,
+        height: 720,
+        dpr: 2,
+        expectedCanvasW: 2560,
+        expectedCanvasH: 1440,
+        expectedScaling: 0.5,
+      },
+      {
+        width: 1280,
+        height: 720,
+        dpr: 1,
+        expectedCanvasW: 1280,
+        expectedCanvasH: 720,
+        expectedScaling: 1,
+      },
+    ];
+
+    for (const c of cases) {
+      installFakeWindow(c.width, c.height, c.dpr);
+      const { container, getCreatedCanvas } = createFakeDomHost(0, 0);
+      const input = new SharedInput();
+      const manual = createManualNullEngine();
+      const scalingSpy = vi.spyOn(manual.engine, "setHardwareScalingLevel");
+
+      const handle = mountBabylonGame(
+        container,
+        {
+          input,
+          pollInput: () => input.poll(),
+          returnToLauncher: vi.fn(),
+        },
+        {
+          gameId: "res-test",
+          engineFactory: () => manual.engine,
+          setup({ scene }) {
+            new FreeCamera("cam", new Vector3(0, 1, -5), scene);
+            return undefined;
+          },
+        },
+      );
+
+      const canvas = getCreatedCanvas();
+      expect(canvas?.width).toBe(c.expectedCanvasW);
+      expect(canvas?.height).toBe(c.expectedCanvasH);
+      expect(scalingSpy).toHaveBeenCalledWith(c.expectedScaling);
+
+      handle.dispose();
+      input.dispose();
+    }
   });
 
   it("cleans up scene, engine, and canvas if setup throws", () => {

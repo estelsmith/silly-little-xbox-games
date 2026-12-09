@@ -70,6 +70,16 @@ const UP_VECTOR = new Vector3(0, 1, 0);
 const X_AXIS = new Vector3(1, 0, 0);
 const IDENTITY_QUAT = Quaternion.Identity();
 const FLIP_X_QUAT = Quaternion.RotationAxis(X_AXIS, Math.PI);
+const CLOUD_INITIAL_POSITIONS: readonly (readonly [number, number, number])[] = [
+  [-14, 18, 16],
+  [9, 21, 20],
+  [22, 17, 2],
+  [-20, 19, -8],
+];
+
+function compareLampSortEntries(a: LampSortEntry, b: LampSortEntry): number {
+  return a.distSq - b.distSq;
+}
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -243,6 +253,7 @@ export class WorldRenderer {
     this.headlamp.specular = new Color3(0.4, 0.4, 0.35);
     this.headlamp.range = 16;
     this.headlamp.intensity = 0;
+    this.headlamp.setEnabled(false);
 
     // Pooled point lights for placed Glow Lamps
     for (let i = 0; i < MAX_ACTIVE_LAMP_LIGHTS; i += 1) {
@@ -251,6 +262,7 @@ export class WorldRenderer {
       light.specular = new Color3(0.35, 0.28, 0.16);
       light.range = 10.5;
       light.intensity = 0;
+      light.setEnabled(false);
       this.lampLights.push(light);
     }
 
@@ -258,7 +270,7 @@ export class WorldRenderer {
     this.terrainMaterial = new StandardMaterial("terrainMat", scene);
     this.terrainMaterial.diffuseColor = Color3.White();
     this.terrainMaterial.specularColor = new Color3(0.06, 0.06, 0.06);
-    this.terrainMaterial.maxSimultaneousLights = 10;
+    this.terrainMaterial.maxSimultaneousLights = 11;
 
     this.lampBulbMaterial = createSolidMat(
       "lampBulbMatShared",
@@ -272,6 +284,7 @@ export class WorldRenderer {
       new Color3(0.92, 0.16, 0.14),
       new Color3(0.45, 0.12, 0.04),
     );
+    this.dynamiteMaterial.maxSimultaneousLights = 8;
 
     for (let c = 0; c < this.sim.world.chunkCount; c += 1) {
       const mesh = new Mesh(`terrainChunk_${String(c)}`, scene);
@@ -312,6 +325,7 @@ export class WorldRenderer {
 
     // Pre-allocate pooled 3D debris particles rendered via 1 ThinInstance mesh + 1 shared material
     this.debrisMaterial = createSolidMat("debrisMatShared", scene, Color3.White());
+    this.debrisMaterial.maxSimultaneousLights = 8;
     this.debrisMesh = CreateBox("debrisInstanced", { size: 0.16 }, scene);
     this.debrisMesh.material = this.debrisMaterial;
     this.debrisMesh.isPickable = false;
@@ -765,14 +779,8 @@ export class WorldRenderer {
       Color3.White(),
       new Color3(0.35, 0.38, 0.42),
     );
-    const cloudPositions: readonly (readonly [number, number, number])[] = [
-      [-14, 18, 16],
-      [9, 21, 20],
-      [22, 17, 2],
-      [-20, 19, -8],
-    ];
-    for (let i = 0; i < cloudPositions.length; i += 1) {
-      const cp = cloudPositions[i];
+    for (let i = 0; i < CLOUD_INITIAL_POSITIONS.length; i += 1) {
+      const cp = CLOUD_INITIAL_POSITIONS[i];
       if (!cp) continue;
       const cloud = CreateBox(
         `cloud_${String(i)}`,
@@ -813,6 +821,9 @@ export class WorldRenderer {
       new Color3(0.18, 0.96, 0.62),
       new Color3(0.2, 0.92, 0.58),
     );
+    for (const mat of [woodMat, rustyMat, steelMat, drillYellowMat, darkMetalMat, plasmaGlowMat]) {
+      mat.maxSimultaneousLights = 8;
+    }
 
     // Tier 0: Rusty Shovel
     const t0 = new TransformNode("toolTier0", this.scene);
@@ -906,6 +917,7 @@ export class WorldRenderer {
       const geom = this.sim.world.buildChunkGeometry(chunkIdx);
 
       if (geom.triangleCount === 0) {
+        mesh.geometry?.dispose();
         mesh.setEnabled(false);
         continue;
       }
@@ -973,10 +985,18 @@ export class WorldRenderer {
   }
 
   update(dt: number): void {
+    const animDt = this.sim.frozen || this.sim.mode === "paused" ? 0 : dt;
     if (this.sim.stats.elapsedSec === 0) {
       this.elapsedTime = 0;
-    } else if (!this.sim.frozen) {
-      this.elapsedTime += dt;
+      for (let i = 0; i < this.clouds.length; i += 1) {
+        const cloud = this.clouds[i];
+        const initPos = CLOUD_INITIAL_POSITIONS[i];
+        if (cloud && initPos) {
+          cloud.position.set(initPos[0], initPos[1], initPos[2]);
+        }
+      }
+    } else {
+      this.elapsedTime += animDt;
     }
 
     // 1. Rebuild any terrain chunks carved this frame
@@ -1009,8 +1029,13 @@ export class WorldRenderer {
     this.hemiLight.intensity = lerp(0.78, 0.16, darkFactor);
 
     this.headlamp.position.set(eyeX, eyeY + 0.05, eyeZ);
-    this.headlamp.intensity =
+    const headlampIntensity =
       this.sim.headlampOwned && this.sim.headlampEnabled ? lerp(0.15, 1.45, darkFactor) : 0;
+    this.headlamp.intensity = headlampIntensity;
+    const headlampActive = headlampIntensity > 0.001;
+    if (this.headlamp.isEnabled() !== headlampActive) {
+      this.headlamp.setEnabled(headlampActive);
+    }
 
     // 4. First-person tool viewmodel tier, walk bob & swing animation (hidden on Main Menu)
     this.toolRoot.setEnabled(this.sim.mode !== "menu");
@@ -1023,8 +1048,8 @@ export class WorldRenderer {
     for (const spinner of this.drillSpinNodes) {
       if (this.sim.stats.elapsedSec === 0) {
         spinner.rotation.y = 0;
-      } else if (!this.sim.frozen) {
-        spinner.rotation.y += dt * (this.sim.swingAnim > 0.05 ? 18 : 2.5);
+      } else {
+        spinner.rotation.y += animDt * (this.sim.swingAnim > 0.05 ? 18 : 2.5);
       }
     }
 
@@ -1076,14 +1101,14 @@ export class WorldRenderer {
     for (let i = 0; i < this.clouds.length; i += 1) {
       const cloud = this.clouds[i];
       if (!cloud) continue;
-      cloud.position.x += dt * (0.28 + i * 0.06);
+      cloud.position.x += animDt * (0.28 + i * 0.06);
       if (cloud.position.x > 30) {
         cloud.position.x = -30;
       }
     }
 
     // 7. Sync revealed loot, utility pipes, lamps, dynamite & debris
-    this.syncDynamicWorld(dt);
+    this.syncDynamicWorld(animDt);
   }
 
   private syncDynamicWorld(dt: number): void {
@@ -1122,6 +1147,7 @@ export class WorldRenderer {
           new Color3(pipe.spec.color.r, pipe.spec.color.g, pipe.spec.color.b),
           new Color3(pipe.spec.color.r * 0.25, pipe.spec.color.g * 0.25, pipe.spec.color.b * 0.25),
         );
+        mat.maxSimultaneousLights = 8;
         const mesh = CreateCylinder(
           `pipe_${pipe.spec.id}`,
           { height: 8.5, diameter: 0.34, tessellation: 10 },
@@ -1177,6 +1203,29 @@ export class WorldRenderer {
         if (light.intensity !== 0) {
           light.intensity = 0;
         }
+        if (light.isEnabled()) {
+          light.setEnabled(false);
+        }
+      }
+    } else if (lampCount <= MAX_ACTIVE_LAMP_LIGHTS) {
+      for (let i = 0; i < this.lampLights.length; i += 1) {
+        const light = this.lampLights[i];
+        if (!light) continue;
+        const lamp = placedLamps[i];
+        if (lamp) {
+          light.position.set(lamp.pos.x, lamp.pos.y, lamp.pos.z);
+          light.intensity = 1.25;
+          if (!light.isEnabled()) {
+            light.setEnabled(true);
+          }
+        } else {
+          if (light.intensity !== 0) {
+            light.intensity = 0;
+          }
+          if (light.isEnabled()) {
+            light.setEnabled(false);
+          }
+        }
       }
     } else {
       const px = this.sim.playerX;
@@ -1198,9 +1247,7 @@ export class WorldRenderer {
         }
       }
       this.lampSortEntries.length = lampCount;
-      if (lampCount > 1) {
-        this.lampSortEntries.sort((a, b) => a.distSq - b.distSq);
-      }
+      this.lampSortEntries.sort(compareLampSortEntries);
       for (let i = 0; i < this.lampLights.length; i += 1) {
         const light = this.lampLights[i];
         if (!light) continue;
@@ -1208,8 +1255,16 @@ export class WorldRenderer {
         if (entry) {
           light.position.set(entry.lamp.pos.x, entry.lamp.pos.y, entry.lamp.pos.z);
           light.intensity = 1.25;
-        } else if (light.intensity !== 0) {
-          light.intensity = 0;
+          if (!light.isEnabled()) {
+            light.setEnabled(true);
+          }
+        } else {
+          if (light.intensity !== 0) {
+            light.intensity = 0;
+          }
+          if (light.isEnabled()) {
+            light.setEnabled(false);
+          }
         }
       }
     }
@@ -1303,6 +1358,7 @@ export class WorldRenderer {
       emissive,
       new Color3(0.6, 0.6, 0.6),
     );
+    mat.maxSimultaneousLights = 8;
     this.lootMaterials.set(defId, mat);
     return mat;
   }

@@ -5,12 +5,14 @@ import { ArenaPropComponent } from "../components/arenaPropComponent.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
 import { PlayerComponent, type PlayerSlot } from "../components/playerComponent.ts";
-import { isLiveActor, releaseEntity } from "../components/poolableComponent.ts";
+import { isLiveActor, releaseEntity } from "../../../shared/poolable.ts";
+import { WeaponComponent } from "../components/weaponComponent.ts";
 import {
   ARENA_HEIGHT,
   ARENA_MARGIN,
   ARENA_WIDTH,
   COOP_PICKUP_DROP_MULT,
+  GAME_OVER_LOCKOUT_SEC,
   HITSTOP_BIG_KILL_SEC,
   PLAYER_INVULN_SEC,
   PLAYER_RADIUS,
@@ -30,6 +32,24 @@ export function getPlayerSlot(player?: Actor): PlayerSlot {
     return player.get(PlayerComponent).slot;
   }
   return 0;
+}
+
+export function clearPlayerTransientCombatState(player: Actor): void {
+  if (player.has(PlayerComponent)) {
+    const comp = player.get(PlayerComponent);
+    comp.kickVelX = 0;
+    comp.kickVelY = 0;
+  }
+  if (player.has(WeaponComponent)) {
+    const weapon = player.get(WeaponComponent);
+    weapon.dashTimerSec = 0;
+    weapon.isReloading = false;
+    weapon.reloadElapsedSec = 0;
+    weapon.reloadJammed = false;
+  }
+  if (player.has(HealthComponent)) {
+    player.get(HealthComponent).hitFlashTimerSec = 0;
+  }
 }
 
 export function isPlayerAlive(player: Actor): boolean {
@@ -80,6 +100,7 @@ export function handlePlayerDamaged(opts: PlayerDamagedOptions): void {
       if (!playerComp.isDowned) {
         playerComp.lifeState = "downed";
         playerComp.reviveProgressSec = 0;
+        clearPlayerTransientCombatState(opts.player);
         opts.player.vel.setTo(0, 0);
         opts.player.graphics.use("downed");
         opts.player.graphics.opacity = 1;
@@ -98,12 +119,14 @@ export function handlePlayerDamaged(opts: PlayerDamagedOptions): void {
       const anyStanding = opts.allPlayers?.some((p) => isPlayerAlive(p)) ?? false;
       if (!anyStanding) {
         opts.state.persistRecord();
+        opts.state.gameOverInputLockoutSec = GAME_OVER_LOCKOUT_SEC;
         opts.state.isGameOver = true;
       }
       return;
     }
 
     opts.state.persistRecord();
+    opts.state.gameOverInputLockoutSec = GAME_OVER_LOCKOUT_SEC;
     opts.state.isGameOver = true;
   }
 }
@@ -319,6 +342,11 @@ export function resolveActorAgainstPillars(
   actor.pos.y = Math.max(minY, Math.min(maxY, actor.pos.y));
 }
 
+export interface PillarHitNormal {
+  nx: number;
+  ny: number;
+}
+
 /**
  * Checks whether a projectile hits a solid pillar. Returns the bounce normal if hit, or null.
  */
@@ -327,7 +355,8 @@ export function testBulletAgainstPillar(
   by: number,
   bRadius: number,
   prop: Actor,
-): { readonly nx: number; readonly ny: number } | null {
+  out: PillarHitNormal = { nx: 0, ny: 0 },
+): Readonly<PillarHitNormal> | null {
   const comp = prop.get(ArenaPropComponent);
   if (comp.kind !== "pillar") return null;
   const half = comp.halfSize;
@@ -341,9 +370,13 @@ export function testBulletAgainstPillar(
   const absX = Math.abs(bx - prop.pos.x);
   const absY = Math.abs(by - prop.pos.y);
   if (absX >= absY) {
-    return { nx: bx >= prop.pos.x ? 1 : -1, ny: 0 };
+    out.nx = bx >= prop.pos.x ? 1 : -1;
+    out.ny = 0;
+    return out;
   }
-  return { nx: 0, ny: by >= prop.pos.y ? 1 : -1 };
+  out.nx = 0;
+  out.ny = by >= prop.pos.y ? 1 : -1;
+  return out;
 }
 
 /**

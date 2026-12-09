@@ -83,11 +83,28 @@ export function wrapDescription(text: string, maxCharsPerLine = 42, maxLines = 2
 
     if (current.length > 0) {
       lines.push(current);
-      current = word;
+      if (word.length <= safeMaxChars) {
+        current = word;
+      } else if (lines.length === safeMaxLines - 1) {
+        lines.push(word);
+        current = "";
+        truncated = true;
+        break;
+      } else {
+        lines.push(word.slice(0, safeMaxChars));
+        current = "";
+        const remainder = word.slice(safeMaxChars);
+        if (remainder.length > 0) {
+          words.splice(i + 1, 0, remainder);
+        }
+      }
     } else {
       lines.push(word.slice(0, safeMaxChars));
       current = "";
-      truncated = true;
+      const remainder = word.slice(safeMaxChars);
+      if (remainder.length > 0) {
+        words.splice(i + 1, 0, remainder);
+      }
     }
   }
 

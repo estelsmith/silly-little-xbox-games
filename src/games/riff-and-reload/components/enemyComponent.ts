@@ -31,7 +31,6 @@ export class EnemyComponent extends Component {
 
   // Boss phase & pattern state
   bossPatternIndex = 0;
-  bossSummonedMinions = false;
   bossEnraged = false;
   mortarCooldownSec: number;
 
@@ -67,7 +66,6 @@ export class EnemyComponent extends Component {
     this.chargeCooldownSec = this.archetype === "brute" ? 2.6 : this.archetype === "boss" ? 5.2 : 0;
     this.chargeAngle = 0;
     this.bossPatternIndex = 0;
-    this.bossSummonedMinions = false;
     this.bossEnraged = false;
     this.mortarCooldownSec = this.archetype === "pyro_rig" ? 2.2 : 0;
     this.shieldFlashTimerSec = 0;

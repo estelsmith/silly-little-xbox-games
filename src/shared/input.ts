@@ -1,5 +1,6 @@
 import {
   getWebView2Host,
+  normalizeRumbleOptions,
   parseNativeGamepadMessage,
   postHostRumble,
   type WebView2Host,
@@ -137,10 +138,17 @@ export function computeJustPressed(
   return writeJustPressed(previous, current, createEmptyActionMap());
 }
 
+interface KeyAxes {
+  moveX: number;
+  moveY: number;
+}
+
 function writeKeysToInput(
   pressedKeys: ReadonlySet<string>,
   actions: ActionMap,
-): { moveX: number; moveY: number } {
+  outAxes: KeyAxes,
+  mouseRightAsTriggerLeft = true,
+): void {
   const up = pressedKeys.has("ArrowUp") || pressedKeys.has("KeyW");
   const down = pressedKeys.has("ArrowDown") || pressedKeys.has("KeyS");
   const left = pressedKeys.has("ArrowLeft") || pressedKeys.has("KeyA");
@@ -168,12 +176,11 @@ function writeKeysToInput(
   actions.bumperRight = pressedKeys.has("KeyF");
   actions.pause = pressedKeys.has("Escape");
   actions.triggerRight = pressedKeys.has("MouseLeft");
-  actions.triggerLeft = pressedKeys.has("MouseRight") || pressedKeys.has("KeyE");
+  actions.triggerLeft =
+    (mouseRightAsTriggerLeft && pressedKeys.has("MouseRight")) || pressedKeys.has("KeyE");
 
-  const moveX = (right ? 1 : 0) - (left ? 1 : 0);
-  const moveY = (down ? 1 : 0) - (up ? 1 : 0);
-
-  return { moveX, moveY };
+  outAxes.moveX = (right ? 1 : 0) - (left ? 1 : 0);
+  outAxes.moveY = (down ? 1 : 0) - (up ? 1 : 0);
 }
 
 export function mapKeysToInput(pressedKeys: ReadonlySet<string>): {
@@ -182,8 +189,9 @@ export function mapKeysToInput(pressedKeys: ReadonlySet<string>): {
   moveY: number;
 } {
   const actions = createEmptyActionMap();
-  const { moveX, moveY } = writeKeysToInput(pressedKeys, actions);
-  return { actions, moveX, moveY };
+  const axes: KeyAxes = { moveX: 0, moveY: 0 };
+  writeKeysToInput(pressedKeys, actions, axes);
+  return { actions, moveX: axes.moveX, moveY: axes.moveY };
 }
 
 function isButtonPressed(gamepad: GamepadLike, index: number): boolean {
@@ -378,6 +386,7 @@ export interface InputReader {
   isHeld(action: InputAction): boolean;
   justPressed(action: InputAction): boolean;
   rumble?(options: RumbleOptions): void;
+  setMouseRightAsTriggerLeft?(enabled: boolean): void;
 }
 
 export interface InputController extends InputReader {
@@ -386,6 +395,24 @@ export interface InputController extends InputReader {
 }
 
 const MAX_GAMEPAD_SLOTS = 4;
+
+const KEYBOARD_BINDING: InputBinding = Object.freeze({ kind: "keyboard-mouse" });
+const GAMEPAD_BINDINGS: readonly InputBinding[] = Object.freeze(
+  Array.from({ length: MAX_GAMEPAD_SLOTS }, (_, index): InputBinding =>
+    Object.freeze({ kind: "gamepad", index }),
+  ),
+);
+
+const EMPTY_ACTION_MAP: Readonly<ActionMap> = Object.freeze(createEmptyActionMap());
+const EMPTY_SNAPSHOT: InputSnapshot = Object.freeze({
+  held: EMPTY_ACTION_MAP,
+  justPressed: EMPTY_ACTION_MAP,
+  moveX: 0,
+  moveY: 0,
+  aimX: 0,
+  aimY: 0,
+  gamepadConnected: false,
+});
 
 interface MutableInputChannel {
   previousHeld: ActionMap;
@@ -437,6 +464,10 @@ export class SharedInput implements InputController {
     () => false,
   );
   private readonly scratchPadActions: ActionMap = createEmptyActionMap();
+  private readonly scratchQueuedKeyActions: ActionMap = createEmptyActionMap();
+  private readonly scratchKeyAxes: KeyAxes = { moveX: 0, moveY: 0 };
+  private readonly scratchQueuedKeyAxes: KeyAxes = { moveX: 0, moveY: 0 };
+  private readonly scratchCombinedAxes = { moveX: 0, moveY: 0, aimX: 0, aimY: 0 };
   private readonly scratchPadAxes: AnalogAxesResult = {
     moveX: 0,
     moveY: 0,
@@ -457,11 +488,12 @@ export class SharedInput implements InputController {
     gamepadConnected: boolean;
   };
   private lastActiveGamepadIndex: number | null = null;
-  private lastActiveBinding: InputBinding = { kind: "keyboard-mouse" };
+  private lastActiveBinding: InputBinding = KEYBOARD_BINDING;
   private mouseLeftHeld = false;
   private mouseRightHeld = false;
   private mouseLeftQueued = false;
   private mouseRightQueued = false;
+  private mouseRightAsTriggerLeft = true;
   private hostBridge: WebView2Host | null = null;
   private nativeGamepads: readonly GamepadLike[] = [];
 
@@ -473,6 +505,9 @@ export class SharedInput implements InputController {
   };
 
   private readonly handleKeyDown = (event: KeyboardEvent): void => {
+    if (event.metaKey || event.ctrlKey || event.altKey) {
+      return;
+    }
     if (this.shouldIgnoreTarget?.(event.target)) {
       return;
     }
@@ -567,12 +602,76 @@ export class SharedInput implements InputController {
     this.hostBridge = null;
     this.nativeGamepads = [];
     this.lastActiveGamepadIndex = null;
-    this.lastActiveBinding = { kind: "keyboard-mouse" };
+    this.lastActiveBinding = KEYBOARD_BINDING;
+    this.mouseRightAsTriggerLeft = true;
     this.connectedGamepadIndices.length = 0;
     this.handleBlur();
   }
 
+  setMouseRightAsTriggerLeft(enabled: boolean): void {
+    this.mouseRightAsTriggerLeft = enabled;
+    if (!enabled) {
+      this.mouseRightQueued = false;
+    }
+  }
+
+  private mergeScratchPad(padIndex: number): void {
+    const ch = this.gamepadChannels[padIndex];
+    if (ch) {
+      this.padConnectedFlags[padIndex] = true;
+      ch.snapshot.gamepadConnected = true;
+    }
+    for (const action of ALL_INPUT_ACTIONS) {
+      if (this.scratchPadActions[action]) {
+        this.currentHeld[action] = true;
+        if (ch) {
+          ch.currentHeld[action] = true;
+        }
+      }
+    }
+    if (ch) {
+      if (Math.abs(this.scratchPadAxes.moveX) > Math.abs(ch.snapshot.moveX)) {
+        ch.snapshot.moveX = this.scratchPadAxes.moveX;
+      }
+      if (Math.abs(this.scratchPadAxes.moveY) > Math.abs(ch.snapshot.moveY)) {
+        ch.snapshot.moveY = this.scratchPadAxes.moveY;
+      }
+      if (Math.abs(this.scratchPadAxes.aimX) > Math.abs(ch.snapshot.aimX)) {
+        ch.snapshot.aimX = this.scratchPadAxes.aimX;
+      }
+      if (Math.abs(this.scratchPadAxes.aimY) > Math.abs(ch.snapshot.aimY)) {
+        ch.snapshot.aimY = this.scratchPadAxes.aimY;
+      }
+    }
+    if (Math.abs(this.scratchPadAxes.moveX) > Math.abs(this.scratchCombinedAxes.moveX)) {
+      this.scratchCombinedAxes.moveX = this.scratchPadAxes.moveX;
+    }
+    if (Math.abs(this.scratchPadAxes.moveY) > Math.abs(this.scratchCombinedAxes.moveY)) {
+      this.scratchCombinedAxes.moveY = this.scratchPadAxes.moveY;
+    }
+    if (Math.abs(this.scratchPadAxes.aimX) > Math.abs(this.scratchCombinedAxes.aimX)) {
+      this.scratchCombinedAxes.aimX = this.scratchPadAxes.aimX;
+    }
+    if (Math.abs(this.scratchPadAxes.aimY) > Math.abs(this.scratchCombinedAxes.aimY)) {
+      this.scratchCombinedAxes.aimY = this.scratchPadAxes.aimY;
+    }
+    if (this.scratchPadAxes.hasActivity) {
+      this.lastActiveGamepadIndex = padIndex;
+      this.lastActiveBinding = GAMEPAD_BINDINGS[padIndex] ?? KEYBOARD_BINDING;
+    }
+  }
+
   poll(): InputSnapshot {
+    const hasQueuedKeys = this.queuedKeyCodes.size > 0;
+    if (hasQueuedKeys) {
+      writeKeysToInput(
+        this.queuedKeyCodes,
+        this.scratchQueuedKeyActions,
+        this.scratchQueuedKeyAxes,
+        this.mouseRightAsTriggerLeft,
+      );
+    }
+
     const pressedKeys = this.pressedKeys;
     pressedKeys.clear();
     for (const code of this.heldKeyCodes) {
@@ -584,14 +683,14 @@ export class SharedInput implements InputController {
     this.queuedKeyCodes.clear();
 
     const leftClickQueued = this.mouseLeftQueued;
-    const rightClickQueued = this.mouseRightQueued;
+    const rightClickQueued = this.mouseRightAsTriggerLeft && this.mouseRightQueued;
+    this.mouseRightQueued = false;
     if (this.mouseLeftHeld || leftClickQueued) {
       pressedKeys.add("MouseLeft");
       this.mouseLeftQueued = false;
     }
-    if (this.mouseRightHeld || rightClickQueued) {
+    if (this.mouseRightAsTriggerLeft && (this.mouseRightHeld || rightClickQueued)) {
       pressedKeys.add("MouseRight");
-      this.mouseRightQueued = false;
     }
 
     // Double-buffer combined + per-device held maps in place (zero per-frame ActionMap allocations)
@@ -604,11 +703,18 @@ export class SharedInput implements InputController {
     this.keyboardChannel.previousHeld = kbPrev;
     this.keyboardChannel.currentHeld = kbNext;
 
-    const keyAxes = writeKeysToInput(pressedKeys, kbNext);
+    writeKeysToInput(pressedKeys, kbNext, this.scratchKeyAxes, this.mouseRightAsTriggerLeft);
     for (const action of ALL_INPUT_ACTIONS) {
       nextHeld[action] = kbNext[action];
     }
     writeJustPressed(kbPrev, kbNext, this.keyboardChannel.currentJustPressed);
+    if (hasQueuedKeys) {
+      for (const action of ALL_INPUT_ACTIONS) {
+        if (this.scratchQueuedKeyActions[action]) {
+          this.keyboardChannel.currentJustPressed[action] = true;
+        }
+      }
+    }
     if (leftClickQueued) {
       this.keyboardChannel.currentJustPressed.triggerRight = true;
     }
@@ -617,13 +723,13 @@ export class SharedInput implements InputController {
     }
     this.keyboardChannel.snapshot.held = kbNext;
     this.keyboardChannel.snapshot.justPressed = this.keyboardChannel.currentJustPressed;
-    this.keyboardChannel.snapshot.moveX = keyAxes.moveX;
-    this.keyboardChannel.snapshot.moveY = keyAxes.moveY;
+    this.keyboardChannel.snapshot.moveX = this.scratchKeyAxes.moveX;
+    this.keyboardChannel.snapshot.moveY = this.scratchKeyAxes.moveY;
     this.keyboardChannel.snapshot.aimX = 0;
     this.keyboardChannel.snapshot.aimY = 0;
     this.keyboardChannel.snapshot.gamepadConnected = false;
     if (pressedKeys.size > 0) {
-      this.lastActiveBinding = { kind: "keyboard-mouse" };
+      this.lastActiveBinding = KEYBOARD_BINDING;
     }
 
     for (let i = 0; i < MAX_GAMEPAD_SLOTS; i += 1) {
@@ -642,57 +748,11 @@ export class SharedInput implements InputController {
       this.padConnectedFlags[i] = false;
     }
 
-    let moveX = keyAxes.moveX;
-    let moveY = keyAxes.moveY;
-    let aimX = 0;
-    let aimY = 0;
+    this.scratchCombinedAxes.moveX = this.scratchKeyAxes.moveX;
+    this.scratchCombinedAxes.moveY = this.scratchKeyAxes.moveY;
+    this.scratchCombinedAxes.aimX = 0;
+    this.scratchCombinedAxes.aimY = 0;
     let hasConnectedGamepad = false;
-
-    const mergeScratchPad = (padIndex: number): void => {
-      const ch = this.gamepadChannels[padIndex];
-      if (ch) {
-        this.padConnectedFlags[padIndex] = true;
-        ch.snapshot.gamepadConnected = true;
-      }
-      for (const action of ALL_INPUT_ACTIONS) {
-        if (this.scratchPadActions[action]) {
-          nextHeld[action] = true;
-          if (ch) {
-            ch.currentHeld[action] = true;
-          }
-        }
-      }
-      if (ch) {
-        if (Math.abs(this.scratchPadAxes.moveX) > Math.abs(ch.snapshot.moveX)) {
-          ch.snapshot.moveX = this.scratchPadAxes.moveX;
-        }
-        if (Math.abs(this.scratchPadAxes.moveY) > Math.abs(ch.snapshot.moveY)) {
-          ch.snapshot.moveY = this.scratchPadAxes.moveY;
-        }
-        if (Math.abs(this.scratchPadAxes.aimX) > Math.abs(ch.snapshot.aimX)) {
-          ch.snapshot.aimX = this.scratchPadAxes.aimX;
-        }
-        if (Math.abs(this.scratchPadAxes.aimY) > Math.abs(ch.snapshot.aimY)) {
-          ch.snapshot.aimY = this.scratchPadAxes.aimY;
-        }
-      }
-      if (Math.abs(this.scratchPadAxes.moveX) > Math.abs(moveX)) {
-        moveX = this.scratchPadAxes.moveX;
-      }
-      if (Math.abs(this.scratchPadAxes.moveY) > Math.abs(moveY)) {
-        moveY = this.scratchPadAxes.moveY;
-      }
-      if (Math.abs(this.scratchPadAxes.aimX) > Math.abs(aimX)) {
-        aimX = this.scratchPadAxes.aimX;
-      }
-      if (Math.abs(this.scratchPadAxes.aimY) > Math.abs(aimY)) {
-        aimY = this.scratchPadAxes.aimY;
-      }
-      if (this.scratchPadAxes.hasActivity) {
-        this.lastActiveGamepadIndex = padIndex;
-        this.lastActiveBinding = { kind: "gamepad", index: padIndex };
-      }
-    };
 
     // When hosted inside the Xbox UWP WebView2 app, Windows.Gaming.Input (`nativeGamepads`)
     // is the sole authoritative controller source. Skipping `navigator.getGamepads()` prevents
@@ -708,7 +768,7 @@ export class SharedInput implements InputController {
           writeGamepadToInput(nativePad, this.deadzone, this.scratchPadActions, this.scratchPadAxes)
         ) {
           hasConnectedGamepad = true;
-          mergeScratchPad(i);
+          this.mergeScratchPad(i);
         }
       }
     } else if (typeof navigator !== "undefined" && typeof navigator.getGamepads === "function") {
@@ -730,7 +790,7 @@ export class SharedInput implements InputController {
             writeGamepadToInput(pad, this.deadzone, this.scratchPadActions, this.scratchPadAxes)
           ) {
             hasConnectedGamepad = true;
-            mergeScratchPad(i);
+            this.mergeScratchPad(i);
           }
         }
       }
@@ -749,6 +809,13 @@ export class SharedInput implements InputController {
     }
 
     writeJustPressed(this.previousHeld, this.currentHeld, this.currentJustPressed);
+    if (hasQueuedKeys) {
+      for (const action of ALL_INPUT_ACTIONS) {
+        if (this.scratchQueuedKeyActions[action]) {
+          this.currentJustPressed[action] = true;
+        }
+      }
+    }
     if (leftClickQueued) {
       this.currentJustPressed.triggerRight = true;
     }
@@ -758,10 +825,10 @@ export class SharedInput implements InputController {
 
     this.snapshot.held = this.currentHeld;
     this.snapshot.justPressed = this.currentJustPressed;
-    this.snapshot.moveX = moveX;
-    this.snapshot.moveY = moveY;
-    this.snapshot.aimX = aimX;
-    this.snapshot.aimY = aimY;
+    this.snapshot.moveX = this.scratchCombinedAxes.moveX;
+    this.snapshot.moveY = this.scratchCombinedAxes.moveY;
+    this.snapshot.aimX = this.scratchCombinedAxes.aimX;
+    this.snapshot.aimY = this.scratchCombinedAxes.aimY;
     this.snapshot.gamepadConnected = hasConnectedGamepad;
 
     return this.snapshot;
@@ -775,8 +842,14 @@ export class SharedInput implements InputController {
     if (binding.kind === "keyboard-mouse") {
       return this.keyboardChannel.snapshot;
     }
-    const ch = this.gamepadChannels[binding.index];
-    return ch ? ch.snapshot : this.keyboardChannel.snapshot;
+    if (
+      !Number.isInteger(binding.index) ||
+      binding.index < 0 ||
+      binding.index >= MAX_GAMEPAD_SLOTS
+    ) {
+      return EMPTY_SNAPSHOT;
+    }
+    return this.gamepadChannels[binding.index]?.snapshot ?? EMPTY_SNAPSHOT;
   }
 
   getConnectedGamepadIndices(): readonly number[] {
@@ -803,16 +876,14 @@ export class SharedInput implements InputController {
     if (typeof navigator === "undefined" || typeof navigator.getGamepads !== "function") {
       return;
     }
-    const duration = Math.max(0, Math.min(1000, options.durationMs));
-    const weakMagnitude = Math.max(0, Math.min(1, options.weakMagnitude ?? 0.35));
-    const strongMagnitude = Math.max(0, Math.min(1, options.strongMagnitude ?? 0.25));
-    if (duration <= 0 || (weakMagnitude <= 0 && strongMagnitude <= 0)) {
+    const normalized = normalizeRumbleOptions(options);
+    if (!normalized) {
       return;
     }
 
     try {
       const pads = navigator.getGamepads();
-      const targetPad = this.selectRumbleTargetPad(pads, options.gamepadIndex);
+      const targetPad = this.selectRumbleTargetPad(pads, normalized.gamepadIndex);
       if (!targetPad) {
         return;
       }
@@ -835,9 +906,9 @@ export class SharedInput implements InputController {
         void actuator
           .playEffect("dual-rumble", {
             startDelay: 0,
-            duration,
-            weakMagnitude,
-            strongMagnitude,
+            duration: normalized.durationMs,
+            weakMagnitude: normalized.weakMagnitude,
+            strongMagnitude: normalized.strongMagnitude,
           })
           .catch(() => {});
       }

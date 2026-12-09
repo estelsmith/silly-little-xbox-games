@@ -74,7 +74,7 @@ export async function pressKeyHeld(page: Page, key: string, frames = 2): Promise
   await page.keyboard.up(key);
 }
 
-export async function clickCanvasAt(page: Page, x: number, y: number): Promise<void> {
+async function clickCanvasAt(page: Page, x: number, y: number): Promise<void> {
   await page.mouse.move(x, y);
   await waitForAnimationFrames(page, 1);
   await page.mouse.down();
@@ -85,4 +85,39 @@ export async function clickCanvasAt(page: Page, x: number, y: number): Promise<v
 export async function enterLauncherFromSplash(page: Page): Promise<void> {
   await clickCanvasAt(page, 640, 360);
   await waitForScene(page, "launcher");
+}
+
+export async function launchLauncherCard(
+  page: Page,
+  cardIndex: number,
+  expectedGameId: string,
+  columns = 3,
+): Promise<void> {
+  const row = Math.floor(cardIndex / columns);
+  const col = cardIndex % columns;
+  for (let r = 0; r < row; r += 1) {
+    await pressKeyHeld(page, "ArrowDown");
+    await waitForAnimationFrames(page, 2);
+  }
+  for (let c = 0; c < col; c += 1) {
+    await pressKeyHeld(page, "ArrowRight");
+    await waitForAnimationFrames(page, 2);
+  }
+  await pressKeyHeld(page, "Enter");
+  await waitForScene(page, expectedGameId);
+  await page.waitForFunction(
+    (id) => window.__GAME_DEBUG__?.getActive()?.gameId === id,
+    expectedGameId,
+    { timeout: 15_000 },
+  );
+}
+
+export async function returnToLauncherFromPause(page: Page): Promise<void> {
+  await pressKeyHeld(page, "ArrowRight");
+  await waitForAnimationFrames(page, 2);
+  await pressKeyHeld(page, "Enter");
+  await waitForScene(page, "launcher", 5_000);
+  await page.waitForFunction(() => window.__GAME_DEBUG__?.getActive() === null, undefined, {
+    timeout: 5_000,
+  });
 }

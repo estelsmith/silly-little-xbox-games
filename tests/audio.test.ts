@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { UiSoundPlayer, type AudioContextLike } from "../src/shared/audio.ts";
+import {
+  acquireAudioContext,
+  disconnectOnEnded,
+  subscribeVisibilityChange,
+  UiSoundPlayer,
+  type AudioContextLike,
+} from "../src/shared/audio.ts";
 
 function createMockAudioContext(): {
   context: AudioContextLike;
@@ -146,29 +152,39 @@ describe("UiSoundPlayer", () => {
     await Promise.resolve();
   });
 
-  it("waits for resume before playing when AudioContext is suspended", async () => {
+  it("drops stale UI tones when AudioContext is suspended instead of queuing a burst on resume", async () => {
     const resumeHolder: { resolve: (() => void) | null } = { resolve: null };
     let started = 0;
+    let state: string = "suspended";
+
+    const resumeSpy = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resumeHolder.resolve = () => {
+            state = "running";
+            resolve();
+          };
+        }),
+    );
 
     const suspendedContext: AudioContextLike = {
-      state: "suspended",
+      get state() {
+        return state;
+      },
       currentTime: 0,
       destination: {} as AudioDestinationNode,
-      resume: vi.fn(
-        () =>
-          new Promise<void>((resolve) => {
-            resumeHolder.resolve = resolve;
-          }),
-      ),
+      resume: resumeSpy,
       close: vi.fn(() => Promise.resolve()),
       createOscillator: vi.fn(() => {
         return {
           type: "triangle",
+          onended: null,
           frequency: {
             setValueAtTime: vi.fn(),
             exponentialRampToValueAtTime: vi.fn(),
           },
           connect: vi.fn(),
+          disconnect: vi.fn(),
           start: vi.fn(() => {
             started += 1;
           }),
@@ -183,16 +199,194 @@ describe("UiSoundPlayer", () => {
             exponentialRampToValueAtTime: vi.fn(),
           },
           connect: vi.fn(),
+          disconnect: vi.fn(),
         } as unknown as GainNode;
       }),
     };
 
     const player = new UiSoundPlayer(() => suspendedContext);
+    // Repeated tones while suspended trigger resume once and drop stale sounds
     player.playMove();
+    player.playMove();
+    player.playConfirm();
+    expect(started).toBe(0);
+    expect(resumeSpy).toHaveBeenCalledOnce();
+
+    // Calling unlock() while resume is still pending does not allocate extra priming oscillators
+    player.unlock();
     expect(started).toBe(0);
 
     resumeHolder.resolve?.();
     await Promise.resolve();
+    await Promise.resolve();
+    // Stale queued sounds were dropped rather than bursting after resume
+    expect(started).toBe(0);
+
+    // Once running, new sounds play immediately
+    player.playMove();
     expect(started).toBe(1);
+  });
+
+  it("avoids allocating redundant priming oscillators when unlock() is called repeatedly while resume is pending", async () => {
+    const resumeHolder: { resolve: (() => void) | null } = { resolve: null };
+    let started = 0;
+    let state: string = "suspended";
+
+    const resumeSpy = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resumeHolder.resolve = () => {
+            state = "running";
+            resolve();
+          };
+        }),
+    );
+
+    const suspendedContext: AudioContextLike = {
+      get state() {
+        return state;
+      },
+      currentTime: 0,
+      destination: {} as AudioDestinationNode,
+      resume: resumeSpy,
+      close: vi.fn(() => Promise.resolve()),
+      createOscillator: vi.fn(() => {
+        return {
+          type: "sine",
+          onended: null,
+          frequency: { setValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+          start: vi.fn(() => {
+            started += 1;
+          }),
+          stop: vi.fn(),
+        } as unknown as OscillatorNode;
+      }),
+      createGain: vi.fn(() => {
+        return {
+          gain: {
+            setValueAtTime: vi.fn(),
+            linearRampToValueAtTime: vi.fn(),
+            exponentialRampToValueAtTime: vi.fn(),
+          },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+        } as unknown as GainNode;
+      }),
+    };
+
+    const player = new UiSoundPlayer(() => suspendedContext);
+    player.unlock();
+    player.unlock();
+    player.unlock();
+    expect(started).toBe(1);
+    expect(resumeSpy).toHaveBeenCalledOnce();
+
+    resumeHolder.resolve?.();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(player.isUnlocked).toBe(true);
+  });
+});
+
+describe("shared Web Audio lifecycle helpers", () => {
+  it("disconnects all transient audio nodes and clears onended", () => {
+    const srcDisconnect = vi.fn();
+    const gainDisconnect = vi.fn();
+    const source = {
+      onended: null as (() => void) | null,
+      disconnect: srcDisconnect,
+    } as unknown as AudioScheduledSourceNode;
+    const gain = { disconnect: gainDisconnect } as unknown as AudioNode;
+
+    disconnectOnEnded(source, [source, gain]);
+    expect(typeof source.onended).toBe("function");
+
+    (source.onended as () => void)();
+    expect(source.onended).toBeNull();
+    expect(srcDisconnect).toHaveBeenCalledOnce();
+    expect(gainDisconnect).toHaveBeenCalledOnce();
+  });
+
+  it("acquires either shared unowned AudioContext or owned browser fallback", () => {
+    const fakeShared = {} as AudioContext;
+    expect(acquireAudioContext(() => fakeShared)).toEqual({ context: fakeShared, owned: false });
+    expect(acquireAudioContext(() => null)).toBeNull();
+    // Without window in Node environment, returns null safely
+    expect(acquireAudioContext()).toBeNull();
+
+    const created = { tag: "owned" } as unknown as AudioContext;
+    const fakeCtor = vi.fn(function () {
+      return created;
+    });
+    vi.stubGlobal("window", { AudioContext: fakeCtor });
+    try {
+      expect(acquireAudioContext()).toEqual({ context: created, owned: true });
+      expect(fakeCtor).toHaveBeenCalledOnce();
+
+      vi.stubGlobal("window", {
+        AudioContext: vi.fn(() => {
+          throw new Error("Audio unavailable");
+        }),
+      });
+      expect(acquireAudioContext()).toBeNull();
+
+      vi.stubGlobal("window", {});
+      expect(acquireAudioContext()).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("subscribes and idempotently unsubscribes document visibilitychange", () => {
+    // Without document in Node environment, returns a safe no-op unsubscribe
+    const noopUnsub = subscribeVisibilityChange(vi.fn());
+    expect(() => {
+      noopUnsub();
+    }).not.toThrow();
+
+    let hidden = false;
+    const listeners = new Set<() => void>();
+    const fakeDocument = {
+      get hidden() {
+        return hidden;
+      },
+      get visibilityState() {
+        return hidden ? "hidden" : "visible";
+      },
+      addEventListener: vi.fn((event: string, fn: () => void) => {
+        if (event === "visibilitychange") {
+          listeners.add(fn);
+        }
+      }),
+      removeEventListener: vi.fn((event: string, fn: () => void) => {
+        if (event === "visibilitychange") {
+          listeners.delete(fn);
+        }
+      }),
+    };
+    vi.stubGlobal("document", fakeDocument);
+    const onChange = vi.fn();
+    const unsubscribe = subscribeVisibilityChange(onChange);
+    try {
+      hidden = true;
+      for (const fn of listeners) fn();
+      expect(onChange).toHaveBeenLastCalledWith(true);
+
+      hidden = false;
+      for (const fn of listeners) fn();
+      expect(onChange).toHaveBeenLastCalledWith(false);
+
+      unsubscribe();
+      unsubscribe(); // idempotent
+      expect(fakeDocument.removeEventListener).toHaveBeenCalledOnce();
+      hidden = true;
+      for (const fn of listeners) fn();
+      expect(onChange).toHaveBeenCalledTimes(2);
+    } finally {
+      unsubscribe();
+      vi.unstubAllGlobals();
+    }
   });
 });

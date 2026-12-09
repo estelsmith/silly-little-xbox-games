@@ -53,7 +53,20 @@ export function mountImDigginYourHole(
       const hud = new DigHud(container, sim);
       const sound = new DigSoundPlayer(context.getAudioContext);
 
+      // Reserve right-click exclusively for camera look; keep keyboard E / gamepad LT for Jetpack
+      context.input.setMouseRightAsTriggerLeft?.(false);
+
       let debugPanelOpen = false;
+      let wasPointerLocked =
+        typeof document !== "undefined" && document.pointerLockElement === canvas;
+      let intentionalPointerUnlock = false;
+
+      const releasePointerLock = (): void => {
+        if (typeof document !== "undefined" && document.pointerLockElement === canvas) {
+          intentionalPointerUnlock = true;
+          exitPointerLockIfOwned(canvas);
+        }
+      };
 
       const dispatchEvents = (events: readonly SimEvent[]): void => {
         renderer.handleEvents(events);
@@ -129,6 +142,19 @@ export function mountImDigginYourHole(
         }
       };
 
+      const handleCanvasMouseDown = (event: MouseEvent): void => {
+        if (event.button !== 0 || sim.mode !== "playing" || debugPanelOpen) {
+          return;
+        }
+        if (
+          typeof document !== "undefined" &&
+          document.pointerLockElement !== canvas &&
+          typeof canvas.requestPointerLock === "function"
+        ) {
+          sim.suppressDigFrames = Math.max(sim.suppressDigFrames, 2);
+        }
+      };
+
       const handleCanvasClick = (): void => {
         if (sim.mode !== "playing" || debugPanelOpen) {
           return;
@@ -138,6 +164,7 @@ export function mountImDigginYourHole(
           document.pointerLockElement !== canvas &&
           typeof canvas.requestPointerLock === "function"
         ) {
+          sim.suppressDigFrames = Math.max(sim.suppressDigFrames, 2);
           try {
             const result: unknown = canvas.requestPointerLock();
             if (result && typeof (result as Promise<void>).catch === "function") {
@@ -147,6 +174,22 @@ export function mountImDigginYourHole(
             // Headless or browser-blocked pointer lock
           }
         }
+      };
+
+      const handlePointerLockChange = (): void => {
+        const isLocked = typeof document !== "undefined" && document.pointerLockElement === canvas;
+        if (wasPointerLocked && !isLocked) {
+          const shouldIgnore =
+            intentionalPointerUnlock || debugPanelOpen || sim.frozen || sim.mode !== "playing";
+          intentionalPointerUnlock = false;
+          if (!shouldIgnore) {
+            sim.setPaused(true);
+            hud.update(context.input.getSnapshot().gamepadConnected);
+          }
+        } else if (isLocked) {
+          intentionalPointerUnlock = false;
+        }
+        wasPointerLocked = isLocked;
       };
 
       const handleMouseMove = (event: MouseEvent): void => {
@@ -161,7 +204,11 @@ export function mountImDigginYourHole(
       };
 
       if (typeof canvas.addEventListener === "function") {
+        canvas.addEventListener("mousedown", handleCanvasMouseDown);
         canvas.addEventListener("click", handleCanvasClick);
+      }
+      if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+        document.addEventListener("pointerlockchange", handlePointerLockChange);
       }
       if (typeof window !== "undefined") {
         window.addEventListener("mousemove", handleMouseMove);
@@ -172,13 +219,13 @@ export function mountImDigginYourHole(
         sim.update(dtSeconds, snap);
 
         if (sim.returnToLauncherRequested) {
-          exitPointerLockIfOwned(canvas);
+          releasePointerLock();
           context.returnToLauncher();
           return;
         }
 
         if (sim.mode !== "playing") {
-          exitPointerLockIfOwned(canvas);
+          releasePointerLock();
         }
 
         const events = sim.consumeEvents();
@@ -199,7 +246,7 @@ export function mountImDigginYourHole(
         onPanelOpenChange(open: boolean) {
           debugPanelOpen = open;
           if (open) {
-            exitPointerLockIfOwned(canvas);
+            releasePointerLock();
           }
         },
         controls: [
@@ -353,6 +400,11 @@ export function mountImDigginYourHole(
             sim.cash += 1000;
             sim.stats.totalCashEarned += 1000;
             sim.stats.treasuresCollected += 1;
+            const vaultItem = sim.lootItems.find((item) => item.uid === "loot-vault-811");
+            if (vaultItem) {
+              vaultItem.revealed = true;
+              vaultItem.collected = true;
+            }
             sim.vaultUnlocked = true;
             sim.mode = "victory";
             sim.victorySelectedIndex = 0;
@@ -402,8 +454,16 @@ export function mountImDigginYourHole(
           hud.resize(width, height);
         },
         onDispose(): void {
-          exitPointerLockIfOwned(canvas);
+          if (
+            typeof document !== "undefined" &&
+            typeof document.removeEventListener === "function"
+          ) {
+            document.removeEventListener("pointerlockchange", handlePointerLockChange);
+          }
+          releasePointerLock();
+          context.input.setMouseRightAsTriggerLeft?.(true);
           if (typeof canvas.removeEventListener === "function") {
+            canvas.removeEventListener("mousedown", handleCanvasMouseDown);
             canvas.removeEventListener("click", handleCanvasClick);
           }
           if (typeof window !== "undefined") {

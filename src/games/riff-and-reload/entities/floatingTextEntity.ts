@@ -1,5 +1,5 @@
-import { Actor, BaseAlign, Color, Label, TextAlign, vec, type Font, type Graphic } from "excalibur";
-import { createUiFont } from "../../../shared/ui.ts";
+import { Actor, Label, TextAlign, vec, type Graphic } from "excalibur";
+import { getCachedUiFont } from "../../../shared/ui.ts";
 import { FloatingTextComponent } from "../components/floatingTextComponent.ts";
 import { ARENA_MARGIN, ARENA_WIDTH, type WeaponId } from "../config.ts";
 import { getPerkIconGraphic } from "../scene/perkIcons.ts";
@@ -10,31 +10,10 @@ import {
 } from "../scene/weaponHudIcons.ts";
 import type { EncorePerkId } from "../state/perks.ts";
 
-const floatingFontCache = new Map<string, Font>();
 const WEAPON_BANNER_ICON_SCALE = 0.62;
 const WEAPON_SWAP_ICON_SCALE = 0.5;
 const PERK_BANNER_ICON_SIZE = 32;
 const BANNER_ICON_GAP = 10;
-
-function getFloatingFont(
-  colorHex: string,
-  size: number,
-  textAlign: TextAlign = TextAlign.Center,
-): Font {
-  const key = `${colorHex}|${String(size)}|${textAlign}`;
-  let cached = floatingFontCache.get(key);
-  if (!cached) {
-    cached = createUiFont({
-      size,
-      bold: true,
-      color: Color.fromHex(colorHex),
-      textAlign,
-      baseAlign: BaseAlign.Middle,
-    });
-    floatingFontCache.set(key, cached);
-  }
-  return cached;
-}
 
 export function configureFloatingTextEntity(
   label: Label,
@@ -48,7 +27,7 @@ export function configureFloatingTextEntity(
   label.pos.setTo(x, y);
   label.vel.setTo(0, 0);
   label.text = text;
-  label.font = getFloatingFont(colorHex, size);
+  label.font = getCachedUiFont(colorHex, size);
   label.graphics.opacity = 1;
   label.graphics.isVisible = true;
   label.get(FloatingTextComponent).reset(lifetimeSec, 48);
@@ -66,7 +45,7 @@ export function createFloatingTextEntity(
     text,
     pos: vec(x, y),
     z: 45,
-    font: getFloatingFont(colorHex, size),
+    font: getCachedUiFont(colorHex, size),
   });
   label.addComponent(new FloatingTextComponent(lifetimeSec, 48));
   return label;
@@ -98,7 +77,7 @@ function createIconFloatingTextEntity(options: {
     text: options.text,
     pos: vec(labelX, options.y),
     z: 45,
-    font: getFloatingFont(options.colorHex, options.size, TextAlign.Left),
+    font: getCachedUiFont(options.colorHex, options.size, TextAlign.Left),
   });
   label.addComponent(new FloatingTextComponent(options.lifetimeSec, 48));
 

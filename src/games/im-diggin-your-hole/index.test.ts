@@ -1,4 +1,5 @@
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
+import { Scene } from "@babylonjs/core/scene";
 import { describe, expect, it, vi } from "vitest";
 import { DebugRegistry } from "../../shared/debug.ts";
 import {
@@ -9,6 +10,8 @@ import {
 } from "../../shared/input.ts";
 import { GAME_ID } from "./config.ts";
 import { mountImDigginYourHole } from "./index.ts";
+import { DigSimulation } from "./simulation.ts";
+import { WorldRenderer } from "./worldRenderer.ts";
 
 interface FakeDomNode {
   tagName: string;
@@ -23,6 +26,7 @@ interface FakeDomNode {
   height: number;
   tabIndex: number;
   removed: boolean;
+  requestPointerLock?: ReturnType<typeof vi.fn>;
   appendChild(child: FakeDomNode): FakeDomNode;
   replaceChildren(...nodes: FakeDomNode[]): void;
   addEventListener(type: string, cb: (e: unknown) => void): void;
@@ -107,6 +111,7 @@ function findNodesByDataset(root: FakeDomNode, key: string): FakeDomNode[] {
 function createMockInput(): {
   reader: InputReader;
   rumbleSpy: ReturnType<typeof vi.fn>;
+  setMouseRightAsTriggerLeftSpy: ReturnType<typeof vi.fn>;
   setSnapshot(
     overrides: Partial<{
       held: Partial<Record<InputAction, boolean>>;
@@ -127,17 +132,20 @@ function createMockInput(): {
     gamepadConnected: false,
   };
   const rumbleSpy = vi.fn();
+  const setMouseRightAsTriggerLeftSpy = vi.fn();
 
   const reader: InputReader = {
     getSnapshot: () => snapshot,
     isHeld: (a) => snapshot.held[a],
     justPressed: (a) => snapshot.justPressed[a],
     rumble: rumbleSpy,
+    setMouseRightAsTriggerLeft: setMouseRightAsTriggerLeftSpy,
   };
 
   return {
     reader,
     rumbleSpy,
+    setMouseRightAsTriggerLeftSpy,
     setSnapshot(overrides) {
       snapshot = {
         held: { ...createEmptyActionMap(), ...overrides.held },
@@ -189,6 +197,7 @@ describe("I'm Diggin' Your Hole Babylon.js Integration (Headless NullEngine)", (
     );
 
     expect(debug.getActive()?.gameId).toBe(GAME_ID);
+    expect(input.setMouseRightAsTriggerLeftSpy).toHaveBeenCalledWith(false);
     expect(debug.getState()?.["runtime"]).toBe("babylon");
     expect(debug.getState()?.["mode"]).toBe("menu");
     expect(debug.getState()?.["hasSavedGame"]).toBe(false);
@@ -330,8 +339,188 @@ describe("I'm Diggin' Your Hole Babylon.js Integration (Headless NullEngine)", (
     debug.invoke("resetRun");
     expect(debug.getState()?.["cash"]).toBe(0);
 
-    // Clean disposal
+    // Clean disposal (verifies HUD root & styleEl removal and right-click input restore)
+    const styleEl = rootNode.children.find((c) => c.tagName === "style");
+    const hudRootEl = rootNode.children.find((c) => c.dataset["hud"] === GAME_ID);
+    expect(styleEl).toBeDefined();
+    expect(hudRootEl).toBeDefined();
+
     handle.dispose();
     expect(debug.getActive()).toBeNull();
+    expect(input.setMouseRightAsTriggerLeftSpy).toHaveBeenLastCalledWith(true);
+    expect(styleEl?.removed).toBe(true);
+    expect(hudRootEl?.removed).toBe(true);
+  });
+
+  it("suppresses dig swing on pointer-lock click and pauses cleanly on pointerlockchange exit", () => {
+    const { container, rootNode } = createFakeHostContainer();
+    const debug = new DebugRegistry();
+    const input = createMockInput();
+    const docListeners = new Map<string, ((e: unknown) => void)[]>();
+    const origDocument = globalThis.document;
+
+    let lockedEl: unknown = null;
+    const fakeDocument = {
+      get pointerLockElement() {
+        return lockedEl;
+      },
+      hidden: false,
+      body: { style: { cursor: "default" } },
+      addEventListener(type: string, cb: (e: unknown) => void) {
+        const list = docListeners.get(type) ?? [];
+        list.push(cb);
+        docListeners.set(type, list);
+      },
+      removeEventListener(type: string, cb: (e: unknown) => void) {
+        const list = docListeners.get(type) ?? [];
+        docListeners.set(
+          type,
+          list.filter((fn) => fn !== cb),
+        );
+      },
+      exitPointerLock: vi.fn(() => {
+        lockedEl = null;
+      }),
+    };
+
+    Object.defineProperty(globalThis, "document", {
+      configurable: true,
+      value: fakeDocument,
+    });
+
+    try {
+      const handle = mountImDigginYourHole(
+        container,
+        {
+          input: input.reader,
+          pollInput: () => input.reader.getSnapshot(),
+          returnToLauncher: vi.fn(),
+          debug,
+          getAudioContext: () => null,
+        },
+        {
+          engineFactory: () => new NullEngine(),
+          seed: 8112026,
+          storage: null,
+        },
+      );
+
+      const canvasNode = rootNode.children.find((c) => c.tagName === "canvas");
+      expect(canvasNode).toBeDefined();
+      const requestPointerLock = vi.fn(() => {
+        lockedEl = canvasNode;
+      });
+      if (canvasNode) {
+        canvasNode.requestPointerLock = requestPointerLock;
+      }
+
+      // Start new game and position looking straight down inside the dig zone
+      const actions = debug.getActive()?.actions;
+      actions?.["startNewGame"]?.();
+      actions?.["setPose"]?.(0, 0, 0, 0, -1.35);
+      debug.invoke("stepFrame");
+      debug.invoke("stepFrame");
+
+      // Clicking canvas while unlocked requests pointer lock and suppresses digging on that click
+      canvasNode?.listeners.get("mousedown")?.forEach((fn) => {
+        fn({ button: 0 });
+      });
+      canvasNode?.listeners.get("click")?.forEach((fn) => {
+        fn({});
+      });
+      expect(requestPointerLock).toHaveBeenCalledTimes(1);
+
+      const dirtBefore = Number(debug.getState()?.["totalDirtDug"] ?? 0);
+      input.setSnapshot({ held: { triggerRight: true } });
+      debug.invoke("stepFrame");
+      expect(Number(debug.getState()?.["totalDirtDug"] ?? 0)).toBe(dirtBefore);
+
+      // Simulate pointerlockchange acquiring lock -> then losing lock unexpectedly -> pauses game
+      const firePointerLockChange = (): void => {
+        docListeners.get("pointerlockchange")?.forEach((fn) => {
+          fn({});
+        });
+      };
+      lockedEl = canvasNode;
+      firePointerLockChange();
+      expect(debug.getState()?.["mode"]).toBe("playing");
+
+      lockedEl = null;
+      firePointerLockChange();
+      expect(debug.getState()?.["mode"]).toBe("paused");
+
+      handle.dispose();
+      expect(docListeners.get("pointerlockchange")?.length ?? 0).toBe(0);
+    } finally {
+      Object.defineProperty(globalThis, "document", {
+        configurable: true,
+        value: origDocument,
+      });
+    }
+  });
+
+  it("freezes WorldRenderer animations when frozen/paused, toggles lights cleanly, and disposes empty chunks", () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const sim = new DigSimulation(8112026, null, false);
+    const renderer = new WorldRenderer(scene, sim);
+
+    // Advance active gameplay so clouds drift and elapsedTime grows
+    sim.stats.elapsedSec = 1.0;
+    const cloud0 = scene.getMeshByName("cloud_0");
+    expect(cloud0).not.toBeNull();
+    const initCloudX = cloud0?.position.x ?? 0;
+
+    renderer.update(0.5);
+    const driftedX = cloud0?.position.x ?? 0;
+    expect(driftedX).toBeGreaterThan(initCloudX);
+
+    // Frozen simulation must halt cloud drift & animations
+    sim.frozen = true;
+    renderer.update(1.0);
+    expect(cloud0?.position.x).toBe(driftedX);
+
+    // Paused mode must also halt cloud drift even when not frozen
+    sim.frozen = false;
+    sim.mode = "paused";
+    renderer.update(1.0);
+    expect(cloud0?.position.x).toBe(driftedX);
+
+    // Fresh game reset (elapsedSec === 0) snaps clouds back to deterministic initial positions
+    sim.mode = "playing";
+    sim.reset(8112026, "playing");
+    renderer.update(0);
+    expect(cloud0?.position.x).toBe(initCloudX);
+
+    // Placing 10 lamps enables all 8 pooled lights & uses nearest sorting cleanly
+    for (let i = 0; i < 10; i += 1) {
+      sim.placedLamps.push({
+        id: `lamp-test-${String(i)}`,
+        pos: { x: i * 0.5, y: -2, z: 0 },
+        normal: { x: 0, y: 1, z: 0 },
+      });
+    }
+    renderer.update(0.016);
+    const lampLight0 = scene.getLightByName("glowLampLight_0");
+    const lampLight7 = scene.getLightByName("glowLampLight_7");
+    expect(lampLight0?.isEnabled()).toBe(true);
+    expect(lampLight7?.isEnabled()).toBe(true);
+
+    // Deep carve creates geometry in deep chunk, then reset disposes stale geometry on empty chunk
+    sim.carveDebugShaft(0, 0, 20, 2.0);
+    renderer.update(0.016);
+    const deepChunk = scene.getMeshByName("terrainChunk_2");
+    expect(deepChunk?.isEnabled()).toBe(true);
+    expect(deepChunk?.geometry).not.toBeNull();
+
+    sim.reset(8112026, "playing");
+    renderer.update(0.016);
+    expect(deepChunk?.isEnabled()).toBe(false);
+    expect(deepChunk?.geometry).toBeNull();
+    expect(lampLight0?.isEnabled()).toBe(false);
+
+    renderer.dispose();
+    scene.dispose();
+    engine.dispose();
   });
 });

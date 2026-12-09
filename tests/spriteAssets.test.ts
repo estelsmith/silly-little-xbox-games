@@ -128,14 +128,50 @@ describe("shared spriteAssets runtime helpers", () => {
       expect(managed.getFrameSprite(0)).toBe(idleSprite);
       expect(managed.getFrameSpriteByName("idle")).toBe(idleSprite);
       expect(managed.getFrameSpriteByName("unknown")).toBeNull();
+      // C25: Non-finite frame index clamps cleanly to frame 0
+      expect(managed.getFrameSprite(Number.NaN)).toBe(idleSprite);
+      expect(managed.getFrameSprite(Number.POSITIVE_INFINITY)).toBe(idleSprite);
 
       // Animation frame lookup & fallback for unknown animation
       const hopPeak = managed.getAnimationSprite("hop", 0.11);
       expect(hopPeak).toBe(managed.getFrameSprite(3));
       expect(managed.getAnimationSprite("missing-anim", 0.5)).toBe(idleSprite);
 
+      const unloadSpy = vi.spyOn(image, "unload");
       unsubscribe();
       managed.dispose();
+      expect(unloadSpy).toHaveBeenCalledOnce();
+    } finally {
+      Object.defineProperty(globalThis, "Image", { configurable: true, value: originalImage });
+    }
+  });
+
+  it("ignores stale in-flight load completions after dispose() and fires one-shot onLoaded listeners only once", async () => {
+    const originalImage = globalThis.Image;
+    Object.defineProperty(globalThis, "Image", { configurable: true, value: FakeImage });
+    try {
+      const managed = createManagedSpriteSheet(SAMPLE_ASSET);
+      const image = managed.getImageSource();
+      expect(image).not.toBeNull();
+      if (!image) return;
+
+      const deferred: { resolve?: (img: HTMLImageElement) => void } = {};
+      vi.spyOn(image, "load").mockImplementation(
+        () =>
+          new Promise<HTMLImageElement>((resolve) => {
+            deferred.resolve = resolve;
+          }),
+      );
+
+      const listener = vi.fn();
+      managed.onLoaded(listener);
+
+      const loadPromise = managed.ensureLoaded();
+      managed.dispose();
+      deferred.resolve?.({} as HTMLImageElement);
+
+      expect(await loadPromise).toBe(false);
+      expect(listener).not.toHaveBeenCalled();
     } finally {
       Object.defineProperty(globalThis, "Image", { configurable: true, value: originalImage });
     }

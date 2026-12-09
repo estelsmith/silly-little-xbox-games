@@ -20,17 +20,19 @@ import {
 import { MetalAudioEngine } from "./audio/metalAudio.ts";
 import { ArenaPropComponent } from "./components/arenaPropComponent.ts";
 import { EnemyComponent } from "./components/enemyComponent.ts";
+import { FloatingTextComponent } from "./components/floatingTextComponent.ts";
 import { GrenadeComponent } from "./components/grenadeComponent.ts";
 import { HealthComponent } from "./components/healthComponent.ts";
 import { PickupComponent } from "./components/pickupComponent.ts";
 import { PlayerComponent } from "./components/playerComponent.ts";
-import { isLiveActor, releaseEntity } from "./components/poolableComponent.ts";
+import { freezeActors, isLiveActor, releaseEntity, unfreezeActors } from "../../shared/poolable.ts";
 import { StageHazardComponent } from "./components/stageHazardComponent.ts";
 import { VfxComponent } from "./components/vfxComponent.ts";
 import { WeaponComponent } from "./components/weaponComponent.ts";
 import {
   AMP_PILLAR_ARC_COOLDOWN_SEC,
   AMP_PILLAR_ARC_DAMAGE,
+  AMP_PILLAR_HALF_SIZE,
   ARENA_HEIGHT,
   ARENA_MARGIN,
   ARENA_WIDTH,
@@ -39,9 +41,12 @@ import {
   COOP_REVIVE_HP_RATIO,
   COOP_WAVE_CLEAR_REVIVE_HP_RATIO,
   GRENADE_FUSE_SEC,
+  MAX_FLOATING_TEXTS,
   MAX_GRENADES,
   MAX_HIT_PARTICLES,
+  MAX_SCORCH_MARKS,
   MAX_SHELL_CASINGS,
+  MAX_VFX_ENTITIES,
   PICKUP_BLINK_THRESHOLD_SEC,
   PICKUP_DROP_CHANCE,
   PICKUP_MAGNET_RADIUS,
@@ -75,7 +80,6 @@ import {
 } from "./entities/vfxEntity.ts";
 import { RiffEntityPools } from "./scene/entityPools.ts";
 import { ArenaHud } from "./scene/hud.ts";
-import { freezeActors, unfreezeActors } from "./scene/pauseFreeze.ts";
 import { getPerkIconGraphic } from "./scene/perkIcons.ts";
 import { getGrenadeHudIconGraphic, getWeaponIconGraphic } from "./scene/weaponHudIcons.ts";
 import { loadHighScoreRecord, saveHighScoreRecord } from "./state/highScore.ts";
@@ -1099,7 +1103,7 @@ describe("Riff & Reload ECS Systems", () => {
     const saved = freezeActors([bullet]);
     // Calling freezeActors a second time while already frozen must preserve saved velocity
     freezeActors([bullet], saved);
-    expect(saved.get(bullet)?.vel.x).toBe(500);
+    expect(saved.get(bullet)?.vx).toBe(500);
     unfreezeActors(saved);
     expect(bullet.vel.x).toBe(500);
   });
@@ -2074,7 +2078,7 @@ describe("Riff & Reload ECS Systems", () => {
     expect(titleLabel?.text).toBe("SHOW'S OVER");
     expect(cardActor?.graphics.isVisible).toBe(true);
     expect(waveLabel?.graphics.isVisible).toBe(true);
-    expect(waveLabel?.text).toContain("BEST COMBO: 12x");
+    expect(waveLabel?.text).toContain("BEST STREAK: 12");
     expect(statsLabel?.graphics.isVisible).toBe(true);
     expect(statsLabel?.text).toContain("KILLS: 42");
     expect(statsLabel?.text).toContain("PERFECT RELOADS: 7");
@@ -2504,5 +2508,274 @@ describe("Riff & Reload ECS Systems", () => {
           a instanceof Label && a.graphics.isVisible && a.text.includes("BEST SCORE:"),
       ),
     ).toBe(true);
+  });
+
+  it("pushes ricochet bullets outside Amp Pillars so they survive frame N+1 and prevents piercing bullets from double-hitting Pyro Barrels", () => {
+    const scene = new Scene();
+    const state = new MatchState();
+    const audio = new MetalAudioEngine(() => null);
+    const combat = new CombatSystem(scene.world, scene, state, audio);
+
+    // 1. Ricochet bullet penetrating an Amp Pillar is pushed outside the struck face and bounces away
+    const pillar = createAmpPillarEntity(600, 360);
+    scene.add(pillar);
+    const ricochetBullet = createBulletEntity({
+      x: 584, // deep inside left face (600 - 24 = 576)
+      y: 360,
+      angle: 0,
+      speed: 800,
+      damage: 25,
+      faction: "player",
+      ricochets: 1,
+    });
+    scene.add(ricochetBullet);
+
+    combat.onUpdate(16);
+    expect(ricochetBullet.isKilled).toBe(false);
+    expect(ricochetBullet.pos.x).toBeLessThanOrEqual(600 - AMP_PILLAR_HALF_SIZE - 5);
+    expect(ricochetBullet.vel.x).toBeLessThan(0);
+
+    // Next frame must NOT re-collide and kill the bounced bullet
+    combat.onUpdate(16);
+    expect(ricochetBullet.isKilled).toBe(false);
+
+    // 2. Piercing bullet hitting a Pyro Barrel only damages that barrel once across consecutive frames
+    const barrel = createPyroBarrelEntity(300, 360);
+    scene.add(barrel);
+    const piercingBullet = createBulletEntity({
+      x: 300,
+      y: 360,
+      angle: 0,
+      speed: 800,
+      damage: 10,
+      faction: "player",
+      pierce: 3,
+    });
+    scene.add(piercingBullet);
+
+    combat.onUpdate(16);
+    const hpAfterFirstFrame = barrel.get(ArenaPropComponent).hp;
+    expect(hpAfterFirstFrame).toBe(20);
+    // Keep bullet overlapping on frame 2 -> must NOT double-hit the same barrel
+    combat.onUpdate(16);
+    expect(barrel.get(ArenaPropComponent).hp).toBe(20);
+    expect(barrel.isKilled).toBe(false);
+  });
+
+  it("handles pauseFreeze pooled release safety, WeaponComponent reload clearing, LifetimeSystem oldest eviction, and hazard kill credit", () => {
+    // 1. pauseFreeze ignores parked pooled entities and does not restore velocity to released entities
+    const poolScene = new Scene();
+    const pools = new RiffEntityPools(poolScene);
+    pools.attachAndWarm();
+    const bullet = pools.spawnBullet({
+      x: 200,
+      y: 200,
+      angle: 0,
+      speed: 500,
+      damage: 20,
+      faction: "player",
+    });
+    const saved = freezeActors(poolScene.actors);
+    expect(saved.has(bullet)).toBe(true);
+    releaseEntity(bullet);
+    unfreezeActors(saved);
+    expect(bullet.vel.x).toBe(0);
+    expect(bullet.vel.y).toBe(0);
+
+    // 2. Extended Mag perk and Weapon Crate refill clear active reload/jam state cleanly
+    const weapon = new WeaponComponent();
+    weapon.consumeShot(false);
+    weapon.startReload();
+    weapon.attemptActiveReload();
+    expect(weapon.isReloading).toBe(true);
+    expect(weapon.reloadJammed).toBe(true);
+
+    weapon.setExtendedMagPerk(true);
+    expect(weapon.isReloading).toBe(false);
+    expect(weapon.reloadElapsedSec).toBe(0);
+    expect(weapon.reloadJammed).toBe(false);
+    expect(weapon.currentAmmo).toBe(weapon.maxAmmo);
+
+    weapon.consumeShot(false);
+    weapon.startReload();
+    weapon.attemptActiveReload();
+    weapon.refillAmpedMagazine();
+    expect(weapon.isReloading).toBe(false);
+    expect(weapon.reloadElapsedSec).toBe(0);
+    expect(weapon.reloadJammed).toBe(false);
+    expect(weapon.isAmped).toBe(true);
+
+    // 3. LifetimeSystem evicts genuinely oldest VFX (smallest remainingSec) and accounts for evicted scorches
+    const lifeScene = new Scene();
+    const lifeState = new MatchState();
+    const lifetime = new LifetimeSystem(lifeScene.world, lifeState);
+
+    // Add MAX_SCORCH_MARKS + 2 scorches with known remainingSec (put newest first, oldest last)
+    const scorches: Actor[] = [];
+    for (let i = 0; i < MAX_SCORCH_MARKS + 2; i += 1) {
+      const s = createScorchMarkEntity(100 + i * 5, 100);
+      s.get(VfxComponent).remainingSec = 16 - i * 0.5;
+      lifeScene.add(s);
+      scorches.push(s);
+    }
+    // Add extra rings so total VFX BEFORE scorch eviction is MAX_VFX_ENTITIES + 2,
+    // which equals MAX_VFX_ENTITIES AFTER the 2 excess scorches are evicted (0 rings should be evicted!)
+    const rings: Actor[] = [];
+    const ringCount = MAX_VFX_ENTITIES - MAX_SCORCH_MARKS;
+    for (let i = 0; i < ringCount; i += 1) {
+      const r = createShockwaveRingEntity(200 + i * 2, 200, 50, "#fde047", 2.0);
+      lifeScene.add(r);
+      rings.push(r);
+    }
+    lifetime.onUpdate(16);
+    // The 2 oldest scorches (last 2 in array, smallest remainingSec) were evicted; the newest survived
+    expect(scorches[0]?.isKilled).toBe(false);
+    expect(scorches[scorches.length - 1]?.isKilled).toBe(true);
+    expect(scorches[scorches.length - 2]?.isKilled).toBe(true);
+    // Because evicted scorches were subtracted from excessVfx, NO rings were needlessly evicted
+    expect(rings.every((r) => !r.isKilled)).toBe(true);
+
+    // Floating text cap evicts smallest remainingSec instead of index 0
+    const texts: Label[] = [];
+    for (let i = 0; i < MAX_FLOATING_TEXTS + 1; i += 1) {
+      const t = createFloatingTextEntity(300, 300, `T${String(i)}`, "#fde047", 16, 2.0);
+      lifeScene.add(t);
+      texts.push(t);
+    }
+    const firstText = texts[0];
+    const oldestText = texts[texts.length - 1];
+    expect(firstText).toBeDefined();
+    expect(oldestText).toBeDefined();
+    // Put smallest remainingSec on the LAST entry, larger on index 0
+    for (let i = 0; i < texts.length; i += 1) {
+      const ft = texts[i];
+      if (!ft) continue;
+      ft.get(FloatingTextComponent).remainingSec = 2.0 - i * 0.1;
+    }
+    lifetime.onUpdate(16);
+    expect(firstText?.isKilled).toBe(false);
+    expect(oldestText?.isKilled).toBe(true);
+
+    // 4. Stage hazard kill credits standing P2 when P1 is downed
+    const hazScene = new Scene();
+    const hazState = new MatchState();
+    hazState.playerCount = 2;
+    const hazAudio = new MetalAudioEngine(() => null);
+    const hazCombat = new CombatSystem(hazScene.world, hazScene, hazState, hazAudio);
+
+    const p1 = createPlayerEntity({ slot: 0, x: 200, y: 360 });
+    p1.get(PlayerComponent).lifeState = "downed";
+    p1.get(HealthComponent).hp = 0;
+    const p2 = createPlayerEntity({ slot: 1, x: 600, y: 360 });
+    hazScene.add(p1);
+    hazScene.add(p2);
+
+    const foe = createEnemyEntity("rusher", 500, 360, 20);
+    const vent = createStageHazardEntity("flame_vent", 500, 360, {
+      telegraphSec: 0.01,
+      activeSec: 0.4,
+      enemyDamage: 65,
+      playerDamage: 0,
+    });
+    hazScene.add(foe);
+    hazScene.add(vent);
+
+    hazCombat.onUpdate(50);
+    expect(foe.isKilled).toBe(true);
+    expect(hazState.getOverdriveCharge(0)).toBe(0);
+    expect(hazState.getOverdriveCharge(1)).toBeGreaterThan(0);
+  });
+
+  it("supports cyan P2 dash ghosts, downed/revive combat-state reset, ALL PERKS OWNED header, perk vignette suppression, and cached pause cards", () => {
+    // 1. P2 dash ghost uses distinct cyan graphic vs P1 emerald ghost
+    const p1Ghost = createDashGhostEntity(100, 100, 0, 0);
+    const p2Ghost = createDashGhostEntity(100, 100, 0, 1);
+    expect(p1Ghost.graphics.current === p2Ghost.graphics.current).toBe(false);
+    const p2Ghost2 = createDashGhostEntity(200, 200, 1, 1);
+    expect(p2Ghost.graphics.current === p2Ghost2.graphics.current).toBe(true);
+
+    // 2. Low-HP vignette pulsing is suppressed while isChoosingPerk is true
+    const vigState = new MatchState();
+    vigState.isChoosingPerk = true;
+    const vignette = createDamageVignetteEntity(vigState, () => 0.15);
+    const drawRectangle = vi.fn();
+    const fakeCtx = {
+      save: vi.fn(),
+      restore: vi.fn(),
+      opacity: 1,
+      drawRectangle,
+    } as unknown as ExcaliburGraphicsContext;
+    vignette.graphics.onPostDraw?.(fakeCtx, 16);
+    expect(drawRectangle).not.toHaveBeenCalled();
+
+    // 3. 2P Encore Perk Picker shows ALL PERKS OWNED when P1 has no remaining choices
+    const hudScene1 = new Scene();
+    const hud1 = new ArenaHud(hudScene1);
+    const hudState = new MatchState();
+    hudState.playerCount = 2;
+    hudState.isChoosingPerk = true;
+    hudState.perkChoices = [];
+    hudState.p2PerkChoices = rollEncorePerkChoices(hudState.p2OwnedPerks, 3, () => 0);
+    hudState.perkLockedByPlayer = [true, false];
+    const w = new WeaponComponent();
+    hud1.sync(100, 100, w, hudState, 0.016, {
+      p1Downed: false,
+      p2: { hp: 100, maxHp: 100, weapon: new WeaponComponent(), isDowned: false },
+    });
+    const p1Header = hudScene1.actors.find(
+      (a): a is Label => a instanceof Label && a.name === "perk-header-p1",
+    );
+    expect(p1Header?.text).toBe("PLAYER 1 — ALL PERKS OWNED");
+
+    // 4. Pause guide canvases are lazily cached & shared across ArenaHud instances
+    const hudScene2 = new Scene();
+    new ArenaHud(hudScene2);
+    const controlsCard1 = hudScene1.actors.find((a) => a.name === "pause-controls-card");
+    const controlsCard2 = hudScene2.actors.find((a) => a.name === "pause-controls-card");
+    const tipsCard1 = hudScene1.actors.find((a) => a.name === "pause-tips-card");
+    const tipsCard2 = hudScene2.actors.find((a) => a.name === "pause-tips-card");
+    expect(controlsCard1?.graphics.current).toBe(controlsCard2?.graphics.current);
+    expect(tipsCard1?.graphics.current).toBe(tipsCard2?.graphics.current);
+
+    // 5. MatchState.perksVersion tracks perk additions, removals, and reset
+    const v0 = hudState.perksVersion;
+    hudState.ownedPerks.add("steady_hands");
+    expect(hudState.perksVersion).toBe(v0 + 1);
+    hudState.ownedPerks.add("steady_hands"); // duplicate add does not bump
+    expect(hudState.perksVersion).toBe(v0 + 1);
+    hudState.ownedPerks.delete("steady_hands");
+    expect(hudState.perksVersion).toBe(v0 + 2);
+
+    // 6. Downed player clears kickback velocity, active dash, active reload, and hit flash
+    const coopScene = new Scene();
+    const coopState = new MatchState();
+    coopState.playerCount = 2;
+    const coopAudio = new MetalAudioEngine(() => null);
+    const coopCombat = new CombatSystem(coopScene.world, coopScene, coopState, coopAudio);
+    const p1 = createPlayerEntity({ slot: 0, x: 300, y: 360 });
+    const p2 = createPlayerEntity({ slot: 1, x: 700, y: 360 });
+    const p1Comp = p1.get(PlayerComponent);
+    const p1Weapon = p1.get(WeaponComponent);
+    const p1Health = p1.get(HealthComponent);
+    p1Comp.kickVelX = -150;
+    p1Comp.kickVelY = 80;
+    p1Weapon.dashTimerSec = 0.1;
+    p1Weapon.consumeShot(false);
+    p1Weapon.startReload();
+    p1Weapon.attemptActiveReload();
+    p1Health.hp = 5;
+    coopScene.add(p1);
+    coopScene.add(p2);
+    const killer = createEnemyEntity("rusher", 300, 360);
+    coopScene.add(killer);
+
+    coopCombat.onUpdate(16);
+    expect(p1Comp.isDowned).toBe(true);
+    expect(p1Comp.kickVelX).toBe(0);
+    expect(p1Comp.kickVelY).toBe(0);
+    expect(p1Weapon.dashTimerSec).toBe(0);
+    expect(p1Weapon.isReloading).toBe(false);
+    expect(p1Weapon.reloadJammed).toBe(false);
+    expect(p1Health.hitFlashTimerSec).toBe(0);
   });
 });

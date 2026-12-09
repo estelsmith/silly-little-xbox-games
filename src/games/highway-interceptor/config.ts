@@ -96,7 +96,6 @@ export interface GadgetSpec {
   readonly maxAmmo: number;
   readonly cooldownSec: number;
   readonly accentHex: string;
-  readonly description: string;
 }
 
 export const GADGET_SPECS: Readonly<Record<ActiveGadgetKind, GadgetSpec>> = {
@@ -107,7 +106,6 @@ export const GADGET_SPECS: Readonly<Record<ActiveGadgetKind, GadgetSpec>> = {
     maxAmmo: 6,
     cooldownSec: 0.52,
     accentHex: "#cbd5e1",
-    description: "Billowing rear smoke blinds & spins out pursuers.",
   },
   oil_slick: {
     id: "oil_slick",
@@ -116,7 +114,6 @@ export const GADGET_SPECS: Readonly<Record<ActiveGadgetKind, GadgetSpec>> = {
     maxAmmo: 6,
     cooldownSec: 0.48,
     accentHex: "#c084fc",
-    description: "Slick rear oil sends trailing enemies off the road.",
   },
   roof_rockets: {
     id: "roof_rockets",
@@ -125,7 +122,6 @@ export const GADGET_SPECS: Readonly<Record<ActiveGadgetKind, GadgetSpec>> = {
     maxAmmo: 5,
     cooldownSec: 0.42,
     accentHex: "#fb923c",
-    description: "Twin forward explosive rockets obliterate armored targets.",
   },
 };
 
@@ -140,7 +136,6 @@ export type CivilianArchetype = "sedan_blue" | "hatch_yellow" | "coupe_mint" | "
 
 export interface EnemySpec {
   readonly archetype: EnemyArchetype;
-  readonly label: string;
   readonly hp: number;
   readonly score: number;
   readonly width: number;
@@ -151,13 +146,11 @@ export interface EnemySpec {
   readonly maxSpeedMph: number;
   readonly accelMphPerSec: number;
   readonly steerSpeed: number;
-  readonly minSector: number;
 }
 
 export const ENEMY_SPECS: Readonly<Record<EnemyArchetype, EnemySpec>> = {
   switcher: {
     archetype: "switcher",
-    label: "SWITCHER",
     hp: 42,
     score: 250,
     width: 42,
@@ -168,11 +161,9 @@ export const ENEMY_SPECS: Readonly<Record<EnemyArchetype, EnemySpec>> = {
     maxSpeedMph: 158,
     accelMphPerSec: 68,
     steerSpeed: 235,
-    minSector: 1,
   },
   enforcer: {
     archetype: "enforcer",
-    label: "ENFORCER",
     hp: 112,
     score: 450,
     width: 48,
@@ -183,11 +174,9 @@ export const ENEMY_SPECS: Readonly<Record<EnemyArchetype, EnemySpec>> = {
     maxSpeedMph: 142,
     accelMphPerSec: 46,
     steerSpeed: 165,
-    minSector: 1,
   },
   tire_slasher: {
     archetype: "tire_slasher",
-    label: "SLASHER",
     hp: 58,
     score: 350,
     width: 46,
@@ -198,11 +187,9 @@ export const ENEMY_SPECS: Readonly<Record<EnemyArchetype, EnemySpec>> = {
     maxSpeedMph: 166,
     accelMphPerSec: 74,
     steerSpeed: 285,
-    minSector: 2,
   },
   road_lord: {
     archetype: "road_lord",
-    label: "ROAD LORD",
     hp: 140,
     score: 650,
     width: 56,
@@ -213,7 +200,6 @@ export const ENEMY_SPECS: Readonly<Record<EnemyArchetype, EnemySpec>> = {
     maxSpeedMph: 138,
     accelMphPerSec: 42,
     steerSpeed: 130,
-    minSector: 3,
   },
 };
 

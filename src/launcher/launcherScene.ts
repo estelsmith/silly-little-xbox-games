@@ -19,12 +19,12 @@ import {
   UI_FONT_FAMILY,
   type PointerClickHandle,
 } from "../shared/ui.ts";
+import { drawXboxGlyph } from "../shared/xboxIcons.ts";
 import {
   drawInputStatusPill,
   drawTrackedText,
   drawXboxBackdrop,
   drawXboxControllerEmblem,
-  drawXboxFaceButton,
   XBOX_THEME,
 } from "./brandArt.ts";
 import { moveSelection, validateGameRegistry, wrapDescription } from "./navigation.ts";
@@ -270,7 +270,7 @@ function createCardGraphic(game: GameModule, layout: CardLayout, selected: boole
         ctx.strokeStyle = XBOX_THEME.greenBright;
         ctx.stroke();
 
-        drawXboxFaceButton(ctx, pillX + 18, stripMidY, 9.5, "A", XBOX_THEME.buttonA);
+        drawXboxGlyph(ctx, "A", pillX + 18, stripMidY, 9.5 * (28 / 12));
 
         ctx.save();
         ctx.font = `800 13px ${UI_FONT_FAMILY}`;
@@ -310,8 +310,10 @@ export class LauncherScene extends Scene {
   private buildStampGraphic: Canvas | null = null;
   private buildStampLines: readonly string[] = [];
   private lastBuildStampSignature = "";
+  private lastHostBuildInfo: HostBuildInfo | null = null;
   private readonly webBuildInfo: WebBuildInfo;
   private lastGamepadConnected: boolean | null = null;
+  private isLaunching = false;
 
   constructor(
     private readonly games: readonly GameModule[],
@@ -329,11 +331,19 @@ export class LauncherScene extends Scene {
   }
 
   override onActivate(): void {
+    this.isLaunching = false;
     for (const card of this.cards) {
       card.pointerClick.resetPointer();
     }
     this.lastGamepadConnected = null;
     this.updateSelectionVisuals();
+  }
+
+  override onDeactivate(): void {
+    this.isLaunching = false;
+    for (const card of this.cards) {
+      card.pointerClick.resetPointer();
+    }
   }
 
   override onInitialize(engine: Engine): void {
@@ -439,10 +449,9 @@ export class LauncherScene extends Scene {
     }
 
     // Subtle bottom-right build stamp (web commit/time, plus installed UWP build when hosted on Xbox)
-    this.buildStampLines = formatBuildStampLines(
-      this.webBuildInfo,
-      this.getHostBuildInfo?.() ?? null,
-    );
+    const initialHostBuildInfo = this.getHostBuildInfo?.() ?? null;
+    this.lastHostBuildInfo = initialHostBuildInfo;
+    this.buildStampLines = formatBuildStampLines(this.webBuildInfo, initialHostBuildInfo);
     this.lastBuildStampSignature = this.buildStampLines.join("\n");
     const buildStampGraphic = createCrispCanvas({
       width: BUILD_STAMP_WIDTH,
@@ -563,21 +572,35 @@ export class LauncherScene extends Scene {
   }
 
   private launchSelectedGame(engine: Engine): void {
+    if (this.isLaunching) {
+      return;
+    }
     const selected = this.games[this.selectedIndex];
     if (!selected) {
       return;
     }
+    this.isLaunching = true;
     this.onBeforeLaunch?.();
     this.sounds.playConfirm();
-    if (this.onLaunchGame) {
-      void this.onLaunchGame(selected, engine);
-    } else {
-      void engine.goToScene(selected.id);
+    try {
+      const launchResult = this.onLaunchGame
+        ? this.onLaunchGame(selected, engine)
+        : engine.goToScene(selected.id);
+      void Promise.resolve(launchResult).catch(() => {
+        this.isLaunching = false;
+      });
+    } catch {
+      this.isLaunching = false;
     }
   }
 
   private syncBuildStamp(): void {
-    const nextLines = formatBuildStampLines(this.webBuildInfo, this.getHostBuildInfo?.() ?? null);
+    const currentHost = this.getHostBuildInfo?.() ?? null;
+    if (currentHost === this.lastHostBuildInfo) {
+      return;
+    }
+    this.lastHostBuildInfo = currentHost;
+    const nextLines = formatBuildStampLines(this.webBuildInfo, currentHost);
     const nextSig = nextLines.join("\n");
     if (nextSig !== this.lastBuildStampSignature) {
       this.lastBuildStampSignature = nextSig;

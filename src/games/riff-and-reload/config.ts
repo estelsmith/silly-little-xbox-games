@@ -96,6 +96,7 @@ export const GRENADE_SHAKE_DURATION_MS = 260;
 export const SPAWN_TELEGRAPH_SEC = 1.0;
 export const WAVE_BREATHER_SEC = 2.0;
 export const PERK_SELECT_LOCKOUT_SEC = 0.65;
+export const GAME_OVER_LOCKOUT_SEC = 0.35;
 
 export const PICKUP_DROP_CHANCE = 0.1;
 export const PICKUP_HEALTH_AMOUNT = 25;

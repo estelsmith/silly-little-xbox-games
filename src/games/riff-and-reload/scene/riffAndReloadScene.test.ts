@@ -9,10 +9,11 @@ import {
   type InputReader,
   type InputSnapshot,
 } from "../../../shared/input.ts";
+import { ArenaPropComponent } from "../components/arenaPropComponent.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
 import { FloatingTextComponent } from "../components/floatingTextComponent.ts";
 import { PlayerComponent } from "../components/playerComponent.ts";
-import { isLiveActor } from "../components/poolableComponent.ts";
+import { isLiveActor } from "../../../shared/poolable.ts";
 import { SpawnTelegraphComponent } from "../components/spawnTelegraphComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
 import {
@@ -579,7 +580,13 @@ describe("RiffAndReloadScene, DebugHandle, and Overlays", () => {
     scene.onPreUpdate(fakeEngine, 16);
     expect(debug.getState()?.["isGameOver"]).toBe(true);
 
-    // Retry preserves 2P co-op bindings and spawns both players immediately (skipping lobby)
+    // Retry lockout blocks premature confirm on the death frame, then allows Retry after 0.35s
+    channels.set("gp:0", makeSnap({ confirm: true }));
+    scene.onPreUpdate(fakeEngine, 16);
+    expect(debug.getState()?.["isGameOver"]).toBe(true);
+
+    channels.set("gp:0", makeSnap());
+    scene.onPreUpdate(fakeEngine, 400);
     channels.set("gp:0", makeSnap({ confirm: true }));
     scene.onPreUpdate(fakeEngine, 16);
     channels.set("gp:0", makeSnap());
@@ -589,7 +596,128 @@ describe("RiffAndReloadScene, DebugHandle, and Overlays", () => {
     expect(debug.getState()?.["p1Downed"]).toBe(false);
     expect(debug.getState()?.["p2Downed"]).toBe(false);
 
+    // Disconnecting P2's bound gamepad while P1 stays connected auto-pauses 2P co-op
+    connectedPads = [0];
+    scene.onPreUpdate(fakeEngine, 16);
+    expect(debug.getState()?.["isPaused"]).toBe(true);
+    debug.invoke("togglePause");
+    expect(debug.getState()?.["isPaused"]).toBe(false);
+
+    // onDeactivate removes entities synchronously via clear(false)
     connectedPads = [];
     scene.onDeactivate();
+    expect(scene.actors).toHaveLength(0);
+  });
+
+  it("handles keyboard Escape as Back in lobby, Enter to start, resets Amp Pillars on retry, and reacts to visibilitychange", () => {
+    const channels = new Map<string, InputSnapshot>();
+    const makeSnap = (justPressed: Partial<Record<InputAction, boolean>> = {}): InputSnapshot => ({
+      held: createEmptyActionMap(),
+      justPressed: { ...createEmptyActionMap(), ...justPressed },
+      moveX: 0,
+      moveY: 0,
+      aimX: 0,
+      aimY: 0,
+      gamepadConnected: false,
+    });
+    channels.set("kbm", makeSnap());
+
+    const kbmInput: InputReader = {
+      getSnapshot: () => channels.get("kbm") ?? makeSnap(),
+      isHeld: () => false,
+      justPressed: () => false,
+      getChannelSnapshot: (binding) =>
+        channels.get(binding.kind === "gamepad" ? `gp:${String(binding.index)}` : "kbm") ??
+        makeSnap(),
+      getConnectedGamepadIndices: () => [],
+      getLastActiveBinding: () => ({ kind: "keyboard-mouse" }),
+    };
+
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+    const scene = new RiffAndReloadScene({
+      input: kbmInput,
+      returnToLauncher,
+      debug,
+      getAudioContext: () => null,
+    });
+    const fakeEngine = {
+      drawWidth: 1280,
+      drawHeight: 720,
+      canvas: { style: { cursor: "default" } },
+      input: { pointers: { primary: { lastWorldPos: null } } },
+      stats: { currFrame: { actors: { killed: 0 } } },
+    } as unknown as Engine;
+    Object.defineProperty(scene, "engine", { configurable: true, value: fakeEngine });
+
+    scene.onInitialize(fakeEngine);
+    scene.onActivate();
+    expect(debug.getState()?.["isLobby"]).toBe(true);
+
+    // Pressing Escape (pause + cancel) on keyboard in lobby returns to launcher instead of starting
+    channels.set("kbm", makeSnap({ pause: true, cancel: true }));
+    scene.onPreUpdate(fakeEngine, 16);
+    expect(returnToLauncher).toHaveBeenCalledOnce();
+    expect(debug.getState()?.["isLobby"]).toBe(true);
+
+    // Pressing Enter (confirm) on already-joined keyboard starts the match
+    channels.set("kbm", makeSnap({ confirm: true }));
+    scene.onPreUpdate(fakeEngine, 16);
+    channels.set("kbm", makeSnap());
+    expect(debug.getState()?.["isLobby"]).toBe(false);
+
+    // Overcharged Amp Pillars reset cooldown, glow timer, and graphic on resetMatch
+    const pillar = scene.actors.find(
+      (a) => a.has(ArenaPropComponent) && a.get(ArenaPropComponent).kind === "pillar",
+    );
+    expect(pillar).toBeDefined();
+    pillar?.get(ArenaPropComponent).triggerOvercharge(3.0, 0.55);
+    pillar?.graphics.use("overcharged");
+    debug.invoke("resetMatch");
+    expect(pillar?.get(ArenaPropComponent).overchargeCooldownSec).toBe(0);
+    expect(pillar?.get(ArenaPropComponent).overchargeGlowTimerSec).toBe(0);
+    expect(pillar?.graphics.current).toBe(pillar?.graphics.getGraphic("default"));
+
+    // visibilitychange listener pauses/resumes soundtrack when document.hidden toggles and detaches on deactivate
+    const originalHiddenDesc = Object.getOwnPropertyDescriptor(document, "hidden");
+    const addSpy = vi.spyOn(document, "addEventListener");
+    const removeSpy = vi.spyOn(document, "removeEventListener");
+    let hidden = false;
+    Object.defineProperty(document, "hidden", {
+      configurable: true,
+      get: () => hidden,
+    });
+    try {
+      // Re-activating after onDeactivate cleans up synchronously without duplicating static actors
+      const liveCountFirstEntry = scene.actors.filter((a) => !a.isKilled).length;
+      scene.onDeactivate();
+      expect(scene.actors).toHaveLength(0);
+      scene.onActivate();
+      expect(scene.actors.filter((a) => !a.isKilled).length).toBe(liveCountFirstEntry);
+      expect(addSpy).toHaveBeenCalledWith("visibilitychange", expect.any(Function));
+
+      // Start match, hide tab, then restore tab via the registered visibilitychange listener
+      const visCall = addSpy.mock.calls.find(([evt]) => evt === "visibilitychange");
+      const visHandler = visCall?.[1] as (() => void) | undefined;
+      expect(visHandler).toBeDefined();
+      channels.set("kbm", makeSnap({ confirm: true }));
+      scene.onPreUpdate(fakeEngine, 16);
+      channels.set("kbm", makeSnap());
+      hidden = true;
+      visHandler?.();
+      hidden = false;
+      visHandler?.();
+
+      scene.onDeactivate();
+      expect(removeSpy).toHaveBeenCalledWith("visibilitychange", visHandler);
+    } finally {
+      addSpy.mockRestore();
+      removeSpy.mockRestore();
+      if (originalHiddenDesc) {
+        Object.defineProperty(document, "hidden", originalHiddenDesc);
+      } else {
+        delete (document as { hidden?: boolean }).hidden;
+      }
+    }
   });
 });

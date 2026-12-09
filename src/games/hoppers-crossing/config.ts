@@ -216,7 +216,6 @@ export interface CrossingBiomeTheme {
   readonly waterMidHex: string;
   readonly waterShimmerHex: string;
   readonly grassDarkHex: string;
-  readonly grassMidHex: string;
   readonly hedgeHex: string;
   readonly medianHex: string;
   readonly roadHex: string;
@@ -231,7 +230,6 @@ const CROSSING_THEMES: readonly [CrossingBiomeTheme, ...CrossingBiomeTheme[]] = 
     waterMidHex: "#0e6ba8",
     waterShimmerHex: "#38bdf8",
     grassDarkHex: "#16532e",
-    grassMidHex: "#1f7a3f",
     hedgeHex: "#14532d",
     medianHex: "#3b2f4a",
     roadHex: "#1e2433",
@@ -244,7 +242,6 @@ const CROSSING_THEMES: readonly [CrossingBiomeTheme, ...CrossingBiomeTheme[]] = 
     waterMidHex: "#116982",
     waterShimmerHex: "#5eead4",
     grassDarkHex: "#3b521c",
-    grassMidHex: "#4d6e24",
     hedgeHex: "#2d4016",
     medianHex: "#4c3526",
     roadHex: "#232533",
@@ -257,7 +254,6 @@ const CROSSING_THEMES: readonly [CrossingBiomeTheme, ...CrossingBiomeTheme[]] = 
     waterMidHex: "#1e3a7a",
     waterShimmerHex: "#60a5fa",
     grassDarkHex: "#1b3b3d",
-    grassMidHex: "#225254",
     hedgeHex: "#142f33",
     medianHex: "#3a284f",
     roadHex: "#1b1f2e",
@@ -270,7 +266,6 @@ const CROSSING_THEMES: readonly [CrossingBiomeTheme, ...CrossingBiomeTheme[]] = 
     waterMidHex: "#1a2d66",
     waterShimmerHex: "#22d3ee",
     grassDarkHex: "#173d2c",
-    grassMidHex: "#1b593c",
     hedgeHex: "#0f2c22",
     medianHex: "#40233a",
     roadHex: "#171a26",

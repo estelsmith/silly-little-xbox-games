@@ -253,10 +253,23 @@ export class WeaponComponent extends Component {
   setExtendedMagPerk(enabled: boolean): void {
     this.magMultiplier = enabled ? 1.35 : 1;
     this.wideReloadWindow = enabled;
+    if (enabled) {
+      this.isReloading = false;
+      this.reloadElapsedSec = 0;
+      this.reloadJammed = false;
+    }
     for (const id of ALL_WEAPON_IDS) {
       const cap = this.maxAmmoFor(id);
       this.ammoByWeapon[id] = enabled ? cap : Math.min(this.ammoByWeapon[id], cap);
     }
+  }
+
+  refillAmpedMagazine(): void {
+    this.isReloading = false;
+    this.reloadElapsedSec = 0;
+    this.reloadJammed = false;
+    this.ammoByWeapon[this.weaponId] = this.maxAmmo;
+    this.ampedRoundsRemaining = this.maxAmmo;
   }
 
   applySteadyHandsPerk(): void {

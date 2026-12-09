@@ -67,6 +67,17 @@ export class HoppersEntityPools {
     this.laneActive.length = 0;
   }
 
+  detachAllLaneGraphics(): void {
+    this.releaseAllLaneActors();
+    for (const actor of this.laneFree) {
+      if (actor.isKilled) {
+        continue;
+      }
+      actor.graphics.remove("default");
+      actor.get(LaneObjectComponent).lastGraphicKey = "";
+    }
+  }
+
   spawnFloatingText(
     x: number,
     y: number,

@@ -37,7 +37,6 @@ function buildEnemyConfig(
     kind: "enemy",
     enemyArchetype: archetype,
     laneIndex,
-    targetLaneX: getLaneCenter(laneIndex),
     speedMph: initialSpeedMph ?? CRUISE_SPEED_MPH + spec.cruiseOffsetMph,
     width: spec.width,
     height: spec.height,
@@ -56,7 +55,6 @@ function buildCivilianConfig(archetype: CivilianArchetype, laneIndex: number): V
     kind: "civilian",
     civilianArchetype: archetype,
     laneIndex,
-    targetLaneX: getLaneCenter(laneIndex),
     speedMph: spec.speedMph,
     width: spec.width,
     height: spec.height,
@@ -70,7 +68,6 @@ function buildWeaponsVanConfig(laneIndex: number, gadget: ActiveGadgetKind): Veh
   return {
     kind: "weapons_van",
     laneIndex,
-    targetLaneX: getLaneCenter(laneIndex),
     speedMph: VAN_CRUISE_SPEED_MPH,
     width: VAN_WIDTH,
     height: VAN_HEIGHT,
@@ -95,7 +92,6 @@ export function createPlayerVehicleEntity(): Actor {
     new VehicleComponent({
       kind: "player",
       laneIndex: startLane,
-      targetLaneX: startX,
       speedMph: CRUISE_SPEED_MPH,
       width: PLAYER_WIDTH,
       height: PLAYER_HEIGHT,

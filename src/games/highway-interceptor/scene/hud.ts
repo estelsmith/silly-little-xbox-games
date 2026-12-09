@@ -1,13 +1,13 @@
 import { Actor, BaseAlign, Color, Label, Rectangle, TextAlign, vec, type Scene } from "excalibur";
 import {
-  createCrispCanvas,
-  createUiButton,
-  createUiLabel,
-  traceRoundedRect,
-  UI_FONT_FAMILY,
-  type UiButtonHandle,
-} from "../../../shared/ui.ts";
-import { drawInlineHintLine, type InlineHintToken } from "../../../shared/xboxIcons.ts";
+  PAUSE_GUIDE_CARD_HEIGHT,
+  PAUSE_GUIDE_CARD_WIDTH,
+  createPauseControlsCardCanvas,
+  createPauseTipsCardCanvas,
+  type PauseControlRow,
+  type PauseGuideTip,
+} from "../../../shared/pauseGuide.ts";
+import { createUiButton, createUiLabel, type UiButtonHandle } from "../../../shared/ui.ts";
 import {
   COMBO_DECAY_SEC,
   GADGET_SPECS,
@@ -63,14 +63,7 @@ const GADGET_COLORS: Readonly<Record<GadgetKind, Color>> = {
   roof_rockets: Color.fromHex(GADGET_SPECS.roof_rockets.accentHex),
 };
 
-const PAUSE_GUIDE_BG_HEX = "rgba(15, 23, 42, 0.94)";
-const PAUSE_GUIDE_BORDER_HEX = "#475569";
-const PAUSE_GUIDE_BODY_HEX = "#cbd5e1";
-
-const PAUSE_CONTROL_ROWS: readonly {
-  readonly action: string;
-  readonly tokens: readonly InlineHintToken[];
-}[] = [
+const PAUSE_CONTROL_ROWS: readonly PauseControlRow[] = [
   { action: "Steer Left / Right", tokens: [{ glyph: "LS" }] },
   { action: "Accelerate", tokens: [{ glyph: "RT" }] },
   { action: "Brake", tokens: [{ glyph: "LT" }] },
@@ -79,12 +72,7 @@ const PAUSE_CONTROL_ROWS: readonly {
   { action: "Pause / Resume", tokens: [{ glyph: "MENU" }] },
 ];
 
-const PAUSE_GUIDE_TIPS: readonly {
-  readonly title: string;
-  readonly colorHex: string;
-  readonly line1: readonly InlineHintToken[];
-  readonly line2: readonly InlineHintToken[];
-}[] = [
+const PAUSE_GUIDE_TIPS: readonly PauseGuideTip[] = [
   {
     title: "RAMMING & MACHINE GUNS",
     colorHex: "#fde047",
@@ -145,6 +133,7 @@ export class HighwayHud {
 
   private readonly overlayBackdrop: Actor;
   private readonly pauseActors: Actor[] = [];
+  private pauseCardsBuilt = false;
   private readonly pauseResumeBtn: UiButtonHandle;
   private readonly pauseLauncherBtn: UiButtonHandle;
 
@@ -179,7 +168,7 @@ export class HighwayHud {
   private lastGameOverVisible: boolean | null = null;
 
   constructor(
-    scene: Scene,
+    private readonly scene: Scene,
     private readonly callbacks: HighwayHudCallbacks,
   ) {
     // --- Left HUD Panel (Hull Armor & Heavy Weapon) ---
@@ -459,136 +448,7 @@ export class HighwayHud {
     );
     scene.add(this.overlayBackdrop);
 
-    // --- Pause Overlay (Dual-panel layout mirroring Riff & Reload) ---
-    const cardWidth = 516;
-    const cardHeight = 388;
-    const cardY = 304;
-    const drawCardFrame = (ctx: CanvasRenderingContext2D): void => {
-      traceRoundedRect(ctx, 1.5, 1.5, cardWidth - 3, cardHeight - 3, 10);
-      ctx.fillStyle = PAUSE_GUIDE_BG_HEX;
-      ctx.fill();
-      ctx.lineWidth = 2.5;
-      ctx.strokeStyle = PAUSE_GUIDE_BORDER_HEX;
-      ctx.stroke();
-    };
-
-    // Left Card: Xbox Controller Reference with faint dotted leader lines
-    const controlsCard = new Actor({
-      name: "pause-controls-card",
-      pos: vec(356, cardY),
-      width: cardWidth,
-      height: cardHeight,
-      z: 62,
-    });
-    controlsCard.graphics.use(
-      createCrispCanvas({
-        width: cardWidth,
-        height: cardHeight,
-        cache: true,
-        draw: (ctx: CanvasRenderingContext2D) => {
-          drawCardFrame(ctx);
-
-          ctx.font = `700 20px ${UI_FONT_FAMILY}`;
-          ctx.fillStyle = "#fde047";
-          ctx.textAlign = "center";
-          ctx.textBaseline = "middle";
-          ctx.fillText("CONTROLS", cardWidth / 2, 30);
-
-          for (let i = 0; i < PAUSE_CONTROL_ROWS.length; i += 1) {
-            const row = PAUSE_CONTROL_ROWS[i];
-            if (!row) continue;
-            const rowY = 86 + i * 48;
-
-            ctx.font = `700 16px ${UI_FONT_FAMILY}`;
-            ctx.fillStyle = PAUSE_GUIDE_BODY_HEX;
-            ctx.textAlign = "left";
-            ctx.textBaseline = "middle";
-            ctx.fillText(row.action, 28, rowY);
-            const actionWidth = ctx.measureText(row.action).width;
-
-            const iconsWidth = drawInlineHintLine(ctx, row.tokens, cardWidth - 28, rowY, {
-              fontSize: 15,
-              bold: true,
-              color: "#94a3b8",
-              align: "right",
-              glyphHeight: 23,
-            });
-
-            // Faint vertically-aligned dotted leader line connecting action label to Xbox button icon
-            const dotGrid = 8;
-            const dotStartX = Math.ceil((28 + actionWidth + 14) / dotGrid) * dotGrid;
-            const dotEndX = Math.floor((cardWidth - 28 - iconsWidth - 14) / dotGrid) * dotGrid;
-            if (dotEndX > dotStartX) {
-              ctx.save();
-              ctx.strokeStyle = "rgba(148, 163, 184, 0.24)";
-              ctx.lineWidth = 1.6;
-              ctx.lineCap = "round";
-              ctx.setLineDash([1, 7]);
-              ctx.beginPath();
-              ctx.moveTo(dotStartX, rowY + 1);
-              ctx.lineTo(dotEndX, rowY + 1);
-              ctx.stroke();
-              ctx.restore();
-            }
-          }
-        },
-      }),
-    );
-    scene.add(controlsCard);
-    this.pauseActors.push(controlsCard);
-
-    // Right Card: How To Play / Gameplay Instructions
-    const tipsCard = new Actor({
-      name: "pause-tips-card",
-      pos: vec(924, cardY),
-      width: cardWidth,
-      height: cardHeight,
-      z: 62,
-    });
-    tipsCard.graphics.use(
-      createCrispCanvas({
-        width: cardWidth,
-        height: cardHeight,
-        cache: true,
-        draw: (ctx: CanvasRenderingContext2D) => {
-          drawCardFrame(ctx);
-
-          ctx.font = `700 20px ${UI_FONT_FAMILY}`;
-          ctx.fillStyle = "#38bdf8";
-          ctx.textAlign = "center";
-          ctx.textBaseline = "middle";
-          ctx.fillText("HOW TO PLAY", cardWidth / 2, 30);
-
-          for (let i = 0; i < PAUSE_GUIDE_TIPS.length; i += 1) {
-            const tip = PAUSE_GUIDE_TIPS[i];
-            if (!tip) continue;
-            const baseY = 72 + i * 84;
-
-            ctx.font = `700 15px ${UI_FONT_FAMILY}`;
-            ctx.fillStyle = tip.colorHex;
-            ctx.textAlign = "left";
-            ctx.textBaseline = "middle";
-            ctx.fillText(tip.title, 28, baseY);
-
-            drawInlineHintLine(ctx, tip.line1, 28, baseY + 24, {
-              fontSize: 14,
-              color: PAUSE_GUIDE_BODY_HEX,
-              align: "left",
-              glyphHeight: 19,
-            });
-            drawInlineHintLine(ctx, tip.line2, 28, baseY + 47, {
-              fontSize: 14,
-              color: PAUSE_GUIDE_BODY_HEX,
-              align: "left",
-              glyphHeight: 19,
-            });
-          }
-        },
-      }),
-    );
-    scene.add(tipsCard);
-    this.pauseActors.push(tipsCard);
-
+    // --- Pause Overlay (Dual-panel guide cards are built lazily on first Pause) ---
     this.pauseResumeBtn = createUiButton({
       text: "Resume",
       pos: vec(HIGHWAY_WIDTH / 2 - 140, 582),
@@ -936,7 +796,53 @@ export class HighwayHud {
     }
   }
 
+  private ensurePauseCardsBuilt(): void {
+    if (this.pauseCardsBuilt) {
+      return;
+    }
+    this.pauseCardsBuilt = true;
+
+    const cardY = 304;
+
+    // Left Card: Xbox Controller Reference with faint dotted leader lines
+    const controlsCard = new Actor({
+      name: "pause-controls-card",
+      pos: vec(356, cardY),
+      width: PAUSE_GUIDE_CARD_WIDTH,
+      height: PAUSE_GUIDE_CARD_HEIGHT,
+      z: 62,
+    });
+    controlsCard.graphics.use(
+      createPauseControlsCardCanvas({
+        rows: PAUSE_CONTROL_ROWS,
+        rowStartY: 86,
+        rowStepY: 48,
+      }),
+    );
+    this.scene.add(controlsCard);
+    this.pauseActors.push(controlsCard);
+
+    // Right Card: How To Play / Gameplay Instructions
+    const tipsCard = new Actor({
+      name: "pause-tips-card",
+      pos: vec(924, cardY),
+      width: PAUSE_GUIDE_CARD_WIDTH,
+      height: PAUSE_GUIDE_CARD_HEIGHT,
+      z: 62,
+    });
+    tipsCard.graphics.use(
+      createPauseTipsCardCanvas({
+        tips: PAUSE_GUIDE_TIPS,
+      }),
+    );
+    this.scene.add(tipsCard);
+    this.pauseActors.push(tipsCard);
+  }
+
   private setOverlaysVisible(pauseVisible: boolean, gameOverVisible: boolean): void {
+    if (pauseVisible) {
+      this.ensurePauseCardsBuilt();
+    }
     this.lastPauseVisible = pauseVisible;
     this.lastGameOverVisible = gameOverVisible;
     this.overlayBackdrop.graphics.isVisible = pauseVisible || gameOverVisible;

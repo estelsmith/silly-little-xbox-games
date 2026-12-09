@@ -1,13 +1,21 @@
-import { Actor, FontCache, Scene, vec, type Engine, type System } from "excalibur";
+import { Actor, FontCache, Scene, vec, type Engine, type Query, type System } from "excalibur";
 import type { InputBinding } from "../../../shared/input.ts";
 import type { GameContext } from "../../../shared/types.ts";
 import { MetalAudioEngine } from "../audio/metalAudio.ts";
+import { ArenaPropComponent } from "../components/arenaPropComponent.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
 import { GrenadeComponent } from "../components/grenadeComponent.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
 import { PickupComponent } from "../components/pickupComponent.ts";
 import { PlayerComponent, type PlayerSlot } from "../components/playerComponent.ts";
-import { isLiveActor } from "../components/poolableComponent.ts";
+import { subscribeVisibilityChange } from "../../../shared/audio.ts";
+import {
+  freezeActors,
+  isLiveActor,
+  unfreezeActors,
+  type SavedMotion,
+} from "../../../shared/poolable.ts";
+import { clearCachedUiFonts } from "../../../shared/ui.ts";
 import { ProjectileComponent } from "../components/projectileComponent.ts";
 import { SpawnTelegraphComponent } from "../components/spawnTelegraphComponent.ts";
 import { StageHazardComponent } from "../components/stageHazardComponent.ts";
@@ -17,6 +25,7 @@ import {
   ARENA_HEIGHT,
   ARENA_MARGIN,
   ARENA_WIDTH,
+  GAME_OVER_LOCKOUT_SEC,
   MAX_GRENADES,
   PERK_SELECT_LOCKOUT_SEC,
   PLAYER_MAX_HP,
@@ -59,7 +68,6 @@ import { handlePlayerDamaged, isPlayerAlive } from "../systems/arenaCollision.ts
 import { createRiffDebugHandle } from "./debugHandle.ts";
 import { RiffEntityPools } from "./entityPools.ts";
 import { ArenaHud, type HudCoopSyncData } from "./hud.ts";
-import { freezeActors, unfreezeActors, type SavedMotion } from "./pauseFreeze.ts";
 
 function bindingsEqual(a: InputBinding | null, b: InputBinding | null): boolean {
   if (!a || !b || a.kind !== b.kind) {
@@ -73,6 +81,11 @@ export class RiffAndReloadScene extends Scene {
   private readonly audio: MetalAudioEngine;
   private readonly pools: RiffEntityPools;
   private readonly staticActors = new Set<Actor>();
+  private readonly ampPillars: Actor[] = [];
+  private readonly activePlayersScratch: Actor[] = [];
+  private readonly spotlightTargetsScratch: { playerPos?: Actor["pos"]; bossPos?: Actor["pos"] } =
+    {};
+  private enemyQuery: Query<typeof EnemyComponent> | null = null;
   private hud: ArenaHud | null = null;
   private player: Actor | null = null;
   private player2: Actor | null = null;
@@ -88,7 +101,9 @@ export class RiffAndReloadScene extends Scene {
   private isMotionFrozen = false;
   private wasGameOverHandled = false;
   private wasGamepadConnected = false;
+  private readonly prevConnectedGamepads = new Set<number>();
   private suppressInitialLobbyConfirm = false;
+  private unsubscribeVisibility: (() => void) | null = null;
   private isActive = false;
   private initialized = false;
 
@@ -106,6 +121,7 @@ export class RiffAndReloadScene extends Scene {
       return;
     }
     this.initialized = true;
+    this.enemyQuery = this.world.query([EnemyComponent]);
 
     // Register composable ECS systems backed by reusable entity pools & particle batching
     this.playerControlSystem = new PlayerControlSystem(
@@ -144,6 +160,8 @@ export class RiffAndReloadScene extends Scene {
 
   override onActivate(): void {
     this.isActive = true;
+    this.attachVisibilityListener();
+    this.audio.prewarmSamples();
     this.resetMatch({ enterLobby: true });
     this.context.debug?.register(
       createRiffDebugHandle({
@@ -195,7 +213,7 @@ export class RiffAndReloadScene extends Scene {
           this.setAllPerksEnabled(enabled, slot ?? 0);
         },
         triggerGameOver: () => {
-          this.triggerGameOver();
+          this.triggerGameOver(true);
         },
         restartMatch: () => {
           this.resetMatch({ enterLobby: false, preserveCoop: true });
@@ -206,8 +224,23 @@ export class RiffAndReloadScene extends Scene {
     this.syncAudioPlayback();
   }
 
-  private getActivePlayers(): Actor[] {
-    const list: Actor[] = [];
+  private attachVisibilityListener(): void {
+    if (this.unsubscribeVisibility) {
+      return;
+    }
+    this.unsubscribeVisibility = subscribeVisibilityChange(() => {
+      this.syncAudioPlayback();
+    });
+  }
+
+  private detachVisibilityListener(): void {
+    this.unsubscribeVisibility?.();
+    this.unsubscribeVisibility = null;
+  }
+
+  private getActivePlayers(): readonly Actor[] {
+    const list = this.activePlayersScratch;
+    list.length = 0;
     if (this.player && !this.player.isKilled) {
       list.push(this.player);
     }
@@ -215,6 +248,22 @@ export class RiffAndReloadScene extends Scene {
       list.push(this.player2);
     }
     return list;
+  }
+
+  private getPrimaryAlivePlayer(): Actor | null {
+    if (this.player && isPlayerAlive(this.player)) {
+      return this.player;
+    }
+    if (this.player2 && isPlayerAlive(this.player2)) {
+      return this.player2;
+    }
+    if (this.player && !this.player.isKilled) {
+      return this.player;
+    }
+    if (this.player2 && !this.player2.isKilled) {
+      return this.player2;
+    }
+    return null;
   }
 
   private getPlayerBySlot(slot: PlayerSlot): Actor | null {
@@ -239,8 +288,10 @@ export class RiffAndReloadScene extends Scene {
   }
 
   private syncAudioPlayback(): void {
+    const isDocumentHidden = typeof document !== "undefined" && document.hidden;
     const shouldPlay =
       this.isActive &&
+      !isDocumentHidden &&
       !this.state.isLobby &&
       !this.state.isPaused &&
       !this.state.isGameOver &&
@@ -255,6 +306,7 @@ export class RiffAndReloadScene extends Scene {
 
   override onDeactivate(): void {
     this.isActive = false;
+    this.detachVisibilityListener();
     this.context.debug?.unregister("riff-and-reload");
     this.setCanvasCursor("default");
     // Stop playback without disposing the shared AudioContext or decoded FLAC sample cache
@@ -264,11 +316,15 @@ export class RiffAndReloadScene extends Scene {
     this.isMotionFrozen = false;
     this.wasGameOverHandled = false;
     this.wasGamepadConnected = false;
+    this.prevConnectedGamepads.clear();
     this.pendingPerkChoices = [null, null];
+    this.ampPillars.length = 0;
     this.staticActors.clear();
-    this.clear();
+    this.hud?.dispose();
+    this.clear(false);
     this.pools.clear();
     FontCache.clearCache();
+    clearCachedUiFonts();
     this.player = null;
     this.player2 = null;
     this.player2AimOverlay = null;
@@ -277,11 +333,13 @@ export class RiffAndReloadScene extends Scene {
     this.camera.pos = vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2);
   }
 
-  private syncMotionFreeze(): void {
+  private syncMotionFreeze(force = false): void {
     const shouldFreeze = this.state.isSimulationHalted;
     if (shouldFreeze) {
-      freezeActors(this.actors, this.frozenMotion);
-      this.isMotionFrozen = true;
+      if (!this.isMotionFrozen || force) {
+        freezeActors(this.actors, this.frozenMotion);
+        this.isMotionFrozen = true;
+      }
     } else if (this.isMotionFrozen) {
       unfreezeActors(this.frozenMotion);
       this.isMotionFrozen = false;
@@ -353,6 +411,11 @@ export class RiffAndReloadScene extends Scene {
         actor.kill();
       }
     }
+    for (const actor of this.frozenMotion.keys()) {
+      if (!isLiveActor(actor)) {
+        this.frozenMotion.delete(actor);
+      }
+    }
     this.state.bossHp = 0;
     this.state.bossMaxHp = 0;
     this.state.bossEnraged = false;
@@ -367,13 +430,20 @@ export class RiffAndReloadScene extends Scene {
       if (this.player) {
         enemy.rotation = Math.atan2(this.player.pos.y - spawnY, this.player.pos.x - spawnX);
       }
+      if (this.isMotionFrozen) {
+        this.syncMotionFreeze(true);
+      }
       return enemy;
     }
 
     const point = isBossArchetype(archetype)
       ? { x: ARENA_WIDTH / 2, y: 120 }
       : pickEdgeSpawnPoint();
-    return this.pools.spawnTelegraph(archetype, point.x, point.y);
+    const telegraph = this.pools.spawnTelegraph(archetype, point.x, point.y);
+    if (this.isMotionFrozen) {
+      this.syncMotionFreeze(true);
+    }
+    return telegraph;
   }
 
   private spawnDebugPickup(kind: PickupKind, x?: number, y?: number): Actor {
@@ -385,7 +455,11 @@ export class RiffAndReloadScene extends Scene {
       typeof y === "number"
         ? Math.max(ARENA_MARGIN + 24, Math.min(ARENA_HEIGHT - ARENA_MARGIN - 24, y))
         : ARENA_HEIGHT / 2;
-    return this.pools.spawnPickup(kind, spawnX, spawnY);
+    const pickup = this.pools.spawnPickup(kind, spawnX, spawnY);
+    if (this.isMotionFrozen) {
+      this.syncMotionFreeze(true);
+    }
+    return pickup;
   }
 
   private spawnDebugGrenade(x?: number, y?: number, fuseSec = 0.25): Actor {
@@ -399,6 +473,9 @@ export class RiffAndReloadScene extends Scene {
         : ARENA_HEIGHT / 2;
     const grenade = createGrenadeEntity(spawnX, spawnY, 0, { speed: 0, fuseSec });
     this.add(grenade);
+    if (this.isMotionFrozen) {
+      this.syncMotionFreeze(true);
+    }
     return grenade;
   }
 
@@ -531,7 +608,7 @@ export class RiffAndReloadScene extends Scene {
     });
   }
 
-  private triggerGameOver(): void {
+  private triggerGameOver(deterministic = false): void {
     for (const p of this.getActivePlayers()) {
       p.get(HealthComponent).hp = 0;
     }
@@ -540,6 +617,7 @@ export class RiffAndReloadScene extends Scene {
     this.state.isPaused = false;
     this.state.isChoosingPerk = false;
     this.state.isGameOver = true;
+    this.state.gameOverInputLockoutSec = deterministic ? 0 : GAME_OVER_LOCKOUT_SEC;
     this.syncCanvasCursor();
     this.syncMotionFreeze();
   }
@@ -707,19 +785,21 @@ export class RiffAndReloadScene extends Scene {
 
   private getStageSpotlightTargets(): StageSpotlightTargets {
     let bossPos: Actor["pos"] | undefined;
-    for (const actor of this.actors) {
-      if (isLiveActor(actor) && actor.has(EnemyComponent)) {
-        const comp = actor.get(EnemyComponent);
-        if (isBossArchetype(comp.archetype)) {
-          bossPos = actor.pos;
-          break;
+    if (this.state.bossMaxHp > 0 && this.enemyQuery) {
+      for (const entity of this.enemyQuery.entities) {
+        if (isLiveActor(entity)) {
+          const comp = entity.get(EnemyComponent);
+          if (isBossArchetype(comp.archetype)) {
+            bossPos = entity.pos;
+            break;
+          }
         }
       }
     }
-    return {
-      playerPos: this.player && !this.player.isKilled ? this.player.pos : undefined,
-      bossPos,
-    };
+    const targetPlayer = this.getPrimaryAlivePlayer();
+    this.spotlightTargetsScratch.playerPos = targetPlayer ? targetPlayer.pos : undefined;
+    this.spotlightTargetsScratch.bossPos = bossPos;
+    return this.spotlightTargetsScratch;
   }
 
   private getPlayerHpRatio(): number {
@@ -762,8 +842,11 @@ export class RiffAndReloadScene extends Scene {
     this.add(createDamageVignetteEntity(this.state, () => this.getPlayerHpRatio()));
 
     // Solid 4x12 Amp Pillars persist across match retries
+    this.ampPillars.length = 0;
     for (const pos of AMP_PILLAR_POSITIONS) {
-      this.add(createAmpPillarEntity(pos.x, pos.y));
+      const pillar = createAmpPillarEntity(pos.x, pos.y);
+      this.ampPillars.push(pillar);
+      this.add(pillar);
     }
 
     this.hud = new ArenaHud(this, {
@@ -878,9 +961,21 @@ export class RiffAndReloadScene extends Scene {
     this.isMotionFrozen = false;
     this.wasGameOverHandled = false;
     this.wasGamepadConnected = this.context.input.getSnapshot().gamepadConnected;
+    this.prevConnectedGamepads.clear();
+    for (const idx of this.context.input.getConnectedGamepadIndices?.() ?? []) {
+      this.prevConnectedGamepads.add(idx);
+    }
     this.state.reset({ preserveCoop });
     this.state.isDebugPanelPaused = wasDebugPanelPaused;
     this.state.inputConsumedThisFrame = true;
+
+    for (const pillar of this.ampPillars) {
+      if (pillar.isKilled || !pillar.has(ArenaPropComponent)) continue;
+      const propComp = pillar.get(ArenaPropComponent);
+      propComp.overchargeCooldownSec = 0;
+      propComp.overchargeGlowTimerSec = 0;
+      pillar.graphics.use("default");
+    }
 
     if (enterLobby) {
       const lastBinding: InputBinding = this.context.input.getLastActiveBinding?.() ?? {
@@ -970,18 +1065,18 @@ export class RiffAndReloadScene extends Scene {
 
     // Fallback path for minimal single-channel mock InputReaders in tests
     if (!input.getChannelSnapshot) {
-      if (combinedSnap.justPressed.pause) {
+      if (combinedSnap.justPressed.pause && !combinedSnap.justPressed.cancel) {
         if (this.state.joinedPlayerCount >= 1) {
           this.context.uiSounds?.playConfirm();
           this.startFromLobby();
         } else {
           this.context.returnToLauncher();
         }
+      } else if (combinedSnap.justPressed.cancel) {
+        this.context.returnToLauncher();
       } else if (!skipConfirmThisFrame && combinedSnap.justPressed.confirm) {
         const defaultBinding = this.state.playerBindings[0] ?? { kind: "keyboard-mouse" as const };
         this.toggleLobbyDevice(defaultBinding);
-      } else if (combinedSnap.justPressed.cancel) {
-        this.context.returnToLauncher();
       }
       return;
     }
@@ -993,12 +1088,12 @@ export class RiffAndReloadScene extends Scene {
     }
     candidates.push({ kind: "keyboard-mouse" });
 
-    // 1. Menu / Start on any joined device launches the round immediately
+    // 1. Gamepad Menu / Start (pause without cancel) on any joined device launches immediately
     if (this.state.joinedPlayerCount >= 1) {
       for (const slotBinding of this.state.playerBindings) {
         if (!slotBinding) continue;
         const snap = input.getChannelSnapshot(slotBinding);
-        if (snap.justPressed.pause) {
+        if (snap.justPressed.pause && !snap.justPressed.cancel) {
           this.context.uiSounds?.playConfirm();
           this.startFromLobby();
           return;
@@ -1006,23 +1101,30 @@ export class RiffAndReloadScene extends Scene {
       }
     }
 
-    // 2. A (confirm) on any device toggles that device between READY and dropped out (never starts game)
+    // 2. Confirm: A on gamepad toggles join/leave; Enter/Space on already-joined keyboard starts
     if (!skipConfirmThisFrame) {
       for (const binding of candidates) {
         const snap = input.getChannelSnapshot(binding);
-        if (snap.justPressed.confirm) {
-          this.toggleLobbyDevice(binding);
+        if (!snap.justPressed.confirm) {
+          continue;
         }
+        if (
+          binding.kind === "keyboard-mouse" &&
+          (bindingsEqual(this.state.playerBindings[0], binding) ||
+            bindingsEqual(this.state.playerBindings[1], binding))
+        ) {
+          this.context.uiSounds?.playConfirm();
+          this.startFromLobby();
+          return;
+        }
+        this.toggleLobbyDevice(binding);
       }
     }
 
-    // 3. B (cancel) returns to the Launcher (ignoring Escape when pause already handled above)
+    // 3. B / Backspace / Escape (cancel) returns to the Launcher
     for (const binding of candidates) {
       const snap = input.getChannelSnapshot(binding);
-      if (
-        snap.justPressed.cancel &&
-        (!snap.justPressed.pause || this.state.joinedPlayerCount === 0)
-      ) {
+      if (snap.justPressed.cancel) {
         this.context.returnToLauncher();
         return;
       }
@@ -1115,10 +1217,29 @@ export class RiffAndReloadScene extends Scene {
   override onPreUpdate(_engine: Engine, elapsedMs: number): void {
     const snapshot = this.context.input.getSnapshot();
 
-    // Auto-pause if an active Xbox controller disconnects mid-match (e.g., dead battery)
+    // Auto-pause if ANY bound Xbox controller disconnects mid-match (P1 or P2 dead battery)
+    const connectedIndices = this.context.input.getConnectedGamepadIndices?.();
+    let boundPadDisconnected = false;
+    if (connectedIndices) {
+      for (const binding of this.state.playerBindings) {
+        if (
+          binding?.kind === "gamepad" &&
+          this.prevConnectedGamepads.has(binding.index) &&
+          !connectedIndices.includes(binding.index)
+        ) {
+          boundPadDisconnected = true;
+          break;
+        }
+      }
+      this.prevConnectedGamepads.clear();
+      for (const idx of connectedIndices) {
+        this.prevConnectedGamepads.add(idx);
+      }
+    }
+    const anyPadDisconnected =
+      boundPadDisconnected || (this.wasGamepadConnected && !snapshot.gamepadConnected);
     if (
-      this.wasGamepadConnected &&
-      !snapshot.gamepadConnected &&
+      anyPadDisconnected &&
       !this.state.isLobby &&
       !this.state.isPaused &&
       !this.state.isGameOver &&
@@ -1134,7 +1255,7 @@ export class RiffAndReloadScene extends Scene {
     if (!this.state.isLobby && !this.state.isGameOver) {
       const activePlayers = this.getActivePlayers();
       if (activePlayers.length > 0 && activePlayers.every((p) => p.get(HealthComponent).isDead)) {
-        this.triggerGameOver();
+        this.triggerGameOver(false);
       }
     }
 
@@ -1168,19 +1289,27 @@ export class RiffAndReloadScene extends Scene {
         this.syncCanvasCursor();
         this.audio.stop();
       }
+      if (this.state.gameOverInputLockoutSec > 0) {
+        this.state.gameOverInputLockoutSec = Math.max(
+          0,
+          this.state.gameOverInputLockoutSec - elapsedMs / 1000,
+        );
+      }
       if (snapshot.justPressed.left || snapshot.justPressed.right) {
         this.state.selectedOverlayButtonIndex = this.state.selectedOverlayButtonIndex === 0 ? 1 : 0;
         this.context.uiSounds?.playMove();
-      } else if (snapshot.justPressed.confirm) {
-        if (this.state.selectedOverlayButtonIndex === 1) {
+      } else if (this.state.gameOverInputLockoutSec <= 0) {
+        if (snapshot.justPressed.confirm) {
+          if (this.state.selectedOverlayButtonIndex === 1) {
+            this.context.returnToLauncher();
+          } else {
+            this.context.uiSounds?.playConfirm();
+            this.resetMatch({ enterLobby: false, preserveCoop: true });
+            this.syncAudioPlayback();
+          }
+        } else if (snapshot.justPressed.cancel || snapshot.justPressed.pause) {
           this.context.returnToLauncher();
-        } else {
-          this.context.uiSounds?.playConfirm();
-          this.resetMatch({ enterLobby: false, preserveCoop: true });
-          this.syncAudioPlayback();
         }
-      } else if (snapshot.justPressed.cancel || snapshot.justPressed.pause) {
-        this.context.returnToLauncher();
       }
     } else if (this.state.isChoosingPerk) {
       this.handlePerkPickerInput(elapsedMs);
@@ -1204,7 +1333,6 @@ export class RiffAndReloadScene extends Scene {
     }
 
     if (
-      this.player &&
       !this.state.isLobby &&
       !this.state.isPaused &&
       !this.state.isGameOver &&
@@ -1213,19 +1341,20 @@ export class RiffAndReloadScene extends Scene {
       !this.state.isDebugPanelPaused
     ) {
       const tierUp = this.state.consumeTierUpMultiplier();
-      if (tierUp !== null) {
+      const tierUpTarget = tierUp !== null ? this.getPrimaryAlivePlayer() : null;
+      if (tierUp !== null && tierUpTarget) {
         const tierInfo = getComboTierInfo(tierUp);
         this.pools.spawnFloatingText(
-          this.player.pos.x,
-          this.player.pos.y - 38,
+          tierUpTarget.pos.x,
+          tierUpTarget.pos.y - 38,
           `${String(tierUp)}x ${tierInfo.rank}!`,
           tierInfo.colorHex,
           tierUp >= 6 ? 24 : 21,
           1.05,
         );
         this.pools.spawnShockwaveRing(
-          this.player.pos.x,
-          this.player.pos.y,
+          tierUpTarget.pos.x,
+          tierUpTarget.pos.y,
           54 + tierUp * 4,
           tierInfo.colorHex,
           0.24,

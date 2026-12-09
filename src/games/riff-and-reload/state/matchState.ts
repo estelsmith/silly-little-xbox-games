@@ -94,6 +94,35 @@ export function getComboTierInfo(multiplier: number): ComboTierInfo {
   return { rank: "STREAK", colorHex: "#38bdf8" };
 }
 
+class TrackedPerkSet extends Set<EncorePerkId> {
+  constructor(private readonly onChange: () => void) {
+    super();
+  }
+
+  override add(value: EncorePerkId): this {
+    if (!this.has(value)) {
+      super.add(value);
+      this.onChange();
+    }
+    return this;
+  }
+
+  override delete(value: EncorePerkId): boolean {
+    const removed = super.delete(value);
+    if (removed) {
+      this.onChange();
+    }
+    return removed;
+  }
+
+  override clear(): void {
+    if (this.size > 0) {
+      super.clear();
+      this.onChange();
+    }
+  }
+}
+
 export class MatchState {
   score = 0;
   bestScore = 0;
@@ -137,9 +166,15 @@ export class MatchState {
   p2SelectedPerkIndex = 0;
   perkLockedByPlayer: [boolean, boolean] = [false, false];
   perkSelectLockoutSec = 0;
+  gameOverInputLockoutSec = 0;
   selectedOverlayButtonIndex = 0;
-  readonly ownedPerks = new Set<EncorePerkId>();
-  readonly p2OwnedPerks = new Set<EncorePerkId>();
+  perksVersion = 0;
+  readonly ownedPerks: Set<EncorePerkId> = new TrackedPerkSet(() => {
+    this.perksVersion += 1;
+  });
+  readonly p2OwnedPerks: Set<EncorePerkId> = new TrackedPerkSet(() => {
+    this.perksVersion += 1;
+  });
   readonly ownedPerksByPlayer: readonly [Set<EncorePerkId>, Set<EncorePerkId>] = [
     this.ownedPerks,
     this.p2OwnedPerks,
@@ -410,9 +445,11 @@ export class MatchState {
     this.p2SelectedPerkIndex = 0;
     this.perkLockedByPlayer = [false, false];
     this.perkSelectLockoutSec = 0;
+    this.gameOverInputLockoutSec = 0;
     this.selectedOverlayButtonIndex = 0;
     this.ownedPerks.clear();
     this.p2OwnedPerks.clear();
+    this.perksVersion += 1;
     this.inputConsumedThisFrame = false;
   }
 }

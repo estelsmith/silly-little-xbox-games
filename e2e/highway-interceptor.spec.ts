@@ -1,15 +1,13 @@
 import { expect, test } from "@playwright/test";
 import {
   attachErrorCollectors,
-  clickCanvasAt,
   enterLauncherFromSplash,
+  launchLauncherCard,
   pressKeyHeld,
+  returnToLauncherFromPause,
   waitForAnimationFrames,
   waitForAppReady,
-  waitForScene,
 } from "./helpers.ts";
-
-const PAUSE_LAUNCHER_BUTTON = { x: 780, y: 582 };
 
 test.describe("Highway Interceptor Visual Regression", () => {
   test("renders coastal pursuit gameplay, Weapons Van & heavy gadgets, Debug Panel, Pause, and Game Over", async ({
@@ -20,15 +18,7 @@ test.describe("Highway Interceptor Visual Regression", () => {
     await enterLauncherFromSplash(page);
 
     // Select Card 2 (Highway Interceptor) and launch
-    await pressKeyHeld(page, "ArrowRight");
-    await waitForAnimationFrames(page, 2);
-    await pressKeyHeld(page, "Enter");
-    await waitForScene(page, "highway-interceptor");
-    await page.waitForFunction(
-      () => window.__GAME_DEBUG__?.getActive()?.gameId === "highway-interceptor",
-      undefined,
-      { timeout: 10_000 },
-    );
+    await launchLauncherCard(page, 1, "highway-interceptor");
 
     // 1. Deterministic Coastal Pursuit Showcase:
     //    Player Interceptor with Roof Rockets, firing twin MGs, oil slick & smoke trail,
@@ -154,16 +144,12 @@ test.describe("Highway Interceptor Visual Regression", () => {
     expect(afterRetry?.hp).toBe(100);
     expect(afterRetry?.isGameOver).toBe(false);
 
-    // Open Pause and click Return to Launcher
+    // Open Pause and navigate via keyboard to Return to Launcher
     await page.evaluate(() => {
       window.__GAME_DEBUG__?.invoke("togglePause");
     });
     await waitForAnimationFrames(page, 3);
-    await clickCanvasAt(page, PAUSE_LAUNCHER_BUTTON.x, PAUSE_LAUNCHER_BUTTON.y);
-    await waitForScene(page, "launcher", 5_000);
-    await page.waitForFunction(() => window.__GAME_DEBUG__?.getActive() === null, undefined, {
-      timeout: 5_000,
-    });
+    await returnToLauncherFromPause(page);
 
     const cursorAfterReturn = await page.evaluate(
       () => document.querySelector("canvas")?.style.cursor ?? null,

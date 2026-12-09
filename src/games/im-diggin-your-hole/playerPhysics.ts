@@ -46,18 +46,21 @@ for (let a = 0; a < RING_PROBE_COUNT; a += 1) {
 }
 
 const PIT_WALL_LIMIT = DIG_HALF_EXTENT + PIT_CARVE_MARGIN - 0.05 - PLAYER_RADIUS;
-const SHED_FRONT_X = SHED_TERMINAL_POS.x - 0.55;
+const SHED_MIN_X = YARD_MIN_X;
+const SHED_MAX_X = SHED_TERMINAL_POS.x - 0.55;
+const SHED_MIN_Y = -1.0;
+const SHED_MAX_Y = 3.6;
+const SHED_MIN_Z = SHED_TERMINAL_POS.z - 2.2;
+const SHED_MAX_Z = SHED_TERMINAL_POS.z + 2.2;
 const SCRATCH_GRADIENT: MutableVec3 = { x: 0, y: -1, z: 0 };
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
 
-function resolvePlayerCollision(
-  state: PlayerPhysicsState,
-  world: VoxelWorld,
-  wasUnderground: boolean,
-): void {
+function applyHardBounds(state: PlayerPhysicsState, wasUnderground: boolean): boolean {
+  let landedOnRoof = false;
+
   // Keep player inside the backyard fence perimeter
   state.playerX = clamp(state.playerX, YARD_MIN_X + PLAYER_RADIUS, YARD_MAX_X - PLAYER_RADIUS);
   state.playerZ = clamp(state.playerZ, YARD_MIN_Z + PLAYER_RADIUS, YARD_MAX_Z - PLAYER_RADIUS);
@@ -80,15 +83,34 @@ function resolvePlayerCollision(
     }
   }
 
-  // Solid shed footprint on the West edge above ground
+  // Bounded 3D AABB for the Backyard Shed on the West edge (minimum-penetration axis push-out)
   if (
-    state.playerY > -1.0 &&
-    state.playerZ > SHED_TERMINAL_POS.z - 2.2 &&
-    state.playerZ < SHED_TERMINAL_POS.z + 2.2 &&
-    state.playerX < SHED_FRONT_X
+    state.playerX >= SHED_MIN_X &&
+    state.playerX < SHED_MAX_X &&
+    state.playerY > SHED_MIN_Y &&
+    state.playerY < SHED_MAX_Y &&
+    state.playerZ > SHED_MIN_Z &&
+    state.playerZ < SHED_MAX_Z
   ) {
-    state.playerX = SHED_FRONT_X;
-    if (state.velX < 0) state.velX = 0;
+    const penPosX = SHED_MAX_X - state.playerX;
+    const penPosZ = SHED_MAX_Z - state.playerZ;
+    const penNegZ = state.playerZ - SHED_MIN_Z;
+    const penPosY = SHED_MAX_Y - state.playerY;
+
+    if (penPosY <= penPosX && penPosY <= penPosZ && penPosY <= penNegZ) {
+      state.playerY = SHED_MAX_Y;
+      if (state.velY < 0) state.velY = 0;
+      landedOnRoof = true;
+    } else if (penPosZ <= penPosX && penPosZ <= penNegZ) {
+      state.playerZ = SHED_MAX_Z;
+      if (state.velZ < 0) state.velZ = 0;
+    } else if (penNegZ <= penPosX) {
+      state.playerZ = SHED_MIN_Z;
+      if (state.velZ > 0) state.velZ = 0;
+    } else {
+      state.playerX = SHED_MAX_X;
+      if (state.velX < 0) state.velX = 0;
+    }
   }
 
   // Keep player above absolute bedrock floor and below the cloud ceiling
@@ -100,7 +122,15 @@ function resolvePlayerCollision(
     if (state.velY > 0) state.velY = 0;
   }
 
-  let landed = false;
+  return landedOnRoof;
+}
+
+function resolvePlayerCollision(
+  state: PlayerPhysicsState,
+  world: VoxelWorld,
+  wasUnderground: boolean,
+): void {
+  let landed = applyHardBounds(state, wasUnderground);
   const g = SCRATCH_GRADIENT;
 
   // Resolve capsule against smooth trilinear scalar terrain density field (zero allocations)
@@ -139,6 +169,11 @@ function resolvePlayerCollision(
     }
   }
 
+  // Re-apply hard bounds AFTER voxel push-out so corners/overhangs cannot push the player out of bounds
+  if (applyHardBounds(state, wasUnderground)) {
+    landed = true;
+  }
+
   // Flat surrounding yard ground outside the dig pit (surface only — never teleport from underground!)
   if (
     !wasUnderground &&
@@ -150,11 +185,22 @@ function resolvePlayerCollision(
     landed = true;
   }
 
-  // Grounded check slightly beneath feet
+  // Grounded check slightly beneath feet (including standing on shed roof)
   if (!landed && state.velY <= 0.1) {
-    const belowD = world.sampleDensity(state.playerX, state.playerY - 0.1, state.playerZ);
-    if (belowD > -0.04) {
+    const onShedRoof =
+      state.playerX >= SHED_MIN_X &&
+      state.playerX < SHED_MAX_X &&
+      state.playerZ > SHED_MIN_Z &&
+      state.playerZ < SHED_MAX_Z &&
+      state.playerY >= SHED_MAX_Y - 0.05 &&
+      state.playerY <= SHED_MAX_Y + 0.08;
+    if (onShedRoof) {
       landed = true;
+    } else {
+      const belowD = world.sampleDensity(state.playerX, state.playerY - 0.1, state.playerZ);
+      if (belowD > -0.04) {
+        landed = true;
+      }
     }
   }
 
@@ -212,15 +258,18 @@ export function stepPlayerPhysics(
   if (!guarded && input.held.triggerLeft && state.battery > 0) {
     const drain = jetpack.energyPerSec * dt;
     state.battery = Math.max(0, state.battery - drain);
-    state.velY = Math.min(jetpack.maxAscentSpeed, state.velY + jetpack.thrustAccel * dt);
+    if (state.velY < jetpack.maxAscentSpeed) {
+      state.velY = Math.min(jetpack.maxAscentSpeed, state.velY + jetpack.thrustAccel * dt);
+    }
     state.grounded = false;
     state.jetpackActive = true;
   } else {
     state.velY = Math.max(-MAX_FALL_SPEED, state.velY - PLAYER_GRAVITY * dt);
   }
 
-  // Integrate with substeps so fast jetpack/falls never tunnel through thin ledges
-  const substeps = 2;
+  // Integrate with dynamic substeps so fast jetpack/falls never tunnel through thin ledges
+  const speed = Math.hypot(state.velX, state.velY, state.velZ);
+  const substeps = Math.min(8, Math.max(2, Math.ceil((speed * dt) / (world.voxelSize * 0.45))));
   const subDt = dt / substeps;
   for (let s = 0; s < substeps; s += 1) {
     const wasUnderground = state.playerY < -0.35;

@@ -1,14 +1,11 @@
+import { getSafeStorage, writeStorageJson, type StorageLike } from "../../shared/storage.ts";
 import { MAX_PLACED_LAMPS, SHOVEL_TIERS } from "./config.ts";
 import type { PlacedLamp, RunStats } from "./simulation.ts";
 
 export const SAVE_STORAGE_KEY = "silly-xbox-games:im-diggin-your-hole:save:v1";
 const SAVE_VERSION = 1;
 
-export interface SaveStorage {
-  getItem(key: string): string | null;
-  setItem(key: string, value: string): void;
-  removeItem(key: string): void;
-}
+export type SaveStorage = StorageLike;
 
 interface SavedLootEntry {
   readonly uid: string;
@@ -64,14 +61,7 @@ export interface SaveSummary {
 }
 
 export function getBrowserStorage(): SaveStorage | null {
-  try {
-    if (typeof window !== "undefined") {
-      return window.localStorage;
-    }
-  } catch {
-    // Storage disabled in restricted context
-  }
-  return null;
+  return getSafeStorage();
 }
 
 export function encodeRleBytes(bytes: Uint8Array): string {
@@ -310,15 +300,7 @@ export function parseDigSaveData(raw: string): DigSaveData | null {
 }
 
 export function writeDigSaveData(data: DigSaveData, storage: SaveStorage | null): boolean {
-  if (!storage) {
-    return false;
-  }
-  try {
-    storage.setItem(SAVE_STORAGE_KEY, JSON.stringify(data));
-    return true;
-  } catch {
-    return false;
-  }
+  return writeStorageJson(SAVE_STORAGE_KEY, data, storage);
 }
 
 export function readDigSaveData(storage: SaveStorage | null): DigSaveData | null {

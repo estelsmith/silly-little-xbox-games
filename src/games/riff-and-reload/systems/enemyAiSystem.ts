@@ -2,7 +2,7 @@ import { Actor, System, SystemType, type Query, type Scene, type World } from "e
 import { ArenaPropComponent } from "../components/arenaPropComponent.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
-import { isLiveActor } from "../components/poolableComponent.ts";
+import { isLiveActor } from "../../../shared/poolable.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
 import { ARENA_HEIGHT, ARENA_MARGIN, ARENA_WIDTH, isBossArchetype } from "../config.ts";
 import { createBulletEntity, type BulletSpawnOptions } from "../entities/bulletEntity.ts";
@@ -123,7 +123,6 @@ export class EnemyAiSystem extends System {
       // Boss Phase 2 Enrage transition at <= 50% HP
       if (isBossArchetype(ai.archetype) && !ai.bossEnraged && health.hp <= health.maxHp * 0.5) {
         ai.bossEnraged = true;
-        ai.bossSummonedMinions = true;
         this.state.bossEnraged = true;
         const minionType = ai.archetype === "pyro_rig" ? "pyro" : "rusher";
         const bannerText = ai.archetype === "pyro_rig" ? "MELTDOWN PHASE!" : "OVERLOAD PHASE!";

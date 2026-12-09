@@ -5,7 +5,7 @@ import { ArenaPropComponent } from "../components/arenaPropComponent.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
 import { GrenadeComponent } from "../components/grenadeComponent.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
-import { isLiveActor } from "../components/poolableComponent.ts";
+import { isLiveActor } from "../../../shared/poolable.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
 import {
   ARENA_HEIGHT,

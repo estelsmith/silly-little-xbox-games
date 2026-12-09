@@ -1,3 +1,5 @@
+import path from "node:path";
+
 type AssetKind = "sprite" | "spritesheet" | "preview" | "background";
 type AssetFormat = "png" | "webp";
 export type AnchorMode = "center" | "bottom-center" | "top-center";
@@ -71,9 +73,49 @@ const VALID_SCALE_MODES: ReadonlySet<string> = new Set<ScaleMode>(["fit", "match
 const ASSET_ID_PATTERN = /^[a-z][a-z0-9-]*$/;
 const FRAME_NAME_PATTERN = /^[a-z][a-z0-9_-]*$/;
 const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/;
+const WINDOWS_DRIVE_PREFIX = /^[a-zA-Z]:/;
 
 const DEFAULT_SPRITE_MAX_BYTES = 256 * 1024;
 const DEFAULT_BACKGROUND_MAX_BYTES = 512 * 1024;
+
+function isContainedRelativePath(source: string): boolean {
+  if (
+    source.includes("\0") ||
+    path.isAbsolute(source) ||
+    path.posix.isAbsolute(source) ||
+    path.win32.isAbsolute(source) ||
+    WINDOWS_DRIVE_PREFIX.test(source)
+  ) {
+    return false;
+  }
+
+  const segments = source.split(/[\\/]/);
+  if (segments.some((segment) => segment === "..")) {
+    return false;
+  }
+
+  const posixNormalized = path.posix.normalize(source.replace(/\\/g, "/"));
+  if (
+    posixNormalized === "" ||
+    posixNormalized === "." ||
+    posixNormalized === ".." ||
+    posixNormalized.startsWith("../") ||
+    path.posix.isAbsolute(posixNormalized)
+  ) {
+    return false;
+  }
+
+  const virtualRoot = path.resolve(path.sep, "assets-src-root");
+  const resolved = path.resolve(virtualRoot, posixNormalized);
+  const rel = path.relative(virtualRoot, resolved);
+  return (
+    rel.length > 0 &&
+    rel !== "." &&
+    rel !== ".." &&
+    !rel.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(rel)
+  );
+}
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -182,7 +224,7 @@ function validateFrames(
     if (typeof source !== "string" || source.trim().length === 0) {
       throw new Error(`${frameLabel}.source must be a non-empty relative path`);
     }
-    if (source.startsWith("/") || source.includes("..")) {
+    if (!isContainedRelativePath(source)) {
       throw new Error(`${frameLabel}.source must stay inside the game's assets-src directory`);
     }
 

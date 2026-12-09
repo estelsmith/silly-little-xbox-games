@@ -10,7 +10,13 @@ import {
 import { installCanvasMock } from "../../../tests/helpers/canvasMock.ts";
 import { HighwayAudioEngine } from "./audio/highwayAudio.ts";
 import { HazardComponent } from "./components/hazardComponent.ts";
-import { isLiveActor, releaseEntity } from "./components/poolableComponent.ts";
+import {
+  freezeActors,
+  isLiveActor,
+  releaseEntity,
+  unfreezeActors,
+  type SavedMotion,
+} from "../../shared/poolable.ts";
 import { ProjectileComponent } from "./components/projectileComponent.ts";
 import { VehicleComponent } from "./components/vehicleComponent.ts";
 import {
@@ -47,7 +53,6 @@ import {
   getWeaponsVanGraphic,
 } from "./entities/vehicleGraphics.ts";
 import { HighwayEntityPools } from "./scene/entityPools.ts";
-import { freezeActors, unfreezeActors, type SavedMotion } from "./scene/pauseFreeze.ts";
 import { loadHighwayHighScore, saveHighwayHighScore } from "./state/highScore.ts";
 import {
   HighwayMatchState,
@@ -950,7 +955,7 @@ describe("Highway Interceptor core state, graphics, audio & ECS systems", () => 
     expect(oscStart).not.toHaveBeenCalled();
     audio.dispose();
 
-    // 4. Weapons Van approach beacon renders near the top edge (y = 64) where the van enters
+    // 4. Weapons Van approach beacon renders below the top HUD stack (y = 205) so it stays visible
     const state = new HighwayMatchState();
     state.reset();
     state.vanLaneIndex = 2;
@@ -970,8 +975,260 @@ describe("Highway Interceptor core state, graphics, audio & ECS systems", () => 
     const beaconCall = drawCircle.mock.calls.find(
       (call) =>
         (call[0] as { x: number; y: number }).x === getLaneCenter(2) &&
-        (call[0] as { x: number; y: number }).y === 64,
+        (call[0] as { x: number; y: number }).y === 205,
     );
     expect(beaconCall).toBeDefined();
+  });
+
+  it("guards docking-frame ramming, post-GameOver collisions, spinning rocket targets, oil-spin dock recovery & lane occupancy", () => {
+    const scene = new Scene();
+    const state = new HighwayMatchState();
+    state.reset();
+    const audio = new HighwayAudioEngine(() => null);
+    const pools = new HighwayEntityPools(scene);
+    pools.attachAndWarm();
+    const input = createControllableInput();
+    const onGameOver = vi.fn(() => {
+      state.isGameOver = true;
+    });
+
+    const player = createPlayerVehicleEntity();
+    scene.add(player);
+
+    const drive = new PlayerDriveSystem(scene.world, input.reader, state, audio, pools);
+    const collision = new HighwayCollisionSystem(
+      scene.world,
+      state,
+      audio,
+      input.reader,
+      pools,
+      onGameOver,
+    );
+    const spawner = new TrafficSpawnSystem(scene.world, state, audio, pools);
+
+    // 1. Entering Weapons Van docking ramp on the same frame as an overlapping civilian skips ram damage & penalty
+    const pVeh = player.get(VehicleComponent);
+    pVeh.hp = 80;
+    state.playerHp = 80;
+    const dockX = getLaneCenter(1);
+    const van = pools.spawnWeaponsVan(dockX, 430, 1, "smoke_screen");
+    const overlappingCiv = pools.spawnCivilian("sedan_blue", dockX, 535, 1);
+    player.pos.setTo(dockX, 535);
+    collision.onUpdate();
+    expect(state.isDocking).toBe(true);
+    expect(pVeh.hp).toBe(80);
+    expect(state.civiliansHit).toBe(0);
+    expect(overlappingCiv.get(VehicleComponent).isSpinningOut).toBe(false);
+
+    // 2. Active oil-slick spin is cleared on docking so exiting the Weapons Van does not resume spinning
+    pVeh.startSpinOut(1, "oil", 0.65);
+    expect(pVeh.isSpinningOut).toBe(true);
+    for (let i = 0; i < 20; i += 1) {
+      drive.onUpdate((VAN_DOCK_DURATION_SEC * 1000) / 10);
+    }
+    expect(state.isDocking).toBe(false);
+    expect(pVeh.isSpinningOut).toBe(false);
+    expect(pVeh.spinTimerSec).toBe(0);
+    expect(pVeh.spinReason).toBe("none");
+    releaseEntity(van);
+    releaseEntity(overlappingCiv);
+
+    // 3. Rocket AOE skips already-spinning enemies so it never steals spin-out takedowns
+    const solidTarget = pools.spawnEnemy("switcher", getLaneCenter(1), 300, 1);
+    const spinningTarget = pools.spawnEnemy("switcher", getLaneCenter(1) + 40, 300, 1);
+    spinningTarget.get(VehicleComponent).startSpinOut(1, "oil", 0.5);
+    pools.spawnProjectile({
+      x: solidTarget.pos.x,
+      y: solidTarget.pos.y,
+      vx: 0,
+      vy: -960,
+      kind: "rocket",
+      faction: "player",
+      damage: 145,
+      radius: 10,
+      lifetimeSec: 1,
+      blastRadius: 120,
+    });
+    const killsBeforeRocket = state.enemiesDestroyed;
+    collision.onUpdate();
+    expect(state.enemiesDestroyed).toBe(killsBeforeRocket + 1);
+    expect(isLiveActor(solidTarget)).toBe(false);
+    expect(isLiveActor(spinningTarget)).toBe(true);
+    releaseEntity(spinningTarget);
+
+    // 4. Fatal enemy collision immediately exits resolveVehicleRamming before overlapping civilian mutates score
+    state.reset();
+    pVeh.hp = 5;
+    pVeh.invulnTimerSec = 0;
+    pVeh.ramCooldownSec = 0;
+    pVeh.lateralVel = 0;
+    state.score = 1000;
+    player.pos.setTo(getLaneCenter(1), 520);
+    const lethalEnforcer = pools.spawnEnemy("enforcer", getLaneCenter(1), 520, 1);
+    const extraCiv = pools.spawnCivilian("hatch_yellow", getLaneCenter(1), 520, 1);
+    onGameOver.mockClear();
+    collision.onUpdate();
+    expect(onGameOver).toHaveBeenCalledOnce();
+    expect(state.isGameOver).toBe(true);
+    expect(state.civiliansHit).toBe(0);
+    expect(state.score).toBe(1000);
+    expect(extraCiv.get(VehicleComponent).isSpinningOut).toBe(false);
+    releaseEntity(lethalEnforcer);
+    releaseEntity(extraCiv);
+
+    // 5. Fatal enemy projectile immediately exits resolveProjectiles & onUpdate before ramming/civilian mutation
+    state.reset();
+    pVeh.hp = 5;
+    pVeh.invulnTimerSec = 0;
+    state.score = 900;
+    player.pos.setTo(getLaneCenter(2), 520);
+    const firstShot = pools.spawnProjectile({
+      x: player.pos.x,
+      y: player.pos.y,
+      vx: 0,
+      vy: 420,
+      kind: "enemy_shot",
+      faction: "enemy",
+      damage: 14,
+      radius: 9,
+      lifetimeSec: 1,
+    });
+    const secondShot = pools.spawnProjectile({
+      x: player.pos.x,
+      y: player.pos.y,
+      vx: 0,
+      vy: 420,
+      kind: "enemy_shot",
+      faction: "enemy",
+      damage: 14,
+      radius: 9,
+      lifetimeSec: 1,
+    });
+    const civDuringShot = pools.spawnCivilian("coupe_mint", player.pos.x, player.pos.y, 2);
+    onGameOver.mockClear();
+    collision.onUpdate();
+    expect(onGameOver).toHaveBeenCalledOnce();
+    expect(state.isGameOver).toBe(true);
+    // Exactly one fatal shot was processed before early exit; the second stays untouched
+    expect(Number(isLiveActor(firstShot)) + Number(isLiveActor(secondShot))).toBe(1);
+    expect(state.civiliansHit).toBe(0);
+    expect(state.score).toBe(900);
+    releaseEntity(firstShot);
+    releaseEntity(secondShot);
+    releaseEntity(civDuringShot);
+
+    // 6. TrafficSpawnSystem tracks enemy lane occupancy by actual pos.x (not stale laneIndex)
+    pools.releaseTrafficAndHazards();
+    state.reset();
+    spawner.reset();
+    // Occupy lanes 0 & 1 with civilians, and place an enemy with stale laneIndex=0 physically in lane 2
+    pools.spawnCivilian("sedan_blue", getLaneCenter(0), 60, 0);
+    pools.spawnCivilian("hatch_yellow", getLaneCenter(1), 60, 1);
+    const laneChanger = pools.spawnEnemy("switcher", getLaneCenter(2), 60, 0);
+    expect(laneChanger.get(VehicleComponent).laneIndex).toBe(0);
+    // Advance cooldowns so a civilian attempts to spawn at top — lanes 0, 1, 2 are occupied so it must NOT spawn in lane 2
+    for (let i = 0; i < 30; i += 1) {
+      spawner.onUpdate(50);
+    }
+    const newlySpawnedCivs = scene.actors.filter(
+      (a) =>
+        isLiveActor(a) &&
+        a.has(VehicleComponent) &&
+        a.get(VehicleComponent).kind === "civilian" &&
+        a.pos.y < 0,
+    );
+    for (const civ of newlySpawnedCivs) {
+      expect(civ.pos.x).not.toBe(getLaneCenter(2));
+    }
+
+    // 7. cancelPendingVan prevents immediate Weapons Van spawn after clearing a pending countdown
+    pools.releaseTrafficAndHazards();
+    state.reset();
+    spawner.reset();
+    state.distanceMeters = VAN_FIRST_SPAWN_METERS + 5;
+    spawner.onUpdate(50); // Arms vanPendingSpawn & sets vanApproachTimerSec
+    expect(state.vanApproachTimerSec).toBeGreaterThan(0);
+    spawner.cancelPendingVan();
+    state.vanApproachTimerSec = 0;
+    state.nextVanDistanceMeters = state.distanceMeters + 500;
+    spawner.onUpdate(50);
+    expect(state.vanActive).toBe(false);
+  });
+
+  it("preserves peak bestScore across late deductions, sanitizes high-score writes, and disconnects failed engine audio", () => {
+    // 1. Late civilian penalty before death never lowers persisted bestScore
+    const store = new Map<string, string>();
+    const setItem = vi.fn((k: string, v: string) => {
+      store.set(k, v);
+    });
+    const fakeStorage = {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem,
+    };
+    const origWindow = globalThis.window;
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: { localStorage: fakeStorage },
+    });
+
+    try {
+      const state = new HighwayMatchState();
+      state.reset();
+      state.addScore(1500, false);
+      expect(state.bestScore).toBe(1500);
+      state.deductScore(250);
+      expect(state.score).toBe(1250);
+      state.persistRecords();
+      expect(state.bestScore).toBe(1500);
+      expect(loadHighwayHighScore().bestScore).toBe(1500);
+      expect(setItem).toHaveBeenCalledTimes(1);
+
+      // 2. Non-finite inputs sanitize to 0 and non-improving calls skip storage.setItem
+      setItem.mockClear();
+      const unchanged = saveHighwayHighScore(Number.NaN, Number.POSITIVE_INFINITY);
+      expect(unchanged.bestScore).toBe(1500);
+      expect(setItem).not.toHaveBeenCalled();
+
+      const lower = saveHighwayHighScore(100, 0);
+      expect(lower.bestScore).toBe(1500);
+      expect(setItem).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(globalThis, "window", {
+        configurable: true,
+        value: origWindow,
+      });
+    }
+
+    // 3. startEngineLoop disconnects osc & gain when osc.start() throws
+    const oscDisconnect = vi.fn();
+    const gainDisconnect = vi.fn();
+    const failingCtx = {
+      state: "running",
+      currentTime: 0,
+      destination: {},
+      resume: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+      createGain: () => ({
+        gain: { value: 1, setTargetAtTime: vi.fn() },
+        connect: vi.fn(),
+        disconnect: gainDisconnect,
+      }),
+      createOscillator: () => ({
+        type: "sawtooth",
+        frequency: { value: 68, setTargetAtTime: vi.fn() },
+        connect: vi.fn(),
+        disconnect: oscDisconnect,
+        start: () => {
+          throw new Error("Audio start failed");
+        },
+        stop: vi.fn(),
+      }),
+    } as unknown as AudioContext;
+
+    const audio = new HighwayAudioEngine(() => failingCtx);
+    audio.start();
+    expect(oscDisconnect).toHaveBeenCalledTimes(1);
+    expect(gainDisconnect).toHaveBeenCalledTimes(1);
+    audio.dispose();
   });
 });

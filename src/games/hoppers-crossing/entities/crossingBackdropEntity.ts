@@ -6,9 +6,9 @@ import {
   vec,
   type Canvas,
   type ExcaliburGraphicsContext,
-  type Vector,
 } from "excalibur";
 import { createCrispCanvas } from "../../../shared/ui.ts";
+import { VecPool } from "../../../shared/vecPool.ts";
 import {
   BOARD_LEFT_X,
   BOARD_TOP_Y,
@@ -77,42 +77,18 @@ const HEX_HEDGE_LEAF = "#15803d";
 const HEX_HEDGE_HI = "#22c55e";
 const HEX_BAY_WATER = "#082f49";
 
-/**
- * Reusable Vector pool for Excalibur's deferred WebGL flush so per-frame
- * `onPostDraw` callbacks allocate zero Vectors and zero closures.
- */
-class VecPool {
-  private readonly items: Vector[];
-  private cursor = 0;
-
-  constructor(initialSize: number) {
-    this.items = Array.from({ length: initialSize }, () => vec(0, 0));
-  }
-
-  reset(): void {
-    this.cursor = 0;
-  }
-
-  next(x: number, y: number): Vector {
-    let v = this.items[this.cursor];
-    if (!v) {
-      v = vec(x, y);
-      this.items.push(v);
-    } else {
-      v.setTo(x, y);
-    }
-    this.cursor += 1;
-    return v;
-  }
-}
-
 // Keep at most one static biome backdrop texture cached at a time to bound GPU memory.
 let cachedStaticBackdropBiomeIdx = -1;
 let cachedStaticBackdropCanvas: Canvas | null = null;
+const backdropResetters = new WeakMap<Actor, () => void>();
 
 export function clearCrossingBackdropCache(): void {
   cachedStaticBackdropBiomeIdx = -1;
   cachedStaticBackdropCanvas = null;
+}
+
+export function detachCrossingBackdropGraphic(actor: Actor): void {
+  backdropResetters.get(actor)?.();
 }
 
 function getStaticBackdropCanvas(level: number): Canvas {
@@ -249,10 +225,23 @@ export function createCrossingBackdropEntity(state: HoppersMatchState): Actor {
   };
   syncStaticLayer();
 
+  backdropResetters.set(actor, () => {
+    activeBiomeIdx = -1;
+    actor.graphics.remove("default");
+    actor.graphics.localBounds = BoundingBox.fromDimension(
+      CROSSING_WIDTH,
+      CROSSING_HEIGHT,
+      vec(0, 0),
+    );
+  });
+
   const points = new VecPool(256);
 
-  actor.graphics.onPostDraw = (ctx: ExcaliburGraphicsContext): void => {
+  actor.graphics.onPreDraw = (): void => {
     syncStaticLayer();
+  };
+
+  actor.graphics.onPostDraw = (ctx: ExcaliburGraphicsContext): void => {
     const palette =
       BIOME_PALETTES[(Math.max(1, Math.floor(state.level)) - 1) % BIOME_PALETTES.length] ??
       BIOME_PALETTES[0];

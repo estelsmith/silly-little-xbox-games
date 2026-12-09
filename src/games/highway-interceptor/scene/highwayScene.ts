@@ -2,7 +2,13 @@ import { Actor, Scene, type Engine, type System } from "excalibur";
 import type { GameContext } from "../../../shared/types.ts";
 import { HighwayAudioEngine } from "../audio/highwayAudio.ts";
 import type { RoadHazardKind } from "../components/hazardComponent.ts";
-import { isLiveActor } from "../components/poolableComponent.ts";
+import {
+  freezeActors,
+  isLiveActor,
+  unfreezeActors,
+  type SavedMotion,
+} from "../../../shared/poolable.ts";
+import { clearCachedUiFonts } from "../../../shared/ui.ts";
 import { VehicleComponent } from "../components/vehicleComponent.ts";
 import {
   CRUISE_SPEED_MPH,
@@ -30,7 +36,6 @@ import { VehicleAiSystem } from "../systems/vehicleAiSystem.ts";
 import { createHighwayDebugHandle } from "./debugHandle.ts";
 import { HighwayEntityPools } from "./entityPools.ts";
 import { HighwayHud } from "./hud.ts";
-import { freezeActors, unfreezeActors, type SavedMotion } from "./pauseFreeze.ts";
 
 function nearestLaneIndex(x: number): number {
   let best = 0;
@@ -173,13 +178,17 @@ export class HighwayInterceptorScene extends Scene {
         fireDebugGuns: () => {
           if (this.player) {
             this.driveSystem?.fireMachineGuns(this.player.pos.x, this.player.pos.y);
+            this.syncMotionFreeze();
           }
         },
         deployDebugGadget: () => {
           if (!this.player) return false;
-          return (
-            this.driveSystem?.deployActiveGadget(this.player.pos.x, this.player.pos.y) ?? false
-          );
+          const deployed =
+            this.driveSystem?.deployActiveGadget(this.player.pos.x, this.player.pos.y) ?? false;
+          if (deployed) {
+            this.syncMotionFreeze();
+          }
+          return deployed;
         },
         clearTraffic: () => {
           this.clearTraffic();
@@ -206,6 +215,8 @@ export class HighwayInterceptorScene extends Scene {
     this.context.debug?.unregister("highway-interceptor");
     this.unfreezeSimulationMotion();
     this.pools.releaseAll();
+    clearCachedUiFonts();
+    this.hud?.resetPointers();
     this.state.isGodMode = false;
     this.state.persistRecords();
     this.camera.pos.setTo(HIGHWAY_WIDTH / 2, HIGHWAY_HEIGHT / 2);
@@ -234,8 +245,6 @@ export class HighwayInterceptorScene extends Scene {
         this.context.uiSounds?.playBack();
       }
       this.setPaused(!this.state.isPaused);
-      this.syncMotionFreeze();
-      this.hud?.sync(this.state);
       return;
     }
 
@@ -276,7 +285,6 @@ export class HighwayInterceptorScene extends Scene {
       v.reconfigure({
         kind: "player",
         laneIndex: 1,
-        targetLaneX: startX,
         speedMph: CRUISE_SPEED_MPH,
         width: v.width,
         height: v.height,
@@ -427,6 +435,7 @@ export class HighwayInterceptorScene extends Scene {
     const spawnX = x ?? getLaneCenter(2);
     const spawnY = y ?? 250;
     const chosen = gadget ?? this.state.pickNextVanGadget();
+    this.spawnSystem?.cancelPendingVan();
     this.state.vanActive = true;
     this.state.vanApproachTimerSec = 0;
     return this.pools.spawnWeaponsVan(spawnX, spawnY, nearestLaneIndex(spawnX), chosen);
@@ -440,6 +449,12 @@ export class HighwayInterceptorScene extends Scene {
 
   private clearTraffic(): void {
     this.pools.releaseTrafficAndHazards();
+    for (const actor of this.frozenMotion.keys()) {
+      if (!isLiveActor(actor)) {
+        this.frozenMotion.delete(actor);
+      }
+    }
+    this.spawnSystem?.cancelPendingVan();
     this.state.vanActive = false;
     this.state.vanApproachTimerSec = 0;
     this.state.isDocking = false;
@@ -451,10 +466,10 @@ export class HighwayInterceptorScene extends Scene {
 
   private syncMotionFreeze(): void {
     const shouldFreeze = !this.state.shouldUpdateSim();
-    if (shouldFreeze && !this.isMotionFrozen) {
+    if (shouldFreeze) {
       this.isMotionFrozen = true;
       freezeActors(this.actors, this.frozenMotion);
-    } else if (!shouldFreeze && this.isMotionFrozen) {
+    } else if (this.isMotionFrozen) {
       this.unfreezeSimulationMotion();
     }
   }

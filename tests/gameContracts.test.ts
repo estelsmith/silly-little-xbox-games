@@ -105,6 +105,7 @@ describe("Game Module Contracts", () => {
         drawHeight: 720,
         canvas: { style: canvasStyle },
         input: { pointers: { primary: { lastWorldPos: null } } },
+        stats: { currFrame: { actors: { killed: 0 } } },
       } as unknown as Engine;
 
       Object.defineProperty(scene, "engine", {

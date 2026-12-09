@@ -14,7 +14,7 @@ import { ArenaPropComponent } from "../components/arenaPropComponent.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
 import { PlayerComponent, type PlayerSlot } from "../components/playerComponent.ts";
-import { isLiveActor, releaseEntity } from "../components/poolableComponent.ts";
+import { isLiveActor, releaseEntity } from "../../../shared/poolable.ts";
 import { ProjectileComponent } from "../components/projectileComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
 import {
@@ -61,7 +61,12 @@ import {
 } from "../entities/vfxEntity.ts";
 import type { RiffEntityPools } from "../scene/entityPools.ts";
 import type { MatchState } from "../state/matchState.ts";
-import { isPlayerAlive, resolveActorAgainstPillars, resolveEnemyDeath } from "./arenaCollision.ts";
+import {
+  clearPlayerTransientCombatState,
+  isPlayerAlive,
+  resolveActorAgainstPillars,
+  resolveEnemyDeath,
+} from "./arenaCollision.ts";
 
 const HEAVY_WEAPON_ORDER: readonly WeaponId[] = [
   "railgun",
@@ -87,6 +92,11 @@ export function normalizeAngleDelta(angle: number): number {
   return wrapped - Math.PI;
 }
 
+export interface GamepadAimStepResult {
+  angle: number;
+  active: boolean;
+}
+
 /**
  * Smoothly rotates the player's aim toward the right-stick direction using a
  * deflection-weighted exponential damper + max angular turn rate cap so gamepad
@@ -97,16 +107,21 @@ export function stepGamepadAimAngle(
   aimX: number,
   aimY: number,
   dtSec: number,
-): { readonly angle: number; readonly active: boolean } {
+  out: GamepadAimStepResult = { angle: currentAngle, active: false },
+): Readonly<GamepadAimStepResult> {
   const mag = Math.hypot(aimX, aimY);
   if (mag <= GAMEPAD_AIM_THRESHOLD) {
-    return { angle: currentAngle, active: false };
+    out.angle = currentAngle;
+    out.active = false;
+    return out;
   }
 
   const targetAngle = Math.atan2(aimY, aimX);
   const delta = normalizeAngleDelta(targetAngle - currentAngle);
   if (Math.abs(delta) < 0.001 || dtSec <= 0) {
-    return { angle: targetAngle, active: true };
+    out.angle = targetAngle;
+    out.active = true;
+    return out;
   }
 
   const deflection = Math.min(1, (mag - GAMEPAD_AIM_THRESHOLD) / (1 - GAMEPAD_AIM_THRESHOLD));
@@ -116,10 +131,9 @@ export function stepGamepadAimAngle(
   const maxStep = GAMEPAD_AIM_MAX_TURN_RATE_RAD_PER_SEC * speedScale * dtSec;
   const clampedStep = Math.sign(delta) * Math.min(Math.abs(expStep), maxStep);
 
-  return {
-    angle: normalizeAngleDelta(currentAngle + clampedStep),
-    active: true,
-  };
+  out.angle = normalizeAngleDelta(currentAngle + clampedStep);
+  out.active = true;
+  return out;
 }
 
 function traceBeamEndpoint(
@@ -196,6 +210,7 @@ export class PlayerControlSystem extends System {
   private readonly propsScratch: Actor[] = [];
   private readonly enemiesScratch: Actor[] = [];
   private readonly playersScratch: Actor[] = [];
+  private readonly gamepadAimScratch: GamepadAimStepResult = { angle: 0, active: false };
   private fallbackLastPointerX: number | null = null;
   private fallbackLastPointerY: number | null = null;
   private fallbackHasPointerMoved = false;
@@ -357,9 +372,11 @@ export class PlayerControlSystem extends System {
         if (weapon.dashAfterimageTimerSec <= 0) {
           weapon.dashAfterimageTimerSec = 0.032;
           if (this.pools) {
-            this.pools.spawnDashGhost(player.pos.x, player.pos.y, player.rotation);
+            this.pools.spawnDashGhost(player.pos.x, player.pos.y, player.rotation, slot);
           } else {
-            this.scene.add(createDashGhostEntity(player.pos.x, player.pos.y, player.rotation));
+            this.scene.add(
+              createDashGhostEntity(player.pos.x, player.pos.y, player.rotation, slot),
+            );
           }
         }
         // Shockwave Dash Encore Perk: damage & knockback nearby foes while dashing
@@ -414,7 +431,13 @@ export class PlayerControlSystem extends System {
         }
       }
 
-      const gamepadAim = stepGamepadAimAngle(weapon.aimAngle, snapshot.aimX, snapshot.aimY, dtSec);
+      const gamepadAim = stepGamepadAimAngle(
+        weapon.aimAngle,
+        snapshot.aimX,
+        snapshot.aimY,
+        dtSec,
+        this.gamepadAimScratch,
+      );
       if (gamepadAim.active) {
         if (playerComp) {
           playerComp.aimMode = "gamepad";
@@ -537,7 +560,7 @@ export class PlayerControlSystem extends System {
         }
       }
 
-      // Throw Grenade (Left trigger / Right click / Space / E)
+      // Throw Grenade (Left trigger / Right click / E)
       if (snapshot.justPressed.triggerLeft && weapon.consumeGrenade()) {
         const startX = player.pos.x + Math.cos(weapon.aimAngle) * (PLAYER_RADIUS + 8);
         const startY = player.pos.y + Math.sin(weapon.aimAngle) * (PLAYER_RADIUS + 8);
@@ -579,6 +602,7 @@ export class PlayerControlSystem extends System {
           const downedWeapon = downed.get(WeaponComponent);
           downedComp.lifeState = "alive";
           downedComp.reviveProgressSec = 0;
+          clearPlayerTransientCombatState(downed);
           downedHealth.hp = Math.max(1, Math.round(downedHealth.maxHp * COOP_REVIVE_HP_RATIO));
           downedHealth.invulnerableTimerSec = COOP_REVIVE_INVULN_SEC;
           downed.graphics.use(downedWeapon.weaponId);
@@ -701,9 +725,10 @@ export class PlayerControlSystem extends System {
     for (let i = 0; i < stats.pellets; i += 1) {
       let shotAngle: number;
       if (stats.pellets > 1) {
+        const fanSpread = stats.baseSpreadRad + weapon.recoil * stats.maxRecoilSpreadRad;
         const fanOffset =
-          ((i / (stats.pellets - 1)) * 2 - 1) * stats.baseSpreadRad +
-          (Math.random() * 2 - 1) * 0.05;
+          ((i / (stats.pellets - 1)) * 2 - 1) * fanSpread +
+          (Math.random() * 2 - 1) * (0.05 * weapon.recoilMultiplier);
         shotAngle = weapon.aimAngle + fanOffset;
       } else {
         shotAngle = weapon.computeShotAngle();

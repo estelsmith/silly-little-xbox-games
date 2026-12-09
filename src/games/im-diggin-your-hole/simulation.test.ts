@@ -3,6 +3,7 @@ import { createEmptyActionMap, type InputAction, type InputSnapshot } from "../.
 import {
   BACKPACK_TIERS,
   BATTERY_TIERS,
+  BEDROCK_DEPTH,
   CHARGER_PAD_POS,
   DIG_HALF_EXTENT,
   DYNAMITE_COST,
@@ -10,8 +11,10 @@ import {
   HEADLAMP_COST,
   JETPACK_TIERS,
   LAMP_COST,
+  MAX_FALL_SPEED,
   MAX_FLIGHT_HEIGHT,
   MAX_PLACED_LAMPS,
+  PLAYER_JUMP_SPEED,
   SHED_TERMINAL_POS,
   SHOVEL_TIERS,
   UTILITY_PIPE_SPECS,
@@ -377,5 +380,149 @@ describe("DigSimulation", () => {
     expect(sim.playerY).toBeLessThan(-3.5);
     expect(sim.onChargerPad).toBe(false);
     expect(sim.playerX).toBeGreaterThanOrEqual(-DIG_HALF_EXTENT - 0.5);
+  });
+
+  it("resolves bounded 3D Shed AABB from North, South, East, and above roof without horizontal teleport", () => {
+    const sim = new DigSimulation(8112026, null, false);
+    sim.update(1 / 60, makeInput());
+    sim.update(1 / 60, makeInput());
+
+    const shedFrontX = SHED_TERMINAL_POS.x - 0.55;
+    const shedNorthZ = SHED_TERMINAL_POS.z + 2.2;
+    const shedSouthZ = SHED_TERMINAL_POS.z - 2.2;
+
+    // 1. Approaching from North (+Z) pushes out along +Z, NOT +X
+    sim.playerX = shedFrontX - 1.2;
+    sim.playerY = 0;
+    sim.playerZ = shedNorthZ - 0.08;
+    sim.velZ = -3;
+    sim.update(1 / 60, makeInput());
+    expect(sim.playerZ).toBeCloseTo(shedNorthZ, 2);
+    expect(sim.playerX).toBeLessThan(shedFrontX - 0.5);
+
+    // 2. Approaching from South (-Z) pushes out along -Z, NOT +X
+    sim.playerX = shedFrontX - 1.2;
+    sim.playerY = 0;
+    sim.playerZ = shedSouthZ + 0.08;
+    sim.velZ = 3;
+    sim.update(1 / 60, makeInput());
+    expect(sim.playerZ).toBeCloseTo(shedSouthZ, 2);
+    expect(sim.playerX).toBeLessThan(shedFrontX - 0.5);
+
+    // 3. Flying above the shed roof (y = 5.0) passes freely over the shed footprint
+    sim.playerX = shedFrontX - 1.5;
+    sim.playerY = 5.0;
+    sim.playerZ = SHED_TERMINAL_POS.z;
+    sim.velY = 0;
+    sim.update(1 / 60, makeInput({ held: { triggerLeft: true } }));
+    expect(sim.playerX).toBeLessThan(shedFrontX - 1.0);
+    expect(sim.playerY).toBeGreaterThan(4.5);
+
+    // 4. Landing on top of the shed roof (y dips into 3.55) pushes onto roof y = 3.6 and grounds player
+    sim.playerX = shedFrontX - 1.5;
+    sim.playerY = 3.58;
+    sim.playerZ = SHED_TERMINAL_POS.z;
+    sim.velY = -1.2;
+    sim.update(1 / 60, makeInput());
+    expect(sim.playerY).toBeCloseTo(3.6, 2);
+    expect(sim.grounded).toBe(true);
+  });
+
+  it("prevents high-dt falling tunneling via dynamic substeps and preserves Tier 1 jump speed on jetpack", () => {
+    const sim = new DigSimulation(8112026, null, false);
+    sim.update(1 / 60, makeInput());
+    sim.update(1 / 60, makeInput());
+
+    // Tier 1 jetpack maxAscentSpeed (5.2) must NOT clamp higher PLAYER_JUMP_SPEED (6.2) down on jump+jetpack
+    expect(sim.getJetpackTier().maxAscentSpeed).toBeLessThan(PLAYER_JUMP_SPEED);
+    sim.update(
+      1 / 60,
+      makeInput({ justPressed: { actionPrimary: true }, held: { triggerLeft: true } }),
+    );
+    expect(sim.jetpackActive).toBe(true);
+    expect(sim.velY).toBeGreaterThanOrEqual(PLAYER_JUMP_SPEED - 0.01);
+
+    // High-speed fall with a large dt spike must not tunnel through solid ground or below bedrock
+    sim.playerX = 0;
+    sim.playerY = 1.2;
+    sim.playerZ = 0;
+    sim.velY = -MAX_FALL_SPEED;
+    sim.grounded = false;
+    sim.update(0.25, makeInput());
+    expect(sim.playerY).toBeGreaterThanOrEqual(-0.3);
+    expect(sim.grounded).toBe(true);
+
+    // Even when falling at bedrock inside a deep shaft, hard floor clamp holds
+    sim.carveDebugShaft(0, 0, BEDROCK_DEPTH - 0.5, 2.0);
+    sim.playerX = 0;
+    sim.playerY = -BEDROCK_DEPTH + 1.0;
+    sim.playerZ = 0;
+    sim.velY = -MAX_FALL_SPEED;
+    sim.update(0.25, makeInput());
+    expect(sim.playerY).toBeGreaterThanOrEqual(-BEDROCK_DEPTH + 0.15 - 1e-4);
+  });
+
+  it("supports D-pad hold auto-repeat, pipe segment collision, dynamite ceiling bounce & bedrock dig feedback", () => {
+    const sim = new DigSimulation(8112026, null, false);
+    sim.update(1 / 60, makeInput());
+    sim.update(1 / 60, makeInput());
+
+    // 1. D-pad hold auto-repeat in Shop menu
+    sim.openShop();
+    const startIdx = sim.shopSelectedIndex;
+    sim.update(0.05, makeInput({ justPressed: { dpadDown: true }, held: { dpadDown: true } }));
+    expect(sim.shopSelectedIndex).toBe(startIdx + 1);
+    // Holding dpadDown past the 0.2s initial repeat delay advances again
+    sim.update(0.22, makeInput({ held: { dpadDown: true } }));
+    expect(sim.shopSelectedIndex).toBe(startIdx + 2);
+    sim.closeShop();
+    sim.update(1 / 60, makeInput());
+    sim.update(1 / 60, makeInput());
+
+    // 2. Utility pipe collision triggers along the pipe segment (3.5m away from center along pipe axis)
+    const pipe = UTILITY_PIPE_SPECS[0];
+    expect(pipe).toBeDefined();
+    if (pipe) {
+      const hitX = pipe.axis === "x" ? pipe.offsetX + 3.5 : pipe.offsetX;
+      const hitZ = pipe.axis === "z" ? pipe.offsetZ + 3.5 : pipe.offsetZ;
+      sim.carveDebugShaft(hitX, hitZ, pipe.depth + 0.3, 1.5);
+      expect(sim.stats.pipesNicked).toBeGreaterThanOrEqual(1);
+    }
+
+    // 3. Dynamite moving upward into a solid ceiling bounces downward (vy < 0)
+    sim.world.carveSphere(8.0, -4.0, 8.0, 1.0, 4, true);
+    const stick = {
+      id: "dyn-ceil-test",
+      x: 8.0,
+      y: -3.2,
+      z: 8.0,
+      vx: 0,
+      vy: 10.0,
+      vz: 0,
+      fuseRemaining: 2.0,
+    };
+    sim.activeDynamite.push(stick);
+    sim.update(0.1, makeInput());
+    expect(stick.vy).toBeLessThan(0);
+
+    // 4. Digging at the bedrock floor (away from the center 811 Vault) emits hardBlock feedback
+    sim.shovelTierIdx = SHOVEL_TIERS.length - 1;
+    sim.carveDebugShaft(5, 5, BEDROCK_DEPTH - 0.5, 2.2);
+    sim.playerX = 5;
+    sim.playerY = -(BEDROCK_DEPTH - 2.0);
+    sim.playerZ = 5;
+    sim.pitch = -1.46;
+    sim.consumeEvents();
+    // Carve until only impenetrable bedrock remains at the shaft bottom, then verify hardBlock triggers
+    let sawHardBlock = false;
+    for (let i = 0; i < 6; i += 1) {
+      sim.digCooldown = 0;
+      sim.update(1 / 60, makeInput({ held: { triggerRight: true } }));
+      if (sim.consumeEvents().some((e) => e.type === "hardBlock")) {
+        sawHardBlock = true;
+        break;
+      }
+    }
+    expect(sawHardBlock).toBe(true);
   });
 });

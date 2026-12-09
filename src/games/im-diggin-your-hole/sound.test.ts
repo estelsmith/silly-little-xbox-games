@@ -1,8 +1,17 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DigSoundPlayer } from "./sound.ts";
 
+interface FakeAudioParam {
+  value: number;
+  setValueAtTime: ReturnType<typeof vi.fn>;
+  cancelScheduledValues: ReturnType<typeof vi.fn>;
+  exponentialRampToValueAtTime: ReturnType<typeof vi.fn>;
+  linearRampToValueAtTime: ReturnType<typeof vi.fn>;
+}
+
 function createFakeAudioContext(initialState: AudioContextState = "running"): {
   ctx: AudioContext;
+  setState: (state: AudioContextState) => void;
   closeSpy: ReturnType<typeof vi.fn>;
   resumeSpy: ReturnType<typeof vi.fn>;
   oscillators: {
@@ -18,6 +27,11 @@ function createFakeAudioContext(initialState: AudioContextState = "running"): {
     onended: (() => void) | null;
   }[];
   filters: {
+    frequency: FakeAudioParam;
+    disconnect: ReturnType<typeof vi.fn>;
+  }[];
+  gains: {
+    gain: FakeAudioParam;
     disconnect: ReturnType<typeof vi.fn>;
   }[];
 } {
@@ -36,16 +50,23 @@ function createFakeAudioContext(initialState: AudioContextState = "running"): {
     onended: (() => void) | null;
   }[] = [];
   const filters: {
+    frequency: FakeAudioParam;
+    disconnect: ReturnType<typeof vi.fn>;
+  }[] = [];
+  const gains: {
+    gain: FakeAudioParam;
     disconnect: ReturnType<typeof vi.fn>;
   }[] = [];
 
-  const makeParam = () => ({
+  const makeParam = (initialValue = 1): FakeAudioParam => ({
+    value: initialValue,
     setValueAtTime: vi.fn(),
+    cancelScheduledValues: vi.fn(),
     exponentialRampToValueAtTime: vi.fn(),
     linearRampToValueAtTime: vi.fn(),
   });
 
-  const ctx = {
+  const ctxObj = {
     state: initialState,
     currentTime: 1.0,
     sampleRate: 44100,
@@ -72,7 +93,7 @@ function createFakeAudioContext(initialState: AudioContextState = "running"): {
     createOscillator: () => {
       const node = {
         type: "sine",
-        frequency: makeParam(),
+        frequency: makeParam(440),
         connect: vi.fn(),
         disconnect: vi.fn(),
         start: vi.fn(),
@@ -82,25 +103,40 @@ function createFakeAudioContext(initialState: AudioContextState = "running"): {
       oscillators.push(node);
       return node;
     },
-    createGain: () => ({
-      gain: makeParam(),
-      connect: vi.fn(),
-      disconnect: vi.fn(),
-    }),
+    createGain: () => {
+      const node = {
+        gain: makeParam(0.55),
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      };
+      gains.push(node);
+      return node;
+    },
     createBiquadFilter: () => {
       const node = {
         type: "lowpass",
-        frequency: makeParam(),
-        Q: makeParam(),
+        frequency: makeParam(1950),
+        Q: makeParam(0.65),
         connect: vi.fn(),
         disconnect: vi.fn(),
       };
       filters.push(node);
       return node;
     },
-  } as unknown as AudioContext;
+  };
 
-  return { ctx, closeSpy, resumeSpy, oscillators, sources, filters };
+  return {
+    ctx: ctxObj as unknown as AudioContext,
+    setState: (state: AudioContextState) => {
+      ctxObj.state = state;
+    },
+    closeSpy,
+    resumeSpy,
+    oscillators,
+    sources,
+    filters,
+    gains,
+  };
 }
 
 describe("DigSoundPlayer", () => {
@@ -186,6 +222,42 @@ describe("DigSoundPlayer", () => {
     player.dispose();
     expect(fake.filters[0]?.disconnect).toHaveBeenCalled();
     expect(fake.closeSpy).not.toHaveBeenCalled();
+  });
+
+  it("anchors linear ramps and skips scheduling music notes while AudioContext is suspended", () => {
+    vi.useFakeTimers();
+    const fake = createFakeAudioContext("suspended");
+    const player = new DigSoundPlayer(() => fake.ctx);
+
+    // Starting music while suspended must not stack oscillators or advance past beat 1
+    player.setMusicState(true, 0);
+    vi.advanceTimersByTime(395 * 6);
+    expect(fake.oscillators.length).toBe(0);
+
+    // Music bus ramp on start was anchored with cancelScheduledValues + setValueAtTime
+    const musicBus = fake.gains[0];
+    expect(musicBus).toBeDefined();
+    expect(musicBus?.gain.cancelScheduledValues).toHaveBeenCalledWith(1.0);
+    expect(musicBus?.gain.setValueAtTime).toHaveBeenCalledWith(0.55, 1.0);
+    expect(musicBus?.gain.linearRampToValueAtTime).toHaveBeenCalledWith(0.55, 1.25);
+
+    // Once running, the very next timer tick plays beat 1 (4 chord notes + bass + 2 melody voices)
+    fake.setState("running");
+    vi.advanceTimersByTime(395);
+    expect(fake.oscillators.length).toBeGreaterThanOrEqual(5);
+
+    // Depth change anchors filter frequency ramp before ramping
+    const musicFilter = fake.filters[0];
+    player.setMusicState(true, 28);
+    expect(musicFilter?.frequency.cancelScheduledValues).toHaveBeenCalledWith(1.0);
+    expect(musicFilter?.frequency.setValueAtTime).toHaveBeenCalledWith(1950, 1.0);
+    expect(musicFilter?.frequency.linearRampToValueAtTime).toHaveBeenCalledWith(820, 1.25);
+
+    // Pausing anchors bus gain ramp before fading down
+    player.setMusicState(false, 28);
+    expect(musicBus?.gain.linearRampToValueAtTime).toHaveBeenCalledWith(0.0001, 1.18);
+
+    player.dispose();
   });
 
   it("safely no-ops when AudioContext is unavailable and closes an owned fallback context", () => {

@@ -31,6 +31,21 @@ export class WorkerLookaheadScheduler implements LookaheadScheduler {
       worker.onmessage = (): void => {
         this.tickCallback?.();
       };
+      worker.onerror = (): void => {
+        worker.terminate();
+        if (this.worker === worker) {
+          this.worker = null;
+        }
+        if (
+          this.tickCallback !== null &&
+          this.fallbackTimerId === null &&
+          typeof globalThis.setInterval === "function"
+        ) {
+          this.fallbackTimerId = globalThis.setInterval(() => {
+            this.tickCallback?.();
+          }, this.intervalMs);
+        }
+      };
       this.worker = worker;
       return worker;
     } catch {
@@ -56,6 +71,8 @@ export class WorkerLookaheadScheduler implements LookaheadScheduler {
     this.tickCallback = null;
     if (this.worker) {
       this.worker.postMessage({ type: "stop" });
+      this.worker.terminate();
+      this.worker = null;
     }
     if (this.fallbackTimerId !== null && typeof globalThis.clearInterval === "function") {
       globalThis.clearInterval(this.fallbackTimerId);
@@ -65,9 +82,5 @@ export class WorkerLookaheadScheduler implements LookaheadScheduler {
 
   dispose(): void {
     this.stop();
-    if (this.worker) {
-      this.worker.terminate();
-      this.worker = null;
-    }
   }
 }

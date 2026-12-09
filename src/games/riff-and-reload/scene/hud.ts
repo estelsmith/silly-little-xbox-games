@@ -11,6 +11,14 @@ import {
 } from "excalibur";
 import type { InputBinding } from "../../../shared/input.ts";
 import {
+  PAUSE_GUIDE_CARD_HEIGHT,
+  PAUSE_GUIDE_CARD_WIDTH,
+  createPauseControlsCardCanvas,
+  createPauseTipsCardCanvas,
+  type PauseControlRow,
+  type PauseGuideTip,
+} from "../../../shared/pauseGuide.ts";
+import {
   bindPointerClick,
   createCrispCanvas,
   createUiButton,
@@ -185,9 +193,24 @@ const COLOR_WEAPON_AMPED = Color.fromHex("#fde047");
 const COLOR_WEAPON_RELOAD = Color.fromHex("#38bdf8");
 const COLOR_WEAPON_JAMMED = Color.fromHex("#ef4444");
 
-const PAUSE_GUIDE_BG_HEX = "rgba(15, 23, 42, 0.94)";
-const PAUSE_GUIDE_BORDER_HEX = "#475569";
-const PAUSE_GUIDE_BODY_HEX = "#cbd5e1";
+let cachedPauseControlsCardGraphic: Canvas | null = null;
+let cachedPauseTipsCardGraphic: Canvas | null = null;
+
+function getPauseControlsCardGraphic(): Canvas {
+  cachedPauseControlsCardGraphic ??= createPauseControlsCardCanvas({
+    rows: PAUSE_CONTROL_ROWS,
+    rowStartY: 72,
+    rowStepY: 33,
+  });
+  return cachedPauseControlsCardGraphic;
+}
+
+function getPauseTipsCardGraphic(): Canvas {
+  cachedPauseTipsCardGraphic ??= createPauseTipsCardCanvas({
+    tips: PAUSE_GUIDE_TIPS,
+  });
+  return cachedPauseTipsCardGraphic;
+}
 
 const PERK_ACCENT_COLORS = new Map<EncorePerkId, Color>(
   ENCORE_PERKS.map((perk) => [perk.id, Color.fromHex(perk.accentHex)]),
@@ -196,10 +219,7 @@ const MUTATOR_COLORS = new Map<WaveMutatorId, Color>(
   Object.values(WAVE_MUTATORS).map((mutator) => [mutator.id, Color.fromHex(mutator.colorHex)]),
 );
 
-const PAUSE_CONTROL_ROWS: readonly {
-  readonly action: string;
-  readonly tokens: readonly InlineHintToken[];
-}[] = [
+const PAUSE_CONTROL_ROWS: readonly PauseControlRow[] = [
   { action: "Move", tokens: [{ glyph: "LS" }] },
   { action: "Aim", tokens: [{ glyph: "RS" }] },
   { action: "Fire Weapon", tokens: [{ glyph: "RT" }] },
@@ -211,12 +231,7 @@ const PAUSE_CONTROL_ROWS: readonly {
   { action: "Pause / Resume", tokens: [{ glyph: "MENU" }] },
 ];
 
-const PAUSE_GUIDE_TIPS: readonly {
-  readonly title: string;
-  readonly colorHex: string;
-  readonly line1: readonly InlineHintToken[];
-  readonly line2: readonly InlineHintToken[];
-}[] = [
+const PAUSE_GUIDE_TIPS: readonly PauseGuideTip[] = [
   {
     title: "POWER-CHORD RELOAD",
     colorHex: "#fde047",
@@ -474,7 +489,7 @@ export class ArenaHud {
   private lastAmmoCountColor: Color | null = null;
   private lastAmmoStatusText = "";
   private lastAmmoStatusColor: Color | null = null;
-  private lastOwnedPerksSignature = "";
+  private lastOwnedPerksVersion = -1;
 
   private lastP2HpWidth = -1;
   private lastP2HpColor: Color | null = null;
@@ -486,7 +501,7 @@ export class ArenaHud {
   private lastP2AmmoCountColor: Color | null = null;
   private lastP2AmmoStatusText = "";
   private lastP2AmmoStatusColor: Color | null = null;
-  private lastP2OwnedPerksSignature = "";
+  private lastP2OwnedPerksVersion = -1;
 
   private lastWave = -1;
   private lastScore = -1;
@@ -1587,80 +1602,17 @@ export class ArenaHud {
   }
 
   private buildPauseGuideCards(scene: Scene): void {
-    const cardWidth = 516;
-    const cardHeight = 388;
     const cardY = 304;
-    const drawCardFrame = (ctx: CanvasRenderingContext2D): void => {
-      traceRoundedRect(ctx, 1.5, 1.5, cardWidth - 3, cardHeight - 3, 10);
-      ctx.fillStyle = PAUSE_GUIDE_BG_HEX;
-      ctx.fill();
-      ctx.lineWidth = 2.5;
-      ctx.strokeStyle = PAUSE_GUIDE_BORDER_HEX;
-      ctx.stroke();
-    };
 
     // Left Card: Xbox Controller Reference (with authentic button icons)
     const controlsCard = new Actor({
       name: "pause-controls-card",
       pos: vec(356, cardY),
-      width: cardWidth,
-      height: cardHeight,
+      width: PAUSE_GUIDE_CARD_WIDTH,
+      height: PAUSE_GUIDE_CARD_HEIGHT,
       z: 91,
     });
-    controlsCard.graphics.use(
-      createCrispCanvas({
-        width: cardWidth,
-        height: cardHeight,
-        cache: true,
-        draw: (ctx: CanvasRenderingContext2D) => {
-          drawCardFrame(ctx);
-
-          ctx.font = `700 20px ${UI_FONT_FAMILY}`;
-          ctx.fillStyle = "#fde047";
-          ctx.textAlign = "center";
-          ctx.textBaseline = "middle";
-          ctx.fillText("CONTROLS", cardWidth / 2, 30);
-
-          for (let i = 0; i < PAUSE_CONTROL_ROWS.length; i += 1) {
-            const row = PAUSE_CONTROL_ROWS[i];
-            if (!row) continue;
-            const rowY = 72 + i * 33;
-
-            ctx.font = `700 16px ${UI_FONT_FAMILY}`;
-            ctx.fillStyle = PAUSE_GUIDE_BODY_HEX;
-            ctx.textAlign = "left";
-            ctx.textBaseline = "middle";
-            ctx.fillText(row.action, 28, rowY);
-            const actionWidth = ctx.measureText(row.action).width;
-
-            const iconsWidth = drawInlineHintLine(ctx, row.tokens, cardWidth - 28, rowY, {
-              fontSize: 15,
-              bold: true,
-              color: "#94a3b8",
-              align: "right",
-              glyphHeight: 23,
-            });
-
-            // Subtle vertically-aligned dotted leader line connecting action label to Xbox button icon
-            const dotGrid = 8;
-            const dotStartX = Math.ceil((28 + actionWidth + 14) / dotGrid) * dotGrid;
-            const dotEndX = Math.floor((cardWidth - 28 - iconsWidth - 14) / dotGrid) * dotGrid;
-            if (dotEndX > dotStartX) {
-              ctx.save();
-              ctx.strokeStyle = "rgba(148, 163, 184, 0.24)";
-              ctx.lineWidth = 1.6;
-              ctx.lineCap = "round";
-              ctx.setLineDash([1, 7]);
-              ctx.beginPath();
-              ctx.moveTo(dotStartX, rowY + 1);
-              ctx.lineTo(dotEndX, rowY + 1);
-              ctx.stroke();
-              ctx.restore();
-            }
-          }
-        },
-      }),
-    );
+    controlsCard.graphics.use(getPauseControlsCardGraphic());
     controlsCard.graphics.isVisible = false;
     this.pauseGuideActors.push(controlsCard);
     scene.add(controlsCard);
@@ -1669,54 +1621,28 @@ export class ArenaHud {
     const tipsCard = new Actor({
       name: "pause-tips-card",
       pos: vec(924, cardY),
-      width: cardWidth,
-      height: cardHeight,
+      width: PAUSE_GUIDE_CARD_WIDTH,
+      height: PAUSE_GUIDE_CARD_HEIGHT,
       z: 91,
     });
-    tipsCard.graphics.use(
-      createCrispCanvas({
-        width: cardWidth,
-        height: cardHeight,
-        cache: true,
-        draw: (ctx: CanvasRenderingContext2D) => {
-          drawCardFrame(ctx);
-
-          ctx.font = `700 20px ${UI_FONT_FAMILY}`;
-          ctx.fillStyle = "#38bdf8";
-          ctx.textAlign = "center";
-          ctx.textBaseline = "middle";
-          ctx.fillText("HOW TO PLAY", cardWidth / 2, 30);
-
-          for (let i = 0; i < PAUSE_GUIDE_TIPS.length; i += 1) {
-            const tip = PAUSE_GUIDE_TIPS[i];
-            if (!tip) continue;
-            const baseY = 72 + i * 84;
-
-            ctx.font = `700 15px ${UI_FONT_FAMILY}`;
-            ctx.fillStyle = tip.colorHex;
-            ctx.textAlign = "left";
-            ctx.textBaseline = "middle";
-            ctx.fillText(tip.title, 28, baseY);
-
-            drawInlineHintLine(ctx, tip.line1, 28, baseY + 24, {
-              fontSize: 14,
-              color: PAUSE_GUIDE_BODY_HEX,
-              align: "left",
-              glyphHeight: 19,
-            });
-            drawInlineHintLine(ctx, tip.line2, 28, baseY + 47, {
-              fontSize: 14,
-              color: PAUSE_GUIDE_BODY_HEX,
-              align: "left",
-              glyphHeight: 19,
-            });
-          }
-        },
-      }),
-    );
+    tipsCard.graphics.use(getPauseTipsCardGraphic());
     tipsCard.graphics.isVisible = false;
     this.pauseGuideActors.push(tipsCard);
     scene.add(tipsCard);
+  }
+
+  dispose(): void {
+    this.primaryButton.dispose();
+    this.launcherButton.dispose();
+    this.lobbyP1Click.dispose();
+    this.lobbyP2Click.dispose();
+    this.lobbyHintClick.dispose();
+    for (const card of this.perkCards) {
+      card.pointerClick.dispose();
+    }
+    for (const card of this.p2PerkCards) {
+      card.pointerClick.dispose();
+    }
   }
 
   reset(): void {
@@ -1733,7 +1659,7 @@ export class ArenaHud {
     this.lastAmmoCountColor = null;
     this.lastAmmoStatusText = "__reset__";
     this.lastAmmoStatusColor = null;
-    this.lastOwnedPerksSignature = "__reset__";
+    this.lastOwnedPerksVersion = -1;
 
     this.lastP2HpWidth = -1;
     this.lastP2HpColor = null;
@@ -1745,7 +1671,7 @@ export class ArenaHud {
     this.lastP2AmmoCountColor = null;
     this.lastP2AmmoStatusText = "__reset__";
     this.lastP2AmmoStatusColor = null;
-    this.lastP2OwnedPerksSignature = "__reset__";
+    this.lastP2OwnedPerksVersion = -1;
 
     this.lastWave = -1;
     this.lastScore = -1;
@@ -1878,7 +1804,7 @@ export class ArenaHud {
         iconActor.graphics.isVisible = false;
       }
       this.lastP2Grenades = -1;
-      this.lastP2OwnedPerksSignature = "__reset__";
+      this.lastP2OwnedPerksVersion = -1;
     }
   }
 
@@ -1992,19 +1918,21 @@ export class ArenaHud {
     }
 
     // Owned Power-Up Icons (Top-Left compact horizontal row for P1)
-    const ownedPerksList = Array.from(state.ownedPerks);
-    const ownedPerksSig = ownedPerksList.join(",");
-    if (ownedPerksSig !== this.lastOwnedPerksSignature) {
-      this.lastOwnedPerksSignature = ownedPerksSig;
-      for (let i = 0; i < this.ownedPerkIcons.length; i += 1) {
+    if (state.perksVersion !== this.lastOwnedPerksVersion) {
+      this.lastOwnedPerksVersion = state.perksVersion;
+      let idx = 0;
+      for (const perkId of state.ownedPerks) {
+        const iconActor = this.ownedPerkIcons[idx];
+        if (!iconActor) break;
+        iconActor.graphics.use(getPerkIconGraphic(perkId, OWNED_PERK_ICON_SIZE));
+        iconActor.graphics.isVisible = true;
+        idx += 1;
+      }
+      for (let i = idx; i < this.ownedPerkIcons.length; i += 1) {
         const iconActor = this.ownedPerkIcons[i];
-        if (!iconActor) continue;
-        const perkId = ownedPerksList[i];
-        const show = perkId !== undefined;
-        if (show) {
-          iconActor.graphics.use(getPerkIconGraphic(perkId, OWNED_PERK_ICON_SIZE));
+        if (iconActor) {
+          iconActor.graphics.isVisible = false;
         }
-        iconActor.graphics.isVisible = show;
       }
     }
 
@@ -2192,9 +2120,18 @@ export class ArenaHud {
             ? "perk"
             : "none";
 
-    const perkSig = `${String(state.playerCount)}|${state.perkChoices.map((p) => p.id).join(",")}|${state.p2PerkChoices.map((p) => p.id).join(",")}|${String(state.p2SelectedPerkIndex)}|${String(state.perkLockedByPlayer[0])}|${String(state.perkLockedByPlayer[1])}`;
-    const lobbySig = `${String(state.joinedPlayerCount)}|${formatBindingLabel(state.playerBindings[0])}|${formatBindingLabel(state.playerBindings[1])}`;
-    const gameOverStatsSig = `${String(state.wave)}|${String(state.totalKills)}|${String(state.bestCombo)}|${String(state.perfectReloads)}|${String(state.isNewBestScore)}`;
+    const perkSig =
+      overlayMode === "perk"
+        ? `${String(state.playerCount)}|${state.perkChoices.map((p) => p.id).join(",")}|${state.p2PerkChoices.map((p) => p.id).join(",")}|${String(state.p2SelectedPerkIndex)}|${String(state.perkLockedByPlayer[0])}|${String(state.perkLockedByPlayer[1])}`
+        : this.lastPerkSignature;
+    const lobbySig =
+      overlayMode === "lobby"
+        ? `${String(state.joinedPlayerCount)}|${formatBindingLabel(state.playerBindings[0])}|${formatBindingLabel(state.playerBindings[1])}`
+        : this.lastLobbySig;
+    const gameOverStatsSig =
+      overlayMode === "gameover"
+        ? `${String(state.wave)}|${String(state.totalKills)}|${String(state.bestCombo)}|${String(state.perfectReloads)}|${String(state.isNewBestScore)}`
+        : this.lastGameOverStatsSig;
 
     if (
       overlayMode !== this.lastOverlayMode ||
@@ -2260,7 +2197,7 @@ export class ArenaHud {
         this.overlayTitle.text = "SHOW'S OVER";
         this.overlayHint.text = `FINAL SCORE: ${String(state.score)}`;
         this.gameOverBestLabel.text = `BEST SCORE: ${String(state.bestScore)}`;
-        this.gameOverWaveLabel.text = `WAVE ${String(Math.max(1, state.wave))}  •  BEST COMBO: ${String(state.bestCombo)}x`;
+        this.gameOverWaveLabel.text = `WAVE ${String(Math.max(1, state.wave))}  •  BEST STREAK: ${String(state.bestCombo)}`;
         this.gameOverStatsLabel.text = `KILLS: ${String(state.totalKills)}  •  PERFECT RELOADS: ${String(state.perfectReloads)}`;
         this.primaryButton.label.text = "Retry";
       } else if (overlayMode === "paused") {
@@ -2382,19 +2319,21 @@ export class ArenaHud {
     }
 
     // P2 Owned Power-Up Icons (Top-Right right-aligned rows)
-    const p2OwnedList = Array.from(state.p2OwnedPerks);
-    const p2OwnedSig = p2OwnedList.join(",");
-    if (p2OwnedSig !== this.lastP2OwnedPerksSignature) {
-      this.lastP2OwnedPerksSignature = p2OwnedSig;
-      for (let i = 0; i < this.p2OwnedPerkIcons.length; i += 1) {
+    if (state.perksVersion !== this.lastP2OwnedPerksVersion) {
+      this.lastP2OwnedPerksVersion = state.perksVersion;
+      let idx = 0;
+      for (const perkId of state.p2OwnedPerks) {
+        const iconActor = this.p2OwnedPerkIcons[idx];
+        if (!iconActor) break;
+        iconActor.graphics.use(getPerkIconGraphic(perkId, OWNED_PERK_ICON_SIZE));
+        iconActor.graphics.isVisible = true;
+        idx += 1;
+      }
+      for (let i = idx; i < this.p2OwnedPerkIcons.length; i += 1) {
         const iconActor = this.p2OwnedPerkIcons[i];
-        if (!iconActor) continue;
-        const perkId = p2OwnedList[i];
-        const show = perkId !== undefined;
-        if (show) {
-          iconActor.graphics.use(getPerkIconGraphic(perkId, OWNED_PERK_ICON_SIZE));
+        if (iconActor) {
+          iconActor.graphics.isVisible = false;
         }
-        iconActor.graphics.isVisible = show;
       }
     }
   }
@@ -2405,8 +2344,18 @@ export class ArenaHud {
     this.p1PerkHeader.graphics.isVisible = showHeaders;
     this.p2PerkHeader.graphics.isVisible = showHeaders;
     if (showHeaders) {
-      this.p1PerkHeader.text = state.perkLockedByPlayer[0] ? "PLAYER 1 — LOCKED IN ✓" : "PLAYER 1";
-      this.p2PerkHeader.text = state.perkLockedByPlayer[1] ? "PLAYER 2 — LOCKED IN ✓" : "PLAYER 2";
+      this.p1PerkHeader.text =
+        state.perkChoices.length === 0
+          ? "PLAYER 1 — ALL PERKS OWNED"
+          : state.perkLockedByPlayer[0]
+            ? "PLAYER 1 — LOCKED IN ✓"
+            : "PLAYER 1";
+      this.p2PerkHeader.text =
+        state.p2PerkChoices.length === 0
+          ? "PLAYER 2 — ALL PERKS OWNED"
+          : state.perkLockedByPlayer[1]
+            ? "PLAYER 2 — LOCKED IN ✓"
+            : "PLAYER 2";
     }
 
     this.syncPerkRow(

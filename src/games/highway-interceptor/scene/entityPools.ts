@@ -1,5 +1,5 @@
 import { Actor, CollisionType, Label, vec, type Entity, type Scene } from "excalibur";
-import { PoolableComponent } from "../components/poolableComponent.ts";
+import { PoolableComponent } from "../../../shared/poolable.ts";
 import { VfxComponent } from "../components/vfxComponent.ts";
 import {
   MAX_FLOATING_TEXT_POOL_SIZE,

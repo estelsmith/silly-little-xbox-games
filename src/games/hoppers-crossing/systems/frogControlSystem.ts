@@ -13,7 +13,6 @@ import {
   ROW_HOME_BAYS,
   ROW_MEDIAN,
   ROW_START,
-  SCORE_FORWARD_STEP,
   TILE_WIDTH,
   getColCenterX,
   getNearestCol,
@@ -26,17 +25,6 @@ import type { HoppersMatchState } from "../state/matchState.ts";
 import { findHorizontalPlatformHopSlot, findPlatformLandingSlot } from "./platformSlots.ts";
 
 const MAX_LIVE_TRACK_DELTA_PX = 200;
-
-export interface FrogControlCallbacks {
-  readonly onExtraLife: () => void;
-  readonly onSpawnFloatingText: (
-    x: number,
-    y: number,
-    text: string,
-    colorHex?: string,
-    size?: number,
-  ) => void;
-}
 
 function readDirectionalPress(input: InputReader): FacingDirection | null {
   if (input.justPressed("up")) return "up";
@@ -57,7 +45,6 @@ export class FrogControlSystem extends System {
     private readonly input: InputReader,
     private readonly state: HoppersMatchState,
     private readonly audio: CrossingAudioEngine,
-    private readonly callbacks: FrogControlCallbacks,
   ) {
     super();
     this.query = world.query([FrogComponent]);
@@ -144,28 +131,12 @@ export class FrogControlSystem extends System {
         frog.hopElapsedSec = 0;
         frog.hopTargetPlatform = null;
         frog.hopTargetSlotOffsetX = 0;
+        frog.justLanded = true;
         frog.justLandedOnPlatform = landedOnTracked;
         frog.row = frog.hopTargetRow;
         frog.col = getNearestCol(finalX);
         frogActor.pos.setTo(finalX, frog.hopTargetY);
         frogActor.scale.setTo(1, 1);
-
-        // Award forward step points once per new furthest row reached (excluding home bays)
-        if (frog.row > ROW_HOME_BAYS && frog.row < this.state.furthestRowReached) {
-          this.state.furthestRowReached = frog.row;
-          const gotExtraLife = this.state.addScore(SCORE_FORWARD_STEP);
-          if (gotExtraLife) {
-            this.audio.playExtraLife();
-            this.callbacks.onSpawnFloatingText(
-              frogActor.pos.x,
-              frogActor.pos.y - 20,
-              "1UP!",
-              "#4ade80",
-              22,
-            );
-            this.callbacks.onExtraLife();
-          }
-        }
       }
     } else {
       frogActor.scale.setTo(1, 1);
@@ -294,6 +265,7 @@ export class FrogControlSystem extends System {
     frog.hopTargetRow = targetRow;
     frog.hopTargetPlatform = targetPlatform;
     frog.hopTargetSlotOffsetX = targetSlotOffsetX;
+    frog.justLanded = false;
     frog.justLandedOnPlatform = false;
     frog.lastCarrierVx = 0;
 

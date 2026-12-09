@@ -1,5 +1,5 @@
 import { Scene } from "excalibur";
-import type { DebugRegistry } from "./debug.ts";
+import type { DebugRegistry, GameDebugHandle } from "./debug.ts";
 import type { InputController } from "./input.ts";
 import {
   isCustomGameModule,
@@ -9,13 +9,8 @@ import {
   type GameContext,
   type GameModule,
   type GameRuntimeHandle,
+  type UiSoundEffects,
 } from "./types.ts";
-
-interface UiSoundEffects {
-  playMove(): void;
-  playConfirm(): void;
-  playBack(): void;
-}
 
 export interface ExcaliburHostEngine {
   readonly canvas: { readonly style: { display: string } };
@@ -54,7 +49,6 @@ export class GameRuntimeShell {
   private readonly debug?: DebugRegistry;
   private readonly uiSounds?: UiSoundEffects;
   private readonly gameContext: GameContext;
-  private readonly customGameContext: CustomGameContext;
 
   private readonly loadedExcaliburScenes = new Set<string>();
   private readonly pendingExcaliburLoads = new Map<string, Promise<void>>();
@@ -83,11 +77,6 @@ export class GameRuntimeShell {
       debug: this.debug,
       getAudioContext: options.getAudioContext,
       uiSounds: this.uiSounds,
-    };
-
-    this.customGameContext = {
-      ...this.gameContext,
-      pollInput: () => this.input.poll(),
     };
   }
 
@@ -137,7 +126,13 @@ export class GameRuntimeShell {
     if (!this.loadedExcaliburScenes.has(game.id)) {
       let pending = this.pendingExcaliburLoads.get(game.id);
       if (!pending) {
-        pending = Promise.resolve(game.createScene(this.gameContext))
+        let scenePromise: Promise<Scene>;
+        try {
+          scenePromise = Promise.resolve(game.createScene(this.gameContext));
+        } catch (error) {
+          scenePromise = Promise.reject(error instanceof Error ? error : new Error(String(error)));
+        }
+        pending = scenePromise
           .then((scene) => {
             this.engine.addScene(game.id, scene);
             this.loadedExcaliburScenes.add(game.id);
@@ -147,13 +142,93 @@ export class GameRuntimeShell {
           });
         this.pendingExcaliburLoads.set(game.id, pending);
       }
-      await pending;
+      try {
+        await pending;
+      } catch (error) {
+        if (generation === this.launchGeneration) {
+          await this.engine.goToScene(this.launcherSceneKey);
+          if (generation === this.launchGeneration) {
+            this.debug?.setScene(this.launcherSceneKey);
+          }
+        }
+        throw error;
+      }
     }
 
     if (generation !== this.launchGeneration) {
       return;
     }
     await this.engine.goToScene(game.id);
+  }
+
+  private createGuardedDebug(generation: number): DebugRegistry | undefined {
+    const debug = this.debug;
+    if (!debug) {
+      return undefined;
+    }
+    const isCurrent = (): boolean => generation === this.launchGeneration;
+    return new Proxy(debug, {
+      get(target, prop): unknown {
+        if (prop === "register") {
+          return (handle: GameDebugHandle): void => {
+            if (isCurrent()) {
+              target.register(handle);
+            }
+          };
+        }
+        if (prop === "unregister") {
+          return (gameId: string): void => {
+            if (isCurrent()) {
+              target.unregister(gameId);
+            }
+          };
+        }
+        if (prop === "setScene") {
+          return (sceneKey: string): void => {
+            if (isCurrent()) {
+              target.setScene(sceneKey);
+            }
+          };
+        }
+        const value: unknown = Reflect.get(target, prop, target);
+        if (typeof value === "function") {
+          return (value as (...args: unknown[]) => unknown).bind(target);
+        }
+        return value;
+      },
+    });
+  }
+
+  private createCustomGameContext(generation: number): CustomGameContext {
+    return {
+      input: this.input,
+      returnToLauncher: (): void => {
+        if (generation === this.launchGeneration) {
+          void this.returnToLauncher();
+        }
+      },
+      debug: this.createGuardedDebug(generation),
+      getAudioContext: this.gameContext.getAudioContext,
+      uiSounds: this.uiSounds,
+      pollInput: () => this.input.poll(),
+    };
+  }
+
+  private createCustomMountRoot(): HTMLElement {
+    const ownerDoc = (this.hostContainer as Partial<HTMLElement>).ownerDocument;
+    if (ownerDoc) {
+      const wrapper = ownerDoc.createElement("div");
+      wrapper.style.position = "relative";
+      wrapper.style.width = "100%";
+      wrapper.style.height = "100%";
+      wrapper.style.display = "flex";
+      wrapper.style.alignItems = "center";
+      wrapper.style.justifyContent = "center";
+      this.hostContainer.replaceChildren(wrapper);
+      return wrapper;
+    }
+    this.hostContainer.replaceChildren();
+    return this.hostContainer;
   }
 
   private async launchCustomGame(game: CustomGameModule, generation: number): Promise<void> {
@@ -172,23 +247,35 @@ export class GameRuntimeShell {
       this.excaliburSuspended = true;
     }
 
-    this.hostContainer.replaceChildren();
+    const mountRoot = this.createCustomMountRoot();
     this.hostContainer.style.display = "flex";
+    const customContext = this.createCustomGameContext(generation);
 
     let handle: GameRuntimeHandle;
     try {
-      handle = await game.mount(this.hostContainer, this.customGameContext);
+      handle = await game.mount(mountRoot, customContext);
     } catch (error) {
+      if (mountRoot !== this.hostContainer && typeof mountRoot.remove === "function") {
+        mountRoot.remove();
+      }
       if (generation === this.launchGeneration) {
+        this.input.setMouseRightAsTriggerLeft?.(true);
+        this.hostContainer.style.display = "none";
+        this.hostContainer.replaceChildren();
         this.resumeExcaliburHost();
         await this.engine.goToScene(this.launcherSceneKey);
-        this.debug?.setScene(this.launcherSceneKey);
+        if (generation === this.launchGeneration) {
+          this.debug?.setScene(this.launcherSceneKey);
+        }
       }
       throw error;
     }
 
     if (generation !== this.launchGeneration) {
       handle.dispose();
+      if (mountRoot !== this.hostContainer && typeof mountRoot.remove === "function") {
+        mountRoot.remove();
+      }
       return;
     }
 
@@ -204,6 +291,7 @@ export class GameRuntimeShell {
       active.handle.dispose();
       this.debug?.unregister(active.id);
     }
+    this.input.setMouseRightAsTriggerLeft?.(true);
     this.hostContainer.style.display = "none";
     this.hostContainer.replaceChildren();
   }

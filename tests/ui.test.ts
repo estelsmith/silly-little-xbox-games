@@ -1,10 +1,21 @@
-import { Actor, BaseAlign, Color, ImageFiltering, TextAlign, vec } from "excalibur";
+import {
+  Actor,
+  BaseAlign,
+  Color,
+  ImageFiltering,
+  PointerButton,
+  PointerType,
+  TextAlign,
+  vec,
+} from "excalibur";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   bindPointerClick,
+  clearCachedUiFonts,
   computeRenderPixelRatio,
   createCrispCanvas,
   createUiButton,
+  getCachedUiFont,
   traceRoundedRect,
   UI_CANVAS_QUALITY,
 } from "../src/shared/ui.ts";
@@ -105,8 +116,77 @@ describe("createUiButton", () => {
 
     btn.setFocused(true);
     expect(btn.actor.scale.x).toBeCloseTo(1.06);
+    const scaleSpy = vi.spyOn(btn.actor.scale, "setTo");
+    // P9: redundant setFocused(true) is a no-op
+    btn.setFocused(true);
+    expect(scaleSpy).not.toHaveBeenCalled();
     btn.setFocused(false);
+    expect(scaleSpy).toHaveBeenCalledOnce();
     expect(btn.actor.scale.x).toBe(1);
+
+    // M5: dispose unsubscribes button pointer handlers cleanly
+    btn.dispose();
+    btn.actor.emit("pointerenter", {} as never);
+    expect(onHover).toHaveBeenCalledOnce();
+  });
+
+  it("ignores non-primary mouse buttons in bindPointerClick while allowing left click and touch, and unsubscribes on dispose", () => {
+    const actor = new Actor({ pos: vec(0, 0), width: 100, height: 40 });
+    const onClick = vi.fn();
+    const handle = bindPointerClick(actor, { onClick });
+
+    // Right-click and middle-click do not fire onClick
+    actor.emit("pointerdown", {
+      button: PointerButton.Right,
+      pointerType: PointerType.Mouse,
+    } as never);
+    actor.emit("pointerup", {
+      button: PointerButton.Right,
+      pointerType: PointerType.Mouse,
+    } as never);
+    actor.emit("pointerdown", {
+      button: PointerButton.Middle,
+      pointerType: PointerType.Mouse,
+    } as never);
+    actor.emit("pointerup", {
+      button: PointerButton.Middle,
+      pointerType: PointerType.Mouse,
+    } as never);
+    expect(onClick).not.toHaveBeenCalled();
+
+    // Left-click fires onClick
+    actor.emit("pointerdown", {
+      button: PointerButton.Left,
+      pointerType: PointerType.Mouse,
+    } as never);
+    actor.emit("pointerup", {
+      button: PointerButton.Left,
+      pointerType: PointerType.Mouse,
+    } as never);
+    expect(onClick).toHaveBeenCalledTimes(1);
+
+    // Touch tap (PointerButton.Unknown + PointerType.Touch) fires onClick
+    actor.emit("pointerdown", {
+      button: PointerButton.Unknown,
+      pointerType: PointerType.Touch,
+    } as never);
+    actor.emit("pointerup", {
+      button: PointerButton.Unknown,
+      pointerType: PointerType.Touch,
+    } as never);
+    expect(onClick).toHaveBeenCalledTimes(2);
+
+    // Disposing removes all listeners
+    handle.dispose();
+    actor.emit("pointerdown", {
+      button: PointerButton.Left,
+      pointerType: PointerType.Mouse,
+    } as never);
+    actor.emit("pointerup", {
+      button: PointerButton.Left,
+      pointerType: PointerType.Mouse,
+    } as never);
+    expect(onClick).toHaveBeenCalledTimes(2);
   });
 
   it("supports bindPointerClick and clamps traceRoundedRect radii", () => {
@@ -261,5 +341,22 @@ describe("createUiButton", () => {
     expect(canvas.quality).toBe(UI_CANVAS_QUALITY);
     expect(canvas.smoothing).toBe(true);
     expect(canvas.filtering).toBe(ImageFiltering.Blended);
+  });
+
+  it("caches UI fonts by color, size, and alignment and resets on clearCachedUiFonts", () => {
+    clearCachedUiFonts();
+    const a = getCachedUiFont("#fde047", 20);
+    const b = getCachedUiFont("#fde047", 20);
+    const c = getCachedUiFont("#fde047", 20, TextAlign.Left);
+
+    expect(a).toBe(b);
+    expect(a).not.toBe(c);
+    expect(a.bold).toBe(true);
+    expect(a.baseAlign).toBe(BaseAlign.Middle);
+    expect(c.textAlign).toBe(TextAlign.Left);
+
+    clearCachedUiFonts();
+    const a2 = getCachedUiFont("#fde047", 20);
+    expect(a2 === a).toBe(false);
   });
 });

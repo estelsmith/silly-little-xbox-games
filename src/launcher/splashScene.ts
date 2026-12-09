@@ -9,12 +9,18 @@ import {
 } from "excalibur";
 import type { UiSoundPlayer } from "../shared/audio.ts";
 import type { InputReader } from "../shared/input.ts";
-import { createCrispCanvas, traceRoundedRect, UI_FONT_FAMILY } from "../shared/ui.ts";
+import {
+  createCrispCanvas,
+  isPrimaryPointerButton,
+  traceRoundedRect,
+  UI_FONT_FAMILY,
+} from "../shared/ui.ts";
+import { drawXboxGlyph } from "../shared/xboxIcons.ts";
 import {
   drawXboxBackdrop,
   drawXboxControllerEmblem,
-  drawXboxFaceButton,
   drawXboxWordmark,
+  getShowcasePanelRect,
   XBOX_THEME,
 } from "./brandArt.ts";
 
@@ -38,10 +44,12 @@ function createSplashBackdropGraphic(width: number, height: number): Canvas {
       });
 
       // Wide310x150Logo-inspired green-trimmed rounded showcase frame (aligned with XboxLoader)
-      const panelWidth = Math.min(940, width - 120);
-      const panelHeight = 356;
-      const panelX = (width - panelWidth) / 2;
-      const panelY = Math.round(height * 0.415 - panelHeight / 2);
+      const {
+        x: panelX,
+        y: panelY,
+        width: panelWidth,
+        height: panelHeight,
+      } = getShowcasePanelRect(width, height);
 
       // Subtle outer drop shadow for card elevation
       ctx.save();
@@ -173,7 +181,7 @@ function createStartButtonGraphic(): Canvas {
       ctx.fillText(prefix, cursorX, cy + 1);
       cursorX += prefixW + gap;
 
-      drawXboxFaceButton(ctx, cursorX + badgeRadius, cy, badgeRadius, "A", XBOX_THEME.buttonA);
+      drawXboxGlyph(ctx, "A", cursorX + badgeRadius, cy, badgeRadius * (28 / 12));
       cursorX += badgeRadius * 2 + gap;
 
       ctx.fillStyle = XBOX_THEME.text;
@@ -213,10 +221,7 @@ export class SplashScene extends Scene {
     this.add(backdrop);
 
     // Lightweight animated halo layered right over the controller's Guide button
-    const panelWidth = Math.min(940, width - 120);
-    const panelHeight = 356;
-    const panelX = (width - panelWidth) / 2;
-    const panelY = Math.round(height * 0.415 - panelHeight / 2);
+    const { x: panelX, y: panelY, height: panelHeight } = getShowcasePanelRect(width, height);
     const guideCenterX = panelX + 218;
     const guideCenterY = panelY + panelHeight / 2 - 22 * 1.32;
 
@@ -243,13 +248,23 @@ export class SplashScene extends Scene {
   }
 
   override onActivate(context: SceneActivationContext<unknown>): void {
+    this.pointerDownSub?.close();
+    this.pointerDownSub = null;
+    this.pointerUpSub?.close();
+    this.pointerUpSub = null;
     this.started = false;
     this.pointerPressedOnSplash = false;
     const pointers = context.engine.input.pointers.primary;
-    this.pointerDownSub = pointers.on("down", () => {
+    this.pointerDownSub = pointers.on("down", (event) => {
+      if (!isPrimaryPointerButton(event)) {
+        return;
+      }
       this.pointerPressedOnSplash = true;
     });
-    this.pointerUpSub = pointers.on("up", () => {
+    this.pointerUpSub = pointers.on("up", (event) => {
+      if (!isPrimaryPointerButton(event)) {
+        return;
+      }
       if (this.pointerPressedOnSplash) {
         this.pointerPressedOnSplash = false;
         this.triggerStart();

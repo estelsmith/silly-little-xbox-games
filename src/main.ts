@@ -154,12 +154,14 @@ async function launchGameModule(game: GameModule): Promise<void> {
 let hostBuildInfo: HostBuildInfo | null = null;
 const initialHost = getWebView2Host();
 if (initialHost) {
-  initialHost.addEventListener("message", (event: WebView2MessageEvent) => {
+  const handleHostInfoMessage = (event: WebView2MessageEvent): void => {
     const parsed = parseHostInfoMessage(event.data);
     if (parsed) {
       hostBuildInfo = parsed;
+      initialHost.removeEventListener("message", handleHostInfoMessage);
     }
-  });
+  };
+  initialHost.addEventListener("message", handleHostInfoMessage);
 }
 
 engine.addScene(

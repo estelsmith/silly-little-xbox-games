@@ -23,6 +23,7 @@ namespace SillyLittleXboxGames.Xbox
         private bool _coreInitialized;
         private bool _isInitializing;
         private bool _isGameActive;
+        private bool _pageEventsSubscribed;
 
         public MainPage()
         {
@@ -44,14 +45,19 @@ namespace SillyLittleXboxGames.Xbox
 
         private async void OnPageLoaded(object sender, RoutedEventArgs e)
         {
-            CompositionTarget.Rendering += OnCompositionRendering;
-            Application.Current.Suspending += OnApplicationSuspending;
-
-            CoreWindow coreWindow = Window.Current?.CoreWindow;
-            if (coreWindow != null)
+            if (!_pageEventsSubscribed)
             {
-                coreWindow.KeyDown += OnCoreWindowKeyDown;
-                coreWindow.Activated += OnCoreWindowActivated;
+                CompositionTarget.Rendering += OnCompositionRendering;
+                Application.Current.Suspending += OnApplicationSuspending;
+
+                CoreWindow coreWindow = Window.Current?.CoreWindow;
+                if (coreWindow != null)
+                {
+                    coreWindow.KeyDown += OnCoreWindowKeyDown;
+                    coreWindow.Activated += OnCoreWindowActivated;
+                }
+
+                _pageEventsSubscribed = true;
             }
 
             await InitializeAndLoadAsync();
@@ -99,14 +105,26 @@ namespace SillyLittleXboxGames.Xbox
         private void OnPageUnloaded(object sender, RoutedEventArgs e)
         {
             _hostReadyFallbackTimer.Stop();
-            CompositionTarget.Rendering -= OnCompositionRendering;
-            Application.Current.Suspending -= OnApplicationSuspending;
 
-            CoreWindow coreWindow = Window.Current?.CoreWindow;
-            if (coreWindow != null)
+            if (_pageEventsSubscribed)
             {
-                coreWindow.KeyDown -= OnCoreWindowKeyDown;
-                coreWindow.Activated -= OnCoreWindowActivated;
+                CompositionTarget.Rendering -= OnCompositionRendering;
+                Application.Current.Suspending -= OnApplicationSuspending;
+
+                CoreWindow coreWindow = Window.Current?.CoreWindow;
+                if (coreWindow != null)
+                {
+                    coreWindow.KeyDown -= OnCoreWindowKeyDown;
+                    coreWindow.Activated -= OnCoreWindowActivated;
+                }
+
+                _pageEventsSubscribed = false;
+            }
+
+            if (_coreInitialized && GameWebView.CoreWebView2 != null)
+            {
+                DetachWebViewEvents(GameWebView.CoreWebView2);
+                _coreInitialized = false;
             }
 
             _gamepadBridge.StopRumble();
@@ -247,6 +265,27 @@ namespace SillyLittleXboxGames.Xbox
             core.WebMessageReceived += OnWebMessageReceived;
         }
 
+        private void DetachWebViewEvents(CoreWebView2 core)
+        {
+            if (core == null)
+            {
+                return;
+            }
+
+            try
+            {
+                core.NavigationStarting -= OnNavigationStarting;
+                core.NavigationCompleted -= OnNavigationCompleted;
+                core.NewWindowRequested -= OnNewWindowRequested;
+                core.ProcessFailed -= OnProcessFailed;
+                core.WebMessageReceived -= OnWebMessageReceived;
+            }
+            catch
+            {
+                // Ignore teardown/process-exit races when detaching CoreWebView2 event handlers.
+            }
+        }
+
         private void LoadGameLauncher()
         {
             _isGameActive = false;
@@ -339,6 +378,12 @@ namespace SillyLittleXboxGames.Xbox
 
         private void OnProcessFailed(CoreWebView2 sender, CoreWebView2ProcessFailedEventArgs args)
         {
+            if (args.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited)
+            {
+                DetachWebViewEvents(sender ?? GameWebView.CoreWebView2);
+                _coreInitialized = false;
+            }
+
             ShowErrorOverlay("The game view stopped unexpectedly (" + args.ProcessFailedKind + ").");
         }
 
@@ -368,7 +413,8 @@ namespace SillyLittleXboxGames.Xbox
                 double durationMs = payload.GetNamedNumber("durationMs", 0.0);
                 double weakMagnitude = payload.GetNamedNumber("weakMagnitude", 0.35);
                 double strongMagnitude = payload.GetNamedNumber("strongMagnitude", 0.25);
-                int? gamepadIndex = payload.ContainsKey("gamepadIndex")
+                int? gamepadIndex = payload.ContainsKey("gamepadIndex") &&
+                    payload.GetNamedValue("gamepadIndex").ValueType == JsonValueType.Number
                     ? (int?)Math.Round(payload.GetNamedNumber("gamepadIndex", -1.0))
                     : null;
                 _gamepadBridge.TriggerRumble(durationMs, weakMagnitude, strongMagnitude, gamepadIndex);

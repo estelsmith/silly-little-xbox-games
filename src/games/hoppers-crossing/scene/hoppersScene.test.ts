@@ -3,6 +3,9 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { installCanvasMock } from "../../../../tests/helpers/canvasMock.ts";
 import { DebugRegistry } from "../../../shared/debug.ts";
 import { createEmptyActionMap, type InputAction, type InputReader } from "../../../shared/input.ts";
+import { FrogComponent } from "../components/frogComponent.ts";
+import { LaneObjectComponent } from "../components/laneObjectComponent.ts";
+import { CROSSING_HEIGHT, CROSSING_WIDTH, HOME_BAY_COUNT, SCORE_LEVEL_CLEAR } from "../config.ts";
 import { createHoppersCrossingScene } from "../index.ts";
 import { HoppersCrossingScene } from "./hoppersScene.ts";
 
@@ -210,14 +213,136 @@ describe("HoppersCrossingScene lifecycle, overlays & debug handle", () => {
     scene.onPreUpdate();
     expect(returnToLauncher).toHaveBeenCalledTimes(2);
 
-    // Deactivate cleans up debug handle, caches, & cursor, and re-activation rebuilds cleanly
+    // Deactivate detaches cached backdrop/sprite canvases for GC, and re-activation restores cleanly
+    const frogActor = scene.actors.find((a) => a.name === "hoppers-player-frog");
+    expect(frogActor).toBeDefined();
+    expect(frogActor?.graphics.current).toBeInstanceOf(Canvas);
+
     scene.onDeactivate();
     expect(debug.getActive()).toBeNull();
     expect(canvasStyle.cursor).toBe("default");
+    expect(backdrop?.graphics.current).toBeUndefined();
+    expect(backdrop?.graphics.localBounds.width).toBe(CROSSING_WIDTH);
+    expect(backdrop?.graphics.localBounds.height).toBe(CROSSING_HEIGHT);
+    expect(frogActor?.graphics.current).toBeUndefined();
+    expect(frogActor?.get(FrogComponent).lastGraphicMask).toBe(-1);
+
+    const parkedLaneActors = scene.actors.filter((a) => a.has(LaneObjectComponent));
+    expect(parkedLaneActors.length).toBeGreaterThan(0);
+    for (const laneActor of parkedLaneActors) {
+      expect(laneActor.graphics.current).toBeUndefined();
+      expect(laneActor.get(LaneObjectComponent).lastGraphicKey).toBe("");
+    }
 
     scene.onActivate();
     expect(debug.getActive()?.gameId).toBe("hoppers-crossing");
     expect(Number(debug.getState()?.vehicleCount)).toBeGreaterThanOrEqual(10);
+    expect(frogActor?.graphics.current).toBeInstanceOf(Canvas);
+    const activeLaneActors = scene.actors.filter(
+      (a) => a.has(LaneObjectComponent) && a.get(LaneObjectComponent).active,
+    );
+    expect(activeLaneActors.length).toBeGreaterThan(0);
+    for (const laneActor of activeLaneActors) {
+      expect(laneActor.graphics.current).toBeInstanceOf(Canvas);
+    }
+
+    // First frame onPreDraw re-attaches backdrop canvas BEFORE draw runs
+    backdrop?.graphics.onPreDraw?.(fakeCtx, 16);
+    const level1Canvas = backdrop?.graphics.current;
+    expect(level1Canvas).toBeInstanceOf(Canvas);
+
+    // Switching biome level updates backdrop graphic during onPreDraw (no 1-frame stale biome)
+    expect(debug.invoke("level", 2)).toBe(true);
+    backdrop?.graphics.onPreDraw?.(fakeCtx, 16);
+    const level2Canvas = backdrop?.graphics.current;
+    expect(level2Canvas).toBeInstanceOf(Canvas);
+    expect(level2Canvas).not.toBe(level1Canvas);
+
+    scene.onDeactivate();
+  });
+
+  it("clears buffered hop on pause, triggers level clear on 5th debug bay, clears freeze timers on setLevel, and caps snake patrol speed", () => {
+    const input = createTestInput();
+    const debug = new DebugRegistry();
+    const scene = new HoppersCrossingScene({
+      input: input.reader,
+      returnToLauncher: vi.fn(),
+      debug,
+      getAudioContext: () => null,
+    });
+
+    const { engine } = createFakeEngine();
+    Object.defineProperty(scene, "engine", { configurable: true, value: engine });
+
+    scene.onInitialize(engine);
+    scene.onActivate();
+
+    const frogActor = scene.actors.find((a) => a.name === "hoppers-player-frog");
+    expect(frogActor).toBeDefined();
+    const frogComp = frogActor?.get(FrogComponent);
+    expect(frogComp).toBeDefined();
+
+    // Pausing clears any buffered hop direction so it doesn't fire unexpectedly after unpause
+    if (frogComp) {
+      frogComp.bufferedDirection = "right";
+    }
+    expect(debug.invoke("togglePause")).toBe(true);
+    expect(debug.getState()?.isPaused).toBe(true);
+    expect(frogComp?.bufferedDirection).toBeNull();
+    expect(debug.invoke("togglePause")).toBe(true);
+    expect(debug.getState()?.isPaused).toBe(false);
+
+    // Filling all 5 bays via debug fillNextBay triggers level clear (+1000) and advances level
+    for (let i = 0; i < HOME_BAY_COUNT - 1; i += 1) {
+      expect(debug.invoke("fillNextBay")).toBe(true);
+    }
+    expect(debug.getState()?.baysFilled).toBe(HOME_BAY_COUNT - 1);
+    expect(debug.getState()?.level).toBe(1);
+    expect(frogActor?.graphics.isVisible).toBe(true);
+
+    expect(debug.invoke("fillNextBay")).toBe(true);
+    expect(debug.getState()?.baysFilled).toBe(HOME_BAY_COUNT);
+    expect(debug.getState()?.score).toBe(SCORE_LEVEL_CLEAR);
+    expect(frogActor?.graphics.isVisible).toBe(false);
+
+    // Stepping past LEVEL_CLEAR_FREEZE_SEC advances from level 1 -> level 2 cleanly
+    for (let i = 0; i < 120; i += 1) {
+      expect(debug.invoke("stepFrame")).toBe(true);
+    }
+    expect(debug.getState()?.level).toBe(2);
+    expect(debug.getState()?.baysFilled).toBe(0);
+    expect(frogActor?.graphics.isVisible).toBe(true);
+
+    // Jumping levels via debug setLevel while in level-clear freeze clears freeze timer (no double-advance)
+    for (let i = 0; i < HOME_BAY_COUNT; i += 1) {
+      expect(debug.invoke("fillNextBay")).toBe(true);
+    }
+    expect(debug.invoke("level", 3)).toBe(true);
+    expect(debug.getState()?.level).toBe(3);
+    for (let i = 0; i < 120; i += 1) {
+      expect(debug.invoke("stepFrame")).toBe(true);
+    }
+    expect(debug.getState()?.level).toBe(3);
+
+    // High-level snake patrol speed is capped at 92 px/s (advance through many levels via fillNextBay)
+    for (let advance = 0; advance < 10; advance += 1) {
+      for (let i = 0; i < HOME_BAY_COUNT; i += 1) {
+        debug.invoke("fillNextBay");
+      }
+      for (let i = 0; i < 120; i += 1) {
+        debug.invoke("stepFrame");
+      }
+    }
+    expect(Number(debug.getState()?.level)).toBeGreaterThanOrEqual(12);
+    const snakeActor = scene.actors.find(
+      (a) =>
+        a.has(LaneObjectComponent) &&
+        a.get(LaneObjectComponent).active &&
+        a.get(LaneObjectComponent).category === "snake",
+    );
+    expect(snakeActor).toBeDefined();
+    expect(snakeActor?.get(LaneObjectComponent).patrolSpeedPx).toBe(92);
+
     scene.onDeactivate();
   });
 

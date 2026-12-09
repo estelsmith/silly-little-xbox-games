@@ -1,6 +1,6 @@
 import type { Actor } from "excalibur";
 import type { GameDebugHandle } from "../../../shared/debug.ts";
-import { isLiveActor } from "../components/poolableComponent.ts";
+import { isLiveActor } from "../../../shared/poolable.ts";
 import { VehicleComponent } from "../components/vehicleComponent.ts";
 import {
   ALL_CIVILIAN_ARCHETYPES,
