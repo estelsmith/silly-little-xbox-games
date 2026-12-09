@@ -58,10 +58,10 @@ interface CardVisual {
 
 function computeCardLayout(cardWidth: number, cardHeight: number): CardLayout {
   const compact = cardHeight < 290;
-  const previewTopPad = compact ? 10 : 16;
+  const previewTopPad = compact ? 10 : 14;
   const maxPreviewHeight = compact
     ? Math.max(88, Math.round(cardHeight * 0.52))
-    : Math.min(212, Math.round(cardHeight * 0.58));
+    : Math.min(196, Math.round(cardHeight * 0.52));
   const maxPreviewWidth = cardWidth - (compact ? 24 : 36);
 
   let previewWidth = Math.min(maxPreviewWidth, Math.round(maxPreviewHeight * (16 / 9)));
@@ -221,29 +221,41 @@ function createCardGraphic(game: GameModule, layout: CardLayout, selected: boole
       ctx.stroke();
 
       // Game title
-      const textX = x + (layout.compact ? 16 : 20);
-      const titleY = previewY + layout.previewHeight + (layout.compact ? 14 : 18);
-      const titleSize = layout.compact ? 21 : 25;
+      const textPadX = layout.compact ? 16 : 20;
+      const textX = x + textPadX;
+      const maxTextWidth = w - textPadX * 2;
+      const titleY = previewY + layout.previewHeight + (layout.compact ? 12 : 14);
+      const titleSize = layout.compact ? 21 : 24;
       ctx.save();
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
       ctx.font = `800 ${String(titleSize)}px ${UI_FONT_FAMILY}`;
       ctx.fillStyle = selected ? XBOX_THEME.text : "#dce4f0";
-      ctx.fillText(game.title, textX, titleY);
+      ctx.fillText(game.title, textX, titleY, maxTextWidth);
 
-      // Wrapped description
-      const maxChars = layout.width >= 400 ? 44 : 38;
-      const maxLines = layout.compact ? 1 : 2;
-      const wrapped = wrapDescription(game.description, maxChars, maxLines);
-      const descLines = wrapped.length > 0 ? wrapped.split("\n") : [];
-      const descSize = layout.compact ? 13 : 14.5;
-      const descY = titleY + (layout.compact ? 27 : 33);
+      // Wrapped description (pixel-measured across full card width, up to 3 lines)
+      const descSize = layout.compact ? 13.5 : 14;
+      const descLineHeight = layout.compact ? 18 : 19;
+      const descY = titleY + (layout.compact ? 26 : 30);
+      const descBottomLimit = layout.compact ? y + h - 12 : y + h - 54;
+      const availableDescHeight = Math.max(descSize, descBottomLimit - descY);
+      const maxLines = Math.max(
+        1,
+        Math.min(3, 1 + Math.floor((availableDescHeight - descSize) / descLineHeight)),
+      );
       ctx.font = `400 ${String(descSize)}px ${UI_FONT_FAMILY}`;
       ctx.fillStyle = selected ? XBOX_THEME.textSecondary : XBOX_THEME.muted;
+      const wrapped = wrapDescription(
+        game.description,
+        maxTextWidth,
+        maxLines,
+        (value) => ctx.measureText(value).width,
+      );
+      const descLines = wrapped.length > 0 ? wrapped.split("\n") : [];
       for (let lineIdx = 0; lineIdx < descLines.length; lineIdx += 1) {
         const line = descLines[lineIdx];
         if (line) {
-          ctx.fillText(line, textX, descY + lineIdx * 20);
+          ctx.fillText(line, textX, descY + lineIdx * descLineHeight);
         }
       }
       ctx.restore();

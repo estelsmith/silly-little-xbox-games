@@ -8,7 +8,8 @@ export const games: readonly GameModule[] = [
   {
     id: "riff-and-reload",
     title: "Riff & Reload",
-    description: "Heavy metal twin-stick arena with active reloads, dash, amp blasts & bosses.",
+    description:
+      "1–2P local co-op heavy metal twin-stick shooter. Master active reloads, dash & amp blasts, unlock weapons & perks, and battle huge bosses.",
     previewImage: riffAndReloadPreviewUrl,
     async createScene(context: GameContext) {
       const { createRiffAndReloadScene } = await import("./riff-and-reload/index.ts");
@@ -18,7 +19,8 @@ export const games: readonly GameModule[] = [
   {
     id: "highway-interceptor",
     title: "Highway Interceptor",
-    description: "Spy-action coastal pursuit: ram rivals, dodge traffic & dock the Weapons Van.",
+    description:
+      "High-speed spy pursuit up a 4-lane coastal highway. Ram rivals off the road, dodge civilian traffic, and dock the Weapons Van for heavy gadgets.",
     previewImage: highwayInterceptorPreviewUrl,
     async createScene(context: GameContext) {
       const { createHighwayInterceptorScene } = await import("./highway-interceptor/index.ts");
@@ -28,7 +30,8 @@ export const games: readonly GameModule[] = [
   {
     id: "hoppers-crossing",
     title: "Hopper's Crossing",
-    description: "Dodge busy traffic, ride logs & diving turtles, and fill 5 lily-pad bays.",
+    description:
+      "Classic arcade crossing across 5 highway lanes and a rushing river. Ride logs & diving turtles, dodge crocs & snakes, and fill 5 lily-pad bays.",
     previewImage: hoppersCrossingPreviewUrl,
     async createScene(context: GameContext) {
       const { createHoppersCrossingScene } = await import("./hoppers-crossing/index.ts");
@@ -38,7 +41,8 @@ export const games: readonly GameModule[] = [
   {
     id: "im-diggin-your-hole",
     title: "I'm Diggin' Your Hole",
-    description: "3D backyard excavation: carve deep holes, sell buried loot & upgrade gear.",
+    description:
+      "3D first-person backyard excavation. Carve deep voxel tunnels, unearth buried loot, upgrade your rig & jetpack at the shed, and find the 811 Vault.",
     previewImage: imDigginYourHolePreviewUrl,
     runtime: "babylon",
     async mount(container: HTMLElement, context: CustomGameContext) {

@@ -163,4 +163,38 @@ describe("wrapDescription", () => {
       expect(line.length).toBeLessThanOrEqual(10);
     }
   });
+
+  it("wraps across up to 3 lines using a custom pixel measureWidth callback without mid-word ellipsis cuts", () => {
+    // Proportional width mock: narrow chars (i, l, t, space) = 4px, standard chars = 7px
+    const measurePx = (value: string): number => {
+      let width = 0;
+      for (const ch of value) {
+        width += "ilt .,:;-'".includes(ch) ? 4 : 7;
+      }
+      return width;
+    };
+
+    const fullDesc =
+      "1–2P local co-op heavy metal twin-stick shooter. Master active reloads, dash & amp blasts, unlock weapons & perks, and battle huge bosses.";
+    const wrapped = wrapDescription(fullDesc, 334, 3, measurePx);
+    const lines = wrapped.split("\n");
+    expect(lines.length).toBeGreaterThanOrEqual(2);
+    expect(lines.length).toBeLessThanOrEqual(3);
+    expect(wrapped.endsWith("...")).toBe(false);
+    for (const line of lines) {
+      expect(measurePx(line)).toBeLessThanOrEqual(334);
+    }
+
+    // When text overflows maxLines, trims whole trailing word before adding ellipsis instead of mid-word cut
+    const truncated = wrapDescription(
+      "Dodge busy traffic, ride logs & diving turtles across the river",
+      200,
+      1,
+      measurePx,
+    );
+    expect(truncated.split("\n")).toHaveLength(1);
+    expect(truncated.endsWith("...")).toBe(true);
+    expect(measurePx(truncated)).toBeLessThanOrEqual(200);
+    expect(truncated).not.toMatch(/\bdiv\.\.\.$/);
+  });
 });

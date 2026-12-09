@@ -26,7 +26,7 @@ test.describe("Shell: Splash, Launcher & Game Switching", () => {
       await route.continue();
     });
 
-    const loadStartedAt = Date.now();
+    let releaseAt: number;
     try {
       await page.goto("/");
       await expect(page.locator("canvas")).toBeVisible();
@@ -37,11 +37,12 @@ test.describe("Shell: Splash, Launcher & Game Switching", () => {
         maxDiffPixelRatio: 0.04,
       });
     } finally {
+      releaseAt = Date.now();
       releaseSvg();
     }
 
     await waitForScene(page, "splash");
-    expect(Date.now() - loadStartedAt).toBeGreaterThanOrEqual(2_000);
+    expect(Date.now() - releaseAt).toBeLessThan(1_500);
     errors.assertNoErrors();
   });
 

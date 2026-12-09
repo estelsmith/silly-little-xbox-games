@@ -11,29 +11,12 @@ import {
 
 const DEFAULT_WIDTH = 1280;
 const DEFAULT_HEIGHT = 720;
-export const DEFAULT_MIN_LOADING_MS = 2_500;
-const COMPLETE_HOLD_MS = 160;
 
 export function clampProgress(progress: number): number {
   if (!Number.isFinite(progress)) {
     return 0;
   }
   return Math.max(0, Math.min(1, progress));
-}
-
-export function computeDisplayProgress(
-  actualProgress: number,
-  elapsedSeconds: number,
-  minDurationSeconds: number,
-): number {
-  const safeActual = clampProgress(actualProgress);
-  if (!Number.isFinite(minDurationSeconds) || minDurationSeconds <= 0) {
-    return safeActual;
-  }
-  const safeElapsed = Number.isFinite(elapsedSeconds) ? Math.max(0, elapsedSeconds) : 0;
-  const linearTime = clampProgress(safeElapsed / minDurationSeconds);
-  const easedTime = 1 - Math.pow(1 - linearTime, 1.35);
-  return Math.min(safeActual, easedTime);
 }
 
 function drawXboxLoadingStaticBackdrop(
@@ -191,15 +174,12 @@ export function drawXboxLoadingScreen(
 
 export class XboxLoader extends DefaultLoader {
   private elapsedSeconds = 0;
-  private loadStartTimeMs = 0;
-  private readonly minDurationMs: number;
   private staticBackdropCanvas: HTMLCanvasElement | null = null;
   private staticBackdropWidth = 0;
   private staticBackdropHeight = 0;
 
-  constructor(loadables: Loadable<unknown>[] = [], minDurationMs = DEFAULT_MIN_LOADING_MS) {
+  constructor(loadables: Loadable<unknown>[] = []) {
     super({ loadables });
-    this.minDurationMs = Math.max(0, minDurationMs);
     this.canvas.quality = UI_CANVAS_QUALITY;
     this.canvas.smoothing = true;
     this.canvas.filtering = ImageFiltering.Blended;
@@ -245,12 +225,11 @@ export class XboxLoader extends DefaultLoader {
   }
 
   get displayProgress(): number {
-    return computeDisplayProgress(this.progress, this.elapsedSeconds, this.minDurationMs / 1000);
+    return clampProgress(this.progress);
   }
 
   override async onBeforeLoad(): Promise<void> {
     this.elapsedSeconds = 0;
-    this.loadStartTimeMs = Date.now();
     await super.onBeforeLoad();
   }
 
@@ -272,18 +251,8 @@ export class XboxLoader extends DefaultLoader {
     }
   }
 
-  override async onAfterLoad(): Promise<void> {
-    if (this.minDurationMs <= 0) {
-      return;
-    }
-    const startedAt = this.loadStartTimeMs > 0 ? this.loadStartTimeMs : Date.now();
-    const elapsedMs = Date.now() - startedAt;
-    const remainingMs = Math.max(0, this.minDurationMs - elapsedMs);
-    const totalWaitMs = remainingMs + COMPLETE_HOLD_MS;
-    if (totalWaitMs > 0) {
-      await new Promise<void>((resolve) => {
-        setTimeout(resolve, totalWaitMs);
-      });
-    }
+  override onAfterLoad(): Promise<void> {
+    // Skip DefaultLoader's built-in 500ms post-load delay so Splash appears immediately.
+    return Promise.resolve();
   }
 }

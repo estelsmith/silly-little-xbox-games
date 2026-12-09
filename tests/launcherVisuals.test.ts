@@ -19,13 +19,7 @@ import {
 } from "../src/launcher/brandArt.ts";
 import { LauncherScene } from "../src/launcher/launcherScene.ts";
 import { SplashScene } from "../src/launcher/splashScene.ts";
-import {
-  clampProgress,
-  computeDisplayProgress,
-  DEFAULT_MIN_LOADING_MS,
-  drawXboxLoadingScreen,
-  XboxLoader,
-} from "../src/launcher/xboxLoader.ts";
+import { clampProgress, drawXboxLoadingScreen, XboxLoader } from "../src/launcher/xboxLoader.ts";
 import { UiSoundPlayer } from "../src/shared/audio.ts";
 import {
   formatBuildStampLines,
@@ -148,18 +142,6 @@ describe("Xbox brand artwork & loading screen", () => {
     expect(clampProgress(Number.POSITIVE_INFINITY)).toBe(0);
   });
 
-  it("paces display progress smoothly across the 2.5s minimum duration without exceeding actual progress", () => {
-    expect(DEFAULT_MIN_LOADING_MS).toBe(2_500);
-    expect(computeDisplayProgress(1, 0, 2.5)).toBe(0);
-    const midProgress = computeDisplayProgress(1, 1.25, 2.5);
-    expect(midProgress).toBeGreaterThan(0.4);
-    expect(midProgress).toBeLessThan(0.8);
-    // Never exceeds actual loaded progress even if elapsed time is further along
-    expect(computeDisplayProgress(0.25, 2.25, 2.5)).toBe(0.25);
-    expect(computeDisplayProgress(1, 2.5, 2.5)).toBe(1);
-    expect(computeDisplayProgress(0.8, 0, 0)).toBe(0.8);
-  });
-
   it("draws Xbox brand primitives without throwing", () => {
     const ctx = createMockContext2D();
 
@@ -184,10 +166,14 @@ describe("Xbox brand artwork & loading screen", () => {
     });
   });
 
-  it("renders XboxLoader across 0%, 50%, and 100% progress and marks canvas dirty on update", async () => {
+  it("reports real asset progress immediately and completes onAfterLoad with no artificial delay", async () => {
     const ctx = createMockContext2D();
     const { engine } = createFakeEngine();
-    const loader = new XboxLoader([], 2_500);
+    const pendingResources = [
+      { data: null, isLoaded: false, load: () => Promise.resolve(null) },
+      { data: null, isLoaded: false, load: () => Promise.resolve(null) },
+    ];
+    const loader = new XboxLoader(pendingResources);
     loader.onInitialize(engine);
     expect(loader.canvas.quality).toBe(2);
     expect(loader.canvas.smoothing).toBe(true);
@@ -196,12 +182,12 @@ describe("Xbox brand artwork & loading screen", () => {
     expect(loader.displayProgress).toBe(0);
 
     const flagDirtySpy = vi.spyOn(loader.canvas, "flagDirty");
-    loader.onUpdate(engine, 1_250);
+    loader.markResourceComplete();
+    loader.onUpdate(engine, 16);
     expect(flagDirtySpy).toHaveBeenCalledOnce();
-    expect(loader.displayProgress).toBeGreaterThan(0.4);
-    expect(loader.displayProgress).toBeLessThan(1);
+    expect(loader.displayProgress).toBe(0.5);
 
-    loader.onUpdate(engine, 1_250);
+    loader.markResourceComplete();
     expect(loader.displayProgress).toBe(1);
 
     expect(() => {
@@ -210,36 +196,17 @@ describe("Xbox brand artwork & loading screen", () => {
       drawXboxLoadingScreen(ctx, 1280, 720, 0.5, 0.75);
       drawXboxLoadingScreen(ctx, 1280, 720, 1, 1.5);
     }).not.toThrow();
-  });
 
-  it("enforces the minimum loading duration in onAfterLoad", async () => {
+    // onAfterLoad resolves immediately on the microtask queue without any setTimeout delay
     vi.useFakeTimers();
     try {
-      const loader = new XboxLoader([], 2_500);
-      await loader.onBeforeLoad();
-
       let finished = false;
       const donePromise = loader.onAfterLoad().then(() => {
         finished = true;
       });
-
-      await vi.advanceTimersByTimeAsync(2_400);
-      expect(finished).toBe(false);
-
-      await vi.advanceTimersByTimeAsync(300);
-      await donePromise;
-      expect(finished).toBe(true);
-
-      // P10: minDurationMs === 0 skips COMPLETE_HOLD_MS immediately
-      const zeroLoader = new XboxLoader([], 0);
-      await zeroLoader.onBeforeLoad();
-      let zeroFinished = false;
-      const zeroDone = zeroLoader.onAfterLoad().then(() => {
-        zeroFinished = true;
-      });
       await Promise.resolve();
-      expect(zeroFinished).toBe(true);
-      await zeroDone;
+      expect(finished).toBe(true);
+      await donePromise;
     } finally {
       vi.useRealTimers();
     }
@@ -458,6 +425,89 @@ describe("LauncherScene navigation & selection", () => {
     expect(joined).toContain("Alpha");
     expect(joined).toContain("Beta");
     expect(joined).not.toMatch(/ARCADE\s*0?\d/i);
+  });
+
+  it("renders multi-line wrapped descriptions on compact 2-row launcher cards", () => {
+    const fourGames: readonly GameModule[] = [
+      {
+        id: "g1",
+        title: "Game One",
+        description:
+          "First full multi-line game description covering co-op combat, reloads, perks, and boss encounters.",
+        previewImage: "data:image/svg+xml,<svg/>",
+        createScene: () => new Scene(),
+      },
+      {
+        id: "g2",
+        title: "Game Two",
+        description: "Second game description with plenty of helpful gameplay details for players.",
+        previewImage: "data:image/svg+xml,<svg/>",
+        createScene: () => new Scene(),
+      },
+      {
+        id: "g3",
+        title: "Game Three",
+        description: "Third game description spanning multiple lines across the compact card.",
+        previewImage: "data:image/svg+xml,<svg/>",
+        createScene: () => new Scene(),
+      },
+      {
+        id: "g4",
+        title: "Game Four",
+        description: "Fourth game description rendered on the second row of the launcher grid.",
+        previewImage: "data:image/svg+xml,<svg/>",
+        createScene: () => new Scene(),
+      },
+    ];
+    const input = createControllableInput({ gamepadConnected: false });
+    const sounds = new UiSoundPlayer(() => null);
+    const previewImages = new Map<string, ImageSource>(
+      fourGames.map((game) => [
+        game.id,
+        {
+          isLoaded: true,
+          toSprite: () => new Rectangle({ width: 320, height: 180 }),
+        } as unknown as ImageSource,
+      ]),
+    );
+    const launcher = new LauncherScene(fourGames, input.reader, previewImages, sounds);
+    const { engine } = createFakeEngine();
+    launcher.onInitialize(engine);
+    launcher.onActivate();
+
+    const firstCardActor = launcher.actors.find((actor) => actor.z === 3);
+    expect(firstCardActor).toBeDefined();
+    const drawnLines: string[] = [];
+    const baseCtx = createMockContext2D();
+    const recordingCtx = new Proxy(baseCtx as unknown as Record<string, unknown>, {
+      get(target, prop) {
+        if (prop === "measureText") {
+          return (text: string) => ({
+            width: text.length * 7,
+            actualBoundingBoxAscent: 12,
+            actualBoundingBoxDescent: 4,
+          });
+        }
+        if (prop === "fillText") {
+          return (text: string) => {
+            drawnLines.push(text);
+          };
+        }
+        return target[prop as string];
+      },
+    }) as unknown as CanvasRenderingContext2D;
+
+    const graphic = firstCardActor?.graphics.current;
+    expect(graphic).toBeInstanceOf(Canvas);
+    if (graphic instanceof Canvas) {
+      graphic.execute(recordingCtx);
+    }
+
+    // Expect title line + 2–3 wrapped description lines with full text preserved (no 1-line cutoff)
+    const descLines = drawnLines.filter((line) => line !== "Game One");
+    expect(descLines.length).toBeGreaterThanOrEqual(2);
+    expect(descLines.length).toBeLessThanOrEqual(3);
+    expect(descLines.join(" ")).toContain("boss encounters.");
   });
 
   it("formats web and UWP build stamps and updates the launcher watermark when host-info arrives", () => {
