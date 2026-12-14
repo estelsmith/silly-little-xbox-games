@@ -360,12 +360,23 @@ export function mountImDigginYourHole(
             renderer.update(0);
             hud.update(context.input.getSnapshot().gamepadConnected);
           },
-          placeLampAt: (x: unknown, y: unknown, z: unknown) => {
+          placeLampAt: (
+            x: unknown,
+            y: unknown,
+            z: unknown,
+            nx?: unknown,
+            ny?: unknown,
+            nz?: unknown,
+          ) => {
             if (typeof x === "number" && typeof y === "number" && typeof z === "number") {
               sim.placedLamps.push({
                 id: `debug-lamp-${String(sim.placedLamps.length)}`,
                 pos: { x, y, z },
-                normal: { x: 0, y: 1, z: 0 },
+                normal: {
+                  x: typeof nx === "number" ? nx : 0,
+                  y: typeof ny === "number" ? ny : 1,
+                  z: typeof nz === "number" ? nz : 0,
+                },
               });
               renderer.update(0);
             }
@@ -440,6 +451,8 @@ export function mountImDigginYourHole(
           onChargerPad: sim.onChargerPad,
           vaultUnlocked: sim.vaultUnlocked,
           hasSavedGame: sim.hasSavedGame(),
+          modelsReady: renderer.areModelsReady(),
+          loadedModels: renderer.getLoadedModelCount(),
         }),
       });
 

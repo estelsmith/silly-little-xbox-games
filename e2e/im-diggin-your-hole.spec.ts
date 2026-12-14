@@ -28,6 +28,17 @@ test.describe("I'm Diggin' Your Hole (3D Babylon.js)", () => {
     expect(box?.width).toBe(1280);
     expect(box?.height).toBe(720);
 
+    // Wait for all 38 compiled 3D .glb models to finish loading into the Babylon scene
+    await page.waitForFunction(
+      () => window.__GAME_DEBUG__?.getState()?.["modelsReady"] === true,
+      undefined,
+      { timeout: 15_000 },
+    );
+    const loadedModels = await page.evaluate(() =>
+      Number(window.__GAME_DEBUG__?.getState()?.["loadedModels"] ?? 0),
+    );
+    expect(loadedModels).toBe(38);
+
     // 0. Starts cleanly on the Intro / Main Menu (with no Load Saved Game button yet)
     await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;

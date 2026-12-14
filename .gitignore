@@ -15,8 +15,10 @@ test-results/
 yarn-debug.log*
 yarn-error.log*
 
-# Local asset pipeline contact-sheet previews
+# Local asset pipeline contact-sheet previews & Python bytecode
 assets-src/**/.preview/
+__pycache__/
+*.pyc
 
 # Editor & OS
 .DS_Store

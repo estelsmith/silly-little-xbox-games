@@ -1,0 +1,566 @@
+{
+  "version": 1,
+  "gameId": "im-diggin-your-hole",
+  "styleGuide": "Chunky, stylized low-poly backyard toys & mining gear with crisp flat-shaded facets, warm high-contrast palettes, and strong 10-foot Xbox TV silhouettes.",
+  "models": [
+    {
+      "id": "tool-rusty-shovel",
+      "kind": "prop",
+      "source": "models/tools.py",
+      "pivot": "preserve",
+      "flatShading": true,
+      "maxTriangles": 1500,
+      "maxBytes": 131072,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "rusty-shovel"
+      },
+      "styleNotes": "Tier 1 curved rusted garden spade with wood shaft, riveted socket, and D-grip."
+    },
+    {
+      "id": "tool-steel-spade",
+      "kind": "prop",
+      "source": "models/tools.py",
+      "pivot": "preserve",
+      "flatShading": true,
+      "maxTriangles": 1500,
+      "maxBytes": 131072,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "steel-spade"
+      },
+      "styleNotes": "Tier 2 contractor pointed steel trenching spade with dark fiberglass shaft and safety-orange D-grip."
+    },
+    {
+      "id": "tool-pneumatic-drill",
+      "kind": "prop",
+      "source": "models/tools.py",
+      "pivot": "preserve",
+      "flatShading": true,
+      "maxTriangles": 2500,
+      "maxBytes": 163840,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "pneumatic-drill"
+      },
+      "styleNotes": "Tier 3 yellow rotary hammer drill with named SpinBit spiral auger."
+    },
+    {
+      "id": "tool-plasma-bore",
+      "kind": "prop",
+      "source": "models/tools.py",
+      "pivot": "preserve",
+      "flatShading": true,
+      "maxTriangles": 2500,
+      "maxBytes": 163840,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "plasma-bore"
+      },
+      "styleNotes": "Tier 4 sci-fi backyard plasma bore with armored emitter prongs, copper coils, and named SpinCore."
+    },
+    {
+      "id": "glow-lamp",
+      "kind": "prop",
+      "source": "models/consumables.py",
+      "pivot": "bottom-center",
+      "targetHeight": 0.34,
+      "flatShading": true,
+      "maxTriangles": 1500,
+      "maxBytes": 131072,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "glow-lamp"
+      },
+      "styleNotes": "Caged yellow mining work-lantern with magnetic base at y=0 and glowing warm bulb."
+    },
+    {
+      "id": "dynamite-bundle",
+      "kind": "prop",
+      "source": "models/consumables.py",
+      "pivot": "center",
+      "targetHeight": 0.38,
+      "flatShading": true,
+      "maxTriangles": 1500,
+      "maxBytes": 131072,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "dynamite-bundle"
+      },
+      "styleNotes": "Three strapped red TNT sticks with black electrical tape, end caps, and sparking fuse."
+    },
+    {
+      "id": "loot-bottlecap",
+      "kind": "prop",
+      "source": "models/loot.py",
+      "pivot": "center",
+      "targetMaxExtent": 0.44,
+      "flatShading": true,
+      "maxTriangles": 1500,
+      "maxBytes": 131072,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "bottlecap"
+      },
+      "styleNotes": "Crimped vintage red bottlecap with cream retro badge stripe."
+    },
+    {
+      "id": "loot-sprinkler",
+      "kind": "prop",
+      "source": "models/loot.py",
+      "pivot": "center",
+      "targetMaxExtent": 0.48,
+      "flatShading": true,
+      "maxTriangles": 1500,
+      "maxBytes": 131072,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "sprinkler"
+      },
+      "styleNotes": "Brass impact lawn sprinkler head on green yard spike."
+    },
+    {
+      "id": "loot-copper-scrap",
+      "kind": "prop",
+      "source": "models/loot.py",
+      "pivot": "center",
+      "targetMaxExtent": 0.46,
+      "flatShading": true,
+      "maxTriangles": 1500,
+      "maxBytes": 131072,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "copper-scrap"
+      },
+      "styleNotes": "Craggy raw copper ore veins protruding from host stone."
+    },
+    {
+      "id": "loot-garden-gnome",
+      "kind": "prop",
+      "source": "models/loot.py",
+      "pivot": "center",
+      "targetMaxExtent": 0.56,
+      "flatShading": true,
+      "maxTriangles": 1800,
+      "maxBytes": 131072,
+      "maxMaterials": 8,
+      "params": {
+        "variant": "garden-gnome"
+      },
+      "styleNotes": "Classic buried garden gnome with tall pointy red hat, bushy white beard, and blue tunic."
+    },
+    {
+      "id": "loot-quartz",
+      "kind": "prop",
+      "source": "models/loot.py",
+      "pivot": "center",
+      "targetMaxExtent": 0.48,
+      "flatShading": true,
+      "maxTriangles": 1500,
+      "maxBytes": 131072,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "quartz"
+      },
+      "styleNotes": "Cluster of 5 angled icy-white hexagonal quartz crystal spires on host stone."
+    },
+    {
+      "id": "loot-iron-ore",
+      "kind": "prop",
+      "source": "models/loot.py",
+      "pivot": "center",
+      "targetMaxExtent": 0.46,
+      "flatShading": true,
+      "maxTriangles": 1500,
+      "maxBytes": 131072,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "iron-ore"
+      },
+      "styleNotes": "Angular metallic-grey iron ore veins embedded in rough stone."
+    },
+    {
+      "id": "loot-silver-coin",
+      "kind": "prop",
+      "source": "models/loot.py",
+      "pivot": "center",
+      "targetMaxExtent": 0.46,
+      "flatShading": true,
+      "maxTriangles": 1800,
+      "maxBytes": 131072,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "silver-coin"
+      },
+      "styleNotes": "Spilled leather pouch with gleaming stacks of silver coins."
+    },
+    {
+      "id": "loot-brick-phone",
+      "kind": "prop",
+      "source": "models/loot.py",
+      "pivot": "center",
+      "targetMaxExtent": 0.5,
+      "flatShading": true,
+      "maxTriangles": 1800,
+      "maxBytes": 131072,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "brick-phone"
+      },
+      "styleNotes": "Chunky 1998 navy brick phone with antenna, glowing green monochrome LCD, and keypad."
+    },
+    {
+      "id": "loot-hoa-sign",
+      "kind": "prop",
+      "source": "models/loot.py",
+      "pivot": "center",
+      "targetMaxExtent": 0.52,
+      "flatShading": true,
+      "maxTriangles": 1500,
+      "maxBytes": 131072,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "hoa-sign"
+      },
+      "styleNotes": "Yellow HOA fine notice yard placard with dark header and red violation stamp."
+    },
+    {
+      "id": "loot-gold-nugget",
+      "kind": "prop",
+      "source": "models/loot.py",
+      "pivot": "center",
+      "targetMaxExtent": 0.48,
+      "flatShading": true,
+      "maxTriangles": 1500,
+      "maxBytes": 131072,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "gold-nugget"
+      },
+      "styleNotes": "Multi-lobed gleaming solid gold nugget cluster."
+    },
+    {
+      "id": "loot-fossil",
+      "kind": "prop",
+      "source": "models/loot.py",
+      "pivot": "center",
+      "targetMaxExtent": 0.5,
+      "flatShading": true,
+      "maxTriangles": 2500,
+      "maxBytes": 163840,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "fossil"
+      },
+      "styleNotes": "Spiral ribbed ammonite shell fossil embedded in limestone slab."
+    },
+    {
+      "id": "loot-emerald",
+      "kind": "prop",
+      "source": "models/loot.py",
+      "pivot": "center",
+      "targetMaxExtent": 0.5,
+      "flatShading": true,
+      "maxTriangles": 1500,
+      "maxBytes": 131072,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "emerald"
+      },
+      "styleNotes": "Vibrant glowing green hexagonal emerald crystal cluster."
+    },
+    {
+      "id": "loot-bowling-ball",
+      "kind": "prop",
+      "source": "models/loot.py",
+      "pivot": "center",
+      "targetMaxExtent": 0.44,
+      "flatShading": true,
+      "maxTriangles": 1500,
+      "maxBytes": 131072,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "bowling-ball"
+      },
+      "styleNotes": "1974 purple bowling ball with retro swirl band and 3 dark finger grip holes."
+    },
+    {
+      "id": "loot-ruby",
+      "kind": "prop",
+      "source": "models/loot.py",
+      "pivot": "center",
+      "targetMaxExtent": 0.5,
+      "flatShading": true,
+      "maxTriangles": 1500,
+      "maxBytes": 131072,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "ruby"
+      },
+      "styleNotes": "Glowing deep crimson ruby crystal cluster on dark basalt base."
+    },
+    {
+      "id": "loot-sapphire",
+      "kind": "prop",
+      "source": "models/loot.py",
+      "pivot": "center",
+      "targetMaxExtent": 0.5,
+      "flatShading": true,
+      "maxTriangles": 1800,
+      "maxBytes": 131072,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "sapphire"
+      },
+      "styleNotes": "Cracked stone geode half revealing a glowing sapphire crystal cavity."
+    },
+    {
+      "id": "loot-time-capsule",
+      "kind": "prop",
+      "source": "models/loot.py",
+      "pivot": "center",
+      "targetMaxExtent": 0.52,
+      "flatShading": true,
+      "maxTriangles": 1800,
+      "maxBytes": 131072,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "time-capsule"
+      },
+      "styleNotes": "1986 stainless steel cylindrical time capsule with riveted brass flanges and orange stripe."
+    },
+    {
+      "id": "loot-diamond",
+      "kind": "prop",
+      "source": "models/loot.py",
+      "pivot": "center",
+      "targetMaxExtent": 0.5,
+      "flatShading": true,
+      "maxTriangles": 1500,
+      "maxBytes": 131072,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "diamond"
+      },
+      "styleNotes": "Radiant brilliant-cut diamond core flanked by glowing icy shards."
+    },
+    {
+      "id": "loot-meteorite",
+      "kind": "prop",
+      "source": "models/loot.py",
+      "pivot": "center",
+      "targetMaxExtent": 0.5,
+      "flatShading": true,
+      "maxTriangles": 1500,
+      "maxBytes": 131072,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "meteorite"
+      },
+      "styleNotes": "Scorched dark iron space rock with glowing molten orange fissures."
+    },
+    {
+      "id": "loot-golden-flamingo",
+      "kind": "prop",
+      "source": "models/loot.py",
+      "pivot": "center",
+      "targetMaxExtent": 0.58,
+      "flatShading": true,
+      "maxTriangles": 1800,
+      "maxBytes": 131072,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "golden-flamingo"
+      },
+      "styleNotes": "Solid gold sculpted lawn flamingo trophy with S-curved neck and folded wing relief."
+    },
+    {
+      "id": "loot-vault-811",
+      "kind": "prop",
+      "source": "models/loot.py",
+      "pivot": "center",
+      "targetMaxExtent": 1.28,
+      "flatShading": true,
+      "maxTriangles": 3000,
+      "maxBytes": 196608,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "vault-811"
+      },
+      "styleNotes": "Armored dark steel & brass Ancient 811 Utility Vault chest with handwheel dial and glowing seam."
+    },
+    {
+      "id": "pipe-fiber",
+      "kind": "environment",
+      "source": "models/pipes.py",
+      "pivot": "center",
+      "flatShading": true,
+      "maxTriangles": 2500,
+      "maxBytes": 163840,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "pipe-fiber"
+      },
+      "styleNotes": "8.5m orange fiber optic conduit with ribbed sleeves, black splice box, and white bands."
+    },
+    {
+      "id": "pipe-water",
+      "kind": "environment",
+      "source": "models/pipes.py",
+      "pivot": "center",
+      "flatShading": true,
+      "maxTriangles": 2500,
+      "maxBytes": 163840,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "pipe-water"
+      },
+      "styleNotes": "8.5m cast-iron blue sprinkler water main with bolted flange rings and central red valve wheel."
+    },
+    {
+      "id": "pipe-trunk",
+      "kind": "environment",
+      "source": "models/pipes.py",
+      "pivot": "center",
+      "flatShading": true,
+      "maxTriangles": 2500,
+      "maxBytes": 163840,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "pipe-trunk"
+      },
+      "styleNotes": "8.5m yellow unmarked 811 trunk conduit with black hazard collars and steel junction box."
+    },
+    {
+      "id": "backyard-house",
+      "kind": "environment",
+      "source": "models/backyard.py",
+      "pivot": "bottom-center",
+      "flatShading": true,
+      "maxTriangles": 3500,
+      "maxBytes": 262144,
+      "maxMaterials": 8,
+      "params": {
+        "variant": "backyard-house"
+      },
+      "styleNotes": "Suburban house facade with pitched gable roof, front dormer, brick chimney, shuttered paned windows, and back porch."
+    },
+    {
+      "id": "backyard-shed",
+      "kind": "environment",
+      "source": "models/backyard.py",
+      "pivot": "bottom-center",
+      "flatShading": true,
+      "maxTriangles": 2500,
+      "maxBytes": 196608,
+      "maxMaterials": 8,
+      "params": {
+        "variant": "backyard-shed"
+      },
+      "styleNotes": "Red gabled backyard shed with white X-brace double door, wooden deck, and contractor shop kiosk terminal."
+    },
+    {
+      "id": "solar-charger",
+      "kind": "environment",
+      "source": "models/backyard.py",
+      "pivot": "preserve",
+      "flatShading": true,
+      "maxTriangles": 2000,
+      "maxBytes": 163840,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "solar-charger"
+      },
+      "styleNotes": "Octagonal charging dock pad centered at origin with angled framed solar panel array and inverter mast behind."
+    },
+    {
+      "id": "lawn-flamingo",
+      "kind": "prop",
+      "source": "models/backyard.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.38,
+      "flatShading": true,
+      "maxTriangles": 1800,
+      "maxBytes": 131072,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "lawn-flamingo"
+      },
+      "styleNotes": "Sculpted hot-pink plastic suburban lawn flamingo with S-curved neck, two-tone hooked beak, and wire legs."
+    },
+    {
+      "id": "backyard-oak",
+      "kind": "environment",
+      "source": "models/backyard.py",
+      "pivot": "bottom-center",
+      "targetHeight": 6.2,
+      "flatShading": true,
+      "maxTriangles": 2500,
+      "maxBytes": 196608,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "backyard-oak"
+      },
+      "styleNotes": "Stylized low-poly suburban oak tree with branched trunk and two-tone multi-cluster foliage canopy."
+    },
+    {
+      "id": "backyard-pine",
+      "kind": "environment",
+      "source": "models/backyard.py",
+      "pivot": "bottom-center",
+      "targetHeight": 6.8,
+      "flatShading": true,
+      "maxTriangles": 1500,
+      "maxBytes": 131072,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "backyard-pine"
+      },
+      "styleNotes": "Stylized tiered low-poly conifer pine tree for suburban treeline variety."
+    },
+    {
+      "id": "fluffy-cloud",
+      "kind": "environment",
+      "source": "models/backyard.py",
+      "pivot": "center",
+      "targetMaxExtent": 6.8,
+      "flatShading": true,
+      "maxTriangles": 1800,
+      "maxBytes": 131072,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "fluffy-cloud"
+      },
+      "styleNotes": "Sculpted multi-puff low-poly cumulus cloud for drifting backyard sky."
+    },
+    {
+      "id": "picket-fence-section",
+      "kind": "environment",
+      "source": "models/backyard.py",
+      "pivot": "preserve",
+      "flatShading": true,
+      "maxTriangles": 1200,
+      "maxBytes": 131072,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "picket-fence-section"
+      },
+      "styleNotes": "Modular 2.0m white pointed picket fence bay with rails and capped post at x=-1.0."
+    },
+    {
+      "id": "marking-flag",
+      "kind": "prop",
+      "source": "models/backyard.py",
+      "pivot": "bottom-center",
+      "targetHeight": 0.72,
+      "flatShading": true,
+      "maxTriangles": 800,
+      "maxBytes": 65536,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "marking-flag"
+      },
+      "styleNotes": "Metallic wire stake with wavy safety-orange 811 marking pennant."
+    }
+  ]
+}

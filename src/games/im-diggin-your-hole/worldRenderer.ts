@@ -19,6 +19,7 @@ import { VertexData } from "@babylonjs/core/Meshes/mesh.vertexData";
 import "@babylonjs/core/Meshes/thinInstanceMesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
+import type { ModelContainerLoader, ModelInstance } from "../../shared/modelAssets.ts";
 import {
   CHARGER_PAD_POS,
   DIG_HALF_EXTENT,
@@ -39,6 +40,13 @@ import {
   type LootShape,
   type RgbTuple,
 } from "./config.ts";
+import {
+  DigModelCatalog,
+  LOOT_ID_TO_MODEL_ID,
+  PIPE_ID_TO_MODEL_ID,
+  TOOL_MODEL_IDS,
+  type DigModelId,
+} from "./modelCatalog.ts";
 import type { DigSimulation, PlacedLamp, SimEvent } from "./simulation.ts";
 import type { Vec3 } from "./voxelWorld.ts";
 
@@ -65,6 +73,18 @@ interface LampSortEntry {
   distSq: number;
 }
 
+interface TreePlacement {
+  readonly x: number;
+  readonly z: number;
+  readonly scale: number;
+  readonly yaw: number;
+  readonly kind: "backyard-oak" | "backyard-pine";
+}
+
+export interface WorldRendererOptions {
+  readonly modelLoader?: ModelContainerLoader;
+}
+
 const DAY_SKY = new Color4(0.46, 0.77, 0.96, 1);
 const CAVE_SKY = new Color4(0.03, 0.04, 0.07, 1);
 const DAY_FOG = new Color3(0.62, 0.84, 0.96);
@@ -80,6 +100,16 @@ const CLOUD_INITIAL_POSITIONS: readonly (readonly [number, number, number])[] = 
   [22, 17, 2],
   [-20, 19, -8],
 ];
+const BACKYARD_TREE_PLACEMENTS: readonly TreePlacement[] = [
+  { x: -23.2, z: 14.5, scale: 1.22, yaw: 0.4, kind: "backyard-oak" },
+  { x: 16.8, z: 13.8, scale: 1.28, yaw: 1.6, kind: "backyard-oak" },
+  { x: 17.5, z: -3.5, scale: 1.08, yaw: 2.3, kind: "backyard-pine" },
+  { x: -23.2, z: -9.8, scale: 1.14, yaw: 0.9, kind: "backyard-pine" },
+  { x: 15.5, z: -16.5, scale: 1.05, yaw: 3.8, kind: "backyard-oak" },
+  { x: -13.2, z: 22.8, scale: 1.18, yaw: 1.1, kind: "backyard-pine" },
+  { x: 12.6, z: 22.4, scale: 1.25, yaw: 2.7, kind: "backyard-pine" },
+];
+const FENCE_BAY_LENGTH = 2.0;
 
 function compareLampSortEntries(a: LampSortEntry, b: LampSortEntry): number {
   return a.distSq - b.distSq;
@@ -174,6 +204,33 @@ function mergeStaticGroup(meshes: Mesh[], name: string, mat: StandardMaterial): 
   return merged;
 }
 
+function alignUpToNormal(
+  nx: number,
+  ny: number,
+  nz: number,
+  scratchNormal: Vector3,
+  scratchAxis: Vector3,
+  outQuat: Quaternion,
+): void {
+  scratchNormal.set(nx, ny, nz);
+  if (scratchNormal.lengthSquared() < 1e-6) {
+    outQuat.copyFrom(IDENTITY_QUAT);
+    return;
+  }
+  scratchNormal.normalize();
+  const dot = Vector3.Dot(UP_VECTOR, scratchNormal);
+  if (dot > 0.999) {
+    outQuat.copyFrom(IDENTITY_QUAT);
+  } else if (dot < -0.999) {
+    outQuat.copyFrom(FLIP_X_QUAT);
+  } else {
+    Vector3.CrossToRef(UP_VECTOR, scratchNormal, scratchAxis);
+    scratchAxis.normalize();
+    const angle = Math.acos(clamp(dot, -1, 1));
+    Quaternion.RotationAxisToRef(scratchAxis, angle, outQuat);
+  }
+}
+
 export class WorldRenderer {
   readonly camera: FreeCamera;
   private readonly sunLight: DirectionalLight;
@@ -188,26 +245,41 @@ export class WorldRenderer {
   private readonly vaultLootMaterial: StandardMaterial;
   private readonly chunkMeshes: Mesh[] = [];
 
+  // Compiled 3D glTF model catalog + tracked ModelInstances
+  private readonly models: DigModelCatalog;
+  private readonly staticModelInstances: ModelInstance[] = [];
+  private readonly toolModelInstances: ModelInstance[] = [];
+  private readonly cloudModelInstances: ModelInstance[] = [];
+  private readonly fallbackBackyardMeshes: Mesh[] = [];
+  private readonly fallbackToolNodes: TransformNode[] = [];
+  private readonly fallbackCloudMeshes: Mesh[] = [];
+
   private readonly toolRoot: TransformNode;
   private readonly toolModels: TransformNode[] = [];
   private readonly drillSpinNodes: TransformNode[] = [];
+  private readonly glbSpinNodes: TransformNode[] = [];
   private activeToolTier = -1;
+  private usingGlbTools = false;
 
   private readonly targetRing: Mesh;
   private readonly targetRingMat: StandardMaterial;
   private readonly targetRingQuat = new Quaternion();
 
-  // Hidden prototypes + hardware-instanced dynamic meshes
+  // Hidden prototypes + hardware-instanced dynamic meshes (fallbacks when .glb models aren't loaded)
   private readonly lootPrototypes = new Map<LootShape, Mesh>();
   private readonly lootMeshes = new Map<string, InstancedMesh>();
+  private readonly lootModelInstances = new Map<string, ModelInstance>();
   private readonly pipeMeshes = new Map<string, Mesh>();
+  private readonly pipeModelInstances = new Map<string, ModelInstance>();
   private readonly dynamitePrototype: Mesh;
   private readonly dynamiteMeshes = new Map<string, InstancedMesh>();
+  private readonly dynamiteModelInstances = new Map<string, ModelInstance>();
 
-  // Single ThinInstance sphere mesh for all placed Glow Lamps (up to MAX_PLACED_LAMPS -> 1 draw call)
+  // Placed Glow Lamps: glTF caged work-lantern instances (or fallback ThinInstance spheres)
   private readonly lampMesh: Mesh;
   private readonly lampMatrices = new Float32Array(MAX_PLACED_LAMPS * 16);
   private readonly syncedLampRefs: (PlacedLamp | undefined)[] = [];
+  private readonly lampModelInstances = new Map<string, ModelInstance>();
 
   // Single ThinInstance mesh + shared material for all pooled 3D debris particles
   private readonly debrisMesh: Mesh;
@@ -221,6 +293,7 @@ export class WorldRenderer {
   private readonly activeLootIds = new Set<string>();
   private readonly activePipeIds = new Set<string>();
   private readonly activeDynIds = new Set<string>();
+  private readonly activeLampIds = new Set<string>();
   private readonly lampSortEntries: LampSortEntry[] = [];
   private readonly scratchNormal = new Vector3();
   private readonly scratchAxis = new Vector3();
@@ -231,13 +304,16 @@ export class WorldRenderer {
 
   private readonly chargerHalo: Mesh;
   private readonly shedBeacon: Mesh;
-  private readonly clouds: Mesh[] = [];
+  private readonly shedSign: Mesh;
+  private readonly cloudNodes: TransformNode[] = [];
   private elapsedTime = 0;
   private lastWorldRevision = -1;
+  private disposed = false;
 
   constructor(
     private readonly scene: Scene,
     private readonly sim: DigSimulation,
+    options: WorldRendererOptions = {},
   ) {
     // First-person camera (Babylon default inputs intentionally NOT attached; driven by SharedInput)
     this.camera = new FreeCamera("digCamera", new Vector3(0, 1.42, -7.2), scene);
@@ -318,10 +394,10 @@ export class WorldRenderer {
     );
     this.vaultLootMaterial.maxSimultaneousLights = 11;
 
-    // Hidden prototype meshes for hardware-instanced revealed loot (1 prototype per shape)
+    // Hidden prototype meshes for fallback hardware-instanced revealed loot
     this.buildLootPrototypes();
 
-    // Hidden cylinder prototype for thrown dynamite instances
+    // Hidden cylinder prototype for fallback thrown dynamite instances
     this.dynamitePrototype = CreateCylinder(
       "dynamiteProto",
       { height: 0.34, diameter: 0.12, tessellation: 8 },
@@ -331,7 +407,7 @@ export class WorldRenderer {
     this.dynamitePrototype.isVisible = false;
     this.dynamitePrototype.isPickable = false;
 
-    // Single ThinInstance sphere mesh for all placed Glow Lamps
+    // Fallback ThinInstance sphere mesh for placed Glow Lamps when .glb isn't loaded
     this.lampMesh = CreateSphere("placedLampsInstanced", { diameter: 0.24, segments: 8 }, scene);
     this.lampMesh.material = this.lampBulbMaterial;
     this.lampMesh.isPickable = false;
@@ -349,16 +425,17 @@ export class WorldRenderer {
       this.chunkMeshes.push(mesh);
     }
 
-    // Build backyard surface props
+    // Build backyard surface terrain, signs, beacons & initial synchronous fallback props
     const stations = this.buildBackyardEnvironment();
     this.chargerHalo = stations.chargerHalo;
     this.shedBeacon = stations.shedBeacon;
+    this.shedSign = stations.shedSign;
 
     // Build first-person held tool viewmodel
     this.toolRoot = new TransformNode("toolRoot", scene);
     this.toolRoot.parent = this.camera;
     this.toolRoot.position.set(0.38, -0.34, 0.72);
-    this.buildToolViewmodels();
+    this.buildFallbackToolViewmodels();
 
     // Build 3D dig target indicator ring
     this.targetRingMat = createSolidMat(
@@ -411,9 +488,27 @@ export class WorldRenderer {
       });
     }
 
+    // Load compiled Blender .glb models asynchronously and swap them into the scene once ready
+    this.models = new DigModelCatalog(scene, {
+      ...(options.modelLoader ? { loader: options.modelLoader } : {}),
+      onAllLoaded: () => {
+        if (!this.disposed) {
+          this.upgradeSceneWithLoadedModels();
+        }
+      },
+    });
+
     this.lastWorldRevision = this.sim.worldRevision;
     this.syncDynamicWorld(0);
     this.rebuildDirtyChunks();
+  }
+
+  areModelsReady(): boolean {
+    return this.models.isReady();
+  }
+
+  getLoadedModelCount(): number {
+    return this.models.loadedModelCount;
   }
 
   private buildLootPrototypes(): void {
@@ -450,7 +545,11 @@ export class WorldRenderer {
     }
   }
 
-  private buildBackyardEnvironment(): { readonly chargerHalo: Mesh; readonly shedBeacon: Mesh } {
+  private buildBackyardEnvironment(): {
+    readonly chargerHalo: Mesh;
+    readonly shedBeacon: Mesh;
+    readonly shedSign: Mesh;
+  } {
     const grassMat = createSolidMat("yardGrassMat", this.scene, new Color3(0.24, 0.56, 0.19));
     grassMat.maxSimultaneousLights = 6;
 
@@ -501,7 +600,95 @@ export class WorldRenderer {
     }
     mergeStaticGroup(grassParts, "yardGrassMerged", grassMat);
 
-    // 4 bright orange utility marking flags at corners of the chalk dig square
+    // Permanent crisp DynamicTexture signs + animated station beacons (kept alongside 3D models)
+    const shedSignMat = createSignMaterial("shedSignMat", this.scene, "#102018", "#2ec24f", [
+      { text: "SHED SHOP", color: "#5ae077", size: 68, y: 92 },
+      { text: "SELL & UPGRADE", color: "#f3f6fb", size: 42, y: 174 },
+    ]);
+    const shedSign = CreateBox("shedSign", { width: 2.2, height: 1.05, depth: 0.12 }, this.scene);
+    shedSign.position.set(SHED_TERMINAL_POS.x - 0.46, 2.55, SHED_TERMINAL_POS.z);
+    shedSign.rotation.y = -Math.PI / 2;
+    shedSign.material = shedSignMat;
+    freezeStaticMesh(shedSign);
+
+    const screenMat = createSolidMat(
+      "kioskScreenMat",
+      this.scene,
+      new Color3(0.14, 0.85, 0.38),
+      new Color3(0.14, 0.75, 0.34),
+    );
+    const shedBeacon = CreateTorus(
+      "shedBeacon",
+      { diameter: 1.75, thickness: 0.08, tessellation: 24 },
+      this.scene,
+    );
+    shedBeacon.position.set(SHED_TERMINAL_POS.x + 0.5, 0.08, SHED_TERMINAL_POS.z);
+    shedBeacon.material = screenMat;
+    shedBeacon.isPickable = false;
+
+    const chargerGlowMat = createSolidMat(
+      "chargerGlowMat",
+      this.scene,
+      new Color3(0.24, 0.96, 0.52),
+      new Color3(0.18, 0.86, 0.42),
+    );
+    const chargerHalo = CreateTorus(
+      "chargerHalo",
+      { diameter: 2.15, thickness: 0.1, tessellation: 24 },
+      this.scene,
+    );
+    chargerHalo.position.set(CHARGER_PAD_POS.x, 0.15, CHARGER_PAD_POS.z);
+    chargerHalo.material = chargerGlowMat;
+    chargerHalo.isPickable = false;
+
+    // Yellow "811 — CALL BEFORE YOU DIG" Yard Sign (DynamicTexture text board)
+    const woodMat = createSolidMat("signWoodMat", this.scene, new Color3(0.48, 0.34, 0.2));
+    const signRoot = new TransformNode("sign811Root", this.scene);
+    signRoot.position.set(SIGN_811_POS.x, 0, SIGN_811_POS.z);
+    signRoot.rotation.y = -0.35;
+    signRoot.computeWorldMatrix(true);
+    signRoot.freezeWorldMatrix();
+
+    for (const px of [-0.72, 0.72]) {
+      const post = CreateBox(
+        `signPost_${String(px)}`,
+        { width: 0.12, height: 1.8, depth: 0.12 },
+        this.scene,
+      );
+      post.position.set(px, 0.9, 0);
+      post.material = woodMat;
+      post.parent = signRoot;
+      freezeStaticMesh(post);
+    }
+
+    const sign811Mat = createSignMaterial("sign811Mat", this.scene, "#facc15", "#111827", [
+      { text: "811", color: "#111827", size: 92, y: 78 },
+      { text: "CALL BEFORE", color: "#111827", size: 46, y: 152 },
+      { text: "YOU DIG!", color: "#b91c1c", size: 48, y: 204 },
+    ]);
+    const signBoard = CreateBox(
+      "sign811Board",
+      { width: 2.1, height: 1.15, depth: 0.1 },
+      this.scene,
+    );
+    signBoard.position.set(0, 1.62, 0);
+    signBoard.material = sign811Mat;
+    signBoard.parent = signRoot;
+    freezeStaticMesh(signBoard);
+
+    // Lightweight synchronous fallback backyard props (replaced automatically when .glb models load)
+    this.buildFallbackBackyardProps(screenMat);
+
+    return { chargerHalo, shedBeacon, shedSign };
+  }
+
+  private trackFallbackBackyardMesh(mesh: Mesh | null): void {
+    if (mesh) {
+      this.fallbackBackyardMeshes.push(mesh);
+    }
+  }
+
+  private buildFallbackBackyardProps(screenMat: StandardMaterial): void {
     const flagPoleMat = createSolidMat("flagPoleMat", this.scene, new Color3(0.75, 0.78, 0.82));
     const flagMat = createSolidMat(
       "flagMat",
@@ -539,9 +726,10 @@ export class WorldRenderer {
       pennant.material = flagMat;
       flagPennantParts.push(pennant);
     }
-    mergeStaticGroup(flagPennantParts, "digFlagPennantsMerged", flagMat);
+    this.trackFallbackBackyardMesh(
+      mergeStaticGroup(flagPennantParts, "digFlagPennantsMerged", flagMat),
+    );
 
-    // White picket fence hugging the tight walkable perimeter around the diggable yard
     const fenceMat = createSolidMat("fenceMat", this.scene, new Color3(0.93, 0.94, 0.92));
     fenceMat.maxSimultaneousLights = 2;
     const fenceMinX = YARD_MIN_X - 0.4;
@@ -592,9 +780,9 @@ export class WorldRenderer {
     buildFenceRun("fenceSouth", fenceCenterX, fenceMinZ, fenceSpanX, false);
     buildFenceRun("fenceEast", fenceMaxX, fenceCenterZ, fenceSpanZ, true);
     buildFenceRun("fenceWest", fenceMinX, fenceCenterZ, fenceSpanZ, true);
-    mergeStaticGroup(fenceParts, "yardFenceMerged", fenceMat);
+    this.trackFallbackBackyardMesh(mergeStaticGroup(fenceParts, "yardFenceMerged", fenceMat));
 
-    // Suburban House Façade (North side, facing player)
+    // Fallback house
     const houseWallMat = createSolidMat("houseWallMat", this.scene, new Color3(0.92, 0.89, 0.82));
     houseWallMat.maxSimultaneousLights = 2;
     const roofMat = createSolidMat("roofMat", this.scene, new Color3(0.24, 0.27, 0.34));
@@ -612,6 +800,7 @@ export class WorldRenderer {
     houseBody.position.set(0, 2.7, houseZ);
     houseBody.material = houseWallMat;
     freezeStaticMesh(houseBody);
+    this.trackFallbackBackyardMesh(houseBody);
 
     const roofParts: Mesh[] = [];
     const houseRoofBase = CreateBox(
@@ -623,15 +812,6 @@ export class WorldRenderer {
     houseRoofBase.material = roofMat;
     roofParts.push(houseRoofBase);
 
-    const houseRoofTop = CreateBox(
-      "houseRoofTop",
-      { width: 15.8, height: 1.2, depth: 5.2 },
-      this.scene,
-    );
-    houseRoofTop.position.set(0, 6.95, houseZ);
-    houseRoofTop.material = roofMat;
-    roofParts.push(houseRoofTop);
-
     const houseDoor = CreateBox(
       "houseDoor",
       { width: 1.45, height: 2.55, depth: 0.18 },
@@ -640,6 +820,7 @@ export class WorldRenderer {
     houseDoor.position.set(0, 1.28, houseZ - 3.3);
     houseDoor.material = doorMat;
     freezeStaticMesh(houseDoor);
+    this.trackFallbackBackyardMesh(houseDoor);
 
     const windowParts: Mesh[] = [];
     for (const wx of [-4.8, 4.8]) {
@@ -652,9 +833,9 @@ export class WorldRenderer {
       win.material = windowMat;
       windowParts.push(win);
     }
-    mergeStaticGroup(windowParts, "houseWindowsMerged", windowMat);
+    this.trackFallbackBackyardMesh(mergeStaticGroup(windowParts, "houseWindowsMerged", windowMat));
 
-    // Red Backyard Shed + Glowing SELL & UPGRADE Shop Terminal (West alcove)
+    // Fallback shed + kiosk
     const shedMat = createSolidMat("shedMat", this.scene, new Color3(0.74, 0.18, 0.16));
     const trimMat = createSolidMat("shedTrimMat", this.scene, new Color3(0.95, 0.95, 0.94));
     const shedCenterX = SHED_TERMINAL_POS.x - 2.2;
@@ -662,22 +843,13 @@ export class WorldRenderer {
     shedBody.position.set(shedCenterX, 1.55, SHED_TERMINAL_POS.z);
     shedBody.material = shedMat;
     freezeStaticMesh(shedBody);
+    this.trackFallbackBackyardMesh(shedBody);
 
     const shedRoof = CreateBox("shedRoof", { width: 3.9, height: 0.45, depth: 4.6 }, this.scene);
     shedRoof.position.set(shedCenterX, 3.3, SHED_TERMINAL_POS.z);
     shedRoof.material = roofMat;
     roofParts.push(shedRoof);
-    mergeStaticGroup(roofParts, "yardRoofsMerged", roofMat);
-
-    const shedSignMat = createSignMaterial("shedSignMat", this.scene, "#102018", "#2ec24f", [
-      { text: "SHED SHOP", color: "#5ae077", size: 68, y: 92 },
-      { text: "SELL & UPGRADE", color: "#f3f6fb", size: 42, y: 174 },
-    ]);
-    const shedSign = CreateBox("shedSign", { width: 2.2, height: 1.05, depth: 0.12 }, this.scene);
-    shedSign.position.set(SHED_TERMINAL_POS.x - 0.46, 2.55, SHED_TERMINAL_POS.z);
-    shedSign.rotation.y = -Math.PI / 2;
-    shedSign.material = shedSignMat;
-    freezeStaticMesh(shedSign);
+    this.trackFallbackBackyardMesh(mergeStaticGroup(roofParts, "yardRoofsMerged", roofMat));
 
     const kioskBaseMat = createSolidMat("kioskBaseMat", this.scene, new Color3(0.16, 0.21, 0.28));
     const kioskBase = CreateBox(
@@ -688,13 +860,8 @@ export class WorldRenderer {
     kioskBase.position.set(SHED_TERMINAL_POS.x - 0.18, 0.72, SHED_TERMINAL_POS.z);
     kioskBase.material = kioskBaseMat;
     freezeStaticMesh(kioskBase);
+    this.trackFallbackBackyardMesh(kioskBase);
 
-    const screenMat = createSolidMat(
-      "kioskScreenMat",
-      this.scene,
-      new Color3(0.14, 0.85, 0.38),
-      new Color3(0.14, 0.75, 0.34),
-    );
     const kioskScreen = CreateBox(
       "kioskScreen",
       { width: 0.12, height: 0.56, depth: 0.72 },
@@ -703,17 +870,9 @@ export class WorldRenderer {
     kioskScreen.position.set(SHED_TERMINAL_POS.x + 0.18, 1.15, SHED_TERMINAL_POS.z);
     kioskScreen.material = screenMat;
     freezeStaticMesh(kioskScreen);
+    this.trackFallbackBackyardMesh(kioskScreen);
 
-    const shedBeacon = CreateTorus(
-      "shedBeacon",
-      { diameter: 1.75, thickness: 0.08, tessellation: 24 },
-      this.scene,
-    );
-    shedBeacon.position.set(SHED_TERMINAL_POS.x + 0.5, 0.08, SHED_TERMINAL_POS.z);
-    shedBeacon.material = screenMat;
-    shedBeacon.isPickable = false;
-
-    // Solar Charger Pad next to the shed
+    // Fallback solar charger pad
     const padMat = createSolidMat(
       "chargerPadMat",
       this.scene,
@@ -728,21 +887,7 @@ export class WorldRenderer {
     chargerBase.position.set(CHARGER_PAD_POS.x, 0.06, CHARGER_PAD_POS.z);
     chargerBase.material = padMat;
     freezeStaticMesh(chargerBase);
-
-    const chargerGlowMat = createSolidMat(
-      "chargerGlowMat",
-      this.scene,
-      new Color3(0.24, 0.96, 0.52),
-      new Color3(0.18, 0.86, 0.42),
-    );
-    const chargerHalo = CreateTorus(
-      "chargerHalo",
-      { diameter: 2.15, thickness: 0.1, tessellation: 24 },
-      this.scene,
-    );
-    chargerHalo.position.set(CHARGER_PAD_POS.x, 0.15, CHARGER_PAD_POS.z);
-    chargerHalo.material = chargerGlowMat;
-    chargerHalo.isPickable = false;
+    this.trackFallbackBackyardMesh(chargerBase);
 
     const solarPanelMat = createSolidMat("solarPanelMat", this.scene, new Color3(0.1, 0.24, 0.58));
     const solarPanel = CreateBox(
@@ -754,6 +899,7 @@ export class WorldRenderer {
     solarPanel.rotation.z = -0.52;
     solarPanel.material = solarPanelMat;
     freezeStaticMesh(solarPanel);
+    this.trackFallbackBackyardMesh(solarPanel);
 
     const solarPole = CreateCylinder(
       "solarPole",
@@ -763,43 +909,9 @@ export class WorldRenderer {
     solarPole.position.set(CHARGER_PAD_POS.x - 1.55, 0.55, CHARGER_PAD_POS.z);
     solarPole.material = trimMat;
     freezeStaticMesh(solarPole);
+    this.trackFallbackBackyardMesh(solarPole);
 
-    // Yellow "811 — CALL BEFORE YOU DIG" Yard Sign (next to the Shed Shop, safely outside dig zone)
-    const woodMat = createSolidMat("signWoodMat", this.scene, new Color3(0.48, 0.34, 0.2));
-    const signRoot = new TransformNode("sign811Root", this.scene);
-    signRoot.position.set(SIGN_811_POS.x, 0, SIGN_811_POS.z);
-    signRoot.rotation.y = -0.35;
-    signRoot.computeWorldMatrix(true);
-    signRoot.freezeWorldMatrix();
-
-    for (const px of [-0.72, 0.72]) {
-      const post = CreateBox(
-        `signPost_${String(px)}`,
-        { width: 0.12, height: 1.8, depth: 0.12 },
-        this.scene,
-      );
-      post.position.set(px, 0.9, 0);
-      post.material = woodMat;
-      post.parent = signRoot;
-      freezeStaticMesh(post);
-    }
-
-    const sign811Mat = createSignMaterial("sign811Mat", this.scene, "#facc15", "#111827", [
-      { text: "811", color: "#111827", size: 92, y: 78 },
-      { text: "CALL BEFORE", color: "#111827", size: 46, y: 152 },
-      { text: "YOU DIG!", color: "#b91c1c", size: 48, y: 204 },
-    ]);
-    const signBoard = CreateBox(
-      "sign811Board",
-      { width: 2.1, height: 1.15, depth: 0.1 },
-      this.scene,
-    );
-    signBoard.position.set(0, 1.62, 0);
-    signBoard.material = sign811Mat;
-    signBoard.parent = signRoot;
-    freezeStaticMesh(signBoard);
-
-    // Pink Suburban Lawn Flamingo (tucked safely on the East perimeter path by the fence)
+    // Fallback flamingo + trees
     const pinkMat = createSolidMat("flamingoMat", this.scene, new Color3(0.98, 0.36, 0.62));
     const flamX = YARD_MAX_X - 0.65;
     const flamZ = 2.6;
@@ -811,64 +923,45 @@ export class WorldRenderer {
     flamLeg.position.set(flamX, 0.36, flamZ);
     flamLeg.material = flagPoleMat;
     flagPoleParts.push(flamLeg);
-    mergeStaticGroup(flagPoleParts, "flagPolesMerged", flagPoleMat);
+    this.trackFallbackBackyardMesh(mergeStaticGroup(flagPoleParts, "flagPolesMerged", flagPoleMat));
 
     const flamBody = CreateSphere("flamBody", { diameter: 0.44, segments: 8 }, this.scene);
-    flamBody.scaling.set(1.2, 0.85, 0.85);
     flamBody.position.set(flamX, 0.82, flamZ);
     flamBody.material = pinkMat;
-    const flamNeck = CreateCylinder(
-      "flamNeck",
-      { height: 0.42, diameter: 0.09, tessellation: 8 },
-      this.scene,
-    );
-    flamNeck.position.set(flamX - 0.16, 1.08, flamZ);
-    flamNeck.rotation.z = 0.25;
-    flamNeck.material = pinkMat;
-    const flamHead = CreateSphere("flamHead", { diameter: 0.2, segments: 8 }, this.scene);
-    flamHead.position.set(flamX - 0.24, 1.28, flamZ);
-    flamHead.material = pinkMat;
-    mergeStaticGroup([flamBody, flamNeck, flamHead], "flamingoMerged", pinkMat);
+    freezeStaticMesh(flamBody);
+    this.trackFallbackBackyardMesh(flamBody);
 
-    // Stylized background trees outside the fence
     const trunkMat = createSolidMat("treeTrunkMat", this.scene, new Color3(0.42, 0.28, 0.16));
     trunkMat.maxSimultaneousLights = 2;
     const leafMat = createSolidMat("treeLeafMat", this.scene, new Color3(0.18, 0.46, 0.18));
     leafMat.maxSimultaneousLights = 2;
-    const treeCoords: readonly (readonly [number, number, number])[] = [
-      [-23.2, 14.5, 1.35],
-      [16.8, 13.8, 1.4],
-      [17.5, -3.5, 1.15],
-      [-23.2, -9.8, 1.25],
-      [15.5, -16.5, 1.1],
-    ];
     const treeTrunks: Mesh[] = [];
     const treeCrowns: Mesh[] = [];
-    for (let i = 0; i < treeCoords.length; i += 1) {
-      const tc = treeCoords[i];
+    for (let i = 0; i < BACKYARD_TREE_PLACEMENTS.length; i += 1) {
+      const tc = BACKYARD_TREE_PLACEMENTS[i];
       if (!tc) continue;
       const trunk = CreateCylinder(
         `treeTrunk_${String(i)}`,
-        { height: 2.8 * tc[2], diameter: 0.55 * tc[2], tessellation: 7 },
+        { height: 2.8 * tc.scale, diameter: 0.55 * tc.scale, tessellation: 7 },
         this.scene,
       );
-      trunk.position.set(tc[0], 1.4 * tc[2], tc[1]);
+      trunk.position.set(tc.x, 1.4 * tc.scale, tc.z);
       trunk.material = trunkMat;
       treeTrunks.push(trunk);
 
       const crown = CreatePolyhedron(
         `treeCrown_${String(i)}`,
-        { type: 1, size: 1.85 * tc[2] },
+        { type: 1, size: 1.85 * tc.scale },
         this.scene,
       );
-      crown.position.set(tc[0], 3.7 * tc[2], tc[1]);
+      crown.position.set(tc.x, 3.7 * tc.scale, tc.z);
       crown.material = leafMat;
       treeCrowns.push(crown);
     }
-    mergeStaticGroup(treeTrunks, "treeTrunksMerged", trunkMat);
-    mergeStaticGroup(treeCrowns, "treeCrownsMerged", leafMat);
+    this.trackFallbackBackyardMesh(mergeStaticGroup(treeTrunks, "treeTrunksMerged", trunkMat));
+    this.trackFallbackBackyardMesh(mergeStaticGroup(treeCrowns, "treeCrownsMerged", leafMat));
 
-    // Drifting low-poly clouds
+    // Fallback drifting clouds
     const cloudMat = createSolidMat(
       "cloudMat",
       this.scene,
@@ -886,13 +979,12 @@ export class WorldRenderer {
       );
       cloud.position.set(cp[0], cp[1], cp[2]);
       cloud.material = cloudMat;
-      this.clouds.push(cloud);
+      this.fallbackCloudMeshes.push(cloud);
+      this.cloudNodes.push(cloud);
     }
-
-    return { chargerHalo, shedBeacon };
   }
 
-  private buildToolViewmodels(): void {
+  private buildFallbackToolViewmodels(): void {
     const woodMat = createSolidMat("toolWoodMat", this.scene, new Color3(0.54, 0.34, 0.18));
     const rustyMat = createSolidMat("toolRustyMat", this.scene, new Color3(0.55, 0.38, 0.3));
     const steelMat = createSolidMat(
@@ -936,6 +1028,7 @@ export class WorldRenderer {
     b0.material = rustyMat;
     b0.parent = t0;
     this.toolModels.push(t0);
+    this.fallbackToolNodes.push(t0);
 
     // Tier 1: Steel Spade
     const t1 = new TransformNode("toolTier1", this.scene);
@@ -951,6 +1044,7 @@ export class WorldRenderer {
     b1.material = steelMat;
     b1.parent = t1;
     this.toolModels.push(t1);
+    this.fallbackToolNodes.push(t1);
 
     // Tier 2: Pneumatic Drill
     const t2 = new TransformNode("toolTier2", this.scene);
@@ -970,6 +1064,7 @@ export class WorldRenderer {
     bit2.parent = t2;
     this.drillSpinNodes.push(bit2);
     this.toolModels.push(t2);
+    this.fallbackToolNodes.push(t2);
 
     // Tier 3: Plasma Bore
     const t3 = new TransformNode("toolTier3", this.scene);
@@ -990,6 +1085,223 @@ export class WorldRenderer {
     ring3.parent = t3;
     this.drillSpinNodes.push(core3);
     this.toolModels.push(t3);
+    this.fallbackToolNodes.push(t3);
+  }
+
+  private upgradeSceneWithLoadedModels(): void {
+    if (this.models.loadedModelCount === 0) {
+      return;
+    }
+
+    // 1. Upgrade Backyard static environment if environment models loaded
+    const hasBackyardModels =
+      this.models.isLoaded("backyard-house") &&
+      this.models.isLoaded("backyard-shed") &&
+      this.models.isLoaded("solar-charger") &&
+      this.models.isLoaded("lawn-flamingo") &&
+      this.models.isLoaded("backyard-oak") &&
+      this.models.isLoaded("backyard-pine") &&
+      this.models.isLoaded("picket-fence-section") &&
+      this.models.isLoaded("marking-flag");
+
+    if (hasBackyardModels) {
+      for (const mesh of this.fallbackBackyardMeshes) {
+        mesh.dispose();
+      }
+      this.fallbackBackyardMeshes.length = 0;
+      this.mountGlbBackyardEnvironment();
+    }
+
+    // 2. Upgrade Drifting Clouds
+    if (this.models.isLoaded("fluffy-cloud")) {
+      const currentPositions = this.cloudNodes.map((n) => n.position.clone());
+      for (const mesh of this.fallbackCloudMeshes) {
+        mesh.dispose();
+      }
+      this.fallbackCloudMeshes.length = 0;
+      this.cloudNodes.length = 0;
+
+      for (let i = 0; i < CLOUD_INITIAL_POSITIONS.length; i += 1) {
+        const inst = this.models.instantiate("fluffy-cloud", {
+          namePrefix: `cloudGlb_${String(i)}`,
+        });
+        if (!inst) continue;
+        const pos = currentPositions[i];
+        const fallbackPos = CLOUD_INITIAL_POSITIONS[i];
+        if (pos) {
+          inst.root.position.copyFrom(pos);
+        } else if (fallbackPos) {
+          inst.root.position.set(fallbackPos[0], fallbackPos[1], fallbackPos[2]);
+        }
+        const scale = 0.92 + (i % 3) * 0.14;
+        inst.root.scaling.set(scale, scale * 0.95, scale);
+        inst.root.rotation.y = i * 1.15;
+        this.cloudModelInstances.push(inst);
+        this.cloudNodes.push(inst.root);
+      }
+    }
+
+    // 3. Upgrade First-Person Digging Tool Viewmodels
+    const allToolsLoaded = TOOL_MODEL_IDS.every((id) => this.models.isLoaded(id));
+    if (allToolsLoaded) {
+      for (const node of this.fallbackToolNodes) {
+        node.dispose(false, false);
+      }
+      this.fallbackToolNodes.length = 0;
+      this.toolModels.length = 0;
+      this.drillSpinNodes.length = 0;
+      this.glbSpinNodes.length = 0;
+
+      for (let i = 0; i < TOOL_MODEL_IDS.length; i += 1) {
+        const id = TOOL_MODEL_IDS[i];
+        if (!id) continue;
+        const inst = this.models.instantiate(id, {
+          namePrefix: `toolGlb_${String(i)}`,
+        });
+        if (!inst) continue;
+        inst.root.parent = this.toolRoot;
+        this.toolModelInstances.push(inst);
+        this.toolModels.push(inst.root);
+
+        for (const desc of inst.root.getDescendants(false)) {
+          if (
+            desc instanceof TransformNode &&
+            (desc.name.endsWith("_SpinBit") || desc.name.endsWith("_SpinCore"))
+          ) {
+            desc.rotationQuaternion = null;
+            this.glbSpinNodes.push(desc);
+          }
+        }
+      }
+      this.usingGlbTools = true;
+      this.activeToolTier = -1;
+      this.setActiveToolTier(this.sim.shovelTierIdx);
+    }
+
+    // 4. Flush any dynamic fallback entities (loot, pipes, lamps, dynamite) and re-sync with .glb models
+    this.flushDynamicWorld();
+    this.syncDynamicWorld(0);
+  }
+
+  private placeStaticModel(
+    id: DigModelId,
+    namePrefix: string,
+    x: number,
+    y: number,
+    z: number,
+    rotY = 0,
+    scaleX = 1,
+    scaleY = scaleX,
+    scaleZ = scaleX,
+  ): void {
+    const inst = this.models.instantiate(id, { namePrefix });
+    if (!inst) return;
+    inst.root.position.set(x, y, z);
+    inst.root.rotation.y = rotY;
+    inst.root.scaling.set(scaleX, scaleY, scaleZ);
+    inst.root.computeWorldMatrix(true);
+    inst.root.freezeWorldMatrix();
+    for (const mesh of inst.root.getChildMeshes(false)) {
+      mesh.computeWorldMatrix(true);
+      mesh.freezeWorldMatrix();
+    }
+    this.staticModelInstances.push(inst);
+  }
+
+  private mountGlbBackyardEnvironment(): void {
+    const fenceMinX = YARD_MIN_X - 0.4;
+    const fenceMaxX = YARD_MAX_X + 0.4;
+    const fenceMinZ = YARD_MIN_Z - 0.4;
+    const fenceMaxZ = YARD_MAX_Z + 0.4;
+    const fenceSpanX = fenceMaxX - fenceMinX;
+    const fenceSpanZ = fenceMaxZ - fenceMinZ;
+
+    // 1. Suburban House facing South (-Z) toward the yard
+    this.placeStaticModel("backyard-house", "houseGlb", 0, 0, fenceMaxZ + 4.4, Math.PI);
+
+    // 2. Red Backyard Shed + Contractor Shop Kiosk facing East (+X) toward the yard
+    const shedCenterX = SHED_TERMINAL_POS.x - 2.2;
+    this.placeStaticModel(
+      "backyard-shed",
+      "shedGlb",
+      shedCenterX,
+      0,
+      SHED_TERMINAL_POS.z,
+      Math.PI / 2,
+    );
+    // Align crisp DynamicTexture SHED SHOP sign onto the upper red gable facade
+    this.shedSign.unfreezeWorldMatrix();
+    this.shedSign.position.set(SHED_TERMINAL_POS.x - 0.42, 2.74, SHED_TERMINAL_POS.z);
+    freezeStaticMesh(this.shedSign);
+
+    // 3. Solar Battery Charger Pad + Framed Solar Panel Array (facing East +X)
+    this.placeStaticModel(
+      "solar-charger",
+      "solarChargerGlb",
+      CHARGER_PAD_POS.x,
+      0,
+      CHARGER_PAD_POS.z,
+      Math.PI / 2,
+    );
+
+    // 4. Sculpted Pink Suburban Lawn Flamingo on the East perimeter
+    this.placeStaticModel("lawn-flamingo", "flamingoGlb", YARD_MAX_X - 0.65, 0, 2.6, 0.35);
+
+    // 5. Stylized Backyard Oaks & Pines outside the fence
+    for (let i = 0; i < BACKYARD_TREE_PLACEMENTS.length; i += 1) {
+      const tc = BACKYARD_TREE_PLACEMENTS[i];
+      if (!tc) continue;
+      this.placeStaticModel(tc.kind, `treeGlb_${String(i)}`, tc.x, 0, tc.z, tc.yaw, tc.scale);
+    }
+
+    // 6. Four 811 Orange Marking Flags at dig square corners
+    const flagOffset = DIG_HALF_EXTENT + 0.45;
+    const flagCorners: readonly (readonly [number, number, number])[] = [
+      [-flagOffset, -flagOffset, 0.3],
+      [flagOffset, -flagOffset, 2.8],
+      [-flagOffset, flagOffset, -0.4],
+      [flagOffset, flagOffset, 2.5],
+    ];
+    for (let i = 0; i < flagCorners.length; i += 1) {
+      const fc = flagCorners[i];
+      if (!fc) continue;
+      this.placeStaticModel("marking-flag", `flagGlb_${String(i)}`, fc[0], 0, fc[1], fc[2]);
+    }
+
+    // 7. Tileable Pointed White Picket Fence around all 4 yard sides
+    const mountFenceRun = (
+      prefix: string,
+      startX: number,
+      startZ: number,
+      dirX: number,
+      dirZ: number,
+      span: number,
+      rotY: number,
+    ): void => {
+      const bays = Math.max(1, Math.round(span / FENCE_BAY_LENGTH));
+      const bayWidth = span / bays;
+      const scaleX = bayWidth / FENCE_BAY_LENGTH;
+      for (let i = 0; i < bays; i += 1) {
+        const dist = (i + 0.5) * bayWidth;
+        this.placeStaticModel(
+          "picket-fence-section",
+          `${prefix}_${String(i)}`,
+          startX + dirX * dist,
+          0,
+          startZ + dirZ * dist,
+          rotY,
+          scaleX,
+          1,
+          1,
+        );
+      }
+    };
+
+    // North run (+X), South run (+X), East run (+Z), West run (+Z)
+    mountFenceRun("fenceNorth", fenceMinX, fenceMaxZ, 1, 0, fenceSpanX, 0);
+    mountFenceRun("fenceSouth", fenceMaxX, fenceMinZ, -1, 0, fenceSpanX, Math.PI);
+    mountFenceRun("fenceEast", fenceMaxX, fenceMaxZ, 0, -1, fenceSpanZ, Math.PI / 2);
+    mountFenceRun("fenceWest", fenceMinX, fenceMinZ, 0, 1, fenceSpanZ, -Math.PI / 2);
   }
 
   private setActiveToolTier(tierIdx: number): void {
@@ -1035,15 +1347,34 @@ export class WorldRenderer {
       mesh.dispose();
     }
     this.lootMeshes.clear();
+    for (const [, inst] of this.lootModelInstances) {
+      inst.dispose();
+    }
+    this.lootModelInstances.clear();
+
     for (const [, mesh] of this.pipeMeshes) {
       mesh.material?.dispose();
       mesh.dispose();
     }
     this.pipeMeshes.clear();
+    for (const [, inst] of this.pipeModelInstances) {
+      inst.dispose();
+    }
+    this.pipeModelInstances.clear();
+
     for (const [, mesh] of this.dynamiteMeshes) {
       mesh.dispose();
     }
     this.dynamiteMeshes.clear();
+    for (const [, inst] of this.dynamiteModelInstances) {
+      inst.dispose();
+    }
+    this.dynamiteModelInstances.clear();
+
+    for (const [, inst] of this.lampModelInstances) {
+      inst.dispose();
+    }
+    this.lampModelInstances.clear();
 
     this.syncedLampRefs.length = 0;
     this.lampMesh.thinInstanceCount = 0;
@@ -1116,8 +1447,8 @@ export class WorldRenderer {
       this.lastWorldRevision = this.sim.worldRevision;
       this.flushDynamicWorld();
       this.elapsedTime = 0;
-      for (let i = 0; i < this.clouds.length; i += 1) {
-        const cloud = this.clouds[i];
+      for (let i = 0; i < this.cloudNodes.length; i += 1) {
+        const cloud = this.cloudNodes[i];
         const initPos = CLOUD_INITIAL_POSITIONS[i];
         if (cloud && initPos) {
           cloud.position.set(initPos[0], initPos[1], initPos[2]);
@@ -1125,6 +1456,9 @@ export class WorldRenderer {
       }
       for (const spinner of this.drillSpinNodes) {
         spinner.rotation.y = 0;
+      }
+      for (const spinner of this.glbSpinNodes) {
+        spinner.rotation.z = 0;
       }
     } else {
       this.elapsedTime += animDt;
@@ -1174,11 +1508,20 @@ export class WorldRenderer {
     const bobX = Math.sin(this.sim.walkPhase) * 0.018;
     const bobY = Math.abs(Math.cos(this.sim.walkPhase)) * 0.016;
     const swing = Math.sin(this.sim.swingAnim * Math.PI);
-    this.toolRoot.position.set(0.38 + bobX, -0.34 - bobY - swing * 0.06, 0.7 + swing * 0.14);
-    this.toolRoot.rotation.set(swing * 0.52, -swing * 0.18, 0);
+    if (this.usingGlbTools) {
+      this.toolRoot.position.set(0.36 + bobX, -0.3 - bobY - swing * 0.06, 0.56 + swing * 0.14);
+      this.toolRoot.rotation.set(0.06 + swing * 0.48, -0.14 - swing * 0.18, 0);
+    } else {
+      this.toolRoot.position.set(0.38 + bobX, -0.34 - bobY - swing * 0.06, 0.7 + swing * 0.14);
+      this.toolRoot.rotation.set(swing * 0.52, -swing * 0.18, 0);
+    }
     if (!worldChanged) {
+      const spinSpeed = this.sim.swingAnim > 0.05 ? 18 : 2.5;
       for (const spinner of this.drillSpinNodes) {
-        spinner.rotation.y += animDt * (this.sim.swingAnim > 0.05 ? 18 : 2.5);
+        spinner.rotation.y += animDt * spinSpeed;
+      }
+      for (const spinner of this.glbSpinNodes) {
+        spinner.rotation.z += animDt * spinSpeed;
       }
     }
 
@@ -1197,18 +1540,14 @@ export class WorldRenderer {
         target.point.y + target.normal.y * 0.05,
         target.point.z + target.normal.z * 0.05,
       );
-      this.scratchNormal.set(target.normal.x, target.normal.y, target.normal.z).normalize();
-      const dot = Vector3.Dot(UP_VECTOR, this.scratchNormal);
-      if (dot > 0.999) {
-        this.targetRingQuat.copyFrom(IDENTITY_QUAT);
-      } else if (dot < -0.999) {
-        this.targetRingQuat.copyFrom(FLIP_X_QUAT);
-      } else {
-        Vector3.CrossToRef(UP_VECTOR, this.scratchNormal, this.scratchAxis);
-        this.scratchAxis.normalize();
-        const angle = Math.acos(clamp(dot, -1, 1));
-        Quaternion.RotationAxisToRef(this.scratchAxis, angle, this.targetRingQuat);
-      }
+      alignUpToNormal(
+        target.normal.x,
+        target.normal.y,
+        target.normal.z,
+        this.scratchNormal,
+        this.scratchAxis,
+        this.targetRingQuat,
+      );
       const scale = shovel.digRadius * 0.78;
       this.targetRing.scaling.set(scale, scale, scale);
       if (canDig) {
@@ -1228,8 +1567,8 @@ export class WorldRenderer {
     const pulse = 1 + Math.sin(this.elapsedTime * 3.2) * 0.05;
     this.chargerHalo.scaling.set(pulse, 1, pulse);
     if (!worldChanged) {
-      for (let i = 0; i < this.clouds.length; i += 1) {
-        const cloud = this.clouds[i];
+      for (let i = 0; i < this.cloudNodes.length; i += 1) {
+        const cloud = this.cloudNodes[i];
         if (!cloud) continue;
         cloud.position.x += animDt * (0.28 + i * 0.06);
         if (cloud.position.x > 30) {
@@ -1243,21 +1582,42 @@ export class WorldRenderer {
   }
 
   private syncDynamicWorld(dt: number): void {
-    // Loot instances (hardware-instanced from shape prototypes; disposed on collection or reset)
+    // Loot instances (bespoke .glb per treasure ID, with fallback primitives when unloaded)
     this.activeLootIds.clear();
     for (const item of this.sim.lootItems) {
       if (!item.revealed || item.collected) {
         continue;
       }
       this.activeLootIds.add(item.uid);
-      let mesh = this.lootMeshes.get(item.uid);
-      if (!mesh) {
-        mesh = this.createLootMesh(item.uid, item.def.shape, item.def.color);
-        this.lootMeshes.set(item.uid, mesh);
-      }
       const bob = Math.sin(this.elapsedTime * 3.0 + item.pos.x * 2) * 0.08;
-      mesh.position.set(item.pos.x, item.pos.y + bob, item.pos.z);
-      mesh.rotation.y = this.elapsedTime * 1.6;
+      const modelId = LOOT_ID_TO_MODEL_ID[item.def.id];
+      if (modelId && this.models.isLoaded(modelId)) {
+        const fallback = this.lootMeshes.get(item.uid);
+        if (fallback) {
+          fallback.dispose();
+          this.lootMeshes.delete(item.uid);
+        }
+        let inst = this.lootModelInstances.get(item.uid);
+        if (!inst) {
+          const created = this.models.instantiate(modelId, { namePrefix: `lootGlb_${item.uid}` });
+          if (created) {
+            inst = created;
+            this.lootModelInstances.set(item.uid, inst);
+          }
+        }
+        if (inst) {
+          inst.root.position.set(item.pos.x, item.pos.y + bob, item.pos.z);
+          inst.root.rotation.y = this.elapsedTime * 1.6;
+        }
+      } else {
+        let mesh = this.lootMeshes.get(item.uid);
+        if (!mesh) {
+          mesh = this.createLootMesh(item.uid, item.def.shape, item.def.color);
+          this.lootMeshes.set(item.uid, mesh);
+        }
+        mesh.position.set(item.pos.x, item.pos.y + bob, item.pos.z);
+        mesh.rotation.y = this.elapsedTime * 1.6;
+      }
     }
     for (const [id, mesh] of this.lootMeshes) {
       if (!this.activeLootIds.has(id)) {
@@ -1265,13 +1625,43 @@ export class WorldRenderer {
         this.lootMeshes.delete(id);
       }
     }
+    for (const [id, inst] of this.lootModelInstances) {
+      if (!this.activeLootIds.has(id)) {
+        inst.dispose();
+        this.lootModelInstances.delete(id);
+      }
+    }
 
-    // Utility pipes
+    // Utility pipes (bespoke .glb per pipe ID, with cylinder fallback)
     this.activePipeIds.clear();
     for (const pipe of this.sim.utilityPipes) {
       if (!pipe.revealed) continue;
       this.activePipeIds.add(pipe.spec.id);
-      if (!this.pipeMeshes.has(pipe.spec.id)) {
+      const modelId = PIPE_ID_TO_MODEL_ID[pipe.spec.id];
+      if (modelId && this.models.isLoaded(modelId)) {
+        const fallback = this.pipeMeshes.get(pipe.spec.id);
+        if (fallback) {
+          fallback.material?.dispose();
+          fallback.dispose();
+          this.pipeMeshes.delete(pipe.spec.id);
+        }
+        if (!this.pipeModelInstances.has(pipe.spec.id)) {
+          const inst = this.models.instantiate(modelId, {
+            namePrefix: `pipeGlb_${pipe.spec.id}`,
+          });
+          if (inst) {
+            inst.root.position.set(pipe.pos.x, pipe.pos.y, pipe.pos.z);
+            inst.root.rotation.y = pipe.spec.axis === "x" ? 0 : Math.PI / 2;
+            inst.root.computeWorldMatrix(true);
+            inst.root.freezeWorldMatrix();
+            for (const mesh of inst.root.getChildMeshes(false)) {
+              mesh.computeWorldMatrix(true);
+              mesh.freezeWorldMatrix();
+            }
+            this.pipeModelInstances.set(pipe.spec.id, inst);
+          }
+        }
+      } else if (!this.pipeMeshes.has(pipe.spec.id)) {
         const mat = createSolidMat(
           `pipeMat_${pipe.spec.id}`,
           this.scene,
@@ -1302,38 +1692,94 @@ export class WorldRenderer {
         this.pipeMeshes.delete(id);
       }
     }
+    for (const [id, inst] of this.pipeModelInstances) {
+      if (!this.activePipeIds.has(id)) {
+        inst.dispose();
+        this.pipeModelInstances.delete(id);
+      }
+    }
 
-    // Placed Glow Lamps via single ThinInstance sphere mesh (uploaded only when placedLamps changes)
+    // Placed Glow Lamps: normal-oriented caged work-lanterns (or fallback ThinInstance spheres)
     const placedLamps = this.sim.placedLamps;
     const lampCount = placedLamps.length;
     const clampedLampCount = Math.min(lampCount, MAX_PLACED_LAMPS);
-    let lampsDirty = clampedLampCount !== this.syncedLampRefs.length;
-    if (!lampsDirty) {
-      for (let i = 0; i < clampedLampCount; i += 1) {
-        if (this.syncedLampRefs[i] !== placedLamps[i]) {
-          lampsDirty = true;
-          break;
-        }
-      }
-    }
-    if (lampsDirty) {
-      if (clampedLampCount === 0) {
-        this.syncedLampRefs.length = 0;
+
+    if (this.models.isLoaded("glow-lamp")) {
+      if (this.lampMesh.isEnabled()) {
         this.lampMesh.thinInstanceCount = 0;
         this.lampMesh.setEnabled(false);
-      } else {
-        for (let i = 0; i < clampedLampCount; i += 1) {
-          const lamp = placedLamps[i];
-          if (!lamp) continue;
-          Matrix.TranslationToRef(lamp.pos.x, lamp.pos.y, lamp.pos.z, this.scratchMat);
-          this.scratchMat.copyToArray(this.lampMatrices, i * 16);
-          this.syncedLampRefs[i] = lamp;
+        this.syncedLampRefs.length = 0;
+      }
+      this.activeLampIds.clear();
+      for (let i = 0; i < clampedLampCount; i += 1) {
+        const lamp = placedLamps[i];
+        if (!lamp) continue;
+        this.activeLampIds.add(lamp.id);
+        if (!this.lampModelInstances.has(lamp.id)) {
+          const inst = this.models.instantiate("glow-lamp", {
+            namePrefix: `lampGlb_${lamp.id}`,
+          });
+          if (inst) {
+            // Seat lantern base flush against wall/floor/ceiling using lamp.normal
+            alignUpToNormal(
+              lamp.normal.x,
+              lamp.normal.y,
+              lamp.normal.z,
+              this.scratchNormal,
+              this.scratchAxis,
+              this.scratchQuat,
+            );
+            inst.root.position.set(
+              lamp.pos.x - this.scratchNormal.x * 0.15,
+              lamp.pos.y - this.scratchNormal.y * 0.15,
+              lamp.pos.z - this.scratchNormal.z * 0.15,
+            );
+            inst.root.rotationQuaternion = this.scratchQuat.clone();
+            inst.root.computeWorldMatrix(true);
+            inst.root.freezeWorldMatrix();
+            for (const mesh of inst.root.getChildMeshes(false)) {
+              mesh.computeWorldMatrix(true);
+              mesh.freezeWorldMatrix();
+            }
+            this.lampModelInstances.set(lamp.id, inst);
+          }
         }
-        this.syncedLampRefs.length = clampedLampCount;
-        this.lampMesh.thinInstanceCount = clampedLampCount;
-        this.lampMesh.thinInstanceBufferUpdated("matrix");
-        if (!this.lampMesh.isEnabled()) {
-          this.lampMesh.setEnabled(true);
+      }
+      for (const [id, inst] of this.lampModelInstances) {
+        if (!this.activeLampIds.has(id)) {
+          inst.dispose();
+          this.lampModelInstances.delete(id);
+        }
+      }
+    } else {
+      let lampsDirty = clampedLampCount !== this.syncedLampRefs.length;
+      if (!lampsDirty) {
+        for (let i = 0; i < clampedLampCount; i += 1) {
+          if (this.syncedLampRefs[i] !== placedLamps[i]) {
+            lampsDirty = true;
+            break;
+          }
+        }
+      }
+      if (lampsDirty) {
+        if (clampedLampCount === 0) {
+          this.syncedLampRefs.length = 0;
+          this.lampMesh.thinInstanceCount = 0;
+          this.lampMesh.setEnabled(false);
+        } else {
+          for (let i = 0; i < clampedLampCount; i += 1) {
+            const lamp = placedLamps[i];
+            if (!lamp) continue;
+            Matrix.TranslationToRef(lamp.pos.x, lamp.pos.y, lamp.pos.z, this.scratchMat);
+            this.scratchMat.copyToArray(this.lampMatrices, i * 16);
+            this.syncedLampRefs[i] = lamp;
+          }
+          this.syncedLampRefs.length = clampedLampCount;
+          this.lampMesh.thinInstanceCount = clampedLampCount;
+          this.lampMesh.thinInstanceBufferUpdated("matrix");
+          if (!this.lampMesh.isEnabled()) {
+            this.lampMesh.setEnabled(true);
+          }
         }
       }
     }
@@ -1410,24 +1856,54 @@ export class WorldRenderer {
       }
     }
 
-    // Active thrown dynamite sticks (instanced from shared cylinder prototype)
+    // Active thrown dynamite sticks (3-stick .glb bundle or fallback cylinder)
     this.activeDynIds.clear();
+    const useGlbDynamite = this.models.isLoaded("dynamite-bundle");
     for (const stick of this.sim.activeDynamite) {
       this.activeDynIds.add(stick.id);
-      let mesh = this.dynamiteMeshes.get(stick.id);
-      if (!mesh) {
-        mesh = this.dynamitePrototype.createInstance(stick.id);
-        mesh.isPickable = false;
-        this.dynamiteMeshes.set(stick.id, mesh);
+      if (useGlbDynamite) {
+        const fallback = this.dynamiteMeshes.get(stick.id);
+        if (fallback) {
+          fallback.dispose();
+          this.dynamiteMeshes.delete(stick.id);
+        }
+        let inst = this.dynamiteModelInstances.get(stick.id);
+        if (!inst) {
+          const created = this.models.instantiate("dynamite-bundle", {
+            namePrefix: `dynGlb_${stick.id}`,
+          });
+          if (created) {
+            inst = created;
+            this.dynamiteModelInstances.set(stick.id, inst);
+          }
+        }
+        if (inst) {
+          inst.root.position.set(stick.x, stick.y, stick.z);
+          inst.root.rotation.x += dt * 7;
+          inst.root.rotation.z += dt * 5;
+        }
+      } else {
+        let mesh = this.dynamiteMeshes.get(stick.id);
+        if (!mesh) {
+          mesh = this.dynamitePrototype.createInstance(stick.id);
+          mesh.isPickable = false;
+          this.dynamiteMeshes.set(stick.id, mesh);
+        }
+        mesh.position.set(stick.x, stick.y, stick.z);
+        mesh.rotation.x += dt * 7;
+        mesh.rotation.z += dt * 5;
       }
-      mesh.position.set(stick.x, stick.y, stick.z);
-      mesh.rotation.x += dt * 7;
-      mesh.rotation.z += dt * 5;
     }
     for (const [id, mesh] of this.dynamiteMeshes) {
       if (!this.activeDynIds.has(id)) {
         mesh.dispose();
         this.dynamiteMeshes.delete(id);
+      }
+    }
+    for (const [id, inst] of this.dynamiteModelInstances) {
+      if (!this.activeDynIds.has(id)) {
+        inst.dispose();
+        this.dynamiteModelInstances.delete(id);
       }
     }
 
@@ -1492,8 +1968,24 @@ export class WorldRenderer {
   }
 
   dispose(): void {
+    this.disposed = true;
     this.flushDynamicWorld();
     this.lampSortEntries.length = 0;
+
+    for (const inst of this.staticModelInstances) {
+      inst.dispose();
+    }
+    this.staticModelInstances.length = 0;
+    for (const inst of this.cloudModelInstances) {
+      inst.dispose();
+    }
+    this.cloudModelInstances.length = 0;
+    for (const inst of this.toolModelInstances) {
+      inst.dispose();
+    }
+    this.toolModelInstances.length = 0;
+    this.models.dispose();
+
     for (const [, proto] of this.lootPrototypes) {
       proto.dispose();
     }
