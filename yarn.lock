@@ -40,6 +40,11 @@
   resolved "https://registry.yarnpkg.com/@babylonjs/core/-/core-9.38.1.tgz#578454146d4464bbfd2719b8800dd639570c06fe"
   integrity sha512-IMzIzPi2MgDmj673WZTEyXIN7M4Q/m5A/+A1w9ls68bUDa3Julj834ceaalw56J5xC+/p31bjQJAb7JtzxHL2g==
 
+"@babylonjs/loaders@^9.38.1":
+  version "9.39.0"
+  resolved "https://registry.yarnpkg.com/@babylonjs/loaders/-/loaders-9.39.0.tgz#37286dbf0b51661c485f82b4d7a7249720bce02b"
+  integrity sha512-yHqR1mdy3ZFzfWGP8zHgemaeH/vGhItVHpAoM6i5lWTpNTIvG7d/h1HTv0kyT1a185htlv0oQVazTX75EWYoWg==
+
 "@bcoe/v8-coverage@^1.0.2":
   version "1.0.2"
   resolved "https://registry.yarnpkg.com/@bcoe/v8-coverage/-/v8-coverage-1.0.2.tgz#bbe12dca5b4ef983a0d0af4b07b9bc90ea0ababa"

@@ -1,0 +1,656 @@
+import { spawnSync } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import * as prettier from "prettier";
+import type { ModelPivot } from "../../src/shared/modelAssets.ts";
+import { composeModelContactSheet, type TurntableViewInput } from "./contactSheet.ts";
+import { auditGlbBudgets, parseGlbMetadata, type GlbInspection } from "./glbInspect.ts";
+import {
+  validateGameModelManifest,
+  type ResolvedGameModelManifest,
+  type ResolvedModelManifestEntry,
+} from "./manifest.ts";
+
+const MODEL_EXTENSIONS = new Set([".glb", ".gltf"]);
+
+const TURNTABLE_VIEWS: readonly { readonly slug: string; readonly label: string }[] = [
+  { slug: "hero_front", label: "3/4 FRONT" },
+  { slug: "hero_rear", label: "3/4 REAR" },
+  { slug: "side_profile", label: "SIDE PROFILE" },
+  { slug: "top_view", label: "HIGH TOP" },
+];
+
+export interface ModelPipelineRunOptions {
+  readonly rootDir: string;
+  readonly mode: "build" | "check";
+  readonly gameFilter?: string;
+  readonly assetFilter?: string;
+  readonly blenderBin?: string;
+}
+
+interface ModelPipelineGameSummary {
+  readonly gameId: string;
+  readonly modelCount: number;
+  readonly totalBytes: number;
+  readonly totalTriangles: number;
+  readonly outputs: readonly string[];
+}
+
+export interface ModelPipelineRunResult {
+  readonly ok: boolean;
+  readonly games: readonly ModelPipelineGameSummary[];
+  readonly errors: readonly string[];
+}
+
+interface CompiledModelArtifact {
+  readonly entry: ResolvedModelManifestEntry;
+  readonly filename: string;
+  readonly relativeImport: string;
+  readonly sourceHash: string;
+  readonly inspection: GlbInspection;
+}
+
+export interface StandaloneRenderOptions {
+  readonly rootDir: string;
+  readonly sourcePath: string;
+  readonly outDir: string;
+  readonly name?: string;
+  readonly editScriptPath?: string;
+  readonly pivot?: ModelPivot;
+  readonly targetHeight?: number;
+  readonly targetMaxExtent?: number;
+  readonly facingRotationDeg?: number;
+  readonly decimateRatio?: number;
+  readonly flatShading?: boolean;
+  readonly exportAnimations?: boolean;
+  readonly params?: Readonly<Record<string, unknown>>;
+  readonly renderHero?: boolean;
+  readonly blenderBin?: string;
+}
+
+export interface StandaloneRenderResult {
+  readonly modelId: string;
+  readonly glbPath: string;
+  readonly contactSheetPath: string;
+  readonly heroRenderPath?: string;
+  readonly inspection: GlbInspection;
+}
+
+function toUpperSnake(id: string): string {
+  return id.replace(/[^a-zA-Z0-9]+/g, "_").toUpperCase();
+}
+
+function toCamelCase(id: string): string {
+  return id.replace(/-([a-z0-9])/g, (_match, char: string) => char.toUpperCase());
+}
+
+function isExecutableFile(candidate: string): boolean {
+  try {
+    fs.accessSync(candidate, fs.constants.X_OK);
+    return fs.statSync(candidate).isFile();
+  } catch {
+    return false;
+  }
+}
+
+export function resolveBlenderBinary(explicitBin?: string): string | null {
+  const envBin = process.env["BLENDER_BIN"]?.trim();
+  const candidates: string[] = [];
+  if (explicitBin && explicitBin.trim().length > 0) {
+    candidates.push(explicitBin.trim());
+  }
+  if (envBin) {
+    candidates.push(envBin);
+  }
+
+  const home = os.homedir();
+  candidates.push(
+    path.join(
+      home,
+      ".local",
+      "share",
+      "mise",
+      "installs",
+      "blender",
+      "latest",
+      "Blender.app",
+      "Contents",
+      "MacOS",
+      "blender",
+    ),
+    path.join(home, ".local", "share", "mise", "shims", "blender"),
+    "/Applications/Blender.app/Contents/MacOS/blender",
+    "/Applications/Blender.app/Contents/MacOS/Blender",
+    "/opt/homebrew/bin/blender",
+    "/usr/local/bin/blender",
+    "/usr/bin/blender",
+  );
+
+  for (const candidate of candidates) {
+    if (isExecutableFile(candidate)) {
+      return candidate;
+    }
+  }
+
+  const whichCmd = process.platform === "win32" ? "where" : "which";
+  const probe = spawnSync(whichCmd, ["blender"], { encoding: "utf8" });
+  if (probe.status === 0) {
+    const resolved = probe.stdout.trim().split(/\r?\n/)[0]?.trim();
+    if (resolved && isExecutableFile(resolved)) {
+      return resolved;
+    }
+  }
+
+  return null;
+}
+
+export function computeModelSourceHash(
+  gameSrcDir: string,
+  entry: ResolvedModelManifestEntry,
+): string {
+  const hash = crypto.createHash("sha256");
+  hash.update(
+    JSON.stringify({
+      id: entry.id,
+      kind: entry.kind,
+      source: entry.source,
+      editScript: entry.editScript ?? null,
+      pivot: entry.pivot,
+      targetHeight: entry.targetHeight ?? null,
+      targetMaxExtent: entry.targetMaxExtent ?? null,
+      facingRotationDeg: entry.facingRotationDeg,
+      decimateRatio: entry.decimateRatio,
+      flatShading: entry.flatShading,
+      exportAnimations: entry.exportAnimations,
+      params: entry.params,
+    }),
+  );
+
+  const sourcePath = path.join(gameSrcDir, entry.source);
+  hash.update("\0source\0");
+  hash.update(fs.readFileSync(sourcePath));
+
+  if (entry.editScript) {
+    const editPath = path.join(gameSrcDir, entry.editScript);
+    hash.update("\0edit\0");
+    hash.update(fs.readFileSync(editPath));
+  }
+
+  return hash.digest("hex").slice(0, 16);
+}
+
+function invokeBlenderRunner(
+  rootDir: string,
+  blenderBin: string,
+  config: Readonly<Record<string, unknown>>,
+): void {
+  const runnerPath = path.join(rootDir, "scripts", "assets3d", "blender_runner.py");
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "slxg-blender-"));
+  const configPath = path.join(tempDir, "config.json");
+
+  try {
+    fs.writeFileSync(configPath, JSON.stringify(config, null, 2), "utf8");
+    const proc = spawnSync(
+      blenderBin,
+      ["--background", "--factory-startup", "--python", runnerPath, "--", configPath],
+      {
+        encoding: "utf8",
+        maxBuffer: 16 * 1024 * 1024,
+      },
+    );
+    if (proc.error) {
+      throw new Error(`Failed to execute Blender (${blenderBin}): ${proc.error.message}`);
+    }
+    if (proc.status !== 0) {
+      const output = [proc.stderr, proc.stdout].filter(Boolean).join("\n").trim();
+      throw new Error(`Blender exited with status ${String(proc.status)}:\n${output.slice(-2000)}`);
+    }
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+async function readTurntableContactSheet(
+  modelId: string,
+  viewsDir: string,
+  inspection: GlbInspection,
+): Promise<Buffer> {
+  const views: TurntableViewInput[] = [];
+  for (const spec of TURNTABLE_VIEWS) {
+    const pngPath = path.join(viewsDir, `${spec.slug}.png`);
+    if (!fs.existsSync(pngPath)) {
+      throw new Error(`Blender runner did not produce view render "${spec.slug}.png"`);
+    }
+    views.push({
+      label: spec.label,
+      pngBuffer: fs.readFileSync(pngPath),
+    });
+  }
+  return composeModelContactSheet(modelId, views, inspection);
+}
+
+export async function generateModelsModuleCode(
+  manifest: ResolvedGameModelManifest,
+  artifacts: readonly CompiledModelArtifact[],
+  rootDir: string,
+): Promise<string> {
+  const lines: string[] = [
+    "// AUTO-GENERATED BY `yarn assets3d:build` — DO NOT EDIT MANUALLY.",
+    `// Source manifest: assets-src/${manifest.gameId}/models.json`,
+  ];
+
+  for (const artifact of artifacts) {
+    lines.push(`// @source-hash ${artifact.entry.id}:${artifact.sourceHash}`);
+  }
+
+  lines.push("");
+  lines.push('import type { CompiledModelAsset } from "../../../shared/modelAssets.ts";');
+
+  for (const artifact of artifacts) {
+    const varName = `${toCamelCase(artifact.entry.id)}ModelUrl`;
+    lines.push(`import ${varName} from ${JSON.stringify(artifact.relativeImport)};`);
+  }
+
+  lines.push("");
+
+  for (const artifact of artifacts) {
+    const { entry, inspection } = artifact;
+    const exportName = `${toUpperSnake(entry.id)}_MODEL`;
+    const urlVar = `${toCamelCase(entry.id)}ModelUrl`;
+
+    lines.push(`export const ${exportName}: CompiledModelAsset = {`);
+    lines.push(`  id: ${JSON.stringify(entry.id)},`);
+    lines.push(`  url: ${urlVar},`);
+    lines.push(`  kind: ${JSON.stringify(entry.kind)},`);
+    lines.push(`  pivot: ${JSON.stringify(entry.pivot)},`);
+    lines.push("  bounds: {");
+    lines.push(`    width: ${String(inspection.bounds.width)},`);
+    lines.push(`    height: ${String(inspection.bounds.height)},`);
+    lines.push(`    depth: ${String(inspection.bounds.depth)},`);
+    lines.push("  },");
+    lines.push(`  triangles: ${String(inspection.triangleCount)},`);
+    lines.push(`  materials: ${String(inspection.materialCount)},`);
+    lines.push(`  animations: ${JSON.stringify(inspection.animationNames)},`);
+    lines.push("};");
+    lines.push("");
+  }
+
+  const rawSource = lines.join("\n");
+  const prettierConfig = await prettier.resolveConfig(path.join(rootDir, ".prettierrc.json"));
+  return prettier.format(rawSource, {
+    ...prettierConfig,
+    parser: "typescript",
+  });
+}
+
+function listModelFilesRecursive(dirPath: string): string[] {
+  if (!fs.existsSync(dirPath)) {
+    return [];
+  }
+  const found: string[] = [];
+  const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+  for (const entry of entries) {
+    const full = path.join(dirPath, entry.name);
+    if (entry.isDirectory()) {
+      found.push(...listModelFilesRecursive(full));
+    } else if (entry.isFile() && MODEL_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) {
+      found.push(full);
+    }
+  }
+  return found.sort();
+}
+
+export async function runModelAssetPipeline(
+  options: ModelPipelineRunOptions,
+): Promise<ModelPipelineRunResult> {
+  const { rootDir, mode, gameFilter, assetFilter } = options;
+  const assetsSrcRoot = path.join(rootDir, "assets-src");
+  const gamesRoot = path.join(rootDir, "src", "games");
+  const errors: string[] = [];
+  const games: ModelPipelineGameSummary[] = [];
+
+  const declaredOutputFilesByGame = new Map<string, Set<string>>();
+  const failedGameIds = new Set<string>();
+
+  const manifestGameIds: string[] = [];
+  if (fs.existsSync(assetsSrcRoot)) {
+    const entries = fs.readdirSync(assetsSrcRoot, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      if (gameFilter && entry.name !== gameFilter) continue;
+      const modelManifestPath = path.join(assetsSrcRoot, entry.name, "models.json");
+      if (fs.existsSync(modelManifestPath)) {
+        manifestGameIds.push(entry.name);
+      }
+    }
+  }
+  manifestGameIds.sort();
+
+  let blenderBin: string | null = null;
+  if (mode === "build" && manifestGameIds.length > 0) {
+    blenderBin = resolveBlenderBinary(options.blenderBin);
+    if (!blenderBin) {
+      return {
+        ok: false,
+        games: [],
+        errors: [
+          "Blender executable not found. Install Blender (e.g. via mise or Homebrew) or set BLENDER_BIN.",
+        ],
+      };
+    }
+  }
+
+  for (const gameId of manifestGameIds) {
+    const gameSrcDir = path.join(assetsSrcRoot, gameId);
+    const gameTargetDir = path.join(gamesRoot, gameId);
+    if (!fs.existsSync(gameTargetDir)) {
+      errors.push(
+        `assets-src/${gameId}/models.json does not match an existing game folder at src/games/${gameId}/`,
+      );
+      continue;
+    }
+
+    const manifestPath = path.join(gameSrcDir, "models.json");
+    let manifest: ResolvedGameModelManifest;
+    try {
+      const parsed: unknown = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+      manifest = validateGameModelManifest(parsed, gameId);
+    } catch (err) {
+      errors.push(
+        `Invalid model manifest at assets-src/${gameId}/models.json: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      failedGameIds.add(gameId);
+      continue;
+    }
+
+    const outAssetsDir = path.join(gameTargetDir, "assets");
+    const previewDir = path.join(gameSrcDir, ".preview");
+    const generatedModulePath = path.join(outAssetsDir, "models.generated.ts");
+
+    if (mode === "build") {
+      fs.mkdirSync(outAssetsDir, { recursive: true });
+      fs.mkdirSync(previewDir, { recursive: true });
+    }
+
+    const artifacts: CompiledModelArtifact[] = [];
+    const declaredFiles = new Set<string>();
+    const declaredPreviewFiles = new Set<string>();
+    const outputs: string[] = [];
+    let totalBytes = 0;
+    let totalTriangles = 0;
+
+    for (const entry of manifest.models) {
+      const sourcePath = path.join(gameSrcDir, entry.source);
+      if (!fs.existsSync(sourcePath)) {
+        errors.push(`[${gameId}] ${entry.id}: missing source file "${entry.source}"`);
+        continue;
+      }
+      if (entry.editScript) {
+        const editPath = path.join(gameSrcDir, entry.editScript);
+        if (!fs.existsSync(editPath)) {
+          errors.push(`[${gameId}] ${entry.id}: missing editScript "${entry.editScript}"`);
+          continue;
+        }
+      }
+
+      const filename = `${entry.id}.glb`;
+      const outPath = path.join(outAssetsDir, filename);
+      const previewPath = path.join(previewDir, `${entry.id}.model.contact.png`);
+      const sourceHash = computeModelSourceHash(gameSrcDir, entry);
+
+      declaredFiles.add(path.resolve(outPath));
+      declaredPreviewFiles.add(path.resolve(previewPath));
+
+      const shouldBuildThisEntry =
+        mode === "build" && (assetFilter === undefined || assetFilter === entry.id);
+
+      if (shouldBuildThisEntry && blenderBin) {
+        const tempViewsDir = fs.mkdtempSync(path.join(os.tmpdir(), "slxg-views-"));
+        try {
+          invokeBlenderRunner(rootDir, blenderBin, {
+            sourcePath,
+            ...(entry.editScript
+              ? { editScriptPath: path.join(gameSrcDir, entry.editScript) }
+              : {}),
+            outGlbPath: outPath,
+            viewsDir: tempViewsDir,
+            pivot: entry.pivot,
+            ...(entry.targetHeight !== undefined ? { targetHeight: entry.targetHeight } : {}),
+            ...(entry.targetMaxExtent !== undefined
+              ? { targetMaxExtent: entry.targetMaxExtent }
+              : {}),
+            facingRotationDeg: entry.facingRotationDeg,
+            decimateRatio: entry.decimateRatio,
+            flatShading: entry.flatShading,
+            exportAnimations: entry.exportAnimations,
+            params: entry.params,
+          });
+
+          const glbBytes = fs.readFileSync(outPath);
+          const inspection = parseGlbMetadata(glbBytes);
+          const budgetErrors = auditGlbBudgets(inspection, {
+            label: `[${gameId}] ${entry.id}`,
+            maxTriangles: entry.maxTriangles,
+            maxBytes: entry.maxBytes,
+            maxMaterials: entry.maxMaterials,
+            requiredAnimations: entry.requiredAnimations,
+          });
+          if (budgetErrors.length > 0) {
+            errors.push(...budgetErrors);
+            continue;
+          }
+
+          const contactSheet = await readTurntableContactSheet(entry.id, tempViewsDir, inspection);
+          fs.writeFileSync(previewPath, contactSheet);
+
+          artifacts.push({
+            entry,
+            filename,
+            relativeImport: `./${filename}`,
+            sourceHash,
+            inspection,
+          });
+          outputs.push(path.relative(rootDir, outPath));
+          totalBytes += inspection.byteLength;
+          totalTriangles += inspection.triangleCount;
+        } catch (err) {
+          errors.push(
+            `[${gameId}] ${entry.id}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        } finally {
+          fs.rmSync(tempViewsDir, { recursive: true, force: true });
+        }
+      } else {
+        if (!fs.existsSync(outPath)) {
+          errors.push(
+            `[${gameId}] Missing compiled 3D model ${path.relative(rootDir, outPath)} — run \`yarn assets3d:build\``,
+          );
+          continue;
+        }
+        try {
+          const glbBytes = fs.readFileSync(outPath);
+          const inspection = parseGlbMetadata(glbBytes);
+          const budgetErrors = auditGlbBudgets(inspection, {
+            label: `[${gameId}] ${entry.id}`,
+            maxTriangles: entry.maxTriangles,
+            maxBytes: entry.maxBytes,
+            maxMaterials: entry.maxMaterials,
+            requiredAnimations: entry.requiredAnimations,
+          });
+          if (budgetErrors.length > 0) {
+            errors.push(...budgetErrors);
+            continue;
+          }
+          artifacts.push({
+            entry,
+            filename,
+            relativeImport: `./${filename}`,
+            sourceHash,
+            inspection,
+          });
+          outputs.push(path.relative(rootDir, outPath));
+          totalBytes += inspection.byteLength;
+          totalTriangles += inspection.triangleCount;
+        } catch (err) {
+          errors.push(
+            `[${gameId}] ${entry.id}: invalid GLB (${err instanceof Error ? err.message : String(err)})`,
+          );
+        }
+      }
+    }
+
+    if (artifacts.length !== manifest.models.length) {
+      failedGameIds.add(gameId);
+      continue;
+    }
+
+    const generatedModuleSource = await generateModelsModuleCode(manifest, artifacts, rootDir);
+
+    if (mode === "build") {
+      fs.writeFileSync(generatedModulePath, generatedModuleSource, "utf8");
+
+      if (!assetFilter) {
+        for (const modelPath of listModelFilesRecursive(outAssetsDir)) {
+          if (!declaredFiles.has(path.resolve(modelPath))) {
+            fs.unlinkSync(modelPath);
+          }
+        }
+        if (fs.existsSync(previewDir)) {
+          for (const entry of fs.readdirSync(previewDir, { withFileTypes: true })) {
+            if (entry.isFile() && entry.name.endsWith(".model.contact.png")) {
+              const fullPath = path.resolve(path.join(previewDir, entry.name));
+              if (!declaredPreviewFiles.has(fullPath)) {
+                fs.unlinkSync(fullPath);
+              }
+            }
+          }
+        }
+      }
+    } else if (!fs.existsSync(generatedModulePath)) {
+      errors.push(
+        `[${gameId}] Missing ${path.relative(rootDir, generatedModulePath)} — run \`yarn assets3d:build\``,
+      );
+    } else {
+      const existingCode = fs.readFileSync(generatedModulePath, "utf8");
+      if (existingCode !== generatedModuleSource) {
+        errors.push(
+          `[${gameId}] ${path.relative(rootDir, generatedModulePath)} is out of sync with assets-src/${gameId}/ — run \`yarn assets3d:build\``,
+        );
+      }
+    }
+
+    outputs.push(path.relative(rootDir, generatedModulePath));
+    declaredOutputFilesByGame.set(gameId, declaredFiles);
+    games.push({
+      gameId,
+      modelCount: artifacts.length,
+      totalBytes,
+      totalTriangles,
+      outputs,
+    });
+  }
+
+  // Guard against rogue/untracked .glb/.gltf files committed directly inside src/games/*/assets/
+  if (fs.existsSync(gamesRoot)) {
+    const gameDirs = fs
+      .readdirSync(gamesRoot, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .filter((name) => !gameFilter || name === gameFilter)
+      .sort();
+
+    for (const gameId of gameDirs) {
+      if (failedGameIds.has(gameId)) {
+        continue;
+      }
+      const assetsDir = path.join(gamesRoot, gameId, "assets");
+      const modelFiles = listModelFilesRecursive(assetsDir);
+      const declared = declaredOutputFilesByGame.get(gameId) ?? new Set<string>();
+      for (const modelPath of modelFiles) {
+        if (!declared.has(path.resolve(modelPath))) {
+          errors.push(
+            `[${gameId}] Untracked 3D model ${path.relative(rootDir, modelPath)} is not declared in assets-src/${gameId}/models.json`,
+          );
+        }
+      }
+    }
+  }
+
+  return {
+    ok: errors.length === 0,
+    games,
+    errors,
+  };
+}
+
+export async function renderStandaloneModel(
+  options: StandaloneRenderOptions,
+): Promise<StandaloneRenderResult> {
+  const blenderBin = resolveBlenderBinary(options.blenderBin);
+  if (!blenderBin) {
+    throw new Error(
+      "Blender executable not found. Install Blender (e.g. via mise or Homebrew) or set BLENDER_BIN.",
+    );
+  }
+
+  const absSource = path.resolve(options.sourcePath);
+  if (!fs.existsSync(absSource)) {
+    throw new Error(`Model source file not found: ${absSource}`);
+  }
+
+  const absOutDir = path.resolve(options.outDir);
+  fs.mkdirSync(absOutDir, { recursive: true });
+
+  const rawBase = options.name ?? path.basename(absSource, path.extname(absSource));
+  const modelId = rawBase
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  if (!modelId) {
+    throw new Error(`Invalid model name: "${rawBase}"`);
+  }
+
+  const glbPath = path.join(absOutDir, `${modelId}.glb`);
+  const contactSheetPath = path.join(absOutDir, `${modelId}.contact.png`);
+  const heroRenderPath = options.renderHero
+    ? path.join(absOutDir, `${modelId}.hero.png`)
+    : undefined;
+
+  const tempViewsDir = fs.mkdtempSync(path.join(os.tmpdir(), "slxg-views-"));
+  try {
+    invokeBlenderRunner(options.rootDir, blenderBin, {
+      sourcePath: absSource,
+      ...(options.editScriptPath ? { editScriptPath: path.resolve(options.editScriptPath) } : {}),
+      outGlbPath: glbPath,
+      viewsDir: tempViewsDir,
+      ...(heroRenderPath ? { heroOutPath: heroRenderPath } : {}),
+      pivot: options.pivot ?? "bottom-center",
+      ...(options.targetHeight !== undefined ? { targetHeight: options.targetHeight } : {}),
+      ...(options.targetMaxExtent !== undefined
+        ? { targetMaxExtent: options.targetMaxExtent }
+        : {}),
+      facingRotationDeg: options.facingRotationDeg ?? 0,
+      decimateRatio: options.decimateRatio ?? 1,
+      flatShading: options.flatShading ?? false,
+      exportAnimations: options.exportAnimations ?? false,
+      params: options.params ?? {},
+    });
+
+    const glbBytes = fs.readFileSync(glbPath);
+    const inspection = parseGlbMetadata(glbBytes);
+    const contactSheet = await readTurntableContactSheet(modelId, tempViewsDir, inspection);
+    fs.writeFileSync(contactSheetPath, contactSheet);
+
+    return {
+      modelId,
+      glbPath,
+      contactSheetPath,
+      ...(heroRenderPath ? { heroRenderPath } : {}),
+      inspection,
+    };
+  } finally {
+    fs.rmSync(tempViewsDir, { recursive: true, force: true });
+  }
+}

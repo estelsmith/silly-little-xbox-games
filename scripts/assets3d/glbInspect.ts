@@ -1,0 +1,431 @@
+const GLB_MAGIC = 0x46546c67; // "glTF"
+const GLB_JSON_CHUNK = 0x4e4f534a; // "JSON"
+
+type Vec3 = readonly [number, number, number];
+type Mat4 = readonly [
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+  number,
+];
+
+interface GltfAccessor {
+  readonly count?: number;
+  readonly min?: readonly number[];
+  readonly max?: readonly number[];
+}
+
+interface GltfPrimitive {
+  readonly attributes?: Readonly<Record<string, number>>;
+  readonly indices?: number;
+  readonly mode?: number;
+}
+
+interface GltfMesh {
+  readonly name?: string;
+  readonly primitives?: readonly GltfPrimitive[];
+}
+
+interface GltfNode {
+  readonly name?: string;
+  readonly mesh?: number;
+  readonly children?: readonly number[];
+  readonly matrix?: readonly number[];
+  readonly translation?: readonly number[];
+  readonly rotation?: readonly number[];
+  readonly scale?: readonly number[];
+}
+
+interface GltfScene {
+  readonly nodes?: readonly number[];
+}
+
+interface GltfAnimation {
+  readonly name?: string;
+}
+
+interface GltfDocument {
+  readonly asset?: { readonly version?: string; readonly generator?: string };
+  readonly scene?: number;
+  readonly scenes?: readonly GltfScene[];
+  readonly nodes?: readonly GltfNode[];
+  readonly meshes?: readonly GltfMesh[];
+  readonly accessors?: readonly GltfAccessor[];
+  readonly materials?: readonly unknown[];
+  readonly textures?: readonly unknown[];
+  readonly animations?: readonly GltfAnimation[];
+}
+
+interface GlbBounds {
+  readonly min: Vec3;
+  readonly max: Vec3;
+  readonly width: number;
+  readonly height: number;
+  readonly depth: number;
+}
+
+export interface GlbInspection {
+  readonly version: string;
+  readonly byteLength: number;
+  readonly meshCount: number;
+  readonly primitiveCount: number;
+  readonly triangleCount: number;
+  readonly vertexCount: number;
+  readonly materialCount: number;
+  readonly textureCount: number;
+  readonly nodeCount: number;
+  readonly animationNames: readonly string[];
+  readonly nodeNames: readonly string[];
+  readonly bounds: GlbBounds;
+}
+
+export interface GlbBudgetOptions {
+  readonly label: string;
+  readonly maxTriangles: number;
+  readonly maxBytes: number;
+  readonly maxMaterials: number;
+  readonly requiredAnimations?: readonly string[];
+}
+
+const IDENTITY_MAT4: Mat4 = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+
+function multiplyMat4(a: Mat4, b: Mat4): Mat4 {
+  const out = new Array<number>(16).fill(0);
+  for (let col = 0; col < 4; col += 1) {
+    for (let row = 0; row < 4; row += 1) {
+      let sum = 0;
+      for (let k = 0; k < 4; k += 1) {
+        sum += (a[k * 4 + row] ?? 0) * (b[col * 4 + k] ?? 0);
+      }
+      out[col * 4 + row] = sum;
+    }
+  }
+  return out as unknown as Mat4;
+}
+
+function composeTrsMat4(node: GltfNode): Mat4 {
+  if (Array.isArray(node.matrix) && node.matrix.length === 16) {
+    return node.matrix as unknown as Mat4;
+  }
+
+  const tx = node.translation?.[0] ?? 0;
+  const ty = node.translation?.[1] ?? 0;
+  const tz = node.translation?.[2] ?? 0;
+
+  const qx = node.rotation?.[0] ?? 0;
+  const qy = node.rotation?.[1] ?? 0;
+  const qz = node.rotation?.[2] ?? 0;
+  const qw = node.rotation?.[3] ?? 1;
+
+  const sx = node.scale?.[0] ?? 1;
+  const sy = node.scale?.[1] ?? 1;
+  const sz = node.scale?.[2] ?? 1;
+
+  const x2 = qx + qx;
+  const y2 = qy + qy;
+  const z2 = qz + qz;
+  const xx = qx * x2;
+  const xy = qx * y2;
+  const xz = qx * z2;
+  const yy = qy * y2;
+  const yz = qy * z2;
+  const zz = qz * z2;
+  const wx = qw * x2;
+  const wy = qw * y2;
+  const wz = qw * z2;
+
+  return [
+    (1 - (yy + zz)) * sx,
+    (xy + wz) * sx,
+    (xz - wy) * sx,
+    0,
+    (xy - wz) * sy,
+    (1 - (xx + zz)) * sy,
+    (yz + wx) * sy,
+    0,
+    (xz + wy) * sz,
+    (yz - wx) * sz,
+    (1 - (xx + yy)) * sz,
+    0,
+    tx,
+    ty,
+    tz,
+    1,
+  ];
+}
+
+function transformPoint(m: Mat4, x: number, y: number, z: number): Vec3 {
+  return [
+    m[0] * x + m[4] * y + m[8] * z + m[12],
+    m[1] * x + m[5] * y + m[9] * z + m[13],
+    m[2] * x + m[6] * y + m[10] * z + m[14],
+  ];
+}
+
+function roundMetric(value: number): number {
+  const rounded = Math.round(value * 1000) / 1000;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+function computePrimitiveTriangles(
+  primitive: GltfPrimitive,
+  accessors: readonly GltfAccessor[],
+): { readonly triangles: number; readonly vertices: number } {
+  const posIdx = primitive.attributes?.["POSITION"];
+  const posCount = posIdx !== undefined ? (accessors[posIdx]?.count ?? 0) : 0;
+  const indexCount =
+    primitive.indices !== undefined ? (accessors[primitive.indices]?.count ?? 0) : posCount;
+
+  // glTF primitive modes: 4 = TRIANGLES (default), 5 = TRIANGLE_STRIP, 6 = TRIANGLE_FAN
+  const mode = primitive.mode ?? 4;
+  let triangles = 0;
+  if (mode === 4) {
+    triangles = Math.floor(indexCount / 3);
+  } else if (mode === 5 || mode === 6) {
+    triangles = Math.max(0, indexCount - 2);
+  }
+
+  return { triangles, vertices: posCount };
+}
+
+export function parseGlbMetadata(buffer: Uint8Array): GlbInspection {
+  if (buffer.byteLength < 20) {
+    throw new Error(`Invalid GLB: file too small (${String(buffer.byteLength)} bytes)`);
+  }
+
+  const view = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+  const magic = view.getUint32(0, true);
+  if (magic !== GLB_MAGIC) {
+    throw new Error("Invalid GLB: missing glTF binary magic header");
+  }
+
+  const glbVersion = view.getUint32(4, true);
+  if (glbVersion !== 2) {
+    throw new Error(
+      `Invalid GLB: unsupported container version ${String(glbVersion)} (expected 2)`,
+    );
+  }
+
+  const declaredLength = view.getUint32(8, true);
+  if (declaredLength !== buffer.byteLength) {
+    throw new Error(
+      `Invalid GLB: header length (${String(declaredLength)}) does not match file size (${String(buffer.byteLength)})`,
+    );
+  }
+
+  const jsonChunkLength = view.getUint32(12, true);
+  const jsonChunkType = view.getUint32(16, true);
+  if (jsonChunkType !== GLB_JSON_CHUNK) {
+    throw new Error("Invalid GLB: first chunk is not JSON");
+  }
+  if (20 + jsonChunkLength > buffer.byteLength) {
+    throw new Error("Invalid GLB: JSON chunk exceeds file length");
+  }
+
+  const jsonBytes = buffer.subarray(20, 20 + jsonChunkLength);
+  const jsonText = new TextDecoder("utf-8").decode(jsonBytes);
+  let doc: GltfDocument;
+  try {
+    doc = JSON.parse(jsonText) as GltfDocument;
+  } catch (err) {
+    throw new Error(
+      `Invalid GLB: malformed JSON chunk (${err instanceof Error ? err.message : String(err)})`,
+      { cause: err },
+    );
+  }
+
+  const assetVersion = doc.asset?.version;
+  if (typeof assetVersion !== "string" || !assetVersion.startsWith("2.")) {
+    throw new Error(`Invalid GLB: unsupported glTF asset version "${String(assetVersion)}"`);
+  }
+
+  const meshes = doc.meshes ?? [];
+  const accessors = doc.accessors ?? [];
+  const nodes = doc.nodes ?? [];
+  const materials = doc.materials ?? [];
+  const textures = doc.textures ?? [];
+  const animations = doc.animations ?? [];
+
+  let primitiveCount = 0;
+  let triangleCount = 0;
+  let vertexCount = 0;
+
+  for (const mesh of meshes) {
+    const primitives = mesh.primitives ?? [];
+    primitiveCount += primitives.length;
+    for (const primitive of primitives) {
+      const counts = computePrimitiveTriangles(primitive, accessors);
+      triangleCount += counts.triangles;
+      vertexCount += counts.vertices;
+    }
+  }
+
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let minZ = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  let maxZ = Number.NEGATIVE_INFINITY;
+
+  const includeMeshBounds = (meshIndex: number, worldMatrix: Mat4): void => {
+    const mesh = meshes[meshIndex];
+    if (!mesh) return;
+    for (const primitive of mesh.primitives ?? []) {
+      const posIdx = primitive.attributes?.["POSITION"];
+      if (posIdx === undefined) continue;
+      const accessor = accessors[posIdx];
+      if (!accessor?.min || !accessor.max || accessor.min.length < 3 || accessor.max.length < 3) {
+        continue;
+      }
+      const ax0 = accessor.min[0] ?? 0;
+      const ay0 = accessor.min[1] ?? 0;
+      const az0 = accessor.min[2] ?? 0;
+      const ax1 = accessor.max[0] ?? 0;
+      const ay1 = accessor.max[1] ?? 0;
+      const az1 = accessor.max[2] ?? 0;
+
+      const xs = [ax0, ax1];
+      const ys = [ay0, ay1];
+      const zs = [az0, az1];
+      for (const cx of xs) {
+        for (const cy of ys) {
+          for (const cz of zs) {
+            const [wx, wy, wz] = transformPoint(worldMatrix, cx, cy, cz);
+            if (wx < minX) minX = wx;
+            if (wy < minY) minY = wy;
+            if (wz < minZ) minZ = wz;
+            if (wx > maxX) maxX = wx;
+            if (wy > maxY) maxY = wy;
+            if (wz > maxZ) maxZ = wz;
+          }
+        }
+      }
+    }
+  };
+
+  const visitNode = (nodeIndex: number, parentMatrix: Mat4, visited: Set<number>): void => {
+    if (visited.has(nodeIndex)) return;
+    const node = nodes[nodeIndex];
+    if (!node) return;
+    visited.add(nodeIndex);
+    const localMatrix = composeTrsMat4(node);
+    const worldMatrix = multiplyMat4(parentMatrix, localMatrix);
+    if (node.mesh !== undefined) {
+      includeMeshBounds(node.mesh, worldMatrix);
+    }
+    for (const childIndex of node.children ?? []) {
+      visitNode(childIndex, worldMatrix, visited);
+    }
+  };
+
+  const sceneIndex = doc.scene ?? 0;
+  const activeScene = doc.scenes?.[sceneIndex];
+  if (activeScene?.nodes && activeScene.nodes.length > 0) {
+    const visited = new Set<number>();
+    for (const rootIdx of activeScene.nodes) {
+      visitNode(rootIdx, IDENTITY_MAT4, visited);
+    }
+  } else if (nodes.length > 0) {
+    const childSet = new Set<number>();
+    for (const node of nodes) {
+      for (const child of node.children ?? []) {
+        childSet.add(child);
+      }
+    }
+    const visited = new Set<number>();
+    for (let i = 0; i < nodes.length; i += 1) {
+      if (!childSet.has(i)) {
+        visitNode(i, IDENTITY_MAT4, visited);
+      }
+    }
+  } else {
+    for (let i = 0; i < meshes.length; i += 1) {
+      includeMeshBounds(i, IDENTITY_MAT4);
+    }
+  }
+
+  const hasBounds = Number.isFinite(minX) && Number.isFinite(maxX);
+  const bounds: GlbBounds = hasBounds
+    ? {
+        min: [roundMetric(minX), roundMetric(minY), roundMetric(minZ)],
+        max: [roundMetric(maxX), roundMetric(maxY), roundMetric(maxZ)],
+        width: roundMetric(maxX - minX),
+        height: roundMetric(maxY - minY),
+        depth: roundMetric(maxZ - minZ),
+      }
+    : {
+        min: [0, 0, 0],
+        max: [0, 0, 0],
+        width: 0,
+        height: 0,
+        depth: 0,
+      };
+
+  const animationNames = animations
+    .map((anim, index) => anim.name ?? `animation_${String(index)}`)
+    .sort();
+  const nodeNames = nodes
+    .map((node) => node.name)
+    .filter((name): name is string => typeof name === "string" && name.length > 0);
+
+  return {
+    version: assetVersion,
+    byteLength: buffer.byteLength,
+    meshCount: meshes.length,
+    primitiveCount,
+    triangleCount,
+    vertexCount,
+    materialCount: materials.length,
+    textureCount: textures.length,
+    nodeCount: nodes.length,
+    animationNames,
+    nodeNames,
+    bounds,
+  };
+}
+
+export function auditGlbBudgets(
+  inspection: GlbInspection,
+  options: GlbBudgetOptions,
+): readonly string[] {
+  const errors: string[] = [];
+  const { label } = options;
+
+  if (inspection.meshCount === 0 || inspection.triangleCount === 0) {
+    errors.push(`${label}: exported GLB contains no mesh triangles`);
+  }
+  if (inspection.triangleCount > options.maxTriangles) {
+    errors.push(
+      `${label}: triangle count ${String(inspection.triangleCount)} exceeds maxTriangles budget (${String(options.maxTriangles)})`,
+    );
+  }
+  if (inspection.byteLength > options.maxBytes) {
+    errors.push(
+      `${label}: compiled size ${String(inspection.byteLength)} bytes exceeds maxBytes budget (${String(options.maxBytes)} bytes)`,
+    );
+  }
+  if (inspection.materialCount > options.maxMaterials) {
+    errors.push(
+      `${label}: material count ${String(inspection.materialCount)} exceeds maxMaterials budget (${String(options.maxMaterials)})`,
+    );
+  }
+  for (const requiredAnim of options.requiredAnimations ?? []) {
+    if (!inspection.animationNames.includes(requiredAnim)) {
+      errors.push(`${label}: missing required animation "${requiredAnim}"`);
+    }
+  }
+
+  return errors;
+}

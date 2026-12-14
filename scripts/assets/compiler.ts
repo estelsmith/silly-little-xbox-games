@@ -368,9 +368,10 @@ export async function runAssetPipeline(options: PipelineRunOptions): Promise<Pip
       if (!entry.isDirectory()) continue;
       if (gameFilter && entry.name !== gameFilter) continue;
       const manifestPath = path.join(assetsSrcRoot, entry.name, "manifest.json");
+      const modelManifestPath = path.join(assetsSrcRoot, entry.name, "models.json");
       if (fs.existsSync(manifestPath)) {
         manifestGameIds.push(entry.name);
-      } else {
+      } else if (!fs.existsSync(modelManifestPath)) {
         errors.push(`assets-src/${entry.name}/ is missing manifest.json`);
       }
     }

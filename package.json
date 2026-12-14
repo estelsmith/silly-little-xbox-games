@@ -23,7 +23,10 @@
     "typecheck": "tsc --noEmit",
     "assets:build": "node scripts/assets/cli.ts build",
     "assets:check": "node scripts/assets/cli.ts check",
-    "verify": "yarn assets:check && yarn format:check && yarn typecheck && yarn lint && yarn lint:unused && yarn test:coverage && vite build",
+    "assets3d:build": "node scripts/assets3d/cli.ts build",
+    "assets3d:check": "node scripts/assets3d/cli.ts check",
+    "assets3d:render": "node scripts/assets3d/cli.ts render",
+    "verify": "yarn assets:check && yarn assets3d:check && yarn format:check && yarn typecheck && yarn lint && yarn lint:unused && yarn test:coverage && vite build",
     "verify:all": "yarn verify && yarn test:e2e"
   },
   "devDependencies": {
@@ -43,6 +46,7 @@
   },
   "dependencies": {
     "@babylonjs/core": "^9.38.1",
+    "@babylonjs/loaders": "^9.38.1",
     "excalibur": "^1.0.1"
   }
 }

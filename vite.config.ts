@@ -95,6 +95,7 @@ export default defineConfig(({ mode }) => {
 
   return {
     base: "./",
+    assetsInclude: ["**/*.glb"],
     define: {
       __BUILD_HASH__: JSON.stringify(buildHash),
       __BUILD_TIME_UTC__: JSON.stringify(buildTime.isoUtc),

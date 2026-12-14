@@ -32,7 +32,8 @@ The project compiles to static distributable files (`dist/`) that can be hosted 
 .
 ├── .mise.toml             # Pinned Node LTS & Yarn 1 toolchain versions
 ├── scripts/
-│   └── assets/            # Deterministic 2D raster sprite-sheet build & validation pipeline
+│   ├── assets/            # Deterministic 2D raster sprite-sheet build & validation pipeline
+│   └── assets3d/          # Headless Blender 3D .glb build, turntable render & pure-Node validation pipeline
 ├── src/
 │   ├── launcher/          # Splash screen, game card grid, preview UI, focus & navigation
 │   ├── shared/            # Game-agnostic core (input, runtime shell, Babylon host, host bridge, UI, pause guide, pooling, storage, sprite assets, audio, build info, debug, Xbox icons)
@@ -52,7 +53,7 @@ The project compiles to static distributable files (`dist/`) that can be hosted 
 - **Game Engines**: Excalibur.js (launcher + 2D games) and Babylon.js (`@babylonjs/core`, lazily code-split for 3D games)
 - **Language**: TypeScript (`strict` mode, ES modules)
 - **Bundler**: Vite (static production output in `dist/`)
-- **Asset Pipeline**: `sharp` via `scripts/assets/` (manifest-driven 2D sprite-sheet compilation & checks)
+- **Asset Pipelines**: `sharp` via `scripts/assets/` (2D sprite sheets) and headless Blender + pure-Node glTF validator via `scripts/assets3d/` (3D `.glb` models)
 - **Formatting & Linting**: Prettier + ESLint (flat config with `strictTypeChecked` and module-boundary rules) + Knip
 - **Testing**: Vitest (unit tests + V8 coverage) & Playwright (local visual regression E2E)
 - **Xbox Host**: C# UWP (WinUI 2 + WebView2) with native `Windows.Gaming.Input` bridge
@@ -69,6 +70,11 @@ yarn dev
 # Build / verify 2D raster sprite assets
 yarn assets:build
 yarn assets:check
+
+# Build / verify / prototype 3D Blender .glb models
+yarn assets3d:build
+yarn assets3d:check
+yarn assets3d:render path/to/model.py --out /tmp/preview --hero
 
 # Format code / check formatting
 yarn format
