@@ -404,6 +404,10 @@ interface EnemyGraphicSet {
 
 const enemyGraphicCache = new Map<EnemyArchetype, EnemyGraphicSet>();
 
+export function clearEnemyGraphicCache(): void {
+  enemyGraphicCache.clear();
+}
+
 function getEnemyGraphicSet(archetype: EnemyArchetype): EnemyGraphicSet {
   const cached = enemyGraphicCache.get(archetype);
   if (cached) {

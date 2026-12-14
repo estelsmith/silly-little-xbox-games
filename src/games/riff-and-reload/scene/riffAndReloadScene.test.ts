@@ -24,9 +24,17 @@ import {
   WEAPON_STATS,
 } from "../config.ts";
 import { createAimOverlayEntity } from "../entities/aimOverlayEntity.ts";
+import { createAmpPillarEntity } from "../entities/arenaPropEntity.ts";
+import { createBulletEntity } from "../entities/bulletEntity.ts";
+import { createEnemyEntity } from "../entities/enemyEntity.ts";
 import { createGrenadeEntity } from "../entities/grenadeEntity.ts";
+import { createPickupEntity } from "../entities/pickupEntity.ts";
 import { createPlayerEntity } from "../entities/playerEntity.ts";
+import { createSpawnTelegraphEntity } from "../entities/spawnTelegraphEntity.ts";
+import { createStageHazardEntity } from "../entities/stageHazardEntity.ts";
 import { createStageOverlayEntity, getStageFloorGraphic } from "../entities/stageOverlayEntity.ts";
+import { createShockwaveRingEntity } from "../entities/vfxEntity.ts";
+import { StageHazardComponent } from "../components/stageHazardComponent.ts";
 import { MatchState } from "../state/matchState.ts";
 import { ENCORE_PERKS } from "../state/perks.ts";
 import { getPerkIconGraphic } from "./perkIcons.ts";
@@ -719,5 +727,245 @@ describe("RiffAndReloadScene, DebugHandle, and Overlays", () => {
         delete (document as { hidden?: boolean }).hidden;
       }
     }
+  });
+
+  it("handles 2P perk picker co-op disable without softlock, resets aimMode/pointer on binding change, prunes disconnected lobby controllers, cleans up boss/hazards on jumpToWave, and clears all graphic caches on onDeactivate", () => {
+    const channels = new Map<string, InputSnapshot>();
+    const makeSnap = (justPressed: Partial<Record<InputAction, boolean>> = {}): InputSnapshot => ({
+      held: createEmptyActionMap(),
+      justPressed: { ...createEmptyActionMap(), ...justPressed },
+      moveX: 0,
+      moveY: 0,
+      aimX: 0,
+      aimY: 0,
+      gamepadConnected: true,
+    });
+    const bindingKey = (b: InputBinding): string =>
+      b.kind === "gamepad" ? `gp:${String(b.index)}` : "kbm";
+
+    let connectedPads: number[] = [0, 1];
+    channels.set("gp:0", makeSnap());
+    channels.set("gp:1", makeSnap());
+    channels.set("kbm", makeSnap());
+
+    const input: InputReader = {
+      getSnapshot: () => channels.get("gp:0") ?? makeSnap(),
+      isHeld: () => false,
+      justPressed: () => false,
+      getChannelSnapshot: (binding) => channels.get(bindingKey(binding)) ?? makeSnap(),
+      getConnectedGamepadIndices: () => connectedPads,
+      getLastActiveBinding: () => ({ kind: "keyboard-mouse" }),
+    };
+
+    const debug = new DebugRegistry();
+    const scene = new RiffAndReloadScene({
+      input,
+      returnToLauncher: vi.fn(),
+      debug,
+      getAudioContext: () => null,
+    });
+    const fakeEngine = {
+      drawWidth: 1280,
+      drawHeight: 720,
+      canvas: { style: { cursor: "default" } },
+      input: { pointers: { primary: { lastWorldPos: null } } },
+      stats: { currFrame: { actors: { killed: 0 } } },
+    } as unknown as Engine;
+    Object.defineProperty(scene, "engine", { configurable: true, value: fakeEngine });
+
+    scene.onInitialize(fakeEngine);
+    scene.onActivate();
+    expect(debug.getState()?.["isLobby"]).toBe(true);
+
+    // 1. Join P2 with gamepad 1 in lobby, then disconnect gamepad 1 -> pruned immediately
+    channels.set("gp:1", makeSnap({ confirm: true }));
+    scene.onPreUpdate(fakeEngine, 16);
+    channels.set("gp:1", makeSnap());
+    expect(debug.getState()?.["playerCount"]).toBe(2);
+
+    connectedPads = [0];
+    scene.onPreUpdate(fakeEngine, 16);
+    expect(debug.getState()?.["playerCount"]).toBe(1);
+
+    // 2. Replace P1 binding from keyboard-mouse to gamepad 0 in lobby -> aimMode & pointer reset on start
+    const p1Actor = scene.actors.find(
+      (a) => !a.isKilled && a.has(PlayerComponent) && a.get(PlayerComponent).slot === 0,
+    );
+    expect(p1Actor).toBeDefined();
+    const p1Comp = p1Actor?.get(PlayerComponent);
+    if (p1Comp) {
+      p1Comp.aimMode = "mouse";
+      p1Comp.lastPointerX = 500;
+      p1Comp.lastPointerY = 400;
+      p1Comp.hasPointerMoved = true;
+    }
+
+    // Leave kbm from slot 0, join gp:0 in slot 0, and start via gp:0 pause
+    const actions = debug.getActive()?.actions;
+    channels.set("gp:0", makeSnap({ confirm: true }));
+    scene.onPreUpdate(fakeEngine, 16); // gp:0 joins slot 1
+    channels.set("gp:0", makeSnap());
+    // Toggle kbm off via lobby card or just verify setCoopEnabled/startFromLobby resets pointer state
+    // Drop slot 0 (kbm) by pressing pause on gp:0 after enabling 2P -> wait: let's test direct binding switch via startFromLobby
+    // Re-enter lobby with gp:0 only by letting kbm start? Actually let's test starting with gp:0 promoted:
+    // First remove slot 0? Let's test both: gp:0 starts match (2P), then P1 has kbm -> pointer reset!
+    channels.set("gp:0", makeSnap({ pause: true }));
+    scene.onPreUpdate(fakeEngine, 16);
+    channels.set("gp:0", makeSnap());
+    expect(debug.getState()?.["isLobby"]).toBe(false);
+    expect(p1Comp?.lastPointerX).toBeNull();
+    expect(p1Comp?.lastPointerY).toBeNull();
+    expect(p1Comp?.hasPointerMoved).toBe(false);
+    expect(p1Comp?.aimMode).toBe("mouse");
+
+    // 3. 2P Perk Picker softlock fix (Case A: P1 locked in, then co-op disabled -> applies P1's perk and closes picker)
+    expect(debug.getState()?.["playerCount"]).toBe(2);
+    debug.invoke("openPerkPicker");
+    expect(debug.getState()?.["isChoosingPerk"]).toBe(true);
+    channels.set("kbm", makeSnap({ confirm: true }));
+    scene.onPreUpdate(fakeEngine, 16);
+    channels.set("kbm", makeSnap());
+    expect(debug.getState()?.["isChoosingPerk"]).toBe(true);
+    expect(debug.getState()?.["perkLockedByPlayer"]).toEqual([true, false]);
+
+    actions?.["setCoopEnabled"]?.(false);
+    expect(debug.getState()?.["playerCount"]).toBe(1);
+    expect(debug.getState()?.["isChoosingPerk"]).toBe(false);
+    expect((debug.getState()?.["ownedPerks"] as string[]).length).toBe(1);
+
+    // 3b. 2P Perk Picker softlock fix (Case B: co-op disabled BEFORE P1 locks in -> P1 confirm still closes picker!)
+    actions?.["setCoopEnabled"]?.(true);
+    debug.invoke("openPerkPicker");
+    expect(debug.getState()?.["isChoosingPerk"]).toBe(true);
+    actions?.["setCoopEnabled"]?.(false);
+    expect(debug.getState()?.["isChoosingPerk"]).toBe(true);
+    channels.set("gp:0", makeSnap({ confirm: true }));
+    scene.onPreUpdate(fakeEngine, 16);
+    channels.set("gp:0", makeSnap());
+    expect(debug.getState()?.["isChoosingPerk"]).toBe(false);
+    expect((debug.getState()?.["ownedPerks"] as string[]).length).toBe(2);
+
+    // 4. jumpToWave() clears active enemies, hazards, and stale boss HP/enrage state
+    actions?.["spawnEnemy"]?.("boss", 640, 200);
+    const hazard = createStageHazardEntity("flame_vent", 400, 400);
+    scene.add(hazard);
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["bossName"]).toBe("THE AMP GOLEM");
+    debug.invoke("wave", 2);
+    expect(debug.getState()?.["wave"]).toBe(2);
+    expect(debug.getState()?.["bossName"]).toBeNull();
+    expect(debug.getState()?.["bossEnraged"]).toBe(false);
+    expect(scene.actors.filter((a) => isLiveActor(a) && a.has(StageHazardComponent))).toHaveLength(
+      0,
+    );
+
+    // 5. onDeactivate() clears all 12 module-level graphic caches
+    const floorBefore = getStageFloorGraphic();
+    const pauseControlsBefore = scene.actors.find((a) => a.name === "pause-controls-card")?.graphics
+      .current;
+    const perkIconBefore = getPerkIconGraphic("steady_hands", 28);
+    const weaponIconBefore = getWeaponIconGraphic("pistol", "normal");
+    const grenadeHudBefore = getGrenadeHudIconGraphic(true);
+    const enemyBefore = createEnemyEntity("rusher", 100, 100).graphics.current;
+    const playerBefore = createPlayerEntity().graphics.current;
+    const bulletBefore = createBulletEntity({
+      x: 100,
+      y: 100,
+      angle: 0,
+      speed: 100,
+      damage: 10,
+      faction: "player",
+    }).graphics.current;
+    const pillarBefore = createAmpPillarEntity(200, 200).graphics.current;
+    const grenadeBefore = createGrenadeEntity(200, 200, 0).graphics.current;
+    const pickupBefore = createPickupEntity("health", 200, 200).graphics.current;
+    const telegraphBefore = createSpawnTelegraphEntity("rusher", 200, 200).graphics.current;
+    const vfxBefore = createShockwaveRingEntity(200, 200, 64, "#fde047").graphics.current;
+
+    scene.onDeactivate();
+
+    expect(getStageFloorGraphic() !== floorBefore).toBe(true);
+    expect(getPerkIconGraphic("steady_hands", 28) !== perkIconBefore).toBe(true);
+    expect(getWeaponIconGraphic("pistol", "normal") !== weaponIconBefore).toBe(true);
+    expect(getGrenadeHudIconGraphic(true) !== grenadeHudBefore).toBe(true);
+    expect(createEnemyEntity("rusher", 100, 100).graphics.current !== enemyBefore).toBe(true);
+    expect(createPlayerEntity().graphics.current !== playerBefore).toBe(true);
+    expect(
+      createBulletEntity({
+        x: 100,
+        y: 100,
+        angle: 0,
+        speed: 100,
+        damage: 10,
+        faction: "player",
+      }).graphics.current !== bulletBefore,
+    ).toBe(true);
+    expect(createAmpPillarEntity(200, 200).graphics.current !== pillarBefore).toBe(true);
+    expect(createGrenadeEntity(200, 200, 0).graphics.current !== grenadeBefore).toBe(true);
+    expect(createPickupEntity("health", 200, 200).graphics.current !== pickupBefore).toBe(true);
+    expect(
+      createSpawnTelegraphEntity("rusher", 200, 200).graphics.current !== telegraphBefore,
+    ).toBe(true);
+    expect(createShockwaveRingEntity(200, 200, 64, "#fde047").graphics.current !== vfxBefore).toBe(
+      true,
+    );
+
+    // Re-activating rebuilds cleared pause guide cards and verifies gamepad promotion sets aimMode="gamepad"
+    scene.onActivate();
+    const pauseControlsAfter = scene.actors.find((a) => a.name === "pause-controls-card")?.graphics
+      .current;
+    expect(pauseControlsAfter !== pauseControlsBefore).toBe(true);
+
+    // Leave P1 (kbm), join P2 (gp:0), then startFromLobby promotes gp:0 -> P1 with aimMode="gamepad"
+    const lobbyP1 = scene.actors.find(
+      (a) => !a.isKilled && a.has(PlayerComponent) && a.get(PlayerComponent).slot === 0,
+    );
+    const lobbyP1Comp = lobbyP1?.get(PlayerComponent);
+    expect(lobbyP1Comp?.aimMode).toBe("mouse");
+    if (lobbyP1Comp) {
+      lobbyP1Comp.lastPointerX = 123;
+      lobbyP1Comp.lastPointerY = 456;
+      lobbyP1Comp.hasPointerMoved = true;
+    }
+    // Join gp:0 into slot 1, then toggle slot 0 off via lobby card? Or toggle via kbm/gamepad:
+    // Actually pressing confirm on gp:0 joins slot 1; then setCoopEnabled/startFromLobby updates binding.
+    // Let's also verify setCoopEnabled(true) with a gamepad P1 resets aimMode cleanly:
+    const gp0Input: InputReader = {
+      getSnapshot: () => channels.get("gp:0") ?? makeSnap(),
+      isHeld: () => false,
+      justPressed: () => false,
+      getChannelSnapshot: (binding) => channels.get(bindingKey(binding)) ?? makeSnap(),
+      getConnectedGamepadIndices: () => [0],
+      getLastActiveBinding: () => ({ kind: "gamepad", index: 0 }),
+    };
+    scene.onDeactivate();
+
+    const gpScene = new RiffAndReloadScene({
+      input: gp0Input,
+      returnToLauncher: vi.fn(),
+      debug,
+    });
+    Object.defineProperty(gpScene, "engine", { configurable: true, value: fakeEngine });
+    gpScene.onInitialize(fakeEngine);
+    gpScene.onActivate();
+    const gpPlayer = gpScene.actors.find(
+      (a) => !a.isKilled && a.has(PlayerComponent) && a.get(PlayerComponent).slot === 0,
+    );
+    const gpComp = gpPlayer?.get(PlayerComponent);
+    if (gpComp) {
+      gpComp.aimMode = "mouse";
+      gpComp.lastPointerX = 321;
+      gpComp.lastPointerY = 654;
+      gpComp.hasPointerMoved = true;
+    }
+    channels.set("gp:0", makeSnap({ pause: true }));
+    gpScene.onPreUpdate(fakeEngine, 16);
+    channels.set("gp:0", makeSnap());
+    expect(gpComp?.aimMode).toBe("gamepad");
+    expect(gpComp?.lastPointerX).toBeNull();
+    expect(gpComp?.lastPointerY).toBeNull();
+    expect(gpComp?.hasPointerMoved).toBe(false);
+    // Owned AudioContext path (no getAudioContext passed) disposes cleanly on onDeactivate()
+    gpScene.onDeactivate();
   });
 });

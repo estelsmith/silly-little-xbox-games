@@ -234,7 +234,14 @@ export class PlayerControlSystem extends System {
     this.projectileQuery = world.query([ProjectileComponent]);
   }
 
+  clearScratch(): void {
+    this.propsScratch.length = 0;
+    this.enemiesScratch.length = 0;
+    this.playersScratch.length = 0;
+  }
+
   reset(): void {
+    this.clearScratch();
     this.fallbackLastPointerX = null;
     this.fallbackLastPointerY = null;
     this.fallbackHasPointerMoved = false;
@@ -283,7 +290,10 @@ export class PlayerControlSystem extends System {
 
       if (playerComp?.isDowned) {
         player.vel.setTo(0, 0);
-        player.graphics.use("downed");
+        if (playerComp.currentGraphicName !== "downed") {
+          playerComp.currentGraphicName = "downed";
+          player.graphics.use("downed");
+        }
         player.graphics.opacity = 1;
         continue;
       }
@@ -297,14 +307,15 @@ export class PlayerControlSystem extends System {
           : this.input.getSnapshot();
 
       // Sync weapon-matched player silhouette whenever active weapon changes
-      const lastWeaponId = playerComp ? playerComp.lastWeaponId : this.fallbackLastWeaponId;
-      if (lastWeaponId !== weapon.weaponId) {
-        player.graphics.use(weapon.weaponId);
-        if (playerComp) {
-          playerComp.lastWeaponId = weapon.weaponId;
-        } else {
-          this.fallbackLastWeaponId = weapon.weaponId;
+      if (playerComp) {
+        if (playerComp.currentGraphicName !== weapon.weaponId) {
+          playerComp.currentGraphicName = weapon.weaponId;
+          player.graphics.use(weapon.weaponId);
         }
+        playerComp.lastWeaponId = weapon.weaponId;
+      } else if (this.fallbackLastWeaponId !== weapon.weaponId) {
+        this.fallbackLastWeaponId = weapon.weaponId;
+        player.graphics.use(weapon.weaponId);
       }
 
       health.tickTimers(dtSec);
@@ -507,10 +518,14 @@ export class PlayerControlSystem extends System {
         }
 
         if (weapon.weaponId !== prevWeaponId) {
-          player.graphics.use(weapon.weaponId);
           if (playerComp) {
+            if (playerComp.currentGraphicName !== weapon.weaponId) {
+              playerComp.currentGraphicName = weapon.weaponId;
+              player.graphics.use(weapon.weaponId);
+            }
             playerComp.lastWeaponId = weapon.weaponId;
           } else {
+            player.graphics.use(weapon.weaponId);
             this.fallbackLastWeaponId = weapon.weaponId;
           }
           this.audio.playReloadStart();
@@ -605,7 +620,10 @@ export class PlayerControlSystem extends System {
           clearPlayerTransientCombatState(downed);
           downedHealth.hp = Math.max(1, Math.round(downedHealth.maxHp * COOP_REVIVE_HP_RATIO));
           downedHealth.invulnerableTimerSec = COOP_REVIVE_INVULN_SEC;
-          downed.graphics.use(downedWeapon.weaponId);
+          if (downedComp.currentGraphicName !== downedWeapon.weaponId) {
+            downedComp.currentGraphicName = downedWeapon.weaponId;
+            downed.graphics.use(downedWeapon.weaponId);
+          }
           downedComp.lastWeaponId = downedWeapon.weaponId;
           this.audio.playReloadPerfect();
           this.spawnRing(downed.pos.x, downed.pos.y, 76, "#4ade80", 0.32, 4);
@@ -940,8 +958,8 @@ export class PlayerControlSystem extends System {
       const dy = enemy.pos.y - player.pos.y;
       const maxDist = DASH_SHOCKWAVE_RADIUS + enemyComp.radius;
       if (dx * dx + dy * dy <= maxDist * maxDist) {
-        weapon.dashDamageHitIds.add(enemyComp.instanceId);
         if (enemyHealth.applyDamage(DASH_SHOCKWAVE_DAMAGE)) {
+          weapon.dashDamageHitIds.add(enemyComp.instanceId);
           const pushAngle = Math.atan2(dy, dx);
           enemyComp.applyKnockback(pushAngle, 340);
           this.audio.playEnemyHit();

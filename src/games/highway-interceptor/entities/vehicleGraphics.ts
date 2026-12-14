@@ -15,6 +15,10 @@ import type { HighwayProjectileKind } from "../components/projectileComponent.ts
 
 const spriteCache = new Map<string, Canvas>();
 
+export function clearVehicleGraphicsCache(): void {
+  spriteCache.clear();
+}
+
 function getOrCreateSprite(
   key: string,
   width: number,

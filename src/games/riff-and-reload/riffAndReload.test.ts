@@ -2778,4 +2778,242 @@ describe("Riff & Reload ECS Systems", () => {
     expect(p1Weapon.reloadJammed).toBe(false);
     expect(p1Health.hitFlashTimerSec).toBe(0);
   });
+
+  it("defers hazard and shockwave-dash hit-set tracking until applyDamage succeeds, snaps bounced grenades/bomblets outside pillars, and tracks per-player beat streaks", () => {
+    // 1. Stage hazard does NOT mark invulnerable enemy or player permanently immune
+    const hazScene = new Scene();
+    const hazState = new MatchState();
+    const hazAudio = new MetalAudioEngine(() => null);
+    const combat = new CombatSystem(hazScene.world, hazScene, hazState, hazAudio);
+
+    const player = createPlayerEntity({ slot: 0, x: 400, y: 360 });
+    const playerHealth = player.get(HealthComponent);
+    playerHealth.invulnerableTimerSec = 0.5;
+    hazScene.add(player);
+
+    const enemy = createEnemyEntity("rusher", 410, 360, 100);
+    const enemyHealth = enemy.get(HealthComponent);
+    enemyHealth.invulnerableTimerSec = 0.5;
+    hazScene.add(enemy);
+
+    const vent = createStageHazardEntity("flame_vent", 400, 360, {
+      telegraphSec: 0.01,
+      activeSec: 1.0,
+      enemyDamage: 40,
+      playerDamage: 20,
+    });
+    hazScene.add(vent);
+
+    // Frame 1: hazard activates while both targets are invulnerable -> neither takes damage or is marked hit
+    combat.onUpdate(50);
+    expect(playerHealth.hp).toBe(100);
+    expect(enemyHealth.hp).toBe(100);
+    const hazComp = vent.get(StageHazardComponent);
+    expect(hazComp.damagedPlayerSlots.size).toBe(0);
+    expect(hazComp.damagedEnemyIds.size).toBe(0);
+
+    // Clear invulnerability -> next frame damages both and marks them hit
+    playerHealth.invulnerableTimerSec = 0;
+    enemyHealth.invulnerableTimerSec = 0;
+    combat.onUpdate(16);
+    expect(playerHealth.hp).toBe(80);
+    expect(enemyHealth.hp).toBe(60);
+    expect(hazComp.damagedPlayerSlots.has(0)).toBe(true);
+    expect(hazComp.damagedEnemyIds.has(enemy.get(EnemyComponent).instanceId)).toBe(true);
+
+    // 2. Shockwave Dash does NOT mark invulnerable enemy as hit until applyDamage succeeds
+    const dashScene = new Scene();
+    const dashState = new MatchState();
+    dashState.ownedPerks.add("shockwave_dash");
+    const idleSnap: InputSnapshot = {
+      held: createEmptyActionMap(),
+      justPressed: createEmptyActionMap(),
+      moveX: 0,
+      moveY: 0,
+      aimX: 0,
+      aimY: 0,
+      gamepadConnected: false,
+    };
+    const dashInput: InputReader = {
+      getSnapshot: () => idleSnap,
+      isHeld: () => false,
+      justPressed: () => false,
+    };
+    const dashControl = new PlayerControlSystem(
+      dashScene.world,
+      dashScene,
+      dashInput,
+      dashState,
+      hazAudio,
+    );
+    const dashPlayer = createPlayerEntity({ slot: 0, x: 400, y: 360 });
+    const dashWeapon = dashPlayer.get(WeaponComponent);
+    dashWeapon.startDash(1, 0);
+    dashScene.add(dashPlayer);
+
+    const dashTarget = createEnemyEntity("brute", 415, 360, 120);
+    const dashTargetHealth = dashTarget.get(HealthComponent);
+    dashTargetHealth.invulnerableTimerSec = 0.5;
+    dashScene.add(dashTarget);
+
+    dashControl.onUpdate(16);
+    expect(dashTargetHealth.hp).toBe(120);
+    expect(dashWeapon.dashDamageHitIds.size).toBe(0);
+
+    dashTargetHealth.invulnerableTimerSec = 0;
+    dashControl.onUpdate(16);
+    expect(dashTargetHealth.hp).toBeLessThan(120);
+    expect(dashWeapon.dashDamageHitIds.has(dashTarget.get(EnemyComponent).instanceId)).toBe(true);
+
+    // 3. Grenade (radius 9) and cluster bomblet (radius 6) snap cleanly outside Amp Pillar face
+    const grenScene = new Scene();
+    const grenState = new MatchState();
+    const grenSystem = new GrenadeSystem(grenScene.world, grenScene, grenState, hazAudio);
+    const pillar = createAmpPillarEntity(600, 360);
+    grenScene.add(pillar);
+
+    const stdGrenade = createGrenadeEntity(584, 360, 0, { speed: 200, fuseSec: 2 });
+    const bomblet = createGrenadeEntity(584, 360, 0, {
+      speed: 200,
+      fuseSec: 2,
+      isClusterBomblet: true,
+    });
+    grenScene.add(stdGrenade);
+    grenScene.add(bomblet);
+
+    grenSystem.onUpdate(16);
+    expect(stdGrenade.pos.x).toBe(600 - (AMP_PILLAR_HALF_SIZE + 9 + 1));
+    expect(stdGrenade.vel.x).toBeLessThan(0);
+    expect(bomblet.pos.x).toBe(600 - (AMP_PILLAR_HALF_SIZE + 6 + 1));
+    expect(bomblet.vel.x).toBeLessThan(0);
+
+    // 4. Per-player co-op beatStreak tracks P1 and P2 independently with beatStreak delegating to slot 0
+    const beatState = new MatchState();
+    beatState.registerBeatShot(true, 0);
+    beatState.registerBeatShot(true, 0);
+    beatState.registerBeatShot(true, 1);
+    expect(beatState.beatStreak).toBe(2);
+    expect(beatState.getBeatStreak(0)).toBe(2);
+    expect(beatState.getBeatStreak(1)).toBe(1);
+
+    // P2 missing a beat resets P2 only, preserving P1's streak
+    beatState.registerBeatShot(false, 1);
+    expect(beatState.beatStreak).toBe(2);
+    expect(beatState.getBeatStreak(1)).toBe(0);
+
+    beatState.beatStreak = 5;
+    expect(beatState.beatStreakByPlayer[0]).toBe(5);
+    beatState.reset();
+    expect(beatState.beatStreakByPlayer).toEqual([0, 0]);
+  });
+
+  it("verifies fill-bar scaling without Rectangle.width mutation, guarded graphics.use, ParticleBatch single save/restore, hoisted ComboTierInfo, pool telemetry reset, and system clearScratch", () => {
+    // 1. Hoisted ComboTierInfo returns identical object references
+    expect(getComboTierInfo(1)).toBe(getComboTierInfo(1));
+    expect(getComboTierInfo(2)).toBe(getComboTierInfo(2));
+    expect(getComboTierInfo(3)).toBe(getComboTierInfo(3));
+    expect(getComboTierInfo(4)).toBe(getComboTierInfo(4));
+    expect(getComboTierInfo(6)).toBe(getComboTierInfo(6));
+    expect(getComboTierInfo(8)).toBe(getComboTierInfo(8));
+
+    // 2. ParticleBatch invokes ctx.save/restore once per batch draw instead of per particle/casing
+    const batch = new ParticleBatch();
+    for (let i = 0; i < 10; i += 1) {
+      batch.spawnHitParticle({ x: 100 + i, y: 100, directionAngle: 0, colorHex: "#fde047" });
+      batch.spawnShellCasing(100 + i, 100, 0);
+    }
+    const saveSpy = vi.fn();
+    const restoreSpy = vi.fn();
+    const batchCtx = {
+      save: saveSpy,
+      restore: restoreSpy,
+      opacity: 1,
+      drawCircle: vi.fn(),
+      drawLine: vi.fn(),
+    } as unknown as ExcaliburGraphicsContext;
+    batch.particleActor.graphics.onPostDraw?.(batchCtx, 16);
+    expect(saveSpy).toHaveBeenCalledTimes(1);
+    expect(restoreSpy).toHaveBeenCalledTimes(1);
+    batch.casingActor.graphics.onPostDraw?.(batchCtx, 16);
+    expect(saveSpy).toHaveBeenCalledTimes(2);
+    expect(restoreSpy).toHaveBeenCalledTimes(2);
+
+    // 3. ArenaHud scales left-anchored fill-bar actors and hides them at 0
+    const hudScene = new Scene();
+    const hud = new ArenaHud(hudScene);
+    const hudState = new MatchState();
+    const weapon = new WeaponComponent();
+    hudState.intensity = 0.5;
+    hudState.overdriveCharge = 0.5;
+    hud.sync(50, 100, weapon, hudState, 0.016);
+
+    const p1AmpFill = hudScene.actors.find((a) => a.name === "hud-amp-fill");
+    expect(p1AmpFill?.graphics.isVisible).toBe(true);
+    expect(p1AmpFill?.scale.x).toBeCloseTo(0.5, 2);
+
+    hudState.overdriveCharge = 0;
+    hud.sync(0, 100, weapon, hudState, 0.016);
+    expect(p1AmpFill?.graphics.isVisible).toBe(false);
+
+    // Ready pulse swaps to static ready graphic and animates scale/glow opacity
+    hudState.overdriveCharge = 1;
+    hud.sync(100, 100, weapon, hudState, 0.016);
+    expect(p1AmpFill?.graphics.isVisible).toBe(true);
+    expect(p1AmpFill?.graphics.current).toBe(p1AmpFill?.graphics.getGraphic("ready"));
+
+    // 4. EnemyAiSystem guards graphics.use() so steady-state frames do not re-invoke use()
+    const aiScene = new Scene();
+    const aiState = new MatchState();
+    const aiAudio = new MetalAudioEngine(() => null);
+    const aiSystem = new EnemyAiSystem(aiScene.world, aiScene, aiState);
+    const aiPlayer = createPlayerEntity({ slot: 0, x: 200, y: 360 });
+    const aiEnemy = createEnemyEntity("rusher", 400, 360);
+    aiScene.add(aiPlayer);
+    aiScene.add(aiEnemy);
+
+    const useSpy = vi.spyOn(aiEnemy.graphics, "use");
+    aiSystem.onUpdate(16);
+    aiSystem.onUpdate(16);
+    expect(useSpy).not.toHaveBeenCalled();
+    aiEnemy.get(HealthComponent).applyDamage(5);
+    aiSystem.onUpdate(16);
+    expect(useSpy).toHaveBeenCalledTimes(1);
+    expect(useSpy).toHaveBeenCalledWith("flash");
+
+    // 5. RiffEntityPools.clear() resets allocation/reuse counters and system clearScratch() runs cleanly
+    const pools = new RiffEntityPools(aiScene);
+    pools.attachAndWarm();
+    expect(pools.getStats().allocations).toBeGreaterThan(0);
+    pools.clear();
+    expect(pools.getStats()).toEqual({ allocations: 0, reuses: 0, totalPooledEntities: 0 });
+
+    const combatSys = new CombatSystem(aiScene.world, aiScene, aiState, aiAudio);
+    const grenSys = new GrenadeSystem(aiScene.world, aiScene, aiState, aiAudio);
+    const pickupSys = new PickupSystem(aiScene.world, aiState, aiAudio, aiScene);
+    const lifeSys = new LifetimeSystem(aiScene.world, aiState);
+    const idleSnap: InputSnapshot = {
+      held: createEmptyActionMap(),
+      justPressed: createEmptyActionMap(),
+      moveX: 0,
+      moveY: 0,
+      aimX: 0,
+      aimY: 0,
+      gamepadConnected: false,
+    };
+    const ctrlSys = new PlayerControlSystem(
+      aiScene.world,
+      aiScene,
+      { getSnapshot: () => idleSnap, isHeld: () => false, justPressed: () => false },
+      aiState,
+      aiAudio,
+    );
+    expect(() => {
+      aiSystem.clearScratch();
+      combatSys.clearScratch();
+      grenSys.clearScratch();
+      pickupSys.clearScratch();
+      lifeSys.clearScratch();
+      ctrlSys.clearScratch();
+    }).not.toThrow();
+  });
 });

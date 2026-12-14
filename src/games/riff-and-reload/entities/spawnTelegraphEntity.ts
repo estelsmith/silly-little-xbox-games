@@ -4,6 +4,10 @@ import { ENEMY_STATS, type EnemyArchetype } from "../config.ts";
 
 const telegraphGraphicCache = new Map<EnemyArchetype, Circle>();
 
+export function clearSpawnTelegraphGraphicCache(): void {
+  telegraphGraphicCache.clear();
+}
+
 function getTelegraphGraphic(archetype: EnemyArchetype): Circle {
   let graphic = telegraphGraphicCache.get(archetype);
   if (!graphic) {

@@ -1,5 +1,5 @@
 import { getSafeStorage, writeStorageJson, type StorageLike } from "../../shared/storage.ts";
-import { MAX_PLACED_LAMPS, SHOVEL_TIERS } from "./config.ts";
+import { GRID_X, GRID_Y, GRID_Z, MAX_PLACED_LAMPS, SHOVEL_TIERS } from "./config.ts";
 import type { PlacedLamp, RunStats } from "./simulation.ts";
 
 export const SAVE_STORAGE_KEY = "silly-xbox-games:im-diggin-your-hole:save:v1";
@@ -141,6 +141,9 @@ export function parseDigSaveData(raw: string): DigSaveData | null {
       !isFiniteNum(parsed["seed"]) ||
       typeof parsed["densityRleBase64"] !== "string"
     ) {
+      return null;
+    }
+    if (decodeRleBytes(parsed["densityRleBase64"], GRID_X * GRID_Y * GRID_Z) === null) {
       return null;
     }
     const player = parsed["player"];
@@ -329,18 +332,22 @@ export function clearDigSaveData(storage: SaveStorage | null): void {
   }
 }
 
+function clampFiniteNonNeg(value: number): number {
+  return Number.isFinite(value) ? Math.max(0, value) : 0;
+}
+
 export function summarizeSaveData(data: DigSaveData): SaveSummary {
-  const idx = Math.max(
-    0,
-    Math.min(SHOVEL_TIERS.length - 1, Math.floor(data.economy.shovelTierIdx)),
-  );
+  const rawIdx = Number.isFinite(data.economy.shovelTierIdx)
+    ? Math.floor(data.economy.shovelTierIdx)
+    : 0;
+  const idx = Math.max(0, Math.min(SHOVEL_TIERS.length - 1, rawIdx));
   const shovelName = SHOVEL_TIERS[idx]?.name ?? "Rusty Shovel";
   return {
     savedAtIso: data.savedAtIso,
-    depth: Math.max(0, -data.player.y),
-    maxDepth: data.stats.maxDepth,
-    cash: data.economy.cash,
+    depth: clampFiniteNonNeg(-data.player.y),
+    maxDepth: clampFiniteNonNeg(data.stats.maxDepth),
+    cash: Math.floor(clampFiniteNonNeg(data.economy.cash)),
     shovelName,
-    treasuresCollected: data.stats.treasuresCollected,
+    treasuresCollected: Math.floor(clampFiniteNonNeg(data.stats.treasuresCollected)),
   };
 }

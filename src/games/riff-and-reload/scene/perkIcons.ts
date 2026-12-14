@@ -5,6 +5,10 @@ import { getPerkDefinition, type EncorePerkId } from "../state/perks.ts";
 const ICON_BG = "rgba(15, 23, 42, 0.92)";
 const perkIconCache = new Map<string, Canvas>();
 
+export function clearPerkIconCache(): void {
+  perkIconCache.clear();
+}
+
 function drawPerkGlyph(
   ctx: CanvasRenderingContext2D,
   perkId: EncorePerkId,

@@ -82,18 +82,26 @@ describe("VoxelWorld & Surface Nets", () => {
     expect(world.consumeDirtyChunks()).toEqual([]);
   });
 
-  it("generates single-pass flat-shaded Surface Nets geometry with verified outward +Y normals", () => {
+  it("generates single-pass unindexed flat-shaded Surface Nets geometry with stride-3 RGB colors and verified outward +Y normals", () => {
     const world = new VoxelWorld();
     const topChunkIdx = world.chunkCount - 1;
     const geom = world.buildChunkGeometry(topChunkIdx);
 
     expect(geom.triangleCount).toBeGreaterThan(100);
+    expect(geom.triangleCount).toBe(geom.positions.length / 9);
     expect(geom.normals.length).toBe(geom.positions.length);
-    expect(geom.colors.length).toBe((geom.positions.length / 3) * 4);
+    // Stride-3 RGB colors match positions.length; unindexed geometry omits redundant index buffer
+    expect(geom.colors.length).toBe(geom.positions.length);
+    expect(geom.indices.length).toBe(0);
 
     // Direct flat-shaded normals must match Babylon's VertexData.ComputeNormals
+    const vertexCount = geom.positions.length / 3;
+    const seqIndices = new Uint32Array(vertexCount);
+    for (let i = 0; i < vertexCount; i += 1) {
+      seqIndices[i] = i;
+    }
     const expectedNormals = new Float32Array(geom.positions.length);
-    VertexData.ComputeNormals(geom.positions, geom.indices, expectedNormals);
+    VertexData.ComputeNormals(geom.positions, seqIndices, expectedNormals);
     for (let i = 0; i < geom.normals.length; i += 1) {
       expect(geom.normals[i]).toBeCloseTo(expectedNormals[i] ?? 0, 4);
     }
@@ -107,6 +115,13 @@ describe("VoxelWorld & Surface Nets", () => {
       }
     }
     expect(upwardCount).toBeGreaterThan(100);
+
+    // Subsequent chunk builds reuse internal scratch buffers without mutating prior returned arrays
+    const snapshotPos = new Float32Array(geom.positions);
+    world.carveSphere(0, -1.2, 0, 2.0, 4);
+    const rebuilt = world.buildChunkGeometry(topChunkIdx);
+    expect(rebuilt.positions).not.toBe(geom.positions);
+    expect(geom.positions).toEqual(snapshotPos);
   });
 
   it("generates inward-facing pit wall normals on all 4 cardinal walls when a hole is carved", () => {

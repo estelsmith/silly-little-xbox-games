@@ -38,6 +38,10 @@ export class PickupSystem extends System {
     this.playerQuery = world.query([WeaponComponent, HealthComponent]);
   }
 
+  clearScratch(): void {
+    this.alivePlayersScratch.length = 0;
+  }
+
   override onUpdate(elapsedMs: number): void {
     if (this.state.isSimulationHalted) {
       return;

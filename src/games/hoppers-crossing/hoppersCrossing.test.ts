@@ -6,6 +6,7 @@ import { CrossingAudioEngine } from "./audio/crossingAudio.ts";
 import { FrogComponent } from "./components/frogComponent.ts";
 import { LaneObjectComponent } from "./components/laneObjectComponent.ts";
 import {
+  BOARD_EDGE_MARGIN_PX,
   BOARD_LEFT_X,
   BOARD_RIGHT_X,
   EXTRA_LIFE_SCORE,
@@ -1347,5 +1348,130 @@ describe("Hopper's Crossing ECS Systems", () => {
     // Picked up mid-hop while crossing over top of her!
     expect(state.carryingLadyFrog).toBe(true);
     expect(lady.get(LaneObjectComponent).collected).toBe(true);
+  });
+
+  it("clamps edge-overlapping river platform landings inside board bounds and skips unsafe clamps", () => {
+    const minX = BOARD_LEFT_X + BOARD_EDGE_MARGIN_PX;
+    const maxX = BOARD_RIGHT_X - BOARD_EDGE_MARGIN_PX;
+
+    // 1. Left-edge log: center at 0, width 160 (extends to +80, well past minX = 42).
+    //    Nearest discrete slot center is ~+26.7 (< minX); clamping to minX stays on the log!
+    const leftEdgeLog = createLaneObjectEntity(0, {
+      category: "log",
+      row: 5,
+      direction: 1,
+      speedPx: 0,
+      width: 160,
+      height: 36,
+      wrapSpan: 1500,
+      platformKind: "log_medium",
+    });
+    const leftSlot = findPlatformLandingSlot(minX + 4, 5, [leftEdgeLog], 0);
+    expect(leftSlot).not.toBeNull();
+    expect(leftSlot?.predictedWorldX).toBe(minX);
+    expect(leftSlot?.localOffsetX).toBeCloseTo(minX - leftEdgeLog.pos.x, 5);
+
+    // 2. Right-edge log: center at BOARD_RIGHT_X, width 160 (extends to BOARD_RIGHT_X - 80, well inside maxX).
+    const rightEdgeLog = createLaneObjectEntity(BOARD_RIGHT_X, {
+      category: "log",
+      row: 5,
+      direction: -1,
+      speedPx: 0,
+      width: 160,
+      height: 36,
+      wrapSpan: 1500,
+      platformKind: "log_medium",
+    });
+    const rightSlot = findPlatformLandingSlot(maxX - 4, 5, [rightEdgeLog], 0);
+    expect(rightSlot).not.toBeNull();
+    expect(rightSlot?.predictedWorldX).toBe(maxX);
+    expect(rightSlot?.localOffsetX).toBeCloseTo(maxX - rightEdgeLog.pos.x, 5);
+
+    // 3. Almost-offscreen log: right edge at minX - 4 (only reachable via grace), so clamping to minX falls off log -> skipped
+    const offscreenLog = createLaneObjectEntity(minX - 84, {
+      category: "log",
+      row: 5,
+      direction: -1,
+      speedPx: 0,
+      width: 160,
+      height: 36,
+      wrapSpan: 1500,
+      platformKind: "log_medium",
+    });
+    expect(findPlatformLandingSlot(minX, 5, [offscreenLog], 0)).toBeNull();
+
+    // 4. Open crocodile jaws near left edge: clamping into open head skips the platform, while closed jaws allow it
+    const edgeCroc = createLaneObjectEntity(-20, {
+      category: "croc",
+      row: 1,
+      direction: 1,
+      speedPx: 0,
+      width: 200,
+      height: 38,
+      wrapSpan: 1580,
+      platformKind: "croc",
+    });
+    const crocComp = edgeCroc.get(LaneObjectComponent);
+    // Slot 2 is at localX ~+25 -> worldX ~+5 (< minX = 42); clamping to minX gives localX = +62 (in open jaws!)
+    crocComp.jawsOpen = true;
+    expect(findPlatformLandingSlot(minX, 1, [edgeCroc], 0)).toBeNull();
+    crocComp.jawsOpen = false;
+    const closedCrocSlot = findPlatformLandingSlot(minX, 1, [edgeCroc], 0);
+    expect(closedCrocSlot).not.toBeNull();
+    expect(closedCrocSlot?.predictedWorldX).toBe(minX);
+
+    // 5. Full ECS vertical hop from median onto a left-edge log moving slowly right survives (no instant "edge" death!)
+    const scene = new Scene();
+    const state = new HoppersMatchState();
+    state.reset();
+    const input = createControllableInput();
+    const audio = new CrossingAudioEngine(() => null);
+    const motion = new LaneMotionSystem(scene.world, state);
+    const control = new FrogControlSystem(scene.world, input.reader, state, audio);
+    const particles = new CrossingParticleBatch();
+    const rules = new CrossingRulesSystem(scene.world, state, audio, input.reader, particles, {
+      onSpawnFloatingText: vi.fn(),
+      onSpawnLadyFrog: vi.fn(),
+      onLevelAdvance: vi.fn(),
+      onGameOver: vi.fn(),
+    });
+
+    const movingEdgeLog = createLaneObjectEntity(-10, {
+      category: "log",
+      row: 5,
+      direction: 1,
+      speedPx: 60,
+      width: 160,
+      height: 36,
+      wrapSpan: 1500,
+      platformKind: "log_medium",
+    });
+    scene.add(movingEdgeLog);
+
+    const frog = createFrogEntity();
+    frog.pos.setTo(minX + 4, getRowCenterY(ROW_MEDIAN));
+    const frogComp = frog.get(FrogComponent);
+    frogComp.row = ROW_MEDIAN;
+    frogComp.prevX = frog.pos.x;
+    frogComp.prevY = frog.pos.y;
+    scene.add(frog);
+
+    const stepAll = (ms: number): void => {
+      motion.onUpdate(ms);
+      control.onUpdate(ms);
+      rules.onUpdate(ms);
+    };
+
+    input.setJustPressed({ up: true });
+    stepAll(20);
+    input.clear();
+    stepAll(50);
+    stepAll(50);
+
+    expect(frogComp.isHopping).toBe(false);
+    expect(frogComp.row).toBe(5);
+    expect(frog.pos.x).toBeGreaterThanOrEqual(minX);
+    expect(state.lastDeathReason).toBeNull();
+    expect(state.lives).toBe(3);
   });
 });

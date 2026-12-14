@@ -6,6 +6,7 @@ import { HealthComponent } from "../components/healthComponent.ts";
 import { PlayerComponent } from "../components/playerComponent.ts";
 import { isLiveActor, releaseEntity } from "../../../shared/poolable.ts";
 import { SpawnTelegraphComponent } from "../components/spawnTelegraphComponent.ts";
+import { StageHazardComponent } from "../components/stageHazardComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
 import {
   ALL_WEAPON_IDS,
@@ -51,6 +52,7 @@ export class SpawnWaveSystem extends System {
   override readonly systemType = SystemType.Update;
   private readonly enemyQuery: Query<typeof EnemyComponent>;
   private readonly telegraphQuery: Query<typeof SpawnTelegraphComponent>;
+  private readonly hazardQuery: Query<typeof StageHazardComponent>;
   private readonly propQuery: Query<typeof ArenaPropComponent>;
   private readonly playerQuery: Query<typeof WeaponComponent>;
 
@@ -73,6 +75,7 @@ export class SpawnWaveSystem extends System {
     super();
     this.enemyQuery = world.query([EnemyComponent]);
     this.telegraphQuery = world.query([SpawnTelegraphComponent]);
+    this.hazardQuery = world.query([StageHazardComponent]);
     this.propQuery = world.query([ArenaPropComponent]);
     this.playerQuery = world.query([WeaponComponent]);
   }
@@ -106,6 +109,15 @@ export class SpawnWaveSystem extends System {
         releaseEntity(entity);
       }
     }
+    for (const entity of this.hazardQuery.entities) {
+      if (isLiveActor(entity)) {
+        releaseEntity(entity);
+      }
+    }
+    this.state.bossHp = 0;
+    this.state.bossMaxHp = 0;
+    this.state.bossEnraged = false;
+    this.callbacks.audio?.setBossMode(false);
     const mutator =
       options.mutatorOverride !== undefined
         ? options.mutatorOverride
@@ -351,7 +363,10 @@ export class SpawnWaveSystem extends System {
       clearPlayerTransientCombatState(entity);
       health.hp = Math.max(1, Math.round(health.maxHp * COOP_WAVE_CLEAR_REVIVE_HP_RATIO));
       health.invulnerableTimerSec = COOP_REVIVE_INVULN_SEC;
-      entity.graphics.use(weapon.weaponId);
+      if (playerComp.currentGraphicName !== weapon.weaponId) {
+        playerComp.currentGraphicName = weapon.weaponId;
+        entity.graphics.use(weapon.weaponId);
+      }
       playerComp.lastWeaponId = weapon.weaponId;
       this.spawnText(entity.pos.x, entity.pos.y - 34, "ENCORE REVIVE!", "#4ade80", 20, 1.2);
     }

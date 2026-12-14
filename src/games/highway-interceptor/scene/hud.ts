@@ -118,6 +118,7 @@ export class HighwayHud {
   private readonly sectorLabel: Label;
 
   private readonly speedValueLabel: Label;
+  private readonly speedFillActor: Actor;
   private readonly speedFillRect: Rectangle;
   private readonly distanceLabel: Label;
   private readonly bestScoreLabel: Label;
@@ -125,13 +126,15 @@ export class HighwayHud {
   private readonly comboActor: Actor;
   private readonly comboTitleLabel: Label;
   private readonly comboTierLabel: Label;
-  private readonly comboBarFill: Rectangle;
+  private readonly comboBarFillActor: Actor;
 
   private readonly bannerBgActor: Actor;
   private readonly bannerBgRect: Rectangle;
   private readonly bannerLabel: Label;
 
   private readonly overlayBackdrop: Actor;
+  private readonly pauseControlsCard: Actor;
+  private readonly pauseTipsCard: Actor;
   private readonly pauseActors: Actor[] = [];
   private pauseCardsBuilt = false;
   private readonly pauseResumeBtn: UiButtonHandle;
@@ -151,12 +154,14 @@ export class HighwayHud {
   // Cached values for zero-churn HUD updates
   private lastHp = -1;
   private lastMaxHp = -1;
+  private lastHpColorTier = 2;
   private lastGadget: GadgetKind | null = null;
   private lastGadgetAmmo = -1;
   private lastScore = -1;
   private lastBestScore = -1;
   private lastSector = -1;
   private lastSpeedMph = -1;
+  private lastSpeedColorTier = 0;
   private lastDistHundredthsKm = -1;
   private lastCombo = -1;
   private lastComboBarW = -1;
@@ -168,7 +173,7 @@ export class HighwayHud {
   private lastGameOverVisible: boolean | null = null;
 
   constructor(
-    private readonly scene: Scene,
+    scene: Scene,
     private readonly callbacks: HighwayHudCallbacks,
   ) {
     // --- Left HUD Panel (Hull Armor & Heavy Weapon) ---
@@ -324,18 +329,18 @@ export class HighwayHud {
     );
     this.comboActor.addChild(comboBarBg);
 
-    this.comboBarFill = new Rectangle({
+    const comboBarFill = new Rectangle({
       width: COMBO_BAR_W,
       height: COMBO_BAR_H,
       color: COLOR_SCORE,
     });
-    const comboBarFillActor = new Actor({
+    this.comboBarFillActor = new Actor({
       pos: vec(-COMBO_BAR_W / 2, 18),
       anchor: vec(0, 0.5),
       z: 2,
     });
-    comboBarFillActor.graphics.use(this.comboBarFill);
-    this.comboActor.addChild(comboBarFillActor);
+    this.comboBarFillActor.graphics.use(comboBarFill);
+    this.comboActor.addChild(this.comboBarFillActor);
     scene.add(this.comboActor);
 
     // --- Status Banner (Weapons Van approach / Rearm / Sector transition) ---
@@ -402,17 +407,18 @@ export class HighwayHud {
     scene.add(speedBg);
 
     this.speedFillRect = new Rectangle({
-      width: SPEED_BAR_W * 0.4,
+      width: SPEED_BAR_W,
       height: SPEED_BAR_H,
       color: COLOR_SPEED_NORMAL,
     });
-    const speedFill = new Actor({
+    this.speedFillActor = new Actor({
       pos: vec(RIGHT_PANEL_X - SPEED_BAR_W / 2, TOP_PANEL_Y - 18),
       anchor: vec(0, 0.5),
       z: 52,
     });
-    speedFill.graphics.use(this.speedFillRect);
-    scene.add(speedFill);
+    this.speedFillActor.scale.setTo(0.4, 1);
+    this.speedFillActor.graphics.use(this.speedFillRect);
+    scene.add(this.speedFillActor);
 
     this.distanceLabel = createUiLabel({
       text: "DIST  0.00 km",
@@ -448,7 +454,28 @@ export class HighwayHud {
     );
     scene.add(this.overlayBackdrop);
 
-    // --- Pause Overlay (Dual-panel guide cards are built lazily on first Pause) ---
+    // --- Pause Overlay (Dual-panel guide cards; canvases built lazily on first Pause) ---
+    const cardY = 304;
+    this.pauseControlsCard = new Actor({
+      name: "pause-controls-card",
+      pos: vec(356, cardY),
+      width: PAUSE_GUIDE_CARD_WIDTH,
+      height: PAUSE_GUIDE_CARD_HEIGHT,
+      z: 62,
+    });
+    scene.add(this.pauseControlsCard);
+    this.pauseActors.push(this.pauseControlsCard);
+
+    this.pauseTipsCard = new Actor({
+      name: "pause-tips-card",
+      pos: vec(924, cardY),
+      width: PAUSE_GUIDE_CARD_WIDTH,
+      height: PAUSE_GUIDE_CARD_HEIGHT,
+      z: 62,
+    });
+    scene.add(this.pauseTipsCard);
+    this.pauseActors.push(this.pauseTipsCard);
+
     this.pauseResumeBtn = createUiButton({
       text: "Resume",
       pos: vec(HIGHWAY_WIDTH / 2 - 140, 582),
@@ -665,9 +692,13 @@ export class HighwayHud {
       this.lastMaxHp = maxHp;
       const ratio = Math.max(0, Math.min(1, hp / maxHp));
       this.hpFillActor.graphics.isVisible = hp > 0;
-      this.hpFillRect.width = Math.max(0.01, HP_BAR_W * ratio);
-      this.hpFillRect.color =
-        ratio > 0.55 ? COLOR_HP_HIGH : ratio > 0.25 ? COLOR_HP_MID : COLOR_HP_LOW;
+      this.hpFillActor.scale.setTo(ratio, 1);
+      const hpColorTier = ratio > 0.55 ? 2 : ratio > 0.25 ? 1 : 0;
+      if (hpColorTier !== this.lastHpColorTier) {
+        this.lastHpColorTier = hpColorTier;
+        this.hpFillRect.color =
+          hpColorTier === 2 ? COLOR_HP_HIGH : hpColorTier === 1 ? COLOR_HP_MID : COLOR_HP_LOW;
+      }
       this.hpValueLabel.text = `${String(hp)} / ${String(maxHp)}`;
     }
 
@@ -717,11 +748,19 @@ export class HighwayHud {
         0,
         Math.min(1, (mph - MIN_SPEED_MPH) / Math.max(1, MAX_SPEED_MPH - MIN_SPEED_MPH)),
       );
-      this.speedFillRect.width = Math.max(4, SPEED_BAR_W * ratio);
-      const speedColor =
-        mph >= 165 ? COLOR_SPEED_REDLINE : mph >= 130 ? COLOR_SPEED_FAST : COLOR_SPEED_NORMAL;
-      this.speedFillRect.color = speedColor;
-      this.speedValueLabel.font.color = speedColor;
+      this.speedFillActor.scale.setTo(Math.max(4 / SPEED_BAR_W, ratio), 1);
+      const speedColorTier = mph >= 165 ? 2 : mph >= 130 ? 1 : 0;
+      if (speedColorTier !== this.lastSpeedColorTier) {
+        this.lastSpeedColorTier = speedColorTier;
+        const speedColor =
+          speedColorTier === 2
+            ? COLOR_SPEED_REDLINE
+            : speedColorTier === 1
+              ? COLOR_SPEED_FAST
+              : COLOR_SPEED_NORMAL;
+        this.speedFillRect.color = speedColor;
+        this.speedValueLabel.font.color = speedColor;
+      }
     }
 
     // Distance (integer hundredths-of-a-km check avoids per-frame string allocation)
@@ -757,7 +796,7 @@ export class HighwayHud {
       );
       if (nextBarW !== this.lastComboBarW) {
         this.lastComboBarW = nextBarW;
-        this.comboBarFill.width = nextBarW;
+        this.comboBarFillActor.scale.setTo(nextBarW / COMBO_BAR_W, 1);
       }
     }
 
@@ -796,47 +835,30 @@ export class HighwayHud {
     }
   }
 
+  releasePauseCards(): void {
+    this.pauseControlsCard.graphics.remove("default");
+    this.pauseTipsCard.graphics.remove("default");
+    this.pauseCardsBuilt = false;
+  }
+
   private ensurePauseCardsBuilt(): void {
     if (this.pauseCardsBuilt) {
       return;
     }
     this.pauseCardsBuilt = true;
 
-    const cardY = 304;
-
-    // Left Card: Xbox Controller Reference with faint dotted leader lines
-    const controlsCard = new Actor({
-      name: "pause-controls-card",
-      pos: vec(356, cardY),
-      width: PAUSE_GUIDE_CARD_WIDTH,
-      height: PAUSE_GUIDE_CARD_HEIGHT,
-      z: 62,
-    });
-    controlsCard.graphics.use(
+    this.pauseControlsCard.graphics.use(
       createPauseControlsCardCanvas({
         rows: PAUSE_CONTROL_ROWS,
         rowStartY: 86,
         rowStepY: 48,
       }),
     );
-    this.scene.add(controlsCard);
-    this.pauseActors.push(controlsCard);
-
-    // Right Card: How To Play / Gameplay Instructions
-    const tipsCard = new Actor({
-      name: "pause-tips-card",
-      pos: vec(924, cardY),
-      width: PAUSE_GUIDE_CARD_WIDTH,
-      height: PAUSE_GUIDE_CARD_HEIGHT,
-      z: 62,
-    });
-    tipsCard.graphics.use(
+    this.pauseTipsCard.graphics.use(
       createPauseTipsCardCanvas({
         tips: PAUSE_GUIDE_TIPS,
       }),
     );
-    this.scene.add(tipsCard);
-    this.pauseActors.push(tipsCard);
   }
 
   private setOverlaysVisible(pauseVisible: boolean, gameOverVisible: boolean): void {

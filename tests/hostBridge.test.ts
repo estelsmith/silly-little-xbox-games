@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  createMutableGamepadPool,
   getWebView2Host,
   isXboxHostApp,
   normalizeRumbleOptions,
   parseHostInfoMessage,
   parseNativeGamepadMessage,
+  parseNativeGamepadMessageInto,
   postHostReady,
   postHostRumble,
   type WebView2Host,
@@ -79,6 +81,75 @@ describe("parseNativeGamepadMessage", () => {
     });
     expect(mixed).toHaveLength(1);
     expect(mixed?.[0]?.buttons[0]?.pressed).toBe(true);
+  });
+
+  it("parses gamepad-state messages in place without reallocating slots, buttons, or axes", () => {
+    const pool = createMutableGamepadPool(4);
+    const slot0 = pool[0];
+    const slot1 = pool[1];
+    const buttons0Ref = slot0?.buttons;
+    const button0Ref = slot0?.buttons[0];
+    const axes0Ref = slot0?.axes;
+
+    const count1 = parseNativeGamepadMessageInto(
+      {
+        type: "gamepad-state",
+        gamepads: [
+          {
+            connected: true,
+            mapping: "standard",
+            axes: [0.5, -0.75, 0, 1],
+            buttons: [{ pressed: true }, { pressed: false, value: 0.6 }],
+          },
+          {
+            connected: true,
+            mapping: "standard",
+            axes: [-0.25, 0.25, 0, 0],
+            buttons: [{ pressed: false }],
+          },
+        ],
+      },
+      pool,
+    );
+
+    expect(count1).toBe(2);
+    expect(slot0?.buttons).toBe(buttons0Ref);
+    expect(slot0?.buttons[0]).toBe(button0Ref);
+    expect(slot0?.axes).toBe(axes0Ref);
+    expect(slot0?.connected).toBe(true);
+    expect(slot0?.axes).toEqual([0.5, -0.75, 0, 1]);
+    expect(slot0?.buttons[0]).toEqual({ pressed: true, value: undefined });
+    expect(slot0?.buttons[1]).toEqual({ pressed: false, value: 0.6 });
+    expect(slot1?.connected).toBe(true);
+
+    // Unrelated or malformed messages return -1 and leave existing slots untouched
+    expect(parseNativeGamepadMessageInto("{bad", pool)).toBe(-1);
+    expect(parseNativeGamepadMessageInto({ type: "host-info" }, pool)).toBe(-1);
+    expect(slot0?.connected).toBe(true);
+    expect(slot0?.buttons[0]?.pressed).toBe(true);
+
+    // Second update with fewer pads/buttons/axes resets trailing state and disconnects slot1
+    const count2 = parseNativeGamepadMessageInto(
+      JSON.stringify({
+        type: "gamepad-state",
+        gamepads: [
+          { connected: true, axes: [Number.NaN], buttons: [] },
+          { connected: true, axes: [0.2], buttons: [{ pressed: false }] },
+        ],
+      }),
+      pool,
+    );
+    expect(count2).toBe(1);
+    expect(slot0?.buttons).toBe(buttons0Ref);
+    expect(slot0?.axes).toBe(axes0Ref);
+    expect(slot0?.buttons[0]?.pressed).toBe(false);
+    expect(slot0?.buttons[1]).toEqual({ pressed: false, value: undefined });
+    expect(slot0?.axes).toEqual([0.2, 0, 0, 0]);
+    expect(slot1?.connected).toBe(false);
+
+    // Empty gamepad list clears all slots
+    expect(parseNativeGamepadMessageInto({ type: "gamepad-state", gamepads: [] }, pool)).toBe(0);
+    expect(slot0?.connected).toBe(false);
   });
 });
 

@@ -70,7 +70,7 @@ const VALID_ANCHORS: ReadonlySet<string> = new Set<AnchorMode>([
 ]);
 const VALID_SCALE_MODES: ReadonlySet<string> = new Set<ScaleMode>(["fit", "match-base", "cover"]);
 
-const ASSET_ID_PATTERN = /^[a-z][a-z0-9-]*$/;
+const ASSET_ID_PATTERN = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const FRAME_NAME_PATTERN = /^[a-z][a-z0-9_-]*$/;
 const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/;
 const WINDOWS_DRIVE_PREFIX = /^[a-zA-Z]:/;

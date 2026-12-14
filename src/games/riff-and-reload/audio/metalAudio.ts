@@ -126,6 +126,7 @@ const SFX_MASTER_GAIN = 1.05;
 export class MetalAudioEngine {
   private ctx: AudioContext | null = null;
   private finalLimiter: DynamicsCompressorNode | null = null;
+  private outputConnected = false;
   private sfxBus: GainNode | null = null;
   private musicMasterBus: GainNode | null = null;
   private musicDuckBus: GainNode | null = null;
@@ -163,6 +164,10 @@ export class MetalAudioEngine {
     this.scheduler = scheduler ?? new WorkerLookaheadScheduler(SCHEDULER_INTERVAL_MS);
   }
 
+  get ownsAudioContext(): boolean {
+    return this.ownsContext;
+  }
+
   get currentSectionId(): string {
     const arrangement = this.bossMode ? BOSS_ARRANGEMENT : STANDARD_ARRANGEMENT;
     const activeSectionIndex = this.bossMode ? this.bossSectionIndex : this.standardSectionIndex;
@@ -186,7 +191,7 @@ export class MetalAudioEngine {
 
   setIntensity(value: number): void {
     this.intensity = Math.max(0, Math.min(1, value));
-    if (this.ctx && this.musicMasterBus) {
+    if (this.ctx && this.ctx.state !== "closed" && this.musicMasterBus) {
       const target = MUSIC_BASE_GAIN + this.intensity * (MUSIC_MAX_GAIN - MUSIC_BASE_GAIN);
       if (Math.abs(target - this.lastAppliedMusicGain) < 0.002) {
         return;
@@ -269,12 +274,38 @@ export class MetalAudioEngine {
     maybeGain?.setValueAtTime(gainDb, now);
   }
 
+  private resetAudioGraph(): void {
+    if (this.finalLimiter) {
+      try {
+        this.finalLimiter.disconnect();
+      } catch {
+        // Already disconnected
+      }
+      this.finalLimiter = null;
+    }
+    this.outputConnected = false;
+    this.ctx = null;
+    this.sfxBus = null;
+    this.musicMasterBus = null;
+    this.musicDuckBus = null;
+    this.guitarBus = null;
+    this.bassBus = null;
+    this.drumBus = null;
+    this.kickDuckBus = null;
+    this.noiseBuffer = null;
+    this.lastAppliedMusicGain = -1;
+  }
+
   private ensureContext(): AudioContext | null {
     if (this.ctx) {
-      if (this.ctx.state === "suspended") {
-        void this.ctx.resume().catch(() => {});
+      if (this.ctx.state === "closed") {
+        this.resetAudioGraph();
+      } else {
+        if (this.ctx.state === "suspended") {
+          void this.ctx.resume().catch(() => {});
+        }
+        return this.ctx;
       }
-      return this.ctx;
     }
 
     let ctx: AudioContext | null = null;
@@ -283,7 +314,7 @@ export class MetalAudioEngine {
     } else if (typeof window !== "undefined" && typeof window.AudioContext === "function") {
       ctx = new window.AudioContext();
     }
-    if (!ctx) {
+    if (!ctx || ctx.state === "closed") {
       return null;
     }
     this.ctx = ctx;
@@ -308,6 +339,7 @@ export class MetalAudioEngine {
     limParams.release?.setValueAtTime(0.08, now);
     finalLimiter.connect(ctx.destination);
     this.finalLimiter = finalLimiter;
+    this.outputConnected = true;
 
     // 2. Dedicated SFX Bus (bypasses music compressor so gunshots & hits always punch on top!)
     const sfxGain = ctx.createGain();
@@ -415,6 +447,21 @@ export class MetalAudioEngine {
     return ctx;
   }
 
+  private getRunningContext(): AudioContext | null {
+    const ctx = this.ensureContext();
+    if (!ctx) {
+      return null;
+    }
+    if (ctx.state === "closed") {
+      this.resetAudioGraph();
+      return null;
+    }
+    if (ctx.state !== "running") {
+      return null;
+    }
+    return ctx;
+  }
+
   prewarmSamples(): void {
     const ctx = this.ctx ?? this.createContext?.() ?? null;
     if (ctx && ctx.state === "running") {
@@ -428,6 +475,10 @@ export class MetalAudioEngine {
     }
     this.running = true;
     const ctx = this.ensureContext();
+    if (ctx && this.finalLimiter && !this.outputConnected) {
+      this.finalLimiter.connect(ctx.destination);
+      this.outputConnected = true;
+    }
     if (ctx && this.musicDuckBus) {
       const now = ctx.currentTime;
       const gain = this.musicDuckBus.gain;
@@ -449,7 +500,7 @@ export class MetalAudioEngine {
   stop(): void {
     this.running = false;
     this.scheduler.stop();
-    if (this.ctx && this.musicDuckBus) {
+    if (this.ctx && this.ctx.state !== "closed" && this.musicDuckBus) {
       const now = this.ctx.currentTime;
       const gain = this.musicDuckBus.gain;
       const cancel = (gain as { cancelScheduledValues?: (t: number) => AudioParam })
@@ -463,29 +514,32 @@ export class MetalAudioEngine {
     }
   }
 
+  /**
+   * Stops playback and disconnects the persistent limiter/filter DSP chain from the
+   * shared AudioContext destination while preserving the decoded FLAC sample cache.
+   * Reconnected automatically on the next `start()`.
+   */
+  suspendOutput(): void {
+    this.stop();
+    if (this.finalLimiter && this.outputConnected) {
+      try {
+        this.finalLimiter.disconnect();
+      } catch {
+        // Already disconnected
+      }
+      this.outputConnected = false;
+    }
+  }
+
   dispose(): void {
     this.running = false;
     this.scheduler.dispose();
     this.sampleBank.clear();
     this.resetArrangement();
-    this.lastAppliedMusicGain = -1;
-    if (this.finalLimiter) {
-      this.finalLimiter.disconnect();
-      this.finalLimiter = null;
-    }
-    if (this.ctx) {
-      if (this.ownsContext) {
-        void this.ctx.close().catch(() => {});
-      }
-      this.ctx = null;
-      this.sfxBus = null;
-      this.musicMasterBus = null;
-      this.musicDuckBus = null;
-      this.guitarBus = null;
-      this.bassBus = null;
-      this.drumBus = null;
-      this.kickDuckBus = null;
-      this.noiseBuffer = null;
+    const ctxToClose = this.ownsContext ? this.ctx : null;
+    this.resetAudioGraph();
+    if (ctxToClose) {
+      void ctxToClose.close().catch(() => {});
     }
   }
 
@@ -493,8 +547,8 @@ export class MetalAudioEngine {
     if (!this.running) {
       return;
     }
-    const ctx = this.ensureContext();
-    if (!ctx || ctx.state !== "running") {
+    const ctx = this.getRunningContext();
+    if (!ctx) {
       return;
     }
 
@@ -875,7 +929,7 @@ export class MetalAudioEngine {
   // --- Punchy Combat & Gameplay SFX (routed directly to sfxBus, always loud & clear over music) ---
 
   playPistolShot(amped = false): void {
-    const ctx = this.ensureContext();
+    const ctx = this.getRunningContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     // Crisp gunshot crack + mechanical snap + punchy mid-low body
@@ -897,7 +951,7 @@ export class MetalAudioEngine {
   }
 
   playShotgunBlast(amped = false): void {
-    const ctx = this.ensureContext();
+    const ctx = this.getRunningContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     this.duckMusicForBigSfx(now, 0.88, 0.14);
@@ -910,7 +964,7 @@ export class MetalAudioEngine {
   }
 
   playSmgShot(amped = false): void {
-    const ctx = this.ensureContext();
+    const ctx = this.getRunningContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     this.triggerSfxNoise(ctx, now, 0.045, amped ? 2700 : 2250, 0.4, "bandpass", 1.1);
@@ -918,7 +972,7 @@ export class MetalAudioEngine {
   }
 
   playAssaultRifleShot(amped = false): void {
-    const ctx = this.ensureContext();
+    const ctx = this.getRunningContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     // Controlled tactical rifle bark: crisp upper snap + deeper punch than SMG
@@ -931,7 +985,7 @@ export class MetalAudioEngine {
   }
 
   playRailgunBlast(): void {
-    const ctx = this.ensureContext();
+    const ctx = this.getRunningContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     this.duckMusicForBigSfx(now, 0.86, 0.16);
@@ -941,7 +995,7 @@ export class MetalAudioEngine {
   }
 
   playDash(): void {
-    const ctx = this.ensureContext();
+    const ctx = this.getRunningContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     this.triggerSfxNoise(ctx, now, 0.16, 1500, 0.46, "bandpass", 0.8);
@@ -949,7 +1003,7 @@ export class MetalAudioEngine {
   }
 
   playReloadStart(): void {
-    const ctx = this.ensureContext();
+    const ctx = this.getRunningContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     this.triggerSfxNoise(ctx, now, 0.05, 3600, 0.42, "bandpass", 1.4);
@@ -957,7 +1011,7 @@ export class MetalAudioEngine {
   }
 
   playReloadComplete(): void {
-    const ctx = this.ensureContext();
+    const ctx = this.getRunningContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     this.triggerSfxNoise(ctx, now, 0.06, 3000, 0.48, "bandpass", 1.2);
@@ -965,7 +1019,7 @@ export class MetalAudioEngine {
   }
 
   playReloadPerfect(): void {
-    const ctx = this.ensureContext();
+    const ctx = this.getRunningContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     // Crisp lock-in bolt click + clean ascending fifth shimmer (no jarring chord slam)
@@ -975,7 +1029,7 @@ export class MetalAudioEngine {
   }
 
   playReloadJam(): void {
-    const ctx = this.ensureContext();
+    const ctx = this.getRunningContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     this.triggerSfxTone(ctx, now, "square", 155, 82, 0.1, 0.34);
@@ -983,7 +1037,7 @@ export class MetalAudioEngine {
   }
 
   playAmpShockwave(): void {
-    const ctx = this.ensureContext();
+    const ctx = this.getRunningContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     // Subtle, deep shockwave pulse + airy energy sweep that blends smoothly with the soundtrack
@@ -994,7 +1048,7 @@ export class MetalAudioEngine {
   }
 
   playShieldBlock(): void {
-    const ctx = this.ensureContext();
+    const ctx = this.getRunningContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     if (
@@ -1010,7 +1064,7 @@ export class MetalAudioEngine {
   }
 
   playWaveClear(): void {
-    const ctx = this.ensureContext();
+    const ctx = this.getRunningContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     // Clean, subtle ascending triad chime that sits lightly above the groove
@@ -1021,7 +1075,7 @@ export class MetalAudioEngine {
   }
 
   playBossIntro(): void {
-    const ctx = this.ensureContext();
+    const ctx = this.getRunningContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     // Low tense sub-rumble + metallic warning sweep while the soundtrack enters the Boss Breakdown
@@ -1032,7 +1086,7 @@ export class MetalAudioEngine {
   }
 
   playEnemyHit(): void {
-    const ctx = this.ensureContext();
+    const ctx = this.getRunningContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     if (
@@ -1049,7 +1103,7 @@ export class MetalAudioEngine {
   }
 
   playEnemyDeath(): void {
-    const ctx = this.ensureContext();
+    const ctx = this.getRunningContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     if (
@@ -1065,7 +1119,7 @@ export class MetalAudioEngine {
   }
 
   playGrenadeThrow(): void {
-    const ctx = this.ensureContext();
+    const ctx = this.getRunningContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     this.triggerSfxTone(ctx, now, "sine", 280, 560, 0.1, 0.34);
@@ -1073,7 +1127,7 @@ export class MetalAudioEngine {
   }
 
   playGrenadeExplosion(): void {
-    const ctx = this.ensureContext();
+    const ctx = this.getRunningContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     this.duckMusicForBigSfx(now, 0.78, 0.28);
@@ -1083,7 +1137,7 @@ export class MetalAudioEngine {
   }
 
   playPlayerHit(): void {
-    const ctx = this.ensureContext();
+    const ctx = this.getRunningContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     this.duckMusicForBigSfx(now, 0.78, 0.22);
@@ -1092,7 +1146,7 @@ export class MetalAudioEngine {
   }
 
   playPickup(): void {
-    const ctx = this.ensureContext();
+    const ctx = this.getRunningContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     const notes = [523.25, 659.25, 783.99];
@@ -1104,7 +1158,7 @@ export class MetalAudioEngine {
   }
 
   playBeatHit(streak = 1): void {
-    const ctx = this.ensureContext();
+    const ctx = this.getRunningContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     const step = Math.min(7, Math.max(0, streak - 1));
@@ -1113,7 +1167,7 @@ export class MetalAudioEngine {
   }
 
   playAmpArc(): void {
-    const ctx = this.ensureContext();
+    const ctx = this.getRunningContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     this.triggerSfxNoise(ctx, now, 0.12, 3800, 0.42, "bandpass", 2.0);
@@ -1122,7 +1176,7 @@ export class MetalAudioEngine {
   }
 
   playFlameVent(): void {
-    const ctx = this.ensureContext();
+    const ctx = this.getRunningContext();
     if (!ctx) return;
     const now = ctx.currentTime;
     this.triggerSfxNoise(ctx, now, 0.34, 950, 0.48, "bandpass", 0.65);

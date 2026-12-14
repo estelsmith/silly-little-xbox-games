@@ -15,6 +15,7 @@ export class PlayerComponent extends Component {
   lastPointerY: number | null = null;
   hasPointerMoved = false;
   lastWeaponId: WeaponId | null = null;
+  currentGraphicName = "pistol";
   kickVelX = 0;
   kickVelY = 0;
 

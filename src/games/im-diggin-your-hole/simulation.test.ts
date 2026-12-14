@@ -341,16 +341,24 @@ describe("DigSimulation", () => {
     expect(sim.mode).toBe("playing");
     expect(sim.cash).toBe(85);
 
-    // Deep Vault discovery triggers Victory
+    // Deep Vault discovery triggers Victory, clears winchHoldSec, and guards immediate confirm input
     sim.carveDebugShaft(0, 0, VICTORY_VAULT_DEPTH + 0.5, 2.0);
     sim.playerX = 0;
     sim.playerY = -VICTORY_VAULT_DEPTH;
     sim.playerZ = 0;
+    sim.winchHoldSec = 0.5;
     sim.update(1 / 60, makeInput());
     expect(sim.mode).toBe("victory");
     expect(sim.vaultUnlocked).toBe(true);
+    expect(sim.winchHoldSec).toBe(0);
 
-    // Keep digging from Victory modal
+    // Immediate confirm during actionGuardFrames does not accidentally dismiss Victory
+    sim.update(1 / 60, makeInput({ justPressed: { confirm: true } }));
+    expect(sim.mode).toBe("victory");
+    sim.update(1 / 60, makeInput({ justPressed: { confirm: true } }));
+    expect(sim.mode).toBe("victory");
+
+    // Once guard frames clear, Keep Digging transitions back to playing
     sim.update(1 / 60, makeInput({ justPressed: { confirm: true } }));
     expect(sim.mode).toBe("playing");
 
@@ -524,5 +532,58 @@ describe("DigSimulation", () => {
       }
     }
     expect(sawHardBlock).toBe(true);
+  });
+
+  it("latches digLockUntilRelease across sustained holds and substeps high-speed dynamite against thin ledges", () => {
+    const sim = new DigSimulation(8112026, null, false);
+    sim.update(1 / 60, makeInput());
+    sim.update(1 / 60, makeInput());
+
+    // Position over the dig zone looking straight down
+    sim.playerX = 0;
+    sim.playerY = 0;
+    sim.playerZ = 0;
+    sim.pitch = -1.35;
+    sim.update(1 / 60, makeInput());
+
+    // Set digLockUntilRelease (as on pointer-lock acquisition) and hold triggerRight for 6 frames
+    sim.digLockUntilRelease = true;
+    for (let i = 0; i < 6; i += 1) {
+      sim.update(1 / 60, makeInput({ held: { triggerRight: true } }));
+    }
+    expect(sim.stats.totalDirtDug).toBe(0);
+    expect(sim.digLockUntilRelease).toBe(true);
+
+    // Releasing triggerRight clears the latch, and the next press digs normally
+    sim.update(1 / 60, makeInput());
+    expect(sim.digLockUntilRelease).toBe(false);
+    sim.update(1 / 60, makeInput({ held: { triggerRight: true } }));
+    expect(sim.stats.totalDirtDug).toBeGreaterThan(0);
+
+    // High-speed dynamite at dt = 0.1s must substep so it bounces off a thin solid floor rather than tunneling through
+    sim.reset(8112026, "playing");
+    sim.update(1 / 60, makeInput());
+    sim.update(1 / 60, makeInput());
+    // Carve an upper pocket and lower pocket separated by a thin solid ledge near y = -4.1
+    sim.world.carveSphere(4, -2.2, 4, 1.35, 4, true);
+    sim.world.carveSphere(4, -6.0, 4, 1.35, 4, true);
+    expect(sim.world.sampleDensity(4, -4.1, 4)).toBeGreaterThan(0);
+    expect(sim.world.sampleDensity(4, -6.0, 4)).toBeLessThan(0);
+
+    const fastStick = {
+      id: "dyn-thin-ledge",
+      x: 4,
+      y: -3.2,
+      z: 4,
+      vx: 0,
+      vy: -26.0,
+      vz: 0,
+      fuseRemaining: 2.0,
+    };
+    sim.activeDynamite.push(fastStick);
+    sim.update(0.1, makeInput());
+    // Without substepping, y = -3.2 - 2.74 = -5.94 would tunnel straight into the lower pocket!
+    expect(fastStick.y).toBeGreaterThan(-4.5);
+    expect(fastStick.vy).toBeGreaterThan(0);
   });
 });

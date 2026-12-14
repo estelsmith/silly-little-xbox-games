@@ -56,7 +56,7 @@ export class HighwayEntityPools {
   private vfxRecycleCursor = 0;
   private floatingTextRecycleCursor = 0;
 
-  private readonly trafficEntities = new Set<Entity>();
+  private readonly trafficEntities = new Set<Actor>();
   private readonly allEntities = new Set<Entity>();
 
   private warmed = false;
@@ -190,6 +190,16 @@ export class HighwayEntityPools {
       this.releaseParked(entity);
     }
     this.particles.clear();
+  }
+
+  detachAllGraphics(): void {
+    this.releaseAll();
+    for (const actor of this.trafficEntities) {
+      actor.graphics.remove("default");
+    }
+    for (const actor of this.vfxAll) {
+      actor.graphics.remove("default");
+    }
   }
 
   private parkActor(actor: Actor): void {

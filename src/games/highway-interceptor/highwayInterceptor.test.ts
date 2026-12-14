@@ -45,6 +45,7 @@ import { createHighwayVignetteEntity } from "./entities/damageVignetteEntity.ts"
 import { createHighwayBackdropEntity } from "./entities/highwayBackdropEntity.ts";
 import { createPlayerVehicleEntity } from "./entities/vehicleEntity.ts";
 import {
+  clearVehicleGraphicsCache,
   getCivilianVehicleGraphic,
   getEnemyVehicleGraphic,
   getHazardGraphic,
@@ -52,6 +53,7 @@ import {
   getProjectileGraphic,
   getWeaponsVanGraphic,
 } from "./entities/vehicleGraphics.ts";
+import { clearVfxGraphicsCache } from "./entities/vfxEntity.ts";
 import { HighwayEntityPools } from "./scene/entityPools.ts";
 import { loadHighwayHighScore, saveHighwayHighScore } from "./state/highScore.ts";
 import {
@@ -1230,5 +1232,191 @@ describe("Highway Interceptor core state, graphics, audio & ECS systems", () => 
     expect(oscDisconnect).toHaveBeenCalledTimes(1);
     expect(gainDisconnect).toHaveBeenCalledTimes(1);
     audio.dispose();
+  });
+
+  it("clears graphics caches & detaches pooled graphics without breaking labels, throttles engine AudioParams, and avoids hot-path input allocations", () => {
+    // 1. Vehicle & VFX graphics caches clear cleanly and rebuild on next request
+    const cachedPlayer = getPlayerVehicleGraphic(false, false);
+    clearVehicleGraphicsCache();
+    expect(getPlayerVehicleGraphic(false, false)).not.toBe(cachedPlayer);
+
+    const scene = new Scene();
+    const pools = new HighwayEntityPools(scene);
+    pools.attachAndWarm();
+
+    const enemy = pools.spawnEnemy("switcher", getLaneCenter(1), 300, 1);
+    const proj = pools.spawnProjectile({
+      x: 560,
+      y: 400,
+      vx: 0,
+      vy: -900,
+      kind: "mg",
+      faction: "player",
+      damage: 15,
+      radius: 6,
+      lifetimeSec: 0.5,
+    });
+    const hazard = pools.spawnHazard({ kind: "world_oil", x: 560, y: 360 });
+    const ring = pools.spawnShockwaveRing(560, 360, 48, "#fde047");
+    const flash = pools.spawnFlash(560, 360, 10, "#ffffff");
+    const scorch = pools.spawnScorch(560, 360, 34);
+    const label = pools.spawnFloatingText(560, 340, "+500");
+    const ringGraphicBefore = ring.graphics.current;
+    const flashGraphicBefore = flash.graphics.current;
+    const scorchGraphicBefore = scorch.graphics.current;
+    const labelGraphicBefore = label.graphics.current;
+    expect(ringGraphicBefore).toBeDefined();
+    expect(flashGraphicBefore).toBeDefined();
+    expect(scorchGraphicBefore).toBeDefined();
+    expect(labelGraphicBefore).toBeDefined();
+
+    // detachAllGraphics releases all actors, detaches non-Label graphics, and preserves Label Text graphic
+    pools.detachAllGraphics();
+    clearVehicleGraphicsCache();
+    clearVfxGraphicsCache();
+    expect(isLiveActor(enemy)).toBe(false);
+    expect(enemy.graphics.current).toBeUndefined();
+    expect(proj.graphics.current).toBeUndefined();
+    expect(hazard.graphics.current).toBeUndefined();
+    expect(ring.graphics.current).toBeUndefined();
+    expect(flash.graphics.current).toBeUndefined();
+    expect(scorch.graphics.current).toBeUndefined();
+    expect(label.graphics.current).toBe(labelGraphicBefore);
+
+    // Re-spawning re-attaches fresh graphics cleanly
+    const respEnemy = pools.spawnEnemy("switcher", getLaneCenter(1), 300, 1);
+    const respRing = pools.spawnShockwaveRing(560, 360, 48, "#fde047");
+    const respFlash = pools.spawnFlash(560, 360, 10, "#ffffff");
+    const respScorch = pools.spawnScorch(560, 360, 34);
+    expect(respEnemy.graphics.current).toBeDefined();
+    expect(respRing.graphics.current).toBeDefined();
+    expect(respRing.graphics.current !== ringGraphicBefore).toBe(true);
+    expect(respFlash.graphics.current !== flashGraphicBefore).toBe(true);
+    expect(respScorch.graphics.current !== scorchGraphicBefore).toBe(true);
+
+    // 2. HighwayAudioEngine.setSpeedMph guards non-running context, throttles < 0.25 MPH deltas,
+    // cancels scheduled AudioParam values before setTargetAtTime, and resets on loop restart
+    const freqCancel = vi.fn();
+    const freqSetTarget = vi.fn();
+    const gainCancel = vi.fn();
+    const gainSetTarget = vi.fn();
+    const engineCtx = {
+      state: "running" as AudioContextState,
+      currentTime: 2.5,
+      destination: {},
+      resume: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+      createGain: () => ({
+        gain: {
+          value: 1,
+          setValueAtTime: vi.fn(),
+          exponentialRampToValueAtTime: vi.fn(),
+          cancelScheduledValues: gainCancel,
+          setTargetAtTime: gainSetTarget,
+        },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      }),
+      createOscillator: () => ({
+        type: "sawtooth",
+        frequency: {
+          value: 68,
+          setValueAtTime: vi.fn(),
+          exponentialRampToValueAtTime: vi.fn(),
+          cancelScheduledValues: freqCancel,
+          setTargetAtTime: freqSetTarget,
+        },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+        start: vi.fn(),
+        stop: vi.fn(),
+        onended: null as (() => void) | null,
+      }),
+    };
+
+    const audio = new HighwayAudioEngine(() => engineCtx as unknown as AudioContext);
+    audio.start();
+    // Initial startEngineLoop applies CRUISE_SPEED_MPH once
+    expect(freqCancel).toHaveBeenCalledTimes(1);
+    expect(freqSetTarget).toHaveBeenCalledTimes(1);
+    expect(gainCancel).toHaveBeenCalledTimes(1);
+    expect(gainSetTarget).toHaveBeenCalledTimes(1);
+
+    // Sub-threshold delta (< 0.25 MPH) skips AudioParam scheduling
+    audio.setSpeedMph(CRUISE_SPEED_MPH + 0.1);
+    audio.setSpeedMph(CRUISE_SPEED_MPH - 0.2);
+    expect(freqCancel).toHaveBeenCalledTimes(1);
+    expect(freqSetTarget).toHaveBeenCalledTimes(1);
+
+    // Delta >= 0.25 MPH cancels scheduled values before setTargetAtTime
+    audio.setSpeedMph(CRUISE_SPEED_MPH + 5);
+    expect(freqCancel).toHaveBeenCalledTimes(2);
+    expect(freqCancel).toHaveBeenLastCalledWith(2.5);
+    expect(freqSetTarget).toHaveBeenCalledTimes(2);
+    expect(gainCancel).toHaveBeenCalledTimes(2);
+    expect(gainSetTarget).toHaveBeenCalledTimes(2);
+
+    // Suspended context skips AudioParam scheduling
+    engineCtx.state = "suspended";
+    audio.setSpeedMph(MAX_SPEED_MPH);
+    expect(freqSetTarget).toHaveBeenCalledTimes(2);
+    expect(gainSetTarget).toHaveBeenCalledTimes(2);
+
+    // Stopping and restarting resets lastAppliedSpeedMph so speed re-applies cleanly
+    engineCtx.state = "running";
+    audio.stop();
+    audio.start();
+    expect(freqSetTarget).toHaveBeenCalledTimes(3);
+    expect(gainSetTarget).toHaveBeenCalledTimes(3);
+    audio.dispose();
+
+    // 3. readDriveControls skips getSnapshot() when getChannelSnapshot is available and reuses module-scope bindings
+    const seenBindings: InputBinding[] = [];
+    const getSnapshotSpy = vi.fn((): InputSnapshot => ({
+      held: createEmptyActionMap(),
+      justPressed: createEmptyActionMap(),
+      moveX: 0,
+      moveY: 0,
+      aimX: 0,
+      aimY: 0,
+      gamepadConnected: false,
+    }));
+    const channelReader: InputReader = {
+      getSnapshot: getSnapshotSpy,
+      getConnectedGamepadIndices: () => [0, 2],
+      getChannelSnapshot: (binding: InputBinding): InputSnapshot => {
+        seenBindings.push(binding);
+        return {
+          held: createEmptyActionMap(),
+          justPressed: createEmptyActionMap(),
+          moveX: binding.kind === "gamepad" && binding.index === 2 ? -0.6 : 0,
+          moveY: 0,
+          aimX: 0,
+          aimY: 0,
+          gamepadConnected: binding.kind === "gamepad",
+        };
+      },
+      isHeld: () => false,
+      justPressed: () => false,
+    };
+
+    const firstRead = readDriveControls(channelReader);
+    const secondRead = readDriveControls(channelReader);
+    expect(firstRead.steerX).toBe(-0.6);
+    expect(secondRead.steerX).toBe(-0.6);
+    expect(getSnapshotSpy).not.toHaveBeenCalled();
+    expect(seenBindings).toHaveLength(6);
+    expect(seenBindings[0]).toBe(seenBindings[3]); // keyboard-mouse binding reused
+    expect(seenBindings[1]).toBe(seenBindings[4]); // gamepad 0 binding reused
+    expect(seenBindings[2]).toBe(seenBindings[5]); // gamepad 2 binding reused
+
+    // Fallback path calls getSnapshot() when getChannelSnapshot is unavailable
+    const fallbackReader: InputReader = {
+      getSnapshot: getSnapshotSpy,
+      isHeld: () => false,
+      justPressed: () => false,
+    };
+    readDriveControls(fallbackReader);
+    expect(getSnapshotSpy).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,6 +1,7 @@
 import { defineConfig, devices } from "@playwright/test";
 
-const PREVIEW_PORT = 4180;
+const parsedPort = Number.parseInt(process.env["PLAYWRIGHT_PORT"] ?? "", 10);
+const PREVIEW_PORT = Number.isInteger(parsedPort) && parsedPort > 0 ? parsedPort : 4180;
 const BASE_URL = `http://127.0.0.1:${String(PREVIEW_PORT)}`;
 
 export default defineConfig({
@@ -36,7 +37,7 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: `yarn preview --host 127.0.0.1 --port ${String(PREVIEW_PORT)} --strictPort`,
+    command: `yarn preview --outDir dist-e2e --host 127.0.0.1 --port ${String(PREVIEW_PORT)} --strictPort`,
     url: BASE_URL,
     reuseExistingServer: false,
     timeout: 30_000,

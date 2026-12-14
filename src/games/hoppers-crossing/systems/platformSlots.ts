@@ -93,6 +93,8 @@ export function findPlatformLandingSlot(
   laneActors: readonly Actor[],
   lookaheadSec: number,
 ): PlatformSlotTarget | null {
+  const minX = BOARD_LEFT_X + BOARD_EDGE_MARGIN_PX;
+  const maxX = BOARD_RIGHT_X - BOARD_EDGE_MARGIN_PX;
   let best: PlatformSlotTarget | null = null;
   let bestDist = Number.POSITIVE_INFINITY;
 
@@ -118,8 +120,23 @@ export function findPlatformLandingSlot(
     }
 
     const slotIndex = getNearestPlatformSlotIndex(comp, localX, true);
-    const localOffsetX = getPlatformSlotLocalX(comp, slotIndex);
-    const predictedWorldX = predictedCenterX + localOffsetX;
+    let localOffsetX = getPlatformSlotLocalX(comp, slotIndex);
+    let predictedWorldX = predictedCenterX + localOffsetX;
+    if (predictedWorldX < minX || predictedWorldX > maxX) {
+      predictedWorldX = Math.max(minX, Math.min(maxX, predictedWorldX));
+      localOffsetX = predictedWorldX - predictedCenterX;
+      if (Math.abs(localOffsetX) > comp.width * 0.5) {
+        continue;
+      }
+      if (
+        comp.category === "croc" &&
+        comp.jawsOpen &&
+        isLocalXOnCrocDangerHead(localOffsetX, comp.width, comp.direction)
+      ) {
+        continue;
+      }
+    }
+
     const dist = Math.abs(worldX - predictedWorldX);
     if (dist < bestDist) {
       bestDist = dist;

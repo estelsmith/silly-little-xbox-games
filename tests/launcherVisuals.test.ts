@@ -210,6 +210,13 @@ describe("Xbox brand artwork & loading screen", () => {
     } finally {
       vi.useRealTimers();
     }
+
+    // onAfterLoad shrinks the loader canvas to release startup memory and can still redraw lazily
+    expect(loader.canvas.width).toBe(1);
+    expect(loader.canvas.height).toBe(1);
+    expect(() => {
+      loader.onDraw(ctx);
+    }).not.toThrow();
   });
 });
 
@@ -257,13 +264,19 @@ describe("SplashScene lifecycle & input handling", () => {
     pointers.emit("up", { button: PointerButton.Left, pointerType: PointerType.Mouse });
     expect(onStart).toHaveBeenCalledOnce();
 
-    // Deactivating removes listeners cleanly
+    // Deactivating clears startup splash actors/canvases and removes listeners cleanly
+    expect(splash.actors.length).toBeGreaterThan(0);
     splash.onDeactivate();
+    expect(splash.actors).toHaveLength(0);
+
+    // Re-activating lazily rebuilds visuals so confirm & pulse animations continue working
     splash.onActivate({ engine } as SceneActivationContext<unknown>);
+    expect(splash.actors).toHaveLength(3);
     input.setJustPressed({ confirm: true });
     splash.onPreUpdate(engine, 16);
     expect(onStart).toHaveBeenCalledTimes(2);
     splash.onDeactivate();
+    expect(splash.actors).toHaveLength(0);
   });
 });
 
@@ -382,6 +395,90 @@ describe("LauncherScene navigation & selection", () => {
 
     launcher.onPreUpdate(engine);
     expect(onLaunchGame).toHaveBeenCalledTimes(2);
+  });
+
+  it("blocks navigation, hover, and clicks while a launch is in-flight, updates selection on card click, and resets lock if launch resolves without deactivating", async () => {
+    const input = createControllableInput({ gamepadConnected: false });
+    const sounds = new UiSoundPlayer(() => null);
+    const previewImages = new Map<string, ImageSource>(
+      testGames.map((game) => [
+        game.id,
+        {
+          isLoaded: true,
+          toSprite: () => new Rectangle({ width: 320, height: 180 }),
+        } as unknown as ImageSource,
+      ]),
+    );
+
+    const resolveQueue: (() => void)[] = [];
+    const launchedIds: string[] = [];
+    const onLaunchGame = vi.fn((game: GameModule) => {
+      launchedIds.push(game.id);
+      return new Promise<void>((resolve) => {
+        resolveQueue.push(resolve);
+      });
+    });
+
+    const launcher = new LauncherScene(
+      testGames,
+      input.reader,
+      previewImages,
+      sounds,
+      undefined,
+      onLaunchGame,
+    );
+    const { engine } = createFakeEngine();
+    launcher.onInitialize(engine);
+    launcher.onActivate();
+
+    const cardActors = launcher.actors.filter((actor) => actor.z === 1 || actor.z === 3);
+    expect(cardActors).toHaveLength(2);
+    const card0 = cardActors[0];
+    const card1 = cardActors[1];
+    expect(card0?.z).toBe(3);
+    expect(card1?.z).toBe(1);
+
+    // Clicking unselected card1 updates its selection visuals immediately and starts launching game-beta
+    card1?.emit("pointerdown", {
+      button: PointerButton.Left,
+      pointerType: PointerType.Mouse,
+    } as never);
+    card1?.emit("pointerup", {
+      button: PointerButton.Left,
+      pointerType: PointerType.Mouse,
+    } as never);
+
+    expect(card1?.z).toBe(3);
+    expect(card0?.z).toBe(1);
+    expect(launchedIds).toEqual(["game-beta"]);
+
+    // While in-flight, directional input, hover, and card clicks are all ignored
+    input.setJustPressed({ left: true });
+    launcher.onPreUpdate(engine);
+    expect(card1?.z).toBe(3);
+
+    card0?.emit("pointerenter", {} as never);
+    expect(card1?.z).toBe(3);
+
+    card0?.emit("pointerdown", {
+      button: PointerButton.Left,
+      pointerType: PointerType.Mouse,
+    } as never);
+    card0?.emit("pointerup", {
+      button: PointerButton.Left,
+      pointerType: PointerType.Mouse,
+    } as never);
+    expect(launchedIds).toEqual(["game-beta"]);
+
+    // When launch resolves without deactivating LauncherScene (e.g., stale generation), lock clears
+    resolveQueue.shift()?.();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    input.setJustPressed({ left: true });
+    launcher.onPreUpdate(engine);
+    expect(card0?.z).toBe(3);
+    expect(card1?.z).toBe(1);
   });
 
   it("renders launcher game cards without numbered ARCADE slot labels", () => {

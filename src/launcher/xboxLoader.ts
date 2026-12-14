@@ -252,6 +252,15 @@ export class XboxLoader extends DefaultLoader {
   }
 
   override onAfterLoad(): Promise<void> {
+    if (this.staticBackdropCanvas) {
+      this.staticBackdropCanvas.width = 0;
+      this.staticBackdropCanvas.height = 0;
+      this.staticBackdropCanvas = null;
+    }
+    this.staticBackdropWidth = 0;
+    this.staticBackdropHeight = 0;
+    this.canvas.width = 1;
+    this.canvas.height = 1;
     // Skip DefaultLoader's built-in 500ms post-load delay so Splash appears immediately.
     return Promise.resolve();
   }

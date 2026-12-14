@@ -34,6 +34,11 @@ const COLOR_WARNING_RING = Color.fromRGB(249, 115, 22, 0.55);
 let cachedNormalGrenadeGraphic: Circle | null = null;
 let cachedBombletGrenadeGraphic: Circle | null = null;
 
+export function clearGrenadeGraphicCache(): void {
+  cachedNormalGrenadeGraphic = null;
+  cachedBombletGrenadeGraphic = null;
+}
+
 function getGrenadeGraphic(isBomblet: boolean): Circle {
   if (isBomblet) {
     cachedBombletGrenadeGraphic ??= new Circle({

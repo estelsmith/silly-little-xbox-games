@@ -135,8 +135,10 @@ function resolvePlayerCollision(
 
   // Resolve capsule against smooth trilinear scalar terrain density field (zero allocations)
   for (let iter = 0; iter < 3; iter += 1) {
+    let pushed = false;
     const footD = world.sampleDensity(state.playerX, state.playerY, state.playerZ);
     if (footD > 0) {
+      pushed = true;
       world.sampleGradientInto(state.playerX, state.playerY, state.playerZ, g);
       const push = footD * world.voxelSize * 0.72;
       state.playerX -= g.x * push;
@@ -156,6 +158,7 @@ function resolvePlayerCollision(
         const pz = state.playerZ + (RING_OFFSETS_Z[a] ?? 0);
         const d = world.sampleDensity(px, py, pz);
         if (d > 0) {
+          pushed = true;
           world.sampleGradientInto(px, py, pz, g);
           const push = Math.min(0.28, d * world.voxelSize * 0.55);
           state.playerX -= g.x * push;
@@ -166,6 +169,10 @@ function resolvePlayerCollision(
           }
         }
       }
+    }
+
+    if (!pushed) {
+      break;
     }
   }
 
@@ -269,7 +276,7 @@ export function stepPlayerPhysics(
 
   // Integrate with dynamic substeps so fast jetpack/falls never tunnel through thin ledges
   const speed = Math.hypot(state.velX, state.velY, state.velZ);
-  const substeps = Math.min(8, Math.max(2, Math.ceil((speed * dt) / (world.voxelSize * 0.45))));
+  const substeps = Math.min(8, Math.max(1, Math.ceil((speed * dt) / (world.voxelSize * 0.45))));
   const subDt = dt / substeps;
   for (let s = 0; s < substeps; s += 1) {
     const wasUnderground = state.playerY < -0.35;

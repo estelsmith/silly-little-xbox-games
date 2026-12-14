@@ -26,7 +26,8 @@ import {
 import { createHighwayVignetteEntity } from "../entities/damageVignetteEntity.ts";
 import { createHighwayBackdropEntity } from "../entities/highwayBackdropEntity.ts";
 import { createPlayerVehicleEntity } from "../entities/vehicleEntity.ts";
-import { getPlayerVehicleGraphic } from "../entities/vehicleGraphics.ts";
+import { clearVehicleGraphicsCache, getPlayerVehicleGraphic } from "../entities/vehicleGraphics.ts";
+import { clearVfxGraphicsCache } from "../entities/vfxEntity.ts";
 import { HighwayMatchState } from "../state/matchState.ts";
 import { HighwayCollisionSystem } from "../systems/highwayCollisionSystem.ts";
 import { LifetimeSystem } from "../systems/lifetimeSystem.ts";
@@ -214,10 +215,16 @@ export class HighwayInterceptorScene extends Scene {
     this.audio.dispose();
     this.context.debug?.unregister("highway-interceptor");
     this.unfreezeSimulationMotion();
-    this.pools.releaseAll();
+    this.player?.graphics.remove("default");
+    this.driveSystem?.reset();
+    this.hud?.releasePauseCards();
+    this.pools.detachAllGraphics();
+    clearVehicleGraphicsCache();
+    clearVfxGraphicsCache();
     clearCachedUiFonts();
     this.hud?.resetPointers();
     this.state.isGodMode = false;
+    this.state.isDebugPanelPaused = false;
     this.state.persistRecords();
     this.camera.pos.setTo(HIGHWAY_WIDTH / 2, HIGHWAY_HEIGHT / 2);
     this.setCanvasCursor("default");
@@ -266,9 +273,11 @@ export class HighwayInterceptorScene extends Scene {
   }
 
   private resetMatch(): void {
+    const wasDebugPaused = this.state.isDebugPanelPaused;
     this.unfreezeSimulationMotion();
     this.pools.releaseAll();
     this.state.reset();
+    this.state.isDebugPanelPaused = wasDebugPaused;
     this.driveSystem?.reset();
     this.spawnSystem?.reset();
 
@@ -300,6 +309,7 @@ export class HighwayInterceptorScene extends Scene {
     this.hud?.setGameOverFocus(0);
     this.hud?.sync(this.state);
     this.camera.pos.setTo(HIGHWAY_WIDTH / 2, HIGHWAY_HEIGHT / 2);
+    this.syncMotionFreeze();
     this.syncCanvasCursor();
   }
 

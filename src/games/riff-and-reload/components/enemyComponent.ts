@@ -37,6 +37,9 @@ export class EnemyComponent extends Component {
   // Shielded Roadie deflection flash timer
   shieldFlashTimerSec = 0;
 
+  // Cached graphic key to avoid redundant graphics.use() calls every frame
+  currentGraphicName = "default";
+
   constructor(archetype: EnemyArchetype) {
     super();
     const stats = ENEMY_STATS[archetype];
@@ -69,6 +72,7 @@ export class EnemyComponent extends Component {
     this.bossEnraged = false;
     this.mortarCooldownSec = this.archetype === "pyro_rig" ? 2.2 : 0;
     this.shieldFlashTimerSec = 0;
+    this.currentGraphicName = "default";
   }
 
   applyKnockback(angle: number, impulse: number): void {

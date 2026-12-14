@@ -112,6 +112,18 @@ export default defineConfig(({ mode }) => {
       outDir: "dist",
       assetsDir: "assets",
       sourcemap: false,
+      rolldownOptions: {
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: "vendor-excalibur",
+                test: /node_modules[\\/]excalibur/,
+              },
+            ],
+          },
+        },
+      },
     },
   };
 });

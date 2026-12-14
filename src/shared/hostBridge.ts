@@ -110,6 +110,142 @@ function parseGamepadLike(value: unknown): GamepadLike | null {
   };
 }
 
+interface MutableGamepadButton {
+  pressed: boolean;
+  value?: number;
+}
+
+export interface MutableGamepadSlot {
+  connected: boolean;
+  mapping: string;
+  readonly buttons: MutableGamepadButton[];
+  readonly axes: number[];
+}
+
+const DEFAULT_GAMEPAD_BUTTON_COUNT = 16;
+const DEFAULT_GAMEPAD_AXIS_COUNT = 4;
+
+export function createMutableGamepadPool(slotCount: number): readonly MutableGamepadSlot[] {
+  return Array.from({ length: slotCount }, () => ({
+    connected: false,
+    mapping: "standard",
+    buttons: Array.from({ length: DEFAULT_GAMEPAD_BUTTON_COUNT }, () => ({
+      pressed: false,
+      value: undefined,
+    })),
+    axes: Array.from({ length: DEFAULT_GAMEPAD_AXIS_COUNT }, () => 0),
+  }));
+}
+
+function writeGamepadLikeIntoSlot(value: unknown, slot: MutableGamepadSlot): boolean {
+  if (!isRecord(value)) {
+    return false;
+  }
+  const connected = value["connected"];
+  const rawButtons = value["buttons"];
+  const rawAxes = value["axes"];
+  if (typeof connected !== "boolean" || !Array.isArray(rawButtons) || !Array.isArray(rawAxes)) {
+    return false;
+  }
+
+  // Validate buttons and axes before mutating the slot so malformed entries leave slots intact.
+  for (let i = 0; i < rawButtons.length; i += 1) {
+    const item: unknown = rawButtons[i];
+    if (!isRecord(item) || typeof item["pressed"] !== "boolean") {
+      return false;
+    }
+  }
+  for (let i = 0; i < rawAxes.length; i += 1) {
+    const axis: unknown = rawAxes[i];
+    if (typeof axis !== "number" || !Number.isFinite(axis)) {
+      return false;
+    }
+  }
+
+  slot.connected = connected;
+  slot.mapping = typeof value["mapping"] === "string" ? value["mapping"] : "standard";
+
+  const targetButtons = slot.buttons;
+  for (let i = 0; i < rawButtons.length; i += 1) {
+    const item = rawButtons[i] as Record<string, unknown>;
+    const pressed = item["pressed"] as boolean;
+    const rawVal = item["value"];
+    const numericVal = typeof rawVal === "number" && Number.isFinite(rawVal) ? rawVal : undefined;
+    const existing = targetButtons[i];
+    if (existing) {
+      existing.pressed = pressed;
+      existing.value = numericVal;
+    } else {
+      targetButtons.push({ pressed, value: numericVal });
+    }
+  }
+  for (let i = rawButtons.length; i < targetButtons.length; i += 1) {
+    const existing = targetButtons[i];
+    if (existing) {
+      existing.pressed = false;
+      existing.value = undefined;
+    }
+  }
+
+  const targetAxes = slot.axes;
+  for (let i = 0; i < rawAxes.length; i += 1) {
+    const axis = rawAxes[i] as number;
+    if (i < targetAxes.length) {
+      targetAxes[i] = axis;
+    } else {
+      targetAxes.push(axis);
+    }
+  }
+  for (let i = rawAxes.length; i < targetAxes.length; i += 1) {
+    targetAxes[i] = 0;
+  }
+
+  return true;
+}
+
+export function parseNativeGamepadMessageInto(
+  data: unknown,
+  targetSlots: readonly MutableGamepadSlot[],
+): number {
+  let payload: unknown = data;
+  if (typeof payload === "string") {
+    try {
+      payload = JSON.parse(payload) as unknown;
+    } catch {
+      return -1;
+    }
+  }
+
+  if (!isRecord(payload) || payload["type"] !== "gamepad-state") {
+    return -1;
+  }
+
+  const rawGamepads = payload["gamepads"];
+  if (!Array.isArray(rawGamepads)) {
+    return -1;
+  }
+
+  let writtenCount = 0;
+  for (let i = 0; i < rawGamepads.length && writtenCount < targetSlots.length; i += 1) {
+    const slot = targetSlots[writtenCount];
+    if (!slot) {
+      break;
+    }
+    if (writeGamepadLikeIntoSlot(rawGamepads[i], slot)) {
+      writtenCount += 1;
+    }
+  }
+
+  for (let i = writtenCount; i < targetSlots.length; i += 1) {
+    const slot = targetSlots[i];
+    if (slot) {
+      slot.connected = false;
+    }
+  }
+
+  return writtenCount;
+}
+
 export function parseNativeGamepadMessage(data: unknown): readonly GamepadLike[] | null {
   let payload: unknown = data;
   if (typeof payload === "string") {

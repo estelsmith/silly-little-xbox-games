@@ -1,4 +1,4 @@
-import type { Engine } from "excalibur";
+import { Rectangle, Scene, type Engine } from "excalibur";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { DebugRegistry } from "../../../shared/debug.ts";
 import {
@@ -10,8 +10,11 @@ import {
 import { installCanvasMock } from "../../../../tests/helpers/canvasMock.ts";
 import { isLiveActor } from "../../../shared/poolable.ts";
 import { ProjectileComponent } from "../components/projectileComponent.ts";
+import { MAX_SPEED_MPH, MIN_SPEED_MPH } from "../config.ts";
 import { createHighwayInterceptorScene } from "../index.ts";
+import { HighwayMatchState } from "../state/matchState.ts";
 import { HighwayInterceptorScene } from "./highwayScene.ts";
+import { HighwayHud } from "./hud.ts";
 
 function createTestHarness() {
   let held: ActionMap = createEmptyActionMap();
@@ -324,30 +327,43 @@ describe("HighwayInterceptorScene lifecycle, overlays & debug bridge", () => {
     expect(h.debug.getState()?.hp).toBe(100);
   });
 
-  it("lazily builds pause guide cards on first pause, resets pointers on deactivate, and freezes newly spawned debug projectiles", () => {
+  it("lazily attaches pause guide cards on first pause, detaches graphics on deactivate, resets pointers, and freezes newly spawned debug projectiles", () => {
     const h = createTestHarness();
     h.scene.onInitialize(h.fakeEngine);
     h.scene.onActivate();
 
-    // 1. Pause guide cards are NOT created eagerly before the first Pause
-    expect(h.scene.actors.find((a) => a.name === "pause-controls-card")).toBeUndefined();
-    expect(h.scene.actors.find((a) => a.name === "pause-tips-card")).toBeUndefined();
+    // 1. Pause guide card actors are pre-created empty (no @2x canvas attached before first Pause)
+    const controlsCard = h.scene.actors.find((a) => a.name === "pause-controls-card");
+    const tipsCard = h.scene.actors.find((a) => a.name === "pause-tips-card");
+    expect(controlsCard).toBeDefined();
+    expect(tipsCard).toBeDefined();
+    expect(controlsCard?.graphics.current).toBeUndefined();
+    expect(tipsCard?.graphics.current).toBeUndefined();
 
-    // First Pause creates both cards once
+    // First Pause lazily attaches both @2x canvases once
     h.setJustPressed({ pause: true });
     h.scene.onPreUpdate();
     expect(h.scene.actors.filter((a) => a.name === "pause-controls-card")).toHaveLength(1);
     expect(h.scene.actors.filter((a) => a.name === "pause-tips-card")).toHaveLength(1);
+    const controlsCanvasBefore = controlsCard?.graphics.current;
+    const tipsCanvasBefore = tipsCard?.graphics.current;
+    expect(controlsCanvasBefore).toBeDefined();
+    expect(tipsCanvasBefore).toBeDefined();
 
-    // Unpause and Pause again does not duplicate the guide cards
+    // Unpause and Pause again does not duplicate the guide card actors or rebuild canvases
     h.setJustPressed({ pause: true });
     h.scene.onPreUpdate();
     h.setJustPressed({ pause: true });
     h.scene.onPreUpdate();
     expect(h.scene.actors.filter((a) => a.name === "pause-controls-card")).toHaveLength(1);
     expect(h.scene.actors.filter((a) => a.name === "pause-tips-card")).toHaveLength(1);
+    expect(controlsCard?.graphics.current).toBe(controlsCanvasBefore);
 
-    // 2. onDeactivate resets pressed button pointers so stale pointerdown cannot fire on re-entry
+    // 2. onDeactivate detaches player, pooled non-label & pause-card graphics and resets button pointers
+    const player = h.scene.actors.find((a) => a.name === "highway-player");
+    expect(player?.graphics.current).toBeDefined();
+    const playerGraphicBefore = player?.graphics.current;
+
     const launcherBtn = h.scene.actors.find(
       (actor) =>
         actor.pos.y === 582 &&
@@ -356,9 +372,23 @@ describe("HighwayInterceptorScene lifecycle, overlays & debug bridge", () => {
     expect(launcherBtn).toBeDefined();
     launcherBtn?.emit("pointerdown", {} as never);
     h.scene.onDeactivate();
+
+    expect(player?.graphics.current).toBeUndefined();
+    expect(controlsCard?.graphics.current).toBeUndefined();
+    expect(tipsCard?.graphics.current).toBeUndefined();
+
+    // Re-activating re-attaches a fresh player graphic; re-pausing rebuilds pause canvases without duplicating actors
     h.scene.onActivate();
+    expect(player?.graphics.current).toBeDefined();
+    expect(player?.graphics.current).not.toBe(playerGraphicBefore);
+
     h.setJustPressed({ pause: true });
     h.scene.onPreUpdate();
+    expect(h.scene.actors.filter((a) => a.name === "pause-controls-card")).toHaveLength(1);
+    expect(h.scene.actors.filter((a) => a.name === "pause-tips-card")).toHaveLength(1);
+    expect(controlsCard?.graphics.current).toBeDefined();
+    expect(controlsCard?.graphics.current).not.toBe(controlsCanvasBefore);
+    expect(tipsCard?.graphics.current).toBeDefined();
     launcherBtn?.emit("pointerup", {} as never);
     expect(h.returnToLauncher).not.toHaveBeenCalled();
 
@@ -401,6 +431,130 @@ describe("HighwayInterceptorScene lifecycle, overlays & debug bridge", () => {
       expect(rocket.vel.y).toBeLessThan(0);
     }
 
+    h.scene.onDeactivate();
+  });
+
+  it("scales HUD fill bars without mutating Rectangle.width and caches HP/speed color tiers", () => {
+    const hudScene = new Scene();
+    const state = new HighwayMatchState();
+    state.reset();
+    const hud = new HighwayHud(hudScene, {
+      onResume: vi.fn(),
+      onRestart: vi.fn(),
+      onReturnToLauncher: vi.fn(),
+    });
+
+    // Locate the three fill actors (anchor (0, 0.5) with Rectangle graphics)
+    const leftAlignedFillActors = hudScene.actors.filter(
+      (a) => a.anchor.x === 0 && a.anchor.y === 0.5 && a.graphics.current instanceof Rectangle,
+    );
+    expect(leftAlignedFillActors).toHaveLength(3);
+
+    const hpFillActor = leftAlignedFillActors.find((a) => a.pos.x < 100);
+    const speedFillActor = leftAlignedFillActors.find((a) => a.pos.x > 900);
+    const comboFillActor = leftAlignedFillActors.find((a) => a.pos.x < 0);
+    expect(hpFillActor).toBeDefined();
+    expect(speedFillActor).toBeDefined();
+    expect(comboFillActor).toBeDefined();
+
+    const hpRect = hpFillActor?.graphics.current as Rectangle;
+    const speedRect = speedFillActor?.graphics.current as Rectangle;
+    const comboRect = comboFillActor?.graphics.current as Rectangle;
+
+    // Initial full sync
+    state.combo = 3;
+    state.comboTimerSec = 2.5;
+    hud.sync(state);
+
+    expect(hpRect.width).toBe(216);
+    expect(speedRect.width).toBe(216);
+    expect(comboRect.width).toBe(146);
+
+    const hpFlagDirty = vi.spyOn(hpRect, "flagDirty");
+    const speedFlagDirty = vi.spyOn(speedRect, "flagDirty");
+    const comboFlagDirty = vi.spyOn(comboRect, "flagDirty");
+
+    // Changing HP, speed, and combo timer within the same color tier scales actors without dirtying Rectangles
+    state.playerHp = 75; // still > 55% (tier 2)
+    state.speedMph = 120; // still < 130 MPH (tier 0)
+    state.comboTimerSec = 1.25;
+    hud.sync(state);
+
+    expect(hpRect.width).toBe(216);
+    expect(speedRect.width).toBe(216);
+    expect(comboRect.width).toBe(146);
+    expect(hpFillActor?.scale.x).toBeCloseTo(0.75, 5);
+    expect(speedFillActor?.scale.x).toBeCloseTo(
+      (120 - MIN_SPEED_MPH) / (MAX_SPEED_MPH - MIN_SPEED_MPH),
+      5,
+    );
+    expect(comboFillActor?.scale.x).toBeLessThan(0.5);
+    expect(hpFlagDirty).not.toHaveBeenCalled();
+    expect(speedFlagDirty).not.toHaveBeenCalled();
+    expect(comboFlagDirty).not.toHaveBeenCalled();
+
+    // Crossing HP and speed color tiers updates Rectangle color once per tier change
+    state.playerHp = 40; // tier 1 (mid)
+    state.speedMph = 145; // tier 1 (fast)
+    hud.sync(state);
+    expect(hpFlagDirty).toHaveBeenCalledTimes(1);
+    expect(speedFlagDirty).toHaveBeenCalledTimes(1);
+
+    // Another update in the same tier does not dirty again
+    state.playerHp = 35;
+    state.speedMph = 155;
+    hud.sync(state);
+    expect(hpFlagDirty).toHaveBeenCalledTimes(1);
+    expect(speedFlagDirty).toHaveBeenCalledTimes(1);
+
+    // Crossing into critical/redline tiers updates once more
+    state.playerHp = 15; // tier 0 (low)
+    state.speedMph = 180; // tier 2 (redline)
+    hud.sync(state);
+    expect(hpFlagDirty).toHaveBeenCalledTimes(2);
+    expect(speedFlagDirty).toHaveBeenCalledTimes(2);
+  });
+
+  it("preserves debug-panel pause across Reset Run and clears it on deactivate", () => {
+    const h = createTestHarness();
+    h.scene.onInitialize(h.fakeEngine);
+    h.scene.onActivate();
+
+    const handle = h.debug.getActive();
+    expect(handle).not.toBeNull();
+
+    // Open debug panel -> pauses sim & shows cursor
+    handle?.onPanelOpenChange?.(true);
+    expect(h.debug.getState()?.isDebugPanelPaused).toBe(true);
+    expect(h.canvasStyle.cursor).toBe("default");
+
+    // Mutate state, then trigger Debug Panel "Reset Run" while panel stays open
+    h.debug.invoke("hp", 25);
+    expect(h.debug.getState()?.hp).toBe(25);
+    h.debug.invoke("resetMatch");
+
+    // Run resets cleanly while staying debug-panel paused and keeping cursor visible
+    expect(h.debug.getState()?.hp).toBe(100);
+    expect(h.debug.getState()?.isDebugPanelPaused).toBe(true);
+    expect(h.canvasStyle.cursor).toBe("default");
+
+    // Even after firing debug guns & running onPreUpdate, motion remains frozen while debug panel is open
+    handle?.actions?.fireGuns?.();
+    h.scene.onPreUpdate();
+    const bullets = h.scene.actors.filter(
+      (a) =>
+        isLiveActor(a) && a.has(ProjectileComponent) && a.get(ProjectileComponent).kind === "mg",
+    );
+    expect(bullets).toHaveLength(2);
+    for (const bullet of bullets) {
+      expect(bullet.vel.y).toBe(0);
+    }
+
+    // Deactivating while debug panel is open clears isDebugPanelPaused so next activation runs normally
+    h.scene.onDeactivate();
+    h.scene.onActivate();
+    expect(h.debug.getState()?.isDebugPanelPaused).toBe(false);
+    expect(h.canvasStyle.cursor).toBe("none");
     h.scene.onDeactivate();
   });
 });

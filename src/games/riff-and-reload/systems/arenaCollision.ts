@@ -102,7 +102,10 @@ export function handlePlayerDamaged(opts: PlayerDamagedOptions): void {
         playerComp.reviveProgressSec = 0;
         clearPlayerTransientCombatState(opts.player);
         opts.player.vel.setTo(0, 0);
-        opts.player.graphics.use("downed");
+        if (playerComp.currentGraphicName !== "downed") {
+          playerComp.currentGraphicName = "downed";
+          opts.player.graphics.use("downed");
+        }
         opts.player.graphics.opacity = 1;
         addFloatingText(
           opts.scene,

@@ -29,12 +29,12 @@ namespace SillyLittleXboxGames.Xbox
                 ApplicationView.GetForCurrentView().SetDesiredBoundsMode(ApplicationViewBoundsMode.UseCoreWindow);
             }
 
-            // Prevent pressing B on the Xbox controller from suspending or exiting the app.
-            SystemNavigationManager.GetForCurrentView().BackRequested += OnBackRequested;
-
             Frame rootFrame = Window.Current.Content as Frame;
             if (rootFrame == null)
             {
+                // Prevent pressing B on the Xbox controller from suspending or exiting the app.
+                SystemNavigationManager.GetForCurrentView().BackRequested += OnBackRequested;
+
                 rootFrame = new Frame();
                 rootFrame.NavigationFailed += OnNavigationFailed;
                 Window.Current.Content = rootFrame;

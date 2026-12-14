@@ -326,6 +326,7 @@ export class LauncherScene extends Scene {
   private readonly webBuildInfo: WebBuildInfo;
   private lastGamepadConnected: boolean | null = null;
   private isLaunching = false;
+  private launchToken = 0;
 
   constructor(
     private readonly games: readonly GameModule[],
@@ -343,6 +344,7 @@ export class LauncherScene extends Scene {
   }
 
   override onActivate(): void {
+    this.launchToken += 1;
     this.isLaunching = false;
     for (const card of this.cards) {
       card.pointerClick.resetPointer();
@@ -352,6 +354,7 @@ export class LauncherScene extends Scene {
   }
 
   override onDeactivate(): void {
+    this.launchToken += 1;
     this.isLaunching = false;
     for (const card of this.cards) {
       card.pointerClick.resetPointer();
@@ -550,6 +553,9 @@ export class LauncherScene extends Scene {
 
     const pointerClick = bindPointerClick(card, {
       onHover: () => {
+        if (this.isLaunching) {
+          return;
+        }
         if (this.selectedIndex !== index) {
           this.selectedIndex = index;
           this.updateSelectionVisuals();
@@ -557,7 +563,13 @@ export class LauncherScene extends Scene {
         }
       },
       onClick: () => {
-        this.selectedIndex = index;
+        if (this.isLaunching) {
+          return;
+        }
+        if (this.selectedIndex !== index) {
+          this.selectedIndex = index;
+          this.updateSelectionVisuals();
+        }
         this.launchSelectedGame(engine);
       },
     });
@@ -592,17 +604,24 @@ export class LauncherScene extends Scene {
       return;
     }
     this.isLaunching = true;
+    const token = (this.launchToken += 1);
     this.onBeforeLaunch?.();
     this.sounds.playConfirm();
     try {
       const launchResult = this.onLaunchGame
         ? this.onLaunchGame(selected, engine)
         : engine.goToScene(selected.id);
-      void Promise.resolve(launchResult).catch(() => {
-        this.isLaunching = false;
-      });
+      void Promise.resolve(launchResult)
+        .catch(() => {})
+        .finally(() => {
+          if (this.launchToken === token) {
+            this.isLaunching = false;
+          }
+        });
     } catch {
-      this.isLaunching = false;
+      if (this.launchToken === token) {
+        this.isLaunching = false;
+      }
     }
   }
 
@@ -635,6 +654,10 @@ export class LauncherScene extends Scene {
       this.statusPillActor.graphics.use(
         snapshot.gamepadConnected ? this.gamepadPillGraphic : this.keyboardPillGraphic,
       );
+    }
+
+    if (this.isLaunching) {
+      return;
     }
 
     const columns = Math.min(GRID_COLUMNS, Math.max(1, this.games.length));

@@ -12,12 +12,16 @@ export interface LookaheadScheduler {
  */
 export class WorkerLookaheadScheduler implements LookaheadScheduler {
   private worker: Worker | null = null;
+  private workerFailed = false;
   private fallbackTimerId: ReturnType<typeof setInterval> | null = null;
   private tickCallback: (() => void) | null = null;
 
   constructor(private readonly intervalMs = 25) {}
 
   private ensureWorker(): Worker | null {
+    if (this.workerFailed) {
+      return null;
+    }
     if (this.worker) {
       return this.worker;
     }
@@ -32,6 +36,9 @@ export class WorkerLookaheadScheduler implements LookaheadScheduler {
         this.tickCallback?.();
       };
       worker.onerror = (): void => {
+        this.workerFailed = true;
+        worker.onmessage = null;
+        worker.onerror = null;
         worker.terminate();
         if (this.worker === worker) {
           this.worker = null;
@@ -49,6 +56,7 @@ export class WorkerLookaheadScheduler implements LookaheadScheduler {
       this.worker = worker;
       return worker;
     } catch {
+      this.workerFailed = true;
       return null;
     }
   }
@@ -57,6 +65,10 @@ export class WorkerLookaheadScheduler implements LookaheadScheduler {
     this.tickCallback = onTick;
     const worker = this.ensureWorker();
     if (worker) {
+      if (this.fallbackTimerId !== null && typeof globalThis.clearInterval === "function") {
+        globalThis.clearInterval(this.fallbackTimerId);
+        this.fallbackTimerId = null;
+      }
       worker.postMessage({ type: "start", intervalMs: this.intervalMs });
       return;
     }
@@ -71,6 +83,8 @@ export class WorkerLookaheadScheduler implements LookaheadScheduler {
     this.tickCallback = null;
     if (this.worker) {
       this.worker.postMessage({ type: "stop" });
+      this.worker.onmessage = null;
+      this.worker.onerror = null;
       this.worker.terminate();
       this.worker = null;
     }

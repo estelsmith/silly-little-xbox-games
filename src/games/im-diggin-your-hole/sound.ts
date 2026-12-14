@@ -140,6 +140,7 @@ export class DigSoundPlayer {
   private lastMusicCutoffHz = -1;
 
   private mutedByVisibility = typeof document !== "undefined" ? document.hidden : false;
+  private resumePending = false;
   private disposed = false;
   private readonly unsubscribeVisibility: () => void;
 
@@ -155,18 +156,34 @@ export class DigSoundPlayer {
     });
   }
 
+  private triggerResume(ctx: AudioContext): void {
+    if (this.resumePending || ctx.state !== "suspended") {
+      return;
+    }
+    this.resumePending = true;
+    void ctx
+      .resume()
+      .catch(() => {})
+      .finally(() => {
+        this.resumePending = false;
+      });
+  }
+
   private resolveContext(): AudioContext | null {
     if (this.disposed || this.mutedByVisibility) {
       return null;
     }
 
-    if (!this.sharedCtx) {
+    if (!this.sharedCtx && !this.ownedCtx) {
       this.sharedCtx = this.getSharedContext?.() ?? null;
     }
     const existing = this.sharedCtx ?? this.ownedCtx;
     if (existing) {
+      if (existing.state === "closed") {
+        return null;
+      }
       if (existing.state === "suspended") {
-        void existing.resume().catch(() => {});
+        this.triggerResume(existing);
       }
       return existing;
     }
@@ -176,8 +193,11 @@ export class DigSoundPlayer {
     }
     try {
       this.ownedCtx = new AudioContext();
+      if (this.ownedCtx.state === "closed") {
+        return null;
+      }
       if (this.ownedCtx.state === "suspended") {
-        void this.ownedCtx.resume().catch(() => {});
+        this.triggerResume(this.ownedCtx);
       }
       return this.ownedCtx;
     } catch {
@@ -201,7 +221,7 @@ export class DigSoundPlayer {
 
   playDig(depth: number): void {
     const ctx = this.resolveContext();
-    if (!ctx) return;
+    if (!ctx || ctx.state !== "running") return;
     const now = ctx.currentTime;
 
     // Crunchy soil noise burst
@@ -239,7 +259,7 @@ export class DigSoundPlayer {
 
   playHardClink(): void {
     const ctx = this.resolveContext();
-    if (!ctx) return;
+    if (!ctx || ctx.state !== "running") return;
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     osc.type = "square";
@@ -257,7 +277,7 @@ export class DigSoundPlayer {
 
   playLoot(value: number): void {
     const ctx = this.resolveContext();
-    if (!ctx) return;
+    if (!ctx || ctx.state !== "running") return;
     const now = ctx.currentTime;
     const base = value >= 180 ? 660 : value >= 70 ? 540 : 440;
     const notes = [base, base * 1.25, base * 1.5];
@@ -281,7 +301,7 @@ export class DigSoundPlayer {
 
   playSellOrUpgrade(): void {
     const ctx = this.resolveContext();
-    if (!ctx) return;
+    if (!ctx || ctx.state !== "running") return;
     const now = ctx.currentTime;
     const notes = [523.25, 659.25, 783.99, 1046.5];
     for (let i = 0; i < notes.length; i += 1) {
@@ -304,7 +324,7 @@ export class DigSoundPlayer {
 
   playExplosion(): void {
     const ctx = this.resolveContext();
-    if (!ctx) return;
+    if (!ctx || ctx.state !== "running") return;
     const now = ctx.currentTime;
 
     const src = ctx.createBufferSource();
@@ -339,7 +359,7 @@ export class DigSoundPlayer {
 
   playPipeZap(): void {
     const ctx = this.resolveContext();
-    if (!ctx) return;
+    if (!ctx || ctx.state !== "running") return;
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     osc.type = "sawtooth";
@@ -358,7 +378,7 @@ export class DigSoundPlayer {
 
   playLampClick(): void {
     const ctx = this.resolveContext();
-    if (!ctx) return;
+    if (!ctx || ctx.state !== "running") return;
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
     osc.type = "sine";
@@ -376,7 +396,7 @@ export class DigSoundPlayer {
 
   playVictory(): void {
     const ctx = this.resolveContext();
-    if (!ctx) return;
+    if (!ctx || ctx.state !== "running") return;
     const now = ctx.currentTime;
     const chord = [392.0, 493.88, 587.33, 783.99, 987.77];
     for (let i = 0; i < chord.length; i += 1) {
@@ -406,6 +426,7 @@ export class DigSoundPlayer {
 
     if (!shouldPlay) {
       if (this.jetpackSource) {
+        this.jetpackSource.onended = null;
         try {
           this.jetpackSource.stop();
         } catch {

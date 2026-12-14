@@ -25,6 +25,11 @@ let cachedAmpPillarGraphics: {
 let cachedPyroBarrelGraphics: { readonly normal: GraphicsGroup; readonly flash: Circle } | null =
   null;
 
+export function clearArenaPropGraphicCache(): void {
+  cachedAmpPillarGraphics = null;
+  cachedPyroBarrelGraphics = null;
+}
+
 function buildAmpPillarGraphic(overcharged: boolean): GraphicsGroup {
   const size = AMP_PILLAR_HALF_SIZE * 2;
   const body = new Rectangle({

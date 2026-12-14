@@ -16,6 +16,7 @@ namespace SillyLittleXboxGames.Xbox
     {
         private static readonly Uri GameLauncherUri = new Uri("https://estelsmith.github.io/silly-little-xbox-games/");
         private const string AllowedHost = "estelsmith.github.io";
+        private const string AllowedPathPrefix = "/silly-little-xbox-games";
 
         private readonly NativeGamepadBridge _gamepadBridge = new NativeGamepadBridge();
         private readonly DispatcherTimer _hostReadyFallbackTimer = new DispatcherTimer();
@@ -24,6 +25,8 @@ namespace SillyLittleXboxGames.Xbox
         private bool _isInitializing;
         private bool _isGameActive;
         private bool _pageEventsSubscribed;
+        private bool _isPageLoaded;
+        private bool _isWindowActive = true;
 
         public MainPage()
         {
@@ -45,6 +48,9 @@ namespace SillyLittleXboxGames.Xbox
 
         private async void OnPageLoaded(object sender, RoutedEventArgs e)
         {
+            _isPageLoaded = true;
+            _isWindowActive = true;
+
             if (!_pageEventsSubscribed)
             {
                 CompositionTarget.Rendering += OnCompositionRendering;
@@ -65,7 +71,7 @@ namespace SillyLittleXboxGames.Xbox
 
         private async System.Threading.Tasks.Task InitializeAndLoadAsync()
         {
-            if (_isInitializing)
+            if (_isInitializing || !_isPageLoaded)
             {
                 return;
             }
@@ -81,20 +87,24 @@ namespace SillyLittleXboxGames.Xbox
                     LoadingStatusText.Text = "Starting game host...";
                     LoadingOverlay.Visibility = Visibility.Visible;
 
-                    try
+                    await GameWebView.EnsureCoreWebView2Async();
+                    if (!_isPageLoaded)
                     {
-                        await GameWebView.EnsureCoreWebView2Async();
-                        ConfigureWebView(GameWebView.CoreWebView2);
-                        _coreInitialized = true;
-                    }
-                    catch (Exception ex)
-                    {
-                        ShowErrorOverlay("WebView2 could not start: " + ex.Message);
                         return;
                     }
+
+                    ConfigureWebView(GameWebView.CoreWebView2);
+                    _coreInitialized = true;
                 }
 
                 LoadGameLauncher();
+            }
+            catch (Exception ex)
+            {
+                if (_isPageLoaded)
+                {
+                    ShowErrorOverlay("WebView2 could not start: " + ex.Message);
+                }
             }
             finally
             {
@@ -104,6 +114,8 @@ namespace SillyLittleXboxGames.Xbox
 
         private void OnPageUnloaded(object sender, RoutedEventArgs e)
         {
+            _isPageLoaded = false;
+            _isGameActive = false;
             _hostReadyFallbackTimer.Stop();
 
             if (_pageEventsSubscribed)
@@ -127,12 +139,22 @@ namespace SillyLittleXboxGames.Xbox
                 _coreInitialized = false;
             }
 
-            _gamepadBridge.StopRumble();
+            _gamepadBridge.Dispose();
+
+            try
+            {
+                GameWebView.Close();
+            }
+            catch
+            {
+                // Ignore teardown races if WebView2 was not initialized or already closed.
+            }
         }
 
         private void OnCoreWindowActivated(CoreWindow sender, WindowActivatedEventArgs args)
         {
-            if (args.WindowActivationState == CoreWindowActivationState.Deactivated)
+            _isWindowActive = args.WindowActivationState != CoreWindowActivationState.Deactivated;
+            if (!_isWindowActive)
             {
                 _gamepadBridge.StopRumble();
             }
@@ -324,27 +346,64 @@ namespace SillyLittleXboxGames.Xbox
             await InitializeAndLoadAsync();
         }
 
-        private void OnNavigationStarting(CoreWebView2 sender, CoreWebView2NavigationStartingEventArgs args)
+        private static bool IsAllowedAppUri(string uri)
         {
-            if (string.IsNullOrEmpty(args.Uri))
+            if (string.IsNullOrEmpty(uri))
             {
-                return;
+                return false;
             }
 
             Uri targetUri;
-            if (!Uri.TryCreate(args.Uri, UriKind.Absolute, out targetUri))
+            if (!Uri.TryCreate(uri, UriKind.Absolute, out targetUri))
             {
-                args.Cancel = true;
-                return;
-            }
-
-            if (string.Equals(targetUri.Scheme, "about", StringComparison.OrdinalIgnoreCase))
-            {
-                return;
+                return false;
             }
 
             if (!string.Equals(targetUri.Scheme, "https", StringComparison.OrdinalIgnoreCase) ||
                 !string.Equals(targetUri.Host, AllowedHost, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            string path = targetUri.AbsolutePath;
+            return string.Equals(path, AllowedPathPrefix, StringComparison.OrdinalIgnoreCase) ||
+                   path.StartsWith(AllowedPathPrefix + "/", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool TryGetString(JsonObject obj, string key, out string value)
+        {
+            IJsonValue raw;
+            if (obj.TryGetValue(key, out raw) && raw != null && raw.ValueType == JsonValueType.String)
+            {
+                value = raw.GetString();
+                return true;
+            }
+
+            value = string.Empty;
+            return false;
+        }
+
+        private static bool TryGetNumber(JsonObject obj, string key, out double value)
+        {
+            IJsonValue raw;
+            if (obj.TryGetValue(key, out raw) && raw != null && raw.ValueType == JsonValueType.Number)
+            {
+                value = raw.GetNumber();
+                return true;
+            }
+
+            value = 0.0;
+            return false;
+        }
+
+        private void OnNavigationStarting(CoreWebView2 sender, CoreWebView2NavigationStartingEventArgs args)
+        {
+            if (string.Equals(args.Uri, "about:blank", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            if (!IsAllowedAppUri(args.Uri))
             {
                 args.Cancel = true;
             }
@@ -389,35 +448,72 @@ namespace SillyLittleXboxGames.Xbox
 
         private void OnWebMessageReceived(CoreWebView2 sender, CoreWebView2WebMessageReceivedEventArgs args)
         {
-            string rawJson = args.WebMessageAsJson;
-            if (string.IsNullOrEmpty(rawJson))
+            try
             {
-                return;
-            }
+                if (!IsAllowedAppUri(args.Source))
+                {
+                    return;
+                }
 
-            JsonObject payload;
-            if (!JsonObject.TryParse(rawJson, out payload))
-            {
-                return;
-            }
+                string rawJson = args.WebMessageAsJson;
+                if (string.IsNullOrEmpty(rawJson))
+                {
+                    return;
+                }
 
-            string messageType = payload.GetNamedString("type", string.Empty);
-            if (string.Equals(messageType, "host-ready", StringComparison.Ordinal))
-            {
-                MarkGameReady();
-                return;
-            }
+                JsonObject payload;
+                if (!JsonObject.TryParse(rawJson, out payload))
+                {
+                    return;
+                }
 
-            if (string.Equals(messageType, "rumble", StringComparison.Ordinal))
+                string messageType;
+                if (!TryGetString(payload, "type", out messageType))
+                {
+                    return;
+                }
+
+                if (string.Equals(messageType, "host-ready", StringComparison.Ordinal))
+                {
+                    MarkGameReady();
+                    return;
+                }
+
+                if (string.Equals(messageType, "rumble", StringComparison.Ordinal))
+                {
+                    if (!_isWindowActive)
+                    {
+                        return;
+                    }
+
+                    double durationMs;
+                    if (!TryGetNumber(payload, "durationMs", out durationMs))
+                    {
+                        return;
+                    }
+
+                    double weakMagnitude;
+                    if (!TryGetNumber(payload, "weakMagnitude", out weakMagnitude))
+                    {
+                        weakMagnitude = 0.35;
+                    }
+
+                    double strongMagnitude;
+                    if (!TryGetNumber(payload, "strongMagnitude", out strongMagnitude))
+                    {
+                        strongMagnitude = 0.25;
+                    }
+
+                    double rawGamepadIndex;
+                    int? gamepadIndex = TryGetNumber(payload, "gamepadIndex", out rawGamepadIndex)
+                        ? (int?)Math.Round(rawGamepadIndex)
+                        : null;
+                    _gamepadBridge.TriggerRumble(durationMs, weakMagnitude, strongMagnitude, gamepadIndex);
+                }
+            }
+            catch
             {
-                double durationMs = payload.GetNamedNumber("durationMs", 0.0);
-                double weakMagnitude = payload.GetNamedNumber("weakMagnitude", 0.35);
-                double strongMagnitude = payload.GetNamedNumber("strongMagnitude", 0.25);
-                int? gamepadIndex = payload.ContainsKey("gamepadIndex") &&
-                    payload.GetNamedValue("gamepadIndex").ValueType == JsonValueType.Number
-                    ? (int?)Math.Round(payload.GetNamedNumber("gamepadIndex", -1.0))
-                    : null;
-                _gamepadBridge.TriggerRumble(durationMs, weakMagnitude, strongMagnitude, gamepadIndex);
+                // Ignore malformed or unexpected WebView2 messages.
             }
         }
 
@@ -442,6 +538,11 @@ namespace SillyLittleXboxGames.Xbox
         private void OnCompositionRendering(object sender, object e)
         {
             _gamepadBridge.UpdateRumbleTimeout();
+
+            if (!_isWindowActive)
+            {
+                return;
+            }
 
             if (ErrorOverlay.Visibility == Visibility.Visible)
             {

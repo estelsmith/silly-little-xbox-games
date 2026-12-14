@@ -85,13 +85,20 @@ export function computeComboMultiplier(combo: number): number {
   return 1;
 }
 
+const COMBO_TIER_1X: ComboTierInfo = { rank: "STREAK", colorHex: "#38bdf8" };
+const COMBO_TIER_2X: ComboTierInfo = { rank: "AMPED", colorHex: "#fde047" };
+const COMBO_TIER_3X: ComboTierInfo = { rank: "RIFFING", colorHex: "#fb923c" };
+const COMBO_TIER_4X: ComboTierInfo = { rank: "SHREDDING", colorHex: "#f97316" };
+const COMBO_TIER_6X: ComboTierInfo = { rank: "FACE MELTER", colorHex: "#f43f5e" };
+const COMBO_TIER_8X: ComboTierInfo = { rank: "METAL GOD", colorHex: "#e879f9" };
+
 export function getComboTierInfo(multiplier: number): ComboTierInfo {
-  if (multiplier >= 8) return { rank: "METAL GOD", colorHex: "#e879f9" };
-  if (multiplier >= 6) return { rank: "FACE MELTER", colorHex: "#f43f5e" };
-  if (multiplier >= 4) return { rank: "SHREDDING", colorHex: "#f97316" };
-  if (multiplier >= 3) return { rank: "RIFFING", colorHex: "#fb923c" };
-  if (multiplier >= 2) return { rank: "AMPED", colorHex: "#fde047" };
-  return { rank: "STREAK", colorHex: "#38bdf8" };
+  if (multiplier >= 8) return COMBO_TIER_8X;
+  if (multiplier >= 6) return COMBO_TIER_6X;
+  if (multiplier >= 4) return COMBO_TIER_4X;
+  if (multiplier >= 3) return COMBO_TIER_3X;
+  if (multiplier >= 2) return COMBO_TIER_2X;
+  return COMBO_TIER_1X;
 }
 
 class TrackedPerkSet extends Set<EncorePerkId> {
@@ -137,7 +144,7 @@ export class MatchState {
   bestCombo = 0;
   totalKills = 0;
   perfectReloads = 0;
-  beatStreak = 0;
+  beatStreakByPlayer: [number, number] = [0, 0];
   bestBeatStreak = 0;
   comboTimerSec = 0;
   comboPopTimerSec = 0;
@@ -180,6 +187,18 @@ export class MatchState {
     this.p2OwnedPerks,
   ];
   inputConsumedThisFrame = false;
+
+  get beatStreak(): number {
+    return this.beatStreakByPlayer[0];
+  }
+
+  set beatStreak(value: number) {
+    this.beatStreakByPlayer[0] = value;
+  }
+
+  getBeatStreak(slot: PlayerSlot = 0): number {
+    return this.beatStreakByPlayer[slot];
+  }
 
   get killsSinceHeal(): number {
     return this.killsSinceHealByPlayer[0];
@@ -275,19 +294,20 @@ export class MatchState {
     readonly milestoneReached: boolean;
   } {
     if (!onBeat) {
-      this.beatStreak = 0;
+      this.beatStreakByPlayer[slot] = 0;
       return { beatStreak: 0, milestoneReached: false };
     }
-    this.beatStreak += 1;
-    if (this.beatStreak > this.bestBeatStreak) {
-      this.bestBeatStreak = this.beatStreak;
+    const nextStreak = this.beatStreakByPlayer[slot] + 1;
+    this.beatStreakByPlayer[slot] = nextStreak;
+    if (nextStreak > this.bestBeatStreak) {
+      this.bestBeatStreak = nextStreak;
     }
-    const milestoneReached = this.beatStreak % BEAT_STREAK_MILESTONE === 0;
+    const milestoneReached = nextStreak % BEAT_STREAK_MILESTONE === 0;
     this.addOverdriveCharge(
       BEAT_STREAK_CHARGE_BONUS + (milestoneReached ? BEAT_STREAK_MILESTONE_CHARGE : 0),
       slot,
     );
-    return { beatStreak: this.beatStreak, milestoneReached };
+    return { beatStreak: nextStreak, milestoneReached };
   }
 
   registerKill(
@@ -414,7 +434,7 @@ export class MatchState {
     this.bestCombo = 0;
     this.totalKills = 0;
     this.perfectReloads = 0;
-    this.beatStreak = 0;
+    this.beatStreakByPlayer = [0, 0];
     this.bestBeatStreak = 0;
     this.comboTimerSec = 0;
     this.comboPopTimerSec = 0;

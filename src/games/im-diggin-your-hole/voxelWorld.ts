@@ -93,6 +93,18 @@ const HALF_GRID_X_WORLD = ((GRID_X - 1) * VOXEL_SIZE) / 2;
 const HALF_GRID_Z_WORLD = ((GRID_Z - 1) * VOXEL_SIZE) / 2;
 const MAX_CELL_Y = GRID_Y - 1;
 const CHUNK_COUNT = Math.ceil(MAX_CELL_Y / CHUNK_HEIGHT_CELLS);
+const STRIDE_Y = GRID_X * GRID_Z;
+const EMPTY_INDICES = new Uint32Array(0);
+
+function growFloat32(buf: Float32Array, needed: number): Float32Array<ArrayBuffer> {
+  let nextLen = Math.max(1024, buf.length);
+  while (nextLen < needed) {
+    nextLen *= 2;
+  }
+  const next = new Float32Array(nextLen);
+  next.set(buf);
+  return next;
+}
 
 function cellNoiseHash(x: number, y: number, z: number): number {
   let h = (x * 374761393 + y * 668265263 + z * 2147483647) | 0;
@@ -109,14 +121,15 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
-function pushTerrainVertexColor(
+function writeTerrainVertexColor(
   wx: number,
   wy: number,
   wz: number,
   cx: number,
   cy: number,
   cz: number,
-  outColors: number[],
+  outColors: Float32Array,
+  offset: number,
 ): void {
   const depth = Math.max(0, -wy);
   const noise = cellNoiseHash(cx, cy, cz);
@@ -127,15 +140,14 @@ function pushTerrainVertexColor(
     const edgeDist = Math.max(Math.abs(wx), Math.abs(wz));
     const isChalkLine = Math.abs(edgeDist - DIG_HALF_EXTENT) < 0.16;
     if (isChalkLine) {
-      outColors.push(0.86, 0.88, 0.72, 1);
+      outColors[offset] = 0.86;
+      outColors[offset + 1] = 0.88;
+      outColors[offset + 2] = 0.72;
       return;
     }
-    outColors.push(
-      clamp(0.24 + stripe + (noise - 0.5) * 0.05, 0.08, 0.95),
-      clamp(0.56 + stripe + (noise - 0.5) * 0.07, 0.15, 0.95),
-      clamp(0.18 + (noise - 0.5) * 0.04, 0.06, 0.9),
-      1,
-    );
+    outColors[offset] = clamp(0.24 + stripe + (noise - 0.5) * 0.05, 0.08, 0.95);
+    outColors[offset + 1] = clamp(0.56 + stripe + (noise - 0.5) * 0.07, 0.15, 0.95);
+    outColors[offset + 2] = clamp(0.18 + (noise - 0.5) * 0.04, 0.06, 0.9);
     return;
   }
 
@@ -158,12 +170,9 @@ function pushTerrainVertexColor(
   const grain = (noise - 0.5) * 0.11;
   const bedrockTint = depth >= BEDROCK_DEPTH - 0.8 ? 0.68 : 1.0;
 
-  outColors.push(
-    clamp((r + band + grain) * bedrockTint, 0.05, 0.98),
-    clamp((g + band * 0.9 + grain) * bedrockTint, 0.05, 0.98),
-    clamp((b + band * 0.8 + grain) * bedrockTint, 0.05, 0.98),
-    1,
-  );
+  outColors[offset] = clamp((r + band + grain) * bedrockTint, 0.05, 0.98);
+  outColors[offset + 1] = clamp((g + band * 0.9 + grain) * bedrockTint, 0.05, 0.98);
+  outColors[offset + 2] = clamp((b + band * 0.8 + grain) * bedrockTint, 0.05, 0.98);
 }
 
 export class VoxelWorld {
@@ -175,10 +184,15 @@ export class VoxelWorld {
 
   private readonly density: Float32Array;
   private readonly dirtyChunks = new Set<number>();
-  // Reusable scratch buffers for zero-churn Surface Nets chunk meshing & raycasting
+  // Reusable growable scratch buffers for zero-churn Surface Nets chunk meshing & raycasting
   private readonly scratchCellToVert: Int32Array;
   private readonly scratchCornerVals = new Float32Array(8);
   private readonly scratchRaycastGrad: MutableVec3 = { x: 0, y: -1, z: 0 };
+  private scratchSmoothPositions = new Float32Array(4096 * 3);
+  private scratchSmoothColors = new Float32Array(4096 * 3);
+  private scratchFlatPositions = new Float32Array(12288 * 3);
+  private scratchFlatNormals = new Float32Array(12288 * 3);
+  private scratchFlatColors = new Float32Array(12288 * 3);
 
   constructor() {
     this.density = new Float32Array(GRID_X * GRID_Y * GRID_Z);
@@ -271,14 +285,16 @@ export class VoxelWorld {
     const ty = gy - y0;
     const tz = gz - z0;
 
-    const c000 = this.getDensityAtGrid(x0, y0, z0);
-    const c100 = this.getDensityAtGrid(x0 + 1, y0, z0);
-    const c010 = this.getDensityAtGrid(x0, y0 + 1, z0);
-    const c110 = this.getDensityAtGrid(x0 + 1, y0 + 1, z0);
-    const c001 = this.getDensityAtGrid(x0, y0, z0 + 1);
-    const c101 = this.getDensityAtGrid(x0 + 1, y0, z0 + 1);
-    const c011 = this.getDensityAtGrid(x0, y0 + 1, z0 + 1);
-    const c111 = this.getDensityAtGrid(x0 + 1, y0 + 1, z0 + 1);
+    const density = this.density;
+    const baseIdx = x0 + GRID_X * (z0 + GRID_Z * y0);
+    const c000 = density[baseIdx] ?? 1.5;
+    const c100 = density[baseIdx + 1] ?? 1.5;
+    const c010 = density[baseIdx + STRIDE_Y] ?? 1.5;
+    const c110 = density[baseIdx + STRIDE_Y + 1] ?? 1.5;
+    const c001 = density[baseIdx + GRID_X] ?? 1.5;
+    const c101 = density[baseIdx + GRID_X + 1] ?? 1.5;
+    const c011 = density[baseIdx + STRIDE_Y + GRID_X] ?? 1.5;
+    const c111 = density[baseIdx + STRIDE_Y + GRID_X + 1] ?? 1.5;
 
     const x00 = lerp(c000, c100, tx);
     const x10 = lerp(c010, c110, tx);
@@ -492,6 +508,7 @@ export class VoxelWorld {
       const maxDistSq = maxDist * maxDist;
       const dy = py - wy;
       const dySq = dy * dy;
+      let sliceModified = false;
 
       for (let iz = minIz; iz <= maxIz; iz += 1) {
         const pz = this.gridToWorldZ(iz);
@@ -526,26 +543,26 @@ export class VoxelWorld {
             if (oldVal > 0) {
               dugVolume += Math.max(0, Math.min(oldVal, oldVal - clampedNext));
             }
-            // Mark affected vertical chunks dirty (neighbor cells iy-1 and iy)
-            const cA = clamp(Math.floor(iy / CHUNK_HEIGHT_CELLS), 0, CHUNK_COUNT - 1);
-            const cB = clamp(
-              Math.floor(Math.max(0, iy - 1) / CHUNK_HEIGHT_CELLS),
-              0,
-              CHUNK_COUNT - 1,
-            );
-            const cC = clamp(
-              Math.floor(Math.min(MAX_CELL_Y - 1, iy + 1) / CHUNK_HEIGHT_CELLS),
-              0,
-              CHUNK_COUNT - 1,
-            );
-            touchedChunks.add(cA);
-            touchedChunks.add(cB);
-            touchedChunks.add(cC);
-            this.dirtyChunks.add(cA);
-            this.dirtyChunks.add(cB);
-            this.dirtyChunks.add(cC);
+            sliceModified = true;
           }
         }
+      }
+
+      if (sliceModified) {
+        // Mark affected vertical chunks dirty once per modified iy slice
+        const cA = clamp(Math.floor(iy / CHUNK_HEIGHT_CELLS), 0, CHUNK_COUNT - 1);
+        const cB = clamp(Math.floor(Math.max(0, iy - 1) / CHUNK_HEIGHT_CELLS), 0, CHUNK_COUNT - 1);
+        const cC = clamp(
+          Math.floor(Math.min(MAX_CELL_Y - 1, iy + 1) / CHUNK_HEIGHT_CELLS),
+          0,
+          CHUNK_COUNT - 1,
+        );
+        touchedChunks.add(cA);
+        touchedChunks.add(cB);
+        touchedChunks.add(cC);
+        this.dirtyChunks.add(cA);
+        this.dirtyChunks.add(cB);
+        this.dirtyChunks.add(cC);
       }
     }
 
@@ -611,28 +628,50 @@ export class VoxelWorld {
     const cellKey = (cx: number, cy: number, cz: number): number =>
       cx + cellsX * (cz + cellsZ * (cy - vertMinY));
 
-    const smoothPositions: number[] = [];
-    const smoothColors: number[] = [];
+    const density = this.density;
     const cornerVals = this.scratchCornerVals;
+    let smoothPositions = this.scratchSmoothPositions;
+    let smoothColors = this.scratchSmoothColors;
+    let smoothLen = 0;
 
     // 1. Place one smooth vertex inside every sign-changing voxel cell
     for (let cy = vertMinY; cy <= endY; cy += 1) {
+      const rowY = cy * STRIDE_Y;
       for (let cz = 0; cz < cellsZ; cz += 1) {
+        const rowYZ = rowY + cz * GRID_X;
         for (let cx = 0; cx < cellsX; cx += 1) {
-          let mask = 0;
-          for (let i = 0; i < 8; i += 1) {
-            const off = CELL_CORNER_OFFSETS[i];
-            if (!off) continue;
-            const d = this.getDensityAtGrid(cx + off[0], cy + off[1], cz + off[2]);
-            cornerVals[i] = d;
-            if (d > 0) {
-              mask |= 1 << i;
-            }
-          }
+          const baseIdx = rowYZ + cx;
+          const d0 = density[baseIdx] ?? 1.5;
+          const d1 = density[baseIdx + 1] ?? 1.5;
+          const d2 = density[baseIdx + STRIDE_Y] ?? 1.5;
+          const d3 = density[baseIdx + STRIDE_Y + 1] ?? 1.5;
+          const d4 = density[baseIdx + GRID_X] ?? 1.5;
+          const d5 = density[baseIdx + GRID_X + 1] ?? 1.5;
+          const d6 = density[baseIdx + STRIDE_Y + GRID_X] ?? 1.5;
+          const d7 = density[baseIdx + STRIDE_Y + GRID_X + 1] ?? 1.5;
+
+          const mask =
+            (d0 > 0 ? 1 : 0) |
+            (d1 > 0 ? 2 : 0) |
+            (d2 > 0 ? 4 : 0) |
+            (d3 > 0 ? 8 : 0) |
+            (d4 > 0 ? 16 : 0) |
+            (d5 > 0 ? 32 : 0) |
+            (d6 > 0 ? 64 : 0) |
+            (d7 > 0 ? 128 : 0);
 
           if (mask === 0 || mask === 255) {
             continue;
           }
+
+          cornerVals[0] = d0;
+          cornerVals[1] = d1;
+          cornerVals[2] = d2;
+          cornerVals[3] = d3;
+          cornerVals[4] = d4;
+          cornerVals[5] = d5;
+          cornerVals[6] = d6;
+          cornerVals[7] = d7;
 
           let sumX = 0;
           let sumY = 0;
@@ -666,19 +705,29 @@ export class VoxelWorld {
           const vy = this.gridToWorldY(cy + sumY / crossings);
           const vz = this.gridToWorldZ(cz + sumZ / crossings);
 
-          const vertIndex = smoothPositions.length / 3;
-          smoothPositions.push(vx, vy, vz);
+          if (smoothLen + 3 > smoothPositions.length) {
+            smoothPositions = growFloat32(smoothPositions, smoothLen + 3);
+            smoothColors = growFloat32(smoothColors, smoothLen + 3);
+            this.scratchSmoothPositions = smoothPositions;
+            this.scratchSmoothColors = smoothColors;
+          }
 
-          pushTerrainVertexColor(vx, vy, vz, cx, cy, cz, smoothColors);
+          const vertIndex = smoothLen / 3;
+          smoothPositions[smoothLen] = vx;
+          smoothPositions[smoothLen + 1] = vy;
+          smoothPositions[smoothLen + 2] = vz;
+
+          writeTerrainVertexColor(vx, vy, vz, cx, cy, cz, smoothColors, smoothLen);
+          smoothLen += 3;
           cellToVert[cellKey(cx, cy, cz)] = vertIndex;
         }
       }
     }
 
-    const flatPositions: number[] = [];
-    const flatNormals: number[] = [];
-    const flatColors: number[] = [];
-    const flatIndices: number[] = [];
+    let flatPositions = this.scratchFlatPositions;
+    let flatNormals = this.scratchFlatNormals;
+    let flatColors = this.scratchFlatColors;
+    let flatLen = 0;
 
     const emitFlatTriangle = (i0: number, i1: number, i2: number): void => {
       const p0 = i0 * 3;
@@ -717,28 +766,47 @@ export class VoxelWorld {
         nz = 0;
       }
 
-      const base = flatPositions.length / 3;
-      flatPositions.push(x0, y0, z0, x1, y1, z1, x2, y2, z2);
-      flatNormals.push(nx, ny, nz, nx, ny, nz, nx, ny, nz);
+      if (flatLen + 9 > flatPositions.length) {
+        flatPositions = growFloat32(flatPositions, flatLen + 9);
+        flatNormals = growFloat32(flatNormals, flatLen + 9);
+        flatColors = growFloat32(flatColors, flatLen + 9);
+        this.scratchFlatPositions = flatPositions;
+        this.scratchFlatNormals = flatNormals;
+        this.scratchFlatColors = flatColors;
+      }
 
-      const c0 = i0 * 4;
-      const c1 = i1 * 4;
-      const c2 = i2 * 4;
-      flatColors.push(
-        smoothColors[c0] ?? 1,
-        smoothColors[c0 + 1] ?? 1,
-        smoothColors[c0 + 2] ?? 1,
-        1,
-        smoothColors[c1] ?? 1,
-        smoothColors[c1 + 1] ?? 1,
-        smoothColors[c1 + 2] ?? 1,
-        1,
-        smoothColors[c2] ?? 1,
-        smoothColors[c2 + 1] ?? 1,
-        smoothColors[c2 + 2] ?? 1,
-        1,
-      );
-      flatIndices.push(base, base + 1, base + 2);
+      const o = flatLen;
+      flatPositions[o] = x0;
+      flatPositions[o + 1] = y0;
+      flatPositions[o + 2] = z0;
+      flatPositions[o + 3] = x1;
+      flatPositions[o + 4] = y1;
+      flatPositions[o + 5] = z1;
+      flatPositions[o + 6] = x2;
+      flatPositions[o + 7] = y2;
+      flatPositions[o + 8] = z2;
+
+      flatNormals[o] = nx;
+      flatNormals[o + 1] = ny;
+      flatNormals[o + 2] = nz;
+      flatNormals[o + 3] = nx;
+      flatNormals[o + 4] = ny;
+      flatNormals[o + 5] = nz;
+      flatNormals[o + 6] = nx;
+      flatNormals[o + 7] = ny;
+      flatNormals[o + 8] = nz;
+
+      flatColors[o] = smoothColors[p0] ?? 1;
+      flatColors[o + 1] = smoothColors[p0 + 1] ?? 1;
+      flatColors[o + 2] = smoothColors[p0 + 2] ?? 1;
+      flatColors[o + 3] = smoothColors[p1] ?? 1;
+      flatColors[o + 4] = smoothColors[p1 + 1] ?? 1;
+      flatColors[o + 5] = smoothColors[p1 + 2] ?? 1;
+      flatColors[o + 6] = smoothColors[p2] ?? 1;
+      flatColors[o + 7] = smoothColors[p2 + 1] ?? 1;
+      flatColors[o + 8] = smoothColors[p2 + 2] ?? 1;
+
+      flatLen = o + 9;
     };
 
     const emitQuad = (v0: number, v1: number, v2: number, v3: number, flip: boolean): void => {
@@ -756,14 +824,17 @@ export class VoxelWorld {
 
     // 2. Emit watertight flat-shaded quads for every sign-changing interior grid edge owned by this chunk
     for (let iy = startY; iy <= endY; iy += 1) {
+      const rowY = iy * STRIDE_Y;
       for (let iz = 0; iz < GRID_Z; iz += 1) {
+        const rowYZ = rowY + iz * GRID_X;
         for (let ix = 0; ix < GRID_X; ix += 1) {
-          const d0 = this.getDensityAtGrid(ix, iy, iz);
+          const baseIdx = rowYZ + ix;
+          const d0 = density[baseIdx] ?? 1.5;
           const solid0 = d0 > 0;
 
           // Y-edge: (ix, iy, iz) -> (ix, iy + 1, iz)
           if (ix > 0 && ix < cellsX && iz > 0 && iz < cellsZ && iy < MAX_CELL_Y) {
-            const dY = this.getDensityAtGrid(ix, iy + 1, iz);
+            const dY = density[baseIdx + STRIDE_Y] ?? 1.5;
             const solidY = dY > 0;
             if (solid0 !== solidY) {
               const c0 = cellToVert[cellKey(ix - 1, iy, iz - 1)] ?? -1;
@@ -777,7 +848,7 @@ export class VoxelWorld {
 
           // X-edge: (ix, iy, iz) -> (ix + 1, iy, iz)
           if (ix < cellsX && iy > 0 && iz > 0 && iz < cellsZ) {
-            const dX = this.getDensityAtGrid(ix + 1, iy, iz);
+            const dX = density[baseIdx + 1] ?? 1.5;
             const solidX = dX > 0;
             if (solid0 !== solidX) {
               const c0 = cellToVert[cellKey(ix, iy - 1, iz - 1)] ?? -1;
@@ -791,7 +862,7 @@ export class VoxelWorld {
 
           // Z-edge: (ix, iy, iz) -> (ix, iy, iz + 1)
           if (iz < cellsZ && ix > 0 && ix < cellsX && iy > 0) {
-            const dZ = this.getDensityAtGrid(ix, iy, iz + 1);
+            const dZ = density[baseIdx + GRID_X] ?? 1.5;
             const solidZ = dZ > 0;
             if (solid0 !== solidZ) {
               const c0 = cellToVert[cellKey(ix - 1, iy - 1, iz)] ?? -1;
@@ -808,11 +879,11 @@ export class VoxelWorld {
 
     return {
       chunkIndex,
-      positions: new Float32Array(flatPositions),
-      normals: new Float32Array(flatNormals),
-      indices: new Uint32Array(flatIndices),
-      colors: new Float32Array(flatColors),
-      triangleCount: flatIndices.length / 3,
+      positions: flatPositions.slice(0, flatLen),
+      normals: flatNormals.slice(0, flatLen),
+      indices: EMPTY_INDICES,
+      colors: flatColors.slice(0, flatLen),
+      triangleCount: flatLen / 9,
     };
   }
 }

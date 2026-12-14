@@ -1,4 +1,7 @@
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
+import type { PointLight } from "@babylonjs/core/Lights/pointLight";
+import type { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
+import type { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { Scene } from "@babylonjs/core/scene";
 import { describe, expect, it, vi } from "vitest";
 import { DebugRegistry } from "../../shared/debug.ts";
@@ -339,10 +342,12 @@ describe("I'm Diggin' Your Hole Babylon.js Integration (Headless NullEngine)", (
     debug.invoke("resetRun");
     expect(debug.getState()?.["cash"]).toBe(0);
 
-    // Clean disposal (verifies HUD root & styleEl removal and right-click input restore)
+    // Clean disposal (verifies HUD root & styleEl removal, no backdrop-filter on .dig-panel, and right-click input restore)
     const styleEl = rootNode.children.find((c) => c.tagName === "style");
     const hudRootEl = rootNode.children.find((c) => c.dataset["hud"] === GAME_ID);
     expect(styleEl).toBeDefined();
+    expect(styleEl?.textContent).toContain(".dig-panel");
+    expect(styleEl?.textContent).not.toContain("backdrop-filter: blur(6px)");
     expect(hudRootEl).toBeDefined();
 
     handle.dispose();
@@ -432,8 +437,19 @@ describe("I'm Diggin' Your Hole Babylon.js Integration (Headless NullEngine)", (
 
       const dirtBefore = Number(debug.getState()?.["totalDirtDug"] ?? 0);
       input.setSnapshot({ held: { triggerRight: true } });
-      debug.invoke("stepFrame");
+      // digLockUntilRelease holds across >2 frames while triggerRight remains held
+      for (let i = 0; i < 5; i += 1) {
+        debug.invoke("stepFrame");
+      }
       expect(Number(debug.getState()?.["totalDirtDug"] ?? 0)).toBe(dirtBefore);
+
+      // Releasing triggerRight clears the latch so the next press digs normally
+      input.setSnapshot({});
+      debug.invoke("stepFrame");
+      input.setSnapshot({ held: { triggerRight: true } });
+      debug.invoke("stepFrame");
+      expect(Number(debug.getState()?.["totalDirtDug"] ?? 0)).toBeGreaterThan(dirtBefore);
+      input.setSnapshot({});
 
       // Simulate pointerlockchange acquiring lock -> then losing lock unexpectedly -> pauses game
       const firePointerLockChange = (): void => {
@@ -520,6 +536,113 @@ describe("I'm Diggin' Your Hole Babylon.js Integration (Headless NullEngine)", (
     expect(lampLight0?.isEnabled()).toBe(false);
 
     renderer.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("flushes dynamic meshes & debris on worldRevision, uses ThinInstance lamps + instanced prototypes, and enforces material light budgets", () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const sim = new DigSimulation(8112026, null, false);
+    const renderer = new WorldRenderer(scene, sim);
+
+    // 1. Verify chunk meshes are unindexed with stride-3 vertex colors
+    const topChunk = scene.getMeshByName(
+      `terrainChunk_${String(sim.world.chunkCount - 1)}`,
+    ) as Mesh | null;
+    expect(topChunk).not.toBeNull();
+    expect(topChunk?.isUnIndexed).toBe(true);
+    expect(topChunk?.getVertexBuffer("color")?.getSize()).toBe(3);
+
+    // 2. Verify material light budgets & disableLighting flags
+    const getMat = (name: string): StandardMaterial | null =>
+      scene.getMaterialByName(name) as StandardMaterial | null;
+    expect(getMat("terrainMat")?.maxSimultaneousLights).toBe(11);
+    expect(getMat("dynamiteMatShared")?.maxSimultaneousLights).toBe(11);
+    expect(getMat("debrisMatShared")?.maxSimultaneousLights).toBe(11);
+    expect(getMat("lootMatShared")?.maxSimultaneousLights).toBe(11);
+    expect(getMat("lootMatVault")?.maxSimultaneousLights).toBe(11);
+    expect(getMat("toolWoodMat")?.maxSimultaneousLights).toBe(11);
+
+    expect(getMat("lampBulbMatShared")?.disableLighting).toBe(true);
+    expect(getMat("targetRingMat")?.disableLighting).toBe(true);
+    expect(getMat("cloudMat")?.disableLighting).toBe(true);
+
+    expect(getMat("houseWallMat")?.maxSimultaneousLights).toBe(2);
+    expect(getMat("roofMat")?.maxSimultaneousLights).toBe(2);
+    expect(getMat("fenceMat")?.maxSimultaneousLights).toBe(2);
+    expect(getMat("treeTrunkMat")?.maxSimultaneousLights).toBe(2);
+    expect(getMat("treeLeafMat")?.maxSimultaneousLights).toBe(2);
+
+    // 3. Verify 3 placed lamps sort nearest-first even when lampCount <= MAX_ACTIVE_LAMP_LIGHTS
+    // and render via a single ThinInstance mesh
+    sim.playerX = 0;
+    sim.playerY = -5;
+    sim.playerZ = 0;
+    sim.placedLamps = [
+      { id: "far-1", pos: { x: 10, y: -5, z: 0 }, normal: { x: 0, y: 1, z: 0 } },
+      { id: "mid-2", pos: { x: 5, y: -5, z: 0 }, normal: { x: 0, y: 1, z: 0 } },
+      { id: "near-3", pos: { x: 0.5, y: -5, z: 0 }, normal: { x: 0, y: 1, z: 0 } },
+    ];
+    renderer.update(0.016);
+    const lampMesh = scene.getMeshByName("placedLampsInstanced") as Mesh | null;
+    expect(lampMesh?.isEnabled()).toBe(true);
+    expect(lampMesh?.thinInstanceCount).toBe(3);
+    const light0 = scene.getLightByName("glowLampLight_0") as PointLight | null;
+    const light1 = scene.getLightByName("glowLampLight_1") as PointLight | null;
+    const light2 = scene.getLightByName("glowLampLight_2") as PointLight | null;
+    expect(light0?.position.x).toBeCloseTo(0.5, 2);
+    expect(light1?.position.x).toBeCloseTo(5, 2);
+    expect(light2?.position.x).toBeCloseTo(10, 2);
+
+    // 4. Reveal loot, utility pipe, dynamite, and debris, then verify worldRevision reset flushes all
+    const firstLoot = sim.lootItems[0];
+    if (firstLoot) firstLoot.revealed = true;
+    const firstPipe = sim.utilityPipes[0];
+    if (firstPipe) firstPipe.revealed = true;
+    sim.activeDynamite.push({
+      id: "dyn-flush-test",
+      x: 0,
+      y: -2,
+      z: 0,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      fuseRemaining: 2,
+    });
+    renderer.spawnDebrisBurst({ x: 0, y: -2, z: 0 }, { r: 0.5, g: 0.3, b: 0.2 }, 6, 1);
+    renderer.update(0.016);
+
+    const lootProto = scene.getMeshByName(`lootProto_${firstLoot?.def.shape ?? "junk"}`);
+    expect(lootProto?.isVisible).toBe(false);
+    expect(scene.getMeshByName(`lootMesh_${firstLoot?.uid ?? ""}`)).not.toBeNull();
+    expect(scene.getMeshByName(`pipe_${firstPipe?.spec.id ?? ""}`)).not.toBeNull();
+    expect(getMat(`pipeMat_${firstPipe?.spec.id ?? ""}`)?.maxSimultaneousLights).toBe(11);
+    expect(scene.getMeshByName("dyn-flush-test")).not.toBeNull();
+    const debrisMesh = scene.getMeshByName("debrisInstanced") as Mesh | null;
+    expect(debrisMesh?.isEnabled()).toBe(true);
+    expect(debrisMesh?.thinInstanceCount).toBeGreaterThan(0);
+
+    // Trigger reset (increments worldRevision) -> flushes stale instances, pipes, lamps, and debris
+    sim.reset(8112026, "playing");
+    renderer.update(0.016);
+    expect(scene.getMeshByName(`lootMesh_${firstLoot?.uid ?? ""}`)).toBeNull();
+    expect(scene.getMeshByName(`pipe_${firstPipe?.spec.id ?? ""}`)).toBeNull();
+    expect(scene.getMeshByName("dyn-flush-test")).toBeNull();
+    expect(lampMesh?.thinInstanceCount).toBe(0);
+    expect(lampMesh?.isEnabled()).toBe(false);
+    expect(debrisMesh?.thinInstanceCount).toBe(0);
+    expect(debrisMesh?.isEnabled()).toBe(false);
+
+    // 5. Self-contained WorldRenderer.dispose() cleans up chunks, prototypes, terrainMat & targetRing
+    renderer.dispose();
+    expect(scene.getMeshByName(`terrainChunk_${String(sim.world.chunkCount - 1)}`)).toBeNull();
+    expect(scene.getMeshByName("lootProto_gem")).toBeNull();
+    expect(scene.getMeshByName("dynamiteProto")).toBeNull();
+    expect(scene.getMeshByName("targetRing")).toBeNull();
+    expect(scene.getMaterialByName("terrainMat")).toBeNull();
+    expect(scene.getMaterialByName("targetRingMat")).toBeNull();
+
     scene.dispose();
     engine.dispose();
   });

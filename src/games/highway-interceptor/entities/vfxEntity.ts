@@ -5,6 +5,12 @@ const ringCache = new Map<string, Circle>();
 const flashCache = new Map<string, Circle>();
 let scorchGraphic: Circle | null = null;
 
+export function clearVfxGraphicsCache(): void {
+  ringCache.clear();
+  flashCache.clear();
+  scorchGraphic = null;
+}
+
 function getScorchGraphic(): Circle {
   scorchGraphic ??= new Circle({
     radius: 34,

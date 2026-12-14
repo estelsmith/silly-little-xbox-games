@@ -15,6 +15,10 @@ import type { PickupKind } from "../state/matchState.ts";
 
 const pickupGraphicCache = new Map<PickupKind, Graphic>();
 
+export function clearPickupGraphicCache(): void {
+  pickupGraphicCache.clear();
+}
+
 function getPickupGraphic(kind: PickupKind): Graphic {
   const cached = pickupGraphicCache.get(kind);
   if (cached) {

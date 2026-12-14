@@ -317,6 +317,8 @@ export class RiffEntityPools {
     this.hazardFree.length = 0;
     this.combatEntities.clear();
     this.allEntities.clear();
+    this.allocations = 0;
+    this.reuses = 0;
     this.warmed = false;
   }
 

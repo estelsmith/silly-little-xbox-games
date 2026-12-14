@@ -31,6 +31,15 @@ let sharedDashGhostGraphic: Circle | null = null;
 let sharedDashGhostGraphicP2: Circle | null = null;
 let sharedScorchGraphic: Circle | null = null;
 
+export function clearVfxGraphicCache(): void {
+  shockwaveGraphicCache.clear();
+  muzzleFlashGraphicCache.clear();
+  beamColorCache.clear();
+  sharedDashGhostGraphic = null;
+  sharedDashGhostGraphicP2 = null;
+  sharedScorchGraphic = null;
+}
+
 function getShockwaveGraphic(colorHex: string, lineWidth: number): Circle {
   const key = `${colorHex}|${String(lineWidth)}`;
   let graphic = shockwaveGraphicCache.get(key);

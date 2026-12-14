@@ -33,6 +33,10 @@ type BulletVisualKind =
 
 const bulletGraphicCache = new Map<BulletVisualKind, Graphic>();
 
+export function clearBulletGraphicCache(): void {
+  bulletGraphicCache.clear();
+}
+
 function getBulletGraphic(kind: BulletVisualKind): Graphic {
   const existing = bulletGraphicCache.get(kind);
   if (existing) {

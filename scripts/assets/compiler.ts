@@ -27,7 +27,7 @@ interface CompiledAssetArtifact {
   readonly buffer: Buffer;
   readonly sheetWidth: number;
   readonly sheetHeight: number;
-  readonly contactSheetBuffer: Buffer;
+  readonly contactSheetBuffer?: Buffer;
 }
 
 export interface PipelineRunOptions {
@@ -86,6 +86,7 @@ async function encodeImageBuffer(
 async function compileAssetEntry(
   gameSrcDir: string,
   entry: ResolvedAssetManifestEntry,
+  includeContactSheet: boolean,
 ): Promise<{ readonly artifact?: CompiledAssetArtifact; readonly errors: readonly string[] }> {
   const errors: string[] = [];
   const [cellW, cellH] = entry.cellSize;
@@ -101,7 +102,18 @@ async function compileAssetEntry(
       continue;
     }
 
-    const decoded = await sharp(rawPath).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    let decoded: {
+      readonly data: Buffer;
+      readonly info: { readonly width: number; readonly height: number };
+    };
+    try {
+      decoded = await sharp(rawPath).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    } catch (err) {
+      errors.push(
+        `${entry.id}/${frame.name}: failed to decode raw source "${frame.source}": ${err instanceof Error ? err.message : String(err)}`,
+      );
+      continue;
+    }
     const rawRgba = new Uint8Array(
       decoded.data.buffer,
       decoded.data.byteOffset,
@@ -239,18 +251,21 @@ async function compileAssetEntry(
     return { errors };
   }
 
-  const contactRgba = renderContactSheetOverlay(
-    sheetRgba,
-    sheetWidth,
-    sheetHeight,
-    cellW,
-    cellH,
-    entry.columns,
-    entry.frames.length,
-    entry.padding,
-    entry.anchor,
-  );
-  const contactSheetBuffer = await encodeImageBuffer(contactRgba, sheetWidth, sheetHeight, "png");
+  let contactSheetBuffer: Buffer | undefined;
+  if (includeContactSheet) {
+    const contactRgba = renderContactSheetOverlay(
+      sheetRgba,
+      sheetWidth,
+      sheetHeight,
+      cellW,
+      cellH,
+      entry.columns,
+      entry.frames.length,
+      entry.padding,
+      entry.anchor,
+    );
+    contactSheetBuffer = await encodeImageBuffer(contactRgba, sheetWidth, sheetHeight, "png");
+  }
   const filename = `${entry.id}.${entry.format}`;
 
   return {
@@ -261,7 +276,7 @@ async function compileAssetEntry(
       buffer,
       sheetWidth,
       sheetHeight,
-      contactSheetBuffer,
+      ...(contactSheetBuffer ? { contactSheetBuffer } : {}),
     },
     errors: [],
   };
@@ -344,6 +359,7 @@ export async function runAssetPipeline(options: PipelineRunOptions): Promise<Pip
   const games: PipelineGameSummary[] = [];
 
   const declaredOutputFilesByGame = new Map<string, Set<string>>();
+  const failedGameIds = new Set<string>();
 
   const manifestGameIds: string[] = [];
   if (fs.existsSync(assetsSrcRoot)) {
@@ -380,12 +396,13 @@ export async function runAssetPipeline(options: PipelineRunOptions): Promise<Pip
       errors.push(
         `Invalid manifest at assets-src/${gameId}/manifest.json: ${err instanceof Error ? err.message : String(err)}`,
       );
+      failedGameIds.add(gameId);
       continue;
     }
 
     const compiledArtifacts: CompiledAssetArtifact[] = [];
     for (const entry of manifest.assets) {
-      const compiled = await compileAssetEntry(gameSrcDir, entry);
+      const compiled = await compileAssetEntry(gameSrcDir, entry, mode === "build");
       if (compiled.errors.length > 0 || !compiled.artifact) {
         errors.push(...compiled.errors.map((msg) => `[${gameId}] ${msg}`));
       } else {
@@ -394,6 +411,7 @@ export async function runAssetPipeline(options: PipelineRunOptions): Promise<Pip
     }
 
     if (compiledArtifacts.length !== manifest.assets.length) {
+      failedGameIds.add(gameId);
       continue;
     }
 
@@ -426,7 +444,9 @@ export async function runAssetPipeline(options: PipelineRunOptions): Promise<Pip
 
       if (mode === "build") {
         fs.writeFileSync(outPath, artifact.buffer);
-        fs.writeFileSync(previewPath, artifact.contactSheetBuffer);
+        if (artifact.contactSheetBuffer) {
+          fs.writeFileSync(previewPath, artifact.contactSheetBuffer);
+        }
       } else {
         if (!fs.existsSync(outPath)) {
           errors.push(
@@ -495,6 +515,9 @@ export async function runAssetPipeline(options: PipelineRunOptions): Promise<Pip
       .sort();
 
     for (const gameId of gameDirs) {
+      if (failedGameIds.has(gameId)) {
+        continue;
+      }
       const assetsDir = path.join(gamesRoot, gameId, "assets");
       const rasters = listRasterFilesRecursive(assetsDir);
       const declared = declaredOutputFilesByGame.get(gameId) ?? new Set<string>();

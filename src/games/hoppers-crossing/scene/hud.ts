@@ -64,6 +64,7 @@ export class HoppersHud {
   private readonly livesGraphic: Canvas;
 
   private readonly timeValueLabel: Label;
+  private readonly timeFillActor: Actor;
   private readonly timeFillRect: Rectangle;
 
   private readonly bannerBgActor: Actor;
@@ -173,13 +174,14 @@ export class HoppersHud {
       height: TIME_BAR_H,
       color: COLOR_TIME_HIGH,
     });
-    const timeFillActor = new Actor({
+    this.timeFillActor = new Actor({
+      name: "hoppers-time-fill",
       pos: vec(TIME_BAR_LEFT_X, BOTTOM_HUD_Y),
       anchor: vec(0, 0.5),
       z: 52,
     });
-    timeFillActor.graphics.use(this.timeFillRect);
-    scene.add(timeFillActor);
+    this.timeFillActor.graphics.use(this.timeFillRect);
+    scene.add(this.timeFillActor);
 
     this.timeValueLabel = createUiLabel({
       text: "30s",
@@ -469,6 +471,12 @@ export class HoppersHud {
     this.gameOverLauncherBtn.resetPointer();
   }
 
+  releasePauseCards(): void {
+    this.pauseControlsCard.graphics.remove("default");
+    this.pauseTipsCard.graphics.remove("default");
+    this.pauseGuideBuilt = false;
+  }
+
   sync(state: HoppersMatchState): void {
     // Level
     if (state.level !== this.lastLevel) {
@@ -498,7 +506,7 @@ export class HoppersHud {
       state.roundTimeLimitSec > 0
         ? Math.max(0, Math.min(1, state.timeRemainingSec / state.roundTimeLimitSec))
         : 0;
-    const barW = Math.max(1, Math.round(TIME_BAR_W * ratio));
+    const barW = Math.round(TIME_BAR_W * ratio);
     const colorTier =
       state.timeRemainingSec <= CRITICAL_TIME_THRESHOLD_SEC
         ? 0
@@ -512,7 +520,12 @@ export class HoppersHud {
     }
     if (barW !== this.lastTimeBarW) {
       this.lastTimeBarW = barW;
-      this.timeFillRect.width = barW;
+      if (barW <= 0) {
+        this.timeFillActor.graphics.isVisible = false;
+      } else {
+        this.timeFillActor.graphics.isVisible = true;
+        this.timeFillActor.scale.setTo(barW / TIME_BAR_W, 1);
+      }
     }
     if (colorTier !== this.lastTimeColorTier) {
       this.lastTimeColorTier = colorTier;

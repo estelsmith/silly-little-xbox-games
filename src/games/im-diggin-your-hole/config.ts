@@ -279,7 +279,7 @@ export const JETPACK_TIERS: readonly [JetpackTier, ...JetpackTier[]] = [
   },
 ];
 
-type LootShape = "gem" | "nugget" | "artifact" | "junk" | "vault";
+export type LootShape = "gem" | "nugget" | "artifact" | "junk" | "vault";
 
 export interface LootDef {
   readonly id: string;

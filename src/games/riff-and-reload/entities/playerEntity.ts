@@ -40,6 +40,11 @@ const COLOR_DOWNED_CROSS = Color.fromHex("#fde047");
 const playerWeaponGraphicCache = new Map<string, Graphic>();
 const playerDownedGraphicCache = new Map<PlayerSlot, Graphic>();
 
+export function clearPlayerGraphicCache(): void {
+  playerWeaponGraphicCache.clear();
+  playerDownedGraphicCache.clear();
+}
+
 function buildPlayerWeaponGraphic(slot: PlayerSlot, weaponId: WeaponId): Graphic {
   const key = `${String(slot)}:${weaponId}`;
   const cached = playerWeaponGraphicCache.get(key);

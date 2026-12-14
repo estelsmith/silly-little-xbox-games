@@ -34,17 +34,27 @@ import {
   type EnemyArchetype,
 } from "../config.ts";
 import { createAimOverlayEntity } from "../entities/aimOverlayEntity.ts";
-import { createAmpPillarEntity, createPyroBarrelEntity } from "../entities/arenaPropEntity.ts";
-import { createPerkFloatingTextEntity } from "../entities/floatingTextEntity.ts";
-import { createGrenadeEntity } from "../entities/grenadeEntity.ts";
-import { createPlayerEntity } from "../entities/playerEntity.ts";
 import {
+  clearArenaPropGraphicCache,
+  createAmpPillarEntity,
+  createPyroBarrelEntity,
+} from "../entities/arenaPropEntity.ts";
+import { clearBulletGraphicCache } from "../entities/bulletEntity.ts";
+import { clearEnemyGraphicCache } from "../entities/enemyEntity.ts";
+import { createPerkFloatingTextEntity } from "../entities/floatingTextEntity.ts";
+import { clearGrenadeGraphicCache, createGrenadeEntity } from "../entities/grenadeEntity.ts";
+import { clearPickupGraphicCache } from "../entities/pickupEntity.ts";
+import { clearPlayerGraphicCache, createPlayerEntity } from "../entities/playerEntity.ts";
+import { clearSpawnTelegraphGraphicCache } from "../entities/spawnTelegraphEntity.ts";
+import {
+  clearStageFloorGraphicCache,
   createDamageVignetteEntity,
   createStageOverlayEntity,
   getStageFloorGraphic,
   type StageSpotlightTargets,
 } from "../entities/stageOverlayEntity.ts";
 import { createTelegraphOverlayEntity } from "../entities/telegraphOverlayEntity.ts";
+import { clearVfxGraphicCache } from "../entities/vfxEntity.ts";
 import {
   getComboTierInfo,
   MatchState,
@@ -67,7 +77,9 @@ import { SpawnWaveSystem } from "../systems/spawnWaveSystem.ts";
 import { handlePlayerDamaged, isPlayerAlive } from "../systems/arenaCollision.ts";
 import { createRiffDebugHandle } from "./debugHandle.ts";
 import { RiffEntityPools } from "./entityPools.ts";
-import { ArenaHud, type HudCoopSyncData } from "./hud.ts";
+import { ArenaHud, clearPauseGuideCardCache, type HudPlayerSnapshot } from "./hud.ts";
+import { clearPerkIconCache } from "./perkIcons.ts";
+import { clearWeaponHudIconCache } from "./weaponHudIcons.ts";
 
 function bindingsEqual(a: InputBinding | null, b: InputBinding | null): boolean {
   if (!a || !b || a.kind !== b.kind) {
@@ -85,6 +97,16 @@ export class RiffAndReloadScene extends Scene {
   private readonly activePlayersScratch: Actor[] = [];
   private readonly spotlightTargetsScratch: { playerPos?: Actor["pos"]; bossPos?: Actor["pos"] } =
     {};
+  private readonly p2HudSnapshotScratch: {
+    hp: number;
+    maxHp: number;
+    weapon: WeaponComponent | null;
+    isDowned: boolean;
+  } = { hp: 0, maxHp: 1, weapon: null, isDowned: false };
+  private readonly coopSyncScratch: { p1Downed: boolean; p2: HudPlayerSnapshot | null } = {
+    p1Downed: false,
+    p2: null,
+  };
   private enemyQuery: Query<typeof EnemyComponent> | null = null;
   private hud: ArenaHud | null = null;
   private player: Actor | null = null;
@@ -96,6 +118,7 @@ export class RiffAndReloadScene extends Scene {
   ];
   private playerControlSystem: PlayerControlSystem | null = null;
   private spawnSystem: SpawnWaveSystem | null = null;
+  private clearableSystems: { clearScratch(): void }[] = [];
   private ecsSystems: System[] = [];
   private readonly frozenMotion = new Map<Actor, SavedMotion>();
   private isMotionFrozen = false;
@@ -144,14 +167,42 @@ export class RiffAndReloadScene extends Scene {
       },
       this.pools,
     );
+    const enemyAiSystem = new EnemyAiSystem(this.world, this, this.state, this.pools);
+    const grenadeSystem = new GrenadeSystem(
+      this.world,
+      this,
+      this.state,
+      this.audio,
+      this.context.input,
+      this.pools,
+    );
+    const combatSystem = new CombatSystem(
+      this.world,
+      this,
+      this.state,
+      this.audio,
+      this.context.input,
+      this.pools,
+    );
+    const pickupSystem = new PickupSystem(this.world, this.state, this.audio, this, this.pools);
+    const lifetimeSystem = new LifetimeSystem(this.world, this.state, this.pools);
+
+    this.clearableSystems = [
+      this.playerControlSystem,
+      enemyAiSystem,
+      grenadeSystem,
+      combatSystem,
+      pickupSystem,
+      lifetimeSystem,
+    ];
     this.ecsSystems = [
       this.playerControlSystem,
       this.spawnSystem,
-      new EnemyAiSystem(this.world, this, this.state, this.pools),
-      new GrenadeSystem(this.world, this, this.state, this.audio, this.context.input, this.pools),
-      new CombatSystem(this.world, this, this.state, this.audio, this.context.input, this.pools),
-      new PickupSystem(this.world, this.state, this.audio, this, this.pools),
-      new LifetimeSystem(this.world, this.state, this.pools),
+      enemyAiSystem,
+      grenadeSystem,
+      combatSystem,
+      pickupSystem,
+      lifetimeSystem,
     ];
     for (const system of this.ecsSystems) {
       this.world.add(system);
@@ -188,6 +239,7 @@ export class RiffAndReloadScene extends Scene {
           this.stepSimulationFrame(dtMs);
         },
         jumpToWave: (wave) => {
+          this.clearEnemiesAndBullets();
           this.spawnSystem?.jumpToWave(wave);
         },
         startMutatorWave: (mutatorId) => {
@@ -309,9 +361,22 @@ export class RiffAndReloadScene extends Scene {
     this.detachVisibilityListener();
     this.context.debug?.unregister("riff-and-reload");
     this.setCanvasCursor("default");
-    // Stop playback without disposing the shared AudioContext or decoded FLAC sample cache
-    this.audio.stop();
+    if (this.audio.ownsAudioContext) {
+      this.audio.dispose();
+    } else {
+      // Disconnect DSP output chain without disposing the shared AudioContext or decoded FLAC cache
+      this.audio.suspendOutput();
+    }
+    this.activePlayersScratch.length = 0;
+    this.spotlightTargetsScratch.playerPos = undefined;
+    this.spotlightTargetsScratch.bossPos = undefined;
+    this.p2HudSnapshotScratch.weapon = null;
+    this.coopSyncScratch.p2 = null;
     this.playerControlSystem?.reset();
+    this.spawnSystem?.reset();
+    for (const system of this.clearableSystems) {
+      system.clearScratch();
+    }
     this.frozenMotion.clear();
     this.isMotionFrozen = false;
     this.wasGameOverHandled = false;
@@ -323,6 +388,18 @@ export class RiffAndReloadScene extends Scene {
     this.hud?.dispose();
     this.clear(false);
     this.pools.clear();
+    clearStageFloorGraphicCache();
+    clearPauseGuideCardCache();
+    clearPerkIconCache();
+    clearWeaponHudIconCache();
+    clearEnemyGraphicCache();
+    clearPlayerGraphicCache();
+    clearBulletGraphicCache();
+    clearArenaPropGraphicCache();
+    clearGrenadeGraphicCache();
+    clearPickupGraphicCache();
+    clearSpawnTelegraphGraphicCache();
+    clearVfxGraphicCache();
     FontCache.clearCache();
     clearCachedUiFonts();
     this.player = null;
@@ -525,6 +602,15 @@ export class RiffAndReloadScene extends Scene {
     this.player2AimOverlay = null;
   }
 
+  private assignPlayerBinding(player: Actor, binding: InputBinding): void {
+    const playerComp = player.get(PlayerComponent);
+    playerComp.binding = binding;
+    playerComp.aimMode = binding.kind === "gamepad" ? "gamepad" : "mouse";
+    playerComp.lastPointerX = null;
+    playerComp.lastPointerY = null;
+    playerComp.hasPointerMoved = false;
+  }
+
   private setCoopEnabled(enabled: boolean, explicitP2Binding?: InputBinding): void {
     if (enabled) {
       const p1Binding = this.state.playerBindings[0] ?? { kind: "keyboard-mouse" as const };
@@ -534,7 +620,7 @@ export class RiffAndReloadScene extends Scene {
       this.state.playerBindings[1] = binding;
       this.state.playerCount = 2;
       if (this.player) {
-        this.player.get(PlayerComponent).binding = p1Binding;
+        this.assignPlayerBinding(this.player, p1Binding);
       }
       if (!this.state.isLobby && !this.player2) {
         const px = this.player
@@ -542,11 +628,21 @@ export class RiffAndReloadScene extends Scene {
           : ARENA_WIDTH / 2 + 56;
         const py = this.player ? this.player.pos.y : ARENA_HEIGHT / 2;
         this.spawnPlayer2Entity(px, py, binding);
+      } else if (this.player2) {
+        this.assignPlayerBinding(this.player2, binding);
       }
     } else {
       this.state.playerBindings[1] = null;
       this.state.playerCount = 1;
       this.despawnPlayer2Entity();
+      if (this.state.isChoosingPerk) {
+        this.state.perkLockedByPlayer[1] = true;
+        this.pendingPerkChoices[1] = null;
+        this.state.p2PerkChoices = [];
+        if (this.state.perkLockedByPlayer[0]) {
+          this.finalizePerkSelections();
+        }
+      }
     }
   }
 
@@ -566,7 +662,7 @@ export class RiffAndReloadScene extends Scene {
     this.state.inputConsumedThisFrame = true;
 
     if (this.player) {
-      this.player.get(PlayerComponent).binding = p1Binding;
+      this.assignPlayerBinding(this.player, p1Binding);
       this.player.get(WeaponComponent).fireCooldownSec = 0.2;
     }
 
@@ -725,10 +821,17 @@ export class RiffAndReloadScene extends Scene {
     this.context.uiSounds?.playConfirm();
 
     // Wait for both players to lock in when in 2P mode
-    if (!this.state.perkLockedByPlayer[0] || !this.state.perkLockedByPlayer[1]) {
+    if (
+      !this.state.perkLockedByPlayer[0] ||
+      (this.state.playerCount === 2 && !this.state.perkLockedByPlayer[1])
+    ) {
       return;
     }
 
+    this.finalizePerkSelections();
+  }
+
+  private finalizePerkSelections(): void {
     this.state.isChoosingPerk = false;
     this.state.perkSelectLockoutSec = 0;
     this.state.perkChoices = [];
@@ -737,11 +840,13 @@ export class RiffAndReloadScene extends Scene {
     this.state.inputConsumedThisFrame = true;
     this.syncCanvasCursor();
 
+    let appliedAny = false;
     for (const playerSlot of [0, 1] as const) {
       const picked = this.pendingPerkChoices[playerSlot];
       if (!picked) {
         continue;
       }
+      appliedAny = true;
       this.setPerkEnabled(picked.id, true, playerSlot);
       const targetPlayer = this.getPlayerBySlot(playerSlot);
       if (targetPlayer) {
@@ -759,7 +864,9 @@ export class RiffAndReloadScene extends Scene {
       }
     }
     this.pendingPerkChoices = [null, null];
-    this.audio.playReloadPerfect();
+    if (appliedAny) {
+      this.audio.playReloadPerfect();
+    }
     this.syncMotionFreeze();
   }
 
@@ -974,6 +1081,7 @@ export class RiffAndReloadScene extends Scene {
       const propComp = pillar.get(ArenaPropComponent);
       propComp.overchargeCooldownSec = 0;
       propComp.overchargeGlowTimerSec = 0;
+      propComp.currentGraphicName = "default";
       pillar.graphics.use("default");
     }
 
@@ -1218,9 +1326,23 @@ export class RiffAndReloadScene extends Scene {
     const snapshot = this.context.input.getSnapshot();
 
     // Auto-pause if ANY bound Xbox controller disconnects mid-match (P1 or P2 dead battery)
+    // and prune disconnected gamepads from join lobby slots immediately
     const connectedIndices = this.context.input.getConnectedGamepadIndices?.();
     let boundPadDisconnected = false;
     if (connectedIndices) {
+      if (this.state.isLobby) {
+        let removedLobbyPad = false;
+        for (const slot of [0, 1] as const) {
+          const binding = this.state.playerBindings[slot];
+          if (binding?.kind === "gamepad" && !connectedIndices.includes(binding.index)) {
+            this.state.playerBindings[slot] = null;
+            removedLobbyPad = true;
+          }
+        }
+        if (removedLobbyPad) {
+          this.syncPlayerCountFromBindings();
+        }
+      }
       for (const binding of this.state.playerBindings) {
         if (
           binding?.kind === "gamepad" &&
@@ -1367,18 +1489,19 @@ export class RiffAndReloadScene extends Scene {
       const health = this.player.get(HealthComponent);
       const weapon = this.player.get(WeaponComponent);
       const p1Comp = this.player.get(PlayerComponent);
-      const coopData: HudCoopSyncData | undefined =
-        this.player2 && !this.player2.isKilled
-          ? {
-              p1Downed: p1Comp.isDowned,
-              p2: {
-                hp: this.player2.get(HealthComponent).hp,
-                maxHp: this.player2.get(HealthComponent).maxHp,
-                weapon: this.player2.get(WeaponComponent),
-                isDowned: this.player2.get(PlayerComponent).isDowned,
-              },
-            }
-          : undefined;
+      let coopData: { p1Downed: boolean; p2: HudPlayerSnapshot | null } | undefined;
+      if (this.player2 && !this.player2.isKilled) {
+        const p2Health = this.player2.get(HealthComponent);
+        const p2Weapon = this.player2.get(WeaponComponent);
+        const p2Comp = this.player2.get(PlayerComponent);
+        this.p2HudSnapshotScratch.hp = p2Health.hp;
+        this.p2HudSnapshotScratch.maxHp = p2Health.maxHp;
+        this.p2HudSnapshotScratch.weapon = p2Weapon;
+        this.p2HudSnapshotScratch.isDowned = p2Comp.isDowned;
+        this.coopSyncScratch.p1Downed = p1Comp.isDowned;
+        this.coopSyncScratch.p2 = this.p2HudSnapshotScratch as HudPlayerSnapshot;
+        coopData = this.coopSyncScratch;
+      }
       this.hud.sync(health.hp, health.maxHp, weapon, this.state, elapsedMs / 1000, coopData);
     }
   }

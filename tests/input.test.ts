@@ -350,6 +350,27 @@ describe("SharedInput", () => {
       strongMagnitude: 0.7,
     });
 
+    // Disconnect via empty gamepad-state clears native gamepad state cleanly
+    for (const listener of hostListeners) {
+      listener({ data: { type: "gamepad-state", gamepads: [] } });
+    }
+    const disconnectedSnap = input.poll();
+    expect(disconnectedSnap.gamepadConnected).toBe(false);
+    expect(disconnectedSnap.held.confirm).toBe(false);
+    expect(disconnectedSnap.moveX).toBe(0);
+    expect(input.getConnectedGamepadIndices()).toEqual([]);
+
+    // Explicit connected: false pad is also ignored cleanly
+    for (const listener of hostListeners) {
+      listener({
+        data: {
+          type: "gamepad-state",
+          gamepads: [{ connected: false, mapping: "standard", axes: [1, 0, 0, 0], buttons }],
+        },
+      });
+    }
+    expect(input.poll().gamepadConnected).toBe(false);
+
     input.dispose();
     expect(removeHostListener).toHaveBeenCalledOnce();
   });

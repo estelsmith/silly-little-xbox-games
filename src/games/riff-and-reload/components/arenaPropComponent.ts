@@ -12,6 +12,7 @@ export class ArenaPropComponent extends Component {
   hitFlashTimerSec = 0;
   overchargeCooldownSec = 0;
   overchargeGlowTimerSec = 0;
+  currentGraphicName = "default";
 
   constructor(kind: ArenaPropKind) {
     super();

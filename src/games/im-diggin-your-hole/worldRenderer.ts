@@ -12,6 +12,8 @@ import { CreateGround } from "@babylonjs/core/Meshes/Builders/groundBuilder";
 import { CreatePolyhedron } from "@babylonjs/core/Meshes/Builders/polyhedronBuilder";
 import { CreateSphere } from "@babylonjs/core/Meshes/Builders/sphereBuilder";
 import { CreateTorus } from "@babylonjs/core/Meshes/Builders/torusBuilder";
+import "@babylonjs/core/Meshes/instancedMesh";
+import type { InstancedMesh } from "@babylonjs/core/Meshes/instancedMesh";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { VertexData } from "@babylonjs/core/Meshes/mesh.vertexData";
 import "@babylonjs/core/Meshes/thinInstanceMesh";
@@ -21,6 +23,7 @@ import {
   CHARGER_PAD_POS,
   DIG_HALF_EXTENT,
   MAX_ACTIVE_LAMP_LIGHTS,
+  MAX_PLACED_LAMPS,
   PLAYER_EYE_HEIGHT,
   PLAYER_SPAWN_PITCH,
   PLAYER_SPAWN_X,
@@ -33,6 +36,7 @@ import {
   YARD_MAX_Z,
   YARD_MIN_X,
   YARD_MIN_Z,
+  type LootShape,
   type RgbTuple,
 } from "./config.ts";
 import type { DigSimulation, PlacedLamp, SimEvent } from "./simulation.ts";
@@ -180,7 +184,8 @@ export class WorldRenderer {
   private readonly terrainMaterial: StandardMaterial;
   private readonly lampBulbMaterial: StandardMaterial;
   private readonly dynamiteMaterial: StandardMaterial;
-  private readonly lootMaterials = new Map<string, StandardMaterial>();
+  private readonly lootMaterial: StandardMaterial;
+  private readonly vaultLootMaterial: StandardMaterial;
   private readonly chunkMeshes: Mesh[] = [];
 
   private readonly toolRoot: TransformNode;
@@ -192,10 +197,17 @@ export class WorldRenderer {
   private readonly targetRingMat: StandardMaterial;
   private readonly targetRingQuat = new Quaternion();
 
-  private readonly lootMeshes = new Map<string, Mesh>();
+  // Hidden prototypes + hardware-instanced dynamic meshes
+  private readonly lootPrototypes = new Map<LootShape, Mesh>();
+  private readonly lootMeshes = new Map<string, InstancedMesh>();
   private readonly pipeMeshes = new Map<string, Mesh>();
-  private readonly lampMeshes = new Map<string, Mesh>();
-  private readonly dynamiteMeshes = new Map<string, Mesh>();
+  private readonly dynamitePrototype: Mesh;
+  private readonly dynamiteMeshes = new Map<string, InstancedMesh>();
+
+  // Single ThinInstance sphere mesh for all placed Glow Lamps (up to MAX_PLACED_LAMPS -> 1 draw call)
+  private readonly lampMesh: Mesh;
+  private readonly lampMatrices = new Float32Array(MAX_PLACED_LAMPS * 16);
+  private readonly syncedLampRefs: (PlacedLamp | undefined)[] = [];
 
   // Single ThinInstance mesh + shared material for all pooled 3D debris particles
   private readonly debrisMesh: Mesh;
@@ -208,7 +220,6 @@ export class WorldRenderer {
   // Reusable per-frame collections & math scratch values (zero per-frame heap allocations)
   private readonly activeLootIds = new Set<string>();
   private readonly activePipeIds = new Set<string>();
-  private readonly activeLampIds = new Set<string>();
   private readonly activeDynIds = new Set<string>();
   private readonly lampSortEntries: LampSortEntry[] = [];
   private readonly scratchNormal = new Vector3();
@@ -222,6 +233,7 @@ export class WorldRenderer {
   private readonly shedBeacon: Mesh;
   private readonly clouds: Mesh[] = [];
   private elapsedTime = 0;
+  private lastWorldRevision = -1;
 
   constructor(
     private readonly scene: Scene,
@@ -276,20 +288,63 @@ export class WorldRenderer {
       "lampBulbMatShared",
       scene,
       new Color3(1.0, 0.88, 0.55),
-      new Color3(1.0, 0.82, 0.42),
+      new Color3(1.0, 0.88, 0.52),
     );
+    this.lampBulbMaterial.disableLighting = true;
+
     this.dynamiteMaterial = createSolidMat(
       "dynamiteMatShared",
       scene,
       new Color3(0.92, 0.16, 0.14),
       new Color3(0.45, 0.12, 0.04),
     );
-    this.dynamiteMaterial.maxSimultaneousLights = 8;
+    this.dynamiteMaterial.maxSimultaneousLights = 11;
+
+    this.lootMaterial = createSolidMat(
+      "lootMatShared",
+      scene,
+      Color3.White(),
+      new Color3(0.45, 0.45, 0.45),
+      new Color3(0.6, 0.6, 0.6),
+    );
+    this.lootMaterial.maxSimultaneousLights = 11;
+
+    this.vaultLootMaterial = createSolidMat(
+      "lootMatVault",
+      scene,
+      new Color3(1.0, 0.85, 0.18),
+      new Color3(0.75, 0.58, 0.12),
+      new Color3(0.6, 0.6, 0.6),
+    );
+    this.vaultLootMaterial.maxSimultaneousLights = 11;
+
+    // Hidden prototype meshes for hardware-instanced revealed loot (1 prototype per shape)
+    this.buildLootPrototypes();
+
+    // Hidden cylinder prototype for thrown dynamite instances
+    this.dynamitePrototype = CreateCylinder(
+      "dynamiteProto",
+      { height: 0.34, diameter: 0.12, tessellation: 8 },
+      scene,
+    );
+    this.dynamitePrototype.material = this.dynamiteMaterial;
+    this.dynamitePrototype.isVisible = false;
+    this.dynamitePrototype.isPickable = false;
+
+    // Single ThinInstance sphere mesh for all placed Glow Lamps
+    this.lampMesh = CreateSphere("placedLampsInstanced", { diameter: 0.24, segments: 8 }, scene);
+    this.lampMesh.material = this.lampBulbMaterial;
+    this.lampMesh.isPickable = false;
+    this.lampMesh.alwaysSelectAsActiveMesh = true;
+    this.lampMesh.thinInstanceSetBuffer("matrix", this.lampMatrices, 16, false);
+    this.lampMesh.thinInstanceCount = 0;
+    this.lampMesh.setEnabled(false);
 
     for (let c = 0; c < this.sim.world.chunkCount; c += 1) {
       const mesh = new Mesh(`terrainChunk_${String(c)}`, scene);
       mesh.material = this.terrainMaterial;
       mesh.useVertexColors = true;
+      mesh.isUnIndexed = true;
       mesh.isPickable = false;
       this.chunkMeshes.push(mesh);
     }
@@ -312,6 +367,7 @@ export class WorldRenderer {
       new Color3(0.2, 0.92, 0.4),
       new Color3(0.18, 0.82, 0.32),
     );
+    this.targetRingMat.disableLighting = true;
     this.targetRingMat.alpha = 0.72;
     this.targetRing = CreateTorus(
       "targetRing",
@@ -325,7 +381,7 @@ export class WorldRenderer {
 
     // Pre-allocate pooled 3D debris particles rendered via 1 ThinInstance mesh + 1 shared material
     this.debrisMaterial = createSolidMat("debrisMatShared", scene, Color3.White());
-    this.debrisMaterial.maxSimultaneousLights = 8;
+    this.debrisMaterial.maxSimultaneousLights = 11;
     this.debrisMesh = CreateBox("debrisInstanced", { size: 0.16 }, scene);
     this.debrisMesh.material = this.debrisMaterial;
     this.debrisMesh.isPickable = false;
@@ -355,8 +411,43 @@ export class WorldRenderer {
       });
     }
 
+    this.lastWorldRevision = this.sim.worldRevision;
     this.syncDynamicWorld(0);
     this.rebuildDirtyChunks();
+  }
+
+  private buildLootPrototypes(): void {
+    const shapes: readonly LootShape[] = ["vault", "gem", "nugget", "artifact", "junk"];
+    for (const shape of shapes) {
+      let proto: Mesh;
+      if (shape === "vault") {
+        proto = CreateBox("lootProto_vault", { width: 1.1, height: 0.8, depth: 0.85 }, this.scene);
+        proto.material = this.vaultLootMaterial;
+      } else if (shape === "gem") {
+        proto = CreatePolyhedron("lootProto_gem", { type: 1, size: 0.24 }, this.scene);
+        proto.material = this.lootMaterial;
+      } else if (shape === "nugget") {
+        proto = CreatePolyhedron("lootProto_nugget", { type: 2, size: 0.22 }, this.scene);
+        proto.material = this.lootMaterial;
+      } else if (shape === "artifact") {
+        proto = CreateCylinder(
+          "lootProto_artifact",
+          { height: 0.44, diameterTop: 0.14, diameterBottom: 0.3, tessellation: 8 },
+          this.scene,
+        );
+        proto.material = this.lootMaterial;
+      } else {
+        proto = CreateBox("lootProto_junk", { size: 0.32 }, this.scene);
+        proto.material = this.lootMaterial;
+      }
+      if (shape !== "vault") {
+        proto.registerInstancedBuffer("color", 4);
+        proto.instancedBuffers["color"] = new Color4(1, 1, 1, 1);
+      }
+      proto.isVisible = false;
+      proto.isPickable = false;
+      this.lootPrototypes.set(shape, proto);
+    }
   }
 
   private buildBackyardEnvironment(): { readonly chargerHalo: Mesh; readonly shedBeacon: Mesh } {
@@ -452,6 +543,7 @@ export class WorldRenderer {
 
     // White picket fence hugging the tight walkable perimeter around the diggable yard
     const fenceMat = createSolidMat("fenceMat", this.scene, new Color3(0.93, 0.94, 0.92));
+    fenceMat.maxSimultaneousLights = 2;
     const fenceMinX = YARD_MIN_X - 0.4;
     const fenceMaxX = YARD_MAX_X + 0.4;
     const fenceMinZ = YARD_MIN_Z - 0.4;
@@ -504,7 +596,9 @@ export class WorldRenderer {
 
     // Suburban House Façade (North side, facing player)
     const houseWallMat = createSolidMat("houseWallMat", this.scene, new Color3(0.92, 0.89, 0.82));
+    houseWallMat.maxSimultaneousLights = 2;
     const roofMat = createSolidMat("roofMat", this.scene, new Color3(0.24, 0.27, 0.34));
+    roofMat.maxSimultaneousLights = 2;
     const windowMat = createSolidMat(
       "windowMat",
       this.scene,
@@ -738,7 +832,9 @@ export class WorldRenderer {
 
     // Stylized background trees outside the fence
     const trunkMat = createSolidMat("treeTrunkMat", this.scene, new Color3(0.42, 0.28, 0.16));
+    trunkMat.maxSimultaneousLights = 2;
     const leafMat = createSolidMat("treeLeafMat", this.scene, new Color3(0.18, 0.46, 0.18));
+    leafMat.maxSimultaneousLights = 2;
     const treeCoords: readonly (readonly [number, number, number])[] = [
       [-23.2, 14.5, 1.35],
       [16.8, 13.8, 1.4],
@@ -777,8 +873,9 @@ export class WorldRenderer {
       "cloudMat",
       this.scene,
       Color3.White(),
-      new Color3(0.35, 0.38, 0.42),
+      new Color3(0.95, 0.97, 1.0),
     );
+    cloudMat.disableLighting = true;
     for (let i = 0; i < CLOUD_INITIAL_POSITIONS.length; i += 1) {
       const cp = CLOUD_INITIAL_POSITIONS[i];
       if (!cp) continue;
@@ -822,7 +919,7 @@ export class WorldRenderer {
       new Color3(0.2, 0.92, 0.58),
     );
     for (const mat of [woodMat, rustyMat, steelMat, drillYellowMat, darkMetalMat, plasmaGlowMat]) {
-      mat.maxSimultaneousLights = 8;
+      mat.maxSimultaneousLights = 11;
     }
 
     // Tier 0: Rusty Shovel
@@ -924,12 +1021,40 @@ export class WorldRenderer {
 
       const vertexData = new VertexData();
       vertexData.positions = geom.positions;
-      vertexData.indices = geom.indices;
       vertexData.normals = geom.normals;
       vertexData.colors = geom.colors;
-      vertexData.applyToMesh(mesh, true);
+      vertexData.applyToMesh(mesh, false);
+      mesh.isUnIndexed = true;
       mesh.setEnabled(true);
+      freezeStaticMesh(mesh);
     }
+  }
+
+  private flushDynamicWorld(): void {
+    for (const [, mesh] of this.lootMeshes) {
+      mesh.dispose();
+    }
+    this.lootMeshes.clear();
+    for (const [, mesh] of this.pipeMeshes) {
+      mesh.material?.dispose();
+      mesh.dispose();
+    }
+    this.pipeMeshes.clear();
+    for (const [, mesh] of this.dynamiteMeshes) {
+      mesh.dispose();
+    }
+    this.dynamiteMeshes.clear();
+
+    this.syncedLampRefs.length = 0;
+    this.lampMesh.thinInstanceCount = 0;
+    this.lampMesh.setEnabled(false);
+
+    for (const p of this.debrisPool) {
+      p.active = false;
+    }
+    this.debrisMesh.thinInstanceCount = 0;
+    this.debrisMesh.setEnabled(false);
+    this.debrisHadActive = false;
   }
 
   spawnDebrisBurst(origin: Vec3, color: RgbTuple, count: number, speedScale = 1): void {
@@ -986,7 +1111,10 @@ export class WorldRenderer {
 
   update(dt: number): void {
     const animDt = this.sim.frozen || this.sim.mode === "paused" ? 0 : dt;
-    if (this.sim.stats.elapsedSec === 0) {
+    const worldChanged = this.sim.worldRevision !== this.lastWorldRevision;
+    if (worldChanged) {
+      this.lastWorldRevision = this.sim.worldRevision;
+      this.flushDynamicWorld();
       this.elapsedTime = 0;
       for (let i = 0; i < this.clouds.length; i += 1) {
         const cloud = this.clouds[i];
@@ -994,6 +1122,9 @@ export class WorldRenderer {
         if (cloud && initPos) {
           cloud.position.set(initPos[0], initPos[1], initPos[2]);
         }
+      }
+      for (const spinner of this.drillSpinNodes) {
+        spinner.rotation.y = 0;
       }
     } else {
       this.elapsedTime += animDt;
@@ -1045,10 +1176,8 @@ export class WorldRenderer {
     const swing = Math.sin(this.sim.swingAnim * Math.PI);
     this.toolRoot.position.set(0.38 + bobX, -0.34 - bobY - swing * 0.06, 0.7 + swing * 0.14);
     this.toolRoot.rotation.set(swing * 0.52, -swing * 0.18, 0);
-    for (const spinner of this.drillSpinNodes) {
-      if (this.sim.stats.elapsedSec === 0) {
-        spinner.rotation.y = 0;
-      } else {
+    if (!worldChanged) {
+      for (const spinner of this.drillSpinNodes) {
         spinner.rotation.y += animDt * (this.sim.swingAnim > 0.05 ? 18 : 2.5);
       }
     }
@@ -1098,12 +1227,14 @@ export class WorldRenderer {
     this.shedBeacon.rotation.y = -this.elapsedTime * 0.9;
     const pulse = 1 + Math.sin(this.elapsedTime * 3.2) * 0.05;
     this.chargerHalo.scaling.set(pulse, 1, pulse);
-    for (let i = 0; i < this.clouds.length; i += 1) {
-      const cloud = this.clouds[i];
-      if (!cloud) continue;
-      cloud.position.x += animDt * (0.28 + i * 0.06);
-      if (cloud.position.x > 30) {
-        cloud.position.x = -30;
+    if (!worldChanged) {
+      for (let i = 0; i < this.clouds.length; i += 1) {
+        const cloud = this.clouds[i];
+        if (!cloud) continue;
+        cloud.position.x += animDt * (0.28 + i * 0.06);
+        if (cloud.position.x > 30) {
+          cloud.position.x = -30;
+        }
       }
     }
 
@@ -1112,7 +1243,7 @@ export class WorldRenderer {
   }
 
   private syncDynamicWorld(dt: number): void {
-    // Loot meshes (create on demand for revealed uncollected items; remove when collected or reset)
+    // Loot instances (hardware-instanced from shape prototypes; disposed on collection or reset)
     this.activeLootIds.clear();
     for (const item of this.sim.lootItems) {
       if (!item.revealed || item.collected) {
@@ -1121,7 +1252,7 @@ export class WorldRenderer {
       this.activeLootIds.add(item.uid);
       let mesh = this.lootMeshes.get(item.uid);
       if (!mesh) {
-        mesh = this.createLootMesh(item.uid, item.def.id, item.def.shape, item.def.color);
+        mesh = this.createLootMesh(item.uid, item.def.shape, item.def.color);
         this.lootMeshes.set(item.uid, mesh);
       }
       const bob = Math.sin(this.elapsedTime * 3.0 + item.pos.x * 2) * 0.08;
@@ -1147,7 +1278,7 @@ export class WorldRenderer {
           new Color3(pipe.spec.color.r, pipe.spec.color.g, pipe.spec.color.b),
           new Color3(pipe.spec.color.r * 0.25, pipe.spec.color.g * 0.25, pipe.spec.color.b * 0.25),
         );
-        mat.maxSimultaneousLights = 8;
+        mat.maxSimultaneousLights = 11;
         const mesh = CreateCylinder(
           `pipe_${pipe.spec.id}`,
           { height: 8.5, diameter: 0.34, tessellation: 10 },
@@ -1172,32 +1303,42 @@ export class WorldRenderer {
       }
     }
 
-    // Placed Glow Lamps (shared material; zero leaks on removal)
-    this.activeLampIds.clear();
-    for (const lamp of this.sim.placedLamps) {
-      this.activeLampIds.add(lamp.id);
-      if (!this.lampMeshes.has(lamp.id)) {
-        const bulb = CreateSphere(
-          `lampBulb_${lamp.id}`,
-          { diameter: 0.24, segments: 8 },
-          this.scene,
-        );
-        bulb.position.set(lamp.pos.x, lamp.pos.y, lamp.pos.z);
-        bulb.material = this.lampBulbMaterial;
-        freezeStaticMesh(bulb);
-        this.lampMeshes.set(lamp.id, bulb);
+    // Placed Glow Lamps via single ThinInstance sphere mesh (uploaded only when placedLamps changes)
+    const placedLamps = this.sim.placedLamps;
+    const lampCount = placedLamps.length;
+    const clampedLampCount = Math.min(lampCount, MAX_PLACED_LAMPS);
+    let lampsDirty = clampedLampCount !== this.syncedLampRefs.length;
+    if (!lampsDirty) {
+      for (let i = 0; i < clampedLampCount; i += 1) {
+        if (this.syncedLampRefs[i] !== placedLamps[i]) {
+          lampsDirty = true;
+          break;
+        }
       }
     }
-    for (const [id, mesh] of this.lampMeshes) {
-      if (!this.activeLampIds.has(id)) {
-        mesh.dispose();
-        this.lampMeshes.delete(id);
+    if (lampsDirty) {
+      if (clampedLampCount === 0) {
+        this.syncedLampRefs.length = 0;
+        this.lampMesh.thinInstanceCount = 0;
+        this.lampMesh.setEnabled(false);
+      } else {
+        for (let i = 0; i < clampedLampCount; i += 1) {
+          const lamp = placedLamps[i];
+          if (!lamp) continue;
+          Matrix.TranslationToRef(lamp.pos.x, lamp.pos.y, lamp.pos.z, this.scratchMat);
+          this.scratchMat.copyToArray(this.lampMatrices, i * 16);
+          this.syncedLampRefs[i] = lamp;
+        }
+        this.syncedLampRefs.length = clampedLampCount;
+        this.lampMesh.thinInstanceCount = clampedLampCount;
+        this.lampMesh.thinInstanceBufferUpdated("matrix");
+        if (!this.lampMesh.isEnabled()) {
+          this.lampMesh.setEnabled(true);
+        }
       }
     }
 
-    // Assign pooled PointLights to the nearest placed lamps without per-frame allocations
-    const placedLamps = this.sim.placedLamps;
-    const lampCount = placedLamps.length;
+    // Assign pooled PointLights to the nearest placed lamps (sorted nearest-first whenever lampCount > 1)
     if (lampCount === 0) {
       for (const light of this.lampLights) {
         if (light.intensity !== 0) {
@@ -1207,12 +1348,12 @@ export class WorldRenderer {
           light.setEnabled(false);
         }
       }
-    } else if (lampCount <= MAX_ACTIVE_LAMP_LIGHTS) {
+    } else if (lampCount === 1) {
+      const lamp = placedLamps[0];
       for (let i = 0; i < this.lampLights.length; i += 1) {
         const light = this.lampLights[i];
         if (!light) continue;
-        const lamp = placedLamps[i];
-        if (lamp) {
+        if (i === 0 && lamp) {
           light.position.set(lamp.pos.x, lamp.pos.y, lamp.pos.z);
           light.intensity = 1.25;
           if (!light.isEnabled()) {
@@ -1269,18 +1410,13 @@ export class WorldRenderer {
       }
     }
 
-    // Active thrown dynamite sticks (shared material)
+    // Active thrown dynamite sticks (instanced from shared cylinder prototype)
     this.activeDynIds.clear();
     for (const stick of this.sim.activeDynamite) {
       this.activeDynIds.add(stick.id);
       let mesh = this.dynamiteMeshes.get(stick.id);
       if (!mesh) {
-        mesh = CreateCylinder(
-          stick.id,
-          { height: 0.34, diameter: 0.12, tessellation: 8 },
-          this.scene,
-        );
-        mesh.material = this.dynamiteMaterial;
+        mesh = this.dynamitePrototype.createInstance(stick.id);
         mesh.isPickable = false;
         this.dynamiteMeshes.set(stick.id, mesh);
       }
@@ -1341,78 +1477,41 @@ export class WorldRenderer {
     }
   }
 
-  private getOrCreateLootMaterial(defId: string, shape: string, color: RgbTuple): StandardMaterial {
-    const existing = this.lootMaterials.get(defId);
-    if (existing) {
-      return existing;
+  private createLootMesh(uid: string, shape: LootShape, color: RgbTuple): InstancedMesh {
+    const proto = this.lootPrototypes.get(shape) ?? this.lootPrototypes.get("junk");
+    if (!proto) {
+      throw new Error(`Missing loot prototype for shape: ${shape}`);
     }
-    const col = new Color3(color.r, color.g, color.b);
-    const emissive =
-      shape === "vault"
-        ? new Color3(0.75, 0.58, 0.12)
-        : new Color3(color.r * 0.45, color.g * 0.45, color.b * 0.45);
-    const mat = createSolidMat(
-      `lootMat_${defId}`,
-      this.scene,
-      col,
-      emissive,
-      new Color3(0.6, 0.6, 0.6),
-    );
-    mat.maxSimultaneousLights = 8;
-    this.lootMaterials.set(defId, mat);
-    return mat;
-  }
-
-  private createLootMesh(uid: string, defId: string, shape: string, color: RgbTuple): Mesh {
-    const mat = this.getOrCreateLootMaterial(defId, shape, color);
-
-    let mesh: Mesh;
-    if (shape === "vault") {
-      mesh = CreateBox(`lootMesh_${uid}`, { width: 1.1, height: 0.8, depth: 0.85 }, this.scene);
-    } else if (shape === "gem") {
-      mesh = CreatePolyhedron(`lootMesh_${uid}`, { type: 1, size: 0.24 }, this.scene);
-    } else if (shape === "nugget") {
-      mesh = CreatePolyhedron(`lootMesh_${uid}`, { type: 2, size: 0.22 }, this.scene);
-    } else if (shape === "artifact") {
-      mesh = CreateCylinder(
-        `lootMesh_${uid}`,
-        { height: 0.44, diameterTop: 0.14, diameterBottom: 0.3, tessellation: 8 },
-        this.scene,
-      );
-    } else {
-      mesh = CreateBox(`lootMesh_${uid}`, { size: 0.32 }, this.scene);
+    const inst = proto.createInstance(`lootMesh_${uid}`);
+    if (shape !== "vault") {
+      inst.instancedBuffers["color"] = new Color4(color.r, color.g, color.b, 1);
     }
-    mesh.material = mat;
-    mesh.isPickable = false;
-    mesh.computeWorldMatrix(true);
-    return mesh;
+    inst.isPickable = false;
+    inst.computeWorldMatrix(true);
+    return inst;
   }
 
   dispose(): void {
-    for (const [, mesh] of this.lootMeshes) {
-      mesh.dispose();
+    this.flushDynamicWorld();
+    this.lampSortEntries.length = 0;
+    for (const [, proto] of this.lootPrototypes) {
+      proto.dispose();
     }
-    this.lootMeshes.clear();
-    for (const [, mat] of this.lootMaterials) {
-      mat.dispose();
-    }
-    this.lootMaterials.clear();
-    for (const [, mesh] of this.pipeMeshes) {
-      mesh.material?.dispose();
-      mesh.dispose();
-    }
-    this.pipeMeshes.clear();
-    for (const [, mesh] of this.lampMeshes) {
-      mesh.dispose();
-    }
-    this.lampMeshes.clear();
-    for (const [, mesh] of this.dynamiteMeshes) {
-      mesh.dispose();
-    }
-    this.dynamiteMeshes.clear();
-    this.lampBulbMaterial.dispose();
+    this.lootPrototypes.clear();
+    this.lootMaterial.dispose();
+    this.vaultLootMaterial.dispose();
+    this.dynamitePrototype.dispose();
     this.dynamiteMaterial.dispose();
+    this.lampMesh.dispose();
+    this.lampBulbMaterial.dispose();
     this.debrisMesh.dispose();
     this.debrisMaterial.dispose();
+    for (const mesh of this.chunkMeshes) {
+      mesh.dispose();
+    }
+    this.chunkMeshes.length = 0;
+    this.terrainMaterial.dispose();
+    this.targetRing.dispose();
+    this.targetRingMat.dispose();
   }
 }

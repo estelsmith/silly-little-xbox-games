@@ -210,8 +210,10 @@ export class HoppersCrossingScene extends Scene {
     clearCrossingGraphicsCache();
     clearCrossingBackdropCache();
     clearCachedUiFonts();
+    this.hud?.releasePauseCards();
     this.hud?.resetPointers();
     this.state.isGodMode = false;
+    this.state.isDebugPanelPaused = false;
     this.state.persistRecords();
     this.camera.pos.setTo(CROSSING_WIDTH / 2, CROSSING_HEIGHT / 2);
     this.setCanvasCursor("default");
@@ -256,9 +258,11 @@ export class HoppersCrossingScene extends Scene {
   }
 
   private resetMatch(): void {
+    const wasDebugPaused = this.state.isDebugPanelPaused;
     this.pools.releaseAllFloatingTexts();
     this.particles.clear();
     this.state.reset();
+    this.state.isDebugPanelPaused = wasDebugPaused;
     this.rebuildLanesForLevel(1);
     this.resetFrogToStart();
 
@@ -269,6 +273,7 @@ export class HoppersCrossingScene extends Scene {
     this.hud?.sync(this.state);
     this.camera.pos.setTo(CROSSING_WIDTH / 2, CROSSING_HEIGHT / 2);
     this.syncCanvasCursor();
+    this.syncAudioPlayback();
   }
 
   private resetFrogToStart(): void {

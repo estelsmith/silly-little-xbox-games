@@ -1,5 +1,5 @@
 import { System, SystemType, type Actor, type Query, type World } from "excalibur";
-import type { InputReader } from "../../../shared/input.ts";
+import type { InputBinding, InputReader } from "../../../shared/input.ts";
 import type { HighwayAudioEngine } from "../audio/highwayAudio.ts";
 import { isLiveActor } from "../../../shared/poolable.ts";
 import { VehicleComponent } from "../components/vehicleComponent.ts";
@@ -46,11 +46,19 @@ export interface DriveControls {
   readonly deployGadget: boolean;
 }
 
+const KB_BINDING = { kind: "keyboard-mouse" } as const;
+const GAMEPAD_BINDINGS: readonly InputBinding[] = [
+  { kind: "gamepad", index: 0 },
+  { kind: "gamepad", index: 1 },
+  { kind: "gamepad", index: 2 },
+  { kind: "gamepad", index: 3 },
+];
+const EMPTY_PAD_INDICES: readonly number[] = [];
+
 export function readDriveControls(input: InputReader): DriveControls {
-  const snap = input.getSnapshot();
   if (input.getChannelSnapshot) {
-    const kb = input.getChannelSnapshot({ kind: "keyboard-mouse" });
-    const padIndices = input.getConnectedGamepadIndices?.() ?? [];
+    const kb = input.getChannelSnapshot(KB_BINDING);
+    const padIndices = input.getConnectedGamepadIndices?.() ?? EMPTY_PAD_INDICES;
 
     let padSteerX = 0;
     let padAccel = false;
@@ -59,7 +67,8 @@ export function readDriveControls(input: InputReader): DriveControls {
     let padDeployGadget = false;
 
     for (const idx of padIndices) {
-      const pad = input.getChannelSnapshot({ kind: "gamepad", index: idx });
+      const binding = GAMEPAD_BINDINGS[idx] ?? { kind: "gamepad", index: idx };
+      const pad = input.getChannelSnapshot(binding);
       const dpadX = (pad.held.dpadRight ? 1 : 0) - (pad.held.dpadLeft ? 1 : 0);
       const steerCandidate = Math.abs(pad.moveX) >= Math.abs(dpadX) ? pad.moveX : dpadX;
       if (Math.abs(steerCandidate) > Math.abs(padSteerX)) {
@@ -85,6 +94,7 @@ export function readDriveControls(input: InputReader): DriveControls {
   }
 
   // Fallback for minimal mock InputReaders without channel separation
+  const snap = input.getSnapshot();
   if (snap.gamepadConnected) {
     const dpadX = (snap.held.dpadRight ? 1 : 0) - (snap.held.dpadLeft ? 1 : 0);
     return {

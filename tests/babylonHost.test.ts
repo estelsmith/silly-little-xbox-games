@@ -2,7 +2,11 @@ import { FreeCamera } from "@babylonjs/core/Cameras/freeCamera";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { computeFittedViewport, mountBabylonGame } from "../src/shared/babylonHost.ts";
+import {
+  computeFittedViewport,
+  mountBabylonGame,
+  resolvePreserveDrawingBuffer,
+} from "../src/shared/babylonHost.ts";
 import {
   BABYLON_SMOKE_GAME_ID,
   createBabylonSmokeModule,
@@ -158,6 +162,23 @@ describe("computeFittedViewport", () => {
     expect(computeFittedViewport(2560, 1080)).toEqual({ width: 1920, height: 1080 });
     expect(computeFittedViewport(1024, 768)).toEqual({ width: 1024, height: 576 });
     expect(computeFittedViewport(0, 0)).toEqual({ width: 1280, height: 720 });
+  });
+});
+
+describe("resolvePreserveDrawingBuffer", () => {
+  it("defaults to false in production, true in dev/debug, and respects explicit overrides", () => {
+    expect(resolvePreserveDrawingBuffer(undefined, { DEV: false })).toBe(false);
+    expect(
+      resolvePreserveDrawingBuffer(undefined, { DEV: false, VITE_ENABLE_DEBUG: "false" }),
+    ).toBe(false);
+    expect(resolvePreserveDrawingBuffer(undefined, { DEV: true })).toBe(true);
+    expect(resolvePreserveDrawingBuffer(undefined, { DEV: false, VITE_ENABLE_DEBUG: "true" })).toBe(
+      true,
+    );
+    expect(resolvePreserveDrawingBuffer(true, { DEV: false })).toBe(true);
+    expect(resolvePreserveDrawingBuffer(false, { DEV: true, VITE_ENABLE_DEBUG: "true" })).toBe(
+      false,
+    );
   });
 });
 

@@ -70,6 +70,19 @@ export interface BabylonGameConfig {
   setup(args: BabylonSetupArgs): BabylonSceneCallbacks | undefined;
 }
 
+export function resolvePreserveDrawingBuffer(
+  explicit: boolean | undefined,
+  env?: { readonly DEV?: boolean; readonly VITE_ENABLE_DEBUG?: string },
+): boolean {
+  if (explicit !== undefined) {
+    return explicit;
+  }
+  if (env !== undefined) {
+    return env.DEV === true || env.VITE_ENABLE_DEBUG === "true";
+  }
+  return import.meta.env.DEV || import.meta.env.VITE_ENABLE_DEBUG === "true";
+}
+
 function computeBabylonPixelRatio(dpr: number, maxPixelRatio: number): number {
   const safeDpr = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
   return Math.max(1, Math.min(maxPixelRatio, safeDpr));
@@ -146,7 +159,7 @@ export function mountBabylonGame(
         canvas,
         config.antialias ?? true,
         {
-          preserveDrawingBuffer: config.preserveDrawingBuffer ?? true,
+          preserveDrawingBuffer: resolvePreserveDrawingBuffer(config.preserveDrawingBuffer),
           stencil: config.stencil ?? true,
           powerPreference: "high-performance",
           failIfMajorPerformanceCaveat: false,

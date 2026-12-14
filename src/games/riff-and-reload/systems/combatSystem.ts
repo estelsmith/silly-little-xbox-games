@@ -5,7 +5,7 @@ import { ArenaPropComponent } from "../components/arenaPropComponent.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
 import type { PlayerSlot } from "../components/playerComponent.ts";
-import { isLiveActor, releaseEntity } from "../../../shared/poolable.ts";
+import { isLiveActor, PoolableComponent, releaseEntity } from "../../../shared/poolable.ts";
 import { ProjectileComponent } from "../components/projectileComponent.ts";
 import { StageHazardComponent } from "../components/stageHazardComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
@@ -46,6 +46,11 @@ interface CachedEnemyEntry {
   actor: Actor;
   comp: EnemyComponent;
   health: HealthComponent;
+  poolable: PoolableComponent | undefined;
+}
+
+function isLiveEnemyEntry(entry: CachedEnemyEntry): boolean {
+  return !entry.actor.isKilled && entry.poolable?.inPool !== true;
 }
 
 export class CombatSystem extends System {
@@ -79,6 +84,15 @@ export class CombatSystem extends System {
     this.hazardQuery = world.query([StageHazardComponent]);
   }
 
+  clearScratch(): void {
+    this.enemyActorsScratch.length = 0;
+    this.enemyEntriesPool.length = 0;
+    this.enemyEntriesScratch.length = 0;
+    this.propsScratch.length = 0;
+    this.playersScratch.length = 0;
+    this.alivePlayersScratch.length = 0;
+  }
+
   private findPlayerBySlot(players: readonly Actor[], slot: PlayerSlot): Actor | undefined {
     return players.find((p) => getPlayerSlot(p) === slot) ?? players[0];
   }
@@ -109,24 +123,31 @@ export class CombatSystem extends System {
     enemyEntries.length = 0;
     let enemyEntryIdx = 0;
     for (const e of this.enemyQuery.entities) {
-      if (isLiveActor(e)) {
-        enemies.push(e);
-        let entry = this.enemyEntriesPool[enemyEntryIdx];
-        if (!entry) {
-          entry = {
-            actor: e,
-            comp: e.get(EnemyComponent),
-            health: e.get(HealthComponent),
-          };
-          this.enemyEntriesPool.push(entry);
-        } else {
-          entry.actor = e;
-          entry.comp = e.get(EnemyComponent);
-          entry.health = e.get(HealthComponent);
-        }
-        enemyEntries.push(entry);
-        enemyEntryIdx += 1;
+      if (!(e instanceof Actor) || e.isKilled) {
+        continue;
       }
+      const poolable = e.has(PoolableComponent) ? e.get(PoolableComponent) : undefined;
+      if (poolable?.inPool === true) {
+        continue;
+      }
+      enemies.push(e);
+      let entry = this.enemyEntriesPool[enemyEntryIdx];
+      if (!entry) {
+        entry = {
+          actor: e,
+          comp: e.get(EnemyComponent),
+          health: e.get(HealthComponent),
+          poolable,
+        };
+        this.enemyEntriesPool.push(entry);
+      } else {
+        entry.actor = e;
+        entry.comp = e.get(EnemyComponent);
+        entry.health = e.get(HealthComponent);
+        entry.poolable = poolable;
+      }
+      enemyEntries.push(entry);
+      enemyEntryIdx += 1;
     }
 
     const props = this.propsScratch;
@@ -144,14 +165,19 @@ export class CombatSystem extends System {
       const comp = prop.get(ArenaPropComponent);
       if (comp.kind === "barrel" && comp.hitFlashTimerSec > 0) {
         comp.hitFlashTimerSec = Math.max(0, comp.hitFlashTimerSec - dtSec);
-        prop.graphics.use(comp.hitFlashTimerSec > 0 ? "flash" : "default");
+        const nextGraphic = comp.hitFlashTimerSec > 0 ? "flash" : "default";
+        if (comp.currentGraphicName !== nextGraphic) {
+          comp.currentGraphicName = nextGraphic;
+          prop.graphics.use(nextGraphic);
+        }
       } else if (comp.kind === "pillar") {
         if (comp.overchargeCooldownSec > 0) {
           comp.overchargeCooldownSec = Math.max(0, comp.overchargeCooldownSec - dtSec);
         }
         if (comp.overchargeGlowTimerSec > 0) {
           comp.overchargeGlowTimerSec = Math.max(0, comp.overchargeGlowTimerSec - dtSec);
-          if (comp.overchargeGlowTimerSec <= 0) {
+          if (comp.overchargeGlowTimerSec <= 0 && comp.currentGraphicName !== "default") {
+            comp.currentGraphicName = "default";
             prop.graphics.use("default");
           }
         }
@@ -271,7 +297,10 @@ export class CombatSystem extends System {
           if (bdx * bdx + bdy * bdy <= rSum * rSum) {
             proj.hitEntityIds.add(barrelHitKey);
             if (propComp.applyDamage(proj.damage)) {
-              prop.graphics.use("flash");
+              if (propComp.currentGraphicName !== "flash") {
+                propComp.currentGraphicName = "flash";
+                prop.graphics.use("flash");
+              }
               this.audio.playEnemyHit();
               if (propComp.isDestroyed) {
                 prop.kill();
@@ -321,7 +350,7 @@ export class CombatSystem extends System {
         for (const entry of enemyEntries) {
           const enemy = entry.actor;
           const enemyComp = entry.comp;
-          if (!isLiveActor(enemy) || proj.hitEntityIds.has(enemyComp.instanceId)) {
+          if (!isLiveEnemyEntry(entry) || proj.hitEntityIds.has(enemyComp.instanceId)) {
             continue;
           }
           const enemyHealth = entry.health;
@@ -337,7 +366,10 @@ export class CombatSystem extends System {
               isBlockedByFrontalShield(enemy.rotation, bx, by, enemy.pos.x, enemy.pos.y)
             ) {
               enemyComp.shieldFlashTimerSec = 0.14;
-              enemy.graphics.use("shield_flash");
+              if (enemyComp.currentGraphicName !== "shield_flash") {
+                enemyComp.currentGraphicName = "shield_flash";
+                enemy.graphics.use("shield_flash");
+              }
               this.audio.playShieldBlock();
               if (this.pools) {
                 const bounceAngle = Math.atan2(dy, dx);
@@ -497,15 +529,15 @@ export class CombatSystem extends System {
         // Damage enemies inside active hazard zone
         for (const entry of enemyEntries) {
           const enemy = entry.actor;
-          if (!isLiveActor(enemy) || comp.damagedEnemyIds.has(entry.comp.instanceId)) {
+          if (!isLiveEnemyEntry(entry) || comp.damagedEnemyIds.has(entry.comp.instanceId)) {
             continue;
           }
           const dx = enemy.pos.x - hazard.pos.x;
           const dy = enemy.pos.y - hazard.pos.y;
           const maxDist = comp.radius + entry.comp.radius;
           if (dx * dx + dy * dy <= maxDist * maxDist) {
-            comp.damagedEnemyIds.add(entry.comp.instanceId);
             if (entry.health.applyDamage(comp.enemyDamage)) {
+              comp.damagedEnemyIds.add(entry.comp.instanceId);
               const pushAngle = Math.atan2(dy, dx);
               entry.comp.applyKnockback(pushAngle, 220);
               if (entry.health.isDead) {
@@ -558,9 +590,9 @@ export class CombatSystem extends System {
             const pdx = target.pos.x - hazard.pos.x;
             const pdy = target.pos.y - hazard.pos.y;
             if (pdx * pdx + pdy * pdy <= playerMaxDistSq) {
-              comp.damagedPlayerSlots.add(targetSlot);
               const targetHealth = target.get(HealthComponent);
               if (targetHealth.applyDamage(comp.playerDamage, PLAYER_INVULN_SEC)) {
+                comp.damagedPlayerSlots.add(targetSlot);
                 handlePlayerDamaged({
                   scene: this.scene,
                   state: this.state,
@@ -591,7 +623,7 @@ export class CombatSystem extends System {
 
     for (const entry of enemyEntries) {
       const enemy = entry.actor;
-      if (!isLiveActor(enemy)) {
+      if (!isLiveEnemyEntry(entry)) {
         continue;
       }
       activeEnemyCount += 1;
@@ -661,7 +693,10 @@ export class CombatSystem extends System {
     if (!propComp.triggerOvercharge(AMP_PILLAR_ARC_COOLDOWN_SEC)) {
       return;
     }
-    pillar.graphics.use("overcharged");
+    if (propComp.currentGraphicName !== "overcharged") {
+      propComp.currentGraphicName = "overcharged";
+      pillar.graphics.use("overcharged");
+    }
     this.audio.playAmpArc();
     if (this.pools) {
       this.pools.spawnShockwaveRing(
@@ -688,7 +723,7 @@ export class CombatSystem extends System {
     const maxDistSq = AMP_PILLAR_ARC_RADIUS * AMP_PILLAR_ARC_RADIUS;
     const candidates: { readonly entry: CachedEnemyEntry; readonly distSq: number }[] = [];
     for (const entry of enemyEntries) {
-      if (!isLiveActor(entry.actor)) continue;
+      if (!isLiveEnemyEntry(entry)) continue;
       const dx = entry.actor.pos.x - pillar.pos.x;
       const dy = entry.actor.pos.y - pillar.pos.y;
       const distSq = dx * dx + dy * dy;
@@ -701,7 +736,7 @@ export class CombatSystem extends System {
 
     for (const { entry } of targets) {
       const target = entry.actor;
-      if (!isLiveActor(target)) continue;
+      if (!isLiveEnemyEntry(entry)) continue;
       if (this.pools) {
         this.pools.spawnBeamTrail(
           pillar.pos.x,

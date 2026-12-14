@@ -32,6 +32,14 @@ const SPY_LEAD_HZ: readonly (number | null)[] = [
 
 const STEP_INTERVAL_MS = 145;
 
+function cancelScheduledParam(param: AudioParam, now: number): void {
+  const cancel = (param as { cancelScheduledValues?: (t: number) => AudioParam })
+    .cancelScheduledValues;
+  if (typeof cancel === "function") {
+    cancel.call(param, now);
+  }
+}
+
 /**
  * Self-contained procedural spy-action Web Audio engine for Highway Interceptor.
  * Separates musicBus and sfxBus (inspired by Riff & Reload) so driving basslines
@@ -48,6 +56,7 @@ export class HighwayAudioEngine {
   private stepIndex = 0;
   private running = false;
   private currentSpeedMph = CRUISE_SPEED_MPH;
+  private lastAppliedSpeedMph = -1;
   private unsubscribeVisibility: (() => void) | null = null;
 
   constructor(private readonly getSharedAudioContext?: () => AudioContext | null) {}
@@ -92,9 +101,13 @@ export class HighwayAudioEngine {
 
   setSpeedMph(speedMph: number): void {
     this.currentSpeedMph = speedMph;
-    if (!this.ctx || !this.engineOsc || !this.engineGain) {
+    if (!this.ctx || this.ctx.state !== "running" || !this.engineOsc || !this.engineGain) {
       return;
     }
+    if (Math.abs(speedMph - this.lastAppliedSpeedMph) < 0.25) {
+      return;
+    }
+    this.lastAppliedSpeedMph = speedMph;
     const t = Math.max(
       0,
       Math.min(1, (speedMph - MIN_SPEED_MPH) / Math.max(1, MAX_SPEED_MPH - MIN_SPEED_MPH)),
@@ -102,6 +115,8 @@ export class HighwayAudioEngine {
     const freq = 52 + t * 88;
     const gain = 0.04 + t * 0.045;
     const now = this.ctx.currentTime;
+    cancelScheduledParam(this.engineOsc.frequency, now);
+    cancelScheduledParam(this.engineGain.gain, now);
     this.engineOsc.frequency.setTargetAtTime(freq, now, 0.05);
     this.engineGain.gain.setTargetAtTime(gain, now, 0.05);
   }
@@ -308,16 +323,19 @@ export class HighwayAudioEngine {
       osc.start();
       this.engineOsc = osc;
       this.engineGain = gain;
+      this.lastAppliedSpeedMph = -1;
       this.setSpeedMph(this.currentSpeedMph);
     } catch {
       osc?.disconnect();
       gain?.disconnect();
       this.engineOsc = null;
       this.engineGain = null;
+      this.lastAppliedSpeedMph = -1;
     }
   }
 
   private stopEngineLoop(): void {
+    this.lastAppliedSpeedMph = -1;
     if (this.engineOsc) {
       try {
         this.engineOsc.stop();

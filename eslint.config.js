@@ -16,6 +16,8 @@ const gameIsolationConfigs = gameIds.map((gameId) => {
     .flatMap((otherId) => [
       `../${otherId}`,
       `../${otherId}/**`,
+      `../**/${otherId}`,
+      `../**/${otherId}/**`,
       `**/games/${otherId}`,
       `**/games/${otherId}/**`,
     ]);
@@ -36,7 +38,7 @@ const gameIsolationConfigs = gameIds.map((gameId) => {
               message: "Games cannot import internals from src/launcher/.",
             },
             {
-              group: ["../registry*", "../../registry*", "**/games/registry*"],
+              group: ["../registry*", "../../registry*", "../**/registry*", "**/games/registry*"],
               message: "Games cannot import the central game registry.",
             },
           ],
@@ -50,6 +52,7 @@ export default tseslint.config(
   {
     ignores: [
       "dist/**",
+      "dist-e2e/**",
       "node_modules/**",
       "coverage/**",
       "playwright-report/**",

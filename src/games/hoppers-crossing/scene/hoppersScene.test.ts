@@ -1,4 +1,4 @@
-import { Canvas, Label, type Engine, type ExcaliburGraphicsContext } from "excalibur";
+import { Canvas, Label, Rectangle, type Engine, type ExcaliburGraphicsContext } from "excalibur";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { installCanvasMock } from "../../../../tests/helpers/canvasMock.ts";
 import { DebugRegistry } from "../../../shared/debug.ts";
@@ -7,6 +7,10 @@ import { FrogComponent } from "../components/frogComponent.ts";
 import { LaneObjectComponent } from "../components/laneObjectComponent.ts";
 import { CROSSING_HEIGHT, CROSSING_WIDTH, HOME_BAY_COUNT, SCORE_LEVEL_CLEAR } from "../config.ts";
 import { createHoppersCrossingScene } from "../index.ts";
+import { CrossingRulesSystem } from "../systems/crossingRulesSystem.ts";
+import { FrogControlSystem } from "../systems/frogControlSystem.ts";
+import { LaneMotionSystem } from "../systems/laneMotionSystem.ts";
+import { VfxSystem } from "../systems/vfxSystem.ts";
 import { HoppersCrossingScene } from "./hoppersScene.ts";
 
 function createTestInput(): {
@@ -132,8 +136,11 @@ describe("HoppersCrossingScene lifecycle, overlays & debug handle", () => {
 
     // Pause guide canvases are lazily allocated only once the Pause overlay is opened
     const pauseControlsActor = scene.actors.find((a) => a.name === "pause-controls-card");
+    const pauseTipsActor = scene.actors.find((a) => a.name === "pause-tips-card");
     expect(pauseControlsActor).toBeDefined();
+    expect(pauseTipsActor).toBeDefined();
     expect(pauseControlsActor?.graphics.current).toBeUndefined();
+    expect(pauseTipsActor?.graphics.current).toBeUndefined();
 
     // Pause via Escape/Menu -> lazily builds Xbox-only controls card -> right moves focus -> cancel resumes
     input.setJustPressed({ pause: true });
@@ -143,6 +150,7 @@ describe("HoppersCrossingScene lifecycle, overlays & debug handle", () => {
 
     const pauseCanvas = pauseControlsActor?.graphics.current;
     expect(pauseCanvas).toBeInstanceOf(Canvas);
+    expect(pauseTipsActor?.graphics.current).toBeInstanceOf(Canvas);
     if (pauseCanvas instanceof Canvas) {
       const drawnText: string[] = [];
       const noop = (): void => {};
@@ -226,6 +234,8 @@ describe("HoppersCrossingScene lifecycle, overlays & debug handle", () => {
     expect(backdrop?.graphics.localBounds.height).toBe(CROSSING_HEIGHT);
     expect(frogActor?.graphics.current).toBeUndefined();
     expect(frogActor?.get(FrogComponent).lastGraphicMask).toBe(-1);
+    expect(pauseControlsActor?.graphics.current).toBeUndefined();
+    expect(pauseTipsActor?.graphics.current).toBeUndefined();
 
     const parkedLaneActors = scene.actors.filter((a) => a.has(LaneObjectComponent));
     expect(parkedLaneActors.length).toBeGreaterThan(0);
@@ -257,6 +267,12 @@ describe("HoppersCrossingScene lifecycle, overlays & debug handle", () => {
     const level2Canvas = backdrop?.graphics.current;
     expect(level2Canvas).toBeInstanceOf(Canvas);
     expect(level2Canvas).not.toBe(level1Canvas);
+
+    // Re-opening Pause after re-activation rebuilds both pause guide cards cleanly
+    input.setJustPressed({ pause: true });
+    scene.onPreUpdate();
+    expect(pauseControlsActor?.graphics.current).toBeInstanceOf(Canvas);
+    expect(pauseTipsActor?.graphics.current).toBeInstanceOf(Canvas);
 
     scene.onDeactivate();
   });
@@ -427,5 +443,137 @@ describe("HoppersCrossingScene lifecycle, overlays & debug handle", () => {
     expect(debug.getState()?.isPaused).toBe(false);
 
     scene.onDeactivate();
+  });
+
+  it("scales countdown bar without mutating Rectangle width and preserves debug-panel pause across Reset Run", () => {
+    vi.useFakeTimers();
+    try {
+      const input = createTestInput();
+      const debug = new DebugRegistry();
+      const fakeGain = () => ({
+        gain: { value: 1, setValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      });
+      const fakeOsc = () => ({
+        type: "sine",
+        frequency: { setValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+        start: vi.fn(),
+        stop: vi.fn(),
+        onended: null as (() => void) | null,
+      });
+      const createOscillator = vi.fn(fakeOsc);
+      const fakeAudioCtx = {
+        state: "running",
+        currentTime: 0,
+        destination: {},
+        createOscillator,
+        createGain: vi.fn(fakeGain),
+        resume: vi.fn().mockResolvedValue(undefined),
+        close: vi.fn().mockResolvedValue(undefined),
+      } as unknown as AudioContext;
+
+      const scene = new HoppersCrossingScene({
+        input: input.reader,
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => fakeAudioCtx,
+      });
+
+      const { engine, canvasStyle } = createFakeEngine();
+      Object.defineProperty(scene, "engine", { configurable: true, value: engine });
+
+      scene.onInitialize(engine);
+      scene.onActivate();
+
+      const gameSystems = scene.world.systemManager.systems.filter(
+        (system) =>
+          system instanceof LaneMotionSystem ||
+          system instanceof FrogControlSystem ||
+          system instanceof CrossingRulesSystem ||
+          system instanceof VfxSystem,
+      );
+      expect(gameSystems).toHaveLength(4);
+
+      // Countdown bar scales via Actor.scale while keeping fixed Rectangle width (no GPU texture upload churn)
+      const timeFillActor = scene.actors.find((a) => a.name === "hoppers-time-fill");
+      expect(timeFillActor).toBeDefined();
+      const timeFillRect = timeFillActor?.graphics.current;
+      expect(timeFillRect).toBeInstanceOf(Rectangle);
+      const fixedWidth = timeFillRect instanceof Rectangle ? timeFillRect.width : -1;
+      expect(fixedWidth).toBe(168);
+      expect(timeFillActor?.scale.x).toBeCloseTo(1, 5);
+      expect(timeFillActor?.graphics.isVisible).toBe(true);
+
+      const actions = debug.getActive()?.actions;
+      actions?.setTimeRemaining?.(15);
+      scene.onPreUpdate();
+      expect(timeFillRect instanceof Rectangle ? timeFillRect.width : -1).toBe(fixedWidth);
+      expect(timeFillActor?.scale.x).toBeCloseTo(0.5, 5);
+      expect(timeFillActor?.graphics.isVisible).toBe(true);
+
+      actions?.setTimeRemaining?.(0);
+      scene.onPreUpdate();
+      expect(timeFillRect instanceof Rectangle ? timeFillRect.width : -1).toBe(fixedWidth);
+      expect(timeFillActor?.graphics.isVisible).toBe(false);
+
+      // Open Debug Panel -> pauses sim, shows cursor, stops audio
+      debug.getActive()?.onPanelOpenChange?.(true);
+      expect(debug.getState()?.isDebugPanelPaused).toBe(true);
+      expect(canvasStyle.cursor).toBe("default");
+
+      // Reset Run while Debug Panel is open preserves debug-panel pause, cursor, stopped audio, and restores full countdown bar
+      actions?.setScore?.(2500);
+      expect(debug.invoke("resetMatch")).toBe(true);
+      expect(debug.getState()?.score).toBe(0);
+      expect(debug.getState()?.level).toBe(1);
+      expect(debug.getState()?.isDebugPanelPaused).toBe(true);
+      expect(canvasStyle.cursor).toBe("default");
+      expect(timeFillActor?.graphics.isVisible).toBe(true);
+      expect(timeFillActor?.scale.x).toBeCloseTo(1, 5);
+
+      const oscCountWhileDebugPaused = createOscillator.mock.calls.length;
+      vi.advanceTimersByTime(200);
+      expect(createOscillator.mock.calls.length).toBe(oscCountWhileDebugPaused);
+
+      // Simulation remains frozen during normal update while debug panel stays open
+      const laneBefore = scene.actors.find(
+        (a) => a.has(LaneObjectComponent) && a.get(LaneObjectComponent).active,
+      );
+      const laneXBefore = laneBefore?.pos.x ?? 0;
+      const timeBefore = debug.getState()?.timeRemainingSec;
+      scene.onPreUpdate();
+      for (const system of gameSystems) {
+        system.onUpdate(50);
+      }
+      expect(laneBefore?.pos.x).toBe(laneXBefore);
+      expect(debug.getState()?.timeRemainingSec).toBe(timeBefore);
+
+      // Closing Debug Panel unfreezes cleanly, hides cursor, and resumes audio
+      debug.getActive()?.onPanelOpenChange?.(false);
+      expect(debug.getState()?.isDebugPanelPaused).toBe(false);
+      expect(canvasStyle.cursor).toBe("none");
+      vi.advanceTimersByTime(200);
+      expect(createOscillator.mock.calls.length).toBeGreaterThan(oscCountWhileDebugPaused);
+      for (const system of gameSystems) {
+        system.onUpdate(50);
+      }
+      expect(laneBefore?.pos.x).not.toBe(laneXBefore);
+
+      // Deactivating while Debug Panel is open resets isDebugPanelPaused so re-activation starts unfrozen
+      debug.getActive()?.onPanelOpenChange?.(true);
+      expect(debug.getState()?.isDebugPanelPaused).toBe(true);
+      scene.onDeactivate();
+
+      scene.onActivate();
+      expect(debug.getState()?.isDebugPanelPaused).toBe(false);
+      expect(canvasStyle.cursor).toBe("none");
+
+      scene.onDeactivate();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

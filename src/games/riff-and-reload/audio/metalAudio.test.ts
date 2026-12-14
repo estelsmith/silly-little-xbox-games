@@ -595,4 +595,139 @@ describe("MetalAudioEngine (CC0 Sample-Backed)", () => {
       globalThis.fetch = originalFetch;
     }
   });
+
+  it("suppresses all SFX when AudioContext is suspended and resets the graph when closed", () => {
+    let state: AudioContextState = "suspended";
+    const env = createMockWebAudio();
+    Object.defineProperty(env.context, "state", {
+      configurable: true,
+      get: () => state,
+    });
+
+    const metal = new MetalAudioEngine(() => env.context, env.sampleBuffers);
+
+    // Suspended context must NOT allocate or start any SFX sources
+    metal.playPistolShot(true);
+    metal.playShotgunBlast(true);
+    metal.playSmgShot();
+    metal.playAssaultRifleShot(true);
+    metal.playRailgunBlast();
+    metal.playDash();
+    metal.playReloadStart();
+    metal.playReloadComplete();
+    metal.playReloadPerfect();
+    metal.playReloadJam();
+    metal.playAmpShockwave();
+    metal.playShieldBlock();
+    metal.playWaveClear();
+    metal.playBossIntro();
+    metal.playEnemyHit();
+    metal.playEnemyDeath();
+    metal.playGrenadeThrow();
+    metal.playGrenadeExplosion();
+    metal.playPlayerHit();
+    metal.playPickup();
+    metal.playBeatHit(3);
+    metal.playAmpArc();
+    metal.playFlameVent();
+    expect(env.getStartedSources()).toBe(0);
+
+    // Once running, SFX play normally
+    state = "running";
+    metal.playPistolShot(false);
+    expect(env.getStartedSources()).toBeGreaterThan(0);
+
+    // Transitioning to closed resets the graph cleanly and suppresses subsequent calls
+    const countBeforeClose = env.getStartedSources();
+    state = "closed";
+    metal.playPistolShot(false);
+    expect(env.getStartedSources()).toBe(countBeforeClose);
+
+    metal.dispose();
+  });
+
+  it("disconnects finalLimiter on suspendOutput() while preserving sample cache and reconnects on start()", () => {
+    const env = createMockWebAudio();
+    const metal = new MetalAudioEngine(() => env.context, env.sampleBuffers, undefined, false);
+
+    metal.start();
+    const limiterCalls = (
+      env.context.createDynamicsCompressor as unknown as ReturnType<typeof vi.fn>
+    ).mock.results;
+    const finalLimiter = limiterCalls[0]?.value as {
+      connect: ReturnType<typeof vi.fn>;
+      disconnect: ReturnType<typeof vi.fn>;
+    };
+    expect(finalLimiter.connect).toHaveBeenCalledTimes(1);
+
+    metal.suspendOutput();
+    expect(finalLimiter.disconnect).toHaveBeenCalledTimes(1);
+    expect(env.closeSpy).not.toHaveBeenCalled();
+
+    // Restarting reconnects finalLimiter and still plays cached samples
+    metal.start();
+    expect(finalLimiter.connect).toHaveBeenCalledTimes(2);
+    const beforeSteps = env.getStartedSources();
+    metal.schedulePendingSteps();
+    expect(env.getStartedSources()).toBeGreaterThan(beforeSteps);
+
+    metal.dispose();
+  });
+
+  it("clears worker handlers before terminate() and avoids recreating failed workers", () => {
+    const originalWorker = globalThis.Worker;
+    let constructedCount = 0;
+    const workers: {
+      onmessage: (() => void) | null;
+      onerror: (() => void) | null;
+      terminate: ReturnType<typeof vi.fn>;
+      postMessage: ReturnType<typeof vi.fn>;
+      handlersClearedOnTerminate: boolean;
+    }[] = [];
+
+    class TrackingWorker {
+      onmessage: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      postMessage = vi.fn();
+      handlersClearedOnTerminate = false;
+      terminate = vi.fn(() => {
+        this.handlersClearedOnTerminate = this.onmessage === null && this.onerror === null;
+      });
+      constructor() {
+        constructedCount += 1;
+        workers.push(this);
+      }
+    }
+
+    Object.defineProperty(globalThis, "Worker", { configurable: true, value: TrackingWorker });
+    vi.useFakeTimers();
+    try {
+      const scheduler = new WorkerLookaheadScheduler(25);
+      const tickSpy = vi.fn();
+      scheduler.start(tickSpy);
+      expect(constructedCount).toBe(1);
+
+      // stop() clears handlers before terminate()
+      scheduler.stop();
+      expect(workers[0]?.handlersClearedOnTerminate).toBe(true);
+
+      // Restarting creates worker #2, which errors -> clears handlers, sets workerFailed, falls back
+      scheduler.start(tickSpy);
+      expect(constructedCount).toBe(2);
+      workers[1]?.onerror?.();
+      expect(workers[1]?.handlersClearedOnTerminate).toBe(true);
+
+      // After failure, stop() + start() must NOT construct another broken worker
+      scheduler.stop();
+      scheduler.start(tickSpy);
+      expect(constructedCount).toBe(2);
+      vi.advanceTimersByTime(60);
+      expect(tickSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+
+      scheduler.dispose();
+    } finally {
+      vi.useRealTimers();
+      Object.defineProperty(globalThis, "Worker", { configurable: true, value: originalWorker });
+    }
+  });
 });

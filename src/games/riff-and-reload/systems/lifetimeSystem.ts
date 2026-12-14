@@ -32,6 +32,11 @@ export class LifetimeSystem extends System {
     this.textQuery = world.query([FloatingTextComponent]);
   }
 
+  clearScratch(): void {
+    this.liveVfxScratch.length = 0;
+    this.liveTextScratch.length = 0;
+  }
+
   override onUpdate(elapsedMs: number): void {
     if (this.state.isSimulationHalted) {
       return;

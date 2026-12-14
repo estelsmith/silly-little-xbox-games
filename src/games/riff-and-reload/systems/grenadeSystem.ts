@@ -17,7 +17,12 @@ import {
 import { createGrenadeEntity } from "../entities/grenadeEntity.ts";
 import type { RiffEntityPools } from "../scene/entityPools.ts";
 import { computeGrenadeBlinkRateHz, type MatchState } from "../state/matchState.ts";
-import { detonateAreaBlast, getPlayerSlot, testBulletAgainstPillar } from "./arenaCollision.ts";
+import {
+  detonateAreaBlast,
+  getPlayerSlot,
+  testBulletAgainstPillar,
+  type PillarHitNormal,
+} from "./arenaCollision.ts";
 
 export class GrenadeSystem extends System {
   override readonly systemType = SystemType.Update;
@@ -28,6 +33,7 @@ export class GrenadeSystem extends System {
   private readonly propsScratch: Actor[] = [];
   private readonly enemiesScratch: Actor[] = [];
   private readonly playersScratch: Actor[] = [];
+  private readonly pillarHitNormalScratch: PillarHitNormal = { nx: 0, ny: 0 };
 
   constructor(
     world: World,
@@ -42,6 +48,12 @@ export class GrenadeSystem extends System {
     this.enemyQuery = world.query([EnemyComponent, HealthComponent]);
     this.propQuery = world.query([ArenaPropComponent]);
     this.playerQuery = world.query([WeaponComponent, HealthComponent]);
+  }
+
+  clearScratch(): void {
+    this.propsScratch.length = 0;
+    this.enemiesScratch.length = 0;
+    this.playersScratch.length = 0;
   }
 
   override onUpdate(elapsedMs: number): void {
@@ -83,17 +95,25 @@ export class GrenadeSystem extends System {
       }
 
       // Bounce off solid amp pillars
+      const radius = comp.isClusterBomblet ? 6 : 9;
       for (const prop of props) {
         if (prop.isKilled) continue;
-        const hitNormal = testBulletAgainstPillar(grenade.pos.x, grenade.pos.y, 9, prop);
+        const hitNormal = testBulletAgainstPillar(
+          grenade.pos.x,
+          grenade.pos.y,
+          radius,
+          prop,
+          this.pillarHitNormalScratch,
+        );
         if (hitNormal) {
+          const propComp = prop.get(ArenaPropComponent);
           if (hitNormal.nx !== 0) {
             grenade.vel.x = Math.abs(grenade.vel.x) * hitNormal.nx * 0.65;
-            grenade.pos.x += hitNormal.nx * 4;
+            grenade.pos.x = prop.pos.x + hitNormal.nx * (propComp.halfSize + radius + 1);
           }
           if (hitNormal.ny !== 0) {
             grenade.vel.y = Math.abs(grenade.vel.y) * hitNormal.ny * 0.65;
-            grenade.pos.y += hitNormal.ny * 4;
+            grenade.pos.y = prop.pos.y + hitNormal.ny * (propComp.halfSize + radius + 1);
           }
         }
       }

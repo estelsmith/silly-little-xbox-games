@@ -210,6 +210,45 @@ describe("SaveData RLE & Persistence", () => {
     expect(
       parseDigSaveData(JSON.stringify({ ...base, stats: { ...base.stats, maxDepth: "deep" } })),
     ).toBeNull();
+
+    // Corrupted or wrong-length densityRleBase64 is rejected up front by parseDigSaveData
+    expect(
+      parseDigSaveData(JSON.stringify({ ...base, densityRleBase64: "!!!invalid!!!" })),
+    ).toBeNull();
+    expect(
+      parseDigSaveData(
+        JSON.stringify({ ...base, densityRleBase64: encodeRleBytes(new Uint8Array(16)) }),
+      ),
+    ).toBeNull();
+  });
+
+  it("clamps summarizeSaveData bounds and clears saveSummary when loadSavedGame fails", () => {
+    const storage = createMemoryStorage();
+    const sim = new DigSimulation(8112026, storage, false);
+    const base = sim.exportSaveData();
+
+    const summary = summarizeSaveData({
+      ...base,
+      player: { ...base.player, y: Number.NaN },
+      economy: { ...base.economy, cash: -999, shovelTierIdx: Number.NaN },
+      stats: { ...base.stats, maxDepth: -12, treasuresCollected: Number.POSITIVE_INFINITY },
+    });
+    expect(summary.depth).toBe(0);
+    expect(summary.maxDepth).toBe(0);
+    expect(summary.cash).toBe(0);
+    expect(summary.treasuresCollected).toBe(0);
+    expect(summary.shovelName).toBe("Rusty Shovel");
+
+    // Populate a valid save, then corrupt storage before calling loadSavedGame -> clears saveSummary
+    expect(sim.saveGame()).toBe(true);
+    expect(sim.hasSavedGame()).toBe(true);
+    storage.setItem(
+      SAVE_STORAGE_KEY,
+      JSON.stringify({ ...base, densityRleBase64: encodeRleBytes(new Uint8Array(8)) }),
+    );
+    expect(sim.loadSavedGame()).toBe(false);
+    expect(sim.hasSavedGame()).toBe(false);
+    expect(sim.saveSummary).toBeNull();
   });
 
   it("prevents duplicate placed lamp IDs after save/load and clamps out-of-range restored data", () => {
@@ -246,7 +285,9 @@ describe("SaveData RLE & Persistence", () => {
       },
     };
 
+    const revBeforeApply = sim.worldRevision;
     expect(sim.applySaveData(crafted)).toBe(true);
+    expect(sim.worldRevision).toBeGreaterThan(revBeforeApply);
 
     // Clamped pose, stats, and backpack capacity
     expect(sim.playerX).toBeGreaterThanOrEqual(YARD_MIN_X + PLAYER_RADIUS);
@@ -261,7 +302,7 @@ describe("SaveData RLE & Persistence", () => {
     expect(sim.stats.totalDirtDug).toBe(0);
     expect(sim.stats.treasuresCollected).toBe(0);
     expect(sim.stats.pipesNicked).toBe(0);
-    expect(sim.stats.elapsedSec).toBeGreaterThan(0);
+    expect(sim.stats.elapsedSec).toBe(0);
 
     // Placing a new lamp after load must receive an ID strictly greater than restored lamp-15
     sim.playerX = 0;

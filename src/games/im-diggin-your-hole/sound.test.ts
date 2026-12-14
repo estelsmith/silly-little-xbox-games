@@ -145,9 +145,27 @@ describe("DigSoundPlayer", () => {
     vi.restoreAllMocks();
   });
 
-  it("reuses a shared AudioContext, plays all sound effects, and never closes the shared context", () => {
+  it("reuses a shared AudioContext, skips one-shots while suspended, plays when running, and never closes the shared context", async () => {
     const fake = createFakeAudioContext("suspended");
     const player = new DigSoundPlayer(() => fake.ctx);
+
+    // While suspended, one-shot SFX trigger resume once (guarded by resumePending) and schedule zero nodes
+    player.playDig(4);
+    player.playHardClink();
+    player.playLoot(200);
+    player.playSellOrUpgrade();
+    player.playExplosion();
+    player.playPipeZap();
+    player.playLampClick();
+    player.playVictory();
+
+    expect(fake.resumeSpy).toHaveBeenCalledTimes(1);
+    expect(fake.oscillators.length).toBe(0);
+    expect(fake.sources.length).toBe(0);
+
+    // Let pending resume promise settle, then transition context to running
+    await Promise.resolve();
+    fake.setState("running");
 
     player.playDig(4);
     player.playHardClink();
@@ -160,7 +178,6 @@ describe("DigSoundPlayer", () => {
     player.playLampClick();
     player.playVictory();
 
-    expect(fake.resumeSpy).toHaveBeenCalled();
     expect(fake.oscillators.length).toBeGreaterThan(10);
     expect(fake.sources.length).toBeGreaterThanOrEqual(2);
 
@@ -174,18 +191,78 @@ describe("DigSoundPlayer", () => {
       expect(src.disconnect).toHaveBeenCalled();
     }
 
-    // Jetpack loop start + stop explicitly disconnects source, filter & gain
+    // Jetpack loop start + stop clears onended before stopping/disconnecting
     const filtersBeforeJet = fake.filters.length;
     player.setJetpackLoop(true);
     player.setJetpackLoop(true); // idempotent
     expect(fake.filters.length).toBe(filtersBeforeJet + 1);
+    const jetSrc = fake.sources[fake.sources.length - 1];
     const jetFilter = fake.filters[fake.filters.length - 1];
+    expect(jetSrc?.onended).not.toBeNull();
     player.setJetpackLoop(false);
+    expect(jetSrc?.onended).toBeNull();
     expect(jetFilter?.disconnect).toHaveBeenCalledTimes(1);
 
     player.dispose();
     // Shared AudioContext MUST NOT be closed!
     expect(fake.closeSpy).not.toHaveBeenCalled();
+  });
+
+  it("never switches from ownedCtx to sharedCtx mid-session, ignores closed contexts, and throttles resume()", () => {
+    const originalAudioCtx = globalThis.AudioContext;
+    try {
+      const ownedFake = createFakeAudioContext("running");
+      const lateSharedFake = createFakeAudioContext("running");
+      let shared: AudioContext | null = null;
+
+      Object.defineProperty(globalThis, "AudioContext", {
+        configurable: true,
+        value: function OwnedCtx() {
+          return ownedFake.ctx;
+        },
+      });
+
+      const player = new DigSoundPlayer(() => shared);
+      player.playLampClick();
+      expect(ownedFake.oscillators.length).toBe(1);
+
+      // Even if getSharedContext later returns a context, player sticks to ownedCtx (no InvalidAccessError)
+      shared = lateSharedFake.ctx;
+      player.playLampClick();
+      expect(ownedFake.oscillators.length).toBe(2);
+      expect(lateSharedFake.oscillators.length).toBe(0);
+
+      // Closed context returns null safely
+      ownedFake.setState("closed");
+      player.playLampClick();
+      expect(ownedFake.oscillators.length).toBe(2);
+
+      player.dispose();
+      expect(ownedFake.closeSpy).toHaveBeenCalledTimes(1);
+      expect(lateSharedFake.closeSpy).not.toHaveBeenCalled();
+
+      // Pending resume promise prevents resume() spam across repeated ticks
+      const deferred: { resolve: (() => void) | null } = { resolve: null };
+      const pendingFake = createFakeAudioContext("suspended");
+      pendingFake.resumeSpy.mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            deferred.resolve = resolve;
+          }),
+      );
+      const pendingPlayer = new DigSoundPlayer(() => pendingFake.ctx);
+      pendingPlayer.playDig(1);
+      pendingPlayer.playDig(2);
+      pendingPlayer.playHardClink();
+      expect(pendingFake.resumeSpy).toHaveBeenCalledTimes(1);
+      deferred.resolve?.();
+      pendingPlayer.dispose();
+    } finally {
+      Object.defineProperty(globalThis, "AudioContext", {
+        configurable: true,
+        value: originalAudioCtx,
+      });
+    }
   });
 
   it("plays soft relaxing gameplay music, adapts low-pass cutoff by depth, and cleans up on pause/dispose", () => {

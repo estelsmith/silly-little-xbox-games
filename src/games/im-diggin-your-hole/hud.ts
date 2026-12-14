@@ -6,7 +6,7 @@ import type {
   ShopItemId,
   VictoryOptionView,
 } from "./menus.ts";
-import type { DigSimulation, GameMode } from "./simulation.ts";
+import type { DigSimulation, GameMode, SimToast } from "./simulation.ts";
 
 const LOGICAL_W = 1280;
 const LOGICAL_H = 720;
@@ -103,10 +103,9 @@ const HUD_STYLES = `
   box-sizing: border-box;
 }
 .dig-panel {
-  background: rgba(12, 16, 24, 0.78);
+  background: rgba(12, 16, 24, 0.88);
   border: 2px solid rgba(72, 92, 122, 0.55);
   border-radius: 14px;
-  backdrop-filter: blur(6px);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
 }
 .dig-top-left {
@@ -663,24 +662,28 @@ export class DigHud {
   private modalButtons: ModalButtonRefs[] = [];
   private victoryStatEls: HTMLElement[] = [];
 
-  // Cached values to guarantee zero per-frame DOM mutations when state is unchanged
-  private lastDepthText = "";
-  private lastStratumText = "";
-  private lastDetectorText = "";
-  private lastCashText = "";
-  private lastPackText = "";
-  private lastToolText = "";
-  private lastBatteryText = "";
-  private lastBatteryPct = -1;
-  private lastBatteryColor = "";
-  private lastLampText = "";
-  private lastDynText = "";
-  private lastCrosshairState = "";
-  private lastPromptText = "";
+  // Cached raw primitive values to guarantee zero per-frame DOM mutations or string churn
+  private lastDepthTenths = -1;
+  private lastStratumKey = "";
+  private lastDetTenths = -2;
+  private lastDetClose = false;
+  private lastCash = -1;
+  private lastPackCount = -1;
+  private lastPackCap = -1;
+  private lastPackVal = -1;
+  private lastShovelTierIdx = -1;
+  private lastBatPct = -1;
+  private lastOnCharger = false;
+  private lastBatTone = -1;
+  private lastLamps = -1;
+  private lastDynamite = -1;
+  private lastCrosshairState = -1;
+  private lastPromptKind = -1;
   private lastWinchVisible = false;
   private lastWinchPct = -1;
-  private lastWinchFeeText = "";
-  private lastToastSig = "";
+  private lastWinchFee = -1;
+  private lastToastRef: SimToast | null = null;
+  private lastToastVisible = false;
   private lastModalSig = "";
   private lastMode: GameMode | null = null;
 
@@ -828,163 +831,13 @@ export class DigHud {
   update(gamepadConnected: boolean): void {
     if (!this.root) return;
 
-    // Depth & Stratum
-    const depth = this.sim.getPlayerDepth();
-    const depthText = `${depth.toFixed(1)}m / ${String(Math.round(VICTORY_VAULT_DEPTH))}m`;
-    if (depthText !== this.lastDepthText && this.depthValEl) {
-      this.depthValEl.textContent = depthText;
-      this.lastDepthText = depthText;
-    }
+    const mode = this.sim.mode;
+    const isSidebar = mode === "menu" || mode === "paused";
 
-    const stratum = this.sim.getCurrentStratum();
-    const stratumText =
-      depth < 0.4 ? "Backyard Surface" : `${stratum.name} (Tier ${String(stratum.hardness)})`;
-    if (stratumText !== this.lastStratumText && this.stratumEl) {
-      this.stratumEl.textContent = stratumText;
-      this.lastStratumText = stratumText;
-    }
-
-    const detDist = this.sim.nearestHiddenLootDist;
-    const detText =
-      detDist !== null && depth > 0.3
-        ? detDist < 2.2
-          ? `SCANNER: TREASURE RIGHT HERE (${detDist.toFixed(1)}m)`
-          : `SCANNER: SIGNAL ${detDist.toFixed(1)}m`
-        : "";
-    if (detText !== this.lastDetectorText && this.detectorEl) {
-      this.detectorEl.textContent = detText;
-      this.detectorEl.style.display = detText ? "block" : "none";
-      this.lastDetectorText = detText;
-    }
-
-    // Cash, Backpack & Tool
-    const cashText = `$${String(this.sim.cash)}`;
-    if (cashText !== this.lastCashText && this.cashEl) {
-      this.cashEl.textContent = cashText;
-      this.lastCashText = cashText;
-    }
-
-    const packCap = this.sim.getBackpackTier().capacity;
-    const packVal = this.sim.getBackpackValue();
-    const packText =
-      packVal > 0
-        ? `PACK ${String(this.sim.backpack.length)} / ${String(packCap)}  (+$${String(packVal)})`
-        : `PACK ${String(this.sim.backpack.length)} / ${String(packCap)}`;
-    if (packText !== this.lastPackText && this.packEl) {
-      this.packEl.textContent = packText;
-      this.lastPackText = packText;
-    }
-
-    const shovel = this.sim.getShovelTier();
-    const toolText = `${shovel.name} · Tier ${String(shovel.tier)}`;
-    if (toolText !== this.lastToolText && this.toolEl) {
-      this.toolEl.textContent = toolText;
-      this.lastToolText = toolText;
-    }
-
-    // Battery bar
-    const batCap = this.sim.getBatteryTier().capacity;
-    const batPct = Math.max(0, Math.min(100, Math.round((this.sim.battery / batCap) * 100)));
-    const batText = this.sim.onChargerPad ? `${String(batPct)}% · CHARGING` : `${String(batPct)}%`;
-    if (batText !== this.lastBatteryText && this.batteryLabelEl) {
-      this.batteryLabelEl.textContent = batText;
-      this.lastBatteryText = batText;
-    }
-    if (batPct !== this.lastBatteryPct && this.batteryFillEl) {
-      this.batteryFillEl.style.width = `${String(batPct)}%`;
-      this.lastBatteryPct = batPct;
-    }
-    const batColor =
-      batPct <= 18
-        ? "linear-gradient(90deg, #dc2626, #f87171)"
-        : batPct <= 45
-          ? "linear-gradient(90deg, #d97706, #fbbf24)"
-          : "linear-gradient(90deg, #16a34a, #4ade80)";
-    if (batColor !== this.lastBatteryColor && this.batteryFillEl) {
-      this.batteryFillEl.style.background = batColor;
-      this.lastBatteryColor = batColor;
-    }
-
-    // Consumables (counts only — no keybind clutter)
-    const lampText = `Lamp ${String(this.sim.lamps)}/${String(LAMP_MAX)}`;
-    if (lampText !== this.lastLampText && this.lampCountEl) {
-      this.lampCountEl.textContent = lampText;
-      this.lastLampText = lampText;
-    }
-    const dynText = `TNT ${String(this.sim.dynamite)}/${String(DYNAMITE_MAX)}`;
-    if (dynText !== this.lastDynText && this.dynCountEl) {
-      this.dynCountEl.textContent = dynText;
-      this.lastDynText = dynText;
-    }
-
-    // Crosshair state
-    const target = this.sim.currentTarget;
-    let crossState = "hidden";
-    if (this.sim.mode === "playing") {
-      if (!target) {
-        crossState = "neutral";
-      } else if (
-        target.insideDigZone &&
-        !target.isBedrock &&
-        target.stratum.hardness <= shovel.maxHardness &&
-        this.sim.battery > 0.01
-      ) {
-        crossState = "dig";
-      } else {
-        crossState = "blocked";
-      }
-    }
-    if (crossState !== this.lastCrosshairState && this.crosshairEl) {
-      this.crosshairEl.style.display = crossState === "hidden" ? "none" : "block";
-      this.crosshairEl.style.borderColor =
-        crossState === "dig"
-          ? "#4ade80"
-          : crossState === "blocked"
-            ? "#f87171"
-            : "rgba(255,255,255,0.8)";
-      this.lastCrosshairState = crossState;
-    }
-
-    // Contextual center prompt
-    let promptText = "";
-    if (this.sim.mode === "playing") {
-      if (this.sim.nearShop) {
-        promptText = "Press X — Open Backyard Shed Shop";
-      } else if (this.sim.onChargerPad && batPct < 100) {
-        promptText = "Solar Charger Pad Active — Recharging Battery...";
-      }
-    }
-    if (promptText !== this.lastPromptText && this.promptEl) {
-      this.promptEl.textContent = promptText;
-      this.promptEl.style.display = promptText ? "block" : "none";
-      this.lastPromptText = promptText;
-    }
-
-    // Center-screen hold-B Surface Winch Rescue progress bar
-    const winchProgress = this.sim.mode === "playing" ? this.sim.getWinchHoldProgress() : 0;
-    const winchVisible = winchProgress > 0;
-    if (winchVisible !== this.lastWinchVisible && this.winchOverlayEl) {
-      this.winchOverlayEl.style.display = winchVisible ? "block" : "none";
-      this.lastWinchVisible = winchVisible;
-    }
-    if (winchVisible) {
-      const pct = Math.round(winchProgress * 100);
-      if (pct !== this.lastWinchPct && this.winchFillEl) {
-        this.winchFillEl.style.width = `${String(pct)}%`;
-        this.lastWinchPct = pct;
-      }
-      const fee = this.sim.getWinchFee();
-      const feeText = fee > 0 ? `-$${String(fee)}` : "FREE";
-      if (feeText !== this.lastWinchFeeText && this.winchFeeEl) {
-        this.winchFeeEl.textContent = feeText;
-        this.lastWinchFeeText = feeText;
-      }
-    }
-
-    // Toast notification
+    // Toast notification (shown across gameplay and menu/pause modals, e.g. Save feedback)
     const toast = this.sim.toast;
-    const toastSig = toast ? `${toast.tone}:${toast.text}` : "";
-    if (toastSig !== this.lastToastSig && this.toastEl) {
+    const toastVisible = toast !== null;
+    if ((toast !== this.lastToastRef || toastVisible !== this.lastToastVisible) && this.toastEl) {
       if (toast) {
         this.toastEl.textContent = toast.text;
         this.toastEl.style.display = "block";
@@ -999,11 +852,192 @@ export class DigHud {
       } else {
         this.toastEl.style.display = "none";
       }
-      this.lastToastSig = toastSig;
+      this.lastToastRef = toast;
+      this.lastToastVisible = toastVisible;
+    }
+
+    // Skip gameplay HUD reconciliation while hidden behind full-screen Menu / Pause sidebars
+    if (!isSidebar) {
+      this.updateGameplayHud(mode);
     }
 
     // Modals (Main Menu / Shop / Pause / Victory)
     this.syncModal(gamepadConnected);
+  }
+
+  private updateGameplayHud(mode: GameMode): void {
+    // Depth & Stratum
+    const depth = this.sim.getPlayerDepth();
+    const depthTenths = Math.round(depth * 10);
+    if (depthTenths !== this.lastDepthTenths && this.depthValEl) {
+      this.depthValEl.textContent = `${(depthTenths / 10).toFixed(1)}m / ${String(Math.round(VICTORY_VAULT_DEPTH))}m`;
+      this.lastDepthTenths = depthTenths;
+    }
+
+    const isSurface = depth < 0.4;
+    const stratum = isSurface ? null : this.sim.getCurrentStratum();
+    const stratumKey = stratum ? stratum.id : "surface";
+    if (stratumKey !== this.lastStratumKey && this.stratumEl) {
+      this.stratumEl.textContent = stratum
+        ? `${stratum.name} (Tier ${String(stratum.hardness)})`
+        : "Backyard Surface";
+      this.lastStratumKey = stratumKey;
+    }
+
+    const detDist = this.sim.nearestHiddenLootDist;
+    const detActive = detDist !== null && depth > 0.3;
+    const detTenths = detActive ? Math.round(detDist * 10) : -1;
+    const detClose = detActive && detDist < 2.2;
+    if ((detTenths !== this.lastDetTenths || detClose !== this.lastDetClose) && this.detectorEl) {
+      if (detTenths >= 0) {
+        const distStr = (detTenths / 10).toFixed(1);
+        this.detectorEl.textContent = detClose
+          ? `SCANNER: TREASURE RIGHT HERE (${distStr}m)`
+          : `SCANNER: SIGNAL ${distStr}m`;
+        this.detectorEl.style.display = "block";
+      } else {
+        this.detectorEl.textContent = "";
+        this.detectorEl.style.display = "none";
+      }
+      this.lastDetTenths = detTenths;
+      this.lastDetClose = detClose;
+    }
+
+    // Cash, Backpack & Tool
+    const cash = this.sim.cash;
+    if (cash !== this.lastCash && this.cashEl) {
+      this.cashEl.textContent = `$${String(cash)}`;
+      this.lastCash = cash;
+    }
+
+    const packCount = this.sim.backpack.length;
+    const packCap = this.sim.getBackpackTier().capacity;
+    const packVal = this.sim.getBackpackValue();
+    if (
+      (packCount !== this.lastPackCount ||
+        packCap !== this.lastPackCap ||
+        packVal !== this.lastPackVal) &&
+      this.packEl
+    ) {
+      this.packEl.textContent =
+        packVal > 0
+          ? `PACK ${String(packCount)} / ${String(packCap)}  (+$${String(packVal)})`
+          : `PACK ${String(packCount)} / ${String(packCap)}`;
+      this.lastPackCount = packCount;
+      this.lastPackCap = packCap;
+      this.lastPackVal = packVal;
+    }
+
+    const shovel = this.sim.getShovelTier();
+    const shovelTierIdx = this.sim.shovelTierIdx;
+    if (shovelTierIdx !== this.lastShovelTierIdx && this.toolEl) {
+      this.toolEl.textContent = `${shovel.name} · Tier ${String(shovel.tier)}`;
+      this.lastShovelTierIdx = shovelTierIdx;
+    }
+
+    // Battery bar
+    const batCap = this.sim.getBatteryTier().capacity;
+    const batPct = Math.max(0, Math.min(100, Math.round((this.sim.battery / batCap) * 100)));
+    const onCharger = this.sim.onChargerPad;
+    if ((batPct !== this.lastBatPct || onCharger !== this.lastOnCharger) && this.batteryLabelEl) {
+      this.batteryLabelEl.textContent = onCharger
+        ? `${String(batPct)}% · CHARGING`
+        : `${String(batPct)}%`;
+      this.lastOnCharger = onCharger;
+    }
+    if (batPct !== this.lastBatPct && this.batteryFillEl) {
+      this.batteryFillEl.style.width = `${String(batPct)}%`;
+      this.lastBatPct = batPct;
+    }
+    const batTone = batPct <= 18 ? 0 : batPct <= 45 ? 1 : 2;
+    if (batTone !== this.lastBatTone && this.batteryFillEl) {
+      this.batteryFillEl.style.background =
+        batTone === 0
+          ? "linear-gradient(90deg, #dc2626, #f87171)"
+          : batTone === 1
+            ? "linear-gradient(90deg, #d97706, #fbbf24)"
+            : "linear-gradient(90deg, #16a34a, #4ade80)";
+      this.lastBatTone = batTone;
+    }
+
+    // Consumables (counts only — no keybind clutter)
+    const lamps = this.sim.lamps;
+    if (lamps !== this.lastLamps && this.lampCountEl) {
+      this.lampCountEl.textContent = `Lamp ${String(lamps)}/${String(LAMP_MAX)}`;
+      this.lastLamps = lamps;
+    }
+    const dynamite = this.sim.dynamite;
+    if (dynamite !== this.lastDynamite && this.dynCountEl) {
+      this.dynCountEl.textContent = `TNT ${String(dynamite)}/${String(DYNAMITE_MAX)}`;
+      this.lastDynamite = dynamite;
+    }
+
+    // Crosshair state (0 = hidden, 1 = neutral, 2 = dig, 3 = blocked)
+    const target = this.sim.currentTarget;
+    let crossState = 0;
+    if (mode === "playing") {
+      if (!target) {
+        crossState = 1;
+      } else if (
+        target.insideDigZone &&
+        !target.isBedrock &&
+        target.stratum.hardness <= shovel.maxHardness &&
+        this.sim.battery > 0.01
+      ) {
+        crossState = 2;
+      } else {
+        crossState = 3;
+      }
+    }
+    if (crossState !== this.lastCrosshairState && this.crosshairEl) {
+      this.crosshairEl.style.display = crossState === 0 ? "none" : "block";
+      this.crosshairEl.style.borderColor =
+        crossState === 2 ? "#4ade80" : crossState === 3 ? "#f87171" : "rgba(255,255,255,0.8)";
+      this.lastCrosshairState = crossState;
+    }
+
+    // Contextual center prompt (0 = none, 1 = shop, 2 = charger)
+    let promptKind = 0;
+    if (mode === "playing") {
+      if (this.sim.nearShop) {
+        promptKind = 1;
+      } else if (onCharger && batPct < 100) {
+        promptKind = 2;
+      }
+    }
+    if (promptKind !== this.lastPromptKind && this.promptEl) {
+      if (promptKind === 1) {
+        this.promptEl.textContent = "Press X — Open Backyard Shed Shop";
+        this.promptEl.style.display = "block";
+      } else if (promptKind === 2) {
+        this.promptEl.textContent = "Solar Charger Pad Active — Recharging Battery...";
+        this.promptEl.style.display = "block";
+      } else {
+        this.promptEl.textContent = "";
+        this.promptEl.style.display = "none";
+      }
+      this.lastPromptKind = promptKind;
+    }
+
+    // Center-screen hold-B Surface Winch Rescue progress bar
+    const winchProgress = mode === "playing" ? this.sim.getWinchHoldProgress() : 0;
+    const winchVisible = winchProgress > 0;
+    if (winchVisible !== this.lastWinchVisible && this.winchOverlayEl) {
+      this.winchOverlayEl.style.display = winchVisible ? "block" : "none";
+      this.lastWinchVisible = winchVisible;
+    }
+    if (winchVisible) {
+      const pct = Math.round(winchProgress * 100);
+      if (pct !== this.lastWinchPct && this.winchFillEl) {
+        this.winchFillEl.style.width = `${String(pct)}%`;
+        this.lastWinchPct = pct;
+      }
+      const fee = this.sim.getWinchFee();
+      if (fee !== this.lastWinchFee && this.winchFeeEl) {
+        this.winchFeeEl.textContent = fee > 0 ? `-$${String(fee)}` : "FREE";
+        this.lastWinchFee = fee;
+      }
+    }
   }
 
   private syncModal(gamepadConnected: boolean): void {

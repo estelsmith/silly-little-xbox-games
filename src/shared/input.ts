@@ -1,8 +1,10 @@
 import {
+  createMutableGamepadPool,
   getWebView2Host,
   normalizeRumbleOptions,
-  parseNativeGamepadMessage,
+  parseNativeGamepadMessageInto,
   postHostRumble,
+  type MutableGamepadSlot,
   type WebView2Host,
   type WebView2MessageEvent,
 } from "./hostBridge.ts";
@@ -495,12 +497,14 @@ export class SharedInput implements InputController {
   private mouseRightQueued = false;
   private mouseRightAsTriggerLeft = true;
   private hostBridge: WebView2Host | null = null;
-  private nativeGamepads: readonly GamepadLike[] = [];
+  private readonly nativeGamepadPool: readonly MutableGamepadSlot[] =
+    createMutableGamepadPool(MAX_GAMEPAD_SLOTS);
+  private nativeGamepadCount = 0;
 
   private readonly handleHostMessage = (event: WebView2MessageEvent): void => {
-    const parsed = parseNativeGamepadMessage(event.data);
-    if (parsed !== null) {
-      this.nativeGamepads = parsed;
+    const count = parseNativeGamepadMessageInto(event.data, this.nativeGamepadPool);
+    if (count >= 0) {
+      this.nativeGamepadCount = count;
     }
   };
 
@@ -600,7 +604,10 @@ export class SharedInput implements InputController {
     }
     this.hostBridge?.removeEventListener("message", this.handleHostMessage);
     this.hostBridge = null;
-    this.nativeGamepads = [];
+    this.nativeGamepadCount = 0;
+    for (const slot of this.nativeGamepadPool) {
+      slot.connected = false;
+    }
     this.lastActiveGamepadIndex = null;
     this.lastActiveBinding = KEYBOARD_BINDING;
     this.mouseRightAsTriggerLeft = true;
@@ -758,9 +765,9 @@ export class SharedInput implements InputController {
     // is the sole authoritative controller source. Skipping `navigator.getGamepads()` prevents
     // Chromium's XInput ordering from merging/cross-wiring with WinRT's Gamepad.Gamepads order.
     if (this.hostBridge) {
-      const nativeCount = Math.min(this.nativeGamepads.length, MAX_GAMEPAD_SLOTS);
+      const nativeCount = Math.min(this.nativeGamepadCount, MAX_GAMEPAD_SLOTS);
       for (let i = 0; i < nativeCount; i += 1) {
-        const nativePad = this.nativeGamepads[i];
+        const nativePad = this.nativeGamepadPool[i];
         if (!nativePad?.connected) {
           continue;
         }

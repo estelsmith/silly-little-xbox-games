@@ -211,6 +211,7 @@ export class ParticleBatch {
     }
 
     if (this.activeParticles > 0) {
+      const particleDamping = Math.exp(-7.5 * dtSec);
       for (const slot of this.particles) {
         if (!slot.active) continue;
         slot.remainingSec -= dtSec;
@@ -221,13 +222,13 @@ export class ParticleBatch {
         }
         slot.x += slot.vx * dtSec;
         slot.y += slot.vy * dtSec;
-        const damping = Math.exp(-slot.drag * dtSec);
-        slot.vx *= damping;
-        slot.vy *= damping;
+        slot.vx *= particleDamping;
+        slot.vy *= particleDamping;
       }
     }
 
     if (this.activeCasings > 0) {
+      const casingDamping = Math.exp(-5.2 * dtSec);
       for (const slot of this.casings) {
         if (!slot.active) continue;
         slot.remainingSec -= dtSec;
@@ -239,10 +240,9 @@ export class ParticleBatch {
         slot.x += slot.vx * dtSec;
         slot.y += slot.vy * dtSec;
         slot.angle += slot.angVel * dtSec;
-        const damping = Math.exp(-slot.drag * dtSec);
-        slot.vx *= damping;
-        slot.vy *= damping;
-        slot.angVel *= damping;
+        slot.vx *= casingDamping;
+        slot.vy *= casingDamping;
+        slot.angVel *= casingDamping;
       }
     }
   }
@@ -264,20 +264,21 @@ export class ParticleBatch {
     if (this.activeParticles === 0) {
       return;
     }
+    ctx.save();
     for (const slot of this.particles) {
       if (!slot.active) continue;
       slot.pos.setTo(slot.x, slot.y);
-      ctx.save();
       ctx.opacity = Math.max(0, slot.remainingSec / slot.totalSec);
       ctx.drawCircle(slot.pos, slot.radius, slot.color);
-      ctx.restore();
     }
+    ctx.restore();
   }
 
   private drawCasings(ctx: ExcaliburGraphicsContext): void {
     if (this.activeCasings === 0) {
       return;
     }
+    ctx.save();
     for (const slot of this.casings) {
       if (!slot.active) continue;
       const dx = Math.cos(slot.angle) * 3;
@@ -285,11 +286,10 @@ export class ParticleBatch {
       slot.p0.setTo(slot.x - dx, slot.y - dy);
       slot.p1.setTo(slot.x + dx, slot.y + dy);
       const opacity = slot.remainingSec < 1.5 ? Math.max(0, slot.remainingSec / 1.5) : 1;
-      ctx.save();
       ctx.opacity = opacity;
       ctx.drawLine(slot.p0, slot.p1, COLOR_CASING_STROKE, 4.5);
       ctx.drawLine(slot.p0, slot.p1, COLOR_CASING_FILL, 2.5);
-      ctx.restore();
     }
+    ctx.restore();
   }
 }

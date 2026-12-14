@@ -151,7 +151,7 @@ export function mountImDigginYourHole(
           document.pointerLockElement !== canvas &&
           typeof canvas.requestPointerLock === "function"
         ) {
-          sim.suppressDigFrames = Math.max(sim.suppressDigFrames, 2);
+          sim.digLockUntilRelease = true;
         }
       };
 
@@ -164,7 +164,7 @@ export function mountImDigginYourHole(
           document.pointerLockElement !== canvas &&
           typeof canvas.requestPointerLock === "function"
         ) {
-          sim.suppressDigFrames = Math.max(sim.suppressDigFrames, 2);
+          sim.digLockUntilRelease = true;
           try {
             const result: unknown = canvas.requestPointerLock();
             if (result && typeof (result as Promise<void>).catch === "function") {

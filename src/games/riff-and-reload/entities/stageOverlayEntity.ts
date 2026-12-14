@@ -60,6 +60,10 @@ const VIGNETTE_INNER_RIGHT = vec(ARENA_WIDTH - 44, 44);
 
 let cachedStageFloorGraphic: Canvas | null = null;
 
+export function clearStageFloorGraphicCache(): void {
+  cachedStageFloorGraphic = null;
+}
+
 function drawSpeakerStack(ctx: CanvasRenderingContext2D, x: number, y: number): void {
   ctx.fillStyle = "#181422";
   ctx.strokeStyle = "#3f3254";

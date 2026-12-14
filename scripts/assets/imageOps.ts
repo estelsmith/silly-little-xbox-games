@@ -51,7 +51,11 @@ function median(values: number[]): number {
   return sorted[Math.floor(sorted.length / 2)] ?? 0;
 }
 
-export function detectCornerChromaKey(rgba: Uint8Array, width: number, height: number): RgbColor {
+export function detectCornerChromaKey(
+  rgba: Uint8Array,
+  width: number,
+  height: number,
+): RgbColor | null {
   const patch = Math.max(1, Math.min(4, Math.floor(Math.min(width, height) / 8)));
   const rs: number[] = [];
   const gs: number[] = [];
@@ -70,11 +74,18 @@ export function detectCornerChromaKey(rgba: Uint8Array, width: number, height: n
       for (let dx = 0; dx < patch; dx += 1) {
         const x = Math.min(width - 1, startX + dx);
         const offset = (y * width + x) * 4;
+        if ((rgba[offset + 3] ?? 0) < 16) {
+          continue;
+        }
         rs.push(rgba[offset] ?? 0);
         gs.push(rgba[offset + 1] ?? 0);
         bs.push(rgba[offset + 2] ?? 0);
       }
     }
+  }
+
+  if (rs.length === 0) {
+    return null;
   }
 
   return {
@@ -89,13 +100,14 @@ function clearSmallOpaqueIslands(
   width: number,
   height: number,
   minIslandPixels: number,
+  visited: Uint8Array,
+  queue: Int32Array,
 ): void {
   if (minIslandPixels <= 1) {
     return;
   }
   const pixelCount = width * height;
-  const visited = new Uint8Array(pixelCount);
-  const queue = new Int32Array(pixelCount);
+  visited.fill(0);
   const component = new Int32Array(pixelCount);
 
   for (let start = 0; start < pixelCount; start += 1) {
@@ -118,18 +130,37 @@ function clearSmallOpaqueIslands(
       const x = idx % width;
       const y = Math.floor(idx / width);
 
-      const neighbors: readonly number[] = [
-        x > 0 ? idx - 1 : -1,
-        x + 1 < width ? idx + 1 : -1,
-        y > 0 ? idx - width : -1,
-        y + 1 < height ? idx + width : -1,
-      ];
-      for (const next of neighbors) {
-        if (next < 0 || visited[next] === 1) continue;
-        if ((rgba[next * 4 + 3] ?? 0) < 16) continue;
-        visited[next] = 1;
-        queue[tail] = next;
-        tail += 1;
+      if (x > 0) {
+        const next = idx - 1;
+        if (visited[next] !== 1 && (rgba[next * 4 + 3] ?? 0) >= 16) {
+          visited[next] = 1;
+          queue[tail] = next;
+          tail += 1;
+        }
+      }
+      if (x + 1 < width) {
+        const next = idx + 1;
+        if (visited[next] !== 1 && (rgba[next * 4 + 3] ?? 0) >= 16) {
+          visited[next] = 1;
+          queue[tail] = next;
+          tail += 1;
+        }
+      }
+      if (y > 0) {
+        const next = idx - width;
+        if (visited[next] !== 1 && (rgba[next * 4 + 3] ?? 0) >= 16) {
+          visited[next] = 1;
+          queue[tail] = next;
+          tail += 1;
+        }
+      }
+      if (y + 1 < height) {
+        const next = idx + width;
+        if (visited[next] !== 1 && (rgba[next * 4 + 3] ?? 0) >= 16) {
+          visited[next] = 1;
+          queue[tail] = next;
+          tail += 1;
+        }
       }
     }
 
@@ -182,6 +213,9 @@ export function removeChromaKey(
     config.color === "auto-corner"
       ? detectCornerChromaKey(out, width, height)
       : parseHexRgb(config.color);
+  if (keyRgb === null) {
+    return out;
+  }
 
   const pixelCount = width * height;
   const maxDist = config.tolerance + config.feather;
@@ -345,7 +379,7 @@ export function removeChromaKey(
     }
   }
 
-  clearSmallOpaqueIslands(out, width, height, config.minIslandPixels);
+  clearSmallOpaqueIslands(out, width, height, config.minIslandPixels, visited, queue);
   return out;
 }
 

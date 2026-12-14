@@ -14,6 +14,10 @@ import type { RiffEntityPools } from "../scene/entityPools.ts";
 import type { MatchState } from "../state/matchState.ts";
 import { isPlayerAlive, resolveActorAgainstPillars } from "./arenaCollision.ts";
 
+const SPREADER_VOLLEY_OFFSETS: readonly number[] = [-0.26, 0, 0.26];
+const BOSS_FAN_OFFSETS: readonly number[] = [-0.42, -0.21, 0, 0.21, 0.42];
+const PYRO_RIG_ENRAGED_OFFSETS: readonly number[] = [-0.54, -0.36, -0.18, 0, 0.18, 0.36, 0.54];
+
 function clampHazardX(x: number): number {
   return Math.max(ARENA_MARGIN + 52, Math.min(ARENA_WIDTH - ARENA_MARGIN - 52, x));
 }
@@ -40,6 +44,11 @@ export class EnemyAiSystem extends System {
     this.enemyQuery = world.query([EnemyComponent, HealthComponent]);
     this.playerQuery = world.query([WeaponComponent, HealthComponent]);
     this.propQuery = world.query([ArenaPropComponent]);
+  }
+
+  clearScratch(): void {
+    this.propsScratch.length = 0;
+    this.alivePlayersScratch.length = 0;
   }
 
   override onUpdate(elapsedMs: number): void {
@@ -107,17 +116,20 @@ export class EnemyAiSystem extends System {
       const dist = Math.hypot(dx, dy) || 1;
       const angle = Math.atan2(dy, dx);
 
-      // Update enemy visual state (zero per-frame allocations)
-      if (health.hitFlashTimerSec > 0) {
-        enemy.graphics.use("flash");
-      } else if (ai.shieldFlashTimerSec > 0 && ai.archetype === "shielded") {
-        enemy.graphics.use("shield_flash");
-      } else if (ai.chargeState === "windup") {
-        enemy.graphics.use("windup");
-      } else if (ai.bossEnraged && isBossArchetype(ai.archetype)) {
-        enemy.graphics.use("enraged");
-      } else {
-        enemy.graphics.use("default");
+      // Update enemy visual state (guarded so graphics.use() only runs on state transitions)
+      const nextGraphic =
+        health.hitFlashTimerSec > 0
+          ? "flash"
+          : ai.shieldFlashTimerSec > 0 && ai.archetype === "shielded"
+            ? "shield_flash"
+            : ai.chargeState === "windup"
+              ? "windup"
+              : ai.bossEnraged && isBossArchetype(ai.archetype)
+                ? "enraged"
+                : "default";
+      if (ai.currentGraphicName !== nextGraphic) {
+        ai.currentGraphicName = nextGraphic;
+        enemy.graphics.use(nextGraphic);
       }
 
       // Boss Phase 2 Enrage transition at <= 50% HP
@@ -255,8 +267,7 @@ export class EnemyAiSystem extends System {
             });
             this.state.addIntensity(0.06);
           } else if (ai.archetype === "spreader") {
-            const offsets = [-0.26, 0, 0.26];
-            for (const offset of offsets) {
+            for (const offset of SPREADER_VOLLEY_OFFSETS) {
               this.spawnEnemyBullet({
                 x: enemy.pos.x,
                 y: enemy.pos.y,
@@ -286,8 +297,7 @@ export class EnemyAiSystem extends System {
               }
             } else if (ai.bossPatternIndex === 1) {
               // Heavy 5-shot aimed fan
-              const offsets = [-0.42, -0.21, 0, 0.21, 0.42];
-              for (const offset of offsets) {
+              for (const offset of BOSS_FAN_OFFSETS) {
                 this.spawnEnemyBullet({
                   x: enemy.pos.x,
                   y: enemy.pos.y,
@@ -322,9 +332,7 @@ export class EnemyAiSystem extends System {
             this.state.addIntensity(0.16);
           } else if (ai.archetype === "pyro_rig") {
             // Pyro Stage Rig ember fan
-            const offsets = ai.bossEnraged
-              ? [-0.54, -0.36, -0.18, 0, 0.18, 0.36, 0.54]
-              : [-0.42, -0.21, 0, 0.21, 0.42];
+            const offsets = ai.bossEnraged ? PYRO_RIG_ENRAGED_OFFSETS : BOSS_FAN_OFFSETS;
             for (const offset of offsets) {
               this.spawnEnemyBullet({
                 x: enemy.pos.x,

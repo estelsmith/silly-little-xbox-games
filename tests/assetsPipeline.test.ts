@@ -199,6 +199,29 @@ describe("2D asset pipeline manifest validation", () => {
       expect(parsed.assets[0]?.frames[0]?.source).toBe(goodSource);
     }
   });
+
+  it("rejects trailing or consecutive hyphens in asset ids", () => {
+    const buildWithId = (id: string) =>
+      validateGameAssetManifest(
+        {
+          version: 1,
+          gameId: "g",
+          assets: [
+            {
+              id,
+              kind: "sprite",
+              cellSize: [64, 64],
+              frames: [{ source: "a.png" }],
+            },
+          ],
+        },
+        "g",
+      );
+
+    expect(() => buildWithId("hero-")).toThrow(/\.id must match/);
+    expect(() => buildWithId("hero--walk")).toThrow(/\.id must match/);
+    expect(buildWithId("hero-walk-2").assets[0]?.id).toBe("hero-walk-2");
+  });
 });
 
 describe("2D asset pipeline imageOps", () => {
@@ -302,6 +325,27 @@ describe("2D asset pipeline imageOps", () => {
     const contact = renderContactSheetOverlay(cleanCell, 32, 32, 32, 32, 1, 1, 4, "center");
     // Top-left pixel is the cyan border
     expect([contact[0], contact[1], contact[2], contact[3]]).toEqual([14, 165, 233, 255]);
+  });
+
+  it("skips transparent corners in detectCornerChromaKey and leaves pre-transparent sprites intact", () => {
+    const w = 16;
+    const h = 16;
+    const rgba = makeSolidRgba(w, h, 0, 0, 0, 0);
+    // Opaque black sprite in the center on an already-transparent background
+    fillRect(rgba, w, 4, 4, 8, 8, 0, 0, 0, 255);
+
+    expect(detectCornerChromaKey(rgba, w, h)).toBeNull();
+
+    const cleaned = removeChromaKey(rgba, w, h, {
+      color: "auto-corner",
+      tolerance: 52,
+      feather: 28,
+      despill: 0.85,
+      removeInteriorKey: true,
+      minIslandPixels: 6,
+    });
+    // Center opaque black pixel must remain opaque (not mistakenly keyed out against transparent #000000 corners)
+    expect(cleaned[(8 * w + 8) * 4 + 3]).toBe(255);
   });
 });
 
@@ -527,5 +571,49 @@ describe("2D asset pipeline compiler & check mode", () => {
 
     const checkAfterPrune = await runAssetPipeline({ rootDir: tmpRoot, mode: "check" });
     expect(checkAfterPrune.ok).toBe(true);
+  });
+
+  it("records corrupt source decode errors cleanly without cascading into untracked raster errors", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "slxg-assets-corrupt-"));
+    tempDirs.push(tmpRoot);
+
+    fs.mkdirSync(path.join(tmpRoot, "src", "games", "test-game", "assets"), { recursive: true });
+    fs.mkdirSync(path.join(tmpRoot, "assets-src", "test-game"), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpRoot, ".prettierrc.json"),
+      JSON.stringify({ semi: true, singleQuote: false, trailingComma: "all", printWidth: 100 }),
+    );
+    fs.writeFileSync(
+      path.join(tmpRoot, "assets-src", "test-game", "bad.raw.png"),
+      "not-a-valid-png",
+    );
+    // Existing compiled file should NOT produce a bogus "Untracked raster asset" error when compilation fails
+    await writeTestRawPng(
+      path.join(tmpRoot, "src", "games", "test-game", "assets", "frog.png"),
+      32,
+      32,
+      { x: 8, y: 8, w: 16, h: 16 },
+    );
+    fs.writeFileSync(
+      path.join(tmpRoot, "assets-src", "test-game", "manifest.json"),
+      JSON.stringify({
+        version: 1,
+        gameId: "test-game",
+        assets: [
+          {
+            id: "frog",
+            kind: "sprite",
+            cellSize: [64, 64],
+            chromaKey: { color: "#ff00ff" },
+            frames: [{ name: "idle", source: "bad.raw.png" }],
+          },
+        ],
+      }),
+    );
+
+    const res = await runAssetPipeline({ rootDir: tmpRoot, mode: "check" });
+    expect(res.ok).toBe(false);
+    expect(res.errors.some((e) => e.includes("failed to decode raw source"))).toBe(true);
+    expect(res.errors.some((e) => e.includes("Untracked raster asset"))).toBe(false);
   });
 });

@@ -185,6 +185,7 @@ const VAULT_LOOT_DEF: LootDef = {
 export class DigSimulation {
   readonly world = new VoxelWorld();
 
+  worldRevision = 0;
   mode: GameMode = "playing";
   frozen = false;
 
@@ -205,7 +206,7 @@ export class DigSimulation {
   // Tool & headlamp animation state
   digCooldown = 0;
   swingAnim = 0;
-  suppressDigFrames = 0;
+  digLockUntilRelease = false;
   headlampOwned = false;
   headlampEnabled = false;
   winchHoldSec = 0;
@@ -293,6 +294,7 @@ export class DigSimulation {
   }
 
   reset(seed = this.seed, targetMode: GameMode = "playing"): void {
+    this.worldRevision += 1;
     this.seed = seed;
     this.world.reset();
     this.mode = targetMode;
@@ -313,7 +315,7 @@ export class DigSimulation {
 
     this.digCooldown = 0;
     this.swingAnim = 0;
-    this.suppressDigFrames = 0;
+    this.digLockUntilRelease = false;
     this.headlampOwned = false;
     this.headlampEnabled = false;
     this.winchHoldSec = 0;
@@ -627,7 +629,11 @@ export class DigSimulation {
       this.saveSummary = null;
       return false;
     }
-    return this.applySaveData(data);
+    const ok = this.applySaveData(data);
+    if (!ok) {
+      this.saveSummary = null;
+    }
+    return ok;
   }
 
   applySaveData(data: DigSaveData): boolean {
@@ -731,8 +737,9 @@ export class DigSimulation {
     this.stats.totalDirtDug = Math.max(0, data.stats.totalDirtDug);
     this.stats.treasuresCollected = Math.max(0, Math.floor(data.stats.treasuresCollected));
     this.stats.pipesNicked = Math.max(0, Math.floor(data.stats.pipesNicked));
-    this.stats.elapsedSec = Math.max(0.01, data.stats.elapsedSec);
+    this.stats.elapsedSec = Math.max(0, data.stats.elapsedSec);
 
+    this.worldRevision += 1;
     this.saveSummary = summarizeSaveData(data);
     this.mode = "playing";
     this.actionGuardFrames = 2;
@@ -1069,10 +1076,6 @@ export class DigSimulation {
     if (this.actionGuardFrames > 0) {
       this.actionGuardFrames -= 1;
     }
-    const digSuppressed = this.suppressDigFrames > 0;
-    if (this.suppressDigFrames > 0) {
-      this.suppressDigFrames -= 1;
-    }
 
     // 1. Gamepad Right-Stick Camera Look
     if (Math.abs(input.aimX) > 0 || Math.abs(input.aimY) > 0) {
@@ -1147,7 +1150,9 @@ export class DigSimulation {
     }
 
     // 9. Digging (RT / Left Click)
-    if (!guarded && !digSuppressed && input.held.triggerRight && this.digCooldown <= 0) {
+    if (!input.held.triggerRight) {
+      this.digLockUntilRelease = false;
+    } else if (!guarded && !this.digLockUntilRelease && this.digCooldown <= 0) {
       this.tryDig();
     }
 
@@ -1222,6 +1227,10 @@ export class DigSimulation {
   }
 
   private updateVictoryInput(input: InputSnapshot): void {
+    if (this.actionGuardFrames > 0) {
+      this.actionGuardFrames -= 1;
+      return;
+    }
     const options = this.getVictoryOptions();
     if (input.justPressed.cancel) {
       this.activateVictoryOption("continue");
@@ -1413,15 +1422,20 @@ export class DigSimulation {
       const stick = this.activeDynamite[i];
       if (!stick) continue;
       stick.vy -= PLAYER_GRAVITY * 0.8 * dt;
-      const nextX = stick.x + stick.vx * dt;
-      const nextY = stick.y + stick.vy * dt;
-      const nextZ = stick.z + stick.vz * dt;
+      const travel = Math.hypot(stick.vx, stick.vy, stick.vz) * dt;
+      const substeps = travel > 0.35 ? Math.min(8, Math.ceil(travel / 0.35)) : 1;
+      const subDt = dt / substeps;
+      for (let s = 0; s < substeps; s += 1) {
+        const nextX = stick.x + stick.vx * subDt;
+        const nextY = stick.y + stick.vy * subDt;
+        const nextZ = stick.z + stick.vz * subDt;
 
-      if (this.world.sampleDensity(nextX, nextY, nextZ) > 0) {
-        stick.vx *= 0.25;
-        stick.vy = -stick.vy * 0.2;
-        stick.vz *= 0.25;
-      } else {
+        if (this.world.sampleDensity(nextX, nextY, nextZ) > 0) {
+          stick.vx *= 0.25;
+          stick.vy = -stick.vy * 0.2;
+          stick.vz *= 0.25;
+          break;
+        }
         stick.x = nextX;
         stick.y = nextY;
         stick.z = nextZ;
@@ -1483,20 +1497,25 @@ export class DigSimulation {
     const px = this.playerX;
     const py = this.playerY + 0.8;
     const pz = this.playerZ;
+    const revealDistSq = 3.8 * 3.8;
+    const collectDistSq = 1.85 * 1.85;
 
     for (const item of this.lootItems) {
       if (item.collected) continue;
-      const dist = Math.hypot(item.pos.x - px, item.pos.y - py, item.pos.z - pz);
+      const dx = item.pos.x - px;
+      const dy = item.pos.y - py;
+      const dz = item.pos.z - pz;
+      const distSq = dx * dx + dy * dy + dz * dz;
 
       // Reveal if carved open even outside immediate carve call
-      if (!item.revealed && dist <= 3.8) {
+      if (!item.revealed && distSq <= revealDistSq) {
         const d = this.world.sampleDensity(item.pos.x, item.pos.y, item.pos.z);
         if (d <= 0.22) {
           item.revealed = true;
         }
       }
 
-      if (!item.revealed || dist > 1.85) {
+      if (!item.revealed || distSq > collectDistSq) {
         continue;
       }
 
@@ -1510,6 +1529,8 @@ export class DigSimulation {
         this.mode = "victory";
         this.victorySelectedIndex = 0;
         this.jetpackActive = false;
+        this.winchHoldSec = 0;
+        this.actionGuardFrames = 2;
         this.events.push({ type: "victory" });
         this.pushToast("YOU HIT ROCK BOTTOM! Ancient 811 Vault unlocked (+$1000)!", "success", 5.5);
         return;
@@ -1537,17 +1558,17 @@ export class DigSimulation {
   }
 
   private updateProximityAndTarget(): void {
-    const shopDist = Math.hypot(
-      this.playerX - SHED_TERMINAL_POS.x,
-      this.playerZ - SHED_TERMINAL_POS.z,
-    );
-    this.nearShop = this.getPlayerDepth() < 0.9 && shopDist <= SHOP_INTERACT_RADIUS;
+    const shopDx = this.playerX - SHED_TERMINAL_POS.x;
+    const shopDz = this.playerZ - SHED_TERMINAL_POS.z;
+    this.nearShop =
+      this.getPlayerDepth() < 0.9 &&
+      shopDx * shopDx + shopDz * shopDz <= SHOP_INTERACT_RADIUS * SHOP_INTERACT_RADIUS;
 
-    const chargerDist = Math.hypot(
-      this.playerX - CHARGER_PAD_POS.x,
-      this.playerZ - CHARGER_PAD_POS.z,
-    );
-    this.onChargerPad = this.getPlayerDepth() < 0.6 && chargerDist <= CHARGER_PAD_RADIUS;
+    const chargerDx = this.playerX - CHARGER_PAD_POS.x;
+    const chargerDz = this.playerZ - CHARGER_PAD_POS.z;
+    this.onChargerPad =
+      this.getPlayerDepth() < 0.6 &&
+      chargerDx * chargerDx + chargerDz * chargerDz <= CHARGER_PAD_RADIUS * CHARGER_PAD_RADIUS;
 
     const cosPitch = Math.cos(this.pitch);
     const hit = this.world.raycastTerrainInto(
@@ -1562,19 +1583,19 @@ export class DigSimulation {
     );
     this.currentTarget = hit ? this.targetHitScratch : null;
 
-    // Metal detector distance to nearest uncollected loot within 6.5m
-    let closest = Infinity;
+    // Metal detector distance to nearest uncollected loot within 6.5m (squared distance in hot loop)
+    const detectorY = this.playerY + 0.5;
+    let closestSq = Infinity;
     for (const item of this.lootItems) {
       if (item.collected) continue;
-      const d = Math.hypot(
-        item.pos.x - this.playerX,
-        item.pos.y - (this.playerY + 0.5),
-        item.pos.z - this.playerZ,
-      );
-      if (d < closest) {
-        closest = d;
+      const dx = item.pos.x - this.playerX;
+      const dy = item.pos.y - detectorY;
+      const dz = item.pos.z - this.playerZ;
+      const dSq = dx * dx + dy * dy + dz * dz;
+      if (dSq < closestSq) {
+        closestSq = dSq;
       }
     }
-    this.nearestHiddenLootDist = closest <= 6.5 ? closest : null;
+    this.nearestHiddenLootDist = closestSq <= 6.5 * 6.5 ? Math.sqrt(closestSq) : null;
   }
 }

@@ -27,6 +27,11 @@ const COLOR_JAM_RED = "#ef4444";
 const weaponIconCache = new Map<string, Canvas>();
 const grenadeHudIconCache = new Map<boolean, Canvas>();
 
+export function clearWeaponHudIconCache(): void {
+  weaponIconCache.clear();
+  grenadeHudIconCache.clear();
+}
+
 function resolveBorderColor(weaponId: WeaponId, visualState: WeaponHudVisualState): string {
   if (visualState === "jammed") return COLOR_JAM_RED;
   if (visualState === "reloading") return COLOR_RELOAD_CYAN;

@@ -207,7 +207,11 @@ export class SplashScene extends Scene {
     super();
   }
 
-  override onInitialize(engine: Engine): void {
+  private ensureVisuals(engine: Engine): void {
+    if (this.startButton && this.guidePulseActor) {
+      return;
+    }
+
     const width = engine.drawWidth;
     const height = engine.drawHeight;
 
@@ -247,7 +251,12 @@ export class SplashScene extends Scene {
     this.add(button);
   }
 
+  override onInitialize(engine: Engine): void {
+    this.ensureVisuals(engine);
+  }
+
   override onActivate(context: SceneActivationContext<unknown>): void {
+    this.ensureVisuals(context.engine);
     this.pointerDownSub?.close();
     this.pointerDownSub = null;
     this.pointerUpSub?.close();
@@ -278,6 +287,9 @@ export class SplashScene extends Scene {
     this.pointerDownSub = null;
     this.pointerUpSub?.close();
     this.pointerUpSub = null;
+    this.startButton = null;
+    this.guidePulseActor = null;
+    this.clear(false);
   }
 
   triggerStart(): void {
