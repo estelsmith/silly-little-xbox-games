@@ -89,7 +89,7 @@ yarn build
 # Run full CI verification (assets, format, typecheck, lint, knip, unit test coverage, build)
 yarn verify
 
-# Run local Playwright visual regression E2E tests (rebuilds with debug enabled)
+# Run local Playwright visual regression E2E tests (builds debug bundle into dist-e2e/ without overwriting dist/)
 yarn test:e2e
 yarn test:e2e:update
 
