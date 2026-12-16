@@ -1,13 +1,20 @@
-import { Actor, Scene, type Engine, type System } from "excalibur";
+import { Actor, FontCache, Scene, type Engine, type System } from "excalibur";
 import type { GameContext } from "../../../shared/types.ts";
 import { HighwayAudioEngine } from "../audio/highwayAudio.ts";
 import type { RoadHazardKind } from "../components/hazardComponent.ts";
 import {
+  detachNonLabelGraphics,
+  flushSceneQueries,
   freezeActors,
   isLiveActor,
+  optimizeStaticActor,
   unfreezeActors,
   type SavedMotion,
 } from "../../../shared/poolable.ts";
+import {
+  handleGameOverOverlayInput,
+  handlePauseOverlayInput,
+} from "../../../shared/pauseOverlay.ts";
 import { clearCachedUiFonts } from "../../../shared/ui.ts";
 import { VehicleComponent } from "../components/vehicleComponent.ts";
 import {
@@ -64,7 +71,8 @@ export class HighwayInterceptorScene extends Scene {
   private readonly frozenMotion = new Map<Actor, SavedMotion>();
   private isMotionFrozen = false;
   private isActive = false;
-  private initialized = false;
+  private systemsInitialized = false;
+  private sceneBuilt = false;
 
   constructor(private readonly context: GameContext) {
     super();
@@ -73,10 +81,14 @@ export class HighwayInterceptorScene extends Scene {
   }
 
   override onInitialize(_engine: Engine): void {
-    if (this.initialized) {
+    this.ensureSceneBuilt();
+  }
+
+  private ensureSystemsInitialized(): void {
+    if (this.systemsInitialized) {
       return;
     }
-    this.initialized = true;
+    this.systemsInitialized = true;
 
     this.driveSystem = new PlayerDriveSystem(
       this.world,
@@ -107,12 +119,21 @@ export class HighwayInterceptorScene extends Scene {
     for (const system of this.ecsSystems) {
       this.world.add(system);
     }
+  }
+
+  private ensureSceneBuilt(): void {
+    this.ensureSystemsInitialized();
+    if (this.sceneBuilt) {
+      return;
+    }
+    this.sceneBuilt = true;
 
     this.add(createHighwayBackdropEntity(this.state));
     this.add(createHighwayVignetteEntity(this.state));
     this.pools.attachAndWarm();
 
     this.player = createPlayerVehicleEntity();
+    optimizeStaticActor(this.player, { staticMotion: false, forceOnScreen: false });
     this.add(this.player);
 
     this.hud = new HighwayHud(this, {
@@ -156,6 +177,7 @@ export class HighwayInterceptorScene extends Scene {
 
   override onActivate(): void {
     this.isActive = true;
+    this.ensureSceneBuilt();
     this.resetMatch();
 
     this.context.debug?.register(
@@ -179,7 +201,7 @@ export class HighwayInterceptorScene extends Scene {
         fireDebugGuns: () => {
           if (this.player) {
             this.driveSystem?.fireMachineGuns(this.player.pos.x, this.player.pos.y);
-            this.syncMotionFreeze();
+            this.syncMotionFreeze(true);
           }
         },
         deployDebugGadget: () => {
@@ -187,7 +209,7 @@ export class HighwayInterceptorScene extends Scene {
           const deployed =
             this.driveSystem?.deployActiveGadget(this.player.pos.x, this.player.pos.y) ?? false;
           if (deployed) {
-            this.syncMotionFreeze();
+            this.syncMotionFreeze(true);
           }
           return deployed;
         },
@@ -212,20 +234,28 @@ export class HighwayInterceptorScene extends Scene {
 
   override onDeactivate(): void {
     this.isActive = false;
+    this.sceneBuilt = false;
     this.audio.dispose();
     this.context.debug?.unregister("highway-interceptor");
     this.unfreezeSimulationMotion();
-    this.player?.graphics.remove("default");
+    this.frozenMotion.clear();
     this.driveSystem?.reset();
-    this.hud?.releasePauseCards();
-    this.pools.detachAllGraphics();
+    this.spawnSystem?.reset();
+    this.hud?.dispose();
+    this.hud = null;
+    this.player = null;
+    detachNonLabelGraphics(this.world.entityManager.entities);
+    this.clear(false);
+    this.pools.clear();
+    flushSceneQueries(this);
     clearVehicleGraphicsCache();
     clearVfxGraphicsCache();
+    FontCache.clearCache();
     clearCachedUiFonts();
-    this.hud?.resetPointers();
     this.state.isGodMode = false;
     this.state.isDebugPanelPaused = false;
     this.state.persistRecords();
+    this.camera.clearAllStrategies();
     this.camera.pos.setTo(HIGHWAY_WIDTH / 2, HIGHWAY_HEIGHT / 2);
     this.setCanvasCursor("default");
   }
@@ -276,6 +306,7 @@ export class HighwayInterceptorScene extends Scene {
     const wasDebugPaused = this.state.isDebugPanelPaused;
     this.unfreezeSimulationMotion();
     this.pools.releaseAll();
+    this.audio.resetSequence();
     this.state.reset();
     this.state.isDebugPanelPaused = wasDebugPaused;
     this.driveSystem?.reset();
@@ -289,7 +320,10 @@ export class HighwayInterceptorScene extends Scene {
       this.player.angularVelocity = 0;
       this.player.graphics.opacity = 1;
       this.player.graphics.isVisible = true;
-      this.player.graphics.use(getPlayerVehicleGraphic(false, false));
+      const defaultGraphic = getPlayerVehicleGraphic(false, false);
+      if (this.player.graphics.current !== defaultGraphic) {
+        this.player.graphics.use(defaultGraphic);
+      }
       const v = this.player.get(VehicleComponent);
       v.reconfigure({
         kind: "player",
@@ -362,48 +396,38 @@ export class HighwayInterceptorScene extends Scene {
   }
 
   private handlePauseInput(): void {
-    const input = this.context.input;
-    const hud = this.hud;
-    if (!hud) return;
-
-    if (input.justPressed("left") || input.justPressed("right")) {
-      hud.setPauseFocus(hud.getPauseFocusIndex() === 0 ? 1 : 0);
-      this.context.uiSounds?.playMove();
-    } else if (input.justPressed("cancel")) {
-      this.context.uiSounds?.playBack();
-      this.setPaused(false);
-    } else if (input.justPressed("confirm")) {
-      if (hud.getPauseFocusIndex() === 0) {
-        this.context.uiSounds?.playConfirm();
+    handlePauseOverlayInput(
+      this.context.input,
+      this.hud?.overlay ?? null,
+      this.context.uiSounds,
+      () => {
         this.setPaused(false);
-      } else {
+      },
+      () => {
         this.context.returnToLauncher();
-      }
-    }
+      },
+    );
   }
 
   private handleGameOverInput(): void {
-    const input = this.context.input;
-    const hud = this.hud;
-    if (!hud) return;
-
-    if (input.justPressed("left") || input.justPressed("right")) {
-      hud.setGameOverFocus(hud.getGameOverFocusIndex() === 0 ? 1 : 0);
-      this.context.uiSounds?.playMove();
-    } else if (input.justPressed("cancel") || input.justPressed("pause")) {
-      this.context.returnToLauncher();
-    } else if (input.justPressed("confirm")) {
-      if (hud.getGameOverFocusIndex() === 0) {
-        this.context.uiSounds?.playConfirm();
+    handleGameOverOverlayInput(
+      this.context.input,
+      this.hud?.overlay ?? null,
+      this.context.uiSounds,
+      () => {
         this.resetMatch();
         this.syncAudioPlayback();
-      } else {
+      },
+      () => {
         this.context.returnToLauncher();
-      }
-    }
+      },
+    );
   }
 
   private stepSimulationFrame(dtMs = 16): void {
+    if (this.state.isPaused || this.state.isGameOver) {
+      return;
+    }
     const prevFrozen = this.state.isSimFrozen;
     const prevDebugPaused = this.state.isDebugPanelPaused;
     this.state.isSimFrozen = false;
@@ -415,17 +439,17 @@ export class HighwayInterceptorScene extends Scene {
     }
     // Advance projectile velocities during deterministic stepFrame
     const dtSec = dtMs / 1000;
-    for (const actor of this.actors) {
-      if (!isLiveActor(actor)) continue;
-      if (actor.vel.x !== 0 || actor.vel.y !== 0) {
-        actor.pos.x += actor.vel.x * dtSec;
-        actor.pos.y += actor.vel.y * dtSec;
+    for (const entity of this.world.entityManager.entities) {
+      if (!(entity instanceof Actor) || !isLiveActor(entity)) continue;
+      if (entity.vel.x !== 0 || entity.vel.y !== 0) {
+        entity.pos.x += entity.vel.x * dtSec;
+        entity.pos.y += entity.vel.y * dtSec;
       }
     }
 
     this.state.isSimFrozen = prevFrozen;
     this.state.isDebugPanelPaused = prevDebugPaused;
-    this.syncMotionFreeze();
+    this.syncMotionFreeze(true);
     this.hud?.sync(this.state);
   }
 
@@ -446,6 +470,7 @@ export class HighwayInterceptorScene extends Scene {
     const spawnY = y ?? 250;
     const chosen = gadget ?? this.state.pickNextVanGadget();
     this.spawnSystem?.cancelPendingVan();
+    this.pools.releaseActiveWeaponsVans();
     this.state.vanActive = true;
     this.state.vanApproachTimerSec = 0;
     return this.pools.spawnWeaponsVan(spawnX, spawnY, nearestLaneIndex(spawnX), chosen);
@@ -474,11 +499,13 @@ export class HighwayInterceptorScene extends Scene {
     }
   }
 
-  private syncMotionFreeze(): void {
+  private syncMotionFreeze(force = false): void {
     const shouldFreeze = !this.state.shouldUpdateSim();
     if (shouldFreeze) {
-      this.isMotionFrozen = true;
-      freezeActors(this.actors, this.frozenMotion);
+      if (!this.isMotionFrozen || force) {
+        this.isMotionFrozen = true;
+        freezeActors(this.world.entityManager.entities, this.frozenMotion);
+      }
     } else if (this.isMotionFrozen) {
       this.unfreezeSimulationMotion();
     }

@@ -205,6 +205,7 @@ describe("mountBabylonGame (with real Babylon NullEngine)", () => {
     const receivedDts: number[] = [];
     const onResize = vi.fn();
     const onDispose = vi.fn();
+    let setupFitted: { w: number; h: number } | null = null;
 
     const handle = mountBabylonGame(
       container,
@@ -218,7 +219,8 @@ describe("mountBabylonGame (with real Babylon NullEngine)", () => {
         gameId: "test-3d",
         maxDeltaSeconds: 0.05,
         engineFactory: () => manual.engine,
-        setup({ scene }) {
+        setup({ scene, fittedWidth, fittedHeight }) {
+          setupFitted = { w: fittedWidth, h: fittedHeight };
           new FreeCamera("testCam", new Vector3(0, 1, -5), scene);
           return {
             onUpdate(dtSec) {
@@ -230,6 +232,8 @@ describe("mountBabylonGame (with real Babylon NullEngine)", () => {
         },
       },
     );
+
+    expect(setupFitted).toEqual({ w: 1920, h: 1080 });
 
     const canvas = getCreatedCanvas();
     expect(canvas).not.toBeNull();

@@ -246,10 +246,6 @@ export class WeaponComponent extends Component {
     return null;
   }
 
-  applyExtendedMagPerk(): void {
-    this.setExtendedMagPerk(true);
-  }
-
   setExtendedMagPerk(enabled: boolean): void {
     this.magMultiplier = enabled ? 1.35 : 1;
     this.wideReloadWindow = enabled;

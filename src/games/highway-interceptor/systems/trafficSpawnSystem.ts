@@ -100,13 +100,13 @@ export class TrafficSpawnSystem extends System {
       this.state.bestDistanceMeters = Math.floor(this.state.distanceMeters);
     }
 
-    // Frame-rate-independent distance trickle score rewards high-speed driving
+    // Frame-rate-independent distance trickle score batched in 10-pt steps to avoid per-frame HUD churn
     if (scrollPx > 0 && !this.state.isDocking) {
       this.distanceScoreCarry += scrollPx * 0.015;
-      const wholePoints = Math.floor(this.distanceScoreCarry);
-      if (wholePoints >= 1) {
-        this.distanceScoreCarry -= wholePoints;
-        this.state.score += wholePoints;
+      if (this.distanceScoreCarry >= 10) {
+        const batch = Math.floor(this.distanceScoreCarry / 10) * 10;
+        this.distanceScoreCarry -= batch;
+        this.state.score += batch;
         if (this.state.score > this.state.bestScore) {
           this.state.bestScore = this.state.score;
         }

@@ -1,4 +1,5 @@
 import { Actor, CollisionType, vec } from "excalibur";
+import { optimizeStaticActor } from "../../../shared/poolable.ts";
 import { FrogComponent } from "../components/frogComponent.ts";
 import {
   ROW_START,
@@ -67,6 +68,7 @@ export function createFrogEntity(): Actor {
   frogComp.resetToStart(startX, startY);
   actor.addComponent(frogComp);
   syncFrogGraphic(actor, frogComp, false, true);
+  optimizeStaticActor(actor);
 
   return actor;
 }

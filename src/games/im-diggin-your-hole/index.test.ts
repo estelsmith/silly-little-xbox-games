@@ -347,7 +347,7 @@ describe("I'm Diggin' Your Hole Babylon.js Integration (Headless NullEngine)", (
     const hudRootEl = rootNode.children.find((c) => c.dataset["hud"] === GAME_ID);
     expect(styleEl).toBeDefined();
     expect(styleEl?.textContent).toContain(".dig-panel");
-    expect(styleEl?.textContent).not.toContain("backdrop-filter: blur(6px)");
+    expect(styleEl?.textContent).not.toContain("backdrop-filter");
     expect(hudRootEl).toBeDefined();
 
     handle.dispose();
@@ -573,6 +573,13 @@ describe("I'm Diggin' Your Hole Babylon.js Integration (Headless NullEngine)", (
     expect(getMat("fenceMat")?.maxSimultaneousLights).toBe(2);
     expect(getMat("treeTrunkMat")?.maxSimultaneousLights).toBe(2);
     expect(getMat("treeLeafMat")?.maxSimultaneousLights).toBe(2);
+    expect(getMat("yardGrassMat")?.maxSimultaneousLights).toBe(2);
+    expect(getMat("kioskScreenMat")?.disableLighting).toBe(true);
+    expect(getMat("chargerGlowMat")?.disableLighting).toBe(true);
+    expect(
+      (scene.getLightByName("glowLampLight_0") as PointLight | null)?.includeOnlyWithLayerMask,
+    ).toBe(0x1);
+    expect(scene.getMeshByName("yardGrassMerged")?.layerMask).toBe(0x2);
 
     // 3. Verify 3 placed lamps sort nearest-first even when lampCount <= MAX_ACTIVE_LAMP_LIGHTS
     // and render via a single ThinInstance mesh

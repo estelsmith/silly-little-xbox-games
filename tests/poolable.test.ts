@@ -1,10 +1,14 @@
-import { Actor, Label, Scene, vec } from "excalibur";
+import { Actor, CoordPlane, Label, PointerComponent, Rectangle, Scene, vec } from "excalibur";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   PoolableComponent,
+  detachNonLabelGraphics,
+  findOldestLivePoolActor,
+  flushSceneQueries,
   freezeActors,
   isLiveActor,
   isLiveLabel,
+  optimizeStaticActor,
   releaseEntity,
   unfreezeActors,
 } from "../src/shared/poolable.ts";
@@ -86,5 +90,43 @@ describe("shared poolable & pause-freeze helpers", () => {
     expect(mover.vel.y).toBe(-45);
     expect(mover.angularVelocity).toBe(3.5);
     expect(pooled.vel.x).toBe(0);
+  });
+
+  it("detaches non-Label graphics, flushes scene queries, optimizes static actors, and finds oldest pool slots", () => {
+    const scene = new Scene();
+    const q = scene.world.query([PointerComponent]);
+    const spriteActor = new Actor({ pos: vec(10, 10), width: 20, height: 20 });
+    spriteActor.graphics.use(new Rectangle({ width: 20, height: 20 }));
+    const label = new Label({ text: "Keep", pos: vec(20, 20) });
+    scene.add(spriteActor);
+    scene.add(label);
+    expect(q.entities).toHaveLength(2);
+
+    optimizeStaticActor(spriteActor, { screenSpace: true });
+    expect(spriteActor.has(PointerComponent)).toBe(false);
+    expect(spriteActor.hasTag("ex.is_sleeping")).toBe(true);
+    expect(spriteActor.graphics.forceOnScreen).toBe(true);
+    expect(spriteActor.transform.coordPlane).toBe(CoordPlane.Screen);
+
+    detachNonLabelGraphics(scene.world.entityManager.entities);
+    expect(spriteActor.graphics.current).toBeUndefined();
+    expect(label.graphics.current).toBeDefined();
+
+    scene.clear(false);
+    flushSceneQueries(scene);
+    expect(q.entities).toHaveLength(0);
+
+    const a1 = new Actor();
+    const a2 = new Actor();
+    const a3 = new Actor();
+    scene.add(a3);
+    a3.kill();
+    expect(a3.isKilled).toBe(true);
+    const ages = new Map<Actor, number>([
+      [a1, 1.8],
+      [a2, 0.15],
+      [a3, 0.01],
+    ]);
+    expect(findOldestLivePoolActor([a1, a2, a3], (a) => ages.get(a) ?? 0)).toBe(a2);
   });
 });

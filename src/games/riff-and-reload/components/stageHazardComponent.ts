@@ -25,10 +25,6 @@ export class StageHazardComponent extends Component {
   readonly damagedPlayerSlots = new Set<number>();
   readonly damagedEnemyIds = new Set<number>();
 
-  get hasDamagedPlayer(): boolean {
-    return this.damagedPlayerSlots.size > 0;
-  }
-
   constructor(options: StageHazardComponentOptions) {
     super();
     this.kind = options.kind;

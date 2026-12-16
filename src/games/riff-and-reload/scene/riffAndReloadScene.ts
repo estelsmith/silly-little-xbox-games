@@ -10,6 +10,8 @@ import { PickupComponent } from "../components/pickupComponent.ts";
 import { PlayerComponent, type PlayerSlot } from "../components/playerComponent.ts";
 import { subscribeVisibilityChange } from "../../../shared/audio.ts";
 import {
+  detachNonLabelGraphics,
+  flushSceneQueries,
   freezeActors,
   isLiveActor,
   unfreezeActors,
@@ -42,7 +44,7 @@ import {
 import { clearBulletGraphicCache } from "../entities/bulletEntity.ts";
 import { clearEnemyGraphicCache } from "../entities/enemyEntity.ts";
 import { createPerkFloatingTextEntity } from "../entities/floatingTextEntity.ts";
-import { clearGrenadeGraphicCache, createGrenadeEntity } from "../entities/grenadeEntity.ts";
+import { clearGrenadeGraphicCache } from "../entities/grenadeEntity.ts";
 import { clearPickupGraphicCache } from "../entities/pickupEntity.ts";
 import { clearPlayerGraphicCache, createPlayerEntity } from "../entities/playerEntity.ts";
 import { clearSpawnTelegraphGraphicCache } from "../entities/spawnTelegraphEntity.ts";
@@ -361,12 +363,7 @@ export class RiffAndReloadScene extends Scene {
     this.detachVisibilityListener();
     this.context.debug?.unregister("riff-and-reload");
     this.setCanvasCursor("default");
-    if (this.audio.ownsAudioContext) {
-      this.audio.dispose();
-    } else {
-      // Disconnect DSP output chain without disposing the shared AudioContext or decoded FLAC cache
-      this.audio.suspendOutput();
-    }
+    this.audio.dispose();
     this.activePlayersScratch.length = 0;
     this.spotlightTargetsScratch.playerPos = undefined;
     this.spotlightTargetsScratch.bossPos = undefined;
@@ -386,8 +383,10 @@ export class RiffAndReloadScene extends Scene {
     this.ampPillars.length = 0;
     this.staticActors.clear();
     this.hud?.dispose();
+    detachNonLabelGraphics(this.world.entityManager.entities);
     this.clear(false);
     this.pools.clear();
+    flushSceneQueries(this);
     clearStageFloorGraphicCache();
     clearPauseGuideCardCache();
     clearPerkIconCache();
@@ -414,7 +413,7 @@ export class RiffAndReloadScene extends Scene {
     const shouldFreeze = this.state.isSimulationHalted;
     if (shouldFreeze) {
       if (!this.isMotionFrozen || force) {
-        freezeActors(this.actors, this.frozenMotion);
+        freezeActors(this.world.entityManager.entities, this.frozenMotion);
         this.isMotionFrozen = true;
       }
     } else if (this.isMotionFrozen) {
@@ -463,6 +462,19 @@ export class RiffAndReloadScene extends Scene {
     }
     for (const system of this.ecsSystems) {
       system.onUpdate(dtMs);
+    }
+    const dtSec = dtMs / 1000;
+    for (const entity of this.world.entityManager.entities) {
+      if (!isLiveActor(entity)) {
+        continue;
+      }
+      if (entity.vel.x !== 0 || entity.vel.y !== 0) {
+        entity.pos.x += entity.vel.x * dtSec;
+        entity.pos.y += entity.vel.y * dtSec;
+      }
+      if (entity.angularVelocity !== 0) {
+        entity.rotation += entity.angularVelocity * dtSec;
+      }
     }
     if (wasFrozen || wasDebugPanelPaused) {
       this.state.isSimFrozen = wasFrozen;
@@ -548,8 +560,7 @@ export class RiffAndReloadScene extends Scene {
       typeof y === "number"
         ? Math.max(ARENA_MARGIN + 24, Math.min(ARENA_HEIGHT - ARENA_MARGIN - 24, y))
         : ARENA_HEIGHT / 2;
-    const grenade = createGrenadeEntity(spawnX, spawnY, 0, { speed: 0, fuseSec });
-    this.add(grenade);
+    const grenade = this.pools.spawnGrenade(spawnX, spawnY, 0, { speed: 0, fuseSec });
     if (this.isMotionFrozen) {
       this.syncMotionFreeze(true);
     }
@@ -635,6 +646,23 @@ export class RiffAndReloadScene extends Scene {
       this.state.playerBindings[1] = null;
       this.state.playerCount = 1;
       this.despawnPlayer2Entity();
+      if (!this.state.isGameOver && this.player && !this.player.isKilled) {
+        const p1Comp = this.player.get(PlayerComponent);
+        if (p1Comp.isDowned) {
+          const p1Health = this.player.get(HealthComponent);
+          const p1Weapon = this.player.get(WeaponComponent);
+          p1Comp.lifeState = "alive";
+          p1Comp.reviveProgressSec = 0;
+          if (p1Health.hp <= 0) {
+            p1Health.hp = Math.max(1, Math.round(p1Health.maxHp * 0.4));
+          }
+          p1Health.invulnerableTimerSec = 1.5;
+          if (p1Comp.currentGraphicName !== p1Weapon.weaponId) {
+            p1Comp.currentGraphicName = p1Weapon.weaponId;
+            this.player.graphics.use(p1Weapon.weaponId);
+          }
+        }
+      }
       if (this.state.isChoosingPerk) {
         this.state.perkLockedByPlayer[1] = true;
         this.pendingPerkChoices[1] = null;
@@ -1020,10 +1048,16 @@ export class RiffAndReloadScene extends Scene {
         } else {
           const otherSlot: PlayerSlot = slot === 0 ? 1 : 0;
           const otherBinding = this.state.playerBindings[otherSlot];
-          this.state.playerBindings[slot] =
-            slot === 0 && otherBinding?.kind !== "keyboard-mouse"
-              ? { kind: "keyboard-mouse" }
-              : this.pickFallbackBindingExcluding(otherBinding);
+          if (otherBinding?.kind !== "keyboard-mouse") {
+            this.state.playerBindings[slot] = { kind: "keyboard-mouse" };
+          } else {
+            const connected = this.context.input.getConnectedGamepadIndices?.() ?? [];
+            const freeIdx = connected[0];
+            if (freeIdx === undefined) {
+              return;
+            }
+            this.state.playerBindings[slot] = { kind: "gamepad", index: freeIdx };
+          }
           this.syncPlayerCountFromBindings();
           this.context.uiSounds?.playConfirm();
         }

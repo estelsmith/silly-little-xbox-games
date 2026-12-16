@@ -4,12 +4,12 @@ import type { PlayerSlot } from "./playerComponent.ts";
 
 export class GrenadeComponent extends Component {
   remainingFuseSec: number;
-  readonly totalFuseSec: number;
-  readonly explosionRadius: number;
-  readonly damage: number;
-  readonly drag: number;
-  readonly isClusterBomblet: boolean;
-  readonly ownerSlot: PlayerSlot;
+  totalFuseSec: number;
+  explosionRadius: number;
+  damage: number;
+  drag: number;
+  isClusterBomblet: boolean;
+  ownerSlot: PlayerSlot;
   blinkPhase = 0;
 
   constructor(
@@ -28,5 +28,23 @@ export class GrenadeComponent extends Component {
     this.drag = drag;
     this.isClusterBomblet = isClusterBomblet;
     this.ownerSlot = ownerSlot;
+  }
+
+  reset(
+    fuseSec = GRENADE_FUSE_SEC,
+    explosionRadius = GRENADE_RADIUS,
+    damage = GRENADE_DAMAGE,
+    drag = GRENADE_DRAG,
+    isClusterBomblet = false,
+    ownerSlot: PlayerSlot = 0,
+  ): void {
+    this.remainingFuseSec = fuseSec;
+    this.totalFuseSec = fuseSec;
+    this.explosionRadius = explosionRadius;
+    this.damage = damage;
+    this.drag = drag;
+    this.isClusterBomblet = isClusterBomblet;
+    this.ownerSlot = ownerSlot;
+    this.blinkPhase = 0;
   }
 }

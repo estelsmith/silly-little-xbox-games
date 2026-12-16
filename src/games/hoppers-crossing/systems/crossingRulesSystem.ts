@@ -40,6 +40,7 @@ import {
 } from "../config.ts";
 import { resetFrogEntityToStart, syncFrogGraphic } from "../entities/frogEntity.ts";
 import type { CrossingParticleBatch } from "../entities/particleBatchEntity.ts";
+import type { HoppersEntityPools } from "../scene/entityPools.ts";
 import type { HoppersMatchState } from "../state/matchState.ts";
 import { isLocalXOnCrocDangerHead } from "./platformSlots.ts";
 
@@ -202,6 +203,7 @@ export class CrossingRulesSystem extends System {
     private readonly input: InputReader,
     private readonly particles: CrossingParticleBatch,
     private readonly callbacks: CrossingRulesCallbacks,
+    private readonly pools?: HoppersEntityPools,
   ) {
     super();
     this.frogQuery = world.query([FrogComponent]);
@@ -280,14 +282,6 @@ export class CrossingRulesSystem extends System {
     // 4. Update transient Home Bay bonus events (Fly & Level 2+ Bay Crocodile)
     this.updateBayBonusEvents(dtSec);
 
-    // Populate reusable scratch array of live, active lane actors (zero per-frame allocation)
-    this.liveLaneActors.length = 0;
-    for (const entity of this.laneQuery.entities) {
-      if (entity instanceof Actor && !entity.isKilled && entity.get(LaneObjectComponent).active) {
-        this.liveLaneActors.push(entity);
-      }
-    }
-
     // 5. Resolve Goal Zone (Home Bays) when the frog lands on row 0
     if (frog.row === ROW_HOME_BAYS && !frog.isHopping) {
       frog.justLanded = false;
@@ -301,7 +295,7 @@ export class CrossingRulesSystem extends System {
       frog.isHopping && frog.hopElapsedSec > HOP_MIDPOINT_SEC ? frog.hopTargetRow : frog.row;
     if (isHighwayRow(effectiveRow)) {
       frog.lastCarrierVx = 0;
-      if (checkVehicleCollision(frogActor.pos.x, effectiveRow, this.liveLaneActors)) {
+      if (checkVehicleCollision(frogActor.pos.x, effectiveRow, this.getLanesForRow(effectiveRow))) {
         if (!this.state.isGodMode) {
           this.triggerFrogDeath(frogActor, frog, "vehicle");
           return;
@@ -311,13 +305,14 @@ export class CrossingRulesSystem extends System {
 
     // 7. River platform riding, water splash, predator hazards & screen edge carry-off
     if (isRiverRow(frog.row) && !frog.isHopping) {
-      evaluateRiverSupportInto(frogActor.pos.x, frog.row, this.liveLaneActors, this.riverEval);
+      const riverLanes = this.getLanesForRow(frog.row);
+      evaluateRiverSupportInto(frogActor.pos.x, frog.row, riverLanes, this.riverEval);
       // Guard against trailing-edge false drowning when LaneMotionSystem advanced the host log first
       if (!this.riverEval.supported && !this.riverEval.hitPredator && frog.lastCarrierVx !== 0) {
         evaluateRiverSupportInto(
           frogActor.pos.x + frog.lastCarrierVx * dtSec,
           frog.row,
-          this.liveLaneActors,
+          riverLanes,
           this.riverEval,
         );
       }
@@ -384,7 +379,20 @@ export class CrossingRulesSystem extends System {
     }
 
     // 9. Update optional Lady Frog respawn & pickup after confirming survival
-    this.updateLadyFrogBonus(dtSec, frogActor, frog, this.liveLaneActors);
+    this.updateLadyFrogBonus(dtSec, frogActor, frog, this.getLanesForRow(3));
+  }
+
+  private getLanesForRow(row: number): readonly Actor[] {
+    if (this.pools) {
+      return this.pools.getLanesInRow(row);
+    }
+    this.liveLaneActors.length = 0;
+    for (const entity of this.laneQuery.entities) {
+      if (entity instanceof Actor && !entity.isKilled && entity.get(LaneObjectComponent).active) {
+        this.liveLaneActors.push(entity);
+      }
+    }
+    return this.liveLaneActors;
   }
 
   private updateBayBonusEvents(dtSec: number): void {

@@ -1,27 +1,7 @@
-import {
-  Actor,
-  Circle,
-  CollisionType,
-  Color,
-  GraphicsGroup,
-  Rectangle,
-  vec,
-  type Graphic,
-} from "excalibur";
+import { Actor, CollisionType, vec, type Graphic } from "excalibur";
+import { createCrispCanvas } from "../../../shared/ui.ts";
 import type { PlayerSlot } from "../components/playerComponent.ts";
 import { ProjectileComponent, type ProjectileFaction } from "../components/projectileComponent.ts";
-
-const COLOR_PLAYER_DEFAULT = Color.fromHex("#fde047");
-const COLOR_PLAYER_STROKE = Color.fromHex("#fef9c3");
-const COLOR_PLAYER2_DEFAULT = Color.fromHex("#38bdf8");
-const COLOR_PLAYER2_STROKE = Color.fromHex("#e0f2fe");
-const COLOR_PLAYER_AMPED = Color.fromHex("#fb7185");
-const COLOR_PLAYER_AMPED_STROKE = Color.fromHex("#fde047");
-const COLOR_PLAYER_BEAT = Color.fromHex("#67e8f9");
-const COLOR_RAILGUN = Color.fromHex("#f43f5e");
-const COLOR_RAILGUN_CORE = Color.fromHex("#ffffff");
-const COLOR_ENEMY_FILL = Color.fromHex("#fb7185");
-const COLOR_ENEMY_STROKE = Color.fromHex("#fff1f2");
 
 type BulletVisualKind =
   | "player_default"
@@ -45,11 +25,19 @@ function getBulletGraphic(kind: BulletVisualKind): Graphic {
 
   let graphic: Graphic;
   if (kind === "enemy") {
-    graphic = new Circle({
-      radius: 6,
-      color: COLOR_ENEMY_FILL,
-      strokeColor: COLOR_ENEMY_STROKE,
-      lineWidth: 2,
+    graphic = createCrispCanvas({
+      width: 16,
+      height: 16,
+      cache: true,
+      draw: (ctx: CanvasRenderingContext2D) => {
+        ctx.beginPath();
+        ctx.arc(8, 8, 6, 0, Math.PI * 2);
+        ctx.fillStyle = "#fb7185";
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = "#fff1f2";
+        ctx.stroke();
+      },
     });
   } else {
     const isRailgun = kind === "player_railgun";
@@ -59,40 +47,36 @@ function getBulletGraphic(kind: BulletVisualKind): Graphic {
     const length = isRailgun ? 34 : isAmped ? 18 : 14;
     const thickness = isRailgun ? 7 : isAmped ? 5.5 : 4.5;
     const mainColor = isRailgun
-      ? COLOR_RAILGUN
+      ? "#f43f5e"
       : isAmped
-        ? COLOR_PLAYER_AMPED
+        ? "#fb7185"
         : isBeat
-          ? COLOR_PLAYER_BEAT
+          ? "#67e8f9"
           : isP2
-            ? COLOR_PLAYER2_DEFAULT
-            : COLOR_PLAYER_DEFAULT;
-    const strokeColor = isRailgun
-      ? COLOR_RAILGUN_CORE
-      : isAmped
-        ? COLOR_PLAYER_AMPED_STROKE
-        : isP2
-          ? COLOR_PLAYER2_STROKE
-          : COLOR_PLAYER_STROKE;
+            ? "#38bdf8"
+            : "#fde047";
+    const strokeColor = isRailgun ? "#ffffff" : isAmped ? "#fde047" : isP2 ? "#e0f2fe" : "#fef9c3";
+    const halfW = Math.ceil(length * 0.75 + 4);
+    const canvasW = halfW * 2;
+    const canvasH = Math.ceil(thickness + 8);
+    const cy = canvasH / 2;
 
-    const tracer = new Rectangle({
-      width: length,
-      height: thickness,
-      color: mainColor,
-      strokeColor,
-      lineWidth: 1.5,
-    });
-    const tip = new Circle({
-      radius: thickness * 0.55,
-      color: COLOR_RAILGUN_CORE,
-    });
+    graphic = createCrispCanvas({
+      width: canvasW,
+      height: canvasH,
+      cache: true,
+      draw: (ctx: CanvasRenderingContext2D) => {
+        ctx.fillStyle = mainColor;
+        ctx.fillRect(halfW - length * 0.72, cy - thickness / 2, length, thickness);
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = strokeColor;
+        ctx.strokeRect(halfW - length * 0.72, cy - thickness / 2, length, thickness);
 
-    graphic = new GraphicsGroup({
-      useAnchor: false,
-      members: [
-        { graphic: tracer, offset: vec(-length * 0.72, -thickness / 2) },
-        { graphic: tip, offset: vec(length * 0.12 - tip.width / 2, -tip.height / 2) },
-      ],
+        ctx.beginPath();
+        ctx.arc(halfW + length * 0.12, cy, thickness * 0.55, 0, Math.PI * 2);
+        ctx.fillStyle = "#ffffff";
+        ctx.fill();
+      },
     });
   }
 
@@ -144,7 +128,10 @@ export function configureBulletEntity(bullet: Actor, options: BulletSpawnOptions
           : options.ownerSlot === 1
             ? "player2_default"
             : "player_default";
-  bullet.graphics.use(getBulletGraphic(visualKind));
+  const nextGraphic = getBulletGraphic(visualKind);
+  if (bullet.graphics.current !== nextGraphic) {
+    bullet.graphics.use(nextGraphic);
+  }
 
   bullet
     .get(ProjectileComponent)

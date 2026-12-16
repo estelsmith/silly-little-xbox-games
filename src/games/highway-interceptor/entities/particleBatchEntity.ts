@@ -8,6 +8,8 @@ import {
   type Scene,
   type Vector,
 } from "excalibur";
+import { CircleParticleBatch } from "../../../shared/particleBatch.ts";
+import { optimizeStaticActor } from "../../../shared/poolable.ts";
 import {
   HIGHWAY_HEIGHT,
   HIGHWAY_WIDTH,
@@ -18,30 +20,6 @@ import {
 import type { HighwayMatchState } from "../state/matchState.ts";
 
 const COLOR_SKID = Color.fromRGB(15, 23, 42, 0.6);
-const colorCache = new Map<string, Color>();
-
-function getParticleColor(hex: string): Color {
-  let color = colorCache.get(hex);
-  if (!color) {
-    color = Color.fromHex(hex);
-    colorCache.set(hex, color);
-  }
-  return color;
-}
-
-interface ParticleSlot {
-  active: boolean;
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  radius: number;
-  remainingSec: number;
-  totalSec: number;
-  drag: number;
-  color: Color;
-  readonly pos: Vector;
-}
 
 interface SkidMarkSlot {
   active: boolean;
@@ -66,34 +44,28 @@ export interface ParticleSpawnOptions {
 
 /**
  * Fixed-capacity ring-buffer particle & tire-skid batch renderer for Highway Interceptor.
- * Zero per-frame Actor allocations, zero ECS churn, distinct pre-allocated Vectors.
+ * Delegates circle particles to shared CircleParticleBatch with road-scroll compensation.
  */
 export class HighwayParticleBatch {
-  private readonly particles: readonly ParticleSlot[];
+  private readonly circleBatch: CircleParticleBatch;
   private readonly skids: readonly SkidMarkSlot[];
-  private nextParticleIndex = 0;
   private nextSkidIndex = 0;
-  private activeParticleCountValue = 0;
   private activeSkidCountValue = 0;
 
   readonly skidActor: Actor;
   readonly particleActor: Actor;
 
   constructor() {
-    const defaultColor = getParticleColor("#fde047");
-    this.particles = Array.from({ length: MAX_PARTICLES }, () => ({
-      active: false,
-      x: 0,
-      y: 0,
-      vx: 0,
-      vy: 0,
-      radius: 3.5,
-      remainingSec: 0,
-      totalSec: 0.3,
-      drag: 4,
-      color: defaultColor,
-      pos: vec(0, 0),
-    }));
+    this.circleBatch = new CircleParticleBatch({
+      name: "highway-particle-batch",
+      width: HIGHWAY_WIDTH,
+      height: HIGHWAY_HEIGHT,
+      maxParticles: MAX_PARTICLES,
+      z: 24,
+      defaultDrag: 4.5,
+      minLifetimeSec: 0.02,
+    });
+    this.particleActor = this.circleBatch.actor;
 
     this.skids = Array.from({ length: MAX_SKID_MARKS }, () => ({
       active: false,
@@ -111,6 +83,7 @@ export class HighwayParticleBatch {
       z: 3,
       collisionType: CollisionType.PreventCollision,
     });
+    optimizeStaticActor(this.skidActor);
     this.skidActor.graphics.localBounds = BoundingBox.fromDimension(
       HIGHWAY_WIDTH,
       HIGHWAY_HEIGHT,
@@ -119,25 +92,10 @@ export class HighwayParticleBatch {
     this.skidActor.graphics.onPostDraw = (ctx: ExcaliburGraphicsContext): void => {
       this.drawSkids(ctx);
     };
-
-    this.particleActor = new Actor({
-      name: "highway-particle-batch",
-      pos: vec(0, 0),
-      z: 24,
-      collisionType: CollisionType.PreventCollision,
-    });
-    this.particleActor.graphics.localBounds = BoundingBox.fromDimension(
-      HIGHWAY_WIDTH,
-      HIGHWAY_HEIGHT,
-      vec(0, 0),
-    );
-    this.particleActor.graphics.onPostDraw = (ctx: ExcaliburGraphicsContext): void => {
-      this.drawParticles(ctx);
-    };
   }
 
   get activeParticles(): number {
-    return this.activeParticleCountValue;
+    return this.circleBatch.activeCount;
   }
 
   get activeSkids(): number {
@@ -146,29 +104,20 @@ export class HighwayParticleBatch {
 
   attachToScene(scene: Scene): void {
     scene.add(this.skidActor);
-    scene.add(this.particleActor);
+    this.circleBatch.attachToScene(scene);
   }
 
   spawnParticle(options: ParticleSpawnOptions): void {
-    const slot = this.particles[this.nextParticleIndex];
-    this.nextParticleIndex = (this.nextParticleIndex + 1) % MAX_PARTICLES;
-    if (!slot) {
-      return;
-    }
-    if (!slot.active) {
-      slot.active = true;
-      this.activeParticleCountValue += 1;
-    }
-    const life = Math.max(0.02, options.lifetimeSec ?? 0.32);
-    slot.x = options.x;
-    slot.y = options.y;
-    slot.vx = options.vx;
-    slot.vy = options.vy;
-    slot.radius = options.radius ?? 3.5;
-    slot.remainingSec = life;
-    slot.totalSec = life;
-    slot.drag = options.drag ?? 4.5;
-    slot.color = getParticleColor(options.colorHex);
+    this.circleBatch.spawnParticle(
+      options.x,
+      options.y,
+      options.vx,
+      options.vy,
+      options.colorHex,
+      options.radius,
+      options.lifetimeSec,
+      options.drag,
+    );
   }
 
   spawnBurst(
@@ -180,19 +129,7 @@ export class HighwayParticleBatch {
     radius = 4,
     lifetimeSec = 0.36,
   ): void {
-    for (let i = 0; i < count; i += 1) {
-      const angle = (Math.PI * 2 * i) / Math.max(1, count) + (Math.random() - 0.5) * 0.5;
-      const spd = speed * (0.5 + Math.random() * 0.75);
-      this.spawnParticle({
-        x,
-        y,
-        vx: Math.cos(angle) * spd,
-        vy: Math.sin(angle) * spd,
-        colorHex,
-        radius: radius * (0.7 + Math.random() * 0.6),
-        lifetimeSec: lifetimeSec * (0.75 + Math.random() * 0.5),
-      });
-    }
+    this.circleBatch.spawnBurst(x, y, count, colorHex, speed, radius, lifetimeSec);
   }
 
   spawnSkidMark(x: number, y: number, length = 22): void {
@@ -216,23 +153,7 @@ export class HighwayParticleBatch {
       return;
     }
     const roadScrollDelta = state.speedMph * SPEED_MPH_TO_PX_PER_SEC * dtSec;
-
-    if (this.activeParticleCountValue > 0) {
-      for (const slot of this.particles) {
-        if (!slot.active) continue;
-        slot.remainingSec -= dtSec;
-        if (slot.remainingSec <= 0) {
-          slot.active = false;
-          this.activeParticleCountValue -= 1;
-          continue;
-        }
-        slot.x += slot.vx * dtSec;
-        slot.y += slot.vy * dtSec + roadScrollDelta * 0.25;
-        const damping = Math.exp(-slot.drag * dtSec);
-        slot.vx *= damping;
-        slot.vy *= damping;
-      }
-    }
+    this.circleBatch.step(dtSec, roadScrollDelta * 0.25);
 
     if (this.activeSkidCountValue > 0) {
       for (const slot of this.skids) {
@@ -248,30 +169,12 @@ export class HighwayParticleBatch {
   }
 
   clear(): void {
-    for (const slot of this.particles) {
-      slot.active = false;
-    }
+    this.circleBatch.clear();
     for (const slot of this.skids) {
       slot.active = false;
     }
-    this.nextParticleIndex = 0;
     this.nextSkidIndex = 0;
-    this.activeParticleCountValue = 0;
     this.activeSkidCountValue = 0;
-  }
-
-  private drawParticles(ctx: ExcaliburGraphicsContext): void {
-    if (this.activeParticleCountValue === 0) {
-      return;
-    }
-    ctx.save();
-    for (const slot of this.particles) {
-      if (!slot.active) continue;
-      slot.pos.setTo(slot.x, slot.y);
-      ctx.opacity = Math.max(0, slot.remainingSec / slot.totalSec);
-      ctx.drawCircle(slot.pos, slot.radius, slot.color);
-    }
-    ctx.restore();
   }
 
   private drawSkids(ctx: ExcaliburGraphicsContext): void {

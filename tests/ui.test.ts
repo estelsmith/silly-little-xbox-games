@@ -2,6 +2,7 @@ import {
   Actor,
   BaseAlign,
   Color,
+  CoordPlane,
   ImageFiltering,
   PointerButton,
   PointerType,
@@ -10,11 +11,15 @@ import {
 } from "excalibur";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
+  SCORE_FORMATTER,
   bindPointerClick,
   clearCachedUiFonts,
   computeRenderPixelRatio,
   createCrispCanvas,
+  createDimBackdropActor,
   createUiButton,
+  createUiLabel,
+  getCachedColor,
   getCachedUiFont,
   traceRoundedRect,
   UI_CANVAS_QUALITY,
@@ -358,5 +363,49 @@ describe("createUiButton", () => {
     clearCachedUiFonts();
     const a2 = getCachedUiFont("#fde047", 20);
     expect(a2 === a).toBe(false);
+  });
+
+  it("provides cached colors, score formatting, zero-bitmap dim backdrops, and Screen coordPlane support", () => {
+    expect(SCORE_FORMATTER.format(123456)).toBe("123,456");
+    const c1 = getCachedColor("#38bdf8");
+    const c2 = getCachedColor("#38bdf8");
+    expect(c1).toBe(c2);
+
+    const drawRectangle = vi.fn();
+    const backdrop = createDimBackdropActor({
+      width: 1280,
+      height: 720,
+      color: Color.fromRGB(0, 0, 0, 0.8),
+      z: 60,
+      coordPlane: CoordPlane.Screen,
+    });
+    expect(backdrop.transform.coordPlane).toBe(CoordPlane.Screen);
+    expect(backdrop.graphics.forceOnScreen).toBe(true);
+    expect(backdrop.hasTag("ex.is_sleeping")).toBe(true);
+    backdrop.graphics.onPostDraw?.({ drawRectangle } as never, 16);
+    expect(drawRectangle).toHaveBeenCalledOnce();
+
+    const lbl = createUiLabel({
+      text: "SCORE",
+      pos: vec(10, 10),
+      size: 16,
+      color: Color.White,
+      coordPlane: CoordPlane.Screen,
+    });
+    expect(lbl.transform.coordPlane).toBe(CoordPlane.Screen);
+
+    const btn = createUiButton({
+      text: "OK",
+      pos: vec(50, 50),
+      width: 100,
+      height: 40,
+      color: Color.Blue,
+      strokeColor: Color.White,
+      coordPlane: CoordPlane.Screen,
+      onClick: vi.fn(),
+    });
+    expect(btn.actor.transform.coordPlane).toBe(CoordPlane.Screen);
+    expect(btn.label.transform.coordPlane).toBe(CoordPlane.Screen);
+    btn.dispose();
   });
 });

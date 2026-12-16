@@ -142,7 +142,10 @@ export function configureShockwaveRingEntity(
   ring.graphics.opacity = 0.95;
   ring.graphics.isVisible = true;
   const normalizedLine = Math.max(1.5, Math.round((lineWidth / scaleFactor) * 2) / 2);
-  ring.graphics.use(getShockwaveGraphic(colorHex, normalizedLine));
+  const nextGraphic = getShockwaveGraphic(colorHex, normalizedLine);
+  if (ring.graphics.current !== nextGraphic) {
+    ring.graphics.use(nextGraphic);
+  }
   ring.get(VfxComponent).reset({
     kind: "ring",
     lifetimeSec,
@@ -186,7 +189,10 @@ export function configureMuzzleFlashEntity(
   flash.z = 22;
   flash.graphics.opacity = 0.95;
   flash.graphics.isVisible = true;
-  flash.graphics.use(getMuzzleFlashGraphic(colorHex, wideCone));
+  const nextGraphic = getMuzzleFlashGraphic(colorHex, wideCone);
+  if (flash.graphics.current !== nextGraphic) {
+    flash.graphics.use(nextGraphic);
+  }
   flash.get(VfxComponent).reset({
     kind: "flash",
     lifetimeSec: wideCone ? 0.075 : 0.055,
@@ -331,7 +337,10 @@ export function configureDashGhostEntity(
   ghost.z = 19;
   ghost.graphics.opacity = 0.65;
   ghost.graphics.isVisible = true;
-  ghost.graphics.use(getDashGhostGraphic(playerSlot));
+  const nextGraphic = getDashGhostGraphic(playerSlot);
+  if (ghost.graphics.current !== nextGraphic) {
+    ghost.graphics.use(nextGraphic);
+  }
   ghost.get(VfxComponent).reset({
     kind: "ghost",
     lifetimeSec: 0.22,
@@ -366,7 +375,10 @@ export function configureScorchMarkEntity(scorch: Actor, x: number, y: number, r
   scorch.z = 2;
   scorch.graphics.opacity = 0.72;
   scorch.graphics.isVisible = true;
-  scorch.graphics.use(getScorchGraphic());
+  const nextGraphic = getScorchGraphic();
+  if (scorch.graphics.current !== nextGraphic) {
+    scorch.graphics.use(nextGraphic);
+  }
   scorch.get(VfxComponent).reset({
     kind: "scorch",
     lifetimeSec: 16,

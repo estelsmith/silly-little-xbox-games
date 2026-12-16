@@ -115,6 +115,9 @@ export function readDriveControls(input: InputReader): DriveControls {
   };
 }
 
+const MG_OFFSETS: readonly number[] = [-11, 11];
+const ROCKET_OFFSETS: readonly number[] = [-10, 10];
+
 export class PlayerDriveSystem extends System {
   override readonly systemType = SystemType.Update;
   private readonly vehicleQuery: Query<typeof VehicleComponent>;
@@ -335,7 +338,7 @@ export class PlayerDriveSystem extends System {
 
   fireMachineGuns(x: number, y: number): void {
     const muzzleY = y - 44;
-    for (const offsetX of [-11, 11]) {
+    for (const offsetX of MG_OFFSETS) {
       this.pools.spawnProjectile({
         x: x + offsetX,
         y: muzzleY,
@@ -388,7 +391,7 @@ export class PlayerDriveSystem extends System {
     }
 
     // roof_rockets: twin forward heavy missiles!
-    for (const offsetX of [-10, 10]) {
+    for (const offsetX of ROCKET_OFFSETS) {
       this.pools.spawnProjectile({
         x: x + offsetX,
         y: y - 42,
@@ -430,7 +433,10 @@ export class PlayerDriveSystem extends System {
     if (vanActor && van) {
       van.vanDocked = true;
       van.vanLeaving = true;
-      vanActor.graphics.use(getWeaponsVanGraphic(false));
+      const closedGraphic = getWeaponsVanGraphic(false);
+      if (vanActor.graphics.current !== closedGraphic) {
+        vanActor.graphics.use(closedGraphic);
+      }
       playerActor.pos.y = Math.min(PLAYER_BASE_Y, vanActor.pos.y + 128);
     }
     playerActor.graphics.opacity = 1;

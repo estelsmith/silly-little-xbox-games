@@ -1,90 +1,69 @@
-import { Actor, Circle, Color, GraphicsGroup, Rectangle, vec } from "excalibur";
+import { Actor, vec, type Graphic } from "excalibur";
+import { createCrispCanvas } from "../../../shared/ui.ts";
 import { ArenaPropComponent } from "../components/arenaPropComponent.ts";
 import { AMP_PILLAR_HALF_SIZE, PYRO_BARREL_RADIUS } from "../config.ts";
 
-const COLOR_AMP_BODY = Color.fromHex("#18181b");
-const COLOR_AMP_STROKE = Color.fromHex("#52525b");
-const COLOR_AMP_TRIM = Color.fromHex("#991b1b");
-const COLOR_SPEAKER_CONE = Color.fromHex("#27272a");
-const COLOR_SPEAKER_RIM = Color.fromHex("#71717a");
-const COLOR_SPEAKER_CAP = Color.fromHex("#09090b");
-const COLOR_AMP_OVERCHARGE_STROKE = Color.fromHex("#67e8f9");
-const COLOR_AMP_OVERCHARGE_TRIM = Color.fromHex("#22d3ee");
-const COLOR_SPEAKER_OVERCHARGE_RIM = Color.fromHex("#38bdf8");
-const COLOR_SPEAKER_OVERCHARGE_CAP = Color.fromHex("#ecfeff");
-
-const COLOR_BARREL_BODY = Color.fromHex("#ea580c");
-const COLOR_BARREL_STROKE = Color.fromHex("#fde047");
-const COLOR_BARREL_BAND = Color.fromHex("#18181b");
-const COLOR_BARREL_CORE = Color.fromHex("#fef08a");
-
 let cachedAmpPillarGraphics: {
-  readonly normal: GraphicsGroup;
-  readonly overcharged: GraphicsGroup;
+  readonly normal: Graphic;
+  readonly overcharged: Graphic;
 } | null = null;
-let cachedPyroBarrelGraphics: { readonly normal: GraphicsGroup; readonly flash: Circle } | null =
-  null;
+let cachedPyroBarrelGraphics: { readonly normal: Graphic; readonly flash: Graphic } | null = null;
 
 export function clearArenaPropGraphicCache(): void {
   cachedAmpPillarGraphics = null;
   cachedPyroBarrelGraphics = null;
 }
 
-function buildAmpPillarGraphic(overcharged: boolean): GraphicsGroup {
+function buildAmpPillarGraphic(overcharged: boolean): Graphic {
   const size = AMP_PILLAR_HALF_SIZE * 2;
-  const body = new Rectangle({
-    width: size,
-    height: size,
-    color: COLOR_AMP_BODY,
-    strokeColor: overcharged ? COLOR_AMP_OVERCHARGE_STROKE : COLOR_AMP_STROKE,
-    lineWidth: overcharged ? 3.5 : 3,
-  });
-
-  const trim = new Rectangle({
-    width: size - 8,
-    height: size - 8,
-    color: Color.Transparent,
-    strokeColor: overcharged ? COLOR_AMP_OVERCHARGE_TRIM : COLOR_AMP_TRIM,
-    lineWidth: overcharged ? 2.2 : 1.5,
-  });
-
-  const coneOffsets = [vec(-10, -10), vec(10, -10), vec(-10, 10), vec(10, 10)];
-
-  const members: { graphic: Rectangle | Circle; offset: ReturnType<typeof vec> }[] = [
-    { graphic: body, offset: vec(-size / 2, -size / 2) },
-    { graphic: trim, offset: vec(-(size - 8) / 2, -(size - 8) / 2) },
+  const pad = 4;
+  const canvasSize = size + pad * 2;
+  const c = canvasSize / 2;
+  const coneOffsets: readonly (readonly [number, number])[] = [
+    [-10, -10],
+    [10, -10],
+    [-10, 10],
+    [10, 10],
   ];
 
-  for (const offset of coneOffsets) {
-    const cone = new Circle({
-      radius: 7.5,
-      color: COLOR_SPEAKER_CONE,
-      strokeColor: overcharged ? COLOR_SPEAKER_OVERCHARGE_RIM : COLOR_SPEAKER_RIM,
-      lineWidth: overcharged ? 1.8 : 1.2,
-    });
-    const cap = new Circle({
-      radius: 2.8,
-      color: overcharged ? COLOR_SPEAKER_OVERCHARGE_CAP : COLOR_SPEAKER_CAP,
-    });
-    members.push({
-      graphic: cone,
-      offset: vec(offset.x - cone.width / 2, offset.y - cone.height / 2),
-    });
-    members.push({
-      graphic: cap,
-      offset: vec(offset.x - cap.width / 2, offset.y - cap.height / 2),
-    });
-  }
+  return createCrispCanvas({
+    width: canvasSize,
+    height: canvasSize,
+    cache: true,
+    draw: (ctx: CanvasRenderingContext2D) => {
+      ctx.fillStyle = "#18181b";
+      ctx.fillRect(pad, pad, size, size);
+      ctx.lineWidth = overcharged ? 3.5 : 3;
+      ctx.strokeStyle = overcharged ? "#67e8f9" : "#52525b";
+      ctx.strokeRect(pad, pad, size, size);
 
-  return new GraphicsGroup({
-    useAnchor: false,
-    members,
+      ctx.lineWidth = overcharged ? 2.2 : 1.5;
+      ctx.strokeStyle = overcharged ? "#22d3ee" : "#991b1b";
+      ctx.strokeRect(pad + 4, pad + 4, size - 8, size - 8);
+
+      for (const [ox, oy] of coneOffsets) {
+        const cx = c + ox;
+        const cy = c + oy;
+        ctx.beginPath();
+        ctx.arc(cx, cy, 7.5, 0, Math.PI * 2);
+        ctx.fillStyle = "#27272a";
+        ctx.fill();
+        ctx.lineWidth = overcharged ? 1.8 : 1.2;
+        ctx.strokeStyle = overcharged ? "#38bdf8" : "#71717a";
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(cx, cy, 2.8, 0, Math.PI * 2);
+        ctx.fillStyle = overcharged ? "#ecfeff" : "#09090b";
+        ctx.fill();
+      }
+    },
   });
 }
 
 function getAmpPillarGraphics(): {
-  readonly normal: GraphicsGroup;
-  readonly overcharged: GraphicsGroup;
+  readonly normal: Graphic;
+  readonly overcharged: Graphic;
 } {
   if (!cachedAmpPillarGraphics) {
     cachedAmpPillarGraphics = {
@@ -95,41 +74,50 @@ function getAmpPillarGraphics(): {
   return cachedAmpPillarGraphics;
 }
 
-function getPyroBarrelGraphics(): { readonly normal: GraphicsGroup; readonly flash: Circle } {
+function getPyroBarrelGraphics(): { readonly normal: Graphic; readonly flash: Graphic } {
   if (cachedPyroBarrelGraphics) {
     return cachedPyroBarrelGraphics;
   }
   const r = PYRO_BARREL_RADIUS;
-  const base = new Circle({
-    radius: r,
-    color: COLOR_BARREL_BODY,
-    strokeColor: COLOR_BARREL_STROKE,
-    lineWidth: 2.5,
-  });
-  const hazardStripe = new Rectangle({
-    width: r * 1.5,
-    height: 6,
-    color: COLOR_BARREL_BAND,
-  });
-  const fuseCore = new Circle({
-    radius: 4.5,
-    color: COLOR_BARREL_CORE,
+  const canvasSize = Math.ceil(r * 2 + 8);
+  const c = canvasSize / 2;
+
+  const normal = createCrispCanvas({
+    width: canvasSize,
+    height: canvasSize,
+    cache: true,
+    draw: (ctx: CanvasRenderingContext2D) => {
+      ctx.beginPath();
+      ctx.arc(c, c, r, 0, Math.PI * 2);
+      ctx.fillStyle = "#ea580c";
+      ctx.fill();
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = "#fde047";
+      ctx.stroke();
+
+      ctx.fillStyle = "#18181b";
+      ctx.fillRect(c - r * 0.75, c - 3, r * 1.5, 6);
+
+      ctx.beginPath();
+      ctx.arc(c, c, 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = "#fef08a";
+      ctx.fill();
+    },
   });
 
-  const normal = new GraphicsGroup({
-    useAnchor: false,
-    members: [
-      { graphic: base, offset: vec(-base.width / 2, -base.height / 2) },
-      { graphic: hazardStripe, offset: vec(-hazardStripe.width / 2, -hazardStripe.height / 2) },
-      { graphic: fuseCore, offset: vec(-fuseCore.width / 2, -fuseCore.height / 2) },
-    ],
-  });
-
-  const flash = new Circle({
-    radius: r + 1,
-    color: Color.White,
-    strokeColor: COLOR_BARREL_STROKE,
-    lineWidth: 2.5,
+  const flash = createCrispCanvas({
+    width: canvasSize,
+    height: canvasSize,
+    cache: true,
+    draw: (ctx: CanvasRenderingContext2D) => {
+      ctx.beginPath();
+      ctx.arc(c, c, r + 1, 0, Math.PI * 2);
+      ctx.fillStyle = "#ffffff";
+      ctx.fill();
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = "#fde047";
+      ctx.stroke();
+    },
   });
 
   cachedPyroBarrelGraphics = { normal, flash };

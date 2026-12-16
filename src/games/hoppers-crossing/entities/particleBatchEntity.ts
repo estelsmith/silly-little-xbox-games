@@ -8,32 +8,12 @@ import {
   type Scene,
   type Vector,
 } from "excalibur";
+import { CircleParticleBatch } from "../../../shared/particleBatch.ts";
+import { optimizeStaticActor } from "../../../shared/poolable.ts";
+import { getCachedColor } from "../../../shared/ui.ts";
 import { CROSSING_HEIGHT, CROSSING_WIDTH, MAX_PARTICLES, MAX_RIPPLES } from "../config.ts";
 
 const COLOR_TRANSPARENT = Color.Transparent;
-const colorCache = new Map<string, Color>();
-
-function getColor(hex: string): Color {
-  let c = colorCache.get(hex);
-  if (!c) {
-    c = Color.fromHex(hex);
-    colorCache.set(hex, c);
-  }
-  return c;
-}
-
-interface ParticleSlot {
-  active: boolean;
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  radius: number;
-  remainingSec: number;
-  totalSec: number;
-  color: Color;
-  readonly pos: Vector;
-}
 
 interface RippleSlot {
   active: boolean;
@@ -49,33 +29,28 @@ interface RippleSlot {
 
 /**
  * Fixed-capacity ring-buffer particle & water ripple renderer for Hopper's Crossing.
- * Zero per-frame allocations and distinct pre-allocated Vectors per slot.
+ * Delegates circle particles to shared CircleParticleBatch and keeps expanding ring ripples.
  */
 export class CrossingParticleBatch {
-  private readonly particles: readonly ParticleSlot[];
+  private readonly circleBatch: CircleParticleBatch;
   private readonly ripples: readonly RippleSlot[];
-  private nextParticleIndex = 0;
   private nextRippleIndex = 0;
-  private activeParticleCount = 0;
   private activeRippleCount = 0;
 
   readonly rippleActor: Actor;
   readonly particleActor: Actor;
 
   constructor() {
-    const defaultColor = getColor("#fde047");
-    this.particles = Array.from({ length: MAX_PARTICLES }, () => ({
-      active: false,
-      x: 0,
-      y: 0,
-      vx: 0,
-      vy: 0,
-      radius: 4,
-      remainingSec: 0,
-      totalSec: 0.4,
-      color: defaultColor,
-      pos: vec(0, 0),
-    }));
+    this.circleBatch = new CircleParticleBatch({
+      name: "hoppers-particle-batch",
+      width: CROSSING_WIDTH,
+      height: CROSSING_HEIGHT,
+      maxParticles: MAX_PARTICLES,
+      z: 28,
+      defaultDrag: 4.5,
+      minLifetimeSec: 0.05,
+    });
+    this.particleActor = this.circleBatch.actor;
 
     this.ripples = Array.from({ length: MAX_RIPPLES }, () => ({
       active: false,
@@ -85,7 +60,7 @@ export class CrossingParticleBatch {
       endRadius: 34,
       remainingSec: 0,
       totalSec: 0.45,
-      color: getColor("#bae6fd"),
+      color: getCachedColor("#bae6fd"),
       pos: vec(0, 0),
     }));
 
@@ -95,6 +70,7 @@ export class CrossingParticleBatch {
       z: 8,
       collisionType: CollisionType.PreventCollision,
     });
+    optimizeStaticActor(this.rippleActor);
     this.rippleActor.graphics.localBounds = BoundingBox.fromDimension(
       CROSSING_WIDTH,
       CROSSING_HEIGHT,
@@ -103,25 +79,10 @@ export class CrossingParticleBatch {
     this.rippleActor.graphics.onPostDraw = (ctx: ExcaliburGraphicsContext): void => {
       this.drawRipples(ctx);
     };
-
-    this.particleActor = new Actor({
-      name: "hoppers-particle-batch",
-      pos: vec(0, 0),
-      z: 28,
-      collisionType: CollisionType.PreventCollision,
-    });
-    this.particleActor.graphics.localBounds = BoundingBox.fromDimension(
-      CROSSING_WIDTH,
-      CROSSING_HEIGHT,
-      vec(0, 0),
-    );
-    this.particleActor.graphics.onPostDraw = (ctx: ExcaliburGraphicsContext): void => {
-      this.drawParticles(ctx);
-    };
   }
 
   get activeParticles(): number {
-    return this.activeParticleCount;
+    return this.circleBatch.activeCount;
   }
 
   get activeRipples(): number {
@@ -130,7 +91,7 @@ export class CrossingParticleBatch {
 
   attachToScene(scene: Scene): void {
     scene.add(this.rippleActor);
-    scene.add(this.particleActor);
+    this.circleBatch.attachToScene(scene);
   }
 
   spawnSplash(x: number, y: number): void {
@@ -160,27 +121,7 @@ export class CrossingParticleBatch {
     radius = 4,
     lifetimeSec = 0.4,
   ): void {
-    const color = getColor(colorHex);
-    for (let i = 0; i < count; i += 1) {
-      const slot = this.particles[this.nextParticleIndex];
-      this.nextParticleIndex = (this.nextParticleIndex + 1) % MAX_PARTICLES;
-      if (!slot) continue;
-      if (!slot.active) {
-        slot.active = true;
-        this.activeParticleCount += 1;
-      }
-      const angle = (Math.PI * 2 * i) / Math.max(1, count) + (Math.random() - 0.5) * 0.45;
-      const spd = speed * (0.45 + Math.random() * 0.75);
-      const life = Math.max(0.05, lifetimeSec * (0.75 + Math.random() * 0.5));
-      slot.x = x;
-      slot.y = y;
-      slot.vx = Math.cos(angle) * spd;
-      slot.vy = Math.sin(angle) * spd;
-      slot.radius = radius * (0.7 + Math.random() * 0.55);
-      slot.remainingSec = life;
-      slot.totalSec = life;
-      slot.color = color;
-    }
+    this.circleBatch.spawnBurst(x, y, count, colorHex, speed, radius, lifetimeSec, 0.45);
   }
 
   spawnRipple(
@@ -204,29 +145,14 @@ export class CrossingParticleBatch {
     slot.endRadius = endRadius;
     slot.remainingSec = Math.max(0.05, lifetimeSec);
     slot.totalSec = slot.remainingSec;
-    slot.color = getColor(colorHex);
+    slot.color = getCachedColor(colorHex);
   }
 
   step(dtSec: number): void {
     if (dtSec <= 0) {
       return;
     }
-    const damping = Math.exp(-4.5 * dtSec);
-    if (this.activeParticleCount > 0) {
-      for (const slot of this.particles) {
-        if (!slot.active) continue;
-        slot.remainingSec -= dtSec;
-        if (slot.remainingSec <= 0) {
-          slot.active = false;
-          this.activeParticleCount -= 1;
-          continue;
-        }
-        slot.x += slot.vx * dtSec;
-        slot.y += slot.vy * dtSec;
-        slot.vx *= damping;
-        slot.vy *= damping;
-      }
-    }
+    this.circleBatch.step(dtSec, 0);
 
     if (this.activeRippleCount > 0) {
       for (const slot of this.ripples) {
@@ -241,28 +167,12 @@ export class CrossingParticleBatch {
   }
 
   clear(): void {
-    for (const slot of this.particles) {
-      slot.active = false;
-    }
+    this.circleBatch.clear();
     for (const slot of this.ripples) {
       slot.active = false;
     }
-    this.nextParticleIndex = 0;
     this.nextRippleIndex = 0;
-    this.activeParticleCount = 0;
     this.activeRippleCount = 0;
-  }
-
-  private drawParticles(ctx: ExcaliburGraphicsContext): void {
-    if (this.activeParticleCount === 0) return;
-    ctx.save();
-    for (const slot of this.particles) {
-      if (!slot.active) continue;
-      slot.pos.setTo(slot.x, slot.y);
-      ctx.opacity = Math.max(0, slot.remainingSec / slot.totalSec);
-      ctx.drawCircle(slot.pos, slot.radius, slot.color);
-    }
-    ctx.restore();
   }
 
   private drawRipples(ctx: ExcaliburGraphicsContext): void {

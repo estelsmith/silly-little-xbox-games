@@ -33,6 +33,8 @@ export interface GameRuntimeShellOptions {
   readonly debug?: DebugRegistry;
   readonly getAudioContext?: () => AudioContext | null;
   readonly uiSounds?: UiSoundEffects;
+  readonly onSuspend?: () => void;
+  readonly onResume?: () => void;
 }
 
 interface ActiveCustomGame {
@@ -48,6 +50,8 @@ export class GameRuntimeShell {
   private readonly hostContainer: HTMLElement;
   private readonly debug?: DebugRegistry;
   private readonly uiSounds?: UiSoundEffects;
+  private readonly onSuspend?: () => void;
+  private readonly onResume?: () => void;
   private readonly gameContext: GameContext;
 
   private readonly loadedExcaliburScenes = new Set<string>();
@@ -64,6 +68,8 @@ export class GameRuntimeShell {
     this.hostContainer = options.hostContainer;
     this.debug = options.debug;
     this.uiSounds = options.uiSounds;
+    this.onSuspend = options.onSuspend;
+    this.onResume = options.onResume;
 
     this.engine.addScene(this.idleSceneKey, new Scene());
 
@@ -167,32 +173,36 @@ export class GameRuntimeShell {
       return undefined;
     }
     const isCurrent = (): boolean => generation === this.launchGeneration;
+    const register = (handle: GameDebugHandle): void => {
+      if (isCurrent()) {
+        debug.register(handle);
+      }
+    };
+    const unregister = (gameId: string): void => {
+      if (isCurrent()) {
+        debug.unregister(gameId);
+      }
+    };
+    const setScene = (sceneKey: string): void => {
+      if (isCurrent()) {
+        debug.setScene(sceneKey);
+      }
+    };
+    const boundCache = new Map<PropertyKey, unknown>([
+      ["register", register],
+      ["unregister", unregister],
+      ["setScene", setScene],
+    ]);
     return new Proxy(debug, {
       get(target, prop): unknown {
-        if (prop === "register") {
-          return (handle: GameDebugHandle): void => {
-            if (isCurrent()) {
-              target.register(handle);
-            }
-          };
-        }
-        if (prop === "unregister") {
-          return (gameId: string): void => {
-            if (isCurrent()) {
-              target.unregister(gameId);
-            }
-          };
-        }
-        if (prop === "setScene") {
-          return (sceneKey: string): void => {
-            if (isCurrent()) {
-              target.setScene(sceneKey);
-            }
-          };
+        if (boundCache.has(prop)) {
+          return boundCache.get(prop);
         }
         const value: unknown = Reflect.get(target, prop, target);
         if (typeof value === "function") {
-          return (value as (...args: unknown[]) => unknown).bind(target);
+          const bound = (value as (...args: unknown[]) => unknown).bind(target);
+          boundCache.set(prop, bound);
+          return bound;
         }
         return value;
       },
@@ -243,6 +253,7 @@ export class GameRuntimeShell {
       if (this.engine.clock.isRunning) {
         this.engine.clock.stop();
       }
+      this.onSuspend?.();
       this.engine.canvas.style.display = "none";
       this.excaliburSuspended = true;
     }
@@ -300,6 +311,7 @@ export class GameRuntimeShell {
     if (!this.excaliburSuspended) {
       return;
     }
+    this.onResume?.();
     this.engine.canvas.style.display = "block";
     this.engine.setInputEnabled(true);
     if (!this.engine.clock.isRunning) {

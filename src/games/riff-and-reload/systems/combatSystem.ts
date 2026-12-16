@@ -4,7 +4,7 @@ import type { MetalAudioEngine } from "../audio/metalAudio.ts";
 import { ArenaPropComponent } from "../components/arenaPropComponent.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
-import type { PlayerSlot } from "../components/playerComponent.ts";
+import { PlayerComponent, type PlayerSlot } from "../components/playerComponent.ts";
 import { isLiveActor, PoolableComponent, releaseEntity } from "../../../shared/poolable.ts";
 import { ProjectileComponent } from "../components/projectileComponent.ts";
 import { StageHazardComponent } from "../components/stageHazardComponent.ts";
@@ -38,9 +38,35 @@ import {
   isBlockedByFrontalShield,
   isPlayerAlive,
   resolveEnemyDeath,
+  rumbleForPlayer,
   testBulletAgainstPillar,
   type PillarHitNormal,
 } from "./arenaCollision.ts";
+
+function segmentIntersectsCircleSq(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  cx: number,
+  cy: number,
+  rSq: number,
+): boolean {
+  const abx = bx - ax;
+  const aby = by - ay;
+  const lenSq = abx * abx + aby * aby;
+  if (lenSq <= 1e-6) {
+    const dx = bx - cx;
+    const dy = by - cy;
+    return dx * dx + dy * dy <= rSq;
+  }
+  const t = Math.max(0, Math.min(1, ((cx - ax) * abx + (cy - ay) * aby) / lenSq));
+  const px = ax + abx * t;
+  const py = ay + aby * t;
+  const dx = px - cx;
+  const dy = py - cy;
+  return dx * dx + dy * dy <= rSq;
+}
 
 interface CachedEnemyEntry {
   actor: Actor;
@@ -66,6 +92,8 @@ export class CombatSystem extends System {
   private readonly propsScratch: Actor[] = [];
   private readonly playersScratch: Actor[] = [];
   private readonly alivePlayersScratch: Actor[] = [];
+  private readonly arcTopEntriesScratch: CachedEnemyEntry[] = [];
+  private readonly arcTopDistSqScratch: number[] = [];
   private readonly pillarHitNormalScratch: PillarHitNormal = { nx: 0, ny: 0 };
 
   constructor(
@@ -88,6 +116,8 @@ export class CombatSystem extends System {
     this.enemyActorsScratch.length = 0;
     this.enemyEntriesPool.length = 0;
     this.enemyEntriesScratch.length = 0;
+    this.arcTopEntriesScratch.length = 0;
+    this.arcTopDistSqScratch.length = 0;
     this.propsScratch.length = 0;
     this.playersScratch.length = 0;
     this.alivePlayersScratch.length = 0;
@@ -291,10 +321,20 @@ export class CombatSystem extends System {
           if (proj.hitEntityIds.has(barrelHitKey)) {
             continue;
           }
-          const bdx = bullet.pos.x - prop.pos.x;
-          const bdy = bullet.pos.y - prop.pos.y;
+          const prevX = bullet.pos.x - bullet.vel.x * dtSec;
+          const prevY = bullet.pos.y - bullet.vel.y * dtSec;
           const rSum = proj.radius + propComp.radius;
-          if (bdx * bdx + bdy * bdy <= rSum * rSum) {
+          if (
+            segmentIntersectsCircleSq(
+              prevX,
+              prevY,
+              bullet.pos.x,
+              bullet.pos.y,
+              prop.pos.x,
+              prop.pos.y,
+              rSum * rSum,
+            )
+          ) {
             proj.hitEntityIds.add(barrelHitKey);
             if (propComp.applyDamage(proj.damage)) {
               if (propComp.currentGraphicName !== "flash") {
@@ -324,7 +364,14 @@ export class CombatSystem extends System {
                   labelText: "PYRO BLAST!",
                 });
                 this.scene.camera.shake(12, 12, 220);
-                this.input?.rumble?.({ durationMs: 180, weakMagnitude: 0.8, strongMagnitude: 0.7 });
+                const shooterComp = shooter?.has(PlayerComponent)
+                  ? shooter.get(PlayerComponent)
+                  : undefined;
+                rumbleForPlayer(this.input, this.state, shooterComp, {
+                  durationMs: 180,
+                  weakMagnitude: 0.8,
+                  strongMagnitude: 0.7,
+                });
                 this.state.addIntensity(0.28);
               }
             }
@@ -346,6 +393,8 @@ export class CombatSystem extends System {
       if (proj.faction === "player") {
         const bx = bullet.pos.x;
         const by = bullet.pos.y;
+        const prevX = bx - bullet.vel.x * dtSec;
+        const prevY = by - bullet.vel.y * dtSec;
         const bRadius = proj.radius;
         for (const entry of enemyEntries) {
           const enemy = entry.actor;
@@ -358,7 +407,17 @@ export class CombatSystem extends System {
           const dx = bx - enemy.pos.x;
           const dy = by - enemy.pos.y;
           const hitDist = bRadius + enemyComp.radius;
-          if (dx * dx + dy * dy <= hitDist * hitDist) {
+          if (
+            segmentIntersectsCircleSq(
+              prevX,
+              prevY,
+              bx,
+              by,
+              enemy.pos.x,
+              enemy.pos.y,
+              hitDist * hitDist,
+            )
+          ) {
             // Check frontal shield block on Shielded Roadie
             if (
               enemyComp.archetype === "shielded" &&
@@ -721,20 +780,31 @@ export class CombatSystem extends System {
     }
 
     const maxDistSq = AMP_PILLAR_ARC_RADIUS * AMP_PILLAR_ARC_RADIUS;
-    const candidates: { readonly entry: CachedEnemyEntry; readonly distSq: number }[] = [];
+    const targets = this.arcTopEntriesScratch;
+    const targetDistSq = this.arcTopDistSqScratch;
+    targets.length = 0;
+    targetDistSq.length = 0;
     for (const entry of enemyEntries) {
       if (!isLiveEnemyEntry(entry)) continue;
       const dx = entry.actor.pos.x - pillar.pos.x;
       const dy = entry.actor.pos.y - pillar.pos.y;
       const distSq = dx * dx + dy * dy;
-      if (distSq <= maxDistSq) {
-        candidates.push({ entry, distSq });
+      if (distSq > maxDistSq) continue;
+      let insertIdx = targets.length;
+      while (insertIdx > 0 && distSq < (targetDistSq[insertIdx - 1] ?? Number.POSITIVE_INFINITY)) {
+        insertIdx -= 1;
+      }
+      if (insertIdx < AMP_PILLAR_ARC_MAX_TARGETS) {
+        targets.splice(insertIdx, 0, entry);
+        targetDistSq.splice(insertIdx, 0, distSq);
+        if (targets.length > AMP_PILLAR_ARC_MAX_TARGETS) {
+          targets.pop();
+          targetDistSq.pop();
+        }
       }
     }
-    candidates.sort((a, b) => a.distSq - b.distSq);
-    const targets = candidates.slice(0, AMP_PILLAR_ARC_MAX_TARGETS);
 
-    for (const { entry } of targets) {
+    for (const entry of targets) {
       const target = entry.actor;
       if (!isLiveEnemyEntry(entry)) continue;
       if (this.pools) {
@@ -822,5 +892,7 @@ export class CombatSystem extends System {
       }
       this.state.addIntensity(0.14);
     }
+    targets.length = 0;
+    targetDistSq.length = 0;
   }
 }

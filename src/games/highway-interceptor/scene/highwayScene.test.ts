@@ -60,6 +60,7 @@ function createTestHarness() {
     drawWidth: 1280,
     drawHeight: 720,
     canvas: { style: canvasStyle },
+    stats: { currFrame: { actors: { killed: 0 } } },
   } as unknown as Engine;
 
   Object.defineProperty(scene, "engine", {
@@ -359,7 +360,7 @@ describe("HighwayInterceptorScene lifecycle, overlays & debug bridge", () => {
     expect(h.scene.actors.filter((a) => a.name === "pause-tips-card")).toHaveLength(1);
     expect(controlsCard?.graphics.current).toBe(controlsCanvasBefore);
 
-    // 2. onDeactivate detaches player, pooled non-label & pause-card graphics and resets button pointers
+    // 2. onDeactivate clears the scene, detaches player/pooled/pause-card graphics and disposes buttons
     const player = h.scene.actors.find((a) => a.name === "highway-player");
     expect(player?.graphics.current).toBeDefined();
     const playerGraphicBefore = player?.graphics.current;
@@ -373,24 +374,30 @@ describe("HighwayInterceptorScene lifecycle, overlays & debug bridge", () => {
     launcherBtn?.emit("pointerdown", {} as never);
     h.scene.onDeactivate();
 
+    expect(h.scene.actors).toHaveLength(0);
     expect(player?.graphics.current).toBeUndefined();
     expect(controlsCard?.graphics.current).toBeUndefined();
     expect(tipsCard?.graphics.current).toBeUndefined();
+    launcherBtn?.emit("pointerup", {} as never);
+    expect(h.returnToLauncher).not.toHaveBeenCalled();
 
-    // Re-activating re-attaches a fresh player graphic; re-pausing rebuilds pause canvases without duplicating actors
+    // Re-activating rebuilds fresh player/HUD actors; re-pausing rebuilds pause canvases without duplicating actors
     h.scene.onActivate();
-    expect(player?.graphics.current).toBeDefined();
-    expect(player?.graphics.current).not.toBe(playerGraphicBefore);
+    const playerAfter = h.scene.actors.find((a) => a.name === "highway-player");
+    expect(playerAfter).toBeDefined();
+    expect(playerAfter).not.toBe(player);
+    expect(playerAfter?.graphics.current).toBeDefined();
+    expect(playerAfter?.graphics.current).not.toBe(playerGraphicBefore);
 
     h.setJustPressed({ pause: true });
     h.scene.onPreUpdate();
-    expect(h.scene.actors.filter((a) => a.name === "pause-controls-card")).toHaveLength(1);
-    expect(h.scene.actors.filter((a) => a.name === "pause-tips-card")).toHaveLength(1);
-    expect(controlsCard?.graphics.current).toBeDefined();
-    expect(controlsCard?.graphics.current).not.toBe(controlsCanvasBefore);
-    expect(tipsCard?.graphics.current).toBeDefined();
-    launcherBtn?.emit("pointerup", {} as never);
-    expect(h.returnToLauncher).not.toHaveBeenCalled();
+    const controlsCardsAfter = h.scene.actors.filter((a) => a.name === "pause-controls-card");
+    const tipsCardsAfter = h.scene.actors.filter((a) => a.name === "pause-tips-card");
+    expect(controlsCardsAfter).toHaveLength(1);
+    expect(tipsCardsAfter).toHaveLength(1);
+    expect(controlsCardsAfter[0]?.graphics.current).toBeDefined();
+    expect(controlsCardsAfter[0]?.graphics.current).not.toBe(controlsCanvasBefore);
+    expect(tipsCardsAfter[0]?.graphics.current).toBeDefined();
 
     // Unpause for frozen-sim debug projectile test
     h.setJustPressed({ pause: true });
@@ -556,5 +563,82 @@ describe("HighwayInterceptorScene lifecycle, overlays & debug bridge", () => {
     expect(h.debug.getState()?.isDebugPanelPaused).toBe(false);
     expect(h.canvasStyle.cursor).toBe("none");
     h.scene.onDeactivate();
+  });
+
+  it("guards stepSimulationFrame while paused/gameOver, replaces duplicate debug vans, and throttles HUD speedometer text", () => {
+    const h = createTestHarness();
+    h.scene.onInitialize(h.fakeEngine);
+    h.scene.onActivate();
+    const handle = h.debug.getActive();
+    expect(handle).not.toBeNull();
+
+    // 1. spawnVan replaces existing live van instead of stacking duplicates
+    handle?.actions?.spawnVan?.("smoke_screen");
+    handle?.actions?.spawnVan?.("oil_slick");
+    const liveVans = h.scene.actors.filter(
+      (a) => isLiveActor(a) && a.name === "highway-weapons-van",
+    );
+    expect(liveVans).toHaveLength(1);
+
+    // 2. stepFrame returns early when paused or gameOver
+    handle?.actions?.fireGuns?.();
+    const bullet = h.scene.actors.find(
+      (a) =>
+        isLiveActor(a) && a.has(ProjectileComponent) && a.get(ProjectileComponent).kind === "mg",
+    );
+    expect(bullet).toBeDefined();
+    const bulletYBeforePause = bullet?.pos.y ?? 0;
+    h.setJustPressed({ pause: true });
+    h.scene.onPreUpdate();
+    h.clearInput();
+    expect(h.debug.getState()?.isPaused).toBe(true);
+    h.debug.invoke("stepFrame", 16);
+    expect(bullet?.pos.y).toBe(bulletYBeforePause);
+
+    h.setJustPressed({ pause: true });
+    h.scene.onPreUpdate();
+    h.clearInput();
+    expect(h.debug.getState()?.isPaused).toBe(false);
+    h.debug.invoke("triggerGameOver");
+    h.debug.invoke("stepFrame", 16);
+    expect(bullet?.pos.y).toBe(bulletYBeforePause);
+    h.scene.onDeactivate();
+
+    // 3. HighwayHud throttles 1-MPH text churn within 60ms while keeping fill bar live
+    const hudScene = new Scene();
+    const state = new HighwayMatchState();
+    state.reset();
+    const hud = new HighwayHud(hudScene, {
+      onResume: vi.fn(),
+      onRestart: vi.fn(),
+      onReturnToLauncher: vi.fn(),
+    });
+    const speedLabel = hudScene.actors.find((a) => "text" in a && a.text === "102 MPH") as
+      { text: string } | undefined;
+    expect(speedLabel).toBeDefined();
+
+    state.speedMph = 102;
+    state.elapsedSec = 0;
+    hud.sync(state);
+    expect(speedLabel?.text).toBe("102 MPH");
+
+    // 1 MPH delta within 20ms skips text re-rasterization
+    state.speedMph = 103;
+    state.elapsedSec = 0.02;
+    hud.sync(state);
+    expect(speedLabel?.text).toBe("102 MPH");
+
+    // Advancing past 60ms flushes pending 1 MPH change
+    state.speedMph = 104;
+    state.elapsedSec = 0.08;
+    hud.sync(state);
+    expect(speedLabel?.text).toBe("104 MPH");
+
+    // >= 2 MPH jump updates immediately even within 16ms
+    state.speedMph = 107;
+    state.elapsedSec = 0.096;
+    hud.sync(state);
+    expect(speedLabel?.text).toBe("107 MPH");
+    hud.dispose();
   });
 });

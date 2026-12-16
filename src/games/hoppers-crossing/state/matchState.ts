@@ -71,8 +71,8 @@ export class HoppersMatchState {
   reset(): void {
     const records = loadHoppersHighScore();
     this.score = 0;
-    this.bestScore = records.bestScore;
-    this.bestLevel = records.bestLevel;
+    this.bestScore = Math.max(this.bestScore, records.bestScore);
+    this.bestLevel = Math.max(this.bestLevel, records.bestLevel);
     this.level = 1;
     this.lives = STARTING_LIVES;
     this.extraLifeAwarded = false;
@@ -240,7 +240,10 @@ export class HoppersMatchState {
   }
 
   persistRecords(): void {
-    const saved = saveHoppersHighScore(this.score, this.level);
+    const saved = saveHoppersHighScore(
+      Math.max(this.score, this.bestScore),
+      Math.max(this.level, this.bestLevel),
+    );
     this.bestScore = saved.bestScore;
     this.bestLevel = saved.bestLevel;
   }

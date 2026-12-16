@@ -65,7 +65,10 @@ export function configureShockwaveRingEntity(
   actor.scale.setTo(0.2, 0.2);
   actor.graphics.opacity = 1;
   actor.graphics.isVisible = true;
-  actor.graphics.use(getRingGraphic(maxRadius, colorHex, lineWidth));
+  const nextGraphic = getRingGraphic(maxRadius, colorHex, lineWidth);
+  if (actor.graphics.current !== nextGraphic) {
+    actor.graphics.use(nextGraphic);
+  }
 
   actor.get(VfxComponent).reconfigure({
     kind: "ring",
@@ -94,7 +97,10 @@ export function configureFlashEntity(
   actor.scale.setTo(1, 1);
   actor.graphics.opacity = 0.92;
   actor.graphics.isVisible = true;
-  actor.graphics.use(getFlashGraphic(radius, colorHex));
+  const nextGraphic = getFlashGraphic(radius, colorHex);
+  if (actor.graphics.current !== nextGraphic) {
+    actor.graphics.use(nextGraphic);
+  }
 
   actor.get(VfxComponent).reconfigure({
     kind: "flash",
@@ -117,7 +123,10 @@ export function configureScorchEntity(actor: Actor, x: number, y: number, radius
   actor.scale.setTo(s, s);
   actor.graphics.opacity = 0.85;
   actor.graphics.isVisible = true;
-  actor.graphics.use(getScorchGraphic());
+  const nextGraphic = getScorchGraphic();
+  if (actor.graphics.current !== nextGraphic) {
+    actor.graphics.use(nextGraphic);
+  }
 
   actor.get(VfxComponent).reconfigure({
     kind: "scorch",

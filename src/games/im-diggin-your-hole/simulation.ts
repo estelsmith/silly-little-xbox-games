@@ -182,6 +182,16 @@ const VAULT_LOOT_DEF: LootDef = {
   weight: 1,
 };
 
+const EMPTY_EVENTS: readonly SimEvent[] = Object.freeze([]);
+
+interface ResetOptions {
+  readonly skipWorldReset?: boolean;
+  readonly skipSaveSummaryRefresh?: boolean;
+  readonly skipWorldRevision?: boolean;
+  readonly skipUpdateProximity?: boolean;
+  readonly skipWelcomeToast?: boolean;
+}
+
 export class DigSimulation {
   readonly world = new VoxelWorld();
 
@@ -294,9 +304,21 @@ export class DigSimulation {
   }
 
   reset(seed = this.seed, targetMode: GameMode = "playing"): void {
-    this.worldRevision += 1;
+    this.resetInternal(seed, targetMode);
+  }
+
+  private resetInternal(
+    seed = this.seed,
+    targetMode: GameMode = "playing",
+    options: ResetOptions = {},
+  ): void {
+    if (!options.skipWorldRevision) {
+      this.worldRevision += 1;
+    }
     this.seed = seed;
-    this.world.reset();
+    if (!options.skipWorldReset) {
+      this.world.reset();
+    }
     this.mode = targetMode;
     this.returnToLauncherRequested = false;
 
@@ -354,15 +376,19 @@ export class DigSimulation {
     this.stats.elapsedSec = 0;
 
     this.generateWorldContents(seed);
-    this.refreshSaveSummary();
-    this.updateProximityAndTarget();
-    if (targetMode === "playing") {
+    if (!options.skipSaveSummaryRefresh) {
+      this.refreshSaveSummary();
+    }
+    if (!options.skipUpdateProximity) {
+      this.updateProximityAndTarget();
+    }
+    if (targetMode === "playing" && !options.skipWelcomeToast) {
       this.pushToast(
         "Welcome to your backyard! Dig straight down inside the chalk zone.",
         "info",
         5.0,
       );
-    } else {
+    } else if (targetMode !== "playing") {
       this.toast = null;
     }
   }
@@ -507,13 +533,26 @@ export class DigSimulation {
     return total;
   }
 
-  consumeEvents(): SimEvent[] {
+  consumeEvents(): readonly SimEvent[] {
     if (this.events.length === 0) {
-      return [];
+      return EMPTY_EVENTS;
     }
     const copy = this.events.slice();
     this.events.length = 0;
     return copy;
+  }
+
+  addDebugLamp(pos: Vec3, normal: Vec3 = { x: 0, y: 1, z: 0 }): PlacedLamp {
+    if (this.placedLamps.length >= MAX_PLACED_LAMPS) {
+      this.placedLamps.shift();
+    }
+    const lamp: PlacedLamp = {
+      id: `debug-lamp-${String(this.nextEntityUid++)}`,
+      pos: { x: pos.x, y: pos.y, z: pos.z },
+      normal: { x: normal.x, y: normal.y, z: normal.z },
+    };
+    this.placedLamps.push(lamp);
+    return lamp;
   }
 
   pushToast(text: string, tone: SimToast["tone"], durationSec = 3.2): void {
@@ -643,8 +682,15 @@ export class DigSimulation {
       return false;
     }
 
-    this.reset(data.seed, "playing");
+    this.resetInternal(data.seed, "playing", {
+      skipWorldReset: true,
+      skipSaveSummaryRefresh: true,
+      skipWorldRevision: true,
+      skipUpdateProximity: true,
+      skipWelcomeToast: true,
+    });
     if (!this.world.importDensityBytes(densityBytes)) {
+      this.reset(data.seed, "playing");
       return false;
     }
 

@@ -6,6 +6,7 @@ import {
   vec,
   type ExcaliburGraphicsContext,
 } from "excalibur";
+import { optimizeStaticActor } from "../../../shared/poolable.ts";
 import { VecPool } from "../../../shared/vecPool.ts";
 import {
   GUARDRAIL_LEFT_X,
@@ -77,6 +78,7 @@ export function createHighwayBackdropEntity(state: HighwayMatchState): Actor {
     z: 0,
     collisionType: CollisionType.PreventCollision,
   });
+  optimizeStaticActor(actor);
 
   // Explicit bounds so Excalibur's OffscreenSystem never culls the full-screen road renderer
   actor.graphics.localBounds = BoundingBox.fromDimension(HIGHWAY_WIDTH, HIGHWAY_HEIGHT, vec(0, 0));
@@ -91,9 +93,9 @@ export function createHighwayBackdropEntity(state: HighwayMatchState): Actor {
       SECTOR_PALETTES[0];
     const scrollY = state.roadScrollY;
 
-    // 1. Coastal Ocean (left) & Cliffside Terrain (right)
-    ctx.drawRectangle(nextVec(0, 0), 210, HIGHWAY_HEIGHT, palette.oceanDeep);
-    ctx.drawRectangle(nextVec(165, 0), 72, HIGHWAY_HEIGHT, palette.oceanMid);
+    // 1. Coastal Ocean (left) & Cliffside Terrain (right) — exact abutting strips without overdraw
+    ctx.drawRectangle(nextVec(0, 0), 165, HIGHWAY_HEIGHT, palette.oceanDeep);
+    ctx.drawRectangle(nextVec(165, 0), 65, HIGHWAY_HEIGHT, palette.oceanMid);
     ctx.drawRectangle(nextVec(230, 0), GUARDRAIL_LEFT_X - 230, HIGHWAY_HEIGHT, palette.sand);
     ctx.drawRectangle(
       nextVec(GUARDRAIL_RIGHT_X, 0),

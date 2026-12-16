@@ -23,6 +23,7 @@ import {
   ALL_CIVILIAN_ARCHETYPES,
   ALL_ENEMY_ARCHETYPES,
   CRUISE_SPEED_MPH,
+  HIGHWAY_HEIGHT,
   LANE_CENTERS,
   MAX_FLOATING_TEXT_POOL_SIZE,
   MAX_SPEED_MPH,
@@ -62,6 +63,7 @@ import {
   computeSectorForDistance,
   getComboTierInfo,
 } from "./state/matchState.ts";
+import { triggerEnemyTakedown } from "./systems/combatEffects.ts";
 import { HighwayCollisionSystem } from "./systems/highwayCollisionSystem.ts";
 import { LifetimeSystem } from "./systems/lifetimeSystem.ts";
 import { PlayerDriveSystem, readDriveControls } from "./systems/playerDriveSystem.ts";
@@ -780,17 +782,17 @@ describe("Highway Interceptor core state, graphics, audio & ECS systems", () => 
       vi.fn(),
     );
 
-    // 2. Frame-rate-independent distance score awards points at 60 FPS (16ms) and 120 FPS (8ms)
+    // 2. Frame-rate-independent distance score awards 10-pt batches identically at 60 FPS (16ms) and 120 FPS (8ms)
     state.score = 0;
-    for (let i = 0; i < 60; i += 1) {
+    for (let i = 0; i < 160; i += 1) {
       spawner.onUpdate(16);
     }
     const scoreAt60Fps = state.score;
-    expect(scoreAt60Fps).toBeGreaterThan(0);
+    expect(scoreAt60Fps).toBeGreaterThanOrEqual(10);
 
     state.reset();
     spawner.reset();
-    for (let i = 0; i < 120; i += 1) {
+    for (let i = 0; i < 320; i += 1) {
       spawner.onUpdate(8);
     }
     expect(state.score).toBe(scoreAt60Fps);
@@ -1418,5 +1420,105 @@ describe("Highway Interceptor core state, graphics, audio & ECS systems", () => 
     };
     readDriveControls(fallbackReader);
     expect(getSnapshotSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("clamps takedown callout Y, bounds all entity pools under spam, and starts engine audio on async resume", async () => {
+    const scene = new Scene();
+    const state = new HighwayMatchState();
+    state.reset();
+    const audio = new HighwayAudioEngine(() => null);
+    const pools = new HighwayEntityPools(scene);
+    pools.attachAndWarm();
+
+    // 1. Takedown floating text Y clamps cleanly inside visible highway HUD bounds
+    const topEnemy = pools.spawnEnemy("switcher", getLaneCenter(1), -20, 1);
+    triggerEnemyTakedown({
+      enemyActor: topEnemy,
+      basePoints: 100,
+      tag: "TOP",
+      state,
+      audio,
+      pools,
+    });
+    const bottomEnemy = pools.spawnEnemy("switcher", getLaneCenter(2), HIGHWAY_HEIGHT + 50, 2);
+    triggerEnemyTakedown({
+      enemyActor: bottomEnemy,
+      basePoints: 100,
+      tag: "BOT",
+      state,
+      audio,
+      pools,
+    });
+    const textLabels = scene.actors.filter(
+      (a) => isLiveActor(a) && a.name === "highway-floating-text",
+    );
+    expect(textLabels.some((l) => l.pos.y === 56)).toBe(true);
+    expect(textLabels.some((l) => l.pos.y === HIGHWAY_HEIGHT - 40)).toBe(true);
+
+    // 2. All vehicle/projectile/hazard pools stay strictly capped under spawn bursts
+    const actorsBeforeSpam = scene.actors.length;
+    for (let i = 0; i < 36; i += 1) {
+      pools.spawnEnemy("switcher", getLaneCenter(i % 4), 200 + i, i % 4);
+      pools.spawnCivilian("sedan_blue", getLaneCenter(i % 4), 260 + i, i % 4);
+      pools.spawnHazard({ kind: "world_oil", x: getLaneCenter(i % 4), y: 320 + i });
+    }
+    for (let i = 0; i < 80; i += 1) {
+      pools.spawnProjectile({
+        x: 560,
+        y: 400,
+        vx: 0,
+        vy: -1200,
+        kind: "mg",
+        faction: "player",
+        damage: 15,
+        radius: 6,
+        lifetimeSec: 0.9,
+      });
+    }
+    for (let i = 0; i < 6; i += 1) {
+      pools.spawnWeaponsVan(getLaneCenter(2), 250, 2, "smoke_screen");
+    }
+    expect(scene.actors.length - actorsBeforeSpam).toBeLessThanOrEqual(
+      24 - 8 + (24 - 8) + (28 - 12) + (64 - 32) + (3 - 1),
+    );
+    pools.clear();
+    expect(pools.particles.activeParticles).toBe(0);
+
+    // 3. Suspended AudioContext starts engine loop when resume() resolves and resets sequence cleanly
+    const { ctx } = createFakeAudioContext();
+    let resolveResume!: () => void;
+    Object.defineProperty(ctx, "state", { value: "suspended", writable: true, configurable: true });
+    Object.defineProperty(ctx, "resume", {
+      value: vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            Object.defineProperty(ctx, "state", {
+              value: "running",
+              writable: true,
+              configurable: true,
+            });
+            resolveResume = resolve;
+          }),
+      ),
+      configurable: true,
+    });
+    vi.useFakeTimers();
+    try {
+      const asyncAudio = new HighwayAudioEngine(() => ctx);
+      asyncAudio.start();
+      resolveResume();
+      await Promise.resolve();
+      await Promise.resolve();
+      vi.advanceTimersByTime(200);
+      expect(asyncAudio.musicStepIndex).toBeGreaterThan(0);
+      asyncAudio.resetSequence();
+      expect(asyncAudio.musicStepIndex).toBe(0);
+      vi.advanceTimersByTime(180);
+      expect(asyncAudio.musicStepIndex).toBeGreaterThan(0);
+      asyncAudio.dispose();
+      expect(asyncAudio.musicStepIndex).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

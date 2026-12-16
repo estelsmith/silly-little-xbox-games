@@ -153,8 +153,8 @@ export class PickupSystem extends System {
               }
             }
             this.audio.playReloadPerfect();
-            this.scene?.add(
-              createWeaponFloatingTextEntity(
+            if (this.pools) {
+              this.pools.spawnWeaponCallout(
                 px,
                 py - 24,
                 newlyUnlocked,
@@ -162,8 +162,20 @@ export class PickupSystem extends System {
                 WEAPON_STATS[newlyUnlocked].colorHex,
                 19,
                 1.1,
-              ),
-            );
+              );
+            } else {
+              this.scene?.add(
+                createWeaponFloatingTextEntity(
+                  px,
+                  py - 24,
+                  newlyUnlocked,
+                  `UNLOCKED ${WEAPON_STATS[newlyUnlocked].name}!`,
+                  WEAPON_STATS[newlyUnlocked].colorHex,
+                  19,
+                  1.1,
+                ),
+              );
+            }
           } else {
             playerWeapon.refillAmpedMagazine();
             this.state.addOverdriveCharge(0.25, getPlayerSlot(targetPlayer));

@@ -1,5 +1,12 @@
 import { Actor, CollisionType, Label, vec, type Entity, type Scene } from "excalibur";
-import { PoolableComponent } from "../../../shared/poolable.ts";
+import {
+  PoolableComponent,
+  findOldestLivePoolActor,
+  optimizeStaticActor,
+} from "../../../shared/poolable.ts";
+import { HazardComponent } from "../components/hazardComponent.ts";
+import { ProjectileComponent } from "../components/projectileComponent.ts";
+import { VehicleComponent } from "../components/vehicleComponent.ts";
 import { VfxComponent } from "../components/vfxComponent.ts";
 import {
   MAX_FLOATING_TEXT_POOL_SIZE,
@@ -39,20 +46,35 @@ import {
 
 const PARK_X = -10000;
 const PARK_Y = -10000;
+const MAX_ENEMY_POOL_SIZE = 24;
+const MAX_CIVILIAN_POOL_SIZE = 24;
+const MAX_VAN_POOL_SIZE = 3;
+const MAX_PROJECTILE_POOL_SIZE = 64;
+const MAX_HAZARD_POOL_SIZE = 28;
 
 export class HighwayEntityPools {
   readonly particles = new HighwayParticleBatch();
 
   private readonly enemyFree: Actor[] = [];
+  private readonly enemyAll: Actor[] = [];
   private readonly civilianFree: Actor[] = [];
+  private readonly civilianAll: Actor[] = [];
   private readonly vanFree: Actor[] = [];
+  private readonly vanAll: Actor[] = [];
   private readonly projectileFree: Actor[] = [];
+  private readonly projectileAll: Actor[] = [];
   private readonly hazardFree: Actor[] = [];
+  private readonly hazardAll: Actor[] = [];
   private readonly vfxFree: Actor[] = [];
   private readonly vfxAll: Actor[] = [];
   private readonly floatingTextFree: Label[] = [];
   private readonly floatingTextAll: Label[] = [];
 
+  private enemyRecycleCursor = 0;
+  private civilianRecycleCursor = 0;
+  private vanRecycleCursor = 0;
+  private projectileRecycleCursor = 0;
+  private hazardRecycleCursor = 0;
   private vfxRecycleCursor = 0;
   private floatingTextRecycleCursor = 0;
 
@@ -94,35 +116,94 @@ export class HighwayEntityPools {
     laneIndex: number,
     initialSpeedMph?: number,
   ): Actor {
-    const actor = this.enemyFree.pop() ?? this.allocateEnemy();
+    let actor = this.enemyFree.pop();
+    if (!actor) {
+      if (this.enemyAll.length < MAX_ENEMY_POOL_SIZE) {
+        actor = this.allocateEnemy();
+      } else {
+        actor =
+          findOldestLivePoolActor(this.enemyAll, (a) => -a.get(VehicleComponent).ageSec) ??
+          this.enemyAll[this.enemyRecycleCursor % this.enemyAll.length] ??
+          this.allocateEnemy();
+        this.enemyRecycleCursor = (this.enemyRecycleCursor + 1) % this.enemyAll.length;
+      }
+    }
     actor.get(PoolableComponent).inPool = false;
     configureEnemyVehicleEntity(actor, archetype, x, y, laneIndex, initialSpeedMph);
     return actor;
   }
 
   spawnCivilian(archetype: CivilianArchetype, x: number, y: number, laneIndex: number): Actor {
-    const actor = this.civilianFree.pop() ?? this.allocateCivilian();
+    let actor = this.civilianFree.pop();
+    if (!actor) {
+      if (this.civilianAll.length < MAX_CIVILIAN_POOL_SIZE) {
+        actor = this.allocateCivilian();
+      } else {
+        actor =
+          findOldestLivePoolActor(this.civilianAll, (a) => -a.get(VehicleComponent).ageSec) ??
+          this.civilianAll[this.civilianRecycleCursor % this.civilianAll.length] ??
+          this.allocateCivilian();
+        this.civilianRecycleCursor = (this.civilianRecycleCursor + 1) % this.civilianAll.length;
+      }
+    }
     actor.get(PoolableComponent).inPool = false;
     configureCivilianVehicleEntity(actor, archetype, x, y, laneIndex);
     return actor;
   }
 
   spawnWeaponsVan(x: number, y: number, laneIndex: number, gadget: ActiveGadgetKind): Actor {
-    const actor = this.vanFree.pop() ?? this.allocateWeaponsVan();
+    let actor = this.vanFree.pop();
+    if (!actor) {
+      if (this.vanAll.length < MAX_VAN_POOL_SIZE) {
+        actor = this.allocateWeaponsVan();
+      } else {
+        actor =
+          findOldestLivePoolActor(this.vanAll, (a) => -a.get(VehicleComponent).ageSec) ??
+          this.vanAll[this.vanRecycleCursor % this.vanAll.length] ??
+          this.allocateWeaponsVan();
+        this.vanRecycleCursor = (this.vanRecycleCursor + 1) % this.vanAll.length;
+      }
+    }
     actor.get(PoolableComponent).inPool = false;
     configureWeaponsVanEntity(actor, x, y, laneIndex, gadget);
     return actor;
   }
 
   spawnProjectile(options: HighwayProjectileSpawnOptions): Actor {
-    const actor = this.projectileFree.pop() ?? this.allocateProjectile();
+    let actor = this.projectileFree.pop();
+    if (!actor) {
+      if (this.projectileAll.length < MAX_PROJECTILE_POOL_SIZE) {
+        actor = this.allocateProjectile();
+      } else {
+        actor =
+          findOldestLivePoolActor(
+            this.projectileAll,
+            (a) => a.get(ProjectileComponent).remainingSec,
+          ) ??
+          this.projectileAll[this.projectileRecycleCursor % this.projectileAll.length] ??
+          this.allocateProjectile();
+        this.projectileRecycleCursor =
+          (this.projectileRecycleCursor + 1) % this.projectileAll.length;
+      }
+    }
     actor.get(PoolableComponent).inPool = false;
     configureProjectileEntity(actor, options);
     return actor;
   }
 
   spawnHazard(options: RoadHazardSpawnOptions): Actor {
-    const actor = this.hazardFree.pop() ?? this.allocateHazard();
+    let actor = this.hazardFree.pop();
+    if (!actor) {
+      if (this.hazardAll.length < MAX_HAZARD_POOL_SIZE) {
+        actor = this.allocateHazard();
+      } else {
+        actor =
+          findOldestLivePoolActor(this.hazardAll, (a) => a.get(HazardComponent).remainingSec) ??
+          this.hazardAll[this.hazardRecycleCursor % this.hazardAll.length] ??
+          this.allocateHazard();
+        this.hazardRecycleCursor = (this.hazardRecycleCursor + 1) % this.hazardAll.length;
+      }
+    }
     actor.get(PoolableComponent).inPool = false;
     configureHazardEntity(actor, options);
     return actor;
@@ -178,6 +259,12 @@ export class HighwayEntityPools {
     return label;
   }
 
+  releaseActiveWeaponsVans(): void {
+    for (const van of this.vanAll) {
+      this.releaseParked(van);
+    }
+  }
+
   releaseTrafficAndHazards(): void {
     for (const entity of this.trafficEntities) {
       this.releaseParked(entity);
@@ -190,6 +277,34 @@ export class HighwayEntityPools {
       this.releaseParked(entity);
     }
     this.particles.clear();
+  }
+
+  clear(): void {
+    this.enemyFree.length = 0;
+    this.enemyAll.length = 0;
+    this.civilianFree.length = 0;
+    this.civilianAll.length = 0;
+    this.vanFree.length = 0;
+    this.vanAll.length = 0;
+    this.projectileFree.length = 0;
+    this.projectileAll.length = 0;
+    this.hazardFree.length = 0;
+    this.hazardAll.length = 0;
+    this.vfxFree.length = 0;
+    this.vfxAll.length = 0;
+    this.floatingTextFree.length = 0;
+    this.floatingTextAll.length = 0;
+    this.trafficEntities.clear();
+    this.allEntities.clear();
+    this.enemyRecycleCursor = 0;
+    this.civilianRecycleCursor = 0;
+    this.vanRecycleCursor = 0;
+    this.projectileRecycleCursor = 0;
+    this.hazardRecycleCursor = 0;
+    this.vfxRecycleCursor = 0;
+    this.floatingTextRecycleCursor = 0;
+    this.particles.clear();
+    this.warmed = false;
   }
 
   detachAllGraphics(): void {
@@ -226,7 +341,10 @@ export class HighwayEntityPools {
       if (this.vfxAll.length < MAX_VFX_POOL_SIZE) {
         actor = this.allocateVfx();
       } else {
-        actor = this.vfxAll[this.vfxRecycleCursor % this.vfxAll.length] ?? this.allocateVfx();
+        actor =
+          findOldestLivePoolActor(this.vfxAll, (a) => a.get(VfxComponent).remainingSec) ??
+          this.vfxAll[this.vfxRecycleCursor % this.vfxAll.length] ??
+          this.allocateVfx();
         this.vfxRecycleCursor = (this.vfxRecycleCursor + 1) % this.vfxAll.length;
       }
     }
@@ -251,57 +369,52 @@ export class HighwayEntityPools {
   }
 
   private allocateEnemy(): Actor {
-    return this.registerPooled(
-      createEnemyVehicleEntity("switcher", PARK_X, PARK_Y, 0),
-      this.enemyFree,
-      true,
-    );
+    const actor = createEnemyVehicleEntity("switcher", PARK_X, PARK_Y, 0);
+    optimizeStaticActor(actor, { staticMotion: false, forceOnScreen: false });
+    this.enemyAll.push(actor);
+    return this.registerPooled(actor, this.enemyFree, true);
   }
 
   private allocateCivilian(): Actor {
-    return this.registerPooled(
-      createCivilianVehicleEntity("sedan_blue", PARK_X, PARK_Y, 0),
-      this.civilianFree,
-      true,
-    );
+    const actor = createCivilianVehicleEntity("sedan_blue", PARK_X, PARK_Y, 0);
+    optimizeStaticActor(actor, { staticMotion: false, forceOnScreen: false });
+    this.civilianAll.push(actor);
+    return this.registerPooled(actor, this.civilianFree, true);
   }
 
   private allocateWeaponsVan(): Actor {
-    return this.registerPooled(
-      createWeaponsVanEntity(PARK_X, PARK_Y, 2, "smoke_screen"),
-      this.vanFree,
-      true,
-    );
+    const actor = createWeaponsVanEntity(PARK_X, PARK_Y, 2, "smoke_screen");
+    optimizeStaticActor(actor, { staticMotion: false, forceOnScreen: false });
+    this.vanAll.push(actor);
+    return this.registerPooled(actor, this.vanFree, true);
   }
 
   private allocateProjectile(): Actor {
-    return this.registerPooled(
-      createProjectileEntity({
-        x: PARK_X,
-        y: PARK_Y,
-        vx: 0,
-        vy: 0,
-        kind: "mg",
-        faction: "player",
-        damage: 1,
-        radius: 4,
-        lifetimeSec: 0.1,
-      }),
-      this.projectileFree,
-      true,
-    );
+    const actor = createProjectileEntity({
+      x: PARK_X,
+      y: PARK_Y,
+      vx: 0,
+      vy: 0,
+      kind: "mg",
+      faction: "player",
+      damage: 1,
+      radius: 4,
+      lifetimeSec: 0.1,
+    });
+    optimizeStaticActor(actor, { staticMotion: false, forceOnScreen: false });
+    this.projectileAll.push(actor);
+    return this.registerPooled(actor, this.projectileFree, true);
   }
 
   private allocateHazard(): Actor {
-    return this.registerPooled(
-      createHazardEntity({
-        kind: "world_oil",
-        x: PARK_X,
-        y: PARK_Y,
-      }),
-      this.hazardFree,
-      true,
-    );
+    const actor = createHazardEntity({
+      kind: "world_oil",
+      x: PARK_X,
+      y: PARK_Y,
+    });
+    optimizeStaticActor(actor, { staticMotion: true, forceOnScreen: true });
+    this.hazardAll.push(actor);
+    return this.registerPooled(actor, this.hazardFree, true);
   }
 
   private allocateVfx(): Actor {
@@ -310,6 +423,7 @@ export class HighwayEntityPools {
       z: 22,
       collisionType: CollisionType.PreventCollision,
     });
+    optimizeStaticActor(actor, { staticMotion: true, forceOnScreen: true });
     actor.addComponent(new VfxComponent({ kind: "flash", lifetimeSec: 0.05 }));
     this.vfxAll.push(actor);
     return this.registerPooled(actor, this.vfxFree, false);
@@ -317,6 +431,7 @@ export class HighwayEntityPools {
 
   private allocateFloatingText(): Label {
     const label = createFloatingTextEntity(PARK_X, PARK_Y, "");
+    optimizeStaticActor(label, { staticMotion: false, forceOnScreen: true });
     this.floatingTextAll.push(label);
     return this.registerPooled(label, this.floatingTextFree, false);
   }

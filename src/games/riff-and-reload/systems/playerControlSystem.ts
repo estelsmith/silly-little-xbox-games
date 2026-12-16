@@ -66,6 +66,7 @@ import {
   isPlayerAlive,
   resolveActorAgainstPillars,
   resolveEnemyDeath,
+  rumbleForPlayer,
 } from "./arenaCollision.ts";
 
 const HEAVY_WEAPON_ORDER: readonly WeaponId[] = [
@@ -211,13 +212,6 @@ export class PlayerControlSystem extends System {
   private readonly enemiesScratch: Actor[] = [];
   private readonly playersScratch: Actor[] = [];
   private readonly gamepadAimScratch: GamepadAimStepResult = { angle: 0, active: false };
-  private fallbackLastPointerX: number | null = null;
-  private fallbackLastPointerY: number | null = null;
-  private fallbackHasPointerMoved = false;
-  private fallbackAimMode: "mouse" | "gamepad" = "mouse";
-  private fallbackLastWeaponId: WeaponId | null = null;
-  private fallbackKickVelX = 0;
-  private fallbackKickVelY = 0;
 
   constructor(
     world: World,
@@ -242,13 +236,6 @@ export class PlayerControlSystem extends System {
 
   reset(): void {
     this.clearScratch();
-    this.fallbackLastPointerX = null;
-    this.fallbackLastPointerY = null;
-    this.fallbackHasPointerMoved = false;
-    this.fallbackAimMode = "mouse";
-    this.fallbackLastWeaponId = null;
-    this.fallbackKickVelX = 0;
-    this.fallbackKickVelY = 0;
   }
 
   override onUpdate(elapsedMs: number): void {
@@ -286,7 +273,6 @@ export class PlayerControlSystem extends System {
       const health = player.get(HealthComponent);
       const playerComp = player.has(PlayerComponent) ? player.get(PlayerComponent) : undefined;
       const slot: PlayerSlot = playerComp?.slot ?? 0;
-      const gamepadIndex = playerComp?.gamepadIndex;
 
       if (playerComp?.isDowned) {
         player.vel.setTo(0, 0);
@@ -307,29 +293,23 @@ export class PlayerControlSystem extends System {
           : this.input.getSnapshot();
 
       // Sync weapon-matched player silhouette whenever active weapon changes
-      if (playerComp) {
-        if (playerComp.currentGraphicName !== weapon.weaponId) {
-          playerComp.currentGraphicName = weapon.weaponId;
-          player.graphics.use(weapon.weaponId);
-        }
-        playerComp.lastWeaponId = weapon.weaponId;
-      } else if (this.fallbackLastWeaponId !== weapon.weaponId) {
-        this.fallbackLastWeaponId = weapon.weaponId;
+      if (playerComp && playerComp.currentGraphicName !== weapon.weaponId) {
+        playerComp.currentGraphicName = weapon.weaponId;
         player.graphics.use(weapon.weaponId);
       }
 
       health.tickTimers(dtSec);
       const reloadResult = weapon.tick(dtSec);
       if (reloadResult === "perfect") {
-        this.triggerPerfectReloadEffects(player, slot, gamepadIndex);
+        this.triggerPerfectReloadEffects(player, slot, playerComp);
       } else if (reloadResult === "complete") {
         this.audio.playReloadComplete();
       }
 
       // Decay weapon recoil kickback velocity
       const kickDecay = Math.exp(-14 * dtSec);
-      let kickVelX = (playerComp ? playerComp.kickVelX : this.fallbackKickVelX) * kickDecay;
-      let kickVelY = (playerComp ? playerComp.kickVelY : this.fallbackKickVelY) * kickDecay;
+      let kickVelX = (playerComp?.kickVelX ?? 0) * kickDecay;
+      let kickVelY = (playerComp?.kickVelY ?? 0) * kickDecay;
       if (kickVelX * kickVelX + kickVelY * kickVelY < 9) {
         kickVelX = 0;
         kickVelY = 0;
@@ -337,9 +317,6 @@ export class PlayerControlSystem extends System {
       if (playerComp) {
         playerComp.kickVelX = kickVelX;
         playerComp.kickVelY = kickVelY;
-      } else {
-        this.fallbackKickVelX = kickVelX;
-        this.fallbackKickVelY = kickVelY;
       }
 
       // Blink slightly while invulnerable (unless dashing, where ghosts show invuln)
@@ -357,18 +334,14 @@ export class PlayerControlSystem extends System {
           if (playerComp) {
             playerComp.kickVelX = 0;
             playerComp.kickVelY = 0;
-          } else {
-            this.fallbackKickVelX = 0;
-            this.fallbackKickVelY = 0;
           }
           kickVelX = 0;
           kickVelY = 0;
           this.audio.playDash();
-          this.input.rumble?.({
+          rumbleForPlayer(this.input, this.state, playerComp, {
             durationMs: 65,
             weakMagnitude: 0.4,
             strongMagnitude: 0.2,
-            gamepadIndex,
           });
           if (this.audio.isOnBeat()) {
             this.state.addIntensity(BEAT_INTENSITY_BONUS);
@@ -415,31 +388,21 @@ export class PlayerControlSystem extends System {
       const engine = this.scene.engine as Engine | undefined;
       const pointerPos =
         canUseMouseAim && engine ? engine.input.pointers.primary.lastWorldPos : null;
-      const lastPointerX = playerComp ? playerComp.lastPointerX : this.fallbackLastPointerX;
-      const lastPointerY = playerComp ? playerComp.lastPointerY : this.fallbackLastPointerY;
+      const lastPointerX = playerComp?.lastPointerX ?? null;
+      const lastPointerY = playerComp?.lastPointerY ?? null;
       const pointerChanged =
         pointerPos !== null &&
         lastPointerX !== null &&
         lastPointerY !== null &&
         Math.hypot(pointerPos.x - lastPointerX, pointerPos.y - lastPointerY) > 1;
 
-      if (pointerPos !== null) {
+      if (pointerPos !== null && playerComp) {
         if (pointerChanged) {
-          if (playerComp) {
-            playerComp.hasPointerMoved = true;
-            playerComp.aimMode = "mouse";
-          } else {
-            this.fallbackHasPointerMoved = true;
-            this.fallbackAimMode = "mouse";
-          }
+          playerComp.hasPointerMoved = true;
+          playerComp.aimMode = "mouse";
         }
-        if (playerComp) {
-          playerComp.lastPointerX = pointerPos.x;
-          playerComp.lastPointerY = pointerPos.y;
-        } else {
-          this.fallbackLastPointerX = pointerPos.x;
-          this.fallbackLastPointerY = pointerPos.y;
-        }
+        playerComp.lastPointerX = pointerPos.x;
+        playerComp.lastPointerY = pointerPos.y;
       }
 
       const gamepadAim = stepGamepadAimAngle(
@@ -452,19 +415,13 @@ export class PlayerControlSystem extends System {
       if (gamepadAim.active) {
         if (playerComp) {
           playerComp.aimMode = "gamepad";
-        } else {
-          this.fallbackAimMode = "gamepad";
         }
         weapon.aimAngle = gamepadAim.angle;
-      } else {
-        const aimMode = playerComp ? playerComp.aimMode : this.fallbackAimMode;
-        const hasPointerMoved = playerComp
-          ? playerComp.hasPointerMoved
-          : this.fallbackHasPointerMoved;
+      } else if (playerComp) {
         if (
           pointerPos !== null &&
-          aimMode === "mouse" &&
-          (!snapshot.gamepadConnected || hasPointerMoved)
+          playerComp.aimMode === "mouse" &&
+          (!snapshot.gamepadConnected || playerComp.hasPointerMoved)
         ) {
           const dx = pointerPos.x - player.pos.x;
           const dy = pointerPos.y - player.pos.y;
@@ -474,10 +431,8 @@ export class PlayerControlSystem extends System {
         }
       }
 
-      const activeAimMode = playerComp ? playerComp.aimMode : this.fallbackAimMode;
-      const activeHasPointerMoved = playerComp
-        ? playerComp.hasPointerMoved
-        : this.fallbackHasPointerMoved;
+      const activeAimMode = playerComp?.aimMode ?? "mouse";
+      const activeHasPointerMoved = playerComp?.hasPointerMoved ?? false;
       if (
         pointerPos !== null &&
         activeAimMode === "mouse" &&
@@ -518,19 +473,13 @@ export class PlayerControlSystem extends System {
         }
 
         if (weapon.weaponId !== prevWeaponId) {
-          if (playerComp) {
-            if (playerComp.currentGraphicName !== weapon.weaponId) {
-              playerComp.currentGraphicName = weapon.weaponId;
-              player.graphics.use(weapon.weaponId);
-            }
-            playerComp.lastWeaponId = weapon.weaponId;
-          } else {
+          if (playerComp && playerComp.currentGraphicName !== weapon.weaponId) {
+            playerComp.currentGraphicName = weapon.weaponId;
             player.graphics.use(weapon.weaponId);
-            this.fallbackLastWeaponId = weapon.weaponId;
           }
           this.audio.playReloadStart();
-          this.scene.add(
-            createWeaponFloatingTextEntity(
+          if (this.pools) {
+            this.pools.spawnWeaponCallout(
               player.pos.x,
               player.pos.y - 26,
               weapon.weaponId,
@@ -538,15 +487,27 @@ export class PlayerControlSystem extends System {
               weapon.stats.colorHex,
               17,
               0.75,
-            ),
-          );
+            );
+          } else {
+            this.scene.add(
+              createWeaponFloatingTextEntity(
+                player.pos.x,
+                player.pos.y - 26,
+                weapon.weaponId,
+                weapon.stats.name,
+                weapon.stats.colorHex,
+                17,
+                0.75,
+              ),
+            );
+          }
         }
       }
 
       // Active Reload (dedicated reload button X / R only — firing never jams an active reload)
       if (snapshot.justPressed.actionSecondary) {
         if (weapon.isReloading) {
-          this.handleActiveReloadAttempt(player, weapon, slot, gamepadIndex);
+          this.handleActiveReloadAttempt(player, weapon, slot, playerComp);
         } else if (weapon.startReload()) {
           this.audio.playReloadStart();
         }
@@ -557,7 +518,7 @@ export class PlayerControlSystem extends System {
         (snapshot.justPressed.bumperRight || snapshot.justPressed.actionPrimary) &&
         this.state.isAmpBlastReadyFor(slot)
       ) {
-        this.triggerAmpShockwave(player, health, props, players, slot, gamepadIndex);
+        this.triggerAmpShockwave(player, health, props, players, slot, playerComp);
       }
 
       // Firing Weapon (semi-auto on justPressed, or full-auto on held for auto weapons)
@@ -567,7 +528,7 @@ export class PlayerControlSystem extends System {
 
       if (wantsFire) {
         if (weapon.canFire()) {
-          this.fireCurrentWeapon(player, weapon, props, playerComp, slot, gamepadIndex);
+          this.fireCurrentWeapon(player, weapon, props, playerComp, slot);
         } else if (!weapon.isReloading && weapon.currentAmmo <= 0) {
           if (weapon.startReload()) {
             this.audio.playReloadStart();
@@ -580,12 +541,15 @@ export class PlayerControlSystem extends System {
         const startX = player.pos.x + Math.cos(weapon.aimAngle) * (PLAYER_RADIUS + 8);
         const startY = player.pos.y + Math.sin(weapon.aimAngle) * (PLAYER_RADIUS + 8);
         const radiusMult = this.state.hasPerk("mega_blast", slot) ? 1.35 : 1;
-        this.scene.add(
-          createGrenadeEntity(startX, startY, weapon.aimAngle, {
-            explosionRadius: Math.round(GRENADE_RADIUS * radiusMult),
-            ownerSlot: slot,
-          }),
-        );
+        const grenadeOpts = {
+          explosionRadius: Math.round(GRENADE_RADIUS * radiusMult),
+          ownerSlot: slot,
+        };
+        if (this.pools) {
+          this.pools.spawnGrenade(startX, startY, weapon.aimAngle, grenadeOpts);
+        } else {
+          this.scene.add(createGrenadeEntity(startX, startY, weapon.aimAngle, grenadeOpts));
+        }
         this.audio.playGrenadeThrow();
         this.state.addIntensity(0.12);
       }
@@ -624,7 +588,6 @@ export class PlayerControlSystem extends System {
             downedComp.currentGraphicName = downedWeapon.weaponId;
             downed.graphics.use(downedWeapon.weaponId);
           }
-          downedComp.lastWeaponId = downedWeapon.weaponId;
           this.audio.playReloadPerfect();
           this.spawnRing(downed.pos.x, downed.pos.y, 76, "#4ade80", 0.32, 4);
           this.spawnText(
@@ -635,11 +598,10 @@ export class PlayerControlSystem extends System {
             20,
             1.1,
           );
-          this.input.rumble?.({
+          rumbleForPlayer(this.input, this.state, downedComp, {
             durationMs: 140,
             weakMagnitude: 0.6,
             strongMagnitude: 0.4,
-            gamepadIndex: downedComp.gamepadIndex,
           });
         }
       } else if (downedComp.reviveProgressSec > 0) {
@@ -681,17 +643,16 @@ export class PlayerControlSystem extends System {
   private triggerPerfectReloadEffects(
     player: Actor,
     slot: PlayerSlot,
-    gamepadIndex?: number,
+    playerComp?: PlayerComponent,
   ): void {
     this.state.perfectReloads += 1;
     this.audio.playReloadPerfect();
     this.state.addIntensity(0.2);
     this.state.addOverdriveCharge(0.15, slot);
-    this.input.rumble?.({
+    rumbleForPlayer(this.input, this.state, playerComp, {
       durationMs: 90,
       weakMagnitude: 0.65,
       strongMagnitude: 0.35,
-      gamepadIndex,
     });
     this.spawnRing(player.pos.x, player.pos.y, 68, "#fde047", 0.24, 3);
     this.spawnText(player.pos.x, player.pos.y - 28, "POWER CHORD RELOAD!", "#fde047", 19, 0.95);
@@ -701,11 +662,11 @@ export class PlayerControlSystem extends System {
     player: Actor,
     weapon: WeaponComponent,
     slot: PlayerSlot,
-    gamepadIndex?: number,
+    playerComp?: PlayerComponent,
   ): void {
     const result = weapon.attemptActiveReload();
     if (result === "perfect") {
-      this.triggerPerfectReloadEffects(player, slot, gamepadIndex);
+      this.triggerPerfectReloadEffects(player, slot, playerComp);
     } else if (result === "jam") {
       this.audio.playReloadJam();
       this.spawnText(player.pos.x, player.pos.y - 26, "JAMMED!", "#ef4444", 16, 0.6);
@@ -718,7 +679,6 @@ export class PlayerControlSystem extends System {
     props: readonly Actor[],
     playerComp: PlayerComponent | undefined,
     slot: PlayerSlot,
-    gamepadIndex?: number,
   ): void {
     const stats = weapon.stats;
     const isOverdrive = this.state.isOverdrive;
@@ -818,9 +778,6 @@ export class PlayerControlSystem extends System {
     if (playerComp) {
       playerComp.kickVelX -= kickDx;
       playerComp.kickVelY -= kickDy;
-    } else {
-      this.fallbackKickVelX -= kickDx;
-      this.fallbackKickVelY -= kickDy;
     }
 
     const flashColor = amped ? "#fb7185" : onBeat ? "#fde047" : stats.colorHex;
@@ -880,43 +837,38 @@ export class PlayerControlSystem extends System {
 
     if (stats.id === "shotgun") {
       this.audio.playShotgunBlast(amped);
-      this.input.rumble?.({
+      rumbleForPlayer(this.input, this.state, playerComp, {
         durationMs: 85,
         weakMagnitude: 0.55,
         strongMagnitude: 0.45,
-        gamepadIndex,
       });
     } else if (stats.id === "smg") {
       this.audio.playSmgShot(amped);
-      this.input.rumble?.({
+      rumbleForPlayer(this.input, this.state, playerComp, {
         durationMs: 28,
         weakMagnitude: 0.22,
         strongMagnitude: 0.1,
-        gamepadIndex,
       });
     } else if (stats.id === "assault_rifle") {
       this.audio.playAssaultRifleShot(amped);
-      this.input.rumble?.({
+      rumbleForPlayer(this.input, this.state, playerComp, {
         durationMs: 38,
         weakMagnitude: 0.28,
         strongMagnitude: 0.16,
-        gamepadIndex,
       });
     } else if (stats.id === "railgun") {
       this.audio.playRailgunBlast();
-      this.input.rumble?.({
+      rumbleForPlayer(this.input, this.state, playerComp, {
         durationMs: 110,
         weakMagnitude: 0.7,
         strongMagnitude: 0.55,
-        gamepadIndex,
       });
     } else {
       this.audio.playPistolShot(amped);
-      this.input.rumble?.({
+      rumbleForPlayer(this.input, this.state, playerComp, {
         durationMs: 42,
         weakMagnitude: 0.3,
         strongMagnitude: 0.15,
-        gamepadIndex,
       });
     }
 
@@ -993,7 +945,7 @@ export class PlayerControlSystem extends System {
     props: readonly Actor[],
     players: readonly Actor[],
     slot: PlayerSlot,
-    gamepadIndex?: number,
+    playerComp?: PlayerComponent,
   ): void {
     if (!this.state.consumeAmpBlast(slot)) {
       return;
@@ -1081,11 +1033,10 @@ export class PlayerControlSystem extends System {
     );
     this.scene.camera.shake(13, 13, 240);
     this.audio.playAmpShockwave();
-    this.input.rumble?.({
+    rumbleForPlayer(this.input, this.state, playerComp, {
       durationMs: 220,
       weakMagnitude: 0.9,
       strongMagnitude: 0.85,
-      gamepadIndex,
     });
     this.state.addIntensity(0.35);
     if (kills >= 2) {

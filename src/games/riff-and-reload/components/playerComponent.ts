@@ -1,6 +1,5 @@
 import { Component } from "excalibur";
 import type { InputBinding } from "../../../shared/input.ts";
-import type { WeaponId } from "../config.ts";
 
 export type PlayerSlot = 0 | 1;
 export type PlayerLifeState = "alive" | "downed";
@@ -14,7 +13,6 @@ export class PlayerComponent extends Component {
   lastPointerX: number | null = null;
   lastPointerY: number | null = null;
   hasPointerMoved = false;
-  lastWeaponId: WeaponId | null = null;
   currentGraphicName = "pistol";
   kickVelX = 0;
   kickVelY = 0;

@@ -33,7 +33,10 @@ export function configureSpawnTelegraphEntity(
   indicator.vel.setTo(0, 0);
   indicator.scale.setTo(1, 1);
   indicator.graphics.opacity = 1;
-  indicator.graphics.use(getTelegraphGraphic(archetype));
+  const nextGraphic = getTelegraphGraphic(archetype);
+  if (indicator.graphics.current !== nextGraphic) {
+    indicator.graphics.use(nextGraphic);
+  }
   indicator.graphics.isVisible = true;
   indicator.get(SpawnTelegraphComponent).reset(archetype);
 }

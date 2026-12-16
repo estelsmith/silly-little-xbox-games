@@ -1,15 +1,6 @@
-import {
-  Actor,
-  Circle,
-  CollisionType,
-  Color,
-  GraphicsGroup,
-  Polygon,
-  Rectangle,
-  vec,
-  type Graphic,
-} from "excalibur";
+import { Actor, CollisionType, vec, type Graphic } from "excalibur";
 import type { InputBinding } from "../../../shared/input.ts";
+import { createCrispCanvas } from "../../../shared/ui.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
 import { PlayerComponent, type PlayerSlot } from "../components/playerComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
@@ -23,19 +14,19 @@ import {
   type WeaponId,
 } from "../config.ts";
 
-const COLOR_DARK = Color.fromHex("#0f172a");
-const COLOR_STEEL = Color.fromHex("#cbd5e1");
-const COLOR_GUNMETAL = Color.fromHex("#475569");
-const COLOR_WOOD = Color.fromHex("#b45309");
-const COLOR_PISTOL_ACCENT = Color.fromHex("#fde047");
-const COLOR_SHOTGUN_ACCENT = Color.fromHex("#fb923c");
-const COLOR_SMG_ACCENT = Color.fromHex("#38bdf8");
-const COLOR_RIFLE_ACCENT = Color.fromHex("#4ade80");
-const COLOR_RAIL_CORE = Color.fromHex("#f43f5e");
-const COLOR_RAIL_GLOW = Color.fromHex("#fecdd3");
-const COLOR_DOWNED_FILL = Color.fromHex("#450a0a");
-const COLOR_DOWNED_STROKE = Color.fromHex("#f87171");
-const COLOR_DOWNED_CROSS = Color.fromHex("#fde047");
+const COLOR_DARK = "#0f172a";
+const COLOR_STEEL = "#cbd5e1";
+const COLOR_GUNMETAL = "#475569";
+const COLOR_WOOD = "#b45309";
+const COLOR_PISTOL_ACCENT = "#fde047";
+const COLOR_SHOTGUN_ACCENT = "#fb923c";
+const COLOR_SMG_ACCENT = "#38bdf8";
+const COLOR_RIFLE_ACCENT = "#4ade80";
+const COLOR_RAIL_CORE = "#f43f5e";
+const COLOR_RAIL_GLOW = "#fecdd3";
+const COLOR_DOWNED_FILL = "#450a0a";
+const COLOR_DOWNED_STROKE = "#f87171";
+const COLOR_DOWNED_CROSS = "#fde047";
 
 const playerWeaponGraphicCache = new Map<string, Graphic>();
 const playerDownedGraphicCache = new Map<PlayerSlot, Graphic>();
@@ -43,6 +34,25 @@ const playerDownedGraphicCache = new Map<PlayerSlot, Graphic>();
 export function clearPlayerGraphicCache(): void {
   playerWeaponGraphicCache.clear();
   playerDownedGraphicCache.clear();
+}
+
+function drawOutlinedRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  fill: string,
+  stroke?: string,
+  lineWidth = 1,
+): void {
+  ctx.fillStyle = fill;
+  ctx.fillRect(x, y, w, h);
+  if (stroke) {
+    ctx.lineWidth = lineWidth;
+    ctx.strokeStyle = stroke;
+    ctx.strokeRect(x, y, w, h);
+  }
 }
 
 function buildPlayerWeaponGraphic(slot: PlayerSlot, weaponId: WeaponId): Graphic {
@@ -53,164 +63,139 @@ function buildPlayerWeaponGraphic(slot: PlayerSlot, weaponId: WeaponId): Graphic
   }
 
   const palette = PLAYER_PALETTES[slot];
-  const body = new Circle({
-    radius: PLAYER_RADIUS,
-    color: Color.fromHex(palette.fillHex),
-    strokeColor: Color.fromHex(palette.strokeHex),
-    lineWidth: 3,
+  const halfW = PLAYER_RADIUS + 30;
+  const halfH = PLAYER_RADIUS + 6;
+  const graphic = createCrispCanvas({
+    width: halfW * 2,
+    height: halfH * 2,
+    cache: true,
+    draw: (ctx: CanvasRenderingContext2D) => {
+      const cx = halfW;
+      const cy = halfH;
+
+      ctx.beginPath();
+      ctx.arc(cx, cy, PLAYER_RADIUS, 0, Math.PI * 2);
+      ctx.fillStyle = palette.fillHex;
+      ctx.fill();
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = palette.strokeHex;
+      ctx.stroke();
+
+      if (weaponId === "pistol") {
+        drawOutlinedRect(ctx, cx + PLAYER_RADIUS - 3, cy - 3, 13, 6, COLOR_STEEL, COLOR_DARK, 1.4);
+        drawOutlinedRect(ctx, cx + PLAYER_RADIUS + 8, cy - 2, 3, 4, COLOR_PISTOL_ACCENT);
+      } else if (weaponId === "shotgun") {
+        drawOutlinedRect(ctx, cx + PLAYER_RADIUS - 6, cy - 4, 8, 8, COLOR_WOOD, COLOR_DARK, 1.2);
+        drawOutlinedRect(
+          ctx,
+          cx + PLAYER_RADIUS - 1,
+          cy - 5.5,
+          15,
+          4.5,
+          COLOR_STEEL,
+          COLOR_DARK,
+          1.2,
+        );
+        drawOutlinedRect(
+          ctx,
+          cx + PLAYER_RADIUS - 1,
+          cy + 1,
+          15,
+          4.5,
+          COLOR_STEEL,
+          COLOR_DARK,
+          1.2,
+        );
+        drawOutlinedRect(ctx, cx + PLAYER_RADIUS + 9, cy - 5.5, 3.5, 11, COLOR_SHOTGUN_ACCENT);
+      } else if (weaponId === "smg") {
+        drawOutlinedRect(
+          ctx,
+          cx + PLAYER_RADIUS + 1,
+          cy + 1,
+          5,
+          10,
+          COLOR_SMG_ACCENT,
+          COLOR_DARK,
+          1.2,
+        );
+        drawOutlinedRect(
+          ctx,
+          cx + PLAYER_RADIUS - 3,
+          cy - 3.5,
+          14,
+          7,
+          COLOR_GUNMETAL,
+          COLOR_DARK,
+          1.4,
+        );
+        drawOutlinedRect(ctx, cx + PLAYER_RADIUS + 10, cy - 2, 7, 4, COLOR_STEEL);
+      } else if (weaponId === "assault_rifle") {
+        drawOutlinedRect(
+          ctx,
+          cx + PLAYER_RADIUS + 10,
+          cy - 1.75,
+          10,
+          3.5,
+          COLOR_STEEL,
+          COLOR_DARK,
+          1.1,
+        );
+        drawOutlinedRect(
+          ctx,
+          cx + PLAYER_RADIUS - 4,
+          cy - 3.25,
+          16,
+          6.5,
+          COLOR_GUNMETAL,
+          COLOR_DARK,
+          1.4,
+        );
+        drawOutlinedRect(ctx, cx + PLAYER_RADIUS, cy - 1.25, 9, 2.5, COLOR_RIFLE_ACCENT);
+      } else {
+        drawOutlinedRect(
+          ctx,
+          cx + PLAYER_RADIUS - 5,
+          cy - 5.5,
+          10,
+          11,
+          COLOR_GUNMETAL,
+          COLOR_DARK,
+          1.4,
+        );
+        drawOutlinedRect(ctx, cx + PLAYER_RADIUS + 1, cy - 1.6, 20, 3.2, COLOR_RAIL_CORE);
+        drawOutlinedRect(
+          ctx,
+          cx + PLAYER_RADIUS + 1,
+          cy - 5.5,
+          22,
+          3.5,
+          COLOR_STEEL,
+          COLOR_DARK,
+          1.1,
+        );
+        drawOutlinedRect(
+          ctx,
+          cx + PLAYER_RADIUS + 1,
+          cy + 2,
+          22,
+          3.5,
+          COLOR_STEEL,
+          COLOR_DARK,
+          1.1,
+        );
+        ctx.beginPath();
+        ctx.moveTo(cx + PLAYER_RADIUS + 22, cy - 3);
+        ctx.lineTo(cx + PLAYER_RADIUS + 27, cy);
+        ctx.lineTo(cx + PLAYER_RADIUS + 22, cy + 3);
+        ctx.closePath();
+        ctx.fillStyle = COLOR_RAIL_GLOW;
+        ctx.fill();
+      }
+    },
   });
 
-  const members: { graphic: Graphic; offset: ReturnType<typeof vec> }[] = [
-    { graphic: body, offset: vec(-body.width / 2, -body.height / 2) },
-  ];
-
-  if (weaponId === "pistol") {
-    const slide = new Rectangle({
-      width: 13,
-      height: 6,
-      color: COLOR_STEEL,
-      strokeColor: COLOR_DARK,
-      lineWidth: 1.4,
-    });
-    const tip = new Rectangle({
-      width: 3,
-      height: 4,
-      color: COLOR_PISTOL_ACCENT,
-    });
-    members.push(
-      { graphic: slide, offset: vec(PLAYER_RADIUS - 3, -3) },
-      { graphic: tip, offset: vec(PLAYER_RADIUS + 8, -2) },
-    );
-  } else if (weaponId === "shotgun") {
-    const stock = new Rectangle({
-      width: 8,
-      height: 8,
-      color: COLOR_WOOD,
-      strokeColor: COLOR_DARK,
-      lineWidth: 1.2,
-    });
-    const topBarrel = new Rectangle({
-      width: 15,
-      height: 4.5,
-      color: COLOR_STEEL,
-      strokeColor: COLOR_DARK,
-      lineWidth: 1.2,
-    });
-    const botBarrel = new Rectangle({
-      width: 15,
-      height: 4.5,
-      color: COLOR_STEEL,
-      strokeColor: COLOR_DARK,
-      lineWidth: 1.2,
-    });
-    const band = new Rectangle({
-      width: 3.5,
-      height: 11,
-      color: COLOR_SHOTGUN_ACCENT,
-    });
-    members.push(
-      { graphic: stock, offset: vec(PLAYER_RADIUS - 6, -4) },
-      { graphic: topBarrel, offset: vec(PLAYER_RADIUS - 1, -5.5) },
-      { graphic: botBarrel, offset: vec(PLAYER_RADIUS - 1, 1) },
-      { graphic: band, offset: vec(PLAYER_RADIUS + 9, -5.5) },
-    );
-  } else if (weaponId === "smg") {
-    const receiver = new Rectangle({
-      width: 14,
-      height: 7,
-      color: COLOR_GUNMETAL,
-      strokeColor: COLOR_DARK,
-      lineWidth: 1.4,
-    });
-    const mag = new Rectangle({
-      width: 5,
-      height: 10,
-      color: COLOR_SMG_ACCENT,
-      strokeColor: COLOR_DARK,
-      lineWidth: 1.2,
-    });
-    const barrel = new Rectangle({
-      width: 7,
-      height: 4,
-      color: COLOR_STEEL,
-    });
-    members.push(
-      { graphic: mag, offset: vec(PLAYER_RADIUS + 1, 1) },
-      { graphic: receiver, offset: vec(PLAYER_RADIUS - 3, -3.5) },
-      { graphic: barrel, offset: vec(PLAYER_RADIUS + 10, -2) },
-    );
-  } else if (weaponId === "assault_rifle") {
-    const handguard = new Rectangle({
-      width: 16,
-      height: 6.5,
-      color: COLOR_GUNMETAL,
-      strokeColor: COLOR_DARK,
-      lineWidth: 1.4,
-    });
-    const stripe = new Rectangle({
-      width: 9,
-      height: 2.5,
-      color: COLOR_RIFLE_ACCENT,
-    });
-    const barrel = new Rectangle({
-      width: 10,
-      height: 3.5,
-      color: COLOR_STEEL,
-      strokeColor: COLOR_DARK,
-      lineWidth: 1.1,
-    });
-    members.push(
-      { graphic: barrel, offset: vec(PLAYER_RADIUS + 10, -1.75) },
-      { graphic: handguard, offset: vec(PLAYER_RADIUS - 4, -3.25) },
-      { graphic: stripe, offset: vec(PLAYER_RADIUS, -1.25) },
-    );
-  } else {
-    // Railgun: twin dark electromagnetic rails sandwiching a glowing rose energy core
-    const bodyMount = new Rectangle({
-      width: 10,
-      height: 11,
-      color: COLOR_GUNMETAL,
-      strokeColor: COLOR_DARK,
-      lineWidth: 1.4,
-    });
-    const topRail = new Rectangle({
-      width: 22,
-      height: 3.5,
-      color: COLOR_STEEL,
-      strokeColor: COLOR_DARK,
-      lineWidth: 1.1,
-    });
-    const botRail = new Rectangle({
-      width: 22,
-      height: 3.5,
-      color: COLOR_STEEL,
-      strokeColor: COLOR_DARK,
-      lineWidth: 1.1,
-    });
-    const core = new Rectangle({
-      width: 20,
-      height: 3.2,
-      color: COLOR_RAIL_CORE,
-    });
-    const tip = new Polygon({
-      points: [vec(0, -3), vec(5, 0), vec(0, 3)],
-      color: COLOR_RAIL_GLOW,
-    });
-    members.push(
-      { graphic: bodyMount, offset: vec(PLAYER_RADIUS - 5, -5.5) },
-      { graphic: core, offset: vec(PLAYER_RADIUS + 1, -1.6) },
-      { graphic: topRail, offset: vec(PLAYER_RADIUS + 1, -5.5) },
-      { graphic: botRail, offset: vec(PLAYER_RADIUS + 1, 2) },
-      { graphic: tip, offset: vec(PLAYER_RADIUS + 22, -3) },
-    );
-  }
-
-  const group = new GraphicsGroup({
-    useAnchor: false,
-    members,
-  });
-  playerWeaponGraphicCache.set(key, group);
-  return group;
+  playerWeaponGraphicCache.set(key, graphic);
+  return graphic;
 }
 
 function buildDownedGraphic(slot: PlayerSlot): Graphic {
@@ -219,31 +204,34 @@ function buildDownedGraphic(slot: PlayerSlot): Graphic {
     return cached;
   }
   const palette = PLAYER_PALETTES[slot];
-  const body = new Circle({
-    radius: PLAYER_RADIUS,
-    color: COLOR_DOWNED_FILL,
-    strokeColor: COLOR_DOWNED_STROKE,
-    lineWidth: 3,
+  const size = (PLAYER_RADIUS + 4) * 2;
+  const c = size / 2;
+  const graphic = createCrispCanvas({
+    width: size,
+    height: size,
+    cache: true,
+    draw: (ctx: CanvasRenderingContext2D) => {
+      ctx.beginPath();
+      ctx.arc(c, c, PLAYER_RADIUS, 0, Math.PI * 2);
+      ctx.fillStyle = COLOR_DOWNED_FILL;
+      ctx.fill();
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = COLOR_DOWNED_STROKE;
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(c, c, PLAYER_RADIUS - 5, 0, Math.PI * 2);
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = palette.accentHex;
+      ctx.stroke();
+
+      ctx.fillStyle = COLOR_DOWNED_CROSS;
+      ctx.fillRect(c - 6, c - 1.75, 12, 3.5);
+      ctx.fillRect(c - 1.75, c - 6, 3.5, 12);
+    },
   });
-  const innerRing = new Circle({
-    radius: PLAYER_RADIUS - 5,
-    color: Color.Transparent,
-    strokeColor: Color.fromHex(palette.accentHex),
-    lineWidth: 2,
-  });
-  const hBar = new Rectangle({ width: 12, height: 3.5, color: COLOR_DOWNED_CROSS });
-  const vBar = new Rectangle({ width: 3.5, height: 12, color: COLOR_DOWNED_CROSS });
-  const group = new GraphicsGroup({
-    useAnchor: false,
-    members: [
-      { graphic: body, offset: vec(-body.width / 2, -body.height / 2) },
-      { graphic: innerRing, offset: vec(-innerRing.width / 2, -innerRing.height / 2) },
-      { graphic: hBar, offset: vec(-hBar.width / 2, -hBar.height / 2) },
-      { graphic: vBar, offset: vec(-vBar.width / 2, -vBar.height / 2) },
-    ],
-  });
-  playerDownedGraphicCache.set(slot, group);
-  return group;
+  playerDownedGraphicCache.set(slot, graphic);
+  return graphic;
 }
 
 export interface CreatePlayerOptions {

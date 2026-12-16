@@ -174,11 +174,23 @@ export function createRiffDebugHandle(bridge: RiffDebugSceneBridge): GameDebugHa
         presets: [100, 50, 15, 1],
         get: () => bridge.getPlayer()?.get(HealthComponent).hp ?? 0,
         set: (value) => {
-          const health = bridge.getPlayer()?.get(HealthComponent);
+          const player = bridge.getPlayer();
+          const health = player?.get(HealthComponent);
           if (health) {
             health.hp = value;
             if (value <= 0) {
               bridge.triggerGameOver();
+            } else {
+              const playerComp = player?.get(PlayerComponent);
+              if (playerComp?.isDowned) {
+                playerComp.lifeState = "alive";
+                playerComp.reviveProgressSec = 0;
+                const weapon = player?.get(WeaponComponent);
+                if (weapon && playerComp.currentGraphicName !== weapon.weaponId) {
+                  playerComp.currentGraphicName = weapon.weaponId;
+                  player?.graphics.use(weapon.weaponId);
+                }
+              }
             }
           }
         },

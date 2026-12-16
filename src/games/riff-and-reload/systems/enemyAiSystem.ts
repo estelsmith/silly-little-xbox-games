@@ -4,7 +4,13 @@ import { EnemyComponent } from "../components/enemyComponent.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
 import { isLiveActor } from "../../../shared/poolable.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
-import { ARENA_HEIGHT, ARENA_MARGIN, ARENA_WIDTH, isBossArchetype } from "../config.ts";
+import {
+  ARENA_HEIGHT,
+  ARENA_MARGIN,
+  ARENA_WIDTH,
+  ENEMY_STATS,
+  isBossArchetype,
+} from "../config.ts";
 import { createBulletEntity, type BulletSpawnOptions } from "../entities/bulletEntity.ts";
 import { createEnemyEntity } from "../entities/enemyEntity.ts";
 import { createFloatingTextEntity } from "../entities/floatingTextEntity.ts";
@@ -138,9 +144,12 @@ export class EnemyAiSystem extends System {
         this.state.bossEnraged = true;
         const minionType = ai.archetype === "pyro_rig" ? "pyro" : "rusher";
         const bannerText = ai.archetype === "pyro_rig" ? "MELTDOWN PHASE!" : "OVERLOAD PHASE!";
+        const minionRadius = ENEMY_STATS[minionType].radius;
         if (this.pools) {
-          this.pools.spawnEnemy(minionType, enemy.pos.x - 58, enemy.pos.y);
-          this.pools.spawnEnemy(minionType, enemy.pos.x + 58, enemy.pos.y);
+          const leftMinion = this.pools.spawnEnemy(minionType, enemy.pos.x - 58, enemy.pos.y);
+          const rightMinion = this.pools.spawnEnemy(minionType, enemy.pos.x + 58, enemy.pos.y);
+          resolveActorAgainstPillars(leftMinion, minionRadius, props);
+          resolveActorAgainstPillars(rightMinion, minionRadius, props);
           this.pools.spawnShockwaveRing(enemy.pos.x, enemy.pos.y, 155, "#ef4444", 0.35, 5);
           this.pools.spawnFloatingText(
             enemy.pos.x,
@@ -151,8 +160,12 @@ export class EnemyAiSystem extends System {
             1.25,
           );
         } else {
-          this.scene.add(createEnemyEntity(minionType, enemy.pos.x - 58, enemy.pos.y));
-          this.scene.add(createEnemyEntity(minionType, enemy.pos.x + 58, enemy.pos.y));
+          const leftMinion = createEnemyEntity(minionType, enemy.pos.x - 58, enemy.pos.y);
+          const rightMinion = createEnemyEntity(minionType, enemy.pos.x + 58, enemy.pos.y);
+          resolveActorAgainstPillars(leftMinion, minionRadius, props);
+          resolveActorAgainstPillars(rightMinion, minionRadius, props);
+          this.scene.add(leftMinion);
+          this.scene.add(rightMinion);
           this.scene.add(
             createShockwaveRingEntity(enemy.pos.x, enemy.pos.y, 155, "#ef4444", 0.35, 5),
           );

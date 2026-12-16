@@ -131,6 +131,7 @@ export function createTelegraphOverlayEntity(world: World): Actor {
 
     // 1. Stage Hazards (Flame Vents & Boss Mortar Strikes)
     let hazardIdx = 0;
+    let savedHazardCtx = false;
     for (const entity of hazardQuery.entities) {
       if (hazardIdx >= MAX_HAZARDS) {
         break;
@@ -142,6 +143,9 @@ export function createTelegraphOverlayEntity(world: World): Actor {
       const center = points.next(entity.pos.x, entity.pos.y);
 
       if (comp.phase === "telegraph") {
+        if (savedHazardCtx) {
+          ctx.opacity = 1;
+        }
         const progress = comp.progress;
         ctx.drawCircle(center, comp.radius, COLOR_HAZARD_WARN_FILL, COLOR_HAZARD_WARN_STROKE, 2.5);
         const innerRadius = Math.max(4, comp.radius * (0.14 + progress * 0.86));
@@ -163,8 +167,11 @@ export function createTelegraphOverlayEntity(world: World): Actor {
           );
         }
       } else {
+        if (!savedHazardCtx) {
+          ctx.save();
+          savedHazardCtx = true;
+        }
         const fade = Math.max(0.05, 1 - comp.progress);
-        ctx.save();
         ctx.opacity = fade;
         const burstRadius = comp.radius * (0.9 + (1 - comp.progress) * 0.14);
         ctx.drawCircle(
@@ -175,14 +182,17 @@ export function createTelegraphOverlayEntity(world: World): Actor {
           4,
         );
         ctx.drawCircle(center, burstRadius * 0.56, COLOR_HAZARD_ACTIVE_CORE);
-        ctx.restore();
       }
       hazardIdx += 1;
+    }
+    if (savedHazardCtx) {
+      ctx.restore();
     }
 
     // 2. Enemy Attack Telegraphs (Laser Sights & Charge Lanes)
     let laserIdx = 0;
     let chargeIdx = 0;
+    let savedLaserCtx = false;
     for (const entity of enemyQuery.entities) {
       if (!isLiveActor(entity)) {
         continue;
@@ -197,10 +207,13 @@ export function createTelegraphOverlayEntity(world: World): Actor {
         ai.fireTimerSec > 0 &&
         ai.fireTimerSec <= LASER_TELEGRAPH_WINDOW_SEC
       ) {
+        if (!savedLaserCtx) {
+          ctx.save();
+          savedLaserCtx = true;
+        }
         const urgency = 1 - ai.fireTimerSec / LASER_TELEGRAPH_WINDOW_SEC;
         const offsets =
           ai.archetype === "spreader" ? SPREADER_LASER_OFFSETS : SHOOTER_LASER_OFFSETS;
-        ctx.save();
         ctx.opacity = 0.35 + urgency * 0.65;
         for (const offset of offsets) {
           if (laserIdx >= MAX_LASER_SEGMENTS) {
@@ -221,11 +234,13 @@ export function createTelegraphOverlayEntity(world: World): Actor {
           ctx.drawLine(start, end, COLOR_LASER_CORE, 1.5);
           laserIdx += 1;
         }
-        ctx.restore();
       }
 
       // Brute & Boss telegraphed charge-lane arrow
       if (ai.chargeState === "windup" && chargeIdx < MAX_CHARGE_LANES) {
+        if (savedLaserCtx) {
+          ctx.opacity = 1;
+        }
         const cos = Math.cos(ai.chargeAngle);
         const sin = Math.sin(ai.chargeAngle);
         const start = points.next(actor.pos.x + cos * ai.radius, actor.pos.y + sin * ai.radius);
@@ -246,6 +261,9 @@ export function createTelegraphOverlayEntity(world: World): Actor {
         ctx.drawLine(end, headR, COLOR_CHARGE_LINE, 3.5);
         chargeIdx += 1;
       }
+    }
+    if (savedLaserCtx) {
+      ctx.restore();
     }
   };
 

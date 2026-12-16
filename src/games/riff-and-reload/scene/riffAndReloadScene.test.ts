@@ -966,6 +966,88 @@ describe("RiffAndReloadScene, DebugHandle, and Overlays", () => {
     expect(gpComp?.lastPointerY).toBeNull();
     expect(gpComp?.hasPointerMoved).toBe(false);
     // Owned AudioContext path (no getAudioContext passed) disposes cleanly on onDeactivate()
+    // and flushes Excalibur queries + non-Label graphics cleanly
     gpScene.onDeactivate();
+    expect(gpScene.entities.length).toBe(0);
+    const queryManager = gpScene.world.queryManager as unknown as {
+      _queries?: ReadonlyMap<string, { readonly entities: readonly unknown[] }>;
+    };
+    for (const q of queryManager._queries?.values() ?? []) {
+      expect(q.entities.length).toBe(0);
+    }
+  });
+
+  it("revives downed P1 when disabling co-op or raising HP via debug, allows P2 mouse join in lobby, and integrates motion in stepSimulationFrame", () => {
+    const channels = new Map<string, InputSnapshot>();
+    const makeSnap = (): InputSnapshot => ({
+      held: createEmptyActionMap(),
+      justPressed: createEmptyActionMap(),
+      moveX: 0,
+      moveY: 0,
+      aimX: 0,
+      aimY: 0,
+      gamepadConnected: true,
+    });
+    const bindingKey = (b: InputBinding): string =>
+      b.kind === "gamepad" ? `gp:${String(b.index)}` : "kbm";
+
+    const input: InputReader = {
+      getSnapshot: () => channels.get("gp:0") ?? makeSnap(),
+      isHeld: () => false,
+      justPressed: () => false,
+      getChannelSnapshot: (b) => channels.get(bindingKey(b)) ?? makeSnap(),
+      getConnectedGamepadIndices: () => [0],
+      getLastActiveBinding: () => ({ kind: "gamepad", index: 0 }),
+    };
+
+    const debug = new DebugRegistry();
+    const scene = new RiffAndReloadScene({ input, returnToLauncher: vi.fn(), debug });
+    const fakeEngine = {
+      drawWidth: 1280,
+      drawHeight: 720,
+      canvas: { style: { cursor: "default" } },
+      input: { pointers: { primary: { lastWorldPos: null } } },
+      stats: { currFrame: { actors: { killed: 0 } } },
+    } as unknown as Engine;
+    Object.defineProperty(scene, "engine", { configurable: true, value: fakeEngine });
+    scene.onInitialize(fakeEngine);
+    scene.onActivate();
+    scene.onPreUpdate(fakeEngine, 16);
+
+    // P1 is gp:0 on gamepad-only input; clicking P2 lobby card binds P2 to keyboard-mouse
+    const lobbyP2Card = scene.actors.find((a) => a.name === "lobby-p2-card");
+    expect(lobbyP2Card).toBeDefined();
+    lobbyP2Card?.emit("pointerdown", {} as never);
+    lobbyP2Card?.emit("pointerup", {} as never);
+    expect(debug.getState()?.["playerCount"]).toBe(2);
+
+    // Start match, down P1, then disable co-op -> P1 must auto-revive
+    debug.invoke("startFromLobby");
+    debug.getActive()?.actions?.["downPlayer"]?.(0);
+    const p1 = scene.actors.find(
+      (a) => !a.isKilled && a.has(PlayerComponent) && a.get(PlayerComponent).slot === 0,
+    );
+    expect(p1?.get(PlayerComponent).isDowned).toBe(true);
+
+    debug.invoke("coopMode", false);
+    expect(p1?.get(PlayerComponent).isDowned).toBe(false);
+
+    // Also verify debug hp > 0 revives a downed P1 and stepFrame integrates velocity
+    debug.invoke("coopMode", true);
+    debug.getActive()?.actions?.["downPlayer"]?.(0);
+    expect(p1?.get(PlayerComponent).isDowned).toBe(true);
+    debug.invoke("hp", 60);
+    expect(p1?.get(PlayerComponent).isDowned).toBe(false);
+
+    // Verify stepFrame integrates velocity on non-controlled actors (e.g. grenades)
+    const grenade = debug.getActive()?.actions?.["spawnGrenade"]?.(400, 400, 1.0) as
+      { vel: { setTo: (x: number, y: number) => void }; pos: { x: number } } | undefined;
+    if (grenade) {
+      grenade.vel.setTo(180, 0);
+      debug.invoke("stepFrame");
+      expect(grenade.pos.x).toBeGreaterThan(400);
+    }
+
+    scene.onDeactivate();
   });
 });

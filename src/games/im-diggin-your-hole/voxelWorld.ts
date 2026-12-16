@@ -183,7 +183,7 @@ export class VoxelWorld {
   readonly chunkCount = CHUNK_COUNT;
 
   private readonly density: Float32Array;
-  private readonly dirtyChunks = new Set<number>();
+  private dirtyChunkMask = 0;
   // Reusable growable scratch buffers for zero-churn Surface Nets chunk meshing & raycasting
   private readonly scratchCellToVert: Int32Array;
   private readonly scratchCornerVals = new Float32Array(8);
@@ -210,10 +210,7 @@ export class VoxelWorld {
         }
       }
     }
-    this.dirtyChunks.clear();
-    for (let c = 0; c < CHUNK_COUNT; c += 1) {
-      this.dirtyChunks.add(c);
-    }
+    this.dirtyChunkMask = (1 << CHUNK_COUNT) - 1;
   }
 
   indexOf(ix: number, iy: number, iz: number): number {
@@ -353,8 +350,8 @@ export class VoxelWorld {
     let prevT = 0;
     let prevD = this.sampleDensity(originX, originY, originZ);
 
-    for (let t = step; t <= maxDistance + step * 0.5; t += step) {
-      const clampedT = Math.min(t, maxDistance);
+    while (prevT < maxDistance) {
+      const clampedT = Math.min(prevT + step, maxDistance);
       const px = originX + dx * clampedT;
       const py = originY + dy * clampedT;
       const pz = originZ + dz * clampedT;
@@ -488,7 +485,7 @@ export class VoxelWorld {
     let hitBedrock = false;
     let blockedByHardness = false;
     let highestBlockedHardness = centerStratum.hardness;
-    const touchedChunks = new Set<number>();
+    let touchedChunkMask = 0;
 
     for (let iy = minIy; iy <= maxIy; iy += 1) {
       const py = this.gridToWorldY(iy);
@@ -557,12 +554,17 @@ export class VoxelWorld {
           0,
           CHUNK_COUNT - 1,
         );
-        touchedChunks.add(cA);
-        touchedChunks.add(cB);
-        touchedChunks.add(cC);
-        this.dirtyChunks.add(cA);
-        this.dirtyChunks.add(cB);
-        this.dirtyChunks.add(cC);
+        touchedChunkMask |= (1 << cA) | (1 << cB) | (1 << cC);
+      }
+    }
+
+    this.dirtyChunkMask |= touchedChunkMask;
+    const dirtyChunks: number[] = [];
+    if (touchedChunkMask !== 0) {
+      for (let c = 0; c < CHUNK_COUNT; c += 1) {
+        if ((touchedChunkMask & (1 << c)) !== 0) {
+          dirtyChunks.push(c);
+        }
       }
     }
 
@@ -573,13 +575,22 @@ export class VoxelWorld {
       hitBedrock: dugVolume === 0 && hitBedrock,
       outsideDigZone: false,
       stratum: centerStratum,
-      dirtyChunks: Array.from(touchedChunks).sort((a, b) => a - b),
+      dirtyChunks,
     };
   }
 
   consumeDirtyChunks(): number[] {
-    const out = Array.from(this.dirtyChunks).sort((a, b) => a - b);
-    this.dirtyChunks.clear();
+    const mask = this.dirtyChunkMask;
+    if (mask === 0) {
+      return [];
+    }
+    this.dirtyChunkMask = 0;
+    const out: number[] = [];
+    for (let c = 0; c < CHUNK_COUNT; c += 1) {
+      if ((mask & (1 << c)) !== 0) {
+        out.push(c);
+      }
+    }
     return out;
   }
 
@@ -601,10 +612,7 @@ export class VoxelWorld {
       const b = bytes[i] ?? 0;
       this.density[i] = (b / 255) * 3.0 - 1.5;
     }
-    this.dirtyChunks.clear();
-    for (let c = 0; c < CHUNK_COUNT; c += 1) {
-      this.dirtyChunks.add(c);
-    }
+    this.dirtyChunkMask = (1 << CHUNK_COUNT) - 1;
     return true;
   }
 
@@ -614,6 +622,18 @@ export class VoxelWorld {
    * without calling ComputeNormals() or convertToFlatShadedMesh().
    */
   buildChunkGeometry(chunkIndex: number): ChunkGeometry {
+    return this.buildChunkGeometryInternal(chunkIndex, true);
+  }
+
+  /**
+   * Zero-copy scratch-backed view of chunk geometry (`subarray`) intended for
+   * synchronous GPU upload followed by `clearCachedData()`. Invalidated on the next call.
+   */
+  buildChunkGeometryView(chunkIndex: number): ChunkGeometry {
+    return this.buildChunkGeometryInternal(chunkIndex, false);
+  }
+
+  private buildChunkGeometryInternal(chunkIndex: number, copyBuffers: boolean): ChunkGeometry {
     const startY = chunkIndex * CHUNK_HEIGHT_CELLS;
     const endY = Math.min(MAX_CELL_Y - 1, startY + CHUNK_HEIGHT_CELLS - 1);
     const vertMinY = Math.max(0, startY - 1);
@@ -879,10 +899,10 @@ export class VoxelWorld {
 
     return {
       chunkIndex,
-      positions: flatPositions.slice(0, flatLen),
-      normals: flatNormals.slice(0, flatLen),
+      positions: copyBuffers ? flatPositions.slice(0, flatLen) : flatPositions.subarray(0, flatLen),
+      normals: copyBuffers ? flatNormals.slice(0, flatLen) : flatNormals.subarray(0, flatLen),
       indices: EMPTY_INDICES,
-      colors: flatColors.slice(0, flatLen),
+      colors: copyBuffers ? flatColors.slice(0, flatLen) : flatColors.subarray(0, flatLen),
       triangleCount: flatLen / 9,
     };
   }

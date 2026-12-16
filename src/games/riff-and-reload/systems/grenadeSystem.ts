@@ -5,7 +5,8 @@ import { ArenaPropComponent } from "../components/arenaPropComponent.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
 import { GrenadeComponent } from "../components/grenadeComponent.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
-import { isLiveActor } from "../../../shared/poolable.ts";
+import { isLiveActor, releaseEntity } from "../../../shared/poolable.ts";
+import { PlayerComponent } from "../components/playerComponent.ts";
 import { WeaponComponent } from "../components/weaponComponent.ts";
 import {
   ARENA_HEIGHT,
@@ -20,6 +21,7 @@ import { computeGrenadeBlinkRateHz, type MatchState } from "../state/matchState.
 import {
   detonateAreaBlast,
   getPlayerSlot,
+  rumbleForPlayer,
   testBulletAgainstPillar,
   type PillarHitNormal,
 } from "./arenaCollision.ts";
@@ -71,7 +73,7 @@ export class GrenadeSystem extends System {
     }
 
     for (const entity of this.grenadeQuery.entities) {
-      if (!(entity instanceof Actor) || entity.isKilled) {
+      if (!isLiveActor(entity)) {
         continue;
       }
       const grenade = entity;
@@ -172,16 +174,19 @@ export class GrenadeSystem extends System {
     if (!comp.isClusterBomblet && this.state.hasPerk("cluster_grenades", comp.ownerSlot)) {
       for (let i = 0; i < 3; i += 1) {
         const angle = (i / 3) * Math.PI * 2 + 0.35;
-        this.scene.add(
-          createGrenadeEntity(grenade.pos.x, grenade.pos.y, angle, {
-            speed: 250,
-            fuseSec: 0.55,
-            explosionRadius: 90,
-            damage: 65,
-            isClusterBomblet: true,
-            ownerSlot: comp.ownerSlot,
-          }),
-        );
+        const bombletOpts = {
+          speed: 250,
+          fuseSec: 0.55,
+          explosionRadius: 90,
+          damage: 65,
+          isClusterBomblet: true,
+          ownerSlot: comp.ownerSlot,
+        };
+        if (this.pools) {
+          this.pools.spawnGrenade(grenade.pos.x, grenade.pos.y, angle, bombletOpts);
+        } else {
+          this.scene.add(createGrenadeEntity(grenade.pos.x, grenade.pos.y, angle, bombletOpts));
+        }
       }
     }
 
@@ -191,12 +196,13 @@ export class GrenadeSystem extends System {
       GRENADE_SHAKE_INTENSITY * shakeScale,
       GRENADE_SHAKE_DURATION_MS,
     );
-    this.input?.rumble?.({
+    const ownerComp = player?.has(PlayerComponent) ? player.get(PlayerComponent) : undefined;
+    rumbleForPlayer(this.input, this.state, ownerComp, {
       durationMs: comp.isClusterBomblet ? 110 : 210,
       weakMagnitude: comp.isClusterBomblet ? 0.5 : 0.85,
       strongMagnitude: comp.isClusterBomblet ? 0.45 : 0.8,
     });
     this.state.addIntensity(comp.isClusterBomblet ? 0.14 : 0.35);
-    grenade.kill();
+    releaseEntity(grenade);
   }
 }

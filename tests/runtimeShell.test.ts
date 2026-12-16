@@ -170,6 +170,8 @@ describe("GameRuntimeShell", () => {
     const { input, poll } = createMockInputController();
     const debug = new DebugRegistry();
     const playBack = vi.fn();
+    const onSuspend = vi.fn();
+    const onResume = vi.fn();
 
     const shell = new GameRuntimeShell({
       engine: fake.engine,
@@ -178,6 +180,8 @@ describe("GameRuntimeShell", () => {
       hostContainer: container,
       debug,
       uiSounds: { playMove: vi.fn(), playConfirm: vi.fn(), playBack },
+      onSuspend,
+      onResume,
     });
 
     const start = vi.fn();
@@ -208,6 +212,8 @@ describe("GameRuntimeShell", () => {
     expect(fake.goToScene).toHaveBeenCalledWith("__idle__");
     expect(fake.setInputEnabled).toHaveBeenCalledWith(false);
     expect(fake.clockStop).toHaveBeenCalledOnce();
+    expect(onSuspend).toHaveBeenCalledOnce();
+    expect(onResume).not.toHaveBeenCalled();
     expect(fake.engine.canvas.style.display).toBe("none");
     expect(container.style.display).toBe("flex");
     expect(poll).toHaveBeenCalledOnce();
@@ -231,6 +237,7 @@ describe("GameRuntimeShell", () => {
     expect(fake.engine.canvas.style.display).toBe("block");
     expect(fake.setInputEnabled).toHaveBeenCalledWith(true);
     expect(fake.clockStart).toHaveBeenCalledOnce();
+    expect(onResume).toHaveBeenCalledOnce();
     expect(fake.currentScene()).toBe("launcher");
     expect(shell.isCustomRuntimeActive()).toBe(false);
     expect(shell.getActiveCustomGameId()).toBeNull();

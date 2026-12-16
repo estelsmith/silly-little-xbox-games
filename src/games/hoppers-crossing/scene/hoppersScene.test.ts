@@ -5,7 +5,7 @@ import { DebugRegistry } from "../../../shared/debug.ts";
 import { createEmptyActionMap, type InputAction, type InputReader } from "../../../shared/input.ts";
 import { FrogComponent } from "../components/frogComponent.ts";
 import { LaneObjectComponent } from "../components/laneObjectComponent.ts";
-import { CROSSING_HEIGHT, CROSSING_WIDTH, HOME_BAY_COUNT, SCORE_LEVEL_CLEAR } from "../config.ts";
+import { HOME_BAY_COUNT, SCORE_LEVEL_CLEAR } from "../config.ts";
 import { createHoppersCrossingScene } from "../index.ts";
 import { CrossingRulesSystem } from "../systems/crossingRulesSystem.ts";
 import { FrogControlSystem } from "../systems/frogControlSystem.ts";
@@ -54,6 +54,7 @@ function createFakeEngine(): {
     drawWidth: 1280,
     drawHeight: 720,
     canvas: { style: canvasStyle },
+    stats: { currFrame: { actors: { killed: 0 } } },
   } as unknown as Engine;
   return { engine, canvasStyle };
 }
@@ -229,25 +230,21 @@ describe("HoppersCrossingScene lifecycle, overlays & debug handle", () => {
     scene.onDeactivate();
     expect(debug.getActive()).toBeNull();
     expect(canvasStyle.cursor).toBe("default");
+    expect(scene.actors).toHaveLength(0);
     expect(backdrop?.graphics.current).toBeUndefined();
-    expect(backdrop?.graphics.localBounds.width).toBe(CROSSING_WIDTH);
-    expect(backdrop?.graphics.localBounds.height).toBe(CROSSING_HEIGHT);
     expect(frogActor?.graphics.current).toBeUndefined();
-    expect(frogActor?.get(FrogComponent).lastGraphicMask).toBe(-1);
     expect(pauseControlsActor?.graphics.current).toBeUndefined();
     expect(pauseTipsActor?.graphics.current).toBeUndefined();
-
-    const parkedLaneActors = scene.actors.filter((a) => a.has(LaneObjectComponent));
-    expect(parkedLaneActors.length).toBeGreaterThan(0);
-    for (const laneActor of parkedLaneActors) {
-      expect(laneActor.graphics.current).toBeUndefined();
-      expect(laneActor.get(LaneObjectComponent).lastGraphicKey).toBe("");
-    }
 
     scene.onActivate();
     expect(debug.getActive()?.gameId).toBe("hoppers-crossing");
     expect(Number(debug.getState()?.vehicleCount)).toBeGreaterThanOrEqual(10);
-    expect(frogActor?.graphics.current).toBeInstanceOf(Canvas);
+    const backdropAfter = scene.actors.find((a) => a.name === "hoppers-backdrop");
+    const frogAfter = scene.actors.find((a) => a.name === "hoppers-player-frog");
+    expect(backdropAfter).toBeDefined();
+    expect(backdropAfter).not.toBe(backdrop);
+    expect(frogAfter).toBeDefined();
+    expect(frogAfter?.graphics.current).toBeInstanceOf(Canvas);
     const activeLaneActors = scene.actors.filter(
       (a) => a.has(LaneObjectComponent) && a.get(LaneObjectComponent).active,
     );
@@ -257,22 +254,24 @@ describe("HoppersCrossingScene lifecycle, overlays & debug handle", () => {
     }
 
     // First frame onPreDraw re-attaches backdrop canvas BEFORE draw runs
-    backdrop?.graphics.onPreDraw?.(fakeCtx, 16);
-    const level1Canvas = backdrop?.graphics.current;
+    backdropAfter?.graphics.onPreDraw?.(fakeCtx, 16);
+    const level1Canvas = backdropAfter?.graphics.current;
     expect(level1Canvas).toBeInstanceOf(Canvas);
 
     // Switching biome level updates backdrop graphic during onPreDraw (no 1-frame stale biome)
     expect(debug.invoke("level", 2)).toBe(true);
-    backdrop?.graphics.onPreDraw?.(fakeCtx, 16);
-    const level2Canvas = backdrop?.graphics.current;
+    backdropAfter?.graphics.onPreDraw?.(fakeCtx, 16);
+    const level2Canvas = backdropAfter?.graphics.current;
     expect(level2Canvas).toBeInstanceOf(Canvas);
     expect(level2Canvas).not.toBe(level1Canvas);
 
     // Re-opening Pause after re-activation rebuilds both pause guide cards cleanly
     input.setJustPressed({ pause: true });
     scene.onPreUpdate();
-    expect(pauseControlsActor?.graphics.current).toBeInstanceOf(Canvas);
-    expect(pauseTipsActor?.graphics.current).toBeInstanceOf(Canvas);
+    const pauseControlsAfter = scene.actors.find((a) => a.name === "pause-controls-card");
+    const pauseTipsAfter = scene.actors.find((a) => a.name === "pause-tips-card");
+    expect(pauseControlsAfter?.graphics.current).toBeInstanceOf(Canvas);
+    expect(pauseTipsAfter?.graphics.current).toBeInstanceOf(Canvas);
 
     scene.onDeactivate();
   });
@@ -570,6 +569,14 @@ describe("HoppersCrossingScene lifecycle, overlays & debug handle", () => {
       scene.onActivate();
       expect(debug.getState()?.isDebugPanelPaused).toBe(false);
       expect(canvasStyle.cursor).toBe("none");
+
+      // fillNextBay fills the final unfilled bay even when a transient fly occupies it
+      for (let i = 0; i < HOME_BAY_COUNT - 1; i += 1) {
+        expect(debug.invoke("fillNextBay")).toBe(true);
+      }
+      expect(debug.invoke("spawnFly")).toBe(true);
+      expect(debug.invoke("fillNextBay")).toBe(true);
+      expect(debug.getState()?.baysFilled).toBe(HOME_BAY_COUNT);
 
       scene.onDeactivate();
     } finally {

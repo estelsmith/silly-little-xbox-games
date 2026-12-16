@@ -190,4 +190,30 @@ describe("VoxelWorld & Surface Nets", () => {
     expect(getStratumAtDepth(30).id).toBe("deep-cavern");
     expect(getStratumAtDepth(999).id).toBe("deep-cavern");
   });
+
+  it("raycasts right at maxDistance (3.70m) and provides zero-copy buildChunkGeometryView", () => {
+    const world = new VoxelWorld();
+    const out = {
+      point: { x: 0, y: 0, z: 0 },
+      normal: { x: 0, y: 0, z: 0 },
+      distance: 0,
+      depth: 0,
+      stratum: getStratumAtDepth(0),
+      insideDigZone: false,
+      isBedrock: false,
+    };
+    const hit = world.raycastTerrainInto(0, 3.68, 0, 0, -1, 0, 3.7, out);
+    expect(hit).toBe(true);
+    expect(out.distance).toBeGreaterThan(3.55);
+    expect(out.distance).toBeLessThanOrEqual(3.7);
+    expect(out.insideDigZone).toBe(true);
+
+    const topChunk = world.chunkCount - 1;
+    const copied = world.buildChunkGeometry(topChunk);
+    const viewed = world.buildChunkGeometryView(topChunk);
+    expect(viewed.triangleCount).toBe(copied.triangleCount);
+    expect(viewed.positions).toEqual(copied.positions);
+    expect(viewed.normals).toEqual(copied.normals);
+    expect(viewed.colors).toEqual(copied.colors);
+  });
 });

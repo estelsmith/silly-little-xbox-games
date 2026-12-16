@@ -65,7 +65,8 @@ export function getBrowserStorage(): SaveStorage | null {
 }
 
 export function encodeRleBytes(bytes: Uint8Array): string {
-  const rle: number[] = [];
+  const rle = new Uint8Array(bytes.length * 2);
+  let writeLen = 0;
   let i = 0;
   while (i < bytes.length) {
     const val = bytes[i] ?? 0;
@@ -73,15 +74,17 @@ export function encodeRleBytes(bytes: Uint8Array): string {
     while (i + count < bytes.length && count < 255 && bytes[i + count] === val) {
       count += 1;
     }
-    rle.push(count, val);
+    rle[writeLen] = count;
+    rle[writeLen + 1] = val;
+    writeLen += 2;
     i += count;
   }
 
   // Convert byte array to base64 in chunks to avoid call-stack limits
   let binary = "";
   const chunkSize = 8192;
-  for (let offset = 0; offset < rle.length; offset += chunkSize) {
-    const end = Math.min(rle.length, offset + chunkSize);
+  for (let offset = 0; offset < writeLen; offset += chunkSize) {
+    const end = Math.min(writeLen, offset + chunkSize);
     let chunk = "";
     for (let j = offset; j < end; j += 1) {
       chunk += String.fromCharCode(rle[j] ?? 0);
@@ -89,6 +92,33 @@ export function encodeRleBytes(bytes: Uint8Array): string {
     binary += chunk;
   }
   return btoa(binary);
+}
+
+/**
+ * Validates a base64 RLE stream without allocating or filling the full decoded
+ * `Uint8Array` (avoiding 37.8 KB throwaway buffers on save validation / menu summaries).
+ */
+export function isValidRleStream(encoded: string, expectedLength: number): boolean {
+  try {
+    const binary = atob(encoded);
+    if (binary.length % 2 !== 0) {
+      return false;
+    }
+    let totalCount = 0;
+    for (let i = 0; i < binary.length; i += 2) {
+      const count = binary.charCodeAt(i);
+      if (count <= 0) {
+        return false;
+      }
+      totalCount += count;
+      if (totalCount > expectedLength) {
+        return false;
+      }
+    }
+    return totalCount === expectedLength;
+  } catch {
+    return false;
+  }
 }
 
 export function decodeRleBytes(encoded: string, expectedLength: number): Uint8Array | null {
@@ -143,7 +173,7 @@ export function parseDigSaveData(raw: string): DigSaveData | null {
     ) {
       return null;
     }
-    if (decodeRleBytes(parsed["densityRleBase64"], GRID_X * GRID_Y * GRID_Z) === null) {
+    if (!isValidRleStream(parsed["densityRleBase64"], GRID_X * GRID_Y * GRID_Z)) {
       return null;
     }
     const player = parsed["player"];

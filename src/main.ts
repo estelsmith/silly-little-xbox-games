@@ -73,6 +73,18 @@ const customGameHost = document.createElement("div");
 customGameHost.id = "custom-game-host";
 document.body.appendChild(customGameHost);
 
+interface ExcaliburGarbageCollectorLike {
+  readonly isRunning: boolean;
+  forceCollectAll(): void;
+  stop(): void;
+  start(): void;
+}
+
+function getEngineGarbageCollector(target: Engine): ExcaliburGarbageCollectorLike | undefined {
+  return (target as unknown as { _garbageCollector?: ExcaliburGarbageCollectorLike })
+    ._garbageCollector;
+}
+
 const runtimeShell = new GameRuntimeShell({
   engine,
   input,
@@ -81,6 +93,19 @@ const runtimeShell = new GameRuntimeShell({
   debug,
   getAudioContext: () => sounds.getAudioContext(),
   uiSounds: sounds,
+  onSuspend: () => {
+    engine.browser.pause();
+    const gc = getEngineGarbageCollector(engine);
+    gc?.forceCollectAll();
+    gc?.stop();
+  },
+  onResume: () => {
+    engine.browser.resume();
+    const gc = getEngineGarbageCollector(engine);
+    if (gc && !gc.isRunning) {
+      gc.start();
+    }
+  },
 });
 
 const debugSmokeEnabled = import.meta.env.DEV || import.meta.env.VITE_ENABLE_DEBUG === "true";

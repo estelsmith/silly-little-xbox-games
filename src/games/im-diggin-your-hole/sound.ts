@@ -1,4 +1,8 @@
-import { disconnectOnEnded, subscribeVisibilityChange } from "../../shared/audio.ts";
+import {
+  WebAudioLookaheadScheduler,
+  disconnectOnEnded,
+  subscribeVisibilityChange,
+} from "../../shared/audio.ts";
 
 interface MusicBar {
   readonly bassHz: number;
@@ -133,9 +137,8 @@ export class DigSoundPlayer {
   // Isolated soft music bus & low-pass depth filter
   private musicBus: GainNode | null = null;
   private musicFilter: BiquadFilterNode | null = null;
-  private musicTimer: ReturnType<typeof setInterval> | null = null;
+  private readonly musicScheduler: WebAudioLookaheadScheduler;
   private musicDesired = false;
-  private musicStepIndex = 0;
   private musicDepth = 0;
   private lastMusicCutoffHz = -1;
 
@@ -145,6 +148,16 @@ export class DigSoundPlayer {
   private readonly unsubscribeVisibility: () => void;
 
   constructor(private readonly getSharedContext?: () => AudioContext | null) {
+    this.musicScheduler = new WebAudioLookaheadScheduler({
+      tickMs: 100,
+      lookaheadSec: 0.15,
+      stepDurationSec: MUSIC_STEP_MS / 1000,
+      loopSteps: BACKYARD_MUSIC_BARS.length * MUSIC_STEPS_PER_BAR,
+      canSchedule: () => this.musicDesired && !this.disposed && !this.mutedByVisibility,
+      onStep: (ctx, stepTimeSec, step) => {
+        this.playMusicStep(ctx, stepTimeSec, step);
+      },
+    });
     this.unsubscribeVisibility = subscribeVisibilityChange((hidden) => {
       this.mutedByVisibility = hidden;
       if (this.mutedByVisibility) {
@@ -447,7 +460,7 @@ export class DigSoundPlayer {
     }
 
     const ctx = this.resolveContext();
-    if (!ctx) {
+    if (!ctx || ctx.state !== "running") {
       this.jetpackActive = false;
       return;
     }
@@ -520,7 +533,13 @@ export class DigSoundPlayer {
 
   private updateMusicFilterCutoff(): void {
     const ctx = this.sharedCtx ?? this.ownedCtx;
-    if (!ctx || !this.musicFilter) {
+    if (
+      !this.musicDesired ||
+      this.mutedByVisibility ||
+      !ctx ||
+      ctx.state !== "running" ||
+      !this.musicFilter
+    ) {
       return;
     }
     // Warm sunlit cutoff on the surface (1950 Hz) -> hushed cozy subterranean tone at depth (820 Hz)
@@ -534,7 +553,7 @@ export class DigSoundPlayer {
   }
 
   private startMusicTimer(): void {
-    if (this.musicTimer !== null || this.disposed || this.mutedByVisibility) {
+    if (this.musicScheduler.isRunning || this.disposed || this.mutedByVisibility) {
       return;
     }
     const ctx = this.resolveContext();
@@ -545,44 +564,25 @@ export class DigSoundPlayer {
     if (this.musicBus) {
       this.rampParam(ctx, this.musicBus.gain, MUSIC_BUS_GAIN, 0.25);
     }
-    this.playMusicStep();
-    this.musicTimer = setInterval(() => {
-      this.playMusicStep();
-    }, MUSIC_STEP_MS);
+    this.musicScheduler.start(ctx, true);
   }
 
   private pauseMusicTimer(): void {
-    if (this.musicTimer !== null) {
-      clearInterval(this.musicTimer);
-      this.musicTimer = null;
-    }
+    this.musicScheduler.stop();
     const ctx = this.sharedCtx ?? this.ownedCtx;
     if (ctx && this.musicBus) {
       this.rampParam(ctx, this.musicBus.gain, 0.0001, 0.18);
     }
   }
 
-  private playMusicStep(): void {
-    if (!this.musicDesired || this.disposed || this.mutedByVisibility) {
-      return;
-    }
-    const ctx = this.resolveContext();
-    if (!ctx || ctx.state !== "running") {
-      return;
-    }
+  private playMusicStep(ctx: AudioContext, stepTimeSec: number, step: number): void {
     const dest = this.ensureMusicBus(ctx);
-    const totalSteps = BACKYARD_MUSIC_BARS.length * MUSIC_STEPS_PER_BAR;
-    const step = this.musicStepIndex % totalSteps;
-    this.musicStepIndex = (step + 1) % totalSteps;
-
     const barIdx = Math.floor(step / MUSIC_STEPS_PER_BAR);
     const beatStep = step % MUSIC_STEPS_PER_BAR;
     const bar = BACKYARD_MUSIC_BARS[barIdx];
     if (!bar) {
       return;
     }
-
-    const now = ctx.currentTime;
 
     // 1. Warm Rhodes-like sine chord pad on beat 1 of each bar
     if (beatStep === 0) {
@@ -591,21 +591,21 @@ export class DigSoundPlayer {
         if (!hz) continue;
         // Subtle gentle micro-detune per voice for lush organic warmth
         const detuneRatio = 1 + (i - 1.5) * 0.0008;
-        this.scheduleSoftVoice(ctx, dest, "sine", hz * detuneRatio, now, 0.22, 2.95, 0.024);
+        this.scheduleSoftVoice(ctx, dest, "sine", hz * detuneRatio, stepTimeSec, 0.22, 2.95, 0.024);
       }
       // Deep warm sub-bass root on beat 1
-      this.scheduleSoftVoice(ctx, dest, "sine", bar.bassHz, now, 0.07, 1.75, 0.055);
+      this.scheduleSoftVoice(ctx, dest, "sine", bar.bassHz, stepTimeSec, 0.07, 1.75, 0.055);
     } else if (beatStep === 6) {
       // Gentle bass pickup note leading smoothly into the next chord
-      this.scheduleSoftVoice(ctx, dest, "sine", bar.pickupBassHz, now, 0.05, 0.72, 0.036);
+      this.scheduleSoftVoice(ctx, dest, "sine", bar.pickupBassHz, stepTimeSec, 0.05, 0.72, 0.036);
     }
 
     // 2. Sparse soft kalimba / acoustic pluck melody
     const melodyHz = bar.melodyHz[beatStep];
     if (melodyHz) {
-      this.scheduleSoftVoice(ctx, dest, "triangle", melodyHz, now, 0.018, 0.82, 0.034);
+      this.scheduleSoftVoice(ctx, dest, "triangle", melodyHz, stepTimeSec, 0.018, 0.82, 0.034);
       // Very quiet airy harmonic shimmer an octave above
-      this.scheduleSoftVoice(ctx, dest, "sine", melodyHz * 2, now, 0.02, 0.42, 0.007);
+      this.scheduleSoftVoice(ctx, dest, "sine", melodyHz * 2, stepTimeSec, 0.02, 0.42, 0.007);
     }
   }
 

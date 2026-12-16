@@ -1,4 +1,5 @@
 import { CollisionType, Label, vec } from "excalibur";
+import { optimizeStaticActor } from "../../../shared/poolable.ts";
 import { getCachedUiFont } from "../../../shared/ui.ts";
 import { VfxComponent } from "../components/vfxComponent.ts";
 import { FLOATING_TEXT_SPEED_Y } from "../config.ts";
@@ -37,6 +38,7 @@ export function createPooledFloatingTextEntity(): Label {
   });
   label.graphics.isVisible = false;
   label.addComponent(new VfxComponent(0.95, { pooled: true, active: false }));
+  optimizeStaticActor(label, { staticMotion: true, forceOnScreen: true });
   return label;
 }
 

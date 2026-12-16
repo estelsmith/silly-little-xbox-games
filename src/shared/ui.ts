@@ -1,22 +1,76 @@
 import {
   Actor,
   BaseAlign,
+  BoundingBox,
   Canvas,
+  CollisionType,
   Color,
+  CoordPlane,
   Font,
   FontUnit,
   ImageFiltering,
   Label,
   PointerButton,
+  PointerComponent,
   PointerType,
   Rectangle,
   TextAlign,
   vec,
+  type ExcaliburGraphicsContext,
   type Vector,
 } from "excalibur";
 
 export const UI_FONT_FAMILY = "Segoe UI, system-ui, sans-serif";
 export const UI_CANVAS_QUALITY = 2;
+export const SCORE_FORMATTER = new Intl.NumberFormat("en-US");
+
+const cachedColors = new Map<string, Color>();
+
+/**
+ * Returns a cached immutable `Color` parsed from a hex string so HUD banners
+ * and particle bursts avoid allocating per-event `Color.fromHex` instances.
+ */
+export function getCachedColor(hex: string): Color {
+  let color = cachedColors.get(hex);
+  if (!color) {
+    color = Color.fromHex(hex);
+    cachedColors.set(hex, color);
+  }
+  return color;
+}
+
+const DIM_BACKDROP_POS = vec(0, 0);
+
+export interface DimBackdropOptions {
+  readonly width: number;
+  readonly height: number;
+  readonly color: Color;
+  readonly z: number;
+  readonly name?: string;
+  readonly coordPlane?: CoordPlane;
+}
+
+/**
+ * Creates a zero-bitmap full-screen dim backdrop rendered directly via
+ * `ctx.drawRectangle` in `onPostDraw` (avoiding 3.7 MB `<canvas>` + WebGLTexture).
+ */
+export function createDimBackdropActor(options: DimBackdropOptions): Actor {
+  const actor = new Actor({
+    name: options.name ?? "overlay-dim-backdrop",
+    pos: vec(0, 0),
+    z: options.z,
+    coordPlane: options.coordPlane,
+    collisionType: CollisionType.PreventCollision,
+  });
+  actor.removeComponent(PointerComponent, true);
+  actor.addTag("ex.is_sleeping");
+  actor.graphics.forceOnScreen = true;
+  actor.graphics.localBounds = BoundingBox.fromDimension(options.width, options.height, vec(0, 0));
+  actor.graphics.onPostDraw = (ctx: ExcaliburGraphicsContext): void => {
+    ctx.drawRectangle(DIM_BACKDROP_POS, options.width, options.height, options.color);
+  };
+  return actor;
+}
 
 export interface CrispCanvasOptions {
   readonly width: number;
@@ -217,15 +271,19 @@ export interface UiLabelOptions extends UiFontOptions {
   readonly text: string;
   readonly pos: Vector;
   readonly z?: number;
+  readonly coordPlane?: CoordPlane;
 }
 
 export function createUiLabel(options: UiLabelOptions): Label {
-  return new Label({
+  const label = new Label({
     text: options.text,
     pos: options.pos,
     z: options.z,
+    coordPlane: options.coordPlane,
     font: createUiFont(options),
   });
+  label.removeComponent(PointerComponent, true);
+  return label;
 }
 
 export interface UiButtonOptions {
@@ -243,6 +301,7 @@ export interface UiButtonOptions {
   readonly fontSize?: number;
   readonly textColor?: Color;
   readonly z?: number;
+  readonly coordPlane?: CoordPlane;
   readonly isEnabled?: () => boolean;
   readonly onHover?: () => void;
   readonly onClick: () => void;
@@ -263,7 +322,12 @@ export function createUiButton(options: UiButtonOptions): UiButtonHandle {
     width: options.width,
     height: options.height,
     z: options.z,
+    coordPlane: options.coordPlane,
   });
+  actor.addTag("ex.is_sleeping");
+  if (options.coordPlane === CoordPlane.Screen) {
+    actor.graphics.forceOnScreen = true;
+  }
 
   const baseLineWidth = options.lineWidth ?? 3;
   const focusedLineWidth = options.selectedLineWidth ?? 5;
@@ -284,6 +348,7 @@ export function createUiButton(options: UiButtonOptions): UiButtonHandle {
     text: options.text,
     pos: vec(0, 0),
     z: options.z !== undefined ? options.z + 1 : undefined,
+    coordPlane: options.coordPlane,
     font: createUiFont({
       size: options.fontSize ?? 22,
       bold: true,
@@ -292,6 +357,11 @@ export function createUiButton(options: UiButtonOptions): UiButtonHandle {
       baseAlign: BaseAlign.Middle,
     }),
   });
+  label.removeComponent(PointerComponent, true);
+  label.addTag("ex.is_sleeping");
+  if (options.coordPlane === CoordPlane.Screen) {
+    label.graphics.forceOnScreen = true;
+  }
   actor.addChild(label);
 
   const pointerClick = bindPointerClick(actor, {

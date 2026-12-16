@@ -15,7 +15,7 @@ import { CreateTorus } from "@babylonjs/core/Meshes/Builders/torusBuilder";
 import "@babylonjs/core/Meshes/instancedMesh";
 import type { InstancedMesh } from "@babylonjs/core/Meshes/instancedMesh";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
-import { VertexData } from "@babylonjs/core/Meshes/mesh.vertexData";
+import { VertexBuffer } from "@babylonjs/core/Buffers/buffer";
 import "@babylonjs/core/Meshes/thinInstanceMesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
@@ -94,6 +94,8 @@ const UP_VECTOR = new Vector3(0, 1, 0);
 const X_AXIS = new Vector3(1, 0, 0);
 const IDENTITY_QUAT = Quaternion.Identity();
 const FLIP_X_QUAT = Quaternion.RotationAxis(X_AXIS, Math.PI);
+const LAYER_UNDERGROUND = 0x1;
+const LAYER_SURFACE = 0x2;
 const CLOUD_INITIAL_POSITIONS: readonly (readonly [number, number, number])[] = [
   [-14, 18, 16],
   [9, 21, 20],
@@ -248,11 +250,22 @@ export class WorldRenderer {
   // Compiled 3D glTF model catalog + tracked ModelInstances
   private readonly models: DigModelCatalog;
   private readonly staticModelInstances: ModelInstance[] = [];
+  private readonly fenceThinMeshes: Mesh[] = [];
   private readonly toolModelInstances: ModelInstance[] = [];
   private readonly cloudModelInstances: ModelInstance[] = [];
+  private readonly staticEnvironmentMeshes: Mesh[] = [];
+  private readonly staticEnvironmentNodes: TransformNode[] = [];
+  private readonly staticEnvironmentMaterials: StandardMaterial[] = [];
   private readonly fallbackBackyardMeshes: Mesh[] = [];
+  private readonly fallbackBackyardMaterials: StandardMaterial[] = [];
   private readonly fallbackToolNodes: TransformNode[] = [];
+  private readonly fallbackToolMaterials: StandardMaterial[] = [];
   private readonly fallbackCloudMeshes: Mesh[] = [];
+  private readonly fallbackCloudMaterials: StandardMaterial[] = [];
+  private staticUpgraded = false;
+  private cloudsUpgraded = false;
+  private toolsUpgraded = false;
+  private dynamicUpgraded = false;
 
   private readonly toolRoot: TransformNode;
   private readonly toolModels: TransformNode[] = [];
@@ -301,6 +314,11 @@ export class WorldRenderer {
   private readonly scratchScale = new Vector3(1, 1, 1);
   private readonly scratchQuat = new Quaternion();
   private readonly scratchMat = new Matrix();
+  private readonly fenceBayPos = new Vector3();
+  private readonly fenceBayScale = new Vector3();
+  private readonly fenceBayQuat = new Quaternion();
+  private readonly fenceBayMat = new Matrix();
+  private readonly fenceCombinedMat = new Matrix();
 
   private readonly chargerHalo: Mesh;
   private readonly shedBeacon: Mesh;
@@ -308,6 +326,11 @@ export class WorldRenderer {
   private readonly cloudNodes: TransformNode[] = [];
   private elapsedTime = 0;
   private lastWorldRevision = -1;
+  private lastLightSortX = Number.NaN;
+  private lastLightSortY = Number.NaN;
+  private lastLightSortZ = Number.NaN;
+  private lastLightLampCount = -1;
+  private lastLightWorldRev = -1;
   private disposed = false;
 
   constructor(
@@ -343,13 +366,14 @@ export class WorldRenderer {
     this.headlamp.intensity = 0;
     this.headlamp.setEnabled(false);
 
-    // Pooled point lights for placed Glow Lamps
+    // Pooled point lights for placed Glow Lamps (scoped strictly to underground & tool meshes)
     for (let i = 0; i < MAX_ACTIVE_LAMP_LIGHTS; i += 1) {
       const light = new PointLight(`glowLampLight_${String(i)}`, new Vector3(0, -100, 0), scene);
       light.diffuse = new Color3(1.0, 0.82, 0.45);
       light.specular = new Color3(0.35, 0.28, 0.16);
       light.range = 10.5;
       light.intensity = 0;
+      light.includeOnlyWithLayerMask = LAYER_UNDERGROUND;
       light.setEnabled(false);
       this.lampLights.push(light);
     }
@@ -491,6 +515,11 @@ export class WorldRenderer {
     // Load compiled Blender .glb models asynchronously and swap them into the scene once ready
     this.models = new DigModelCatalog(scene, {
       ...(options.modelLoader ? { loader: options.modelLoader } : {}),
+      onSurfaceReady: () => {
+        if (!this.disposed) {
+          this.upgradeSceneWithLoadedModels();
+        }
+      },
       onAllLoaded: () => {
         if (!this.disposed) {
           this.upgradeSceneWithLoadedModels();
@@ -551,7 +580,8 @@ export class WorldRenderer {
     readonly shedSign: Mesh;
   } {
     const grassMat = createSolidMat("yardGrassMat", this.scene, new Color3(0.24, 0.56, 0.19));
-    grassMat.maxSimultaneousLights = 6;
+    grassMat.maxSimultaneousLights = 2;
+    this.staticEnvironmentMaterials.push(grassMat);
 
     // 4 grass skirt panels framing the voxel dig mesh with clean 0.25m overlap (zero seam!)
     const holeHalf = 11.65;
@@ -598,17 +628,24 @@ export class WorldRenderer {
       g.material = grassMat;
       grassParts.push(g);
     }
-    mergeStaticGroup(grassParts, "yardGrassMerged", grassMat);
+    const mergedGrass = mergeStaticGroup(grassParts, "yardGrassMerged", grassMat);
+    if (mergedGrass) {
+      mergedGrass.layerMask = LAYER_SURFACE;
+      this.staticEnvironmentMeshes.push(mergedGrass);
+    }
 
     // Permanent crisp DynamicTexture signs + animated station beacons (kept alongside 3D models)
     const shedSignMat = createSignMaterial("shedSignMat", this.scene, "#102018", "#2ec24f", [
       { text: "SHED SHOP", color: "#5ae077", size: 68, y: 92 },
       { text: "SELL & UPGRADE", color: "#f3f6fb", size: 42, y: 174 },
     ]);
+    shedSignMat.maxSimultaneousLights = 2;
+    this.staticEnvironmentMaterials.push(shedSignMat);
     const shedSign = CreateBox("shedSign", { width: 2.2, height: 1.05, depth: 0.12 }, this.scene);
     shedSign.position.set(SHED_TERMINAL_POS.x - 0.46, 2.55, SHED_TERMINAL_POS.z);
     shedSign.rotation.y = -Math.PI / 2;
     shedSign.material = shedSignMat;
+    shedSign.layerMask = LAYER_SURFACE;
     freezeStaticMesh(shedSign);
 
     const screenMat = createSolidMat(
@@ -617,6 +654,8 @@ export class WorldRenderer {
       new Color3(0.14, 0.85, 0.38),
       new Color3(0.14, 0.75, 0.34),
     );
+    screenMat.disableLighting = true;
+    this.staticEnvironmentMaterials.push(screenMat);
     const shedBeacon = CreateTorus(
       "shedBeacon",
       { diameter: 1.75, thickness: 0.08, tessellation: 24 },
@@ -625,6 +664,7 @@ export class WorldRenderer {
     shedBeacon.position.set(SHED_TERMINAL_POS.x + 0.5, 0.08, SHED_TERMINAL_POS.z);
     shedBeacon.material = screenMat;
     shedBeacon.isPickable = false;
+    shedBeacon.layerMask = LAYER_SURFACE;
 
     const chargerGlowMat = createSolidMat(
       "chargerGlowMat",
@@ -632,6 +672,8 @@ export class WorldRenderer {
       new Color3(0.24, 0.96, 0.52),
       new Color3(0.18, 0.86, 0.42),
     );
+    chargerGlowMat.disableLighting = true;
+    this.staticEnvironmentMaterials.push(chargerGlowMat);
     const chargerHalo = CreateTorus(
       "chargerHalo",
       { diameter: 2.15, thickness: 0.1, tessellation: 24 },
@@ -640,14 +682,18 @@ export class WorldRenderer {
     chargerHalo.position.set(CHARGER_PAD_POS.x, 0.15, CHARGER_PAD_POS.z);
     chargerHalo.material = chargerGlowMat;
     chargerHalo.isPickable = false;
+    chargerHalo.layerMask = LAYER_SURFACE;
 
     // Yellow "811 — CALL BEFORE YOU DIG" Yard Sign (DynamicTexture text board)
     const woodMat = createSolidMat("signWoodMat", this.scene, new Color3(0.48, 0.34, 0.2));
+    woodMat.maxSimultaneousLights = 2;
+    this.staticEnvironmentMaterials.push(woodMat);
     const signRoot = new TransformNode("sign811Root", this.scene);
     signRoot.position.set(SIGN_811_POS.x, 0, SIGN_811_POS.z);
     signRoot.rotation.y = -0.35;
     signRoot.computeWorldMatrix(true);
     signRoot.freezeWorldMatrix();
+    this.staticEnvironmentNodes.push(signRoot);
 
     for (const px of [-0.72, 0.72]) {
       const post = CreateBox(
@@ -658,7 +704,9 @@ export class WorldRenderer {
       post.position.set(px, 0.9, 0);
       post.material = woodMat;
       post.parent = signRoot;
+      post.layerMask = LAYER_SURFACE;
       freezeStaticMesh(post);
+      this.staticEnvironmentMeshes.push(post);
     }
 
     const sign811Mat = createSignMaterial("sign811Mat", this.scene, "#facc15", "#111827", [
@@ -666,6 +714,8 @@ export class WorldRenderer {
       { text: "CALL BEFORE", color: "#111827", size: 46, y: 152 },
       { text: "YOU DIG!", color: "#b91c1c", size: 48, y: 204 },
     ]);
+    sign811Mat.maxSimultaneousLights = 2;
+    this.staticEnvironmentMaterials.push(sign811Mat);
     const signBoard = CreateBox(
       "sign811Board",
       { width: 2.1, height: 1.15, depth: 0.1 },
@@ -674,7 +724,9 @@ export class WorldRenderer {
     signBoard.position.set(0, 1.62, 0);
     signBoard.material = sign811Mat;
     signBoard.parent = signRoot;
+    signBoard.layerMask = LAYER_SURFACE;
     freezeStaticMesh(signBoard);
+    this.staticEnvironmentMeshes.push(signBoard);
 
     // Lightweight synchronous fallback backyard props (replaced automatically when .glb models load)
     this.buildFallbackBackyardProps(screenMat);
@@ -684,6 +736,7 @@ export class WorldRenderer {
 
   private trackFallbackBackyardMesh(mesh: Mesh | null): void {
     if (mesh) {
+      mesh.layerMask = LAYER_SURFACE;
       this.fallbackBackyardMeshes.push(mesh);
     }
   }
@@ -696,6 +749,7 @@ export class WorldRenderer {
       new Color3(0.98, 0.48, 0.12),
       new Color3(0.28, 0.1, 0.02),
     );
+    this.fallbackBackyardMaterials.push(flagPoleMat, flagMat);
     const flagOffset = DIG_HALF_EXTENT + 0.45;
     const corners: readonly (readonly [number, number])[] = [
       [-flagOffset, -flagOffset],
@@ -732,6 +786,7 @@ export class WorldRenderer {
 
     const fenceMat = createSolidMat("fenceMat", this.scene, new Color3(0.93, 0.94, 0.92));
     fenceMat.maxSimultaneousLights = 2;
+    this.fallbackBackyardMaterials.push(fenceMat);
     const fenceMinX = YARD_MIN_X - 0.4;
     const fenceMaxX = YARD_MAX_X + 0.4;
     const fenceMinZ = YARD_MIN_Z - 0.4;
@@ -794,6 +849,7 @@ export class WorldRenderer {
       new Color3(0.08, 0.16, 0.24),
     );
     const doorMat = createSolidMat("doorMat", this.scene, new Color3(0.2, 0.42, 0.66));
+    this.fallbackBackyardMaterials.push(houseWallMat, roofMat, windowMat, doorMat);
 
     const houseZ = fenceMaxZ + 4.4;
     const houseBody = CreateBox("houseBody", { width: 16.5, height: 5.4, depth: 6.5 }, this.scene);
@@ -838,6 +894,7 @@ export class WorldRenderer {
     // Fallback shed + kiosk
     const shedMat = createSolidMat("shedMat", this.scene, new Color3(0.74, 0.18, 0.16));
     const trimMat = createSolidMat("shedTrimMat", this.scene, new Color3(0.95, 0.95, 0.94));
+    this.fallbackBackyardMaterials.push(shedMat, trimMat);
     const shedCenterX = SHED_TERMINAL_POS.x - 2.2;
     const shedBody = CreateBox("shedBody", { width: 3.4, height: 3.1, depth: 4.2 }, this.scene);
     shedBody.position.set(shedCenterX, 1.55, SHED_TERMINAL_POS.z);
@@ -852,6 +909,7 @@ export class WorldRenderer {
     this.trackFallbackBackyardMesh(mergeStaticGroup(roofParts, "yardRoofsMerged", roofMat));
 
     const kioskBaseMat = createSolidMat("kioskBaseMat", this.scene, new Color3(0.16, 0.21, 0.28));
+    this.fallbackBackyardMaterials.push(kioskBaseMat);
     const kioskBase = CreateBox(
       "kioskBase",
       { width: 0.72, height: 1.45, depth: 0.92 },
@@ -879,6 +937,7 @@ export class WorldRenderer {
       new Color3(0.14, 0.2, 0.27),
       new Color3(0.03, 0.08, 0.05),
     );
+    this.fallbackBackyardMaterials.push(padMat);
     const chargerBase = CreateCylinder(
       "chargerPadBase",
       { height: 0.12, diameter: 2.4, tessellation: 24 },
@@ -890,6 +949,7 @@ export class WorldRenderer {
     this.trackFallbackBackyardMesh(chargerBase);
 
     const solarPanelMat = createSolidMat("solarPanelMat", this.scene, new Color3(0.1, 0.24, 0.58));
+    this.fallbackBackyardMaterials.push(solarPanelMat);
     const solarPanel = CreateBox(
       "solarPanel",
       { width: 1.3, height: 0.08, depth: 1.7 },
@@ -913,6 +973,7 @@ export class WorldRenderer {
 
     // Fallback flamingo + trees
     const pinkMat = createSolidMat("flamingoMat", this.scene, new Color3(0.98, 0.36, 0.62));
+    this.fallbackBackyardMaterials.push(pinkMat);
     const flamX = YARD_MAX_X - 0.65;
     const flamZ = 2.6;
     const flamLeg = CreateCylinder(
@@ -935,6 +996,7 @@ export class WorldRenderer {
     trunkMat.maxSimultaneousLights = 2;
     const leafMat = createSolidMat("treeLeafMat", this.scene, new Color3(0.18, 0.46, 0.18));
     leafMat.maxSimultaneousLights = 2;
+    this.fallbackBackyardMaterials.push(trunkMat, leafMat);
     const treeTrunks: Mesh[] = [];
     const treeCrowns: Mesh[] = [];
     for (let i = 0; i < BACKYARD_TREE_PLACEMENTS.length; i += 1) {
@@ -969,6 +1031,7 @@ export class WorldRenderer {
       new Color3(0.95, 0.97, 1.0),
     );
     cloudMat.disableLighting = true;
+    this.fallbackCloudMaterials.push(cloudMat);
     for (let i = 0; i < CLOUD_INITIAL_POSITIONS.length; i += 1) {
       const cp = CLOUD_INITIAL_POSITIONS[i];
       if (!cp) continue;
@@ -979,6 +1042,7 @@ export class WorldRenderer {
       );
       cloud.position.set(cp[0], cp[1], cp[2]);
       cloud.material = cloudMat;
+      cloud.layerMask = LAYER_SURFACE;
       this.fallbackCloudMeshes.push(cloud);
       this.cloudNodes.push(cloud);
     }
@@ -1012,6 +1076,7 @@ export class WorldRenderer {
     );
     for (const mat of [woodMat, rustyMat, steelMat, drillYellowMat, darkMetalMat, plasmaGlowMat]) {
       mat.maxSimultaneousLights = 11;
+      this.fallbackToolMaterials.push(mat);
     }
 
     // Tier 0: Rusty Shovel
@@ -1104,21 +1169,31 @@ export class WorldRenderer {
       this.models.isLoaded("picket-fence-section") &&
       this.models.isLoaded("marking-flag");
 
-    if (hasBackyardModels) {
+    if (!this.staticUpgraded && hasBackyardModels) {
+      this.staticUpgraded = true;
       for (const mesh of this.fallbackBackyardMeshes) {
         mesh.dispose();
       }
       this.fallbackBackyardMeshes.length = 0;
+      for (const mat of this.fallbackBackyardMaterials) {
+        mat.dispose();
+      }
+      this.fallbackBackyardMaterials.length = 0;
       this.mountGlbBackyardEnvironment();
     }
 
     // 2. Upgrade Drifting Clouds
-    if (this.models.isLoaded("fluffy-cloud")) {
+    if (!this.cloudsUpgraded && this.models.isLoaded("fluffy-cloud")) {
+      this.cloudsUpgraded = true;
       const currentPositions = this.cloudNodes.map((n) => n.position.clone());
       for (const mesh of this.fallbackCloudMeshes) {
         mesh.dispose();
       }
       this.fallbackCloudMeshes.length = 0;
+      for (const mat of this.fallbackCloudMaterials) {
+        mat.dispose();
+      }
+      this.fallbackCloudMaterials.length = 0;
       this.cloudNodes.length = 0;
 
       for (let i = 0; i < CLOUD_INITIAL_POSITIONS.length; i += 1) {
@@ -1136,6 +1211,9 @@ export class WorldRenderer {
         const scale = 0.92 + (i % 3) * 0.14;
         inst.root.scaling.set(scale, scale * 0.95, scale);
         inst.root.rotation.y = i * 1.15;
+        for (const childMesh of inst.root.getChildMeshes(false)) {
+          childMesh.layerMask = LAYER_SURFACE;
+        }
         this.cloudModelInstances.push(inst);
         this.cloudNodes.push(inst.root);
       }
@@ -1143,11 +1221,16 @@ export class WorldRenderer {
 
     // 3. Upgrade First-Person Digging Tool Viewmodels
     const allToolsLoaded = TOOL_MODEL_IDS.every((id) => this.models.isLoaded(id));
-    if (allToolsLoaded) {
+    if (!this.toolsUpgraded && allToolsLoaded) {
+      this.toolsUpgraded = true;
       for (const node of this.fallbackToolNodes) {
         node.dispose(false, false);
       }
       this.fallbackToolNodes.length = 0;
+      for (const mat of this.fallbackToolMaterials) {
+        mat.dispose();
+      }
+      this.fallbackToolMaterials.length = 0;
       this.toolModels.length = 0;
       this.drillSpinNodes.length = 0;
       this.glbSpinNodes.length = 0;
@@ -1178,9 +1261,12 @@ export class WorldRenderer {
       this.setActiveToolTier(this.sim.shovelTierIdx);
     }
 
-    // 4. Flush any dynamic fallback entities (loot, pipes, lamps, dynamite) and re-sync with .glb models
-    this.flushDynamicWorld();
-    this.syncDynamicWorld(0);
+    // 4. Flush any dynamic fallback entities once all models finish loading
+    if (!this.dynamicUpgraded && this.models.isReady()) {
+      this.dynamicUpgraded = true;
+      this.flushDynamicWorld();
+      this.syncDynamicWorld(0);
+    }
   }
 
   private placeStaticModel(
@@ -1199,12 +1285,10 @@ export class WorldRenderer {
     inst.root.position.set(x, y, z);
     inst.root.rotation.y = rotY;
     inst.root.scaling.set(scaleX, scaleY, scaleZ);
-    inst.root.computeWorldMatrix(true);
-    inst.root.freezeWorldMatrix();
     for (const mesh of inst.root.getChildMeshes(false)) {
-      mesh.computeWorldMatrix(true);
-      mesh.freezeWorldMatrix();
+      mesh.layerMask = LAYER_SURFACE;
     }
+    inst.freeze();
     this.staticModelInstances.push(inst);
   }
 
@@ -1268,40 +1352,82 @@ export class WorldRenderer {
       this.placeStaticModel("marking-flag", `flagGlb_${String(i)}`, fc[0], 0, fc[1], fc[2]);
     }
 
-    // 7. Tileable Pointed White Picket Fence around all 4 yard sides
-    const mountFenceRun = (
-      prefix: string,
-      startX: number,
-      startZ: number,
-      dirX: number,
-      dirZ: number,
-      span: number,
-      rotY: number,
-    ): void => {
-      const bays = Math.max(1, Math.round(span / FENCE_BAY_LENGTH));
-      const bayWidth = span / bays;
-      const scaleX = bayWidth / FENCE_BAY_LENGTH;
-      for (let i = 0; i < bays; i += 1) {
-        const dist = (i + 0.5) * bayWidth;
-        this.placeStaticModel(
-          "picket-fence-section",
-          `${prefix}_${String(i)}`,
-          startX + dirX * dist,
-          0,
-          startZ + dirZ * dist,
-          rotY,
-          scaleX,
-          1,
-          1,
-        );
-      }
-    };
+    // 7. Tileable Pointed White Picket Fence around all 4 yard sides batched via static ThinInstances
+    const fenceTemplate = this.models.instantiate("picket-fence-section", {
+      namePrefix: "fenceGlbTemplate",
+      doNotInstantiate: true,
+    });
+    if (fenceTemplate) {
+      fenceTemplate.root.computeWorldMatrix(true);
+      const baySpecs: {
+        readonly x: number;
+        readonly z: number;
+        readonly rotY: number;
+        readonly scaleX: number;
+      }[] = [];
+      const collectFenceRun = (
+        startX: number,
+        startZ: number,
+        dirX: number,
+        dirZ: number,
+        span: number,
+        rotY: number,
+      ): void => {
+        const bays = Math.max(1, Math.round(span / FENCE_BAY_LENGTH));
+        const bayWidth = span / bays;
+        const scaleX = bayWidth / FENCE_BAY_LENGTH;
+        for (let i = 0; i < bays; i += 1) {
+          const dist = (i + 0.5) * bayWidth;
+          baySpecs.push({
+            x: startX + dirX * dist,
+            z: startZ + dirZ * dist,
+            rotY,
+            scaleX,
+          });
+        }
+      };
 
-    // North run (+X), South run (+X), East run (+Z), West run (+Z)
-    mountFenceRun("fenceNorth", fenceMinX, fenceMaxZ, 1, 0, fenceSpanX, 0);
-    mountFenceRun("fenceSouth", fenceMaxX, fenceMinZ, -1, 0, fenceSpanX, Math.PI);
-    mountFenceRun("fenceEast", fenceMaxX, fenceMaxZ, 0, -1, fenceSpanZ, Math.PI / 2);
-    mountFenceRun("fenceWest", fenceMinX, fenceMinZ, 0, 1, fenceSpanZ, -Math.PI / 2);
+      // North run (+X), South run (+X), East run (+Z), West run (+Z)
+      collectFenceRun(fenceMinX, fenceMaxZ, 1, 0, fenceSpanX, 0);
+      collectFenceRun(fenceMaxX, fenceMinZ, -1, 0, fenceSpanX, Math.PI);
+      collectFenceRun(fenceMaxX, fenceMaxZ, 0, -1, fenceSpanZ, Math.PI / 2);
+      collectFenceRun(fenceMinX, fenceMinZ, 0, 1, fenceSpanZ, -Math.PI / 2);
+
+      for (const abstractChild of fenceTemplate.root.getChildMeshes(false)) {
+        if (!(abstractChild instanceof Mesh) || abstractChild.getTotalVertices() === 0) {
+          continue;
+        }
+        abstractChild.computeWorldMatrix(true);
+        const childLocalMat = abstractChild.getWorldMatrix().clone();
+        const matrices = new Float32Array(baySpecs.length * 16);
+        for (let i = 0; i < baySpecs.length; i += 1) {
+          const spec = baySpecs[i];
+          if (!spec) continue;
+          this.fenceBayPos.set(spec.x, 0, spec.z);
+          this.fenceBayScale.set(spec.scaleX, 1, 1);
+          Quaternion.FromEulerAnglesToRef(0, spec.rotY, 0, this.fenceBayQuat);
+          Matrix.ComposeToRef(
+            this.fenceBayScale,
+            this.fenceBayQuat,
+            this.fenceBayPos,
+            this.fenceBayMat,
+          );
+          childLocalMat.multiplyToRef(this.fenceBayMat, this.fenceCombinedMat);
+          this.fenceCombinedMat.copyToArray(matrices, i * 16);
+        }
+        abstractChild.parent = null;
+        abstractChild.position.set(0, 0, 0);
+        abstractChild.rotationQuaternion = null;
+        abstractChild.rotation.set(0, 0, 0);
+        abstractChild.scaling.set(1, 1, 1);
+        abstractChild.layerMask = LAYER_SURFACE;
+        abstractChild.thinInstanceSetBuffer("matrix", matrices, 16, true);
+        abstractChild.thinInstanceRefreshBoundingInfo(false);
+        freezeStaticMesh(abstractChild);
+        this.fenceThinMeshes.push(abstractChild);
+      }
+      this.staticModelInstances.push(fenceTemplate);
+    }
   }
 
   private setActiveToolTier(tierIdx: number): void {
@@ -1323,7 +1449,7 @@ export class WorldRenderer {
     for (const chunkIdx of dirty) {
       const mesh = this.chunkMeshes[chunkIdx];
       if (!mesh) continue;
-      const geom = this.sim.world.buildChunkGeometry(chunkIdx);
+      const geom = this.sim.world.buildChunkGeometryView(chunkIdx);
 
       if (geom.triangleCount === 0) {
         mesh.geometry?.dispose();
@@ -1331,11 +1457,10 @@ export class WorldRenderer {
         continue;
       }
 
-      const vertexData = new VertexData();
-      vertexData.positions = geom.positions;
-      vertexData.normals = geom.normals;
-      vertexData.colors = geom.colors;
-      vertexData.applyToMesh(mesh, false);
+      mesh.setVerticesData(VertexBuffer.PositionKind, geom.positions, false);
+      mesh.setVerticesData(VertexBuffer.NormalKind, geom.normals, false);
+      mesh.setVerticesData(VertexBuffer.ColorKind, geom.colors, false, 3);
+      mesh.geometry?.clearCachedData();
       mesh.isUnIndexed = true;
       mesh.setEnabled(true);
       freezeStaticMesh(mesh);
@@ -1379,6 +1504,11 @@ export class WorldRenderer {
     this.syncedLampRefs.length = 0;
     this.lampMesh.thinInstanceCount = 0;
     this.lampMesh.setEnabled(false);
+    this.lastLightSortX = Number.NaN;
+    this.lastLightSortY = Number.NaN;
+    this.lastLightSortZ = Number.NaN;
+    this.lastLightLampCount = -1;
+    this.lastLightWorldRev = -1;
 
     for (const p of this.debrisPool) {
       p.active = false;
@@ -1652,12 +1782,7 @@ export class WorldRenderer {
           if (inst) {
             inst.root.position.set(pipe.pos.x, pipe.pos.y, pipe.pos.z);
             inst.root.rotation.y = pipe.spec.axis === "x" ? 0 : Math.PI / 2;
-            inst.root.computeWorldMatrix(true);
-            inst.root.freezeWorldMatrix();
-            for (const mesh of inst.root.getChildMeshes(false)) {
-              mesh.computeWorldMatrix(true);
-              mesh.freezeWorldMatrix();
-            }
+            inst.freeze();
             this.pipeModelInstances.set(pipe.spec.id, inst);
           }
         }
@@ -1704,108 +1829,89 @@ export class WorldRenderer {
     const lampCount = placedLamps.length;
     const clampedLampCount = Math.min(lampCount, MAX_PLACED_LAMPS);
 
+    let lampsDirty = clampedLampCount !== this.syncedLampRefs.length;
+    if (!lampsDirty) {
+      for (let i = 0; i < clampedLampCount; i += 1) {
+        if (this.syncedLampRefs[i] !== placedLamps[i]) {
+          lampsDirty = true;
+          break;
+        }
+      }
+    }
+
     if (this.models.isLoaded("glow-lamp")) {
       if (this.lampMesh.isEnabled()) {
         this.lampMesh.thinInstanceCount = 0;
         this.lampMesh.setEnabled(false);
         this.syncedLampRefs.length = 0;
-      }
-      this.activeLampIds.clear();
-      for (let i = 0; i < clampedLampCount; i += 1) {
-        const lamp = placedLamps[i];
-        if (!lamp) continue;
-        this.activeLampIds.add(lamp.id);
-        if (!this.lampModelInstances.has(lamp.id)) {
-          const inst = this.models.instantiate("glow-lamp", {
-            namePrefix: `lampGlb_${lamp.id}`,
-          });
-          if (inst) {
-            // Seat lantern base flush against wall/floor/ceiling using lamp.normal
-            alignUpToNormal(
-              lamp.normal.x,
-              lamp.normal.y,
-              lamp.normal.z,
-              this.scratchNormal,
-              this.scratchAxis,
-              this.scratchQuat,
-            );
-            inst.root.position.set(
-              lamp.pos.x - this.scratchNormal.x * 0.15,
-              lamp.pos.y - this.scratchNormal.y * 0.15,
-              lamp.pos.z - this.scratchNormal.z * 0.15,
-            );
-            inst.root.rotationQuaternion = this.scratchQuat.clone();
-            inst.root.computeWorldMatrix(true);
-            inst.root.freezeWorldMatrix();
-            for (const mesh of inst.root.getChildMeshes(false)) {
-              mesh.computeWorldMatrix(true);
-              mesh.freezeWorldMatrix();
-            }
-            this.lampModelInstances.set(lamp.id, inst);
-          }
-        }
-      }
-      for (const [id, inst] of this.lampModelInstances) {
-        if (!this.activeLampIds.has(id)) {
-          inst.dispose();
-          this.lampModelInstances.delete(id);
-        }
-      }
-    } else {
-      let lampsDirty = clampedLampCount !== this.syncedLampRefs.length;
-      if (!lampsDirty) {
-        for (let i = 0; i < clampedLampCount; i += 1) {
-          if (this.syncedLampRefs[i] !== placedLamps[i]) {
-            lampsDirty = true;
-            break;
-          }
-        }
+        lampsDirty = true;
       }
       if (lampsDirty) {
-        if (clampedLampCount === 0) {
-          this.syncedLampRefs.length = 0;
-          this.lampMesh.thinInstanceCount = 0;
-          this.lampMesh.setEnabled(false);
-        } else {
-          for (let i = 0; i < clampedLampCount; i += 1) {
-            const lamp = placedLamps[i];
-            if (!lamp) continue;
-            Matrix.TranslationToRef(lamp.pos.x, lamp.pos.y, lamp.pos.z, this.scratchMat);
-            this.scratchMat.copyToArray(this.lampMatrices, i * 16);
-            this.syncedLampRefs[i] = lamp;
+        this.activeLampIds.clear();
+        for (let i = 0; i < clampedLampCount; i += 1) {
+          const lamp = placedLamps[i];
+          if (!lamp) continue;
+          this.activeLampIds.add(lamp.id);
+          if (!this.lampModelInstances.has(lamp.id)) {
+            const inst = this.models.instantiate("glow-lamp", {
+              namePrefix: `lampGlb_${lamp.id}`,
+            });
+            if (inst) {
+              // Seat lantern base flush against wall/floor/ceiling using lamp.normal
+              alignUpToNormal(
+                lamp.normal.x,
+                lamp.normal.y,
+                lamp.normal.z,
+                this.scratchNormal,
+                this.scratchAxis,
+                this.scratchQuat,
+              );
+              inst.root.position.set(
+                lamp.pos.x - this.scratchNormal.x * 0.15,
+                lamp.pos.y - this.scratchNormal.y * 0.15,
+                lamp.pos.z - this.scratchNormal.z * 0.15,
+              );
+              inst.root.rotationQuaternion = this.scratchQuat.clone();
+              inst.freeze();
+              this.lampModelInstances.set(lamp.id, inst);
+            }
           }
-          this.syncedLampRefs.length = clampedLampCount;
-          this.lampMesh.thinInstanceCount = clampedLampCount;
-          this.lampMesh.thinInstanceBufferUpdated("matrix");
-          if (!this.lampMesh.isEnabled()) {
-            this.lampMesh.setEnabled(true);
+          this.syncedLampRefs[i] = lamp;
+        }
+        this.syncedLampRefs.length = clampedLampCount;
+        for (const [id, inst] of this.lampModelInstances) {
+          if (!this.activeLampIds.has(id)) {
+            inst.dispose();
+            this.lampModelInstances.delete(id);
           }
+        }
+      }
+    } else if (lampsDirty) {
+      if (clampedLampCount === 0) {
+        this.syncedLampRefs.length = 0;
+        this.lampMesh.thinInstanceCount = 0;
+        this.lampMesh.setEnabled(false);
+      } else {
+        for (let i = 0; i < clampedLampCount; i += 1) {
+          const lamp = placedLamps[i];
+          if (!lamp) continue;
+          Matrix.TranslationToRef(lamp.pos.x, lamp.pos.y, lamp.pos.z, this.scratchMat);
+          this.scratchMat.copyToArray(this.lampMatrices, i * 16);
+          this.syncedLampRefs[i] = lamp;
+        }
+        this.syncedLampRefs.length = clampedLampCount;
+        this.lampMesh.thinInstanceCount = clampedLampCount;
+        this.lampMesh.thinInstanceBufferUpdated("matrix");
+        if (!this.lampMesh.isEnabled()) {
+          this.lampMesh.setEnabled(true);
         }
       }
     }
 
     // Assign pooled PointLights to the nearest placed lamps (sorted nearest-first whenever lampCount > 1)
     if (lampCount === 0) {
-      for (const light of this.lampLights) {
-        if (light.intensity !== 0) {
-          light.intensity = 0;
-        }
-        if (light.isEnabled()) {
-          light.setEnabled(false);
-        }
-      }
-    } else if (lampCount === 1) {
-      const lamp = placedLamps[0];
-      for (let i = 0; i < this.lampLights.length; i += 1) {
-        const light = this.lampLights[i];
-        if (!light) continue;
-        if (i === 0 && lamp) {
-          light.position.set(lamp.pos.x, lamp.pos.y, lamp.pos.z);
-          light.intensity = 1.25;
-          if (!light.isEnabled()) {
-            light.setEnabled(true);
-          }
-        } else {
+      if (this.lastLightLampCount !== 0) {
+        for (const light of this.lampLights) {
           if (light.intensity !== 0) {
             light.intensity = 0;
           }
@@ -1813,44 +1919,94 @@ export class WorldRenderer {
             light.setEnabled(false);
           }
         }
+        this.lastLightLampCount = 0;
+        this.lastLightWorldRev = this.sim.worldRevision;
+      }
+    } else if (lampCount === 1) {
+      if (
+        lampsDirty ||
+        this.lastLightLampCount !== 1 ||
+        this.lastLightWorldRev !== this.sim.worldRevision
+      ) {
+        const lamp = placedLamps[0];
+        for (let i = 0; i < this.lampLights.length; i += 1) {
+          const light = this.lampLights[i];
+          if (!light) continue;
+          if (i === 0 && lamp) {
+            light.position.set(lamp.pos.x, lamp.pos.y, lamp.pos.z);
+            light.intensity = 1.25;
+            if (!light.isEnabled()) {
+              light.setEnabled(true);
+            }
+          } else {
+            if (light.intensity !== 0) {
+              light.intensity = 0;
+            }
+            if (light.isEnabled()) {
+              light.setEnabled(false);
+            }
+          }
+        }
+        this.lastLightLampCount = 1;
+        this.lastLightWorldRev = this.sim.worldRevision;
       }
     } else {
       const px = this.sim.playerX;
       const py = this.sim.playerY;
       const pz = this.sim.playerZ;
-      for (let i = 0; i < lampCount; i += 1) {
-        const lamp = placedLamps[i];
-        if (!lamp) continue;
-        const dx = lamp.pos.x - px;
-        const dy = lamp.pos.y - py;
-        const dz = lamp.pos.z - pz;
-        const distSq = dx * dx + dy * dy + dz * dz;
-        const existing = this.lampSortEntries[i];
-        if (existing) {
-          existing.lamp = lamp;
-          existing.distSq = distSq;
-        } else {
-          this.lampSortEntries.push({ lamp, distSq });
+      const mdx = px - this.lastLightSortX;
+      const mdy = py - this.lastLightSortY;
+      const mdz = pz - this.lastLightSortZ;
+      const playerMoved =
+        !Number.isFinite(this.lastLightSortX) || mdx * mdx + mdy * mdy + mdz * mdz > 0.01;
+      if (
+        lampsDirty ||
+        lampCount !== this.lastLightLampCount ||
+        this.sim.worldRevision !== this.lastLightWorldRev ||
+        playerMoved
+      ) {
+        this.lastLightSortX = px;
+        this.lastLightSortY = py;
+        this.lastLightSortZ = pz;
+        this.lastLightLampCount = lampCount;
+        this.lastLightWorldRev = this.sim.worldRevision;
+
+        let writeCount = 0;
+        for (let i = 0; i < clampedLampCount; i += 1) {
+          const lamp = placedLamps[i];
+          if (!lamp) continue;
+          const dx = lamp.pos.x - px;
+          const dy = lamp.pos.y - py;
+          const dz = lamp.pos.z - pz;
+          const distSq = dx * dx + dy * dy + dz * dz;
+          const existing = this.lampSortEntries[writeCount];
+          if (existing) {
+            existing.lamp = lamp;
+            existing.distSq = distSq;
+          } else {
+            this.lampSortEntries.push({ lamp, distSq });
+          }
+          writeCount += 1;
         }
-      }
-      this.lampSortEntries.length = lampCount;
-      this.lampSortEntries.sort(compareLampSortEntries);
-      for (let i = 0; i < this.lampLights.length; i += 1) {
-        const light = this.lampLights[i];
-        if (!light) continue;
-        const entry = this.lampSortEntries[i];
-        if (entry) {
-          light.position.set(entry.lamp.pos.x, entry.lamp.pos.y, entry.lamp.pos.z);
-          light.intensity = 1.25;
-          if (!light.isEnabled()) {
-            light.setEnabled(true);
-          }
-        } else {
-          if (light.intensity !== 0) {
-            light.intensity = 0;
-          }
-          if (light.isEnabled()) {
-            light.setEnabled(false);
+        this.lampSortEntries.length = writeCount;
+        this.lampSortEntries.sort(compareLampSortEntries);
+        for (let i = 0; i < this.lampLights.length; i += 1) {
+          const light = this.lampLights[i];
+          if (!light) continue;
+          const entry = this.lampSortEntries[i];
+          if (entry) {
+            light.position.set(entry.lamp.pos.x, entry.lamp.pos.y, entry.lamp.pos.z);
+            light.intensity = 1.25;
+            if (!light.isEnabled()) {
+              light.setEnabled(true);
+            }
+          } else {
+            if (light.intensity !== 0) {
+              light.intensity = 0;
+            }
+            if (light.isEnabled()) {
+              light.setEnabled(false);
+            }
           }
         }
       }
@@ -1972,6 +2128,10 @@ export class WorldRenderer {
     this.flushDynamicWorld();
     this.lampSortEntries.length = 0;
 
+    for (const mesh of this.fenceThinMeshes) {
+      mesh.dispose();
+    }
+    this.fenceThinMeshes.length = 0;
     for (const inst of this.staticModelInstances) {
       inst.dispose();
     }
@@ -1984,7 +2144,50 @@ export class WorldRenderer {
       inst.dispose();
     }
     this.toolModelInstances.length = 0;
+    this.cloudNodes.length = 0;
     this.models.dispose();
+
+    for (const mesh of this.fallbackBackyardMeshes) {
+      mesh.dispose();
+    }
+    this.fallbackBackyardMeshes.length = 0;
+    for (const mat of this.fallbackBackyardMaterials) {
+      mat.dispose();
+    }
+    this.fallbackBackyardMaterials.length = 0;
+    for (const mesh of this.fallbackCloudMeshes) {
+      mesh.dispose();
+    }
+    this.fallbackCloudMeshes.length = 0;
+    for (const mat of this.fallbackCloudMaterials) {
+      mat.dispose();
+    }
+    this.fallbackCloudMaterials.length = 0;
+    for (const node of this.fallbackToolNodes) {
+      node.dispose(false, false);
+    }
+    this.fallbackToolNodes.length = 0;
+    for (const mat of this.fallbackToolMaterials) {
+      mat.dispose();
+    }
+    this.fallbackToolMaterials.length = 0;
+
+    this.shedSign.dispose();
+    this.shedBeacon.dispose();
+    this.chargerHalo.dispose();
+    for (const mesh of this.staticEnvironmentMeshes) {
+      mesh.dispose();
+    }
+    this.staticEnvironmentMeshes.length = 0;
+    for (const node of this.staticEnvironmentNodes) {
+      node.dispose(false, false);
+    }
+    this.staticEnvironmentNodes.length = 0;
+    for (const mat of this.staticEnvironmentMaterials) {
+      mat.diffuseTexture?.dispose();
+      mat.dispose();
+    }
+    this.staticEnvironmentMaterials.length = 0;
 
     for (const [, proto] of this.lootPrototypes) {
       proto.dispose();
@@ -2005,5 +2208,15 @@ export class WorldRenderer {
     this.terrainMaterial.dispose();
     this.targetRing.dispose();
     this.targetRingMat.dispose();
+
+    for (const light of this.lampLights) {
+      light.dispose();
+    }
+    this.lampLights.length = 0;
+    this.headlamp.dispose();
+    this.sunLight.dispose();
+    this.hemiLight.dispose();
+    this.toolRoot.dispose(false, false);
+    this.camera.dispose();
   }
 }

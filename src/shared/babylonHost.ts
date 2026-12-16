@@ -48,6 +48,8 @@ interface BabylonSetupArgs {
   readonly context: CustomGameContext;
   readonly logicalWidth: number;
   readonly logicalHeight: number;
+  readonly fittedWidth: number;
+  readonly fittedHeight: number;
 }
 
 interface BabylonSceneCallbacks {
@@ -181,6 +183,8 @@ export function mountBabylonGame(
       context,
       logicalWidth,
       logicalHeight,
+      fittedWidth: initialSizing.fitted.width,
+      fittedHeight: initialSizing.fitted.height,
     });
   } catch (error) {
     context.debug?.unregister(config.gameId);
@@ -216,7 +220,6 @@ export function mountBabylonGame(
       return;
     }
     context.pollInput();
-    context.debug?.setScene(config.gameId);
 
     const rawDtSec = engine.getDeltaTime() / 1000;
     const clampedDtSec = Number.isFinite(rawDtSec)
@@ -236,6 +239,7 @@ export function mountBabylonGame(
         return;
       }
       started = true;
+      context.debug?.setScene(config.gameId);
       engine.runRenderLoop(renderFrame);
     },
     dispose(): void {

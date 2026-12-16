@@ -1,7 +1,8 @@
 import type { Actor } from "excalibur";
 import type { InputReader } from "../../../shared/input.ts";
-import type { HighwayAudioEngine } from "../audio/highwayAudio.ts";
 import { releaseEntity } from "../../../shared/poolable.ts";
+import type { HighwayAudioEngine } from "../audio/highwayAudio.ts";
+import { HIGHWAY_HEIGHT } from "../config.ts";
 import type { HighwayEntityPools } from "../scene/entityPools.ts";
 import type { HighwayMatchState } from "../state/matchState.ts";
 
@@ -38,7 +39,8 @@ export function triggerEnemyTakedown(options: EnemyTakedownOptions): number {
   pools.spawnScorch(enemyActor.pos.x, enemyActor.pos.y, 34);
   pools.particles.spawnBurst(enemyActor.pos.x, enemyActor.pos.y, 16, "#f97316", 285, 5, 0.44);
   pools.particles.spawnBurst(enemyActor.pos.x, enemyActor.pos.y, 9, "#fde047", 210, 3.5, 0.3);
-  pools.spawnFloatingText(enemyActor.pos.x, enemyActor.pos.y - 18, callout, "#fde047", 20, 0.95);
+  const clampedTextY = Math.max(56, Math.min(HIGHWAY_HEIGHT - 40, enemyActor.pos.y - 18));
+  pools.spawnFloatingText(enemyActor.pos.x, clampedTextY, callout, "#fde047", 20, 0.95);
   state.triggerScreenShake(options.shakeMagnitude ?? 5.5, options.shakeDurationSec ?? 0.18);
   audio.playExplosion();
   input?.rumble?.({ durationMs: 120, weakMagnitude: 0.45, strongMagnitude: 0.42 });

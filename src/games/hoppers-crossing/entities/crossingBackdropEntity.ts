@@ -8,6 +8,7 @@ import {
   type ExcaliburGraphicsContext,
 } from "excalibur";
 import { createCrispCanvas } from "../../../shared/ui.ts";
+import { optimizeStaticActor } from "../../../shared/poolable.ts";
 import { VecPool } from "../../../shared/vecPool.ts";
 import {
   BOARD_LEFT_X,
@@ -80,15 +81,10 @@ const HEX_BAY_WATER = "#082f49";
 // Keep at most one static biome backdrop texture cached at a time to bound GPU memory.
 let cachedStaticBackdropBiomeIdx = -1;
 let cachedStaticBackdropCanvas: Canvas | null = null;
-const backdropResetters = new WeakMap<Actor, () => void>();
 
 export function clearCrossingBackdropCache(): void {
   cachedStaticBackdropBiomeIdx = -1;
   cachedStaticBackdropCanvas = null;
-}
-
-export function detachCrossingBackdropGraphic(actor: Actor): void {
-  backdropResetters.get(actor)?.();
 }
 
 function getStaticBackdropCanvas(level: number): Canvas {
@@ -208,6 +204,7 @@ export function createCrossingBackdropEntity(state: HoppersMatchState): Actor {
     z: 0,
     collisionType: CollisionType.PreventCollision,
   });
+  optimizeStaticActor(actor);
 
   actor.graphics.localBounds = BoundingBox.fromDimension(
     CROSSING_WIDTH,
@@ -224,16 +221,6 @@ export function createCrossingBackdropEntity(state: HoppersMatchState): Actor {
     }
   };
   syncStaticLayer();
-
-  backdropResetters.set(actor, () => {
-    activeBiomeIdx = -1;
-    actor.graphics.remove("default");
-    actor.graphics.localBounds = BoundingBox.fromDimension(
-      CROSSING_WIDTH,
-      CROSSING_HEIGHT,
-      vec(0, 0),
-    );
-  });
 
   const points = new VecPool(256);
 
@@ -290,8 +277,20 @@ export function createCrossingBackdropEntity(state: HoppersMatchState): Actor {
       // Vibrant floating lily pad inside bay
       ctx.drawCircle(points.next(bx, bayCenterY + 1), 20, COLOR_LILY_PAD);
       ctx.drawCircle(points.next(bx - 3, bayCenterY - 2), 15, COLOR_LILY_PAD_HI);
-      // Lily pad notch at top
+    }
+
+    // Draw all lily-pad top notches in a separate rect batch to cut WebGL VBO flushes
+    for (let i = 0; i < HOME_BAY_COUNT; i += 1) {
+      const bayState = state.bays[i] ?? "empty";
+      if (bayState === "croc") continue;
+      const bx = getHomeBayCenterX(i);
       ctx.drawRectangle(points.next(bx - 2, bayCenterY - 21), 4, 10, palette.waterMid);
+    }
+
+    for (let i = 0; i < HOME_BAY_COUNT; i += 1) {
+      const bayState = state.bays[i] ?? "empty";
+      if (bayState !== "filled" && bayState !== "fly") continue;
+      const bx = getHomeBayCenterX(i);
 
       if (bayState === "filled") {
         // Smiling seated frog celebrating on the lily pad!
@@ -303,7 +302,7 @@ export function createCrossingBackdropEntity(state: HoppersMatchState): Actor {
         ctx.drawCircle(points.next(bx + 6.5, bayCenterY - 6), 3, COLOR_EYE_GOLD);
         ctx.drawCircle(points.next(bx - 6.5, bayCenterY - 6), 1.4, COLOR_EYE_PUPIL);
         ctx.drawCircle(points.next(bx + 6.5, bayCenterY - 6), 1.4, COLOR_EYE_PUPIL);
-      } else if (bayState === "fly") {
+      } else {
         // Buzzing golden bonus fly hovering over the lily pad
         const flutter = Math.sin(state.elapsedSec * 24) * 2.5;
         const bob = Math.sin(state.elapsedSec * 7) * 2;

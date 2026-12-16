@@ -1,8 +1,28 @@
-import { Actor, CollisionType, Label, vec, type Entity, type Scene } from "excalibur";
+import {
+  Actor,
+  CollisionType,
+  Label,
+  PointerComponent,
+  vec,
+  type Entity,
+  type Scene,
+} from "excalibur";
+import { FloatingTextComponent } from "../components/floatingTextComponent.ts";
+import { GrenadeComponent } from "../components/grenadeComponent.ts";
+import { HealthComponent } from "../components/healthComponent.ts";
+import { PickupComponent } from "../components/pickupComponent.ts";
 import type { PlayerSlot } from "../components/playerComponent.ts";
-import { PoolableComponent } from "../../../shared/poolable.ts";
+import { ProjectileComponent } from "../components/projectileComponent.ts";
+import { SpawnTelegraphComponent } from "../components/spawnTelegraphComponent.ts";
+import { StageHazardComponent, type StageHazardKind } from "../components/stageHazardComponent.ts";
 import { VfxComponent } from "../components/vfxComponent.ts";
-import type { EnemyArchetype } from "../config.ts";
+import {
+  PoolableComponent,
+  findOldestLivePoolActor,
+  optimizeStaticActor,
+  releaseEntity,
+} from "../../../shared/poolable.ts";
+import type { EnemyArchetype, WeaponId } from "../config.ts";
 import {
   configureBulletEntity,
   createBulletEntity,
@@ -11,8 +31,16 @@ import {
 import { configureEnemyEntity, createEnemyEntity } from "../entities/enemyEntity.ts";
 import {
   configureFloatingTextEntity,
+  configureWeaponCalloutEntity,
   createFloatingTextEntity,
+  createPooledWeaponCalloutEntry,
+  type PooledWeaponCalloutEntry,
 } from "../entities/floatingTextEntity.ts";
+import {
+  configureGrenadeEntity,
+  createGrenadeEntity,
+  type GrenadeSpawnOptions,
+} from "../entities/grenadeEntity.ts";
 import { ParticleBatch, type HitParticleSpawnOptions } from "../entities/particleBatchEntity.ts";
 import { configurePickupEntity, createPickupEntity } from "../entities/pickupEntity.ts";
 import {
@@ -24,7 +52,6 @@ import {
   createStageHazardEntity,
   type StageHazardOptions,
 } from "../entities/stageHazardEntity.ts";
-import type { StageHazardKind } from "../components/stageHazardComponent.ts";
 import {
   configureBeamTrailEntity,
   configureDashGhostEntity,
@@ -39,6 +66,17 @@ import type { PickupKind } from "../state/matchState.ts";
 const PARK_X = -10000;
 const PARK_Y = -10000;
 
+const MAX_POOL_BULLETS = 96;
+const MAX_POOL_ENEMIES_PER_TYPE = 32;
+const MAX_POOL_VFX = 40;
+const MAX_POOL_BEAMS = 12;
+const MAX_POOL_FLOATING_TEXTS = 24;
+const MAX_POOL_WEAPON_CALLOUTS = 8;
+const MAX_POOL_PICKUPS = 16;
+const MAX_POOL_TELEGRAPHS = 24;
+const MAX_POOL_HAZARDS = 16;
+const MAX_POOL_GRENADES = 16;
+
 interface PooledBeamEntry {
   readonly actor: Actor;
   readonly state: BeamTrailRenderState;
@@ -50,6 +88,38 @@ export interface PoolTelemetry {
   readonly totalPooledEntities: number;
 }
 
+function getBulletRemainingSec(actor: Actor): number {
+  return actor.get(ProjectileComponent).remainingLifetimeSec;
+}
+
+function getVfxRemainingSec(actor: Actor): number {
+  return actor.get(VfxComponent).remainingSec;
+}
+
+function getFloatingTextRemainingSec(label: Actor): number {
+  return label.get(FloatingTextComponent).remainingSec;
+}
+
+function getPickupRemainingSec(actor: Actor): number {
+  return actor.get(PickupComponent).remainingLifetimeSec;
+}
+
+function getTelegraphRemainingSec(actor: Actor): number {
+  return actor.get(SpawnTelegraphComponent).remainingSec;
+}
+
+function getHazardRemainingSec(actor: Actor): number {
+  return actor.get(StageHazardComponent).remainingSec;
+}
+
+function getGrenadeRemainingSec(actor: Actor): number {
+  return actor.get(GrenadeComponent).remainingFuseSec;
+}
+
+function getEnemyRemainingHp(actor: Actor): number {
+  return actor.get(HealthComponent).hp;
+}
+
 /**
  * Reusable entity object pools + fixed-capacity particle/casing batch renderer
  * for Riff & Reload. Dead actors are parked offscreen with `graphics.isVisible = false`
@@ -59,13 +129,25 @@ export class RiffEntityPools {
   readonly particles = new ParticleBatch();
 
   private readonly bulletFree: Actor[] = [];
+  private readonly bulletAll: Actor[] = [];
   private readonly enemyFree = new Map<EnemyArchetype, Actor[]>();
+  private readonly enemyAll = new Map<EnemyArchetype, Actor[]>();
   private readonly vfxFree: Actor[] = [];
+  private readonly vfxAll: Actor[] = [];
   private readonly beamFree: PooledBeamEntry[] = [];
+  private readonly beamAll: PooledBeamEntry[] = [];
   private readonly floatingTextFree: Label[] = [];
+  private readonly floatingTextAll: Label[] = [];
+  private readonly weaponCalloutFree: PooledWeaponCalloutEntry[] = [];
+  private readonly weaponCalloutAll: PooledWeaponCalloutEntry[] = [];
   private readonly pickupFree: Actor[] = [];
+  private readonly pickupAll: Actor[] = [];
   private readonly telegraphFree: Actor[] = [];
+  private readonly telegraphAll: Actor[] = [];
   private readonly hazardFree: Actor[] = [];
+  private readonly hazardAll: Actor[] = [];
+  private readonly grenadeFree: Actor[] = [];
+  private readonly grenadeAll: Actor[] = [];
 
   private readonly combatEntities = new Set<Entity>();
   private readonly allEntities = new Set<Entity>();
@@ -92,6 +174,8 @@ export class RiffEntityPools {
     }
     for (let i = 0; i < 4; i += 1) {
       this.releaseParked(this.allocateBeamEntry().actor);
+      this.releaseParked(this.allocateGrenade());
+      this.releaseParked(this.allocateWeaponCalloutEntry().label);
     }
     for (let i = 0; i < 12; i += 1) {
       this.releaseParked(this.allocateFloatingText());
@@ -138,51 +222,88 @@ export class RiffEntityPools {
     this.particles.spawnShellCasing(x, y, aimAngle);
   }
 
-  spawnBullet(options: BulletSpawnOptions): Actor {
-    let bullet = this.bulletFree.pop();
-    if (bullet) {
+  private acquireActor(
+    free: Actor[],
+    all: Actor[],
+    cap: number,
+    allocate: () => Actor,
+    getRemainingSec: (actor: Actor) => number,
+  ): Actor {
+    let actor = free.pop();
+    if (actor) {
       this.reuses += 1;
+    } else if (all.length >= cap) {
+      const oldest = findOldestLivePoolActor(all, getRemainingSec);
+      if (oldest) {
+        releaseEntity(oldest);
+        actor = free.pop();
+      }
+      if (actor) {
+        this.reuses += 1;
+      } else {
+        actor = allocate();
+      }
     } else {
-      bullet = this.allocateBullet();
+      actor = allocate();
     }
-    bullet.get(PoolableComponent).inPool = false;
+    actor.get(PoolableComponent).inPool = false;
+    return actor;
+  }
+
+  spawnBullet(options: BulletSpawnOptions): Actor {
+    const bullet = this.acquireActor(
+      this.bulletFree,
+      this.bulletAll,
+      MAX_POOL_BULLETS,
+      () => this.allocateBullet(),
+      getBulletRemainingSec,
+    );
     configureBulletEntity(bullet, options);
     return bullet;
   }
 
   spawnEnemy(archetype: EnemyArchetype, x: number, y: number, hpOverride?: number): Actor {
-    const bucket = this.enemyFree.get(archetype);
-    let enemy = bucket?.pop();
-    if (enemy) {
-      this.reuses += 1;
-    } else {
-      enemy = this.allocateEnemy(archetype);
+    let freeBucket = this.enemyFree.get(archetype);
+    if (!freeBucket) {
+      freeBucket = [];
+      this.enemyFree.set(archetype, freeBucket);
     }
-    enemy.get(PoolableComponent).inPool = false;
+    let allBucket = this.enemyAll.get(archetype);
+    if (!allBucket) {
+      allBucket = [];
+      this.enemyAll.set(archetype, allBucket);
+    }
+    const enemy = this.acquireActor(
+      freeBucket,
+      allBucket,
+      MAX_POOL_ENEMIES_PER_TYPE,
+      () => this.allocateEnemy(archetype),
+      getEnemyRemainingHp,
+    );
     configureEnemyEntity(enemy, archetype, x, y, hpOverride);
     return enemy;
   }
 
   spawnPickup(kind: PickupKind, x: number, y: number): Actor {
-    let pickup = this.pickupFree.pop();
-    if (pickup) {
-      this.reuses += 1;
-    } else {
-      pickup = this.allocatePickup();
-    }
-    pickup.get(PoolableComponent).inPool = false;
+    const pickup = this.acquireActor(
+      this.pickupFree,
+      this.pickupAll,
+      MAX_POOL_PICKUPS,
+      () => this.allocatePickup(),
+      getPickupRemainingSec,
+    );
     configurePickupEntity(pickup, kind, x, y);
     return pickup;
   }
 
   spawnTelegraph(archetype: EnemyArchetype, x: number, y: number): Actor {
-    let telegraph = this.telegraphFree.pop();
-    if (telegraph) {
-      this.reuses += 1;
-    } else {
-      telegraph = this.allocateTelegraph();
-    }
-    telegraph.get(PoolableComponent).inPool = false;
+    const telegraph = this.acquireActor(
+      this.telegraphFree,
+      this.telegraphAll,
+      MAX_POOL_TELEGRAPHS,
+      () => this.allocateTelegraph(),
+      getTelegraphRemainingSec,
+    );
     configureSpawnTelegraphEntity(telegraph, archetype, x, y);
     return telegraph;
   }
@@ -193,15 +314,27 @@ export class RiffEntityPools {
     y: number,
     options?: StageHazardOptions,
   ): Actor {
-    let hazard = this.hazardFree.pop();
-    if (hazard) {
-      this.reuses += 1;
-    } else {
-      hazard = this.allocateHazard();
-    }
-    hazard.get(PoolableComponent).inPool = false;
+    const hazard = this.acquireActor(
+      this.hazardFree,
+      this.hazardAll,
+      MAX_POOL_HAZARDS,
+      () => this.allocateHazard(),
+      getHazardRemainingSec,
+    );
     configureStageHazardEntity(hazard, kind, x, y, options);
     return hazard;
+  }
+
+  spawnGrenade(x: number, y: number, angle: number, options?: GrenadeSpawnOptions): Actor {
+    const grenade = this.acquireActor(
+      this.grenadeFree,
+      this.grenadeAll,
+      MAX_POOL_GRENADES,
+      () => this.allocateGrenade(),
+      getGrenadeRemainingSec,
+    );
+    configureGrenadeEntity(grenade, x, y, angle, options);
+    return grenade;
   }
 
   spawnShockwaveRing(
@@ -254,6 +387,27 @@ export class RiffEntityPools {
     let entry = this.beamFree.pop();
     if (entry) {
       this.reuses += 1;
+    } else if (this.beamAll.length >= MAX_POOL_BEAMS) {
+      let oldest: PooledBeamEntry | null = null;
+      let lowestRemaining = Number.POSITIVE_INFINITY;
+      for (const candidate of this.beamAll) {
+        if (!candidate.actor.isKilled) {
+          const rem = candidate.actor.get(VfxComponent).remainingSec;
+          if (rem < lowestRemaining) {
+            lowestRemaining = rem;
+            oldest = candidate;
+          }
+        }
+      }
+      if (oldest) {
+        releaseEntity(oldest.actor);
+        entry = this.beamFree.pop();
+      }
+      if (entry) {
+        this.reuses += 1;
+      } else {
+        entry = this.allocateBeamEntry();
+      }
     } else {
       entry = this.allocateBeamEntry();
     }
@@ -283,12 +437,64 @@ export class RiffEntityPools {
     let label = this.floatingTextFree.pop();
     if (label) {
       this.reuses += 1;
+    } else if (this.floatingTextAll.length >= MAX_POOL_FLOATING_TEXTS) {
+      const oldest = findOldestLivePoolActor(this.floatingTextAll, getFloatingTextRemainingSec);
+      if (oldest) {
+        releaseEntity(oldest);
+        label = this.floatingTextFree.pop();
+      }
+      if (label) {
+        this.reuses += 1;
+      } else {
+        label = this.allocateFloatingText();
+      }
     } else {
       label = this.allocateFloatingText();
     }
     label.get(PoolableComponent).inPool = false;
     configureFloatingTextEntity(label, x, y, text, colorHex, size, lifetimeSec);
     return label;
+  }
+
+  spawnWeaponCallout(
+    x: number,
+    y: number,
+    weaponId: WeaponId,
+    text: string,
+    colorHex = "#fde047",
+    size = 20,
+    lifetimeSec = 1.4,
+  ): Label {
+    let entry = this.weaponCalloutFree.pop();
+    if (entry) {
+      this.reuses += 1;
+    } else if (this.weaponCalloutAll.length >= MAX_POOL_WEAPON_CALLOUTS) {
+      let oldest: Label | null = null;
+      let minRemaining = Number.POSITIVE_INFINITY;
+      for (const candidate of this.weaponCalloutAll) {
+        if (!candidate.label.isKilled) {
+          const rem = candidate.label.get(FloatingTextComponent).remainingSec;
+          if (rem < minRemaining) {
+            minRemaining = rem;
+            oldest = candidate.label;
+          }
+        }
+      }
+      if (oldest) {
+        releaseEntity(oldest);
+        entry = this.weaponCalloutFree.pop();
+      }
+      if (entry) {
+        this.reuses += 1;
+      } else {
+        entry = this.allocateWeaponCalloutEntry();
+      }
+    } else {
+      entry = this.allocateWeaponCalloutEntry();
+    }
+    entry.label.get(PoolableComponent).inPool = false;
+    configureWeaponCalloutEntity(entry, x, y, weaponId, text, colorHex, size, lifetimeSec);
+    return entry.label;
   }
 
   releaseCombatEntities(): void {
@@ -308,13 +514,25 @@ export class RiffEntityPools {
   clear(): void {
     this.particles.clear();
     this.bulletFree.length = 0;
+    this.bulletAll.length = 0;
     this.enemyFree.clear();
+    this.enemyAll.clear();
     this.vfxFree.length = 0;
+    this.vfxAll.length = 0;
     this.beamFree.length = 0;
+    this.beamAll.length = 0;
     this.floatingTextFree.length = 0;
+    this.floatingTextAll.length = 0;
+    this.weaponCalloutFree.length = 0;
+    this.weaponCalloutAll.length = 0;
     this.pickupFree.length = 0;
+    this.pickupAll.length = 0;
     this.telegraphFree.length = 0;
+    this.telegraphAll.length = 0;
     this.hazardFree.length = 0;
+    this.hazardAll.length = 0;
+    this.grenadeFree.length = 0;
+    this.grenadeAll.length = 0;
     this.combatEntities.clear();
     this.allEntities.clear();
     this.allocations = 0;
@@ -324,6 +542,11 @@ export class RiffEntityPools {
 
   private parkActor(actor: Actor): void {
     actor.graphics.isVisible = false;
+    for (const child of actor.children) {
+      if (child instanceof Actor) {
+        child.graphics.isVisible = false;
+      }
+    }
     actor.vel.setTo(0, 0);
     actor.angularVelocity = 0;
     actor.pos.setTo(PARK_X, PARK_Y);
@@ -340,14 +563,13 @@ export class RiffEntityPools {
   }
 
   private acquireVfxActor(): Actor {
-    let actor = this.vfxFree.pop();
-    if (actor) {
-      this.reuses += 1;
-    } else {
-      actor = this.allocateVfxActor();
-    }
-    actor.get(PoolableComponent).inPool = false;
-    return actor;
+    return this.acquireActor(
+      this.vfxFree,
+      this.vfxAll,
+      MAX_POOL_VFX,
+      () => this.allocateVfxActor(),
+      getVfxRemainingSec,
+    );
   }
 
   private allocateBullet(): Actor {
@@ -360,6 +582,7 @@ export class RiffEntityPools {
       damage: 1,
       faction: "player",
     });
+    bullet.removeComponent(PointerComponent, true);
     const poolable = new PoolableComponent(() => {
       if (poolable.inPool) return;
       poolable.inPool = true;
@@ -367,6 +590,7 @@ export class RiffEntityPools {
       this.bulletFree.push(bullet);
     });
     bullet.addComponent(poolable);
+    this.bulletAll.push(bullet);
     this.allEntities.add(bullet);
     this.combatEntities.add(bullet);
     this.scene.add(bullet);
@@ -376,6 +600,7 @@ export class RiffEntityPools {
   private allocateEnemy(archetype: EnemyArchetype): Actor {
     this.allocations += 1;
     const enemy = createEnemyEntity(archetype, PARK_X, PARK_Y);
+    enemy.removeComponent(PointerComponent, true);
     const poolable = new PoolableComponent(() => {
       if (poolable.inPool) return;
       poolable.inPool = true;
@@ -388,6 +613,12 @@ export class RiffEntityPools {
       bucket.push(enemy);
     });
     enemy.addComponent(poolable);
+    let allBucket = this.enemyAll.get(archetype);
+    if (!allBucket) {
+      allBucket = [];
+      this.enemyAll.set(archetype, allBucket);
+    }
+    allBucket.push(enemy);
     this.allEntities.add(enemy);
     this.combatEntities.add(enemy);
     this.scene.add(enemy);
@@ -401,6 +632,7 @@ export class RiffEntityPools {
       z: 22,
       collisionType: CollisionType.PreventCollision,
     });
+    optimizeStaticActor(actor, { forceOnScreen: true });
     actor.addComponent(new VfxComponent({ kind: "flash", lifetimeSec: 0.05 }));
     const poolable = new PoolableComponent(() => {
       if (poolable.inPool) return;
@@ -409,6 +641,7 @@ export class RiffEntityPools {
       this.vfxFree.push(actor);
     });
     actor.addComponent(poolable);
+    this.vfxAll.push(actor);
     this.allEntities.add(actor);
     this.scene.add(actor);
     return actor;
@@ -417,6 +650,7 @@ export class RiffEntityPools {
   private allocateBeamEntry(): PooledBeamEntry {
     this.allocations += 1;
     const entry = createPooledBeamTrailEntity();
+    optimizeStaticActor(entry.actor, { forceOnScreen: true });
     const poolable = new PoolableComponent(() => {
       if (poolable.inPool) return;
       poolable.inPool = true;
@@ -424,6 +658,7 @@ export class RiffEntityPools {
       this.beamFree.push(entry);
     });
     entry.actor.addComponent(poolable);
+    this.beamAll.push(entry);
     this.allEntities.add(entry.actor);
     this.scene.add(entry.actor);
     return entry;
@@ -432,6 +667,7 @@ export class RiffEntityPools {
   private allocateFloatingText(): Label {
     this.allocations += 1;
     const label = createFloatingTextEntity(PARK_X, PARK_Y, "");
+    optimizeStaticActor(label, { forceOnScreen: true });
     const poolable = new PoolableComponent(() => {
       if (poolable.inPool) return;
       poolable.inPool = true;
@@ -439,14 +675,34 @@ export class RiffEntityPools {
       this.floatingTextFree.push(label);
     });
     label.addComponent(poolable);
+    this.floatingTextAll.push(label);
     this.allEntities.add(label);
     this.scene.add(label);
     return label;
   }
 
+  private allocateWeaponCalloutEntry(): PooledWeaponCalloutEntry {
+    this.allocations += 1;
+    const entry = createPooledWeaponCalloutEntry(PARK_X, PARK_Y);
+    optimizeStaticActor(entry.label, { forceOnScreen: true });
+    optimizeStaticActor(entry.iconActor, { forceOnScreen: true });
+    const poolable = new PoolableComponent(() => {
+      if (poolable.inPool) return;
+      poolable.inPool = true;
+      this.parkActor(entry.label);
+      this.weaponCalloutFree.push(entry);
+    });
+    entry.label.addComponent(poolable);
+    this.weaponCalloutAll.push(entry);
+    this.allEntities.add(entry.label);
+    this.scene.add(entry.label);
+    return entry;
+  }
+
   private allocatePickup(): Actor {
     this.allocations += 1;
     const pickup = createPickupEntity("health", PARK_X, PARK_Y);
+    optimizeStaticActor(pickup);
     const poolable = new PoolableComponent(() => {
       if (poolable.inPool) return;
       poolable.inPool = true;
@@ -454,6 +710,7 @@ export class RiffEntityPools {
       this.pickupFree.push(pickup);
     });
     pickup.addComponent(poolable);
+    this.pickupAll.push(pickup);
     this.allEntities.add(pickup);
     this.combatEntities.add(pickup);
     this.scene.add(pickup);
@@ -463,6 +720,7 @@ export class RiffEntityPools {
   private allocateTelegraph(): Actor {
     this.allocations += 1;
     const telegraph = createSpawnTelegraphEntity("rusher", PARK_X, PARK_Y);
+    optimizeStaticActor(telegraph);
     const poolable = new PoolableComponent(() => {
       if (poolable.inPool) return;
       poolable.inPool = true;
@@ -470,6 +728,7 @@ export class RiffEntityPools {
       this.telegraphFree.push(telegraph);
     });
     telegraph.addComponent(poolable);
+    this.telegraphAll.push(telegraph);
     this.allEntities.add(telegraph);
     this.combatEntities.add(telegraph);
     this.scene.add(telegraph);
@@ -479,6 +738,7 @@ export class RiffEntityPools {
   private allocateHazard(): Actor {
     this.allocations += 1;
     const hazard = createStageHazardEntity("flame_vent", PARK_X, PARK_Y);
+    optimizeStaticActor(hazard, { forceOnScreen: true });
     const poolable = new PoolableComponent(() => {
       if (poolable.inPool) return;
       poolable.inPool = true;
@@ -486,9 +746,28 @@ export class RiffEntityPools {
       this.hazardFree.push(hazard);
     });
     hazard.addComponent(poolable);
+    this.hazardAll.push(hazard);
     this.allEntities.add(hazard);
     this.combatEntities.add(hazard);
     this.scene.add(hazard);
     return hazard;
+  }
+
+  private allocateGrenade(): Actor {
+    this.allocations += 1;
+    const grenade = createGrenadeEntity(PARK_X, PARK_Y, 0, { speed: 0 });
+    grenade.removeComponent(PointerComponent, true);
+    const poolable = new PoolableComponent(() => {
+      if (poolable.inPool) return;
+      poolable.inPool = true;
+      this.parkActor(grenade);
+      this.grenadeFree.push(grenade);
+    });
+    grenade.addComponent(poolable);
+    this.grenadeAll.push(grenade);
+    this.allEntities.add(grenade);
+    this.combatEntities.add(grenade);
+    this.scene.add(grenade);
+    return grenade;
   }
 }

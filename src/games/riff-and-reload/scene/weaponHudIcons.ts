@@ -26,10 +26,12 @@ const COLOR_JAM_RED = "#ef4444";
 
 const weaponIconCache = new Map<string, Canvas>();
 const grenadeHudIconCache = new Map<boolean, Canvas>();
+const magazineGraphicCache = new Map<string, Canvas>();
 
 export function clearWeaponHudIconCache(): void {
   weaponIconCache.clear();
   grenadeHudIconCache.clear();
+  magazineGraphicCache.clear();
 }
 
 function resolveBorderColor(weaponId: WeaponId, visualState: WeaponHudVisualState): string {
@@ -551,13 +553,32 @@ function drawMagazineGraphic(ctx: CanvasRenderingContext2D, state: MagazineRende
   ctx.restore();
 }
 
-export function createMagazineGraphic(state: MagazineRenderState): Canvas {
-  return createCrispCanvas({
+export function getMagazineGraphic(state: MagazineRenderState): Canvas {
+  const safeMax = Math.max(1, state.maxAmmo);
+  const safeCurrent = Math.max(0, Math.min(safeMax, state.currentAmmo));
+  const key = `${state.weaponId}:${String(safeMax)}:${String(safeCurrent)}:${state.visualState}`;
+  const cached = magazineGraphicCache.get(key);
+  if (cached) {
+    return cached;
+  }
+  const snapshot: MagazineRenderState = {
+    weaponId: state.weaponId,
+    currentAmmo: safeCurrent,
+    maxAmmo: safeMax,
+    visualState: state.visualState,
+  };
+  const canvas = createCrispCanvas({
     width: MAGAZINE_ICON_WIDTH,
     height: MAGAZINE_ICON_HEIGHT,
     cache: true,
     draw: (ctx: CanvasRenderingContext2D) => {
-      drawMagazineGraphic(ctx, state);
+      drawMagazineGraphic(ctx, snapshot);
     },
   });
+  magazineGraphicCache.set(key, canvas);
+  return canvas;
+}
+
+export function createMagazineGraphic(state: MagazineRenderState): Canvas {
+  return getMagazineGraphic(state);
 }

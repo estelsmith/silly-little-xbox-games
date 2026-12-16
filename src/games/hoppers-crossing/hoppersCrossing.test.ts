@@ -1474,4 +1474,57 @@ describe("Hopper's Crossing ECS Systems", () => {
     expect(state.lastDeathReason).toBeNull();
     expect(state.lives).toBe(3);
   });
+
+  it("preserves mid-run records across reset/persist, buckets pools by row, and resets audio stepIndex", () => {
+    // 1. Mid-run reset and persistRecords preserve peak bestScore & bestLevel
+    const state = new HoppersMatchState();
+    state.score = 12340;
+    state.bestScore = 12340;
+    state.level = 3;
+    state.bestLevel = 3;
+    state.reset();
+    expect(state.bestScore).toBe(12340);
+    expect(state.bestLevel).toBe(3);
+    state.persistRecords();
+    expect(state.bestScore).toBe(12340);
+    expect(state.bestLevel).toBe(3);
+
+    // 2. HoppersEntityPools indexes active actors per row and clears buckets cleanly
+    const scene = new Scene();
+    const pools = new HoppersEntityPools(scene);
+    pools.acquireLaneActor(300, {
+      category: "vehicle",
+      row: 7,
+      direction: 1,
+      speedPx: 100,
+      width: 60,
+      height: 36,
+      wrapSpan: 1400,
+      vehicleKind: "sedan",
+    });
+    pools.acquireLaneActor(420, {
+      category: "log",
+      row: 2,
+      direction: -1,
+      speedPx: 80,
+      width: 140,
+      height: 36,
+      wrapSpan: 1400,
+      platformKind: "log_medium",
+    });
+    expect(pools.getLanesInRow(7)).toHaveLength(1);
+    expect(pools.getLanesInRow(2)).toHaveLength(1);
+    expect(pools.getLanesInRow(3)).toHaveLength(0);
+    pools.releaseAllLaneActors();
+    expect(pools.getLanesInRow(7)).toHaveLength(0);
+    pools.clear();
+    expect(pools.activeLaneActors).toHaveLength(0);
+
+    // 3. CrossingAudioEngine.resetSequence() and dispose() reset musicStepIndex to 0
+    const audio = new CrossingAudioEngine(() => null);
+    audio.resetSequence();
+    expect(audio.musicStepIndex).toBe(0);
+    audio.dispose();
+    expect(audio.musicStepIndex).toBe(0);
+  });
 });

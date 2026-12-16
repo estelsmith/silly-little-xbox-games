@@ -72,3 +72,55 @@ export function sanitizeMinInt(value: unknown, min = 0): number {
     ? Math.max(min, Math.floor(value))
     : min;
 }
+
+export interface HighScoreStore<T extends { [K in keyof T]: number }> {
+  load(storage?: StorageLike | null): T;
+  save(candidate: T, storage?: StorageLike | null): T;
+}
+
+/**
+ * Creates a monotonic high-score / record persistence store that sanitizes stored
+ * integer fields with configured minimums and skips redundant storage writes when
+ * no record improved.
+ */
+export function createHighScoreStore<T extends { [K in keyof T]: number }>(
+  storageKey: string,
+  defaults: T,
+): HighScoreStore<T> {
+  const keys = Object.keys(defaults) as (keyof T & string)[];
+
+  const load = (storage?: StorageLike | null): T => {
+    const parsed = readStorageJson(storageKey, storage) as Partial<Record<string, unknown>> | null;
+    if (!parsed || typeof parsed !== "object") {
+      return { ...defaults };
+    }
+    const result: Record<string, number> = {};
+    for (const key of keys) {
+      const min = defaults[key];
+      result[key] = sanitizeMinInt(parsed[key], min);
+    }
+    return result as T;
+  };
+
+  const save = (candidate: T, storage?: StorageLike | null): T => {
+    const existing = load(storage);
+    const next: Record<string, number> = {};
+    let changed = false;
+    for (const key of keys) {
+      const min = defaults[key];
+      const sanitized = sanitizeMinInt(candidate[key], min);
+      const best = Math.max(existing[key], sanitized);
+      next[key] = best;
+      if (best !== existing[key]) {
+        changed = true;
+      }
+    }
+    if (!changed) {
+      return existing;
+    }
+    writeStorageJson(storageKey, next, storage);
+    return next as T;
+  };
+
+  return { load, save };
+}

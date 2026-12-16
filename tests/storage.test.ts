@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  createHighScoreStore,
   getSafeStorage,
   readStorageJson,
   sanitizeMinInt,
@@ -89,5 +90,32 @@ describe("shared storage utilities", () => {
     expect(sanitizeMinInt(Number.POSITIVE_INFINITY, 0)).toBe(0);
     expect(sanitizeMinInt("100", 0)).toBe(0);
     expect(sanitizeMinInt(null, 3)).toBe(3);
+  });
+
+  it("persists monotonic high-score records and skips redundant writes", () => {
+    const storage = createMemoryStorage();
+    const setSpy = vi.spyOn(storage, "setItem");
+    const store = createHighScoreStore("test:records:v1", { bestScore: 0, bestLevel: 1 });
+
+    expect(store.load(storage)).toEqual({ bestScore: 0, bestLevel: 1 });
+    expect(store.save({ bestScore: 500, bestLevel: 3 }, storage)).toEqual({
+      bestScore: 500,
+      bestLevel: 3,
+    });
+    expect(setSpy).toHaveBeenCalledTimes(1);
+
+    // Lower candidate does not regress stored bests or rewrite storage
+    expect(store.save({ bestScore: 100, bestLevel: 1 }, storage)).toEqual({
+      bestScore: 500,
+      bestLevel: 3,
+    });
+    expect(setSpy).toHaveBeenCalledTimes(1);
+
+    // Partial improvement updates only the higher field and writes
+    expect(store.save({ bestScore: 200, bestLevel: 5 }, storage)).toEqual({
+      bestScore: 500,
+      bestLevel: 5,
+    });
+    expect(setSpy).toHaveBeenCalledTimes(2);
   });
 });

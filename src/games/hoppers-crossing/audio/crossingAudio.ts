@@ -59,6 +59,15 @@ export class CrossingAudioEngine {
     return this.running;
   }
 
+  get musicStepIndex(): number {
+    return this.stepIndex;
+  }
+
+  resetSequence(): void {
+    this.stepIndex = 0;
+    this.nextStepTime = 0;
+  }
+
   start(): void {
     if (this.running) {
       return;
@@ -82,6 +91,7 @@ export class CrossingAudioEngine {
 
   dispose(): void {
     this.stop();
+    this.resetSequence();
     this.musicBus?.disconnect();
     this.sfxBus?.disconnect();
     this.musicBus = null;

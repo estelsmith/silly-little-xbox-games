@@ -95,6 +95,72 @@ function createIconFloatingTextEntity(options: {
   return label;
 }
 
+export interface PooledWeaponCalloutEntry {
+  readonly label: Label;
+  readonly iconActor: Actor;
+}
+
+export function configureWeaponCalloutEntity(
+  entry: PooledWeaponCalloutEntry,
+  x: number,
+  y: number,
+  weaponId: WeaponId,
+  text: string,
+  colorHex = "#fde047",
+  size = 20,
+  lifetimeSec = 1.4,
+): void {
+  const iconScale = size < 19 ? WEAPON_SWAP_ICON_SCALE : WEAPON_BANNER_ICON_SCALE;
+  const scaledIconW = WEAPON_ICON_WIDTH * iconScale;
+  const approxTextW = text.length * size * 0.58;
+  const totalW = scaledIconW + BANNER_ICON_GAP + approxTextW;
+  const minLeftEdge = ARENA_MARGIN + 8;
+  const maxLeftEdge = Math.max(minLeftEdge, ARENA_WIDTH - ARENA_MARGIN - 8 - totalW);
+  const leftEdge = Math.max(minLeftEdge, Math.min(maxLeftEdge, x - totalW / 2));
+  const labelX = leftEdge + scaledIconW + BANNER_ICON_GAP;
+
+  const { label, iconActor } = entry;
+  label.pos.setTo(labelX, y);
+  label.vel.setTo(0, 0);
+  label.text = text;
+  label.font = getCachedUiFont(colorHex, size, TextAlign.Left);
+  label.graphics.opacity = 1;
+  label.graphics.isVisible = true;
+  label.get(FloatingTextComponent).reset(lifetimeSec, 48);
+
+  iconActor.name = `weapon-announcement-icon-${weaponId}`;
+  iconActor.pos.setTo(-(scaledIconW / 2 + BANNER_ICON_GAP), 0);
+  iconActor.scale.setTo(iconScale, iconScale);
+  iconActor.graphics.opacity = 1;
+  const iconGraphic = getWeaponIconGraphic(weaponId, "normal");
+  if (iconActor.graphics.current !== iconGraphic) {
+    iconActor.graphics.use(iconGraphic);
+  }
+  iconActor.graphics.isVisible = true;
+}
+
+export function createPooledWeaponCalloutEntry(x: number, y: number): PooledWeaponCalloutEntry {
+  const label = new Label({
+    text: "",
+    pos: vec(x, y),
+    z: 45,
+    font: getCachedUiFont("#fde047", 17, TextAlign.Left),
+  });
+  label.addComponent(new FloatingTextComponent(0.75, 48));
+
+  const iconActor = new Actor({
+    name: "weapon-announcement-icon-pistol",
+    pos: vec(-28, 0),
+    width: WEAPON_ICON_WIDTH,
+    height: WEAPON_ICON_HEIGHT,
+    scale: vec(WEAPON_SWAP_ICON_SCALE, WEAPON_SWAP_ICON_SCALE),
+    z: 1,
+  });
+  iconActor.graphics.use(getWeaponIconGraphic("pistol", "normal"));
+  label.addChild(iconActor);
+  return { label, iconActor };
+}
+
 export function createWeaponFloatingTextEntity(
   x: number,
   y: number,

@@ -18,9 +18,15 @@ export interface HighwayProjectileSpawnOptions {
   readonly blastRadius?: number;
 }
 
+const PROJECTILE_ACTOR_NAMES: Readonly<Record<HighwayProjectileKind, string>> = {
+  mg: "highway-proj-mg",
+  rocket: "highway-proj-rocket",
+  enemy_shot: "highway-proj-enemy_shot",
+};
+
 export function createProjectileEntity(options: HighwayProjectileSpawnOptions): Actor {
   const actor = new Actor({
-    name: `highway-proj-${options.kind}`,
+    name: PROJECTILE_ACTOR_NAMES[options.kind],
     pos: vec(options.x, options.y),
     vel: vec(options.vx, options.vy),
     z: options.kind === "rocket" ? 21 : 20,
@@ -44,7 +50,7 @@ export function configureProjectileEntity(
   actor: Actor,
   options: HighwayProjectileSpawnOptions,
 ): void {
-  actor.name = `highway-proj-${options.kind}`;
+  actor.name = PROJECTILE_ACTOR_NAMES[options.kind];
   actor.pos.setTo(options.x, options.y);
   actor.vel.setTo(options.vx, options.vy);
   actor.rotation = 0;
@@ -53,7 +59,10 @@ export function configureProjectileEntity(
   actor.z = options.kind === "rocket" ? 21 : 20;
   actor.graphics.opacity = 1;
   actor.graphics.isVisible = true;
-  actor.graphics.use(getProjectileGraphic(options.kind));
+  const nextGraphic = getProjectileGraphic(options.kind);
+  if (actor.graphics.current !== nextGraphic) {
+    actor.graphics.use(nextGraphic);
+  }
 
   const comp = actor.get(ProjectileComponent);
   comp.reconfigure({

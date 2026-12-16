@@ -4,6 +4,7 @@ import {
   disconnectOnEnded,
   subscribeVisibilityChange,
   UiSoundPlayer,
+  WebAudioLookaheadScheduler,
   type AudioContextLike,
 } from "../src/shared/audio.ts";
 
@@ -387,6 +388,57 @@ describe("shared Web Audio lifecycle helpers", () => {
     } finally {
       unsubscribe();
       vi.unstubAllGlobals();
+    }
+  });
+
+  it("schedules Web Audio lookahead steps only while running and resets cleanly", () => {
+    vi.useFakeTimers();
+    try {
+      let state: AudioContextState = "suspended";
+      let now = 0;
+      const fakeCtx = {
+        get state() {
+          return state;
+        },
+        get currentTime() {
+          return now;
+        },
+      } as unknown as AudioContext;
+
+      const steps: { time: number; index: number }[] = [];
+      const scheduler = new WebAudioLookaheadScheduler({
+        tickMs: 40,
+        lookaheadSec: 0.1,
+        stepDurationSec: 0.15,
+        loopSteps: 4,
+        onStep: (_ctx, time, index) => {
+          steps.push({ time, index });
+        },
+      });
+
+      scheduler.start(fakeCtx);
+      expect(scheduler.isRunning).toBe(true);
+      vi.advanceTimersByTime(80);
+      expect(steps).toHaveLength(0);
+
+      state = "running";
+      now = 1.0;
+      vi.advanceTimersByTime(40);
+      expect(steps).toEqual([{ time: 1.01, index: 0 }]);
+
+      now = 1.1;
+      vi.advanceTimersByTime(40);
+      expect(steps).toEqual([
+        { time: 1.01, index: 0 },
+        { time: 1.16, index: 1 },
+      ]);
+
+      scheduler.stop();
+      expect(scheduler.isRunning).toBe(false);
+      scheduler.reset();
+      expect(scheduler.currentStepIndex).toBe(0);
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

@@ -100,7 +100,10 @@ export class VehicleAiSystem extends System {
     // Never time out mid-dock; only swap graphic once when transitioning to leaving
     if (!v.vanLeaving && (v.vanDocked || (!this.state.isDocking && v.ageSec >= VAN_LIFETIME_SEC))) {
       v.vanLeaving = true;
-      actor.graphics.use(getWeaponsVanGraphic(false));
+      const closedGraphic = getWeaponsVanGraphic(false);
+      if (actor.graphics.current !== closedGraphic) {
+        actor.graphics.use(closedGraphic);
+      }
     }
 
     if (v.vanLeaving) {

@@ -407,16 +407,16 @@ describe("MetalAudioEngine (CC0 Sample-Backed)", () => {
       (onMessageHandler as (() => void) | null)?.();
       expect(tickSpy).toHaveBeenCalledOnce();
 
-      // stop() posts stop AND terminates the worker so no idle thread lingers
+      // stop() posts stop while keeping the idle worker alive; dispose() clears handlers and terminates
       scheduler.stop();
       expect(postMessageSpy).toHaveBeenCalledWith({ type: "stop" });
-      expect(terminateSpy).toHaveBeenCalledTimes(1);
+      expect(terminateSpy).toHaveBeenCalledTimes(0);
 
-      // Restarting recreates a fresh worker; worker.onerror falls back to setInterval
+      // Restarting reuses the existing worker; worker.onerror falls back to setInterval
       scheduler.start(tickSpy);
-      expect(constructedCount).toBe(2);
+      expect(constructedCount).toBe(1);
       (onErrorHandler as (() => void) | null)?.();
-      expect(terminateSpy).toHaveBeenCalledTimes(2);
+      expect(terminateSpy).toHaveBeenCalledTimes(1);
       vi.advanceTimersByTime(60);
       expect(tickSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
 
@@ -707,8 +707,10 @@ describe("MetalAudioEngine (CC0 Sample-Backed)", () => {
       scheduler.start(tickSpy);
       expect(constructedCount).toBe(1);
 
-      // stop() clears handlers before terminate()
+      // stop() keeps idle worker alive; dispose() clears handlers before terminate()
       scheduler.stop();
+      expect(workers[0]?.handlersClearedOnTerminate).toBe(false);
+      scheduler.dispose();
       expect(workers[0]?.handlersClearedOnTerminate).toBe(true);
 
       // Restarting creates worker #2, which errors -> clears handlers, sets workerFailed, falls back

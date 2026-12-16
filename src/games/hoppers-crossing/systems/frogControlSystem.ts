@@ -21,6 +21,7 @@ import {
   type FacingDirection,
 } from "../config.ts";
 import { facingToRadians, syncFrogGraphic } from "../entities/frogEntity.ts";
+import type { HoppersEntityPools } from "../scene/entityPools.ts";
 import type { HoppersMatchState } from "../state/matchState.ts";
 import { findHorizontalPlatformHopSlot, findPlatformLandingSlot } from "./platformSlots.ts";
 
@@ -45,6 +46,7 @@ export class FrogControlSystem extends System {
     private readonly input: InputReader,
     private readonly state: HoppersMatchState,
     private readonly audio: CrossingAudioEngine,
+    private readonly pools?: HoppersEntityPools,
   ) {
     super();
     this.query = world.query([FrogComponent]);
@@ -119,7 +121,7 @@ export class FrogControlSystem extends System {
 
         // If a platform slid directly underneath during the hop, snap cleanly to its nearest slot
         if (!landedOnTracked && isRiverRow(frog.hopTargetRow)) {
-          const laneActors = this.collectLiveLaneActors();
+          const laneActors = this.getLanesForRow(frog.hopTargetRow);
           const lateSlot = findPlatformLandingSlot(finalX, frog.hopTargetRow, laneActors, 0);
           if (lateSlot) {
             finalX = lateSlot.predictedWorldX;
@@ -144,6 +146,13 @@ export class FrogControlSystem extends System {
 
     frogActor.rotation = facingToRadians(frog.facing);
     syncFrogGraphic(frogActor, frog, this.state.carryingLadyFrog);
+  }
+
+  private getLanesForRow(row: number): readonly Actor[] {
+    if (this.pools) {
+      return this.pools.getLanesInRow(row);
+    }
+    return this.collectLiveLaneActors();
   }
 
   private collectLiveLaneActors(): readonly Actor[] {
@@ -176,7 +185,7 @@ export class FrogControlSystem extends System {
         const slot = findPlatformLandingSlot(
           actor.pos.x,
           targetRow,
-          this.collectLiveLaneActors(),
+          this.getLanesForRow(targetRow),
           HOP_DURATION_SEC,
         );
         if (slot) {
@@ -196,7 +205,7 @@ export class FrogControlSystem extends System {
         const slot = findPlatformLandingSlot(
           actor.pos.x,
           targetRow,
-          this.collectLiveLaneActors(),
+          this.getLanesForRow(targetRow),
           HOP_DURATION_SEC,
         );
         if (slot) {
@@ -211,7 +220,7 @@ export class FrogControlSystem extends System {
           actor.pos.x,
           frog.row,
           -1,
-          this.collectLiveLaneActors(),
+          this.getLanesForRow(frog.row),
           HOP_DURATION_SEC,
         );
         if (slot) {
@@ -231,7 +240,7 @@ export class FrogControlSystem extends System {
           actor.pos.x,
           frog.row,
           1,
-          this.collectLiveLaneActors(),
+          this.getLanesForRow(frog.row),
           HOP_DURATION_SEC,
         );
         if (slot) {

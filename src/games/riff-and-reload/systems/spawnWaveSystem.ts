@@ -132,7 +132,7 @@ export class SpawnWaveSystem extends System {
     this.spawnTimerSec = 0.05;
     this.waveBreatherTimerSec = WAVE_BREATHER_SEC;
     this.waveClearedAnnounced = false;
-    this.perkOfferedForWave = safeWave;
+    this.perkOfferedForWave = safeWave - 1;
     this.flameVentTimerSec = mutator?.id === "pyro_show" ? 2.2 : 4.0;
     this.state.enemiesRemainingInWave = this.pendingSpawns.length;
     this.unlockWeaponsForWave(safeWave, false);
@@ -367,7 +367,6 @@ export class SpawnWaveSystem extends System {
         playerComp.currentGraphicName = weapon.weaponId;
         entity.graphics.use(weapon.weaponId);
       }
-      playerComp.lastWeaponId = weapon.weaponId;
       this.spawnText(entity.pos.x, entity.pos.y - 34, "ENCORE REVIVE!", "#4ade80", 20, 1.2);
     }
   }
@@ -395,8 +394,8 @@ export class SpawnWaveSystem extends System {
         }
       }
       if (newlyUnlocked && announce && id !== "pistol") {
-        this.scene.add(
-          createWeaponFloatingTextEntity(
+        if (this.pools) {
+          this.pools.spawnWeaponCallout(
             ARENA_WIDTH / 2,
             ARENA_HEIGHT / 2 - 115,
             id,
@@ -404,8 +403,20 @@ export class SpawnWaveSystem extends System {
             stats.colorHex,
             22,
             1.6,
-          ),
-        );
+          );
+        } else {
+          this.scene.add(
+            createWeaponFloatingTextEntity(
+              ARENA_WIDTH / 2,
+              ARENA_HEIGHT / 2 - 115,
+              id,
+              `NEW WEAPON: ${stats.name}`,
+              stats.colorHex,
+              22,
+              1.6,
+            ),
+          );
+        }
       }
     }
   }

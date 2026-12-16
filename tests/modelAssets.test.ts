@@ -2,6 +2,7 @@ import { AssetContainer } from "@babylonjs/core/assetContainer";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { MeshBuilder } from "@babylonjs/core/Meshes/meshBuilder";
+import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createManagedModelAsset, type CompiledModelAsset } from "../src/shared/modelAssets.ts";
@@ -19,14 +20,19 @@ const SAMPLE_MODEL: CompiledModelAsset = {
 
 function createTestContainer(scene: Scene): AssetContainer {
   const container = new AssetContainer(scene);
+  const subGroup = new TransformNode("BodyGroup", scene);
   const mesh = MeshBuilder.CreateBox("Chassis", { size: 1 }, scene);
+  mesh.parent = subGroup;
   const mat = new StandardMaterial("RedPaint", scene);
   mat.maxSimultaneousLights = 8;
   mesh.material = mat;
 
-  // Move mesh & material out of active scene into the AssetContainer
+  // Move nodes & material out of active scene into the AssetContainer
+  scene.removeTransformNode(subGroup);
   scene.removeMesh(mesh);
   scene.removeMaterial(mat);
+  container.rootNodes.push(subGroup);
+  container.transformNodes.push(subGroup);
   container.meshes.push(mesh);
   container.materials.push(mat);
   return container;
@@ -74,13 +80,23 @@ describe("ManagedModelAsset", () => {
     expect(instanceB).not.toBeNull();
     expect(instanceA?.root.name).toBe("p1_root");
     expect(instanceA?.root.isWorldMatrixFrozen).toBe(true);
-    expect(mat?.maxSimultaneousLights).toBe(2);
+    expect(instanceA?.root.getChildTransformNodes(false)[0]?.isWorldMatrixFrozen).toBe(true);
+    expect(instanceA?.root.getChildMeshes(false)[0]?.isWorldMatrixFrozen).toBe(true);
+    // Shared container material stays at 3 while instanceB clones and overrides to 2
+    expect(mat?.maxSimultaneousLights).toBe(3);
+    const clonedMat = instanceB?.root.getChildMeshes(false)[0]?.material as
+      StandardMaterial | undefined;
+    expect(clonedMat).toBeDefined();
+    expect(clonedMat).not.toBe(mat);
+    expect(clonedMat?.maxSimultaneousLights).toBe(2);
 
     // Instance disposal is idempotent and leaves the shared container intact
     instanceA?.dispose();
     instanceA?.dispose();
     expect(model.isLoaded()).toBe(true);
 
+    instanceB?.freeze();
+    expect(instanceB?.root.isWorldMatrixFrozen).toBe(true);
     instanceB?.dispose();
     model.dispose();
     expect(model.isLoaded()).toBe(false);
@@ -125,5 +141,23 @@ describe("ManagedModelAsset", () => {
     expect(await pending).toBe(false);
     expect(disposeSpy).toHaveBeenCalledTimes(1);
     expect(slowModel.isLoaded()).toBe(false);
+
+    // Verify scene disposal mid-load disposes late container even if model.dispose() wasn't called
+    let resolveSceneLate!: (container: AssetContainer) => void;
+    const lateSceneContainer = createTestContainer(activeScene);
+    const sceneDisposedModel = createManagedModelAsset(SAMPLE_MODEL, activeScene, {
+      loader: () =>
+        new Promise<AssetContainer>((resolve) => {
+          resolveSceneLate = resolve;
+        }),
+    });
+    const pending2 = sceneDisposedModel.ensureLoaded();
+    activeScene.dispose();
+    scene = null;
+    const lateSceneDisposeSpy = vi.spyOn(lateSceneContainer, "dispose");
+    resolveSceneLate(lateSceneContainer);
+    expect(await pending2).toBe(false);
+    expect(lateSceneDisposeSpy).toHaveBeenCalledTimes(1);
+    expect(sceneDisposedModel.isLoaded()).toBe(false);
   });
 });

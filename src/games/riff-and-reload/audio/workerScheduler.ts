@@ -83,10 +83,6 @@ export class WorkerLookaheadScheduler implements LookaheadScheduler {
     this.tickCallback = null;
     if (this.worker) {
       this.worker.postMessage({ type: "stop" });
-      this.worker.onmessage = null;
-      this.worker.onerror = null;
-      this.worker.terminate();
-      this.worker = null;
     }
     if (this.fallbackTimerId !== null && typeof globalThis.clearInterval === "function") {
       globalThis.clearInterval(this.fallbackTimerId);
@@ -96,5 +92,11 @@ export class WorkerLookaheadScheduler implements LookaheadScheduler {
 
   dispose(): void {
     this.stop();
+    if (this.worker) {
+      this.worker.onmessage = null;
+      this.worker.onerror = null;
+      this.worker.terminate();
+      this.worker = null;
+    }
   }
 }

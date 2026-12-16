@@ -14,6 +14,7 @@ import {
   clearDigSaveData,
   decodeRleBytes,
   encodeRleBytes,
+  isValidRleStream,
   parseDigSaveData,
   readDigSaveData,
   SAVE_STORAGE_KEY,
@@ -329,5 +330,19 @@ describe("SaveData RLE & Persistence", () => {
     const ids = new Set(sim.placedLamps.map((l) => l.id));
     expect(ids.size).toBe(3);
     expect(sim.placedLamps[2]?.id).toBe("lamp-16");
+  });
+
+  it("validates RLE streams without decoding when lengths mismatch or odd byte tails exist", () => {
+    const sample = new Uint8Array([10, 10, 10, 200, 200]);
+    const encoded = encodeRleBytes(sample);
+    expect(isValidRleStream(encoded, sample.length)).toBe(true);
+    expect(isValidRleStream(encoded, sample.length + 1)).toBe(false);
+    expect(isValidRleStream(encoded, sample.length - 1)).toBe(false);
+
+    // Zero run length (0x00) and trailing odd byte must fail
+    const badZeroRun = btoa(String.fromCharCode(0, 10));
+    expect(isValidRleStream(badZeroRun, 0)).toBe(false);
+    const badOddLen = btoa(String.fromCharCode(2, 10, 1));
+    expect(isValidRleStream(badOddLen, 2)).toBe(false);
   });
 });

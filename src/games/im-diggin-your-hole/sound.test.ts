@@ -66,9 +66,12 @@ function createFakeAudioContext(initialState: AudioContextState = "running"): {
     linearRampToValueAtTime: vi.fn(),
   });
 
+  const baseMs = Date.now();
   const ctxObj = {
     state: initialState,
-    currentTime: 1.0,
+    get currentTime() {
+      return 1.0 + (Date.now() - baseMs) / 1000;
+    },
     sampleRate: 44100,
     destination: {},
     resume: resumeSpy,
@@ -325,14 +328,45 @@ describe("DigSoundPlayer", () => {
 
     // Depth change anchors filter frequency ramp before ramping
     const musicFilter = fake.filters[0];
+    const cutoffCallTime = fake.ctx.currentTime;
     player.setMusicState(true, 28);
-    expect(musicFilter?.frequency.cancelScheduledValues).toHaveBeenCalledWith(1.0);
-    expect(musicFilter?.frequency.setValueAtTime).toHaveBeenCalledWith(1950, 1.0);
-    expect(musicFilter?.frequency.linearRampToValueAtTime).toHaveBeenCalledWith(820, 1.25);
+    expect(musicFilter?.frequency.cancelScheduledValues).toHaveBeenCalledWith(cutoffCallTime);
+    expect(musicFilter?.frequency.setValueAtTime).toHaveBeenCalledWith(1950, cutoffCallTime);
+    expect(musicFilter?.frequency.linearRampToValueAtTime).toHaveBeenCalledWith(
+      820,
+      cutoffCallTime + 0.25,
+    );
 
     // Pausing anchors bus gain ramp before fading down
+    const pauseCallTime = fake.ctx.currentTime;
     player.setMusicState(false, 28);
-    expect(musicBus?.gain.linearRampToValueAtTime).toHaveBeenCalledWith(0.0001, 1.18);
+    expect(musicBus?.gain.linearRampToValueAtTime).toHaveBeenCalledWith(
+      0.0001,
+      pauseCallTime + 0.18,
+    );
+
+    player.dispose();
+  });
+
+  it("gates jetpack loop and music filter cutoff ramps on AudioContext running state", () => {
+    const fake = createFakeAudioContext("suspended");
+    const player = new DigSoundPlayer(() => fake.ctx);
+
+    player.setJetpackLoop(true);
+    expect(fake.sources.length).toBe(0);
+
+    player.setMusicState(true, 0);
+    const musicFilter = fake.filters[0];
+    expect(musicFilter).toBeDefined();
+    player.setMusicState(true, 28);
+    expect(musicFilter?.frequency.linearRampToValueAtTime).not.toHaveBeenCalled();
+
+    fake.setState("running");
+    player.setJetpackLoop(true);
+    expect(fake.sources.length).toBe(1);
+
+    player.setMusicState(true, 28);
+    expect(musicFilter?.frequency.linearRampToValueAtTime).toHaveBeenCalledTimes(1);
 
     player.dispose();
   });

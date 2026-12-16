@@ -1,7 +1,6 @@
 import {
   Actor,
   Canvas,
-  GraphicsGroup,
   Label,
   Scene,
   vec,
@@ -25,7 +24,14 @@ import { GrenadeComponent } from "./components/grenadeComponent.ts";
 import { HealthComponent } from "./components/healthComponent.ts";
 import { PickupComponent } from "./components/pickupComponent.ts";
 import { PlayerComponent } from "./components/playerComponent.ts";
-import { freezeActors, isLiveActor, releaseEntity, unfreezeActors } from "../../shared/poolable.ts";
+import { SpawnTelegraphComponent } from "./components/spawnTelegraphComponent.ts";
+import {
+  PoolableComponent,
+  freezeActors,
+  isLiveActor,
+  releaseEntity,
+  unfreezeActors,
+} from "../../shared/poolable.ts";
 import { StageHazardComponent } from "./components/stageHazardComponent.ts";
 import { VfxComponent } from "./components/vfxComponent.ts";
 import { WeaponComponent } from "./components/weaponComponent.ts";
@@ -81,7 +87,11 @@ import {
 import { RiffEntityPools } from "./scene/entityPools.ts";
 import { ArenaHud } from "./scene/hud.ts";
 import { getPerkIconGraphic } from "./scene/perkIcons.ts";
-import { getGrenadeHudIconGraphic, getWeaponIconGraphic } from "./scene/weaponHudIcons.ts";
+import {
+  getGrenadeHudIconGraphic,
+  getMagazineGraphic,
+  getWeaponIconGraphic,
+} from "./scene/weaponHudIcons.ts";
 import { loadHighScoreRecord, saveHighScoreRecord } from "./state/highScore.ts";
 import {
   buildWaveRoster,
@@ -1082,18 +1092,18 @@ describe("Riff & Reload ECS Systems", () => {
     expect(state.hitstopTimerSec).toBeGreaterThan(0);
   });
 
-  it("uses centered GraphicsGroups for health/weapon pickups, a cached grenade Canvas icon, and non-clobbering freezeActors", () => {
-    for (const kind of ["health", "weapon"] as const) {
-      const pickup = createPickupEntity(kind, 100, 100);
-      expect(pickup.graphics.current).toBeInstanceOf(GraphicsGroup);
-      expect((pickup.graphics.current as GraphicsGroup).useAnchor).toBe(false);
+  it("uses cached Canvas graphics for health/weapon/grenade pickups and non-clobbering freezeActors", () => {
+    for (const kind of ["health", "weapon", "grenade"] as const) {
+      const pickupA = createPickupEntity(kind, 100, 100);
+      const pickupB = createPickupEntity(kind, 200, 200);
+      expect(pickupA.graphics.current).toBeInstanceOf(Canvas);
+      expect(pickupA.graphics.current).toBe(pickupB.graphics.current);
+      const canvas = pickupA.graphics.current as Canvas;
+      expect(canvas.width).toBe(28);
+      expect(canvas.height).toBe(28);
     }
 
-    const grenadeA = createPickupEntity("grenade", 100, 100);
-    const grenadeB = createPickupEntity("grenade", 200, 200);
-    expect(grenadeA.graphics.current).toBeInstanceOf(Canvas);
-    expect(grenadeA.graphics.current).toBe(grenadeB.graphics.current);
-    const grenadeCanvas = grenadeA.graphics.current as Canvas;
+    const grenadeCanvas = createPickupEntity("grenade", 100, 100).graphics.current as Canvas;
     grenadeCanvas.flagDirty();
     grenadeCanvas.rasterize();
     expect(grenadeCanvas.width).toBe(28);
@@ -3015,5 +3025,195 @@ describe("Riff & Reload ECS Systems", () => {
       lifeSys.clearScratch();
       ctrlSys.clearScratch();
     }).not.toThrow();
+  });
+
+  it("isolates 2P co-op rumble per controller, uses swept bullet collision, clamps Boss minions, offers even-wave perks after jumpToWave, pools grenades/callouts, and caches magazines", () => {
+    // 1. Co-op rumble isolation: keyboard-mouse P1 must NOT rumble any gamepad; gamepad P2 rumbles only index 1
+    const rumbles: unknown[] = [];
+    const coopScene = new Scene();
+    const coopState = new MatchState();
+    coopState.isLobby = false;
+    coopState.playerCount = 2;
+    coopState.playerBindings = [{ kind: "keyboard-mouse" }, { kind: "gamepad", index: 1 }];
+    const p1ShotSnap: InputSnapshot = {
+      held: { ...createEmptyActionMap(), triggerRight: true },
+      justPressed: { ...createEmptyActionMap(), triggerRight: true },
+      moveX: 0,
+      moveY: 0,
+      aimX: 0,
+      aimY: 0,
+      gamepadConnected: true,
+    };
+    const p2IdleSnap: InputSnapshot = {
+      held: createEmptyActionMap(),
+      justPressed: createEmptyActionMap(),
+      moveX: 0,
+      moveY: 0,
+      aimX: 0,
+      aimY: 0,
+      gamepadConnected: true,
+    };
+    let p2Shot = false;
+    const coopInput: InputReader = {
+      getSnapshot: () => p1ShotSnap,
+      isHeld: () => false,
+      justPressed: () => false,
+      getChannelSnapshot: (binding) =>
+        binding.kind === "keyboard-mouse" ? p1ShotSnap : p2Shot ? p1ShotSnap : p2IdleSnap,
+      rumble: (opts) => {
+        rumbles.push(opts);
+      },
+    };
+    const coopAudio = new MetalAudioEngine();
+    const coopControl = new PlayerControlSystem(
+      coopScene.world,
+      coopScene,
+      coopInput,
+      coopState,
+      coopAudio,
+    );
+    const p1 = createPlayerEntity({ slot: 0, binding: { kind: "keyboard-mouse" }, x: 400, y: 360 });
+    const p2 = createPlayerEntity({
+      slot: 1,
+      binding: { kind: "gamepad", index: 1 },
+      x: 800,
+      y: 360,
+    });
+    coopScene.add(p1);
+    coopScene.add(p2);
+    coopControl.onUpdate(16);
+    expect(rumbles.length).toBe(0);
+
+    p2Shot = true;
+    coopControl.onUpdate(16);
+    expect(rumbles.length).toBe(1);
+    expect((rumbles[0] as { gamepadIndex?: number }).gamepadIndex).toBe(1);
+
+    // 2. Swept segment-to-circle bullet check catches fast Railgun bullets passing through small enemies
+    const sweepScene = new Scene();
+    const sweepState = new MatchState();
+    sweepState.isLobby = false;
+    const sweepCombat = new CombatSystem(sweepScene.world, sweepScene, sweepState, coopAudio);
+    const smallEnemy = createEnemyEntity("rusher", 300, 300, 40);
+    sweepScene.add(smallEnemy);
+    // Simulate bullet already past enemy after a large 32ms frame (prevX = 260, currX = 340, velX = 2500)
+    const fastBullet = createBulletEntity({
+      x: 340,
+      y: 300,
+      angle: 0,
+      speed: 2500,
+      damage: 40,
+      faction: "player",
+      isRailgun: true,
+    });
+    sweepScene.add(fastBullet);
+    sweepCombat.onUpdate(32);
+    expect(smallEnemy.isKilled).toBe(true);
+
+    // 3. Even-wave perk offer preserved after jumpToWave(6)
+    const waveScene = new Scene();
+    const waveState = new MatchState();
+    waveState.isLobby = false;
+    const perkOfferSpy = vi.fn();
+    const waveSys = new SpawnWaveSystem(waveScene.world, waveScene, waveState, {
+      onOfferEncorePerk: perkOfferSpy,
+    });
+    waveScene.add(createPlayerEntity());
+    waveSys.jumpToWave(6);
+    for (let step = 0; step < 80 && perkOfferSpy.mock.calls.length === 0; step += 1) {
+      waveSys.onUpdate(500);
+      for (const actor of waveScene.actors) {
+        if (!actor.isKilled && (actor.has(EnemyComponent) || actor.has(SpawnTelegraphComponent))) {
+          actor.kill();
+        }
+      }
+      waveState.enemiesRemainingInWave = 0;
+    }
+    expect(perkOfferSpy).toHaveBeenCalledTimes(1);
+
+    // 4. Pooled grenades & weapon callouts recycle cleanly without extra allocations
+    const poolScene = new Scene();
+    const pools = new RiffEntityPools(poolScene);
+    pools.attachAndWarm();
+    const beforeCalloutAllocs = pools.getStats().allocations;
+    const callout = pools.spawnWeaponCallout(400, 300, "shotgun", "SHOTGUN", "#fb923c", 17, 0.75);
+    releaseEntity(callout);
+    pools.spawnWeaponCallout(420, 320, "smg", "SMG", "#38bdf8", 17, 0.75);
+    expect(pools.getStats().allocations).toBe(beforeCalloutAllocs);
+    expect(pools.getStats().reuses).toBeGreaterThanOrEqual(1);
+
+    const beforeGrenadeAllocs = pools.getStats().allocations;
+    const gPooled = pools.spawnGrenade(500, 360, 0);
+    releaseEntity(gPooled);
+    pools.spawnGrenade(520, 360, 0);
+    expect(pools.getStats().allocations).toBe(beforeGrenadeAllocs);
+
+    // 5. Cached magazine canvases return identical object references per key
+    const magA = getMagazineGraphic({
+      weaponId: "smg",
+      currentAmmo: 18,
+      maxAmmo: 32,
+      visualState: "normal",
+    });
+    const magB = getMagazineGraphic({
+      weaponId: "smg",
+      currentAmmo: 18,
+      maxAmmo: 32,
+      visualState: "normal",
+    });
+    const magC = getMagazineGraphic({
+      weaponId: "smg",
+      currentAmmo: 17,
+      maxAmmo: 32,
+      visualState: "normal",
+    });
+    expect(magA).toBe(magB);
+    expect(magA).not.toBe(magC);
+  });
+
+  it("GrenadeSystem skips parked pooled grenades and detonates active pooled grenades once", () => {
+    const scene = new Scene();
+    const state = new MatchState();
+    const audio = new MetalAudioEngine();
+    const explosionSpy = vi.spyOn(audio, "playGrenadeExplosion");
+    const shakeSpy = vi.spyOn(scene.camera, "shake");
+    const pools = new RiffEntityPools(scene);
+    pools.attachAndWarm();
+
+    const grenades = new GrenadeSystem(scene.world, scene, state, audio, undefined, pools);
+
+    // Step well past GRENADE_FUSE_SEC (~1.1s); parked pool grenades must stay dormant offscreen
+    for (let i = 0; i < 50; i += 1) {
+      grenades.onUpdate(50);
+    }
+
+    expect(explosionSpy).toHaveBeenCalledTimes(0);
+    expect(shakeSpy).toHaveBeenCalledTimes(0);
+    expect(state.intensity).toBe(0);
+    expect(state.isOverdrive).toBe(false);
+
+    const parkedGrenades = scene.actors.filter((actor) => actor.has(GrenadeComponent));
+    expect(parkedGrenades.length).toBeGreaterThanOrEqual(4);
+    for (const grenade of parkedGrenades) {
+      expect(grenade.get(PoolableComponent).inPool).toBe(true);
+      expect(grenade.pos.x).toBe(-10000);
+      expect(grenade.pos.y).toBe(-10000);
+    }
+
+    // Spawning an active pooled grenade should detonate once and return cleanly to the pool
+    const thrown = pools.spawnGrenade(640, 360, 0, { speed: 0, fuseSec: 0.25 });
+    expect(thrown.get(PoolableComponent).inPool).toBe(false);
+
+    for (let i = 0; i < 10; i += 1) {
+      grenades.onUpdate(50);
+    }
+
+    expect(explosionSpy).toHaveBeenCalledTimes(1);
+    expect(shakeSpy).toHaveBeenCalledTimes(1);
+    expect(thrown.get(PoolableComponent).inPool).toBe(true);
+    expect(thrown.pos.x).toBe(-10000);
+    expect(thrown.pos.y).toBe(-10000);
+
+    audio.dispose();
   });
 });

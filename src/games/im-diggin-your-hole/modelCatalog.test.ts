@@ -1,6 +1,7 @@
 import { AssetContainer } from "@babylonjs/core/assetContainer";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
 import { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
+import type { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { MeshBuilder } from "@babylonjs/core/Meshes/meshBuilder";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
@@ -172,6 +173,14 @@ describe("DigModelCatalog & WorldRenderer 3D model integration", () => {
     // Verify SpinBit rotated on Z axis
     const spinBit = activeScene.getMeshByName("toolGlb_2_SpinBit");
     expect(spinBit?.rotation.z).toBeGreaterThan(0);
+
+    // Verify fence upgraded to a single ThinInstance mesh and fallback materials were disposed
+    const fenceThinMesh = activeScene.getMeshByName("fenceGlbTemplate_Body") as Mesh | null;
+    expect(fenceThinMesh?.thinInstanceCount).toBeGreaterThan(40);
+    expect(fenceThinMesh?.layerMask).toBe(0x2);
+    expect(activeScene.getMaterialByName("houseWallMat")).toBeNull();
+    expect(activeScene.getMaterialByName("toolWoodMat")).toBeNull();
+    expect(activeScene.getMaterialByName("cloudMat")).toBeNull();
 
     // Resetting world flushes dynamic .glb instances cleanly
     sim.startNewGame();

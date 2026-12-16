@@ -139,33 +139,33 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
   { id: "tool-pneumatic-drill", asset: TOOL_PNEUMATIC_DRILL_MODEL, maxSimultaneousLights: 11 },
   { id: "tool-plasma-bore", asset: TOOL_PLASMA_BORE_MODEL, maxSimultaneousLights: 11 },
   // Consumables
-  { id: "glow-lamp", asset: GLOW_LAMP_MODEL, maxSimultaneousLights: 11 },
-  { id: "dynamite-bundle", asset: DYNAMITE_BUNDLE_MODEL, maxSimultaneousLights: 11 },
+  { id: "glow-lamp", asset: GLOW_LAMP_MODEL, maxSimultaneousLights: 6 },
+  { id: "dynamite-bundle", asset: DYNAMITE_BUNDLE_MODEL, maxSimultaneousLights: 6 },
   // Buried loot + Ancient 811 Utility Vault
-  { id: "loot-bottlecap", asset: LOOT_BOTTLECAP_MODEL, maxSimultaneousLights: 11 },
-  { id: "loot-sprinkler", asset: LOOT_SPRINKLER_MODEL, maxSimultaneousLights: 11 },
-  { id: "loot-copper-scrap", asset: LOOT_COPPER_SCRAP_MODEL, maxSimultaneousLights: 11 },
-  { id: "loot-garden-gnome", asset: LOOT_GARDEN_GNOME_MODEL, maxSimultaneousLights: 11 },
-  { id: "loot-quartz", asset: LOOT_QUARTZ_MODEL, maxSimultaneousLights: 11 },
-  { id: "loot-iron-ore", asset: LOOT_IRON_ORE_MODEL, maxSimultaneousLights: 11 },
-  { id: "loot-silver-coin", asset: LOOT_SILVER_COIN_MODEL, maxSimultaneousLights: 11 },
-  { id: "loot-brick-phone", asset: LOOT_BRICK_PHONE_MODEL, maxSimultaneousLights: 11 },
-  { id: "loot-hoa-sign", asset: LOOT_HOA_SIGN_MODEL, maxSimultaneousLights: 11 },
-  { id: "loot-gold-nugget", asset: LOOT_GOLD_NUGGET_MODEL, maxSimultaneousLights: 11 },
-  { id: "loot-fossil", asset: LOOT_FOSSIL_MODEL, maxSimultaneousLights: 11 },
-  { id: "loot-emerald", asset: LOOT_EMERALD_MODEL, maxSimultaneousLights: 11 },
-  { id: "loot-bowling-ball", asset: LOOT_BOWLING_BALL_MODEL, maxSimultaneousLights: 11 },
-  { id: "loot-ruby", asset: LOOT_RUBY_MODEL, maxSimultaneousLights: 11 },
-  { id: "loot-sapphire", asset: LOOT_SAPPHIRE_MODEL, maxSimultaneousLights: 11 },
-  { id: "loot-time-capsule", asset: LOOT_TIME_CAPSULE_MODEL, maxSimultaneousLights: 11 },
-  { id: "loot-diamond", asset: LOOT_DIAMOND_MODEL, maxSimultaneousLights: 11 },
-  { id: "loot-meteorite", asset: LOOT_METEORITE_MODEL, maxSimultaneousLights: 11 },
-  { id: "loot-golden-flamingo", asset: LOOT_GOLDEN_FLAMINGO_MODEL, maxSimultaneousLights: 11 },
-  { id: "loot-vault-811", asset: LOOT_VAULT_811_MODEL, maxSimultaneousLights: 11 },
+  { id: "loot-bottlecap", asset: LOOT_BOTTLECAP_MODEL, maxSimultaneousLights: 6 },
+  { id: "loot-sprinkler", asset: LOOT_SPRINKLER_MODEL, maxSimultaneousLights: 6 },
+  { id: "loot-copper-scrap", asset: LOOT_COPPER_SCRAP_MODEL, maxSimultaneousLights: 6 },
+  { id: "loot-garden-gnome", asset: LOOT_GARDEN_GNOME_MODEL, maxSimultaneousLights: 6 },
+  { id: "loot-quartz", asset: LOOT_QUARTZ_MODEL, maxSimultaneousLights: 6 },
+  { id: "loot-iron-ore", asset: LOOT_IRON_ORE_MODEL, maxSimultaneousLights: 6 },
+  { id: "loot-silver-coin", asset: LOOT_SILVER_COIN_MODEL, maxSimultaneousLights: 6 },
+  { id: "loot-brick-phone", asset: LOOT_BRICK_PHONE_MODEL, maxSimultaneousLights: 6 },
+  { id: "loot-hoa-sign", asset: LOOT_HOA_SIGN_MODEL, maxSimultaneousLights: 6 },
+  { id: "loot-gold-nugget", asset: LOOT_GOLD_NUGGET_MODEL, maxSimultaneousLights: 6 },
+  { id: "loot-fossil", asset: LOOT_FOSSIL_MODEL, maxSimultaneousLights: 6 },
+  { id: "loot-emerald", asset: LOOT_EMERALD_MODEL, maxSimultaneousLights: 6 },
+  { id: "loot-bowling-ball", asset: LOOT_BOWLING_BALL_MODEL, maxSimultaneousLights: 6 },
+  { id: "loot-ruby", asset: LOOT_RUBY_MODEL, maxSimultaneousLights: 6 },
+  { id: "loot-sapphire", asset: LOOT_SAPPHIRE_MODEL, maxSimultaneousLights: 6 },
+  { id: "loot-time-capsule", asset: LOOT_TIME_CAPSULE_MODEL, maxSimultaneousLights: 6 },
+  { id: "loot-diamond", asset: LOOT_DIAMOND_MODEL, maxSimultaneousLights: 6 },
+  { id: "loot-meteorite", asset: LOOT_METEORITE_MODEL, maxSimultaneousLights: 6 },
+  { id: "loot-golden-flamingo", asset: LOOT_GOLDEN_FLAMINGO_MODEL, maxSimultaneousLights: 6 },
+  { id: "loot-vault-811", asset: LOOT_VAULT_811_MODEL, maxSimultaneousLights: 6 },
   // Underground utility pipes
-  { id: "pipe-fiber", asset: PIPE_FIBER_MODEL, maxSimultaneousLights: 11 },
-  { id: "pipe-water", asset: PIPE_WATER_MODEL, maxSimultaneousLights: 11 },
-  { id: "pipe-trunk", asset: PIPE_TRUNK_MODEL, maxSimultaneousLights: 11 },
+  { id: "pipe-fiber", asset: PIPE_FIBER_MODEL, maxSimultaneousLights: 6 },
+  { id: "pipe-water", asset: PIPE_WATER_MODEL, maxSimultaneousLights: 6 },
+  { id: "pipe-trunk", asset: PIPE_TRUNK_MODEL, maxSimultaneousLights: 6 },
   // Backyard surface environment
   { id: "backyard-house", asset: BACKYARD_HOUSE_MODEL, maxSimultaneousLights: 2 },
   { id: "backyard-shed", asset: BACKYARD_SHED_MODEL, maxSimultaneousLights: 4 },
@@ -200,20 +200,36 @@ function normalizeMaterialForScene(material: Material, unlit: boolean): void {
   }
 }
 
+const WAVE1_MODEL_IDS: ReadonlySet<DigModelId> = new Set<DigModelId>([
+  ...TOOL_MODEL_IDS,
+  "backyard-house",
+  "backyard-shed",
+  "solar-charger",
+  "lawn-flamingo",
+  "backyard-oak",
+  "backyard-pine",
+  "fluffy-cloud",
+  "picket-fence-section",
+  "marking-flag",
+]);
+
 export interface DigModelCatalogOptions {
   readonly loader?: ModelContainerLoader;
+  readonly onSurfaceReady?: () => void;
   readonly onAllLoaded?: () => void;
 }
 
 export class DigModelCatalog {
   private readonly assets = new Map<DigModelId, ManagedModelAsset>();
   private readonly specs = new Map<DigModelId, CatalogEntrySpec>();
+  private readonly onSurfaceReady: (() => void) | undefined;
   private readonly onAllLoaded: (() => void) | undefined;
   private disposed = false;
   private ready = false;
   private loadedCount = 0;
 
   constructor(scene: Scene, options: DigModelCatalogOptions = {}) {
+    this.onSurfaceReady = options.onSurfaceReady;
     this.onAllLoaded = options.onAllLoaded;
 
     for (const spec of CATALOG_SPECS) {
@@ -267,8 +283,7 @@ export class DigModelCatalog {
     return inst;
   }
 
-  private async loadAll(): Promise<void> {
-    const entries = Array.from(this.assets.entries());
+  private async loadBatch(entries: readonly [DigModelId, ManagedModelAsset][]): Promise<void> {
     await Promise.all(
       entries.map(async ([id, managed]) => {
         const ok = await managed.ensureLoaded();
@@ -288,12 +303,35 @@ export class DigModelCatalog {
         this.loadedCount += 1;
       }),
     );
+  }
 
+  private async loadAll(): Promise<void> {
+    const wave1: [DigModelId, ManagedModelAsset][] = [];
+    const wave2: [DigModelId, ManagedModelAsset][] = [];
+    for (const entry of this.assets.entries()) {
+      if (WAVE1_MODEL_IDS.has(entry[0])) {
+        wave1.push(entry);
+      } else {
+        wave2.push(entry);
+      }
+    }
+
+    await this.loadBatch(wave1);
     if (this.disposed) {
+      return;
+    }
+    this.onSurfaceReady?.();
+
+    await this.loadBatch(wave2);
+    if (this.isDisposed) {
       return;
     }
     this.ready = true;
     this.onAllLoaded?.();
+  }
+
+  private get isDisposed(): boolean {
+    return this.disposed;
   }
 
   dispose(): void {

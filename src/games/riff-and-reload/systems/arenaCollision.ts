@@ -1,5 +1,5 @@
 import { type Actor, type Scene } from "excalibur";
-import type { InputReader } from "../../../shared/input.ts";
+import type { InputReader, RumbleOptions } from "../../../shared/input.ts";
 import type { MetalAudioEngine } from "../audio/metalAudio.ts";
 import { ArenaPropComponent } from "../components/arenaPropComponent.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
@@ -62,6 +62,25 @@ export function isPlayerAlive(player: Actor): boolean {
   return player.has(HealthComponent) && !player.get(HealthComponent).isDead;
 }
 
+export function rumbleForPlayer(
+  input: InputReader | undefined,
+  state: MatchState,
+  playerComp: PlayerComponent | undefined,
+  options: Omit<RumbleOptions, "gamepadIndex">,
+): void {
+  if (!input?.rumble) {
+    return;
+  }
+  if (state.playerCount === 2) {
+    if (playerComp?.binding.kind !== "gamepad") {
+      return;
+    }
+    input.rumble({ ...options, gamepadIndex: playerComp.binding.index });
+    return;
+  }
+  input.rumble({ ...options, gamepadIndex: playerComp?.gamepadIndex });
+}
+
 export interface PlayerDamagedOptions {
   readonly scene: Scene;
   readonly state: MatchState;
@@ -87,11 +106,10 @@ export function handlePlayerDamaged(opts: PlayerDamagedOptions): void {
   opts.state.damageFlashTimerSec = 0.32;
   opts.audio.playPlayerHit();
   opts.scene.camera.shake(9, 9, 180);
-  opts.input?.rumble?.({
+  rumbleForPlayer(opts.input, opts.state, playerComp, {
     durationMs: 190,
     weakMagnitude: 0.75,
     strongMagnitude: 0.8,
-    gamepadIndex: playerComp?.gamepadIndex,
   });
   opts.state.addIntensity(0.25);
 
@@ -252,7 +270,25 @@ export function resolveEnemyDeath(opts: EnemyDeathOptions): void {
     );
     state.triggerHitstop(HITSTOP_BIG_KILL_SEC * 1.8);
     scene.camera.shake(16, 16, 320);
-    opts.input?.rumble?.({ durationMs: 280, weakMagnitude: 1, strongMagnitude: 0.9 });
+    if (state.playerCount === 2 && opts.players) {
+      for (const p of opts.players) {
+        const pComp = p.has(PlayerComponent) ? p.get(PlayerComponent) : undefined;
+        rumbleForPlayer(opts.input, state, pComp, {
+          durationMs: 280,
+          weakMagnitude: 1,
+          strongMagnitude: 0.9,
+        });
+      }
+    } else {
+      const pComp = opts.player?.has(PlayerComponent)
+        ? opts.player.get(PlayerComponent)
+        : undefined;
+      rumbleForPlayer(opts.input, state, pComp, {
+        durationMs: 280,
+        weakMagnitude: 1,
+        strongMagnitude: 0.9,
+      });
+    }
   } else {
     const scavengerMult = state.anyPlayerHasPerk("scavenger") ? SCAVENGER_DROP_CHANCE_MULT : 1;
     const coopMult = state.playerCount === 2 ? COOP_PICKUP_DROP_MULT : 1;

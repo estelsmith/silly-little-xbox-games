@@ -200,7 +200,9 @@ const HUD_STYLES = `
   width: 100%;
   background: linear-gradient(90deg, #16a34a, #4ade80);
   border-radius: 6px;
-  transition: width 80ms linear;
+  transform-origin: left center;
+  transform: scaleX(1);
+  transition: transform 80ms linear;
 }
 .dig-consumables {
   display: flex;
@@ -266,10 +268,9 @@ const HUD_STYLES = `
   transform: translate(-50%, -50%);
   min-width: 288px;
   padding: 12px 18px;
-  background: rgba(12, 16, 24, 0.9);
+  background: rgba(12, 16, 24, 0.94);
   border: 2px solid #f59e0b;
   border-radius: 14px;
-  backdrop-filter: blur(8px);
   box-shadow: 0 10px 30px rgba(0, 0, 0, 0.55);
   display: none;
 }
@@ -302,7 +303,9 @@ const HUD_STYLES = `
 }
 .dig-winch-fill {
   height: 100%;
-  width: 0%;
+  width: 100%;
+  transform-origin: left center;
+  transform: scaleX(0);
   background: linear-gradient(90deg, #f59e0b, #facc15);
   border-radius: 5px;
 }
@@ -405,11 +408,10 @@ const HUD_STYLES = `
   align-self: center;
 }
 .dig-guide-card {
-  background: rgba(15, 23, 42, 0.92);
+  background: rgba(15, 23, 42, 0.94);
   border: 1.5px solid rgba(71, 85, 105, 0.9);
   border-radius: 14px;
   padding: 22px 24px;
-  backdrop-filter: blur(8px);
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
 }
 .dig-guide-heading {
@@ -498,13 +500,12 @@ const HUD_STYLES = `
   align-items: center;
   padding: 12px 20px;
   border-radius: 12px;
-  background: rgba(12, 18, 28, 0.84);
+  background: rgba(12, 18, 28, 0.92);
   border: 2px solid rgba(148, 163, 184, 0.35);
   color: #f1f5f9;
   font-family: inherit;
   text-align: left;
   cursor: pointer;
-  backdrop-filter: blur(8px);
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.38);
 }
 .dig-sidebar-btn .dig-btn-price {
@@ -520,13 +521,12 @@ const HUD_STYLES = `
 .dig-save-meta {
   padding: 10px 16px;
   border-radius: 10px;
-  background: rgba(12, 18, 28, 0.8);
+  background: rgba(12, 18, 28, 0.9);
   border: 1.5px solid rgba(148, 163, 184, 0.32);
   color: #dce4f0;
   font-size: 15px;
   font-weight: 700;
   white-space: nowrap;
-  backdrop-filter: blur(8px);
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
 }
 .dig-modal-header {
@@ -684,8 +684,29 @@ export class DigHud {
   private lastWinchFee = -1;
   private lastToastRef: SimToast | null = null;
   private lastToastVisible = false;
-  private lastModalSig = "";
   private lastMode: GameMode | null = null;
+  private lastModalGamepad = false;
+  private lastMenuSelected = -1;
+  private lastMenuSaveRef: DigSimulation["saveSummary"] = null;
+  private lastMenuHasSave = false;
+  private lastShopSelected = -1;
+  private lastShopCash = -1;
+  private lastShopPackLen = -1;
+  private lastShopPackVal = -1;
+  private lastShopShovel = -1;
+  private lastShopBattery = -1;
+  private lastShopBackpack = -1;
+  private lastShopJetpack = -1;
+  private lastShopHeadlamp = false;
+  private lastShopDynamite = -1;
+  private lastShopLamps = -1;
+  private lastPauseSelected = -1;
+  private lastPauseSaved = false;
+  private lastVictorySelected = -1;
+  private lastVictoryDepthTenths = -1;
+  private lastVictoryTreasures = -1;
+  private lastVictoryEarned = -1;
+  private lastVictoryPipes = -1;
 
   constructor(
     private readonly container: HTMLElement,
@@ -946,7 +967,7 @@ export class DigHud {
       this.lastOnCharger = onCharger;
     }
     if (batPct !== this.lastBatPct && this.batteryFillEl) {
-      this.batteryFillEl.style.width = `${String(batPct)}%`;
+      this.batteryFillEl.style.transform = `scaleX(${String(batPct / 100)})`;
       this.lastBatPct = batPct;
     }
     const batTone = batPct <= 18 ? 0 : batPct <= 45 ? 1 : 2;
@@ -1029,7 +1050,7 @@ export class DigHud {
     if (winchVisible) {
       const pct = Math.round(winchProgress * 100);
       if (pct !== this.lastWinchPct && this.winchFillEl) {
-        this.winchFillEl.style.width = `${String(pct)}%`;
+        this.winchFillEl.style.transform = `scaleX(${String(pct / 100)})`;
         this.lastWinchPct = pct;
       }
       const fee = this.sim.getWinchFee();
@@ -1056,7 +1077,6 @@ export class DigHud {
       if (this.lastMode !== "playing") {
         this.modalBackdropEl.style.display = "none";
         this.lastMode = "playing";
-        this.lastModalSig = "";
       }
       return;
     }
@@ -1080,24 +1100,83 @@ export class DigHud {
       this.modalContentEl.className = modalClass;
     }
 
-    let sig = `${mode}:`;
+    const modeChanged = this.lastMode !== mode;
+    let changed = modeChanged;
+
     if (mode === "menu") {
-      const s = this.sim.saveSummary;
-      sig += `${String(this.sim.menuSelectedIndex)}:${s ? `${s.depth.toFixed(1)}:${String(s.cash)}:${s.shovelName}` : "none"}`;
+      const hasSave = this.sim.saveSummary !== null;
+      if (
+        this.sim.menuSelectedIndex !== this.lastMenuSelected ||
+        this.sim.saveSummary !== this.lastMenuSaveRef ||
+        hasSave !== this.lastMenuHasSave
+      ) {
+        changed = true;
+        this.lastMenuSelected = this.sim.menuSelectedIndex;
+        this.lastMenuSaveRef = this.sim.saveSummary;
+        this.lastMenuHasSave = hasSave;
+      }
     } else if (mode === "shop") {
-      sig += `${String(this.sim.shopSelectedIndex)}:${String(this.sim.cash)}:${String(this.sim.backpack.length)}:${String(this.sim.getBackpackValue())}:${String(this.sim.shovelTierIdx)}:${String(this.sim.batteryTierIdx)}:${String(this.sim.backpackTierIdx)}:${String(this.sim.jetpackTierIdx)}:${String(this.sim.headlampOwned)}:${String(this.sim.dynamite)}:${String(this.sim.lamps)}`;
+      const packVal = this.sim.getBackpackValue();
+      if (
+        this.sim.shopSelectedIndex !== this.lastShopSelected ||
+        this.sim.cash !== this.lastShopCash ||
+        this.sim.backpack.length !== this.lastShopPackLen ||
+        packVal !== this.lastShopPackVal ||
+        this.sim.shovelTierIdx !== this.lastShopShovel ||
+        this.sim.batteryTierIdx !== this.lastShopBattery ||
+        this.sim.backpackTierIdx !== this.lastShopBackpack ||
+        this.sim.jetpackTierIdx !== this.lastShopJetpack ||
+        this.sim.headlampOwned !== this.lastShopHeadlamp ||
+        this.sim.dynamite !== this.lastShopDynamite ||
+        this.sim.lamps !== this.lastShopLamps
+      ) {
+        changed = true;
+        this.lastShopSelected = this.sim.shopSelectedIndex;
+        this.lastShopCash = this.sim.cash;
+        this.lastShopPackLen = this.sim.backpack.length;
+        this.lastShopPackVal = packVal;
+        this.lastShopShovel = this.sim.shovelTierIdx;
+        this.lastShopBattery = this.sim.batteryTierIdx;
+        this.lastShopBackpack = this.sim.backpackTierIdx;
+        this.lastShopJetpack = this.sim.jetpackTierIdx;
+        this.lastShopHeadlamp = this.sim.headlampOwned;
+        this.lastShopDynamite = this.sim.dynamite;
+        this.lastShopLamps = this.sim.lamps;
+      }
     } else if (mode === "paused") {
-      sig += `${String(this.sim.pauseSelectedIndex)}:${String(this.sim.saveJustConfirmed)}`;
+      if (
+        this.sim.pauseSelectedIndex !== this.lastPauseSelected ||
+        this.sim.saveJustConfirmed !== this.lastPauseSaved
+      ) {
+        changed = true;
+        this.lastPauseSelected = this.sim.pauseSelectedIndex;
+        this.lastPauseSaved = this.sim.saveJustConfirmed;
+      }
     } else {
-      sig += `${String(gamepadConnected)}:${String(this.sim.victorySelectedIndex)}:${this.sim.stats.maxDepth.toFixed(1)}:${String(this.sim.stats.treasuresCollected)}:${String(this.sim.stats.totalCashEarned)}:${String(this.sim.stats.pipesNicked)}`;
+      const maxDepthTenths = Math.round(this.sim.stats.maxDepth * 10);
+      if (
+        gamepadConnected !== this.lastModalGamepad ||
+        this.sim.victorySelectedIndex !== this.lastVictorySelected ||
+        maxDepthTenths !== this.lastVictoryDepthTenths ||
+        this.sim.stats.treasuresCollected !== this.lastVictoryTreasures ||
+        this.sim.stats.totalCashEarned !== this.lastVictoryEarned ||
+        this.sim.stats.pipesNicked !== this.lastVictoryPipes
+      ) {
+        changed = true;
+        this.lastModalGamepad = gamepadConnected;
+        this.lastVictorySelected = this.sim.victorySelectedIndex;
+        this.lastVictoryDepthTenths = maxDepthTenths;
+        this.lastVictoryTreasures = this.sim.stats.treasuresCollected;
+        this.lastVictoryEarned = this.sim.stats.totalCashEarned;
+        this.lastVictoryPipes = this.sim.stats.pipesNicked;
+      }
     }
 
-    if (sig === this.lastModalSig && this.lastMode === mode) {
+    if (!changed) {
       return;
     }
 
     this.lastMode = mode;
-    this.lastModalSig = sig;
     this.modalBackdropEl.style.display = "flex";
     const doc = this.container.ownerDocument;
 

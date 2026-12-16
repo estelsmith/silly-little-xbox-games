@@ -81,6 +81,90 @@ export function subscribeVisibilityChange(onChange: (hidden: boolean) => void): 
   };
 }
 
+export interface WebAudioLookaheadOptions {
+  readonly tickMs: number;
+  readonly lookaheadSec: number;
+  readonly stepDurationSec: number;
+  readonly loopSteps?: number;
+  readonly onStep: (ctx: AudioContext, stepTimeSec: number, stepIndex: number) => void;
+  readonly canSchedule?: (ctx: AudioContext) => boolean;
+}
+
+/**
+ * Reusable Web Audio lookahead step scheduler that pumps steps ahead of `ctx.currentTime`
+ * so main-thread frame/GC jitter never warps procedural music timing.
+ */
+export class WebAudioLookaheadScheduler {
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private nextNoteTimeSec = 0;
+  private stepIndex = 0;
+  private ctx: AudioContext | null = null;
+  private readonly loopSteps: number;
+
+  constructor(private readonly options: WebAudioLookaheadOptions) {
+    this.loopSteps = Math.max(1, options.loopSteps ?? 64);
+  }
+
+  get currentStepIndex(): number {
+    return this.stepIndex;
+  }
+
+  get isRunning(): boolean {
+    return this.timer !== null;
+  }
+
+  start(ctx: AudioContext, immediatePump = true): void {
+    this.ctx = ctx;
+    if (this.timer !== null) {
+      return;
+    }
+    if (ctx.state === "running") {
+      this.nextNoteTimeSec = ctx.currentTime + 0.01;
+    } else {
+      this.nextNoteTimeSec = 0;
+    }
+    if (immediatePump) {
+      this.pump();
+    }
+    if (typeof globalThis.setInterval === "function") {
+      this.timer = globalThis.setInterval(() => {
+        this.pump();
+      }, this.options.tickMs);
+    }
+  }
+
+  stop(): void {
+    if (this.timer !== null && typeof globalThis.clearInterval === "function") {
+      globalThis.clearInterval(this.timer);
+      this.timer = null;
+    }
+  }
+
+  reset(): void {
+    this.stepIndex = 0;
+    this.nextNoteTimeSec = 0;
+  }
+
+  pump(): void {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== "running") {
+      return;
+    }
+    if (this.options.canSchedule && !this.options.canSchedule(ctx)) {
+      return;
+    }
+    const now = ctx.currentTime;
+    if (this.nextNoteTimeSec < now || this.nextNoteTimeSec > now + 0.5) {
+      this.nextNoteTimeSec = now + 0.01;
+    }
+    while (this.nextNoteTimeSec < now + this.options.lookaheadSec) {
+      this.options.onStep(ctx, this.nextNoteTimeSec, this.stepIndex);
+      this.nextNoteTimeSec += this.options.stepDurationSec;
+      this.stepIndex = (this.stepIndex + 1) % this.loopSteps;
+    }
+  }
+}
+
 export class UiSoundPlayer {
   private context: AudioContextLike | null = null;
   private unlocked = false;

@@ -1,4 +1,5 @@
 import {
+  WebAudioLookaheadScheduler,
   acquireAudioContext,
   disconnectOnEnded,
   subscribeVisibilityChange,
@@ -52,17 +53,36 @@ export class HighwayAudioEngine {
   private sfxBus: GainNode | null = null;
   private engineOsc: OscillatorNode | null = null;
   private engineGain: GainNode | null = null;
-  private stepTimer: ReturnType<typeof setInterval> | null = null;
-  private stepIndex = 0;
+  private readonly scheduler: WebAudioLookaheadScheduler;
   private running = false;
   private currentSpeedMph = CRUISE_SPEED_MPH;
   private lastAppliedSpeedMph = -1;
   private unsubscribeVisibility: (() => void) | null = null;
 
-  constructor(private readonly getSharedAudioContext?: () => AudioContext | null) {}
+  constructor(private readonly getSharedAudioContext?: () => AudioContext | null) {
+    this.scheduler = new WebAudioLookaheadScheduler({
+      tickMs: 40,
+      lookaheadSec: 0.1,
+      stepDurationSec: STEP_INTERVAL_MS / 1000,
+      loopSteps: 64,
+      canSchedule: () =>
+        this.running && !!this.ctx && !!this.musicBus && this.ctx.state === "running",
+      onStep: (_ctx, when, step) => {
+        this.scheduleMusicStep(step, when);
+      },
+    });
+  }
 
   get isRunning(): boolean {
     return this.running;
+  }
+
+  get musicStepIndex(): number {
+    return this.scheduler.currentStepIndex;
+  }
+
+  resetSequence(): void {
+    this.scheduler.reset();
   }
 
   start(): void {
@@ -88,6 +108,7 @@ export class HighwayAudioEngine {
 
   dispose(): void {
     this.stop();
+    this.resetSequence();
     this.musicBus?.disconnect();
     this.sfxBus?.disconnect();
     this.musicBus = null;
@@ -268,20 +289,23 @@ export class HighwayAudioEngine {
       return;
     }
     if (ctx.state === "suspended") {
-      void ctx.resume().catch(() => {});
+      void ctx
+        .resume()
+        .then(() => {
+          if (this.running && this.ctx === ctx && ctx.state === "running") {
+            this.startEngineLoop(ctx);
+            this.scheduler.pump();
+          }
+        })
+        .catch(() => {});
     } else if (ctx.state === "running") {
       this.startEngineLoop(ctx);
     }
-    this.stepTimer ??= setInterval(() => {
-      this.playMusicStep();
-    }, STEP_INTERVAL_MS);
+    this.scheduler.start(ctx, false);
   }
 
   private pauseLoops(): void {
-    if (this.stepTimer !== null) {
-      clearInterval(this.stepTimer);
-      this.stepTimer = null;
-    }
+    this.scheduler.stop();
     this.stopEngineLoop();
   }
 
@@ -351,46 +375,43 @@ export class HighwayAudioEngine {
     }
   }
 
-  private playMusicStep(): void {
+  private scheduleMusicStep(step: number, when: number): void {
     if (!this.running || !this.ctx || !this.musicBus || this.ctx.state !== "running") {
       return;
     }
     if (!this.engineOsc) {
       this.startEngineLoop(this.ctx);
     }
-    const now = this.ctx.currentTime;
-    const bassFreq = SPY_BASS_HZ[this.stepIndex % SPY_BASS_HZ.length] ?? 82.41;
+    const bassFreq = SPY_BASS_HZ[step % SPY_BASS_HZ.length] ?? 82.41;
 
     // Punchy synth bass ostinato
     const bassOsc = this.ctx.createOscillator();
     const bassGain = this.ctx.createGain();
     bassOsc.type = "sawtooth";
-    bassOsc.frequency.setValueAtTime(bassFreq, now);
-    bassGain.gain.setValueAtTime(0.24, now);
-    bassGain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+    bassOsc.frequency.setValueAtTime(bassFreq, when);
+    bassGain.gain.setValueAtTime(0.24, when);
+    bassGain.gain.exponentialRampToValueAtTime(0.001, when + 0.13);
     bassOsc.connect(bassGain);
     bassGain.connect(this.musicBus);
     disconnectOnEnded(bassOsc, [bassOsc, bassGain]);
-    bassOsc.start(now);
-    bassOsc.stop(now + 0.135);
+    bassOsc.start(when);
+    bassOsc.stop(when + 0.135);
 
     // Spy-brass lead accent every second bar
-    const leadFreq = SPY_LEAD_HZ[this.stepIndex % SPY_LEAD_HZ.length] ?? null;
-    if (leadFreq !== null && Math.floor(this.stepIndex / 16) % 2 === 1) {
+    const leadFreq = SPY_LEAD_HZ[step % SPY_LEAD_HZ.length] ?? null;
+    if (leadFreq !== null && Math.floor(step / 16) % 2 === 1) {
       const leadOsc = this.ctx.createOscillator();
       const leadGain = this.ctx.createGain();
       leadOsc.type = "triangle";
-      leadOsc.frequency.setValueAtTime(leadFreq, now);
-      leadGain.gain.setValueAtTime(0.14, now);
-      leadGain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+      leadOsc.frequency.setValueAtTime(leadFreq, when);
+      leadGain.gain.setValueAtTime(0.14, when);
+      leadGain.gain.exponentialRampToValueAtTime(0.001, when + 0.18);
       leadOsc.connect(leadGain);
       leadGain.connect(this.musicBus);
       disconnectOnEnded(leadOsc, [leadOsc, leadGain]);
-      leadOsc.start(now);
-      leadOsc.stop(now + 0.19);
+      leadOsc.start(when);
+      leadOsc.stop(when + 0.19);
     }
-
-    this.stepIndex = (this.stepIndex + 1) % 64;
   }
 
   private playTone(options: {

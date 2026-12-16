@@ -2,11 +2,13 @@ import {
   Actor,
   BaseAlign,
   Color,
+  CoordPlane,
   Label,
   Rectangle,
   TextAlign,
   vec,
   type Canvas,
+  type Graphic,
   type Scene,
 } from "excalibur";
 import type { InputBinding } from "../../../shared/input.ts";
@@ -18,9 +20,11 @@ import {
   type PauseControlRow,
   type PauseGuideTip,
 } from "../../../shared/pauseGuide.ts";
+import { optimizeStaticActor } from "../../../shared/poolable.ts";
 import {
   bindPointerClick,
   createCrispCanvas,
+  createDimBackdropActor,
   createUiButton,
   createUiLabel,
   traceRoundedRect,
@@ -52,15 +56,14 @@ import {
 import { ENCORE_PERKS, type EncorePerkDefinition, type EncorePerkId } from "../state/perks.ts";
 import { getPerkIconGraphic } from "./perkIcons.ts";
 import {
-  createMagazineGraphic,
   getGrenadeHudIconGraphic,
+  getMagazineGraphic,
   getWeaponIconGraphic,
   GRENADE_HUD_ICON_SIZE,
   MAGAZINE_ICON_HEIGHT,
   MAGAZINE_ICON_WIDTH,
   WEAPON_ICON_HEIGHT,
   WEAPON_ICON_WIDTH,
-  type MagazineRenderState,
   type WeaponHudVisualState,
 } from "./weaponHudIcons.ts";
 
@@ -174,10 +177,106 @@ const COLOR_WEAPON_JAMMED = Color.fromHex("#ef4444");
 
 let cachedPauseControlsCardGraphic: Canvas | null = null;
 let cachedPauseTipsCardGraphic: Canvas | null = null;
+type PerkCardVariant =
+  | "solo_normal"
+  | "solo_focused"
+  | "p1_normal"
+  | "p1_focused"
+  | "p1_locked"
+  | "p2_normal"
+  | "p2_focused"
+  | "p2_locked";
+const perkCardRectCache = new Map<string, Rectangle>();
 
 export function clearPauseGuideCardCache(): void {
   cachedPauseControlsCardGraphic = null;
   cachedPauseTipsCardGraphic = null;
+  perkCardRectCache.clear();
+}
+
+function getPerkCardGraphic(height: number, variant: PerkCardVariant): Rectangle {
+  const key = `${String(height)}:${variant}`;
+  const cached = perkCardRectCache.get(key);
+  if (cached) {
+    return cached;
+  }
+  let color = COLOR_PERK_BG;
+  let strokeColor = COLOR_PERK_BORDER;
+  let lineWidth = 2.5;
+  switch (variant) {
+    case "solo_focused":
+      color = COLOR_PERK_BG_FOCUSED;
+      strokeColor = COLOR_PERK_BORDER_FOCUSED;
+      lineWidth = 5;
+      break;
+    case "solo_normal":
+      color = COLOR_PERK_BG;
+      strokeColor = COLOR_PERK_BORDER;
+      lineWidth = 2.5;
+      break;
+    case "p1_focused":
+      color = COLOR_PERK_BG_P1_FOCUSED;
+      strokeColor = COLOR_PERK_BORDER_FOCUSED;
+      lineWidth = 5;
+      break;
+    case "p1_locked":
+      color = COLOR_PERK_BG_P1_LOCKED;
+      strokeColor = COLOR_PERK_BORDER_P1;
+      lineWidth = 5;
+      break;
+    case "p1_normal":
+      color = COLOR_PERK_BG;
+      strokeColor = COLOR_PERK_BORDER_P1;
+      lineWidth = 2.5;
+      break;
+    case "p2_focused":
+      color = COLOR_PERK_BG_P2_FOCUSED;
+      strokeColor = COLOR_PERK_BORDER_FOCUSED;
+      lineWidth = 5;
+      break;
+    case "p2_locked":
+      color = COLOR_PERK_BG_P2_LOCKED;
+      strokeColor = COLOR_PERK_BORDER_P2;
+      lineWidth = 5;
+      break;
+    case "p2_normal":
+      color = COLOR_PERK_BG;
+      strokeColor = COLOR_PERK_BORDER_P2;
+      lineWidth = 2.5;
+      break;
+  }
+  const rect = new Rectangle({
+    width: 322,
+    height,
+    color,
+    strokeColor,
+    lineWidth,
+  });
+  perkCardRectCache.set(key, rect);
+  return rect;
+}
+
+function setActorGraphicIfChanged(actor: Actor, graphic: Graphic): void {
+  if (actor.graphics.current !== graphic) {
+    actor.graphics.use(graphic);
+  }
+}
+
+function configureHudActorTree(actor: Actor, interactive = false): void {
+  if (!actor.parent) {
+    actor.transform.coordPlane = CoordPlane.Screen;
+  }
+  if (interactive) {
+    actor.addTag("ex.is_sleeping");
+    actor.graphics.forceOnScreen = true;
+  } else {
+    optimizeStaticActor(actor, { forceOnScreen: true });
+  }
+  for (const child of actor.children) {
+    if (child instanceof Actor) {
+      configureHudActorTree(child, false);
+    }
+  }
 }
 
 function getPauseControlsCardGraphic(): Canvas {
@@ -363,11 +462,60 @@ function drawLobbyPlayerCard(
 
 interface PerkCardHandle {
   readonly actor: Actor;
-  readonly box: Rectangle;
   readonly icon: Actor;
   readonly title: Label;
   readonly subtitle: Label;
   readonly pointerClick: PointerClickHandle;
+}
+
+interface LoadoutHudGroup {
+  readonly grenadeSlots: readonly Actor[];
+  readonly weaponIconActor: Actor;
+  readonly magazineActor: Actor;
+  readonly ammoCountLabel: Label;
+  readonly ammoStatusLabel: Label;
+  readonly ownedPerkIcons: readonly Actor[];
+}
+
+interface LoadoutCacheState {
+  lastGrenades: number;
+  lastMaxGrenades: number;
+  lastWeaponId: WeaponId | null;
+  lastVisualState: WeaponHudVisualState | null;
+  lastAmmo: number;
+  lastMaxAmmo: number;
+  lastAmmoCountColor: Color | null;
+  lastAmmoStatusText: string;
+  lastAmmoStatusColor: Color | null;
+  lastOwnedPerksVersion: number;
+}
+
+function createLoadoutCacheState(): LoadoutCacheState {
+  return {
+    lastGrenades: -1,
+    lastMaxGrenades: -1,
+    lastWeaponId: null,
+    lastVisualState: null,
+    lastAmmo: -1,
+    lastMaxAmmo: -1,
+    lastAmmoCountColor: null,
+    lastAmmoStatusText: "",
+    lastAmmoStatusColor: null,
+    lastOwnedPerksVersion: -1,
+  };
+}
+
+function resetLoadoutCacheState(cache: LoadoutCacheState): void {
+  cache.lastGrenades = -1;
+  cache.lastMaxGrenades = -1;
+  cache.lastWeaponId = null;
+  cache.lastVisualState = null;
+  cache.lastAmmo = -1;
+  cache.lastMaxAmmo = -1;
+  cache.lastAmmoCountColor = null;
+  cache.lastAmmoStatusText = "__reset__";
+  cache.lastAmmoStatusColor = null;
+  cache.lastOwnedPerksVersion = -1;
 }
 
 interface AmpBarHandle {
@@ -386,16 +534,16 @@ export class ArenaHud {
   private readonly hpFill: Rectangle;
   private readonly p1TagLabel: Label;
   private readonly p1AmpBar: AmpBarHandle;
+  private readonly p1LoadoutCache = createLoadoutCacheState();
   private readonly grenadeSlots: Actor[] = [];
   private readonly weaponIconActor: Actor;
   private readonly magazineActor: Actor;
-  private readonly magazineGraphic: Canvas;
-  private readonly magazineState: MagazineRenderState;
   private readonly ammoCountLabel: Label;
   private readonly ammoStatusLabel: Label;
   private readonly ownedPerkIcons: Actor[] = [];
 
   // P2 HUD group (hidden in 1P, grouped on right side in 2P)
+  private readonly p2LoadoutCache = createLoadoutCacheState();
   private readonly p2TagLabel: Label;
   private readonly p2HpBgActor: Actor;
   private readonly p2HpFillActor: Actor;
@@ -404,8 +552,6 @@ export class ArenaHud {
   private readonly p2GrenadeSlots: Actor[] = [];
   private readonly p2WeaponIconActor: Actor;
   private readonly p2MagazineActor: Actor;
-  private readonly p2MagazineGraphic: Canvas;
-  private readonly p2MagazineState: MagazineRenderState;
   private readonly p2AmmoCountLabel: Label;
   private readonly p2AmmoStatusLabel: Label;
   private readonly p2OwnedPerkIcons: Actor[] = [];
@@ -463,29 +609,9 @@ export class ArenaHud {
   private lastP2Downed = false;
   private lastHpWidth = -1;
   private lastHpColor: Color | null = null;
-  private lastGrenades = -1;
-  private lastMaxGrenades = -1;
-  private lastWeaponId: WeaponId | null = null;
-  private lastVisualState: WeaponHudVisualState | null = null;
-  private lastAmmo = -1;
-  private lastMaxAmmo = -1;
-  private lastAmmoCountColor: Color | null = null;
-  private lastAmmoStatusText = "";
-  private lastAmmoStatusColor: Color | null = null;
-  private lastOwnedPerksVersion = -1;
 
   private lastP2HpWidth = -1;
   private lastP2HpColor: Color | null = null;
-  private lastP2Grenades = -1;
-  private lastP2MaxGrenades = -1;
-  private lastP2WeaponId: WeaponId | null = null;
-  private lastP2VisualState: WeaponHudVisualState | null = null;
-  private lastP2Ammo = -1;
-  private lastP2MaxAmmo = -1;
-  private lastP2AmmoCountColor: Color | null = null;
-  private lastP2AmmoStatusText = "";
-  private lastP2AmmoStatusColor: Color | null = null;
-  private lastP2OwnedPerksVersion = -1;
 
   private lastWave = -1;
   private lastScore = -1;
@@ -511,10 +637,29 @@ export class ArenaHud {
   private lastBossEnraged = false;
   private lastOverlayMode: OverlayMode = "none";
   private lastGameOverScore = -1;
-  private lastGameOverStatsSig = "";
+  private lastGameOverWave = -1;
+  private lastGameOverKills = -1;
+  private lastGameOverBestCombo = -1;
+  private lastGameOverReloads = -1;
+  private lastGameOverIsNewBest = false;
   private lastPerkIndex = -1;
-  private lastPerkSignature = "";
-  private lastLobbySig = "";
+  private lastPerkPlayerCount = -1;
+  private lastPerkP2Index = -1;
+  private lastPerkLocked0 = false;
+  private lastPerkLocked1 = false;
+  private lastPerkChoiceCount = -1;
+  private lastPerkId0: EncorePerkId | null = null;
+  private lastPerkId1: EncorePerkId | null = null;
+  private lastPerkId2: EncorePerkId | null = null;
+  private lastP2PerkChoiceCount = -1;
+  private lastP2PerkId0: EncorePerkId | null = null;
+  private lastP2PerkId1: EncorePerkId | null = null;
+  private lastP2PerkId2: EncorePerkId | null = null;
+  private lastLobbyJoinedCount = -1;
+  private lastLobbyP1Kind: InputBinding["kind"] | null = null;
+  private lastLobbyP1Index = -1;
+  private lastLobbyP2Kind: InputBinding["kind"] | null = null;
+  private lastLobbyP2Index = -1;
   private lastOverlayButtonIndex = -1;
 
   constructor(scene: Scene, callbacks: ArenaHudCallbacks = {}) {
@@ -609,13 +754,12 @@ export class ArenaHud {
     this.weaponIconActor.graphics.use(getWeaponIconGraphic("pistol", "normal"));
     scene.add(this.weaponIconActor);
 
-    this.magazineState = {
-      weaponId: "pistol",
+    const initialMagazineState = {
+      weaponId: "pistol" as const,
       currentAmmo: WEAPON_STATS.pistol.magSize,
       maxAmmo: WEAPON_STATS.pistol.magSize,
-      visualState: "normal",
+      visualState: "normal" as const,
     };
-    this.magazineGraphic = createMagazineGraphic(this.magazineState);
     this.magazineActor = new Actor({
       name: "hud-ammo-magazine",
       pos: vec(P1_MAGAZINE_ICON_X, WEAPON_HUD_Y),
@@ -623,7 +767,7 @@ export class ArenaHud {
       height: MAGAZINE_ICON_HEIGHT,
       z: 51,
     });
-    this.magazineActor.graphics.use(this.magazineGraphic);
+    this.magazineActor.graphics.use(getMagazineGraphic(initialMagazineState));
     scene.add(this.magazineActor);
 
     this.ammoCountLabel = createUiLabel({
@@ -746,13 +890,6 @@ export class ArenaHud {
     this.p2WeaponIconActor.graphics.isVisible = false;
     scene.add(this.p2WeaponIconActor);
 
-    this.p2MagazineState = {
-      weaponId: "pistol",
-      currentAmmo: WEAPON_STATS.pistol.magSize,
-      maxAmmo: WEAPON_STATS.pistol.magSize,
-      visualState: "normal",
-    };
-    this.p2MagazineGraphic = createMagazineGraphic(this.p2MagazineState);
     this.p2MagazineActor = new Actor({
       name: "hud-p2-ammo-magazine",
       pos: vec(P2_MAGAZINE_ICON_X, WEAPON_HUD_Y),
@@ -760,7 +897,7 @@ export class ArenaHud {
       height: MAGAZINE_ICON_HEIGHT,
       z: 51,
     });
-    this.p2MagazineActor.graphics.use(this.p2MagazineGraphic);
+    this.p2MagazineActor.graphics.use(getMagazineGraphic(initialMagazineState));
     this.p2MagazineActor.graphics.isVisible = false;
     scene.add(this.p2MagazineActor);
 
@@ -1013,12 +1150,13 @@ export class ArenaHud {
     scene.add(this.bossLabel);
 
     // Pause / Game Over / Encore Perk Overlay (hidden by default)
-    this.overlayBackdrop = new Actor({
-      pos: vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2),
+    this.overlayBackdrop = createDimBackdropActor({
       width: ARENA_WIDTH,
       height: ARENA_HEIGHT,
       color: COLOR_OVERLAY,
       z: 90,
+      name: "overlay-backdrop",
+      coordPlane: CoordPlane.Screen,
     });
     this.overlayBackdrop.graphics.isVisible = false;
     scene.add(this.overlayBackdrop);
@@ -1141,6 +1279,7 @@ export class ArenaHud {
       selectedScale: 1.05,
       fontSize: 22,
       z: 92,
+      coordPlane: CoordPlane.Screen,
       isEnabled: () => this.lastOverlayMode === "paused" || this.lastOverlayMode === "gameover",
       onHover: () => {
         callbacks.onHoverOverlayButton?.(0);
@@ -1166,6 +1305,7 @@ export class ArenaHud {
       selectedScale: 1.05,
       fontSize: 22,
       z: 92,
+      coordPlane: CoordPlane.Screen,
       isEnabled: () => this.lastOverlayMode === "paused" || this.lastOverlayMode === "gameover",
       onHover: () => {
         callbacks.onHoverOverlayButton?.(1);
@@ -1188,14 +1328,7 @@ export class ArenaHud {
         height: 170,
         z: 92,
       });
-      const cardBox = new Rectangle({
-        width: 322,
-        height: 170,
-        color: COLOR_PERK_BG,
-        strokeColor: COLOR_PERK_BORDER,
-        lineWidth: 3,
-      });
-      cardActor.graphics.use(cardBox);
+      cardActor.graphics.use(getPerkCardGraphic(170, "solo_normal"));
       cardActor.graphics.isVisible = false;
 
       const cardIcon = new Actor({
@@ -1244,7 +1377,6 @@ export class ArenaHud {
 
       this.perkCards.push({
         actor: cardActor,
-        box: cardBox,
         icon: cardIcon,
         title: cardTitle,
         subtitle: cardSub,
@@ -1291,14 +1423,7 @@ export class ArenaHud {
         height: 156,
         z: 92,
       });
-      const cardBox = new Rectangle({
-        width: 322,
-        height: 156,
-        color: COLOR_PERK_BG,
-        strokeColor: COLOR_PERK_BORDER,
-        lineWidth: 3,
-      });
-      cardActor.graphics.use(cardBox);
+      cardActor.graphics.use(getPerkCardGraphic(156, "p2_normal"));
       cardActor.graphics.isVisible = false;
 
       const cardIcon = new Actor({
@@ -1347,7 +1472,6 @@ export class ArenaHud {
 
       this.p2PerkCards.push({
         actor: cardActor,
-        box: cardBox,
         icon: cardIcon,
         title: cardTitle,
         subtitle: cardSub,
@@ -1453,6 +1577,57 @@ export class ArenaHud {
 
     // Pause Screen Mini-Tutorial: Left = Controls Card, Right = How To Play Card
     this.buildPauseGuideCards(scene);
+
+    // Put all HUD elements on Screen CoordPlane & strip PointerComponent from non-interactive widgets
+    configureHudActorTree(this.p1TagLabel);
+    configureHudActorTree(this.hpBgActor);
+    configureHudActorTree(this.hpFillActor);
+    configureHudActorTree(this.p1AmpBar.glowActor);
+    configureHudActorTree(this.p1AmpBar.bgActor);
+    configureHudActorTree(this.p1AmpBar.fillActor);
+    for (const actor of this.ownedPerkIcons) configureHudActorTree(actor);
+    for (const actor of this.grenadeSlots) configureHudActorTree(actor);
+    configureHudActorTree(this.weaponIconActor);
+    configureHudActorTree(this.magazineActor);
+    configureHudActorTree(this.ammoCountLabel);
+    configureHudActorTree(this.ammoStatusLabel);
+    configureHudActorTree(this.p2TagLabel);
+    configureHudActorTree(this.p2HpBgActor);
+    configureHudActorTree(this.p2HpFillActor);
+    configureHudActorTree(this.p2AmpBar.glowActor);
+    configureHudActorTree(this.p2AmpBar.bgActor);
+    configureHudActorTree(this.p2AmpBar.fillActor);
+    for (const actor of this.p2OwnedPerkIcons) configureHudActorTree(actor);
+    for (const actor of this.p2GrenadeSlots) configureHudActorTree(actor);
+    configureHudActorTree(this.p2WeaponIconActor);
+    configureHudActorTree(this.p2MagazineActor);
+    configureHudActorTree(this.p2AmmoCountLabel);
+    configureHudActorTree(this.p2AmmoStatusLabel);
+    configureHudActorTree(this.waveLabel);
+    configureHudActorTree(this.scoreLabel);
+    configureHudActorTree(intensityBg);
+    configureHudActorTree(this.intensityFillActor);
+    configureHudActorTree(this.statusBadge);
+    configureHudActorTree(this.mutatorBadge);
+    configureHudActorTree(this.comboBadgeActor);
+    configureHudActorTree(this.bossBarBg);
+    configureHudActorTree(this.bossBarFillActor);
+    configureHudActorTree(this.bossLabel);
+    configureHudActorTree(this.overlayTitle);
+    configureHudActorTree(this.newBestBadge);
+    configureHudActorTree(this.gameOverCard);
+    configureHudActorTree(this.overlayHint);
+    configureHudActorTree(this.gameOverBestLabel);
+    configureHudActorTree(this.gameOverWaveLabel);
+    configureHudActorTree(this.gameOverStatsLabel);
+    configureHudActorTree(this.p1PerkHeader);
+    configureHudActorTree(this.p2PerkHeader);
+    for (const card of this.perkCards) configureHudActorTree(card.actor, true);
+    for (const card of this.p2PerkCards) configureHudActorTree(card.actor, true);
+    configureHudActorTree(this.lobbyP1Card, true);
+    configureHudActorTree(this.lobbyP2Card, true);
+    configureHudActorTree(this.lobbyHintActor, true);
+    for (const actor of this.pauseGuideActors) configureHudActorTree(actor);
   }
 
   private createAmpBar(
@@ -1662,29 +1837,11 @@ export class ArenaHud {
     this.lastP2Downed = false;
     this.lastHpWidth = -1;
     this.lastHpColor = null;
-    this.lastGrenades = -1;
-    this.lastMaxGrenades = -1;
-    this.lastWeaponId = null;
-    this.lastVisualState = null;
-    this.lastAmmo = -1;
-    this.lastMaxAmmo = -1;
-    this.lastAmmoCountColor = null;
-    this.lastAmmoStatusText = "__reset__";
-    this.lastAmmoStatusColor = null;
-    this.lastOwnedPerksVersion = -1;
+    resetLoadoutCacheState(this.p1LoadoutCache);
 
     this.lastP2HpWidth = -1;
     this.lastP2HpColor = null;
-    this.lastP2Grenades = -1;
-    this.lastP2MaxGrenades = -1;
-    this.lastP2WeaponId = null;
-    this.lastP2VisualState = null;
-    this.lastP2Ammo = -1;
-    this.lastP2MaxAmmo = -1;
-    this.lastP2AmmoCountColor = null;
-    this.lastP2AmmoStatusText = "__reset__";
-    this.lastP2AmmoStatusColor = null;
-    this.lastP2OwnedPerksVersion = -1;
+    resetLoadoutCacheState(this.p2LoadoutCache);
 
     this.lastWave = -1;
     this.lastScore = -1;
@@ -1710,10 +1867,29 @@ export class ArenaHud {
     this.lastBossEnraged = false;
     this.lastOverlayMode = "none";
     this.lastGameOverScore = -1;
-    this.lastGameOverStatsSig = "";
+    this.lastGameOverWave = -1;
+    this.lastGameOverKills = -1;
+    this.lastGameOverBestCombo = -1;
+    this.lastGameOverReloads = -1;
+    this.lastGameOverIsNewBest = false;
     this.lastPerkIndex = -1;
-    this.lastPerkSignature = "";
-    this.lastLobbySig = "";
+    this.lastPerkPlayerCount = -1;
+    this.lastPerkP2Index = -1;
+    this.lastPerkLocked0 = false;
+    this.lastPerkLocked1 = false;
+    this.lastPerkChoiceCount = -1;
+    this.lastPerkId0 = null;
+    this.lastPerkId1 = null;
+    this.lastPerkId2 = null;
+    this.lastP2PerkChoiceCount = -1;
+    this.lastP2PerkId0 = null;
+    this.lastP2PerkId1 = null;
+    this.lastP2PerkId2 = null;
+    this.lastLobbyJoinedCount = -1;
+    this.lastLobbyP1Kind = null;
+    this.lastLobbyP1Index = -1;
+    this.lastLobbyP2Kind = null;
+    this.lastLobbyP2Index = -1;
     this.lastOverlayButtonIndex = -1;
 
     this.applyCoopLayout(false);
@@ -1820,8 +1996,8 @@ export class ArenaHud {
       for (const iconActor of this.p2OwnedPerkIcons) {
         iconActor.graphics.isVisible = false;
       }
-      this.lastP2Grenades = -1;
-      this.lastP2OwnedPerksVersion = -1;
+      this.p2LoadoutCache.lastGrenades = -1;
+      this.p2LoadoutCache.lastOwnedPerksVersion = -1;
     }
   }
 
@@ -1863,102 +2039,20 @@ export class ArenaHud {
       this.hpFill.color = hpColor;
     }
 
-    if (weapon.grenades !== this.lastGrenades || weapon.maxGrenades !== this.lastMaxGrenades) {
-      this.lastGrenades = weapon.grenades;
-      this.lastMaxGrenades = weapon.maxGrenades;
-      for (let i = 0; i < this.grenadeSlots.length; i += 1) {
-        const slot = this.grenadeSlots[i];
-        if (!slot) continue;
-        const visible = i < weapon.maxGrenades;
-        slot.graphics.isVisible = visible;
-        if (visible) {
-          slot.graphics.use(getGrenadeHudIconGraphic(i < weapon.grenades));
-        }
-      }
-    }
-
-    const visualState: WeaponHudVisualState = weapon.isReloading
-      ? weapon.reloadJammed
-        ? "jammed"
-        : "reloading"
-      : weapon.isAmped
-        ? "amped"
-        : "normal";
-
-    const weaponOrVisualChanged =
-      weapon.weaponId !== this.lastWeaponId || visualState !== this.lastVisualState;
-    const ammoChanged = weapon.currentAmmo !== this.lastAmmo || weapon.maxAmmo !== this.lastMaxAmmo;
-
-    if (weaponOrVisualChanged) {
-      this.weaponIconActor.graphics.use(getWeaponIconGraphic(weapon.weaponId, visualState));
-    }
-
-    if (weaponOrVisualChanged || ammoChanged) {
-      this.magazineState.weaponId = weapon.weaponId;
-      this.magazineState.currentAmmo = weapon.currentAmmo;
-      this.magazineState.maxAmmo = weapon.maxAmmo;
-      this.magazineState.visualState = visualState;
-      this.magazineGraphic.flagDirty();
-    }
-
-    const ammoColor =
-      visualState === "jammed"
-        ? COLOR_WEAPON_JAMMED
-        : visualState === "reloading"
-          ? COLOR_WEAPON_RELOAD
-          : visualState === "amped"
-            ? COLOR_WEAPON_AMPED
-            : COLOR_WEAPON_DEFAULT;
-    if (ammoChanged) {
-      this.ammoCountLabel.text = `${String(weapon.currentAmmo)}/${String(weapon.maxAmmo)}`;
-    }
-    if (weaponOrVisualChanged || ammoChanged) {
-      this.lastWeaponId = weapon.weaponId;
-      this.lastVisualState = visualState;
-      this.lastAmmo = weapon.currentAmmo;
-      this.lastMaxAmmo = weapon.maxAmmo;
-    }
-    if (ammoColor !== this.lastAmmoCountColor) {
-      this.lastAmmoCountColor = ammoColor;
-      this.ammoCountLabel.color = ammoColor;
-    }
-
-    const statusText =
-      visualState === "jammed"
-        ? "JAMMED"
-        : visualState === "reloading"
-          ? "RELOAD"
-          : visualState === "amped"
-            ? "AMPED!"
-            : "";
-    if (statusText !== this.lastAmmoStatusText) {
-      this.lastAmmoStatusText = statusText;
-      this.ammoStatusLabel.text = statusText;
-      this.ammoCountLabel.pos.y = statusText.length > 0 ? WEAPON_HUD_Y - 8 : WEAPON_HUD_Y;
-    }
-    if (ammoColor !== this.lastAmmoStatusColor) {
-      this.lastAmmoStatusColor = ammoColor;
-      this.ammoStatusLabel.color = ammoColor;
-    }
-
-    // Owned Power-Up Icons (Top-Left compact horizontal row for P1)
-    if (state.perksVersion !== this.lastOwnedPerksVersion) {
-      this.lastOwnedPerksVersion = state.perksVersion;
-      let idx = 0;
-      for (const perkId of state.ownedPerks) {
-        const iconActor = this.ownedPerkIcons[idx];
-        if (!iconActor) break;
-        iconActor.graphics.use(getPerkIconGraphic(perkId, OWNED_PERK_ICON_SIZE));
-        iconActor.graphics.isVisible = true;
-        idx += 1;
-      }
-      for (let i = idx; i < this.ownedPerkIcons.length; i += 1) {
-        const iconActor = this.ownedPerkIcons[i];
-        if (iconActor) {
-          iconActor.graphics.isVisible = false;
-        }
-      }
-    }
+    this.syncPlayerLoadout(
+      weapon,
+      state.perksVersion,
+      state.ownedPerks,
+      {
+        grenadeSlots: this.grenadeSlots,
+        weaponIconActor: this.weaponIconActor,
+        magazineActor: this.magazineActor,
+        ammoCountLabel: this.ammoCountLabel,
+        ammoStatusLabel: this.ammoStatusLabel,
+        ownedPerkIcons: this.ownedPerkIcons,
+      },
+      this.p1LoadoutCache,
+    );
 
     // P2 Grouped HUD sync (only when in 2P mode)
     const p2Data = coop?.p2;
@@ -2160,29 +2254,58 @@ export class ArenaHud {
             ? "perk"
             : "none";
 
-    const perkSig =
-      overlayMode === "perk"
-        ? `${String(state.playerCount)}|${state.perkChoices.map((p) => p.id).join(",")}|${state.p2PerkChoices.map((p) => p.id).join(",")}|${String(state.p2SelectedPerkIndex)}|${String(state.perkLockedByPlayer[0])}|${String(state.perkLockedByPlayer[1])}`
-        : this.lastPerkSignature;
-    const lobbySig =
-      overlayMode === "lobby"
-        ? `${String(state.joinedPlayerCount)}|${formatBindingLabel(state.playerBindings[0])}|${formatBindingLabel(state.playerBindings[1])}`
-        : this.lastLobbySig;
-    const gameOverStatsSig =
-      overlayMode === "gameover"
-        ? `${String(state.wave)}|${String(state.totalKills)}|${String(state.bestCombo)}|${String(state.perfectReloads)}|${String(state.isNewBestScore)}`
-        : this.lastGameOverStatsSig;
+    const p1Choice0 = state.perkChoices[0]?.id ?? null;
+    const p1Choice1 = state.perkChoices[1]?.id ?? null;
+    const p1Choice2 = state.perkChoices[2]?.id ?? null;
+    const p2Choice0 = state.p2PerkChoices[0]?.id ?? null;
+    const p2Choice1 = state.p2PerkChoices[1]?.id ?? null;
+    const p2Choice2 = state.p2PerkChoices[2]?.id ?? null;
+    const perkChanged =
+      overlayMode === "perk" &&
+      (state.selectedPerkIndex !== this.lastPerkIndex ||
+        state.playerCount !== this.lastPerkPlayerCount ||
+        state.p2SelectedPerkIndex !== this.lastPerkP2Index ||
+        state.perkLockedByPlayer[0] !== this.lastPerkLocked0 ||
+        state.perkLockedByPlayer[1] !== this.lastPerkLocked1 ||
+        state.perkChoices.length !== this.lastPerkChoiceCount ||
+        p1Choice0 !== this.lastPerkId0 ||
+        p1Choice1 !== this.lastPerkId1 ||
+        p1Choice2 !== this.lastPerkId2 ||
+        state.p2PerkChoices.length !== this.lastP2PerkChoiceCount ||
+        p2Choice0 !== this.lastP2PerkId0 ||
+        p2Choice1 !== this.lastP2PerkId1 ||
+        p2Choice2 !== this.lastP2PerkId2);
+
+    const b0 = state.playerBindings[0];
+    const b1 = state.playerBindings[1];
+    const b0Kind = b0?.kind ?? null;
+    const b0Index = b0?.kind === "gamepad" ? b0.index : -1;
+    const b1Kind = b1?.kind ?? null;
+    const b1Index = b1?.kind === "gamepad" ? b1.index : -1;
+    const lobbyChanged =
+      overlayMode === "lobby" &&
+      (state.joinedPlayerCount !== this.lastLobbyJoinedCount ||
+        b0Kind !== this.lastLobbyP1Kind ||
+        b0Index !== this.lastLobbyP1Index ||
+        b1Kind !== this.lastLobbyP2Kind ||
+        b1Index !== this.lastLobbyP2Index);
+
+    const gameOverChanged =
+      overlayMode === "gameover" &&
+      (state.score !== this.lastGameOverScore ||
+        state.wave !== this.lastGameOverWave ||
+        state.totalKills !== this.lastGameOverKills ||
+        state.bestCombo !== this.lastGameOverBestCombo ||
+        state.perfectReloads !== this.lastGameOverReloads ||
+        state.isNewBestScore !== this.lastGameOverIsNewBest);
 
     if (
       overlayMode !== this.lastOverlayMode ||
-      (overlayMode === "lobby" && lobbySig !== this.lastLobbySig) ||
-      (overlayMode === "gameover" &&
-        (state.score !== this.lastGameOverScore ||
-          gameOverStatsSig !== this.lastGameOverStatsSig)) ||
+      lobbyChanged ||
+      gameOverChanged ||
       ((overlayMode === "paused" || overlayMode === "gameover") &&
         state.selectedOverlayButtonIndex !== this.lastOverlayButtonIndex) ||
-      (overlayMode === "perk" &&
-        (state.selectedPerkIndex !== this.lastPerkIndex || perkSig !== this.lastPerkSignature))
+      perkChanged
     ) {
       this.lastOverlayMode = overlayMode;
       const showOverlay = overlayMode !== "none";
@@ -2221,17 +2344,25 @@ export class ArenaHud {
       }
 
       if (overlayMode === "lobby") {
-        this.lastLobbySig = lobbySig;
-        this.lobbyP1Joined = state.playerBindings[0] !== null;
-        this.lobbyP1Binding = state.playerBindings[0];
-        this.lobbyP2Joined = state.playerBindings[1] !== null;
-        this.lobbyP2Binding = state.playerBindings[1];
+        this.lastLobbyJoinedCount = state.joinedPlayerCount;
+        this.lastLobbyP1Kind = b0Kind;
+        this.lastLobbyP1Index = b0Index;
+        this.lastLobbyP2Kind = b1Kind;
+        this.lastLobbyP2Index = b1Index;
+        this.lobbyP1Joined = b0 !== null;
+        this.lobbyP1Binding = b0;
+        this.lobbyP2Joined = b1 !== null;
+        this.lobbyP2Binding = b1;
         this.lobbyP1Graphic.flagDirty();
         this.lobbyP2Graphic.flagDirty();
         this.lobbyHintGraphic.flagDirty();
       } else if (overlayMode === "gameover") {
         this.lastGameOverScore = state.score;
-        this.lastGameOverStatsSig = gameOverStatsSig;
+        this.lastGameOverWave = state.wave;
+        this.lastGameOverKills = state.totalKills;
+        this.lastGameOverBestCombo = state.bestCombo;
+        this.lastGameOverReloads = state.perfectReloads;
+        this.lastGameOverIsNewBest = state.isNewBestScore;
         this.primaryButton.actor.pos = vec(ARENA_WIDTH / 2 - 140, 520);
         this.launcherButton.actor.pos = vec(ARENA_WIDTH / 2 + 140, 520);
         this.overlayTitle.text = "SHOW'S OVER";
@@ -2246,10 +2377,131 @@ export class ArenaHud {
         this.primaryButton.label.text = "Resume";
       } else if (overlayMode === "perk") {
         this.lastPerkIndex = state.selectedPerkIndex;
-        this.lastPerkSignature = perkSig;
+        this.lastPerkPlayerCount = state.playerCount;
+        this.lastPerkP2Index = state.p2SelectedPerkIndex;
+        this.lastPerkLocked0 = state.perkLockedByPlayer[0];
+        this.lastPerkLocked1 = state.perkLockedByPlayer[1];
+        this.lastPerkChoiceCount = state.perkChoices.length;
+        this.lastPerkId0 = p1Choice0;
+        this.lastPerkId1 = p1Choice1;
+        this.lastPerkId2 = p1Choice2;
+        this.lastP2PerkChoiceCount = state.p2PerkChoices.length;
+        this.lastP2PerkId0 = p2Choice0;
+        this.lastP2PerkId1 = p2Choice1;
+        this.lastP2PerkId2 = p2Choice2;
       }
 
       this.syncPerkPicker(showPerkCards, state);
+    }
+  }
+
+  private syncPlayerLoadout(
+    weapon: WeaponComponent,
+    perksVersion: number,
+    ownedPerks: ReadonlySet<EncorePerkId>,
+    group: LoadoutHudGroup,
+    cache: LoadoutCacheState,
+  ): void {
+    if (weapon.grenades !== cache.lastGrenades || weapon.maxGrenades !== cache.lastMaxGrenades) {
+      cache.lastGrenades = weapon.grenades;
+      cache.lastMaxGrenades = weapon.maxGrenades;
+      for (let i = 0; i < group.grenadeSlots.length; i += 1) {
+        const slot = group.grenadeSlots[i];
+        if (!slot) continue;
+        const visible = i < weapon.maxGrenades;
+        slot.graphics.isVisible = visible;
+        if (visible) {
+          setActorGraphicIfChanged(slot, getGrenadeHudIconGraphic(i < weapon.grenades));
+        }
+      }
+    }
+
+    const visualState: WeaponHudVisualState = weapon.isReloading
+      ? weapon.reloadJammed
+        ? "jammed"
+        : "reloading"
+      : weapon.isAmped
+        ? "amped"
+        : "normal";
+
+    const weaponOrVisualChanged =
+      weapon.weaponId !== cache.lastWeaponId || visualState !== cache.lastVisualState;
+    const ammoChanged =
+      weapon.currentAmmo !== cache.lastAmmo || weapon.maxAmmo !== cache.lastMaxAmmo;
+
+    if (weaponOrVisualChanged) {
+      setActorGraphicIfChanged(
+        group.weaponIconActor,
+        getWeaponIconGraphic(weapon.weaponId, visualState),
+      );
+    }
+
+    if (weaponOrVisualChanged || ammoChanged) {
+      const nextMag = getMagazineGraphic({
+        weaponId: weapon.weaponId,
+        currentAmmo: weapon.currentAmmo,
+        maxAmmo: weapon.maxAmmo,
+        visualState,
+      });
+      setActorGraphicIfChanged(group.magazineActor, nextMag);
+    }
+
+    const ammoColor =
+      visualState === "jammed"
+        ? COLOR_WEAPON_JAMMED
+        : visualState === "reloading"
+          ? COLOR_WEAPON_RELOAD
+          : visualState === "amped"
+            ? COLOR_WEAPON_AMPED
+            : COLOR_WEAPON_DEFAULT;
+    if (ammoChanged) {
+      group.ammoCountLabel.text = `${String(weapon.currentAmmo)}/${String(weapon.maxAmmo)}`;
+    }
+    if (weaponOrVisualChanged || ammoChanged) {
+      cache.lastWeaponId = weapon.weaponId;
+      cache.lastVisualState = visualState;
+      cache.lastAmmo = weapon.currentAmmo;
+      cache.lastMaxAmmo = weapon.maxAmmo;
+    }
+    if (ammoColor !== cache.lastAmmoCountColor) {
+      cache.lastAmmoCountColor = ammoColor;
+      group.ammoCountLabel.color = ammoColor;
+    }
+
+    const statusText =
+      visualState === "jammed"
+        ? "JAMMED"
+        : visualState === "reloading"
+          ? "RELOAD"
+          : visualState === "amped"
+            ? "AMPED!"
+            : "";
+    if (statusText !== cache.lastAmmoStatusText) {
+      cache.lastAmmoStatusText = statusText;
+      group.ammoStatusLabel.text = statusText;
+      group.ammoCountLabel.pos.y = statusText.length > 0 ? WEAPON_HUD_Y - 8 : WEAPON_HUD_Y;
+    }
+    if (ammoColor !== cache.lastAmmoStatusColor) {
+      cache.lastAmmoStatusColor = ammoColor;
+      group.ammoStatusLabel.color = ammoColor;
+    }
+
+    if (perksVersion !== cache.lastOwnedPerksVersion) {
+      cache.lastOwnedPerksVersion = perksVersion;
+      let idx = 0;
+      for (const perkId of ownedPerks) {
+        const iconActor = group.ownedPerkIcons[idx];
+        if (!iconActor) break;
+        setActorGraphicIfChanged(iconActor, getPerkIconGraphic(perkId, OWNED_PERK_ICON_SIZE));
+        iconActor.graphics.isVisible = true;
+        idx += 1;
+      }
+      for (let i = idx; i < group.ownedPerkIcons.length; i += 1) {
+        const iconActor = group.ownedPerkIcons[i];
+        if (iconActor) {
+          iconActor.graphics.isVisible = false;
+        }
+      }
     }
   }
 
@@ -2286,104 +2538,20 @@ export class ArenaHud {
       dtSec,
     );
 
-    const weapon = p2.weapon;
-    if (weapon.grenades !== this.lastP2Grenades || weapon.maxGrenades !== this.lastP2MaxGrenades) {
-      this.lastP2Grenades = weapon.grenades;
-      this.lastP2MaxGrenades = weapon.maxGrenades;
-      for (let i = 0; i < this.p2GrenadeSlots.length; i += 1) {
-        const slot = this.p2GrenadeSlots[i];
-        if (!slot) continue;
-        const visible = i < weapon.maxGrenades;
-        slot.graphics.isVisible = visible;
-        if (visible) {
-          slot.graphics.use(getGrenadeHudIconGraphic(i < weapon.grenades));
-        }
-      }
-    }
-
-    const visualState: WeaponHudVisualState = weapon.isReloading
-      ? weapon.reloadJammed
-        ? "jammed"
-        : "reloading"
-      : weapon.isAmped
-        ? "amped"
-        : "normal";
-
-    const weaponOrVisualChanged =
-      weapon.weaponId !== this.lastP2WeaponId || visualState !== this.lastP2VisualState;
-    const ammoChanged =
-      weapon.currentAmmo !== this.lastP2Ammo || weapon.maxAmmo !== this.lastP2MaxAmmo;
-
-    if (weaponOrVisualChanged) {
-      this.p2WeaponIconActor.graphics.use(getWeaponIconGraphic(weapon.weaponId, visualState));
-    }
-
-    if (weaponOrVisualChanged || ammoChanged) {
-      this.p2MagazineState.weaponId = weapon.weaponId;
-      this.p2MagazineState.currentAmmo = weapon.currentAmmo;
-      this.p2MagazineState.maxAmmo = weapon.maxAmmo;
-      this.p2MagazineState.visualState = visualState;
-      this.p2MagazineGraphic.flagDirty();
-    }
-
-    const ammoColor =
-      visualState === "jammed"
-        ? COLOR_WEAPON_JAMMED
-        : visualState === "reloading"
-          ? COLOR_WEAPON_RELOAD
-          : visualState === "amped"
-            ? COLOR_WEAPON_AMPED
-            : COLOR_WEAPON_DEFAULT;
-    if (ammoChanged) {
-      this.p2AmmoCountLabel.text = `${String(weapon.currentAmmo)}/${String(weapon.maxAmmo)}`;
-    }
-    if (weaponOrVisualChanged || ammoChanged) {
-      this.lastP2WeaponId = weapon.weaponId;
-      this.lastP2VisualState = visualState;
-      this.lastP2Ammo = weapon.currentAmmo;
-      this.lastP2MaxAmmo = weapon.maxAmmo;
-    }
-    if (ammoColor !== this.lastP2AmmoCountColor) {
-      this.lastP2AmmoCountColor = ammoColor;
-      this.p2AmmoCountLabel.color = ammoColor;
-    }
-
-    const statusText =
-      visualState === "jammed"
-        ? "JAMMED"
-        : visualState === "reloading"
-          ? "RELOAD"
-          : visualState === "amped"
-            ? "AMPED!"
-            : "";
-    if (statusText !== this.lastP2AmmoStatusText) {
-      this.lastP2AmmoStatusText = statusText;
-      this.p2AmmoStatusLabel.text = statusText;
-      this.p2AmmoCountLabel.pos.y = statusText.length > 0 ? WEAPON_HUD_Y - 8 : WEAPON_HUD_Y;
-    }
-    if (ammoColor !== this.lastP2AmmoStatusColor) {
-      this.lastP2AmmoStatusColor = ammoColor;
-      this.p2AmmoStatusLabel.color = ammoColor;
-    }
-
-    // P2 Owned Power-Up Icons (Top-Right right-aligned rows)
-    if (state.perksVersion !== this.lastP2OwnedPerksVersion) {
-      this.lastP2OwnedPerksVersion = state.perksVersion;
-      let idx = 0;
-      for (const perkId of state.p2OwnedPerks) {
-        const iconActor = this.p2OwnedPerkIcons[idx];
-        if (!iconActor) break;
-        iconActor.graphics.use(getPerkIconGraphic(perkId, OWNED_PERK_ICON_SIZE));
-        iconActor.graphics.isVisible = true;
-        idx += 1;
-      }
-      for (let i = idx; i < this.p2OwnedPerkIcons.length; i += 1) {
-        const iconActor = this.p2OwnedPerkIcons[i];
-        if (iconActor) {
-          iconActor.graphics.isVisible = false;
-        }
-      }
-    }
+    this.syncPlayerLoadout(
+      p2.weapon,
+      state.perksVersion,
+      state.p2OwnedPerks,
+      {
+        grenadeSlots: this.p2GrenadeSlots,
+        weaponIconActor: this.p2WeaponIconActor,
+        magazineActor: this.p2MagazineActor,
+        ammoCountLabel: this.p2AmmoCountLabel,
+        ammoStatusLabel: this.p2AmmoStatusLabel,
+        ownedPerkIcons: this.p2OwnedPerkIcons,
+      },
+      this.p2LoadoutCache,
+    );
   }
 
   private syncPerkPicker(visible: boolean, state: MatchState): void {
@@ -2452,42 +2620,31 @@ export class ArenaHud {
       if (show) {
         const cardX = ARENA_WIDTH / 2 + (i - (visibleCount - 1) / 2) * PERK_CARD_SPACING;
         card.actor.pos.setTo(cardX, rowY);
-        card.box.height = cardHeight;
         const focused = i === selectedIndex;
-        if (coopSlot === 0) {
-          card.box.color = focused
-            ? isLockedIn
-              ? COLOR_PERK_BG_P1_LOCKED
-              : COLOR_PERK_BG_P1_FOCUSED
-            : COLOR_PERK_BG;
-          card.box.strokeColor = focused
-            ? isLockedIn
-              ? COLOR_PERK_BORDER_P1
-              : COLOR_PERK_BORDER_FOCUSED
-            : COLOR_PERK_BORDER_P1;
-        } else if (coopSlot === 1) {
-          card.box.color = focused
-            ? isLockedIn
-              ? COLOR_PERK_BG_P2_LOCKED
-              : COLOR_PERK_BG_P2_FOCUSED
-            : COLOR_PERK_BG;
-          card.box.strokeColor = focused
-            ? isLockedIn
-              ? COLOR_PERK_BORDER_P2
-              : COLOR_PERK_BORDER_FOCUSED
-            : COLOR_PERK_BORDER_P2;
-        } else {
-          card.box.color = focused ? COLOR_PERK_BG_FOCUSED : COLOR_PERK_BG;
-          card.box.strokeColor = focused ? COLOR_PERK_BORDER_FOCUSED : COLOR_PERK_BORDER;
-        }
-        card.box.lineWidth = focused ? 5 : 2.5;
+        const variant: PerkCardVariant =
+          coopSlot === 0
+            ? focused
+              ? isLockedIn
+                ? "p1_locked"
+                : "p1_focused"
+              : "p1_normal"
+            : coopSlot === 1
+              ? focused
+                ? isLockedIn
+                  ? "p2_locked"
+                  : "p2_focused"
+                : "p2_normal"
+              : focused
+                ? "solo_focused"
+                : "solo_normal";
+        setActorGraphicIfChanged(card.actor, getPerkCardGraphic(cardHeight, variant));
         card.actor.graphics.opacity = isLockedIn && !focused ? 0.45 : 1;
         if (focused) {
           card.actor.scale.setTo(1.04, 1.04);
         } else {
           card.actor.scale.setTo(1, 1);
         }
-        card.icon.graphics.use(getPerkIconGraphic(def.id, PERK_CARD_ICON_SIZE));
+        setActorGraphicIfChanged(card.icon, getPerkIconGraphic(def.id, PERK_CARD_ICON_SIZE));
         card.title.text = def.title;
         card.title.color = PERK_ACCENT_COLORS.get(def.id) ?? COLOR_SCORE;
         card.subtitle.text = def.subtitle;

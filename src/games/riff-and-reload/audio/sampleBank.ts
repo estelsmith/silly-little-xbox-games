@@ -75,6 +75,8 @@ export class MetalSampleBank {
   private readonly buffers = new Map<MetalSampleId, AudioBuffer>();
   private loadingPromise: Promise<void> | null = null;
   private loadedForContext: AudioContext | null = null;
+  private loadGeneration = 0;
+  private abortController: AbortController | null = null;
 
   constructor(preloadedBuffers?: ReadonlyMap<MetalSampleId, AudioBuffer>) {
     if (preloadedBuffers) {
@@ -99,6 +101,11 @@ export class MetalSampleBank {
     if (this.loadingPromise && this.loadedForContext === ctx) {
       return this.loadingPromise;
     }
+    this.abortController?.abort();
+    this.loadGeneration += 1;
+    const generation = this.loadGeneration;
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    this.abortController = controller;
     this.loadedForContext = ctx;
 
     if (typeof globalThis.fetch !== "function" || typeof ctx.decodeAudioData !== "function") {
@@ -111,21 +118,23 @@ export class MetalSampleBank {
       }
       try {
         const url = METAL_SAMPLE_URLS[id];
-        const response = await globalThis.fetch(url);
+        const response = controller
+          ? await globalThis.fetch(url, { signal: controller.signal })
+          : await globalThis.fetch(url);
         if (!response.ok) {
           return;
         }
         const arrayBuffer = await response.arrayBuffer();
-        // Only store if this AudioContext is still active
-        if (this.loadedForContext !== ctx) {
+        // Only decode/store if this AudioContext & load generation are still active
+        if (generation !== this.loadGeneration || this.loadedForContext !== ctx) {
           return;
         }
         const decoded = await ctx.decodeAudioData(arrayBuffer);
-        if (this.loadedForContext === ctx) {
+        if (generation === this.loadGeneration && this.loadedForContext === ctx) {
           this.buffers.set(id, decoded);
         }
       } catch {
-        // Ignore decode/fetch errors in headless/offline contexts
+        // Ignore abort/decode/fetch errors in headless/offline contexts
       }
     });
 
@@ -135,12 +144,18 @@ export class MetalSampleBank {
         if (this.loadingPromise === promise && this.buffers.size < ALL_METAL_SAMPLE_IDS.length) {
           this.loadingPromise = null;
         }
+        if (this.abortController === controller) {
+          this.abortController = null;
+        }
       });
     this.loadingPromise = promise;
     return promise;
   }
 
   clear(): void {
+    this.loadGeneration += 1;
+    this.abortController?.abort();
+    this.abortController = null;
     this.buffers.clear();
     this.loadingPromise = null;
     this.loadedForContext = null;

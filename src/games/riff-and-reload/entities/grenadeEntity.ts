@@ -58,18 +58,61 @@ function getGrenadeGraphic(isBomblet: boolean): Circle {
   return cachedNormalGrenadeGraphic;
 }
 
+export interface GrenadeSpawnOptions {
+  readonly speed?: number;
+  readonly fuseSec?: number;
+  readonly explosionRadius?: number;
+  readonly damage?: number;
+  readonly isClusterBomblet?: boolean;
+  readonly ownerSlot?: PlayerSlot;
+}
+
+export function configureGrenadeEntity(
+  grenade: Actor,
+  x: number,
+  y: number,
+  angle: number,
+  options?: GrenadeSpawnOptions,
+): void {
+  const isBomblet = options?.isClusterBomblet === true;
+  const explosionRadius = options?.explosionRadius ?? GRENADE_RADIUS;
+  const speed = options?.speed ?? GRENADE_THROW_SPEED;
+
+  grenade.pos.setTo(x, y);
+  grenade.vel.setTo(Math.cos(angle) * speed, Math.sin(angle) * speed);
+  grenade.rotation = 0;
+  grenade.angularVelocity = 0;
+  grenade.scale.setTo(1, 1);
+  grenade.graphics.opacity = 1;
+  grenade.graphics.isVisible = true;
+  const nextGraphic = getGrenadeGraphic(isBomblet);
+  if (grenade.graphics.current !== nextGraphic) {
+    grenade.graphics.use(nextGraphic);
+  }
+
+  const comp = grenade.get(GrenadeComponent);
+  if (comp.explosionRadius !== explosionRadius) {
+    grenade.graphics.localBounds = BoundingBox.fromDimension(
+      explosionRadius * 2 + 12,
+      explosionRadius * 2 + 12,
+      vec(0.5, 0.5),
+    );
+  }
+  comp.reset(
+    options?.fuseSec ?? GRENADE_FUSE_SEC,
+    explosionRadius,
+    options?.damage ?? GRENADE_DAMAGE,
+    GRENADE_DRAG,
+    isBomblet,
+    options?.ownerSlot ?? 0,
+  );
+}
+
 export function createGrenadeEntity(
   x: number,
   y: number,
   angle: number,
-  options?: {
-    readonly speed?: number;
-    readonly fuseSec?: number;
-    readonly explosionRadius?: number;
-    readonly damage?: number;
-    readonly isClusterBomblet?: boolean;
-    readonly ownerSlot?: PlayerSlot;
-  },
+  options?: GrenadeSpawnOptions,
 ): Actor {
   const isBomblet = options?.isClusterBomblet === true;
   const radius = isBomblet ? 6 : 9;
@@ -112,7 +155,7 @@ export function createGrenadeEntity(
       return;
     }
     const t = 1 - comp.remainingFuseSec / 0.5;
-    const ringR = explosionRadius * (0.45 + t * 0.55);
+    const ringR = comp.explosionRadius * (0.45 + t * 0.55);
     for (let i = 0; i < BLAST_RING_SEGMENTS; i += 2) {
       const p0 = ringPoints[i];
       const p1 = ringPoints[i + 1];

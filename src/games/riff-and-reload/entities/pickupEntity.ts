@@ -1,14 +1,4 @@
-import {
-  Actor,
-  Circle,
-  CollisionType,
-  Color,
-  GraphicsGroup,
-  Polygon,
-  Rectangle,
-  vec,
-  type Graphic,
-} from "excalibur";
+import { Actor, CollisionType, vec, type Graphic } from "excalibur";
 import { createCrispCanvas } from "../../../shared/ui.ts";
 import { PickupComponent } from "../components/pickupComponent.ts";
 import type { PickupKind } from "../state/matchState.ts";
@@ -27,22 +17,23 @@ function getPickupGraphic(kind: PickupKind): Graphic {
 
   let graphic: Graphic;
   if (kind === "health") {
-    const base = new Circle({
-      radius: 12,
-      color: Color.fromHex("#15803d"),
-      strokeColor: Color.fromHex("#86efac"),
-      lineWidth: 2,
-    });
-    const hBar = new Rectangle({ width: 12, height: 4, color: Color.White });
-    const vBar = new Rectangle({ width: 4, height: 12, color: Color.White });
+    graphic = createCrispCanvas({
+      width: 28,
+      height: 28,
+      cache: true,
+      draw: (ctx: CanvasRenderingContext2D) => {
+        ctx.beginPath();
+        ctx.arc(14, 14, 12, 0, Math.PI * 2);
+        ctx.fillStyle = "#15803d";
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.strokeStyle = "#86efac";
+        ctx.stroke();
 
-    graphic = new GraphicsGroup({
-      useAnchor: false,
-      members: [
-        { graphic: base, offset: vec(-base.width / 2, -base.height / 2) },
-        { graphic: hBar, offset: vec(-hBar.width / 2, -hBar.height / 2) },
-        { graphic: vBar, offset: vec(-vBar.width / 2, -vBar.height / 2) },
-      ],
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(8, 12, 12, 4);
+        ctx.fillRect(12, 8, 4, 12);
+      },
     });
   } else if (kind === "grenade") {
     graphic = createCrispCanvas({
@@ -108,23 +99,28 @@ function getPickupGraphic(kind: PickupKind): Graphic {
     });
   } else {
     // Weapon crate / Guitar Pick emblem
-    const crate = new Rectangle({
-      width: 24,
-      height: 24,
-      color: Color.fromHex("#6d28d9"),
-      strokeColor: Color.fromHex("#67e8f9"),
-      lineWidth: 2.5,
-    });
-    const bolt = new Polygon({
-      points: [vec(4, 0), vec(0, 7), vec(5, 7), vec(2, 14), vec(10, 5), vec(5, 5)],
-      color: Color.fromHex("#fde047"),
-    });
-    graphic = new GraphicsGroup({
-      useAnchor: false,
-      members: [
-        { graphic: crate, offset: vec(-12, -12) },
-        { graphic: bolt, offset: vec(-5, -7) },
-      ],
+    graphic = createCrispCanvas({
+      width: 28,
+      height: 28,
+      cache: true,
+      draw: (ctx: CanvasRenderingContext2D) => {
+        ctx.fillStyle = "#6d28d9";
+        ctx.fillRect(2, 2, 24, 24);
+        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = "#67e8f9";
+        ctx.strokeRect(2, 2, 24, 24);
+
+        ctx.beginPath();
+        ctx.moveTo(13, 7);
+        ctx.lineTo(9, 14);
+        ctx.lineTo(14, 14);
+        ctx.lineTo(11, 21);
+        ctx.lineTo(19, 12);
+        ctx.lineTo(14, 12);
+        ctx.closePath();
+        ctx.fillStyle = "#fde047";
+        ctx.fill();
+      },
     });
   }
 
@@ -137,7 +133,10 @@ export function configurePickupEntity(pickup: Actor, kind: PickupKind, x: number
   pickup.vel.setTo(0, 0);
   pickup.scale.setTo(1, 1);
   pickup.graphics.opacity = 1;
-  pickup.graphics.use(getPickupGraphic(kind));
+  const nextGraphic = getPickupGraphic(kind);
+  if (pickup.graphics.current !== nextGraphic) {
+    pickup.graphics.use(nextGraphic);
+  }
   pickup.graphics.isVisible = true;
   pickup.get(PickupComponent).reset(kind);
 }

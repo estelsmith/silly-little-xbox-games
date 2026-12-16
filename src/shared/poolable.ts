@@ -1,4 +1,12 @@
-import { Actor, Component, Label, type Entity } from "excalibur";
+import {
+  Actor,
+  Component,
+  CoordPlane,
+  Label,
+  PointerComponent,
+  type Entity,
+  type Scene,
+} from "excalibur";
 
 /**
  * Attached to pooled Excalibur entities so they can be parked in free-lists
@@ -55,7 +63,7 @@ export interface SavedMotion {
  * velocities if called repeatedly while paused.
  */
 export function freezeActors(
-  actors: readonly Actor[],
+  actors: readonly Entity[],
   existing: Map<Actor, SavedMotion> = new Map<Actor, SavedMotion>(),
 ): Map<Actor, SavedMotion> {
   for (const actor of actors) {
@@ -87,4 +95,94 @@ export function unfreezeActors(saved: Map<Actor, SavedMotion>): void {
     }
   }
   saved.clear();
+}
+
+/**
+ * Detaches cached named graphics from all non-`Label` actors so module-level
+ * bitmap caches can be reclaimed on deactivation without disturbing `Label` text.
+ */
+export function detachNonLabelGraphics(entities: readonly Entity[]): void {
+  for (const entity of entities) {
+    if (entity instanceof Actor && !(entity instanceof Label)) {
+      const names = [...entity.graphics.getNames()];
+      for (const name of names) {
+        entity.graphics.remove(name);
+      }
+    }
+  }
+}
+
+/**
+ * Forces every Excalibur `Query` on a scene's `World` to rebuild its cached
+ * `_entities` snapshot immediately (e.g., right after `scene.clear(false)`)
+ * so stale removed entities do not stay pinned in RAM while the scene is inactive.
+ */
+export function flushSceneQueries(scene: Scene): number {
+  let refreshed = 0;
+  const manager = scene.world.queryManager as unknown as {
+    readonly _queries?: ReadonlyMap<string, { readonly entities: readonly Entity[] }>;
+  };
+  if (manager._queries) {
+    for (const query of manager._queries.values()) {
+      refreshed += query.entities.length;
+    }
+  }
+  for (const system of scene.world.systemManager.systems) {
+    const maybeQuery = (
+      system as unknown as { readonly query?: { readonly entities: readonly Entity[] } }
+    ).query;
+    if (maybeQuery) {
+      refreshed += maybeQuery.entities.length;
+    }
+  }
+  return refreshed;
+}
+
+export interface OptimizeStaticActorOptions {
+  readonly keepPointer?: boolean;
+  readonly staticMotion?: boolean;
+  readonly forceOnScreen?: boolean;
+  readonly screenSpace?: boolean;
+}
+
+/**
+ * Strips unnecessary per-frame Excalibur system participation (`PointerSystem`,
+ * `MotionSystem`, `OffscreenSystem`) from static HUD or non-interactive actors.
+ */
+export function optimizeStaticActor(actor: Actor, options: OptimizeStaticActorOptions = {}): void {
+  if (!options.keepPointer) {
+    actor.removeComponent(PointerComponent, true);
+  }
+  if (options.staticMotion !== false) {
+    actor.addTag("ex.is_sleeping");
+  }
+  if (options.forceOnScreen !== false) {
+    actor.graphics.forceOnScreen = true;
+  }
+  if (options.screenSpace) {
+    actor.transform.coordPlane = CoordPlane.Screen;
+  }
+}
+
+/**
+ * Picks the lowest-remaining-lifetime live (`!isKilled`) slot from a fixed pool
+ * when no free slot is available, preventing round-robin eviction of fresh VFX.
+ */
+export function findOldestLivePoolActor(
+  actors: readonly Actor[],
+  getRemainingSec: (actor: Actor) => number,
+): Actor | null {
+  let oldest: Actor | null = null;
+  let minRemaining = Number.POSITIVE_INFINITY;
+  for (const slot of actors) {
+    if (slot.isKilled) {
+      continue;
+    }
+    const remaining = getRemainingSec(slot);
+    if (remaining < minRemaining) {
+      minRemaining = remaining;
+      oldest = slot;
+    }
+  }
+  return oldest;
 }

@@ -1,7 +1,5 @@
 import type { Canvas } from "excalibur";
 import {
-  PAUSE_GUIDE_CARD_HEIGHT,
-  PAUSE_GUIDE_CARD_WIDTH,
   createPauseControlsCardCanvas,
   createPauseTipsCardCanvas,
   type PauseControlRow,
@@ -10,8 +8,6 @@ import {
 import { createCrispCanvas, traceRoundedRect } from "../../../shared/ui.ts";
 import { MAX_LIVES } from "../config.ts";
 
-export const PAUSE_CARD_W = PAUSE_GUIDE_CARD_WIDTH;
-export const PAUSE_CARD_H = PAUSE_GUIDE_CARD_HEIGHT;
 export const LIVES_CANVAS_W = 192;
 const LIVES_CANVAS_H = 34;
 

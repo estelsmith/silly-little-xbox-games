@@ -44,7 +44,10 @@ export function configureHazardEntity(actor: Actor, options: RoadHazardSpawnOpti
   actor.z = isSmoke ? 19 : 6;
   actor.graphics.opacity = 1;
   actor.graphics.isVisible = true;
-  actor.graphics.use(getHazardGraphic(options.kind));
+  const nextGraphic = getHazardGraphic(options.kind);
+  if (actor.graphics.current !== nextGraphic) {
+    actor.graphics.use(nextGraphic);
+  }
 
   const comp = actor.get(HazardComponent);
   comp.reconfigure({

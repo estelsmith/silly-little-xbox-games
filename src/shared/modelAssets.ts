@@ -38,6 +38,7 @@ export interface ModelInstance {
   readonly root: TransformNode;
   readonly rootNodes: readonly BabylonNode[];
   readonly animationGroups: readonly AnimationGroup[];
+  freeze(): void;
   dispose(): void;
 }
 
@@ -116,7 +117,7 @@ export class ManagedModelAsset {
     const generation = this.disposalGeneration;
     this.loadPromise = this.loader(this.source, this.scene)
       .then((loaded) => {
-        if (generation !== this.disposalGeneration) {
+        if (generation !== this.disposalGeneration || this.scene.isDisposed) {
           loaded.dispose();
           return false;
         }
@@ -143,15 +144,19 @@ export class ManagedModelAsset {
     const prefix = options.namePrefix ?? `${this.asset.id}-${String(this.instanceCounter)}`;
     this.instanceCounter += 1;
 
-    if (options.maxSimultaneousLights !== undefined) {
-      applyMaterialLightCap(this.container.materials, options.maxSimultaneousLights);
-    }
+    const requestedLights = options.maxSimultaneousLights;
+    const hasLightOverride =
+      requestedLights !== undefined &&
+      (this.defaultMaxSimultaneousLights === undefined ||
+        Math.max(1, Math.floor(requestedLights)) !==
+          Math.max(1, Math.floor(this.defaultMaxSimultaneousLights)));
+    const doNotInstantiate = options.doNotInstantiate ?? hasLightOverride;
 
     const instantiated = this.container.instantiateModelsToScene(
       (sourceName) => `${prefix}_${sourceName}`,
       false,
       {
-        doNotInstantiate: options.doNotInstantiate ?? false,
+        doNotInstantiate,
       },
     );
 
@@ -160,13 +165,47 @@ export class ManagedModelAsset {
       node.parent = root;
     }
 
-    if (options.freezeWorldMatrix) {
+    const clonedMaterials: Material[] = [];
+    if (requestedLights !== undefined && hasLightOverride) {
+      const clampedLights = Math.max(1, Math.floor(requestedLights));
+      const materialMap = new Map<Material, Material>();
+      let cloneIdx = 0;
+      for (const mesh of root.getChildMeshes(false)) {
+        const currentMat = mesh.material;
+        if (!currentMat || !hasMaxSimultaneousLights(currentMat)) {
+          continue;
+        }
+        let cloned = materialMap.get(currentMat);
+        if (!cloned) {
+          cloned = currentMat.clone(`${prefix}_mat_${String(cloneIdx)}`) ?? undefined;
+          cloneIdx += 1;
+          if (cloned && hasMaxSimultaneousLights(cloned)) {
+            cloned.maxSimultaneousLights = clampedLights;
+            materialMap.set(currentMat, cloned);
+            clonedMaterials.push(cloned);
+          }
+        }
+        if (cloned) {
+          mesh.material = cloned;
+        }
+      }
+    }
+
+    const freeze = (): void => {
       root.computeWorldMatrix(true);
       root.freezeWorldMatrix();
+      for (const node of root.getChildTransformNodes(false)) {
+        node.computeWorldMatrix(true);
+        node.freezeWorldMatrix();
+      }
       for (const mesh of root.getChildMeshes(false)) {
         mesh.computeWorldMatrix(true);
         mesh.freezeWorldMatrix();
       }
+    };
+
+    if (options.freezeWorldMatrix) {
+      freeze();
     }
 
     let disposed = false;
@@ -174,12 +213,16 @@ export class ManagedModelAsset {
       root,
       rootNodes: instantiated.rootNodes,
       animationGroups: instantiated.animationGroups,
+      freeze,
       dispose(): void {
         if (disposed) {
           return;
         }
         disposed = true;
         instantiated.dispose();
+        for (const clonedMat of clonedMaterials) {
+          clonedMat.dispose();
+        }
         root.dispose();
       },
     };

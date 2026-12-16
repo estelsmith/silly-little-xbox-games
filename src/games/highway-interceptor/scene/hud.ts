@@ -1,13 +1,23 @@
-import { Actor, BaseAlign, Color, Label, Rectangle, TextAlign, vec, type Scene } from "excalibur";
 import {
-  PAUSE_GUIDE_CARD_HEIGHT,
-  PAUSE_GUIDE_CARD_WIDTH,
+  Actor,
+  BaseAlign,
+  Color,
+  CoordPlane,
+  Label,
+  Rectangle,
+  TextAlign,
+  vec,
+  type Scene,
+} from "excalibur";
+import {
   createPauseControlsCardCanvas,
   createPauseTipsCardCanvas,
   type PauseControlRow,
   type PauseGuideTip,
 } from "../../../shared/pauseGuide.ts";
-import { createUiButton, createUiLabel, type UiButtonHandle } from "../../../shared/ui.ts";
+import { PauseGameOverOverlay } from "../../../shared/pauseOverlay.ts";
+import { optimizeStaticActor } from "../../../shared/poolable.ts";
+import { SCORE_FORMATTER, createUiLabel, getCachedColor } from "../../../shared/ui.ts";
 import {
   COMBO_DECAY_SEC,
   GADGET_SPECS,
@@ -48,13 +58,7 @@ const COLOR_SCORE = Color.fromHex("#fde047");
 const COLOR_COMBO_BG = Color.fromRGB(15, 23, 42, 0.92);
 const COLOR_COMBO_BORDER = Color.fromHex("#fb923c");
 const COLOR_BANNER_BG = Color.fromRGB(10, 16, 30, 0.88);
-const COLOR_OVERLAY = Color.fromRGB(6, 10, 20, 0.84);
-const COLOR_BTN_PRIMARY = Color.fromHex("#15803d");
-const COLOR_BTN_PRIMARY_FOCUSED = Color.fromHex("#16a34a");
-const COLOR_BTN_PRIMARY_STROKE = Color.fromHex("#4ade80");
-const COLOR_BTN_SECONDARY = Color.fromHex("#334155");
-const COLOR_BTN_SECONDARY_FOCUSED = Color.fromHex("#475569");
-const COLOR_BTN_SECONDARY_STROKE = Color.fromHex("#94a3b8");
+const COLOR_DISTANCE_LINE3 = Color.fromHex("#38bdf8");
 
 const GADGET_COLORS: Readonly<Record<GadgetKind, Color>> = {
   none: Color.fromHex("#94a3b8"),
@@ -108,6 +112,8 @@ export interface HighwayHudCallbacks {
 }
 
 export class HighwayHud {
+  readonly overlay: PauseGameOverOverlay;
+
   private readonly hpFillActor: Actor;
   private readonly hpFillRect: Rectangle;
   private readonly hpValueLabel: Label;
@@ -132,25 +138,6 @@ export class HighwayHud {
   private readonly bannerBgRect: Rectangle;
   private readonly bannerLabel: Label;
 
-  private readonly overlayBackdrop: Actor;
-  private readonly pauseControlsCard: Actor;
-  private readonly pauseTipsCard: Actor;
-  private readonly pauseActors: Actor[] = [];
-  private pauseCardsBuilt = false;
-  private readonly pauseResumeBtn: UiButtonHandle;
-  private readonly pauseLauncherBtn: UiButtonHandle;
-
-  private readonly gameOverActors: Actor[] = [];
-  private readonly gameOverScoreLabel: Label;
-  private readonly gameOverBestLabel: Label;
-  private readonly gameOverDistanceLabel: Label;
-  private readonly gameOverCombatLabel: Label;
-  private readonly gameOverRetryBtn: UiButtonHandle;
-  private readonly gameOverLauncherBtn: UiButtonHandle;
-
-  private pauseFocusIndex = 0;
-  private gameOverFocusIndex = 0;
-
   // Cached values for zero-churn HUD updates
   private lastHp = -1;
   private lastMaxHp = -1;
@@ -161,6 +148,8 @@ export class HighwayHud {
   private lastBestScore = -1;
   private lastSector = -1;
   private lastSpeedMph = -1;
+  private lastSpeedLabelMph = -1;
+  private lastSpeedTextTimeSec = -1;
   private lastSpeedColorTier = 0;
   private lastDistHundredthsKm = -1;
   private lastCombo = -1;
@@ -169,15 +158,17 @@ export class HighwayHud {
   private lastBannerText = "";
   private lastBannerColorHex = "";
   private lastBannerVisible: boolean | null = null;
-  private lastPauseVisible: boolean | null = null;
-  private lastGameOverVisible: boolean | null = null;
+  private lastOverlayPauseVisible = false;
+  private lastOverlayGameOverVisible = false;
 
-  constructor(
-    scene: Scene,
-    private readonly callbacks: HighwayHudCallbacks,
-  ) {
+  constructor(scene: Scene, callbacks: HighwayHudCallbacks) {
     // --- Left HUD Panel (Hull Armor & Heavy Weapon) ---
-    const leftPanel = new Actor({ pos: vec(LEFT_PANEL_X, TOP_PANEL_Y), z: 50 });
+    const leftPanel = new Actor({
+      pos: vec(LEFT_PANEL_X, TOP_PANEL_Y),
+      z: 50,
+      coordPlane: CoordPlane.Screen,
+    });
+    optimizeStaticActor(leftPanel, { screenSpace: true });
     leftPanel.graphics.use(
       new Rectangle({
         width: PANEL_W,
@@ -189,16 +180,18 @@ export class HighwayHud {
     );
     scene.add(leftPanel);
 
-    scene.add(
-      createUiLabel({
-        text: "HULL ARMOR",
-        pos: vec(LEFT_PANEL_X - 108, TOP_PANEL_Y - 56),
-        size: 13,
-        bold: true,
-        color: COLOR_MUTED,
-        z: 51,
-      }),
-    );
+    const hullTitleLabel = createUiLabel({
+      text: "HULL ARMOR",
+      pos: vec(LEFT_PANEL_X - 108, TOP_PANEL_Y - 56),
+      size: 13,
+      bold: true,
+      color: COLOR_MUTED,
+      z: 51,
+      coordPlane: CoordPlane.Screen,
+    });
+    optimizeStaticActor(hullTitleLabel, { screenSpace: true });
+    scene.add(hullTitleLabel);
+
     this.hpValueLabel = createUiLabel({
       text: "100 / 100",
       pos: vec(LEFT_PANEL_X + 108, TOP_PANEL_Y - 56),
@@ -207,10 +200,17 @@ export class HighwayHud {
       color: Color.White,
       textAlign: TextAlign.Right,
       z: 51,
+      coordPlane: CoordPlane.Screen,
     });
+    optimizeStaticActor(this.hpValueLabel, { screenSpace: true });
     scene.add(this.hpValueLabel);
 
-    const hpBg = new Actor({ pos: vec(LEFT_PANEL_X, TOP_PANEL_Y - 26), z: 51 });
+    const hpBg = new Actor({
+      pos: vec(LEFT_PANEL_X, TOP_PANEL_Y - 26),
+      z: 51,
+      coordPlane: CoordPlane.Screen,
+    });
+    optimizeStaticActor(hpBg, { screenSpace: true });
     hpBg.graphics.use(new Rectangle({ width: HP_BAR_W, height: HP_BAR_H, color: COLOR_BAR_BG }));
     scene.add(hpBg);
 
@@ -219,20 +219,24 @@ export class HighwayHud {
       pos: vec(LEFT_PANEL_X - HP_BAR_W / 2, TOP_PANEL_Y - 26),
       anchor: vec(0, 0.5),
       z: 52,
+      coordPlane: CoordPlane.Screen,
     });
+    optimizeStaticActor(this.hpFillActor, { screenSpace: true });
     this.hpFillActor.graphics.use(this.hpFillRect);
     scene.add(this.hpFillActor);
 
-    scene.add(
-      createUiLabel({
-        text: "HEAVY GADGET",
-        pos: vec(LEFT_PANEL_X - 108, TOP_PANEL_Y + 4),
-        size: 13,
-        bold: true,
-        color: COLOR_MUTED,
-        z: 51,
-      }),
-    );
+    const heavyGadgetLabel = createUiLabel({
+      text: "HEAVY GADGET",
+      pos: vec(LEFT_PANEL_X - 108, TOP_PANEL_Y + 4),
+      size: 13,
+      bold: true,
+      color: COLOR_MUTED,
+      z: 51,
+      coordPlane: CoordPlane.Screen,
+    });
+    optimizeStaticActor(heavyGadgetLabel, { screenSpace: true });
+    scene.add(heavyGadgetLabel);
+
     this.gadgetTitleLabel = createUiLabel({
       text: "NONE",
       pos: vec(LEFT_PANEL_X - 108, TOP_PANEL_Y + 24),
@@ -240,7 +244,9 @@ export class HighwayHud {
       bold: true,
       color: COLOR_MUTED,
       z: 51,
+      coordPlane: CoordPlane.Screen,
     });
+    optimizeStaticActor(this.gadgetTitleLabel, { screenSpace: true });
     scene.add(this.gadgetTitleLabel);
 
     this.gadgetDetailLabel = createUiLabel({
@@ -249,11 +255,18 @@ export class HighwayHud {
       size: 13,
       color: COLOR_SUBTEXT,
       z: 51,
+      coordPlane: CoordPlane.Screen,
     });
+    optimizeStaticActor(this.gadgetDetailLabel, { screenSpace: true });
     scene.add(this.gadgetDetailLabel);
 
     // --- Center Score & Sector Pill ---
-    const scorePill = new Actor({ pos: vec(HIGHWAY_WIDTH / 2, 42), z: 50 });
+    const scorePill = new Actor({
+      pos: vec(HIGHWAY_WIDTH / 2, 42),
+      z: 50,
+      coordPlane: CoordPlane.Screen,
+    });
+    optimizeStaticActor(scorePill, { screenSpace: true });
     scorePill.graphics.use(
       new Rectangle({
         width: 310,
@@ -274,7 +287,9 @@ export class HighwayHud {
       textAlign: TextAlign.Center,
       baseAlign: BaseAlign.Middle,
       z: 51,
+      coordPlane: CoordPlane.Screen,
     });
+    optimizeStaticActor(this.scoreLabel, { screenSpace: true });
     scene.add(this.scoreLabel);
 
     this.sectorLabel = createUiLabel({
@@ -282,15 +297,22 @@ export class HighwayHud {
       pos: vec(HIGHWAY_WIDTH / 2, 56),
       size: 13,
       bold: true,
-      color: Color.fromHex("#38bdf8"),
+      color: getCachedColor("#38bdf8"),
       textAlign: TextAlign.Center,
       baseAlign: BaseAlign.Middle,
       z: 51,
+      coordPlane: CoordPlane.Screen,
     });
+    optimizeStaticActor(this.sectorLabel, { screenSpace: true });
     scene.add(this.sectorLabel);
 
     // --- Combo Badge (child z is relative to parent z=50 so it stays beneath z=60 overlays!) ---
-    this.comboActor = new Actor({ pos: vec(HIGHWAY_WIDTH / 2, 108), z: 50 });
+    this.comboActor = new Actor({
+      pos: vec(HIGHWAY_WIDTH / 2, 108),
+      z: 50,
+      coordPlane: CoordPlane.Screen,
+    });
+    optimizeStaticActor(this.comboActor, { screenSpace: true });
     this.comboActor.graphics.use(
       new Rectangle({
         width: 170,
@@ -310,20 +332,24 @@ export class HighwayHud {
       baseAlign: BaseAlign.Middle,
       z: 1,
     });
+    optimizeStaticActor(this.comboTitleLabel);
     this.comboActor.addChild(this.comboTitleLabel);
+
     this.comboTierLabel = createUiLabel({
       text: "LOCKED IN",
       pos: vec(0, 7),
       size: 11,
       bold: true,
-      color: Color.fromHex("#fb923c"),
+      color: getCachedColor("#fb923c"),
       textAlign: TextAlign.Center,
       baseAlign: BaseAlign.Middle,
       z: 1,
     });
+    optimizeStaticActor(this.comboTierLabel);
     this.comboActor.addChild(this.comboTierLabel);
 
     const comboBarBg = new Actor({ pos: vec(0, 18), z: 1 });
+    optimizeStaticActor(comboBarBg);
     comboBarBg.graphics.use(
       new Rectangle({ width: COMBO_BAR_W, height: COMBO_BAR_H, color: COLOR_BAR_BG }),
     );
@@ -339,17 +365,23 @@ export class HighwayHud {
       anchor: vec(0, 0.5),
       z: 2,
     });
+    optimizeStaticActor(this.comboBarFillActor);
     this.comboBarFillActor.graphics.use(comboBarFill);
     this.comboActor.addChild(this.comboBarFillActor);
     scene.add(this.comboActor);
 
     // --- Status Banner (Weapons Van approach / Rearm / Sector transition) ---
-    this.bannerBgActor = new Actor({ pos: vec(HIGHWAY_WIDTH / 2, 162), z: 53 });
+    this.bannerBgActor = new Actor({
+      pos: vec(HIGHWAY_WIDTH / 2, 162),
+      z: 53,
+      coordPlane: CoordPlane.Screen,
+    });
+    optimizeStaticActor(this.bannerBgActor, { screenSpace: true });
     this.bannerBgRect = new Rectangle({
       width: 390,
       height: 36,
       color: COLOR_BANNER_BG,
-      strokeColor: Color.fromHex("#4ade80"),
+      strokeColor: getCachedColor("#4ade80"),
       lineWidth: 2,
     });
     this.bannerBgActor.graphics.use(this.bannerBgRect);
@@ -358,16 +390,22 @@ export class HighwayHud {
       pos: vec(0, 0),
       size: 17,
       bold: true,
-      color: Color.fromHex("#4ade80"),
+      color: getCachedColor("#4ade80"),
       textAlign: TextAlign.Center,
       baseAlign: BaseAlign.Middle,
       z: 1,
     });
+    optimizeStaticActor(this.bannerLabel);
     this.bannerBgActor.addChild(this.bannerLabel);
     scene.add(this.bannerBgActor);
 
     // --- Right HUD Panel (Speedometer, Distance & Best) ---
-    const rightPanel = new Actor({ pos: vec(RIGHT_PANEL_X, TOP_PANEL_Y), z: 50 });
+    const rightPanel = new Actor({
+      pos: vec(RIGHT_PANEL_X, TOP_PANEL_Y),
+      z: 50,
+      coordPlane: CoordPlane.Screen,
+    });
+    optimizeStaticActor(rightPanel, { screenSpace: true });
     rightPanel.graphics.use(
       new Rectangle({
         width: PANEL_W,
@@ -379,16 +417,18 @@ export class HighwayHud {
     );
     scene.add(rightPanel);
 
-    scene.add(
-      createUiLabel({
-        text: "SPEED",
-        pos: vec(RIGHT_PANEL_X - 108, TOP_PANEL_Y - 56),
-        size: 13,
-        bold: true,
-        color: COLOR_MUTED,
-        z: 51,
-      }),
-    );
+    const speedTitleLabel = createUiLabel({
+      text: "SPEED",
+      pos: vec(RIGHT_PANEL_X - 108, TOP_PANEL_Y - 56),
+      size: 13,
+      bold: true,
+      color: COLOR_MUTED,
+      z: 51,
+      coordPlane: CoordPlane.Screen,
+    });
+    optimizeStaticActor(speedTitleLabel, { screenSpace: true });
+    scene.add(speedTitleLabel);
+
     this.speedValueLabel = createUiLabel({
       text: "102 MPH",
       pos: vec(RIGHT_PANEL_X + 108, TOP_PANEL_Y - 60),
@@ -397,10 +437,17 @@ export class HighwayHud {
       color: COLOR_SPEED_NORMAL,
       textAlign: TextAlign.Right,
       z: 51,
+      coordPlane: CoordPlane.Screen,
     });
+    optimizeStaticActor(this.speedValueLabel, { screenSpace: true });
     scene.add(this.speedValueLabel);
 
-    const speedBg = new Actor({ pos: vec(RIGHT_PANEL_X, TOP_PANEL_Y - 18), z: 51 });
+    const speedBg = new Actor({
+      pos: vec(RIGHT_PANEL_X, TOP_PANEL_Y - 18),
+      z: 51,
+      coordPlane: CoordPlane.Screen,
+    });
+    optimizeStaticActor(speedBg, { screenSpace: true });
     speedBg.graphics.use(
       new Rectangle({ width: SPEED_BAR_W, height: SPEED_BAR_H, color: COLOR_BAR_BG }),
     );
@@ -415,7 +462,9 @@ export class HighwayHud {
       pos: vec(RIGHT_PANEL_X - SPEED_BAR_W / 2, TOP_PANEL_Y - 18),
       anchor: vec(0, 0.5),
       z: 52,
+      coordPlane: CoordPlane.Screen,
     });
+    optimizeStaticActor(this.speedFillActor, { screenSpace: true });
     this.speedFillActor.scale.setTo(0.4, 1);
     this.speedFillActor.graphics.use(this.speedFillRect);
     scene.add(this.speedFillActor);
@@ -427,7 +476,9 @@ export class HighwayHud {
       bold: true,
       color: Color.White,
       z: 51,
+      coordPlane: CoordPlane.Screen,
     });
+    optimizeStaticActor(this.distanceLabel, { screenSpace: true });
     scene.add(this.distanceLabel);
 
     this.bestScoreLabel = createUiLabel({
@@ -437,250 +488,58 @@ export class HighwayHud {
       bold: true,
       color: COLOR_SUBTEXT,
       z: 51,
+      coordPlane: CoordPlane.Screen,
     });
+    optimizeStaticActor(this.bestScoreLabel, { screenSpace: true });
     scene.add(this.bestScoreLabel);
 
-    // --- Shared Dim Backdrop for Pause & Game Over ---
-    this.overlayBackdrop = new Actor({
-      pos: vec(HIGHWAY_WIDTH / 2, HIGHWAY_HEIGHT / 2),
-      z: 60,
+    // --- Shared Pause & Game Over Overlay ---
+    this.overlay = new PauseGameOverOverlay({
+      scene,
+      width: HIGHWAY_WIDTH,
+      height: HIGHWAY_HEIGHT,
+      gameOverTitle: "INTERCEPTOR WRECKED",
+      line3Color: COLOR_DISTANCE_LINE3,
+      createControlsCard: () =>
+        createPauseControlsCardCanvas({
+          rows: PAUSE_CONTROL_ROWS,
+          rowStartY: 86,
+          rowStepY: 48,
+        }),
+      createTipsCard: () =>
+        createPauseTipsCardCanvas({
+          tips: PAUSE_GUIDE_TIPS,
+        }),
+      callbacks,
     });
-    this.overlayBackdrop.graphics.use(
-      new Rectangle({
-        width: HIGHWAY_WIDTH,
-        height: HIGHWAY_HEIGHT,
-        color: COLOR_OVERLAY,
-      }),
-    );
-    scene.add(this.overlayBackdrop);
-
-    // --- Pause Overlay (Dual-panel guide cards; canvases built lazily on first Pause) ---
-    const cardY = 304;
-    this.pauseControlsCard = new Actor({
-      name: "pause-controls-card",
-      pos: vec(356, cardY),
-      width: PAUSE_GUIDE_CARD_WIDTH,
-      height: PAUSE_GUIDE_CARD_HEIGHT,
-      z: 62,
-    });
-    scene.add(this.pauseControlsCard);
-    this.pauseActors.push(this.pauseControlsCard);
-
-    this.pauseTipsCard = new Actor({
-      name: "pause-tips-card",
-      pos: vec(924, cardY),
-      width: PAUSE_GUIDE_CARD_WIDTH,
-      height: PAUSE_GUIDE_CARD_HEIGHT,
-      z: 62,
-    });
-    scene.add(this.pauseTipsCard);
-    this.pauseActors.push(this.pauseTipsCard);
-
-    this.pauseResumeBtn = createUiButton({
-      text: "Resume",
-      pos: vec(HIGHWAY_WIDTH / 2 - 140, 582),
-      width: 240,
-      height: 56,
-      color: COLOR_BTN_PRIMARY,
-      selectedColor: COLOR_BTN_PRIMARY_FOCUSED,
-      strokeColor: COLOR_BTN_PRIMARY_STROKE,
-      fontSize: 22,
-      z: 63,
-      isEnabled: () => this.lastPauseVisible === true,
-      onHover: () => {
-        if (this.callbacks.onHoverPauseButton) {
-          this.callbacks.onHoverPauseButton(0);
-        } else {
-          this.setPauseFocus(0);
-        }
-      },
-      onClick: () => {
-        this.callbacks.onResume();
-      },
-    });
-    scene.add(this.pauseResumeBtn.actor);
-
-    this.pauseLauncherBtn = createUiButton({
-      text: "Launcher",
-      pos: vec(HIGHWAY_WIDTH / 2 + 140, 582),
-      width: 240,
-      height: 56,
-      color: COLOR_BTN_SECONDARY,
-      selectedColor: COLOR_BTN_SECONDARY_FOCUSED,
-      strokeColor: COLOR_BTN_SECONDARY_STROKE,
-      fontSize: 22,
-      z: 63,
-      isEnabled: () => this.lastPauseVisible === true,
-      onHover: () => {
-        if (this.callbacks.onHoverPauseButton) {
-          this.callbacks.onHoverPauseButton(1);
-        } else {
-          this.setPauseFocus(1);
-        }
-      },
-      onClick: () => {
-        this.callbacks.onReturnToLauncher();
-      },
-    });
-    scene.add(this.pauseLauncherBtn.actor);
-
-    // --- Game Over Overlay ---
-    const gameOverTitle = createUiLabel({
-      text: "INTERCEPTOR WRECKED",
-      pos: vec(HIGHWAY_WIDTH / 2, 178),
-      size: 56,
-      bold: true,
-      color: Color.fromHex("#f87171"),
-      textAlign: TextAlign.Center,
-      baseAlign: BaseAlign.Middle,
-      z: 62,
-    });
-    scene.add(gameOverTitle);
-    this.gameOverActors.push(gameOverTitle);
-
-    const statsCard = new Actor({ pos: vec(HIGHWAY_WIDTH / 2, 344), z: 62 });
-    statsCard.graphics.use(
-      new Rectangle({
-        width: 560,
-        height: 196,
-        color: Color.fromRGB(15, 23, 42, 0.95),
-        strokeColor: Color.fromHex("#475569"),
-        lineWidth: 2,
-      }),
-    );
-    scene.add(statsCard);
-    this.gameOverActors.push(statsCard);
-
-    this.gameOverScoreLabel = createUiLabel({
-      text: "",
-      pos: vec(HIGHWAY_WIDTH / 2, 286),
-      size: 28,
-      bold: true,
-      color: COLOR_SCORE,
-      textAlign: TextAlign.Center,
-      baseAlign: BaseAlign.Middle,
-      z: 63,
-    });
-    scene.add(this.gameOverScoreLabel);
-    this.gameOverActors.push(this.gameOverScoreLabel);
-
-    this.gameOverBestLabel = createUiLabel({
-      text: "",
-      pos: vec(HIGHWAY_WIDTH / 2, 326),
-      size: 20,
-      bold: true,
-      color: COLOR_SUBTEXT,
-      textAlign: TextAlign.Center,
-      baseAlign: BaseAlign.Middle,
-      z: 63,
-    });
-    scene.add(this.gameOverBestLabel);
-    this.gameOverActors.push(this.gameOverBestLabel);
-
-    this.gameOverDistanceLabel = createUiLabel({
-      text: "",
-      pos: vec(HIGHWAY_WIDTH / 2, 366),
-      size: 20,
-      bold: true,
-      color: Color.fromHex("#38bdf8"),
-      textAlign: TextAlign.Center,
-      baseAlign: BaseAlign.Middle,
-      z: 63,
-    });
-    scene.add(this.gameOverDistanceLabel);
-    this.gameOverActors.push(this.gameOverDistanceLabel);
-
-    this.gameOverCombatLabel = createUiLabel({
-      text: "",
-      pos: vec(HIGHWAY_WIDTH / 2, 404),
-      size: 19,
-      bold: true,
-      color: Color.White,
-      textAlign: TextAlign.Center,
-      baseAlign: BaseAlign.Middle,
-      z: 63,
-    });
-    scene.add(this.gameOverCombatLabel);
-    this.gameOverActors.push(this.gameOverCombatLabel);
-
-    this.gameOverRetryBtn = createUiButton({
-      text: "Retry",
-      pos: vec(HIGHWAY_WIDTH / 2 - 140, 520),
-      width: 240,
-      height: 56,
-      color: COLOR_BTN_PRIMARY,
-      selectedColor: COLOR_BTN_PRIMARY_FOCUSED,
-      strokeColor: COLOR_BTN_PRIMARY_STROKE,
-      fontSize: 22,
-      z: 63,
-      isEnabled: () => this.lastGameOverVisible === true,
-      onHover: () => {
-        if (this.callbacks.onHoverGameOverButton) {
-          this.callbacks.onHoverGameOverButton(0);
-        } else {
-          this.setGameOverFocus(0);
-        }
-      },
-      onClick: () => {
-        this.callbacks.onRestart();
-      },
-    });
-    scene.add(this.gameOverRetryBtn.actor);
-
-    this.gameOverLauncherBtn = createUiButton({
-      text: "Launcher",
-      pos: vec(HIGHWAY_WIDTH / 2 + 140, 520),
-      width: 240,
-      height: 56,
-      color: COLOR_BTN_SECONDARY,
-      selectedColor: COLOR_BTN_SECONDARY_FOCUSED,
-      strokeColor: COLOR_BTN_SECONDARY_STROKE,
-      fontSize: 22,
-      z: 63,
-      isEnabled: () => this.lastGameOverVisible === true,
-      onHover: () => {
-        if (this.callbacks.onHoverGameOverButton) {
-          this.callbacks.onHoverGameOverButton(1);
-        } else {
-          this.setGameOverFocus(1);
-        }
-      },
-      onClick: () => {
-        this.callbacks.onReturnToLauncher();
-      },
-    });
-    scene.add(this.gameOverLauncherBtn.actor);
-
-    this.setPauseFocus(0);
-    this.setGameOverFocus(0);
-    this.setOverlaysVisible(false, false);
   }
 
   getPauseFocusIndex(): number {
-    return this.pauseFocusIndex;
+    return this.overlay.getPauseFocusIndex();
   }
 
   getGameOverFocusIndex(): number {
-    return this.gameOverFocusIndex;
+    return this.overlay.getGameOverFocusIndex();
   }
 
   setPauseFocus(index: number): void {
-    this.pauseFocusIndex = index === 1 ? 1 : 0;
-    this.pauseResumeBtn.setFocused(this.pauseFocusIndex === 0);
-    this.pauseLauncherBtn.setFocused(this.pauseFocusIndex === 1);
+    this.overlay.setPauseFocus(index);
   }
 
   setGameOverFocus(index: number): void {
-    this.gameOverFocusIndex = index === 1 ? 1 : 0;
-    this.gameOverRetryBtn.setFocused(this.gameOverFocusIndex === 0);
-    this.gameOverLauncherBtn.setFocused(this.gameOverFocusIndex === 1);
+    this.overlay.setGameOverFocus(index);
   }
 
   resetPointers(): void {
-    this.pauseResumeBtn.resetPointer();
-    this.pauseLauncherBtn.resetPointer();
-    this.gameOverRetryBtn.resetPointer();
-    this.gameOverLauncherBtn.resetPointer();
+    this.overlay.resetPointers();
+  }
+
+  releasePauseCards(): void {
+    this.overlay.releasePauseCards();
+  }
+
+  dispose(): void {
+    this.overlay.dispose();
   }
 
   sync(state: HighwayMatchState): void {
@@ -723,12 +582,12 @@ export class HighwayHud {
     const score = Math.floor(state.score);
     if (score !== this.lastScore) {
       this.lastScore = score;
-      this.scoreLabel.text = score.toLocaleString("en-US");
+      this.scoreLabel.text = SCORE_FORMATTER.format(score);
     }
     const best = Math.floor(state.bestScore);
     if (best !== this.lastBestScore) {
       this.lastBestScore = best;
-      this.bestScoreLabel.text = `BEST  ${best.toLocaleString("en-US")}`;
+      this.bestScoreLabel.text = `BEST  ${SCORE_FORMATTER.format(best)}`;
     }
 
     // Sector
@@ -736,14 +595,13 @@ export class HighwayHud {
       this.lastSector = state.sector;
       const theme = getSectorTheme(state.sector);
       this.sectorLabel.text = `SECTOR ${String(state.sector)} · ${theme.name}`;
-      this.sectorLabel.font.color = Color.fromHex(theme.accentHex);
+      this.sectorLabel.font.color = getCachedColor(theme.accentHex);
     }
 
-    // Speedometer
+    // Speedometer (bar & color update immediately; label re-rasterization throttled to >=2 MPH or >=60ms)
     const mph = Math.round(state.speedMph);
     if (mph !== this.lastSpeedMph) {
       this.lastSpeedMph = mph;
-      this.speedValueLabel.text = `${String(mph)} MPH`;
       const ratio = Math.max(
         0,
         Math.min(1, (mph - MIN_SPEED_MPH) / Math.max(1, MAX_SPEED_MPH - MIN_SPEED_MPH)),
@@ -760,6 +618,19 @@ export class HighwayHud {
               : COLOR_SPEED_NORMAL;
         this.speedFillRect.color = speedColor;
         this.speedValueLabel.font.color = speedColor;
+      }
+      const elapsedSpeedMs = (state.elapsedSec - this.lastSpeedTextTimeSec) * 1000;
+      if (
+        this.lastSpeedLabelMph < 0 ||
+        elapsedSpeedMs < 0 ||
+        Math.abs(mph - this.lastSpeedLabelMph) >= 2 ||
+        elapsedSpeedMs >= 60 ||
+        state.isPaused ||
+        state.isGameOver
+      ) {
+        this.lastSpeedLabelMph = mph;
+        this.lastSpeedTextTimeSec = state.elapsedSec;
+        this.speedValueLabel.text = `${String(mph)} MPH`;
       }
     }
 
@@ -814,7 +685,7 @@ export class HighwayHud {
       }
       if (state.statusBannerColorHex !== this.lastBannerColorHex) {
         this.lastBannerColorHex = state.statusBannerColorHex;
-        const c = Color.fromHex(state.statusBannerColorHex);
+        const c = getCachedColor(state.statusBannerColorHex);
         this.bannerBgRect.strokeColor = c;
         this.bannerLabel.font.color = c;
       }
@@ -823,62 +694,28 @@ export class HighwayHud {
     // Pause / Game Over overlays
     const pauseVisible = state.isPaused && !state.isGameOver;
     const gameOverVisible = state.isGameOver;
-    if (pauseVisible !== this.lastPauseVisible || gameOverVisible !== this.lastGameOverVisible) {
+    if (
+      pauseVisible !== this.lastOverlayPauseVisible ||
+      gameOverVisible !== this.lastOverlayGameOverVisible
+    ) {
+      this.lastOverlayPauseVisible = pauseVisible;
+      this.lastOverlayGameOverVisible = gameOverVisible;
       if (gameOverVisible) {
         const km = (state.distanceMeters / 1000).toFixed(2);
-        this.gameOverScoreLabel.text = `FINAL SCORE: ${Math.floor(state.score).toLocaleString("en-US")}`;
-        this.gameOverBestLabel.text = `BEST SCORE: ${Math.floor(state.bestScore).toLocaleString("en-US")}`;
-        this.gameOverDistanceLabel.text = `DISTANCE: ${km} km   ·   SECTOR ${String(state.sector)}`;
-        this.gameOverCombatLabel.text = `ENEMIES WRECKED: ${String(state.enemiesDestroyed)}   ·   VANS DOCKED: ${String(state.vansDocked)}`;
+        this.overlay.sync({
+          showPause: false,
+          showGameOver: true,
+          scoreText: `FINAL SCORE: ${SCORE_FORMATTER.format(Math.floor(state.score))}`,
+          bestText: `BEST SCORE: ${SCORE_FORMATTER.format(Math.floor(state.bestScore))}`,
+          line3Text: `DISTANCE: ${km} km   ·   SECTOR ${String(state.sector)}`,
+          line4Text: `ENEMIES WRECKED: ${String(state.enemiesDestroyed)}   ·   VANS DOCKED: ${String(state.vansDocked)}`,
+        });
+      } else {
+        this.overlay.sync({
+          showPause: pauseVisible,
+          showGameOver: false,
+        });
       }
-      this.setOverlaysVisible(pauseVisible, gameOverVisible);
     }
-  }
-
-  releasePauseCards(): void {
-    this.pauseControlsCard.graphics.remove("default");
-    this.pauseTipsCard.graphics.remove("default");
-    this.pauseCardsBuilt = false;
-  }
-
-  private ensurePauseCardsBuilt(): void {
-    if (this.pauseCardsBuilt) {
-      return;
-    }
-    this.pauseCardsBuilt = true;
-
-    this.pauseControlsCard.graphics.use(
-      createPauseControlsCardCanvas({
-        rows: PAUSE_CONTROL_ROWS,
-        rowStartY: 86,
-        rowStepY: 48,
-      }),
-    );
-    this.pauseTipsCard.graphics.use(
-      createPauseTipsCardCanvas({
-        tips: PAUSE_GUIDE_TIPS,
-      }),
-    );
-  }
-
-  private setOverlaysVisible(pauseVisible: boolean, gameOverVisible: boolean): void {
-    if (pauseVisible) {
-      this.ensurePauseCardsBuilt();
-    }
-    this.lastPauseVisible = pauseVisible;
-    this.lastGameOverVisible = gameOverVisible;
-    this.overlayBackdrop.graphics.isVisible = pauseVisible || gameOverVisible;
-
-    for (const actor of this.pauseActors) {
-      actor.graphics.isVisible = pauseVisible;
-    }
-    this.pauseResumeBtn.setVisible(pauseVisible);
-    this.pauseLauncherBtn.setVisible(pauseVisible);
-
-    for (const actor of this.gameOverActors) {
-      actor.graphics.isVisible = gameOverVisible;
-    }
-    this.gameOverRetryBtn.setVisible(gameOverVisible);
-    this.gameOverLauncherBtn.setVisible(gameOverVisible);
   }
 }

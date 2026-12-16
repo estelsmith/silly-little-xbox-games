@@ -138,7 +138,10 @@ export function configureEnemyVehicleEntity(
   actor.z = 16;
   actor.graphics.opacity = 1;
   actor.graphics.isVisible = true;
-  actor.graphics.use(getEnemyVehicleGraphic(archetype));
+  const nextGraphic = getEnemyVehicleGraphic(archetype);
+  if (actor.graphics.current !== nextGraphic) {
+    actor.graphics.use(nextGraphic);
+  }
   actor.get(VehicleComponent).reconfigure(buildEnemyConfig(archetype, laneIndex, initialSpeedMph));
 }
 
@@ -175,7 +178,10 @@ export function configureCivilianVehicleEntity(
   actor.z = 14;
   actor.graphics.opacity = 1;
   actor.graphics.isVisible = true;
-  actor.graphics.use(getCivilianVehicleGraphic(archetype));
+  const nextGraphic = getCivilianVehicleGraphic(archetype);
+  if (actor.graphics.current !== nextGraphic) {
+    actor.graphics.use(nextGraphic);
+  }
   actor.get(VehicleComponent).reconfigure(buildCivilianConfig(archetype, laneIndex));
 }
 
@@ -212,6 +218,9 @@ export function configureWeaponsVanEntity(
   actor.z = 15;
   actor.graphics.opacity = 1;
   actor.graphics.isVisible = true;
-  actor.graphics.use(getWeaponsVanGraphic(true));
+  const nextGraphic = getWeaponsVanGraphic(true);
+  if (actor.graphics.current !== nextGraphic) {
+    actor.graphics.use(nextGraphic);
+  }
   actor.get(VehicleComponent).reconfigure(buildWeaponsVanConfig(laneIndex, gadget));
 }

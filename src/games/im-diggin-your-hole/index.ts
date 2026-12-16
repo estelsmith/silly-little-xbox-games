@@ -46,11 +46,12 @@ export function mountImDigginYourHole(
     gameId: GAME_ID,
     clearColor: new Color4(0.46, 0.77, 0.96, 1),
     engineFactory: options.engineFactory,
-    setup({ scene, canvas }) {
+    setup({ scene, canvas, fittedWidth, fittedHeight }) {
       const storage = options.storage !== undefined ? options.storage : getBrowserStorage();
       const sim = new DigSimulation(options.seed ?? 8112026, storage, true);
       const renderer = new WorldRenderer(scene, sim);
       const hud = new DigHud(container, sim);
+      hud.resize(fittedWidth, fittedHeight);
       const sound = new DigSoundPlayer(context.getAudioContext);
 
       // Reserve right-click exclusively for camera look; keep keyboard E / gamepad LT for Jetpack
@@ -235,7 +236,7 @@ export function mountImDigginYourHole(
 
         const musicActive = (sim.mode === "playing" || sim.mode === "shop") && !sim.frozen;
         sound.setMusicState(musicActive, sim.getPlayerDepth());
-        sound.setJetpackLoop(sim.mode === "playing" && sim.jetpackActive);
+        sound.setJetpackLoop(sim.mode === "playing" && !sim.frozen && sim.jetpackActive);
         renderer.update(dtSeconds);
         hud.update(snap.gamepadConnected);
       };
@@ -369,15 +370,14 @@ export function mountImDigginYourHole(
             nz?: unknown,
           ) => {
             if (typeof x === "number" && typeof y === "number" && typeof z === "number") {
-              sim.placedLamps.push({
-                id: `debug-lamp-${String(sim.placedLamps.length)}`,
-                pos: { x, y, z },
-                normal: {
+              sim.addDebugLamp(
+                { x, y, z },
+                {
                   x: typeof nx === "number" ? nx : 0,
                   y: typeof ny === "number" ? ny : 1,
                   z: typeof nz === "number" ? nz : 0,
                 },
-              });
+              );
               renderer.update(0);
             }
           },

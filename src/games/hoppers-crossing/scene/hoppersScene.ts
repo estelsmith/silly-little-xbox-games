@@ -1,4 +1,9 @@
-import { Actor, Scene, type Engine, type System } from "excalibur";
+import { Actor, FontCache, Scene, type Engine, type System } from "excalibur";
+import {
+  handleGameOverOverlayInput,
+  handlePauseOverlayInput,
+} from "../../../shared/pauseOverlay.ts";
+import { detachNonLabelGraphics, flushSceneQueries } from "../../../shared/poolable.ts";
 import type { GameContext } from "../../../shared/types.ts";
 import { clearCachedUiFonts } from "../../../shared/ui.ts";
 import { CrossingAudioEngine } from "../audio/crossingAudio.ts";
@@ -27,7 +32,6 @@ import {
 import {
   clearCrossingBackdropCache,
   createCrossingBackdropEntity,
-  detachCrossingBackdropGraphic,
 } from "../entities/crossingBackdropEntity.ts";
 import { clearCrossingGraphicsCache } from "../entities/crossingGraphics.ts";
 import { createFrogEntity, resetFrogEntityToStart } from "../entities/frogEntity.ts";
@@ -47,11 +51,11 @@ export class HoppersCrossingScene extends Scene {
   private readonly particles = new CrossingParticleBatch();
   private readonly pools = new HoppersEntityPools(this);
   private hud: HoppersHud | null = null;
-  private backdrop: Actor | null = null;
   private frog: Actor | null = null;
   private ecsSystems: System[] = [];
   private isActive = false;
-  private initialized = false;
+  private systemsInitialized = false;
+  private sceneBuilt = false;
 
   constructor(private readonly context: GameContext) {
     super();
@@ -59,16 +63,21 @@ export class HoppersCrossingScene extends Scene {
   }
 
   override onInitialize(_engine: Engine): void {
-    if (this.initialized) {
+    this.ensureSceneBuilt();
+  }
+
+  private ensureSystemsInitialized(): void {
+    if (this.systemsInitialized) {
       return;
     }
-    this.initialized = true;
+    this.systemsInitialized = true;
 
     const frogControlSystem = new FrogControlSystem(
       this.world,
       this.context.input,
       this.state,
       this.audio,
+      this.pools,
     );
 
     this.ecsSystems = [
@@ -94,6 +103,7 @@ export class HoppersCrossingScene extends Scene {
             this.triggerGameOver();
           },
         },
+        this.pools,
       ),
       new VfxSystem(this.world, this.state, this.particles),
     ];
@@ -101,9 +111,17 @@ export class HoppersCrossingScene extends Scene {
     for (const system of this.ecsSystems) {
       this.world.add(system);
     }
+  }
 
-    this.backdrop = createCrossingBackdropEntity(this.state);
-    this.add(this.backdrop);
+  private ensureSceneBuilt(): void {
+    this.ensureSystemsInitialized();
+    if (this.sceneBuilt) {
+      return;
+    }
+    this.sceneBuilt = true;
+
+    const backdrop = createCrossingBackdropEntity(this.state);
+    this.add(backdrop);
     this.particles.attachToScene(this);
     this.pools.warm();
 
@@ -151,6 +169,7 @@ export class HoppersCrossingScene extends Scene {
 
   override onActivate(): void {
     this.isActive = true;
+    this.ensureSceneBuilt();
     this.resetMatch();
 
     this.context.debug?.register(
@@ -195,26 +214,25 @@ export class HoppersCrossingScene extends Scene {
 
   override onDeactivate(): void {
     this.isActive = false;
+    this.sceneBuilt = false;
     this.audio.dispose();
     this.context.debug?.unregister("hoppers-crossing");
-    if (this.backdrop && !this.backdrop.isKilled) {
-      detachCrossingBackdropGraphic(this.backdrop);
-    }
-    if (this.frog && !this.frog.isKilled) {
-      this.frog.graphics.remove("default");
-      this.frog.get(FrogComponent).lastGraphicMask = -1;
-    }
-    this.pools.detachAllLaneGraphics();
-    this.pools.releaseAllFloatingTexts();
+    this.hud?.dispose();
+    this.hud = null;
+    this.frog = null;
+    detachNonLabelGraphics(this.world.entityManager.entities);
+    this.clear(false);
+    this.pools.clear();
     this.particles.clear();
+    flushSceneQueries(this);
     clearCrossingGraphicsCache();
     clearCrossingBackdropCache();
+    FontCache.clearCache();
     clearCachedUiFonts();
-    this.hud?.releasePauseCards();
-    this.hud?.resetPointers();
     this.state.isGodMode = false;
     this.state.isDebugPanelPaused = false;
     this.state.persistRecords();
+    this.camera.clearAllStrategies();
     this.camera.pos.setTo(CROSSING_WIDTH / 2, CROSSING_HEIGHT / 2);
     this.setCanvasCursor("default");
   }
@@ -261,6 +279,7 @@ export class HoppersCrossingScene extends Scene {
     const wasDebugPaused = this.state.isDebugPanelPaused;
     this.pools.releaseAllFloatingTexts();
     this.particles.clear();
+    this.audio.resetSequence();
     this.state.reset();
     this.state.isDebugPanelPaused = wasDebugPaused;
     this.rebuildLanesForLevel(1);
@@ -466,8 +485,11 @@ export class HoppersCrossingScene extends Scene {
 
   private fillNextEmptyBay(): boolean {
     const empty = this.state.getEmptyBayIndices();
-    const target = empty[0];
+    let target = empty[0];
     if (target === undefined) {
+      target = this.state.bays.findIndex((bay) => bay !== "filled");
+    }
+    if (target < 0) {
       return false;
     }
     this.state.setBayState(target, "filled");
@@ -576,45 +598,32 @@ export class HoppersCrossingScene extends Scene {
   }
 
   private handlePauseInput(): void {
-    const input = this.context.input;
-    const hud = this.hud;
-    if (!hud) return;
-
-    if (input.justPressed("left") || input.justPressed("right")) {
-      hud.setPauseFocus(hud.getPauseFocusIndex() === 0 ? 1 : 0);
-      this.context.uiSounds?.playMove();
-    } else if (input.justPressed("cancel")) {
-      this.context.uiSounds?.playBack();
-      this.setPaused(false);
-    } else if (input.justPressed("confirm")) {
-      if (hud.getPauseFocusIndex() === 0) {
-        this.context.uiSounds?.playConfirm();
+    handlePauseOverlayInput(
+      this.context.input,
+      this.hud?.overlay ?? null,
+      this.context.uiSounds,
+      () => {
         this.setPaused(false);
-      } else {
+      },
+      () => {
         this.context.returnToLauncher();
-      }
-    }
+      },
+    );
   }
 
   private handleGameOverInput(): void {
-    const input = this.context.input;
-    const hud = this.hud;
-    if (!hud) return;
-
-    if (input.justPressed("left") || input.justPressed("right")) {
-      hud.setGameOverFocus(hud.getGameOverFocusIndex() === 0 ? 1 : 0);
-      this.context.uiSounds?.playMove();
-    } else if (input.justPressed("cancel") || input.justPressed("pause")) {
-      this.context.returnToLauncher();
-    } else if (input.justPressed("confirm")) {
-      if (hud.getGameOverFocusIndex() === 0) {
-        this.context.uiSounds?.playConfirm();
+    handleGameOverOverlayInput(
+      this.context.input,
+      this.hud?.overlay ?? null,
+      this.context.uiSounds,
+      () => {
         this.resetMatch();
         this.syncAudioPlayback();
-      } else {
+      },
+      () => {
         this.context.returnToLauncher();
-      }
-    }
+      },
+    );
   }
 
   private stepSimulationFrame(dtMs = 16): void {

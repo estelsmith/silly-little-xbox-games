@@ -586,4 +586,19 @@ describe("DigSimulation", () => {
     expect(fastStick.y).toBeGreaterThan(-4.5);
     expect(fastStick.vy).toBeGreaterThan(0);
   });
+
+  it("reuses frozen empty events array and enforces MAX_PLACED_LAMPS in addDebugLamp", () => {
+    const sim = new DigSimulation(8112026, null, false);
+    sim.consumeEvents();
+    const emptyA = sim.consumeEvents();
+    const emptyB = sim.consumeEvents();
+    expect(emptyA).toBe(emptyB);
+    expect(emptyA.length).toBe(0);
+
+    for (let i = 0; i < MAX_PLACED_LAMPS + 5; i += 1) {
+      sim.addDebugLamp({ x: i * 0.1, y: -2, z: 0 });
+    }
+    expect(sim.placedLamps.length).toBe(MAX_PLACED_LAMPS);
+    expect(sim.placedLamps[0]?.pos.x).toBeCloseTo(0.5, 4);
+  });
 });
