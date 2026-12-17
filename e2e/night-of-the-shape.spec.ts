@@ -40,13 +40,25 @@ test.describe("Night of the Shape (3D Babylon.js)", () => {
     );
     expect(loadedModels).toBe(15);
 
-    // 0. Main Menu establishing shot
+    // 0. Main Menu establishing shot (with Night 1/2/3 selector verification)
     await page.evaluate(() => {
       window.__GAME_DEBUG__?.invoke("freezeSim", true);
     });
     await waitForAnimationFrames(page, 4);
     await expect(page.locator('[data-menu-option="start"]')).toBeVisible();
+    await expect(page.locator('[data-night-picker="true"]')).toBeVisible();
     await expect(page).toHaveScreenshot("00-main-menu.png");
+
+    // Verify cycling Nights on the title screen (Night 1 -> Night 2 -> Night 3 Blood Moon -> Night 1)
+    await page.locator('[data-night-next="true"]').click();
+    await waitForAnimationFrames(page, 2);
+    expect(await page.evaluate(() => window.__GAME_DEBUG__?.getState()?.["nightId"])).toBe(2);
+    await page.locator('[data-night-next="true"]').click();
+    await waitForAnimationFrames(page, 2);
+    expect(await page.evaluate(() => window.__GAME_DEBUG__?.getState()?.["nightId"])).toBe(3);
+    await page.locator('[data-night-next="true"]').click();
+    await waitForAnimationFrames(page, 2);
+    expect(await page.evaluate(() => window.__GAME_DEBUG__?.getState()?.["nightId"])).toBe(1);
 
     // 1. Begin the Hunt -> starts in First-Person Killer view with gleaming kitchen knife
     await page.locator('[data-menu-option="start"]').click();
@@ -82,12 +94,13 @@ test.describe("Night of the Shape (3D Babylon.js)", () => {
     const movedZ = await page.evaluate(() => Number(window.__GAME_DEBUG__?.getState()?.["z"] ?? 0));
     expect(movedZ).toBeGreaterThan(startZ + 0.3);
 
-    // Position behind target 0 and slash with KeyR (actionSecondary)
+    // Position behind target 0 -> verify contextual kill telegraph & slash with KeyR (actionSecondary)
     await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
       dbg?.getActive()?.actions?.["positionNearTarget"]?.(0, 1.35);
     });
     await waitForAnimationFrames(page, 2);
+    await expect(page.locator('[data-contextual-prompt="true"]')).toBeVisible();
     await pressKeyHeld(page, "KeyR", 4);
     await waitForAnimationFrames(page, 14);
 
@@ -213,11 +226,13 @@ test.describe("Night of the Shape (3D Babylon.js)", () => {
       window.__GAME_DEBUG__?.getActive()?.actions?.["setInputMode"]?.(null);
     });
 
-    // 6. Victory Modal ("THE NIGHT IS YOURS")
+    // 6. Victory Modal ("THE NIGHT IS YOURS" + Slasher Rank & Score Breakdown)
     await page.evaluate(() => {
       window.__GAME_DEBUG__?.getActive()?.actions?.["triggerVictory"]?.();
     });
     await waitForAnimationFrames(page, 3);
+    await expect(page.locator('[data-victory-rank="true"]')).toBeVisible();
+    await expect(page.locator('[data-victory-score="true"]')).toBeVisible();
     await expect(page).toHaveScreenshot("05-victory.png");
 
     // 7. Victory -> Main Menu -> Return to Launcher -> clean Babylon teardown & Excalibur resume

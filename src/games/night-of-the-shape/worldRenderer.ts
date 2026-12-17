@@ -25,6 +25,7 @@ import {
   PLAYER_EYE_HEIGHT,
   SIDEWALK_OUTER_HALF_WIDTH,
   STREET_HALF_WIDTH,
+  TOWN_FUSE_BOXES,
   TOWN_HALF_SIZE,
   TOWN_HOUSES,
   TOWN_PROPS,
@@ -60,6 +61,14 @@ interface TownspersonVisual {
   readonly markerMat: StandardMaterial;
   readonly auraRing: Mesh;
   readonly auraMat: StandardMaterial;
+  readonly flashlightCone: Mesh;
+}
+
+interface FuseBoxVisual {
+  readonly id: string;
+  readonly houseId: string;
+  readonly ledMat: StandardMaterial;
+  lastSabotaged: boolean | null;
 }
 
 interface ParticleSlot {
@@ -275,6 +284,13 @@ export class TownWorldRenderer {
   private readonly staticMeshes: Mesh[] = [];
   private readonly dynamicMaterials: StandardMaterial[] = [];
   private readonly lampPoolLights: PointLight[] = [];
+  private readonly fuseBoxVisuals: FuseBoxVisual[] = [];
+  private readonly houseLampMeshes = new Map<string, Mesh[]>();
+
+  private readonly moonDirLight: DirectionalLight;
+  private moonMat: StandardMaterial | null = null;
+  private readonly moonHaloMats: StandardMaterial[] = [];
+  private lastBloodMoon: boolean | null = null;
 
   private playerRig: CharacterRigRefs;
   private redStainMesh: Mesh;
@@ -288,6 +304,7 @@ export class TownWorldRenderer {
   private fpKnifeFallback: Mesh;
 
   private readonly townVisuals = new Map<string, TownspersonVisual>();
+  private readonly flashlightConeMat: StandardMaterial;
   private readonly particles: ParticleSlot[] = [];
   private particleCursor = 0;
   private readonly hitParticleMat: StandardMaterial;
@@ -329,6 +346,14 @@ export class TownWorldRenderer {
     moonDir.diffuse = new Color3(0.62, 0.74, 0.96);
     moonDir.specular = new Color3(0.42, 0.5, 0.68);
     moonDir.intensity = 0.72;
+    this.moonDirLight = moonDir;
+
+    this.flashlightConeMat = this.createMaterial("watch-flashlight-cone-mat", new Color3(0, 0, 0), {
+      emissive: new Color3(1.0, 0.92, 0.66),
+      alpha: 0.13,
+      disableLighting: true,
+    });
+    this.flashlightConeMat.backFaceCulling = false;
 
     // 4 pooled warm sodium-amber streetlamp PointLights dynamically snapped to nearest lamps
     for (let i = 0; i < MAX_STREET_LIGHTS; i += 1) {
@@ -344,8 +369,9 @@ export class TownWorldRenderer {
       this.lampPoolLights.push(lampLight);
     }
 
-    // Build ground, streets, sidewalks, moon & perimeter backdrop
+    // Build ground, streets, sidewalks, moon, perimeter backdrop & exterior house fuse boxes
     this.buildGroundAndSky();
+    this.buildFuseBoxes();
 
     // Red stain (Dead by Daylight-style subtle killer ground glow ahead of The Shape)
     this.redStainMat = this.createMaterial("red-stain-mat", new Color3(0, 0, 0), {
@@ -813,6 +839,7 @@ export class TownWorldRenderer {
       emissive: new Color3(0.96, 0.9, 0.74),
       disableLighting: true,
     });
+    this.moonMat = moonMat;
     const moon = CreateSphere("harvest-moon", { diameter: 11.2, segments: 18 }, scene);
     moon.position.copyFrom(moonPos);
     moon.material = moonMat;
@@ -830,6 +857,7 @@ export class TownWorldRenderer {
         alpha,
         disableLighting: true,
       });
+      this.moonHaloMats.push(haloMat);
       const halo = CreateDisc(`moon-halo-${String(idx)}`, { radius, tessellation: 28 }, scene);
       halo.position.set(moonPos.x * 1.03, moonPos.y * 1.01, moonPos.z + 2.5 + idx * 1.5);
       halo.lookAt(Vector3.Zero());
@@ -937,6 +965,69 @@ export class TownWorldRenderer {
     }
   }
 
+  private buildFuseBoxes(): void {
+    const scene = this.scene;
+    const steelMat = this.createMaterial("fuse-box-steel-mat", new Color3(0.24, 0.27, 0.3), {
+      specular: new Color3(0.32, 0.35, 0.38),
+      maxSimultaneousLights: 4,
+    });
+    const conduitMat = this.createMaterial("fuse-box-conduit-mat", new Color3(0.14, 0.16, 0.18), {
+      maxSimultaneousLights: 4,
+    });
+
+    for (const box of TOWN_FUSE_BOXES) {
+      const root = new TransformNode(`fuse-root-${box.id}`, scene);
+      root.position.set(box.x, 1.32, box.z);
+      root.rotation.y = box.yaw;
+
+      const body = CreateBox(
+        `fuse-body-${box.id}`,
+        { width: 0.42, height: 0.54, depth: 0.18 },
+        scene,
+      );
+      body.parent = root;
+      body.material = steelMat;
+      body.isPickable = false;
+      body.freezeWorldMatrix();
+      this.staticMeshes.push(body);
+
+      const conduit = CreateCylinder(
+        `fuse-conduit-${box.id}`,
+        { height: 1.35, diameter: 0.055, tessellation: 8 },
+        scene,
+      );
+      conduit.parent = root;
+      conduit.position.set(0, -0.72, -0.02);
+      conduit.material = conduitMat;
+      conduit.isPickable = false;
+      conduit.freezeWorldMatrix();
+      this.staticMeshes.push(conduit);
+
+      const ledMat = this.createMaterial(`fuse-led-mat-${box.id}`, new Color3(0, 0, 0), {
+        emissive: new Color3(0.22, 0.96, 0.44),
+        disableLighting: true,
+      });
+      const led = CreateBox(
+        `fuse-led-${box.id}`,
+        { width: 0.14, height: 0.08, depth: 0.04 },
+        scene,
+      );
+      led.parent = root;
+      led.position.set(0, 0.12, 0.095);
+      led.material = ledMat;
+      led.isPickable = false;
+      led.freezeWorldMatrix();
+      this.staticMeshes.push(led);
+
+      this.fuseBoxVisuals.push({
+        id: box.id,
+        houseId: box.houseId,
+        ledMat,
+        lastSabotaged: null,
+      });
+    }
+  }
+
   private createFallbackCharacter(name: string, color: Color3, height: number): CharacterRigRefs {
     const root = new TransformNode(`${name}-root`, this.scene);
     const body = CreateCylinder(
@@ -1019,6 +1110,19 @@ export class TownWorldRenderer {
     auraRing.isPickable = false;
     auraRing.setEnabled(false);
 
+    // Sweeping warm flashlight cone for Neighborhood Watch patrollers (zero extra PointLights!)
+    const flashlightCone = CreateCylinder(
+      `flashlight-cone-${person.id}`,
+      { height: 6.4, diameterTop: 0.14, diameterBottom: 2.3, tessellation: 14 },
+      this.scene,
+    );
+    flashlightCone.parent = rig.root;
+    flashlightCone.rotation.x = -Math.PI / 2 + 0.1;
+    flashlightCone.position.set(0.24, 1.02, 3.45);
+    flashlightCone.material = this.flashlightConeMat;
+    flashlightCone.isPickable = false;
+    flashlightCone.setEnabled(person.archetype === "watch");
+
     return {
       id: person.id,
       rig,
@@ -1028,6 +1132,7 @@ export class TownWorldRenderer {
       markerMat,
       auraRing,
       auraMat,
+      flashlightCone,
     };
   }
 
@@ -1080,7 +1185,7 @@ export class TownWorldRenderer {
       }
     }
 
-    // 4. Populate suburban houses
+    // 4. Populate suburban houses (record interior lamp meshes on enterable houses for fuse-box blackouts!)
     for (const house of TOWN_HOUSES) {
       const inst = this.catalog.instantiate(house.variant, {
         namePrefix: house.id,
@@ -1091,6 +1196,15 @@ export class TownWorldRenderer {
         inst.root.rotation.y = house.yaw;
         inst.freeze();
         this.staticInstances.push(inst);
+        if (house.enterable) {
+          const lampMeshes: Mesh[] = [];
+          for (const m of inst.root.getChildMeshes(false)) {
+            if (m instanceof Mesh && m.name.includes("OpenHouseLamp")) {
+              lampMeshes.push(m);
+            }
+          }
+          this.houseLampMeshes.set(house.id, lampMeshes);
+        }
       }
     }
 
@@ -1118,6 +1232,8 @@ export class TownWorldRenderer {
         this.spawnHitBurst(ev.x, 1.15, ev.z, ev.type === "kill" ? 14 : 7);
       } else if (ev.type === "killCamImpact") {
         this.spawnHitBurst(ev.x, 1.38, ev.z, ev.heavy ? 16 : 10);
+      } else if (ev.type === "fuseSabotaged") {
+        this.spawnHitBurst(ev.x, 1.35, ev.z, 12);
       }
     }
   }
@@ -1159,11 +1275,60 @@ export class TownWorldRenderer {
 
     const killCamPose = this.sim.activeKillCam ? computeKillCamPose(this.sim.activeKillCam) : null;
 
+    this.updateNightAtmosphere();
+    this.updateFuseBoxVisuals();
     this.updatePlayerVisuals(killCamPose);
     this.updateTownspeopleVisuals(killCamPose);
     this.updateCamera(dtSec, killCamPose);
     this.updateNearestStreetLights();
     this.updateParticles(dtSec);
+  }
+
+  private updateNightAtmosphere(): void {
+    const bloodMoon = this.sim.getNightPreset().bloodMoon;
+    if (this.lastBloodMoon === bloodMoon) {
+      return;
+    }
+    this.lastBloodMoon = bloodMoon;
+    if (bloodMoon) {
+      this.scene.fogColor.set(0.11, 0.045, 0.065);
+      this.scene.fogDensity = 0.0195;
+      this.moonDirLight.diffuse.set(0.86, 0.42, 0.42);
+      this.moonMat?.emissiveColor.set(0.96, 0.34, 0.24);
+      for (const halo of this.moonHaloMats) {
+        halo.emissiveColor.set(0.92, 0.24, 0.18);
+      }
+    } else {
+      this.scene.fogColor.set(0.055, 0.075, 0.125);
+      this.scene.fogDensity = 0.0175;
+      this.moonDirLight.diffuse.set(0.62, 0.74, 0.96);
+      this.moonMat?.emissiveColor.set(0.96, 0.9, 0.74);
+      for (const halo of this.moonHaloMats) {
+        halo.emissiveColor.set(0.86, 0.82, 0.68);
+      }
+    }
+  }
+
+  private updateFuseBoxVisuals(): void {
+    for (const vis of this.fuseBoxVisuals) {
+      const powered = this.sim.isHousePowered(vis.houseId);
+      const sabotaged = !powered;
+      if (vis.lastSabotaged === sabotaged) {
+        continue;
+      }
+      vis.lastSabotaged = sabotaged;
+      if (sabotaged) {
+        vis.ledMat.emissiveColor.set(0.65, 0.08, 0.08);
+      } else {
+        vis.ledMat.emissiveColor.set(0.22, 0.96, 0.44);
+      }
+      const lamps = this.houseLampMeshes.get(vis.houseId);
+      if (lamps) {
+        for (const lamp of lamps) {
+          lamp.isVisible = powered;
+        }
+      }
+    }
   }
 
   private applyCharacterPose(rig: CharacterRigRefs, pose: KillCamCharacterPose): void {
@@ -1352,6 +1517,7 @@ export class TownWorldRenderer {
         this.applyCharacterPose(vis.rig, killCamPose.victim);
         vis.markerRoot.setEnabled(false);
         vis.auraRing.setEnabled(false);
+        vis.flashlightCone.setEnabled(false);
         continue;
       }
 
@@ -1371,11 +1537,16 @@ export class TownWorldRenderer {
         vis.rig.root.position.y = p * 0.16;
         vis.markerRoot.setEnabled(false);
         vis.auraRing.setEnabled(false);
+        vis.flashlightCone.setEnabled(false);
         continue;
       }
 
       vis.rig.root.rotation.x = 0;
       vis.rig.root.position.y = 0;
+      vis.flashlightCone.setEnabled(person.archetype === "watch");
+      if (person.archetype === "watch") {
+        vis.flashlightCone.rotation.y = Math.sin(this.animClock * 1.3 + person.x) * 0.16;
+      }
 
       const stride = Math.sin(person.walkPhase);
       const speedRatio = Math.min(1.3, person.speed / 2.2);
@@ -1389,14 +1560,21 @@ export class TownWorldRenderer {
       if (vis.rig.armLeft && vis.rig.armRight) {
         const amp = (isFleeing ? 0.85 : 0.34) * Math.min(1, speedRatio);
         vis.rig.armLeft.rotation.x = -stride * amp - (isFleeing ? 0.45 : 0);
-        vis.rig.armRight.rotation.x = stride * amp - (isFleeing ? 0.45 : 0);
+        vis.rig.armRight.rotation.x =
+          person.archetype === "watch" && !isFleeing
+            ? -0.78
+            : stride * amp - (isFleeing ? 0.45 : 0);
       }
       if (vis.rig.torso) {
         vis.rig.torso.rotation.x = isFleeing ? 0.22 : 0.02;
       }
       if (vis.rig.head) {
         vis.rig.head.rotation.y =
-          person.state === "routine_idle" ? Math.sin(this.animClock * 1.4 + person.x) * 0.35 : 0;
+          person.glanceTimer > 0
+            ? Math.sin(person.glanceTimer * 4.2) * 1.15
+            : person.state === "routine_idle" || person.state === "investigate_fuse"
+              ? Math.sin(this.animClock * 1.4 + person.x) * 0.35
+              : 0;
       }
 
       // Awareness indicator (? yellow when suspicious, ! bright red when fleeing)
@@ -1536,7 +1714,7 @@ export class TownWorldRenderer {
       sources.push({ x: lamp.x, y: 4.35, z: lamp.z, distSq: dx * dx + dz * dz });
     }
     for (const house of TOWN_HOUSES) {
-      if (!house.enterable) continue;
+      if (!house.enterable || !this.sim.isHousePowered(house.id)) continue;
       const dx = house.x - px;
       const dz = house.z - pz;
       sources.push({ x: house.x, y: 2.65, z: house.z, distSq: dx * dx + dz * dz });
@@ -1602,9 +1780,13 @@ export class TownWorldRenderer {
       vis.markerDot.dispose();
       vis.markerRoot.dispose();
       vis.auraRing.dispose();
+      vis.flashlightCone.dispose();
       vis.rig.root.dispose();
     }
     this.townVisuals.clear();
+    this.fuseBoxVisuals.length = 0;
+    this.houseLampMeshes.clear();
+    this.moonHaloMats.length = 0;
 
     for (const inst of this.staticInstances) {
       inst.dispose();

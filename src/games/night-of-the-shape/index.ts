@@ -3,7 +3,7 @@ import { Color4 } from "@babylonjs/core/Maths/math.color";
 import { mountBabylonGame } from "../../shared/babylonHost.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import type { CustomGameContext, GameRuntimeHandle } from "../../shared/types.ts";
-import { GAME_ID, GAME_TITLE, SLASH_DURATION_SEC, TOWN_HOUSES } from "./config.ts";
+import { GAME_ID, GAME_TITLE, SLASH_DURATION_SEC, TOWN_HOUSES, type NightId } from "./config.ts";
 import { StalkerHud } from "./hud.ts";
 import { getKillCamProgress, KILL_CAM_VARIANTS, type KillCamVariant } from "./killCams.ts";
 import { StalkerSimulation, type EvilWithinTier, type SimEvent } from "./simulation.ts";
@@ -110,6 +110,22 @@ export function mountNightOfTheShape(
                 durationMs: ev.heavy ? 240 : 140,
                 weakMagnitude: ev.heavy ? 0.75 : 0.45,
                 strongMagnitude: ev.heavy ? 0.9 : 0.55,
+              });
+              break;
+            case "fuseSabotaged":
+              sound.playFuseSabotage();
+              context.input.rumble?.({
+                durationMs: 185,
+                weakMagnitude: 0.6,
+                strongMagnitude: 0.5,
+              });
+              break;
+            case "bodyDiscovered":
+              sound.playSpotted();
+              context.input.rumble?.({
+                durationMs: 140,
+                weakMagnitude: 0.5,
+                strongMagnitude: 0.35,
               });
               break;
             case "spotted":
@@ -345,6 +361,34 @@ export function mountNightOfTheShape(
           },
           {
             kind: "number",
+            id: "nightId",
+            label: "Night (1–3)",
+            min: 1,
+            max: 3,
+            step: 1,
+            presets: [1, 2, 3],
+            get: () => sim.selectedNightId,
+            set: (value) => {
+              const night: NightId = value >= 3 ? 3 : value >= 2 ? 2 : 1;
+              sim.selectNight(night);
+              renderer.update(0);
+              hud.update(isXboxControlsActive());
+            },
+          },
+          {
+            kind: "action",
+            id: "sabotageNwFuse",
+            label: "Sabotage NW Fuse Box",
+            run: () => {
+              sim.mode = "playing";
+              sim.activeKillCam = null;
+              sim.sabotageFuseBoxById("fuse-nw-1");
+              renderer.update(0);
+              hud.update(isXboxControlsActive());
+            },
+          },
+          {
+            kind: "number",
             id: "evilTier",
             label: "Evil Within Tier",
             min: 1,
@@ -521,16 +565,32 @@ export function mountNightOfTheShape(
             renderer.update(0);
             hud.update(isXboxControlsActive());
           },
+          selectNight: (night: unknown) => {
+            if (night === 1 || night === 2 || night === 3) {
+              sim.selectNight(night);
+              renderer.update(0);
+              hud.update(isXboxControlsActive());
+            }
+          },
+          sabotageFuseBox: (fuseId: unknown) => {
+            if (typeof fuseId === "string") {
+              sim.sabotageFuseBoxById(fuseId);
+              renderer.update(0);
+              hud.update(isXboxControlsActive());
+            }
+          },
           triggerVictory: () => {
             for (const person of sim.townspeople) {
               person.hp = 0;
               person.state = "eliminated";
               person.eliminatedProgress = 1;
             }
-            sim.stealthKills = Math.max(sim.stealthKills, 5);
-            sim.totalSlashes = Math.max(sim.totalSlashes, 9);
-            sim.mode = "victory";
-            sim.victorySelectedIndex = 0;
+            sim.stealthKills = Math.max(sim.stealthKills, 9);
+            sim.environmentalKills = Math.max(sim.environmentalKills, 2);
+            sim.fuseBoxesSabotaged = Math.max(sim.fuseBoxesSabotaged, 1);
+            sim.totalSlashes = Math.max(sim.totalSlashes, 12);
+            sim.elapsedNightSec = Math.max(sim.elapsedNightSec, 94);
+            sim.completeNight();
             renderer.update(0);
             hud.update(isXboxControlsActive());
           },
@@ -542,6 +602,7 @@ export function mountNightOfTheShape(
         getState: () => ({
           runtime: "babylon",
           mode: sim.mode,
+          nightId: sim.selectedNightId,
           isPaused: sim.mode === "paused",
           frozen: sim.frozen,
           debugPanelPaused: sim.debugPanelPaused,
@@ -552,6 +613,7 @@ export function mountNightOfTheShape(
           evilProgress: Number(sim.evilProgress.toFixed(2)),
           isIndoors: sim.isIndoors,
           isStalking: sim.isStalking,
+          contextualPrompt: sim.contextualPrompt?.kind ?? null,
           x: Number(sim.playerX.toFixed(2)),
           z: Number(sim.playerZ.toFixed(2)),
           yaw: Number(sim.playerYaw.toFixed(3)),
@@ -560,8 +622,13 @@ export function mountNightOfTheShape(
           eliminated: sim.getEliminatedCount(),
           totalTargets: sim.townspeople.length,
           stealthKills: sim.stealthKills,
+          environmentalKills: sim.environmentalKills,
+          fuseBoxesSabotaged: sim.fuseBoxesSabotaged,
+          bodiesDiscovered: sim.bodiesDiscovered,
           totalSlashes: sim.totalSlashes,
           activeChases: sim.activeChaseCount,
+          lastScore: sim.lastScoreBreakdown?.totalScore ?? null,
+          lastRank: sim.lastScoreBreakdown?.rank ?? null,
           nearestDist: Number.isFinite(sim.nearestTargetDist)
             ? Number(sim.nearestTargetDist.toFixed(2))
             : -1,

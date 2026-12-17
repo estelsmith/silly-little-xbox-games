@@ -51,14 +51,24 @@ const PAUSE_TIPS: readonly PauseTipSpec[] = [
     title: "SILENT & ENVIRONMENTAL KILLS",
     colorHex: "#fb923c",
     xboxTokens: [
-      "Strike unaware townspeople with ",
+      "Strike unaware prey with ",
       { glyph: "RT" },
-      " for a cinematic kill cam — ambush near parked cars or house walls for Hood Slams & Wall Pins.",
+      " for a kill cam. Watch the reticle for HOOD SLAM & WALL PIN setups.",
     ],
     keyboardParts: [
-      "Strike unaware townspeople with ",
+      "Strike unaware prey with ",
       { key: "LMB" },
-      " for a cinematic kill cam — ambush near parked cars or house walls for Hood Slams & Wall Pins.",
+      " for a kill cam. Watch the reticle for HOOD SLAM & WALL PIN setups.",
+    ],
+  },
+  {
+    title: "FUSE BOXES & BODY DISCOVERY",
+    colorHex: "#38bdf8",
+    xboxTokens: [
+      "Slash green breaker boxes on open houses to cut power and lure residents outside. Keep bodies off main streets!",
+    ],
+    keyboardParts: [
+      "Slash green breaker boxes on open houses to cut power and lure residents outside. Keep bodies off main streets!",
     ],
   },
   {
@@ -67,36 +77,22 @@ const PAUSE_TIPS: readonly PauseTipSpec[] = [
     xboxTokens: [
       "Hold ",
       { glyph: "LT" },
-      " while watching townspeople (even through open house windows) to climb Tiers I → II → III for 1-hit Exposed takedowns.",
+      " while watching townspeople (even through open windows) to reach Tier III Exposed for 1-hit takedowns.",
     ],
     keyboardParts: [
       "Hold ",
       { key: "Shift" },
-      " while watching townspeople (even through open house windows) to climb Tiers I → II → III for 1-hit Exposed takedowns.",
+      " while watching townspeople (even through open windows) to reach Tier III Exposed for 1-hit takedowns.",
     ],
   },
   {
-    title: "ENTERABLE HOUSES",
+    title: "WATCH PATROLS & CAUTIOUS PREY",
     colorHex: "#f87171",
     xboxTokens: [
-      "Slip through open front or back doors to stalk residents inside Hollowbrook's lit living rooms.",
+      "Flank flashlight patrollers from behind and watch for nervous walkers glancing over their shoulder.",
     ],
     keyboardParts: [
-      "Slip through open front or back doors to stalk residents inside Hollowbrook's lit living rooms.",
-    ],
-  },
-  {
-    title: "SWITCH PERSPECTIVE",
-    colorHex: "#93c5fd",
-    xboxTokens: [
-      "Press ",
-      { glyph: "Y" },
-      " anytime to switch between First-Person Killer view and Third-Person Stalker view.",
-    ],
-    keyboardParts: [
-      "Press ",
-      { key: "Q" },
-      " anytime to switch between First-Person Killer view and Third-Person Stalker view.",
+      "Flank flashlight patrollers from behind and watch for nervous walkers glancing over their shoulder.",
     ],
   },
 ];
@@ -183,13 +179,13 @@ const HUD_STYLES = `
 }
 .shape-pips {
   display: flex;
-  gap: 7px;
+  gap: 5px;
   margin-top: 10px;
 }
 .shape-pip {
-  width: 22px;
-  height: 9px;
-  border-radius: 4px;
+  width: 15px;
+  height: 8px;
+  border-radius: 3px;
   background: #f59e0b;
   border: 1px solid rgba(255, 215, 130, 0.45);
 }
@@ -298,6 +294,161 @@ const HUD_STYLES = `
   margin-top: -8px;
   border-color: #ef4444;
   background: rgba(239, 68, 68, 0.32);
+}
+.shape-reticle.fuse-range {
+  width: 16px;
+  height: 16px;
+  margin-left: -8px;
+  margin-top: -8px;
+  border-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.3);
+}
+.shape-reticle-prompt {
+  position: absolute;
+  left: 50%;
+  top: calc(50% + 18px);
+  transform: translateX(-50%);
+  padding: 4px 12px;
+  border-radius: 6px;
+  background: rgba(10, 12, 18, 0.88);
+  border: 1.5px solid rgba(239, 68, 68, 0.85);
+  color: #fecaca;
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 1.6px;
+  text-transform: uppercase;
+  white-space: nowrap;
+  display: none;
+}
+.shape-reticle-prompt.env {
+  border-color: rgba(251, 146, 60, 0.92);
+  color: #ffedd5;
+}
+.shape-reticle-prompt.fuse {
+  border-color: rgba(56, 189, 248, 0.9);
+  color: #e0f2fe;
+}
+.shape-night-picker {
+  width: 310px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 4px;
+  border-radius: 12px;
+  background: rgba(10, 14, 24, 0.92);
+  border: 2px solid rgba(148, 163, 184, 0.32);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42);
+}
+.shape-night-arrow {
+  width: 34px;
+  height: 36px;
+  border-radius: 8px;
+  border: 1.5px solid rgba(148, 163, 184, 0.4);
+  background: rgba(22, 30, 46, 0.94);
+  color: #e2e8f0;
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 900;
+  cursor: pointer;
+  pointer-events: auto;
+  flex-shrink: 0;
+}
+.shape-night-arrow:hover {
+  border-color: #ef4444;
+  color: #ffffff;
+}
+.shape-night-meta {
+  flex: 1;
+  text-align: center;
+  min-width: 0;
+}
+.shape-night-name {
+  font-size: 14px;
+  font-weight: 900;
+  letter-spacing: 0.8px;
+  text-transform: uppercase;
+  color: #f8fafc;
+}
+.shape-night-name.blood {
+  color: #f87171;
+}
+.shape-night-sub {
+  margin-top: 2px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #94a3b8;
+  font-variant-numeric: tabular-nums;
+}
+.shape-rank-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  margin: 18px 0 18px;
+  padding: 14px 20px;
+  border-radius: 14px;
+  background: rgba(16, 20, 32, 0.95);
+  border: 1.5px solid rgba(148, 163, 184, 0.35);
+}
+.shape-rank-badge {
+  width: 60px;
+  height: 60px;
+  border-radius: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 36px;
+  font-weight: 900;
+  background: rgba(127, 29, 29, 0.92);
+  border: 2px solid #f59e0b;
+  color: #fef08a;
+  flex-shrink: 0;
+}
+.shape-rank-badge.rank-A {
+  border-color: #ef4444;
+  color: #fecaca;
+}
+.shape-rank-badge.rank-B {
+  background: rgba(30, 41, 59, 0.95);
+  border-color: #94a3b8;
+  color: #f1f5f9;
+}
+.shape-rank-badge.rank-C {
+  background: rgba(30, 41, 59, 0.95);
+  border-color: #64748b;
+  color: #cbd5e1;
+}
+.shape-rank-details {
+  text-align: left;
+}
+.shape-rank-title {
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  color: #fb923c;
+}
+.shape-rank-score {
+  font-size: 32px;
+  font-weight: 900;
+  color: #ffffff;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+.shape-new-record {
+  display: inline-block;
+  margin-left: 10px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgba(245, 158, 11, 0.22);
+  border: 1px solid #f59e0b;
+  color: #fde047;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 1px;
+  vertical-align: middle;
 }
 .shape-toast {
   position: absolute;
@@ -572,9 +723,9 @@ const HUD_STYLES = `
 }
 .shape-stats-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 14px;
-  margin: 22px 0 26px;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+  margin: 0 0 22px;
 }
 .shape-stat-box {
   background: rgba(18, 22, 32, 0.95);
@@ -633,6 +784,7 @@ export class StalkerHud {
   private readonly letterboxTopEl: HTMLDivElement | null = null;
   private readonly letterboxBottomEl: HTMLDivElement | null = null;
   private readonly gameplayLayer: HTMLDivElement | null = null;
+  private readonly targetsKickerEl: HTMLDivElement | null = null;
   private readonly targetsValEl: HTMLDivElement | null = null;
   private readonly clockEl: HTMLDivElement | null = null;
   private readonly pips: HTMLDivElement[] = [];
@@ -642,29 +794,42 @@ export class StalkerHud {
   private readonly evilSubEl: HTMLDivElement | null = null;
   private readonly evilFillEl: HTMLDivElement | null = null;
   private readonly reticleEl: HTMLDivElement | null = null;
+  private readonly reticlePromptEl: HTMLDivElement | null = null;
   private readonly toastEl: HTMLDivElement | null = null;
 
   private readonly menuOverlay: HTMLDivElement | null = null;
   private readonly menuButtons: HTMLButtonElement[] = [];
+  private readonly nightNameEl: HTMLDivElement | null = null;
+  private readonly nightSubEl: HTMLDivElement | null = null;
   private readonly pauseOverlay: HTMLDivElement | null = null;
   private readonly pauseButtons: HTMLButtonElement[] = [];
   private readonly pauseCtrlListEl: HTMLDivElement | null = null;
   private readonly pauseTipListEl: HTMLDivElement | null = null;
   private readonly victoryOverlay: HTMLDivElement | null = null;
-  private readonly victoryButtons: HTMLButtonElement[] = [];
+  private readonly victoryButtons: {
+    readonly id: VictoryOptionId;
+    readonly el: HTMLButtonElement;
+  }[] = [];
+  private readonly victoryEyebrowEl: HTMLDivElement | null = null;
+  private readonly victoryRankBadgeEl: HTMLDivElement | null = null;
+  private readonly victoryRankTitleEl: HTMLDivElement | null = null;
+  private readonly victoryScoreEl: HTMLDivElement | null = null;
   private readonly victoryTimeEl: HTMLDivElement | null = null;
   private readonly victoryStealthEl: HTMLDivElement | null = null;
-  private readonly victorySlashesEl: HTMLDivElement | null = null;
+  private readonly victoryEnvEl: HTMLDivElement | null = null;
+  private readonly victoryAlertsEl: HTMLDivElement | null = null;
 
   private lastMode: GameMode | null = null;
   private lastKillCamActive: boolean | null = null;
   private lastPauseGamepadActive: boolean | null = null;
+  private lastMenuNightSig = "";
+  private lastTargetsKicker = "";
   private lastTargetsText = "";
   private lastClockText = "";
   private lastStanceSig = "";
   private lastCompassText = "";
   private lastEvilSig = "";
-  private lastInRange: boolean | null = null;
+  private lastPromptSig = "";
   private lastToastSig = "";
   private disposed = false;
 
@@ -725,8 +890,9 @@ export class StalkerHud {
     topLeft.className = "shape-panel shape-top-left";
     const kicker = doc.createElement("div");
     kicker.className = "shape-kicker";
-    kicker.textContent = "HOLLOWBROOK • OCT 31";
+    kicker.textContent = "HOLLOWBROOK • NIGHT 1";
     topLeft.appendChild(kicker);
+    this.targetsKickerEl = kicker;
 
     const targetsRow = doc.createElement("div");
     targetsRow.className = "shape-targets-row";
@@ -796,6 +962,12 @@ export class StalkerHud {
     gameplay.appendChild(reticle);
     this.reticleEl = reticle;
 
+    const reticlePrompt = doc.createElement("div");
+    reticlePrompt.className = "shape-reticle-prompt";
+    reticlePrompt.dataset["contextualPrompt"] = "true";
+    gameplay.appendChild(reticlePrompt);
+    this.reticlePromptEl = reticlePrompt;
+
     const toast = doc.createElement("div");
     toast.className = "shape-toast";
     gameplay.appendChild(toast);
@@ -814,6 +986,50 @@ export class StalkerHud {
 
     const menuStack = doc.createElement("div");
     menuStack.className = "shape-sidebar-menu";
+
+    // Compact Night selector (Night 1: Hollowbrook Eve / Night 2: Curfew Watch / Night 3: Blood Moon)
+    const nightPicker = doc.createElement("div");
+    nightPicker.className = "shape-night-picker";
+    nightPicker.dataset["nightPicker"] = "true";
+
+    const prevNightBtn = doc.createElement("button");
+    prevNightBtn.type = "button";
+    prevNightBtn.tabIndex = -1;
+    prevNightBtn.className = "shape-night-arrow";
+    prevNightBtn.dataset["nightPrev"] = "true";
+    prevNightBtn.textContent = "◀";
+    prevNightBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.sim.cycleNight(-1);
+    });
+
+    const nightMeta = doc.createElement("div");
+    nightMeta.className = "shape-night-meta";
+    const nightName = doc.createElement("div");
+    nightName.className = "shape-night-name";
+    const nightSub = doc.createElement("div");
+    nightSub.className = "shape-night-sub";
+    nightMeta.appendChild(nightName);
+    nightMeta.appendChild(nightSub);
+    this.nightNameEl = nightName;
+    this.nightSubEl = nightSub;
+
+    const nextNightBtn = doc.createElement("button");
+    nextNightBtn.type = "button";
+    nextNightBtn.tabIndex = -1;
+    nextNightBtn.className = "shape-night-arrow";
+    nextNightBtn.dataset["nightNext"] = "true";
+    nextNightBtn.textContent = "▶";
+    nextNightBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.sim.cycleNight(1);
+    });
+
+    nightPicker.appendChild(prevNightBtn);
+    nightPicker.appendChild(nightMeta);
+    nightPicker.appendChild(nextNightBtn);
+    menuStack.appendChild(nightPicker);
+
     const menuDefs: readonly { readonly id: MenuOptionId; readonly label: string }[] = [
       { id: "start", label: "Begin the Hunt" },
       { id: "launcher", label: "Return to Launcher" },
@@ -929,11 +1145,33 @@ export class StalkerHud {
     vicEyebrow.className = "shape-eyebrow";
     vicEyebrow.textContent = "HOLLOWBROOK FALLS SILENT";
     vicCard.appendChild(vicEyebrow);
+    this.victoryEyebrowEl = vicEyebrow;
 
     const vicTitle = doc.createElement("h2");
     vicTitle.className = "shape-title";
     vicTitle.textContent = "THE NIGHT IS YOURS";
     vicCard.appendChild(vicTitle);
+
+    const rankBanner = doc.createElement("div");
+    rankBanner.className = "shape-rank-banner";
+    const rankBadge = doc.createElement("div");
+    rankBadge.className = "shape-rank-badge";
+    rankBadge.dataset["victoryRank"] = "true";
+    const rankDetails = doc.createElement("div");
+    rankDetails.className = "shape-rank-details";
+    const rankTitle = doc.createElement("div");
+    rankTitle.className = "shape-rank-title";
+    const rankScore = doc.createElement("div");
+    rankScore.className = "shape-rank-score";
+    rankScore.dataset["victoryScore"] = "true";
+    rankDetails.appendChild(rankTitle);
+    rankDetails.appendChild(rankScore);
+    rankBanner.appendChild(rankBadge);
+    rankBanner.appendChild(rankDetails);
+    vicCard.appendChild(rankBanner);
+    this.victoryRankBadgeEl = rankBadge;
+    this.victoryRankTitleEl = rankTitle;
+    this.victoryScoreEl = rankScore;
 
     const statsGrid = doc.createElement("div");
     statsGrid.className = "shape-stats-grid";
@@ -952,19 +1190,19 @@ export class StalkerHud {
       return val;
     };
     this.victoryTimeEl = makeStat("Night Time");
-    this.victoryStealthEl = makeStat("Stealth Ambushes");
-    this.victorySlashesEl = makeStat("Knife Slashes");
+    this.victoryStealthEl = makeStat("Stealth Kills");
+    this.victoryEnvEl = makeStat("Env / Power");
+    this.victoryAlertsEl = makeStat("Alerts / Found");
     vicCard.appendChild(statsGrid);
 
     const vicStack = doc.createElement("div");
     vicStack.className = "shape-btn-stack";
     const vicDefs: readonly { readonly id: VictoryOptionId; readonly label: string }[] = [
+      { id: "next", label: "Next Night" },
       { id: "restart", label: "Hunt Again" },
       { id: "menu", label: "Main Menu" },
     ];
-    for (let idx = 0; idx < vicDefs.length; idx += 1) {
-      const def = vicDefs[idx];
-      if (!def) continue;
+    for (const def of vicDefs) {
       const btn = doc.createElement("button");
       btn.type = "button";
       btn.tabIndex = -1;
@@ -972,15 +1210,23 @@ export class StalkerHud {
       btn.dataset["victoryOption"] = def.id;
       btn.textContent = def.label;
       btn.addEventListener("mouseenter", () => {
-        this.sim.setVictorySelectedIndex(idx);
+        const opts = this.sim.getVictoryOptions();
+        const optIdx = opts.indexOf(def.id);
+        if (optIdx >= 0) {
+          this.sim.setVictorySelectedIndex(optIdx);
+        }
       });
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
-        this.sim.victorySelectedIndex = idx;
+        const opts = this.sim.getVictoryOptions();
+        const optIdx = opts.indexOf(def.id);
+        if (optIdx >= 0) {
+          this.sim.victorySelectedIndex = optIdx;
+        }
         this.sim.activateVictoryOption(def.id);
       });
       vicStack.appendChild(btn);
-      this.victoryButtons.push(btn);
+      this.victoryButtons.push({ id: def.id, el: btn });
     }
     vicCard.appendChild(vicStack);
     victoryOverlay.appendChild(vicCard);
@@ -1102,6 +1348,23 @@ export class StalkerHud {
     }
 
     if (sim.mode === "menu") {
+      const preset = sim.getNightPreset();
+      const rec = sim.nightRecords[preset.id];
+      const nightSig = `${String(preset.id)}:${rec ? `${rec.bestRank}:${String(rec.bestScore)}` : "none"}`;
+      if (nightSig !== this.lastMenuNightSig) {
+        this.lastMenuNightSig = nightSig;
+        if (this.nightNameEl) {
+          this.nightNameEl.textContent = `${preset.name} • ${preset.subtitle}`;
+          this.nightNameEl.className = preset.bloodMoon
+            ? "shape-night-name blood"
+            : "shape-night-name";
+        }
+        if (this.nightSubEl) {
+          this.nightSubEl.textContent = rec
+            ? `${String(preset.targetCount)} Targets • Best ${rec.bestRank} (${rec.bestScore.toLocaleString()})`
+            : `${String(preset.targetCount)} Targets`;
+        }
+      }
       for (let i = 0; i < this.menuButtons.length; i += 1) {
         this.menuButtons[i]?.classList.toggle("selected", i === sim.menuSelectedIndex);
       }
@@ -1121,8 +1384,29 @@ export class StalkerHud {
     }
 
     if (sim.mode === "victory") {
-      for (let i = 0; i < this.victoryButtons.length; i += 1) {
-        this.victoryButtons[i]?.classList.toggle("selected", i === sim.victorySelectedIndex);
+      const preset = sim.getNightPreset();
+      const opts = sim.getVictoryOptions();
+      const selectedId = opts[sim.victorySelectedIndex] ?? "restart";
+      for (const btn of this.victoryButtons) {
+        const visible = opts.includes(btn.id);
+        btn.el.style.display = visible ? "block" : "none";
+        btn.el.classList.toggle("selected", visible && btn.id === selectedId);
+      }
+      if (this.victoryEyebrowEl) {
+        this.victoryEyebrowEl.textContent = `${preset.name.toUpperCase()} • ${preset.subtitle.toUpperCase()} COMPLETE`;
+      }
+      const breakdown = sim.lastScoreBreakdown;
+      if (this.victoryRankBadgeEl && this.victoryRankTitleEl && this.victoryScoreEl && breakdown) {
+        this.victoryRankBadgeEl.textContent = breakdown.rank;
+        this.victoryRankBadgeEl.className = `shape-rank-badge rank-${breakdown.rank}`;
+        this.victoryRankTitleEl.textContent = `SLASHER RANK • ${breakdown.rankTitle}`;
+        this.victoryScoreEl.textContent = `${breakdown.totalScore.toLocaleString()} PTS`;
+        if (sim.lastRunWasNewRecord) {
+          const badge = this.victoryScoreEl.ownerDocument.createElement("span");
+          badge.className = "shape-new-record";
+          badge.textContent = "NEW RECORD";
+          this.victoryScoreEl.appendChild(badge);
+        }
       }
       if (this.victoryTimeEl) {
         this.victoryTimeEl.textContent = formatNightClock(sim.elapsedNightSec);
@@ -1130,13 +1414,23 @@ export class StalkerHud {
       if (this.victoryStealthEl) {
         this.victoryStealthEl.textContent = `${String(sim.stealthKills)} / ${String(sim.townspeople.length)}`;
       }
-      if (this.victorySlashesEl) {
-        this.victorySlashesEl.textContent = String(sim.totalSlashes);
+      if (this.victoryEnvEl) {
+        this.victoryEnvEl.textContent = `${String(sim.environmentalKills)} / ${String(sim.fuseBoxesSabotaged)}`;
+      }
+      if (this.victoryAlertsEl) {
+        this.victoryAlertsEl.textContent = `${String(sim.chasesTriggered)} / ${String(sim.bodiesDiscovered)}`;
       }
       return;
     }
 
     // --- Live Gameplay HUD updates (dirty-checked for zero DOM churn) ---
+    const preset = sim.getNightPreset();
+    const kickerText = `${preset.subtitle.toUpperCase()} • ${preset.name.toUpperCase()}`;
+    if (this.targetsKickerEl && kickerText !== this.lastTargetsKicker) {
+      this.lastTargetsKicker = kickerText;
+      this.targetsKickerEl.textContent = kickerText;
+    }
+
     const remaining = sim.getRemainingCount();
     const total = sim.townspeople.length;
     const targetsText = `${String(remaining)} / ${String(total)} LEFT`;
@@ -1203,10 +1497,31 @@ export class StalkerHud {
       this.evilFillEl.className = `shape-evil-fill ${cls}`;
     }
 
-    const inRange = sim.nearestTargetDist <= sim.getSlashRange();
-    if (this.reticleEl && inRange !== this.lastInRange) {
-      this.lastInRange = inRange;
-      this.reticleEl.classList.toggle("in-range", inRange);
+    const prompt = sim.contextualPrompt;
+    const promptSig = prompt ? `${prompt.kind}:${prompt.label}` : "";
+    if (promptSig !== this.lastPromptSig) {
+      this.lastPromptSig = promptSig;
+      const isFuse = prompt?.kind === "fuse-box";
+      const isKill = prompt !== null && !isFuse;
+      if (this.reticleEl) {
+        this.reticleEl.classList.toggle("in-range", isKill);
+        this.reticleEl.classList.toggle("fuse-range", isFuse);
+      }
+      if (this.reticlePromptEl) {
+        if (!prompt) {
+          this.reticlePromptEl.style.display = "none";
+        } else {
+          this.reticlePromptEl.textContent = prompt.label;
+          const variantCls =
+            prompt.kind === "sedan-slam" || prompt.kind === "wall-pin"
+              ? " env"
+              : prompt.kind === "fuse-box"
+                ? " fuse"
+                : "";
+          this.reticlePromptEl.className = `shape-reticle-prompt${variantCls}`;
+          this.reticlePromptEl.style.display = "block";
+        }
+      }
     }
 
     // Subtle DbD crimson heartbeat edge vignette (intensifies during Evil Within III)

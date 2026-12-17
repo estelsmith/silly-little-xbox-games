@@ -1,5 +1,9 @@
 import type { InputSnapshot } from "../../shared/input.ts";
 import {
+  BODY_DISCOVERY_CLOSE_RANGE,
+  BODY_DISCOVERY_RANGE,
+  CAUTIOUS_GLANCE_DURATION_SEC,
+  CAUTIOUS_GLANCE_INTERVAL_SEC,
   DETECT_FOV_COS,
   DETECT_HEAR_STALK_RANGE,
   DETECT_HEAR_WALK_RANGE,
@@ -10,7 +14,10 @@ import {
   EVIL_TIER_2_TO_3_CHARGE,
   EVIL_TIER_3_DURATION_SEC,
   FLEE_CALM_DURATION_SEC,
+  FUSE_BOX_INTERACT_RANGE,
+  getNightPreset,
   HEARTBEAT_MAX_RANGE,
+  NIGHT_PRESETS,
   PLAYER_LUNGE_SPEED,
   PLAYER_MAX_PITCH,
   PLAYER_MIN_PITCH,
@@ -32,6 +39,7 @@ import {
   STALK_VIEW_COS,
   SUSPICION_DECAY_RATE,
   SUSPICION_FILL_RATE,
+  TOWN_FUSE_BOXES,
   TOWN_HOUSES,
   TOWN_PROPS,
   TOWNSPEOPLE_SPECS,
@@ -40,6 +48,11 @@ import {
   TOWNSPERSON_MAX_HP,
   TOWNSPERSON_RADIUS,
   TOWNSPERSON_WALK_SPEED,
+  WATCH_FOV_COS,
+  WATCH_VISION_MULT,
+  type NightId,
+  type NightPreset,
+  type TownspersonArchetype,
   type TownspersonModelVariant,
 } from "./config.ts";
 import {
@@ -50,6 +63,13 @@ import {
   type KillCamState,
   type KillCamVariant,
 } from "./killCams.ts";
+import {
+  computeNightScore,
+  loadNightRecords,
+  saveNightRecord,
+  type NightRecordsMap,
+  type NightScoreBreakdown,
+} from "./scoring.ts";
 import {
   buildTownColliders,
   findEnvironmentalKillAnchor,
@@ -65,13 +85,36 @@ import {
 export type GameMode = "menu" | "playing" | "paused" | "victory";
 export type CameraPerspective = "third-person" | "first-person";
 export type EvilWithinTier = 1 | 2 | 3;
-type TownspersonState = "routine_walk" | "routine_idle" | "suspicious" | "fleeing" | "eliminated";
+type TownspersonState =
+  "routine_walk" | "routine_idle" | "investigate_fuse" | "suspicious" | "fleeing" | "eliminated";
+
+type ContextualPromptKind =
+  "sedan-slam" | "wall-pin" | "silent-kill" | "exposed-kill" | "slash" | "fuse-box";
+
+export interface ContextualPrompt {
+  readonly kind: ContextualPromptKind;
+  readonly label: string;
+}
+
+export interface FuseBoxEntity {
+  readonly id: string;
+  readonly houseId: string;
+  readonly label: string;
+  readonly x: number;
+  readonly z: number;
+  readonly yaw: number;
+  readonly inspectX: number;
+  readonly inspectZ: number;
+  sabotaged: boolean;
+}
 
 export interface TownspersonEntity {
   readonly id: string;
   readonly name: string;
   readonly role: string;
   readonly variant: TownspersonModelVariant;
+  readonly archetype: TownspersonArchetype;
+  readonly homeHouseId?: string;
   readonly route: readonly number[];
   routeIndex: number;
   x: number;
@@ -89,6 +132,12 @@ export interface TownspersonEntity {
   lastHeardZ: number;
   hitFlashTimer: number;
   eliminatedProgress: number; // 0..1 fall animation
+  bodyDiscovered: boolean;
+  glanceCooldown: number;
+  glanceTimer: number;
+  investigateX: number;
+  investigateZ: number;
+  investigateHouseId: string | null;
 }
 
 export interface HudToast {
@@ -121,6 +170,20 @@ export type SimEvent =
       readonly z: number;
       readonly heavy: boolean;
     }
+  | {
+      readonly type: "fuseSabotaged";
+      readonly fuseId: string;
+      readonly houseId: string;
+      readonly x: number;
+      readonly z: number;
+    }
+  | {
+      readonly type: "bodyDiscovered";
+      readonly finderId: string;
+      readonly victimId: string;
+      readonly x: number;
+      readonly z: number;
+    }
   | { readonly type: "spotted"; readonly targetId: string; readonly x: number; readonly z: number }
   | { readonly type: "footstep"; readonly stalking: boolean }
   | { readonly type: "cameraToggle"; readonly mode: CameraPerspective }
@@ -133,11 +196,10 @@ export type SimEvent =
 
 const MENU_OPTIONS = ["start", "launcher"] as const;
 const PAUSE_OPTIONS = ["resume", "restart", "menu"] as const;
-const VICTORY_OPTIONS = ["restart", "menu"] as const;
 
 export type MenuOptionId = (typeof MENU_OPTIONS)[number];
 export type PauseOptionId = (typeof PAUSE_OPTIONS)[number];
-export type VictoryOptionId = (typeof VICTORY_OPTIONS)[number];
+export type VictoryOptionId = "next" | "restart" | "menu";
 
 export function wrapAngle(angle: number): number {
   let out = angle;
@@ -154,8 +216,10 @@ export function lerpAngle(current: number, target: number, alpha: number): numbe
 export class StalkerSimulation {
   readonly colliders: readonly MapCollider[] = buildTownColliders();
   readonly townspeople: TownspersonEntity[] = [];
+  readonly fuseBoxes: FuseBoxEntity[] = [];
 
   mode: GameMode = "menu";
+  selectedNightId: NightId = 1;
   cameraMode: CameraPerspective = "first-person";
   frozen = false;
   debugPanelPaused = false;
@@ -192,23 +256,65 @@ export class StalkerSimulation {
   elapsedNightSec = 0;
   totalSlashes = 0;
   stealthKills = 0;
+  environmentalKills = 0;
+  fuseBoxesSabotaged = 0;
+  bodiesDiscovered = 0;
   chasesTriggered = 0;
   heartbeatIntensity = 0; // 0..1 proximity / chase tension
   nearestTargetDist = Number.POSITIVE_INFINITY;
   nearestTargetAngleDiff = 0; // relative to player forward (-PI..PI)
   activeChaseCount = 0;
+  contextualPrompt: ContextualPrompt | null = null;
   toast: HudToast | null = null;
   activeKillCam: KillCamState | null = null;
   nextKillCamIndex = 0;
 
+  nightRecords: NightRecordsMap = loadNightRecords();
+  lastScoreBreakdown: NightScoreBreakdown | null = null;
+  lastRunWasNewRecord = false;
+
   private footstepAccum = 0;
   private readonly events: SimEvent[] = [];
 
-  constructor(startInMenu = true) {
+  constructor(startInMenu = true, initialNightId: NightId = 1) {
+    this.selectedNightId = initialNightId;
     this.resetNight(startInMenu);
   }
 
+  getNightPreset(): NightPreset {
+    return getNightPreset(this.selectedNightId);
+  }
+
+  getVictoryOptions(): readonly VictoryOptionId[] {
+    return this.selectedNightId < 3 ? ["next", "restart", "menu"] : ["restart", "menu"];
+  }
+
+  selectNight(nightId: NightId): void {
+    if (this.selectedNightId !== nightId) {
+      this.selectedNightId = nightId;
+      this.resetNight(this.mode === "menu");
+      this.pushEvent({ type: "uiMove" });
+    }
+  }
+
+  cycleNight(delta: -1 | 1): void {
+    const idx = NIGHT_PRESETS.findIndex((p) => p.id === this.selectedNightId);
+    const nextIdx = (idx + delta + NIGHT_PRESETS.length) % NIGHT_PRESETS.length;
+    const next = NIGHT_PRESETS[nextIdx];
+    if (next && next.id !== this.selectedNightId) {
+      this.selectedNightId = next.id;
+      this.resetNight(this.mode === "menu");
+      this.pushEvent({ type: "uiMove" });
+    }
+  }
+
+  isHousePowered(houseId: string): boolean {
+    const box = this.fuseBoxes.find((f) => f.houseId === houseId);
+    return box ? !box.sabotaged : true;
+  }
+
   resetNight(openMenu = false): void {
+    const preset = this.getNightPreset();
     this.mode = openMenu ? "menu" : "playing";
     this.menuSelectedIndex = 0;
     this.pauseSelectedIndex = 0;
@@ -239,26 +345,51 @@ export class StalkerSimulation {
     this.elapsedNightSec = 0;
     this.totalSlashes = 0;
     this.stealthKills = 0;
+    this.environmentalKills = 0;
+    this.fuseBoxesSabotaged = 0;
+    this.bodiesDiscovered = 0;
     this.chasesTriggered = 0;
     this.heartbeatIntensity = 0;
     this.nearestTargetDist = Number.POSITIVE_INFINITY;
     this.nearestTargetAngleDiff = 0;
     this.activeChaseCount = 0;
+    this.contextualPrompt = null;
     this.footstepAccum = 0;
     this.activeKillCam = null;
     this.debugKillCamPlayback = false;
     this.nextKillCamIndex = 0;
+    this.lastScoreBreakdown = null;
+    this.lastRunWasNewRecord = false;
     this.toast = openMenu
       ? null
       : {
-          text: "Hollowbrook sleeps... pick off all 8 townspeople.",
+          text: `${preset.name}: ${preset.subtitle} — pick off all ${String(preset.targetCount)} townspeople.`,
           tone: "info",
           remainingSec: 4.5,
         };
     this.events.length = 0;
 
+    this.fuseBoxes.length = 0;
+    for (const spec of TOWN_FUSE_BOXES) {
+      this.fuseBoxes.push({
+        id: spec.id,
+        houseId: spec.houseId,
+        label: spec.label,
+        x: spec.x,
+        z: spec.z,
+        yaw: spec.yaw,
+        inspectX: spec.inspectX,
+        inspectZ: spec.inspectZ,
+        sabotaged: false,
+      });
+    }
+
     this.townspeople.length = 0;
-    for (const spec of TOWNSPEOPLE_SPECS) {
+    const count = Math.min(preset.targetCount, TOWNSPEOPLE_SPECS.length);
+    for (let i = 0; i < count; i += 1) {
+      const spec = TOWNSPEOPLE_SPECS[i];
+      if (!spec) continue;
+      const archetype = preset.archetypeOverrides[i] ?? spec.archetype;
       const startWp = getWaypointById(spec.startWaypoint);
       const startRouteIdx = Math.max(0, spec.route.indexOf(spec.startWaypoint));
       const nextRouteIdx = (startRouteIdx + 1) % spec.route.length;
@@ -268,8 +399,10 @@ export class StalkerSimulation {
       this.townspeople.push({
         id: spec.id,
         name: spec.name,
-        role: spec.role,
+        role: archetype === "watch" ? "Flashlight Watch" : spec.role,
         variant: spec.variant,
+        archetype,
+        ...(spec.homeHouseId ? { homeHouseId: spec.homeHouseId } : {}),
         route: spec.route,
         routeIndex: nextRouteIdx,
         x: startWp.x,
@@ -287,6 +420,12 @@ export class StalkerSimulation {
         lastHeardZ: startWp.z,
         hitFlashTimer: 0,
         eliminatedProgress: 0,
+        bodyDiscovered: false,
+        glanceCooldown: CAUTIOUS_GLANCE_INTERVAL_SEC * (0.55 + ((i * 3) % 5) * 0.14),
+        glanceTimer: 0,
+        investigateX: startWp.x,
+        investigateZ: startWp.z,
+        investigateHouseId: null,
       });
     }
     this.refreshProximityMetrics();
@@ -337,7 +476,8 @@ export class StalkerSimulation {
   }
 
   setVictorySelectedIndex(index: number): void {
-    const clamped = Math.max(0, Math.min(VICTORY_OPTIONS.length - 1, index));
+    const opts = this.getVictoryOptions();
+    const clamped = Math.max(0, Math.min(opts.length - 1, index));
     if (this.victorySelectedIndex !== clamped) {
       this.victorySelectedIndex = clamped;
       this.pushEvent({ type: "uiMove" });
@@ -363,11 +503,42 @@ export class StalkerSimulation {
   }
 
   activateVictoryOption(option: VictoryOptionId): void {
-    if (option === "restart") {
+    if (option === "next") {
+      const nextNight: NightId = this.selectedNightId === 1 ? 2 : 3;
+      this.selectedNightId = nextNight;
+      this.startHunt();
+    } else if (option === "restart") {
       this.startHunt();
     } else {
       this.openMainMenu();
     }
+  }
+
+  completeNight(): void {
+    const preset = this.getNightPreset();
+    const breakdown = computeNightScore({
+      nightId: this.selectedNightId,
+      totalTargets: this.townspeople.length,
+      stealthKills: this.stealthKills,
+      environmentalKills: this.environmentalKills,
+      fuseBoxesSabotaged: this.fuseBoxesSabotaged,
+      chasesTriggered: this.chasesTriggered,
+      bodiesDiscovered: this.bodiesDiscovered,
+      elapsedNightSec: this.elapsedNightSec,
+      parTimeSec: preset.parTimeSec,
+    });
+    const saved = saveNightRecord(
+      this.selectedNightId,
+      breakdown.totalScore,
+      breakdown.rank,
+      this.elapsedNightSec,
+    );
+    this.nightRecords = saved.records;
+    this.lastScoreBreakdown = breakdown;
+    this.lastRunWasNewRecord = saved.isNewRecord;
+    this.mode = "victory";
+    this.victorySelectedIndex = 0;
+    this.pushEvent({ type: "victory" });
   }
 
   applyMouseLook(movementX: number, movementY: number): void {
@@ -694,7 +865,7 @@ export class StalkerSimulation {
     }
   }
 
-  private resolveSlashHit(): void {
+  private findSlashTarget(): TownspersonEntity | null {
     const fwdX = Math.sin(this.playerYaw);
     const fwdZ = Math.cos(this.playerYaw);
     const minCos = Math.cos(SLASH_HALF_ANGLE_RAD);
@@ -725,15 +896,104 @@ export class StalkerSimulation {
       bestTarget = person;
     }
 
+    return bestTarget;
+  }
+
+  private findSlashableFuseBox(): FuseBoxEntity | null {
+    const fwdX = Math.sin(this.playerYaw);
+    const fwdZ = Math.cos(this.playerYaw);
+    const minCos = Math.cos(1.0);
+    let best: FuseBoxEntity | null = null;
+    let bestDist = FUSE_BOX_INTERACT_RANGE;
+    for (const box of this.fuseBoxes) {
+      if (box.sabotaged) continue;
+      const dx = box.x - this.playerX;
+      const dz = box.z - this.playerZ;
+      const dist = Math.hypot(dx, dz);
+      if (dist > bestDist) continue;
+      if (dist > 0.35) {
+        const dot = (dx * fwdX + dz * fwdZ) / dist;
+        if (dot < minCos) continue;
+      }
+      bestDist = dist;
+      best = box;
+    }
+    return best;
+  }
+
+  private isTargetUnaware(target: TownspersonEntity): boolean {
+    return (
+      target.state === "routine_walk" ||
+      target.state === "routine_idle" ||
+      target.state === "investigate_fuse" ||
+      (target.state === "suspicious" && target.suspicion < 0.75)
+    );
+  }
+
+  sabotageFuseBoxById(fuseId: string): boolean {
+    const box = this.fuseBoxes.find((f) => f.id === fuseId);
+    if (!box || box.sabotaged) {
+      return false;
+    }
+    this.sabotageFuseBox(box);
+    return true;
+  }
+
+  private sabotageFuseBox(box: FuseBoxEntity): void {
+    if (box.sabotaged) {
+      return;
+    }
+    box.sabotaged = true;
+    this.fuseBoxesSabotaged += 1;
+    this.pushEvent({
+      type: "fuseSabotaged",
+      fuseId: box.id,
+      houseId: box.houseId,
+      x: box.x,
+      z: box.z,
+    });
+
+    // Lure the home's resident (or closest unaware neighbor within 16m) to investigate the dead breaker
+    let lured: TownspersonEntity | null = null;
+    let bestDist = Number.POSITIVE_INFINITY;
+    for (const person of this.townspeople) {
+      if (person.state === "eliminated" || person.state === "fleeing") continue;
+      const dist = Math.hypot(person.x - box.x, person.z - box.z);
+      const isResident = person.homeHouseId === box.houseId;
+      const effectiveScore = isResident ? dist * 0.25 : dist;
+      if ((isResident || dist <= 16.0) && effectiveScore < bestDist) {
+        bestDist = effectiveScore;
+        lured = person;
+      }
+    }
+
+    if (lured) {
+      lured.state = "investigate_fuse";
+      lured.investigateX = box.inspectX;
+      lured.investigateZ = box.inspectZ;
+      lured.investigateHouseId = box.houseId;
+      lured.alertTimer = 16.0;
+      lured.suspicion = Math.min(lured.suspicion, 0.35);
+      this.showToast(`POWER CUT — ${lured.name} is checking the breaker`, "stealth", 3.4);
+    } else {
+      this.showToast(`POWER CUT — ${box.label} disabled`, "stealth", 3.0);
+    }
+  }
+
+  private resolveSlashHit(): void {
+    const bestTarget = this.findSlashTarget();
+
     if (!bestTarget) {
+      const fuseBox = this.findSlashableFuseBox();
+      if (fuseBox) {
+        this.slashHitResolved = true;
+        this.sabotageFuseBox(fuseBox);
+      }
       return;
     }
 
     this.slashHitResolved = true;
-    const wasUnaware =
-      bestTarget.state === "routine_walk" ||
-      bestTarget.state === "routine_idle" ||
-      (bestTarget.state === "suspicious" && bestTarget.suspicion < 0.75);
+    const wasUnaware = this.isTargetUnaware(bestTarget);
 
     if (wasUnaware) {
       // Stealth ambush: instant silent takedown + cinematic 3rd-person kill cam (environmental if near car/wall!)
@@ -745,6 +1005,9 @@ export class StalkerSimulation {
       this.stealthKills += 1;
       const triggerVictoryOnEnd = this.getRemainingCount() === 0;
       const usedVariant = this.startKillCamForTarget(bestTarget, triggerVictoryOnEnd);
+      if (usedVariant === "sedan-slam" || usedVariant === "wall-pin") {
+        this.environmentalKills += 1;
+      }
       this.pushEvent({
         type: "kill",
         targetId: bestTarget.id,
@@ -778,9 +1041,7 @@ export class StalkerSimulation {
       this.alertNearbyWitnesses(bestTarget.x, bestTarget.z, bestTarget.id, DETECT_WITNESS_RANGE);
       this.showToast(`EXPOSED TAKEDOWN — ${bestTarget.name} eliminated`, "blood", 3.0);
       if (this.getRemainingCount() === 0) {
-        this.mode = "victory";
-        this.victorySelectedIndex = 0;
-        this.pushEvent({ type: "victory" });
+        this.completeNight();
       }
     } else {
       bestTarget.hp = Math.max(0, bestTarget.hp - 1);
@@ -799,9 +1060,7 @@ export class StalkerSimulation {
         this.alertNearbyWitnesses(bestTarget.x, bestTarget.z, bestTarget.id, DETECT_WITNESS_RANGE);
         this.showToast(`${bestTarget.name} eliminated`, "blood", 2.8);
         if (this.getRemainingCount() === 0) {
-          this.mode = "victory";
-          this.victorySelectedIndex = 0;
-          this.pushEvent({ type: "victory" });
+          this.completeNight();
         }
       } else {
         bestTarget.state = "fleeing";
@@ -1088,9 +1347,7 @@ export class StalkerSimulation {
     this.debugKillCamPlayback = false;
 
     if (cam.triggerVictoryOnEnd) {
-      this.mode = "victory";
-      this.victorySelectedIndex = 0;
-      this.pushEvent({ type: "victory" });
+      this.completeNight();
     }
   }
 
@@ -1128,10 +1385,13 @@ export class StalkerSimulation {
   }
 
   private updateTownspeople(dtSec: number): void {
+    const preset = this.getNightPreset();
     const tierVisionMult = this.evilTier === 1 ? 0.62 : 1.0;
     const tierHearMult = this.evilTier === 1 ? 0.55 : 1.0;
-    const visionRange =
-      (this.isStalking ? DETECT_VISION_STALK_RANGE : DETECT_VISION_WALK_RANGE) * tierVisionMult;
+    const baseVisionRange =
+      (this.isStalking ? DETECT_VISION_STALK_RANGE : DETECT_VISION_WALK_RANGE) *
+      tierVisionMult *
+      preset.visionMult;
     const hearRange =
       (this.isStalking ? DETECT_HEAR_STALK_RANGE : DETECT_HEAR_WALK_RANGE) * tierHearMult;
     const playerMovingAudibly = this.playerSpeed > 0.6;
@@ -1147,21 +1407,44 @@ export class StalkerSimulation {
         continue;
       }
 
+      // Cautious walkers periodically glance over their shoulder while walking
+      if (person.archetype === "cautious" && person.state === "routine_walk") {
+        if (person.glanceTimer > 0) {
+          person.glanceTimer = Math.max(0, person.glanceTimer - dtSec);
+        } else {
+          person.glanceCooldown -= dtSec;
+          if (person.glanceCooldown <= 0) {
+            person.glanceTimer = CAUTIOUS_GLANCE_DURATION_SEC;
+            person.glanceCooldown = CAUTIOUS_GLANCE_INTERVAL_SEC;
+          }
+        }
+      } else {
+        person.glanceTimer = 0;
+      }
+
       const toPlayerX = this.playerX - person.x;
       const toPlayerZ = this.playerZ - person.z;
       const distToPlayer = Math.hypot(toPlayerX, toPlayerZ);
 
-      // Line of sight & forward vision cone check (back-ambush stays unseen unless bumping while un-stalked)
+      // Archetype-tuned vision cone: Watch patrollers carry sweeping flashlights (farther sight);
+      // Cautious walkers gain 360-degree glance awareness while looking over their shoulder.
+      const isWatch = person.archetype === "watch";
+      const visionRange = isWatch ? baseVisionRange * WATCH_VISION_MULT : baseVisionRange;
+      const personFwdX = Math.sin(person.yaw);
+      const personFwdZ = Math.cos(person.yaw);
+
       let seesPlayer = false;
       let inFrontCone = false;
       if (distToPlayer <= visionRange && distToPlayer > 0.001) {
-        const personFwdX = Math.sin(person.yaw);
-        const personFwdZ = Math.cos(person.yaw);
         const dot = (toPlayerX * personFwdX + toPlayerZ * personFwdZ) / distToPlayer;
-        inFrontCone = dot >= DETECT_FOV_COS;
+        const standardCone = dot >= DETECT_FOV_COS && distToPlayer <= baseVisionRange;
+        const flashlightCone = isWatch && dot >= WATCH_FOV_COS && distToPlayer <= visionRange;
+        const shoulderGlance =
+          person.glanceTimer > 0 && distToPlayer <= baseVisionRange * 0.78 && dot >= -0.95;
+        inFrontCone = standardCone || flashlightCone;
         const closeBump = !this.isStalking && distToPlayer < 1.05 && this.playerSpeed > 1.2;
         if (
-          (inFrontCone || closeBump) &&
+          (inFrontCone || shoulderGlance || closeBump) &&
           hasLineOfSight(person.x, person.z, this.playerX, this.playerZ, this.colliders)
         ) {
           seesPlayer = true;
@@ -1170,12 +1453,50 @@ export class StalkerSimulation {
 
       const hearsPlayer = playerMovingAudibly && distToPlayer <= hearRange;
 
+      // Body discovery check: patrolling townspeople panic if they stumble across an exposed body
+      if (person.state !== "fleeing") {
+        for (const victim of this.townspeople) {
+          if (victim.state !== "eliminated" || victim.bodyDiscovered) {
+            continue;
+          }
+          const bdx = victim.x - person.x;
+          const bdz = victim.z - person.z;
+          const bDist = Math.hypot(bdx, bdz);
+          if (bDist > BODY_DISCOVERY_RANGE || bDist < 0.001) {
+            continue;
+          }
+          const bDot = (bdx * personFwdX + bdz * personFwdZ) / bDist;
+          if (
+            (bDot >= DETECT_FOV_COS || bDist <= BODY_DISCOVERY_CLOSE_RANGE) &&
+            hasLineOfSight(person.x, person.z, victim.x, victim.z, this.colliders)
+          ) {
+            victim.bodyDiscovered = true;
+            this.bodiesDiscovered += 1;
+            this.chasesTriggered += 1;
+            person.state = "fleeing";
+            person.suspicion = 1;
+            person.alertTimer = FLEE_CALM_DURATION_SEC;
+            this.pushEvent({
+              type: "bodyDiscovered",
+              finderId: person.id,
+              victimId: victim.id,
+              x: victim.x,
+              z: victim.z,
+            });
+            this.pushEvent({ type: "spotted", targetId: person.id, x: person.x, z: person.z });
+            this.showToast(`${person.name} found ${victim.name}'s body!`, "alert", 3.0);
+            this.alertNearbyWitnesses(victim.x, victim.z, person.id, 11.0);
+            break;
+          }
+        }
+      }
+
       // Detection / suspicion transitions
       if (seesPlayer) {
         const proximityBoost = 1 + Math.max(0, 1 - distToPlayer / visionRange) * 1.4;
         person.suspicion = Math.min(
           1,
-          person.suspicion + SUSPICION_FILL_RATE * proximityBoost * dtSec,
+          person.suspicion + SUSPICION_FILL_RATE * preset.suspicionMult * proximityBoost * dtSec,
         );
         person.lastHeardX = this.playerX;
         person.lastHeardZ = this.playerZ;
@@ -1188,12 +1509,15 @@ export class StalkerSimulation {
           person.state = "fleeing";
           person.suspicion = 1;
           person.alertTimer = FLEE_CALM_DURATION_SEC;
-        } else if (person.state !== "fleeing") {
+        } else if (person.state !== "fleeing" && person.state !== "investigate_fuse") {
           person.state = "suspicious";
           person.alertTimer = 3.5;
         }
-      } else if (hearsPlayer && person.state !== "fleeing") {
-        person.suspicion = Math.min(0.85, person.suspicion + SUSPICION_FILL_RATE * 0.75 * dtSec);
+      } else if (hearsPlayer && person.state !== "fleeing" && person.state !== "investigate_fuse") {
+        person.suspicion = Math.min(
+          0.85,
+          person.suspicion + SUSPICION_FILL_RATE * preset.suspicionMult * 0.75 * dtSec,
+        );
         person.lastHeardX = this.playerX;
         person.lastHeardZ = this.playerZ;
         person.state = "suspicious";
@@ -1209,10 +1533,9 @@ export class StalkerSimulation {
           person.alertTimer = FLEE_CALM_DURATION_SEC;
         }
 
-        // Run away from the Shape while steering around buildings
+        // Run away from the Shape while steering around buildings (and spreading panic if brushing past neighbors)
         const awayX = distToPlayer > 0.01 ? -toPlayerX / distToPlayer : Math.sin(person.yaw);
         const awayZ = distToPlayer > 0.01 ? -toPlayerZ / distToPlayer : Math.cos(person.yaw);
-        // Add subtle pull toward town center if close to perimeter so they don't corner themselves
         const centerPullX = Math.abs(person.x) > 31 ? -Math.sign(person.x) * 0.65 : 0;
         const centerPullZ = Math.abs(person.z) > 31 ? -Math.sign(person.z) * 0.65 : 0;
         const steer = steerAroundObstacles(
@@ -1224,13 +1547,55 @@ export class StalkerSimulation {
           this.colliders,
         );
 
-        const runSpeed =
+        const baseRunSpeed =
           person.hp < person.maxHp ? TOWNSPERSON_INJURED_FLEE_SPEED : TOWNSPERSON_FLEE_SPEED;
-        this.moveTownsperson(person, steer.x, steer.z, runSpeed, dtSec);
+        this.moveTownsperson(person, steer.x, steer.z, baseRunSpeed * preset.fleeSpeedMult, dtSec);
+
+        // Passing a neighbor while screaming makes them turn suspicious
+        for (const other of this.townspeople) {
+          if (other.id === person.id || other.state === "eliminated" || other.state === "fleeing") {
+            continue;
+          }
+          if (Math.hypot(other.x - person.x, other.z - person.z) < 4.2) {
+            other.state = "suspicious";
+            other.suspicion = Math.max(other.suspicion, 0.55);
+            other.lastHeardX = this.playerX;
+            other.lastHeardZ = this.playerZ;
+            other.alertTimer = 3.6;
+          }
+        }
 
         if (person.alertTimer <= 0 && distToPlayer > 14.0) {
           person.state = "routine_walk";
           person.suspicion = 0.25;
+        }
+      } else if (person.state === "investigate_fuse") {
+        // Distracted resident walking outside to inspect a sabotaged breaker box
+        person.alertTimer -= dtSec;
+        const dx = person.investigateX - person.x;
+        const dz = person.investigateZ - person.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist <= 0.85) {
+          person.speed = 0;
+          const box = this.fuseBoxes.find((f) => f.houseId === person.investigateHouseId);
+          if (box) {
+            const faceYaw = Math.atan2(box.x - person.x, box.z - person.z);
+            person.yaw = lerpAngle(person.yaw, faceYaw, dtSec * 4.0);
+          }
+        } else {
+          const steer = steerAroundObstacles(
+            person.x,
+            person.z,
+            dx / dist,
+            dz / dist,
+            1.65,
+            this.colliders,
+          );
+          this.moveTownsperson(person, steer.x, steer.z, TOWNSPERSON_WALK_SPEED * 1.05, dtSec);
+        }
+        if (person.alertTimer <= 0) {
+          person.state = "routine_walk";
+          person.investigateHouseId = null;
         }
       } else if (person.state === "suspicious") {
         // Stop and turn toward last seen/heard disturbance
@@ -1244,33 +1609,36 @@ export class StalkerSimulation {
       } else if (person.state === "routine_idle") {
         person.speed = 0;
         person.idleTimer -= dtSec;
-        // Gentle idle head/body look around while pausing
         if (person.idleTimer <= 0) {
           person.routeIndex = (person.routeIndex + 1) % person.route.length;
           person.state = "routine_walk";
         }
       } else {
-        // routine_walk
-        const wpId = person.route[person.routeIndex] ?? 0;
-        const wp = getWaypointById(wpId);
-        const dx = wp.x - person.x;
-        const dz = wp.z - person.z;
-        const dist = Math.hypot(dx, dz);
-
-        if (dist <= 0.85) {
-          person.state = "routine_idle";
-          person.idleTimer = wp.idleSec;
+        // routine_walk (cautious walkers briefly slow/pause while glancing over shoulder)
+        if (person.glanceTimer > 0) {
           person.speed = 0;
         } else {
-          const steer = steerAroundObstacles(
-            person.x,
-            person.z,
-            dx / dist,
-            dz / dist,
-            1.65,
-            this.colliders,
-          );
-          this.moveTownsperson(person, steer.x, steer.z, TOWNSPERSON_WALK_SPEED, dtSec);
+          const wpId = person.route[person.routeIndex] ?? 0;
+          const wp = getWaypointById(wpId);
+          const dx = wp.x - person.x;
+          const dz = wp.z - person.z;
+          const dist = Math.hypot(dx, dz);
+
+          if (dist <= 0.85) {
+            person.state = "routine_idle";
+            person.idleTimer = wp.idleSec;
+            person.speed = 0;
+          } else {
+            const steer = steerAroundObstacles(
+              person.x,
+              person.z,
+              dx / dist,
+              dz / dist,
+              1.65,
+              this.colliders,
+            );
+            this.moveTownsperson(person, steer.x, steer.z, TOWNSPERSON_WALK_SPEED, dtSec);
+          }
         }
       }
     }
@@ -1335,11 +1703,47 @@ export class StalkerSimulation {
       const distFactor = Math.max(0, Math.min(1, 1 - nearest / HEARTBEAT_MAX_RANGE));
       this.heartbeatIntensity = chases > 0 ? Math.max(0.72, distFactor) : distFactor * 0.78;
     }
+
+    // Contextual reticle telegraph (mirrors exact slash & fuse box resolution!)
+    this.contextualPrompt = this.computeContextualPrompt();
+  }
+
+  private computeContextualPrompt(): ContextualPrompt | null {
+    if (this.mode !== "playing" || this.activeKillCam !== null) {
+      return null;
+    }
+    const target = this.findSlashTarget();
+    if (target) {
+      if (this.isTargetUnaware(target)) {
+        const anchor = findEnvironmentalKillAnchor(target.x, target.z, this.colliders);
+        if (anchor?.kind === "sedan-slam") {
+          return { kind: "sedan-slam", label: "HOOD SLAM" };
+        }
+        if (anchor?.kind === "wall-pin") {
+          return { kind: "wall-pin", label: "WALL PIN" };
+        }
+        return { kind: "silent-kill", label: "SILENT KILL" };
+      }
+      if (this.evilTier === 3) {
+        return { kind: "exposed-kill", label: "EXPOSED KILL" };
+      }
+      return { kind: "slash", label: "SLASH" };
+    }
+
+    const fuseBox = this.findSlashableFuseBox();
+    if (fuseBox) {
+      return { kind: "fuse-box", label: "CUT POWER" };
+    }
+    return null;
   }
 
   private updateMenuInput(input: InputSnapshot): void {
     const count = MENU_OPTIONS.length;
-    if (input.justPressed.up || input.justPressed.dpadUp) {
+    if (input.justPressed.left || input.justPressed.dpadLeft) {
+      this.cycleNight(-1);
+    } else if (input.justPressed.right || input.justPressed.dpadRight) {
+      this.cycleNight(1);
+    } else if (input.justPressed.up || input.justPressed.dpadUp) {
       this.menuSelectedIndex = (this.menuSelectedIndex - 1 + count) % count;
       this.pushEvent({ type: "uiMove" });
     } else if (input.justPressed.down || input.justPressed.dpadDown) {
@@ -1372,7 +1776,8 @@ export class StalkerSimulation {
   }
 
   private updateVictoryInput(input: InputSnapshot): void {
-    const count = VICTORY_OPTIONS.length;
+    const opts = this.getVictoryOptions();
+    const count = opts.length;
     if (input.justPressed.up || input.justPressed.dpadUp || input.justPressed.left) {
       this.victorySelectedIndex = (this.victorySelectedIndex - 1 + count) % count;
       this.pushEvent({ type: "uiMove" });
@@ -1380,7 +1785,7 @@ export class StalkerSimulation {
       this.victorySelectedIndex = (this.victorySelectedIndex + 1) % count;
       this.pushEvent({ type: "uiMove" });
     } else if (input.justPressed.confirm) {
-      const opt = VICTORY_OPTIONS[this.victorySelectedIndex] ?? "restart";
+      const opt = opts[this.victorySelectedIndex] ?? "restart";
       this.activateVictoryOption(opt);
     } else if (input.justPressed.cancel || input.justPressed.pause) {
       this.activateVictoryOption("menu");

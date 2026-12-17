@@ -103,7 +103,8 @@ describe("mountNightOfTheShape", () => {
     debug.invoke("stepFrame");
     expect(uiSounds.playConfirm).toHaveBeenCalled();
     expect(debug.getState()?.["mode"]).toBe("playing");
-    expect(debug.getState()?.["remaining"]).toBe(8);
+    expect(debug.getState()?.["remaining"]).toBe(12);
+    expect(debug.getState()?.["nightId"]).toBe(1);
 
     // Pause menu navigation emits move & back sounds
     nextJustPressed = { pause: true };
@@ -150,6 +151,12 @@ describe("mountNightOfTheShape", () => {
     expect(debug.getState()?.["evilTier"]).toBe(3);
     debug.invoke("evilTier", 1);
     expect(debug.getState()?.["evilTier"]).toBe(1);
+    debug.invoke("nightId", 3);
+    expect(debug.getState()?.["nightId"]).toBe(3);
+    debug.invoke("nightId", 1);
+    expect(debug.getState()?.["nightId"]).toBe(1);
+    debug.invoke("sabotageNwFuse");
+    expect(debug.getState()?.["fuseBoxesSabotaged"]).toBe(1);
     debug.invoke("teleportInsideHouse");
     expect(debug.getState()?.["isIndoors"]).toBe(true);
     debug.getActive()?.actions?.["setKillCam"]?.(null);
@@ -160,6 +167,7 @@ describe("mountNightOfTheShape", () => {
     expect(debug.getState()?.["isStalking"]).toBe(true);
 
     debug.getActive()?.actions?.["positionNearTarget"]?.(0, 1.3);
+    expect(debug.getState()?.["contextualPrompt"]).toBeTruthy();
     debug.getActive()?.actions?.["triggerSlash"]?.();
     for (let i = 0; i < 10; i += 1) {
       debug.invoke("stepFrame");
@@ -175,6 +183,8 @@ describe("mountNightOfTheShape", () => {
     debug.getActive()?.actions?.["triggerVictory"]?.();
     expect(debug.getState()?.["mode"]).toBe("victory");
     expect(debug.getState()?.["remaining"]).toBe(0);
+    expect(Number(debug.getState()?.["lastScore"])).toBeGreaterThan(0);
+    expect(debug.getState()?.["lastRank"]).toBeTruthy();
 
     // Return to launcher via menu cancel
     debug.getActive()?.actions?.["openMainMenu"]?.();

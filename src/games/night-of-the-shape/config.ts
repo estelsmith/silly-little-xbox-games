@@ -50,6 +50,137 @@ export const STALK_FILL_RATE_PER_SEC = 24.0;
 
 export const ENV_KILL_SEDAN_RANGE = 2.55;
 export const ENV_KILL_WALL_RANGE = 2.15;
+export const FUSE_BOX_INTERACT_RANGE = 2.55;
+export const BODY_DISCOVERY_RANGE = 9.5;
+export const BODY_DISCOVERY_CLOSE_RANGE = 3.2;
+export const WATCH_VISION_MULT = 1.38;
+export const WATCH_FOV_COS = Math.cos((42 * Math.PI) / 180);
+export const CAUTIOUS_GLANCE_INTERVAL_SEC = 7.5;
+export const CAUTIOUS_GLANCE_DURATION_SEC = 1.65;
+
+export type NightId = 1 | 2 | 3;
+export type TownspersonArchetype = "stroller" | "watch" | "cautious" | "indoor";
+
+export interface NightPreset {
+  readonly id: NightId;
+  readonly name: string;
+  readonly subtitle: string;
+  readonly targetCount: number;
+  readonly visionMult: number;
+  readonly suspicionMult: number;
+  readonly fleeSpeedMult: number;
+  readonly parTimeSec: number;
+  readonly bloodMoon: boolean;
+  /** Archetype overrides by townsperson index for escalating nights */
+  readonly archetypeOverrides: Partial<Record<number, TownspersonArchetype>>;
+}
+
+export const NIGHT_PRESETS: readonly NightPreset[] = [
+  {
+    id: 1,
+    name: "Night 1",
+    subtitle: "Hollowbrook Eve",
+    targetCount: 12,
+    visionMult: 1.0,
+    suspicionMult: 1.0,
+    fleeSpeedMult: 1.0,
+    parTimeSec: 185,
+    bloodMoon: false,
+    archetypeOverrides: {},
+  },
+  {
+    id: 2,
+    name: "Night 2",
+    subtitle: "Curfew Watch",
+    targetCount: 12,
+    visionMult: 1.15,
+    suspicionMult: 1.2,
+    fleeSpeedMult: 1.06,
+    parTimeSec: 170,
+    bloodMoon: false,
+    archetypeOverrides: {
+      0: "cautious",
+      3: "watch",
+      6: "watch",
+      10: "cautious",
+    },
+  },
+  {
+    id: 3,
+    name: "Night 3",
+    subtitle: "Blood Moon",
+    targetCount: 12,
+    visionMult: 1.28,
+    suspicionMult: 1.38,
+    fleeSpeedMult: 1.12,
+    parTimeSec: 160,
+    bloodMoon: true,
+    archetypeOverrides: {
+      0: "cautious",
+      3: "watch",
+      5: "watch",
+      6: "watch",
+      8: "cautious",
+      10: "watch",
+    },
+  },
+];
+
+export function getNightPreset(nightId: NightId): NightPreset {
+  for (const preset of NIGHT_PRESETS) {
+    if (preset.id === nightId) {
+      return preset;
+    }
+  }
+  return {
+    id: 1,
+    name: "Night 1",
+    subtitle: "Hollowbrook Eve",
+    targetCount: 12,
+    visionMult: 1.0,
+    suspicionMult: 1.0,
+    fleeSpeedMult: 1.0,
+    parTimeSec: 185,
+    bloodMoon: false,
+    archetypeOverrides: {},
+  };
+}
+
+export interface FuseBoxSpec {
+  readonly id: string;
+  readonly houseId: string;
+  readonly label: string;
+  readonly x: number;
+  readonly z: number;
+  /** Outward facing yaw of the fuse box mounted on the siding */
+  readonly yaw: number;
+  /** Point outside the fuse box where a lured resident walks to inspect */
+  readonly inspectX: number;
+  readonly inspectZ: number;
+}
+
+export const TOWN_FUSE_BOXES: readonly FuseBoxSpec[] = [
+  {
+    id: "fuse-nw-1",
+    houseId: "house-nw-1",
+    label: "NW House Breaker",
+    x: -13.22,
+    z: 20.1,
+    yaw: Math.PI / 2,
+    inspectX: -12.1,
+    inspectZ: 20.1,
+  },
+  {
+    id: "fuse-se-1",
+    houseId: "house-se-1",
+    label: "SE House Breaker",
+    x: 14.22,
+    z: -16.6,
+    yaw: -Math.PI / 2,
+    inspectX: 13.1,
+    inspectZ: -16.6,
+  },
+];
 
 export const CAMERA_THIRD_PERSON_DISTANCE = 4.4;
 export const CAMERA_THIRD_PERSON_STALK_DISTANCE = 3.35;
@@ -71,6 +202,8 @@ export interface TownspersonSpec {
   readonly name: string;
   readonly role: string;
   readonly variant: TownspersonModelVariant;
+  readonly archetype: TownspersonArchetype;
+  readonly homeHouseId?: string;
   readonly route: readonly number[];
   readonly startWaypoint: number;
 }
@@ -501,22 +634,26 @@ export const TOWNSPEOPLE_SPECS: readonly TownspersonSpec[] = [
     name: "Clara",
     role: "Evening Stroller",
     variant: "townsperson-sweater",
+    archetype: "stroller",
     route: [0, 1, 11, 16, 18, 1, 0],
     startWaypoint: 0,
   },
   {
     id: "tommy",
     name: "Danny",
-    role: "Varsity Walk",
+    role: "NW Resident",
     variant: "townsperson-jacket",
-    route: [2, 8, 19, 26, 27, 26, 19, 8, 9, 10, 11, 1, 2],
-    startWaypoint: 8,
+    archetype: "indoor",
+    homeHouseId: "house-nw-1",
+    route: [19, 26, 27, 26, 28, 26, 19, 8, 19],
+    startWaypoint: 26,
   },
   {
     id: "arthur",
     name: "Arthur",
-    role: "Night Watch Neighbor",
+    role: "Flashlight Watch",
     variant: "townsperson-coat",
+    archetype: "watch",
     route: [5, 12, 13, 14, 15, 6, 5],
     startWaypoint: 12,
   },
@@ -525,22 +662,26 @@ export const TOWNSPEOPLE_SPECS: readonly TownspersonSpec[] = [
     name: "Martha",
     role: "Porch Decorator",
     variant: "townsperson-sweater",
+    archetype: "stroller",
     route: [3, 4, 21, 5, 2, 3],
     startWaypoint: 21,
   },
   {
     id: "ricky",
     name: "Ricky",
-    role: "Corner Loafer",
+    role: "SE Resident",
     variant: "townsperson-jacket",
-    route: [6, 7, 23, 29, 30, 29, 23, 15, 24, 14, 15, 6],
-    startWaypoint: 23,
+    archetype: "indoor",
+    homeHouseId: "house-se-1",
+    route: [23, 29, 30, 29, 31, 29, 23, 15, 23],
+    startWaypoint: 29,
   },
   {
     id: "helen",
     name: "Helen",
     role: "Park Bench Reader",
     variant: "townsperson-coat",
+    archetype: "cautious",
     route: [16, 17, 18, 25, 10, 11, 16],
     startWaypoint: 17,
   },
@@ -549,15 +690,54 @@ export const TOWNSPEOPLE_SPECS: readonly TownspersonSpec[] = [
     name: "Bobby",
     role: "Late Errand",
     variant: "townsperson-jacket",
+    archetype: "cautious",
     route: [9, 20, 8, 2, 3, 2, 8, 9],
     startWaypoint: 20,
   },
   {
     id: "walter",
     name: "Walter",
-    role: "Backyard Check",
+    role: "Flashlight Watch",
     variant: "townsperson-coat",
-    route: [4, 22, 13, 12, 5, 4],
+    archetype: "watch",
+    route: [4, 22, 13, 12, 5, 2, 3, 4],
     startWaypoint: 22,
+  },
+  {
+    id: "nadia",
+    name: "Nadia",
+    role: "Main St Jogger",
+    variant: "townsperson-sweater",
+    archetype: "stroller",
+    route: [7, 6, 5, 4, 3, 2, 1, 0, 7],
+    startWaypoint: 7,
+  },
+  {
+    id: "graham",
+    name: "Graham",
+    role: "Nervous Commuter",
+    variant: "townsperson-coat",
+    archetype: "cautious",
+    route: [14, 24, 15, 6, 7, 6, 15, 14],
+    startWaypoint: 24,
+  },
+  {
+    id: "tessa",
+    name: "Tessa",
+    role: "Elm Lane Stroller",
+    variant: "townsperson-sweater",
+    archetype: "stroller",
+    route: [10, 9, 8, 2, 5, 12, 5, 2, 8, 10],
+    startWaypoint: 10,
+  },
+  {
+    id: "owen",
+    name: "Owen",
+    role: "NW Backyard Guest",
+    variant: "townsperson-jacket",
+    archetype: "indoor",
+    homeHouseId: "house-nw-1",
+    route: [28, 26, 19, 8, 9, 20, 8, 19, 26, 28],
+    startWaypoint: 28,
   },
 ];

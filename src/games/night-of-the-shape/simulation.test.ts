@@ -400,5 +400,138 @@ describe("StalkerSimulation", () => {
       sim2.update(1 / 60, makeInput());
     }
     expect(sim2.activeKillCam?.variant).toBe("wall-pin");
+    expect(sim2.environmentalKills).toBe(1);
+  });
+
+  it("telegraphs contextual prompts (silent kill, hood slam, wall pin, exposed kill, and fuse box)", () => {
+    const sim = new StalkerSimulation(false);
+    sim.actionGuardFrames = 0;
+
+    // 1. Standard silent ambush in open street -> SILENT KILL
+    const target = sim.townspeople[0];
+    expect(target).toBeDefined();
+    if (!target) return;
+    target.x = 0;
+    target.z = 0;
+    target.yaw = 0;
+    target.state = "routine_idle";
+    sim.playerX = 0;
+    sim.playerZ = -1.4;
+    sim.playerYaw = 0;
+    sim.update(0, makeInput());
+    expect(sim.contextualPrompt?.kind).toBe("silent-kill");
+
+    // 2. Near parked sedan -> HOOD SLAM
+    target.x = -1.9;
+    target.z = 15.8;
+    sim.playerX = -1.9;
+    sim.playerZ = 14.5;
+    sim.update(0, makeInput());
+    expect(sim.contextualPrompt?.kind).toBe("sedan-slam");
+
+    // 3. Fleeing target while in Evil Within Tier III -> EXPOSED KILL
+    target.state = "fleeing";
+    sim.setEvilTier(3);
+    sim.update(0, makeInput());
+    expect(sim.contextualPrompt?.kind).toBe("exposed-kill");
+
+    // 4. Facing an active exterior house fuse box -> CUT POWER
+    sim.setEvilTier(1);
+    const fuse = sim.fuseBoxes[0];
+    expect(fuse).toBeDefined();
+    if (!fuse) return;
+    sim.playerX = fuse.x + 1.1;
+    sim.playerZ = fuse.z;
+    sim.playerYaw = -Math.PI / 2;
+    sim.update(0, makeInput());
+    expect(sim.contextualPrompt?.kind).toBe("fuse-box");
+    expect(sim.contextualPrompt?.label).toBe("CUT POWER");
+  });
+
+  it("sabotages house fuse boxes via knife slash, cuts interior power, and lures the resident outside", () => {
+    const sim = new StalkerSimulation(false);
+    sim.actionGuardFrames = 0;
+    const fuse = sim.fuseBoxes[0];
+    expect(fuse).toBeDefined();
+    if (!fuse) return;
+
+    expect(sim.isHousePowered(fuse.houseId)).toBe(true);
+    sim.playerX = fuse.x + 1.1;
+    sim.playerZ = fuse.z;
+    sim.playerYaw = -Math.PI / 2;
+
+    sim.update(1 / 60, makeInput({ justPressed: { triggerRight: true } }));
+    for (let i = 0; i < 10; i += 1) {
+      sim.update(1 / 60, makeInput());
+    }
+
+    expect(fuse.sabotaged).toBe(true);
+    expect(sim.isHousePowered(fuse.houseId)).toBe(false);
+    expect(sim.fuseBoxesSabotaged).toBe(1);
+    expect(sim.consumeEvents().some((e) => e.type === "fuseSabotaged")).toBe(true);
+
+    const lured = sim.townspeople.find((p) => p.state === "investigate_fuse");
+    expect(lured).toBeDefined();
+    expect(lured?.investigateHouseId).toBe(fuse.houseId);
+  });
+
+  it("triggers body discovery panic when a patrolling townsperson spots an eliminated victim", () => {
+    const sim = new StalkerSimulation(false);
+    sim.actionGuardFrames = 0;
+    const victim = sim.townspeople[0];
+    const finder = sim.townspeople[1];
+    expect(victim && finder).toBeTruthy();
+    if (!victim || !finder) return;
+
+    // Place player far away so finder reacts ONLY to the discovered body
+    sim.playerX = -35;
+    sim.playerZ = -35;
+
+    victim.x = 0;
+    victim.z = 5;
+    victim.hp = 0;
+    victim.state = "eliminated";
+    victim.bodyDiscovered = false;
+
+    finder.x = 0;
+    finder.z = 0;
+    finder.yaw = 0; // Facing directly north toward the exposed body at z = 5
+    finder.state = "routine_walk";
+
+    sim.update(0.1, makeInput());
+
+    expect(victim.bodyDiscovered).toBe(true);
+    expect(sim.bodiesDiscovered).toBe(1);
+    expect(finder.state).toBe("fleeing");
+    expect(sim.consumeEvents().some((e) => e.type === "bodyDiscovered")).toBe(true);
+  });
+
+  it("supports 12 townspeople with archetypes, night cycling on menu, and victory progression", () => {
+    const sim = new StalkerSimulation(true);
+    expect(sim.townspeople).toHaveLength(12);
+    expect(sim.townspeople.some((p) => p.archetype === "watch")).toBe(true);
+    expect(sim.townspeople.some((p) => p.archetype === "cautious")).toBe(true);
+    expect(sim.townspeople.some((p) => p.archetype === "indoor")).toBe(true);
+    expect(sim.townspeople.some((p) => p.archetype === "stroller")).toBe(true);
+
+    // Cycle Night 1 -> Night 2 -> Night 3 (Blood Moon) on menu via right input
+    sim.update(1 / 60, makeInput({ justPressed: { right: true } }));
+    expect(sim.selectedNightId).toBe(2);
+    sim.update(1 / 60, makeInput({ justPressed: { right: true } }));
+    expect(sim.selectedNightId).toBe(3);
+    expect(sim.getNightPreset().bloodMoon).toBe(true);
+    expect(sim.townspeople.filter((p) => p.archetype === "watch").length).toBeGreaterThanOrEqual(5);
+
+    // Cycle back to Night 1, complete night, and advance via "next" victory option
+    sim.selectNight(1);
+    sim.startHunt();
+    sim.stealthKills = 10;
+    sim.completeNight();
+    expect(sim.mode).toBe("victory");
+    expect(sim.lastScoreBreakdown?.totalScore).toBeGreaterThan(2000);
+    expect(sim.getVictoryOptions()).toEqual(["next", "restart", "menu"]);
+    sim.activateVictoryOption("next");
+    expect(sim.selectedNightId).toBe(2);
+    expect(sim.mode).toBe("playing");
   });
 });

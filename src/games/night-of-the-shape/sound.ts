@@ -422,6 +422,55 @@ export class StalkerSoundPlayer {
     osc.stop(now + 0.6);
   }
 
+  playFuseSabotage(): void {
+    const ctx = this.getRunningContext();
+    if (!ctx || !this.masterGain) {
+      return;
+    }
+    const now = ctx.currentTime;
+
+    // Sharp electrical arc crackle
+    const buffer = this.getNoiseBuffer(ctx);
+    if (buffer) {
+      const noise = ctx.createBufferSource();
+      noise.buffer = buffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = "bandpass";
+      bp.Q.setValueAtTime(3.2, now);
+      bp.frequency.setValueAtTime(3400, now);
+      bp.frequency.exponentialRampToValueAtTime(680, now + 0.24);
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.32, now + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.26);
+      noise.connect(bp);
+      bp.connect(gain);
+      gain.connect(this.masterGain);
+      disconnectOnEnded(noise, [noise, bp, gain]);
+      noise.start(now);
+      noise.stop(now + 0.28);
+    }
+
+    // Power-down drooping hum
+    const hum = ctx.createOscillator();
+    const humGain = ctx.createGain();
+    hum.type = "sawtooth";
+    hum.frequency.setValueAtTime(220, now);
+    hum.frequency.exponentialRampToValueAtTime(48, now + 0.55);
+    const lp = ctx.createBiquadFilter();
+    lp.type = "lowpass";
+    lp.frequency.setValueAtTime(640, now);
+    humGain.gain.setValueAtTime(0.0001, now);
+    humGain.gain.linearRampToValueAtTime(0.14, now + 0.025);
+    humGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.58);
+    hum.connect(lp);
+    lp.connect(humGain);
+    humGain.connect(this.masterGain);
+    disconnectOnEnded(hum, [hum, lp, humGain]);
+    hum.start(now);
+    hum.stop(now + 0.6);
+  }
+
   playVictory(): void {
     const ctx = this.getRunningContext();
     if (!ctx || !this.masterGain) {
