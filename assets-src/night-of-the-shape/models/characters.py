@@ -235,20 +235,20 @@ def build_the_shape(bpy: Any) -> None:
     add_box(bm_hair, (0.12, 0.11, 0.055), loc=(0.05, -0.03, 0.295), rot=(0.14, -0.15, -0.1), bevel=0.018)
     new_mesh_object(bpy, "ShapeHair", bm_hair, mat_hair, parent=head_pivot)
 
-    # --- Left Arm (hanging menacingly at side) ---
+    # --- Left Arm (hanging menacingly at side, natural subtle forward elbow bend) ---
     bm_arm_l = bmesh.new()
     add_box(bm_arm_l, (0.145, 0.15, 0.32), loc=(0.02, 0.0, -0.14), bevel=0.025)
-    add_box(bm_arm_l, (0.125, 0.13, 0.30), loc=(0.025, -0.03, -0.41), rot=(0.14, 0.0, 0.0), bevel=0.022)
+    add_box(bm_arm_l, (0.125, 0.13, 0.30), loc=(0.025, -0.03, -0.41), rot=(-0.18, 0.0, 0.0), bevel=0.022)
     new_mesh_object(bpy, "ArmLeftSleeve", bm_arm_l, mat_suit, parent=arm_left_pivot)
 
     bm_hand_l = bmesh.new()
     add_box(bm_hand_l, (0.085, 0.10, 0.11), loc=(0.025, -0.055, -0.59), bevel=0.02)
     new_mesh_object(bpy, "HandLeft", bm_hand_l, mat_skin, parent=arm_left_pivot)
 
-    # --- Right Arm (slightly bent forward gripping large chef's kitchen knife) ---
+    # --- Right Arm (natural forward-upward elbow bend gripping large chef's kitchen knife) ---
     bm_arm_r = bmesh.new()
     add_box(bm_arm_r, (0.145, 0.15, 0.32), loc=(-0.02, 0.0, -0.14), bevel=0.025)
-    add_box(bm_arm_r, (0.125, 0.13, 0.30), loc=(-0.025, -0.09, -0.39), rot=(0.48, 0.0, 0.0), bevel=0.022)
+    add_box(bm_arm_r, (0.125, 0.13, 0.30), loc=(-0.025, -0.08, -0.40), rot=(-0.52, 0.0, 0.0), bevel=0.022)
     new_mesh_object(bpy, "ArmRightSleeve", bm_arm_r, mat_suit, parent=arm_right_pivot)
 
     bm_hand_r = bmesh.new()
@@ -257,12 +257,12 @@ def build_the_shape(bpy: Any) -> None:
 
     # Kitchen knife mounted in right hand pointing forward (-Y) & slightly up
     bm_handle = bmesh.new()
-    add_box(bm_handle, (0.032, 0.145, 0.042), loc=(-0.025, -0.18, -0.525), rot=(0.16, 0.0, 0.0), bevel=0.007)
+    add_box(bm_handle, (0.032, 0.145, 0.042), loc=(-0.025, -0.18, -0.525), rot=(-0.14, 0.0, 0.0), bevel=0.007)
     new_mesh_object(bpy, "KnifeHandle", bm_handle, mat_boot, parent=arm_right_pivot)
 
     bm_blade = bmesh.new()
     # Bolster
-    add_box(bm_blade, (0.024, 0.022, 0.052), loc=(-0.025, -0.26, -0.512), rot=(0.16, 0.0, 0.0), bevel=0.003)
+    add_box(bm_blade, (0.024, 0.022, 0.052), loc=(-0.025, -0.26, -0.512), rot=(-0.14, 0.0, 0.0), bevel=0.003)
     # Wide chef's knife blade tapering to a menacing point forward (-Y)
     v_back_top_l = bm_blade.verts.new((-0.031, -0.265, -0.485))
     v_back_top_r = bm_blade.verts.new((-0.019, -0.265, -0.485))
