@@ -1,0 +1,1106 @@
+import { appendInlineHintElements, type InlineHintToken } from "../../shared/xboxIcons.ts";
+import { GAME_TITLE, SLASH_RANGE } from "./config.ts";
+import type {
+  GameMode,
+  HudToast,
+  MenuOptionId,
+  PauseOptionId,
+  StalkerSimulation,
+  VictoryOptionId,
+} from "./simulation.ts";
+
+const LOGICAL_W = 1280;
+const LOGICAL_H = 720;
+
+interface PauseControlRow {
+  readonly action: string;
+  readonly xboxTokens: readonly InlineHintToken[];
+  readonly keyboardKeys: readonly string[];
+}
+
+interface PauseTipSpec {
+  readonly title: string;
+  readonly colorHex: string;
+  readonly xboxTokens: readonly InlineHintToken[];
+  readonly keyboardParts: readonly (string | { readonly key: string })[];
+}
+
+const PAUSE_CONTROL_ROWS: readonly PauseControlRow[] = [
+  { action: "Walk / Creep", xboxTokens: [{ glyph: "LS" }], keyboardKeys: ["WASD"] },
+  { action: "Look / Orbit", xboxTokens: [{ glyph: "RS" }], keyboardKeys: ["Mouse"] },
+  {
+    action: "Kitchen Knife Slash",
+    xboxTokens: [{ glyph: "RT" }, " / ", { glyph: "X" }],
+    keyboardKeys: ["LMB", "R"],
+  },
+  {
+    action: "Stalk (Silent + Sense)",
+    xboxTokens: [{ glyph: "LT" }, " / ", { glyph: "LB" }],
+    keyboardKeys: ["Shift", "E"],
+  },
+  {
+    action: "Toggle 3rd / 1st Person",
+    xboxTokens: [{ glyph: "Y" }],
+    keyboardKeys: ["Q"],
+  },
+  { action: "Pause / Resume", xboxTokens: [{ glyph: "MENU" }], keyboardKeys: ["Esc"] },
+];
+
+const PAUSE_TIPS: readonly PauseTipSpec[] = [
+  {
+    title: "SILENT AMBUSH",
+    colorHex: "#fb923c",
+    xboxTokens: [
+      "Hold ",
+      { glyph: "LT" },
+      " to creep silently behind hedges and strike unaware townspeople with ",
+      { glyph: "RT" },
+      " for an instant takedown.",
+    ],
+    keyboardParts: [
+      "Hold ",
+      { key: "Shift" },
+      " to creep silently behind hedges and strike unaware townspeople with ",
+      { key: "LMB" },
+      " for an instant takedown.",
+    ],
+  },
+  {
+    title: "STALKING SENSE",
+    colorHex: "#fde047",
+    xboxTokens: [
+      "Holding ",
+      { glyph: "LT" },
+      " hides your red stain, tilts your gaze, and reveals nearby townspeople through the fog.",
+    ],
+    keyboardParts: [
+      "Holding ",
+      { key: "Shift" },
+      " hides your red stain, tilts your gaze, and reveals nearby townspeople through the fog.",
+    ],
+  },
+  {
+    title: "SPOTTED & CHASED",
+    colorHex: "#f87171",
+    xboxTokens: [
+      "Alerted townspeople panic and sprint away — slash them once to wound, then finish them before they slip into the yards.",
+    ],
+    keyboardParts: [
+      "Alerted townspeople panic and sprint away — slash them once to wound, then finish them before they slip into the yards.",
+    ],
+  },
+  {
+    title: "SWITCH PERSPECTIVE",
+    colorHex: "#93c5fd",
+    xboxTokens: [
+      "Press ",
+      { glyph: "Y" },
+      " anytime to switch between Third-Person Stalker view and First-Person Killer view.",
+    ],
+    keyboardParts: [
+      "Press ",
+      { key: "Q" },
+      " anytime to switch between Third-Person Stalker view and First-Person Killer view.",
+    ],
+  },
+];
+
+const HUD_STYLES = `
+.shape-hud-root {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  width: 1280px;
+  height: 720px;
+  transform-origin: center center;
+  pointer-events: none;
+  z-index: 2;
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  color: #f2f4f8;
+  user-select: none;
+  box-sizing: border-box;
+}
+.shape-hud-root * {
+  box-sizing: border-box;
+}
+.shape-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transition: opacity 160ms linear;
+}
+.shape-panel {
+  background: rgba(10, 12, 18, 0.90);
+  border: 2px solid rgba(110, 122, 148, 0.35);
+  border-radius: 12px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+}
+.shape-top-left {
+  position: absolute;
+  top: 22px;
+  left: 26px;
+  padding: 14px 20px;
+  min-width: 268px;
+}
+.shape-kicker {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  color: #9aa7bd;
+}
+.shape-targets-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  margin-top: 4px;
+}
+.shape-targets-val {
+  font-size: 30px;
+  font-weight: 900;
+  color: #ffffff;
+  font-variant-numeric: tabular-nums;
+}
+.shape-clock {
+  font-size: 18px;
+  font-weight: 800;
+  color: #f59e0b;
+  font-variant-numeric: tabular-nums;
+}
+.shape-pips {
+  display: flex;
+  gap: 7px;
+  margin-top: 10px;
+}
+.shape-pip {
+  width: 22px;
+  height: 9px;
+  border-radius: 4px;
+  background: #f59e0b;
+  border: 1px solid rgba(255, 215, 130, 0.45);
+}
+.shape-pip.dead {
+  background: #991b1b;
+  border-color: rgba(239, 68, 68, 0.7);
+}
+.shape-top-right {
+  position: absolute;
+  top: 22px;
+  right: 26px;
+  padding: 14px 20px;
+  min-width: 264px;
+  text-align: right;
+}
+.shape-stance {
+  font-size: 20px;
+  font-weight: 900;
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+  color: #cbd5e1;
+}
+.shape-stance.stalking {
+  color: #f59e0b;
+}
+.shape-stance.chase {
+  color: #ef4444;
+}
+.shape-compass {
+  margin-top: 6px;
+  font-size: 14px;
+  font-weight: 700;
+  color: #94a3b8;
+  font-variant-numeric: tabular-nums;
+}
+.shape-reticle {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 10px;
+  height: 10px;
+  margin-left: -5px;
+  margin-top: -5px;
+  border-radius: 50%;
+  border: 2px solid rgba(240, 244, 250, 0.75);
+  background: rgba(15, 18, 26, 0.4);
+}
+.shape-reticle.in-range {
+  width: 16px;
+  height: 16px;
+  margin-left: -8px;
+  margin-top: -8px;
+  border-color: #ef4444;
+  background: rgba(239, 68, 68, 0.32);
+}
+.shape-toast {
+  position: absolute;
+  top: 26px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 10px 22px;
+  border-radius: 10px;
+  background: rgba(12, 14, 20, 0.92);
+  border: 2px solid rgba(245, 158, 11, 0.65);
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.5px;
+  color: #fef3c7;
+  display: none;
+  white-space: nowrap;
+}
+.shape-toast.blood {
+  border-color: rgba(220, 38, 38, 0.85);
+  color: #fecaca;
+}
+.shape-toast.stealth {
+  border-color: rgba(249, 115, 22, 0.88);
+  color: #ffedd5;
+}
+.shape-toast.alert {
+  border-color: rgba(239, 68, 68, 0.9);
+  color: #fee2e2;
+}
+.shape-overlay {
+  position: absolute;
+  inset: 0;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  background: rgba(6, 8, 14, 0.72);
+  pointer-events: auto;
+}
+.shape-overlay.visible {
+  display: flex;
+}
+.shape-overlay.shape-sidebar-backdrop {
+  background: linear-gradient(
+    90deg,
+    rgba(6, 10, 18, 0.76) 0%,
+    rgba(6, 10, 18, 0.34) 36%,
+    rgba(6, 10, 18, 0) 68%
+  );
+  align-items: stretch;
+  justify-content: flex-start;
+}
+.shape-overlay.shape-pause-backdrop {
+  background: linear-gradient(
+    90deg,
+    rgba(6, 10, 18, 0.84) 0%,
+    rgba(6, 10, 18, 0.58) 45%,
+    rgba(6, 10, 18, 0.44) 100%
+  );
+  align-items: stretch;
+  justify-content: flex-start;
+}
+.shape-sidebar-shell {
+  width: 100%;
+  height: 100%;
+  padding: 48px 56px 52px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-start;
+}
+.shape-pause-shell {
+  width: 100%;
+  height: 100%;
+  padding: 48px 48px 52px 56px;
+  display: flex;
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: stretch;
+  gap: 36px;
+}
+.shape-pause-left {
+  width: 310px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-start;
+}
+.shape-sidebar-title {
+  margin: 0;
+  font-size: 52px;
+  font-weight: 900;
+  letter-spacing: 0.6px;
+  color: #ffffff;
+  line-height: 1.06;
+  text-shadow: 0 4px 20px rgba(0, 0, 0, 0.8);
+}
+.shape-sidebar-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: flex-start;
+}
+.shape-sidebar-btn {
+  width: 310px;
+  min-height: 54px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 12px 20px;
+  border-radius: 12px;
+  background: rgba(12, 16, 26, 0.92);
+  border: 2px solid rgba(148, 163, 184, 0.35);
+  color: #f1f5f9;
+  font-family: inherit;
+  font-size: 18px;
+  font-weight: 800;
+  text-align: left;
+  cursor: pointer;
+  pointer-events: auto;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.42);
+}
+.shape-sidebar-btn.selected {
+  background: rgba(127, 24, 28, 0.94);
+  border-color: #ef4444;
+  color: #ffffff;
+  box-shadow: 0 0 22px rgba(239, 68, 68, 0.38);
+}
+.shape-pause-guide {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20px;
+  align-self: center;
+}
+.shape-guide-card {
+  background: rgba(14, 20, 34, 0.94);
+  border: 1.5px solid rgba(71, 85, 105, 0.85);
+  border-radius: 14px;
+  padding: 22px 24px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.48);
+}
+.shape-guide-heading {
+  text-align: center;
+  font-size: 20px;
+  font-weight: 900;
+  letter-spacing: 1px;
+  margin-bottom: 18px;
+}
+.shape-guide-heading.controls {
+  color: #fde047;
+}
+.shape-guide-heading.howto {
+  color: #fb923c;
+}
+.shape-ctrl-list {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+.shape-ctrl-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.shape-ctrl-action {
+  font-size: 16px;
+  font-weight: 700;
+  color: #f1f5f9;
+  white-space: nowrap;
+}
+.shape-ctrl-dots {
+  flex: 1;
+  border-bottom: 2px dotted rgba(148, 163, 184, 0.25);
+  transform: translateY(2px);
+}
+.shape-ctrl-keys {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #94a3b8;
+  font-size: 14px;
+  font-weight: 700;
+}
+.shape-keycap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgba(30, 41, 59, 0.96);
+  border: 1.5px solid rgba(148, 163, 184, 0.6);
+  color: #f8fafc;
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: 0.4px;
+  line-height: 1.3;
+}
+.shape-keycap.inline {
+  padding: 1px 6px;
+  font-size: 12px;
+  margin: 0 2px;
+  vertical-align: baseline;
+}
+.shape-tip-list {
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+}
+.shape-tip-title {
+  font-size: 14px;
+  font-weight: 900;
+  letter-spacing: 0.7px;
+  margin-bottom: 4px;
+}
+.shape-tip-body {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: #cbd5e1;
+  line-height: 1.48;
+}
+.shape-menu-card {
+  width: 680px;
+  padding: 36px 42px;
+  background: rgba(11, 13, 20, 0.95);
+  border: 2px solid rgba(185, 28, 28, 0.55);
+  border-radius: 18px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.75);
+  text-align: center;
+}
+.shape-eyebrow {
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 3.2px;
+  text-transform: uppercase;
+  color: #f97316;
+}
+.shape-title {
+  margin: 10px 0 0;
+  font-size: 46px;
+  font-weight: 900;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  color: #f8fafc;
+}
+.shape-btn-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: center;
+}
+.shape-btn {
+  width: 360px;
+  padding: 15px 24px;
+  border-radius: 12px;
+  border: 2px solid rgba(100, 116, 139, 0.55);
+  background: rgba(22, 27, 39, 0.96);
+  color: #e2e8f0;
+  font-size: 19px;
+  font-weight: 800;
+  letter-spacing: 0.9px;
+  text-transform: uppercase;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.shape-btn.selected {
+  border-color: #ef4444;
+  background: linear-gradient(180deg, rgba(153, 27, 27, 0.95), rgba(107, 17, 22, 0.98));
+  color: #ffffff;
+  box-shadow: 0 0 22px rgba(239, 68, 68, 0.42);
+}
+.shape-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin: 22px 0 26px;
+}
+.shape-stat-box {
+  background: rgba(18, 22, 32, 0.95);
+  border: 1px solid rgba(100, 116, 139, 0.35);
+  border-radius: 12px;
+  padding: 14px 12px;
+}
+.shape-stat-val {
+  font-size: 28px;
+  font-weight: 900;
+  color: #f8fafc;
+  font-variant-numeric: tabular-nums;
+}
+.shape-stat-lbl {
+  margin-top: 4px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 1.4px;
+  text-transform: uppercase;
+  color: #94a3b8;
+}
+`;
+
+export function formatNightClock(elapsedSec: number): string {
+  const safe = Math.max(0, Math.floor(elapsedSec));
+  const mins = Math.floor(safe / 60);
+  const secs = safe % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+function directionArrow(angleDiff: number): string {
+  const deg = (angleDiff * 180) / Math.PI;
+  if (deg >= -22.5 && deg < 22.5) return "↑";
+  if (deg >= 22.5 && deg < 67.5) return "↗";
+  if (deg >= 67.5 && deg < 112.5) return "→";
+  if (deg >= 112.5 && deg < 157.5) return "↘";
+  if (deg >= -67.5 && deg < -22.5) return "↖";
+  if (deg >= -112.5 && deg < -67.5) return "←";
+  if (deg >= -157.5 && deg < -112.5) return "↙";
+  return "↓";
+}
+
+function createKeycap(doc: Document, label: string, inline = false): HTMLSpanElement {
+  const el = doc.createElement("span");
+  el.className = inline ? "shape-keycap inline" : "shape-keycap";
+  el.textContent = label;
+  return el;
+}
+
+export class StalkerHud {
+  private readonly sim: StalkerSimulation;
+  private readonly styleEl: HTMLStyleElement | null;
+  private readonly root: HTMLDivElement | null;
+
+  private readonly vignetteEl: HTMLDivElement | null = null;
+  private readonly gameplayLayer: HTMLDivElement | null = null;
+  private readonly targetsValEl: HTMLDivElement | null = null;
+  private readonly clockEl: HTMLDivElement | null = null;
+  private readonly pips: HTMLDivElement[] = [];
+  private readonly stanceEl: HTMLDivElement | null = null;
+  private readonly compassEl: HTMLDivElement | null = null;
+  private readonly reticleEl: HTMLDivElement | null = null;
+  private readonly toastEl: HTMLDivElement | null = null;
+
+  private readonly menuOverlay: HTMLDivElement | null = null;
+  private readonly menuButtons: HTMLButtonElement[] = [];
+  private readonly pauseOverlay: HTMLDivElement | null = null;
+  private readonly pauseButtons: HTMLButtonElement[] = [];
+  private readonly pauseCtrlListEl: HTMLDivElement | null = null;
+  private readonly pauseTipListEl: HTMLDivElement | null = null;
+  private readonly victoryOverlay: HTMLDivElement | null = null;
+  private readonly victoryButtons: HTMLButtonElement[] = [];
+  private readonly victoryTimeEl: HTMLDivElement | null = null;
+  private readonly victoryStealthEl: HTMLDivElement | null = null;
+  private readonly victorySlashesEl: HTMLDivElement | null = null;
+
+  private lastMode: GameMode | null = null;
+  private lastPauseGamepadActive: boolean | null = null;
+  private lastTargetsText = "";
+  private lastClockText = "";
+  private lastStanceSig = "";
+  private lastCompassText = "";
+  private lastInRange: boolean | null = null;
+  private lastToastSig = "";
+  private disposed = false;
+
+  constructor(container: HTMLElement, sim: StalkerSimulation) {
+    this.sim = sim;
+
+    const doc = container.ownerDocument;
+    if (typeof container.appendChild !== "function") {
+      this.styleEl = null;
+      this.root = null;
+      return;
+    }
+
+    // Headless unit test stubs may return plain objects lacking classList/appendChild
+    const probe = doc.createElement("div");
+    if (!("classList" in probe) || typeof probe.appendChild !== "function") {
+      this.styleEl = null;
+      this.root = null;
+      return;
+    }
+
+    const style = doc.createElement("style");
+    style.textContent = HUD_STYLES;
+    const styleTarget = doc.head as HTMLElement | null;
+    (styleTarget ?? container).appendChild(style);
+    this.styleEl = style;
+
+    const root = doc.createElement("div");
+    root.className = "shape-hud-root";
+    container.appendChild(root);
+    this.root = root;
+
+    // Heartbeat / Stalk crimson edge vignette
+    const vignette = doc.createElement("div");
+    vignette.className = "shape-vignette";
+    root.appendChild(vignette);
+    this.vignetteEl = vignette;
+
+    // --- Live Gameplay HUD (clean, zero controller hint clutter) ---
+    const gameplay = doc.createElement("div");
+    gameplay.style.position = "absolute";
+    gameplay.style.inset = "0";
+    root.appendChild(gameplay);
+    this.gameplayLayer = gameplay;
+
+    const topLeft = doc.createElement("div");
+    topLeft.className = "shape-panel shape-top-left";
+    const kicker = doc.createElement("div");
+    kicker.className = "shape-kicker";
+    kicker.textContent = "HOLLOWBROOK • OCT 31";
+    topLeft.appendChild(kicker);
+
+    const targetsRow = doc.createElement("div");
+    targetsRow.className = "shape-targets-row";
+    const targetsVal = doc.createElement("div");
+    targetsVal.className = "shape-targets-val";
+    const clock = doc.createElement("div");
+    clock.className = "shape-clock";
+    targetsRow.appendChild(targetsVal);
+    targetsRow.appendChild(clock);
+    topLeft.appendChild(targetsRow);
+
+    const pipsWrap = doc.createElement("div");
+    pipsWrap.className = "shape-pips";
+    for (let i = 0; i < sim.townspeople.length; i += 1) {
+      const pip = doc.createElement("div");
+      pip.className = "shape-pip";
+      pipsWrap.appendChild(pip);
+      this.pips.push(pip);
+    }
+    topLeft.appendChild(pipsWrap);
+    gameplay.appendChild(topLeft);
+    this.targetsValEl = targetsVal;
+    this.clockEl = clock;
+
+    const topRight = doc.createElement("div");
+    topRight.className = "shape-panel shape-top-right";
+    const stanceKicker = doc.createElement("div");
+    stanceKicker.className = "shape-kicker";
+    stanceKicker.textContent = "THE SHAPE";
+    topRight.appendChild(stanceKicker);
+
+    const stance = doc.createElement("div");
+    stance.className = "shape-stance";
+    topRight.appendChild(stance);
+    const compass = doc.createElement("div");
+    compass.className = "shape-compass";
+    topRight.appendChild(compass);
+    gameplay.appendChild(topRight);
+    this.stanceEl = stance;
+    this.compassEl = compass;
+
+    const reticle = doc.createElement("div");
+    reticle.className = "shape-reticle";
+    gameplay.appendChild(reticle);
+    this.reticleEl = reticle;
+
+    const toast = doc.createElement("div");
+    toast.className = "shape-toast";
+    gameplay.appendChild(toast);
+    this.toastEl = toast;
+
+    // --- Main Menu / Title Screen (clean sidebar mirroring I'm Diggin' Your Hole) ---
+    const menuOverlay = doc.createElement("div");
+    menuOverlay.className = "shape-overlay shape-sidebar-backdrop";
+    const menuShell = doc.createElement("div");
+    menuShell.className = "shape-sidebar-shell";
+
+    const title = doc.createElement("h1");
+    title.className = "shape-sidebar-title";
+    title.textContent = GAME_TITLE;
+    menuShell.appendChild(title);
+
+    const menuStack = doc.createElement("div");
+    menuStack.className = "shape-sidebar-menu";
+    const menuDefs: readonly { readonly id: MenuOptionId; readonly label: string }[] = [
+      { id: "start", label: "Begin the Hunt" },
+      { id: "launcher", label: "Return to Launcher" },
+    ];
+    for (let idx = 0; idx < menuDefs.length; idx += 1) {
+      const def = menuDefs[idx];
+      if (!def) continue;
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.tabIndex = -1;
+      btn.className = "shape-sidebar-btn";
+      btn.dataset["menuOption"] = def.id;
+      btn.textContent = def.label;
+      btn.addEventListener("mouseenter", () => {
+        this.sim.setMenuSelectedIndex(idx);
+      });
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.sim.menuSelectedIndex = idx;
+        this.sim.activateMenuOption(def.id);
+      });
+      menuStack.appendChild(btn);
+      this.menuButtons.push(btn);
+    }
+    menuShell.appendChild(menuStack);
+    menuOverlay.appendChild(menuShell);
+    root.appendChild(menuOverlay);
+    this.menuOverlay = menuOverlay;
+
+    // --- Pause Screen (bottom-left buttons + right Controls & How to Play cards) ---
+    const pauseOverlay = doc.createElement("div");
+    pauseOverlay.className = "shape-overlay shape-pause-backdrop";
+    const pauseShell = doc.createElement("div");
+    pauseShell.className = "shape-pause-shell";
+
+    const pauseLeft = doc.createElement("div");
+    pauseLeft.className = "shape-pause-left";
+    const pauseTitle = doc.createElement("h2");
+    pauseTitle.className = "shape-sidebar-title";
+    pauseTitle.textContent = "PAUSED";
+    pauseLeft.appendChild(pauseTitle);
+
+    const pauseActions = doc.createElement("div");
+    pauseActions.className = "shape-sidebar-menu";
+    const pauseDefs: readonly { readonly id: PauseOptionId; readonly label: string }[] = [
+      { id: "resume", label: "Resume" },
+      { id: "restart", label: "Restart Night" },
+      { id: "menu", label: "Main Menu" },
+    ];
+    for (let idx = 0; idx < pauseDefs.length; idx += 1) {
+      const def = pauseDefs[idx];
+      if (!def) continue;
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.tabIndex = -1;
+      btn.className = "shape-sidebar-btn";
+      btn.dataset["pauseOption"] = def.id;
+      btn.textContent = def.label;
+      btn.addEventListener("mouseenter", () => {
+        this.sim.setPauseSelectedIndex(idx);
+      });
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.sim.pauseSelectedIndex = idx;
+        this.sim.activatePauseOption(def.id);
+      });
+      pauseActions.appendChild(btn);
+      this.pauseButtons.push(btn);
+    }
+    pauseLeft.appendChild(pauseActions);
+    pauseShell.appendChild(pauseLeft);
+
+    const pauseGuide = doc.createElement("div");
+    pauseGuide.className = "shape-pause-guide";
+
+    const ctrlCard = doc.createElement("div");
+    ctrlCard.className = "shape-guide-card";
+    ctrlCard.dataset["pauseControlsCard"] = "true";
+    const ctrlHead = doc.createElement("div");
+    ctrlHead.className = "shape-guide-heading controls";
+    ctrlHead.textContent = "CONTROLS";
+    ctrlCard.appendChild(ctrlHead);
+    const ctrlList = doc.createElement("div");
+    ctrlList.className = "shape-ctrl-list";
+    ctrlCard.appendChild(ctrlList);
+    this.pauseCtrlListEl = ctrlList;
+    pauseGuide.appendChild(ctrlCard);
+
+    const howToCard = doc.createElement("div");
+    howToCard.className = "shape-guide-card";
+    const howToHead = doc.createElement("div");
+    howToHead.className = "shape-guide-heading howto";
+    howToHead.textContent = "HOW TO PLAY";
+    howToCard.appendChild(howToHead);
+    const tipList = doc.createElement("div");
+    tipList.className = "shape-tip-list";
+    howToCard.appendChild(tipList);
+    this.pauseTipListEl = tipList;
+    pauseGuide.appendChild(howToCard);
+
+    pauseShell.appendChild(pauseGuide);
+    pauseOverlay.appendChild(pauseShell);
+    root.appendChild(pauseOverlay);
+    this.pauseOverlay = pauseOverlay;
+
+    // --- Victory Modal ---
+    const victoryOverlay = doc.createElement("div");
+    victoryOverlay.className = "shape-overlay";
+    const vicCard = doc.createElement("div");
+    vicCard.className = "shape-menu-card";
+
+    const vicEyebrow = doc.createElement("div");
+    vicEyebrow.className = "shape-eyebrow";
+    vicEyebrow.textContent = "HOLLOWBROOK FALLS SILENT";
+    vicCard.appendChild(vicEyebrow);
+
+    const vicTitle = doc.createElement("h2");
+    vicTitle.className = "shape-title";
+    vicTitle.textContent = "THE NIGHT IS YOURS";
+    vicCard.appendChild(vicTitle);
+
+    const statsGrid = doc.createElement("div");
+    statsGrid.className = "shape-stats-grid";
+
+    const makeStat = (label: string): HTMLDivElement => {
+      const box = doc.createElement("div");
+      box.className = "shape-stat-box";
+      const val = doc.createElement("div");
+      val.className = "shape-stat-val";
+      const lbl = doc.createElement("div");
+      lbl.className = "shape-stat-lbl";
+      lbl.textContent = label;
+      box.appendChild(val);
+      box.appendChild(lbl);
+      statsGrid.appendChild(box);
+      return val;
+    };
+    this.victoryTimeEl = makeStat("Night Time");
+    this.victoryStealthEl = makeStat("Stealth Ambushes");
+    this.victorySlashesEl = makeStat("Knife Slashes");
+    vicCard.appendChild(statsGrid);
+
+    const vicStack = doc.createElement("div");
+    vicStack.className = "shape-btn-stack";
+    const vicDefs: readonly { readonly id: VictoryOptionId; readonly label: string }[] = [
+      { id: "restart", label: "Hunt Again" },
+      { id: "menu", label: "Main Menu" },
+    ];
+    for (let idx = 0; idx < vicDefs.length; idx += 1) {
+      const def = vicDefs[idx];
+      if (!def) continue;
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.tabIndex = -1;
+      btn.className = "shape-btn";
+      btn.dataset["victoryOption"] = def.id;
+      btn.textContent = def.label;
+      btn.addEventListener("mouseenter", () => {
+        this.sim.setVictorySelectedIndex(idx);
+      });
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.sim.victorySelectedIndex = idx;
+        this.sim.activateVictoryOption(def.id);
+      });
+      vicStack.appendChild(btn);
+      this.victoryButtons.push(btn);
+    }
+    vicCard.appendChild(vicStack);
+    victoryOverlay.appendChild(vicCard);
+    root.appendChild(victoryOverlay);
+    this.victoryOverlay = victoryOverlay;
+  }
+
+  resize(fittedWidth: number, fittedHeight: number): void {
+    if (!this.root) {
+      return;
+    }
+    const scaleX = fittedWidth / LOGICAL_W;
+    const scaleY = fittedHeight / LOGICAL_H;
+    const scale = Math.max(0.25, Math.min(scaleX, scaleY));
+    this.root.style.transform = `translate(-50%, -50%) scale(${String(scale)})`;
+  }
+
+  private renderPauseGuide(useXboxControls: boolean): void {
+    if (!this.pauseCtrlListEl || !this.pauseTipListEl) {
+      return;
+    }
+    const doc = this.pauseCtrlListEl.ownerDocument;
+    this.pauseCtrlListEl.dataset["inputMode"] = useXboxControls ? "xbox" : "keyboard-mouse";
+    this.pauseCtrlListEl.textContent = "";
+    this.pauseTipListEl.textContent = "";
+
+    for (const row of PAUSE_CONTROL_ROWS) {
+      const rowEl = doc.createElement("div");
+      rowEl.className = "shape-ctrl-row";
+
+      const actionEl = doc.createElement("span");
+      actionEl.className = "shape-ctrl-action";
+      actionEl.textContent = row.action;
+      rowEl.appendChild(actionEl);
+
+      const dotsEl = doc.createElement("span");
+      dotsEl.className = "shape-ctrl-dots";
+      rowEl.appendChild(dotsEl);
+
+      const keysEl = doc.createElement("span");
+      keysEl.className = "shape-ctrl-keys";
+      if (useXboxControls) {
+        appendInlineHintElements(doc, keysEl, row.xboxTokens, { sizePx: 22 });
+      } else {
+        for (let i = 0; i < row.keyboardKeys.length; i += 1) {
+          if (i > 0) {
+            const sep = doc.createElement("span");
+            sep.textContent = "/";
+            keysEl.appendChild(sep);
+          }
+          const keyLabel = row.keyboardKeys[i];
+          if (keyLabel) {
+            keysEl.appendChild(createKeycap(doc, keyLabel));
+          }
+        }
+      }
+      rowEl.appendChild(keysEl);
+      this.pauseCtrlListEl.appendChild(rowEl);
+    }
+
+    for (const tip of PAUSE_TIPS) {
+      const item = doc.createElement("div");
+      const titleEl = doc.createElement("div");
+      titleEl.className = "shape-tip-title";
+      titleEl.style.color = tip.colorHex;
+      titleEl.textContent = tip.title;
+      item.appendChild(titleEl);
+
+      const bodyEl = doc.createElement("div");
+      bodyEl.className = "shape-tip-body";
+      if (useXboxControls) {
+        appendInlineHintElements(doc, bodyEl, tip.xboxTokens, { sizePx: 18, inline: true });
+      } else {
+        for (const part of tip.keyboardParts) {
+          if (typeof part === "string") {
+            const span = doc.createElement("span");
+            span.textContent = part;
+            bodyEl.appendChild(span);
+          } else {
+            bodyEl.appendChild(createKeycap(doc, part.key, true));
+          }
+        }
+      }
+      item.appendChild(bodyEl);
+      this.pauseTipListEl.appendChild(item);
+    }
+  }
+
+  update(useXboxControls: boolean): void {
+    if (this.disposed || !this.root) {
+      return;
+    }
+    const sim = this.sim;
+
+    if (this.lastMode !== sim.mode) {
+      this.lastMode = sim.mode;
+      if (this.gameplayLayer) {
+        this.gameplayLayer.style.display = sim.mode === "playing" ? "block" : "none";
+      }
+      this.menuOverlay?.classList.toggle("visible", sim.mode === "menu");
+      this.pauseOverlay?.classList.toggle("visible", sim.mode === "paused");
+      this.victoryOverlay?.classList.toggle("visible", sim.mode === "victory");
+    }
+
+    if (sim.mode === "menu") {
+      for (let i = 0; i < this.menuButtons.length; i += 1) {
+        this.menuButtons[i]?.classList.toggle("selected", i === sim.menuSelectedIndex);
+      }
+      if (this.vignetteEl) this.vignetteEl.style.opacity = "0";
+      return;
+    }
+
+    if (sim.mode === "paused") {
+      if (this.lastPauseGamepadActive !== useXboxControls) {
+        this.lastPauseGamepadActive = useXboxControls;
+        this.renderPauseGuide(useXboxControls);
+      }
+      for (let i = 0; i < this.pauseButtons.length; i += 1) {
+        this.pauseButtons[i]?.classList.toggle("selected", i === sim.pauseSelectedIndex);
+      }
+      return;
+    }
+
+    if (sim.mode === "victory") {
+      for (let i = 0; i < this.victoryButtons.length; i += 1) {
+        this.victoryButtons[i]?.classList.toggle("selected", i === sim.victorySelectedIndex);
+      }
+      if (this.victoryTimeEl) {
+        this.victoryTimeEl.textContent = formatNightClock(sim.elapsedNightSec);
+      }
+      if (this.victoryStealthEl) {
+        this.victoryStealthEl.textContent = `${String(sim.stealthKills)} / ${String(sim.townspeople.length)}`;
+      }
+      if (this.victorySlashesEl) {
+        this.victorySlashesEl.textContent = String(sim.totalSlashes);
+      }
+      return;
+    }
+
+    // --- Live Gameplay HUD updates (dirty-checked for zero DOM churn) ---
+    const remaining = sim.getRemainingCount();
+    const total = sim.townspeople.length;
+    const targetsText = `${String(remaining)} / ${String(total)} LEFT`;
+    if (this.targetsValEl && targetsText !== this.lastTargetsText) {
+      this.lastTargetsText = targetsText;
+      this.targetsValEl.textContent = targetsText;
+      for (let i = 0; i < this.pips.length; i += 1) {
+        const person = sim.townspeople[i];
+        this.pips[i]?.classList.toggle("dead", person?.state === "eliminated");
+      }
+    }
+
+    const clockText = formatNightClock(sim.elapsedNightSec);
+    if (this.clockEl && clockText !== this.lastClockText) {
+      this.lastClockText = clockText;
+      this.clockEl.textContent = clockText;
+    }
+
+    const stanceMode =
+      sim.activeChaseCount > 0 ? "chase" : sim.isStalking ? "stalking" : "prowling";
+    const stanceLabel =
+      stanceMode === "chase"
+        ? "PREY FLEEING!"
+        : stanceMode === "stalking"
+          ? "STALKING • SILENT"
+          : sim.cameraMode === "third-person"
+            ? "PROWLING • 3RD PERSON"
+            : "PROWLING";
+    const stanceSig = `${stanceMode}:${stanceLabel}`;
+    if (this.stanceEl && stanceSig !== this.lastStanceSig) {
+      this.lastStanceSig = stanceSig;
+      this.stanceEl.textContent = stanceLabel;
+      this.stanceEl.className = `shape-stance ${stanceMode === "prowling" ? "" : stanceMode}`;
+    }
+
+    const compassText = Number.isFinite(sim.nearestTargetDist)
+      ? `Nearest Prey: ${String(Math.round(sim.nearestTargetDist))}m ${directionArrow(sim.nearestTargetAngleDiff)}`
+      : "Hollowbrook is silent";
+    if (this.compassEl && compassText !== this.lastCompassText) {
+      this.lastCompassText = compassText;
+      this.compassEl.textContent = compassText;
+    }
+
+    const inRange = sim.nearestTargetDist <= SLASH_RANGE;
+    if (this.reticleEl && inRange !== this.lastInRange) {
+      this.lastInRange = inRange;
+      this.reticleEl.classList.toggle("in-range", inRange);
+    }
+
+    // Subtle DbD crimson heartbeat edge vignette
+    if (this.vignetteEl) {
+      const edgeAlpha =
+        sim.activeChaseCount > 0 ? 0.42 : sim.isStalking ? 0.24 : sim.heartbeatIntensity * 0.28;
+      const color =
+        sim.isStalking && sim.activeChaseCount === 0
+          ? "rgba(180, 75, 18, 0.34)"
+          : "rgba(165, 16, 22, 0.48)";
+      this.vignetteEl.style.boxShadow = `inset 0 0 110px ${color}`;
+      this.vignetteEl.style.opacity = edgeAlpha.toFixed(2);
+    }
+
+    this.updateToast(sim.toast);
+  }
+
+  private updateToast(toast: HudToast | null): void {
+    if (!this.toastEl) {
+      return;
+    }
+    const sig = toast ? `${toast.tone}:${toast.text}` : "";
+    if (sig === this.lastToastSig) {
+      return;
+    }
+    this.lastToastSig = sig;
+    if (!toast) {
+      this.toastEl.style.display = "none";
+      return;
+    }
+    this.toastEl.textContent = toast.text;
+    this.toastEl.className = `shape-toast ${toast.tone}`;
+    this.toastEl.style.display = "block";
+  }
+
+  dispose(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.disposed = true;
+    this.root?.remove();
+    this.styleEl?.remove();
+  }
+}

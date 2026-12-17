@@ -1,0 +1,184 @@
+import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
+import { describe, expect, it, vi } from "vitest";
+import { DebugRegistry } from "../../shared/debug.ts";
+import {
+  createEmptyActionMap,
+  type InputAction,
+  type InputReader,
+  type InputSnapshot,
+} from "../../shared/input.ts";
+import { GAME_ID } from "./config.ts";
+import { formatNightClock } from "./hud.ts";
+import { mountNightOfTheShape } from "./index.ts";
+import { computeFpSlashPose } from "./worldRenderer.ts";
+
+function createFakeContainer(): HTMLElement {
+  const children: unknown[] = [];
+  const fakeEl = (): Record<string, unknown> => ({
+    dataset: {},
+    style: { width: "", height: "", display: "", touchAction: "", outline: "", cursor: "" },
+    width: 0,
+    height: 0,
+    tabIndex: 0,
+    getContext: () => null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    remove: () => {},
+  });
+
+  return {
+    clientWidth: 1280,
+    clientHeight: 720,
+    style: { cursor: "default" },
+    ownerDocument: {
+      createElement: fakeEl,
+    },
+    appendChild: (node: unknown) => {
+      children.push(node);
+      return node;
+    },
+  } as unknown as HTMLElement;
+}
+
+describe("mountNightOfTheShape", () => {
+  it("mounts cleanly with NullEngine, runs debug actions, and disposes without leaks", () => {
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+    const rumble = vi.fn();
+    const setMouseRightAsTriggerLeft = vi.fn();
+    const uiSounds = {
+      playMove: vi.fn(),
+      playConfirm: vi.fn(),
+      playBack: vi.fn(),
+    };
+
+    let nextJustPressed: Partial<Record<InputAction, boolean>> = {};
+    const mockInput: InputReader = {
+      getSnapshot: (): InputSnapshot => ({
+        held: createEmptyActionMap(),
+        justPressed: { ...createEmptyActionMap(), ...nextJustPressed },
+        moveX: 0,
+        moveY: 0,
+        aimX: 0,
+        aimY: 0,
+        gamepadConnected: false,
+      }),
+      isHeld: () => false,
+      justPressed: (action) => Boolean(nextJustPressed[action]),
+      rumble,
+      setMouseRightAsTriggerLeft,
+    };
+
+    const handle = mountNightOfTheShape(
+      createFakeContainer(),
+      {
+        input: mockInput,
+        pollInput: () => mockInput.getSnapshot(),
+        returnToLauncher,
+        debug,
+        getAudioContext: () => null,
+        uiSounds,
+      },
+      {
+        engineFactory: () => new NullEngine(),
+        startInMenu: true,
+      },
+    );
+
+    expect(setMouseRightAsTriggerLeft).toHaveBeenCalledWith(false);
+    expect(debug.getActive()?.gameId).toBe(GAME_ID);
+    expect(debug.getState()?.["mode"]).toBe("menu");
+
+    // Title menu navigation & selection triggers UI move and confirm sounds
+    nextJustPressed = { down: true };
+    debug.invoke("stepFrame");
+    expect(uiSounds.playMove).toHaveBeenCalledTimes(1);
+    nextJustPressed = { up: true };
+    debug.invoke("stepFrame");
+    expect(uiSounds.playMove).toHaveBeenCalledTimes(2);
+    nextJustPressed = {};
+
+    // Start hunt via debug action, step frames, toggle camera, stalk & slash target
+    debug.getActive()?.actions?.["startHunt"]?.();
+    debug.invoke("stepFrame");
+    expect(uiSounds.playConfirm).toHaveBeenCalled();
+    expect(debug.getState()?.["mode"]).toBe("playing");
+    expect(debug.getState()?.["remaining"]).toBe(8);
+
+    // Pause menu navigation emits move & back sounds
+    nextJustPressed = { pause: true };
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["isPaused"]).toBe(true);
+    expect(uiSounds.playBack).toHaveBeenCalledTimes(1);
+    nextJustPressed = { down: true };
+    debug.invoke("stepFrame");
+    expect(uiSounds.playMove).toHaveBeenCalledTimes(3);
+    nextJustPressed = { pause: true };
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["isPaused"]).toBe(false);
+    nextJustPressed = {};
+
+    expect(debug.getState()?.["cameraMode"]).toBe("first-person");
+    debug.getActive()?.actions?.["setCameraMode"]?.("third-person");
+    expect(debug.getState()?.["cameraMode"]).toBe("third-person");
+    debug.getActive()?.actions?.["setCameraMode"]?.("first-person");
+    debug.getActive()?.actions?.["setSlashProgress"]?.(0.38);
+    debug.getActive()?.actions?.["setSlashProgress"]?.(0);
+
+    debug.getActive()?.actions?.["setStalking"]?.(true);
+    expect(debug.getState()?.["isStalking"]).toBe(true);
+
+    debug.getActive()?.actions?.["positionNearTarget"]?.(0, 1.3);
+    debug.getActive()?.actions?.["triggerSlash"]?.();
+    for (let i = 0; i < 10; i += 1) {
+      debug.invoke("stepFrame");
+    }
+    expect(Number(debug.getState()?.["eliminated"])).toBeGreaterThanOrEqual(1);
+    expect(rumble).toHaveBeenCalled();
+
+    debug.getActive()?.actions?.["setInputMode"]?.("xbox");
+    debug.getActive()?.actions?.["setInputMode"]?.("keyboard-mouse");
+    debug.getActive()?.actions?.["setInputMode"]?.(null);
+
+    // Trigger victory state
+    debug.getActive()?.actions?.["triggerVictory"]?.();
+    expect(debug.getState()?.["mode"]).toBe("victory");
+    expect(debug.getState()?.["remaining"]).toBe(0);
+
+    // Return to launcher via menu cancel
+    debug.getActive()?.actions?.["openMainMenu"]?.();
+    nextJustPressed = { cancel: true };
+    debug.invoke("stepFrame");
+    expect(returnToLauncher).toHaveBeenCalledOnce();
+
+    handle.dispose();
+    expect(debug.getActive()).toBeNull();
+    expect(setMouseRightAsTriggerLeft).toHaveBeenLastCalledWith(true);
+  });
+
+  it("formats night clock cleanly", () => {
+    expect(formatNightClock(0)).toBe("00:00");
+    expect(formatNightClock(65.9)).toBe("01:05");
+    expect(formatNightClock(-4)).toBe("00:00");
+  });
+
+  it("sweeps first-person knife smoothly from upper-right wind-up to lower-left cleave and back to rest", () => {
+    const rest = computeFpSlashPose(0);
+    const windUp = computeFpSlashPose(0.18);
+    const midSlash = computeFpSlashPose(0.38);
+    const endSlash = computeFpSlashPose(0.58);
+    const recovered = computeFpSlashPose(1);
+
+    // Wind-up pulls right & up
+    expect(windUp.x).toBeGreaterThan(rest.x);
+    expect(windUp.y).toBeGreaterThan(rest.y);
+    // Cleave sweeps diagonally across screen to lower-left while thrusting forward
+    expect(midSlash.z).toBeGreaterThan(windUp.z);
+    expect(endSlash.x).toBeLessThan(0);
+    expect(endSlash.y).toBeLessThan(windUp.y);
+    // Recovery returns cleanly to rest pose
+    expect(recovered.x).toBeCloseTo(rest.x, 5);
+    expect(recovered.y).toBeCloseTo(rest.y, 5);
+    expect(recovered.z).toBeCloseTo(rest.z, 5);
+  });
+});

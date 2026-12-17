@@ -1,0 +1,436 @@
+import type { AbstractEngine } from "@babylonjs/core/Engines/abstractEngine";
+import { Color4 } from "@babylonjs/core/Maths/math.color";
+import { mountBabylonGame } from "../../shared/babylonHost.ts";
+import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
+import type { CustomGameContext, GameRuntimeHandle } from "../../shared/types.ts";
+import { GAME_ID, GAME_TITLE, SLASH_DURATION_SEC } from "./config.ts";
+import { StalkerHud } from "./hud.ts";
+import { StalkerSimulation, type SimEvent } from "./simulation.ts";
+import { StalkerSoundPlayer } from "./sound.ts";
+import { TownWorldRenderer } from "./worldRenderer.ts";
+
+const FIXED_STEP_SECONDS = 1 / 60;
+
+export interface NightOfTheShapeOptions {
+  readonly engineFactory?: (canvas: HTMLCanvasElement) => AbstractEngine;
+  readonly modelLoader?: ModelContainerLoader;
+  readonly startInMenu?: boolean;
+}
+
+function exitPointerLockIfOwned(canvas: HTMLCanvasElement): void {
+  if (typeof document === "undefined") {
+    return;
+  }
+  try {
+    if (document.pointerLockElement === canvas && typeof document.exitPointerLock === "function") {
+      document.exitPointerLock();
+    }
+  } catch {
+    // Ignore pointer lock release errors in headless contexts
+  }
+}
+
+export function mountNightOfTheShape(
+  container: HTMLElement,
+  context: CustomGameContext,
+  options: NightOfTheShapeOptions = {},
+): GameRuntimeHandle {
+  return mountBabylonGame(container, context, {
+    gameId: GAME_ID,
+    clearColor: new Color4(0.045, 0.062, 0.11, 1),
+    engineFactory: options.engineFactory,
+    setup({ scene, canvas, fittedWidth, fittedHeight }) {
+      const sim = new StalkerSimulation(options.startInMenu ?? true);
+      const renderer = new TownWorldRenderer(scene, sim, {
+        ...(options.modelLoader ? { modelLoader: options.modelLoader } : {}),
+      });
+      const hud = new StalkerHud(container, sim);
+      hud.resize(fittedWidth, fittedHeight);
+      const sound = new StalkerSoundPlayer(context.getAudioContext);
+
+      // Reserve right-click drag for mouse camera look; keep Shift/E/LT/LB for Stalk
+      context.input.setMouseRightAsTriggerLeft?.(false);
+
+      let debugPanelOpen = false;
+      let debugInputModeOverride: "xbox" | "keyboard-mouse" | null = null;
+      let wasPointerLocked =
+        typeof document !== "undefined" && document.pointerLockElement === canvas;
+      let intentionalPointerUnlock = false;
+
+      const isXboxControlsActive = (): boolean => {
+        if (debugInputModeOverride !== null) {
+          return debugInputModeOverride === "xbox";
+        }
+        const activeBinding = context.input.getLastActiveBinding?.();
+        if (activeBinding) {
+          return activeBinding.kind === "gamepad";
+        }
+        return context.input.getSnapshot().gamepadConnected;
+      };
+
+      const releasePointerLock = (): void => {
+        if (typeof document !== "undefined" && document.pointerLockElement === canvas) {
+          intentionalPointerUnlock = true;
+          exitPointerLockIfOwned(canvas);
+        }
+      };
+
+      const dispatchEvents = (events: readonly SimEvent[]): void => {
+        renderer.handleEvents(events);
+        for (const ev of events) {
+          switch (ev.type) {
+            case "slash":
+              sound.playSlash();
+              context.input.rumble?.({
+                durationMs: 75,
+                weakMagnitude: 0.32,
+                strongMagnitude: 0.18,
+              });
+              break;
+            case "hit":
+              sound.playHit(false, false);
+              context.input.rumble?.({
+                durationMs: 145,
+                weakMagnitude: 0.65,
+                strongMagnitude: 0.55,
+              });
+              break;
+            case "kill":
+              sound.playHit(true, ev.stealth);
+              context.input.rumble?.({
+                durationMs: 220,
+                weakMagnitude: 0.8,
+                strongMagnitude: 0.85,
+              });
+              break;
+            case "spotted":
+              sound.playSpotted();
+              context.input.rumble?.({
+                durationMs: 110,
+                weakMagnitude: 0.45,
+                strongMagnitude: 0.25,
+              });
+              break;
+            case "footstep":
+              sound.playFootstep(ev.stalking);
+              break;
+            case "cameraToggle":
+              context.uiSounds?.playMove();
+              break;
+            case "victory":
+              sound.playVictory();
+              context.input.rumble?.({
+                durationMs: 320,
+                weakMagnitude: 0.5,
+                strongMagnitude: 0.7,
+              });
+              break;
+            case "uiMove":
+              context.uiSounds?.playMove();
+              break;
+            case "uiConfirm":
+              context.uiSounds?.playConfirm();
+              break;
+            case "uiBack":
+              context.uiSounds?.playBack();
+              break;
+          }
+        }
+      };
+
+      const handleCanvasMouseDown = (event: MouseEvent): void => {
+        if (event.button !== 0 || sim.mode !== "playing" || debugPanelOpen) {
+          return;
+        }
+        if (
+          typeof document !== "undefined" &&
+          document.pointerLockElement !== canvas &&
+          typeof canvas.requestPointerLock === "function"
+        ) {
+          sim.slashLockUntilRelease = true;
+        }
+      };
+
+      const handleCanvasClick = (): void => {
+        if (sim.mode !== "playing" || debugPanelOpen) {
+          return;
+        }
+        if (
+          typeof document !== "undefined" &&
+          document.pointerLockElement !== canvas &&
+          typeof canvas.requestPointerLock === "function"
+        ) {
+          sim.slashLockUntilRelease = true;
+          try {
+            const result: unknown = canvas.requestPointerLock();
+            if (result && typeof (result as Promise<void>).catch === "function") {
+              void (result as Promise<void>).catch(() => {});
+            }
+          } catch {
+            // Headless or browser-blocked pointer lock
+          }
+        }
+      };
+
+      const handlePointerLockChange = (): void => {
+        const isLocked = typeof document !== "undefined" && document.pointerLockElement === canvas;
+        if (wasPointerLocked && !isLocked) {
+          const shouldIgnore =
+            intentionalPointerUnlock || debugPanelOpen || sim.frozen || sim.mode !== "playing";
+          intentionalPointerUnlock = false;
+          if (!shouldIgnore) {
+            sim.setPaused(true);
+            hud.update(isXboxControlsActive());
+          }
+        } else if (isLocked) {
+          intentionalPointerUnlock = false;
+        }
+        wasPointerLocked = isLocked;
+      };
+
+      const handleMouseMove = (event: MouseEvent): void => {
+        if (sim.mode !== "playing" || sim.frozen || debugPanelOpen) {
+          return;
+        }
+        const isLocked = typeof document !== "undefined" && document.pointerLockElement === canvas;
+        const isRightDrag = (event.buttons & 2) !== 0;
+        if (isLocked || isRightDrag) {
+          sim.applyMouseLook(event.movementX, event.movementY);
+        }
+      };
+
+      if (typeof canvas.addEventListener === "function") {
+        canvas.addEventListener("mousedown", handleCanvasMouseDown);
+        canvas.addEventListener("click", handleCanvasClick);
+      }
+      if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+        document.addEventListener("pointerlockchange", handlePointerLockChange);
+      }
+      if (typeof window !== "undefined") {
+        window.addEventListener("mousemove", handleMouseMove);
+      }
+
+      const stepFrame = (dtSeconds: number): void => {
+        const snap = context.input.getSnapshot();
+        sim.update(dtSeconds, snap);
+
+        if (sim.returnToLauncherRequested) {
+          releasePointerLock();
+          context.returnToLauncher();
+          return;
+        }
+
+        if (sim.mode !== "playing") {
+          releasePointerLock();
+        }
+
+        const events = sim.consumeEvents();
+        if (events.length > 0) {
+          dispatchEvents(events);
+        }
+
+        const atmosphereActive = sim.mode === "playing" && !sim.frozen;
+        sound.setAtmosphere(atmosphereActive, sim.heartbeatIntensity, sim.activeChaseCount > 0);
+        renderer.update(dtSeconds);
+        hud.update(isXboxControlsActive());
+      };
+
+      context.debug?.register({
+        gameId: GAME_ID,
+        title: GAME_TITLE,
+        onPanelOpenChange(open: boolean) {
+          debugPanelOpen = open;
+          if (open) {
+            releasePointerLock();
+          }
+        },
+        controls: [
+          {
+            kind: "toggle",
+            id: "freezeSim",
+            label: "Freeze Simulation",
+            get: () => sim.frozen,
+            set: (value) => {
+              sim.frozen = value;
+            },
+          },
+          {
+            kind: "action",
+            id: "stepFrame",
+            label: "Step Frame",
+            run: () => {
+              const prevFrozen = sim.frozen;
+              sim.frozen = false;
+              stepFrame(FIXED_STEP_SECONDS);
+              sim.frozen = prevFrozen;
+            },
+          },
+          {
+            kind: "action",
+            id: "toggleCamera",
+            label: "Toggle 3rd/1st Person",
+            run: () => {
+              sim.toggleCameraMode();
+              renderer.update(0);
+              hud.update(isXboxControlsActive());
+            },
+          },
+          {
+            kind: "action",
+            id: "resetRun",
+            label: "Restart Night",
+            run: () => {
+              sim.resetNight(false);
+              renderer.update(0);
+              hud.update(isXboxControlsActive());
+            },
+          },
+        ],
+        actions: {
+          startHunt: () => {
+            sim.startHunt();
+            renderer.update(0);
+            hud.update(isXboxControlsActive());
+          },
+          openMainMenu: () => {
+            sim.openMainMenu();
+            renderer.update(0);
+            hud.update(isXboxControlsActive());
+          },
+          setInputMode: (mode: unknown) => {
+            if (mode === "xbox" || mode === "keyboard-mouse") {
+              debugInputModeOverride = mode;
+            } else {
+              debugInputModeOverride = null;
+            }
+            hud.update(isXboxControlsActive());
+          },
+          setPose: (x: unknown, z: unknown, yaw: unknown, pitch?: unknown) => {
+            if (typeof x === "number") sim.playerX = x;
+            if (typeof z === "number") sim.playerZ = z;
+            if (typeof yaw === "number") sim.playerYaw = yaw;
+            if (typeof pitch === "number") sim.playerPitch = pitch;
+            sim.update(0, context.input.getSnapshot());
+            renderer.update(0);
+            hud.update(isXboxControlsActive());
+          },
+          setCameraMode: (mode: unknown) => {
+            if (mode === "first-person" || mode === "third-person") {
+              sim.cameraMode = mode;
+              renderer.update(0);
+              hud.update(isXboxControlsActive());
+            }
+          },
+          setStalking: (stalking: unknown) => {
+            if (typeof stalking === "boolean") {
+              sim.isStalking = stalking;
+              sim.headTiltRad = stalking ? 0.24 : 0;
+              renderer.update(0);
+              hud.update(isXboxControlsActive());
+            }
+          },
+          positionNearTarget: (index: unknown, distance?: unknown) => {
+            const idx = typeof index === "number" ? index : 0;
+            const dist = typeof distance === "number" ? distance : 1.6;
+            const target = sim.townspeople[idx];
+            if (!target) return;
+            const backX = -Math.sin(target.yaw);
+            const backZ = -Math.cos(target.yaw);
+            sim.playerX = target.x + backX * dist;
+            sim.playerZ = target.z + backZ * dist;
+            sim.playerYaw = target.yaw;
+            sim.playerPitch = -0.06;
+            sim.update(0, context.input.getSnapshot());
+            renderer.update(0);
+            hud.update(isXboxControlsActive());
+          },
+          triggerSlash: () => {
+            sim.triggerSlash();
+            renderer.update(0);
+            hud.update(isXboxControlsActive());
+          },
+          setSlashProgress: (progress: unknown) => {
+            if (typeof progress === "number") {
+              const clamped = Math.max(0, Math.min(1, progress));
+              sim.slashTimer =
+                clamped <= 0 || clamped >= 1 ? 0 : (1 - clamped) * SLASH_DURATION_SEC;
+              renderer.update(0);
+              hud.update(isXboxControlsActive());
+            }
+          },
+          triggerVictory: () => {
+            for (const person of sim.townspeople) {
+              person.hp = 0;
+              person.state = "eliminated";
+              person.eliminatedProgress = 1;
+            }
+            sim.stealthKills = Math.max(sim.stealthKills, 5);
+            sim.totalSlashes = Math.max(sim.totalSlashes, 9);
+            sim.mode = "victory";
+            sim.victorySelectedIndex = 0;
+            renderer.update(0);
+            hud.update(isXboxControlsActive());
+          },
+          clearToast: () => {
+            sim.toast = null;
+            hud.update(isXboxControlsActive());
+          },
+        },
+        getState: () => ({
+          runtime: "babylon",
+          mode: sim.mode,
+          isPaused: sim.mode === "paused",
+          frozen: sim.frozen,
+          cameraMode: sim.cameraMode,
+          isStalking: sim.isStalking,
+          x: Number(sim.playerX.toFixed(2)),
+          z: Number(sim.playerZ.toFixed(2)),
+          yaw: Number(sim.playerYaw.toFixed(3)),
+          pitch: Number(sim.playerPitch.toFixed(3)),
+          remaining: sim.getRemainingCount(),
+          eliminated: sim.getEliminatedCount(),
+          totalTargets: sim.townspeople.length,
+          stealthKills: sim.stealthKills,
+          totalSlashes: sim.totalSlashes,
+          activeChases: sim.activeChaseCount,
+          nearestDist: Number.isFinite(sim.nearestTargetDist)
+            ? Number(sim.nearestTargetDist.toFixed(2))
+            : -1,
+          modelsReady: renderer.areModelsReady(),
+          loadedModels: renderer.getLoadedModelCount(),
+        }),
+      });
+
+      hud.update(isXboxControlsActive());
+
+      return {
+        onUpdate(dtSeconds: number): void {
+          stepFrame(dtSeconds);
+        },
+        onResize(width: number, height: number): void {
+          hud.resize(width, height);
+        },
+        onDispose(): void {
+          if (
+            typeof document !== "undefined" &&
+            typeof document.removeEventListener === "function"
+          ) {
+            document.removeEventListener("pointerlockchange", handlePointerLockChange);
+          }
+          releasePointerLock();
+          context.input.setMouseRightAsTriggerLeft?.(true);
+          if (typeof canvas.removeEventListener === "function") {
+            canvas.removeEventListener("mousedown", handleCanvasMouseDown);
+            canvas.removeEventListener("click", handleCanvasClick);
+          }
+          if (typeof window !== "undefined") {
+            window.removeEventListener("mousemove", handleMouseMove);
+          }
+          sound.dispose();
+          hud.dispose();
+          renderer.dispose();
+        },
+      };
+    },
+  });
+}

@@ -1,0 +1,368 @@
+import {
+  TOWN_HALF_SIZE,
+  TOWN_HOUSES,
+  TOWN_PROPS,
+  TOWN_WAYPOINTS,
+  type WaypointSpec,
+} from "./config.ts";
+
+export type MapCollider =
+  | {
+      readonly id: string;
+      readonly kind: "box";
+      readonly minX: number;
+      readonly maxX: number;
+      readonly minZ: number;
+      readonly maxZ: number;
+      readonly blocksSight: boolean;
+      readonly blocksCamera: boolean;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "circle";
+      readonly x: number;
+      readonly z: number;
+      readonly radius: number;
+      readonly blocksSight: boolean;
+      readonly blocksCamera: boolean;
+    };
+
+export interface Vec2 {
+  readonly x: number;
+  readonly z: number;
+}
+
+export interface ResolveMovementResult {
+  readonly x: number;
+  readonly z: number;
+  readonly collided: boolean;
+}
+
+export function buildTownColliders(): readonly MapCollider[] {
+  const colliders: MapCollider[] = [];
+
+  for (const house of TOWN_HOUSES) {
+    colliders.push({
+      id: house.id,
+      kind: "box",
+      minX: house.x - house.halfX,
+      maxX: house.x + house.halfX,
+      minZ: house.z - house.halfZ,
+      maxZ: house.z + house.halfZ,
+      blocksSight: true,
+      blocksCamera: true,
+    });
+  }
+
+  for (const prop of TOWN_PROPS) {
+    if (!prop.collider) {
+      continue;
+    }
+    const blocksSight = prop.collider.blocksSight ?? false;
+    if (prop.collider.kind === "box") {
+      colliders.push({
+        id: prop.id,
+        kind: "box",
+        minX: prop.x - prop.collider.halfX,
+        maxX: prop.x + prop.collider.halfX,
+        minZ: prop.z - prop.collider.halfZ,
+        maxZ: prop.z + prop.collider.halfZ,
+        blocksSight,
+        blocksCamera: blocksSight,
+      });
+    } else {
+      colliders.push({
+        id: prop.id,
+        kind: "circle",
+        x: prop.x,
+        z: prop.z,
+        radius: prop.collider.radius,
+        blocksSight,
+        blocksCamera: false,
+      });
+    }
+  }
+
+  return colliders;
+}
+
+export function getWaypointById(id: number): WaypointSpec {
+  const found = TOWN_WAYPOINTS[id];
+  if (found) {
+    return found;
+  }
+  const fallback = TOWN_WAYPOINTS[0];
+  if (!fallback) {
+    return { id: 0, x: 0, z: 0, idleSec: 2, label: "Origin" };
+  }
+  return fallback;
+}
+
+export function resolveCircleMovement(
+  x: number,
+  z: number,
+  radius: number,
+  colliders: readonly MapCollider[],
+  boundHalfSize = TOWN_HALF_SIZE - 1.2,
+): ResolveMovementResult {
+  let outX = x;
+  let outZ = z;
+  let collided = false;
+
+  const limit = Math.max(2, boundHalfSize - radius);
+  if (outX < -limit) {
+    outX = -limit;
+    collided = true;
+  } else if (outX > limit) {
+    outX = limit;
+    collided = true;
+  }
+  if (outZ < -limit) {
+    outZ = -limit;
+    collided = true;
+  } else if (outZ > limit) {
+    outZ = limit;
+    collided = true;
+  }
+
+  // Two passes stabilize corner contacts between adjacent obstacles
+  for (let pass = 0; pass < 2; pass += 1) {
+    for (const col of colliders) {
+      if (col.kind === "box") {
+        const nearestX = Math.max(col.minX, Math.min(col.maxX, outX));
+        const nearestZ = Math.max(col.minZ, Math.min(col.maxZ, outZ));
+        const dx = outX - nearestX;
+        const dz = outZ - nearestZ;
+        const distSq = dx * dx + dz * dz;
+
+        if (distSq < radius * radius) {
+          collided = true;
+          if (distSq > 1e-8) {
+            const dist = Math.sqrt(distSq);
+            const push = radius - dist;
+            outX += (dx / dist) * push;
+            outZ += (dz / dist) * push;
+          } else {
+            // Center is inside box; push out via shortest face
+            const penLeft = outX - col.minX;
+            const penRight = col.maxX - outX;
+            const penBottom = outZ - col.minZ;
+            const penTop = col.maxZ - outZ;
+            const minPen = Math.min(penLeft, penRight, penBottom, penTop);
+            if (minPen === penLeft) outX = col.minX - radius;
+            else if (minPen === penRight) outX = col.maxX + radius;
+            else if (minPen === penBottom) outZ = col.minZ - radius;
+            else outZ = col.maxZ + radius;
+          }
+        }
+      } else {
+        const dx = outX - col.x;
+        const dz = outZ - col.z;
+        const minDist = radius + col.radius;
+        const distSq = dx * dx + dz * dz;
+        if (distSq < minDist * minDist) {
+          collided = true;
+          const dist = Math.sqrt(distSq);
+          if (dist > 1e-6) {
+            const push = minDist - dist;
+            outX += (dx / dist) * push;
+            outZ += (dz / dist) * push;
+          } else {
+            outX += minDist;
+          }
+        }
+      }
+    }
+  }
+
+  outX = Math.max(-limit, Math.min(limit, outX));
+  outZ = Math.max(-limit, Math.min(limit, outZ));
+  return { x: outX, z: outZ, collided };
+}
+
+function segmentIntersectsAabb(
+  x1: number,
+  z1: number,
+  x2: number,
+  z2: number,
+  minX: number,
+  maxX: number,
+  minZ: number,
+  maxZ: number,
+): number | null {
+  const dx = x2 - x1;
+  const dz = z2 - z1;
+  let tMin = 0;
+  let tMax = 1;
+
+  if (Math.abs(dx) < 1e-8) {
+    if (x1 < minX || x1 > maxX) {
+      return null;
+    }
+  } else {
+    let t1 = (minX - x1) / dx;
+    let t2 = (maxX - x1) / dx;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    tMin = Math.max(tMin, t1);
+    tMax = Math.min(tMax, t2);
+    if (tMin > tMax) {
+      return null;
+    }
+  }
+
+  if (Math.abs(dz) < 1e-8) {
+    if (z1 < minZ || z1 > maxZ) {
+      return null;
+    }
+  } else {
+    let t1 = (minZ - z1) / dz;
+    let t2 = (maxZ - z1) / dz;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    tMin = Math.max(tMin, t1);
+    tMax = Math.min(tMax, t2);
+    if (tMin > tMax) {
+      return null;
+    }
+  }
+
+  return tMin;
+}
+
+export function hasLineOfSight(
+  x1: number,
+  z1: number,
+  x2: number,
+  z2: number,
+  colliders: readonly MapCollider[],
+): boolean {
+  for (const col of colliders) {
+    if (!col.blocksSight || col.kind !== "box") {
+      continue;
+    }
+    const hitT = segmentIntersectsAabb(x1, z1, x2, z2, col.minX, col.maxX, col.minZ, col.maxZ);
+    if (hitT !== null && hitT > 0.001 && hitT < 0.999) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function clampCameraDistance(
+  originX: number,
+  originZ: number,
+  dirX: number,
+  dirZ: number,
+  maxDistance: number,
+  colliders: readonly MapCollider[],
+  minDistance = 1.15,
+): number {
+  const endX = originX + dirX * maxDistance;
+  const endZ = originZ + dirZ * maxDistance;
+  let bestT = 1;
+
+  for (const col of colliders) {
+    if (!col.blocksCamera || col.kind !== "box") {
+      continue;
+    }
+    // Pad slightly so camera near plane stays off building walls
+    const pad = 0.35;
+    const hitT = segmentIntersectsAabb(
+      originX,
+      originZ,
+      endX,
+      endZ,
+      col.minX - pad,
+      col.maxX + pad,
+      col.minZ - pad,
+      col.maxZ + pad,
+    );
+    if (hitT !== null && hitT < bestT) {
+      bestT = hitT;
+    }
+  }
+
+  // Also clamp against town perimeter
+  const edge = TOWN_HALF_SIZE - 0.8;
+  if (Math.abs(endX) > edge && Math.abs(dirX) > 1e-6) {
+    const targetX = dirX > 0 ? edge : -edge;
+    const t = (targetX - originX) / (dirX * maxDistance);
+    if (t > 0 && t < bestT) bestT = t;
+  }
+  if (Math.abs(endZ) > edge && Math.abs(dirZ) > 1e-6) {
+    const targetZ = dirZ > 0 ? edge : -edge;
+    const t = (targetZ - originZ) / (dirZ * maxDistance);
+    if (t > 0 && t < bestT) bestT = t;
+  }
+
+  return Math.max(minDistance, maxDistance * bestT);
+}
+
+export function steerAroundObstacles(
+  x: number,
+  z: number,
+  desiredDirX: number,
+  desiredDirZ: number,
+  lookAhead: number,
+  colliders: readonly MapCollider[],
+): Vec2 {
+  const mag = Math.hypot(desiredDirX, desiredDirZ);
+  if (mag < 1e-6) {
+    return { x: 0, z: 0 };
+  }
+  const nx = desiredDirX / mag;
+  const nz = desiredDirZ / mag;
+
+  const probeX = x + nx * lookAhead;
+  const probeZ = z + nz * lookAhead;
+
+  let blocked = false;
+  for (const col of colliders) {
+    if (col.kind === "box") {
+      const pad = 0.65;
+      if (
+        probeX >= col.minX - pad &&
+        probeX <= col.maxX + pad &&
+        probeZ >= col.minZ - pad &&
+        probeZ <= col.maxZ + pad
+      ) {
+        blocked = true;
+        break;
+      }
+    } else {
+      const d = Math.hypot(probeX - col.x, probeZ - col.z);
+      if (d < col.radius + 0.65) {
+        blocked = true;
+        break;
+      }
+    }
+  }
+
+  if (!blocked) {
+    return { x: nx, z: nz };
+  }
+
+  // Test left and right angled feelers and pick the first clear direction
+  const candidateAngles = [0.55, -0.55, 1.1, -1.1, 1.7, -1.7];
+  for (const ang of candidateAngles) {
+    const cosA = Math.cos(ang);
+    const sinA = Math.sin(ang);
+    const cx = nx * cosA - nz * sinA;
+    const cz = nx * sinA + nz * cosA;
+    const testX = x + cx * lookAhead;
+    const testZ = z + cz * lookAhead;
+    const resolved = resolveCircleMovement(testX, testZ, 0.52, colliders);
+    if (!resolved.collided) {
+      return { x: cx, z: cz };
+    }
+  }
+
+  return { x: nx, z: nz };
+}

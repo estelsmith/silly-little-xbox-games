@@ -18,6 +18,7 @@ The project compiles to static distributable files (`dist/`) that can be hosted 
 - **Highway Interceptor** — Spy-action coastal pursuit: ram rivals, dodge traffic, and dock the Weapons Van.
 - **Hopper's Crossing** — Dodge busy traffic, ride logs & diving turtles, and fill 5 lily-pad bays.
 - **I'm Diggin' Your Hole** — 3D backyard excavation (Babylon.js): carve deep voxel holes, sell buried loot, and upgrade gear.
+- **Night of the Shape** — 3D Halloween stealth slasher (Babylon.js): creep through a foggy suburban town and pick off unsuspecting townspeople one by one.
 
 ## Core Requirements
 

@@ -1,0 +1,206 @@
+{
+  "version": 1,
+  "gameId": "night-of-the-shape",
+  "styleGuide": "Atmospheric low-poly 1978 autumn suburban horror with crisp flat-shaded facets, moonlit dark slate/navy tones punctuated by warm sodium-amber streetlamps, glowing house windows, and carved jack-o'-lanterns for 10-foot Xbox TV readability.",
+  "models": [
+    {
+      "id": "the-shape",
+      "kind": "character",
+      "source": "models/characters.py",
+      "pivot": "preserve",
+      "flatShading": true,
+      "maxTriangles": 3200,
+      "maxBytes": 262144,
+      "maxMaterials": 8,
+      "params": {
+        "variant": "the-shape"
+      },
+      "styleNotes": "Tall masked slasher in dark navy mechanic coveralls, pale sculpted featureless mask with dark eye hollows, swept brown hair, work boots, and gleaming chef's kitchen knife in right hand; articulated named limb pivots."
+    },
+    {
+      "id": "townsperson-jacket",
+      "kind": "character",
+      "source": "models/characters.py",
+      "pivot": "preserve",
+      "flatShading": true,
+      "maxTriangles": 2800,
+      "maxBytes": 229376,
+      "maxMaterials": 8,
+      "params": {
+        "variant": "townsperson-jacket"
+      },
+      "styleNotes": "1970s autumn townsperson in crimson-and-cream varsity jacket, denim jeans, and sneakers with articulated limb pivots."
+    },
+    {
+      "id": "townsperson-coat",
+      "kind": "character",
+      "source": "models/characters.py",
+      "pivot": "preserve",
+      "flatShading": true,
+      "maxTriangles": 2800,
+      "maxBytes": 229376,
+      "maxMaterials": 8,
+      "params": {
+        "variant": "townsperson-coat"
+      },
+      "styleNotes": "Suburban neighbor in warm camel-mustard autumn coat, dark trousers, scarf, and knit beanie with articulated limb pivots."
+    },
+    {
+      "id": "townsperson-sweater",
+      "kind": "character",
+      "source": "models/characters.py",
+      "pivot": "preserve",
+      "flatShading": true,
+      "maxTriangles": 2800,
+      "maxBytes": 229376,
+      "maxMaterials": 8,
+      "params": {
+        "variant": "townsperson-sweater"
+      },
+      "styleNotes": "Town resident in teal-emerald knit sweater, warm corduroy pants, and swept hair with articulated limb pivots."
+    },
+    {
+      "id": "kitchen-knife",
+      "kind": "prop",
+      "source": "models/props.py",
+      "pivot": "preserve",
+      "flatShading": true,
+      "maxTriangles": 1200,
+      "maxBytes": 98304,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "kitchen-knife"
+      },
+      "styleNotes": "Gleaming large chef's kitchen knife with dark riveted wood handle, steel bolster, and tapered stainless blade."
+    },
+    {
+      "id": "suburban-house-a",
+      "kind": "environment",
+      "source": "models/town.py",
+      "pivot": "bottom-center",
+      "flatShading": true,
+      "maxTriangles": 4500,
+      "maxBytes": 327680,
+      "maxMaterials": 8,
+      "params": {
+        "variant": "house-colonial"
+      },
+      "styleNotes": "Two-story 1978 suburban colonial house with slate siding, steep shingle roof, front porch columns, brick chimney, and warm glowing amber windows."
+    },
+    {
+      "id": "suburban-house-b",
+      "kind": "environment",
+      "source": "models/town.py",
+      "pivot": "bottom-center",
+      "flatShading": true,
+      "maxTriangles": 4500,
+      "maxBytes": 327680,
+      "maxMaterials": 8,
+      "params": {
+        "variant": "house-craftsman"
+      },
+      "styleNotes": "One-and-a-half-story suburban craftsman home with muted sage-cream siding, front gable dormer, porch steps, chimney, and warm glowing windows."
+    },
+    {
+      "id": "retro-sedan",
+      "kind": "vehicle",
+      "source": "models/town.py",
+      "pivot": "bottom-center",
+      "flatShading": true,
+      "maxTriangles": 2800,
+      "maxBytes": 229376,
+      "maxMaterials": 7,
+      "params": {
+        "variant": "retro-sedan"
+      },
+      "styleNotes": "Boxy late-1970s parked suburban station wagon with chrome bumpers, dark glass, roof rack, and muted amber/red tail lenses."
+    },
+    {
+      "id": "street-lamp",
+      "kind": "environment",
+      "source": "models/props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 4.8,
+      "flatShading": true,
+      "maxTriangles": 1600,
+      "maxBytes": 131072,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "street-lamp"
+      },
+      "styleNotes": "Wrought-iron suburban streetlamp with fluted base, curved lantern arm, and glowing sodium-amber glass globe."
+    },
+    {
+      "id": "autumn-tree",
+      "kind": "environment",
+      "source": "models/props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 6.8,
+      "flatShading": true,
+      "maxTriangles": 2600,
+      "maxBytes": 196608,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "autumn-tree"
+      },
+      "styleNotes": "Tall gnarled October oak tree with dark branching trunk and warm burnt-orange/russet autumn leaf canopy."
+    },
+    {
+      "id": "hedge-row",
+      "kind": "environment",
+      "source": "models/props.py",
+      "pivot": "bottom-center",
+      "flatShading": true,
+      "maxTriangles": 1800,
+      "maxBytes": 131072,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "hedge-row"
+      },
+      "styleNotes": "Dense 4.0m suburban privet hedge wall ideal for creeping behind and stalking unsuspecting townspeople."
+    },
+    {
+      "id": "jack-o-lantern",
+      "kind": "prop",
+      "source": "models/props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 0.44,
+      "flatShading": true,
+      "maxTriangles": 1600,
+      "maxBytes": 131072,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "jack-o-lantern"
+      },
+      "styleNotes": "Ribbed orange Halloween pumpkin with crooked stem and glowing candle-lit triangular eyes and jagged grin."
+    },
+    {
+      "id": "park-bench",
+      "kind": "prop",
+      "source": "models/props.py",
+      "pivot": "bottom-center",
+      "flatShading": true,
+      "maxTriangles": 1400,
+      "maxBytes": 131072,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "park-bench"
+      },
+      "styleNotes": "Weathered timber-slat and wrought-iron neighborhood bench."
+    },
+    {
+      "id": "wooden-fence",
+      "kind": "environment",
+      "source": "models/props.py",
+      "pivot": "bottom-center",
+      "flatShading": true,
+      "maxTriangles": 1200,
+      "maxBytes": 131072,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "wooden-fence"
+      },
+      "styleNotes": "Modular 3.0m dark-stained backyard wooden privacy fence section."
+    }
+  ]
+}

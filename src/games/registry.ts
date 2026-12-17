@@ -2,6 +2,7 @@ import type { CustomGameContext, GameContext, GameModule } from "../shared/types
 import highwayInterceptorPreviewUrl from "./highway-interceptor/preview.svg";
 import hoppersCrossingPreviewUrl from "./hoppers-crossing/preview.svg";
 import imDigginYourHolePreviewUrl from "./im-diggin-your-hole/preview.svg";
+import nightOfTheShapePreviewUrl from "./night-of-the-shape/preview.svg";
 import riffAndReloadPreviewUrl from "./riff-and-reload/preview.svg";
 
 export const games: readonly GameModule[] = [
@@ -48,6 +49,18 @@ export const games: readonly GameModule[] = [
     async mount(container: HTMLElement, context: CustomGameContext) {
       const { mountImDigginYourHole } = await import("./im-diggin-your-hole/index.ts");
       return mountImDigginYourHole(container, context);
+    },
+  },
+  {
+    id: "night-of-the-shape",
+    title: "Night of the Shape",
+    description:
+      "3D Halloween stealth slasher. Creep through a foggy suburban town as a masked killer, stalk behind hedges, and pick off all 8 townspeople.",
+    previewImage: nightOfTheShapePreviewUrl,
+    runtime: "babylon",
+    async mount(container: HTMLElement, context: CustomGameContext) {
+      const { mountNightOfTheShape } = await import("./night-of-the-shape/index.ts");
+      return mountNightOfTheShape(container, context);
     },
   },
 ];

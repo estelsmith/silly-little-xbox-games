@@ -1,0 +1,237 @@
+import { describe, expect, it } from "vitest";
+import { createEmptyActionMap, type InputAction, type InputSnapshot } from "../../shared/input.ts";
+import { SLASH_COOLDOWN_SEC, SLASH_DURATION_SEC, TOWNSPEOPLE_SPECS } from "./config.ts";
+import { lerpAngle, StalkerSimulation, wrapAngle } from "./simulation.ts";
+
+function makeInput(
+  overrides: Partial<{
+    held: Partial<Record<InputAction, boolean>>;
+    justPressed: Partial<Record<InputAction, boolean>>;
+    moveX: number;
+    moveY: number;
+    aimX: number;
+    aimY: number;
+    gamepadConnected: boolean;
+  }> = {},
+): InputSnapshot {
+  return {
+    held: { ...createEmptyActionMap(), ...overrides.held },
+    justPressed: { ...createEmptyActionMap(), ...overrides.justPressed },
+    moveX: overrides.moveX ?? 0,
+    moveY: overrides.moveY ?? 0,
+    aimX: overrides.aimX ?? 0,
+    aimY: overrides.aimY ?? 0,
+    gamepadConnected: overrides.gamepadConnected ?? false,
+  };
+}
+
+describe("StalkerSimulation", () => {
+  it("wraps and interpolates angles across the +/-PI seam", () => {
+    expect(wrapAngle(Math.PI * 1.5)).toBeCloseTo(-Math.PI / 2, 5);
+    expect(wrapAngle(-Math.PI * 1.5)).toBeCloseTo(Math.PI / 2, 5);
+    const mid = lerpAngle(Math.PI - 0.1, -Math.PI + 0.1, 0.5);
+    expect(Math.abs(Math.abs(mid) - Math.PI)).toBeLessThan(0.01);
+  });
+
+  it("navigates the main menu, starts the hunt, pauses, and returns to launcher", () => {
+    const sim = new StalkerSimulation(true);
+    expect(sim.mode).toBe("menu");
+    expect(sim.townspeople).toHaveLength(TOWNSPEOPLE_SPECS.length);
+
+    sim.update(1 / 60, makeInput({ justPressed: { down: true } }));
+    expect(sim.menuSelectedIndex).toBe(1);
+    expect(sim.consumeEvents().some((e) => e.type === "uiMove")).toBe(true);
+    // Hover setters emit uiMove only when index actually changes
+    sim.setMenuSelectedIndex(1);
+    expect(sim.consumeEvents()).toHaveLength(0);
+    sim.setMenuSelectedIndex(0);
+    expect(sim.menuSelectedIndex).toBe(0);
+    expect(sim.consumeEvents().some((e) => e.type === "uiMove")).toBe(true);
+    sim.setPauseSelectedIndex(2);
+    expect(sim.consumeEvents().some((e) => e.type === "uiMove")).toBe(true);
+    sim.setVictorySelectedIndex(1);
+    expect(sim.consumeEvents().some((e) => e.type === "uiMove")).toBe(true);
+    sim.setPauseSelectedIndex(0);
+    sim.setVictorySelectedIndex(0);
+    sim.consumeEvents();
+
+    sim.update(1 / 60, makeInput({ justPressed: { confirm: true } }));
+    expect(sim.mode).toBe("playing");
+    expect(sim.getRemainingCount()).toBe(TOWNSPEOPLE_SPECS.length);
+
+    // Pause -> Restart -> Pause -> Main Menu -> Return to Launcher
+    sim.update(1 / 60, makeInput({ justPressed: { pause: true } }));
+    expect(sim.mode).toBe("paused");
+    sim.update(1 / 60, makeInput({ justPressed: { down: true } }));
+    expect(sim.pauseSelectedIndex).toBe(1);
+    sim.update(1 / 60, makeInput({ justPressed: { confirm: true } }));
+    expect(sim.mode).toBe("playing");
+
+    sim.setPaused(true);
+    sim.activatePauseOption("menu");
+    expect(sim.mode).toBe("menu");
+
+    sim.update(1 / 60, makeInput({ justPressed: { cancel: true } }));
+    expect(sim.returnToLauncherRequested).toBe(true);
+  });
+
+  it("moves faster while walking than stalking, turns with right stick & mouse, and toggles camera", () => {
+    const sim = new StalkerSimulation(false);
+    sim.actionGuardFrames = 0;
+
+    const startZ = sim.playerZ;
+    sim.playerYaw = 0;
+    for (let i = 0; i < 30; i += 1) {
+      sim.update(1 / 60, makeInput({ moveY: -1 }));
+    }
+    const walkDist = sim.playerZ - startZ;
+    expect(walkDist).toBeGreaterThan(1.5);
+
+    // Stalking slows movement speed
+    const stalkStartZ = sim.playerZ;
+    for (let i = 0; i < 30; i += 1) {
+      sim.update(1 / 60, makeInput({ moveY: -1, held: { triggerLeft: true } }));
+    }
+    const stalkDist = sim.playerZ - stalkStartZ;
+    expect(sim.isStalking).toBe(true);
+    expect(stalkDist).toBeGreaterThan(0.5);
+    expect(stalkDist).toBeLessThan(walkDist * 0.75);
+
+    // Mouse look & camera perspective toggle (starts in first-person by default)
+    const yawBefore = sim.playerYaw;
+    sim.applyMouseLook(100, -40);
+    expect(sim.playerYaw).not.toBe(yawBefore);
+    expect(sim.cameraMode).toBe("first-person");
+    sim.update(1 / 60, makeInput({ justPressed: { actionTertiary: true } }));
+    expect(sim.cameraMode).toBe("third-person");
+  });
+
+  it("delivers an instant silent ambush takedown on an unaware townsperson", () => {
+    const sim = new StalkerSimulation(false);
+    sim.actionGuardFrames = 0;
+    const victim = sim.townspeople[0];
+    expect(victim).toBeDefined();
+    if (!victim) return;
+
+    // Position The Shape directly behind the unaware victim
+    victim.state = "routine_walk";
+    victim.yaw = 0;
+    sim.playerX = victim.x;
+    sim.playerZ = victim.z - 1.3;
+    sim.playerYaw = 0;
+
+    sim.update(1 / 60, makeInput({ justPressed: { triggerRight: true } }));
+    expect(sim.totalSlashes).toBe(1);
+
+    // Advance through slash hit window
+    for (let i = 0; i < 10; i += 1) {
+      sim.update(1 / 60, makeInput());
+    }
+
+    const events = sim.consumeEvents();
+    expect(victim.state).toBe("eliminated");
+    expect(victim.hp).toBe(0);
+    expect(sim.stealthKills).toBe(1);
+    expect(sim.getEliminatedCount()).toBe(1);
+    expect(events.some((e) => e.type === "kill" && e.stealth)).toBe(true);
+  });
+
+  it("takes two slashes to eliminate an alerted fleeing townsperson and triggers victory when all are down", () => {
+    const sim = new StalkerSimulation(false);
+    sim.actionGuardFrames = 0;
+    const target = sim.townspeople[0];
+    expect(target).toBeDefined();
+    if (!target) return;
+
+    // Eliminate everyone else first so finishing `target` completes the night
+    for (let i = 1; i < sim.townspeople.length; i += 1) {
+      const other = sim.townspeople[i];
+      if (other) {
+        other.state = "eliminated";
+        other.hp = 0;
+      }
+    }
+
+    target.state = "fleeing";
+    target.suspicion = 1;
+    target.alertTimer = 8;
+    sim.playerX = target.x;
+    sim.playerZ = target.z - 1.1;
+    sim.playerYaw = 0;
+
+    // First slash wounds target (HP 2 -> 1)
+    sim.update(1 / 60, makeInput({ justPressed: { actionSecondary: true } }));
+    for (let i = 0; i < 8; i += 1) {
+      sim.update(1 / 60, makeInput());
+    }
+    expect(target.hp).toBe(1);
+    expect(target.state).toBe("fleeing");
+    expect(sim.mode).toBe("playing");
+
+    // Wait out cooldown and reposition behind target for finishing slash
+    for (let i = 0; i < Math.ceil((SLASH_COOLDOWN_SEC + SLASH_DURATION_SEC) * 60); i += 1) {
+      sim.update(1 / 60, makeInput());
+    }
+    sim.playerX = target.x;
+    sim.playerZ = target.z - 1.1;
+    sim.playerYaw = 0;
+    sim.update(1 / 60, makeInput({ justPressed: { triggerRight: true } }));
+    for (let i = 0; i < 8; i += 1) {
+      sim.update(1 / 60, makeInput());
+    }
+
+    expect(target.hp).toBe(0);
+    expect(target.state).toBe("eliminated");
+    expect(sim.mode).toBe("victory");
+    expect(sim.consumeEvents().some((e) => e.type === "victory")).toBe(true);
+
+    // Victory screen navigation -> Hunt Again
+    sim.update(1 / 60, makeInput({ justPressed: { confirm: true } }));
+    expect(sim.mode).toBe("playing");
+    expect(sim.getRemainingCount()).toBe(TOWNSPEOPLE_SPECS.length);
+  });
+
+  it("makes townspeople spot the player directly in front of them and flee", () => {
+    const sim = new StalkerSimulation(false);
+    sim.actionGuardFrames = 0;
+    const witness = sim.townspeople[0];
+    expect(witness).toBeDefined();
+    if (!witness) return;
+
+    // Place witness on open Main Street facing south directly at the player
+    witness.x = 0;
+    witness.z = 0;
+    witness.yaw = Math.PI;
+    witness.state = "routine_walk";
+    sim.playerX = 0;
+    sim.playerZ = -3.0;
+    sim.playerYaw = 0;
+
+    for (let i = 0; i < 20; i += 1) {
+      sim.update(1 / 60, makeInput());
+    }
+
+    expect(witness.state).toBe("fleeing");
+    expect(sim.activeChaseCount).toBeGreaterThanOrEqual(1);
+    expect(sim.heartbeatIntensity).toBeGreaterThan(0.6);
+  });
+
+  it("respects slashLockUntilRelease until mouse button is released", () => {
+    const sim = new StalkerSimulation(false);
+    sim.actionGuardFrames = 0;
+    sim.slashLockUntilRelease = true;
+
+    sim.update(
+      1 / 60,
+      makeInput({ held: { triggerRight: true }, justPressed: { triggerRight: true } }),
+    );
+    expect(sim.totalSlashes).toBe(0);
+
+    // Release clears latch
+    sim.update(1 / 60, makeInput({ held: { triggerRight: false } }));
+    expect(sim.slashLockUntilRelease).toBe(false);
+
+    sim.update(1 / 60, makeInput({ justPressed: { triggerRight: true } }));
+    expect(sim.totalSlashes).toBe(1);
+  });
+});

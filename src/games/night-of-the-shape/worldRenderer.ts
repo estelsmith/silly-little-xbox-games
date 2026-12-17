@@ -1,0 +1,1179 @@
+import { FreeCamera } from "@babylonjs/core/Cameras/freeCamera";
+import { DirectionalLight } from "@babylonjs/core/Lights/directionalLight";
+import { HemisphericLight } from "@babylonjs/core/Lights/hemisphericLight";
+import { PointLight } from "@babylonjs/core/Lights/pointLight";
+import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
+import { Color3 } from "@babylonjs/core/Maths/math.color";
+import { Matrix, Vector3 } from "@babylonjs/core/Maths/math.vector";
+import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
+import { CreateCylinder } from "@babylonjs/core/Meshes/Builders/cylinderBuilder";
+import { CreateDisc } from "@babylonjs/core/Meshes/Builders/discBuilder";
+import { CreateGround } from "@babylonjs/core/Meshes/Builders/groundBuilder";
+import { CreateSphere } from "@babylonjs/core/Meshes/Builders/sphereBuilder";
+import { Mesh } from "@babylonjs/core/Meshes/mesh";
+import { VertexData } from "@babylonjs/core/Meshes/mesh.vertexData";
+import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
+import type { Node as BabylonNode } from "@babylonjs/core/node";
+import { Scene } from "@babylonjs/core/scene";
+import type { ModelContainerLoader, ModelInstance } from "../../shared/modelAssets.ts";
+import {
+  CAMERA_THIRD_PERSON_DISTANCE,
+  CAMERA_THIRD_PERSON_HEIGHT,
+  CAMERA_THIRD_PERSON_SHOULDER_X,
+  CAMERA_THIRD_PERSON_STALK_DISTANCE,
+  PLAYER_EYE_HEIGHT,
+  SIDEWALK_OUTER_HALF_WIDTH,
+  STREET_HALF_WIDTH,
+  TOWN_HALF_SIZE,
+  TOWN_HOUSES,
+  TOWN_PROPS,
+  TOWN_STREETLAMPS,
+} from "./config.ts";
+import { ShapeModelCatalog, type ShapeModelId } from "./modelCatalog.ts";
+import type { SimEvent, StalkerSimulation, TownspersonEntity } from "./simulation.ts";
+import { clampCameraDistance } from "./townMap.ts";
+
+interface CharacterRigRefs {
+  readonly root: TransformNode;
+  readonly modelInstance: ModelInstance | null;
+  readonly fallbackMesh: Mesh | null;
+  torso: TransformNode | null;
+  head: TransformNode | null;
+  armLeft: TransformNode | null;
+  armRight: TransformNode | null;
+  legLeft: TransformNode | null;
+  legRight: TransformNode | null;
+}
+
+interface TownspersonVisual {
+  readonly id: string;
+  readonly rig: CharacterRigRefs;
+  readonly markerRoot: TransformNode;
+  readonly markerStem: Mesh;
+  readonly markerDot: Mesh;
+  readonly markerMat: StandardMaterial;
+  readonly auraRing: Mesh;
+  readonly auraMat: StandardMaterial;
+}
+
+interface ParticleSlot {
+  readonly mesh: Mesh;
+  active: boolean;
+  vx: number;
+  vy: number;
+  vz: number;
+  age: number;
+  lifetime: number;
+}
+
+export interface FpSlashPose {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly rotX: number;
+  readonly rotY: number;
+  readonly rotZ: number;
+  readonly tipX: number;
+  readonly tipY: number;
+  readonly tipZ: number;
+}
+
+function smoothstep01(t: number): number {
+  const c = Math.max(0, Math.min(1, t));
+  return c * c * (3 - 2 * c);
+}
+
+function easeOutCubic(t: number): number {
+  const c = Math.max(0, Math.min(1, t));
+  const inv = 1 - c;
+  return 1 - inv * inv * inv;
+}
+
+function lerpNum(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function createTaperedSlashMesh(name: string, scene: Scene): Mesh {
+  // Sleek razor-tapered crimson smear: x = 0 sits directly ON the knife blade edge,
+  // and x = -1..0 trails strictly BEHIND the blade to a sharp vanishing tail point.
+  const mesh = new Mesh(name, scene);
+  const positions = [
+    // Leading blade edge (x = 0)
+    0.0, 0.042, 0.0, 0.0, -0.042, 0.0,
+    // Mid-trail taper (x = -0.45)
+    -0.45, 0.026, 0.0, -0.45, -0.026, 0.0,
+    // Sharp vanishing tail (x = -1.0)
+    -1.0, 0.0, 0.0,
+  ];
+  // Double-sided triangles so trail is crisp from any viewing angle
+  const indices = [0, 1, 2, 1, 3, 2, 2, 3, 4, 0, 2, 1, 1, 2, 3, 2, 4, 3];
+  const normals = [0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1];
+  const vData = new VertexData();
+  vData.positions = positions;
+  vData.indices = indices;
+  vData.normals = normals;
+  vData.applyToMesh(mesh);
+  return mesh;
+}
+
+const KNIFE_CHILD_OFFSET = new Vector3(0, -0.05, 0.04);
+const KNIFE_CHILD_ROT_MAT = Matrix.RotationYawPitchRoll(0.28, -1.12, -0.18);
+// Mid-blade point along the scaled kitchen knife (+Z = 0.24 * 1.35 = 0.324)
+const KNIFE_BLADE_MID_LOCAL = Vector3.TransformCoordinates(
+  new Vector3(0, 0, 0.32),
+  KNIFE_CHILD_ROT_MAT,
+).add(KNIFE_CHILD_OFFSET);
+
+/**
+ * Pure 3-phase first-person kitchen knife slash pose in camera-local space:
+ *   0.00..0.18 : crisp wind-up (upper-right)
+ *   0.18..0.58 : fast diagonal cleave across center screen (upper-right -> lower-left)
+ *   0.58..1.00 : deliberate recovery back to poised upright stance
+ * Computes the exact mid-blade position via the knife's real Babylon Euler matrix so
+ * the tapered crimson trail stays 100% locked onto the steel blade edge.
+ */
+export function computeFpSlashPose(progress: number): FpSlashPose {
+  const p = Math.max(0, Math.min(1, progress));
+
+  // Neutral upright Myers stance
+  const restX = 0.34;
+  const restY = -0.2;
+  const restZ = 0.58;
+  // Wind-up apex (raised upper-right, blade tilted into slash plane)
+  const windX = 0.42;
+  const windY = -0.02;
+  const windZ = 0.52;
+  // End of diagonal cleave (swept smoothly across to lower-left)
+  const endX = -0.28;
+  const endY = -0.34;
+  const endZ = 0.56;
+
+  let x = restX;
+  let y = restY;
+  let z = restZ;
+  let rotX = 0;
+  let rotY = 0;
+  let rotZ = 0;
+
+  if (p <= 0) {
+    // Neutral
+  } else if (p < 0.18) {
+    const u = smoothstep01(p / 0.18);
+    x = lerpNum(restX, windX, u);
+    y = lerpNum(restY, windY, u);
+    z = lerpNum(restZ, windZ, u);
+    rotX = lerpNum(0, -0.22, u);
+    rotY = lerpNum(0, 0.25, u);
+    // Cock blade slightly back-right (+Z is clockwise in left-handed space)
+    rotZ = lerpNum(0, 0.36, u);
+  } else if (p < 0.58) {
+    const s = easeOutCubic((p - 0.18) / 0.4);
+    const arcFwd = Math.sin(s * Math.PI) * 0.18;
+    x = lerpNum(windX, endX, s);
+    y = lerpNum(windY, endY, s);
+    z = lerpNum(windZ, endZ, s) + arcFwd;
+    // Slice blade cleanly across upper-right -> lower-left (negative Z tilts blade tip left!)
+    rotX = lerpNum(-0.22, 0.48, s);
+    rotY = lerpNum(0.25, -0.58, s);
+    rotZ = lerpNum(0.36, -1.05, s);
+  } else {
+    const r = smoothstep01((p - 0.58) / 0.42);
+    x = lerpNum(endX, restX, r);
+    y = lerpNum(endY, restY, r);
+    z = lerpNum(endZ, restZ, r);
+    rotX = lerpNum(0.48, 0, r);
+    rotY = lerpNum(-0.58, 0, r);
+    rotZ = lerpNum(-1.05, 0, r);
+  }
+
+  // Exact Babylon RotationYawPitchRoll(y, x, z) transform of the real blade midpoint
+  const rootRot = Matrix.RotationYawPitchRoll(rotY, rotX, rotZ);
+  const bladeWorld = Vector3.TransformCoordinates(KNIFE_BLADE_MID_LOCAL, rootRot);
+  return {
+    x,
+    y,
+    z,
+    rotX,
+    rotY,
+    rotZ,
+    tipX: x + bladeWorld.x,
+    tipY: y + bladeWorld.y,
+    tipZ: z + bladeWorld.z,
+  };
+}
+
+const MAX_STREET_LIGHTS = 4;
+const PARTICLE_POOL_SIZE = 28;
+
+function findNamedChildNode(root: TransformNode, suffix: string): TransformNode | null {
+  const nodes = root.getChildTransformNodes(false);
+  for (const node of nodes) {
+    if (
+      node.name === suffix ||
+      node.name.endsWith(`_${suffix}`) ||
+      node.name.endsWith(`.${suffix}`)
+    ) {
+      // Clear quaternion from glTF import so Euler rotation.x/y/z works directly
+      node.rotationQuaternion = null;
+      return node;
+    }
+  }
+  const descendants: BabylonNode[] = root.getDescendants(false);
+  for (const node of descendants) {
+    if (
+      node instanceof TransformNode &&
+      (node.name === suffix || node.name.endsWith(`_${suffix}`))
+    ) {
+      node.rotationQuaternion = null;
+      return node;
+    }
+  }
+  return null;
+}
+
+export class TownWorldRenderer {
+  private readonly scene: Scene;
+  private readonly sim: StalkerSimulation;
+  private readonly catalog: ShapeModelCatalog;
+  private readonly camera: FreeCamera;
+
+  private readonly staticInstances: ModelInstance[] = [];
+  private readonly staticMeshes: Mesh[] = [];
+  private readonly dynamicMaterials: StandardMaterial[] = [];
+  private readonly lampPoolLights: PointLight[] = [];
+
+  private playerRig: CharacterRigRefs;
+  private redStainMesh: Mesh;
+  private redStainMat: StandardMaterial;
+  private slashArcMesh: Mesh;
+  private slashArcMat: StandardMaterial;
+  private fpSlashTrailMesh: Mesh;
+  private fpSlashTrailMat: StandardMaterial;
+  private fpKnifeRoot: TransformNode;
+  private fpKnifeInstance: ModelInstance | null = null;
+  private fpKnifeFallback: Mesh;
+
+  private readonly townVisuals = new Map<string, TownspersonVisual>();
+  private readonly particles: ParticleSlot[] = [];
+  private particleCursor = 0;
+  private readonly hitParticleMat: StandardMaterial;
+
+  private animClock = 0;
+  private currentCameraDist = CAMERA_THIRD_PERSON_DISTANCE;
+  private disposed = false;
+
+  constructor(
+    scene: Scene,
+    sim: StalkerSimulation,
+    options: { readonly modelLoader?: ModelContainerLoader } = {},
+  ) {
+    this.scene = scene;
+    this.sim = sim;
+
+    // Atmospheric foggy Halloween moonlight
+    scene.fogMode = Scene.FOGMODE_EXP2;
+    scene.fogColor = new Color3(0.055, 0.075, 0.125);
+    scene.fogDensity = 0.0175;
+    scene.ambientColor = new Color3(0.08, 0.11, 0.16);
+
+    // Camera (all input routed through SharedInput; disable Babylon's default camera inputs)
+    this.camera = new FreeCamera("shape-cam", new Vector3(0, 2.2, -33), scene);
+    this.camera.inputs.clear();
+    this.camera.minZ = 0.15;
+    this.camera.maxZ = 180;
+    this.camera.fov = 0.96;
+    scene.activeCamera = this.camera;
+
+    // Cool moonlight hemi + directional rim light (2 global lights)
+    const hemi = new HemisphericLight("moon-hemi", new Vector3(0.15, 1, -0.2), scene);
+    hemi.diffuse = new Color3(0.36, 0.44, 0.62);
+    hemi.groundColor = new Color3(0.08, 0.09, 0.13);
+    hemi.specular = new Color3(0.18, 0.24, 0.36);
+    hemi.intensity = 0.85;
+
+    const moonDir = new DirectionalLight("moon-dir", new Vector3(-0.42, -0.78, 0.46), scene);
+    moonDir.diffuse = new Color3(0.62, 0.74, 0.96);
+    moonDir.specular = new Color3(0.42, 0.5, 0.68);
+    moonDir.intensity = 0.72;
+
+    // 4 pooled warm sodium-amber streetlamp PointLights dynamically snapped to nearest lamps
+    for (let i = 0; i < MAX_STREET_LIGHTS; i += 1) {
+      const lampLight = new PointLight(
+        `streetlamp-pool-${String(i)}`,
+        new Vector3(0, 4.3, 0),
+        scene,
+      );
+      lampLight.diffuse = new Color3(1.0, 0.68, 0.28);
+      lampLight.specular = new Color3(0.95, 0.66, 0.3);
+      lampLight.intensity = 1.45;
+      lampLight.range = 17.5;
+      this.lampPoolLights.push(lampLight);
+    }
+
+    // Build ground, streets, sidewalks, moon & perimeter backdrop
+    this.buildGroundAndSky();
+
+    // Red stain (Dead by Daylight-style subtle killer ground glow ahead of The Shape)
+    this.redStainMat = this.createMaterial("red-stain-mat", new Color3(0, 0, 0), {
+      emissive: new Color3(0.85, 0.08, 0.1),
+      alpha: 0.24,
+      disableLighting: true,
+    });
+    this.redStainMesh = CreateDisc("red-stain", { radius: 1.45, tessellation: 20 }, scene);
+    this.redStainMesh.rotation.x = Math.PI / 2;
+    this.redStainMesh.position.y = 0.03;
+    this.redStainMesh.material = this.redStainMat;
+    this.redStainMesh.isPickable = false;
+
+    // Third-person slash trail attached to The Shape's knife arm so it sweeps directly with the blade
+    this.slashArcMat = this.createMaterial("slash-arc-mat", new Color3(0, 0, 0), {
+      emissive: new Color3(0.95, 0.16, 0.14),
+      alpha: 0,
+      disableLighting: true,
+    });
+    this.slashArcMesh = CreateBox("slash-arc", { width: 0.08, height: 0.48, depth: 0.46 }, scene);
+    this.slashArcMesh.material = this.slashArcMat;
+    this.slashArcMesh.isPickable = false;
+    this.slashArcMesh.setEnabled(false);
+
+    // First-person knife viewmodel root (parented to camera)
+    this.fpKnifeRoot = new TransformNode("fp-knife-root", scene);
+    this.fpKnifeRoot.parent = this.camera;
+    this.fpKnifeRoot.position.set(0.34, -0.2, 0.58);
+    this.fpKnifeFallback = CreateBox(
+      "fp-knife-fallback",
+      { width: 0.03, height: 0.06, depth: 0.45 },
+      scene,
+    );
+    this.fpKnifeFallback.parent = this.fpKnifeRoot;
+    this.fpKnifeFallback.isPickable = false;
+    this.fpKnifeFallback.material = this.createMaterial(
+      "fp-knife-fallback-mat",
+      new Color3(0.82, 0.86, 0.9),
+    );
+    this.fpKnifeRoot.setEnabled(false);
+
+    // First-person crimson slash trail in camera space: razor-tapered smear starting right on the blade
+    this.fpSlashTrailMat = this.createMaterial("fp-slash-trail-mat", new Color3(0, 0, 0), {
+      emissive: new Color3(0.92, 0.12, 0.1),
+      alpha: 0,
+      disableLighting: true,
+    });
+    this.fpSlashTrailMesh = createTaperedSlashMesh("fp-slash-trail", scene);
+    this.fpSlashTrailMesh.parent = this.camera;
+    this.fpSlashTrailMesh.material = this.fpSlashTrailMat;
+    this.fpSlashTrailMesh.isPickable = false;
+    this.fpSlashTrailMesh.setEnabled(false);
+
+    // Hit / crimson mist particle pool
+    this.hitParticleMat = this.createMaterial("hit-particle-mat", new Color3(0, 0, 0), {
+      emissive: new Color3(0.82, 0.08, 0.1),
+      disableLighting: true,
+    });
+    for (let i = 0; i < PARTICLE_POOL_SIZE; i += 1) {
+      const mesh = CreateBox(`vfx-mist-${String(i)}`, { size: 0.14 }, scene);
+      mesh.material = this.hitParticleMat;
+      mesh.isPickable = false;
+      mesh.setEnabled(false);
+      this.particles.push({
+        mesh,
+        active: false,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        age: 0,
+        lifetime: 0.45,
+      });
+    }
+
+    // Create initial fallback player & townsperson rigs (swapped cleanly when GLBs load)
+    this.playerRig = this.createFallbackCharacter("player-shape", new Color3(0.1, 0.14, 0.22), 1.9);
+    for (const person of sim.townspeople) {
+      this.townVisuals.set(person.id, this.createTownspersonVisual(person));
+    }
+
+    // Load all 14 compiled Blender .glb models asynchronously
+    this.catalog = new ShapeModelCatalog(scene, {
+      ...(options.modelLoader ? { loader: options.modelLoader } : {}),
+      onAllLoaded: () => {
+        if (!this.disposed) {
+          this.populateCompiledModels();
+        }
+      },
+    });
+
+    if (this.catalog.isReady() && this.catalog.loadedModelCount > 0) {
+      this.populateCompiledModels();
+    }
+
+    this.update(0);
+  }
+
+  areModelsReady(): boolean {
+    return this.catalog.isReady();
+  }
+
+  getLoadedModelCount(): number {
+    return this.catalog.loadedModelCount;
+  }
+
+  private createMaterial(
+    name: string,
+    diffuse: Color3,
+    opts: {
+      readonly emissive?: Color3;
+      readonly specular?: Color3;
+      readonly alpha?: number;
+      readonly disableLighting?: boolean;
+      readonly maxSimultaneousLights?: number;
+    } = {},
+  ): StandardMaterial {
+    const mat = new StandardMaterial(name, this.scene);
+    mat.diffuseColor = diffuse;
+    mat.specularColor = opts.specular ?? new Color3(0.08, 0.09, 0.12);
+    if (opts.emissive) {
+      mat.emissiveColor = opts.emissive;
+    }
+    if (opts.alpha !== undefined) {
+      mat.alpha = opts.alpha;
+    }
+    if (opts.disableLighting) {
+      mat.disableLighting = true;
+    }
+    mat.maxSimultaneousLights = opts.maxSimultaneousLights ?? 6;
+    this.dynamicMaterials.push(mat);
+    return mat;
+  }
+
+  private buildGroundAndSky(): void {
+    const scene = this.scene;
+
+    // Autumn grass / dark fallen-leaf lawn ground plane
+    const lawnMat = this.createMaterial("town-lawn-mat", new Color3(0.11, 0.16, 0.11), {
+      specular: new Color3(0.02, 0.02, 0.02),
+      maxSimultaneousLights: 6,
+    });
+    const lawn = CreateGround(
+      "town-lawn",
+      { width: TOWN_HALF_SIZE * 2.6, height: TOWN_HALF_SIZE * 2.6, subdivisions: 2 },
+      scene,
+    );
+    lawn.material = lawnMat;
+    lawn.isPickable = false;
+    lawn.freezeWorldMatrix();
+    this.staticMeshes.push(lawn);
+
+    // Dark asphalt streets (Main St & Elm Lane)
+    const roadMat = this.createMaterial("road-asphalt-mat", new Color3(0.1, 0.11, 0.13), {
+      specular: new Color3(0.12, 0.14, 0.18),
+      maxSimultaneousLights: 6,
+    });
+    const mainRoad = CreateBox(
+      "road-main",
+      { width: STREET_HALF_WIDTH * 2, height: 0.04, depth: TOWN_HALF_SIZE * 2 },
+      scene,
+    );
+    mainRoad.position.set(0, 0.01, 0);
+    mainRoad.material = roadMat;
+    mainRoad.isPickable = false;
+    mainRoad.freezeWorldMatrix();
+    this.staticMeshes.push(mainRoad);
+
+    const elmRoad = CreateBox(
+      "road-elm",
+      { width: TOWN_HALF_SIZE * 2, height: 0.04, depth: STREET_HALF_WIDTH * 2 },
+      scene,
+    );
+    elmRoad.position.set(0, 0.011, 0);
+    elmRoad.material = roadMat;
+    elmRoad.isPickable = false;
+    elmRoad.freezeWorldMatrix();
+    this.staticMeshes.push(elmRoad);
+
+    // Faded yellow center lane dashes
+    const stripeMat = this.createMaterial("road-stripe-mat", new Color3(0.68, 0.56, 0.22), {
+      emissive: new Color3(0.08, 0.06, 0.02),
+      maxSimultaneousLights: 4,
+    });
+    for (let pos = -36; pos <= 36; pos += 5.5) {
+      if (Math.abs(pos) < STREET_HALF_WIDTH + 1.5) continue;
+      const dashN = CreateBox(
+        `dash-n-${String(pos)}`,
+        { width: 0.18, height: 0.02, depth: 2.4 },
+        scene,
+      );
+      dashN.position.set(0, 0.032, pos);
+      dashN.material = stripeMat;
+      dashN.isPickable = false;
+      dashN.freezeWorldMatrix();
+      this.staticMeshes.push(dashN);
+
+      const dashE = CreateBox(
+        `dash-e-${String(pos)}`,
+        { width: 2.4, height: 0.02, depth: 0.18 },
+        scene,
+      );
+      dashE.position.set(pos, 0.032, 0);
+      dashE.material = stripeMat;
+      dashE.isPickable = false;
+      dashE.freezeWorldMatrix();
+      this.staticMeshes.push(dashE);
+    }
+
+    // Concrete sidewalks lining both streets
+    const sidewalkMat = this.createMaterial("sidewalk-mat", new Color3(0.28, 0.29, 0.31), {
+      maxSimultaneousLights: 6,
+    });
+    const swWidth = SIDEWALK_OUTER_HALF_WIDTH - STREET_HALF_WIDTH;
+    const swCenter = STREET_HALF_WIDTH + swWidth * 0.5;
+    const swLen = TOWN_HALF_SIZE - SIDEWALK_OUTER_HALF_WIDTH;
+    const swMid = SIDEWALK_OUTER_HALF_WIDTH + swLen * 0.5;
+
+    for (const sx of [-1, 1]) {
+      for (const sz of [-1, 1]) {
+        const walkNS = CreateBox(
+          `sidewalk-ns-${String(sx)}-${String(sz)}`,
+          { width: swWidth, height: 0.08, depth: swLen + swWidth },
+          scene,
+        );
+        walkNS.position.set(sx * swCenter, 0.035, sz * (swMid - swWidth * 0.5));
+        walkNS.material = sidewalkMat;
+        walkNS.isPickable = false;
+        walkNS.freezeWorldMatrix();
+        this.staticMeshes.push(walkNS);
+
+        const walkEW = CreateBox(
+          `sidewalk-ew-${String(sx)}-${String(sz)}`,
+          { width: swLen, height: 0.08, depth: swWidth },
+          scene,
+        );
+        walkEW.position.set(sx * swMid, 0.035, sz * swCenter);
+        walkEW.material = sidewalkMat;
+        walkEW.isPickable = false;
+        walkEW.freezeWorldMatrix();
+        this.staticMeshes.push(walkEW);
+      }
+    }
+
+    // Mini-park stone plaza in SW quadrant
+    const plazaMat = this.createMaterial("park-plaza-mat", new Color3(0.24, 0.23, 0.25), {
+      maxSimultaneousLights: 4,
+    });
+    const plaza = CreateBox("park-plaza", { width: 11.5, height: 0.06, depth: 11.5 }, scene);
+    plaza.position.set(-17.8, 0.025, -18.0);
+    plaza.material = plazaMat;
+    plaza.isPickable = false;
+    plaza.freezeWorldMatrix();
+    this.staticMeshes.push(plaza);
+
+    // Glowing Harvest Full Moon in the northern night sky
+    const moonMat = this.createMaterial("harvest-moon-mat", new Color3(0, 0, 0), {
+      emissive: new Color3(0.95, 0.89, 0.72),
+      disableLighting: true,
+    });
+    const moon = CreateSphere("harvest-moon", { diameter: 11.5, segments: 16 }, scene);
+    moon.position.set(24, 42, 76);
+    moon.material = moonMat;
+    moon.isPickable = false;
+    moon.applyFog = false;
+    moon.freezeWorldMatrix();
+    this.staticMeshes.push(moon);
+
+    // Subtle dark silhouette treeline border around outer town perimeter
+    const borderMat = this.createMaterial("border-fence-mat", new Color3(0.08, 0.09, 0.11), {
+      maxSimultaneousLights: 2,
+    });
+    const edge = TOWN_HALF_SIZE + 0.5;
+    for (const [name, w, d, x, z] of [
+      ["perim-n", TOWN_HALF_SIZE * 2 + 2, 0.8, 0, edge],
+      ["perim-s", TOWN_HALF_SIZE * 2 + 2, 0.8, 0, -edge],
+      ["perim-e", 0.8, TOWN_HALF_SIZE * 2 + 2, edge, 0],
+      ["perim-w", 0.8, TOWN_HALF_SIZE * 2 + 2, -edge, 0],
+    ] as const) {
+      const wall = CreateBox(name, { width: w, height: 1.5, depth: d }, scene);
+      wall.position.set(x, 0.75, z);
+      wall.material = borderMat;
+      wall.isPickable = false;
+      wall.freezeWorldMatrix();
+      this.staticMeshes.push(wall);
+    }
+  }
+
+  private createFallbackCharacter(name: string, color: Color3, height: number): CharacterRigRefs {
+    const root = new TransformNode(`${name}-root`, this.scene);
+    const body = CreateCylinder(
+      `${name}-fallback`,
+      { height, diameterTop: 0.44, diameterBottom: 0.52, tessellation: 10 },
+      this.scene,
+    );
+    body.position.y = height * 0.5;
+    body.parent = root;
+    body.isPickable = false;
+    body.material = this.createMaterial(`${name}-fallback-mat`, color, {
+      maxSimultaneousLights: 6,
+    });
+    return {
+      root,
+      modelInstance: null,
+      fallbackMesh: body,
+      torso: null,
+      head: null,
+      armLeft: null,
+      armRight: null,
+      legLeft: null,
+      legRight: null,
+    };
+  }
+
+  private createTownspersonVisual(person: TownspersonEntity): TownspersonVisual {
+    const rig = this.createFallbackCharacter(
+      `town-${person.id}`,
+      new Color3(0.55, 0.25, 0.25),
+      1.7,
+    );
+    rig.root.position.set(person.x, 0, person.z);
+    rig.root.rotation.y = person.yaw;
+
+    // Floating awareness marker (? / !) above head
+    const markerRoot = new TransformNode(`marker-${person.id}`, this.scene);
+    markerRoot.parent = rig.root;
+    markerRoot.position.set(0, 2.25, 0);
+    const markerMat = this.createMaterial(`marker-mat-${person.id}`, new Color3(0, 0, 0), {
+      emissive: new Color3(1.0, 0.82, 0.2),
+      disableLighting: true,
+    });
+    const markerStem = CreateBox(
+      `marker-stem-${person.id}`,
+      { width: 0.11, height: 0.34, depth: 0.11 },
+      this.scene,
+    );
+    markerStem.parent = markerRoot;
+    markerStem.position.y = 0.22;
+    markerStem.material = markerMat;
+    markerStem.isPickable = false;
+
+    const markerDot = CreateBox(
+      `marker-dot-${person.id}`,
+      { width: 0.11, height: 0.11, depth: 0.11 },
+      this.scene,
+    );
+    markerDot.parent = markerRoot;
+    markerDot.position.y = -0.02;
+    markerDot.material = markerMat;
+    markerDot.isPickable = false;
+    markerRoot.setEnabled(false);
+
+    // Subtle ground stalk-sense aura ring visible when holding Stalk (LT / E)
+    const auraMat = this.createMaterial(`aura-mat-${person.id}`, new Color3(0, 0, 0), {
+      emissive: new Color3(0.95, 0.25, 0.2),
+      alpha: 0.42,
+      disableLighting: true,
+    });
+    const auraRing = CreateDisc(
+      `aura-ring-${person.id}`,
+      { radius: 0.68, tessellation: 18 },
+      this.scene,
+    );
+    auraRing.parent = rig.root;
+    auraRing.rotation.x = Math.PI / 2;
+    auraRing.position.y = 0.04;
+    auraRing.material = auraMat;
+    auraRing.isPickable = false;
+    auraRing.setEnabled(false);
+
+    return {
+      id: person.id,
+      rig,
+      markerRoot,
+      markerStem,
+      markerDot,
+      markerMat,
+      auraRing,
+      auraMat,
+    };
+  }
+
+  private attachCompiledRig(rig: CharacterRigRefs, modelId: ShapeModelId, prefix: string): void {
+    const inst = this.catalog.instantiate(modelId, { namePrefix: prefix });
+    if (!inst) {
+      return;
+    }
+    if (rig.fallbackMesh) {
+      rig.fallbackMesh.setEnabled(false);
+    }
+    inst.root.parent = rig.root;
+    inst.root.position.set(0, 0, 0);
+    inst.root.rotation.set(0, 0, 0);
+    (rig as { modelInstance: ModelInstance | null }).modelInstance = inst;
+    rig.torso = findNamedChildNode(inst.root, "TorsoPivot");
+    rig.head = findNamedChildNode(inst.root, "HeadPivot");
+    rig.armLeft = findNamedChildNode(inst.root, "ArmLeftPivot");
+    rig.armRight = findNamedChildNode(inst.root, "ArmRightPivot");
+    rig.legLeft = findNamedChildNode(inst.root, "LegLeftPivot");
+    rig.legRight = findNamedChildNode(inst.root, "LegRightPivot");
+  }
+
+  private populateCompiledModels(): void {
+    // 1. Replace The Shape fallback with compiled articulated Michael Myers-inspired model
+    this.attachCompiledRig(this.playerRig, "the-shape", "player-the-shape");
+    if (this.playerRig.armRight) {
+      this.slashArcMesh.parent = this.playerRig.armRight;
+      // Trail directly behind the kitchen knife blade in ArmRightPivot local space
+      this.slashArcMesh.position.set(-0.025, -0.34, 0.42);
+      this.slashArcMesh.rotation.set(0.18, 0, 0);
+    }
+
+    // 2. Replace First-Person kitchen knife viewmodel (held upright & angled forward like DbD Myers)
+    const knifeInst = this.catalog.instantiate("kitchen-knife", { namePrefix: "fp-knife" });
+    if (knifeInst) {
+      this.fpKnifeFallback.setEnabled(false);
+      knifeInst.root.parent = this.fpKnifeRoot;
+      knifeInst.root.position.set(0, -0.05, 0.04);
+      knifeInst.root.rotation.set(-1.12, 0.28, -0.18);
+      knifeInst.root.scaling.setAll(1.35);
+      this.fpKnifeInstance = knifeInst;
+    }
+
+    // 3. Replace all 8 townspeople with compiled articulated models
+    for (const person of this.sim.townspeople) {
+      const vis = this.townVisuals.get(person.id);
+      if (vis) {
+        this.attachCompiledRig(vis.rig, person.variant, `town-${person.id}`);
+      }
+    }
+
+    // 4. Populate suburban houses
+    for (const house of TOWN_HOUSES) {
+      const inst = this.catalog.instantiate(house.variant, {
+        namePrefix: house.id,
+        freezeWorldMatrix: false,
+      });
+      if (inst) {
+        inst.root.position.set(house.x, 0, house.z);
+        inst.root.rotation.y = house.yaw;
+        inst.freeze();
+        this.staticInstances.push(inst);
+      }
+    }
+
+    // 5. Populate streetlamps, parked wagons, autumn trees, hedges, benches, fences & pumpkins
+    for (const prop of TOWN_PROPS) {
+      const inst = this.catalog.instantiate(prop.modelId, {
+        namePrefix: prop.id,
+        freezeWorldMatrix: false,
+      });
+      if (inst) {
+        inst.root.position.set(prop.x, 0, prop.z);
+        inst.root.rotation.y = prop.yaw;
+        if (prop.scale !== undefined) {
+          inst.root.scaling.setAll(prop.scale);
+        }
+        inst.freeze();
+        this.staticInstances.push(inst);
+      }
+    }
+  }
+
+  handleEvents(events: readonly SimEvent[]): void {
+    for (const ev of events) {
+      if (ev.type === "hit" || ev.type === "kill") {
+        this.spawnHitBurst(ev.x, 1.15, ev.z, ev.type === "kill" ? 14 : 7);
+      }
+    }
+  }
+
+  private spawnHitBurst(x: number, y: number, z: number, count: number): void {
+    for (let i = 0; i < count; i += 1) {
+      const slot = this.particles[this.particleCursor % this.particles.length];
+      this.particleCursor += 1;
+      if (!slot) continue;
+      const angle = (i / count) * Math.PI * 2 + (this.particleCursor % 7) * 0.25;
+      const speed = 1.4 + ((i * 19) % 10) * 0.24;
+      slot.active = true;
+      slot.age = 0;
+      slot.lifetime = 0.36 + ((i * 13) % 5) * 0.06;
+      slot.vx = Math.cos(angle) * speed;
+      slot.vy = 1.4 + ((i * 11) % 6) * 0.35;
+      slot.vz = Math.sin(angle) * speed;
+      slot.mesh.position.set(x, y, z);
+      slot.mesh.scaling.setAll(1);
+      slot.mesh.setEnabled(true);
+    }
+  }
+
+  update(dtSec: number): void {
+    if (this.disposed) {
+      return;
+    }
+    if (!this.sim.frozen) {
+      this.animClock += dtSec;
+    }
+
+    this.updatePlayerVisuals();
+    this.updateTownspeopleVisuals();
+    this.updateCamera(dtSec);
+    this.updateNearestStreetLights();
+    this.updateParticles(dtSec);
+  }
+
+  private updatePlayerVisuals(): void {
+    const sim = this.sim;
+    const isThirdPerson = sim.cameraMode === "third-person" || sim.mode === "menu";
+    this.playerRig.root.setEnabled(isThirdPerson);
+    this.fpKnifeRoot.setEnabled(!isThirdPerson && sim.mode === "playing");
+
+    if (sim.mode === "menu") {
+      // Hero title-screen pose: The Shape standing on the right side of Main St facing 3/4 toward camera
+      this.playerRig.root.position.set(1.2, 0, -20.8);
+      this.playerRig.root.rotation.y = Math.PI - 0.58;
+      if (this.playerRig.head) {
+        this.playerRig.head.rotation.z = 0.14;
+        this.playerRig.head.rotation.x = 0;
+      }
+      if (this.playerRig.armRight) {
+        this.playerRig.armRight.rotation.x = -0.34;
+        this.playerRig.armRight.rotation.z = -0.22;
+      }
+      this.redStainMesh.setEnabled(false);
+      this.slashArcMesh.setEnabled(false);
+      this.fpSlashTrailMesh.setEnabled(false);
+      return;
+    }
+
+    this.playerRig.root.position.set(sim.playerX, 0, sim.playerZ);
+    this.playerRig.root.rotation.y = sim.playerYaw;
+
+    const stride = Math.sin(sim.playerWalkPhase);
+    const moveFactor = Math.min(1, sim.playerSpeed / 3.8);
+    const slashProgress = sim.getSlashProgress();
+
+    // Animate The Shape's limbs (deliberate, heavy, stalking posture)
+    if (this.playerRig.legLeft && this.playerRig.legRight) {
+      const legAmp = (sim.isStalking ? 0.32 : 0.46) * moveFactor;
+      this.playerRig.legLeft.rotation.x = stride * legAmp;
+      this.playerRig.legRight.rotation.x = -stride * legAmp;
+    }
+    if (this.playerRig.torso) {
+      const stalkLean = sim.isStalking ? 0.14 : 0.03;
+      const slashTwist = slashProgress > 0 ? Math.sin(slashProgress * Math.PI) * 0.42 : 0;
+      this.playerRig.torso.rotation.x = stalkLean;
+      this.playerRig.torso.rotation.y = slashTwist;
+    }
+    if (this.playerRig.head) {
+      // Iconic subtle Michael Myers head tilt when stalking nearby
+      this.playerRig.head.rotation.z = sim.headTiltRad;
+      this.playerRig.head.rotation.x = sim.isStalking ? -0.08 : 0;
+    }
+    if (this.playerRig.armLeft) {
+      this.playerRig.armLeft.rotation.x = -stride * 0.25 * moveFactor;
+    }
+    if (this.playerRig.armRight) {
+      if (slashProgress > 0) {
+        // Matching 3-phase slash: quick raise -> fast forward diagonal cleave -> recovery
+        if (slashProgress < 0.18) {
+          const u = smoothstep01(slashProgress / 0.18);
+          this.playerRig.armRight.rotation.x = lerpNum(-0.26, -1.75, u);
+          this.playerRig.armRight.rotation.z = lerpNum(-0.2, -0.42, u);
+          this.playerRig.armRight.rotation.y = lerpNum(0, -0.25, u);
+        } else if (slashProgress < 0.58) {
+          const s = easeOutCubic((slashProgress - 0.18) / 0.4);
+          this.playerRig.armRight.rotation.x = lerpNum(-1.75, 0.72, s);
+          this.playerRig.armRight.rotation.z = lerpNum(-0.42, 0.36, s);
+          this.playerRig.armRight.rotation.y = lerpNum(-0.25, 0.45, s);
+        } else {
+          const r = smoothstep01((slashProgress - 0.58) / 0.42);
+          this.playerRig.armRight.rotation.x = lerpNum(0.72, -0.26, r);
+          this.playerRig.armRight.rotation.z = lerpNum(0.36, -0.2, r);
+          this.playerRig.armRight.rotation.y = lerpNum(0.45, 0, r);
+        }
+      } else {
+        // Holding kitchen knife poised slightly outward so the gleaming blade clearly breaks the silhouette
+        this.playerRig.armRight.rotation.x =
+          (sim.isStalking ? -0.42 : -0.26) + stride * 0.16 * moveFactor;
+        this.playerRig.armRight.rotation.z = sim.isStalking ? -0.26 : -0.2;
+        this.playerRig.armRight.rotation.y = 0;
+      }
+    }
+
+    // First-person knife viewmodel & synchronized crimson blade trail
+    if (!isThirdPerson) {
+      const bobX = Math.cos(sim.playerWalkPhase) * 0.014 * moveFactor;
+      const bobY = Math.abs(Math.sin(sim.playerWalkPhase)) * 0.018 * moveFactor;
+      const pose = computeFpSlashPose(slashProgress);
+      const bobScale = slashProgress > 0 ? 0.2 : 1;
+      this.fpKnifeRoot.position.set(pose.x + bobX * bobScale, pose.y - bobY * bobScale, pose.z);
+      this.fpKnifeRoot.rotation.set(pose.rotX, pose.rotY, pose.rotZ);
+
+      // Show sleek tapered crimson slash trail starting strictly ON the blade edge and trailing back to prev
+      if (sim.mode === "playing" && slashProgress > 0.2 && slashProgress < 0.64) {
+        const lagP = Math.max(0.18, slashProgress - 0.15);
+        const prev = computeFpSlashPose(lagP);
+        const dx = pose.tipX - prev.tipX;
+        const dy = pose.tipY - prev.tipY;
+        const segLen = Math.hypot(dx, dy);
+        if (segLen > 0.02) {
+          const fadeT = (slashProgress - 0.2) / 0.44;
+          const alpha = Math.sin(fadeT * Math.PI) * 0.68;
+          this.fpSlashTrailMesh.setEnabled(true);
+          // Leading edge (x = 0) sits right on the knife's current blade midpoint;
+          // -X points straight back toward prev.tip so the trail NEVER overshoots ahead of the knife
+          this.fpSlashTrailMesh.position.set(pose.tipX, pose.tipY, pose.tipZ + 0.015);
+          this.fpSlashTrailMesh.rotation.set(0, 0, Math.atan2(dy, dx));
+          this.fpSlashTrailMesh.scaling.set(segLen, 0.85 + Math.sin(fadeT * Math.PI) * 0.4, 1);
+          this.fpSlashTrailMat.alpha = alpha;
+        } else {
+          this.fpSlashTrailMesh.setEnabled(false);
+        }
+      } else {
+        this.fpSlashTrailMesh.setEnabled(false);
+      }
+      this.slashArcMesh.setEnabled(false);
+    } else {
+      this.fpSlashTrailMesh.setEnabled(false);
+      // Third-person crimson trail attached to ArmRightPivot during the active cleave phase
+      if (slashProgress > 0.18 && slashProgress < 0.62) {
+        const fadeT = (slashProgress - 0.18) / 0.44;
+        this.slashArcMesh.setEnabled(true);
+        this.slashArcMat.alpha = Math.sin(fadeT * Math.PI) * 0.65;
+      } else {
+        this.slashArcMesh.setEnabled(false);
+      }
+    }
+
+    // DbD-style subtle crimson stain in front of The Shape (third-person only; fades while Stalking)
+    const fwdX = Math.sin(sim.playerYaw);
+    const fwdZ = Math.cos(sim.playerYaw);
+    this.redStainMesh.position.set(sim.playerX + fwdX * 1.45, 0.035, sim.playerZ + fwdZ * 1.45);
+    this.redStainMesh.rotation.y = sim.playerYaw;
+    this.redStainMesh.scaling.set(0.88, 1.28, 1);
+    this.redStainMesh.setEnabled(isThirdPerson && !sim.isStalking);
+    this.redStainMat.alpha = sim.activeChaseCount > 0 ? 0.22 : 0.11;
+  }
+
+  private updateTownspeopleVisuals(): void {
+    const sim = this.sim;
+    for (const person of sim.townspeople) {
+      const vis = this.townVisuals.get(person.id);
+      if (!vis) continue;
+
+      vis.rig.root.position.set(person.x, 0, person.z);
+      vis.rig.root.rotation.y = person.yaw;
+
+      if (person.state === "eliminated") {
+        // Dramatic fall to ground
+        const p = person.eliminatedProgress;
+        vis.rig.root.rotation.x = p * (Math.PI / 2 - 0.06);
+        vis.rig.root.position.y = p * 0.16;
+        vis.markerRoot.setEnabled(false);
+        vis.auraRing.setEnabled(false);
+        continue;
+      }
+
+      vis.rig.root.rotation.x = 0;
+      vis.rig.root.position.y = 0;
+
+      const stride = Math.sin(person.walkPhase);
+      const speedRatio = Math.min(1.3, person.speed / 2.2);
+      const isFleeing = person.state === "fleeing";
+
+      if (vis.rig.legLeft && vis.rig.legRight) {
+        const amp = (isFleeing ? 0.72 : 0.44) * Math.min(1, speedRatio);
+        vis.rig.legLeft.rotation.x = stride * amp;
+        vis.rig.legRight.rotation.x = -stride * amp;
+      }
+      if (vis.rig.armLeft && vis.rig.armRight) {
+        const amp = (isFleeing ? 0.85 : 0.34) * Math.min(1, speedRatio);
+        vis.rig.armLeft.rotation.x = -stride * amp - (isFleeing ? 0.45 : 0);
+        vis.rig.armRight.rotation.x = stride * amp - (isFleeing ? 0.45 : 0);
+      }
+      if (vis.rig.torso) {
+        vis.rig.torso.rotation.x = isFleeing ? 0.22 : 0.02;
+      }
+      if (vis.rig.head) {
+        vis.rig.head.rotation.y =
+          person.state === "routine_idle" ? Math.sin(this.animClock * 1.4 + person.x) * 0.35 : 0;
+      }
+
+      // Awareness indicator (? yellow when suspicious, ! bright red when fleeing)
+      if (person.state === "suspicious" || person.state === "fleeing") {
+        vis.markerRoot.setEnabled(true);
+        vis.markerRoot.rotation.y = this.animClock * 2.4;
+        vis.markerRoot.position.y = 2.24 + Math.sin(this.animClock * 6.0) * 0.07;
+        if (person.state === "fleeing") {
+          vis.markerMat.emissiveColor.set(1.0, 0.16, 0.14);
+        } else {
+          vis.markerMat.emissiveColor.set(1.0, 0.82, 0.2);
+        }
+      } else {
+        vis.markerRoot.setEnabled(false);
+      }
+
+      // Stalk-sense aura ring visible when holding Stalk (LT / E) and within 22m
+      const dist = Math.hypot(person.x - sim.playerX, person.z - sim.playerZ);
+      const showAura = sim.mode === "playing" && sim.isStalking && dist < 24.0;
+      vis.auraRing.setEnabled(showAura);
+      if (showAura) {
+        const pulse = 0.92 + Math.sin(this.animClock * 5.0) * 0.12;
+        vis.auraRing.scaling.set(pulse, 1, pulse);
+        if (person.state === "fleeing") {
+          vis.auraMat.emissiveColor.set(1.0, 0.18, 0.14);
+        } else if (person.hp < person.maxHp) {
+          vis.auraMat.emissiveColor.set(1.0, 0.48, 0.16);
+        } else {
+          vis.auraMat.emissiveColor.set(0.95, 0.78, 0.35);
+        }
+      }
+    }
+  }
+
+  private updateCamera(dtSec: number): void {
+    const sim = this.sim;
+
+    if (sim.mode === "menu") {
+      // Cinematic establishing shot looking North down moonlit Main St past The Shape on the right third
+      const sway = Math.sin(this.animClock * 0.25) * 0.24;
+      this.camera.position.set(-2.6 + sway, 1.82, -25.4);
+      this.camera.setTarget(new Vector3(0.15, 1.62, -12.0));
+      return;
+    }
+
+    const fwdX = Math.sin(sim.playerYaw);
+    const fwdZ = Math.cos(sim.playerYaw);
+    const rightX = Math.cos(sim.playerYaw);
+    const rightZ = -Math.sin(sim.playerYaw);
+
+    if (sim.cameraMode === "first-person") {
+      const bob =
+        Math.abs(Math.sin(sim.playerWalkPhase)) * 0.04 * Math.min(1, sim.playerSpeed / 3.5);
+      const eyeY = PLAYER_EYE_HEIGHT - (sim.isStalking ? 0.16 : 0) + bob;
+      this.camera.position.set(sim.playerX, eyeY, sim.playerZ);
+      const cosP = Math.cos(sim.playerPitch);
+      const sinP = Math.sin(sim.playerPitch);
+      this.camera.setTarget(
+        new Vector3(sim.playerX + fwdX * cosP * 8, eyeY + sinP * 8, sim.playerZ + fwdZ * cosP * 8),
+      );
+      return;
+    }
+
+    // Third-Person Over-the-Shoulder Stalker Camera (wall-clamped so it never clips into houses)
+    const desiredDist = sim.isStalking
+      ? CAMERA_THIRD_PERSON_STALK_DISTANCE
+      : CAMERA_THIRD_PERSON_DISTANCE;
+    const lerpRate = dtSec > 0 ? Math.min(1, dtSec * 8.0) : 1;
+    this.currentCameraDist += (desiredDist - this.currentCameraDist) * lerpRate;
+
+    const shoulderX = sim.playerX + rightX * CAMERA_THIRD_PERSON_SHOULDER_X;
+    const shoulderZ = sim.playerZ + rightZ * CAMERA_THIRD_PERSON_SHOULDER_X;
+    const safeDist = clampCameraDistance(
+      shoulderX,
+      shoulderZ,
+      -fwdX,
+      -fwdZ,
+      this.currentCameraDist,
+      sim.colliders,
+    );
+
+    const camHeight =
+      CAMERA_THIRD_PERSON_HEIGHT -
+      (sim.isStalking ? 0.18 : 0) -
+      Math.sin(sim.playerPitch) * safeDist * 0.65;
+    const clampedCamY = Math.max(1.05, Math.min(4.6, camHeight));
+
+    this.camera.position.set(shoulderX - fwdX * safeDist, clampedCamY, shoulderZ - fwdZ * safeDist);
+    const lookY = 1.48 + Math.sin(sim.playerPitch) * 3.8;
+    this.camera.setTarget(new Vector3(shoulderX + fwdX * 6.5, lookY, shoulderZ + fwdZ * 6.5));
+  }
+
+  private updateNearestStreetLights(): void {
+    const px = this.sim.playerX;
+    const pz = this.sim.playerZ;
+    // Pick the 4 nearest streetlamps to the player so warm sodium pools follow seamlessly
+    const sorted = TOWN_STREETLAMPS.map((lamp) => ({
+      lamp,
+      distSq: (lamp.x - px) * (lamp.x - px) + (lamp.z - pz) * (lamp.z - pz),
+    })).sort((a, b) => a.distSq - b.distSq);
+
+    for (let i = 0; i < this.lampPoolLights.length; i += 1) {
+      const light = this.lampPoolLights[i];
+      const pick = sorted[i];
+      if (!light) continue;
+      if (pick) {
+        light.position.set(pick.lamp.x, 4.35, pick.lamp.z);
+        light.setEnabled(true);
+      } else {
+        light.setEnabled(false);
+      }
+    }
+  }
+
+  private updateParticles(dtSec: number): void {
+    if (dtSec <= 0 || this.sim.frozen) {
+      return;
+    }
+    for (const slot of this.particles) {
+      if (!slot.active) continue;
+      slot.age += dtSec;
+      if (slot.age >= slot.lifetime) {
+        slot.active = false;
+        slot.mesh.setEnabled(false);
+        continue;
+      }
+      slot.vy -= 5.8 * dtSec;
+      slot.mesh.position.x += slot.vx * dtSec;
+      slot.mesh.position.y = Math.max(0.06, slot.mesh.position.y + slot.vy * dtSec);
+      slot.mesh.position.z += slot.vz * dtSec;
+      const scale = Math.max(0.1, 1 - slot.age / slot.lifetime);
+      slot.mesh.scaling.setAll(scale);
+    }
+  }
+
+  dispose(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.disposed = true;
+    this.playerRig.modelInstance?.dispose();
+    this.playerRig.fallbackMesh?.dispose();
+    this.playerRig.root.dispose();
+    this.fpKnifeInstance?.dispose();
+    this.fpKnifeFallback.dispose();
+    this.fpKnifeRoot.dispose();
+
+    for (const [, vis] of this.townVisuals) {
+      vis.rig.modelInstance?.dispose();
+      vis.rig.fallbackMesh?.dispose();
+      vis.markerStem.dispose();
+      vis.markerDot.dispose();
+      vis.markerRoot.dispose();
+      vis.auraRing.dispose();
+      vis.rig.root.dispose();
+    }
+    this.townVisuals.clear();
+
+    for (const inst of this.staticInstances) {
+      inst.dispose();
+    }
+    this.staticInstances.length = 0;
+
+    for (const mesh of this.staticMeshes) {
+      mesh.dispose();
+    }
+    this.staticMeshes.length = 0;
+
+    for (const slot of this.particles) {
+      slot.mesh.dispose();
+    }
+    this.particles.length = 0;
+
+    this.redStainMesh.dispose();
+    this.slashArcMesh.dispose();
+    this.fpSlashTrailMesh.dispose();
+
+    for (const mat of this.dynamicMaterials) {
+      mat.dispose();
+    }
+    this.dynamicMaterials.length = 0;
+
+    this.catalog.dispose();
+  }
+}
