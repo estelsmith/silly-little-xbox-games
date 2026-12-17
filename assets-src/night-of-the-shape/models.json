@@ -8,56 +8,56 @@
       "kind": "character",
       "source": "models/characters.py",
       "pivot": "preserve",
-      "flatShading": true,
-      "maxTriangles": 3200,
-      "maxBytes": 262144,
+      "flatShading": false,
+      "maxTriangles": 9000,
+      "maxBytes": 524288,
       "maxMaterials": 8,
       "params": {
         "variant": "the-shape"
       },
-      "styleNotes": "Tall masked slasher in dark navy mechanic coveralls, pale sculpted featureless mask with dark eye hollows, swept brown hair, work boots, and gleaming chef's kitchen knife in right hand; articulated named limb pivots."
+      "styleNotes": "Tall masked slasher in dark navy mechanic coveralls, smooth sculpted pale featureless mask with recessed dark eye hollows, cheekbones, nose bridge, tousled swept brown hair, work boots, and gleaming chef's kitchen knife in right hand; articulated named limb pivots."
     },
     {
       "id": "townsperson-jacket",
       "kind": "character",
       "source": "models/characters.py",
       "pivot": "preserve",
-      "flatShading": true,
-      "maxTriangles": 2800,
-      "maxBytes": 229376,
+      "flatShading": false,
+      "maxTriangles": 8000,
+      "maxBytes": 458752,
       "maxMaterials": 8,
       "params": {
         "variant": "townsperson-jacket"
       },
-      "styleNotes": "1970s autumn townsperson in crimson-and-cream varsity jacket, denim jeans, and sneakers with articulated limb pivots."
+      "styleNotes": "Smooth-shaded 1970s autumn townsperson in crimson-and-cream varsity jacket, denim jeans, sculpted face & swept hair, and sneakers with articulated limb pivots."
     },
     {
       "id": "townsperson-coat",
       "kind": "character",
       "source": "models/characters.py",
       "pivot": "preserve",
-      "flatShading": true,
-      "maxTriangles": 2800,
-      "maxBytes": 229376,
+      "flatShading": false,
+      "maxTriangles": 8000,
+      "maxBytes": 458752,
       "maxMaterials": 8,
       "params": {
         "variant": "townsperson-coat"
       },
-      "styleNotes": "Suburban neighbor in warm camel-mustard autumn coat, dark trousers, scarf, and knit beanie with articulated limb pivots."
+      "styleNotes": "Smooth-shaded suburban neighbor in warm camel-mustard autumn coat, dark trousers, wrapped scarf, sculpted face, and knit beanie with articulated limb pivots."
     },
     {
       "id": "townsperson-sweater",
       "kind": "character",
       "source": "models/characters.py",
       "pivot": "preserve",
-      "flatShading": true,
-      "maxTriangles": 2800,
-      "maxBytes": 229376,
+      "flatShading": false,
+      "maxTriangles": 8000,
+      "maxBytes": 458752,
       "maxMaterials": 8,
       "params": {
         "variant": "townsperson-sweater"
       },
-      "styleNotes": "Town resident in teal-emerald knit sweater, warm corduroy pants, and swept hair with articulated limb pivots."
+      "styleNotes": "Smooth-shaded town resident in teal-emerald knit sweater, warm corduroy pants, sculpted face & swept hair with articulated limb pivots."
     },
     {
       "id": "kitchen-knife",
