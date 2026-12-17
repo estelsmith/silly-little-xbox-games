@@ -35,10 +35,10 @@
     "@babel/helper-string-parser" "^7.29.15"
     "@babel/helper-validator-identifier" "^7.29.7"
 
-"@babylonjs/core@^9.38.1":
-  version "9.38.1"
-  resolved "https://registry.yarnpkg.com/@babylonjs/core/-/core-9.38.1.tgz#578454146d4464bbfd2719b8800dd639570c06fe"
-  integrity sha512-IMzIzPi2MgDmj673WZTEyXIN7M4Q/m5A/+A1w9ls68bUDa3Julj834ceaalw56J5xC+/p31bjQJAb7JtzxHL2g==
+"@babylonjs/core@^9.39.0":
+  version "9.39.0"
+  resolved "https://registry.yarnpkg.com/@babylonjs/core/-/core-9.39.0.tgz#1e582571288d33e7e9a420e1cb3a423748945ee9"
+  integrity sha512-tXII0dqWPRdBy2LuOrLhPWttFAkCz8rE0oiJuAOGb9gzX7UHqqbY7czJ71Jkmepgp2k66HwUSFvoUnUglmos4A==
 
 "@babylonjs/loaders@^9.38.1":
   version "9.39.0"
