@@ -57,9 +57,11 @@ describe("killCams", () => {
       expect(Math.abs(endPose.victim.bodyPitchX)).toBeGreaterThan(1.3);
     }
 
-    // Stabbing variants keep slash trail off (blood droplets only); overhead cleave shows crescent trail
+    // Stabbing & environmental variants keep slash trail off; overhead cleave shows crescent trail
     expect(computeKillCamPose(makeKillCam("rib-lift", 0.16)).killer.slashTrailAlpha).toBe(0);
     expect(computeKillCamPose(makeKillCam("back-lunge", 0.4)).killer.slashTrailAlpha).toBe(0);
+    expect(computeKillCamPose(makeKillCam("sedan-slam", 0.42)).victim.y).toBeGreaterThan(0.9);
+    expect(computeKillCamPose(makeKillCam("wall-pin", 0.5)).victim.y).toBeGreaterThan(0.45);
     expect(
       computeKillCamPose(makeKillCam("head-tilt-slash", 0.36)).killer.slashTrailAlpha,
     ).toBeGreaterThan(0.3);

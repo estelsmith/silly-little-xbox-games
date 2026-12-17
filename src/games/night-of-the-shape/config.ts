@@ -40,6 +40,17 @@ export const SUSPICION_DECAY_RATE = 0.42;
 export const FLEE_CALM_DURATION_SEC = 9.5;
 export const HEARTBEAT_MAX_RANGE = 20.0;
 
+// Evil Within / Stalk Meter (Classic DbD Myers Tiers I -> II -> III)
+export const STALK_MAX_RANGE = 18.0;
+export const STALK_VIEW_COS = Math.cos((34 * Math.PI) / 180);
+export const EVIL_TIER_1_TO_2_CHARGE = 100;
+export const EVIL_TIER_2_TO_3_CHARGE = 100;
+export const EVIL_TIER_3_DURATION_SEC = 28.0;
+export const STALK_FILL_RATE_PER_SEC = 24.0;
+
+export const ENV_KILL_SEDAN_RANGE = 2.55;
+export const ENV_KILL_WALL_RANGE = 2.15;
+
 export const CAMERA_THIRD_PERSON_DISTANCE = 4.4;
 export const CAMERA_THIRD_PERSON_STALK_DISTANCE = 3.35;
 export const CAMERA_THIRD_PERSON_HEIGHT = 2.05;
@@ -74,12 +85,13 @@ export interface WaypointSpec {
 
 export interface HousePlacement {
   readonly id: string;
-  readonly variant: "suburban-house-a" | "suburban-house-b";
+  readonly variant: "suburban-house-a" | "suburban-house-b" | "suburban-house-open";
   readonly x: number;
   readonly z: number;
   readonly yaw: number;
   readonly halfX: number;
   readonly halfZ: number;
+  readonly enterable?: boolean;
 }
 
 export interface PropPlacement {
@@ -107,15 +119,16 @@ export interface PropPlacement {
 }
 
 export const TOWN_HOUSES: readonly HousePlacement[] = [
-  // NW Residential Block (front porches facing Elm Lane / South)
+  // NW Residential Block (front porches facing Elm Lane / South; house-nw-1 is enterable!)
   {
     id: "house-nw-1",
-    variant: "suburban-house-a",
+    variant: "suburban-house-open",
     x: -17.5,
     z: 22.0,
     yaw: Math.PI,
-    halfX: 4.5,
-    halfZ: 4.2,
+    halfX: 4.2,
+    halfZ: 3.2,
+    enterable: true,
   },
   {
     id: "house-nw-2",
@@ -155,15 +168,16 @@ export const TOWN_HOUSES: readonly HousePlacement[] = [
     halfX: 4.2,
     halfZ: 4.3,
   },
-  // SE Residential Strip (front porches facing Elm Lane / North)
+  // SE Residential Strip (front porches facing Elm Lane / North; house-se-1 is enterable!)
   {
     id: "house-se-1",
-    variant: "suburban-house-a",
+    variant: "suburban-house-open",
     x: 18.5,
     z: -18.5,
     yaw: 0,
-    halfX: 4.5,
-    halfZ: 4.2,
+    halfX: 4.2,
+    halfZ: 3.2,
+    enterable: true,
   },
   {
     id: "house-se-2",
@@ -472,6 +486,13 @@ export const TOWN_WAYPOINTS: readonly WaypointSpec[] = [
   { id: 23, x: 18.5, z: -11.8, idleSec: 3.4, label: "SE Colonial Porch" },
   { id: 24, x: 31.5, z: -15.8, idleSec: 3.2, label: "SE Craftsman Porch" },
   { id: 25, x: -24.5, z: -26.5, idleSec: 3.5, label: "SW Parkside Porch" },
+  // Interior & back-door waypoints inside the two enterable houses
+  { id: 26, x: -17.5, z: 22.0, idleSec: 3.8, label: "NW Living Room" },
+  { id: 27, x: -19.2, z: 21.0, idleSec: 3.2, label: "NW Front Window" },
+  { id: 28, x: -17.5, z: 27.2, idleSec: 2.6, label: "NW Back Door Yard" },
+  { id: 29, x: 18.5, z: -18.5, idleSec: 3.8, label: "SE Living Room" },
+  { id: 30, x: 16.8, z: -17.5, idleSec: 3.2, label: "SE Front Window" },
+  { id: 31, x: 18.5, z: -23.6, idleSec: 2.6, label: "SE Back Door Yard" },
 ];
 
 export const TOWNSPEOPLE_SPECS: readonly TownspersonSpec[] = [
@@ -488,7 +509,7 @@ export const TOWNSPEOPLE_SPECS: readonly TownspersonSpec[] = [
     name: "Danny",
     role: "Varsity Walk",
     variant: "townsperson-jacket",
-    route: [2, 8, 19, 8, 9, 10, 11, 1, 2],
+    route: [2, 8, 19, 26, 27, 26, 19, 8, 9, 10, 11, 1, 2],
     startWaypoint: 8,
   },
   {
@@ -512,7 +533,7 @@ export const TOWNSPEOPLE_SPECS: readonly TownspersonSpec[] = [
     name: "Ricky",
     role: "Corner Loafer",
     variant: "townsperson-jacket",
-    route: [6, 7, 23, 15, 24, 14, 15, 6],
+    route: [6, 7, 23, 29, 30, 29, 23, 15, 24, 14, 15, 6],
     startWaypoint: 23,
   },
   {

@@ -102,6 +102,20 @@
       "styleNotes": "One-and-a-half-story suburban craftsman home with muted sage-cream siding, front gable dormer, porch steps, chimney, and warm glowing windows."
     },
     {
+      "id": "suburban-house-open",
+      "kind": "environment",
+      "source": "models/town.py",
+      "pivot": "preserve",
+      "flatShading": true,
+      "maxTriangles": 5200,
+      "maxBytes": 393216,
+      "maxMaterials": 8,
+      "params": {
+        "variant": "house-open"
+      },
+      "styleNotes": "Enterable 1978 suburban house with wide walk-in front and back doorways, ajar wooden doors, see-through peeking windows, hardwood floor, living room rug, sofa, kitchen counter, and warm interior lamps."
+    },
+    {
       "id": "retro-sedan",
       "kind": "vehicle",
       "source": "models/town.py",

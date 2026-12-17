@@ -13,6 +13,7 @@ test.describe("Night of the Shape (3D Babylon.js)", () => {
   test("launches into main menu, stalks & slashes townspeople, switches views, pauses, wins & returns to launcher", async ({
     page,
   }) => {
+    test.setTimeout(60_000);
     const errors = attachErrorCollectors(page);
     await waitForAppReady(page);
     await enterLauncherFromSplash(page);
@@ -28,7 +29,7 @@ test.describe("Night of the Shape (3D Babylon.js)", () => {
     expect(box?.width).toBe(1280);
     expect(box?.height).toBe(720);
 
-    // Wait for all 14 compiled 3D .glb models to finish loading into the Babylon scene
+    // Wait for all 15 compiled 3D .glb models to finish loading into the Babylon scene
     await page.waitForFunction(
       () => window.__GAME_DEBUG__?.getState()?.["modelsReady"] === true,
       undefined,
@@ -37,7 +38,7 @@ test.describe("Night of the Shape (3D Babylon.js)", () => {
     const loadedModels = await page.evaluate(() =>
       Number(window.__GAME_DEBUG__?.getState()?.["loadedModels"] ?? 0),
     );
-    expect(loadedModels).toBe(14);
+    expect(loadedModels).toBe(15);
 
     // 0. Main Menu establishing shot
     await page.evaluate(() => {
@@ -112,8 +113,46 @@ test.describe("Night of the Shape (3D Babylon.js)", () => {
     });
     await waitForAnimationFrames(page, 4);
     await expect(page).toHaveScreenshot("02b-kill-cam-rib-lift.png");
+
+    // 2c. Environmental Kill Cam: Parked Sedan Hood Slam (wind-up + chest stab impact keyframes)
     await page.evaluate(() => {
-      window.__GAME_DEBUG__?.getActive()?.actions?.["setKillCam"]?.(null);
+      window.__GAME_DEBUG__?.getActive()?.actions?.["setKillCam"]?.("sedan-slam", 0.42, 0);
+    });
+    await waitForAnimationFrames(page, 4);
+    await expect(page).toHaveScreenshot("02c-kill-cam-sedan-slam.png");
+    await page.evaluate(() => {
+      window.__GAME_DEBUG__?.getActive()?.actions?.["setKillCam"]?.("sedan-slam", 0.56, 0);
+    });
+    await waitForAnimationFrames(page, 4);
+    await expect(page).toHaveScreenshot("02c2-kill-cam-sedan-stab.png");
+
+    // 2d. Environmental Kill Cam: House Interior Wall Pin (stab pin + Myers head-tilt keyframes)
+    await page.evaluate(() => {
+      window.__GAME_DEBUG__?.getActive()?.actions?.["setKillCam"]?.("wall-pin", 0.34, 0);
+    });
+    await waitForAnimationFrames(page, 4);
+    await expect(page).toHaveScreenshot("02d-kill-cam-wall-pin.png");
+    await page.evaluate(() => {
+      window.__GAME_DEBUG__?.getActive()?.actions?.["setKillCam"]?.("wall-pin", 0.56, 0);
+    });
+    await waitForAnimationFrames(page, 4);
+    await expect(page).toHaveScreenshot("02d2-kill-cam-wall-pin-tilt.png");
+
+    // 2e. Enterable House Interior + Evil Within III (Exposed) HUD state
+    await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      dbg?.getActive()?.actions?.["setKillCam"]?.(null);
+      dbg?.invoke("teleportInsideHouse");
+      dbg?.getActive()?.actions?.["setCameraMode"]?.("first-person");
+      dbg?.getActive()?.actions?.["setEvilTier"]?.(3, 0.85);
+      dbg?.getActive()?.actions?.["clearToast"]?.();
+    });
+    await waitForAnimationFrames(page, 4);
+    const isIndoors = await page.evaluate(() => window.__GAME_DEBUG__?.getState()?.["isIndoors"]);
+    expect(isIndoors).toBe(true);
+    await expect(page).toHaveScreenshot("02e-enterable-house-interior.png");
+    await page.evaluate(() => {
+      window.__GAME_DEBUG__?.getActive()?.actions?.["setEvilTier"]?.(1, 0);
     });
 
     // 3. Switch to Third-Person Stalker view & verify foggy street + Stalking Sense

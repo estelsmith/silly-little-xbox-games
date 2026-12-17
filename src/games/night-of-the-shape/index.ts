@@ -3,10 +3,10 @@ import { Color4 } from "@babylonjs/core/Maths/math.color";
 import { mountBabylonGame } from "../../shared/babylonHost.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import type { CustomGameContext, GameRuntimeHandle } from "../../shared/types.ts";
-import { GAME_ID, GAME_TITLE, SLASH_DURATION_SEC } from "./config.ts";
+import { GAME_ID, GAME_TITLE, SLASH_DURATION_SEC, TOWN_HOUSES } from "./config.ts";
 import { StalkerHud } from "./hud.ts";
 import { getKillCamProgress, KILL_CAM_VARIANTS, type KillCamVariant } from "./killCams.ts";
-import { StalkerSimulation, type SimEvent } from "./simulation.ts";
+import { StalkerSimulation, type EvilWithinTier, type SimEvent } from "./simulation.ts";
 import { StalkerSoundPlayer } from "./sound.ts";
 import { TownWorldRenderer } from "./worldRenderer.ts";
 
@@ -126,6 +126,17 @@ export function mountNightOfTheShape(
             case "cameraToggle":
               context.uiSounds?.playMove();
               break;
+            case "evilTierUp":
+              sound.playEvilTierUp(ev.tier);
+              context.input.rumble?.({
+                durationMs: ev.tier === 3 ? 320 : 180,
+                weakMagnitude: ev.tier === 3 ? 0.72 : 0.45,
+                strongMagnitude: ev.tier === 3 ? 0.9 : 0.5,
+              });
+              break;
+            case "evilTierDown":
+              sound.playEvilTierDown();
+              break;
             case "victory":
               sound.playVictory();
               context.input.rumble?.({
@@ -242,7 +253,11 @@ export function mountNightOfTheShape(
         }
 
         const atmosphereActive = sim.mode === "playing" && !sim.isSimulationFrozen();
-        sound.setAtmosphere(atmosphereActive, sim.heartbeatIntensity, sim.activeChaseCount > 0);
+        sound.setAtmosphere(
+          atmosphereActive,
+          Math.max(sim.heartbeatIntensity, sim.evilTier === 3 ? 0.75 : 0),
+          sim.activeChaseCount > 0 || sim.evilTier === 3,
+        );
         renderer.update(dtSeconds);
         hud.update(isXboxControlsActive());
       };
@@ -310,6 +325,56 @@ export function mountNightOfTheShape(
             label: "Play Kill Cam: Back-Lunge",
             run: () => {
               playDebugKillCam("back-lunge");
+            },
+          },
+          {
+            kind: "action",
+            id: "playKillCamSedanSlam",
+            label: "Play Kill Cam: Sedan Slam",
+            run: () => {
+              playDebugKillCam("sedan-slam");
+            },
+          },
+          {
+            kind: "action",
+            id: "playKillCamWallPin",
+            label: "Play Kill Cam: Wall Pin",
+            run: () => {
+              playDebugKillCam("wall-pin");
+            },
+          },
+          {
+            kind: "number",
+            id: "evilTier",
+            label: "Evil Within Tier",
+            min: 1,
+            max: 3,
+            step: 1,
+            presets: [1, 2, 3],
+            get: () => sim.evilTier,
+            set: (value) => {
+              const tier: EvilWithinTier = value >= 3 ? 3 : value >= 2 ? 2 : 1;
+              sim.setEvilTier(tier);
+              renderer.update(0);
+              hud.update(isXboxControlsActive());
+            },
+          },
+          {
+            kind: "action",
+            id: "teleportInsideHouse",
+            label: "Enter Open House",
+            run: () => {
+              const openHouse = TOWN_HOUSES.find((h) => h.enterable);
+              if (!openHouse) return;
+              sim.mode = "playing";
+              sim.activeKillCam = null;
+              sim.playerX = openHouse.x;
+              sim.playerZ = openHouse.z + 1.4;
+              sim.playerYaw = Math.PI;
+              sim.playerPitch = -0.04;
+              sim.isIndoors = true;
+              renderer.update(0);
+              hud.update(isXboxControlsActive());
             },
           },
           {
@@ -398,6 +463,16 @@ export function mountNightOfTheShape(
               hud.update(isXboxControlsActive());
             }
           },
+          setEvilTier: (tier: unknown, progress?: unknown) => {
+            if (tier === 1 || tier === 2 || tier === 3) {
+              sim.setEvilTier(tier);
+              if (typeof progress === "number") {
+                sim.evilProgress = Math.max(0, Math.min(1, progress));
+              }
+              renderer.update(0);
+              hud.update(isXboxControlsActive());
+            }
+          },
           positionNearTarget: (index: unknown, distance?: unknown) => {
             const idx = typeof index === "number" ? index : 0;
             const dist = typeof distance === "number" ? distance : 1.6;
@@ -473,6 +548,9 @@ export function mountNightOfTheShape(
           cameraMode: sim.cameraMode,
           killCamActive: sim.activeKillCam !== null,
           killCamVariant: sim.activeKillCam?.variant ?? null,
+          evilTier: sim.evilTier,
+          evilProgress: Number(sim.evilProgress.toFixed(2)),
+          isIndoors: sim.isIndoors,
           isStalking: sim.isStalking,
           x: Number(sim.playerX.toFixed(2)),
           z: Number(sim.playerZ.toFixed(2)),

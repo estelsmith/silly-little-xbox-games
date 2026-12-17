@@ -4,12 +4,12 @@ A single-player 3D atmospheric stealth-slasher built with **Babylon.js (`@babylo
 
 ## Gameplay Loop
 
-- **Stalk the Neighborhood**: Explore **Hollowbrook**, a moonlit suburban block with colonial & craftsman houses, sodium-amber streetlamps, carved porch jack-o'-lanterns, autumn oaks, parked 1970s station wagons, privet hedges, and a quiet neighborhood park.
-- **Townspeople Routines & AI**: Eight townspeople walk along sidewalks, pause on park benches, and visit house porches. They react to sightlines, footsteps, and nearby screams—moving between `routine_walk`, `routine_idle`, `suspicious` (`?`), and `fleeing` (`!`).
-- **Silent Ambush vs. Chase**:
-  - **Unaware Target**: Creeping up silently and slashing triggers an instant **Silent Ambush** takedown with a cinematic 3rd-person **Kill Cam** cycling across 3 choreographies (_Rib Lift_, _Head-Tilt Slash_, and _Back Lunge_).
-  - **Spotted / Fleeing Target**: Alerted townspeople sprint away in panic and take **2 slashes** to eliminate (first hit wounds them, second hit finishes the chase).
-- **Stalking Sense**: Hold **Stalk** (`LT` / `LB` / `Shift` / `E`) to silence footsteps, hide your Dead by Daylight-style red stain, tilt your head menacingly, zoom the shoulder camera in, and reveal nearby townspeople's ground auras through the fog.
+- **Stalk the Neighborhood & Enterable Houses**: Explore **Hollowbrook**, a moonlit suburban block with colonial & craftsman houses, two **enterable houses** (wide walk-in front & back doorways, see-through peeking windows, warm lit living rooms), sodium-amber streetlamps, carved porch jack-o'-lanterns, autumn oaks, parked 1970s station wagons, privet hedges, and a quiet neighborhood park.
+- **Townspeople Routines & AI**: Eight townspeople walk along sidewalks, pause on park benches, and enter living rooms inside the open houses. They react to sightlines, footsteps, and nearby screams—moving between `routine_walk`, `routine_idle`, `suspicious` (`?`), and `fleeing` (`!`).
+- **Evil Within (Stalk Meter — Tiers I–III)**: Hold **Stalk** (`LT` / `LB` / `Shift` / `E`) while watching townspeople (including through open house windows) to climb from **Tier I** (Undetectable, shrunk detection radius) → **Tier II** (faster walk & longer lunge) → **Tier III (Exposed!)** where even fleeing townspeople go down in **1 hit** for 28 seconds.
+- **Silent & Environmental Kill Cams**:
+  - **Unaware Target**: Creeping up silently and slashing triggers an instant **Silent Ambush** takedown with a cinematic 3rd-person **Kill Cam** cycling across _Rib Lift_, _Head-Tilt Slash_, and _Back Lunge_—or context-sensitive **Environmental Kills** (_Sedan Hood Slam_ near parked station wagons, _Wall Pin_ near exterior or interior house walls).
+  - **Spotted / Fleeing Target**: Alerted townspeople sprint away in panic and take **2 slashes** to eliminate (or **1 slash** while Evil Within III is active).
 - **Dual Camera Perspective**: Starts in **First-Person Killer** view with your gleaming kitchen knife held upright; press `Y` / `Q` anytime to toggle **Third-Person Stalker** view.
 
 ## Controls
@@ -28,7 +28,7 @@ A single-player 3D atmospheric stealth-slasher built with **Babylon.js (`@babylo
 - `config.ts`: Town dimensions, movement/combat/AI constants, house & prop placements, patrol waypoints, and the 8 townsperson specs.
 - `townMap.ts`: Static AABB/circle collider construction, circle-vs-world movement resolution, sightline raycasting (`hasLineOfSight`), third-person camera wall clamping, and obstacle avoidance steering.
 - `simulation.ts`: Pure headless `StalkerSimulation` state machine (`menu | playing | paused | victory`), player movement, slash hit detection, townsperson AI, witness alerts, and proximity heartbeat calculation.
-- `modelCatalog.ts`: Managed Babylon.js glTF `.glb` asset loader (`src/shared/modelAssets.ts`) for all 14 Blender-compiled models with synchronous `NullEngine` fallbacks for headless testing.
+- `modelCatalog.ts`: Managed Babylon.js glTF `.glb` asset loader (`src/shared/modelAssets.ts`) for all 15 Blender-compiled models with synchronous `NullEngine` fallbacks for headless testing.
 - `worldRenderer.ts`: Babylon.js foggy moonlit scene, articulated limb animation for The Shape and townspeople, dynamic nearest-4 streetlamp light pool, crimson slash VFX, and first-person knife viewmodel.
 - `hud.ts`: 10-foot 1280×720 DOM HUD with target pips, night clock, proximity compass, stalk/chase edge vignette, Xbox flat-icon control hints, and Main / Pause / Victory menus.
 - `sound.ts`: Procedural Web Audio horror soundscape (eerie 5/4 synth-piano ostinato, dynamic proximity heartbeat, metallic knife slash, elimination sting, and footsteps).

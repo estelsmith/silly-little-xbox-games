@@ -1,10 +1,31 @@
 import {
+  ENV_KILL_SEDAN_RANGE,
+  ENV_KILL_WALL_RANGE,
   TOWN_HALF_SIZE,
   TOWN_HOUSES,
   TOWN_PROPS,
   TOWN_WAYPOINTS,
   type WaypointSpec,
 } from "./config.ts";
+
+export type EnvironmentalKillAnchor =
+  | {
+      readonly kind: "sedan-slam";
+      readonly hoodX: number;
+      readonly hoodZ: number;
+      readonly killerX: number;
+      readonly killerZ: number;
+      readonly killerYaw: number;
+      readonly carYaw: number;
+      readonly hoodY: number;
+    }
+  | {
+      readonly kind: "wall-pin";
+      readonly wallX: number;
+      readonly wallZ: number;
+      readonly normalX: number;
+      readonly normalZ: number;
+    };
 
 export type MapCollider =
   | {
@@ -42,6 +63,114 @@ export function buildTownColliders(): readonly MapCollider[] {
   const colliders: MapCollider[] = [];
 
   for (const house of TOWN_HOUSES) {
+    if (house.enterable) {
+      // Hollow 6-wall perimeter with 1.9m open front & back doorways (x in [-0.95, +0.95])
+      // Front and side walls have open see-through peeking windows (blocksSight: false)
+      const wallT = 0.34;
+      const doorHalf = 0.95;
+      const hx = house.halfX;
+      const hz = house.halfZ;
+      const frontIsNorth = Math.cos(house.yaw) >= 0;
+      const northBlocksSight = !frontIsNorth;
+      const southBlocksSight = frontIsNorth;
+
+      // North wall split around center doorway
+      colliders.push(
+        {
+          id: `${house.id}-wall-nl`,
+          kind: "box",
+          minX: house.x - hx,
+          maxX: house.x - doorHalf,
+          minZ: house.z + hz - wallT,
+          maxZ: house.z + hz,
+          blocksSight: northBlocksSight,
+          blocksCamera: true,
+        },
+        {
+          id: `${house.id}-wall-nr`,
+          kind: "box",
+          minX: house.x + doorHalf,
+          maxX: house.x + hx,
+          minZ: house.z + hz - wallT,
+          maxZ: house.z + hz,
+          blocksSight: northBlocksSight,
+          blocksCamera: true,
+        },
+        // South wall split around center doorway
+        {
+          id: `${house.id}-wall-sl`,
+          kind: "box",
+          minX: house.x - hx,
+          maxX: house.x - doorHalf,
+          minZ: house.z - hz,
+          maxZ: house.z - hz + wallT,
+          blocksSight: southBlocksSight,
+          blocksCamera: true,
+        },
+        {
+          id: `${house.id}-wall-sr`,
+          kind: "box",
+          minX: house.x + doorHalf,
+          maxX: house.x + hx,
+          minZ: house.z - hz,
+          maxZ: house.z - hz + wallT,
+          blocksSight: southBlocksSight,
+          blocksCamera: true,
+        },
+        // West & East walls (open side peeking windows -> blocksSight: false)
+        {
+          id: `${house.id}-wall-w`,
+          kind: "box",
+          minX: house.x - hx,
+          maxX: house.x - hx + wallT,
+          minZ: house.z - hz,
+          maxZ: house.z + hz,
+          blocksSight: false,
+          blocksCamera: true,
+        },
+        {
+          id: `${house.id}-wall-e`,
+          kind: "box",
+          minX: house.x + hx - wallT,
+          maxX: house.x + hx,
+          minZ: house.z - hz,
+          maxZ: house.z + hz,
+          blocksSight: false,
+          blocksCamera: true,
+        },
+      );
+
+      // Compact interior sofa & kitchen counter colliders tucked against walls
+      const dir = frontIsNorth ? 1 : -1;
+      const counterCx = house.x + dir * 2.65;
+      const counterCz = house.z - dir * 2.52;
+      const sofaCx = house.x - dir * 3.42;
+      const sofaCz = house.z - dir * 0.1;
+      colliders.push(
+        {
+          id: `${house.id}-furniture-counter`,
+          kind: "box",
+          minX: counterCx - 1.12,
+          maxX: counterCx + 1.12,
+          minZ: counterCz - 0.34,
+          maxZ: counterCz + 0.34,
+          blocksSight: false,
+          blocksCamera: false,
+        },
+        {
+          id: `${house.id}-furniture-sofa`,
+          kind: "box",
+          minX: sofaCx - 0.44,
+          maxX: sofaCx + 0.44,
+          minZ: sofaCz - 1.08,
+          maxZ: sofaCz + 1.08,
+          blocksSight: false,
+          blocksCamera: false,
+        },
+      );
+      continue;
+    }
+
     colliders.push({
       id: house.id,
       kind: "box",
@@ -365,4 +494,101 @@ export function steerAroundObstacles(
   }
 
   return { x: nx, z: nz };
+}
+
+export function isPointInsideEnterableHouse(x: number, z: number): boolean {
+  for (const house of TOWN_HOUSES) {
+    if (!house.enterable) continue;
+    if (Math.abs(x - house.x) < house.halfX - 0.32 && Math.abs(z - house.z) < house.halfZ - 0.32) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function findEnvironmentalKillAnchor(
+  victimX: number,
+  victimZ: number,
+  colliders: readonly MapCollider[],
+): EnvironmentalKillAnchor | null {
+  // 1. Prioritize parked retro-sedan hood slam when ambushing near a station wagon
+  let bestSedanDist = ENV_KILL_SEDAN_RANGE;
+  let bestSedan: EnvironmentalKillAnchor | null = null;
+  for (const prop of TOWN_PROPS) {
+    if (prop.modelId !== "retro-sedan") continue;
+    const fwdX = Math.sin(prop.yaw);
+    const fwdZ = Math.cos(prop.yaw);
+    const rightX = Math.cos(prop.yaw);
+    const rightZ = -Math.sin(prop.yaw);
+    // Front hood center sits +1.42m forward along car yaw
+    const hoodX = prop.x + fwdX * 1.42;
+    const hoodZ = prop.z + fwdZ * 1.42;
+    const distToCar = Math.hypot(victimX - prop.x, victimZ - prop.z);
+    const distToHood = Math.hypot(victimX - hoodX, victimZ - hoodZ);
+    const effectiveDist = Math.min(distToHood, distToCar - 0.55);
+    if (effectiveDist < bestSedanDist) {
+      // Pick whichever side of the hood is closest to the victim
+      const sideDot = (victimX - hoodX) * rightX + (victimZ - hoodZ) * rightZ;
+      const sideSign = sideDot >= 0 ? 1 : -1;
+      const killerX = hoodX + rightX * (sideSign * 1.38);
+      const killerZ = hoodZ + rightZ * (sideSign * 1.38);
+      const killerYaw = Math.atan2(hoodX - killerX, hoodZ - killerZ);
+      bestSedanDist = effectiveDist;
+      bestSedan = {
+        kind: "sedan-slam",
+        hoodX,
+        hoodZ,
+        killerX,
+        killerZ,
+        killerYaw,
+        carYaw: prop.yaw,
+        hoodY: 0.98,
+      };
+    }
+  }
+  if (bestSedan) {
+    return bestSedan;
+  }
+
+  // 2. Otherwise check nearby house walls (both exterior facades & enterable interior walls!)
+  let bestWallDist = ENV_KILL_WALL_RANGE;
+  let bestWall: EnvironmentalKillAnchor | null = null;
+  for (const col of colliders) {
+    if (col.kind !== "box" || !col.id.startsWith("house-") || col.id.includes("-furniture-")) {
+      continue;
+    }
+    const nearestX = Math.max(col.minX, Math.min(col.maxX, victimX));
+    const nearestZ = Math.max(col.minZ, Math.min(col.maxZ, victimZ));
+    const dx = victimX - nearestX;
+    const dz = victimZ - nearestZ;
+    const dist = Math.hypot(dx, dz);
+    if (dist < 0.02 || dist >= bestWallDist) {
+      continue;
+    }
+    // Snap normal cleanly to the closest flat wall face (±X or ±Z)
+    let normalX = 0;
+    let normalZ = 0;
+    if (Math.abs(dx) >= Math.abs(dz)) {
+      normalX = dx >= 0 ? 1 : -1;
+    } else {
+      normalZ = dz >= 0 ? 1 : -1;
+    }
+    // Ensure there's clear room in front of the wall for The Shape to stand (~1.35m)
+    const testX = nearestX + normalX * 1.3;
+    const testZ = nearestZ + normalZ * 1.3;
+    const clearance = resolveCircleMovement(testX, testZ, 0.44, colliders);
+    if (clearance.collided) {
+      continue;
+    }
+    bestWallDist = dist;
+    bestWall = {
+      kind: "wall-pin",
+      wallX: nearestX,
+      wallZ: nearestZ,
+      normalX,
+      normalZ,
+    };
+  }
+
+  return bestWall;
 }

@@ -91,6 +91,9 @@ describe("StalkerSoundPlayer", () => {
     player.playSpotted();
     player.playFootstep(false);
     player.playFootstep(true);
+    player.playEvilTierUp(2);
+    player.playEvilTierUp(3);
+    player.playEvilTierDown();
     player.playVictory();
     player.setAtmosphere(true, 0.8, true);
 

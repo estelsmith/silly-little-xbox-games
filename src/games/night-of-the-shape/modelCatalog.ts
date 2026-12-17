@@ -18,6 +18,7 @@ import {
   STREET_LAMP_MODEL,
   SUBURBAN_HOUSE_A_MODEL,
   SUBURBAN_HOUSE_B_MODEL,
+  SUBURBAN_HOUSE_OPEN_MODEL,
   THE_SHAPE_MODEL,
   TOWNSPERSON_COAT_MODEL,
   TOWNSPERSON_JACKET_MODEL,
@@ -33,6 +34,7 @@ export type ShapeModelId =
   | "kitchen-knife"
   | "suburban-house-a"
   | "suburban-house-b"
+  | "suburban-house-open"
   | "retro-sedan"
   | "street-lamp"
   | "autumn-tree"
@@ -57,6 +59,7 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
   // Town architecture & cover props
   { id: "suburban-house-a", asset: SUBURBAN_HOUSE_A_MODEL, maxSimultaneousLights: 4 },
   { id: "suburban-house-b", asset: SUBURBAN_HOUSE_B_MODEL, maxSimultaneousLights: 4 },
+  { id: "suburban-house-open", asset: SUBURBAN_HOUSE_OPEN_MODEL, maxSimultaneousLights: 6 },
   { id: "retro-sedan", asset: RETRO_SEDAN_MODEL, maxSimultaneousLights: 4 },
   { id: "street-lamp", asset: STREET_LAMP_MODEL, maxSimultaneousLights: 3 },
   { id: "autumn-tree", asset: AUTUMN_TREE_MODEL, maxSimultaneousLights: 4 },

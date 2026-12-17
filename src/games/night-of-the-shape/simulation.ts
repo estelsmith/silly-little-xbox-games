@@ -6,6 +6,9 @@ import {
   DETECT_VISION_STALK_RANGE,
   DETECT_VISION_WALK_RANGE,
   DETECT_WITNESS_RANGE,
+  EVIL_TIER_1_TO_2_CHARGE,
+  EVIL_TIER_2_TO_3_CHARGE,
+  EVIL_TIER_3_DURATION_SEC,
   FLEE_CALM_DURATION_SEC,
   HEARTBEAT_MAX_RANGE,
   PLAYER_LUNGE_SPEED,
@@ -24,8 +27,13 @@ import {
   SLASH_HIT_WINDOW_START,
   SLASH_LUNGE_DURATION_SEC,
   SLASH_RANGE,
+  STALK_FILL_RATE_PER_SEC,
+  STALK_MAX_RANGE,
+  STALK_VIEW_COS,
   SUSPICION_DECAY_RATE,
   SUSPICION_FILL_RATE,
+  TOWN_HOUSES,
+  TOWN_PROPS,
   TOWNSPEOPLE_SPECS,
   TOWNSPERSON_FLEE_SPEED,
   TOWNSPERSON_INJURED_FLEE_SPEED,
@@ -36,7 +44,7 @@ import {
 } from "./config.ts";
 import {
   KILL_CAM_TIMINGS,
-  KILL_CAM_VARIANTS,
+  STANDARD_KILL_CAM_VARIANTS,
   computeKillCamPose,
   getKillCamProgress,
   type KillCamState,
@@ -44,15 +52,19 @@ import {
 } from "./killCams.ts";
 import {
   buildTownColliders,
+  findEnvironmentalKillAnchor,
   getWaypointById,
   hasLineOfSight,
+  isPointInsideEnterableHouse,
   resolveCircleMovement,
   steerAroundObstacles,
+  type EnvironmentalKillAnchor,
   type MapCollider,
 } from "./townMap.ts";
 
 export type GameMode = "menu" | "playing" | "paused" | "victory";
 export type CameraPerspective = "third-person" | "first-person";
+export type EvilWithinTier = 1 | 2 | 3;
 type TownspersonState = "routine_walk" | "routine_idle" | "suspicious" | "fleeing" | "eliminated";
 
 export interface TownspersonEntity {
@@ -112,6 +124,8 @@ export type SimEvent =
   | { readonly type: "spotted"; readonly targetId: string; readonly x: number; readonly z: number }
   | { readonly type: "footstep"; readonly stalking: boolean }
   | { readonly type: "cameraToggle"; readonly mode: CameraPerspective }
+  | { readonly type: "evilTierUp"; readonly tier: 2 | 3 }
+  | { readonly type: "evilTierDown"; readonly tier: 2 }
   | { readonly type: "victory" }
   | { readonly type: "uiMove" }
   | { readonly type: "uiConfirm" }
@@ -160,6 +174,13 @@ export class StalkerSimulation {
   playerWalkPhase = 0;
   isStalking = false;
   headTiltRad = 0;
+  isIndoors = false;
+
+  // Evil Within / Stalk Meter (Classic DbD Myers)
+  evilTier: EvilWithinTier = 1;
+  evilProgress = 0; // 0..1 progress within current tier (or remaining ratio in Tier III)
+  evilTier3RemainingSec = 0;
+  stalkingTargetId: string | null = null;
 
   slashTimer = 0; // counts down from SLASH_DURATION_SEC to 0 during active swing
   slashCooldown = 0;
@@ -202,6 +223,11 @@ export class StalkerSimulation {
     this.playerWalkPhase = 0;
     this.isStalking = false;
     this.headTiltRad = 0;
+    this.isIndoors = false;
+    this.evilTier = 1;
+    this.evilProgress = 0;
+    this.evilTier3RemainingSec = 0;
+    this.stalkingTargetId = null;
 
     this.slashTimer = 0;
     this.slashCooldown = 0;
@@ -360,6 +386,23 @@ export class StalkerSimulation {
     return this.frozen || (this.debugPanelPaused && !this.debugKillCamPlayback);
   }
 
+  setEvilTier(tier: EvilWithinTier): void {
+    this.evilTier = tier;
+    if (tier === 3) {
+      this.evilTier3RemainingSec = EVIL_TIER_3_DURATION_SEC;
+      this.evilProgress = 1;
+    } else {
+      this.evilTier3RemainingSec = 0;
+      this.evilProgress = 0;
+    }
+  }
+
+  getSlashRange(): number {
+    if (this.evilTier === 3) return SLASH_RANGE * 1.18;
+    if (this.evilTier === 2) return SLASH_RANGE * 1.08;
+    return SLASH_RANGE;
+  }
+
   getEliminatedCount(): number {
     let count = 0;
     for (const person of this.townspeople) {
@@ -497,7 +540,8 @@ export class StalkerSimulation {
 
     let velX = 0;
     let velZ = 0;
-    const baseSpeed = this.isStalking ? PLAYER_STALK_SPEED : PLAYER_WALK_SPEED;
+    const tierWalkMult = this.evilTier === 3 ? 1.18 : this.evilTier === 2 ? 1.08 : 0.94;
+    const baseSpeed = this.isStalking ? PLAYER_STALK_SPEED : PLAYER_WALK_SPEED * tierWalkMult;
 
     if (rawMoveMag > 0.01) {
       const clampedMag = Math.min(1, rawMoveMag);
@@ -508,8 +552,9 @@ export class StalkerSimulation {
     }
 
     if (this.slashLungeTimer > 0) {
-      velX += forwardX * PLAYER_LUNGE_SPEED * 0.55;
-      velZ += forwardZ * PLAYER_LUNGE_SPEED * 0.55;
+      const lungeMult = this.evilTier === 3 ? 1.32 : this.evilTier === 2 ? 1.15 : 1.0;
+      velX += forwardX * PLAYER_LUNGE_SPEED * 0.55 * lungeMult;
+      velZ += forwardZ * PLAYER_LUNGE_SPEED * 0.55 * lungeMult;
     }
 
     const prevX = this.playerX;
@@ -522,6 +567,7 @@ export class StalkerSimulation {
     );
     this.playerX = resolved.x;
     this.playerZ = resolved.z;
+    this.isIndoors = isPointInsideEnterableHouse(this.playerX, this.playerZ);
 
     const actualDist = Math.hypot(this.playerX - prevX, this.playerZ - prevZ);
     this.playerSpeed = actualDist / dtSec;
@@ -534,6 +580,9 @@ export class StalkerSimulation {
         this.pushEvent({ type: "footstep", stalking: this.isStalking });
       }
     }
+
+    // Update Evil Within / Stalk Meter (watching visible townspeople while holding Stalk)
+    this.updateEvilWithin(dtSec);
 
     // Active slash hit window
     if (this.slashTimer > 0) {
@@ -576,13 +625,82 @@ export class StalkerSimulation {
     return true;
   }
 
+  private updateEvilWithin(dtSec: number): void {
+    this.stalkingTargetId = null;
+
+    if (this.evilTier === 3) {
+      this.evilTier3RemainingSec = Math.max(0, this.evilTier3RemainingSec - dtSec);
+      this.evilProgress = this.evilTier3RemainingSec / EVIL_TIER_3_DURATION_SEC;
+      if (this.evilTier3RemainingSec <= 0) {
+        this.evilTier = 2;
+        this.evilProgress = 0;
+        this.pushEvent({ type: "evilTierDown", tier: 2 });
+        this.showToast("EVIL WITHIN II — Exposed wears off", "info", 2.6);
+      }
+      return;
+    }
+
+    if (!this.isStalking) {
+      return;
+    }
+
+    const fwdX = Math.sin(this.playerYaw);
+    const fwdZ = Math.cos(this.playerYaw);
+    let bestTarget: TownspersonEntity | null = null;
+    let bestDist = STALK_MAX_RANGE;
+
+    for (const person of this.townspeople) {
+      if (person.state === "eliminated") continue;
+      const dx = person.x - this.playerX;
+      const dz = person.z - this.playerZ;
+      const dist = Math.hypot(dx, dz);
+      if (dist < 0.4 || dist > bestDist) continue;
+      const dot = (dx * fwdX + dz * fwdZ) / dist;
+      if (dot < STALK_VIEW_COS) continue;
+      if (!hasLineOfSight(this.playerX, this.playerZ, person.x, person.z, this.colliders)) {
+        continue;
+      }
+      bestDist = dist;
+      bestTarget = person;
+    }
+
+    if (!bestTarget) {
+      return;
+    }
+
+    this.stalkingTargetId = bestTarget.id;
+    // Closer stalking drains Evil faster (up to 1.45x close-up, 0.7x at long range)
+    const closeness = 1 - Math.min(1, bestDist / STALK_MAX_RANGE);
+    const proximityMult = 0.7 + closeness * 0.75;
+    const requiredCharge = this.evilTier === 1 ? EVIL_TIER_1_TO_2_CHARGE : EVIL_TIER_2_TO_3_CHARGE;
+    this.evilProgress = Math.min(
+      1,
+      this.evilProgress + (STALK_FILL_RATE_PER_SEC * proximityMult * dtSec) / requiredCharge,
+    );
+
+    if (this.evilProgress >= 1) {
+      if (this.evilTier === 1) {
+        this.evilTier = 2;
+        this.evilProgress = 0;
+        this.pushEvent({ type: "evilTierUp", tier: 2 });
+        this.showToast("EVIL WITHIN II — Speed & Lunge Increased", "stealth", 3.2);
+      } else {
+        this.evilTier = 3;
+        this.evilTier3RemainingSec = EVIL_TIER_3_DURATION_SEC;
+        this.evilProgress = 1;
+        this.pushEvent({ type: "evilTierUp", tier: 3 });
+        this.showToast("EVIL WITHIN III — EXPOSED! 1-Hit Takedowns", "blood", 3.6);
+      }
+    }
+  }
+
   private resolveSlashHit(): void {
     const fwdX = Math.sin(this.playerYaw);
     const fwdZ = Math.cos(this.playerYaw);
     const minCos = Math.cos(SLASH_HALF_ANGLE_RAD);
 
     let bestTarget: TownspersonEntity | null = null;
-    let bestDist = SLASH_RANGE;
+    let bestDist = this.getSlashRange();
 
     for (const person of this.townspeople) {
       if (person.state === "eliminated") {
@@ -618,7 +736,7 @@ export class StalkerSimulation {
       (bestTarget.state === "suspicious" && bestTarget.suspicion < 0.75);
 
     if (wasUnaware) {
-      // Stealth ambush: instant silent takedown + cinematic 3rd-person kill cam!
+      // Stealth ambush: instant silent takedown + cinematic 3rd-person kill cam (environmental if near car/wall!)
       bestTarget.hp = 0;
       bestTarget.state = "eliminated";
       bestTarget.hitFlashTimer = 0.45;
@@ -626,7 +744,7 @@ export class StalkerSimulation {
       bestTarget.eliminatedProgress = 0;
       this.stealthKills += 1;
       const triggerVictoryOnEnd = this.getRemainingCount() === 0;
-      this.startKillCamForTarget(bestTarget, triggerVictoryOnEnd);
+      const usedVariant = this.startKillCamForTarget(bestTarget, triggerVictoryOnEnd);
       this.pushEvent({
         type: "kill",
         targetId: bestTarget.id,
@@ -636,7 +754,34 @@ export class StalkerSimulation {
         stealth: true,
       });
       this.alertNearbyWitnesses(bestTarget.x, bestTarget.z, bestTarget.id, 7.5);
-      this.showToast(`SILENT AMBUSH — ${bestTarget.name} eliminated`, "stealth", 3.2);
+      const killLabel =
+        usedVariant === "sedan-slam"
+          ? `HOOD SLAM — ${bestTarget.name} eliminated`
+          : usedVariant === "wall-pin"
+            ? `WALL PIN — ${bestTarget.name} eliminated`
+            : `SILENT AMBUSH — ${bestTarget.name} eliminated`;
+      this.showToast(killLabel, "stealth", 3.2);
+    } else if (this.evilTier === 3) {
+      // Evil Within III (Exposed): 1-hit takedown even on alerted/fleeing townspeople!
+      bestTarget.hp = 0;
+      bestTarget.state = "eliminated";
+      bestTarget.hitFlashTimer = 0.45;
+      bestTarget.speed = 0;
+      this.pushEvent({
+        type: "kill",
+        targetId: bestTarget.id,
+        targetName: bestTarget.name,
+        x: bestTarget.x,
+        z: bestTarget.z,
+        stealth: false,
+      });
+      this.alertNearbyWitnesses(bestTarget.x, bestTarget.z, bestTarget.id, DETECT_WITNESS_RANGE);
+      this.showToast(`EXPOSED TAKEDOWN — ${bestTarget.name} eliminated`, "blood", 3.0);
+      if (this.getRemainingCount() === 0) {
+        this.mode = "victory";
+        this.victorySelectedIndex = 0;
+        this.pushEvent({ type: "victory" });
+      }
     } else {
       bestTarget.hp = Math.max(0, bestTarget.hp - 1);
       bestTarget.hitFlashTimer = 0.4;
@@ -680,32 +825,78 @@ export class StalkerSimulation {
     target: TownspersonEntity,
     triggerVictoryOnEnd: boolean,
     forcedVariant?: KillCamVariant,
-  ): void {
-    const variant =
-      forcedVariant ??
-      KILL_CAM_VARIANTS[this.nextKillCamIndex % KILL_CAM_VARIANTS.length] ??
-      "rib-lift";
-    if (!forcedVariant) {
-      this.nextKillCamIndex = (this.nextKillCamIndex + 1) % KILL_CAM_VARIANTS.length;
-    }
-    const timing = KILL_CAM_TIMINGS[variant];
-    const toTargetX = target.x - this.playerX;
-    const toTargetZ = target.z - this.playerZ;
-    const dist = Math.hypot(toTargetX, toTargetZ);
-    const killerYaw = dist > 0.01 ? Math.atan2(toTargetX, toTargetZ) : this.playerYaw;
-    // Step The Shape snugly behind/in front of the victim (~0.75m away) for crisp contact
-    const desiredKillerX = target.x - Math.sin(killerYaw) * 0.75;
-    const desiredKillerZ = target.z - Math.cos(killerYaw) * 0.75;
-    const safeKiller = resolveCircleMovement(
-      desiredKillerX,
-      desiredKillerZ,
-      PLAYER_RADIUS,
-      this.colliders,
-    );
+    forcedAnchor?: EnvironmentalKillAnchor | null,
+  ): KillCamVariant {
+    const envAnchor =
+      forcedAnchor !== undefined
+        ? forcedAnchor
+        : !forcedVariant
+          ? findEnvironmentalKillAnchor(target.x, target.z, this.colliders)
+          : null;
 
-    this.playerX = safeKiller.x;
-    this.playerZ = safeKiller.z;
+    let variant: KillCamVariant;
+    if (forcedVariant) {
+      variant = forcedVariant;
+    } else if (envAnchor) {
+      variant = envAnchor.kind;
+    } else {
+      variant =
+        STANDARD_KILL_CAM_VARIANTS[this.nextKillCamIndex % STANDARD_KILL_CAM_VARIANTS.length] ??
+        "rib-lift";
+      this.nextKillCamIndex = (this.nextKillCamIndex + 1) % STANDARD_KILL_CAM_VARIANTS.length;
+    }
+
+    const timing = KILL_CAM_TIMINGS[variant];
+    let killerX: number;
+    let killerZ: number;
+    let killerYaw: number;
+    let anchorX: number | undefined;
+    let anchorZ: number | undefined;
+    let anchorY: number | undefined;
+    let anchorYaw: number | undefined;
+
+    if (variant === "sedan-slam" && envAnchor?.kind === "sedan-slam") {
+      killerX = envAnchor.killerX;
+      killerZ = envAnchor.killerZ;
+      killerYaw = envAnchor.killerYaw;
+      anchorX = envAnchor.hoodX;
+      anchorZ = envAnchor.hoodZ;
+      anchorY = envAnchor.hoodY;
+      anchorYaw = envAnchor.carYaw;
+    } else if (variant === "wall-pin" && envAnchor?.kind === "wall-pin") {
+      // Face straight into the wall; pin victim flush against wall surface
+      killerYaw = Math.atan2(-envAnchor.normalX, -envAnchor.normalZ);
+      anchorX = envAnchor.wallX + envAnchor.normalX * 0.24;
+      anchorZ = envAnchor.wallZ + envAnchor.normalZ * 0.24;
+      const safeKiller = resolveCircleMovement(
+        envAnchor.wallX + envAnchor.normalX * 0.88,
+        envAnchor.wallZ + envAnchor.normalZ * 0.88,
+        PLAYER_RADIUS,
+        this.colliders,
+      );
+      killerX = safeKiller.x;
+      killerZ = safeKiller.z;
+    } else {
+      const toTargetX = target.x - this.playerX;
+      const toTargetZ = target.z - this.playerZ;
+      const dist = Math.hypot(toTargetX, toTargetZ);
+      killerYaw = dist > 0.01 ? Math.atan2(toTargetX, toTargetZ) : this.playerYaw;
+      const desiredKillerX = target.x - Math.sin(killerYaw) * 0.75;
+      const desiredKillerZ = target.z - Math.cos(killerYaw) * 0.75;
+      const safeKiller = resolveCircleMovement(
+        desiredKillerX,
+        desiredKillerZ,
+        PLAYER_RADIUS,
+        this.colliders,
+      );
+      killerX = safeKiller.x;
+      killerZ = safeKiller.z;
+    }
+
+    this.playerX = killerX;
+    this.playerZ = killerZ;
     this.playerYaw = killerYaw;
+    this.isIndoors = isPointInsideEnterableHouse(this.playerX, this.playerZ);
     this.playerSpeed = 0;
     this.slashTimer = 0;
     this.slashLungeTimer = 0;
@@ -714,18 +905,24 @@ export class StalkerSimulation {
       variant,
       targetId: target.id,
       targetName: target.name,
-      killerX: safeKiller.x,
-      killerZ: safeKiller.z,
+      killerX,
+      killerZ,
       killerYaw,
       victimStartX: target.x,
       victimStartZ: target.z,
       victimStartYaw: target.yaw,
+      ...(anchorX !== undefined ? { anchorX } : {}),
+      ...(anchorZ !== undefined ? { anchorZ } : {}),
+      ...(anchorY !== undefined ? { anchorY } : {}),
+      ...(anchorYaw !== undefined ? { anchorYaw } : {}),
       elapsedSec: 0,
       durationSec: timing.durationSec,
       primaryImpactFired: false,
       secondaryImpactFired: false,
       triggerVictoryOnEnd,
     };
+
+    return variant;
   }
 
   startDebugKillCam(
@@ -744,7 +941,53 @@ export class StalkerSimulation {
     if (!target) {
       return;
     }
-    if (target.state === "eliminated") {
+
+    let forcedAnchor: EnvironmentalKillAnchor | null = null;
+    if (variant === "sedan-slam") {
+      // Stage right beside the first parked station wagon on Main St so the hood slam lines up on real car geometry
+      const sedan = TOWN_PROPS.find((p) => p.modelId === "retro-sedan");
+      if (sedan) {
+        const fwdX = Math.sin(sedan.yaw);
+        const fwdZ = Math.cos(sedan.yaw);
+        const rightX = Math.cos(sedan.yaw);
+        const rightZ = -Math.sin(sedan.yaw);
+        const hoodX = sedan.x + fwdX * 1.42;
+        const hoodZ = sedan.z + fwdZ * 1.42;
+        const killerX = hoodX + rightX * 1.38;
+        const killerZ = hoodZ + rightZ * 1.38;
+        const killerYaw = Math.atan2(hoodX - killerX, hoodZ - killerZ);
+        target.x = hoodX + rightX * 1.05;
+        target.z = hoodZ + rightZ * 1.05;
+        target.yaw = killerYaw;
+        forcedAnchor = {
+          kind: "sedan-slam",
+          hoodX,
+          hoodZ,
+          killerX,
+          killerZ,
+          killerYaw,
+          carYaw: sedan.yaw,
+          hoodY: 0.98,
+        };
+      }
+    } else if (variant === "wall-pin") {
+      // Stage cleanly inside the lit living room of house-nw-1 against the clear north interior wall!
+      const openHouse = TOWN_HOUSES.find((h) => h.enterable);
+      if (openHouse) {
+        const wallX = openHouse.x + 1.9;
+        const wallZ = openHouse.z + openHouse.halfZ - 0.34;
+        target.x = wallX;
+        target.z = wallZ - 0.45;
+        target.yaw = Math.PI;
+        forcedAnchor = {
+          kind: "wall-pin",
+          wallX,
+          wallZ,
+          normalX: 0,
+          normalZ: -1,
+        };
+      }
+    } else if (target.state === "eliminated") {
       // Reset already-downed target onto their open route start so repeated debug previews stay cleanly framed
       const spec = TOWNSPEOPLE_SPECS.find((s) => s.id === target.id);
       if (spec) {
@@ -753,12 +996,13 @@ export class StalkerSimulation {
         target.z = wp.z;
       }
     }
+
     target.hp = 0;
     target.state = "eliminated";
     target.speed = 0;
     target.eliminatedProgress = 0;
     this.mode = "playing";
-    this.startKillCamForTarget(target, false, variant);
+    this.startKillCamForTarget(target, false, variant, forcedAnchor);
     if (this.activeKillCam) {
       if (livePreview) {
         this.activeKillCam.elapsedSec = 0;
@@ -884,8 +1128,12 @@ export class StalkerSimulation {
   }
 
   private updateTownspeople(dtSec: number): void {
-    const visionRange = this.isStalking ? DETECT_VISION_STALK_RANGE : DETECT_VISION_WALK_RANGE;
-    const hearRange = this.isStalking ? DETECT_HEAR_STALK_RANGE : DETECT_HEAR_WALK_RANGE;
+    const tierVisionMult = this.evilTier === 1 ? 0.62 : 1.0;
+    const tierHearMult = this.evilTier === 1 ? 0.55 : 1.0;
+    const visionRange =
+      (this.isStalking ? DETECT_VISION_STALK_RANGE : DETECT_VISION_WALK_RANGE) * tierVisionMult;
+    const hearRange =
+      (this.isStalking ? DETECT_HEAR_STALK_RANGE : DETECT_HEAR_WALK_RANGE) * tierHearMult;
     const playerMovingAudibly = this.playerSpeed > 0.6;
 
     for (const person of this.townspeople) {

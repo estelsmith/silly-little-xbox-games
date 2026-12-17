@@ -354,6 +354,74 @@ export class StalkerSoundPlayer {
     osc.stop(now + 0.09);
   }
 
+  playEvilTierUp(tier: 2 | 3): void {
+    const ctx = this.getRunningContext();
+    if (!ctx || !this.masterGain) {
+      return;
+    }
+    const now = ctx.currentTime;
+    // Iconic rising horror piano sting (sharper & fuller for Evil Within III Exposed!)
+    const notes = tier === 3 ? [523.25, 349.23, 554.37, 698.46] : [349.23, 523.25, 554.37];
+    const spacing = tier === 3 ? 0.085 : 0.11;
+    for (let i = 0; i < notes.length; i += 1) {
+      const freq = notes[i] ?? 523.25;
+      const t = now + i * spacing;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = tier === 3 ? "sawtooth" : "triangle";
+      const lp = ctx.createBiquadFilter();
+      lp.type = "lowpass";
+      lp.frequency.setValueAtTime(tier === 3 ? 2600 : 1700, t);
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.linearRampToValueAtTime(tier === 3 ? 0.14 : 0.1, t + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + (tier === 3 ? 0.95 : 0.55));
+      osc.connect(lp);
+      lp.connect(gain);
+      gain.connect(this.masterGain);
+      disconnectOnEnded(osc, [osc, lp, gain]);
+      osc.start(t);
+      osc.stop(t + 1.0);
+    }
+
+    if (tier === 3) {
+      const boom = ctx.createOscillator();
+      const boomGain = ctx.createGain();
+      boom.type = "sine";
+      boom.frequency.setValueAtTime(87.31, now);
+      boom.frequency.exponentialRampToValueAtTime(43.65, now + 0.75);
+      boomGain.gain.setValueAtTime(0.0001, now);
+      boomGain.gain.linearRampToValueAtTime(0.24, now + 0.03);
+      boomGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.85);
+      boom.connect(boomGain);
+      boomGain.connect(this.masterGain);
+      disconnectOnEnded(boom, [boom, boomGain]);
+      boom.start(now);
+      boom.stop(now + 0.9);
+    }
+  }
+
+  playEvilTierDown(): void {
+    const ctx = this.getRunningContext();
+    if (!ctx || !this.masterGain) {
+      return;
+    }
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(261.63, now);
+    osc.frequency.exponentialRampToValueAtTime(146.83, now + 0.5);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.09, now + 0.03);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.55);
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    disconnectOnEnded(osc, [osc, gain]);
+    osc.start(now);
+    osc.stop(now + 0.6);
+  }
+
   playVictory(): void {
     const ctx = this.getRunningContext();
     if (!ctx || !this.masterGain) {

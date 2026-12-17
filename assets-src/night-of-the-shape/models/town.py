@@ -3,6 +3,7 @@
 Variants (via params["variant"]):
   - "house-colonial"  : Two-story 1978 colonial suburban house with warm glowing windows & front porch
   - "house-craftsman" : One-and-a-half-story craftsman house with gable dormer, porch & glowing windows
+  - "house-open"      : Enterable 1978 suburban house with walk-in front/back doorways, see-through windows & lit living room interior
   - "retro-sedan"     : Boxy late-1970s suburban station wagon / sedan
 """
 
@@ -436,12 +437,182 @@ def build_retro_sedan(bpy: Any) -> None:
     new_mesh_object(bpy, "WagonTaillights", bm_tail, mat_tail)
 
 
+def build_house_open(bpy: Any) -> None:
+    """Enterable 1978 suburban house centered at (0,0), facing -Y.
+
+    Footprint: X in [-4.2, +4.2] (8.4m), Y in [-3.2, +3.2] (6.4m), wall thickness 0.32m,
+    ceiling z = 3.15m. Symmetric 1.8m wide front & back walk-in doorways (X in [-0.9, +0.9])
+    and open see-through front & side windows for peeking & stalking.
+    """
+    mat_siding = make_material(bpy, "OpenHouseSiding", (0.30, 0.36, 0.42), roughness=0.78)
+    mat_plaster = make_material(bpy, "OpenHousePlaster", (0.70, 0.63, 0.50), roughness=0.82)
+    mat_wood = make_material(bpy, "OpenHouseWood", (0.32, 0.20, 0.12), roughness=0.66)
+    mat_trim = make_material(bpy, "OpenHouseTrim", (0.78, 0.76, 0.72), roughness=0.68)
+    mat_roof = make_material(bpy, "OpenHouseRoof", (0.13, 0.14, 0.17), roughness=0.88)
+    mat_brick = make_material(bpy, "OpenHouseBrick", (0.38, 0.18, 0.14), roughness=0.86)
+    mat_fabric = make_material(bpy, "OpenHouseFabric", (0.44, 0.15, 0.14), roughness=0.85)
+    mat_lamp = make_material(
+        bpy,
+        "OpenHouseLamp",
+        (1.0, 0.78, 0.42),
+        roughness=0.25,
+        emission=(1.0, 0.72, 0.28),
+        emission_strength=2.6,
+    )
+
+    bm_siding = bmesh.new()
+    bm_plaster = bmesh.new()
+    bm_wood = bmesh.new()
+    bm_trim = bmesh.new()
+    bm_roof = bmesh.new()
+    bm_brick = bmesh.new()
+    bm_fabric = bmesh.new()
+    bm_lamp = bmesh.new()
+
+    wall_h = 3.18
+    wall_t = 0.32
+
+    def add_dual_wall_block(
+        size: tuple[float, float, float],
+        loc: tuple[float, float, float],
+        axis: str,
+        exterior_sign: float,
+    ) -> None:
+        """Split a wall segment into outer siding half and inner warm plaster half."""
+        sx, sy, sz = size
+        lx, ly, lz = loc
+        if axis == "Y":
+            half = sy * 0.5
+            add_box(bm_siding, (sx, half, sz), loc=(lx, ly + exterior_sign * half * 0.5, lz))
+            add_box(bm_plaster, (sx, half, sz), loc=(lx, ly - exterior_sign * half * 0.5, lz))
+        else:
+            half = sx * 0.5
+            add_box(bm_siding, (half, sy, sz), loc=(lx + exterior_sign * half * 0.5, ly, lz))
+            add_box(bm_plaster, (half, sy, sz), loc=(lx - exterior_sign * half * 0.5, ly, lz))
+
+    # --- Hardwood floor (flush walk-in threshold) & living room rug ---
+    add_box(bm_wood, (8.34, 6.34, 0.06), loc=(0.0, 0.0, 0.03))
+    add_box(bm_fabric, (2.90, 2.10, 0.025), loc=(0.0, 0.05, 0.072))
+    add_box(bm_trim, (3.08, 2.28, 0.018), loc=(0.0, 0.05, 0.068))
+
+    # --- Ceiling slab ---
+    add_box(bm_plaster, (8.34, 6.34, 0.14), loc=(0.0, 0.0, wall_h + 0.07))
+
+    # --- Front Wall (y = -3.04): wide open center doorway X in [-0.9, +0.9] + 2 open peeking windows ---
+    fy = -3.04
+    # Doorway header above z = 2.44
+    add_dual_wall_block((1.84, wall_t, wall_h - 2.44), (0.0, fy, 2.44 + (wall_h - 2.44) * 0.5), "Y", -1.0)
+    # Left & Right front wall piers around open windows (window X in [1.65, 3.25], Z in [0.96, 2.26])
+    for sign in (-1.0, 1.0):
+        # Inner pier between doorway (0.90) and window (1.65)
+        add_dual_wall_block((0.75, wall_t, wall_h), (sign * 1.275, fy, wall_h * 0.5), "Y", -1.0)
+        # Outer corner pier between window (3.25) and corner (4.20)
+        add_dual_wall_block((0.95, wall_t, wall_h), (sign * 3.725, fy, wall_h * 0.5), "Y", -1.0)
+        # Knee wall below window (z = 0..0.96)
+        add_dual_wall_block((1.60, wall_t, 0.96), (sign * 2.45, fy, 0.48), "Y", -1.0)
+        # Header above window (z = 2.26..3.18)
+        add_dual_wall_block((1.60, wall_t, wall_h - 2.26), (sign * 2.45, fy, 2.26 + (wall_h - 2.26) * 0.5), "Y", -1.0)
+        # Crisp window frame & thin crossbars (NO opaque glass so players can stalk straight inside!)
+        wx = sign * 2.45
+        add_box(bm_trim, (1.76, 0.38, 0.08), loc=(wx, fy, 0.94))
+        add_box(bm_trim, (1.76, 0.38, 0.08), loc=(wx, fy, 2.28))
+        add_box(bm_trim, (0.08, 0.38, 1.38), loc=(wx - 0.82, fy, 1.61))
+        add_box(bm_trim, (0.08, 0.38, 1.38), loc=(wx + 0.82, fy, 1.61))
+        add_box(bm_trim, (0.04, 0.06, 1.30), loc=(wx, fy, 1.61))
+        add_box(bm_trim, (1.60, 0.06, 0.04), loc=(wx, fy, 1.61))
+
+    # Front door frame & ajar wooden door swung inward to the left
+    add_box(bm_trim, (0.10, 0.38, 2.46), loc=(-0.92, fy, 1.23))
+    add_box(bm_trim, (0.10, 0.38, 2.46), loc=(0.92, fy, 1.23))
+    add_box(bm_trim, (1.96, 0.38, 0.12), loc=(0.0, fy, 2.46))
+    # Swung-open door panel tucked back into left entryway
+    add_box(bm_wood, (0.08, 1.05, 2.34), loc=(-0.82, fy + 0.62, 1.20), rot=(0.0, 0.0, 0.22))
+    # Warm glowing porch sconce beside front door
+    add_box(bm_lamp, (0.20, 0.18, 0.30), loc=(1.18, fy - 0.22, 2.05))
+    add_box(bm_trim, (0.24, 0.10, 0.08), loc=(1.18, fy - 0.22, 2.22))
+
+    # --- Back Wall (y = +3.04): wide open center doorway X in [-0.9, +0.9] ---
+    by = 3.04
+    add_dual_wall_block((1.84, wall_t, wall_h - 2.44), (0.0, by, 2.44 + (wall_h - 2.44) * 0.5), "Y", 1.0)
+    add_dual_wall_block((3.30, wall_t, wall_h), (-2.55, by, wall_h * 0.5), "Y", 1.0)
+    add_dual_wall_block((3.30, wall_t, wall_h), (2.55, by, wall_h * 0.5), "Y", 1.0)
+    add_box(bm_trim, (0.10, 0.38, 2.46), loc=(-0.92, by, 1.23))
+    add_box(bm_trim, (0.10, 0.38, 2.46), loc=(0.92, by, 1.23))
+    add_box(bm_trim, (1.96, 0.38, 0.12), loc=(0.0, by, 2.46))
+    add_box(bm_wood, (0.08, 1.02, 2.34), loc=(0.82, by - 0.60, 1.20), rot=(0.0, 0.0, -0.22))
+
+    # --- Left & Right Side Walls (x = +-4.04) with centered open side windows (Y in [-0.85, +0.85]) ---
+    for sign in (-1.0, 1.0):
+        sx = sign * 4.04
+        add_dual_wall_block((wall_t, 2.35, wall_h), (sx, -2.025, wall_h * 0.5), "X", sign)
+        add_dual_wall_block((wall_t, 2.35, wall_h), (sx, 2.025, wall_h * 0.5), "X", sign)
+        add_dual_wall_block((wall_t, 1.70, 0.96), (sx, 0.0, 0.48), "X", sign)
+        add_dual_wall_block((wall_t, 1.70, wall_h - 2.26), (sx, 0.0, 2.26 + (wall_h - 2.26) * 0.5), "X", sign)
+        add_box(bm_trim, (0.38, 1.84, 0.08), loc=(sx, 0.0, 0.94))
+        add_box(bm_trim, (0.38, 1.84, 0.08), loc=(sx, 0.0, 2.28))
+        add_box(bm_trim, (0.38, 0.08, 1.38), loc=(sx, -0.88, 1.61))
+        add_box(bm_trim, (0.38, 0.08, 1.38), loc=(sx, 0.88, 1.61))
+        add_box(bm_trim, (0.06, 0.04, 1.30), loc=(sx, 0.0, 1.61))
+        add_box(bm_trim, (0.06, 1.70, 0.04), loc=(sx, 0.0, 1.61))
+
+    # Exterior corner trim boards & eaves
+    for cx in (-4.18, 4.18):
+        for cy in (-3.18, 3.18):
+            add_box(bm_trim, (0.18, 0.18, wall_h + 0.08), loc=(cx, cy, wall_h * 0.5))
+    add_box(bm_trim, (8.70, 0.16, 0.18), loc=(0.0, -3.25, wall_h + 0.05))
+    add_box(bm_trim, (8.70, 0.16, 0.18), loc=(0.0, 3.25, wall_h + 0.05))
+
+    # --- Pitched gable roof & chimney ---
+    add_gable_prism(bm_siding, 8.4, 6.4, 2.05, wall_h + 0.12, center_y=0.0)
+    slope_len = math.hypot(3.55, 2.25)
+    slope_ang = math.atan2(2.25, 3.55)
+    add_box(bm_roof, (8.95, slope_len, 0.18), loc=(0.0, -1.72, wall_h + 1.15), rot=(slope_ang, 0.0, 0.0))
+    add_box(bm_roof, (8.95, slope_len, 0.18), loc=(0.0, 1.72, wall_h + 1.15), rot=(-slope_ang, 0.0, 0.0))
+    add_box(bm_brick, (0.90, 1.05, 5.85), loc=(4.45, 1.10, 2.92))
+    add_box(bm_trim, (1.04, 1.18, 0.16), loc=(4.45, 1.10, 5.88))
+
+    # --- Covered front porch (flush walk-in walkway, open center X in [-1.35, +1.35]) ---
+    add_box(bm_wood, (7.6, 1.45, 0.06), loc=(0.0, -3.90, 0.03))
+    for px in (-3.65, -1.45, 1.45, 3.65):
+        add_box(bm_trim, (0.18, 0.18, 2.75), loc=(px, -4.48, 1.42))
+    add_box(bm_trim, (2.15, 0.10, 0.68), loc=(-2.55, -4.48, 0.56))
+    add_box(bm_trim, (2.15, 0.10, 0.68), loc=(2.55, -4.48, 0.56))
+    add_box(bm_roof, (8.0, 1.95, 0.14), loc=(0.0, -3.95, 2.95), rot=(0.20, 0.0, 0.0))
+
+    # --- Cozy 1970s interior furniture tucked cleanly around outer walls (wide open center floor) ---
+    # Kitchen counter & wood table along back-left wall
+    add_box(bm_wood, (2.25, 0.68, 0.88), loc=(-2.65, 2.52, 0.48), bevel=0.02)
+    add_box(bm_trim, (2.30, 0.72, 0.06), loc=(-2.65, 2.52, 0.94))
+    # Classic 1970s sofa tucked against right wall
+    add_box(bm_fabric, (0.82, 2.15, 0.42), loc=(3.42, 0.10, 0.26), bevel=0.04)
+    add_box(bm_fabric, (0.24, 2.15, 0.76), loc=(3.72, 0.10, 0.56), bevel=0.04)
+    add_box(bm_fabric, (0.82, 0.22, 0.58), loc=(3.42, -0.88, 0.36), bevel=0.03)
+    add_box(bm_fabric, (0.82, 0.22, 0.58), loc=(3.42, 1.08, 0.36), bevel=0.03)
+    # Warm glowing standing floor lamp in front-left corner
+    add_cylinder(bm_wood, 0.20, 0.16, 0.08, segments=10, loc=(-3.42, -2.30, 0.08))
+    add_cylinder(bm_wood, 0.035, 0.035, 1.52, segments=8, loc=(-3.42, -2.30, 0.84))
+    add_cylinder(bm_lamp, 0.28, 0.18, 0.38, segments=12, loc=(-3.42, -2.30, 1.72))
+    # Glowing ceiling fixture dome in center of living room
+    add_cylinder(bm_lamp, 0.32, 0.22, 0.16, segments=12, loc=(0.0, 0.0, wall_h - 0.08))
+
+    new_mesh_object(bpy, "OpenHouseSiding", bm_siding, mat_siding)
+    new_mesh_object(bpy, "OpenHousePlaster", bm_plaster, mat_plaster)
+    new_mesh_object(bpy, "OpenHouseWood", bm_wood, mat_wood)
+    new_mesh_object(bpy, "OpenHouseTrim", bm_trim, mat_trim)
+    new_mesh_object(bpy, "OpenHouseRoof", bm_roof, mat_roof)
+    new_mesh_object(bpy, "OpenHouseBrick", bm_brick, mat_brick)
+    new_mesh_object(bpy, "OpenHouseFabric", bm_fabric, mat_fabric)
+    new_mesh_object(bpy, "OpenHouseLamp", bm_lamp, mat_lamp)
+
+
 def build_model(bpy: Any, params: dict[str, Any]) -> None:
     variant = str(params.get("variant", "house-colonial"))
     if variant == "house-colonial":
         build_house_colonial(bpy)
     elif variant == "house-craftsman":
         build_house_craftsman(bpy)
+    elif variant == "house-open":
+        build_house_open(bpy)
     elif variant == "retro-sedan":
         build_retro_sedan(bpy)
     else:

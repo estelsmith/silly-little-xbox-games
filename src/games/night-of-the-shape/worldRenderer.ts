@@ -1110,14 +1110,20 @@ export class TownWorldRenderer {
         vis.markerRoot.setEnabled(false);
       }
 
-      // Stalk-sense aura ring visible when holding Stalk (LT / E) and within 22m
+      // Stalk-sense aura ring visible when holding Stalk (LT / E) and within 24m
       const dist = Math.hypot(person.x - sim.playerX, person.z - sim.playerZ);
-      const showAura = sim.mode === "playing" && sim.isStalking && dist < 24.0;
+      const isActivelyStalked = sim.mode === "playing" && sim.stalkingTargetId === person.id;
+      const showAura =
+        sim.mode === "playing" && ((sim.isStalking && dist < 24.0) || isActivelyStalked);
       vis.auraRing.setEnabled(showAura);
       if (showAura) {
-        const pulse = 0.92 + Math.sin(this.animClock * 5.0) * 0.12;
+        const pulse = isActivelyStalked
+          ? 1.05 + Math.sin(this.animClock * 9.0) * 0.16
+          : 0.92 + Math.sin(this.animClock * 5.0) * 0.12;
         vis.auraRing.scaling.set(pulse, 1, pulse);
-        if (person.state === "fleeing") {
+        if (isActivelyStalked) {
+          vis.auraMat.emissiveColor.set(1.0, 0.94, 0.78);
+        } else if (person.state === "fleeing" || sim.evilTier === 3) {
           vis.auraMat.emissiveColor.set(1.0, 0.18, 0.14);
         } else if (person.hp < person.maxHp) {
           vis.auraMat.emissiveColor.set(1.0, 0.48, 0.16);
@@ -1214,18 +1220,32 @@ export class TownWorldRenderer {
   private updateNearestStreetLights(): void {
     const px = this.sim.playerX;
     const pz = this.sim.playerZ;
-    // Pick the 4 nearest streetlamps to the player so warm sodium pools follow seamlessly
-    const sorted = TOWN_STREETLAMPS.map((lamp) => ({
-      lamp,
-      distSq: (lamp.x - px) * (lamp.x - px) + (lamp.z - pz) * (lamp.z - pz),
-    })).sort((a, b) => a.distSq - b.distSq);
+    // Combine streetlamps + enterable house ceiling lamps so stepping indoors glows warmly
+    const sources: {
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+      readonly distSq: number;
+    }[] = [];
+    for (const lamp of TOWN_STREETLAMPS) {
+      const dx = lamp.x - px;
+      const dz = lamp.z - pz;
+      sources.push({ x: lamp.x, y: 4.35, z: lamp.z, distSq: dx * dx + dz * dz });
+    }
+    for (const house of TOWN_HOUSES) {
+      if (!house.enterable) continue;
+      const dx = house.x - px;
+      const dz = house.z - pz;
+      sources.push({ x: house.x, y: 2.65, z: house.z, distSq: dx * dx + dz * dz });
+    }
+    sources.sort((a, b) => a.distSq - b.distSq);
 
     for (let i = 0; i < this.lampPoolLights.length; i += 1) {
       const light = this.lampPoolLights[i];
-      const pick = sorted[i];
+      const pick = sources[i];
       if (!light) continue;
       if (pick) {
-        light.position.set(pick.lamp.x, 4.35, pick.lamp.z);
+        light.position.set(pick.x, pick.y, pick.z);
         light.setEnabled(true);
       } else {
         light.setEnabled(false);

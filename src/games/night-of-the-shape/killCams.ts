@@ -1,9 +1,18 @@
-export type KillCamVariant = "rib-lift" | "head-tilt-slash" | "back-lunge";
+export type KillCamVariant =
+  "rib-lift" | "head-tilt-slash" | "back-lunge" | "sedan-slam" | "wall-pin";
+
+export const STANDARD_KILL_CAM_VARIANTS: readonly KillCamVariant[] = [
+  "rib-lift",
+  "head-tilt-slash",
+  "back-lunge",
+];
 
 export const KILL_CAM_VARIANTS: readonly KillCamVariant[] = [
   "rib-lift",
   "head-tilt-slash",
   "back-lunge",
+  "sedan-slam",
+  "wall-pin",
 ];
 
 export interface KillCamTiming {
@@ -28,6 +37,16 @@ export const KILL_CAM_TIMINGS: Readonly<Record<KillCamVariant, KillCamTiming>> =
     primaryImpactProgress: 0.28,
     secondaryImpactProgress: 0.56,
   },
+  "sedan-slam": {
+    durationSec: 2.35,
+    primaryImpactProgress: 0.24,
+    secondaryImpactProgress: 0.54,
+  },
+  "wall-pin": {
+    durationSec: 2.55,
+    primaryImpactProgress: 0.3,
+    secondaryImpactProgress: 0.72,
+  },
 };
 
 export interface KillCamState {
@@ -40,6 +59,10 @@ export interface KillCamState {
   readonly victimStartX: number;
   readonly victimStartZ: number;
   readonly victimStartYaw: number;
+  readonly anchorX?: number;
+  readonly anchorZ?: number;
+  readonly anchorY?: number;
+  readonly anchorYaw?: number;
   elapsedSec: number;
   readonly durationSec: number;
   primaryImpactFired: boolean;
@@ -185,10 +208,10 @@ function buildRibLiftPose(cam: KillCamState, p: number): KillCamFramePose {
     victimArmLZ = 0.32;
     victimArmRZ = -0.32;
 
-    // Left arm grips victim's collar/throat high; right arm stays angled ~-1.02 rad so blade pierces upward into ribs
+    // Left arm grips victim's collar/throat high; right arm angles inward (+Y / -Z in glTF mirrored space) into center ribs
     killerArmLX = lerp(-1.35, -1.96, easeOutCubic(t));
-    killerArmRX = lerp(-0.52, -1.02, easeOutCubic(t));
-    killerArmRZ = 0.04;
+    killerArmRX = lerp(-0.52, -1.06, easeOutCubic(t));
+    killerArmRZ = -0.22;
     killerTorsoX = lerp(0.1, -0.05, t);
     // Iconic cold Myers head tilt studying victim aloft
     killerHeadZ = lerp(0, 0.3, smoothstep((p - 0.32) / 0.28));
@@ -253,7 +276,7 @@ function buildRibLiftPose(cam: KillCamState, p: number): KillCamFramePose {
       armLeftX: killerArmLX,
       armLeftZ: 0,
       armRightX: killerArmRX,
-      armRightY: 0,
+      armRightY: p > 0.14 && p < 0.66 ? 0.28 : 0,
       armRightZ: killerArmRZ,
       legLeftX: -0.08,
       legRightX: 0.08,
@@ -589,6 +612,366 @@ function buildBackLungePose(cam: KillCamState, p: number): KillCamFramePose {
   };
 }
 
+function buildSedanSlamPose(cam: KillCamState, p: number): KillCamFramePose {
+  const fwdX = Math.sin(cam.killerYaw);
+  const fwdZ = Math.cos(cam.killerYaw);
+  const rightX = Math.cos(cam.killerYaw);
+  const rightZ = -Math.sin(cam.killerYaw);
+
+  const carYaw = cam.anchorYaw ?? wrapRad(cam.killerYaw + Math.PI / 2);
+  const carFwdX = Math.sin(carYaw);
+  const carFwdZ = Math.cos(carYaw);
+
+  // Victim lies LENGTHWISE along the near side of the station wagon's hood so chest is right within The Shape's reach!
+  const hoodCenterX = cam.anchorX ?? cam.killerX + fwdX * 0.92;
+  const hoodCenterZ = cam.anchorZ ?? cam.killerZ + fwdZ * 0.92;
+  const victimLaneX = hoodCenterX - fwdX * 0.24;
+  const victimLaneZ = hoodCenterZ - fwdZ * 0.24;
+  const victimFootOnHoodX = victimLaneX + carFwdX * 0.95;
+  const victimFootOnHoodZ = victimLaneZ + carFwdZ * 0.95;
+  const hoodY = cam.anchorY ?? 0.98;
+
+  // Killer leans snugly against the fender right beside the victim's chest/stomach (~0.70m from chest centerline)
+  const chestOnHoodX = victimLaneX - carFwdX * 0.12;
+  const chestOnHoodZ = victimLaneZ - carFwdZ * 0.12;
+  const standKillerX = chestOnHoodX - fwdX * 0.72 - rightX * 0.18;
+  const standKillerZ = chestOnHoodZ - fwdZ * 0.72 - rightZ * 0.18;
+
+  let victimX: number;
+  let victimY: number;
+  let victimZ: number;
+  let victimYaw = carYaw;
+  let victimPitchX: number;
+  let victimTorsoX = 0;
+  let victimArmLX = -0.8;
+  let victimArmRX = -0.8;
+  let victimLegLX = 0;
+  let victimLegRX = 0;
+
+  let killerX = standKillerX;
+  let killerZ = standKillerZ;
+  let killerArmLX: number;
+  let killerArmRX: number;
+  let killerArmRY = 0;
+  let killerArmRZ: number;
+  let killerTorsoX: number;
+  let killerTorsoY = 0;
+  let killerHeadZ = 0;
+
+  if (p < 0.28) {
+    // Phase 1: Grab victim & slam them lengthwise onto their back across the station wagon's hood
+    const t = easeOutCubic(p / 0.28);
+    victimX = lerp(cam.victimStartX, victimFootOnHoodX, t);
+    victimZ = lerp(cam.victimStartZ, victimFootOnHoodZ, t);
+    victimYaw = lerpRad(cam.victimStartYaw, carYaw, t);
+    victimY = lerp(0, hoodY + 0.1, t);
+    victimPitchX = lerp(0, -(Math.PI / 2 - 0.08), t);
+    victimArmLX = lerp(-0.3, -1.25, t);
+    victimArmRX = lerp(-0.3, -1.25, t);
+    victimLegLX = lerp(0, 0.22, t);
+    victimLegRX = lerp(0, 0.16, t);
+
+    killerArmLX = lerp(-0.4, -1.22, t);
+    killerArmRX = lerp(-0.3, -1.35, t);
+    killerArmRZ = lerp(-0.2, -0.25, t);
+    killerTorsoX = lerp(0.06, 0.22, t);
+  } else if (p < 0.58) {
+    // Phase 2: Pin victim's chest with left hand, raise kitchen knife high, then plunge straight into their chest!
+    const t = (p - 0.28) / 0.3;
+    victimX = victimFootOnHoodX;
+    victimZ = victimFootOnHoodZ;
+    victimY = hoodY + 0.1;
+    victimPitchX = -(Math.PI / 2 - 0.08);
+    victimLegLX = 0.22 + Math.sin(t * 16) * 0.12;
+    victimLegRX = 0.16 - Math.sin(t * 16) * 0.12;
+
+    killerArmLX = -1.62;
+    if (t < 0.55) {
+      const wind = smoothstep(t / 0.55);
+      killerArmRX = lerp(-1.35, -2.05, wind);
+      killerArmRY = lerp(0, 0.14, wind);
+      killerArmRZ = lerp(-0.18, -0.08, wind);
+      killerTorsoX = lerp(0.22, 0.18, wind);
+      killerTorsoY = lerp(0, -0.14, wind);
+    } else {
+      const plunge = easeOutCubic((t - 0.55) / 0.45);
+      // Note: torsoX (+0.48 forward lean) + armRightX (-0.88) drives fist & blade straight down into chest!
+      killerArmRX = lerp(-2.05, -0.88, plunge);
+      killerArmRY = lerp(0.14, 0.28, plunge);
+      killerArmRZ = lerp(-0.08, -0.28, plunge);
+      killerTorsoX = lerp(0.18, 0.48, plunge);
+      killerTorsoY = lerp(-0.14, 0.14, plunge);
+      victimTorsoX = lerp(0, -0.16, plunge);
+      victimArmLX = lerp(-1.25, -0.85, plunge);
+      victimArmRX = lerp(-1.25, -0.85, plunge);
+    }
+  } else if (p < 0.78) {
+    // Phase 3: Hold blade buried briefly, then pull clear with cold Myers head tilt over the hood
+    const t = smoothstep((p - 0.58) / 0.2);
+    victimX = victimFootOnHoodX;
+    victimZ = victimFootOnHoodZ;
+    victimY = hoodY + 0.08;
+    victimPitchX = -(Math.PI / 2 - 0.06);
+    victimArmLX = -0.35;
+    victimArmRX = -0.35;
+
+    killerArmLX = lerp(-1.62, -0.35, t);
+    killerArmRX = lerp(-0.88, -0.95, t);
+    killerArmRY = lerp(0.28, 0.06, t);
+    killerArmRZ = lerp(-0.28, -0.2, t);
+    killerTorsoX = lerp(0.48, 0.1, t);
+    killerTorsoY = lerp(0.14, 0, t);
+    killerHeadZ = lerp(0, 0.28, t);
+  } else {
+    // Phase 4: Victim slides off the side of the hood onto the asphalt beside the sedan
+    const t = smoothstep((p - 0.78) / 0.22);
+    const slideX = standKillerX + rightX * 0.65 - fwdX * 0.2;
+    const slideZ = standKillerZ + rightZ * 0.65 - fwdZ * 0.2;
+    victimX = lerp(victimFootOnHoodX, slideX, t);
+    victimZ = lerp(victimFootOnHoodZ, slideZ, t);
+    victimY = lerp(hoodY + 0.08, 0.16, easeInQuad(t));
+    victimPitchX = -(Math.PI / 2 - 0.06);
+    victimArmLX = -0.2;
+    victimArmRX = -0.2;
+
+    killerX = standKillerX - fwdX * (t * 0.42);
+    killerZ = standKillerZ - fwdZ * (t * 0.42);
+    killerArmLX = lerp(-0.35, 0, t);
+    killerArmRX = lerp(-0.95, -0.26, t);
+    killerArmRZ = lerp(-0.32, -0.2, t);
+    killerTorsoX = 0.04;
+    killerHeadZ = lerp(0.28, 0.14, t);
+  }
+
+  // Elevated front-3/4 tracking camera strictly on the OPEN front-headlight side of the car
+  const sideBias = lerp(-0.85, 0.45, p);
+
+  return {
+    progress: p,
+    killer: {
+      x: killerX,
+      y: 0,
+      z: killerZ,
+      yaw: cam.killerYaw,
+      bodyPitchX: 0,
+      torsoX: killerTorsoX,
+      torsoY: killerTorsoY,
+      headX: 0.22,
+      headY: 0,
+      headZ: killerHeadZ,
+      armLeftX: killerArmLX,
+      armLeftZ: 0.12,
+      armRightX: killerArmRX,
+      armRightY: killerArmRY,
+      armRightZ: killerArmRZ,
+      legLeftX: -0.08,
+      legRightX: 0.08,
+      slashTrailAlpha: 0,
+    },
+    victim: {
+      x: victimX,
+      y: victimY,
+      z: victimZ,
+      yaw: victimYaw,
+      bodyPitchX: victimPitchX,
+      torsoX: victimTorsoX,
+      torsoY: 0,
+      headX: -0.15,
+      headY: 0,
+      headZ: 0,
+      armLeftX: victimArmLX,
+      armLeftZ: 0.42,
+      armRightX: victimArmRX,
+      armRightY: 0,
+      armRightZ: -0.42,
+      legLeftX: victimLegLX,
+      legRightX: victimLegRX,
+      slashTrailAlpha: 0,
+    },
+    camera: {
+      originX: chestOnHoodX,
+      originZ: chestOnHoodZ,
+      desiredX: chestOnHoodX + carFwdX * 3.1 - fwdX * (0.65 + sideBias * 0.25),
+      desiredY: lerp(2.1, 1.84, smoothstep(p)),
+      desiredZ: chestOnHoodZ + carFwdZ * 3.1 - fwdZ * (0.65 + sideBias * 0.25),
+      lookX: chestOnHoodX - fwdX * 0.22,
+      lookY: lerp(1.24, 1.08, smoothstep(p)),
+      lookZ: chestOnHoodZ - fwdZ * 0.22,
+    },
+  };
+}
+
+function buildWallPinPose(cam: KillCamState, p: number): KillCamFramePose {
+  // killerYaw points directly INTO the wall; wall normal points BACK toward killer (-fwd)
+  const fwdX = Math.sin(cam.killerYaw);
+  const fwdZ = Math.cos(cam.killerYaw);
+  const rightX = Math.cos(cam.killerYaw);
+  const rightZ = -Math.sin(cam.killerYaw);
+
+  const pinX = cam.anchorX ?? cam.killerX + fwdX * 0.72;
+  const pinZ = cam.anchorZ ?? cam.killerZ + fwdZ * 0.72;
+  const faceKillerYaw = wrapRad(cam.killerYaw + Math.PI);
+
+  // Offset killer left (-right * 0.22) and snugly close (0.62m) so right knife shoulder aligns DEAD CENTER on victim's chest!
+  const alignedKillerX = pinX - fwdX * 0.62 - rightX * 0.22;
+  const alignedKillerZ = pinZ - fwdZ * 0.62 - rightZ * 0.22;
+
+  let victimX = pinX;
+  let victimY: number;
+  let victimZ = pinZ;
+  let victimYaw = faceKillerYaw;
+  let victimPitchX = 0;
+  let victimTorsoX = 0;
+  let victimArmLX: number;
+  let victimArmRX: number;
+  let victimLegLX = 0;
+  let victimLegRX = 0;
+
+  let killerX = alignedKillerX;
+  let killerZ = alignedKillerZ;
+  let killerArmLX: number;
+  let killerArmRX: number;
+  let killerArmRY: number;
+  let killerArmRZ: number;
+  let killerTorsoX = 0.04;
+  let killerTorsoY = 0;
+  let killerHeadZ = 0;
+
+  if (p < 0.34) {
+    // Phase 1: Hoist victim up against the wall & drive kitchen knife dead-center into their chest/stomach
+    const t = easeOutCubic(p / 0.34);
+    victimX = lerp(cam.victimStartX, pinX, t);
+    victimZ = lerp(cam.victimStartZ, pinZ, t);
+    victimYaw = lerpRad(cam.victimStartYaw, faceKillerYaw, t);
+    victimY = lerp(0, 0.56, t);
+    victimTorsoX = lerp(0, -0.1, t);
+    const kick = Math.sin(p * 30) * 0.25;
+    victimLegLX = 0.16 + kick;
+    victimLegRX = 0.16 - kick;
+    victimArmLX = lerp(-0.3, -1.1, t);
+    victimArmRX = lerp(-0.3, -1.1, t);
+
+    killerArmLX = lerp(-0.5, -1.86, t);
+    killerArmRX = lerp(-0.35, -1.16, t);
+    // Angle knife arm inward (+Y yaw & -Z roll in glTF mirrored rig) so blade plunges dead-center into chest/stomach!
+    killerArmRY = lerp(0, 0.34, t);
+    killerArmRZ = lerp(-0.1, -0.34, t);
+    killerTorsoX = lerp(0.05, 0.08, t);
+  } else if (p < 0.68) {
+    // Phase 2: Iconic 1978 Myers wall-pin — blade stays buried dead-center in chest holding them pinned aloft as Shape tilts head
+    const t = smoothstep((p - 0.34) / 0.34);
+    victimY = 0.56;
+    victimTorsoX = -0.06;
+    const twitch = Math.sin((p - 0.34) * 18) * (1 - t) * 0.16;
+    victimLegLX = 0.14 + twitch;
+    victimLegRX = 0.1 - twitch;
+    victimArmLX = lerp(-1.05, -0.32, t);
+    victimArmRX = lerp(-1.05, -0.32, t);
+
+    killerArmLX = -1.86;
+    killerArmRX = -1.16;
+    killerArmRY = 0.34;
+    killerArmRZ = -0.34;
+    killerTorsoX = 0.08;
+    // Slow eerie Myers double-tilt studying the pinned victim
+    killerHeadZ =
+      t < 0.55
+        ? lerp(0, -0.34, smoothstep(t / 0.55))
+        : lerp(-0.34, 0.28, smoothstep((t - 0.55) / 0.45));
+  } else if (p < 0.8) {
+    // Phase 3: Rip the kitchen knife free to the side
+    const t = smoothstep((p - 0.68) / 0.12);
+    victimY = 0.52;
+    victimArmLX = -0.22;
+    victimArmRX = -0.22;
+
+    killerArmLX = lerp(-1.86, -1.25, t);
+    killerArmRX = lerp(-1.16, -0.38, easeOutCubic(t));
+    killerArmRY = lerp(0.34, -0.18, t);
+    killerArmRZ = lerp(-0.34, 0.42, t);
+    killerTorsoY = lerp(0, 0.28, t);
+    killerHeadZ = 0.24;
+  } else {
+    // Phase 4: Victim slides down the wall and slumps to the floor/ground at its base
+    const t = smoothstep((p - 0.8) / 0.2);
+    victimX = pinX - fwdX * (t * 0.28);
+    victimZ = pinZ - fwdZ * (t * 0.28);
+    victimY = lerp(0.52, 0.16, easeInQuad(t));
+    victimPitchX = lerp(0, -(Math.PI / 2 - 0.08), t);
+    victimArmLX = -0.18;
+    victimArmRX = -0.18;
+
+    killerX = alignedKillerX - fwdX * (t * 0.48);
+    killerZ = alignedKillerZ - fwdZ * (t * 0.48);
+    killerArmLX = lerp(-1.25, 0, t);
+    killerArmRX = lerp(-0.38, -0.26, t);
+    killerArmRY = lerp(-0.18, 0, t);
+    killerArmRZ = lerp(0.42, -0.2, t);
+    killerTorsoY = lerp(0.28, 0, t);
+    killerHeadZ = lerp(0.24, 0.1, t);
+  }
+
+  // Side-3/4 camera strictly on the clear room/yard side of the wall (-fwd) showing the blade buried in victim's torso!
+  const roomOriginX = pinX - fwdX * 0.72;
+  const roomOriginZ = pinZ - fwdZ * 0.72;
+  const camBack = lerp(1.15, 1.55, smoothstep(p));
+  const camSide = lerp(2.25, 1.85, smoothstep(p));
+
+  return {
+    progress: p,
+    killer: {
+      x: killerX,
+      y: 0,
+      z: killerZ,
+      yaw: cam.killerYaw,
+      bodyPitchX: 0,
+      torsoX: killerTorsoX,
+      torsoY: killerTorsoY,
+      headX: p > 0.34 && p < 0.72 ? -0.14 : 0.06,
+      headY: 0,
+      headZ: killerHeadZ,
+      armLeftX: killerArmLX,
+      armLeftZ: 0.08,
+      armRightX: killerArmRX,
+      armRightY: killerArmRY,
+      armRightZ: killerArmRZ,
+      legLeftX: -0.06,
+      legRightX: 0.06,
+      slashTrailAlpha: 0,
+    },
+    victim: {
+      x: victimX,
+      y: victimY,
+      z: victimZ,
+      yaw: victimYaw,
+      bodyPitchX: victimPitchX,
+      torsoX: victimTorsoX,
+      torsoY: 0,
+      headX: p > 0.34 ? 0.24 : -0.14,
+      headY: 0,
+      headZ: 0,
+      armLeftX: victimArmLX,
+      armLeftZ: 0.48,
+      armRightX: victimArmRX,
+      armRightY: 0,
+      armRightZ: -0.48,
+      legLeftX: victimLegLX,
+      legRightX: victimLegRX,
+      slashTrailAlpha: 0,
+    },
+    camera: {
+      originX: roomOriginX,
+      originZ: roomOriginZ,
+      desiredX: roomOriginX - fwdX * camBack + rightX * camSide,
+      desiredY: lerp(1.42, 1.56, smoothstep(p)),
+      desiredZ: roomOriginZ - fwdZ * camBack + rightZ * camSide,
+      lookX: pinX - fwdX * 0.24,
+      lookY: lerp(1.48, 1.56, Math.sin(p * Math.PI)),
+      lookZ: pinZ - fwdZ * 0.24,
+    },
+  };
+}
+
 export function computeKillCamPose(cam: KillCamState): KillCamFramePose {
   const p = getKillCamProgress(cam);
   switch (cam.variant) {
@@ -598,5 +981,9 @@ export function computeKillCamPose(cam: KillCamState): KillCamFramePose {
       return buildHeadTiltSlashPose(cam, p);
     case "back-lunge":
       return buildBackLungePose(cam, p);
+    case "sedan-slam":
+      return buildSedanSlamPose(cam, p);
+    case "wall-pin":
+      return buildWallPinPose(cam, p);
   }
 }

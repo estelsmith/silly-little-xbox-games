@@ -5,9 +5,10 @@
 // @source-hash townsperson-coat:e9b43eb4edae0ecb
 // @source-hash townsperson-sweater:7d5fe35a0a3fff69
 // @source-hash kitchen-knife:43a1733a00dc88bf
-// @source-hash suburban-house-a:9848da6f6edab337
-// @source-hash suburban-house-b:f9c5b61c9400cad2
-// @source-hash retro-sedan:f2fbc893bd03223a
+// @source-hash suburban-house-a:b9213adf62e5ab86
+// @source-hash suburban-house-b:f3c4a80f03ca8906
+// @source-hash suburban-house-open:377fdbd237a62b40
+// @source-hash retro-sedan:e64ba50c55a14f96
 // @source-hash street-lamp:df2f5ca35207aa0f
 // @source-hash autumn-tree:d36c50bfbf867001
 // @source-hash hedge-row:b2b3f5b25f9f0f3e
@@ -23,6 +24,7 @@ import townspersonSweaterModelUrl from "./townsperson-sweater.glb";
 import kitchenKnifeModelUrl from "./kitchen-knife.glb";
 import suburbanHouseAModelUrl from "./suburban-house-a.glb";
 import suburbanHouseBModelUrl from "./suburban-house-b.glb";
+import suburbanHouseOpenModelUrl from "./suburban-house-open.glb";
 import retroSedanModelUrl from "./retro-sedan.glb";
 import streetLampModelUrl from "./street-lamp.glb";
 import autumnTreeModelUrl from "./autumn-tree.glb";
@@ -132,6 +134,21 @@ export const SUBURBAN_HOUSE_B_MODEL: CompiledModelAsset = {
     depth: 8.75,
   },
   triangles: 716,
+  materials: 8,
+  animations: [],
+};
+
+export const SUBURBAN_HOUSE_OPEN_MODEL: CompiledModelAsset = {
+  id: "suburban-house-open",
+  url: suburbanHouseOpenModelUrl,
+  kind: "environment",
+  pivot: "preserve",
+  bounds: {
+    width: 9.445,
+    height: 6,
+    depth: 8.463,
+  },
+  triangles: 1544,
   materials: 8,
   animations: [],
 };

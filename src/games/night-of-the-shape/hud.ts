@@ -1,5 +1,5 @@
 import { appendInlineHintElements, type InlineHintToken } from "../../shared/xboxIcons.ts";
-import { GAME_TITLE, SLASH_RANGE } from "./config.ts";
+import { GAME_TITLE } from "./config.ts";
 import type {
   GameMode,
   HudToast,
@@ -48,45 +48,41 @@ const PAUSE_CONTROL_ROWS: readonly PauseControlRow[] = [
 
 const PAUSE_TIPS: readonly PauseTipSpec[] = [
   {
-    title: "SILENT AMBUSH",
+    title: "SILENT & ENVIRONMENTAL KILLS",
     colorHex: "#fb923c",
     xboxTokens: [
-      "Hold ",
-      { glyph: "LT" },
-      " to creep silently behind hedges and strike unaware townspeople with ",
+      "Strike unaware townspeople with ",
       { glyph: "RT" },
-      " for an instant takedown.",
+      " for a cinematic kill cam — ambush near parked cars or house walls for Hood Slams & Wall Pins.",
     ],
     keyboardParts: [
-      "Hold ",
-      { key: "Shift" },
-      " to creep silently behind hedges and strike unaware townspeople with ",
+      "Strike unaware townspeople with ",
       { key: "LMB" },
-      " for an instant takedown.",
+      " for a cinematic kill cam — ambush near parked cars or house walls for Hood Slams & Wall Pins.",
     ],
   },
   {
-    title: "STALKING SENSE",
+    title: "EVIL WITHIN (STALK METER)",
     colorHex: "#fde047",
     xboxTokens: [
-      "Holding ",
+      "Hold ",
       { glyph: "LT" },
-      " hides your red stain, tilts your gaze, and reveals nearby townspeople through the fog.",
+      " while watching townspeople (even through open house windows) to climb Tiers I → II → III for 1-hit Exposed takedowns.",
     ],
     keyboardParts: [
-      "Holding ",
+      "Hold ",
       { key: "Shift" },
-      " hides your red stain, tilts your gaze, and reveals nearby townspeople through the fog.",
+      " while watching townspeople (even through open house windows) to climb Tiers I → II → III for 1-hit Exposed takedowns.",
     ],
   },
   {
-    title: "SPOTTED & CHASED",
+    title: "ENTERABLE HOUSES",
     colorHex: "#f87171",
     xboxTokens: [
-      "Alerted townspeople panic and sprint away — slash them once to wound, then finish them before they slip into the yards.",
+      "Slip through open front or back doors to stalk residents inside Hollowbrook's lit living rooms.",
     ],
     keyboardParts: [
-      "Alerted townspeople panic and sprint away — slash them once to wound, then finish them before they slip into the yards.",
+      "Slip through open front or back doors to stalk residents inside Hollowbrook's lit living rooms.",
     ],
   },
   {
@@ -95,12 +91,12 @@ const PAUSE_TIPS: readonly PauseTipSpec[] = [
     xboxTokens: [
       "Press ",
       { glyph: "Y" },
-      " anytime to switch between Third-Person Stalker view and First-Person Killer view.",
+      " anytime to switch between First-Person Killer view and Third-Person Stalker view.",
     ],
     keyboardParts: [
       "Press ",
       { key: "Q" },
-      " anytime to switch between Third-Person Stalker view and First-Person Killer view.",
+      " anytime to switch between First-Person Killer view and Third-Person Stalker view.",
     ],
   },
 ];
@@ -228,6 +224,60 @@ const HUD_STYLES = `
   font-weight: 700;
   color: #94a3b8;
   font-variant-numeric: tabular-nums;
+}
+.shape-evil-wrap {
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid rgba(110, 122, 148, 0.28);
+}
+.shape-evil-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+.shape-evil-label {
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 1.5px;
+  text-transform: uppercase;
+  color: #cbd5e1;
+}
+.shape-evil-label.draining {
+  color: #fde68a;
+}
+.shape-evil-label.tier3 {
+  color: #f87171;
+}
+.shape-evil-sub {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.8px;
+  text-transform: uppercase;
+  color: #94a3b8;
+}
+.shape-evil-sub.tier3 {
+  color: #fca5a5;
+}
+.shape-evil-track {
+  margin-top: 6px;
+  height: 8px;
+  border-radius: 5px;
+  background: rgba(30, 38, 56, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  overflow: hidden;
+}
+.shape-evil-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #94a3b8, #f8fafc);
+  transition: width 70ms linear;
+}
+.shape-evil-fill.draining {
+  background: linear-gradient(90deg, #f59e0b, #fef08a);
+}
+.shape-evil-fill.tier3 {
+  background: linear-gradient(90deg, #dc2626, #f87171);
 }
 .shape-reticle {
   position: absolute;
@@ -588,6 +638,9 @@ export class StalkerHud {
   private readonly pips: HTMLDivElement[] = [];
   private readonly stanceEl: HTMLDivElement | null = null;
   private readonly compassEl: HTMLDivElement | null = null;
+  private readonly evilLabelEl: HTMLDivElement | null = null;
+  private readonly evilSubEl: HTMLDivElement | null = null;
+  private readonly evilFillEl: HTMLDivElement | null = null;
   private readonly reticleEl: HTMLDivElement | null = null;
   private readonly toastEl: HTMLDivElement | null = null;
 
@@ -610,6 +663,7 @@ export class StalkerHud {
   private lastClockText = "";
   private lastStanceSig = "";
   private lastCompassText = "";
+  private lastEvilSig = "";
   private lastInRange: boolean | null = null;
   private lastToastSig = "";
   private disposed = false;
@@ -710,9 +764,32 @@ export class StalkerHud {
     const compass = doc.createElement("div");
     compass.className = "shape-compass";
     topRight.appendChild(compass);
+
+    const evilWrap = doc.createElement("div");
+    evilWrap.className = "shape-evil-wrap";
+    const evilRow = doc.createElement("div");
+    evilRow.className = "shape-evil-row";
+    const evilLabel = doc.createElement("div");
+    evilLabel.className = "shape-evil-label";
+    const evilSub = doc.createElement("div");
+    evilSub.className = "shape-evil-sub";
+    evilRow.appendChild(evilLabel);
+    evilRow.appendChild(evilSub);
+    const evilTrack = doc.createElement("div");
+    evilTrack.className = "shape-evil-track";
+    const evilFill = doc.createElement("div");
+    evilFill.className = "shape-evil-fill";
+    evilTrack.appendChild(evilFill);
+    evilWrap.appendChild(evilRow);
+    evilWrap.appendChild(evilTrack);
+    topRight.appendChild(evilWrap);
+
     gameplay.appendChild(topRight);
     this.stanceEl = stance;
     this.compassEl = compass;
+    this.evilLabelEl = evilLabel;
+    this.evilSubEl = evilSub;
+    this.evilFillEl = evilFill;
 
     const reticle = doc.createElement("div");
     reticle.className = "shape-reticle";
@@ -1103,20 +1180,51 @@ export class StalkerHud {
       this.compassEl.textContent = compassText;
     }
 
-    const inRange = sim.nearestTargetDist <= SLASH_RANGE;
+    const tierRoman = sim.evilTier === 3 ? "III" : sim.evilTier === 2 ? "II" : "I";
+    const draining = sim.stalkingTargetId !== null && sim.evilTier < 3;
+    const evilPct = Math.round(Math.max(0, Math.min(1, sim.evilProgress)) * 100);
+    const evilSubText =
+      sim.evilTier === 3
+        ? `EXPOSED ${String(Math.ceil(sim.evilTier3RemainingSec))}s`
+        : draining
+          ? "FEEDING..."
+          : sim.evilTier === 1
+            ? "UNDETECTABLE"
+            : "EMPOWERED";
+    const evilSig = `${tierRoman}:${draining ? "1" : "0"}:${String(evilPct)}:${evilSubText}`;
+    if (this.evilLabelEl && this.evilSubEl && this.evilFillEl && evilSig !== this.lastEvilSig) {
+      this.lastEvilSig = evilSig;
+      this.evilLabelEl.textContent = `EVIL WITHIN ${tierRoman}`;
+      const cls = sim.evilTier === 3 ? "tier3" : draining ? "draining" : "";
+      this.evilLabelEl.className = `shape-evil-label ${cls}`;
+      this.evilSubEl.textContent = evilSubText;
+      this.evilSubEl.className = `shape-evil-sub ${sim.evilTier === 3 ? "tier3" : ""}`;
+      this.evilFillEl.style.width = `${String(evilPct)}%`;
+      this.evilFillEl.className = `shape-evil-fill ${cls}`;
+    }
+
+    const inRange = sim.nearestTargetDist <= sim.getSlashRange();
     if (this.reticleEl && inRange !== this.lastInRange) {
       this.lastInRange = inRange;
       this.reticleEl.classList.toggle("in-range", inRange);
     }
 
-    // Subtle DbD crimson heartbeat edge vignette
+    // Subtle DbD crimson heartbeat edge vignette (intensifies during Evil Within III)
     if (this.vignetteEl) {
       const edgeAlpha =
-        sim.activeChaseCount > 0 ? 0.42 : sim.isStalking ? 0.24 : sim.heartbeatIntensity * 0.28;
+        sim.evilTier === 3
+          ? 0.44
+          : sim.activeChaseCount > 0
+            ? 0.42
+            : sim.isStalking
+              ? 0.24
+              : sim.heartbeatIntensity * 0.28;
       const color =
-        sim.isStalking && sim.activeChaseCount === 0
-          ? "rgba(180, 75, 18, 0.34)"
-          : "rgba(165, 16, 22, 0.48)";
+        sim.evilTier === 3
+          ? "rgba(185, 16, 24, 0.56)"
+          : sim.isStalking && sim.activeChaseCount === 0
+            ? "rgba(180, 75, 18, 0.34)"
+            : "rgba(165, 16, 22, 0.48)";
       this.vignetteEl.style.boxShadow = `inset 0 0 110px ${color}`;
       this.vignetteEl.style.opacity = edgeAlpha.toFixed(2);
     }

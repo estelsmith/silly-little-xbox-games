@@ -306,4 +306,99 @@ describe("StalkerSimulation", () => {
     expect(sim.activeKillCam).toBeNull();
     expect(sim.isSimulationFrozen()).toBe(true);
   });
+
+  it("charges Evil Within from Tier I -> II -> III while stalking, grants 1-hit Exposed takedowns, then returns to Tier II", () => {
+    const sim = new StalkerSimulation(false);
+    sim.actionGuardFrames = 0;
+    const victim = sim.townspeople[0];
+    expect(victim).toBeDefined();
+    if (!victim) return;
+
+    // Position player behind victim on open Main Street facing them while holding Stalk
+    victim.x = 0;
+    victim.z = -10;
+    victim.yaw = 0;
+    victim.state = "routine_idle";
+    victim.idleTimer = 30;
+    sim.playerX = 0;
+    sim.playerZ = -14.5;
+    sim.playerYaw = 0;
+
+    expect(sim.evilTier).toBe(1);
+    let sawTier2 = false;
+    let sawTier3 = false;
+    for (let i = 0; i < 650; i += 1) {
+      sim.update(1 / 60, makeInput({ held: { triggerLeft: true } }));
+      for (const ev of sim.consumeEvents()) {
+        if (ev.type === "evilTierUp" && ev.tier === 2) sawTier2 = true;
+        if (ev.type === "evilTierUp" && ev.tier === 3) sawTier3 = true;
+      }
+      if (sim.evilTier === 3) break;
+    }
+    expect(sawTier2).toBe(true);
+    expect(sawTier3).toBe(true);
+    expect(sim.evilTier).toBe(3);
+
+    // In Evil Within III (Exposed), even an alerted fleeing townsperson with full 2 HP goes down in 1 slash!
+    victim.state = "fleeing";
+    victim.hp = 2;
+    sim.playerX = victim.x;
+    sim.playerZ = victim.z - 1.5;
+    sim.playerYaw = 0;
+    sim.slashCooldown = 0;
+    sim.update(1 / 60, makeInput({ justPressed: { triggerRight: true } }));
+    for (let i = 0; i < 10; i += 1) {
+      sim.update(1 / 60, makeInput());
+    }
+    expect(victim.state).toBe("eliminated");
+
+    // Let Tier III timer expire -> returns cleanly to Tier II
+    sim.evilTier3RemainingSec = 0.05;
+    sim.update(0.1, makeInput());
+    expect(sim.evilTier).toBe(2);
+    expect(sim.consumeEvents().some((e) => e.type === "evilTierDown")).toBe(true);
+  });
+
+  it("triggers context-sensitive sedan-slam and wall-pin environmental kill cams on silent ambushes", () => {
+    const sim = new StalkerSimulation(false);
+    sim.actionGuardFrames = 0;
+
+    // Ambush victim right next to the first parked retro-sedan -> sedan-slam!
+    const v1 = sim.townspeople[0];
+    expect(v1).toBeDefined();
+    if (!v1) return;
+    v1.x = -1.9;
+    v1.z = 15.8;
+    v1.yaw = 0;
+    v1.state = "routine_idle";
+    v1.idleTimer = 20;
+    sim.playerX = -1.9;
+    sim.playerZ = 14.6;
+    sim.playerYaw = 0;
+    sim.update(1 / 60, makeInput({ justPressed: { triggerRight: true } }));
+    for (let i = 0; i < 10; i += 1) {
+      sim.update(1 / 60, makeInput());
+    }
+    expect(sim.activeKillCam?.variant).toBe("sedan-slam");
+
+    // Ambush victim right beside an enterable house interior wall -> wall-pin!
+    const sim2 = new StalkerSimulation(false);
+    sim2.actionGuardFrames = 0;
+    const v2 = sim2.townspeople[1];
+    expect(v2).toBeDefined();
+    if (!v2) return;
+    v2.x = -15.6;
+    v2.z = 24.3;
+    v2.yaw = 0;
+    v2.state = "routine_idle";
+    v2.idleTimer = 20;
+    sim2.playerX = -15.6;
+    sim2.playerZ = 23.1;
+    sim2.playerYaw = 0;
+    sim2.update(1 / 60, makeInput({ justPressed: { triggerRight: true } }));
+    for (let i = 0; i < 10; i += 1) {
+      sim2.update(1 / 60, makeInput());
+    }
+    expect(sim2.activeKillCam?.variant).toBe("wall-pin");
+  });
 });

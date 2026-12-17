@@ -13,7 +13,7 @@ describe("ShapeModelCatalog", () => {
     const scene = new Scene(engine);
     const catalog = new ShapeModelCatalog(scene);
 
-    expect(catalog.totalCount).toBe(14);
+    expect(catalog.totalCount).toBe(15);
     expect(catalog.isReady()).toBe(true);
     expect(catalog.loadedModelCount).toBe(0);
     expect(catalog.isLoaded("the-shape")).toBe(false);
@@ -24,7 +24,7 @@ describe("ShapeModelCatalog", () => {
     engine.dispose();
   });
 
-  it("loads all 14 models with a mock container loader and instantiates cleanly", async () => {
+  it("loads all 15 models with a mock container loader and instantiates cleanly", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const onAllLoaded = vi.fn();
@@ -59,7 +59,7 @@ describe("ShapeModelCatalog", () => {
       expect(catalog.isReady()).toBe(true);
     });
 
-    expect(catalog.loadedModelCount).toBe(14);
+    expect(catalog.loadedModelCount).toBe(15);
     expect(onAllLoaded).toHaveBeenCalledOnce();
     expect(catalog.isLoaded("the-shape")).toBe(true);
 

@@ -1,27 +1,38 @@
 import { describe, expect, it } from "vitest";
-import { PLAYER_RADIUS, PLAYER_SPAWN, TOWN_HOUSES, TOWN_WAYPOINTS } from "./config.ts";
+import { PLAYER_RADIUS, PLAYER_SPAWN, TOWN_HOUSES, TOWN_PROPS, TOWN_WAYPOINTS } from "./config.ts";
 import {
   buildTownColliders,
   clampCameraDistance,
+  findEnvironmentalKillAnchor,
   getWaypointById,
   hasLineOfSight,
+  isPointInsideEnterableHouse,
   resolveCircleMovement,
   steerAroundObstacles,
 } from "./townMap.ts";
 
 describe("townMap", () => {
   const colliders = buildTownColliders();
+  const solidHouse = TOWN_HOUSES.find((h) => !h.enterable);
+  const openHouse = TOWN_HOUSES.find((h) => h.enterable);
 
-  it("builds static colliders for every house and solid prop", () => {
+  it("builds static colliders for solid houses and hollow perimeter walls for enterable houses", () => {
     expect(colliders.length).toBeGreaterThan(TOWN_HOUSES.length);
     for (const house of TOWN_HOUSES) {
-      expect(colliders.some((c) => c.id === house.id && c.kind === "box" && c.blocksSight)).toBe(
-        true,
-      );
+      if (house.enterable) {
+        expect(colliders.some((c) => c.id === `${house.id}-wall-nl` && c.kind === "box")).toBe(
+          true,
+        );
+        expect(colliders.some((c) => c.id === `${house.id}-wall-w` && c.kind === "box")).toBe(true);
+      } else {
+        expect(colliders.some((c) => c.id === house.id && c.kind === "box" && c.blocksSight)).toBe(
+          true,
+        );
+      }
     }
   });
 
-  it("keeps player spawn and all patrol waypoints clear of solid colliders", () => {
+  it("keeps player spawn, enterable house interiors, and all patrol waypoints clear of solid colliders", () => {
     const spawnCheck = resolveCircleMovement(
       PLAYER_SPAWN.x,
       PLAYER_SPAWN.z,
@@ -34,18 +45,36 @@ describe("townMap", () => {
       const wpCheck = resolveCircleMovement(wp.x, wp.z, 0.44, colliders);
       expect(wpCheck.collided).toBe(false);
     }
+
+    expect(openHouse).toBeDefined();
+    if (openHouse) {
+      // Center of enterable house and its front/back open doorways are completely unobstructed
+      expect(
+        resolveCircleMovement(openHouse.x, openHouse.z, PLAYER_RADIUS, colliders).collided,
+      ).toBe(false);
+      expect(
+        resolveCircleMovement(openHouse.x, openHouse.z - openHouse.halfZ, PLAYER_RADIUS, colliders)
+          .collided,
+      ).toBe(false);
+      expect(
+        resolveCircleMovement(openHouse.x, openHouse.z + openHouse.halfZ, PLAYER_RADIUS, colliders)
+          .collided,
+      ).toBe(false);
+      expect(isPointInsideEnterableHouse(openHouse.x, openHouse.z)).toBe(true);
+      expect(isPointInsideEnterableHouse(0, 0)).toBe(false);
+    }
   });
 
-  it("resolves circle overlaps against boxes, circles, and town bounds", () => {
-    const house = TOWN_HOUSES[0];
-    expect(house).toBeDefined();
-    if (!house) return;
+  it("resolves circle overlaps against solid houses, circles, and town bounds", () => {
+    expect(solidHouse).toBeDefined();
+    if (!solidHouse) return;
 
-    // Inside a house footprint gets pushed out cleanly
-    const pushed = resolveCircleMovement(house.x, house.z, PLAYER_RADIUS, colliders);
+    // Inside a solid house footprint gets pushed out cleanly
+    const pushed = resolveCircleMovement(solidHouse.x, solidHouse.z, PLAYER_RADIUS, colliders);
     expect(pushed.collided).toBe(true);
     expect(
-      Math.abs(pushed.x - house.x) >= house.halfX || Math.abs(pushed.z - house.z) >= house.halfZ,
+      Math.abs(pushed.x - solidHouse.x) >= solidHouse.halfX ||
+        Math.abs(pushed.z - solidHouse.z) >= solidHouse.halfZ,
     ).toBe(true);
 
     // Out of bounds gets clamped inside town perimeter
@@ -55,39 +84,80 @@ describe("townMap", () => {
     expect(Math.abs(clamped.z)).toBeLessThan(40);
   });
 
-  it("detects blocked line-of-sight through houses and privet hedges", () => {
+  it("blocks sight through solid houses while allowing stalking through open house peeking windows", () => {
     // Open Main Street has unobstructed line of sight
     expect(hasLineOfSight(0, -25, 0, 25, colliders)).toBe(true);
 
-    // Looking straight through NW colonial house is blocked
-    const nwHouse = TOWN_HOUSES[0];
-    expect(nwHouse).toBeDefined();
-    if (!nwHouse) return;
-    expect(hasLineOfSight(nwHouse.x - 7, nwHouse.z, nwHouse.x + 7, nwHouse.z, colliders)).toBe(
-      false,
-    );
+    // Looking straight through a solid house is blocked
+    expect(solidHouse).toBeDefined();
+    if (solidHouse) {
+      expect(
+        hasLineOfSight(solidHouse.x - 7, solidHouse.z, solidHouse.x + 7, solidHouse.z, colliders),
+      ).toBe(false);
+    }
+
+    // Looking from front yard straight into an enterable house through its front window succeeds
+    expect(openHouse).toBeDefined();
+    if (openHouse) {
+      const frontSign = Math.cos(openHouse.yaw) >= 0 ? 1 : -1;
+      expect(
+        hasLineOfSight(
+          openHouse.x - 2.2,
+          openHouse.z + frontSign * (openHouse.halfZ + 2.5),
+          openHouse.x - 2.2,
+          openHouse.z,
+          colliders,
+        ),
+      ).toBe(true);
+    }
+  });
+
+  it("finds sedan-slam and wall-pin environmental kill anchors near cars and house walls", () => {
+    const sedan = TOWN_PROPS.find((p) => p.modelId === "retro-sedan");
+    expect(sedan).toBeDefined();
+    if (sedan) {
+      const anchor = findEnvironmentalKillAnchor(sedan.x + 1.4, sedan.z + 1.4, colliders);
+      expect(anchor?.kind).toBe("sedan-slam");
+    }
+
+    expect(solidHouse).toBeDefined();
+    if (solidHouse) {
+      const wallAnchor = findEnvironmentalKillAnchor(
+        solidHouse.x,
+        solidHouse.z - solidHouse.halfZ - 0.8,
+        colliders,
+      );
+      expect(wallAnchor?.kind).toBe("wall-pin");
+    }
+
+    // Center of wide Main Street has no environmental kill anchor
+    expect(findEnvironmentalKillAnchor(0, 0, colliders)).toBeNull();
   });
 
   it("clamps third-person camera distance when backing into a building or perimeter", () => {
     const openDist = clampCameraDistance(0, 0, 0, -1, 4.4, colliders);
     expect(openDist).toBeCloseTo(4.4, 2);
 
-    const house = TOWN_HOUSES[0];
-    expect(house).toBeDefined();
-    if (!house) return;
-    // Standing just south of the NW house facing south, camera backs north (+Z) into the house wall
-    const clamped = clampCameraDistance(house.x, house.z - house.halfZ - 1.2, 0, 1, 4.4, colliders);
+    expect(solidHouse).toBeDefined();
+    if (!solidHouse) return;
+    const clamped = clampCameraDistance(
+      solidHouse.x,
+      solidHouse.z - solidHouse.halfZ - 1.2,
+      0,
+      1,
+      4.4,
+      colliders,
+    );
     expect(clamped).toBeLessThan(4.4);
     expect(clamped).toBeGreaterThanOrEqual(1.15);
   });
 
   it("steers around blocking obstacles and falls back safely on invalid waypoint ids", () => {
-    const house = TOWN_HOUSES[0];
-    expect(house).toBeDefined();
-    if (!house) return;
+    expect(solidHouse).toBeDefined();
+    if (!solidHouse) return;
     const steered = steerAroundObstacles(
-      house.x,
-      house.z - house.halfZ - 1.0,
+      solidHouse.x,
+      solidHouse.z - solidHouse.halfZ - 1.0,
       0,
       1,
       1.8,
