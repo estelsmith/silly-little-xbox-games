@@ -4,7 +4,7 @@ import { HemisphericLight } from "@babylonjs/core/Lights/hemisphericLight";
 import { PointLight } from "@babylonjs/core/Lights/pointLight";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { Color3 } from "@babylonjs/core/Maths/math.color";
-import { Matrix, Vector3 } from "@babylonjs/core/Maths/math.vector";
+import { Matrix, Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
 import { CreateCylinder } from "@babylonjs/core/Meshes/Builders/cylinderBuilder";
 import { CreateDisc } from "@babylonjs/core/Meshes/Builders/discBuilder";
@@ -12,6 +12,7 @@ import { CreateGround } from "@babylonjs/core/Meshes/Builders/groundBuilder";
 import { CreateSphere } from "@babylonjs/core/Meshes/Builders/sphereBuilder";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { VertexData } from "@babylonjs/core/Meshes/mesh.vertexData";
+import "@babylonjs/core/Meshes/thinInstanceMesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Node as BabylonNode } from "@babylonjs/core/node";
 import { Scene } from "@babylonjs/core/scene";
@@ -36,7 +37,7 @@ import {
 } from "./killCams.ts";
 import { ShapeModelCatalog, type ShapeModelId } from "./modelCatalog.ts";
 import type { SimEvent, StalkerSimulation, TownspersonEntity } from "./simulation.ts";
-import { clampCameraDistance } from "./townMap.ts";
+import { clampCameraDistance, isPointInsideEnterableHouse } from "./townMap.ts";
 
 interface CharacterRigRefs {
   readonly root: TransformNode;
@@ -559,11 +560,18 @@ export class TownWorldRenderer {
     const sidewalkMat = this.createMaterial("sidewalk-mat", new Color3(0.28, 0.29, 0.31), {
       maxSimultaneousLights: 6,
     });
+    const curbMat = this.createMaterial("curb-mat", new Color3(0.35, 0.36, 0.38), {
+      maxSimultaneousLights: 6,
+    });
+    const jointMat = this.createMaterial("sidewalk-joint-mat", new Color3(0.14, 0.15, 0.17), {
+      maxSimultaneousLights: 4,
+    });
     const swWidth = SIDEWALK_OUTER_HALF_WIDTH - STREET_HALF_WIDTH;
     const swCenter = STREET_HALF_WIDTH + swWidth * 0.5;
     const swLen = TOWN_HALF_SIZE - SIDEWALK_OUTER_HALF_WIDTH;
     const swMid = SIDEWALK_OUTER_HALF_WIDTH + swLen * 0.5;
 
+    const jointMatricesList: Matrix[] = [];
     for (const sx of [-1, 1]) {
       for (const sz of [-1, 1]) {
         const walkNS = CreateBox(
@@ -577,6 +585,18 @@ export class TownWorldRenderer {
         walkNS.freezeWorldMatrix();
         this.staticMeshes.push(walkNS);
 
+        // Raised concrete curb along Main St edge
+        const curbNS = CreateBox(
+          `curb-ns-${String(sx)}-${String(sz)}`,
+          { width: 0.22, height: 0.11, depth: swLen + swWidth },
+          scene,
+        );
+        curbNS.position.set(sx * (STREET_HALF_WIDTH + 0.11), 0.055, sz * (swMid - swWidth * 0.5));
+        curbNS.material = curbMat;
+        curbNS.isPickable = false;
+        curbNS.freezeWorldMatrix();
+        this.staticMeshes.push(curbNS);
+
         const walkEW = CreateBox(
           `sidewalk-ew-${String(sx)}-${String(sz)}`,
           { width: swLen, height: 0.08, depth: swWidth },
@@ -587,10 +607,87 @@ export class TownWorldRenderer {
         walkEW.isPickable = false;
         walkEW.freezeWorldMatrix();
         this.staticMeshes.push(walkEW);
+
+        // Raised concrete curb along Elm Lane edge
+        const curbEW = CreateBox(
+          `curb-ew-${String(sx)}-${String(sz)}`,
+          { width: swLen, height: 0.11, depth: 0.22 },
+          scene,
+        );
+        curbEW.position.set(sx * swMid, 0.055, sz * (STREET_HALF_WIDTH + 0.11));
+        curbEW.material = curbMat;
+        curbEW.isPickable = false;
+        curbEW.freezeWorldMatrix();
+        this.staticMeshes.push(curbEW);
+
+        // Concrete expansion joint grooves along both sidewalk runs
+        for (let d = SIDEWALK_OUTER_HALF_WIDTH + 2.4; d < TOWN_HALF_SIZE - 1; d += 2.8) {
+          jointMatricesList.push(
+            Matrix.Compose(
+              new Vector3(swWidth - 0.12, 0.015, 0.055),
+              Quaternion.Identity(),
+              new Vector3(sx * swCenter, 0.077, sz * d),
+            ),
+            Matrix.Compose(
+              new Vector3(0.055, 0.015, swWidth - 0.12),
+              Quaternion.Identity(),
+              new Vector3(sx * d, 0.077, sz * swCenter),
+            ),
+          );
+        }
       }
     }
 
-    // Mini-park stone plaza in SW quadrant
+    if (jointMatricesList.length > 0) {
+      const jointMesh = CreateBox("sidewalk-joints", { size: 1 }, scene);
+      jointMesh.material = jointMat;
+      jointMesh.isPickable = false;
+      const jointBuf = new Float32Array(jointMatricesList.length * 16);
+      for (let i = 0; i < jointMatricesList.length; i += 1) {
+        jointMatricesList[i]?.copyToArray(jointBuf, i * 16);
+      }
+      jointMesh.thinInstanceSetBuffer("matrix", jointBuf, 16, true);
+      jointMesh.thinInstanceRefreshBoundingInfo(false);
+      jointMesh.freezeWorldMatrix();
+      this.staticMeshes.push(jointMesh);
+    }
+
+    // Faded white zebra crosswalk bars framing the 4-way Main St / Elm Lane intersection
+    const crosswalkMat = this.createMaterial("crosswalk-mat", new Color3(0.62, 0.63, 0.64), {
+      emissive: new Color3(0.04, 0.04, 0.05),
+      maxSimultaneousLights: 4,
+    });
+    const cwMats: Matrix[] = [];
+    const cwOffset = STREET_HALF_WIDTH + 1.15;
+    for (let lane = -3.4; lane <= 3.45; lane += 1.14) {
+      for (const s of [-1, 1]) {
+        cwMats.push(
+          Matrix.Compose(
+            new Vector3(0.52, 0.018, 1.78),
+            Quaternion.Identity(),
+            new Vector3(lane, 0.033, s * cwOffset),
+          ),
+          Matrix.Compose(
+            new Vector3(1.78, 0.018, 0.52),
+            Quaternion.Identity(),
+            new Vector3(s * cwOffset, 0.033, lane),
+          ),
+        );
+      }
+    }
+    const crosswalkMesh = CreateBox("road-crosswalks", { size: 1 }, scene);
+    crosswalkMesh.material = crosswalkMat;
+    crosswalkMesh.isPickable = false;
+    const cwBuf = new Float32Array(cwMats.length * 16);
+    for (let i = 0; i < cwMats.length; i += 1) {
+      cwMats[i]?.copyToArray(cwBuf, i * 16);
+    }
+    crosswalkMesh.thinInstanceSetBuffer("matrix", cwBuf, 16, true);
+    crosswalkMesh.thinInstanceRefreshBoundingInfo(false);
+    crosswalkMesh.freezeWorldMatrix();
+    this.staticMeshes.push(crosswalkMesh);
+
+    // Mini-park stone plaza in SW quadrant with decorative coping border
     const plazaMat = this.createMaterial("park-plaza-mat", new Color3(0.24, 0.23, 0.25), {
       maxSimultaneousLights: 4,
     });
@@ -601,20 +698,179 @@ export class TownWorldRenderer {
     plaza.freezeWorldMatrix();
     this.staticMeshes.push(plaza);
 
-    // Glowing Harvest Full Moon in the northern night sky
+    const plazaBorder = CreateBox(
+      "park-plaza-border",
+      { width: 12.1, height: 0.045, depth: 12.1 },
+      scene,
+    );
+    plazaBorder.position.set(-17.8, 0.018, -18.0);
+    plazaBorder.material = curbMat;
+    plazaBorder.isPickable = false;
+    plazaBorder.freezeWorldMatrix();
+    this.staticMeshes.push(plazaBorder);
+
+    // Deterministic fallen October autumn leaves scattered along curbs, trees & lawns (1 ThinInstance draw call!)
+    const leafMat = this.createMaterial("fallen-leaves-mat", new Color3(1, 1, 1), {
+      specular: new Color3(0.04, 0.03, 0.02),
+      maxSimultaneousLights: 4,
+    });
+    const leafPalette: readonly (readonly [number, number, number])[] = [
+      [0.64, 0.28, 0.08],
+      [0.48, 0.15, 0.09],
+      [0.66, 0.44, 0.12],
+      [0.38, 0.21, 0.1],
+    ];
+    let seed = 19781031;
+    const nextRand = (): number => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    const leafPositions: {
+      x: number;
+      z: number;
+      y: number;
+      sx: number;
+      sz: number;
+      yaw: number;
+    }[] = [];
+    // Dense leaf clusters nestled around every autumn tree
+    for (const prop of TOWN_PROPS) {
+      if (prop.modelId !== "autumn-tree") continue;
+      for (let k = 0; k < 12; k += 1) {
+        const ang = nextRand() * Math.PI * 2;
+        const dist = 0.8 + nextRand() * 3.1;
+        const lx = prop.x + Math.cos(ang) * dist;
+        const lz = prop.z + Math.sin(ang) * dist;
+        if (isPointInsideEnterableHouse(lx, lz)) continue;
+        const onSidewalk =
+          (Math.abs(lx) >= STREET_HALF_WIDTH && Math.abs(lx) <= SIDEWALK_OUTER_HALF_WIDTH) ||
+          (Math.abs(lz) >= STREET_HALF_WIDTH && Math.abs(lz) <= SIDEWALK_OUTER_HALF_WIDTH);
+        leafPositions.push({
+          x: lx,
+          z: lz,
+          y: onSidewalk ? 0.082 : 0.035,
+          sx: 0.24 + nextRand() * 0.26,
+          sz: 0.18 + nextRand() * 0.24,
+          yaw: nextRand() * Math.PI * 2,
+        });
+      }
+    }
+    // Windblown autumn leaf patches drifting along curbs, lawns & park plaza
+    for (let i = 0; i < 150; i += 1) {
+      const lx = (nextRand() * 2 - 1) * (TOWN_HALF_SIZE - 2.5);
+      const lz = (nextRand() * 2 - 1) * (TOWN_HALF_SIZE - 2.5);
+      if (isPointInsideEnterableHouse(lx, lz)) continue;
+      const inRoadCenter =
+        Math.abs(lx) < STREET_HALF_WIDTH - 1.1 || Math.abs(lz) < STREET_HALF_WIDTH - 1.1;
+      if (inRoadCenter && nextRand() > 0.18) continue;
+      const onSidewalk =
+        (Math.abs(lx) >= STREET_HALF_WIDTH && Math.abs(lx) <= SIDEWALK_OUTER_HALF_WIDTH) ||
+        (Math.abs(lz) >= STREET_HALF_WIDTH && Math.abs(lz) <= SIDEWALK_OUTER_HALF_WIDTH);
+      const onPlaza = Math.abs(lx + 17.8) < 5.7 && Math.abs(lz + 18.0) < 5.7;
+      leafPositions.push({
+        x: lx,
+        z: lz,
+        y: onSidewalk ? 0.082 : onPlaza ? 0.062 : 0.036,
+        sx: 0.2 + nextRand() * 0.28,
+        sz: 0.16 + nextRand() * 0.22,
+        yaw: nextRand() * Math.PI * 2,
+      });
+    }
+    if (leafPositions.length > 0) {
+      const leafMesh = CreateBox(
+        "fallen-autumn-leaves",
+        { width: 1, height: 0.014, depth: 1 },
+        scene,
+      );
+      leafMesh.material = leafMat;
+      leafMesh.isPickable = false;
+      const leafMatBuf = new Float32Array(leafPositions.length * 16);
+      const leafColBuf = new Float32Array(leafPositions.length * 4);
+      for (let i = 0; i < leafPositions.length; i += 1) {
+        const lf = leafPositions[i];
+        if (!lf) continue;
+        Matrix.Compose(
+          new Vector3(lf.sx, 1, lf.sz),
+          Quaternion.FromEulerAngles(0, lf.yaw, 0),
+          new Vector3(lf.x, lf.y, lf.z),
+        ).copyToArray(leafMatBuf, i * 16);
+        const col = leafPalette[i % leafPalette.length] ?? [0.64, 0.28, 0.08];
+        leafColBuf[i * 4] = col[0];
+        leafColBuf[i * 4 + 1] = col[1];
+        leafColBuf[i * 4 + 2] = col[2];
+        leafColBuf[i * 4 + 3] = 1;
+      }
+      leafMesh.thinInstanceSetBuffer("matrix", leafMatBuf, 16, true);
+      leafMesh.thinInstanceSetBuffer("color", leafColBuf, 4, true);
+      leafMesh.thinInstanceRefreshBoundingInfo(false);
+      leafMesh.freezeWorldMatrix();
+      this.staticMeshes.push(leafMesh);
+    }
+
+    // Glowing Harvest Full Moon + soft moonlit atmospheric halo in the northern night sky
+    const moonPos = new Vector3(24, 42, 76);
     const moonMat = this.createMaterial("harvest-moon-mat", new Color3(0, 0, 0), {
-      emissive: new Color3(0.95, 0.89, 0.72),
+      emissive: new Color3(0.96, 0.9, 0.74),
       disableLighting: true,
     });
-    const moon = CreateSphere("harvest-moon", { diameter: 11.5, segments: 16 }, scene);
-    moon.position.set(24, 42, 76);
+    const moon = CreateSphere("harvest-moon", { diameter: 11.2, segments: 18 }, scene);
+    moon.position.copyFrom(moonPos);
     moon.material = moonMat;
     moon.isPickable = false;
     moon.applyFog = false;
     moon.freezeWorldMatrix();
     this.staticMeshes.push(moon);
 
-    // Subtle dark silhouette treeline border around outer town perimeter
+    for (const [idx, radius, alpha] of [
+      [0, 9.6, 0.14],
+      [1, 15.2, 0.06],
+    ] as const) {
+      const haloMat = this.createMaterial(`moon-halo-mat-${String(idx)}`, new Color3(0, 0, 0), {
+        emissive: new Color3(0.86, 0.82, 0.68),
+        alpha,
+        disableLighting: true,
+      });
+      const halo = CreateDisc(`moon-halo-${String(idx)}`, { radius, tessellation: 28 }, scene);
+      halo.position.set(moonPos.x * 1.03, moonPos.y * 1.01, moonPos.z + 2.5 + idx * 1.5);
+      halo.lookAt(Vector3.Zero());
+      halo.material = haloMat;
+      halo.isPickable = false;
+      halo.applyFog = false;
+      halo.freezeWorldMatrix();
+      this.staticMeshes.push(halo);
+    }
+
+    // Crisp distant autumn night stars across the upper sky dome (1 ThinInstance draw call!)
+    const starMat = this.createMaterial("night-stars-mat", new Color3(0, 0, 0), {
+      emissive: new Color3(0.82, 0.88, 0.98),
+      disableLighting: true,
+    });
+    const starCount = 84;
+    const starBuf = new Float32Array(starCount * 16);
+    for (let i = 0; i < starCount; i += 1) {
+      const az = nextRand() * Math.PI * 2;
+      const elev = 0.24 + nextRand() * 0.98;
+      const dist = 108;
+      const sx = Math.cos(az) * Math.cos(elev) * dist;
+      const sy = Math.sin(elev) * dist;
+      const sz = Math.sin(az) * Math.cos(elev) * dist;
+      const sc = 0.22 + nextRand() * 0.34;
+      Matrix.Compose(
+        new Vector3(sc, sc, sc),
+        Quaternion.Identity(),
+        new Vector3(sx, sy, sz),
+      ).copyToArray(starBuf, i * 16);
+    }
+    const starsMesh = CreateBox("night-sky-stars", { size: 1 }, scene);
+    starsMesh.material = starMat;
+    starsMesh.isPickable = false;
+    starsMesh.applyFog = false;
+    starsMesh.thinInstanceSetBuffer("matrix", starBuf, 16, true);
+    starsMesh.thinInstanceRefreshBoundingInfo(false);
+    starsMesh.freezeWorldMatrix();
+    this.staticMeshes.push(starsMesh);
+
+    // Dark perimeter hedgerow border + distant October forest treeline silhouette (1 ThinInstance draw call!)
     const borderMat = this.createMaterial("border-fence-mat", new Color3(0.08, 0.09, 0.11), {
       maxSimultaneousLights: 2,
     });
@@ -631,6 +887,53 @@ export class TownWorldRenderer {
       wall.isPickable = false;
       wall.freezeWorldMatrix();
       this.staticMeshes.push(wall);
+    }
+
+    const pineMat = this.createMaterial("distant-treeline-mat", new Color3(0.06, 0.09, 0.09), {
+      specular: new Color3(0.02, 0.03, 0.04),
+      maxSimultaneousLights: 2,
+    });
+    const pineMats: Matrix[] = [];
+    const treeRing = TOWN_HALF_SIZE + 3.4;
+    for (let pos = -TOWN_HALF_SIZE - 4; pos <= TOWN_HALF_SIZE + 4; pos += 4.2) {
+      for (const [tx, tz] of [
+        [pos, treeRing],
+        [pos, -treeRing],
+        [treeRing, pos],
+        [-treeRing, pos],
+      ] as const) {
+        // Leave road exits open visually so streets trail off into the autumn fog
+        if (Math.abs(tx) < STREET_HALF_WIDTH + 2.4 && Math.abs(tz) > TOWN_HALF_SIZE) continue;
+        if (Math.abs(tz) < STREET_HALF_WIDTH + 2.4 && Math.abs(tx) > TOWN_HALF_SIZE) continue;
+        const h = 5.4 + nextRand() * 4.8;
+        const w = 1.9 + nextRand() * 1.1;
+        const jitterX = (nextRand() - 0.5) * 1.6;
+        const jitterZ = (nextRand() - 0.5) * 1.6;
+        pineMats.push(
+          Matrix.Compose(
+            new Vector3(w, h, w),
+            Quaternion.FromEulerAngles(0, nextRand() * Math.PI, 0),
+            new Vector3(tx + jitterX, h * 0.5, tz + jitterZ),
+          ),
+        );
+      }
+    }
+    if (pineMats.length > 0) {
+      const pineMesh = CreateCylinder(
+        "distant-treeline",
+        { height: 1, diameterTop: 0.08, diameterBottom: 1.0, tessellation: 6 },
+        scene,
+      );
+      pineMesh.material = pineMat;
+      pineMesh.isPickable = false;
+      const pineBuf = new Float32Array(pineMats.length * 16);
+      for (let i = 0; i < pineMats.length; i += 1) {
+        pineMats[i]?.copyToArray(pineBuf, i * 16);
+      }
+      pineMesh.thinInstanceSetBuffer("matrix", pineBuf, 16, true);
+      pineMesh.thinInstanceRefreshBoundingInfo(false);
+      pineMesh.freezeWorldMatrix();
+      this.staticMeshes.push(pineMesh);
     }
   }
 

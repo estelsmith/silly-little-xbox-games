@@ -64,70 +64,70 @@
       "kind": "prop",
       "source": "models/props.py",
       "pivot": "preserve",
-      "flatShading": true,
-      "maxTriangles": 1200,
-      "maxBytes": 98304,
+      "flatShading": false,
+      "maxTriangles": 2200,
+      "maxBytes": 163840,
       "maxMaterials": 5,
       "params": {
         "variant": "kitchen-knife"
       },
-      "styleNotes": "Gleaming large chef's kitchen knife with dark riveted wood handle, steel bolster, and tapered stainless blade."
+      "styleNotes": "Gleaming large chef's kitchen knife with ergonomically contoured dark riveted walnut handle, sculpted steel bolster, and flat-shaded tapered stainless blade."
     },
     {
       "id": "suburban-house-a",
       "kind": "environment",
       "source": "models/town.py",
       "pivot": "bottom-center",
-      "flatShading": true,
-      "maxTriangles": 4500,
-      "maxBytes": 327680,
+      "flatShading": false,
+      "maxTriangles": 6500,
+      "maxBytes": 458752,
       "maxMaterials": 8,
       "params": {
         "variant": "house-colonial"
       },
-      "styleNotes": "Two-story 1978 suburban colonial house with slate siding, steep shingle roof, front porch columns, brick chimney, and warm glowing amber windows."
+      "styleNotes": "Two-story 1978 suburban colonial house with clapboard siding accents, steep roof ridge & eaves, spindled front porch, louvered shutters, chimney with clay flue pots, and warm glowing amber windows."
     },
     {
       "id": "suburban-house-b",
       "kind": "environment",
       "source": "models/town.py",
       "pivot": "bottom-center",
-      "flatShading": true,
-      "maxTriangles": 4500,
-      "maxBytes": 327680,
+      "flatShading": false,
+      "maxTriangles": 6500,
+      "maxBytes": 458752,
       "maxMaterials": 8,
       "params": {
         "variant": "house-craftsman"
       },
-      "styleNotes": "One-and-a-half-story suburban craftsman home with muted sage-cream siding, front gable dormer, porch steps, chimney, and warm glowing windows."
+      "styleNotes": "One-and-a-half-story suburban craftsman home with muted sage-cream clapboard accents, pitched front gable dormer, tapered stone porch piers, louvered shutters, chimney flues, and warm glowing windows."
     },
     {
       "id": "suburban-house-open",
       "kind": "environment",
       "source": "models/town.py",
       "pivot": "preserve",
-      "flatShading": true,
-      "maxTriangles": 5200,
-      "maxBytes": 393216,
+      "flatShading": false,
+      "maxTriangles": 8500,
+      "maxBytes": 589824,
       "maxMaterials": 8,
       "params": {
         "variant": "house-open"
       },
-      "styleNotes": "Enterable 1978 suburban house with wide walk-in front and back doorways, ajar wooden doors, see-through peeking windows, hardwood floor, living room rug, sofa, kitchen counter, and warm interior lamps."
+      "styleNotes": "Enterable 1978 suburban house with wide walk-in front and back doorways, paneled ajar doors, spindled porch, clapboard trim, see-through peeking windows, baseboard/crown molding, framed wall art, cushioned sofa, detailed kitchen cabinets & sink, and warm interior lamps."
     },
     {
       "id": "retro-sedan",
       "kind": "vehicle",
       "source": "models/town.py",
       "pivot": "bottom-center",
-      "flatShading": true,
-      "maxTriangles": 2800,
-      "maxBytes": 229376,
+      "flatShading": false,
+      "maxTriangles": 6500,
+      "maxBytes": 458752,
       "maxMaterials": 7,
       "params": {
         "variant": "retro-sedan"
       },
-      "styleNotes": "Boxy late-1970s parked suburban station wagon with chrome bumpers, dark glass, roof rack, and muted amber/red tail lenses."
+      "styleNotes": "Contoured late-1970s parked suburban station wagon with framed window pillars, woodgrain side panels with chrome borders, slatted front grille, chrome bumpers, side mirrors, roof rack, and smooth tires with hubcaps."
     },
     {
       "id": "street-lamp",
@@ -135,14 +135,14 @@
       "source": "models/props.py",
       "pivot": "bottom-center",
       "targetHeight": 4.8,
-      "flatShading": true,
-      "maxTriangles": 1600,
-      "maxBytes": 131072,
+      "flatShading": false,
+      "maxTriangles": 2800,
+      "maxBytes": 196608,
       "maxMaterials": 5,
       "params": {
         "variant": "street-lamp"
       },
-      "styleNotes": "Wrought-iron suburban streetlamp with fluted base, curved lantern arm, and glowing sodium-amber glass globe."
+      "styleNotes": "Ornate wrought-iron suburban streetlamp with smooth fluted base, curved scroll brackets, hexagonal lantern cage, spire finial, and glowing sodium-amber glass globe."
     },
     {
       "id": "autumn-tree",
@@ -150,28 +150,28 @@
       "source": "models/props.py",
       "pivot": "bottom-center",
       "targetHeight": 6.8,
-      "flatShading": true,
-      "maxTriangles": 2600,
-      "maxBytes": 196608,
+      "flatShading": false,
+      "maxTriangles": 5500,
+      "maxBytes": 393216,
       "maxMaterials": 6,
       "params": {
         "variant": "autumn-tree"
       },
-      "styleNotes": "Tall gnarled October oak tree with dark branching trunk and warm burnt-orange/russet autumn leaf canopy."
+      "styleNotes": "Tall gnarled October oak tree with organic flared buttress roots, curved forked branches, and lush multi-layered burnt-orange, crimson, and golden ochre autumn canopy."
     },
     {
       "id": "hedge-row",
       "kind": "environment",
       "source": "models/props.py",
       "pivot": "bottom-center",
-      "flatShading": true,
-      "maxTriangles": 1800,
-      "maxBytes": 131072,
+      "flatShading": false,
+      "maxTriangles": 4500,
+      "maxBytes": 327680,
       "maxMaterials": 4,
       "params": {
         "variant": "hedge-row"
       },
-      "styleNotes": "Dense 4.0m suburban privet hedge wall ideal for creeping behind and stalking unsuspecting townspeople."
+      "styleNotes": "Dense 4.0m organic suburban privet hedge wall sculpted from layered dark and mid-green foliage clusters ideal for creeping behind and stalking unsuspecting townspeople."
     },
     {
       "id": "jack-o-lantern",
@@ -179,42 +179,42 @@
       "source": "models/props.py",
       "pivot": "bottom-center",
       "targetHeight": 0.44,
-      "flatShading": true,
-      "maxTriangles": 1600,
-      "maxBytes": 131072,
+      "flatShading": false,
+      "maxTriangles": 3200,
+      "maxBytes": 229376,
       "maxMaterials": 5,
       "params": {
         "variant": "jack-o-lantern"
       },
-      "styleNotes": "Ribbed orange Halloween pumpkin with crooked stem and glowing candle-lit triangular eyes and jagged grin."
+      "styleNotes": "Smooth sculpted ribbed orange Halloween pumpkin with curved gnarled stem and glowing candle-lit triangular eyes, nose, and jagged toothy grin."
     },
     {
       "id": "park-bench",
       "kind": "prop",
       "source": "models/props.py",
       "pivot": "bottom-center",
-      "flatShading": true,
-      "maxTriangles": 1400,
-      "maxBytes": 131072,
+      "flatShading": false,
+      "maxTriangles": 2400,
+      "maxBytes": 163840,
       "maxMaterials": 4,
       "params": {
         "variant": "park-bench"
       },
-      "styleNotes": "Weathered timber-slat and wrought-iron neighborhood bench."
+      "styleNotes": "Weathered timber-slat and curved wrought-iron scroll neighborhood bench."
     },
     {
       "id": "wooden-fence",
       "kind": "environment",
       "source": "models/props.py",
       "pivot": "bottom-center",
-      "flatShading": true,
-      "maxTriangles": 1200,
-      "maxBytes": 131072,
+      "flatShading": false,
+      "maxTriangles": 2000,
+      "maxBytes": 163840,
       "maxMaterials": 4,
       "params": {
         "variant": "wooden-fence"
       },
-      "styleNotes": "Modular 3.0m dark-stained backyard wooden privacy fence section."
+      "styleNotes": "Modular 3.0m dark-stained backyard wooden privacy fence section with beveled planks and pyramid-capped posts."
     }
   ]
 }

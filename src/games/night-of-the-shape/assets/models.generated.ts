@@ -4,17 +4,17 @@
 // @source-hash townsperson-jacket:2de55ea93cde268b
 // @source-hash townsperson-coat:5c0523ebfe1e0b39
 // @source-hash townsperson-sweater:56220042cd7d8198
-// @source-hash kitchen-knife:43a1733a00dc88bf
-// @source-hash suburban-house-a:b9213adf62e5ab86
-// @source-hash suburban-house-b:f3c4a80f03ca8906
-// @source-hash suburban-house-open:377fdbd237a62b40
-// @source-hash retro-sedan:e64ba50c55a14f96
-// @source-hash street-lamp:df2f5ca35207aa0f
-// @source-hash autumn-tree:d36c50bfbf867001
-// @source-hash hedge-row:b2b3f5b25f9f0f3e
-// @source-hash jack-o-lantern:11defe24fde97b18
-// @source-hash park-bench:57f8700a95aae10d
-// @source-hash wooden-fence:0de7b96062d38a32
+// @source-hash kitchen-knife:0a4f4a0dcc859d68
+// @source-hash suburban-house-a:be79c659d615f221
+// @source-hash suburban-house-b:221c4ba29a7c8717
+// @source-hash suburban-house-open:82ba8a2ddde23dac
+// @source-hash retro-sedan:3a1f91697e2691e3
+// @source-hash street-lamp:e0215929368b2b72
+// @source-hash autumn-tree:a230701800d888db
+// @source-hash hedge-row:2ff0e9a7c0429e72
+// @source-hash jack-o-lantern:89e18da2ee2e3657
+// @source-hash park-bench:f05a08422722e721
+// @source-hash wooden-fence:872b86f32d8cacdb
 
 import type { CompiledModelAsset } from "../../../shared/modelAssets.ts";
 import theShapeModelUrl from "./the-shape.glb";
@@ -99,11 +99,11 @@ export const KITCHEN_KNIFE_MODEL: CompiledModelAsset = {
   kind: "prop",
   pivot: "preserve",
   bounds: {
-    width: 0.036,
-    height: 0.073,
-    depth: 0.52,
+    width: 0.038,
+    height: 0.074,
+    depth: 0.535,
   },
-  triangles: 182,
+  triangles: 388,
   materials: 3,
   animations: [],
 };
@@ -114,11 +114,11 @@ export const SUBURBAN_HOUSE_A_MODEL: CompiledModelAsset = {
   kind: "environment",
   pivot: "bottom-center",
   bounds: {
-    width: 9.55,
-    height: 7.331,
-    depth: 8.914,
+    width: 9.59,
+    height: 7.68,
+    depth: 8.929,
   },
-  triangles: 1328,
+  triangles: 2636,
   materials: 8,
   animations: [],
 };
@@ -129,11 +129,11 @@ export const SUBURBAN_HOUSE_B_MODEL: CompiledModelAsset = {
   kind: "environment",
   pivot: "bottom-center",
   bounds: {
-    width: 8.925,
-    height: 6,
-    depth: 8.75,
+    width: 9.07,
+    height: 6.47,
+    depth: 8.79,
   },
-  triangles: 716,
+  triangles: 1432,
   materials: 8,
   animations: [],
 };
@@ -144,11 +144,11 @@ export const SUBURBAN_HOUSE_OPEN_MODEL: CompiledModelAsset = {
   kind: "environment",
   pivot: "preserve",
   bounds: {
-    width: 9.445,
-    height: 6,
-    depth: 8.463,
+    width: 9.53,
+    height: 6.31,
+    depth: 8.493,
   },
-  triangles: 1544,
+  triangles: 2896,
   materials: 8,
   animations: [],
 };
@@ -159,11 +159,11 @@ export const RETRO_SEDAN_MODEL: CompiledModelAsset = {
   kind: "vehicle",
   pivot: "bottom-center",
   bounds: {
-    width: 1.98,
-    height: 1.49,
-    depth: 4.58,
+    width: 2.15,
+    height: 1.52,
+    depth: 4.68,
   },
-  triangles: 748,
+  triangles: 2496,
   materials: 7,
   animations: [],
 };
@@ -174,11 +174,11 @@ export const STREET_LAMP_MODEL: CompiledModelAsset = {
   kind: "environment",
   pivot: "bottom-center",
   bounds: {
-    width: 0.568,
+    width: 0.716,
     height: 4.8,
-    depth: 0.549,
+    depth: 0.517,
   },
-  triangles: 224,
+  triangles: 1164,
   materials: 2,
   animations: [],
 };
@@ -189,11 +189,11 @@ export const AUTUMN_TREE_MODEL: CompiledModelAsset = {
   kind: "environment",
   pivot: "bottom-center",
   bounds: {
-    width: 4.844,
+    width: 4.768,
     height: 6.8,
-    depth: 4.326,
+    depth: 4.254,
   },
-  triangles: 688,
+  triangles: 3600,
   materials: 4,
   animations: [],
 };
@@ -204,12 +204,12 @@ export const HEDGE_ROW_MODEL: CompiledModelAsset = {
   kind: "environment",
   pivot: "bottom-center",
   bounds: {
-    width: 4.184,
-    height: 1.872,
-    depth: 1.105,
+    width: 4.386,
+    height: 1.782,
+    depth: 1.304,
   },
-  triangles: 244,
-  materials: 2,
+  triangles: 3588,
+  materials: 4,
   animations: [],
 };
 
@@ -219,11 +219,11 @@ export const JACK_O_LANTERN_MODEL: CompiledModelAsset = {
   kind: "prop",
   pivot: "bottom-center",
   bounds: {
-    width: 0.45,
+    width: 0.521,
     height: 0.44,
-    depth: 0.467,
+    depth: 0.529,
   },
-  triangles: 732,
+  triangles: 1348,
   materials: 3,
   animations: [],
 };
@@ -234,11 +234,11 @@ export const PARK_BENCH_MODEL: CompiledModelAsset = {
   kind: "prop",
   pivot: "bottom-center",
   bounds: {
-    width: 1.8,
-    height: 1.002,
-    depth: 0.515,
+    width: 1.84,
+    height: 0.98,
+    depth: 0.552,
   },
-  triangles: 360,
+  triangles: 932,
   materials: 2,
   animations: [],
 };
@@ -249,11 +249,11 @@ export const WOODEN_FENCE_MODEL: CompiledModelAsset = {
   kind: "environment",
   pivot: "bottom-center",
   bounds: {
-    width: 3.05,
-    height: 1.72,
-    depth: 0.14,
+    width: 3.09,
+    height: 1.821,
+    depth: 0.17,
   },
-  triangles: 280,
+  triangles: 904,
   materials: 2,
   animations: [],
 };
