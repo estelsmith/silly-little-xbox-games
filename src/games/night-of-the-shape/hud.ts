@@ -129,6 +129,23 @@ const HUD_STYLES = `
   pointer-events: none;
   transition: opacity 160ms linear;
 }
+.shape-letterbox-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 58px;
+  background: #04060a;
+  pointer-events: none;
+  display: none;
+}
+.shape-letterbox-bar.top {
+  top: 0;
+  border-bottom: 1px solid rgba(185, 28, 28, 0.35);
+}
+.shape-letterbox-bar.bottom {
+  bottom: 0;
+  border-top: 1px solid rgba(185, 28, 28, 0.35);
+}
 .shape-panel {
   background: rgba(10, 12, 18, 0.90);
   border: 2px solid rgba(110, 122, 148, 0.35);
@@ -563,6 +580,8 @@ export class StalkerHud {
   private readonly root: HTMLDivElement | null;
 
   private readonly vignetteEl: HTMLDivElement | null = null;
+  private readonly letterboxTopEl: HTMLDivElement | null = null;
+  private readonly letterboxBottomEl: HTMLDivElement | null = null;
   private readonly gameplayLayer: HTMLDivElement | null = null;
   private readonly targetsValEl: HTMLDivElement | null = null;
   private readonly clockEl: HTMLDivElement | null = null;
@@ -585,6 +604,7 @@ export class StalkerHud {
   private readonly victorySlashesEl: HTMLDivElement | null = null;
 
   private lastMode: GameMode | null = null;
+  private lastKillCamActive: boolean | null = null;
   private lastPauseGamepadActive: boolean | null = null;
   private lastTargetsText = "";
   private lastClockText = "";
@@ -628,6 +648,17 @@ export class StalkerHud {
     vignette.className = "shape-vignette";
     root.appendChild(vignette);
     this.vignetteEl = vignette;
+
+    // Cinematic letterbox bars shown during 3rd-person silent kill cams
+    const lbTop = doc.createElement("div");
+    lbTop.className = "shape-letterbox-bar top";
+    lbTop.dataset["killCamLetterbox"] = "true";
+    const lbBottom = doc.createElement("div");
+    lbBottom.className = "shape-letterbox-bar bottom";
+    root.appendChild(lbTop);
+    root.appendChild(lbBottom);
+    this.letterboxTopEl = lbTop;
+    this.letterboxBottomEl = lbBottom;
 
     // --- Live Gameplay HUD (clean, zero controller hint clutter) ---
     const gameplay = doc.createElement("div");
@@ -967,14 +998,30 @@ export class StalkerHud {
     }
     const sim = this.sim;
 
-    if (this.lastMode !== sim.mode) {
+    const killCamActive = sim.mode === "playing" && sim.activeKillCam !== null;
+    if (this.lastMode !== sim.mode || this.lastKillCamActive !== killCamActive) {
       this.lastMode = sim.mode;
+      this.lastKillCamActive = killCamActive;
       if (this.gameplayLayer) {
-        this.gameplayLayer.style.display = sim.mode === "playing" ? "block" : "none";
+        this.gameplayLayer.style.display =
+          sim.mode === "playing" && !killCamActive ? "block" : "none";
+      }
+      if (this.letterboxTopEl && this.letterboxBottomEl) {
+        const lbDisplay = killCamActive ? "block" : "none";
+        this.letterboxTopEl.style.display = lbDisplay;
+        this.letterboxBottomEl.style.display = lbDisplay;
       }
       this.menuOverlay?.classList.toggle("visible", sim.mode === "menu");
       this.pauseOverlay?.classList.toggle("visible", sim.mode === "paused");
       this.victoryOverlay?.classList.toggle("visible", sim.mode === "victory");
+    }
+
+    if (killCamActive) {
+      if (this.vignetteEl) {
+        this.vignetteEl.style.boxShadow = "inset 0 0 130px rgba(150, 14, 20, 0.52)";
+        this.vignetteEl.style.opacity = "0.45";
+      }
+      return;
     }
 
     if (sim.mode === "menu") {

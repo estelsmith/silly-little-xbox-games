@@ -124,6 +124,27 @@ describe("mountNightOfTheShape", () => {
     debug.getActive()?.actions?.["setCameraMode"]?.("first-person");
     debug.getActive()?.actions?.["setSlashProgress"]?.(0.38);
     debug.getActive()?.actions?.["setSlashProgress"]?.(0);
+    debug.getActive()?.actions?.["setKillCam"]?.("rib-lift", 0.52, 0);
+    expect(debug.getState()?.["killCamActive"]).toBe(true);
+    expect(debug.getState()?.["killCamVariant"]).toBe("rib-lift");
+    debug.getActive()?.actions?.["setKillCam"]?.(null);
+    expect(debug.getState()?.["killCamActive"]).toBe(false);
+
+    // Opening the debug panel automatically freezes simulation, and kill cam preview buttons play live
+    debug.getActive()?.onPanelOpenChange?.(true);
+    expect(debug.getState()?.["debugPanelPaused"]).toBe(true);
+    debug.invoke("playKillCamHeadTilt");
+    expect(debug.getState()?.["killCamActive"]).toBe(true);
+    expect(debug.getState()?.["killCamVariant"]).toBe("head-tilt-slash");
+    debug.invoke("playKillCamBackLunge");
+    expect(debug.getState()?.["killCamVariant"]).toBe("back-lunge");
+    debug.invoke("playKillCamRibLift");
+    expect(debug.getState()?.["killCamVariant"]).toBe("rib-lift");
+    debug.invoke("killCamProgress", 0.5);
+    expect(debug.getState()?.["killCamActive"]).toBe(true);
+    debug.getActive()?.actions?.["setKillCam"]?.(null);
+    debug.getActive()?.onPanelOpenChange?.(false);
+    expect(debug.getState()?.["debugPanelPaused"]).toBe(false);
 
     debug.getActive()?.actions?.["setStalking"]?.(true);
     expect(debug.getState()?.["isStalking"]).toBe(true);

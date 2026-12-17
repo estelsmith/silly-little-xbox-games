@@ -35,6 +35,14 @@ import {
   type TownspersonModelVariant,
 } from "./config.ts";
 import {
+  KILL_CAM_TIMINGS,
+  KILL_CAM_VARIANTS,
+  computeKillCamPose,
+  getKillCamProgress,
+  type KillCamState,
+  type KillCamVariant,
+} from "./killCams.ts";
+import {
   buildTownColliders,
   getWaypointById,
   hasLineOfSight,
@@ -95,6 +103,12 @@ export type SimEvent =
       readonly z: number;
       readonly stealth: boolean;
     }
+  | {
+      readonly type: "killCamImpact";
+      readonly x: number;
+      readonly z: number;
+      readonly heavy: boolean;
+    }
   | { readonly type: "spotted"; readonly targetId: string; readonly x: number; readonly z: number }
   | { readonly type: "footstep"; readonly stalking: boolean }
   | { readonly type: "cameraToggle"; readonly mode: CameraPerspective }
@@ -130,6 +144,8 @@ export class StalkerSimulation {
   mode: GameMode = "menu";
   cameraMode: CameraPerspective = "first-person";
   frozen = false;
+  debugPanelPaused = false;
+  debugKillCamPlayback = false;
   returnToLauncherRequested = false;
 
   menuSelectedIndex = 0;
@@ -161,6 +177,8 @@ export class StalkerSimulation {
   nearestTargetAngleDiff = 0; // relative to player forward (-PI..PI)
   activeChaseCount = 0;
   toast: HudToast | null = null;
+  activeKillCam: KillCamState | null = null;
+  nextKillCamIndex = 0;
 
   private footstepAccum = 0;
   private readonly events: SimEvent[] = [];
@@ -201,6 +219,9 @@ export class StalkerSimulation {
     this.nearestTargetAngleDiff = 0;
     this.activeChaseCount = 0;
     this.footstepAccum = 0;
+    this.activeKillCam = null;
+    this.debugKillCamPlayback = false;
+    this.nextKillCamIndex = 0;
     this.toast = openMenu
       ? null
       : {
@@ -324,7 +345,7 @@ export class StalkerSimulation {
   }
 
   applyMouseLook(movementX: number, movementY: number): void {
-    if (this.mode !== "playing" || this.frozen) {
+    if (this.mode !== "playing" || this.frozen || this.activeKillCam !== null) {
       return;
     }
     const sensitivity = 0.0026;
@@ -333,6 +354,10 @@ export class StalkerSimulation {
       PLAYER_MIN_PITCH,
       Math.min(PLAYER_MAX_PITCH, this.playerPitch - movementY * sensitivity),
     );
+  }
+
+  isSimulationFrozen(): boolean {
+    return this.frozen || (this.debugPanelPaused && !this.debugKillCamPlayback);
   }
 
   getEliminatedCount(): number {
@@ -392,7 +417,7 @@ export class StalkerSimulation {
       return;
     }
 
-    if (this.frozen) {
+    if (this.isSimulationFrozen()) {
       this.refreshProximityMetrics();
       return;
     }
@@ -416,6 +441,13 @@ export class StalkerSimulation {
       if (this.toast.remainingSec <= 0) {
         this.toast = null;
       }
+    }
+
+    // Active 3rd-person silent kill cam sequence
+    if (this.activeKillCam !== null) {
+      this.updateActiveKillCam(dtSec, input);
+      this.refreshProximityMetrics();
+      return;
     }
 
     // Camera perspective toggle (Y / Q)
@@ -586,12 +618,15 @@ export class StalkerSimulation {
       (bestTarget.state === "suspicious" && bestTarget.suspicion < 0.75);
 
     if (wasUnaware) {
-      // Stealth ambush: instant silent takedown!
+      // Stealth ambush: instant silent takedown + cinematic 3rd-person kill cam!
       bestTarget.hp = 0;
       bestTarget.state = "eliminated";
       bestTarget.hitFlashTimer = 0.45;
       bestTarget.speed = 0;
+      bestTarget.eliminatedProgress = 0;
       this.stealthKills += 1;
+      const triggerVictoryOnEnd = this.getRemainingCount() === 0;
+      this.startKillCamForTarget(bestTarget, triggerVictoryOnEnd);
       this.pushEvent({
         type: "kill",
         targetId: bestTarget.id,
@@ -601,7 +636,7 @@ export class StalkerSimulation {
         stealth: true,
       });
       this.alertNearbyWitnesses(bestTarget.x, bestTarget.z, bestTarget.id, 7.5);
-      this.showToast(`SILENT AMBUSH — ${bestTarget.name} eliminated`, "stealth", 3.0);
+      this.showToast(`SILENT AMBUSH — ${bestTarget.name} eliminated`, "stealth", 3.2);
     } else {
       bestTarget.hp = Math.max(0, bestTarget.hp - 1);
       bestTarget.hitFlashTimer = 0.4;
@@ -618,6 +653,11 @@ export class StalkerSimulation {
         });
         this.alertNearbyWitnesses(bestTarget.x, bestTarget.z, bestTarget.id, DETECT_WITNESS_RANGE);
         this.showToast(`${bestTarget.name} eliminated`, "blood", 2.8);
+        if (this.getRemainingCount() === 0) {
+          this.mode = "victory";
+          this.victorySelectedIndex = 0;
+          this.pushEvent({ type: "victory" });
+        }
       } else {
         bestTarget.state = "fleeing";
         bestTarget.suspicion = 1;
@@ -634,8 +674,176 @@ export class StalkerSimulation {
         this.showToast(`${bestTarget.name} wounded — finish them!`, "alert", 2.5);
       }
     }
+  }
 
-    if (this.getRemainingCount() === 0) {
+  private startKillCamForTarget(
+    target: TownspersonEntity,
+    triggerVictoryOnEnd: boolean,
+    forcedVariant?: KillCamVariant,
+  ): void {
+    const variant =
+      forcedVariant ??
+      KILL_CAM_VARIANTS[this.nextKillCamIndex % KILL_CAM_VARIANTS.length] ??
+      "rib-lift";
+    if (!forcedVariant) {
+      this.nextKillCamIndex = (this.nextKillCamIndex + 1) % KILL_CAM_VARIANTS.length;
+    }
+    const timing = KILL_CAM_TIMINGS[variant];
+    const toTargetX = target.x - this.playerX;
+    const toTargetZ = target.z - this.playerZ;
+    const dist = Math.hypot(toTargetX, toTargetZ);
+    const killerYaw = dist > 0.01 ? Math.atan2(toTargetX, toTargetZ) : this.playerYaw;
+    // Step The Shape snugly behind/in front of the victim (~0.75m away) for crisp contact
+    const desiredKillerX = target.x - Math.sin(killerYaw) * 0.75;
+    const desiredKillerZ = target.z - Math.cos(killerYaw) * 0.75;
+    const safeKiller = resolveCircleMovement(
+      desiredKillerX,
+      desiredKillerZ,
+      PLAYER_RADIUS,
+      this.colliders,
+    );
+
+    this.playerX = safeKiller.x;
+    this.playerZ = safeKiller.z;
+    this.playerYaw = killerYaw;
+    this.playerSpeed = 0;
+    this.slashTimer = 0;
+    this.slashLungeTimer = 0;
+
+    this.activeKillCam = {
+      variant,
+      targetId: target.id,
+      targetName: target.name,
+      killerX: safeKiller.x,
+      killerZ: safeKiller.z,
+      killerYaw,
+      victimStartX: target.x,
+      victimStartZ: target.z,
+      victimStartYaw: target.yaw,
+      elapsedSec: 0,
+      durationSec: timing.durationSec,
+      primaryImpactFired: false,
+      secondaryImpactFired: false,
+      triggerVictoryOnEnd,
+    };
+  }
+
+  startDebugKillCam(
+    variant: KillCamVariant,
+    targetIndex?: number,
+    progress = 0.48,
+    livePreview = false,
+  ): void {
+    let target: TownspersonEntity | undefined;
+    if (typeof targetIndex === "number" && targetIndex >= 0) {
+      target = this.townspeople[targetIndex];
+    } else {
+      target =
+        this.townspeople.find((person) => person.state !== "eliminated") ?? this.townspeople[0];
+    }
+    if (!target) {
+      return;
+    }
+    if (target.state === "eliminated") {
+      // Reset already-downed target onto their open route start so repeated debug previews stay cleanly framed
+      const spec = TOWNSPEOPLE_SPECS.find((s) => s.id === target.id);
+      if (spec) {
+        const wp = getWaypointById(spec.startWaypoint);
+        target.x = wp.x;
+        target.z = wp.z;
+      }
+    }
+    target.hp = 0;
+    target.state = "eliminated";
+    target.speed = 0;
+    target.eliminatedProgress = 0;
+    this.mode = "playing";
+    this.startKillCamForTarget(target, false, variant);
+    if (this.activeKillCam) {
+      if (livePreview) {
+        this.activeKillCam.elapsedSec = 0;
+        this.activeKillCam.primaryImpactFired = false;
+        this.activeKillCam.secondaryImpactFired = false;
+        this.debugKillCamPlayback = true;
+      } else {
+        this.activeKillCam.elapsedSec =
+          Math.max(0, Math.min(1, progress)) * this.activeKillCam.durationSec;
+        this.activeKillCam.primaryImpactFired = true;
+        this.debugKillCamPlayback = false;
+      }
+    }
+  }
+
+  private updateActiveKillCam(dtSec: number, input: InputSnapshot): void {
+    const cam = this.activeKillCam;
+    if (!cam) {
+      return;
+    }
+    cam.elapsedSec += dtSec;
+    const progress = getKillCamProgress(cam);
+    const timing = KILL_CAM_TIMINGS[cam.variant];
+
+    if (!cam.primaryImpactFired && progress >= timing.primaryImpactProgress) {
+      cam.primaryImpactFired = true;
+      const pose = computeKillCamPose(cam);
+      this.pushEvent({
+        type: "killCamImpact",
+        x: pose.victim.x,
+        z: pose.victim.z,
+        heavy: true,
+      });
+    }
+    if (!cam.secondaryImpactFired && progress >= timing.secondaryImpactProgress) {
+      cam.secondaryImpactFired = true;
+      const pose = computeKillCamPose(cam);
+      this.pushEvent({
+        type: "killCamImpact",
+        x: pose.victim.x,
+        z: pose.victim.z,
+        heavy: false,
+      });
+    }
+
+    const skipRequested = cam.elapsedSec >= 0.45 && input.justPressed.cancel;
+    if (cam.elapsedSec >= cam.durationSec || skipRequested) {
+      this.finishActiveKillCam();
+    }
+  }
+
+  private finishActiveKillCam(): void {
+    const cam = this.activeKillCam;
+    if (!cam) {
+      return;
+    }
+    cam.elapsedSec = cam.durationSec;
+    const finalPose = computeKillCamPose(cam);
+    const victim = this.townspeople.find((p) => p.id === cam.targetId);
+    if (victim) {
+      const safePos = resolveCircleMovement(
+        finalPose.victim.x,
+        finalPose.victim.z,
+        TOWNSPERSON_RADIUS,
+        this.colliders,
+      );
+      victim.x = safePos.x;
+      victim.z = safePos.z;
+      victim.yaw = finalPose.victim.yaw;
+      victim.eliminatedProgress = 1;
+    }
+    const safeKiller = resolveCircleMovement(
+      finalPose.killer.x,
+      finalPose.killer.z,
+      PLAYER_RADIUS,
+      this.colliders,
+    );
+    this.playerX = safeKiller.x;
+    this.playerZ = safeKiller.z;
+    this.playerYaw = finalPose.killer.yaw;
+    this.actionGuardFrames = 2;
+    this.activeKillCam = null;
+    this.debugKillCamPlayback = false;
+
+    if (cam.triggerVictoryOnEnd) {
       this.mode = "victory";
       this.victorySelectedIndex = 0;
       this.pushEvent({ type: "victory" });

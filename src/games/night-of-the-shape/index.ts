@@ -5,6 +5,7 @@ import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import type { CustomGameContext, GameRuntimeHandle } from "../../shared/types.ts";
 import { GAME_ID, GAME_TITLE, SLASH_DURATION_SEC } from "./config.ts";
 import { StalkerHud } from "./hud.ts";
+import { getKillCamProgress, KILL_CAM_VARIANTS, type KillCamVariant } from "./killCams.ts";
 import { StalkerSimulation, type SimEvent } from "./simulation.ts";
 import { StalkerSoundPlayer } from "./sound.ts";
 import { TownWorldRenderer } from "./worldRenderer.ts";
@@ -103,6 +104,14 @@ export function mountNightOfTheShape(
                 strongMagnitude: 0.85,
               });
               break;
+            case "killCamImpact":
+              sound.playHit(ev.heavy, true);
+              context.input.rumble?.({
+                durationMs: ev.heavy ? 240 : 140,
+                weakMagnitude: ev.heavy ? 0.75 : 0.45,
+                strongMagnitude: ev.heavy ? 0.9 : 0.55,
+              });
+              break;
             case "spotted":
               sound.playSpotted();
               context.input.rumble?.({
@@ -176,7 +185,10 @@ export function mountNightOfTheShape(
         const isLocked = typeof document !== "undefined" && document.pointerLockElement === canvas;
         if (wasPointerLocked && !isLocked) {
           const shouldIgnore =
-            intentionalPointerUnlock || debugPanelOpen || sim.frozen || sim.mode !== "playing";
+            intentionalPointerUnlock ||
+            debugPanelOpen ||
+            sim.isSimulationFrozen() ||
+            sim.mode !== "playing";
           intentionalPointerUnlock = false;
           if (!shouldIgnore) {
             sim.setPaused(true);
@@ -189,7 +201,7 @@ export function mountNightOfTheShape(
       };
 
       const handleMouseMove = (event: MouseEvent): void => {
-        if (sim.mode !== "playing" || sim.frozen || debugPanelOpen) {
+        if (sim.mode !== "playing" || sim.isSimulationFrozen() || debugPanelOpen) {
           return;
         }
         const isLocked = typeof document !== "undefined" && document.pointerLockElement === canvas;
@@ -229,9 +241,15 @@ export function mountNightOfTheShape(
           dispatchEvents(events);
         }
 
-        const atmosphereActive = sim.mode === "playing" && !sim.frozen;
+        const atmosphereActive = sim.mode === "playing" && !sim.isSimulationFrozen();
         sound.setAtmosphere(atmosphereActive, sim.heartbeatIntensity, sim.activeChaseCount > 0);
         renderer.update(dtSeconds);
+        hud.update(isXboxControlsActive());
+      };
+
+      const playDebugKillCam = (variant: KillCamVariant): void => {
+        sim.startDebugKillCam(variant, undefined, 0, true);
+        renderer.update(0);
         hud.update(isXboxControlsActive());
       };
 
@@ -240,6 +258,8 @@ export function mountNightOfTheShape(
         title: GAME_TITLE,
         onPanelOpenChange(open: boolean) {
           debugPanelOpen = open;
+          sim.debugPanelPaused = open;
+          sim.debugKillCamPlayback = false;
           if (open) {
             releasePointerLock();
           }
@@ -260,9 +280,58 @@ export function mountNightOfTheShape(
             label: "Step Frame",
             run: () => {
               const prevFrozen = sim.frozen;
+              const prevDebugPaused = sim.debugPanelPaused;
               sim.frozen = false;
+              sim.debugPanelPaused = false;
               stepFrame(FIXED_STEP_SECONDS);
               sim.frozen = prevFrozen;
+              sim.debugPanelPaused = prevDebugPaused;
+            },
+          },
+          {
+            kind: "action",
+            id: "playKillCamRibLift",
+            label: "Play Kill Cam: Rib-Lift",
+            run: () => {
+              playDebugKillCam("rib-lift");
+            },
+          },
+          {
+            kind: "action",
+            id: "playKillCamHeadTilt",
+            label: "Play Kill Cam: Head-Tilt Slash",
+            run: () => {
+              playDebugKillCam("head-tilt-slash");
+            },
+          },
+          {
+            kind: "action",
+            id: "playKillCamBackLunge",
+            label: "Play Kill Cam: Back-Lunge",
+            run: () => {
+              playDebugKillCam("back-lunge");
+            },
+          },
+          {
+            kind: "number",
+            id: "killCamProgress",
+            label: "Kill Cam Scrub",
+            min: 0,
+            max: 1,
+            step: 0.05,
+            presets: [0, 0.25, 0.5, 0.75, 1],
+            get: () =>
+              sim.activeKillCam ? Number(getKillCamProgress(sim.activeKillCam).toFixed(2)) : 0,
+            set: (value) => {
+              const clamped = Math.max(0, Math.min(1, value));
+              if (!sim.activeKillCam) {
+                sim.startDebugKillCam("rib-lift", undefined, clamped, false);
+              } else {
+                sim.debugKillCamPlayback = false;
+                sim.activeKillCam.elapsedSec = clamped * sim.activeKillCam.durationSec;
+              }
+              renderer.update(0);
+              hud.update(isXboxControlsActive());
             },
           },
           {
@@ -358,6 +427,25 @@ export function mountNightOfTheShape(
               hud.update(isXboxControlsActive());
             }
           },
+          setKillCam: (variant: unknown, progress?: unknown, targetIndex?: unknown) => {
+            if (variant === null) {
+              sim.activeKillCam = null;
+              renderer.update(0);
+              hud.update(isXboxControlsActive());
+              return;
+            }
+            const validVariant: KillCamVariant | undefined = KILL_CAM_VARIANTS.find(
+              (v) => v === variant,
+            );
+            if (!validVariant) return;
+            sim.startDebugKillCam(
+              validVariant,
+              typeof targetIndex === "number" ? targetIndex : 0,
+              typeof progress === "number" ? progress : 0.48,
+            );
+            renderer.update(0);
+            hud.update(isXboxControlsActive());
+          },
           triggerVictory: () => {
             for (const person of sim.townspeople) {
               person.hp = 0;
@@ -381,7 +469,10 @@ export function mountNightOfTheShape(
           mode: sim.mode,
           isPaused: sim.mode === "paused",
           frozen: sim.frozen,
+          debugPanelPaused: sim.debugPanelPaused,
           cameraMode: sim.cameraMode,
+          killCamActive: sim.activeKillCam !== null,
+          killCamVariant: sim.activeKillCam?.variant ?? null,
           isStalking: sim.isStalking,
           x: Number(sim.playerX.toFixed(2)),
           z: Number(sim.playerZ.toFixed(2)),
@@ -411,6 +502,8 @@ export function mountNightOfTheShape(
           hud.resize(width, height);
         },
         onDispose(): void {
+          sim.debugPanelPaused = false;
+          sim.debugKillCamPlayback = false;
           if (
             typeof document !== "undefined" &&
             typeof document.removeEventListener === "function"

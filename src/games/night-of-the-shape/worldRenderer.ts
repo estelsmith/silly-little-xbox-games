@@ -29,6 +29,11 @@ import {
   TOWN_PROPS,
   TOWN_STREETLAMPS,
 } from "./config.ts";
+import {
+  computeKillCamPose,
+  type KillCamCharacterPose,
+  type KillCamFramePose,
+} from "./killCams.ts";
 import { ShapeModelCatalog, type ShapeModelId } from "./modelCatalog.ts";
 import type { SimEvent, StalkerSimulation, TownspersonEntity } from "./simulation.ts";
 import { clampCameraDistance } from "./townMap.ts";
@@ -62,6 +67,7 @@ interface ParticleSlot {
   vx: number;
   vy: number;
   vz: number;
+  baseScale: number;
   age: number;
   lifetime: number;
 }
@@ -108,6 +114,33 @@ function createTaperedSlashMesh(name: string, scene: Scene): Mesh {
   // Double-sided triangles so trail is crisp from any viewing angle
   const indices = [0, 1, 2, 1, 3, 2, 2, 3, 4, 0, 2, 1, 1, 2, 3, 2, 4, 3];
   const normals = [0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1];
+  const vData = new VertexData();
+  vData.positions = positions;
+  vData.indices = indices;
+  vData.normals = normals;
+  vData.applyToMesh(mesh);
+  return mesh;
+}
+
+function createThirdPersonSlashMesh(name: string, scene: Scene): Mesh {
+  // Sleek tapered curved crescent trail in ArmRightPivot's Y-Z plane trailing behind the kitchen knife blade
+  const mesh = new Mesh(name, scene);
+  const positions = [
+    // Leading blade-edge sliver (z = +0.18, y = 0)
+    0.0, 0.0, 0.18,
+    // Upper-mid curve (wide part of crescent)
+    0.0, 0.14, 0.12, 0.0, 0.06, -0.02,
+    // Mid-tail taper
+    0.0, 0.28, -0.04, 0.0, 0.21, -0.14,
+    // Sharp vanishing tail tip
+    0.0, 0.38, -0.26,
+  ];
+  const indices = [
+    0, 1, 2, 1, 3, 2, 2, 3, 4, 3, 5, 4,
+    // Backface so crescent is crisp from either side of the camera
+    0, 2, 1, 1, 2, 3, 2, 4, 3, 3, 4, 5,
+  ];
+  const normals = [1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0];
   const vData = new VertexData();
   vData.positions = positions;
   vData.indices = indices;
@@ -203,7 +236,7 @@ export function computeFpSlashPose(progress: number): FpSlashPose {
 }
 
 const MAX_STREET_LIGHTS = 4;
-const PARTICLE_POOL_SIZE = 28;
+const PARTICLE_POOL_SIZE = 42;
 
 function findNamedChildNode(root: TransformNode, suffix: string): TransformNode | null {
   const nodes = root.getChildTransformNodes(false);
@@ -325,13 +358,13 @@ export class TownWorldRenderer {
     this.redStainMesh.material = this.redStainMat;
     this.redStainMesh.isPickable = false;
 
-    // Third-person slash trail attached to The Shape's knife arm so it sweeps directly with the blade
+    // Third-person sleek tapered crescent slash trail attached to The Shape's knife arm
     this.slashArcMat = this.createMaterial("slash-arc-mat", new Color3(0, 0, 0), {
-      emissive: new Color3(0.95, 0.16, 0.14),
+      emissive: new Color3(0.86, 0.12, 0.11),
       alpha: 0,
       disableLighting: true,
     });
-    this.slashArcMesh = CreateBox("slash-arc", { width: 0.08, height: 0.48, depth: 0.46 }, scene);
+    this.slashArcMesh = createThirdPersonSlashMesh("slash-arc", scene);
     this.slashArcMesh.material = this.slashArcMat;
     this.slashArcMesh.isPickable = false;
     this.slashArcMesh.setEnabled(false);
@@ -365,13 +398,14 @@ export class TownWorldRenderer {
     this.fpSlashTrailMesh.isPickable = false;
     this.fpSlashTrailMesh.setEnabled(false);
 
-    // Hit / crimson mist particle pool
-    this.hitParticleMat = this.createMaterial("hit-particle-mat", new Color3(0, 0, 0), {
-      emissive: new Color3(0.82, 0.08, 0.1),
-      disableLighting: true,
+    // Hit / dark-crimson blood droplet spray pool (varied organic spheres, never blocky cubes)
+    this.hitParticleMat = this.createMaterial("hit-particle-mat", new Color3(0.46, 0.02, 0.03), {
+      emissive: new Color3(0.28, 0.015, 0.02),
+      specular: new Color3(0.55, 0.16, 0.16),
+      maxSimultaneousLights: 4,
     });
     for (let i = 0; i < PARTICLE_POOL_SIZE; i += 1) {
-      const mesh = CreateBox(`vfx-mist-${String(i)}`, { size: 0.14 }, scene);
+      const mesh = CreateSphere(`vfx-blood-${String(i)}`, { diameter: 0.068, segments: 5 }, scene);
       mesh.material = this.hitParticleMat;
       mesh.isPickable = false;
       mesh.setEnabled(false);
@@ -381,6 +415,7 @@ export class TownWorldRenderer {
         vx: 0,
         vy: 0,
         vz: 0,
+        baseScale: 1,
         age: 0,
         lifetime: 0.45,
       });
@@ -718,9 +753,9 @@ export class TownWorldRenderer {
     this.attachCompiledRig(this.playerRig, "the-shape", "player-the-shape");
     if (this.playerRig.armRight) {
       this.slashArcMesh.parent = this.playerRig.armRight;
-      // Trail directly behind the kitchen knife blade in ArmRightPivot local space
-      this.slashArcMesh.position.set(-0.025, -0.34, 0.42);
-      this.slashArcMesh.rotation.set(0.18, 0, 0);
+      // Trail directly behind the kitchen knife blade edge in ArmRightPivot local space
+      this.slashArcMesh.position.set(-0.025, -0.46, 0.4);
+      this.slashArcMesh.rotation.set(0.16, 0, 0);
     }
 
     // 2. Replace First-Person kitchen knife viewmodel (held upright & angled forward like DbD Myers)
@@ -778,6 +813,8 @@ export class TownWorldRenderer {
     for (const ev of events) {
       if (ev.type === "hit" || ev.type === "kill") {
         this.spawnHitBurst(ev.x, 1.15, ev.z, ev.type === "kill" ? 14 : 7);
+      } else if (ev.type === "killCamImpact") {
+        this.spawnHitBurst(ev.x, 1.38, ev.z, ev.heavy ? 16 : 10);
       }
     }
   }
@@ -787,16 +824,24 @@ export class TownWorldRenderer {
       const slot = this.particles[this.particleCursor % this.particles.length];
       this.particleCursor += 1;
       if (!slot) continue;
-      const angle = (i / count) * Math.PI * 2 + (this.particleCursor % 7) * 0.25;
-      const speed = 1.4 + ((i * 19) % 10) * 0.24;
+      const seed = (this.particleCursor * 37 + i * 17) % 29;
+      const angle = (i / count) * Math.PI * 2 + (seed % 7) * 0.22;
+      const speed = 1.05 + ((i * 19 + seed) % 12) * 0.21;
+      const jitterR = 0.05 + (seed % 5) * 0.025;
       slot.active = true;
       slot.age = 0;
-      slot.lifetime = 0.36 + ((i * 13) % 5) * 0.06;
+      slot.lifetime = 0.34 + ((i * 13 + seed) % 6) * 0.055;
+      slot.baseScale = 0.48 + ((i * 7 + seed) % 9) * 0.1;
       slot.vx = Math.cos(angle) * speed;
-      slot.vy = 1.4 + ((i * 11) % 6) * 0.35;
+      slot.vy = 0.95 + ((i * 11 + seed) % 7) * 0.32;
       slot.vz = Math.sin(angle) * speed;
-      slot.mesh.position.set(x, y, z);
-      slot.mesh.scaling.setAll(1);
+      slot.mesh.position.set(
+        x + Math.cos(angle) * jitterR,
+        y + ((seed % 5) - 2) * 0.06,
+        z + Math.sin(angle) * jitterR,
+      );
+      slot.mesh.rotation.set(0.35, -angle, 0.25);
+      slot.mesh.scaling.set(slot.baseScale * 0.72, slot.baseScale * 1.4, slot.baseScale * 0.72);
       slot.mesh.setEnabled(true);
     }
   }
@@ -805,22 +850,64 @@ export class TownWorldRenderer {
     if (this.disposed) {
       return;
     }
-    if (!this.sim.frozen) {
+    if (!this.sim.isSimulationFrozen()) {
       this.animClock += dtSec;
     }
 
-    this.updatePlayerVisuals();
-    this.updateTownspeopleVisuals();
-    this.updateCamera(dtSec);
+    const killCamPose = this.sim.activeKillCam ? computeKillCamPose(this.sim.activeKillCam) : null;
+
+    this.updatePlayerVisuals(killCamPose);
+    this.updateTownspeopleVisuals(killCamPose);
+    this.updateCamera(dtSec, killCamPose);
     this.updateNearestStreetLights();
     this.updateParticles(dtSec);
   }
 
-  private updatePlayerVisuals(): void {
+  private applyCharacterPose(rig: CharacterRigRefs, pose: KillCamCharacterPose): void {
+    rig.root.position.set(pose.x, pose.y, pose.z);
+    rig.root.rotation.set(pose.bodyPitchX, pose.yaw, 0);
+    if (rig.torso) {
+      rig.torso.rotation.set(pose.torsoX, pose.torsoY, 0);
+    }
+    if (rig.head) {
+      rig.head.rotation.set(pose.headX, pose.headY, pose.headZ);
+    }
+    if (rig.armLeft) {
+      rig.armLeft.rotation.set(pose.armLeftX, 0, pose.armLeftZ);
+    }
+    if (rig.armRight) {
+      rig.armRight.rotation.set(pose.armRightX, pose.armRightY, pose.armRightZ);
+    }
+    if (rig.legLeft) {
+      rig.legLeft.rotation.set(pose.legLeftX, 0, 0);
+    }
+    if (rig.legRight) {
+      rig.legRight.rotation.set(pose.legRightX, 0, 0);
+    }
+  }
+
+  private updatePlayerVisuals(killCamPose: KillCamFramePose | null): void {
     const sim = this.sim;
+    if (killCamPose && sim.mode === "playing") {
+      // Force 3rd-person articulated Shape during silent kill cam
+      this.playerRig.root.setEnabled(true);
+      this.fpKnifeRoot.setEnabled(false);
+      this.fpSlashTrailMesh.setEnabled(false);
+      this.redStainMesh.setEnabled(false);
+      this.applyCharacterPose(this.playerRig, killCamPose.killer);
+      if (killCamPose.killer.slashTrailAlpha > 0.01) {
+        this.slashArcMesh.setEnabled(true);
+        this.slashArcMat.alpha = killCamPose.killer.slashTrailAlpha;
+      } else {
+        this.slashArcMesh.setEnabled(false);
+      }
+      return;
+    }
+
     const isThirdPerson = sim.cameraMode === "third-person" || sim.mode === "menu";
     this.playerRig.root.setEnabled(isThirdPerson);
     this.fpKnifeRoot.setEnabled(!isThirdPerson && sim.mode === "playing");
+    this.playerRig.root.rotation.x = 0;
 
     if (sim.mode === "menu") {
       // Hero title-screen pose: The Shape standing on the right side of Main St facing 3/4 toward camera
@@ -950,14 +1037,29 @@ export class TownWorldRenderer {
     this.redStainMat.alpha = sim.activeChaseCount > 0 ? 0.22 : 0.11;
   }
 
-  private updateTownspeopleVisuals(): void {
+  private updateTownspeopleVisuals(killCamPose: KillCamFramePose | null): void {
     const sim = this.sim;
+    const activeTargetId =
+      killCamPose && sim.mode === "playing" ? sim.activeKillCam?.targetId : null;
     for (const person of sim.townspeople) {
       const vis = this.townVisuals.get(person.id);
       if (!vis) continue;
 
+      if (killCamPose && person.id === activeTargetId) {
+        this.applyCharacterPose(vis.rig, killCamPose.victim);
+        vis.markerRoot.setEnabled(false);
+        vis.auraRing.setEnabled(false);
+        continue;
+      }
+
       vis.rig.root.position.set(person.x, 0, person.z);
       vis.rig.root.rotation.y = person.yaw;
+      if (vis.rig.armLeft) vis.rig.armLeft.rotation.z = 0;
+      if (vis.rig.armRight) vis.rig.armRight.rotation.z = 0;
+      if (vis.rig.head) {
+        vis.rig.head.rotation.x = 0;
+        vis.rig.head.rotation.z = 0;
+      }
 
       if (person.state === "eliminated") {
         // Dramatic fall to ground
@@ -1026,7 +1128,7 @@ export class TownWorldRenderer {
     }
   }
 
-  private updateCamera(dtSec: number): void {
+  private updateCamera(dtSec: number, killCamPose: KillCamFramePose | null): void {
     const sim = this.sim;
 
     if (sim.mode === "menu") {
@@ -1034,6 +1136,31 @@ export class TownWorldRenderer {
       const sway = Math.sin(this.animClock * 0.25) * 0.24;
       this.camera.position.set(-2.6 + sway, 1.82, -25.4);
       this.camera.setTarget(new Vector3(0.15, 1.62, -12.0));
+      return;
+    }
+
+    if (killCamPose && sim.mode === "playing") {
+      const camGoal = killCamPose.camera;
+      const dx = camGoal.desiredX - camGoal.originX;
+      const dz = camGoal.desiredZ - camGoal.originZ;
+      const desiredDist = Math.hypot(dx, dz);
+      let camX = camGoal.desiredX;
+      let camZ = camGoal.desiredZ;
+      if (desiredDist > 0.05) {
+        const safeDist = clampCameraDistance(
+          camGoal.originX,
+          camGoal.originZ,
+          dx / desiredDist,
+          dz / desiredDist,
+          desiredDist,
+          sim.colliders,
+          1.35,
+        );
+        camX = camGoal.originX + (dx / desiredDist) * safeDist;
+        camZ = camGoal.originZ + (dz / desiredDist) * safeDist;
+      }
+      this.camera.position.set(camX, camGoal.desiredY, camZ);
+      this.camera.setTarget(new Vector3(camGoal.lookX, camGoal.lookY, camGoal.lookZ));
       return;
     }
 
@@ -1107,7 +1234,7 @@ export class TownWorldRenderer {
   }
 
   private updateParticles(dtSec: number): void {
-    if (dtSec <= 0 || this.sim.frozen) {
+    if (dtSec <= 0 || this.sim.isSimulationFrozen()) {
       return;
     }
     for (const slot of this.particles) {
@@ -1118,12 +1245,18 @@ export class TownWorldRenderer {
         slot.mesh.setEnabled(false);
         continue;
       }
-      slot.vy -= 5.8 * dtSec;
+      slot.vy -= 6.8 * dtSec;
       slot.mesh.position.x += slot.vx * dtSec;
-      slot.mesh.position.y = Math.max(0.06, slot.mesh.position.y + slot.vy * dtSec);
+      slot.mesh.position.y = Math.max(0.03, slot.mesh.position.y + slot.vy * dtSec);
       slot.mesh.position.z += slot.vz * dtSec;
-      const scale = Math.max(0.1, 1 - slot.age / slot.lifetime);
-      slot.mesh.scaling.setAll(scale);
+      const lifeRatio = Math.max(0.12, 1 - slot.age / slot.lifetime);
+      const s = slot.baseScale * lifeRatio;
+      // Flatten slightly on pavement impact, elongate slightly while airborne
+      if (slot.mesh.position.y <= 0.035) {
+        slot.mesh.scaling.set(s * 1.45, s * 0.28, s * 1.45);
+      } else {
+        slot.mesh.scaling.set(s * 0.72, s * 1.4, s * 0.72);
+      }
     }
   }
 

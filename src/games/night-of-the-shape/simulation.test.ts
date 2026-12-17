@@ -134,6 +134,48 @@ describe("StalkerSimulation", () => {
     expect(sim.stealthKills).toBe(1);
     expect(sim.getEliminatedCount()).toBe(1);
     expect(events.some((e) => e.type === "kill" && e.stealth)).toBe(true);
+
+    // Silent ambush launches the 3rd-person kill cam (1st kill = rib-lift) and plays impact events
+    expect(sim.activeKillCam).not.toBeNull();
+    expect(sim.activeKillCam?.variant).toBe("rib-lift");
+    let sawKillCamImpact = false;
+    for (let i = 0; i < 160; i += 1) {
+      sim.update(1 / 60, makeInput());
+      if (sim.consumeEvents().some((e) => e.type === "killCamImpact")) {
+        sawKillCamImpact = true;
+      }
+      if (!sim.activeKillCam) break;
+    }
+    expect(sawKillCamImpact).toBe(true);
+    expect(sim.activeKillCam).toBeNull();
+    expect(victim.eliminatedProgress).toBe(1);
+
+    // Second & third silent kills cycle cleanly through head-tilt-slash and back-lunge
+    const expectedVariants = ["head-tilt-slash", "back-lunge"] as const;
+    for (let k = 0; k < expectedVariants.length; k += 1) {
+      const nextVictim = sim.townspeople[k + 1];
+      expect(nextVictim).toBeDefined();
+      if (!nextVictim) continue;
+      nextVictim.state = "routine_walk";
+      nextVictim.suspicion = 0;
+      nextVictim.yaw = 0;
+      sim.actionGuardFrames = 0;
+      sim.slashCooldown = 0;
+      sim.playerX = nextVictim.x;
+      sim.playerZ = nextVictim.z - 1.25;
+      sim.playerYaw = 0;
+      sim.update(1 / 60, makeInput({ justPressed: { triggerRight: true } }));
+      for (let i = 0; i < 10; i += 1) {
+        sim.update(1 / 60, makeInput());
+      }
+      expect(sim.activeKillCam?.variant).toBe(expectedVariants[k]);
+      // Skip early after 0.5s with cancel
+      for (let i = 0; i < 32; i += 1) {
+        sim.update(1 / 60, makeInput());
+      }
+      sim.update(1 / 60, makeInput({ justPressed: { cancel: true } }));
+      expect(sim.activeKillCam).toBeNull();
+    }
   });
 
   it("takes two slashes to eliminate an alerted fleeing townsperson and triggers victory when all are down", () => {
@@ -233,5 +275,35 @@ describe("StalkerSimulation", () => {
 
     sim.update(1 / 60, makeInput({ justPressed: { triggerRight: true } }));
     expect(sim.totalSlashes).toBe(1);
+  });
+
+  it("freezes simulation while debugPanelPaused is true, yet lets live debug kill cam previews play and re-freeze", () => {
+    const sim = new StalkerSimulation(false);
+    sim.actionGuardFrames = 0;
+    sim.debugPanelPaused = true;
+
+    const startClock = sim.elapsedNightSec;
+    const startZ = sim.playerZ;
+    sim.update(0.25, makeInput({ moveY: 1 }));
+    expect(sim.elapsedNightSec).toBe(startClock);
+    expect(sim.playerZ).toBe(startZ);
+
+    // Triggering a live debug kill cam preview plays through to completion and restores the debug pause
+    sim.startDebugKillCam("rib-lift", 0, 0, true);
+    expect(sim.activeKillCam?.variant).toBe("rib-lift");
+    expect(sim.isSimulationFrozen()).toBe(false);
+
+    let sawImpact = false;
+    for (let i = 0; i < 160; i += 1) {
+      sim.update(1 / 60, makeInput());
+      if (sim.consumeEvents().some((e) => e.type === "killCamImpact")) {
+        sawImpact = true;
+      }
+      if (!sim.activeKillCam) break;
+    }
+
+    expect(sawImpact).toBe(true);
+    expect(sim.activeKillCam).toBeNull();
+    expect(sim.isSimulationFrozen()).toBe(true);
   });
 });

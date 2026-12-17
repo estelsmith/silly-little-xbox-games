@@ -94,6 +94,27 @@ test.describe("Night of the Shape (3D Babylon.js)", () => {
       Number(window.__GAME_DEBUG__?.getState()?.["eliminated"] ?? 0),
     );
     expect(eliminatedAfterSlash).toBeGreaterThanOrEqual(1);
+    // Live silent kill automatically enters the 3rd-person kill cam with cinematic letterbox bars
+    const killCamActiveAfterSlash = await page.evaluate(
+      () => window.__GAME_DEBUG__?.getState()?.["killCamActive"] === true,
+    );
+    expect(killCamActiveAfterSlash).toBe(true);
+    await expect(page.locator('[data-kill-cam-letterbox="true"]')).toBeVisible();
+
+    // 2b. Deterministic Rib-Lift Silent Kill Cam snapshot (Shape hoisting victim off the ground!)
+    await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      dbg?.invoke("resetRun");
+      dbg?.invoke("freezeSim", true);
+      dbg?.getActive()?.actions?.["clearToast"]?.();
+      dbg?.getActive()?.actions?.["setPose"]?.(-5.6, -16.8, 0, 0);
+      dbg?.getActive()?.actions?.["setKillCam"]?.("rib-lift", 0.52, 0);
+    });
+    await waitForAnimationFrames(page, 4);
+    await expect(page).toHaveScreenshot("02b-kill-cam-rib-lift.png");
+    await page.evaluate(() => {
+      window.__GAME_DEBUG__?.getActive()?.actions?.["setKillCam"]?.(null);
+    });
 
     // 3. Switch to Third-Person Stalker view & verify foggy street + Stalking Sense
     await page.evaluate(() => {
