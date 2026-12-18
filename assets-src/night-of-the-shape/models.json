@@ -18,6 +18,34 @@
       "styleNotes": "Tall masked slasher in dark navy mechanic coveralls, smooth sculpted pale featureless mask with recessed dark eye hollows, cheekbones, nose bridge, tousled swept brown hair, work boots, and gleaming chef's kitchen knife in right hand; articulated named limb pivots."
     },
     {
+      "id": "jason-slasher",
+      "kind": "character",
+      "source": "models/characters.py",
+      "pivot": "preserve",
+      "flatShading": false,
+      "maxTriangles": 9500,
+      "maxBytes": 524288,
+      "maxMaterials": 8,
+      "params": {
+        "variant": "jason-slasher"
+      },
+      "styleNotes": "Broad-shouldered Jason Voorhees-inspired camp slasher wearing an aged ivory hockey mask with crimson forehead & cheek chevrons, air vents, and head straps over a dark olive utility jacket, charcoal shirt, work boots, and heavy steel machete in right hand; articulated named limb pivots."
+    },
+    {
+      "id": "ghost-slasher",
+      "kind": "character",
+      "source": "models/characters.py",
+      "pivot": "preserve",
+      "flatShading": false,
+      "maxTriangles": 9500,
+      "maxBytes": 524288,
+      "maxMaterials": 8,
+      "params": {
+        "variant": "ghost-slasher"
+      },
+      "styleNotes": "Hooded Ghostface-inspired slasher wearing an elongated stark white weeping-scream mask with drooping teardrop eyes and tall oval scream mouth inside a deep black draped cowl, jagged flowing sleeves, black leather gloves, and a chrome clip-point hunting knife in right hand; articulated named limb pivots."
+    },
+    {
       "id": "townsperson-jacket",
       "kind": "character",
       "source": "models/characters.py",
@@ -72,6 +100,34 @@
         "variant": "kitchen-knife"
       },
       "styleNotes": "Gleaming large chef's kitchen knife with ergonomically contoured dark riveted walnut handle, sculpted steel bolster, and flat-shaded tapered stainless blade."
+    },
+    {
+      "id": "camp-machete",
+      "kind": "prop",
+      "source": "models/props.py",
+      "pivot": "preserve",
+      "flatShading": false,
+      "maxTriangles": 2200,
+      "maxBytes": 163840,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "camp-machete"
+      },
+      "styleNotes": "Heavy weathered camp machete with wrapped dark grip, steel guard, rivets, and broad clipped-tip steel blade for Jason's first-person viewmodel."
+    },
+    {
+      "id": "hunting-knife",
+      "kind": "prop",
+      "source": "models/props.py",
+      "pivot": "preserve",
+      "flatShading": false,
+      "maxTriangles": 2200,
+      "maxBytes": 163840,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "hunting-knife"
+      },
+      "styleNotes": "Classic Buck-style clip-point hunting knife with glossy black contoured grip, gleaming chrome pommel cap, curved silver finger guard, and slender upturned steel blade for Ghost's first-person viewmodel."
     },
     {
       "id": "suburban-house-a",

@@ -3,7 +3,15 @@ import { Color4 } from "@babylonjs/core/Maths/math.color";
 import { mountBabylonGame } from "../../shared/babylonHost.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import type { CustomGameContext, GameRuntimeHandle } from "../../shared/types.ts";
-import { GAME_ID, GAME_TITLE, SLASH_DURATION_SEC, TOWN_HOUSES, type NightId } from "./config.ts";
+import {
+  GAME_ID,
+  GAME_TITLE,
+  getPlayableCharacterIndex,
+  PLAYABLE_CHARACTERS,
+  SLASH_DURATION_SEC,
+  TOWN_HOUSES,
+  type NightId,
+} from "./config.ts";
 import { StalkerHud } from "./hud.ts";
 import { getKillCamProgress, KILL_CAM_VARIANTS, type KillCamVariant } from "./killCams.ts";
 import { StalkerSimulation, type EvilWithinTier, type SimEvent } from "./simulation.ts";
@@ -445,6 +453,22 @@ export function mountNightOfTheShape(
           },
           {
             kind: "action",
+            id: "toggleCharacter",
+            label: "Cycle Character (Shape / Jason / Ghost)",
+            run: () => {
+              const curIdx = getPlayableCharacterIndex(sim.selectedCharacterId);
+              const nextSpec =
+                PLAYABLE_CHARACTERS[(curIdx + 1) % PLAYABLE_CHARACTERS.length] ??
+                PLAYABLE_CHARACTERS[0];
+              if (nextSpec) {
+                sim.selectCharacter(nextSpec.id);
+              }
+              renderer.update(0);
+              hud.update(isXboxControlsActive());
+            },
+          },
+          {
+            kind: "action",
             id: "toggleCamera",
             label: "Toggle 3rd/1st Person",
             run: () => {
@@ -474,6 +498,25 @@ export function mountNightOfTheShape(
             sim.openMainMenu();
             renderer.update(0);
             hud.update(isXboxControlsActive());
+          },
+          openCharacterSelect: () => {
+            sim.openCharacterSelect();
+            renderer.update(0);
+            hud.update(isXboxControlsActive());
+          },
+          setCharacterPreview: (characterId: unknown, snap?: unknown) => {
+            if (characterId === "the-shape" || characterId === "jason" || characterId === "ghost") {
+              sim.setCharacterPreviewIndex(getPlayableCharacterIndex(characterId), snap === true);
+              renderer.update(0);
+              hud.update(isXboxControlsActive());
+            }
+          },
+          selectCharacter: (characterId: unknown) => {
+            if (characterId === "the-shape" || characterId === "jason" || characterId === "ghost") {
+              sim.selectCharacter(characterId);
+              renderer.update(0);
+              hud.update(isXboxControlsActive());
+            }
           },
           setInputMode: (mode: unknown) => {
             if (mode === "xbox" || mode === "keyboard-mouse") {
@@ -603,6 +646,8 @@ export function mountNightOfTheShape(
           runtime: "babylon",
           mode: sim.mode,
           nightId: sim.selectedNightId,
+          selectedCharacter: sim.selectedCharacterId,
+          previewCharacter: sim.getPreviewCharacterId(),
           isPaused: sim.mode === "paused",
           frozen: sim.frozen,
           debugPanelPaused: sim.debugPanelPaused,

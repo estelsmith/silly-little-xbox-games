@@ -10,6 +10,7 @@ import { CreateCylinder } from "@babylonjs/core/Meshes/Builders/cylinderBuilder"
 import { CreateDisc } from "@babylonjs/core/Meshes/Builders/discBuilder";
 import { CreateGround } from "@babylonjs/core/Meshes/Builders/groundBuilder";
 import { CreateSphere } from "@babylonjs/core/Meshes/Builders/sphereBuilder";
+import { CreateTorus } from "@babylonjs/core/Meshes/Builders/torusBuilder";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { VertexData } from "@babylonjs/core/Meshes/mesh.vertexData";
 import "@babylonjs/core/Meshes/thinInstanceMesh";
@@ -22,6 +23,7 @@ import {
   CAMERA_THIRD_PERSON_HEIGHT,
   CAMERA_THIRD_PERSON_SHOULDER_X,
   CAMERA_THIRD_PERSON_STALK_DISTANCE,
+  PLAYABLE_CHARACTERS,
   PLAYER_EYE_HEIGHT,
   SIDEWALK_OUTER_HALF_WIDTH,
   STREET_HALF_WIDTH,
@@ -30,6 +32,7 @@ import {
   TOWN_HOUSES,
   TOWN_PROPS,
   TOWN_STREETLAMPS,
+  type PlayableCharacterId,
 } from "./config.ts";
 import {
   computeKillCamPose,
@@ -292,7 +295,13 @@ export class TownWorldRenderer {
   private readonly moonHaloMats: StandardMaterial[] = [];
   private lastBloodMoon: boolean | null = null;
 
-  private playerRig: CharacterRigRefs;
+  private readonly playerRigs: Record<PlayableCharacterId, CharacterRigRefs>;
+  private lastSlashArcOwner: PlayableCharacterId | null = null;
+  private selectGlowRoot: TransformNode;
+  private selectGlowOuter: Mesh;
+  private selectGlowInner: Mesh;
+  private selectGlowOuterMat: StandardMaterial;
+  private selectGlowInnerMat: StandardMaterial;
   private redStainMesh: Mesh;
   private redStainMat: StandardMaterial;
   private slashArcMesh: Mesh;
@@ -301,6 +310,8 @@ export class TownWorldRenderer {
   private fpSlashTrailMat: StandardMaterial;
   private fpKnifeRoot: TransformNode;
   private fpKnifeInstance: ModelInstance | null = null;
+  private fpMacheteInstance: ModelInstance | null = null;
+  private fpHuntingKnifeInstance: ModelInstance | null = null;
   private fpKnifeFallback: Mesh;
 
   private readonly townVisuals = new Map<string, TownspersonVisual>();
@@ -448,8 +459,49 @@ export class TownWorldRenderer {
       });
     }
 
-    // Create initial fallback player & townsperson rigs (swapped cleanly when GLBs load)
-    this.playerRig = this.createFallbackCharacter("player-shape", new Color3(0.1, 0.14, 0.22), 1.9);
+    // Create glowing selection indicator ring + aura placed beneath the highlighted character's feet
+    this.selectGlowRoot = new TransformNode("char-select-glow-root", scene);
+    this.selectGlowOuterMat = this.createMaterial("char-select-glow-outer", new Color3(0, 0, 0), {
+      emissive: new Color3(0.95, 0.14, 0.12),
+      alpha: 0.34,
+      disableLighting: true,
+    });
+    this.selectGlowOuter = CreateDisc(
+      "char-select-glow-outer-disc",
+      { radius: 0.82, tessellation: 32 },
+      scene,
+    );
+    this.selectGlowOuter.parent = this.selectGlowRoot;
+    this.selectGlowOuter.rotation.x = Math.PI / 2;
+    this.selectGlowOuter.position.y = 0.032;
+    this.selectGlowOuter.material = this.selectGlowOuterMat;
+    this.selectGlowOuter.isPickable = false;
+
+    this.selectGlowInnerMat = this.createMaterial("char-select-glow-inner", new Color3(0, 0, 0), {
+      emissive: new Color3(1.0, 0.38, 0.16),
+      alpha: 0.94,
+      disableLighting: true,
+    });
+    this.selectGlowInner = CreateTorus(
+      "char-select-glow-ring",
+      { diameter: 1.32, thickness: 0.06, tessellation: 36 },
+      scene,
+    );
+    this.selectGlowInner.parent = this.selectGlowRoot;
+    this.selectGlowInner.position.y = 0.045;
+    this.selectGlowInner.scaling.set(1, 0.3, 1);
+    this.selectGlowInner.material = this.selectGlowInnerMat;
+    this.selectGlowInner.isPickable = false;
+    this.selectGlowRoot.setEnabled(false);
+
+    // Create initial fallback player rigs (The Shape, Jason & Ghost) + townsperson rigs
+    this.playerRigs = {
+      "the-shape": this.createFallbackCharacter("player-shape", new Color3(0.1, 0.14, 0.22), 1.9),
+      jason: this.createFallbackCharacter("player-jason", new Color3(0.14, 0.16, 0.12), 1.94),
+      ghost: this.createFallbackCharacter("player-ghost", new Color3(0.06, 0.06, 0.08), 1.9),
+    };
+    this.playerRigs.jason.root.setEnabled(false);
+    this.playerRigs.ghost.root.setEnabled(false);
     for (const person of sim.townspeople) {
       this.townVisuals.set(person.id, this.createTownspersonVisual(person));
     }
@@ -1157,16 +1209,13 @@ export class TownWorldRenderer {
   }
 
   private populateCompiledModels(): void {
-    // 1. Replace The Shape fallback with compiled articulated Michael Myers-inspired model
-    this.attachCompiledRig(this.playerRig, "the-shape", "player-the-shape");
-    if (this.playerRig.armRight) {
-      this.slashArcMesh.parent = this.playerRig.armRight;
-      // Trail directly behind the kitchen knife blade edge in ArmRightPivot local space
-      this.slashArcMesh.position.set(-0.025, -0.46, 0.4);
-      this.slashArcMesh.rotation.set(0.16, 0, 0);
-    }
+    // 1. Replace all 3 playable killer fallbacks (The Shape, Jason & Ghost) with compiled articulated rigs
+    this.attachCompiledRig(this.playerRigs["the-shape"], "the-shape", "player-the-shape");
+    this.attachCompiledRig(this.playerRigs.jason, "jason-slasher", "player-jason");
+    this.attachCompiledRig(this.playerRigs.ghost, "ghost-slasher", "player-ghost");
+    this.syncSlashArcAttachment(this.sim.selectedCharacterId);
 
-    // 2. Replace First-Person kitchen knife viewmodel (held upright & angled forward like DbD Myers)
+    // 2. Replace First-Person weapon viewmodels (kitchen knife, camp machete, hunting knife)
     const knifeInst = this.catalog.instantiate("kitchen-knife", { namePrefix: "fp-knife" });
     if (knifeInst) {
       this.fpKnifeFallback.setEnabled(false);
@@ -1175,6 +1224,26 @@ export class TownWorldRenderer {
       knifeInst.root.rotation.set(-1.12, 0.28, -0.18);
       knifeInst.root.scaling.setAll(1.35);
       this.fpKnifeInstance = knifeInst;
+    }
+    const macheteInst = this.catalog.instantiate("camp-machete", { namePrefix: "fp-machete" });
+    if (macheteInst) {
+      this.fpKnifeFallback.setEnabled(false);
+      macheteInst.root.parent = this.fpKnifeRoot;
+      macheteInst.root.position.set(0, -0.05, 0.04);
+      macheteInst.root.rotation.set(-1.12, 0.28, -0.18);
+      macheteInst.root.scaling.setAll(1.3);
+      macheteInst.root.setEnabled(false);
+      this.fpMacheteInstance = macheteInst;
+    }
+    const huntingInst = this.catalog.instantiate("hunting-knife", { namePrefix: "fp-hunting" });
+    if (huntingInst) {
+      this.fpKnifeFallback.setEnabled(false);
+      huntingInst.root.parent = this.fpKnifeRoot;
+      huntingInst.root.position.set(0, -0.05, 0.04);
+      huntingInst.root.rotation.set(-1.12, 0.28, -0.18);
+      huntingInst.root.scaling.setAll(1.34);
+      huntingInst.root.setEnabled(false);
+      this.fpHuntingKnifeInstance = huntingInst;
     }
 
     // 3. Replace all 8 townspeople with compiled articulated models
@@ -1354,15 +1423,120 @@ export class TownWorldRenderer {
     }
   }
 
+  private syncSlashArcAttachment(characterId: PlayableCharacterId): void {
+    const rig = this.playerRigs[characterId];
+    if (rig.armRight && this.lastSlashArcOwner !== characterId) {
+      this.lastSlashArcOwner = characterId;
+      this.slashArcMesh.parent = rig.armRight;
+      this.slashArcMesh.position.set(-0.025, -0.46, 0.4);
+      this.slashArcMesh.rotation.set(0.16, 0, 0);
+    }
+  }
+
+  private resetIdleLimbs(rig: CharacterRigRefs): void {
+    rig.root.rotation.x = 0;
+    if (rig.torso) rig.torso.rotation.set(0, 0, 0);
+    if (rig.head) rig.head.rotation.set(0, 0, 0);
+    if (rig.armLeft) rig.armLeft.rotation.set(0, 0, 0);
+    if (rig.armRight) rig.armRight.rotation.set(0, 0, 0);
+    if (rig.legLeft) rig.legLeft.rotation.set(0, 0, 0);
+    if (rig.legRight) rig.legRight.rotation.set(0, 0, 0);
+  }
+
   private updatePlayerVisuals(killCamPose: KillCamFramePose | null): void {
     const sim = this.sim;
+    const selectedId = sim.selectedCharacterId;
+    const activeRig = this.playerRigs[selectedId];
+    this.syncSlashArcAttachment(selectedId);
+
+    // Character Select 3D Showcase: The Shape (LEFT), Jason (CENTER), Ghost (RIGHT), facing camera
+    if (sim.mode === "character-select") {
+      this.fpKnifeRoot.setEnabled(false);
+      this.fpSlashTrailMesh.setEnabled(false);
+      this.slashArcMesh.setEnabled(false);
+      this.redStainMesh.setEnabled(false);
+
+      const previewId = sim.getPreviewCharacterId();
+      const baseZ = -20.5;
+      const stepForwardDist = 1.05;
+      const slots: readonly {
+        readonly id: PlayableCharacterId;
+        readonly baseX: number;
+        readonly yaw: number;
+      }[] = [
+        { id: "the-shape", baseX: -1.78, yaw: Math.PI + 0.2 },
+        { id: "jason", baseX: 0, yaw: Math.PI },
+        { id: "ghost", baseX: 1.78, yaw: Math.PI - 0.2 },
+      ];
+
+      let glowX = -1.78;
+      let glowZ = baseZ;
+
+      for (const slot of slots) {
+        const rig = this.playerRigs[slot.id];
+        rig.root.setEnabled(true);
+        this.resetIdleLimbs(rig);
+
+        const stepP = smoothstep01(sim.characterStepProgress[slot.id]);
+        const isStepping = Math.abs(sim.characterStepVelocity[slot.id]) > 0.05;
+        const posZ = baseZ - stepP * stepForwardDist;
+        rig.root.position.set(slot.baseX, 0, posZ);
+        rig.root.rotation.y = slot.yaw;
+
+        if (slot.id === previewId) {
+          glowX = slot.baseX;
+          glowZ = posZ;
+        }
+
+        // Subtle stepping leg/arm swing while stepping forward or stepping back
+        const stepSwing = isStepping
+          ? Math.sin(sim.characterStepProgress[slot.id] * Math.PI * 2)
+          : 0;
+        if (rig.legLeft && rig.legRight) {
+          rig.legLeft.rotation.x = stepSwing * 0.34;
+          rig.legRight.rotation.x = -stepSwing * 0.34;
+        }
+        if (rig.armLeft) {
+          rig.armLeft.rotation.x = -stepSwing * 0.22;
+        }
+        if (rig.head) {
+          rig.head.rotation.z =
+            slot.id === "the-shape"
+              ? 0.12 * stepP + 0.04
+              : slot.id === "ghost"
+                ? 0.08 * stepP
+                : -0.05 * stepP;
+        }
+        if (rig.armRight) {
+          rig.armRight.rotation.x = lerpNum(-0.24, -0.44, stepP);
+          rig.armRight.rotation.z = slot.id === "the-shape" ? -0.24 : lerpNum(-0.18, -0.34, stepP);
+        }
+      }
+
+      // Glowing indicator ring & aura beneath the highlighted character's feet
+      this.selectGlowRoot.setEnabled(true);
+      this.selectGlowRoot.position.set(glowX, 0, glowZ);
+      const pulse = 1 + Math.sin(this.animClock * 4.5) * 0.06;
+      this.selectGlowOuter.scaling.set(pulse, 1, pulse);
+      this.selectGlowInner.scaling.set(pulse, 0.3, pulse);
+      this.selectGlowOuterMat.alpha = 0.32 + Math.sin(this.animClock * 4.5) * 0.08;
+      return;
+    }
+
+    this.selectGlowRoot.setEnabled(false);
+    for (const spec of PLAYABLE_CHARACTERS) {
+      if (spec.id !== selectedId) {
+        this.playerRigs[spec.id].root.setEnabled(false);
+      }
+    }
+
     if (killCamPose && sim.mode === "playing") {
-      // Force 3rd-person articulated Shape during silent kill cam
-      this.playerRig.root.setEnabled(true);
+      // Force 3rd-person articulated selected character during silent kill cam
+      activeRig.root.setEnabled(true);
       this.fpKnifeRoot.setEnabled(false);
       this.fpSlashTrailMesh.setEnabled(false);
       this.redStainMesh.setEnabled(false);
-      this.applyCharacterPose(this.playerRig, killCamPose.killer);
+      this.applyCharacterPose(activeRig, killCamPose.killer);
       if (killCamPose.killer.slashTrailAlpha > 0.01) {
         this.slashArcMesh.setEnabled(true);
         this.slashArcMat.alpha = killCamPose.killer.slashTrailAlpha;
@@ -1373,21 +1547,31 @@ export class TownWorldRenderer {
     }
 
     const isThirdPerson = sim.cameraMode === "third-person" || sim.mode === "menu";
-    this.playerRig.root.setEnabled(isThirdPerson);
+    activeRig.root.setEnabled(isThirdPerson);
     this.fpKnifeRoot.setEnabled(!isThirdPerson && sim.mode === "playing");
-    this.playerRig.root.rotation.x = 0;
+    if (this.fpKnifeInstance) {
+      this.fpKnifeInstance.root.setEnabled(selectedId === "the-shape");
+    }
+    if (this.fpMacheteInstance) {
+      this.fpMacheteInstance.root.setEnabled(selectedId === "jason");
+    }
+    if (this.fpHuntingKnifeInstance) {
+      this.fpHuntingKnifeInstance.root.setEnabled(selectedId === "ghost");
+    }
+    activeRig.root.rotation.x = 0;
 
     if (sim.mode === "menu") {
-      // Hero title-screen pose: The Shape standing on the right side of Main St facing 3/4 toward camera
-      this.playerRig.root.position.set(1.2, 0, -20.8);
-      this.playerRig.root.rotation.y = Math.PI - 0.58;
-      if (this.playerRig.head) {
-        this.playerRig.head.rotation.z = 0.14;
-        this.playerRig.head.rotation.x = 0;
+      // Hero title-screen pose: currently selected character standing on right side of Main St
+      this.resetIdleLimbs(activeRig);
+      activeRig.root.position.set(1.2, 0, -20.8);
+      activeRig.root.rotation.y = Math.PI - 0.58;
+      if (activeRig.head) {
+        activeRig.head.rotation.z = selectedId === "the-shape" ? 0.14 : -0.05;
+        activeRig.head.rotation.x = 0;
       }
-      if (this.playerRig.armRight) {
-        this.playerRig.armRight.rotation.x = -0.34;
-        this.playerRig.armRight.rotation.z = -0.22;
+      if (activeRig.armRight) {
+        activeRig.armRight.rotation.x = -0.34;
+        activeRig.armRight.rotation.z = -0.22;
       }
       this.redStainMesh.setEnabled(false);
       this.slashArcMesh.setEnabled(false);
@@ -1395,58 +1579,55 @@ export class TownWorldRenderer {
       return;
     }
 
-    this.playerRig.root.position.set(sim.playerX, 0, sim.playerZ);
-    this.playerRig.root.rotation.y = sim.playerYaw;
+    activeRig.root.position.set(sim.playerX, 0, sim.playerZ);
+    activeRig.root.rotation.y = sim.playerYaw;
 
     const stride = Math.sin(sim.playerWalkPhase);
     const moveFactor = Math.min(1, sim.playerSpeed / 3.8);
     const slashProgress = sim.getSlashProgress();
 
-    // Animate The Shape's limbs (deliberate, heavy, stalking posture)
-    if (this.playerRig.legLeft && this.playerRig.legRight) {
+    // Animate active slasher's limbs (deliberate, heavy, stalking posture)
+    if (activeRig.legLeft && activeRig.legRight) {
       const legAmp = (sim.isStalking ? 0.32 : 0.46) * moveFactor;
-      this.playerRig.legLeft.rotation.x = stride * legAmp;
-      this.playerRig.legRight.rotation.x = -stride * legAmp;
+      activeRig.legLeft.rotation.x = stride * legAmp;
+      activeRig.legRight.rotation.x = -stride * legAmp;
     }
-    if (this.playerRig.torso) {
+    if (activeRig.torso) {
       const stalkLean = sim.isStalking ? 0.14 : 0.03;
       const slashTwist = slashProgress > 0 ? Math.sin(slashProgress * Math.PI) * 0.42 : 0;
-      this.playerRig.torso.rotation.x = stalkLean;
-      this.playerRig.torso.rotation.y = slashTwist;
+      activeRig.torso.rotation.x = stalkLean;
+      activeRig.torso.rotation.y = slashTwist;
     }
-    if (this.playerRig.head) {
-      // Iconic subtle Michael Myers head tilt when stalking nearby
-      this.playerRig.head.rotation.z = sim.headTiltRad;
-      this.playerRig.head.rotation.x = sim.isStalking ? -0.08 : 0;
+    if (activeRig.head) {
+      activeRig.head.rotation.z = sim.headTiltRad;
+      activeRig.head.rotation.x = sim.isStalking ? -0.08 : 0;
     }
-    if (this.playerRig.armLeft) {
-      this.playerRig.armLeft.rotation.x = -stride * 0.25 * moveFactor;
+    if (activeRig.armLeft) {
+      activeRig.armLeft.rotation.x = -stride * 0.25 * moveFactor;
     }
-    if (this.playerRig.armRight) {
+    if (activeRig.armRight) {
       if (slashProgress > 0) {
-        // Matching 3-phase slash: quick raise -> fast forward diagonal cleave -> recovery
         if (slashProgress < 0.18) {
           const u = smoothstep01(slashProgress / 0.18);
-          this.playerRig.armRight.rotation.x = lerpNum(-0.26, -1.75, u);
-          this.playerRig.armRight.rotation.z = lerpNum(-0.2, -0.42, u);
-          this.playerRig.armRight.rotation.y = lerpNum(0, -0.25, u);
+          activeRig.armRight.rotation.x = lerpNum(-0.26, -1.75, u);
+          activeRig.armRight.rotation.z = lerpNum(-0.2, -0.42, u);
+          activeRig.armRight.rotation.y = lerpNum(0, -0.25, u);
         } else if (slashProgress < 0.58) {
           const s = easeOutCubic((slashProgress - 0.18) / 0.4);
-          this.playerRig.armRight.rotation.x = lerpNum(-1.75, 0.72, s);
-          this.playerRig.armRight.rotation.z = lerpNum(-0.42, 0.36, s);
-          this.playerRig.armRight.rotation.y = lerpNum(-0.25, 0.45, s);
+          activeRig.armRight.rotation.x = lerpNum(-1.75, 0.72, s);
+          activeRig.armRight.rotation.z = lerpNum(-0.42, 0.36, s);
+          activeRig.armRight.rotation.y = lerpNum(-0.25, 0.45, s);
         } else {
           const r = smoothstep01((slashProgress - 0.58) / 0.42);
-          this.playerRig.armRight.rotation.x = lerpNum(0.72, -0.26, r);
-          this.playerRig.armRight.rotation.z = lerpNum(0.36, -0.2, r);
-          this.playerRig.armRight.rotation.y = lerpNum(0.45, 0, r);
+          activeRig.armRight.rotation.x = lerpNum(0.72, -0.26, r);
+          activeRig.armRight.rotation.z = lerpNum(0.36, -0.2, r);
+          activeRig.armRight.rotation.y = lerpNum(0.45, 0, r);
         }
       } else {
-        // Holding kitchen knife poised slightly outward so the gleaming blade clearly breaks the silhouette
-        this.playerRig.armRight.rotation.x =
+        activeRig.armRight.rotation.x =
           (sim.isStalking ? -0.42 : -0.26) + stride * 0.16 * moveFactor;
-        this.playerRig.armRight.rotation.z = sim.isStalking ? -0.26 : -0.2;
-        this.playerRig.armRight.rotation.y = 0;
+        activeRig.armRight.rotation.z = sim.isStalking ? -0.26 : -0.2;
+        activeRig.armRight.rotation.y = 0;
       }
     }
 
@@ -1618,6 +1799,13 @@ export class TownWorldRenderer {
   private updateCamera(dtSec: number, killCamPose: KillCamFramePose | null): void {
     const sim = this.sim;
 
+    if (sim.mode === "character-select") {
+      // Centered establishing shot framing The Shape (left), Jason (center) & Ghost (right) clear above UI cards
+      this.camera.position.set(0, 1.62, -26.85);
+      this.camera.setTarget(new Vector3(0, 0.66, -20.5));
+      return;
+    }
+
     if (sim.mode === "menu") {
       // Cinematic establishing shot looking North down moonlit Main St past The Shape on the right third
       const sway = Math.sin(this.animClock * 0.25) * 0.24;
@@ -1766,10 +1954,18 @@ export class TownWorldRenderer {
       return;
     }
     this.disposed = true;
-    this.playerRig.modelInstance?.dispose();
-    this.playerRig.fallbackMesh?.dispose();
-    this.playerRig.root.dispose();
+    for (const spec of PLAYABLE_CHARACTERS) {
+      const rig = this.playerRigs[spec.id];
+      rig.modelInstance?.dispose();
+      rig.fallbackMesh?.dispose();
+      rig.root.dispose();
+    }
+    this.selectGlowOuter.dispose();
+    this.selectGlowInner.dispose();
+    this.selectGlowRoot.dispose();
     this.fpKnifeInstance?.dispose();
+    this.fpMacheteInstance?.dispose();
+    this.fpHuntingKnifeInstance?.dispose();
     this.fpKnifeFallback.dispose();
     this.fpKnifeRoot.dispose();
 

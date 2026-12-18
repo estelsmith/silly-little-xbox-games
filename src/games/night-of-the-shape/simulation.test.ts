@@ -534,4 +534,68 @@ describe("StalkerSimulation", () => {
     expect(sim.selectedNightId).toBe(2);
     expect(sim.mode).toBe("playing");
   });
+
+  it("supports Choose Character screen navigation, smooth stepping, confirm and cancel", () => {
+    const sim = new StalkerSimulation(true);
+    expect(sim.selectedCharacterId).toBe("the-shape");
+    expect(sim.getSelectedCharacterSpec().weaponName).toBe("Kitchen Knife");
+
+    // Navigate Main Menu down to "Choose Character" (index 1) and confirm
+    sim.update(1 / 60, makeInput({ justPressed: { down: true } }));
+    expect(sim.menuSelectedIndex).toBe(1);
+    sim.update(1 / 60, makeInput({ justPressed: { confirm: true } }));
+    expect(sim.mode).toBe("character-select");
+    expect(sim.getPreviewCharacterId()).toBe("the-shape");
+    expect(sim.characterStepProgress["the-shape"]).toBe(1);
+    expect(sim.characterStepProgress.jason).toBe(0);
+
+    // Move right to highlight Jason and verify smooth step-forward / step-back over time
+    sim.update(1 / 60, makeInput({ justPressed: { right: true } }));
+    expect(sim.getPreviewCharacterId()).toBe("jason");
+    // Mid-transition: Jason stepping forward, Shape stepping back
+    for (let i = 0; i < 8; i += 1) {
+      sim.update(1 / 60, makeInput());
+    }
+    expect(sim.characterStepProgress.jason).toBeGreaterThan(0.2);
+    expect(sim.characterStepProgress.jason).toBeLessThan(0.9);
+    expect(sim.characterStepProgress["the-shape"]).toBeLessThan(0.8);
+    expect(sim.characterStepVelocity.jason).toBeGreaterThan(0);
+
+    // Finish step animation
+    for (let i = 0; i < 20; i += 1) {
+      sim.update(1 / 60, makeInput());
+    }
+    expect(sim.characterStepProgress.jason).toBe(1);
+    expect(sim.characterStepProgress["the-shape"]).toBe(0);
+
+    // Confirm (A) locks in Jason and returns to Main Menu
+    sim.update(1 / 60, makeInput({ justPressed: { confirm: true } }));
+    expect(sim.mode).toBe("menu");
+    expect(sim.selectedCharacterId).toBe("jason");
+    expect(sim.getSelectedCharacterSpec().weaponName).toBe("Camp Machete");
+
+    // Re-open character select, move right to Ghost, confirm, then test cancel preserves Ghost
+    sim.openCharacterSelect();
+    expect(sim.getPreviewCharacterId()).toBe("jason");
+    sim.update(1 / 60, makeInput({ justPressed: { right: true } }));
+    expect(sim.getPreviewCharacterId()).toBe("ghost");
+    for (let i = 0; i < 25; i += 1) {
+      sim.update(1 / 60, makeInput());
+    }
+    expect(sim.characterStepProgress.ghost).toBe(1);
+    expect(sim.characterStepProgress.jason).toBe(0);
+    sim.update(1 / 60, makeInput({ justPressed: { confirm: true } }));
+    expect(sim.mode).toBe("menu");
+    expect(sim.selectedCharacterId).toBe("ghost");
+    expect(sim.getSelectedCharacterSpec().weaponName).toBe("Hunting Knife");
+
+    // Re-open character select, highlight Jason, then cancel (B) -> keeps Ghost
+    sim.openCharacterSelect();
+    expect(sim.getPreviewCharacterId()).toBe("ghost");
+    sim.update(1 / 60, makeInput({ justPressed: { left: true } }));
+    expect(sim.getPreviewCharacterId()).toBe("jason");
+    sim.update(1 / 60, makeInput({ justPressed: { cancel: true } }));
+    expect(sim.mode).toBe("menu");
+    expect(sim.selectedCharacterId).toBe("ghost");
+  });
 });

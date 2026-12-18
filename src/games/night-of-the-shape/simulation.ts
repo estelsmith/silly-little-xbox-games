@@ -16,8 +16,11 @@ import {
   FLEE_CALM_DURATION_SEC,
   FUSE_BOX_INTERACT_RANGE,
   getNightPreset,
+  getPlayableCharacterIndex,
+  getPlayableCharacterSpec,
   HEARTBEAT_MAX_RANGE,
   NIGHT_PRESETS,
+  PLAYABLE_CHARACTERS,
   PLAYER_LUNGE_SPEED,
   PLAYER_MAX_PITCH,
   PLAYER_MIN_PITCH,
@@ -52,6 +55,8 @@ import {
   WATCH_VISION_MULT,
   type NightId,
   type NightPreset,
+  type PlayableCharacterId,
+  type PlayableCharacterSpec,
   type TownspersonArchetype,
   type TownspersonModelVariant,
 } from "./config.ts";
@@ -82,7 +87,7 @@ import {
   type MapCollider,
 } from "./townMap.ts";
 
-export type GameMode = "menu" | "playing" | "paused" | "victory";
+export type GameMode = "menu" | "character-select" | "playing" | "paused" | "victory";
 export type CameraPerspective = "third-person" | "first-person";
 export type EvilWithinTier = 1 | 2 | 3;
 type TownspersonState =
@@ -194,7 +199,7 @@ export type SimEvent =
   | { readonly type: "uiConfirm" }
   | { readonly type: "uiBack" };
 
-const MENU_OPTIONS = ["start", "launcher"] as const;
+const MENU_OPTIONS = ["start", "character", "launcher"] as const;
 const PAUSE_OPTIONS = ["resume", "restart", "menu"] as const;
 
 export type MenuOptionId = (typeof MENU_OPTIONS)[number];
@@ -220,6 +225,18 @@ export class StalkerSimulation {
 
   mode: GameMode = "menu";
   selectedNightId: NightId = 1;
+  selectedCharacterId: PlayableCharacterId = "the-shape";
+  characterPreviewIndex = 0;
+  readonly characterStepProgress: Record<PlayableCharacterId, number> = {
+    "the-shape": 1,
+    jason: 0,
+    ghost: 0,
+  };
+  readonly characterStepVelocity: Record<PlayableCharacterId, number> = {
+    "the-shape": 0,
+    jason: 0,
+    ghost: 0,
+  };
   cameraMode: CameraPerspective = "first-person";
   frozen = false;
   debugPanelPaused = false;
@@ -283,6 +300,60 @@ export class StalkerSimulation {
 
   getNightPreset(): NightPreset {
     return getNightPreset(this.selectedNightId);
+  }
+
+  getSelectedCharacterSpec(): PlayableCharacterSpec {
+    return getPlayableCharacterSpec(this.selectedCharacterId);
+  }
+
+  getPreviewCharacterId(): PlayableCharacterId {
+    return PLAYABLE_CHARACTERS[this.characterPreviewIndex]?.id ?? "the-shape";
+  }
+
+  private snapCharacterSteps(activeIndex: number): void {
+    for (let i = 0; i < PLAYABLE_CHARACTERS.length; i += 1) {
+      const spec = PLAYABLE_CHARACTERS[i];
+      if (!spec) continue;
+      this.characterStepProgress[spec.id] = i === activeIndex ? 1 : 0;
+      this.characterStepVelocity[spec.id] = 0;
+    }
+  }
+
+  openCharacterSelect(): void {
+    this.mode = "character-select";
+    this.characterPreviewIndex = getPlayableCharacterIndex(this.selectedCharacterId);
+    this.snapCharacterSteps(this.characterPreviewIndex);
+    this.pushEvent({ type: "uiConfirm" });
+  }
+
+  setCharacterPreviewIndex(index: number, snap = false): void {
+    const clamped = Math.max(0, Math.min(PLAYABLE_CHARACTERS.length - 1, index));
+    const changed = this.characterPreviewIndex !== clamped;
+    this.characterPreviewIndex = clamped;
+    if (snap) {
+      this.snapCharacterSteps(clamped);
+    }
+    if (changed) {
+      this.pushEvent({ type: "uiMove" });
+    }
+  }
+
+  confirmCharacterSelection(): void {
+    this.selectedCharacterId = this.getPreviewCharacterId();
+    this.mode = "menu";
+    this.menuSelectedIndex = 0;
+    this.pushEvent({ type: "uiConfirm" });
+  }
+
+  cancelCharacterSelection(): void {
+    this.mode = "menu";
+    this.pushEvent({ type: "uiBack" });
+  }
+
+  selectCharacter(id: PlayableCharacterId): void {
+    this.selectedCharacterId = id;
+    this.characterPreviewIndex = getPlayableCharacterIndex(id);
+    this.snapCharacterSteps(this.characterPreviewIndex);
   }
 
   getVictoryOptions(): readonly VictoryOptionId[] {
@@ -487,6 +558,8 @@ export class StalkerSimulation {
   activateMenuOption(option: MenuOptionId): void {
     if (option === "start") {
       this.startHunt();
+    } else if (option === "character") {
+      this.openCharacterSelect();
     } else {
       this.returnToLauncherRequested = true;
     }
@@ -615,6 +688,10 @@ export class StalkerSimulation {
   update(dtSec: number, input: InputSnapshot): void {
     if (this.mode === "menu") {
       this.updateMenuInput(input);
+      return;
+    }
+    if (this.mode === "character-select") {
+      this.updateCharacterSelect(dtSec, input);
       return;
     }
     if (this.mode === "paused") {
@@ -1735,6 +1812,41 @@ export class StalkerSimulation {
       return { kind: "fuse-box", label: "CUT POWER" };
     }
     return null;
+  }
+
+  private updateCharacterSelect(dtSec: number, input: InputSnapshot): void {
+    if (input.justPressed.left || input.justPressed.dpadLeft) {
+      this.setCharacterPreviewIndex(this.characterPreviewIndex - 1);
+    } else if (input.justPressed.right || input.justPressed.dpadRight) {
+      this.setCharacterPreviewIndex(this.characterPreviewIndex + 1);
+    } else if (input.justPressed.confirm) {
+      this.confirmCharacterSelection();
+      return;
+    } else if (input.justPressed.cancel || input.justPressed.pause) {
+      this.cancelCharacterSelection();
+      return;
+    }
+
+    if (dtSec <= 0) {
+      return;
+    }
+
+    const previewId = this.getPreviewCharacterId();
+    const stepRate = 3.2; // Smooth ~0.31s deliberate step forward / step back
+    for (const spec of PLAYABLE_CHARACTERS) {
+      const id = spec.id;
+      const target = id === previewId ? 1 : 0;
+      const prev = this.characterStepProgress[id];
+      const delta = target - prev;
+      if (Math.abs(delta) <= 0.001) {
+        this.characterStepProgress[id] = target;
+        this.characterStepVelocity[id] = 0;
+      } else {
+        const step = Math.sign(delta) * Math.min(Math.abs(delta), stepRate * dtSec);
+        this.characterStepProgress[id] = prev + step;
+        this.characterStepVelocity[id] = step / dtSec;
+      }
+    }
   }
 
   private updateMenuInput(input: InputSnapshot): void {

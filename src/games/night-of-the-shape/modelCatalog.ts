@@ -10,8 +10,12 @@ import {
 } from "../../shared/modelAssets.ts";
 import {
   AUTUMN_TREE_MODEL,
+  CAMP_MACHETE_MODEL,
+  GHOST_SLASHER_MODEL,
   HEDGE_ROW_MODEL,
+  HUNTING_KNIFE_MODEL,
   JACK_O_LANTERN_MODEL,
+  JASON_SLASHER_MODEL,
   KITCHEN_KNIFE_MODEL,
   PARK_BENCH_MODEL,
   RETRO_SEDAN_MODEL,
@@ -28,10 +32,14 @@ import {
 
 export type ShapeModelId =
   | "the-shape"
+  | "jason-slasher"
+  | "ghost-slasher"
   | "townsperson-jacket"
   | "townsperson-coat"
   | "townsperson-sweater"
   | "kitchen-knife"
+  | "camp-machete"
+  | "hunting-knife"
   | "suburban-house-a"
   | "suburban-house-b"
   | "suburban-house-open"
@@ -50,12 +58,16 @@ interface CatalogEntrySpec {
 }
 
 const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
-  // Articulated characters + first-person knife (up to 6 lights: moon + hemi + 4 nearest streetlamps)
+  // Articulated characters + first-person weapons (up to 6 lights: moon + hemi + 4 nearest streetlamps)
   { id: "the-shape", asset: THE_SHAPE_MODEL, maxSimultaneousLights: 6 },
+  { id: "jason-slasher", asset: JASON_SLASHER_MODEL, maxSimultaneousLights: 6 },
+  { id: "ghost-slasher", asset: GHOST_SLASHER_MODEL, maxSimultaneousLights: 6 },
   { id: "townsperson-jacket", asset: TOWNSPERSON_JACKET_MODEL, maxSimultaneousLights: 6 },
   { id: "townsperson-coat", asset: TOWNSPERSON_COAT_MODEL, maxSimultaneousLights: 6 },
   { id: "townsperson-sweater", asset: TOWNSPERSON_SWEATER_MODEL, maxSimultaneousLights: 6 },
   { id: "kitchen-knife", asset: KITCHEN_KNIFE_MODEL, maxSimultaneousLights: 6 },
+  { id: "camp-machete", asset: CAMP_MACHETE_MODEL, maxSimultaneousLights: 6 },
+  { id: "hunting-knife", asset: HUNTING_KNIFE_MODEL, maxSimultaneousLights: 6 },
   // Town architecture & cover props
   { id: "suburban-house-a", asset: SUBURBAN_HOUSE_A_MODEL, maxSimultaneousLights: 4 },
   { id: "suburban-house-b", asset: SUBURBAN_HOUSE_B_MODEL, maxSimultaneousLights: 4 },

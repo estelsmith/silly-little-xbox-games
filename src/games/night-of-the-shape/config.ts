@@ -1,6 +1,65 @@
 export const GAME_ID = "night-of-the-shape";
 export const GAME_TITLE = "Night of the Shape";
 
+export type PlayableCharacterId = "the-shape" | "jason" | "ghost";
+
+export interface PlayableCharacterSpec {
+  readonly id: PlayableCharacterId;
+  readonly displayName: string;
+  readonly weaponName: string;
+  readonly tagline: string;
+  readonly modelId: "the-shape" | "jason-slasher" | "ghost-slasher";
+  readonly fpWeaponModelId: "kitchen-knife" | "camp-machete" | "hunting-knife";
+}
+
+export const PLAYABLE_CHARACTERS: readonly PlayableCharacterSpec[] = [
+  {
+    id: "the-shape",
+    displayName: "The Shape",
+    weaponName: "Kitchen Knife",
+    tagline: "Silent Suburban Stalker",
+    modelId: "the-shape",
+    fpWeaponModelId: "kitchen-knife",
+  },
+  {
+    id: "jason",
+    displayName: "Jason",
+    weaponName: "Camp Machete",
+    tagline: "Camp Lake Slasher",
+    modelId: "jason-slasher",
+    fpWeaponModelId: "camp-machete",
+  },
+  {
+    id: "ghost",
+    displayName: "Ghost",
+    weaponName: "Hunting Knife",
+    tagline: "Hooded Night Caller",
+    modelId: "ghost-slasher",
+    fpWeaponModelId: "hunting-knife",
+  },
+];
+
+export function getPlayableCharacterIndex(id: PlayableCharacterId): number {
+  const idx = PLAYABLE_CHARACTERS.findIndex((spec) => spec.id === id);
+  return idx >= 0 ? idx : 0;
+}
+
+export function getPlayableCharacterSpec(id: PlayableCharacterId): PlayableCharacterSpec {
+  for (const spec of PLAYABLE_CHARACTERS) {
+    if (spec.id === id) {
+      return spec;
+    }
+  }
+  return {
+    id: "the-shape",
+    displayName: "The Shape",
+    weaponName: "Kitchen Knife",
+    tagline: "Silent Suburban Stalker",
+    modelId: "the-shape",
+    fpWeaponModelId: "kitchen-knife",
+  };
+}
+
 export const TOWN_HALF_SIZE = 40;
 export const STREET_HALF_WIDTH = 4.5;
 export const SIDEWALK_OUTER_HALF_WIDTH = 6.8;

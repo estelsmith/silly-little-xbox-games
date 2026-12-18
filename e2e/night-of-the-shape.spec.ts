@@ -13,7 +13,7 @@ test.describe("Night of the Shape (3D Babylon.js)", () => {
   test("launches into main menu, stalks & slashes townspeople, switches views, pauses, wins & returns to launcher", async ({
     page,
   }) => {
-    test.setTimeout(60_000);
+    test.setTimeout(120_000);
     const errors = attachErrorCollectors(page);
     await waitForAppReady(page);
     await enterLauncherFromSplash(page);
@@ -29,7 +29,7 @@ test.describe("Night of the Shape (3D Babylon.js)", () => {
     expect(box?.width).toBe(1280);
     expect(box?.height).toBe(720);
 
-    // Wait for all 15 compiled 3D .glb models to finish loading into the Babylon scene
+    // Wait for all 19 compiled 3D .glb models to finish loading into the Babylon scene
     await page.waitForFunction(
       () => window.__GAME_DEBUG__?.getState()?.["modelsReady"] === true,
       undefined,
@@ -38,7 +38,7 @@ test.describe("Night of the Shape (3D Babylon.js)", () => {
     const loadedModels = await page.evaluate(() =>
       Number(window.__GAME_DEBUG__?.getState()?.["loadedModels"] ?? 0),
     );
-    expect(loadedModels).toBe(15);
+    expect(loadedModels).toBe(19);
 
     // 0. Main Menu establishing shot (with Night 1/2/3 selector verification)
     await page.evaluate(() => {
@@ -46,8 +46,98 @@ test.describe("Night of the Shape (3D Babylon.js)", () => {
     });
     await waitForAnimationFrames(page, 4);
     await expect(page.locator('[data-menu-option="start"]')).toBeVisible();
+    await expect(page.locator('[data-menu-option="character"]')).toBeVisible();
     await expect(page.locator('[data-night-picker="true"]')).toBeVisible();
     await expect(page).toHaveScreenshot("00-main-menu.png");
+
+    // 0b. Character Select: open from Main Menu -> The Shape (left) highlighted & stepped forward
+    await page.locator('[data-menu-option="character"]').click();
+    await page.mouse.move(10, 10);
+    await page.waitForFunction(
+      () => window.__GAME_DEBUG__?.getState()?.["mode"] === "character-select",
+      undefined,
+      { timeout: 5_000 },
+    );
+    await expect(page.locator('[data-character-card="the-shape"]')).toHaveClass(/selected/);
+    await expect(page.locator('[data-character-card="jason"]')).toBeVisible();
+    await expect(page.locator('[data-character-card="ghost"]')).toBeVisible();
+    await waitForAnimationFrames(page, 4);
+    await expect(page).toHaveScreenshot("00b-character-select-shape.png");
+
+    // 0c. Switch right to Jason (center) -> Jason steps forward, Shape steps back, foot glow moves to Jason
+    await page.evaluate(() => {
+      window.__GAME_DEBUG__?.invoke("freezeSim", false);
+    });
+    await pressKeyHeld(page, "ArrowRight", 2);
+    await page.evaluate(() => {
+      window.__GAME_DEBUG__?.getActive()?.actions?.["setCharacterPreview"]?.("jason", true);
+      window.__GAME_DEBUG__?.invoke("freezeSim", true);
+    });
+    await expect(page.locator('[data-character-card="jason"]')).toHaveClass(/selected/);
+    expect(await page.evaluate(() => window.__GAME_DEBUG__?.getState()?.["previewCharacter"])).toBe(
+      "jason",
+    );
+    await waitForAnimationFrames(page, 4);
+    await expect(page).toHaveScreenshot("00c-character-select-jason.png");
+
+    // 0c2. Switch right to Ghost (right) -> Ghost steps forward, Jason steps back, foot glow moves to Ghost
+    await page.evaluate(() => {
+      window.__GAME_DEBUG__?.invoke("freezeSim", false);
+    });
+    await pressKeyHeld(page, "ArrowRight", 2);
+    await page.evaluate(() => {
+      window.__GAME_DEBUG__?.getActive()?.actions?.["setCharacterPreview"]?.("ghost", true);
+      window.__GAME_DEBUG__?.invoke("freezeSim", true);
+    });
+    await expect(page.locator('[data-character-card="ghost"]')).toHaveClass(/selected/);
+    expect(await page.evaluate(() => window.__GAME_DEBUG__?.getState()?.["previewCharacter"])).toBe(
+      "ghost",
+    );
+    await waitForAnimationFrames(page, 4);
+    await expect(page).toHaveScreenshot("00c2-character-select-ghost.png");
+
+    // 0d. Press Enter (confirm) -> returns to Main Menu with Ghost standing in the 3D hero preview
+    await page.evaluate(() => {
+      window.__GAME_DEBUG__?.invoke("freezeSim", false);
+    });
+    await pressKeyHeld(page, "Enter", 2);
+    await page.waitForFunction(
+      () => window.__GAME_DEBUG__?.getState()?.["mode"] === "menu",
+      undefined,
+      { timeout: 5_000 },
+    );
+    expect(
+      await page.evaluate(() => window.__GAME_DEBUG__?.getState()?.["selectedCharacter"]),
+    ).toBe("ghost");
+    await page.evaluate(() => {
+      window.__GAME_DEBUG__?.invoke("freezeSim", true);
+    });
+    await waitForAnimationFrames(page, 4);
+    await expect(page).toHaveScreenshot("00d-main-menu-ghost.png");
+
+    // 0e. Verify Ghost first-person Hunting Knife view and Jason's Camp Machete view
+    await page.locator('[data-menu-option="start"]').click();
+    await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      dbg?.invoke("freezeSim", true);
+      dbg?.getActive()?.actions?.["clearToast"]?.();
+      dbg?.getActive()?.actions?.["setPose"]?.(-3.2, -16.5, 0.14, -0.04);
+    });
+    await waitForAnimationFrames(page, 4);
+    await expect(page).toHaveScreenshot("00e-ghost-first-person-hunting-knife.png");
+
+    await page.evaluate(() => {
+      window.__GAME_DEBUG__?.getActive()?.actions?.["selectCharacter"]?.("jason");
+    });
+    await waitForAnimationFrames(page, 4);
+    await expect(page).toHaveScreenshot("00e-jason-first-person-machete.png");
+
+    await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      dbg?.getActive()?.actions?.["selectCharacter"]?.("the-shape");
+      dbg?.getActive()?.actions?.["openMainMenu"]?.();
+    });
+    await waitForAnimationFrames(page, 2);
 
     // Verify cycling Nights on the title screen (Night 1 -> Night 2 -> Night 3 Blood Moon -> Night 1)
     await page.locator('[data-night-next="true"]').click();

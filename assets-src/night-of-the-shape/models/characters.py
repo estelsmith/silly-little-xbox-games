@@ -7,6 +7,7 @@ and cinematic kill cams directly without rigging bloat:
 
 Variants (via params["variant"]):
   - "the-shape"           : Tall pale-masked slasher in dark navy coveralls + kitchen knife
+  - "jason-slasher"       : Broad-shouldered hockey-masked camp slasher in dark utility jacket + machete
   - "townsperson-jacket"  : 1970s varsity jacket & jeans
   - "townsperson-coat"    : Warm camel autumn coat, scarf & knit beanie
   - "townsperson-sweater" : Teal knit sweater & corduroy trousers
@@ -664,6 +665,350 @@ def build_the_shape(bpy: Any) -> None:
         new_mesh_object(bpy, f"Boot{side_name}", bm_boot, mat_boot, parent=pivot, smooth=True)
 
 
+def add_hockey_mask_shell(bm: bmesh.types.BMesh, center_z: float = 0.200) -> None:
+    """Sculpt a contoured curved fiberglass hockey mask sitting snugly over the front face (-Y)."""
+    u_seg = 24
+    v_seg = 18
+    tmp = bmesh.new()
+    bmesh.ops.create_uvsphere(tmp, u_segments=u_seg, v_segments=v_seg, radius=1.0)
+    # Keep front hemisphere shell (ny < 0.14) and thicken slightly into a smooth contoured mask plate
+    front_verts = [v for v in tmp.verts if v.co.y < 0.22]
+    keep_set = set(front_verts)
+    del_verts = [v for v in tmp.verts if v not in keep_set]
+    if del_verts:
+        bmesh.ops.delete(tmp, geom=del_verts, context="VERTS")
+
+    for v in tmp.verts:
+        nx, ny, nz = v.co.x, v.co.y, v.co.z
+        # Slightly wider oval forehead tapering smoothly to rounded chin
+        jaw_t = max(0.0, -nz)
+        rx = 0.126 * (1.0 - 0.22 * (jaw_t**1.4))
+        ry = 0.144
+        rz = 0.160
+        x = nx * rx
+        y = ny * ry - 0.016
+        z = nz * rz
+        # Subtle nose dome ridge & slight brow contour
+        nose_ridge = math.exp(-((nx / 0.18) ** 2 + ((nz + 0.06) / 0.24) ** 2))
+        y -= 0.014 * nose_ridge
+        # Bring chin curve slightly forward for authentic curved goalie mask profile
+        if nz < -0.2:
+            chin_fwd = math.exp(-((nx / 0.55) ** 2 + ((nz + 0.65) / 0.38) ** 2))
+            y -= 0.014 * chin_fwd
+        v.co.x = x
+        v.co.y = y
+        v.co.z = z + center_z
+
+    # Solidify the mask shell with crisp ~12mm fiberglass thickness
+    bmesh.ops.recalc_face_normals(tmp, faces=tmp.faces)
+    if tmp.faces:
+        res = bmesh.ops.extrude_face_region(tmp, geom=list(tmp.faces))
+        extruded_verts = [g for g in res["geom"] if isinstance(g, bmesh.types.BMVert)]
+        for ev in extruded_verts:
+            ev.co.y += 0.014
+    merge_tmp(bm, tmp)
+
+
+def build_jason_slasher(bpy: Any) -> None:
+    """Build tall imposing Jason Voorhees-inspired camp slasher facing -Y (~1.96m tall)."""
+    mat_jacket = make_material(bpy, "JasonJacket", (0.14, 0.16, 0.12), roughness=0.86)
+    mat_shirt = make_material(bpy, "JasonShirt", (0.08, 0.09, 0.11), roughness=0.82)
+    mat_pants = make_material(bpy, "JasonPants", (0.13, 0.12, 0.10), roughness=0.84)
+    mat_mask = make_material(bpy, "HockeyMask", (0.86, 0.82, 0.72), roughness=0.40)
+    mat_chevron = make_material(bpy, "MaskChevronRed", (0.68, 0.08, 0.08), roughness=0.46)
+    mat_dark = make_material(bpy, "MaskDark", (0.04, 0.04, 0.05), roughness=0.86)
+    mat_skin = make_material(bpy, "JasonSkin", (0.56, 0.54, 0.46), roughness=0.74)
+    mat_steel = make_material(
+        bpy, "MacheteSteel", (0.78, 0.81, 0.85), roughness=0.22, metallic=0.92
+    )
+
+    # Exact same named limb pivots as The Shape so ALL 5 kill cams & animations align seamlessly!
+    torso_pivot = make_empty(bpy, "TorsoPivot", (0.0, 0.0, 0.94))
+    head_pivot = make_empty(bpy, "HeadPivot", (0.0, 0.0, 0.62), parent=torso_pivot)
+    arm_right_pivot = make_empty(bpy, "ArmRightPivot", (-0.28, 0.0, 0.52), parent=torso_pivot)
+    arm_left_pivot = make_empty(bpy, "ArmLeftPivot", (0.28, 0.0, 0.52), parent=torso_pivot)
+    leg_right_pivot = make_empty(bpy, "LegRightPivot", (-0.125, 0.0, 0.94))
+    leg_left_pivot = make_empty(bpy, "LegLeftPivot", (0.125, 0.0, 0.94))
+
+    # --- Inner Charcoal Work Shirt & Broad Open Utility Jacket ---
+    bm_shirt = bmesh.new()
+    add_lofted_tube(
+        bm_shirt,
+        [
+            (0.0, 0.00, 0.06, 0.205, 0.128),
+            (0.0, 0.00, 0.22, 0.210, 0.132),
+            (0.0, -0.006, 0.42, 0.238, 0.144),
+            (0.0, -0.004, 0.55, 0.220, 0.128),
+            (0.0, 0.006, 0.615, 0.118, 0.104),
+        ],
+        segments=18,
+    )
+    new_mesh_object(bpy, "JasonUnderShirt", bm_shirt, mat_shirt, parent=torso_pivot, smooth=True)
+
+    # Dark muddy trousers pelvis block bridging cleanly to legs
+    bm_pelvis = bmesh.new()
+    add_lofted_tube(
+        bm_pelvis,
+        [
+            (0.0, 0.00, -0.06, 0.214, 0.134),
+            (0.0, 0.00, 0.06, 0.218, 0.138),
+            (0.0, 0.00, 0.15, 0.212, 0.134),
+        ],
+        segments=18,
+    )
+    new_mesh_object(bpy, "JasonPelvis", bm_pelvis, mat_pants, parent=torso_pivot, smooth=True)
+
+    # Heavy open olive-brown utility jacket shell (smooth body + crisp flat-beveled front flaps & pockets)
+    bm_jacket = bmesh.new()
+    add_lofted_tube(
+        bm_jacket,
+        [
+            (0.0, 0.020, 0.02, 0.228, 0.138),
+            (0.0, 0.018, 0.20, 0.232, 0.142),
+            (0.0, 0.014, 0.38, 0.254, 0.152),
+            (0.0, 0.010, 0.52, 0.268, 0.150),
+            (0.0, 0.012, 0.585, 0.234, 0.130),
+            (0.0, 0.018, 0.635, 0.128, 0.110),
+        ],
+        segments=20,
+    )
+    # High turned-up collar behind neck
+    add_lofted_tube(
+        bm_jacket,
+        [
+            (0.0, 0.022, 0.60, 0.126, 0.112),
+            (0.0, 0.030, 0.685, 0.136, 0.122),
+        ],
+        segments=16,
+    )
+    new_mesh_object(bpy, "JasonUtilityJacket", bm_jacket, mat_jacket, parent=torso_pivot, smooth=True)
+
+    # Crisp canvas front jacket panels, lapels & utility pockets (flat-shaded so pockets aren't puffy)
+    bm_jacket_panels = bmesh.new()
+    for sx in (-1.0, 1.0):
+        add_box(bm_jacket_panels, (0.148, 0.030, 0.53), loc=(sx * 0.140, -0.140, 0.30), bevel=0.005)
+        add_box(
+            bm_jacket_panels,
+            (0.082, 0.075, 0.095),
+            loc=(sx * 0.108, -0.105, 0.595),
+            rot=(0.0, 0.0, sx * -0.34),
+            bevel=0.006,
+        )
+        add_box(bm_jacket_panels, (0.104, 0.018, 0.118), loc=(sx * 0.150, -0.158, 0.165), bevel=0.004)
+        add_box(bm_jacket_panels, (0.110, 0.022, 0.026), loc=(sx * 0.150, -0.160, 0.222), bevel=0.003)
+        add_box(bm_jacket_panels, (0.096, 0.018, 0.100), loc=(sx * 0.140, -0.156, 0.425), bevel=0.004)
+        add_box(bm_jacket_panels, (0.102, 0.022, 0.024), loc=(sx * 0.140, -0.158, 0.474), bevel=0.003)
+    new_mesh_object(bpy, "JasonJacketPanels", bm_jacket_panels, mat_jacket, parent=torso_pivot, smooth=False)
+
+    # Heavy belt & buckle around waist
+    bm_belt = bmesh.new()
+    add_lofted_tube(
+        bm_belt,
+        [
+            (0.0, 0.0, 0.115, 0.220, 0.140),
+            (0.0, 0.0, 0.165, 0.220, 0.140),
+        ],
+        segments=18,
+    )
+    new_mesh_object(bpy, "JasonBelt", bm_belt, mat_dark, parent=torso_pivot, smooth=False)
+
+    # --- Sculpted Head + Iconic Weathered Hockey Mask ---
+    bm_head = bmesh.new()
+    add_lofted_tube(
+        bm_head,
+        [
+            (0.0, 0.006, -0.02, 0.086, 0.086),
+            (0.0, 0.004, 0.055, 0.082, 0.082),
+            (0.0, 0.002, 0.110, 0.086, 0.088),
+        ],
+        segments=16,
+    )
+    # Bald imposing scarred skull under the hockey mask
+    add_sculpted_head(bm_head, scale=1.03, center_z=0.200, myers_mask=False)
+    new_mesh_object(bpy, "JasonHead", bm_head, mat_skin, parent=head_pivot, smooth=True)
+
+    # Contoured aged-ivory fiberglass hockey mask plate
+    bm_mask = bmesh.new()
+    add_hockey_mask_shell(bm_mask, center_z=0.202)
+    new_mesh_object(bpy, "JasonHockeyMask", bm_mask, mat_mask, parent=head_pivot, smooth=True)
+
+    # Classic red forehead chevron + red side cheek chevrons flush on mask surface
+    bm_chev = bmesh.new()
+    # Forehead inverted chevron (V pointing down between brows)
+    add_box(bm_chev, (0.046, 0.018, 0.014), loc=(-0.016, -0.138, 0.282), rot=(0.24, 0.0, 0.62), bevel=0.002)
+    add_box(bm_chev, (0.046, 0.018, 0.014), loc=(0.016, -0.138, 0.282), rot=(0.24, 0.0, -0.62), bevel=0.002)
+    # Left & right red cheek chevrons angled cleanly along outer cheeks
+    for sx in (-1.0, 1.0):
+        add_box(
+            bm_chev,
+            (0.046, 0.018, 0.015),
+            loc=(sx * 0.064, -0.129, 0.170),
+            rot=(-0.06, sx * -0.44, sx * -0.24),
+            bevel=0.002,
+        )
+    new_mesh_object(bpy, "JasonMaskChevrons", bm_chev, mat_chevron, parent=head_pivot, smooth=False)
+
+    # Dark eye cutouts, hockey mask air-ventilation holes, and contoured elastic head straps
+    bm_dark_head = bmesh.new()
+    # Deep shadowed almond eye holes
+    for sx in (-1.0, 1.0):
+        add_uv_sphere(
+            bm_dark_head,
+            0.028,
+            segments=12,
+            rings=8,
+            loc=(sx * 0.044, -0.148, 0.220),
+            rot=(0.0, 0.0, sx * -0.10),
+            scale=(1.22, 0.42, 0.68),
+        )
+    # Iconic hockey mask ventilation hole pattern (brow, cheeks, nose/mouth grid)
+    vent_coords = (
+        # Upper forehead row
+        (-0.042, -0.130, 0.302),
+        (0.000, -0.136, 0.308),
+        (0.042, -0.130, 0.302),
+        # Lower cheek vents
+        (-0.062, -0.128, 0.144),
+        (-0.042, -0.139, 0.132),
+        (0.062, -0.128, 0.144),
+        (0.042, -0.139, 0.132),
+        # Chin / mouth vent cluster
+        (-0.022, -0.147, 0.126),
+        (0.000, -0.150, 0.128),
+        (0.022, -0.147, 0.126),
+        (-0.018, -0.142, 0.104),
+        (0.018, -0.142, 0.104),
+    )
+    for vx, vy, vz in vent_coords:
+        add_uv_sphere(bm_dark_head, 0.0085, segments=8, rings=6, loc=(vx, vy, vz), scale=(1.0, 0.55, 1.0))
+
+    # Elastic head harness straps hugging snugly around the skull & crown (zero sticking-out fin!)
+    add_lofted_tube(
+        bm_dark_head,
+        [
+            (0.0, 0.006, 0.205, 0.125, 0.135),
+            (0.0, 0.006, 0.232, 0.125, 0.135),
+        ],
+        segments=18,
+    )
+    # Curved top crown strap hugging the cranium back to the horizontal band
+    add_uv_sphere(
+        bm_dark_head,
+        0.136,
+        segments=16,
+        rings=12,
+        loc=(0.0, 0.012, 0.214),
+        scale=(0.14, 0.98, 1.02),
+    )
+    new_mesh_object(bpy, "JasonMaskDetails", bm_dark_head, mat_dark, parent=head_pivot, smooth=True)
+
+    # --- Left Arm (heavy jacket sleeve + sculpted hand) ---
+    bm_arm_l = bmesh.new()
+    add_lofted_tube(
+        bm_arm_l,
+        [
+            (-0.046, 0.000, 0.026, 0.044, 0.050),
+            (-0.028, 0.000, 0.006, 0.072, 0.078),
+            (-0.014, 0.000, -0.035, 0.080, 0.084),
+            (-0.006, -0.004, -0.15, 0.076, 0.080),
+            (0.000, -0.008, -0.27, 0.070, 0.074),
+            (0.004, -0.028, -0.40, 0.064, 0.068),
+            (0.006, -0.050, -0.53, 0.054, 0.058),
+        ],
+        segments=14,
+    )
+    new_mesh_object(bpy, "ArmLeftSleeve", bm_arm_l, mat_jacket, parent=arm_left_pivot, smooth=True)
+
+    bm_hand_l = bmesh.new()
+    add_sculpted_hand(bm_hand_l, loc=(0.006, -0.056, -0.58), scale=1.04, x_sign=1.0, gripping=False)
+    new_mesh_object(bpy, "HandLeft", bm_hand_l, mat_skin, parent=arm_left_pivot, smooth=True)
+
+    # --- Right Arm (heavy jacket sleeve gripping heavy steel Camp Machete) ---
+    bm_arm_r = bmesh.new()
+    add_lofted_tube(
+        bm_arm_r,
+        [
+            (0.046, 0.000, 0.026, 0.044, 0.050),
+            (0.028, 0.000, 0.006, 0.072, 0.078),
+            (0.014, 0.000, -0.035, 0.080, 0.084),
+            (0.002, -0.004, -0.15, 0.076, 0.080),
+            (-0.010, -0.006, -0.27, 0.072, 0.076),
+            (-0.018, -0.078, -0.39, 0.066, 0.068),
+            (-0.025, -0.148, -0.495, 0.056, 0.058),
+        ],
+        segments=14,
+    )
+    new_mesh_object(bpy, "ArmRightSleeve", bm_arm_r, mat_jacket, parent=arm_right_pivot, smooth=True)
+
+    bm_hand_r = bmesh.new()
+    add_sculpted_hand(bm_hand_r, loc=(-0.025, -0.17, -0.52), scale=1.08, x_sign=-1.0, gripping=True)
+    new_mesh_object(bpy, "HandRight", bm_hand_r, mat_skin, parent=arm_right_pivot, smooth=True)
+
+    # Heavy Camp Machete mounted in right hand pointing forward (-Y) along the exact same attack line!
+    bm_handle = bmesh.new()
+    add_box(bm_handle, (0.036, 0.165, 0.048), loc=(-0.025, -0.178, -0.526), rot=(-0.14, 0.0, 0.0), bevel=0.008)
+    new_mesh_object(bpy, "MacheteHandle", bm_handle, mat_dark, parent=arm_right_pivot, smooth=True)
+
+    bm_blade = bmesh.new()
+    # Heavy steel cross-guard + broad camp machete blade extending cleanly to y = -0.66
+    add_box(bm_blade, (0.042, 0.024, 0.076), loc=(-0.025, -0.262, -0.514), rot=(-0.14, 0.0, 0.0), bevel=0.004)
+    v_back_top_l = bm_blade.verts.new((-0.031, -0.268, -0.488))
+    v_back_top_r = bm_blade.verts.new((-0.019, -0.268, -0.488))
+    v_back_bot = bm_blade.verts.new((-0.025, -0.268, -0.548))
+    v_mid_top_l = bm_blade.verts.new((-0.031, -0.535, -0.448))
+    v_mid_top_r = bm_blade.verts.new((-0.019, -0.535, -0.448))
+    v_mid_bot = bm_blade.verts.new((-0.025, -0.535, -0.532))
+    v_tip = bm_blade.verts.new((-0.025, -0.665, -0.446))
+    bm_blade.faces.new([v_back_top_l, v_mid_top_l, v_mid_top_r, v_back_top_r])
+    bm_blade.faces.new([v_back_top_l, v_back_bot, v_mid_bot, v_mid_top_l])
+    bm_blade.faces.new([v_back_top_r, v_mid_top_r, v_mid_bot, v_back_bot])
+    bm_blade.faces.new([v_back_top_l, v_back_top_r, v_back_bot])
+    bm_blade.faces.new([v_mid_top_l, v_tip, v_mid_top_r])
+    bm_blade.faces.new([v_mid_top_l, v_mid_bot, v_tip])
+    bm_blade.faces.new([v_mid_top_r, v_tip, v_mid_bot])
+    new_mesh_object(bpy, "CampMacheteBlade", bm_blade, mat_steel, parent=arm_right_pivot, smooth=False)
+
+    # --- Heavy Work Trousers & Scuffed Combat Boots (down to -0.94 => world Z = 0) ---
+    for side_name, pivot, x_off in (
+        ("Right", leg_right_pivot, -0.01),
+        ("Left", leg_left_pivot, 0.01),
+    ):
+        bm_leg = bmesh.new()
+        add_lofted_tube(
+            bm_leg,
+            [
+                (x_off, 0.000, 0.01, 0.106, 0.112),
+                (x_off, -0.005, -0.22, 0.098, 0.104),
+                (x_off, -0.006, -0.43, 0.088, 0.092),
+                (x_off, 0.008, -0.62, 0.090, 0.094),
+                (x_off, 0.005, -0.80, 0.082, 0.086),
+            ],
+            segments=16,
+        )
+        new_mesh_object(bpy, f"Leg{side_name}Pant", bm_leg, mat_pants, parent=pivot, smooth=True)
+
+        bm_boot = bmesh.new()
+        add_lofted_tube(
+            bm_boot,
+            [
+                (x_off, 0.002, -0.87, 0.072, 0.078),
+                (x_off, 0.005, -0.78, 0.070, 0.076),
+            ],
+            segments=14,
+        )
+        add_box(bm_boot, (0.134, 0.242, 0.048), loc=(x_off, -0.036, -0.916), bevel=0.012)
+        add_uv_sphere(
+            bm_boot,
+            0.068,
+            segments=12,
+            rings=8,
+            loc=(x_off, -0.096, -0.876),
+            scale=(0.96, 1.25, 0.74),
+        )
+        add_box(bm_boot, (0.128, 0.168, 0.082), loc=(x_off, -0.012, -0.876), bevel=0.020)
+        new_mesh_object(bpy, f"Boot{side_name}", bm_boot, mat_dark, parent=pivot, smooth=True)
+
+
 def build_townsperson(
     bpy: Any,
     *,
@@ -963,10 +1308,401 @@ def build_townsperson(
         new_mesh_object(bpy, f"TownShoe{side_name}", bm_shoe, mat_shoe, parent=pivot, smooth=True)
 
 
+def add_ghost_mask_shell(
+    bm: bmesh.types.BMesh,
+    *,
+    center_z: float = 0.185,
+) -> None:
+    """Sculpt an elongated stark white weeping-scream mask facing -Y with hollow cheeks & long chin."""
+    tmp = bmesh.new()
+    bmesh.ops.create_uvsphere(tmp, u_segments=26, v_segments=18, radius=1.0)
+    # Keep only the front facial mask shell (rear sits cleanly inside the deep black hood)
+    rear_verts = [v for v in tmp.verts if v.co.y > 0.14]
+    if rear_verts:
+        bmesh.ops.delete(tmp, geom=rear_verts, context="VERTS")
+
+    for v in tmp.verts:
+        nx, ny, nz = v.co.x, v.co.y, v.co.z
+        # Elongated ghostly proportions: high oval brow, pinched hollow cheeks, long drawn chin
+        if nz >= 0.0:
+            x = nx * (0.106 - 0.012 * nz * nz)
+            z = nz * 0.132
+        else:
+            # Taper cheeks inward and stretch jaw downward into classic scream silhouette
+            lower = -nz
+            cheek_pinch = 1.0 - 0.34 * lower - 0.18 * (lower**2)
+            x = nx * 0.106 * max(0.36, cheek_pinch)
+            z = nz * 0.172
+
+        # Forward mask curvature: prominent cheekbones/brow, subtle hollow under eyes
+        frontness = max(0.0, -ny)
+        y = ny * 0.122
+        # Slight gaunt cheek hollows flanking the elongated scream mouth
+        if -0.58 < nz < 0.08 and 0.25 < abs(nx) < 0.78:
+            hollow = (1.0 - abs(abs(nx) - 0.50) / 0.28) * (1.0 - abs(nz + 0.24) / 0.36)
+            y += max(0.0, hollow) * frontness * 0.018
+        # Subtle nose ridge down centerline
+        if -0.18 < nz < 0.28 and abs(nx) < 0.22:
+            ridge = (1.0 - abs(nx) / 0.22) * (1.0 - abs(nz - 0.04) / 0.26)
+            y -= max(0.0, ridge) * frontness * 0.016
+        # Slight recessed groove around the elongated mouth
+        if -0.78 < nz < -0.18 and abs(nx) < 0.28:
+            m_rec = (1.0 - abs(nx) / 0.28) * (1.0 - abs(nz + 0.48) / 0.32)
+            y += max(0.0, m_rec) * frontness * 0.014
+
+        v.co.x = x
+        v.co.y = y - 0.012
+        v.co.z = z + center_z
+
+    bmesh.ops.recalc_face_normals(tmp, faces=tmp.faces)
+    if tmp.faces:
+        res = bmesh.ops.extrude_face_region(tmp, geom=list(tmp.faces))
+        extruded_verts = [g for g in res["geom"] if isinstance(g, bmesh.types.BMVert)]
+        for ev in extruded_verts:
+            ev.co.y += 0.012
+    merge_tmp(bm, tmp)
+
+
+def build_ghost_slasher(bpy: Any) -> None:
+    """Build hooded Ghostface-inspired slasher facing -Y (~1.90m tall) with screaming mask & hunting knife."""
+    mat_robe = make_material(bpy, "GhostRobe", (0.052, 0.055, 0.068), roughness=0.86)
+    mat_trim = make_material(bpy, "GhostRobeTrim", (0.095, 0.102, 0.124), roughness=0.76)
+    mat_mask = make_material(bpy, "GhostMaskWhite", (0.93, 0.93, 0.91), roughness=0.36)
+    mat_void = make_material(bpy, "GhostVoidBlack", (0.012, 0.012, 0.016), roughness=0.95)
+    mat_leather = make_material(bpy, "GhostLeather", (0.075, 0.078, 0.088), roughness=0.40)
+    mat_steel = make_material(
+        bpy, "HuntingKnifeSteel", (0.88, 0.91, 0.95), roughness=0.12, metallic=0.96
+    )
+
+    # Exact same named limb pivots as The Shape & Jason so ALL 5 kill cams & animations align seamlessly!
+    torso_pivot = make_empty(bpy, "TorsoPivot", (0.0, 0.0, 0.94))
+    head_pivot = make_empty(bpy, "HeadPivot", (0.0, 0.0, 0.62), parent=torso_pivot)
+    arm_right_pivot = make_empty(bpy, "ArmRightPivot", (-0.28, 0.0, 0.52), parent=torso_pivot)
+    arm_left_pivot = make_empty(bpy, "ArmLeftPivot", (0.28, 0.0, 0.52), parent=torso_pivot)
+    leg_right_pivot = make_empty(bpy, "LegRightPivot", (-0.125, 0.0, 0.94))
+    leg_left_pivot = make_empty(bpy, "LegLeftPivot", (0.125, 0.0, 0.94))
+
+    # --- Flowing Hooded Black Robe Torso, Smooth Draped Shoulder Shroud & Flared Tunic Skirt ---
+    bm_torso = bmesh.new()
+    add_lofted_tube(
+        bm_torso,
+        [
+            (0.0, 0.008, -0.36, 0.278, 0.184),  # Flared lower robe skirt hem (mid-thigh drape)
+            (0.0, 0.006, -0.18, 0.252, 0.166),  # Upper thigh robe drape
+            (0.0, 0.002, 0.02, 0.224, 0.144),   # Hips
+            (0.0, 0.000, 0.17, 0.194, 0.126),   # Belted waist cinch
+            (0.0, -0.004, 0.36, 0.228, 0.144),  # Chest drape
+            (0.0, -0.004, 0.51, 0.260, 0.152),  # Draped cloak shoulders
+            (0.0, 0.004, 0.59, 0.214, 0.132),   # Mantle slope
+            (0.0, 0.010, 0.64, 0.136, 0.118),   # Wide cowl neck base
+        ],
+        segments=22,
+    )
+    # Smooth draped capelet shroud flowing from cowl neck over upper shoulders & upper back
+    add_lofted_tube(
+        bm_torso,
+        [
+            (0.0, 0.014, 0.34, 0.285, 0.168),   # Flowing shoulder capelet hem
+            (0.0, 0.008, 0.48, 0.276, 0.164),   # Outer deltoid drape
+            (0.0, 0.006, 0.58, 0.228, 0.142),   # Upper trapezius curve
+            (0.0, 0.010, 0.65, 0.142, 0.124),   # Seamless merge into hood neck
+        ],
+        segments=22,
+    )
+    new_mesh_object(bpy, "GhostTorsoRobe", bm_torso, mat_robe, parent=torso_pivot, smooth=True)
+
+    # Belted waist sash & sleek hanging cloth ties catching moonlight
+    bm_trim = bmesh.new()
+    add_lofted_tube(
+        bm_trim,
+        [
+            (0.0, -0.002, 0.136, 0.204, 0.134),
+            (0.0, -0.002, 0.196, 0.204, 0.134),
+        ],
+        segments=20,
+    )
+    # Two smooth draped sash tails hanging cleanly down the front-left hip
+    add_lofted_tube(
+        bm_trim,
+        [
+            (0.072, -0.168, -0.22, 0.022, 0.010),
+            (0.078, -0.152, -0.04, 0.026, 0.012),
+            (0.082, -0.132, 0.145, 0.026, 0.012),
+        ],
+        segments=10,
+    )
+    add_lofted_tube(
+        bm_trim,
+        [
+            (0.028, -0.172, -0.14, 0.019, 0.009),
+            (0.036, -0.154, 0.00, 0.023, 0.011),
+            (0.044, -0.134, 0.145, 0.024, 0.012),
+        ],
+        segments=10,
+    )
+    new_mesh_object(bpy, "GhostRobeTrim", bm_trim, mat_trim, parent=torso_pivot, smooth=True)
+
+    # --- Deep Black Hooded Cowl & Iconic Elongated White Weeping-Scream Mask ---
+    bm_void_head = bmesh.new()
+    # Dark shadowed inner head/neck volume seated inside the cowl behind the mask
+    add_lofted_tube(
+        bm_void_head,
+        [
+            (0.0, 0.008, -0.02, 0.095, 0.095),
+            (0.0, 0.008, 0.08, 0.092, 0.094),
+            (0.0, 0.012, 0.20, 0.114, 0.120),
+            (0.0, 0.016, 0.30, 0.098, 0.106),
+        ],
+        segments=16,
+    )
+    new_mesh_object(bpy, "GhostHoodInner", bm_void_head, mat_void, parent=head_pivot, smooth=True)
+
+    # Outer sculpted deep arched hood wrapping over crown, framing cheeks, and sweeping back smoothly
+    bm_hood = bmesh.new()
+    tmp_hood = bmesh.new()
+    bmesh.ops.create_uvsphere(tmp_hood, u_segments=26, v_segments=18, radius=1.0)
+    front_cut = [v for v in tmp_hood.verts if v.co.y < -0.58 and -0.82 < v.co.z < 0.72]
+    if front_cut:
+        bmesh.ops.delete(tmp_hood, geom=front_cut, context="VERTS")
+    for v in tmp_hood.verts:
+        nx, ny, nz = v.co.x, v.co.y, v.co.z
+        x = nx * (0.146 + max(0.0, -nz) * 0.028)
+        y = ny * 0.164 + (0.040 if ny > 0.25 else 0.0)
+        z = nz * 0.178 + 0.204
+        # Smooth pointed draped hood peak sweeping backward at upper crown
+        if ny > 0.35 and nz > 0.12:
+            peak = (ny - 0.35) * (1.0 - abs(nz - 0.45) / 0.68)
+            y += max(0.0, peak) * 0.092
+            z += max(0.0, peak) * 0.028
+        v.co.x = x
+        v.co.y = y
+        v.co.z = z
+    bmesh.ops.recalc_face_normals(tmp_hood, faces=tmp_hood.faces)
+    if tmp_hood.faces:
+        res = bmesh.ops.extrude_face_region(tmp_hood, geom=list(tmp_hood.faces))
+        extruded_verts = [g for g in res["geom"] if isinstance(g, bmesh.types.BMVert)]
+        for ev in extruded_verts:
+            ev.co.x *= 0.90
+            ev.co.y = ev.co.y * 0.90 + 0.008
+            ev.co.z = 0.204 + (ev.co.z - 0.204) * 0.91
+    merge_tmp(bm_hood, tmp_hood)
+    # Neck shroud draping down smoothly into collar
+    add_lofted_tube(
+        bm_hood,
+        [
+            (0.0, 0.018, -0.02, 0.154, 0.138),
+            (0.0, 0.022, 0.06, 0.140, 0.132),
+            (0.0, 0.026, 0.13, 0.128, 0.128),
+        ],
+        segments=18,
+    )
+    new_mesh_object(bpy, "GhostHood", bm_hood, mat_robe, parent=head_pivot, smooth=True)
+
+    # Stark white elongated ghost mask
+    bm_mask = bmesh.new()
+    add_ghost_mask_shell(bm_mask, center_z=0.185)
+    new_mesh_object(bpy, "GhostMask", bm_mask, mat_mask, parent=head_pivot, smooth=True)
+
+    # Iconic weeping teardrop eyes, small dark nostrils, and tall elongated screaming 'O' mouth
+    bm_features = bmesh.new()
+    for sx in (-1.0, 1.0):
+        # Upper-inner eye socket + outer drooping weeping teardrop wing
+        add_uv_sphere(
+            bm_features,
+            0.026,
+            segments=12,
+            rings=8,
+            loc=(sx * 0.036, -0.124, 0.226),
+            rot=(0.0, sx * 0.34, sx * -0.18),
+            scale=(1.08, 0.42, 1.18),
+        )
+        add_uv_sphere(
+            bm_features,
+            0.020,
+            segments=10,
+            rings=8,
+            loc=(sx * 0.056, -0.114, 0.205),
+            rot=(0.0, sx * 0.56, sx * -0.30),
+            scale=(0.92, 0.40, 1.38),
+        )
+        # Angled narrow dark nostrils
+        add_uv_sphere(
+            bm_features,
+            0.0085,
+            segments=8,
+            rings=6,
+            loc=(sx * 0.013, -0.136, 0.168),
+            rot=(0.0, sx * -0.22, 0.0),
+            scale=(0.68, 0.44, 1.55),
+        )
+    # Iconic long narrow screaming oval mouth stretching down the chin
+    add_uv_sphere(
+        bm_features,
+        0.034,
+        segments=14,
+        rings=10,
+        loc=(0.0, -0.118, 0.094),
+        rot=(-0.10, 0.0, 0.0),
+        scale=(0.56, 0.42, 1.98),
+    )
+    new_mesh_object(bpy, "GhostMaskFeatures", bm_features, mat_void, parent=head_pivot, smooth=True)
+
+    # --- Left Draped Robe Sleeve + Jagged Hanging Cloth Streamers + Black Gloved Hand ---
+    bm_arm_l = bmesh.new()
+    add_lofted_tube(
+        bm_arm_l,
+        [
+            (-0.048, 0.000, 0.028, 0.046, 0.052),
+            (-0.028, 0.000, 0.004, 0.072, 0.078),
+            (-0.012, 0.000, -0.040, 0.080, 0.084),
+            (-0.004, -0.004, -0.16, 0.078, 0.084),
+            (0.002, -0.010, -0.29, 0.084, 0.090),   # Loose flared robe elbow
+            (0.005, -0.032, -0.42, 0.092, 0.096),   # Bell sleeve flare
+            (0.006, -0.052, -0.53, 0.074, 0.078),   # Cuff opening
+        ],
+        segments=14,
+    )
+    # Two pointed jagged sleeve cloth streamers hanging cleanly beneath the left forearm
+    add_cylinder(
+        bm_arm_l, 0.068, 0.006, 0.28, segments=6, loc=(0.014, -0.036, -0.52), rot=(math.pi, 0.0, 0.12), scale=(0.45, 1.15, 1.0)
+    )
+    add_cylinder(
+        bm_arm_l, 0.052, 0.006, 0.24, segments=6, loc=(0.020, 0.020, -0.46), rot=(math.pi + 0.14, 0.0, 0.0), scale=(0.42, 1.05, 1.0)
+    )
+    new_mesh_object(bpy, "GhostArmLeftSleeve", bm_arm_l, mat_robe, parent=arm_left_pivot, smooth=True)
+
+    bm_hand_l = bmesh.new()
+    add_sculpted_hand(bm_hand_l, loc=(0.006, -0.058, -0.58), scale=1.0, x_sign=1.0, gripping=False)
+    new_mesh_object(bpy, "GhostHandLeft", bm_hand_l, mat_leather, parent=arm_left_pivot, smooth=True)
+
+    # --- Right Draped Robe Sleeve + Jagged Hanging Streamers + Gloved Hand + Buck Hunting Knife ---
+    bm_arm_r = bmesh.new()
+    add_lofted_tube(
+        bm_arm_r,
+        [
+            (0.048, 0.000, 0.028, 0.046, 0.052),
+            (0.028, 0.000, 0.004, 0.072, 0.078),
+            (0.012, 0.000, -0.040, 0.080, 0.084),
+            (0.002, -0.004, -0.16, 0.078, 0.084),
+            (-0.010, -0.008, -0.28, 0.084, 0.090),
+            (-0.018, -0.080, -0.40, 0.090, 0.094),
+            (-0.025, -0.148, -0.495, 0.072, 0.074),
+        ],
+        segments=14,
+    )
+    add_cylinder(
+        bm_arm_r, 0.068, 0.006, 0.28, segments=6, loc=(-0.028, -0.098, -0.53), rot=(math.pi, 0.0, -0.10), scale=(0.45, 1.15, 1.0)
+    )
+    add_cylinder(
+        bm_arm_r, 0.052, 0.006, 0.24, segments=6, loc=(-0.032, -0.038, -0.47), rot=(math.pi + 0.14, 0.0, 0.0), scale=(0.42, 1.05, 1.0)
+    )
+    new_mesh_object(bpy, "GhostArmRightSleeve", bm_arm_r, mat_robe, parent=arm_right_pivot, smooth=True)
+
+    bm_hand_r = bmesh.new()
+    add_sculpted_hand(bm_hand_r, loc=(-0.025, -0.17, -0.52), scale=1.05, x_sign=-1.0, gripping=True)
+    new_mesh_object(bpy, "GhostHandRight", bm_hand_r, mat_leather, parent=arm_right_pivot, smooth=True)
+
+    # Buck 120-style Hunting Knife mounted in right gloved hand pointing forward (-Y)
+    bm_handle = bmesh.new()
+    add_cylinder(
+        bm_handle,
+        0.019,
+        0.017,
+        0.135,
+        segments=12,
+        loc=(-0.025, -0.178, -0.524),
+        rot=(math.pi / 2 - 0.14, 0.0, 0.0),
+        scale=(0.82, 1.18, 1.0),
+    )
+    new_mesh_object(bpy, "HuntingKnifeGrip", bm_handle, mat_leather, parent=arm_right_pivot, smooth=True)
+
+    bm_blade = bmesh.new()
+    # Gleaming chrome pommel cap + curved crossguard + slender clip-point hunting blade
+    add_box(bm_blade, (0.028, 0.024, 0.044), loc=(-0.025, -0.105, -0.535), rot=(-0.14, 0.0, 0.0), bevel=0.005)
+    add_box(bm_blade, (0.034, 0.018, 0.088), loc=(-0.025, -0.254, -0.514), rot=(-0.14, 0.0, 0.0), bevel=0.004)
+    # Clip-point Bowie/hunting blade extending smoothly to y = -0.62
+    v_b_tl = bm_blade.verts.new((-0.030, -0.262, -0.494))
+    v_b_tr = bm_blade.verts.new((-0.020, -0.262, -0.494))
+    v_b_bot = bm_blade.verts.new((-0.025, -0.262, -0.542))
+    v_m_tl = bm_blade.verts.new((-0.029, -0.465, -0.464))
+    v_m_tr = bm_blade.verts.new((-0.021, -0.465, -0.464))
+    v_m_bot = bm_blade.verts.new((-0.025, -0.465, -0.514))
+    # Concave clip-point dip along spine before sharp upturned point
+    v_c_tl = bm_blade.verts.new((-0.0275, -0.545, -0.472))
+    v_c_tr = bm_blade.verts.new((-0.0225, -0.545, -0.472))
+    v_c_bot = bm_blade.verts.new((-0.025, -0.545, -0.496))
+    v_tip = bm_blade.verts.new((-0.025, -0.625, -0.456))
+    bm_blade.faces.new([v_b_tl, v_m_tl, v_m_tr, v_b_tr])
+    bm_blade.faces.new([v_b_tl, v_b_bot, v_m_bot, v_m_tl])
+    bm_blade.faces.new([v_b_tr, v_m_tr, v_m_bot, v_b_bot])
+    bm_blade.faces.new([v_b_tl, v_b_tr, v_b_bot])
+    bm_blade.faces.new([v_m_tl, v_c_tl, v_c_tr, v_m_tr])
+    bm_blade.faces.new([v_m_tl, v_m_bot, v_c_bot, v_c_tl])
+    bm_blade.faces.new([v_m_tr, v_c_tr, v_c_bot, v_m_bot])
+    bm_blade.faces.new([v_c_tl, v_tip, v_c_tr])
+    bm_blade.faces.new([v_c_tl, v_c_bot, v_tip])
+    bm_blade.faces.new([v_c_tr, v_tip, v_c_bot])
+    new_mesh_object(bpy, "HuntingKnifeBlade", bm_blade, mat_steel, parent=arm_right_pivot, smooth=False)
+
+    # --- Articulated Draped Robe Legs & Sleek Black Combat Boots (down to -0.94 => world Z = 0) ---
+    for side_name, pivot, x_off in (
+        ("Right", leg_right_pivot, -0.01),
+        ("Left", leg_left_pivot, 0.01),
+    ):
+        bm_leg = bmesh.new()
+        add_lofted_tube(
+            bm_leg,
+            [
+                (x_off, 0.000, 0.02, 0.116, 0.122),
+                (x_off, -0.004, -0.24, 0.112, 0.118),
+                (x_off, -0.004, -0.48, 0.106, 0.112),
+                (x_off, 0.004, -0.68, 0.100, 0.106),
+                (x_off, 0.004, -0.82, 0.090, 0.094),
+            ],
+            segments=16,
+        )
+        new_mesh_object(bpy, f"GhostLeg{side_name}Robe", bm_leg, mat_robe, parent=pivot, smooth=True)
+
+        bm_boot = bmesh.new()
+        add_lofted_tube(
+            bm_boot,
+            [
+                (x_off, 0.002, -0.87, 0.068, 0.072),
+                (x_off, 0.002, -0.78, 0.072, 0.076),
+            ],
+            segments=14,
+        )
+        add_box(
+            bm_boot,
+            (0.132, 0.246, 0.044),
+            loc=(x_off, -0.040, -0.918),
+            bevel=0.012,
+        )
+        add_uv_sphere(
+            bm_boot,
+            0.065,
+            segments=12,
+            rings=8,
+            loc=(x_off, -0.100, -0.880),
+            scale=(0.94, 1.24, 0.76),
+        )
+        add_box(
+            bm_boot,
+            (0.128, 0.166, 0.088),
+            loc=(x_off, -0.012, -0.878),
+            bevel=0.020,
+        )
+        new_mesh_object(bpy, f"GhostBoot{side_name}", bm_boot, mat_leather, parent=pivot, smooth=True)
+
+
 def build_model(bpy: Any, params: dict[str, Any]) -> None:
     variant = str(params.get("variant", "the-shape"))
     if variant == "the-shape":
         build_the_shape(bpy)
+    elif variant == "jason-slasher":
+        build_jason_slasher(bpy)
+    elif variant == "ghost-slasher":
+        build_ghost_slasher(bpy)
     elif variant == "townsperson-jacket":
         build_townsperson(
             bpy,

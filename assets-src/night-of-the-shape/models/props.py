@@ -6,6 +6,7 @@ contoured first-person chef's knife.
 
 Variants (via params["variant"]):
   - "kitchen-knife"  : Standalone gleaming chef's kitchen knife for first-person viewmodel
+  - "camp-machete"   : Heavy weathered camp machete for Jason's first-person viewmodel
   - "street-lamp"    : Ornate fluted cast-iron streetlamp with glowing sodium-amber globe
   - "autumn-tree"    : Gnarled October oak with flared roots, curved branches & layered canopy
   - "hedge-row"      : Dense 4.0m organic suburban privet hedge wall
@@ -275,6 +276,137 @@ def build_kitchen_knife(bpy: Any) -> None:
     bm_blade.faces.new([v2l, v2b, vtip])
     bm_blade.faces.new([v2r, vtip, v2b])
     new_mesh_object(bpy, "ChefKnifeBlade", bm_blade, mat_steel, smooth=False)
+
+
+def build_camp_machete(bpy: Any) -> None:
+    """Heavy weathered camp machete at origin (grip center) with broad blade extending toward -Y."""
+    mat_handle = make_material(bpy, "MacheteGrip", (0.09, 0.08, 0.07), roughness=0.72)
+    mat_rivet = make_material(bpy, "MacheteRivets", (0.68, 0.64, 0.56), roughness=0.28, metallic=0.85)
+    mat_steel = make_material(bpy, "MacheteBladeSteel", (0.78, 0.81, 0.85), roughness=0.22, metallic=0.92)
+
+    bm_handle = bmesh.new()
+    add_lofted_tube(
+        bm_handle,
+        [
+            (0.0, -0.044, -0.002, 0.015, 0.022),
+            (0.0, -0.004, 0.000, 0.018, 0.024),
+            (0.0, 0.044, 0.001, 0.019, 0.025),
+            (0.0, 0.098, -0.003, 0.018, 0.024),
+            (0.0, 0.134, -0.010, 0.017, 0.028),
+            (0.0, 0.142, -0.012, 0.010, 0.016),
+        ],
+        segments=14,
+        axis="Y",
+    )
+    new_mesh_object(bpy, "MacheteHandle", bm_handle, mat_handle, smooth=True)
+
+    bm_rivet = bmesh.new()
+    for ry, rz in ((-0.006, 0.0), (0.046, 0.001), (0.098, -0.004)):
+        add_cylinder(
+            bm_rivet, 0.007, 0.007, 0.040, segments=12, loc=(0.0, ry, rz), rot=(0.0, math.pi / 2, 0.0)
+        )
+    new_mesh_object(bpy, "MacheteRivets", bm_rivet, mat_rivet, smooth=True)
+
+    bm_blade = bmesh.new()
+    # Heavy steel finger-guard + full tang + broad flared camp machete blade extending to y = -0.45
+    add_box(bm_blade, (0.036, 0.022, 0.072), loc=(0.0, -0.048, -0.006), bevel=0.004, bevel_segments=2)
+    add_box(bm_blade, (0.007, 0.172, 0.050), loc=(0.0, 0.046, -0.001))
+    v0l = bm_blade.verts.new((-0.0065, -0.054, 0.022))
+    v0r = bm_blade.verts.new((0.0065, -0.054, 0.022))
+    v0b = bm_blade.verts.new((0.0, -0.054, -0.038))
+    v1l = bm_blade.verts.new((-0.0058, -0.25, 0.026))
+    v1r = bm_blade.verts.new((0.0058, -0.25, 0.026))
+    v1b = bm_blade.verts.new((0.0, -0.25, -0.048))
+    v2l = bm_blade.verts.new((-0.0042, -0.37, 0.028))
+    v2r = bm_blade.verts.new((0.0042, -0.37, 0.028))
+    v2b = bm_blade.verts.new((0.0, -0.37, -0.054))
+    vtip = bm_blade.verts.new((0.0, -0.455, 0.022))
+    bm_blade.faces.new([v0l, v1l, v1r, v0r])
+    bm_blade.faces.new([v0l, v0b, v1b, v1l])
+    bm_blade.faces.new([v0r, v1r, v1b, v0b])
+    bm_blade.faces.new([v0l, v0r, v0b])
+    bm_blade.faces.new([v1l, v2l, v2r, v1r])
+    bm_blade.faces.new([v1l, v1b, v2b, v2l])
+    bm_blade.faces.new([v1r, v2r, v2b, v1b])
+    bm_blade.faces.new([v2l, vtip, v2r])
+    bm_blade.faces.new([v2l, v2b, vtip])
+    bm_blade.faces.new([v2r, vtip, v2b])
+    new_mesh_object(bpy, "MacheteBlade", bm_blade, mat_steel, smooth=False)
+
+
+def build_hunting_knife(bpy: Any) -> None:
+    """Classic Buck-style clip-point hunting knife at origin (grip center) extending toward -Y."""
+    mat_handle = make_material(bpy, "HuntingGripBlack", (0.055, 0.058, 0.066), roughness=0.28)
+    mat_spacer = make_material(bpy, "HuntingSpacer", (0.72, 0.74, 0.78), roughness=0.22, metallic=0.88)
+    mat_steel = make_material(bpy, "HuntingBladeChrome", (0.89, 0.92, 0.96), roughness=0.11, metallic=0.96)
+
+    # Glossy black contoured phenolic grip
+    bm_handle = bmesh.new()
+    add_lofted_tube(
+        bm_handle,
+        [
+            (0.0, -0.036, -0.001, 0.013, 0.018),
+            (0.0, 0.002, 0.000, 0.016, 0.021),
+            (0.0, 0.044, 0.001, 0.017, 0.022),
+            (0.0, 0.088, -0.001, 0.015, 0.020),
+            (0.0, 0.112, -0.003, 0.016, 0.022),
+        ],
+        segments=14,
+        axis="Y",
+    )
+    new_mesh_object(bpy, "HuntingHandle", bm_handle, mat_handle, smooth=True)
+
+    # Signature silver spacer rings + gleaming sculpted chrome pommel butt cap
+    bm_pommel = bmesh.new()
+    for py in (-0.030, 0.106):
+        add_lofted_tube(
+            bm_pommel,
+            [
+                (0.0, py - 0.004, -0.001, 0.016, 0.022),
+                (0.0, py + 0.004, -0.001, 0.016, 0.022),
+            ],
+            segments=14,
+            axis="Y",
+        )
+    add_lofted_tube(
+        bm_pommel,
+        [
+            (0.0, 0.112, -0.003, 0.016, 0.022),
+            (0.0, 0.134, -0.007, 0.017, 0.026),
+            (0.0, 0.144, -0.009, 0.010, 0.016),
+        ],
+        segments=14,
+        axis="Y",
+    )
+    new_mesh_object(bpy, "HuntingPommel", bm_pommel, mat_spacer, smooth=True)
+
+    # Curved silver double crossguard + slender gleaming clip-point Bowie blade to y = -0.43
+    bm_blade = bmesh.new()
+    add_box(bm_blade, (0.028, 0.018, 0.082), loc=(0.0, -0.044, -0.004), bevel=0.004, bevel_segments=2)
+    # Clip-point blade with distinct concave spine clip & upturned point
+    v0l = bm_blade.verts.new((-0.0055, -0.052, 0.019))
+    v0r = bm_blade.verts.new((0.0055, -0.052, 0.019))
+    v0b = bm_blade.verts.new((0.0, -0.052, -0.032))
+    v1l = bm_blade.verts.new((-0.0048, -0.255, 0.021))
+    v1r = bm_blade.verts.new((0.0048, -0.255, 0.021))
+    v1b = bm_blade.verts.new((0.0, -0.255, -0.030))
+    # Concave clip-point dip along upper spine
+    v2l = bm_blade.verts.new((-0.0032, -0.345, 0.009))
+    v2r = bm_blade.verts.new((0.0032, -0.345, 0.009))
+    v2b = bm_blade.verts.new((0.0, -0.345, -0.016))
+    # Swept upturned needle tip
+    vtip = bm_blade.verts.new((0.0, -0.430, 0.022))
+    bm_blade.faces.new([v0l, v1l, v1r, v0r])
+    bm_blade.faces.new([v0l, v0b, v1b, v1l])
+    bm_blade.faces.new([v0r, v1r, v1b, v0b])
+    bm_blade.faces.new([v0l, v0r, v0b])
+    bm_blade.faces.new([v1l, v2l, v2r, v1r])
+    bm_blade.faces.new([v1l, v1b, v2b, v2l])
+    bm_blade.faces.new([v1r, v2r, v2b, v1b])
+    bm_blade.faces.new([v2l, vtip, v2r])
+    bm_blade.faces.new([v2l, v2b, vtip])
+    bm_blade.faces.new([v2r, vtip, v2b])
+    new_mesh_object(bpy, "HuntingKnifeBlade", bm_blade, mat_steel, smooth=False)
 
 
 def build_street_lamp(bpy: Any) -> None:
@@ -665,6 +797,10 @@ def build_model(bpy: Any, params: dict[str, Any]) -> None:
     variant = str(params.get("variant", "kitchen-knife"))
     if variant == "kitchen-knife":
         build_kitchen_knife(bpy)
+    elif variant == "camp-machete":
+        build_camp_machete(bpy)
+    elif variant == "hunting-knife":
+        build_hunting_knife(bpy)
     elif variant == "street-lamp":
         build_street_lamp(bpy)
     elif variant == "autumn-tree":

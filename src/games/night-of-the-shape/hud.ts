@@ -1,5 +1,5 @@
 import { appendInlineHintElements, type InlineHintToken } from "../../shared/xboxIcons.ts";
-import { GAME_TITLE } from "./config.ts";
+import { GAME_TITLE, PLAYABLE_CHARACTERS, type PlayableCharacterId } from "./config.ts";
 import type {
   GameMode,
   HudToast,
@@ -747,6 +747,122 @@ const HUD_STYLES = `
   text-transform: uppercase;
   color: #94a3b8;
 }
+.shape-overlay.shape-char-backdrop {
+  background: linear-gradient(
+    180deg,
+    rgba(6, 10, 18, 0.68) 0%,
+    rgba(6, 10, 18, 0) 24%,
+    rgba(6, 10, 18, 0) 68%,
+    rgba(6, 10, 18, 0.84) 100%
+  );
+  align-items: stretch;
+  justify-content: flex-start;
+}
+.shape-char-shell {
+  width: 100%;
+  height: 100%;
+  padding: 28px 56px 20px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: stretch;
+}
+.shape-char-title {
+  margin: 0;
+  font-size: 42px;
+  font-weight: 900;
+  letter-spacing: 0.8px;
+  text-transform: uppercase;
+  color: #ffffff;
+  line-height: 1.06;
+  text-shadow: 0 4px 20px rgba(0, 0, 0, 0.85);
+}
+.shape-char-bottom {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.shape-char-cards {
+  display: flex;
+  justify-content: center;
+  gap: 36px;
+}
+.shape-char-card {
+  width: 256px;
+  padding: 10px 16px;
+  border-radius: 12px;
+  background: rgba(12, 16, 26, 0.86);
+  border: 2px solid rgba(148, 163, 184, 0.34);
+  color: #e2e8f0;
+  font-family: inherit;
+  text-align: center;
+  cursor: pointer;
+  pointer-events: auto;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.5);
+  transition:
+    transform 160ms ease-out,
+    border-color 160ms ease-out,
+    background 160ms ease-out,
+    box-shadow 160ms ease-out;
+}
+.shape-char-card.selected {
+  background: rgba(127, 24, 28, 0.92);
+  border-color: #ef4444;
+  color: #ffffff;
+  transform: translateY(-4px);
+  box-shadow: 0 0 26px rgba(239, 68, 68, 0.44);
+}
+.shape-char-name {
+  font-size: 22px;
+  font-weight: 900;
+  letter-spacing: 1.4px;
+  text-transform: uppercase;
+  color: #ffffff;
+}
+.shape-char-weapon {
+  margin-top: 4px;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.9px;
+  text-transform: uppercase;
+  color: #fb923c;
+}
+.shape-char-card.selected .shape-char-weapon {
+  color: #fde68a;
+}
+.shape-char-tagline {
+  margin-top: 4px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #cbd5e1;
+}
+.shape-char-actions {
+  display: flex;
+  justify-content: center;
+  gap: 14px;
+}
+.shape-char-action-btn {
+  min-width: 156px;
+  padding: 10px 22px;
+  border-radius: 10px;
+  border: 2px solid rgba(148, 163, 184, 0.38);
+  background: rgba(14, 18, 28, 0.9);
+  color: #e2e8f0;
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: 0.9px;
+  text-transform: uppercase;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.shape-char-action-btn.primary {
+  border-color: #ef4444;
+  background: rgba(127, 24, 28, 0.94);
+  color: #ffffff;
+  box-shadow: 0 0 18px rgba(239, 68, 68, 0.32);
+}
 `;
 
 export function formatNightClock(elapsedSec: number): string {
@@ -788,6 +904,7 @@ export class StalkerHud {
   private readonly targetsValEl: HTMLDivElement | null = null;
   private readonly clockEl: HTMLDivElement | null = null;
   private readonly pips: HTMLDivElement[] = [];
+  private readonly stanceKickerEl: HTMLDivElement | null = null;
   private readonly stanceEl: HTMLDivElement | null = null;
   private readonly compassEl: HTMLDivElement | null = null;
   private readonly evilLabelEl: HTMLDivElement | null = null;
@@ -801,6 +918,11 @@ export class StalkerHud {
   private readonly menuButtons: HTMLButtonElement[] = [];
   private readonly nightNameEl: HTMLDivElement | null = null;
   private readonly nightSubEl: HTMLDivElement | null = null;
+  private readonly characterSelectOverlay: HTMLDivElement | null = null;
+  private readonly characterCards: {
+    readonly id: PlayableCharacterId;
+    readonly el: HTMLButtonElement;
+  }[] = [];
   private readonly pauseOverlay: HTMLDivElement | null = null;
   private readonly pauseButtons: HTMLButtonElement[] = [];
   private readonly pauseCtrlListEl: HTMLDivElement | null = null;
@@ -821,9 +943,10 @@ export class StalkerHud {
 
   private lastMode: GameMode | null = null;
   private lastKillCamActive: boolean | null = null;
-  private lastPauseGamepadActive: boolean | null = null;
+  private lastPauseGuideSig = "";
   private lastMenuNightSig = "";
   private lastTargetsKicker = "";
+  private lastStanceKicker = "";
   private lastTargetsText = "";
   private lastClockText = "";
   private lastStanceSig = "";
@@ -923,6 +1046,7 @@ export class StalkerHud {
     stanceKicker.className = "shape-kicker";
     stanceKicker.textContent = "THE SHAPE";
     topRight.appendChild(stanceKicker);
+    this.stanceKickerEl = stanceKicker;
 
     const stance = doc.createElement("div");
     stance.className = "shape-stance";
@@ -1032,6 +1156,7 @@ export class StalkerHud {
 
     const menuDefs: readonly { readonly id: MenuOptionId; readonly label: string }[] = [
       { id: "start", label: "Begin the Hunt" },
+      { id: "character", label: "Choose Character" },
       { id: "launcher", label: "Return to Launcher" },
     ];
     for (let idx = 0; idx < menuDefs.length; idx += 1) {
@@ -1058,6 +1183,95 @@ export class StalkerHud {
     menuOverlay.appendChild(menuShell);
     root.appendChild(menuOverlay);
     this.menuOverlay = menuOverlay;
+
+    // --- 3D Side-by-Side Character Select Overlay ---
+    const charOverlay = doc.createElement("div");
+    charOverlay.className = "shape-overlay shape-char-backdrop";
+    charOverlay.dataset["characterSelect"] = "true";
+    const charShell = doc.createElement("div");
+    charShell.className = "shape-char-shell";
+
+    const charTitle = doc.createElement("h2");
+    charTitle.className = "shape-char-title";
+    charTitle.textContent = "Choose Character";
+    charShell.appendChild(charTitle);
+
+    const charBottom = doc.createElement("div");
+    charBottom.className = "shape-char-bottom";
+
+    const charCards = doc.createElement("div");
+    charCards.className = "shape-char-cards";
+    for (let idx = 0; idx < PLAYABLE_CHARACTERS.length; idx += 1) {
+      const spec = PLAYABLE_CHARACTERS[idx];
+      if (!spec) continue;
+      const card = doc.createElement("button");
+      card.type = "button";
+      card.tabIndex = -1;
+      card.className = "shape-char-card";
+      card.dataset["characterCard"] = spec.id;
+
+      const nameEl = doc.createElement("div");
+      nameEl.className = "shape-char-name";
+      nameEl.textContent = spec.displayName;
+      card.appendChild(nameEl);
+
+      const weaponEl = doc.createElement("div");
+      weaponEl.className = "shape-char-weapon";
+      weaponEl.textContent = spec.weaponName;
+      card.appendChild(weaponEl);
+
+      const tagEl = doc.createElement("div");
+      tagEl.className = "shape-char-tagline";
+      tagEl.textContent = spec.tagline;
+      card.appendChild(tagEl);
+
+      card.addEventListener("mouseenter", () => {
+        this.sim.setCharacterPreviewIndex(idx);
+      });
+      card.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (this.sim.characterPreviewIndex !== idx) {
+          this.sim.setCharacterPreviewIndex(idx);
+        } else {
+          this.sim.confirmCharacterSelection();
+        }
+      });
+
+      charCards.appendChild(card);
+      this.characterCards.push({ id: spec.id, el: card });
+    }
+    charBottom.appendChild(charCards);
+
+    const charActions = doc.createElement("div");
+    charActions.className = "shape-char-actions";
+    const selectBtn = doc.createElement("button");
+    selectBtn.type = "button";
+    selectBtn.tabIndex = -1;
+    selectBtn.className = "shape-char-action-btn primary";
+    selectBtn.dataset["characterConfirm"] = "true";
+    selectBtn.textContent = "Select";
+    selectBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.sim.confirmCharacterSelection();
+    });
+    const backBtn = doc.createElement("button");
+    backBtn.type = "button";
+    backBtn.tabIndex = -1;
+    backBtn.className = "shape-char-action-btn";
+    backBtn.dataset["characterBack"] = "true";
+    backBtn.textContent = "Back";
+    backBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.sim.cancelCharacterSelection();
+    });
+    charActions.appendChild(selectBtn);
+    charActions.appendChild(backBtn);
+    charBottom.appendChild(charActions);
+
+    charShell.appendChild(charBottom);
+    charOverlay.appendChild(charShell);
+    root.appendChild(charOverlay);
+    this.characterSelectOverlay = charOverlay;
 
     // --- Pause Screen (bottom-left buttons + right Controls & How to Play cards) ---
     const pauseOverlay = doc.createElement("div");
@@ -1259,7 +1473,10 @@ export class StalkerHud {
 
       const actionEl = doc.createElement("span");
       actionEl.className = "shape-ctrl-action";
-      actionEl.textContent = row.action;
+      actionEl.textContent =
+        row.action === "Kitchen Knife Slash"
+          ? `${this.sim.getSelectedCharacterSpec().weaponName} Slash`
+          : row.action;
       rowEl.appendChild(actionEl);
 
       const dotsEl = doc.createElement("span");
@@ -1335,6 +1552,7 @@ export class StalkerHud {
         this.letterboxBottomEl.style.display = lbDisplay;
       }
       this.menuOverlay?.classList.toggle("visible", sim.mode === "menu");
+      this.characterSelectOverlay?.classList.toggle("visible", sim.mode === "character-select");
       this.pauseOverlay?.classList.toggle("visible", sim.mode === "paused");
       this.victoryOverlay?.classList.toggle("visible", sim.mode === "victory");
     }
@@ -1372,9 +1590,20 @@ export class StalkerHud {
       return;
     }
 
+    if (sim.mode === "character-select") {
+      for (let i = 0; i < this.characterCards.length; i += 1) {
+        const card = this.characterCards[i];
+        if (!card) continue;
+        card.el.classList.toggle("selected", i === sim.characterPreviewIndex);
+      }
+      if (this.vignetteEl) this.vignetteEl.style.opacity = "0";
+      return;
+    }
+
     if (sim.mode === "paused") {
-      if (this.lastPauseGamepadActive !== useXboxControls) {
-        this.lastPauseGamepadActive = useXboxControls;
+      const pauseGuideSig = `${useXboxControls ? "xbox" : "kb"}:${sim.selectedCharacterId}`;
+      if (this.lastPauseGuideSig !== pauseGuideSig) {
+        this.lastPauseGuideSig = pauseGuideSig;
         this.renderPauseGuide(useXboxControls);
       }
       for (let i = 0; i < this.pauseButtons.length; i += 1) {
@@ -1447,6 +1676,12 @@ export class StalkerHud {
     if (this.clockEl && clockText !== this.lastClockText) {
       this.lastClockText = clockText;
       this.clockEl.textContent = clockText;
+    }
+
+    const stanceKickerText = sim.getSelectedCharacterSpec().displayName.toUpperCase();
+    if (this.stanceKickerEl && stanceKickerText !== this.lastStanceKicker) {
+      this.lastStanceKicker = stanceKickerText;
+      this.stanceKickerEl.textContent = stanceKickerText;
     }
 
     const stanceMode =

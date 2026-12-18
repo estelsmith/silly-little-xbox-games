@@ -98,6 +98,31 @@ describe("mountNightOfTheShape", () => {
     expect(uiSounds.playMove).toHaveBeenCalledTimes(2);
     nextJustPressed = {};
 
+    // Open Character Select, switch preview to Jason, confirm & toggle back
+    expect(debug.getState()?.["selectedCharacter"]).toBe("the-shape");
+    debug.getActive()?.actions?.["openCharacterSelect"]?.();
+    expect(debug.getState()?.["mode"]).toBe("character-select");
+    debug.getActive()?.actions?.["setCharacterPreview"]?.("jason", false);
+    expect(debug.getState()?.["previewCharacter"]).toBe("jason");
+    for (let i = 0; i < 6; i += 1) {
+      debug.invoke("stepFrame");
+    }
+    nextJustPressed = { confirm: true };
+    debug.invoke("stepFrame");
+    nextJustPressed = {};
+    expect(debug.getState()?.["mode"]).toBe("menu");
+    expect(debug.getState()?.["selectedCharacter"]).toBe("jason");
+    debug.invoke("toggleCharacter");
+    expect(debug.getState()?.["selectedCharacter"]).toBe("ghost");
+    debug.invoke("toggleCharacter");
+    expect(debug.getState()?.["selectedCharacter"]).toBe("the-shape");
+    debug.getActive()?.actions?.["selectCharacter"]?.("ghost");
+    expect(debug.getState()?.["selectedCharacter"]).toBe("ghost");
+    debug.getActive()?.actions?.["selectCharacter"]?.("jason");
+    expect(debug.getState()?.["selectedCharacter"]).toBe("jason");
+    debug.getActive()?.actions?.["selectCharacter"]?.("the-shape");
+    expect(debug.getState()?.["selectedCharacter"]).toBe("the-shape");
+
     // Start hunt via debug action, step frames, toggle camera, stalk & slash target
     debug.getActive()?.actions?.["startHunt"]?.();
     debug.invoke("stepFrame");
@@ -113,7 +138,7 @@ describe("mountNightOfTheShape", () => {
     expect(uiSounds.playBack).toHaveBeenCalledTimes(1);
     nextJustPressed = { down: true };
     debug.invoke("stepFrame");
-    expect(uiSounds.playMove).toHaveBeenCalledTimes(3);
+    expect(uiSounds.playMove).toHaveBeenCalledTimes(4);
     nextJustPressed = { pause: true };
     debug.invoke("stepFrame");
     expect(debug.getState()?.["isPaused"]).toBe(false);
