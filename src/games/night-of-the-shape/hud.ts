@@ -12,6 +12,11 @@ import type {
 const LOGICAL_W = 1280;
 const LOGICAL_H = 720;
 
+const VIGNETTE_SHADOW_KILL_CAM = "inset 0 0 130px rgba(150, 14, 20, 0.52)";
+const VIGNETTE_SHADOW_TIER3 = "inset 0 0 110px rgba(185, 16, 24, 0.56)";
+const VIGNETTE_SHADOW_STALK = "inset 0 0 110px rgba(180, 75, 18, 0.34)";
+const VIGNETTE_SHADOW_DEFAULT = "inset 0 0 110px rgba(165, 16, 22, 0.48)";
+
 interface PauseControlRow {
   readonly action: string;
   readonly xboxTokens: readonly InlineHintToken[];
@@ -935,7 +940,8 @@ export class StalkerHud {
   private readonly victoryEyebrowEl: HTMLDivElement | null = null;
   private readonly victoryRankBadgeEl: HTMLDivElement | null = null;
   private readonly victoryRankTitleEl: HTMLDivElement | null = null;
-  private readonly victoryScoreEl: HTMLDivElement | null = null;
+  private readonly victoryScoreTextEl: HTMLSpanElement | null = null;
+  private readonly victoryNewRecordEl: HTMLSpanElement | null = null;
   private readonly victoryTimeEl: HTMLDivElement | null = null;
   private readonly victoryStealthEl: HTMLDivElement | null = null;
   private readonly victoryEnvEl: HTMLDivElement | null = null;
@@ -945,6 +951,13 @@ export class StalkerHud {
   private lastKillCamActive: boolean | null = null;
   private lastPauseGuideSig = "";
   private lastMenuNightSig = "";
+  private lastMenuSelectedIndex = -1;
+  private lastCharPreviewIndex = -1;
+  private lastPauseSelectedIndex = -1;
+  private lastVictorySig = "";
+  private lastVictoryBtnSig = "";
+  private lastVignetteShadow = "";
+  private lastVignetteOpacity = "";
   private lastTargetsKicker = "";
   private lastStanceKicker = "";
   private lastTargetsText = "";
@@ -1378,6 +1391,13 @@ export class StalkerHud {
     const rankScore = doc.createElement("div");
     rankScore.className = "shape-rank-score";
     rankScore.dataset["victoryScore"] = "true";
+    const rankScoreText = doc.createElement("span");
+    const newRecordBadge = doc.createElement("span");
+    newRecordBadge.className = "shape-new-record";
+    newRecordBadge.textContent = "NEW RECORD";
+    newRecordBadge.style.display = "none";
+    rankScore.appendChild(rankScoreText);
+    rankScore.appendChild(newRecordBadge);
     rankDetails.appendChild(rankTitle);
     rankDetails.appendChild(rankScore);
     rankBanner.appendChild(rankBadge);
@@ -1385,7 +1405,8 @@ export class StalkerHud {
     vicCard.appendChild(rankBanner);
     this.victoryRankBadgeEl = rankBadge;
     this.victoryRankTitleEl = rankTitle;
-    this.victoryScoreEl = rankScore;
+    this.victoryScoreTextEl = rankScoreText;
+    this.victoryNewRecordEl = newRecordBadge;
 
     const statsGrid = doc.createElement("div");
     statsGrid.className = "shape-stats-grid";
@@ -1558,10 +1579,7 @@ export class StalkerHud {
     }
 
     if (killCamActive) {
-      if (this.vignetteEl) {
-        this.vignetteEl.style.boxShadow = "inset 0 0 130px rgba(150, 14, 20, 0.52)";
-        this.vignetteEl.style.opacity = "0.45";
-      }
+      this.setVignette(VIGNETTE_SHADOW_KILL_CAM, "0.45");
       return;
     }
 
@@ -1583,20 +1601,26 @@ export class StalkerHud {
             : `${String(preset.targetCount)} Targets`;
         }
       }
-      for (let i = 0; i < this.menuButtons.length; i += 1) {
-        this.menuButtons[i]?.classList.toggle("selected", i === sim.menuSelectedIndex);
+      if (this.lastMenuSelectedIndex !== sim.menuSelectedIndex) {
+        this.lastMenuSelectedIndex = sim.menuSelectedIndex;
+        for (let i = 0; i < this.menuButtons.length; i += 1) {
+          this.menuButtons[i]?.classList.toggle("selected", i === sim.menuSelectedIndex);
+        }
       }
-      if (this.vignetteEl) this.vignetteEl.style.opacity = "0";
+      this.setVignette(null, "0");
       return;
     }
 
     if (sim.mode === "character-select") {
-      for (let i = 0; i < this.characterCards.length; i += 1) {
-        const card = this.characterCards[i];
-        if (!card) continue;
-        card.el.classList.toggle("selected", i === sim.characterPreviewIndex);
+      if (this.lastCharPreviewIndex !== sim.characterPreviewIndex) {
+        this.lastCharPreviewIndex = sim.characterPreviewIndex;
+        for (let i = 0; i < this.characterCards.length; i += 1) {
+          const card = this.characterCards[i];
+          if (!card) continue;
+          card.el.classList.toggle("selected", i === sim.characterPreviewIndex);
+        }
       }
-      if (this.vignetteEl) this.vignetteEl.style.opacity = "0";
+      this.setVignette(null, "0");
       return;
     }
 
@@ -1606,48 +1630,61 @@ export class StalkerHud {
         this.lastPauseGuideSig = pauseGuideSig;
         this.renderPauseGuide(useXboxControls);
       }
-      for (let i = 0; i < this.pauseButtons.length; i += 1) {
-        this.pauseButtons[i]?.classList.toggle("selected", i === sim.pauseSelectedIndex);
+      if (this.lastPauseSelectedIndex !== sim.pauseSelectedIndex) {
+        this.lastPauseSelectedIndex = sim.pauseSelectedIndex;
+        for (let i = 0; i < this.pauseButtons.length; i += 1) {
+          this.pauseButtons[i]?.classList.toggle("selected", i === sim.pauseSelectedIndex);
+        }
       }
       return;
     }
 
     if (sim.mode === "victory") {
+      this.setVignette(null, "0");
       const preset = sim.getNightPreset();
       const opts = sim.getVictoryOptions();
       const selectedId = opts[sim.victorySelectedIndex] ?? "restart";
-      for (const btn of this.victoryButtons) {
-        const visible = opts.includes(btn.id);
-        btn.el.style.display = visible ? "block" : "none";
-        btn.el.classList.toggle("selected", visible && btn.id === selectedId);
-      }
-      if (this.victoryEyebrowEl) {
-        this.victoryEyebrowEl.textContent = `${preset.name.toUpperCase()} • ${preset.subtitle.toUpperCase()} COMPLETE`;
-      }
-      const breakdown = sim.lastScoreBreakdown;
-      if (this.victoryRankBadgeEl && this.victoryRankTitleEl && this.victoryScoreEl && breakdown) {
-        this.victoryRankBadgeEl.textContent = breakdown.rank;
-        this.victoryRankBadgeEl.className = `shape-rank-badge rank-${breakdown.rank}`;
-        this.victoryRankTitleEl.textContent = `SLASHER RANK • ${breakdown.rankTitle}`;
-        this.victoryScoreEl.textContent = `${breakdown.totalScore.toLocaleString()} PTS`;
-        if (sim.lastRunWasNewRecord) {
-          const badge = this.victoryScoreEl.ownerDocument.createElement("span");
-          badge.className = "shape-new-record";
-          badge.textContent = "NEW RECORD";
-          this.victoryScoreEl.appendChild(badge);
+      const btnSig = `${String(preset.id)}:${selectedId}`;
+      if (btnSig !== this.lastVictoryBtnSig) {
+        this.lastVictoryBtnSig = btnSig;
+        for (const btn of this.victoryButtons) {
+          const visible = opts.includes(btn.id);
+          btn.el.style.display = visible ? "block" : "none";
+          btn.el.classList.toggle("selected", visible && btn.id === selectedId);
         }
       }
-      if (this.victoryTimeEl) {
-        this.victoryTimeEl.textContent = formatNightClock(sim.elapsedNightSec);
-      }
-      if (this.victoryStealthEl) {
-        this.victoryStealthEl.textContent = `${String(sim.stealthKills)} / ${String(sim.townspeople.length)}`;
-      }
-      if (this.victoryEnvEl) {
-        this.victoryEnvEl.textContent = `${String(sim.environmentalKills)} / ${String(sim.fuseBoxesSabotaged)}`;
-      }
-      if (this.victoryAlertsEl) {
-        this.victoryAlertsEl.textContent = `${String(sim.chasesTriggered)} / ${String(sim.bodiesDiscovered)}`;
+      const breakdown = sim.lastScoreBreakdown;
+      const victorySig = `${String(preset.id)}:${breakdown ? `${breakdown.rank}:${String(breakdown.totalScore)}` : "none"}:${sim.lastRunWasNewRecord ? "1" : "0"}:${formatNightClock(sim.elapsedNightSec)}:${String(sim.stealthKills)}:${String(sim.environmentalKills)}:${String(sim.fuseBoxesSabotaged)}:${String(sim.chasesTriggered)}:${String(sim.bodiesDiscovered)}`;
+      if (victorySig !== this.lastVictorySig) {
+        this.lastVictorySig = victorySig;
+        if (this.victoryEyebrowEl) {
+          this.victoryEyebrowEl.textContent = `${preset.name.toUpperCase()} • ${preset.subtitle.toUpperCase()} COMPLETE`;
+        }
+        if (
+          this.victoryRankBadgeEl &&
+          this.victoryRankTitleEl &&
+          this.victoryScoreTextEl &&
+          this.victoryNewRecordEl &&
+          breakdown
+        ) {
+          this.victoryRankBadgeEl.textContent = breakdown.rank;
+          this.victoryRankBadgeEl.className = `shape-rank-badge rank-${breakdown.rank}`;
+          this.victoryRankTitleEl.textContent = `SLASHER RANK • ${breakdown.rankTitle}`;
+          this.victoryScoreTextEl.textContent = `${breakdown.totalScore.toLocaleString()} PTS`;
+          this.victoryNewRecordEl.style.display = sim.lastRunWasNewRecord ? "inline-block" : "none";
+        }
+        if (this.victoryTimeEl) {
+          this.victoryTimeEl.textContent = formatNightClock(sim.elapsedNightSec);
+        }
+        if (this.victoryStealthEl) {
+          this.victoryStealthEl.textContent = `${String(sim.stealthKills)} / ${String(sim.townspeople.length)}`;
+        }
+        if (this.victoryEnvEl) {
+          this.victoryEnvEl.textContent = `${String(sim.environmentalKills)} / ${String(sim.fuseBoxesSabotaged)}`;
+        }
+        if (this.victoryAlertsEl) {
+          this.victoryAlertsEl.textContent = `${String(sim.chasesTriggered)} / ${String(sim.bodiesDiscovered)}`;
+        }
       }
       return;
     }
@@ -1760,26 +1797,37 @@ export class StalkerHud {
     }
 
     // Subtle DbD crimson heartbeat edge vignette (intensifies during Evil Within III)
-    if (this.vignetteEl) {
-      const edgeAlpha =
-        sim.evilTier === 3
-          ? 0.44
-          : sim.activeChaseCount > 0
-            ? 0.42
-            : sim.isStalking
-              ? 0.24
-              : sim.heartbeatIntensity * 0.28;
-      const color =
-        sim.evilTier === 3
-          ? "rgba(185, 16, 24, 0.56)"
-          : sim.isStalking && sim.activeChaseCount === 0
-            ? "rgba(180, 75, 18, 0.34)"
-            : "rgba(165, 16, 22, 0.48)";
-      this.vignetteEl.style.boxShadow = `inset 0 0 110px ${color}`;
-      this.vignetteEl.style.opacity = edgeAlpha.toFixed(2);
-    }
+    const edgeAlpha =
+      sim.evilTier === 3
+        ? 0.44
+        : sim.activeChaseCount > 0
+          ? 0.42
+          : sim.isStalking
+            ? 0.24
+            : sim.heartbeatIntensity * 0.28;
+    const shadow =
+      sim.evilTier === 3
+        ? VIGNETTE_SHADOW_TIER3
+        : sim.isStalking && sim.activeChaseCount === 0
+          ? VIGNETTE_SHADOW_STALK
+          : VIGNETTE_SHADOW_DEFAULT;
+    this.setVignette(shadow, edgeAlpha.toFixed(2));
 
     this.updateToast(sim.toast);
+  }
+
+  private setVignette(boxShadow: string | null, opacity: string): void {
+    if (!this.vignetteEl) {
+      return;
+    }
+    if (boxShadow !== null && boxShadow !== this.lastVignetteShadow) {
+      this.lastVignetteShadow = boxShadow;
+      this.vignetteEl.style.boxShadow = boxShadow;
+    }
+    if (opacity !== this.lastVignetteOpacity) {
+      this.lastVignetteOpacity = opacity;
+      this.vignetteEl.style.opacity = opacity;
+    }
   }
 
   private updateToast(toast: HudToast | null): void {

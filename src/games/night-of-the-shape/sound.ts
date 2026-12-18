@@ -38,7 +38,7 @@ export class StalkerSoundPlayer {
   private musicActive = false;
   private tension = 0; // 0..1 proximity / chase intensity
   private inChase = false;
-  private pageHidden = false;
+  private pageHidden = typeof document !== "undefined" ? document.hidden : false;
   private disposed = false;
 
   constructor(getSharedContext?: () => AudioContext | null) {

@@ -197,7 +197,7 @@ export function buildTownColliders(): readonly MapCollider[] {
         minZ: prop.z - prop.collider.halfZ,
         maxZ: prop.z + prop.collider.halfZ,
         blocksSight,
-        blocksCamera: blocksSight,
+        blocksCamera: false,
       });
     } else {
       colliders.push({
@@ -384,6 +384,47 @@ export function hasLineOfSight(
   return true;
 }
 
+const CAMERA_WALL_PAD = 0.35;
+const CAMERA_COLLISION_MIN_DIST = 0.22;
+
+const CANDIDATE_STEER_DIRS: readonly { readonly cos: number; readonly sin: number }[] = [
+  0.55, -0.55, 1.1, -1.1, 1.7, -1.7,
+].map((ang) => ({ cos: Math.cos(ang), sin: Math.sin(ang) }));
+
+export function clampCameraSegment(
+  fromX: number,
+  fromZ: number,
+  toX: number,
+  toZ: number,
+  colliders: readonly MapCollider[],
+  pad = 0.22,
+  out: { x: number; z: number } = { x: toX, z: toZ },
+): Vec2 {
+  let bestT = 1;
+  for (const col of colliders) {
+    if (!col.blocksCamera || col.kind !== "box") {
+      continue;
+    }
+    const hitT = segmentIntersectsAabb(
+      fromX,
+      fromZ,
+      toX,
+      toZ,
+      col.minX - pad,
+      col.maxX + pad,
+      col.minZ - pad,
+      col.maxZ + pad,
+    );
+    if (hitT !== null && hitT > 0.001 && hitT < bestT) {
+      bestT = hitT;
+    }
+  }
+  const safeT = Math.max(0, bestT);
+  out.x = fromX + (toX - fromX) * safeT;
+  out.z = fromZ + (toZ - fromZ) * safeT;
+  return out;
+}
+
 export function clampCameraDistance(
   originX: number,
   originZ: number,
@@ -402,18 +443,17 @@ export function clampCameraDistance(
       continue;
     }
     // Pad slightly so camera near plane stays off building walls
-    const pad = 0.35;
     const hitT = segmentIntersectsAabb(
       originX,
       originZ,
       endX,
       endZ,
-      col.minX - pad,
-      col.maxX + pad,
-      col.minZ - pad,
-      col.maxZ + pad,
+      col.minX - CAMERA_WALL_PAD,
+      col.maxX + CAMERA_WALL_PAD,
+      col.minZ - CAMERA_WALL_PAD,
+      col.maxZ + CAMERA_WALL_PAD,
     );
-    if (hitT !== null && hitT < bestT) {
+    if (hitT !== null && hitT > 0.001 && hitT < bestT) {
       bestT = hitT;
     }
   }
@@ -431,7 +471,11 @@ export function clampCameraDistance(
     if (t > 0 && t < bestT) bestT = t;
   }
 
-  return Math.max(minDistance, maxDistance * bestT);
+  // Respect actual collider hits so walls closer than minDistance never clip the camera behind geometry
+  if (bestT < 1) {
+    return Math.max(CAMERA_COLLISION_MIN_DIST, maxDistance * bestT);
+  }
+  return Math.max(minDistance, maxDistance);
 }
 
 export function steerAroundObstacles(
@@ -441,10 +485,13 @@ export function steerAroundObstacles(
   desiredDirZ: number,
   lookAhead: number,
   colliders: readonly MapCollider[],
+  out: { x: number; z: number } = { x: 0, z: 0 },
 ): Vec2 {
   const mag = Math.hypot(desiredDirX, desiredDirZ);
   if (mag < 1e-6) {
-    return { x: 0, z: 0 };
+    out.x = 0;
+    out.z = 0;
+    return out;
   }
   const nx = desiredDirX / mag;
   const nz = desiredDirZ / mag;
@@ -475,25 +522,28 @@ export function steerAroundObstacles(
   }
 
   if (!blocked) {
-    return { x: nx, z: nz };
+    out.x = nx;
+    out.z = nz;
+    return out;
   }
 
   // Test left and right angled feelers and pick the first clear direction
-  const candidateAngles = [0.55, -0.55, 1.1, -1.1, 1.7, -1.7];
-  for (const ang of candidateAngles) {
-    const cosA = Math.cos(ang);
-    const sinA = Math.sin(ang);
-    const cx = nx * cosA - nz * sinA;
-    const cz = nx * sinA + nz * cosA;
+  for (const dir of CANDIDATE_STEER_DIRS) {
+    const cx = nx * dir.cos - nz * dir.sin;
+    const cz = nx * dir.sin + nz * dir.cos;
     const testX = x + cx * lookAhead;
     const testZ = z + cz * lookAhead;
     const resolved = resolveCircleMovement(testX, testZ, 0.52, colliders);
     if (!resolved.collided) {
-      return { x: cx, z: cz };
+      out.x = cx;
+      out.z = cz;
+      return out;
     }
   }
 
-  return { x: nx, z: nz };
+  out.x = nx;
+  out.z = nz;
+  return out;
 }
 
 export function isPointInsideEnterableHouse(x: number, z: number): boolean {

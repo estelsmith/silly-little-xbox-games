@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { createEmptyActionMap, type InputAction, type InputSnapshot } from "../../shared/input.ts";
-import { SLASH_COOLDOWN_SEC, SLASH_DURATION_SEC, TOWNSPEOPLE_SPECS } from "./config.ts";
+import {
+  SLASH_COOLDOWN_SEC,
+  SLASH_DURATION_SEC,
+  TOWN_HOUSES,
+  TOWNSPEOPLE_SPECS,
+} from "./config.ts";
 import { lerpAngle, StalkerSimulation, wrapAngle } from "./simulation.ts";
 
 function makeInput(
@@ -597,5 +602,80 @@ describe("StalkerSimulation", () => {
     sim.update(1 / 60, makeInput({ justPressed: { cancel: true } }));
     expect(sim.mode).toBe("menu");
     expect(sim.selectedCharacterId).toBe("ghost");
+  });
+
+  it("blocks slashing exterior fuse boxes from indoors, routes indoor residents out the doorway, and avoids duplicate body-discovery events", () => {
+    const sim = new StalkerSimulation(false);
+    const nwHouse = TOWN_HOUSES.find((h) => h.id === "house-nw-1");
+    expect(nwHouse).toBeDefined();
+    if (!nwHouse) return;
+
+    // Stand inside NW house right against the East wall next to fuse-nw-1 (-13.22, 20.1) facing East
+    sim.playerX = -14.1;
+    sim.playerZ = 20.1;
+    sim.playerYaw = Math.PI / 2;
+    sim.update(1 / 60, makeInput());
+    expect(sim.isIndoors).toBe(true);
+    expect(sim.contextualPrompt).toBeNull();
+    sim.triggerSlash();
+    for (let i = 0; i < 12; i += 1) {
+      sim.update(1 / 60, makeInput());
+    }
+    expect(sim.isHousePowered("house-nw-1")).toBe(true);
+
+    // Move player away so the lured indoor resident walks out undisturbed through the front doorway to the breaker
+    sim.playerX = 0;
+    sim.playerZ = -30;
+    const resident = sim.townspeople.find((p) => p.homeHouseId === "house-nw-1");
+    expect(resident).toBeDefined();
+    if (resident) {
+      resident.x = nwHouse.x;
+      resident.z = nwHouse.z;
+      resident.state = "routine_walk";
+      sim.sabotageFuseBoxById("fuse-nw-1");
+      expect(resident.state).toBe("investigate_fuse");
+      expect(resident.investigateStage).toBe(0);
+      // Step forward enough frames for the resident to walk cleanly out the front door & reach outside
+      for (let i = 0; i < 240; i += 1) {
+        sim.update(1 / 30, makeInput());
+      }
+      expect(resident.investigateStage).toBeGreaterThanOrEqual(1);
+      expect(
+        Math.hypot(resident.x - resident.investigateX, resident.z - resident.investigateZ),
+      ).toBeLessThan(1.5);
+    }
+
+    // Body discovery emits only bodyDiscovered (no duplicate spotted event), and openMainMenu clears kill cams
+    const sim2 = new StalkerSimulation(false);
+    const v = sim2.townspeople[0];
+    const f = sim2.townspeople[1];
+    expect(v && f).toBeTruthy();
+    if (v && f) {
+      v.x = 0;
+      v.z = 5;
+      v.hp = 0;
+      v.state = "eliminated";
+      v.bodyDiscovered = false;
+      f.x = 0;
+      f.z = 0;
+      f.yaw = 0;
+      f.state = "routine_walk";
+      sim2.consumeEvents();
+      sim2.update(0.1, makeInput());
+      const evs = sim2.consumeEvents();
+      expect(evs.filter((e) => e.type === "bodyDiscovered")).toHaveLength(1);
+      expect(evs.filter((e) => e.type === "spotted")).toHaveLength(0);
+    }
+
+    // Pointer-lock pause guards against same-tick Escape unpause, and openMainMenu clears activeKillCam
+    sim2.startDebugKillCam("rib-lift", 0, 0.4, false);
+    expect(sim2.activeKillCam).not.toBeNull();
+    sim2.setPaused(true, true);
+    expect(sim2.mode).toBe("paused");
+    sim2.update(1 / 60, makeInput({ justPressed: { pause: true } }));
+    expect(sim2.mode).toBe("paused"); // Guarded against same-tick Escape race
+    sim2.openMainMenu();
+    expect(sim2.mode).toBe("menu");
+    expect(sim2.activeKillCam).toBeNull();
   });
 });

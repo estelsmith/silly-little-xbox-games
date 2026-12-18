@@ -114,12 +114,15 @@ describe("night-of-the-shape scoring & persistence", () => {
     expect(reloaded[3]?.bestScore).toBe(3100);
   });
 
-  it("ignores corrupted storage payloads gracefully", () => {
+  it("ignores corrupted storage payloads and sanitizes non-finite save inputs gracefully", () => {
     const storage = createMemoryStorage();
     storage.setItem(
       NIGHT_RECORDS_STORAGE_KEY,
       JSON.stringify({ "1": { bestScore: -5, bestRank: "Z", bestTimeSec: 10 }, "2": "bad" }),
     );
     expect(loadNightRecords(storage)).toEqual({});
+
+    const sanitized = saveNightRecord(1, Number.NaN, "C", Number.POSITIVE_INFINITY, storage);
+    expect(sanitized.records[1]).toEqual({ bestScore: 0, bestRank: "C", bestTimeSec: 0 });
   });
 });

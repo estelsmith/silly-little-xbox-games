@@ -11,6 +11,7 @@ import { CreateDisc } from "@babylonjs/core/Meshes/Builders/discBuilder";
 import { CreateGround } from "@babylonjs/core/Meshes/Builders/groundBuilder";
 import { CreateSphere } from "@babylonjs/core/Meshes/Builders/sphereBuilder";
 import { CreateTorus } from "@babylonjs/core/Meshes/Builders/torusBuilder";
+import type { InstancedMesh } from "@babylonjs/core/Meshes/instancedMesh";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { VertexData } from "@babylonjs/core/Meshes/mesh.vertexData";
 import "@babylonjs/core/Meshes/thinInstanceMesh";
@@ -41,7 +42,7 @@ import {
 } from "./killCams.ts";
 import { ShapeModelCatalog, type ShapeModelId } from "./modelCatalog.ts";
 import type { SimEvent, StalkerSimulation, TownspersonEntity } from "./simulation.ts";
-import { clampCameraDistance, isPointInsideEnterableHouse } from "./townMap.ts";
+import { clampCameraDistance, clampCameraSegment, isPointInsideEnterableHouse } from "./townMap.ts";
 
 interface CharacterRigRefs {
   readonly root: TransformNode;
@@ -61,9 +62,7 @@ interface TownspersonVisual {
   readonly markerRoot: TransformNode;
   readonly markerStem: Mesh;
   readonly markerDot: Mesh;
-  readonly markerMat: StandardMaterial;
   readonly auraRing: Mesh;
-  readonly auraMat: StandardMaterial;
   readonly flashlightCone: Mesh;
 }
 
@@ -75,7 +74,7 @@ interface FuseBoxVisual {
 }
 
 interface ParticleSlot {
-  readonly mesh: Mesh;
+  readonly mesh: InstancedMesh;
   active: boolean;
   vx: number;
   vy: number;
@@ -84,6 +83,39 @@ interface ParticleSlot {
   age: number;
   lifetime: number;
 }
+
+interface MutableFpSlashPose {
+  x: number;
+  y: number;
+  z: number;
+  rotX: number;
+  rotY: number;
+  rotZ: number;
+  tipX: number;
+  tipY: number;
+  tipZ: number;
+}
+
+interface LightSourceSlot {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly houseId: string | null;
+  distSq: number;
+}
+
+const CHARACTER_SELECT_SLOTS: readonly {
+  readonly id: PlayableCharacterId;
+  readonly baseX: number;
+  readonly yaw: number;
+}[] = [
+  { id: "the-shape", baseX: -1.78, yaw: Math.PI + 0.2 },
+  { id: "jason", baseX: 0, yaw: Math.PI },
+  { id: "ghost", baseX: 1.78, yaw: Math.PI - 0.2 },
+];
+
+const FP_ROT_MATRIX_SCRATCH = new Matrix();
+const FP_BLADE_WORLD_SCRATCH = new Vector3();
 
 export interface FpSlashPose {
   readonly x: number;
@@ -178,7 +210,7 @@ const KNIFE_BLADE_MID_LOCAL = Vector3.TransformCoordinates(
  * Computes the exact mid-blade position via the knife's real Babylon Euler matrix so
  * the tapered crimson trail stays 100% locked onto the steel blade edge.
  */
-export function computeFpSlashPose(progress: number): FpSlashPose {
+export function computeFpSlashPose(progress: number, out?: MutableFpSlashPose): FpSlashPose {
   const p = Math.max(0, Math.min(1, progress));
 
   // Neutral upright Myers stance
@@ -232,20 +264,39 @@ export function computeFpSlashPose(progress: number): FpSlashPose {
     rotZ = lerpNum(-1.05, 0, r);
   }
 
-  // Exact Babylon RotationYawPitchRoll(y, x, z) transform of the real blade midpoint
-  const rootRot = Matrix.RotationYawPitchRoll(rotY, rotX, rotZ);
-  const bladeWorld = Vector3.TransformCoordinates(KNIFE_BLADE_MID_LOCAL, rootRot);
-  return {
-    x,
-    y,
-    z,
-    rotX,
-    rotY,
-    rotZ,
-    tipX: x + bladeWorld.x,
-    tipY: y + bladeWorld.y,
-    tipZ: z + bladeWorld.z,
-  };
+  let tipX: number;
+  let tipY: number;
+  let tipZ: number;
+  if (p <= 0 || p >= 1) {
+    tipX = x + KNIFE_BLADE_MID_LOCAL.x;
+    tipY = y + KNIFE_BLADE_MID_LOCAL.y;
+    tipZ = z + KNIFE_BLADE_MID_LOCAL.z;
+  } else {
+    // Exact Babylon RotationYawPitchRoll(y, x, z) transform using reusable scratch math objects
+    Matrix.RotationYawPitchRollToRef(rotY, rotX, rotZ, FP_ROT_MATRIX_SCRATCH);
+    Vector3.TransformCoordinatesToRef(
+      KNIFE_BLADE_MID_LOCAL,
+      FP_ROT_MATRIX_SCRATCH,
+      FP_BLADE_WORLD_SCRATCH,
+    );
+    tipX = x + FP_BLADE_WORLD_SCRATCH.x;
+    tipY = y + FP_BLADE_WORLD_SCRATCH.y;
+    tipZ = z + FP_BLADE_WORLD_SCRATCH.z;
+  }
+
+  if (out) {
+    out.x = x;
+    out.y = y;
+    out.z = z;
+    out.rotX = rotX;
+    out.rotY = rotY;
+    out.rotZ = rotZ;
+    out.tipX = tipX;
+    out.tipY = tipY;
+    out.tipZ = tipZ;
+    return out;
+  }
+  return { x, y, z, rotX, rotY, rotZ, tipX, tipY, tipZ };
 }
 
 const MAX_STREET_LIGHTS = 4;
@@ -288,12 +339,45 @@ export class TownWorldRenderer {
   private readonly dynamicMaterials: StandardMaterial[] = [];
   private readonly lampPoolLights: PointLight[] = [];
   private readonly fuseBoxVisuals: FuseBoxVisual[] = [];
+  private readonly fuseBoxRoots: TransformNode[] = [];
   private readonly houseLampMeshes = new Map<string, Mesh[]>();
 
+  private readonly hemiLight: HemisphericLight;
   private readonly moonDirLight: DirectionalLight;
   private moonMat: StandardMaterial | null = null;
   private readonly moonHaloMats: StandardMaterial[] = [];
   private lastBloodMoon: boolean | null = null;
+
+  private readonly lightSourcePool: LightSourceSlot[] = [];
+  private readonly nearestLightPicks: (LightSourceSlot | null)[] =
+    new Array<LightSourceSlot | null>(MAX_STREET_LIGHTS).fill(null);
+  private lastLightPx = Number.NaN;
+  private lastLightPz = Number.NaN;
+  private lastLightPowerMask = -1;
+  private readonly camTargetScratch = new Vector3();
+  private readonly shoulderScratch = { x: 0, z: 0 };
+  private readonly fpPoseScratch: MutableFpSlashPose = {
+    x: 0,
+    y: 0,
+    z: 0,
+    rotX: 0,
+    rotY: 0,
+    rotZ: 0,
+    tipX: 0,
+    tipY: 0,
+    tipZ: 0,
+  };
+  private readonly fpPrevPoseScratch: MutableFpSlashPose = {
+    x: 0,
+    y: 0,
+    z: 0,
+    rotX: 0,
+    rotY: 0,
+    rotZ: 0,
+    tipX: 0,
+    tipY: 0,
+    tipZ: 0,
+  };
 
   private readonly playerRigs: Record<PlayableCharacterId, CharacterRigRefs>;
   private lastSlashArcOwner: PlayableCharacterId | null = null;
@@ -316,6 +400,13 @@ export class TownWorldRenderer {
 
   private readonly townVisuals = new Map<string, TownspersonVisual>();
   private readonly flashlightConeMat: StandardMaterial;
+  private readonly markerYellowMat: StandardMaterial;
+  private readonly markerRedMat: StandardMaterial;
+  private readonly auraStalkedMat: StandardMaterial;
+  private readonly auraDangerMat: StandardMaterial;
+  private readonly auraInjuredMat: StandardMaterial;
+  private readonly auraDefaultMat: StandardMaterial;
+  private readonly bloodParticleProto: Mesh;
   private readonly particles: ParticleSlot[] = [];
   private particleCursor = 0;
   private readonly hitParticleMat: StandardMaterial;
@@ -351,6 +442,7 @@ export class TownWorldRenderer {
     hemi.diffuse = new Color3(0.36, 0.44, 0.62);
     hemi.groundColor = new Color3(0.08, 0.09, 0.13);
     hemi.specular = new Color3(0.18, 0.24, 0.36);
+    this.hemiLight = hemi;
     hemi.intensity = 0.85;
 
     const moonDir = new DirectionalLight("moon-dir", new Vector3(-0.42, -0.78, 0.46), scene);
@@ -365,6 +457,52 @@ export class TownWorldRenderer {
       disableLighting: true,
     });
     this.flashlightConeMat.backFaceCulling = false;
+
+    // Shared awareness marker & stalk-sense aura materials (6 shared materials vs 24 per-NPC duplicates)
+    this.markerYellowMat = this.createMaterial("marker-yellow-mat", new Color3(0, 0, 0), {
+      emissive: new Color3(1.0, 0.82, 0.2),
+      disableLighting: true,
+    });
+    this.markerRedMat = this.createMaterial("marker-red-mat", new Color3(0, 0, 0), {
+      emissive: new Color3(1.0, 0.16, 0.14),
+      disableLighting: true,
+    });
+    this.auraStalkedMat = this.createMaterial("aura-stalked-mat", new Color3(0, 0, 0), {
+      emissive: new Color3(1.0, 0.94, 0.78),
+      alpha: 0.42,
+      disableLighting: true,
+    });
+    this.auraDangerMat = this.createMaterial("aura-danger-mat", new Color3(0, 0, 0), {
+      emissive: new Color3(1.0, 0.18, 0.14),
+      alpha: 0.42,
+      disableLighting: true,
+    });
+    this.auraInjuredMat = this.createMaterial("aura-injured-mat", new Color3(0, 0, 0), {
+      emissive: new Color3(1.0, 0.48, 0.16),
+      alpha: 0.42,
+      disableLighting: true,
+    });
+    this.auraDefaultMat = this.createMaterial("aura-default-mat", new Color3(0, 0, 0), {
+      emissive: new Color3(0.95, 0.78, 0.35),
+      alpha: 0.42,
+      disableLighting: true,
+    });
+
+    // Pre-allocate static streetlamp + enterable-house light candidates for zero-alloc top-4 selection
+    for (const lamp of TOWN_STREETLAMPS) {
+      this.lightSourcePool.push({ x: lamp.x, y: 4.35, z: lamp.z, houseId: null, distSq: 0 });
+    }
+    for (const house of TOWN_HOUSES) {
+      if (house.enterable) {
+        this.lightSourcePool.push({
+          x: house.x,
+          y: 2.65,
+          z: house.z,
+          houseId: house.id,
+          distSq: 0,
+        });
+      }
+    }
 
     // 4 pooled warm sodium-amber streetlamp PointLights dynamically snapped to nearest lamps
     for (let i = 0; i < MAX_STREET_LIGHTS; i += 1) {
@@ -436,15 +574,19 @@ export class TownWorldRenderer {
     this.fpSlashTrailMesh.isPickable = false;
     this.fpSlashTrailMesh.setEnabled(false);
 
-    // Hit / dark-crimson blood droplet spray pool (varied organic spheres, never blocky cubes)
+    // Hit / dark-crimson blood droplet spray pool (1 shared prototype sphere + 42 cheap instances)
     this.hitParticleMat = this.createMaterial("hit-particle-mat", new Color3(0.46, 0.02, 0.03), {
       emissive: new Color3(0.28, 0.015, 0.02),
       specular: new Color3(0.55, 0.16, 0.16),
       maxSimultaneousLights: 4,
     });
+    const bloodProto = CreateSphere("vfx-blood-proto", { diameter: 0.068, segments: 5 }, scene);
+    bloodProto.material = this.hitParticleMat;
+    bloodProto.isPickable = false;
+    bloodProto.setEnabled(false);
+    this.bloodParticleProto = bloodProto;
     for (let i = 0; i < PARTICLE_POOL_SIZE; i += 1) {
-      const mesh = CreateSphere(`vfx-blood-${String(i)}`, { diameter: 0.068, segments: 5 }, scene);
-      mesh.material = this.hitParticleMat;
+      const mesh = bloodProto.createInstance(`vfx-blood-${String(i)}`);
       mesh.isPickable = false;
       mesh.setEnabled(false);
       this.particles.push({
@@ -506,7 +648,7 @@ export class TownWorldRenderer {
       this.townVisuals.set(person.id, this.createTownspersonVisual(person));
     }
 
-    // Load all 14 compiled Blender .glb models asynchronously
+    // Load all 19 compiled Blender .glb models asynchronously
     this.catalog = new ShapeModelCatalog(scene, {
       ...(options.modelLoader ? { loader: options.modelLoader } : {}),
       onAllLoaded: () => {
@@ -604,34 +746,41 @@ export class TownWorldRenderer {
     elmRoad.freezeWorldMatrix();
     this.staticMeshes.push(elmRoad);
 
-    // Faded yellow center lane dashes
+    // Faded yellow center lane dashes (batched into 1 ThinInstance draw call)
     const stripeMat = this.createMaterial("road-stripe-mat", new Color3(0.68, 0.56, 0.22), {
       emissive: new Color3(0.08, 0.06, 0.02),
       maxSimultaneousLights: 4,
     });
+    const dashMats: Matrix[] = [];
     for (let pos = -36; pos <= 36; pos += 5.5) {
       if (Math.abs(pos) < STREET_HALF_WIDTH + 1.5) continue;
-      const dashN = CreateBox(
-        `dash-n-${String(pos)}`,
-        { width: 0.18, height: 0.02, depth: 2.4 },
-        scene,
+      dashMats.push(
+        Matrix.Compose(
+          new Vector3(0.18, 0.02, 2.4),
+          Quaternion.Identity(),
+          new Vector3(0, 0.032, pos),
+        ),
       );
-      dashN.position.set(0, 0.032, pos);
-      dashN.material = stripeMat;
-      dashN.isPickable = false;
-      dashN.freezeWorldMatrix();
-      this.staticMeshes.push(dashN);
-
-      const dashE = CreateBox(
-        `dash-e-${String(pos)}`,
-        { width: 2.4, height: 0.02, depth: 0.18 },
-        scene,
+      dashMats.push(
+        Matrix.Compose(
+          new Vector3(2.4, 0.02, 0.18),
+          Quaternion.Identity(),
+          new Vector3(pos, 0.032, 0),
+        ),
       );
-      dashE.position.set(pos, 0.032, 0);
-      dashE.material = stripeMat;
-      dashE.isPickable = false;
-      dashE.freezeWorldMatrix();
-      this.staticMeshes.push(dashE);
+    }
+    if (dashMats.length > 0) {
+      const dashMesh = CreateBox("road-center-dashes", { size: 1 }, scene);
+      dashMesh.material = stripeMat;
+      dashMesh.isPickable = false;
+      const dashBuf = new Float32Array(dashMats.length * 16);
+      for (let i = 0; i < dashMats.length; i += 1) {
+        dashMats[i]?.copyToArray(dashBuf, i * 16);
+      }
+      dashMesh.thinInstanceSetBuffer("matrix", dashBuf, 16, true);
+      dashMesh.thinInstanceRefreshBoundingInfo(false);
+      dashMesh.freezeWorldMatrix();
+      this.staticMeshes.push(dashMesh);
     }
 
     // Concrete sidewalks lining both streets
@@ -1031,6 +1180,7 @@ export class TownWorldRenderer {
       const root = new TransformNode(`fuse-root-${box.id}`, scene);
       root.position.set(box.x, 1.32, box.z);
       root.rotation.y = box.yaw;
+      this.fuseBoxRoots.push(root);
 
       const body = CreateBox(
         `fuse-body-${box.id}`,
@@ -1119,10 +1269,6 @@ export class TownWorldRenderer {
     const markerRoot = new TransformNode(`marker-${person.id}`, this.scene);
     markerRoot.parent = rig.root;
     markerRoot.position.set(0, 2.25, 0);
-    const markerMat = this.createMaterial(`marker-mat-${person.id}`, new Color3(0, 0, 0), {
-      emissive: new Color3(1.0, 0.82, 0.2),
-      disableLighting: true,
-    });
     const markerStem = CreateBox(
       `marker-stem-${person.id}`,
       { width: 0.11, height: 0.34, depth: 0.11 },
@@ -1130,7 +1276,7 @@ export class TownWorldRenderer {
     );
     markerStem.parent = markerRoot;
     markerStem.position.y = 0.22;
-    markerStem.material = markerMat;
+    markerStem.material = this.markerYellowMat;
     markerStem.isPickable = false;
 
     const markerDot = CreateBox(
@@ -1140,16 +1286,11 @@ export class TownWorldRenderer {
     );
     markerDot.parent = markerRoot;
     markerDot.position.y = -0.02;
-    markerDot.material = markerMat;
+    markerDot.material = this.markerYellowMat;
     markerDot.isPickable = false;
     markerRoot.setEnabled(false);
 
     // Subtle ground stalk-sense aura ring visible when holding Stalk (LT / E)
-    const auraMat = this.createMaterial(`aura-mat-${person.id}`, new Color3(0, 0, 0), {
-      emissive: new Color3(0.95, 0.25, 0.2),
-      alpha: 0.42,
-      disableLighting: true,
-    });
     const auraRing = CreateDisc(
       `aura-ring-${person.id}`,
       { radius: 0.68, tessellation: 18 },
@@ -1158,7 +1299,7 @@ export class TownWorldRenderer {
     auraRing.parent = rig.root;
     auraRing.rotation.x = Math.PI / 2;
     auraRing.position.y = 0.04;
-    auraRing.material = auraMat;
+    auraRing.material = this.auraDefaultMat;
     auraRing.isPickable = false;
     auraRing.setEnabled(false);
 
@@ -1181,9 +1322,7 @@ export class TownWorldRenderer {
       markerRoot,
       markerStem,
       markerDot,
-      markerMat,
       auraRing,
-      auraMat,
       flashlightCone,
     };
   }
@@ -1246,7 +1385,7 @@ export class TownWorldRenderer {
       this.fpHuntingKnifeInstance = huntingInst;
     }
 
-    // 3. Replace all 8 townspeople with compiled articulated models
+    // 3. Replace all 12 townspeople with compiled articulated models
     for (const person of this.sim.townspeople) {
       const vis = this.townVisuals.get(person.id);
       if (vis) {
@@ -1293,6 +1432,12 @@ export class TownWorldRenderer {
         this.staticInstances.push(inst);
       }
     }
+
+    // Re-sync house interior lamps if a fuse box was sabotaged before async .glb models finished loading
+    for (const vis of this.fuseBoxVisuals) {
+      vis.lastSabotaged = null;
+    }
+    this.updateFuseBoxVisuals();
   }
 
   handleEvents(events: readonly SimEvent[]): void {
@@ -1459,20 +1604,11 @@ export class TownWorldRenderer {
       const previewId = sim.getPreviewCharacterId();
       const baseZ = -20.5;
       const stepForwardDist = 1.05;
-      const slots: readonly {
-        readonly id: PlayableCharacterId;
-        readonly baseX: number;
-        readonly yaw: number;
-      }[] = [
-        { id: "the-shape", baseX: -1.78, yaw: Math.PI + 0.2 },
-        { id: "jason", baseX: 0, yaw: Math.PI },
-        { id: "ghost", baseX: 1.78, yaw: Math.PI - 0.2 },
-      ];
 
       let glowX = -1.78;
       let glowZ = baseZ;
 
-      for (const slot of slots) {
+      for (const slot of CHARACTER_SELECT_SLOTS) {
         const rig = this.playerRigs[slot.id];
         rig.root.setEnabled(true);
         this.resetIdleLimbs(rig);
@@ -1530,8 +1666,8 @@ export class TownWorldRenderer {
       }
     }
 
-    if (killCamPose && sim.mode === "playing") {
-      // Force 3rd-person articulated selected character during silent kill cam
+    if (killCamPose && (sim.mode === "playing" || sim.mode === "paused")) {
+      // Force 3rd-person articulated selected character during silent kill cam (preserved while paused)
       activeRig.root.setEnabled(true);
       this.fpKnifeRoot.setEnabled(false);
       this.fpSlashTrailMesh.setEnabled(false);
@@ -1604,6 +1740,7 @@ export class TownWorldRenderer {
     }
     if (activeRig.armLeft) {
       activeRig.armLeft.rotation.x = -stride * 0.25 * moveFactor;
+      activeRig.armLeft.rotation.z = 0;
     }
     if (activeRig.armRight) {
       if (slashProgress > 0) {
@@ -1635,7 +1772,7 @@ export class TownWorldRenderer {
     if (!isThirdPerson) {
       const bobX = Math.cos(sim.playerWalkPhase) * 0.014 * moveFactor;
       const bobY = Math.abs(Math.sin(sim.playerWalkPhase)) * 0.018 * moveFactor;
-      const pose = computeFpSlashPose(slashProgress);
+      const pose = computeFpSlashPose(slashProgress, this.fpPoseScratch);
       const bobScale = slashProgress > 0 ? 0.2 : 1;
       this.fpKnifeRoot.position.set(pose.x + bobX * bobScale, pose.y - bobY * bobScale, pose.z);
       this.fpKnifeRoot.rotation.set(pose.rotX, pose.rotY, pose.rotZ);
@@ -1643,7 +1780,7 @@ export class TownWorldRenderer {
       // Show sleek tapered crimson slash trail starting strictly ON the blade edge and trailing back to prev
       if (sim.mode === "playing" && slashProgress > 0.2 && slashProgress < 0.64) {
         const lagP = Math.max(0.18, slashProgress - 0.15);
-        const prev = computeFpSlashPose(lagP);
+        const prev = computeFpSlashPose(lagP, this.fpPrevPoseScratch);
         const dx = pose.tipX - prev.tipX;
         const dy = pose.tipY - prev.tipY;
         const segLen = Math.hypot(dx, dy);
@@ -1689,7 +1826,9 @@ export class TownWorldRenderer {
   private updateTownspeopleVisuals(killCamPose: KillCamFramePose | null): void {
     const sim = this.sim;
     const activeTargetId =
-      killCamPose && sim.mode === "playing" ? sim.activeKillCam?.targetId : null;
+      killCamPose && (sim.mode === "playing" || sim.mode === "paused")
+        ? sim.activeKillCam?.targetId
+        : null;
     for (const person of sim.townspeople) {
       const vis = this.townVisuals.get(person.id);
       if (!vis) continue;
@@ -1763,10 +1902,11 @@ export class TownWorldRenderer {
         vis.markerRoot.setEnabled(true);
         vis.markerRoot.rotation.y = this.animClock * 2.4;
         vis.markerRoot.position.y = 2.24 + Math.sin(this.animClock * 6.0) * 0.07;
-        if (person.state === "fleeing") {
-          vis.markerMat.emissiveColor.set(1.0, 0.16, 0.14);
-        } else {
-          vis.markerMat.emissiveColor.set(1.0, 0.82, 0.2);
+        const targetMarkerMat =
+          person.state === "fleeing" ? this.markerRedMat : this.markerYellowMat;
+        if (vis.markerStem.material !== targetMarkerMat) {
+          vis.markerStem.material = targetMarkerMat;
+          vis.markerDot.material = targetMarkerMat;
         }
       } else {
         vis.markerRoot.setEnabled(false);
@@ -1783,14 +1923,15 @@ export class TownWorldRenderer {
           ? 1.05 + Math.sin(this.animClock * 9.0) * 0.16
           : 0.92 + Math.sin(this.animClock * 5.0) * 0.12;
         vis.auraRing.scaling.set(pulse, 1, pulse);
-        if (isActivelyStalked) {
-          vis.auraMat.emissiveColor.set(1.0, 0.94, 0.78);
-        } else if (person.state === "fleeing" || sim.evilTier === 3) {
-          vis.auraMat.emissiveColor.set(1.0, 0.18, 0.14);
-        } else if (person.hp < person.maxHp) {
-          vis.auraMat.emissiveColor.set(1.0, 0.48, 0.16);
-        } else {
-          vis.auraMat.emissiveColor.set(0.95, 0.78, 0.35);
+        const targetAuraMat = isActivelyStalked
+          ? this.auraStalkedMat
+          : person.state === "fleeing" || sim.evilTier === 3
+            ? this.auraDangerMat
+            : person.hp < person.maxHp
+              ? this.auraInjuredMat
+              : this.auraDefaultMat;
+        if (vis.auraRing.material !== targetAuraMat) {
+          vis.auraRing.material = targetAuraMat;
         }
       }
     }
@@ -1802,7 +1943,8 @@ export class TownWorldRenderer {
     if (sim.mode === "character-select") {
       // Centered establishing shot framing The Shape (left), Jason (center) & Ghost (right) clear above UI cards
       this.camera.position.set(0, 1.62, -26.85);
-      this.camera.setTarget(new Vector3(0, 0.66, -20.5));
+      this.camTargetScratch.set(0, 0.66, -20.5);
+      this.camera.setTarget(this.camTargetScratch);
       return;
     }
 
@@ -1810,11 +1952,12 @@ export class TownWorldRenderer {
       // Cinematic establishing shot looking North down moonlit Main St past The Shape on the right third
       const sway = Math.sin(this.animClock * 0.25) * 0.24;
       this.camera.position.set(-2.6 + sway, 1.82, -25.4);
-      this.camera.setTarget(new Vector3(0.15, 1.62, -12.0));
+      this.camTargetScratch.set(0.15, 1.62, -12.0);
+      this.camera.setTarget(this.camTargetScratch);
       return;
     }
 
-    if (killCamPose && sim.mode === "playing") {
+    if (killCamPose && (sim.mode === "playing" || sim.mode === "paused")) {
       const camGoal = killCamPose.camera;
       const dx = camGoal.desiredX - camGoal.originX;
       const dz = camGoal.desiredZ - camGoal.originZ;
@@ -1835,7 +1978,8 @@ export class TownWorldRenderer {
         camZ = camGoal.originZ + (dz / desiredDist) * safeDist;
       }
       this.camera.position.set(camX, camGoal.desiredY, camZ);
-      this.camera.setTarget(new Vector3(camGoal.lookX, camGoal.lookY, camGoal.lookZ));
+      this.camTargetScratch.set(camGoal.lookX, camGoal.lookY, camGoal.lookZ);
+      this.camera.setTarget(this.camTargetScratch);
       return;
     }
 
@@ -1851,24 +1995,34 @@ export class TownWorldRenderer {
       this.camera.position.set(sim.playerX, eyeY, sim.playerZ);
       const cosP = Math.cos(sim.playerPitch);
       const sinP = Math.sin(sim.playerPitch);
-      this.camera.setTarget(
-        new Vector3(sim.playerX + fwdX * cosP * 8, eyeY + sinP * 8, sim.playerZ + fwdZ * cosP * 8),
+      this.camTargetScratch.set(
+        sim.playerX + fwdX * cosP * 8,
+        eyeY + sinP * 8,
+        sim.playerZ + fwdZ * cosP * 8,
       );
+      this.camera.setTarget(this.camTargetScratch);
       return;
     }
 
-    // Third-Person Over-the-Shoulder Stalker Camera (wall-clamped so it never clips into houses)
+    // Third-Person Over-the-Shoulder Stalker Camera (clamp lateral shoulder & pull-back ray against walls)
     const desiredDist = sim.isStalking
       ? CAMERA_THIRD_PERSON_STALK_DISTANCE
       : CAMERA_THIRD_PERSON_DISTANCE;
     const lerpRate = dtSec > 0 ? Math.min(1, dtSec * 8.0) : 1;
     this.currentCameraDist += (desiredDist - this.currentCameraDist) * lerpRate;
 
-    const shoulderX = sim.playerX + rightX * CAMERA_THIRD_PERSON_SHOULDER_X;
-    const shoulderZ = sim.playerZ + rightZ * CAMERA_THIRD_PERSON_SHOULDER_X;
+    const shoulder = clampCameraSegment(
+      sim.playerX,
+      sim.playerZ,
+      sim.playerX + rightX * CAMERA_THIRD_PERSON_SHOULDER_X,
+      sim.playerZ + rightZ * CAMERA_THIRD_PERSON_SHOULDER_X,
+      sim.colliders,
+      0.22,
+      this.shoulderScratch,
+    );
     const safeDist = clampCameraDistance(
-      shoulderX,
-      shoulderZ,
+      shoulder.x,
+      shoulder.z,
       -fwdX,
       -fwdZ,
       this.currentCameraDist,
@@ -1881,37 +2035,66 @@ export class TownWorldRenderer {
       Math.sin(sim.playerPitch) * safeDist * 0.65;
     const clampedCamY = Math.max(1.05, Math.min(4.6, camHeight));
 
-    this.camera.position.set(shoulderX - fwdX * safeDist, clampedCamY, shoulderZ - fwdZ * safeDist);
+    this.camera.position.set(
+      shoulder.x - fwdX * safeDist,
+      clampedCamY,
+      shoulder.z - fwdZ * safeDist,
+    );
     const lookY = 1.48 + Math.sin(sim.playerPitch) * 3.8;
-    this.camera.setTarget(new Vector3(shoulderX + fwdX * 6.5, lookY, shoulderZ + fwdZ * 6.5));
+    this.camTargetScratch.set(shoulder.x + fwdX * 6.5, lookY, shoulder.z + fwdZ * 6.5);
+    this.camera.setTarget(this.camTargetScratch);
   }
 
   private updateNearestStreetLights(): void {
     const px = this.sim.playerX;
     const pz = this.sim.playerZ;
-    // Combine streetlamps + enterable house ceiling lamps so stepping indoors glows warmly
-    const sources: {
-      readonly x: number;
-      readonly y: number;
-      readonly z: number;
-      readonly distSq: number;
-    }[] = [];
-    for (const lamp of TOWN_STREETLAMPS) {
-      const dx = lamp.x - px;
-      const dz = lamp.z - pz;
-      sources.push({ x: lamp.x, y: 4.35, z: lamp.z, distSq: dx * dx + dz * dz });
+    let powerMask = 0;
+    for (let i = 0; i < this.sim.fuseBoxes.length; i += 1) {
+      if (!this.sim.fuseBoxes[i]?.sabotaged) {
+        powerMask |= 1 << i;
+      }
     }
-    for (const house of TOWN_HOUSES) {
-      if (!house.enterable || !this.sim.isHousePowered(house.id)) continue;
-      const dx = house.x - px;
-      const dz = house.z - pz;
-      sources.push({ x: house.x, y: 2.65, z: house.z, distSq: dx * dx + dz * dz });
+    const movedDistSq =
+      (px - this.lastLightPx) * (px - this.lastLightPx) +
+      (pz - this.lastLightPz) * (pz - this.lastLightPz);
+    if (powerMask === this.lastLightPowerMask && movedDistSq < 0.0064) {
+      return;
     }
-    sources.sort((a, b) => a.distSq - b.distSq);
+    this.lastLightPx = px;
+    this.lastLightPz = pz;
+    this.lastLightPowerMask = powerMask;
+
+    // Zero-alloc top-K selection over pre-allocated streetlamp + powered enterable house lights
+    const picks = this.nearestLightPicks;
+    picks.fill(null);
+    for (const src of this.lightSourcePool) {
+      if (src.houseId !== null && !this.sim.isHousePowered(src.houseId)) {
+        continue;
+      }
+      const dx = src.x - px;
+      const dz = src.z - pz;
+      const distSq = dx * dx + dz * dz;
+      src.distSq = distSq;
+
+      let insertIdx = -1;
+      for (let k = 0; k < picks.length; k += 1) {
+        const cur = picks[k];
+        if (!cur || distSq < cur.distSq) {
+          insertIdx = k;
+          break;
+        }
+      }
+      if (insertIdx >= 0) {
+        for (let k = picks.length - 1; k > insertIdx; k -= 1) {
+          picks[k] = picks[k - 1] ?? null;
+        }
+        picks[insertIdx] = src;
+      }
+    }
 
     for (let i = 0; i < this.lampPoolLights.length; i += 1) {
       const light = this.lampPoolLights[i];
-      const pick = sources[i];
+      const pick = picks[i];
       if (!light) continue;
       if (pick) {
         light.position.set(pick.x, pick.y, pick.z);
@@ -1981,6 +2164,10 @@ export class TownWorldRenderer {
     }
     this.townVisuals.clear();
     this.fuseBoxVisuals.length = 0;
+    for (const root of this.fuseBoxRoots) {
+      root.dispose();
+    }
+    this.fuseBoxRoots.length = 0;
     this.houseLampMeshes.clear();
     this.moonHaloMats.length = 0;
 
@@ -1998,10 +2185,19 @@ export class TownWorldRenderer {
       slot.mesh.dispose();
     }
     this.particles.length = 0;
+    this.bloodParticleProto.dispose();
 
     this.redStainMesh.dispose();
     this.slashArcMesh.dispose();
     this.fpSlashTrailMesh.dispose();
+
+    for (const light of this.lampPoolLights) {
+      light.dispose();
+    }
+    this.lampPoolLights.length = 0;
+    this.hemiLight.dispose();
+    this.moonDirLight.dispose();
+    this.camera.dispose();
 
     for (const mat of this.dynamicMaterials) {
       mat.dispose();

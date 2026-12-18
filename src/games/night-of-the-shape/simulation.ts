@@ -135,13 +135,17 @@ export interface TownspersonEntity {
   alertTimer: number;
   lastHeardX: number;
   lastHeardZ: number;
-  hitFlashTimer: number;
   eliminatedProgress: number; // 0..1 fall animation
   bodyDiscovered: boolean;
   glanceCooldown: number;
   glanceTimer: number;
   investigateX: number;
   investigateZ: number;
+  investigateExitX: number;
+  investigateExitZ: number;
+  investigateCornerX: number;
+  investigateCornerZ: number;
+  investigateStage: 0 | 1 | 2;
   investigateHouseId: string | null;
 }
 
@@ -201,6 +205,13 @@ export type SimEvent =
 
 const MENU_OPTIONS = ["start", "character", "launcher"] as const;
 const PAUSE_OPTIONS = ["resume", "restart", "menu"] as const;
+const EMPTY_EVENTS: readonly SimEvent[] = [];
+const PROMPT_SEDAN_SLAM: ContextualPrompt = { kind: "sedan-slam", label: "HOOD SLAM" };
+const PROMPT_WALL_PIN: ContextualPrompt = { kind: "wall-pin", label: "WALL PIN" };
+const PROMPT_SILENT_KILL: ContextualPrompt = { kind: "silent-kill", label: "SILENT KILL" };
+const PROMPT_EXPOSED_KILL: ContextualPrompt = { kind: "exposed-kill", label: "EXPOSED KILL" };
+const PROMPT_SLASH: ContextualPrompt = { kind: "slash", label: "SLASH" };
+const PROMPT_FUSE_BOX: ContextualPrompt = { kind: "fuse-box", label: "CUT POWER" };
 
 export type MenuOptionId = (typeof MENU_OPTIONS)[number];
 export type PauseOptionId = (typeof PAUSE_OPTIONS)[number];
@@ -269,6 +280,8 @@ export class StalkerSimulation {
   slashHitResolved = false;
   slashLockUntilRelease = false;
   actionGuardFrames = 0;
+  private pauseGuardFrames = 0;
+  private readonly steerScratch = { x: 0, z: 0 };
 
   elapsedNightSec = 0;
   totalSlashes = 0;
@@ -489,13 +502,17 @@ export class StalkerSimulation {
         alertTimer: 0,
         lastHeardX: startWp.x,
         lastHeardZ: startWp.z,
-        hitFlashTimer: 0,
         eliminatedProgress: 0,
         bodyDiscovered: false,
         glanceCooldown: CAUTIOUS_GLANCE_INTERVAL_SEC * (0.55 + ((i * 3) % 5) * 0.14),
         glanceTimer: 0,
         investigateX: startWp.x,
         investigateZ: startWp.z,
+        investigateExitX: startWp.x,
+        investigateExitZ: startWp.z,
+        investigateCornerX: startWp.x,
+        investigateCornerZ: startWp.z,
+        investigateStage: 2,
         investigateHouseId: null,
       });
     }
@@ -510,17 +527,22 @@ export class StalkerSimulation {
   openMainMenu(): void {
     this.mode = "menu";
     this.menuSelectedIndex = 0;
+    this.activeKillCam = null;
+    this.debugKillCamPlayback = false;
+    this.pauseGuardFrames = 0;
     this.pushEvent({ type: "uiBack" });
   }
 
-  setPaused(paused: boolean): void {
+  setPaused(paused: boolean, fromPointerLock = false): void {
     if (paused && this.mode === "playing") {
       this.mode = "paused";
       this.pauseSelectedIndex = 0;
+      this.pauseGuardFrames = fromPointerLock ? 2 : 0;
       this.pushEvent({ type: "uiBack" });
     } else if (!paused && this.mode === "paused") {
       this.mode = "playing";
       this.actionGuardFrames = 2;
+      this.pauseGuardFrames = 0;
       this.pushEvent({ type: "uiConfirm" });
     }
   }
@@ -670,7 +692,7 @@ export class StalkerSimulation {
 
   consumeEvents(): readonly SimEvent[] {
     if (this.events.length === 0) {
-      return [];
+      return EMPTY_EVENTS;
     }
     const out = this.events.slice();
     this.events.length = 0;
@@ -833,6 +855,7 @@ export class StalkerSimulation {
     this.updateEvilWithin(dtSec);
 
     // Active slash hit window
+    let stopTownUpdate = false;
     if (this.slashTimer > 0) {
       const elapsedSwing = SLASH_DURATION_SEC - this.slashTimer;
       if (
@@ -840,9 +863,15 @@ export class StalkerSimulation {
         elapsedSwing >= SLASH_HIT_WINDOW_START &&
         elapsedSwing <= SLASH_HIT_WINDOW_END
       ) {
-        this.resolveSlashHit();
+        stopTownUpdate = this.resolveSlashHit();
       }
       this.slashTimer = Math.max(0, this.slashTimer - dtSec);
+    }
+
+    // If the slash just initiated a kill cam or ended the night, do not advance townspeople on the same tick
+    if (stopTownUpdate) {
+      this.refreshProximityMetrics();
+      return;
     }
 
     // Update all townspeople AI
@@ -977,6 +1006,10 @@ export class StalkerSimulation {
   }
 
   private findSlashableFuseBox(): FuseBoxEntity | null {
+    // Exterior fuse boxes cannot be reached from inside an enterable house
+    if (this.isIndoors) {
+      return null;
+    }
     const fwdX = Math.sin(this.playerYaw);
     const fwdZ = Math.cos(this.playerYaw);
     const minCos = Math.cos(1.0);
@@ -984,6 +1017,10 @@ export class StalkerSimulation {
     let bestDist = FUSE_BOX_INTERACT_RANGE;
     for (const box of this.fuseBoxes) {
       if (box.sabotaged) continue;
+      // Ensure the player is on the exterior side facing the mounted breaker box
+      const outDot =
+        (this.playerX - box.x) * Math.sin(box.yaw) + (this.playerZ - box.z) * Math.cos(box.yaw);
+      if (outDot <= 0) continue;
       const dx = box.x - this.playerX;
       const dz = box.z - this.playerZ;
       const dist = Math.hypot(dx, dz);
@@ -1051,13 +1088,27 @@ export class StalkerSimulation {
       lured.investigateHouseId = box.houseId;
       lured.alertTimer = 16.0;
       lured.suspicion = Math.min(lured.suspicion, 0.35);
+
+      // If the lured resident is currently indoors, route them out the open front doorway & around the corner first
+      const house = TOWN_HOUSES.find((h) => h.id === box.houseId && h.enterable);
+      if (house && isPointInsideEnterableHouse(lured.x, lured.z)) {
+        const frontSign = Math.cos(house.yaw) >= 0 ? 1 : -1;
+        const doorOutZ = house.z + frontSign * (house.halfZ + 2.0);
+        lured.investigateExitX = house.x;
+        lured.investigateExitZ = doorOutZ;
+        lured.investigateCornerX = box.inspectX;
+        lured.investigateCornerZ = doorOutZ;
+        lured.investigateStage = 0;
+      } else {
+        lured.investigateStage = 2;
+      }
       this.showToast(`POWER CUT — ${lured.name} is checking the breaker`, "stealth", 3.4);
     } else {
       this.showToast(`POWER CUT — ${box.label} disabled`, "stealth", 3.0);
     }
   }
 
-  private resolveSlashHit(): void {
+  private resolveSlashHit(): boolean {
     const bestTarget = this.findSlashTarget();
 
     if (!bestTarget) {
@@ -1066,7 +1117,7 @@ export class StalkerSimulation {
         this.slashHitResolved = true;
         this.sabotageFuseBox(fuseBox);
       }
-      return;
+      return false;
     }
 
     this.slashHitResolved = true;
@@ -1076,7 +1127,6 @@ export class StalkerSimulation {
       // Stealth ambush: instant silent takedown + cinematic 3rd-person kill cam (environmental if near car/wall!)
       bestTarget.hp = 0;
       bestTarget.state = "eliminated";
-      bestTarget.hitFlashTimer = 0.45;
       bestTarget.speed = 0;
       bestTarget.eliminatedProgress = 0;
       this.stealthKills += 1;
@@ -1101,11 +1151,11 @@ export class StalkerSimulation {
             ? `WALL PIN — ${bestTarget.name} eliminated`
             : `SILENT AMBUSH — ${bestTarget.name} eliminated`;
       this.showToast(killLabel, "stealth", 3.2);
+      return true;
     } else if (this.evilTier === 3) {
       // Evil Within III (Exposed): 1-hit takedown even on alerted/fleeing townspeople!
       bestTarget.hp = 0;
       bestTarget.state = "eliminated";
-      bestTarget.hitFlashTimer = 0.45;
       bestTarget.speed = 0;
       this.pushEvent({
         type: "kill",
@@ -1119,10 +1169,10 @@ export class StalkerSimulation {
       this.showToast(`EXPOSED TAKEDOWN — ${bestTarget.name} eliminated`, "blood", 3.0);
       if (this.getRemainingCount() === 0) {
         this.completeNight();
+        return true;
       }
     } else {
       bestTarget.hp = Math.max(0, bestTarget.hp - 1);
-      bestTarget.hitFlashTimer = 0.4;
       if (bestTarget.hp <= 0) {
         bestTarget.state = "eliminated";
         bestTarget.speed = 0;
@@ -1138,6 +1188,7 @@ export class StalkerSimulation {
         this.showToast(`${bestTarget.name} eliminated`, "blood", 2.8);
         if (this.getRemainingCount() === 0) {
           this.completeNight();
+          return true;
         }
       } else {
         bestTarget.state = "fleeing";
@@ -1155,6 +1206,7 @@ export class StalkerSimulation {
         this.showToast(`${bestTarget.name} wounded — finish them!`, "alert", 2.5);
       }
     }
+    return false;
   }
 
   private startKillCamForTarget(
@@ -1474,10 +1526,6 @@ export class StalkerSimulation {
     const playerMovingAudibly = this.playerSpeed > 0.6;
 
     for (const person of this.townspeople) {
-      if (person.hitFlashTimer > 0) {
-        person.hitFlashTimer = Math.max(0, person.hitFlashTimer - dtSec);
-      }
-
       if (person.state === "eliminated") {
         person.eliminatedProgress = Math.min(1, person.eliminatedProgress + dtSec * 3.6);
         person.speed = 0;
@@ -1560,7 +1608,6 @@ export class StalkerSimulation {
               x: victim.x,
               z: victim.z,
             });
-            this.pushEvent({ type: "spotted", targetId: person.id, x: person.x, z: person.z });
             this.showToast(`${person.name} found ${victim.name}'s body!`, "alert", 3.0);
             this.alertNearbyWitnesses(victim.x, victim.z, person.id, 11.0);
             break;
@@ -1622,6 +1669,7 @@ export class StalkerSimulation {
           awayZ + centerPullZ,
           1.9,
           this.colliders,
+          this.steerScratch,
         );
 
         const baseRunSpeed =
@@ -1647,19 +1695,33 @@ export class StalkerSimulation {
           person.suspicion = 0.25;
         }
       } else if (person.state === "investigate_fuse") {
-        // Distracted resident walking outside to inspect a sabotaged breaker box
+        // Distracted resident walking outside (via open doorway if indoors) to inspect a sabotaged breaker box
         person.alertTimer -= dtSec;
-        const dx = person.investigateX - person.x;
-        const dz = person.investigateZ - person.z;
+        const goalX =
+          person.investigateStage === 0
+            ? person.investigateExitX
+            : person.investigateStage === 1
+              ? person.investigateCornerX
+              : person.investigateX;
+        const goalZ =
+          person.investigateStage === 0
+            ? person.investigateExitZ
+            : person.investigateStage === 1
+              ? person.investigateCornerZ
+              : person.investigateZ;
+        const dx = goalX - person.x;
+        const dz = goalZ - person.z;
         const dist = Math.hypot(dx, dz);
-        if (dist <= 0.85) {
+        if (person.investigateStage < 2 && dist <= 0.95) {
+          person.investigateStage = person.investigateStage === 0 ? 1 : 2;
+        } else if (person.investigateStage === 2 && dist <= 0.85) {
           person.speed = 0;
           const box = this.fuseBoxes.find((f) => f.houseId === person.investigateHouseId);
           if (box) {
             const faceYaw = Math.atan2(box.x - person.x, box.z - person.z);
             person.yaw = lerpAngle(person.yaw, faceYaw, dtSec * 4.0);
           }
-        } else {
+        } else if (dist > 0.01) {
           const steer = steerAroundObstacles(
             person.x,
             person.z,
@@ -1667,11 +1729,13 @@ export class StalkerSimulation {
             dz / dist,
             1.65,
             this.colliders,
+            this.steerScratch,
           );
           this.moveTownsperson(person, steer.x, steer.z, TOWNSPERSON_WALK_SPEED * 1.05, dtSec);
         }
         if (person.alertTimer <= 0) {
           person.state = "routine_walk";
+          person.investigateStage = 2;
           person.investigateHouseId = null;
         }
       } else if (person.state === "suspicious") {
@@ -1794,22 +1858,22 @@ export class StalkerSimulation {
       if (this.isTargetUnaware(target)) {
         const anchor = findEnvironmentalKillAnchor(target.x, target.z, this.colliders);
         if (anchor?.kind === "sedan-slam") {
-          return { kind: "sedan-slam", label: "HOOD SLAM" };
+          return PROMPT_SEDAN_SLAM;
         }
         if (anchor?.kind === "wall-pin") {
-          return { kind: "wall-pin", label: "WALL PIN" };
+          return PROMPT_WALL_PIN;
         }
-        return { kind: "silent-kill", label: "SILENT KILL" };
+        return PROMPT_SILENT_KILL;
       }
       if (this.evilTier === 3) {
-        return { kind: "exposed-kill", label: "EXPOSED KILL" };
+        return PROMPT_EXPOSED_KILL;
       }
-      return { kind: "slash", label: "SLASH" };
+      return PROMPT_SLASH;
     }
 
     const fuseBox = this.findSlashableFuseBox();
     if (fuseBox) {
-      return { kind: "fuse-box", label: "CUT POWER" };
+      return PROMPT_FUSE_BOX;
     }
     return null;
   }
@@ -1871,7 +1935,9 @@ export class StalkerSimulation {
 
   private updatePauseInput(input: InputSnapshot): void {
     const count = PAUSE_OPTIONS.length;
-    if (input.justPressed.pause || input.justPressed.cancel) {
+    if (this.pauseGuardFrames > 0) {
+      this.pauseGuardFrames -= 1;
+    } else if (input.justPressed.pause || input.justPressed.cancel) {
       this.setPaused(false);
       return;
     }

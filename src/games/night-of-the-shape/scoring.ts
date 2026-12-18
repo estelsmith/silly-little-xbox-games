@@ -123,7 +123,10 @@ function sanitizeRecord(raw: unknown): NightBestRecord | null {
     return null;
   }
   const rec = raw as Record<string, unknown>;
-  const bestScore = typeof rec["bestScore"] === "number" ? Math.floor(rec["bestScore"]) : -1;
+  const bestScore =
+    typeof rec["bestScore"] === "number" && Number.isFinite(rec["bestScore"])
+      ? Math.floor(rec["bestScore"])
+      : -1;
   const bestTimeSec =
     typeof rec["bestTimeSec"] === "number" && Number.isFinite(rec["bestTimeSec"])
       ? Math.max(0, rec["bestTimeSec"])
@@ -161,18 +164,18 @@ export function saveNightRecord(
   elapsedSec: number,
   storage: StorageLike | null = getSafeStorage(),
 ): { readonly records: NightRecordsMap; readonly isNewRecord: boolean } {
+  const safeScore = Number.isFinite(score) ? Math.max(0, Math.floor(score)) : 0;
+  const safeElapsed = Number.isFinite(elapsedSec) ? Math.max(0, elapsedSec) : 0;
   const existing = loadNightRecords(storage);
   const prev = existing[nightId];
-  const isNewScore = !prev || score > prev.bestScore;
+  const isNewScore = !prev || safeScore > prev.bestScore;
   const bestRank = prev && RANK_ORDER[prev.bestRank] > RANK_ORDER[rank] ? prev.bestRank : rank;
-  const bestTimeSec = prev
-    ? Math.min(prev.bestTimeSec, Math.max(0, elapsedSec))
-    : Math.max(0, elapsedSec);
+  const bestTimeSec = prev ? Math.min(prev.bestTimeSec, safeElapsed) : safeElapsed;
 
   const updated: NightRecordsMap = {
     ...existing,
     [nightId]: {
-      bestScore: prev ? Math.max(prev.bestScore, score) : score,
+      bestScore: prev ? Math.max(prev.bestScore, safeScore) : safeScore,
       bestRank,
       bestTimeSec,
     },

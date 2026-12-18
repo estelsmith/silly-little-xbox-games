@@ -55,7 +55,7 @@ export const games: readonly GameModule[] = [
     id: "night-of-the-shape",
     title: "Night of the Shape",
     description:
-      "3D Halloween stealth slasher. Creep through a foggy suburban town as a masked killer, stalk behind hedges, and pick off all 8 townspeople.",
+      "3D Halloween stealth slasher. Creep through a foggy suburban town as a masked killer, stalk behind hedges, and pick off all 12 townspeople.",
     previewImage: nightOfTheShapePreviewUrl,
     runtime: "babylon",
     async mount(container: HTMLElement, context: CustomGameContext) {

@@ -226,7 +226,7 @@ export function mountNightOfTheShape(
             sim.mode !== "playing";
           intentionalPointerUnlock = false;
           if (!shouldIgnore) {
-            sim.setPaused(true);
+            sim.setPaused(true, true);
             hud.update(isXboxControlsActive());
           }
         } else if (isLocked) {

@@ -3,6 +3,7 @@ import { PLAYER_RADIUS, PLAYER_SPAWN, TOWN_HOUSES, TOWN_PROPS, TOWN_WAYPOINTS } 
 import {
   buildTownColliders,
   clampCameraDistance,
+  clampCameraSegment,
   findEnvironmentalKillAnchor,
   getWaypointById,
   hasLineOfSight,
@@ -134,12 +135,13 @@ describe("townMap", () => {
     expect(findEnvironmentalKillAnchor(0, 0, colliders)).toBeNull();
   });
 
-  it("clamps third-person camera distance when backing into a building or perimeter", () => {
+  it("clamps third-person camera distance and lateral shoulder offset without clipping close walls", () => {
     const openDist = clampCameraDistance(0, 0, 0, -1, 4.4, colliders);
     expect(openDist).toBeCloseTo(4.4, 2);
 
     expect(solidHouse).toBeDefined();
     if (!solidHouse) return;
+    // Standing 1.2m from a wall pulls the camera in to the true hit distance (< 1.0m), never clips behind the wall
     const clamped = clampCameraDistance(
       solidHouse.x,
       solidHouse.z - solidHouse.halfZ - 1.2,
@@ -148,8 +150,19 @@ describe("townMap", () => {
       4.4,
       colliders,
     );
-    expect(clamped).toBeLessThan(4.4);
-    expect(clamped).toBeGreaterThanOrEqual(1.15);
+    expect(clamped).toBeLessThan(1.0);
+    expect(clamped).toBeGreaterThanOrEqual(0.22);
+
+    // Lateral shoulder segment stops before penetrating an adjacent house wall
+    const wallEdgeX = solidHouse.x - solidHouse.halfX;
+    const clampedShoulder = clampCameraSegment(
+      wallEdgeX - 0.5,
+      solidHouse.z,
+      wallEdgeX + 0.4,
+      solidHouse.z,
+      colliders,
+    );
+    expect(clampedShoulder.x).toBeLessThan(wallEdgeX);
   });
 
   it("steers around blocking obstacles and falls back safely on invalid waypoint ids", () => {
