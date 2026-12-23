@@ -1,0 +1,187 @@
+{
+  "version": 1,
+  "gameId": "paint-the-bar-red",
+  "styleGuide": "Chunky flat-shaded voxel/faceted roadhouse biker bar aesthetic inspired by Paint the Town Red: bold silhouettes, rich dark timbers, emerald billiard felt, crimson vinyl & highlights, brushed steel blades, and high contrast for 10-foot Xbox TV readability.",
+  "models": [
+    {
+      "id": "beer-bottle",
+      "kind": "prop",
+      "source": "models/weapons.py",
+      "pivot": "bottom-center",
+      "targetHeight": 0.3,
+      "flatShading": true,
+      "maxTriangles": 800,
+      "maxBytes": 65536,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "beer-bottle"
+      },
+      "styleNotes": "Chunky blocky-faceted emerald green beer bottle, amber gold foil neck & crown cap, cream vintage front/neck label with crimson stripe."
+    },
+    {
+      "id": "broken-bottle",
+      "kind": "prop",
+      "source": "models/weapons.py",
+      "pivot": "bottom-center",
+      "targetHeight": 0.22,
+      "flatShading": true,
+      "maxTriangles": 900,
+      "maxBytes": 65536,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "broken-bottle"
+      },
+      "styleNotes": "Shattered emerald bottle held by the neck/cap base (z=0) with jagged razor-sharp green glass shard teeth pointing upward."
+    },
+    {
+      "id": "pool-cue",
+      "kind": "prop",
+      "source": "models/weapons.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.42,
+      "flatShading": true,
+      "maxTriangles": 800,
+      "maxBytes": 65536,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "pool-cue"
+      },
+      "styleNotes": "Tapered octagonal maple cue shaft, ebony/crimson diamond-spliced handle with rubber bumper, white ferrule, and vibrant blue chalk tip."
+    },
+    {
+      "id": "baseball-bat",
+      "kind": "prop",
+      "source": "models/weapons.py",
+      "pivot": "bottom-center",
+      "targetHeight": 0.9,
+      "flatShading": true,
+      "maxTriangles": 900,
+      "maxBytes": 65536,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "baseball-bat"
+      },
+      "styleNotes": "Chunky faceted ash-wood slugger bat with flared knob pommel, ribbed black grip tape, and bold crimson barrel band."
+    },
+    {
+      "id": "kitchen-cleaver",
+      "kind": "prop",
+      "source": "models/weapons.py",
+      "pivot": "preserve",
+      "targetHeight": 0.44,
+      "flatShading": true,
+      "maxTriangles": 900,
+      "maxBytes": 65536,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "kitchen-cleaver"
+      },
+      "styleNotes": "Broad rectangular brushed-steel butcher blade with crisp hang-hole cutout, cutting edge forward (-Y in Blender / +Z in glTF), and brass-riveted walnut grip centered at origin."
+    },
+    {
+      "id": "machete",
+      "kind": "prop",
+      "source": "models/weapons.py",
+      "pivot": "preserve",
+      "targetHeight": 0.72,
+      "flatShading": true,
+      "maxTriangles": 1000,
+      "maxBytes": 65536,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "machete"
+      },
+      "styleNotes": "Heavy broad steel bush machete with dark wrapped handle centered at origin, chunky steel knuckle guard, and flared clipped-tip blade with cutting edge forward."
+    },
+    {
+      "id": "katana",
+      "kind": "prop",
+      "source": "models/weapons.py",
+      "pivot": "preserve",
+      "targetHeight": 1.08,
+      "flatShading": true,
+      "maxTriangles": 1200,
+      "maxBytes": 81920,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "katana"
+      },
+      "styleNotes": "Boss Big Red's razor sword: crimson diamond-wrapped tsuka hilt centered at origin, gold square tsuba guard & pommel, sleek subtly curved silver-edged blade."
+    },
+    {
+      "id": "bar-stool",
+      "kind": "prop",
+      "source": "models/bar_props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 0.78,
+      "flatShading": true,
+      "maxTriangles": 1400,
+      "maxBytes": 98304,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "bar-stool"
+      },
+      "styleNotes": "Chunky crimson-vinyl padded octagonal cushion seat with dark trim, 4 dark-oak splayed square legs resting flush on y=0, and brass octagonal foot ring."
+    },
+    {
+      "id": "wooden-chair",
+      "kind": "prop",
+      "source": "models/bar_props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 0.94,
+      "flatShading": true,
+      "maxTriangles": 1600,
+      "maxBytes": 98304,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "wooden-chair"
+      },
+      "styleNotes": "Classic roadhouse dark-stained timber chair with planked seat, 3-slat framed backrest, braced square legs, and dark iron corner bolts."
+    },
+    {
+      "id": "pool-table",
+      "kind": "environment",
+      "source": "models/bar_props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 0.86,
+      "flatShading": true,
+      "maxTriangles": 2600,
+      "maxBytes": 163840,
+      "maxMaterials": 7,
+      "params": {
+        "variant": "pool-table"
+      },
+      "styleNotes": "2.60m x 1.45m mahogany billiard table with bright emerald felt, raised rail cushions, brass corner guards & rail sights, 6 dark pockets, and racked colored voxel balls."
+    },
+    {
+      "id": "moose-head",
+      "kind": "prop",
+      "source": "models/bar_props.py",
+      "pivot": "center",
+      "targetHeight": 1.15,
+      "flatShading": true,
+      "maxTriangles": 2800,
+      "maxBytes": 163840,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "moose-head"
+      },
+      "styleNotes": "Wall-mounted dark walnut trophy shield plaque with chunky blocky voxel brown moose head, distinctive bulbous snout, expressive eyes, and wide sweeping tan palmated antlers."
+    },
+    {
+      "id": "stage-amp",
+      "kind": "environment",
+      "source": "models/bar_props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.35,
+      "flatShading": true,
+      "maxTriangles": 2000,
+      "maxBytes": 131072,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "stage-amp"
+      },
+      "styleNotes": "Stacked roadhouse guitar half-stack amplifier with charcoal grille cloth, chrome corner guards, glowing red power LED, and leaning blocky crimson electric guitar."
+    }
+  ]
+}

@@ -1,0 +1,757 @@
+"""Procedural Blender generators for Paint the Bar Red weapons.
+
+Chunky, flat-shaded voxel/faceted roadhouse weapons inspired by Paint the Town Red.
+All weapons are oriented upright along +Z (which becomes +Y up in glTF) with their
+front/cutting edge facing -Y (which becomes +Z forward in glTF).
+
+Variants (via params["variant"]):
+  - "beer-bottle"     : Chunky faceted emerald beer bottle, gold foil neck, vintage cream label
+  - "broken-bottle"   : Shattered emerald bottle held by neck base with jagged upward glass shards
+  - "pool-cue"        : Tapered maple cue shaft, ebony/crimson spliced handle, white ferrule, blue tip
+  - "baseball-bat"    : Chunky ash-wood bat with ribbed black grip tape, knob pommel, crimson band
+  - "kitchen-cleaver" : Broad rectangular brushed-steel butcher blade with hang-hole & walnut grip
+  - "machete"         : Heavy broad steel bush machete with dark wrapped handle & knuckle guard
+  - "katana"          : Boss sword with crimson diamond-wrapped hilt, gold square tsuba & curved blade
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+import bmesh
+from mathutils import Euler, Matrix, Vector
+
+
+def srgb_to_linear(c: float) -> float:
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def hex_color(hex_str: str) -> tuple[float, float, float]:
+    h = hex_str.lstrip("#")
+    r = int(h[0:2], 16) / 255.0
+    g = int(h[2:4], 16) / 255.0
+    b = int(h[4:6], 16) / 255.0
+    return (srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b))
+
+
+def make_material(
+    bpy: Any,
+    name: str,
+    hex_str: str,
+    *,
+    roughness: float = 0.62,
+    metallic: float = 0.0,
+    emission_hex: str | None = None,
+    emission_strength: float = 0.0,
+) -> Any:
+    mat = bpy.data.materials.new(name=name)
+    mat.use_nodes = True
+    bsdf = mat.node_tree.nodes.get("Principled BSDF")
+    if bsdf is not None:
+        r, g, b = hex_color(hex_str)
+        bsdf.inputs["Base Color"].default_value = (r, g, b, 1.0)
+        bsdf.inputs["Roughness"].default_value = roughness
+        bsdf.inputs["Metallic"].default_value = metallic
+        if emission_hex is not None and "Emission Color" in bsdf.inputs:
+            er, eg, eb = hex_color(emission_hex)
+            bsdf.inputs["Emission Color"].default_value = (er, eg, eb, 1.0)
+            if "Emission Strength" in bsdf.inputs:
+                bsdf.inputs["Emission Strength"].default_value = emission_strength
+    return mat
+
+
+def new_mesh_object(bpy: Any, name: str, bm: bmesh.types.BMesh, mat: Any) -> Any:
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    mesh = bpy.data.meshes.new(name)
+    bm.to_mesh(mesh)
+    bm.free()
+    if len(mesh.polygons) > 0:
+        mesh.polygons.foreach_set("use_smooth", [False] * len(mesh.polygons))
+        mesh.update()
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.scene.collection.objects.link(obj)
+    obj.data.materials.append(mat)
+    return obj
+
+
+def merge_tmp(bm: bmesh.types.BMesh, tmp: bmesh.types.BMesh) -> None:
+    tmp.verts.index_update()
+    vert_map = {v.index: bm.verts.new(v.co) for v in tmp.verts}
+    for f in tmp.faces:
+        try:
+            bm.faces.new([vert_map[v.index] for v in f.verts])
+        except ValueError:
+            pass
+    tmp.free()
+
+
+def add_box(
+    bm: bmesh.types.BMesh,
+    size: tuple[float, float, float],
+    loc: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    rot: tuple[float, float, float] = (0.0, 0.0, 0.0),
+) -> None:
+    tmp = bmesh.new()
+    bmesh.ops.create_cube(tmp, size=1.0)
+    bmesh.ops.transform(
+        tmp, matrix=Matrix.Diagonal((size[0], size[1], size[2], 1.0)), verts=tmp.verts
+    )
+    xform = Matrix.Translation(Vector(loc)) @ Euler(rot, "XYZ").to_matrix().to_4x4()
+    bmesh.ops.transform(tmp, matrix=xform, verts=tmp.verts)
+    merge_tmp(bm, tmp)
+
+
+def add_cylinder(
+    bm: bmesh.types.BMesh,
+    radius1: float,
+    radius2: float,
+    depth: float,
+    segments: int = 8,
+    loc: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    rot: tuple[float, float, float] = (0.0, 0.0, 0.0),
+) -> None:
+    tmp = bmesh.new()
+    bmesh.ops.create_cone(
+        tmp,
+        cap_ends=True,
+        cap_tris=False,
+        segments=segments,
+        radius1=radius1,
+        radius2=radius2,
+        depth=depth,
+    )
+    xform = Matrix.Translation(Vector(loc)) @ Euler(rot, "XYZ").to_matrix().to_4x4()
+    bmesh.ops.transform(tmp, matrix=xform, verts=tmp.verts)
+    merge_tmp(bm, tmp)
+
+
+def add_lofted_rings(
+    bm: bmesh.types.BMesh,
+    rings: list[tuple[float, float, float, float, float]],
+    *,
+    segments: int = 8,
+    cap_bottom: bool = True,
+    cap_top: bool = True,
+    angle_offset: float = 0.0,
+) -> None:
+    """Loft a faceted column along Z through rings of (cx, cy, cz, rx, ry)."""
+    tmp = bmesh.new()
+    vert_rings: list[list[Any]] = []
+    for cx, cy, cz, rx, ry in rings:
+        ring_verts: list[Any] = []
+        for i in range(segments):
+            ang = angle_offset + (2.0 * math.pi * i) / segments
+            ring_verts.append(tmp.verts.new((cx + math.cos(ang) * rx, cy + math.sin(ang) * ry, cz)))
+        vert_rings.append(ring_verts)
+
+    for idx in range(len(vert_rings) - 1):
+        ra = vert_rings[idx]
+        rb = vert_rings[idx + 1]
+        for i in range(segments):
+            ni = (i + 1) % segments
+            tmp.faces.new([ra[i], ra[ni], rb[ni], rb[i]])
+
+    if cap_bottom and vert_rings:
+        first = rings[0]
+        c_bot = tmp.verts.new((first[0], first[1], first[2]))
+        ra = vert_rings[0]
+        for i in range(segments):
+            ni = (i + 1) % segments
+            tmp.faces.new([ra[ni], ra[i], c_bot])
+
+    if cap_top and vert_rings:
+        last = rings[-1]
+        c_top = tmp.verts.new((last[0], last[1], last[2]))
+        rn = vert_rings[-1]
+        for i in range(segments):
+            ni = (i + 1) % segments
+            tmp.faces.new([rn[i], rn[ni], c_top])
+
+    merge_tmp(bm, tmp)
+
+
+def build_beer_bottle(bpy: Any) -> None:
+    """Chunky faceted emerald beer bottle, 0.30m tall, bottom-center."""
+    mat_glass = make_material(bpy, "BottleEmeraldGlass", "#1F8A3B", roughness=0.16, metallic=0.08)
+    mat_foil = make_material(bpy, "BottleGoldFoil", "#E0A832", roughness=0.28, metallic=0.72)
+    mat_label = make_material(bpy, "BottleCreamLabel", "#F0E2C0", roughness=0.78)
+    mat_crimson = make_material(bpy, "BottleLabelStripe", "#C82020", roughness=0.65)
+
+    # Chunky 8-sided emerald glass bottle body & neck
+    bm_glass = bmesh.new()
+    add_lofted_rings(
+        bm_glass,
+        [
+            (0.0, 0.0, 0.000, 0.036, 0.036),
+            (0.0, 0.0, 0.012, 0.041, 0.041),
+            (0.0, 0.0, 0.145, 0.041, 0.041),
+            (0.0, 0.0, 0.175, 0.034, 0.034),
+            (0.0, 0.0, 0.205, 0.020, 0.020),
+            (0.0, 0.0, 0.275, 0.017, 0.017),
+            (0.0, 0.0, 0.285, 0.020, 0.020),
+        ],
+        segments=8,
+        angle_offset=math.pi / 8.0,
+    )
+    new_mesh_object(bpy, "BeerBottleGlass", bm_glass, mat_glass)
+
+    # Gold foil neck wrap & crimped crown cap
+    bm_foil = bmesh.new()
+    add_lofted_rings(
+        bm_foil,
+        [
+            (0.0, 0.0, 0.242, 0.0195, 0.0195),
+            (0.0, 0.0, 0.282, 0.0195, 0.0195),
+            (0.0, 0.0, 0.286, 0.0225, 0.0225),
+            (0.0, 0.0, 0.300, 0.0215, 0.0215),
+        ],
+        segments=8,
+        angle_offset=math.pi / 8.0,
+    )
+    new_mesh_object(bpy, "BeerBottleCapFoil", bm_foil, mat_foil)
+
+    # Vintage cream front wrap label (slightly outside body radius so zero z-fighting)
+    bm_label = bmesh.new()
+    add_lofted_rings(
+        bm_label,
+        [
+            (0.0, 0.0, 0.046, 0.0432, 0.0432),
+            (0.0, 0.0, 0.128, 0.0432, 0.0432),
+        ],
+        segments=8,
+        cap_bottom=False,
+        cap_top=False,
+        angle_offset=math.pi / 8.0,
+    )
+    # Give label thickness by closing top/bottom rim slightly inward
+    add_lofted_rings(
+        bm_label,
+        [
+            (0.0, 0.0, 0.046, 0.0412, 0.0412),
+            (0.0, 0.0, 0.046, 0.0432, 0.0432),
+        ],
+        segments=8,
+        cap_bottom=False,
+        cap_top=False,
+        angle_offset=math.pi / 8.0,
+    )
+    add_lofted_rings(
+        bm_label,
+        [
+            (0.0, 0.0, 0.128, 0.0432, 0.0432),
+            (0.0, 0.0, 0.128, 0.0412, 0.0412),
+        ],
+        segments=8,
+        cap_bottom=False,
+        cap_top=False,
+        angle_offset=math.pi / 8.0,
+    )
+    new_mesh_object(bpy, "BeerBottleLabel", bm_label, mat_label)
+
+    # Bold crimson label band & front emblem diamond (readable from 10ft!)
+    bm_stripe = bmesh.new()
+    add_lofted_rings(
+        bm_stripe,
+        [
+            (0.0, 0.0, 0.072, 0.0448, 0.0448),
+            (0.0, 0.0, 0.102, 0.0448, 0.0448),
+        ],
+        segments=8,
+        cap_bottom=True,
+        cap_top=True,
+        angle_offset=math.pi / 8.0,
+    )
+    add_box(bm_stripe, (0.024, 0.004, 0.024), loc=(0.0, -0.0435, 0.087), rot=(0.0, math.pi / 4.0, 0.0))
+    new_mesh_object(bpy, "BeerBottleEmblem", bm_stripe, mat_crimson)
+
+
+def build_broken_bottle(bpy: Any) -> None:
+    """Shattered emerald bottle held by the neck base (z=0), jagged glass teeth pointing up to 0.22m."""
+    mat_glass = make_material(bpy, "BrokenEmeraldGlass", "#229642", roughness=0.14, metallic=0.10)
+    mat_shard_edge = make_material(
+        bpy, "BrokenGlassEdge", "#7CEB96", roughness=0.10, metallic=0.15
+    )
+    mat_foil = make_material(bpy, "BrokenGoldFoil", "#E0A832", roughness=0.28, metallic=0.72)
+    mat_label = make_material(bpy, "BrokenLabelTorn", "#EEDEB8", roughness=0.78)
+
+    # Gold crown cap & neck collar at bottom (grip end, resting stably at z=0)
+    bm_foil = bmesh.new()
+    add_lofted_rings(
+        bm_foil,
+        [
+            (0.0, 0.0, 0.000, 0.022, 0.022),
+            (0.0, 0.0, 0.016, 0.023, 0.023),
+            (0.0, 0.0, 0.022, 0.020, 0.020),
+            (0.0, 0.0, 0.062, 0.020, 0.020),
+        ],
+        segments=8,
+        angle_offset=math.pi / 8.0,
+    )
+    new_mesh_object(bpy, "BrokenBottleFoilGrip", bm_foil, mat_foil)
+
+    # Intact emerald neck flaring into hollow jagged shoulder shell
+    bm_glass = bmesh.new()
+    add_lofted_rings(
+        bm_glass,
+        [
+            (0.0, 0.0, 0.016, 0.018, 0.018),
+            (0.0, 0.0, 0.088, 0.020, 0.020),
+            (0.0, 0.0, 0.118, 0.036, 0.036),
+            (0.0, 0.0, 0.145, 0.042, 0.042),
+            # Lip folding cleanly inward into hollow interior well
+            (0.0, 0.0, 0.145, 0.034, 0.034),
+            (0.0, 0.0, 0.116, 0.028, 0.028),
+            (0.0, 0.0, 0.088, 0.014, 0.014),
+        ],
+        segments=8,
+        cap_bottom=True,
+        cap_top=True,
+        angle_offset=math.pi / 8.0,
+    )
+
+    # Asymmetric jagged glass teeth rising around the rim (tall dagger shards + short notches)
+    shard_heights = [0.220, 0.165, 0.205, 0.158, 0.214, 0.170, 0.198, 0.162]
+    bm_edge = bmesh.new()
+    segs = 8
+    r_out = 0.042
+    r_in = 0.034
+    z_base = 0.142
+    for i in range(segs):
+        a0 = (math.pi / 8.0) + (2.0 * math.pi * i) / segs
+        a1 = (math.pi / 8.0) + (2.0 * math.pi * (i + 1)) / segs
+        am = 0.5 * (a0 + a1)
+        tip_z = shard_heights[i]
+        # Outer & inner pyramid shard tooth
+        tmp = bmesh.new()
+        vo0 = tmp.verts.new((math.cos(a0) * r_out, math.sin(a0) * r_out, z_base))
+        vo1 = tmp.verts.new((math.cos(a1) * r_out, math.sin(a1) * r_out, z_base))
+        vi0 = tmp.verts.new((math.cos(a0) * r_in, math.sin(a0) * r_in, z_base))
+        vi1 = tmp.verts.new((math.cos(a1) * r_in, math.sin(a1) * r_in, z_base))
+        # Slight outward flare on long shards for menacing silhouette
+        r_tip = r_out + (0.004 if tip_z > 0.19 else 0.0)
+        vtip = tmp.verts.new((math.cos(am) * r_tip, math.sin(am) * r_tip, tip_z))
+        tmp.faces.new([vo0, vo1, vtip])
+        tmp.faces.new([vi1, vi0, vtip])
+        tmp.faces.new([vo1, vi1, vtip])
+        tmp.faces.new([vi0, vo0, vtip])
+        tmp.faces.new([vo0, vi0, vi1, vo1])
+        if i % 2 == 0:
+            merge_tmp(bm_edge, tmp)
+        else:
+            merge_tmp(bm_glass, tmp)
+
+    new_mesh_object(bpy, "BrokenBottleBody", bm_glass, mat_glass)
+    new_mesh_object(bpy, "BrokenBottleShards", bm_edge, mat_shard_edge)
+
+    # Torn cream label fragment clinging snugly along bottle shoulder
+    bm_label = bmesh.new()
+    add_box(bm_label, (0.028, 0.003, 0.028), loc=(0.0, -0.039, 0.132), rot=(-0.22, 0.12, 0.0))
+    add_box(bm_label, (0.022, 0.003, 0.020), loc=(0.028, -0.027, 0.130), rot=(-0.20, 0.0, 0.785))
+    new_mesh_object(bpy, "BrokenBottleTornLabel", bm_label, mat_label)
+
+
+def build_pool_cue(bpy: Any) -> None:
+    """Tapered octagonal maple pool cue, 1.42m tall, bottom-center."""
+    mat_ebony = make_material(bpy, "CueEbonyButt", "#1C1817", roughness=0.40)
+    mat_crimson = make_material(bpy, "CueCrimsonSplice", "#B81D24", roughness=0.45)
+    mat_maple = make_material(bpy, "CueMapleShaft", "#E2BC84", roughness=0.42)
+    mat_ferrule = make_material(bpy, "CueWhiteFerrule", "#F4F2EA", roughness=0.30)
+    mat_chalk = make_material(bpy, "CueBlueChalkTip", "#1F78D1", roughness=0.88)
+
+    # Rubber bumper + ebony lower butt (0.00 -> 0.56m)
+    bm_ebony = bmesh.new()
+    add_lofted_rings(
+        bm_ebony,
+        [
+            (0.0, 0.0, 0.000, 0.020, 0.020),
+            (0.0, 0.0, 0.025, 0.024, 0.024),
+            (0.0, 0.0, 0.560, 0.0195, 0.0195),
+        ],
+        segments=8,
+    )
+    new_mesh_object(bpy, "PoolCueButt", bm_ebony, mat_ebony)
+
+    # Bold crimson wrap grip & diamond inlay splice collars
+    bm_crimson = bmesh.new()
+    add_lofted_rings(
+        bm_crimson,
+        [
+            (0.0, 0.0, 0.110, 0.0250, 0.0250),
+            (0.0, 0.0, 0.360, 0.0225, 0.0225),
+        ],
+        segments=8,
+    )
+    # Four decorative diamond points near the splice joint
+    for ang_idx in range(4):
+        ang = ang_idx * (math.pi / 2.0)
+        px = math.cos(ang) * 0.0205
+        py = math.sin(ang) * 0.0205
+        add_box(bm_crimson, (0.010, 0.010, 0.125), loc=(px, py, 0.540), rot=(0.0, 0.0, ang))
+    new_mesh_object(bpy, "PoolCueSplice", bm_crimson, mat_crimson)
+
+    # Tapered maple shaft (0.56 -> 1.365m)
+    bm_maple = bmesh.new()
+    add_lofted_rings(
+        bm_maple,
+        [
+            (0.0, 0.0, 0.560, 0.0195, 0.0195),
+            (0.0, 0.0, 1.000, 0.0155, 0.0155),
+            (0.0, 0.0, 1.365, 0.0118, 0.0118),
+        ],
+        segments=8,
+    )
+    new_mesh_object(bpy, "PoolCueShaft", bm_maple, mat_maple)
+
+    # Joint ring + white ivory ferrule (1.365 -> 1.402m)
+    bm_ferrule = bmesh.new()
+    add_lofted_rings(
+        bm_ferrule,
+        [
+            (0.0, 0.0, 0.548, 0.0208, 0.0208),
+            (0.0, 0.0, 0.572, 0.0208, 0.0208),
+        ],
+        segments=8,
+    )
+    add_lofted_rings(
+        bm_ferrule,
+        [
+            (0.0, 0.0, 1.365, 0.0122, 0.0122),
+            (0.0, 0.0, 1.402, 0.0118, 0.0118),
+        ],
+        segments=8,
+    )
+    new_mesh_object(bpy, "PoolCueFerrule", bm_ferrule, mat_ferrule)
+
+    # Blue chalked leather tip (1.402 -> 1.420m)
+    bm_chalk = bmesh.new()
+    add_lofted_rings(
+        bm_chalk,
+        [
+            (0.0, 0.0, 1.402, 0.0118, 0.0118),
+            (0.0, 0.0, 1.414, 0.0112, 0.0112),
+            (0.0, 0.0, 1.420, 0.0080, 0.0080),
+        ],
+        segments=8,
+    )
+    new_mesh_object(bpy, "PoolCueChalkTip", bm_chalk, mat_chalk)
+
+
+def build_baseball_bat(bpy: Any) -> None:
+    """Chunky faceted ash-wood slugger bat, 0.90m tall, bottom-center."""
+    mat_wood = make_material(bpy, "BatAshWood", "#D4A366", roughness=0.46)
+    mat_tape = make_material(bpy, "BatBlackTape", "#18191D", roughness=0.82)
+    mat_crimson = make_material(bpy, "BatCrimsonBand", "#C41E24", roughness=0.48)
+    mat_darkwood = make_material(bpy, "BatPommelDark", "#6B4223", roughness=0.58)
+
+    # Flared knob pommel (0.00 -> 0.036m)
+    bm_pommel = bmesh.new()
+    add_lofted_rings(
+        bm_pommel,
+        [
+            (0.0, 0.0, 0.000, 0.025, 0.025),
+            (0.0, 0.0, 0.018, 0.032, 0.032),
+            (0.0, 0.0, 0.036, 0.020, 0.020),
+        ],
+        segments=8,
+    )
+    new_mesh_object(bpy, "BatPommel", bm_pommel, mat_darkwood)
+
+    # Ribbed black grip tape (0.034 -> 0.285m)
+    bm_tape = bmesh.new()
+    add_lofted_rings(
+        bm_tape,
+        [
+            (0.0, 0.0, 0.034, 0.0205, 0.0205),
+            (0.0, 0.0, 0.285, 0.0220, 0.0220),
+        ],
+        segments=8,
+    )
+    # Chunky spiral-style grip tape ribs for crisp voxel silhouette
+    for i in range(7):
+        z_rib = 0.056 + i * 0.033
+        r_rib = 0.0224 + i * 0.00025
+        add_cylinder(bm_tape, r_rib, r_rib, 0.013, segments=8, loc=(0.0, 0.0, z_rib))
+    new_mesh_object(bpy, "BatGripTape", bm_tape, mat_tape)
+
+    # Flared ash-wood taper & thick slugger barrel (0.280 -> 0.900m)
+    bm_wood = bmesh.new()
+    add_lofted_rings(
+        bm_wood,
+        [
+            (0.0, 0.0, 0.280, 0.0210, 0.0210),
+            (0.0, 0.0, 0.440, 0.0270, 0.0270),
+            (0.0, 0.0, 0.620, 0.0390, 0.0390),
+            (0.0, 0.0, 0.855, 0.0410, 0.0410),
+            (0.0, 0.0, 0.888, 0.0360, 0.0360),
+            (0.0, 0.0, 0.900, 0.0220, 0.0220),
+        ],
+        segments=8,
+    )
+    new_mesh_object(bpy, "BatAshBody", bm_wood, mat_wood)
+
+    # Bold crimson barrel band & end stripe
+    bm_band = bmesh.new()
+    add_lofted_rings(
+        bm_band,
+        [
+            (0.0, 0.0, 0.635, 0.0418, 0.0418),
+            (0.0, 0.0, 0.725, 0.0424, 0.0424),
+        ],
+        segments=8,
+    )
+    add_lofted_rings(
+        bm_band,
+        [
+            (0.0, 0.0, 0.755, 0.0424, 0.0424),
+            (0.0, 0.0, 0.775, 0.0424, 0.0424),
+        ],
+        segments=8,
+    )
+    new_mesh_object(bpy, "BatCrimsonBands", bm_band, mat_crimson)
+
+
+def build_kitchen_cleaver(bpy: Any) -> None:
+    """Broad rectangular butcher cleaver, 0.44m tall along +Z, grip centered at origin, edge facing -Y."""
+    mat_walnut = make_material(bpy, "CleaverWalnutGrip", "#5A341D", roughness=0.58)
+    mat_brass = make_material(bpy, "CleaverBrassRivets", "#E2B54E", roughness=0.28, metallic=0.68)
+    mat_steel = make_material(bpy, "CleaverSteelBlade", "#D4DCE4", roughness=0.26, metallic=0.56)
+    mat_edge = make_material(bpy, "CleaverRazorEdge", "#F4F8FC", roughness=0.14, metallic=0.64)
+
+    # Chunky rectangular walnut handle centered around z=0 (-0.075 .. +0.075)
+    bm_handle = bmesh.new()
+    add_box(bm_handle, (0.032, 0.044, 0.146), loc=(0.0, 0.0, 0.0))
+    # Subtle pommel flare at bottom
+    add_box(bm_handle, (0.035, 0.052, 0.022), loc=(0.0, 0.004, -0.064))
+    new_mesh_object(bpy, "CleaverHandle", bm_handle, mat_walnut)
+
+    # Three bold brass rivets + bolster collar
+    bm_brass = bmesh.new()
+    for rz in (-0.042, 0.0, 0.042):
+        add_box(bm_brass, (0.038, 0.014, 0.014), loc=(0.0, 0.0, rz))
+    add_box(bm_brass, (0.034, 0.050, 0.016), loc=(0.0, -0.002, 0.076))
+    new_mesh_object(bpy, "CleaverRivets", bm_brass, mat_brass)
+
+    # Broad rectangular butcher blade (z = +0.082 .. +0.365 -> total height 0.44m)
+    # Spine along +Y (y = +0.022), cutting edge along -Y (y = -0.105)
+    # Build around a clean square hang-hole cutout at (y = -0.068, z = 0.312) so there's a REAL hole!
+    bm_blade = bmesh.new()
+    # Full tang strip running through handle
+    add_box(bm_blade, (0.012, 0.048, 0.150), loc=(0.0, 0.0, 0.0))
+    # Lower main body of blade below hole (z: 0.082 .. 0.294, y: -0.086 .. +0.024)
+    add_box(bm_blade, (0.011, 0.110, 0.212), loc=(0.0, -0.031, 0.188))
+    # Top strip above hole (z: 0.330 .. 0.365, y: -0.086 .. +0.024)
+    add_box(bm_blade, (0.011, 0.110, 0.035), loc=(0.0, -0.031, 0.3475))
+    # Back spine strip behind hole (z: 0.294 .. 0.330, y: -0.050 .. +0.024)
+    add_box(bm_blade, (0.011, 0.074, 0.036), loc=(0.0, -0.013, 0.312))
+    # Front strip in front of hole (z: 0.294 .. 0.330, y: -0.086 .. -0.072)
+    add_box(bm_blade, (0.011, 0.014, 0.036), loc=(0.0, -0.079, 0.312))
+    # Thickened spine rib along +Y for crisp silhouette
+    add_box(bm_blade, (0.015, 0.016, 0.283), loc=(0.0, 0.018, 0.2235))
+    new_mesh_object(bpy, "CleaverBladeBody", bm_blade, mat_steel)
+
+    # Gleaming beveled razor cutting edge along -Y (y: -0.086 -> -0.112)
+    bm_edge = bmesh.new()
+    z0, z1 = 0.082, 0.365
+    y_back, y_edge = -0.086, -0.112
+    t = 0.0055
+    v0l = bm_edge.verts.new((-t, y_back, z0))
+    v0r = bm_edge.verts.new((t, y_back, z0))
+    v0e = bm_edge.verts.new((0.0, y_edge, z0 + 0.006))
+    v1l = bm_edge.verts.new((-t, y_back, z1))
+    v1r = bm_edge.verts.new((t, y_back, z1))
+    v1e = bm_edge.verts.new((0.0, y_edge, z1 - 0.008))
+    bm_edge.faces.new([v0l, v0e, v1e, v1l])
+    bm_edge.faces.new([v0r, v1r, v1e, v0e])
+    bm_edge.faces.new([v0l, v1l, v1r, v0r])
+    bm_edge.faces.new([v0l, v0r, v0e])
+    bm_edge.faces.new([v1l, v1e, v1r])
+    new_mesh_object(bpy, "CleaverRazorEdge", bm_edge, mat_edge)
+
+
+def build_machete(bpy: Any) -> None:
+    """Heavy broad bush machete, 0.72m tall along +Z, grip centered at origin, edge facing -Y."""
+    mat_wrap = make_material(bpy, "MacheteDarkWrap", "#282220", roughness=0.78)
+    mat_guard = make_material(bpy, "MacheteSteelGuard", "#5E6670", roughness=0.38, metallic=0.58)
+    mat_blade = make_material(bpy, "MacheteBladeSteel", "#D2DAE4", roughness=0.26, metallic=0.56)
+    mat_edge = make_material(bpy, "MacheteGleamEdge", "#F4F8FC", roughness=0.14, metallic=0.64)
+
+    # Chunky wrapped dark handle centered at z=0 (-0.085 .. +0.085)
+    bm_wrap = bmesh.new()
+    add_box(bm_wrap, (0.032, 0.044, 0.164), loc=(0.0, 0.0, 0.0))
+    # Ribbed leather wrap bands
+    for i in range(5):
+        z_band = -0.056 + i * 0.028
+        add_box(bm_wrap, (0.036, 0.048, 0.014), loc=(0.0, 0.0, z_band), rot=(0.08, 0.0, 0.0))
+    new_mesh_object(bpy, "MacheteHandle", bm_wrap, mat_wrap)
+
+    # Steel pommel cap + chunky D-shaped knuckle guard facing -Y
+    bm_guard = bmesh.new()
+    add_box(bm_guard, (0.038, 0.062, 0.022), loc=(0.0, -0.008, -0.084))  # pommel
+    add_box(bm_guard, (0.044, 0.108, 0.022), loc=(0.0, -0.028, 0.088))   # upper crossguard
+    # Front knuckle bow bar protecting fingers on -Y side
+    add_box(bm_guard, (0.020, 0.018, 0.168), loc=(0.0, -0.074, 0.002))
+    add_box(bm_guard, (0.020, 0.052, 0.018), loc=(0.0, -0.052, -0.080))
+    # Decorative dark steel fuller strip along blade flats
+    add_box(bm_guard, (0.0155, 0.012, 0.340), loc=(0.0, 0.004, 0.310))
+    new_mesh_object(bpy, "MacheteGuard", bm_guard, mat_guard)
+
+    # Broad flared bush machete blade rising from z=0.098 to z=0.625 (total height = 0.72m!)
+    bm_blade = bmesh.new()
+    bm_edge = bmesh.new()
+
+    # Cross-section stations along Z: (z, y_spine, y_bevel_start, y_edge, half_thick)
+    stations = [
+        (0.098, 0.022, -0.032, -0.052, 0.0070),
+        (0.280, 0.024, -0.040, -0.064, 0.0065),
+        (0.490, 0.026, -0.056, -0.086, 0.0060),
+        (0.575, 0.022, -0.052, -0.080, 0.0052),
+        (0.625, -0.004, -0.014, -0.026, 0.0032),
+    ]
+
+    body_rings = []
+    edge_rings = []
+    for z, ys, yb, ye, ht in stations:
+        v_sl = bm_blade.verts.new((-ht, ys, z))
+        v_sr = bm_blade.verts.new((ht, ys, z))
+        v_bl = bm_blade.verts.new((-ht, yb, z))
+        v_br = bm_blade.verts.new((ht, yb, z))
+        body_rings.append((v_sl, v_sr, v_bl, v_br))
+
+        e_bl = bm_edge.verts.new((-ht, yb, z))
+        e_br = bm_edge.verts.new((ht, yb, z))
+        e_tip = bm_edge.verts.new((0.0, ye, z))
+        edge_rings.append((e_bl, e_br, e_tip))
+
+    for i in range(len(body_rings) - 1):
+        sl0, sr0, bl0, br0 = body_rings[i]
+        sl1, sr1, bl1, br1 = body_rings[i + 1]
+        bm_blade.faces.new([sl0, sl1, sr1, sr0])  # spine
+        bm_blade.faces.new([sl0, bl0, bl1, sl1])  # left flat
+        bm_blade.faces.new([sr0, sr1, br1, br0])  # right flat
+        bm_blade.faces.new([bl0, br0, br1, bl1])  # inner face
+
+        el0, er0, et0 = edge_rings[i]
+        el1, er1, et1 = edge_rings[i + 1]
+        bm_edge.faces.new([el0, et0, et1, el1])
+        bm_edge.faces.new([er0, er1, et1, et0])
+        bm_edge.faces.new([el0, el1, er1, er0])
+
+    # Cap bottom & clipped tip
+    sl0, sr0, bl0, br0 = body_rings[0]
+    bm_blade.faces.new([sl0, sr0, br0, bl0])
+    sl_t, sr_t, bl_t, br_t = body_rings[-1]
+    bm_blade.faces.new([sl_t, bl_t, br_t, sr_t])
+
+    el0, er0, et0 = edge_rings[0]
+    bm_edge.faces.new([el0, er0, et0])
+    el_t, er_t, et_t = edge_rings[-1]
+    bm_edge.faces.new([el_t, et_t, er_t])
+
+    new_mesh_object(bpy, "MacheteBladeBody", bm_blade, mat_blade)
+    new_mesh_object(bpy, "MacheteBladeEdge", bm_edge, mat_edge)
+
+
+def build_katana(bpy: Any) -> None:
+    """Boss Big Red's Katana, 1.08m tall along +Z, grip centered at origin, curved edge facing -Y."""
+    mat_wrap = make_material(bpy, "KatanaCrimsonWrap", "#C81924", roughness=0.64)
+    mat_samegawa = make_material(bpy, "KatanaRayskin", "#1C1A1F", roughness=0.72)
+    mat_gold = make_material(bpy, "KatanaGoldTsuba", "#E8B842", roughness=0.26, metallic=0.68)
+    mat_blade = make_material(bpy, "KatanaBladeSteel", "#D8E1EC", roughness=0.22, metallic=0.58)
+    mat_hamon = make_material(bpy, "KatanaRazorHamon", "#F6FAFF", roughness=0.12, metallic=0.64)
+
+    # Dark rayskin core of tsuka hilt (z: -0.145 .. +0.105, centered nicely near grip z=0)
+    bm_core = bmesh.new()
+    add_box(bm_core, (0.024, 0.036, 0.244), loc=(0.0, 0.0, -0.020))
+    new_mesh_object(bpy, "KatanaHiltCore", bm_core, mat_samegawa)
+
+    # Crimson diamond-wrapped ito bands along hilt
+    bm_wrap = bmesh.new()
+    for i in range(8):
+        z_i = -0.120 + i * 0.028
+        add_box(bm_wrap, (0.0285, 0.041, 0.015), loc=(0.0, 0.0, z_i), rot=(0.18, 0.0, 0.0))
+        add_box(bm_wrap, (0.0285, 0.041, 0.015), loc=(0.0, 0.0, z_i), rot=(-0.18, 0.0, 0.0))
+    new_mesh_object(bpy, "KatanaCrimsonWrap", bm_wrap, mat_wrap)
+
+    # Gold kashira pommel, fuchi collar, square tsuba handguard, and habaki blade collar
+    bm_gold = bmesh.new()
+    add_box(bm_gold, (0.030, 0.044, 0.022), loc=(0.0, 0.0, -0.145))  # kashira pommel
+    add_box(bm_gold, (0.030, 0.044, 0.018), loc=(0.0, 0.0, 0.098))   # fuchi collar
+    # Square ornate tsuba guard
+    add_box(bm_gold, (0.088, 0.096, 0.012), loc=(0.0, -0.002, 0.112))
+    add_box(bm_gold, (0.096, 0.084, 0.008), loc=(0.0, -0.002, 0.112))
+    # Habaki collar gripping base of blade
+    add_box(bm_gold, (0.020, 0.046, 0.030), loc=(0.0, -0.004, 0.132))
+    new_mesh_object(bpy, "KatanaGoldFittings", bm_gold, mat_gold)
+
+    # Sleek subtly curved silver-edged blade (z: 0.145 .. 0.925 -> total height = 1.08m!)
+    bm_blade = bmesh.new()
+    bm_hamon = bmesh.new()
+
+    # Subtle backward curve (+Y) toward tip so cutting edge on -Y sweeps forward elegantly
+    stations = [
+        (0.145, 0.022, -0.012, -0.032, 0.0065),
+        (0.340, 0.026, -0.007, -0.027, 0.0062),
+        (0.560, 0.034, 0.003, -0.017, 0.0056),
+        (0.760, 0.046, 0.017, -0.002, 0.0048),
+        (0.870, 0.056, 0.031, 0.014, 0.0040),
+        (0.925, 0.062, 0.052, 0.044, 0.0022),
+    ]
+
+    body_rings = []
+    edge_rings = []
+    for z, ys, yb, ye, ht in stations:
+        v_sl = bm_blade.verts.new((-ht, ys, z))
+        v_sr = bm_blade.verts.new((ht, ys, z))
+        v_bl = bm_blade.verts.new((-ht, yb, z))
+        v_br = bm_blade.verts.new((ht, yb, z))
+        body_rings.append((v_sl, v_sr, v_bl, v_br))
+
+        e_bl = bm_hamon.verts.new((-ht, yb, z))
+        e_br = bm_hamon.verts.new((ht, yb, z))
+        e_tip = bm_hamon.verts.new((0.0, ye, z))
+        edge_rings.append((e_bl, e_br, e_tip))
+
+    for i in range(len(body_rings) - 1):
+        sl0, sr0, bl0, br0 = body_rings[i]
+        sl1, sr1, bl1, br1 = body_rings[i + 1]
+        bm_blade.faces.new([sl0, sl1, sr1, sr0])
+        bm_blade.faces.new([sl0, bl0, bl1, sl1])
+        bm_blade.faces.new([sr0, sr1, br1, br0])
+        bm_blade.faces.new([bl0, br0, br1, bl1])
+
+        el0, er0, et0 = edge_rings[i]
+        el1, er1, et1 = edge_rings[i + 1]
+        bm_hamon.faces.new([el0, et0, et1, el1])
+        bm_hamon.faces.new([er0, er1, et1, et0])
+        bm_hamon.faces.new([el0, el1, er1, er0])
+
+    sl0, sr0, bl0, br0 = body_rings[0]
+    bm_blade.faces.new([sl0, sr0, br0, bl0])
+    sl_t, sr_t, bl_t, br_t = body_rings[-1]
+    bm_blade.faces.new([sl_t, bl_t, br_t, sr_t])
+
+    el0, er0, et0 = edge_rings[0]
+    bm_hamon.faces.new([el0, er0, et0])
+    el_t, er_t, et_t = edge_rings[-1]
+    bm_hamon.faces.new([el_t, et_t, er_t])
+
+    new_mesh_object(bpy, "KatanaBladeBody", bm_blade, mat_blade)
+    new_mesh_object(bpy, "KatanaBladeEdge", bm_hamon, mat_hamon)
+
+
+def build_model(bpy: Any, params: dict[str, Any]) -> None:
+    variant = str(params.get("variant", "beer-bottle"))
+    builders = {
+        "beer-bottle": build_beer_bottle,
+        "broken-bottle": build_broken_bottle,
+        "pool-cue": build_pool_cue,
+        "baseball-bat": build_baseball_bat,
+        "kitchen-cleaver": build_kitchen_cleaver,
+        "machete": build_machete,
+        "katana": build_katana,
+    }
+    builder = builders.get(variant)
+    if builder is None:
+        raise RuntimeError(f"Unknown weapon variant: {variant}")
+    builder(bpy)

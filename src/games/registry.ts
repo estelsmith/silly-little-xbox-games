@@ -3,6 +3,7 @@ import highwayInterceptorPreviewUrl from "./highway-interceptor/preview.svg";
 import hoppersCrossingPreviewUrl from "./hoppers-crossing/preview.svg";
 import imDigginYourHolePreviewUrl from "./im-diggin-your-hole/preview.svg";
 import nightOfTheShapePreviewUrl from "./night-of-the-shape/preview.svg";
+import paintTheBarRedPreviewUrl from "./paint-the-bar-red/preview.svg";
 import riffAndReloadPreviewUrl from "./riff-and-reload/preview.svg";
 
 export const games: readonly GameModule[] = [
@@ -61,6 +62,18 @@ export const games: readonly GameModule[] = [
     async mount(container: HTMLElement, context: CustomGameContext) {
       const { mountNightOfTheShape } = await import("./night-of-the-shape/index.ts");
       return mountNightOfTheShape(container, context);
+    },
+  },
+  {
+    id: "paint-the-bar-red",
+    title: "Paint the Bar Red",
+    description:
+      "3D first-person voxel bar-brawler. Ignite a free-for-all roadhouse brawl with bottles, pool cues, chairs, timed parries, kicks, and rage powers.",
+    previewImage: paintTheBarRedPreviewUrl,
+    runtime: "babylon",
+    async mount(container: HTMLElement, context: CustomGameContext) {
+      const { mountPaintTheBarRed } = await import("./paint-the-bar-red/index.ts");
+      return mountPaintTheBarRed(container, context);
     },
   },
 ];
