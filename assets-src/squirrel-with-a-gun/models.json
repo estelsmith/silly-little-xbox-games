@@ -1,0 +1,147 @@
+{
+  "version": 1,
+  "gameId": "squirrel-with-a-gun",
+  "styleGuide": "Sunlit low-poly suburban slapstick sandbox with crisp flat-shaded facets, high-contrast colors, comedic scale contrast (tiny squirrel, oversized firearms, towering Men-in-Black Agents), and 10-foot Xbox TV readability.",
+  "models": [
+    {
+      "id": "squirrel",
+      "kind": "character",
+      "source": "models/squirrel.py",
+      "pivot": "preserve",
+      "flatShading": true,
+      "maxTriangles": 3200,
+      "maxBytes": 262144,
+      "maxMaterials": 7,
+      "params": {},
+      "styleNotes": "Articulated hero squirrel (~0.44m tall) with BodyPivot, HeadPivot, TailPivot, ArmLeftPivot, ArmRightPivot, LegLeftPivot, LegRightPivot, and GunSocket. Russet-brown fur, warm cream belly, tufted rounded ears, dark glossy eyes with catchlights, and oversized fluffy S-curved low-poly tail."
+    },
+    {
+      "id": "agent",
+      "kind": "character",
+      "source": "models/agent.py",
+      "pivot": "preserve",
+      "flatShading": true,
+      "maxTriangles": 3800,
+      "maxBytes": 262144,
+      "maxMaterials": 8,
+      "params": {},
+      "styleNotes": "Articulated tall Men-in-Black Agent (~1.85m tall) with TorsoPivot, HeadPivot, ArmLeftPivot, ArmRightPivot, LegLeftPivot, LegRightPivot, and WeaponHand. Tailored dark charcoal-navy suit, crisp white collared shirt, slim black tie, dark aviator sunglasses, swept dark hair, and brown leather dress shoes."
+    },
+    {
+      "id": "weapon-pistol",
+      "kind": "prop",
+      "source": "models/weapons.py",
+      "pivot": "preserve",
+      "flatShading": true,
+      "maxTriangles": 1400,
+      "maxBytes": 131072,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "pistol"
+      },
+      "styleNotes": "Comically oversized (~0.52m long) glossy dark gunmetal 9mm semi-auto pistol with beveled slide, iron sights, trigger guard, and sculpted walnut grip panels centered at grip origin."
+    },
+    {
+      "id": "weapon-smg",
+      "kind": "prop",
+      "source": "models/weapons.py",
+      "pivot": "preserve",
+      "flatShading": true,
+      "maxTriangles": 1600,
+      "maxBytes": 131072,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "smg"
+      },
+      "styleNotes": "Chunky (~0.56m long) matte-black Uzi SMG with boxy stamped receiver, extended stick magazine, stubby barrel, ribbed foregrip, and compact folding stock centered at grip origin."
+    },
+    {
+      "id": "weapon-shotgun",
+      "kind": "prop",
+      "source": "models/weapons.py",
+      "pivot": "preserve",
+      "flatShading": true,
+      "maxTriangles": 1800,
+      "maxBytes": 163840,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "shotgun"
+      },
+      "styleNotes": "Oversized (~0.76m long) sawed-off double-barrel coach shotgun with side-by-side blued twin barrels, brass front bead, break-action receiver with twin hammers, and sculpted walnut stock/forend."
+    },
+    {
+      "id": "weapon-rocket",
+      "kind": "prop",
+      "source": "models/weapons.py",
+      "pivot": "preserve",
+      "flatShading": true,
+      "maxTriangles": 2000,
+      "maxBytes": 163840,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "rocket"
+      },
+      "styleNotes": "Chunky (~0.86m long) olive-drab rocket launcher tube with flared rear venturi cone, hazard-yellow band, optical sight, pistol grip, and crimson-tipped warhead poking out the muzzle."
+    },
+    {
+      "id": "golden-acorn",
+      "kind": "prop",
+      "source": "models/props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 0.64,
+      "flatShading": true,
+      "maxTriangles": 1400,
+      "maxBytes": 131072,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "golden-acorn"
+      },
+      "styleNotes": "Gleaming faceted metallic gold acorn nut with ornate warm-bronze cross-hatched/ribbed cap and curved stem."
+    },
+    {
+      "id": "acorn",
+      "kind": "prop",
+      "source": "models/props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 0.36,
+      "flatShading": true,
+      "maxTriangles": 1000,
+      "maxBytes": 98304,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "acorn"
+      },
+      "styleNotes": "Warm caramel-brown faceted acorn nut with dark cocoa ribbed cap and curved woody stem for instanced sky-arcs and drops."
+    },
+    {
+      "id": "oak-tree",
+      "kind": "environment",
+      "source": "models/props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 6.4,
+      "flatShading": true,
+      "maxTriangles": 2600,
+      "maxBytes": 196608,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "oak-tree"
+      },
+      "styleNotes": "Sunlit suburban low-poly oak tree with flared roots, forked brown boughs, and multi-cluster emerald & sunny lime faceted canopy."
+    },
+    {
+      "id": "trash-bin",
+      "kind": "prop",
+      "source": "models/props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.05,
+      "flatShading": true,
+      "maxTriangles": 1600,
+      "maxBytes": 131072,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "trash-bin"
+      },
+      "styleNotes": "Suburban teal-green wheeled roll-out trash bin with ribbed walls, hinged domed lid, rear handle, and dark rubber wheels."
+    }
+  ]
+}

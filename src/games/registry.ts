@@ -5,6 +5,7 @@ import imDigginYourHolePreviewUrl from "./im-diggin-your-hole/preview.svg";
 import nightOfTheShapePreviewUrl from "./night-of-the-shape/preview.svg";
 import paintTheBarRedPreviewUrl from "./paint-the-bar-red/preview.svg";
 import riffAndReloadPreviewUrl from "./riff-and-reload/preview.svg";
+import squirrelWithAGunPreviewUrl from "./squirrel-with-a-gun/preview.svg";
 
 export const games: readonly GameModule[] = [
   {
@@ -74,6 +75,18 @@ export const games: readonly GameModule[] = [
     async mount(container: HTMLElement, context: CustomGameContext) {
       const { mountPaintTheBarRed } = await import("./paint-the-bar-red/index.ts");
       return mountPaintTheBarRed(container, context);
+    },
+  },
+  {
+    id: "squirrel-with-a-gun",
+    title: "Squirrel With a Gun",
+    description:
+      "3D suburban sandbox action-platformer. Recoil-jetpack across rooftops with oversized firearms, disarm Men-in-Black Agents with slow-mo takedowns, and steal 6 Golden Acorns.",
+    previewImage: squirrelWithAGunPreviewUrl,
+    runtime: "babylon",
+    async mount(container: HTMLElement, context: CustomGameContext) {
+      const { mountSquirrelWithAGun } = await import("./squirrel-with-a-gun/index.ts");
+      return mountSquirrelWithAGun(container, context);
     },
   },
 ];

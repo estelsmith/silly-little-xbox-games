@@ -1,0 +1,268 @@
+import { describe, expect, it } from "vitest";
+import { formatHeistClock, SquirrelHud } from "./hud.ts";
+import { SquirrelSimulation } from "./simulation.ts";
+
+class FakeClassList {
+  private readonly set = new Set<string>();
+
+  setFromString(value: string): void {
+    this.set.clear();
+    for (const part of value.split(/\s+/)) {
+      if (part) this.set.add(part);
+    }
+  }
+
+  toString(): string {
+    return [...this.set].join(" ");
+  }
+
+  contains(cls: string): boolean {
+    return this.set.has(cls);
+  }
+
+  toggle(cls: string, force?: boolean): boolean {
+    const next = force ?? !this.set.has(cls);
+    if (next) this.set.add(cls);
+    else this.set.delete(cls);
+    return next;
+  }
+}
+
+class FakeElement {
+  readonly tagName: string;
+  readonly ownerDocument: FakeDocument;
+  readonly classList = new FakeClassList();
+  readonly dataset: Record<string, string> = {};
+  readonly style: Record<string, string> = {};
+  readonly attributes = new Map<string, string>();
+  readonly children: FakeElement[] = [];
+  private readonly listeners = new Map<string, ((e: { stopPropagation: () => void }) => void)[]>();
+  private _textContent = "";
+  parentNode: FakeElement | null = null;
+  type = "";
+  tabIndex = 0;
+  src = "";
+  alt = "";
+  draggable = false;
+
+  constructor(tagName: string, doc: FakeDocument) {
+    this.tagName = tagName.toUpperCase();
+    this.ownerDocument = doc;
+  }
+
+  get className(): string {
+    return this.classList.toString();
+  }
+
+  set className(val: string) {
+    this.classList.setFromString(val);
+  }
+
+  get textContent(): string {
+    if (this.children.length === 0) return this._textContent;
+    return this._textContent + this.children.map((c) => c.textContent).join("");
+  }
+
+  set textContent(val: string) {
+    this._textContent = val;
+    this.children.length = 0;
+  }
+
+  appendChild<T extends FakeElement>(child: T): T {
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+
+  setAttribute(name: string, value: string): void {
+    this.attributes.set(name, value);
+    if (name === "class") {
+      this.className = value;
+    }
+  }
+
+  getAttribute(name: string): string | null {
+    return this.attributes.get(name) ?? null;
+  }
+
+  addEventListener(event: string, fn: (e: { stopPropagation: () => void }) => void): void {
+    const list = this.listeners.get(event) ?? [];
+    list.push(fn);
+    this.listeners.set(event, list);
+  }
+
+  dispatch(event: string): void {
+    for (const fn of this.listeners.get(event) ?? []) {
+      fn({ stopPropagation: () => {} });
+    }
+  }
+
+  remove(): void {
+    if (!this.parentNode) return;
+    const idx = this.parentNode.children.indexOf(this);
+    if (idx >= 0) this.parentNode.children.splice(idx, 1);
+    this.parentNode = null;
+  }
+
+  findAll(predicate: (el: FakeElement) => boolean): FakeElement[] {
+    const out: FakeElement[] = [];
+    const walk = (node: FakeElement): void => {
+      if (predicate(node)) out.push(node);
+      for (const c of node.children) walk(c);
+    };
+    walk(this);
+    return out;
+  }
+}
+
+class FakeDocument {
+  readonly head: FakeElement;
+  readonly body: FakeElement;
+
+  constructor() {
+    this.head = new FakeElement("head", this);
+    this.body = new FakeElement("body", this);
+  }
+
+  createElement(tag: string): FakeElement {
+    return new FakeElement(tag, this);
+  }
+
+  createElementNS(_ns: string, tag: string): FakeElement {
+    return new FakeElement(tag, this);
+  }
+}
+
+describe("SquirrelHud", () => {
+  it("formats heist clock cleanly", () => {
+    expect(formatHeistClock(0)).toBe("00:00");
+    expect(formatHeistClock(84.9)).toBe("01:24");
+    expect(formatHeistClock(-5)).toBe("00:00");
+  });
+
+  it("handles headless stub containers safely without throwing", () => {
+    const sim = new SquirrelSimulation(true);
+    const minimalContainer = {
+      ownerDocument: {
+        createElement: () => ({}),
+      },
+      appendChild: () => ({}),
+    } as unknown as HTMLElement;
+
+    const hud = new SquirrelHud(minimalContainer, sim);
+    expect(() => {
+      hud.resize(1280, 720);
+      hud.update(false);
+      hud.dispose();
+    }).not.toThrow();
+  });
+
+  it("renders title, gameplay reticle/ammo arc, Xbox vs KBM pause guide, takedown letterbox, victory, and defeat", () => {
+    const doc = new FakeDocument();
+    const container = doc.createElement("div");
+    doc.body.appendChild(container);
+    const sim = new SquirrelSimulation(true);
+    const hud = new SquirrelHud(container as unknown as HTMLElement, sim);
+
+    hud.resize(1920, 1080);
+    const root = container.children[0];
+    expect(root?.style["transform"]).toContain("scale(1.5)");
+
+    // Title overlay active initially
+    hud.update(false, true);
+    const titleOverlay = root?.findAll((el) => el.dataset["titleOverlay"] === "true")[0];
+    expect(titleOverlay?.classList.contains("visible")).toBe(true);
+
+    // Click Start Heist button
+    const startBtn = root?.findAll((el) => el.dataset["menuOption"] === "start")[0];
+    startBtn?.dispatch("mouseenter");
+    startBtn?.dispatch("click");
+    expect(sim.mode).toBe("playing");
+
+    // Gameplay HUD updates: Pistol (9 pips), ADS reticle, hit marker, Boss bar, toast
+    sim.setAds(true);
+    sim.player.hitMarkerTimer = 0.15;
+    sim.player.hitMarkerCrit = true;
+    const boss = sim.agents.find((a) => a.isBoss);
+    if (boss) {
+      sim.setPose(boss.x, boss.y, boss.z - 5);
+    }
+    hud.update(false, false);
+
+    const reticle = root?.findAll((el) => el.dataset["acornReticle"] === "true")[0];
+    expect(reticle?.classList.contains("ads")).toBe(true);
+    expect(reticle?.classList.contains("crit")).toBe(true);
+
+    const bossBar = root?.findAll((el) => el.dataset["bossBar"] === "true")[0];
+    expect(bossBar?.style["display"]).toBe("block");
+
+    const promptPill = root?.findAll((el) => el.dataset["contextualPrompt"] === "true")[0];
+    expect(promptPill?.textContent).toContain("CLICK TO AIM");
+
+    // Switch weapons to verify bullet pip arc adapts (SMG -> 12, Shotgun -> 2 shells, Rocket -> 1 rocket)
+    sim.giveAllWeapons();
+    sim.setWeapon("shotgun");
+    sim.setAmmo(1, 2.5);
+    hud.update(true, true);
+
+    const pips = root?.findAll((el) => el.dataset["bulletPip"] !== undefined) ?? [];
+    const visibleShotgunPips = pips.filter((p) => p.style["display"] !== "none");
+    expect(visibleShotgunPips).toHaveLength(2);
+    expect(visibleShotgunPips[0]?.classList.contains("shell")).toBe(true);
+
+    sim.setWeapon("rocket");
+    hud.update(true, true);
+    const visibleRocketPips = pips.filter((p) => p.style["display"] !== "none");
+    expect(visibleRocketPips).toHaveLength(1);
+    expect(visibleRocketPips[0]?.classList.contains("rocket")).toBe(true);
+
+    // Contextual takedown prompt in Xbox vs KBM mode
+    sim.contextualPrompt = { kind: "takedown", label: "TAKEDOWN!" };
+    hud.update(true, true);
+    expect(promptPill?.findAll((el) => el.dataset["xboxGlyph"] === "Y")).toHaveLength(1);
+    hud.update(false, true);
+    expect(promptPill?.textContent).toContain("Q");
+    expect(promptPill?.textContent).toContain("TAKEDOWN!");
+
+    // Active takedown hides gameplay HUD and shows letterbox
+    sim.triggerTakedownState();
+    hud.update(true, true);
+    const letterbox = root?.findAll((el) => el.dataset["takedownLetterbox"] === "true")[0];
+    expect(letterbox?.style["display"]).toBe("block");
+
+    // Pause overlay switches cleanly between Xbox glyphs and KBM keycaps
+    sim.activeTakedown = null;
+    sim.setPaused(true);
+    hud.update(true, true);
+    const pauseCtrl = root?.findAll((el) => el.dataset["pauseControlsCard"] === "true")[0];
+    expect(
+      pauseCtrl?.findAll((el) => el.dataset["xboxGlyph"] !== undefined).length,
+    ).toBeGreaterThan(5);
+
+    hud.update(false, true);
+    expect(pauseCtrl?.findAll((el) => el.classList.contains("sq-keycap")).length).toBeGreaterThan(
+      5,
+    );
+
+    // Victory & Defeat overlays + button clicks
+    sim.triggerVictory();
+    hud.update(false, true);
+    const endOverlay = root?.findAll((el) => el.dataset["endOverlay"] === "true")[0];
+    expect(endOverlay?.classList.contains("visible")).toBe(true);
+    expect(endOverlay?.textContent).toContain("HEIST COMPLETE!");
+
+    sim.triggerDefeat();
+    hud.update(false, true);
+    expect(endOverlay?.textContent).toContain("CAUGHT BY THE AGENCY!");
+
+    const restartBtn = root?.findAll((el) => el.dataset["endOption"] === "restart")[0];
+    restartBtn?.dispatch("click");
+    expect(sim.mode).toBe("playing");
+
+    // Dispose cleans up root & style
+    hud.dispose();
+    hud.dispose(); // idempotent
+    expect(container.children).toHaveLength(0);
+    expect(doc.head.children).toHaveLength(0);
+  });
+});
