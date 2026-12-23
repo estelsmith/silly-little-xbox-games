@@ -346,6 +346,37 @@ describe("BarWorldRenderer (Headless NullEngine)", () => {
     expect(strokeCalls).toBe(2);
   });
 
+  it("never gets stuck leaning sideways after combat shake decays while looking up or down", () => {
+    const { sim, renderer } = createHarness({ startInMenu: false });
+    const camera = renderer.getCamera();
+
+    // Look down steeply while taking combat trauma (triggers non-zero shakeRoll)
+    sim.setPlayerPose(0, 0, -4, 0, -0.8);
+    renderer.sync(
+      sim.getStateSnapshot(),
+      [{ type: "playerHurt", damage: 15, blocked: false, fromX: 0, fromZ: 0 }],
+      0.016,
+    );
+    camera.getViewMatrix(true);
+
+    // Let combat shake decay completely back to zero while still pitched downward
+    for (let i = 0; i < 30; i += 1) {
+      renderer.sync(sim.getStateSnapshot(), [], 0.05);
+      camera.getViewMatrix(true);
+    }
+
+    // Look back to level and turn 90 degrees right: camera right vector must have 0 vertical tilt
+    sim.setPlayerPose(0, 0, -4, Math.PI / 2, 0);
+    renderer.sync(sim.getStateSnapshot(), [], 0.016);
+    const viewMatrix = camera.getViewMatrix(true);
+
+    expect(Math.abs(viewMatrix.m[4] ?? 1)).toBeLessThan(1e-4);
+    expect(viewMatrix.m[5] ?? 0).toBeGreaterThan(0.9999);
+    expect(Math.abs(camera.upVector.x)).toBeLessThan(1e-4);
+    expect(camera.upVector.y).toBeGreaterThan(0.9999);
+    expect(Math.abs(camera.upVector.z)).toBeLessThan(1e-4);
+  });
+
   it("disposes cleanly and is idempotent", () => {
     const { sim, renderer } = createHarness({ startInMenu: false });
     renderer.sync(sim.getStateSnapshot(), [], 0.05);

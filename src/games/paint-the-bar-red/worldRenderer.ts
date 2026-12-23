@@ -428,6 +428,9 @@ export class BarWorldRenderer {
     this.camera.fov = BASE_CAMERA_FOV;
     this.camera.minZ = 0.08;
     this.camera.maxZ = 75;
+    // Recompute upVector from (pitch, yaw, roll) every frame so decaying combat shakeRoll
+    // while pitched up/down never leaves Babylon's cached upVector stuck tilted sideways.
+    this.camera.updateUpVectorFromRotation = true;
     this.camera.inputs.clear();
     scene.activeCamera = this.camera;
 
@@ -2560,6 +2563,7 @@ export class BarWorldRenderer {
     if (snapshot.mode === "menu") {
       // Smooth establishing South-East scenic orbit overlooking the entire bustling Biker Bar
       const orbit = Math.sin(this.animTime * 0.22) * 1.4;
+      this.camera.upVector.set(0, 1, 0);
       this.camera.position.set(5.4 + orbit, 3.65, -7.85);
       this.camera.setTarget(MENU_LOOK_TARGET);
       this.camera.fov = BASE_CAMERA_FOV;
@@ -2569,7 +2573,8 @@ export class BarWorldRenderer {
     const shakeMag = this.shakeTrauma * this.shakeTrauma;
     const shakeX = Math.sin(this.animTime * 57) * 0.045 * shakeMag;
     const shakeY = Math.cos(this.animTime * 63) * 0.04 * shakeMag;
-    const shakeRoll = Math.sin(this.animTime * 49) * 0.025 * shakeMag;
+    const shakeRoll =
+      snapshot.mode === "playing" ? Math.sin(this.animTime * 49) * 0.025 * shakeMag : 0;
 
     // Subtle first-person walk bob on camera eye
     const moveFactor = Math.min(1, this.sim.playerSpeed / 5.4);
