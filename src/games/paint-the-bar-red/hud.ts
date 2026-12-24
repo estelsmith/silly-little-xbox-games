@@ -3,13 +3,16 @@ import {
   BERSERK_DURATION_SEC,
   BERSERK_RAGE_COST,
   GAME_TITLE,
+  LEVEL_IDS,
   PLAYER_MAX_STAMINA,
   RAGE_BAR_SIZE,
   SHOCKWAVE_RAGE_COST,
   getWeaponSpec,
+  type LevelId,
   type RankGrade,
   type WeaponKind,
 } from "./config.ts";
+import { getLevelDefinition } from "./levels.ts";
 import type {
   BrawlSimulation,
   BrawlStateSnapshot,
@@ -54,6 +57,7 @@ export interface BarHudInput {
 export interface BarHudCallbacks {
   readonly onSelectMenuOption?: (option: MenuOptionId) => void;
   readonly onHoverMenuOption?: (index: number) => void;
+  readonly onSelectLevel?: (levelId: LevelId) => void;
   readonly onSelectPauseOption?: (option: PauseOptionId) => void;
   readonly onHoverPauseOption?: (index: number) => void;
   readonly onSelectEndOption?: (option: EndOptionId) => void;
@@ -100,14 +104,14 @@ const BRAWL_TIPS: readonly BrawlTipSpec[] = [
     title: "CALM BEFORE THE STORM",
     colorHex: "#f87171",
     xboxTokens: [
-      "Scout the bar first or grab a bottle off a table. Throwing a punch or yanking the Moose-Head Machete with ",
+      "Scout the venue first or grab a weapon off a table. Throwing a punch, crossing the Prison yellow line, or pulling the Moose Machete with ",
       { glyph: "RB" },
-      " starts the free-for-all brawl!",
+      " ignites the brawl!",
     ],
     keyboardParts: [
-      "Scout the bar first or grab a bottle off a table. Throwing a punch or yanking the Moose-Head Machete with ",
+      "Scout the venue first or grab a weapon off a table. Throwing a punch, crossing the Prison yellow line, or pulling the Moose Machete with ",
       { key: "F" },
-      " starts the free-for-all brawl!",
+      " ignites the brawl!",
     ],
   },
   {
@@ -169,6 +173,12 @@ const WEAPON_KIND_LABELS: Readonly<Record<WeaponKind, string>> = {
   blunt: "BLUNT",
   "heavy-blunt": "HEAVY BLUNT",
   sharp: "SHARP",
+};
+
+const LEVEL_ERA_BADGES: Readonly<Record<LevelId, string>> = {
+  "biker-bar": "1970s",
+  disco: "1978",
+  prison: "1994",
 };
 
 const HUD_STYLES = `
@@ -890,6 +900,154 @@ const HUD_STYLES = `
   display: grid;
 }
 
+/* ---- Main Menu Bottom-Right Scenario Selector (PTTR Framed Cards) ---- */
+.bar-level-selector {
+  display: none;
+  flex-direction: column;
+  gap: 10px;
+  width: 708px;
+  max-width: 708px;
+  align-self: flex-end;
+  padding: 12px 14px 14px;
+  background: rgba(24, 5, 7, 0.92);
+  border: 2px solid #9e191d;
+  border-radius: 3px;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.72);
+  pointer-events: auto;
+}
+.bar-level-selector.visible {
+  display: flex;
+}
+.bar-level-selector-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 7px;
+  border-bottom: 1.5px solid rgba(158, 25, 29, 0.72);
+}
+.bar-level-selector-title {
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 2.2px;
+  text-transform: uppercase;
+  color: #fecaca;
+}
+.bar-level-switch-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.9px;
+  text-transform: uppercase;
+  color: #d6c3c5;
+}
+.bar-level-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+.bar-level-card {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  background: #17080a;
+  border: 2px solid #591c1f;
+  border-radius: 3px;
+  overflow: hidden;
+  text-align: left;
+  font-family: inherit;
+  color: #f8f5f5;
+  cursor: pointer;
+  pointer-events: auto;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
+}
+.bar-level-card:hover {
+  border-color: #d92329;
+}
+.bar-level-card.selected {
+  background: #2b090d;
+  border-color: #ff4d52;
+  box-shadow: 0 0 20px rgba(217, 35, 41, 0.58), inset 0 0 18px rgba(217, 35, 41, 0.22);
+}
+.bar-level-card-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 7px 10px;
+  background: #6b1216;
+  border-bottom: 1px solid #9e191d;
+}
+.bar-level-card.selected .bar-level-card-banner {
+  background: linear-gradient(90deg, #b91c1c, #8e1418);
+  border-bottom-color: #ff4d52;
+}
+.bar-level-card-title {
+  font-size: 14.5px;
+  font-weight: 900;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: #ffffff;
+  white-space: nowrap;
+}
+.bar-level-card-era {
+  padding: 1px 6px;
+  background: rgba(16, 6, 8, 0.72);
+  border: 1px solid rgba(254, 202, 202, 0.35);
+  border-radius: 2px;
+  font-size: 10.5px;
+  font-weight: 900;
+  letter-spacing: 0.8px;
+  color: #fde68a;
+  white-space: nowrap;
+}
+.bar-level-card-body {
+  padding: 8px 10px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.bar-level-card-meta {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  color: #d6c3c5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bar-level-card-record {
+  display: inline-block;
+  align-self: flex-start;
+  padding: 2px 7px;
+  border-radius: 2px;
+  background: #100607;
+  border: 1px solid #591c1f;
+  font-size: 10.5px;
+  font-weight: 900;
+  letter-spacing: 0.7px;
+  text-transform: uppercase;
+  color: #9e8587;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.bar-level-card-record.has-record {
+  border-color: #b45309;
+  color: #fde68a;
+  background: rgba(120, 53, 15, 0.28);
+}
+.bar-level-card-accent {
+  height: 3px;
+  width: 100%;
+  opacity: 0.4;
+}
+.bar-level-card.selected .bar-level-card-accent {
+  opacity: 1;
+}
+
 /* ---- Pause Guide Layout ---- */
 .bar-pause-shell {
   width: 100%;
@@ -1312,14 +1470,21 @@ export class BarHud {
 
   // Overlays
   private readonly menuOverlay: HTMLDivElement | null = null;
+  private readonly menuEyebrowEl: HTMLDivElement | null = null;
+  private readonly menuTaglineEl: HTMLParagraphElement | null = null;
   private readonly menuButtons: HTMLButtonElement[] = [];
   private readonly menuRecordEl: HTMLDivElement | null = null;
   private readonly menuFooterEl: HTMLDivElement | null = null;
+  private readonly levelSelectorEl: HTMLDivElement | null = null;
+  private readonly levelSwitchHintEl: HTMLDivElement | null = null;
+  private readonly levelCardEls = new Map<LevelId, HTMLButtonElement>();
+  private readonly levelRecordEls = new Map<LevelId, HTMLDivElement>();
   private readonly menuHowToDrawer: HTMLDivElement | null = null;
   private readonly menuCtrlListEl: HTMLDivElement | null = null;
   private readonly menuTipListEl: HTMLDivElement | null = null;
 
   private readonly pauseOverlay: HTMLDivElement | null = null;
+  private readonly pauseEyebrowEl: HTMLDivElement | null = null;
   private readonly pauseButtons: HTMLButtonElement[] = [];
   private readonly pauseCtrlListEl: HTMLDivElement | null = null;
   private readonly pauseTipListEl: HTMLDivElement | null = null;
@@ -1341,11 +1506,14 @@ export class BarHud {
 
   // Dirty-check caches for zero per-frame DOM churn
   private lastMode: GameMode | null = null;
+  private lastMenuLevelId: LevelId | null = null;
   private lastMenuSelectedIndex = -1;
   private lastHowToPlayOpen: boolean | null = null;
   private lastMenuRecordSig = "";
+  private lastAllLevelRecordsSig = "";
   private lastMenuInputMode: string | null = null;
   private lastPauseSelectedIndex = -1;
+  private lastPauseLevelSig = "";
   private lastPauseInputMode: string | null = null;
   private lastEndSelectedIndex = -1;
   private lastEndSig = "";
@@ -1671,12 +1839,14 @@ export class BarHud {
     const titleGroup = doc.createElement("div");
     const menuEyebrow = doc.createElement("div");
     menuEyebrow.className = "bar-eyebrow";
-    menuEyebrow.textContent = "RED DEVIL BIKER BAR";
+    menuEyebrow.dataset["hudField"] = "menu-eyebrow";
+    menuEyebrow.textContent = "RED DEVIL BIKER BAR • 1970s";
     const menuTitle = doc.createElement("h1");
     menuTitle.className = "bar-title";
     menuTitle.textContent = GAME_TITLE.toUpperCase();
     const menuTagline = doc.createElement("p");
     menuTagline.className = "bar-tagline";
+    menuTagline.dataset["hudField"] = "menu-tagline";
     menuTagline.textContent = "Punch first. Ask questions never.";
     const menuRecordEl = doc.createElement("div");
     menuRecordEl.className = "bar-record-strip";
@@ -1722,6 +1892,78 @@ export class BarHud {
     menuLeft.appendChild(menuFooterEl);
     menuShell.appendChild(menuLeft);
 
+    // Bottom-Right Scenario Selector Strip (3 clickable framed PTTR cards)
+    const levelSelectorEl = doc.createElement("div");
+    levelSelectorEl.className = "bar-level-selector visible";
+    levelSelectorEl.dataset["levelSelector"] = "true";
+
+    const levelSelectorHeader = doc.createElement("div");
+    levelSelectorHeader.className = "bar-level-selector-header";
+    const levelSelectorTitle = doc.createElement("div");
+    levelSelectorTitle.className = "bar-level-selector-title";
+    levelSelectorTitle.textContent = "SELECT SCENARIO";
+    const levelSwitchHintEl = doc.createElement("div");
+    levelSwitchHintEl.className = "bar-level-switch-hint";
+    levelSwitchHintEl.dataset["hudField"] = "level-switch-hint";
+    levelSelectorHeader.appendChild(levelSelectorTitle);
+    levelSelectorHeader.appendChild(levelSwitchHintEl);
+
+    const levelGrid = doc.createElement("div");
+    levelGrid.className = "bar-level-grid";
+
+    for (const levelId of LEVEL_IDS) {
+      const def = getLevelDefinition(levelId);
+      const card = doc.createElement("button");
+      card.type = "button";
+      card.tabIndex = -1;
+      card.className = "bar-level-card";
+      card.dataset["levelCard"] = levelId;
+
+      const banner = doc.createElement("div");
+      banner.className = "bar-level-card-banner";
+      const titleSpan = doc.createElement("span");
+      titleSpan.className = "bar-level-card-title";
+      titleSpan.textContent = def.shortName;
+      const eraSpan = doc.createElement("span");
+      eraSpan.className = "bar-level-card-era";
+      eraSpan.textContent = LEVEL_ERA_BADGES[levelId];
+      banner.appendChild(titleSpan);
+      banner.appendChild(eraSpan);
+
+      const body = doc.createElement("div");
+      body.className = "bar-level-card-body";
+      const meta = doc.createElement("div");
+      meta.className = "bar-level-card-meta";
+      meta.textContent = `${String(def.patrons.length)} FOES • ${def.bossName.toUpperCase()}`;
+      const recBadge = doc.createElement("div");
+      recBadge.className = "bar-level-card-record";
+      recBadge.dataset["levelRecord"] = levelId;
+      recBadge.textContent = "UNPLAYED";
+      body.appendChild(meta);
+      body.appendChild(recBadge);
+
+      const accent = doc.createElement("div");
+      accent.className = "bar-level-card-accent";
+      accent.style.background = def.accentHex;
+
+      card.appendChild(banner);
+      card.appendChild(body);
+      card.appendChild(accent);
+
+      card.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.callbacks.onSelectLevel?.(levelId);
+      });
+
+      levelGrid.appendChild(card);
+      this.levelCardEls.set(levelId, card);
+      this.levelRecordEls.set(levelId, recBadge);
+    }
+
+    levelSelectorEl.appendChild(levelSelectorHeader);
+    levelSelectorEl.appendChild(levelGrid);
+    menuShell.appendChild(levelSelectorEl);
+
     // Optional right-side How-To-Play drawer on main menu
     const menuHowToDrawer = doc.createElement("div");
     menuHowToDrawer.className = "bar-howto-drawer";
@@ -1754,8 +1996,12 @@ export class BarHud {
     menuOverlay.appendChild(menuShell);
     root.appendChild(menuOverlay);
     this.menuOverlay = menuOverlay;
+    this.menuEyebrowEl = menuEyebrow;
+    this.menuTaglineEl = menuTagline;
     this.menuRecordEl = menuRecordEl;
     this.menuFooterEl = menuFooterEl;
+    this.levelSelectorEl = levelSelectorEl;
+    this.levelSwitchHintEl = levelSwitchHintEl;
     this.menuHowToDrawer = menuHowToDrawer;
     this.menuCtrlListEl = menuCtrlListEl;
     this.menuTipListEl = menuTipListEl;
@@ -1774,7 +2020,8 @@ export class BarHud {
     const pauseHeader = doc.createElement("div");
     const pauseEyebrow = doc.createElement("div");
     pauseEyebrow.className = "bar-eyebrow";
-    pauseEyebrow.textContent = GAME_TITLE.toUpperCase();
+    pauseEyebrow.dataset["hudField"] = "pause-eyebrow";
+    pauseEyebrow.textContent = "RED DEVIL BIKER BAR";
     const pauseTitle = doc.createElement("h2");
     pauseTitle.className = "bar-title";
     pauseTitle.textContent = "PAUSED";
@@ -1842,6 +2089,7 @@ export class BarHud {
     pauseOverlay.appendChild(pauseShell);
     root.appendChild(pauseOverlay);
     this.pauseOverlay = pauseOverlay;
+    this.pauseEyebrowEl = pauseEyebrow;
     this.pauseCtrlListEl = pauseCtrlListEl;
     this.pauseTipListEl = pauseTipListEl;
 
@@ -1855,6 +2103,7 @@ export class BarHud {
 
     const endEyebrowEl = doc.createElement("div");
     endEyebrowEl.className = "bar-eyebrow";
+    endEyebrowEl.dataset["hudField"] = "end-eyebrow";
     const endTitleEl = doc.createElement("h2");
     endTitleEl.className = "bar-end-title";
     endTitleEl.dataset["hudField"] = "end-title";
@@ -1907,7 +2156,7 @@ export class BarHud {
     endBtnRow.className = "bar-end-btn-row";
     const endDefs: readonly { readonly id: EndOptionId; readonly label: string }[] = [
       { id: "restart", label: "PLAY AGAIN" },
-      { id: "menu", label: "MAIN MENU" },
+      { id: "menu", label: "SELECT LEVEL" },
       { id: "launcher", label: "EXIT TO LAUNCHER" },
     ];
     for (let i = 0; i < endDefs.length; i += 1) {
@@ -1998,6 +2247,24 @@ export class BarHud {
     const { snapshot, useXboxControls } = input;
     const doc = this.root?.ownerDocument;
 
+    if (this.lastMenuLevelId !== snapshot.levelId) {
+      this.lastMenuLevelId = snapshot.levelId;
+      if (this.menuEyebrowEl) {
+        const eraLabel =
+          snapshot.levelId === "biker-bar"
+            ? LEVEL_ERA_BADGES["biker-bar"]
+            : snapshot.levelEra.toUpperCase();
+        this.menuEyebrowEl.textContent = `${snapshot.levelBannerTitle} • ${eraLabel}`;
+      }
+      if (this.menuTaglineEl) {
+        this.menuTaglineEl.textContent = snapshot.levelTagline;
+      }
+      for (const levelId of LEVEL_IDS) {
+        const card = this.levelCardEls.get(levelId);
+        card?.classList.toggle("selected", levelId === snapshot.levelId);
+      }
+    }
+
     if (this.lastMenuSelectedIndex !== input.menuSelectedIndex) {
       this.lastMenuSelectedIndex = input.menuSelectedIndex;
       for (let i = 0; i < this.menuButtons.length; i += 1) {
@@ -2008,10 +2275,11 @@ export class BarHud {
     if (this.lastHowToPlayOpen !== input.howToPlayOpen) {
       this.lastHowToPlayOpen = input.howToPlayOpen;
       this.menuHowToDrawer?.classList.toggle("visible", input.howToPlayOpen);
+      this.levelSelectorEl?.classList.toggle("visible", !input.howToPlayOpen);
     }
 
     const rec = snapshot.records;
-    const recSig = `${String(rec.bestScore)}:${String(rec.bestTimeSec)}:${String(rec.wins)}:${String(rec.bestCombo)}`;
+    const recSig = `${snapshot.levelId}:${String(rec.bestScore)}:${String(rec.bestTimeSec)}:${String(rec.wins)}:${String(rec.bestCombo)}`;
     if (this.menuRecordEl && recSig !== this.lastMenuRecordSig) {
       this.lastMenuRecordSig = recSig;
       const hasRecord = rec.bestScore > 0 || rec.wins > 0;
@@ -2019,6 +2287,27 @@ export class BarHud {
       if (hasRecord) {
         const bestTime = rec.bestTimeSec > 0 ? formatBarClock(rec.bestTimeSec) : "--:--";
         this.menuRecordEl.textContent = `BEST ${rec.bestScore.toLocaleString()} PTS • FASTEST ${bestTime} • ${String(rec.wins)} WINS`;
+      }
+    }
+
+    const allRecSig = LEVEL_IDS.map((id) => {
+      const r = snapshot.allLevelRecords[id];
+      return `${id}:${String(r.bestScore)}:${String(r.bestTimeSec)}:${String(r.wins)}`;
+    }).join("|");
+    if (allRecSig !== this.lastAllLevelRecordsSig) {
+      this.lastAllLevelRecordsSig = allRecSig;
+      for (const id of LEVEL_IDS) {
+        const badge = this.levelRecordEls.get(id);
+        if (!badge) continue;
+        const r = snapshot.allLevelRecords[id];
+        const hasRec = r.bestScore > 0 || r.wins > 0;
+        badge.classList.toggle("has-record", hasRec);
+        if (hasRec) {
+          const timePart = r.bestTimeSec > 0 ? ` • ${formatBarClock(r.bestTimeSec)}` : "";
+          badge.textContent = `BEST ${r.bestScore.toLocaleString()}${timePart}`;
+        } else {
+          badge.textContent = "UNPLAYED";
+        }
       }
     }
 
@@ -2052,6 +2341,27 @@ export class BarHud {
           this.menuFooterEl.appendChild(sel);
         }
       }
+      if (this.levelSwitchHintEl) {
+        this.levelSwitchHintEl.dataset["inputMode"] = inputModeKey;
+        this.levelSwitchHintEl.textContent = "";
+        if (useXboxControls) {
+          appendInlineHintElements(
+            doc,
+            this.levelSwitchHintEl,
+            [{ glyph: "LB" }, "/", { glyph: "RB" }, " SWITCH SCENARIO"],
+            { sizePx: 16 },
+          );
+        } else {
+          this.levelSwitchHintEl.appendChild(createKeycap(doc, "A/D", true));
+          const sep = doc.createElement("span");
+          sep.textContent = "or";
+          this.levelSwitchHintEl.appendChild(sep);
+          this.levelSwitchHintEl.appendChild(createKeycap(doc, "←/→", true));
+          const lbl = doc.createElement("span");
+          lbl.textContent = "SWITCH SCENARIO";
+          this.levelSwitchHintEl.appendChild(lbl);
+        }
+      }
       if (this.menuCtrlListEl && this.menuTipListEl) {
         populateGuideCards(doc, this.menuCtrlListEl, this.menuTipListEl, useXboxControls);
       }
@@ -2065,6 +2375,12 @@ export class BarHud {
       for (let i = 0; i < this.pauseButtons.length; i += 1) {
         this.pauseButtons[i]?.classList.toggle("selected", i === input.pauseSelectedIndex);
       }
+    }
+
+    const pauseLevelSig = `${input.snapshot.levelId}:${input.snapshot.levelBannerTitle}`;
+    if (this.pauseEyebrowEl && pauseLevelSig !== this.lastPauseLevelSig) {
+      this.lastPauseLevelSig = pauseLevelSig;
+      this.pauseEyebrowEl.textContent = input.snapshot.levelBannerTitle;
     }
 
     const inputModeKey = input.useXboxControls ? "xbox" : "keyboard-mouse";
@@ -2093,6 +2409,9 @@ export class BarHud {
     const bestTimeStr =
       snapshot.records.bestTimeSec > 0 ? formatBarClock(snapshot.records.bestTimeSec) : "--:--";
     const endSig = [
+      snapshot.levelId,
+      snapshot.levelBannerTitle,
+      snapshot.victoryTitle,
       snapshot.mode,
       snapshot.lastRank,
       snapshot.score,
@@ -2113,10 +2432,12 @@ export class BarHud {
     this.lastEndSig = endSig;
 
     if (this.endEyebrowEl) {
-      this.endEyebrowEl.textContent = isVictory ? "RED DEVIL BIKER BAR CLEARED" : "BAR BRAWL OVER";
+      this.endEyebrowEl.textContent = isVictory
+        ? `${snapshot.levelBannerTitle} CLEARED`
+        : `${snapshot.levelBannerTitle} • OVER`;
     }
     if (this.endTitleEl) {
-      this.endTitleEl.textContent = isVictory ? "TOWN PAINTED RED!" : "KNOCKED OUT";
+      this.endTitleEl.textContent = isVictory ? snapshot.victoryTitle : "KNOCKED OUT";
       this.endTitleEl.className = isVictory ? "bar-end-title" : "bar-end-title defeat";
     }
     if (this.endRankBadgeEl) {
@@ -2128,7 +2449,7 @@ export class BarHud {
     if (this.endRankTitleEl) {
       this.endRankTitleEl.textContent = isVictory
         ? `BRAWLER RANK • ${RANK_TITLES[snapshot.lastRank]}`
-        : "OUTNUMBERED IN THE ROADHOUSE";
+        : `OUTNUMBERED IN ${snapshot.levelShortName}`;
     }
     if (this.endScoreTextEl) {
       this.endScoreTextEl.textContent = `${snapshot.score.toLocaleString()} PTS`;
@@ -2173,13 +2494,17 @@ export class BarHud {
       this.clockEl.textContent = clockText;
     }
 
-    const brawlStatusClass = snapshot.bossActive ? "boss" : snapshot.brawlActive ? "brawl" : "calm";
-    const brawlStatusLabel = snapshot.bossActive
-      ? "BAR BRAWL • BIG RED ACTIVE!"
+    // 2. Boss Health Bar Banner & Status Badge (clears "ACTIVE!" once Boss is KO'd)
+    const boss = snapshot.bossActive && input.boss && input.boss.hp > 0 ? input.boss : null;
+    const bossAlive = boss !== null;
+
+    const brawlStatusClass = bossAlive ? "boss" : snapshot.brawlActive ? "brawl" : "calm";
+    const brawlStatusLabel = bossAlive
+      ? `${snapshot.brawlBadgeLabel} • ${snapshot.bossName.toUpperCase()} ACTIVE!`
       : snapshot.brawlActive
-        ? "BAR BRAWL!"
-        : "CALM — START A FIGHT";
-    const brawlSig = `${brawlStatusClass}:${brawlStatusLabel}`;
+        ? `${snapshot.brawlBadgeLabel}!`
+        : `${snapshot.calmBadgeLabel} — START A FIGHT`;
+    const brawlSig = `${snapshot.levelId}:${brawlStatusClass}:${brawlStatusLabel}`;
     if (this.brawlBadgeEl && brawlSig !== this.lastBrawlSig) {
       this.lastBrawlSig = brawlSig;
       this.brawlBadgeEl.textContent = brawlStatusLabel;
@@ -2187,9 +2512,10 @@ export class BarHud {
         brawlStatusClass === "calm" ? "bar-brawl-badge" : `bar-brawl-badge ${brawlStatusClass}`;
     }
 
-    // 2. Boss Health Bar Banner
-    const boss = snapshot.bossActive && input.boss && input.boss.hp > 0 ? input.boss : null;
-    const bossSig = boss ? `${boss.name}:${String(boss.hp)}:${String(boss.maxHp)}` : "hidden";
+    const bossLabelName = boss ? boss.name : snapshot.bossName;
+    const bossSig = boss
+      ? `${snapshot.levelId}:${bossLabelName}:${String(boss.hp)}:${String(boss.maxHp)}`
+      : "hidden";
     if (this.bossBannerEl && bossSig !== this.lastBossSig) {
       this.lastBossSig = bossSig;
       this.bossBannerEl.classList.toggle("visible", boss !== null);
@@ -2198,7 +2524,7 @@ export class BarHud {
           0,
           Math.min(100, Math.round((boss.hp / Math.max(1, boss.maxHp)) * 100)),
         );
-        this.bossNameEl.textContent = `${boss.name.toUpperCase()} • BACKROOM BOSS`;
+        this.bossNameEl.textContent = `${bossLabelName.toUpperCase()} • SCENARIO BOSS`;
         this.bossHpTextEl.textContent = `${String(boss.hp)} / ${String(boss.maxHp)}`;
         this.bossFillEl.style.width = `${String(pct)}%`;
       }

@@ -4,7 +4,7 @@ import {
   subscribeVisibilityChange,
   WebAudioLookaheadScheduler,
 } from "../../shared/audio.ts";
-import type { BreakMaterial, WeaponId } from "./config.ts";
+import type { BreakMaterial, LevelMusicTheme, WeaponId } from "./config.ts";
 import type { SimEvent } from "./simulation.ts";
 
 export type BarMusicMode = "off" | "calm" | "brawl";
@@ -89,6 +89,154 @@ const BRAWL_BASS_NOTES: readonly (number | null)[] = [
   null,
 ];
 
+// 1978 Disco funk octave bassline in A minor (Hz): A2/A3, C3/C4, D3/D4, G2/G3
+const DISCO_CALM_BASS_NOTES: readonly (number | null)[] = [
+  110.0,
+  null,
+  220.0,
+  null,
+  110.0,
+  null,
+  220.0,
+  null,
+  130.81,
+  null,
+  261.63,
+  null,
+  146.83,
+  null,
+  293.66,
+  null,
+  110.0,
+  null,
+  220.0,
+  null,
+  98.0,
+  null,
+  196.0,
+  null,
+  130.81,
+  null,
+  261.63,
+  null,
+  146.83,
+  null,
+  196.0,
+  null,
+];
+
+const DISCO_BRAWL_BASS_NOTES: readonly (number | null)[] = [
+  110.0, 220.0, 110.0, 220.0, 130.81, 261.63, 130.81, 261.63, 146.83, 293.66, 146.83, 293.66,
+  164.81, 329.63, 146.83, 220.0, 110.0, 220.0, 110.0, 220.0, 98.0, 196.0, 110.0, 220.0, 130.81,
+  261.63, 146.83, 293.66, 164.81, 329.63, 196.0, 220.0,
+];
+
+const DISCO_BRAWL_SYNTH_NOTES: readonly (number | null)[] = [
+  440.0,
+  null,
+  null,
+  523.25,
+  659.25,
+  null,
+  523.25,
+  null,
+  587.33,
+  null,
+  659.25,
+  null,
+  783.99,
+  null,
+  659.25,
+  null,
+  440.0,
+  null,
+  523.25,
+  null,
+  659.25,
+  null,
+  783.99,
+  null,
+  880.0,
+  null,
+  783.99,
+  null,
+  659.25,
+  587.33,
+  523.25,
+  null,
+];
+
+// 1994 Prison industrial pulse & riot bass in D minor / Phrygian (Hz)
+const PRISON_CALM_BASS_NOTES: readonly (number | null)[] = [
+  73.42,
+  null,
+  null,
+  null,
+  73.42,
+  null,
+  null,
+  null,
+  65.41,
+  null,
+  null,
+  null,
+  73.42,
+  null,
+  87.31,
+  null,
+  73.42,
+  null,
+  null,
+  null,
+  73.42,
+  null,
+  null,
+  null,
+  77.78,
+  null,
+  null,
+  null,
+  65.41,
+  null,
+  73.42,
+  null,
+];
+
+const PRISON_BRAWL_BASS_NOTES: readonly (number | null)[] = [
+  73.42,
+  73.42,
+  null,
+  77.78,
+  73.42,
+  null,
+  87.31,
+  77.78,
+  73.42,
+  73.42,
+  null,
+  110.0,
+  98.0,
+  null,
+  77.78,
+  73.42,
+  73.42,
+  73.42,
+  null,
+  77.78,
+  87.31,
+  null,
+  110.0,
+  87.31,
+  73.42,
+  null,
+  65.41,
+  73.42,
+  77.78,
+  73.42,
+  65.41,
+  null,
+];
+
 const MASTER_GAIN_LEVEL = 0.64;
 
 function isWoodWeapon(weaponId: WeaponId): boolean {
@@ -96,8 +244,14 @@ function isWoodWeapon(weaponId: WeaponId): boolean {
     weaponId === "pool-cue" ||
     weaponId === "bar-stool" ||
     weaponId === "wooden-chair" ||
-    weaponId === "baseball-bat"
+    weaponId === "baseball-bat" ||
+    weaponId === "pimp-cane" ||
+    weaponId === "nunchucks"
   );
+}
+
+function isMetalWeapon(weaponId: WeaponId): boolean {
+  return weaponId === "cafeteria-tray" || weaponId === "dumbbell" || weaponId === "police-baton";
 }
 
 function isGlassWeapon(weaponId: WeaponId): boolean {
@@ -105,7 +259,13 @@ function isGlassWeapon(weaponId: WeaponId): boolean {
 }
 
 function isHeavyWeapon(weaponId: WeaponId): boolean {
-  return weaponId === "bar-stool" || weaponId === "wooden-chair" || weaponId === "baseball-bat";
+  return (
+    weaponId === "bar-stool" ||
+    weaponId === "wooden-chair" ||
+    weaponId === "baseball-bat" ||
+    weaponId === "pimp-cane" ||
+    weaponId === "dumbbell"
+  );
 }
 
 function rampParamSmooth(
@@ -143,6 +303,7 @@ export class BarSoundEngine {
   private musicActive = false;
   private brawlActive = false;
   private berserkActive = false;
+  private musicTheme: LevelMusicTheme = "roadhouse";
   private muted = false;
   private pageHidden = typeof document !== "undefined" ? document.hidden : false;
   private disposed = false;
@@ -181,6 +342,10 @@ export class BarSoundEngine {
     return this.brawlActive ? "brawl" : "calm";
   }
 
+  getMusicTheme(): LevelMusicTheme {
+    return this.musicTheme;
+  }
+
   isMuted(): boolean {
     return this.muted;
   }
@@ -209,10 +374,20 @@ export class BarSoundEngine {
     }
   }
 
-  setMusicState(active: boolean, brawlActive: boolean, berserkActive = this.berserkActive): void {
+  setMusicState(
+    active: boolean,
+    brawlActive: boolean,
+    berserkActive = this.berserkActive,
+    theme: LevelMusicTheme = this.musicTheme,
+  ): void {
     this.musicActive = active;
     this.brawlActive = brawlActive;
     this.berserkActive = berserkActive;
+    this.musicTheme = theme;
+
+    if (!berserkActive && this.berserkHumOsc) {
+      this.stopBerserkHum();
+    }
 
     if (!active || this.muted || this.pageHidden || this.disposed) {
       this.scheduler.stop();
@@ -353,8 +528,18 @@ export class BarSoundEngine {
       noise.stop(now + dur + 0.02);
     }
 
-    // Subtle tonal whoosh tail for heavy swings or steel blades
-    if (heavy || sharp) {
+    // Subtle tonal whoosh tail for heavy swings, steel blades, or twin-flick nunchucks
+    if (weaponId === "nunchucks") {
+      this.scheduleNoiseBurst(ctx, buffer, now + 0.06, {
+        filterType: "bandpass",
+        freqStart: 2200 * pitchBoost,
+        freqEnd: 740,
+        q: 2.8,
+        peak: heavy ? 0.28 : 0.2,
+        dur: 0.09,
+      });
+      this.scheduleTone(ctx, 980 * pitchBoost, 460, 0.08, 0.09, "triangle", 0.05);
+    } else if (heavy || sharp) {
       const osc = ctx.createOscillator();
       const g = ctx.createGain();
       osc.type = sharp ? "triangle" : "sine";
@@ -419,17 +604,68 @@ export class BarSoundEngine {
         dur: 0.14,
       });
       this.scheduleTone(ctx, 1840, 740, 0.11, 0.12 * scale, "sawtooth", 0);
+    } else if (isMetalWeapon(opts.weaponId)) {
+      if (opts.weaponId === "cafeteria-tray") {
+        // Resonant institutional steel cafeteria-tray CLANG
+        this.scheduleNoiseBurst(ctx, buffer, now, {
+          filterType: "bandpass",
+          freqStart: 2400,
+          freqEnd: 980,
+          q: 3.1,
+          peak: 0.28 * scale * heavyMult,
+          dur: 0.16,
+        });
+        this.scheduleTone(ctx, 680, 610, 0.22, 0.16 * scale * heavyMult, "triangle", 0);
+        this.scheduleTone(ctx, 1140, 1020, 0.19, 0.12 * scale * heavyMult, "square", 0.004);
+        this.scheduleTone(ctx, 1710, 1520, 0.14, 0.08 * scale, "sine", 0.008);
+      } else if (opts.weaponId === "dumbbell") {
+        // Heavy cast-iron gym dumbbell crunch + iron ring
+        this.scheduleNoiseBurst(ctx, buffer, now, {
+          filterType: "lowpass",
+          freqStart: 1450,
+          freqEnd: 260,
+          q: 1.4,
+          peak: 0.34 * scale * heavyMult,
+          dur: 0.16,
+        });
+        this.scheduleTone(ctx, 320, 110, 0.18, 0.26 * scale * heavyMult, "triangle", 0);
+        this.scheduleTone(ctx, 920, 740, 0.16, 0.12 * scale, "square", 0.005);
+      } else {
+        // Police nightstick / tactical baton punchy polymer-steel thwack
+        this.scheduleNoiseBurst(ctx, buffer, now, {
+          filterType: "bandpass",
+          freqStart: 1750,
+          freqEnd: 480,
+          q: 2.5,
+          peak: 0.3 * scale * heavyMult,
+          dur: 0.12,
+        });
+        this.scheduleTone(ctx, 560, 195, 0.11, 0.21 * scale * heavyMult, "triangle", 0);
+      }
     } else if (isWoodWeapon(opts.weaponId)) {
-      // Resonant wooden crack (bat / cue / chair / stool)
+      // Resonant wooden crack (bat / cue / chair / stool / pimp-cane / nunchucks)
+      const isNunchucks = opts.weaponId === "nunchucks";
+      const isCane = opts.weaponId === "pimp-cane";
       this.scheduleNoiseBurst(ctx, buffer, now, {
         filterType: "bandpass",
-        freqStart: 1350,
-        freqEnd: 420,
-        q: 2.2,
+        freqStart: isNunchucks ? 1850 : isCane ? 1220 : 1350,
+        freqEnd: isNunchucks ? 620 : 420,
+        q: isNunchucks ? 2.8 : 2.2,
         peak: 0.3 * scale * heavyMult,
-        dur: 0.13,
+        dur: isNunchucks ? 0.1 : 0.13,
       });
-      this.scheduleTone(ctx, 420, 145, 0.11, 0.22 * scale * heavyMult, "triangle", 0);
+      this.scheduleTone(
+        ctx,
+        isNunchucks ? 560 : isCane ? 360 : 420,
+        isNunchucks ? 210 : 145,
+        0.11,
+        0.22 * scale * heavyMult,
+        "triangle",
+        0,
+      );
+      if (isNunchucks) {
+        this.scheduleTone(ctx, 740, 290, 0.075, 0.14 * scale, "triangle", 0.032);
+      }
     } else {
       // Blunt knuckle crunch / slap transient
       this.scheduleNoiseBurst(ctx, buffer, now, {
@@ -672,14 +908,47 @@ export class BarSoundEngine {
     this.scheduleTone(ctx, 220, 82.41, 0.36, 0.16, "triangle", 0);
   }
 
-  playBrawlStarted(): void {
+  playBrawlStarted(theme: LevelMusicTheme = this.musicTheme): void {
     this.brawlActive = true;
+    this.musicTheme = theme;
     const ctx = this.getRunningContext();
     if (!ctx || !this.masterGain) {
       return;
     }
     const now = ctx.currentTime;
-    // Record-scratch jukebox rip + bottle smash + heavy bar-rock power chord slam!
+
+    if (theme === "prison") {
+      // Punchy Prison Riot Klaxon / Lockdown Buzzer + steel cell-door slam!
+      this.scheduleTone(ctx, 495, 430, 0.22, 0.24, "sawtooth", 0);
+      this.scheduleTone(ctx, 622, 540, 0.22, 0.18, "square", 0.01);
+      this.scheduleTone(ctx, 495, 420, 0.26, 0.24, "sawtooth", 0.26);
+      this.scheduleTone(ctx, 622, 530, 0.26, 0.18, "square", 0.27);
+      this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), now + 0.04, {
+        filterType: "bandpass",
+        freqStart: 1100,
+        freqEnd: 260,
+        q: 1.8,
+        peak: 0.34,
+        dur: 0.24,
+      });
+      // Heavy industrial D5 riot power slam
+      for (const freq of [73.42, 110.0, 146.83]) {
+        this.scheduleTone(ctx, freq, freq * 0.98, 0.48, 0.17, "sawtooth", 0.14);
+      }
+      return;
+    }
+
+    if (theme === "disco") {
+      // 1978 Vinyl turntable rip + bright funk disco horn/synth chord hit!
+      this.scheduleTone(ctx, 1650, 210, 0.14, 0.22, "sawtooth", 0);
+      this.scheduleTone(ctx, 320, 1180, 0.09, 0.16, "triangle", 0.09);
+      for (const freq of [220.0, 261.63, 329.63, 440.0]) {
+        this.scheduleTone(ctx, freq, freq, 0.42, 0.13, "sawtooth", 0.16);
+      }
+      return;
+    }
+
+    // Roadhouse: Record-scratch jukebox rip + bottle smash + heavy bar-rock power chord slam!
     this.scheduleTone(ctx, 1480, 190, 0.16, 0.22, "sawtooth", 0);
     this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), now + 0.06, {
       filterType: "highpass",
@@ -774,7 +1043,7 @@ export class BarSoundEngine {
   }
 
   // ==========================================================================
-  // Dynamic Ambient Roadhouse Jukebox -> Bar Brawl Rock Sequencer
+  // Dynamic 3-Theme Procedural Music Sequencer (Roadhouse, Disco, Prison)
   // ==========================================================================
 
   private scheduleMusicStep(ctx: AudioContext, stepTime: number, stepIndex: number): void {
@@ -782,26 +1051,29 @@ export class BarSoundEngine {
       return;
     }
 
+    if (this.musicTheme === "disco") {
+      this.scheduleDiscoStep(ctx, stepTime, stepIndex);
+      return;
+    }
+
+    if (this.musicTheme === "prison") {
+      this.schedulePrisonStep(ctx, stepTime, stepIndex);
+      return;
+    }
+
+    this.scheduleRoadhouseStep(ctx, stepTime, stepIndex);
+  }
+
+  private scheduleRoadhouseStep(ctx: AudioContext, stepTime: number, stepIndex: number): void {
+    if (!this.masterGain) {
+      return;
+    }
+
     if (!this.brawlActive) {
       // Calm phase: laid-back jukebox roadhouse bass groove + brushed backbeat
       const bassNote = CALM_BASS_NOTES[stepIndex % CALM_BASS_NOTES.length];
       if (bassNote) {
-        const osc = ctx.createOscillator();
-        const lp = ctx.createBiquadFilter();
-        const gain = ctx.createGain();
-        osc.type = "triangle";
-        osc.frequency.setValueAtTime(bassNote, stepTime);
-        lp.type = "lowpass";
-        lp.frequency.setValueAtTime(520, stepTime);
-        gain.gain.setValueAtTime(0.0001, stepTime);
-        gain.gain.linearRampToValueAtTime(0.085, stepTime + 0.015);
-        gain.gain.exponentialRampToValueAtTime(0.0001, stepTime + 0.24);
-        osc.connect(lp);
-        lp.connect(gain);
-        gain.connect(this.masterGain);
-        disconnectOnEnded(osc, [osc, lp, gain]);
-        osc.start(stepTime);
-        osc.stop(stepTime + 0.26);
+        this.scheduleFilteredNote(ctx, stepTime, bassNote, "triangle", 520, 0.085, 0.24);
       }
 
       // Soft brushed bar-room pulse on beats 2 & 4
@@ -821,22 +1093,10 @@ export class BarSoundEngine {
     // Brawl phase: energetic driving bar-brawl rock drums + crunchy bass riff!
     const energy = this.berserkActive ? 1.25 : 1.0;
 
-    // Kick drum on 0, 4, 8, 12 + syncopated 14
+    // Kick drum on 0, 6, 8, 14
     const mod16 = stepIndex % 16;
     if (mod16 === 0 || mod16 === 6 || mod16 === 8 || mod16 === 14) {
-      const kick = ctx.createOscillator();
-      const kGain = ctx.createGain();
-      kick.type = "sine";
-      kick.frequency.setValueAtTime(132, stepTime);
-      kick.frequency.exponentialRampToValueAtTime(38, stepTime + 0.11);
-      kGain.gain.setValueAtTime(0.0001, stepTime);
-      kGain.gain.linearRampToValueAtTime(0.18 * energy, stepTime + 0.006);
-      kGain.gain.exponentialRampToValueAtTime(0.0001, stepTime + 0.12);
-      kick.connect(kGain);
-      kGain.connect(this.masterGain);
-      disconnectOnEnded(kick, [kick, kGain]);
-      kick.start(stepTime);
-      kick.stop(stepTime + 0.13);
+      this.scheduleKickDrum(ctx, stepTime, 132, 38, 0.18 * energy, 0.12);
     }
 
     // Punchy rock snare on 4 & 12
@@ -864,23 +1124,243 @@ export class BarSoundEngine {
     // Gritty rock bass / power guitar riff
     const riffNote = BRAWL_BASS_NOTES[stepIndex % BRAWL_BASS_NOTES.length];
     if (riffNote) {
-      const osc = ctx.createOscillator();
-      const lp = ctx.createBiquadFilter();
-      const gain = ctx.createGain();
-      osc.type = "sawtooth";
-      osc.frequency.setValueAtTime(riffNote, stepTime);
-      lp.type = "lowpass";
-      lp.frequency.setValueAtTime(this.berserkActive ? 1550 : 1120, stepTime);
-      gain.gain.setValueAtTime(0.0001, stepTime);
-      gain.gain.linearRampToValueAtTime(0.095 * energy, stepTime + 0.01);
-      gain.gain.exponentialRampToValueAtTime(0.0001, stepTime + 0.13);
-      osc.connect(lp);
-      lp.connect(gain);
-      gain.connect(this.masterGain);
-      disconnectOnEnded(osc, [osc, lp, gain]);
-      osc.start(stepTime);
-      osc.stop(stepTime + 0.14);
+      this.scheduleFilteredNote(
+        ctx,
+        stepTime,
+        riffNote,
+        "sawtooth",
+        this.berserkActive ? 1550 : 1120,
+        0.095 * energy,
+        0.13,
+      );
     }
+  }
+
+  private scheduleDiscoStep(ctx: AudioContext, stepTime: number, stepIndex: number): void {
+    if (!this.masterGain) {
+      return;
+    }
+
+    const mod16 = stepIndex % 16;
+    const energy = this.brawlActive ? (this.berserkActive ? 1.25 : 1.0) : 0.72;
+
+    // Signature four-on-the-floor disco kick (0, 4, 8, 12)
+    if (mod16 % 4 === 0) {
+      this.scheduleKickDrum(ctx, stepTime, 126, 42, 0.16 * energy, 0.11);
+    }
+
+    if (!this.brawlActive) {
+      // Calm 1978 disco: crisp off-beat hi-hats + bouncy octave funk bassline + light chord stabs
+      if (mod16 % 4 === 2) {
+        this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), stepTime, {
+          filterType: "highpass",
+          freqStart: 6600,
+          freqEnd: 7400,
+          q: 1.2,
+          peak: 0.042,
+          dur: 0.055,
+        });
+      }
+      const bassNote = DISCO_CALM_BASS_NOTES[stepIndex % DISCO_CALM_BASS_NOTES.length];
+      if (bassNote) {
+        this.scheduleFilteredNote(ctx, stepTime, bassNote, "triangle", 820, 0.088, 0.16);
+      }
+      if (mod16 === 4 || mod16 === 10 || mod16 === 14) {
+        this.scheduleFilteredNote(ctx, stepTime, 440.0, "sawtooth", 1450, 0.032, 0.09);
+        this.scheduleFilteredNote(ctx, stepTime, 523.25, "triangle", 1600, 0.028, 0.09);
+      }
+      return;
+    }
+
+    // Brawl 1978 disco: hyped double-time octave bass, disco clap/snare, 16th hi-hats & bright synth stabs!
+    if (mod16 === 4 || mod16 === 12) {
+      this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), stepTime, {
+        filterType: "bandpass",
+        freqStart: 2500,
+        freqEnd: 1200,
+        q: 1.6,
+        peak: 0.125 * energy,
+        dur: 0.085,
+      });
+    } else if (mod16 % 2 === 1 || mod16 % 4 === 2) {
+      this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), stepTime, {
+        filterType: "highpass",
+        freqStart: 7000,
+        freqEnd: 8200,
+        q: 1.1,
+        peak: (mod16 % 4 === 2 ? 0.055 : 0.03) * energy,
+        dur: mod16 % 4 === 2 ? 0.06 : 0.028,
+      });
+    }
+
+    const brawlBass = DISCO_BRAWL_BASS_NOTES[stepIndex % DISCO_BRAWL_BASS_NOTES.length];
+    if (brawlBass) {
+      this.scheduleFilteredNote(
+        ctx,
+        stepTime,
+        brawlBass,
+        "sawtooth",
+        this.berserkActive ? 1680 : 1240,
+        0.086 * energy,
+        0.12,
+      );
+    }
+
+    const synthStab = DISCO_BRAWL_SYNTH_NOTES[stepIndex % DISCO_BRAWL_SYNTH_NOTES.length];
+    if (synthStab) {
+      this.scheduleFilteredNote(
+        ctx,
+        stepTime,
+        synthStab,
+        "triangle",
+        this.berserkActive ? 2800 : 2100,
+        0.058 * energy,
+        0.11,
+      );
+    }
+  }
+
+  private schedulePrisonStep(ctx: AudioContext, stepTime: number, stepIndex: number): void {
+    if (!this.masterGain) {
+      return;
+    }
+
+    const mod16 = stepIndex % 16;
+
+    if (!this.brawlActive) {
+      // Calm Cellblock 94: tense low industrial pulse + sparse metallic bar clinks
+      const bassNote = PRISON_CALM_BASS_NOTES[stepIndex % PRISON_CALM_BASS_NOTES.length];
+      if (bassNote) {
+        this.scheduleFilteredNote(ctx, stepTime, bassNote, "triangle", 360, 0.088, 0.28);
+      }
+      if (stepIndex % 16 === 6 || stepIndex % 32 === 26) {
+        // Distant metallic cell-bar clink
+        this.scheduleFilteredNote(ctx, stepTime, 1480, "sine", 2600, 0.024, 0.085);
+        this.scheduleFilteredNote(ctx, stepTime, 2210, "triangle", 3200, 0.018, 0.07);
+      }
+      if (mod16 === 12) {
+        this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), stepTime, {
+          filterType: "bandpass",
+          freqStart: 1600,
+          freqEnd: 780,
+          q: 2.2,
+          peak: 0.036,
+          dur: 0.065,
+        });
+      }
+      return;
+    }
+
+    // Prison Riot Brawl: heavy industrial stomp percussion + metallic clangs + aggressive bass riff
+    const energy = this.berserkActive ? 1.25 : 1.0;
+
+    if (mod16 === 0 || mod16 === 3 || mod16 === 4 || mod16 === 8 || mod16 === 11 || mod16 === 12) {
+      this.scheduleKickDrum(ctx, stepTime, 118, 34, 0.2 * energy, 0.13);
+    }
+
+    if (mod16 === 4 || mod16 === 12) {
+      // Industrial metallic snare clang
+      this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), stepTime, {
+        filterType: "bandpass",
+        freqStart: 1950,
+        freqEnd: 620,
+        q: 2.1,
+        peak: 0.14 * energy,
+        dur: 0.11,
+      });
+      this.scheduleFilteredNote(ctx, stepTime, 860, "square", 1800, 0.042 * energy, 0.08);
+    } else if (stepIndex % 2 === 0) {
+      this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), stepTime, {
+        filterType: "highpass",
+        freqStart: 4800,
+        freqEnd: 5600,
+        q: 1.4,
+        peak: 0.04 * energy,
+        dur: 0.035,
+      });
+    }
+
+    const riotBass = PRISON_BRAWL_BASS_NOTES[stepIndex % PRISON_BRAWL_BASS_NOTES.length];
+    if (riotBass) {
+      this.scheduleFilteredNote(
+        ctx,
+        stepTime,
+        riotBass,
+        "sawtooth",
+        this.berserkActive ? 1480 : 980,
+        0.105 * energy,
+        0.135,
+      );
+    }
+
+    // Pulsing warning alarm tension stab on beats 1 & 3
+    if (mod16 === 0 || mod16 === 8) {
+      this.scheduleFilteredNote(
+        ctx,
+        stepTime,
+        mod16 === 0 ? 440 : 466.16,
+        "sawtooth",
+        1350,
+        0.034 * energy,
+        0.095,
+      );
+    }
+  }
+
+  private scheduleKickDrum(
+    ctx: AudioContext,
+    stepTime: number,
+    startFreq: number,
+    endFreq: number,
+    peak: number,
+    dur: number,
+  ): void {
+    if (!this.masterGain) {
+      return;
+    }
+    const kick = ctx.createOscillator();
+    const kGain = ctx.createGain();
+    kick.type = "sine";
+    kick.frequency.setValueAtTime(startFreq, stepTime);
+    kick.frequency.exponentialRampToValueAtTime(endFreq, stepTime + dur * 0.9);
+    kGain.gain.setValueAtTime(0.0001, stepTime);
+    kGain.gain.linearRampToValueAtTime(peak, stepTime + 0.006);
+    kGain.gain.exponentialRampToValueAtTime(0.0001, stepTime + dur);
+    kick.connect(kGain);
+    kGain.connect(this.masterGain);
+    disconnectOnEnded(kick, [kick, kGain]);
+    kick.start(stepTime);
+    kick.stop(stepTime + dur + 0.015);
+  }
+
+  private scheduleFilteredNote(
+    ctx: AudioContext,
+    stepTime: number,
+    freq: number,
+    type: OscillatorType,
+    cutoffHz: number,
+    peak: number,
+    dur: number,
+  ): void {
+    if (!this.masterGain) {
+      return;
+    }
+    const osc = ctx.createOscillator();
+    const lp = ctx.createBiquadFilter();
+    const gain = ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, stepTime);
+    lp.type = "lowpass";
+    lp.frequency.setValueAtTime(cutoffHz, stepTime);
+    gain.gain.setValueAtTime(0.0001, stepTime);
+    gain.gain.linearRampToValueAtTime(peak, stepTime + Math.min(0.014, dur * 0.2));
+    gain.gain.exponentialRampToValueAtTime(0.0001, stepTime + dur);
+    osc.connect(lp);
+    lp.connect(gain);
+    gain.connect(this.masterGain);
+    disconnectOnEnded(osc, [osc, lp, gain]);
+    osc.start(stepTime);
+    osc.stop(stepTime + dur + 0.015);
   }
 
   // ==========================================================================

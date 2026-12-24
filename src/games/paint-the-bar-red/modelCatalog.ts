@@ -13,10 +13,18 @@ import {
   BASEBALL_BAT_MODEL,
   BEER_BOTTLE_MODEL,
   BROKEN_BOTTLE_MODEL,
+  CAFETERIA_TABLE_MODEL,
+  CAFETERIA_TRAY_MODEL,
+  DISCO_BALL_MODEL,
+  DJ_BOOTH_MODEL,
+  DUMBBELL_MODEL,
   KATANA_MODEL,
   KITCHEN_CLEAVER_MODEL,
   MACHETE_MODEL,
   MOOSE_HEAD_MODEL,
+  NUNCHUCKS_MODEL,
+  PIMP_CANE_MODEL,
+  POLICE_BATON_MODEL,
   POOL_CUE_MODEL,
   POOL_TABLE_MODEL,
   STAGE_AMP_MODEL,
@@ -31,11 +39,19 @@ export type BarModelId =
   | "kitchen-cleaver"
   | "machete"
   | "katana"
+  | "pimp-cane"
+  | "nunchucks"
+  | "police-baton"
+  | "cafeteria-tray"
+  | "dumbbell"
   | "bar-stool"
   | "wooden-chair"
   | "pool-table"
   | "moose-head"
-  | "stage-amp";
+  | "stage-amp"
+  | "disco-ball"
+  | "dj-booth"
+  | "cafeteria-table";
 
 interface CatalogEntrySpec {
   readonly id: BarModelId;
@@ -44,7 +60,7 @@ interface CatalogEntrySpec {
 }
 
 const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
-  // First-person & pickupable weapons (4-light Biker Bar rig)
+  // First-person & pickupable weapons (4-light rig)
   { id: "beer-bottle", asset: BEER_BOTTLE_MODEL, maxSimultaneousLights: 4 },
   { id: "broken-bottle", asset: BROKEN_BOTTLE_MODEL, maxSimultaneousLights: 4 },
   { id: "pool-cue", asset: POOL_CUE_MODEL, maxSimultaneousLights: 4 },
@@ -52,12 +68,20 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
   { id: "kitchen-cleaver", asset: KITCHEN_CLEAVER_MODEL, maxSimultaneousLights: 4 },
   { id: "machete", asset: MACHETE_MODEL, maxSimultaneousLights: 4 },
   { id: "katana", asset: KATANA_MODEL, maxSimultaneousLights: 4 },
-  // Biker Bar furniture & iconic landmarks
+  { id: "pimp-cane", asset: PIMP_CANE_MODEL, maxSimultaneousLights: 4 },
+  { id: "nunchucks", asset: NUNCHUCKS_MODEL, maxSimultaneousLights: 4 },
+  { id: "police-baton", asset: POLICE_BATON_MODEL, maxSimultaneousLights: 4 },
+  { id: "cafeteria-tray", asset: CAFETERIA_TRAY_MODEL, maxSimultaneousLights: 4 },
+  { id: "dumbbell", asset: DUMBBELL_MODEL, maxSimultaneousLights: 4 },
+  // Biker Bar, Disco & Prison furniture & iconic landmarks
   { id: "bar-stool", asset: BAR_STOOL_MODEL, maxSimultaneousLights: 4 },
   { id: "wooden-chair", asset: WOODEN_CHAIR_MODEL, maxSimultaneousLights: 4 },
   { id: "pool-table", asset: POOL_TABLE_MODEL, maxSimultaneousLights: 4 },
   { id: "moose-head", asset: MOOSE_HEAD_MODEL, maxSimultaneousLights: 4 },
   { id: "stage-amp", asset: STAGE_AMP_MODEL, maxSimultaneousLights: 4 },
+  { id: "disco-ball", asset: DISCO_BALL_MODEL, maxSimultaneousLights: 4 },
+  { id: "dj-booth", asset: DJ_BOOTH_MODEL, maxSimultaneousLights: 4 },
+  { id: "cafeteria-table", asset: CAFETERIA_TABLE_MODEL, maxSimultaneousLights: 4 },
 ];
 
 export const BAR_MODEL_IDS: readonly BarModelId[] = CATALOG_SPECS.map((spec) => spec.id);

@@ -6,6 +6,7 @@ import { Scene } from "@babylonjs/core/scene";
 import { afterEach, describe, expect, it } from "vitest";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import { PATRON_SPAWNS, WORLD_WEAPON_SPAWNS } from "./config.ts";
+import { DISCO_LEVEL, PRISON_LEVEL } from "./levels.ts";
 import { BrawlSimulation, type SimEvent } from "./simulation.ts";
 import { paintVoxelFaceToContext, type FaceCanvasContext } from "./voxelFighter.ts";
 import { BarWorldRenderer } from "./worldRenderer.ts";
@@ -53,9 +54,10 @@ describe("BarWorldRenderer (Headless NullEngine)", () => {
 
     expect(scene.lights.length).toBe(4);
     expect(stats.activeLights).toBe(4);
+    expect(stats.activeLevelId).toBe("biker-bar");
     expect(stats.fighterCount).toBe(PATRON_SPAWNS.length);
     expect(stats.modelsReady).toBe(true);
-    expect(stats.totalModels).toBe(12);
+    expect(stats.totalModels).toBe(20);
 
     // Every StandardMaterial in the scene must stay within maxSimultaneousLights <= 4
     for (const mat of scene.materials) {
@@ -130,7 +132,7 @@ describe("BarWorldRenderer (Headless NullEngine)", () => {
     sim.isBlocking = false;
     sim.kickTimer = 0;
 
-    // Equip multiple distinct weapons + swing each phase
+    // Equip multiple distinct weapons (including all 5 new Disco & Prison weapons) + swing each phase
     for (const weaponId of [
       "beer-bottle",
       "broken-bottle",
@@ -138,6 +140,11 @@ describe("BarWorldRenderer (Headless NullEngine)", () => {
       "wooden-chair",
       "machete",
       "katana",
+      "pimp-cane",
+      "nunchucks",
+      "police-baton",
+      "cafeteria-tray",
+      "dumbbell",
     ] as const) {
       sim.equipWeapon(weaponId);
       sim.swingDuration = 0.36;
@@ -301,7 +308,7 @@ describe("BarWorldRenderer (Headless NullEngine)", () => {
       return Promise.resolve(container);
     };
 
-    const { sim, renderer } = createHarness({ startInMenu: false, modelLoader: mockLoader });
+    const { scene, sim, renderer } = createHarness({ startInMenu: false, modelLoader: mockLoader });
     // Flush async microtasks for BarModelCatalog.loadAll()
     await new Promise((resolve) => setTimeout(resolve, 10));
 
@@ -310,7 +317,115 @@ describe("BarWorldRenderer (Headless NullEngine)", () => {
 
     const stats = renderer.getStats();
     expect(stats.modelsReady).toBe(true);
-    expect(stats.loadedModels).toBe(12);
+    expect(stats.loadedModels).toBe(20);
+
+    // Switching to Disco & Prison with loaded models upgrades disco-ball, dj-booth, cafeteria-table & new weapons
+    sim.selectLevel("disco", true);
+    renderer.sync(sim.getStateSnapshot(), [], 0.05);
+    expect(renderer.getStats().activeLevelId).toBe("disco");
+    expect(scene.getMeshByName("disco-floor-ring-1")).not.toBeNull();
+
+    sim.selectLevel("prison", true);
+    renderer.sync(sim.getStateSnapshot(), [], 0.05);
+    expect(renderer.getStats().activeLevelId).toBe("prison");
+    expect(scene.getMeshByName("prison-floor-sage-slab")).not.toBeNull();
+
+    for (const weaponId of [
+      "pimp-cane",
+      "nunchucks",
+      "police-baton",
+      "cafeteria-tray",
+      "dumbbell",
+    ] as const) {
+      sim.startGame();
+      sim.equipWeapon(weaponId);
+      renderer.sync(sim.getStateSnapshot(), [], 0.05);
+    }
+  });
+
+  it("switches levels biker-bar -> disco -> prison -> biker-bar with zero resource leaks and animates Disco LED floor", () => {
+    const { scene, sim, renderer } = createHarness({ startInMenu: true });
+
+    // Establish Biker Bar baseline after first sync
+    renderer.sync(sim.getStateSnapshot(), [], 0.05);
+    const baselineMeshes = scene.meshes.length;
+    const baselineMaterials = scene.materials.length;
+    const baselineNodes = scene.transformNodes.length;
+    const baselineTextures = scene.textures.length;
+
+    // 1. Switch to The Disco
+    sim.selectLevel("disco", true);
+    renderer.sync(sim.getStateSnapshot(), [], 0.0);
+    expect(renderer.getStats().activeLevelId).toBe("disco");
+    expect(renderer.getStats().activeLights).toBe(4);
+    expect(renderer.getStats().fighterCount).toBe(DISCO_LEVEL.patrons.length);
+    expect(renderer.getStats().pickupCount).toBe(DISCO_LEVEL.weapons.length);
+    expect(scene.getMeshByName("main-floor")).toBeNull();
+    expect(scene.getMeshByName("disco-main-floor")).not.toBeNull();
+    expect(scene.getMeshByName("disco-floor-ring-1")).not.toBeNull();
+    expect(scene.getMeshByName("disco-floor-ring-2")).not.toBeNull();
+    expect(scene.getTransformNodeByName("prop-slot-disco-ball-center")).not.toBeNull();
+    expect(scene.getTransformNodeByName("prop-slot-disco-dj-booth-main")).not.toBeNull();
+    expect(scene.getMeshByName("moose-glint-ring")?.isEnabled()).toBe(false);
+
+    // Every material in Disco respects maxSimultaneousLights <= 4
+    for (const mat of scene.materials) {
+      if (mat instanceof StandardMaterial) {
+        expect(mat.maxSimultaneousLights).toBeLessThanOrEqual(4);
+      }
+    }
+
+    // Animate Disco LED dance floor & spinning mirror disco ball across several frames
+    const ballNode = scene.getTransformNodeByName("prop-slot-disco-ball-center");
+    const ring3Mat = scene.getMaterialByName("disco-led-ring-3") as StandardMaterial | null;
+    expect(ballNode).not.toBeNull();
+    expect(ring3Mat).not.toBeNull();
+    const initialBallRot = ballNode?.rotation.y ?? 0;
+    const initialRing3R = ring3Mat?.emissiveColor.r ?? 0;
+
+    for (let i = 0; i < 6; i += 1) {
+      renderer.sync(sim.getStateSnapshot(), [], 0.05);
+    }
+    expect(ballNode?.rotation.y).toBeGreaterThan(initialBallRot);
+    expect(ring3Mat?.emissiveColor.r).not.toBeCloseTo(initialRing3R, 3);
+
+    // 2. Switch to The Prison
+    sim.selectLevel("prison", true);
+    renderer.sync(sim.getStateSnapshot(), [], 0.05);
+    expect(renderer.getStats().activeLevelId).toBe("prison");
+    expect(renderer.getStats().activeLights).toBe(4);
+    expect(renderer.getStats().fighterCount).toBe(PRISON_LEVEL.patrons.length);
+    expect(renderer.getStats().pickupCount).toBe(PRISON_LEVEL.weapons.length);
+    expect(scene.getMeshByName("disco-main-floor")).toBeNull();
+    expect(scene.getMeshByName("prison-floor-sage-slab")).not.toBeNull();
+    expect(scene.getMeshByName("prison-floor-weight-mat")).not.toBeNull();
+    expect(scene.getMeshByName("prison-yellow-line-east")).not.toBeNull();
+    expect(scene.getMeshByName("prison-cell-bars-proto")).not.toBeNull();
+    expect(scene.getTransformNodeByName("prop-slot-prison-table-1")).not.toBeNull();
+
+    // Every material in Prison respects maxSimultaneousLights <= 4
+    for (const mat of scene.materials) {
+      if (mat instanceof StandardMaterial) {
+        expect(mat.maxSimultaneousLights).toBeLessThanOrEqual(4);
+      }
+    }
+
+    // Step Prison calm animations (weight-room, catwalk guards, inmates)
+    renderer.sync(sim.getStateSnapshot(), [], 0.05);
+
+    // 3. Switch back to Biker Bar -> exact zero-leak parity with baseline!
+    sim.selectLevel("biker-bar", true);
+    renderer.sync(sim.getStateSnapshot(), [], 0.05);
+    expect(renderer.getStats().activeLevelId).toBe("biker-bar");
+    expect(renderer.getStats().activeLights).toBe(4);
+    expect(scene.getMeshByName("prison-floor-sage-slab")).toBeNull();
+    expect(scene.getMeshByName("main-floor")).not.toBeNull();
+    expect(scene.getMeshByName("moose-glint-ring")?.isEnabled()).toBe(true);
+
+    expect(scene.meshes.length).toBe(baselineMeshes);
+    expect(scene.materials.length).toBe(baselineMaterials);
+    expect(scene.transformNodes.length).toBe(baselineNodes);
+    expect(scene.textures.length).toBe(baselineTextures);
   });
 
   it("paints all 4 expressive voxel face states with beard and progressive blood splatter stages", () => {

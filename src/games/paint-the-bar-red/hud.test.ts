@@ -254,7 +254,7 @@ describe("BarHud", () => {
     );
     expect(
       rawContainer.findOne((el) => el.dataset["hudField"] === "brawl-status")?.textContent,
-    ).toBe("CALM — START A FIGHT");
+    ).toBe("CALM BAR — START A FIGHT");
     expect(
       rawContainer.findOne((el) => el.dataset["hudField"] === "weapon-name")?.textContent,
     ).toBe("FISTS");
@@ -438,6 +438,195 @@ describe("BarHud", () => {
     launcherBtn?.dispatch("click");
     expect(onHoverEndOption).toHaveBeenCalledWith(2);
     expect(onSelectEndOption).toHaveBeenCalledWith("launcher");
+
+    hud.dispose();
+  });
+
+  it("renders 3-card scenario selector, per-level records, Xbox/PC hints, and fires onSelectLevel", () => {
+    const { container, rawContainer } = createDomHarness();
+    const onSelectLevel = vi.fn();
+    const hud = new BarHud(container, { onSelectLevel });
+    const sim = new BrawlSimulation(true, null);
+
+    // Seed distinct per-level records (Biker Bar & Disco played, Prison unplayed)
+    sim.allLevelRecords = {
+      "biker-bar": { bestScore: 4800, bestTimeSec: 112, bestCombo: 12, wins: 1 },
+      disco: { bestScore: 6150, bestTimeSec: 88, bestCombo: 18, wins: 2 },
+      prison: { bestScore: 0, bestTimeSec: 0, bestCombo: 0, wins: 0 },
+    };
+    sim.records = sim.allLevelRecords["biker-bar"];
+
+    // Initial render in Xbox mode on Biker Bar
+    hud.update(createBarHudInputFromSim(sim, { useXboxControls: true }));
+
+    const selector = rawContainer.findOne((el) => el.dataset["levelSelector"] === "true");
+    expect(selector?.classList.contains("visible")).toBe(true);
+
+    const bikerCard = rawContainer.findOne((el) => el.dataset["levelCard"] === "biker-bar");
+    const discoCard = rawContainer.findOne((el) => el.dataset["levelCard"] === "disco");
+    const prisonCard = rawContainer.findOne((el) => el.dataset["levelCard"] === "prison");
+    expect(bikerCard?.classList.contains("selected")).toBe(true);
+    expect(discoCard?.classList.contains("selected")).toBe(false);
+    expect(prisonCard?.classList.contains("selected")).toBe(false);
+
+    // Per-level record badges on each card
+    expect(
+      rawContainer.findOne((el) => el.dataset["levelRecord"] === "biker-bar")?.textContent,
+    ).toContain("4,800");
+    expect(
+      rawContainer.findOne((el) => el.dataset["levelRecord"] === "disco")?.textContent,
+    ).toContain("6,150");
+    expect(
+      rawContainer.findOne((el) => el.dataset["levelRecord"] === "disco")?.textContent,
+    ).toContain("01:28");
+    expect(rawContainer.findOne((el) => el.dataset["levelRecord"] === "prison")?.textContent).toBe(
+      "UNPLAYED",
+    );
+
+    // Xbox scenario switch hint uses LB/RB glyphs with zero PC keycaps
+    const switchHint = rawContainer.findOne((el) => el.dataset["hudField"] === "level-switch-hint");
+    expect(switchHint?.dataset["inputMode"]).toBe("xbox");
+    expect(switchHint?.findOne((el) => el.dataset["xboxGlyph"] === "LB")).not.toBeNull();
+    expect(switchHint?.findOne((el) => el.dataset["xboxGlyph"] === "RB")).not.toBeNull();
+    expect(switchHint?.findAll((el) => el.classList.contains("bar-keycap")).length).toBe(0);
+
+    // Clicking Disco & Prison cards fires onSelectLevel
+    discoCard?.dispatch("click");
+    prisonCard?.dispatch("click");
+    expect(onSelectLevel).toHaveBeenNthCalledWith(1, "disco");
+    expect(onSelectLevel).toHaveBeenNthCalledWith(2, "prison");
+
+    // Switch sim to Disco + PC controls
+    sim.selectLevel("disco", true);
+    hud.update(createBarHudInputFromSim(sim, { useXboxControls: false }));
+    expect(discoCard?.classList.contains("selected")).toBe(true);
+    expect(bikerCard?.classList.contains("selected")).toBe(false);
+    expect(
+      rawContainer.findOne((el) => el.dataset["hudField"] === "menu-eyebrow")?.textContent,
+    ).toBe("STUDIO '78 DISCO • JUNE 1978");
+    expect(
+      rawContainer.findOne((el) => el.dataset["hudField"] === "best-record")?.textContent,
+    ).toContain("6,150");
+
+    // PC switch hint has keycaps and zero Xbox glyphs
+    expect(switchHint?.dataset["inputMode"]).toBe("keyboard-mouse");
+    expect(switchHint?.findAll((el) => el.dataset["xboxGlyph"] !== undefined).length).toBe(0);
+    expect(switchHint?.findAll((el) => el.classList.contains("bar-keycap")).length).toBeGreaterThan(
+      0,
+    );
+
+    // Switch sim to Prison (unplayed -> left sidebar best record hidden, eyebrow updated)
+    sim.selectLevel("prison", true);
+    hud.update(createBarHudInputFromSim(sim, { useXboxControls: false }));
+    expect(prisonCard?.classList.contains("selected")).toBe(true);
+    expect(
+      rawContainer.findOne((el) => el.dataset["hudField"] === "menu-eyebrow")?.textContent,
+    ).toBe("CELLBLOCK 94 PRISON • OCTOBER 1994");
+    expect(
+      rawContainer
+        .findOne((el) => el.dataset["hudField"] === "best-record")
+        ?.classList.contains("visible"),
+    ).toBe(false);
+
+    // Opening How-To-Play drawer hides the bottom-right scenario strip so nothing overlaps
+    sim.howToPlayOpen = true;
+    hud.update(createBarHudInputFromSim(sim, { useXboxControls: false }));
+    expect(selector?.classList.contains("visible")).toBe(false);
+
+    hud.dispose();
+  });
+
+  it("renders dynamic playing badges, boss names, pause eyebrows, and victory titles for Disco & Prison", () => {
+    const { container, rawContainer } = createDomHarness();
+    const hud = new BarHud(container);
+    const sim = new BrawlSimulation(false, null, "disco");
+
+    // Disco calm -> brawl -> boss -> pause -> victory
+    hud.update(createBarHudInputFromSim(sim, { useXboxControls: false }));
+    expect(
+      rawContainer.findOne((el) => el.dataset["hudField"] === "brawl-status")?.textContent,
+    ).toBe("GROOVY NIGHT — START A FIGHT");
+
+    sim.triggerBrawl();
+    hud.update(createBarHudInputFromSim(sim, { useXboxControls: false }));
+    expect(
+      rawContainer.findOne((el) => el.dataset["hudField"] === "brawl-status")?.textContent,
+    ).toBe("DISCO BRAWL!");
+
+    sim.activateBoss();
+    hud.update(createBarHudInputFromSim(sim, { useXboxControls: false }));
+    expect(
+      rawContainer.findOne((el) => el.dataset["hudField"] === "brawl-status")?.textContent,
+    ).toBe("DISCO BRAWL • THE BLACK DRAGON ACTIVE!");
+    expect(
+      rawContainer.findOne((el) => el.dataset["hudField"] === "boss-banner")?.textContent,
+    ).toContain("THE BLACK DRAGON");
+
+    // Knocking out the Boss clears the "ACTIVE!" status badge & hides boss bar while brawl continues
+    const discoBoss = sim.patrons.find((p) => p.archetype === "boss");
+    if (discoBoss) {
+      discoBoss.hp = 0;
+      discoBoss.state = "downed";
+    }
+    hud.update(createBarHudInputFromSim(sim, { useXboxControls: false }));
+    expect(
+      rawContainer.findOne((el) => el.dataset["hudField"] === "brawl-status")?.textContent,
+    ).toBe("DISCO BRAWL!");
+    expect(
+      rawContainer
+        .findOne((el) => el.dataset["hudField"] === "boss-banner")
+        ?.classList.contains("visible"),
+    ).toBe(false);
+
+    sim.setPaused(true);
+    hud.update(createBarHudInputFromSim(sim, { useXboxControls: false }));
+    expect(
+      rawContainer.findOne((el) => el.dataset["hudField"] === "pause-eyebrow")?.textContent,
+    ).toBe("STUDIO '78 DISCO");
+
+    sim.setVictory();
+    hud.update(createBarHudInputFromSim(sim, { useXboxControls: false }));
+    expect(
+      rawContainer.findOne((el) => el.dataset["hudField"] === "end-eyebrow")?.textContent,
+    ).toBe("STUDIO '78 DISCO CLEARED");
+    expect(rawContainer.findOne((el) => el.dataset["hudField"] === "end-title")?.textContent).toBe(
+      "DISCO PAINTED RED!",
+    );
+
+    // Prison calm -> riot -> boss -> pause -> victory
+    sim.selectLevel("prison", false);
+    hud.update(createBarHudInputFromSim(sim, { useXboxControls: true }));
+    expect(rawContainer.findOne((el) => el.dataset["hudField"] === "alive")?.textContent).toBe(
+      "24 ALIVE",
+    );
+    expect(
+      rawContainer.findOne((el) => el.dataset["hudField"] === "brawl-status")?.textContent,
+    ).toBe("CHOW TIME — START A FIGHT");
+
+    sim.triggerBrawl();
+    sim.activateBoss();
+    hud.update(createBarHudInputFromSim(sim, { useXboxControls: true }));
+    expect(
+      rawContainer.findOne((el) => el.dataset["hudField"] === "brawl-status")?.textContent,
+    ).toBe("PRISON RIOT • IRON JAW ACTIVE!");
+    expect(
+      rawContainer.findOne((el) => el.dataset["hudField"] === "boss-banner")?.textContent,
+    ).toContain("IRON JAW");
+
+    sim.setPaused(true);
+    hud.update(createBarHudInputFromSim(sim, { useXboxControls: true }));
+    expect(
+      rawContainer.findOne((el) => el.dataset["hudField"] === "pause-eyebrow")?.textContent,
+    ).toBe("CELLBLOCK 94 PRISON");
+
+    sim.setVictory();
+    hud.update(createBarHudInputFromSim(sim, { useXboxControls: true }));
+    expect(
+      rawContainer.findOne((el) => el.dataset["hudField"] === "end-eyebrow")?.textContent,
+    ).toBe("CELLBLOCK 94 PRISON CLEARED");
+    expect(rawContainer.findOne((el) => el.dataset["hudField"] === "end-title")?.textContent).toBe(
+      "PRISON PAINTED RED!",
+    );
 
     hud.dispose();
   });

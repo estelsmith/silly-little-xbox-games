@@ -19,11 +19,13 @@ import {
   BAR_STAIRS_END_X,
   BAR_STAIRS_START_X,
   BAR_TABLE_HEIGHT,
+  LEVEL_IDS,
   PATRON_ARCHETYPES,
   PATRON_SPAWNS,
   PLAYER_RADIUS,
   PLAYER_SPAWN,
 } from "./config.ts";
+import { DISCO_LEVEL, PRISON_LEVEL, getLevelDefinition } from "./levels.ts";
 
 describe("barLayout", () => {
   it("samples main floor, stage, tables, pool tables, and bar counter heights accurately", () => {
@@ -199,5 +201,232 @@ describe("barLayout", () => {
       const res = resolveMovement(spawn.x, spawn.y, spawn.z, arch.radius, spawn.x, spawn.z);
       expect(res.hitWall, `collider overlap for ${spawn.id}`).toBe(false);
     }
+  });
+
+  it("places player, all patrons, and all world pickups cleanly without collider overlap across ALL 3 levels", () => {
+    for (const levelId of LEVEL_IDS) {
+      const level = getLevelDefinition(levelId);
+      expect(level.patrons.length).toBeGreaterThanOrEqual(22);
+      expect(level.weapons.length).toBeGreaterThanOrEqual(20);
+
+      // Player spawn check
+      const pSpawn = level.playerSpawn;
+      const pFloor = getFloorHeightAt(pSpawn.x, pSpawn.z, pSpawn.y + 0.1, level);
+      expect(pFloor, `${levelId} player spawn floor`).toBeCloseTo(pSpawn.y, 2);
+      const pRes = resolveMovement(
+        pSpawn.x,
+        pSpawn.y,
+        pSpawn.z,
+        PLAYER_RADIUS,
+        pSpawn.x,
+        pSpawn.z,
+        level.colliders,
+        false,
+        level,
+      );
+      expect(pRes.hitWall, `${levelId} player spawn collider overlap`).toBe(false);
+
+      // Every patron spawn check
+      for (const patron of level.patrons) {
+        const arch = PATRON_ARCHETYPES[patron.archetype];
+        const floorY = getFloorHeightAt(patron.x, patron.z, patron.y + 0.1, level);
+        expect(floorY, `${levelId} floor height for ${patron.id}`).toBeCloseTo(patron.y, 2);
+
+        const res = resolveMovement(
+          patron.x,
+          patron.y,
+          patron.z,
+          arch.radius,
+          patron.x,
+          patron.z,
+          level.colliders,
+          false,
+          level,
+        );
+        expect(res.hitWall, `${levelId} collider overlap for ${patron.id}`).toBe(false);
+      }
+
+      // Every weapon pickup check: never buried inside any solid non-climbable collider
+      for (const wp of level.weapons) {
+        for (const col of level.colliders) {
+          if (!col.blocksMovement) continue;
+          const insideX = wp.x > col.minX + 0.02 && wp.x < col.maxX - 0.02;
+          const insideZ = wp.z > col.minZ + 0.02 && wp.z < col.maxZ - 0.02;
+          const insideY = wp.y >= col.minY + 0.02 && wp.y < col.maxY - 0.02;
+          expect(
+            insideX && insideZ && insideY,
+            `${levelId} pickup ${wp.id} buried inside collider ${col.id}`,
+          ).toBe(false);
+        }
+      }
+    }
+  });
+
+  it("validates The Disco stairs, VIP Balcony railings, DJ Booth stage, and VIP Office doorway", () => {
+    expect(DISCO_LEVEL.patrons).toHaveLength(22);
+    expect(DISCO_LEVEL.weapons).toHaveLength(20);
+
+    // Walking up SE stairs along +Z keeps floor height continuous up to 3.2m VIP Balcony
+    let y = 0;
+    for (let z = -7.2; z <= -2.2; z += 0.4) {
+      const nextY = getFloorHeightAt(11.15, z, y, DISCO_LEVEL);
+      expect(nextY).toBeGreaterThanOrEqual(y - 0.01);
+      y = nextY;
+    }
+    expect(y).toBeCloseTo(3.2, 2);
+    expect(isOnStairs(11.15, -5.0, DISCO_LEVEL)).toBe(true);
+    expect(getStairHeightAt(11.15, -5.0, DISCO_LEVEL)).toBeCloseTo(1.6, 2);
+
+    // Stepping off top landing onto East VIP Balcony stays at 3.2m
+    expect(getFloorHeightAt(9.6, 0.5, y, DISCO_LEVEL)).toBeCloseTo(3.2, 2);
+    expect(getZoneAt(9.6, 3.2, 0.5, DISCO_LEVEL)).toBe("mezzanine");
+
+    // West balcony railing blocks walking off at Y = 3.2, clearable when jumping (Y = 4.0)
+    const blocked = resolveMovement(
+      9.4,
+      3.2,
+      0.5,
+      PLAYER_RADIUS,
+      7.8,
+      0.5,
+      DISCO_LEVEL.colliders,
+      false,
+      DISCO_LEVEL,
+    );
+    expect(blocked.hitWall).toBe(true);
+    expect(blocked.x).toBeGreaterThan(8.4);
+
+    const vaulted = resolveMovement(
+      9.4,
+      4.0,
+      0.5,
+      PLAYER_RADIUS,
+      7.8,
+      0.5,
+      DISCO_LEVEL.colliders,
+      false,
+      DISCO_LEVEL,
+    );
+    expect(vaulted.x).toBeCloseTo(7.8, 2);
+
+    // DJ Booth platform is directly walkable from main floor
+    expect(getFloorHeightAt(5.4, 7.8, 0, DISCO_LEVEL)).toBeCloseTo(0.72, 2);
+    expect(getZoneAt(5.4, 0.72, 7.8, DISCO_LEVEL)).toBe("stage");
+
+    // North VIP Office double doorway is open at X = 0, Z = 9.0
+    const officeEnter = resolveMovement(
+      0,
+      0,
+      8.4,
+      PLAYER_RADIUS,
+      0,
+      9.8,
+      DISCO_LEVEL.colliders,
+      false,
+      DISCO_LEVEL,
+    );
+    expect(officeEnter.hitWall).toBe(false);
+    expect(isInBackroom(officeEnter.x, officeEnter.z, DISCO_LEVEL)).toBe(true);
+    expect(getZoneAt(officeEnter.x, 0, officeEnter.z, DISCO_LEVEL)).toBe("backroom");
+  });
+
+  it("validates The Prison steel stairs, U-shaped Guard Catwalk, cellblock bars, and Solitary doorway", () => {
+    expect(PRISON_LEVEL.patrons).toHaveLength(24);
+    expect(PRISON_LEVEL.weapons).toHaveLength(20);
+
+    // Walking up West steel stairs along +Z climbs smoothly to 3.2m Guard Catwalk
+    let y = 0;
+    for (let z = 1.4; z <= 6.8; z += 0.4) {
+      const nextY = getFloorHeightAt(-9.4, z, y, PRISON_LEVEL);
+      expect(nextY).toBeGreaterThanOrEqual(y - 0.01);
+      y = nextY;
+    }
+    expect(y).toBeCloseTo(3.2, 2);
+    expect(isOnStairs(-9.4, 3.8, PRISON_LEVEL)).toBe(true);
+    expect(getStairHeightAt(-9.4, 3.8, PRISON_LEVEL)).toBeCloseTo(1.6, 2);
+
+    // U-shaped Guard Catwalk spans West (-11.5), North (0, 8.7), and East (+11.5) at Y = 3.2
+    expect(getFloorHeightAt(-11.5, 0, 3.2, PRISON_LEVEL)).toBeCloseTo(3.2, 2);
+    expect(getFloorHeightAt(0, 8.7, 3.2, PRISON_LEVEL)).toBeCloseTo(3.2, 2);
+    expect(getFloorHeightAt(11.5, 0, 3.2, PRISON_LEVEL)).toBeCloseTo(3.2, 2);
+    expect(getZoneAt(11.5, 3.2, 0, PRISON_LEVEL)).toBe("mezzanine");
+
+    // West cellblock bars block ground-floor movement past X = -11.2, while West catwalk at Y = 3.2 is open
+    const blockedGround = resolveMovement(
+      -10.5,
+      0,
+      0,
+      PLAYER_RADIUS,
+      -12.0,
+      0,
+      PRISON_LEVEL.colliders,
+      false,
+      PRISON_LEVEL,
+    );
+    expect(blockedGround.hitWall).toBe(true);
+    expect(blockedGround.x).toBeGreaterThanOrEqual(-11.2 + PLAYER_RADIUS - 0.02);
+
+    const openCatwalk = resolveMovement(
+      -11.5,
+      3.2,
+      2.0,
+      PLAYER_RADIUS,
+      -11.5,
+      -2.0,
+      PRISON_LEVEL.colliders,
+      false,
+      PRISON_LEVEL,
+    );
+    expect(openCatwalk.hitWall).toBe(false);
+    expect(openCatwalk.z).toBeCloseTo(-2.0, 2);
+
+    // Weight room reports "stage" zone; Kitchen/Solitary doorway at X = 2.1, Z = 10.0 is open
+    expect(getZoneAt(6.0, 0, -5.0, PRISON_LEVEL)).toBe("stage");
+    const kitchenEnter = resolveMovement(
+      2.1,
+      0,
+      9.3,
+      PLAYER_RADIUS,
+      2.1,
+      10.8,
+      PRISON_LEVEL.colliders,
+      false,
+      PRISON_LEVEL,
+    );
+    expect(kitchenEnter.hitWall).toBe(false);
+    expect(isInBackroom(kitchenEnter.x, kitchenEnter.z, PRISON_LEVEL)).toBe(true);
+    expect(getZoneAt(kitchenEnter.x, 0, kitchenEnter.z, PRISON_LEVEL)).toBe("backroom");
+  });
+
+  it("keeps Disco West Cocktail Bar North & South service aisles wide open for player and bartender", () => {
+    // North aisle between bar counter (maxZ = 3.1) and NW pillar (minZ = 4.34)
+    const northPass = resolveMovement(
+      -10.1,
+      0,
+      3.72,
+      PLAYER_RADIUS,
+      -7.2,
+      3.72,
+      DISCO_LEVEL.colliders,
+      false,
+      DISCO_LEVEL,
+    );
+    expect(northPass.hitWall).toBe(false);
+    expect(northPass.x).toBeCloseTo(-7.2, 2);
+
+    // South aisle between bar counter (minZ = -3.1) and SW pillar (maxZ = -4.34)
+    const southPass = resolveMovement(
+      -10.1,
+      0,
+      -3.72,
+      PLAYER_RADIUS,
+      -7.2,
+      -3.72,
+      DISCO_LEVEL.colliders,
+      false,
+      DISCO_LEVEL,
+    );
+    expect(southPass.hitWall).toBe(false);
+    expect(southPass.x).toBeCloseTo(-7.2, 2);
   });
 });

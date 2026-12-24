@@ -54,6 +54,19 @@ const ENEMY_WEAPON_GRIPS: Readonly<Record<PickupWeaponId, WeaponGripTransform>> 
     rotZ: 0.15,
     scale: 0.78,
   },
+  "pimp-cane": { posX: 0, posY: -0.32, posZ: 0.08, rotX: 1.32, rotY: 0, rotZ: 0, scale: 0.96 },
+  nunchucks: { posX: 0, posY: -0.02, posZ: 0.08, rotX: 1.35, rotY: 0.2, rotZ: 0.12, scale: 1.0 },
+  "police-baton": { posX: 0, posY: -0.04, posZ: 0.08, rotX: 1.38, rotY: 0, rotZ: 0, scale: 1.0 },
+  "cafeteria-tray": { posX: 0, posY: 0.02, posZ: 0.16, rotX: 1.48, rotY: 0, rotZ: 0, scale: 0.95 },
+  dumbbell: {
+    posX: 0,
+    posY: -0.02,
+    posZ: 0.08,
+    rotX: 0.25,
+    rotY: Math.PI * 0.5,
+    rotZ: 0,
+    scale: 1.0,
+  },
 };
 
 function canPaintCanvas2d(): boolean {
@@ -127,6 +140,26 @@ function createFallbackWeaponMesh(
     width = 0.04;
     height = 0.42;
     depth = 0.14;
+  } else if (weaponId === "pimp-cane") {
+    width = 0.06;
+    height = 0.96;
+    depth = 0.06;
+  } else if (weaponId === "nunchucks") {
+    width = 0.22;
+    height = 0.44;
+    depth = 0.05;
+  } else if (weaponId === "police-baton") {
+    width = 0.055;
+    height = 0.62;
+    depth = 0.16;
+  } else if (weaponId === "cafeteria-tray") {
+    width = 0.44;
+    height = 0.04;
+    depth = 0.32;
+  } else if (weaponId === "dumbbell") {
+    width = 0.38;
+    height = 0.15;
+    depth = 0.17;
   }
   const mesh = CreateBox(`${namePrefix}-fallback-${weaponId}`, { width, height, depth }, scene);
   mesh.position.y = height * 0.4;
@@ -550,6 +583,114 @@ export class VoxelFighterRig {
       apronBib.position.set(0, 0.44, 0.145);
     }
 
+    // Optional Prison Officer golden chest badge + navy shoulder epaulets (pttr_ref_07.jpg!)
+    if (patron.palette.hasBadge) {
+      const badgeMat = createVoxelMaterial(scene, `${prefix}-badge`, "#F2C94C", this.materials);
+      const badge = this.addBox(
+        `${prefix}-badge-shield`,
+        0.085,
+        0.095,
+        0.02,
+        badgeMat,
+        this.torsoPivot,
+      );
+      badge.position.set(0.13, 0.43, 0.138);
+      const epMat = createVoxelMaterial(scene, `${prefix}-epaulet`, "#1D2638", this.materials);
+      for (const sx of [-1, 1]) {
+        const ep = this.addBox(
+          `${prefix}-ep-${sx < 0 ? "l" : "r"}`,
+          0.14,
+          0.032,
+          0.12,
+          epMat,
+          this.torsoPivot,
+        );
+        ep.position.set(sx * 0.17, 0.59, 0);
+      }
+      // Officer chest pocket flap
+      const pocket = this.addBox(`${prefix}-pocket`, 0.11, 0.085, 0.015, epMat, this.torsoPivot);
+      pocket.position.set(-0.13, 0.41, 0.136);
+    }
+
+    // Optional 1970s Disco checkered or striped leisure-suit pattern accents (pttr_ref_04.jpg!)
+    if (
+      patron.palette.patternHex &&
+      (patron.palette.pattern === "checker" || patron.palette.pattern === "stripe")
+    ) {
+      const patMat = createVoxelMaterial(
+        scene,
+        `${prefix}-pattern`,
+        patron.palette.patternHex,
+        this.materials,
+      );
+      if (patron.palette.pattern === "checker") {
+        // Staggered retro voxel checkerboard squares on front & back of torso
+        const xs = [-0.14, 0.0, 0.14];
+        const ys = [0.16, 0.31, 0.46];
+        for (let r = 0; r < ys.length; r += 1) {
+          const py = ys[r];
+          if (py === undefined) continue;
+          for (let c = 0; c < xs.length; c += 1) {
+            if ((r + c) % 2 !== 0) continue;
+            const px = xs[c];
+            if (px === undefined) continue;
+            for (const fz of [0.134, -0.134]) {
+              const sq = this.addBox(
+                `${prefix}-chk-${String(r)}-${String(c)}-${fz > 0 ? "f" : "b"}`,
+                0.12,
+                0.12,
+                0.012,
+                patMat,
+                this.torsoPivot,
+              );
+              sq.position.set(px, py, fz);
+            }
+          }
+        }
+        // Matching checkered outer-leg accent squares
+        for (const [side, pivot] of [
+          ["l", this.legLeftPivot],
+          ["r", this.legRightPivot],
+        ] as const) {
+          const sign = side === "l" ? -1 : 1;
+          for (const ly of [-0.14, -0.34]) {
+            const lsq = this.addBox(
+              `${prefix}-lchk-${side}-${String(ly)}`,
+              0.015,
+              0.11,
+              0.11,
+              patMat,
+              pivot,
+            );
+            lsq.position.set(sign * 0.098, ly, 0);
+          }
+        }
+      } else {
+        // Bold vertical 70s disco leisure stripes down chest, back, and outer trouser seams
+        for (const px of [-0.11, 0.11]) {
+          for (const fz of [0.134, -0.134]) {
+            const st = this.addBox(
+              `${prefix}-str-${String(px)}-${fz > 0 ? "f" : "b"}`,
+              0.065,
+              0.48,
+              0.012,
+              patMat,
+              this.torsoPivot,
+            );
+            st.position.set(px, 0.31, fz);
+          }
+        }
+        for (const [side, pivot] of [
+          ["l", this.legLeftPivot],
+          ["r", this.legRightPivot],
+        ] as const) {
+          const sign = side === "l" ? -1 : 1;
+          const lst = this.addBox(`${prefix}-lstr-${side}`, 0.015, 0.46, 0.055, patMat, pivot);
+          lst.position.set(sign * 0.098, -0.25, 0);
+        }
+      }
+    }
+
     // ---- Oversized Chunky Voxel Head (neck y = 0.59 above hip) ----
     this.headPivot = new TransformNode(`${prefix}-head`, scene);
     this.headPivot.parent = this.torsoPivot;
@@ -623,7 +764,8 @@ export class VoxelFighterRig {
     this.armRightPivot.parent = this.torsoPivot;
     this.armRightPivot.position.set(0.33, 0.52, 0);
 
-    const sleeveless = patron.archetype === "bruiser" || patron.archetype === "boss";
+    const sleeveless =
+      patron.palette.sleeveless ?? (patron.archetype === "bruiser" || patron.archetype === "boss");
     for (const [side, pivot] of [
       ["l", this.armLeftPivot],
       ["r", this.armRightPivot],
@@ -795,6 +937,74 @@ export class VoxelFighterRig {
         this.headPivot,
       );
       dome.position.set(0, headH + 0.08, -0.01);
+    } else if (style === "afro") {
+      // Iconic big chunky 1970s disco afro crown (pttr_ref_04.jpg!)
+      const core = this.addBox(
+        `${prefix}-afro-core`,
+        headW + 0.22,
+        0.34,
+        headD + 0.22,
+        hairMat,
+        this.headPivot,
+      );
+      core.position.set(0, headH + 0.07, -0.02);
+      const sides = this.addBox(
+        `${prefix}-afro-sides`,
+        headW + 0.28,
+        0.22,
+        headD + 0.12,
+        hairMat,
+        this.headPivot,
+      );
+      sides.position.set(0, headH + 0.04, -0.02);
+      const crown = this.addBox(
+        `${prefix}-afro-crown`,
+        headW + 0.12,
+        0.1,
+        headD + 0.12,
+        hairMat,
+        this.headPivot,
+      );
+      crown.position.set(0, headH + 0.26, -0.02);
+    } else if (style === "guard-cap") {
+      // Navy-blue peaked Prison Officer cap with dark visor & silver/gold emblem (pttr_ref_07.jpg!)
+      const capMat = createVoxelMaterial(this.scene, `${prefix}-gcap`, "#1C263B", this.materials);
+      const crown = this.addBox(
+        `${prefix}-gcap-crown`,
+        headW + 0.05,
+        0.12,
+        headD + 0.05,
+        capMat,
+        this.headPivot,
+      );
+      crown.position.set(0, headH + 0.02, -0.01);
+      const flare = this.addBox(
+        `${prefix}-gcap-top`,
+        headW + 0.1,
+        0.07,
+        headD + 0.1,
+        capMat,
+        this.headPivot,
+      );
+      flare.position.set(0, headH + 0.1, -0.01);
+      const visor = this.addBox(
+        `${prefix}-gcap-visor`,
+        headW + 0.04,
+        0.04,
+        0.19,
+        darkMat,
+        this.headPivot,
+      );
+      visor.position.set(0, headH - 0.025, headD * 0.5 + 0.08);
+      const emblem = this.addBox(
+        `${prefix}-gcap-badge`,
+        0.08,
+        0.08,
+        0.03,
+        accentMat,
+        this.headPivot,
+      );
+      emblem.position.set(0, headH + 0.05, headD * 0.5 + 0.032);
     }
 
     // Signature chunky biker sunglasses
@@ -1126,7 +1336,47 @@ export class VoxelFighterRig {
     this.legLeftPivot.rotation.set(0, 0, 0);
     this.legRightPivot.rotation.set(0, 0, 0);
 
-    if (patron.station === "stage" && !brawlActive) {
+    if (patron.station === "dance" && !brawlActive) {
+      // Lively 1970s Disco boogie (bouncing knees, groovy hip sway, alternating disco arm pumps!)
+      const beat = elapsedSec * Math.PI * 2 + patron.index * 1.1;
+      const bounce = Math.abs(Math.sin(beat));
+      const groove = Math.sin(beat * 0.5);
+      this.bodyPivot.position.y = bounce * 0.075;
+      this.torsoPivot.rotation.set(0.06 + bounce * 0.06, groove * 0.28, groove * 0.12);
+      this.headPivot.rotation.set(bounce * 0.08, -groove * 0.18, -groove * 0.08);
+      this.legLeftPivot.rotation.set(bounce * 0.24 * (groove >= 0 ? 1 : -0.6), 0, -0.06);
+      this.legRightPivot.rotation.set(bounce * 0.24 * (groove < 0 ? 1 : -0.6), 0, 0.06);
+      // Alternating Saturday Night Fever finger-point & groovy elbow pump
+      const leftUp = Math.max(0, groove);
+      const rightUp = Math.max(0, -groove);
+      this.armLeftPivot.rotation.set(-0.9 - leftUp * 1.35, 0.35 * leftUp, 0.25 + leftUp * 0.35);
+      this.armRightPivot.rotation.set(
+        -0.9 - rightUp * 1.35,
+        -0.35 * rightUp,
+        -0.25 - rightUp * 0.35,
+      );
+    } else if (patron.station === "weight-room" && !brawlActive) {
+      // Gym muscle-inmate alternating bicep curls & solid stance
+      const curl = Math.sin(elapsedSec * 3.4 + patron.index * 1.3);
+      this.torsoPivot.rotation.set(0.05, curl * 0.08, 0);
+      this.headPivot.rotation.set(0.03, -curl * 0.08, 0);
+      this.armLeftPivot.rotation.set(-0.75 - Math.max(0, curl) * 0.9, 0.1, 0.14);
+      this.armRightPivot.rotation.set(-0.75 - Math.max(0, -curl) * 0.9, -0.1, -0.14);
+    } else if (patron.station === "catwalk" && !brawlActive) {
+      // Alert Prison Guard catwalk watch: tall posture, scanning left-right with baton ready
+      const scan = Math.sin(phase * 0.65);
+      this.torsoPivot.rotation.set(0.02, scan * 0.14, 0);
+      this.headPivot.rotation.set(0.04, scan * 0.38, 0);
+      this.armLeftPivot.rotation.set(-0.22, 0.18, 0.08);
+      this.armRightPivot.rotation.set(-0.52 + breath * 0.04, -0.12, -0.08);
+    } else if (patron.station === "lounge" && !brawlActive) {
+      // Cool 70s club swagger with rhythmic head bob
+      const nod = Math.sin(elapsedSec * 4.2 + patron.index);
+      this.torsoPivot.rotation.set(0.02, sway * 0.12, sway * 0.04);
+      this.headPivot.rotation.set(nod * 0.09, Math.sin(phase * 0.8) * 0.24, 0);
+      this.armLeftPivot.rotation.set(-0.35, 0.1, 0.12);
+      this.armRightPivot.rotation.set(-0.48 + nod * 0.1, -0.12, -0.1);
+    } else if (patron.station === "stage" && !brawlActive) {
       const groove = Math.sin(elapsedSec * 5.2 + patron.index * 1.4);
       this.torsoPivot.rotation.set(0.08 + Math.abs(groove) * 0.08, groove * 0.14, groove * 0.06);
       this.headPivot.rotation.set(groove * 0.14, -groove * 0.1, 0);

@@ -180,9 +180,11 @@ describe("mountPaintTheBarRed", () => {
     expect(debug.getActive()?.gameId).toBe(GAME_ID);
     const initialState = debug.getState();
     expect(initialState?.["runtime"]).toBe("babylon");
+    expect(initialState?.["levelId"]).toBe("biker-bar");
+    expect(initialState?.["levelTitle"]).toBe("Biker Bar");
     expect(initialState?.["mode"]).toBe("menu");
     expect(initialState?.["aliveCount"]).toBe(PATRON_SPAWNS.length);
-    expect(initialState?.["totalModels"]).toBe(12);
+    expect(initialState?.["totalModels"]).toBe(20);
     expect(initialState?.["modelsReady"]).toBe(true);
     expect(initialState?.["activeLights"]).toBe(4);
 
@@ -386,5 +388,451 @@ describe("mountPaintTheBarRed", () => {
     expect(exitPointerLock).toHaveBeenCalledOnce();
     expect(docListeners.get("pointerlockchange")?.length).toBe(0);
     expect(docListeners.get("mousemove")?.length).toBe(0);
+  });
+
+  it("switches scenarios cleanly via debug selectLevel actions, debug panel controls, and HUD card clicks", () => {
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+    const storage = createMemoryStorage();
+
+    // Rich DOM container so BarHud builds clickable level cards
+    const elementsByLevelCard = new Map<string, { dispatchClick: () => void }>();
+    const makeClassList = () => {
+      const set = new Set<string>();
+      return {
+        add: (c: string) => set.add(c),
+        remove: (c: string) => set.delete(c),
+        contains: (c: string) => set.has(c),
+        toggle: (c: string, force?: boolean) => {
+          if (force === undefined) {
+            if (set.has(c)) {
+              set.delete(c);
+              return false;
+            }
+            set.add(c);
+            return true;
+          }
+          if (force) set.add(c);
+          else set.delete(c);
+          return force;
+        },
+        toString: () => Array.from(set).join(" "),
+      };
+    };
+
+    const createDomNode = (tag: string): Record<string, unknown> => {
+      const listeners = new Map<string, ((e: { stopPropagation: () => void }) => void)[]>();
+      const dataset: Record<string, string | undefined> = {};
+      const children: Record<string, unknown>[] = [];
+      const classList = makeClassList();
+      const node: Record<string, unknown> = {
+        tagName: tag.toUpperCase(),
+        dataset,
+        style: {},
+        classList,
+        children,
+        get className() {
+          return classList.toString();
+        },
+        set className(_v: string) {},
+        textContent: "",
+        width: 0,
+        height: 0,
+        tabIndex: 0,
+        getContext: () => null,
+        appendChild: (child: Record<string, unknown>) => {
+          children.push(child);
+          const cardId = (child["dataset"] as Record<string, string | undefined> | undefined)?.[
+            "levelCard"
+          ];
+          if (cardId) {
+            elementsByLevelCard.set(cardId, {
+              dispatchClick: () => {
+                const fns = child["__dispatch"] as ((t: string) => void) | undefined;
+                fns?.("click");
+              },
+            });
+          }
+          return child;
+        },
+        addEventListener: (type: string, fn: (e: { stopPropagation: () => void }) => void) => {
+          const list = listeners.get(type) ?? [];
+          list.push(fn);
+          listeners.set(type, list);
+        },
+        removeEventListener: () => {},
+        remove: () => {},
+        __dispatch: (type: string) => {
+          for (const fn of listeners.get(type) ?? []) {
+            fn({ stopPropagation: () => {} });
+          }
+        },
+      };
+      return node;
+    };
+
+    const head = createDomNode("head");
+    const doc = {
+      head,
+      createElement: (tag: string) => {
+        const node = createDomNode(tag);
+        node["ownerDocument"] = doc;
+        return node;
+      },
+    };
+    const containerNode = createDomNode("div");
+    containerNode["ownerDocument"] = doc;
+    containerNode["clientWidth"] = 1280;
+    containerNode["clientHeight"] = 720;
+
+    const handle = mountPaintTheBarRed(
+      containerNode as unknown as HTMLElement,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => new NullEngine(),
+        storage,
+        startInMenu: true,
+      },
+    );
+
+    expect(debug.getState()?.["levelId"]).toBe("biker-bar");
+    expect(debug.getState()?.["totalModels"]).toBe(20);
+    expect(elementsByLevelCard.size).toBe(3);
+
+    // 1. Clicking Prison scenario card switches level via BarHud onSelectLevel callback
+    elementsByLevelCard.get("prison")?.dispatchClick();
+    expect(debug.getState()?.["levelId"]).toBe("prison");
+    expect(debug.getState()?.["levelTitle"]).toBe("The Prison");
+    expect(debug.getState()?.["totalPatrons"]).toBe(24);
+    expect(debug.getState()?.["mode"]).toBe("menu");
+
+    // Clicking already-selected card is safe and stays on prison
+    elementsByLevelCard.get("prison")?.dispatchClick();
+    expect(debug.getState()?.["levelId"]).toBe("prison");
+
+    // 2. Debug action selectLevel switches to Disco (menu and immediate play) and ignores invalid ids
+    const actions = debug.getActive()?.actions;
+    actions?.["selectLevel"]?.("disco", false);
+    expect(debug.getState()?.["levelId"]).toBe("disco");
+    expect(debug.getState()?.["levelTitle"]).toBe("The Disco");
+    expect(debug.getState()?.["totalPatrons"]).toBe(22);
+    expect(debug.getState()?.["mode"]).toBe("playing");
+
+    actions?.["selectLevel"]?.("invalid-level-id");
+    expect(debug.getState()?.["levelId"]).toBe("disco");
+
+    // 3. Debug panel action controls switch cleanly across all 3 levels
+    debug.invoke("selectLevelPrison");
+    expect(debug.getState()?.["levelId"]).toBe("prison");
+    debug.invoke("teleportMezzanine");
+    expect(debug.getState()?.["zone"]).toBe("mezzanine");
+    debug.invoke("teleportBackroom");
+    expect(debug.getState()?.["zone"]).toBe("backroom");
+
+    debug.invoke("selectLevelDisco");
+    expect(debug.getState()?.["levelId"]).toBe("disco");
+    debug.invoke("teleportMezzanine");
+    expect(debug.getState()?.["zone"]).toBe("mezzanine");
+
+    debug.invoke("selectLevelBikerBar");
+    expect(debug.getState()?.["levelId"]).toBe("biker-bar");
+    expect(debug.getState()?.["activeLights"]).toBe(4);
+
+    handle.dispose();
+    expect(debug.getActive()).toBeNull();
+  });
+
+  it("exercises all HUD callbacks, debug panel controls, combat event dispatchers, and resize/binding hooks", () => {
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+    const inputCtrl = createControllableInput();
+    const storage = createMemoryStorage();
+    let activeBindingKind: "gamepad" | "keyboard" = "gamepad";
+
+    const readerWithBinding: InputReader = {
+      ...inputCtrl.reader,
+      getLastActiveBinding: () =>
+        activeBindingKind === "gamepad"
+          ? { kind: "gamepad", index: 0 }
+          : { kind: "keyboard-mouse" },
+    };
+
+    const byAttr = new Map<string, { dispatch: (type: string) => void }>();
+    const makeClassList = () => {
+      const set = new Set<string>();
+      return {
+        add: (c: string) => set.add(c),
+        remove: (c: string) => set.delete(c),
+        contains: (c: string) => set.has(c),
+        toggle: (c: string, force?: boolean) => {
+          if (force === undefined) {
+            if (set.has(c)) {
+              set.delete(c);
+              return false;
+            }
+            set.add(c);
+            return true;
+          }
+          if (force) set.add(c);
+          else set.delete(c);
+          return force;
+        },
+        toString: () => Array.from(set).join(" "),
+      };
+    };
+
+    const registerDatasetNode = (node: Record<string, unknown>): void => {
+      const ds = node["dataset"] as Record<string, string | undefined>;
+      const dispatch = (type: string): void => {
+        const fn = node["__dispatch"] as ((t: string) => void) | undefined;
+        fn?.(type);
+      };
+      if (ds["menuOption"]) byAttr.set(`menu:${ds["menuOption"]}`, { dispatch });
+      if (ds["pauseOption"]) byAttr.set(`pause:${ds["pauseOption"]}`, { dispatch });
+      if (ds["endOption"]) byAttr.set(`end:${ds["endOption"]}`, { dispatch });
+      if (ds["hudField"] === "pointer-lock-prompt") byAttr.set("pointer-lock", { dispatch });
+    };
+
+    const requestPointerLock = vi.fn();
+    const createDomNode = (tag: string): Record<string, unknown> => {
+      const listeners = new Map<string, ((e: { stopPropagation: () => void }) => void)[]>();
+      const dataset: Record<string, string | undefined> = {};
+      const children: Record<string, unknown>[] = [];
+      const classList = makeClassList();
+      const node: Record<string, unknown> = {
+        tagName: tag.toUpperCase(),
+        dataset,
+        style: {},
+        classList,
+        children,
+        get className() {
+          return classList.toString();
+        },
+        set className(_v: string) {},
+        textContent: "",
+        width: 0,
+        height: 0,
+        tabIndex: 0,
+        getContext: () => null,
+        requestPointerLock,
+        appendChild: (child: Record<string, unknown>) => {
+          children.push(child);
+          registerDatasetNode(child);
+          return child;
+        },
+        addEventListener: (type: string, fn: (e: { stopPropagation: () => void }) => void) => {
+          const list = listeners.get(type) ?? [];
+          list.push(fn);
+          listeners.set(type, list);
+        },
+        removeEventListener: () => {},
+        remove: () => {},
+        __dispatch: (type: string) => {
+          for (const fn of listeners.get(type) ?? []) {
+            fn({ stopPropagation: () => {} });
+          }
+        },
+      };
+      return node;
+    };
+
+    const head = createDomNode("head");
+    const doc = {
+      head,
+      createElement: (tag: string) => {
+        const node = createDomNode(tag);
+        node["ownerDocument"] = doc;
+        return node;
+      },
+    };
+    const containerNode = createDomNode("div");
+    containerNode["ownerDocument"] = doc;
+    containerNode["clientWidth"] = 1280;
+    containerNode["clientHeight"] = 720;
+
+    // Install fake window so mountBabylonGame wires resize listener cleanly
+    const winListeners = new Map<string, (() => void)[]>();
+    const origWindow = Reflect.get(globalThis, "window") as unknown;
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      writable: true,
+      value: {
+        devicePixelRatio: 1,
+        addEventListener: (type: string, fn: () => void) => {
+          const list = winListeners.get(type) ?? [];
+          list.push(fn);
+          winListeners.set(type, list);
+        },
+        removeEventListener: (type: string, fn: () => void) => {
+          const list = winListeners.get(type);
+          if (!list) return;
+          const idx = list.indexOf(fn);
+          if (idx >= 0) list.splice(idx, 1);
+        },
+      },
+    });
+
+    try {
+      const handle = mountPaintTheBarRed(
+        containerNode as unknown as HTMLElement,
+        {
+          input: readerWithBinding,
+          pollInput: () => readerWithBinding.getSnapshot(),
+          returnToLauncher,
+          debug,
+          getAudioContext: () => null,
+        },
+        {
+          engineFactory: () => new NullEngine(),
+          storage,
+          startInMenu: true,
+        },
+      );
+
+      // 1. Trigger window resize callback (covers onResize -> hud.resize)
+      for (const fn of winListeners.get("resize") ?? []) {
+        fn();
+      }
+
+      // 2. Exercise HUD menu/pause/end hover, click & pointer-lock callbacks
+      byAttr.get("menu:how-to-play")?.dispatch("mouseenter");
+      byAttr.get("menu:start")?.dispatch("click");
+      expect(debug.getState()?.["mode"]).toBe("playing");
+
+      // Trigger pointer lock prompt click callback
+      activeBindingKind = "keyboard";
+      byAttr.get("pointer-lock")?.dispatch("click");
+
+      // Pause overlay callbacks
+      const actions = debug.getActive()?.actions;
+      actions?.["setPhase"]?.("paused");
+      byAttr.get("pause:restart")?.dispatch("mouseenter");
+      byAttr.get("pause:resume")?.dispatch("click");
+      expect(debug.getState()?.["mode"]).toBe("playing");
+
+      // End overlay callbacks
+      actions?.["setVictory"]?.();
+      expect(debug.getState()?.["mode"]).toBe("victory");
+      byAttr.get("end:menu")?.dispatch("mouseenter");
+      byAttr.get("end:menu")?.dispatch("click");
+      expect(debug.getState()?.["mode"]).toBe("menu");
+
+      // 3. Exercise ALL debug panel controls (toggle, number, and actions from menu)
+      const controls = debug.getActive()?.controls ?? [];
+      for (const ctrl of controls) {
+        if (ctrl.kind === "toggle") {
+          expect(ctrl.get()).toBe(false);
+          ctrl.set(true);
+          expect(ctrl.get()).toBe(true);
+          ctrl.set(false);
+        } else if (ctrl.kind === "number") {
+          ctrl.set(75);
+          expect(ctrl.get()).toBe(75);
+        }
+      }
+
+      debug.invoke("triggerBrawl");
+      expect(debug.getState()?.["brawlActive"]).toBe(true);
+      actions?.["openMainMenu"]?.();
+      expect(debug.getState()?.["mode"]).toBe("menu");
+
+      debug.invoke("activateBoss");
+      expect(debug.getState()?.["bossActive"]).toBe(true);
+      actions?.["openMainMenu"]?.();
+
+      debug.invoke("teleportMezzanine");
+      expect(debug.getState()?.["zone"]).toBe("mezzanine");
+      actions?.["openMainMenu"]?.();
+
+      debug.invoke("teleportBackroom");
+      expect(debug.getState()?.["zone"]).toBe("backroom");
+
+      debug.invoke("startGame");
+      debug.invoke("spawnTestChaos");
+      debug.invoke("triggerSwing");
+      debug.invoke("triggerKick");
+      debug.invoke("triggerShockwave");
+      debug.invoke("triggerBerserk");
+
+      // 4. Exercise remaining debug actions & invalid-arg guards
+      actions?.["freezeSim"]?.();
+      expect(debug.getState()?.["frozen"]).toBe(true);
+      actions?.["freezeSim"]?.(false);
+      expect(debug.getState()?.["frozen"]).toBe(false);
+      actions?.["startGame"]?.();
+      actions?.["resetRun"]?.(true);
+      expect(debug.getState()?.["mode"]).toBe("menu");
+      actions?.["startGame"]?.();
+      actions?.["triggerBrawl"]?.("CUSTOM BRAWL TOAST");
+      actions?.["setRage"]?.(55);
+      expect(debug.getState()?.["playerRage"]).toBe(55);
+      expect(actions?.["triggerPower"]?.("invalid-power")).toBe(false);
+      actions?.["setSwingProgress"]?.(0.5);
+      actions?.["activateBoss"]?.();
+      actions?.["setDefeat"]?.();
+      expect(debug.getState()?.["mode"]).toBe("defeat");
+
+      // 5. Exercise combat event dispatch branches: glass shatter, wood splinter, block/hurt & parry
+      actions?.["startGame"]?.();
+      // Glass weapon break: equip 1-durability beer-bottle and throw against floor/patron
+      actions?.["equipWeapon"]?.("beer-bottle");
+      actions?.["setPose"]?.(-2.9, 0, -4.4, 0, 0);
+      inputCtrl.setJustPressed({ actionTertiary: true });
+      for (let i = 0; i < 4; i += 1) debug.invoke("stepFrame");
+      inputCtrl.setJustPressed({});
+      for (let i = 0; i < 30; i += 1) debug.invoke("stepFrame");
+
+      // Wood weapon break: throw fragile wooden-chair into wall
+      actions?.["equipWeapon"]?.("wooden-chair");
+      actions?.["setPose"]?.(11.0, 0, 0, Math.PI / 2, 0);
+      inputCtrl.setJustPressed({ actionTertiary: true });
+      debug.invoke("stepFrame");
+      inputCtrl.setJustPressed({});
+      for (let i = 0; i < 25; i += 1) debug.invoke("stepFrame");
+
+      // Enemy attacks player -> cover parry + blocked playerHurt + unblocked playerHurt
+      actions?.["startGame"]?.();
+      actions?.["triggerBrawl"]?.();
+      actions?.["setPose"]?.(-2.4, 0, -2.8, 0, 0);
+      // Let nearby biker close in and swing; pulse block/parry then drop block to take a clean hit
+      for (let i = 0; i < 120; i += 1) {
+        if (i % 18 === 0) {
+          inputCtrl.setJustPressed({ triggerLeft: true });
+          inputCtrl.setHeld({ triggerLeft: true });
+        } else if (i % 18 < 6) {
+          inputCtrl.setJustPressed({});
+          inputCtrl.setHeld({ triggerLeft: true });
+        } else {
+          inputCtrl.setJustPressed({});
+          inputCtrl.setHeld({});
+        }
+        debug.invoke("stepFrame");
+      }
+      inputCtrl.setJustPressed({});
+      inputCtrl.setHeld({});
+      expect(inputCtrl.rumble).toHaveBeenCalled();
+
+      // Test returnToLauncher action directly
+      actions?.["returnToLauncher"]?.();
+      expect(returnToLauncher).toHaveBeenCalledOnce();
+
+      handle.dispose();
+    } finally {
+      if (origWindow === undefined) {
+        Reflect.deleteProperty(globalThis, "window");
+      } else {
+        Object.defineProperty(globalThis, "window", {
+          configurable: true,
+          writable: true,
+          value: origWindow,
+        });
+      }
+    }
   });
 });

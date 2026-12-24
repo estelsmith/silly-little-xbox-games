@@ -4,7 +4,14 @@ import { mountBabylonGame } from "../../shared/babylonHost.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import type { StorageLike } from "../../shared/storage.ts";
 import type { CustomGameContext, GameRuntimeHandle } from "../../shared/types.ts";
-import { GAME_ID, GAME_TITLE, WEAPON_IDS, type WeaponId } from "./config.ts";
+import {
+  GAME_ID,
+  GAME_TITLE,
+  LEVEL_IDS,
+  WEAPON_IDS,
+  type LevelId,
+  type WeaponId,
+} from "./config.ts";
 import { BarHud, createBarHudInputFromSim } from "./hud.ts";
 import { BrawlSimulation, type GameMode, type RagePowerType, type SimEvent } from "./simulation.ts";
 import { BarSoundEngine } from "./sound.ts";
@@ -22,6 +29,10 @@ export interface MountPaintTheBarRedOptions {
 
 function isWeaponId(value: unknown): value is WeaponId {
   return typeof value === "string" && (WEAPON_IDS as readonly string[]).includes(value);
+}
+
+function isLevelId(value: unknown): value is LevelId {
+  return typeof value === "string" && (LEVEL_IDS as readonly string[]).includes(value);
 }
 
 function isGameMode(value: unknown): value is GameMode {
@@ -148,7 +159,7 @@ export function mountPaintTheBarRed(
         for (const ev of events) {
           switch (ev.type) {
             case "brawlStarted":
-              pushKillFeed("BAR BRAWL IGNITED!");
+              pushKillFeed(`${sim.level.brawlBadgeLabel} IGNITED!`);
               context.input.rumble?.({
                 durationMs: 240,
                 weakMagnitude: 0.55,
@@ -156,7 +167,7 @@ export function mountPaintTheBarRed(
               });
               break;
             case "bossEntered":
-              pushKillFeed("BIG RED ENTERED THE BRAWL!");
+              pushKillFeed(`${sim.level.bossName.toUpperCase()} ENTERED THE BRAWL!`);
               context.input.rumble?.({
                 durationMs: 280,
                 weakMagnitude: 0.6,
@@ -265,6 +276,15 @@ export function mountPaintTheBarRed(
           sim.setMenuSelectedIndex(index);
           flushPendingAndSync(0);
         },
+        onSelectLevel: (levelId) => {
+          sound.unlock();
+          const prevLevel = sim.levelId;
+          sim.selectLevel(levelId, true);
+          if (sim.levelId === prevLevel) {
+            sound.playUiMove();
+          }
+          flushPendingAndSync(0);
+        },
         onSelectPauseOption: (option) => {
           sound.unlock();
           sim.activatePauseOption(option);
@@ -315,15 +335,21 @@ export function mountPaintTheBarRed(
           killFeed.length = 0;
         }
 
+        const snap = sim.getStateSnapshot();
+        const musicActive = sim.mode === "playing" && !sim.isSimulationFrozen();
+        sound.setMusicState(
+          musicActive,
+          sim.brawlActive,
+          sim.berserkTimer > 0,
+          snap.levelMusicTheme,
+        );
+
         const events = sim.consumeEvents();
         if (events.length > 0) {
           dispatchAudioRumbleAndFeed(events);
         }
 
-        const musicActive = sim.mode === "playing" && !sim.isSimulationFrozen();
-        sound.setMusicState(musicActive, sim.brawlActive, sim.berserkTimer > 0);
-
-        renderer.sync(sim.getStateSnapshot(), events, dtSeconds);
+        renderer.sync(snap, events, dtSeconds);
         updateHudNow();
       };
 
@@ -443,6 +469,33 @@ export function mountPaintTheBarRed(
           },
           {
             kind: "action",
+            id: "selectLevelBikerBar",
+            label: "Level: Biker Bar",
+            run: () => {
+              sim.selectLevel("biker-bar", sim.mode === "menu");
+              flushPendingAndSync(0);
+            },
+          },
+          {
+            kind: "action",
+            id: "selectLevelDisco",
+            label: "Level: The Disco",
+            run: () => {
+              sim.selectLevel("disco", sim.mode === "menu");
+              flushPendingAndSync(0);
+            },
+          },
+          {
+            kind: "action",
+            id: "selectLevelPrison",
+            label: "Level: The Prison",
+            run: () => {
+              sim.selectLevel("prison", sim.mode === "menu");
+              flushPendingAndSync(0);
+            },
+          },
+          {
+            kind: "action",
             id: "startGame",
             label: "Start Brawl",
             run: () => {
@@ -524,7 +577,7 @@ export function mountPaintTheBarRed(
           {
             kind: "action",
             id: "activateBoss",
-            label: "Activate Boss (Big Red)",
+            label: "Activate Scenario Boss",
             run: () => {
               if (sim.mode === "menu") {
                 sim.startGame();
@@ -536,24 +589,34 @@ export function mountPaintTheBarRed(
           {
             kind: "action",
             id: "teleportMezzanine",
-            label: "Teleport: Mezzanine Balcony",
+            label: "Teleport: Mezzanine / Catwalk",
             run: () => {
               if (sim.mode === "menu") {
                 sim.startGame();
               }
-              sim.setPlayerPose(0, 3.2, 6.6, Math.PI, -0.25);
+              if (sim.levelId === "disco") {
+                sim.setPlayerPose(9.8, 3.2, 1.5, -Math.PI / 2, -0.22);
+              } else if (sim.levelId === "prison") {
+                sim.setPlayerPose(0, 3.2, 8.6, Math.PI, -0.22);
+              } else {
+                sim.setPlayerPose(0, 3.2, 6.6, Math.PI, -0.25);
+              }
               flushPendingAndSync(0);
             },
           },
           {
             kind: "action",
             id: "teleportBackroom",
-            label: "Teleport: Backroom Kitchen",
+            label: "Teleport: Backroom / Boss Wing",
             run: () => {
               if (sim.mode === "menu") {
                 sim.startGame();
               }
-              sim.setPlayerPose(0, 0, 10.6, 0, -0.04);
+              if (sim.levelId === "prison") {
+                sim.setPlayerPose(1.8, 0, 11.2, 0, -0.04);
+              } else {
+                sim.setPlayerPose(0, 0, 10.6, 0, -0.04);
+              }
               flushPendingAndSync(0);
             },
           },
@@ -607,6 +670,12 @@ export function mountPaintTheBarRed(
           startGame: () => {
             sim.startGame();
             flushPendingAndSync(0);
+          },
+          selectLevel: (levelId: unknown, openMenu?: unknown) => {
+            if (isLevelId(levelId)) {
+              sim.selectLevel(levelId, openMenu !== false);
+              flushPendingAndSync(0);
+            }
           },
           openMainMenu: () => {
             sim.openMainMenu();
@@ -714,6 +783,8 @@ export function mountPaintTheBarRed(
           const stats = renderer.getStats();
           return {
             runtime: "babylon",
+            levelId: snapshot.levelId,
+            levelTitle: snapshot.levelTitle,
             mode: snapshot.mode,
             isPaused: snapshot.mode === "paused",
             frozen: sim.frozen,

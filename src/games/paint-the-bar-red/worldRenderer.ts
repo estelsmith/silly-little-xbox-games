@@ -3,12 +3,9 @@ import { DirectionalLight } from "@babylonjs/core/Lights/directionalLight";
 import { HemisphericLight } from "@babylonjs/core/Lights/hemisphericLight";
 import { PointLight } from "@babylonjs/core/Lights/pointLight";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
-import { DynamicTexture } from "@babylonjs/core/Materials/Textures/dynamicTexture";
 import { Color3, Color4 } from "@babylonjs/core/Maths/math.color";
 import { Matrix, Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
-import { CreateCylinder } from "@babylonjs/core/Meshes/Builders/cylinderBuilder";
-import { CreatePlane } from "@babylonjs/core/Meshes/Builders/planeBuilder";
 import { CreateTorus } from "@babylonjs/core/Meshes/Builders/torusBuilder";
 import type { Mesh } from "@babylonjs/core/Meshes/mesh";
 import "@babylonjs/core/Meshes/thinInstanceMesh";
@@ -17,45 +14,15 @@ import type { Scene } from "@babylonjs/core/scene";
 import type { ModelContainerLoader, ModelInstance } from "../../shared/modelAssets.ts";
 import { getFloorHeightAt, type BarZone } from "./barLayout.ts";
 import {
-  BAR_BACKROOM_CEILING_Y,
-  BAR_BACKROOM_DOOR_HALF_WIDTH,
-  BAR_BACKROOM_DOOR_HEIGHT,
-  BAR_BACKROOM_MAX_X,
-  BAR_BACKROOM_MAX_Z,
-  BAR_BACKROOM_MIN_X,
-  BAR_BACKROOM_MIN_Z,
-  BAR_COUNTER_HEIGHT,
-  BAR_MAIN_CEILING_Y,
-  BAR_MAIN_MAX_X,
-  BAR_MAIN_MAX_Z,
-  BAR_MAIN_MIN_X,
-  BAR_MAIN_MIN_Z,
-  BAR_MAIN_RIDGE_Y,
-  BAR_MEZZANINE_NORTH_MIN_Z,
-  BAR_MEZZANINE_RAILING_H,
-  BAR_MEZZANINE_WEST_MAX_X,
-  BAR_MEZZANINE_WEST_MIN_Z,
-  BAR_MEZZANINE_Y,
-  BAR_PALETTE,
-  BAR_POOL_TABLE_HEIGHT,
-  BAR_STAGE_HEIGHT,
-  BAR_STAGE_MAX_X,
-  BAR_STAGE_MAX_Z,
-  BAR_STAGE_MIN_X,
-  BAR_STAGE_MIN_Z,
-  BAR_STAIRS_END_X,
-  BAR_STAIRS_LANDING_MIN_X,
-  BAR_STAIRS_MAX_Z,
-  BAR_STAIRS_MIN_Z,
-  BAR_STAIRS_START_X,
-  BAR_TABLE_HEIGHT,
-  BAR_TRUSS_Z_POSITIONS,
   MOOSE_HEAD_POS,
   PLAYER_EYE_HEIGHT,
+  type LevelId,
   type PickupWeaponId,
   type WeaponId,
 } from "./config.ts";
-import { BarModelCatalog, type BarModelId } from "./modelCatalog.ts";
+import { buildLevelEnvironment, type LevelEnvironmentInstance } from "./levelEnvironments.ts";
+import type { LevelDefinition } from "./levels.ts";
+import { BarModelCatalog } from "./modelCatalog.ts";
 import type {
   BrawlSimulation,
   BrawlStateSnapshot,
@@ -70,6 +37,7 @@ export interface BarWorldRendererOptions {
 }
 
 export interface BarWorldStats {
+  readonly activeLevelId: LevelId;
   readonly activeBloodVoxels: number;
   readonly activeBloodDecals: number;
   readonly loadedModels: number;
@@ -104,14 +72,6 @@ interface VoxelParticleSlot {
   r: number;
   g: number;
   b: number;
-}
-
-interface StaticPropSlot {
-  readonly id: string;
-  readonly modelId: BarModelId;
-  readonly root: TransformNode;
-  readonly fallbackRoot: TransformNode;
-  instance: ModelInstance | null;
 }
 
 interface PickupVisual {
@@ -151,7 +111,7 @@ const BERSERK_CAMERA_FOV = 1.08;
 
 const ZERO_SCALE_VEC = new Vector3(0, 0, 0);
 const IDENTITY_QUAT = Quaternion.Identity();
-const MENU_LOOK_TARGET = new Vector3(-1.4, 1.45, 1.2);
+const SCRATCH_MENU_TARGET = new Vector3();
 const SCRATCH_POS = new Vector3();
 const SCRATCH_SCALE = new Vector3();
 const SCRATCH_QUAT = new Quaternion();
@@ -173,48 +133,6 @@ const GLASS_PALETTE_RGB: readonly (readonly [number, number, number])[] = [
   [0.72, 0.88, 0.72],
 ];
 const PARRY_SPARK_RGB: readonly [number, number, number] = [1.0, 0.84, 0.28];
-
-const ZONE_LIGHT_PRESETS: Readonly<
-  Record<
-    BarZone,
-    {
-      readonly x: number;
-      readonly y: number;
-      readonly z: number;
-      readonly color: Color3;
-      readonly intensity: number;
-    }
-  >
-> = {
-  "main-hall": {
-    x: 0.3,
-    y: 2.5,
-    z: 2.6,
-    color: Color3.FromHexString("#52E082"),
-    intensity: 0.78,
-  },
-  stage: {
-    x: 9.2,
-    y: 4.2,
-    z: -5.2,
-    color: Color3.FromHexString(BAR_PALETTE.stageSpotCyan),
-    intensity: 1.05,
-  },
-  mezzanine: {
-    x: 0.0,
-    y: 5.2,
-    z: 6.8,
-    color: Color3.FromHexString("#FFD28A"),
-    intensity: 0.82,
-  },
-  backroom: {
-    x: 0.0,
-    y: 2.7,
-    z: 12.0,
-    color: Color3.FromHexString("#EBF2F8"),
-    intensity: 1.0,
-  },
-};
 
 const FP_WEAPON_TRANSFORMS: Readonly<Record<PickupWeaponId, FpWeaponTransform>> = {
   "beer-bottle": {
@@ -298,18 +216,52 @@ const FP_WEAPON_TRANSFORMS: Readonly<Record<PickupWeaponId, FpWeaponTransform>> 
     rotZ: 0.18,
     scale: 0.76,
   },
+  "pimp-cane": {
+    posX: 0.055,
+    posY: -0.448,
+    posZ: -0.09,
+    rotX: 0.24,
+    rotY: 0.12,
+    rotZ: 0.12,
+    scale: 0.86,
+  },
+  nunchucks: {
+    posX: 0.0,
+    posY: 0.04,
+    posZ: 0.05,
+    rotX: 0.28,
+    rotY: 0.42,
+    rotZ: 0.14,
+    scale: 1.12,
+  },
+  "police-baton": {
+    posX: 0.0,
+    posY: -0.1,
+    posZ: 0.04,
+    rotX: 0.36,
+    rotY: 0.18,
+    rotZ: 0.14,
+    scale: 0.98,
+  },
+  "cafeteria-tray": {
+    posX: -0.06,
+    posY: 0.04,
+    posZ: 0.14,
+    rotX: 1.24,
+    rotY: 0.22,
+    rotZ: 0.26,
+    scale: 1.05,
+  },
+  dumbbell: {
+    posX: 0.0,
+    posY: -0.04,
+    posZ: 0.06,
+    rotX: 0.18,
+    rotY: Math.PI * 0.5 + 0.16,
+    rotZ: 0.14,
+    scale: 1.05,
+  },
 };
-
-const MEZZANINE_PILLARS: readonly { readonly x: number; readonly z: number }[] = [
-  { x: -8.8, z: 5.2 },
-  { x: -4.0, z: 5.2 },
-  { x: 0.5, z: 5.2 },
-  { x: 4.7, z: 5.2 },
-  { x: 10.7, z: 5.2 },
-  { x: -8.8, z: 0.5 },
-  { x: -8.8, z: -4.0 },
-  { x: -8.8, z: -7.4 },
-];
 
 function lerpNum(a: number, b: number, t: number): number {
   return a + (b - a) * t;
@@ -324,38 +276,24 @@ function smoothstep01(t: number): number {
   return c * c * (3 - 2 * c);
 }
 
-function canCreateNeonTexture(scene: Scene): boolean {
-  if (!scene.getEngine().getRenderingCanvas() || typeof document === "undefined") {
-    return false;
-  }
-  try {
-    const probe = document.createElement("canvas");
-    probe.width = 4;
-    probe.height = 4;
-    return probe.getContext("2d") !== null;
-  } catch {
-    return false;
-  }
-}
-
 export class BarWorldRenderer {
   private readonly scene: Scene;
   private readonly sim: BrawlSimulation;
   private readonly catalog: BarModelCatalog;
   private readonly camera: FreeCamera;
 
-  // Strictly 4 active scene lights
+  // Strictly 4 active scene lights across all 3 scenarios
   private readonly hemiLight: HemisphericLight;
   private readonly keyLight: DirectionalLight;
   private readonly barWarmLight: PointLight;
   private readonly zoneAccentLight: PointLight;
+  private readonly zoneLightColors: Record<BarZone, Color3>;
 
-  // Resource tracking for strict disposal
+  // Persistent resource tracking (level architecture lives in `levelEnv` for zero-leak swaps)
   private readonly materials: StandardMaterial[] = [];
-  private readonly textures: DynamicTexture[] = [];
-  private readonly staticMeshes: Mesh[] = [];
-  private readonly staticNodes: TransformNode[] = [];
-  private readonly staticPropSlots: StaticPropSlot[] = [];
+  private readonly fpMeshes: Mesh[] = [];
+  private levelEnv: LevelEnvironmentInstance | null = null;
+  private activeLevelId: LevelId;
 
   // Dynamic entity visual registries
   private readonly fighters = new Map<string, VoxelFighterRig>();
@@ -414,10 +352,7 @@ export class BarWorldRenderer {
   constructor(scene: Scene, sim: BrawlSimulation, options: BarWorldRendererOptions = {}) {
     this.scene = scene;
     this.sim = sim;
-
-    // Warm dark roadhouse ambient clear color
-    scene.clearColor = new Color4(0.08, 0.06, 0.06, 1.0);
-    scene.ambientColor = new Color3(0.14, 0.12, 0.1);
+    this.activeLevelId = sim.levelId;
 
     // First-person camera (Babylon inputs detached — all input routes through src/shared/input.ts)
     this.camera = new FreeCamera(
@@ -434,39 +369,27 @@ export class BarWorldRenderer {
     this.camera.inputs.clear();
     scene.activeCamera = this.camera;
 
-    // ---- Strict 4-Light Rig ----
+    // ---- Strict 4-Light Rig (dynamically tuned per level) ----
     this.hemiLight = new HemisphericLight("bar-hemi", new Vector3(0, 1, 0), scene);
-    this.hemiLight.intensity = 0.68;
-    this.hemiLight.diffuse = Color3.FromHexString("#F2E6CC");
-    this.hemiLight.groundColor = Color3.FromHexString("#424852");
-
     this.keyLight = new DirectionalLight(
       "bar-key",
       new Vector3(-0.22, -1.0, 0.25).normalize(),
       scene,
     );
-    this.keyLight.intensity = 0.55;
-    this.keyLight.diffuse = Color3.FromHexString("#FFF2D9");
-
-    this.barWarmLight = new PointLight("bar-warm-light", new Vector3(-5.6, 2.8, -0.5), scene);
-    this.barWarmLight.intensity = 0.95;
-    this.barWarmLight.range = 15;
-    this.barWarmLight.diffuse = Color3.FromHexString("#FFB454");
-
-    const initZone = ZONE_LIGHT_PRESETS["main-hall"];
-    this.zoneAccentLight = new PointLight(
-      "bar-zone-accent",
-      new Vector3(initZone.x, initZone.y, initZone.z),
-      scene,
-    );
-    this.zoneAccentLight.intensity = initZone.intensity;
-    this.zoneAccentLight.range = 14;
-    this.zoneAccentLight.diffuse = initZone.color.clone();
+    this.barWarmLight = new PointLight("bar-warm-light", new Vector3(0, 3, 0), scene);
+    this.zoneAccentLight = new PointLight("bar-zone-accent", new Vector3(0, 3, 0), scene);
+    this.zoneLightColors = {
+      "main-hall": Color3.White(),
+      stage: Color3.White(),
+      mezzanine: Color3.White(),
+      backroom: Color3.White(),
+    };
+    this.applyLevelLighting(sim.level, true);
 
     // Shared fallback material for pickups/projectiles before .glb models finish loading
     this.fallbackWeaponMat = this.makeMat("bar-wp-fallback", "#9BA2AB");
 
-    // ---- Model Catalog (all 12 compiled .glb models) ----
+    // ---- Model Catalog (all 20 compiled .glb models across Biker Bar, Disco & Prison) ----
     this.catalog = new BarModelCatalog(scene, {
       ...(options.modelLoader ? { loader: options.modelLoader } : {}),
       onAllLoaded: () => {
@@ -476,10 +399,10 @@ export class BarWorldRenderer {
       },
     });
 
-    // ---- Build Complete Biker Bar 3D Interior ----
-    this.buildBikerBarArchitecture();
+    // ---- Build Active Level 3D Architecture (zero-leak isolated container) ----
+    this.levelEnv = buildLevelEnvironment(sim.level, scene, this.catalog);
 
-    // ---- Build First-Person Chunky Voxel Viewmodel (pttr_ref_08.jpg) ----
+    // ---- Build First-Person Chunky Voxel Viewmodel ----
     this.fpRoot = new TransformNode("fp-viewmodel-root", scene);
     this.fpRoot.parent = this.camera;
 
@@ -528,6 +451,7 @@ export class BarWorldRenderer {
       MOOSE_HEAD_POS.y - 0.38,
       MOOSE_HEAD_POS.z,
     );
+    this.mooseGlintRing.setEnabled(this.activeLevelId === "biker-bar");
 
     // ---- 280-Slot ThinInstance Flying Blood & Splinter Voxel Pool ----
     const voxelMat = this.makeMat("vfx-voxel-mat", "#FFFFFF", 4);
@@ -602,7 +526,7 @@ export class BarWorldRenderer {
     this.shockwaveMesh.isPickable = false;
     this.shockwaveMesh.setEnabled(false);
 
-    // Spawn initial 22 voxel fighters & world pickups immediately
+    // Spawn initial voxel fighters & world pickups immediately
     this.rebuildDynamicEntities();
     this.lastWorldRevision = sim.worldRevision;
 
@@ -618,6 +542,7 @@ export class BarWorldRenderer {
 
   getStats(): BarWorldStats {
     return {
+      activeLevelId: this.activeLevelId,
       activeBloodVoxels: this.activeVoxelCount,
       activeBloodDecals: this.activeDecalCount,
       loadedModels: this.catalog.loadedModelCount,
@@ -638,12 +563,20 @@ export class BarWorldRenderer {
     const dt = Math.max(0, Math.min(0.1, dtSec));
     this.animTime += dt;
 
-    // Flush transient blood voxels, decals, and rebuild entities on run reset
+    // Detect scenario switches and swap static 3D architecture with zero resource leaks
+    if (this.sim.levelId !== this.activeLevelId) {
+      this.rebuildLevelEnvironment();
+    }
+
+    // Flush transient blood voxels, decals, and rebuild entities on run reset / level switch
     if (snapshot.worldRevision !== this.lastWorldRevision) {
       this.lastWorldRevision = snapshot.worldRevision;
       this.flushBloodAndVfx();
       this.rebuildDynamicEntities();
     }
+
+    // Step level-specific animations (e.g., Disco LED dance floor & spinning mirror ball)
+    this.levelEnv?.update(this.animTime, dt);
 
     // Consume simulation events into crimson voxel bursts, splatters, shockwave & screen shake
     this.consumeEvents(events);
@@ -651,10 +584,10 @@ export class BarWorldRenderer {
     // Update camera (menu scenic overview vs first-person brawler eye)
     this.updateCamera(snapshot, dt);
 
-    // Smoothly tune dynamic 4th accent light to the player's current bar zone
+    // Smoothly tune dynamic 4th accent light to the player's current zone
     this.updateZoneAccentLight(snapshot.zone, dt);
 
-    // Update all 22 articulated voxel fighters
+    // Update all articulated voxel fighters
     for (const patron of this.sim.patrons) {
       const rig = this.fighters.get(patron.id);
       if (rig) {
@@ -684,7 +617,58 @@ export class BarWorldRenderer {
   }
 
   // ============================================================================
-  // Material & Geometry Helpers
+  // Per-Level Lighting & Zero-Leak Level Environment Swapping
+  // ============================================================================
+
+  private applyLevelLighting(level: LevelDefinition, snapZone: boolean): void {
+    const lt = level.lighting;
+    const clearC = Color3.FromHexString(lt.clearHex);
+    this.scene.clearColor = new Color4(clearC.r, clearC.g, clearC.b, 1.0);
+    this.scene.ambientColor = Color3.FromHexString(lt.ambientHex);
+
+    this.hemiLight.diffuse = Color3.FromHexString(lt.hemiDiffuseHex);
+    this.hemiLight.groundColor = Color3.FromHexString(lt.hemiGroundHex);
+    this.hemiLight.intensity = lt.hemiIntensity;
+
+    this.keyLight.direction.set(lt.keyDir[0], lt.keyDir[1], lt.keyDir[2]).normalize();
+    this.keyLight.diffuse = Color3.FromHexString(lt.keyDiffuseHex);
+    this.keyLight.intensity = lt.keyIntensity;
+
+    this.barWarmLight.position.set(lt.primaryLight.x, lt.primaryLight.y, lt.primaryLight.z);
+    this.barWarmLight.diffuse = Color3.FromHexString(lt.primaryLight.colorHex);
+    this.barWarmLight.intensity = lt.primaryLight.intensity;
+    this.barWarmLight.range = lt.primaryLight.range;
+
+    const zones: readonly BarZone[] = ["main-hall", "stage", "mezzanine", "backroom"];
+    for (const z of zones) {
+      this.zoneLightColors[z] = Color3.FromHexString(lt.zoneLights[z].colorHex);
+    }
+
+    if (snapZone) {
+      const initZone = lt.zoneLights["main-hall"];
+      this.zoneAccentLight.position.set(initZone.x, initZone.y, initZone.z);
+      this.zoneAccentLight.diffuse.copyFrom(this.zoneLightColors["main-hall"]);
+      this.zoneAccentLight.intensity = initZone.intensity;
+      this.zoneAccentLight.range = initZone.range;
+    }
+  }
+
+  private rebuildLevelEnvironment(): void {
+    if (this.levelEnv) {
+      this.levelEnv.dispose();
+      this.levelEnv = null;
+    }
+    this.activeLevelId = this.sim.levelId;
+    this.applyLevelLighting(this.sim.level, true);
+    this.levelEnv = buildLevelEnvironment(this.sim.level, this.scene, this.catalog);
+    if (this.catalog.isReady()) {
+      this.levelEnv.upgradeCompiledModels(this.catalog);
+    }
+    this.mooseGlintRing.setEnabled(this.activeLevelId === "biker-bar");
+  }
+
+  // ============================================================================
+  // Material Helpers
   // ============================================================================
 
   private makeMat(name: string, hex: string, maxLights = 4): StandardMaterial {
@@ -708,1537 +692,6 @@ export class BarWorldRenderer {
     return mat;
   }
 
-  private addStaticBox(
-    name: string,
-    width: number,
-    height: number,
-    depth: number,
-    x: number,
-    y: number,
-    z: number,
-    mat: StandardMaterial,
-    rotX = 0,
-    rotY = 0,
-    rotZ = 0,
-  ): Mesh {
-    const mesh = CreateBox(name, { width, height, depth }, this.scene);
-    mesh.position.set(x, y, z);
-    if (rotX !== 0 || rotY !== 0 || rotZ !== 0) {
-      mesh.rotation.set(rotX, rotY, rotZ);
-    }
-    mesh.material = mat;
-    mesh.isPickable = false;
-    mesh.freezeWorldMatrix();
-    this.staticMeshes.push(mesh);
-    return mesh;
-  }
-
-  private addStaticPropSlot(
-    id: string,
-    modelId: BarModelId,
-    x: number,
-    y: number,
-    z: number,
-    rotY: number,
-    buildFallback: (parent: TransformNode) => void,
-  ): void {
-    const root = new TransformNode(`prop-slot-${id}`, this.scene);
-    root.position.set(x, y, z);
-    root.rotation.y = rotY;
-    this.staticNodes.push(root);
-
-    const fallbackRoot = new TransformNode(`prop-fallback-${id}`, this.scene);
-    fallbackRoot.parent = root;
-    this.staticNodes.push(fallbackRoot);
-    buildFallback(fallbackRoot);
-
-    this.staticPropSlots.push({
-      id,
-      modelId,
-      root,
-      fallbackRoot,
-      instance: null,
-    });
-  }
-
-  // ============================================================================
-  // Biker Bar Architecture (pttr_ref_00.jpg + pttr_ref_02.jpg)
-  // ============================================================================
-
-  private buildBikerBarArchitecture(): void {
-    // Palette materials (strictly capped at maxSimultaneousLights <= 4; ceiling/roof <= 2)
-    const concreteMat = this.makeMat("mat-concrete-floor", BAR_PALETTE.concreteFloor, 4);
-    const concreteJointMat = this.makeMat("mat-concrete-joint", "#484C50", 2);
-    const creamWallMat = this.makeMat("mat-upper-wall-cream", BAR_PALETTE.upperWallCream, 4);
-    const wainscotMat = this.makeMat("mat-wainscot-olive", BAR_PALETTE.wainscotOlive, 4);
-    const timberDarkMat = this.makeMat("mat-timber-dark", BAR_PALETTE.timberDark, 4);
-    const timberTrussMat = this.makeMat("mat-timber-truss", BAR_PALETTE.timberDark, 2);
-    const timberRailMat = this.makeMat("mat-timber-rail", BAR_PALETTE.timberRail, 4);
-    const oakTableMat = this.makeMat("mat-oak-table", "#6D4527", 4);
-    const mahoganyBarMat = this.makeMat("mat-mahogany-bar", "#4D2918", 4);
-    const barTopMat = this.makeMat("mat-bar-top", "#2C180E", 4);
-    const brassMat = this.makeMat("mat-brass", "#D6A744", 4);
-    const roofDeckMat = this.makeMat("mat-roof-deck", BAR_PALETTE.roofDeck, 2);
-    const steelGussetMat = this.makeMat("mat-steel-gusset", BAR_PALETTE.steelGusset, 2);
-    const billiardHousingMat = this.makeMat("mat-billiard-housing", "#165C2E", 3);
-    const poolFeltMat = this.makeMat("mat-pool-felt", BAR_PALETTE.poolFeltEmerald, 4);
-    const kitchenWallMat = this.makeMat("mat-kitchen-wall", "#7C8185", 4);
-    const kitchenFloorMat = this.makeMat("mat-kitchen-floor", "#474B4F", 4);
-    const steelMat = this.makeMat("mat-stainless-steel", "#B2B8BE", 4);
-    const steelBeamMat = this.makeMat("mat-steel-ibeam", "#8C939A", 2);
-    const couchTealMat = this.makeMat("mat-couch-teal", BAR_PALETTE.kitchenCouchTeal, 4);
-    const darkMetalMat = this.makeMat("mat-dark-metal", "#202226", 3);
-
-    // Unlit emissive fixture materials (zero light-slot cost!)
-    const whiteLampMat = this.makeEmissiveMat("mat-lamp-white", "#FFF8E6");
-    const amberLanternMat = this.makeEmissiveMat("mat-lamp-amber", BAR_PALETTE.barLanternAmber);
-    const greenShadeGlowMat = this.makeEmissiveMat(
-      "mat-lamp-green",
-      BAR_PALETTE.billiardShadeGreen,
-    );
-    const cyanStageGlowMat = this.makeEmissiveMat("mat-lamp-cyan", BAR_PALETTE.stageSpotCyan);
-    const cyanConeMat = this.makeEmissiveMat("mat-stage-cone", BAR_PALETTE.stageSpotCyan, 0.13);
-    const neonRedMat = this.makeEmissiveMat("mat-neon-red", "#FF2424");
-    const neonAmberMat = this.makeEmissiveMat("mat-neon-amber", "#FFA828");
-
-    // ---- 1. Main Hall Floor (Slate Concrete for vivid red blood contrast) ----
-    const mainW = BAR_MAIN_MAX_X - BAR_MAIN_MIN_X;
-    const mainD = BAR_MAIN_MAX_Z - BAR_MAIN_MIN_Z;
-    this.addStaticBox("main-floor", mainW + 0.4, 0.14, mainD + 0.4, 0, -0.07, 0, concreteMat);
-
-    // Subtle concrete floor grid seams (y = 0.001, well below blood decals at 0.008)
-    for (let gx = -9; gx <= 9; gx += 3) {
-      this.addStaticBox(
-        `floor-seam-x-${String(gx)}`,
-        0.04,
-        0.002,
-        mainD,
-        gx,
-        0.001,
-        0,
-        concreteJointMat,
-      );
-    }
-    for (let gz = -6; gz <= 6; gz += 3) {
-      this.addStaticBox(
-        `floor-seam-z-${String(gz)}`,
-        mainW,
-        0.002,
-        0.04,
-        0,
-        0.001,
-        gz,
-        concreteJointMat,
-      );
-    }
-
-    // ---- 2. Main Hall Perimeter Walls (Olive Wainscoting + Rail + Cream Upper) ----
-    const buildLayeredWall = (
-      prefix: string,
-      w: number,
-      d: number,
-      x: number,
-      z: number,
-      minY = 0,
-      maxY = BAR_MAIN_CEILING_Y + 0.2,
-    ): void => {
-      if (minY < 1.35) {
-        const baseH = 0.14;
-        this.addStaticBox(`${prefix}-base`, w, baseH, d, x, baseH * 0.5, z, timberDarkMat);
-        const wainH = 1.35 - baseH;
-        this.addStaticBox(`${prefix}-wain`, w, wainH, d, x, baseH + wainH * 0.5, z, wainscotMat);
-        this.addStaticBox(`${prefix}-rail`, w + 0.04, 0.09, d + 0.04, x, 1.39, z, timberRailMat);
-      }
-      const upperStart = Math.max(minY, 1.43);
-      const upperH = maxY - upperStart;
-      if (upperH > 0.05) {
-        this.addStaticBox(
-          `${prefix}-upper`,
-          w,
-          upperH,
-          d,
-          x,
-          upperStart + upperH * 0.5,
-          z,
-          creamWallMat,
-        );
-      }
-    };
-
-    // South, West, East full walls
-    buildLayeredWall("wall-south", mainW + 0.8, 0.4, 0, BAR_MAIN_MIN_Z - 0.2);
-    buildLayeredWall("wall-west", 0.4, mainD + 0.8, BAR_MAIN_MIN_X - 0.2, 0);
-    buildLayeredWall("wall-east", 0.4, mainD + 0.8, BAR_MAIN_MAX_X + 0.2, 0);
-
-    // North Partition split cleanly around Backroom Double Doorway (X: -1.6..+1.6)
-    const northSegW = BAR_MAIN_MAX_X - BAR_BACKROOM_DOOR_HALF_WIDTH;
-    buildLayeredWall(
-      "wall-north-west",
-      northSegW + 0.4,
-      0.34,
-      -BAR_BACKROOM_DOOR_HALF_WIDTH - northSegW * 0.5 - 0.2,
-      BAR_MAIN_MAX_Z + 0.17,
-    );
-    buildLayeredWall(
-      "wall-north-east",
-      northSegW + 0.4,
-      0.34,
-      BAR_BACKROOM_DOOR_HALF_WIDTH + northSegW * 0.5 + 0.2,
-      BAR_MAIN_MAX_Z + 0.17,
-    );
-    buildLayeredWall(
-      "wall-north-lintel",
-      BAR_BACKROOM_DOOR_HALF_WIDTH * 2 + 0.1,
-      0.34,
-      0,
-      BAR_MAIN_MAX_Z + 0.17,
-      BAR_BACKROOM_DOOR_HEIGHT,
-      BAR_MAIN_CEILING_Y + 0.2,
-    );
-
-    // Dark timber gable fill triangles (stepped dark panels on North/South above 6.4m up to ridge)
-    for (const gz of [BAR_MAIN_MIN_Z - 0.15, BAR_MAIN_MAX_Z + 0.2]) {
-      this.addStaticBox(`gable-lower-${String(gz)}`, mainW, 0.8, 0.24, 0, 6.9, gz, roofDeckMat);
-      this.addStaticBox(
-        `gable-upper-${String(gz)}`,
-        mainW * 0.56,
-        0.75,
-        0.24,
-        0,
-        7.55,
-        gz,
-        roofDeckMat,
-      );
-    }
-
-    // South Entrance Double Doors + Glowing EXIT Sign
-    this.addStaticBox(
-      "south-door-frame",
-      2.9,
-      2.55,
-      0.16,
-      0,
-      1.275,
-      BAR_MAIN_MIN_Z + 0.08,
-      timberDarkMat,
-    );
-    this.addStaticBox(
-      "south-door-l",
-      1.25,
-      2.38,
-      0.1,
-      -0.66,
-      1.2,
-      BAR_MAIN_MIN_Z + 0.13,
-      timberRailMat,
-    );
-    this.addStaticBox(
-      "south-door-r",
-      1.25,
-      2.38,
-      0.1,
-      0.66,
-      1.2,
-      BAR_MAIN_MIN_Z + 0.13,
-      timberRailMat,
-    );
-    this.addStaticBox(
-      "south-exit-glow",
-      0.75,
-      0.24,
-      0.08,
-      0,
-      2.82,
-      BAR_MAIN_MIN_Z + 0.1,
-      neonRedMat,
-    );
-
-    // ---- 3. Exposed Dark-Timber Ceiling Trusses & Signature Steel Gusset Plates (pttr_ref_00.jpg!) ----
-    const gussetPositions: { readonly x: number; readonly y: number; readonly z: number }[] = [];
-    const halfSpan = BAR_MAIN_MAX_X;
-    const rise = BAR_MAIN_RIDGE_Y - BAR_MAIN_CEILING_Y;
-    const rafterLen = Math.hypot(halfSpan, rise);
-    const rafterAngle = Math.atan2(rise, halfSpan);
-
-    for (let ti = 0; ti < BAR_TRUSS_Z_POSITIONS.length; ti += 1) {
-      const tz = BAR_TRUSS_Z_POSITIONS[ti];
-      if (tz === undefined) continue;
-
-      // Bottom horizontal tie chord
-      this.addStaticBox(
-        `truss-tie-${String(ti)}`,
-        mainW,
-        0.24,
-        0.22,
-        0,
-        BAR_MAIN_CEILING_Y - 0.1,
-        tz,
-        timberTrussMat,
-      );
-      // Left & right pitched rafters climbing to ridge
-      this.addStaticBox(
-        `truss-rafter-l-${String(ti)}`,
-        rafterLen,
-        0.24,
-        0.22,
-        -halfSpan * 0.5,
-        BAR_MAIN_CEILING_Y + rise * 0.5,
-        tz,
-        timberTrussMat,
-        0,
-        0,
-        rafterAngle,
-      );
-      this.addStaticBox(
-        `truss-rafter-r-${String(ti)}`,
-        rafterLen,
-        0.24,
-        0.22,
-        halfSpan * 0.5,
-        BAR_MAIN_CEILING_Y + rise * 0.5,
-        tz,
-        timberTrussMat,
-        0,
-        0,
-        -rafterAngle,
-      );
-      // King post & diagonal web braces
-      this.addStaticBox(
-        `truss-king-${String(ti)}`,
-        0.18,
-        rise,
-        0.18,
-        0,
-        BAR_MAIN_CEILING_Y + rise * 0.5,
-        tz,
-        timberTrussMat,
-      );
-      for (const sx of [-1, 1]) {
-        for (const frac of [0.25, 0.5, 0.75]) {
-          const bx = sx * halfSpan * frac;
-          const topY = BAR_MAIN_CEILING_Y + rise * (1 - frac);
-          const strutH = Math.max(0.25, topY - BAR_MAIN_CEILING_Y);
-          this.addStaticBox(
-            `truss-web-${String(ti)}-${String(sx)}-${String(frac)}`,
-            0.14,
-            strutH,
-            0.16,
-            bx,
-            BAR_MAIN_CEILING_Y + strutH * 0.5,
-            tz,
-            timberTrussMat,
-            0,
-            0,
-            sx * 0.36,
-          );
-          // Steel gusset squares at bottom chord & upper rafter joints (signature pttr_ref_00.jpg look!)
-          gussetPositions.push({ x: bx, y: BAR_MAIN_CEILING_Y - 0.1, z: tz });
-          gussetPositions.push({ x: bx, y: topY - 0.04, z: tz });
-        }
-      }
-      gussetPositions.push({ x: 0, y: BAR_MAIN_CEILING_Y - 0.1, z: tz });
-      gussetPositions.push({ x: 0, y: BAR_MAIN_RIDGE_Y - 0.12, z: tz });
-    }
-
-    // Batch all ~84 steel gusset squares in 1 ThinInstance draw call
-    const gussetProto = CreateBox(
-      "truss-gusset-proto",
-      { width: 0.38, height: 0.38, depth: 0.27 },
-      this.scene,
-    );
-    gussetProto.material = steelGussetMat;
-    gussetProto.isPickable = false;
-    const gussetBuf = new Float32Array(gussetPositions.length * 16);
-    for (let i = 0; i < gussetPositions.length; i += 1) {
-      const gp = gussetPositions[i];
-      if (!gp) continue;
-      Matrix.TranslationToRef(gp.x, gp.y, gp.z, SCRATCH_MATRIX);
-      SCRATCH_MATRIX.copyToArray(gussetBuf, i * 16);
-    }
-    gussetProto.thinInstanceSetBuffer("matrix", gussetBuf, 16, true);
-    gussetProto.freezeWorldMatrix();
-    this.staticMeshes.push(gussetProto);
-
-    // Pitched dark charcoal roof deck & longitudinal purlins
-    this.addStaticBox(
-      "roof-deck-l",
-      rafterLen + 0.5,
-      0.16,
-      mainD + 0.6,
-      -halfSpan * 0.5,
-      BAR_MAIN_CEILING_Y + rise * 0.5 + 0.22,
-      0,
-      roofDeckMat,
-      0,
-      0,
-      rafterAngle,
-    );
-    this.addStaticBox(
-      "roof-deck-r",
-      rafterLen + 0.5,
-      0.16,
-      mainD + 0.6,
-      halfSpan * 0.5,
-      BAR_MAIN_CEILING_Y + rise * 0.5 + 0.22,
-      0,
-      roofDeckMat,
-      0,
-      0,
-      -rafterAngle,
-    );
-    this.addStaticBox("roof-ridge-beam", 0.3, 0.32, mainD, 0, BAR_MAIN_RIDGE_Y, 0, timberTrussMat);
-
-    // Emissive white ceiling light boxes (pttr_ref_00.jpg)
-    const ceilingLamps: readonly (readonly [number, number])[] = [
-      [-6.5, -5.0],
-      [0.5, -5.0],
-      [-6.5, 2.2],
-      [2.2, 2.2],
-      [0.0, 7.0],
-      [-10.4, -1.0],
-    ];
-    for (let i = 0; i < ceilingLamps.length; i += 1) {
-      const pos = ceilingLamps[i];
-      if (!pos) continue;
-      this.addStaticBox(
-        `ceil-lamp-body-${String(i)}`,
-        1.0,
-        0.1,
-        0.45,
-        pos[0],
-        6.08,
-        pos[1],
-        darkMetalMat,
-      );
-      this.addStaticBox(
-        `ceil-lamp-glow-${String(i)}`,
-        0.9,
-        0.05,
-        0.38,
-        pos[0],
-        6.01,
-        pos[1],
-        whiteLampMat,
-      );
-    }
-
-    // ---- 4. Island Bar Counter (West) + Hanging Canopy + Warm Lanterns ----
-    const buildBarSegment = (
-      name: string,
-      minX: number,
-      maxX: number,
-      minZ: number,
-      maxZ: number,
-    ): void => {
-      const w = maxX - minX;
-      const d = maxZ - minZ;
-      const cx = (minX + maxX) * 0.5;
-      const cz = (minZ + maxZ) * 0.5;
-      this.addStaticBox(
-        `${name}-body`,
-        w - 0.06,
-        BAR_COUNTER_HEIGHT - 0.1,
-        d - 0.06,
-        cx,
-        (BAR_COUNTER_HEIGHT - 0.1) * 0.5,
-        cz,
-        mahoganyBarMat,
-      );
-      this.addStaticBox(
-        `${name}-top`,
-        w + 0.06,
-        0.1,
-        d + 0.06,
-        cx,
-        BAR_COUNTER_HEIGHT - 0.05,
-        cz,
-        barTopMat,
-      );
-    };
-    buildBarSegment("bar-east", -4.0, -3.2, -3.2, 2.2);
-    buildBarSegment("bar-west", -8.0, -7.2, -3.2, 2.2);
-    buildBarSegment("bar-south", -7.2, -4.0, -3.2, -2.4);
-    buildBarSegment("bar-north", -6.0, -4.0, 1.4, 2.2);
-
-    // Brass footrail along outer East & South bar counter faces
-    this.addStaticBox("bar-footrail-east", 0.06, 0.06, 5.5, -3.08, 0.2, -0.5, brassMat);
-    this.addStaticBox("bar-footrail-south", 5.0, 0.06, 0.06, -5.6, 0.2, -3.32, brassMat);
-
-    // Overhead dark-timber island bar canopy + 4 hanging rods + 4 warm amber lanterns (pttr_ref_00.jpg)
-    this.addStaticBox("bar-canopy-frame", 5.4, 0.52, 6.0, -5.6, 3.36, -0.5, timberDarkMat);
-    this.addStaticBox("bar-canopy-trim", 5.56, 0.1, 6.16, -5.6, 3.12, -0.5, timberRailMat);
-    for (const [rx, rz] of [
-      [-8.0, -3.2],
-      [-3.2, -3.2],
-      [-8.0, 2.2],
-      [-3.2, 2.2],
-    ] as const) {
-      this.addStaticBox(
-        `bar-canopy-rod-${String(rx)}-${String(rz)}`,
-        0.06,
-        2.75,
-        0.06,
-        rx,
-        4.95,
-        rz,
-        darkMetalMat,
-      );
-    }
-    for (const [lx, lz] of [
-      [-6.8, -1.8],
-      [-4.4, -1.8],
-      [-6.8, 0.8],
-      [-4.4, 0.8],
-    ] as const) {
-      this.addStaticBox(
-        `bar-lantern-${String(lx)}-${String(lz)}`,
-        0.28,
-        0.28,
-        0.28,
-        lx,
-        2.94,
-        lz,
-        amberLanternMat,
-      );
-    }
-
-    // Center island liquor bottle shelf & draft beer tap tower
-    this.addStaticBox("bar-island-rack", 0.7, 0.72, 2.6, -5.6, 0.36, -0.5, mahoganyBarMat);
-    this.addStaticBox(
-      "bar-tap-tower",
-      0.18,
-      0.42,
-      0.55,
-      -3.65,
-      BAR_COUNTER_HEIGHT + 0.21,
-      -0.5,
-      brassMat,
-    );
-
-    // Decorative static bar stools along South & West edges (keeping East pickup stools clear)
-    const stoolRedFallbackMat = this.makeMat("st-red-fallback", "#B81D24", 3);
-    const staticStools: readonly (readonly [number, number])[] = [
-      [-4.4, -3.8],
-      [-6.6, -3.8],
-      [-8.5, -1.8],
-      [-8.5, 0.6],
-    ];
-    for (let i = 0; i < staticStools.length; i += 1) {
-      const st = staticStools[i];
-      if (!st) continue;
-      this.addStaticPropSlot(
-        `bar-stool-dec-${String(i)}`,
-        "bar-stool",
-        st[0],
-        0,
-        st[1],
-        i * 0.7,
-        (p) => {
-          const seat = CreateCylinder(
-            `st-seat-${String(i)}`,
-            { diameter: 0.4, height: 0.12, tessellation: 8 },
-            this.scene,
-          );
-          seat.parent = p;
-          seat.position.y = 0.72;
-          seat.material = stoolRedFallbackMat;
-          seat.isPickable = false;
-          this.staticMeshes.push(seat);
-          const leg = CreateBox(
-            `st-leg-${String(i)}`,
-            { width: 0.28, height: 0.66, depth: 0.28 },
-            this.scene,
-          );
-          leg.parent = p;
-          leg.position.y = 0.33;
-          leg.material = timberRailMat;
-          leg.isPickable = false;
-          this.staticMeshes.push(leg);
-        },
-      );
-    }
-
-    // ---- 5. Pool Tables A & B + 3 Iconic Glowing Green Billiard Lamps (pttr_ref_00.jpg!) ----
-    for (const [idx, px] of [
-      [0, -1.6],
-      [1, 2.2],
-    ] as const) {
-      this.addStaticPropSlot(`pool-table-${String(idx)}`, "pool-table", px, 0, 2.6, 0, (p) => {
-        const frame = CreateBox(
-          `pt-frame-${String(idx)}`,
-          { width: 2.6, height: 0.26, depth: 1.45 },
-          this.scene,
-        );
-        frame.parent = p;
-        frame.position.y = BAR_POOL_TABLE_HEIGHT - 0.13;
-        frame.material = mahoganyBarMat;
-        frame.isPickable = false;
-        this.staticMeshes.push(frame);
-        const felt = CreateBox(
-          `pt-felt-${String(idx)}`,
-          { width: 2.38, height: 0.04, depth: 1.24 },
-          this.scene,
-        );
-        felt.parent = p;
-        felt.position.y = BAR_POOL_TABLE_HEIGHT + 0.01;
-        felt.material = poolFeltMat;
-        felt.isPickable = false;
-        this.staticMeshes.push(felt);
-        for (const lx of [-1.05, 1.05]) {
-          for (const lz of [-0.52, 0.52]) {
-            const leg = CreateBox(
-              `pt-leg-${String(idx)}-${String(lx)}-${String(lz)}`,
-              { width: 0.16, height: 0.66, depth: 0.16 },
-              this.scene,
-            );
-            leg.parent = p;
-            leg.position.set(lx, 0.33, lz);
-            leg.material = timberDarkMat;
-            leg.isPickable = false;
-            this.staticMeshes.push(leg);
-          }
-        }
-      });
-    }
-
-    // 3 iconic glowing emerald hanging billiard shades spanning over the pool tables
-    for (const [idx, lx] of [
-      [0, -2.1],
-      [1, 0.3],
-      [2, 2.7],
-    ] as const) {
-      this.addStaticBox(
-        `billiard-rod-${String(idx)}`,
-        0.04,
-        3.6,
-        0.04,
-        lx,
-        4.45,
-        2.6,
-        darkMetalMat,
-      );
-      this.addStaticBox(
-        `billiard-cap-${String(idx)}`,
-        1.45,
-        0.18,
-        0.62,
-        lx,
-        2.62,
-        2.6,
-        billiardHousingMat,
-      );
-      this.addStaticBox(
-        `billiard-shade-${String(idx)}`,
-        1.65,
-        0.14,
-        0.76,
-        lx,
-        2.48,
-        2.6,
-        greenShadeGlowMat,
-      );
-    }
-
-    // ---- 6. Long Wooden Tavern Tables (Main Floor + Mezzanine) ----
-    const buildWoodenTable = (
-      id: string,
-      minX: number,
-      maxX: number,
-      minZ: number,
-      maxZ: number,
-      baseY: number,
-    ): void => {
-      const w = maxX - minX;
-      const d = maxZ - minZ;
-      const cx = (minX + maxX) * 0.5;
-      const cz = (minZ + maxZ) * 0.5;
-      this.addStaticBox(
-        `${id}-top`,
-        w,
-        0.09,
-        d,
-        cx,
-        baseY + BAR_TABLE_HEIGHT - 0.045,
-        cz,
-        oakTableMat,
-      );
-      this.addStaticBox(
-        `${id}-apron`,
-        w - 0.18,
-        0.09,
-        d - 0.18,
-        cx,
-        baseY + BAR_TABLE_HEIGHT - 0.13,
-        cz,
-        timberRailMat,
-      );
-      const legOffX = w * 0.5 - 0.16;
-      const legOffZ = d * 0.5 - 0.14;
-      for (const sx of [-1, 1]) {
-        for (const sz of [-1, 1]) {
-          this.addStaticBox(
-            `${id}-leg-${String(sx)}-${String(sz)}`,
-            0.1,
-            BAR_TABLE_HEIGHT - 0.09,
-            0.1,
-            cx + sx * legOffX,
-            baseY + (BAR_TABLE_HEIGHT - 0.09) * 0.5,
-            cz + sz * legOffZ,
-            timberDarkMat,
-          );
-        }
-      }
-    };
-
-    buildWoodenTable("table-main-1", -5.1, -2.1, -5.525, -4.475, 0);
-    buildWoodenTable("table-main-2", 0.1, 3.1, -4.925, -3.875, 0);
-    buildWoodenTable("table-main-3", 4.3, 6.9, -1.125, -0.075, 0);
-    buildWoodenTable("table-mezz-north", -2.0, 1.0, 6.7, 7.75, BAR_MEZZANINE_Y);
-    buildWoodenTable("table-mezz-west", -11.2, -10.15, -4.2, -1.6, BAR_MEZZANINE_Y);
-
-    // Decorative wooden chairs tucked neatly at non-patron / non-pickup spots
-    const staticChairs: readonly {
-      readonly x: number;
-      readonly y: number;
-      readonly z: number;
-      readonly rotY: number;
-    }[] = [
-      { x: -2.8, y: 0, z: -6.05, rotY: 0 },
-      { x: 0.7, y: 0, z: -3.35, rotY: Math.PI },
-      { x: 4.8, y: 0, z: 0.45, rotY: Math.PI },
-      { x: -1.1, y: BAR_MEZZANINE_Y, z: 6.15, rotY: 0 },
-      { x: 0.4, y: BAR_MEZZANINE_Y, z: 8.2, rotY: Math.PI },
-    ];
-    for (let i = 0; i < staticChairs.length; i += 1) {
-      const ch = staticChairs[i];
-      if (!ch) continue;
-      this.addStaticPropSlot(
-        `chair-dec-${String(i)}`,
-        "wooden-chair",
-        ch.x,
-        ch.y,
-        ch.z,
-        ch.rotY,
-        (p) => {
-          const seat = CreateBox(
-            `ch-seat-${String(i)}`,
-            { width: 0.44, height: 0.06, depth: 0.42 },
-            this.scene,
-          );
-          seat.parent = p;
-          seat.position.y = 0.46;
-          seat.material = timberRailMat;
-          seat.isPickable = false;
-          this.staticMeshes.push(seat);
-          const back = CreateBox(
-            `ch-back-${String(i)}`,
-            { width: 0.44, height: 0.48, depth: 0.06 },
-            this.scene,
-          );
-          back.parent = p;
-          back.position.set(0, 0.7, -0.18);
-          back.material = timberDarkMat;
-          back.isPickable = false;
-          this.staticMeshes.push(back);
-        },
-      );
-    }
-
-    // ---- 7. Band Stage (Front-East) + Stage Amp + Mic Stand + Cyan Spotlight ----
-    const stageW = BAR_STAGE_MAX_X - BAR_STAGE_MIN_X;
-    const stageD = BAR_STAGE_MAX_Z - BAR_STAGE_MIN_Z;
-    const stageCx = (BAR_STAGE_MIN_X + BAR_STAGE_MAX_X) * 0.5;
-    const stageCz = (BAR_STAGE_MIN_Z + BAR_STAGE_MAX_Z) * 0.5;
-    this.addStaticBox(
-      "band-stage-deck",
-      stageW,
-      BAR_STAGE_HEIGHT,
-      stageD,
-      stageCx,
-      BAR_STAGE_HEIGHT * 0.5,
-      stageCz,
-      timberDarkMat,
-    );
-    this.addStaticBox(
-      "band-stage-trim",
-      stageW + 0.08,
-      0.08,
-      stageD + 0.08,
-      stageCx,
-      BAR_STAGE_HEIGHT - 0.04,
-      stageCz,
-      timberRailMat,
-    );
-    // Stage step
-    this.addStaticBox(
-      "band-stage-step",
-      0.38,
-      BAR_STAGE_HEIGHT * 0.5,
-      1.8,
-      BAR_STAGE_MIN_X - 0.19,
-      BAR_STAGE_HEIGHT * 0.25,
-      stageCz,
-      timberRailMat,
-    );
-
-    // Stage Amp + Leaning Guitar model
-    this.addStaticPropSlot(
-      "stage-amp-main",
-      "stage-amp",
-      10.95,
-      BAR_STAGE_HEIGHT,
-      -6.95,
-      -Math.PI * 0.35,
-      (p) => {
-        const cab = CreateBox(
-          "amp-fallback-cab",
-          { width: 0.9, height: 1.2, depth: 0.5 },
-          this.scene,
-        );
-        cab.parent = p;
-        cab.position.y = 0.6;
-        cab.material = darkMetalMat;
-        cab.isPickable = false;
-        this.staticMeshes.push(cab);
-      },
-    );
-
-    // Mic stand & floor monitor wedges on stage
-    this.addStaticBox(
-      "stage-mic-base",
-      0.32,
-      0.04,
-      0.32,
-      8.15,
-      BAR_STAGE_HEIGHT + 0.02,
-      -5.2,
-      darkMetalMat,
-    );
-    this.addStaticBox(
-      "stage-mic-pole",
-      0.035,
-      1.48,
-      0.035,
-      8.15,
-      BAR_STAGE_HEIGHT + 0.76,
-      -5.2,
-      steelMat,
-    );
-    this.addStaticBox(
-      "stage-mic-head",
-      0.07,
-      0.09,
-      0.14,
-      8.2,
-      BAR_STAGE_HEIGHT + 1.5,
-      -5.2,
-      darkMetalMat,
-    );
-    this.addStaticBox(
-      "stage-monitor-1",
-      0.45,
-      0.28,
-      0.55,
-      7.85,
-      BAR_STAGE_HEIGHT + 0.14,
-      -3.7,
-      darkMetalMat,
-      0,
-      0,
-      -0.32,
-    );
-    this.addStaticBox(
-      "stage-monitor-2",
-      0.45,
-      0.28,
-      0.55,
-      7.85,
-      BAR_STAGE_HEIGHT + 0.14,
-      -6.5,
-      darkMetalMat,
-      0,
-      0,
-      -0.32,
-    );
-
-    // Iconic Cyan Overhead Stage Spotlight Bulb & Subtle Volumetric Beam (pttr_ref_00.jpg!)
-    this.addStaticBox("stage-spot-housing", 0.44, 0.3, 0.44, 9.4, 5.95, -5.2, darkMetalMat);
-    this.addStaticBox("stage-spot-bulb", 0.36, 0.22, 0.36, 9.4, 5.78, -5.2, cyanStageGlowMat);
-    const cone = CreateCylinder(
-      "stage-spot-cone",
-      { diameterTop: 0.42, diameterBottom: 3.6, height: 5.1, tessellation: 12 },
-      this.scene,
-    );
-    cone.position.set(9.4, 3.22, -5.2);
-    cone.material = cyanConeMat;
-    cone.isPickable = false;
-    cone.freezeWorldMatrix();
-    this.staticMeshes.push(cone);
-
-    // ---- 8. East Wall Moose Head Landmark (cradles Secret Machete!) ----
-    this.addStaticPropSlot(
-      "moose-head-wall",
-      "moose-head",
-      MOOSE_HEAD_POS.x,
-      MOOSE_HEAD_POS.y,
-      MOOSE_HEAD_POS.z,
-      -Math.PI * 0.5,
-      (p) => {
-        const plaque = CreateBox(
-          "moose-fb-plaque",
-          { width: 0.7, height: 0.78, depth: 0.08 },
-          this.scene,
-        );
-        plaque.parent = p;
-        plaque.position.set(0, 0, -0.2);
-        plaque.material = timberDarkMat;
-        plaque.isPickable = false;
-        this.staticMeshes.push(plaque);
-        const head = CreateBox(
-          "moose-fb-head",
-          { width: 0.34, height: 0.36, depth: 0.55 },
-          this.scene,
-        );
-        head.parent = p;
-        head.position.set(0, 0.04, 0.12);
-        head.material = oakTableMat;
-        head.isPickable = false;
-        this.staticMeshes.push(head);
-      },
-    );
-
-    // ---- 9. Glowing Neon Roadhouse Wall Signs ----
-    this.buildNeonSign(
-      "neon-stage",
-      "RED DEVIL",
-      "#FF2424",
-      "#1CA8FF",
-      11.86,
-      3.65,
-      -5.2,
-      Math.PI * 0.5,
-      3.4,
-      1.05,
-      neonRedMat,
-    );
-    this.buildNeonSign(
-      "neon-bar",
-      "COLD BEER",
-      "#FFA828",
-      "#FF2424",
-      -11.86,
-      2.35,
-      -0.5,
-      -Math.PI * 0.5,
-      2.8,
-      0.88,
-      neonAmberMat,
-    );
-    this.buildNeonSign(
-      "neon-backroom",
-      "BIKER BAR",
-      "#FF2424",
-      "#FFE066",
-      0,
-      3.42,
-      BAR_MAIN_MAX_Z - 0.06,
-      Math.PI,
-      2.7,
-      0.76,
-      neonRedMat,
-    );
-
-    // ---- 10. Wooden Staircase & L-Shaped Mezzanine Balcony (pttr_ref_00.jpg!) ----
-    // 14 walkable wooden steps climbing from X = 10.6 (y=0) -> X = 5.8 (y=3.2)
-    const stepCount = 14;
-    const stairRun = BAR_STAIRS_START_X - BAR_STAIRS_END_X;
-    const stairWidth = BAR_STAIRS_MAX_Z - BAR_STAIRS_MIN_Z;
-    const stairMidZ = (BAR_STAIRS_MIN_Z + BAR_STAIRS_MAX_Z) * 0.5;
-    const stepDepthX = stairRun / stepCount;
-    const stepRiseY = BAR_MEZZANINE_Y / stepCount;
-
-    for (let s = 0; s < stepCount; s += 1) {
-      const sx = BAR_STAIRS_START_X - (s + 0.5) * stepDepthX;
-      const sy = (s + 1) * stepRiseY;
-      this.addStaticBox(
-        `stair-tread-${String(s)}`,
-        stepDepthX + 0.05,
-        0.09,
-        stairWidth,
-        sx,
-        sy - 0.045,
-        stairMidZ,
-        oakTableMat,
-      );
-      this.addStaticBox(
-        `stair-riser-${String(s)}`,
-        0.06,
-        stepRiseY,
-        stairWidth - 0.08,
-        sx + stepDepthX * 0.45,
-        sy - stepRiseY * 0.5,
-        stairMidZ,
-        timberDarkMat,
-      );
-    }
-
-    // Diagonal staircase stringer beams & sloped South handrail
-    const stringerLen = Math.hypot(stairRun, BAR_MEZZANINE_Y);
-    const stringerPitch = Math.atan2(BAR_MEZZANINE_Y, stairRun);
-    const stairMidX = (BAR_STAIRS_START_X + BAR_STAIRS_END_X) * 0.5;
-    for (const sz of [BAR_STAIRS_MIN_Z + 0.05, BAR_STAIRS_MAX_Z - 0.05]) {
-      this.addStaticBox(
-        `stair-stringer-${String(sz)}`,
-        stringerLen,
-        0.24,
-        0.1,
-        stairMidX,
-        BAR_MEZZANINE_Y * 0.5 - 0.08,
-        sz,
-        timberDarkMat,
-        0,
-        0,
-        -stringerPitch,
-      );
-    }
-    // Sloped handrail on South (exposed) edge of stairs
-    this.addStaticBox(
-      "stair-handrail",
-      stringerLen + 0.2,
-      0.09,
-      0.09,
-      stairMidX,
-      BAR_MEZZANINE_Y * 0.5 + 0.92,
-      BAR_STAIRS_MIN_Z + 0.05,
-      timberRailMat,
-      0,
-      0,
-      -stringerPitch,
-    );
-    for (const frac of [0.05, 0.35, 0.65, 0.95]) {
-      const px = BAR_STAIRS_START_X - stairRun * frac;
-      const py = BAR_MEZZANINE_Y * frac;
-      this.addStaticBox(
-        `stair-post-${String(frac)}`,
-        0.09,
-        0.96,
-        0.09,
-        px,
-        py + 0.48,
-        BAR_STAIRS_MIN_Z + 0.05,
-        timberDarkMat,
-      );
-    }
-    // Under-stair dark timber storage enclosure (matches stairs-under-base collider)
-    this.addStaticBox(
-      "stairs-under-enclosure",
-      7.7 - BAR_STAIRS_LANDING_MIN_X,
-      1.25,
-      stairWidth,
-      (BAR_STAIRS_LANDING_MIN_X + 7.7) * 0.5,
-      0.625,
-      stairMidZ,
-      timberDarkMat,
-    );
-
-    // L-Shaped Mezzanine Deck Slabs (y = 3.20m)
-    const deckThick = 0.24;
-    const deckY = BAR_MEZZANINE_Y - deckThick * 0.5;
-    // North balcony deck (X: -12..+12, Z: 5.2..9.0)
-    this.addStaticBox(
-      "mezz-deck-north",
-      mainW,
-      deckThick,
-      BAR_MAIN_MAX_Z - BAR_MEZZANINE_NORTH_MIN_Z,
-      0,
-      deckY,
-      (BAR_MEZZANINE_NORTH_MIN_Z + BAR_MAIN_MAX_Z) * 0.5,
-      timberDarkMat,
-    );
-    this.addStaticBox(
-      "mezz-floor-north",
-      mainW - 0.08,
-      0.03,
-      BAR_MAIN_MAX_Z - BAR_MEZZANINE_NORTH_MIN_Z - 0.06,
-      0,
-      BAR_MEZZANINE_Y - 0.015,
-      (BAR_MEZZANINE_NORTH_MIN_Z + BAR_MAIN_MAX_Z) * 0.5,
-      oakTableMat,
-    );
-    // West balcony deck (X: -12..-8.8, Z: -7.5..5.2)
-    const westDeckW = BAR_MEZZANINE_WEST_MAX_X - BAR_MAIN_MIN_X;
-    const westDeckD = BAR_MEZZANINE_NORTH_MIN_Z - BAR_MEZZANINE_WEST_MIN_Z;
-    this.addStaticBox(
-      "mezz-deck-west",
-      westDeckW,
-      deckThick,
-      westDeckD,
-      (BAR_MAIN_MIN_X + BAR_MEZZANINE_WEST_MAX_X) * 0.5,
-      deckY,
-      (BAR_MEZZANINE_WEST_MIN_Z + BAR_MEZZANINE_NORTH_MIN_Z) * 0.5,
-      timberDarkMat,
-    );
-    this.addStaticBox(
-      "mezz-floor-west",
-      westDeckW - 0.06,
-      0.03,
-      westDeckD - 0.06,
-      (BAR_MAIN_MIN_X + BAR_MEZZANINE_WEST_MAX_X) * 0.5,
-      BAR_MEZZANINE_Y - 0.015,
-      (BAR_MEZZANINE_WEST_MIN_Z + BAR_MEZZANINE_NORTH_MIN_Z) * 0.5,
-      oakTableMat,
-    );
-    // Stair top landing pad (X: 4.8..5.8, Z: 3.7..5.2)
-    this.addStaticBox(
-      "mezz-stair-landing",
-      BAR_STAIRS_END_X - BAR_STAIRS_LANDING_MIN_X,
-      deckThick,
-      stairWidth,
-      (BAR_STAIRS_LANDING_MIN_X + BAR_STAIRS_END_X) * 0.5,
-      deckY,
-      stairMidZ,
-      timberDarkMat,
-    );
-
-    // 8 Mezzanine Timber Support Columns
-    for (let i = 0; i < MEZZANINE_PILLARS.length; i += 1) {
-      const p = MEZZANINE_PILLARS[i];
-      if (!p) continue;
-      this.addStaticBox(
-        `mezz-pillar-${String(i)}`,
-        0.28,
-        BAR_MEZZANINE_Y,
-        0.28,
-        p.x,
-        BAR_MEZZANINE_Y * 0.5,
-        p.z,
-        timberDarkMat,
-      );
-    }
-
-    // Mezzanine Wooden Spindle Railings (top/bottom rails + ThinInstance vertical balusters!)
-    const spindlePositions: { readonly x: number; readonly z: number }[] = [];
-    const railTopY = BAR_MEZZANINE_Y + BAR_MEZZANINE_RAILING_H - 0.04;
-    const railBotY = BAR_MEZZANINE_Y + 0.08;
-    const addRailingRun = (id: string, x0: number, z0: number, x1: number, z1: number): void => {
-      const dx = x1 - x0;
-      const dz = z1 - z0;
-      const len = Math.hypot(dx, dz);
-      const cx = (x0 + x1) * 0.5;
-      const cz = (z0 + z1) * 0.5;
-      const alongX = Math.abs(dx) >= Math.abs(dz);
-      const w = alongX ? len : 0.1;
-      const d = alongX ? 0.1 : len;
-      this.addStaticBox(`${id}-top`, w, 0.09, d, cx, railTopY, cz, timberRailMat);
-      this.addStaticBox(`${id}-bot`, w, 0.08, d, cx, railBotY, cz, timberDarkMat);
-      // End newel posts
-      this.addStaticBox(
-        `${id}-post-a`,
-        0.14,
-        BAR_MEZZANINE_RAILING_H + 0.06,
-        0.14,
-        x0,
-        BAR_MEZZANINE_Y + BAR_MEZZANINE_RAILING_H * 0.5,
-        z0,
-        timberDarkMat,
-      );
-      this.addStaticBox(
-        `${id}-post-b`,
-        0.14,
-        BAR_MEZZANINE_RAILING_H + 0.06,
-        0.14,
-        x1,
-        BAR_MEZZANINE_Y + BAR_MEZZANINE_RAILING_H * 0.5,
-        z1,
-        timberDarkMat,
-      );
-
-      const count = Math.max(2, Math.floor(len / 0.26));
-      for (let i = 1; i < count; i += 1) {
-        const t = i / count;
-        spindlePositions.push({ x: x0 + dx * t, z: z0 + dz * t });
-      }
-    };
-
-    addRailingRun(
-      "rail-nw",
-      BAR_MEZZANINE_WEST_MAX_X,
-      BAR_MEZZANINE_NORTH_MIN_Z,
-      BAR_STAIRS_LANDING_MIN_X,
-      BAR_MEZZANINE_NORTH_MIN_Z,
-    );
-    addRailingRun(
-      "rail-ne",
-      6.2,
-      BAR_MEZZANINE_NORTH_MIN_Z,
-      BAR_MAIN_MAX_X - 0.15,
-      BAR_MEZZANINE_NORTH_MIN_Z,
-    );
-    addRailingRun(
-      "rail-land-w",
-      BAR_STAIRS_LANDING_MIN_X,
-      BAR_STAIRS_MIN_Z,
-      BAR_STAIRS_LANDING_MIN_X,
-      BAR_MEZZANINE_NORTH_MIN_Z,
-    );
-    addRailingRun(
-      "rail-west",
-      BAR_MEZZANINE_WEST_MAX_X,
-      BAR_MEZZANINE_WEST_MIN_Z,
-      BAR_MEZZANINE_WEST_MAX_X,
-      BAR_MEZZANINE_NORTH_MIN_Z,
-    );
-    addRailingRun(
-      "rail-ws",
-      BAR_MAIN_MIN_X + 0.15,
-      BAR_MEZZANINE_WEST_MIN_Z,
-      BAR_MEZZANINE_WEST_MAX_X,
-      BAR_MEZZANINE_WEST_MIN_Z,
-    );
-
-    // Batch all ~120 wooden railing spindles into 1 ThinInstance draw call!
-    const spindleProto = CreateBox(
-      "mezz-spindle-proto",
-      { width: 0.055, height: BAR_MEZZANINE_RAILING_H - 0.14, depth: 0.055 },
-      this.scene,
-    );
-    spindleProto.material = timberRailMat;
-    spindleProto.isPickable = false;
-    const spindleBuf = new Float32Array(spindlePositions.length * 16);
-    const spindleY = BAR_MEZZANINE_Y + BAR_MEZZANINE_RAILING_H * 0.5;
-    for (let i = 0; i < spindlePositions.length; i += 1) {
-      const sp = spindlePositions[i];
-      if (!sp) continue;
-      Matrix.TranslationToRef(sp.x, spindleY, sp.z, SCRATCH_MATRIX);
-      SCRATCH_MATRIX.copyToArray(spindleBuf, i * 16);
-    }
-    spindleProto.thinInstanceSetBuffer("matrix", spindleBuf, 16, true);
-    spindleProto.freezeWorldMatrix();
-    this.staticMeshes.push(spindleProto);
-
-    // Warm glowing upper balcony wall sconces (iconic golden dots along mezzanine walls in pttr_ref_00.jpg)
-    const sconces: readonly (readonly [number, number, number])[] = [
-      [-8.0, 4.9, BAR_MAIN_MAX_Z - 0.06],
-      [-2.0, 4.9, BAR_MAIN_MAX_Z - 0.06],
-      [4.0, 4.9, BAR_MAIN_MAX_Z - 0.06],
-      [9.5, 4.9, BAR_MAIN_MAX_Z - 0.06],
-      [BAR_MAIN_MIN_X + 0.08, 4.9, -4.5],
-      [BAR_MAIN_MIN_X + 0.08, 4.9, 1.5],
-      [BAR_MAIN_MIN_X + 0.08, 4.9, 7.0],
-    ];
-    for (let i = 0; i < sconces.length; i += 1) {
-      const sc = sconces[i];
-      if (!sc) continue;
-      this.addStaticBox(
-        `mezz-sconce-${String(i)}`,
-        0.22,
-        0.24,
-        0.14,
-        sc[0],
-        sc[1],
-        sc[2],
-        amberLanternMat,
-      );
-    }
-
-    // ---- 11. Backroom / Kitchen (pttr_ref_02.jpg) ----
-    const backW = BAR_BACKROOM_MAX_X - BAR_BACKROOM_MIN_X;
-    const backD = BAR_BACKROOM_MAX_Z - BAR_BACKROOM_MIN_Z;
-    const backCz = (BAR_BACKROOM_MIN_Z + BAR_BACKROOM_MAX_Z) * 0.5;
-
-    // Floor, Ceiling, & Cool Gray Walls
-    this.addStaticBox(
-      "backroom-floor",
-      backW + 0.4,
-      0.14,
-      backD + 0.4,
-      0,
-      -0.07,
-      backCz,
-      kitchenFloorMat,
-    );
-    this.addStaticBox(
-      "backroom-ceil-deck",
-      backW + 0.4,
-      0.18,
-      backD + 0.4,
-      0,
-      BAR_BACKROOM_CEILING_Y + 0.09,
-      backCz,
-      roofDeckMat,
-    );
-    this.addStaticBox(
-      "backroom-wall-n",
-      backW + 0.6,
-      BAR_BACKROOM_CEILING_Y + 0.2,
-      0.35,
-      0,
-      BAR_BACKROOM_CEILING_Y * 0.5,
-      BAR_BACKROOM_MAX_Z + 0.175,
-      kitchenWallMat,
-    );
-    this.addStaticBox(
-      "backroom-wall-w",
-      0.35,
-      BAR_BACKROOM_CEILING_Y + 0.2,
-      backD + 0.6,
-      BAR_BACKROOM_MIN_X - 0.175,
-      BAR_BACKROOM_CEILING_Y * 0.5,
-      backCz,
-      kitchenWallMat,
-    );
-    this.addStaticBox(
-      "backroom-wall-e",
-      0.35,
-      BAR_BACKROOM_CEILING_Y + 0.2,
-      backD + 0.6,
-      BAR_BACKROOM_MAX_X + 0.175,
-      BAR_BACKROOM_CEILING_Y * 0.5,
-      backCz,
-      kitchenWallMat,
-    );
-
-    // Double Doorway Frame & Two Ajar Wooden Swing Doors
-    this.addStaticBox(
-      "back-door-jamb-l",
-      0.16,
-      BAR_BACKROOM_DOOR_HEIGHT,
-      0.38,
-      -BAR_BACKROOM_DOOR_HALF_WIDTH,
-      BAR_BACKROOM_DOOR_HEIGHT * 0.5,
-      BAR_MAIN_MAX_Z + 0.17,
-      timberDarkMat,
-    );
-    this.addStaticBox(
-      "back-door-jamb-r",
-      0.16,
-      BAR_BACKROOM_DOOR_HEIGHT,
-      0.38,
-      BAR_BACKROOM_DOOR_HALF_WIDTH,
-      BAR_BACKROOM_DOOR_HEIGHT * 0.5,
-      BAR_MAIN_MAX_Z + 0.17,
-      timberDarkMat,
-    );
-    this.addStaticBox(
-      "back-door-header",
-      BAR_BACKROOM_DOOR_HALF_WIDTH * 2 + 0.2,
-      0.18,
-      0.4,
-      0,
-      BAR_BACKROOM_DOOR_HEIGHT,
-      BAR_MAIN_MAX_Z + 0.17,
-      timberDarkMat,
-    );
-    // Open ajar doors swung into backroom
-    this.addStaticBox(
-      "back-door-leaf-l",
-      1.35,
-      2.52,
-      0.08,
-      -1.95,
-      1.26,
-      BAR_MAIN_MAX_Z + 0.78,
-      timberRailMat,
-      0,
-      1.05,
-      0,
-    );
-    this.addStaticBox(
-      "back-door-leaf-r",
-      1.35,
-      2.52,
-      0.08,
-      1.95,
-      1.26,
-      BAR_MAIN_MAX_Z + 0.78,
-      timberRailMat,
-      0,
-      -1.05,
-      0,
-    );
-
-    // Exposed Backroom Timber Ceiling Joists + Iconic Steel I-Beam (pttr_ref_02.jpg!)
-    for (let jz = 9.6; jz <= 14.6; jz += 0.82) {
-      this.addStaticBox(
-        `back-joist-${String(jz)}`,
-        backW,
-        0.16,
-        0.14,
-        0,
-        BAR_BACKROOM_CEILING_Y - 0.08,
-        jz,
-        timberTrussMat,
-      );
-    }
-    this.addStaticBox(
-      "back-steel-ibeam",
-      backW,
-      0.26,
-      0.24,
-      0,
-      BAR_BACKROOM_CEILING_Y - 0.22,
-      12.0,
-      steelBeamMat,
-    );
-    this.addStaticBox(
-      "back-lamp-1",
-      0.7,
-      0.08,
-      0.35,
-      -2.0,
-      BAR_BACKROOM_CEILING_Y - 0.16,
-      11.4,
-      whiteLampMat,
-    );
-    this.addStaticBox(
-      "back-lamp-2",
-      0.7,
-      0.08,
-      0.35,
-      2.0,
-      BAR_BACKROOM_CEILING_Y - 0.16,
-      12.6,
-      whiteLampMat,
-    );
-
-    // Stainless Steel Kitchen Prep Counter (West: X: -5.5..-4.1, Z: 10.2..13.2)
-    this.addStaticBox("kitchen-counter-base", 1.32, 0.88, 2.94, -4.8, 0.44, 11.7, darkMetalMat);
-    this.addStaticBox("kitchen-counter-top", 1.4, 0.08, 3.0, -4.8, 0.92, 11.7, steelMat);
-    // Tall Stainless Refrigerator (X: -5.5..-4.1, Z: 13.2..14.6, H: 2.2)
-    this.addStaticBox("kitchen-fridge", 1.36, 2.2, 1.36, -4.8, 1.1, 13.9, steelMat);
-    this.addStaticBox("kitchen-fridge-handle", 0.06, 0.6, 0.06, -4.08, 1.35, 13.5, darkMetalMat);
-
-    // Wooden Storage Shelves along North Wall (X: -3.2..2.2, Z: 14.1..15.0)
-    for (const sy of [0.45, 1.05, 1.65, 2.08]) {
-      this.addStaticBox(
-        `kitchen-shelf-${String(sy)}`,
-        5.4,
-        0.07,
-        0.88,
-        -0.5,
-        sy,
-        14.55,
-        oakTableMat,
-      );
-    }
-    for (const sx of [-3.15, -0.5, 2.15]) {
-      this.addStaticBox(
-        `kitchen-shelf-post-${String(sx)}`,
-        0.1,
-        2.1,
-        0.88,
-        sx,
-        1.05,
-        14.55,
-        timberDarkMat,
-      );
-    }
-
-    // Iconic Worn Teal-Gray Backroom Lounge Couch (East: X: 3.8..5.3, Z: 10.4..13.4, pttr_ref_02.jpg!)
-    this.addStaticBox("couch-base", 1.4, 0.42, 2.95, 4.55, 0.21, 11.9, couchTealMat);
-    this.addStaticBox("couch-back", 0.34, 0.78, 2.95, 5.1, 0.56, 11.9, couchTealMat);
-    this.addStaticBox("couch-arm-n", 1.4, 0.58, 0.26, 4.55, 0.36, 13.25, couchTealMat);
-    this.addStaticBox("couch-arm-s", 1.4, 0.58, 0.26, 4.55, 0.36, 10.55, couchTealMat);
-  }
-
-  private buildNeonSign(
-    id: string,
-    label: string,
-    glowHex: string,
-    accentHex: string,
-    x: number,
-    y: number,
-    z: number,
-    rotY: number,
-    width: number,
-    height: number,
-    fallbackGlowMat: StandardMaterial,
-  ): void {
-    const backingMat = this.makeMat(`${id}-back`, "#151214", 2);
-    this.addStaticBox(
-      `${id}-frame`,
-      width + 0.14,
-      height + 0.14,
-      0.08,
-      x,
-      y,
-      z,
-      backingMat,
-      0,
-      rotY,
-      0,
-    );
-
-    // Top and bottom glowing neon tube rails
-    const offsetX = Math.sin(rotY) * -0.05;
-    const offsetZ = Math.cos(rotY) * -0.05;
-    this.addStaticBox(
-      `${id}-tube-top`,
-      width,
-      0.06,
-      0.05,
-      x + offsetX,
-      y + height * 0.44,
-      z + offsetZ,
-      fallbackGlowMat,
-      0,
-      rotY,
-      0,
-    );
-    this.addStaticBox(
-      `${id}-tube-bot`,
-      width,
-      0.06,
-      0.05,
-      x + offsetX,
-      y - height * 0.44,
-      z + offsetZ,
-      fallbackGlowMat,
-      0,
-      rotY,
-      0,
-    );
-
-    if (canCreateNeonTexture(this.scene)) {
-      const tex = new DynamicTexture(`${id}-tex`, { width: 512, height: 160 }, this.scene, false);
-      const ctx = tex.getContext();
-      ctx.fillStyle = "#120B0D";
-      ctx.fillRect(0, 0, 512, 160);
-      ctx.strokeStyle = accentHex;
-      ctx.lineWidth = 8;
-      ctx.strokeRect(10, 10, 492, 140);
-      tex.drawText(
-        label,
-        null,
-        106,
-        "900 72px Impact, Arial Black, sans-serif",
-        glowHex,
-        null,
-        true,
-      );
-      this.textures.push(tex);
-
-      const signMat = new StandardMaterial(`${id}-face-mat`, this.scene);
-      signMat.emissiveTexture = tex;
-      signMat.diffuseColor = new Color3(0, 0, 0);
-      signMat.specularColor = new Color3(0, 0, 0);
-      signMat.disableLighting = true;
-      this.materials.push(signMat);
-
-      const plane = CreatePlane(
-        `${id}-plane`,
-        { width: width - 0.06, height: height - 0.14 },
-        this.scene,
-      );
-      plane.position.set(x + offsetX * 1.15, y, z + offsetZ * 1.15);
-      plane.rotation.y = rotY;
-      plane.material = signMat;
-      plane.isPickable = false;
-      plane.freezeWorldMatrix();
-      this.staticMeshes.push(plane);
-    }
-  }
-
   // ============================================================================
   // First-Person Chunky Voxel Viewmodel (pttr_ref_08.jpg)
   // ============================================================================
@@ -2251,7 +704,6 @@ export class BarWorldRenderer {
 
     const buildFistArm = (side: "l" | "r", pivot: TransformNode): void => {
       const sign = side === "l" ? -1 : 1;
-      // Dark denim sleeve extending back toward shoulder
       const sleeve = CreateBox(
         `fp-sleeve-${side}`,
         { width: 0.135, height: 0.135, depth: 0.34 },
@@ -2261,9 +713,8 @@ export class BarWorldRenderer {
       sleeve.position.set(0, -0.02, -0.14);
       sleeve.material = this.fpSleeveMat;
       sleeve.isPickable = false;
-      this.staticMeshes.push(sleeve);
+      this.fpMeshes.push(sleeve);
 
-      // Crisp light cuff band (iconic pttr_ref_08.jpg silhouette!)
       const cuff = CreateBox(
         `fp-cuff-${side}`,
         { width: 0.142, height: 0.142, depth: 0.055 },
@@ -2273,9 +724,8 @@ export class BarWorldRenderer {
       cuff.position.set(0, -0.015, 0.04);
       cuff.material = cuffMat;
       cuff.isPickable = false;
-      this.staticMeshes.push(cuff);
+      this.fpMeshes.push(cuff);
 
-      // Chunky tan voxel forearm
       const forearm = CreateBox(
         `fp-forearm-${side}`,
         { width: 0.118, height: 0.118, depth: 0.22 },
@@ -2285,9 +735,8 @@ export class BarWorldRenderer {
       forearm.position.set(0, 0.0, 0.16);
       forearm.material = this.fpSkinMat;
       forearm.isPickable = false;
-      this.staticMeshes.push(forearm);
+      this.fpMeshes.push(forearm);
 
-      // Chunky curled voxel fist (knuckle block + thumb block angled inward)
       const palm = CreateBox(
         `fp-palm-${side}`,
         { width: 0.135, height: 0.13, depth: 0.135 },
@@ -2297,7 +746,7 @@ export class BarWorldRenderer {
       palm.position.set(0, 0.015, 0.32);
       palm.material = this.fpSkinMat;
       palm.isPickable = false;
-      this.staticMeshes.push(palm);
+      this.fpMeshes.push(palm);
 
       const knuckles = CreateBox(
         `fp-knuckles-${side}`,
@@ -2308,7 +757,7 @@ export class BarWorldRenderer {
       knuckles.position.set(-sign * 0.015, 0.03, 0.39);
       knuckles.material = this.fpSkinMat;
       knuckles.isPickable = false;
-      this.staticMeshes.push(knuckles);
+      this.fpMeshes.push(knuckles);
 
       const thumb = CreateBox(
         `fp-thumb-${side}`,
@@ -2320,33 +769,32 @@ export class BarWorldRenderer {
       thumb.rotation.z = sign * 0.25;
       thumb.material = this.fpSkinMat;
       thumb.isPickable = false;
-      this.staticMeshes.push(thumb);
+      this.fpMeshes.push(thumb);
     };
 
     buildFistArm("l", this.fpLeftArmPivot);
     buildFistArm("r", this.fpRightArmPivot);
 
-    // Chunky Front-Kick Boot & Denim Leg
     const shin = CreateBox("fp-kick-shin", { width: 0.18, height: 0.18, depth: 0.56 }, this.scene);
     shin.parent = this.fpKickLegPivot;
     shin.position.set(0, 0, -0.1);
     shin.material = jeansMat;
     shin.isPickable = false;
-    this.staticMeshes.push(shin);
+    this.fpMeshes.push(shin);
 
     const boot = CreateBox("fp-kick-boot", { width: 0.21, height: 0.28, depth: 0.2 }, this.scene);
     boot.parent = this.fpKickLegPivot;
     boot.position.set(0, 0.06, 0.24);
     boot.material = bootMat;
     boot.isPickable = false;
-    this.staticMeshes.push(boot);
+    this.fpMeshes.push(boot);
 
     const sole = CreateBox("fp-kick-sole", { width: 0.22, height: 0.3, depth: 0.05 }, this.scene);
     sole.parent = this.fpKickLegPivot;
     sole.position.set(0, 0.06, 0.34);
     sole.material = bootToeMat;
     sole.isPickable = false;
-    this.staticMeshes.push(sole);
+    this.fpMeshes.push(sole);
   }
 
   private syncFirstPersonWeapon(weaponId: WeaponId): void {
@@ -2403,11 +851,9 @@ export class BarWorldRenderer {
       return;
     }
 
-    // In Berserk mode, bare glowing super-fists take center stage
     const activeWeapon: WeaponId = snapshot.berserkActive ? "fists" : snapshot.equippedWeapon;
     this.syncFirstPersonWeapon(activeWeapon);
 
-    // Berserk fiery crimson-gold fist glow
     if (snapshot.berserkActive !== this.lastBerserkVisual) {
       this.lastBerserkVisual = snapshot.berserkActive;
       if (snapshot.berserkActive) {
@@ -2419,13 +865,11 @@ export class BarWorldRenderer {
       }
     }
 
-    // Movement bob & idle breathing
     const moveFactor = Math.min(1, this.sim.playerSpeed / 5.4);
     const walkBobX = Math.cos(this.sim.playerWalkPhase) * 0.024 * moveFactor;
     const walkBobY = Math.abs(Math.sin(this.sim.playerWalkPhase)) * 0.03 * moveFactor;
     const breathY = Math.sin(this.animTime * 2.4) * 0.007;
 
-    // Neutral chunky combat fists stance framed cleanly in bottom-center viewport (pttr_ref_08.jpg!)
     let lx = -0.23 + walkBobX;
     let ly = -0.24 - walkBobY + breathY;
     let lz = 0.4;
@@ -2440,7 +884,6 @@ export class BarWorldRenderer {
     let rRotY = -0.22;
     let rRotZ = 0.16;
 
-    // Slightly poise right hand higher when gripping a melee weapon
     if (activeWeapon !== "fists") {
       rx = 0.29 + walkBobX;
       ry = -0.24 - walkBobY + breathY;
@@ -2448,11 +891,9 @@ export class BarWorldRenderer {
       rRotX = -0.12;
       rRotY = -0.18;
       rRotZ = 0.1;
-      // Lower off-hand subtly when holding a heavy weapon
       ly -= 0.04;
     }
 
-    // Block / Parry Guard: both forearms cross protectively in front of screen
     if (snapshot.isBlocking) {
       lx = -0.15;
       ly = -0.15;
@@ -2468,7 +909,6 @@ export class BarWorldRenderer {
       rRotY = -0.64;
       rRotZ = 0.48;
     } else if (snapshot.heavyChargeRatio > 0) {
-      // Heavy Charge pull-back & intense tremble
       const c = smoothstep01(snapshot.heavyChargeRatio);
       const shake = Math.sin(this.animTime * 48) * 0.012 * c;
       rx += 0.14 * c + shake;
@@ -2487,7 +927,6 @@ export class BarWorldRenderer {
       const comboStep = this.sim.swingComboStep;
 
       if (activeWeapon === "fists") {
-        // 3-hit unarmed combo: Left Jab (1) -> Right Cross (2) -> Heavy Right Hook (0/3)
         const leftStrike = !isHeavy && comboStep % 3 === 1;
         if (leftStrike) {
           lx = lerpNum(-0.23, -0.04, punchArc);
@@ -2506,7 +945,6 @@ export class BarWorldRenderer {
           rRotZ = lerpNum(0.16, 0.82, punchArc);
         }
       } else {
-        // Snappy diagonal weapon cleave across center screen (upper-right -> lower-left)
         if (p < 0.2) {
           const w = smoothstep01(p / 0.2);
           rx = lerpNum(0.29, 0.42, w);
@@ -2541,7 +979,6 @@ export class BarWorldRenderer {
     this.fpRightArmPivot.position.set(rx, ry, rz);
     this.fpRightArmPivot.rotation.set(rRotX, rRotY, rRotZ);
 
-    // Front Kick chunky biker boot launching straight up from bottom-center!
     if (snapshot.isKicking) {
       this.fpKickLegPivot.setEnabled(true);
       const kp = Math.sin(clamp01(snapshot.kickProgress) * Math.PI);
@@ -2557,15 +994,16 @@ export class BarWorldRenderer {
   // ============================================================================
 
   private updateCamera(snapshot: BrawlStateSnapshot, dtSec: number): void {
-    // Decay combat screen shake trauma
     this.shakeTrauma = Math.max(0, this.shakeTrauma - dtSec * 3.6);
 
     if (snapshot.mode === "menu") {
-      // Smooth establishing South-East scenic orbit overlooking the entire bustling Biker Bar
-      const orbit = Math.sin(this.animTime * 0.22) * 1.4;
+      // Per-level establishing scenic orbit overlooking the active scenario
+      const mc = this.sim.level.menuCamera;
+      const orbit = Math.sin(this.animTime * 0.22) * mc.orbitAmplitudeX;
       this.camera.upVector.set(0, 1, 0);
-      this.camera.position.set(5.4 + orbit, 3.65, -7.85);
-      this.camera.setTarget(MENU_LOOK_TARGET);
+      this.camera.position.set(mc.posX + orbit, mc.posY, mc.posZ);
+      SCRATCH_MENU_TARGET.set(mc.lookX, mc.lookY, mc.lookZ);
+      this.camera.setTarget(SCRATCH_MENU_TARGET);
       this.camera.fov = BASE_CAMERA_FOV;
       return;
     }
@@ -2576,7 +1014,6 @@ export class BarWorldRenderer {
     const shakeRoll =
       snapshot.mode === "playing" ? Math.sin(this.animTime * 49) * 0.025 * shakeMag : 0;
 
-    // Subtle first-person walk bob on camera eye
     const moveFactor = Math.min(1, this.sim.playerSpeed / 5.4);
     const camBobY = Math.sin(this.sim.playerWalkPhase * 2) * 0.026 * moveFactor;
 
@@ -2593,14 +1030,15 @@ export class BarWorldRenderer {
   }
 
   private updateZoneAccentLight(zone: BarZone, dtSec: number): void {
-    const preset = ZONE_LIGHT_PRESETS[zone];
+    const preset = this.sim.level.lighting.zoneLights[zone];
+    const targetColor = this.zoneLightColors[zone];
     const alpha = Math.min(1, dtSec * 4.5);
     this.zoneAccentLight.position.x = lerpNum(this.zoneAccentLight.position.x, preset.x, alpha);
     this.zoneAccentLight.position.y = lerpNum(this.zoneAccentLight.position.y, preset.y, alpha);
     this.zoneAccentLight.position.z = lerpNum(this.zoneAccentLight.position.z, preset.z, alpha);
     Color3.LerpToRef(
       this.zoneAccentLight.diffuse,
-      preset.color,
+      targetColor,
       alpha,
       this.zoneAccentLight.diffuse,
     );
@@ -2609,6 +1047,7 @@ export class BarWorldRenderer {
       preset.intensity,
       alpha,
     );
+    this.zoneAccentLight.range = lerpNum(this.zoneAccentLight.range, preset.range, alpha);
   }
 
   // ============================================================================
@@ -2616,7 +1055,6 @@ export class BarWorldRenderer {
   // ============================================================================
 
   private rebuildDynamicEntities(): void {
-    // Clear existing fighters
     for (const [, rig] of this.fighters) {
       rig.dispose();
     }
@@ -2627,7 +1065,6 @@ export class BarWorldRenderer {
       this.fighters.set(patron.id, rig);
     }
 
-    // Clear existing pickups & projectiles
     for (const [, visual] of this.pickups) {
       this.disposePickupVisual(visual);
     }
@@ -2639,22 +1076,8 @@ export class BarWorldRenderer {
   }
 
   private upgradeLoadedModels(): void {
-    // 1. Upgrade static architectural props (pool tables, moose head, stage amp, decorative chairs/stools)
-    for (const slot of this.staticPropSlots) {
-      if (slot.instance || !this.catalog.isLoaded(slot.modelId)) {
-        continue;
-      }
-      const inst = this.catalog.instantiate(slot.modelId, {
-        namePrefix: `static-${slot.id}`,
-        maxSimultaneousLights: 4,
-      });
-      if (inst) {
-        inst.root.parent = slot.root;
-        inst.freeze();
-        slot.instance = inst;
-        slot.fallbackRoot.setEnabled(false);
-      }
-    }
+    // 1. Upgrade active level static architectural props
+    this.levelEnv?.upgradeCompiledModels(this.catalog);
 
     // 2. Upgrade world weapon pickups
     for (const [, visual] of this.pickups) {
@@ -2693,6 +1116,26 @@ export class BarWorldRenderer {
       w = 0.05;
       h = 0.85;
       d = 0.09;
+    } else if (weaponId === "pimp-cane") {
+      w = 0.08;
+      h = 0.96;
+      d = 0.08;
+    } else if (weaponId === "nunchucks") {
+      w = 0.24;
+      h = 0.44;
+      d = 0.05;
+    } else if (weaponId === "police-baton") {
+      w = 0.055;
+      h = 0.62;
+      d = 0.16;
+    } else if (weaponId === "cafeteria-tray") {
+      w = 0.44;
+      h = 0.04;
+      d = 0.32;
+    } else if (weaponId === "dumbbell") {
+      w = 0.38;
+      h = 0.15;
+      d = 0.17;
     }
     const mesh = CreateBox(name, { width: w, height: h, depth: d }, this.scene);
     mesh.material = this.fallbackWeaponMat;
@@ -2716,20 +1159,36 @@ export class BarWorldRenderer {
     });
     if (inst) {
       inst.root.parent = visual.root;
-      if (visual.weaponId === "pool-cue" || visual.weaponId === "kitchen-cleaver") {
-        // Lay flat across pool table / kitchen counter cleanly
-        inst.root.rotation.set(Math.PI * 0.5, 0, 0);
-        inst.root.position.y = 0.04;
-      } else if (visual.isMooseMachete) {
+      if (visual.isMooseMachete) {
         // Cradled dramatically across the Moose Head antlers
         inst.root.rotation.set(0.25, 0, Math.PI * 0.5);
+      } else if (visual.id === "wp-disco-machete") {
+        // Wall-mounted trophy machete on the Disco VIP Office plaque
+        inst.root.rotation.set(0.1, 0, Math.PI * 0.5);
+      } else if (
+        visual.weaponId === "pool-cue" ||
+        visual.weaponId === "kitchen-cleaver" ||
+        visual.weaponId === "pimp-cane" ||
+        visual.weaponId === "police-baton" ||
+        visual.weaponId === "nunchucks" ||
+        visual.weaponId === "machete" ||
+        visual.weaponId === "katana"
+      ) {
+        // Lay flat neatly across tables, counters, catwalks & floors
+        inst.root.rotation.set(Math.PI * 0.5, 0, 0);
+        inst.root.position.y = 0.045;
       }
       visual.instance = inst;
       visual.usingCompiledModel = true;
     } else {
       const fb = this.createFallbackWeaponBox(`pickup-fb-${visual.id}`, visual.weaponId);
       fb.parent = visual.root;
-      fb.position.y = visual.isMooseMachete ? 0 : 0.2;
+      fb.position.y =
+        visual.isMooseMachete ||
+        visual.weaponId === "cafeteria-tray" ||
+        visual.weaponId === "dumbbell"
+          ? 0.06
+          : 0.2;
       visual.fallbackMesh = fb;
       visual.usingCompiledModel = false;
     }
@@ -2776,7 +1235,6 @@ export class BarWorldRenderer {
       visual.root.rotation.y = pickup.yaw;
     }
 
-    // Remove collected pickups
     for (const [id, visual] of this.pickups) {
       if (!activeIds.has(id)) {
         this.disposePickupVisual(visual);
@@ -2784,7 +1242,6 @@ export class BarWorldRenderer {
       }
     }
 
-    // Update target highlight ring beneath aimed pickup
     if (snapshot.targetedPickup) {
       const targetEntity = this.sim.pickups.find(
         (p) => p.id === snapshot.targetedPickup?.id && !p.collected,
@@ -2805,9 +1262,10 @@ export class BarWorldRenderer {
       this.targetHighlightRing.setEnabled(false);
     }
 
-    // Subtle pulsing crimson-gold beacon around the Moose-Head Secret Machete
-    this.mooseGlintRing.setEnabled(mooseMachetePresent);
-    if (mooseMachetePresent) {
+    // Subtle pulsing crimson-gold beacon around the Moose-Head Secret Machete (Biker Bar only)
+    const showMooseGlint = this.activeLevelId === "biker-bar" && mooseMachetePresent;
+    this.mooseGlintRing.setEnabled(showMooseGlint);
+    if (showMooseGlint) {
       const p = 0.92 + Math.sin(this.animTime * 4.5) * 0.1;
       this.mooseGlintRing.scaling.setAll(p);
     }
@@ -2891,7 +1349,6 @@ export class BarWorldRenderer {
   // ============================================================================
 
   private nextRand(): number {
-    // Deterministic Xorshift32 PRNG for reproducible voxel bursts & E2E frames
     let x = this.rngState | 0;
     x ^= x << 13;
     x ^= x >>> 17;
@@ -3128,7 +1585,6 @@ export class BarWorldRenderer {
   ): void {
     const isFloor = Math.abs(normalY) >= 0.5;
     const hasDir = Math.hypot(dirX, dirZ) > 0.1;
-    // Paint bold primary crimson voxel pools + clustered satellite square drops (signature pttr_ref_00.jpg floor look!)
     const totalStamps = Math.max(1, Math.min(12, count * 2 + (isFloor ? 2 : 0)));
 
     for (let i = 0; i < totalStamps; i += 1) {
@@ -3151,17 +1607,14 @@ export class BarWorldRenderer {
         const py = y + (slotIndex % 24) * 0.00045;
         SCRATCH_POS.set(x + ox, py, z + oz);
         SCRATCH_SCALE.set(sx, 1, sz);
-        // Subtle 45°-stepped voxel rotation keeps floor pools crisp & blocky
         const voxelYaw = Math.floor(this.nextRand() * 8) * (Math.PI * 0.25);
         Quaternion.RotationYawPitchRollToRef(voxelYaw, 0, 0, SCRATCH_QUAT);
       } else {
         const spread = isPrimary ? scale * 0.75 : scale * 1.55;
         const sz = (isPrimary ? scale : scale * 0.5) * (0.72 + this.nextRand() * 0.65);
         const sx = sz * (0.75 + this.nextRand() * 0.55);
-        // Wall splatter aligned flush against vertical wall plane
         const oy = (this.nextRand() - 0.5) * spread * 1.4;
         const tang = (this.nextRand() - 0.5) * spread * 1.6;
-        // Tangent vector perpendicular to wall normal in XZ
         const tx = -normalZ;
         const tz = normalX;
         const wallOffset = 0.006 + (slotIndex % 10) * 0.0006;
@@ -3172,7 +1625,6 @@ export class BarWorldRenderer {
         );
         SCRATCH_SCALE.set(sx, 1, sz);
         const yaw = Math.atan2(normalX, normalZ);
-        // Decal proto normal is +Y; pitch +PI/2 tilts +Y to +Z, then yaw aligns +Z with wall normal
         Quaternion.RotationYawPitchRollToRef(
           yaw,
           Math.PI * 0.5,
@@ -3225,7 +1677,7 @@ export class BarWorldRenderer {
         slot.rotY += slot.angY * dtSec;
         slot.rotZ += slot.angZ * dtSec;
 
-        const floorY = getFloorHeightAt(slot.x, slot.z, slot.y + 0.12);
+        const floorY = getFloorHeightAt(slot.x, slot.z, slot.y + 0.12, this.sim.level);
         const minY = floorY + slot.scaleY * 0.5;
         if (slot.y <= minY) {
           slot.y = minY;
@@ -3365,13 +1817,10 @@ export class BarWorldRenderer {
     }
     this.projectiles.clear();
 
-    for (const slot of this.staticPropSlots) {
-      if (slot.instance) {
-        slot.instance.dispose();
-        slot.instance = null;
-      }
+    if (this.levelEnv) {
+      this.levelEnv.dispose();
+      this.levelEnv = null;
     }
-    this.staticPropSlots.length = 0;
 
     this.voxelProto.dispose(false, false);
     this.decalProto.dispose(false, false);
@@ -3379,26 +1828,16 @@ export class BarWorldRenderer {
     this.targetHighlightRing.dispose(false, false);
     this.mooseGlintRing.dispose(false, false);
 
-    for (const mesh of this.staticMeshes) {
+    for (const mesh of this.fpMeshes) {
       mesh.dispose(false, false);
     }
-    this.staticMeshes.length = 0;
-
-    for (const node of this.staticNodes) {
-      node.dispose(false, false);
-    }
-    this.staticNodes.length = 0;
+    this.fpMeshes.length = 0;
 
     this.fpKickLegPivot.dispose(false, false);
     this.fpWeaponMount.dispose(false, false);
     this.fpRightArmPivot.dispose(false, false);
     this.fpLeftArmPivot.dispose(false, false);
     this.fpRoot.dispose(false, false);
-
-    for (const tex of this.textures) {
-      tex.dispose();
-    }
-    this.textures.length = 0;
 
     for (const mat of this.materials) {
       mat.dispose(false, false);

@@ -13,8 +13,8 @@ describe("BarModelCatalog", () => {
     const scene = new Scene(engine);
     const catalog = new BarModelCatalog(scene);
 
-    expect(catalog.totalCount).toBe(12);
-    expect(BAR_MODEL_IDS).toHaveLength(12);
+    expect(catalog.totalCount).toBe(20);
+    expect(BAR_MODEL_IDS).toHaveLength(20);
     expect(catalog.isReady()).toBe(true);
     expect(catalog.loadedModelCount).toBe(0);
 
@@ -26,12 +26,31 @@ describe("BarModelCatalog", () => {
       expect(spec?.triangles).toBeGreaterThan(0);
     }
 
+    // Verify all 8 new Disco & Prison weapon/prop models are registered with valid bounds
+    const newLevelModels = [
+      "pimp-cane",
+      "nunchucks",
+      "police-baton",
+      "cafeteria-tray",
+      "dumbbell",
+      "disco-ball",
+      "dj-booth",
+      "cafeteria-table",
+    ] as const;
+    for (const id of newLevelModels) {
+      expect(BAR_MODEL_IDS).toContain(id);
+      const spec = catalog.getAssetSpec(id);
+      expect(spec?.bounds.width).toBeGreaterThan(0);
+      expect(spec?.bounds.height).toBeGreaterThan(0);
+      expect(spec?.bounds.depth).toBeGreaterThan(0);
+    }
+
     catalog.dispose();
     scene.dispose();
     engine.dispose();
   });
 
-  it("loads all 12 models with a mock container loader, normalizes PBR falloff, and instantiates cleanly", async () => {
+  it("loads all 20 models with a mock container loader, normalizes PBR falloff, and instantiates cleanly", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const onAllLoaded = vi.fn();
@@ -76,9 +95,9 @@ describe("BarModelCatalog", () => {
       expect(catalog.isReady()).toBe(true);
     });
 
-    expect(catalog.loadedModelCount).toBe(12);
+    expect(catalog.loadedModelCount).toBe(20);
     expect(onAllLoaded).toHaveBeenCalledOnce();
-    expect(createdMaterials).toHaveLength(12);
+    expect(createdMaterials).toHaveLength(20);
     for (const mat of createdMaterials) {
       expect(mat.usePhysicalLightFalloff).toBe(false);
       expect(mat.maxSimultaneousLights).toBe(4);

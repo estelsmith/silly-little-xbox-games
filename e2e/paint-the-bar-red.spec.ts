@@ -10,7 +10,7 @@ import {
 } from "./helpers.ts";
 
 test.describe("Paint the Bar Red (3D Babylon.js)", () => {
-  test("launches into biker bar menu, renders calm vista & brawl chaos, handles live combat, pauses, wins & returns to launcher", async ({
+  test("launches into biker bar menu, switches scenarios (Disco & Prison), renders calm vista & multi-level brawl chaos, handles live combat & Prison yellow-line riot, pauses, wins & returns to launcher", async ({
     page,
   }) => {
     test.setTimeout(120_000);
@@ -29,7 +29,7 @@ test.describe("Paint the Bar Red (3D Babylon.js)", () => {
     expect(box?.width).toBe(1280);
     expect(box?.height).toBe(720);
 
-    // Wait for all 12 compiled 3D .glb models to finish loading into the Babylon scene
+    // Wait for all 20 compiled 3D .glb models to finish loading into the Babylon scene
     await page.waitForFunction(
       () => window.__GAME_DEBUG__?.getState()?.["modelsReady"] === true,
       undefined,
@@ -38,9 +38,9 @@ test.describe("Paint the Bar Red (3D Babylon.js)", () => {
     const loadedModels = await page.evaluate(() =>
       Number(window.__GAME_DEBUG__?.getState()?.["loadedModels"] ?? 0),
     );
-    expect(loadedModels).toBe(12);
+    expect(loadedModels).toBe(20);
 
-    // 1. Title / Main Menu overlay over the live calm Biker Bar
+    // 1. Title / Main Menu overlay over the live calm Biker Bar with 3-card Scenario Selector strip
     await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
       dbg?.invoke("freezeSim", true);
@@ -49,9 +49,43 @@ test.describe("Paint the Bar Red (3D Babylon.js)", () => {
     await waitForAnimationFrames(page, 4);
     await expect(page.locator('[data-overlay="menu"]')).toBeVisible();
     await expect(page.locator('[data-menu-option="start"]')).toBeVisible();
+    await expect(page.locator('[data-level-selector="true"]')).toBeVisible();
+    await expect(page.locator('[data-level-card="biker-bar"]')).toHaveClass(/\bselected\b/);
     await expect(page).toHaveScreenshot("paint-the-bar-red-title.png");
 
-    // 2. Calm Bar first-person establishing vista (rafters, island bar, pool tables, stage, mezzanine, patrons, voxel fists)
+    // 2. Main Menu live scenario switching: click THE DISCO card -> capture Disco Menu -> cycle to Prison & back
+    await page.locator('[data-level-card="disco"]').click();
+    await page.waitForFunction(
+      () => window.__GAME_DEBUG__?.getState()?.["levelId"] === "disco",
+      undefined,
+      { timeout: 5_000 },
+    );
+    await waitForAnimationFrames(page, 4);
+    await expect(page.locator('[data-level-card="disco"]')).toHaveClass(/\bselected\b/);
+    await expect(page.locator('[data-hud-field="menu-eyebrow"]')).toContainText("STUDIO '78 DISCO");
+    await expect(page).toHaveScreenshot("paint-the-bar-red-disco-menu.png");
+
+    // Cycle right via keyboard to THE PRISON, then wrap back to BIKER BAR
+    await pressKeyHeld(page, "ArrowRight");
+    await page.waitForFunction(
+      () => window.__GAME_DEBUG__?.getState()?.["levelId"] === "prison",
+      undefined,
+      { timeout: 5_000 },
+    );
+    await expect(page.locator('[data-level-card="prison"]')).toHaveClass(/\bselected\b/);
+    await expect(page.locator('[data-hud-field="menu-eyebrow"]')).toContainText(
+      "CELLBLOCK 94 PRISON",
+    );
+
+    await pressKeyHeld(page, "ArrowRight");
+    await page.waitForFunction(
+      () => window.__GAME_DEBUG__?.getState()?.["levelId"] === "biker-bar",
+      undefined,
+      { timeout: 5_000 },
+    );
+    await expect(page.locator('[data-level-card="biker-bar"]')).toHaveClass(/\bselected\b/);
+
+    // 3. Calm Bar first-person establishing vista (rafters, island bar, pool tables, stage, mezzanine, patrons, voxel fists)
     await page.locator('[data-menu-option="start"]').click();
     await page.waitForFunction(
       () => window.__GAME_DEBUG__?.getState()?.["mode"] === "playing",
@@ -70,7 +104,7 @@ test.describe("Paint the Bar Red (3D Babylon.js)", () => {
     await expect(page.locator('[data-hud-field="hp"]')).toBeVisible();
     await expect(page).toHaveScreenshot("paint-the-bar-red-calm-bar.png");
 
-    // 3. Mid-brawl chaos: Moose Machete mid-swing, KO'd patrons, flying crimson blood voxels & floor/wall splatters
+    // 4. Mid-brawl chaos on Biker Bar: Moose Machete mid-swing, KO'd patrons, flying crimson blood voxels & floor/wall splatters
     await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
       dbg?.getActive()?.actions?.["resetRun"]?.(false);
@@ -90,10 +124,69 @@ test.describe("Paint the Bar Red (3D Babylon.js)", () => {
     expect(Number(brawlState?.["activeBloodDecals"] ?? 0)).toBeGreaterThan(0);
     await expect(page).toHaveScreenshot("paint-the-bar-red-brawl-action.png");
 
-    // 4. Live movement & combat input verification (moving forward + front kick + brawl trigger)
+    // 5. First-person mid-brawl in THE DISCO: Gold Pimp Cane, LED dance floor, afro dancers, disco ball, emerald ceiling neon & crimson voxels
     await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
-      dbg?.invoke("resetRun");
+      dbg?.invoke("freezeSim", true);
+      dbg?.getActive()?.actions?.["selectLevel"]?.("disco", false);
+      dbg?.getActive()?.actions?.["setPose"]?.(-1.8, 0.0, -6.2, 0.22, 0.06);
+      dbg?.getActive()?.actions?.["equipWeapon"]?.("pimp-cane");
+      dbg?.getActive()?.actions?.["spawnTestChaos"]?.(5);
+      dbg?.getActive()?.actions?.["triggerSwing"]?.(true);
+      dbg?.getActive()?.actions?.["setSwingProgress"]?.(0.35);
+      dbg?.getActive()?.actions?.["clearToast"]?.();
+    });
+    await waitForAnimationFrames(page, 4);
+
+    const discoState = await page.evaluate(() => window.__GAME_DEBUG__?.getState());
+    expect(discoState?.["levelId"]).toBe("disco");
+    expect(discoState?.["brawlActive"]).toBe(true);
+    expect(Number(discoState?.["koCount"] ?? 0)).toBeGreaterThanOrEqual(4);
+    expect(Number(discoState?.["activeBloodVoxels"] ?? 0)).toBeGreaterThan(0);
+    await expect(page).toHaveScreenshot("paint-the-bar-red-disco-brawl.png");
+
+    // 6. First-person riot inside THE PRISON: ochre-yellow walls, sage cafeteria floor + steel tables, yellow restricted line, steel catwalk + cellblock bars, inmates & guards
+    await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      dbg?.invoke("freezeSim", true);
+      dbg?.getActive()?.actions?.["selectLevel"]?.("prison", false);
+      dbg?.getActive()?.actions?.["setPose"]?.(4.4, 0.0, -8.2, -0.34, 0.0);
+      dbg?.getActive()?.actions?.["equipWeapon"]?.("police-baton");
+      dbg?.getActive()?.actions?.["spawnTestChaos"]?.(4);
+      dbg?.getActive()?.actions?.["triggerSwing"]?.(true);
+      dbg?.getActive()?.actions?.["setSwingProgress"]?.(0.34);
+      dbg?.getActive()?.actions?.["clearToast"]?.();
+    });
+    await waitForAnimationFrames(page, 4);
+
+    const prisonState = await page.evaluate(() => window.__GAME_DEBUG__?.getState());
+    expect(prisonState?.["levelId"]).toBe("prison");
+    expect(prisonState?.["brawlActive"]).toBe(true);
+    expect(Number(prisonState?.["koCount"] ?? 0)).toBeGreaterThanOrEqual(4);
+    expect(Number(prisonState?.["activeBloodVoxels"] ?? 0)).toBeGreaterThan(0);
+    await expect(page).toHaveScreenshot("paint-the-bar-red-prison-cafeteria.png");
+
+    // 7. Live Prison restricted yellow-line riot trigger + Biker Bar movement & front-kick brawl verification
+    await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      dbg?.getActive()?.actions?.["selectLevel"]?.("prison", false);
+      dbg?.getActive()?.actions?.["setPose"]?.(8.8, 0.0, -1.0, Math.PI / 2, -0.02);
+      dbg?.invoke("freezeSim", false);
+    });
+    await waitForAnimationFrames(page, 2);
+    expect(await page.evaluate(() => window.__GAME_DEBUG__?.getState()?.["brawlActive"])).toBe(
+      false,
+    );
+    await pressKeyHeld(page, "KeyW", 16);
+    await waitForAnimationFrames(page, 4);
+    expect(await page.evaluate(() => window.__GAME_DEBUG__?.getState()?.["brawlActive"])).toBe(
+      true,
+    );
+
+    // Live movement & front-kick brawl trigger on Biker Bar
+    await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      dbg?.getActive()?.actions?.["selectLevel"]?.("biker-bar", false);
       dbg?.invoke("freezeSim", false);
     });
     const startZ = await page.evaluate(() => Number(window.__GAME_DEBUG__?.getState()?.["z"] ?? 0));
@@ -112,7 +205,7 @@ test.describe("Paint the Bar Red (3D Babylon.js)", () => {
       true,
     );
 
-    // 5. Pause screen with controls card (verify KBM-only then Xbox-only input switching)
+    // 8. Pause screen with controls card (verify KBM-only then Xbox-only input switching)
     await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
       dbg?.invoke("freezeSim", true);
@@ -147,7 +240,7 @@ test.describe("Paint the Bar Red (3D Babylon.js)", () => {
       window.__GAME_DEBUG__?.getActive()?.actions?.["setInputMode"]?.(null);
     });
 
-    // 6. Victory screen ("TOWN PAINTED RED!")
+    // 9. Victory screen ("TOWN PAINTED RED!")
     await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
       dbg?.invoke("freezeSim", true);
@@ -161,7 +254,7 @@ test.describe("Paint the Bar Red (3D Babylon.js)", () => {
     await expect(page.locator('[data-hud-field="end-title"]')).toContainText("TOWN PAINTED RED!");
     await expect(page).toHaveScreenshot("paint-the-bar-red-victory.png");
 
-    // 7. Clean exit back to Launcher -> Babylon canvas disposed & Excalibur launcher resumed
+    // 10. Clean exit back to Launcher -> Babylon canvas disposed & Excalibur launcher resumed
     await page.locator('[data-end-option="launcher"]').click();
     await waitForScene(page, "launcher");
     await page.waitForFunction(() => window.__GAME_DEBUG__?.getActive() === null, undefined, {

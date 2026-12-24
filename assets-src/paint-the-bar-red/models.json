@@ -182,6 +182,126 @@
         "variant": "stage-amp"
       },
       "styleNotes": "Stacked roadhouse guitar half-stack amplifier with charcoal grille cloth, chrome corner guards, glowing red power LED, and leaning blocky crimson electric guitar."
+    },
+    {
+      "id": "pimp-cane",
+      "kind": "prop",
+      "source": "models/weapons.py",
+      "pivot": "bottom-center",
+      "targetHeight": 0.96,
+      "flatShading": true,
+      "maxTriangles": 900,
+      "maxBytes": 65536,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "pimp-cane"
+      },
+      "styleNotes": "Glossy dark ebony shaft, gold ferrule tip, crimson-plum velvet grip band with gold trim rings, and ornate faceted golden orb head with ruby accents."
+    },
+    {
+      "id": "nunchucks",
+      "kind": "prop",
+      "source": "models/weapons.py",
+      "pivot": "preserve",
+      "targetHeight": 0.48,
+      "flatShading": true,
+      "maxTriangles": 1000,
+      "maxBytes": 65536,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "nunchucks"
+      },
+      "styleNotes": "Twin octagonal lacquered red-mahogany hardwood handles with dark grip bands and gold ferrules connected by chunky interlocking silver steel chain links; primary grip centered at origin."
+    },
+    {
+      "id": "police-baton",
+      "kind": "prop",
+      "source": "models/weapons.py",
+      "pivot": "bottom-center",
+      "targetHeight": 0.62,
+      "flatShading": true,
+      "maxTriangles": 900,
+      "maxBytes": 65536,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "police-baton"
+      },
+      "styleNotes": "Classic black rubberized PR-24 tonfa nightstick with ribbed rear and perpendicular side grips, brushed-steel striking tip and pommel, and tactical police-blue collar band."
+    },
+    {
+      "id": "cafeteria-tray",
+      "kind": "prop",
+      "source": "models/weapons.py",
+      "pivot": "bottom-center",
+      "targetMaxExtent": 0.44,
+      "flatShading": true,
+      "maxTriangles": 800,
+      "maxBytes": 65536,
+      "maxMaterials": 3,
+      "params": {
+        "variant": "cafeteria-tray"
+      },
+      "styleNotes": "Classic stamped brushed-steel institutional prison cafeteria food tray (0.44 x 0.04 x 0.32m) with rolled polished rim and five recessed muted-steel food compartments."
+    },
+    {
+      "id": "dumbbell",
+      "kind": "prop",
+      "source": "models/weapons.py",
+      "pivot": "bottom-center",
+      "targetMaxExtent": 0.38,
+      "flatShading": true,
+      "maxTriangles": 1000,
+      "maxBytes": 65536,
+      "maxMaterials": 3,
+      "params": {
+        "variant": "dumbbell"
+      },
+      "styleNotes": "Heavy cast-iron hexagonal gym dumbbell resting flat on hex weight faces with knurled chrome steel handle, locking collars, crimson collar rings, and beveled charcoal iron heads."
+    },
+    {
+      "id": "disco-ball",
+      "kind": "environment",
+      "source": "models/level_props.py",
+      "pivot": "center",
+      "targetHeight": 0.98,
+      "flatShading": true,
+      "maxTriangles": 1600,
+      "maxBytes": 110000,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "disco-ball"
+      },
+      "styleNotes": "Faceted chunky mirror-tile voxel disco sphere (~0.85m diameter) with dark steel core, chrome top suspension rod & hanging ring, and gleaming silver, cyan, violet & gold mirror facets."
+    },
+    {
+      "id": "dj-booth",
+      "kind": "environment",
+      "source": "models/level_props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.52,
+      "flatShading": true,
+      "maxTriangles": 2200,
+      "maxBytes": 145000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "dj-booth"
+      },
+      "styleNotes": "Retro 1978 nightclub DJ console cabinet (~2.42m wide) with angled glowing cyan/emerald neon fascia, twin vinyl turntables, central mixer with VU strips, and dual tall speaker towers with red/green level LEDs."
+    },
+    {
+      "id": "cafeteria-table",
+      "kind": "environment",
+      "source": "models/level_props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 0.78,
+      "flatShading": true,
+      "maxTriangles": 1800,
+      "maxBytes": 131072,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "cafeteria-table"
+      },
+      "styleNotes": "Institutional prison cafeteria table matching pttr_ref_07.jpg: rectangular light-gray laminate/steel tabletop (~2.04 x 0.78 x 1.56m) on dark-charcoal bolted pedestal legs with 4 attached cantilevered dark-gray swivel seats."
     }
   ]
 }

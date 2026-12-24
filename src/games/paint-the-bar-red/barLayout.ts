@@ -68,6 +68,50 @@ export interface SurfaceRect {
   readonly kind: "mezzanine" | "stage" | "counter" | "table" | "pool-table" | "kitchen" | "couch";
 }
 
+export interface StairRampSpec {
+  readonly id: string;
+  readonly axis: "x" | "z";
+  /** World coordinate along `axis` where elevation equals `startY`. */
+  readonly startCoord: number;
+  /** World coordinate along `axis` where elevation equals `endY`. */
+  readonly endCoord: number;
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minZ: number;
+  readonly maxZ: number;
+  readonly startY: number;
+  readonly endY: number;
+}
+
+interface LevelBounds {
+  readonly mainMinX: number;
+  readonly mainMaxX: number;
+  readonly mainMinZ: number;
+  readonly mainMaxZ: number;
+  readonly backroomMinX: number;
+  readonly backroomMaxX: number;
+  readonly backroomMinZ: number;
+  readonly backroomMaxZ: number;
+}
+
+interface StageRect {
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minZ: number;
+  readonly maxZ: number;
+}
+
+export interface LevelLayoutSpec {
+  readonly bounds: LevelBounds;
+  readonly mezzanineY: number;
+  readonly mezzanineSupportY: number;
+  readonly railingVaultY: number;
+  readonly stageRect: StageRect;
+  readonly surfaces: readonly SurfaceRect[];
+  readonly colliders: readonly BoxCollider[];
+  readonly stairs: readonly StairRampSpec[];
+}
+
 export interface MoveResult {
   readonly x: number;
   readonly z: number;
@@ -747,43 +791,108 @@ function buildBarColliders(): readonly BoxCollider[] {
 export const BAR_SURFACES: readonly SurfaceRect[] = buildBarSurfaces();
 export const BAR_COLLIDERS: readonly BoxCollider[] = buildBarColliders();
 
-export function isOnStairs(x: number, z: number): boolean {
-  return (
-    x >= BAR_STAIRS_END_X &&
-    x <= BAR_STAIRS_START_X &&
-    z >= BAR_STAIRS_MIN_Z &&
-    z <= BAR_STAIRS_MAX_Z
-  );
+const BAR_STAIRS: readonly StairRampSpec[] = [
+  {
+    id: "biker-bar-mezzanine-stairs",
+    axis: "x",
+    startCoord: BAR_STAIRS_START_X,
+    endCoord: BAR_STAIRS_END_X,
+    minX: BAR_STAIRS_END_X,
+    maxX: BAR_STAIRS_START_X,
+    minZ: BAR_STAIRS_MIN_Z,
+    maxZ: BAR_STAIRS_MAX_Z,
+    startY: 0,
+    endY: BAR_MEZZANINE_Y,
+  },
+];
+
+export const BIKER_BAR_LAYOUT: LevelLayoutSpec = {
+  bounds: {
+    mainMinX: BAR_MAIN_MIN_X,
+    mainMaxX: BAR_MAIN_MAX_X,
+    mainMinZ: BAR_MAIN_MIN_Z,
+    mainMaxZ: BAR_MAIN_MAX_Z,
+    backroomMinX: BAR_BACKROOM_MIN_X,
+    backroomMaxX: BAR_BACKROOM_MAX_X,
+    backroomMinZ: BAR_BACKROOM_MIN_Z,
+    backroomMaxZ: BAR_BACKROOM_MAX_Z,
+  },
+  mezzanineY: BAR_MEZZANINE_Y,
+  mezzanineSupportY: MEZZANINE_SUPPORT_Y,
+  railingVaultY: RAILING_VAULT_Y,
+  stageRect: {
+    minX: BAR_STAGE_MIN_X,
+    maxX: BAR_STAGE_MAX_X,
+    minZ: BAR_STAGE_MIN_Z,
+    maxZ: BAR_STAGE_MAX_Z,
+  },
+  surfaces: BAR_SURFACES,
+  colliders: BAR_COLLIDERS,
+  stairs: BAR_STAIRS,
+};
+
+function sampleStairRampHeight(ramp: StairRampSpec, x: number, z: number): number {
+  const coord = ramp.axis === "x" ? x : z;
+  const run = ramp.endCoord - ramp.startCoord;
+  const t = Math.abs(run) < 1e-6 ? 0 : Math.max(0, Math.min(1, (coord - ramp.startCoord) / run));
+  return ramp.startY + t * (ramp.endY - ramp.startY);
 }
 
-export function getStairHeightAt(x: number): number {
-  const run = BAR_STAIRS_START_X - BAR_STAIRS_END_X;
-  const t = Math.max(0, Math.min(1, (BAR_STAIRS_START_X - x) / run));
-  return t * BAR_MEZZANINE_Y;
+export function isOnStairs(
+  x: number,
+  z: number,
+  layout: LevelLayoutSpec = BIKER_BAR_LAYOUT,
+): boolean {
+  for (const ramp of layout.stairs) {
+    if (x >= ramp.minX && x <= ramp.maxX && z >= ramp.minZ && z <= ramp.maxZ) {
+      return true;
+    }
+  }
+  return false;
 }
 
-export function isInBackroom(x: number, z: number): boolean {
-  return (
-    z >= BAR_BACKROOM_MIN_Z &&
-    z <= BAR_BACKROOM_MAX_Z &&
-    x >= BAR_BACKROOM_MIN_X &&
-    x <= BAR_BACKROOM_MAX_X
-  );
+export function getStairHeightAt(
+  x: number,
+  z?: number,
+  layout: LevelLayoutSpec = BIKER_BAR_LAYOUT,
+): number {
+  if (z !== undefined) {
+    for (const ramp of layout.stairs) {
+      if (x >= ramp.minX && x <= ramp.maxX && z >= ramp.minZ && z <= ramp.maxZ) {
+        return sampleStairRampHeight(ramp, x, z);
+      }
+    }
+  }
+  const firstRamp = layout.stairs[0];
+  if (!firstRamp) {
+    return 0;
+  }
+  return sampleStairRampHeight(firstRamp, x, z ?? firstRamp.startCoord);
 }
 
-export function getZoneAt(x: number, y: number, z: number): BarZone {
-  if (z >= BAR_BACKROOM_MIN_Z) {
+export function isInBackroom(
+  x: number,
+  z: number,
+  layout: LevelLayoutSpec = BIKER_BAR_LAYOUT,
+): boolean {
+  const b = layout.bounds;
+  return z >= b.backroomMinZ && z <= b.backroomMaxZ && x >= b.backroomMinX && x <= b.backroomMaxX;
+}
+
+export function getZoneAt(
+  x: number,
+  y: number,
+  z: number,
+  layout: LevelLayoutSpec = BIKER_BAR_LAYOUT,
+): BarZone {
+  if (z >= layout.bounds.backroomMinZ) {
     return "backroom";
   }
-  if (y >= MEZZANINE_SUPPORT_Y) {
+  if (y >= layout.mezzanineSupportY) {
     return "mezzanine";
   }
-  if (
-    x >= BAR_STAGE_MIN_X &&
-    x <= BAR_STAGE_MAX_X &&
-    z >= BAR_STAGE_MIN_Z &&
-    z <= BAR_STAGE_MAX_Z
-  ) {
+  const stage = layout.stageRect;
+  if (x >= stage.minX && x <= stage.maxX && z >= stage.minZ && z <= stage.maxZ) {
     return "stage";
   }
   return "main-hall";
@@ -793,19 +902,26 @@ export function getZoneAt(x: number, y: number, z: number): BarZone {
  * Returns the highest valid walkable/climbable surface height at (x, z)
  * reachable from the actor's current Y elevation.
  */
-export function getFloorHeightAt(x: number, z: number, currentY: number): number {
+export function getFloorHeightAt(
+  x: number,
+  z: number,
+  currentY: number,
+  layout: LevelLayoutSpec = BIKER_BAR_LAYOUT,
+): number {
   let bestY = 0;
 
-  // Check staircase ramp
-  if (isOnStairs(x, z)) {
-    const stairY = getStairHeightAt(x);
-    if (currentY >= stairY - STAIR_STEP_TOLERANCE && stairY > bestY) {
-      bestY = stairY;
+  // Check staircase ramps
+  for (const ramp of layout.stairs) {
+    if (x >= ramp.minX && x <= ramp.maxX && z >= ramp.minZ && z <= ramp.maxZ) {
+      const stairY = sampleStairRampHeight(ramp, x, z);
+      if (currentY >= stairY - STAIR_STEP_TOLERANCE && stairY > bestY) {
+        bestY = stairY;
+      }
     }
   }
 
   // Check elevated platforms, mezzanine decks, stage, tables, and bar counter
-  for (const surf of BAR_SURFACES) {
+  for (const surf of layout.surfaces) {
     if (x >= surf.minX && x <= surf.maxX && z >= surf.minZ && z <= surf.maxZ) {
       if (currentY >= surf.minApproachY && surf.heightY > bestY) {
         bestY = surf.heightY;
@@ -819,7 +935,8 @@ export function getFloorHeightAt(x: number, z: number, currentY: number): number
 function colliderBlocksActorAtY(
   collider: BoxCollider,
   actorY: number,
-  ignoreRailings = false,
+  ignoreRailings: boolean,
+  layout: LevelLayoutSpec,
 ): boolean {
   if (!collider.blocksMovement) {
     return false;
@@ -828,8 +945,8 @@ function colliderBlocksActorAtY(
     if (ignoreRailings) {
       return false;
     }
-    // Only blocks actors up on the mezzanine below vault height
-    return actorY >= MEZZANINE_SUPPORT_Y && actorY < RAILING_VAULT_Y;
+    // Only blocks actors up on the mezzanine/catwalk below vault height
+    return actorY >= layout.mezzanineSupportY && actorY < layout.railingVaultY;
   }
   if (collider.climbableTop && actorY >= collider.maxY - CLIMB_STEP_TOLERANCE) {
     return false;
@@ -839,7 +956,7 @@ function colliderBlocksActorAtY(
 }
 
 /**
- * Resolves smooth 2D horizontal circle/cylinder sliding against 3D bar colliders
+ * Resolves smooth 2D horizontal circle/cylinder sliding against 3D level colliders
  * active at the actor's current elevation `y`.
  */
 export function resolveMovement(
@@ -849,9 +966,11 @@ export function resolveMovement(
   radius: number,
   nextX: number,
   nextZ: number,
-  colliders: readonly BoxCollider[] = BAR_COLLIDERS,
+  colliders?: readonly BoxCollider[],
   ignoreRailings = false,
+  layout: LevelLayoutSpec = BIKER_BAR_LAYOUT,
 ): MoveResult {
+  const activeColliders = colliders ?? layout.colliders;
   const totalDx = nextX - x;
   const totalDz = nextZ - z;
   const totalDist = Math.hypot(totalDx, totalDz);
@@ -872,8 +991,8 @@ export function resolveMovement(
 
     // Two relaxation passes per sub-step keep corners smooth and prevent thin-wall tunneling
     for (let pass = 0; pass < 2; pass += 1) {
-      for (const col of colliders) {
-        if (!colliderBlocksActorAtY(col, y, ignoreRailings)) {
+      for (const col of activeColliders) {
+        if (!colliderBlocksActorAtY(col, y, ignoreRailings, layout)) {
           continue;
         }
         const closestX = Math.max(col.minX, Math.min(px, col.maxX));
@@ -926,11 +1045,12 @@ export function resolveMovement(
   }
 
   // Final safety clamp within absolute interior envelope
-  const inBackroomZ = pz > BAR_MAIN_MAX_Z - 0.1;
-  const minBoundX = inBackroomZ ? BAR_BACKROOM_MIN_X + radius : BAR_MAIN_MIN_X + radius;
-  const maxBoundX = inBackroomZ ? BAR_BACKROOM_MAX_X - radius : BAR_MAIN_MAX_X - radius;
-  const minBoundZ = BAR_MAIN_MIN_Z + radius;
-  const maxBoundZ = BAR_BACKROOM_MAX_Z - radius;
+  const b = layout.bounds;
+  const inBackroomZ = pz > b.mainMaxZ - 0.1 && y < layout.mezzanineSupportY;
+  const minBoundX = inBackroomZ ? b.backroomMinX + radius : b.mainMinX + radius;
+  const maxBoundX = inBackroomZ ? b.backroomMaxX - radius : b.mainMaxX - radius;
+  const minBoundZ = b.mainMinZ + radius;
+  const maxBoundZ = b.backroomMaxZ - radius;
 
   if (px < minBoundX) {
     px = minBoundX;

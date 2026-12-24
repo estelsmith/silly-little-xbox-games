@@ -367,4 +367,116 @@ describe("BarSoundEngine", () => {
       vi.stubGlobal("window", originalWindow);
     }
   });
+
+  it("supports live switching across roadhouse, disco, and prison music themes in calm and brawl modes", () => {
+    vi.useFakeTimers();
+    const fake = createFakeAudioContext("running");
+    const engine = new BarSoundEngine(() => fake.ctx);
+
+    expect(engine.getMusicTheme()).toBe("roadhouse");
+
+    const advanceBeats = (steps: number): void => {
+      for (let i = 0; i < steps; i += 1) {
+        (fake.ctx as { currentTime: number }).currentTime += 0.145;
+        vi.advanceTimersByTime(50);
+      }
+    };
+
+    // 1. Disco Calm -> Disco Brawl (with Berserk)
+    engine.setMusicState(true, false, false, "disco");
+    expect(engine.getMusicTheme()).toBe("disco");
+    expect(engine.getMusicMode()).toBe("calm");
+
+    const beforeDiscoCalm = fake.oscillators.length;
+    advanceBeats(16);
+    expect(fake.oscillators.length).toBeGreaterThan(beforeDiscoCalm + 8);
+
+    engine.setMusicState(true, true, true, "disco");
+    const beforeDiscoBrawl = fake.oscillators.length;
+    const beforeDiscoNoise = fake.bufferSources.length;
+    advanceBeats(16);
+    expect(fake.oscillators.length).toBeGreaterThan(beforeDiscoBrawl + 12);
+    expect(fake.bufferSources.length).toBeGreaterThan(beforeDiscoNoise + 4);
+
+    // 2. Prison Calm -> Prison Riot Brawl
+    engine.setMusicState(true, false, false, "prison");
+    expect(engine.getMusicTheme()).toBe("prison");
+    const beforePrisonCalm = fake.oscillators.length;
+    advanceBeats(16);
+    expect(fake.oscillators.length).toBeGreaterThan(beforePrisonCalm + 4);
+
+    engine.setMusicState(true, true, false, "prison");
+    const beforePrisonBrawl = fake.oscillators.length;
+    const beforePrisonNoise = fake.bufferSources.length;
+    advanceBeats(16);
+    expect(fake.oscillators.length).toBeGreaterThan(beforePrisonBrawl + 10);
+    expect(fake.bufferSources.length).toBeGreaterThan(beforePrisonNoise + 4);
+
+    // 3. Switch back to roadhouse cleanly
+    engine.setMusicState(true, true, false, "roadhouse");
+    expect(engine.getMusicTheme()).toBe("roadhouse");
+    advanceBeats(8);
+
+    engine.dispose();
+  });
+
+  it("synthesizes distinct metallic, wood-crack, nunchuck-flick, and theme-specific brawl-start SFX", () => {
+    const fake = createFakeAudioContext("running");
+    const engine = new BarSoundEngine(() => fake.ctx);
+
+    // Nunchucks fast twin-whoosh swing + snappy wood crack hit
+    const beforeNunchucks = fake.bufferSources.length;
+    engine.playSwing("nunchucks", false, 1);
+    expect(fake.bufferSources.length).toBeGreaterThanOrEqual(beforeNunchucks + 2);
+
+    const beforeHits = fake.oscillators.length;
+    engine.playHit({
+      weaponId: "cafeteria-tray",
+      sharp: false,
+      heavy: false,
+      ko: false,
+      byPlayer: true,
+    });
+    engine.playHit({ weaponId: "dumbbell", sharp: false, heavy: true, ko: false, byPlayer: true });
+    engine.playHit({
+      weaponId: "police-baton",
+      sharp: false,
+      heavy: false,
+      ko: false,
+      byPlayer: true,
+    });
+    engine.playHit({
+      weaponId: "nunchucks",
+      sharp: false,
+      heavy: false,
+      ko: false,
+      byPlayer: true,
+    });
+    engine.playHit({ weaponId: "pimp-cane", sharp: false, heavy: true, ko: true, byPlayer: true });
+    expect(fake.oscillators.length).toBeGreaterThanOrEqual(beforeHits + 12);
+
+    // Prison riot klaxon vs Disco vinyl funk vs Roadhouse rock brawl start
+    const beforePrisonKlaxon = fake.oscillators.length;
+    engine.playBrawlStarted("prison");
+    expect(fake.oscillators.length).toBeGreaterThanOrEqual(beforePrisonKlaxon + 7);
+    expect(engine.getMusicTheme()).toBe("prison");
+
+    const beforeDiscoStart = fake.oscillators.length;
+    engine.playBrawlStarted("disco");
+    expect(fake.oscillators.length).toBeGreaterThanOrEqual(beforeDiscoStart + 6);
+    expect(engine.getMusicTheme()).toBe("disco");
+
+    // Regression: switching levels or resetting mid-Berserk while music stays active MUST stop the continuous Berserk hum
+    engine.setMusicState(true, true, true, "disco");
+    const beforeBerserkOsc = fake.oscillators.length;
+    engine.playBerserkStart();
+    const humOsc = fake.oscillators[fake.oscillators.length - 1];
+    expect(fake.oscillators.length).toBeGreaterThan(beforeBerserkOsc);
+    expect(humOsc?.stop).not.toHaveBeenCalled();
+
+    engine.setMusicState(true, false, false, "prison");
+    expect(humOsc?.stop).toHaveBeenCalledTimes(1);
+
+    engine.dispose();
+  });
 });

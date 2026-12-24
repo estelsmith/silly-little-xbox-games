@@ -19,7 +19,7 @@ The project compiles to static distributable files (`dist/`) that can be hosted 
 - **Hopper's Crossing** — Dodge busy traffic, ride logs & diving turtles, and fill 5 lily-pad bays.
 - **I'm Diggin' Your Hole** — 3D backyard excavation (Babylon.js): carve deep voxel holes, sell buried loot, and upgrade gear.
 - **Night of the Shape** — 3D Halloween stealth slasher (Babylon.js): creep through a foggy suburban town and pick off unsuspecting townspeople one by one.
-- **Paint the Bar Red** — 3D first-person voxel bar-brawler (Babylon.js): ignite a chaotic free-for-all across a two-story biker roadhouse with bottles, pool cues, chairs, timed parries, front kicks, and rage powers.
+- **Paint the Bar Red** — 3D first-person voxel melee brawler (Babylon.js): ignite chaotic free-for-alls across **Biker Bar**, **The Disco**, and **The Prison** with 14 improvised weapons, Guard faction riots, timed parries, front kicks, and rage powers.
 - **Squirrel With a Gun** — 3D suburban sandbox action-platformer (Babylon.js): recoil-jetpack across colorful rooftops with oversized firearms, disarm Men-in-Black Agents with slow-mo takedowns, and steal 6 Golden Acorns.
 
 ## Core Requirements

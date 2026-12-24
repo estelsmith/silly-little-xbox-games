@@ -6,35 +6,24 @@ import {
   type StorageLike,
 } from "../../shared/storage.ts";
 import {
-  BAR_COLLIDERS,
   getFloorHeightAt,
   getZoneAt,
   isInBackroom,
-  isOnStairs,
   raycastWallHit,
   resolveMovement,
   type BarZone,
   type BoxCollider,
 } from "./barLayout.ts";
 import {
-  BACKROOM_BOSS_ENTER_Z,
-  BACKROOM_TRIGGER_Z,
-  BAR_MEZZANINE_WEST_MAX_X,
-  BAR_MEZZANINE_Y,
-  BAR_STAIRS_END_X,
-  BAR_STAIRS_LANDING_MIN_X,
-  BAR_STAIRS_MAX_Z,
-  BAR_STAIRS_MIN_Z,
-  BAR_STAIRS_START_X,
   BERSERK_DAMAGE_MULT,
   BERSERK_DURATION_SEC,
   BERSERK_ENEMY_TIME_SCALE,
   BERSERK_RAGE_COST,
   BLOCK_DAMAGE_REDUCTION,
   BLOCK_STAMINA_COST,
-  BOSS_TRIGGER_REMAINING,
   COMBO_WINDOW_SEC,
   DEFAULT_BAR_RECORDS,
+  DEFAULT_LEVEL_ID,
   FALL_DAMAGE_AMOUNT,
   FALL_DAMAGE_MIN_HEIGHT,
   GRAVITY,
@@ -51,13 +40,13 @@ import {
   KICK_REACH,
   KICK_STAGGER_SEC,
   KICK_STAMINA_COST,
+  LEVEL_IDS,
   MAX_SIMULTANEOUS_CLOSE_ATTACKERS,
   PARRY_RAGE_GAIN,
   PARRY_STAGGER_SEC,
   PARRY_STAMINA_GAIN,
   PARRY_WINDOW_SEC,
   PATRON_ARCHETYPES,
-  PATRON_SPAWNS,
   PICKUP_AIM_MIN_DOT,
   PICKUP_RANGE,
   PLAYER_BERSERK_SPEED,
@@ -75,7 +64,6 @@ import {
   PLAYER_REGEN_DELAY_SEC,
   PLAYER_REGEN_HP_PER_SEC,
   PLAYER_REGEN_STEP_HP,
-  PLAYER_SPAWN,
   PLAYER_STAMINA_REGEN_PER_SEC,
   PLAYER_TURN_SPEED,
   PLAYER_WALK_SPEED,
@@ -84,6 +72,7 @@ import {
   RAGE_HURT_GAIN,
   RAGE_KO_GAIN,
   RECORDS_STORAGE_KEY,
+  RECORDS_STORAGE_KEY_V2,
   SCORE_BOSS_KO_BONUS,
   SCORE_COMBO_STEP,
   SCORE_KO_BASE,
@@ -100,17 +89,21 @@ import {
   THROW_GRAVITY,
   THROW_MAX_FLIGHT_SEC,
   THROW_SPEED,
-  WORLD_WEAPON_SPAWNS,
   getWeaponSpec,
   type BarRecords,
   type BreakMaterial,
+  type LevelId,
+  type LevelMusicTheme,
+  type LevelRecordsMap,
   type PatronArchetype,
+  type PatronFaction,
   type PatronOutfitPalette,
   type PatronStation,
   type PickupWeaponId,
   type RankGrade,
   type WeaponId,
 } from "./config.ts";
+import { getLevelDefinition, type LevelDefinition } from "./levels.ts";
 
 export type GameMode = "menu" | "playing" | "paused" | "victory" | "defeat";
 type PatronAIState =
@@ -133,6 +126,7 @@ export interface PatronEntity {
   readonly name: string;
   readonly archetype: PatronArchetype;
   readonly station: PatronStation;
+  readonly faction: PatronFaction;
   readonly palette: PatronOutfitPalette;
   readonly radius: number;
   readonly heightScale: number;
@@ -338,6 +332,17 @@ export type SimEvent =
   | { readonly type: "uiBack" };
 
 export interface BrawlStateSnapshot {
+  readonly levelId: LevelId;
+  readonly levelTitle: string;
+  readonly levelShortName: string;
+  readonly levelBannerTitle: string;
+  readonly levelEra: string;
+  readonly levelTagline: string;
+  readonly levelMusicTheme: LevelMusicTheme;
+  readonly calmBadgeLabel: string;
+  readonly brawlBadgeLabel: string;
+  readonly victoryTitle: string;
+  readonly bossName: string;
   readonly mode: GameMode;
   readonly brawlActive: boolean;
   readonly bossActive: boolean;
@@ -381,15 +386,13 @@ export interface BrawlStateSnapshot {
   readonly parryFlashTimer: number;
   readonly lastDamageAngle: number;
   readonly records: BarRecords;
+  readonly allLevelRecords: LevelRecordsMap;
   readonly lastRank: RankGrade;
   readonly lastRunWasNewRecord: boolean;
 }
 
 const EMPTY_EVENTS: readonly SimEvent[] = [];
 const DAMAGE_ZONES: readonly DamageZone[] = ["head", "torso", "leftArm", "rightArm"];
-const STAIR_ENTRY_X = BAR_STAIRS_START_X + 0.35;
-const STAIR_TOP_X = BAR_STAIRS_END_X - 0.35;
-const STAIR_MID_Z = (BAR_STAIRS_MIN_Z + BAR_STAIRS_MAX_Z) * 0.5;
 
 export function wrapAngle(angle: number): number {
   let out = angle;
@@ -416,19 +419,44 @@ export function computeBarRank(
   return "C";
 }
 
-export function loadBarRecords(storage?: StorageLike | null): BarRecords {
-  const parsed = readStorageJson(RECORDS_STORAGE_KEY, storage) as Partial<
-    Record<string, unknown>
-  > | null;
-  if (!parsed || typeof parsed !== "object") {
+function sanitizeBarRecord(raw: unknown): BarRecords {
+  if (!raw || typeof raw !== "object") {
     return { ...DEFAULT_BAR_RECORDS };
   }
+  const obj = raw as Partial<Record<string, unknown>>;
   return {
-    bestScore: sanitizeMinInt(parsed.bestScore, 0),
-    bestTimeSec: sanitizeMinInt(parsed.bestTimeSec, 0),
-    bestCombo: sanitizeMinInt(parsed.bestCombo, 0),
-    wins: sanitizeMinInt(parsed.wins, 0),
+    bestScore: sanitizeMinInt(obj.bestScore, 0),
+    bestTimeSec: sanitizeMinInt(obj.bestTimeSec, 0),
+    bestCombo: sanitizeMinInt(obj.bestCombo, 0),
+    wins: sanitizeMinInt(obj.wins, 0),
   };
+}
+
+export function loadAllLevelRecords(storage?: StorageLike | null): LevelRecordsMap {
+  const parsedV2 = readStorageJson(RECORDS_STORAGE_KEY_V2, storage);
+  if (parsedV2 && typeof parsedV2 === "object") {
+    const map = parsedV2 as Partial<Record<LevelId, unknown>>;
+    return {
+      "biker-bar": sanitizeBarRecord(map["biker-bar"]),
+      disco: sanitizeBarRecord(map.disco),
+      prison: sanitizeBarRecord(map.prison),
+    };
+  }
+
+  // Automatic migration from legacy v1 single-level storage into "biker-bar"
+  const legacyV1 = readStorageJson(RECORDS_STORAGE_KEY, storage);
+  return {
+    "biker-bar": sanitizeBarRecord(legacyV1),
+    disco: { ...DEFAULT_BAR_RECORDS },
+    prison: { ...DEFAULT_BAR_RECORDS },
+  };
+}
+
+export function loadBarRecords(
+  storage?: StorageLike | null,
+  levelId: LevelId = DEFAULT_LEVEL_ID,
+): BarRecords {
+  return loadAllLevelRecords(storage)[levelId];
 }
 
 export function saveBarRecord(
@@ -439,8 +467,14 @@ export function saveBarRecord(
     readonly won: boolean;
   },
   storage?: StorageLike | null,
-): { readonly records: BarRecords; readonly isNewRecord: boolean } {
-  const existing = loadBarRecords(storage);
+  levelId: LevelId = DEFAULT_LEVEL_ID,
+): {
+  readonly records: BarRecords;
+  readonly allRecords: LevelRecordsMap;
+  readonly isNewRecord: boolean;
+} {
+  const allExisting = loadAllLevelRecords(storage);
+  const existing = allExisting[levelId];
   const cleanScore = sanitizeMinInt(candidate.score, 0);
   const cleanCombo = sanitizeMinInt(candidate.maxCombo, 0);
   const cleanTime = sanitizeMinInt(Math.round(candidate.timeSec), 1);
@@ -467,14 +501,20 @@ export function saveBarRecord(
     bestCombo: nextBestCombo,
     wins: nextWins,
   };
+  const allRecords: LevelRecordsMap = {
+    ...allExisting,
+    [levelId]: next,
+  };
   if (changed) {
-    writeStorageJson(RECORDS_STORAGE_KEY, next, storage);
+    writeStorageJson(RECORDS_STORAGE_KEY_V2, allRecords, storage);
   }
-  return { records: next, isNewRecord };
+  return { records: next, allRecords, isNewRecord };
 }
 
 export class BrawlSimulation {
-  readonly colliders: readonly BoxCollider[] = BAR_COLLIDERS;
+  levelId: LevelId;
+  level: LevelDefinition;
+  colliders: readonly BoxCollider[];
   readonly patrons: PatronEntity[] = [];
   readonly pickups: WorldPickupEntity[] = [];
   readonly projectiles: ThrownProjectileEntity[] = [];
@@ -492,14 +532,14 @@ export class BrawlSimulation {
   pauseSelectedIndex = 0;
   endSelectedIndex = 0;
 
-  playerX: number = PLAYER_SPAWN.x;
-  playerY: number = PLAYER_SPAWN.y;
-  playerZ: number = PLAYER_SPAWN.z;
+  playerX = 0;
+  playerY = 0;
+  playerZ = 0;
   playerVx = 0;
   playerVy = 0;
   playerVz = 0;
-  playerYaw: number = PLAYER_SPAWN.yaw;
-  playerPitch: number = PLAYER_SPAWN.pitch;
+  playerYaw = 0;
+  playerPitch = 0;
   playerGrounded = true;
   playerSpeed = 0;
   playerWalkPhase = 0;
@@ -549,6 +589,7 @@ export class BrawlSimulation {
   bloodSplatterCount = 0;
   lastRank: RankGrade = "C";
   lastRunWasNewRecord = false;
+  allLevelRecords: LevelRecordsMap;
   records: BarRecords;
 
   targetedPickup: TargetedPickupInfo | null = null;
@@ -560,14 +601,43 @@ export class BrawlSimulation {
   private nextDynamicId = 1;
   private totalHitsResolved = 0;
 
-  constructor(startInMenu = true, storage?: StorageLike | null) {
+  constructor(
+    startInMenu = true,
+    storage?: StorageLike | null,
+    initialLevelId: LevelId = DEFAULT_LEVEL_ID,
+  ) {
     this.storage = storage;
-    this.records = loadBarRecords(storage);
+    this.levelId = initialLevelId;
+    this.level = getLevelDefinition(initialLevelId);
+    this.colliders = this.level.colliders;
+    this.allLevelRecords = loadAllLevelRecords(storage);
+    this.records = this.allLevelRecords[initialLevelId];
     this.resetRun(startInMenu);
+  }
+
+  selectLevel(levelId: LevelId, openMenu = true): void {
+    const changed = this.levelId !== levelId;
+    this.levelId = levelId;
+    this.level = getLevelDefinition(levelId);
+    this.colliders = this.level.colliders;
+    this.records = this.allLevelRecords[levelId];
+    this.resetRun(openMenu);
+    if (changed && openMenu) {
+      this.pushEvent({ type: "uiMove" });
+    }
+  }
+
+  cycleLevel(delta: -1 | 1): void {
+    const currentIdx = LEVEL_IDS.indexOf(this.levelId);
+    const nextIdx = (currentIdx + delta + LEVEL_IDS.length) % LEVEL_IDS.length;
+    const nextId = LEVEL_IDS[nextIdx] ?? DEFAULT_LEVEL_ID;
+    this.selectLevel(nextId, this.mode === "menu");
   }
 
   resetRun(openMenu = false): void {
     this.worldRevision += 1;
+    this.colliders = this.level.colliders;
+    this.records = this.allLevelRecords[this.levelId];
     this.mode = openMenu ? "menu" : "playing";
     this.brawlActive = false;
     this.bossActive = false;
@@ -577,14 +647,15 @@ export class BrawlSimulation {
     this.endSelectedIndex = 0;
     this.returnToLauncherRequested = false;
 
-    this.playerX = PLAYER_SPAWN.x;
-    this.playerY = PLAYER_SPAWN.y;
-    this.playerZ = PLAYER_SPAWN.z;
+    const spawn = this.level.playerSpawn;
+    this.playerX = spawn.x;
+    this.playerY = spawn.y;
+    this.playerZ = spawn.z;
     this.playerVx = 0;
     this.playerVy = 0;
     this.playerVz = 0;
-    this.playerYaw = PLAYER_SPAWN.yaw;
-    this.playerPitch = PLAYER_SPAWN.pitch;
+    this.playerYaw = spawn.yaw;
+    this.playerPitch = spawn.pitch;
     this.playerGrounded = true;
     this.playerSpeed = 0;
     this.playerWalkPhase = 0;
@@ -643,15 +714,15 @@ export class BrawlSimulation {
     this.toast = openMenu
       ? null
       : {
-          text: "CALM BEFORE THE STORM — THROW THE FIRST PUNCH",
+          text: this.level.calmToast,
           tone: "info",
           remainingSec: 4.5,
         };
 
-    // Spawn 22 curated patrons
+    // Spawn level patrons
     this.patrons.length = 0;
-    for (let i = 0; i < PATRON_SPAWNS.length; i += 1) {
-      const spec = PATRON_SPAWNS[i];
+    for (let i = 0; i < this.level.patrons.length; i += 1) {
+      const spec = this.level.patrons[i];
       if (!spec) continue;
       const arch = PATRON_ARCHETYPES[spec.archetype];
       const weaponSpec = getWeaponSpec(spec.initialWeapon);
@@ -661,6 +732,7 @@ export class BrawlSimulation {
         name: spec.name,
         archetype: spec.archetype,
         station: spec.station,
+        faction: spec.faction ?? "free-for-all",
         palette: spec.palette,
         radius: arch.radius,
         heightScale: arch.heightScale,
@@ -703,19 +775,19 @@ export class BrawlSimulation {
       });
     }
 
-    // Spawn world weapon pickups
+    // Spawn level world weapon pickups
     this.pickups.length = 0;
-    for (const spawn of WORLD_WEAPON_SPAWNS) {
-      const spec = getWeaponSpec(spawn.weaponId);
+    for (const weaponSpawn of this.level.weapons) {
+      const spec = getWeaponSpec(weaponSpawn.weaponId);
       this.pickups.push({
-        id: spawn.id,
-        weaponId: spawn.weaponId,
+        id: weaponSpawn.id,
+        weaponId: weaponSpawn.weaponId,
         durability: spec.durability,
-        x: spawn.x,
-        y: spawn.y,
-        z: spawn.z,
-        yaw: spawn.yaw,
-        isMooseMachete: Boolean(spawn.isMooseMachete),
+        x: weaponSpawn.x,
+        y: weaponSpawn.y,
+        z: weaponSpawn.z,
+        yaw: weaponSpawn.yaw,
+        isMooseMachete: Boolean(weaponSpawn.isMooseMachete),
         collected: false,
       });
     }
@@ -733,10 +805,7 @@ export class BrawlSimulation {
   }
 
   openMainMenu(): void {
-    this.mode = "menu";
-    this.menuSelectedIndex = 0;
-    this.howToPlayOpen = false;
-    this.pauseGuardFrames = 0;
+    this.resetRun(true);
     this.pushEvent({ type: "uiBack" });
   }
 
@@ -863,7 +932,7 @@ export class BrawlSimulation {
     this.playerVx = 0;
     this.playerVy = 0;
     this.playerVz = 0;
-    const floorY = getFloorHeightAt(x, z, y);
+    const floorY = getFloorHeightAt(x, z, y, this.level);
     this.playerGrounded = y <= floorY + 0.05;
     if (this.playerGrounded) {
       this.playerY = floorY;
@@ -899,7 +968,7 @@ export class BrawlSimulation {
       patron.face = "angry";
       patron.stateTimer = 0;
     }
-    this.showToast(customToast ?? "BAR BRAWL! PAINT THE BAR RED", "blood", 4.0);
+    this.showToast(customToast ?? this.level.brawlToast, "blood", 4.0);
     this.pushEvent({ type: "brawlStarted" });
   }
 
@@ -912,14 +981,15 @@ export class BrawlSimulation {
       return;
     }
     this.bossActive = true;
+    const bossUpper = this.level.bossName.toUpperCase();
     if (!this.brawlActive) {
-      this.triggerBrawl("BIG RED SPOTTED YOU — BAR BRAWL!");
+      this.triggerBrawl(`${bossUpper} SPOTTED YOU — ${this.level.brawlBadgeLabel}!`);
     }
     boss.state = "chase";
     boss.face = "angry";
     boss.targetKind = "player";
     boss.targetId = null;
-    this.showToast("BOSS ENTERED: BIG RED IS COMING!", "alert", 4.0);
+    this.showToast(`BOSS ENTERED: ${bossUpper} IS COMING!`, "alert", 4.0);
     this.pushEvent({
       type: "bossEntered",
       bossId: boss.id,
@@ -1024,14 +1094,16 @@ export class BrawlSimulation {
         won: true,
       },
       this.storage,
+      this.levelId,
     );
+    this.allLevelRecords = saved.allRecords;
     this.records = saved.records;
     this.lastRunWasNewRecord = saved.isNewRecord;
     this.mode = "victory";
     this.endSelectedIndex = 0;
     this.isBlocking = false;
     this.isChargingAttack = false;
-    this.showToast("BAR PAINTED RED!", "blood", 5.0);
+    this.showToast(this.level.victoryToast, "blood", 5.0);
     this.pushEvent({ type: "victory", score: this.score, rank: this.lastRank });
   }
 
@@ -1048,7 +1120,9 @@ export class BrawlSimulation {
         won: false,
       },
       this.storage,
+      this.levelId,
     );
+    this.allLevelRecords = saved.allRecords;
     this.records = saved.records;
     this.lastRunWasNewRecord = saved.isNewRecord;
     this.mode = "defeat";
@@ -1069,7 +1143,13 @@ export class BrawlSimulation {
     }
     this.triggerBrawl();
     if (this.equippedWeapon === "fists") {
-      this.equipWeapon("machete");
+      const signatureWeapon: WeaponId =
+        this.levelId === "disco"
+          ? "pimp-cane"
+          : this.levelId === "prison"
+            ? "police-baton"
+            : "machete";
+      this.equipWeapon(signatureWeapon);
     }
     this.setRage(65);
 
@@ -1135,7 +1215,7 @@ export class BrawlSimulation {
     for (const pool of floorPools) {
       const px = this.playerX + fwdX * pool.fwd + rightX * pool.side;
       const pz = this.playerZ + fwdZ * pool.fwd + rightZ * pool.side;
-      const floorY = getFloorHeightAt(px, pz, this.playerY + 0.2);
+      const floorY = getFloorHeightAt(px, pz, this.playerY + 0.2, this.level);
       this.bloodSplatterCount += pool.count;
       this.pushEvent({
         type: "bloodSplatter",
@@ -1191,6 +1271,17 @@ export class BrawlSimulation {
     const remaining = this.getRemainingPatrons();
     const spec = getWeaponSpec(this.equippedWeapon);
     return {
+      levelId: this.levelId,
+      levelTitle: this.level.title,
+      levelShortName: this.level.shortName,
+      levelBannerTitle: this.level.bannerTitle,
+      levelEra: this.level.eraSubtitle,
+      levelTagline: this.level.tagline,
+      levelMusicTheme: this.level.musicTheme,
+      calmBadgeLabel: this.level.calmBadgeLabel,
+      brawlBadgeLabel: this.level.brawlBadgeLabel,
+      victoryTitle: this.level.victoryTitle,
+      bossName: this.level.bossName,
       mode: this.mode,
       brawlActive: this.brawlActive,
       bossActive: this.bossActive,
@@ -1229,11 +1320,12 @@ export class BrawlSimulation {
       z: this.playerZ,
       yaw: this.playerYaw,
       pitch: this.playerPitch,
-      zone: getZoneAt(this.playerX, this.playerY, this.playerZ),
+      zone: getZoneAt(this.playerX, this.playerY, this.playerZ, this.level),
       damageFlashTimer: this.damageFlashTimer,
       parryFlashTimer: this.parryFlashTimer,
       lastDamageAngle: this.lastDamageAngle,
       records: this.records,
+      allLevelRecords: this.allLevelRecords,
       lastRank: this.lastRank,
       lastRunWasNewRecord: this.lastRunWasNewRecord,
     };
@@ -1355,7 +1447,15 @@ export class BrawlSimulation {
       }
       return;
     }
-    if (input.justPressed.up) {
+    if (input.justPressed.left || input.justPressed.dpadLeft || input.justPressed.bumperLeft) {
+      this.cycleLevel(-1);
+    } else if (
+      input.justPressed.right ||
+      input.justPressed.dpadRight ||
+      input.justPressed.bumperRight
+    ) {
+      this.cycleLevel(1);
+    } else if (input.justPressed.up) {
       const next = (this.menuSelectedIndex - 1 + MENU_OPTIONS.length) % MENU_OPTIONS.length;
       this.setMenuSelectedIndex(next);
     } else if (input.justPressed.down) {
@@ -1465,6 +1565,8 @@ export class BrawlSimulation {
       nextX,
       nextZ,
       this.colliders,
+      false,
+      this.level,
     );
 
     const movedDist = Math.hypot(resolved.x - this.playerX, resolved.z - this.playerZ);
@@ -1475,7 +1577,7 @@ export class BrawlSimulation {
       this.playerWalkPhase += dt * this.playerSpeed * 1.9;
     }
 
-    const floorY = getFloorHeightAt(this.playerX, this.playerZ, prevY);
+    const floorY = getFloorHeightAt(this.playerX, this.playerZ, prevY, this.level);
     if (this.playerY <= floorY) {
       this.playerY = floorY;
       this.playerVy = 0;
@@ -1488,11 +1590,26 @@ export class BrawlSimulation {
       this.playerGrounded = false;
     }
 
+    // Crossing a level restricted boundary (e.g., Prison's yellow line or Guard Catwalk) ignites the riot!
+    if (!this.brawlActive && this.level.restrictedTrigger) {
+      const breached = this.level.restrictedTrigger.rects.some(
+        (rect) =>
+          this.playerX >= rect.minX &&
+          this.playerX <= rect.maxX &&
+          this.playerZ >= rect.minZ &&
+          this.playerZ <= rect.maxZ &&
+          (rect.minY === undefined || this.playerY >= rect.minY),
+      );
+      if (breached) {
+        this.triggerBrawl(this.level.restrictedTrigger.toast);
+      }
+    }
+
     // Stepping deep into the Backroom ignites the Brawl & Boss!
     if (
       !this.brawlActive &&
-      this.playerZ > BACKROOM_TRIGGER_Z &&
-      isInBackroom(this.playerX, this.playerZ)
+      this.playerZ > this.level.backroomTriggerZ &&
+      isInBackroom(this.playerX, this.playerZ, this.level)
     ) {
       this.activateBoss();
     }
@@ -1540,8 +1657,8 @@ export class BrawlSimulation {
       }
     }
 
-    // Pick Up Weapon (RB / F)
-    if (canAct && input.justPressed.bumperRight) {
+    // Pick Up Weapon (RB / F) — blocked mid-swing so durability & animation stay consistent
+    if (canAct && input.justPressed.bumperRight && this.swingTimer <= 0) {
       this.tryPickupTargetedWeapon();
     }
 
@@ -1696,7 +1813,12 @@ export class BrawlSimulation {
 
     if (landedAny) {
       this.addRage(this.swingIsHeavy ? RAGE_HEAVY_HIT_GAIN : RAGE_HIT_GAIN);
-      if (!berserk && this.equippedWeapon !== "fists" && spec.durability > 0) {
+      if (
+        !berserk &&
+        this.equippedWeapon !== "fists" &&
+        this.equippedWeapon === this.swingWeaponId &&
+        spec.durability > 0
+      ) {
         this.consumeEquippedWeaponDurability();
       }
     }
@@ -1908,15 +2030,28 @@ export class BrawlSimulation {
     y: number,
     z: number,
     yaw: number,
+    originX = x,
+    originZ = z,
   ): void {
-    const floorY = getFloorHeightAt(x, z, y + 0.3);
+    const safePos = resolveMovement(
+      originX,
+      y,
+      originZ,
+      0.24,
+      x,
+      z,
+      this.colliders,
+      false,
+      this.level,
+    );
+    const floorY = getFloorHeightAt(safePos.x, safePos.z, y + 0.3, this.level);
     this.pickups.push({
       id: `drop-${String(this.nextDynamicId++)}`,
       weaponId,
       durability,
-      x,
+      x: safePos.x,
       y: floorY,
-      z,
+      z: safePos.z,
       yaw,
       isMooseMachete: false,
       collected: false,
@@ -2026,6 +2161,8 @@ export class BrawlSimulation {
             hitPatron.y,
             hitPatron.z - nz * 0.5,
             proj.yaw,
+            hitPatron.x,
+            hitPatron.z,
           );
         }
         this.projectiles.splice(i, 1);
@@ -2043,7 +2180,7 @@ export class BrawlSimulation {
         stepDist + 0.08,
         this.colliders,
       );
-      const floorY = getFloorHeightAt(nextX, nextZ, Math.max(prevY, nextY));
+      const floorY = getFloorHeightAt(nextX, nextZ, Math.max(prevY, nextY), this.level);
 
       if (wallHit.hit || nextY <= floorY || proj.ageSec >= THROW_MAX_FLIGHT_SEC) {
         const impactX = wallHit.hit ? wallHit.x + wallHit.normalX * 0.25 : nextX;
@@ -2071,6 +2208,8 @@ export class BrawlSimulation {
             impactY,
             impactZ,
             proj.yaw,
+            prevX,
+            prevZ,
           );
         }
         this.projectiles.splice(i, 1);
@@ -2179,70 +2318,17 @@ export class BrawlSimulation {
       const dy = targetPos.y - patron.y;
       const distXZ = Math.hypot(dx, dz);
 
-      // Floor-change & mezzanine stair-landing navigation (avoids stairs-under-base & railings)
-      let goalX = targetPos.x;
-      let goalZ = targetPos.z;
-      if (patron.y < 1.5 && targetPos.y >= 1.5) {
-        // Climbing UP from main floor to mezzanine
-        if (patron.y < 0.4 && !isOnStairs(patron.x, patron.z)) {
-          if (patron.x < 8.4 && patron.z > BAR_STAIRS_MAX_Z) {
-            // North of stairs-under-base: clear east of base before entering stairs
-            goalX = 9.5;
-            goalZ = 5.8;
-          } else if (patron.x >= 8.4 && patron.z > BAR_STAIRS_MAX_Z) {
-            // Step onto lower stairs between stairs-under-base and pillar-ne
-            goalX = 9.8;
-            goalZ = STAIR_MID_Z;
-          } else if (patron.x < 8.4 && patron.z >= BAR_STAIRS_MIN_Z - 0.85) {
-            // Directly west of stairs-under-base: swing south around it first
-            goalX = 8.6;
-            goalZ = BAR_STAIRS_MIN_Z - 1.1;
-          } else {
-            // Approach stair bottom entry
-            goalX = STAIR_ENTRY_X;
-            goalZ = STAIR_MID_Z;
-          }
-        } else if (patron.x > BAR_STAIRS_END_X) {
-          // On the stairs: climb straight along stair centerline to top landing
-          goalX = STAIR_TOP_X;
-          goalZ = STAIR_MID_Z;
-        } else {
-          // At top landing: exit north through the railing gap onto mezzanine
-          goalX = STAIR_TOP_X;
-          goalZ = 5.8;
-        }
-      } else if (patron.y >= 1.5 && targetPos.y < 1.5) {
-        // Descending DOWN from mezzanine to main floor
-        if (patron.x < BAR_MEZZANINE_WEST_MAX_X + 0.3 && patron.z < BAR_STAIRS_MAX_Z + 0.3) {
-          // On West Mezzanine wing: walk north onto North Mezzanine first
-          goalX = -10.4;
-          goalZ = 6.2;
-        } else if (patron.z > BAR_STAIRS_MAX_Z) {
-          // Behind North railings: align with the railing gap first, then step onto top landing
-          if (Math.abs(patron.x - STAIR_TOP_X) > 0.42) {
-            goalX = STAIR_TOP_X;
-            goalZ = 5.9;
-          } else {
-            goalX = STAIR_TOP_X;
-            goalZ = STAIR_MID_Z;
-          }
-        } else {
-          // On top landing / stairs: walk straight down to stair bottom entry
-          goalX = STAIR_ENTRY_X;
-          goalZ = STAIR_MID_Z;
-        }
-      } else if (
-        patron.y >= 1.5 &&
-        targetPos.y >= 1.5 &&
-        patron.z <= BAR_STAIRS_MAX_Z + 0.15 &&
-        patron.x >= BAR_STAIRS_LANDING_MIN_X - 0.2 &&
-        patron.x <= BAR_STAIRS_END_X + 0.4 &&
-        targetPos.z > BAR_STAIRS_MAX_Z
-      ) {
-        // Just reached top landing heading to a mezzanine target: clear the railing gap first
-        goalX = STAIR_TOP_X;
-        goalZ = 5.8;
-      }
+      // Level-specific floor-change & mezzanine/catwalk stair navigation
+      const navGoal = this.level.resolveNavGoal(
+        patron.x,
+        patron.y,
+        patron.z,
+        targetPos.x,
+        targetPos.y,
+        targetPos.z,
+      );
+      const goalX = navGoal ? navGoal.x : targetPos.x;
+      const goalZ = navGoal ? navGoal.z : targetPos.z;
 
       const gdx = goalX - patron.x;
       const gdz = goalZ - patron.z;
@@ -2325,8 +2411,17 @@ export class BrawlSimulation {
 
     const playerDist = Math.hypot(this.playerX - patron.x, this.playerZ - patron.z);
     const playerFloorPenalty = Math.abs(this.playerY - patron.y) > 1.5 ? 5.5 : 0;
-    const weightedPlayerDist =
-      (playerDist + playerFloorPenalty) / (patron.lastHitByPlayer || playerDist < 6.5 ? 1.45 : 1.0);
+    const isGuard = patron.faction === "guard";
+    const playerBias = isGuard
+      ? patron.lastHitByPlayer
+        ? 1.5
+        : playerDist < 8.5
+          ? 1.35
+          : 1.0
+      : patron.lastHitByPlayer || playerDist < 6.5
+        ? 1.45
+        : 1.0;
+    const weightedPlayerDist = (playerDist + playerFloorPenalty) / playerBias;
 
     let bestRival: PatronEntity | null = null;
     let bestRivalScore = Number.POSITIVE_INFINITY;
@@ -2334,6 +2429,8 @@ export class BrawlSimulation {
     for (const other of this.patrons) {
       if (other === patron || other.state === "downed") continue;
       if (other.archetype === "boss" && !this.bossActive) continue;
+      // Prison Guard faction AI: guards NEVER target fellow guards
+      if (isGuard && other.faction === "guard") continue;
       const dist = Math.hypot(other.x - patron.x, other.z - patron.z);
       const floorPenalty = Math.abs(other.y - patron.y) > 1.5 ? 6.0 : 0;
       const score = dist + floorPenalty;
@@ -2343,13 +2440,13 @@ export class BrawlSimulation {
       }
     }
 
-    // ~1/3 of patrons enthusiastically brawl nearby rivals for authentic free-for-all chaos
+    // ~1/3 of free-for-all patrons enthusiastically brawl nearby rivals; guards suppress nearby inmates too
     const prefersRival =
       !patron.lastHitByPlayer &&
-      patron.index % 3 === 1 &&
-      playerDist > 3.6 &&
-      bestRival !== null &&
-      bestRivalScore < 7.5;
+      (isGuard
+        ? bestRivalScore < 5.5 && playerDist > 4.2
+        : patron.index % 3 === 1 && playerDist > 3.6 && bestRivalScore < 7.5) &&
+      bestRival !== null;
 
     if (bestRival && (prefersRival || bestRivalScore < weightedPlayerDist)) {
       patron.targetKind = "patron";
@@ -2423,6 +2520,8 @@ export class BrawlSimulation {
     if (patron.targetKind === "patron" && patron.targetId) {
       const rival = this.patrons.find((p) => p.id === patron.targetId && p.state !== "downed");
       if (!rival) return;
+      // Defensive guard against guard-on-guard friendly fire
+      if (patron.faction === "guard" && rival.faction === "guard") return;
       const dx = rival.x - patron.x;
       const dz = rival.z - patron.z;
       const dist = Math.hypot(dx, dz);
@@ -2524,20 +2623,39 @@ export class BrawlSimulation {
       nextZ,
       this.colliders,
       patron.bowlingActive,
+      this.level,
     );
     patron.x = resolved.x;
     patron.z = resolved.z;
 
     if (resolved.hitWall) {
-      patron.vx *= 0.25;
-      patron.vz *= 0.25;
+      const isChasing = patron.state === "chase" || patron.state === "seek_weapon";
+      const nLen = Math.hypot(resolved.hitNormalX, resolved.hitNormalZ);
+      if (isChasing && nLen > 0.5) {
+        // Smooth tangential obstacle slide so chasing patrons walk around tables/furniture instead of deadlocking head-on
+        const nx = resolved.hitNormalX / nLen;
+        const nz = resolved.hitNormalZ / nLen;
+        const tx = -nz;
+        const tz = nx;
+        const tDot = patron.vx * tx + patron.vz * tz;
+        const slideSign = Math.abs(tDot) > 0.35 ? Math.sign(tDot) : patron.index % 2 === 0 ? 1 : -1;
+        const slideSpeed = Math.max(
+          Math.abs(tDot),
+          PATRON_ARCHETYPES[patron.archetype].moveSpeed * 0.72,
+        );
+        patron.vx = tx * slideSign * slideSpeed;
+        patron.vz = tz * slideSign * slideSpeed;
+      } else {
+        patron.vx *= 0.25;
+        patron.vz *= 0.25;
+      }
     } else {
       const decay = Math.max(0, 1 - damping * dt);
       patron.vx *= decay;
       patron.vz *= decay;
     }
 
-    const floorY = getFloorHeightAt(patron.x, patron.z, prevY);
+    const floorY = getFloorHeightAt(patron.x, patron.z, prevY, this.level);
     if (patron.y <= floorY) {
       const fallHeight = patron.fallStartY - floorY;
       patron.y = floorY;
@@ -2656,7 +2774,7 @@ export class BrawlSimulation {
       patron.bloodLevel = 1;
       patron.bowlingActive = false;
 
-      // Drop held weapon on KO (including Boss Big Red's Katana!)
+      // Drop held weapon on KO (including Boss Katana, Iron Jaw's Machete, and The Pimp's Gold Cane!)
       if (patron.weaponId !== "fists") {
         const dropDur = Math.max(1, patron.weaponDurability);
         this.spawnDroppedPickup(
@@ -2666,6 +2784,8 @@ export class BrawlSimulation {
           patron.y,
           patron.z + opts.dirZ * 0.4,
           patron.yaw,
+          patron.x,
+          patron.z,
         );
         patron.weaponId = "fists";
         patron.weaponDurability = 0;
@@ -2693,7 +2813,11 @@ export class BrawlSimulation {
         }
         if (patron.archetype === "boss") {
           this.score += SCORE_BOSS_KO_BONUS;
-          this.showToast("BIG RED KNOCKED OUT! GRAB THE KATANA!", "blood", 3.5);
+          this.showToast(
+            `${this.level.bossName.toUpperCase()} KNOCKED OUT! GRAB THE ${this.level.bossWeaponLabel}!`,
+            "blood",
+            3.5,
+          );
         }
         this.playerHp = Math.min(PLAYER_MAX_HP, this.playerHp + PLAYER_KO_HEAL_HP);
         this.addRage(RAGE_KO_GAIN);
@@ -2731,7 +2855,7 @@ export class BrawlSimulation {
       sharp: opts.sharp,
     });
 
-    const floorY = getFloorHeightAt(patron.x, patron.z, patron.y + 0.2);
+    const floorY = getFloorHeightAt(patron.x, patron.z, patron.y + 0.2, this.level);
     const floorSplatCount = ko ? 4 : opts.heavy || opts.sharp ? 3 : 2;
     this.bloodSplatterCount += floorSplatCount;
     this.pushEvent({
@@ -2751,7 +2875,7 @@ export class BrawlSimulation {
       // Bold forward spray cluster beyond the downed patron body
       const trailX = patron.x + opts.dirX * 0.95;
       const trailZ = patron.z + opts.dirZ * 0.95;
-      const trailFloorY = getFloorHeightAt(trailX, trailZ, patron.y + 0.2);
+      const trailFloorY = getFloorHeightAt(trailX, trailZ, patron.y + 0.2, this.level);
       this.bloodSplatterCount += 3;
       this.pushEvent({
         type: "bloodSplatter",
@@ -2833,8 +2957,9 @@ export class BrawlSimulation {
     }
     if (
       !this.bossActive &&
-      (this.playerZ > BACKROOM_BOSS_ENTER_Z ||
-        (this.brawlActive && remaining <= BOSS_TRIGGER_REMAINING))
+      ((this.playerZ > this.level.backroomBossEnterZ &&
+        isInBackroom(this.playerX, this.playerZ, this.level)) ||
+        (this.brawlActive && remaining <= this.level.bossTriggerRemaining))
     ) {
       this.activateBoss();
     }
@@ -2906,8 +3031,8 @@ export class BrawlSimulation {
     this.enemyInStrikeRange = inRange;
   }
 
-  /** Helper for unit tests / debug to verify mezzanine height directly if needed. */
+  /** Helper for unit tests / debug to verify mezzanine/catwalk height directly if needed. */
   getMezzanineHeight(): number {
-    return BAR_MEZZANINE_Y;
+    return this.level.mezzanineY;
   }
 }

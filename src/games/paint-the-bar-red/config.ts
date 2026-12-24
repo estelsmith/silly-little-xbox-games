@@ -1,6 +1,13 @@
 export const GAME_ID = "paint-the-bar-red";
 export const GAME_TITLE = "Paint the Bar Red";
 export const RECORDS_STORAGE_KEY = "paint-the-bar-red:records:v1";
+export const RECORDS_STORAGE_KEY_V2 = "paint-the-bar-red:records:v2";
+
+export type LevelId = "biker-bar" | "disco" | "prison";
+export const LEVEL_IDS: readonly LevelId[] = ["biker-bar", "disco", "prison"] as const;
+export const DEFAULT_LEVEL_ID: LevelId = "biker-bar";
+export type LevelMusicTheme = "roadhouse" | "disco" | "prison";
+export type PatronFaction = "free-for-all" | "guard";
 
 // ============================================================================
 // Biker Bar Architectural Dimensions (meters, Babylon Y-up: +X East, +Z North)
@@ -184,6 +191,8 @@ export interface BarRecords {
   readonly wins: number;
 }
 
+export type LevelRecordsMap = Readonly<Record<LevelId, BarRecords>>;
+
 export const DEFAULT_BAR_RECORDS: BarRecords = {
   bestScore: 0,
   bestTimeSec: 0,
@@ -192,7 +201,7 @@ export const DEFAULT_BAR_RECORDS: BarRecords = {
 };
 
 // ============================================================================
-// Weapons Roster (9 Holdable Weapons + Fists)
+// Weapons Roster (14 Holdable Weapons + Fists)
 // ============================================================================
 
 export type WeaponId =
@@ -205,7 +214,12 @@ export type WeaponId =
   | "baseball-bat"
   | "kitchen-cleaver"
   | "machete"
-  | "katana";
+  | "katana"
+  | "pimp-cane"
+  | "nunchucks"
+  | "police-baton"
+  | "cafeteria-tray"
+  | "dumbbell";
 
 export type PickupWeaponId = Exclude<WeaponId, "fists">;
 export type WeaponKind = "blunt" | "heavy-blunt" | "sharp";
@@ -414,6 +428,96 @@ export const WEAPONS: Readonly<Record<WeaponId, WeaponSpec>> = {
     fragileOnThrow: false,
     modelId: "katana",
   },
+  "pimp-cane": {
+    id: "pimp-cane",
+    name: "Gold Pimp Cane",
+    kind: "heavy-blunt",
+    sharp: false,
+    lightDamage: 32,
+    heavyDamage: 54,
+    reach: 2.5,
+    swingDurationSec: 0.42,
+    durability: 14,
+    throwDamage: 46,
+    knockback: 5.8,
+    heavyKnockback: 8.2,
+    maxTargets: 2,
+    breakMaterial: "wood",
+    fragileOnThrow: false,
+    modelId: "pimp-cane",
+  },
+  nunchucks: {
+    id: "nunchucks",
+    name: "Nunchucks",
+    kind: "blunt",
+    sharp: false,
+    lightDamage: 22,
+    heavyDamage: 38,
+    reach: 2.05,
+    swingDurationSec: 0.24,
+    durability: 12,
+    throwDamage: 34,
+    knockback: 3.2,
+    heavyKnockback: 5.4,
+    maxTargets: 1,
+    breakMaterial: "wood",
+    fragileOnThrow: false,
+    modelId: "nunchucks",
+  },
+  "police-baton": {
+    id: "police-baton",
+    name: "Nightstick",
+    kind: "blunt",
+    sharp: false,
+    lightDamage: 26,
+    heavyDamage: 44,
+    reach: 2.2,
+    swingDurationSec: 0.34,
+    durability: 14,
+    throwDamage: 36,
+    knockback: 4.8,
+    heavyKnockback: 7.2,
+    maxTargets: 1,
+    breakMaterial: "none",
+    fragileOnThrow: false,
+    modelId: "police-baton",
+  },
+  "cafeteria-tray": {
+    id: "cafeteria-tray",
+    name: "Cafeteria Tray",
+    kind: "blunt",
+    sharp: false,
+    lightDamage: 20,
+    heavyDamage: 36,
+    reach: 2.1,
+    swingDurationSec: 0.36,
+    durability: 6,
+    throwDamage: 40,
+    knockback: 4.4,
+    heavyKnockback: 6.8,
+    maxTargets: 2,
+    breakMaterial: "none",
+    fragileOnThrow: false,
+    modelId: "cafeteria-tray",
+  },
+  dumbbell: {
+    id: "dumbbell",
+    name: "Iron Dumbbell",
+    kind: "heavy-blunt",
+    sharp: false,
+    lightDamage: 36,
+    heavyDamage: 62,
+    reach: 2.0,
+    swingDurationSec: 0.5,
+    durability: 16,
+    throwDamage: 56,
+    knockback: 6.4,
+    heavyKnockback: 9.0,
+    maxTargets: 1,
+    breakMaterial: "none",
+    fragileOnThrow: false,
+    modelId: "dumbbell",
+  },
 };
 
 export const WEAPON_IDS: readonly WeaponId[] = [
@@ -427,6 +531,11 @@ export const WEAPON_IDS: readonly WeaponId[] = [
   "kitchen-cleaver",
   "machete",
   "katana",
+  "pimp-cane",
+  "nunchucks",
+  "police-baton",
+  "cafeteria-tray",
+  "dumbbell",
 ];
 
 export function getWeaponSpec(id: WeaponId): WeaponSpec {
@@ -437,9 +546,21 @@ export function getWeaponSpec(id: WeaponId): WeaponSpec {
 // Patron Archetypes, Visual Palettes & 22 Curated Biker Bar Spawns
 // ============================================================================
 
-export type PatronArchetype = "biker" | "bruiser" | "bartender" | "band" | "patron" | "boss";
-export type PatronStation = "bar" | "pool" | "table" | "stage" | "mezzanine" | "backroom";
-type HairStyle = "short" | "mohawk" | "ponytail" | "bandana" | "cap" | "beanie" | "bald";
+export type PatronArchetype =
+  "biker" | "bruiser" | "bartender" | "band" | "patron" | "guard" | "boss";
+export type PatronStation =
+  | "bar"
+  | "pool"
+  | "table"
+  | "stage"
+  | "mezzanine"
+  | "backroom"
+  | "dance"
+  | "lounge"
+  | "weight-room"
+  | "catwalk";
+type HairStyle =
+  "short" | "mohawk" | "ponytail" | "bandana" | "cap" | "beanie" | "bald" | "afro" | "guard-cap";
 
 export interface PatronArchetypeSpec {
   readonly archetype: PatronArchetype;
@@ -527,6 +648,20 @@ export const PATRON_ARCHETYPES: Readonly<Record<PatronArchetype, PatronArchetype
     radius: PATRON_RADIUS,
     weaponScavengeChance: 0.75,
   },
+  guard: {
+    archetype: "guard",
+    label: "Prison Guard",
+    maxHp: 96,
+    moveSpeed: 3.4,
+    attackDamage: 14,
+    attackRange: 1.9,
+    windupSec: 0.45,
+    recoverSec: 0.62,
+    heightScale: 1.04,
+    widthScale: 1.06,
+    radius: PATRON_RADIUS,
+    weaponScavengeChance: 0.45,
+  },
   boss: {
     archetype: "boss",
     label: "Big Red",
@@ -554,6 +689,10 @@ export interface PatronOutfitPalette {
   readonly hasBeard: boolean;
   readonly hasShades: boolean;
   readonly hasApron?: boolean;
+  readonly hasBadge?: boolean;
+  readonly patternHex?: string;
+  readonly pattern?: "solid" | "checker" | "stripe";
+  readonly sleeveless?: boolean;
 }
 
 export interface PatronSpawnSpec {
@@ -561,6 +700,7 @@ export interface PatronSpawnSpec {
   readonly name: string;
   readonly archetype: PatronArchetype;
   readonly station: PatronStation;
+  readonly faction?: PatronFaction;
   readonly x: number;
   readonly y: number;
   readonly z: number;

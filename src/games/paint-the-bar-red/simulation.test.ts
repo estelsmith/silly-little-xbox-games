@@ -17,16 +17,20 @@ import {
   PATRON_SPAWNS,
   PLAYER_MAX_HP,
   PLAYER_SPAWN,
+  RECORDS_STORAGE_KEY,
+  RECORDS_STORAGE_KEY_V2,
   SHOCKWAVE_DAMAGE,
   SHOCKWAVE_RAGE_COST,
   WEAPONS,
   WEAPON_IDS,
   getWeaponSpec,
+  type PickupWeaponId,
 } from "./config.ts";
 import {
   BrawlSimulation,
   computeBarRank,
   lerpAngle,
+  loadAllLevelRecords,
   loadBarRecords,
   saveBarRecord,
   wrapAngle,
@@ -83,7 +87,7 @@ function stepFrames(sim: BrawlSimulation, count: number, dt = 1 / 60, input = ma
 
 describe("BrawlSimulation", () => {
   it("initializes cleanly with 22 patrons, weapon roster, calm phase, and menu navigation", () => {
-    expect(WEAPON_IDS).toHaveLength(10);
+    expect(WEAPON_IDS).toHaveLength(15);
     for (const id of WEAPON_IDS) {
       expect(getWeaponSpec(id).id).toBe(id);
     }
@@ -636,5 +640,477 @@ describe("BrawlSimulation", () => {
     expect(snap.koCount).toBe(22);
     expect(snap.remainingPatrons).toBe(0);
     expect(snap.elapsedSec).toBeGreaterThanOrEqual(30);
+  });
+
+  it("switches levels via selectLevel, cycleLevel, and menu Left/Right/LB/RB while bumping worldRevision", () => {
+    const storage = createMemoryStorage();
+    const sim = new BrawlSimulation(true, storage);
+    expect(sim.levelId).toBe("biker-bar");
+    expect(sim.worldRevision).toBe(1);
+    expect(sim.patrons).toHaveLength(22);
+
+    // Menu Right cycles biker-bar -> disco
+    sim.update(1 / 60, makeInput({ justPressed: { right: true } }));
+    expect(sim.levelId).toBe("disco");
+    expect(sim.mode).toBe("menu");
+    expect(sim.worldRevision).toBe(2);
+    expect(sim.patrons).toHaveLength(22);
+    let snap = sim.getStateSnapshot();
+    expect(snap.levelId).toBe("disco");
+    expect(snap.levelTitle).toBe("The Disco");
+    expect(snap.levelMusicTheme).toBe("disco");
+    expect(snap.bossName).toBe("The Black Dragon");
+
+    // Menu RB cycles disco -> prison
+    sim.update(1 / 60, makeInput({ justPressed: { bumperRight: true } }));
+    expect(sim.levelId).toBe("prison");
+    expect(sim.worldRevision).toBe(3);
+    expect(sim.patrons).toHaveLength(24);
+    snap = sim.getStateSnapshot();
+    expect(snap.levelId).toBe("prison");
+    expect(snap.levelTitle).toBe("The Prison");
+    expect(snap.levelMusicTheme).toBe("prison");
+    expect(snap.bossName).toBe("Iron Jaw");
+
+    // Menu Left wraps back prison -> disco; LB cycles disco -> biker-bar; Left wraps biker-bar -> prison
+    sim.update(1 / 60, makeInput({ justPressed: { left: true } }));
+    expect(sim.levelId).toBe("disco");
+    sim.update(1 / 60, makeInput({ justPressed: { bumperLeft: true } }));
+    expect(sim.levelId).toBe("biker-bar");
+    sim.cycleLevel(-1);
+    expect(sim.levelId).toBe("prison");
+
+    // Opening How to Play ignores Left/Right level switching
+    sim.howToPlayOpen = true;
+    sim.update(1 / 60, makeInput({ justPressed: { right: true } }));
+    expect(sim.levelId).toBe("prison");
+  });
+
+  it("supports all 5 new signature weapons (pimp-cane, nunchucks, police-baton, cafeteria-tray, dumbbell) in combat & throwing", () => {
+    const newWeapons: readonly PickupWeaponId[] = [
+      "pimp-cane",
+      "nunchucks",
+      "police-baton",
+      "cafeteria-tray",
+      "dumbbell",
+    ];
+    for (const weaponId of newWeapons) {
+      const sim = new BrawlSimulation(false, createMemoryStorage(), "disco");
+      stepFrames(sim, 3);
+      const target = sim.patrons.find((p) => p.id === "disco-pimp");
+      expect(target).toBeDefined();
+      if (!target) continue;
+
+      sim.setPlayerPose(target.x, target.y, target.z - 1.35, 0, 0);
+      sim.equipWeapon(weaponId);
+      const spec = getWeaponSpec(weaponId);
+      const hpBefore = target.hp;
+
+      sim.triggerMeleeSwing(false);
+      stepFrames(sim, 22);
+      expect(target.hp, `${weaponId} light damage`).toBe(hpBefore - spec.lightDamage);
+      expect(sim.weaponDurability).toBe(spec.durability - 1);
+
+      // Throwing durable new weapon damages target and drops pickup
+      target.hp = 200;
+      sim.setPlayerPose(target.x, target.y, target.z - 2.4, 0, -0.05);
+      sim.throwEquippedWeapon();
+      stepFrames(sim, 25);
+      expect(target.hp, `${weaponId} throw damage`).toBe(200 - spec.throwDamage);
+    }
+  });
+
+  it("runs The Disco scenario: The Pimp cane drop, Black Dragon Katana Boss, VIP Balcony stair AI, and spawnTestChaos", () => {
+    const sim = new BrawlSimulation(false, createMemoryStorage(), "disco");
+    stepFrames(sim, 3);
+
+    // 1. The Pimp spawns with pimp-cane and drops it on KO
+    const pimp = sim.patrons.find((p) => p.id === "disco-pimp");
+    expect(pimp?.weaponId).toBe("pimp-cane");
+    if (!pimp) return;
+
+    sim.setPlayerPose(pimp.x, pimp.y, pimp.z - 1.3, 0, 0);
+    sim.equipWeapon("katana");
+    pimp.hp = 10;
+    sim.triggerMeleeSwing(true);
+    stepFrames(sim, 20);
+    expect(pimp.state).toBe("downed");
+    expect(
+      sim.pickups.some(
+        (p) => !p.collected && p.weaponId === "pimp-cane" && p.id.startsWith("drop-"),
+      ),
+    ).toBe(true);
+
+    // 2. Entering North VIP Office activates Boss The Black Dragon who drops Katana on KO
+    const boss = sim.patrons.find((p) => p.id === "boss-black-dragon");
+    expect(boss?.archetype).toBe("boss");
+    expect(boss?.weaponId).toBe("katana");
+    if (!boss) return;
+
+    sim.setPlayerPose(0, 0, 9.8, 0, 0);
+    sim.update(1 / 60, makeInput());
+    expect(sim.bossActive).toBe(true);
+    expect(sim.toast?.text).toContain("THE BLACK DRAGON");
+
+    sim.setPlayerPose(boss.x, boss.y, boss.z - 1.3, 0, 0);
+    boss.hp = 10;
+    sim.triggerMeleeSwing(true);
+    stepFrames(sim, 20);
+    expect(boss.state).toBe("downed");
+    expect(sim.pickups.some((p) => !p.collected && p.weaponId === "katana")).toBe(true);
+
+    // 3. Disco stair AI: climb UP from dance floor to East VIP Balcony & descend DOWN from North of VIP table
+    const simUp = new BrawlSimulation(false, createMemoryStorage(), "disco");
+    simUp.triggerBrawl();
+    const climber = simUp.patrons.find((p) => p.id === "disco-dancer-4");
+    expect(climber).toBeDefined();
+    if (!climber) return;
+    for (const p of simUp.patrons) {
+      if (p !== climber) {
+        p.state = "downed";
+        p.hp = 0;
+      }
+    }
+    climber.x = 7.5;
+    climber.y = 0;
+    climber.z = -3.0;
+    climber.lastHitByPlayer = true;
+    simUp.setPlayerPose(9.5, 3.2, 1.0, Math.PI, 0);
+    for (let i = 0; i < 420; i += 1) {
+      simUp.playerHp = PLAYER_MAX_HP;
+      simUp.update(1 / 30, makeInput());
+    }
+    expect(climber.y).toBeCloseTo(3.2, 1);
+
+    const simDown = new BrawlSimulation(false, createMemoryStorage(), "disco");
+    simDown.triggerBrawl();
+    const vip = simDown.patrons.find((p) => p.id === "disco-vip-3");
+    expect(vip).toBeDefined();
+    if (!vip) return;
+    for (const p of simDown.patrons) {
+      if (p !== vip) {
+        p.state = "downed";
+        p.hp = 0;
+      }
+    }
+    vip.lastHitByPlayer = true;
+    simDown.setPlayerPose(2.0, 0, -4.0, 0, 0);
+    for (let i = 0; i < 460; i += 1) {
+      simDown.playerHp = PLAYER_MAX_HP;
+      simDown.update(1 / 30, makeInput());
+    }
+    expect(vip.y).toBeLessThan(0.2);
+
+    // 4. spawnTestChaos on Disco works cleanly
+    const simChaos = new BrawlSimulation(true, createMemoryStorage(), "disco");
+    simChaos.spawnTestChaos(4);
+    expect(simChaos.brawlActive).toBe(true);
+    expect(simChaos.equippedWeapon).toBe("pimp-cane");
+    expect(simChaos.getKoCount()).toBeGreaterThanOrEqual(4);
+  });
+
+  it("runs The Prison scenario: yellow-line riot trigger, Guard non-friendly-fire AI, Iron Jaw Machete, and Catwalk stair AI", () => {
+    // 1. Crossing East yellow restricted line while calm triggers PRISON RIOT!
+    const simLine = new BrawlSimulation(false, createMemoryStorage(), "prison");
+    stepFrames(simLine, 3);
+    expect(simLine.brawlActive).toBe(false);
+
+    simLine.setPlayerPose(9.5, 0, 0.0, Math.PI / 2, 0);
+    stepFrames(simLine, 12, 1 / 60, makeInput({ moveY: -1 }));
+    expect(simLine.playerX).toBeGreaterThan(9.65);
+    expect(simLine.brawlActive).toBe(true);
+    expect(simLine.toast?.text).toContain("YELLOW LINE");
+
+    // 2. Guard faction AI: Guards NEVER target or damage each other during riot
+    const simGuards = new BrawlSimulation(false, createMemoryStorage(), "prison");
+    simGuards.triggerBrawl();
+    const guards = simGuards.patrons.filter((p) => p.faction === "guard");
+    expect(guards).toHaveLength(5);
+    for (const g of guards) {
+      expect(g.weaponId).toBe("police-baton");
+    }
+
+    // Isolate only the 5 guards on the cafeteria floor so if guards ever targeted guards, they would fight!
+    for (const p of simGuards.patrons) {
+      if (p.faction !== "guard") {
+        p.state = "downed";
+        p.hp = 0;
+      } else {
+        p.x = 0.0 + (p.index % 3) * 0.8;
+        p.y = 0;
+        p.z = -2.0;
+      }
+    }
+    // Park player far away on the stage/weight room
+    simGuards.setPlayerPose(6.0, 0, -8.2, 0, 0);
+    for (let i = 0; i < 120; i += 1) {
+      simGuards.playerHp = PLAYER_MAX_HP;
+      simGuards.update(1 / 30, makeInput());
+    }
+    for (const g of guards) {
+      expect(g.hp, `Guard ${g.id} took zero friendly fire from fellow guards`).toBe(g.maxHp);
+      expect(g.targetKind).toBe("player");
+    }
+
+    // 3. Boss Iron Jaw carries machete and drops it on KO
+    const simBoss = new BrawlSimulation(false, createMemoryStorage(), "prison");
+    stepFrames(simBoss, 3);
+    const boss = simBoss.patrons.find((p) => p.id === "boss-iron-jaw");
+    expect(boss?.weaponId).toBe("machete");
+    if (!boss) return;
+    simBoss.setPlayerPose(2.1, 0, 10.6, 0, 0);
+    simBoss.update(1 / 60, makeInput());
+    expect(simBoss.bossActive).toBe(true);
+    simBoss.setPlayerPose(boss.x, boss.y, boss.z - 1.3, 0, 0);
+    simBoss.equipWeapon("dumbbell");
+    boss.hp = 10;
+    simBoss.triggerMeleeSwing(true);
+    stepFrames(simBoss, 20);
+    expect(boss.state).toBe("downed");
+    expect(simBoss.pickups.some((p) => !p.collected && p.weaponId === "machete")).toBe(true);
+
+    // 4. Prison Catwalk stair AI: climb UP from cafeteria & descend DOWN from East Catwalk
+    const simUp = new BrawlSimulation(false, createMemoryStorage(), "prison");
+    simUp.triggerBrawl();
+    const inmate = simUp.patrons.find((p) => p.id === "inmate-6");
+    expect(inmate).toBeDefined();
+    if (!inmate) return;
+    for (const p of simUp.patrons) {
+      if (p !== inmate) {
+        p.state = "downed";
+        p.hp = 0;
+      }
+    }
+    inmate.x = -7.8;
+    inmate.y = 0;
+    inmate.z = 4.2;
+    inmate.lastHitByPlayer = true;
+    simUp.setPlayerPose(-2.5, 3.2, 8.7, Math.PI, 0);
+    for (let i = 0; i < 480; i += 1) {
+      simUp.playerHp = PLAYER_MAX_HP;
+      simUp.update(1 / 30, makeInput());
+    }
+    expect(inmate.y).toBeCloseTo(3.2, 1);
+
+    const simDown = new BrawlSimulation(false, createMemoryStorage(), "prison");
+    simDown.triggerBrawl();
+    const eastGuard = simDown.patrons.find((p) => p.id === "guard-catwalk-east");
+    expect(eastGuard).toBeDefined();
+    if (!eastGuard) return;
+    for (const p of simDown.patrons) {
+      if (p !== eastGuard) {
+        p.state = "downed";
+        p.hp = 0;
+      }
+    }
+    eastGuard.lastHitByPlayer = true;
+    simDown.setPlayerPose(-4.0, 0, -2.5, 0, 0);
+    for (let i = 0; i < 720; i += 1) {
+      simDown.playerHp = PLAYER_MAX_HP;
+      simDown.update(1 / 30, makeInput());
+    }
+    expect(eastGuard.y).toBeLessThan(0.2);
+
+    // 5. spawnTestChaos on Prison works cleanly
+    const simChaos = new BrawlSimulation(true, createMemoryStorage(), "prison");
+    simChaos.spawnTestChaos(4);
+    expect(simChaos.brawlActive).toBe(true);
+    expect(simChaos.equippedWeapon).toBe("police-baton");
+    expect(simChaos.getKoCount()).toBeGreaterThanOrEqual(4);
+  });
+
+  it("migrates legacy v1 records into biker-bar and persists per-level records independently in v2", () => {
+    const storage = createMemoryStorage();
+    // Seed legacy v1 record
+    storage.setItem(
+      RECORDS_STORAGE_KEY,
+      JSON.stringify({ bestScore: 4120, bestTimeSec: 88, bestCombo: 11, wins: 3 }),
+    );
+
+    const migrated = loadAllLevelRecords(storage);
+    expect(migrated["biker-bar"]).toEqual({
+      bestScore: 4120,
+      bestTimeSec: 88,
+      bestCombo: 11,
+      wins: 3,
+    });
+    expect(migrated.disco).toEqual({ bestScore: 0, bestTimeSec: 0, bestCombo: 0, wins: 0 });
+    expect(migrated.prison).toEqual({ bestScore: 0, bestTimeSec: 0, bestCombo: 0, wins: 0 });
+
+    // Winning on Disco writes v2 while preserving migrated biker-bar record
+    const sim = new BrawlSimulation(false, storage, "disco");
+    sim.score = 3900;
+    sim.elapsedSec = 94;
+    sim.maxCombo = 8;
+    sim.setVictory();
+
+    expect(storage.getItem(RECORDS_STORAGE_KEY_V2)).not.toBeNull();
+    expect(loadBarRecords(storage, "biker-bar").bestScore).toBe(4120);
+    expect(loadBarRecords(storage, "biker-bar").wins).toBe(3);
+    expect(loadBarRecords(storage, "disco").wins).toBe(1);
+    expect(loadBarRecords(storage, "disco").bestTimeSec).toBe(94);
+    expect(loadBarRecords(storage, "prison").wins).toBe(0);
+
+    // Selecting levels updates sim.records to match the active level
+    sim.selectLevel("biker-bar", true);
+    expect(sim.records.bestScore).toBe(4120);
+    sim.selectLevel("prison", true);
+    expect(sim.records.bestScore).toBe(0);
+    sim.selectLevel("disco", true);
+    expect(sim.records.wins).toBe(1);
+  });
+
+  it("navigates all tricky backroom, bar, DJ booth, solitary, and U-catwalk patrons to the player with zero soft-locks", () => {
+    const verifyPatronReachesTarget = (
+      levelId: "biker-bar" | "disco" | "prison",
+      patronId: string,
+      targetX: number,
+      targetY: number,
+      targetZ: number,
+      maxSteps = 420,
+    ): void => {
+      const sim = new BrawlSimulation(false, createMemoryStorage(), levelId);
+      sim.triggerBrawl();
+      sim.activateBoss();
+      const patron = sim.patrons.find((p) => p.id === patronId);
+      expect(patron, `missing patron ${patronId} in ${levelId}`).toBeDefined();
+      if (!patron) return;
+
+      for (const p of sim.patrons) {
+        if (p !== patron) {
+          p.state = "downed";
+          p.hp = 0;
+        }
+      }
+      patron.lastHitByPlayer = true;
+      sim.setPlayerPose(targetX, targetY, targetZ, 0, 0);
+
+      let reached = false;
+      for (let step = 0; step < maxSteps; step += 1) {
+        sim.playerHp = PLAYER_MAX_HP;
+        sim.update(1 / 30, makeInput());
+        const dXZ = Math.hypot(patron.x - targetX, patron.z - targetZ);
+        const dY = Math.abs(patron.y - targetY);
+        if (dXZ <= 2.4 && dY <= 0.8) {
+          reached = true;
+          break;
+        }
+      }
+      expect(
+        reached,
+        `${levelId}:${patronId} failed to reach (${String(targetX)},${String(targetY)},${String(targetZ)}); ended at (${patron.x.toFixed(2)},${patron.y.toFixed(2)},${patron.z.toFixed(2)})`,
+      ).toBe(true);
+    };
+
+    // Biker Bar: Sal exits hollow Island Bar, Big Red & Butch exit Backroom to West hall, Mezzanine corner turn
+    verifyPatronReachesTarget("biker-bar", "bartender-sal", 0.0, 0, -4.5);
+    verifyPatronReachesTarget("biker-bar", "boss-big-red", -6.0, 0, -2.0);
+    verifyPatronReachesTarget("biker-bar", "kitchen-bruiser", -6.0, 0, -2.0);
+    verifyPatronReachesTarget("biker-bar", "mezz-biker-4", 2.0, 3.2, 6.8);
+
+    // The Disco: DJ Disco Stu exits concave console pocket, Rico exits West Bar, Black Dragon & bodyguards exit VIP Office
+    verifyPatronReachesTarget("disco", "disco-dj", 0.0, 0, -2.0);
+    verifyPatronReachesTarget("disco", "disco-bartender", 0.0, 0, 0.0);
+    verifyPatronReachesTarget("disco", "boss-black-dragon", -6.0, 0, -2.0);
+    verifyPatronReachesTarget("disco", "disco-guard-1", 6.0, 0, -2.0);
+    verifyPatronReachesTarget("disco", "disco-vip-3", 0.0, 0, -2.0, 560);
+
+    // The Prison: Boss Iron Jaw exits Solitary around divider + off-center doorway, Cookie exits Kitchen, East Guard traverses U-catwalk to West arm
+    verifyPatronReachesTarget("prison", "boss-iron-jaw", -4.0, 0, -2.0, 520);
+    verifyPatronReachesTarget("prison", "prison-cook", -4.0, 0, -2.0, 520);
+    verifyPatronReachesTarget("prison", "guard-catwalk-east", -11.5, 3.2, -2.0, 620);
+  });
+
+  it("clamps dropped weapons inside arena walls, prevents mid-swing pickup swaps, and resets venue on openMainMenu", () => {
+    // 1. KO The Pimp right against the West Disco wall -> Gold Pimp Cane stays inside bounds & is pickupable
+    const sim = new BrawlSimulation(false, createMemoryStorage(), "disco");
+    stepFrames(sim, 3);
+    const pimp = sim.patrons.find((p) => p.id === "disco-pimp");
+    expect(pimp?.weaponId).toBe("pimp-cane");
+    if (!pimp) return;
+
+    pimp.x = -11.45;
+    pimp.y = 0;
+    pimp.z = 4.4;
+    pimp.hp = 10;
+    sim.setPlayerPose(-10.1, 0, 4.4, -Math.PI / 2, 0);
+    sim.equipWeapon("baseball-bat");
+    sim.triggerMeleeSwing(true);
+    stepFrames(sim, 20);
+
+    expect(pimp.state).toBe("downed");
+    const droppedCane = sim.pickups.find(
+      (p) => !p.collected && p.weaponId === "pimp-cane" && p.id.startsWith("drop-"),
+    );
+    expect(droppedCane).toBeDefined();
+    expect(droppedCane?.x).toBeGreaterThanOrEqual(-12.0 + 0.23);
+
+    // Aim at the dropped Gold Pimp Cane and pick it up cleanly
+    if (droppedCane) {
+      sim.setPlayerPose(droppedCane.x + 1.0, 0, droppedCane.z, -Math.PI / 2, -0.45);
+      expect(sim.tryPickupTargetedWeapon()).toBe(true);
+      expect(sim.equippedWeapon).toBe("pimp-cane");
+    }
+
+    // 2. Pressing pickup mid-swing does NOT swap weapon or corrupt durability
+    const nearPickup = sim.pickups.find((p) => !p.collected && p.id === "wp-disco-bottle-2");
+    if (nearPickup) {
+      sim.setPlayerPose(nearPickup.x + 1.0, 0, nearPickup.z, -Math.PI / 2, -0.2);
+      sim.equipWeapon("pimp-cane");
+      sim.triggerMeleeSwing(false);
+      expect(sim.swingTimer).toBeGreaterThan(0);
+      sim.update(1 / 60, makeInput({ justPressed: { bumperRight: true } }));
+      expect(sim.equippedWeapon).toBe("pimp-cane");
+    }
+
+    // 3. Returning to Main Menu after Victory resets corpses & brawl state cleanly
+    sim.setVictory();
+    expect(sim.mode).toBe("victory");
+    expect(sim.getRemainingPatrons()).toBe(0);
+    sim.activateEndOption("menu");
+    expect(sim.mode).toBe("menu");
+    expect(sim.brawlActive).toBe(false);
+    expect(sim.getRemainingPatrons()).toBe(sim.patrons.length);
+  });
+
+  it("ensures every world weapon pickup across all 3 levels is targetable and collectible", () => {
+    for (const levelId of ["biker-bar", "disco", "prison"] as const) {
+      const sim = new BrawlSimulation(false, createMemoryStorage(), levelId);
+      const totalPickups = sim.pickups.length;
+      expect(totalPickups).toBeGreaterThanOrEqual(20);
+
+      for (const wp of sim.level.weapons) {
+        const fresh = new BrawlSimulation(false, createMemoryStorage(), levelId);
+        // Find an unobstructed standing spot within 1.4m of the pickup on its floor elevation
+        const baseY =
+          wp.y >= 3.0 ? 3.2 : wp.y >= 0.5 && wp.y <= 0.75 && levelId === "disco" ? 0.72 : 0;
+        const offsets: readonly (readonly [number, number])[] = [
+          [0, -1.2],
+          [0, 1.2],
+          [-1.2, 0],
+          [1.2, 0],
+          [-0.9, -0.9],
+          [0.9, -0.9],
+          [-0.9, 0.9],
+          [0.9, 0.9],
+        ];
+        let picked = false;
+        for (const [ox, oz] of offsets) {
+          const px = wp.x + ox;
+          const pz = wp.z + oz;
+          const dx = wp.x - px;
+          const dz = wp.z - pz;
+          const dy = wp.y + 0.25 - (baseY + 1.62);
+          const yaw = Math.atan2(dx, dz);
+          const pitch = Math.atan2(dy, Math.hypot(dx, dz));
+          fresh.setPlayerPose(px, baseY, pz, yaw, pitch);
+          if (fresh.targetedPickup?.id === wp.id && fresh.tryPickupTargetedWeapon()) {
+            picked = true;
+            break;
+          }
+        }
+        expect(picked, `${levelId} pickup ${wp.id} must be targetable & collectible`).toBe(true);
+      }
+    }
   });
 });

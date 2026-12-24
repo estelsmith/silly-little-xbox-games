@@ -12,6 +12,11 @@ Variants (via params["variant"]):
   - "kitchen-cleaver" : Broad rectangular brushed-steel butcher blade with hang-hole & walnut grip
   - "machete"         : Heavy broad steel bush machete with dark wrapped handle & knuckle guard
   - "katana"          : Boss sword with crimson diamond-wrapped hilt, gold square tsuba & curved blade
+  - "pimp-cane"       : Glossy ebony shaft, crimson velvet grip, gold ferrule & ornate faceted gold head
+  - "nunchucks"       : Twin lacquered red-mahogany handles joined by chunky silver steel chain links
+  - "police-baton"    : Black rubberized tactical tonfa/nightstick with ribbed grip, side handle & steel tip
+  - "cafeteria-tray"  : Stamped brushed-steel institutional prison cafeteria tray with recessed compartments
+  - "dumbbell"        : Heavy cast-iron hexagonal gym dumbbell with knurled chrome handle & hex weight plates
 """
 
 from __future__ import annotations
@@ -740,6 +745,537 @@ def build_katana(bpy: Any) -> None:
     new_mesh_object(bpy, "KatanaBladeEdge", bm_hamon, mat_hamon)
 
 
+def add_beam(
+    bm: bmesh.types.BMesh,
+    p0: tuple[float, float, float],
+    p1: tuple[float, float, float],
+    width: float,
+    thickness: float | None = None,
+) -> None:
+    """Add a square/rectangular beam connecting p0 to p1 cleanly."""
+    v0 = Vector(p0)
+    v1 = Vector(p1)
+    delta = v1 - v0
+    length = delta.length
+    if length < 1e-6:
+        return
+    t = thickness if thickness is not None else width
+    mid = (v0 + v1) * 0.5
+    quat = Vector((0.0, 0.0, 1.0)).rotation_difference(delta.normalized())
+    tmp = bmesh.new()
+    bmesh.ops.create_cube(tmp, size=1.0)
+    bmesh.ops.transform(tmp, matrix=Matrix.Diagonal((width, t, length, 1.0)), verts=tmp.verts)
+    xform = Matrix.Translation(mid) @ quat.to_matrix().to_4x4()
+    bmesh.ops.transform(tmp, matrix=xform, verts=tmp.verts)
+    merge_tmp(bm, tmp)
+
+
+def build_pimp_cane(bpy: Any) -> None:
+    """Glossy ebony shaft + ornate golden knob/head + crimson velvet grip + gold ferrule, 0.96m tall."""
+    mat_ebony = make_material(bpy, "CaneEbonyShaft", "#1B171D", roughness=0.24, metallic=0.08)
+    mat_gold = make_material(bpy, "CaneOrnateGold", "#F2C13E", roughness=0.22, metallic=0.66)
+    mat_velvet = make_material(bpy, "CaneVelvetGrip", "#8E1944", roughness=0.72)
+    mat_gem = make_material(
+        bpy,
+        "CaneRubyGem",
+        "#FF2E54",
+        roughness=0.12,
+        metallic=0.18,
+        emission_hex="#E01E44",
+        emission_strength=0.45,
+    )
+
+    # Bottom gold ferrule tip (z: 0.000 -> 0.068) + ornate top collar & bold faceted gold orb/diamond head
+    bm_gold = bmesh.new()
+    add_lofted_rings(
+        bm_gold,
+        [
+            (0.0, 0.0, 0.000, 0.014, 0.014),
+            (0.0, 0.0, 0.012, 0.016, 0.016),
+            (0.0, 0.0, 0.056, 0.0185, 0.0185),
+            (0.0, 0.0, 0.068, 0.0215, 0.0215),
+            (0.0, 0.0, 0.076, 0.0190, 0.0190),
+        ],
+        segments=8,
+        angle_offset=math.pi / 8.0,
+    )
+    # Decorative gold trim rings framing the velvet grip section
+    for rz in (0.618, 0.674, 0.730, 0.786):
+        add_cylinder(bm_gold, 0.0265, 0.0265, 0.012, segments=8, loc=(0.0, 0.0, rz))
+
+    # Ornate flared neck collar rising into chunky faceted golden cane head (z: 0.790 -> 0.960)
+    add_lofted_rings(
+        bm_gold,
+        [
+            (0.0, 0.0, 0.790, 0.023, 0.023),
+            (0.0, 0.0, 0.818, 0.032, 0.032),
+            (0.0, 0.0, 0.834, 0.026, 0.026),
+            (0.0, 0.0, 0.858, 0.044, 0.044),
+            (0.0, 0.0, 0.896, 0.052, 0.052),
+            (0.0, 0.0, 0.934, 0.042, 0.042),
+            (0.0, 0.0, 0.952, 0.026, 0.026),
+            (0.0, 0.0, 0.960, 0.012, 0.012),
+        ],
+        segments=8,
+        angle_offset=math.pi / 8.0,
+    )
+    # Four decorative gold crown ribs around the knob equator for bold 10-foot silhouette
+    for i in range(4):
+        ang = i * (math.pi / 2.0)
+        add_box(
+            bm_gold,
+            (0.018, 0.018, 0.068),
+            loc=(math.cos(ang) * 0.047, math.sin(ang) * 0.047, 0.896),
+            rot=(0.0, 0.0, ang),
+        )
+    new_mesh_object(bpy, "PimpCaneGoldFittings", bm_gold, mat_gold)
+
+    # Glossy tapered dark ebony cane shaft (z: 0.066 -> 0.795)
+    bm_ebony = bmesh.new()
+    add_lofted_rings(
+        bm_ebony,
+        [
+            (0.0, 0.0, 0.066, 0.0185, 0.0185),
+            (0.0, 0.0, 0.420, 0.0205, 0.0205),
+            (0.0, 0.0, 0.795, 0.0228, 0.0228),
+        ],
+        segments=8,
+        angle_offset=math.pi / 8.0,
+    )
+    new_mesh_object(bpy, "PimpCaneEbonyShaft", bm_ebony, mat_ebony)
+
+    # Plush crimson-plum velvet upper grip band (z: 0.620 -> 0.784)
+    bm_velvet = bmesh.new()
+    add_lofted_rings(
+        bm_velvet,
+        [
+            (0.0, 0.0, 0.620, 0.0246, 0.0246),
+            (0.0, 0.0, 0.784, 0.0252, 0.0252),
+        ],
+        segments=8,
+        angle_offset=math.pi / 8.0,
+    )
+    new_mesh_object(bpy, "PimpCaneVelvetGrip", bm_velvet, mat_velvet)
+
+    # Faceted ruby jewel inlays on the golden knob & top finial
+    bm_gem = bmesh.new()
+    for i in range(4):
+        ang = (math.pi / 4.0) + i * (math.pi / 2.0)
+        add_box(
+            bm_gem,
+            (0.020, 0.020, 0.024),
+            loc=(math.cos(ang) * 0.047, math.sin(ang) * 0.047, 0.896),
+            rot=(0.0, 0.0, ang),
+        )
+    add_box(bm_gem, (0.024, 0.024, 0.016), loc=(0.0, 0.0, 0.952), rot=(0.0, 0.0, math.pi / 4.0))
+    new_mesh_object(bpy, "PimpCaneRubyGems", bm_gem, mat_gem)
+
+
+def build_nunchucks(bpy: Any) -> None:
+    """Twin lacquered red-mahogany handles joined by chunky steel chain links, 0.48m tall, grip at origin."""
+    mat_wood = make_material(bpy, "NunchuckRedMahogany", "#821E18", roughness=0.28)
+    mat_grip = make_material(bpy, "NunchuckDarkGrip", "#1C1A1D", roughness=0.76)
+    mat_gold = make_material(bpy, "NunchuckGoldBands", "#EAB942", roughness=0.24, metallic=0.66)
+    mat_steel = make_material(bpy, "NunchuckSteelChain", "#DCE5F0", roughness=0.20, metallic=0.60)
+
+    bm_wood = bmesh.new()
+    bm_grip = bmesh.new()
+    bm_gold = bmesh.new()
+    bm_steel = bmesh.new()
+
+    def add_handle(xform: Matrix) -> None:
+        """Build a 0.34m octagonal hardwood nunchuck handle along local Z (-0.17..+0.17)."""
+        # Main lacquered mahogany body
+        tmp_w = bmesh.new()
+        add_lofted_rings(
+            tmp_w,
+            [
+                (0.0, 0.0, -0.170, 0.0205, 0.0205),
+                (0.0, 0.0, -0.040, 0.0195, 0.0195),
+                (0.0, 0.0, 0.148, 0.0168, 0.0168),
+            ],
+            segments=8,
+            angle_offset=math.pi / 8.0,
+        )
+        bmesh.ops.transform(tmp_w, matrix=xform, verts=tmp_w.verts)
+        merge_tmp(bm_wood, tmp_w)
+
+        # Dark ribbed grip bands on lower half
+        tmp_g = bmesh.new()
+        for gz in (-0.132, -0.098, -0.064, -0.030):
+            add_cylinder(tmp_g, 0.0216, 0.0216, 0.014, segments=8, loc=(0.0, 0.0, gz))
+        bmesh.ops.transform(tmp_g, matrix=xform, verts=tmp_g.verts)
+        merge_tmp(bm_grip, tmp_g)
+
+        # Gold decorative butt cap & upper ferrule collar
+        tmp_au = bmesh.new()
+        add_lofted_rings(
+            tmp_au,
+            [
+                (0.0, 0.0, -0.180, 0.0180, 0.0180),
+                (0.0, 0.0, -0.168, 0.0218, 0.0218),
+                (0.0, 0.0, -0.152, 0.0218, 0.0218),
+            ],
+            segments=8,
+            angle_offset=math.pi / 8.0,
+        )
+        add_lofted_rings(
+            tmp_au,
+            [
+                (0.0, 0.0, 0.118, 0.0185, 0.0185),
+                (0.0, 0.0, 0.150, 0.0182, 0.0182),
+            ],
+            segments=8,
+            angle_offset=math.pi / 8.0,
+        )
+        bmesh.ops.transform(tmp_au, matrix=xform, verts=tmp_au.verts)
+        merge_tmp(bm_gold, tmp_au)
+
+        # Steel top cap & chain swivel eyelet
+        tmp_st = bmesh.new()
+        add_lofted_rings(
+            tmp_st,
+            [
+                (0.0, 0.0, 0.148, 0.0172, 0.0172),
+                (0.0, 0.0, 0.168, 0.0150, 0.0150),
+            ],
+            segments=8,
+            angle_offset=math.pi / 8.0,
+        )
+        add_box(tmp_st, (0.014, 0.010, 0.024), loc=(0.0, 0.0, 0.178))
+        bmesh.ops.transform(tmp_st, matrix=xform, verts=tmp_st.verts)
+        merge_tmp(bm_steel, tmp_st)
+
+    # Primary held handle centered right at origin (0, 0, 0), upright along +Z
+    left_xform = Matrix.Translation(Vector((0.0, 0.0, 0.0)))
+    add_handle(left_xform)
+
+    # Swinging second handle offset along +X and tilted outward for iconic nunchuck silhouette
+    right_xform = (
+        Matrix.Translation(Vector((0.158, 0.0, -0.012)))
+        @ Euler((0.0, -0.34, 0.0), "XYZ").to_matrix().to_4x4()
+    )
+    add_handle(right_xform)
+
+    # Chunky blocky steel chain links arcing cleanly from primary top (0, 0, 0.184) to second top
+    p_start = left_xform @ Vector((0.0, 0.0, 0.184))
+    p_end = right_xform @ Vector((0.0, 0.0, 0.184))
+    p_mid = Vector(((p_start.x + p_end.x) * 0.5, 0.0, max(p_start.z, p_end.z) + 0.118))
+
+    def add_chain_link(center: Vector, tangent: Vector, twist_rad: float) -> None:
+        """Chunky faceted open rectangular chain link (4 solid steel bars)."""
+        tmp = bmesh.new()
+        link_len = 0.044
+        link_wid = 0.028
+        bar_t = 0.0085
+        half_l = (link_len - bar_t) * 0.5
+        half_w = (link_wid - bar_t) * 0.5
+        add_box(tmp, (bar_t, bar_t, link_len), loc=(-half_w, 0.0, 0.0))
+        add_box(tmp, (bar_t, bar_t, link_len), loc=(half_w, 0.0, 0.0))
+        add_box(tmp, (link_wid, bar_t, bar_t), loc=(0.0, 0.0, -half_l))
+        add_box(tmp, (link_wid, bar_t, bar_t), loc=(0.0, 0.0, half_l))
+        quat = Vector((0.0, 0.0, 1.0)).rotation_difference(tangent.normalized())
+        twist = Euler((0.0, 0.0, twist_rad), "XYZ").to_matrix().to_4x4()
+        xform = Matrix.Translation(center) @ quat.to_matrix().to_4x4() @ twist
+        bmesh.ops.transform(tmp, matrix=xform, verts=tmp.verts)
+        merge_tmp(bm_steel, tmp)
+
+    # 5 interlocking links sampled along quadratic Bezier arc
+    num_links = 5
+    for idx in range(num_links):
+        t = (idx + 0.5) / num_links
+        u = 1.0 - t
+        pos = (u * u) * p_start + (2.0 * u * t) * p_mid + (t * t) * p_end
+        deriv = 2.0 * u * (p_mid - p_start) + 2.0 * t * (p_end - p_mid)
+        twist = 0.0 if idx % 2 == 0 else math.pi * 0.5
+        add_chain_link(pos, deriv, twist)
+
+    new_mesh_object(bpy, "NunchuckMahoganyHandles", bm_wood, mat_wood)
+    new_mesh_object(bpy, "NunchuckGripBands", bm_grip, mat_grip)
+    new_mesh_object(bpy, "NunchuckGoldFerrules", bm_gold, mat_gold)
+    new_mesh_object(bpy, "NunchuckSteelChain", bm_steel, mat_steel)
+
+
+def build_police_baton(bpy: Any) -> None:
+    """Classic black rubberized PR-24 tonfa/nightstick, 0.62m tall, side handle facing -Y."""
+    mat_shaft = make_material(bpy, "BatonPolymerBlack", "#22252C", roughness=0.40)
+    mat_rubber = make_material(bpy, "BatonRubberGrip", "#2E323B", roughness=0.78)
+    mat_steel = make_material(bpy, "BatonSteelTip", "#DCE4EE", roughness=0.22, metallic=0.60)
+    mat_blue = make_material(bpy, "BatonPoliceBand", "#2E78D8", roughness=0.34, metallic=0.25)
+
+    # Main satin-black striking shaft & T-junction collar (z: 0.025 -> 0.588)
+    bm_shaft = bmesh.new()
+    add_lofted_rings(
+        bm_shaft,
+        [
+            (0.0, 0.0, 0.025, 0.0205, 0.0205),
+            (0.0, 0.0, 0.180, 0.0215, 0.0215),
+            (0.0, 0.0, 0.192, 0.0265, 0.0265),
+            (0.0, 0.0, 0.232, 0.0265, 0.0265),
+            (0.0, 0.0, 0.244, 0.0220, 0.0220),
+            (0.0, 0.0, 0.588, 0.0215, 0.0215),
+        ],
+        segments=8,
+        angle_offset=math.pi / 8.0,
+    )
+    # Reinforced collar block at T-junction supporting side tonfa handle
+    add_box(bm_shaft, (0.044, 0.056, 0.048), loc=(0.0, -0.018, 0.212))
+    # Side tonfa core stem projecting along -Y (glTF +Z forward)
+    add_cylinder(
+        bm_shaft,
+        0.0175,
+        0.0165,
+        0.135,
+        segments=8,
+        loc=(0.0, -0.088, 0.212),
+        rot=(math.pi * 0.5, 0.0, 0.0),
+    )
+    new_mesh_object(bpy, "PoliceBatonShaft", bm_shaft, mat_shaft)
+
+    # Ribbed rubberized rear grip & perpendicular tonfa side handle grip + end guard knob
+    bm_rubber = bmesh.new()
+    # Rear lower handle sleeve + 5 chunky grip ribs
+    add_lofted_rings(
+        bm_rubber,
+        [
+            (0.0, 0.0, 0.036, 0.0230, 0.0230),
+            (0.0, 0.0, 0.172, 0.0230, 0.0230),
+        ],
+        segments=8,
+        angle_offset=math.pi / 8.0,
+    )
+    for i in range(5):
+        rz = 0.052 + i * 0.026
+        add_cylinder(bm_rubber, 0.0252, 0.0252, 0.012, segments=8, loc=(0.0, 0.0, rz))
+
+    # Side handle rubber grip ribs + flared palm guard knob at tip (-Y)
+    for i in range(4):
+        ry = -0.058 - i * 0.022
+        add_cylinder(
+            bm_rubber,
+            0.0210,
+            0.0210,
+            0.011,
+            segments=8,
+            loc=(0.0, ry, 0.212),
+            rot=(math.pi * 0.5, 0.0, 0.0),
+        )
+    # Flared rubber pommel cap on end of side handle
+    add_cylinder(
+        bm_rubber,
+        0.0260,
+        0.0220,
+        0.024,
+        segments=8,
+        loc=(0.0, -0.152, 0.212),
+        rot=(math.pi * 0.5, 0.0, 0.0),
+    )
+    new_mesh_object(bpy, "PoliceBatonRubberGrips", bm_rubber, mat_rubber)
+
+    # Brushed steel striking tip, lower pommel cap, collar ring & side-handle stud
+    bm_steel = bmesh.new()
+    # Lower steel pommel resting flush on z=0
+    add_lofted_rings(
+        bm_steel,
+        [
+            (0.0, 0.0, 0.000, 0.022, 0.022),
+            (0.0, 0.0, 0.016, 0.027, 0.027),
+            (0.0, 0.0, 0.032, 0.024, 0.024),
+        ],
+        segments=8,
+        angle_offset=math.pi / 8.0,
+    )
+    # Brushed steel striking tip cap (z: 0.584 -> 0.620)
+    add_lofted_rings(
+        bm_steel,
+        [
+            (0.0, 0.0, 0.584, 0.0226, 0.0226),
+            (0.0, 0.0, 0.608, 0.0220, 0.0220),
+            (0.0, 0.0, 0.620, 0.0145, 0.0145),
+        ],
+        segments=8,
+        angle_offset=math.pi / 8.0,
+    )
+    # Steel reinforcement collar above T-junction + side-handle tip button
+    add_cylinder(bm_steel, 0.0245, 0.0245, 0.014, segments=8, loc=(0.0, 0.0, 0.248))
+    add_cylinder(
+        bm_steel,
+        0.015,
+        0.013,
+        0.010,
+        segments=8,
+        loc=(0.0, -0.166, 0.212),
+        rot=(math.pi * 0.5, 0.0, 0.0),
+    )
+    new_mesh_object(bpy, "PoliceBatonSteelHardware", bm_steel, mat_steel)
+
+    # Crisp tactical police-blue identification band above collar
+    bm_blue = bmesh.new()
+    add_cylinder(bm_blue, 0.0238, 0.0238, 0.020, segments=8, loc=(0.0, 0.0, 0.268))
+    new_mesh_object(bpy, "PoliceBatonBlueBand", bm_blue, mat_blue)
+
+
+def build_cafeteria_tray(bpy: Any) -> None:
+    """Stamped brushed-steel institutional cafeteria tray (0.44 x 0.32 x 0.04m) with 5 recessed wells."""
+    mat_steel = make_material(bpy, "TrayBrushedSteel", "#C8D0D8", roughness=0.30, metallic=0.52)
+    mat_well = make_material(bpy, "TrayRecessedWell", "#8B95A1", roughness=0.44, metallic=0.36)
+    mat_rim = make_material(bpy, "TrayRolledRim", "#E4ECF4", roughness=0.20, metallic=0.58)
+
+    w = 0.440
+    d = 0.320
+    h = 0.040
+    wall_t = 0.016
+
+    # Stamped brushed-steel tray body: solid base, perimeter walls, and internal compartment dividers
+    bm_steel = bmesh.new()
+    # Flat stamped base plate resting flush on z=0
+    add_box(bm_steel, (w - 0.032, d - 0.032, 0.010), loc=(0.0, 0.0, 0.005))
+
+    # Outer sloped/stepped perimeter walls (z: 0.006 -> 0.034)
+    add_box(bm_steel, (w - 0.014, wall_t, 0.028), loc=(0.0, -d * 0.5 + 0.015, 0.020))
+    add_box(bm_steel, (w - 0.014, wall_t, 0.028), loc=(0.0, d * 0.5 - 0.015, 0.020))
+    add_box(bm_steel, (wall_t, d - 0.014, 0.028), loc=(-w * 0.5 + 0.015, 0.0, 0.020))
+    add_box(bm_steel, (wall_t, d - 0.014, 0.028), loc=(w * 0.5 - 0.015, 0.0, 0.020))
+
+    # Authentic 5-compartment stamped prison tray divider ridges (z: 0.010 -> 0.031)
+    # Main horizontal divider separating upper side-dish row (+Y) from lower main entree row (-Y)
+    add_box(bm_steel, (w - 0.038, 0.014, 0.021), loc=(0.0, 0.026, 0.0205))
+    # Upper row: two vertical dividers creating 3 side/cup compartments
+    add_box(bm_steel, (0.014, 0.118, 0.021), loc=(-0.068, 0.088, 0.0205))
+    add_box(bm_steel, (0.014, 0.118, 0.021), loc=(0.072, 0.088, 0.0205))
+    # Lower row: vertical divider separating big main entree well (left) from utensil/dessert slot (right)
+    add_box(bm_steel, (0.014, 0.164, 0.021), loc=(0.072, -0.058, 0.0205))
+    new_mesh_object(bpy, "CafeteriaTrayBody", bm_steel, mat_steel)
+
+    # Slightly darker muted-steel recessed well floors for crisp visual separation of compartments
+    bm_well = bmesh.new()
+    well_specs = [
+        # (cx, cy, sx, sy)
+        (-0.136, 0.088, 0.116, 0.104),  # top-left side well
+        (0.002, 0.088, 0.120, 0.104),   # top-center side well
+        (0.138, 0.088, 0.112, 0.104),   # top-right cup/milk well
+        (-0.064, -0.058, 0.254, 0.146), # bottom-left main entree well
+        (0.138, -0.058, 0.112, 0.146),  # bottom-right silverware/dessert well
+    ]
+    for wx, wy, sx, sy in well_specs:
+        add_box(bm_well, (sx, sy, 0.004), loc=(wx, wy, 0.012))
+    new_mesh_object(bpy, "CafeteriaTrayWells", bm_well, mat_well)
+
+    # Crisp rolled polished outer lip rim & side grip flanges (z: 0.032 -> 0.040)
+    bm_rim = bmesh.new()
+    rim_h = 0.009
+    rim_z = h - rim_h * 0.5
+    add_box(bm_rim, (w, 0.018, rim_h), loc=(0.0, -d * 0.5 + 0.009, rim_z))
+    add_box(bm_rim, (w, 0.018, rim_h), loc=(0.0, d * 0.5 - 0.009, rim_z))
+    add_box(bm_rim, (0.018, d, rim_h), loc=(-w * 0.5 + 0.009, 0.0, rim_z))
+    add_box(bm_rim, (0.018, d, rim_h), loc=(w * 0.5 - 0.009, 0.0, rim_z))
+    # Subtle raised divider caps catching overhead highlights
+    add_box(bm_rim, (w - 0.040, 0.008, 0.004), loc=(0.0, 0.026, 0.032))
+    add_box(bm_rim, (0.008, 0.116, 0.004), loc=(-0.068, 0.088, 0.032))
+    add_box(bm_rim, (0.008, 0.116, 0.004), loc=(0.072, 0.088, 0.032))
+    add_box(bm_rim, (0.008, 0.162, 0.004), loc=(0.072, -0.058, 0.032))
+    new_mesh_object(bpy, "CafeteriaTrayRim", bm_rim, mat_rim)
+
+
+def build_dumbbell(bpy: Any) -> None:
+    """Heavy cast-iron hexagonal gym dumbbell (0.38m wide), resting flat on hex faces at z=0."""
+    mat_iron = make_material(bpy, "DumbbellCastIron", "#2C3038", roughness=0.54, metallic=0.36)
+    mat_chrome = make_material(bpy, "DumbbellChromeBar", "#E2E9F2", roughness=0.18, metallic=0.62)
+    mat_stripe = make_material(bpy, "DumbbellCrimsonCollar", "#CC2228", roughness=0.40)
+
+    # Flat-bottomed hex radius: circumradius R = 0.090 -> flat-to-flat height = R * sqrt(3) = 0.1559m
+    # Center bar at z_c = R * sqrt(3) / 2 = 0.07794 so bottom hex flats sit strictly on z = 0.0!
+    hex_r = 0.090
+    z_c = hex_r * math.sqrt(3.0) * 0.5
+
+    # Knurled chrome bar running along X (-0.098 .. +0.098) + end bolt caps
+    bm_chrome = bmesh.new()
+    add_cylinder(
+        bm_chrome,
+        0.0185,
+        0.0185,
+        0.196,
+        segments=8,
+        loc=(0.0, 0.0, z_c),
+        rot=(0.0, math.pi * 0.5, 0.0),
+    )
+    # Raised knurled grip bands along center of handle
+    for i in range(7):
+        kx = -0.054 + i * 0.018
+        add_cylinder(
+            bm_chrome,
+            0.0212,
+            0.0212,
+            0.010,
+            segments=8,
+            loc=(kx, 0.0, z_c),
+            rot=(0.0, math.pi * 0.5, 0.0),
+        )
+    # Chunky chrome locking collars & recessed outer end bolts
+    for sx in (-1.0, 1.0):
+        add_cylinder(
+            bm_chrome,
+            0.029,
+            0.029,
+            0.018,
+            segments=8,
+            loc=(sx * 0.088, 0.0, z_c),
+            rot=(0.0, math.pi * 0.5, 0.0),
+        )
+        add_cylinder(
+            bm_chrome,
+            0.022,
+            0.022,
+            0.014,
+            segments=6,
+            loc=(sx * 0.188, 0.0, z_c),
+            rot=(0.0, math.pi * 0.5, 0.0),
+        )
+    new_mesh_object(bpy, "DumbbellChromeHandle", bm_chrome, mat_chrome)
+
+    # Bold crimson weight-class accent rings between collar and iron heads
+    bm_stripe = bmesh.new()
+    for sx in (-1.0, 1.0):
+        add_cylinder(
+            bm_stripe,
+            0.044,
+            0.044,
+            0.012,
+            segments=6,
+            loc=(sx * 0.100, 0.0, z_c),
+            rot=(0.0, math.pi * 0.5, 0.0),
+        )
+    new_mesh_object(bpy, "DumbbellCrimsonRings", bm_stripe, mat_stripe)
+
+    # Heavy beveled cast-iron hexagonal weight heads (x: +-0.104 -> +-0.190 -> total width 0.380m)
+    bm_iron = bmesh.new()
+    for sx in (-1.0, 1.0):
+        # Build hex prism along local Z first with vertices at 0, 60, 120... deg
+        # After rotating +90 deg around Y, local X -> -Z and local Y -> Y;
+        # wait: with angle_offset = pi/6 (30 deg), vertices in local XY have y = +-R, x = +-R*sqrt(3)/2!
+        # After rot=(0, pi/2, 0), local X maps to world -Z, so world Z spans [-R*sqrt(3)/2, +R*sqrt(3)/2]
+        # giving dead-flat horizontal faces on bottom and top!
+        tmp_hex = bmesh.new()
+        add_lofted_rings(
+            tmp_hex,
+            [
+                (0.0, 0.0, -0.043, hex_r * 0.80, hex_r * 0.80),
+                (0.0, 0.0, -0.032, hex_r, hex_r),
+                (0.0, 0.0, 0.032, hex_r, hex_r),
+                (0.0, 0.0, 0.043, hex_r * 0.80, hex_r * 0.80),
+            ],
+            segments=6,
+            angle_offset=math.pi / 6.0,
+        )
+        xform = (
+            Matrix.Translation(Vector((sx * 0.147, 0.0, z_c)))
+            @ Euler((0.0, math.pi * 0.5, 0.0), "XYZ").to_matrix().to_4x4()
+        )
+        bmesh.ops.transform(tmp_hex, matrix=xform, verts=tmp_hex.verts)
+        merge_tmp(bm_iron, tmp_hex)
+    new_mesh_object(bpy, "DumbbellIronWeights", bm_iron, mat_iron)
+
+
 def build_model(bpy: Any, params: dict[str, Any]) -> None:
     variant = str(params.get("variant", "beer-bottle"))
     builders = {
@@ -750,6 +1286,11 @@ def build_model(bpy: Any, params: dict[str, Any]) -> None:
         "kitchen-cleaver": build_kitchen_cleaver,
         "machete": build_machete,
         "katana": build_katana,
+        "pimp-cane": build_pimp_cane,
+        "nunchucks": build_nunchucks,
+        "police-baton": build_police_baton,
+        "cafeteria-tray": build_cafeteria_tray,
+        "dumbbell": build_dumbbell,
     }
     builder = builders.get(variant)
     if builder is None:
