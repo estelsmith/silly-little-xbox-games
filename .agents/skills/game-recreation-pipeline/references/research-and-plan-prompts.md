@@ -2,15 +2,15 @@
 
 Substitute `<GAME_NAME>`, `<GAME_ID>`, `<RUNTIME>` (`3D Babylon.js` or `2D Excalibur`),
 `<REPO_ROOT>`, `<SKILL_DIR>` (absolute path to `.agents/skills/game-recreation-pipeline`), and
-`<SCRATCH_DIR>` (`<appDataDir>/brain/<conversation-id>/scratch/<game-id>`) before invoking each
-subagent with `TypeName: "self"`.
+`<SCRATCH_DIR>`, plus the agent placeholders `<AGENT_TYPE>`, `<READ_TOOL>`, and `<SEARCH_TOOL>`
+from the **Agent Compatibility** table in `SKILL.md`, before invoking each subagent.
 
 ---
 
 ## Phase 1A — `Game Researcher`
 
 - **Role:** `Game Researcher`
-- **TypeName:** `self`
+- **Agent type:** `<AGENT_TYPE>`
 - **Runs in parallel with:** `Codebase Researcher`
 
 ````markdown
@@ -22,7 +22,7 @@ PC Keyboard/Mouse, `<RUNTIME>`).
 
 ### Tasks
 
-1. **Research Core Gameplay & Design (`search_web`):**
+1. **Research Core Gameplay & Design (`<SEARCH_TOOL>`):**
    - Visual identity & aesthetics: camera perspective, art style, color palette, lighting/time-of-day
      mood, environments/biomes/landmarks, character/enemy silhouettes, UI/HUD layout, menus/overlays,
      and iconic visual hooks.
@@ -46,7 +46,7 @@ PC Keyboard/Mouse, `<RUNTIME>`).
        `--xbox-id <PRODUCT_ID>` directly for Xbox / Microsoft Store titles, or
        `--steam-appid <APP_ID>` / `--steam-search "<GAME_NAME>"` for Steam titles.)
      - **Console-exclusive / retro / Nintendo / PlayStation / indie / mobile games (not on Steam or
-       Xbox Store):** Find 4–8 direct public screenshot URLs via `search_web` (official press kits,
+       Xbox Store):** Find 4–8 direct public screenshot URLs via `<SEARCH_TOOL>` (official press kits,
        publisher pages, Xbox Wire, Nintendo/PlayStation media galleries, itch.io, Wikimedia
        Commons, wiki.gg, or MobyGames) and validate/save them with:
        ```bash
@@ -55,7 +55,7 @@ PC Keyboard/Mouse, `<RUNTIME>`).
      - Never attempt to bypass CAPTCHAs, Cloudflare challenges, or bot gates—if a host blocks
        download, pick another public URL.
    - Verify every downloaded file is a real image (valid dimensions & non-HTML) and **visually
-     inspect at least 4–8 of them using `read_file`** so your breakdown captures real hex colors,
+     inspect at least 4–8 of them using `<READ_TOOL>`** so your breakdown captures real hex colors,
      exact HUD/hotbar/menu placement, character proportions, and lighting!
 
 3. **Write Research Report (`<SCRATCH_DIR>/research.md`):**
@@ -84,7 +84,7 @@ screenshot count & paths, and key visual/gameplay highlights.
 ## Phase 1B — `Codebase Researcher`
 
 - **Role:** `Codebase Researcher`
-- **TypeName:** `self`
+- **Agent type:** `<AGENT_TYPE>`
 - **Runs in parallel with:** `Game Researcher`
 
 ```markdown
@@ -143,7 +143,7 @@ registry game count, local asset tooling status, and top constraints.
 ## Phase 2 — `Game Planner`
 
 - **Role:** `Game Planner`
-- **TypeName:** `self`
+- **Agent type:** `<AGENT_TYPE>`
 - **Runs after:** Phase 1 completes
 
 ```markdown
@@ -157,7 +157,7 @@ guardrail in this repository.
 
 1. `<SCRATCH_DIR>/research.md`
 2. `<SCRATCH_DIR>/codebase-brief.md`
-3. Visually inspect 2–4 representative screenshots in `<SCRATCH_DIR>/refs/` with `read_file` so
+3. Visually inspect 2–4 representative screenshots in `<SCRATCH_DIR>/refs/` with `<READ_TOOL>` so
    your visual direction, lighting, proportions, and HUD layout nail the reference game's vibe.
 4. Briefly inspect the primary reference game named in `codebase-brief.md` (`index.ts`, asset
    manifest, and `e2e/<ref>.spec.ts`).

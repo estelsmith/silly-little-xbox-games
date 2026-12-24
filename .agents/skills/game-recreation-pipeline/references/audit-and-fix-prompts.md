@@ -1,14 +1,15 @@
 # Phase 5, Phase 6 & Phase 7 Subagent Prompt Templates
 
-Substitute `<GAME_NAME>`, `<GAME_ID>`, `<RUNTIME>`, and `<SCRATCH_DIR>` before invoking each
-subagent with `TypeName: "self"`.
+Substitute `<GAME_NAME>`, `<GAME_ID>`, `<RUNTIME>`, `<SCRATCH_DIR>`, and the agent placeholders
+`<AGENT_TYPE>` and `<READ_TOOL>` (see **Agent Compatibility** in `SKILL.md`) before invoking each
+subagent.
 
 ---
 
 ## Phase 5 — `Gameplay Bug Hunter`
 
 - **Role:** `Gameplay Bug Hunter`
-- **TypeName:** `self`
+- **Agent type:** `<AGENT_TYPE>`
 - **Runs after:** Phase 4 (`yarn verify` + `yarn test:e2e` green)
 
 ```markdown
@@ -51,7 +52,7 @@ Read `<SCRATCH_DIR>/research.md`, `<SCRATCH_DIR>/plan.md`, and the source files 
 2. Fix all real gameplay bugs directly and add targeted regression unit tests in
    `src/games/<GAME_ID>/*.test.ts` (and E2E assertions if applicable).
 3. If a fix intentionally alters rendered visuals, run `yarn test:e2e:update` and visually inspect
-   the updated screenshots with `read_file`.
+   the updated screenshots with `<READ_TOOL>`.
 4. Run `yarn format`, `yarn verify`, and `yarn test:e2e` (without `:update`) until 100% green.
 
 Return a concise summary (≤ 25 lines) listing the bugs found and fixed, new regression tests added,
@@ -63,7 +64,7 @@ report path (`<SCRATCH_DIR>/bug-hunt.md`), and verification status.
 ## Phase 6 — `Code & Performance Reviewer`
 
 - **Role:** `Code & Performance Reviewer`
-- **TypeName:** `self`
+- **Agent type:** `<AGENT_TYPE>`
 - **Runs after:** Phase 5 completes
 
 ```markdown
@@ -130,7 +131,7 @@ proposed non-overlapping Fix Package breakdown.
 ## Phase 7A — `Review Fix Implementer`
 
 - **Role:** `Review Fix Implementer` (or `Review Fix Implementer (A)` / `(B)` if parallel)
-- **TypeName:** `self`
+- **Agent type:** `<AGENT_TYPE>`
 - **Runs after:** Phase 6 produces actionable findings
 
 ```markdown
@@ -156,7 +157,7 @@ tests, and whether any visual E2E screenshots may be affected.
 ## Phase 7B — `Final Verifier`
 
 - **Role:** `Final Verifier`
-- **TypeName:** `self`
+- **Agent type:** `<AGENT_TYPE>`
 - **Runs after:** All Phase 7A Fix Implementers finish
 
 ```markdown
@@ -170,7 +171,7 @@ You are the **Final Verifier** subagent for `<GAME_ID>`. Do NOT spawn subagents.
 3. Run the complete mandatory verification gate:
    - `yarn verify:all` (i.e., `yarn verify` followed by `yarn test:e2e`).
    - If a legitimate intentional visual improvement from Phase 7A shifted a golden screenshot, run
-     `yarn test:e2e:update`, visually inspect EVERY changed screenshot with `read_file` to verify it
+     `yarn test:e2e:update`, visually inspect EVERY changed screenshot with `<READ_TOOL>` to verify it
      looks better with zero regressions, and then re-run `yarn test:e2e` (without `:update`) +
      `yarn verify` so the full suite passes cleanly!
 4. Confirm coverage thresholds (`lines/statements/functions >= 85%`, `branches >= 75%`), zero

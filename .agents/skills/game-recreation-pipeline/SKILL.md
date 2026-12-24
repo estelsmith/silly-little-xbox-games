@@ -19,15 +19,44 @@ This skill turns the main agent into a **lightweight coordinator** that orchestr
 subagent pipeline to recreate any target game (2D Excalibur or 3D Babylon.js) in _Silly Little
 Xbox Games_ while keeping the coordinator's own context clean.
 
+## Agent Compatibility (Antigravity & Claude Code)
+
+This skill is shared by both agents. Use the column for the agent you are running as, and substitute
+the placeholders into every prompt template:
+
+| Placeholder / step | Antigravity                                              | Claude Code                                             |
+| ------------------ | -------------------------------------------------------- | ------------------------------------------------------- |
+| Spawn a subagent   | `invoke_subagent` with `TypeName` + `Role`               | `Agent` with `subagent_type` + `description` (the role) |
+| `<AGENT_TYPE>`     | `self` (not the offline, read-only `research` type)      | `general-purpose` (not `fork`, `Explore`, or `Plan`)    |
+| `<READ_TOOL>`      | `read_file`                                              | `Read`                                                  |
+| `<SEARCH_TOOL>`    | `search_web`                                             | `WebSearch`                                             |
+| Live checklist     | `update_steps`                                           | `TaskCreate`/`TaskUpdate` or `TodoWrite`, if available  |
+| `<SCRATCH_DIR>`    | `<appDataDir>/brain/<conversation-id>/scratch/<game-id>` | `<REPO_ROOT>/.cache/game-recreation/<game-id>`          |
+
+**Claude Code notes:**
+
+- Launch parallel subagents as multiple `Agent` calls in **one message**, each with
+  `run_in_background: false`. They run concurrently and all return before your next step. Leave
+  `model` unset and do not use `isolation: "worktree"`: packages build on each other's files in the
+  same checkout.
+- `.cache/` is gitignored and skipped by Prettier and ESLint, and it outlives the session, so a run
+  paused for review can resume in a new conversation.
+- If no checklist tool is available, state each phase transition in one line instead.
+- Append to the `Game Researcher` prompt: _"If `WebSearch` is listed as deferred, load it with
+  `ToolSearch` first. To read a page, use `WebFetch`; if you do not have it, the `web-fetch` agent
+  is the one subagent you may spawn."_
+- Append to every prompt that runs `yarn verify`, `yarn test:e2e`, or `yarn verify:all`: _"Set the
+  Bash `timeout` to `600000`; the 2-minute default can kill these commands mid-run."_
+
 ## Coordinator Rules (Non-Negotiable)
 
 1. **Coordinate, Do Not Implement:** Never write game source files, Blender/sprite asset scripts,
    unit tests, or Playwright specs directly in the main thread. Delegate all heavy research,
    planning, coding, verification, bug-hunting, and code-review work to subagents.
-2. **Pass State Through Scratch Files, Not Chat:** Store every bulky artifact under the current
-   conversation's scratch directory:
+2. **Pass State Through Scratch Files, Not Chat:** Store every bulky artifact under
+   `<SCRATCH_DIR>`:
    ```text
-   <appDataDir>/brain/<conversation-id>/scratch/<game-id>/
+   <SCRATCH_DIR>/
    ├── refs/                # 4–8 verified high-res reference screenshots
    ├── research.md          # Game mechanics, art direction, palette, HUD & screenshot breakdown
    ├── codebase-brief.md    # Repo patterns, shared APIs, asset tooling & cross-cutting touchpoints
@@ -38,15 +67,14 @@ Xbox Games_ while keeping the coordinator's own context clean.
    Every subagent reads inputs from disk, writes its outputs to disk, and returns a **concise
    summary (≤ 25 lines)** to the coordinator.
 3. **Subagent Invocation Convention:**
-   - Invoke subagents with `invoke_subagent` using `TypeName: "self"` (so children retain full
-     web search, shell, file read/write, and image inspection capabilities—do **not** use the
-     read-only offline `research` type for web/screenshot research).
-   - Give every subagent a distinct `Role` (e.g., `"Game Researcher"`, `"Game Planner"`,
+   - Spawn subagents of type `<AGENT_TYPE>` so each starts with a clean context but keeps full web
+     search, shell, file read/write, and image inspection capabilities.
+   - Give every subagent a distinct role (e.g., `"Game Researcher"`, `"Game Planner"`,
      `"3D Assets Implementer"`).
    - Start every subagent prompt with: **`Do NOT spawn subagents.`**
-   - Launch independent phases/packages in parallel in the same turn, then stop calling tools and
-     wait for reactive completion notifications (never poll).
-4. **Live Checklist:** Call `update_steps` at Phase 1 start and at every phase transition using
+   - Launch independent phases/packages in parallel in the same turn, then wait for them to
+     finish (never poll).
+4. **Live Checklist:** Update the live checklist at Phase 1 start and at every phase transition using
    these 7 steps:
    1. `Research target game and codebase`
    2. `Plan architecture and work packages`
@@ -71,9 +99,10 @@ Xbox Games_ while keeping the coordinator's own context clean.
    - If the target game could reasonably be either 2D or 3D and the user didn't specify, pick the
      most faithful runtime (or ask one concise clarifying question only if the choice would
      materially surprise the user).
-2. Resolve the absolute scratch directory `<SCRATCH_DIR>` =
-   `<appDataDir>/brain/<conversation-id>/scratch/<game-id>` and substitute `<GAME_NAME>`,
-   `<GAME_ID>`, `<RUNTIME>`, `<REPO_ROOT>`, and `<SCRATCH_DIR>` into the prompt templates below.
+2. Resolve `<SCRATCH_DIR>` to an absolute path (see **Agent Compatibility**), create it, and
+   substitute `<GAME_NAME>`, `<GAME_ID>`, `<RUNTIME>`, `<REPO_ROOT>`, `<SKILL_DIR>`,
+   `<SCRATCH_DIR>`, and the agent placeholders into the prompt templates below. If it already holds
+   artifacts from a paused run of this game, resume from the first incomplete phase.
 
 ## 7-Phase Pipeline Overview
 
@@ -97,7 +126,7 @@ Phase 3 (Staged Parallel Implementation — zero file overlap)
                                           navigation test, integration tests, yarn verify)
 
 Phase 4
-  └── Verifier & Visual E2E ──► e2e/<id>.spec.ts + shell baselines + read_file inspection of ALL
+  └── Verifier & Visual E2E ──► e2e/<id>.spec.ts + shell baselines + visual inspection of ALL
                                 screenshots + deterministic yarn test:e2e & yarn verify
 
 Phase 5
@@ -138,14 +167,14 @@ Before advancing from each phase to the next, verify the returned summary confir
    via `src/shared/input.ts`, and a complete `GameDebugHandle` action table for deterministic E2E.
 3. **After Phase 3:**
    - Stage A: Every compiled asset contact sheet (`assets-src/<id>/.preview/*.contact.png`) was
-     visually inspected with `read_file`, asset check (`yarn assets3d:check` or `yarn assets:check`)
+     visually inspected with `<READ_TOOL>`, asset check (`yarn assets3d:check` or `yarn assets:check`)
      passed, and Package 2 simulation unit tests pass with high coverage.
    - Stage B: Renderer and HUD modules compile with zero TS/ESLint warnings and guard headless
      `NullEngine`/Node environments cleanly.
    - Stage C: `src/games/registry.ts`, root `README.md`, and `tests/navigation.test.ts` are
      updated, and **`yarn verify` exits 0** across the entire repository.
 4. **After Phase 4:** Every new Playwright screenshot in `e2e/__screenshots__/` AND any updated
-   launcher screenshots were visually inspected with `read_file`, any visual/camera/HUD defects
+   launcher screenshots were visually inspected with `<READ_TOOL>`, any visual/camera/HUD defects
    were fixed and re-captured, and **`yarn test:e2e` (without `:update`) + `yarn verify`** pass.
 5. **After Phase 5:** `bug-hunt.md` documents the player-experience audit, all obvious gameplay
    bugs/softlocks/input glitches are fixed with regression tests, and `yarn verify` + `yarn test:e2e`
@@ -158,7 +187,7 @@ Before advancing from each phase to the next, verify the returned summary confir
 
 ## Final Handoff to User
 
-Mark all steps `done` via `update_steps`, then provide a concise summary covering:
+Mark all checklist steps done, then provide a concise summary covering:
 
 - The new game (`src/games/<game-id>/`), runtime (`2D Excalibur` or `3D Babylon.js`), and key
   implemented features/assets.

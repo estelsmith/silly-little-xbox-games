@@ -17,7 +17,8 @@ This skill stages and commits pending changes, pushes to GitHub, and watches the
 
 ## Live Checklist
 
-Use `update_steps` with these 4 steps as you execute:
+Track these 4 steps with your checklist tool as you execute (Antigravity: `update_steps`; Claude Code:
+`TaskCreate`/`TaskUpdate` or `TodoWrite`; skip the checklist if you have none):
 
 1. `Inspect pending changes`
 2. `Commit pending changes`
@@ -82,7 +83,11 @@ commit SHA:
 bash .agents/skills/commit-and-push/scripts/watch-deploy.sh "$(git rev-parse HEAD)"
 ```
 
-- Call `run_command` with `WaitMsBeforeAsync: 5000` and `NotificationTimeoutSeconds: 600`.
+- **Antigravity:** Call `run_command` with `WaitMsBeforeAsync: 5000` and
+  `NotificationTimeoutSeconds: 600`.
+- **Claude Code:** Call `Bash` with `run_in_background: true`. You are re-invoked when it exits, so
+  end your turn with a one-line status and write the Step 5 report then. In T3 Code, first call
+  `t3_background_wait` with the task ID so the thread stays marked as working.
 - Let the command run in the background and wait reactively for completion—do **not** poll in a loop
   or schedule manual timers.
 - The script automatically:

@@ -35,6 +35,12 @@ Never commit raw uncompiled PNG/WebP/JPG files directly inside `src/games/<game-
 
 ### 2. Generate or Place Raw Frames in `assets-src/<game-id>/`
 
+**If you have no image-generation tool (e.g., Claude Code):** use raw frames the user supplies, or draw
+each pose as SVG on the chroma-key backdrop and rasterize it to `<id>-<pose>.raw.png` with the repo's
+`sharp` dependency. If the art needs a painterly look SVG cannot deliver, ask the user to supply
+frames instead of settling for weak art. The backdrop, margin, camera, and outline rules below still
+apply.
+
 When using `image-generator` (or exporting 1K frames from Google Flow / an image editor):
 
 - Generate **Frame 0 (Hero Sprite)** first. Note that `image-generator` saves outputs to the
@@ -47,7 +53,7 @@ When using `image-generator` (or exporting 1K frames from Google Flow / an image
   - **Flat, uniform solid chroma-key backdrop** (`#FF00FF` or `#00FF00`) with **zero** drop
     shadow, **zero** floor/gradient/vignette, and **zero** bounce light on the subject's edges.
   - Generous margin (~15–20% empty background on all 4 sides) so limbs never clip.
-- Inspect Frame 0 visually with `read_file`. Once approved, generate additional animation poses
+- Inspect Frame 0 visually with your file-reading tool (`read_file` / `Read`). Once approved, generate additional animation poses
   (e.g., `crouch`, `leap`) by referencing Frame 0 for strict character/style consistency.
 
 ### 3. Declare the Asset in `assets-src/<game-id>/manifest.json`
@@ -77,8 +83,8 @@ The build outputs:
 - Typed metadata module: `src/games/<game-id>/assets/assets.generated.ts`
 - Local checkerboard inspection sheet (gitignored): `assets-src/<game-id>/.preview/<id>.contact.png`
 
-**Always open and visually inspect `assets-src/<game-id>/.preview/<id>.contact.png` with
-`read_file`** to verify:
+**Always open and visually inspect `assets-src/<game-id>/.preview/<id>.contact.png` with your
+file-reading tool (`read_file` / `Read`)** to verify:
 
 - Clean background removal with zero colored fringe halos.
 - Consistent character scale and anchor alignment (red crosshair) across frames.

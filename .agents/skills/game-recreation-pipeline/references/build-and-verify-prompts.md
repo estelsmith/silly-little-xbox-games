@@ -1,14 +1,15 @@
 # Phase 3 & Phase 4 Subagent Prompt Templates
 
-Substitute `<GAME_NAME>`, `<GAME_ID>`, `<RUNTIME>`, `<SCRATCH_DIR>`, and any package-specific
-interface notes returned by earlier stages before invoking each subagent with `TypeName: "self"`.
+Substitute `<GAME_NAME>`, `<GAME_ID>`, `<RUNTIME>`, `<SCRATCH_DIR>`, the agent placeholders
+`<AGENT_TYPE>` and `<READ_TOOL>` (see **Agent Compatibility** in `SKILL.md`), and any
+package-specific interface notes returned by earlier stages before invoking each subagent.
 
 ---
 
 ## Phase 3 — Stage A (Parallel): `Assets Implementer` (Package 1)
 
 - **Role:** `3D Assets Implementer` (or `2D Assets Implementer`)
-- **TypeName:** `self`
+- **Agent type:** `<AGENT_TYPE>`
 - **Runs in parallel with:** `Core Simulation Implementer`
 
 ```markdown
@@ -20,7 +21,7 @@ You are the **Assets Implementer (Package 1)** for `<GAME_ID>`. Do NOT spawn sub
    - For 3D Babylon.js: `.agents/skills/3d-game-assets/SKILL.md`
    - For 2D Excalibur: `.agents/skills/2d-game-assets/SKILL.md`
 2. Read `<SCRATCH_DIR>/plan.md` (Package 1 and visual aesthetic sections).
-3. Inspect 2–3 reference screenshots in `<SCRATCH_DIR>/refs/` with `read_file` to match authentic
+3. Inspect 2–3 reference screenshots in `<SCRATCH_DIR>/refs/` with `<READ_TOOL>` to match authentic
    silhouettes, proportions, and color palettes.
 4. Optionally inspect one existing reference game's `assets-src/<ref>/` manifest & scripts to match
    exact project conventions.
@@ -40,16 +41,19 @@ simulation, scene, HUD, or registry TypeScript files—Package 2 owns simulation
      cameras/lights, Blender Z-up / `-Y` front).
   2. Compile via `yarn assets3d:build --game <GAME_ID>` (or `mise exec -- yarn ...`).
   3. **Mandatory Visual Inspection:** Open EVERY generated
-     `assets-src/<GAME_ID>/.preview/<id>.model.contact.png` with `read_file`. Iterate on any model
+     `assets-src/<GAME_ID>/.preview/<id>.model.contact.png` with `<READ_TOOL>`. Iterate on any model
      that looks clipped, floating, misoriented, low-contrast, or bland until all 4 angles look
      crisp and recognizable.
   4. Verify with `yarn assets3d:check`.
 - **If 2D (`2d-game-assets`):**
   1. Generate or author raw frames under `assets-src/<GAME_ID>/` and declare
-     `assets-src/<GAME_ID>/manifest.json` matching `plan.md`.
+     `assets-src/<GAME_ID>/manifest.json` matching `plan.md`. If you have no image-generation tool,
+     draw each frame as SVG on the chroma-key backdrop and rasterize it to `.raw.png` with the
+     repo's `sharp` dependency (or use the procedural `createCrispCanvas` specs in `plan.md`).
+     Never use reference screenshots as sprite sources.
   2. Compile via `yarn assets:build --game <GAME_ID>`.
   3. **Mandatory Visual Inspection:** Open EVERY generated
-     `assets-src/<GAME_ID>/.preview/<id>.contact.png` with `read_file`. Fix chroma-key fringes,
+     `assets-src/<GAME_ID>/.preview/<id>.contact.png` with `<READ_TOOL>`. Fix chroma-key fringes,
      cropping, or scale drift and rebuild until crisp at 2× HiDPI.
   4. Verify with `yarn assets:check`.
 - **Launcher Card Art (`src/games/<GAME_ID>/preview.svg`):**
@@ -67,7 +71,7 @@ and `preview.svg` status.
 ## Phase 3 — Stage A (Parallel): `Core Simulation Implementer` (Package 2)
 
 - **Role:** `Core Simulation Implementer`
-- **TypeName:** `self`
+- **Agent type:** `<AGENT_TYPE>`
 - **Runs in parallel with:** `Assets Implementer`
 
 ```markdown
@@ -112,7 +116,7 @@ any exact exported helper signatures Package 3 needs to know.
 ## Phase 3 — Stage B (Parallel, for Multi-Module Games): `World & Entities Implementer` (Package 3A)
 
 - **Role:** `World & Entities Implementer`
-- **TypeName:** `self`
+- **Agent type:** `<AGENT_TYPE>`
 - **Runs in parallel with:** `HUD & UI Implementer` (after Stage A finishes)
 
 ```markdown
@@ -125,7 +129,7 @@ subagents.
 2. Exact Package 1 & 2 contracts created in Stage A:
    - `src/games/<GAME_ID>/assets/models.generated.ts` (or `assets.generated.ts`)
    - `src/games/<GAME_ID>/types.ts`, `constants.ts`, and layout/simulation interfaces.
-3. Inspect 2–4 reference screenshots in `<SCRATCH_DIR>/refs/` with `read_file` to nail colors,
+3. Inspect 2–4 reference screenshots in `<SCRATCH_DIR>/refs/` with `<READ_TOOL>` to nail colors,
    lighting, character proportions, and iconic landmarks.
 4. Briefly inspect the repo's reference game renderer from `codebase-brief.md` to match conventions.
 
@@ -157,7 +161,7 @@ signatures so Package 3C can wire them cleanly.
 ## Phase 3 — Stage B (Parallel, for Multi-Module Games): `HUD & UI Implementer` (Package 3B)
 
 - **Role:** `HUD & UI Implementer`
-- **TypeName:** `self`
+- **Agent type:** `<AGENT_TYPE>`
 - **Runs in parallel with:** `World & Entities Implementer` (after Stage A finishes)
 
 ```markdown
@@ -169,7 +173,7 @@ You are the **HUD & UI Implementer (Package 3B)** for `<GAME_ID>`. Do NOT spawn 
 2. Exact Package 2 simulation contracts (`types.ts`, `constants.ts`, `simulation.ts`).
 3. `src/shared/xboxIcons.ts` (and `src/shared/ui.ts` + `src/shared/pauseGuide.ts` for 2D Excalibur)
    plus the reference game's HUD module from `codebase-brief.md`.
-4. Visually inspect relevant HUD/menu screenshots in `<SCRATCH_DIR>/refs/` with `read_file`.
+4. Visually inspect relevant HUD/menu screenshots in `<SCRATCH_DIR>/refs/` with `<READ_TOOL>`.
 
 ### Strict Scope (Zero File Overlap)
 
@@ -199,7 +203,7 @@ API so Package 3C can wire it seamlessly.
 ## Phase 3 — Stage C: `Scene & Wiring Implementer` (Package 3C)
 
 - **Role:** `Scene & Wiring Implementer`
-- **TypeName:** `self`
+- **Agent type:** `<AGENT_TYPE>`
 - **Runs after:** Stage B finishes
 
 ```markdown
@@ -248,7 +252,7 @@ numbers, and the exact `window.__GAME_DEBUG__` actions available for Phase 4 E2E
 ## Phase 4 — `Verifier & Visual E2E`
 
 - **Role:** `Verifier & Visual E2E`
-- **TypeName:** `self`
+- **Agent type:** `<AGENT_TYPE>`
 - **Runs after:** Phase 3 (`yarn verify` green)
 
 ```markdown
@@ -256,7 +260,7 @@ You are the **Verifier & Visual E2E Subagent** for `<GAME_ID>`. Do NOT spawn sub
 
 Your mission is to create the Playwright visual regression E2E suite for `<GAME_ID>`, update
 launcher baselines for the new card count, visually inspect EVERY generated screenshot with
-`read_file`, fix any visual/layout/camera issues, and prove deterministic parity.
+`<READ_TOOL>`, fix any visual/layout/camera issues, and prove deterministic parity.
 
 ### Tasks
 
@@ -276,7 +280,7 @@ launcher baselines for the new card count, visually inspect EVERY generated scre
 4. Update `e2e/shell.spec.ts` if any assertion depends on the previous launcher card count.
 5. Run `yarn test:e2e:update` (via `mise exec -- yarn test:e2e:update` if needed) to generate
    golden baselines.
-6. **CRITICAL VISUAL INSPECTION:** Call `read_file` on EVERY new screenshot in
+6. **CRITICAL VISUAL INSPECTION:** Call `<READ_TOOL>` on EVERY new screenshot in
    `e2e/__screenshots__/` for `<GAME_ID>` AND every updated launcher screenshot in
    `e2e/__screenshots__/shell/`! Check closely for:
    - Camera framing & angles (no wall clipping, staring at sky/floor, or occluded subjects).

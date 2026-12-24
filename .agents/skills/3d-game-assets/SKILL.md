@@ -99,8 +99,8 @@ For standalone prototyping outside a registered game folder, render directly int
 yarn assets3d:render path/to/model.py --out /tmp/preview --name my-model --hero
 ```
 
-**Always open and visually inspect `assets-src/<game-id>/.preview/<id>.model.contact.png` with
-`read_file`** to verify:
+**Always open and visually inspect `assets-src/<game-id>/.preview/<id>.model.contact.png` with your
+file-reading tool (`read_file` / `Read`)** to verify:
 
 - Strong, readable silhouette from all 4 angles (`3/4 FRONT`, `3/4 REAR`, `SIDE PROFILE`, `HIGH TOP`).
 - Clean grounding at the studio pedestal (`pivot: "bottom-center"` rests flush with no floating or
