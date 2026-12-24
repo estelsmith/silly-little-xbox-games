@@ -51,6 +51,7 @@ const gameIsolationConfigs = gameIds.map((gameId) => {
 export default tseslint.config(
   {
     ignores: [
+      ".cache/**",
       "dist/**",
       "dist-e2e/**",
       "node_modules/**",

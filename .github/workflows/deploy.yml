@@ -22,6 +22,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v6
@@ -29,11 +31,28 @@ jobs:
           node-version: "22"
           cache: yarn
 
+      - name: Cache TypeScript incremental build info
+        uses: actions/cache@v4
+        with:
+          path: .cache/tsc.tsbuildinfo
+          key: tsc-${{ runner.os }}-${{ hashFiles('yarn.lock', 'tsconfig.json') }}-${{ github.sha }}
+          restore-keys: |
+            tsc-${{ runner.os }}-${{ hashFiles('yarn.lock', 'tsconfig.json') }}-
+
       - name: Install dependencies
         run: yarn install --frozen-lockfile
 
       - name: Verify and build
-        run: yarn verify
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            yarn verify:ci --full --build --tsc-cache .cache/tsc.tsbuildinfo --vitest-max-workers 2
+          else
+            yarn verify:ci --base "$BASE_SHA" --head "$HEAD_SHA" --build --tsc-cache .cache/tsc.tsbuildinfo --vitest-max-workers 2
+          fi
 
       - name: Configure Pages
         uses: actions/configure-pages@v6

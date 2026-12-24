@@ -27,6 +27,7 @@
     "assets3d:check": "node scripts/assets3d/cli.ts check",
     "assets3d:render": "node scripts/assets3d/cli.ts render",
     "verify": "yarn assets:check && yarn assets3d:check && yarn format:check && yarn typecheck && yarn lint && yarn lint:unused && yarn test:coverage && vite build",
+    "verify:ci": "node scripts/ci/cli.ts",
     "verify:all": "yarn verify && yarn test:e2e"
   },
   "devDependencies": {
