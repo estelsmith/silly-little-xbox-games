@@ -35,7 +35,7 @@ describe("validateGameRegistry", () => {
     expect(() => {
       validateGameRegistry(games);
     }).not.toThrow();
-    expect(games.length).toBe(7);
+    expect(games.length).toBe(8);
 
     const mockInput: InputReader = {
       getSnapshot: () => ({

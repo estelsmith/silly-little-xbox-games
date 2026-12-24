@@ -1,0 +1,344 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" width="640" height="360">
+  <defs>
+    <!-- Pacific NW Dusk-to-Night Sky Gradient -->
+    <linearGradient id="skyGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#0b1024" />
+      <stop offset="38%" stop-color="#1e1b4b" />
+      <stop offset="70%" stop-color="#5b346c" />
+      <stop offset="100%" stop-color="#f4a261" />
+    </linearGradient>
+
+    <!-- Asphalt Road Gradient -->
+    <linearGradient id="roadGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#222630" />
+      <stop offset="100%" stop-color="#12151c" />
+    </linearGradient>
+
+    <!-- Red Neon MOTEL Glow -->
+    <radialGradient id="motelNeonGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ff3b1f" stop-opacity="0.88" />
+      <stop offset="45%" stop-color="#ef4444" stop-opacity="0.32" />
+      <stop offset="100%" stop-color="#ef4444" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Purple LED Grow Room Spill Glow -->
+    <radialGradient id="purpleLedGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#e879f9" stop-opacity="0.95" />
+      <stop offset="45%" stop-color="#d946ef" stop-opacity="0.48" />
+      <stop offset="100%" stop-color="#9333ea" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Orange Cuke Machine Glow -->
+    <radialGradient id="cukeGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#fb923c" stop-opacity="0.78" />
+      <stop offset="55%" stop-color="#f97316" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#f97316" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Flaming Head Fire Gradient -->
+    <linearGradient id="flameGrad" x1="0%" y1="100%" x2="0%" y2="0%">
+      <stop offset="0%" stop-color="#ef4444" />
+      <stop offset="48%" stop-color="#f97316" />
+      <stop offset="100%" stop-color="#fef08a" />
+    </linearGradient>
+
+    <!-- Bottom Title Band Vignette -->
+    <linearGradient id="titleBand" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#090d16" stop-opacity="0" />
+      <stop offset="38%" stop-color="#090d16" stop-opacity="0.80" />
+      <stop offset="100%" stop-color="#070a12" stop-opacity="0.97" />
+    </linearGradient>
+  </defs>
+
+  <!-- Dusk Sky -->
+  <rect x="0" y="0" width="640" height="250" fill="url(#skyGrad)" />
+
+  <!-- Distant Golden Horizon Glow & Stars -->
+  <g fill="#f8fafc" opacity="0.65">
+    <circle cx="46" cy="24" r="1.3" />
+    <circle cx="118" cy="40" r="1.1" />
+    <circle cx="212" cy="18" r="1.4" />
+    <circle cx="348" cy="28" r="1.2" />
+    <circle cx="436" cy="20" r="1.5" />
+    <circle cx="540" cy="34" r="1.2" />
+    <circle cx="598" cy="18" r="1.3" />
+  </g>
+
+  <!-- Distant Pacific NW Mountain Ridge -->
+  <polygon
+    points="0,192 84,132 162,158 258,118 354,152 452,110 546,144 640,122 640,224 0,224"
+    fill="#1c243b"
+  />
+
+  <!-- Elevated Concrete Highway Overpass Arch (Background) -->
+  <g fill="#273043" stroke="#141a26" stroke-width="1.5">
+    <rect x="290" y="138" width="350" height="16" />
+    <rect x="318" y="154" width="16" height="62" />
+    <rect x="438" y="154" width="16" height="62" />
+    <rect x="562" y="154" width="16" height="62" />
+    <!-- Overpass guard rail -->
+    <rect x="290" y="133" width="350" height="5" fill="#475569" />
+  </g>
+
+  <!-- Layered Pacific NW Pine Tree Silhouettes -->
+  <g fill="#10291c">
+    <polygon points="344,218 366,144 388,218" />
+    <polygon points="350,186 366,126 382,186" />
+    <polygon points="392,220 412,156 432,220" />
+    <polygon points="546,218 572,130 598,218" />
+    <polygon points="552,182 572,112 592,182" />
+    <polygon points="592,222 618,148 644,222" />
+    <polygon points="274,218 294,154 314,218" />
+  </g>
+
+  <!-- Sidewalk & Asphalt Street -->
+  <rect x="0" y="216" width="640" height="144" fill="url(#roadGrad)" />
+  <rect x="0" y="212" width="640" height="12" fill="#475569" />
+  <line x1="0" y1="224" x2="640" y2="224" stroke="#1e293b" stroke-width="2" />
+  <!-- Dashed Yellow Centerline -->
+  <g fill="#eab308" opacity="0.82">
+    <rect x="18" y="252" width="44" height="5" rx="1" />
+    <rect x="92" y="252" width="44" height="5" rx="1" />
+    <rect x="166" y="252" width="44" height="5" rx="1" />
+    <rect x="240" y="252" width="44" height="5" rx="1" />
+    <rect x="314" y="252" width="44" height="5" rx="1" />
+    <rect x="388" y="252" width="44" height="5" rx="1" />
+  </g>
+
+  <!-- Left Iconic Brick MOTEL with Red Neon Roof Sign & Purple LED Grow Room -->
+  <g transform="translate(14, 52)">
+    <!-- Red Neon Glow Halo behind MOTEL letters -->
+    <ellipse cx="144" cy="30" rx="116" ry="38" fill="url(#motelNeonGlow)" />
+    <!-- Purple LED Spill Halo from Room #1 -->
+    <circle cx="196" cy="120" r="90" fill="url(#purpleLedGlow)" />
+    <!-- Orange Cuke Machine Glow -->
+    <circle cx="44" cy="134" r="56" fill="url(#cukeGlow)" />
+
+    <!-- Motel Sloped Roof -->
+    <polygon points="-8,52 296,52 282,26 6,26" fill="#1e1b24" stroke="#0f1117" stroke-width="2" />
+    <rect x="-10" y="50" width="308" height="7" fill="#334155" />
+
+    <!-- Glowing Red-Orange Neon MOTEL Rooftop Letters -->
+    <text
+      x="144"
+      y="43"
+      text-anchor="middle"
+      font-family="Bahnschrift, Segoe UI, sans-serif"
+      font-size="25"
+      font-weight="900"
+      letter-spacing="10"
+      fill="#ff4526"
+      stroke="#ffd0c7"
+      stroke-width="0.6"
+    >
+      MOTEL
+    </text>
+
+    <!-- Brick Motel Facade -->
+    <rect x="0" y="57" width="290" height="106" fill="#6b2e26" stroke="#2d120e" stroke-width="2" />
+    <!-- Subtle Horizontal Brick Mortar Stripes -->
+    <g stroke="#4a1d17" stroke-width="1" opacity="0.55">
+      <line x1="2" y1="74" x2="288" y2="74" />
+      <line x1="2" y1="92" x2="288" y2="92" />
+      <line x1="2" y1="110" x2="288" y2="110" />
+      <line x1="2" y1="128" x2="288" y2="128" />
+    </g>
+
+    <!-- Glowing Red OFFICE Sign -->
+    <rect x="6" y="64" width="54" height="18" rx="2" fill="#1c080a" stroke="#ff3b1f" stroke-width="2" />
+    <text
+      x="33"
+      y="77"
+      text-anchor="middle"
+      font-family="Bahnschrift, Segoe UI, sans-serif"
+      font-size="10.5"
+      font-weight="900"
+      letter-spacing="1.2"
+      fill="#ff6b57"
+    >
+      OFFICE
+    </text>
+
+    <!-- Iconic Orange CUKE Vending Machine on Porch -->
+    <g transform="translate(18, 92)">
+      <rect x="0" y="0" width="40" height="70" rx="2" fill="#181c22" stroke="#0c0e12" stroke-width="2" />
+      <rect x="4" y="4" width="24" height="58" fill="#f97316" />
+      <rect x="8" y="8" width="16" height="6" fill="#fff7ed" />
+      <!-- Stylized Soda Can Graphic -->
+      <rect x="9" y="20" width="14" height="26" rx="3" fill="#ea580c" stroke="#fff7ed" stroke-width="1.2" />
+      <line x1="8" y1="36" x2="24" y2="30" stroke="#fff7ed" stroke-width="2.5" />
+      <!-- Selection Buttons & Chute -->
+      <rect x="30" y="10" width="6" height="32" fill="#0f172a" />
+      <rect x="31" y="13" width="4" height="4" fill="#fff7ed" />
+      <rect x="31" y="20" width="4" height="4" fill="#fff7ed" />
+      <rect x="31" y="27" width="4" height="4" fill="#fff7ed" />
+      <rect x="6" y="51" width="20" height="9" fill="#090b0f" />
+    </g>
+
+    <!-- Room #1 Dark Wood Door -->
+    <rect x="86" y="84" width="38" height="78" fill="#2b1e19" stroke="#140d0a" stroke-width="2" />
+    <circle cx="118" cy="126" r="2.5" fill="#fbbf24" />
+    <text x="105" y="99" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="10" font-weight="800" fill="#e2e8f0">1</text>
+
+    <!-- Room #1 Blazing Purple LED Grow Window with Botanical Silhouettes -->
+    <g transform="translate(142, 82)">
+      <rect x="0" y="0" width="108" height="54" fill="#3b0764" stroke="#e2e8f0" stroke-width="3" />
+      <!-- Purple LED Light Bars -->
+      <rect x="10" y="5" width="34" height="6" rx="1" fill="#f0abfc" />
+      <rect x="64" y="5" width="34" height="6" rx="1" fill="#f0abfc" />
+      <!-- Downward Magenta Light Beams -->
+      <polygon points="10,11 44,11 52,52 2,52" fill="#d946ef" opacity="0.52" />
+      <polygon points="64,11 98,11 106,52 56,52" fill="#d946ef" opacity="0.52" />
+      <!-- Botanical Plant Silhouettes Under LEDs -->
+      <g fill="#22c55e" stroke="#052e16" stroke-width="1">
+        <polygon points="27,18 14,34 23,34 11,46 43,46 31,34 40,34" />
+        <polygon points="81,17 68,33 77,33 65,46 97,46 85,33 94,33" />
+      </g>
+      <!-- Black Pots -->
+      <rect x="18" y="45" width="18" height="8" fill="#111827" />
+      <rect x="72" y="45" width="18" height="8" fill="#111827" />
+      <!-- Window Mullion -->
+      <line x1="54" y1="0" x2="54" y2="54" stroke="#e2e8f0" stroke-width="2.5" />
+    </g>
+
+    <!-- White Motel Porch Posts & Railing -->
+    <g fill="#e2e8f0">
+      <rect x="68" y="57" width="6" height="106" />
+      <rect x="132" y="57" width="6" height="106" />
+      <rect x="268" y="57" width="6" height="106" />
+      <!-- Railing bars -->
+      <rect x="132" y="138" width="142" height="4" />
+      <rect x="132" y="158" width="142" height="4" />
+      <rect x="148" y="140" width="3" height="18" />
+      <rect x="166" y="140" width="3" height="18" />
+      <rect x="184" y="140" width="3" height="18" />
+      <rect x="202" y="140" width="3" height="18" />
+      <rect x="220" y="140" width="3" height="18" />
+      <rect x="238" y="140" width="3" height="18" />
+      <rect x="256" y="140" width="3" height="18" />
+    </g>
+  </g>
+
+  <!-- Right Foreground: Goofy Egg-Headed Hyland Point Customer with Comedic Flaming Head -->
+  <g transform="translate(492, 130)">
+    <!-- Flame Glow Behind Head -->
+    <circle cx="0" cy="-24" r="64" fill="url(#cukeGlow)" />
+
+    <!-- Comedic Blazing Flame Crown (Spicy Strain Mutation!) -->
+    <path
+      d="M-34,-12 C-42,-46 -18,-62 -14,-84 C-4,-64 4,-96 14,-74 C28,-86 42,-50 32,-12 Z"
+      fill="url(#flameGrad)"
+      stroke="#fb923c"
+      stroke-width="2"
+    />
+    <path
+      d="M-20,-12 C-22,-36 -6,-46 0,-64 C10,-48 22,-36 18,-12 Z"
+      fill="#fef08a"
+      opacity="0.92"
+    />
+    <!-- Floating Embers -->
+    <rect x="-40" y="-70" width="6" height="6" rx="1" fill="#fde047" transform="rotate(18 -40 -70)" />
+    <rect x="32" y="-82" width="5" height="5" rx="1" fill="#fb923c" transform="rotate(-14 32 -82)" />
+    <rect x="-12" y="-96" width="4" height="4" rx="1" fill="#fef08a" />
+
+    <!-- Slender Hoodie Torso & Arms -->
+    <rect x="-32" y="42" width="64" height="92" rx="14" fill="#16a34a" stroke="#052e16" stroke-width="2.5" />
+    <!-- Hoodie Pocket & Drawstrings -->
+    <rect x="-18" y="92" width="36" height="22" rx="5" fill="#15803d" />
+    <line x1="-7" y1="46" x2="-9" y2="72" stroke="#dcfce7" stroke-width="2.5" stroke-linecap="round" />
+    <line x1="7" y1="46" x2="9" y2="72" stroke="#dcfce7" stroke-width="2.5" stroke-linecap="round" />
+    <!-- Arms -->
+    <rect x="-48" y="48" width="18" height="68" rx="8" fill="#15803d" stroke="#052e16" stroke-width="2" transform="rotate(12 -39 54)" />
+    <rect x="30" y="48" width="18" height="68" rx="8" fill="#15803d" stroke="#052e16" stroke-width="2" transform="rotate(-10 39 54)" />
+
+    <!-- Signature Oversized Egg / Capsule Head -->
+    <ellipse cx="0" cy="4" rx="34" ry="42" fill="#f3c6a5" stroke="#451a03" stroke-width="2.5" />
+    <!-- Big Expressive White Oval Eyes with Heavy Flat Eyelids -->
+    <ellipse cx="-13" cy="2" rx="10" ry="12" fill="#ffffff" stroke="#1e293b" stroke-width="2" />
+    <ellipse cx="13" cy="2" rx="10" ry="12" fill="#ffffff" stroke="#1e293b" stroke-width="2" />
+    <!-- Pupils looking slightly sideways -->
+    <circle cx="-11" cy="4" r="4" fill="#0f172a" />
+    <circle cx="15" cy="4" r="4" fill="#0f172a" />
+    <!-- Flat Upper Eyelids & Thick Dark Brows -->
+    <rect x="-24" y="-11" width="22" height="9" fill="#f3c6a5" />
+    <rect x="2" y="-11" width="22" height="9" fill="#f3c6a5" />
+    <line x1="-24" y1="-2" x2="-2" y2="-2" stroke="#1e293b" stroke-width="2.5" />
+    <line x1="2" y1="-2" x2="24" y2="-2" stroke="#1e293b" stroke-width="2.5" />
+    <rect x="-24" y="-16" width="20" height="5" rx="2" fill="#291b12" transform="rotate(-6 -14 -14)" />
+    <rect x="4" y="-16" width="20" height="5" rx="2" fill="#291b12" transform="rotate(6 14 -14)" />
+    <!-- Goofy Surprised O-Mouth -->
+    <ellipse cx="0" cy="24" rx="8" ry="6" fill="#451a03" />
+  </g>
+
+  <!-- Glowing Smartphone Deal Bubble & Flying Green Cash Bills -->
+  <g transform="translate(344, 62)">
+    <!-- Sky-Blue Smartphone Notification Pill -->
+    <rect x="0" y="0" width="108" height="44" rx="10" fill="#f8fafc" stroke="#38bdf8" stroke-width="3" />
+    <polygon points="88,44 100,44 104,54" fill="#f8fafc" stroke="#38bdf8" stroke-width="2" />
+    <text x="12" y="18" font-family="Segoe UI, sans-serif" font-size="10" font-weight="800" fill="#475569">JESSI WATERS</text>
+    <text x="12" y="35" font-family="Bahnschrift, Segoe UI, sans-serif" font-size="16" font-weight="900" fill="#16a34a">$120 DEAL!</text>
+  </g>
+
+  <!-- Flying Crisp Green Cash Bills -->
+  <g>
+    <g transform="translate(358, 152) rotate(-18)">
+      <rect x="0" y="0" width="36" height="18" rx="2" fill="#22c55e" stroke="#14532d" stroke-width="1.8" />
+      <circle cx="18" cy="9" r="5" fill="#86efac" />
+      <text x="18" y="13" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="10" font-weight="900" fill="#14532d">$</text>
+    </g>
+    <g transform="translate(402, 186) rotate(14)">
+      <rect x="0" y="0" width="34" height="17" rx="2" fill="#4ade80" stroke="#14532d" stroke-width="1.8" />
+      <circle cx="17" cy="8.5" r="4.5" fill="#bbf7d0" />
+      <text x="17" y="12" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="9.5" font-weight="900" fill="#14532d">$</text>
+    </g>
+    <g transform="translate(324, 198) rotate(-8)">
+      <rect x="0" y="0" width="30" height="15" rx="2" fill="#16a34a" stroke="#052e16" stroke-width="1.6" />
+      <circle cx="15" cy="7.5" r="4" fill="#86efac" />
+    </g>
+  </g>
+
+  <!-- Bottom Title Band & Schedule I Branding -->
+  <rect x="0" y="230" width="640" height="130" fill="url(#titleBand)" />
+  <rect x="0" y="354" width="640" height="6" fill="#22c55e" />
+
+  <!-- Genre Pill Badge -->
+  <rect x="26" y="256" width="166" height="22" rx="3" fill="#3b0764" stroke="#d946ef" stroke-width="1.8" />
+  <text
+    x="109"
+    y="271"
+    text-anchor="middle"
+    font-family="Bahnschrift, Segoe UI, sans-serif"
+    font-size="11.5"
+    font-weight="900"
+    letter-spacing="1.8"
+    fill="#f5d0fe"
+  >
+    3D STREET EMPIRE SIM
+  </text>
+
+  <!-- Main Title -->
+  <text
+    x="26"
+    y="322"
+    font-family="Bahnschrift, Segoe UI, sans-serif"
+    font-size="46"
+    font-weight="900"
+    letter-spacing="2.2"
+    fill="#ffffff"
+  >
+    SCHEDULE <tspan fill="#4ade80">I</tspan>
+  </text>
+
+  <!-- Subtitle -->
+  <text
+    x="27"
+    y="344"
+    font-family="Bahnschrift, Segoe UI, sans-serif"
+    font-size="12.5"
+    font-weight="800"
+    letter-spacing="1.6"
+    fill="#fbbf24"
+  >
+    HYLAND POINT • GROW • MIX STRAINS • DODGE CURFEW COPS
+  </text>
+</svg>

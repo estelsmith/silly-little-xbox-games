@@ -1,0 +1,187 @@
+{
+  "version": 1,
+  "gameId": "schedule-one",
+  "styleGuide": "Chunky flat-shaded Pacific Northwest indie street-empire aesthetic inspired by Schedule I: bold low-poly silhouettes, magenta-purple LED grow racks, vivid emerald botanicals, warm motel/soda-machine neons, matte-black and white police cruisers, and crisp high-contrast materials for 10-foot Xbox TV readability.",
+  "models": [
+    {
+      "id": "grow-pot-rack",
+      "kind": "environment",
+      "source": "models/grow_props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.95,
+      "flatShading": true,
+      "maxTriangles": 1400,
+      "maxBytes": 110000,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "grow-pot-rack"
+      },
+      "styleNotes": "Black tapered plastic pot (#1c1e22) on base tray inside dark tubular steel 4-post rack (#2b2f36) with suspended magenta-purple LED light fixture (#d946ef emissive face) at top."
+    },
+    {
+      "id": "plant-mature",
+      "kind": "prop",
+      "source": "models/grow_props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.05,
+      "flatShading": true,
+      "maxTriangles": 1800,
+      "maxBytes": 131072,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "plant-mature"
+      },
+      "styleNotes": "Lush stylized low-poly botanical plant: woody central stem (#4a3728), 3 radiating tiers of angled vibrant emerald fan leaves (#2d8a4e, #3da35d), topped with chunky purple-tinted bud colas (#a855f7 / #84cc16)."
+    },
+    {
+      "id": "watering-can",
+      "kind": "prop",
+      "source": "models/tools.py",
+      "pivot": "preserve",
+      "targetHeight": 0.34,
+      "flatShading": true,
+      "maxTriangles": 1000,
+      "maxBytes": 81920,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "watering-can"
+      },
+      "styleNotes": "Sky-blue (#38bdf8) plastic watering can with dark-blue rim/rosette sprinkler head, angled forward spout (-Y in Blender / +Z in glTF), and curved rear/top grip centered near origin."
+    },
+    {
+      "id": "trim-shears",
+      "kind": "prop",
+      "source": "models/tools.py",
+      "pivot": "preserve",
+      "targetHeight": 0.28,
+      "flatShading": true,
+      "maxTriangles": 900,
+      "maxBytes": 65536,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "trim-shears"
+      },
+      "styleNotes": "Crisp red-vinyl grip (#dc2626) spring-loaded pruning shears with crossed brushed-steel scissor blades pointing forward (-Y) and brass pivot rivet."
+    },
+    {
+      "id": "skateboard",
+      "kind": "prop",
+      "source": "models/tools.py",
+      "pivot": "bottom-center",
+      "targetMaxExtent": 0.84,
+      "flatShading": true,
+      "maxTriangles": 1200,
+      "maxBytes": 98304,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "skateboard"
+      },
+      "styleNotes": "Chunky kicktail street skateboard: matte charcoal grip tape top (#1f2328), warm maple ply deck edge with teal/amber racing stripe underside, silver trucks, and 4 bright orange urethane wheels (#f97316) seated flush at y=0."
+    },
+    {
+      "id": "mixing-station",
+      "kind": "environment",
+      "source": "models/stations.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.18,
+      "flatShading": true,
+      "maxTriangles": 1800,
+      "maxBytes": 131072,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "mixing-station"
+      },
+      "styleNotes": "Stainless steel worktable (#94a3b8) on charcoal legs with heavy-duty countertop blender base, translucent-tinted mixing pitcher, glowing green LED readout (#22c55e), red power button, and side ingredient bowl."
+    },
+    {
+      "id": "packaging-station",
+      "kind": "environment",
+      "source": "models/stations.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.24,
+      "flatShading": true,
+      "maxTriangles": 1800,
+      "maxBytes": 131072,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "packaging-station"
+      },
+      "styleNotes": "White enamel steel packaging desk (#e2e8f0) with upper shelf holding red-lid glass jars (#dc2626), dark bud sorting tray with green buds, silver digital scale, and baggie heat-sealer bar."
+    },
+    {
+      "id": "cuke-machine",
+      "kind": "environment",
+      "source": "models/town_props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.92,
+      "flatShading": true,
+      "maxTriangles": 1200,
+      "maxBytes": 98304,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "cuke-machine"
+      },
+      "styleNotes": "Iconic glowing orange-and-white Cuke vending machine (#f97316 / #fff7ed) in dark-charcoal cabinet with embossed soda-can silhouette panel, illuminated button strip, and recessed black pickup chute."
+    },
+    {
+      "id": "atm-kiosk",
+      "kind": "environment",
+      "source": "models/town_props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.68,
+      "flatShading": true,
+      "maxTriangles": 1200,
+      "maxBytes": 98304,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "atm-kiosk"
+      },
+      "styleNotes": "Street ATM terminal in slate housing (#334155) topped with glowing royal-blue ATM awning (#1e64c8), bright cyan display (#38bdf8), silver keypad, green card slot LED, and cash dispenser."
+    },
+    {
+      "id": "police-cruiser",
+      "kind": "vehicle",
+      "source": "models/town_props.py",
+      "pivot": "bottom-center",
+      "targetMaxExtent": 4.55,
+      "flatShading": true,
+      "maxTriangles": 2600,
+      "maxBytes": 180000,
+      "maxMaterials": 7,
+      "params": {
+        "variant": "police-cruiser"
+      },
+      "styleNotes": "Stylized low-poly Hyland Point POLICE patrol SUV: matte-black body (#181c22) with white doors/roof (#f1f5f9), heavy front push-bar, roof twin red/blue lightbar (#ef4444 / #3b82f6), warm headlights, tinted windows, and 4 dark wheels flush on y=0."
+    },
+    {
+      "id": "dumpster",
+      "kind": "environment",
+      "source": "models/town_props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.25,
+      "flatShading": true,
+      "maxTriangles": 900,
+      "maxBytes": 65536,
+      "maxMaterials": 3,
+      "params": {
+        "variant": "dumpster"
+      },
+      "styleNotes": "Forest-green steel commercial alley dumpster (#1e4d2b) with ribbed side walls, side forklift pockets, and sloped black dual flip lids (#1c1f24)."
+    },
+    {
+      "id": "pine-tree",
+      "kind": "environment",
+      "source": "models/town_props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 6.4,
+      "flatShading": true,
+      "maxTriangles": 900,
+      "maxBytes": 65536,
+      "maxMaterials": 3,
+      "params": {
+        "variant": "pine-tree"
+      },
+      "styleNotes": "Pacific Northwest stylized conifer: tapered bark-brown trunk (#4a3222) + 4 tiered jagged low-poly dark evergreen cone skirts (#1f4d2c / #2c6338)."
+    }
+  ]
+}

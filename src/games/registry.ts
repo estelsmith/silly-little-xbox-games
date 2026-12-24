@@ -5,6 +5,7 @@ import imDigginYourHolePreviewUrl from "./im-diggin-your-hole/preview.svg";
 import nightOfTheShapePreviewUrl from "./night-of-the-shape/preview.svg";
 import paintTheBarRedPreviewUrl from "./paint-the-bar-red/preview.svg";
 import riffAndReloadPreviewUrl from "./riff-and-reload/preview.svg";
+import scheduleOnePreviewUrl from "./schedule-one/preview.svg";
 import squirrelWithAGunPreviewUrl from "./squirrel-with-a-gun/preview.svg";
 
 export const games: readonly GameModule[] = [
@@ -87,6 +88,18 @@ export const games: readonly GameModule[] = [
     async mount(container: HTMLElement, context: CustomGameContext) {
       const { mountSquirrelWithAGun } = await import("./squirrel-with-a-gun/index.ts");
       return mountSquirrelWithAGun(container, context);
+    },
+  },
+  {
+    id: "schedule-one",
+    title: "Schedule I",
+    description:
+      "3D first-person Hyland Point street-empire sim. Grow botanicals under purple LEDs, mix absurd custom strains, deal via smartphone, cruise on a skateboard, and dodge curfew cops.",
+    previewImage: scheduleOnePreviewUrl,
+    runtime: "babylon",
+    async mount(container: HTMLElement, context: CustomGameContext) {
+      const { mountScheduleOne } = await import("./schedule-one/index.ts");
+      return mountScheduleOne(container, context);
     },
   },
 ];
