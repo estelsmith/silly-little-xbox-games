@@ -10,6 +10,7 @@
 // @source-hash acorn:ca3c1d9e4233cf51
 // @source-hash oak-tree:151308b685090ab9
 // @source-hash trash-bin:57f039801843c393
+// @source-hash boss-tank:a961e568e658e946
 
 import type { CompiledModelAsset } from "../../../shared/modelAssets.ts";
 import squirrelModelUrl from "./squirrel.glb";
@@ -22,6 +23,7 @@ import goldenAcornModelUrl from "./golden-acorn.glb";
 import acornModelUrl from "./acorn.glb";
 import oakTreeModelUrl from "./oak-tree.glb";
 import trashBinModelUrl from "./trash-bin.glb";
+import bossTankModelUrl from "./boss-tank.glb";
 
 export const SQUIRREL_MODEL: CompiledModelAsset = {
   id: "squirrel",
@@ -170,5 +172,20 @@ export const TRASH_BIN_MODEL: CompiledModelAsset = {
   },
   triangles: 724,
   materials: 5,
+  animations: [],
+};
+
+export const BOSS_TANK_MODEL: CompiledModelAsset = {
+  id: "boss-tank",
+  url: bossTankModelUrl,
+  kind: "character",
+  pivot: "preserve",
+  bounds: {
+    width: 3.21,
+    height: 2.569,
+    depth: 5.736,
+  },
+  triangles: 4412,
+  materials: 8,
   animations: [],
 };

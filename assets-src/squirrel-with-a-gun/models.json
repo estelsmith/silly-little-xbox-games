@@ -142,6 +142,18 @@
         "variant": "trash-bin"
       },
       "styleNotes": "Suburban teal-green wheeled roll-out trash bin with ribbed walls, hinged domed lid, rear handle, and dark rubber wheels."
+    },
+    {
+      "id": "boss-tank",
+      "kind": "character",
+      "source": "models/boss_tank.py",
+      "pivot": "preserve",
+      "flatShading": true,
+      "maxTriangles": 10000,
+      "maxBytes": 393280,
+      "maxMaterials": 10,
+      "params": {},
+      "styleNotes": "Chunky low-poly armored military boss tank (~4.4m long x 2.8m wide x 2.25m tall) facing -Y (Babylon +Z), with named articulated pivots HullPivot, TurretPivot, BarrelPivot, HatchPivot, 4 bright glowing green tread weak-point nodes (TreadFL, TreadFR, TreadBL, TreadBR), and Father's stern helmeted/sunglasses head tucked inside the top cupola hatch."
     }
   ]
 }

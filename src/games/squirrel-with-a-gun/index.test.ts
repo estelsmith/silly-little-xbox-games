@@ -132,8 +132,10 @@ describe("mountSquirrelWithAGun", () => {
     expect(initState?.["runtime"]).toBe("babylon");
     expect(initState?.["mode"]).toBe("menu");
     expect(initState?.["modelsReady"]).toBe(true);
-    expect(initState?.["totalModels"]).toBe(10);
+    expect(initState?.["totalModels"]).toBe(11);
     expect(initState?.["totalGoldenAcorns"]).toBe(6);
+    expect(initState?.["levelId"]).toBe("cookout-cul-de-sac");
+    expect(initState?.["stageNumber"]).toBe(1);
 
     // Title menu navigation emits UI move sound
     nextJustPressed = { down: true };
@@ -209,12 +211,34 @@ describe("mountSquirrelWithAGun", () => {
     debug.getActive()?.actions?.["triggerVictory"]?.();
     expect(debug.getState()?.["mode"]).toBe("victory");
 
+    // Exercise multi-level debug actions (setLevel, nextStage control, setBossTankStunned)
+    debug.getActive()?.actions?.["setLevel"]?.("invalid-stage-id", false);
+    expect(debug.getState()?.["levelId"]).toBe("cookout-cul-de-sac");
+
+    debug.getActive()?.actions?.["setLevel"]?.("secret-bunker", false);
+    expect(debug.getState()?.["levelId"]).toBe("secret-bunker");
+    expect(debug.getState()?.["stageNumber"]).toBe(2);
+    expect(debug.getState()?.["targetsTotal"]).toBe(6);
+
+    debug.invoke("nextStage");
+    expect(debug.getState()?.["levelId"]).toBe("splash-zone");
+    expect(debug.getState()?.["slidesTotal"]).toBe(3);
+
+    debug.getActive()?.actions?.["setLevel"]?.("fathers-tank-hangar", false);
+    expect(debug.getState()?.["levelId"]).toBe("fathers-tank-hangar");
+    expect(debug.getState()?.["stageNumber"]).toBe(5);
+    rumble.mockClear();
+    debug.getActive()?.actions?.["setBossTankStunned"]?.();
+    const bossTankState = debug.getState()?.["bossTank"] as { state?: string } | null;
+    expect(bossTankState?.state).toBe("stunned_hatch_open");
+    expect(rumble).toHaveBeenCalled();
+
     debug.getActive()?.onPanelOpenChange?.(true);
     debug.getActive()?.onPanelOpenChange?.(false);
 
     // Reset to menu and cancel to trigger returnToLauncher (and flush ui-back sound)
     uiSounds.playBack.mockClear();
-    debug.getActive()?.actions?.["resetRun"]?.(true);
+    debug.getActive()?.actions?.["setLevel"]?.("cookout-cul-de-sac", true);
     expect(debug.getState()?.["mode"]).toBe("menu");
     nextJustPressed = { cancel: true };
     debug.invoke("stepFrame");
@@ -376,5 +400,152 @@ describe("mountSquirrelWithAGun", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it("dispatches sound and rumble for multi-biome events (targets, lava, water, slides, void, and Boss Tank)", () => {
+    const debug = new DebugRegistry();
+    const rumble = vi.fn();
+    let nextHeld: Partial<Record<InputAction, boolean>> = {};
+    let nextJustPressed: Partial<Record<InputAction, boolean>> = {};
+    const mockInput: InputReader = {
+      getSnapshot: (): InputSnapshot => ({
+        held: { ...createEmptyActionMap(), ...nextHeld },
+        justPressed: { ...createEmptyActionMap(), ...nextJustPressed },
+        moveX: 0,
+        moveY: 0,
+        aimX: 0,
+        aimY: 0,
+        gamepadConnected: false,
+      }),
+      isHeld: (action) => Boolean(nextHeld[action]),
+      justPressed: (action) => Boolean(nextJustPressed[action]),
+      rumble,
+    };
+
+    const harness = createFakeContainer();
+    const handle = mountSquirrelWithAGun(
+      harness.container,
+      {
+        input: mockInput,
+        pollInput: () => mockInput.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => new NullEngine(),
+        startInMenu: false,
+      },
+    );
+
+    const stepDt = (dt: number): void => {
+      debug.getActive()?.actions?.["stepFrame"]?.(dt);
+    };
+
+    const fireOnce = (): void => {
+      nextHeld = { triggerRight: true };
+      nextJustPressed = { triggerRight: true };
+      stepDt(0.016);
+      nextHeld = {};
+      nextJustPressed = {};
+      stepDt(0.016);
+    };
+
+    // 1. Secret Bunker: shoot a target panel + trigger lava hazard respawn
+    debug.getActive()?.actions?.["setLevel"]?.("secret-bunker", false);
+    stepDt(0.016);
+    debug.getActive()?.actions?.["setPose"]?.(-24, 5.0, -7.5, -Math.PI * 0.5, 0);
+    fireOnce();
+    expect(Number(debug.getState()?.["targetsLit"])).toBeGreaterThanOrEqual(1);
+
+    rumble.mockClear();
+    debug.getActive()?.actions?.["setPose"]?.(0, 0.05, -18, 0, 0);
+    stepDt(0.016);
+    expect(rumble).toHaveBeenCalled();
+
+    // 2. Splash Zone: trigger water splash bounce + complete a slide chute
+    debug.getActive()?.actions?.["setLevel"]?.("splash-zone", false);
+    stepDt(0.016);
+    rumble.mockClear();
+    debug.getActive()?.actions?.["setPose"]?.(0, 0.05, -18, 0, 0);
+    stepDt(0.016);
+    expect(rumble).toHaveBeenCalled();
+
+    debug.getActive()?.actions?.["setPose"]?.(-22.0, 5.85, 0, Math.PI * 0.5, 0);
+    for (let i = 0; i < 35; i += 1) {
+      stepDt(0.03);
+    }
+    expect(Number(debug.getState()?.["slidesCompleted"])).toBeGreaterThanOrEqual(1);
+
+    // 3. Platforms in the Sky: trigger void hazard respawn
+    debug.getActive()?.actions?.["setLevel"]?.("platforms-in-the-sky", false);
+    stepDt(0.016);
+    rumble.mockClear();
+    debug.getActive()?.actions?.["setPose"]?.(0, -13, 0, 0, 0);
+    stepDt(0.016);
+    expect(rumble).toHaveBeenCalled();
+
+    // 4. Father's Tank Hangar: tank cannon fire + tread hit + stunned + hatch hit!
+    debug.getActive()?.actions?.["setLevel"]?.("fathers-tank-hangar", false);
+    stepDt(0.016);
+    // Advance enough simulated time (> 1.8s cooldown + 0.85s telegraph) for tank cannon fire
+    rumble.mockClear();
+    for (let i = 0; i < 65; i += 1) {
+      stepDt(0.05);
+    }
+    expect(rumble).toHaveBeenCalled();
+
+    // Reset hangar, shoot an intact tread, then stun & clear all 3 phases!
+    debug.getActive()?.actions?.["setLevel"]?.("fathers-tank-hangar", false);
+    stepDt(0.016);
+    const tankInit = debug.getState()?.["bossTank"] as {
+      x: number;
+      z: number;
+      phase: number;
+      phaseHp: number;
+      treadsIntact: number;
+    };
+    // Aim at tank's front-left tread pod from close range with shotgun
+    debug.getActive()?.actions?.["setWeapon"]?.("shotgun");
+    debug.getActive()?.actions?.["setPose"]?.(tankInit.x - 1.4, 0.4, tankInit.z - 2.6, 0.1, 0.05);
+    fireOnce();
+    const afterTread = debug.getState()?.["bossTank"] as { treadsIntact: number };
+    expect(afterTread.treadsIntact).toBeLessThan(tankInit.treadsIntact);
+
+    // Phase 1: stun -> pistol chip hit -> shotgun phase clear!
+    debug.getActive()?.actions?.["setBossTankStunned"]?.();
+    const t1 = debug.getState()?.["bossTank"] as { x: number; z: number; phaseHp: number };
+    debug.getActive()?.actions?.["setWeapon"]?.("pistol");
+    debug.getActive()?.actions?.["setPose"]?.(t1.x, 2.9, t1.z - 1.2, 0, -0.45);
+    fireOnce();
+    const t1Chip = debug.getState()?.["bossTank"] as { phaseHp: number; phase: number };
+    expect(t1Chip.phase).toBe(1);
+    expect(t1Chip.phaseHp).toBeLessThan(t1.phaseHp);
+
+    debug.getActive()?.actions?.["setWeapon"]?.("shotgun");
+    debug.getActive()?.actions?.["setPose"]?.(t1.x, 2.9, t1.z - 1.2, 0, -0.45);
+    fireOnce();
+    const t2 = debug.getState()?.["bossTank"] as { phase: number; x: number; z: number };
+    expect(t2.phase).toBe(2);
+
+    // Phase 2 & Phase 3 -> defeat tank!
+    for (const expectedNext of [3, 3]) {
+      debug.getActive()?.actions?.["setBossTankStunned"]?.();
+      const cur = debug.getState()?.["bossTank"] as { x: number; z: number; state: string };
+      debug.getActive()?.actions?.["setWeapon"]?.("shotgun");
+      debug.getActive()?.actions?.["setAmmo"]?.(2);
+      debug.getActive()?.actions?.["setPose"]?.(cur.x, 2.9, cur.z - 1.2, 0, -0.45);
+      fireOnce();
+      debug.getActive()?.actions?.["setWeapon"]?.("shotgun");
+      debug.getActive()?.actions?.["setAmmo"]?.(2);
+      debug.getActive()?.actions?.["setPose"]?.(cur.x, 2.9, cur.z - 1.2, 0, -0.45);
+      fireOnce();
+      const next = debug.getState()?.["bossTank"] as { phase: number; state: string };
+      expect(next.phase).toBe(expectedNext);
+    }
+    const finalTank = debug.getState()?.["bossTank"] as { state: string };
+    expect(finalTank.state).toBe("defeated");
+
+    handle.dispose();
   });
 });

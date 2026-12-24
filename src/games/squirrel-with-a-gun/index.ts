@@ -6,6 +6,7 @@ import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import type { CustomGameContext, GameRuntimeHandle } from "../../shared/types.ts";
 import { GAME_ID, GAME_TITLE, WEAPON_ORDER, type WeaponId } from "./config.ts";
 import { SquirrelHud } from "./hud.ts";
+import { isLevelId } from "./levels.ts";
 import { SquirrelSimulation, type SimEvent } from "./simulation.ts";
 import { SquirrelSoundPlayer } from "./sound.ts";
 import { SquirrelWorldRenderer } from "./worldRenderer.ts";
@@ -181,6 +182,83 @@ export function mountSquirrelWithAGun(
               break;
             case "trash-bin-hit":
               sound.playAgentHit(false);
+              break;
+            case "target-hit":
+              sound.playTargetHit(ev.wingCleared);
+              context.input.rumble?.({
+                durationMs: ev.wingCleared ? 200 : 85,
+                weakMagnitude: ev.wingCleared ? 0.55 : 0.32,
+                strongMagnitude: ev.wingCleared ? 0.5 : 0.18,
+              });
+              break;
+            case "water-splash":
+              sound.playWaterSplash();
+              context.input.rumble?.({
+                durationMs: 95,
+                weakMagnitude: 0.32,
+                strongMagnitude: 0.18,
+              });
+              break;
+            case "slide-complete":
+              sound.playSlideWhoosh(ev.allCompleted);
+              context.input.rumble?.({
+                durationMs: ev.allCompleted ? 240 : 140,
+                weakMagnitude: ev.allCompleted ? 0.6 : 0.42,
+                strongMagnitude: ev.allCompleted ? 0.65 : 0.32,
+              });
+              break;
+            case "hazard-respawn":
+              if (ev.kind === "lava") {
+                sound.playLavaSizzle();
+              } else {
+                sound.playPlayerDamaged();
+              }
+              context.input.rumble?.({
+                durationMs: 220,
+                weakMagnitude: 0.72,
+                strongMagnitude: 0.78,
+              });
+              break;
+            case "tank-fire":
+              sound.playTankCannon();
+              context.input.rumble?.({
+                durationMs: 210,
+                weakMagnitude: 0.65,
+                strongMagnitude: 0.8,
+              });
+              break;
+            case "tank-tread-hit":
+              sound.playAgentHit(ev.destroyed);
+              context.input.rumble?.({
+                durationMs: ev.destroyed ? 180 : 85,
+                weakMagnitude: ev.destroyed ? 0.65 : 0.38,
+                strongMagnitude: ev.destroyed ? 0.6 : 0.22,
+              });
+              break;
+            case "tank-stunned":
+              sound.playTankStun();
+              context.input.rumble?.({
+                durationMs: 260,
+                weakMagnitude: 0.68,
+                strongMagnitude: 0.78,
+              });
+              break;
+            case "tank-hatch-hit":
+              if (ev.defeated) {
+                sound.playTankDefeated();
+                context.input.rumble?.({
+                  durationMs: 380,
+                  weakMagnitude: 0.85,
+                  strongMagnitude: 0.95,
+                });
+              } else {
+                sound.playTankHatchHit(ev.phaseCleared);
+                context.input.rumble?.({
+                  durationMs: ev.phaseCleared ? 280 : 110,
+                  weakMagnitude: ev.phaseCleared ? 0.75 : 0.5,
+                  strongMagnitude: ev.phaseCleared ? 0.85 : 0.35,
+                });
+              }
               break;
             case "player-damaged":
               sound.playPlayerDamaged();
@@ -440,6 +518,19 @@ export function mountSquirrelWithAGun(
           },
           {
             kind: "action",
+            id: "nextStage",
+            label: "Next Stage",
+            run: () => {
+              sim.cycleLevel(1, sim.mode === "menu");
+              const events = sim.consumeEvents();
+              if (events.length > 0) {
+                dispatchEvents(events);
+              }
+              syncFrameVisuals(0);
+            },
+          },
+          {
+            kind: "action",
             id: "resetRun",
             label: "Restart Heist",
             run: () => {
@@ -460,6 +551,21 @@ export function mountSquirrelWithAGun(
           resetRun: (startInMenu?: unknown) => {
             sim.reset(startInMenu === true);
             syncFrameVisuals(0);
+          },
+          setLevel: (levelId: unknown, startInMenu?: unknown) => {
+            if (isLevelId(levelId)) {
+              sim.setLevel(levelId, startInMenu === true);
+              syncFrameVisuals(0);
+            }
+          },
+          setBossTankStunned: () => {
+            if (sim.setBossTankStunned()) {
+              const events = sim.consumeEvents();
+              if (events.length > 0) {
+                dispatchEvents(events);
+              }
+              syncFrameVisuals(0);
+            }
           },
           startGame: () => {
             sim.startGame();

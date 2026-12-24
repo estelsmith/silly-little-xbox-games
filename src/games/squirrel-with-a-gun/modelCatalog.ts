@@ -10,6 +10,7 @@ import {
 import {
   ACORN_MODEL,
   AGENT_MODEL,
+  BOSS_TANK_MODEL,
   GOLDEN_ACORN_MODEL,
   OAK_TREE_MODEL,
   SQUIRREL_MODEL,
@@ -30,7 +31,8 @@ export type SquirrelModelId =
   | "golden-acorn"
   | "acorn"
   | "oak-tree"
-  | "trash-bin";
+  | "trash-bin"
+  | "boss-tank";
 
 const MAX_SCENE_LIGHTS = 2;
 
@@ -50,6 +52,7 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
   { id: "acorn", asset: ACORN_MODEL },
   { id: "oak-tree", asset: OAK_TREE_MODEL },
   { id: "trash-bin", asset: TRASH_BIN_MODEL },
+  { id: "boss-tank", asset: BOSS_TANK_MODEL },
 ];
 
 interface PbrLikeMaterial extends Material {

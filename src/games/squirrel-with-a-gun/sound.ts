@@ -306,6 +306,111 @@ export class SquirrelSoundPlayer {
     this.playNoiseBurst(ctx, now, 0.14, 0.18, "bandpass", 1800, 620, 2.0);
   }
 
+  playTargetHit(wingCleared = false): void {
+    const ctx = this.getRunningContext();
+    if (!ctx || !this.masterGain) {
+      return;
+    }
+    const now = ctx.currentTime;
+    this.playTone(ctx, now, 880, 1320, 0.09, 0.2, "triangle");
+    if (wingCleared) {
+      const chord = [659.25, 880, 1174.66, 1567.98];
+      for (let i = 0; i < chord.length; i += 1) {
+        const freq = chord[i] ?? 880;
+        this.playTone(ctx, now + 0.06 + i * 0.065, freq, freq * 1.01, 0.22, 0.18, "triangle");
+      }
+    }
+  }
+
+  playSlideWhoosh(allComplete = false): void {
+    const ctx = this.getRunningContext();
+    if (!ctx || !this.masterGain) {
+      return;
+    }
+    const now = ctx.currentTime;
+    this.playNoiseBurst(ctx, now, 0.28, 0.24, "bandpass", 1800, 620, 1.4);
+    this.playTone(ctx, now + 0.04, 523.25, 1046.5, 0.18, 0.2, "sine");
+    if (allComplete) {
+      const fanfare = [783.99, 987.77, 1174.66, 1567.98];
+      for (let i = 0; i < fanfare.length; i += 1) {
+        const freq = fanfare[i] ?? 783.99;
+        this.playTone(ctx, now + 0.1 + i * 0.07, freq, freq * 1.01, 0.24, 0.2, "triangle");
+      }
+    }
+  }
+
+  playLavaSizzle(): void {
+    const ctx = this.getRunningContext();
+    if (!ctx || !this.masterGain) {
+      return;
+    }
+    const now = ctx.currentTime;
+    this.playNoiseBurst(ctx, now, 0.34, 0.36, "highpass", 1400, 4200, 0.9);
+    this.playTone(ctx, now, 240, 88, 0.24, 0.26, "sawtooth");
+  }
+
+  playWaterSplash(): void {
+    const ctx = this.getRunningContext();
+    if (!ctx || !this.masterGain) {
+      return;
+    }
+    const now = ctx.currentTime;
+    this.playNoiseBurst(ctx, now, 0.22, 0.26, "bandpass", 1200, 3200, 1.1);
+    this.playTone(ctx, now, 260, 620, 0.14, 0.2, "sine");
+  }
+
+  playTankCannon(): void {
+    const ctx = this.getRunningContext();
+    if (!ctx || !this.masterGain) {
+      return;
+    }
+    const now = ctx.currentTime;
+    this.playNoiseBurst(ctx, now, 0.38, 0.52, "lowpass", 1200, 140, 0.85);
+    this.playTone(ctx, now, 128, 30, 0.36, 0.46, "sawtooth");
+    this.playTone(ctx, now, 86, 26, 0.38, 0.4, "sine");
+  }
+
+  playTankStun(): void {
+    const ctx = this.getRunningContext();
+    if (!ctx || !this.masterGain) {
+      return;
+    }
+    const now = ctx.currentTime;
+    // Mechanical power-down + hydraulic hatch pop chime
+    this.playTone(ctx, now, 460, 110, 0.36, 0.3, "sawtooth");
+    this.playNoiseBurst(ctx, now + 0.1, 0.18, 0.26, "bandpass", 1600, 720, 1.5);
+    this.playTone(ctx, now + 0.16, 659.25, 1318.5, 0.22, 0.22, "triangle");
+  }
+
+  playTankHatchHit(phaseCleared = false): void {
+    const ctx = this.getRunningContext();
+    if (!ctx || !this.masterGain) {
+      return;
+    }
+    const now = ctx.currentTime;
+    this.playTone(ctx, now, 980, 1480, 0.1, 0.24, "triangle");
+    this.playTone(ctx, now + 0.03, 280, 140, 0.12, 0.22, "square");
+    if (phaseCleared) {
+      this.playNoiseBurst(ctx, now + 0.05, 0.4, 0.48, "lowpass", 1500, 130, 0.9);
+      this.playTone(ctx, now + 0.08, 523.25, 1046.5, 0.24, 0.22, "triangle");
+    }
+  }
+
+  playTankDefeated(): void {
+    const ctx = this.getRunningContext();
+    if (!ctx || !this.masterGain) {
+      return;
+    }
+    const now = ctx.currentTime;
+    this.playNoiseBurst(ctx, now, 0.52, 0.56, "lowpass", 1600, 95, 0.75);
+    this.playTone(ctx, now, 140, 26, 0.48, 0.48, "sawtooth");
+    const notes = [523.25, 659.25, 783.99, 1046.5, 1318.5];
+    for (let i = 0; i < notes.length; i += 1) {
+      const freq = notes[i] ?? 523.25;
+      this.playTone(ctx, now + 0.14 + i * 0.08, freq, freq * 1.01, 0.26, 0.22, "triangle");
+    }
+  }
+
   playVictory(): void {
     const ctx = this.getRunningContext();
     if (!ctx || !this.masterGain) {

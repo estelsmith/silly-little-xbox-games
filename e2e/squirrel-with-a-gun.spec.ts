@@ -29,7 +29,7 @@ test.describe("Squirrel With a Gun (3D Babylon.js)", () => {
     expect(box?.width).toBe(1280);
     expect(box?.height).toBe(720);
 
-    // Wait for all 10 compiled 3D .glb models to finish loading into the Babylon scene
+    // Wait for all 11 compiled 3D .glb models to finish loading into the Babylon scene
     await page.waitForFunction(
       () => window.__GAME_DEBUG__?.getState()?.["modelsReady"] === true,
       undefined,
@@ -38,18 +38,34 @@ test.describe("Squirrel With a Gun (3D Babylon.js)", () => {
     const loadedModels = await page.evaluate(() =>
       Number(window.__GAME_DEBUG__?.getState()?.["loadedModels"] ?? 0),
     );
-    expect(loadedModels).toBe(10);
+    expect(loadedModels).toBe(11);
 
-    // 1. Title Overlay over the sunlit suburban cul-de-sac
+    // 1. Title Overlay with 5-Stage Level Selector over the sunlit suburban cul-de-sac
     await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
       dbg?.invoke("freezeSim", true);
-      dbg?.getActive()?.actions?.["resetRun"]?.(true);
+      dbg?.getActive()?.actions?.["setLevel"]?.("cookout-cul-de-sac", true);
     });
     await waitForAnimationFrames(page, 4);
     await expect(page.locator('[data-title-overlay="true"]')).toBeVisible();
     await expect(page.locator('[data-menu-option="start"]')).toBeVisible();
+    await expect(page.locator("[data-stage-card]")).toHaveCount(5);
+    await expect(page.locator('[data-stage-card="cookout-cul-de-sac"]')).toHaveClass(/selected/);
     await expect(page).toHaveScreenshot("01-title-overlay.png");
+
+    // Interactive stage switching on the Title screen swaps the live 3D background diorama
+    await page.locator('[data-stage-card="secret-bunker"]').click();
+    await waitForAnimationFrames(page, 3);
+    expect(await page.evaluate(() => window.__GAME_DEBUG__?.getState()?.["levelId"])).toBe(
+      "secret-bunker",
+    );
+    await expect(page.locator('[data-stage-card="secret-bunker"]')).toHaveClass(/selected/);
+
+    await page.locator('[data-stage-card="cookout-cul-de-sac"]').click();
+    await waitForAnimationFrames(page, 3);
+    expect(await page.evaluate(() => window.__GAME_DEBUG__?.getState()?.["levelId"])).toBe(
+      "cookout-cul-de-sac",
+    );
 
     // 2. Close 3rd-person over-the-shoulder Pistol gameplay in front of Yellow Ranch, picket fence,
     //    Men-in-Black Agent, trash bin, and Golden Acorn + acorn reticle + bullet-pip arc & 4 golden Reload Circles
@@ -153,6 +169,7 @@ test.describe("Squirrel With a Gun (3D Babylon.js)", () => {
     });
     await waitForAnimationFrames(page, 4);
     await expect(page.locator('[data-pause-overlay="true"]')).toBeVisible();
+    await expect(page.locator('[data-pause-option="stage-select"]')).toBeVisible();
     await expect(
       page.locator('[data-pause-controls-card="true"] [data-input-mode="keyboard-mouse"]'),
     ).toBeVisible();
@@ -179,7 +196,7 @@ test.describe("Squirrel With a Gun (3D Babylon.js)", () => {
       window.__GAME_DEBUG__?.getActive()?.actions?.["setInputMode"]?.(null);
     });
 
-    // 8. Victory ("HEIST COMPLETE!") overlay
+    // 8. Victory ("HEIST COMPLETE!") overlay with Next Stage & Change Stage actions
     await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
       dbg?.invoke("freezeSim", true);
@@ -192,10 +209,104 @@ test.describe("Squirrel With a Gun (3D Babylon.js)", () => {
     await expect(page.locator('[data-end-overlay="true"]')).toBeVisible();
     await expect(page.locator('[data-heist-rank="true"]')).toBeVisible();
     await expect(page.locator(".sq-end-title")).toContainText("HEIST COMPLETE!");
+    await expect(page.locator('[data-end-option="next-stage"]')).toBeVisible();
+    await expect(page.locator('[data-end-option="stage-select"]')).toBeVisible();
     await expect(page).toHaveScreenshot("07-victory-heist.png");
 
-    // 9. Clean exit back to Launcher -> Babylon canvas disposed & Excalibur launcher resumed
-    await page.locator('[data-end-option="launcher"]').click();
+    // 9. Stage 2: Secret Bunker — steel catwalk over molten lava, red target panels & laser-shielded Golden Acorn
+    await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      dbg?.invoke("freezeSim", true);
+      dbg?.getActive()?.actions?.["setLevel"]?.("secret-bunker", false);
+      dbg?.getActive()?.actions?.["setWeapon"]?.("smg");
+      dbg?.getActive()?.actions?.["setAmmo"]?.(24, 4);
+      dbg?.getActive()?.actions?.["setPose"]?.(-6.8, 3.0, 1.8, -1.42, -0.14);
+      dbg?.getActive()?.actions?.["clearToast"]?.();
+    });
+    await waitForAnimationFrames(page, 4);
+    expect(await page.evaluate(() => window.__GAME_DEBUG__?.getState()?.["levelId"])).toBe(
+      "secret-bunker",
+    );
+    await expect(page.locator('[data-stage-objective="true"]')).toBeVisible();
+    await expect(page.locator('[data-stage-objective="true"]')).toContainText("TARGETS");
+    await expect(page).toHaveScreenshot("08-level2-secret-bunker.png");
+
+    // 10. Stage 3: Splash Zone — bright resort pool deck overlooking shimmering pool, sloped water slides, pool rings & diving board
+    await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      dbg?.invoke("freezeSim", true);
+      dbg?.getActive()?.actions?.["setLevel"]?.("splash-zone", false);
+      dbg?.getActive()?.actions?.["setWeapon"]?.("pistol");
+      dbg?.getActive()?.actions?.["setAmmo"]?.(8, 4);
+      dbg?.getActive()?.actions?.["setPose"]?.(-2.8, 1.1, -24.5, 0.08, -0.05);
+      dbg?.getActive()?.actions?.["clearToast"]?.();
+    });
+    await waitForAnimationFrames(page, 4);
+    expect(await page.evaluate(() => window.__GAME_DEBUG__?.getState()?.["levelId"])).toBe(
+      "splash-zone",
+    );
+    await expect(page.locator('[data-stage-objective="true"]')).toBeVisible();
+    await expect(page.locator('[data-stage-objective="true"]')).toContainText("SLIDE FAST PASS");
+    await expect(page).toHaveScreenshot("09-level3-splash-zone.png");
+
+    // 11. Stage 4: Platforms in the Sky — floating golden islands, moving lifts, pastel bounce pads, acorn arcs & Summit Flagpole
+    await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      dbg?.invoke("freezeSim", true);
+      dbg?.getActive()?.actions?.["setLevel"]?.("platforms-in-the-sky", false);
+      dbg?.getActive()?.actions?.["setWeapon"]?.("smg");
+      dbg?.getActive()?.actions?.["setAmmo"]?.(24, 4);
+      dbg?.getActive()?.actions?.["setPose"]?.(-2.6, 2.0, -23.4, 0.0, -0.02);
+      dbg?.getActive()?.actions?.["clearToast"]?.();
+    });
+    await waitForAnimationFrames(page, 4);
+    expect(await page.evaluate(() => window.__GAME_DEBUG__?.getState()?.["levelId"])).toBe(
+      "platforms-in-the-sky",
+    );
+    await expect(page.locator('[data-stage-objective="true"]')).toBeVisible();
+    await expect(page.locator('[data-stage-objective="true"]')).toContainText("SKY ISLANDS");
+    await expect(page).toHaveScreenshot("10-level4-platforms-sky.png");
+
+    // 12. Stage 5: Father's Tank Hangar — armored boss tank showdown with glowing treads, open-hatch stun verification & Boss Tank HUD
+    await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      dbg?.invoke("freezeSim", true);
+      dbg?.getActive()?.actions?.["setLevel"]?.("fathers-tank-hangar", false);
+      dbg?.getActive()?.actions?.["setWeapon"]?.("rocket");
+      dbg?.getActive()?.actions?.["setAmmo"]?.(2, 4);
+      dbg?.getActive()?.actions?.["setPose"]?.(-4.2, 0, 2.6, 0.56, 0.07);
+      dbg?.getActive()?.actions?.["clearToast"]?.();
+    });
+    await waitForAnimationFrames(page, 4);
+    expect(await page.evaluate(() => window.__GAME_DEBUG__?.getState()?.["levelId"])).toBe(
+      "fathers-tank-hangar",
+    );
+    await expect(page.locator('[data-boss-bar="true"]')).toBeVisible();
+    await expect(page.locator('[data-boss-bar="true"]')).toContainText("FATHER'S TANK");
+    // Stun tank to reveal open top hatch + golden cupola halo + gold Boss HP bar
+    await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      dbg?.getActive()?.actions?.["setBossTankStunned"]?.();
+      dbg?.getActive()?.actions?.["clearToast"]?.();
+    });
+    await waitForAnimationFrames(page, 4);
+    const stunnedBoss = await page.evaluate(
+      () =>
+        window.__GAME_DEBUG__?.getState()?.["bossTank"] as
+          { readonly state?: string; readonly treadsIntact?: number } | undefined,
+    );
+    expect(stunnedBoss?.state).toBe("stunned_hatch_open");
+    expect(stunnedBoss?.treadsIntact).toBe(0);
+    await expect(page.locator('[data-boss-bar="true"]')).toHaveClass(/tank-stunned/);
+    await expect(page.locator('[data-boss-bar="true"]')).toContainText("HATCH OPEN!");
+    await expect(page).toHaveScreenshot("11-level5-fathers-tank.png");
+
+    // 13. Clean exit back to Launcher -> Babylon canvas disposed & Excalibur launcher resumed
+    await page.evaluate(() => {
+      window.__GAME_DEBUG__?.getActive()?.actions?.["setPaused"]?.(true);
+    });
+    await waitForAnimationFrames(page, 3);
+    await page.locator('[data-pause-option="launcher"]').click();
     await waitForScene(page, "launcher");
     await page.waitForFunction(() => window.__GAME_DEBUG__?.getActive() === null, undefined, {
       timeout: 5_000,

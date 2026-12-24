@@ -1,27 +1,26 @@
 import type { InputSnapshot } from "../../shared/input.ts";
+import type { StorageLike } from "../../shared/storage.ts";
 import {
   ACORN_PICKUP_RADIUS,
   ACORN_RELOAD_BONUS,
   ACORNS_PER_HEAL,
   ADS_WALK_SPEED,
-  AIR_CONTROL_ACCEL,
   AGENT_ALERT_DURATION_SEC,
   AGENT_HEAD_MIN_Y,
   AGENT_HEARING_RADIUS,
   AGENT_HEIGHT,
   AGENT_RADIUS,
   AGENT_SHOT_SPEED,
-  AGENT_SPAWNS,
   AGENT_STAGGER_DURATION_SEC,
   AGENT_TELEGRAPH_DURATION_SEC,
   AGENT_VISION_RADIUS,
-  ARENA_PLAY_LIMIT,
+  AGENT_VOID_KILL_Y,
+  AIR_CONTROL_ACCEL,
   BITE_COOLDOWN_SEC,
   BITE_DAMAGE,
   BITE_DISARM_SEC,
   BITE_DURATION_SEC,
   BITE_RANGE,
-  BROWN_ACORN_SPAWNS,
   COYOTE_TIME_SEC,
   DASH_COOLDOWN_SEC,
   DASH_DURATION_SEC,
@@ -29,7 +28,6 @@ import {
   EMPTY_AUTO_RELOAD_DELAY_SEC,
   GAMEPAD_AIM_PITCH_SPEED,
   GAMEPAD_AIM_YAW_SPEED,
-  GOLDEN_ACORN_SPAWNS,
   GRAVITY,
   JUMP_BUFFER_SEC,
   JUMP_VY,
@@ -44,10 +42,8 @@ import {
   PLAYER_INVULN_SEC,
   PLAYER_MAX_HP,
   PLAYER_RADIUS,
-  PLAYER_SPAWN,
   PROPANE_BLAST_DAMAGE,
   PROPANE_BLAST_RADIUS,
-  PROPANE_TANK_SPAWNS,
   RELOAD_DURATION_SEC,
   RELOAD_RECHARGE_PER_SEC,
   ROCKET_BLAST_RADIUS,
@@ -62,25 +58,44 @@ import {
   TAKEDOWN_STAGGERED_RANGE,
   TAKEDOWN_STEALTH_RANGE,
   TAKEDOWN_TIME_SCALE,
-  TRASH_BIN_SPAWNS,
+  TANK_FIRE_INTERVAL_SEC,
+  TANK_SHELL_BLAST_RADIUS,
+  TANK_SHELL_SPEED,
+  TANK_TELEGRAPH_SEC,
   UMBRELLA_BOUNCE_VY,
-  UMBRELLA_SPAWNS,
-  VAULT_AUTO_UNLOCK_ACORNS,
   WALK_SPEED,
+  WATER_BOUNCE_COOLDOWN_SEC,
+  WATER_BOUNCE_VY,
   WEAPON_ORDER,
   WEAPON_PICKUP_RADIUS,
-  WEAPON_PICKUP_SPAWNS,
   WEAPON_SPECS,
   WORLD_SOLIDS,
   type AgentArchetype,
+  type AgentSpawn,
+  type BouncePadVisualKind,
+  type GoldenAcornLockKind,
   type WeaponId,
   type WorldSolid,
 } from "./config.ts";
+import {
+  getLevelDefinition,
+  getNextLevelId,
+  isLevelId,
+  LEVEL_ORDER,
+  loadLevelProgress,
+  recordLevelProgress,
+  type LevelDefinition,
+  type LevelId,
+  type MovingPlatformSpec,
+  type ShootTargetSpec,
+  type SlideChuteSpec,
+  type SquirrelProgressMap,
+} from "./levels.ts";
 
 export type GameMode = "menu" | "playing" | "paused" | "victory" | "defeat";
 export type MenuOptionId = "start" | "launcher";
-export type PauseOptionId = "resume" | "restart" | "launcher";
-export type EndOptionId = "restart" | "launcher";
+export type PauseOptionId = "resume" | "restart" | "stage-select" | "launcher";
+export type EndOptionId = "next-stage" | "restart" | "stage-select" | "launcher";
 
 type AgentStateKind =
   | "patrol"
@@ -137,6 +152,7 @@ export interface AgentEntity {
   readonly archetype: AgentArchetype;
   readonly name: string;
   readonly isBoss: boolean;
+  readonly groupId?: string;
   x: number;
   y: number;
   z: number;
@@ -170,6 +186,9 @@ export interface GoldenAcornEntity {
   readonly y: number;
   readonly z: number;
   readonly vaultProtected: boolean;
+  readonly lockKind: GoldenAcornLockKind;
+  readonly lockGroupId?: string;
+  readonly lockPhase?: 1 | 2 | 3;
   collected: boolean;
 }
 
@@ -227,12 +246,76 @@ export interface UmbrellaEntity {
   readonly z: number;
   readonly canopyY: number;
   readonly radius: number;
+  readonly bounceVy: number;
+  readonly visualKind: BouncePadVisualKind;
+  readonly colorHex: string;
   squashTimer: number;
+}
+
+export interface ShootTargetEntity extends ShootTargetSpec {
+  lit: boolean;
+}
+
+export interface SlideChuteEntity extends SlideChuteSpec {
+  completed: boolean;
+  activeRideTimer: number;
+}
+
+export interface MovingPlatformEntity extends MovingPlatformSpec {
+  x: number;
+  y: number;
+  z: number;
+  prevX: number;
+  prevY: number;
+  prevZ: number;
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+}
+
+type BossTankState = "patrol" | "telegraph" | "fire" | "stunned_hatch_open" | "defeated";
+export type TankTreadId = "TreadFL" | "TreadFR" | "TreadBL" | "TreadBR";
+
+export interface TankTreadState {
+  readonly id: TankTreadId;
+  readonly localX: number;
+  readonly localY: number;
+  readonly localZ: number;
+  hp: number;
+  maxHp: number;
+  destroyed: boolean;
+  hitFlashTimer: number;
+}
+
+export interface BossTankEntity {
+  readonly name: string;
+  x: number;
+  y: number;
+  z: number;
+  prevX: number;
+  prevZ: number;
+  orbitAngle: number;
+  hullYaw: number;
+  turretYaw: number;
+  barrelPitch: number;
+  hatchOpenBlend: number;
+  phase: 1 | 2 | 3;
+  phaseHp: number;
+  phaseMaxHp: number;
+  state: BossTankState;
+  stateTimer: number;
+  telegraphProgress: number;
+  fireCooldown: number;
+  hitFlashTimer: number;
+  readonly treads: TankTreadState[];
 }
 
 export interface ProjectileEntity {
   readonly id: number;
-  readonly kind: "rocket" | "agent-bullet";
+  readonly kind: "rocket" | "agent-bullet" | "tank-shell";
   x: number;
   y: number;
   z: number;
@@ -278,6 +361,8 @@ export interface HeistRankSummary {
   readonly score: number;
 }
 
+export type HitKind = "none" | "world" | "agent" | "prop" | "target" | "boss-tank";
+
 export type SimEvent =
   | {
       readonly type: "weapon-fired";
@@ -291,7 +376,7 @@ export type SimEvent =
       readonly hitX: number;
       readonly hitY: number;
       readonly hitZ: number;
-      readonly hitKind: "none" | "world" | "agent" | "prop";
+      readonly hitKind: HitKind;
     }
   | { readonly type: "reload-start"; readonly weaponId: WeaponId }
   | { readonly type: "reload-complete"; readonly weaponId: WeaponId }
@@ -355,6 +440,64 @@ export type SimEvent =
       readonly y: number;
       readonly z: number;
     }
+  | {
+      readonly type: "target-hit";
+      readonly targetId: number;
+      readonly wingCleared: boolean;
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+    }
+  | {
+      readonly type: "water-splash";
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+    }
+  | {
+      readonly type: "slide-complete";
+      readonly slideId: number;
+      readonly allCompleted: boolean;
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+    }
+  | {
+      readonly type: "hazard-respawn";
+      readonly kind: "lava" | "void";
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+    }
+  | {
+      readonly type: "tank-fire";
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+    }
+  | {
+      readonly type: "tank-tread-hit";
+      readonly treadId: TankTreadId;
+      readonly destroyed: boolean;
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+    }
+  | {
+      readonly type: "tank-stunned";
+      readonly phase: 1 | 2 | 3;
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+    }
+  | {
+      readonly type: "tank-hatch-hit";
+      readonly phaseCleared: boolean;
+      readonly defeated: boolean;
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+    }
   | { readonly type: "player-damaged"; readonly hp: number; readonly maxHp: number }
   | { readonly type: "player-dash" }
   | { readonly type: "player-jump" }
@@ -366,8 +509,26 @@ export type SimEvent =
   | { readonly type: "ui-back" };
 
 const MENU_OPTIONS: readonly MenuOptionId[] = ["start", "launcher"];
-const PAUSE_OPTIONS: readonly PauseOptionId[] = ["resume", "restart", "launcher"];
-const END_OPTIONS: readonly EndOptionId[] = ["restart", "launcher"];
+const PAUSE_OPTIONS: readonly PauseOptionId[] = ["resume", "restart", "stage-select", "launcher"];
+const END_OPTIONS_WITH_NEXT: readonly EndOptionId[] = [
+  "next-stage",
+  "restart",
+  "stage-select",
+  "launcher",
+];
+const END_OPTIONS_NO_NEXT: readonly EndOptionId[] = ["restart", "stage-select", "launcher"];
+
+const TANK_TREAD_OFFSETS: readonly {
+  readonly id: TankTreadId;
+  readonly localX: number;
+  readonly localY: number;
+  readonly localZ: number;
+}[] = [
+  { id: "TreadFL", localX: -1.32, localY: 0.48, localZ: 1.42 },
+  { id: "TreadFR", localX: 1.32, localY: 0.48, localZ: 1.42 },
+  { id: "TreadBL", localX: -1.32, localY: 0.48, localZ: -1.42 },
+  { id: "TreadBR", localX: 1.32, localY: 0.48, localZ: -1.42 },
+];
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -383,6 +544,15 @@ function wrapAngle(a: number): number {
 function lerpAngle(current: number, target: number, alpha: number): number {
   const diff = wrapAngle(target - current);
   return wrapAngle(current + diff * alpha);
+}
+
+interface AabbBounds {
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minY: number;
+  readonly maxY: number;
+  readonly minZ: number;
+  readonly maxZ: number;
 }
 
 function rayIntersectAabb(
@@ -454,6 +624,34 @@ function rayIntersectAabb(
   return tMin >= 0 && tMin <= maxDist ? tMin : null;
 }
 
+function getShootTargetBounds(target: ShootTargetSpec): AabbBounds {
+  const halfX = Math.abs(target.normalX) > 0.5 ? 0.3 : target.radius;
+  const halfZ = Math.abs(target.normalZ) > 0.5 ? 0.3 : target.radius;
+  return {
+    minX: target.x - halfX,
+    maxX: target.x + halfX,
+    minY: target.y - target.radius,
+    maxY: target.y + target.radius,
+    minZ: target.z - halfZ,
+    maxZ: target.z + halfZ,
+  };
+}
+
+export function getTankTreadWorldPos(
+  tank: Pick<BossTankEntity, "x" | "y" | "z" | "hullYaw">,
+  tread: Pick<TankTreadState, "localX" | "localY" | "localZ">,
+): { readonly x: number; readonly y: number; readonly z: number } {
+  const fwdX = Math.sin(tank.hullYaw);
+  const fwdZ = Math.cos(tank.hullYaw);
+  const rightX = Math.cos(tank.hullYaw);
+  const rightZ = -Math.sin(tank.hullYaw);
+  return {
+    x: tank.x + rightX * tread.localX + fwdX * tread.localZ,
+    y: tank.y + tread.localY,
+    z: tank.z + rightZ * tread.localX + fwdZ * tread.localZ,
+  };
+}
+
 export interface ThirdPersonCameraView {
   readonly camX: number;
   readonly camY: number;
@@ -468,8 +666,8 @@ export interface ThirdPersonCameraView {
 }
 
 /**
- * Clamps a third-person camera ray `(origin -> desired)` against `WORLD_SOLIDS`
- * so the camera pulls forward smoothly instead of clipping inside houses or walls.
+ * Clamps a third-person camera ray `(origin -> desired)` against static solids
+ * so the camera pulls forward smoothly instead of clipping inside walls or decks.
  */
 export function clampCameraAgainstSolids(
   originX: number,
@@ -481,18 +679,24 @@ export function clampCameraAgainstSolids(
   solids: readonly WorldSolid[] = WORLD_SOLIDS,
   padding = 0.28,
 ): { readonly x: number; readonly y: number; readonly z: number } {
+  const minCamY = originY >= 0.35 ? 0.35 : originY;
   const dx = desiredX - originX;
   const dy = desiredY - originY;
   const dz = desiredZ - originZ;
   const segLen = Math.hypot(dx, dy, dz);
   if (segLen < 1e-4) {
-    return { x: desiredX, y: Math.max(0.35, desiredY), z: desiredZ };
+    return { x: desiredX, y: Math.max(minCamY, desiredY), z: desiredZ };
   }
 
   let bestT = 1.0;
   for (const s of solids) {
-    // Only collide camera with tall structural walls/roofs/sheds/chimneys (not low fences or hedges)
-    if (s.kind === "fence" || s.kind === "hedge" || s.kind === "gazebo-step") {
+    // Only collide camera with tall structural walls/roofs/sheds/chimneys (not low fences, hedges, or thin poles)
+    if (
+      s.kind === "fence" ||
+      s.kind === "hedge" ||
+      s.kind === "gazebo-step" ||
+      s.kind === "flagpole"
+    ) {
       continue;
     }
     const minX = s.minX - padding;
@@ -557,7 +761,7 @@ export function clampCameraAgainstSolids(
 
   return {
     x: originX + dx * bestT,
-    y: Math.max(0.35, originY + dy * bestT),
+    y: Math.max(minCamY, originY + dy * bestT),
     z: originZ + dz * bestT,
   };
 }
@@ -673,11 +877,49 @@ export function computeHeistRank(
   return { rank: "C", rankTitle: "SUBURBAN RASCAL", score: total };
 }
 
+function createAgentEntityFromSpawn(s: AgentSpawn): AgentEntity {
+  return {
+    id: s.id,
+    archetype: s.archetype,
+    name: s.name,
+    isBoss: s.isBoss,
+    ...(s.groupId !== undefined ? { groupId: s.groupId } : {}),
+    x: s.x,
+    y: s.y,
+    z: s.z,
+    vx: 0,
+    vy: 0,
+    vz: 0,
+    yaw: s.yaw,
+    hp: s.hp,
+    maxHp: s.hp,
+    weaponId: s.weaponId,
+    state: "patrol",
+    stateTimer: 0,
+    telegraphProgress: 0,
+    fireCooldown: 0.4,
+    staggerTimer: 0,
+    disarmedTimer: 0,
+    ragdollSpinX: 0,
+    ragdollSpinZ: 0,
+    hitFlashTimer: 0,
+    patrolPoints: s.patrolPoints,
+    patrolIndex: 0,
+    alertOriginX: s.x,
+    alertOriginZ: s.z,
+    baseY: s.y,
+  };
+}
+
 export class SquirrelSimulation {
   mode: GameMode = "menu";
   frozen = false;
   debugPanelPaused = false;
   worldRevision = 0;
+
+  levelId: LevelId = "cookout-cul-de-sac";
+  level: LevelDefinition = getLevelDefinition("cookout-cul-de-sac");
+  levelProgress: SquirrelProgressMap;
 
   menuSelectedIndex = 0;
   pauseSelectedIndex = 0;
@@ -692,8 +934,20 @@ export class SquirrelSimulation {
   trashBins: TrashBinEntity[] = [];
   propaneTanks: PropaneTankEntity[] = [];
   umbrellas: UmbrellaEntity[] = [];
+  shootTargets: ShootTargetEntity[] = [];
+  slideChutes: SlideChuteEntity[] = [];
+  movingPlatforms: MovingPlatformEntity[] = [];
+  bossTank: BossTankEntity | null = null;
   projectiles: ProjectileEntity[] = [];
   activeTakedown: ActiveTakedown | null = null;
+
+  lastSafeCheckpoint: { x: number; y: number; z: number; yaw: number } = {
+    x: 0,
+    y: 0,
+    z: -28,
+    yaw: 0,
+  };
+  waterBounceCooldown = 0;
 
   vaultUnlocked = false;
   goldenAcornCount = 0;
@@ -710,6 +964,7 @@ export class SquirrelSimulation {
   toast: HudToast | null = null;
   rankSummary: HeistRankSummary = { rank: "C", rankTitle: "SUBURBAN RASCAL", score: 0 };
 
+  private readonly storage: StorageLike | null | undefined;
   private events: SimEvent[] = [];
   private nextProjectileId = 1;
   private nextDynamicAcornId = 1000;
@@ -717,7 +972,15 @@ export class SquirrelSimulation {
   private postResumeGuardFrames = 0;
   private navRepeatCooldown = 0;
 
-  constructor(startInMenu = true) {
+  constructor(
+    startInMenu = true,
+    initialLevelId: LevelId = "cookout-cul-de-sac",
+    storage?: StorageLike | null,
+  ) {
+    this.storage = storage;
+    this.levelId = isLevelId(initialLevelId) ? initialLevelId : "cookout-cul-de-sac";
+    this.level = getLevelDefinition(this.levelId);
+    this.levelProgress = loadLevelProgress(this.storage);
     this.reset(startInMenu);
   }
 
@@ -726,7 +989,28 @@ export class SquirrelSimulation {
     return (this.rngSeed >>> 0) / 4294967296;
   }
 
+  setLevel(levelId: LevelId, startInMenu = false): boolean {
+    if (!isLevelId(levelId)) {
+      return false;
+    }
+    this.levelId = levelId;
+    this.level = getLevelDefinition(levelId);
+    this.reset(startInMenu);
+    return true;
+  }
+
+  cycleLevel(delta: -1 | 1, stayInMenu = true): void {
+    const idx = LEVEL_ORDER.indexOf(this.levelId);
+    const nextIdx = (idx + delta + LEVEL_ORDER.length) % LEVEL_ORDER.length;
+    const nextId = LEVEL_ORDER[nextIdx];
+    if (nextId && nextId !== this.levelId) {
+      this.setLevel(nextId, stayInMenu);
+      this.emit({ type: "ui-move" });
+    }
+  }
+
   reset(startInMenu = false): void {
+    const lvl = this.level;
     this.worldRevision += 1;
     this.rngSeed = 0x51a7c0de;
     this.mode = startInMenu ? "menu" : "playing";
@@ -736,17 +1020,23 @@ export class SquirrelSimulation {
     this.returnToLauncherRequested = false;
     this.postResumeGuardFrames = startInMenu ? 0 : 1;
     this.navRepeatCooldown = 0;
+    this.waterBounceCooldown = 0;
+
+    const startWeapons: WeaponId[] =
+      lvl.startingWeapons.length > 0 ? [...lvl.startingWeapons] : ["pistol"];
+    startWeapons.sort((a, b) => WEAPON_ORDER.indexOf(a) - WEAPON_ORDER.indexOf(b));
+    const equipped: WeaponId = startWeapons[0] ?? "pistol";
 
     this.player = {
-      x: PLAYER_SPAWN.x,
-      y: PLAYER_SPAWN.y,
-      z: PLAYER_SPAWN.z,
+      x: lvl.playerSpawn.x,
+      y: lvl.playerSpawn.y,
+      z: lvl.playerSpawn.z,
       vx: 0,
       vy: 0,
       vz: 0,
-      yaw: PLAYER_SPAWN.yaw,
-      pitch: PLAYER_SPAWN.pitch,
-      facingYaw: PLAYER_SPAWN.yaw,
+      yaw: lvl.playerSpawn.yaw,
+      pitch: lvl.playerSpawn.pitch,
+      facingYaw: lvl.playerSpawn.yaw,
       grounded: true,
       coyoteTimer: COYOTE_TIME_SEC,
       jumpBufferTimer: 0,
@@ -759,8 +1049,8 @@ export class SquirrelSimulation {
       dashDirZ: 1,
       adsActive: false,
       adsBlend: 0,
-      equippedWeapon: "pistol",
-      unlockedWeapons: ["pistol"],
+      equippedWeapon: equipped,
+      unlockedWeapons: startWeapons,
       ammoByWeapon: {
         pistol: WEAPON_SPECS.pistol.magSize,
         smg: WEAPON_SPECS.smg.magSize,
@@ -782,43 +1072,22 @@ export class SquirrelSimulation {
       muzzleFlashTimer: 0,
     };
 
-    this.agents = AGENT_SPAWNS.map((s) => ({
-      id: s.id,
-      archetype: s.archetype,
-      name: s.name,
-      isBoss: s.isBoss,
-      x: s.x,
-      y: s.y,
-      z: s.z,
-      vx: 0,
-      vy: 0,
-      vz: 0,
-      yaw: s.yaw,
-      hp: s.hp,
-      maxHp: s.hp,
-      weaponId: s.weaponId,
-      state: "patrol",
-      stateTimer: 0,
-      telegraphProgress: 0,
-      fireCooldown: 0.4,
-      staggerTimer: 0,
-      disarmedTimer: 0,
-      ragdollSpinX: 0,
-      ragdollSpinZ: 0,
-      hitFlashTimer: 0,
-      patrolPoints: s.patrolPoints,
-      patrolIndex: 0,
-      alertOriginX: s.x,
-      alertOriginZ: s.z,
-      baseY: s.y,
-    }));
+    this.lastSafeCheckpoint = {
+      x: lvl.playerSpawn.x,
+      y: lvl.playerSpawn.y,
+      z: lvl.playerSpawn.z,
+      yaw: lvl.playerSpawn.yaw,
+    };
 
-    this.goldenAcorns = GOLDEN_ACORN_SPAWNS.map((g) => ({
+    this.agents = lvl.agents.map(createAgentEntityFromSpawn);
+
+    this.goldenAcorns = lvl.goldenAcorns.map((g) => ({
       ...g,
+      lockKind: g.lockKind ?? (g.vaultProtected ? "vault" : "none"),
       collected: false,
     }));
 
-    this.brownAcorns = BROWN_ACORN_SPAWNS.map((pos, idx) => ({
+    this.brownAcorns = lvl.brownAcorns.map((pos, idx) => ({
       id: idx,
       x: pos.x,
       y: pos.y,
@@ -832,12 +1101,12 @@ export class SquirrelSimulation {
       bobPhase: idx * 0.65,
     }));
 
-    this.weaponPickups = WEAPON_PICKUP_SPAWNS.map((w) => ({
+    this.weaponPickups = lvl.weaponPickups.map((w) => ({
       ...w,
       collected: false,
     }));
 
-    this.trashBins = TRASH_BIN_SPAWNS.map((b) => ({
+    this.trashBins = lvl.trashBins.map((b) => ({
       id: b.id,
       x: b.x,
       y: b.y,
@@ -853,7 +1122,7 @@ export class SquirrelSimulation {
       acornsSpilled: false,
     }));
 
-    this.propaneTanks = PROPANE_TANK_SPAWNS.map((t) => ({
+    this.propaneTanks = lvl.propaneTanks.map((t) => ({
       id: t.id,
       x: t.x,
       y: t.y,
@@ -861,10 +1130,97 @@ export class SquirrelSimulation {
       exploded: false,
     }));
 
-    this.umbrellas = UMBRELLA_SPAWNS.map((u) => ({
-      ...u,
+    this.umbrellas = lvl.umbrellas.map((u) => ({
+      id: u.id,
+      x: u.x,
+      y: u.y,
+      z: u.z,
+      canopyY: u.canopyY,
+      radius: u.radius,
+      bounceVy: u.bounceVy ?? UMBRELLA_BOUNCE_VY,
+      visualKind: u.visualKind ?? "umbrella",
+      colorHex: u.colorHex ?? "#22a854",
       squashTimer: 0,
     }));
+
+    this.shootTargets = lvl.shootTargets.map((t) => ({
+      ...t,
+      lit: false,
+    }));
+
+    this.slideChutes = lvl.slideChutes.map((c) => ({
+      ...c,
+      completed: false,
+      activeRideTimer: 0,
+    }));
+
+    this.movingPlatforms = lvl.movingPlatforms.map((mp) => {
+      const s = Math.sin(mp.phase);
+      const x = mp.baseX + s * mp.ampX;
+      const y = mp.baseY + s * mp.ampY;
+      const z = mp.baseZ + s * mp.ampZ;
+      const hw = mp.width * 0.5;
+      const hh = mp.height * 0.5;
+      const hd = mp.depth * 0.5;
+      return {
+        ...mp,
+        x,
+        y,
+        z,
+        prevX: x,
+        prevY: y,
+        prevZ: z,
+        minX: x - hw,
+        maxX: x + hw,
+        minY: y - hh,
+        maxY: y + hh,
+        minZ: z - hd,
+        maxZ: z + hd,
+      };
+    });
+
+    if (lvl.bossTank) {
+      const spec = lvl.bossTank;
+      const tx = spec.centerX + Math.cos(spec.initialAngle) * spec.orbitRadius;
+      const tz = spec.centerZ + Math.sin(spec.initialAngle) * spec.orbitRadius;
+      const hullYaw = Math.atan2(-Math.sin(spec.initialAngle), Math.cos(spec.initialAngle));
+      const turretYaw = Math.atan2(lvl.playerSpawn.x - tx, lvl.playerSpawn.z - tz);
+      const treadHp = spec.treadHpByPhase[0];
+      const hatchHp = spec.hatchHpByPhase[0];
+      this.bossTank = {
+        name: spec.name,
+        x: tx,
+        y: 0,
+        z: tz,
+        prevX: tx,
+        prevZ: tz,
+        orbitAngle: spec.initialAngle,
+        hullYaw,
+        turretYaw,
+        barrelPitch: 0,
+        hatchOpenBlend: 0,
+        phase: 1,
+        phaseHp: hatchHp,
+        phaseMaxHp: hatchHp,
+        state: "patrol",
+        stateTimer: 0,
+        telegraphProgress: 0,
+        fireCooldown: 1.8,
+        hitFlashTimer: 0,
+        treads: TANK_TREAD_OFFSETS.map((t) => ({
+          id: t.id,
+          localX: t.localX,
+          localY: t.localY,
+          localZ: t.localZ,
+          hp: treadHp,
+          maxHp: treadHp,
+          destroyed: false,
+          hitFlashTimer: 0,
+        })),
+      };
+    } else {
+      this.bossTank = null;
+    }
 
     this.projectiles = [];
     this.activeTakedown = null;
@@ -911,12 +1267,12 @@ export class SquirrelSimulation {
     if (this.mode === "menu") {
       this.mode = "playing";
       this.postResumeGuardFrames = 1;
-      this.showToast("STEAL ALL 6 GOLDEN ACORNS!", "gold", 3.2);
+      this.showToast(this.level.startToast, "gold", 3.2);
       this.emit({ type: "ui-confirm" });
       return;
     }
     this.reset(false);
-    this.showToast("STEAL ALL 6 GOLDEN ACORNS!", "gold", 3.2);
+    this.showToast(this.level.startToast, "gold", 3.2);
   }
 
   setMode(mode: GameMode): void {
@@ -936,6 +1292,12 @@ export class SquirrelSimulation {
       this.postResumeGuardFrames = 1;
       this.emit({ type: "ui-confirm" });
     }
+  }
+
+  getAvailableEndOptions(): readonly EndOptionId[] {
+    return this.mode === "victory" && getNextLevelId(this.levelId) !== null
+      ? END_OPTIONS_WITH_NEXT
+      : END_OPTIONS_NO_NEXT;
   }
 
   setMenuSelectedIndex(index: number): void {
@@ -969,6 +1331,9 @@ export class SquirrelSimulation {
     } else if (option === "restart") {
       this.reset(false);
       this.emit({ type: "ui-confirm" });
+    } else if (option === "stage-select") {
+      this.reset(true);
+      this.emit({ type: "ui-back" });
     } else {
       this.emit({ type: "ui-back" });
       this.returnToLauncherRequested = true;
@@ -976,7 +1341,8 @@ export class SquirrelSimulation {
   }
 
   setEndSelectedIndex(index: number): void {
-    const clamped = clamp(index, 0, END_OPTIONS.length - 1);
+    const opts = this.getAvailableEndOptions();
+    const clamped = clamp(index, 0, opts.length - 1);
     if (clamped !== this.endSelectedIndex) {
       this.endSelectedIndex = clamped;
       this.emit({ type: "ui-move" });
@@ -984,9 +1350,19 @@ export class SquirrelSimulation {
   }
 
   activateEndOption(option: EndOptionId): void {
-    if (option === "restart") {
+    if (option === "next-stage") {
+      const next = getNextLevelId(this.levelId);
+      if (next) {
+        this.setLevel(next, false);
+        this.showToast(this.level.startToast, "gold", 3.2);
+        this.emit({ type: "ui-confirm" });
+      }
+    } else if (option === "restart") {
       this.reset(false);
       this.emit({ type: "ui-confirm" });
+    } else if (option === "stage-select") {
+      this.reset(true);
+      this.emit({ type: "ui-back" });
     } else {
       this.emit({ type: "ui-back" });
       this.returnToLauncherRequested = true;
@@ -1014,14 +1390,63 @@ export class SquirrelSimulation {
     return null;
   }
 
+  getActiveBossTank(): BossTankEntity | null {
+    if (!this.bossTank || this.bossTank.state === "defeated") {
+      return null;
+    }
+    return this.bossTank;
+  }
+
+  isGoldenAcornUnlocked(acorn: GoldenAcornEntity): boolean {
+    switch (acorn.lockKind) {
+      case "none":
+        return true;
+      case "vault":
+        return this.vaultUnlocked;
+      case "target-group": {
+        if (!acorn.lockGroupId) return true;
+        let count = 0;
+        for (const t of this.shootTargets) {
+          if (t.groupId === acorn.lockGroupId) {
+            count += 1;
+            if (!t.lit) return false;
+          }
+        }
+        return count > 0;
+      }
+      case "slides-all":
+        return this.slideChutes.length > 0 && this.slideChutes.every((c) => c.completed);
+      case "agent-group": {
+        if (!acorn.lockGroupId) return true;
+        let count = 0;
+        for (const a of this.agents) {
+          if (a.groupId === acorn.lockGroupId) {
+            count += 1;
+            if (a.state !== "defeated" && a.state !== "ragdoll_launched") {
+              return false;
+            }
+          }
+        }
+        return count > 0;
+      }
+      case "boss-phase": {
+        if (!this.bossTank || this.bossTank.state === "defeated") {
+          return true;
+        }
+        return acorn.lockPhase !== undefined && this.bossTank.phase > acorn.lockPhase;
+      }
+    }
+  }
+
   getCurrentAmmo(): number {
     return this.player.ammoByWeapon[this.player.equippedWeapon];
   }
 
   setPose(x: number, y: number, z: number, yaw?: number, pitch?: number): void {
-    this.player.x = clamp(x, -ARENA_PLAY_LIMIT, ARENA_PLAY_LIMIT);
-    this.player.y = Math.max(0, y);
-    this.player.z = clamp(z, -ARENA_PLAY_LIMIT, ARENA_PLAY_LIMIT);
+    const limit = this.level.arenaPlayLimit;
+    this.player.x = clamp(x, -limit, limit);
+    this.player.y = this.level.floorHazard === "void" ? y : Math.max(0, y);
+    this.player.z = clamp(z, -limit, limit);
     this.player.vx = 0;
     this.player.vy = 0;
     this.player.vz = 0;
@@ -1085,11 +1510,53 @@ export class SquirrelSimulation {
     if (!acorn || acorn.collected) {
       return false;
     }
-    if (acorn.vaultProtected && !this.vaultUnlocked) {
+    if (acorn.lockKind === "vault" && !this.vaultUnlocked) {
       this.vaultUnlocked = true;
       this.emit({ type: "vault-unlocked" });
+    } else if (acorn.lockKind === "target-group" && acorn.lockGroupId) {
+      for (const t of this.shootTargets) {
+        if (t.groupId === acorn.lockGroupId) t.lit = true;
+      }
+    } else if (acorn.lockKind === "slides-all") {
+      for (const s of this.slideChutes) {
+        s.completed = true;
+      }
+    } else if (acorn.lockKind === "agent-group" && acorn.lockGroupId) {
+      for (const a of this.agents) {
+        if (a.groupId === acorn.lockGroupId) {
+          a.hp = 0;
+          a.state = "defeated";
+        }
+      }
     }
     this.awardGoldenAcorn(acorn);
+    return true;
+  }
+
+  setBossTankStunned(): boolean {
+    const tank = this.bossTank;
+    const spec = this.level.bossTank;
+    if (!tank || !spec) {
+      return false;
+    }
+    for (const t of tank.treads) {
+      t.hp = 0;
+      t.destroyed = true;
+      t.hitFlashTimer = 0;
+    }
+    tank.state = "stunned_hatch_open";
+    tank.stateTimer = spec.stunDurationSec;
+    tank.hatchOpenBlend = 1.0;
+    tank.telegraphProgress = 0;
+    tank.hitFlashTimer = 0;
+    this.emit({
+      type: "tank-stunned",
+      phase: tank.phase,
+      x: tank.x,
+      y: tank.y + spec.turretTopY,
+      z: tank.z,
+    });
+    this.showToast("TANK STUNNED! LEAP ON TOP & BLAST THE OPEN HATCH!", "gold", 3.2);
     return true;
   }
 
@@ -1169,6 +1636,14 @@ export class SquirrelSimulation {
     this.rankSummary = computeHeistRank(this.score, this.elapsedSec, this.takedownCount);
     this.mode = "victory";
     this.endSelectedIndex = 0;
+    this.levelProgress = recordLevelProgress(
+      this.levelId,
+      this.goldenAcornCount,
+      true,
+      this.elapsedSec,
+      this.rankSummary.rank,
+      this.storage,
+    );
     this.emit({ type: "victory", rank: this.rankSummary.rank, score: this.rankSummary.score });
   }
 
@@ -1223,7 +1698,9 @@ export class SquirrelSimulation {
       }
       this.stepTakedown(safeDt);
       const scaledDt = safeDt * this.worldTimeScale;
+      this.stepMovingPlatforms(scaledDt);
       this.stepAgents(scaledDt);
+      this.stepBossTank(scaledDt);
       this.stepDynamicAcorns(scaledDt);
       this.stepTrashBins(scaledDt);
       this.stepProjectiles(scaledDt);
@@ -1234,6 +1711,7 @@ export class SquirrelSimulation {
     this.worldTimeScale = 1.0;
     this.elapsedSec += safeDt;
 
+    this.stepMovingPlatforms(safeDt);
     this.stepCameraLook(safeDt, input, mouseDeltaX, mouseDeltaY);
     if (!inputGuarded) {
       this.stepWeaponSelection(input);
@@ -1241,10 +1719,13 @@ export class SquirrelSimulation {
     this.tryTriggerJump(safeDt, input, inputGuarded);
     this.stepPlayerActions(safeDt, input, inputGuarded);
     this.stepPlayerMovement(safeDt, input);
+    this.stepSlideChutes(safeDt);
+    this.stepFloorHazards(safeDt);
     this.stepReloadEconomy(safeDt, input);
     this.stepPickups();
     this.stepUmbrellas(safeDt);
     this.stepAgents(safeDt);
+    this.stepBossTank(safeDt);
     this.stepProjectiles(safeDt);
     this.stepTrashBins(safeDt);
     this.stepDynamicAcorns(safeDt);
@@ -1258,6 +1739,15 @@ export class SquirrelSimulation {
 
   private stepMenuInput(dt: number, input: InputSnapshot): void {
     this.navRepeatCooldown = Math.max(0, this.navRepeatCooldown - dt);
+    if (input.justPressed.left || input.justPressed.dpadLeft || input.justPressed.bumperLeft) {
+      this.cycleLevel(-1, true);
+    } else if (
+      input.justPressed.right ||
+      input.justPressed.dpadRight ||
+      input.justPressed.bumperRight
+    ) {
+      this.cycleLevel(1, true);
+    }
     if (input.justPressed.up || input.justPressed.dpadUp) {
       this.setMenuSelectedIndex(
         (this.menuSelectedIndex + MENU_OPTIONS.length - 1) % MENU_OPTIONS.length,
@@ -1294,18 +1784,230 @@ export class SquirrelSimulation {
 
   private stepEndInput(dt: number, input: InputSnapshot): void {
     this.navRepeatCooldown = Math.max(0, this.navRepeatCooldown - dt);
+    const opts = this.getAvailableEndOptions();
     if (input.justPressed.up || input.justPressed.dpadUp) {
-      this.setEndSelectedIndex(
-        (this.endSelectedIndex + END_OPTIONS.length - 1) % END_OPTIONS.length,
-      );
+      this.setEndSelectedIndex((this.endSelectedIndex + opts.length - 1) % opts.length);
     } else if (input.justPressed.down || input.justPressed.dpadDown) {
-      this.setEndSelectedIndex((this.endSelectedIndex + 1) % END_OPTIONS.length);
+      this.setEndSelectedIndex((this.endSelectedIndex + 1) % opts.length);
     }
     if (input.justPressed.confirm || input.justPressed.actionPrimary) {
-      const opt = END_OPTIONS[this.endSelectedIndex] ?? "restart";
+      const opt = opts[this.endSelectedIndex] ?? "restart";
       this.activateEndOption(opt);
     } else if (input.justPressed.cancel && !input.justPressed.pause) {
       this.activateEndOption("launcher");
+    }
+  }
+
+  private stepMovingPlatforms(dt: number): void {
+    if (this.movingPlatforms.length === 0) return;
+    const p = this.player;
+    const limit = this.level.arenaPlayLimit;
+
+    for (const mp of this.movingPlatforms) {
+      const ridingPlayer =
+        this.activeTakedown === null &&
+        p.grounded &&
+        Math.abs(p.y - mp.maxY) <= 0.14 &&
+        p.x + PLAYER_RADIUS > mp.minX &&
+        p.x - PLAYER_RADIUS < mp.maxX &&
+        p.z + PLAYER_RADIUS > mp.minZ &&
+        p.z - PLAYER_RADIUS < mp.maxZ;
+
+      mp.prevX = mp.x;
+      mp.prevY = mp.y;
+      mp.prevZ = mp.z;
+
+      const angle = this.elapsedSec * mp.speed + mp.phase;
+      const sinVal = Math.sin(angle);
+      mp.x = mp.baseX + sinVal * mp.ampX;
+      mp.y = mp.baseY + sinVal * mp.ampY;
+      mp.z = mp.baseZ + sinVal * mp.ampZ;
+
+      const hw = mp.width * 0.5;
+      const hh = mp.height * 0.5;
+      const hd = mp.depth * 0.5;
+      mp.minX = mp.x - hw;
+      mp.maxX = mp.x + hw;
+      mp.minY = mp.y - hh;
+      mp.maxY = mp.y + hh;
+      mp.minZ = mp.z - hd;
+      mp.maxZ = mp.z + hd;
+
+      if (ridingPlayer && dt > 0) {
+        p.x = clamp(p.x + (mp.x - mp.prevX), -limit, limit);
+        p.y += mp.y - mp.prevY;
+        p.z = clamp(p.z + (mp.z - mp.prevZ), -limit, limit);
+      }
+    }
+  }
+
+  private sampleSlideChute(
+    chute: SlideChuteSpec,
+    x: number,
+    z: number,
+  ): {
+    readonly t: number;
+    readonly y: number;
+    readonly dirX: number;
+    readonly dirZ: number;
+  } | null {
+    const sx = chute.endX - chute.startX;
+    const sz = chute.endZ - chute.startZ;
+    const lenSq = sx * sx + sz * sz;
+    if (lenSq < 1e-4) return null;
+    const rawT = ((x - chute.startX) * sx + (z - chute.startZ) * sz) / lenSq;
+    if (rawT < -0.04 || rawT > 1.04) return null;
+    const t = clamp(rawT, 0, 1);
+    const cx = chute.startX + sx * t;
+    const cz = chute.startZ + sz * t;
+    const perpDist = Math.hypot(x - cx, z - cz);
+    if (perpDist > chute.width * 0.5) return null;
+    const len = Math.sqrt(lenSq);
+    return {
+      t,
+      y: chute.startY + (chute.endY - chute.startY) * t,
+      dirX: sx / len,
+      dirZ: sz / len,
+    };
+  }
+
+  private stepSlideChutes(dt: number): void {
+    if (this.slideChutes.length === 0) return;
+    const p = this.player;
+    for (const chute of this.slideChutes) {
+      const sample = this.sampleSlideChute(chute, p.x, p.z);
+      if (sample && Math.abs(p.y - sample.y) <= 0.55 && p.vy <= 2.5) {
+        if (p.vy <= 0.5) {
+          p.y = sample.y;
+          p.vy = 0;
+          p.grounded = true;
+        }
+        const alongSpeed = p.vx * sample.dirX + p.vz * sample.dirZ;
+        if (alongSpeed < chute.boostSpeed) {
+          const boostAlpha = Math.min(1, dt * 10);
+          p.vx += (sample.dirX * chute.boostSpeed - p.vx) * boostAlpha;
+          p.vz += (sample.dirZ * chute.boostSpeed - p.vz) * boostAlpha;
+        }
+        chute.activeRideTimer += dt;
+        if (!chute.completed && (sample.t >= 0.65 || chute.activeRideTimer >= 0.25)) {
+          chute.completed = true;
+          this.score += 200;
+          const completedCount = this.slideChutes.filter((c) => c.completed).length;
+          const allCompleted = completedCount === this.slideChutes.length;
+          this.emit({
+            type: "slide-complete",
+            slideId: chute.id,
+            allCompleted,
+            x: p.x,
+            y: p.y,
+            z: p.z,
+          });
+          if (allCompleted) {
+            this.showToast("ALL 3 SLIDES GOLD! DIVING TOWER TROPHY UNLOCKED!", "gold", 3.4);
+          } else {
+            this.showToast(
+              `${chute.name.toUpperCase()} FAST PASS GOLD! (${String(completedCount)}/${String(this.slideChutes.length)})`,
+              "gold",
+              2.6,
+            );
+          }
+        }
+      } else {
+        chute.activeRideTimer = Math.max(0, chute.activeRideTimer - dt * 2);
+      }
+    }
+  }
+
+  private stepFloorHazards(dt: number): void {
+    this.waterBounceCooldown = Math.max(0, this.waterBounceCooldown - dt);
+    const p = this.player;
+
+    // Record safe static platform checkpoint whenever grounded solidly on a wide static deck
+    if (p.grounded) {
+      for (const s of this.level.solids) {
+        const w = s.maxX - s.minX;
+        const d = s.maxZ - s.minZ;
+        if (w < 2.0 || d < 2.0) continue;
+        if (
+          Math.abs(p.y - s.maxY) <= 0.1 &&
+          p.x >= s.minX &&
+          p.x <= s.maxX &&
+          p.z >= s.minZ &&
+          p.z <= s.maxZ
+        ) {
+          const insetX = Math.min(0.65, w * 0.25);
+          const insetZ = Math.min(0.65, d * 0.25);
+          this.lastSafeCheckpoint = {
+            x: clamp(p.x, s.minX + insetX, s.maxX - insetX),
+            y: s.maxY,
+            z: clamp(p.z, s.minZ + insetZ, s.maxZ - insetZ),
+            yaw: p.yaw,
+          };
+          break;
+        }
+      }
+    }
+
+    if (this.level.floorHazard === "lava") {
+      if (p.y <= 0.12) {
+        const hitX = p.x;
+        const hitZ = p.z;
+        this.damagePlayer(1);
+        if (this.mode === "playing") {
+          p.x = this.lastSafeCheckpoint.x;
+          p.y = this.lastSafeCheckpoint.y;
+          p.z = this.lastSafeCheckpoint.z;
+          p.vx = 0;
+          p.vy = 0;
+          p.vz = 0;
+          p.grounded = true;
+          p.invulnTimer = Math.max(p.invulnTimer, 1.1);
+          this.emit({ type: "hazard-respawn", kind: "lava", x: hitX, y: 0.12, z: hitZ });
+          this.showToast("MOLTEN LAVA! BACK TO LAST SAFE CATWALK", "danger", 2.2);
+        }
+      }
+      return;
+    }
+
+    if (this.level.floorHazard === "water") {
+      if (p.y <= 0.15) {
+        if (this.waterBounceCooldown <= 0) {
+          p.y = 0.22;
+          p.vy = WATER_BOUNCE_VY;
+          p.grounded = false;
+          this.waterBounceCooldown = WATER_BOUNCE_COOLDOWN_SEC;
+          this.emit({ type: "water-splash", x: p.x, y: 0.1, z: p.z });
+        } else if (p.y < 0.05) {
+          p.y = 0.05;
+          p.vy = Math.max(p.vy, 0);
+        }
+      }
+      return;
+    }
+
+    if (this.level.floorHazard === "void" && p.y < this.level.voidKillY) {
+      const hitX = p.x;
+      const hitZ = p.z;
+      this.damagePlayer(1);
+      if (this.mode === "playing") {
+        p.x = this.lastSafeCheckpoint.x;
+        p.y = this.lastSafeCheckpoint.y;
+        p.z = this.lastSafeCheckpoint.z;
+        p.vx = 0;
+        p.vy = 0;
+        p.vz = 0;
+        p.grounded = true;
+        p.invulnTimer = Math.max(p.invulnTimer, 1.1);
+        p.reloadCircles = MAX_RELOAD_CIRCLES;
+        this.emit({
+          type: "hazard-respawn",
+          kind: "void",
+          x: hitX,
+          y: this.level.voidKillY,
+          z: hitZ,
+        });
+        this.showToast("SKY DROP! RESPAWNED WITH FULL RELOAD CIRCLES", "action", 2.4);
+      }
     }
   }
 
@@ -1464,7 +2166,7 @@ export class SquirrelSimulation {
 
     const aim = this.getAimDirection();
 
-    // --- Opposite-aim Recoil Propulsion (Section 2.1 exact equation) ---
+    // --- Opposite-aim Recoil Propulsion ---
     const isAirborne = !p.grounded;
     const recoilMag = spec.recoilImpulse;
     p.vx += -aim.x * recoilMag * (isAirborne ? 0.92 : 0.48);
@@ -1496,7 +2198,6 @@ export class SquirrelSimulation {
     const originZ = p.z + aim.z * spec.muzzleForward;
 
     // Converge projectile / hitscan ray onto the exact 3D point under the center Acorn Crosshair
-    // (keep pure downward aim during steep recoil-jetpack / rocket-jump shots!)
     const shotDir = this.resolveCrosshairShotDirection(originX, originY, originZ, spec.range, aim);
 
     // Alert nearby Men-in-Black Agents to gunfire
@@ -1536,7 +2237,7 @@ export class SquirrelSimulation {
     let repHitX = originX + shotDir.x * spec.range;
     let repHitY = originY + shotDir.y * spec.range;
     let repHitZ = originZ + shotDir.z * spec.range;
-    let repHitKind: "none" | "world" | "agent" | "prop" = "none";
+    let repHitKind: HitKind = "none";
 
     for (let pellet = 0; pellet < spec.pellets; pellet += 1) {
       const sx = pellet === 0 && spec.pellets === 1 ? 0 : (this.nextRand() * 2 - 1) * spread;
@@ -1585,6 +2286,82 @@ export class SquirrelSimulation {
     });
   }
 
+  private raycastMovingPlatforms(
+    ox: number,
+    oy: number,
+    oz: number,
+    dx: number,
+    dy: number,
+    dz: number,
+    maxDist: number,
+  ): number | null {
+    let bestT: number | null = null;
+    let limit = maxDist;
+    for (const mp of this.movingPlatforms) {
+      const t = rayIntersectAabb(
+        ox,
+        oy,
+        oz,
+        dx,
+        dy,
+        dz,
+        mp.minX,
+        mp.maxX,
+        mp.minY,
+        mp.maxY,
+        mp.minZ,
+        mp.maxZ,
+        limit,
+      );
+      if (t !== null && t < limit) {
+        limit = t;
+        bestT = t;
+      }
+    }
+    return bestT;
+  }
+
+  private raycastBossTankHull(
+    ox: number,
+    oy: number,
+    oz: number,
+    dx: number,
+    dy: number,
+    dz: number,
+    maxDist: number,
+  ): number | null {
+    const tank = this.bossTank;
+    const spec = this.level.bossTank;
+    if (!tank || !spec) return null;
+    // Transform ray into tank local space for accurate rotated hull intersection
+    const fwdX = Math.sin(tank.hullYaw);
+    const fwdZ = Math.cos(tank.hullYaw);
+    const rightX = Math.cos(tank.hullYaw);
+    const rightZ = -Math.sin(tank.hullYaw);
+    const relOx = ox - tank.x;
+    const relOz = oz - tank.z;
+    const lox = relOx * rightX + relOz * rightZ;
+    const loy = oy - tank.y;
+    const loz = relOx * fwdX + relOz * fwdZ;
+    const ldx = dx * rightX + dz * rightZ;
+    const ldz = dx * fwdX + dz * fwdZ;
+    return rayIntersectAabb(
+      lox,
+      loy,
+      loz,
+      ldx,
+      dy,
+      ldz,
+      -spec.hullWidth * 0.5,
+      spec.hullWidth * 0.5,
+      0,
+      spec.hullTopY,
+      -spec.hullLength * 0.5,
+      spec.hullLength * 0.5,
+      maxDist,
+    );
+  }
+
   private resolveCrosshairShotDirection(
     originX: number,
     originY: number,
@@ -1598,7 +2375,7 @@ export class SquirrelSimulation {
       return rawAim;
     }
 
-    const view = computeThirdPersonCamera(p, WORLD_SOLIDS);
+    const view = computeThirdPersonCamera(p, this.level.solids);
     const rawCdx = view.targetX - view.camX;
     const rawCdy = view.targetY - view.camY;
     const rawCdz = view.targetZ - view.camZ;
@@ -1617,8 +2394,8 @@ export class SquirrelSimulation {
 
     let bestT = range;
 
-    // Ground plane y = 0
-    if (cdy < -1e-5 && ry > 0) {
+    // Ground plane y = 0 (only when floor is solid/lava/water, not void)
+    if (this.level.floorHazard !== "void" && cdy < -1e-5 && ry > 0) {
       const tGround = -ry / cdy;
       if (tGround > 0 && tGround < bestT) {
         bestT = tGround;
@@ -1626,9 +2403,93 @@ export class SquirrelSimulation {
     }
 
     // World solids
-    const solidT = raycastWorldSolids(rx, ry, rz, cdx, cdy, cdz, bestT, WORLD_SOLIDS);
+    const solidT = raycastWorldSolids(rx, ry, rz, cdx, cdy, cdz, bestT, this.level.solids);
     if (solidT !== null && solidT < bestT) {
       bestT = solidT;
+    }
+
+    // Moving platforms
+    const mpT = this.raycastMovingPlatforms(rx, ry, rz, cdx, cdy, cdz, bestT);
+    if (mpT !== null && mpT < bestT) {
+      bestT = mpT;
+    }
+
+    // Boss Tank hull + weak points (treads & open hatch)
+    if (this.bossTank && this.level.bossTank) {
+      const tank = this.bossTank;
+      const spec = this.level.bossTank;
+      const hullT = this.raycastBossTankHull(rx, ry, rz, cdx, cdy, cdz, bestT);
+      if (hullT !== null && hullT < bestT) {
+        bestT = hullT;
+      }
+      if (tank.state !== "defeated") {
+        if (tank.state === "stunned_hatch_open") {
+          const tHatch = rayIntersectAabb(
+            rx,
+            ry,
+            rz,
+            cdx,
+            cdy,
+            cdz,
+            tank.x - 1.15,
+            tank.x + 1.15,
+            tank.y + spec.hullTopY - 0.1,
+            tank.y + spec.turretTopY + 0.85,
+            tank.z - 1.15,
+            tank.z + 1.15,
+            bestT,
+          );
+          if (tHatch !== null && tHatch < bestT) {
+            bestT = tHatch;
+          }
+        } else {
+          for (const tread of tank.treads) {
+            if (tread.destroyed) continue;
+            const wp = getTankTreadWorldPos(tank, tread);
+            const tTread = rayIntersectAabb(
+              rx,
+              ry,
+              rz,
+              cdx,
+              cdy,
+              cdz,
+              wp.x - 0.68,
+              wp.x + 0.68,
+              wp.y - 0.55,
+              wp.y + 0.65,
+              wp.z - 0.68,
+              wp.z + 0.68,
+              bestT,
+            );
+            if (tTread !== null && tTread < bestT) {
+              bestT = tTread;
+            }
+          }
+        }
+      }
+    }
+
+    // Shootable target panels
+    for (const target of this.shootTargets) {
+      const b = getShootTargetBounds(target);
+      const t = rayIntersectAabb(
+        rx,
+        ry,
+        rz,
+        cdx,
+        cdy,
+        cdz,
+        b.minX,
+        b.maxX,
+        b.minY,
+        b.maxY,
+        b.minZ,
+        b.maxZ,
+        bestT,
+      );
+      if (t !== null && t < bestT) {
+        bestT = t;
+      }
     }
 
     // Propane tanks
@@ -1725,7 +2586,16 @@ export class SquirrelSimulation {
     if (dist < 1e-4) {
       return true;
     }
-    const hitT = raycastWorldSolids(ax, ay, az, dx / dist, dy / dist, dz / dist, dist - 0.05);
+    const hitT = raycastWorldSolids(
+      ax,
+      ay,
+      az,
+      dx / dist,
+      dy / dist,
+      dz / dist,
+      dist - 0.05,
+      this.level.solids,
+    );
     return hitT === null;
   }
 
@@ -1743,16 +2613,28 @@ export class SquirrelSimulation {
     readonly hitX: number;
     readonly hitY: number;
     readonly hitZ: number;
-    readonly hitKind: "none" | "world" | "agent" | "prop";
+    readonly hitKind: HitKind;
   } {
     let bestT = range;
-    let hitKind: "none" | "world" | "agent" | "prop" = "none";
+    let hitKind: HitKind = "none";
     let hitAgent: AgentEntity | null = null;
     let hitPropane: PropaneTankEntity | null = null;
     let hitBin: TrashBinEntity | null = null;
+    let hitTarget: ShootTargetEntity | null = null;
+    let hitTread: TankTreadState | null = null;
+    let hitTankHatch = false;
 
-    // Ground plane y = 0
-    if (dy < -1e-5 && oy > 0) {
+    const clearEntityHits = (): void => {
+      hitAgent = null;
+      hitPropane = null;
+      hitBin = null;
+      hitTarget = null;
+      hitTread = null;
+      hitTankHatch = false;
+    };
+
+    // Ground plane y = 0 (not in void levels)
+    if (this.level.floorHazard !== "void" && dy < -1e-5 && oy > 0) {
       const tGround = -oy / dy;
       if (tGround > 0 && tGround < bestT) {
         bestT = tGround;
@@ -1761,7 +2643,7 @@ export class SquirrelSimulation {
     }
 
     // World solids
-    for (const s of WORLD_SOLIDS) {
+    for (const s of this.level.solids) {
       const t = rayIntersectAabb(
         ox,
         oy,
@@ -1780,6 +2662,102 @@ export class SquirrelSimulation {
       if (t !== null && t < bestT) {
         bestT = t;
         hitKind = "world";
+      }
+    }
+
+    // Moving platforms
+    const mpT = this.raycastMovingPlatforms(ox, oy, oz, dx, dy, dz, bestT);
+    if (mpT !== null && mpT < bestT) {
+      bestT = mpT;
+      hitKind = "world";
+    }
+
+    // Boss Tank hull + weak points (treads checked slightly outside hull, hatch checked atop turret)
+    if (this.bossTank && this.level.bossTank) {
+      const tank = this.bossTank;
+      const spec = this.level.bossTank;
+      const hullT = this.raycastBossTankHull(ox, oy, oz, dx, dy, dz, bestT);
+      if (hullT !== null && hullT < bestT) {
+        bestT = hullT;
+        hitKind = "boss-tank";
+        clearEntityHits();
+      }
+      if (tank.state !== "defeated") {
+        if (tank.state === "stunned_hatch_open") {
+          const tHatch = rayIntersectAabb(
+            ox,
+            oy,
+            oz,
+            dx,
+            dy,
+            dz,
+            tank.x - 1.15,
+            tank.x + 1.15,
+            tank.y + spec.hullTopY - 0.15,
+            tank.y + spec.turretTopY + 0.85,
+            tank.z - 1.15,
+            tank.z + 1.15,
+            bestT + 0.35,
+          );
+          if (tHatch !== null && tHatch <= bestT + 0.35) {
+            bestT = Math.min(bestT, tHatch);
+            hitKind = "boss-tank";
+            clearEntityHits();
+            hitTankHatch = true;
+          }
+        } else {
+          for (const tread of tank.treads) {
+            if (tread.destroyed) continue;
+            const wp = getTankTreadWorldPos(tank, tread);
+            const tTread = rayIntersectAabb(
+              ox,
+              oy,
+              oz,
+              dx,
+              dy,
+              dz,
+              wp.x - 0.68,
+              wp.x + 0.68,
+              wp.y - 0.55,
+              wp.y + 0.65,
+              wp.z - 0.68,
+              wp.z + 0.68,
+              bestT + 0.25,
+            );
+            if (tTread !== null && tTread <= bestT + 0.25) {
+              bestT = Math.min(bestT, tTread);
+              hitKind = "boss-tank";
+              clearEntityHits();
+              hitTread = tread;
+            }
+          }
+        }
+      }
+    }
+
+    // Shootable target panels
+    for (const target of this.shootTargets) {
+      const b = getShootTargetBounds(target);
+      const t = rayIntersectAabb(
+        ox,
+        oy,
+        oz,
+        dx,
+        dy,
+        dz,
+        b.minX,
+        b.maxX,
+        b.minY,
+        b.maxY,
+        b.minZ,
+        b.maxZ,
+        bestT,
+      );
+      if (t !== null && t < bestT) {
+        bestT = t;
+        hitKind = "target";
+        clearEntityHits();
+        hitTarget = target;
       }
     }
 
@@ -1804,9 +2782,8 @@ export class SquirrelSimulation {
       if (t !== null && t < bestT) {
         bestT = t;
         hitKind = "prop";
+        clearEntityHits();
         hitPropane = tank;
-        hitAgent = null;
-        hitBin = null;
       }
     }
 
@@ -1830,9 +2807,8 @@ export class SquirrelSimulation {
       if (t !== null && t < bestT) {
         bestT = t;
         hitKind = "prop";
+        clearEntityHits();
         hitBin = bin;
-        hitPropane = null;
-        hitAgent = null;
       }
     }
 
@@ -1857,9 +2833,8 @@ export class SquirrelSimulation {
       if (t !== null && t < bestT) {
         bestT = t;
         hitKind = "agent";
+        clearEntityHits();
         hitAgent = agent;
-        hitPropane = null;
-        hitBin = null;
       }
     }
 
@@ -1871,6 +2846,12 @@ export class SquirrelSimulation {
       const isHeadshot = hitY >= hitAgent.y + AGENT_HEAD_MIN_Y;
       const dealt = Math.round(damage * (isHeadshot ? headshotMultiplier : 1));
       this.damageAgent(hitAgent, dealt, isHeadshot, dx, dz, isHeadshot || dealt >= 50);
+    } else if (hitTarget) {
+      this.hitShootTarget(hitTarget);
+    } else if (hitTankHatch) {
+      this.damageBossTankHatch(damage);
+    } else if (hitTread) {
+      this.damageBossTankTread(hitTread, damage);
     } else if (hitPropane) {
       this.detonatePropane(hitPropane);
     } else if (hitBin) {
@@ -1878,6 +2859,366 @@ export class SquirrelSimulation {
     }
 
     return { hitX, hitY, hitZ, hitKind };
+  }
+
+  private hitShootTarget(target: ShootTargetEntity): void {
+    if (target.lit) return;
+    target.lit = true;
+    this.score += 100;
+    this.player.hitMarkerTimer = 0.18;
+    this.player.hitMarkerCrit = true;
+
+    let groupLit = 0;
+    let groupTotal = 0;
+    for (const t of this.shootTargets) {
+      if (t.groupId === target.groupId) {
+        groupTotal += 1;
+        if (t.lit) groupLit += 1;
+      }
+    }
+    const wingCleared = groupTotal > 0 && groupLit === groupTotal;
+    this.emit({
+      type: "target-hit",
+      targetId: target.id,
+      wingCleared,
+      x: target.x,
+      y: target.y,
+      z: target.z,
+    });
+    if (wingCleared) {
+      const wingName = target.groupId.startsWith("west")
+        ? "WEST WING"
+        : target.groupId.startsWith("east")
+          ? "EAST WING"
+          : target.groupId.toUpperCase();
+      this.showToast(`${wingName} TARGETS CLEARED — WING LASER VAULT OPEN!`, "gold", 3.2);
+    } else {
+      this.showToast(`TARGET LIT! (${String(groupLit)}/${String(groupTotal)})`, "action", 1.8);
+    }
+  }
+
+  private damageBossTankTread(tread: TankTreadState, damage: number): void {
+    const tank = this.bossTank;
+    const spec = this.level.bossTank;
+    if (!tank || !spec || tank.state === "defeated" || tank.state === "stunned_hatch_open") {
+      return;
+    }
+    if (tread.destroyed) return;
+
+    tread.hp = Math.max(0, tread.hp - damage);
+    tread.hitFlashTimer = 0.16;
+    tank.hitFlashTimer = 0.12;
+    this.player.hitMarkerTimer = 0.18;
+    this.player.hitMarkerCrit = true;
+
+    const wp = getTankTreadWorldPos(tank, tread);
+    const destroyedNow = tread.hp <= 0;
+    if (destroyedNow) {
+      tread.destroyed = true;
+      this.score += 120;
+    }
+
+    this.emit({
+      type: "tank-tread-hit",
+      treadId: tread.id,
+      destroyed: destroyedNow,
+      x: wp.x,
+      y: wp.y,
+      z: wp.z,
+    });
+
+    const intactCount = tank.treads.filter((t) => !t.destroyed).length;
+    if (intactCount === 0) {
+      tank.state = "stunned_hatch_open";
+      tank.stateTimer = spec.stunDurationSec;
+      tank.telegraphProgress = 0;
+      this.emit({
+        type: "tank-stunned",
+        phase: tank.phase,
+        x: tank.x,
+        y: tank.y + spec.turretTopY,
+        z: tank.z,
+      });
+      this.showToast("ALL 4 TREADS DOWN! JUMP ON TOP & BLAST THE OPEN HATCH!", "gold", 3.4);
+    } else if (destroyedNow) {
+      this.showToast(`TREAD DESTROYED! ${String(intactCount)} / 4 TREADS REMAINING`, "action", 2.0);
+    }
+  }
+
+  private damageBossTankHatch(damage: number): void {
+    const tank = this.bossTank;
+    const spec = this.level.bossTank;
+    if (!tank || !spec || tank.state !== "stunned_hatch_open") {
+      return;
+    }
+
+    tank.phaseHp = Math.max(0, tank.phaseHp - damage);
+    tank.hitFlashTimer = 0.18;
+    this.player.hitMarkerTimer = 0.2;
+    this.player.hitMarkerCrit = true;
+
+    const phaseCleared = tank.phaseHp <= 0;
+    const defeated = phaseCleared && tank.phase === 3;
+
+    this.emit({
+      type: "tank-hatch-hit",
+      phaseCleared,
+      defeated,
+      x: tank.x,
+      y: tank.y + spec.turretTopY,
+      z: tank.z,
+    });
+
+    if (!phaseCleared) {
+      return;
+    }
+
+    this.emit({
+      type: "explosion",
+      x: tank.x,
+      y: tank.y + spec.turretTopY,
+      z: tank.z,
+      radius: 5.0,
+    });
+
+    if (defeated) {
+      tank.state = "defeated";
+      tank.hatchOpenBlend = 1.0;
+      this.score += 1000;
+      const crownAcorn = this.goldenAcorns.find(
+        (g) => g.lockKind === "boss-phase" && g.lockPhase === 3 && !g.collected,
+      );
+      const otherRemaining = this.goldenAcorns.filter((g) => !g.collected && g !== crownAcorn);
+      if (crownAcorn && otherRemaining.length === 0) {
+        this.awardGoldenAcorn(crownAcorn);
+      } else {
+        this.showToast(
+          "FATHER'S ARMORED TANK DESTROYED! CLAIM FATHER'S GOLDEN CROWN!",
+          "gold",
+          3.8,
+        );
+      }
+      return;
+    }
+
+    // Advance Phase 1 -> 2 or 2 -> 3
+    const finishedPhase = tank.phase;
+    const nextPhase: 1 | 2 | 3 = finishedPhase === 1 ? 2 : 3;
+    tank.phase = nextPhase;
+    const nextTreadHp = spec.treadHpByPhase[nextPhase - 1] ?? 30;
+    const nextHatchHp = spec.hatchHpByPhase[nextPhase - 1] ?? 115;
+    tank.phaseHp = nextHatchHp;
+    tank.phaseMaxHp = nextHatchHp;
+    tank.state = "patrol";
+    tank.stateTimer = 0;
+    tank.fireCooldown = 1.6;
+    tank.telegraphProgress = 0;
+    for (const tread of tank.treads) {
+      tread.hp = nextTreadHp;
+      tread.maxHp = nextTreadHp;
+      tread.destroyed = false;
+      tread.hitFlashTimer = 0;
+    }
+    this.score += 500;
+
+    // Spawn 2 phase reinforcement Agents (indices 0..1 for Phase 2, 2..3 for Phase 3)
+    const startIdx = finishedPhase === 1 ? 0 : 2;
+    for (let i = startIdx; i < startIdx + 2; i += 1) {
+      const spawn = spec.reinforcementSpawns[i];
+      if (spawn && !this.agents.some((a) => a.id === spawn.id)) {
+        const agent = createAgentEntityFromSpawn(spawn);
+        agent.state = "chase";
+        this.agents.push(agent);
+      }
+    }
+
+    this.showToast(
+      `PHASE ${String(finishedPhase)} CLEARED! GOLDEN CORE UNLOCKED — PHASE ${String(nextPhase)}!`,
+      "gold",
+      3.4,
+    );
+  }
+
+  private stepBossTank(dt: number): void {
+    const tank = this.bossTank;
+    const spec = this.level.bossTank;
+    if (!tank || !spec || dt <= 0) return;
+
+    tank.hitFlashTimer = Math.max(0, tank.hitFlashTimer - dt);
+    for (const tread of tank.treads) {
+      tread.hitFlashTimer = Math.max(0, tread.hitFlashTimer - dt);
+    }
+
+    const targetHatchBlend =
+      tank.state === "stunned_hatch_open" || tank.state === "defeated" ? 1.0 : 0.0;
+    tank.hatchOpenBlend += (targetHatchBlend - tank.hatchOpenBlend) * Math.min(1, dt * 8);
+
+    if (tank.state === "defeated") {
+      tank.prevX = tank.x;
+      tank.prevZ = tank.z;
+      return;
+    }
+
+    const p = this.player;
+    const ridingTank =
+      this.activeTakedown === null && p.grounded && this.isPointOnBossTankDeck(p.x, p.z, p.y);
+
+    tank.prevX = tank.x;
+    tank.prevZ = tank.z;
+
+    if (tank.state === "stunned_hatch_open") {
+      tank.stateTimer -= dt;
+      if (tank.stateTimer <= 0) {
+        // Recover from stun with half-HP treads
+        tank.state = "patrol";
+        tank.fireCooldown = 1.4;
+        for (const tread of tank.treads) {
+          tread.destroyed = false;
+          tread.hp = Math.max(10, Math.round(tread.maxHp * 0.5));
+        }
+        this.showToast("HATCH CLOSED! BLAST THE TREADS AGAIN!", "danger", 2.4);
+      }
+      return;
+    }
+
+    // Orbit around hangar center
+    const baseAngularSpeed = tank.phase === 1 ? 0.28 : tank.phase === 2 ? 0.36 : 0.45;
+    const speedScale = tank.state === "telegraph" ? 0.45 : tank.state === "fire" ? 0.2 : 1.0;
+    tank.orbitAngle = wrapAngle(tank.orbitAngle + baseAngularSpeed * speedScale * dt);
+    tank.x = spec.centerX + Math.cos(tank.orbitAngle) * spec.orbitRadius;
+    tank.z = spec.centerZ + Math.sin(tank.orbitAngle) * spec.orbitRadius;
+    tank.hullYaw = Math.atan2(-Math.sin(tank.orbitAngle), Math.cos(tank.orbitAngle));
+
+    if (ridingTank) {
+      const limit = this.level.arenaPlayLimit;
+      p.x = clamp(p.x + (tank.x - tank.prevX), -limit, limit);
+      p.z = clamp(p.z + (tank.z - tank.prevZ), -limit, limit);
+    }
+
+    // Track player with turret
+    const desiredTurretYaw = Math.atan2(p.x - tank.x, p.z - tank.z);
+    tank.turretYaw = lerpAngle(tank.turretYaw, desiredTurretYaw, Math.min(1, dt * 4.5));
+
+    if (tank.state === "patrol") {
+      tank.fireCooldown -= dt;
+      if (tank.fireCooldown <= 0) {
+        tank.state = "telegraph";
+        tank.stateTimer = TANK_TELEGRAPH_SEC;
+        tank.telegraphProgress = 0;
+      }
+      return;
+    }
+
+    if (tank.state === "telegraph") {
+      tank.stateTimer -= dt;
+      tank.telegraphProgress = clamp(1 - tank.stateTimer / TANK_TELEGRAPH_SEC, 0, 1);
+      if (tank.stateTimer <= 0) {
+        tank.state = "fire";
+        tank.stateTimer = 0.24;
+        tank.telegraphProgress = 0;
+        this.fireBossTankShell(tank);
+      }
+      return;
+    }
+
+    // Remaining state: "fire"
+    tank.stateTimer -= dt;
+    if (tank.stateTimer <= 0) {
+      tank.state = "patrol";
+      tank.fireCooldown = Math.max(1.3, TANK_FIRE_INTERVAL_SEC - (tank.phase - 1) * 0.45);
+    }
+  }
+
+  private fireBossTankShell(tank: BossTankEntity): void {
+    const ox = tank.x + Math.sin(tank.turretYaw) * 2.5;
+    const oy = tank.y + 1.85;
+    const oz = tank.z + Math.cos(tank.turretYaw) * 2.5;
+    const dx = this.player.x - ox;
+    const dy = this.player.y + 0.25 - oy;
+    const dz = this.player.z - oz;
+    const len = Math.hypot(dx, dy, dz) || 1;
+    this.projectiles.push({
+      id: this.nextProjectileId++,
+      kind: "tank-shell",
+      x: ox,
+      y: oy,
+      z: oz,
+      vx: (dx / len) * TANK_SHELL_SPEED,
+      vy: (dy / len) * TANK_SHELL_SPEED,
+      vz: (dz / len) * TANK_SHELL_SPEED,
+      ttl: 3.0,
+      damage: 1,
+    });
+    this.emit({ type: "tank-fire", x: ox, y: oy, z: oz });
+  }
+
+  private isPointOnBossTankDeck(x: number, z: number, y: number): boolean {
+    const tank = this.bossTank;
+    const spec = this.level.bossTank;
+    if (!tank || !spec) return false;
+    if (Math.abs(y - (tank.y + spec.hullTopY)) > 0.16) return false;
+    const fwdX = Math.sin(tank.hullYaw);
+    const fwdZ = Math.cos(tank.hullYaw);
+    const rightX = Math.cos(tank.hullYaw);
+    const rightZ = -Math.sin(tank.hullYaw);
+    const dx = x - tank.x;
+    const dz = z - tank.z;
+    const lx = dx * rightX + dz * rightZ;
+    const lz = dx * fwdX + dz * fwdZ;
+    return (
+      Math.abs(lx) <= spec.hullWidth * 0.5 + PLAYER_RADIUS &&
+      Math.abs(lz) <= spec.hullLength * 0.5 + PLAYER_RADIUS
+    );
+  }
+
+  private pushBodyOutOfBossTankHull(
+    body: { x: number; y: number; z: number; vx: number; vz: number },
+    radius: number,
+  ): void {
+    const tank = this.bossTank;
+    const spec = this.level.bossTank;
+    if (!tank || !spec) return;
+    if (body.y + PLAYER_HEIGHT <= tank.y + 0.05 || body.y >= tank.y + spec.hullTopY - 0.12) {
+      return;
+    }
+    const fwdX = Math.sin(tank.hullYaw);
+    const fwdZ = Math.cos(tank.hullYaw);
+    const rightX = Math.cos(tank.hullYaw);
+    const rightZ = -Math.sin(tank.hullYaw);
+    const dx = body.x - tank.x;
+    const dz = body.z - tank.z;
+    const lx = dx * rightX + dz * rightZ;
+    const lz = dx * fwdX + dz * fwdZ;
+    const hw = spec.hullWidth * 0.5;
+    const hl = spec.hullLength * 0.5;
+    const cx = clamp(lx, -hw, hw);
+    const cz = clamp(lz, -hl, hl);
+    const ox = lx - cx;
+    const oz = lz - cz;
+    const distSq = ox * ox + oz * oz;
+    if (distSq >= radius * radius) return;
+
+    let pushLocalX = 0;
+    let pushLocalZ = 0;
+    if (distSq > 1e-8) {
+      const dist = Math.sqrt(distSq);
+      const overlap = radius - dist;
+      pushLocalX = (ox / dist) * overlap;
+      pushLocalZ = (oz / dist) * overlap;
+    } else {
+      const dl = Math.abs(lx + hw);
+      const dr = Math.abs(hw - lx);
+      const db = Math.abs(lz + hl);
+      const df = Math.abs(hl - lz);
+      const m = Math.min(dl, dr, db, df);
+      if (m === dl) pushLocalX = -hw - radius - lx;
+      else if (m === dr) pushLocalX = hw + radius - lx;
+      else if (m === db) pushLocalZ = -hl - radius - lz;
+      else pushLocalZ = hl + radius - lz;
+    }
+
+    body.x += rightX * pushLocalX + fwdX * pushLocalZ;
+    body.z += rightZ * pushLocalX + fwdZ * pushLocalZ;
   }
 
   private damageAgent(
@@ -1908,6 +3249,32 @@ export class SquirrelSimulation {
         z: agent.z,
       });
       return;
+    }
+
+    // "Rocket Ragdolls" in Sky levels: heavy knockback can launch Agents right off floating islands!
+    if (this.level.floorHazard === "void" && (forceStagger || amount >= 30)) {
+      const pushDist = amount >= 80 ? 4.2 : 2.6;
+      const limit = this.level.arenaPlayLimit;
+      const nextX = clamp(agent.x + dirX * pushDist, -limit, limit);
+      const nextZ = clamp(agent.z + dirZ * pushDist, -limit, limit);
+      const support = this.findSupportY(nextX, nextZ, agent.y + 0.3);
+      if (support < agent.y - 0.5) {
+        agent.x = nextX;
+        agent.z = nextZ;
+        this.launchAgentRagdoll(agent, dirX * 10.5, 5.2, dirZ * 10.5, 4);
+        this.emit({
+          type: "agent-hit",
+          agentId: agent.id,
+          crit,
+          staggered: false,
+          x: agent.x,
+          y: agent.y + 1.2,
+          z: agent.z,
+        });
+        return;
+      }
+      agent.x = nextX;
+      agent.z = nextZ;
     }
 
     const becameStaggered = forceStagger && agent.state !== "staggered";
@@ -1958,10 +3325,33 @@ export class SquirrelSimulation {
     this.unlockWeaponIfNew(agent.weaponId);
     this.spawnAcornShower(agent.x, agent.y + 1.0, agent.z, acornDropCount);
 
-    if (agent.isBoss && !this.vaultUnlocked) {
+    if (
+      agent.isBoss &&
+      !this.vaultUnlocked &&
+      this.goldenAcorns.some((g) => g.lockKind === "vault")
+    ) {
       this.vaultUnlocked = true;
       this.emit({ type: "vault-unlocked" });
-      this.showToast("AGENT VANCE DEFEATED — VAULT UNLOCKED!", "gold", 3.5);
+      this.showToast(`${agent.name.toUpperCase()} DEFEATED — VAULT UNLOCKED!`, "gold", 3.5);
+    }
+
+    if (agent.groupId) {
+      const allDown = this.agents.every(
+        (a) =>
+          a.groupId !== agent.groupId || a.state === "defeated" || a.state === "ragdoll_launched",
+      );
+      if (allDown) {
+        const unlockedAcorn = this.goldenAcorns.find(
+          (g) => g.lockKind === "agent-group" && g.lockGroupId === agent.groupId,
+        );
+        if (unlockedAcorn && !unlockedAcorn.collected) {
+          this.showToast(
+            `SKY-SQUAD CLEARED! ${unlockedAcorn.name.toUpperCase()} UNLOCKED!`,
+            "gold",
+            3.2,
+          );
+        }
+      }
     }
   }
 
@@ -2102,6 +3492,7 @@ export class SquirrelSimulation {
       this.worldTimeScale = 1.0;
     }
 
+    const limit = this.level.arenaPlayLimit;
     const agent = this.agents.find((a) => a.id === td.agentId);
     if (!td.impactTriggered) {
       const leapT = clamp(td.elapsed / 0.42, 0, 1);
@@ -2109,20 +3500,12 @@ export class SquirrelSimulation {
       const perchX = td.targetX - Math.sin(this.player.facingYaw) * 0.42;
       const perchY = td.targetY + 1.18;
       const perchZ = td.targetZ - Math.cos(this.player.facingYaw) * 0.42;
-      this.player.x = clamp(
-        td.startX + (perchX - td.startX) * ease,
-        -ARENA_PLAY_LIMIT,
-        ARENA_PLAY_LIMIT,
-      );
+      this.player.x = clamp(td.startX + (perchX - td.startX) * ease, -limit, limit);
       this.player.y = Math.max(
-        0,
+        this.level.floorHazard === "void" ? -5 : 0,
         td.startY + (perchY - td.startY) * ease + Math.sin(leapT * Math.PI) * 0.55,
       );
-      this.player.z = clamp(
-        td.startZ + (perchZ - td.startZ) * ease,
-        -ARENA_PLAY_LIMIT,
-        ARENA_PLAY_LIMIT,
-      );
+      this.player.z = clamp(td.startZ + (perchZ - td.startZ) * ease, -limit, limit);
       this.resolvePlayerOutOfSolids();
       this.player.grounded = false;
     }
@@ -2167,7 +3550,11 @@ export class SquirrelSimulation {
         weaponId: td.weaponId,
       });
       if (unlockedVault) {
-        this.showToast("BOSS TAKEDOWN! AGENT VANCE DEFEATED — VAULT UNLOCKED!", "gold", 3.5);
+        this.showToast(
+          `BOSS TAKEDOWN! ${(agent?.name ?? "BOSS").toUpperCase()} DEFEATED — VAULT UNLOCKED!`,
+          "gold",
+          3.5,
+        );
       } else if (!unlockedWeapon) {
         this.showToast("TAKEDOWN! +300 • FULL MAG & +1 HEART", "gold", 2.4);
       }
@@ -2191,12 +3578,19 @@ export class SquirrelSimulation {
 
   private resolvePlayerOutOfSolids(): void {
     const p = this.player;
-    for (const s of WORLD_SOLIDS) {
+    for (const s of this.level.solids) {
       if (p.y + PLAYER_HEIGHT <= s.minY + 0.04 || p.y >= s.maxY - 0.04) {
         continue;
       }
       this.pushCircleOutOfSolid(p, PLAYER_RADIUS, s);
     }
+    for (const mp of this.movingPlatforms) {
+      if (p.y + PLAYER_HEIGHT <= mp.minY + 0.04 || p.y >= mp.maxY - 0.04) {
+        continue;
+      }
+      this.pushCircleOutOfSolid(p, PLAYER_RADIUS, mp);
+    }
+    this.pushBodyOutOfBossTankHull(p, PLAYER_RADIUS);
   }
 
   private tryTriggerJump(dt: number, input: InputSnapshot, inputGuarded: boolean): void {
@@ -2295,17 +3689,16 @@ export class SquirrelSimulation {
   private integratePlayerPosition(dt: number): void {
     const p = this.player;
     const prevY = p.y;
+    const limit = this.level.arenaPlayLimit;
 
     // Move horizontally & push out of blocking solids (with small step-up onto porches/steps)
-    p.x = clamp(p.x + p.vx * dt, -ARENA_PLAY_LIMIT, ARENA_PLAY_LIMIT);
-    p.z = clamp(p.z + p.vz * dt, -ARENA_PLAY_LIMIT, ARENA_PLAY_LIMIT);
+    p.x = clamp(p.x + p.vx * dt, -limit, limit);
+    p.z = clamp(p.z + p.vz * dt, -limit, limit);
 
-    for (const s of WORLD_SOLIDS) {
-      // Only block horizontally if player vertical span overlaps the solid
+    const resolveHorizontalAabb = (s: AabbBounds): void => {
       if (p.y + PLAYER_HEIGHT <= s.minY + 0.04 || p.y >= s.maxY - 0.04) {
-        continue;
+        return;
       }
-      // Allow smooth step-up onto low steps/porches <= 0.56 m above feet when grounded
       if (p.grounded && s.maxY - p.y <= 0.56) {
         if (
           p.x + PLAYER_RADIUS > s.minX &&
@@ -2314,18 +3707,26 @@ export class SquirrelSimulation {
           p.z - PLAYER_RADIUS < s.maxZ
         ) {
           p.y = s.maxY;
-          continue;
+          return;
         }
       }
       this.pushCircleOutOfSolid(p, PLAYER_RADIUS, s);
+    };
+
+    for (const s of this.level.solids) {
+      resolveHorizontalAabb(s);
     }
+    for (const mp of this.movingPlatforms) {
+      resolveHorizontalAabb(mp);
+    }
+    this.pushBodyOutOfBossTankHull(p, PLAYER_RADIUS);
 
     // Move vertically
     p.y += p.vy * dt;
 
     // Ceiling bump check
     if (p.vy > 0) {
-      for (const s of WORLD_SOLIDS) {
+      const checkCeiling = (s: AabbBounds): void => {
         if (
           p.x + PLAYER_RADIUS > s.minX &&
           p.x - PLAYER_RADIUS < s.maxX &&
@@ -2337,10 +3738,16 @@ export class SquirrelSimulation {
             p.vy = 0;
           }
         }
+      };
+      for (const s of this.level.solids) {
+        checkCeiling(s);
+      }
+      for (const mp of this.movingPlatforms) {
+        checkCeiling(mp);
       }
     }
 
-    // Floor / roof support landing check
+    // Floor / roof / moving platform / slide / Boss Tank deck support landing check
     const supportY = this.findSupportY(p.x, p.z, Math.max(prevY, p.y) + 0.1);
     if (p.y <= supportY + 0.02 && p.vy <= 0) {
       p.y = supportY;
@@ -2354,7 +3761,7 @@ export class SquirrelSimulation {
   private pushCircleOutOfSolid(
     body: { x: number; z: number; vx: number; vz: number },
     radius: number,
-    s: WorldSolid,
+    s: AabbBounds,
   ): void {
     const closestX = clamp(body.x, s.minX, s.maxX);
     const closestZ = clamp(body.z, s.minZ, s.maxZ);
@@ -2377,7 +3784,6 @@ export class SquirrelSimulation {
         body.vz -= vn * nz;
       }
     } else {
-      // Center inside box: push out along nearest face
       const dLeft = Math.abs(body.x - s.minX);
       const dRight = Math.abs(s.maxX - body.x);
       const dBack = Math.abs(body.z - s.minZ);
@@ -2400,8 +3806,9 @@ export class SquirrelSimulation {
   }
 
   findSupportY(x: number, z: number, maxFootY: number): number {
-    let support = 0;
-    for (const s of WORLD_SOLIDS) {
+    let support = this.level.floorHazard === "solid" ? 0 : -100;
+
+    for (const s of this.level.solids) {
       if (
         x + PLAYER_RADIUS > s.minX &&
         x - PLAYER_RADIUS < s.maxX &&
@@ -2413,6 +3820,49 @@ export class SquirrelSimulation {
         }
       }
     }
+
+    for (const mp of this.movingPlatforms) {
+      if (
+        x + PLAYER_RADIUS > mp.minX &&
+        x - PLAYER_RADIUS < mp.maxX &&
+        z + PLAYER_RADIUS > mp.minZ &&
+        z - PLAYER_RADIUS < mp.maxZ
+      ) {
+        if (mp.maxY <= maxFootY + 0.14 && mp.maxY > support) {
+          support = mp.maxY;
+        }
+      }
+    }
+
+    for (const chute of this.slideChutes) {
+      const sample = this.sampleSlideChute(chute, x, z);
+      if (sample && sample.y <= maxFootY + 0.22 && sample.y > support) {
+        support = sample.y;
+      }
+    }
+
+    if (this.bossTank && this.level.bossTank) {
+      const tank = this.bossTank;
+      const spec = this.level.bossTank;
+      const fwdX = Math.sin(tank.hullYaw);
+      const fwdZ = Math.cos(tank.hullYaw);
+      const rightX = Math.cos(tank.hullYaw);
+      const rightZ = -Math.sin(tank.hullYaw);
+      const dx = x - tank.x;
+      const dz = z - tank.z;
+      const lx = dx * rightX + dz * rightZ;
+      const lz = dx * fwdX + dz * fwdZ;
+      if (
+        Math.abs(lx) <= spec.hullWidth * 0.5 + PLAYER_RADIUS &&
+        Math.abs(lz) <= spec.hullLength * 0.5 + PLAYER_RADIUS
+      ) {
+        const deckY = tank.y + spec.hullTopY;
+        if (deckY <= maxFootY + 0.12 && deckY > support) {
+          support = deckY;
+        }
+      }
+    }
+
     return support;
   }
 
@@ -2472,7 +3922,7 @@ export class SquirrelSimulation {
     // Golden Acorns
     for (const g of this.goldenAcorns) {
       if (g.collected) continue;
-      if (g.vaultProtected && !this.vaultUnlocked) continue;
+      if (!this.isGoldenAcornUnlocked(g)) continue;
       const dist = Math.hypot(g.x - p.x, g.y - py, g.z - p.z);
       if (dist <= ACORN_PICKUP_RADIUS + 0.2) {
         this.awardGoldenAcorn(g);
@@ -2480,6 +3930,7 @@ export class SquirrelSimulation {
     }
 
     // Floating & dropped Brown Acorns
+    let remainingStaticAcorns = 0;
     for (const b of this.brownAcorns) {
       if (b.collected) continue;
       const dist = Math.hypot(b.x - p.x, b.y - py, b.z - p.z);
@@ -2497,6 +3948,25 @@ export class SquirrelSimulation {
           }
         }
         this.emit({ type: "acorn-pickup", golden: false, x: b.x, y: b.y, z: b.z });
+      } else if (!b.dynamic) {
+        remainingStaticAcorns += 1;
+      }
+    }
+
+    // Respawning perimeter refill ring (e.g. Father's Tank Hangar)
+    if (
+      this.level.respawnBrownAcornsThreshold > 0 &&
+      remainingStaticAcorns < this.level.respawnBrownAcornsThreshold
+    ) {
+      let refilled = false;
+      for (const b of this.brownAcorns) {
+        if (!b.dynamic && b.collected) {
+          b.collected = false;
+          refilled = true;
+        }
+      }
+      if (refilled) {
+        this.showToast("PERIMETER ACORN RING REFILLED!", "info", 2.0);
       }
     }
 
@@ -2532,9 +4002,26 @@ export class SquirrelSimulation {
       this.rankSummary = computeHeistRank(this.score, this.elapsedSec, this.takedownCount);
       this.mode = "victory";
       this.endSelectedIndex = 0;
+      this.levelProgress = recordLevelProgress(
+        this.levelId,
+        this.goldenAcornCount,
+        true,
+        this.elapsedSec,
+        this.rankSummary.rank,
+        this.storage,
+      );
       this.emit({ type: "victory", rank: this.rankSummary.rank, score: this.rankSummary.score });
       return;
     }
+
+    this.levelProgress = recordLevelProgress(
+      this.levelId,
+      this.goldenAcornCount,
+      false,
+      this.elapsedSec,
+      null,
+      this.storage,
+    );
 
     this.showToast(
       `GOLDEN ACORN ${String(this.goldenAcornCount)}/${String(this.goldenAcorns.length)}: ${acorn.name.toUpperCase()}!`,
@@ -2550,7 +4037,7 @@ export class SquirrelSimulation {
       const horiz = Math.hypot(p.x - u.x, p.z - u.z);
       if (horiz <= u.radius && p.y >= u.canopyY - 0.5 && p.y <= u.canopyY + 0.55 && p.vy <= 1.5) {
         p.y = u.canopyY + 0.1;
-        p.vy = UMBRELLA_BOUNCE_VY;
+        p.vy = u.bounceVy;
         p.grounded = false;
         u.squashTimer = 0.28;
         this.emit({ type: "umbrella-bounce", umbrellaId: u.id, x: u.x, y: u.canopyY, z: u.z });
@@ -2573,6 +4060,7 @@ export class SquirrelSimulation {
 
   private stepAgents(dt: number): void {
     const p = this.player;
+    const limit = this.level.arenaPlayLimit;
     for (const a of this.agents) {
       a.hitFlashTimer = Math.max(0, a.hitFlashTimer - dt);
       a.disarmedTimer = Math.max(0, a.disarmedTimer - dt);
@@ -2586,13 +4074,20 @@ export class SquirrelSimulation {
         const prevY = a.y;
         a.stateTimer -= dt;
         a.vy -= GRAVITY * dt;
-        a.x = clamp(a.x + a.vx * dt, -ARENA_PLAY_LIMIT, ARENA_PLAY_LIMIT);
-        a.z = clamp(a.z + a.vz * dt, -ARENA_PLAY_LIMIT, ARENA_PLAY_LIMIT);
-        for (const s of WORLD_SOLIDS) {
+        a.x = clamp(a.x + a.vx * dt, -limit, limit);
+        a.z = clamp(a.z + a.vz * dt, -limit, limit);
+        for (const s of this.level.solids) {
           if (a.y + 0.9 <= s.minY + 0.05 || a.y >= s.maxY - 0.05) continue;
           this.pushCircleOutOfSolid(a, AGENT_RADIUS, s);
         }
         a.y += a.vy * dt;
+        if (this.level.floorHazard === "void" && a.y < AGENT_VOID_KILL_Y) {
+          a.state = "defeated";
+          a.vx = 0;
+          a.vy = 0;
+          a.vz = 0;
+          continue;
+        }
         const floorY = this.findSupportY(a.x, a.z, Math.max(prevY, a.y) + 0.25);
         if (a.y <= floorY) {
           a.y = floorY;
@@ -2612,6 +4107,13 @@ export class SquirrelSimulation {
         continue;
       }
 
+      // If an agent somehow falls into void without ragdoll, defeat them immediately
+      if (this.level.floorHazard === "void" && a.y < AGENT_VOID_KILL_Y) {
+        this.launchAgentRagdoll(a, 0, -2, 0, 0);
+        a.state = "defeated";
+        continue;
+      }
+
       if (a.state === "staggered") {
         a.staggerTimer -= dt;
         if (a.staggerTimer <= 0) {
@@ -2626,7 +4128,6 @@ export class SquirrelSimulation {
       const dyToPlayer = Math.abs(p.y - a.y);
 
       if (a.state === "patrol") {
-        // Patrol waypoint walking (with solid collision so returning-to-patrol Agents never ghost through houses)
         const wp = a.patrolPoints[a.patrolIndex];
         if (wp) {
           const wx = wp.x - a.x;
@@ -2638,8 +4139,8 @@ export class SquirrelSimulation {
             const speed = a.isBoss ? 2.2 : 1.9;
             const stepX = (wx / wDist) * speed * dt;
             const stepZ = (wz / wDist) * speed * dt;
-            const nextX = clamp(a.x + stepX, -ARENA_PLAY_LIMIT, ARENA_PLAY_LIMIT);
-            const nextZ = clamp(a.z + stepZ, -ARENA_PLAY_LIMIT, ARENA_PLAY_LIMIT);
+            const nextX = clamp(a.x + stepX, -limit, limit);
+            const nextZ = clamp(a.z + stepZ, -limit, limit);
             if (!this.isPointBlockedForAgent(nextX, nextZ, a.y)) {
               a.x = nextX;
               a.z = nextZ;
@@ -2652,7 +4153,6 @@ export class SquirrelSimulation {
           }
         }
 
-        // Vision check (forward cone or close proximity, gated on clear line of sight!)
         if (distToPlayer <= AGENT_VISION_RADIUS && dyToPlayer <= 4.5) {
           const angleToPlayer = Math.atan2(dxToPlayer, dzToPlayer);
           const diff = Math.abs(wrapAngle(angleToPlayer - a.yaw));
@@ -2682,26 +4182,16 @@ export class SquirrelSimulation {
       if (a.state === "chase") {
         a.yaw = lerpAngle(a.yaw, Math.atan2(dxToPlayer, dzToPlayer), Math.min(1, dt * 10));
 
-        // Give up if squirrel escaped far away
         if (distToPlayer > 28) {
           a.state = "patrol";
           continue;
         }
 
-        // Move toward squirrel while staying on own elevation (with axis wall-sliding)
         const preferredDist = a.isBoss ? 5.5 : 8.5;
-        if (distToPlayer > preferredDist && a.baseY === 0) {
+        if (distToPlayer > preferredDist && a.baseY === 0 && this.level.floorHazard === "solid") {
           const speed = a.isBoss ? 3.4 : 3.0;
-          const nextX = clamp(
-            a.x + (dxToPlayer / (distToPlayer || 1)) * speed * dt,
-            -ARENA_PLAY_LIMIT,
-            ARENA_PLAY_LIMIT,
-          );
-          const nextZ = clamp(
-            a.z + (dzToPlayer / (distToPlayer || 1)) * speed * dt,
-            -ARENA_PLAY_LIMIT,
-            ARENA_PLAY_LIMIT,
-          );
+          const nextX = clamp(a.x + (dxToPlayer / (distToPlayer || 1)) * speed * dt, -limit, limit);
+          const nextZ = clamp(a.z + (dzToPlayer / (distToPlayer || 1)) * speed * dt, -limit, limit);
           if (!this.isPointBlockedForAgent(nextX, nextZ, a.y)) {
             a.x = nextX;
             a.z = nextZ;
@@ -2756,7 +4246,7 @@ export class SquirrelSimulation {
   }
 
   private isPointBlockedForAgent(x: number, z: number, y: number): boolean {
-    for (const s of WORLD_SOLIDS) {
+    for (const s of this.level.solids) {
       if (y + AGENT_HEIGHT <= s.minY + 0.1 || y >= s.maxY - 0.1) continue;
       if (
         x + AGENT_RADIUS > s.minX &&
@@ -2831,23 +4321,39 @@ export class SquirrelSimulation {
       let hit = proj.ttl <= 0;
       let hitPlayer = false;
 
-      // Ground plane y = 0.05 (swept)
-      if (prevY <= 0.05) {
-        bestT = 0;
-        hit = true;
-      } else if (dirY < -1e-5 && segLen > 0) {
-        const tGround = (0.05 - prevY) / dirY;
-        if (tGround >= 0 && tGround <= bestT) {
-          bestT = tGround;
+      // Ground plane y = 0.05 (not in void levels)
+      if (this.level.floorHazard !== "void") {
+        if (prevY <= 0.05) {
+          bestT = 0;
           hit = true;
+        } else if (dirY < -1e-5 && segLen > 0) {
+          const tGround = (0.05 - prevY) / dirY;
+          if (tGround >= 0 && tGround <= bestT) {
+            bestT = tGround;
+            hit = true;
+          }
         }
       }
 
-      // Swept world solids check (prevents tunneling through thin roofs, awnings & fences)
+      // Swept world solids + moving platforms check
       if (segLen > 1e-6) {
-        const solidT = raycastWorldSolids(prevX, prevY, prevZ, dirX, dirY, dirZ, bestT);
+        const solidT = raycastWorldSolids(
+          prevX,
+          prevY,
+          prevZ,
+          dirX,
+          dirY,
+          dirZ,
+          bestT,
+          this.level.solids,
+        );
         if (solidT !== null && solidT <= bestT) {
           bestT = solidT;
+          hit = true;
+        }
+        const mpT = this.raycastMovingPlatforms(prevX, prevY, prevZ, dirX, dirY, dirZ, bestT);
+        if (mpT !== null && mpT <= bestT) {
+          bestT = mpT;
           hit = true;
         }
       }
@@ -2855,6 +4361,36 @@ export class SquirrelSimulation {
       if (proj.kind === "rocket") {
         const pad = 0.22;
         if (segLen > 1e-6) {
+          // Boss tank hull & weak points
+          if (this.bossTank && this.level.bossTank) {
+            const hullT = this.raycastBossTankHull(prevX, prevY, prevZ, dirX, dirY, dirZ, bestT);
+            if (hullT !== null && hullT <= bestT) {
+              bestT = hullT;
+              hit = true;
+            }
+          }
+          for (const target of this.shootTargets) {
+            const b = getShootTargetBounds(target);
+            const t = rayIntersectAabb(
+              prevX,
+              prevY,
+              prevZ,
+              dirX,
+              dirY,
+              dirZ,
+              b.minX - pad,
+              b.maxX + pad,
+              b.minY - pad,
+              b.maxY + pad,
+              b.minZ - pad,
+              b.maxZ + pad,
+              bestT,
+            );
+            if (t !== null && t <= bestT) {
+              bestT = t;
+              hit = true;
+            }
+          }
           for (const a of this.agents) {
             if (a.state === "defeated" || a.state === "ragdoll_launched") continue;
             const r = AGENT_RADIUS + 0.35;
@@ -2930,11 +4466,56 @@ export class SquirrelSimulation {
         if (hit) {
           this.triggerExplosion(
             proj.x,
-            Math.max(0.2, proj.y),
+            this.level.floorHazard === "void" ? proj.y : Math.max(0.2, proj.y),
             proj.z,
             ROCKET_BLAST_RADIUS,
             proj.damage,
           );
+          this.projectiles.splice(i, 1);
+        }
+      } else if (proj.kind === "tank-shell") {
+        if (segLen > 1e-6) {
+          const r = PLAYER_RADIUS + 0.45;
+          const t = rayIntersectAabb(
+            prevX,
+            prevY,
+            prevZ,
+            dirX,
+            dirY,
+            dirZ,
+            p.x - r,
+            p.x + r,
+            p.y - 0.1,
+            p.y + PLAYER_HEIGHT + 0.35,
+            p.z - r,
+            p.z + r,
+            bestT,
+          );
+          if (t !== null && t <= bestT) {
+            bestT = t;
+            hit = true;
+          }
+        }
+
+        proj.x = prevX + dirX * bestT;
+        proj.y = prevY + dirY * bestT;
+        proj.z = prevZ + dirZ * bestT;
+
+        if (hit) {
+          this.emit({
+            type: "explosion",
+            x: proj.x,
+            y: Math.max(0.2, proj.y),
+            z: proj.z,
+            radius: TANK_SHELL_BLAST_RADIUS,
+          });
+          const pDist = Math.hypot(p.x - proj.x, p.y + 0.25 - proj.y, p.z - proj.z);
+          if (
+            pDist <= TANK_SHELL_BLAST_RADIUS &&
+            this.hasLineOfSight(proj.x, Math.max(0.35, proj.y), proj.z, p.x, p.y + 0.3, p.z)
+          ) {
+            this.damagePlayer(proj.damage);
+          }
           this.projectiles.splice(i, 1);
         }
       } else {
@@ -3008,6 +4589,37 @@ export class SquirrelSimulation {
     this.emit({ type: "explosion", x, y, z, radius });
     this.alertAgentsNear(x, z, AGENT_HEARING_RADIUS * 1.35);
 
+    // Light nearby shootable targets
+    for (const target of this.shootTargets) {
+      if (target.lit) continue;
+      if (Math.hypot(target.x - x, target.y - y, target.z - z) <= radius + target.radius) {
+        this.hitShootTarget(target);
+      }
+    }
+
+    // Blast Boss Tank treads or open hatch
+    if (this.bossTank && this.level.bossTank && this.bossTank.state !== "defeated") {
+      const tank = this.bossTank;
+      const spec = this.level.bossTank;
+      if (tank.state === "stunned_hatch_open") {
+        const hatchDist = Math.hypot(tank.x - x, tank.y + spec.turretTopY - y, tank.z - z);
+        if (hatchDist <= radius + 1.1) {
+          const falloff = 1 - (hatchDist / (radius + 1.1)) * 0.4;
+          this.damageBossTankHatch(Math.round(damage * falloff));
+        }
+      } else {
+        for (const tread of tank.treads) {
+          if (tread.destroyed) continue;
+          const wp = getTankTreadWorldPos(tank, tread);
+          const dist = Math.hypot(wp.x - x, wp.y - y, wp.z - z);
+          if (dist <= radius + 0.8) {
+            const falloff = 1 - (dist / (radius + 0.8)) * 0.4;
+            this.damageBossTankTread(tread, Math.round(damage * falloff));
+          }
+        }
+      }
+    }
+
     // Blast Agents
     for (const a of this.agents) {
       if (a.state === "defeated" || a.state === "ragdoll_launched") continue;
@@ -3042,7 +4654,7 @@ export class SquirrelSimulation {
       }
     }
 
-    // Rocket-jump updraft for the squirrel if nearby (fun physics boost!)
+    // Rocket-jump updraft for the squirrel if nearby
     const p = this.player;
     const pdx = p.x - x;
     const pdy = p.y + 0.22 - y;
@@ -3073,6 +4685,7 @@ export class SquirrelSimulation {
   }
 
   private stepTrashBins(dt: number): void {
+    const limit = this.level.arenaPlayLimit;
     for (const b of this.trashBins) {
       if (!b.blasted) continue;
       if (Math.hypot(b.vx, b.vz) < 0.05 && Math.abs(b.vy) < 0.05 && b.y <= 0.01) {
@@ -3085,9 +4698,9 @@ export class SquirrelSimulation {
       }
       const prevY = b.y;
       b.vy -= GRAVITY * dt;
-      b.x = clamp(b.x + b.vx * dt, -ARENA_PLAY_LIMIT, ARENA_PLAY_LIMIT);
-      b.z = clamp(b.z + b.vz * dt, -ARENA_PLAY_LIMIT, ARENA_PLAY_LIMIT);
-      for (const s of WORLD_SOLIDS) {
+      b.x = clamp(b.x + b.vx * dt, -limit, limit);
+      b.z = clamp(b.z + b.vz * dt, -limit, limit);
+      for (const s of this.level.solids) {
         if (b.y + 0.85 <= s.minY + 0.05 || b.y >= s.maxY - 0.05) continue;
         this.pushCircleOutOfSolid(b, 0.38, s);
       }
@@ -3127,11 +4740,12 @@ export class SquirrelSimulation {
   }
 
   private stepDynamicAcorns(dt: number): void {
+    const limit = this.level.arenaPlayLimit;
     for (const a of this.brownAcorns) {
       if (a.collected || !a.dynamic || a.grounded) continue;
       a.vy -= GRAVITY * dt;
-      a.x = clamp(a.x + a.vx * dt, -ARENA_PLAY_LIMIT, ARENA_PLAY_LIMIT);
-      a.z = clamp(a.z + a.vz * dt, -ARENA_PLAY_LIMIT, ARENA_PLAY_LIMIT);
+      a.x = clamp(a.x + a.vx * dt, -limit, limit);
+      a.z = clamp(a.z + a.vz * dt, -limit, limit);
       a.y += a.vy * dt;
       const floorY = this.findSupportY(a.x, a.z, a.y + 0.2) + 0.35;
       if (a.y <= floorY) {
@@ -3145,14 +4759,18 @@ export class SquirrelSimulation {
   }
 
   private updateVaultAndHeat(): void {
-    if (!this.vaultUnlocked && this.goldenAcornCount >= VAULT_AUTO_UNLOCK_ACORNS) {
+    if (
+      !this.vaultUnlocked &&
+      this.goldenAcorns.some((g) => g.lockKind === "vault") &&
+      this.goldenAcornCount >= this.level.vaultAutoUnlockAcorns
+    ) {
       this.vaultUnlocked = true;
       this.emit({ type: "vault-unlocked" });
-      this.showToast("GAZEBO VAULT SHIELD DOWN — GRAB THE FINAL ACORN!", "gold", 3.4);
+      this.showToast("VAULT SHIELD DOWN — GRAB THE FINAL ACORN!", "gold", 3.4);
     }
 
     let alertCount = 0;
-    let bossEngaged = false;
+    let bossEngaged = this.bossTank !== null && this.bossTank.state !== "defeated";
     for (const a of this.agents) {
       if (
         a.state === "alert" ||
@@ -3205,11 +4823,16 @@ export class SquirrelSimulation {
   }
 
   getDebugState(): Record<string, unknown> {
+    const targetsLit = this.shootTargets.filter((t) => t.lit).length;
+    const slidesCompleted = this.slideChutes.filter((s) => s.completed).length;
     return {
       mode: this.mode,
       isPaused: this.mode === "paused",
       frozen: this.frozen,
       worldRevision: this.worldRevision,
+      levelId: this.levelId,
+      levelTitle: this.level.title,
+      stageNumber: this.level.stageNumber,
       x: Number(this.player.x.toFixed(2)),
       y: Number(this.player.y.toFixed(2)),
       z: Number(this.player.z.toFixed(2)),
@@ -3233,6 +4856,21 @@ export class SquirrelSimulation {
       vaultUnlocked: this.vaultUnlocked,
       wantedStars: this.wantedStars,
       score: this.score,
+      targetsLit,
+      targetsTotal: this.shootTargets.length,
+      slidesCompleted,
+      slidesTotal: this.slideChutes.length,
+      bossTank: this.bossTank
+        ? {
+            phase: this.bossTank.phase,
+            state: this.bossTank.state,
+            phaseHp: this.bossTank.phaseHp,
+            phaseMaxHp: this.bossTank.phaseMaxHp,
+            treadsIntact: this.bossTank.treads.filter((t) => !t.destroyed).length,
+            x: Number(this.bossTank.x.toFixed(2)),
+            z: Number(this.bossTank.z.toFixed(2)),
+          }
+        : null,
     };
   }
 }

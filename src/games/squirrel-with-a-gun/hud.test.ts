@@ -265,4 +265,89 @@ describe("SquirrelHud", () => {
     expect(container.children).toHaveLength(0);
     expect(doc.head.children).toHaveLength(0);
   });
+
+  it("renders 5-stage level selector, Change Stage, Next Stage, stage objectives, and Father's Tank HUD", () => {
+    const doc = new FakeDocument();
+    const container = doc.createElement("div");
+    doc.body.appendChild(container);
+    const sim = new SquirrelSimulation(true, "cookout-cul-de-sac", null);
+    const hud = new SquirrelHud(container as unknown as HTMLElement, sim);
+
+    // 5-stage selector cards on Title overlay
+    hud.update(false, true);
+    const stageCards = rootCards(container);
+    expect(stageCards).toHaveLength(5);
+    expect(stageCards[0]?.classList.contains("selected")).toBe(true);
+
+    // Click Stage 2 (Secret Bunker) card -> updates level & title badge
+    const bunkerCard = stageCards.find((el) => el.dataset["stageCard"] === "secret-bunker");
+    bunkerCard?.dispatch("click");
+    hud.update(true, true);
+    expect(sim.levelId).toBe("secret-bunker");
+    const root = container.children[0];
+    const badge = root?.findAll((el) => el.dataset["titleStageBadge"] === "true")[0];
+    expect(badge?.textContent).toContain("STAGE 2");
+    const selectorHint = root?.findAll((el) => el.dataset["stageSelectorHint"] === "true")[0];
+    expect(selectorHint?.findAll((el) => el.dataset["xboxGlyph"] === "LB")).toHaveLength(1);
+
+    // Start Secret Bunker -> Targets objective pill appears
+    sim.startGame();
+    hud.update(false, true);
+    const objPill = root?.findAll((el) => el.dataset["stageObjective"] === "true")[0];
+    expect(objPill?.style["display"]).toBe("block");
+    expect(objPill?.textContent).toContain("TARGETS");
+
+    // Pause overlay has "Change Stage" button & stage-specific tip
+    sim.setPaused(true);
+    hud.update(false, true);
+    const changeStagePauseBtn = root?.findAll(
+      (el) => el.dataset["pauseOption"] === "stage-select",
+    )[0];
+    expect(changeStagePauseBtn).toBeDefined();
+    changeStagePauseBtn?.dispatch("click");
+    expect(sim.mode).toBe("menu");
+
+    // Victory on Stage 2 shows "Next Stage" button, clicking advances to Splash Zone
+    sim.startGame();
+    sim.triggerVictory();
+    hud.update(false, true);
+    const nextStageBtn = root?.findAll((el) => el.dataset["endOption"] === "next-stage")[0];
+    expect(nextStageBtn?.style["display"]).toBe("flex");
+    nextStageBtn?.dispatch("click");
+    expect(sim.levelId).toBe("splash-zone");
+    expect(sim.mode).toBe("playing");
+
+    // Splash Zone shows Slide Fast Pass objective pill
+    hud.update(false, true);
+    expect(objPill?.textContent).toContain("SLIDE FAST PASS");
+
+    // Platforms in the Sky shows Sky Islands squad lock pill
+    sim.setLevel("platforms-in-the-sky", false);
+    hud.update(false, true);
+    expect(objPill?.textContent).toContain("SKY ISLANDS");
+
+    // Father's Tank Hangar shows Tank Boss Bar (treads count -> stunned open hatch)
+    sim.setLevel("fathers-tank-hangar", false);
+    hud.update(false, true);
+    const bossBar = root?.findAll((el) => el.dataset["bossBar"] === "true")[0];
+    expect(bossBar?.style["display"]).toBe("block");
+    expect(bossBar?.textContent).toContain("FATHER'S TANK");
+    expect(bossBar?.textContent).toContain("TREADS 4/4");
+
+    sim.setBossTankStunned();
+    hud.update(false, true);
+    expect(bossBar?.classList.contains("tank-stunned")).toBe(true);
+    expect(bossBar?.textContent).toContain("HATCH OPEN");
+
+    // Victory on final Stage 5 hides "Next Stage" button
+    sim.triggerVictory();
+    hud.update(false, true);
+    expect(nextStageBtn?.style["display"]).toBe("none");
+
+    hud.dispose();
+  });
 });
+
+function rootCards(container: FakeElement): FakeElement[] {
+  return container.findAll((el) => el.dataset["stageCard"] !== undefined);
+}

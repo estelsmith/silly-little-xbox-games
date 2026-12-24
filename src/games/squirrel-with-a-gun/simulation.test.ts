@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createEmptyActionMap, type InputAction, type InputSnapshot } from "../../shared/input.ts";
+import type { StorageLike } from "../../shared/storage.ts";
 import {
   AGENT_SPAWNS,
   BROWN_ACORN_SPAWNS,
@@ -12,10 +13,11 @@ import {
   TRASH_BIN_SPAWNS,
   UMBRELLA_BOUNCE_VY,
   UMBRELLA_SPAWNS,
+  WATER_BOUNCE_VY,
   WEAPON_SPECS,
   WORLD_SOLIDS,
 } from "./config.ts";
-import { computeHeistRank, SquirrelSimulation } from "./simulation.ts";
+import { computeHeistRank, getTankTreadWorldPos, SquirrelSimulation } from "./simulation.ts";
 
 function makeInput(opts?: {
   held?: Partial<Record<InputAction, boolean>>;
@@ -396,8 +398,11 @@ describe("SquirrelSimulation Agent AI, Bite/Disarm, Slow-Mo Takedown & Props", (
 
     sim.triggerDefeat();
     expect(sim.mode).toBe("defeat");
+    // Defeat options: ["restart", "stage-select", "launcher"]
     sim.step(1 / 60, makeInput({ justPressed: { down: true } }));
     expect(sim.endSelectedIndex).toBe(1);
+    sim.step(1 / 60, makeInput({ justPressed: { down: true } }));
+    expect(sim.endSelectedIndex).toBe(2);
     sim.step(1 / 60, makeInput({ justPressed: { confirm: true } }));
     expect(sim.returnToLauncherRequested).toBe(true);
 
@@ -721,5 +726,364 @@ describe("SquirrelSimulation Agent AI, Bite/Disarm, Slow-Mo Takedown & Props", (
       expect(sim.player.hp).toBe(5);
       expect(sim.toast?.text).toContain("VAULT UNLOCKED");
     }
+  });
+});
+
+describe("SquirrelSimulation multi-stage mechanics (Stages 2–5 & progression)", () => {
+  it("supports Stage 2 Secret Bunker lava checkpoint respawn and shootable target panel wing unlocks", () => {
+    const sim = new SquirrelSimulation(false, "secret-bunker", null);
+    sim.step(1 / 60, makeInput()); // consume guard frame
+
+    // Step onto bunker-center-deck to update lastSafeCheckpoint
+    sim.setPose(0, 3.0, 0, 0, 0);
+    sim.step(1 / 60, makeInput());
+    expect(sim.lastSafeCheckpoint.y).toBeCloseTo(3.0, 2);
+
+    // Touch molten lava (y <= 0.12) -> takes 1 HP and teleports back to lastSafeCheckpoint!
+    const hpBefore = sim.player.hp;
+    sim.setPose(0, 0.08, -10, 0, 0);
+    sim.consumeEvents();
+    sim.step(1 / 60, makeInput());
+    expect(sim.player.hp).toBe(hpBefore - 1);
+    expect(sim.player.y).toBeCloseTo(3.0, 1);
+    expect(sim.consumeEvents().some((e) => e.type === "hazard-respawn" && e.kind === "lava")).toBe(
+      true,
+    );
+
+    // West Target Vault Golden Acorn starts locked until all 3 west targets are shot
+    const westAcorn = sim.goldenAcorns.find((g) => g.lockGroupId === "west-targets");
+    expect(westAcorn).toBeDefined();
+    if (!westAcorn) return;
+    expect(sim.isGoldenAcornUnlocked(westAcorn)).toBe(false);
+
+    // Shoot all 3 west target panels directly
+    const westTargets = sim.shootTargets.filter((t) => t.groupId === "west-targets");
+    expect(westTargets).toHaveLength(3);
+    let sawWingCleared = false;
+    for (const target of westTargets) {
+      // Stand 4.5m east of west wall facing -X (-Math.PI / 2) aimed directly at target center
+      const standX = target.x + 4.5;
+      const standY = 3.0;
+      // Camera shoulder right is along +Z when facing -X; offset -0.54 on Z so crosshair centers on target.z
+      const standZ = target.z - 0.54;
+      const pitch = Math.atan2(target.y - (standY + 0.76), 4.5);
+      sim.setPose(standX, standY, standZ, -Math.PI / 2, pitch);
+      sim.player.fireCooldown = 0;
+      sim.setAmmo(9, 4);
+      sim.consumeEvents();
+      sim.step(
+        1 / 60,
+        makeInput({ justPressed: { triggerRight: true }, held: { triggerRight: true } }),
+      );
+      expect(target.lit).toBe(true);
+      const evs = sim.consumeEvents();
+      if (evs.some((e) => e.type === "target-hit" && e.wingCleared)) {
+        sawWingCleared = true;
+      }
+    }
+    expect(sawWingCleared).toBe(true);
+    expect(sim.isGoldenAcornUnlocked(westAcorn)).toBe(true);
+  });
+
+  it("supports Stage 3 Splash Zone buoyant water splash bounce and 3-slide Fast-Pass Golden unlock", () => {
+    const sim = new SquirrelSimulation(false, "splash-zone", null);
+    sim.step(1 / 60, makeInput());
+
+    // Touching turquoise water pops squirrel upward with ZERO damage!
+    const hpBefore = sim.player.hp;
+    sim.setPose(0, 0.1, -15, 0, 0);
+    sim.consumeEvents();
+    sim.step(1 / 60, makeInput());
+    expect(sim.player.hp).toBe(hpBefore);
+    expect(sim.player.vy).toBeCloseTo(WATER_BOUNCE_VY, 1);
+    expect(sim.consumeEvents().some((e) => e.type === "water-splash")).toBe(true);
+
+    // Diving Tower Trophy starts locked until all 3 slides are ridden
+    const fastPassAcorn = sim.goldenAcorns.find((g) => g.lockKind === "slides-all");
+    expect(fastPassAcorn).toBeDefined();
+    if (!fastPassAcorn) return;
+    expect(sim.isGoldenAcornUnlocked(fastPassAcorn)).toBe(false);
+
+    let sawAllCompleted = false;
+    for (const chute of sim.slideChutes) {
+      // Drop onto upper third of each slide chute and ride downhill
+      const startX = chute.startX + (chute.endX - chute.startX) * 0.25;
+      const startY = chute.startY + (chute.endY - chute.startY) * 0.25;
+      const startZ = chute.startZ + (chute.endZ - chute.startZ) * 0.25;
+      sim.setPose(startX, startY, startZ, 0, 0);
+      sim.consumeEvents();
+      for (let f = 0; f < 30; f += 1) {
+        sim.step(1 / 60, makeInput());
+        const evs = sim.consumeEvents();
+        if (evs.some((e) => e.type === "slide-complete" && e.allCompleted)) {
+          sawAllCompleted = true;
+        }
+      }
+      expect(chute.completed).toBe(true);
+    }
+    expect(sawAllCompleted).toBe(true);
+    expect(sim.isGoldenAcornUnlocked(fastPassAcorn)).toBe(true);
+  });
+
+  it("supports Stage 4 Platforms in the Sky moving platform carry, Rocket Ragdolls island unlock, and void respawn", () => {
+    const sim = new SquirrelSimulation(false, "platforms-in-the-sky", null);
+    sim.step(1 / 60, makeInput());
+
+    // Stand on horizontally + vertically moving platform mp-west-north -> player inherits platform delta!
+    const mp = sim.movingPlatforms.find((m) => m.id === "mp-west-north");
+    expect(mp).toBeDefined();
+    if (!mp) return;
+    sim.setPose(mp.x, mp.maxY, mp.z, 0, 0);
+    sim.player.grounded = true;
+    const prevPlayerX = sim.player.x;
+    const prevPlayerY = sim.player.y;
+    for (let i = 0; i < 20; i += 1) {
+      sim.step(1 / 60, makeInput());
+    }
+    expect(sim.player.x).not.toBeCloseTo(prevPlayerX, 2);
+    expect(sim.player.y).not.toBeCloseTo(prevPlayerY, 2);
+    expect(Math.abs(sim.player.x - mp.x)).toBeLessThan(0.3);
+    expect(Math.abs(sim.player.y - mp.maxY)).toBeLessThan(0.15);
+
+    // Rocket Ragdolls: knock sky-west-squad Agents off West Island to unlock Golden Acorn #1
+    const westSkyAcorn = sim.goldenAcorns.find((g) => g.lockGroupId === "sky-west-squad");
+    expect(westSkyAcorn).toBeDefined();
+    if (!westSkyAcorn) return;
+    expect(sim.isGoldenAcornUnlocked(westSkyAcorn)).toBe(false);
+
+    const westSquad = sim.agents.filter((a) => a.groupId === "sky-west-squad");
+    expect(westSquad).toHaveLength(2);
+    sim.giveAllWeapons();
+    sim.setWeapon("rocket");
+    // Place rocket right near both squad members to blast them off the floating island!
+    const a0 = westSquad[0];
+    const a1 = westSquad[1];
+    if (a0 && a1) {
+      a0.x = -24.2;
+      a1.x = -24.0;
+      sim.projectiles.push({
+        id: 500,
+        kind: "rocket",
+        x: -22.5,
+        y: 5.0,
+        z: a0.z,
+        vx: -10,
+        vy: 0,
+        vz: 0,
+        ttl: 0.01,
+        damage: 145,
+      });
+      for (let i = 0; i < 90; i += 1) {
+        sim.step(1 / 60, makeInput());
+      }
+    }
+    expect(sim.isGoldenAcornUnlocked(westSkyAcorn)).toBe(true);
+
+    // Falling into sky void deals 1 HP, respawns at safe static island, and refills Reload Circles!
+    sim.setPose(0, 2.0, -28, 0, 0);
+    sim.player.invulnTimer = 0;
+    sim.step(1 / 60, makeInput());
+    sim.setAmmo(1, 0.5);
+    const hpBefore = sim.player.hp;
+    sim.setPose(0, -13.0, -15, 0, 0);
+    sim.player.invulnTimer = 0;
+    sim.consumeEvents();
+    sim.step(1 / 60, makeInput());
+    expect(sim.player.hp).toBe(hpBefore - 1);
+    expect(sim.player.y).toBeCloseTo(2.0, 1);
+    expect(sim.player.reloadCircles).toBe(MAX_RELOAD_CIRCLES);
+    expect(sim.consumeEvents().some((e) => e.type === "hazard-respawn" && e.kind === "void")).toBe(
+      true,
+    );
+  });
+
+  it("runs Stage 5 Father's Armored Tank 3-phase boss battle (4 treads -> stunned open hatch -> hull standing -> Victory)", () => {
+    const sim = new SquirrelSimulation(false, "fathers-tank-hangar", null);
+    expect(sim.player.unlockedWeapons).toEqual(["pistol", "smg", "shotgun", "rocket"]);
+    expect(sim.bossTank).not.toBeNull();
+    sim.step(1 / 60, makeInput());
+
+    const tank = sim.bossTank;
+    if (!tank) return;
+
+    // Collect the 3 mezzanine Golden Acorns first so Phase 3 defeat triggers instant Victory!
+    expect(sim.collectGoldenAcorn(0)).toBe(true);
+    expect(sim.collectGoldenAcorn(1)).toBe(true);
+    expect(sim.collectGoldenAcorn(2)).toBe(true);
+
+    // Phase 1: shoot all 4 green treads from each tread's outward side to stun Father's Tank!
+    sim.setWeapon("pistol");
+    let sawStunned = false;
+    for (const tread of tank.treads) {
+      const wp = getTankTreadWorldPos(tank, tread);
+      // Outward side normal from tank center through this tread's side
+      const rightX = Math.cos(tank.hullYaw);
+      const rightZ = -Math.sin(tank.hullYaw);
+      const sideSign = tread.localX >= 0 ? 1 : -1;
+      const outX = rightX * sideSign;
+      const outZ = rightZ * sideSign;
+      const aimYaw = Math.atan2(-outX, -outZ);
+      const camRightX = Math.cos(aimYaw);
+      const camRightZ = -Math.sin(aimYaw);
+      const dist = 3.2;
+      // Offset player by -0.54 along camera right so third-person crosshair centers dead-on the tread
+      const px = wp.x + outX * dist - camRightX * 0.54;
+      const pz = wp.z + outZ * dist - camRightZ * 0.54;
+      const pitch = Math.atan2(wp.y - 0.76, dist);
+      sim.setPose(px, 0, pz, aimYaw, pitch);
+      sim.player.fireCooldown = 0;
+      sim.setAmmo(9, 4);
+      sim.consumeEvents();
+      sim.step(
+        1 / 60,
+        makeInput({ justPressed: { triggerRight: true }, held: { triggerRight: true } }),
+      );
+      expect(tread.destroyed).toBe(true);
+      if (sim.consumeEvents().some((e) => e.type === "tank-stunned")) {
+        sawStunned = true;
+      }
+    }
+    expect(sawStunned).toBe(true);
+    expect(tank.state).toBe("stunned_hatch_open");
+
+    // Squirrel can stand directly on top of Father's Tank hull deck (y = 1.65)!
+    const deckSupport = sim.findSupportY(tank.x, tank.z, 2.0);
+    expect(deckSupport).toBeCloseTo(1.65, 2);
+
+    // Blast open hatch from atop the tank to clear Phase 1 -> spawns 2 reinforcement Agents & unlocks Phase 1 Core!
+    const agentsBeforeP2 = sim.agents.length;
+    sim.setWeapon("shotgun");
+    for (let s = 0; s < 3 && tank.phase === 1; s += 1) {
+      sim.setPose(tank.x, 1.65, tank.z - 1.6, 0, 0.15);
+      sim.player.fireCooldown = 0;
+      sim.setAmmo(2, 4);
+      sim.step(
+        1 / 60,
+        makeInput({ justPressed: { triggerRight: true }, held: { triggerRight: true } }),
+      );
+    }
+    expect(tank.phase).toBe(2);
+    expect(tank.state).toBe("patrol");
+    expect(sim.agents.length).toBe(agentsBeforeP2 + 2);
+    const p1Core = sim.goldenAcorns.find((g) => g.lockPhase === 1);
+    expect(p1Core && sim.isGoldenAcornUnlocked(p1Core)).toBe(true);
+    expect(sim.collectGoldenAcorn(3)).toBe(true);
+
+    // Phase 2 -> use setBossTankStunned() + downward rocket blast on open hatch
+    expect(sim.setBossTankStunned()).toBe(true);
+    expect(tank.state).toBe("stunned_hatch_open");
+    sim.setWeapon("rocket");
+    sim.projectiles.push({
+      id: 901,
+      kind: "rocket",
+      x: tank.x,
+      y: 2.3,
+      z: tank.z,
+      vx: 0,
+      vy: -5,
+      vz: 0,
+      ttl: 0.01,
+      damage: 145,
+    });
+    sim.step(1 / 60, makeInput());
+    expect(tank.phase).toBe(3);
+    expect(sim.collectGoldenAcorn(4)).toBe(true);
+
+    // Phase 3 -> stun + blast open hatch -> Tank defeated & auto-collects Father's Golden Crown for Victory!
+    sim.setBossTankStunned();
+    sim.projectiles.push({
+      id: 902,
+      kind: "rocket",
+      x: tank.x,
+      y: 2.3,
+      z: tank.z,
+      vx: 0,
+      vy: -5,
+      vz: 0,
+      ttl: 0.01,
+      damage: 160,
+    });
+    sim.step(1 / 60, makeInput());
+    expect(tank.state).toBe("defeated");
+    expect(sim.mode).toBe("victory");
+    expect(sim.goldenAcornCount).toBe(6);
+
+    // Perimeter brown acorn ring auto-refills when fewer than 8 remain
+    sim.reset(false);
+    sim.step(1 / 60, makeInput());
+    for (let i = 0; i < 18; i += 1) {
+      const b = sim.brownAcorns[i];
+      if (b) b.collected = true;
+    }
+    sim.step(1 / 60, makeInput());
+    expect(sim.brownAcorns.filter((b) => !b.collected).length).toBe(24);
+
+    // Tank shell respects cover-block line of sight
+    const hpBeforeShell = sim.player.hp;
+    sim.setPose(-14.5, 0, -18.0, 0, 0); // Behind cover-sw ([-16.5,-12.5], [-16.5,-13.0])
+    sim.projectiles.push({
+      id: 903,
+      kind: "tank-shell",
+      x: -14.5,
+      y: 0.5,
+      z: -12.6, // Just north of cover-sw, within blast radius if LOS were ignored
+      vx: 0,
+      vy: -10,
+      vz: 0,
+      ttl: 0.01,
+      damage: 1,
+    });
+    sim.step(1 / 60, makeInput());
+    expect(sim.player.hp).toBe(hpBeforeShell);
+  });
+
+  it("supports Title Level Selector cycling, Pause Change Stage, Victory Next Stage, and localStorage persistence", () => {
+    const mem = new Map<string, string>();
+    const storage: StorageLike = {
+      getItem: (k) => mem.get(k) ?? null,
+      setItem: (k, v) => {
+        mem.set(k, v);
+      },
+      removeItem: (k) => {
+        mem.delete(k);
+      },
+    };
+
+    const sim = new SquirrelSimulation(true, "cookout-cul-de-sac", storage);
+    expect(sim.levelId).toBe("cookout-cul-de-sac");
+
+    // Cycle right on Title screen -> Stage 2
+    sim.step(1 / 60, makeInput({ justPressed: { right: true } }));
+    expect(sim.levelId).toBe("secret-bunker");
+    expect(sim.mode).toBe("menu");
+
+    // Cycle left twice -> wraps to Stage 5
+    sim.step(1 / 60, makeInput({ justPressed: { left: true } }));
+    expect(sim.levelId).toBe("cookout-cul-de-sac");
+    sim.step(1 / 60, makeInput({ justPressed: { bumperLeft: true } }));
+    expect(sim.levelId).toBe("fathers-tank-hangar");
+
+    // Start Stage 5 -> Pause -> Change Stage returns to Title menu
+    sim.startGame();
+    expect(sim.mode).toBe("playing");
+    sim.setPaused(true);
+    sim.activatePauseOption("stage-select");
+    expect(sim.mode).toBe("menu");
+
+    // Clear Stage 1 -> persists to storage -> Next Stage advances to Stage 2
+    sim.setLevel("cookout-cul-de-sac", false);
+    sim.triggerVictory();
+    expect(sim.levelProgress["cookout-cul-de-sac"].cleared).toBe(true);
+    expect(sim.levelProgress["cookout-cul-de-sac"].bestGoldenAcorns).toBe(6);
+    expect(sim.getAvailableEndOptions()[0]).toBe("next-stage");
+
+    sim.activateEndOption("next-stage");
+    expect(sim.levelId).toBe("secret-bunker");
+    expect(sim.mode).toBe("playing");
+
+    // Fresh simulation instance loads saved progress from storage
+    const reloaded = new SquirrelSimulation(true, "cookout-cul-de-sac", storage);
+    expect(reloaded.levelProgress["cookout-cul-de-sac"].cleared).toBe(true);
+    expect(reloaded.levelProgress["cookout-cul-de-sac"].bestGoldenAcorns).toBe(6);
   });
 });

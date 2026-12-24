@@ -2,7 +2,7 @@ import { FreeCamera } from "@babylonjs/core/Cameras/freeCamera";
 import { DirectionalLight } from "@babylonjs/core/Lights/directionalLight";
 import { HemisphericLight } from "@babylonjs/core/Lights/hemisphericLight";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
-import { Color3 } from "@babylonjs/core/Maths/math.color";
+import { Color3, Color4 } from "@babylonjs/core/Maths/math.color";
 import { Matrix, Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
 import { CreateCylinder } from "@babylonjs/core/Meshes/Builders/cylinderBuilder";
@@ -10,6 +10,7 @@ import { CreateDisc } from "@babylonjs/core/Meshes/Builders/discBuilder";
 import { CreateGround } from "@babylonjs/core/Meshes/Builders/groundBuilder";
 import { CreateSphere } from "@babylonjs/core/Meshes/Builders/sphereBuilder";
 import { CreateTorus } from "@babylonjs/core/Meshes/Builders/torusBuilder";
+import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 import type { InstancedMesh } from "@babylonjs/core/Meshes/instancedMesh";
 import type { Mesh } from "@babylonjs/core/Meshes/mesh";
 import "@babylonjs/core/Meshes/thinInstanceMesh";
@@ -18,23 +19,27 @@ import type { Node as BabylonNode } from "@babylonjs/core/node";
 import { Scene } from "@babylonjs/core/scene";
 import type { ModelContainerLoader, ModelInstance } from "../../shared/modelAssets.ts";
 import {
-  ARENA_HALF_SIZE,
-  OAK_TREE_SPAWNS,
   RELOAD_DURATION_SEC,
   WEAPON_ORDER,
   WEAPON_SPECS,
-  WORLD_SOLIDS,
   type WeaponId,
+  type WorldSolid,
 } from "./config.ts";
+import type { LevelDefinition, LevelId, LevelTheme } from "./levels.ts";
 import { SquirrelModelCatalog, type SquirrelModelId } from "./modelCatalog.ts";
 import {
   clampCameraAgainstSolids,
   computeThirdPersonCamera,
   raycastWorldSolids,
   type AgentEntity,
+  type BossTankEntity,
+  type MovingPlatformEntity,
   type PropaneTankEntity,
+  type ShootTargetEntity,
   type SimEvent,
+  type SlideChuteEntity,
   type SquirrelSimulation,
+  type TankTreadId,
   type TrashBinEntity,
   type UmbrellaEntity,
   type WeaponPickupEntity,
@@ -61,6 +66,15 @@ const WEAPON_MUZZLE_LOCAL_Z: Readonly<Record<WeaponId, number>> = {
   smg: 0.4,
   shotgun: 0.6,
   rocket: 0.56,
+};
+
+const TANK_TREAD_IDS: readonly TankTreadId[] = ["TreadFL", "TreadFR", "TreadBL", "TreadBR"];
+
+const TANK_TREAD_MIRROR_SWAP: Readonly<Record<TankTreadId, TankTreadId>> = {
+  TreadFL: "TreadFR",
+  TreadFR: "TreadFL",
+  TreadBL: "TreadBR",
+  TreadBR: "TreadBL",
 };
 
 interface SquirrelRigRefs {
@@ -118,6 +132,8 @@ interface GoldenAcornVisual {
   readonly spinner: TransformNode;
   readonly fallbackMesh: Mesh;
   readonly haloRing: Mesh;
+  readonly lockDomeMesh: Mesh | null;
+  readonly lockDomeMat: StandardMaterial | null;
   modelInstance: ModelInstance | null;
 }
 
@@ -153,6 +169,48 @@ interface UmbrellaVisual {
   readonly id: number;
   readonly root: TransformNode;
   readonly canopy: TransformNode;
+}
+
+interface ShootTargetVisual {
+  readonly id: number;
+  readonly root: TransformNode;
+  readonly outerDisc: Mesh;
+  readonly centerDot: Mesh;
+  lit: boolean;
+}
+
+interface SlideChuteVisual {
+  readonly id: number;
+  readonly root: TransformNode;
+  readonly rails: readonly Mesh[];
+  completed: boolean;
+}
+
+interface MovingPlatformVisual {
+  readonly id: string;
+  readonly root: TransformNode;
+}
+
+interface BossTankVisual {
+  readonly root: TransformNode;
+  readonly modelWrap: TransformNode;
+  readonly fallbackRoot: TransformNode;
+  readonly fallbackTurret: TransformNode;
+  readonly fallbackBarrel: Mesh;
+  readonly fallbackHatchPivot: TransformNode;
+  readonly fallbackTreadMeshes: Record<TankTreadId, Mesh>;
+  readonly aimLaser: Mesh;
+  readonly hatchHalo: Mesh;
+  modelInstance: ModelInstance | null;
+  isMirroredGltf: boolean;
+  hullPivot: TransformNode | null;
+  turretPivot: TransformNode | null;
+  barrelPivot: TransformNode | null;
+  hatchPivot: TransformNode | null;
+  barrelRestZ: number;
+  recoilTimer: number;
+  readonly treadNodes: Partial<Record<TankTreadId, TransformNode | null>>;
+  readonly treadGlowMeshes: Partial<Record<TankTreadId, AbstractMesh[]>>;
 }
 
 interface TracerSlot {
@@ -199,8 +257,20 @@ function clampNum(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
 
+function wrapAngleRad(a: number): number {
+  let out = a;
+  while (out > Math.PI) out -= Math.PI * 2;
+  while (out < -Math.PI) out += Math.PI * 2;
+  return out;
+}
+
 function hexToColor3(hex: string): Color3 {
   return Color3.FromHexString(hex);
+}
+
+function hexToColor4(hex: string): Color4 {
+  const c = Color3.FromHexString(hex);
+  return new Color4(c.r, c.g, c.b, 1);
 }
 
 function findNamedChildNode(root: TransformNode, suffix: string): TransformNode | null {
@@ -241,24 +311,44 @@ export class SquirrelWorldRenderer {
   private readonly hemiLight: HemisphericLight;
   private readonly sunLight: DirectionalLight;
 
-  private readonly materials: StandardMaterial[] = [];
-  private readonly staticMeshes: Mesh[] = [];
-  private readonly staticInstances: ModelInstance[] = [];
-  private readonly ownedNodes: TransformNode[] = [];
+  // Persistent GPU resources (survive across level switches; disposed only in dispose())
+  private readonly persistentMaterials: StandardMaterial[] = [];
+  private readonly persistentMeshes: Mesh[] = [];
+  private readonly persistentNodes: TransformNode[] = [];
+  private persistentModelsPopulated = false;
+
+  // Stage-scoped GPU resources (disposed & rebuilt cleanly on every level switch)
+  private builtLevelId: LevelId | null = null;
+  private readonly stageMaterials: StandardMaterial[] = [];
+  private readonly stageMeshes: Mesh[] = [];
+  private readonly stageInstances: ModelInstance[] = [];
+  private readonly stageNodes: TransformNode[] = [];
 
   private readonly squirrel: SquirrelRigRefs;
-  private readonly agentVisuals: AgentVisual[] = [];
-  private readonly goldenAcornVisuals: GoldenAcornVisual[] = [];
   private readonly brownAcornSlots: BrownAcornSlot[] = [];
+
+  private readonly agentVisuals = new Map<number, AgentVisual>();
+  private readonly goldenAcornVisuals: GoldenAcornVisual[] = [];
   private readonly weaponPickupVisuals: WeaponPickupVisual[] = [];
   private readonly trashBinVisuals: TrashBinVisual[] = [];
   private readonly propaneVisuals: PropaneVisual[] = [];
   private readonly umbrellaVisuals: UmbrellaVisual[] = [];
   private readonly treeRoots: TransformNode[] = [];
   private readonly treeFallbacks: Mesh[] = [];
+  private readonly shootTargetVisuals: ShootTargetVisual[] = [];
+  private readonly slideChuteVisuals: SlideChuteVisual[] = [];
+  private readonly movingPlatformVisuals: MovingPlatformVisual[] = [];
+  private bossTankVisual: BossTankVisual | null = null;
 
-  private vaultDomeMesh: Mesh | null = null;
-  private vaultDomeMat: StandardMaterial | null = null;
+  // Stage-scoped animated materials/nodes (nulled on disposeStageGeometry)
+  private targetRedMat: StandardMaterial | null = null;
+  private targetGreenMat: StandardMaterial | null = null;
+  private slideDefaultRailMat: StandardMaterial | null = null;
+  private slideGoldRailMat: StandardMaterial | null = null;
+  private lavaMat: StandardMaterial | null = null;
+  private waterMat: StandardMaterial | null = null;
+  private flagPennant: Mesh | null = null;
+  private skyCloudDeckRoot: TransformNode | null = null;
 
   private readonly markerAlertMat: StandardMaterial;
   private readonly markerStaggerMat: StandardMaterial;
@@ -292,22 +382,15 @@ export class SquirrelWorldRenderer {
     this.sim = sim;
     this.lastWorldRevision = sim.worldRevision;
 
-    // Crisp sunny sky-blue distant linear fog (keeps cul-de-sac bright & vibrant)
-    scene.fogMode = Scene.FOGMODE_LINEAR;
-    scene.fogColor = hexToColor3("#88ccf9");
-    scene.fogStart = 72;
-    scene.fogEnd = 160;
-    scene.ambientColor = new Color3(0.12, 0.14, 0.16);
-
     // Camera (all input flows through SharedInput; disable Babylon's default camera inputs)
     this.camera = new FreeCamera("squirrel-cam", new Vector3(0, 2.2, -31), scene);
     this.camera.inputs.clear();
     this.camera.minZ = 0.12;
-    this.camera.maxZ = 220;
+    this.camera.maxZ = 240;
     this.camera.fov = 0.94;
     scene.activeCamera = this.camera;
 
-    // Exactly 2 scene lights: warm sunlit sky hemisphere + golden noon directional sun
+    // Exactly 2 scene lights (re-tinted per LevelTheme on stage rebuild)
     const hemi = new HemisphericLight("sun-hemi", new Vector3(0.2, 1.0, -0.25), scene);
     hemi.diffuse = new Color3(0.92, 0.96, 1.0);
     hemi.groundColor = new Color3(0.28, 0.36, 0.24);
@@ -321,65 +404,62 @@ export class SquirrelWorldRenderer {
     sun.intensity = 0.72;
     this.sunLight = sun;
 
-    // Shared emissive VFX & marker materials
-    this.markerAlertMat = this.createMat("sq-marker-alert", new Color3(0, 0, 0), {
+    // Shared persistent emissive VFX & marker materials
+    this.markerAlertMat = this.createPersistentMat("sq-marker-alert", new Color3(0, 0, 0), {
       emissive: new Color3(1.0, 0.24, 0.18),
       disableLighting: true,
     });
-    this.markerStaggerMat = this.createMat("sq-marker-stagger", new Color3(0, 0, 0), {
+    this.markerStaggerMat = this.createPersistentMat("sq-marker-stagger", new Color3(0, 0, 0), {
       emissive: new Color3(1.0, 0.85, 0.15),
       disableLighting: true,
     });
-    this.markerBossMat = this.createMat("sq-marker-boss", new Color3(0, 0, 0), {
+    this.markerBossMat = this.createPersistentMat("sq-marker-boss", new Color3(0, 0, 0), {
       emissive: new Color3(1.0, 0.72, 0.12),
       disableLighting: true,
     });
-    this.aimLaserMat = this.createMat("sq-aim-laser", new Color3(0, 0, 0), {
+    this.aimLaserMat = this.createPersistentMat("sq-aim-laser", new Color3(0, 0, 0), {
       emissive: new Color3(1.0, 0.18, 0.16),
       alpha: 0.78,
       disableLighting: true,
     });
-    this.tracerMat = this.createMat("sq-tracer-mat", new Color3(0, 0, 0), {
+    this.tracerMat = this.createPersistentMat("sq-tracer-mat", new Color3(0, 0, 0), {
       emissive: new Color3(1.0, 0.9, 0.35),
       alpha: 0.92,
       disableLighting: true,
     });
-    this.muzzleMat = this.createMat("sq-muzzle-mat", new Color3(0, 0, 0), {
+    this.muzzleMat = this.createPersistentMat("sq-muzzle-mat", new Color3(0, 0, 0), {
       emissive: new Color3(1.0, 0.76, 0.18),
       alpha: 0.95,
       disableLighting: true,
     });
-    this.particleMat = this.createMat("sq-particle-mat", new Color3(0, 0, 0), {
+    this.particleMat = this.createPersistentMat("sq-particle-mat", new Color3(0, 0, 0), {
       emissive: new Color3(1.0, 0.92, 0.65),
       alpha: 0.88,
       disableLighting: true,
     });
 
-    // Build sunlit cul-de-sac ground, roads, sky clouds, treeline, and 100% collision-matched architecture
-    this.buildSkyAndGround();
-    this.buildWorldSolids();
-    this.buildTreePlaceholders();
-
-    // Build dynamic actors, collectibles, props & VFX pools
+    // Build persistent hero rig, 96 brown acorn pool slots, and VFX pools
     this.squirrel = this.createSquirrelRig();
-    for (const agent of sim.agents) {
-      this.agentVisuals.push(this.createAgentVisual(agent));
-    }
-    this.buildCollectiblesAndProps();
+    this.buildBrownAcornPool();
     this.particleProto = this.buildVfxPools();
 
-    // Load all 10 compiled Blender .glb models asynchronously (sync ready in headless NullEngine)
+    // Load all 11 compiled Blender .glb models asynchronously (sync ready in headless NullEngine)
     this.catalog = new SquirrelModelCatalog(scene, {
       ...(options.modelLoader ? { loader: options.modelLoader } : {}),
       onAllLoaded: () => {
         if (!this.disposed) {
-          this.populateCompiledModels();
+          this.populatePersistentModels();
+          this.populateStageModels();
         }
       },
     });
 
+    // Build initial stage biome geometry & stage entities
+    this.rebuildStageIfNeeded();
+
     if (this.catalog.isReady() && this.catalog.getLoadedCount() > 0) {
-      this.populateCompiledModels();
+      this.populatePersistentModels();
+      this.populateStageModels();
     }
 
     this.update(0);
@@ -397,9 +477,14 @@ export class SquirrelWorldRenderer {
     return this.catalog.getTotalCount();
   }
 
-  private createMat(
+  getBuiltLevelId(): LevelId | null {
+    return this.builtLevelId;
+  }
+
+  private createMatInternal(
     name: string,
     diffuse: Color3,
+    targetList: StandardMaterial[],
     opts: {
       readonly emissive?: Color3;
       readonly specular?: Color3;
@@ -424,25 +509,240 @@ export class SquirrelWorldRenderer {
       mat.backFaceCulling = opts.backFaceCulling;
     }
     mat.maxSimultaneousLights = MAX_LIGHTS;
-    this.materials.push(mat);
+    targetList.push(mat);
     return mat;
   }
 
-  private registerStaticMesh(mesh: Mesh, material: StandardMaterial, freeze = true): Mesh {
+  private createPersistentMat(
+    name: string,
+    diffuse: Color3,
+    opts: {
+      readonly emissive?: Color3;
+      readonly specular?: Color3;
+      readonly alpha?: number;
+      readonly disableLighting?: boolean;
+      readonly backFaceCulling?: boolean;
+    } = {},
+  ): StandardMaterial {
+    return this.createMatInternal(name, diffuse, this.persistentMaterials, opts);
+  }
+
+  private createStageMat(
+    name: string,
+    diffuse: Color3,
+    opts: {
+      readonly emissive?: Color3;
+      readonly specular?: Color3;
+      readonly alpha?: number;
+      readonly disableLighting?: boolean;
+      readonly backFaceCulling?: boolean;
+    } = {},
+  ): StandardMaterial {
+    return this.createMatInternal(name, diffuse, this.stageMaterials, opts);
+  }
+
+  private registerStageMesh(mesh: Mesh, material: StandardMaterial, freeze = true): Mesh {
     mesh.material = material;
     mesh.isPickable = false;
     if (freeze) {
       mesh.freezeWorldMatrix();
     }
-    this.staticMeshes.push(mesh);
+    this.stageMeshes.push(mesh);
     return mesh;
   }
 
-  private buildSkyAndGround(): void {
+  private buildStageThinBoxBatch(
+    name: string,
+    matrices: readonly Matrix[],
+    material: StandardMaterial,
+    parent?: TransformNode,
+  ): Mesh | null {
+    if (matrices.length === 0) return null;
+    const mesh = CreateBox(name, { size: 1 }, this.scene);
+    const buf = new Float32Array(matrices.length * 16);
+    for (let i = 0; i < matrices.length; i += 1) {
+      matrices[i]?.copyToArray(buf, i * 16);
+    }
+    mesh.thinInstanceSetBuffer("matrix", buf, 16, true);
+    mesh.thinInstanceRefreshBoundingInfo(false);
+    if (parent) {
+      mesh.parent = parent;
+    }
+    return this.registerStageMesh(mesh, material, !parent);
+  }
+
+  private applyLevelTheme(theme: LevelTheme): void {
+    this.scene.clearColor = hexToColor4(theme.skyHex);
+    this.scene.fogMode = Scene.FOGMODE_LINEAR;
+    this.scene.fogColor = hexToColor3(theme.fogHex);
+    this.scene.fogStart = theme.fogStart;
+    this.scene.fogEnd = theme.fogEnd;
+    this.scene.ambientColor = hexToColor3(theme.ambientHex);
+
+    this.hemiLight.diffuse = hexToColor3(theme.hemiDiffuseHex);
+    this.hemiLight.groundColor = hexToColor3(theme.hemiGroundHex);
+    this.hemiLight.intensity = theme.hemiIntensity;
+
+    this.sunLight.direction.set(theme.sunDir[0], theme.sunDir[1], theme.sunDir[2]);
+    this.sunLight.diffuse = hexToColor3(theme.sunDiffuseHex);
+    this.sunLight.intensity = theme.sunIntensity;
+  }
+
+  private disposeStageGeometry(): void {
+    // Dispose ModelInstances first so AssetContainer instances detach cleanly
+    for (const vis of this.agentVisuals.values()) {
+      vis.modelInstance?.dispose();
+      vis.weaponInstance?.dispose();
+    }
+    this.agentVisuals.clear();
+
+    for (const gVis of this.goldenAcornVisuals) {
+      gVis.modelInstance?.dispose();
+    }
+    this.goldenAcornVisuals.length = 0;
+
+    for (const wp of this.weaponPickupVisuals) {
+      wp.modelInstance?.dispose();
+    }
+    this.weaponPickupVisuals.length = 0;
+
+    for (const bin of this.trashBinVisuals) {
+      bin.modelInstance?.dispose();
+    }
+    this.trashBinVisuals.length = 0;
+
+    if (this.bossTankVisual) {
+      this.bossTankVisual.modelInstance?.dispose();
+      this.bossTankVisual = null;
+    }
+
+    for (const inst of this.stageInstances) {
+      inst.dispose();
+    }
+    this.stageInstances.length = 0;
+
+    // Dispose stage meshes & root nodes
+    for (const mesh of this.stageMeshes) {
+      if (!mesh.isDisposed()) {
+        mesh.dispose();
+      }
+    }
+    this.stageMeshes.length = 0;
+
+    for (const node of this.stageNodes) {
+      if (!node.isDisposed()) {
+        node.dispose();
+      }
+    }
+    this.stageNodes.length = 0;
+
+    for (const mat of this.stageMaterials) {
+      mat.dispose();
+    }
+    this.stageMaterials.length = 0;
+
+    this.propaneVisuals.length = 0;
+    this.umbrellaVisuals.length = 0;
+    this.treeRoots.length = 0;
+    this.treeFallbacks.length = 0;
+    this.shootTargetVisuals.length = 0;
+    this.slideChuteVisuals.length = 0;
+    this.movingPlatformVisuals.length = 0;
+
+    this.targetRedMat = null;
+    this.targetGreenMat = null;
+    this.slideDefaultRailMat = null;
+    this.slideGoldRailMat = null;
+    this.lavaMat = null;
+    this.waterMat = null;
+    this.flagPennant = null;
+    this.skyCloudDeckRoot = null;
+  }
+
+  private rebuildStageIfNeeded(): void {
+    if (this.sim.levelId === this.builtLevelId) {
+      return;
+    }
+    const level = this.sim.level;
+    this.builtLevelId = level.id;
+    this.resetTransientVfx();
+    this.disposeStageGeometry();
+
+    this.applyLevelTheme(level.theme);
+    this.buildBiomeBackdrop(level);
+    this.buildStageSolids(level.solids);
+    this.buildStageEntities(level);
+
+    if (this.catalog.isReady() && this.catalog.getLoadedCount() > 0) {
+      this.populateStageModels();
+    }
+  }
+
+  private buildBiomeBackdrop(level: LevelDefinition): void {
+    switch (level.theme.biome) {
+      case "suburb":
+        this.buildSuburbBackdrop(level);
+        break;
+      case "bunker":
+        this.buildBunkerBackdrop(level);
+        break;
+      case "waterpark":
+        this.buildWaterparkBackdrop(level);
+        break;
+      case "sky":
+        this.buildSkyBackdrop();
+        break;
+      case "hangar":
+        this.buildHangarBackdrop(level);
+        break;
+    }
+  }
+
+  private buildSkyCloudsAndSun(
+    cloudSpecs: readonly (readonly [number, number, number, number])[],
+    sunPos: readonly [number, number, number],
+  ): void {
+    const cloudMat = this.createStageMat("sq-clouds-mat", new Color3(0, 0, 0), {
+      emissive: new Color3(0.98, 0.99, 1.0),
+      disableLighting: true,
+    });
+    const cloudMats: Matrix[] = [];
+    for (const [cx, cy, cz, sc] of cloudSpecs) {
+      cloudMats.push(
+        Matrix.Compose(
+          new Vector3(10 * sc, 2.8 * sc, 4.6 * sc),
+          Quaternion.Identity(),
+          new Vector3(cx, cy, cz),
+        ),
+        Matrix.Compose(
+          new Vector3(6.2 * sc, 3.2 * sc, 4.0 * sc),
+          Quaternion.Identity(),
+          new Vector3(cx - 2.4 * sc, cy + 1.1 * sc, cz + 0.4),
+        ),
+        Matrix.Compose(
+          new Vector3(5.6 * sc, 2.6 * sc, 3.6 * sc),
+          Quaternion.Identity(),
+          new Vector3(cx + 2.8 * sc, cy + 0.8 * sc, cz - 0.3),
+        ),
+      );
+    }
+    this.buildStageThinBoxBatch("sq-sky-clouds", cloudMats, cloudMat);
+
+    const sunMat = this.createStageMat("sq-sun-disc-mat", new Color3(0, 0, 0), {
+      emissive: new Color3(1.0, 0.95, 0.72),
+      disableLighting: true,
+    });
+    const sunOrb = CreateSphere("sq-sun-orb", { diameter: 9.5, segments: 10 }, this.scene);
+    sunOrb.position.set(sunPos[0], sunPos[1], sunPos[2]);
+    this.registerStageMesh(sunOrb, sunMat);
+  }
+
+  private buildSuburbBackdrop(level: LevelDefinition): void {
     const scene = this.scene;
+    const halfSize = level.arenaHalfSize;
 
     // Outer distant suburban grass skirt so horizon stays green
-    const skirtMat = this.createMat("sq-skirt-mat", hexToColor3("#428a32"), {
+    const skirtMat = this.createStageMat("sq-skirt-mat", hexToColor3("#428a32"), {
       specular: Color3.Black(),
     });
     const skirt = CreateGround(
@@ -451,37 +751,35 @@ export class SquirrelWorldRenderer {
       scene,
     );
     skirt.position.y = -0.04;
-    this.registerStaticMesh(skirt, skirtMat);
+    this.registerStageMesh(skirt, skirtMat);
 
     // Vibrant manicured inner suburban lawn (84 m x 84 m)
-    const lawnMat = this.createMat("sq-lawn-mat", hexToColor3("#4ea33b"), {
+    const lawnMat = this.createStageMat("sq-lawn-mat", hexToColor3("#4ea33b"), {
       specular: Color3.Black(),
     });
     const lawn = CreateGround(
       "sq-main-lawn",
-      { width: ARENA_HALF_SIZE * 2, height: ARENA_HALF_SIZE * 2, subdivisions: 2 },
+      { width: halfSize * 2, height: halfSize * 2, subdivisions: 2 },
       scene,
     );
     lawn.position.y = 0;
-    this.registerStaticMesh(lawn, lawnMat);
+    this.registerStageMesh(lawn, lawnMat);
 
     // Crisp sunlit suburban asphalt cul-de-sac road + South Avenue + sidewalks + curbs
-    const roadMat = this.createMat("sq-road-mat", hexToColor3("#7a8391"), {
+    const roadMat = this.createStageMat("sq-road-mat", hexToColor3("#7a8391"), {
       specular: Color3.Black(),
     });
-    const curbMat = this.createMat("sq-curb-mat", hexToColor3("#c9d1dc"), {
+    const curbMat = this.createStageMat("sq-curb-mat", hexToColor3("#c9d1dc"), {
       specular: Color3.Black(),
     });
-    const drivewayMat = this.createMat("sq-driveway-mat", hexToColor3("#b5beca"), {
+    const drivewayMat = this.createStageMat("sq-driveway-mat", hexToColor3("#b5beca"), {
       specular: Color3.Black(),
     });
 
-    // South Avenue roadway leading north into the cul-de-sac
     const southAve = CreateBox("sq-south-ave", { width: 11.4, height: 0.04, depth: 32.0 }, scene);
     southAve.position.set(0, 0.012, -26.0);
-    this.registerStaticMesh(southAve, roadMat);
+    this.registerStageMesh(southAve, roadMat);
 
-    // South Avenue raised sidewalks & curbs on both sides
     for (const sx of [-1, 1]) {
       const walk = CreateBox(
         `sq-ave-walk-${String(sx)}`,
@@ -489,47 +787,42 @@ export class SquirrelWorldRenderer {
         scene,
       );
       walk.position.set(sx * 6.7, 0.036, -26.5);
-      this.registerStaticMesh(walk, curbMat);
+      this.registerStageMesh(walk, curbMat);
     }
 
-    // Cul-de-sac circular sidewalk/curb outer ring
     const culSidewalk = CreateDisc("sq-cul-sidewalk", { radius: 13.4, tessellation: 40 }, scene);
     culSidewalk.rotation.x = Math.PI / 2;
     culSidewalk.position.set(0, 0.015, 0);
-    this.registerStaticMesh(culSidewalk, curbMat);
+    this.registerStageMesh(culSidewalk, curbMat);
 
-    // Cul-de-sac circular roadway surface
     const culRoad = CreateDisc("sq-cul-road", { radius: 12.1, tessellation: 40 }, scene);
     culRoad.rotation.x = Math.PI / 2;
     culRoad.position.set(0, 0.025, 0);
-    this.registerStaticMesh(culRoad, roadMat);
+    this.registerStageMesh(culRoad, roadMat);
 
-    // Central roundabout manicured island lawn framing the Gazebo
     const islandCurb = CreateDisc("sq-island-curb", { radius: 6.5, tessellation: 32 }, scene);
     islandCurb.rotation.x = Math.PI / 2;
     islandCurb.position.set(0, 0.034, 0);
-    this.registerStaticMesh(islandCurb, curbMat);
+    this.registerStageMesh(islandCurb, curbMat);
 
     const islandLawn = CreateDisc("sq-island-lawn", { radius: 6.1, tessellation: 32 }, scene);
     islandLawn.rotation.x = Math.PI / 2;
     islandLawn.position.set(0, 0.042, 0);
-    this.registerStaticMesh(islandLawn, lawnMat);
+    this.registerStageMesh(islandLawn, lawnMat);
 
-    // Gazebo stone plaza apron
     const gazeboPlaza = CreateBox(
       "sq-gazebo-plaza",
       { width: 11.2, height: 0.04, depth: 11.2 },
       scene,
     );
     gazeboPlaza.position.set(0, 0.045, 0);
-    this.registerStaticMesh(gazeboPlaza, drivewayMat);
+    this.registerStageMesh(gazeboPlaza, drivewayMat);
 
-    // 4 paved driveways connecting cul-de-sac to each of the 4 suburban houses
     const driveways: readonly { x: number; z: number; w: number; d: number }[] = [
-      { x: -13.5, z: -10.0, w: 6.8, d: 4.8 }, // Yellow Ranch walk/drive
-      { x: 13.0, z: -8.0, w: 6.6, d: 4.8 }, // Lime Ranch walk/drive
-      { x: -15.5, z: 14.5, w: 5.4, d: 7.4 }, // Coral Cottage drive
-      { x: 20.5, z: 13.5, w: 7.6, d: 6.4 }, // Blue Colonial drive
+      { x: -13.5, z: -10.0, w: 6.8, d: 4.8 },
+      { x: 13.0, z: -8.0, w: 6.6, d: 4.8 },
+      { x: -15.5, z: 14.5, w: 5.4, d: 7.4 },
+      { x: 20.5, z: 13.5, w: 7.6, d: 6.4 },
     ];
     for (let i = 0; i < driveways.length; i += 1) {
       const dw = driveways[i];
@@ -540,11 +833,10 @@ export class SquirrelWorldRenderer {
         scene,
       );
       slab.position.set(dw.x, 0.02, dw.z);
-      this.registerStaticMesh(slab, drivewayMat);
+      this.registerStageMesh(slab, drivewayMat);
     }
 
-    // Dashed cream-white cul-de-sac avenue lane stripe (1 ThinInstance call)
-    const stripeMat = this.createMat("sq-lane-stripe-mat", hexToColor3("#ffffff"), {
+    const stripeMat = this.createStageMat("sq-lane-stripe-mat", hexToColor3("#ffffff"), {
       emissive: new Color3(0.95, 0.92, 0.78),
       disableLighting: true,
     });
@@ -558,52 +850,51 @@ export class SquirrelWorldRenderer {
         ),
       );
     }
-    this.buildThinBoxBatch("sq-lane-dashes", dashMats, stripeMat);
+    this.buildStageThinBoxBatch("sq-lane-dashes", dashMats, stripeMat);
 
-    // Perimeter low white picket fence border framing the 84x84 cul-de-sac
-    const borderFenceMat = this.createMat("sq-perim-fence-mat", hexToColor3("#f3f5f8"));
-    const edge = ARENA_HALF_SIZE + 0.25;
+    const borderFenceMat = this.createStageMat("sq-perim-fence-mat", hexToColor3("#f3f5f8"));
+    const edge = halfSize + 0.25;
     const perimMats: Matrix[] = [
       Matrix.Compose(
-        new Vector3(ARENA_HALF_SIZE * 2, 0.95, 0.32),
+        new Vector3(halfSize * 2, 0.95, 0.32),
         Quaternion.Identity(),
         new Vector3(0, 0.475, edge),
       ),
       Matrix.Compose(
-        new Vector3(ARENA_HALF_SIZE * 2, 0.95, 0.32),
+        new Vector3(halfSize * 2, 0.95, 0.32),
         Quaternion.Identity(),
         new Vector3(0, 0.475, -edge),
       ),
       Matrix.Compose(
-        new Vector3(0.32, 0.95, ARENA_HALF_SIZE * 2),
+        new Vector3(0.32, 0.95, halfSize * 2),
         Quaternion.Identity(),
         new Vector3(edge, 0.475, 0),
       ),
       Matrix.Compose(
-        new Vector3(0.32, 0.95, ARENA_HALF_SIZE * 2),
+        new Vector3(0.32, 0.95, halfSize * 2),
         Quaternion.Identity(),
         new Vector3(-edge, 0.475, 0),
       ),
     ];
-    this.buildThinBoxBatch("sq-perim-fence", perimMats, borderFenceMat);
+    this.buildStageThinBoxBatch("sq-perim-fence", perimMats, borderFenceMat);
 
-    // Distant lush green low-poly neighborhood treeline ring (1 ThinInstance call)
-    const distantTreeMat = this.createMat("sq-distant-trees-mat", hexToColor3("#3f8a36"));
+    // Distant lush green low-poly neighborhood treeline ring
+    const distantTreeMat = this.createStageMat("sq-distant-trees-mat", hexToColor3("#3f8a36"));
     const treeMats: Matrix[] = [];
     let seed = 424242;
     const nextRand = (): number => {
       seed = (seed * 1664525 + 1013904223) >>> 0;
       return seed / 4294967296;
     };
-    const ringDist = ARENA_HALF_SIZE + 7.5;
-    for (let pos = -ARENA_HALF_SIZE - 8; pos <= ARENA_HALF_SIZE + 8; pos += 5.4) {
+    const ringDist = halfSize + 7.5;
+    for (let pos = -halfSize - 8; pos <= halfSize + 8; pos += 5.4) {
       for (const [tx, tz] of [
         [pos, ringDist],
         [pos, -ringDist],
         [ringDist, pos],
         [-ringDist, pos],
       ] as const) {
-        if (Math.abs(tx) < 9.5 && tz < -ARENA_HALF_SIZE) continue;
+        if (Math.abs(tx) < 9.5 && tz < -halfSize) continue;
         const h = 6.2 + nextRand() * 4.5;
         const w = 3.2 + nextRand() * 1.8;
         treeMats.push(
@@ -627,99 +918,463 @@ export class SquirrelWorldRenderer {
       }
       cone.thinInstanceSetBuffer("matrix", buf, 16, true);
       cone.thinInstanceRefreshBoundingInfo(false);
-      this.registerStaticMesh(cone, distantTreeMat);
+      this.registerStageMesh(cone, distantTreeMat);
     }
 
-    // Bright fluffy low-poly white sunlit clouds in the sky (1 ThinInstance call)
-    const cloudMat = this.createMat("sq-clouds-mat", new Color3(0, 0, 0), {
-      emissive: new Color3(0.98, 0.99, 1.0),
+    this.buildSkyCloudsAndSun(
+      [
+        [-32, 34, 46, 1.3],
+        [26, 38, 52, 1.5],
+        [-55, 30, -10, 1.2],
+        [56, 32, -8, 1.35],
+        [0, 40, 62, 1.6],
+        [-28, 36, -54, 1.2],
+        [34, 34, -50, 1.25],
+      ],
+      [52, 68, -42],
+    );
+  }
+
+  private buildBunkerBackdrop(level: LevelDefinition): void {
+    const scene = this.scene;
+    const half = level.arenaHalfSize;
+
+    // Glowing molten orange lava floor at y = 0
+    const lavaMat = this.createStageMat("sq-bunker-lava-mat", new Color3(0, 0, 0), {
+      emissive: hexToColor3("#ff5a1f"),
       disableLighting: true,
     });
-    const cloudSpecs: readonly (readonly [number, number, number, number])[] = [
-      [-32, 34, 46, 1.3],
-      [26, 38, 52, 1.5],
-      [-55, 30, -10, 1.2],
-      [56, 32, -8, 1.35],
-      [0, 40, 62, 1.6],
-      [-28, 36, -54, 1.2],
-      [34, 34, -50, 1.25],
-    ];
-    const cloudMats: Matrix[] = [];
-    for (const [cx, cy, cz, sc] of cloudSpecs) {
-      cloudMats.push(
+    this.lavaMat = lavaMat;
+    const lavaFloor = CreateGround(
+      "sq-bunker-lava-floor",
+      { width: half * 2 + 12, height: half * 2 + 12, subdivisions: 2 },
+      scene,
+    );
+    lavaFloor.position.y = 0;
+    this.registerStageMesh(lavaFloor, lavaMat);
+
+    // Bright yellow-orange magma glow veins + dark cooled basalt crust strips across the lava floor
+    const magmaBrightMat = this.createStageMat("sq-bunker-magma-veins", new Color3(0, 0, 0), {
+      emissive: hexToColor3("#ffb703"),
+      disableLighting: true,
+    });
+    const crustMat = this.createStageMat("sq-bunker-crust-mat", hexToColor3("#3a1b16"), {
+      emissive: new Color3(0.18, 0.04, 0.01),
+    });
+    const veinMats: Matrix[] = [];
+    const crustMats: Matrix[] = [];
+    for (let pos = -half + 4; pos <= half - 4; pos += 8) {
+      veinMats.push(
         Matrix.Compose(
-          new Vector3(10 * sc, 2.8 * sc, 4.6 * sc),
+          new Vector3(half * 2, 0.03, 0.45),
           Quaternion.Identity(),
-          new Vector3(cx, cy, cz),
+          new Vector3(0, 0.02, pos),
         ),
         Matrix.Compose(
-          new Vector3(6.2 * sc, 3.2 * sc, 4.0 * sc),
+          new Vector3(0.45, 0.03, half * 2),
           Quaternion.Identity(),
-          new Vector3(cx - 2.4 * sc, cy + 1.1 * sc, cz + 0.4),
+          new Vector3(pos, 0.02, 0),
         ),
+      );
+      crustMats.push(
         Matrix.Compose(
-          new Vector3(5.6 * sc, 2.6 * sc, 3.6 * sc),
-          Quaternion.Identity(),
-          new Vector3(cx + 2.8 * sc, cy + 0.8 * sc, cz - 0.3),
+          new Vector3(3.6, 0.06, 2.8),
+          Quaternion.FromEulerAngles(0, pos * 0.27, 0),
+          new Vector3(pos + 2.5, 0.03, -pos * 0.7),
         ),
       );
     }
-    this.buildThinBoxBatch("sq-sky-clouds", cloudMats, cloudMat);
+    this.buildStageThinBoxBatch("sq-bunker-lava-veins", veinMats, magmaBrightMat);
+    this.buildStageThinBoxBatch("sq-bunker-lava-crust", crustMats, crustMat);
 
-    // Warm golden sun disc high in the sunny sky
-    const sunMat = this.createMat("sq-sun-disc-mat", new Color3(0, 0, 0), {
-      emissive: new Color3(1.0, 0.95, 0.72),
+    // Industrial dark concrete enclosure walls, heavy columns & overhead steel rafters
+    const wallMat = this.createStageMat("sq-bunker-outer-wall", hexToColor3("#334155"));
+    const steelMat = this.createStageMat("sq-bunker-steel", hexToColor3("#475569"));
+    const amberLightMat = this.createStageMat("sq-bunker-amber-lights", new Color3(0, 0, 0), {
+      emissive: hexToColor3("#fb923c"),
       disableLighting: true,
     });
-    const sunOrb = CreateSphere("sq-sun-orb", { diameter: 9.5, segments: 10 }, scene);
-    sunOrb.position.set(52, 68, -42);
-    this.registerStaticMesh(sunOrb, sunMat);
-  }
+    const hazardMat = this.createStageMat("sq-bunker-hazard-band", hexToColor3("#facc15"), {
+      emissive: new Color3(0.28, 0.22, 0.02),
+    });
 
-  private buildThinBoxBatch(
-    name: string,
-    matrices: readonly Matrix[],
-    material: StandardMaterial,
-  ): void {
-    if (matrices.length === 0) return;
-    const mesh = CreateBox(name, { size: 1 }, this.scene);
-    const buf = new Float32Array(matrices.length * 16);
-    for (let i = 0; i < matrices.length; i += 1) {
-      matrices[i]?.copyToArray(buf, i * 16);
+    const wallEdge = half + 1.2;
+    const wallH = 19.0;
+    const wallSpan = half * 2 + 3.0;
+    const outerWalls: Matrix[] = [
+      Matrix.Compose(
+        new Vector3(wallSpan, wallH, 1.4),
+        Quaternion.Identity(),
+        new Vector3(0, wallH * 0.5, wallEdge),
+      ),
+      Matrix.Compose(
+        new Vector3(wallSpan, wallH, 1.4),
+        Quaternion.Identity(),
+        new Vector3(0, wallH * 0.5, -wallEdge),
+      ),
+      Matrix.Compose(
+        new Vector3(1.4, wallH, wallSpan),
+        Quaternion.Identity(),
+        new Vector3(wallEdge, wallH * 0.5, 0),
+      ),
+      Matrix.Compose(
+        new Vector3(1.4, wallH, wallSpan),
+        Quaternion.Identity(),
+        new Vector3(-wallEdge, wallH * 0.5, 0),
+      ),
+    ];
+    this.buildStageThinBoxBatch("sq-bunker-perimeter", outerWalls, wallMat);
+
+    const rafterMats: Matrix[] = [];
+    const lightMats: Matrix[] = [];
+    const hazardMats: Matrix[] = [];
+    for (let z = -half + 6; z <= half - 6; z += 10) {
+      // Overhead steel ceiling beams spanning X
+      rafterMats.push(
+        Matrix.Compose(
+          new Vector3(wallSpan, 0.9, 0.9),
+          Quaternion.Identity(),
+          new Vector3(0, 17.6, z),
+        ),
+      );
+      // Side buttress columns
+      for (const sx of [-1, 1]) {
+        rafterMats.push(
+          Matrix.Compose(
+            new Vector3(1.4, 18.0, 1.4),
+            Quaternion.Identity(),
+            new Vector3(sx * (wallEdge - 0.8), 9.0, z),
+          ),
+        );
+      }
+      // Overhead amber industrial ceiling strip lights
+      for (const lx of [-18, 0, 18]) {
+        lightMats.push(
+          Matrix.Compose(
+            new Vector3(6.2, 0.22, 0.45),
+            Quaternion.Identity(),
+            new Vector3(lx, 17.0, z),
+          ),
+        );
+      }
     }
-    mesh.thinInstanceSetBuffer("matrix", buf, 16, true);
-    mesh.thinInstanceRefreshBoundingInfo(false);
-    this.registerStaticMesh(mesh, material);
+    // Perimeter yellow hazard band along bunker walls
+    for (const sz of [-1, 1]) {
+      hazardMats.push(
+        Matrix.Compose(
+          new Vector3(wallSpan - 1.5, 0.45, 0.16),
+          Quaternion.Identity(),
+          new Vector3(0, 2.2, sz * (wallEdge - 0.72)),
+        ),
+      );
+    }
+    for (const sx of [-1, 1]) {
+      hazardMats.push(
+        Matrix.Compose(
+          new Vector3(0.16, 0.45, wallSpan - 1.5),
+          Quaternion.Identity(),
+          new Vector3(sx * (wallEdge - 0.72), 2.2, 0),
+        ),
+      );
+    }
+    this.buildStageThinBoxBatch("sq-bunker-rafters", rafterMats, steelMat);
+    this.buildStageThinBoxBatch("sq-bunker-lights", lightMats, amberLightMat);
+    this.buildStageThinBoxBatch("sq-bunker-wall-hazard", hazardMats, hazardMat);
   }
 
-  private buildWorldSolids(): void {
+  private buildWaterparkBackdrop(level: LevelDefinition): void {
+    const scene = this.scene;
+    const half = level.arenaHalfSize;
+
+    // Distant warm resort sand perimeter skirt
+    const sandMat = this.createStageMat("sq-wp-sand-mat", hexToColor3("#e9d5a1"), {
+      specular: Color3.Black(),
+    });
+    const sandSkirt = CreateGround(
+      "sq-wp-sand-skirt",
+      { width: 240, height: 240, subdivisions: 2 },
+      scene,
+    );
+    sandSkirt.position.y = -0.05;
+    this.registerStageMesh(sandSkirt, sandMat);
+
+    // Shimmering bright turquoise resort pool surface at y = 0
+    const waterMat = this.createStageMat("sq-wp-water-mat", hexToColor3("#18b8d8"), {
+      emissive: new Color3(0.06, 0.3, 0.42),
+      specular: new Color3(0.55, 0.88, 0.98),
+    });
+    this.waterMat = waterMat;
+    const pool = CreateGround(
+      "sq-wp-pool-water",
+      { width: half * 2, height: half * 2, subdivisions: 2 },
+      scene,
+    );
+    pool.position.y = 0;
+    this.registerStageMesh(pool, waterMat);
+
+    // Crisp white resort pool coping border wall around the perimeter
+    const copingMat = this.createStageMat("sq-wp-coping-mat", hexToColor3("#f8fafc"));
+    const edge = half + 0.6;
+    const copingMats: Matrix[] = [
+      Matrix.Compose(
+        new Vector3(half * 2 + 2.4, 1.0, 1.2),
+        Quaternion.Identity(),
+        new Vector3(0, 0.5, edge),
+      ),
+      Matrix.Compose(
+        new Vector3(half * 2 + 2.4, 1.0, 1.2),
+        Quaternion.Identity(),
+        new Vector3(0, 0.5, -edge),
+      ),
+      Matrix.Compose(
+        new Vector3(1.2, 1.0, half * 2 + 2.4),
+        Quaternion.Identity(),
+        new Vector3(edge, 0.5, 0),
+      ),
+      Matrix.Compose(
+        new Vector3(1.2, 1.0, half * 2 + 2.4),
+        Quaternion.Identity(),
+        new Vector3(-edge, 0.5, 0),
+      ),
+    ];
+    this.buildStageThinBoxBatch("sq-wp-pool-coping", copingMats, copingMat);
+
+    // Bright white floating water ripple rings around pool rings and slide splash zones
+    const rippleMat = this.createStageMat("sq-wp-ripple-mat", new Color3(0, 0, 0), {
+      emissive: new Color3(0.88, 0.98, 1.0),
+      alpha: 0.64,
+      disableLighting: true,
+    });
+    const rippleSpots: { x: number; z: number; r: number }[] = [];
+    for (const umb of level.umbrellas) {
+      if (umb.visualKind === "pool-ring") {
+        rippleSpots.push({ x: umb.x, z: umb.z, r: umb.radius * 2.55 });
+      }
+    }
+    for (const chute of level.slideChutes) {
+      rippleSpots.push({ x: chute.endX, z: chute.endZ, r: 4.4 });
+    }
+    for (let i = 0; i < rippleSpots.length; i += 1) {
+      const spot = rippleSpots[i];
+      if (!spot) continue;
+      const ring = CreateTorus(
+        `sq-wp-ripple-${String(i)}`,
+        { diameter: spot.r, thickness: 0.14, tessellation: 24 },
+        scene,
+      );
+      ring.position.set(spot.x, 0.04, spot.z);
+      ring.scaling.set(1, 0.18, 1);
+      this.registerStageMesh(ring, rippleMat);
+    }
+
+    this.buildSkyCloudsAndSun(
+      [
+        [-34, 34, 48, 1.4],
+        [30, 38, 52, 1.5],
+        [-54, 32, -8, 1.3],
+        [54, 34, -12, 1.4],
+        [0, 42, 64, 1.7],
+      ],
+      [48, 66, -40],
+    );
+  }
+
+  private buildSkyBackdrop(): void {
+    const scene = this.scene;
+
+    // Upper stratosphere clouds & bright golden sun
+    this.buildSkyCloudsAndSun(
+      [
+        [-38, 36, 48, 1.5],
+        [32, 40, 56, 1.65],
+        [-58, 32, 4, 1.35],
+        [58, 34, -4, 1.4],
+        [0, 44, 68, 1.8],
+        [-30, 38, -52, 1.3],
+      ],
+      [46, 62, -46],
+    );
+
+    // Drifting low-poly fluffy white cloud sea far below the sky islands (y = -9..-5)
+    const cloudDeckRoot = new TransformNode("sq-sky-cloud-deck", scene);
+    this.stageNodes.push(cloudDeckRoot);
+    this.skyCloudDeckRoot = cloudDeckRoot;
+
+    const lowerCloudMat = this.createStageMat("sq-sky-lower-clouds-mat", hexToColor3("#ffffff"), {
+      emissive: new Color3(0.62, 0.76, 0.92),
+    });
+    const puffMats: Matrix[] = [];
+    let seed = 918273;
+    const nextRand = (): number => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let i = 0; i < 42; i += 1) {
+      const cx = (nextRand() - 0.5) * 124;
+      const cz = (nextRand() - 0.5) * 124;
+      const cy = -6.8 + nextRand() * 3.8;
+      const sc = 0.95 + nextRand() * 1.4;
+      puffMats.push(
+        Matrix.Compose(
+          new Vector3(11.5 * sc, 2.6 * sc, 6.2 * sc),
+          Quaternion.FromEulerAngles(0, nextRand() * Math.PI, 0),
+          new Vector3(cx, cy, cz),
+        ),
+        Matrix.Compose(
+          new Vector3(6.8 * sc, 2.8 * sc, 5.0 * sc),
+          Quaternion.Identity(),
+          new Vector3(cx + 2.8 * sc, cy + 0.9 * sc, cz - 0.6),
+        ),
+      );
+    }
+    this.buildStageThinBoxBatch("sq-sky-cloud-puffs", puffMats, lowerCloudMat, cloudDeckRoot);
+  }
+
+  private buildHangarBackdrop(level: LevelDefinition): void {
+    const scene = this.scene;
+    const half = level.arenaHalfSize;
+
+    // Industrial dark concrete military hangar floor at y = 0
+    const floorMat = this.createStageMat("sq-hangar-floor-mat", hexToColor3("#3b4452"), {
+      specular: new Color3(0.14, 0.14, 0.16),
+    });
+    const floor = CreateGround(
+      "sq-hangar-floor",
+      { width: half * 2 + 4, height: half * 2 + 4, subdivisions: 2 },
+      scene,
+    );
+    floor.position.y = 0;
+    this.registerStageMesh(floor, floorMat);
+
+    // Painted yellow/black octagonal/circular hazard patrol track & outer warning ring
+    const hazardYellowMat = this.createStageMat("sq-hangar-hazard-yellow", new Color3(0, 0, 0), {
+      emissive: hexToColor3("#facc15"),
+      disableLighting: true,
+    });
+    const hazardDarkMat = this.createStageMat("sq-hangar-hazard-dark", hexToColor3("#111827"), {
+      specular: Color3.Black(),
+    });
+    const yellowTrackMats: Matrix[] = [];
+    const darkTrackMats: Matrix[] = [];
+    const segments = 24;
+    for (let i = 0; i < segments; i += 1) {
+      const ang = (i / segments) * Math.PI * 2;
+      const rot = Quaternion.FromEulerAngles(0, -ang, 0);
+      const isYellow = i % 2 === 0;
+      const targetList = isYellow ? yellowTrackMats : darkTrackMats;
+      // Inner and outer patrol track curb strips framing Tank's r = 9.5 m orbit
+      for (const r of [7.2, 11.8, 17.0]) {
+        const arcLen = ((Math.PI * 2 * r) / segments) * 0.92;
+        targetList.push(
+          Matrix.Compose(
+            new Vector3(0.45, 0.024, arcLen),
+            rot,
+            new Vector3(Math.cos(ang) * r, 0.015, Math.sin(ang) * r),
+          ),
+        );
+      }
+    }
+    this.buildStageThinBoxBatch("sq-hangar-track-yellow", yellowTrackMats, hazardYellowMat);
+    this.buildStageThinBoxBatch("sq-hangar-track-dark", darkTrackMats, hazardDarkMat);
+
+    // Warm golden overhead spotlight pool discs on the hangar floor
+    const spotPoolMat = this.createStageMat("sq-hangar-spot-pool", new Color3(0, 0, 0), {
+      emissive: hexToColor3("#fde68a"),
+      alpha: 0.24,
+      disableLighting: true,
+    });
+    const spotPositions: readonly (readonly [number, number, number])[] = [
+      [0, 0, 10.5],
+      [-9.5, -9.5, 7.2],
+      [9.5, -9.5, 7.2],
+      [-9.5, 9.5, 7.2],
+      [9.5, 9.5, 7.2],
+    ];
+    for (let i = 0; i < spotPositions.length; i += 1) {
+      const sp = spotPositions[i];
+      if (!sp) continue;
+      const disc = CreateDisc(
+        `sq-hangar-spot-${String(i)}`,
+        { radius: sp[2], tessellation: 28 },
+        scene,
+      );
+      disc.rotation.x = Math.PI * 0.5;
+      disc.position.set(sp[0], 0.025, sp[1]);
+      this.registerStageMesh(disc, spotPoolMat);
+    }
+
+    // Overhead dark steel roof trusses & warm amber hangar ceiling fixtures
+    const trussMat = this.createStageMat("sq-hangar-truss-mat", hexToColor3("#2f3846"));
+    const lampMat = this.createStageMat("sq-hangar-lamp-mat", new Color3(0, 0, 0), {
+      emissive: hexToColor3("#ffdf9e"),
+      disableLighting: true,
+    });
+    const trussMats: Matrix[] = [];
+    const lampMats: Matrix[] = [];
+    const span = half * 2;
+    for (let z = -24; z <= 24; z += 12) {
+      trussMats.push(
+        Matrix.Compose(
+          new Vector3(span, 0.85, 0.85),
+          Quaternion.Identity(),
+          new Vector3(0, 13.8, z),
+        ),
+      );
+      for (const sx of [-1, 1]) {
+        trussMats.push(
+          Matrix.Compose(
+            new Vector3(1.1, 14.0, 1.1),
+            Quaternion.Identity(),
+            new Vector3(sx * 30.2, 7.0, z),
+          ),
+        );
+      }
+      for (const lx of [-14, 0, 14]) {
+        lampMats.push(
+          Matrix.Compose(
+            new Vector3(5.4, 0.24, 0.55),
+            Quaternion.Identity(),
+            new Vector3(lx, 13.2, z),
+          ),
+        );
+      }
+    }
+    this.buildStageThinBoxBatch("sq-hangar-trusses", trussMats, trussMat);
+    this.buildStageThinBoxBatch("sq-hangar-lamps", lampMats, lampMat);
+  }
+
+  private buildStageSolids(solids: readonly WorldSolid[]): void {
     const scene = this.scene;
     const matCache = new Map<string, StandardMaterial>();
     const getColorMat = (hex: string): StandardMaterial => {
       const existing = matCache.get(hex);
       if (existing) return existing;
-      const mat = this.createMat(`sq-solid-${hex.replace("#", "")}`, hexToColor3(hex));
+      const mat = this.createStageMat(`sq-solid-${hex.replace("#", "")}`, hexToColor3(hex));
       matCache.set(hex, mat);
       return mat;
     };
 
-    const trimWhiteMat = this.createMat("sq-arch-trim-white", hexToColor3("#f8fafc"));
-    const glassMat = this.createMat("sq-arch-window-glass", hexToColor3("#87cefa"), {
+    const trimWhiteMat = this.createStageMat("sq-arch-trim-white", hexToColor3("#f8fafc"));
+    const glassMat = this.createStageMat("sq-arch-window-glass", hexToColor3("#87cefa"), {
       emissive: new Color3(0.14, 0.28, 0.42),
       specular: new Color3(0.65, 0.75, 0.85),
     });
-    const doorWoodMat = this.createMat("sq-arch-door-wood", hexToColor3("#6b3f23"));
-    const brassMat = this.createMat("sq-arch-brass", hexToColor3("#f0b429"), {
+    const doorWoodMat = this.createStageMat("sq-arch-door-wood", hexToColor3("#6b3f23"));
+    const brassMat = this.createStageMat("sq-arch-brass", hexToColor3("#f0b429"), {
       emissive: new Color3(0.18, 0.12, 0.02),
     });
+    const steelLegMat = this.createStageMat("sq-catwalk-leg", hexToColor3("#26303d"));
+    const skyUnderMat = this.createStageMat("sq-sky-island-under", hexToColor3("#e2e8f0"));
 
     const trimMats: Matrix[] = [];
     const glassMats: Matrix[] = [];
     const doorMats: Matrix[] = [];
     const brassMats: Matrix[] = [];
     const picketMats: Matrix[] = [];
+    const legMats: Matrix[] = [];
+    const skyUnderMats: Matrix[] = [];
 
-    for (const solid of WORLD_SOLIDS) {
+    for (const solid of solids) {
       const w = solid.maxX - solid.minX;
       const h = solid.maxY - solid.minY;
       const d = solid.maxZ - solid.minZ;
@@ -728,12 +1383,10 @@ export class SquirrelWorldRenderer {
       const cz = (solid.minZ + solid.maxZ) * 0.5;
 
       if (solid.kind === "fence") {
-        // Render picket fences as crisp horizontal rails + vertical picket slats matching the AABB!
         const alongZ = d >= w;
         const length = alongZ ? d : w;
         const slats = Math.max(4, Math.round(length / 0.36));
 
-        // Top & bottom horizontal rails
         for (const railY of [solid.minY + 0.32, solid.minY + 0.82]) {
           picketMats.push(
             Matrix.Compose(
@@ -743,7 +1396,6 @@ export class SquirrelWorldRenderer {
             ),
           );
         }
-        // Individual vertical picket slats
         for (let i = 0; i < slats; i += 1) {
           const t = slats === 1 ? 0.5 : i / (slats - 1);
           const px = alongZ ? cx : solid.minX + 0.12 + t * Math.max(0.05, w - 0.24);
@@ -759,13 +1411,48 @@ export class SquirrelWorldRenderer {
         continue;
       }
 
+      if (solid.kind === "flagpole") {
+        // Tall gleaming white flagpole + golden finial + fluttering crimson/gold pennant
+        const pole = CreateCylinder(
+          `solid-${solid.id}`,
+          { height: h, diameterTop: 0.14, diameterBottom: 0.24, tessellation: 10 },
+          scene,
+        );
+        pole.position.set(cx, cy, cz);
+        this.registerStageMesh(pole, trimWhiteMat);
+
+        const finial = CreateSphere(
+          `solid-${solid.id}-finial`,
+          { diameter: 0.52, segments: 10 },
+          scene,
+        );
+        finial.position.set(cx, solid.maxY + 0.15, cz);
+        this.registerStageMesh(finial, brassMat);
+
+        const pennantMat = this.createStageMat(
+          `solid-${solid.id}-pennant-mat`,
+          hexToColor3("#ef4444"),
+          {
+            emissive: new Color3(0.45, 0.06, 0.06),
+          },
+        );
+        const pennant = CreateBox(
+          `solid-${solid.id}-pennant`,
+          { width: 2.2, height: 1.15, depth: 0.08 },
+          scene,
+        );
+        pennant.position.set(cx + 1.15, solid.maxY - 0.72, cz);
+        this.registerStageMesh(pennant, pennantMat, false);
+        this.flagPennant = pennant;
+        continue;
+      }
+
       // Main collision-matched solid mesh
       const box = CreateBox(`solid-${solid.id}`, { width: w, height: h, depth: d }, scene);
       box.position.set(cx, cy, cz);
-      this.registerStaticMesh(box, getColorMat(solid.colorHex));
+      this.registerStageMesh(box, getColorMat(solid.colorHex));
 
       if (solid.kind === "house-wall") {
-        // White corner vertical trim boards
         for (const sx of [-1, 1]) {
           for (const sz of [-1, 1]) {
             trimMats.push(
@@ -777,7 +1464,6 @@ export class SquirrelWorldRenderer {
             );
           }
         }
-        // White foundation skirt band
         trimMats.push(
           Matrix.Compose(
             new Vector3(w + 0.12, 0.26, d + 0.12),
@@ -786,10 +1472,8 @@ export class SquirrelWorldRenderer {
           ),
         );
 
-        // Windows on both X faces and both Z faces (2 stories for tall houses like Blue Colonial!)
         const floors = h >= 5.0 ? [1.75, 4.15] : [1.85];
         for (const wy of floors) {
-          // Front/back Z faces
           for (const sz of [-1, 1]) {
             const zFace = cz + sz * (d * 0.5 + 0.04);
             for (const ox of [-w * 0.28, w * 0.28]) {
@@ -809,7 +1493,6 @@ export class SquirrelWorldRenderer {
               );
             }
           }
-          // Left/right X faces
           for (const sx of [-1, 1]) {
             const xFace = cx + sx * (w * 0.5 + 0.04);
             for (const oz of [-d * 0.26, d * 0.26]) {
@@ -831,7 +1514,6 @@ export class SquirrelWorldRenderer {
           }
         }
 
-        // Front door facing the cul-de-sac center (0, 0)
         const faceTowardX = Math.abs(cx) > Math.abs(cz);
         if (faceTowardX) {
           const dirX = cx < 0 ? 1 : -1;
@@ -883,7 +1565,6 @@ export class SquirrelWorldRenderer {
           );
         }
       } else if (solid.kind === "roof" || solid.kind === "gazebo-roof") {
-        // Crisp white eave trim framing the roof edge
         trimMats.push(
           Matrix.Compose(
             new Vector3(w + 0.18, 0.12, d + 0.18),
@@ -892,7 +1573,6 @@ export class SquirrelWorldRenderer {
           ),
         );
         if (solid.kind === "gazebo-roof") {
-          // Golden decorative roof trim band around the Gazebo Vault
           brassMats.push(
             Matrix.Compose(
               new Vector3(w + 0.24, 0.14, d + 0.24),
@@ -902,7 +1582,6 @@ export class SquirrelWorldRenderer {
           );
         }
       } else if (solid.kind === "chimney") {
-        // Crisp light stone chimney coping rim
         trimMats.push(
           Matrix.Compose(
             new Vector3(w + 0.24, 0.18, d + 0.24),
@@ -911,7 +1590,6 @@ export class SquirrelWorldRenderer {
           ),
         );
       } else if (solid.kind === "awning") {
-        // Slender white porch support columns under outer awning corners
         const colH = Math.max(0.4, solid.minY - 0.5);
         const colY = 0.5 + colH * 0.5;
         for (const sx of [-1, 1]) {
@@ -925,301 +1603,166 @@ export class SquirrelWorldRenderer {
             );
           }
         }
+      } else if (solid.kind === "catwalk") {
+        if (solid.accentHex) {
+          brassMats.push(
+            Matrix.Compose(
+              new Vector3(w + 0.14, 0.14, d + 0.14),
+              Quaternion.Identity(),
+              new Vector3(cx, solid.maxY - 0.08, cz),
+            ),
+          );
+        }
+        // Grounded steel support pillars for elevated catwalks (except low under-deck ledge)
+        if (solid.minY >= 1.5 && w >= 4.0 && d >= 4.0) {
+          const legH = solid.minY;
+          for (const sx of [-1, 1]) {
+            for (const sz of [-1, 1]) {
+              legMats.push(
+                Matrix.Compose(
+                  new Vector3(0.42, legH, 0.42),
+                  Quaternion.Identity(),
+                  new Vector3(cx + sx * (w * 0.5 - 0.55), legH * 0.5, cz + sz * (d * 0.5 - 0.55)),
+                ),
+              );
+            }
+          }
+        }
+      } else if (solid.kind === "pool-deck") {
+        trimMats.push(
+          Matrix.Compose(
+            new Vector3(w + 0.16, 0.14, d + 0.16),
+            Quaternion.Identity(),
+            new Vector3(cx, solid.maxY - 0.07, cz),
+          ),
+        );
+      } else if (solid.kind === "slide-tower") {
+        trimMats.push(
+          Matrix.Compose(
+            new Vector3(w + 0.2, 0.22, d + 0.2),
+            Quaternion.Identity(),
+            new Vector3(cx, solid.maxY - 0.12, cz),
+          ),
+        );
+      } else if (solid.kind === "cabana") {
+        trimMats.push(
+          Matrix.Compose(
+            new Vector3(w + 0.42, 0.24, d + 0.42),
+            Quaternion.Identity(),
+            new Vector3(cx, solid.maxY - 0.12, cz),
+          ),
+        );
+        for (const sx of [-1, 1]) {
+          for (const sz of [-1, 1]) {
+            trimMats.push(
+              Matrix.Compose(
+                new Vector3(0.22, h, 0.22),
+                Quaternion.Identity(),
+                new Vector3(cx + sx * (w * 0.5 - 0.14), cy, cz + sz * (d * 0.5 - 0.14)),
+              ),
+            );
+          }
+        }
+      } else if (solid.kind === "diving-board") {
+        brassMats.push(
+          Matrix.Compose(
+            new Vector3(w + 0.08, 0.08, d + 0.08),
+            Quaternion.Identity(),
+            new Vector3(cx, solid.maxY - 0.03, cz),
+          ),
+        );
+      } else if (solid.kind === "sky-island") {
+        // Golden sky trim bevel + stepped white cloud-stone underside base
+        brassMats.push(
+          Matrix.Compose(
+            new Vector3(w + 0.26, 0.22, d + 0.26),
+            Quaternion.Identity(),
+            new Vector3(cx, solid.maxY - 0.12, cz),
+          ),
+        );
+        skyUnderMats.push(
+          Matrix.Compose(
+            new Vector3(w * 0.78, 0.9, d * 0.78),
+            Quaternion.Identity(),
+            new Vector3(cx, solid.minY - 0.45, cz),
+          ),
+          Matrix.Compose(
+            new Vector3(w * 0.48, 0.9, d * 0.48),
+            Quaternion.Identity(),
+            new Vector3(cx, solid.minY - 1.25, cz),
+          ),
+        );
+      } else if (solid.kind === "cover-block") {
+        brassMats.push(
+          Matrix.Compose(
+            new Vector3(w + 0.12, 0.2, d + 0.12),
+            Quaternion.Identity(),
+            new Vector3(cx, solid.maxY - 0.12, cz),
+          ),
+        );
       }
     }
 
-    this.buildThinBoxBatch("sq-picket-fences", picketMats, trimWhiteMat);
-    this.buildThinBoxBatch("sq-arch-trim", trimMats, trimWhiteMat);
-    this.buildThinBoxBatch("sq-arch-glass", glassMats, glassMat);
-    this.buildThinBoxBatch("sq-arch-doors", doorMats, doorWoodMat);
-    this.buildThinBoxBatch("sq-arch-brass", brassMats, brassMat);
+    this.buildStageThinBoxBatch("sq-picket-fences", picketMats, trimWhiteMat);
+    this.buildStageThinBoxBatch("sq-arch-trim", trimMats, trimWhiteMat);
+    this.buildStageThinBoxBatch("sq-arch-glass", glassMats, glassMat);
+    this.buildStageThinBoxBatch("sq-arch-doors", doorMats, doorWoodMat);
+    this.buildStageThinBoxBatch("sq-arch-brass", brassMats, brassMat);
+    this.buildStageThinBoxBatch("sq-catwalk-legs", legMats, steelLegMat);
+    this.buildStageThinBoxBatch("sq-sky-underbases", skyUnderMats, skyUnderMat);
   }
 
-  private buildTreePlaceholders(): void {
-    const trunkMat = this.createMat("sq-tree-fallback-trunk", hexToColor3("#6e472b"));
-    const canopyMat = this.createMat("sq-tree-fallback-canopy", hexToColor3("#4ea83a"));
-    for (let i = 0; i < OAK_TREE_SPAWNS.length; i += 1) {
-      const t = OAK_TREE_SPAWNS[i];
-      if (!t) continue;
-      const root = new TransformNode(`sq-oak-root-${String(i)}`, this.scene);
-      root.position.set(t.x, 0, t.z);
-      root.rotation.y = t.yaw;
-      root.scaling.setAll(t.scale);
-      this.ownedNodes.push(root);
-      this.treeRoots.push(root);
-
-      const fallback = CreateCylinder(
-        `sq-oak-fb-${String(i)}`,
-        { height: 2.6, diameterTop: 0.45, diameterBottom: 0.65, tessellation: 7 },
-        this.scene,
-      );
-      fallback.parent = root;
-      fallback.position.y = 1.3;
-      fallback.material = trunkMat;
-      fallback.isPickable = false;
-
-      const crown = CreateSphere(
-        `sq-oak-fb-crown-${String(i)}`,
-        { diameter: 3.4, segments: 6 },
-        this.scene,
-      );
-      crown.parent = fallback;
-      crown.position.y = 2.1;
-      crown.material = canopyMat;
-      crown.isPickable = false;
-
-      this.treeFallbacks.push(fallback);
-    }
-  }
-
-  private createSquirrelRig(): SquirrelRigRefs {
-    const scene = this.scene;
-    const root = new TransformNode("sq-player-root", scene);
-    const tiltPivot = new TransformNode("sq-player-tilt", scene);
-    tiltPivot.parent = root;
-    tiltPivot.position.set(0, 0.14, 0);
-
-    const modelWrap = new TransformNode("sq-player-model-wrap", scene);
-    modelWrap.parent = tiltPivot;
-    modelWrap.position.set(0, -0.14, 0);
-
-    const gunMount = new TransformNode("sq-player-gun-mount", scene);
-    gunMount.parent = tiltPivot;
-    gunMount.position.set(0.095, 0.055, 0.148);
-
-    // Fallback low-poly squirrel meshes (used in headless NullEngine or before .glb loads)
-    const fallbackRoot = new TransformNode("sq-player-fb-root", scene);
-    fallbackRoot.parent = modelWrap;
-    const furMat = this.createMat("sq-fb-fur", hexToColor3("#9e5c30"));
-    const bellyMat = this.createMat("sq-fb-belly", hexToColor3("#f2e4cc"));
-
-    const fbBody = CreateSphere("sq-fb-body", { diameter: 0.22, segments: 7 }, scene);
-    fbBody.parent = fallbackRoot;
-    fbBody.position.set(0, 0.16, 0);
-    fbBody.scaling.set(0.85, 1.15, 0.9);
-    fbBody.material = furMat;
-    fbBody.isPickable = false;
-
-    const fbHead = CreateSphere("sq-fb-head", { diameter: 0.16, segments: 7 }, scene);
-    fbHead.parent = fallbackRoot;
-    fbHead.position.set(0, 0.32, 0.05);
-    fbHead.material = furMat;
-    fbHead.isPickable = false;
-
-    const fbTail = CreateSphere("sq-fb-tail", { diameter: 0.2, segments: 7 }, scene);
-    fbTail.parent = fallbackRoot;
-    fbTail.position.set(0, 0.28, -0.14);
-    fbTail.scaling.set(0.75, 1.5, 0.85);
-    fbTail.material = bellyMat;
-    fbTail.isPickable = false;
-
-    // Fallback gun box (hidden once compiled weapon .glb attaches)
-    const gunFallbackMat = this.createMat("sq-fb-gun", hexToColor3("#2e394b"));
-    const fallbackGun = CreateBox(
-      "sq-fb-gun-mesh",
-      { width: 0.08, height: 0.14, depth: 0.5 },
-      scene,
-    );
-    fallbackGun.parent = gunMount;
-    fallbackGun.position.set(0, 0.1, 0.15);
-    fallbackGun.material = gunFallbackMat;
-    fallbackGun.isPickable = false;
-
-    // Bright multi-blade golden-orange muzzle flash star
-    const muzzleFlashRoot = new TransformNode("sq-muzzle-flash-root", scene);
-    muzzleFlashRoot.parent = gunMount;
-    muzzleFlashRoot.position.set(0, 0.14, 0.44);
-    for (let i = 0; i < 3; i += 1) {
-      const fin = CreateBox(
-        `sq-muzzle-fin-${String(i)}`,
-        { width: 0.24, height: 0.07, depth: 0.34 },
-        scene,
-      );
-      fin.parent = muzzleFlashRoot;
-      fin.position.z = 0.14;
-      fin.rotation.z = (i * Math.PI) / 3;
-      fin.material = this.muzzleMat;
-      fin.isPickable = false;
-    }
-    muzzleFlashRoot.setEnabled(false);
-
-    this.ownedNodes.push(root);
-
-    return {
-      root,
-      tiltPivot,
-      modelWrap,
-      gunMount,
-      muzzleFlashRoot,
-      fallbackRoot,
-      fallbackGun,
-      modelInstance: null,
-      weaponInstances: {},
-      body: null,
-      head: null,
-      tail: null,
-      armLeft: null,
-      armRight: null,
-      legLeft: null,
-      legRight: null,
-      gunSocket: null,
-      lastWeaponId: null,
-    };
-  }
-
-  private createAgentVisual(agent: AgentEntity): AgentVisual {
-    const scene = this.scene;
-    const root = new TransformNode(`sq-agent-root-${String(agent.id)}`, scene);
-    root.position.set(agent.x, agent.y, agent.z);
-    root.rotation.y = agent.yaw;
-
-    const bodyPivot = new TransformNode(`sq-agent-body-${String(agent.id)}`, scene);
-    bodyPivot.parent = root;
-
-    const modelWrap = new TransformNode(`sq-agent-wrap-${String(agent.id)}`, scene);
-    modelWrap.parent = bodyPivot;
-
-    // Babylon-space right-arm weapon mount (prevents nesting glTF negative-determinant roots)
-    const weaponShoulder = new TransformNode(`sq-agent-shoulder-${String(agent.id)}`, scene);
-    weaponShoulder.parent = bodyPivot;
-    weaponShoulder.position.set(0.245, 1.42, 0);
-
-    const weaponHandOffset = new TransformNode(`sq-agent-hand-${String(agent.id)}`, scene);
-    weaponHandOffset.parent = weaponShoulder;
-    weaponHandOffset.position.set(0, -0.545, 0.055);
-    weaponHandOffset.rotation.x = Math.PI * 0.5;
-
-    // Fallback charcoal Men-in-Black Agent primitive
-    const fallbackRoot = new TransformNode(`sq-agent-fb-${String(agent.id)}`, scene);
-    fallbackRoot.parent = modelWrap;
-    const suitMat = this.createMat(
-      `sq-agent-fb-suit-${String(agent.id)}`,
-      agent.isBoss ? hexToColor3("#161b26") : hexToColor3("#222a3a"),
-    );
-    const fbTorso = CreateCylinder(
-      `sq-agent-fb-body-${String(agent.id)}`,
-      { height: 1.48, diameterTop: 0.44, diameterBottom: 0.4, tessellation: 8 },
-      scene,
-    );
-    fbTorso.parent = fallbackRoot;
-    fbTorso.position.y = 0.74;
-    fbTorso.material = suitMat;
-    fbTorso.isPickable = false;
-
-    const fbHead = CreateSphere(
-      `sq-agent-fb-head-${String(agent.id)}`,
-      { diameter: 0.28, segments: 7 },
-      scene,
-    );
-    fbHead.parent = fallbackRoot;
-    fbHead.position.y = 1.66;
-    fbHead.material = this.createMat(
-      `sq-agent-fb-skin-${String(agent.id)}`,
-      hexToColor3("#e6b79a"),
-    );
-    fbHead.isPickable = false;
-
-    const fallbackGun = CreateBox(
-      `sq-agent-fb-gun-${String(agent.id)}`,
-      { width: 0.06, height: 0.1, depth: 0.34 },
-      scene,
-    );
-    fallbackGun.parent = weaponHandOffset;
-    fallbackGun.position.set(0, 0.08, 0.14);
-    fallbackGun.material = suitMat;
-    fallbackGun.isPickable = false;
-
-    // Overhead status marker (! for alert, golden star/bar for stagger, golden crown for Boss)
-    const markerRoot = new TransformNode(`sq-agent-marker-${String(agent.id)}`, scene);
-    markerRoot.parent = root;
-    markerRoot.position.set(0, 2.28, 0);
-
-    const markerStem = CreateBox(
-      `sq-agent-mstem-${String(agent.id)}`,
-      { width: 0.13, height: 0.38, depth: 0.13 },
-      scene,
-    );
-    markerStem.parent = markerRoot;
-    markerStem.position.y = 0.24;
-    markerStem.material = this.markerAlertMat;
-    markerStem.isPickable = false;
-
-    const markerDot = CreateBox(
-      `sq-agent-mdot-${String(agent.id)}`,
-      { width: 0.13, height: 0.13, depth: 0.13 },
-      scene,
-    );
-    markerDot.parent = markerRoot;
-    markerDot.position.y = -0.02;
-    markerDot.material = this.markerAlertMat;
-    markerDot.isPickable = false;
-    markerRoot.setEnabled(false);
-
-    // Red aim-telegraph laser sight beam (visible during aim_telegraph!)
-    const aimLaser = CreateCylinder(
-      `sq-agent-laser-${String(agent.id)}`,
-      { height: 1, diameter: 0.045, tessellation: 6 },
-      scene,
-    );
-    aimLaser.material = this.aimLaserMat;
-    aimLaser.isPickable = false;
-    aimLaser.setEnabled(false);
-    this.staticMeshes.push(aimLaser);
-
-    // Boss Agent Vance golden ring around feet
-    let bossRing: Mesh | null = null;
-    if (agent.isBoss) {
-      bossRing = CreateTorus(
-        `sq-boss-ring-${String(agent.id)}`,
-        { diameter: 1.35, thickness: 0.08, tessellation: 24 },
-        scene,
-      );
-      bossRing.parent = root;
-      bossRing.position.y = 0.06;
-      bossRing.scaling.set(1, 0.35, 1);
-      bossRing.material = this.markerBossMat;
-      bossRing.isPickable = false;
-    }
-
-    this.ownedNodes.push(root);
-
-    return {
-      id: agent.id,
-      root,
-      bodyPivot,
-      modelWrap,
-      weaponShoulder,
-      weaponHandOffset,
-      fallbackRoot,
-      fallbackGun,
-      markerRoot,
-      markerStem,
-      markerDot,
-      aimLaser,
-      bossRing,
-      modelInstance: null,
-      weaponInstance: null,
-      torso: null,
-      head: null,
-      armLeft: null,
-      armRight: null,
-      legLeft: null,
-      legRight: null,
-      weaponHand: null,
-      ragdollRotX: 0,
-      ragdollRotZ: 0,
-      lastMarkerKind: "none",
-    };
-  }
-
-  private buildCollectiblesAndProps(): void {
+  private buildStageEntities(level: LevelDefinition): void {
     const scene = this.scene;
 
-    // 1. 6 Golden Acorns + aura rings + Gazebo Vault laser forcefield dome
-    const goldFallbackMat = this.createMat("sq-gold-fb-mat", hexToColor3("#fbbf24"), {
+    // 1. Oak trees (stage-specific)
+    if (level.oakTrees.length > 0) {
+      const trunkMat = this.createStageMat("sq-tree-fallback-trunk", hexToColor3("#6e472b"));
+      const canopyMat = this.createStageMat("sq-tree-fallback-canopy", hexToColor3("#4ea83a"));
+      for (let i = 0; i < level.oakTrees.length; i += 1) {
+        const t = level.oakTrees[i];
+        if (!t) continue;
+        const root = new TransformNode(`sq-oak-root-${String(i)}`, scene);
+        root.position.set(t.x, 0, t.z);
+        root.rotation.y = t.yaw;
+        root.scaling.setAll(t.scale);
+        this.stageNodes.push(root);
+        this.treeRoots.push(root);
+
+        const fallback = CreateCylinder(
+          `sq-oak-fb-${String(i)}`,
+          { height: 2.6, diameterTop: 0.45, diameterBottom: 0.65, tessellation: 7 },
+          scene,
+        );
+        fallback.parent = root;
+        fallback.position.y = 1.3;
+        fallback.material = trunkMat;
+        fallback.isPickable = false;
+
+        const crown = CreateSphere(
+          `sq-oak-fb-crown-${String(i)}`,
+          { diameter: 3.4, segments: 6 },
+          scene,
+        );
+        crown.parent = fallback;
+        crown.position.y = 2.1;
+        crown.material = canopyMat;
+        crown.isPickable = false;
+
+        this.treeFallbacks.push(fallback);
+      }
+    }
+
+    // 2. Agents
+    for (const agent of this.sim.agents) {
+      this.agentVisuals.set(agent.id, this.createAgentVisual(agent));
+    }
+
+    // 3. Golden Acorns + per-acorn lock domes (vault / target-group / agent-group / slides-all)
+    const goldFallbackMat = this.createStageMat("sq-gold-fb-mat", hexToColor3("#fbbf24"), {
       emissive: new Color3(0.42, 0.3, 0.04),
     });
-    const goldHaloMat = this.createMat("sq-gold-halo-mat", new Color3(0, 0, 0), {
+    const goldHaloMat = this.createStageMat("sq-gold-halo-mat", new Color3(0, 0, 0), {
       emissive: new Color3(1.0, 0.86, 0.24),
       alpha: 0.72,
       disableLighting: true,
@@ -1252,34 +1795,265 @@ export class SquirrelWorldRenderer {
       haloRing.material = goldHaloMat;
       haloRing.isPickable = false;
 
-      this.ownedNodes.push(root);
+      let lockDomeMesh: Mesh | null = null;
+      let lockDomeMat: StandardMaterial | null = null;
+      if (
+        g.lockKind === "vault" ||
+        g.lockKind === "target-group" ||
+        g.lockKind === "agent-group" ||
+        g.lockKind === "slides-all"
+      ) {
+        const isAqua = g.lockKind === "slides-all";
+        lockDomeMat = this.createStageMat(`sq-lock-dome-mat-${String(g.id)}`, new Color3(0, 0, 0), {
+          emissive: isAqua ? new Color3(0.12, 0.85, 1.0) : new Color3(0.95, 0.26, 0.18),
+          alpha: 0.3,
+          disableLighting: true,
+          backFaceCulling: false,
+        });
+        lockDomeMesh = CreateSphere(
+          `sq-lock-dome-${String(g.id)}`,
+          { diameter: 2.3, segments: 12 },
+          scene,
+        );
+        lockDomeMesh.position.set(g.x, g.y + 0.3, g.z);
+        this.registerStageMesh(lockDomeMesh, lockDomeMat, false);
+      }
+
+      this.stageNodes.push(root);
       this.goldenAcornVisuals.push({
         id: g.id,
         root,
         spinner,
         fallbackMesh,
         haloRing,
+        lockDomeMesh,
+        lockDomeMat,
         modelInstance: null,
       });
+    }
 
-      if (g.vaultProtected) {
-        this.vaultDomeMat = this.createMat("sq-vault-dome-mat", new Color3(0, 0, 0), {
-          emissive: new Color3(0.95, 0.26, 0.18),
-          alpha: 0.3,
-          disableLighting: true,
-          backFaceCulling: false,
-        });
-        const dome = CreateSphere("sq-vault-dome", { diameter: 2.3, segments: 12 }, scene);
-        dome.position.set(g.x, g.y + 0.3, g.z);
-        dome.material = this.vaultDomeMat;
-        dome.isPickable = false;
-        this.vaultDomeMesh = dome;
-        this.staticMeshes.push(dome);
+    // 4. Weapon Pickup Pedestals
+    if (this.sim.weaponPickups.length > 0) {
+      const pickupRingMat = this.createStageMat("sq-pickup-ring-mat", new Color3(0, 0, 0), {
+        emissive: new Color3(0.22, 0.85, 1.0),
+        alpha: 0.72,
+        disableLighting: true,
+      });
+      const pickupFbMat = this.createStageMat("sq-pickup-fb-mat", hexToColor3("#334155"));
+      for (const w of this.sim.weaponPickups) {
+        this.weaponPickupVisuals.push(this.createWeaponPickupVisual(w, pickupRingMat, pickupFbMat));
       }
     }
 
-    // 2. Pooled floating & dynamic Brown Acorns (up to MAX_BROWN_ACORN_VISUALS)
-    const brownFbMat = this.createMat("sq-brown-acorn-fb", hexToColor3("#b86b2b"), {
+    // 5. Dynamic Trash Bins
+    if (this.sim.trashBins.length > 0) {
+      const binFbMat = this.createStageMat("sq-bin-fb-mat", hexToColor3("#2d8a6e"));
+      for (const bin of this.sim.trashBins) {
+        this.trashBinVisuals.push(this.createTrashBinVisual(bin, binFbMat));
+      }
+    }
+
+    // 6. Explosive Red Propane Tanks
+    if (this.sim.propaneTanks.length > 0) {
+      const propaneRedMat = this.createStageMat("sq-propane-red", hexToColor3("#dc2626"), {
+        specular: new Color3(0.35, 0.25, 0.25),
+      });
+      const propaneSilverMat = this.createStageMat("sq-propane-silver", hexToColor3("#d1d5db"));
+      const propaneBandMat = this.createStageMat("sq-propane-band", hexToColor3("#facc15"));
+      for (const tank of this.sim.propaneTanks) {
+        this.propaneVisuals.push(
+          this.createPropaneVisual(tank, propaneRedMat, propaneSilverMat, propaneBandMat),
+        );
+      }
+    }
+
+    // 7. Bounce Pads / Umbrellas / Pool Rings / Cloud Pads
+    if (this.sim.umbrellas.length > 0) {
+      const poleMat = this.createStageMat("sq-umb-pole", hexToColor3("#e2e8f0"));
+      const trimMat = this.createStageMat("sq-umb-trim", hexToColor3("#f8fafc"));
+      const steelPadMat = this.createStageMat("sq-pad-steel", hexToColor3("#334155"));
+      const padColorCache = new Map<string, StandardMaterial>();
+      const getPadColorMat = (hex: string, emissiveFactor = 0): StandardMaterial => {
+        const key = `${hex}:${String(emissiveFactor)}`;
+        const existing = padColorCache.get(key);
+        if (existing) return existing;
+        const base = hexToColor3(hex);
+        const mat = this.createStageMat(
+          `sq-pad-c-${hex.replace("#", "")}-${String(emissiveFactor)}`,
+          base,
+          {
+            ...(emissiveFactor > 0
+              ? {
+                  emissive: new Color3(
+                    base.r * emissiveFactor,
+                    base.g * emissiveFactor,
+                    base.b * emissiveFactor,
+                  ),
+                }
+              : {}),
+          },
+        );
+        padColorCache.set(key, mat);
+        return mat;
+      };
+      for (const umb of this.sim.umbrellas) {
+        this.umbrellaVisuals.push(
+          this.createBouncePadVisual(umb, poleMat, trimMat, steelPadMat, getPadColorMat),
+        );
+      }
+    }
+
+    // 8. Shootable Target Panels (Secret Bunker)
+    if (this.sim.shootTargets.length > 0) {
+      this.targetRedMat = this.createStageMat("sq-target-red", new Color3(0, 0, 0), {
+        emissive: hexToColor3("#ef4444"),
+        disableLighting: true,
+      });
+      this.targetGreenMat = this.createStageMat("sq-target-green", new Color3(0, 0, 0), {
+        emissive: hexToColor3("#22c55e"),
+        disableLighting: true,
+      });
+      const targetFrameMat = this.createStageMat("sq-target-frame", hexToColor3("#1e293b"));
+      const targetWhiteMat = this.createStageMat("sq-target-white", new Color3(0, 0, 0), {
+        emissive: new Color3(0.95, 0.98, 1.0),
+        disableLighting: true,
+      });
+      for (const target of this.sim.shootTargets) {
+        this.shootTargetVisuals.push(
+          this.createShootTargetVisual(target, targetFrameMat, targetWhiteMat, this.targetRedMat),
+        );
+      }
+    }
+
+    // 9. Sloped Water Slide Chutes (Splash Zone)
+    if (this.sim.slideChutes.length > 0) {
+      this.slideGoldRailMat = this.createStageMat("sq-slide-gold-rail", hexToColor3("#fbbf24"), {
+        emissive: new Color3(0.65, 0.48, 0.06),
+      });
+      this.slideDefaultRailMat = this.createStageMat("sq-slide-white-rail", hexToColor3("#f8fafc"));
+      const waterSheenMat = this.createStageMat("sq-slide-water-sheen", new Color3(0, 0, 0), {
+        emissive: hexToColor3("#67e8f9"),
+        alpha: 0.42,
+        disableLighting: true,
+      });
+      for (const chute of this.sim.slideChutes) {
+        this.slideChuteVisuals.push(
+          this.createSlideChuteVisual(chute, this.slideDefaultRailMat, waterSheenMat),
+        );
+      }
+    }
+
+    // 10. Moving / Bobbing Sky Platforms (Platforms in the Sky)
+    if (this.sim.movingPlatforms.length > 0) {
+      const puffMat = this.createStageMat("sq-mp-cloud-puff", hexToColor3("#ffffff"), {
+        emissive: new Color3(0.45, 0.56, 0.7),
+      });
+      for (const mp of this.sim.movingPlatforms) {
+        this.movingPlatformVisuals.push(this.createMovingPlatformVisual(mp, puffMat));
+      }
+    }
+
+    // 11. Father's Armored Tank Boss (Father's Tank Hangar)
+    if (this.sim.bossTank) {
+      this.bossTankVisual = this.createBossTankVisual(this.sim.bossTank);
+    }
+  }
+
+  private createSquirrelRig(): SquirrelRigRefs {
+    const scene = this.scene;
+    const root = new TransformNode("sq-player-root", scene);
+    const tiltPivot = new TransformNode("sq-player-tilt", scene);
+    tiltPivot.parent = root;
+    tiltPivot.position.set(0, 0.14, 0);
+
+    const modelWrap = new TransformNode("sq-player-model-wrap", scene);
+    modelWrap.parent = tiltPivot;
+    modelWrap.position.set(0, -0.14, 0);
+
+    const gunMount = new TransformNode("sq-player-gun-mount", scene);
+    gunMount.parent = tiltPivot;
+    gunMount.position.set(0.095, 0.055, 0.148);
+
+    const fallbackRoot = new TransformNode("sq-player-fb-root", scene);
+    fallbackRoot.parent = modelWrap;
+    const furMat = this.createPersistentMat("sq-fb-fur", hexToColor3("#9e5c30"));
+    const bellyMat = this.createPersistentMat("sq-fb-belly", hexToColor3("#f2e4cc"));
+
+    const fbBody = CreateSphere("sq-fb-body", { diameter: 0.22, segments: 7 }, scene);
+    fbBody.parent = fallbackRoot;
+    fbBody.position.set(0, 0.16, 0);
+    fbBody.scaling.set(0.85, 1.15, 0.9);
+    fbBody.material = furMat;
+    fbBody.isPickable = false;
+
+    const fbHead = CreateSphere("sq-fb-head", { diameter: 0.16, segments: 7 }, scene);
+    fbHead.parent = fallbackRoot;
+    fbHead.position.set(0, 0.32, 0.05);
+    fbHead.material = furMat;
+    fbHead.isPickable = false;
+
+    const fbTail = CreateSphere("sq-fb-tail", { diameter: 0.2, segments: 7 }, scene);
+    fbTail.parent = fallbackRoot;
+    fbTail.position.set(0, 0.28, -0.14);
+    fbTail.scaling.set(0.75, 1.5, 0.85);
+    fbTail.material = bellyMat;
+    fbTail.isPickable = false;
+
+    const gunFallbackMat = this.createPersistentMat("sq-fb-gun", hexToColor3("#2e394b"));
+    const fallbackGun = CreateBox(
+      "sq-fb-gun-mesh",
+      { width: 0.08, height: 0.14, depth: 0.5 },
+      scene,
+    );
+    fallbackGun.parent = gunMount;
+    fallbackGun.position.set(0, 0.1, 0.15);
+    fallbackGun.material = gunFallbackMat;
+    fallbackGun.isPickable = false;
+
+    const muzzleFlashRoot = new TransformNode("sq-muzzle-flash-root", scene);
+    muzzleFlashRoot.parent = gunMount;
+    muzzleFlashRoot.position.set(0, 0.14, 0.44);
+    for (let i = 0; i < 3; i += 1) {
+      const fin = CreateBox(
+        `sq-muzzle-fin-${String(i)}`,
+        { width: 0.24, height: 0.07, depth: 0.34 },
+        scene,
+      );
+      fin.parent = muzzleFlashRoot;
+      fin.position.z = 0.14;
+      fin.rotation.z = (i * Math.PI) / 3;
+      fin.material = this.muzzleMat;
+      fin.isPickable = false;
+    }
+    muzzleFlashRoot.setEnabled(false);
+
+    this.persistentNodes.push(root);
+
+    return {
+      root,
+      tiltPivot,
+      modelWrap,
+      gunMount,
+      muzzleFlashRoot,
+      fallbackRoot,
+      fallbackGun,
+      modelInstance: null,
+      weaponInstances: {},
+      body: null,
+      head: null,
+      tail: null,
+      armLeft: null,
+      armRight: null,
+      legLeft: null,
+      legRight: null,
+      gunSocket: null,
+      lastWeaponId: null,
+    };
+  }
+
+  private buildBrownAcornPool(): void {
+    const scene = this.scene;
+    const brownFbMat = this.createPersistentMat("sq-brown-acorn-fb", hexToColor3("#b86b2b"), {
       emissive: new Color3(0.14, 0.07, 0.02),
     });
     for (let i = 0; i < MAX_BROWN_ACORN_VISUALS; i += 1) {
@@ -1295,7 +2069,7 @@ export class SquirrelWorldRenderer {
       fallbackMesh.material = brownFbMat;
       fallbackMesh.isPickable = false;
       root.setEnabled(false);
-      this.ownedNodes.push(root);
+      this.persistentNodes.push(root);
       this.brownAcornSlots.push({
         root,
         fallbackMesh,
@@ -1303,45 +2077,146 @@ export class SquirrelWorldRenderer {
         active: false,
       });
     }
+  }
 
-    // 3. 3 Weapon Pickup Pedestals
-    const pickupRingMat = this.createMat("sq-pickup-ring-mat", new Color3(0, 0, 0), {
-      emissive: new Color3(0.22, 0.85, 1.0),
-      alpha: 0.72,
-      disableLighting: true,
-    });
-    const pickupFbMat = this.createMat("sq-pickup-fb-mat", hexToColor3("#334155"));
-    for (const w of this.sim.weaponPickups) {
-      this.weaponPickupVisuals.push(this.createWeaponPickupVisual(w, pickupRingMat, pickupFbMat));
-    }
+  private createAgentVisual(agent: AgentEntity): AgentVisual {
+    const scene = this.scene;
+    const root = new TransformNode(`sq-agent-root-${String(agent.id)}`, scene);
+    root.position.set(agent.x, agent.y, agent.z);
+    root.rotation.y = agent.yaw;
 
-    // 4. 6 Dynamic Trash Bins
-    const binFbMat = this.createMat("sq-bin-fb-mat", hexToColor3("#2d8a6e"));
-    for (const bin of this.sim.trashBins) {
-      this.trashBinVisuals.push(this.createTrashBinVisual(bin, binFbMat));
-    }
+    const bodyPivot = new TransformNode(`sq-agent-body-${String(agent.id)}`, scene);
+    bodyPivot.parent = root;
 
-    // 5. 6 Explosive Red Propane Tanks
-    const propaneRedMat = this.createMat("sq-propane-red", hexToColor3("#dc2626"), {
-      specular: new Color3(0.35, 0.25, 0.25),
-    });
-    const propaneSilverMat = this.createMat("sq-propane-silver", hexToColor3("#d1d5db"));
-    const propaneBandMat = this.createMat("sq-propane-band", hexToColor3("#facc15"));
-    for (const tank of this.sim.propaneTanks) {
-      this.propaneVisuals.push(
-        this.createPropaneVisual(tank, propaneRedMat, propaneSilverMat, propaneBandMat),
+    const modelWrap = new TransformNode(`sq-agent-wrap-${String(agent.id)}`, scene);
+    modelWrap.parent = bodyPivot;
+
+    const weaponShoulder = new TransformNode(`sq-agent-shoulder-${String(agent.id)}`, scene);
+    weaponShoulder.parent = bodyPivot;
+    weaponShoulder.position.set(0.245, 1.42, 0);
+
+    const weaponHandOffset = new TransformNode(`sq-agent-hand-${String(agent.id)}`, scene);
+    weaponHandOffset.parent = weaponShoulder;
+    weaponHandOffset.position.set(0, -0.545, 0.055);
+    weaponHandOffset.rotation.x = Math.PI * 0.5;
+
+    const fallbackRoot = new TransformNode(`sq-agent-fb-${String(agent.id)}`, scene);
+    fallbackRoot.parent = modelWrap;
+    const suitMat = this.createStageMat(
+      `sq-agent-fb-suit-${String(agent.id)}`,
+      agent.isBoss ? hexToColor3("#161b26") : hexToColor3("#222a3a"),
+    );
+    const fbTorso = CreateCylinder(
+      `sq-agent-fb-body-${String(agent.id)}`,
+      { height: 1.48, diameterTop: 0.44, diameterBottom: 0.4, tessellation: 8 },
+      scene,
+    );
+    fbTorso.parent = fallbackRoot;
+    fbTorso.position.y = 0.74;
+    fbTorso.material = suitMat;
+    fbTorso.isPickable = false;
+
+    const fbHead = CreateSphere(
+      `sq-agent-fb-head-${String(agent.id)}`,
+      { diameter: 0.28, segments: 7 },
+      scene,
+    );
+    fbHead.parent = fallbackRoot;
+    fbHead.position.y = 1.66;
+    fbHead.material = this.createStageMat(
+      `sq-agent-fb-skin-${String(agent.id)}`,
+      hexToColor3("#e6b79a"),
+    );
+    fbHead.isPickable = false;
+
+    const fallbackGun = CreateBox(
+      `sq-agent-fb-gun-${String(agent.id)}`,
+      { width: 0.06, height: 0.1, depth: 0.34 },
+      scene,
+    );
+    fallbackGun.parent = weaponHandOffset;
+    fallbackGun.position.set(0, 0.08, 0.14);
+    fallbackGun.material = suitMat;
+    fallbackGun.isPickable = false;
+
+    const markerRoot = new TransformNode(`sq-agent-marker-${String(agent.id)}`, scene);
+    markerRoot.parent = root;
+    markerRoot.position.set(0, 2.28, 0);
+
+    const markerStem = CreateBox(
+      `sq-agent-mstem-${String(agent.id)}`,
+      { width: 0.13, height: 0.38, depth: 0.13 },
+      scene,
+    );
+    markerStem.parent = markerRoot;
+    markerStem.position.y = 0.24;
+    markerStem.material = this.markerAlertMat;
+    markerStem.isPickable = false;
+
+    const markerDot = CreateBox(
+      `sq-agent-mdot-${String(agent.id)}`,
+      { width: 0.13, height: 0.13, depth: 0.13 },
+      scene,
+    );
+    markerDot.parent = markerRoot;
+    markerDot.position.y = -0.02;
+    markerDot.material = this.markerAlertMat;
+    markerDot.isPickable = false;
+    markerRoot.setEnabled(false);
+
+    const aimLaser = CreateCylinder(
+      `sq-agent-laser-${String(agent.id)}`,
+      { height: 1, diameter: 0.045, tessellation: 6 },
+      scene,
+    );
+    aimLaser.material = this.aimLaserMat;
+    aimLaser.isPickable = false;
+    aimLaser.setEnabled(false);
+    this.stageMeshes.push(aimLaser);
+
+    let bossRing: Mesh | null = null;
+    if (agent.isBoss) {
+      bossRing = CreateTorus(
+        `sq-boss-ring-${String(agent.id)}`,
+        { diameter: 1.35, thickness: 0.08, tessellation: 24 },
+        scene,
       );
+      bossRing.parent = root;
+      bossRing.position.y = 0.06;
+      bossRing.scaling.set(1, 0.35, 1);
+      bossRing.material = this.markerBossMat;
+      bossRing.isPickable = false;
     }
 
-    // 6. 4 Bouncy Backyard Patio Umbrellas
-    const poleMat = this.createMat("sq-umb-pole", hexToColor3("#e2e8f0"));
-    const canopyGreenMat = this.createMat("sq-umb-green", hexToColor3("#22a854"));
-    const canopyTrimMat = this.createMat("sq-umb-trim", hexToColor3("#f8fafc"));
-    for (const umb of this.sim.umbrellas) {
-      this.umbrellaVisuals.push(
-        this.createUmbrellaVisual(umb, poleMat, canopyGreenMat, canopyTrimMat),
-      );
-    }
+    this.stageNodes.push(root);
+
+    return {
+      id: agent.id,
+      root,
+      bodyPivot,
+      modelWrap,
+      weaponShoulder,
+      weaponHandOffset,
+      fallbackRoot,
+      fallbackGun,
+      markerRoot,
+      markerStem,
+      markerDot,
+      aimLaser,
+      bossRing,
+      modelInstance: null,
+      weaponInstance: null,
+      torso: null,
+      head: null,
+      armLeft: null,
+      armRight: null,
+      legLeft: null,
+      legRight: null,
+      weaponHand: null,
+      ragdollRotX: 0,
+      ragdollRotZ: 0,
+      lastMarkerKind: "none",
+    };
   }
 
   private createWeaponPickupVisual(
@@ -1377,7 +2252,7 @@ export class SquirrelWorldRenderer {
     fallbackMesh.material = fbMat;
     fallbackMesh.isPickable = false;
 
-    this.ownedNodes.push(root);
+    this.stageNodes.push(root);
     return {
       id: w.id,
       weaponId: w.weaponId,
@@ -1402,7 +2277,7 @@ export class SquirrelWorldRenderer {
     fallbackMesh.material = fbMat;
     fallbackMesh.isPickable = false;
 
-    this.ownedNodes.push(root);
+    this.stageNodes.push(root);
     return { id: bin.id, root, fallbackMesh, modelInstance: null };
   }
 
@@ -1456,66 +2331,515 @@ export class SquirrelWorldRenderer {
     collar.material = silverMat;
     collar.isPickable = false;
 
-    this.ownedNodes.push(root);
+    this.stageNodes.push(root);
     return { id: tank.id, root };
   }
 
-  private createUmbrellaVisual(
+  private createBouncePadVisual(
     umb: UmbrellaEntity,
     poleMat: StandardMaterial,
-    canopyMat: StandardMaterial,
     trimMat: StandardMaterial,
+    steelPadMat: StandardMaterial,
+    getColorMat: (hex: string, emissiveFactor?: number) => StandardMaterial,
   ): UmbrellaVisual {
     const scene = this.scene;
     const root = new TransformNode(`sq-umb-${String(umb.id)}`, scene);
     root.position.set(umb.x, umb.y, umb.z);
 
-    const base = CreateCylinder(
-      `sq-umb-base-${String(umb.id)}`,
-      { height: 0.14, diameter: 0.65, tessellation: 8 },
-      scene,
-    );
-    base.parent = root;
-    base.position.y = 0.07;
-    base.material = poleMat;
-    base.isPickable = false;
-
-    const pole = CreateCylinder(
-      `sq-umb-pole-${String(umb.id)}`,
-      { height: umb.canopyY, diameter: 0.11, tessellation: 8 },
-      scene,
-    );
-    pole.parent = root;
-    pole.position.y = umb.canopyY * 0.5;
-    pole.material = poleMat;
-    pole.isPickable = false;
-
+    const localCanopyY = Math.max(0.18, umb.canopyY - umb.y);
     const canopy = new TransformNode(`sq-umb-canopy-${String(umb.id)}`, scene);
     canopy.parent = root;
-    canopy.position.y = umb.canopyY;
+    canopy.position.y = localCanopyY;
 
-    const dome = CreateCylinder(
-      `sq-umb-dome-${String(umb.id)}`,
-      { height: 0.44, diameterTop: 0.22, diameterBottom: umb.radius * 2, tessellation: 8 },
+    if (umb.visualKind === "pool-ring") {
+      // Inflatable floating donut pool ring + bouncy water-trampoline inner cushion
+      const ringMat = getColorMat(umb.colorHex, 0.18);
+      const donut = CreateTorus(
+        `sq-ring-torus-${String(umb.id)}`,
+        { diameter: umb.radius * 1.55, thickness: umb.radius * 0.52, tessellation: 20 },
+        scene,
+      );
+      donut.parent = canopy;
+      donut.position.y = -0.14;
+      donut.material = ringMat;
+      donut.isPickable = false;
+
+      const stripe = CreateTorus(
+        `sq-ring-stripe-${String(umb.id)}`,
+        { diameter: umb.radius * 1.56, thickness: umb.radius * 0.16, tessellation: 20 },
+        scene,
+      );
+      stripe.parent = canopy;
+      stripe.position.y = 0.04;
+      stripe.material = trimMat;
+      stripe.isPickable = false;
+
+      const innerBounce = CreateCylinder(
+        `sq-ring-inner-${String(umb.id)}`,
+        { height: 0.14, diameter: umb.radius * 1.12, tessellation: 14 },
+        scene,
+      );
+      innerBounce.parent = canopy;
+      innerBounce.position.y = -0.18;
+      innerBounce.material = trimMat;
+      innerBounce.isPickable = false;
+    } else if (umb.visualKind === "bounce-pad") {
+      // Industrial bunker/hangar jump pad with steel frame + glowing yellow spring ring
+      const padMat = getColorMat(umb.colorHex, 0.35);
+      const base = CreateCylinder(
+        `sq-bpad-base-${String(umb.id)}`,
+        { height: 0.16, diameter: umb.radius * 1.95, tessellation: 8 },
+        scene,
+      );
+      base.parent = root;
+      base.position.y = 0.08;
+      base.material = steelPadMat;
+      base.isPickable = false;
+
+      const topPad = CreateCylinder(
+        `sq-bpad-top-${String(umb.id)}`,
+        { height: 0.16, diameter: umb.radius * 1.65, tessellation: 8 },
+        scene,
+      );
+      topPad.parent = canopy;
+      topPad.position.y = -0.04;
+      topPad.material = padMat;
+      topPad.isPickable = false;
+
+      const glowRing = CreateTorus(
+        `sq-bpad-ring-${String(umb.id)}`,
+        { diameter: umb.radius * 1.72, thickness: 0.1, tessellation: 16 },
+        scene,
+      );
+      glowRing.parent = canopy;
+      glowRing.position.y = 0.02;
+      glowRing.material = trimMat;
+      glowRing.isPickable = false;
+    } else if (umb.visualKind === "cloud-pad") {
+      // Pastel bouncy pillow / bounce-castle sky pad
+      const pillowMat = getColorMat(umb.colorHex, 0.22);
+      const cushion = CreateCylinder(
+        `sq-cpad-cushion-${String(umb.id)}`,
+        {
+          height: 0.34,
+          diameterTop: umb.radius * 1.85,
+          diameterBottom: umb.radius * 1.98,
+          tessellation: 12,
+        },
+        scene,
+      );
+      cushion.parent = canopy;
+      cushion.position.y = -0.12;
+      cushion.material = pillowMat;
+      cushion.isPickable = false;
+
+      const rim = CreateTorus(
+        `sq-cpad-rim-${String(umb.id)}`,
+        { diameter: umb.radius * 1.82, thickness: 0.14, tessellation: 18 },
+        scene,
+      );
+      rim.parent = canopy;
+      rim.position.y = 0.02;
+      rim.material = trimMat;
+      rim.isPickable = false;
+    } else {
+      // Classic backyard patio umbrella
+      const canopyMat = getColorMat(umb.colorHex, 0);
+      const base = CreateCylinder(
+        `sq-umb-base-${String(umb.id)}`,
+        { height: 0.14, diameter: 0.65, tessellation: 8 },
+        scene,
+      );
+      base.parent = root;
+      base.position.y = 0.07;
+      base.material = poleMat;
+      base.isPickable = false;
+
+      const pole = CreateCylinder(
+        `sq-umb-pole-${String(umb.id)}`,
+        { height: localCanopyY, diameter: 0.11, tessellation: 8 },
+        scene,
+      );
+      pole.parent = root;
+      pole.position.y = localCanopyY * 0.5;
+      pole.material = poleMat;
+      pole.isPickable = false;
+
+      const dome = CreateCylinder(
+        `sq-umb-dome-${String(umb.id)}`,
+        { height: 0.44, diameterTop: 0.22, diameterBottom: umb.radius * 2, tessellation: 8 },
+        scene,
+      );
+      dome.parent = canopy;
+      dome.position.y = 0.08;
+      dome.material = canopyMat;
+      dome.isPickable = false;
+
+      const rim = CreateTorus(
+        `sq-umb-rim-${String(umb.id)}`,
+        { diameter: umb.radius * 1.96, thickness: 0.08, tessellation: 16 },
+        scene,
+      );
+      rim.parent = canopy;
+      rim.position.y = -0.12;
+      rim.material = trimMat;
+      rim.isPickable = false;
+    }
+
+    this.stageNodes.push(root);
+    return { id: umb.id, root, canopy };
+  }
+
+  private createShootTargetVisual(
+    target: ShootTargetEntity,
+    frameMat: StandardMaterial,
+    whiteMat: StandardMaterial,
+    redMat: StandardMaterial,
+  ): ShootTargetVisual {
+    const scene = this.scene;
+    const root = new TransformNode(`sq-target-${String(target.id)}`, scene);
+    root.position.set(target.x, target.y, target.z);
+    // Align local +Z with the inward-facing target normal
+    root.rotation.y = Math.atan2(target.normalX, target.normalZ);
+
+    const frame = CreateCylinder(
+      `sq-target-frame-${String(target.id)}`,
+      { height: 0.22, diameter: target.radius * 2.18, tessellation: 16 },
       scene,
     );
-    dome.parent = canopy;
-    dome.position.y = 0.08;
-    dome.material = canopyMat;
-    dome.isPickable = false;
+    frame.parent = root;
+    frame.rotation.x = Math.PI * 0.5;
+    frame.position.z = -0.05;
+    frame.material = frameMat;
+    frame.isPickable = false;
 
-    const rim = CreateTorus(
-      `sq-umb-rim-${String(umb.id)}`,
-      { diameter: umb.radius * 1.96, thickness: 0.08, tessellation: 16 },
+    const outerDisc = CreateCylinder(
+      `sq-target-outer-${String(target.id)}`,
+      { height: 0.14, diameter: target.radius * 1.92, tessellation: 16 },
       scene,
     );
-    rim.parent = canopy;
-    rim.position.y = -0.12;
-    rim.material = trimMat;
+    outerDisc.parent = root;
+    outerDisc.rotation.x = Math.PI * 0.5;
+    outerDisc.position.z = 0.04;
+    outerDisc.material = redMat;
+    outerDisc.isPickable = false;
+
+    const innerRing = CreateCylinder(
+      `sq-target-ring-${String(target.id)}`,
+      { height: 0.16, diameter: target.radius * 1.24, tessellation: 16 },
+      scene,
+    );
+    innerRing.parent = root;
+    innerRing.rotation.x = Math.PI * 0.5;
+    innerRing.position.z = 0.06;
+    innerRing.material = whiteMat;
+    innerRing.isPickable = false;
+
+    const centerDot = CreateCylinder(
+      `sq-target-dot-${String(target.id)}`,
+      { height: 0.18, diameter: target.radius * 0.62, tessellation: 14 },
+      scene,
+    );
+    centerDot.parent = root;
+    centerDot.rotation.x = Math.PI * 0.5;
+    centerDot.position.z = 0.08;
+    centerDot.material = redMat;
+    centerDot.isPickable = false;
+
+    this.stageNodes.push(root);
+    return { id: target.id, root, outerDisc, centerDot, lit: false };
+  }
+
+  private createSlideChuteVisual(
+    chute: SlideChuteEntity,
+    railMat: StandardMaterial,
+    waterSheenMat: StandardMaterial,
+  ): SlideChuteVisual {
+    const scene = this.scene;
+    const dx = chute.endX - chute.startX;
+    const dy = chute.endY - chute.startY;
+    const dz = chute.endZ - chute.startZ;
+    const len = Math.max(0.5, Math.hypot(dx, dy, dz));
+    const horizLen = Math.max(0.1, Math.hypot(dx, dz));
+    const yaw = Math.atan2(dx, dz);
+    // In Babylon YXZ Euler order, +pitch tilts local +Z downward toward -Y
+    const pitch = -Math.atan2(dy, horizLen);
+
+    const root = new TransformNode(`sq-slide-${String(chute.id)}`, scene);
+    root.position.set(
+      (chute.startX + chute.endX) * 0.5,
+      (chute.startY + chute.endY) * 0.5,
+      (chute.startZ + chute.endZ) * 0.5,
+    );
+    root.rotation.set(pitch, yaw, 0);
+
+    const deckMat = this.createStageMat(
+      `sq-slide-deck-mat-${String(chute.id)}`,
+      hexToColor3(chute.colorHex),
+      { specular: new Color3(0.35, 0.35, 0.35) },
+    );
+
+    const deck = CreateBox(
+      `sq-slide-deck-${String(chute.id)}`,
+      { width: chute.width, height: 0.22, depth: len },
+      scene,
+    );
+    deck.parent = root;
+    deck.position.y = -0.11;
+    deck.material = deckMat;
+    deck.isPickable = false;
+
+    const sheen = CreateBox(
+      `sq-slide-sheen-${String(chute.id)}`,
+      { width: chute.width * 0.64, height: 0.04, depth: len * 0.98 },
+      scene,
+    );
+    sheen.parent = root;
+    sheen.position.y = 0.02;
+    sheen.material = waterSheenMat;
+    sheen.isPickable = false;
+
+    const rails: Mesh[] = [];
+    for (const sx of [-1, 1]) {
+      const rail = CreateBox(
+        `sq-slide-rail-${String(chute.id)}-${String(sx)}`,
+        { width: 0.24, height: 0.56, depth: len + 0.1 },
+        scene,
+      );
+      rail.parent = root;
+      rail.position.set(sx * (chute.width * 0.5 + 0.08), 0.2, 0);
+      rail.material = railMat;
+      rail.isPickable = false;
+      rails.push(rail);
+    }
+
+    // Festive start gate arch bar at top of slide (also turns gold when completed!)
+    const startArch = CreateBox(
+      `sq-slide-arch-${String(chute.id)}`,
+      { width: chute.width + 0.4, height: 0.26, depth: 0.26 },
+      scene,
+    );
+    startArch.parent = root;
+    startArch.position.set(0, 1.55, -len * 0.48);
+    startArch.material = railMat;
+    startArch.isPickable = false;
+    rails.push(startArch);
+
+    for (const sx of [-1, 1]) {
+      const post = CreateBox(
+        `sq-slide-post-${String(chute.id)}-${String(sx)}`,
+        { width: 0.22, height: 1.4, depth: 0.22 },
+        scene,
+      );
+      post.parent = root;
+      post.position.set(sx * (chute.width * 0.5 + 0.08), 0.85, -len * 0.48);
+      post.material = railMat;
+      post.isPickable = false;
+      rails.push(post);
+    }
+
+    this.stageNodes.push(root);
+    return { id: chute.id, root, rails, completed: false };
+  }
+
+  private createMovingPlatformVisual(
+    mp: MovingPlatformEntity,
+    puffMat: StandardMaterial,
+  ): MovingPlatformVisual {
+    const scene = this.scene;
+    const root = new TransformNode(`sq-mp-${mp.id}`, scene);
+    root.position.set(mp.x, mp.y, mp.z);
+
+    const deckMat = this.createStageMat(`sq-mp-deck-${mp.id}`, hexToColor3(mp.colorHex));
+    const accentBase = hexToColor3(mp.accentHex);
+    const accentMat = this.createStageMat(`sq-mp-accent-${mp.id}`, accentBase, {
+      emissive: new Color3(accentBase.r * 0.28, accentBase.g * 0.28, accentBase.b * 0.28),
+    });
+
+    const deck = CreateBox(
+      `sq-mp-box-${mp.id}`,
+      { width: mp.width, height: mp.height, depth: mp.depth },
+      scene,
+    );
+    deck.parent = root;
+    deck.material = deckMat;
+    deck.isPickable = false;
+
+    const rim = CreateBox(
+      `sq-mp-rim-${mp.id}`,
+      { width: mp.width + 0.2, height: 0.22, depth: mp.depth + 0.2 },
+      scene,
+    );
+    rim.parent = root;
+    rim.position.y = mp.height * 0.5 - 0.1;
+    rim.material = accentMat;
     rim.isPickable = false;
 
-    this.ownedNodes.push(root);
-    return { id: umb.id, root, canopy };
+    const cloudBase = CreateBox(
+      `sq-mp-cloud-${mp.id}`,
+      { width: mp.width * 0.72, height: 0.48, depth: mp.depth * 0.72 },
+      scene,
+    );
+    cloudBase.parent = root;
+    cloudBase.position.y = -(mp.height * 0.5 + 0.24);
+    cloudBase.material = puffMat;
+    cloudBase.isPickable = false;
+
+    this.stageNodes.push(root);
+    return { id: mp.id, root };
+  }
+
+  private createBossTankVisual(tank: BossTankEntity): BossTankVisual {
+    const scene = this.scene;
+    const root = new TransformNode("sq-boss-tank-root", scene);
+    root.position.set(tank.x, tank.y, tank.z);
+    root.rotation.y = tank.hullYaw;
+
+    const modelWrap = new TransformNode("sq-boss-tank-wrap", scene);
+    modelWrap.parent = root;
+
+    // Fallback articulated tank rig (used in headless NullEngine or before boss-tank.glb finishes loading)
+    const fallbackRoot = new TransformNode("sq-boss-tank-fb", scene);
+    fallbackRoot.parent = modelWrap;
+
+    const oliveMat = this.createStageMat("sq-tank-fb-olive", hexToColor3("#4a5946"));
+    const darkMat = this.createStageMat("sq-tank-fb-dark", hexToColor3("#2b333d"));
+    const greenGlowMat = this.createStageMat("sq-tank-fb-tread-glow", new Color3(0, 0, 0), {
+      emissive: hexToColor3("#22ff66"),
+      disableLighting: true,
+    });
+    const goldCoreMat = this.createStageMat("sq-tank-fb-core-gold", new Color3(0, 0, 0), {
+      emissive: hexToColor3("#fbbf24"),
+      disableLighting: true,
+    });
+
+    const fbHull = CreateBox("sq-tank-fb-hull", { width: 2.6, height: 1.15, depth: 4.3 }, scene);
+    fbHull.parent = fallbackRoot;
+    fbHull.position.set(0, 0.96, 0);
+    fbHull.material = oliveMat;
+    fbHull.isPickable = false;
+
+    for (const sx of [-1, 1]) {
+      const track = CreateBox(
+        `sq-tank-fb-track-${String(sx)}`,
+        { width: 0.55, height: 0.85, depth: 4.1 },
+        scene,
+      );
+      track.parent = fallbackRoot;
+      track.position.set(sx * 1.15, 0.44, 0);
+      track.material = darkMat;
+      track.isPickable = false;
+    }
+
+    const fallbackTreadMeshes = {} as Record<TankTreadId, Mesh>;
+    for (const tread of tank.treads) {
+      const pod = CreateSphere(`sq-tank-fb-${tread.id}`, { diameter: 0.62, segments: 8 }, scene);
+      pod.parent = fallbackRoot;
+      pod.position.set(tread.localX, tread.localY, tread.localZ);
+      pod.material = greenGlowMat;
+      pod.isPickable = false;
+      fallbackTreadMeshes[tread.id] = pod;
+    }
+
+    const fallbackTurret = new TransformNode("sq-tank-fb-turret-pivot", scene);
+    fallbackTurret.parent = fallbackRoot;
+    fallbackTurret.position.set(0, 1.55, -0.15);
+
+    const turretBox = CreateBox(
+      "sq-tank-fb-turret-box",
+      { width: 1.9, height: 0.68, depth: 2.1 },
+      scene,
+    );
+    turretBox.parent = fallbackTurret;
+    turretBox.position.set(0, 0.34, 0);
+    turretBox.material = oliveMat;
+    turretBox.isPickable = false;
+
+    const fallbackBarrel = CreateCylinder(
+      "sq-tank-fb-barrel",
+      { height: 2.4, diameter: 0.24, tessellation: 8 },
+      scene,
+    );
+    fallbackBarrel.parent = fallbackTurret;
+    fallbackBarrel.rotation.x = Math.PI * 0.5;
+    fallbackBarrel.position.set(0, 0.34, 1.85);
+    fallbackBarrel.material = darkMat;
+    fallbackBarrel.isPickable = false;
+
+    const cupolaCore = CreateCylinder(
+      "sq-tank-fb-core",
+      { height: 0.28, diameter: 0.72, tessellation: 10 },
+      scene,
+    );
+    cupolaCore.parent = fallbackTurret;
+    cupolaCore.position.set(0, 0.68, -0.1);
+    cupolaCore.material = goldCoreMat;
+    cupolaCore.isPickable = false;
+
+    const fallbackHatchPivot = new TransformNode("sq-tank-fb-hatch-pivot", scene);
+    fallbackHatchPivot.parent = fallbackTurret;
+    fallbackHatchPivot.position.set(0, 0.72, -0.55);
+
+    const hatchLid = CreateCylinder(
+      "sq-tank-fb-hatch-lid",
+      { height: 0.14, diameter: 0.92, tessellation: 12 },
+      scene,
+    );
+    hatchLid.parent = fallbackHatchPivot;
+    hatchLid.position.set(0, 0.08, 0.45);
+    hatchLid.material = darkMat;
+    hatchLid.isPickable = false;
+
+    // Bright pulsing golden halo floating above the open hatch when stunned!
+    const haloMat = this.createStageMat("sq-tank-hatch-halo-mat", new Color3(0, 0, 0), {
+      emissive: new Color3(1.0, 0.85, 0.16),
+      alpha: 0.85,
+      disableLighting: true,
+    });
+    const hatchHalo = CreateTorus(
+      "sq-tank-hatch-halo",
+      { diameter: 1.5, thickness: 0.12, tessellation: 24 },
+      scene,
+    );
+    hatchHalo.material = haloMat;
+    hatchHalo.isPickable = false;
+    hatchHalo.setEnabled(false);
+    this.stageMeshes.push(hatchHalo);
+
+    // Bright red cannon telegraph laser sight beam (visible during telegraph!)
+    const aimLaser = CreateCylinder(
+      "sq-tank-aim-laser",
+      { height: 1, diameter: 0.11, tessellation: 8 },
+      scene,
+    );
+    aimLaser.material = this.aimLaserMat;
+    aimLaser.isPickable = false;
+    aimLaser.setEnabled(false);
+    this.stageMeshes.push(aimLaser);
+
+    this.stageNodes.push(root);
+
+    return {
+      root,
+      modelWrap,
+      fallbackRoot,
+      fallbackTurret,
+      fallbackBarrel,
+      fallbackHatchPivot,
+      fallbackTreadMeshes,
+      aimLaser,
+      hatchHalo,
+      modelInstance: null,
+      isMirroredGltf: false,
+      hullPivot: null,
+      turretPivot: null,
+      barrelPivot: null,
+      hatchPivot: null,
+      barrelRestZ: 0,
+      recoilTimer: 0,
+      treadNodes: {},
+      treadGlowMeshes: {},
+    };
   }
 
   private buildVfxPools(): Mesh {
@@ -1531,13 +2855,13 @@ export class SquirrelWorldRenderer {
       mesh.material = this.tracerMat;
       mesh.isPickable = false;
       mesh.setEnabled(false);
-      this.staticMeshes.push(mesh);
+      this.persistentMeshes.push(mesh);
       this.tracers.push({ mesh, active: false, age: 0, lifetime: 0.09 });
     }
 
-    // 2. Active projectile visuals (rockets + agent bullets)
+    // 2. Active projectile visuals (rockets + agent bullets + fiery tank shells)
     for (let i = 0; i < PROJECTILE_POOL_SIZE; i += 1) {
-      const mat = this.createMat(`sq-proj-mat-${String(i)}`, new Color3(0, 0, 0), {
+      const mat = this.createPersistentMat(`sq-proj-mat-${String(i)}`, new Color3(0, 0, 0), {
         emissive: new Color3(1.0, 0.42, 0.14),
         disableLighting: true,
       });
@@ -1545,22 +2869,30 @@ export class SquirrelWorldRenderer {
       mesh.material = mat;
       mesh.isPickable = false;
       mesh.setEnabled(false);
-      this.staticMeshes.push(mesh);
+      this.persistentMeshes.push(mesh);
       this.projectileSlots.push({ mesh, mat, active: false });
     }
 
     // 3. Explosion spheres & shockwave rings
     for (let i = 0; i < EXPLOSION_POOL_SIZE; i += 1) {
-      const sphereMat = this.createMat(`sq-exp-sphere-mat-${String(i)}`, new Color3(0, 0, 0), {
-        emissive: new Color3(1.0, 0.56, 0.12),
-        alpha: 0.85,
-        disableLighting: true,
-      });
-      const ringMat = this.createMat(`sq-exp-ring-mat-${String(i)}`, new Color3(0, 0, 0), {
-        emissive: new Color3(1.0, 0.92, 0.55),
-        alpha: 0.9,
-        disableLighting: true,
-      });
+      const sphereMat = this.createPersistentMat(
+        `sq-exp-sphere-mat-${String(i)}`,
+        new Color3(0, 0, 0),
+        {
+          emissive: new Color3(1.0, 0.56, 0.12),
+          alpha: 0.85,
+          disableLighting: true,
+        },
+      );
+      const ringMat = this.createPersistentMat(
+        `sq-exp-ring-mat-${String(i)}`,
+        new Color3(0, 0, 0),
+        {
+          emissive: new Color3(1.0, 0.92, 0.55),
+          alpha: 0.9,
+          disableLighting: true,
+        },
+      );
       const sphere = CreateSphere(
         `sq-exp-sphere-${String(i)}`,
         { diameter: 1.0, segments: 8 },
@@ -1579,7 +2911,7 @@ export class SquirrelWorldRenderer {
       ring.isPickable = false;
       ring.setEnabled(false);
 
-      this.staticMeshes.push(sphere, ring);
+      this.persistentMeshes.push(sphere, ring);
       this.explosions.push({
         sphere,
         ring,
@@ -1597,7 +2929,7 @@ export class SquirrelWorldRenderer {
     proto.material = this.particleMat;
     proto.isPickable = false;
     proto.setEnabled(false);
-    this.staticMeshes.push(proto);
+    this.persistentMeshes.push(proto);
 
     for (let i = 0; i < PARTICLE_POOL_SIZE; i += 1) {
       const inst = proto.createInstance(`sq-vfx-p-${String(i)}`);
@@ -1619,7 +2951,12 @@ export class SquirrelWorldRenderer {
     return proto;
   }
 
-  private populateCompiledModels(): void {
+  private populatePersistentModels(): void {
+    if (this.persistentModelsPopulated) {
+      return;
+    }
+    this.persistentModelsPopulated = true;
+
     // 1. Hero Squirrel articulated rig
     const sqInst = this.catalog.instantiate("squirrel", "hero-squirrel");
     if (sqInst) {
@@ -1638,7 +2975,7 @@ export class SquirrelWorldRenderer {
       this.squirrel.gunSocket = findNamedChildNode(sqInst.root, "GunSocket");
     }
 
-    // 2. Hero oversized weapons mounted on squirrelGunMount (outside squirrel's glTF __root__)
+    // 2. Hero oversized weapons mounted on squirrelGunMount
     let anyWeaponLoaded = false;
     for (const weaponId of WEAPON_ORDER) {
       const inst = this.catalog.instantiate(WEAPON_MODEL_IDS[weaponId], `hero-${weaponId}`);
@@ -1657,10 +2994,22 @@ export class SquirrelWorldRenderer {
       this.squirrel.lastWeaponId = null;
     }
 
-    // 3. Men-in-Black Agents (8) + their weapons
-    for (const agent of this.sim.agents) {
-      const vis = this.agentVisuals[agent.id];
-      if (!vis) continue;
+    // 3. Pooled Brown Acorns (96 persistent slots)
+    for (let i = 0; i < this.brownAcornSlots.length; i += 1) {
+      const slot = this.brownAcornSlots[i];
+      if (!slot) continue;
+      const inst = this.catalog.instantiate("acorn", `acorn-${String(i)}`);
+      if (inst) {
+        slot.fallbackMesh.setEnabled(false);
+        inst.root.parent = slot.root;
+        inst.root.position.set(0, 0, 0);
+        slot.modelInstance = inst;
+      }
+    }
+  }
+
+  private populateSingleAgentModel(agent: AgentEntity, vis: AgentVisual): void {
+    if (!vis.modelInstance) {
       const inst = this.catalog.instantiate("agent", `agent-${String(agent.id)}`);
       if (inst) {
         vis.fallbackRoot.setEnabled(false);
@@ -1676,7 +3025,9 @@ export class SquirrelWorldRenderer {
         vis.legRight = findNamedChildNode(inst.root, "LegRightPivot");
         vis.weaponHand = findNamedChildNode(inst.root, "WeaponHand");
       }
+    }
 
+    if (!vis.weaponInstance) {
       const wId = WEAPON_MODEL_IDS[agent.weaponId];
       const wInst = this.catalog.instantiate(wId, `agent-w-${String(agent.id)}`);
       if (wInst) {
@@ -1688,9 +3039,20 @@ export class SquirrelWorldRenderer {
         vis.weaponInstance = wInst;
       }
     }
+  }
 
-    // 4. 6 Golden Acorns
+  private populateStageModels(): void {
+    // 1. Men-in-Black Agents + their weapons
+    for (const agent of this.sim.agents) {
+      const vis = this.agentVisuals.get(agent.id);
+      if (vis) {
+        this.populateSingleAgentModel(agent, vis);
+      }
+    }
+
+    // 2. Golden Acorns
     for (const gVis of this.goldenAcornVisuals) {
+      if (gVis.modelInstance) continue;
       const inst = this.catalog.instantiate("golden-acorn", `golden-acorn-${String(gVis.id)}`);
       if (inst) {
         gVis.fallbackMesh.setEnabled(false);
@@ -1700,21 +3062,9 @@ export class SquirrelWorldRenderer {
       }
     }
 
-    // 5. Pooled Brown Acorns
-    for (let i = 0; i < this.brownAcornSlots.length; i += 1) {
-      const slot = this.brownAcornSlots[i];
-      if (!slot) continue;
-      const inst = this.catalog.instantiate("acorn", `acorn-${String(i)}`);
-      if (inst) {
-        slot.fallbackMesh.setEnabled(false);
-        inst.root.parent = slot.root;
-        inst.root.position.set(0, 0, 0);
-        slot.modelInstance = inst;
-      }
-    }
-
-    // 6. 3 Weapon Pickup pedestals
+    // 3. Weapon Pickup pedestals
     for (const wp of this.weaponPickupVisuals) {
+      if (wp.modelInstance) continue;
       const inst = this.catalog.instantiate(WEAPON_MODEL_IDS[wp.weaponId], `pickup-${wp.id}`);
       if (inst) {
         wp.fallbackMesh.setEnabled(false);
@@ -1725,8 +3075,9 @@ export class SquirrelWorldRenderer {
       }
     }
 
-    // 7. 6 Dynamic Trash Bins
+    // 4. Dynamic Trash Bins
     for (const bin of this.trashBinVisuals) {
+      if (bin.modelInstance) continue;
       const inst = this.catalog.instantiate("trash-bin", `trash-bin-${String(bin.id)}`);
       if (inst) {
         bin.fallbackMesh.setEnabled(false);
@@ -1736,18 +3087,53 @@ export class SquirrelWorldRenderer {
       }
     }
 
-    // 8. 10 Suburban Oak Trees (frozen world matrices!)
-    for (let i = 0; i < this.treeRoots.length; i += 1) {
-      const treeRoot = this.treeRoots[i];
-      const fallback = this.treeFallbacks[i];
-      if (!treeRoot) continue;
-      const inst = this.catalog.instantiate("oak-tree", `oak-tree-${String(i)}`, false);
+    // 5. Stage Oak Trees (frozen world matrices!)
+    if (this.stageInstances.length === 0) {
+      for (let i = 0; i < this.treeRoots.length; i += 1) {
+        const treeRoot = this.treeRoots[i];
+        const fallback = this.treeFallbacks[i];
+        if (!treeRoot) continue;
+        const inst = this.catalog.instantiate("oak-tree", `oak-tree-${String(i)}`, false);
+        if (inst) {
+          fallback?.setEnabled(false);
+          inst.root.parent = treeRoot;
+          inst.root.position.set(0, 0, 0);
+          inst.freeze();
+          this.stageInstances.push(inst);
+        }
+      }
+    }
+
+    // 6. Father's Armored Tank Boss (boss-tank.glb)
+    if (this.bossTankVisual && !this.bossTankVisual.modelInstance) {
+      const tv = this.bossTankVisual;
+      const inst = this.catalog.instantiate("boss-tank", "boss-tank");
       if (inst) {
-        fallback?.setEnabled(false);
-        inst.root.parent = treeRoot;
+        tv.fallbackRoot.setEnabled(false);
+        inst.root.parent = tv.modelWrap;
         inst.root.position.set(0, 0, 0);
-        inst.freeze();
-        this.staticInstances.push(inst);
+        inst.root.rotation.set(0, 0, 0);
+        tv.modelInstance = inst;
+        tv.isMirroredGltf = inst.rootNodes.some(
+          (n) => n instanceof TransformNode && n.scaling.z < 0,
+        );
+        tv.hullPivot = findNamedChildNode(inst.root, "HullPivot");
+        tv.turretPivot = findNamedChildNode(inst.root, "TurretPivot");
+        tv.barrelPivot = findNamedChildNode(inst.root, "BarrelPivot");
+        tv.hatchPivot = findNamedChildNode(inst.root, "HatchPivot");
+        tv.barrelRestZ = tv.barrelPivot ? tv.barrelPivot.position.z : 0;
+
+        for (const simId of TANK_TREAD_IDS) {
+          const lookupName = tv.isMirroredGltf ? TANK_TREAD_MIRROR_SWAP[simId] : simId;
+          const node = findNamedChildNode(inst.root, lookupName);
+          tv.treadNodes[simId] = node;
+          if (node) {
+            const glowMeshes = node
+              .getChildMeshes(false)
+              .filter((m) => m.name.includes("GlowCore") || m.name.includes("Glow"));
+            tv.treadGlowMeshes[simId] = glowMeshes;
+          }
+        }
       }
     }
   }
@@ -1771,9 +3157,12 @@ export class SquirrelWorldRenderer {
       pt.active = false;
       pt.mesh.setEnabled(false);
     }
-    for (const vis of this.agentVisuals) {
+    for (const vis of this.agentVisuals.values()) {
       vis.ragdollRotX = 0;
       vis.ragdollRotZ = 0;
+    }
+    if (this.bossTankVisual) {
+      this.bossTankVisual.recoilTimer = 0;
     }
   }
 
@@ -1868,7 +3257,6 @@ export class SquirrelWorldRenderer {
           if (ev.weaponId !== "rocket") {
             this.spawnTracer(ev.originX, ev.originY, ev.originZ, ev.hitX, ev.hitY, ev.hitZ);
           }
-          // Bright recoil-jetpack puff / muzzle spark
           this.spawnParticleBurst(
             ev.originX,
             ev.originY,
@@ -1908,6 +3296,71 @@ export class SquirrelWorldRenderer {
         case "trash-bin-hit":
           this.spawnParticleBurst(ev.x, ev.y, ev.z, 6, 4.0, 0.85, 9.0);
           break;
+        case "target-hit":
+          if (ev.wingCleared) {
+            this.screenShake = Math.max(this.screenShake, 0.2);
+          }
+          this.spawnParticleBurst(
+            ev.x,
+            ev.y,
+            ev.z,
+            ev.wingCleared ? 14 : 8,
+            ev.wingCleared ? 5.4 : 4.0,
+            ev.wingCleared ? 1.2 : 0.95,
+            6.5,
+          );
+          break;
+        case "water-splash":
+          this.spawnParticleBurst(ev.x, ev.y + 0.18, ev.z, 10, 4.6, 1.0, 9.5);
+          break;
+        case "slide-complete":
+          if (ev.allCompleted) {
+            this.screenShake = Math.max(this.screenShake, 0.24);
+          }
+          this.spawnParticleBurst(
+            ev.x,
+            ev.y + 0.35,
+            ev.z,
+            ev.allCompleted ? 16 : 10,
+            ev.allCompleted ? 5.8 : 4.4,
+            ev.allCompleted ? 1.25 : 1.0,
+            4.8,
+          );
+          break;
+        case "hazard-respawn":
+          this.screenShake = Math.max(this.screenShake, 0.24);
+          this.spawnParticleBurst(ev.x, ev.y + 0.25, ev.z, 12, 4.8, 1.05, 5.5);
+          break;
+        case "tank-fire":
+          this.screenShake = Math.max(this.screenShake, 0.28);
+          if (this.bossTankVisual) {
+            this.bossTankVisual.recoilTimer = 0.28;
+          }
+          this.spawnParticleBurst(ev.x, ev.y, ev.z, 10, 5.5, 1.3, 4.0);
+          break;
+        case "tank-tread-hit":
+          if (ev.destroyed) {
+            this.screenShake = Math.max(this.screenShake, 0.25);
+            this.spawnExplosion(ev.x, ev.y, ev.z, 2.0);
+          } else {
+            this.spawnParticleBurst(ev.x, ev.y, ev.z, 7, 4.4, 0.95, 8.0);
+          }
+          break;
+        case "tank-stunned":
+          this.screenShake = Math.max(this.screenShake, 0.36);
+          this.spawnExplosion(ev.x, ev.y + 0.2, ev.z, 2.8);
+          break;
+        case "tank-hatch-hit":
+          if (ev.defeated) {
+            this.screenShake = Math.max(this.screenShake, 0.5);
+            this.spawnExplosion(ev.x, ev.y, ev.z, 5.2);
+          } else if (ev.phaseCleared) {
+            this.screenShake = Math.max(this.screenShake, 0.38);
+            this.spawnExplosion(ev.x, ev.y, ev.z, 3.6);
+          } else {
+            this.spawnParticleBurst(ev.x, ev.y, ev.z, 8, 4.8, 1.05, 6.0);
+          }
+          break;
         case "player-damaged":
           this.screenShake = Math.max(this.screenShake, 0.26);
           break;
@@ -1923,6 +3376,10 @@ export class SquirrelWorldRenderer {
     }
 
     const dt = Math.max(0, Math.min(0.05, Number.isFinite(dtSeconds) ? dtSeconds : 0));
+
+    // Rebuild biome & stage-scoped geometry cleanly whenever levelId changes
+    this.rebuildStageIfNeeded();
+
     if (this.sim.worldRevision !== this.lastWorldRevision) {
       this.lastWorldRevision = this.sim.worldRevision;
       this.resetTransientVfx();
@@ -1935,11 +3392,35 @@ export class SquirrelWorldRenderer {
     this.animClock += animateWorld ? dt : 0;
     this.screenShake = Math.max(0, this.screenShake - dt * 1.85);
 
+    this.updateBiomeAnimations();
     this.updateSquirrelRig();
     this.updateAgents(vfxDt);
     this.updateCollectiblesAndProps();
+    this.updateStageMechanics(vfxDt);
     this.updateVfxPools(vfxDt);
     this.updateCamera();
+  }
+
+  private updateBiomeAnimations(): void {
+    const t = this.animClock;
+    if (this.lavaMat) {
+      const pulse = 0.88 + Math.sin(t * 2.4) * 0.12;
+      this.lavaMat.emissiveColor.set(1.0 * pulse, 0.35 * pulse, 0.12 * pulse);
+    }
+    if (this.waterMat) {
+      const shimmer = 0.5 + Math.sin(t * 2.1) * 0.5;
+      this.waterMat.emissiveColor.set(
+        0.05 + shimmer * 0.04,
+        0.28 + shimmer * 0.06,
+        0.4 + shimmer * 0.07,
+      );
+    }
+    if (this.flagPennant) {
+      this.flagPennant.rotation.y = Math.sin(t * 5.2) * 0.2;
+    }
+    if (this.skyCloudDeckRoot) {
+      this.skyCloudDeckRoot.position.x = Math.sin(t * 0.08) * 6.0;
+    }
   }
 
   private updateSquirrelRig(): void {
@@ -1949,7 +3430,6 @@ export class SquirrelWorldRenderer {
     sq.root.position.set(p.x, p.y, p.z);
     sq.root.rotation.y = p.facingYaw;
 
-    // Switch active weapon mesh on weapon change
     if (sq.lastWeaponId !== p.equippedWeapon) {
       sq.lastWeaponId = p.equippedWeapon;
       for (const wId of WEAPON_ORDER) {
@@ -1959,16 +3439,13 @@ export class SquirrelWorldRenderer {
       sq.muzzleFlashRoot.position.set(0, 0.14, muzzleZ);
     }
 
-    // Body tilt: inverted recoil-jetpack flip, dodge-roll spin, or bite lunge!
     const invert = p.jetpackInvertBlend;
     const dashSpin = p.dashTimer > 0 ? (1 - p.dashTimer / 0.22) * Math.PI * 2 : 0;
     const bitePitch = p.biteTimer > 0 ? Math.sin((p.biteTimer / 0.22) * Math.PI) * 0.52 : 0;
 
-    // During inverted recoil-jetpack flight, pitch body forward/inverted so the gun points downward!
     sq.tiltPivot.rotation.x = invert * 1.56 + bitePitch;
     sq.tiltPivot.rotation.z = dashSpin;
 
-    // Gun aim pitch + recoil kickback + snappy reload spin
     const spec = WEAPON_SPECS[p.equippedWeapon];
     const recoilFrac =
       p.recoilVisualTimer > 0
@@ -1977,14 +3454,12 @@ export class SquirrelWorldRenderer {
     const reloadSpin =
       p.reloadingTimer > 0 ? (1 - p.reloadingTimer / RELOAD_DURATION_SEC) * Math.PI * 2 : 0;
 
-    // When inverted, keep gun aligned straight downward; otherwise pitch toward camera aim
     const aimPitchOffset = invert > 0.25 ? 0.04 : clampNum(-p.pitch * 0.72, -0.75, 0.75);
     const gunSideOffset = lerpNum(0.095, 0.03, invert);
     sq.gunMount.position.set(gunSideOffset, 0.055 + recoilFrac * 0.025, 0.148 - recoilFrac * 0.065);
     sq.gunMount.rotation.x =
       aimPitchOffset - recoilFrac * (invert > 0.25 ? 0.1 : 0.26) + reloadSpin;
 
-    // Muzzle flash visibility & snappy jitter scale
     const showFlash = p.muzzleFlashTimer > 0;
     sq.muzzleFlashRoot.setEnabled(showFlash);
     if (showFlash) {
@@ -1995,7 +3470,6 @@ export class SquirrelWorldRenderer {
       sq.muzzleFlashRoot.rotation.z = this.animClock * 24;
     }
 
-    // Articulated limb animation (scurry cycle, airborne flutter, expressive fluffy tail)
     const speedXZ = Math.hypot(p.vx, p.vz);
     const runFactor = p.grounded ? Math.min(1, speedXZ / 5.5) : 0;
     const scurry = Math.sin(p.scurryPhase);
@@ -2032,10 +3506,22 @@ export class SquirrelWorldRenderer {
 
   private updateAgents(dt: number): void {
     const p = this.sim.player;
-    for (const agent of this.sim.agents) {
-      const vis = this.agentVisuals[agent.id];
-      if (!vis) continue;
+    const solids = this.sim.level.solids;
+    const activeIds = new Set<number>();
 
+    for (const agent of this.sim.agents) {
+      activeIds.add(agent.id);
+      let vis = this.agentVisuals.get(agent.id);
+      if (!vis) {
+        // Dynamically spawned reinforcement Agents (e.g., Tank Hangar Phase 2 & 3!)
+        vis = this.createAgentVisual(agent);
+        this.agentVisuals.set(agent.id, vis);
+        if (this.catalog.isReady() && this.catalog.getLoadedCount() > 0) {
+          this.populateSingleAgentModel(agent, vis);
+        }
+      }
+
+      vis.root.setEnabled(true);
       vis.root.position.set(agent.x, agent.y, agent.z);
       vis.root.rotation.y = agent.yaw;
 
@@ -2067,7 +3553,6 @@ export class SquirrelWorldRenderer {
         continue;
       }
 
-      // Upright active Agent
       vis.bodyPivot.position.set(0, 0, 0);
       vis.bodyPivot.rotation.set(0, 0, 0);
       vis.modelWrap.position.set(0, 0, 0);
@@ -2077,7 +3562,6 @@ export class SquirrelWorldRenderer {
         vis.bossRing.scaling.set(pulse, 0.35, pulse);
       }
 
-      // Limb animations by state
       const isMoving = agent.state === "patrol" || agent.state === "chase";
       const stride = isMoving
         ? Math.sin(this.animClock * (agent.state === "chase" ? 9.5 : 5.5) + agent.id)
@@ -2089,7 +3573,6 @@ export class SquirrelWorldRenderer {
       }
 
       if (agent.state === "staggered") {
-        // Panicked arms flung out/upward & knees wobbled (unmistakable Takedown cue!)
         const panic = Math.sin(this.animClock * 14 + agent.id) * 0.2;
         if (vis.torso) vis.torso.rotation.x = -0.1;
         if (vis.armLeft) {
@@ -2126,7 +3609,6 @@ export class SquirrelWorldRenderer {
         vis.weaponShoulder.rotation.x = restArmX;
       }
 
-      // Aim-telegraph laser sight beam pointing toward the squirrel (clipped cleanly against walls)
       if (agent.state === "aim_telegraph") {
         const ox = agent.x + Math.sin(agent.yaw) * 0.55;
         const oy = agent.y + 1.32;
@@ -2141,7 +3623,7 @@ export class SquirrelWorldRenderer {
         const nx = dx / rawDist;
         const ny = dy / rawDist;
         const nz = dz / rawDist;
-        const wallT = raycastWorldSolids(ox, oy, oz, nx, ny, nz, rawDist);
+        const wallT = raycastWorldSolids(ox, oy, oz, nx, ny, nz, rawDist, solids);
         const beamDist = Math.max(0.25, wallT ?? rawDist);
         const endX = ox + nx * beamDist;
         const endY = oy + ny * beamDist;
@@ -2161,7 +3643,6 @@ export class SquirrelWorldRenderer {
         vis.aimLaser.setEnabled(false);
       }
 
-      // Overhead marker (! for alert/aim, golden stagger indicator, golden boss badge)
       const markerKind: AgentVisual["lastMarkerKind"] =
         agent.state === "staggered"
           ? "stagger"
@@ -2188,30 +3669,40 @@ export class SquirrelWorldRenderer {
         vis.markerRoot.rotation.y = this.animClock * (markerKind === "stagger" ? 4.5 : 1.5);
       }
     }
+
+    // Hide any extra reinforcement visuals if stage was reset without switching levelId
+    for (const [id, vis] of this.agentVisuals) {
+      if (!activeIds.has(id)) {
+        vis.root.setEnabled(false);
+        vis.aimLaser.setEnabled(false);
+      }
+    }
   }
 
   private updateCollectiblesAndProps(): void {
     const t = this.animClock;
 
-    // 1. 6 Golden Acorns & Vault Forcefield Dome
+    // 1. Golden Acorns & unified lock domes (via sim.isGoldenAcornUnlocked)
     for (const g of this.sim.goldenAcorns) {
       const vis = this.goldenAcornVisuals[g.id];
       if (!vis) continue;
-      vis.root.setEnabled(!g.collected);
-      if (!g.collected) {
+      const unlocked = this.sim.isGoldenAcornUnlocked(g);
+      // Boss-phase acorns remain hidden until their Tank phase unlocks them
+      const visible = !g.collected && (g.lockKind !== "boss-phase" || unlocked);
+      vis.root.setEnabled(visible);
+      if (visible) {
         vis.root.position.set(g.x, g.y + Math.sin(t * 2.8 + g.id) * 0.14, g.z);
         vis.spinner.rotation.y = t * 1.9 + g.id;
         vis.haloRing.rotation.x = Math.PI * 0.5 + Math.sin(t * 2.2 + g.id) * 0.25;
         vis.haloRing.rotation.z = t * 1.4;
       }
-    }
-    if (this.vaultDomeMesh) {
-      const vaultAcorn = this.sim.goldenAcorns.find((g) => g.vaultProtected);
-      const showDome = Boolean(vaultAcorn && !vaultAcorn.collected && !this.sim.vaultUnlocked);
-      this.vaultDomeMesh.setEnabled(showDome);
-      if (showDome && this.vaultDomeMat) {
-        this.vaultDomeMat.alpha = 0.24 + Math.sin(t * 4.5) * 0.07;
-        this.vaultDomeMesh.rotation.y = t * 0.7;
+      if (vis.lockDomeMesh) {
+        const showDome = !g.collected && !unlocked;
+        vis.lockDomeMesh.setEnabled(showDome);
+        if (showDome && vis.lockDomeMat) {
+          vis.lockDomeMat.alpha = 0.24 + Math.sin(t * 4.5 + g.id) * 0.07;
+          vis.lockDomeMesh.rotation.y = t * 0.7;
+        }
       }
     }
 
@@ -2262,13 +3753,155 @@ export class SquirrelWorldRenderer {
       vis.root.setEnabled(!entity.exploded);
     }
 
-    // 6. Bouncy Patio Umbrellas
+    // 6. Bouncy Umbrellas / Pool Rings / Bounce Pads / Cloud Pads
     for (let i = 0; i < this.sim.umbrellas.length; i += 1) {
       const entity = this.sim.umbrellas[i];
       const vis = this.umbrellaVisuals[i];
       if (!entity || !vis) continue;
       const squash = entity.squashTimer > 0 ? Math.sin((entity.squashTimer / 0.28) * Math.PI) : 0;
       vis.canopy.scaling.set(1 + squash * 0.22, 1 - squash * 0.34, 1 + squash * 0.22);
+    }
+  }
+
+  private updateStageMechanics(dt: number): void {
+    // 1. Shootable Target Panels (Secret Bunker: red -> bright emerald green!)
+    for (let i = 0; i < this.sim.shootTargets.length; i += 1) {
+      const entity = this.sim.shootTargets[i];
+      const vis = this.shootTargetVisuals[i];
+      if (!entity || !vis) continue;
+      if (vis.lit !== entity.lit) {
+        vis.lit = entity.lit;
+        const mat = entity.lit ? this.targetGreenMat : this.targetRedMat;
+        if (mat) {
+          vis.outerDisc.material = mat;
+          vis.centerDot.material = mat;
+        }
+      }
+    }
+
+    // 2. Water Slide Chutes (Splash Zone: side rails & gate arch turn gleaming GOLD!)
+    for (let i = 0; i < this.sim.slideChutes.length; i += 1) {
+      const entity = this.sim.slideChutes[i];
+      const vis = this.slideChuteVisuals[i];
+      if (!entity || !vis) continue;
+      if (vis.completed !== entity.completed) {
+        vis.completed = entity.completed;
+        const mat = entity.completed ? this.slideGoldRailMat : this.slideDefaultRailMat;
+        if (mat) {
+          for (const rail of vis.rails) {
+            rail.material = mat;
+          }
+        }
+      }
+    }
+
+    // 3. Moving / Bobbing Sky Platforms (Platforms in the Sky)
+    for (let i = 0; i < this.sim.movingPlatforms.length; i += 1) {
+      const entity = this.sim.movingPlatforms[i];
+      const vis = this.movingPlatformVisuals[i];
+      if (!entity || !vis) continue;
+      vis.root.position.set(entity.x, entity.y, entity.z);
+    }
+
+    // 4. Father's Armored Tank Boss (Father's Tank Hangar)
+    if (this.sim.bossTank && this.bossTankVisual) {
+      this.updateBossTank(this.sim.bossTank, this.bossTankVisual, dt);
+    }
+  }
+
+  private updateBossTank(tank: BossTankEntity, tv: BossTankVisual, dt: number): void {
+    tv.recoilTimer = Math.max(0, tv.recoilTimer - dt);
+    const recoilNorm = tv.recoilTimer > 0 ? Math.sin((tv.recoilTimer / 0.28) * Math.PI) : 0;
+
+    tv.root.position.set(tank.x, tank.y, tank.z);
+    tv.root.rotation.y = tank.hullYaw;
+
+    const relTurretYaw = wrapAngleRad(tank.turretYaw - tank.hullYaw);
+    // Exact left-handed Babylon sign so rear-hinged hatch swings UP & BACK (~106 deg)
+    const hatchAngleX = -tank.hatchOpenBlend * 1.85;
+
+    if (tv.modelInstance) {
+      if (tv.hullPivot) {
+        tv.hullPivot.rotation.z = tank.state === "defeated" ? 0.08 : 0;
+      }
+      if (tv.turretPivot) {
+        tv.turretPivot.rotation.y = tv.isMirroredGltf ? -relTurretYaw : relTurretYaw;
+      }
+      if (tv.barrelPivot) {
+        tv.barrelPivot.position.z = tv.barrelRestZ - recoilNorm * 0.42;
+      }
+      if (tv.hatchPivot) {
+        tv.hatchPivot.rotation.x = hatchAngleX;
+      }
+      for (const tread of tank.treads) {
+        const glowMeshes = tv.treadGlowMeshes[tread.id];
+        if (glowMeshes && glowMeshes.length > 0) {
+          for (const m of glowMeshes) {
+            m.setEnabled(!tread.destroyed);
+          }
+        } else {
+          const node = tv.treadNodes[tread.id];
+          node?.setEnabled(!tread.destroyed);
+        }
+      }
+    } else {
+      tv.fallbackRoot.rotation.z = tank.state === "defeated" ? 0.08 : 0;
+      tv.fallbackTurret.rotation.y = relTurretYaw;
+      tv.fallbackBarrel.position.z = 1.85 - recoilNorm * 0.42;
+      tv.fallbackHatchPivot.rotation.x = hatchAngleX;
+      for (const tread of tank.treads) {
+        const pod = tv.fallbackTreadMeshes[tread.id];
+        pod.setEnabled(!tread.destroyed);
+      }
+    }
+
+    // Pulsing golden weak-point target halo floating above the open hatch when stunned!
+    const isStunned = tank.state === "stunned_hatch_open";
+    tv.hatchHalo.setEnabled(isStunned);
+    if (isStunned) {
+      const pulse = 1.0 + Math.sin(this.animClock * 7.5) * 0.14;
+      tv.hatchHalo.position.set(
+        tank.x,
+        tank.y + 2.88 + Math.sin(this.animClock * 5.2) * 0.12,
+        tank.z,
+      );
+      tv.hatchHalo.scaling.set(pulse, 0.35, pulse);
+      tv.hatchHalo.rotation.y = this.animClock * 2.4;
+    }
+
+    // Telegraphed red cannon laser sightline (clipped against hangar solids!)
+    const showLaser = tank.state !== "defeated" && tank.telegraphProgress > 0;
+    if (showLaser) {
+      const p = this.sim.player;
+      const muzzleDist = tv.modelInstance ? 3.1 : 2.5;
+      const ox = tank.x + Math.sin(tank.turretYaw) * muzzleDist;
+      const oy = tank.y + 1.88;
+      const oz = tank.z + Math.cos(tank.turretYaw) * muzzleDist;
+      const dx = p.x - ox;
+      const dy = p.y + 0.25 - oy;
+      const dz = p.z - oz;
+      const rawDist = Math.max(0.25, Math.hypot(dx, dy, dz));
+      const nx = dx / rawDist;
+      const ny = dy / rawDist;
+      const nz = dz / rawDist;
+      const wallT = raycastWorldSolids(ox, oy, oz, nx, ny, nz, rawDist, this.sim.level.solids);
+      const beamDist = Math.max(0.25, wallT ?? rawDist);
+      const endX = ox + nx * beamDist;
+      const endY = oy + ny * beamDist;
+      const endZ = oz + nz * beamDist;
+
+      tv.aimLaser.position.set(
+        ox + nx * (beamDist * 0.5),
+        oy + ny * (beamDist * 0.5),
+        oz + nz * (beamDist * 0.5),
+      );
+      tv.aimLaser.scaling.set(1, beamDist, 1);
+      this.tracerEndScratch.set(endX, endY, endZ);
+      tv.aimLaser.lookAt(this.tracerEndScratch);
+      tv.aimLaser.rotation.x += Math.PI * 0.5;
+      tv.aimLaser.setEnabled(true);
+    } else {
+      tv.aimLaser.setEnabled(false);
     }
   }
 
@@ -2283,7 +3916,7 @@ export class SquirrelWorldRenderer {
       }
     }
 
-    // 2. Live projectiles (rockets + agent bullets)
+    // 2. Live projectiles (rockets + agent bullets + fiery tank shells)
     const projectiles = this.sim.projectiles;
     for (let i = 0; i < this.projectileSlots.length; i += 1) {
       const slot = this.projectileSlots[i];
@@ -2305,7 +3938,10 @@ export class SquirrelWorldRenderer {
         this.tracerEndScratch.set(proj.x + proj.vx, proj.y + proj.vy, proj.z + proj.vz);
         slot.mesh.lookAt(this.tracerEndScratch);
       }
-      if (proj.kind === "rocket") {
+      if (proj.kind === "tank-shell") {
+        slot.mesh.scaling.set(1.55, 1.55, 2.5);
+        slot.mat.emissiveColor.set(1.0, 0.34, 0.08);
+      } else if (proj.kind === "rocket") {
         slot.mesh.scaling.set(1.2, 1.2, 2.2);
         slot.mat.emissiveColor.set(1.0, 0.45, 0.12);
       } else {
@@ -2334,6 +3970,7 @@ export class SquirrelWorldRenderer {
     }
 
     // 4. Pooled sparks & puffs
+    const isVoid = this.sim.level.floorHazard === "void";
     for (const pt of this.particles) {
       if (!pt.active) continue;
       pt.age += dt;
@@ -2345,7 +3982,8 @@ export class SquirrelWorldRenderer {
       }
       pt.vy -= pt.gravity * dt;
       pt.mesh.position.x += pt.vx * dt;
-      pt.mesh.position.y = Math.max(0.05, pt.mesh.position.y + pt.vy * dt);
+      const nextY = pt.mesh.position.y + pt.vy * dt;
+      pt.mesh.position.y = isVoid ? nextY : Math.max(0.05, nextY);
       pt.mesh.position.z += pt.vz * dt;
       const s = pt.baseScale * (1 - p * 0.75);
       pt.mesh.scaling.setAll(Math.max(0.05, s));
@@ -2355,13 +3993,23 @@ export class SquirrelWorldRenderer {
   private updateCamera(): void {
     const sim = this.sim;
     const p = sim.player;
+    const solids = sim.level.solids;
 
-    // 1. Title screen hero establishing shot (squirrel in right-foreground facing cul-de-sac & houses!)
+    // 1. Title screen hero establishing shot (driven by active level's titleCamera preset!)
     if (sim.mode === "menu") {
+      const preset = sim.level.titleCamera;
       const orbit = Math.sin(this.animClock * 0.35) * 0.22;
-      this.camera.fov = 0.88;
-      this.camera.position.set(p.x - 1.35 + orbit, p.y + 0.85, p.z - 2.35);
-      this.camLookScratch.set(p.x + 1.2, p.y + 0.95, p.z + 11.0);
+      this.camera.fov = preset.fov;
+      this.camera.position.set(
+        p.x + preset.camOffsetX + orbit,
+        p.y + preset.camOffsetY,
+        p.z + preset.camOffsetZ,
+      );
+      this.camLookScratch.set(
+        p.x + preset.lookOffsetX,
+        p.y + preset.lookOffsetY,
+        p.z + preset.lookOffsetZ,
+      );
       this.camera.setTarget(this.camLookScratch);
       return;
     }
@@ -2379,7 +4027,7 @@ export class SquirrelWorldRenderer {
       const rawX = focusX - Math.sin(camYaw) * dist;
       const rawY = focusY + 0.06;
       const rawZ = focusZ - Math.cos(camYaw) * dist;
-      const clamped = clampCameraAgainstSolids(focusX, focusY, focusZ, rawX, rawY, rawZ);
+      const clamped = clampCameraAgainstSolids(focusX, focusY, focusZ, rawX, rawY, rawZ, solids);
 
       const shakeX = Math.sin(this.animClock * 58) * this.screenShake * 0.14;
       const shakeY = Math.cos(this.animClock * 64) * this.screenShake * 0.14;
@@ -2391,14 +4039,13 @@ export class SquirrelWorldRenderer {
     }
 
     // 3. Dynamic over-the-shoulder 3rd-person camera (shared exact geometry with simulation crosshair convergence!)
-    const view = computeThirdPersonCamera(p, WORLD_SOLIDS);
+    const view = computeThirdPersonCamera(p, solids);
     this.camera.fov = view.fov;
 
     const shakeX = Math.sin(this.animClock * 55) * this.screenShake * 0.12;
     const shakeY = Math.cos(this.animClock * 61) * this.screenShake * 0.12;
     this.camera.position.set(view.camX + shakeX, view.camY + shakeY, view.camZ);
 
-    // Aim point along the squirrel's forward aim ray so the centered acorn reticle matches hitscan!
     this.camTargetScratch.set(view.targetX, view.targetY, view.targetZ);
     this.camera.setTarget(this.camTargetScratch);
   }
@@ -2409,40 +4056,35 @@ export class SquirrelWorldRenderer {
     }
     this.disposed = true;
 
+    // 1. Dispose all stage-scoped GPU resources
+    this.disposeStageGeometry();
+    this.builtLevelId = null;
+
+    // 2. Dispose persistent hero & pooled model instances
     this.squirrel.modelInstance?.dispose();
     for (const wId of WEAPON_ORDER) {
       this.squirrel.weaponInstances[wId]?.dispose();
     }
-    for (const vis of this.agentVisuals) {
-      vis.modelInstance?.dispose();
-      vis.weaponInstance?.dispose();
-    }
-    for (const gVis of this.goldenAcornVisuals) {
-      gVis.modelInstance?.dispose();
-    }
     for (const slot of this.brownAcornSlots) {
       slot.modelInstance?.dispose();
     }
-    for (const wp of this.weaponPickupVisuals) {
-      wp.modelInstance?.dispose();
-    }
-    for (const bin of this.trashBinVisuals) {
-      bin.modelInstance?.dispose();
-    }
-    for (const inst of this.staticInstances) {
-      inst.dispose();
-    }
+
+    // 3. Dispose persistent particles, meshes, nodes & materials
     for (const pt of this.particles) {
       pt.mesh.dispose();
     }
     this.particleProto.dispose();
-    for (const mesh of this.staticMeshes) {
-      mesh.dispose();
+    for (const mesh of this.persistentMeshes) {
+      if (!mesh.isDisposed()) {
+        mesh.dispose();
+      }
     }
-    for (const node of this.ownedNodes) {
-      node.dispose();
+    for (const node of this.persistentNodes) {
+      if (!node.isDisposed()) {
+        node.dispose();
+      }
     }
-    for (const mat of this.materials) {
+    for (const mat of this.persistentMaterials) {
       mat.dispose();
     }
 

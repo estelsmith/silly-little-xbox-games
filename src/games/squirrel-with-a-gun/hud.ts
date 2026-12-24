@@ -7,6 +7,7 @@ import {
   WEAPON_SPECS,
   type WeaponId,
 } from "./config.ts";
+import { getLevelDefinition, getNextLevelId, LEVEL_ORDER, type LevelId } from "./levels.ts";
 import type {
   EndOptionId,
   GameMode,
@@ -53,7 +54,7 @@ const PAUSE_CONTROL_ROWS: readonly PauseControlRow[] = [
   { action: "Pause / Resume", xboxTokens: [{ glyph: "MENU" }], keyboardKeys: ["Esc"] },
 ];
 
-const PAUSE_TIPS: readonly PauseTipSpec[] = [
+const BASE_PAUSE_TIPS: readonly PauseTipSpec[] = [
   {
     title: "RECOIL-JETPACK FLIGHT",
     colorHex: "#fbbf24",
@@ -96,16 +97,6 @@ const PAUSE_TIPS: readonly PauseTipSpec[] = [
       " for a slow-mo finisher that refills your mag & heals +1 heart!",
     ],
   },
-  {
-    title: "THE AGENCY VAULT",
-    colorHex: "#fb7185",
-    xboxTokens: [
-      "Defeat Boss Agent Vance at the central Gazebo (or snag 4 Golden Acorns) to drop the Vault shield and claim the final Golden Acorn!",
-    ],
-    keyboardParts: [
-      "Defeat Boss Agent Vance at the central Gazebo (or snag 4 Golden Acorns) to drop the Vault shield and claim the final Golden Acorn!",
-    ],
-  },
 ];
 
 const HUD_STYLES = `
@@ -136,8 +127,16 @@ const HUD_STYLES = `
   position: absolute;
   top: 20px;
   left: 24px;
-  padding: 12px 18px;
-  min-width: 268px;
+  padding: 10px 18px 12px;
+  min-width: 276px;
+}
+.sq-stage-label {
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 1.5px;
+  text-transform: uppercase;
+  color: #94a3b8;
+  margin-bottom: 6px;
 }
 .sq-status-top {
   display: flex;
@@ -201,39 +200,78 @@ const HUD_STYLES = `
   top: 20px;
   left: 50%;
   transform: translateX(-50%);
-  width: 390px;
-  padding: 10px 16px;
-  background: rgba(15, 23, 42, 0.9);
-  border: 2px solid rgba(248, 113, 113, 0.72);
+  width: 560px;
+  padding: 10px 18px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 2px solid rgba(248, 113, 113, 0.78);
   border-radius: 12px;
   display: none;
+}
+.sq-boss-bar.tank-stunned {
+  border-color: #fde047;
+  box-shadow: 0 0 22px rgba(250, 204, 21, 0.42);
 }
 .sq-boss-head {
   display: flex;
   justify-content: space-between;
   align-items: baseline;
+  gap: 14px;
   font-size: 13px;
   font-weight: 900;
-  letter-spacing: 1.4px;
+  letter-spacing: 1.1px;
   text-transform: uppercase;
   color: #fecaca;
+  white-space: nowrap;
+}
+.sq-boss-bar.tank-stunned .sq-boss-head {
+  color: #fef08a;
 }
 .sq-boss-track {
   margin-top: 6px;
-  height: 10px;
+  height: 11px;
   border-radius: 999px;
   background: rgba(30, 41, 59, 0.95);
   overflow: hidden;
   border: 1px solid rgba(248, 113, 113, 0.45);
+}
+.sq-boss-bar.tank-stunned .sq-boss-track {
+  border-color: rgba(250, 204, 21, 0.65);
 }
 .sq-boss-fill {
   height: 100%;
   width: 100%;
   background: linear-gradient(90deg, #dc2626, #f59e0b);
 }
+.sq-boss-bar.tank-stunned .sq-boss-fill {
+  background: linear-gradient(90deg, #f59e0b, #fde047);
+}
+.sq-stage-objective {
+  position: absolute;
+  top: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 7px 18px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1.5px solid rgba(56, 189, 248, 0.7);
+  color: #e0f2fe;
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 1.3px;
+  text-transform: uppercase;
+  white-space: nowrap;
+  display: none;
+}
+.sq-stage-objective.below-boss {
+  top: 78px;
+}
+.sq-stage-objective.complete {
+  border-color: #fbbf24;
+  color: #fef08a;
+}
 .sq-toast {
   position: absolute;
-  top: 86px;
+  top: 114px;
   left: 50%;
   transform: translateX(-50%);
   padding: 9px 22px;
@@ -511,7 +549,7 @@ const HUD_STYLES = `
     90deg,
     rgba(12, 22, 42, 0.84) 0%,
     rgba(12, 22, 42, 0.42) 44%,
-    rgba(12, 22, 42, 0.06) 76%
+    rgba(12, 22, 42, 0.08) 76%
   );
   align-items: stretch;
   justify-content: flex-start;
@@ -519,10 +557,15 @@ const HUD_STYLES = `
 .sq-title-shell {
   width: 100%;
   height: 100%;
-  padding: 46px 56px 48px;
+  padding: 36px 48px 30px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
+  align-items: stretch;
+}
+.sq-title-top {
+  display: flex;
+  flex-direction: column;
   align-items: flex-start;
 }
 .sq-title-badge {
@@ -534,12 +577,12 @@ const HUD_STYLES = `
   color: #fde047;
   font-size: 13px;
   font-weight: 900;
-  letter-spacing: 2.2px;
+  letter-spacing: 2.1px;
   text-transform: uppercase;
 }
 .sq-main-title {
-  margin: 12px 0 0;
-  font-size: 56px;
+  margin: 10px 0 0;
+  font-size: 52px;
   font-weight: 900;
   letter-spacing: 1px;
   line-height: 1.02;
@@ -549,10 +592,10 @@ const HUD_STYLES = `
 .sq-title-pills {
   display: flex;
   gap: 10px;
-  margin-top: 16px;
+  margin-top: 14px;
 }
 .sq-pill-chip {
-  padding: 6px 14px;
+  padding: 5px 13px;
   border-radius: 999px;
   background: rgba(15, 23, 42, 0.88);
   border: 1.5px solid rgba(251, 191, 36, 0.45);
@@ -567,18 +610,18 @@ const HUD_STYLES = `
   align-items: flex-start;
 }
 .sq-sidebar-btn {
-  width: 316px;
-  min-height: 54px;
+  width: 288px;
+  min-height: 50px;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 12px 22px;
+  padding: 11px 20px;
   border-radius: 12px;
   background: rgba(15, 23, 42, 0.92);
   border: 2px solid rgba(148, 163, 184, 0.4);
   color: #f1f5f9;
   font-family: inherit;
-  font-size: 18px;
+  font-size: 17px;
   font-weight: 900;
   letter-spacing: 0.6px;
   text-transform: uppercase;
@@ -591,6 +634,108 @@ const HUD_STYLES = `
   color: #ffffff;
   box-shadow: 0 0 22px rgba(251, 191, 36, 0.42);
 }
+.sq-stage-selector-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+.sq-stage-selector-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 1.6px;
+  text-transform: uppercase;
+  color: #e2e8f0;
+}
+.sq-stage-selector-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  color: #cbd5e1;
+  font-size: 12px;
+  font-weight: 800;
+}
+.sq-stage-strip {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 12px;
+  width: 100%;
+}
+.sq-stage-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  text-align: left;
+  padding: 11px 14px;
+  min-height: 110px;
+  border-radius: 13px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 2px solid rgba(148, 163, 184, 0.38);
+  color: #f8fafc;
+  font-family: inherit;
+  cursor: pointer;
+  pointer-events: auto;
+  transition: transform 110ms ease-out, border-color 110ms ease-out;
+}
+.sq-stage-card.selected {
+  transform: translateY(-4px);
+  border-color: #fde047;
+  background: rgba(24, 34, 58, 0.96);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45), 0 0 18px rgba(251, 191, 36, 0.35);
+}
+.sq-stage-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.sq-stage-num {
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 1.4px;
+  text-transform: uppercase;
+  color: #fde047;
+}
+.sq-stage-acorns {
+  font-size: 12px;
+  font-weight: 900;
+  color: #fef08a;
+  font-variant-numeric: tabular-nums;
+}
+.sq-stage-name {
+  margin-top: 4px;
+  font-size: 15px;
+  font-weight: 900;
+  color: #ffffff;
+  line-height: 1.15;
+}
+.sq-stage-sub {
+  margin-top: 2px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #94a3b8;
+}
+.sq-stage-meta {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.7px;
+  color: #cbd5e1;
+  font-variant-numeric: tabular-nums;
+}
+.sq-stage-meta.cleared {
+  color: #86efac;
+}
 .sq-pause-shell {
   width: 100%;
   height: 100%;
@@ -602,7 +747,7 @@ const HUD_STYLES = `
   gap: 32px;
 }
 .sq-pause-left {
-  width: 316px;
+  width: 300px;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -683,7 +828,7 @@ const HUD_STYLES = `
 }
 .sq-end-card {
   width: 660px;
-  padding: 34px 40px;
+  padding: 30px 40px;
   background: rgba(15, 23, 42, 0.96);
   border: 2px solid #fbbf24;
   border-radius: 18px;
@@ -705,7 +850,7 @@ const HUD_STYLES = `
 }
 .sq-end-title {
   margin: 8px 0 0;
-  font-size: 44px;
+  font-size: 42px;
   font-weight: 900;
   letter-spacing: 1.2px;
   color: #ffffff;
@@ -715,20 +860,20 @@ const HUD_STYLES = `
   align-items: center;
   justify-content: center;
   gap: 18px;
-  margin: 18px 0;
-  padding: 14px 20px;
+  margin: 16px 0;
+  padding: 12px 20px;
   border-radius: 14px;
   background: rgba(30, 41, 59, 0.9);
   border: 1.5px solid rgba(251, 191, 36, 0.45);
 }
 .sq-rank-badge {
-  width: 58px;
-  height: 58px;
+  width: 56px;
+  height: 56px;
   border-radius: 14px;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 34px;
+  font-size: 32px;
   font-weight: 900;
   background: linear-gradient(180deg, #f59e0b, #b45309);
   border: 2px solid #fef08a;
@@ -744,7 +889,7 @@ const HUD_STYLES = `
   color: #fde047;
 }
 .sq-rank-score {
-  font-size: 30px;
+  font-size: 28px;
   font-weight: 900;
   color: #ffffff;
   font-variant-numeric: tabular-nums;
@@ -753,16 +898,16 @@ const HUD_STYLES = `
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 10px;
-  margin: 16px 0 22px;
+  margin: 14px 0 18px;
 }
 .sq-stat-box {
   background: rgba(30, 41, 59, 0.88);
   border: 1px solid rgba(148, 163, 184, 0.35);
   border-radius: 12px;
-  padding: 12px 10px;
+  padding: 10px 10px;
 }
 .sq-stat-val {
-  font-size: 24px;
+  font-size: 22px;
   font-weight: 900;
   color: #ffffff;
   font-variant-numeric: tabular-nums;
@@ -778,7 +923,7 @@ const HUD_STYLES = `
 .sq-end-actions {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   align-items: center;
 }
 `;
@@ -809,6 +954,18 @@ interface ReloadRingNodes {
   readonly progressCircle: Element;
 }
 
+interface StageCardNodes {
+  readonly id: LevelId;
+  readonly btn: HTMLButtonElement;
+  readonly acornsEl: HTMLSpanElement;
+  readonly metaEl: HTMLDivElement;
+}
+
+interface EndButtonNode {
+  readonly id: EndOptionId;
+  readonly btn: HTMLButtonElement;
+}
+
 export class SquirrelHud {
   private readonly sim: SquirrelSimulation;
   private readonly styleEl: HTMLStyleElement | null;
@@ -818,13 +975,16 @@ export class SquirrelHud {
   private readonly letterboxTopEl: HTMLDivElement | null = null;
   private readonly letterboxBottomEl: HTMLDivElement | null = null;
   private readonly takedownBannerEl: HTMLDivElement | null = null;
+  private readonly stageLabelEl: HTMLDivElement | null = null;
   private readonly goldenPillEl: HTMLDivElement | null = null;
   private readonly brownCountEl: HTMLDivElement | null = null;
   private readonly heartEls: HTMLDivElement[] = [];
   private readonly wantedEl: HTMLDivElement | null = null;
   private readonly bossBarEl: HTMLDivElement | null = null;
+  private readonly bossNameEl: HTMLSpanElement | null = null;
   private readonly bossHpTextEl: HTMLSpanElement | null = null;
   private readonly bossFillEl: HTMLDivElement | null = null;
+  private readonly stageObjectiveEl: HTMLDivElement | null = null;
   private readonly toastEl: HTMLDivElement | null = null;
   private readonly reticleWrapEl: HTMLDivElement | null = null;
   private readonly reloadRings: ReloadRingNodes[] = [];
@@ -836,7 +996,12 @@ export class SquirrelHud {
   private readonly bottomHintsEl: HTMLDivElement | null = null;
 
   private readonly titleOverlay: HTMLDivElement | null = null;
+  private readonly titleBadgeEl: HTMLDivElement | null = null;
+  private readonly titleChipEls: HTMLSpanElement[] = [];
   private readonly titleButtons: HTMLButtonElement[] = [];
+  private readonly stageSelectorHintEl: HTMLDivElement | null = null;
+  private readonly stageCards: StageCardNodes[] = [];
+
   private readonly pauseOverlay: HTMLDivElement | null = null;
   private readonly pauseButtons: HTMLButtonElement[] = [];
   private readonly pauseCtrlListEl: HTMLDivElement | null = null;
@@ -854,11 +1019,12 @@ export class SquirrelHud {
   private readonly endGoldenEl: HTMLDivElement | null = null;
   private readonly endTakedownsEl: HTMLDivElement | null = null;
   private readonly endAcornsEl: HTMLDivElement | null = null;
-  private readonly endButtons: HTMLButtonElement[] = [];
+  private readonly endButtons: EndButtonNode[] = [];
 
   private lastMode: GameMode | null = null;
   private lastTakedownActive: boolean | null = null;
   private lastInputModeSig = "";
+  private lastTitleStageSig = "";
   private lastPauseGuideSig = "";
   private lastTitleSelected = -1;
   private lastPauseSelected = -1;
@@ -866,6 +1032,7 @@ export class SquirrelHud {
   private lastEndSig = "";
   private lastStatusSig = "";
   private lastBossSig = "";
+  private lastObjectiveSig = "";
   private lastReticleSig = "";
   private lastAmmoArcSig = "";
   private lastWeaponSig = "";
@@ -927,6 +1094,12 @@ export class SquirrelHud {
     // Top-left status bar
     const topLeft = doc.createElement("div");
     topLeft.className = "sq-panel sq-top-left";
+    const stageLabel = doc.createElement("div");
+    stageLabel.className = "sq-stage-label";
+    stageLabel.dataset["stageLabel"] = "true";
+    topLeft.appendChild(stageLabel);
+    this.stageLabelEl = stageLabel;
+
     const statusTop = doc.createElement("div");
     statusTop.className = "sq-status-top";
     const goldenPill = doc.createElement("div");
@@ -960,7 +1133,7 @@ export class SquirrelHud {
     this.brownCountEl = brownCount;
     this.wantedEl = wanted;
 
-    // Boss HP bar (Agent Vance)
+    // Boss HP bar (Agent Bosses & Father's Tank)
     const bossBar = doc.createElement("div");
     bossBar.className = "sq-boss-bar";
     bossBar.dataset["bossBar"] = "true";
@@ -980,8 +1153,16 @@ export class SquirrelHud {
     bossBar.appendChild(bossTrack);
     gameplay.appendChild(bossBar);
     this.bossBarEl = bossBar;
+    this.bossNameEl = bossName;
     this.bossHpTextEl = bossHpText;
     this.bossFillEl = bossFill;
+
+    // Stage Mechanic Objective Pill (Targets / Slides / Sky Islands)
+    const stageObjective = doc.createElement("div");
+    stageObjective.className = "sq-stage-objective";
+    stageObjective.dataset["stageObjective"] = "true";
+    gameplay.appendChild(stageObjective);
+    this.stageObjectiveEl = stageObjective;
 
     // Toast banner
     const toast = doc.createElement("div");
@@ -1003,7 +1184,6 @@ export class SquirrelHud {
     diegeticArc.className = "sq-diegetic-arc";
     diegeticArc.dataset["ammoArc"] = "true";
 
-    // 4 Golden Reload Circle rings on inner left curve
     for (let i = 0; i < MAX_RELOAD_CIRCLES; i += 1) {
       const t = i / (MAX_RELOAD_CIRCLES - 1);
       const curveX = Math.round(Math.sin(t * Math.PI) * 10);
@@ -1013,7 +1193,6 @@ export class SquirrelHud {
       this.reloadRings.push(ringNodes);
     }
 
-    // 12 reusable Bullet Pips on outer curved track
     for (let i = 0; i < MAX_BULLET_PIPS; i += 1) {
       const pip = doc.createElement("div");
       pip.className = "sq-bullet-pip";
@@ -1068,7 +1247,7 @@ export class SquirrelHud {
     gameplay.appendChild(bottomHints);
     this.bottomHintsEl = bottomHints;
 
-    // --- Title / Start Overlay ---
+    // --- Title / Start Overlay + 5-Stage Level Selector ---
     const titleOverlay = doc.createElement("div");
     titleOverlay.className = "sq-overlay title-backdrop";
     titleOverlay.dataset["titleOverlay"] = "true";
@@ -1076,24 +1255,26 @@ export class SquirrelHud {
     titleShell.className = "sq-title-shell";
 
     const titleTop = doc.createElement("div");
+    titleTop.className = "sq-title-top";
     const badge = doc.createElement("div");
     badge.className = "sq-title-badge";
-    badge.textContent = "SUBURBAN SANDBOX HEIST";
+    badge.dataset["titleStageBadge"] = "true";
     const mainTitle = doc.createElement("h1");
     mainTitle.className = "sq-main-title";
     mainTitle.textContent = GAME_TITLE;
     const pillRow = doc.createElement("div");
     pillRow.className = "sq-title-pills";
-    for (const label of ["Recoil Jetpack", "Bite & Takedown", "6 Golden Acorns"]) {
+    for (let i = 0; i < 3; i += 1) {
       const chip = doc.createElement("span");
       chip.className = "sq-pill-chip";
-      chip.textContent = label;
       pillRow.appendChild(chip);
+      this.titleChipEls.push(chip);
     }
     titleTop.appendChild(badge);
     titleTop.appendChild(mainTitle);
     titleTop.appendChild(pillRow);
     titleShell.appendChild(titleTop);
+    this.titleBadgeEl = badge;
 
     const titleMenu = doc.createElement("div");
     titleMenu.className = "sq-sidebar-menu";
@@ -1122,6 +1303,75 @@ export class SquirrelHud {
       this.titleButtons.push(btn);
     }
     titleShell.appendChild(titleMenu);
+
+    // 5-Stage Level Selector Strip
+    const selectorWrap = doc.createElement("div");
+    selectorWrap.className = "sq-stage-selector-wrap";
+    selectorWrap.dataset["stageSelector"] = "true";
+
+    const selectorHead = doc.createElement("div");
+    selectorHead.className = "sq-stage-selector-head";
+    const selectorLabel = doc.createElement("span");
+    selectorLabel.textContent = "SELECT HEIST STAGE";
+    const selectorHint = doc.createElement("div");
+    selectorHint.className = "sq-stage-selector-hint";
+    selectorHint.dataset["stageSelectorHint"] = "true";
+    selectorHead.appendChild(selectorLabel);
+    selectorHead.appendChild(selectorHint);
+    selectorWrap.appendChild(selectorHead);
+    this.stageSelectorHintEl = selectorHint;
+
+    const strip = doc.createElement("div");
+    strip.className = "sq-stage-strip";
+    for (const id of LEVEL_ORDER) {
+      const lvl = getLevelDefinition(id);
+      const card = doc.createElement("button");
+      card.type = "button";
+      card.tabIndex = -1;
+      card.className = "sq-stage-card";
+      card.dataset["stageCard"] = id;
+
+      const topRow = doc.createElement("div");
+      topRow.className = "sq-stage-card-top";
+      const numEl = doc.createElement("span");
+      numEl.className = "sq-stage-num";
+      numEl.textContent = `STAGE ${String(lvl.stageNumber)}`;
+      const acornsEl = doc.createElement("span");
+      acornsEl.className = "sq-stage-acorns";
+      acornsEl.textContent = `★ 0/${String(lvl.goldenAcorns.length)}`;
+      topRow.appendChild(numEl);
+      topRow.appendChild(acornsEl);
+
+      const nameEl = doc.createElement("div");
+      nameEl.className = "sq-stage-name";
+      nameEl.textContent = lvl.title;
+
+      const subEl = doc.createElement("div");
+      subEl.className = "sq-stage-sub";
+      subEl.textContent = lvl.subtitle;
+
+      const metaEl = doc.createElement("div");
+      metaEl.className = "sq-stage-meta";
+      metaEl.textContent = "OPEN";
+
+      card.appendChild(topRow);
+      card.appendChild(nameEl);
+      card.appendChild(subEl);
+      card.appendChild(metaEl);
+
+      card.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (this.sim.levelId !== id) {
+          this.sim.setLevel(id, true);
+        }
+      });
+
+      strip.appendChild(card);
+      this.stageCards.push({ id, btn: card, acornsEl, metaEl });
+    }
+    selectorWrap.appendChild(strip);
+    titleShell.appendChild(selectorWrap);
+
     titleOverlay.appendChild(titleShell);
     root.appendChild(titleOverlay);
     this.titleOverlay = titleOverlay;
@@ -1144,7 +1394,8 @@ export class SquirrelHud {
     pauseMenu.className = "sq-sidebar-menu";
     const pauseDefs: readonly { readonly id: PauseOptionId; readonly label: string }[] = [
       { id: "resume", label: "Resume" },
-      { id: "restart", label: "Restart Heist" },
+      { id: "restart", label: "Restart Stage" },
+      { id: "stage-select", label: "Change Stage" },
       { id: "launcher", label: "Return to Launcher" },
     ];
     for (let i = 0; i < pauseDefs.length; i += 1) {
@@ -1257,12 +1508,12 @@ export class SquirrelHud {
     const endActions = doc.createElement("div");
     endActions.className = "sq-end-actions";
     const endDefs: readonly { readonly id: EndOptionId; readonly label: string }[] = [
+      { id: "next-stage", label: "Next Stage" },
       { id: "restart", label: "Play Again" },
+      { id: "stage-select", label: "Change Stage" },
       { id: "launcher", label: "Return to Launcher" },
     ];
-    for (let i = 0; i < endDefs.length; i += 1) {
-      const def = endDefs[i];
-      if (!def) continue;
+    for (const def of endDefs) {
       const btn = doc.createElement("button");
       btn.type = "button";
       btn.tabIndex = -1;
@@ -1270,15 +1521,23 @@ export class SquirrelHud {
       btn.dataset["endOption"] = def.id;
       btn.textContent = def.label;
       btn.addEventListener("mouseenter", () => {
-        this.sim.setEndSelectedIndex(i);
+        const opts = this.sim.getAvailableEndOptions();
+        const idx = opts.indexOf(def.id);
+        if (idx >= 0) {
+          this.sim.setEndSelectedIndex(idx);
+        }
       });
       btn.addEventListener("click", (e) => {
         e.stopPropagation();
-        this.sim.endSelectedIndex = i;
+        const opts = this.sim.getAvailableEndOptions();
+        const idx = opts.indexOf(def.id);
+        if (idx >= 0) {
+          this.sim.endSelectedIndex = idx;
+        }
         this.sim.activateEndOption(def.id);
       });
       endActions.appendChild(btn);
-      this.endButtons.push(btn);
+      this.endButtons.push({ id: def.id, btn });
     }
     endCard.appendChild(endActions);
     endOverlay.appendChild(endCard);
@@ -1300,7 +1559,6 @@ export class SquirrelHud {
     svg.setAttribute("width", "48");
     svg.setAttribute("height", "52");
 
-    // Acorn stem + cap outline
     const cap = createSvgElement(doc, "path");
     cap.setAttribute("d", "M24 4 L24 9 M11 18 C11 11 37 11 37 18 L35 21 L13 21 Z");
     cap.setAttribute("fill", "none");
@@ -1310,7 +1568,6 @@ export class SquirrelHud {
     cap.setAttribute("stroke-linejoin", "round");
     cap.setAttribute("class", "sq-acorn-stroke");
 
-    // Acorn nut lower outline
     const body = createSvgElement(doc, "path");
     body.setAttribute("d", "M14 22 C13 35 19 43 24 47 C29 43 35 35 34 22");
     body.setAttribute("fill", "none");
@@ -1319,7 +1576,6 @@ export class SquirrelHud {
     body.setAttribute("stroke-linecap", "round");
     body.setAttribute("class", "sq-acorn-stroke");
 
-    // Center crisp dot
     const dot = createSvgElement(doc, "circle");
     dot.setAttribute("cx", "24");
     dot.setAttribute("cy", "28");
@@ -1385,6 +1641,26 @@ export class SquirrelHud {
     const scaleY = fittedHeight / LOGICAL_H;
     const scale = Math.max(0.25, Math.min(scaleX, scaleY));
     this.root.style.transform = `translate(-50%, -50%) scale(${String(scale)})`;
+  }
+
+  private renderStageSelectorHint(useXboxControls: boolean): void {
+    if (!this.stageSelectorHintEl) return;
+    const doc = this.stageSelectorHintEl.ownerDocument;
+    this.stageSelectorHintEl.textContent = "";
+    if (useXboxControls) {
+      appendInlineHintElements(
+        doc,
+        this.stageSelectorHintEl,
+        [{ glyph: "LB" }, { glyph: "RB" }, " / ", { glyph: "DPAD" }, " Switch Stage"],
+        { sizePx: 17, inline: true },
+      );
+    } else {
+      this.stageSelectorHintEl.appendChild(createKeycap(doc, "A"));
+      this.stageSelectorHintEl.appendChild(createKeycap(doc, "D"));
+      const txt = doc.createElement("span");
+      txt.textContent = "or Click Stage";
+      this.stageSelectorHintEl.appendChild(txt);
+    }
   }
 
   private renderBottomHints(useXboxControls: boolean): void {
@@ -1459,7 +1735,16 @@ export class SquirrelHud {
       this.pauseCtrlListEl.appendChild(rowEl);
     }
 
-    for (const tip of PAUSE_TIPS) {
+    const lvl = this.sim.level;
+    const stageTip: PauseTipSpec = {
+      title: lvl.pauseTipTitle,
+      colorHex: lvl.pauseTipColorHex,
+      xboxTokens: [lvl.pauseTipText],
+      keyboardParts: [lvl.pauseTipText],
+    };
+    const allTips: readonly PauseTipSpec[] = [...BASE_PAUSE_TIPS, stageTip];
+
+    for (const tip of allTips) {
       const item = doc.createElement("div");
       const titleEl = doc.createElement("div");
       titleEl.className = "sq-tip-title";
@@ -1487,6 +1772,47 @@ export class SquirrelHud {
     }
   }
 
+  private updateTitleStageSelector(): void {
+    const sim = this.sim;
+    const progressSig = LEVEL_ORDER.map((id) => {
+      const rec = sim.levelProgress[id];
+      return `${String(rec.bestGoldenAcorns)}:${rec.cleared ? "1" : "0"}:${String(rec.bestClearTimeSec ?? "-")}:${rec.bestRank ?? "-"}`;
+    }).join("|");
+    const sig = `${sim.levelId}|${progressSig}`;
+    if (sig === this.lastTitleStageSig) {
+      return;
+    }
+    this.lastTitleStageSig = sig;
+
+    const lvl = sim.level;
+    if (this.titleBadgeEl) {
+      this.titleBadgeEl.textContent = lvl.badge;
+      this.titleBadgeEl.style.borderColor = lvl.theme.accentHex;
+    }
+    for (let i = 0; i < this.titleChipEls.length; i += 1) {
+      const chip = this.titleChipEls[i];
+      if (chip) {
+        chip.textContent = lvl.featureChips[i] ?? "";
+      }
+    }
+
+    for (const card of this.stageCards) {
+      const rec = sim.levelProgress[card.id];
+      const def = getLevelDefinition(card.id);
+      card.btn.classList.toggle("selected", card.id === sim.levelId);
+      card.acornsEl.textContent = `★ ${String(rec.bestGoldenAcorns)}/${String(def.goldenAcorns.length)}`;
+      card.metaEl.classList.toggle("cleared", rec.cleared);
+      if (rec.cleared) {
+        const timeStr =
+          rec.bestClearTimeSec !== null ? formatHeistClock(rec.bestClearTimeSec) : "CLEARED";
+        const rankStr = rec.bestRank ? ` • RANK ${rec.bestRank}` : "";
+        card.metaEl.textContent = `${timeStr}${rankStr}`;
+      } else {
+        card.metaEl.textContent = "OPEN";
+      }
+    }
+  }
+
   update(useXboxControls: boolean, pointerLocked = true): void {
     if (this.disposed || !this.root) {
       return;
@@ -1497,6 +1823,7 @@ export class SquirrelHud {
       this.lastInputModeSig = inputMode;
       this.root.dataset["inputMode"] = inputMode;
       this.renderBottomHints(useXboxControls);
+      this.renderStageSelectorHint(useXboxControls);
     }
 
     const takedownActive = sim.mode === "playing" && sim.activeTakedown !== null;
@@ -1516,6 +1843,10 @@ export class SquirrelHud {
       this.titleOverlay?.classList.toggle("visible", sim.mode === "menu");
       this.pauseOverlay?.classList.toggle("visible", sim.mode === "paused");
       this.endOverlay?.classList.toggle("visible", sim.mode === "victory" || sim.mode === "defeat");
+      // Force selection refresh on mode switch
+      this.lastEndSelected = -1;
+      this.lastPauseSelected = -1;
+      this.lastTitleSelected = -1;
     }
 
     if (takedownActive) {
@@ -1523,6 +1854,7 @@ export class SquirrelHud {
     }
 
     if (sim.mode === "menu") {
+      this.updateTitleStageSelector();
       if (this.lastTitleSelected !== sim.menuSelectedIndex) {
         this.lastTitleSelected = sim.menuSelectedIndex;
         for (let i = 0; i < this.titleButtons.length; i += 1) {
@@ -1533,8 +1865,9 @@ export class SquirrelHud {
     }
 
     if (sim.mode === "paused") {
-      if (this.lastPauseGuideSig !== inputMode) {
-        this.lastPauseGuideSig = inputMode;
+      const pauseSig = `${inputMode}:${sim.levelId}`;
+      if (this.lastPauseGuideSig !== pauseSig) {
+        this.lastPauseGuideSig = pauseSig;
         this.renderPauseGuide(useXboxControls);
       }
       if (this.lastPauseSelected !== sim.pauseSelectedIndex) {
@@ -1547,20 +1880,16 @@ export class SquirrelHud {
     }
 
     if (sim.mode === "victory" || sim.mode === "defeat") {
-      if (this.lastEndSelected !== sim.endSelectedIndex) {
-        this.lastEndSelected = sim.endSelectedIndex;
-        for (let i = 0; i < this.endButtons.length; i += 1) {
-          this.endButtons[i]?.classList.toggle("selected", i === sim.endSelectedIndex);
-        }
-      }
-      const endSig = `${sim.mode}:${sim.rankSummary.rank}:${String(sim.rankSummary.score)}:${String(sim.goldenAcornCount)}:${String(sim.takedownCount)}:${String(sim.brownAcornCount)}:${formatHeistClock(sim.elapsedSec)}`;
+      const availableOpts = sim.getAvailableEndOptions();
+      const hasNextStage = sim.mode === "victory" && getNextLevelId(sim.levelId) !== null;
+      const endSig = `${sim.mode}:${sim.levelId}:${hasNextStage ? "1" : "0"}:${sim.rankSummary.rank}:${String(sim.rankSummary.score)}:${String(sim.goldenAcornCount)}:${String(sim.takedownCount)}:${String(sim.brownAcornCount)}:${formatHeistClock(sim.elapsedSec)}`;
       if (this.lastEndSig !== endSig) {
         this.lastEndSig = endSig;
         const isVictory = sim.mode === "victory";
         this.endCardEl?.classList.toggle("defeat", !isVictory);
         if (this.endEyebrowEl) {
           this.endEyebrowEl.textContent = isVictory
-            ? "SUBURBAN CUL-DE-SAC CLEARED"
+            ? sim.level.clearEyebrow
             : "MEN-IN-BLACK CONTAINMENT";
         }
         if (this.endTitleEl) {
@@ -1580,13 +1909,25 @@ export class SquirrelHud {
         }
         if (this.endTakedownsEl) this.endTakedownsEl.textContent = String(sim.takedownCount);
         if (this.endAcornsEl) this.endAcornsEl.textContent = String(sim.brownAcornCount);
+        for (const item of this.endButtons) {
+          const visible = availableOpts.includes(item.id);
+          item.btn.style.display = visible ? "flex" : "none";
+        }
+      }
+      if (this.lastEndSelected !== sim.endSelectedIndex) {
+        this.lastEndSelected = sim.endSelectedIndex;
+        const selectedId = availableOpts[sim.endSelectedIndex];
+        for (const item of this.endButtons) {
+          item.btn.classList.toggle("selected", item.id === selectedId);
+        }
       }
       return;
     }
 
     // --- Live Gameplay HUD updates (dirty-checked for zero DOM thrash) ---
     this.updateStatusBar();
-    this.updateBossBar();
+    const bossVisible = this.updateBossBar();
+    this.updateStageObjective(bossVisible);
     this.updateReticle();
     this.updateDiegeticAmmoArc();
     this.updateWeaponStrip();
@@ -1596,10 +1937,13 @@ export class SquirrelHud {
 
   private updateStatusBar(): void {
     const sim = this.sim;
-    const sig = `${String(sim.goldenAcornCount)}:${String(sim.brownAcornCount)}:${String(sim.player.hp)}:${String(sim.wantedStars)}`;
+    const sig = `${sim.levelId}:${String(sim.goldenAcornCount)}:${String(sim.brownAcornCount)}:${String(sim.player.hp)}:${String(sim.wantedStars)}`;
     if (sig === this.lastStatusSig) return;
     this.lastStatusSig = sig;
 
+    if (this.stageLabelEl) {
+      this.stageLabelEl.textContent = `STAGE ${String(sim.level.stageNumber)} • ${sim.level.title.toUpperCase()}`;
+    }
     if (this.goldenPillEl) {
       this.goldenPillEl.textContent = `★ ${String(sim.goldenAcornCount)} / ${String(sim.goldenAcorns.length)}`;
     }
@@ -1614,20 +1958,93 @@ export class SquirrelHud {
     }
   }
 
-  private updateBossBar(): void {
-    if (!this.bossBarEl || !this.bossHpTextEl || !this.bossFillEl) return;
+  private updateBossBar(): boolean {
+    if (!this.bossBarEl || !this.bossNameEl || !this.bossHpTextEl || !this.bossFillEl) {
+      return false;
+    }
+
+    const tank = this.sim.getActiveBossTank();
+    if (tank) {
+      const intactTreads = tank.treads.filter((t) => !t.destroyed).length;
+      const stunned = tank.state === "stunned_hatch_open";
+      const sig = `tank:${String(tank.phase)}:${tank.state}:${String(tank.phaseHp)}/${String(tank.phaseMaxHp)}:${String(intactTreads)}`;
+      if (sig !== this.lastBossSig) {
+        this.lastBossSig = sig;
+        this.bossBarEl.style.display = "block";
+        this.bossBarEl.classList.toggle("tank-stunned", stunned);
+        this.bossNameEl.textContent = stunned
+          ? `FATHER'S TANK • PHASE ${String(tank.phase)}/3 — HATCH OPEN!`
+          : `FATHER'S TANK • PHASE ${String(tank.phase)}/3`;
+        this.bossHpTextEl.textContent = stunned
+          ? `HATCH ${String(tank.phaseHp)}/${String(tank.phaseMaxHp)}`
+          : `TREADS ${String(intactTreads)}/4 • HP ${String(tank.phaseHp)}`;
+        const pct = Math.max(0, Math.min(100, Math.round((tank.phaseHp / tank.phaseMaxHp) * 100)));
+        this.bossFillEl.style.width = `${String(pct)}%`;
+      }
+      return true;
+    }
+
     const boss = this.sim.getActiveBoss();
-    const sig = boss ? `${String(boss.hp)}/${String(boss.maxHp)}` : "none";
-    if (sig === this.lastBossSig) return;
-    this.lastBossSig = sig;
-    if (!boss) {
-      this.bossBarEl.style.display = "none";
+    const sig = boss ? `agent:${boss.name}:${String(boss.hp)}/${String(boss.maxHp)}` : "none";
+    if (sig !== this.lastBossSig) {
+      this.lastBossSig = sig;
+      this.bossBarEl.classList.toggle("tank-stunned", false);
+      if (!boss) {
+        this.bossBarEl.style.display = "none";
+      } else {
+        this.bossBarEl.style.display = "block";
+        this.bossNameEl.textContent = `BOSS • ${boss.name.toUpperCase()}`;
+        this.bossHpTextEl.textContent = `${String(boss.hp)} / ${String(boss.maxHp)}`;
+        const pct = Math.max(0, Math.min(100, Math.round((boss.hp / boss.maxHp) * 100)));
+        this.bossFillEl.style.width = `${String(pct)}%`;
+      }
+    }
+    return boss !== null;
+  }
+
+  private updateStageObjective(bossVisible: boolean): void {
+    if (!this.stageObjectiveEl) return;
+    const sim = this.sim;
+    let text = "";
+    let complete = false;
+
+    if (sim.shootTargets.length > 0) {
+      const west = sim.shootTargets.filter((t) => t.groupId === "west-targets");
+      const east = sim.shootTargets.filter((t) => t.groupId === "east-targets");
+      const westLit = west.filter((t) => t.lit).length;
+      const eastLit = east.filter((t) => t.lit).length;
+      text = `TARGETS • WEST ${String(westLit)}/${String(west.length)} • EAST ${String(eastLit)}/${String(east.length)}`;
+      complete = westLit === west.length && eastLit === east.length;
+    } else if (sim.slideChutes.length > 0) {
+      const done = sim.slideChutes.filter((s) => s.completed).length;
+      text =
+        done === sim.slideChutes.length
+          ? `SLIDE FAST PASS • ${String(done)}/${String(sim.slideChutes.length)} GOLD UNLOCKED!`
+          : `SLIDE FAST PASS • ${String(done)} / ${String(sim.slideChutes.length)} GOLD`;
+      complete = done === sim.slideChutes.length;
+    } else if (sim.movingPlatforms.length > 0) {
+      const lockedGroups = sim.goldenAcorns.filter(
+        (g) => g.lockKind === "agent-group" && !sim.isGoldenAcornUnlocked(g),
+      ).length;
+      text =
+        lockedGroups > 0
+          ? `SKY ISLANDS • ${String(lockedGroups)} SQUAD LOCK${lockedGroups === 1 ? "" : "S"} REMAINING`
+          : "SKY ISLANDS • ALL SQUADS CLEARED — REACH SUMMIT FLAGPOLE!";
+      complete = lockedGroups === 0;
+    }
+
+    const sig = `${text}:${complete ? "1" : "0"}:${bossVisible ? "1" : "0"}`;
+    if (sig === this.lastObjectiveSig) return;
+    this.lastObjectiveSig = sig;
+
+    if (!text) {
+      this.stageObjectiveEl.style.display = "none";
       return;
     }
-    this.bossBarEl.style.display = "block";
-    this.bossHpTextEl.textContent = `${String(boss.hp)} / ${String(boss.maxHp)}`;
-    const pct = Math.max(0, Math.min(100, Math.round((boss.hp / boss.maxHp) * 100)));
-    this.bossFillEl.style.width = `${String(pct)}%`;
+    this.stageObjectiveEl.style.display = "block";
+    this.stageObjectiveEl.textContent = text;
+    this.stageObjectiveEl.classList.toggle("below-boss", bossVisible);
+    this.stageObjectiveEl.classList.toggle("complete", complete);
   }
 
   private updateReticle(): void {
@@ -1651,7 +2068,6 @@ export class SquirrelHud {
     if (sig === this.lastAmmoArcSig) return;
     this.lastAmmoArcSig = sig;
 
-    // Update 4 golden Reload Circle rings
     for (let i = 0; i < this.reloadRings.length; i += 1) {
       const ring = this.reloadRings[i];
       if (!ring) continue;
@@ -1662,7 +2078,6 @@ export class SquirrelHud {
       ring.wrap.classList.toggle("spent", fill < 0.05);
     }
 
-    // Update curved Bullet-Pip Arc
     const pipCount = spec.id === "smg" ? 12 : Math.min(MAX_BULLET_PIPS, spec.magSize);
     const filledPips =
       spec.id === "smg" ? Math.ceil((ammo / spec.magSize) * pipCount) : Math.min(pipCount, ammo);

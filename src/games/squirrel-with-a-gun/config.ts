@@ -79,6 +79,15 @@ export const PROPANE_BLAST_DAMAGE = 140;
 export const ROCKET_SPEED = 28.0;
 export const ROCKET_BLAST_RADIUS = 4.2;
 
+// Multi-biome hazard, slide & Boss Tank tuning constants
+export const WATER_BOUNCE_VY = 11.4;
+export const WATER_BOUNCE_COOLDOWN_SEC = 0.35;
+export const AGENT_VOID_KILL_Y = -6.0;
+export const TANK_SHELL_SPEED = 21.0;
+export const TANK_SHELL_BLAST_RADIUS = 3.6;
+export const TANK_TELEGRAPH_SEC = 0.85;
+export const TANK_FIRE_INTERVAL_SEC = 2.6;
+
 export type WeaponId = "pistol" | "smg" | "shotgun" | "rocket";
 
 export const WEAPON_ORDER: readonly WeaponId[] = ["pistol", "smg", "shotgun", "rocket"];
@@ -225,7 +234,24 @@ type WorldSolidKind =
   | "gazebo-pillar"
   | "gazebo-roof"
   | "fence"
-  | "hedge";
+  | "hedge"
+  | "bunker-wall"
+  | "catwalk"
+  | "hazard-trim"
+  | "pool-deck"
+  | "slide-tower"
+  | "cabana"
+  | "diving-board"
+  | "sky-island"
+  | "cloud-deck"
+  | "hangar-wall"
+  | "cover-block"
+  | "flagpole";
+
+export type BouncePadVisualKind = "umbrella" | "bounce-pad" | "pool-ring" | "cloud-pad";
+
+export type GoldenAcornLockKind =
+  "none" | "vault" | "target-group" | "slides-all" | "agent-group" | "boss-phase";
 
 export interface WorldSolid {
   readonly id: string;
@@ -705,6 +731,9 @@ export interface GoldenAcornSpawn {
   readonly y: number;
   readonly z: number;
   readonly vaultProtected: boolean;
+  readonly lockKind?: GoldenAcornLockKind;
+  readonly lockGroupId?: string;
+  readonly lockPhase?: 1 | 2 | 3;
 }
 
 export const GOLDEN_ACORN_SPAWNS: readonly GoldenAcornSpawn[] = [
@@ -764,7 +793,7 @@ export interface Vec3Tuple {
   readonly z: number;
 }
 
-function buildParabolicArc(
+export function buildParabolicArc(
   start: Vec3Tuple,
   end: Vec3Tuple,
   apexY: number,
@@ -828,6 +857,7 @@ export interface AgentSpawn {
   readonly z: number;
   readonly yaw: number;
   readonly patrolPoints: readonly { readonly x: number; readonly z: number }[];
+  readonly groupId?: string;
 }
 
 export const AGENT_SPAWNS: readonly AgentSpawn[] = [
@@ -1002,6 +1032,9 @@ export interface UmbrellaSpawn {
   readonly z: number;
   readonly canopyY: number;
   readonly radius: number;
+  readonly bounceVy?: number;
+  readonly visualKind?: BouncePadVisualKind;
+  readonly colorHex?: string;
 }
 
 export const UMBRELLA_SPAWNS: readonly UmbrellaSpawn[] = [

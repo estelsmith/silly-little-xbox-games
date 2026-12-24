@@ -13,10 +13,11 @@ describe("SquirrelModelCatalog", () => {
     const scene = new Scene(engine);
 
     const catalog = new SquirrelModelCatalog(scene);
-    expect(catalog.getTotalCount()).toBe(10);
+    expect(catalog.getTotalCount()).toBe(11);
     expect(catalog.isReady()).toBe(true);
     expect(catalog.getLoadedCount()).toBe(0);
     expect(catalog.isLoaded("squirrel")).toBe(false);
+    expect(catalog.isLoaded("boss-tank")).toBe(false);
     expect(catalog.instantiate("squirrel", "test-sq")).toBeNull();
 
     await catalog.loadAll();
@@ -30,7 +31,7 @@ describe("SquirrelModelCatalog", () => {
     engine.dispose();
   });
 
-  it("loads all 10 models via a custom loader, normalizes PBR light flags, and instantiates cleanly", async () => {
+  it("loads all 11 models via a custom loader, normalizes PBR light flags, and instantiates cleanly", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const onAllLoaded = vi.fn();
@@ -55,9 +56,10 @@ describe("SquirrelModelCatalog", () => {
     await catalog.loadAll();
 
     expect(catalog.isReady()).toBe(true);
-    expect(catalog.getLoadedCount()).toBe(10);
+    expect(catalog.getLoadedCount()).toBe(11);
     expect(catalog.isLoaded("squirrel")).toBe(true);
     expect(catalog.isLoaded("oak-tree")).toBe(true);
+    expect(catalog.isLoaded("boss-tank")).toBe(true);
     expect(onAllLoaded).toHaveBeenCalledOnce();
 
     const inst = catalog.instantiate("squirrel", "sq-1", true);

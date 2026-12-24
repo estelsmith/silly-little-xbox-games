@@ -107,10 +107,21 @@ describe("SquirrelSoundPlayer", () => {
     player.playPlayerDamaged();
     player.playJump();
     player.playDash();
+    player.playTargetHit(false);
+    player.playTargetHit(true);
+    player.playSlideWhoosh(false);
+    player.playSlideWhoosh(true);
+    player.playLavaSizzle();
+    player.playWaterSplash();
+    player.playTankCannon();
+    player.playTankStun();
+    player.playTankHatchHit(false);
+    player.playTankHatchHit(true);
+    player.playTankDefeated();
     player.playVictory();
     player.playDefeat();
 
-    expect(fake.oscillators.length).toBeGreaterThanOrEqual(25);
+    expect(fake.oscillators.length).toBeGreaterThanOrEqual(45);
 
     const firstOsc = fake.oscillators[0];
     firstOsc?.onended?.();
