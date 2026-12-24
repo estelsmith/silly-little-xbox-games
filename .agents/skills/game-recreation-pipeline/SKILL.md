@@ -1,0 +1,167 @@
+---
+name: game-recreation-pipeline
+description: >-
+  ALWAYS activate immediately when the user says "Recreate the game <game>" (e.g., "Recreate the
+  game Balatro", "Recreate the game Schedule 1") or asks to recreate a game or kick off the game
+  research and reference-screenshot pipeline. Runs an end-to-end coordinator-driven 7-phase
+  subagent pipeline (researchers, planner, parallel implementers, visual E2E verifier, gameplay
+  bug hunter, and correctness/performance/memory reviewer) for 2D Excalibur or 3D Babylon.js games
+  in Silly Little Xbox Games.
+---
+
+# Game Recreation Subagent Pipeline
+
+**Primary Trigger Phrase:** `"Recreate the game <game>"` (case-insensitive; e.g.,
+`"Recreate the game Balatro"`). When triggered, extract `<GAME_NAME>` from `<game>`, stay strictly
+in coordinator mode, and immediately initiate Phase 1 unless the user requested a partial stop.
+
+This skill turns the main agent into a **lightweight coordinator** that orchestrates a 7-phase
+subagent pipeline to recreate any target game (2D Excalibur or 3D Babylon.js) in _Silly Little
+Xbox Games_ while keeping the coordinator's own context clean.
+
+## Coordinator Rules (Non-Negotiable)
+
+1. **Coordinate, Do Not Implement:** Never write game source files, Blender/sprite asset scripts,
+   unit tests, or Playwright specs directly in the main thread. Delegate all heavy research,
+   planning, coding, verification, bug-hunting, and code-review work to subagents.
+2. **Pass State Through Scratch Files, Not Chat:** Store every bulky artifact under the current
+   conversation's scratch directory:
+   ```text
+   <appDataDir>/brain/<conversation-id>/scratch/<game-id>/
+   ├── refs/                # 4–8 verified high-res reference screenshots
+   ├── research.md          # Game mechanics, art direction, palette, HUD & screenshot breakdown
+   ├── codebase-brief.md    # Repo patterns, shared APIs, asset tooling & cross-cutting touchpoints
+   ├── plan.md              # Architecture & non-overlapping implementation packages
+   ├── bug-hunt.md          # Gameplay bug hunt audit & applied fixes
+   └── review-findings.md   # Correctness, performance & memory findings grouped into fix packages
+   ```
+   Every subagent reads inputs from disk, writes its outputs to disk, and returns a **concise
+   summary (≤ 25 lines)** to the coordinator.
+3. **Subagent Invocation Convention:**
+   - Invoke subagents with `invoke_subagent` using `TypeName: "self"` (so children retain full
+     web search, shell, file read/write, and image inspection capabilities—do **not** use the
+     read-only offline `research` type for web/screenshot research).
+   - Give every subagent a distinct `Role` (e.g., `"Game Researcher"`, `"Game Planner"`,
+     `"3D Assets Implementer"`).
+   - Start every subagent prompt with: **`Do NOT spawn subagents.`**
+   - Launch independent phases/packages in parallel in the same turn, then stop calling tools and
+     wait for reactive completion notifications (never poll).
+4. **Live Checklist:** Call `update_steps` at Phase 1 start and at every phase transition using
+   these 7 steps:
+   1. `Research target game and codebase`
+   2. `Plan architecture and work packages`
+   3. `Implement assets, simulation, and scene`
+   4. `Verify build, unit tests, and E2E`
+   5. `Hunt and fix gameplay bugs`
+   6. `Review correctness, performance, and memory`
+   7. `Apply review fixes and verify`
+5. **Respect Partial-Run Requests:** Run all 7 phases by default. If the user explicitly asks for
+   a partial run (e.g., _"research only"_ or _"research and plan first, then wait for approval"_),
+   stop cleanly after the requested phase, link the generated scratch artifacts, and wait for user
+   confirmation before continuing.
+
+## Setup Before Phase 1
+
+1. Pick a clean lowercase hyphenated `<game-id>` (e.g., `schedule-one`, `vampire-survivors`,
+   `balatro-lite`) and determine the target runtime:
+   - **3D (`babylon`)**: First-person, third-person, or 3D isometric games → Babylon.js
+     (`mountBabylonGame` + `.agents/skills/3d-game-assets/SKILL.md` headless Blender pipeline).
+   - **2D (`excalibur`)**: Top-down, side-scrolling, arcade, card, or grid games → Excalibur.js
+     (`create<Game>Scene` + `.agents/skills/2d-game-assets/SKILL.md` 2D sprite pipeline).
+   - If the target game could reasonably be either 2D or 3D and the user didn't specify, pick the
+     most faithful runtime (or ask one concise clarifying question only if the choice would
+     materially surprise the user).
+2. Resolve the absolute scratch directory `<SCRATCH_DIR>` =
+   `<appDataDir>/brain/<conversation-id>/scratch/<game-id>` and substitute `<GAME_NAME>`,
+   `<GAME_ID>`, `<RUNTIME>`, `<REPO_ROOT>`, and `<SCRATCH_DIR>` into the prompt templates below.
+
+## 7-Phase Pipeline Overview
+
+```text
+Phase 1 (Parallel)
+  ├── Game Researcher      ──► <SCRATCH_DIR>/refs/*.{jpg,png} + research.md
+  └── Codebase Researcher  ──► <SCRATCH_DIR>/codebase-brief.md
+
+Phase 2
+  └── Game Planner         ──► <SCRATCH_DIR>/plan.md (non-overlapping packages & exact contracts)
+
+Phase 3 (Staged Parallel Implementation — zero file overlap)
+  ├── Stage A (Parallel):
+  │     ├── Assets Implementer          (Package 1: assets-src/<id>/ + compiled assets + preview.svg)
+  │     └── Core Simulation Implementer (Package 2: pure sim, data, storage, audio + unit tests)
+  ├── Stage B (Parallel, for multi-module games):
+  │     ├── World & Entities Implementer (Package 3A: 3D/2D world, entities, camera/renderers)
+  │     └── HUD & UI Implementer         (Package 3B: 10-foot TV HUD, overlays, Xbox/KBM glyphs)
+  └── Stage C:
+        └── Scene & Wiring Implementer   (Package 3C: controller, index.ts, registry, README,
+                                          navigation test, integration tests, yarn verify)
+
+Phase 4
+  └── Verifier & Visual E2E ──► e2e/<id>.spec.ts + shell baselines + read_file inspection of ALL
+                                screenshots + deterministic yarn test:e2e & yarn verify
+
+Phase 5
+  └── Gameplay Bug Hunter   ──► <SCRATCH_DIR>/bug-hunt.md + direct fixes + regression tests + verify
+
+Phase 6
+  └── Code & Perf Reviewer  ──► <SCRATCH_DIR>/review-findings.md (prioritized, non-overlapping fixes)
+
+Phase 7
+  ├── Review Fix Implementer(s) (Parallel per non-overlapping file group, or single if small)
+  └── Final Verifier        ──► full yarn verify:all + visual re-inspection of any changed screens
+```
+
+## Phase-by-Phase Execution Playbook
+
+Load the prompt reference file for the stage you are about to run—do not load all reference files
+up front:
+
+- **Phases 1–2 (Research & Planning):** Read
+  [research-and-plan-prompts.md](./references/research-and-plan-prompts.md)
+  - Helper script for reference screenshots (Xbox Store, Steam, auto-lookup, or generic public
+    URLs): [fetch_refs.py](./scripts/fetch_refs.py) (uses official public store APIs and validates
+    image headers/dimensions; no scraping friction or bot-gate bypasses).
+- **Phases 3–4 (Implementation & Visual E2E):** Read
+  [build-and-verify-prompts.md](./references/build-and-verify-prompts.md)
+- **Phases 5–7 (Bug Hunt, Code/Perf/Memory Review & Fix Fan-Out):** Read
+  [audit-and-fix-prompts.md](./references/audit-and-fix-prompts.md)
+
+### Phase Gate Checklist
+
+Before advancing from each phase to the next, verify the returned summary confirms:
+
+1. **After Phase 1:** `research.md` exists, 4–8 reference screenshots are saved and visually
+   inspected in `<SCRATCH_DIR>/refs/`, and `codebase-brief.md` documents the target runtime's
+   reference game, asset tooling availability, and current launcher game count.
+2. **After Phase 2:** `plan.md` defines **strictly non-overlapping file ownership** for every
+   parallel package, exact exported TypeScript contracts/asset IDs, dual-input mappings strictly
+   via `src/shared/input.ts`, and a complete `GameDebugHandle` action table for deterministic E2E.
+3. **After Phase 3:**
+   - Stage A: Every compiled asset contact sheet (`assets-src/<id>/.preview/*.contact.png`) was
+     visually inspected with `read_file`, asset check (`yarn assets3d:check` or `yarn assets:check`)
+     passed, and Package 2 simulation unit tests pass with high coverage.
+   - Stage B: Renderer and HUD modules compile with zero TS/ESLint warnings and guard headless
+     `NullEngine`/Node environments cleanly.
+   - Stage C: `src/games/registry.ts`, root `README.md`, and `tests/navigation.test.ts` are
+     updated, and **`yarn verify` exits 0** across the entire repository.
+4. **After Phase 4:** Every new Playwright screenshot in `e2e/__screenshots__/` AND any updated
+   launcher screenshots were visually inspected with `read_file`, any visual/camera/HUD defects
+   were fixed and re-captured, and **`yarn test:e2e` (without `:update`) + `yarn verify`** pass.
+5. **After Phase 5:** `bug-hunt.md` documents the player-experience audit, all obvious gameplay
+   bugs/softlocks/input glitches are fixed with regression tests, and `yarn verify` + `yarn test:e2e`
+   pass.
+6. **After Phase 6:** `review-findings.md` groups every correctness, performance, and memory
+   finding by severity (Critical / High / Medium / Low) into **non-overlapping file packages**.
+   Skip Phase 7 fix fan-out only if zero Critical/High/Medium actionable findings exist.
+7. **After Phase 7:** All accepted findings are fixed with tests, any visually affected screenshots
+   are updated & re-inspected, and the **Final Verifier** confirms **`yarn verify:all` exits 0**.
+
+## Final Handoff to User
+
+Mark all steps `done` via `update_steps`, then provide a concise summary covering:
+
+- The new game (`src/games/<game-id>/`), runtime (`2D Excalibur` or `3D Babylon.js`), and key
+  implemented features/assets.
+- Links to the scratch artifacts (`research.md`, `plan.md`, `bug-hunt.md`, `review-findings.md`)
+  and notable findings fixed in Phases 5–7.
+- Final `yarn verify:all` results (test counts, coverage, E2E screenshot parity).
