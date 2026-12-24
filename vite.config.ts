@@ -1,4 +1,21 @@
-import { defineConfig, loadEnv } from "vite";
+import { defineConfig, loadEnv, type Plugin } from "vite";
+
+const BABYLON_WGSL_PATH_RE = /[/\\]@babylonjs[/\\]core[/\\]ShadersWGSL[/\\]/;
+const BABYLON_CORE_OR_LOADERS_RE = /node_modules[/\\]@babylonjs[/\\](?:core|loaders)[/\\]/;
+const BABYLON_DYNAMIC_ONLY_RE = /[/\\](?:ShadersWGSL|Shaders|openpbr|TextureLoaders)[/\\]/i;
+
+function stripBabylonWebGpuShaders(): Plugin {
+  return {
+    name: "strip-babylon-webgpu-shaders",
+    apply: "build",
+    load(id: string) {
+      if (BABYLON_WGSL_PATH_RE.test(id)) {
+        return "export {};";
+      }
+      return null;
+    },
+  };
+}
 
 interface ChildProcessModule {
   readonly execSync?: (
@@ -96,6 +113,7 @@ export default defineConfig(({ mode }) => {
   return {
     base: "./",
     assetsInclude: ["**/*.glb"],
+    plugins: [stripBabylonWebGpuShaders()],
     define: {
       __BUILD_HASH__: JSON.stringify(buildHash),
       __BUILD_TIME_UTC__: JSON.stringify(buildTime.isoUtc),
@@ -120,6 +138,11 @@ export default defineConfig(({ mode }) => {
               {
                 name: "vendor-excalibur",
                 test: /node_modules[\\/]excalibur/,
+              },
+              {
+                name: "vendor-babylon",
+                test: (id: string) =>
+                  BABYLON_CORE_OR_LOADERS_RE.test(id) && !BABYLON_DYNAMIC_ONLY_RE.test(id),
               },
             ],
           },

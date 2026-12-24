@@ -1,10 +1,13 @@
+import { VertexBuffer } from "@babylonjs/core/Buffers/buffer";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { DynamicTexture } from "@babylonjs/core/Materials/Textures/dynamicTexture";
 import { Texture } from "@babylonjs/core/Materials/Textures/texture";
 import { Color3 } from "@babylonjs/core/Maths/math.color";
 import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
 import { CreatePlane } from "@babylonjs/core/Meshes/Builders/planeBuilder";
-import type { Mesh } from "@babylonjs/core/Meshes/mesh";
+import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
+import type { InstancedMesh } from "@babylonjs/core/Meshes/instancedMesh";
+import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Scene } from "@babylonjs/core/scene";
 import type { ModelInstance } from "../../shared/modelAssets.ts";
@@ -21,7 +24,7 @@ const BLACK_COLOR = new Color3(0, 0, 0);
 const VOXEL_SPECULAR = new Color3(0.12, 0.12, 0.12);
 
 interface WoundVoxelSlot {
-  readonly mesh: Mesh;
+  readonly mesh: InstancedMesh;
   readonly zone: "head" | "torso" | "leftArm" | "rightArm";
   readonly threshold: number;
 }
@@ -111,6 +114,62 @@ function createVoxelMaterial(
   return mat;
 }
 
+function applyVertexColorHex(mesh: Mesh, hex: string): void {
+  const c = Color3.FromHexString(hex);
+  const vertCount = mesh.getTotalVertices();
+  const colors = new Float32Array(vertCount * 4);
+  for (let i = 0; i < vertCount; i += 1) {
+    const base = i * 4;
+    colors[base] = c.r;
+    colors[base + 1] = c.g;
+    colors[base + 2] = c.b;
+    colors[base + 3] = 1;
+  }
+  mesh.setVerticesData(VertexBuffer.ColorKind, colors, false);
+  mesh.hasVertexAlpha = false;
+}
+
+function finalizeMergedGroup(
+  name: string,
+  boxes: Mesh[],
+  mat: StandardMaterial,
+  parent: TransformNode,
+  outMeshes: AbstractMesh[],
+): void {
+  if (boxes.length === 0) {
+    return;
+  }
+  if (boxes.length === 1) {
+    const single = boxes[0];
+    if (single) {
+      single.name = name;
+      single.parent = parent;
+      single.material = mat;
+      single.isPickable = false;
+      outMeshes.push(single);
+    }
+    return;
+  }
+  for (const box of boxes) {
+    box.computeWorldMatrix(true);
+  }
+  const merged = Mesh.MergeMeshes(boxes, true, true, undefined, false, false);
+  if (merged) {
+    merged.name = name;
+    merged.parent = parent;
+    merged.material = mat;
+    merged.isPickable = false;
+    outMeshes.push(merged);
+  } else {
+    for (const box of boxes) {
+      box.parent = parent;
+      box.material = mat;
+      box.isPickable = false;
+      outMeshes.push(box);
+    }
+  }
+}
+
 function createFallbackWeaponMesh(
   scene: Scene,
   weaponId: PickupWeaponId,
@@ -166,6 +225,90 @@ function createFallbackWeaponMesh(
   mesh.material = mat;
   mesh.isPickable = false;
   return mesh;
+}
+
+/**
+ * Renderer-scoped cache of frozen immutable fighter materials and shared unit-box wound
+ * prototypes. Shared across all 22–24 `VoxelFighterRig`s to eliminate ~200+ duplicate
+ * materials and ~240 duplicate wound geometries.
+ */
+export class VoxelFighterSharedAssets {
+  readonly vertexColorMat: StandardMaterial;
+  readonly bloodWoundMat: StandardMaterial;
+  readonly bloodWoundBrightMat: StandardMaterial;
+  readonly fallbackWeaponMat: StandardMaterial;
+  readonly woundProtoDark: Mesh;
+  readonly woundProtoBright: Mesh;
+
+  private readonly colorMatCache = new Map<string, StandardMaterial>();
+  private disposed = false;
+
+  constructor(private readonly scene: Scene) {
+    this.vertexColorMat = new StandardMaterial("fighter-shared-vcol", scene);
+    this.vertexColorMat.diffuseColor = Color3.White();
+    this.vertexColorMat.specularColor = VOXEL_SPECULAR.clone();
+    this.vertexColorMat.emissiveColor = BLACK_COLOR.clone();
+    this.vertexColorMat.maxSimultaneousLights = 4;
+    this.vertexColorMat.freeze();
+
+    this.bloodWoundMat = new StandardMaterial("fighter-shared-wound", scene);
+    this.bloodWoundMat.diffuseColor = Color3.FromHexString(BAR_PALETTE.bloodMid);
+    this.bloodWoundMat.specularColor = VOXEL_SPECULAR.clone();
+    this.bloodWoundMat.emissiveColor = new Color3(0.18, 0.01, 0.01);
+    this.bloodWoundMat.maxSimultaneousLights = 4;
+    this.bloodWoundMat.freeze();
+
+    this.bloodWoundBrightMat = new StandardMaterial("fighter-shared-wound-bright", scene);
+    this.bloodWoundBrightMat.diffuseColor = Color3.FromHexString(BAR_PALETTE.bloodBright);
+    this.bloodWoundBrightMat.specularColor = VOXEL_SPECULAR.clone();
+    this.bloodWoundBrightMat.emissiveColor = BLOOD_BRIGHT_COLOR.scale(0.24);
+    this.bloodWoundBrightMat.maxSimultaneousLights = 4;
+    this.bloodWoundBrightMat.freeze();
+
+    this.fallbackWeaponMat = this.getColorMaterial("#969CA4");
+
+    this.woundProtoDark = CreateBox("fighter-shared-wound-proto-dark", { size: 1 }, scene);
+    this.woundProtoDark.material = this.bloodWoundMat;
+    this.woundProtoDark.isPickable = false;
+    this.woundProtoDark.setEnabled(false);
+
+    this.woundProtoBright = CreateBox("fighter-shared-wound-proto-bright", { size: 1 }, scene);
+    this.woundProtoBright.material = this.bloodWoundBrightMat;
+    this.woundProtoBright.isPickable = false;
+    this.woundProtoBright.setEnabled(false);
+  }
+
+  getColorMaterial(hex: string, maxLights = 4): StandardMaterial {
+    const key = `${hex.toUpperCase()}:${String(maxLights)}`;
+    const existing = this.colorMatCache.get(key);
+    if (existing) {
+      return existing;
+    }
+    const mat = new StandardMaterial(`fighter-shared-${key}`, this.scene);
+    mat.diffuseColor = Color3.FromHexString(hex);
+    mat.specularColor = VOXEL_SPECULAR.clone();
+    mat.emissiveColor = BLACK_COLOR.clone();
+    mat.maxSimultaneousLights = maxLights;
+    mat.freeze();
+    this.colorMatCache.set(key, mat);
+    return mat;
+  }
+
+  dispose(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.disposed = true;
+    this.woundProtoDark.dispose(false, false);
+    this.woundProtoBright.dispose(false, false);
+    this.vertexColorMat.dispose(false, false);
+    this.bloodWoundMat.dispose(false, false);
+    this.bloodWoundBrightMat.dispose(false, false);
+    for (const [, mat] of this.colorMatCache) {
+      mat.dispose(false, false);
+    }
+    this.colorMatCache.clear();
+  }
 }
 
 export interface FaceCanvasContext {
@@ -363,6 +506,9 @@ export class VoxelFighterRig {
   readonly root: TransformNode;
 
   private readonly scene: Scene;
+  private readonly shared: VoxelFighterSharedAssets;
+  private readonly ownsShared: boolean;
+
   private readonly bodyPivot: TransformNode;
   private readonly torsoPivot: TransformNode;
   private readonly headPivot: TransformNode;
@@ -372,14 +518,12 @@ export class VoxelFighterRig {
   private readonly legRightPivot: TransformNode;
   private readonly weaponMount: TransformNode;
 
+  // Per-fighter mutable materials (only skin, shirt, optional vest tint/flash dynamically)
   private readonly skinMat: StandardMaterial;
   private readonly shirtMat: StandardMaterial;
   private readonly vestMat: StandardMaterial | null;
-  private readonly bloodWoundMat: StandardMaterial;
-  private readonly bloodWoundBrightMat: StandardMaterial;
-  private readonly fallbackWeaponMat: StandardMaterial;
   private readonly materials: StandardMaterial[] = [];
-  private readonly meshes: Mesh[] = [];
+  private readonly meshes: AbstractMesh[] = [];
   private readonly woundSlots: WoundVoxelSlot[] = [];
 
   private readonly baseSkinColor: Color3;
@@ -397,8 +541,16 @@ export class VoxelFighterRig {
   private lastFace: FaceExpression | null = null;
   private lastHeadBloodStage = -1;
   private lastBloodTintBucket = -1;
+  private lastZoneHitsTotal = -1;
   private lastHitFlashActive = false;
   private lastWindupActive = false;
+
+  // Settled KO pose & root transform caching to avoid per-frame dirtying on downed corpses
+  private settledKoPoseApplied = false;
+  private lastRootX = Number.NaN;
+  private lastRootY = Number.NaN;
+  private lastRootZ = Number.NaN;
+  private lastRootYaw = Number.NaN;
 
   private currentWeaponId: WeaponId = "fists";
   private weaponInstance: ModelInstance | null = null;
@@ -406,8 +558,10 @@ export class VoxelFighterRig {
   private weaponUsingCompiledModel = false;
   private disposed = false;
 
-  constructor(scene: Scene, patron: PatronEntity) {
+  constructor(scene: Scene, patron: PatronEntity, shared?: VoxelFighterSharedAssets) {
     this.scene = scene;
+    this.ownsShared = !shared;
+    this.shared = shared ?? new VoxelFighterSharedAssets(scene);
     this.patronId = patron.id;
     this.paletteSkinHex = patron.palette.skinHex;
     this.paletteHairHex = patron.palette.hairHex;
@@ -420,13 +574,17 @@ export class VoxelFighterRig {
     this.root = new TransformNode(`${prefix}-root`, scene);
     this.root.position.set(patron.x, patron.y, patron.z);
     this.root.rotation.y = patron.yaw;
+    this.lastRootX = patron.x;
+    this.lastRootY = patron.y;
+    this.lastRootZ = patron.z;
+    this.lastRootYaw = patron.yaw;
 
     // Body pivot handles KO tumble rotation + scale cleanly
     this.bodyPivot = new TransformNode(`${prefix}-body`, scene);
     this.bodyPivot.parent = this.root;
     this.bodyPivot.scaling.set(this.baseWidthScale, this.baseHeightScale, this.baseWidthScale);
 
-    // Core materials
+    // Per-fighter mutable materials (only skin, shirt & optional vest change tint/emissive)
     this.skinMat = createVoxelMaterial(
       scene,
       `${prefix}-skin`,
@@ -442,51 +600,15 @@ export class VoxelFighterRig {
     this.vestMat = patron.palette.vestHex
       ? createVoxelMaterial(scene, `${prefix}-vest`, patron.palette.vestHex, this.materials)
       : null;
-    const pantsMat = createVoxelMaterial(
-      scene,
-      `${prefix}-pants`,
-      patron.palette.pantsHex,
-      this.materials,
-    );
-    const bootMat = createVoxelMaterial(scene, `${prefix}-boot`, "#1A1818", this.materials);
-    const hairMat = createVoxelMaterial(
-      scene,
-      `${prefix}-hair`,
-      patron.palette.hairHex,
-      this.materials,
-    );
-    const accentMat = createVoxelMaterial(
-      scene,
-      `${prefix}-accent`,
-      patron.palette.accentHex,
-      this.materials,
-    );
-    this.bloodWoundMat = createVoxelMaterial(
-      scene,
-      `${prefix}-wound`,
-      BAR_PALETTE.bloodMid,
-      this.materials,
-    );
-    this.bloodWoundMat.emissiveColor = new Color3(0.18, 0.01, 0.01);
-    this.bloodWoundBrightMat = createVoxelMaterial(
-      scene,
-      `${prefix}-wound-bright`,
-      BAR_PALETTE.bloodBright,
-      this.materials,
-    );
-    this.bloodWoundBrightMat.emissiveColor = BLOOD_BRIGHT_COLOR.scale(0.24);
-    this.fallbackWeaponMat = createVoxelMaterial(
-      scene,
-      `${prefix}-wp-fallback`,
-      "#969CA4",
-      this.materials,
-    );
 
     this.baseSkinColor = this.skinMat.diffuseColor.clone();
     this.baseShirtColor = this.shirtMat.diffuseColor.clone();
     this.baseVestColor = this.vestMat ? this.vestMat.diffuseColor.clone() : null;
 
-    // ---- Legs (hip y = 0.68 -> boots at y = 0.0) ----
+    const vcolMat = this.shared.vertexColorMat;
+    const bootHex = "#1A1818";
+
+    // ---- Legs (hip y = 0.68 -> boots at y = 0.0), merged into 1 draw call per leg ----
     this.legLeftPivot = new TransformNode(`${prefix}-leg-l`, scene);
     this.legLeftPivot.parent = this.bodyPivot;
     this.legLeftPivot.position.set(-0.125, 0.68, 0);
@@ -495,14 +617,27 @@ export class VoxelFighterRig {
     this.legRightPivot.parent = this.bodyPivot;
     this.legRightPivot.position.set(0.125, 0.68, 0);
 
-    for (const [side, pivot] of [
-      ["l", this.legLeftPivot],
-      ["r", this.legRightPivot],
+    const legLeftStatic: Mesh[] = [];
+    const legRightStatic: Mesh[] = [];
+    for (const [side, bucket] of [
+      ["l", legLeftStatic],
+      ["r", legRightStatic],
     ] as const) {
-      const pant = this.addBox(`${prefix}-pant-${side}`, 0.19, 0.5, 0.2, pantsMat, pivot);
-      pant.position.set(0, -0.25, 0);
-      const boot = this.addBox(`${prefix}-boot-${side}`, 0.2, 0.18, 0.25, bootMat, pivot);
-      boot.position.set(0, -0.59, 0.025);
+      bucket.push(
+        this.makeColoredBox(
+          `${prefix}-pant-${side}`,
+          0.19,
+          0.5,
+          0.2,
+          0,
+          -0.25,
+          0,
+          patron.palette.pantsHex,
+        ),
+      );
+      bucket.push(
+        this.makeColoredBox(`${prefix}-boot-${side}`, 0.2, 0.18, 0.25, 0, -0.59, 0.025, bootHex),
+      );
     }
 
     // ---- Torso (hip y = 0.68 -> shoulders y = 1.26) ----
@@ -510,121 +645,85 @@ export class VoxelFighterRig {
     this.torsoPivot.parent = this.bodyPivot;
     this.torsoPivot.position.set(0, 0.68, 0);
 
-    const chest = this.addBox(`${prefix}-chest`, 0.48, 0.58, 0.26, this.shirtMat, this.torsoPivot);
-    chest.position.set(0, 0.29, 0);
-
-    // Belt + buckle detail
-    const belt = this.addBox(`${prefix}-belt`, 0.5, 0.075, 0.28, bootMat, this.torsoPivot);
-    belt.position.set(0, 0.035, 0);
-    const buckle = this.addBox(`${prefix}-buckle`, 0.1, 0.078, 0.29, accentMat, this.torsoPivot);
-    buckle.position.set(0, 0.035, 0.005);
+    const torsoShirtBoxes: Mesh[] = [
+      this.makeTempBox(`${prefix}-chest`, 0.48, 0.58, 0.26, 0, 0.29, 0),
+    ];
+    const torsoVestBoxes: Mesh[] = [];
+    const torsoStaticBoxes: Mesh[] = [
+      // Belt + buckle detail
+      this.makeColoredBox(`${prefix}-belt`, 0.5, 0.075, 0.28, 0, 0.035, 0, bootHex),
+      this.makeColoredBox(
+        `${prefix}-buckle`,
+        0.1,
+        0.078,
+        0.29,
+        0,
+        0.035,
+        0.005,
+        patron.palette.accentHex,
+      ),
+    ];
 
     // Optional biker leather vest (open front lapels + back panel + patch)
     if (this.vestMat) {
-      const vestBack = this.addBox(
-        `${prefix}-vest-back`,
-        0.5,
-        0.55,
-        0.05,
-        this.vestMat,
-        this.torsoPivot,
+      torsoVestBoxes.push(
+        this.makeTempBox(`${prefix}-vest-back`, 0.5, 0.55, 0.05, 0, 0.3, -0.125),
+        this.makeTempBox(`${prefix}-vest-l`, 0.18, 0.54, 0.28, -0.165, 0.3, 0.005),
+        this.makeTempBox(`${prefix}-vest-r`, 0.18, 0.54, 0.28, 0.165, 0.3, 0.005),
       );
-      vestBack.position.set(0, 0.3, -0.125);
-      const vestL = this.addBox(
-        `${prefix}-vest-l`,
-        0.18,
-        0.54,
-        0.28,
-        this.vestMat,
-        this.torsoPivot,
-      );
-      vestL.position.set(-0.165, 0.3, 0.005);
-      const vestR = this.addBox(
-        `${prefix}-vest-r`,
-        0.18,
-        0.54,
-        0.28,
-        this.vestMat,
-        this.torsoPivot,
-      );
-      vestR.position.set(0.165, 0.3, 0.005);
       // Biker club accent emblem on back
-      const patch = this.addBox(
-        `${prefix}-vest-patch`,
-        0.22,
-        0.2,
-        0.02,
-        accentMat,
-        this.torsoPivot,
+      torsoStaticBoxes.push(
+        this.makeColoredBox(
+          `${prefix}-vest-patch`,
+          0.22,
+          0.2,
+          0.02,
+          0,
+          0.35,
+          -0.155,
+          patron.palette.accentHex,
+        ),
       );
-      patch.position.set(0, 0.35, -0.155);
     }
 
     // Optional bartender / kitchen apron
     if (patron.palette.hasApron) {
-      const apronMat = createVoxelMaterial(scene, `${prefix}-apron`, "#1B1D20", this.materials);
-      const apronFront = this.addBox(
-        `${prefix}-apron-front`,
-        0.4,
-        0.64,
-        0.04,
-        apronMat,
-        this.torsoPivot,
+      const apronHex = "#1B1D20";
+      torsoStaticBoxes.push(
+        this.makeColoredBox(`${prefix}-apron-front`, 0.4, 0.64, 0.04, 0, 0.16, 0.145, apronHex),
+        this.makeColoredBox(`${prefix}-apron-bib`, 0.26, 0.24, 0.04, 0, 0.44, 0.145, apronHex),
       );
-      apronFront.position.set(0, 0.16, 0.145);
-      const apronBib = this.addBox(
-        `${prefix}-apron-bib`,
-        0.26,
-        0.24,
-        0.04,
-        apronMat,
-        this.torsoPivot,
-      );
-      apronBib.position.set(0, 0.44, 0.145);
     }
 
-    // Optional Prison Officer golden chest badge + navy shoulder epaulets (pttr_ref_07.jpg!)
+    // Optional Prison Officer golden chest badge + navy shoulder epaulets
     if (patron.palette.hasBadge) {
-      const badgeMat = createVoxelMaterial(scene, `${prefix}-badge`, "#F2C94C", this.materials);
-      const badge = this.addBox(
-        `${prefix}-badge-shield`,
-        0.085,
-        0.095,
-        0.02,
-        badgeMat,
-        this.torsoPivot,
+      const badgeHex = "#F2C94C";
+      const epHex = "#1D2638";
+      torsoStaticBoxes.push(
+        this.makeColoredBox(
+          `${prefix}-badge-shield`,
+          0.085,
+          0.095,
+          0.02,
+          0.13,
+          0.43,
+          0.138,
+          badgeHex,
+        ),
+        this.makeColoredBox(`${prefix}-ep-l`, 0.14, 0.032, 0.12, -0.17, 0.59, 0, epHex),
+        this.makeColoredBox(`${prefix}-ep-r`, 0.14, 0.032, 0.12, 0.17, 0.59, 0, epHex),
+        this.makeColoredBox(`${prefix}-pocket`, 0.11, 0.085, 0.015, -0.13, 0.41, 0.136, epHex),
       );
-      badge.position.set(0.13, 0.43, 0.138);
-      const epMat = createVoxelMaterial(scene, `${prefix}-epaulet`, "#1D2638", this.materials);
-      for (const sx of [-1, 1]) {
-        const ep = this.addBox(
-          `${prefix}-ep-${sx < 0 ? "l" : "r"}`,
-          0.14,
-          0.032,
-          0.12,
-          epMat,
-          this.torsoPivot,
-        );
-        ep.position.set(sx * 0.17, 0.59, 0);
-      }
-      // Officer chest pocket flap
-      const pocket = this.addBox(`${prefix}-pocket`, 0.11, 0.085, 0.015, epMat, this.torsoPivot);
-      pocket.position.set(-0.13, 0.41, 0.136);
     }
 
-    // Optional 1970s Disco checkered or striped leisure-suit pattern accents (pttr_ref_04.jpg!)
+    // Optional 1970s Disco checkered or striped leisure-suit pattern accents
     if (
       patron.palette.patternHex &&
       (patron.palette.pattern === "checker" || patron.palette.pattern === "stripe")
     ) {
-      const patMat = createVoxelMaterial(
-        scene,
-        `${prefix}-pattern`,
-        patron.palette.patternHex,
-        this.materials,
-      );
+      const patHex = patron.palette.patternHex;
       if (patron.palette.pattern === "checker") {
-        // Staggered retro voxel checkerboard squares on front & back of torso
+        // Staggered retro voxel checkerboard squares on front & back of torso (all merged!)
         const xs = [-0.14, 0.0, 0.14];
         const ys = [0.16, 0.31, 0.46];
         for (let r = 0; r < ys.length; r += 1) {
@@ -635,61 +734,116 @@ export class VoxelFighterRig {
             const px = xs[c];
             if (px === undefined) continue;
             for (const fz of [0.134, -0.134]) {
-              const sq = this.addBox(
-                `${prefix}-chk-${String(r)}-${String(c)}-${fz > 0 ? "f" : "b"}`,
-                0.12,
-                0.12,
-                0.012,
-                patMat,
-                this.torsoPivot,
+              torsoStaticBoxes.push(
+                this.makeColoredBox(
+                  `${prefix}-chk-${String(r)}-${String(c)}-${fz > 0 ? "f" : "b"}`,
+                  0.12,
+                  0.12,
+                  0.012,
+                  px,
+                  py,
+                  fz,
+                  patHex,
+                ),
               );
-              sq.position.set(px, py, fz);
             }
           }
         }
-        // Matching checkered outer-leg accent squares
-        for (const [side, pivot] of [
-          ["l", this.legLeftPivot],
-          ["r", this.legRightPivot],
+        // Matching checkered outer-leg accent squares (merged into each leg mesh!)
+        for (const [side, sign, bucket] of [
+          ["l", -1, legLeftStatic],
+          ["r", 1, legRightStatic],
         ] as const) {
-          const sign = side === "l" ? -1 : 1;
           for (const ly of [-0.14, -0.34]) {
-            const lsq = this.addBox(
-              `${prefix}-lchk-${side}-${String(ly)}`,
-              0.015,
-              0.11,
-              0.11,
-              patMat,
-              pivot,
+            bucket.push(
+              this.makeColoredBox(
+                `${prefix}-lchk-${side}-${String(ly)}`,
+                0.015,
+                0.11,
+                0.11,
+                sign * 0.098,
+                ly,
+                0,
+                patHex,
+              ),
             );
-            lsq.position.set(sign * 0.098, ly, 0);
           }
         }
       } else {
         // Bold vertical 70s disco leisure stripes down chest, back, and outer trouser seams
         for (const px of [-0.11, 0.11]) {
           for (const fz of [0.134, -0.134]) {
-            const st = this.addBox(
-              `${prefix}-str-${String(px)}-${fz > 0 ? "f" : "b"}`,
-              0.065,
-              0.48,
-              0.012,
-              patMat,
-              this.torsoPivot,
+            torsoStaticBoxes.push(
+              this.makeColoredBox(
+                `${prefix}-str-${String(px)}-${fz > 0 ? "f" : "b"}`,
+                0.065,
+                0.48,
+                0.012,
+                px,
+                0.31,
+                fz,
+                patHex,
+              ),
             );
-            st.position.set(px, 0.31, fz);
           }
         }
-        for (const [side, pivot] of [
-          ["l", this.legLeftPivot],
-          ["r", this.legRightPivot],
+        for (const [side, sign, bucket] of [
+          ["l", -1, legLeftStatic],
+          ["r", 1, legRightStatic],
         ] as const) {
-          const sign = side === "l" ? -1 : 1;
-          const lst = this.addBox(`${prefix}-lstr-${side}`, 0.015, 0.46, 0.055, patMat, pivot);
-          lst.position.set(sign * 0.098, -0.25, 0);
+          bucket.push(
+            this.makeColoredBox(
+              `${prefix}-lstr-${side}`,
+              0.015,
+              0.46,
+              0.055,
+              sign * 0.098,
+              -0.25,
+              0,
+              patHex,
+            ),
+          );
         }
       }
     }
+
+    finalizeMergedGroup(
+      `${prefix}-leg-l-merged`,
+      legLeftStatic,
+      vcolMat,
+      this.legLeftPivot,
+      this.meshes,
+    );
+    finalizeMergedGroup(
+      `${prefix}-leg-r-merged`,
+      legRightStatic,
+      vcolMat,
+      this.legRightPivot,
+      this.meshes,
+    );
+    finalizeMergedGroup(
+      `${prefix}-torso-shirt`,
+      torsoShirtBoxes,
+      this.shirtMat,
+      this.torsoPivot,
+      this.meshes,
+    );
+    if (this.vestMat && torsoVestBoxes.length > 0) {
+      finalizeMergedGroup(
+        `${prefix}-torso-vest`,
+        torsoVestBoxes,
+        this.vestMat,
+        this.torsoPivot,
+        this.meshes,
+      );
+    }
+    finalizeMergedGroup(
+      `${prefix}-torso-details`,
+      torsoStaticBoxes,
+      vcolMat,
+      this.torsoPivot,
+      this.meshes,
+    );
 
     // ---- Oversized Chunky Voxel Head (neck y = 0.59 above hip) ----
     this.headPivot = new TransformNode(`${prefix}-head`, scene);
@@ -699,21 +853,36 @@ export class VoxelFighterRig {
     const headW = 0.44;
     const headH = 0.44;
     const headD = 0.42;
-    const skull = this.addBox(`${prefix}-skull`, headW, headH, headD, this.skinMat, this.headPivot);
-    skull.position.set(0, headH * 0.5, 0);
-
-    // Blocky side ears
-    for (const sx of [-1, 1]) {
-      const ear = this.addBox(
-        `${prefix}-ear-${sx < 0 ? "l" : "r"}`,
+    const headSkinBoxes: Mesh[] = [
+      this.makeTempBox(`${prefix}-skull`, headW, headH, headD, 0, headH * 0.5, 0),
+      this.makeTempBox(
+        `${prefix}-ear-l`,
         0.05,
         0.11,
         0.09,
-        this.skinMat,
-        this.headPivot,
-      );
-      ear.position.set(sx * (headW * 0.5 + 0.02), headH * 0.48, -0.02);
-    }
+        -(headW * 0.5 + 0.02),
+        headH * 0.48,
+        -0.02,
+      ),
+      this.makeTempBox(
+        `${prefix}-ear-r`,
+        0.05,
+        0.11,
+        0.09,
+        headW * 0.5 + 0.02,
+        headH * 0.48,
+        -0.02,
+      ),
+    ];
+    finalizeMergedGroup(
+      `${prefix}-head-skin`,
+      headSkinBoxes,
+      this.skinMat,
+      this.headPivot,
+      this.meshes,
+    );
+
+    const headStaticBoxes: Mesh[] = [];
 
     // Expressive DynamicTexture face plane on front (+Z) of skull
     if (supportsDynamicFaceTexture(scene)) {
@@ -729,6 +898,7 @@ export class VoxelFighterRig {
       faceMat.specularColor = VOXEL_SPECULAR.clone();
       faceMat.emissiveColor = BLACK_COLOR.clone();
       faceMat.maxSimultaneousLights = 4;
+      faceMat.freeze();
       this.materials.push(faceMat);
 
       const facePlane = CreatePlane(
@@ -744,18 +914,53 @@ export class VoxelFighterRig {
       this.meshes.push(facePlane);
       this.faceTexture = dynTex;
     } else {
-      // Headless NullEngine fallback: crisp minimal voxel eye blocks
+      // Headless NullEngine fallback: crisp minimal voxel eye blocks (merged with headgear!)
       this.faceTexture = null;
-      const eyeL = this.addBox(`${prefix}-eye-l`, 0.06, 0.05, 0.02, bootMat, this.headPivot);
-      eyeL.position.set(-0.09, headH * 0.56, headD * 0.5 + 0.008);
-      const eyeR = this.addBox(`${prefix}-eye-r`, 0.06, 0.05, 0.02, bootMat, this.headPivot);
-      eyeR.position.set(0.09, headH * 0.56, headD * 0.5 + 0.008);
+      headStaticBoxes.push(
+        this.makeColoredBox(
+          `${prefix}-eye-l`,
+          0.06,
+          0.05,
+          0.02,
+          -0.09,
+          headH * 0.56,
+          headD * 0.5 + 0.008,
+          bootHex,
+        ),
+        this.makeColoredBox(
+          `${prefix}-eye-r`,
+          0.06,
+          0.05,
+          0.02,
+          0.09,
+          headH * 0.56,
+          headD * 0.5 + 0.008,
+          bootHex,
+        ),
+      );
     }
 
-    // Hair & headgear voxels
-    this.buildHeadgear(prefix, patron, headW, headH, headD, hairMat, accentMat, bootMat);
+    // Hair & headgear voxels (all merged into a single vertex-colored head-gear mesh!)
+    this.collectHeadgearBoxes(
+      prefix,
+      patron,
+      headW,
+      headH,
+      headD,
+      patron.palette.hairHex,
+      patron.palette.accentHex,
+      bootHex,
+      headStaticBoxes,
+    );
+    finalizeMergedGroup(
+      `${prefix}-head-gear`,
+      headStaticBoxes,
+      vcolMat,
+      this.headPivot,
+      this.meshes,
+    );
 
-    // ---- Articulated Boxy Arms & Weapon Mount ----
+    // ---- Articulated Boxy Arms & Weapon Mount (merged per material per arm!) ----
     this.armLeftPivot = new TransformNode(`${prefix}-arm-l`, scene);
     this.armLeftPivot.parent = this.torsoPivot;
     this.armLeftPivot.position.set(-0.33, 0.52, 0);
@@ -770,269 +975,381 @@ export class VoxelFighterRig {
       ["l", this.armLeftPivot],
       ["r", this.armRightPivot],
     ] as const) {
-      const upperMat = sleeveless ? this.skinMat : this.shirtMat;
-      const upper = this.addBox(`${prefix}-uarm-${side}`, 0.16, 0.28, 0.16, upperMat, pivot);
-      upper.position.set(0, -0.14, 0);
-      const forearm = this.addBox(`${prefix}-farm-${side}`, 0.15, 0.24, 0.15, this.skinMat, pivot);
-      forearm.position.set(0, -0.38, 0);
-      const fist = this.addBox(`${prefix}-fist-${side}`, 0.165, 0.13, 0.165, this.skinMat, pivot);
-      fist.position.set(0, -0.53, 0.01);
+      const armSkinBoxes: Mesh[] = [
+        this.makeTempBox(`${prefix}-farm-${side}`, 0.15, 0.24, 0.15, 0, -0.38, 0),
+        this.makeTempBox(`${prefix}-fist-${side}`, 0.165, 0.13, 0.165, 0, -0.53, 0.01),
+      ];
+      if (sleeveless) {
+        armSkinBoxes.push(
+          this.makeTempBox(`${prefix}-uarm-${side}`, 0.16, 0.28, 0.16, 0, -0.14, 0),
+        );
+      } else {
+        finalizeMergedGroup(
+          `${prefix}-arm-shirt-${side}`,
+          [this.makeTempBox(`${prefix}-uarm-${side}`, 0.16, 0.28, 0.16, 0, -0.14, 0)],
+          this.shirtMat,
+          pivot,
+          this.meshes,
+        );
+      }
+      finalizeMergedGroup(
+        `${prefix}-arm-skin-${side}`,
+        armSkinBoxes,
+        this.skinMat,
+        pivot,
+        this.meshes,
+      );
     }
 
     this.weaponMount = new TransformNode(`${prefix}-weapon-mount`, scene);
     this.weaponMount.parent = this.armRightPivot;
     this.weaponMount.position.set(0, -0.52, 0.06);
 
-    // ---- Pre-attached Progressive Crimson Voxel Wound Cubes ----
+    // ---- Pre-attached Progressive Crimson Voxel Wound Cubes (shared instanced prototypes!) ----
     this.buildWoundVoxels(prefix);
   }
 
-  private addBox(
+  private makeTempBox(
     name: string,
     width: number,
     height: number,
     depth: number,
-    mat: StandardMaterial,
-    parent: TransformNode,
+    x: number,
+    y: number,
+    z: number,
+    rotX = 0,
+    rotY = 0,
+    rotZ = 0,
   ): Mesh {
     const mesh = CreateBox(name, { width, height, depth }, this.scene);
-    mesh.parent = parent;
-    mesh.material = mat;
-    mesh.isPickable = false;
-    this.meshes.push(mesh);
+    mesh.position.set(x, y, z);
+    if (rotX !== 0 || rotY !== 0 || rotZ !== 0) {
+      mesh.rotation.set(rotX, rotY, rotZ);
+    }
     return mesh;
   }
 
-  private buildHeadgear(
+  private makeColoredBox(
+    name: string,
+    width: number,
+    height: number,
+    depth: number,
+    x: number,
+    y: number,
+    z: number,
+    hex: string,
+    rotX = 0,
+    rotY = 0,
+    rotZ = 0,
+  ): Mesh {
+    const mesh = this.makeTempBox(name, width, height, depth, x, y, z, rotX, rotY, rotZ);
+    applyVertexColorHex(mesh, hex);
+    return mesh;
+  }
+
+  private collectHeadgearBoxes(
     prefix: string,
     patron: PatronEntity,
     headW: number,
     headH: number,
     headD: number,
-    hairMat: StandardMaterial,
-    accentMat: StandardMaterial,
-    darkMat: StandardMaterial,
+    hairHex: string,
+    accentHex: string,
+    darkHex: string,
+    out: Mesh[],
   ): void {
     const style = patron.palette.hairStyle;
     if (style === "short") {
-      const top = this.addBox(
-        `${prefix}-hair-top`,
-        headW + 0.03,
-        0.1,
-        headD + 0.03,
-        hairMat,
-        this.headPivot,
+      out.push(
+        this.makeColoredBox(
+          `${prefix}-hair-top`,
+          headW + 0.03,
+          0.1,
+          headD + 0.03,
+          0,
+          headH + 0.03,
+          -0.01,
+          hairHex,
+        ),
+        this.makeColoredBox(
+          `${prefix}-hair-back`,
+          headW + 0.03,
+          0.28,
+          0.09,
+          0,
+          headH * 0.65,
+          -headD * 0.5 - 0.01,
+          hairHex,
+        ),
       );
-      top.position.set(0, headH + 0.03, -0.01);
-      const back = this.addBox(
-        `${prefix}-hair-back`,
-        headW + 0.03,
-        0.28,
-        0.09,
-        hairMat,
-        this.headPivot,
-      );
-      back.position.set(0, headH * 0.65, -headD * 0.5 - 0.01);
     } else if (style === "mohawk") {
-      const crest = this.addBox(
-        `${prefix}-hair-mohawk`,
-        0.1,
-        0.22,
-        headD + 0.04,
-        hairMat,
-        this.headPivot,
+      out.push(
+        this.makeColoredBox(
+          `${prefix}-hair-mohawk`,
+          0.1,
+          0.22,
+          headD + 0.04,
+          0,
+          headH + 0.09,
+          -0.01,
+          hairHex,
+        ),
+        this.makeColoredBox(
+          `${prefix}-hair-mohawk-tip`,
+          0.08,
+          0.12,
+          0.26,
+          0,
+          headH + 0.19,
+          0.04,
+          accentHex,
+        ),
       );
-      crest.position.set(0, headH + 0.09, -0.01);
-      const tip = this.addBox(
-        `${prefix}-hair-mohawk-tip`,
-        0.08,
-        0.12,
-        0.26,
-        accentMat,
-        this.headPivot,
-      );
-      tip.position.set(0, headH + 0.19, 0.04);
     } else if (style === "ponytail") {
-      const top = this.addBox(
-        `${prefix}-hair-top`,
-        headW + 0.03,
-        0.1,
-        headD + 0.03,
-        hairMat,
-        this.headPivot,
+      out.push(
+        this.makeColoredBox(
+          `${prefix}-hair-top`,
+          headW + 0.03,
+          0.1,
+          headD + 0.03,
+          0,
+          headH + 0.03,
+          -0.01,
+          hairHex,
+        ),
+        this.makeColoredBox(
+          `${prefix}-hair-back`,
+          headW + 0.03,
+          0.34,
+          0.08,
+          0,
+          headH * 0.56,
+          -headD * 0.5 - 0.02,
+          hairHex,
+        ),
+        this.makeColoredBox(
+          `${prefix}-hair-tail`,
+          0.13,
+          0.32,
+          0.11,
+          0,
+          headH * 0.25,
+          -headD * 0.5 - 0.09,
+          hairHex,
+          0.24,
+          0,
+          0,
+        ),
       );
-      top.position.set(0, headH + 0.03, -0.01);
-      const back = this.addBox(
-        `${prefix}-hair-back`,
-        headW + 0.03,
-        0.34,
-        0.08,
-        hairMat,
-        this.headPivot,
-      );
-      back.position.set(0, headH * 0.56, -headD * 0.5 - 0.02);
-      const tail = this.addBox(`${prefix}-hair-tail`, 0.13, 0.32, 0.11, hairMat, this.headPivot);
-      tail.position.set(0, headH * 0.25, -headD * 0.5 - 0.09);
-      tail.rotation.x = 0.24;
     } else if (style === "bandana") {
-      const band = this.addBox(
-        `${prefix}-bandana`,
-        headW + 0.04,
-        0.13,
-        headD + 0.04,
-        accentMat,
-        this.headPivot,
+      out.push(
+        this.makeColoredBox(
+          `${prefix}-bandana`,
+          headW + 0.04,
+          0.13,
+          headD + 0.04,
+          0,
+          headH - 0.04,
+          0,
+          accentHex,
+        ),
+        this.makeColoredBox(
+          `${prefix}-bandana-top`,
+          headW + 0.02,
+          0.06,
+          headD + 0.02,
+          0,
+          headH + 0.04,
+          0,
+          accentHex,
+        ),
+        this.makeColoredBox(
+          `${prefix}-bandana-tl`,
+          0.07,
+          0.2,
+          0.04,
+          -0.06,
+          headH * 0.65,
+          -headD * 0.5 - 0.04,
+          accentHex,
+          0.32,
+          0,
+          -0.18,
+        ),
+        this.makeColoredBox(
+          `${prefix}-bandana-tr`,
+          0.07,
+          0.2,
+          0.04,
+          0.06,
+          headH * 0.65,
+          -headD * 0.5 - 0.04,
+          accentHex,
+          0.32,
+          0,
+          0.18,
+        ),
       );
-      band.position.set(0, headH - 0.04, 0);
-      const dome = this.addBox(
-        `${prefix}-bandana-top`,
-        headW + 0.02,
-        0.06,
-        headD + 0.02,
-        accentMat,
-        this.headPivot,
-      );
-      dome.position.set(0, headH + 0.04, 0);
-      const tailL = this.addBox(`${prefix}-bandana-tl`, 0.07, 0.2, 0.04, accentMat, this.headPivot);
-      tailL.position.set(-0.06, headH * 0.65, -headD * 0.5 - 0.04);
-      tailL.rotation.set(0.32, 0, -0.18);
-      const tailR = this.addBox(`${prefix}-bandana-tr`, 0.07, 0.2, 0.04, accentMat, this.headPivot);
-      tailR.position.set(0.06, headH * 0.65, -headD * 0.5 - 0.04);
-      tailR.rotation.set(0.32, 0, 0.18);
     } else if (style === "cap") {
-      const crown = this.addBox(
-        `${prefix}-cap-crown`,
-        headW + 0.04,
-        0.14,
-        headD + 0.04,
-        accentMat,
-        this.headPivot,
+      out.push(
+        this.makeColoredBox(
+          `${prefix}-cap-crown`,
+          headW + 0.04,
+          0.14,
+          headD + 0.04,
+          0,
+          headH + 0.02,
+          0,
+          accentHex,
+        ),
+        this.makeColoredBox(
+          `${prefix}-cap-brim`,
+          headW + 0.04,
+          0.045,
+          0.22,
+          0,
+          headH - 0.03,
+          headD * 0.5 + 0.09,
+          darkHex,
+        ),
       );
-      crown.position.set(0, headH + 0.02, 0);
-      const brim = this.addBox(
-        `${prefix}-cap-brim`,
-        headW + 0.04,
-        0.045,
-        0.22,
-        darkMat,
-        this.headPivot,
-      );
-      brim.position.set(0, headH - 0.03, headD * 0.5 + 0.09);
     } else if (style === "beanie") {
-      const cuff = this.addBox(
-        `${prefix}-beanie-cuff`,
-        headW + 0.05,
-        0.1,
-        headD + 0.05,
-        accentMat,
-        this.headPivot,
+      out.push(
+        this.makeColoredBox(
+          `${prefix}-beanie-cuff`,
+          headW + 0.05,
+          0.1,
+          headD + 0.05,
+          0,
+          headH - 0.02,
+          0,
+          accentHex,
+        ),
+        this.makeColoredBox(
+          `${prefix}-beanie-top`,
+          headW - 0.02,
+          0.12,
+          headD - 0.02,
+          0,
+          headH + 0.08,
+          -0.01,
+          accentHex,
+        ),
       );
-      cuff.position.set(0, headH - 0.02, 0);
-      const dome = this.addBox(
-        `${prefix}-beanie-top`,
-        headW - 0.02,
-        0.12,
-        headD - 0.02,
-        accentMat,
-        this.headPivot,
-      );
-      dome.position.set(0, headH + 0.08, -0.01);
     } else if (style === "afro") {
-      // Iconic big chunky 1970s disco afro crown (pttr_ref_04.jpg!)
-      const core = this.addBox(
-        `${prefix}-afro-core`,
-        headW + 0.22,
-        0.34,
-        headD + 0.22,
-        hairMat,
-        this.headPivot,
+      out.push(
+        this.makeColoredBox(
+          `${prefix}-afro-core`,
+          headW + 0.22,
+          0.34,
+          headD + 0.22,
+          0,
+          headH + 0.07,
+          -0.02,
+          hairHex,
+        ),
+        this.makeColoredBox(
+          `${prefix}-afro-sides`,
+          headW + 0.28,
+          0.22,
+          headD + 0.12,
+          0,
+          headH + 0.04,
+          -0.02,
+          hairHex,
+        ),
+        this.makeColoredBox(
+          `${prefix}-afro-crown`,
+          headW + 0.12,
+          0.1,
+          headD + 0.12,
+          0,
+          headH + 0.26,
+          -0.02,
+          hairHex,
+        ),
       );
-      core.position.set(0, headH + 0.07, -0.02);
-      const sides = this.addBox(
-        `${prefix}-afro-sides`,
-        headW + 0.28,
-        0.22,
-        headD + 0.12,
-        hairMat,
-        this.headPivot,
-      );
-      sides.position.set(0, headH + 0.04, -0.02);
-      const crown = this.addBox(
-        `${prefix}-afro-crown`,
-        headW + 0.12,
-        0.1,
-        headD + 0.12,
-        hairMat,
-        this.headPivot,
-      );
-      crown.position.set(0, headH + 0.26, -0.02);
     } else if (style === "guard-cap") {
-      // Navy-blue peaked Prison Officer cap with dark visor & silver/gold emblem (pttr_ref_07.jpg!)
-      const capMat = createVoxelMaterial(this.scene, `${prefix}-gcap`, "#1C263B", this.materials);
-      const crown = this.addBox(
-        `${prefix}-gcap-crown`,
-        headW + 0.05,
-        0.12,
-        headD + 0.05,
-        capMat,
-        this.headPivot,
+      const capHex = "#1C263B";
+      out.push(
+        this.makeColoredBox(
+          `${prefix}-gcap-crown`,
+          headW + 0.05,
+          0.12,
+          headD + 0.05,
+          0,
+          headH + 0.02,
+          -0.01,
+          capHex,
+        ),
+        this.makeColoredBox(
+          `${prefix}-gcap-top`,
+          headW + 0.1,
+          0.07,
+          headD + 0.1,
+          0,
+          headH + 0.1,
+          -0.01,
+          capHex,
+        ),
+        this.makeColoredBox(
+          `${prefix}-gcap-visor`,
+          headW + 0.04,
+          0.04,
+          0.19,
+          0,
+          headH - 0.025,
+          headD * 0.5 + 0.08,
+          darkHex,
+        ),
+        this.makeColoredBox(
+          `${prefix}-gcap-badge`,
+          0.08,
+          0.08,
+          0.03,
+          0,
+          headH + 0.05,
+          headD * 0.5 + 0.032,
+          accentHex,
+        ),
       );
-      crown.position.set(0, headH + 0.02, -0.01);
-      const flare = this.addBox(
-        `${prefix}-gcap-top`,
-        headW + 0.1,
-        0.07,
-        headD + 0.1,
-        capMat,
-        this.headPivot,
-      );
-      flare.position.set(0, headH + 0.1, -0.01);
-      const visor = this.addBox(
-        `${prefix}-gcap-visor`,
-        headW + 0.04,
-        0.04,
-        0.19,
-        darkMat,
-        this.headPivot,
-      );
-      visor.position.set(0, headH - 0.025, headD * 0.5 + 0.08);
-      const emblem = this.addBox(
-        `${prefix}-gcap-badge`,
-        0.08,
-        0.08,
-        0.03,
-        accentMat,
-        this.headPivot,
-      );
-      emblem.position.set(0, headH + 0.05, headD * 0.5 + 0.032);
     }
 
     // Signature chunky biker sunglasses
     if (patron.palette.hasShades) {
-      const shadesMat =
-        patron.archetype === "boss"
-          ? createVoxelMaterial(this.scene, `${prefix}-boss-shades`, "#2B080A", this.materials)
-          : darkMat;
-      const visor = this.addBox(
-        `${prefix}-shades-front`,
-        headW + 0.02,
-        0.095,
-        0.04,
-        shadesMat,
-        this.headPivot,
-      );
-      visor.position.set(0, headH * 0.58, headD * 0.5 + 0.018);
-      for (const sx of [-1, 1]) {
-        const temple = this.addBox(
-          `${prefix}-shades-t-${sx < 0 ? "l" : "r"}`,
+      const shadesHex = patron.archetype === "boss" ? "#2B080A" : darkHex;
+      out.push(
+        this.makeColoredBox(
+          `${prefix}-shades-front`,
+          headW + 0.02,
+          0.095,
+          0.04,
+          0,
+          headH * 0.58,
+          headD * 0.5 + 0.018,
+          shadesHex,
+        ),
+        this.makeColoredBox(
+          `${prefix}-shades-t-l`,
           0.03,
           0.04,
           headD * 0.55,
-          shadesMat,
-          this.headPivot,
-        );
-        temple.position.set(sx * (headW * 0.5 + 0.012), headH * 0.59, headD * 0.22);
-      }
+          -(headW * 0.5 + 0.012),
+          headH * 0.59,
+          headD * 0.22,
+          shadesHex,
+        ),
+        this.makeColoredBox(
+          `${prefix}-shades-t-r`,
+          0.03,
+          0.04,
+          headD * 0.55,
+          headW * 0.5 + 0.012,
+          headH * 0.59,
+          headD * 0.22,
+          shadesHex,
+        ),
+      );
     }
   }
 
@@ -1083,19 +1400,57 @@ export class VoxelFighterRig {
     for (let i = 0; i < specs.length; i += 1) {
       const s = specs[i];
       if (!s) continue;
-      const cube = this.addBox(
-        `${prefix}-wound-${String(i)}`,
-        s.size,
-        s.size,
-        s.size,
-        i % 2 === 0 ? this.bloodWoundMat : this.bloodWoundBrightMat,
-        s.parent,
-      );
+      const proto = i % 2 === 0 ? this.shared.woundProtoDark : this.shared.woundProtoBright;
+      const cube = proto.createInstance(`${prefix}-wound-${String(i)}`);
+      cube.parent = s.parent;
       cube.position.set(s.pos[0], s.pos[1], s.pos[2]);
+      cube.scaling.setAll(s.size);
       cube.rotation.set(i * 0.4, i * 0.6, i * 0.25);
+      cube.isPickable = false;
       cube.setEnabled(false);
+      this.meshes.push(cube);
       this.woundSlots.push({ mesh: cube, zone: s.zone, threshold: s.threshold });
     }
+  }
+
+  /**
+   * Resets an existing rig in place for a same-level restart without disposing/rebuilding
+   * GPU geometries, materials, or face DynamicTextures.
+   */
+  resetForPatron(
+    patron: PatronEntity,
+    catalog: BarModelCatalog,
+    elapsedSec: number,
+    brawlActive: boolean,
+  ): void {
+    if (this.disposed) {
+      return;
+    }
+    this.lastFace = null;
+    this.lastHeadBloodStage = -1;
+    this.lastBloodTintBucket = -1;
+    this.lastZoneHitsTotal = -1;
+    this.lastHitFlashActive = false;
+    this.lastWindupActive = false;
+    this.settledKoPoseApplied = false;
+    this.lastRootX = Number.NaN;
+    this.lastRootY = Number.NaN;
+    this.lastRootZ = Number.NaN;
+    this.lastRootYaw = Number.NaN;
+
+    this.skinMat.diffuseColor.copyFrom(this.baseSkinColor);
+    this.skinMat.emissiveColor.copyFrom(BLACK_COLOR);
+    this.shirtMat.diffuseColor.copyFrom(this.baseShirtColor);
+    this.shirtMat.emissiveColor.copyFrom(BLACK_COLOR);
+    if (this.vestMat && this.baseVestColor) {
+      this.vestMat.diffuseColor.copyFrom(this.baseVestColor);
+      this.vestMat.emissiveColor.copyFrom(BLACK_COLOR);
+    }
+    for (const slot of this.woundSlots) {
+      slot.mesh.setEnabled(false);
+    }
+
+    this.update(patron, catalog, elapsedSec, brawlActive);
   }
 
   syncWeaponModel(weaponId: WeaponId, catalog: BarModelCatalog): void {
@@ -1129,7 +1484,7 @@ export class VoxelFighterRig {
         this.scene,
         weaponId,
         `fighter-${this.patronId}`,
-        this.fallbackWeaponMat,
+        this.shared.fallbackWeaponMat,
       );
       fallback.parent = this.weaponMount;
       fallback.rotation.set(grip.rotX, grip.rotY, grip.rotZ);
@@ -1158,9 +1513,17 @@ export class VoxelFighterRig {
       return;
     }
 
-    // 1. World transform
-    this.root.position.set(patron.x, patron.y, patron.z);
-    this.root.rotation.y = patron.yaw;
+    // 1. World transform (skip dirtying transforms on stationary/settled bodies)
+    if (patron.x !== this.lastRootX || patron.y !== this.lastRootY || patron.z !== this.lastRootZ) {
+      this.root.position.set(patron.x, patron.y, patron.z);
+      this.lastRootX = patron.x;
+      this.lastRootY = patron.y;
+      this.lastRootZ = patron.z;
+    }
+    if (patron.yaw !== this.lastRootYaw) {
+      this.root.rotation.y = patron.yaw;
+      this.lastRootYaw = patron.yaw;
+    }
 
     // 2. Held weapon sync
     this.syncWeaponModel(patron.weaponId, catalog);
@@ -1197,7 +1560,8 @@ export class VoxelFighterRig {
 
     // Stain skin/shirt/vest materials subtly in quantized buckets so outfits stay crisp & legible
     const tintBucket = Math.round(patron.bloodLevel * 10);
-    if (tintBucket !== this.lastBloodTintBucket) {
+    const tintChanged = tintBucket !== this.lastBloodTintBucket;
+    if (tintChanged) {
       this.lastBloodTintBucket = tintBucket;
       const ratio = tintBucket / 10;
       Color3.LerpToRef(
@@ -1220,8 +1584,17 @@ export class VoxelFighterRig {
           this.vestMat.diffuseColor,
         );
       }
+    }
 
-      // Reveal attached crimson wound voxel cubes per hit zone
+    // Track zoneHits independently of bloodLevel tint buckets so limb wounds still reveal
+    // after bloodLevel saturates at 1.0 or when light strikes stay within one bucket.
+    const zoneHitsTotal =
+      patron.zoneHits.head +
+      patron.zoneHits.torso +
+      patron.zoneHits.leftArm +
+      patron.zoneHits.rightArm;
+    if (tintChanged || zoneHitsTotal !== this.lastZoneHitsTotal) {
+      this.lastZoneHitsTotal = zoneHitsTotal;
       for (const slot of this.woundSlots) {
         const hits = patron.zoneHits[slot.zone];
         const byRatio =
@@ -1255,6 +1628,16 @@ export class VoxelFighterRig {
 
     // Reset bodyPivot defaults unless downed
     if (patron.state === "downed") {
+      const isSettled =
+        patron.koProgress >= 1 &&
+        patron.grounded &&
+        Math.abs(patron.vx) < 0.01 &&
+        Math.abs(patron.vy) < 0.01 &&
+        Math.abs(patron.vz) < 0.01;
+      if (this.settledKoPoseApplied && isSettled) {
+        return;
+      }
+
       const k = Math.min(1, patron.koProgress);
       const eased = 1 - (1 - k) * (1 - k);
       // Tumble backward flat onto the concrete floor
@@ -1271,9 +1654,11 @@ export class VoxelFighterRig {
       this.armRightPivot.rotation.set(-0.4 * eased, 0, -1.05 * eased);
       this.legLeftPivot.rotation.set(0.12 * eased, 0, 0.24 * eased);
       this.legRightPivot.rotation.set(-0.08 * eased, 0, -0.28 * eased);
+      this.settledKoPoseApplied = isSettled;
       return;
     }
 
+    this.settledKoPoseApplied = false;
     this.bodyPivot.position.set(0, 0, 0);
     this.bodyPivot.rotation.set(0, 0, 0);
 
@@ -1412,6 +1797,7 @@ export class VoxelFighterRig {
       mesh.dispose(false, false);
     }
     this.meshes.length = 0;
+    this.woundSlots.length = 0;
     if (this.faceTexture) {
       this.faceTexture.dispose();
     }
@@ -1420,5 +1806,8 @@ export class VoxelFighterRig {
     }
     this.materials.length = 0;
     this.root.dispose(false, false);
+    if (this.ownsShared) {
+      this.shared.dispose();
+    }
   }
 }

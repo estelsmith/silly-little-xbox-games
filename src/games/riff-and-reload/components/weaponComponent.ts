@@ -158,6 +158,7 @@ export class WeaponComponent extends Component {
     this.reloadElapsedSec = 0;
     this.reloadDurationSec = this.stats.reloadDurationSec * this.reloadDurationMultiplier;
     this.reloadJammed = false;
+    this.ampedRoundsRemaining = 0;
     return true;
   }
 
@@ -361,6 +362,7 @@ export class WeaponComponent extends Component {
           this.fireCooldownSec = 0;
           return "perfect";
         }
+        this.ampedRoundsRemaining = 0;
         return "complete";
       }
     }

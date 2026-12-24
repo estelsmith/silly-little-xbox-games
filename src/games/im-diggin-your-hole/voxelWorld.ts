@@ -1,6 +1,8 @@
 import {
   BEDROCK_DEPTH,
   CHUNK_HEIGHT_CELLS,
+  CHUNK_SIZE_X,
+  CHUNK_SIZE_Z,
   DIG_HALF_EXTENT,
   getStratumAtDepth,
   GRID_X,
@@ -91,8 +93,14 @@ const CELL_EDGES: readonly (readonly [number, number])[] = [
 
 const HALF_GRID_X_WORLD = ((GRID_X - 1) * VOXEL_SIZE) / 2;
 const HALF_GRID_Z_WORLD = ((GRID_Z - 1) * VOXEL_SIZE) / 2;
+const CELLS_X = GRID_X - 1;
+const CELLS_Z = GRID_Z - 1;
 const MAX_CELL_Y = GRID_Y - 1;
-const CHUNK_COUNT = Math.ceil(MAX_CELL_Y / CHUNK_HEIGHT_CELLS);
+const CHUNKS_X = Math.ceil(CELLS_X / CHUNK_SIZE_X);
+const CHUNKS_Y = Math.ceil(MAX_CELL_Y / CHUNK_HEIGHT_CELLS);
+const CHUNKS_Z = Math.ceil(CELLS_Z / CHUNK_SIZE_Z);
+const CHUNKS_XZ = CHUNKS_X * CHUNKS_Z;
+const CHUNK_COUNT = CHUNKS_XZ * CHUNKS_Y;
 const STRIDE_Y = GRID_X * GRID_Z;
 const EMPTY_INDICES = new Uint32Array(0);
 
@@ -183,20 +191,23 @@ export class VoxelWorld {
   readonly chunkCount = CHUNK_COUNT;
 
   private readonly density: Float32Array;
-  private dirtyChunkMask = 0;
+  private readonly dirtyChunks = new Uint8Array(CHUNK_COUNT);
+  private hasDirtyChunks = false;
   // Reusable growable scratch buffers for zero-churn Surface Nets chunk meshing & raycasting
   private readonly scratchCellToVert: Int32Array;
   private readonly scratchCornerVals = new Float32Array(8);
   private readonly scratchRaycastGrad: MutableVec3 = { x: 0, y: -1, z: 0 };
-  private scratchSmoothPositions = new Float32Array(4096 * 3);
-  private scratchSmoothColors = new Float32Array(4096 * 3);
-  private scratchFlatPositions = new Float32Array(12288 * 3);
-  private scratchFlatNormals = new Float32Array(12288 * 3);
-  private scratchFlatColors = new Float32Array(12288 * 3);
+  private scratchSmoothPositions = new Float32Array(1024 * 3);
+  private scratchSmoothColors = new Float32Array(1024 * 3);
+  private scratchFlatPositions = new Float32Array(4096 * 3);
+  private scratchFlatNormals = new Float32Array(4096 * 3);
+  private scratchFlatColors = new Float32Array(4096 * 3);
 
   constructor() {
     this.density = new Float32Array(GRID_X * GRID_Y * GRID_Z);
-    this.scratchCellToVert = new Int32Array((GRID_X - 1) * (GRID_Z - 1) * (CHUNK_HEIGHT_CELLS + 2));
+    this.scratchCellToVert = new Int32Array(
+      (CHUNK_SIZE_X + 1) * (CHUNK_SIZE_Z + 1) * (CHUNK_HEIGHT_CELLS + 1),
+    );
     this.reset();
   }
 
@@ -210,7 +221,56 @@ export class VoxelWorld {
         }
       }
     }
-    this.dirtyChunkMask = (1 << CHUNK_COUNT) - 1;
+    this.markAllChunksDirty();
+  }
+
+  markAllChunksDirty(): void {
+    this.dirtyChunks.fill(1);
+    this.hasDirtyChunks = true;
+  }
+
+  getChunkIndexAtWorld(wx: number, wy: number, wz: number): number {
+    const gx = clamp(Math.floor(this.worldToGridX(wx)), 0, CELLS_X - 1);
+    const gy = clamp(Math.floor(this.worldToGridY(wy)), 0, MAX_CELL_Y - 1);
+    const gz = clamp(Math.floor(this.worldToGridZ(wz)), 0, CELLS_Z - 1);
+    const cx = Math.floor(gx / CHUNK_SIZE_X);
+    const cy = Math.floor(gy / CHUNK_HEIGHT_CELLS);
+    const cz = Math.floor(gz / CHUNK_SIZE_Z);
+    return cx + CHUNKS_X * (cz + CHUNKS_Z * cy);
+  }
+
+  getChunkWorldBounds(chunkIndex: number): {
+    readonly minX: number;
+    readonly minY: number;
+    readonly minZ: number;
+    readonly maxX: number;
+    readonly maxY: number;
+    readonly maxZ: number;
+  } {
+    const chunkY = Math.floor(chunkIndex / CHUNKS_XZ);
+    const rem = chunkIndex - chunkY * CHUNKS_XZ;
+    const chunkZ = Math.floor(rem / CHUNKS_X);
+    const chunkX = rem - chunkZ * CHUNKS_X;
+
+    const startX = chunkX * CHUNK_SIZE_X;
+    const endX = Math.min(CELLS_X - 1, startX + CHUNK_SIZE_X - 1);
+    const startY = chunkY * CHUNK_HEIGHT_CELLS;
+    const endY = Math.min(MAX_CELL_Y - 1, startY + CHUNK_HEIGHT_CELLS - 1);
+    const startZ = chunkZ * CHUNK_SIZE_Z;
+    const endZ = Math.min(CELLS_Z - 1, startZ + CHUNK_SIZE_Z - 1);
+
+    const vertMinX = Math.max(0, startX - 1);
+    const vertMinY = Math.max(0, startY - 1);
+    const vertMinZ = Math.max(0, startZ - 1);
+
+    return {
+      minX: this.gridToWorldX(vertMinX),
+      minY: this.gridToWorldY(vertMinY),
+      minZ: this.gridToWorldZ(vertMinZ),
+      maxX: this.gridToWorldX(endX + 1),
+      maxY: this.gridToWorldY(endY + 1),
+      maxZ: this.gridToWorldZ(endZ + 1),
+    };
   }
 
   indexOf(ix: number, iy: number, iz: number): number {
@@ -485,7 +545,12 @@ export class VoxelWorld {
     let hitBedrock = false;
     let blockedByHardness = false;
     let highestBlockedHardness = centerStratum.hardness;
-    let touchedChunkMask = 0;
+    let modMinIx = GRID_X;
+    let modMaxIx = -1;
+    let modMinIy = GRID_Y;
+    let modMaxIy = -1;
+    let modMinIz = GRID_Z;
+    let modMaxIz = -1;
 
     for (let iy = minIy; iy <= maxIy; iy += 1) {
       const py = this.gridToWorldY(iy);
@@ -505,7 +570,6 @@ export class VoxelWorld {
       const maxDistSq = maxDist * maxDist;
       const dy = py - wy;
       const dySq = dy * dy;
-      let sliceModified = false;
 
       for (let iz = minIz; iz <= maxIz; iz += 1) {
         const pz = this.gridToWorldZ(iz);
@@ -540,32 +604,51 @@ export class VoxelWorld {
             if (oldVal > 0) {
               dugVolume += Math.max(0, Math.min(oldVal, oldVal - clampedNext));
             }
-            sliceModified = true;
+            if (ix < modMinIx) modMinIx = ix;
+            if (ix > modMaxIx) modMaxIx = ix;
+            if (iy < modMinIy) modMinIy = iy;
+            if (iy > modMaxIy) modMaxIy = iy;
+            if (iz < modMinIz) modMinIz = iz;
+            if (iz > modMaxIz) modMaxIz = iz;
           }
         }
       }
-
-      if (sliceModified) {
-        // Mark affected vertical chunks dirty once per modified iy slice
-        const cA = clamp(Math.floor(iy / CHUNK_HEIGHT_CELLS), 0, CHUNK_COUNT - 1);
-        const cB = clamp(Math.floor(Math.max(0, iy - 1) / CHUNK_HEIGHT_CELLS), 0, CHUNK_COUNT - 1);
-        const cC = clamp(
-          Math.floor(Math.min(MAX_CELL_Y - 1, iy + 1) / CHUNK_HEIGHT_CELLS),
-          0,
-          CHUNK_COUNT - 1,
-        );
-        touchedChunkMask |= (1 << cA) | (1 << cB) | (1 << cC);
-      }
     }
 
-    this.dirtyChunkMask |= touchedChunkMask;
     const dirtyChunks: number[] = [];
-    if (touchedChunkMask !== 0) {
-      for (let c = 0; c < CHUNK_COUNT; c += 1) {
-        if ((touchedChunkMask & (1 << c)) !== 0) {
-          dirtyChunks.push(c);
+    if (modMaxIx >= modMinIx) {
+      const minCx = clamp(Math.floor(Math.max(0, modMinIx - 1) / CHUNK_SIZE_X), 0, CHUNKS_X - 1);
+      const maxCx = clamp(
+        Math.floor(Math.min(CELLS_X - 1, modMaxIx + 1) / CHUNK_SIZE_X),
+        0,
+        CHUNKS_X - 1,
+      );
+      const minCy = clamp(
+        Math.floor(Math.max(0, modMinIy - 1) / CHUNK_HEIGHT_CELLS),
+        0,
+        CHUNKS_Y - 1,
+      );
+      const maxCy = clamp(
+        Math.floor(Math.min(MAX_CELL_Y - 1, modMaxIy + 1) / CHUNK_HEIGHT_CELLS),
+        0,
+        CHUNKS_Y - 1,
+      );
+      const minCz = clamp(Math.floor(Math.max(0, modMinIz - 1) / CHUNK_SIZE_Z), 0, CHUNKS_Z - 1);
+      const maxCz = clamp(
+        Math.floor(Math.min(CELLS_Z - 1, modMaxIz + 1) / CHUNK_SIZE_Z),
+        0,
+        CHUNKS_Z - 1,
+      );
+      for (let cy = minCy; cy <= maxCy; cy += 1) {
+        for (let cz = minCz; cz <= maxCz; cz += 1) {
+          for (let cx = minCx; cx <= maxCx; cx += 1) {
+            const cIdx = cx + CHUNKS_X * (cz + CHUNKS_Z * cy);
+            this.dirtyChunks[cIdx] = 1;
+            dirtyChunks.push(cIdx);
+          }
         }
       }
+      this.hasDirtyChunks = true;
     }
 
     return {
@@ -580,14 +663,14 @@ export class VoxelWorld {
   }
 
   consumeDirtyChunks(): number[] {
-    const mask = this.dirtyChunkMask;
-    if (mask === 0) {
+    if (!this.hasDirtyChunks) {
       return [];
     }
-    this.dirtyChunkMask = 0;
+    this.hasDirtyChunks = false;
     const out: number[] = [];
     for (let c = 0; c < CHUNK_COUNT; c += 1) {
-      if ((mask & (1 << c)) !== 0) {
+      if (this.dirtyChunks[c] !== 0) {
+        this.dirtyChunks[c] = 0;
         out.push(c);
       }
     }
@@ -612,7 +695,7 @@ export class VoxelWorld {
       const b = bytes[i] ?? 0;
       this.density[i] = (b / 255) * 3.0 - 1.5;
     }
-    this.dirtyChunkMask = (1 << CHUNK_COUNT) - 1;
+    this.markAllChunksDirty();
     return true;
   }
 
@@ -634,19 +717,31 @@ export class VoxelWorld {
   }
 
   private buildChunkGeometryInternal(chunkIndex: number, copyBuffers: boolean): ChunkGeometry {
-    const startY = chunkIndex * CHUNK_HEIGHT_CELLS;
-    const endY = Math.min(MAX_CELL_Y - 1, startY + CHUNK_HEIGHT_CELLS - 1);
-    const vertMinY = Math.max(0, startY - 1);
-    const vertSpanY = endY - vertMinY + 1;
+    const chunkY = Math.floor(chunkIndex / CHUNKS_XZ);
+    const rem = chunkIndex - chunkY * CHUNKS_XZ;
+    const chunkZ = Math.floor(rem / CHUNKS_X);
+    const chunkX = rem - chunkZ * CHUNKS_X;
 
-    const cellsX = GRID_X - 1;
-    const cellsZ = GRID_Z - 1;
-    const activeCells = cellsX * cellsZ * vertSpanY;
+    const startX = chunkX * CHUNK_SIZE_X;
+    const endX = Math.min(CELLS_X - 1, startX + CHUNK_SIZE_X - 1);
+    const startY = chunkY * CHUNK_HEIGHT_CELLS;
+    const endY = Math.min(MAX_CELL_Y - 1, startY + CHUNK_HEIGHT_CELLS - 1);
+    const startZ = chunkZ * CHUNK_SIZE_Z;
+    const endZ = Math.min(CELLS_Z - 1, startZ + CHUNK_SIZE_Z - 1);
+
+    const vertMinX = Math.max(0, startX - 1);
+    const vertMinY = Math.max(0, startY - 1);
+    const vertMinZ = Math.max(0, startZ - 1);
+    const vertSpanX = endX - vertMinX + 1;
+    const vertSpanY = endY - vertMinY + 1;
+    const vertSpanZ = endZ - vertMinZ + 1;
+
+    const activeCells = vertSpanX * vertSpanZ * vertSpanY;
     const cellToVert = this.scratchCellToVert;
     cellToVert.fill(-1, 0, activeCells);
 
     const cellKey = (cx: number, cy: number, cz: number): number =>
-      cx + cellsX * (cz + cellsZ * (cy - vertMinY));
+      cx - vertMinX + vertSpanX * (cz - vertMinZ + vertSpanZ * (cy - vertMinY));
 
     const density = this.density;
     const cornerVals = this.scratchCornerVals;
@@ -654,12 +749,12 @@ export class VoxelWorld {
     let smoothColors = this.scratchSmoothColors;
     let smoothLen = 0;
 
-    // 1. Place one smooth vertex inside every sign-changing voxel cell
+    // 1. Place one smooth vertex inside every sign-changing voxel cell needed by this 3D chunk
     for (let cy = vertMinY; cy <= endY; cy += 1) {
       const rowY = cy * STRIDE_Y;
-      for (let cz = 0; cz < cellsZ; cz += 1) {
+      for (let cz = vertMinZ; cz <= endZ; cz += 1) {
         const rowYZ = rowY + cz * GRID_X;
-        for (let cx = 0; cx < cellsX; cx += 1) {
+        for (let cx = vertMinX; cx <= endX; cx += 1) {
           const baseIdx = rowYZ + cx;
           const d0 = density[baseIdx] ?? 1.5;
           const d1 = density[baseIdx + 1] ?? 1.5;
@@ -842,18 +937,18 @@ export class VoxelWorld {
       }
     };
 
-    // 2. Emit watertight flat-shaded quads for every sign-changing interior grid edge owned by this chunk
+    // 2. Emit watertight flat-shaded quads for every sign-changing interior grid edge owned by this 3D chunk
     for (let iy = startY; iy <= endY; iy += 1) {
       const rowY = iy * STRIDE_Y;
-      for (let iz = 0; iz < GRID_Z; iz += 1) {
+      for (let iz = startZ; iz <= endZ; iz += 1) {
         const rowYZ = rowY + iz * GRID_X;
-        for (let ix = 0; ix < GRID_X; ix += 1) {
+        for (let ix = startX; ix <= endX; ix += 1) {
           const baseIdx = rowYZ + ix;
           const d0 = density[baseIdx] ?? 1.5;
           const solid0 = d0 > 0;
 
           // Y-edge: (ix, iy, iz) -> (ix, iy + 1, iz)
-          if (ix > 0 && ix < cellsX && iz > 0 && iz < cellsZ && iy < MAX_CELL_Y) {
+          if (ix > 0 && ix < CELLS_X && iz > 0 && iz < CELLS_Z && iy < MAX_CELL_Y) {
             const dY = density[baseIdx + STRIDE_Y] ?? 1.5;
             const solidY = dY > 0;
             if (solid0 !== solidY) {
@@ -867,7 +962,7 @@ export class VoxelWorld {
           }
 
           // X-edge: (ix, iy, iz) -> (ix + 1, iy, iz)
-          if (ix < cellsX && iy > 0 && iz > 0 && iz < cellsZ) {
+          if (ix < CELLS_X && iy > 0 && iz > 0 && iz < CELLS_Z) {
             const dX = density[baseIdx + 1] ?? 1.5;
             const solidX = dX > 0;
             if (solid0 !== solidX) {
@@ -881,7 +976,7 @@ export class VoxelWorld {
           }
 
           // Z-edge: (ix, iy, iz) -> (ix, iy, iz + 1)
-          if (iz < cellsZ && ix > 0 && ix < cellsX && iy > 0) {
+          if (iz < CELLS_Z && ix > 0 && ix < CELLS_X && iy > 0) {
             const dZ = density[baseIdx + GRID_X] ?? 1.5;
             const solidZ = dZ > 0;
             if (solid0 !== solidZ) {

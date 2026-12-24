@@ -170,27 +170,79 @@ def apply_normalization(objects: list[bpy.types.Object], config: dict[str, Any])
     bpy.context.view_layer.update()
 
 
-def export_glb(objects: list[bpy.types.Object], out_glb_path: str, export_animations: bool) -> None:
+def configure_material_backface_culling(
+    objects: list[bpy.types.Object],
+    double_sided_materials: set[str],
+) -> None:
+    """Enable backface culling by default so glTF exports omit doubleSided: true on solid meshes."""
+    seen: set[bpy.types.Material] = set()
+    for obj in objects:
+        if obj.type != "MESH" or obj.data is None:
+            continue
+        for mat in obj.data.materials:
+            if mat is None or mat in seen:
+                continue
+            seen.add(mat)
+            mat.use_backface_culling = mat.name not in double_sided_materials
+
+
+def export_glb(
+    objects: list[bpy.types.Object],
+    out_glb_path: str,
+    export_animations: bool,
+    double_sided_materials: set[str],
+) -> None:
     os.makedirs(os.path.dirname(os.path.abspath(out_glb_path)), exist_ok=True)
+    configure_material_backface_culling(objects, double_sided_materials)
+
     bpy.ops.object.select_all(action="DESELECT")
     for obj in objects:
         obj.select_set(True)
     if objects:
         bpy.context.view_layer.objects.active = objects[0]
 
-    bpy.ops.export_scene.gltf(
-        filepath=out_glb_path,
-        export_format="GLB",
-        use_selection=True,
-        export_yup=True,
-        export_apply=True,
-        export_materials="EXPORT",
-        export_normals=True,
-        export_texcoords=True,
-        export_animations=export_animations,
-        export_cameras=False,
-        export_lights=False,
+    has_armature = any(obj.type == "ARMATURE" for obj in objects)
+    has_shape_keys = any(
+        obj.type == "MESH" and obj.data is not None and obj.data.shape_keys is not None
+        for obj in objects
     )
+    has_uvs = any(
+        obj.type == "MESH" and obj.data is not None and len(obj.data.uv_layers) > 0
+        for obj in objects
+    )
+    has_vertex_colors = any(
+        obj.type == "MESH"
+        and obj.data is not None
+        and len(getattr(obj.data, "color_attributes", ())) > 0
+        for obj in objects
+    )
+
+    export_kwargs: dict[str, Any] = {
+        "filepath": out_glb_path,
+        "export_format": "GLB",
+        "use_selection": True,
+        "export_yup": True,
+        "export_apply": not export_animations and not has_armature and not has_shape_keys,
+        "export_materials": "EXPORT",
+        "export_normals": True,
+        "export_texcoords": has_uvs,
+        "export_tangents": False,
+        "export_skins": export_animations or has_armature,
+        "export_morph": export_animations or has_shape_keys,
+        "export_animations": export_animations,
+        "export_cameras": False,
+        "export_lights": False,
+    }
+
+    supported_props = {
+        prop.identifier for prop in bpy.ops.export_scene.gltf.get_rna_type().properties
+    }
+    if "export_vertex_color" in supported_props:
+        export_kwargs["export_vertex_color"] = "MATERIAL" if has_vertex_colors else "NONE"
+    if "export_shared_accessors" in supported_props:
+        export_kwargs["export_shared_accessors"] = True
+
+    bpy.ops.export_scene.gltf(**export_kwargs)
 
 
 def create_sun_light(
@@ -368,8 +420,18 @@ def main() -> None:
     if not objects:
         raise RuntimeError(f"No mesh objects created or loaded from {source_path}")
 
+    double_sided_raw = config.get("doubleSidedMaterials") or []
+    double_sided_materials = {
+        str(name) for name in double_sided_raw if isinstance(name, str) and name
+    }
+
     apply_normalization(objects, config)
-    export_glb(objects, config["outGlbPath"], bool(config.get("exportAnimations", False)))
+    export_glb(
+        objects,
+        config["outGlbPath"],
+        bool(config.get("exportAnimations", False)),
+        double_sided_materials,
+    )
 
     views_dir = config.get("viewsDir")
     hero_out_path = config.get("heroOutPath")

@@ -630,4 +630,61 @@ describe("BarHud", () => {
 
     hud.dispose();
   });
+
+  it("uses GPU-composited scaleX transforms on HUD bars, shows BERSERK FISTS during Berserk, and stops mousedown on pointer-lock prompt", () => {
+    const { container, rawContainer } = createDomHarness();
+    const onPointerLockMouseDown = vi.fn();
+    const onPointerLockRequest = vi.fn();
+    const hud = new BarHud(container, { onPointerLockMouseDown, onPointerLockRequest });
+    const sim = new BrawlSimulation(false, null);
+
+    sim.equipWeapon("machete");
+    sim.playerHp = 60;
+    sim.playerStamina = 50;
+    sim.setRage(100);
+    const snap = sim.getStateSnapshot();
+    hud.update(
+      createBarHudInputFromSim(sim, {
+        snapshot: snap,
+        useXboxControls: false,
+        gamepadConnected: false,
+        pointerLocked: false,
+      }),
+    );
+
+    // Mousedown on lockPromptBtn triggers onPointerLockMouseDown without bubbling
+    const lockBtn = rawContainer.findOne((el) => el.dataset["hudField"] === "pointer-lock-prompt");
+    lockBtn?.dispatch("mousedown");
+    expect(onPointerLockMouseDown).toHaveBeenCalledTimes(1);
+
+    // Progress bars use transform: scaleX(...) rather than layout-triggering width
+    const hpFill = rawContainer.findOne((el) => el.classList.contains("bar-hp-fill"));
+    const staminaFill = rawContainer.findOne((el) => el.classList.contains("bar-stamina-fill"));
+    const weaponDurFill = rawContainer.findOne((el) =>
+      el.classList.contains("bar-weapon-dur-fill"),
+    );
+    expect(hpFill?.style["transform"]).toBe("scaleX(0.6)");
+    expect(hpFill?.style["width"]).toBeUndefined();
+    expect(staminaFill?.style["transform"]).toBe("scaleX(0.5)");
+    expect(weaponDurFill?.style["transform"]).toBe("scaleX(1)");
+
+    // Trigger Berserk -> weapon card switches to "BERSERK FISTS" (RAGE, ∞) even while machete is held
+    sim.triggerPower("berserk", false);
+    hud.update(createBarHudInputFromSim(sim, { useXboxControls: false }));
+    expect(
+      rawContainer.findOne((el) => el.dataset["hudField"] === "weapon-name")?.textContent,
+    ).toBe("BERSERK FISTS");
+    expect(
+      rawContainer.findOne((el) => el.dataset["hudField"] === "weapon-durability")?.textContent,
+    ).toBe("∞");
+
+    // End Berserk -> restores MOOSE MACHETE on weapon card
+    sim.berserkTimer = 0;
+    hud.update(createBarHudInputFromSim(sim, { useXboxControls: false }));
+    expect(
+      rawContainer.findOne((el) => el.dataset["hudField"] === "weapon-name")?.textContent,
+    ).toBe("MOOSE MACHETE");
+
+    hud.dispose();
+  });
 });

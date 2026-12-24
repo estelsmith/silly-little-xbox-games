@@ -133,11 +133,14 @@ function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * clamp01(t);
 }
 
+const TWO_PI = Math.PI * 2;
+
 function wrapRad(angle: number): number {
-  let out = angle;
-  while (out > Math.PI) out -= Math.PI * 2;
-  while (out < -Math.PI) out += Math.PI * 2;
-  return out;
+  if (!Number.isFinite(angle)) {
+    return 0;
+  }
+  const shifted = (angle + Math.PI) % TWO_PI;
+  return (shifted < 0 ? shifted + TWO_PI : shifted) - Math.PI;
 }
 
 function lerpRad(a: number, b: number, t: number): number {

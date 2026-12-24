@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import * as prettier from "prettier";
 import type { ModelPivot } from "../../src/shared/modelAssets.ts";
 import { composeModelContactSheet, type TurntableViewInput } from "./contactSheet.ts";
@@ -146,9 +147,42 @@ export function resolveBlenderBinary(explicitBin?: string): string | null {
   return null;
 }
 
+const DEFAULT_BLENDER_RUNNER_PATH = fileURLToPath(new URL("./blender_runner.py", import.meta.url));
+const SOURCE_HASH_COMMENT_PATTERN = /^\/\/ @source-hash ([a-z0-9-]+):([a-z0-9]+)$/gm;
+
+function canonicalizeJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => canonicalizeJsonValue(item));
+  }
+  if (value !== null && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(record).sort()) {
+      sorted[key] = canonicalizeJsonValue(record[key]);
+    }
+    return sorted;
+  }
+  return value;
+}
+
+export function parseExistingSourceHashes(generatedCode: string): ReadonlyMap<string, string> {
+  const hashes = new Map<string, string>();
+  SOURCE_HASH_COMMENT_PATTERN.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = SOURCE_HASH_COMMENT_PATTERN.exec(generatedCode)) !== null) {
+    const id = match[1];
+    const hash = match[2];
+    if (id && hash) {
+      hashes.set(id, hash);
+    }
+  }
+  return hashes;
+}
+
 export function computeModelSourceHash(
   gameSrcDir: string,
   entry: ResolvedModelManifestEntry,
+  runnerScriptPath: string = DEFAULT_BLENDER_RUNNER_PATH,
 ): string {
   const hash = crypto.createHash("sha256");
   hash.update(
@@ -164,9 +198,15 @@ export function computeModelSourceHash(
       decimateRatio: entry.decimateRatio,
       flatShading: entry.flatShading,
       exportAnimations: entry.exportAnimations,
-      params: entry.params,
+      doubleSidedMaterials: [...entry.doubleSidedMaterials].sort(),
+      params: canonicalizeJsonValue(entry.params),
     }),
   );
+
+  if (fs.existsSync(runnerScriptPath)) {
+    hash.update("\0runner\0");
+    hash.update(fs.readFileSync(runnerScriptPath));
+  }
 
   const sourcePath = path.join(gameSrcDir, entry.source);
   hash.update("\0source\0");
@@ -369,6 +409,11 @@ export async function runModelAssetPipeline(
     const previewDir = path.join(gameSrcDir, ".preview");
     const generatedModulePath = path.join(outAssetsDir, "models.generated.ts");
 
+    const existingSourceHashes =
+      mode === "build" && assetFilter !== undefined && fs.existsSync(generatedModulePath)
+        ? parseExistingSourceHashes(fs.readFileSync(generatedModulePath, "utf8"))
+        : null;
+
     if (mode === "build") {
       fs.mkdirSync(outAssetsDir, { recursive: true });
       fs.mkdirSync(previewDir, { recursive: true });
@@ -425,6 +470,7 @@ export async function runModelAssetPipeline(
             decimateRatio: entry.decimateRatio,
             flatShading: entry.flatShading,
             exportAnimations: entry.exportAnimations,
+            doubleSidedMaterials: entry.doubleSidedMaterials,
             params: entry.params,
           });
 
@@ -483,11 +529,17 @@ export async function runModelAssetPipeline(
             errors.push(...budgetErrors);
             continue;
           }
+          // When building a single --asset <id>, preserve each skipped sibling's previous
+          // @source-hash so `assets3d:check` still catches unrebuilt siblings after shared .py edits.
+          const preservedSourceHash =
+            mode === "build" && assetFilter !== undefined
+              ? (existingSourceHashes?.get(entry.id) ?? "unbuilt")
+              : sourceHash;
           artifacts.push({
             entry,
             filename,
             relativeImport: `./${filename}`,
-            sourceHash,
+            sourceHash: preservedSourceHash,
             inspection,
           });
           outputs.push(path.relative(rootDir, outPath));

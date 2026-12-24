@@ -6,11 +6,13 @@ import {
   vec,
   type Canvas,
   type Engine,
+  type SceneActivationContext,
 } from "excalibur";
 import { UiSoundPlayer } from "../shared/audio.ts";
 import { formatBuildStampLines, getWebBuildInfo, type WebBuildInfo } from "../shared/buildInfo.ts";
 import type { HostBuildInfo } from "../shared/hostBridge.ts";
 import type { InputReader } from "../shared/input.ts";
+import { flushSceneQueries, optimizeStaticActor } from "../shared/poolable.ts";
 import type { GameModule } from "../shared/types.ts";
 import {
   bindPointerClick,
@@ -33,6 +35,9 @@ const GRID_COLUMNS = 3;
 const GRID_TOP_Y = 140;
 const GRID_BOTTOM_MARGIN = 84;
 const CARD_GLOW_PAD = 24;
+const CARD_SHADOW_PAD = 18;
+const ERROR_BANNER_WIDTH = 660;
+const ERROR_BANNER_HEIGHT = 76;
 
 const STATUS_PILL_CANVAS_WIDTH = 276;
 const STATUS_PILL_HEIGHT = 42;
@@ -51,8 +56,6 @@ interface CardLayout {
 
 interface CardVisual {
   readonly root: Actor;
-  readonly normalGraphic: Canvas;
-  readonly selectedGraphic: Canvas;
   readonly pointerClick: PointerClickHandle;
 }
 
@@ -152,42 +155,31 @@ function createStatusPillGraphic(gamepadConnected: boolean): Canvas {
   });
 }
 
-function createCardGraphic(game: GameModule, layout: CardLayout, selected: boolean): Canvas {
-  const canvasW = layout.width + CARD_GLOW_PAD * 2;
-  const canvasH = layout.height + CARD_GLOW_PAD * 2;
+function createCardGraphic(game: GameModule, layout: CardLayout): Canvas {
+  const canvasW = layout.width + CARD_SHADOW_PAD * 2;
+  const canvasH = layout.height + CARD_SHADOW_PAD * 2;
 
   return createCrispCanvas({
     width: canvasW,
     height: canvasH,
     cache: true,
     draw: (ctx: CanvasRenderingContext2D) => {
-      const x = CARD_GLOW_PAD;
-      const y = CARD_GLOW_PAD;
+      const x = CARD_SHADOW_PAD;
+      const y = CARD_SHADOW_PAD;
       const w = layout.width;
       const h = layout.height;
       const radius = 18;
 
-      // Card body with elevation shadow (or emerald focus aura when selected)
+      // Card body with elevation shadow
       ctx.save();
-      if (selected) {
-        ctx.shadowColor = "rgba(46, 194, 79, 0.44)";
-        ctx.shadowBlur = 24;
-        ctx.shadowOffsetY = 2;
-      } else {
-        ctx.shadowColor = "rgba(0, 0, 0, 0.48)";
-        ctx.shadowBlur = 16;
-        ctx.shadowOffsetY = 8;
-      }
+      ctx.shadowColor = "rgba(0, 0, 0, 0.48)";
+      ctx.shadowBlur = 16;
+      ctx.shadowOffsetY = 8;
 
       traceRoundedRect(ctx, x, y, w, h, radius);
       const bodyGrad = ctx.createLinearGradient(x, y, x, y + h);
-      if (selected) {
-        bodyGrad.addColorStop(0, "#1e2a3d");
-        bodyGrad.addColorStop(1, "#131b28");
-      } else {
-        bodyGrad.addColorStop(0, "#161e2b");
-        bodyGrad.addColorStop(1, "#101620");
-      }
+      bodyGrad.addColorStop(0, "#17202f");
+      bodyGrad.addColorStop(1, "#101620");
       ctx.fillStyle = bodyGrad;
       ctx.fill();
       ctx.restore();
@@ -196,7 +188,7 @@ function createCardGraphic(game: GameModule, layout: CardLayout, selected: boole
       ctx.save();
       traceRoundedRect(ctx, x + 2, y + 2, w - 4, 52, radius - 2);
       const topSheen = ctx.createLinearGradient(x, y, x, y + 52);
-      topSheen.addColorStop(0, selected ? "rgba(90, 224, 119, 0.12)" : "rgba(255, 255, 255, 0.04)");
+      topSheen.addColorStop(0, "rgba(255, 255, 255, 0.05)");
       topSheen.addColorStop(1, "rgba(255, 255, 255, 0)");
       ctx.fillStyle = topSheen;
       ctx.fill();
@@ -216,8 +208,8 @@ function createCardGraphic(game: GameModule, layout: CardLayout, selected: boole
       );
       ctx.fillStyle = "#0a0d13";
       ctx.fill();
-      ctx.lineWidth = selected ? 2 : 1.5;
-      ctx.strokeStyle = selected ? "rgba(46, 194, 79, 0.65)" : "rgba(51, 67, 92, 0.7)";
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = "rgba(51, 67, 92, 0.7)";
       ctx.stroke();
 
       // Game title
@@ -230,7 +222,7 @@ function createCardGraphic(game: GameModule, layout: CardLayout, selected: boole
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
       ctx.font = `800 ${String(titleSize)}px ${UI_FONT_FAMILY}`;
-      ctx.fillStyle = selected ? XBOX_THEME.text : "#dce4f0";
+      ctx.fillStyle = "#e6edf8";
       ctx.fillText(game.title, textX, titleY, maxTextWidth);
 
       // Wrapped description (pixel-measured across full card width, up to 3 lines)
@@ -244,7 +236,7 @@ function createCardGraphic(game: GameModule, layout: CardLayout, selected: boole
         Math.min(3, 1 + Math.floor((availableDescHeight - descSize) / descLineHeight)),
       );
       ctx.font = `400 ${String(descSize)}px ${UI_FONT_FAMILY}`;
-      ctx.fillStyle = selected ? XBOX_THEME.textSecondary : XBOX_THEME.muted;
+      ctx.fillStyle = XBOX_THEME.textSecondary;
       const wrapped = wrapDescription(
         game.description,
         maxTextWidth,
@@ -260,8 +252,58 @@ function createCardGraphic(game: GameModule, layout: CardLayout, selected: boole
       }
       ctx.restore();
 
+      // Outer border stroke
+      traceRoundedRect(ctx, x, y, w, h, radius);
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = XBOX_THEME.border;
+      ctx.stroke();
+    },
+  });
+}
+
+function createCardFocusOverlayGraphic(layout: CardLayout): Canvas {
+  const canvasW = layout.width + CARD_GLOW_PAD * 2;
+  const canvasH = layout.height + CARD_GLOW_PAD * 2;
+
+  return createCrispCanvas({
+    width: canvasW,
+    height: canvasH,
+    cache: true,
+    draw: (ctx: CanvasRenderingContext2D) => {
+      const x = CARD_GLOW_PAD;
+      const y = CARD_GLOW_PAD;
+      const w = layout.width;
+      const h = layout.height;
+      const radius = 18;
+
+      // Subtle emerald top inner tint (transparent interior preserves card text/preview)
+      ctx.save();
+      traceRoundedRect(ctx, x + 2, y + 2, w - 4, 52, radius - 2);
+      const topSheen = ctx.createLinearGradient(x, y, x, y + 52);
+      topSheen.addColorStop(0, "rgba(90, 224, 119, 0.14)");
+      topSheen.addColorStop(1, "rgba(90, 224, 119, 0)");
+      ctx.fillStyle = topSheen;
+      ctx.fill();
+      ctx.restore();
+
+      // Highlighted preview frame border
+      const framePad = 3;
+      const previewX = x + (w - layout.previewWidth) / 2;
+      const previewY = y + layout.previewTopPad;
+      traceRoundedRect(
+        ctx,
+        previewX - framePad,
+        previewY - framePad,
+        layout.previewWidth + framePad * 2,
+        layout.previewHeight + framePad * 2,
+        10,
+      );
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = "rgba(46, 194, 79, 0.68)";
+      ctx.stroke();
+
       // Bottom card footer strip (live Play CTA on focused card)
-      if (!layout.compact && selected) {
+      if (!layout.compact) {
         const footerTopY = y + h - 46;
         ctx.fillStyle = "rgba(46, 194, 79, 0.24)";
         ctx.fillRect(x + 20, footerTopY, w - 40, 1);
@@ -293,21 +335,77 @@ function createCardGraphic(game: GameModule, layout: CardLayout, selected: boole
         ctx.restore();
       }
 
-      // Outer border stroke
+      // Emerald focus aura + outer border stroke
+      ctx.save();
+      ctx.shadowColor = "rgba(46, 194, 79, 0.52)";
+      ctx.shadowBlur = 22;
+      ctx.shadowOffsetY = 2;
       traceRoundedRect(ctx, x, y, w, h, radius);
-      ctx.lineWidth = selected ? 3.5 : 2;
-      ctx.strokeStyle = selected ? XBOX_THEME.green : XBOX_THEME.border;
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = XBOX_THEME.green;
       ctx.stroke();
+      ctx.restore();
 
       // Top green highlight bar on focused card
-      if (selected) {
-        const barGrad = ctx.createLinearGradient(x + 28, y, x + w - 28, y);
-        barGrad.addColorStop(0, "rgba(90, 224, 119, 0)");
-        barGrad.addColorStop(0.5, "rgba(90, 224, 119, 0.95)");
-        barGrad.addColorStop(1, "rgba(90, 224, 119, 0)");
-        ctx.fillStyle = barGrad;
-        ctx.fillRect(x + 28, y - 0.5, w - 56, 3);
-      }
+      const barGrad = ctx.createLinearGradient(x + 28, y, x + w - 28, y);
+      barGrad.addColorStop(0, "rgba(90, 224, 119, 0)");
+      barGrad.addColorStop(0.5, "rgba(90, 224, 119, 0.95)");
+      barGrad.addColorStop(1, "rgba(90, 224, 119, 0)");
+      ctx.fillStyle = barGrad;
+      ctx.fillRect(x + 28, y - 0.5, w - 56, 3);
+    },
+  });
+}
+
+function createErrorBannerGraphic(getMessage: () => string): Canvas {
+  return createCrispCanvas({
+    width: ERROR_BANNER_WIDTH,
+    height: ERROR_BANNER_HEIGHT,
+    cache: true,
+    draw: (ctx: CanvasRenderingContext2D) => {
+      const w = ERROR_BANNER_WIDTH;
+      const h = ERROR_BANNER_HEIGHT;
+      traceRoundedRect(ctx, 2, 2, w - 4, h - 4, 14);
+      ctx.fillStyle = "rgba(28, 14, 18, 0.96)";
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = "#f87171";
+      ctx.stroke();
+
+      ctx.save();
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = `700 18px ${UI_FONT_FAMILY}`;
+      ctx.fillStyle = "#fecaca";
+      ctx.fillText(getMessage(), w / 2, 27, w - 36);
+
+      const hintY = 53;
+      const part1 = "Press";
+      const part2 = "to dismiss  ·";
+      const part3 = "to retry";
+      ctx.font = `600 14px ${UI_FONT_FAMILY}`;
+      const w1 = ctx.measureText(part1).width;
+      const w2 = ctx.measureText(part2).width;
+      const w3 = ctx.measureText(part3).width;
+      const glyphSize = 18;
+      const gap = 8;
+      const totalW = w1 + gap + glyphSize + gap + w2 + gap + glyphSize + gap + w3;
+      let cursorX = (w - totalW) / 2;
+
+      ctx.textAlign = "left";
+      ctx.fillStyle = "#e2e8f0";
+      ctx.fillText(part1, cursorX, hintY);
+      cursorX += w1 + gap;
+      drawXboxGlyph(ctx, "B", cursorX + glyphSize / 2, hintY, glyphSize);
+      cursorX += glyphSize + gap;
+      ctx.fillStyle = "#e2e8f0";
+      ctx.fillText(part2, cursorX, hintY);
+      cursorX += w2 + gap;
+      drawXboxGlyph(ctx, "A", cursorX + glyphSize / 2, hintY, glyphSize);
+      cursorX += glyphSize + gap;
+      ctx.fillStyle = "#e2e8f0";
+      ctx.fillText(part3, cursorX, hintY);
+      ctx.restore();
     },
   });
 }
@@ -315,6 +413,7 @@ function createCardGraphic(game: GameModule, layout: CardLayout, selected: boole
 export class LauncherScene extends Scene {
   private selectedIndex = 0;
   private readonly cards: CardVisual[] = [];
+  private focusOverlayActor: Actor | null = null;
   private statusPillActor: Actor | null = null;
   private keyboardPillGraphic: Canvas | null = null;
   private gamepadPillGraphic: Canvas | null = null;
@@ -327,6 +426,12 @@ export class LauncherScene extends Scene {
   private lastGamepadConnected: boolean | null = null;
   private isLaunching = false;
   private launchToken = 0;
+  private visualsBuilt = false;
+  private lastEngine: Engine | null = null;
+  private launchErrorMessage: string | null = null;
+  private errorBannerActor: Actor | null = null;
+  private errorBannerGraphic: Canvas | null = null;
+  private errorBannerPointerClick: PointerClickHandle | null = null;
 
   constructor(
     private readonly games: readonly GameModule[],
@@ -343,9 +448,14 @@ export class LauncherScene extends Scene {
     validateGameRegistry(games);
   }
 
-  override onActivate(): void {
+  override onActivate(context?: SceneActivationContext<unknown>): void {
+    const activeEngine = context?.engine ?? this.lastEngine;
+    if (activeEngine) {
+      this.ensureVisuals(activeEngine);
+    }
     this.launchToken += 1;
     this.isLaunching = false;
+    this.dismissErrorBanner();
     for (const card of this.cards) {
       card.pointerClick.resetPointer();
     }
@@ -356,12 +466,38 @@ export class LauncherScene extends Scene {
   override onDeactivate(): void {
     this.launchToken += 1;
     this.isLaunching = false;
+    this.dismissErrorBanner();
     for (const card of this.cards) {
-      card.pointerClick.resetPointer();
+      card.pointerClick.dispose();
     }
+    this.cards.length = 0;
+    this.errorBannerPointerClick?.dispose();
+    this.errorBannerPointerClick = null;
+    this.errorBannerActor = null;
+    this.errorBannerGraphic = null;
+    this.focusOverlayActor = null;
+    this.statusPillActor = null;
+    this.keyboardPillGraphic = null;
+    this.gamepadPillGraphic = null;
+    this.indicatorGraphic = null;
+    this.buildStampGraphic = null;
+    this.lastGamepadConnected = null;
+    this.visualsBuilt = false;
+    this.clear(false);
+    flushSceneQueries(this);
   }
 
   override onInitialize(engine: Engine): void {
+    this.ensureVisuals(engine);
+  }
+
+  private ensureVisuals(engine: Engine): void {
+    this.lastEngine = engine;
+    if (this.visualsBuilt) {
+      return;
+    }
+    this.visualsBuilt = true;
+
     const width = engine.drawWidth;
     const height = engine.drawHeight;
 
@@ -422,6 +558,20 @@ export class LauncherScene extends Scene {
       this.cards.push(cardVisual);
       this.add(cardVisual.root);
     }
+
+    // Single shared focus-glow overlay positioned over whichever card is selected
+    const focusOverlay = new Actor({
+      name: "launcher-card-focus-overlay",
+      pos: vec(startX, startY),
+      width: layout.width,
+      height: layout.height,
+      z: 4,
+    });
+    optimizeStaticActor(focusOverlay, { keepPointer: false });
+    focusOverlay.graphics.use(createCardFocusOverlayGraphic(layout));
+    focusOverlay.graphics.isVisible = this.cards.length > 0;
+    this.focusOverlayActor = focusOverlay;
+    this.add(focusOverlay);
 
     // Centered pagination / selection pill indicator below the cards
     if (this.games.length > 1) {
@@ -503,6 +653,28 @@ export class LauncherScene extends Scene {
     buildStampActor.graphics.use(buildStampGraphic);
     this.add(buildStampActor);
 
+    // Controller/pointer-dismissible error banner for failed lazy game launches
+    const errorBannerGraphic = createErrorBannerGraphic(() => this.launchErrorMessage ?? "");
+    this.errorBannerGraphic = errorBannerGraphic;
+    const errorBannerActor = new Actor({
+      name: "launcher-error-banner",
+      pos: vec(width / 2, height - 54),
+      width: ERROR_BANNER_WIDTH,
+      height: ERROR_BANNER_HEIGHT,
+      z: 10,
+    });
+    errorBannerActor.graphics.use(errorBannerGraphic);
+    errorBannerActor.graphics.isVisible = false;
+    this.errorBannerPointerClick = bindPointerClick(errorBannerActor, {
+      isEnabled: () => this.launchErrorMessage !== null,
+      onClick: () => {
+        this.dismissErrorBanner();
+        this.sounds.playBack();
+      },
+    });
+    this.errorBannerActor = errorBannerActor;
+    this.add(errorBannerActor);
+
     this.updateSelectionVisuals();
   }
 
@@ -514,8 +686,7 @@ export class LauncherScene extends Scene {
     y: number,
     layout: CardLayout,
   ): CardVisual {
-    const normalGraphic = createCardGraphic(game, layout, false);
-    const selectedGraphic = createCardGraphic(game, layout, true);
+    const cardGraphic = createCardGraphic(game, layout);
 
     const card = new Actor({
       pos: vec(x, y),
@@ -523,7 +694,7 @@ export class LauncherScene extends Scene {
       height: layout.height,
       z: 1,
     });
-    card.graphics.use(normalGraphic);
+    card.graphics.use(cardGraphic);
 
     const previewActor = new Actor({
       pos: vec(0, -layout.height / 2 + layout.previewTopPad + layout.previewHeight / 2),
@@ -557,6 +728,7 @@ export class LauncherScene extends Scene {
           return;
         }
         if (this.selectedIndex !== index) {
+          this.dismissErrorBanner();
           this.selectedIndex = index;
           this.updateSelectionVisuals();
           this.sounds.playMove();
@@ -566,6 +738,7 @@ export class LauncherScene extends Scene {
         if (this.isLaunching) {
           return;
         }
+        this.dismissErrorBanner();
         if (this.selectedIndex !== index) {
           this.selectedIndex = index;
           this.updateSelectionVisuals();
@@ -574,23 +747,52 @@ export class LauncherScene extends Scene {
       },
     });
 
-    return { root: card, normalGraphic, selectedGraphic, pointerClick };
+    return { root: card, pointerClick };
+  }
+
+  private showErrorBanner(gameTitle: string): void {
+    this.launchErrorMessage = `Could not load ${gameTitle}. Check your connection and try again.`;
+    if (this.errorBannerActor && this.errorBannerGraphic) {
+      this.errorBannerGraphic.flagDirty();
+      this.errorBannerActor.graphics.isVisible = true;
+    }
+  }
+
+  private dismissErrorBanner(): void {
+    if (this.launchErrorMessage === null) {
+      return;
+    }
+    this.launchErrorMessage = null;
+    if (this.errorBannerActor) {
+      this.errorBannerActor.graphics.isVisible = false;
+    }
+    this.errorBannerPointerClick?.resetPointer();
   }
 
   private updateSelectionVisuals(): void {
+    let selectedCard: CardVisual | null = null;
     for (let i = 0; i < this.cards.length; i += 1) {
       const card = this.cards[i];
       if (!card) {
         continue;
       }
       const isSelected = i === this.selectedIndex;
-      card.root.graphics.use(isSelected ? card.selectedGraphic : card.normalGraphic);
       if (isSelected) {
         card.root.scale.setTo(1.035, 1.035);
+        selectedCard = card;
       } else {
         card.root.scale.setTo(1, 1);
       }
       card.root.z = isSelected ? 3 : 1;
+    }
+    if (this.focusOverlayActor) {
+      if (selectedCard) {
+        this.focusOverlayActor.pos.setTo(selectedCard.root.pos.x, selectedCard.root.pos.y);
+        this.focusOverlayActor.scale.setTo(1.035, 1.035);
+        this.focusOverlayActor.graphics.isVisible = true;
+      } else {
+        this.focusOverlayActor.graphics.isVisible = false;
+      }
     }
     this.indicatorGraphic?.flagDirty();
   }
@@ -603,6 +805,7 @@ export class LauncherScene extends Scene {
     if (!selected) {
       return;
     }
+    this.dismissErrorBanner();
     this.isLaunching = true;
     const token = (this.launchToken += 1);
     this.onBeforeLaunch?.();
@@ -612,7 +815,12 @@ export class LauncherScene extends Scene {
         ? this.onLaunchGame(selected, engine)
         : engine.goToScene(selected.id);
       void Promise.resolve(launchResult)
-        .catch(() => {})
+        .catch(() => {
+          if (this.launchToken === token) {
+            this.sounds.playBack();
+            this.showErrorBanner(selected.title);
+          }
+        })
         .finally(() => {
           if (this.launchToken === token) {
             this.isLaunching = false;
@@ -621,6 +829,8 @@ export class LauncherScene extends Scene {
     } catch {
       if (this.launchToken === token) {
         this.isLaunching = false;
+        this.sounds.playBack();
+        this.showErrorBanner(selected.title);
       }
     }
   }
@@ -660,6 +870,12 @@ export class LauncherScene extends Scene {
       return;
     }
 
+    if (this.launchErrorMessage !== null && snapshot.justPressed.cancel) {
+      this.dismissErrorBanner();
+      this.sounds.playBack();
+      return;
+    }
+
     const columns = Math.min(GRID_COLUMNS, Math.max(1, this.games.length));
     let nextIndex = this.selectedIndex;
 
@@ -674,6 +890,7 @@ export class LauncherScene extends Scene {
     }
 
     if (nextIndex !== this.selectedIndex) {
+      this.dismissErrorBanner();
       this.selectedIndex = nextIndex;
       this.updateSelectionVisuals();
       this.sounds.playMove();

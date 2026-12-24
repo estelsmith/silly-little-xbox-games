@@ -55,12 +55,29 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
   { id: "boss-tank", asset: BOSS_TANK_MODEL },
 ];
 
+export const CORE_MODEL_IDS: readonly SquirrelModelId[] = [
+  "squirrel",
+  "agent",
+  "weapon-pistol",
+  "weapon-smg",
+  "weapon-shotgun",
+  "weapon-rocket",
+  "golden-acorn",
+  "acorn",
+  "trash-bin",
+];
+
+const ALL_MODEL_IDS: readonly SquirrelModelId[] = CATALOG_SPECS.map((spec) => spec.id);
+
 interface PbrLikeMaterial extends Material {
   usePhysicalLightFalloff?: boolean;
   maxSimultaneousLights?: number;
 }
 
 function normalizeMaterialForScene(material: Material): void {
+  if (material.isFrozen) {
+    return;
+  }
   const mat = material as PbrLikeMaterial;
   if ("usePhysicalLightFalloff" in mat) {
     mat.usePhysicalLightFalloff = false;
@@ -68,23 +85,31 @@ function normalizeMaterialForScene(material: Material): void {
   if ("maxSimultaneousLights" in mat && typeof mat.maxSimultaneousLights === "number") {
     mat.maxSimultaneousLights = MAX_SCENE_LIGHTS;
   }
+  material.freeze();
 }
 
 export interface SquirrelModelCatalogOptions {
   readonly loader?: ModelContainerLoader;
+  readonly initialModels?: readonly SquirrelModelId[];
   readonly onAllLoaded?: () => void;
+  readonly onModelsLoaded?: (loadedIds: readonly SquirrelModelId[]) => void;
 }
 
 export class SquirrelModelCatalog {
   private readonly assets = new Map<SquirrelModelId, ManagedModelAsset>();
+  private readonly loadedIds = new Set<SquirrelModelId>();
+  private readonly pendingLoads = new Map<SquirrelModelId, Promise<boolean>>();
+  private readonly isHeadlessNoLoader: boolean;
   private readonly onAllLoaded: (() => void) | undefined;
+  private readonly onModelsLoaded: ((loadedIds: readonly SquirrelModelId[]) => void) | undefined;
   private disposed = false;
-  private ready = false;
-  private loadedCount = 0;
-  private loadPromise: Promise<void> | null = null;
+  private initialLoaded = false;
+  private allLoadedNotified = false;
+  private loadAllPromise: Promise<void> | null = null;
 
   constructor(scene: Scene, options: SquirrelModelCatalogOptions = {}) {
     this.onAllLoaded = options.onAllLoaded;
+    this.onModelsLoaded = options.onModelsLoaded;
 
     for (const spec of CATALOG_SPECS) {
       this.assets.set(
@@ -98,12 +123,26 @@ export class SquirrelModelCatalog {
 
     // In headless NullEngine unit tests without a mock loader, stay synchronous with primitive fallbacks
     const isHeadless = !scene.getEngine().getRenderingCanvas();
-    if (isHeadless && !options.loader) {
-      this.ready = true;
+    this.isHeadlessNoLoader = isHeadless && !options.loader;
+    if (this.isHeadlessNoLoader) {
+      this.initialLoaded = true;
       return;
     }
 
-    void this.loadAll();
+    if (options.initialModels !== undefined) {
+      void this.ensureModelsLoaded(options.initialModels).then(() => {
+        if (this.disposed) {
+          return;
+        }
+        this.initialLoaded = true;
+        if (!this.allLoadedNotified) {
+          this.allLoadedNotified = true;
+          this.onAllLoaded?.();
+        }
+      });
+    } else {
+      void this.loadAll();
+    }
   }
 
   getTotalCount(): number {
@@ -111,61 +150,118 @@ export class SquirrelModelCatalog {
   }
 
   getLoadedCount(): number {
-    return this.loadedCount;
+    return this.loadedIds.size;
   }
 
   isReady(): boolean {
-    return this.ready;
+    return this.initialLoaded && this.pendingLoads.size === 0;
   }
 
   isLoaded(id: SquirrelModelId): boolean {
-    return this.assets.get(id)?.isLoaded() ?? false;
+    return this.loadedIds.has(id) && (this.assets.get(id)?.isLoaded() ?? false);
+  }
+
+  private loadSingleModel(id: SquirrelModelId): Promise<boolean> {
+    if (this.disposed || this.isHeadlessNoLoader) {
+      return Promise.resolve(false);
+    }
+    const managed = this.assets.get(id);
+    if (!managed) {
+      return Promise.resolve(false);
+    }
+    if (this.loadedIds.has(id) && managed.isLoaded()) {
+      return Promise.resolve(true);
+    }
+    const existing = this.pendingLoads.get(id);
+    if (existing) {
+      return existing;
+    }
+
+    const promise = managed.ensureLoaded().then((ok) => {
+      if (this.pendingLoads.get(id) === promise) {
+        this.pendingLoads.delete(id);
+      }
+      if (!ok || this.disposed || !managed.isLoaded()) {
+        return false;
+      }
+      const container = managed.getContainer();
+      if (container) {
+        for (const mat of container.materials) {
+          normalizeMaterialForScene(mat);
+        }
+        for (const mesh of container.meshes) {
+          mesh.isPickable = false;
+        }
+      }
+      this.loadedIds.add(id);
+      return true;
+    });
+
+    this.pendingLoads.set(id, promise);
+    return promise;
+  }
+
+  ensureModelsLoaded(ids: readonly SquirrelModelId[]): Promise<void> {
+    if (this.disposed || this.isHeadlessNoLoader || ids.length === 0) {
+      return Promise.resolve();
+    }
+    const newlyLoaded: SquirrelModelId[] = [];
+    return Promise.all(
+      ids.map(async (id) => {
+        const wasLoaded = this.isLoaded(id);
+        const ok = await this.loadSingleModel(id);
+        if (ok && !wasLoaded && !this.disposed) {
+          newlyLoaded.push(id);
+        }
+      }),
+    ).then(() => {
+      if (!this.disposed && newlyLoaded.length > 0) {
+        this.onModelsLoaded?.(newlyLoaded);
+      }
+    });
+  }
+
+  unloadModel(id: SquirrelModelId): void {
+    if (this.disposed) {
+      return;
+    }
+    const managed = this.assets.get(id);
+    if (!managed) {
+      return;
+    }
+    this.pendingLoads.delete(id);
+    this.loadedIds.delete(id);
+    managed.dispose();
   }
 
   loadAll(): Promise<void> {
-    if (this.disposed) {
+    if (this.disposed || this.isHeadlessNoLoader) {
       return Promise.resolve();
     }
-    if (this.ready) {
-      return Promise.resolve();
-    }
-    if (this.loadPromise) {
-      return this.loadPromise;
+    if (this.loadAllPromise) {
+      return this.loadAllPromise;
     }
 
-    const entries = Array.from(this.assets.entries());
-    this.loadPromise = Promise.all(
-      entries.map(async ([, managed]) => {
-        const ok = await managed.ensureLoaded();
-        if (!ok || this.disposed) {
-          return;
-        }
-        const container = managed.getContainer();
-        if (container) {
-          for (const mat of container.materials) {
-            normalizeMaterialForScene(mat);
-          }
-          for (const mesh of container.meshes) {
-            mesh.isPickable = false;
-          }
-        }
-        this.loadedCount += 1;
-      }),
-    ).then(() => {
+    this.loadAllPromise = this.ensureModelsLoaded(ALL_MODEL_IDS).then(() => {
+      this.loadAllPromise = null;
       if (this.disposed) {
         return;
       }
-      this.ready = true;
-      this.onAllLoaded?.();
+      this.initialLoaded = true;
+      if (!this.allLoadedNotified) {
+        this.allLoadedNotified = true;
+        this.onAllLoaded?.();
+      }
     });
 
-    return this.loadPromise;
+    return this.loadAllPromise;
   }
 
   instantiate(
     id: SquirrelModelId,
     namePrefix: string,
     freezeWorldMatrix = false,
+    doNotInstantiate?: boolean,
   ): ModelInstance | null {
     if (this.disposed) {
       return null;
@@ -178,6 +274,7 @@ export class SquirrelModelCatalog {
       namePrefix,
       maxSimultaneousLights: MAX_SCENE_LIGHTS,
       freezeWorldMatrix,
+      ...(doNotInstantiate !== undefined ? { doNotInstantiate } : {}),
     });
     if (inst) {
       for (const mesh of inst.root.getChildMeshes(false)) {
@@ -195,7 +292,9 @@ export class SquirrelModelCatalog {
       return;
     }
     this.disposed = true;
-    this.loadPromise = null;
+    this.loadAllPromise = null;
+    this.pendingLoads.clear();
+    this.loadedIds.clear();
     for (const [, managed] of this.assets) {
       managed.dispose();
     }

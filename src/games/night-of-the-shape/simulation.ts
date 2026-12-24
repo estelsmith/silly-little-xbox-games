@@ -43,6 +43,7 @@ import {
   SUSPICION_DECAY_RATE,
   SUSPICION_FILL_RATE,
   TOWN_FUSE_BOXES,
+  TOWN_HALF_SIZE,
   TOWN_HOUSES,
   TOWN_PROPS,
   TOWNSPEOPLE_SPECS,
@@ -80,11 +81,13 @@ import {
   findEnvironmentalKillAnchor,
   getWaypointById,
   hasLineOfSight,
+  hasPhysicalLineOfClearance,
   isPointInsideEnterableHouse,
   resolveCircleMovement,
   steerAroundObstacles,
   type EnvironmentalKillAnchor,
   type MapCollider,
+  type MutableResolveMovementResult,
 } from "./townMap.ts";
 
 export type GameMode = "menu" | "character-select" | "playing" | "paused" | "victory";
@@ -136,6 +139,9 @@ export interface TownspersonEntity {
   lastHeardX: number;
   lastHeardZ: number;
   eliminatedProgress: number; // 0..1 fall animation
+  corpsePitchX: number;
+  corpseY: number;
+  corpseOnHood: boolean;
   bodyDiscovered: boolean;
   glanceCooldown: number;
   glanceTimer: number;
@@ -217,11 +223,39 @@ export type MenuOptionId = (typeof MENU_OPTIONS)[number];
 export type PauseOptionId = (typeof PAUSE_OPTIONS)[number];
 export type VictoryOptionId = "next" | "restart" | "menu";
 
+const TWO_PI = Math.PI * 2;
+const MOUSE_LOOK_DELTA_CLAMP = 300;
+const DEFAULT_CORPSE_PITCH_X = Math.PI / 2 - 0.06;
+const DEFAULT_CORPSE_Y = 0.16;
+
+function getInteriorEntryPorchWaypoint(wpId: number): number | null {
+  if (wpId === 26 || wpId === 27) {
+    return 19;
+  }
+  if (wpId === 29 || wpId === 30) {
+    return 23;
+  }
+  return null;
+}
+
+function findPorchRouteIndex(route: readonly number[], porchWpId: number): number {
+  for (let i = 0; i < route.length; i += 1) {
+    if (route[i] === porchWpId) {
+      const nextWpId = route[(i + 1) % route.length];
+      if (nextWpId !== undefined && getInteriorEntryPorchWaypoint(nextWpId) === porchWpId) {
+        return i;
+      }
+    }
+  }
+  return route.indexOf(porchWpId);
+}
+
 export function wrapAngle(angle: number): number {
-  let out = angle;
-  while (out > Math.PI) out -= Math.PI * 2;
-  while (out < -Math.PI) out += Math.PI * 2;
-  return out;
+  if (!Number.isFinite(angle)) {
+    return 0;
+  }
+  const shifted = (angle + Math.PI) % TWO_PI;
+  return (shifted < 0 ? shifted + TWO_PI : shifted) - Math.PI;
 }
 
 export function lerpAngle(current: number, target: number, alpha: number): number {
@@ -282,6 +316,7 @@ export class StalkerSimulation {
   actionGuardFrames = 0;
   private pauseGuardFrames = 0;
   private readonly steerScratch = { x: 0, z: 0 };
+  private readonly moveScratch: MutableResolveMovementResult = { x: 0, z: 0, collided: false };
 
   elapsedNightSec = 0;
   totalSlashes = 0;
@@ -503,6 +538,9 @@ export class StalkerSimulation {
         lastHeardX: startWp.x,
         lastHeardZ: startWp.z,
         eliminatedProgress: 0,
+        corpsePitchX: DEFAULT_CORPSE_PITCH_X,
+        corpseY: DEFAULT_CORPSE_Y,
+        corpseOnHood: false,
         bodyDiscovered: false,
         glanceCooldown: CAUTIOUS_GLANCE_INTERVAL_SEC * (0.55 + ((i * 3) % 5) * 0.14),
         glanceTimer: 0,
@@ -640,11 +678,16 @@ export class StalkerSimulation {
     if (this.mode !== "playing" || this.frozen || this.activeKillCam !== null) {
       return;
     }
+    if (!Number.isFinite(movementX) || !Number.isFinite(movementY)) {
+      return;
+    }
+    const clampedX = Math.max(-MOUSE_LOOK_DELTA_CLAMP, Math.min(MOUSE_LOOK_DELTA_CLAMP, movementX));
+    const clampedY = Math.max(-MOUSE_LOOK_DELTA_CLAMP, Math.min(MOUSE_LOOK_DELTA_CLAMP, movementY));
     const sensitivity = 0.0026;
-    this.playerYaw = wrapAngle(this.playerYaw + movementX * sensitivity);
+    this.playerYaw = wrapAngle(this.playerYaw + clampedX * sensitivity);
     this.playerPitch = Math.max(
       PLAYER_MIN_PITCH,
-      Math.min(PLAYER_MAX_PITCH, this.playerPitch - movementY * sensitivity),
+      Math.min(PLAYER_MAX_PITCH, this.playerPitch - clampedY * sensitivity),
     );
   }
 
@@ -725,7 +768,7 @@ export class StalkerSimulation {
       return;
     }
 
-    if (input.justPressed.pause) {
+    if (input.justPressed.pause && !this.debugPanelPaused) {
       this.setPaused(true);
       return;
     }
@@ -834,6 +877,8 @@ export class StalkerSimulation {
       this.playerZ + velZ * dtSec,
       PLAYER_RADIUS,
       this.colliders,
+      TOWN_HALF_SIZE - 1.2,
+      this.moveScratch,
     );
     this.playerX = resolved.x;
     this.playerZ = resolved.z;
@@ -995,7 +1040,9 @@ export class StalkerSimulation {
           continue;
         }
       }
-      if (!hasLineOfSight(this.playerX, this.playerZ, person.x, person.z, this.colliders)) {
+      if (
+        !hasPhysicalLineOfClearance(this.playerX, this.playerZ, person.x, person.z, this.colliders)
+      ) {
         continue;
       }
       bestDist = dist;
@@ -1191,6 +1238,9 @@ export class StalkerSimulation {
           return true;
         }
       } else {
+        if (bestTarget.state !== "fleeing") {
+          this.chasesTriggered += 1;
+        }
         bestTarget.state = "fleeing";
         bestTarget.suspicion = 1;
         bestTarget.alertTimer = FLEE_CALM_DURATION_SEC;
@@ -1261,6 +1311,8 @@ export class StalkerSimulation {
         envAnchor.wallZ + envAnchor.normalZ * 0.88,
         PLAYER_RADIUS,
         this.colliders,
+        TOWN_HALF_SIZE - 1.2,
+        this.moveScratch,
       );
       killerX = safeKiller.x;
       killerZ = safeKiller.z;
@@ -1276,6 +1328,8 @@ export class StalkerSimulation {
         desiredKillerZ,
         PLAYER_RADIUS,
         this.colliders,
+        TOWN_HALF_SIZE - 1.2,
+        this.moveScratch,
       );
       killerX = safeKiller.x;
       killerZ = safeKiller.z;
@@ -1389,6 +1443,9 @@ export class StalkerSimulation {
     target.state = "eliminated";
     target.speed = 0;
     target.eliminatedProgress = 0;
+    target.corpsePitchX = DEFAULT_CORPSE_PITCH_X;
+    target.corpseY = DEFAULT_CORPSE_Y;
+    target.corpseOnHood = false;
     this.mode = "playing";
     this.startKillCamForTarget(target, false, variant, forcedAnchor);
     if (this.activeKillCam) {
@@ -1451,15 +1508,27 @@ export class StalkerSimulation {
     const finalPose = computeKillCamPose(cam);
     const victim = this.townspeople.find((p) => p.id === cam.targetId);
     if (victim) {
-      const safePos = resolveCircleMovement(
-        finalPose.victim.x,
-        finalPose.victim.z,
-        TOWNSPERSON_RADIUS,
-        this.colliders,
-      );
-      victim.x = safePos.x;
-      victim.z = safePos.z;
+      if (cam.variant === "sedan-slam") {
+        // Keep sedan-slam victim resting cleanly atop the hood instead of ejecting out of the car collider
+        victim.x = finalPose.victim.x;
+        victim.z = finalPose.victim.z;
+        victim.corpseOnHood = true;
+      } else {
+        const safePos = resolveCircleMovement(
+          finalPose.victim.x,
+          finalPose.victim.z,
+          TOWNSPERSON_RADIUS,
+          this.colliders,
+          TOWN_HALF_SIZE - 1.2,
+          this.moveScratch,
+        );
+        victim.x = safePos.x;
+        victim.z = safePos.z;
+        victim.corpseOnHood = false;
+      }
       victim.yaw = finalPose.victim.yaw;
+      victim.corpsePitchX = finalPose.victim.bodyPitchX;
+      victim.corpseY = finalPose.victim.y;
       victim.eliminatedProgress = 1;
     }
     const safeKiller = resolveCircleMovement(
@@ -1467,6 +1536,8 @@ export class StalkerSimulation {
       finalPose.killer.z,
       PLAYER_RADIUS,
       this.colliders,
+      TOWN_HALF_SIZE - 1.2,
+      this.moveScratch,
     );
     this.playerX = safeKiller.x;
     this.playerZ = safeKiller.z;
@@ -1760,7 +1831,20 @@ export class StalkerSimulation {
           person.speed = 0;
         } else {
           const wpId = person.route[person.routeIndex] ?? 0;
-          const wp = getWaypointById(wpId);
+          let wp = getWaypointById(wpId);
+          // Outdoor residents returning to an interior waypoint route via their open porch/doorway
+          const porchWpId = getInteriorEntryPorchWaypoint(wpId);
+          if (
+            porchWpId !== null &&
+            !isPointInsideEnterableHouse(person.x, person.z) &&
+            !hasPhysicalLineOfClearance(person.x, person.z, wp.x, wp.z, this.colliders)
+          ) {
+            const porchIdx = findPorchRouteIndex(person.route, porchWpId);
+            if (porchIdx >= 0) {
+              person.routeIndex = porchIdx;
+            }
+            wp = getWaypointById(porchWpId);
+          }
           const dx = wp.x - person.x;
           const dz = wp.z - person.z;
           const dist = Math.hypot(dx, dz);
@@ -1777,6 +1861,7 @@ export class StalkerSimulation {
               dz / dist,
               1.65,
               this.colliders,
+              this.steerScratch,
             );
             this.moveTownsperson(person, steer.x, steer.z, TOWNSPERSON_WALK_SPEED, dtSec);
           }
@@ -1799,6 +1884,8 @@ export class StalkerSimulation {
       person.z + dirZ * speed * dtSec,
       TOWNSPERSON_RADIUS,
       this.colliders,
+      TOWN_HALF_SIZE - 1.2,
+      this.moveScratch,
     );
     person.x = resolved.x;
     person.z = resolved.z;

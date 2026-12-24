@@ -45,6 +45,8 @@ export interface ResolvedAssetManifestEntry {
   readonly rows: number;
   readonly bleed: boolean;
   readonly maxBytes: number;
+  readonly maxSheetDimension: number;
+  readonly maxVramBytes: number;
   readonly animations: Readonly<Record<string, ResolvedAssetAnimationSpec>>;
   readonly styleNotes?: string;
 }
@@ -77,6 +79,10 @@ const WINDOWS_DRIVE_PREFIX = /^[a-zA-Z]:/;
 
 const DEFAULT_SPRITE_MAX_BYTES = 256 * 1024;
 const DEFAULT_BACKGROUND_MAX_BYTES = 512 * 1024;
+const DEFAULT_MAX_SHEET_DIMENSION = 2048;
+const HARD_MAX_SHEET_DIMENSION = 4096;
+const DEFAULT_MAX_VRAM_BYTES = 16 * 1024 * 1024; // 16 MiB uncompressed RGBA (2048x2048x4)
+const HARD_MAX_VRAM_BYTES = 64 * 1024 * 1024; // 64 MiB hard cap (4096x4096x4)
 
 function isContainedRelativePath(source: string): boolean {
   if (
@@ -482,6 +488,44 @@ export function validateGameAssetManifest(
         ? defaultMaxBytes
         : assertPositiveInt(entry["maxBytes"], `${expectedGameId}:${id}.maxBytes`);
 
+    const maxSheetDimension =
+      entry["maxSheetDimension"] === undefined
+        ? DEFAULT_MAX_SHEET_DIMENSION
+        : assertPositiveInt(
+            entry["maxSheetDimension"],
+            `${expectedGameId}:${id}.maxSheetDimension`,
+          );
+    if (maxSheetDimension > HARD_MAX_SHEET_DIMENSION) {
+      throw new Error(
+        `${expectedGameId}:${id}.maxSheetDimension (${String(maxSheetDimension)}) cannot exceed ${String(HARD_MAX_SHEET_DIMENSION)}px`,
+      );
+    }
+
+    const maxVramBytes =
+      entry["maxVramBytes"] === undefined
+        ? DEFAULT_MAX_VRAM_BYTES
+        : assertPositiveInt(entry["maxVramBytes"], `${expectedGameId}:${id}.maxVramBytes`);
+    if (maxVramBytes > HARD_MAX_VRAM_BYTES) {
+      throw new Error(
+        `${expectedGameId}:${id}.maxVramBytes (${String(maxVramBytes)}) cannot exceed ${String(HARD_MAX_VRAM_BYTES)} bytes`,
+      );
+    }
+
+    const sheetWidth = columns * cellW;
+    const sheetHeight = rows * cellH;
+    if (sheetWidth > maxSheetDimension || sheetHeight > maxSheetDimension) {
+      throw new Error(
+        `${expectedGameId}:${id} sheet dimensions ${String(sheetWidth)}x${String(sheetHeight)} exceed maxSheetDimension (${String(maxSheetDimension)}px)`,
+      );
+    }
+
+    const vramBytes = sheetWidth * sheetHeight * 4;
+    if (vramBytes > maxVramBytes) {
+      throw new Error(
+        `${expectedGameId}:${id} uncompressed RGBA VRAM footprint (${String(vramBytes)} bytes) exceeds maxVramBytes (${String(maxVramBytes)} bytes)`,
+      );
+    }
+
     const animations = validateAnimations(
       entry["animations"],
       frames.length,
@@ -509,6 +553,8 @@ export function validateGameAssetManifest(
       rows,
       bleed,
       maxBytes,
+      maxSheetDimension,
+      maxVramBytes,
       animations,
       ...(styleNotes !== undefined ? { styleNotes } : {}),
     };

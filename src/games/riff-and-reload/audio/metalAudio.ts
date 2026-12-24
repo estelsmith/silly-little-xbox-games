@@ -329,6 +329,11 @@ export class MetalAudioEngine {
     this.kickDuckBus = null;
     this.noiseBuffer = null;
     this.lastAppliedMusicGain = -1;
+    this.lastEnemyHitTimeSec = -1;
+    this.lastEnemyDeathTimeSec = -1;
+    this.lastShieldBlockTimeSec = -1;
+    this.lastExplosionTimeSec = -1;
+    this.lastFlameVentTimeSec = -1;
   }
 
   private ensureContext(): AudioContext | null {
@@ -511,6 +516,10 @@ export class MetalAudioEngine {
     if (ctx.state !== "running") {
       return null;
     }
+    if (this.finalLimiter && !this.outputConnected) {
+      this.finalLimiter.connect(ctx.destination);
+      this.outputConnected = true;
+    }
     return ctx;
   }
 
@@ -553,7 +562,7 @@ export class MetalAudioEngine {
     this.running = false;
     this.scheduler.stop();
     this.stopActiveMusicSources();
-    if (this.ctx && this.ctx.state !== "closed" && this.musicDuckBus) {
+    if (this.ctx && this.ctx.state === "running" && this.musicDuckBus) {
       const now = this.ctx.currentTime;
       const gain = this.musicDuckBus.gain;
       const cancel = (gain as { cancelScheduledValues?: (t: number) => AudioParam })
@@ -1200,7 +1209,11 @@ export class MetalAudioEngine {
     const ctx = this.getRunningContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    if (now - this.lastExplosionTimeSec < 0.04) {
+    if (
+      this.lastExplosionTimeSec >= 0 &&
+      now >= this.lastExplosionTimeSec &&
+      now - this.lastExplosionTimeSec < 0.04
+    ) {
       return;
     }
     this.lastExplosionTimeSec = now;
@@ -1253,7 +1266,11 @@ export class MetalAudioEngine {
     const ctx = this.getRunningContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    if (now - this.lastFlameVentTimeSec < 0.04) {
+    if (
+      this.lastFlameVentTimeSec >= 0 &&
+      now >= this.lastFlameVentTimeSec &&
+      now - this.lastFlameVentTimeSec < 0.04
+    ) {
       return;
     }
     this.lastFlameVentTimeSec = now;

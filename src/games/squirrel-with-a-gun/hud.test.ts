@@ -279,9 +279,11 @@ describe("SquirrelHud", () => {
     expect(stageCards).toHaveLength(5);
     expect(stageCards[0]?.classList.contains("selected")).toBe(true);
 
-    // Click Stage 2 (Secret Bunker) card -> updates level & title badge
+    // Click Stage 2 (Secret Bunker) card -> updates level, emits ui-move, & updates title badge
+    sim.consumeEvents();
     const bunkerCard = stageCards.find((el) => el.dataset["stageCard"] === "secret-bunker");
     bunkerCard?.dispatch("click");
+    expect(sim.consumeEvents().some((e) => e.type === "ui-move")).toBe(true);
     hud.update(true, true);
     expect(sim.levelId).toBe("secret-bunker");
     const root = container.children[0];
@@ -343,6 +345,44 @@ describe("SquirrelHud", () => {
     sim.triggerVictory();
     hud.update(false, true);
     expect(nextStageBtn?.style["display"]).toBe("none");
+
+    hud.dispose();
+  });
+
+  it("splits reload-ring vs bullet-pip dirty checks so reload recharge never rewrites bullet pip DOM", () => {
+    const doc = new FakeDocument();
+    const container = doc.createElement("div");
+    doc.body.appendChild(container);
+    const sim = new SquirrelSimulation(false, "cookout-cul-de-sac", null);
+    const hud = new SquirrelHud(container as unknown as HTMLElement, sim);
+
+    sim.setWeapon("pistol");
+    sim.setAmmo(7, 2.0);
+    hud.update(false, true);
+
+    const root = container.children[0];
+    const pips = root?.findAll((el) => el.dataset["bulletPip"] !== undefined) ?? [];
+    expect(pips.length).toBeGreaterThan(0);
+
+    // Sentinel mutation on pip[0].style.left proves bullet pip layout is NOT rewritten when only reloadCircles tick
+    const pip0 = pips[0];
+    if (pip0) {
+      pip0.style["left"] = "sentinel";
+    }
+    sim.player.reloadCircles = 2.5;
+    hud.update(false, true);
+    expect(pip0?.style["left"]).toBe("sentinel");
+
+    // Decrementing ammo on the same weapon updates spent class without rewriting pip layout
+    sim.setAmmo(6, 2.75);
+    hud.update(false, true);
+    expect(pip0?.style["left"]).toBe("sentinel");
+
+    // Switching weapons recomputes pip layout
+    sim.giveAllWeapons();
+    sim.setWeapon("shotgun");
+    hud.update(false, true);
+    expect(pip0?.style["left"]).not.toBe("sentinel");
 
     hud.dispose();
   });

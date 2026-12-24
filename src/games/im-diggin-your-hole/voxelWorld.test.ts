@@ -129,8 +129,9 @@ describe("VoxelWorld & Surface Nets", () => {
     world.carveSphere(0, -1.8, 0, 2.3, 4);
     world.carveSphere(0, -0.2, 0, 2.3, 4);
 
-    // Check precomputed flat-shaded normals directly on the top chunk after carving a crater
-    const topGeom = world.buildChunkGeometry(world.chunkCount - 1);
+    // Check precomputed flat-shaded normals on the center top 3D chunk after carving a crater at (0, 0)
+    const centerTopChunkIdx = world.getChunkIndexAtWorld(0, -0.5, 0);
+    const topGeom = world.buildChunkGeometry(centerTopChunkIdx);
     const normals = topGeom.normals;
 
     let hasPosX = false;
@@ -215,5 +216,30 @@ describe("VoxelWorld & Surface Nets", () => {
     expect(viewed.positions).toEqual(copied.positions);
     expect(viewed.normals).toEqual(copied.normals);
     expect(viewed.colors).toEqual(copied.colors);
+  });
+
+  it("partitions terrain into 3D chunks for localized dirtying, watertight flat-lawn coverage, and markAllChunksDirty()", () => {
+    const world = new VoxelWorld();
+    // 3x3 XZ columns x 7 vertical slices = 63 3D chunks
+    expect(world.chunkCount).toBe(63);
+    expect(world.consumeDirtyChunks().length).toBe(63);
+    expect(world.consumeDirtyChunks().length).toBe(0);
+
+    // Total triangles across all 63 chunks on the flat initial lawn must equal exact interior grid quads * 2 (28 * 28 * 2 = 1568)
+    let totalFlatTriangles = 0;
+    for (let c = 0; c < world.chunkCount; c += 1) {
+      totalFlatTriangles += world.buildChunkGeometryView(c).triangleCount;
+    }
+    expect(totalFlatTriangles).toBe(28 * 28 * 2);
+
+    // Small scoop at (0, -0.5, 0) dirties only a localized subset of 3D chunks (far fewer than all 9 top chunks)
+    const scoop = world.carveSphere(0, -0.5, 0, 1.12, 1);
+    expect(scoop.dirtyChunks.length).toBeGreaterThan(0);
+    expect(scoop.dirtyChunks.length).toBeLessThanOrEqual(4);
+    world.consumeDirtyChunks();
+
+    // markAllChunksDirty marks all 63 chunks for full WebGL context-restore rebuild
+    world.markAllChunksDirty();
+    expect(world.consumeDirtyChunks().length).toBe(63);
   });
 });

@@ -281,13 +281,162 @@ describe("UiSoundPlayer", () => {
     player.unlock();
     player.unlock();
     player.unlock();
-    expect(started).toBe(1);
+    // Never allocates suspended oscillators while autoplay/resume is still pending
+    expect(started).toBe(0);
     expect(resumeSpy).toHaveBeenCalledOnce();
 
     resumeHolder.resolve?.();
     await Promise.resolve();
     await Promise.resolve();
     expect(player.isUnlocked).toBe(true);
+  });
+
+  it("replays first-gesture confirm chime when resume() resolves quickly after unlock()", async () => {
+    const resumeHolder: { resolve: (() => void) | null } = { resolve: null };
+    let started = 0;
+    let state: string = "suspended";
+
+    const resumeSpy = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resumeHolder.resolve = () => {
+            state = "running";
+            resolve();
+          };
+        }),
+    );
+
+    const suspendedContext: AudioContextLike = {
+      get state() {
+        return state;
+      },
+      currentTime: 0,
+      destination: {} as AudioDestinationNode,
+      resume: resumeSpy,
+      close: vi.fn(() => Promise.resolve()),
+      createOscillator: vi.fn(() => {
+        return {
+          type: "sine",
+          onended: null,
+          frequency: { setValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+          start: vi.fn(() => {
+            started += 1;
+          }),
+          stop: vi.fn(),
+        } as unknown as OscillatorNode;
+      }),
+      createGain: vi.fn(() => {
+        return {
+          gain: {
+            setValueAtTime: vi.fn(),
+            linearRampToValueAtTime: vi.fn(),
+            exponentialRampToValueAtTime: vi.fn(),
+          },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+        } as unknown as GainNode;
+      }),
+    };
+
+    const player = new UiSoundPlayer(() => suspendedContext);
+    player.unlock();
+    player.playConfirm();
+    expect(started).toBe(0);
+
+    resumeHolder.resolve?.();
+    await Promise.resolve();
+    await Promise.resolve();
+    // Both oscillators of the confirm chime played once resume resolved
+    expect(started).toBe(2);
+    player.dispose();
+  });
+
+  it("suspends and resumes shared AudioContext on document visibilitychange and unsubscribes on dispose", () => {
+    let hidden = false;
+    const listeners = new Set<() => void>();
+    const fakeDocument = {
+      get hidden() {
+        return hidden;
+      },
+      get visibilityState() {
+        return hidden ? "hidden" : "visible";
+      },
+      addEventListener: vi.fn((event: string, fn: () => void) => {
+        if (event === "visibilitychange") {
+          listeners.add(fn);
+        }
+      }),
+      removeEventListener: vi.fn((event: string, fn: () => void) => {
+        if (event === "visibilitychange") {
+          listeners.delete(fn);
+        }
+      }),
+    };
+    vi.stubGlobal("document", fakeDocument);
+    try {
+      let state = "running";
+      const suspendSpy = vi.fn(() => {
+        state = "suspended";
+        return Promise.resolve();
+      });
+      const resumeSpy = vi.fn(() => {
+        state = "running";
+        return Promise.resolve();
+      });
+      const ctx: AudioContextLike = {
+        get state() {
+          return state;
+        },
+        currentTime: 0,
+        destination: {} as AudioDestinationNode,
+        resume: resumeSpy,
+        suspend: suspendSpy,
+        close: vi.fn(() => Promise.resolve()),
+        createOscillator: vi.fn(() => ({
+          type: "sine",
+          onended: null,
+          frequency: { setValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+          start: vi.fn(),
+          stop: vi.fn(),
+        })) as unknown as () => OscillatorNode,
+        createGain: vi.fn(() => ({
+          gain: {
+            setValueAtTime: vi.fn(),
+            linearRampToValueAtTime: vi.fn(),
+            exponentialRampToValueAtTime: vi.fn(),
+          },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+        })) as unknown as () => GainNode,
+      };
+
+      const player = new UiSoundPlayer(() => ctx);
+      player.unlock();
+      expect(fakeDocument.addEventListener).toHaveBeenCalledWith(
+        "visibilitychange",
+        expect.any(Function),
+      );
+
+      hidden = true;
+      for (const fn of listeners) fn();
+      expect(suspendSpy).toHaveBeenCalledOnce();
+
+      hidden = false;
+      for (const fn of listeners) fn();
+      expect(resumeSpy).toHaveBeenCalledOnce();
+
+      player.dispose();
+      expect(fakeDocument.removeEventListener).toHaveBeenCalledWith(
+        "visibilitychange",
+        expect.any(Function),
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
@@ -437,6 +586,10 @@ describe("shared Web Audio lifecycle helpers", () => {
       expect(scheduler.isRunning).toBe(false);
       scheduler.reset();
       expect(scheduler.currentStepIndex).toBe(0);
+      // Clearing ctx in reset() ensures manual pump() after reset does not schedule steps
+      now = 2.0;
+      scheduler.pump();
+      expect(steps).toHaveLength(2);
     } finally {
       vi.useRealTimers();
     }

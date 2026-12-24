@@ -1113,4 +1113,311 @@ describe("BrawlSimulation", () => {
       }
     }
   });
+
+  it("blocks melee, kick, shockwave, patron attacks, and weapon pickups across solid walls & Prison solitary bars", () => {
+    // Test across Biker Bar backroom partition wall (Z = 9.0..9.35, X = -5.0..-1.35)
+    const sim = new BrawlSimulation(false, createMemoryStorage(), "biker-bar");
+    sim.triggerBrawl();
+    const target = sim.patrons[0];
+    expect(target).toBeDefined();
+    if (!target) return;
+
+    // Place player on South side (Z = 8.4) and patron on North side (Z = 9.9) separated by the wall
+    for (const p of sim.patrons) {
+      if (p !== target) {
+        p.state = "downed";
+        p.hp = 0;
+      }
+    }
+    target.x = -3.0;
+    target.y = 0;
+    target.z = 9.9;
+    target.hp = 100;
+    target.state = "chase";
+    target.attackCooldown = 0;
+    sim.setPlayerPose(-3.0, 0, 8.4, 0, 0);
+
+    // 1. Targeting metric must report NOT in strike range through wall
+    expect(sim.enemyInStrikeRange).toBe(false);
+
+    // 2. Melee swing must NOT hit patron through wall
+    sim.equipWeapon("katana");
+    sim.triggerMeleeSwing(true);
+    for (let i = 0; i < 20; i += 1) {
+      sim.update(1 / 60, makeInput());
+    }
+    expect(target.hp).toBe(100);
+
+    // 3. Front Kick must NOT hit patron through wall
+    sim.setPlayerPose(-3.0, 0, 8.4, 0, 0);
+    target.x = -3.0;
+    target.z = 9.9;
+    sim.startFrontKick();
+    for (let i = 0; i < 20; i += 1) {
+      sim.update(1 / 60, makeInput());
+    }
+    expect(target.hp).toBe(100);
+
+    // 4. Shockwave must NOT hit patron through wall
+    sim.setPlayerPose(-3.0, 0, 8.4, 0, 0);
+    target.x = -3.0;
+    target.z = 9.9;
+    sim.triggerPower("shockwave", true);
+    expect(target.hp).toBe(100);
+
+    // 5. Patron windup/attack must NOT hurt player through wall
+    const hpBefore = sim.playerHp;
+    target.x = -3.0;
+    target.z = 9.9;
+    target.state = "windup";
+    target.stateTimer = 0.01;
+    target.targetKind = "player";
+    sim.update(0.05, makeInput());
+    expect(sim.playerHp).toBe(hpBefore);
+
+    // 6. Weapon pickup must NOT be targetable through Prison solitary bars (X = 1.85..2.05)
+    const prisonSim = new BrawlSimulation(false, createMemoryStorage(), "prison");
+    prisonSim.pickups.push({
+      id: "solitary-test-wp",
+      weaponId: "machete",
+      durability: 10,
+      x: 2.6,
+      y: 0,
+      z: 13.5,
+      yaw: 0,
+      isMooseMachete: false,
+      collected: false,
+    });
+    prisonSim.setPlayerPose(1.3, 0, 13.5, Math.PI / 2, -0.4);
+    expect(prisonSim.targetedPickup?.id).not.toBe("solitary-test-wp");
+  });
+
+  it("raycasts walls before swept patron collision on thrown projectiles (no wall-bangs, no tunneling)", () => {
+    const sim = new BrawlSimulation(false, createMemoryStorage(), "biker-bar");
+    const target = sim.patrons[0];
+    expect(target).toBeDefined();
+    if (!target) return;
+    for (const p of sim.patrons) {
+      if (p !== target) {
+        p.state = "downed";
+        p.hp = 0;
+      }
+    }
+
+    // Patron directly behind thin backroom wall (Z = 9.0..9.35); projectile starts at Z = 8.8 heading +Z
+    target.x = -3.0;
+    target.y = 0;
+    target.z = 9.65;
+    target.hp = 100;
+    target.state = "calm";
+    sim.projectiles.push({
+      id: "wall-test-proj",
+      weaponId: "baseball-bat",
+      durability: 5,
+      x: -3.0,
+      y: 1.2,
+      z: 8.85,
+      vx: 0,
+      vy: 0,
+      vz: 18,
+      yaw: 0,
+      spin: 0,
+      ageSec: 0,
+      fromPlayer: true,
+    });
+    sim.update(0.05, makeInput());
+    // Projectile must stop at wall, NOT hit patron behind wall
+    expect(target.hp).toBe(100);
+    expect(sim.projectiles).toHaveLength(0);
+
+    // Swept collision in open room: fast throw skipping past patron center in a single 0.05s step still hits!
+    target.x = 0.0;
+    target.y = 0;
+    target.z = 0.0;
+    target.hp = 100;
+    target.state = "calm";
+    sim.projectiles.push({
+      id: "sweep-test-proj",
+      weaponId: "baseball-bat",
+      durability: 5,
+      x: 0.0,
+      y: 1.2,
+      z: -0.9,
+      vx: 0,
+      vy: 0,
+      vz: 36, // 1.8m in 0.05s — endpoint at +0.9m would miss a point-only check!
+      yaw: 0,
+      spin: 0,
+      ageSec: 0,
+      fromPlayer: true,
+    });
+    sim.update(0.05, makeInput());
+    expect(target.hp).toBeLessThan(100);
+  });
+
+  it("navigates horizontal Victory/Defeat row with Left/Right & D-Pad, removes collected pickups, and suppresses input when debugPanelPaused", () => {
+    const sim = new BrawlSimulation(false, createMemoryStorage(), "biker-bar");
+
+    // 1. Removing collected pickups immediately prevents unbounded array growth
+    const initialCount = sim.pickups.length;
+    const p0 = sim.pickups[0];
+    expect(p0).toBeDefined();
+    if (p0) {
+      sim.setPlayerPose(p0.x, p0.y >= 3 ? 3.2 : 0, p0.z - 0.9, 0, -0.4);
+      expect(sim.tryPickupTargetedWeapon()).toBe(true);
+      expect(sim.pickups.length).toBe(initialCount - 1);
+      expect(sim.pickups.some((p) => p.id === p0.id)).toBe(false);
+    }
+
+    // 2. Victory/Defeat end screen accepts left/right and dpadLeft/dpadRight
+    sim.setVictory();
+    expect(sim.endSelectedIndex).toBe(0);
+    sim.update(1 / 60, makeInput({ justPressed: { right: true } }));
+    expect(sim.endSelectedIndex).toBe(1);
+    sim.update(1 / 60, makeInput({ justPressed: { dpadRight: true } }));
+    expect(sim.endSelectedIndex).toBe(2);
+    sim.update(1 / 60, makeInput({ justPressed: { left: true } }));
+    expect(sim.endSelectedIndex).toBe(1);
+    sim.update(1 / 60, makeInput({ justPressed: { dpadLeft: true } }));
+    expect(sim.endSelectedIndex).toBe(0);
+
+    // 3. debugPanelPaused suppresses all input (pause, confirm, arrows) in every mode
+    sim.debugPanelPaused = true;
+    sim.update(1 / 60, makeInput({ justPressed: { right: true, confirm: true, cancel: true } }));
+    expect(sim.mode).toBe("victory");
+    expect(sim.endSelectedIndex).toBe(0);
+
+    sim.debugPanelPaused = false;
+    sim.resetRun(false);
+    sim.debugPanelPaused = true;
+    sim.update(1 / 60, makeInput({ justPressed: { pause: true } }));
+    expect(sim.mode).toBe("playing");
+  });
+
+  it("enforces combat state guards, single defeat per tick, ceiling clamp, stair sticking, patron durability & mezzanine drop clamp", () => {
+    const sim = new BrawlSimulation(false, createMemoryStorage(), "biker-bar");
+
+    // 1. Front Kick is blocked mid-swing and clears isBlocking when triggered cleanly
+    sim.triggerMeleeSwing(false);
+    expect(sim.swingTimer).toBeGreaterThan(0);
+    sim.update(1 / 60, makeInput({ justPressed: { bumperLeft: true } }));
+    expect(sim.kickTimer).toBe(0);
+
+    sim.swingTimer = 0;
+    sim.isBlocking = true;
+    sim.startFrontKick();
+    expect(sim.isBlocking).toBe(false);
+    sim.kickTimer = 0;
+    sim.kickCooldown = 0;
+
+    // 2. Equipped weapon cannot be thrown during Berserk
+    sim.equipWeapon("katana");
+    sim.triggerPower("berserk", true);
+    expect(sim.throwEquippedWeapon()).toBe(false);
+    expect(sim.equippedWeapon).toBe("katana");
+    sim.berserkTimer = 0;
+
+    // 3. Ceiling clamp prevents jumping through the Biker Bar hanging canopy (bottomY = 3.07)
+    sim.setPlayerPose(-5.6, 1.0, -0.5, 0, 0);
+    sim.playerVy = 6.2;
+    sim.playerGrounded = false;
+    for (let i = 0; i < 20; i += 1) {
+      sim.update(1 / 60, makeInput());
+      expect(sim.playerY).toBeLessThanOrEqual(3.07 - (1.62 + 0.12) + 0.01);
+    }
+
+    // 4. Dropped weapon beneath mezzanine (y = 1.9 < mezzanineSupportY 2.1) stays on ground floor, not 3.2m deck
+    sim.resetRun(false);
+    sim.projectiles.push({
+      id: "under-mezz-proj",
+      weaponId: "baseball-bat",
+      durability: 6,
+      x: 0.0,
+      y: 1.95,
+      z: 7.5,
+      vx: 0,
+      vy: 0,
+      vz: 15, // hits north wall at Z = 9.0 under north mezzanine (Z: 6.6..9.0)
+      yaw: 0,
+      spin: 0,
+      ageSec: 0,
+      fromPlayer: true,
+    });
+    for (let i = 0; i < 10; i += 1) {
+      sim.update(0.05, makeInput());
+    }
+    const droppedUnderMezz = sim.pickups.find(
+      (p) => p.weaponId === "baseball-bat" && p.id.startsWith("drop-"),
+    );
+    expect(droppedUnderMezz).toBeDefined();
+    expect(droppedUnderMezz?.y).toBeLessThan(2.0);
+
+    // 5. After setDefeat() in a tick, remaining patrons do NOT emit duplicate playerHurt events
+    sim.resetRun(false);
+    sim.triggerBrawl();
+    sim.setPlayerPose(0, 0, 0, 0, 0);
+    sim.playerHp = 5;
+    const pA = sim.patrons[0];
+    const pB = sim.patrons[1];
+    expect(pA && pB).toBeTruthy();
+    if (pA && pB) {
+      for (const p of sim.patrons) {
+        if (p !== pA && p !== pB) {
+          p.state = "downed";
+          p.hp = 0;
+        }
+      }
+      for (const attacker of [pA, pB]) {
+        attacker.x = 0.6;
+        attacker.y = 0;
+        attacker.z = 0;
+        attacker.state = "windup";
+        attacker.stateTimer = 0.01;
+        attacker.targetKind = "player";
+      }
+      sim.consumeEvents();
+      sim.update(0.05, makeInput());
+      expect(sim.mode).toBe("defeat");
+      const hurtEvents = sim.consumeEvents().filter((e) => e.type === "playerHurt");
+      expect(hurtEvents).toHaveLength(1);
+    }
+
+    // 6. Patron weapon durability decrements on landed strikes & breaks cleanly; NPC-vs-NPC ignores playerPitch
+    sim.resetRun(false);
+    sim.triggerBrawl();
+    const npcAttacker = sim.patrons[0];
+    const npcVictim = sim.patrons[1];
+    if (npcAttacker && npcVictim) {
+      for (const p of sim.patrons) {
+        if (p !== npcAttacker && p !== npcVictim) {
+          p.state = "downed";
+          p.hp = 0;
+        }
+      }
+      sim.setPlayerPose(0, 0, -7, 0, 0.5); // Player looking steep UP (+0.5 pitch)
+      npcAttacker.x = 0;
+      npcAttacker.y = 0;
+      npcAttacker.z = 0;
+      npcAttacker.weaponId = "baseball-bat";
+      npcAttacker.weaponDurability = 1;
+      npcAttacker.state = "windup";
+      npcAttacker.stateTimer = 0.01;
+      npcAttacker.targetKind = "patron";
+      npcAttacker.targetId = npcVictim.id;
+
+      npcVictim.x = 0.6;
+      npcVictim.y = 0;
+      npcVictim.z = 0;
+      npcVictim.hp = 100;
+      npcVictim.state = "recover";
+      npcVictim.stateTimer = 2;
+
+      // Force totalHitsResolved = 1 so non-headshot NPC strike picks DAMAGE_ZONES[1] ("torso")
+      sim.consumeEvents();
+      // Give 1 initial hit elsewhere or check durability decrement
+      sim.update(0.05, makeInput());
+      expect(npcAttacker.weaponId).toBe("fists");
+      expect(npcAttacker.weaponDurability).toBe(0);
+    }
+  });
 });

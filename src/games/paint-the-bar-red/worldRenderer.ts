@@ -30,7 +30,7 @@ import type {
   ThrownProjectileEntity,
   WorldPickupEntity,
 } from "./simulation.ts";
-import { VoxelFighterRig } from "./voxelFighter.ts";
+import { VoxelFighterRig, VoxelFighterSharedAssets } from "./voxelFighter.ts";
 
 export interface BarWorldRendererOptions {
   readonly modelLoader?: ModelContainerLoader;
@@ -296,9 +296,12 @@ export class BarWorldRenderer {
   private activeLevelId: LevelId;
 
   // Dynamic entity visual registries
+  private readonly fighterSharedAssets: VoxelFighterSharedAssets;
   private readonly fighters = new Map<string, VoxelFighterRig>();
   private readonly pickups = new Map<string, PickupVisual>();
   private readonly projectiles = new Map<string, ProjectileVisual>();
+  private readonly activePickupIds = new Set<string>();
+  private readonly activeProjectileIds = new Set<string>();
 
   // Pickup target & Moose Machete highlight rings
   private readonly targetHighlightRing: Mesh;
@@ -327,6 +330,8 @@ export class BarWorldRenderer {
   private readonly voxelColors: Float32Array;
   private voxelWriteCursor = 0;
   private activeVoxelCount = 0;
+  private voxelsMatrixDirty = false;
+  private voxelsColorDirty = false;
 
   // 420-slot ThinInstance persistent crimson floor/wall blood splatters
   private readonly decalProto: Mesh;
@@ -388,10 +393,15 @@ export class BarWorldRenderer {
 
     // Shared fallback material for pickups/projectiles before .glb models finish loading
     this.fallbackWeaponMat = this.makeMat("bar-wp-fallback", "#9BA2AB");
+    this.fallbackWeaponMat.freeze();
 
-    // ---- Model Catalog (all 20 compiled .glb models across Biker Bar, Disco & Prison) ----
+    // Shared frozen materials & wound prototypes for all 22–24 voxel fighters
+    this.fighterSharedAssets = new VoxelFighterSharedAssets(scene);
+
+    // ---- Model Catalog (lazily loads active level's .glb models, freeing unused level exclusives) ----
     this.catalog = new BarModelCatalog(scene, {
       ...(options.modelLoader ? { loader: options.modelLoader } : {}),
+      initialLevelId: this.activeLevelId,
       onAllLoaded: () => {
         if (!this.disposed) {
           this.upgradeLoadedModels();
@@ -495,6 +505,7 @@ export class BarWorldRenderer {
     this.voxelProto.thinInstanceSetBuffer("matrix", this.voxelMatrices, 16, false);
     this.voxelProto.thinInstanceSetBuffer("color", this.voxelColors, 4, false);
     this.voxelProto.thinInstanceCount = MAX_BLOOD_VOXELS;
+    this.voxelProto.setEnabled(false);
 
     // ---- 420-Slot ThinInstance Persistent Floor & Wall Blood Splatters ----
     const decalMat = this.makeMat("vfx-decal-mat", "#FFFFFF", 4);
@@ -514,6 +525,7 @@ export class BarWorldRenderer {
     this.decalProto.thinInstanceSetBuffer("matrix", this.decalMatrices, 16, false);
     this.decalProto.thinInstanceSetBuffer("color", this.decalColors, 4, false);
     this.decalProto.thinInstanceCount = MAX_BLOOD_DECALS;
+    this.decalProto.setEnabled(false);
 
     // ---- Expanding Crimson Shockwave Ring ----
     this.shockwaveMat = this.makeEmissiveMat("vfx-shockwave-mat", "#FF3018", 0.0);
@@ -608,7 +620,20 @@ export class BarWorldRenderer {
     this.updateVoxelParticles(dt);
     this.updateShockwave(dt);
 
-    // Flush decal thin-instance buffers if new splatters were stamped this frame
+    // Flush thin-instance buffers at most once per frame & disable pools when empty
+    const hasVoxels = this.activeVoxelCount > 0;
+    this.voxelProto.setEnabled(hasVoxels);
+    if (this.voxelsColorDirty) {
+      this.voxelProto.thinInstanceBufferUpdated("color");
+      this.voxelsColorDirty = false;
+    }
+    if (this.voxelsMatrixDirty) {
+      this.voxelProto.thinInstanceBufferUpdated("matrix");
+      this.voxelsMatrixDirty = false;
+    }
+
+    const hasDecals = this.activeDecalCount > 0;
+    this.decalProto.setEnabled(hasDecals);
     if (this.decalsDirty) {
       this.decalProto.thinInstanceBufferUpdated("matrix");
       this.decalProto.thinInstanceBufferUpdated("color");
@@ -658,7 +683,27 @@ export class BarWorldRenderer {
       this.levelEnv.dispose();
       this.levelEnv = null;
     }
+
+    // Dispose dynamic instances before catalog releases inactive level-exclusive containers
+    this.clearFpWeapon();
+    this.fpWeaponId = "fists";
+    this.fpWeaponUsingModel = false;
+
+    for (const [, rig] of this.fighters) {
+      rig.dispose();
+    }
+    this.fighters.clear();
+    for (const [, visual] of this.pickups) {
+      this.disposePickupVisual(visual);
+    }
+    this.pickups.clear();
+    for (const [, visual] of this.projectiles) {
+      this.disposeProjectileVisual(visual);
+    }
+    this.projectiles.clear();
+
     this.activeLevelId = this.sim.levelId;
+    this.catalog.setActiveLevel(this.activeLevelId);
     this.applyLevelLighting(this.sim.level, true);
     this.levelEnv = buildLevelEnvironment(this.sim.level, this.scene, this.catalog);
     if (this.catalog.isReady()) {
@@ -824,6 +869,7 @@ export class BarWorldRenderer {
       this.fpWeaponInstance = inst;
       this.fpWeaponUsingModel = true;
     } else {
+      this.catalog.ensureModelLoaded(weaponId);
       const fb = this.createFallbackWeaponBox(`fp-fb-${weaponId}`, weaponId);
       fb.parent = this.fpWeaponMount;
       fb.position.set(xform.posX, xform.posY + 0.2, xform.posZ);
@@ -1055,14 +1101,27 @@ export class BarWorldRenderer {
   // ============================================================================
 
   private rebuildDynamicEntities(): void {
-    for (const [, rig] of this.fighters) {
-      rig.dispose();
-    }
-    this.fighters.clear();
-    for (const patron of this.sim.patrons) {
-      const rig = new VoxelFighterRig(this.scene, patron);
-      rig.update(patron, this.catalog, this.animTime, this.sim.brawlActive);
-      this.fighters.set(patron.id, rig);
+    // Pool/reset existing VoxelFighterRigs in place on same-level restarts to avoid
+    // synchronous GPU geometry, material & DynamicTexture rebuild hitches.
+    const canReuseRigs =
+      this.fighters.size === this.sim.patrons.length &&
+      this.sim.patrons.every((patron) => this.fighters.has(patron.id));
+
+    if (canReuseRigs) {
+      for (const patron of this.sim.patrons) {
+        const rig = this.fighters.get(patron.id);
+        rig?.resetForPatron(patron, this.catalog, this.animTime, this.sim.brawlActive);
+      }
+    } else {
+      for (const [, rig] of this.fighters) {
+        rig.dispose();
+      }
+      this.fighters.clear();
+      for (const patron of this.sim.patrons) {
+        const rig = new VoxelFighterRig(this.scene, patron, this.fighterSharedAssets);
+        rig.update(patron, this.catalog, this.animTime, this.sim.brawlActive);
+        this.fighters.set(patron.id, rig);
+      }
     }
 
     for (const [, visual] of this.pickups) {
@@ -1086,7 +1145,15 @@ export class BarWorldRenderer {
       }
     }
 
-    // 3. Upgrade first-person held weapon & fighter weapons on next sync
+    // 3. Upgrade fighter held weapons
+    for (const patron of this.sim.patrons) {
+      const rig = this.fighters.get(patron.id);
+      if (rig) {
+        rig.syncWeaponModel(patron.weaponId, this.catalog);
+      }
+    }
+
+    // 4. Upgrade first-person held weapon
     if (
       this.fpWeaponId !== "fists" &&
       !this.fpWeaponUsingModel &&
@@ -1207,7 +1274,8 @@ export class BarWorldRenderer {
   }
 
   private syncPickups(snapshot: BrawlStateSnapshot): void {
-    const activeIds = new Set<string>();
+    const activeIds = this.activePickupIds;
+    activeIds.clear();
     let mooseMachetePresent = false;
 
     for (const pickup of this.sim.pickups) {
@@ -1301,7 +1369,8 @@ export class BarWorldRenderer {
   }
 
   private syncProjectiles(): void {
-    const activeIds = new Set<string>();
+    const activeIds = this.activeProjectileIds;
+    activeIds.clear();
     for (const proj of this.sim.projectiles) {
       activeIds.add(proj.id);
       let visual = this.projectiles.get(proj.id);
@@ -1472,8 +1541,8 @@ export class BarWorldRenderer {
       this.writeColor4(this.voxelColors, slotIndex, slot.r, slot.g, slot.b, 1);
       this.writeSlotMatrix(slot, slotIndex, 1);
     }
-    this.voxelProto.thinInstanceBufferUpdated("color");
-    this.voxelProto.thinInstanceBufferUpdated("matrix");
+    this.voxelsColorDirty = true;
+    this.voxelsMatrixDirty = true;
   }
 
   private spawnDebrisBurst(
@@ -1524,8 +1593,8 @@ export class BarWorldRenderer {
       this.writeColor4(this.voxelColors, slotIndex, slot.r, slot.g, slot.b, 1);
       this.writeSlotMatrix(slot, slotIndex, 1);
     }
-    this.voxelProto.thinInstanceBufferUpdated("color");
-    this.voxelProto.thinInstanceBufferUpdated("matrix");
+    this.voxelsColorDirty = true;
+    this.voxelsMatrixDirty = true;
   }
 
   private spawnParrySparks(x: number, y: number, z: number): void {
@@ -1567,8 +1636,8 @@ export class BarWorldRenderer {
       this.writeColor4(this.voxelColors, slotIndex, slot.r, slot.g, slot.b, 1);
       this.writeSlotMatrix(slot, slotIndex, 1);
     }
-    this.voxelProto.thinInstanceBufferUpdated("color");
-    this.voxelProto.thinInstanceBufferUpdated("matrix");
+    this.voxelsColorDirty = true;
+    this.voxelsMatrixDirty = true;
   }
 
   private stampBloodSplatter(
@@ -1704,7 +1773,7 @@ export class BarWorldRenderer {
     }
 
     if (anyUpdated) {
-      this.voxelProto.thinInstanceBufferUpdated("matrix");
+      this.voxelsMatrixDirty = true;
     }
   }
 
@@ -1744,7 +1813,10 @@ export class BarWorldRenderer {
     }
     this.activeVoxelCount = 0;
     this.voxelWriteCursor = 0;
+    this.voxelsMatrixDirty = false;
+    this.voxelsColorDirty = false;
     this.voxelProto.thinInstanceBufferUpdated("matrix");
+    this.voxelProto.setEnabled(false);
 
     for (let i = 0; i < MAX_BLOOD_DECALS; i += 1) {
       this.writeHiddenMatrix(this.decalMatrices, i);
@@ -1753,6 +1825,7 @@ export class BarWorldRenderer {
     this.decalWriteCursor = 0;
     this.decalsDirty = false;
     this.decalProto.thinInstanceBufferUpdated("matrix");
+    this.decalProto.setEnabled(false);
 
     this.shockwaveTimer = 0;
     this.shockwaveMesh.setEnabled(false);
@@ -1806,6 +1879,7 @@ export class BarWorldRenderer {
       rig.dispose();
     }
     this.fighters.clear();
+    this.fighterSharedAssets.dispose();
 
     for (const [, visual] of this.pickups) {
       this.disposePickupVisual(visual);

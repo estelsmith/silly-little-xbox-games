@@ -7,6 +7,7 @@ import {
   type ExcaliburGraphicsContext,
   type Vector,
 } from "excalibur";
+import { optimizeStaticActor } from "../../../shared/poolable.ts";
 import { VecPool } from "../../../shared/vecPool.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
 import { PlayerComponent } from "../components/playerComponent.ts";
@@ -141,6 +142,7 @@ export function createAimOverlayEntity(player: Actor, state: MatchState): Actor 
     z: 35,
     collisionType: CollisionType.PreventCollision,
   });
+  optimizeStaticActor(overlay, { forceOnScreen: true });
   overlay.graphics.localBounds = BoundingBox.fromDimension(ARENA_WIDTH, ARENA_HEIGHT, vec(0, 0));
   const isP2 = player.has(PlayerComponent) && player.get(PlayerComponent).slot === 1;
   const sightPalette = isP2 ? P2_SIGHT_LINE_COLORS : SIGHT_LINE_COLORS;

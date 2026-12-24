@@ -187,6 +187,7 @@ export class HighwayEntityPools {
       }
     }
     actor.get(PoolableComponent).inPool = false;
+    actor.removeTag("ex.is_sleeping");
     configureProjectileEntity(actor, options);
     return actor;
   }
@@ -255,6 +256,7 @@ export class HighwayEntityPools {
       }
     }
     label.get(PoolableComponent).inPool = false;
+    label.removeTag("ex.is_sleeping");
     configureFloatingTextEntity(label, x, y, text, colorHex, size, lifetimeSec);
     return label;
   }
@@ -323,6 +325,9 @@ export class HighwayEntityPools {
     actor.angularVelocity = 0;
     actor.rotation = 0;
     actor.pos.setTo(PARK_X, PARK_Y);
+    if (!actor.hasTag("ex.is_sleeping")) {
+      actor.addTag("ex.is_sleeping");
+    }
   }
 
   private releaseParked(entity: Entity): void {
@@ -370,21 +375,21 @@ export class HighwayEntityPools {
 
   private allocateEnemy(): Actor {
     const actor = createEnemyVehicleEntity("switcher", PARK_X, PARK_Y, 0);
-    optimizeStaticActor(actor, { staticMotion: false, forceOnScreen: false });
+    optimizeStaticActor(actor, { staticMotion: true, forceOnScreen: true });
     this.enemyAll.push(actor);
     return this.registerPooled(actor, this.enemyFree, true);
   }
 
   private allocateCivilian(): Actor {
     const actor = createCivilianVehicleEntity("sedan_blue", PARK_X, PARK_Y, 0);
-    optimizeStaticActor(actor, { staticMotion: false, forceOnScreen: false });
+    optimizeStaticActor(actor, { staticMotion: true, forceOnScreen: true });
     this.civilianAll.push(actor);
     return this.registerPooled(actor, this.civilianFree, true);
   }
 
   private allocateWeaponsVan(): Actor {
     const actor = createWeaponsVanEntity(PARK_X, PARK_Y, 2, "smoke_screen");
-    optimizeStaticActor(actor, { staticMotion: false, forceOnScreen: false });
+    optimizeStaticActor(actor, { staticMotion: true, forceOnScreen: true });
     this.vanAll.push(actor);
     return this.registerPooled(actor, this.vanFree, true);
   }
@@ -401,7 +406,7 @@ export class HighwayEntityPools {
       radius: 4,
       lifetimeSec: 0.1,
     });
-    optimizeStaticActor(actor, { staticMotion: false, forceOnScreen: false });
+    optimizeStaticActor(actor, { staticMotion: false, forceOnScreen: true });
     this.projectileAll.push(actor);
     return this.registerPooled(actor, this.projectileFree, true);
   }

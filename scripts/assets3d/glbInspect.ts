@@ -1,5 +1,6 @@
 const GLB_MAGIC = 0x46546c67; // "glTF"
 const GLB_JSON_CHUNK = 0x4e4f534a; // "JSON"
+const GLB_BIN_CHUNK = 0x004e4942; // "BIN\0"
 
 type Vec3 = readonly [number, number, number];
 type Mat4 = readonly [
@@ -56,6 +57,11 @@ interface GltfAnimation {
   readonly name?: string;
 }
 
+interface GltfBuffer {
+  readonly byteLength?: number;
+  readonly uri?: string;
+}
+
 interface GltfDocument {
   readonly asset?: { readonly version?: string; readonly generator?: string };
   readonly scene?: number;
@@ -63,6 +69,7 @@ interface GltfDocument {
   readonly nodes?: readonly GltfNode[];
   readonly meshes?: readonly GltfMesh[];
   readonly accessors?: readonly GltfAccessor[];
+  readonly buffers?: readonly GltfBuffer[];
   readonly materials?: readonly unknown[];
   readonly textures?: readonly unknown[];
   readonly animations?: readonly GltfAnimation[];
@@ -83,6 +90,8 @@ export interface GlbInspection {
   readonly primitiveCount: number;
   readonly triangleCount: number;
   readonly vertexCount: number;
+  readonly sceneTriangleCount: number;
+  readonly sceneVertexCount: number;
   readonly materialCount: number;
   readonly textureCount: number;
   readonly nodeCount: number;
@@ -251,6 +260,40 @@ export function parseGlbMetadata(buffer: Uint8Array): GlbInspection {
     throw new Error(`Invalid GLB: unsupported glTF asset version "${String(assetVersion)}"`);
   }
 
+  // Validate optional second BIN chunk header & embedded buffer[0].byteLength
+  const binChunkOffset = 20 + jsonChunkLength;
+  const embeddedBuffer = doc.buffers?.[0];
+  if (binChunkOffset < buffer.byteLength) {
+    if (binChunkOffset + 8 > buffer.byteLength) {
+      throw new Error("Invalid GLB: truncated BIN chunk header");
+    }
+    const binChunkLength = view.getUint32(binChunkOffset, true);
+    const binChunkType = view.getUint32(binChunkOffset + 4, true);
+    if (binChunkType !== GLB_BIN_CHUNK) {
+      throw new Error("Invalid GLB: second chunk is not BIN");
+    }
+    if (binChunkOffset + 8 + binChunkLength > buffer.byteLength) {
+      throw new Error("Invalid GLB: BIN chunk exceeds file length");
+    }
+    if (
+      embeddedBuffer?.uri === undefined &&
+      typeof embeddedBuffer?.byteLength === "number" &&
+      embeddedBuffer.byteLength > binChunkLength
+    ) {
+      throw new Error(
+        `Invalid GLB: buffers[0].byteLength (${String(embeddedBuffer.byteLength)}) exceeds BIN chunk length (${String(binChunkLength)})`,
+      );
+    }
+  } else if (
+    embeddedBuffer?.uri === undefined &&
+    typeof embeddedBuffer?.byteLength === "number" &&
+    embeddedBuffer.byteLength > 0
+  ) {
+    throw new Error(
+      `Invalid GLB: missing BIN chunk for embedded buffers[0] (${String(embeddedBuffer.byteLength)} bytes)`,
+    );
+  }
+
   const meshes = doc.meshes ?? [];
   const accessors = doc.accessors ?? [];
   const nodes = doc.nodes ?? [];
@@ -261,16 +304,25 @@ export function parseGlbMetadata(buffer: Uint8Array): GlbInspection {
   let primitiveCount = 0;
   let triangleCount = 0;
   let vertexCount = 0;
+  const meshCounts: { readonly triangles: number; readonly vertices: number }[] = [];
 
   for (const mesh of meshes) {
     const primitives = mesh.primitives ?? [];
     primitiveCount += primitives.length;
+    let meshTris = 0;
+    let meshVerts = 0;
     for (const primitive of primitives) {
       const counts = computePrimitiveTriangles(primitive, accessors);
-      triangleCount += counts.triangles;
-      vertexCount += counts.vertices;
+      meshTris += counts.triangles;
+      meshVerts += counts.vertices;
     }
+    meshCounts.push({ triangles: meshTris, vertices: meshVerts });
+    triangleCount += meshTris;
+    vertexCount += meshVerts;
   }
+
+  let sceneTriangleCount = 0;
+  let sceneVertexCount = 0;
 
   let minX = Number.POSITIVE_INFINITY;
   let minY = Number.POSITIVE_INFINITY;
@@ -315,6 +367,15 @@ export function parseGlbMetadata(buffer: Uint8Array): GlbInspection {
     }
   };
 
+  const includeMeshInstance = (meshIndex: number, worldMatrix: Mat4): void => {
+    const counts = meshCounts[meshIndex];
+    if (counts) {
+      sceneTriangleCount += counts.triangles;
+      sceneVertexCount += counts.vertices;
+    }
+    includeMeshBounds(meshIndex, worldMatrix);
+  };
+
   const visitNode = (nodeIndex: number, parentMatrix: Mat4, visited: Set<number>): void => {
     if (visited.has(nodeIndex)) return;
     const node = nodes[nodeIndex];
@@ -323,7 +384,7 @@ export function parseGlbMetadata(buffer: Uint8Array): GlbInspection {
     const localMatrix = composeTrsMat4(node);
     const worldMatrix = multiplyMat4(parentMatrix, localMatrix);
     if (node.mesh !== undefined) {
-      includeMeshBounds(node.mesh, worldMatrix);
+      includeMeshInstance(node.mesh, worldMatrix);
     }
     for (const childIndex of node.children ?? []) {
       visitNode(childIndex, worldMatrix, visited);
@@ -352,7 +413,7 @@ export function parseGlbMetadata(buffer: Uint8Array): GlbInspection {
     }
   } else {
     for (let i = 0; i < meshes.length; i += 1) {
-      includeMeshBounds(i, IDENTITY_MAT4);
+      includeMeshInstance(i, IDENTITY_MAT4);
     }
   }
 
@@ -387,6 +448,8 @@ export function parseGlbMetadata(buffer: Uint8Array): GlbInspection {
     primitiveCount,
     triangleCount,
     vertexCount,
+    sceneTriangleCount,
+    sceneVertexCount,
     materialCount: materials.length,
     textureCount: textures.length,
     nodeCount: nodes.length,
@@ -403,12 +466,13 @@ export function auditGlbBudgets(
   const errors: string[] = [];
   const { label } = options;
 
-  if (inspection.meshCount === 0 || inspection.triangleCount === 0) {
+  const effectiveTriangles = Math.max(inspection.triangleCount, inspection.sceneTriangleCount);
+  if (inspection.meshCount === 0 || effectiveTriangles === 0) {
     errors.push(`${label}: exported GLB contains no mesh triangles`);
   }
-  if (inspection.triangleCount > options.maxTriangles) {
+  if (effectiveTriangles > options.maxTriangles) {
     errors.push(
-      `${label}: triangle count ${String(inspection.triangleCount)} exceeds maxTriangles budget (${String(options.maxTriangles)})`,
+      `${label}: triangle count ${String(effectiveTriangles)} exceeds maxTriangles budget (${String(options.maxTriangles)})`,
     );
   }
   if (inspection.byteLength > options.maxBytes) {

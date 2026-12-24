@@ -222,6 +222,10 @@ export class CombatSystem extends System {
       const bullet = projEntity;
       const proj = projEntity.get(ProjectileComponent);
 
+      // Capture swept segment start BEFORE any wall/pillar ricochet negates bullet.vel
+      let segStartX = bullet.pos.x - bullet.vel.x * dtSec;
+      let segStartY = bullet.pos.y - bullet.vel.y * dtSec;
+
       // Arena perimeter ricochet for player bullets with Ricochet Rounds perk
       if (proj.faction === "player" && proj.ricochetsRemaining > 0) {
         let bounced = false;
@@ -247,87 +251,103 @@ export class CombatSystem extends System {
           proj.ricochetsRemaining -= 1;
           bullet.rotation = Math.atan2(bullet.vel.y, bullet.vel.x);
           proj.hitEntityIds.clear();
+          segStartX = bullet.pos.x;
+          segStartY = bullet.pos.y;
         }
       }
 
-      // Check solid Amp Pillars & Explosive Pyro Barrels
+      // Check solid Amp Pillars first (swept segment-vs-expanded-AABB so fast shots cannot tunnel)
       let bulletConsumedByProp = false;
       for (const prop of props) {
         if (prop.isKilled) continue;
         const propComp = prop.get(ArenaPropComponent);
+        if (propComp.kind !== "pillar") continue;
 
-        if (propComp.kind === "pillar") {
-          const hitNormal = testBulletAgainstPillar(
-            bullet.pos.x,
-            bullet.pos.y,
-            proj.radius,
-            prop,
-            this.pillarHitNormalScratch,
-          );
-          if (hitNormal) {
-            // Amped or Railgun player shots overcharge the Amp Pillar into chain-lightning!
-            if (
-              proj.faction === "player" &&
-              (proj.amped || proj.isRailgun) &&
-              propComp.canOvercharge()
-            ) {
-              const shooter = this.findPlayerBySlot(players, proj.ownerSlot);
-              this.triggerAmpPillarArc(
-                prop,
-                propComp,
-                enemyEntries,
-                enemies,
-                props,
-                shooter,
-                shooter?.get(HealthComponent),
-                players,
-                proj.ownerSlot,
-              );
-            }
-
-            if (proj.faction === "player" && proj.ricochetsRemaining > 0) {
-              proj.ricochetsRemaining -= 1;
-              if (hitNormal.nx !== 0) {
-                bullet.pos.x = prop.pos.x + hitNormal.nx * (propComp.halfSize + proj.radius + 1);
-                bullet.vel.x = Math.abs(bullet.vel.x) * hitNormal.nx;
-              }
-              if (hitNormal.ny !== 0) {
-                bullet.pos.y = prop.pos.y + hitNormal.ny * (propComp.halfSize + proj.radius + 1);
-                bullet.vel.y = Math.abs(bullet.vel.y) * hitNormal.ny;
-              }
-              bullet.rotation = Math.atan2(bullet.vel.y, bullet.vel.x);
-              proj.hitEntityIds.clear();
-            } else {
-              if (this.pools) {
-                for (let i = 0; i < 3; i += 1) {
-                  this.pools.spawnHitParticle({
-                    x: bullet.pos.x,
-                    y: bullet.pos.y,
-                    directionAngle: Math.atan2(hitNormal.ny, hitNormal.nx),
-                    colorHex: "#94a3b8",
-                    speed: 180,
-                    radius: 2.5,
-                    lifetimeSec: 0.2,
-                  });
-                }
-              }
-              releaseEntity(bullet);
-              bulletConsumedByProp = true;
-            }
-            break;
+        const hitNormal = testBulletAgainstPillar(
+          segStartX,
+          segStartY,
+          bullet.pos.x,
+          bullet.pos.y,
+          proj.radius,
+          prop,
+          this.pillarHitNormalScratch,
+        );
+        if (hitNormal) {
+          // Amped or Railgun player shots overcharge the Amp Pillar into chain-lightning!
+          if (
+            proj.faction === "player" &&
+            (proj.amped || proj.isRailgun) &&
+            propComp.canOvercharge()
+          ) {
+            const shooter = this.findPlayerBySlot(players, proj.ownerSlot);
+            this.triggerAmpPillarArc(
+              prop,
+              propComp,
+              enemyEntries,
+              enemies,
+              props,
+              shooter,
+              shooter?.get(HealthComponent),
+              players,
+              proj.ownerSlot,
+            );
           }
-        } else if (proj.faction === "player") {
+
+          if (proj.faction === "player" && proj.ricochetsRemaining > 0) {
+            proj.ricochetsRemaining -= 1;
+            if (hitNormal.nx !== 0) {
+              bullet.pos.x = prop.pos.x + hitNormal.nx * (propComp.halfSize + proj.radius + 1);
+              bullet.pos.y = hitNormal.hitY ?? bullet.pos.y;
+              bullet.vel.x = Math.abs(bullet.vel.x) * hitNormal.nx;
+            }
+            if (hitNormal.ny !== 0) {
+              bullet.pos.x = hitNormal.hitX ?? bullet.pos.x;
+              bullet.pos.y = prop.pos.y + hitNormal.ny * (propComp.halfSize + proj.radius + 1);
+              bullet.vel.y = Math.abs(bullet.vel.y) * hitNormal.ny;
+            }
+            bullet.rotation = Math.atan2(bullet.vel.y, bullet.vel.x);
+            proj.hitEntityIds.clear();
+            segStartX = bullet.pos.x;
+            segStartY = bullet.pos.y;
+          } else {
+            if (this.pools) {
+              const sparkX = hitNormal.hitX ?? bullet.pos.x;
+              const sparkY = hitNormal.hitY ?? bullet.pos.y;
+              for (let i = 0; i < 3; i += 1) {
+                this.pools.spawnHitParticle({
+                  x: sparkX,
+                  y: sparkY,
+                  directionAngle: Math.atan2(hitNormal.ny, hitNormal.nx),
+                  colorHex: "#94a3b8",
+                  speed: 180,
+                  radius: 2.5,
+                  lifetimeSec: 0.2,
+                });
+              }
+            }
+            releaseEntity(bullet);
+            bulletConsumedByProp = true;
+          }
+          break;
+        }
+      }
+
+      // Check Explosive Pyro Barrels (only if not consumed by a solid Amp Pillar)
+      if (!bulletConsumedByProp && proj.faction === "player") {
+        for (const prop of props) {
+          if (prop.isKilled) continue;
+          const propComp = prop.get(ArenaPropComponent);
+          if (propComp.kind !== "barrel") continue;
+
           const barrelHitKey = -(prop.id + 1);
           if (proj.hitEntityIds.has(barrelHitKey)) {
             continue;
           }
-          const prevX = bullet.pos.x - bullet.vel.x * dtSec;
-          const prevY = bullet.pos.y - bullet.vel.y * dtSec;
           const rSum = proj.radius + propComp.radius;
           if (
             segmentIntersectsCircleSq(
-              prevX,
-              prevY,
+              segStartX,
+              segStartY,
               bullet.pos.x,
               bullet.pos.y,
               prop.pos.x,
@@ -393,8 +413,6 @@ export class CombatSystem extends System {
       if (proj.faction === "player") {
         const bx = bullet.pos.x;
         const by = bullet.pos.y;
-        const prevX = bx - bullet.vel.x * dtSec;
-        const prevY = by - bullet.vel.y * dtSec;
         const bRadius = proj.radius;
         for (const entry of enemyEntries) {
           const enemy = entry.actor;
@@ -404,13 +422,11 @@ export class CombatSystem extends System {
           }
           const enemyHealth = entry.health;
 
-          const dx = bx - enemy.pos.x;
-          const dy = by - enemy.pos.y;
           const hitDist = bRadius + enemyComp.radius;
           if (
             segmentIntersectsCircleSq(
-              prevX,
-              prevY,
+              segStartX,
+              segStartY,
               bx,
               by,
               enemy.pos.x,
@@ -418,11 +434,19 @@ export class CombatSystem extends System {
               hitDist * hitDist,
             )
           ) {
-            // Check frontal shield block on Shielded Roadie
+            // Check frontal shield block on Shielded Roadie using incoming velocity / pre-step position
             if (
               enemyComp.archetype === "shielded" &&
               !proj.bypassShield &&
-              isBlockedByFrontalShield(enemy.rotation, bx, by, enemy.pos.x, enemy.pos.y)
+              isBlockedByFrontalShield(
+                enemy.rotation,
+                segStartX,
+                segStartY,
+                enemy.pos.x,
+                enemy.pos.y,
+                bullet.vel.x,
+                bullet.vel.y,
+              )
             ) {
               enemyComp.shieldFlashTimerSec = 0.14;
               if (enemyComp.currentGraphicName !== "shield_flash") {
@@ -431,7 +455,10 @@ export class CombatSystem extends System {
               }
               this.audio.playShieldBlock();
               if (this.pools) {
-                const bounceAngle = Math.atan2(dy, dx);
+                const bounceAngle =
+                  bullet.vel.x * bullet.vel.x + bullet.vel.y * bullet.vel.y > 1e-6
+                    ? Math.atan2(-bullet.vel.y, -bullet.vel.x)
+                    : Math.atan2(segStartY - enemy.pos.y, segStartX - enemy.pos.x);
                 for (let i = 0; i < 6; i += 1) {
                   this.pools.spawnHitParticle({
                     x: bx,

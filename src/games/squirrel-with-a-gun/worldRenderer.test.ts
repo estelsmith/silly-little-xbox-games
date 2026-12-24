@@ -2,6 +2,7 @@ import { AssetContainer } from "@babylonjs/core/assetContainer";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
+import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
 import { describe, expect, it } from "vitest";
@@ -108,9 +109,16 @@ describe("SquirrelWorldRenderer", () => {
 
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(renderer.areModelsReady()).toBe(true);
-    expect(renderer.getLoadedModelCount()).toBe(11);
+    // Stage 1 loads 9 core models + oak-tree (10 total); Stage 5's boss-tank is lazy-loaded on demand
+    expect(renderer.getLoadedModelCount()).toBe(10);
     expect(renderer.getTotalModelCount()).toBe(11);
     expect(renderer.getBuiltLevelId()).toBe("cookout-cul-de-sac");
+    // Fallback brown acorn sphere is disposed once acorn.glb ThinInstance master mounts
+    expect(scene.getMeshByName("sq-acorn-fb-proto")).toBeNull();
+    // Tracers use 1 shared prototype + 18 instances; projectiles share 3 frozen materials
+    expect(scene.getMeshByName("sq-tracer-proto")).not.toBeNull();
+    expect(scene.getMaterialByName("sq-proj-rocket-mat")?.isFrozen).toBe(true);
+    expect(scene.getMaterialByName("sq-exp-sphere-mat")?.isFrozen).toBe(true);
 
     // 1. Title screen framing
     renderer.update(0.016);
@@ -277,14 +285,18 @@ describe("SquirrelWorldRenderer", () => {
       modelLoader: createArticulatedMockLoader(true),
     });
     await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(renderer.getLoadedModelCount()).toBe(11);
+    expect(renderer.getLoadedModelCount()).toBe(10);
 
     // Level 2: Secret Bunker (lava pulse + shootable target panel red -> green flip)
     sim.setLevel("secret-bunker", false);
     renderer.update(0.016);
     expect(renderer.getBuiltLevelId()).toBe("secret-bunker");
+    // Animated lava material stays unfrozen; static materials are frozen
+    expect(scene.getMaterialByName("sq-bunker-lava-mat")?.isFrozen).toBe(false);
+    expect(scene.getMaterialByName("sq-bunker-outer-wall")?.isFrozen).toBe(true);
     const targetOuter = scene.getMeshByName("sq-target-outer-0");
     expect(targetOuter).not.toBeNull();
+    expect(targetOuter?.isWorldMatrixFrozen).toBe(true);
     const redMat = targetOuter?.material;
     if (sim.shootTargets[0]) sim.shootTargets[0].lit = true;
     renderer.update(0.016);
@@ -294,12 +306,17 @@ describe("SquirrelWorldRenderer", () => {
     renderer.update(0.016);
     expect(targetOuter?.material).toBe(redMat);
 
-    // Level 3: Splash Zone (water shimmer, pool rings, sloped slide chutes turning GOLD on complete)
+    // Level 3: Splash Zone (water shimmer, ThinInstance ripples, sloped slide chutes turning GOLD on complete)
     sim.setLevel("splash-zone", false);
     renderer.update(0.016);
     expect(renderer.getBuiltLevelId()).toBe("splash-zone");
+    expect(scene.getMaterialByName("sq-wp-water-mat")?.isFrozen).toBe(false);
+    const rippleMesh = scene.getMeshByName("sq-wp-ripples");
+    expect(rippleMesh).toBeInstanceOf(Mesh);
+    expect(rippleMesh instanceof Mesh ? rippleMesh.thinInstanceCount : 0).toBeGreaterThan(0);
     const slideRail = scene.getMeshByName("sq-slide-rail-0--1");
     expect(slideRail).not.toBeNull();
+    expect(slideRail?.isWorldMatrixFrozen).toBe(true);
     const defaultRailMat = slideRail?.material;
     if (sim.slideChutes[0]) sim.slideChutes[0].completed = true;
     renderer.update(0.016);
@@ -323,10 +340,17 @@ describe("SquirrelWorldRenderer", () => {
     renderer.update(0.016);
     expect(mpNode?.position.y).toBeCloseTo(4.4, 3);
 
-    // Level 5: Father's Tank Hangar (articulated boss-tank.glb, hatch open sign, tread glow hide, telegraph laser, reinforcements!)
+    // Level 5: Father's Tank Hangar (lazy-loads boss-tank.glb on demand, ThinInstance spotlights, hatch open sign, reinforcements!)
     sim.setLevel("fathers-tank-hangar", false);
     renderer.update(0.016);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    renderer.update(0.016);
     expect(renderer.getBuiltLevelId()).toBe("fathers-tank-hangar");
+    expect(renderer.getLoadedModelCount()).toBe(11);
+    const spotMesh = scene.getMeshByName("sq-hangar-spots");
+    expect(spotMesh instanceof Mesh ? spotMesh.thinInstanceCount : 0).toBe(5);
+    // boss-tank fallback is disposed once boss-tank.glb mounts
+    expect(scene.getTransformNodeByName("sq-boss-tank-fb")).toBeNull();
 
     const tankLaser = scene.getMeshByName("sq-tank-aim-laser");
     const tankHalo = scene.getMeshByName("sq-tank-hatch-halo");
@@ -399,12 +423,75 @@ describe("SquirrelWorldRenderer", () => {
     expect(tankHalo?.isEnabled()).toBe(false);
     expect(tankLaser?.isEnabled()).toBe(false);
 
+    // Leaving Stage 5 disposes boss-tank from the catalog (11 -> 10)
+    sim.setLevel("cookout-cul-de-sac", true);
+    renderer.update(0.016);
+    expect(renderer.getLoadedModelCount()).toBe(10);
+    // Rebuilding Stage 1 with models already loaded skips creating fallback primitives
+    expect(scene.getTransformNodeByName("sq-agent-fb-0")).toBeNull();
+    expect(scene.getMeshByName("sq-golden-fb-0")).toBeNull();
+
     // Switch back through all levels in menu mode to confirm Title Camera presets work for every stage
     for (const id of LEVEL_ORDER) {
       sim.setLevel(id, true);
       renderer.update(0.016);
       expect(renderer.getBuiltLevelId()).toBe(id);
     }
+
+    renderer.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("restores Boss Agent overhead marker on same-stage retry and renders >96 compacted brown acorns via ThinInstance", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const sim = new SquirrelSimulation(false, "cookout-cul-de-sac");
+    const renderer = new SquirrelWorldRenderer(scene, sim, {
+      modelLoader: createArticulatedMockLoader(),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    renderer.update(0.016);
+
+    // 1. Boss Agent marker reappears after defeating Boss Agent and restarting the same stage
+    const boss = sim.agents.find((a) => a.isBoss);
+    expect(boss).toBeDefined();
+    if (boss) {
+      const markerRoot = scene.getTransformNodeByName(`sq-agent-marker-${String(boss.id)}`);
+      expect(markerRoot?.isEnabled()).toBe(true);
+
+      boss.state = "defeated";
+      renderer.update(0.016);
+      expect(markerRoot?.isEnabled()).toBe(false);
+
+      sim.reset(false);
+      renderer.update(0.016);
+      expect(markerRoot?.isEnabled()).toBe(true);
+    }
+
+    // 2. Spawn > 96 uncollected brown acorns -> all render cleanly via ThinInstance batch (zero invisible acorns!)
+    for (let i = 0; i < 70; i += 1) {
+      sim.brownAcorns.push({
+        id: 2000 + i,
+        x: (i % 10) - 5,
+        y: 0.4,
+        z: Math.floor(i / 10) - 5,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        grounded: true,
+        dynamic: true,
+        collected: false,
+        bobPhase: i * 0.2,
+      });
+    }
+    const uncollected = sim.brownAcorns.filter((a) => !a.collected).length;
+    expect(uncollected).toBeGreaterThan(96);
+    renderer.update(0.016);
+
+    const acornMesh = scene.meshes.find((m) => m.name.startsWith("acorn-thin-master_"));
+    expect(acornMesh).toBeInstanceOf(Mesh);
+    expect(acornMesh instanceof Mesh ? acornMesh.thinInstanceCount : 0).toBe(uncollected);
 
     renderer.dispose();
     scene.dispose();

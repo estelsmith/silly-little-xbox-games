@@ -678,4 +678,164 @@ describe("StalkerSimulation", () => {
     expect(sim2.mode).toBe("menu");
     expect(sim2.activeKillCam).toBeNull();
   });
+
+  it("blocks slashing through solid enterable house walls while allowing window stalking and doorway slashes", () => {
+    const sim = new StalkerSimulation(false);
+    sim.actionGuardFrames = 0;
+    const nwHouse = TOWN_HOUSES.find((h) => h.id === "house-nw-1");
+    expect(nwHouse).toBeDefined();
+    if (!nwHouse) return;
+
+    const victim = sim.townspeople[1];
+    expect(victim).toBeDefined();
+    if (!victim) return;
+
+    // Victim stands just inside the south front-window wall (wall at z = 18.8..19.14, x = -21.7..-18.45)
+    victim.x = -19.6;
+    victim.z = 19.65;
+    victim.yaw = 0;
+    victim.state = "routine_idle";
+    victim.idleTimer = 30;
+
+    // Player stands directly outside the solid front-window wall facing north into the house
+    sim.playerX = -19.6;
+    sim.playerZ = 18.25;
+    sim.playerYaw = 0;
+    sim.update(1 / 60, makeInput({ held: { triggerLeft: true } }));
+
+    // Stalking through the window works (hasLineOfSight is true), but slash prompt & attack are blocked!
+    expect(sim.stalkingTargetId).toBe(victim.id);
+    expect(sim.contextualPrompt).toBeNull();
+
+    sim.triggerSlash();
+    for (let i = 0; i < 12; i += 1) {
+      sim.update(1 / 60, makeInput());
+    }
+    expect(victim.state).not.toBe("eliminated");
+    expect(sim.activeKillCam).toBeNull();
+    expect(sim.playerZ).toBeLessThan(18.8);
+
+    // Moving to the open doorway center (x = -17.5) allows slashing cleanly through the open doorway
+    victim.x = nwHouse.x;
+    victim.z = nwHouse.z - nwHouse.halfZ + 0.7;
+    sim.playerX = nwHouse.x;
+    sim.playerZ = nwHouse.z - nwHouse.halfZ - 0.7;
+    sim.playerYaw = 0;
+    sim.slashCooldown = 0;
+    sim.update(0, makeInput());
+    expect(sim.contextualPrompt).not.toBeNull();
+  });
+
+  it("routes outdoor residents back inside enterable houses via their front porch doorway", () => {
+    const sim = new StalkerSimulation(false);
+    // Keep player far away so resident walks undisturbed
+    sim.playerX = 0;
+    sim.playerZ = -35;
+    const danny = sim.townspeople.find((p) => p.homeHouseId === "house-nw-1");
+    expect(danny).toBeDefined();
+    if (!danny) return;
+
+    // Place Danny outside at the NW fuse box inspect spot after finishing investigation, targeting interior waypoint 26
+    danny.x = -12.1;
+    danny.z = 20.1;
+    danny.state = "routine_walk";
+    danny.routeIndex = danny.route.indexOf(26);
+    expect(danny.routeIndex).toBeGreaterThanOrEqual(0);
+
+    // Step simulation so Danny routes around the SE corner to porch waypoint 19, then walks through the open door back inside
+    let reachedInside = false;
+    for (let i = 0; i < 650; i += 1) {
+      sim.update(1 / 30, makeInput());
+      if (Math.hypot(danny.x - -17.5, danny.z - 22.0) < 1.2) {
+        reachedInside = true;
+        break;
+      }
+    }
+    expect(reachedInside).toBe(true);
+  });
+
+  it("persists supine corpse pitch and sedan-hood resting elevation after kill cams finish", () => {
+    // 1. Rib-lift ends supine (bodyPitchX < -1.3)
+    const sim1 = new StalkerSimulation(false);
+    const v1 = sim1.townspeople[0];
+    expect(v1).toBeDefined();
+    if (!v1) return;
+    sim1.startDebugKillCam("rib-lift", 0, 0, true);
+    for (let i = 0; i < 180; i += 1) {
+      sim1.update(1 / 60, makeInput());
+      if (!sim1.activeKillCam) break;
+    }
+    expect(sim1.activeKillCam).toBeNull();
+    expect(v1.corpsePitchX).toBeLessThan(-1.3);
+    expect(v1.corpseY).toBeCloseTo(0.16, 2);
+    expect(v1.corpseOnHood).toBe(false);
+
+    // 2. Sedan-slam ends supine on top of the hood (corpseY > 1.0, corpseOnHood = true, not ejected off hood)
+    const sim2 = new StalkerSimulation(false);
+    const v2 = sim2.townspeople[0];
+    expect(v2).toBeDefined();
+    if (!v2) return;
+    sim2.startDebugKillCam("sedan-slam", 0, 0, true);
+    const anchorX = sim2.activeKillCam?.anchorX ?? 0;
+    const anchorZ = sim2.activeKillCam?.anchorZ ?? 0;
+    for (let i = 0; i < 180; i += 1) {
+      sim2.update(1 / 60, makeInput());
+      if (!sim2.activeKillCam) break;
+    }
+    expect(sim2.activeKillCam).toBeNull();
+    expect(v2.corpseOnHood).toBe(true);
+    expect(v2.corpsePitchX).toBeLessThan(-1.3);
+    expect(v2.corpseY).toBeGreaterThan(1.0);
+    expect(Math.hypot(v2.x - anchorX, v2.z - anchorZ)).toBeLessThan(1.4);
+  });
+
+  it("handles chasesTriggered on suspicious wound, debug-pause Escape guard, clamped mouse look, and O(1) wrapAngle", () => {
+    // O(1) wrapAngle with extreme and non-finite angles
+    expect(wrapAngle(1e9)).toBeGreaterThanOrEqual(-Math.PI);
+    expect(wrapAngle(1e9)).toBeLessThanOrEqual(Math.PI);
+    expect(wrapAngle(-1e9)).toBeGreaterThanOrEqual(-Math.PI);
+    expect(wrapAngle(-1e9)).toBeLessThanOrEqual(Math.PI);
+    expect(wrapAngle(Number.NaN)).toBe(0);
+    expect(wrapAngle(Number.POSITIVE_INFINITY)).toBe(0);
+
+    const sim = new StalkerSimulation(false);
+    sim.actionGuardFrames = 0;
+
+    // Clamped & finite mouse look
+    const startYaw = sim.playerYaw;
+    const startPitch = sim.playerPitch;
+    sim.applyMouseLook(Number.NaN, 10);
+    expect(sim.playerYaw).toBe(startYaw);
+    expect(sim.playerPitch).toBe(startPitch);
+    sim.applyMouseLook(99999, 0);
+    expect(Math.abs(wrapAngle(sim.playerYaw - startYaw))).toBeCloseTo(300 * 0.0026, 4);
+
+    // Pause input is ignored while debugPanelPaused is true
+    sim.debugPanelPaused = true;
+    sim.update(1 / 60, makeInput({ justPressed: { pause: true } }));
+    expect(sim.mode).toBe("playing");
+    sim.debugPanelPaused = false;
+
+    // Wounding a highly suspicious (>= 0.75) townsperson transitions to fleeing and increments chasesTriggered
+    const target = sim.townspeople[0];
+    expect(target).toBeDefined();
+    if (!target) return;
+    target.x = 0;
+    target.z = 0;
+    target.yaw = 0;
+    target.state = "suspicious";
+    target.suspicion = 0.85;
+    target.alertTimer = 4;
+    sim.playerX = 0;
+    sim.playerZ = -1.2;
+    sim.playerYaw = 0;
+    const chasesBefore = sim.chasesTriggered;
+    sim.update(1 / 60, makeInput({ justPressed: { triggerRight: true } }));
+    for (let i = 0; i < 10; i += 1) {
+      sim.update(1 / 60, makeInput());
+    }
+    expect(target.state).toBe("fleeing");
+    expect(target.hp).toBe(1);
+    expect(sim.chasesTriggered).toBe(chasesBefore + 1);
+  });
 });

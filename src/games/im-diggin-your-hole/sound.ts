@@ -176,6 +176,12 @@ export class DigSoundPlayer {
     this.resumePending = true;
     void ctx
       .resume()
+      .then(() => {
+        if (!this.disposed && !this.mutedByVisibility && this.musicDesired) {
+          this.startMusicTimer();
+          this.updateMusicFilterCutoff();
+        }
+      })
       .catch(() => {})
       .finally(() => {
         this.resumePending = false;
@@ -495,6 +501,8 @@ export class DigSoundPlayer {
       } else {
         this.pauseMusicTimer();
       }
+    } else if (shouldPlay && !this.mutedByVisibility && !this.musicScheduler.isRunning) {
+      this.startMusicTimer();
     }
     this.updateMusicFilterCutoff();
   }
@@ -525,6 +533,9 @@ export class DigSoundPlayer {
     target: number,
     durationSec: number,
   ): void {
+    if (ctx.state !== "running") {
+      return;
+    }
     const now = ctx.currentTime;
     param.cancelScheduledValues(now);
     param.setValueAtTime(param.value, now);
@@ -557,7 +568,7 @@ export class DigSoundPlayer {
       return;
     }
     const ctx = this.resolveContext();
-    if (!ctx) {
+    if (!ctx || ctx.state !== "running") {
       return;
     }
     this.ensureMusicBus(ctx);
@@ -567,10 +578,13 @@ export class DigSoundPlayer {
     this.musicScheduler.start(ctx, true);
   }
 
-  private pauseMusicTimer(): void {
+  private pauseMusicTimer(skipRamp = false): void {
     this.musicScheduler.stop();
+    if (skipRamp) {
+      return;
+    }
     const ctx = this.sharedCtx ?? this.ownedCtx;
-    if (ctx && this.musicBus) {
+    if (ctx && ctx.state === "running" && this.musicBus) {
       this.rampParam(ctx, this.musicBus.gain, 0.0001, 0.18);
     }
   }
@@ -638,7 +652,7 @@ export class DigSoundPlayer {
   dispose(): void {
     this.disposed = true;
     this.musicDesired = false;
-    this.pauseMusicTimer();
+    this.pauseMusicTimer(true);
     this.setJetpackLoop(false);
     this.unsubscribeVisibility();
     if (this.musicFilter) {

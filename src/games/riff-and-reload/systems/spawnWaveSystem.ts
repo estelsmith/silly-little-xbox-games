@@ -31,7 +31,7 @@ import {
 } from "../entities/floatingTextEntity.ts";
 import { createSpawnTelegraphEntity } from "../entities/spawnTelegraphEntity.ts";
 import { createStageHazardEntity } from "../entities/stageHazardEntity.ts";
-import type { RiffEntityPools } from "../scene/entityPools.ts";
+import { MAX_POOL_ENEMIES_PER_TYPE, type RiffEntityPools } from "../scene/entityPools.ts";
 import {
   buildWaveRoster,
   pickEdgeSpawnPoint,
@@ -195,24 +195,29 @@ export class SpawnWaveSystem extends System {
       }
     }
 
-    // 2. Drain pending spawns for the current wave
+    // 2. Drain pending spawns for the current wave (pausing while next archetype is at cap)
     if (this.pendingSpawns.length > 0) {
       this.spawnTimerSec -= dtSec;
       if (this.spawnTimerSec <= 0) {
-        const nextArchetype = this.pendingSpawns.shift();
-        if (nextArchetype) {
-          const isBoss = isBossArchetype(nextArchetype);
-          const point = isBoss
-            ? { x: ARENA_WIDTH / 2, y: 120, edge: "top" as const }
-            : pickEdgeSpawnPoint();
-          if (this.pools) {
-            this.pools.spawnTelegraph(nextArchetype, point.x, point.y);
-          } else {
-            this.scene.add(createSpawnTelegraphEntity(nextArchetype, point.x, point.y));
+        const peekArchetype = this.pendingSpawns[0];
+        if (peekArchetype && this.countActiveOfType(peekArchetype) >= MAX_POOL_ENEMIES_PER_TYPE) {
+          this.spawnTimerSec = 0;
+        } else {
+          const nextArchetype = this.pendingSpawns.shift();
+          if (nextArchetype) {
+            const isBoss = isBossArchetype(nextArchetype);
+            const point = isBoss
+              ? { x: ARENA_WIDTH / 2, y: 120, edge: "top" as const }
+              : pickEdgeSpawnPoint();
+            if (this.pools) {
+              this.pools.spawnTelegraph(nextArchetype, point.x, point.y);
+            } else {
+              this.scene.add(createSpawnTelegraphEntity(nextArchetype, point.x, point.y));
+            }
+            this.state.addIntensity(isBoss ? 0.35 : 0.05);
           }
-          this.state.addIntensity(isBoss ? 0.35 : 0.05);
+          this.spawnTimerSec = this.spawnIntervalSec;
         }
-        this.spawnTimerSec = this.spawnIntervalSec;
       }
     }
 
@@ -330,6 +335,21 @@ export class SpawnWaveSystem extends System {
         }
       }
     }
+  }
+
+  private countActiveOfType(archetype: EnemyArchetype): number {
+    let count = 0;
+    for (const entity of this.enemyQuery.entities) {
+      if (isLiveActor(entity) && entity.get(EnemyComponent).archetype === archetype) {
+        count += 1;
+      }
+    }
+    for (const entity of this.telegraphQuery.entities) {
+      if (isLiveActor(entity) && entity.get(SpawnTelegraphComponent).archetype === archetype) {
+        count += 1;
+      }
+    }
+    return count;
   }
 
   private spawnText(

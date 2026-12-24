@@ -7,9 +7,11 @@ import {
   findEnvironmentalKillAnchor,
   getWaypointById,
   hasLineOfSight,
+  hasPhysicalLineOfClearance,
   isPointInsideEnterableHouse,
   resolveCircleMovement,
   steerAroundObstacles,
+  type MapCollider,
 } from "./townMap.ts";
 
 describe("townMap", () => {
@@ -181,5 +183,110 @@ describe("townMap", () => {
 
     const fallback = getWaypointById(9999);
     expect(fallback.id).toBe(0);
+  });
+
+  it("prevents third-person camera wall clipping when shoulder clamps near a wall or origin is inside pad", () => {
+    expect(solidHouse).toBeDefined();
+    if (!solidHouse) return;
+    const wallEdgeX = solidHouse.x - solidHouse.halfX;
+    // Shoulder clamping leaves >= 0.38m clearance (> CAMERA_WALL_PAD 0.35m)
+    const shoulder = clampCameraSegment(
+      wallEdgeX - 0.55,
+      solidHouse.z,
+      wallEdgeX + 0.3,
+      solidHouse.z,
+      colliders,
+    );
+    expect(shoulder.x).toBeLessThanOrEqual(wallEdgeX - 0.37);
+
+    // Even if an origin starts inside CAMERA_WALL_PAD (hitT === 0), clampCameraDistance returns min collision dist (0.22)
+    const clippedDist = clampCameraDistance(wallEdgeX - 0.2, solidHouse.z, 1, 0, 4.4, colliders);
+    expect(clippedDist).toBeCloseTo(0.22, 3);
+  });
+
+  it("blocks physical clearance through enterable house walls while allowing open doorways and low furniture", () => {
+    expect(openHouse).toBeDefined();
+    if (!openHouse) return;
+    const frontSign = Math.cos(openHouse.yaw) >= 0 ? 1 : -1;
+    // Across the front window wall (x offset -2.2 from center): sight passes, physical clearance is blocked!
+    expect(
+      hasLineOfSight(
+        openHouse.x - 2.2,
+        openHouse.z + frontSign * (openHouse.halfZ + 1.2),
+        openHouse.x - 2.2,
+        openHouse.z,
+        colliders,
+      ),
+    ).toBe(true);
+    expect(
+      hasPhysicalLineOfClearance(
+        openHouse.x - 2.2,
+        openHouse.z + frontSign * (openHouse.halfZ + 1.2),
+        openHouse.x - 2.2,
+        openHouse.z,
+        colliders,
+      ),
+    ).toBe(false);
+
+    // Straight through the open center doorway: physical clearance succeeds!
+    expect(
+      hasPhysicalLineOfClearance(
+        openHouse.x,
+        openHouse.z + frontSign * (openHouse.halfZ + 1.2),
+        openHouse.x,
+        openHouse.z,
+        colliders,
+      ),
+    ).toBe(true);
+  });
+
+  it("steers around thin 0.34m enterable house walls and 0.50m fences without overshooting", () => {
+    expect(openHouse).toBeDefined();
+    if (!openHouse) return;
+    // Standing just east of openHouse east wall (0.34m thick), attempting to walk straight west with 1.8m lookAhead
+    const eastFaceX = openHouse.x + openHouse.halfX;
+    const steeredWall = steerAroundObstacles(eastFaceX + 0.55, openHouse.z, -1, 0, 1.8, colliders);
+    expect(Math.abs(steeredWall.z)).toBeGreaterThan(0.25);
+
+    // Standing just west of wooden fence-nw-alley (0.50m thick), attempting to walk straight east with 1.8m lookAhead
+    const fence = TOWN_PROPS.find((p) => p.id === "fence-nw-alley");
+    expect(fence).toBeDefined();
+    if (fence) {
+      const steeredFence = steerAroundObstacles(fence.x - 0.85, fence.z, 1, 0, 1.8, colliders);
+      expect(Math.abs(steeredFence.z)).toBeGreaterThan(0.25);
+    }
+  });
+
+  it("reuses scratch output in resolveCircleMovement without allocating", () => {
+    const scratch = { x: 0, z: 0, collided: false };
+    const result = resolveCircleMovement(0, 0, PLAYER_RADIUS, colliders, 38.8, scratch);
+    expect(result).toBe(scratch);
+    expect(result.collided).toBe(false);
+  });
+
+  it("enforces wall-pin face span >= 1.2m and clamps anchor >= 0.55m inward from wall corners", () => {
+    // Thin 0.34m wall face along Z should be rejected when approaching its narrow edge
+    const thinJambColliders: readonly MapCollider[] = [
+      {
+        id: "house-test-wall-nr",
+        kind: "box",
+        minX: 0,
+        maxX: 3.0,
+        minZ: 0,
+        maxZ: 0.34,
+        blocksSight: true,
+        blocksCamera: true,
+      },
+    ];
+    // Victim beside the narrow 0.34m west jamb (normalX = -1, Z span = 0.34 < 1.2m) -> null!
+    expect(findEnvironmentalKillAnchor(-0.7, 0.17, thinJambColliders)).toBeNull();
+
+    // Victim near the south corner of the wide 3.0m face (x = 0.1, z = -0.8) -> wallX clamped >= 0.55m from corner!
+    const anchor = findEnvironmentalKillAnchor(0.1, -0.8, thinJambColliders);
+    expect(anchor?.kind).toBe("wall-pin");
+    if (anchor?.kind === "wall-pin") {
+      expect(anchor.wallX).toBeGreaterThanOrEqual(0.55);
+      expect(anchor.wallX).toBeLessThanOrEqual(3.0 - 0.55);
+    }
   });
 });

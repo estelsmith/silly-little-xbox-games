@@ -1,4 +1,5 @@
 import {
+  WebAudioLookaheadScheduler,
   acquireAudioContext,
   disconnectOnEnded,
   subscribeVisibilityChange,
@@ -47,25 +48,33 @@ export class CrossingAudioEngine {
   private ownsContext = false;
   private musicBus: GainNode | null = null;
   private sfxBus: GainNode | null = null;
-  private stepTimer: ReturnType<typeof setInterval> | null = null;
-  private stepIndex = 0;
-  private nextStepTime = 0;
+  private readonly musicScheduler: WebAudioLookaheadScheduler;
   private running = false;
   private unsubscribeVisibility: (() => void) | null = null;
 
-  constructor(private readonly getSharedAudioContext?: () => AudioContext | null) {}
+  constructor(private readonly getSharedAudioContext?: () => AudioContext | null) {
+    this.musicScheduler = new WebAudioLookaheadScheduler({
+      tickMs: SCHEDULER_TICK_MS,
+      lookaheadSec: LOOKAHEAD_SEC,
+      stepDurationSec: STEP_INTERVAL_SEC,
+      loopSteps: 64,
+      canSchedule: () => this.running && this.musicBus !== null,
+      onStep: (_ctx, when, stepIndex) => {
+        this.scheduleMusicStep(when, stepIndex);
+      },
+    });
+  }
 
   get isRunning(): boolean {
     return this.running;
   }
 
   get musicStepIndex(): number {
-    return this.stepIndex;
+    return this.musicScheduler.currentStepIndex;
   }
 
   resetSequence(): void {
-    this.stepIndex = 0;
-    this.nextStepTime = 0;
+    this.musicScheduler.reset();
   }
 
   start(): void {
@@ -182,17 +191,11 @@ export class CrossingAudioEngine {
     if (ctx.state === "suspended") {
       void ctx.resume().catch(() => {});
     }
-    this.nextStepTime = ctx.currentTime;
-    this.stepTimer ??= setInterval(() => {
-      this.pumpMusicScheduler();
-    }, SCHEDULER_TICK_MS);
+    this.musicScheduler.start(ctx);
   }
 
   private pauseLoops(): void {
-    if (this.stepTimer !== null) {
-      clearInterval(this.stepTimer);
-      this.stepTimer = null;
-    }
+    this.musicScheduler.stop();
   }
 
   private ensureContext(): AudioContext | null {
@@ -216,27 +219,11 @@ export class CrossingAudioEngine {
     return resolved;
   }
 
-  private pumpMusicScheduler(): void {
-    if (!this.running || !this.ctx || !this.musicBus || this.ctx.state !== "running") {
-      return;
-    }
-    const now = this.ctx.currentTime;
-    // Recover cleanly after tab suspension or long stalls without bursting notes
-    if (this.nextStepTime < now - STEP_INTERVAL_SEC) {
-      this.nextStepTime = now;
-    }
-    const horizon = now + LOOKAHEAD_SEC;
-    while (this.nextStepTime < horizon) {
-      this.scheduleMusicStep(this.nextStepTime);
-      this.nextStepTime += STEP_INTERVAL_SEC;
-    }
-  }
-
-  private scheduleMusicStep(when: number): void {
+  private scheduleMusicStep(when: number, stepIndex: number): void {
     if (!this.ctx || !this.musicBus) {
       return;
     }
-    const bassFreq = ARCADE_BASS_HZ[this.stepIndex % ARCADE_BASS_HZ.length] ?? 130.81;
+    const bassFreq = ARCADE_BASS_HZ[stepIndex % ARCADE_BASS_HZ.length] ?? 130.81;
 
     const bassOsc = this.ctx.createOscillator();
     const bassGain = this.ctx.createGain();
@@ -250,8 +237,8 @@ export class CrossingAudioEngine {
     bassOsc.start(when);
     bassOsc.stop(when + 0.145);
 
-    const leadFreq = ARCADE_MELODY_HZ[this.stepIndex % ARCADE_MELODY_HZ.length] ?? null;
-    if (leadFreq !== null && Math.floor(this.stepIndex / 16) % 2 === 0) {
+    const leadFreq = ARCADE_MELODY_HZ[stepIndex % ARCADE_MELODY_HZ.length] ?? null;
+    if (leadFreq !== null && Math.floor(stepIndex / 16) % 2 === 0) {
       const leadOsc = this.ctx.createOscillator();
       const leadGain = this.ctx.createGain();
       leadOsc.type = "square";
@@ -264,8 +251,6 @@ export class CrossingAudioEngine {
       leadOsc.start(when);
       leadOsc.stop(when + 0.14);
     }
-
-    this.stepIndex = (this.stepIndex + 1) % 64;
   }
 
   private playTone(

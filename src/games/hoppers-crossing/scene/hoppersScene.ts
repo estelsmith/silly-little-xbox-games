@@ -33,7 +33,10 @@ import {
   clearCrossingBackdropCache,
   createCrossingBackdropEntity,
 } from "../entities/crossingBackdropEntity.ts";
-import { clearCrossingGraphicsCache } from "../entities/crossingGraphics.ts";
+import {
+  clearCrossingGraphicsCache,
+  clearLevelScaledGraphicsCache,
+} from "../entities/crossingGraphics.ts";
 import { createFrogEntity, resetFrogEntityToStart } from "../entities/frogEntity.ts";
 import { CrossingParticleBatch } from "../entities/particleBatchEntity.ts";
 import { HoppersMatchState } from "../state/matchState.ts";
@@ -52,6 +55,9 @@ export class HoppersCrossingScene extends Scene {
   private readonly pools = new HoppersEntityPools(this);
   private hud: HoppersHud | null = null;
   private frog: Actor | null = null;
+  private laneMotionSystem: LaneMotionSystem | null = null;
+  private frogControlSystem: FrogControlSystem | null = null;
+  private crossingRulesSystem: CrossingRulesSystem | null = null;
   private ecsSystems: System[] = [];
   private isActive = false;
   private systemsInitialized = false;
@@ -72,6 +78,7 @@ export class HoppersCrossingScene extends Scene {
     }
     this.systemsInitialized = true;
 
+    const laneMotionSystem = new LaneMotionSystem(this.world, this.state);
     const frogControlSystem = new FrogControlSystem(
       this.world,
       this.context.input,
@@ -79,32 +86,37 @@ export class HoppersCrossingScene extends Scene {
       this.audio,
       this.pools,
     );
+    const crossingRulesSystem = new CrossingRulesSystem(
+      this.world,
+      this.state,
+      this.audio,
+      this.context.input,
+      this.particles,
+      {
+        onSpawnFloatingText: (x, y, text, colorHex, size) => {
+          this.spawnFloatingText(x, y, text, colorHex, size);
+        },
+        onSpawnLadyFrog: () => {
+          this.spawnLadyFrogOnRiver();
+        },
+        onLevelAdvance: () => {
+          this.rebuildLanesForLevel(this.state.level);
+        },
+        onGameOver: () => {
+          this.triggerGameOver();
+        },
+      },
+      this.pools,
+    );
+
+    this.laneMotionSystem = laneMotionSystem;
+    this.frogControlSystem = frogControlSystem;
+    this.crossingRulesSystem = crossingRulesSystem;
 
     this.ecsSystems = [
-      new LaneMotionSystem(this.world, this.state),
+      laneMotionSystem,
       frogControlSystem,
-      new CrossingRulesSystem(
-        this.world,
-        this.state,
-        this.audio,
-        this.context.input,
-        this.particles,
-        {
-          onSpawnFloatingText: (x, y, text, colorHex, size) => {
-            this.spawnFloatingText(x, y, text, colorHex, size);
-          },
-          onSpawnLadyFrog: () => {
-            this.spawnLadyFrogOnRiver();
-          },
-          onLevelAdvance: () => {
-            this.rebuildLanesForLevel(this.state.level);
-          },
-          onGameOver: () => {
-            this.triggerGameOver();
-          },
-        },
-        this.pools,
-      ),
+      crossingRulesSystem,
       new VfxSystem(this.world, this.state, this.particles),
     ];
 
@@ -224,6 +236,7 @@ export class HoppersCrossingScene extends Scene {
     this.clear(false);
     this.pools.clear();
     this.particles.clear();
+    this.clearSystemScratch();
     flushSceneQueries(this);
     clearCrossingGraphicsCache();
     clearCrossingBackdropCache();
@@ -241,13 +254,11 @@ export class HoppersCrossingScene extends Scene {
     const input = this.context.input;
 
     if (this.state.isDebugPanelPaused) {
-      this.hud?.sync(this.state);
       return;
     }
 
     if (this.state.isGameOver) {
       this.handleGameOverInput();
-      this.hud?.sync(this.state);
       return;
     }
 
@@ -260,12 +271,12 @@ export class HoppersCrossingScene extends Scene {
     }
 
     if (this.state.isPaused) {
-      this.camera.pos.setTo(CROSSING_WIDTH / 2, CROSSING_HEIGHT / 2);
       this.handlePauseInput();
-      this.hud?.sync(this.state);
       return;
     }
+  }
 
+  override onPostUpdate(): void {
     if (this.state.shouldUpdateSim()) {
       this.applyCameraShake();
     } else {
@@ -275,10 +286,17 @@ export class HoppersCrossingScene extends Scene {
     this.hud?.sync(this.state);
   }
 
+  private clearSystemScratch(): void {
+    this.laneMotionSystem?.clearScratch();
+    this.frogControlSystem?.clearScratch();
+    this.crossingRulesSystem?.clearScratch();
+  }
+
   private resetMatch(): void {
     const wasDebugPaused = this.state.isDebugPanelPaused;
     this.pools.releaseAllFloatingTexts();
     this.particles.clear();
+    this.clearSystemScratch();
     this.audio.resetSequence();
     this.state.reset();
     this.state.isDebugPanelPaused = wasDebugPaused;
@@ -286,6 +304,7 @@ export class HoppersCrossingScene extends Scene {
     this.resetFrogToStart();
 
     this.state.pauseResumeGuardFrames = 2;
+    this.hud?.releasePauseCards();
     this.hud?.resetPointers();
     this.hud?.setPauseFocus(0);
     this.hud?.setGameOverFocus(0);
@@ -301,7 +320,8 @@ export class HoppersCrossingScene extends Scene {
   }
 
   private rebuildLanesForLevel(level: number): void {
-    this.pools.releaseAllLaneActors();
+    this.pools.detachAllLaneGraphics();
+    clearLevelScaledGraphicsCache();
 
     const highwaySpeedMul = getLevelSpeedMultiplier(level);
     const riverSpeedMul = getRiverSpeedMultiplier(level);
@@ -565,6 +585,7 @@ export class HoppersCrossingScene extends Scene {
       this.camera.pos.setTo(CROSSING_WIDTH / 2, CROSSING_HEIGHT / 2);
     } else {
       this.state.pauseResumeGuardFrames = 2;
+      this.hud?.releasePauseCards();
     }
     this.syncCanvasCursor();
     this.syncAudioPlayback();
@@ -590,6 +611,7 @@ export class HoppersCrossingScene extends Scene {
     this.state.isPaused = false;
     this.camera.pos.setTo(CROSSING_WIDTH / 2, CROSSING_HEIGHT / 2);
     this.state.persistRecords();
+    this.hud?.releasePauseCards();
     this.hud?.setGameOverFocus(0);
     this.hud?.resetPointers();
     this.syncCanvasCursor();

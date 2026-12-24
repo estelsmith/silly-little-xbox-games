@@ -1,4 +1,5 @@
-import { Actor, vec, type Graphic } from "excalibur";
+import { Actor, CollisionType, vec, type Graphic } from "excalibur";
+import { optimizeStaticActor } from "../../../shared/poolable.ts";
 import { createCrispCanvas } from "../../../shared/ui.ts";
 import { ArenaPropComponent } from "../components/arenaPropComponent.ts";
 import { AMP_PILLAR_HALF_SIZE, PYRO_BARREL_RADIUS } from "../config.ts";
@@ -131,7 +132,9 @@ export function createAmpPillarEntity(x: number, y: number): Actor {
     width: size,
     height: size,
     z: 12,
+    collisionType: CollisionType.PreventCollision,
   });
+  optimizeStaticActor(pillar, { forceOnScreen: true });
 
   const graphics = getAmpPillarGraphics();
   pillar.graphics.add("default", graphics.normal);
@@ -148,7 +151,9 @@ export function createPyroBarrelEntity(x: number, y: number): Actor {
     width: r * 2,
     height: r * 2,
     z: 12,
+    collisionType: CollisionType.PreventCollision,
   });
+  optimizeStaticActor(barrel, { forceOnScreen: true });
 
   const graphics = getPyroBarrelGraphics();
   barrel.graphics.add("default", graphics.normal);

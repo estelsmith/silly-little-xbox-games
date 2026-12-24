@@ -1,16 +1,24 @@
 import {
   Actor,
   BoundingBox,
-  Canvas,
+  CollisionType,
   Color,
   vec,
+  type Canvas,
   type ExcaliburGraphicsContext,
   type Vector,
 } from "excalibur";
+import { optimizeStaticActor } from "../../../shared/poolable.ts";
+import { createCrispCanvas } from "../../../shared/ui.ts";
 import { ARENA_HEIGHT, ARENA_MARGIN, ARENA_WIDTH } from "../config.ts";
 import type { MatchState } from "../state/matchState.ts";
 
 const GRID_STEP = 80;
+const SPEAKER_STACK_WIDTH = 24;
+const SPEAKER_STACK_HEIGHT = 78;
+const COLOR_FLOOR_BG = Color.fromHex("#0e0c14");
+const COLOR_PIT_DARK = Color.fromHex("#09070e");
+const COLOR_FLOOR_GRID = Color.fromRGB(48, 34, 64, 0.24);
 const COLOR_CENTER_RING = Color.fromRGB(92, 42, 68, 0.28);
 const COLOR_STAGE_BORDER_BASE = Color.fromRGB(91, 33, 52, 0.9);
 const COLOR_STAGE_BORDER_OVERDRIVE = Color.fromRGB(239, 68, 68, 0.95);
@@ -58,10 +66,36 @@ const VIGNETTE_INNER_BOTTOM = vec(22, ARENA_HEIGHT - 44);
 const VIGNETTE_INNER_LEFT = vec(22, 44);
 const VIGNETTE_INNER_RIGHT = vec(ARENA_WIDTH - 44, 44);
 
-let cachedStageFloorGraphic: Canvas | null = null;
+const FLOOR_ORIGIN = vec(0, 0);
+const PIT_RIGHT_ORIGIN = vec(RIGHT, 0);
+
+interface FloorGridSegment {
+  readonly start: Vector;
+  readonly end: Vector;
+}
+
+const FLOOR_GRID_LINES: readonly FloorGridSegment[] = (() => {
+  const segments: FloorGridSegment[] = [];
+  for (let x = LEFT + GRID_STEP; x < RIGHT; x += GRID_STEP) {
+    segments.push({ start: vec(x, TOP), end: vec(x, BOTTOM) });
+  }
+  for (let y = TOP + GRID_STEP; y < BOTTOM; y += GRID_STEP) {
+    segments.push({ start: vec(LEFT, y), end: vec(RIGHT, y) });
+  }
+  return segments;
+})();
+
+const SPEAKER_STACK_CENTERS: readonly Vector[] = [
+  vec(17, 216),
+  vec(17, 506),
+  vec(ARENA_WIDTH - 17, 216),
+  vec(ARENA_WIDTH - 17, 506),
+];
+
+let cachedSpeakerStackGraphic: Canvas | null = null;
 
 export function clearStageFloorGraphicCache(): void {
-  cachedStageFloorGraphic = null;
+  cachedSpeakerStackGraphic = null;
 }
 
 function drawSpeakerStack(ctx: CanvasRenderingContext2D, x: number, y: number): void {
@@ -88,46 +122,62 @@ function drawSpeakerStack(ctx: CanvasRenderingContext2D, x: number, y: number): 
 }
 
 /**
- * Renders the static concert-stage backdrop, floor grid, and side speaker stacks
- * once into a cached Canvas so per-frame stage drawing never re-issues static geometry.
+ * Returns a single cached 24x78 speaker stack sprite shared across all 4 side-margin
+ * stacks instead of pinning a full-screen 1280x720 stage floor bitmap in CPU/GPU RAM.
  */
-export function getStageFloorGraphic(): Canvas {
-  if (!cachedStageFloorGraphic) {
-    cachedStageFloorGraphic = new Canvas({
-      width: ARENA_WIDTH,
-      height: ARENA_HEIGHT,
-      cache: true,
-      draw: (ctx: CanvasRenderingContext2D) => {
-        ctx.fillStyle = "#0e0c14";
-        ctx.fillRect(0, 0, ARENA_WIDTH, ARENA_HEIGHT);
+export function getSpeakerStackGraphic(): Canvas {
+  cachedSpeakerStackGraphic ??= createCrispCanvas({
+    width: SPEAKER_STACK_WIDTH,
+    height: SPEAKER_STACK_HEIGHT,
+    cache: true,
+    draw: (ctx: CanvasRenderingContext2D) => {
+      drawSpeakerStack(ctx, 1, 1);
+    },
+  });
+  return cachedSpeakerStackGraphic;
+}
 
-        // Subtle outer concert-pit darkness around stage perimeter
-        ctx.fillStyle = "#09070e";
-        ctx.fillRect(0, 0, LEFT, ARENA_HEIGHT);
-        ctx.fillRect(RIGHT, 0, LEFT, ARENA_HEIGHT);
+/**
+ * Creates the zero-bitmap concert-stage floor actor (rendered directly via
+ * `ctx.drawRectangle`/`ctx.drawLine`) plus 4 static side-margin speaker stack sprites.
+ */
+export function createStageFloorEntity(): Actor {
+  const floor = new Actor({
+    name: "stage-floor",
+    pos: vec(0, 0),
+    z: 0,
+    collisionType: CollisionType.PreventCollision,
+  });
+  optimizeStaticActor(floor, { forceOnScreen: true });
+  floor.graphics.localBounds = BoundingBox.fromDimension(ARENA_WIDTH, ARENA_HEIGHT, vec(0, 0));
 
-        ctx.strokeStyle = "rgba(48, 34, 64, 0.24)";
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        for (let x = LEFT + GRID_STEP; x < RIGHT; x += GRID_STEP) {
-          ctx.moveTo(x, TOP);
-          ctx.lineTo(x, BOTTOM);
-        }
-        for (let y = TOP + GRID_STEP; y < BOTTOM; y += GRID_STEP) {
-          ctx.moveTo(LEFT, y);
-          ctx.lineTo(RIGHT, y);
-        }
-        ctx.stroke();
+  floor.graphics.onPostDraw = (ctx: ExcaliburGraphicsContext): void => {
+    ctx.drawRectangle(FLOOR_ORIGIN, ARENA_WIDTH, ARENA_HEIGHT, COLOR_FLOOR_BG);
+    ctx.drawRectangle(FLOOR_ORIGIN, LEFT, ARENA_HEIGHT, COLOR_PIT_DARK);
+    ctx.drawRectangle(PIT_RIGHT_ORIGIN, LEFT, ARENA_HEIGHT, COLOR_PIT_DARK);
+    for (const seg of FLOOR_GRID_LINES) {
+      ctx.drawLine(seg.start, seg.end, COLOR_FLOOR_GRID, 1);
+    }
+  };
 
-        // Stage-edge speaker stacks in left/right outer margins (clear of HUD & crowd pit)
-        drawSpeakerStack(ctx, 6, 178);
-        drawSpeakerStack(ctx, 6, 468);
-        drawSpeakerStack(ctx, ARENA_WIDTH - 28, 178);
-        drawSpeakerStack(ctx, ARENA_WIDTH - 28, 468);
-      },
+  const speakerGraphic = getSpeakerStackGraphic();
+  for (let i = 0; i < SPEAKER_STACK_CENTERS.length; i += 1) {
+    const center = SPEAKER_STACK_CENTERS[i];
+    if (!center) continue;
+    const speaker = new Actor({
+      name: `stage-speaker-stack-${String(i)}`,
+      pos: vec(center.x, center.y),
+      width: SPEAKER_STACK_WIDTH,
+      height: SPEAKER_STACK_HEIGHT,
+      z: 0.1,
+      collisionType: CollisionType.PreventCollision,
     });
+    speaker.graphics.use(speakerGraphic);
+    optimizeStaticActor(speaker, { forceOnScreen: true });
+    floor.addChild(speaker);
   }
-  return cachedStageFloorGraphic;
+
+  return floor;
 }
 
 export interface StageSpotlightTargets {
@@ -142,7 +192,9 @@ export function createStageOverlayEntity(
   const stage = new Actor({
     pos: vec(0, 0),
     z: 1,
+    collisionType: CollisionType.PreventCollision,
   });
+  optimizeStaticActor(stage, { forceOnScreen: true });
   stage.graphics.localBounds = BoundingBox.fromDimension(ARENA_WIDTH, ARENA_HEIGHT, vec(0, 0));
 
   // Distinct per-vertex Vectors so Excalibur's deferred WebGL draw queue never aliases endpoints
@@ -269,7 +321,9 @@ export function createDamageVignetteEntity(
   const vignette = new Actor({
     pos: vec(0, 0),
     z: 48,
+    collisionType: CollisionType.PreventCollision,
   });
+  optimizeStaticActor(vignette, { forceOnScreen: true });
   vignette.graphics.localBounds = BoundingBox.fromDimension(ARENA_WIDTH, ARENA_HEIGHT, vec(0, 0));
 
   vignette.graphics.onPostDraw = (ctx: ExcaliburGraphicsContext): void => {

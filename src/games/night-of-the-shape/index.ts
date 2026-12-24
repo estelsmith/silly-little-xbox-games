@@ -47,6 +47,7 @@ export function mountNightOfTheShape(
   return mountBabylonGame(container, context, {
     gameId: GAME_ID,
     clearColor: new Color4(0.045, 0.062, 0.11, 1),
+    stencil: false,
     engineFactory: options.engineFactory,
     setup({ scene, canvas, fittedWidth, fittedHeight }) {
       const sim = new StalkerSimulation(options.startInMenu ?? true);
@@ -65,6 +66,7 @@ export function mountNightOfTheShape(
       let wasPointerLocked =
         typeof document !== "undefined" && document.pointerLockElement === canvas;
       let intentionalPointerUnlock = false;
+      let suppressSlashForPointerLock = true;
 
       const isXboxControlsActive = (): boolean => {
         if (debugInputModeOverride !== null) {
@@ -182,11 +184,21 @@ export function mountNightOfTheShape(
         }
       };
 
+      const onPointerLockFailed = (): void => {
+        sim.slashLockUntilRelease = false;
+        suppressSlashForPointerLock = false;
+      };
+
+      const handlePointerLockError = (): void => {
+        onPointerLockFailed();
+      };
+
       const handleCanvasMouseDown = (event: MouseEvent): void => {
         if (event.button !== 0 || sim.mode !== "playing" || debugPanelOpen) {
           return;
         }
         if (
+          suppressSlashForPointerLock &&
           typeof document !== "undefined" &&
           document.pointerLockElement !== canvas &&
           typeof canvas.requestPointerLock === "function"
@@ -204,14 +216,19 @@ export function mountNightOfTheShape(
           document.pointerLockElement !== canvas &&
           typeof canvas.requestPointerLock === "function"
         ) {
-          sim.slashLockUntilRelease = true;
+          if (suppressSlashForPointerLock) {
+            sim.slashLockUntilRelease = true;
+          }
           try {
             const result: unknown = canvas.requestPointerLock();
             if (result && typeof (result as Promise<void>).catch === "function") {
-              void (result as Promise<void>).catch(() => {});
+              void (result as Promise<void>).catch(() => {
+                onPointerLockFailed();
+              });
             }
           } catch {
-            // Headless or browser-blocked pointer lock
+            // Headless, browser-blocked, or post-Escape cooldown pointer lock: fall back cleanly
+            onPointerLockFailed();
           }
         }
       };
@@ -231,6 +248,7 @@ export function mountNightOfTheShape(
           }
         } else if (isLocked) {
           intentionalPointerUnlock = false;
+          suppressSlashForPointerLock = true;
         }
         wasPointerLocked = isLocked;
       };
@@ -252,6 +270,7 @@ export function mountNightOfTheShape(
       }
       if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
         document.addEventListener("pointerlockchange", handlePointerLockChange);
+        document.addEventListener("pointerlockerror", handlePointerLockError);
       }
       if (typeof window !== "undefined") {
         window.addEventListener("mousemove", handleMouseMove);
@@ -699,6 +718,7 @@ export function mountNightOfTheShape(
             typeof document.removeEventListener === "function"
           ) {
             document.removeEventListener("pointerlockchange", handlePointerLockChange);
+            document.removeEventListener("pointerlockerror", handlePointerLockError);
           }
           releasePointerLock();
           context.input.setMouseRightAsTriggerLeft?.(true);

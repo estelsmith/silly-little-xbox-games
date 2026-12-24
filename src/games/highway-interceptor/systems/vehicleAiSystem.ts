@@ -43,6 +43,10 @@ export class VehicleAiSystem extends System {
     this.vehicleQuery = world.query([VehicleComponent]);
   }
 
+  clearScratch(): void {
+    this.vehicles.length = 0;
+  }
+
   override onUpdate(elapsedMs: number): void {
     if (!this.state.shouldUpdateSim()) {
       return;
@@ -106,14 +110,18 @@ export class VehicleAiSystem extends System {
       }
     }
 
+    const wasOnHighway = actor.pos.y >= 140;
     if (v.vanLeaving) {
       // Pull smoothly forward off the top of the highway once docked or timed out
       v.speedMph = this.state.speedMph + 62;
     } else if (this.state.isDocking) {
       v.speedMph = this.state.speedMph;
-    } else if (actor.pos.y < 140) {
+    } else if (!wasOnHighway) {
       // Roll visibly onto the upper highway even if the player is currently braking
       v.speedMph = Math.min(VAN_CRUISE_SPEED_MPH, Math.max(36, this.state.speedMph - 24));
+    } else if (actor.pos.y <= 140 && this.state.speedMph < VAN_CRUISE_SPEED_MPH) {
+      // Match player speed at the upper highway cruise anchor so braking below 94 MPH never oscillates
+      v.speedMph = this.state.speedMph;
     } else {
       // Cruise at a steady, independent highway speed so accelerating (RT) catches the ramp
       // and braking (LT) lets the truck pull back ahead for alignment
@@ -122,6 +130,16 @@ export class VehicleAiSystem extends System {
 
     const relVy = (this.state.speedMph - v.speedMph) * SPEED_MPH_TO_PX_PER_SEC;
     actor.pos.y += relVy * dtSec;
+
+    if (!v.vanLeaving && !this.state.isDocking) {
+      if (wasOnHighway && actor.pos.y < 140) {
+        actor.pos.y = 140;
+        v.speedMph = this.state.speedMph;
+      } else if (!wasOnHighway && actor.pos.y > 140 && this.state.speedMph < VAN_CRUISE_SPEED_MPH) {
+        actor.pos.y = 140;
+        v.speedMph = this.state.speedMph;
+      }
+    }
 
     if (actor.pos.y < -280 || actor.pos.y > HIGHWAY_HEIGHT + 280) {
       this.state.vanActive = false;

@@ -31,7 +31,10 @@ import {
   type EnemyArchetype,
 } from "../config.ts";
 import { createHighwayVignetteEntity } from "../entities/damageVignetteEntity.ts";
-import { createHighwayBackdropEntity } from "../entities/highwayBackdropEntity.ts";
+import {
+  clearHighwayBackdropCache,
+  createHighwayBackdropEntity,
+} from "../entities/highwayBackdropEntity.ts";
 import { createPlayerVehicleEntity } from "../entities/vehicleEntity.ts";
 import { clearVehicleGraphicsCache, getPlayerVehicleGraphic } from "../entities/vehicleGraphics.ts";
 import { clearVfxGraphicsCache } from "../entities/vfxEntity.ts";
@@ -67,6 +70,8 @@ export class HighwayInterceptorScene extends Scene {
   private player: Actor | null = null;
   private driveSystem: PlayerDriveSystem | null = null;
   private spawnSystem: TrafficSpawnSystem | null = null;
+  private aiSystem: VehicleAiSystem | null = null;
+  private collisionSystem: HighwayCollisionSystem | null = null;
   private ecsSystems: System[] = [];
   private readonly frozenMotion = new Map<Actor, SavedMotion>();
   private isMotionFrozen = false;
@@ -98,21 +103,29 @@ export class HighwayInterceptorScene extends Scene {
       this.pools,
     );
     this.spawnSystem = new TrafficSpawnSystem(this.world, this.state, this.audio, this.pools);
+    this.aiSystem = new VehicleAiSystem(
+      this.world,
+      this.state,
+      this.audio,
+      this.pools,
+      this.context.input,
+    );
+    this.collisionSystem = new HighwayCollisionSystem(
+      this.world,
+      this.state,
+      this.audio,
+      this.context.input,
+      this.pools,
+      () => {
+        this.triggerGameOver();
+      },
+    );
 
     this.ecsSystems = [
       this.driveSystem,
       this.spawnSystem,
-      new VehicleAiSystem(this.world, this.state, this.audio, this.pools, this.context.input),
-      new HighwayCollisionSystem(
-        this.world,
-        this.state,
-        this.audio,
-        this.context.input,
-        this.pools,
-        () => {
-          this.triggerGameOver();
-        },
-      ),
+      this.aiSystem,
+      this.collisionSystem,
       new LifetimeSystem(this.world, this.state, this.pools),
     ];
 
@@ -133,7 +146,7 @@ export class HighwayInterceptorScene extends Scene {
     this.pools.attachAndWarm();
 
     this.player = createPlayerVehicleEntity();
-    optimizeStaticActor(this.player, { staticMotion: false, forceOnScreen: false });
+    optimizeStaticActor(this.player, { staticMotion: true, forceOnScreen: true });
     this.add(this.player);
 
     this.hud = new HighwayHud(this, {
@@ -241,6 +254,8 @@ export class HighwayInterceptorScene extends Scene {
     this.frozenMotion.clear();
     this.driveSystem?.reset();
     this.spawnSystem?.reset();
+    this.aiSystem?.clearScratch();
+    this.collisionSystem?.clearScratch();
     this.hud?.dispose();
     this.hud = null;
     this.player = null;
@@ -248,6 +263,7 @@ export class HighwayInterceptorScene extends Scene {
     this.clear(false);
     this.pools.clear();
     flushSceneQueries(this);
+    clearHighwayBackdropCache();
     clearVehicleGraphicsCache();
     clearVfxGraphicsCache();
     FontCache.clearCache();
@@ -311,6 +327,8 @@ export class HighwayInterceptorScene extends Scene {
     this.state.isDebugPanelPaused = wasDebugPaused;
     this.driveSystem?.reset();
     this.spawnSystem?.reset();
+    this.aiSystem?.clearScratch();
+    this.collisionSystem?.clearScratch();
 
     if (this.player) {
       const startX = getLaneCenter(1);
@@ -338,6 +356,7 @@ export class HighwayInterceptorScene extends Scene {
     }
 
     this.state.pauseResumeGuardFrames = 2;
+    this.hud?.releasePauseCards();
     this.hud?.resetPointers();
     this.hud?.setPauseFocus(0);
     this.hud?.setGameOverFocus(0);
@@ -358,6 +377,7 @@ export class HighwayInterceptorScene extends Scene {
       this.camera.pos.setTo(HIGHWAY_WIDTH / 2, HIGHWAY_HEIGHT / 2);
     } else {
       this.state.pauseResumeGuardFrames = 2;
+      this.hud?.releasePauseCards();
     }
     this.syncMotionFreeze();
     this.syncCanvasCursor();
@@ -387,6 +407,7 @@ export class HighwayInterceptorScene extends Scene {
     this.state.isDocking = false;
     this.camera.pos.setTo(HIGHWAY_WIDTH / 2, HIGHWAY_HEIGHT / 2);
     this.state.persistRecords();
+    this.hud?.releasePauseCards();
     this.hud?.setGameOverFocus(0);
     this.hud?.resetPointers();
     this.syncMotionFreeze();

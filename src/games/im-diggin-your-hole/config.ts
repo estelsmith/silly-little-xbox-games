@@ -6,7 +6,12 @@ export const GRID_X = 30;
 export const GRID_Y = 42;
 export const GRID_Z = 30;
 export const SURFACE_Y_INDEX = 40.5;
+export const CHUNK_SIZE_X = 10;
+export const CHUNK_SIZE_Z = 10;
 export const CHUNK_HEIGHT_CELLS = 6;
+
+export const LAYER_UNDERGROUND = 0x1;
+export const LAYER_SURFACE = 0x2;
 
 export const DIG_HALF_EXTENT = 10.8;
 export const PIT_CARVE_MARGIN = 0.15;
@@ -52,7 +57,7 @@ export const HEADLAMP_COST = 200;
 export const MAX_PLACED_LAMPS = 48;
 export const INITIAL_LAMPS = 2;
 export const INITIAL_DYNAMITE = 1;
-export const MAX_ACTIVE_LAMP_LIGHTS = 8;
+export const MAX_ACTIVE_LAMP_LIGHTS = 4;
 
 export const RESCUE_CASH_PENALTY_RATIO = 0.15;
 export const WINCH_HOLD_SECONDS = 1.0;

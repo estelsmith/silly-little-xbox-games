@@ -1,11 +1,12 @@
 import type { AssetContainer } from "@babylonjs/core/assetContainer";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
 import { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
+import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
 import { describe, expect, it, vi } from "vitest";
-import { BAR_MODEL_IDS, BarModelCatalog } from "./modelCatalog.ts";
+import { BAR_MODEL_IDS, BarModelCatalog, LEVEL_MODEL_IDS } from "./modelCatalog.ts";
 
 describe("BarModelCatalog", () => {
   it("stays ready synchronously on NullEngine without a loader", () => {
@@ -101,6 +102,7 @@ describe("BarModelCatalog", () => {
     for (const mat of createdMaterials) {
       expect(mat.usePhysicalLightFalloff).toBe(false);
       expect(mat.maxSimultaneousLights).toBe(4);
+      expect(mat.isFrozen).toBe(true);
     }
 
     for (const id of BAR_MODEL_IDS) {
@@ -152,6 +154,87 @@ describe("BarModelCatalog", () => {
     await Promise.resolve();
     expect(onAllLoaded).not.toHaveBeenCalled();
 
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("lazily loads level-exclusive models per active level, works with StandardMaterial, and disposes inactive exclusives", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const onAllLoaded = vi.fn();
+    const disposedUrls: string[] = [];
+    const createdStdMats: StandardMaterial[] = [];
+
+    const mockLoader = vi.fn((source: string | ArrayBufferView, targetScene: Scene) => {
+      const mat = new StandardMaterial("mock-std", targetScene);
+      createdStdMats.push(mat);
+      const mesh = new Mesh("mock-mesh", targetScene);
+      mesh.material = mat;
+      const srcStr = typeof source === "string" ? source : "buf";
+      const container = {
+        materials: [mat],
+        meshes: [mesh],
+        instantiateModelsToScene: (nameFn: (n: string) => string) => {
+          const rootNode = new TransformNode(nameFn("Root"), targetScene);
+          return {
+            rootNodes: [rootNode],
+            animationGroups: [],
+            dispose: () => {
+              rootNode.dispose();
+            },
+          };
+        },
+        dispose: () => {
+          disposedUrls.push(srcStr);
+          mesh.dispose();
+          mat.dispose();
+        },
+      } as unknown as AssetContainer;
+      return Promise.resolve(container);
+    });
+
+    const catalog = new BarModelCatalog(scene, {
+      loader: mockLoader,
+      initialLevelId: "biker-bar",
+      onAllLoaded,
+    });
+    await vi.waitFor(() => {
+      expect(catalog.isReady()).toBe(true);
+    });
+
+    expect(catalog.totalCount).toBe(LEVEL_MODEL_IDS["biker-bar"].length);
+    expect(catalog.loadedModelCount).toBe(LEVEL_MODEL_IDS["biker-bar"].length);
+    expect(catalog.isLoaded("moose-head")).toBe(true);
+    expect(catalog.isLoaded("disco-ball")).toBe(false);
+    expect(catalog.isLoaded("cafeteria-table")).toBe(false);
+    for (const mat of createdStdMats) {
+      expect(mat.isFrozen).toBe(true);
+    }
+
+    // Switch to Disco -> disposes biker-bar exclusives (pool-table, moose-head, stage-amp) & loads Disco exclusives
+    catalog.setActiveLevel("disco");
+    await vi.waitFor(() => {
+      expect(catalog.isReady()).toBe(true);
+    });
+    expect(catalog.isLoaded("moose-head")).toBe(false);
+    expect(catalog.isLoaded("pool-table")).toBe(false);
+    expect(catalog.isLoaded("disco-ball")).toBe(true);
+    expect(catalog.isLoaded("dj-booth")).toBe(true);
+    expect(catalog.isLoaded("pimp-cane")).toBe(true);
+    expect(catalog.loadedModelCount).toBe(LEVEL_MODEL_IDS.disco.length);
+    expect(disposedUrls.length).toBeGreaterThanOrEqual(3);
+
+    // Switch to Prison -> disposes Disco exclusives & loads Prison exclusives
+    catalog.setActiveLevel("prison");
+    await vi.waitFor(() => {
+      expect(catalog.isReady()).toBe(true);
+    });
+    expect(catalog.isLoaded("disco-ball")).toBe(false);
+    expect(catalog.isLoaded("cafeteria-table")).toBe(true);
+    expect(catalog.isLoaded("police-baton")).toBe(true);
+    expect(catalog.loadedModelCount).toBe(LEVEL_MODEL_IDS.prison.length);
+
+    catalog.dispose();
     scene.dispose();
     engine.dispose();
   });

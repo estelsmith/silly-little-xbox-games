@@ -1,6 +1,6 @@
 import { Scene } from "excalibur";
 import type { DebugRegistry, GameDebugHandle } from "./debug.ts";
-import type { InputController } from "./input.ts";
+import type { InputController, InputReader } from "./input.ts";
 import {
   isCustomGameModule,
   type CustomGameContext,
@@ -59,6 +59,7 @@ export class GameRuntimeShell {
   private activeCustomGame: ActiveCustomGame | null = null;
   private excaliburSuspended = false;
   private launchGeneration = 0;
+  private sceneTransitionQueue: Promise<void> | null = null;
 
   constructor(options: GameRuntimeShellOptions) {
     this.engine = options.engine;
@@ -114,7 +115,7 @@ export class GameRuntimeShell {
     if (generation !== this.launchGeneration) {
       return;
     }
-    await this.engine.goToScene(this.launcherSceneKey);
+    await this.transitionToScene(this.launcherSceneKey, generation);
     if (generation === this.launchGeneration) {
       this.debug?.setScene(this.launcherSceneKey);
     }
@@ -123,6 +124,32 @@ export class GameRuntimeShell {
   dispose(): void {
     this.launchGeneration += 1;
     this.disposeActiveCustomGame();
+  }
+
+  private transitionToScene(sceneKey: string, generation: number): Promise<void> {
+    const execute = (): Promise<void> => {
+      if (generation !== this.launchGeneration) {
+        return Promise.resolve();
+      }
+      return this.engine.goToScene(sceneKey);
+    };
+
+    const previous = this.sceneTransitionQueue;
+    const current = previous ? previous.then(execute, execute) : execute();
+    const tracked = current.then(
+      () => {
+        if (this.sceneTransitionQueue === tracked) {
+          this.sceneTransitionQueue = null;
+        }
+      },
+      () => {
+        if (this.sceneTransitionQueue === tracked) {
+          this.sceneTransitionQueue = null;
+        }
+      },
+    );
+    this.sceneTransitionQueue = tracked;
+    return current;
   }
 
   private async launchExcaliburGame(game: ExcaliburGameModule, generation: number): Promise<void> {
@@ -152,7 +179,7 @@ export class GameRuntimeShell {
         await pending;
       } catch (error) {
         if (generation === this.launchGeneration) {
-          await this.engine.goToScene(this.launcherSceneKey);
+          await this.transitionToScene(this.launcherSceneKey, generation);
           if (generation === this.launchGeneration) {
             this.debug?.setScene(this.launcherSceneKey);
           }
@@ -164,7 +191,7 @@ export class GameRuntimeShell {
     if (generation !== this.launchGeneration) {
       return;
     }
-    await this.engine.goToScene(game.id);
+    await this.transitionToScene(game.id, generation);
   }
 
   private createGuardedDebug(generation: number): DebugRegistry | undefined {
@@ -209,9 +236,46 @@ export class GameRuntimeShell {
     });
   }
 
+  private createGuardedInput(generation: number): InputReader {
+    const input = this.input;
+    const isCurrent = (): boolean => generation === this.launchGeneration;
+    const getChannelSnapshot = input.getChannelSnapshot?.bind(input);
+    const getConnectedGamepadIndices = input.getConnectedGamepadIndices?.bind(input);
+    const getLastActiveBinding = input.getLastActiveBinding?.bind(input);
+    const rumble = input.rumble?.bind(input);
+    const setMouseRightAsTriggerLeft = input.setMouseRightAsTriggerLeft?.bind(input);
+
+    return {
+      getSnapshot: () => input.getSnapshot(),
+      ...(getChannelSnapshot ? { getChannelSnapshot } : {}),
+      ...(getConnectedGamepadIndices ? { getConnectedGamepadIndices } : {}),
+      ...(getLastActiveBinding ? { getLastActiveBinding } : {}),
+      isHeld: (action) => input.isHeld(action),
+      justPressed: (action) => input.justPressed(action),
+      ...(rumble
+        ? {
+            rumble: (options) => {
+              if (isCurrent()) {
+                rumble(options);
+              }
+            },
+          }
+        : {}),
+      ...(setMouseRightAsTriggerLeft
+        ? {
+            setMouseRightAsTriggerLeft: (enabled: boolean) => {
+              if (isCurrent()) {
+                setMouseRightAsTriggerLeft(enabled);
+              }
+            },
+          }
+        : {}),
+    };
+  }
+
   private createCustomGameContext(generation: number): CustomGameContext {
     return {
-      input: this.input,
+      input: this.createGuardedInput(generation),
       returnToLauncher: (): void => {
         if (generation === this.launchGeneration) {
           void this.returnToLauncher();
@@ -221,6 +285,7 @@ export class GameRuntimeShell {
       getAudioContext: this.gameContext.getAudioContext,
       uiSounds: this.uiSounds,
       pollInput: () => this.input.poll(),
+      isCancelled: () => generation !== this.launchGeneration,
     };
   }
 
@@ -245,7 +310,7 @@ export class GameRuntimeShell {
     this.disposeActiveCustomGame();
 
     if (!this.excaliburSuspended) {
-      await this.engine.goToScene(this.idleSceneKey);
+      await this.transitionToScene(this.idleSceneKey, generation);
       if (generation !== this.launchGeneration) {
         return;
       }
@@ -274,7 +339,7 @@ export class GameRuntimeShell {
         this.hostContainer.style.display = "none";
         this.hostContainer.replaceChildren();
         this.resumeExcaliburHost();
-        await this.engine.goToScene(this.launcherSceneKey);
+        await this.transitionToScene(this.launcherSceneKey, generation);
         if (generation === this.launchGeneration) {
           this.debug?.setScene(this.launcherSceneKey);
         }

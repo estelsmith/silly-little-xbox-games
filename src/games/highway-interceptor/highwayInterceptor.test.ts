@@ -43,7 +43,10 @@ import {
   getSectorTheme,
 } from "./config.ts";
 import { createHighwayVignetteEntity } from "./entities/damageVignetteEntity.ts";
-import { createHighwayBackdropEntity } from "./entities/highwayBackdropEntity.ts";
+import {
+  clearHighwayBackdropCache,
+  createHighwayBackdropEntity,
+} from "./entities/highwayBackdropEntity.ts";
 import { createPlayerVehicleEntity } from "./entities/vehicleEntity.ts";
 import {
   clearVehicleGraphicsCache,
@@ -691,11 +694,15 @@ describe("Highway Interceptor core state, graphics, audio & ECS systems", () => 
     expect(getProjectileGraphic("enemy_shot")).toBeDefined();
 
     // Exercise backdrop & vignette custom onPostDraw hooks
+    clearHighwayBackdropCache();
+    const drawImage = vi.fn();
     const drawRectangle = vi.fn();
     const fakeDrawCtx = {
       opacity: 1,
+      z: 0,
       save: vi.fn(),
       restore: vi.fn(),
+      drawImage,
       drawRectangle,
       drawCircle: vi.fn(),
       drawLine: vi.fn(),
@@ -703,6 +710,15 @@ describe("Highway Interceptor core state, graphics, audio & ECS systems", () => 
 
     const backdrop = createHighwayBackdropEntity(state);
     backdrop.graphics.onPostDraw?.(fakeDrawCtx, 16);
+    expect(drawImage).toHaveBeenCalled();
+    expect(drawImage.mock.calls.length).toBeLessThan(30);
+    expect(drawRectangle).not.toHaveBeenCalled();
+    const firstBandImage: unknown = drawImage.mock.calls[0]?.[0];
+    clearHighwayBackdropCache();
+    drawImage.mockClear();
+    backdrop.graphics.onPostDraw?.(fakeDrawCtx, 16);
+    expect(drawImage.mock.calls[0]?.[0]).not.toBe(firstBandImage);
+
     const vignette = createHighwayVignetteEntity(state);
     vignette.graphics.onPostDraw?.(fakeDrawCtx, 16);
     expect(drawRectangle).toHaveBeenCalled();
@@ -959,20 +975,30 @@ describe("Highway Interceptor core state, graphics, audio & ECS systems", () => 
     expect(oscStart).not.toHaveBeenCalled();
     audio.dispose();
 
-    // 4. Weapons Van approach beacon renders below the top HUD stack (y = 205) so it stays visible
+    // 4. Weapons Van approach beacon renders below the top HUD stack (y = 205) with chevron above dark badge in z-order
     const state = new HighwayMatchState();
     state.reset();
     state.vanLaneIndex = 2;
     state.vanApproachTimerSec = 1.5;
     state.vanActive = false;
+    const beaconZLog: Array<{ kind: string; z: number }> = [];
     const drawCircle = vi.fn();
+    const drawLine = vi.fn();
     const fakeCtx = {
       opacity: 1,
+      z: 0,
       save: vi.fn(),
       restore: vi.fn(),
+      drawImage: vi.fn(),
       drawRectangle: vi.fn(),
-      drawCircle,
-      drawLine: vi.fn(),
+      drawCircle: (...args: unknown[]) => {
+        beaconZLog.push({ kind: "circle", z: fakeCtx.z });
+        drawCircle(...args);
+      },
+      drawLine: (...args: unknown[]) => {
+        beaconZLog.push({ kind: "line", z: fakeCtx.z });
+        drawLine(...args);
+      },
     } as unknown as ExcaliburGraphicsContext;
     const backdrop = createHighwayBackdropEntity(state);
     backdrop.graphics.onPostDraw?.(fakeCtx, 16);
@@ -982,6 +1008,11 @@ describe("Highway Interceptor core state, graphics, audio & ECS systems", () => 
         (call[0] as { x: number; y: number }).y === 205,
     );
     expect(beaconCall).toBeDefined();
+    expect(beaconZLog).toEqual([
+      { kind: "circle", z: 0.1 },
+      { kind: "line", z: 0.2 },
+      { kind: "line", z: 0.2 },
+    ]);
   });
 
   it("guards docking-frame ramming, post-GameOver collisions, spinning rocket targets, oil-spin dock recovery & lane occupancy", () => {
@@ -1520,5 +1551,229 @@ describe("Highway Interceptor core state, graphics, audio & ECS systems", () => 
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("fixes visibilitychange audio race, docking lateralVel carry-over, Weapons Van y=140 braking jitter, same-frame van spawn overlap & pool sleep tags", async () => {
+    // 1. Async visibilitychange race: hiding page while ctx.resume() is in flight must NOT start engine loop
+    const visibilityListeners = new Set<() => void>();
+    const origDoc = globalThis.document;
+    const mockDoc = {
+      createElement: (tag: string) => origDoc.createElement(tag),
+      body: origDoc.body,
+      hidden: false,
+      visibilityState: "visible",
+      addEventListener: vi.fn((event: string, listener: () => void) => {
+        if (event === "visibilitychange") {
+          visibilityListeners.add(listener);
+        }
+      }),
+      removeEventListener: vi.fn((event: string, listener: () => void) => {
+        if (event === "visibilitychange") {
+          visibilityListeners.delete(listener);
+        }
+      }),
+    };
+    Object.defineProperty(globalThis, "document", {
+      configurable: true,
+      value: mockDoc,
+    });
+
+    vi.useFakeTimers();
+    try {
+      const { ctx, oscStart } = createFakeAudioContext();
+      let resolveResume!: () => void;
+      Object.defineProperty(ctx, "state", {
+        value: "suspended",
+        writable: true,
+        configurable: true,
+      });
+      Object.defineProperty(ctx, "resume", {
+        value: vi.fn(
+          () =>
+            new Promise<void>((resolve) => {
+              resolveResume = () => {
+                Object.defineProperty(ctx, "state", {
+                  value: "running",
+                  writable: true,
+                  configurable: true,
+                });
+                resolve();
+              };
+            }),
+        ),
+        configurable: true,
+      });
+
+      const audio = new HighwayAudioEngine(() => ctx);
+      audio.start();
+
+      // Hide page before ctx.resume() resolves
+      mockDoc.hidden = true;
+      mockDoc.visibilityState = "hidden";
+      for (const listener of visibilityListeners) {
+        listener();
+      }
+      resolveResume();
+      await Promise.resolve();
+      await Promise.resolve();
+      vi.advanceTimersByTime(200);
+      expect(oscStart).not.toHaveBeenCalled();
+
+      // Returning visible resumes engine loop cleanly
+      mockDoc.hidden = false;
+      mockDoc.visibilityState = "visible";
+      for (const listener of visibilityListeners) {
+        listener();
+      }
+      expect(oscStart).toHaveBeenCalledTimes(1);
+      audio.dispose();
+
+      // Starting while document.hidden === true (even if visibilityState isn't "hidden") skips loops
+      oscStart.mockClear();
+      mockDoc.hidden = true;
+      mockDoc.visibilityState = "visible";
+      const hiddenAudio = new HighwayAudioEngine(() => ctx);
+      hiddenAudio.start();
+      vi.advanceTimersByTime(120);
+      expect(oscStart).not.toHaveBeenCalled();
+      hiddenAudio.dispose();
+    } finally {
+      vi.useRealTimers();
+      Object.defineProperty(globalThis, "document", {
+        configurable: true,
+        value: origDoc,
+      });
+    }
+
+    // 2. Docking zeroes player.lateralVel and state.playerBraking so undocking never lurches sideways
+    const scene = new Scene();
+    const state = new HighwayMatchState();
+    state.reset();
+    const silentAudio = new HighwayAudioEngine(() => null);
+    const pools = new HighwayEntityPools(scene);
+    pools.attachAndWarm();
+    const input = createControllableInput();
+    const player = createPlayerVehicleEntity();
+    scene.add(player);
+
+    const drive = new PlayerDriveSystem(scene.world, input.reader, state, silentAudio, pools);
+    const ai = new VehicleAiSystem(scene.world, state, silentAudio, pools, input.reader);
+    const collision = new HighwayCollisionSystem(
+      scene.world,
+      state,
+      silentAudio,
+      input.reader,
+      pools,
+      vi.fn(),
+    );
+    const spawner = new TrafficSpawnSystem(scene.world, state, silentAudio, pools);
+
+    const pVeh = player.get(VehicleComponent);
+    const dockLaneX = getLaneCenter(1);
+    const dockVan = pools.spawnWeaponsVan(dockLaneX, 430, 1, "smoke_screen");
+    player.pos.setTo(dockLaneX, 535);
+    pVeh.lateralVel = 460;
+    state.playerBraking = true;
+
+    collision.onUpdate();
+    expect(state.isDocking).toBe(true);
+    expect(pVeh.lateralVel).toBe(0);
+    expect(state.playerBraking).toBe(false);
+
+    // Even if lateralVel is perturbed mid-dock, driveSystem zeroes it during docking and on undock
+    pVeh.lateralVel = -380;
+    state.playerBraking = true;
+    for (let i = 0; i < 20; i += 1) {
+      drive.onUpdate((VAN_DOCK_DURATION_SEC * 1000) / 10);
+      ai.onUpdate(30);
+    }
+    expect(state.isDocking).toBe(false);
+    expect(pVeh.lateralVel).toBe(0);
+    expect(state.playerBraking).toBe(false);
+    const xAfterUndock = player.pos.x;
+    drive.onUpdate(16);
+    expect(Math.abs(player.pos.x - xAfterUndock)).toBeLessThan(0.01);
+    releaseEntity(dockVan);
+
+    // 3. Weapons Van does not oscillate at y = 140 when braking below 94 MPH
+    state.reset();
+    state.speedMph = 60;
+    const brakingVan = pools.spawnWeaponsVan(getLaneCenter(2), 160, 2, "oil_slick");
+    let prevY = brakingVan.pos.y;
+    for (let i = 0; i < 40; i += 1) {
+      ai.onUpdate(16);
+      expect(brakingVan.pos.y).toBeLessThanOrEqual(prevY + 1e-6);
+      expect(brakingVan.pos.y).toBeGreaterThanOrEqual(140);
+      prevY = brakingVan.pos.y;
+    }
+    expect(brakingVan.pos.y).toBe(140);
+    // Additional frames stay pinned at exactly y = 140 with zero oscillation
+    for (let i = 0; i < 10; i += 1) {
+      ai.onUpdate(16);
+      expect(brakingVan.pos.y).toBe(140);
+    }
+    releaseEntity(brakingVan);
+
+    // Also verify van rolling in from y = -150 while braking stops smoothly at y = 140 without bouncing
+    const enteringVan = pools.spawnWeaponsVan(getLaneCenter(2), 120, 2, "oil_slick");
+    let prevEnterY = enteringVan.pos.y;
+    for (let i = 0; i < 30; i += 1) {
+      ai.onUpdate(16);
+      expect(enteringVan.pos.y).toBeGreaterThanOrEqual(prevEnterY - 1e-6);
+      expect(enteringVan.pos.y).toBeLessThanOrEqual(140);
+      prevEnterY = enteringVan.pos.y;
+    }
+    expect(enteringVan.pos.y).toBe(140);
+    releaseEntity(enteringVan);
+
+    // 4. Weapons Van spawn marks occupiedTopMask so same-frame traffic never spawns in the van's lane
+    pools.releaseTrafficAndHazards();
+    state.reset();
+    spawner.reset();
+    // Occupy lanes 0 and 3 at top, leave lanes 1 and 2 open; arm van in lane 1
+    pools.spawnCivilian("sedan_blue", getLaneCenter(0), 60, 0);
+    pools.spawnCivilian("hatch_yellow", getLaneCenter(3), 60, 3);
+    state.distanceMeters = VAN_FIRST_SPAWN_METERS + 10;
+    const randomSpy = vi.spyOn(Math, "random").mockReturnValue(0.1); // picks vanLaneIndex = 1 and first open candidate
+    try {
+      spawner.onUpdate(50); // arms vanPendingSpawn with vanLaneIndex = 1
+      expect(state.vanLaneIndex).toBe(1);
+      // Expire approach timer and force civilian/enemy cooldowns to fire on the exact spawn frame
+      state.vanApproachTimerSec = 0.01;
+      const spawnerInternal = spawner as unknown as {
+        civilianCooldownSec: number;
+        enemyCooldownSec: number;
+      };
+      spawnerInternal.civilianCooldownSec = 0.01;
+      spawnerInternal.enemyCooldownSec = 0.01;
+      spawner.onUpdate(50);
+
+      // Lane 1 has the Weapons Van; no civilian or enemy may have spawned in lane 1 at top
+      const sameLaneOverlaps = scene.actors.filter(
+        (a) =>
+          isLiveActor(a) &&
+          a.has(VehicleComponent) &&
+          a.get(VehicleComponent).kind !== "weapons_van" &&
+          a.get(VehicleComponent).kind !== "player" &&
+          Math.abs(a.pos.x - getLaneCenter(1)) < 10 &&
+          a.pos.y < 0,
+      );
+      expect(sameLaneOverlaps).toHaveLength(0);
+    } finally {
+      randomSpy.mockRestore();
+    }
+
+    // 5. VehicleAiSystem & HighwayCollisionSystem clearScratch() empty internal actor references,
+    //    and pooled vehicles/projectiles/floating texts maintain sleep & forceOnScreen flags cleanly
+    ai.clearScratch();
+    collision.clearScratch();
+    const parkedEnemy = pools.spawnEnemy("switcher", getLaneCenter(0), 220, 0);
+    expect(parkedEnemy.hasTag("ex.is_sleeping")).toBe(true);
+    expect(parkedEnemy.graphics.forceOnScreen).toBe(true);
+    const liveText = pools.spawnFloatingText(560, 300, "+500");
+    expect(liveText.hasTag("ex.is_sleeping")).toBe(false);
+    expect(liveText.graphics.forceOnScreen).toBe(true);
+    releaseEntity(liveText);
+    expect(liveText.hasTag("ex.is_sleeping")).toBe(true);
   });
 });

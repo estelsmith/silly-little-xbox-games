@@ -732,4 +732,73 @@ describe("MetalAudioEngine (CC0 Sample-Backed)", () => {
       Object.defineProperty(globalThis, "Worker", { configurable: true, value: originalWorker });
     }
   });
+
+  it("gates stop() ramp on running state, guards explosion/flameVent throttles across context resets, and reconnects finalLimiter in getRunningContext()", () => {
+    let state: AudioContextState = "running";
+    let env = createMockWebAudio();
+    const bindState = (target: AudioContext): void => {
+      Object.defineProperty(target, "state", {
+        configurable: true,
+        get: () => state,
+      });
+    };
+    bindState(env.context);
+
+    const metal = new MetalAudioEngine(() => env.context, env.sampleBuffers, undefined, false);
+    metal.start();
+
+    // 1. stop() must NOT schedule gain ramps while AudioContext is suspended
+    const musicDuckNode = env.createGainSpy.mock.results[2]?.value as {
+      gain: {
+        linearRampToValueAtTime: ReturnType<typeof vi.fn>;
+        setValueAtTime: ReturnType<typeof vi.fn>;
+      };
+    };
+    musicDuckNode.gain.linearRampToValueAtTime.mockClear();
+    state = "suspended";
+    metal.stop();
+    expect(musicDuckNode.gain.linearRampToValueAtTime).not.toHaveBeenCalled();
+
+    // 2. suspendOutput() disconnects finalLimiter; getRunningContext() reconnects it for SFX
+    state = "running";
+    const limiterCalls = (
+      env.context.createDynamicsCompressor as unknown as ReturnType<typeof vi.fn>
+    ).mock.results;
+    const finalLimiter = limiterCalls[0]?.value as {
+      connect: ReturnType<typeof vi.fn>;
+      disconnect: ReturnType<typeof vi.fn>;
+    };
+    metal.suspendOutput();
+    expect(finalLimiter.disconnect).toHaveBeenCalledTimes(1);
+    const connectCountBeforeSfx = finalLimiter.connect.mock.calls.length;
+    metal.playPistolShot(false);
+    expect(finalLimiter.connect).toHaveBeenCalledTimes(connectCountBeforeSfx + 1);
+
+    // 3. playGrenadeExplosion() and playFlameVent() work at t=0, throttle within 40ms, and recover after closed context reset
+    const beforeBoom = env.getStartedSources();
+    metal.playGrenadeExplosion();
+    metal.playGrenadeExplosion(); // throttled at same t=0
+    expect(env.getStartedSources() - beforeBoom).toBe(3);
+
+    const beforeVent = env.getStartedSources();
+    metal.playFlameVent();
+    metal.playFlameVent(); // throttled at same t=0
+    expect(env.getStartedSources() - beforeVent).toBe(2);
+
+    // Advance time, then simulate closed context + brand-new context starting back at t=0
+    env.advanceTime(5.0);
+    metal.playGrenadeExplosion();
+    metal.playFlameVent();
+    state = "closed";
+    metal.playPistolShot(false); // triggers resetAudioGraph()
+
+    env = createMockWebAudio();
+    state = "running";
+    bindState(env.context);
+    metal.playGrenadeExplosion();
+    metal.playFlameVent();
+    expect(env.getStartedSources()).toBe(5);
+
+    metal.dispose();
+  });
 });

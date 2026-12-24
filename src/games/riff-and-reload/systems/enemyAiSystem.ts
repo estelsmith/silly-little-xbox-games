@@ -128,7 +128,7 @@ export class EnemyAiSystem extends System {
           ? "flash"
           : ai.shieldFlashTimerSec > 0 && ai.archetype === "shielded"
             ? "shield_flash"
-            : ai.chargeState === "windup"
+            : ai.chargeState === "windup" && (ai.archetype === "brute" || ai.archetype === "boss")
               ? "windup"
               : ai.bossEnraged && isBossArchetype(ai.archetype)
                 ? "enraged"

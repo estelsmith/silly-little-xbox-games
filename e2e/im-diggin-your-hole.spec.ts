@@ -28,7 +28,7 @@ test.describe("I'm Diggin' Your Hole (3D Babylon.js)", () => {
     expect(box?.width).toBe(1280);
     expect(box?.height).toBe(720);
 
-    // Wait for all 38 compiled 3D .glb models to finish loading into the Babylon scene
+    // Wait for all 10 Wave 1 surface & starter compiled 3D .glb models to finish loading
     await page.waitForFunction(
       () => window.__GAME_DEBUG__?.getState()?.["modelsReady"] === true,
       undefined,
@@ -37,7 +37,7 @@ test.describe("I'm Diggin' Your Hole (3D Babylon.js)", () => {
     const loadedModels = await page.evaluate(() =>
       Number(window.__GAME_DEBUG__?.getState()?.["loadedModels"] ?? 0),
     );
-    expect(loadedModels).toBe(38);
+    expect(loadedModels).toBe(10);
 
     // 0. Starts cleanly on the Intro / Main Menu (with no Load Saved Game button yet)
     await page.evaluate(() => {
@@ -68,7 +68,9 @@ test.describe("I'm Diggin' Your Hole (3D Babylon.js)", () => {
       dbg?.invoke("freezeSim", false);
     });
     await waitForAnimationFrames(page, 3);
-    await page.mouse.move(640, 360);
+    // First click attempts pointer lock (latched so locking never triggers a stray dig)
+    await page.mouse.click(640, 360);
+    await waitForAnimationFrames(page, 2);
     await page.mouse.down({ button: "left" });
     await waitForAnimationFrames(page, 18);
     await page.mouse.up({ button: "left" });
@@ -89,6 +91,12 @@ test.describe("I'm Diggin' Your Hole (3D Babylon.js)", () => {
       dbg?.getActive()?.actions?.["placeLampAt"]?.(-1.5, -11.5, 1.1);
       dbg?.getActive()?.actions?.["setPose"]?.(0, -4.6, -1.6, 0.05, -0.78);
     });
+    // Wait for lazy-loaded Tier 2 drill + glow lamp + shallow depth-band models
+    await page.waitForFunction(
+      () => Number(window.__GAME_DEBUG__?.getState()?.["loadedModels"] ?? 0) >= 12,
+      undefined,
+      { timeout: 10_000 },
+    );
     await waitForAnimationFrames(page, 4);
     await expect(page).toHaveScreenshot("02-underground-shaft.png");
 

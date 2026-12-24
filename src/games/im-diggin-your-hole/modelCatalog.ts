@@ -1,4 +1,6 @@
+import type { Light } from "@babylonjs/core/Lights/light";
 import type { Material } from "@babylonjs/core/Materials/material";
+import type { Color3 } from "@babylonjs/core/Maths/math.color";
 import type { Scene } from "@babylonjs/core/scene";
 import {
   createManagedModelAsset,
@@ -8,6 +10,7 @@ import {
   type ModelInstance,
   type ModelInstanceOptions,
 } from "../../shared/modelAssets.ts";
+import { LAYER_SURFACE } from "./config.ts";
 import {
   BACKYARD_HOUSE_MODEL,
   BACKYARD_OAK_MODEL,
@@ -130,14 +133,15 @@ interface CatalogEntrySpec {
   readonly asset: CompiledModelAsset;
   readonly maxSimultaneousLights: number;
   readonly unlit?: boolean;
+  readonly layerMask?: number;
 }
 
 const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
-  // First-person tools (underground + surface lighting)
-  { id: "tool-rusty-shovel", asset: TOOL_RUSTY_SHOVEL_MODEL, maxSimultaneousLights: 11 },
-  { id: "tool-steel-spade", asset: TOOL_STEEL_SPADE_MODEL, maxSimultaneousLights: 11 },
-  { id: "tool-pneumatic-drill", asset: TOOL_PNEUMATIC_DRILL_MODEL, maxSimultaneousLights: 11 },
-  { id: "tool-plasma-bore", asset: TOOL_PLASMA_BORE_MODEL, maxSimultaneousLights: 11 },
+  // First-person tools (underground + surface lighting, capped to 6 lights)
+  { id: "tool-rusty-shovel", asset: TOOL_RUSTY_SHOVEL_MODEL, maxSimultaneousLights: 6 },
+  { id: "tool-steel-spade", asset: TOOL_STEEL_SPADE_MODEL, maxSimultaneousLights: 6 },
+  { id: "tool-pneumatic-drill", asset: TOOL_PNEUMATIC_DRILL_MODEL, maxSimultaneousLights: 6 },
+  { id: "tool-plasma-bore", asset: TOOL_PLASMA_BORE_MODEL, maxSimultaneousLights: 6 },
   // Consumables
   { id: "glow-lamp", asset: GLOW_LAMP_MODEL, maxSimultaneousLights: 6 },
   { id: "dynamite-bundle", asset: DYNAMITE_BUNDLE_MODEL, maxSimultaneousLights: 6 },
@@ -166,42 +170,99 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
   { id: "pipe-fiber", asset: PIPE_FIBER_MODEL, maxSimultaneousLights: 6 },
   { id: "pipe-water", asset: PIPE_WATER_MODEL, maxSimultaneousLights: 6 },
   { id: "pipe-trunk", asset: PIPE_TRUNK_MODEL, maxSimultaneousLights: 6 },
-  // Backyard surface environment
-  { id: "backyard-house", asset: BACKYARD_HOUSE_MODEL, maxSimultaneousLights: 2 },
-  { id: "backyard-shed", asset: BACKYARD_SHED_MODEL, maxSimultaneousLights: 4 },
-  { id: "solar-charger", asset: SOLAR_CHARGER_MODEL, maxSimultaneousLights: 4 },
-  { id: "lawn-flamingo", asset: LAWN_FLAMINGO_MODEL, maxSimultaneousLights: 4 },
-  { id: "backyard-oak", asset: BACKYARD_OAK_MODEL, maxSimultaneousLights: 2 },
-  { id: "backyard-pine", asset: BACKYARD_PINE_MODEL, maxSimultaneousLights: 2 },
-  { id: "fluffy-cloud", asset: FLUFFY_CLOUD_MODEL, maxSimultaneousLights: 2, unlit: true },
-  { id: "picket-fence-section", asset: PICKET_FENCE_SECTION_MODEL, maxSimultaneousLights: 2 },
-  { id: "marking-flag", asset: MARKING_FLAG_MODEL, maxSimultaneousLights: 4 },
+  // Backyard surface environment (scoped to LAYER_SURFACE so underground lamp lights skip them)
+  {
+    id: "backyard-house",
+    asset: BACKYARD_HOUSE_MODEL,
+    maxSimultaneousLights: 2,
+    layerMask: LAYER_SURFACE,
+  },
+  {
+    id: "backyard-shed",
+    asset: BACKYARD_SHED_MODEL,
+    maxSimultaneousLights: 4,
+    layerMask: LAYER_SURFACE,
+  },
+  {
+    id: "solar-charger",
+    asset: SOLAR_CHARGER_MODEL,
+    maxSimultaneousLights: 4,
+    layerMask: LAYER_SURFACE,
+  },
+  {
+    id: "lawn-flamingo",
+    asset: LAWN_FLAMINGO_MODEL,
+    maxSimultaneousLights: 4,
+    layerMask: LAYER_SURFACE,
+  },
+  {
+    id: "backyard-oak",
+    asset: BACKYARD_OAK_MODEL,
+    maxSimultaneousLights: 2,
+    layerMask: LAYER_SURFACE,
+  },
+  {
+    id: "backyard-pine",
+    asset: BACKYARD_PINE_MODEL,
+    maxSimultaneousLights: 2,
+    layerMask: LAYER_SURFACE,
+  },
+  {
+    id: "fluffy-cloud",
+    asset: FLUFFY_CLOUD_MODEL,
+    maxSimultaneousLights: 2,
+    unlit: true,
+    layerMask: LAYER_SURFACE,
+  },
+  {
+    id: "picket-fence-section",
+    asset: PICKET_FENCE_SECTION_MODEL,
+    maxSimultaneousLights: 2,
+    layerMask: LAYER_SURFACE,
+  },
+  {
+    id: "marking-flag",
+    asset: MARKING_FLAG_MODEL,
+    maxSimultaneousLights: 4,
+    layerMask: LAYER_SURFACE,
+  },
 ];
 
-interface PbrLikeMaterial extends Material {
+interface SceneMaterialLike extends Material {
   usePhysicalLightFalloff?: boolean;
   unlit?: boolean;
   disableLighting?: boolean;
-  environmentIntensity?: number;
+  diffuseColor?: Color3;
+  emissiveColor?: Color3;
 }
 
 function normalizeMaterialForScene(material: Material, unlit: boolean): void {
-  const mat = material as PbrLikeMaterial;
+  const mat = material as SceneMaterialLike;
   // Match StandardMaterial linear/range attenuation so PointLights & Headlamp light props consistently
-  if ("usePhysicalLightFalloff" in mat) {
+  if ("usePhysicalLightFalloff" in mat && typeof mat.usePhysicalLightFalloff === "boolean") {
     mat.usePhysicalLightFalloff = false;
   }
   if (unlit) {
-    if ("unlit" in mat) {
+    if ("unlit" in mat && typeof mat.unlit === "boolean") {
       mat.unlit = true;
-    } else if ("disableLighting" in mat) {
+    } else if ("disableLighting" in mat && typeof mat.disableLighting === "boolean") {
       mat.disableLighting = true;
+      // StandardMaterial with disableLighting renders via emissiveColor; promote diffuseColor when black
+      if (
+        mat.diffuseColor &&
+        mat.emissiveColor &&
+        mat.emissiveColor.r === 0 &&
+        mat.emissiveColor.g === 0 &&
+        mat.emissiveColor.b === 0
+      ) {
+        mat.emissiveColor.copyFrom(mat.diffuseColor);
+      }
     }
   }
 }
 
-const WAVE1_MODEL_IDS: ReadonlySet<DigModelId> = new Set<DigModelId>([
-  ...TOOL_MODEL_IDS,
+export const WAVE1_MODEL_IDS: readonly DigModelId[] = [
+  "tool-rusty-shovel",
   "backyard-house",
   "backyard-shed",
   "solar-charger",
@@ -211,25 +272,74 @@ const WAVE1_MODEL_IDS: ReadonlySet<DigModelId> = new Set<DigModelId>([
   "fluffy-cloud",
   "picket-fence-section",
   "marking-flag",
-]);
+];
+
+interface DepthBandSpec {
+  readonly minDepth: number;
+  readonly models: readonly DigModelId[];
+}
+
+const DEPTH_BAND_SPECS: readonly DepthBandSpec[] = [
+  {
+    minDepth: 0,
+    models: [
+      "glow-lamp",
+      "dynamite-bundle",
+      "loot-bottlecap",
+      "loot-sprinkler",
+      "loot-copper-scrap",
+      "loot-garden-gnome",
+      "loot-quartz",
+    ],
+  },
+  {
+    minDepth: 4.0,
+    models: [
+      "loot-iron-ore",
+      "loot-silver-coin",
+      "loot-brick-phone",
+      "loot-hoa-sign",
+      "pipe-fiber",
+    ],
+  },
+  {
+    minDepth: 10.0,
+    models: ["loot-gold-nugget", "loot-fossil", "loot-emerald", "loot-bowling-ball", "pipe-water"],
+  },
+  {
+    minDepth: 17.0,
+    models: ["loot-ruby", "loot-sapphire", "loot-time-capsule", "pipe-trunk"],
+  },
+  {
+    minDepth: 24.0,
+    models: ["loot-diamond", "loot-meteorite", "loot-golden-flamingo", "loot-vault-811"],
+  },
+];
 
 export interface DigModelCatalogOptions {
   readonly loader?: ModelContainerLoader;
   readonly onSurfaceReady?: () => void;
+  readonly onModelLoaded?: (id: DigModelId) => void;
   readonly onAllLoaded?: () => void;
 }
 
 export class DigModelCatalog {
   private readonly assets = new Map<DigModelId, ManagedModelAsset>();
   private readonly specs = new Map<DigModelId, CatalogEntrySpec>();
+  private readonly completedIds = new Set<DigModelId>();
+  private readonly pendingLoads = new Map<DigModelId, Promise<boolean>>();
   private readonly onSurfaceReady: (() => void) | undefined;
+  private readonly onModelLoaded: ((id: DigModelId) => void) | undefined;
   private readonly onAllLoaded: (() => void) | undefined;
+  private readonly synchronousFallback: boolean;
+  private loadedDepthBandMask = 0;
   private disposed = false;
-  private ready = false;
-  private loadedCount = 0;
+  private surfaceReady = false;
+  private allLoaded = false;
 
   constructor(scene: Scene, options: DigModelCatalogOptions = {}) {
     this.onSurfaceReady = options.onSurfaceReady;
+    this.onModelLoaded = options.onModelLoaded;
     this.onAllLoaded = options.onAllLoaded;
 
     for (const spec of CATALOG_SPECS) {
@@ -245,12 +355,14 @@ export class DigModelCatalog {
 
     // In headless NullEngine unit tests without an injected mock loader, stay synchronous with fallbacks
     const isNullEngine = scene.getEngine().name === "NullEngine";
-    if (isNullEngine && !options.loader) {
-      this.ready = true;
+    this.synchronousFallback = isNullEngine && !options.loader;
+    if (this.synchronousFallback) {
+      this.surfaceReady = true;
+      this.allLoaded = true;
       return;
     }
 
-    void this.loadAll();
+    void this.loadWave1();
   }
 
   get totalCount(): number {
@@ -258,19 +370,82 @@ export class DigModelCatalog {
   }
 
   get loadedModelCount(): number {
-    return this.loadedCount;
+    return this.completedIds.size;
   }
 
   isReady(): boolean {
-    return this.ready;
+    return this.surfaceReady;
+  }
+
+  isAllLoaded(): boolean {
+    return this.allLoaded;
   }
 
   isLoaded(id: DigModelId): boolean {
-    return this.assets.get(id)?.isLoaded() ?? false;
+    return this.completedIds.has(id) && (this.assets.get(id)?.isLoaded() ?? false);
+  }
+
+  requestModel(id: DigModelId): void {
+    if (this.disposed || this.synchronousFallback || this.completedIds.has(id)) {
+      return;
+    }
+    void this.loadSingle(id);
+  }
+
+  preloadDepthBand(depth: number): void {
+    if (this.disposed || this.synchronousFallback) {
+      return;
+    }
+    const clampedDepth = Math.max(0, depth);
+    for (let i = 0; i < DEPTH_BAND_SPECS.length; i += 1) {
+      const bit = 1 << i;
+      if ((this.loadedDepthBandMask & bit) !== 0) {
+        continue;
+      }
+      const band = DEPTH_BAND_SPECS[i];
+      if (!band || clampedDepth < band.minDepth) {
+        continue;
+      }
+      this.loadedDepthBandMask |= bit;
+      for (const modelId of band.models) {
+        this.requestModel(modelId);
+      }
+    }
+  }
+
+  async preloadAll(): Promise<void> {
+    if (this.disposed || this.synchronousFallback) {
+      return;
+    }
+    const loads: Promise<boolean>[] = [];
+    for (const id of this.assets.keys()) {
+      loads.push(this.loadSingle(id));
+    }
+    await Promise.all(loads);
+  }
+
+  resyncLightSources(light?: Light): void {
+    if (this.disposed) {
+      return;
+    }
+    for (const managed of this.assets.values()) {
+      const container = managed.getContainer();
+      if (!container) {
+        continue;
+      }
+      for (const mesh of container.meshes) {
+        if (light) {
+          mesh._resyncLightSource(light);
+        } else {
+          mesh._resyncLightSources();
+        }
+      }
+    }
   }
 
   instantiate(id: DigModelId, options: ModelInstanceOptions = {}): ModelInstance | null {
     const managed = this.assets.get(id);
+    const spec = this.specs.get(id);
     if (!managed || !managed.isLoaded()) {
       return null;
     }
@@ -278,60 +453,74 @@ export class DigModelCatalog {
     if (inst) {
       for (const mesh of inst.root.getChildMeshes(false)) {
         mesh.isPickable = false;
+        if (spec?.layerMask !== undefined) {
+          mesh.layerMask = spec.layerMask;
+        }
       }
     }
     return inst;
   }
 
-  private async loadBatch(entries: readonly [DigModelId, ManagedModelAsset][]): Promise<void> {
-    await Promise.all(
-      entries.map(async ([id, managed]) => {
-        const ok = await managed.ensureLoaded();
+  private loadSingle(id: DigModelId): Promise<boolean> {
+    if (this.disposed || this.synchronousFallback) {
+      return Promise.resolve(false);
+    }
+    if (this.completedIds.has(id)) {
+      return Promise.resolve(true);
+    }
+    const inFlight = this.pendingLoads.get(id);
+    if (inFlight) {
+      return inFlight;
+    }
+    const managed = this.assets.get(id);
+    const spec = this.specs.get(id);
+    if (!managed || !spec) {
+      return Promise.resolve(false);
+    }
+
+    const promise = managed
+      .ensureLoaded()
+      .then((ok) => {
+        this.pendingLoads.delete(id);
         if (!ok || this.disposed) {
-          return;
+          return false;
         }
         const container = managed.getContainer();
-        const spec = this.specs.get(id);
-        if (container && spec) {
+        if (container) {
           for (const mat of container.materials) {
             normalizeMaterialForScene(mat, Boolean(spec.unlit));
           }
           for (const mesh of container.meshes) {
             mesh.isPickable = false;
+            if (spec.layerMask !== undefined) {
+              mesh.layerMask = spec.layerMask;
+            }
+            mesh._resyncLightSources();
           }
         }
-        this.loadedCount += 1;
-      }),
-    );
+        this.completedIds.add(id);
+        this.onModelLoaded?.(id);
+        if (!this.allLoaded && this.completedIds.size === this.assets.size) {
+          this.allLoaded = true;
+          this.onAllLoaded?.();
+        }
+        return true;
+      })
+      .catch(() => {
+        this.pendingLoads.delete(id);
+        return false;
+      });
+    this.pendingLoads.set(id, promise);
+    return promise;
   }
 
-  private async loadAll(): Promise<void> {
-    const wave1: [DigModelId, ManagedModelAsset][] = [];
-    const wave2: [DigModelId, ManagedModelAsset][] = [];
-    for (const entry of this.assets.entries()) {
-      if (WAVE1_MODEL_IDS.has(entry[0])) {
-        wave1.push(entry);
-      } else {
-        wave2.push(entry);
-      }
-    }
-
-    await this.loadBatch(wave1);
+  private async loadWave1(): Promise<void> {
+    await Promise.all(WAVE1_MODEL_IDS.map((id) => this.loadSingle(id)));
     if (this.disposed) {
       return;
     }
+    this.surfaceReady = true;
     this.onSurfaceReady?.();
-
-    await this.loadBatch(wave2);
-    if (this.isDisposed) {
-      return;
-    }
-    this.ready = true;
-    this.onAllLoaded?.();
-  }
-
-  private get isDisposed(): boolean {
-    return this.disposed;
   }
 
   dispose(): void {
@@ -339,6 +528,8 @@ export class DigModelCatalog {
       return;
     }
     this.disposed = true;
+    this.pendingLoads.clear();
+    this.completedIds.clear();
     for (const [, managed] of this.assets) {
       managed.dispose();
     }

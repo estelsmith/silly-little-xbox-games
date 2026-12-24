@@ -30,6 +30,7 @@ import {
   STAGE_AMP_MODEL,
   WOODEN_CHAIR_MODEL,
 } from "./assets/models.generated.ts";
+import type { LevelId } from "./config.ts";
 
 export type BarModelId =
   | "beer-bottle"
@@ -86,32 +87,63 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
 
 export const BAR_MODEL_IDS: readonly BarModelId[] = CATALOG_SPECS.map((spec) => spec.id);
 
+const SHARED_LEVEL_MODEL_IDS: readonly BarModelId[] = [
+  "beer-bottle",
+  "broken-bottle",
+  "pool-cue",
+  "baseball-bat",
+  "kitchen-cleaver",
+  "machete",
+  "katana",
+  "bar-stool",
+  "wooden-chair",
+];
+
+export const LEVEL_MODEL_IDS: Readonly<Record<LevelId, readonly BarModelId[]>> = {
+  "biker-bar": [...SHARED_LEVEL_MODEL_IDS, "pool-table", "moose-head", "stage-amp"],
+  disco: [...SHARED_LEVEL_MODEL_IDS, "pimp-cane", "nunchucks", "disco-ball", "dj-booth"],
+  prison: [
+    ...SHARED_LEVEL_MODEL_IDS,
+    "police-baton",
+    "cafeteria-tray",
+    "dumbbell",
+    "cafeteria-table",
+  ],
+};
+
 interface PbrLikeMaterial extends Material {
   usePhysicalLightFalloff?: boolean;
 }
 
 function normalizeMaterialForScene(material: Material): void {
   const mat = material as PbrLikeMaterial;
-  // Match Babylon linear range falloff so warm bar canopy & zone accent lights illuminate cleanly
+  // Works safely for both PBRMaterial (disabling physical falloff to match Babylon linear range)
+  // and StandardMaterial (auto-converted textureless glTF materials from shared/modelAssets.ts).
   if ("usePhysicalLightFalloff" in mat) {
     mat.usePhysicalLightFalloff = false;
   }
+  material.freeze();
 }
 
 export interface BarModelCatalogOptions {
   readonly loader?: ModelContainerLoader;
+  readonly initialLevelId?: LevelId;
   readonly onAllLoaded?: () => void;
 }
 
 export class BarModelCatalog {
   private readonly assets = new Map<BarModelId, ManagedModelAsset>();
+  private readonly loadedIds = new Set<BarModelId>();
   private readonly onAllLoaded: (() => void) | undefined;
+  private readonly headlessNoLoader: boolean;
+  private activeLevelId: LevelId | null = null;
+  private loadGeneration = 0;
   private disposed = false;
   private ready = false;
-  private loadedCount = 0;
 
   constructor(scene: Scene, options: BarModelCatalogOptions = {}) {
     this.onAllLoaded = options.onAllLoaded;
+    this.activeLevelId = options.initialLevelId ?? null;
 
     for (const spec of CATALOG_SPECS) {
       this.assets.set(
@@ -125,20 +157,22 @@ export class BarModelCatalog {
 
     // In headless NullEngine unit tests without a mock loader, stay synchronous with fallback meshes
     const isHeadless = !scene.getEngine().getRenderingCanvas();
-    if (isHeadless && !options.loader) {
+    this.headlessNoLoader = isHeadless && !options.loader;
+    if (this.headlessNoLoader) {
       this.ready = true;
       return;
     }
 
-    void this.loadAll();
+    const initialIds = this.activeLevelId ? LEVEL_MODEL_IDS[this.activeLevelId] : BAR_MODEL_IDS;
+    void this.loadModels(initialIds);
   }
 
   get totalCount(): number {
-    return this.assets.size;
+    return this.activeLevelId ? LEVEL_MODEL_IDS[this.activeLevelId].length : this.assets.size;
   }
 
   get loadedModelCount(): number {
-    return this.loadedCount;
+    return this.loadedIds.size;
   }
 
   isReady(): boolean {
@@ -151,6 +185,63 @@ export class BarModelCatalog {
 
   getAssetSpec(id: BarModelId): CompiledModelAsset | undefined {
     return this.assets.get(id)?.asset;
+  }
+
+  /**
+   * Switches the active scenario, disposing unused level-exclusive containers from other
+   * scenarios and lazily loading only the models needed for `levelId`.
+   * Call AFTER disposing the previous level's environment & dynamic instances.
+   */
+  setActiveLevel(levelId: LevelId): void {
+    if (this.disposed) {
+      return;
+    }
+    this.activeLevelId = levelId;
+    if (this.headlessNoLoader) {
+      this.ready = true;
+      return;
+    }
+
+    const requiredIds = LEVEL_MODEL_IDS[levelId];
+    const requiredSet = new Set<BarModelId>(requiredIds);
+
+    // Dispose unused level-exclusive containers so inactive levels don't bloat VRAM
+    for (const id of Array.from(this.loadedIds)) {
+      if (!requiredSet.has(id)) {
+        const managed = this.assets.get(id);
+        managed?.dispose();
+        this.loadedIds.delete(id);
+      }
+    }
+
+    const allAlreadyLoaded = requiredIds.every((id) => this.isLoaded(id));
+    if (allAlreadyLoaded) {
+      this.ready = true;
+      this.onAllLoaded?.();
+      return;
+    }
+
+    this.ready = false;
+    void this.loadModels(requiredIds);
+  }
+
+  /**
+   * On-demand loader for an individual model (e.g., cross-level debug `equipWeapon`).
+   */
+  ensureModelLoaded(id: BarModelId): void {
+    if (this.disposed || this.headlessNoLoader || this.isLoaded(id)) {
+      return;
+    }
+    const managed = this.assets.get(id);
+    if (!managed) {
+      return;
+    }
+    const gen = this.loadGeneration;
+    void this.loadSingle(id, managed, gen).then((loaded) => {
+      if (loaded && !this.disposed && gen === this.loadGeneration) {
+        this.onAllLoaded?.();
+      }
+    });
   }
 
   instantiate(id: BarModelId, options: ModelInstanceOptions = {}): ModelInstance | null {
@@ -167,28 +258,54 @@ export class BarModelCatalog {
     return inst;
   }
 
-  private async loadAll(): Promise<void> {
-    const entries = Array.from(this.assets.entries());
+  private async loadSingle(
+    id: BarModelId,
+    managed: ManagedModelAsset,
+    generation: number,
+  ): Promise<boolean> {
+    if (managed.isLoaded()) {
+      this.loadedIds.add(id);
+      return false;
+    }
+    const ok = await managed.ensureLoaded();
+    if (!ok || this.disposed) {
+      return false;
+    }
+    // If a level switch superseded this load and the model is no longer needed, release it
+    if (generation !== this.loadGeneration) {
+      const activeRequired = this.activeLevelId ? LEVEL_MODEL_IDS[this.activeLevelId] : null;
+      if (activeRequired && !activeRequired.includes(id)) {
+        managed.dispose();
+        this.loadedIds.delete(id);
+      }
+      return false;
+    }
+    const container = managed.getContainer();
+    if (container) {
+      for (const mat of container.materials) {
+        normalizeMaterialForScene(mat);
+      }
+      for (const mesh of container.meshes) {
+        mesh.isPickable = false;
+      }
+    }
+    this.loadedIds.add(id);
+    return true;
+  }
+
+  private async loadModels(ids: readonly BarModelId[]): Promise<void> {
+    const generation = ++this.loadGeneration;
     await Promise.all(
-      entries.map(async ([, managed]) => {
-        const ok = await managed.ensureLoaded();
-        if (!ok || this.disposed) {
+      ids.map(async (id) => {
+        const managed = this.assets.get(id);
+        if (!managed) {
           return;
         }
-        const container = managed.getContainer();
-        if (container) {
-          for (const mat of container.materials) {
-            normalizeMaterialForScene(mat);
-          }
-          for (const mesh of container.meshes) {
-            mesh.isPickable = false;
-          }
-        }
-        this.loadedCount += 1;
+        await this.loadSingle(id, managed, generation);
       }),
     );
 
-    if (this.disposed) {
+    if (this.disposed || generation !== this.loadGeneration) {
       return;
     }
     this.ready = true;
@@ -200,9 +317,11 @@ export class BarModelCatalog {
       return;
     }
     this.disposed = true;
+    this.loadGeneration += 1;
     for (const [, managed] of this.assets) {
       managed.dispose();
     }
     this.assets.clear();
+    this.loadedIds.clear();
   }
 }

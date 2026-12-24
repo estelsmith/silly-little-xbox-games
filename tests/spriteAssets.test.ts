@@ -124,29 +124,49 @@ describe("shared spriteAssets runtime helpers", () => {
       expect(idleSprite).toBeInstanceOf(Sprite);
       expect(idleSprite?.scale.x).toBeCloseTo(0.5);
       expect(idleSprite?.scale.y).toBeCloseTo(0.5);
-      // Cached on second fetch
-      expect(managed.getFrameSprite(0)).toBe(idleSprite);
-      expect(managed.getFrameSpriteByName("idle")).toBe(idleSprite);
+      // Subsequent fetches return independent clones so mutating one actor's sprite never corrupts another
+      const idleSprite2 = managed.getFrameSprite(0);
+      expect(idleSprite2).toBeInstanceOf(Sprite);
+      expect(idleSprite2).not.toBe(idleSprite);
+      expect(idleSprite2?.sourceView).toEqual(idleSprite?.sourceView);
+      if (idleSprite) {
+        idleSprite.flipHorizontal = true;
+        idleSprite.opacity = 0.25;
+      }
+      expect(idleSprite2?.flipHorizontal).toBe(false);
+      expect(idleSprite2?.opacity).toBe(1);
+
+      expect(managed.getFrameSpriteByName("idle")?.sourceView).toEqual(idleSprite?.sourceView);
       expect(managed.getFrameSpriteByName("unknown")).toBeNull();
       // C25: Non-finite frame index clamps cleanly to frame 0
-      expect(managed.getFrameSprite(Number.NaN)).toBe(idleSprite);
-      expect(managed.getFrameSprite(Number.POSITIVE_INFINITY)).toBe(idleSprite);
+      expect(managed.getFrameSprite(Number.NaN)?.sourceView).toEqual(idleSprite?.sourceView);
+      expect(managed.getFrameSprite(Number.POSITIVE_INFINITY)?.sourceView).toEqual(
+        idleSprite?.sourceView,
+      );
 
       // Animation frame lookup & fallback for unknown animation
       const hopPeak = managed.getAnimationSprite("hop", 0.11);
-      expect(hopPeak).toBe(managed.getFrameSprite(3));
-      expect(managed.getAnimationSprite("missing-anim", 0.5)).toBe(idleSprite);
+      expect(hopPeak?.sourceView).toEqual(managed.getFrameSprite(3)?.sourceView);
+      expect(managed.getAnimationSprite("missing-anim", 0.5)?.sourceView).toEqual(
+        idleSprite?.sourceView,
+      );
+
+      // External unload clears loaded state and allows ensureLoaded() to reload cleanly
+      loadedFlag = false;
+      expect(await managed.ensureLoaded()).toBe(true);
+      expect(loadSpy).toHaveBeenCalledTimes(3);
 
       const unloadSpy = vi.spyOn(image, "unload");
       unsubscribe();
       managed.dispose();
       expect(unloadSpy).toHaveBeenCalledOnce();
+      expect(managed.isLoaded()).toBe(false);
     } finally {
       Object.defineProperty(globalThis, "Image", { configurable: true, value: originalImage });
     }
   });
 
-  it("ignores stale in-flight load completions after dispose() and fires one-shot onLoaded listeners only once", async () => {
+  it("unloads stale in-flight load completions after dispose() and fires one-shot onLoaded listeners only once", async () => {
     const originalImage = globalThis.Image;
     Object.defineProperty(globalThis, "Image", { configurable: true, value: FakeImage });
     try {
@@ -162,15 +182,20 @@ describe("shared spriteAssets runtime helpers", () => {
             deferred.resolve = resolve;
           }),
       );
+      const unloadSpy = vi.spyOn(image, "unload");
 
       const listener = vi.fn();
       managed.onLoaded(listener);
 
       const loadPromise = managed.ensureLoaded();
       managed.dispose();
+      expect(unloadSpy).toHaveBeenCalledTimes(1);
       deferred.resolve?.({} as HTMLImageElement);
 
       expect(await loadPromise).toBe(false);
+      // Stale completion calls image.unload() so decoded bitmap data is not leaked
+      expect(unloadSpy).toHaveBeenCalledTimes(2);
+      expect(managed.isLoaded()).toBe(false);
       expect(listener).not.toHaveBeenCalled();
     } finally {
       Object.defineProperty(globalThis, "Image", { configurable: true, value: originalImage });

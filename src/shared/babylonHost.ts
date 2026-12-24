@@ -2,11 +2,16 @@ import type { AbstractEngine } from "@babylonjs/core/Engines/abstractEngine";
 import { Engine as BabylonEngine } from "@babylonjs/core/Engines/engine";
 import { Color4 } from "@babylonjs/core/Maths/math.color";
 import { Scene as BabylonScene } from "@babylonjs/core/scene";
+import { isXboxHostApp } from "./hostBridge.ts";
 import type { CustomGameContext, GameRuntimeHandle } from "./types.ts";
 
 const DEFAULT_LOGICAL_WIDTH = 1280;
 const DEFAULT_LOGICAL_HEIGHT = 720;
 const DEFAULT_MAX_PIXEL_RATIO = 2;
+const DEFAULT_MAX_BACKING_WIDTH = 2560;
+const DEFAULT_MAX_BACKING_HEIGHT = 1440;
+const XBOX_MAX_BACKING_WIDTH = 1920;
+const XBOX_MAX_BACKING_HEIGHT = 1080;
 const DEFAULT_MAX_DELTA_SECONDS = 0.1;
 
 export interface FittedViewport {
@@ -63,10 +68,13 @@ export interface BabylonGameConfig {
   readonly logicalWidth?: number;
   readonly logicalHeight?: number;
   readonly maxPixelRatio?: number;
+  readonly maxBackingWidth?: number;
+  readonly maxBackingHeight?: number;
   readonly clearColor?: Color4;
   readonly antialias?: boolean;
   readonly preserveDrawingBuffer?: boolean;
   readonly stencil?: boolean;
+  readonly doNotHandleContextLost?: boolean;
   readonly maxDeltaSeconds?: number;
   readonly engineFactory?: (canvas: HTMLCanvasElement) => AbstractEngine;
   setup(args: BabylonSetupArgs): BabylonSceneCallbacks | undefined;
@@ -85,9 +93,22 @@ export function resolvePreserveDrawingBuffer(
   return import.meta.env.DEV || import.meta.env.VITE_ENABLE_DEBUG === "true";
 }
 
-function computeBabylonPixelRatio(dpr: number, maxPixelRatio: number): number {
+function computeBabylonPixelRatio(
+  fitted: FittedViewport,
+  dpr: number,
+  maxPixelRatio: number,
+  maxBackingWidth: number,
+  maxBackingHeight: number,
+): number {
   const safeDpr = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
-  return Math.max(1, Math.min(maxPixelRatio, safeDpr));
+  const clampedDpr = Math.max(1, Math.min(maxPixelRatio, safeDpr));
+  const widthCapRatio =
+    maxBackingWidth > 0 ? maxBackingWidth / Math.max(1, fitted.width) : clampedDpr;
+  const heightCapRatio =
+    maxBackingHeight > 0 ? maxBackingHeight / Math.max(1, fitted.height) : clampedDpr;
+  const effectiveRatio = Math.min(clampedDpr, widthCapRatio, heightCapRatio);
+  const minRatio = 1 / Math.max(1, Math.max(fitted.width, fitted.height));
+  return Math.max(minRatio, effectiveRatio);
 }
 
 function getViewportSize(
@@ -106,14 +127,10 @@ function getViewportSize(
   return { width: fallbackWidth, height: fallbackHeight };
 }
 
-function releaseWebGLContext(canvas: HTMLCanvasElement): void {
-  try {
-    const gl = canvas.getContext("webgl2") ?? canvas.getContext("webgl");
-    const loseExt = gl?.getExtension("WEBGL_lose_context");
-    loseExt?.loseContext();
-  } catch {
-    // Headless/NullEngine canvases or already-lost contexts may not support getContext
-  }
+function releaseCanvasElement(canvas: HTMLCanvasElement): void {
+  canvas.width = 0;
+  canvas.height = 0;
+  canvas.remove();
 }
 
 export function mountBabylonGame(
@@ -121,9 +138,21 @@ export function mountBabylonGame(
   context: CustomGameContext,
   config: BabylonGameConfig,
 ): GameRuntimeHandle {
+  if (context.isCancelled?.()) {
+    return {
+      start(): void {},
+      dispose(): void {},
+    };
+  }
+
   const logicalWidth = config.logicalWidth ?? DEFAULT_LOGICAL_WIDTH;
   const logicalHeight = config.logicalHeight ?? DEFAULT_LOGICAL_HEIGHT;
   const maxPixelRatio = config.maxPixelRatio ?? DEFAULT_MAX_PIXEL_RATIO;
+  const isXbox = isXboxHostApp();
+  const maxBackingWidth =
+    config.maxBackingWidth ?? (isXbox ? XBOX_MAX_BACKING_WIDTH : DEFAULT_MAX_BACKING_WIDTH);
+  const maxBackingHeight =
+    config.maxBackingHeight ?? (isXbox ? XBOX_MAX_BACKING_HEIGHT : DEFAULT_MAX_BACKING_HEIGHT);
   const maxDeltaSeconds = config.maxDeltaSeconds ?? DEFAULT_MAX_DELTA_SECONDS;
 
   const ownerDoc = container.ownerDocument;
@@ -144,7 +173,13 @@ export function mountBabylonGame(
       logicalHeight,
     );
     const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
-    const pixelRatio = computeBabylonPixelRatio(dpr, maxPixelRatio);
+    const pixelRatio = computeBabylonPixelRatio(
+      fitted,
+      dpr,
+      maxPixelRatio,
+      maxBackingWidth,
+      maxBackingHeight,
+    );
     return { fitted, pixelRatio };
   };
 
@@ -162,7 +197,9 @@ export function mountBabylonGame(
         config.antialias ?? true,
         {
           preserveDrawingBuffer: resolvePreserveDrawingBuffer(config.preserveDrawingBuffer),
-          stencil: config.stencil ?? true,
+          stencil: config.stencil ?? false,
+          doNotHandleContextLost: config.doNotHandleContextLost ?? true,
+          loseContextOnDispose: true,
           powerPreference: "high-performance",
           failIfMajorPerformanceCaveat: false,
         },
@@ -172,6 +209,10 @@ export function mountBabylonGame(
   engine.setHardwareScalingLevel(1 / initialSizing.pixelRatio);
 
   const scene = new BabylonScene(engine);
+  scene.detachControl();
+  scene.skipPointerMovePicking = true;
+  scene.skipPointerDownPicking = true;
+  scene.skipPointerUpPicking = true;
   scene.clearColor = config.clearColor ?? new Color4(12 / 255, 15 / 255, 20 / 255, 1);
 
   let callbacks: BabylonSceneCallbacks | undefined;
@@ -190,14 +231,26 @@ export function mountBabylonGame(
     context.debug?.unregister(config.gameId);
     scene.dispose();
     engine.dispose();
-    releaseWebGLContext(canvas);
-    canvas.remove();
+    releaseCanvasElement(canvas);
     throw error;
   }
 
   let started = false;
   let disposed = false;
   const isDisposed = (): boolean => disposed;
+
+  const handleContextLost = (event: Event): void => {
+    if (typeof event.preventDefault === "function") {
+      event.preventDefault();
+    }
+    if (!isDisposed()) {
+      context.returnToLauncher();
+    }
+  };
+
+  if (typeof canvas.addEventListener === "function") {
+    canvas.addEventListener("webglcontextlost", handleContextLost);
+  }
 
   const handleResize = (): void => {
     if (isDisposed()) {
@@ -250,17 +303,20 @@ export function mountBabylonGame(
       if (typeof window !== "undefined") {
         window.removeEventListener("resize", handleResize);
       }
+      if (typeof canvas.removeEventListener === "function") {
+        canvas.removeEventListener("webglcontextlost", handleContextLost);
+      }
       engine.stopRenderLoop(renderFrame);
+      const canvasWasConnected = (canvas as Partial<HTMLCanvasElement>).isConnected !== false;
       try {
         callbacks?.onDispose?.();
       } finally {
         context.debug?.unregister(config.gameId);
         scene.dispose();
         engine.dispose();
-        releaseWebGLContext(canvas);
-        canvas.remove();
+        releaseCanvasElement(canvas);
         container.style.cursor = "default";
-        if (typeof document !== "undefined") {
+        if (canvasWasConnected && typeof document !== "undefined") {
           document.body.style.cursor = "default";
         }
       }

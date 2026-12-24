@@ -171,6 +171,7 @@ export class TrafficSpawnSystem extends System {
         const lane = this.state.vanLaneIndex;
         const gadget = this.state.pickNextVanGadget();
         this.pools.spawnWeaponsVan(getLaneCenter(lane), -150, lane, gadget);
+        occupiedTopMask |= 1 << lane;
         this.state.vanActive = true;
         this.state.nextVanDistanceMeters = this.state.distanceMeters + VAN_INTERVAL_METERS;
       }

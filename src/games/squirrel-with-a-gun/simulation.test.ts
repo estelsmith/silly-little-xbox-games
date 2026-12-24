@@ -17,7 +17,13 @@ import {
   WEAPON_SPECS,
   WORLD_SOLIDS,
 } from "./config.ts";
-import { computeHeistRank, getTankTreadWorldPos, SquirrelSimulation } from "./simulation.ts";
+import {
+  clampCameraAgainstSolids,
+  computeHeistRank,
+  computeThirdPersonCamera,
+  getTankTreadWorldPos,
+  SquirrelSimulation,
+} from "./simulation.ts";
 
 function makeInput(opts?: {
   held?: Partial<Record<InputAction, boolean>>;
@@ -1085,5 +1091,392 @@ describe("SquirrelSimulation multi-stage mechanics (Stages 2–5 & progression)"
     const reloaded = new SquirrelSimulation(true, "cookout-cul-de-sac", storage);
     expect(reloaded.levelProgress["cookout-cul-de-sac"].cleared).toBe(true);
     expect(reloaded.levelProgress["cookout-cul-de-sac"].bestGoldenAcorns).toBe(6);
+  });
+});
+
+describe("SquirrelSimulation review correctness regressions (#1–#16)", () => {
+  it("#1 & #14: rockets detonate directly on Boss Tank turret/hatch and treads without wiping all 4 treads through hull", () => {
+    const sim = new SquirrelSimulation(false, "fathers-tank-hangar", null);
+    sim.step(1 / 60, makeInput());
+    const tank = sim.bossTank;
+    const spec = sim.level.bossTank;
+    expect(tank).not.toBeNull();
+    expect(spec).not.toBeNull();
+    if (!tank || !spec) return;
+
+    // 1. Direct horizontal rocket aimed at open hatch (above hullTopY, below turretTopY + 0.85) detonates on contact
+    sim.setBossTankStunned();
+    const hpBefore = tank.phaseHp;
+    sim.projectiles.push({
+      id: 9101,
+      kind: "rocket",
+      x: tank.x,
+      y: tank.y + spec.hullTopY + 0.5,
+      z: tank.z - 2.2,
+      vx: 0,
+      vy: 0,
+      vz: 28,
+      ttl: 2.0,
+      damage: 145,
+    });
+    sim.step(0.05, makeInput());
+    expect(sim.projectiles).toHaveLength(0);
+    expect(tank.phase === 2 || tank.phaseHp < hpBefore).toBe(true);
+
+    // 2. Direct rocket onto a single intact tread detonates on the tread and does NOT wipe all 4 treads through the hull!
+    sim.reset(false);
+    sim.step(1 / 60, makeInput());
+    const tank2 = sim.bossTank;
+    if (!tank2) return;
+    const tread0 = tank2.treads[0];
+    expect(tread0).toBeDefined();
+    if (!tread0) return;
+    const wp = getTankTreadWorldPos(tank2, tread0);
+    const outX = wp.x - tank2.x;
+    const outZ = wp.z - tank2.z;
+    const outLen = Math.hypot(outX, outZ) || 1;
+    sim.projectiles.push({
+      id: 9102,
+      kind: "rocket",
+      x: wp.x + (outX / outLen) * 1.4,
+      y: wp.y,
+      z: wp.z + (outZ / outLen) * 1.4,
+      vx: -(outX / outLen) * 28,
+      vy: 0,
+      vz: -(outZ / outLen) * 28,
+      ttl: 2.0,
+      damage: 145,
+    });
+    sim.step(0.05, makeInput());
+    expect(sim.projectiles).toHaveLength(0);
+    expect(tread0.destroyed).toBe(true);
+    const intactAfter = tank2.treads.filter((t) => !t.destroyed).length;
+    expect(intactAfter).toBeGreaterThanOrEqual(2);
+  });
+
+  it("#2: Stage 3 water slides accelerate to full ~15 m/s without ground friction fighting chute boost", () => {
+    const sim = new SquirrelSimulation(false, "splash-zone", null);
+    sim.step(1 / 60, makeInput());
+
+    const chute = sim.slideChutes[0];
+    expect(chute).toBeDefined();
+    if (!chute) return;
+
+    sim.setPose(chute.startX, chute.startY, chute.startZ, 0, 0);
+    let maxSpeed = 0;
+    for (let i = 0; i < 45; i += 1) {
+      sim.step(1 / 60, makeInput());
+      const speed = Math.hypot(sim.player.vx, sim.player.vz);
+      if (speed > maxSpeed) maxSpeed = speed;
+    }
+    expect(maxSpeed).toBeGreaterThan(13.5);
+  });
+
+  it("#3: Shotgun 6-pellet blast preserves total damage while emitting only 1 hit event per target", () => {
+    const sim = new SquirrelSimulation(false, "cookout-cul-de-sac", null);
+    sim.giveAllWeapons();
+    sim.setWeapon("shotgun");
+    sim.step(1 / 60, makeInput());
+
+    // Point-blank shotgun blast at an Agent with high HP
+    const agent = sim.agents[0];
+    expect(agent).toBeDefined();
+    if (!agent) return;
+    agent.x = 0;
+    agent.y = 0;
+    agent.z = -18;
+    agent.hp = 200;
+    sim.setPose(-0.54, 0, -20.2, 0, 0.05);
+    sim.player.fireCooldown = 0;
+    sim.consumeEvents();
+    sim.step(
+      1 / 60,
+      makeInput({ justPressed: { triggerRight: true }, held: { triggerRight: true } }),
+    );
+    const events = sim.consumeEvents();
+    const hitEvents = events.filter((e) => e.type === "agent-hit");
+    expect(hitEvents).toHaveLength(1);
+    // Multiple pellets landed so total damage > single pellet (18)
+    expect(agent.hp).toBeLessThan(200 - 36);
+
+    // Point-blank shotgun blast at a Trash Bin emits only 1 trash-bin-hit event
+    const bin = sim.trashBins[0];
+    expect(bin).toBeDefined();
+    if (!bin) return;
+    sim.setPose(bin.x + 2.0, 0, bin.z, -Math.PI / 2, 0.05);
+    sim.player.fireCooldown = 0;
+    sim.setAmmo(2, 4);
+    sim.consumeEvents();
+    sim.step(
+      1 / 60,
+      makeInput({ justPressed: { triggerRight: true }, held: { triggerRight: true } }),
+    );
+    const binEvents = sim.consumeEvents().filter((e) => e.type === "trash-bin-hit");
+    expect(binEvents).toHaveLength(1);
+  });
+
+  it("#4 & #6: reuses collected dynamic acorn slots and prevents ragdolls/bins/acorns from falling to y=-100 in lava/water", () => {
+    // 1. Dynamic acorn slot reuse
+    const sim = new SquirrelSimulation(false, "cookout-cul-de-sac", null);
+    sim.step(1 / 60, makeInput());
+    const bin0 = sim.trashBins[0];
+    const bin1 = sim.trashBins[1];
+    expect(bin0).toBeDefined();
+    expect(bin1).toBeDefined();
+    if (!bin0 || !bin1) return;
+
+    const initialCount = sim.brownAcorns.length;
+    sim.setPose(bin0.x + 2.2, 0, bin0.z, -Math.PI / 2, 0.05);
+    sim.step(
+      1 / 60,
+      makeInput({ justPressed: { triggerRight: true }, held: { triggerRight: true } }),
+    );
+    expect(sim.brownAcorns.length).toBe(initialCount + 2);
+    // Mark those 2 dynamic acorns collected, then blast bin1 -> reuses the 2 slots without growing the array!
+    for (const a of sim.brownAcorns) {
+      if (a.dynamic) a.collected = true;
+    }
+    sim.setPose(bin1.x + 2.2, 0, bin1.z, -Math.PI / 2, 0.05);
+    sim.player.fireCooldown = 0;
+    sim.step(
+      1 / 60,
+      makeInput({ justPressed: { triggerRight: true }, held: { triggerRight: true } }),
+    );
+    expect(sim.brownAcorns.length).toBe(initialCount + 2);
+
+    // 2. Stage 2 (lava): ragdolled agent, blasted bin, and dropped acorn settle cleanly (never y = -100)
+    const bunker = new SquirrelSimulation(false, "secret-bunker", null);
+    bunker.step(1 / 60, makeInput());
+    const lavaAgent = bunker.agents[0];
+    expect(lavaAgent).toBeDefined();
+    if (lavaAgent) {
+      lavaAgent.x = 0;
+      lavaAgent.y = 0.5;
+      lavaAgent.z = -10;
+      lavaAgent.state = "ragdoll_launched";
+      lavaAgent.stateTimer = 3.0;
+      lavaAgent.vy = -8;
+    }
+    bunker.trashBins.push({
+      id: 99,
+      x: 0,
+      y: 0.5,
+      z: -10,
+      vx: 0,
+      vy: -8,
+      vz: 0,
+      rotX: 0,
+      rotZ: 0,
+      vRotX: 4,
+      vRotZ: 4,
+      blasted: true,
+      acornsSpilled: true,
+    });
+    bunker.brownAcorns.push({
+      id: 9999,
+      x: 0,
+      y: 0.5,
+      z: -10,
+      vx: 0,
+      vy: -8,
+      vz: 0,
+      grounded: false,
+      dynamic: true,
+      collected: false,
+      bobPhase: 0,
+    });
+    for (let i = 0; i < 60; i += 1) {
+      bunker.step(1 / 60, makeInput());
+    }
+    expect(lavaAgent?.state).toBe("defeated");
+    expect(lavaAgent?.y).toBeGreaterThanOrEqual(-1.5);
+    const lavaBin = bunker.trashBins[bunker.trashBins.length - 1];
+    expect(lavaBin?.y).toBeGreaterThanOrEqual(-1.5);
+    expect(lavaBin?.vy).toBe(0);
+    const lavaAcorn = bunker.brownAcorns[bunker.brownAcorns.length - 1];
+    expect(lavaAcorn?.collected).toBe(true);
+  });
+
+  it("#7 & #8: final shot does not same-frame auto-reload, and defeat early-returns before pickups", () => {
+    // 1. Final round shot while holding triggerRight must NOT spend a reload circle on the exact shot frame
+    const sim = new SquirrelSimulation(false, "cookout-cul-de-sac", null);
+    sim.step(1 / 60, makeInput());
+    sim.setAmmo(1, 3.0);
+    sim.player.fireCooldown = 0;
+    sim.consumeEvents();
+    sim.step(
+      1 / 60,
+      makeInput({ justPressed: { triggerRight: true }, held: { triggerRight: true } }),
+    );
+    expect(sim.getCurrentAmmo()).toBe(0);
+    expect(sim.player.reloadingTimer).toBe(0);
+    expect(sim.player.reloadCircles).toBeGreaterThan(2.9);
+    const shotEvents = sim.consumeEvents();
+    expect(shotEvents.some((e) => e.type === "weapon-fired")).toBe(true);
+    expect(shotEvents.some((e) => e.type === "reload-start")).toBe(false);
+
+    // 2. Defeat from lava on the same frame as standing at a Golden Acorn must NOT overwrite defeat with victory
+    const bunker = new SquirrelSimulation(false, "secret-bunker", null);
+    bunker.step(1 / 60, makeInput());
+    const unlockedIdx = bunker.goldenAcorns.findIndex((g) => g.lockKind === "none");
+    expect(unlockedIdx).toBeGreaterThanOrEqual(0);
+    // Collect every golden acorn except the unlocked one
+    for (let i = 0; i < bunker.goldenAcorns.length; i += 1) {
+      if (i !== unlockedIdx) {
+        bunker.collectGoldenAcorn(i);
+      }
+    }
+    const lastAcorn = bunker.goldenAcorns[unlockedIdx];
+    expect(lastAcorn).toBeDefined();
+    if (lastAcorn) {
+      bunker.player.hp = 1;
+      bunker.player.invulnTimer = 0;
+      // Place player in lava right below the unlocked golden acorn (adjust acorn y so pickup overlaps lava death)
+      (lastAcorn as { y: number }).y = 0.25;
+      bunker.setPose(lastAcorn.x, 0.05, lastAcorn.z, 0, 0);
+      bunker.consumeEvents();
+      bunker.step(1 / 60, makeInput());
+      expect(bunker.mode).toBe("defeat");
+      const evs = bunker.consumeEvents();
+      expect(evs.some((e) => e.type === "defeat")).toBe(true);
+      expect(evs.some((e) => e.type === "victory")).toBe(false);
+    }
+  });
+
+  it("#9 & #13: Boss Tank blocks LOS/agent-bullets, cover blocks tank weak-points, and muzzle clamps against thin fences", () => {
+    // 1. Boss Tank hull blocks LOS and agent-bullets, and solid cover blocks Boss Tank weak-point hitscan
+    const hangar = new SquirrelSimulation(false, "fathers-tank-hangar", null);
+    hangar.step(1 / 60, makeInput());
+    const tank = hangar.bossTank;
+    expect(tank).not.toBeNull();
+    if (tank) {
+      // LOS across tank hull center (y=0.9 < hullTopY 1.65) is blocked
+      expect(hangar.hasLineOfSight(tank.x - 5, 0.9, tank.z, tank.x + 5, 0.9, tank.z)).toBe(false);
+
+      // Agent bullet traveling through tank hull toward player stops at hull and deals 0 damage
+      hangar.setPose(tank.x + 4.5, 0.4, tank.z, 0, 0);
+      const hpBefore = hangar.player.hp;
+      hangar.projectiles.push({
+        id: 9201,
+        kind: "agent-bullet",
+        x: tank.x - 4.0,
+        y: 0.9,
+        z: tank.z,
+        vx: 24,
+        vy: 0,
+        vz: 0,
+        ttl: 2.0,
+        damage: 1,
+      });
+      for (let i = 0; i < 20; i += 1) {
+        hangar.step(1 / 60, makeInput());
+      }
+      expect(hangar.player.hp).toBe(hpBefore);
+
+      // Cover block directly in front of tank prevents shooting tank tread through cover
+      hangar.setBossTankStunned();
+      const hatchHpBefore = tank.phaseHp;
+      // Place cover-sw ([-16.5,-12.5], y=0..2.2, z=[-16.5,-13.0]) between player and tank by moving tank right behind cover-sw
+      tank.x = -14.5;
+      tank.z = -11.4;
+      hangar.setPose(-14.5 - 0.54, 0.2, -17.5, 0, 0.22);
+      hangar.setWeapon("pistol");
+      hangar.player.fireCooldown = 0;
+      hangar.step(
+        1 / 60,
+        makeInput({ justPressed: { triggerRight: true }, held: { triggerRight: true } }),
+      );
+      expect(tank.phaseHp).toBe(hatchHpBefore);
+    }
+
+    // 2. #13: Standing flush against thin picket fence (x=-14.75..-14.25, z=-18.5..-13.2) with Shotgun (muzzleForward=0.78m) cannot hit Agent on opposite side
+    const sim = new SquirrelSimulation(false, "cookout-cul-de-sac", null);
+    sim.giveAllWeapons();
+    sim.setWeapon("shotgun");
+    sim.step(1 / 60, makeInput());
+    const agent = sim.agents[0];
+    expect(agent).toBeDefined();
+    if (agent) {
+      agent.x = -15.3;
+      agent.y = 0;
+      agent.z = -15.5;
+      agent.hp = 100;
+      // Player stands flush on east side of fence (x = -13.97, radius 0.28 touches -14.25) facing west (-PI/2)
+      sim.setPose(-13.97, 0, -15.5, -Math.PI / 2, 0);
+      sim.player.fireCooldown = 0;
+      sim.step(
+        1 / 60,
+        makeInput({ justPressed: { triggerRight: true }, held: { triggerRight: true } }),
+      );
+      expect(agent.hp).toBe(100);
+    }
+  });
+
+  it("#14, #15 & #16: single-pellet spread applies, takedown zeros dashTimer, menu exit skips ui-back, and camera scratch avoids allocations", () => {
+    const sim = new SquirrelSimulation(false, "cookout-cul-de-sac", null);
+    sim.step(1 / 60, makeInput());
+
+    // #14: Pistol hipfire applies non-zero spread (hit point deviates slightly from exact straight line)
+    sim.setPose(0, 0.5, -28, 0, 0);
+    sim.consumeEvents();
+    sim.step(
+      1 / 60,
+      makeInput({ justPressed: { triggerRight: true }, held: { triggerRight: true } }),
+    );
+    const fired = sim.consumeEvents().find((e) => e.type === "weapon-fired");
+    expect(fired?.type).toBe("weapon-fired");
+    if (fired?.type === "weapon-fired") {
+      const lateralDev =
+        Math.abs(fired.hitX - fired.originX) + Math.abs(fired.hitY - fired.originY);
+      expect(lateralDev).toBeGreaterThan(0.01);
+    }
+
+    // #15: startTakedown zeros active dashTimer
+    sim.player.dashTimer = 0.18;
+    sim.triggerTakedownState();
+    expect(sim.player.dashTimer).toBe(0);
+
+    // #15: exit to launcher does not emit ui-back; selectMenuLevel emits ui-move
+    sim.reset(true);
+    sim.consumeEvents();
+    expect(sim.selectMenuLevel("secret-bunker")).toBe(true);
+    expect(sim.consumeEvents().some((e) => e.type === "ui-move")).toBe(true);
+
+    sim.consumeEvents();
+    sim.activateMenuOption("launcher");
+    expect(sim.returnToLauncherRequested).toBe(true);
+    expect(sim.consumeEvents().some((e) => e.type === "ui-back")).toBe(false);
+
+    // #16: computeThirdPersonCamera & clampCameraAgainstSolids populate caller scratch object in place
+    const camScratch = {
+      camX: 0,
+      camY: 0,
+      camZ: 0,
+      targetX: 0,
+      targetY: 0,
+      targetZ: 0,
+      pivotX: 0,
+      pivotY: 0,
+      pivotZ: 0,
+      fov: 0,
+    };
+    const res = computeThirdPersonCamera(sim.player, sim.level.solids, camScratch);
+    expect(res).toBe(camScratch);
+    expect(camScratch.fov).toBeGreaterThan(0);
+
+    const vecScratch = { x: 0, y: 0, z: 0 };
+    const clamped = clampCameraAgainstSolids(
+      0,
+      1,
+      -28,
+      0,
+      1.5,
+      -31,
+      sim.level.solids,
+      0.28,
+      vecScratch,
+    );
+    expect(clamped).toBe(vecScratch);
+    expect(vecScratch.z).toBeCloseTo(-31, 4);
   });
 });

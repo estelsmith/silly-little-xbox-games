@@ -90,6 +90,43 @@ def new_mesh_object(
     return obj
 
 
+def new_mixed_mesh_object(
+    bpy: Any,
+    name: str,
+    bm_smooth: bmesh.types.BMesh,
+    bm_flat: bmesh.types.BMesh,
+    mat: Any,
+    parent: Any | None = None,
+) -> Any:
+    """Combine smooth and flat geometry sharing one material & parent into a single draw call."""
+    bmesh.ops.recalc_face_normals(bm_smooth, faces=bm_smooth.faces)
+    bmesh.ops.recalc_face_normals(bm_flat, faces=bm_flat.faces)
+    for f in bm_smooth.faces:
+        f.smooth = True
+    for f in bm_flat.faces:
+        f.smooth = False
+    bm_flat.verts.index_update()
+    vert_map = {v.index: bm_smooth.verts.new(v.co) for v in bm_flat.verts}
+    for f in bm_flat.faces:
+        try:
+            nf = bm_smooth.faces.new([vert_map[v.index] for v in f.verts])
+            nf.smooth = False
+        except ValueError:
+            pass
+    bm_flat.free()
+
+    mesh = bpy.data.meshes.new(name)
+    bm_smooth.to_mesh(mesh)
+    bm_smooth.free()
+    mesh.update()
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.scene.collection.objects.link(obj)
+    obj.data.materials.append(mat)
+    if parent is not None:
+        obj.parent = parent
+    return obj
+
+
 def merge_tmp(bm: bmesh.types.BMesh, tmp: bmesh.types.BMesh) -> None:
     tmp.verts.index_update()
     vert_map = {v.index: bm.verts.new(v.co) for v in tmp.verts}
@@ -118,7 +155,7 @@ def add_box(
             tmp,
             geom=list(tmp.edges),
             offset=bevel,
-            segments=2,
+            segments=1,
             affect="EDGES",
             clamp_overlap=True,
         )
@@ -241,8 +278,8 @@ def add_sculpted_head(
     brow ridge, recessed eye sockets, cheekbones, nose bridge, lips, and jaw align cleanly
     in both 3/4 and side profile with zero box seams.
     """
-    u_seg = 30 if myers_mask else 24
-    v_seg = 22 if myers_mask else 18
+    u_seg = 22 if myers_mask else 18
+    v_seg = 16 if myers_mask else 13
     base_rx = (0.118 if myers_mask else 0.114) * scale
     base_ry = (0.130 if myers_mask else 0.122) * scale
     base_rz = (0.156 if myers_mask else 0.140) * scale
@@ -333,8 +370,8 @@ def add_sculpted_head(
         add_uv_sphere(
             bm,
             0.030 * scale,
-            segments=10,
-            rings=8,
+            segments=8,
+            rings=6,
             loc=(sx * ear_x, 0.012 * scale, (center_z - 0.008) * scale),
             rot=(0.0, sx * 0.16, sx * -0.18),
             scale=(0.36, 0.70, 1.22),
@@ -355,8 +392,8 @@ def add_sculpted_hand(
     add_uv_sphere(
         bm,
         0.046 * scale,
-        segments=12,
-        rings=10,
+        segments=8,
+        rings=6,
         loc=(lx, ly, lz),
         scale=(0.82, 0.96, 1.12),
     )
@@ -365,8 +402,8 @@ def add_sculpted_hand(
         add_uv_sphere(
             bm,
             0.040 * scale,
-            segments=10,
-            rings=8,
+            segments=8,
+            rings=6,
             loc=(lx + x_sign * 0.014 * scale, ly - 0.022 * scale, lz - 0.022 * scale),
             scale=(0.72, 1.08, 0.78),
         )
@@ -374,8 +411,8 @@ def add_sculpted_hand(
         add_uv_sphere(
             bm,
             0.022 * scale,
-            segments=8,
-            rings=6,
+            segments=6,
+            rings=5,
             loc=(lx - x_sign * 0.026 * scale, ly - 0.024 * scale, lz + 0.018 * scale),
             rot=(0.35, 0.0, 0.0),
             scale=(0.75, 1.35, 0.75),
@@ -385,16 +422,16 @@ def add_sculpted_hand(
         add_uv_sphere(
             bm,
             0.036 * scale,
-            segments=10,
-            rings=8,
+            segments=8,
+            rings=6,
             loc=(lx, ly - 0.012 * scale, lz - 0.042 * scale),
             scale=(0.78, 0.68, 1.15),
         )
         add_uv_sphere(
             bm,
             0.019 * scale,
-            segments=8,
-            rings=6,
+            segments=6,
+            rings=5,
             loc=(lx - x_sign * 0.032 * scale, ly - 0.020 * scale, lz - 0.008 * scale),
             rot=(0.2, 0.0, x_sign * 0.35),
             scale=(0.75, 0.85, 1.35),
@@ -667,8 +704,8 @@ def build_the_shape(bpy: Any) -> None:
 
 def add_hockey_mask_shell(bm: bmesh.types.BMesh, center_z: float = 0.200) -> None:
     """Sculpt a contoured curved fiberglass hockey mask sitting snugly over the front face (-Y)."""
-    u_seg = 24
-    v_seg = 18
+    u_seg = 18
+    v_seg = 14
     tmp = bmesh.new()
     bmesh.ops.create_uvsphere(tmp, u_segments=u_seg, v_segments=v_seg, radius=1.0)
     # Keep front hemisphere shell (ny < 0.14) and thicken slightly into a smooth contoured mask plate
@@ -779,11 +816,10 @@ def build_jason_slasher(bpy: Any) -> None:
             (0.0, 0.022, 0.60, 0.126, 0.112),
             (0.0, 0.030, 0.685, 0.136, 0.122),
         ],
-        segments=16,
+        segments=14,
     )
-    new_mesh_object(bpy, "JasonUtilityJacket", bm_jacket, mat_jacket, parent=torso_pivot, smooth=True)
 
-    # Crisp canvas front jacket panels, lapels & utility pockets (flat-shaded so pockets aren't puffy)
+    # Crisp canvas front jacket panels, lapels & utility pockets (flat-shaded, merged into JasonUtilityJacket)
     bm_jacket_panels = bmesh.new()
     for sx in (-1.0, 1.0):
         add_box(bm_jacket_panels, (0.148, 0.030, 0.53), loc=(sx * 0.140, -0.140, 0.30), bevel=0.005)
@@ -798,7 +834,9 @@ def build_jason_slasher(bpy: Any) -> None:
         add_box(bm_jacket_panels, (0.110, 0.022, 0.026), loc=(sx * 0.150, -0.160, 0.222), bevel=0.003)
         add_box(bm_jacket_panels, (0.096, 0.018, 0.100), loc=(sx * 0.140, -0.156, 0.425), bevel=0.004)
         add_box(bm_jacket_panels, (0.102, 0.022, 0.024), loc=(sx * 0.140, -0.158, 0.474), bevel=0.003)
-    new_mesh_object(bpy, "JasonJacketPanels", bm_jacket_panels, mat_jacket, parent=torso_pivot, smooth=False)
+    new_mixed_mesh_object(
+        bpy, "JasonUtilityJacket", bm_jacket, bm_jacket_panels, mat_jacket, parent=torso_pivot
+    )
 
     # Heavy belt & buckle around waist
     bm_belt = bmesh.new()
@@ -1315,7 +1353,7 @@ def add_ghost_mask_shell(
 ) -> None:
     """Sculpt an elongated stark white weeping-scream mask facing -Y with hollow cheeks & long chin."""
     tmp = bmesh.new()
-    bmesh.ops.create_uvsphere(tmp, u_segments=26, v_segments=18, radius=1.0)
+    bmesh.ops.create_uvsphere(tmp, u_segments=20, v_segments=14, radius=1.0)
     # Keep only the front facial mask shell (rear sits cleanly inside the deep black hood)
     rear_verts = [v for v in tmp.verts if v.co.y > 0.14]
     if rear_verts:
@@ -1453,14 +1491,13 @@ def build_ghost_slasher(bpy: Any) -> None:
             (0.0, 0.012, 0.20, 0.114, 0.120),
             (0.0, 0.016, 0.30, 0.098, 0.106),
         ],
-        segments=16,
+        segments=14,
     )
-    new_mesh_object(bpy, "GhostHoodInner", bm_void_head, mat_void, parent=head_pivot, smooth=True)
 
     # Outer sculpted deep arched hood wrapping over crown, framing cheeks, and sweeping back smoothly
     bm_hood = bmesh.new()
     tmp_hood = bmesh.new()
-    bmesh.ops.create_uvsphere(tmp_hood, u_segments=26, v_segments=18, radius=1.0)
+    bmesh.ops.create_uvsphere(tmp_hood, u_segments=20, v_segments=14, radius=1.0)
     front_cut = [v for v in tmp_hood.verts if v.co.y < -0.58 and -0.82 < v.co.z < 0.72]
     if front_cut:
         bmesh.ops.delete(tmp_hood, geom=front_cut, context="VERTS")
@@ -1494,7 +1531,7 @@ def build_ghost_slasher(bpy: Any) -> None:
             (0.0, 0.022, 0.06, 0.140, 0.132),
             (0.0, 0.026, 0.13, 0.128, 0.128),
         ],
-        segments=18,
+        segments=14,
     )
     new_mesh_object(bpy, "GhostHood", bm_hood, mat_robe, parent=head_pivot, smooth=True)
 
@@ -1504,48 +1541,48 @@ def build_ghost_slasher(bpy: Any) -> None:
     new_mesh_object(bpy, "GhostMask", bm_mask, mat_mask, parent=head_pivot, smooth=True)
 
     # Iconic weeping teardrop eyes, small dark nostrils, and tall elongated screaming 'O' mouth
-    bm_features = bmesh.new()
+    # Merged into bm_void_head (same head_pivot & mat_void) to save a draw call!
     for sx in (-1.0, 1.0):
         # Upper-inner eye socket + outer drooping weeping teardrop wing
         add_uv_sphere(
-            bm_features,
+            bm_void_head,
             0.026,
-            segments=12,
-            rings=8,
+            segments=10,
+            rings=7,
             loc=(sx * 0.036, -0.124, 0.226),
             rot=(0.0, sx * 0.34, sx * -0.18),
             scale=(1.08, 0.42, 1.18),
         )
         add_uv_sphere(
-            bm_features,
+            bm_void_head,
             0.020,
-            segments=10,
-            rings=8,
+            segments=8,
+            rings=6,
             loc=(sx * 0.056, -0.114, 0.205),
             rot=(0.0, sx * 0.56, sx * -0.30),
             scale=(0.92, 0.40, 1.38),
         )
         # Angled narrow dark nostrils
         add_uv_sphere(
-            bm_features,
+            bm_void_head,
             0.0085,
-            segments=8,
-            rings=6,
+            segments=6,
+            rings=5,
             loc=(sx * 0.013, -0.136, 0.168),
             rot=(0.0, sx * -0.22, 0.0),
             scale=(0.68, 0.44, 1.55),
         )
     # Iconic long narrow screaming oval mouth stretching down the chin
     add_uv_sphere(
-        bm_features,
+        bm_void_head,
         0.034,
-        segments=14,
-        rings=10,
+        segments=10,
+        rings=8,
         loc=(0.0, -0.118, 0.094),
         rot=(-0.10, 0.0, 0.0),
         scale=(0.56, 0.42, 1.98),
     )
-    new_mesh_object(bpy, "GhostMaskFeatures", bm_features, mat_void, parent=head_pivot, smooth=True)
+    new_mesh_object(bpy, "GhostHeadVoid", bm_void_head, mat_void, parent=head_pivot, smooth=True)
 
     # --- Left Draped Robe Sleeve + Jagged Hanging Cloth Streamers + Black Gloved Hand ---
     bm_arm_l = bmesh.new()
@@ -1600,21 +1637,18 @@ def build_ghost_slasher(bpy: Any) -> None:
 
     bm_hand_r = bmesh.new()
     add_sculpted_hand(bm_hand_r, loc=(-0.025, -0.17, -0.52), scale=1.05, x_sign=-1.0, gripping=True)
-    new_mesh_object(bpy, "GhostHandRight", bm_hand_r, mat_leather, parent=arm_right_pivot, smooth=True)
-
-    # Buck 120-style Hunting Knife mounted in right gloved hand pointing forward (-Y)
-    bm_handle = bmesh.new()
+    # Buck 120-style Hunting Knife grip merged into GhostHandRight (same arm_right_pivot & mat_leather)
     add_cylinder(
-        bm_handle,
+        bm_hand_r,
         0.019,
         0.017,
         0.135,
-        segments=12,
+        segments=10,
         loc=(-0.025, -0.178, -0.524),
         rot=(math.pi / 2 - 0.14, 0.0, 0.0),
         scale=(0.82, 1.18, 1.0),
     )
-    new_mesh_object(bpy, "HuntingKnifeGrip", bm_handle, mat_leather, parent=arm_right_pivot, smooth=True)
+    new_mesh_object(bpy, "GhostHandRight", bm_hand_r, mat_leather, parent=arm_right_pivot, smooth=True)
 
     bm_blade = bmesh.new()
     # Gleaming chrome pommel cap + curved crossguard + slender clip-point hunting blade

@@ -17,6 +17,7 @@ import { DigSoundPlayer } from "./sound.ts";
 import { WorldRenderer } from "./worldRenderer.ts";
 
 const FIXED_STEP_SECONDS = 1 / 60;
+const MAX_MOUSE_LOOK_DELTA_PX = 120;
 
 export interface ImDigginYourHoleOptions {
   readonly engineFactory?: (canvas: HTMLCanvasElement) => AbstractEngine;
@@ -45,6 +46,7 @@ export function mountImDigginYourHole(
   return mountBabylonGame(container, context, {
     gameId: GAME_ID,
     clearColor: new Color4(0.46, 0.77, 0.96, 1),
+    stencil: false,
     engineFactory: options.engineFactory,
     setup({ scene, canvas, fittedWidth, fittedHeight }) {
       const storage = options.storage !== undefined ? options.storage : getBrowserStorage();
@@ -61,6 +63,7 @@ export function mountImDigginYourHole(
       let wasPointerLocked =
         typeof document !== "undefined" && document.pointerLockElement === canvas;
       let intentionalPointerUnlock = false;
+      let pointerLockBlocked = false;
 
       const releasePointerLock = (): void => {
         if (typeof document !== "undefined" && document.pointerLockElement === canvas) {
@@ -148,6 +151,7 @@ export function mountImDigginYourHole(
           return;
         }
         if (
+          !pointerLockBlocked &&
           typeof document !== "undefined" &&
           document.pointerLockElement !== canvas &&
           typeof canvas.requestPointerLock === "function"
@@ -165,16 +169,33 @@ export function mountImDigginYourHole(
           document.pointerLockElement !== canvas &&
           typeof canvas.requestPointerLock === "function"
         ) {
-          sim.digLockUntilRelease = true;
+          if (!pointerLockBlocked) {
+            sim.digLockUntilRelease = true;
+          }
           try {
             const result: unknown = canvas.requestPointerLock();
-            if (result && typeof (result as Promise<void>).catch === "function") {
-              void (result as Promise<void>).catch(() => {});
+            if (result && typeof (result as Promise<void>).then === "function") {
+              void (result as Promise<void>).then(
+                () => {
+                  pointerLockBlocked = false;
+                },
+                () => {
+                  pointerLockBlocked = true;
+                  sim.digLockUntilRelease = false;
+                },
+              );
             }
           } catch {
-            // Headless or browser-blocked pointer lock
+            // Headless, WebView2-blocked, or post-Escape cooldown pointer lock rejection
+            pointerLockBlocked = true;
+            sim.digLockUntilRelease = false;
           }
         }
+      };
+
+      const handlePointerLockError = (): void => {
+        pointerLockBlocked = true;
+        sim.digLockUntilRelease = false;
       };
 
       const handlePointerLockChange = (): void => {
@@ -189,6 +210,7 @@ export function mountImDigginYourHole(
           }
         } else if (isLocked) {
           intentionalPointerUnlock = false;
+          pointerLockBlocked = false;
         }
         wasPointerLocked = isLocked;
       };
@@ -200,7 +222,11 @@ export function mountImDigginYourHole(
         const isLocked = typeof document !== "undefined" && document.pointerLockElement === canvas;
         const isRightDrag = (event.buttons & 2) !== 0;
         if (isLocked || isRightDrag) {
-          sim.applyMouseLook(event.movementX, event.movementY);
+          const rawX = Number.isFinite(event.movementX) ? event.movementX : 0;
+          const rawY = Number.isFinite(event.movementY) ? event.movementY : 0;
+          const dx = Math.max(-MAX_MOUSE_LOOK_DELTA_PX, Math.min(MAX_MOUSE_LOOK_DELTA_PX, rawX));
+          const dy = Math.max(-MAX_MOUSE_LOOK_DELTA_PX, Math.min(MAX_MOUSE_LOOK_DELTA_PX, rawY));
+          sim.applyMouseLook(dx, dy);
         }
       };
 
@@ -210,6 +236,7 @@ export function mountImDigginYourHole(
       }
       if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
         document.addEventListener("pointerlockchange", handlePointerLockChange);
+        document.addEventListener("pointerlockerror", handlePointerLockError);
       }
       if (typeof window !== "undefined") {
         window.addEventListener("mousemove", handleMouseMove);
@@ -472,6 +499,7 @@ export function mountImDigginYourHole(
             typeof document.removeEventListener === "function"
           ) {
             document.removeEventListener("pointerlockchange", handlePointerLockChange);
+            document.removeEventListener("pointerlockerror", handlePointerLockError);
           }
           releasePointerLock();
           context.input.setMouseRightAsTriggerLeft?.(true);

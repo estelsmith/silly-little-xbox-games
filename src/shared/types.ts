@@ -18,6 +18,7 @@ export interface GameContext {
 
 export interface CustomGameContext extends GameContext {
   readonly pollInput: () => InputSnapshot;
+  readonly isCancelled?: () => boolean;
 }
 
 export interface GameRuntimeHandle {

@@ -10,6 +10,7 @@ import {
 import type { StorageLike } from "../../shared/storage.ts";
 import { GAME_ID, PATRON_SPAWNS } from "./config.ts";
 import { mountPaintTheBarRed } from "./index.ts";
+import { LEVEL_MODEL_IDS } from "./modelCatalog.ts";
 
 interface MockCanvasHandle {
   readonly canvas: HTMLCanvasElement;
@@ -184,7 +185,7 @@ describe("mountPaintTheBarRed", () => {
     expect(initialState?.["levelTitle"]).toBe("Biker Bar");
     expect(initialState?.["mode"]).toBe("menu");
     expect(initialState?.["aliveCount"]).toBe(PATRON_SPAWNS.length);
-    expect(initialState?.["totalModels"]).toBe(20);
+    expect(initialState?.["totalModels"]).toBe(LEVEL_MODEL_IDS["biker-bar"].length);
     expect(initialState?.["modelsReady"]).toBe(true);
     expect(initialState?.["activeLights"]).toBe(4);
 
@@ -502,7 +503,7 @@ describe("mountPaintTheBarRed", () => {
     );
 
     expect(debug.getState()?.["levelId"]).toBe("biker-bar");
-    expect(debug.getState()?.["totalModels"]).toBe(20);
+    expect(debug.getState()?.["totalModels"]).toBe(LEVEL_MODEL_IDS["biker-bar"].length);
     expect(elementsByLevelCard.size).toBe(3);
 
     // 1. Clicking Prison scenario card switches level via BarHud onSelectLevel callback
@@ -817,6 +818,34 @@ describe("mountPaintTheBarRed", () => {
       inputCtrl.setJustPressed({});
       inputCtrl.setHeld({});
       expect(inputCtrl.rumble).toHaveBeenCalled();
+
+      // Verify clicking pointer-lock prompt mousedown + click while calm latches attackLockUntilRelease
+      // and clears heavy charge without firing a melee swing or igniting the brawl!
+      actions?.["resetRun"]?.(false);
+      expect(debug.getState()?.["brawlActive"]).toBe(false);
+      byAttr.get("pointer-lock")?.dispatch("mousedown");
+      byAttr.get("pointer-lock")?.dispatch("click");
+      inputCtrl.setHeld({ triggerRight: true });
+      debug.invoke("stepFrame");
+      inputCtrl.setHeld({});
+      debug.invoke("stepFrame");
+      expect(debug.getState()?.["brawlActive"]).toBe(false);
+
+      // Verify pausing freezes renderer blood VFX (activeBloodVoxels does not decay while paused)
+      actions?.["spawnTestChaos"]?.(4);
+      const voxelsBeforePause = Number(debug.getState()?.["activeBloodVoxels"] ?? 0);
+      expect(voxelsBeforePause).toBeGreaterThan(0);
+      actions?.["setPhase"]?.("paused");
+      for (let i = 0; i < 6; i += 1) {
+        debug.invoke("stepFrame");
+      }
+      expect(Number(debug.getState()?.["activeBloodVoxels"] ?? 0)).toBe(voxelsBeforePause);
+
+      // Verify opening Debug Panel suppresses Esc/pause and menu/end inputs
+      actions?.["setPhase"]?.("playing");
+      actions?.["setDebugPanelPaused"]?.(true);
+      expect(debug.getState()?.["debugPanelPaused"]).toBe(true);
+      actions?.["setDebugPanelPaused"]?.(false);
 
       // Test returnToLauncher action directly
       actions?.["returnToLauncher"]?.();

@@ -163,21 +163,20 @@ export class HighwayHud {
 
   constructor(scene: Scene, callbacks: HighwayHudCallbacks) {
     // --- Left HUD Panel (Hull Armor & Heavy Weapon) ---
+    const sidePanelRect = new Rectangle({
+      width: PANEL_W,
+      height: PANEL_H,
+      color: COLOR_PANEL_BG,
+      strokeColor: COLOR_PANEL_BORDER,
+      lineWidth: 2,
+    });
     const leftPanel = new Actor({
       pos: vec(LEFT_PANEL_X, TOP_PANEL_Y),
       z: 50,
       coordPlane: CoordPlane.Screen,
     });
     optimizeStaticActor(leftPanel, { screenSpace: true });
-    leftPanel.graphics.use(
-      new Rectangle({
-        width: PANEL_W,
-        height: PANEL_H,
-        color: COLOR_PANEL_BG,
-        strokeColor: COLOR_PANEL_BORDER,
-        lineWidth: 2,
-      }),
-    );
+    leftPanel.graphics.use(sidePanelRect);
     scene.add(leftPanel);
 
     const hullTitleLabel = createUiLabel({
@@ -406,15 +405,7 @@ export class HighwayHud {
       coordPlane: CoordPlane.Screen,
     });
     optimizeStaticActor(rightPanel, { screenSpace: true });
-    rightPanel.graphics.use(
-      new Rectangle({
-        width: PANEL_W,
-        height: PANEL_H,
-        color: COLOR_PANEL_BG,
-        strokeColor: COLOR_PANEL_BORDER,
-        lineWidth: 2,
-      }),
-    );
+    rightPanel.graphics.use(sidePanelRect);
     scene.add(rightPanel);
 
     const speedTitleLabel = createUiLabel({
@@ -619,6 +610,8 @@ export class HighwayHud {
         this.speedFillRect.color = speedColor;
         this.speedValueLabel.font.color = speedColor;
       }
+    }
+    if (mph !== this.lastSpeedLabelMph) {
       const elapsedSpeedMs = (state.elapsedSec - this.lastSpeedTextTimeSec) * 1000;
       if (
         this.lastSpeedLabelMph < 0 ||

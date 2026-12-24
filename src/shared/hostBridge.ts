@@ -73,7 +73,77 @@ function parseButton(
   return { pressed: value["pressed"] };
 }
 
+const DEFAULT_GAMEPAD_BUTTON_COUNT = 16;
+const DEFAULT_GAMEPAD_AXIS_COUNT = 4;
+const COMPACT_TUPLE_LENGTH = 7;
+
+function parseCompactGamepadTuple(value: unknown): GamepadLike | null {
+  if (!Array.isArray(value) || value.length < COMPACT_TUPLE_LENGTH) {
+    return null;
+  }
+  const mask: unknown = value[0];
+  const lx: unknown = value[1];
+  const ly: unknown = value[2];
+  const rx: unknown = value[3];
+  const ry: unknown = value[4];
+  const lt: unknown = value[5];
+  const rt: unknown = value[6];
+  if (
+    typeof mask !== "number" ||
+    !Number.isFinite(mask) ||
+    typeof lx !== "number" ||
+    !Number.isFinite(lx) ||
+    typeof ly !== "number" ||
+    !Number.isFinite(ly) ||
+    typeof rx !== "number" ||
+    !Number.isFinite(rx) ||
+    typeof ry !== "number" ||
+    !Number.isFinite(ry) ||
+    typeof lt !== "number" ||
+    !Number.isFinite(lt) ||
+    typeof rt !== "number" ||
+    !Number.isFinite(rt)
+  ) {
+    return null;
+  }
+
+  const bitmask = mask | 0;
+  const buttons: { readonly pressed: boolean; readonly value?: number }[] = [];
+  for (let i = 0; i < DEFAULT_GAMEPAD_BUTTON_COUNT; i += 1) {
+    const pressed = (bitmask & (1 << i)) !== 0;
+    if (i === 6) {
+      buttons.push({ pressed, value: lt });
+    } else if (i === 7) {
+      buttons.push({ pressed, value: rt });
+    } else {
+      buttons.push({ pressed });
+    }
+  }
+
+  return {
+    connected: true,
+    mapping: "standard",
+    buttons,
+    axes: [lx, ly, rx, ry],
+  };
+}
+
+function createDisconnectedGamepadLike(): GamepadLike {
+  return {
+    connected: false,
+    mapping: "standard",
+    buttons: Array.from({ length: DEFAULT_GAMEPAD_BUTTON_COUNT }, () => ({ pressed: false })),
+    axes: [0, 0, 0, 0],
+  };
+}
+
 function parseGamepadLike(value: unknown): GamepadLike | null {
+  if (value === null) {
+    return createDisconnectedGamepadLike();
+  }
+  if (Array.isArray(value)) {
+    return parseCompactGamepadTuple(value);
+  }
   if (!isRecord(value)) {
     return null;
   }
@@ -122,8 +192,19 @@ export interface MutableGamepadSlot {
   readonly axes: number[];
 }
 
-const DEFAULT_GAMEPAD_BUTTON_COUNT = 16;
-const DEFAULT_GAMEPAD_AXIS_COUNT = 4;
+export function resetMutableGamepadSlot(slot: MutableGamepadSlot, disconnected = true): void {
+  if (disconnected) {
+    slot.connected = false;
+  }
+  slot.mapping = "standard";
+  for (const button of slot.buttons) {
+    button.pressed = false;
+    button.value = undefined;
+  }
+  for (let i = 0; i < slot.axes.length; i += 1) {
+    slot.axes[i] = 0;
+  }
+}
 
 export function createMutableGamepadPool(slotCount: number): readonly MutableGamepadSlot[] {
   return Array.from({ length: slotCount }, () => ({
@@ -137,7 +218,84 @@ export function createMutableGamepadPool(slotCount: number): readonly MutableGam
   }));
 }
 
+function writeCompactTupleIntoSlot(value: readonly unknown[], slot: MutableGamepadSlot): boolean {
+  if (value.length < COMPACT_TUPLE_LENGTH) {
+    return false;
+  }
+  const mask: unknown = value[0];
+  const lx: unknown = value[1];
+  const ly: unknown = value[2];
+  const rx: unknown = value[3];
+  const ry: unknown = value[4];
+  const lt: unknown = value[5];
+  const rt: unknown = value[6];
+  if (
+    typeof mask !== "number" ||
+    !Number.isFinite(mask) ||
+    typeof lx !== "number" ||
+    !Number.isFinite(lx) ||
+    typeof ly !== "number" ||
+    !Number.isFinite(ly) ||
+    typeof rx !== "number" ||
+    !Number.isFinite(rx) ||
+    typeof ry !== "number" ||
+    !Number.isFinite(ry) ||
+    typeof lt !== "number" ||
+    !Number.isFinite(lt) ||
+    typeof rt !== "number" ||
+    !Number.isFinite(rt)
+  ) {
+    return false;
+  }
+
+  slot.connected = true;
+  slot.mapping = "standard";
+  const bitmask = mask | 0;
+  const targetButtons = slot.buttons;
+  for (let i = 0; i < DEFAULT_GAMEPAD_BUTTON_COUNT; i += 1) {
+    const pressed = (bitmask & (1 << i)) !== 0;
+    const numericVal = i === 6 ? lt : i === 7 ? rt : undefined;
+    const existing = targetButtons[i];
+    if (existing) {
+      existing.pressed = pressed;
+      existing.value = numericVal;
+    } else {
+      targetButtons.push({ pressed, value: numericVal });
+    }
+  }
+  for (let i = DEFAULT_GAMEPAD_BUTTON_COUNT; i < targetButtons.length; i += 1) {
+    const existing = targetButtons[i];
+    if (existing) {
+      existing.pressed = false;
+      existing.value = undefined;
+    }
+  }
+
+  const targetAxes = slot.axes;
+  const tupleAxes = [lx, ly, rx, ry];
+  for (let i = 0; i < DEFAULT_GAMEPAD_AXIS_COUNT; i += 1) {
+    const axis = tupleAxes[i] ?? 0;
+    if (i < targetAxes.length) {
+      targetAxes[i] = axis;
+    } else {
+      targetAxes.push(axis);
+    }
+  }
+  for (let i = DEFAULT_GAMEPAD_AXIS_COUNT; i < targetAxes.length; i += 1) {
+    targetAxes[i] = 0;
+  }
+
+  return true;
+}
+
 function writeGamepadLikeIntoSlot(value: unknown, slot: MutableGamepadSlot): boolean {
+  if (value === null) {
+    resetMutableGamepadSlot(slot, true);
+    return true;
+  }
+  if (Array.isArray(value)) {
+    return writeCompactTupleIntoSlot(value, slot);
+  }
   if (!isRecord(value)) {
     return false;
   }
@@ -239,7 +397,7 @@ export function parseNativeGamepadMessageInto(
   for (let i = writtenCount; i < targetSlots.length; i += 1) {
     const slot = targetSlots[i];
     if (slot) {
-      slot.connected = false;
+      resetMutableGamepadSlot(slot, true);
     }
   }
 

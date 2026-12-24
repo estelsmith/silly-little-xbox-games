@@ -32,7 +32,11 @@ import { createPickupEntity } from "../entities/pickupEntity.ts";
 import { createPlayerEntity } from "../entities/playerEntity.ts";
 import { createSpawnTelegraphEntity } from "../entities/spawnTelegraphEntity.ts";
 import { createStageHazardEntity } from "../entities/stageHazardEntity.ts";
-import { createStageOverlayEntity, getStageFloorGraphic } from "../entities/stageOverlayEntity.ts";
+import {
+  createStageFloorEntity,
+  createStageOverlayEntity,
+  getSpeakerStackGraphic,
+} from "../entities/stageOverlayEntity.ts";
 import { createShockwaveRingEntity } from "../entities/vfxEntity.ts";
 import { StageHazardComponent } from "../components/stageHazardComponent.ts";
 import { MatchState } from "../state/matchState.ts";
@@ -40,7 +44,7 @@ import { ENCORE_PERKS } from "../state/perks.ts";
 import { getPerkIconGraphic } from "./perkIcons.ts";
 import { RiffAndReloadScene } from "./riffAndReloadScene.ts";
 import {
-  createMagazineGraphic,
+  createMutableMagazineGraphic,
   getGrenadeHudIconGraphic,
   getWeaponIconGraphic,
 } from "./weaponHudIcons.ts";
@@ -395,9 +399,11 @@ describe("RiffAndReloadScene, DebugHandle, and Overlays", () => {
   it("renders aim overlay, stage floor/overlay, grenade warning ring, and all perk icons cleanly", () => {
     const drawLine = vi.fn();
     const drawCircle = vi.fn();
+    const drawRectangle = vi.fn();
     const fakeGfxCtx = {
       drawLine,
       drawCircle,
+      drawRectangle,
     } as unknown as ExcaliburGraphicsContext;
 
     const state = new MatchState();
@@ -418,10 +424,15 @@ describe("RiffAndReloadScene, DebugHandle, and Overlays", () => {
     weapon.startReload();
     aimOverlay.graphics.onPostDraw?.(fakeGfxCtx, 16);
 
-    const stageFloor = getStageFloorGraphic();
-    expect(stageFloor.width).toBe(1280);
-    stageFloor.flagDirty();
-    stageFloor.rasterize();
+    const stageFloor = createStageFloorEntity();
+    stageFloor.graphics.onPostDraw?.(fakeGfxCtx, 16);
+    expect(drawRectangle).toHaveBeenCalledTimes(3);
+    expect(stageFloor.children).toHaveLength(4);
+    const speakerSprite = getSpeakerStackGraphic();
+    expect(speakerSprite.width).toBe(24);
+    expect(speakerSprite.height).toBe(78);
+    speakerSprite.flagDirty();
+    speakerSprite.rasterize();
     const stageOverlay = createStageOverlayEntity(state);
     stageOverlay.graphics.onPostDraw?.(fakeGfxCtx, 16);
 
@@ -436,20 +447,25 @@ describe("RiffAndReloadScene, DebugHandle, and Overlays", () => {
     }
 
     // Rasterize every weapon icon, grenade HUD icon, and single/double-stack magazine state
+    const mutableMag = createMutableMagazineGraphic({
+      weaponId: "pistol",
+      currentAmmo: WEAPON_STATS.pistol.magSize,
+      maxAmmo: WEAPON_STATS.pistol.magSize,
+      visualState: "normal",
+    });
     for (const weaponId of ALL_WEAPON_IDS) {
       for (const visualState of ["normal", "amped", "reloading", "jammed"] as const) {
         const icon = getWeaponIconGraphic(weaponId, visualState);
         icon.flagDirty();
         icon.rasterize();
       }
-      const mag = createMagazineGraphic({
+      mutableMag.update(
         weaponId,
-        currentAmmo: Math.max(0, WEAPON_STATS[weaponId].magSize - 2),
-        maxAmmo: WEAPON_STATS[weaponId].magSize,
-        visualState: weaponId === "smg" ? "amped" : "normal",
-      });
-      mag.flagDirty();
-      mag.rasterize();
+        Math.max(0, WEAPON_STATS[weaponId].magSize - 2),
+        WEAPON_STATS[weaponId].magSize,
+        weaponId === "smg" ? "amped" : "normal",
+      );
+      mutableMag.canvas.rasterize();
     }
     for (const filled of [true, false]) {
       const grenadeIcon = getGrenadeHudIconGraphic(filled);
@@ -859,10 +875,22 @@ describe("RiffAndReloadScene, DebugHandle, and Overlays", () => {
       0,
     );
 
-    // 5. onDeactivate() clears all 12 module-level graphic caches
-    const floorBefore = getStageFloorGraphic();
+    // 5. onDeactivate() clears all module-level graphic caches and Pause cards are lazily built on Pause
+    expect(
+      scene.actors.find((a) => a.name === "pause-controls-card")?.graphics.current,
+    ).toBeUndefined();
+    debug.invoke("togglePause");
+    scene.onPreUpdate(fakeEngine, 16);
     const pauseControlsBefore = scene.actors.find((a) => a.name === "pause-controls-card")?.graphics
       .current;
+    expect(pauseControlsBefore).toBeDefined();
+    debug.invoke("togglePause");
+    scene.onPreUpdate(fakeEngine, 16);
+    expect(
+      scene.actors.find((a) => a.name === "pause-controls-card")?.graphics.current,
+    ).toBeUndefined();
+
+    const speakerBefore = getSpeakerStackGraphic();
     const perkIconBefore = getPerkIconGraphic("steady_hands", 28);
     const weaponIconBefore = getWeaponIconGraphic("pistol", "normal");
     const grenadeHudBefore = getGrenadeHudIconGraphic(true);
@@ -884,7 +912,7 @@ describe("RiffAndReloadScene, DebugHandle, and Overlays", () => {
 
     scene.onDeactivate();
 
-    expect(getStageFloorGraphic() !== floorBefore).toBe(true);
+    expect(getSpeakerStackGraphic() !== speakerBefore).toBe(true);
     expect(getPerkIconGraphic("steady_hands", 28) !== perkIconBefore).toBe(true);
     expect(getWeaponIconGraphic("pistol", "normal") !== weaponIconBefore).toBe(true);
     expect(getGrenadeHudIconGraphic(true) !== grenadeHudBefore).toBe(true);
@@ -910,11 +938,11 @@ describe("RiffAndReloadScene, DebugHandle, and Overlays", () => {
       true,
     );
 
-    // Re-activating rebuilds cleared pause guide cards and verifies gamepad promotion sets aimMode="gamepad"
+    // Re-activating rebuilds cleared pause guide cards lazily when entering Pause
     scene.onActivate();
-    const pauseControlsAfter = scene.actors.find((a) => a.name === "pause-controls-card")?.graphics
-      .current;
-    expect(pauseControlsAfter !== pauseControlsBefore).toBe(true);
+    expect(
+      scene.actors.find((a) => a.name === "pause-controls-card")?.graphics.current,
+    ).toBeUndefined();
 
     // Leave P1 (kbm), join P2 (gp:0), then startFromLobby promotes gp:0 -> P1 with aimMode="gamepad"
     const lobbyP1 = scene.actors.find(
@@ -1047,6 +1075,84 @@ describe("RiffAndReloadScene, DebugHandle, and Overlays", () => {
       debug.invoke("stepFrame");
       expect(grenade.pos.x).toBeGreaterThan(400);
     }
+
+    scene.onDeactivate();
+  });
+
+  it("blocks mouse clicks on Game Over buttons during gameOverInputLockoutSec and detaches lobby card canvases on leaving lobby", () => {
+    const input = createTestInput();
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+    const scene = new RiffAndReloadScene({
+      input: input.reader,
+      returnToLauncher,
+      debug,
+      getAudioContext: () => null,
+    });
+    const fakeEngine = {
+      drawWidth: 1280,
+      drawHeight: 720,
+      canvas: { style: { cursor: "default" } },
+      input: { pointers: { primary: { lastWorldPos: null } } },
+      stats: { currFrame: { actors: { killed: 0 } } },
+    } as unknown as Engine;
+    Object.defineProperty(scene, "engine", { configurable: true, value: fakeEngine });
+
+    scene.onInitialize(fakeEngine);
+    scene.onActivate();
+    scene.onPreUpdate(fakeEngine, 16);
+
+    // Lobby cards are attached while in Lobby
+    const lobbyP1 = scene.actors.find((a) => a.name === "lobby-p1-card");
+    const lobbyP2 = scene.actors.find((a) => a.name === "lobby-p2-card");
+    const lobbyHint = scene.actors.find((a) => a.name === "lobby-hint-bar");
+    expect(lobbyP1?.graphics.current).toBeDefined();
+    expect(lobbyP2?.graphics.current).toBeDefined();
+    expect(lobbyHint?.graphics.current).toBeDefined();
+
+    // Leaving Lobby detaches all 3 lobby card canvases so ~3.67 MB of bitmaps are released
+    debug.invoke("startFromLobby");
+    scene.onPreUpdate(fakeEngine, 16);
+    expect(lobbyP1?.graphics.current).toBeUndefined();
+    expect(lobbyP2?.graphics.current).toBeUndefined();
+    expect(lobbyHint?.graphics.current).toBeUndefined();
+
+    // Kill player via downPlayer (sets non-zero gameOverInputLockoutSec = 0.35s)
+    debug.getActive()?.actions?.["downPlayer"]?.(0);
+    scene.onPreUpdate(fakeEngine, 16);
+    expect(debug.getState()?.["isGameOver"]).toBe(true);
+
+    // Locate Retry and Launcher buttons by their child Label text
+    const retryBtn = scene.actors.find((a) =>
+      a.children.some((c) => c instanceof Label && c.text === "Retry"),
+    );
+    const launcherBtn = scene.actors.find((a) =>
+      a.children.some((c) => c instanceof Label && c.text === "Launcher"),
+    );
+    expect(retryBtn).toBeDefined();
+    expect(launcherBtn).toBeDefined();
+
+    // Clicking either button during gameOverInputLockoutSec must be ignored
+    retryBtn?.emit("pointerdown", {} as never);
+    retryBtn?.emit("pointerup", {} as never);
+    expect(debug.getState()?.["isGameOver"]).toBe(true);
+
+    launcherBtn?.emit("pointerdown", {} as never);
+    launcherBtn?.emit("pointerup", {} as never);
+    expect(returnToLauncher).not.toHaveBeenCalled();
+
+    // Once lockout expires (400ms), clicking Retry restarts cleanly and Launcher exits cleanly
+    scene.onPreUpdate(fakeEngine, 400);
+    retryBtn?.emit("pointerdown", {} as never);
+    retryBtn?.emit("pointerup", {} as never);
+    expect(debug.getState()?.["isGameOver"]).toBe(false);
+
+    debug.getActive()?.actions?.["downPlayer"]?.(0);
+    scene.onPreUpdate(fakeEngine, 16);
+    scene.onPreUpdate(fakeEngine, 400);
+    launcherBtn?.emit("pointerdown", {} as never);
+    launcherBtn?.emit("pointerup", {} as never);
+    expect(returnToLauncher).toHaveBeenCalledOnce();
 
     scene.onDeactivate();
   });

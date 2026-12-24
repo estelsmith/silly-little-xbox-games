@@ -53,6 +53,10 @@ export class FrogControlSystem extends System {
     this.laneQuery = world.query([LaneObjectComponent]);
   }
 
+  clearScratch(): void {
+    this.liveLaneActors.length = 0;
+  }
+
   override onUpdate(elapsedMs: number): void {
     if (!this.state.isFrogControllable()) {
       return;

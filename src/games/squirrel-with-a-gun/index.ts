@@ -67,6 +67,7 @@ export function mountSquirrelWithAGun(
       let wasPointerLocked =
         typeof document !== "undefined" && document.pointerLockElement === canvas;
       let intentionalPointerUnlock = false;
+      let pointerLockBlocked = false;
 
       const isPointerLocked = (): boolean =>
         typeof document !== "undefined" && document.pointerLockElement === canvas;
@@ -89,222 +90,253 @@ export function mountSquirrelWithAGun(
         }
       };
 
+      const playedSoundKeys = new Set<string>();
+
       const dispatchEvents = (events: readonly SimEvent[]): void => {
         renderer.handleEvents(events);
+        playedSoundKeys.clear();
+        let rumbleDurationMs = 0;
+        let rumbleWeak = 0;
+        let rumbleStrong = 0;
+
+        const playOnce = (key: string, fn: () => void): void => {
+          if (playedSoundKeys.has(key)) {
+            return;
+          }
+          playedSoundKeys.add(key);
+          fn();
+        };
+
+        const queueRumble = (
+          durationMs: number,
+          weakMagnitude: number,
+          strongMagnitude: number,
+        ): void => {
+          if (durationMs > rumbleDurationMs) rumbleDurationMs = durationMs;
+          if (weakMagnitude > rumbleWeak) rumbleWeak = weakMagnitude;
+          if (strongMagnitude > rumbleStrong) rumbleStrong = strongMagnitude;
+        };
+
         for (const ev of events) {
           switch (ev.type) {
             case "weapon-fired": {
-              sound.playWeaponFire(ev.weaponId);
-              const heavy = ev.weaponId === "shotgun" || ev.weaponId === "rocket";
-              context.input.rumble?.({
-                durationMs: heavy ? 175 : ev.weaponId === "smg" ? 55 : 95,
-                weakMagnitude: heavy ? 0.85 : ev.weaponId === "smg" ? 0.32 : 0.45,
-                strongMagnitude: heavy ? 0.78 : ev.weaponId === "smg" ? 0.16 : 0.25,
+              playOnce(`weapon-fired:${ev.weaponId}`, () => {
+                sound.playWeaponFire(ev.weaponId);
               });
+              const heavy = ev.weaponId === "shotgun" || ev.weaponId === "rocket";
+              queueRumble(
+                heavy ? 175 : ev.weaponId === "smg" ? 55 : 95,
+                heavy ? 0.85 : ev.weaponId === "smg" ? 0.32 : 0.45,
+                heavy ? 0.78 : ev.weaponId === "smg" ? 0.16 : 0.25,
+              );
               break;
             }
             case "reload-start":
-              sound.playReloadStart();
+              playOnce("reload-start", () => {
+                sound.playReloadStart();
+              });
               break;
             case "reload-complete":
-              sound.playReloadComplete();
+              playOnce("reload-complete", () => {
+                sound.playReloadComplete();
+              });
               break;
             case "acorn-pickup":
-              sound.playAcornPickup(ev.golden);
+              playOnce(ev.golden ? "acorn-golden" : "acorn-brown", () => {
+                sound.playAcornPickup(ev.golden);
+              });
               if (ev.golden) {
-                context.input.rumble?.({
-                  durationMs: 240,
-                  weakMagnitude: 0.55,
-                  strongMagnitude: 0.65,
-                });
+                queueRumble(240, 0.55, 0.65);
               }
               break;
             case "weapon-unlock":
-              sound.playAcornPickup(true);
-              context.input.rumble?.({
-                durationMs: 180,
-                weakMagnitude: 0.5,
-                strongMagnitude: 0.45,
+              playOnce("weapon-unlock", () => {
+                sound.playAcornPickup(true);
               });
+              queueRumble(180, 0.5, 0.45);
               break;
             case "agent-alert":
-              sound.playAgentAlert();
+              playOnce("agent-alert", () => {
+                sound.playAgentAlert();
+              });
               break;
             case "agent-hit":
-              sound.playAgentHit(ev.crit);
+              playOnce(ev.crit ? "agent-hit:crit" : "agent-hit:body", () => {
+                sound.playAgentHit(ev.crit);
+              });
               if (ev.crit || ev.staggered) {
-                context.input.rumble?.({
-                  durationMs: 110,
-                  weakMagnitude: 0.48,
-                  strongMagnitude: 0.3,
-                });
+                queueRumble(110, 0.48, 0.3);
               }
               break;
             case "squirrel-bite":
-              sound.playBite();
-              context.input.rumble?.({
-                durationMs: 130,
-                weakMagnitude: 0.6,
-                strongMagnitude: 0.45,
+              playOnce("squirrel-bite", () => {
+                sound.playBite();
               });
+              queueRumble(130, 0.6, 0.45);
               break;
             case "takedown-start":
-              sound.playTakedownStart();
-              context.input.rumble?.({
-                durationMs: 160,
-                weakMagnitude: 0.45,
-                strongMagnitude: 0.6,
+              playOnce("takedown-start", () => {
+                sound.playTakedownStart();
               });
+              queueRumble(160, 0.45, 0.6);
               break;
             case "takedown-impact":
-              sound.playTakedownImpact();
-              context.input.rumble?.({
-                durationMs: 280,
-                weakMagnitude: 0.85,
-                strongMagnitude: 0.95,
+              playOnce("takedown-impact", () => {
+                sound.playTakedownImpact();
               });
+              queueRumble(280, 0.85, 0.95);
               break;
             case "explosion":
-              sound.playExplosion();
-              context.input.rumble?.({
-                durationMs: 260,
-                weakMagnitude: 0.82,
-                strongMagnitude: 0.9,
+              playOnce("explosion", () => {
+                sound.playExplosion();
               });
+              queueRumble(260, 0.82, 0.9);
               break;
             case "umbrella-bounce":
-              sound.playUmbrellaBounce();
-              context.input.rumble?.({
-                durationMs: 120,
-                weakMagnitude: 0.42,
-                strongMagnitude: 0.35,
+              playOnce("umbrella-bounce", () => {
+                sound.playUmbrellaBounce();
               });
+              queueRumble(120, 0.42, 0.35);
               break;
             case "trash-bin-hit":
-              sound.playAgentHit(false);
+              playOnce("trash-bin-hit", () => {
+                sound.playAgentHit(false);
+              });
               break;
             case "target-hit":
-              sound.playTargetHit(ev.wingCleared);
-              context.input.rumble?.({
-                durationMs: ev.wingCleared ? 200 : 85,
-                weakMagnitude: ev.wingCleared ? 0.55 : 0.32,
-                strongMagnitude: ev.wingCleared ? 0.5 : 0.18,
+              playOnce(ev.wingCleared ? "target-hit:clear" : "target-hit", () => {
+                sound.playTargetHit(ev.wingCleared);
               });
+              queueRumble(
+                ev.wingCleared ? 200 : 85,
+                ev.wingCleared ? 0.55 : 0.32,
+                ev.wingCleared ? 0.5 : 0.18,
+              );
               break;
             case "water-splash":
-              sound.playWaterSplash();
-              context.input.rumble?.({
-                durationMs: 95,
-                weakMagnitude: 0.32,
-                strongMagnitude: 0.18,
+              playOnce("water-splash", () => {
+                sound.playWaterSplash();
               });
+              queueRumble(95, 0.32, 0.18);
               break;
             case "slide-complete":
-              sound.playSlideWhoosh(ev.allCompleted);
-              context.input.rumble?.({
-                durationMs: ev.allCompleted ? 240 : 140,
-                weakMagnitude: ev.allCompleted ? 0.6 : 0.42,
-                strongMagnitude: ev.allCompleted ? 0.65 : 0.32,
+              playOnce(ev.allCompleted ? "slide-complete:all" : "slide-complete", () => {
+                sound.playSlideWhoosh(ev.allCompleted);
               });
+              queueRumble(
+                ev.allCompleted ? 240 : 140,
+                ev.allCompleted ? 0.6 : 0.42,
+                ev.allCompleted ? 0.65 : 0.32,
+              );
               break;
             case "hazard-respawn":
-              if (ev.kind === "lava") {
-                sound.playLavaSizzle();
-              } else {
-                sound.playPlayerDamaged();
-              }
-              context.input.rumble?.({
-                durationMs: 220,
-                weakMagnitude: 0.72,
-                strongMagnitude: 0.78,
+              playOnce(`hazard-respawn:${ev.kind}`, () => {
+                if (ev.kind === "lava") {
+                  sound.playLavaSizzle();
+                } else {
+                  sound.playPlayerDamaged();
+                }
               });
+              queueRumble(220, 0.72, 0.78);
               break;
             case "tank-fire":
-              sound.playTankCannon();
-              context.input.rumble?.({
-                durationMs: 210,
-                weakMagnitude: 0.65,
-                strongMagnitude: 0.8,
+              playOnce("tank-fire", () => {
+                sound.playTankCannon();
               });
+              queueRumble(210, 0.65, 0.8);
               break;
             case "tank-tread-hit":
-              sound.playAgentHit(ev.destroyed);
-              context.input.rumble?.({
-                durationMs: ev.destroyed ? 180 : 85,
-                weakMagnitude: ev.destroyed ? 0.65 : 0.38,
-                strongMagnitude: ev.destroyed ? 0.6 : 0.22,
+              playOnce(ev.destroyed ? "tank-tread-hit:destroyed" : "tank-tread-hit", () => {
+                sound.playAgentHit(ev.destroyed);
               });
+              queueRumble(
+                ev.destroyed ? 180 : 85,
+                ev.destroyed ? 0.65 : 0.38,
+                ev.destroyed ? 0.6 : 0.22,
+              );
               break;
             case "tank-stunned":
-              sound.playTankStun();
-              context.input.rumble?.({
-                durationMs: 260,
-                weakMagnitude: 0.68,
-                strongMagnitude: 0.78,
+              playOnce("tank-stunned", () => {
+                sound.playTankStun();
               });
+              queueRumble(260, 0.68, 0.78);
               break;
             case "tank-hatch-hit":
               if (ev.defeated) {
-                sound.playTankDefeated();
-                context.input.rumble?.({
-                  durationMs: 380,
-                  weakMagnitude: 0.85,
-                  strongMagnitude: 0.95,
+                playOnce("tank-hatch-hit:defeated", () => {
+                  sound.playTankDefeated();
                 });
+                queueRumble(380, 0.85, 0.95);
               } else {
-                sound.playTankHatchHit(ev.phaseCleared);
-                context.input.rumble?.({
-                  durationMs: ev.phaseCleared ? 280 : 110,
-                  weakMagnitude: ev.phaseCleared ? 0.75 : 0.5,
-                  strongMagnitude: ev.phaseCleared ? 0.85 : 0.35,
+                playOnce(ev.phaseCleared ? "tank-hatch-hit:clear" : "tank-hatch-hit", () => {
+                  sound.playTankHatchHit(ev.phaseCleared);
                 });
+                queueRumble(
+                  ev.phaseCleared ? 280 : 110,
+                  ev.phaseCleared ? 0.75 : 0.5,
+                  ev.phaseCleared ? 0.85 : 0.35,
+                );
               }
               break;
             case "player-damaged":
-              sound.playPlayerDamaged();
-              context.input.rumble?.({
-                durationMs: 200,
-                weakMagnitude: 0.72,
-                strongMagnitude: 0.82,
+              playOnce("player-damaged", () => {
+                sound.playPlayerDamaged();
               });
+              queueRumble(200, 0.72, 0.82);
               break;
             case "player-dash":
-              sound.playDash();
+              playOnce("player-dash", () => {
+                sound.playDash();
+              });
               break;
             case "player-jump":
-              sound.playJump();
+              playOnce("player-jump", () => {
+                sound.playJump();
+              });
               break;
             case "vault-unlocked":
-              sound.playAcornPickup(true);
+              playOnce("vault-unlocked", () => {
+                sound.playAcornPickup(true);
+              });
               break;
             case "victory":
-              sound.playVictory();
-              context.input.rumble?.({
-                durationMs: 320,
-                weakMagnitude: 0.55,
-                strongMagnitude: 0.7,
+              playOnce("victory", () => {
+                sound.playVictory();
               });
+              queueRumble(320, 0.55, 0.7);
               break;
             case "defeat":
-              sound.playDefeat();
-              context.input.rumble?.({
-                durationMs: 300,
-                weakMagnitude: 0.6,
-                strongMagnitude: 0.8,
+              playOnce("defeat", () => {
+                sound.playDefeat();
               });
+              queueRumble(300, 0.6, 0.8);
               break;
             case "ui-move":
-              context.uiSounds?.playMove();
+              playOnce("ui-move", () => {
+                context.uiSounds?.playMove();
+              });
               break;
             case "ui-confirm":
-              context.uiSounds?.playConfirm();
+              playOnce("ui-confirm", () => {
+                context.uiSounds?.playConfirm();
+              });
               break;
             case "ui-back":
-              context.uiSounds?.playBack();
+              playOnce("ui-back", () => {
+                context.uiSounds?.playBack();
+              });
               break;
             case "agent-shot":
               break;
           }
+        }
+
+        if (rumbleDurationMs > 0) {
+          context.input.rumble?.({
+            durationMs: rumbleDurationMs,
+            weakMagnitude: rumbleWeak,
+            strongMagnitude: rumbleStrong,
+          });
         }
       };
 
@@ -313,6 +345,7 @@ export function mountSquirrelWithAGun(
           return;
         }
         if (
+          !pointerLockBlocked &&
           typeof document !== "undefined" &&
           document.pointerLockElement !== canvas &&
           typeof canvas.requestPointerLock === "function"
@@ -331,16 +364,33 @@ export function mountSquirrelWithAGun(
           document.pointerLockElement !== canvas &&
           typeof canvas.requestPointerLock === "function"
         ) {
-          fireLockUntilRelease = true;
+          if (!pointerLockBlocked) {
+            fireLockUntilRelease = true;
+          }
           try {
             const result: unknown = canvas.requestPointerLock();
-            if (result && typeof (result as Promise<void>).catch === "function") {
-              void (result as Promise<void>).catch(() => {});
+            if (result && typeof (result as Promise<void>).then === "function") {
+              void (result as Promise<void>).then(
+                () => {
+                  pointerLockBlocked = false;
+                },
+                () => {
+                  pointerLockBlocked = true;
+                  fireLockUntilRelease = false;
+                },
+              );
             }
           } catch {
-            // Headless or browser-blocked pointer lock
+            // Headless, WebView2-blocked, or post-Escape cooldown pointer lock rejection
+            pointerLockBlocked = true;
+            fireLockUntilRelease = false;
           }
         }
+      };
+
+      const handlePointerLockError = (): void => {
+        pointerLockBlocked = true;
+        fireLockUntilRelease = false;
       };
 
       const handlePointerLockChange = (): void => {
@@ -360,6 +410,7 @@ export function mountSquirrelWithAGun(
           }
         } else if (locked) {
           intentionalPointerUnlock = false;
+          pointerLockBlocked = false;
         }
         wasPointerLocked = locked;
       };
@@ -380,6 +431,7 @@ export function mountSquirrelWithAGun(
       }
       if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
         document.addEventListener("pointerlockchange", handlePointerLockChange);
+        document.addEventListener("pointerlockerror", handlePointerLockError);
       }
       if (typeof window !== "undefined") {
         window.addEventListener("mousemove", handleMouseMove);
@@ -710,6 +762,7 @@ export function mountSquirrelWithAGun(
             typeof document.removeEventListener === "function"
           ) {
             document.removeEventListener("pointerlockchange", handlePointerLockChange);
+            document.removeEventListener("pointerlockerror", handlePointerLockError);
           }
           releasePointerLock();
           if (typeof canvas.removeEventListener === "function") {

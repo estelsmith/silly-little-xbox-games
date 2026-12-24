@@ -28,26 +28,35 @@ describe("PauseGameOverOverlay", () => {
     const onResume = vi.fn();
     const onRestart = vi.fn();
     const onReturnToLauncher = vi.fn();
+    const createControlsCard = vi.fn(() =>
+      createPauseControlsCardCanvas({
+        rows: [{ action: "Move", tokens: [{ glyph: "LS" }] }],
+        rowStartY: 86,
+        rowStepY: 48,
+      }),
+    );
+    const createTipsCard = vi.fn(() =>
+      createPauseTipsCardCanvas({
+        tips: [{ title: "TIP", colorHex: "#fde047", line1: ["A"], line2: ["B"] }],
+      }),
+    );
     const overlay = new PauseGameOverOverlay({
       scene,
       width: 1280,
       height: 720,
       gameOverTitle: "GAME OVER",
       line3Color: Color.fromHex("#38bdf8"),
-      createControlsCard: () =>
-        createPauseControlsCardCanvas({
-          rows: [{ action: "Move", tokens: [{ glyph: "LS" }] }],
-          rowStartY: 86,
-          rowStepY: 48,
-        }),
-      createTipsCard: () =>
-        createPauseTipsCardCanvas({
-          tips: [{ title: "TIP", colorHex: "#fde047", line1: ["A"], line2: ["B"] }],
-        }),
+      createControlsCard,
+      createTipsCard,
       callbacks: { onResume, onRestart, onReturnToLauncher },
     });
 
+    expect(createControlsCard).not.toHaveBeenCalled();
+    expect(createTipsCard).not.toHaveBeenCalled();
+
     overlay.sync({ showPause: true, showGameOver: false });
+    expect(createControlsCard).toHaveBeenCalledTimes(1);
+    expect(createTipsCard).toHaveBeenCalledTimes(1);
     expect(overlay.getPauseFocusIndex()).toBe(0);
 
     const justPressed = createEmptyActionMap();
@@ -80,6 +89,7 @@ describe("PauseGameOverOverlay", () => {
     handlePauseOverlayInput(input, overlay, uiSounds, onResume, onReturnToLauncher);
     expect(onResume).toHaveBeenCalledOnce();
 
+    // Hiding pause automatically releases pause guide cards; showing pause again rebuilds them
     overlay.sync({
       showPause: false,
       showGameOver: true,
@@ -88,6 +98,12 @@ describe("PauseGameOverOverlay", () => {
       line3Text: "SECTOR 2",
       line4Text: "KILLS: 5",
     });
+
+    overlay.sync({ showPause: true, showGameOver: false });
+    expect(createControlsCard).toHaveBeenCalledTimes(2);
+    expect(createTipsCard).toHaveBeenCalledTimes(2);
+
+    overlay.sync({ showPause: false, showGameOver: true });
 
     justPressed.cancel = false;
     justPressed.confirm = true;

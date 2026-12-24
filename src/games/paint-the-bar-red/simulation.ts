@@ -6,8 +6,10 @@ import {
   type StorageLike,
 } from "../../shared/storage.ts";
 import {
+  getCeilingHeightAt,
   getFloorHeightAt,
   getZoneAt,
+  hasLineOfSight,
   isInBackroom,
   raycastWallHit,
   resolveMovement,
@@ -1039,6 +1041,18 @@ export class BrawlSimulation {
       const dy = Math.abs(patron.y - this.playerY);
       const dist = Math.hypot(dx, dz);
       if (dist > SHOCKWAVE_RADIUS || dy > 2.6) continue;
+      if (
+        !this.hasClearCombatLine(
+          this.playerX,
+          this.playerY + 1.15,
+          this.playerZ,
+          patron.x,
+          patron.y + 1.15 * patron.heightScale,
+          patron.z,
+        )
+      ) {
+        continue;
+      }
 
       const nx = dist > 1e-4 ? dx / dist : Math.sin(this.playerYaw);
       const nz = dist > 1e-4 ? dz / dist : Math.cos(this.playerYaw);
@@ -1348,11 +1362,25 @@ export class BrawlSimulation {
     this.toast = { text, tone, remainingSec: durationSec };
   }
 
+  private hasClearCombatLine(
+    x1: number,
+    y1: number,
+    z1: number,
+    x2: number,
+    y2: number,
+    z2: number,
+  ): boolean {
+    return hasLineOfSight(x1, y1, z1, x2, y2, z2, this.colliders, true);
+  }
+
   // ============================================================================
   // Main Tick Update
   // ============================================================================
 
   update(dtSec: number, input: InputSnapshot): void {
+    if (this.debugPanelPaused) {
+      return;
+    }
     if (this.mode === "menu") {
       this.updateMenuInput(input);
       this.advanceCalmIdles(Math.max(0, dtSec));
@@ -1492,10 +1520,10 @@ export class BrawlSimulation {
   }
 
   private updateEndInput(input: InputSnapshot): void {
-    if (input.justPressed.up) {
+    if (input.justPressed.left || input.justPressed.dpadLeft || input.justPressed.up) {
       const next = (this.endSelectedIndex - 1 + END_OPTIONS.length) % END_OPTIONS.length;
       this.setEndSelectedIndex(next);
-    } else if (input.justPressed.down) {
+    } else if (input.justPressed.right || input.justPressed.dpadRight || input.justPressed.down) {
       const next = (this.endSelectedIndex + 1) % END_OPTIONS.length;
       this.setEndSelectedIndex(next);
     } else if (input.justPressed.confirm) {
@@ -1578,6 +1606,12 @@ export class BrawlSimulation {
     }
 
     const floorY = getFloorHeightAt(this.playerX, this.playerZ, prevY, this.level);
+    const ceilingY = getCeilingHeightAt(this.playerX, this.playerZ, prevY, this.level);
+    const maxPlayerY = Math.max(floorY, ceilingY - (PLAYER_EYE_HEIGHT + 0.12));
+    if (this.playerY > maxPlayerY) {
+      this.playerY = maxPlayerY;
+      this.playerVy = Math.min(0, this.playerVy);
+    }
     if (this.playerY <= floorY) {
       this.playerY = floorY;
       this.playerVy = 0;
@@ -1662,20 +1696,22 @@ export class BrawlSimulation {
       this.tryPickupTargetedWeapon();
     }
 
-    // Throw Held Weapon (Y / Q)
+    // Throw Held Weapon (Y / Q) — disabled during Berserk (fists override) and mid-swing
     if (
       canAct &&
       input.justPressed.actionTertiary &&
+      this.berserkTimer <= 0 &&
       this.equippedWeapon !== "fists" &&
       this.swingTimer <= 0
     ) {
       this.throwEquippedWeapon();
     }
 
-    // Front Kick (LB / Shift)
+    // Front Kick (LB / Shift) — blocked mid-swing so kick cannot animation-cancel a swing
     if (
       canAct &&
       input.justPressed.bumperLeft &&
+      this.swingTimer <= 0 &&
       this.kickCooldown <= 0 &&
       this.kickTimer <= 0 &&
       (this.berserkTimer > 0 || this.playerStamina >= KICK_STAMINA_COST)
@@ -1776,6 +1812,18 @@ export class BrawlSimulation {
       const nz = dist > 1e-4 ? dz / dist : fwdZ;
       const dot = nx * fwdX + nz * fwdZ;
       if (dot < 0.4 && dist > 0.85) continue;
+      if (
+        !this.hasClearCombatLine(
+          this.playerX,
+          this.playerY + 1.25,
+          this.playerZ,
+          patron.x,
+          patron.y + 1.15 * patron.heightScale,
+          patron.z,
+        )
+      ) {
+        continue;
+      }
       candidates.push({ patron, dist, nx, nz });
     }
 
@@ -1859,6 +1907,9 @@ export class BrawlSimulation {
     if (this.berserkTimer <= 0) {
       this.playerStamina = Math.max(0, this.playerStamina - KICK_STAMINA_COST);
     }
+    this.isBlocking = false;
+    this.isChargingAttack = false;
+    this.heavyChargeSec = 0;
     this.kickTimer = KICK_DURATION_SEC;
     this.kickCooldown = KICK_COOLDOWN_SEC;
     this.kickHitResolved = false;
@@ -1899,6 +1950,18 @@ export class BrawlSimulation {
       const nz = dist > 1e-4 ? dz / dist : fwdZ;
       const dot = nx * fwdX + nz * fwdZ;
       if (dot < 0.45 && dist > 0.85) continue;
+      if (
+        !this.hasClearCombatLine(
+          this.playerX,
+          this.playerY + 1.0,
+          this.playerZ,
+          patron.x,
+          patron.y + 1.0 * patron.heightScale,
+          patron.z,
+        )
+      ) {
+        continue;
+      }
       if (dist < bestDist) {
         bestDist = dist;
         bestPatron = patron;
@@ -1938,10 +2001,17 @@ export class BrawlSimulation {
     if (!this.targetedPickup) {
       return false;
     }
-    const pickup = this.pickups.find((p) => !p.collected && p.id === this.targetedPickup?.id);
+    const pickupIdx = this.pickups.findIndex(
+      (p) => !p.collected && p.id === this.targetedPickup?.id,
+    );
+    const pickup = pickupIdx >= 0 ? this.pickups[pickupIdx] : undefined;
     if (!pickup) {
       return false;
     }
+
+    // Remove collected entry immediately so `this.pickups` never grows unboundedly
+    pickup.collected = true;
+    this.pickups.splice(pickupIdx, 1);
 
     // Drop old weapon at player's feet if currently holding one
     if (this.equippedWeapon !== "fists" && this.weaponDurability > 0) {
@@ -1955,7 +2025,6 @@ export class BrawlSimulation {
       );
     }
 
-    pickup.collected = true;
     this.equippedWeapon = pickup.weaponId;
     this.weaponDurability = pickup.durability;
     this.targetedPickup = null;
@@ -1976,7 +2045,7 @@ export class BrawlSimulation {
   }
 
   throwEquippedWeapon(): boolean {
-    if (this.equippedWeapon === "fists") {
+    if (this.berserkTimer > 0 || this.equippedWeapon === "fists") {
       return false;
     }
     const weaponId = this.equippedWeapon;
@@ -2044,7 +2113,13 @@ export class BrawlSimulation {
       false,
       this.level,
     );
-    const floorY = getFloorHeightAt(safePos.x, safePos.z, y + 0.3, this.level);
+    // Clamp probe elevation below mezzanineSupportY when dropping beneath a balcony/catwalk
+    // so thrown weapons bouncing off walls never snap up onto the upper deck.
+    const probeY =
+      y < this.level.mezzanineSupportY
+        ? Math.min(y + 0.3, this.level.mezzanineSupportY - 0.05)
+        : y + 0.3;
+    const floorY = getFloorHeightAt(safePos.x, safePos.z, probeY, this.level);
     this.pickups.push({
       id: `drop-${String(this.nextDynamicId++)}`,
       weaponId,
@@ -2108,18 +2183,56 @@ export class BrawlSimulation {
       const stepDz = nextZ - prevZ;
       const stepDist = Math.hypot(stepDx, stepDy, stepDz);
 
-      // 1. Check collision against conscious patrons
+      // 1. Raycast walls/obstacles first to cap patron sweep distance (prevents wall-bangs)
+      const wallHit = raycastWallHit(
+        prevX,
+        prevY,
+        prevZ,
+        stepDx,
+        stepDy,
+        stepDz,
+        stepDist + 0.08,
+        this.colliders,
+      );
+      const maxHitDist = wallHit.hit ? Math.min(stepDist, wallHit.distance) : stepDist;
+      const frac = stepDist > 1e-6 ? maxHitDist / stepDist : 0;
+      const segDx = stepDx * frac;
+      const segDy = stepDy * frac;
+      const segDz = stepDz * frac;
+      const segLenSqXZ = segDx * segDx + segDz * segDz;
+
+      // 2. Sweep conscious patrons along [0, maxHitDist] via closest-point-on-segment
       let hitPatron: PatronEntity | null = null;
+      let bestU = Number.POSITIVE_INFINITY;
+      let hitX = nextX;
+      let hitY = nextY;
+      let hitZ = nextZ;
+
       for (const patron of this.patrons) {
         if (patron.state === "downed") continue;
-        const distXZ = Math.hypot(nextX - patron.x, nextZ - patron.z);
+        const u =
+          segLenSqXZ > 1e-8
+            ? Math.max(
+                0,
+                Math.min(1, ((patron.x - prevX) * segDx + (patron.z - prevZ) * segDz) / segLenSqXZ),
+              )
+            : 0;
+        const cx = prevX + segDx * u;
+        const cy = prevY + segDy * u;
+        const cz = prevZ + segDz * u;
+        const distXZ = Math.hypot(cx - patron.x, cz - patron.z);
         if (
           distXZ <= patron.radius + 0.36 &&
-          nextY >= patron.y - 0.1 &&
-          nextY <= patron.y + 1.85 * patron.heightScale
+          cy >= patron.y - 0.1 &&
+          cy <= patron.y + 1.85 * patron.heightScale &&
+          u < bestU &&
+          this.hasClearCombatLine(prevX, prevY, prevZ, patron.x, cy, patron.z)
         ) {
+          bestU = u;
           hitPatron = patron;
-          break;
+          hitX = cx;
+          hitY = cy;
+          hitZ = cz;
         }
       }
 
@@ -2149,9 +2262,9 @@ export class BrawlSimulation {
             type: "weaponBreak",
             weaponId: proj.weaponId,
             material: spec.breakMaterial,
-            x: nextX,
-            y: nextY,
-            z: nextZ,
+            x: hitX,
+            y: hitY,
+            z: hitZ,
           });
         } else {
           this.spawnDroppedPickup(
@@ -2169,17 +2282,7 @@ export class BrawlSimulation {
         continue;
       }
 
-      // 2. Check collision against walls/obstacles
-      const wallHit = raycastWallHit(
-        prevX,
-        prevY,
-        prevZ,
-        stepDx,
-        stepDy,
-        stepDz,
-        stepDist + 0.08,
-        this.colliders,
-      );
+      // 3. Resolve wall, floor, or max-flight termination
       const floorY = getFloorHeightAt(nextX, nextZ, Math.max(prevY, nextY), this.level);
 
       if (wallHit.hit || nextY <= floorY || proj.ageSec >= THROW_MAX_FLIGHT_SEC) {
@@ -2238,6 +2341,9 @@ export class BrawlSimulation {
     }
 
     for (const patron of this.patrons) {
+      if (this.mode !== "playing") {
+        break;
+      }
       if (patron.hitFlashTimer > 0) {
         patron.hitFlashTimer = Math.max(0, patron.hitFlashTimer - dt);
         if (patron.hitFlashTimer === 0 && patron.state !== "downed") {
@@ -2334,8 +2440,20 @@ export class BrawlSimulation {
       const gdz = goalZ - patron.z;
       const gDist = Math.hypot(gdx, gdz);
 
-      // Can attack?
-      if (distXZ <= effectiveRange && Math.abs(dy) <= 1.5 && patron.attackCooldown <= 0) {
+      // Can attack? (requires unobstructed chest-height sightline so patrons never strike through walls)
+      if (
+        distXZ <= effectiveRange &&
+        Math.abs(dy) <= 1.5 &&
+        patron.attackCooldown <= 0 &&
+        this.hasClearCombatLine(
+          patron.x,
+          patron.y + 1.2,
+          patron.z,
+          targetPos.x,
+          targetPos.y + 1.2,
+          targetPos.z,
+        )
+      ) {
         const canWindup =
           patron.targetKind !== "player" ||
           patron.archetype === "boss" ||
@@ -2482,10 +2600,23 @@ export class BrawlSimulation {
       if (Math.abs(pickup.y - patron.y) > 1.35) continue;
       const dist = Math.hypot(pickup.x - patron.x, pickup.z - patron.z);
       if (dist > 2.2) continue;
+      if (
+        !this.hasClearCombatLine(
+          patron.x,
+          patron.y + 1.1,
+          patron.z,
+          pickup.x,
+          pickup.y + 0.25,
+          pickup.z,
+        )
+      ) {
+        continue;
+      }
 
       const deterministicRoll = ((patron.index * 37 + i * 19) % 100) / 100;
       if (deterministicRoll <= arch.weaponScavengeChance) {
         pickup.collected = true;
+        this.pickups.splice(i, 1);
         patron.weaponId = pickup.weaponId;
         patron.weaponDurability = pickup.durability;
         return;
@@ -2511,8 +2642,21 @@ export class BrawlSimulation {
     if (patron.targetKind === "player") {
       const dist = Math.hypot(this.playerX - patron.x, this.playerZ - patron.z);
       const dy = Math.abs(this.playerY - patron.y);
-      if (dist <= reach && dy <= 1.65) {
-        this.applyEnemyStrikeToPlayer(patron, dmg);
+      if (
+        dist <= reach &&
+        dy <= 1.65 &&
+        this.hasClearCombatLine(
+          patron.x,
+          patron.y + 1.2,
+          patron.z,
+          this.playerX,
+          this.playerY + 1.25,
+          this.playerZ,
+        )
+      ) {
+        if (this.applyEnemyStrikeToPlayer(patron, dmg)) {
+          this.consumePatronWeaponDurability(patron);
+        }
       }
       return;
     }
@@ -2525,7 +2669,11 @@ export class BrawlSimulation {
       const dx = rival.x - patron.x;
       const dz = rival.z - patron.z;
       const dist = Math.hypot(dx, dz);
-      if (dist <= reach && Math.abs(rival.y - patron.y) <= 1.6) {
+      if (
+        dist <= reach &&
+        Math.abs(rival.y - patron.y) <= 1.6 &&
+        this.hasClearCombatLine(patron.x, patron.y + 1.2, patron.z, rival.x, rival.y + 1.2, rival.z)
+      ) {
         const nx = dist > 1e-4 ? dx / dist : Math.sin(patron.yaw);
         const nz = dist > 1e-4 ? dz / dist : Math.cos(patron.yaw);
         rival.vx += nx * 2.4;
@@ -2539,11 +2687,46 @@ export class BrawlSimulation {
           staggerSec: 0.25,
           weaponId: patron.weaponId,
         });
+        this.consumePatronWeaponDurability(patron);
       }
     }
   }
 
-  private applyEnemyStrikeToPlayer(attacker: PatronEntity, rawDamage: number): void {
+  private consumePatronWeaponDurability(patron: PatronEntity): void {
+    if (patron.weaponId === "fists") {
+      return;
+    }
+    const spec = getWeaponSpec(patron.weaponId);
+    if (spec.durability <= 0) {
+      return;
+    }
+    patron.weaponDurability = Math.max(0, patron.weaponDurability - 1);
+    if (patron.weaponDurability > 0) {
+      return;
+    }
+    const prevWeapon = patron.weaponId;
+    this.pushEvent({
+      type: "weaponBreak",
+      weaponId: prevWeapon,
+      material: spec.breakMaterial,
+      x: patron.x + Math.sin(patron.yaw) * 0.6,
+      y: patron.y + 1.25,
+      z: patron.z + Math.cos(patron.yaw) * 0.6,
+    });
+    if (spec.transformsOnBreak) {
+      const nextSpec = getWeaponSpec(spec.transformsOnBreak);
+      patron.weaponId = spec.transformsOnBreak;
+      patron.weaponDurability = nextSpec.durability;
+    } else {
+      patron.weaponId = "fists";
+      patron.weaponDurability = 0;
+    }
+  }
+
+  private applyEnemyStrikeToPlayer(attacker: PatronEntity, rawDamage: number): boolean {
+    if (this.mode !== "playing") {
+      return false;
+    }
     // 1. Timed Parry!
     if (this.parryWindowTimer > 0) {
       this.parryWindowTimer = 0;
@@ -2571,7 +2754,7 @@ export class BrawlSimulation {
         y: attacker.y + 1.35,
         z: attacker.z,
       });
-      return;
+      return false;
     }
 
     // 2. Active Block
@@ -2602,6 +2785,7 @@ export class BrawlSimulation {
     if (this.playerHp <= 0) {
       this.setDefeat();
     }
+    return true;
   }
 
   private integratePatronPhysics(patron: PatronEntity, dt: number, checkBowling: boolean): void {
@@ -2675,6 +2859,16 @@ export class BrawlSimulation {
           weaponId: "fists",
         });
       }
+    } else if (
+      patron.grounded &&
+      !patron.bowlingActive &&
+      patron.y - floorY <= 0.35 &&
+      patron.vy <= 0
+    ) {
+      // Stick smoothly when walking down stairs so patrons don't hop down steps
+      patron.y = floorY;
+      patron.vy = 0;
+      patron.fallStartY = floorY;
     } else {
       if (patron.grounded) {
         patron.fallStartY = prevY;
@@ -2754,7 +2948,9 @@ export class BrawlSimulation {
 
     // Progressive damage zone tracking for voxel blood staining
     const zoneIndex =
-      opts.heavy || this.playerPitch > 0.08 ? 0 : this.totalHitsResolved % DAMAGE_ZONES.length;
+      opts.heavy || (opts.byPlayer && this.playerPitch > 0.08)
+        ? 0
+        : this.totalHitsResolved % DAMAGE_ZONES.length;
     const zone: DamageZone = DAMAGE_ZONES[zoneIndex] ?? "torso";
     patron.zoneHits[zone] += 1;
     this.totalHitsResolved += 1;
@@ -2986,6 +3182,18 @@ export class BrawlSimulation {
       if (dist > PICKUP_RANGE) continue;
       const dot = dist > 1e-4 ? (dx * lookX + dy * lookY + dz * lookZ) / dist : 1;
       if (dot < PICKUP_AIM_MIN_DOT && dist > 1.15) continue;
+      if (
+        !this.hasClearCombatLine(
+          this.playerX,
+          eyeY,
+          this.playerZ,
+          pickup.x,
+          pickup.y + 0.25,
+          pickup.z,
+        )
+      ) {
+        continue;
+      }
       const score = dot * 2 - dist * 0.35;
       if (score > bestScore) {
         bestScore = score;
@@ -3023,7 +3231,17 @@ export class BrawlSimulation {
       const dist = Math.hypot(dx, dz);
       if (dist > reach + patron.radius) continue;
       const dot = dist > 1e-4 ? (dx * fwdX + dz * fwdZ) / dist : 1;
-      if (dot >= 0.45 || dist <= 0.85) {
+      if (
+        (dot >= 0.45 || dist <= 0.85) &&
+        this.hasClearCombatLine(
+          this.playerX,
+          this.playerY + 1.25,
+          this.playerZ,
+          patron.x,
+          patron.y + 1.15 * patron.heightScale,
+          patron.z,
+        )
+      ) {
         inRange = true;
         break;
       }

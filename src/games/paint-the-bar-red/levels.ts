@@ -893,6 +893,8 @@ const DISCO_LAYOUT_SPEC: LevelLayoutSpec = {
   mezzanineY: MEZZ_Y,
   mezzanineSupportY: MEZZ_SUPPORT_Y,
   railingVaultY: RAILING_VAULT_Y,
+  mainCeilingY: 6.2,
+  backroomCeilingY: 3.15,
   stageRect: {
     minX: 3.0,
     maxX: 7.8,
@@ -1761,6 +1763,17 @@ function buildPrisonSurfaces(): readonly SurfaceRect[] {
       minApproachY: 0.96 - CLIMB_TOL,
       kind: "kitchen",
     },
+    // Solitary Holding Cell Concrete Bench (climbable)
+    {
+      id: "prison-solitary-bench",
+      minX: 4.595,
+      maxX: 5.445,
+      minZ: 12.5,
+      maxZ: 14.7,
+      heightY: 0.48,
+      minApproachY: 0.48 - CLIMB_TOL,
+      kind: "table",
+    },
   ];
 
   for (const t of PRISON_TABLE_CENTERS) {
@@ -2000,6 +2013,20 @@ function buildPrisonColliders(): readonly BoxCollider[] {
       climbableTop: true,
       kind: "kitchen",
     },
+    // Solitary Holding Cell Concrete Bench (matches levelEnvironments.ts prison-solitary-bench)
+    {
+      id: "prison-solitary-bench",
+      minX: 4.595,
+      maxX: 5.445,
+      minZ: 12.5,
+      maxZ: 14.7,
+      minY: 0,
+      maxY: 0.48,
+      blocksMovement: true,
+      blocksSight: false,
+      climbableTop: true,
+      kind: "table",
+    },
 
     // Under-stair enclosure (starts at Z = 4.2 where stairY = 1.87m, maxY = 1.25m -> 0.62m margin)
     {
@@ -2164,6 +2191,8 @@ const PRISON_LAYOUT_SPEC: LevelLayoutSpec = {
   mezzanineY: MEZZ_Y,
   mezzanineSupportY: MEZZ_SUPPORT_Y,
   railingVaultY: RAILING_VAULT_Y,
+  mainCeilingY: 7.0,
+  backroomCeilingY: 3.25,
   stageRect: {
     minX: 3.8,
     maxX: 9.6,

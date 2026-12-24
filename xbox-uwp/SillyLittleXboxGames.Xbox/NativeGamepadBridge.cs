@@ -18,6 +18,7 @@ namespace SillyLittleXboxGames.Xbox
 
         private struct QuantizedGamepadState
         {
+            public bool Connected;
             public GamepadButtons Buttons;
             public double LeftX;
             public double LeftY;
@@ -28,9 +29,9 @@ namespace SillyLittleXboxGames.Xbox
         }
 
         private readonly object _gamepadsLock = new object();
-        private readonly List<Gamepad> _connectedGamepads = new List<Gamepad>(MaxGamepads);
+        private readonly Gamepad[] _slots = new Gamepad[MaxGamepads];
         private readonly Gamepad[] _workingGamepads = new Gamepad[MaxGamepads];
-        private readonly StringBuilder _builder = new StringBuilder(1024);
+        private readonly StringBuilder _builder = new StringBuilder(256);
         private readonly QuantizedGamepadState[] _currentSnapshot = new QuantizedGamepadState[MaxGamepads];
         private readonly QuantizedGamepadState[] _lastSentSnapshot = new QuantizedGamepadState[MaxGamepads];
         private int _lastSentCount;
@@ -51,11 +52,7 @@ namespace SillyLittleXboxGames.Xbox
             {
                 for (int i = 0; i < initial.Count; i++)
                 {
-                    Gamepad pad = initial[i];
-                    if (pad != null && !_connectedGamepads.Contains(pad))
-                    {
-                        _connectedGamepads.Add(pad);
-                    }
+                    AssignSlotLocked(initial[i]);
                 }
             }
         }
@@ -74,7 +71,10 @@ namespace SillyLittleXboxGames.Xbox
 
             lock (_gamepadsLock)
             {
-                _connectedGamepads.Clear();
+                for (int i = 0; i < _slots.Length; i++)
+                {
+                    _slots[i] = null;
+                }
             }
 
             for (int i = 0; i < _workingGamepads.Length; i++)
@@ -87,6 +87,43 @@ namespace SillyLittleXboxGames.Xbox
         {
             _hasLastSentSnapshot = false;
             _lastSentCount = 0;
+        }
+
+        public string BuildNeutralStateJson()
+        {
+            CopyGamepadSlots(_workingGamepads);
+            int highestConnectedSlot = -1;
+            for (int i = 0; i < MaxGamepads; i++)
+            {
+                if (_workingGamepads[i] != null)
+                {
+                    highestConnectedSlot = i;
+                }
+            }
+
+            int count = highestConnectedSlot + 1;
+            _builder.Clear();
+            _builder.Append("{\"type\":\"gamepad-state\",\"gamepads\":[");
+            for (int i = 0; i < count; i++)
+            {
+                if (i > 0)
+                {
+                    _builder.Append(',');
+                }
+
+                if (_workingGamepads[i] == null)
+                {
+                    _builder.Append("null");
+                }
+                else
+                {
+                    _builder.Append("[0,0,0,0,0,0,0]");
+                }
+            }
+
+            _builder.Append("]}");
+            ResetLastSent();
+            return _builder.ToString();
         }
 
         public void ResetOverlayConfirmState()
@@ -104,26 +141,29 @@ namespace SillyLittleXboxGames.Xbox
 
         public string TryBuildStateJson()
         {
-            int rawCount = CopyActiveGamepads(_workingGamepads);
-            int count = 0;
+            CopyGamepadSlots(_workingGamepads);
+            int highestConnectedSlot = -1;
 
-            for (int i = 0; i < rawCount; i++)
+            for (int i = 0; i < MaxGamepads; i++)
             {
+                Gamepad pad = _workingGamepads[i];
                 GamepadReading reading;
-                if (!TryGetReading(_workingGamepads[i], out reading))
+                if (pad == null || !TryGetReading(pad, out reading))
                 {
+                    _currentSnapshot[i] = default(QuantizedGamepadState);
                     continue;
                 }
 
                 if (HasActiveInput(reading))
                 {
-                    _lastActiveGamepadIndex = count;
+                    _lastActiveGamepadIndex = i;
                 }
 
-                _currentSnapshot[count] = QuantizeReading(reading);
-                count++;
+                _currentSnapshot[i] = QuantizeReading(reading);
+                highestConnectedSlot = i;
             }
 
+            int count = highestConnectedSlot + 1;
             bool changed = !_hasLastSentSnapshot || count != _lastSentCount;
             if (!changed)
             {
@@ -154,7 +194,14 @@ namespace SillyLittleXboxGames.Xbox
 
                 QuantizedGamepadState state = _currentSnapshot[i];
                 _lastSentSnapshot[i] = state;
-                AppendGamepadJson(_builder, state);
+                if (!state.Connected)
+                {
+                    _builder.Append("null");
+                }
+                else
+                {
+                    AppendCompactGamepadJson(_builder, state);
+                }
             }
 
             _builder.Append("]}");
@@ -184,26 +231,38 @@ namespace SillyLittleXboxGames.Xbox
                 return;
             }
 
-            int count = CopyActiveGamepads(_workingGamepads);
-            if (count <= 0)
-            {
-                return;
-            }
+            CopyGamepadSlots(_workingGamepads);
 
-            int targetIndex;
+            int targetIndex = -1;
             if (gamepadIndex.HasValue)
             {
-                if (gamepadIndex.Value < 0 || gamepadIndex.Value >= count)
+                if (gamepadIndex.Value < 0 || gamepadIndex.Value >= MaxGamepads)
                 {
                     return;
                 }
                 targetIndex = gamepadIndex.Value;
             }
+            else if (_lastActiveGamepadIndex >= 0 &&
+                     _lastActiveGamepadIndex < MaxGamepads &&
+                     _workingGamepads[_lastActiveGamepadIndex] != null)
+            {
+                targetIndex = _lastActiveGamepadIndex;
+            }
             else
             {
-                targetIndex = _lastActiveGamepadIndex >= 0 && _lastActiveGamepadIndex < count
-                    ? _lastActiveGamepadIndex
-                    : 0;
+                for (int i = 0; i < MaxGamepads; i++)
+                {
+                    if (_workingGamepads[i] != null)
+                    {
+                        targetIndex = i;
+                        break;
+                    }
+                }
+            }
+
+            if (targetIndex < 0)
+            {
+                return;
             }
 
             Gamepad targetPad = _workingGamepads[targetIndex];
@@ -309,6 +368,31 @@ namespace SillyLittleXboxGames.Xbox
             }
         }
 
+        private void AssignSlotLocked(Gamepad pad)
+        {
+            if (pad == null || _disposed)
+            {
+                return;
+            }
+
+            for (int i = 0; i < MaxGamepads; i++)
+            {
+                if (ReferenceEquals(_slots[i], pad))
+                {
+                    return;
+                }
+            }
+
+            for (int i = 0; i < MaxGamepads; i++)
+            {
+                if (_slots[i] == null)
+                {
+                    _slots[i] = pad;
+                    return;
+                }
+            }
+        }
+
         private void OnGamepadAdded(object sender, Gamepad pad)
         {
             if (pad == null)
@@ -318,10 +402,7 @@ namespace SillyLittleXboxGames.Xbox
 
             lock (_gamepadsLock)
             {
-                if (!_disposed && !_connectedGamepads.Contains(pad))
-                {
-                    _connectedGamepads.Add(pad);
-                }
+                AssignSlotLocked(pad);
             }
         }
 
@@ -334,36 +415,46 @@ namespace SillyLittleXboxGames.Xbox
 
             lock (_gamepadsLock)
             {
-                _connectedGamepads.Remove(pad);
+                for (int i = 0; i < MaxGamepads; i++)
+                {
+                    if (ReferenceEquals(_slots[i], pad))
+                    {
+                        _slots[i] = null;
+                        if (_lastActiveGamepadIndex == i)
+                        {
+                            _lastActiveGamepadIndex = -1;
+                        }
+                        break;
+                    }
+                }
             }
         }
 
-        private int CopyActiveGamepads(Gamepad[] destination)
+        private void CopyGamepadSlots(Gamepad[] destination)
         {
             lock (_gamepadsLock)
             {
-                int count = Math.Min(_connectedGamepads.Count, destination.Length);
+                int count = Math.Min(_slots.Length, destination.Length);
                 for (int i = 0; i < count; i++)
                 {
-                    destination[i] = _connectedGamepads[i];
+                    destination[i] = _slots[i];
                 }
 
                 for (int i = count; i < destination.Length; i++)
                 {
                     destination[i] = null;
                 }
-
-                return count;
             }
         }
 
         private bool IsAnyGamepadButtonHeld(GamepadButtons button)
         {
-            int count = CopyActiveGamepads(_workingGamepads);
-            for (int i = 0; i < count; i++)
+            CopyGamepadSlots(_workingGamepads);
+            for (int i = 0; i < MaxGamepads; i++)
             {
                 GamepadReading reading;
-                if (TryGetReading(_workingGamepads[i], out reading) &&
+                if (_workingGamepads[i] != null &&
+                    TryGetReading(_workingGamepads[i], out reading) &&
                     (reading.Buttons & button) == button)
                 {
                     return true;
@@ -427,6 +518,7 @@ namespace SillyLittleXboxGames.Xbox
             // Windows.Gaming.Input uses +1 = up on thumbstick Y; W3C Gamepad API uses -1 = up.
             return new QuantizedGamepadState
             {
+                Connected = true,
                 Buttons = reading.Buttons,
                 LeftX = QuantizeAxis(reading.LeftThumbstickX),
                 LeftY = QuantizeAxis(-reading.LeftThumbstickY),
@@ -439,7 +531,8 @@ namespace SillyLittleXboxGames.Xbox
 
         private static bool StatesEqual(QuantizedGamepadState a, QuantizedGamepadState b)
         {
-            return a.Buttons == b.Buttons &&
+            return a.Connected == b.Connected &&
+                   a.Buttons == b.Buttons &&
                    a.LeftX == b.LeftX &&
                    a.LeftY == b.LeftY &&
                    a.RightX == b.RightX &&
@@ -448,11 +541,34 @@ namespace SillyLittleXboxGames.Xbox
                    a.RightTrigger == b.RightTrigger;
         }
 
-        private static void AppendGamepadJson(StringBuilder sb, QuantizedGamepadState state)
+        private static int BuildButtonMask(QuantizedGamepadState state)
         {
             GamepadButtons buttons = state.Buttons;
+            int mask = 0;
+            if ((buttons & GamepadButtons.A) != 0) mask |= 1 << 0;
+            if ((buttons & GamepadButtons.B) != 0) mask |= 1 << 1;
+            if ((buttons & GamepadButtons.X) != 0) mask |= 1 << 2;
+            if ((buttons & GamepadButtons.Y) != 0) mask |= 1 << 3;
+            if ((buttons & GamepadButtons.LeftShoulder) != 0) mask |= 1 << 4;
+            if ((buttons & GamepadButtons.RightShoulder) != 0) mask |= 1 << 5;
+            if (state.LeftTrigger >= TriggerThreshold) mask |= 1 << 6;
+            if (state.RightTrigger >= TriggerThreshold) mask |= 1 << 7;
+            if ((buttons & GamepadButtons.View) != 0) mask |= 1 << 8;
+            if ((buttons & GamepadButtons.Menu) != 0) mask |= 1 << 9;
+            if ((buttons & GamepadButtons.LeftThumbstick) != 0) mask |= 1 << 10;
+            if ((buttons & GamepadButtons.RightThumbstick) != 0) mask |= 1 << 11;
+            if ((buttons & GamepadButtons.DPadUp) != 0) mask |= 1 << 12;
+            if ((buttons & GamepadButtons.DPadDown) != 0) mask |= 1 << 13;
+            if ((buttons & GamepadButtons.DPadLeft) != 0) mask |= 1 << 14;
+            if ((buttons & GamepadButtons.DPadRight) != 0) mask |= 1 << 15;
+            return mask;
+        }
 
-            sb.Append("{\"connected\":true,\"mapping\":\"standard\",\"axes\":[");
+        private static void AppendCompactGamepadJson(StringBuilder sb, QuantizedGamepadState state)
+        {
+            sb.Append('[');
+            sb.Append(BuildButtonMask(state));
+            sb.Append(',');
             AppendNumber(sb, state.LeftX);
             sb.Append(',');
             AppendNumber(sb, state.LeftY);
@@ -460,53 +576,11 @@ namespace SillyLittleXboxGames.Xbox
             AppendNumber(sb, state.RightX);
             sb.Append(',');
             AppendNumber(sb, state.RightY);
-            sb.Append("],\"buttons\":[");
-
-            AppendDigitalButton(sb, (buttons & GamepadButtons.A) != 0);
             sb.Append(',');
-            AppendDigitalButton(sb, (buttons & GamepadButtons.B) != 0);
+            AppendNumber(sb, state.LeftTrigger);
             sb.Append(',');
-            AppendDigitalButton(sb, (buttons & GamepadButtons.X) != 0);
-            sb.Append(',');
-            AppendDigitalButton(sb, (buttons & GamepadButtons.Y) != 0);
-            sb.Append(',');
-            AppendDigitalButton(sb, (buttons & GamepadButtons.LeftShoulder) != 0);
-            sb.Append(',');
-            AppendDigitalButton(sb, (buttons & GamepadButtons.RightShoulder) != 0);
-            sb.Append(',');
-            AppendAnalogButton(sb, state.LeftTrigger >= TriggerThreshold, state.LeftTrigger);
-            sb.Append(',');
-            AppendAnalogButton(sb, state.RightTrigger >= TriggerThreshold, state.RightTrigger);
-            sb.Append(',');
-            AppendDigitalButton(sb, (buttons & GamepadButtons.View) != 0);
-            sb.Append(',');
-            AppendDigitalButton(sb, (buttons & GamepadButtons.Menu) != 0);
-            sb.Append(',');
-            AppendDigitalButton(sb, (buttons & GamepadButtons.LeftThumbstick) != 0);
-            sb.Append(',');
-            AppendDigitalButton(sb, (buttons & GamepadButtons.RightThumbstick) != 0);
-            sb.Append(',');
-            AppendDigitalButton(sb, (buttons & GamepadButtons.DPadUp) != 0);
-            sb.Append(',');
-            AppendDigitalButton(sb, (buttons & GamepadButtons.DPadDown) != 0);
-            sb.Append(',');
-            AppendDigitalButton(sb, (buttons & GamepadButtons.DPadLeft) != 0);
-            sb.Append(',');
-            AppendDigitalButton(sb, (buttons & GamepadButtons.DPadRight) != 0);
-
-            sb.Append("]}");
-        }
-
-        private static void AppendDigitalButton(StringBuilder sb, bool pressed)
-        {
-            sb.Append(pressed ? "{\"pressed\":true}" : "{\"pressed\":false}");
-        }
-
-        private static void AppendAnalogButton(StringBuilder sb, bool pressed, double value)
-        {
-            sb.Append(pressed ? "{\"pressed\":true,\"value\":" : "{\"pressed\":false,\"value\":");
-            AppendNumber(sb, value);
-            sb.Append('}');
+            AppendNumber(sb, state.RightTrigger);
+            sb.Append(']');
         }
 
         private static void AppendNumber(StringBuilder sb, double value)
@@ -567,23 +641,23 @@ namespace SillyLittleXboxGames.Xbox
         private static double QuantizeAxis(double value)
         {
             double clamped = Clamp(value, -1.0, 1.0);
-            if (Math.Abs(clamped) < 0.02)
+            if (Math.Abs(clamped) < 0.12)
             {
                 return 0.0;
             }
 
-            return Math.Round(clamped, 3);
+            return Math.Round(clamped, 2);
         }
 
         private static double QuantizeTrigger(double value)
         {
             double clamped = Clamp(value, 0.0, 1.0);
-            if (clamped < 0.01)
+            if (clamped < 0.02)
             {
                 return 0.0;
             }
 
-            return Math.Round(clamped, 3);
+            return Math.Round(clamped, 2);
         }
 
         private static double Clamp(double value, double min, double max)

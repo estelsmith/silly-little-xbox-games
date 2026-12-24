@@ -3,6 +3,7 @@ export interface AudioContextLike {
   readonly currentTime: number;
   readonly destination: AudioDestinationNode;
   resume(): Promise<void>;
+  suspend?(): Promise<void>;
   createOscillator(): OscillatorNode;
   createGain(): GainNode;
   close(): Promise<void>;
@@ -143,6 +144,7 @@ export class WebAudioLookaheadScheduler {
   reset(): void {
     this.stepIndex = 0;
     this.nextNoteTimeSec = 0;
+    this.ctx = null;
   }
 
   pump(): void {
@@ -165,10 +167,16 @@ export class WebAudioLookaheadScheduler {
   }
 }
 
+const FAST_CONFIRM_REPLAY_WINDOW_MS = 300;
+
 export class UiSoundPlayer {
   private context: AudioContextLike | null = null;
   private unlocked = false;
+  private primed = false;
   private resumePending = false;
+  private pendingConfirmAtMs: number | null = null;
+  private suspendedByVisibility = false;
+  private unsubscribeVisibility: (() => void) | null = null;
 
   constructor(private readonly createContext?: () => AudioContextLike | null) {}
 
@@ -204,35 +212,41 @@ export class UiSoundPlayer {
       this.context = new window.AudioContext();
     }
 
+    if (this.context && !this.unsubscribeVisibility) {
+      this.unsubscribeVisibility = subscribeVisibilityChange((hidden) => {
+        this.handleVisibilityChange(hidden);
+      });
+    }
+
     return this.context;
   }
 
-  private triggerResume(ctx: AudioContextLike): void {
-    if (this.resumePending || ctx.state !== "suspended") {
-      return;
-    }
-    this.resumePending = true;
-    void ctx
-      .resume()
-      .catch(() => {})
-      .finally(() => {
-        this.resumePending = false;
-      });
-  }
-
-  unlock(): void {
-    const ctx = this.ensureContext();
+  private handleVisibilityChange(hidden: boolean): void {
+    const ctx = this.context;
     if (!ctx) {
       return;
     }
-    if ((this.unlocked && ctx.state === "running") || this.resumePending) {
+    if (hidden) {
+      if (ctx.state === "running" && typeof ctx.suspend === "function") {
+        this.suspendedByVisibility = true;
+        void ctx.suspend().catch(() => {});
+      }
       return;
     }
-    if (ctx.state === "suspended") {
-      this.triggerResume(ctx);
+    if (this.suspendedByVisibility) {
+      this.suspendedByVisibility = false;
+      if (ctx.state === "suspended") {
+        this.triggerResume(ctx);
+      }
     }
-    this.unlocked = true;
-    // Prime the audio hardware synchronously inside the user gesture handler
+  }
+
+  private primeContext(ctx: AudioContextLike): void {
+    if (this.primed || ctx.state !== "running") {
+      return;
+    }
+    this.primed = true;
+    // Prime the audio hardware once while running inside the user gesture handler
     // so subsequent tones triggered from rAF/keyboard/gamepad play immediately.
     const now = ctx.currentTime;
     const osc = ctx.createOscillator();
@@ -243,6 +257,47 @@ export class UiSoundPlayer {
     disconnectOnEnded(osc, [osc, gain]);
     osc.start(now);
     osc.stop(now + 0.001);
+  }
+
+  private triggerResume(ctx: AudioContextLike): void {
+    if (this.resumePending || ctx.state !== "suspended") {
+      return;
+    }
+    this.resumePending = true;
+    void ctx
+      .resume()
+      .then(() => {
+        if (this.context !== ctx || ctx.state !== "running") {
+          return;
+        }
+        const pendingAt = this.pendingConfirmAtMs;
+        this.pendingConfirmAtMs = null;
+        if (pendingAt !== null && Date.now() - pendingAt <= FAST_CONFIRM_REPLAY_WINDOW_MS) {
+          this.primed = true;
+          this.scheduleConfirmChime(ctx);
+        }
+      })
+      .catch(() => {
+        this.pendingConfirmAtMs = null;
+      })
+      .finally(() => {
+        this.resumePending = false;
+      });
+  }
+
+  unlock(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) {
+      return;
+    }
+    this.unlocked = true;
+    if (ctx.state === "running") {
+      this.primeContext(ctx);
+      return;
+    }
+    if (ctx.state === "suspended") {
+      this.triggerResume(ctx);
+    }
   }
 
   private scheduleTone(
@@ -276,6 +331,11 @@ export class UiSoundPlayer {
     oscillator.stop(now + durationSec + 0.01);
   }
 
+  private scheduleConfirmChime(ctx: AudioContextLike): void {
+    this.scheduleTone(ctx, 523.25, 587.33, 0.08, 0.14, "sine", 0);
+    this.scheduleTone(ctx, 783.99, 783.99, 0.14, 0.14, "sine", 0.065);
+  }
+
   private playTone(
     startFreq: number,
     endFreq: number,
@@ -304,8 +364,20 @@ export class UiSoundPlayer {
   }
 
   playConfirm(): void {
-    this.playTone(523.25, 587.33, 0.08, 0.14, "sine", 0);
-    this.playTone(783.99, 783.99, 0.14, 0.14, "sine", 0.065);
+    const ctx = this.ensureContext();
+    if (!ctx) {
+      return;
+    }
+    if (ctx.state !== "running") {
+      if (ctx.state === "suspended") {
+        if (this.unlocked && this.resumePending) {
+          this.pendingConfirmAtMs = Date.now();
+        }
+        this.triggerResume(ctx);
+      }
+      return;
+    }
+    this.scheduleConfirmChime(ctx);
   }
 
   playBack(): void {
@@ -314,8 +386,13 @@ export class UiSoundPlayer {
   }
 
   dispose(): void {
+    this.unsubscribeVisibility?.();
+    this.unsubscribeVisibility = null;
+    this.suspendedByVisibility = false;
     this.unlocked = false;
+    this.primed = false;
     this.resumePending = false;
+    this.pendingConfirmAtMs = null;
     if (this.context) {
       void this.context.close().catch(() => {});
       this.context = null;

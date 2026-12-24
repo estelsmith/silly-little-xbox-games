@@ -55,6 +55,7 @@ namespace SillyLittleXboxGames.Xbox
             {
                 CompositionTarget.Rendering += OnCompositionRendering;
                 Application.Current.Suspending += OnApplicationSuspending;
+                Application.Current.Resuming += OnApplicationResuming;
 
                 CoreWindow coreWindow = Window.Current?.CoreWindow;
                 if (coreWindow != null)
@@ -122,6 +123,7 @@ namespace SillyLittleXboxGames.Xbox
             {
                 CompositionTarget.Rendering -= OnCompositionRendering;
                 Application.Current.Suspending -= OnApplicationSuspending;
+                Application.Current.Resuming -= OnApplicationResuming;
 
                 CoreWindow coreWindow = Window.Current?.CoreWindow;
                 if (coreWindow != null)
@@ -151,12 +153,35 @@ namespace SillyLittleXboxGames.Xbox
             }
         }
 
+        private void PostNeutralGamepadState()
+        {
+            string neutralJson = _gamepadBridge.BuildNeutralStateJson();
+            if (!_coreInitialized || !_isGameActive || GameWebView.CoreWebView2 == null)
+            {
+                return;
+            }
+
+            try
+            {
+                GameWebView.CoreWebView2.PostWebMessageAsJson(neutralJson);
+            }
+            catch
+            {
+                // Ignore transient postMessage failures during deactivation/suspension.
+            }
+        }
+
         private void OnCoreWindowActivated(CoreWindow sender, WindowActivatedEventArgs args)
         {
             _isWindowActive = args.WindowActivationState != CoreWindowActivationState.Deactivated;
             if (!_isWindowActive)
             {
                 _gamepadBridge.StopRumble();
+                PostNeutralGamepadState();
+            }
+            else
+            {
+                _gamepadBridge.ResetLastSent();
             }
         }
 
@@ -263,9 +288,44 @@ namespace SillyLittleXboxGames.Xbox
             return "uwp " + string.Join(" · ", parts);
         }
 
-        private void OnApplicationSuspending(object sender, SuspendingEventArgs e)
+        private async void OnApplicationSuspending(object sender, SuspendingEventArgs e)
         {
-            _gamepadBridge.StopRumble();
+            SuspendingDeferral deferral = e.SuspendingOperation.GetDeferral();
+            try
+            {
+                _gamepadBridge.StopRumble();
+                PostNeutralGamepadState();
+
+                if (_coreInitialized && GameWebView.CoreWebView2 != null)
+                {
+                    await GameWebView.CoreWebView2.TrySuspendAsync();
+                }
+            }
+            catch
+            {
+                // Ignore WebView2 suspension failures if the host is already tearing down.
+            }
+            finally
+            {
+                deferral.Complete();
+            }
+        }
+
+        private void OnApplicationResuming(object sender, object e)
+        {
+            try
+            {
+                if (_coreInitialized && GameWebView.CoreWebView2 != null)
+                {
+                    GameWebView.CoreWebView2.Resume();
+                }
+            }
+            catch
+            {
+                // Ignore WebView2 resume failures if the host is not suspended or tearing down.
+            }
+
+            _gamepadBridge.ResetLastSent();
         }
 
         private void ConfigureWebView(CoreWebView2 core)

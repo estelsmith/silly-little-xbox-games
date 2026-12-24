@@ -57,6 +57,11 @@ export class HighwayCollisionSystem extends System {
     this.hazardQuery = world.query([HazardComponent]);
   }
 
+  clearScratch(): void {
+    this.enemies.length = 0;
+    this.civilians.length = 0;
+  }
+
   override onUpdate(): void {
     if (!this.state.shouldUpdateSim()) {
       return;
@@ -111,6 +116,9 @@ export class HighwayCollisionSystem extends System {
     const dy = playerActor.pos.y - rampY;
 
     if (dx <= 42 && dy >= -48 && dy <= 64) {
+      const player = playerActor.get(VehicleComponent);
+      player.lateralVel = 0;
+      this.state.playerBraking = false;
       this.state.isDocking = true;
       this.state.dockingTimerSec = VAN_DOCK_DURATION_SEC;
       this.state.dockingFlashAlpha = 0.35;

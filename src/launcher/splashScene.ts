@@ -9,6 +9,7 @@ import {
 } from "excalibur";
 import type { UiSoundPlayer } from "../shared/audio.ts";
 import type { InputReader } from "../shared/input.ts";
+import { flushSceneQueries } from "../shared/poolable.ts";
 import {
   createCrispCanvas,
   isPrimaryPointerButton,
@@ -290,6 +291,7 @@ export class SplashScene extends Scene {
     this.startButton = null;
     this.guidePulseActor = null;
     this.clear(false);
+    flushSceneQueries(this);
   }
 
   triggerStart(): void {

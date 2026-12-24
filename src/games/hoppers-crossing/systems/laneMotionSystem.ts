@@ -60,6 +60,10 @@ export class LaneMotionSystem extends System {
     this.query = world.query([LaneObjectComponent]);
   }
 
+  clearScratch(): void {
+    this.passengers.length = 0;
+  }
+
   override onUpdate(elapsedMs: number): void {
     if (!this.state.shouldUpdateSim()) {
       return;
@@ -141,5 +145,7 @@ export class LaneMotionSystem extends System {
         syncLaneObjectGraphic(entity, comp);
       }
     }
+
+    this.passengers.length = 0;
   }
 }

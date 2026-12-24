@@ -2,6 +2,7 @@ import {
   Actor,
   Canvas,
   Label,
+  PointerComponent,
   Scene,
   vec,
   type Color,
@@ -74,6 +75,7 @@ import { createSpawnTelegraphEntity } from "./entities/spawnTelegraphEntity.ts";
 import { createStageHazardEntity } from "./entities/stageHazardEntity.ts";
 import {
   createDamageVignetteEntity,
+  createStageFloorEntity,
   createStageOverlayEntity,
 } from "./entities/stageOverlayEntity.ts";
 import { createTelegraphOverlayEntity } from "./entities/telegraphOverlayEntity.ts";
@@ -84,12 +86,12 @@ import {
   createScorchMarkEntity,
   createShockwaveRingEntity,
 } from "./entities/vfxEntity.ts";
-import { RiffEntityPools } from "./scene/entityPools.ts";
+import { MAX_POOL_ENEMIES_PER_TYPE, RiffEntityPools } from "./scene/entityPools.ts";
 import { ArenaHud } from "./scene/hud.ts";
 import { getPerkIconGraphic } from "./scene/perkIcons.ts";
 import {
+  createMutableMagazineGraphic,
   getGrenadeHudIconGraphic,
-  getMagazineGraphic,
   getWeaponIconGraphic,
 } from "./scene/weaponHudIcons.ts";
 import { loadHighScoreRecord, saveHighScoreRecord } from "./state/highScore.ts";
@@ -104,7 +106,7 @@ import {
   rollPickupDrop,
 } from "./state/matchState.ts";
 import { ENCORE_PERKS, rollEncorePerkChoices, type EncorePerkId } from "./state/perks.ts";
-import { isBlockedByFrontalShield } from "./systems/arenaCollision.ts";
+import { isBlockedByFrontalShield, testBulletAgainstPillar } from "./systems/arenaCollision.ts";
 import { CombatSystem } from "./systems/combatSystem.ts";
 import { EnemyAiSystem } from "./systems/enemyAiSystem.ts";
 import { GrenadeSystem } from "./systems/grenadeSystem.ts";
@@ -2737,15 +2739,27 @@ describe("Riff & Reload ECS Systems", () => {
     );
     expect(p1Header?.text).toBe("PLAYER 1 — ALL PERKS OWNED");
 
-    // 4. Pause guide canvases are lazily cached & shared across ArenaHud instances
+    // 4. Pause guide canvases are lazily built only on Pause and released on leaving Pause
     const hudScene2 = new Scene();
-    new ArenaHud(hudScene2);
+    const hud2 = new ArenaHud(hudScene2);
     const controlsCard1 = hudScene1.actors.find((a) => a.name === "pause-controls-card");
     const controlsCard2 = hudScene2.actors.find((a) => a.name === "pause-controls-card");
     const tipsCard1 = hudScene1.actors.find((a) => a.name === "pause-tips-card");
     const tipsCard2 = hudScene2.actors.find((a) => a.name === "pause-tips-card");
+    expect(controlsCard1?.graphics.current).toBeUndefined();
+    expect(controlsCard2?.graphics.current).toBeUndefined();
+    const pausedState = new MatchState();
+    pausedState.isPaused = true;
+    hud1.sync(100, 100, w, pausedState, 0.016);
+    hud2.sync(100, 100, w, pausedState, 0.016);
+    expect(controlsCard1?.graphics.current).toBeInstanceOf(Canvas);
     expect(controlsCard1?.graphics.current).toBe(controlsCard2?.graphics.current);
     expect(tipsCard1?.graphics.current).toBe(tipsCard2?.graphics.current);
+    // Leaving pause detaches both pause cards cleanly
+    pausedState.isPaused = false;
+    hud1.sync(100, 100, w, pausedState, 0.016);
+    expect(controlsCard1?.graphics.current).toBeUndefined();
+    expect(tipsCard1?.graphics.current).toBeUndefined();
 
     // 5. MatchState.perksVersion tracks perk additions, removals, and reset
     const v0 = hudState.perksVersion;
@@ -3148,27 +3162,20 @@ describe("Riff & Reload ECS Systems", () => {
     pools.spawnGrenade(520, 360, 0);
     expect(pools.getStats().allocations).toBe(beforeGrenadeAllocs);
 
-    // 5. Cached magazine canvases return identical object references per key
-    const magA = getMagazineGraphic({
+    // 5. Mutable magazine canvas reuses a single persistent Canvas and only flags dirty on state change
+    const mag = createMutableMagazineGraphic({
       weaponId: "smg",
       currentAmmo: 18,
       maxAmmo: 32,
       visualState: "normal",
     });
-    const magB = getMagazineGraphic({
-      weaponId: "smg",
-      currentAmmo: 18,
-      maxAmmo: 32,
-      visualState: "normal",
-    });
-    const magC = getMagazineGraphic({
-      weaponId: "smg",
-      currentAmmo: 17,
-      maxAmmo: 32,
-      visualState: "normal",
-    });
-    expect(magA).toBe(magB);
-    expect(magA).not.toBe(magC);
+    const dirtySpy = vi.spyOn(mag.canvas, "flagDirty");
+    mag.update("smg", 18, 32, "normal");
+    expect(dirtySpy).not.toHaveBeenCalled();
+    mag.update("smg", 17, 32, "normal");
+    expect(dirtySpy).toHaveBeenCalledTimes(1);
+    mag.update("smg", 17, 32, "amped");
+    expect(dirtySpy).toHaveBeenCalledTimes(2);
   });
 
   it("GrenadeSystem skips parked pooled grenades and detonates active pooled grenades once", () => {
@@ -3215,5 +3222,242 @@ describe("Riff & Reload ECS Systems", () => {
     expect(thrown.pos.y).toBe(-10000);
 
     audio.dispose();
+  });
+
+  it("pauses SpawnWaveSystem draining at MAX_POOL_ENEMIES_PER_TYPE and never evicts damaged live enemies on Boss enrage spawns", () => {
+    const scene = new Scene();
+    const state = new MatchState();
+    const pools = new RiffEntityPools(scene);
+    pools.attachAndWarm();
+    const spawner = new SpawnWaveSystem(scene.world, scene, state, {}, pools);
+
+    // Jump to Wave 12 Mosh Pit (which has > 32 rushers in its roster)
+    spawner.jumpToWave(12, { mutatorOverride: "mosh_pit" });
+    const initialRemaining = state.enemiesRemainingInWave;
+    expect(initialRemaining).toBeGreaterThan(MAX_POOL_ENEMIES_PER_TYPE);
+
+    // Pre-fill 32 live rushers and damage the first one down to 1 HP
+    const rushers: Actor[] = [];
+    for (let i = 0; i < MAX_POOL_ENEMIES_PER_TYPE; i += 1) {
+      const r = pools.spawnEnemy("rusher", 200 + (i % 8) * 40, 200 + Math.floor(i / 8) * 40);
+      rushers.push(r);
+    }
+    const damagedRusher = rushers[0];
+    expect(damagedRusher).toBeDefined();
+    if (!damagedRusher) return;
+    damagedRusher.get(HealthComponent).hp = 1;
+
+    // Stepping spawner must NOT spawn a 33rd rusher telegraph while 32 rushers are alive
+    for (let i = 0; i < 20; i += 1) {
+      spawner.onUpdate(100);
+    }
+    const liveRusherTelegraphs = scene.actors.filter(
+      (a) =>
+        isLiveActor(a) &&
+        a.has(SpawnTelegraphComponent) &&
+        a.get(SpawnTelegraphComponent).archetype === "rusher",
+    );
+    expect(liveRusherTelegraphs).toHaveLength(0);
+    expect(damagedRusher.get(HealthComponent).hp).toBe(1);
+
+    // Boss enrage spawning 2 extra rusher minions allocates cleanly without evicting/healing damagedRusher
+    const minion1 = pools.spawnEnemy("rusher", 600, 360);
+    const minion2 = pools.spawnEnemy("rusher", 660, 360);
+    expect(minion1).not.toBe(damagedRusher);
+    expect(minion2).not.toBe(damagedRusher);
+    expect(damagedRusher.get(HealthComponent).hp).toBe(1);
+    expect(isLiveActor(damagedRusher)).toBe(true);
+
+    // Once space opens below MAX_POOL_ENEMIES_PER_TYPE, SpawnWaveSystem resumes draining pendingSpawns
+    releaseEntity(minion1);
+    releaseEntity(minion2);
+    const secondRusher = rushers[1];
+    if (secondRusher) {
+      releaseEntity(secondRusher);
+    }
+    spawner.onUpdate(100);
+    const resumedTelegraphs = scene.actors.filter(
+      (a) =>
+        isLiveActor(a) &&
+        a.has(SpawnTelegraphComponent) &&
+        a.get(SpawnTelegraphComponent).archetype === "rusher",
+    );
+    expect(resumedTelegraphs).toHaveLength(1);
+  });
+
+  it("sweeps bullets against Amp Pillars without tunneling, prevents Ricochet ghost hits behind cover, and blocks fast head-on bullets on Shielded Roadies", () => {
+    const scene = new Scene();
+    const state = new MatchState();
+    const audio = new MetalAudioEngine(() => null);
+    const combat = new CombatSystem(scene.world, scene, state, audio);
+
+    const player = createPlayerEntity({ slot: 0, x: 200, y: 360 });
+    scene.add(player);
+
+    // 1. High-speed Railgun bullet sweeping completely across a 48x48 Amp Pillar on a 60ms hitch
+    const pillar = createAmpPillarEntity(600, 360);
+    scene.add(pillar);
+    const enemyBehindPillar = createEnemyEntity("rusher", 650, 360);
+    const enemyBehindHp = enemyBehindPillar.get(HealthComponent).hp;
+    scene.add(enemyBehindPillar);
+
+    // Direct swept slab test: bullet starts left of pillar (540) and ends right of pillar (640)
+    const slabHit = testBulletAgainstPillar(540, 360, 640, 360, 5, pillar);
+    expect(slabHit).not.toBeNull();
+    expect(slabHit?.nx).toBe(-1);
+    expect(slabHit?.ny).toBe(0);
+    expect(slabHit?.hitX).toBeCloseTo(600 - AMP_PILLAR_HALF_SIZE - 5, 4);
+
+    // Non-ricochet fast Railgun shot that stepped past pillar in 60ms must be stopped by pillar & overcharge it
+    const fastRail = createBulletEntity({
+      x: 635,
+      y: 360,
+      angle: 0,
+      speed: 1320,
+      damage: 80,
+      faction: "player",
+      isRailgun: true,
+    });
+    scene.add(fastRail);
+    combat.onUpdate(60); // prevX = 635 - 79.2 = 555.8 (sweeps straight through pillar [576..624])
+    expect(fastRail.isKilled).toBe(true);
+    expect(pillar.get(ArenaPropComponent).overchargeGlowTimerSec).toBeGreaterThan(0);
+
+    // 2. Ricochet Rounds bouncing off an Amp Pillar must NOT project prevX through cover to damage enemies behind it
+    const coverRusher = createEnemyEntity("rusher", 636, 360);
+    const coverRusherStartHp = coverRusher.get(HealthComponent).hp;
+    scene.add(coverRusher);
+
+    const ricochetBullet = createBulletEntity({
+      x: 580,
+      y: 360,
+      angle: 0,
+      speed: 980,
+      damage: 40,
+      faction: "player",
+      ricochets: 1,
+    });
+    scene.add(ricochetBullet);
+    combat.onUpdate(60); // hits left face of pillar at 600, bounces left with vel.x = -980
+    expect(ricochetBullet.isKilled).toBe(false);
+    expect(ricochetBullet.vel.x).toBeLessThan(0);
+    expect(ricochetBullet.pos.x).toBeLessThan(600 - AMP_PILLAR_HALF_SIZE);
+    // Cover rusher hiding behind pillar must take zero damage!
+    expect(coverRusher.get(HealthComponent).hp).toBe(coverRusherStartHp);
+    expect(enemyBehindPillar.get(HealthComponent).hp).toBeLessThanOrEqual(enemyBehindHp);
+    ricochetBullet.kill();
+    coverRusher.kill();
+    enemyBehindPillar.kill();
+
+    // 3. Shielded Roadie blocks fast head-on bullet even when post-step (bx, by) steps past enemy center
+    const shielded = createEnemyEntity("shielded", 400, 200);
+    shielded.rotation = Math.PI; // facing left
+    scene.add(shielded);
+    const shieldedHp = shielded.get(HealthComponent).hp;
+
+    // Bullet heading right (+980 px/s) whose post-step x=410 already stepped 10px past Roadie center x=400!
+    const fastFrontBullet = createBulletEntity({
+      x: 410,
+      y: 200,
+      angle: 0,
+      speed: 980,
+      damage: 30,
+      faction: "player",
+    });
+    scene.add(fastFrontBullet);
+    combat.onUpdate(30); // prevX = 410 - 29.4 = 380.6 (in front of shield)
+    expect(fastFrontBullet.isKilled).toBe(true);
+    expect(shielded.get(HealthComponent).hp).toBe(shieldedHp);
+
+    // Flank shot traveling upward (-Y) from below still damages Shielded Roadie
+    const flankBullet = createBulletEntity({
+      x: 400,
+      y: 200,
+      angle: -Math.PI / 2,
+      speed: 980,
+      damage: 30,
+      faction: "player",
+    });
+    scene.add(flankBullet);
+    combat.onUpdate(16);
+    expect(shielded.get(HealthComponent).hp).toBe(shieldedHp - 30);
+  });
+
+  it("clears stale ampedRoundsRemaining on early reload/jam, gates enemy windup canvases, and optimizes pooled & static world actors", () => {
+    // 1. WeaponComponent clears ampedRoundsRemaining when starting an early reload or jamming
+    const weapon = new WeaponComponent();
+    weapon.refillAmpedMagazine();
+    expect(weapon.isAmped).toBe(true);
+    weapon.consumeShot(false);
+    expect(weapon.ampedRoundsRemaining).toBe(weapon.maxAmmo - 1);
+
+    expect(weapon.startReload()).toBe(true);
+    expect(weapon.ampedRoundsRemaining).toBe(0);
+    expect(weapon.isAmped).toBe(false);
+
+    // Jamming and letting reload finish must NOT restore amped rounds
+    weapon.tick(0.05);
+    expect(weapon.attemptActiveReload()).toBe("jam");
+    weapon.tick(weapon.reloadDurationSec + 0.5);
+    expect(weapon.isReloading).toBe(false);
+    expect(weapon.ampedRoundsRemaining).toBe(0);
+    expect(weapon.isAmped).toBe(false);
+
+    // 2. Only brute and boss allocate a "windup" graphic; the other 6 archetypes omit it
+    for (const nonCharger of [
+      "rusher",
+      "shooter",
+      "spreader",
+      "pyro",
+      "shielded",
+      "pyro_rig",
+    ] as const) {
+      const e = createEnemyEntity(nonCharger, 200, 200);
+      expect(e.graphics.getGraphic("windup")).toBeUndefined();
+    }
+    for (const charger of ["brute", "boss"] as const) {
+      const e = createEnemyEntity(charger, 200, 200);
+      expect(e.graphics.getGraphic("windup")).toBeDefined();
+    }
+
+    // 3. Static world actors, players, and pooled combat actors strip PointerComponent and set forceOnScreen
+    const scene = new Scene();
+    const state = new MatchState();
+    const player = createPlayerEntity({ slot: 0 });
+    expect(player.has(PointerComponent)).toBe(false);
+    expect(player.graphics.forceOnScreen).toBe(true);
+    expect(player.hasTag("ex.is_sleeping")).toBe(false);
+
+    const staticWorldActors = [
+      createStageFloorEntity(),
+      createStageOverlayEntity(state),
+      createDamageVignetteEntity(state, () => 1),
+      createTelegraphOverlayEntity(scene.world),
+      createAimOverlayEntity(player, state),
+      createAmpPillarEntity(300, 300),
+      createPyroBarrelEntity(400, 300),
+    ];
+    for (const actor of staticWorldActors) {
+      expect(actor.has(PointerComponent)).toBe(false);
+      expect(actor.hasTag("ex.is_sleeping")).toBe(true);
+      expect(actor.graphics.forceOnScreen).toBe(true);
+    }
+
+    const pools = new RiffEntityPools(scene);
+    pools.attachAndWarm();
+    const pooledBullet = pools.spawnBullet({
+      x: 300,
+      y: 300,
+      angle: 0,
+      speed: 500,
+      damage: 10,
+      faction: "player",
+    });
+    const pooledEnemy = pools.spawnEnemy("rusher", 400, 300);
+    const pooledGrenade = pools.spawnGrenade(500, 300, 0);
+    for (const pooled of [pooledBullet, pooledEnemy, pooledGrenade]) {
+      expect(pooled.has(PointerComponent)).toBe(false);
+      expect(pooled.graphics.forceOnScreen).toBe(true);
+    }
   });
 });

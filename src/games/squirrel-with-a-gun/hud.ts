@@ -1034,7 +1034,9 @@ export class SquirrelHud {
   private lastBossSig = "";
   private lastObjectiveSig = "";
   private lastReticleSig = "";
-  private lastAmmoArcSig = "";
+  private lastReloadRingsBucket = -1;
+  private lastBulletPipsWeapon: WeaponId | null = null;
+  private lastBulletPipsAmmo = -1;
   private lastWeaponSig = "";
   private lastPromptSig = "";
   private lastToastSig = "";
@@ -1362,7 +1364,7 @@ export class SquirrelHud {
       card.addEventListener("click", (e) => {
         e.stopPropagation();
         if (this.sim.levelId !== id) {
-          this.sim.setLevel(id, true);
+          this.sim.selectMenuLevel(id);
         }
       });
 
@@ -1774,11 +1776,13 @@ export class SquirrelHud {
 
   private updateTitleStageSelector(): void {
     const sim = this.sim;
-    const progressSig = LEVEL_ORDER.map((id) => {
+    let sig = sim.levelId;
+    for (let i = 0; i < LEVEL_ORDER.length; i += 1) {
+      const id = LEVEL_ORDER[i];
+      if (!id) continue;
       const rec = sim.levelProgress[id];
-      return `${String(rec.bestGoldenAcorns)}:${rec.cleared ? "1" : "0"}:${String(rec.bestClearTimeSec ?? "-")}:${rec.bestRank ?? "-"}`;
-    }).join("|");
-    const sig = `${sim.levelId}|${progressSig}`;
+      sig += `|${String(rec.bestGoldenAcorns)}:${rec.cleared ? "1" : "0"}:${String(rec.bestClearTimeSec ?? "-")}:${rec.bestRank ?? "-"}`;
+    }
     if (sig === this.lastTitleStageSig) {
       return;
     }
@@ -1965,7 +1969,12 @@ export class SquirrelHud {
 
     const tank = this.sim.getActiveBossTank();
     if (tank) {
-      const intactTreads = tank.treads.filter((t) => !t.destroyed).length;
+      let intactTreads = 0;
+      for (let i = 0; i < tank.treads.length; i += 1) {
+        if (!tank.treads[i]?.destroyed) {
+          intactTreads += 1;
+        }
+      }
       const stunned = tank.state === "stunned_hatch_open";
       const sig = `tank:${String(tank.phase)}:${tank.state}:${String(tank.phaseHp)}/${String(tank.phaseMaxHp)}:${String(intactTreads)}`;
       if (sig !== this.lastBossSig) {
@@ -2009,23 +2018,43 @@ export class SquirrelHud {
     let complete = false;
 
     if (sim.shootTargets.length > 0) {
-      const west = sim.shootTargets.filter((t) => t.groupId === "west-targets");
-      const east = sim.shootTargets.filter((t) => t.groupId === "east-targets");
-      const westLit = west.filter((t) => t.lit).length;
-      const eastLit = east.filter((t) => t.lit).length;
-      text = `TARGETS • WEST ${String(westLit)}/${String(west.length)} • EAST ${String(eastLit)}/${String(east.length)}`;
-      complete = westLit === west.length && eastLit === east.length;
+      let westTotal = 0;
+      let westLit = 0;
+      let eastTotal = 0;
+      let eastLit = 0;
+      for (let i = 0; i < sim.shootTargets.length; i += 1) {
+        const t = sim.shootTargets[i];
+        if (!t) continue;
+        if (t.groupId === "west-targets") {
+          westTotal += 1;
+          if (t.lit) westLit += 1;
+        } else if (t.groupId === "east-targets") {
+          eastTotal += 1;
+          if (t.lit) eastLit += 1;
+        }
+      }
+      text = `TARGETS • WEST ${String(westLit)}/${String(westTotal)} • EAST ${String(eastLit)}/${String(eastTotal)}`;
+      complete = westLit === westTotal && eastLit === eastTotal;
     } else if (sim.slideChutes.length > 0) {
-      const done = sim.slideChutes.filter((s) => s.completed).length;
+      let done = 0;
+      for (let i = 0; i < sim.slideChutes.length; i += 1) {
+        if (sim.slideChutes[i]?.completed) {
+          done += 1;
+        }
+      }
       text =
         done === sim.slideChutes.length
           ? `SLIDE FAST PASS • ${String(done)}/${String(sim.slideChutes.length)} GOLD UNLOCKED!`
           : `SLIDE FAST PASS • ${String(done)} / ${String(sim.slideChutes.length)} GOLD`;
       complete = done === sim.slideChutes.length;
     } else if (sim.movingPlatforms.length > 0) {
-      const lockedGroups = sim.goldenAcorns.filter(
-        (g) => g.lockKind === "agent-group" && !sim.isGoldenAcornUnlocked(g),
-      ).length;
+      let lockedGroups = 0;
+      for (let i = 0; i < sim.goldenAcorns.length; i += 1) {
+        const g = sim.goldenAcorns[i];
+        if (g && g.lockKind === "agent-group" && !sim.isGoldenAcornUnlocked(g)) {
+          lockedGroups += 1;
+        }
+      }
       text =
         lockedGroups > 0
           ? `SKY ISLANDS • ${String(lockedGroups)} SQUAD LOCK${lockedGroups === 1 ? "" : "S"} REMAINING`
@@ -2064,19 +2093,28 @@ export class SquirrelHud {
     const spec = WEAPON_SPECS[p.equippedWeapon];
     const ammo = p.ammoByWeapon[p.equippedWeapon];
     const circleBucket = Math.round(p.reloadCircles * 20);
-    const sig = `${p.equippedWeapon}:${String(ammo)}:${String(circleBucket)}:${p.reloadingTimer > 0 ? "1" : "0"}`;
-    if (sig === this.lastAmmoArcSig) return;
-    this.lastAmmoArcSig = sig;
 
-    for (let i = 0; i < this.reloadRings.length; i += 1) {
-      const ring = this.reloadRings[i];
-      if (!ring) continue;
-      const fill = Math.max(0, Math.min(1, p.reloadCircles - i));
-      const offset = RELOAD_RING_CIRCUMFERENCE * (1 - fill);
-      ring.progressCircle.setAttribute("stroke-dashoffset", offset.toFixed(2));
-      ring.wrap.classList.toggle("ready", fill >= 0.99);
-      ring.wrap.classList.toggle("spent", fill < 0.05);
+    // 1. Update Golden Reload Rings only when quantized reload circle bucket changes
+    if (circleBucket !== this.lastReloadRingsBucket) {
+      this.lastReloadRingsBucket = circleBucket;
+      for (let i = 0; i < this.reloadRings.length; i += 1) {
+        const ring = this.reloadRings[i];
+        if (!ring) continue;
+        const fill = Math.max(0, Math.min(1, p.reloadCircles - i));
+        const offset = RELOAD_RING_CIRCUMFERENCE * (1 - fill);
+        ring.progressCircle.setAttribute("stroke-dashoffset", offset.toFixed(2));
+        ring.wrap.classList.toggle("ready", fill >= 0.99);
+        ring.wrap.classList.toggle("spent", fill < 0.05);
+      }
     }
+
+    // 2. Update Bullet Pips only when weapon or ammo count actually changes
+    const weaponChanged = p.equippedWeapon !== this.lastBulletPipsWeapon;
+    if (!weaponChanged && ammo === this.lastBulletPipsAmmo) {
+      return;
+    }
+    this.lastBulletPipsWeapon = p.equippedWeapon;
+    this.lastBulletPipsAmmo = ammo;
 
     const pipCount = spec.id === "smg" ? 12 : Math.min(MAX_BULLET_PIPS, spec.magSize);
     const filledPips =
@@ -2087,17 +2125,21 @@ export class SquirrelHud {
       const pip = this.bulletPips[i];
       if (!pip) continue;
       if (i >= pipCount) {
-        pip.style.display = "none";
+        if (weaponChanged) {
+          pip.style.display = "none";
+        }
         continue;
       }
-      pip.style.display = "block";
-      const t = pipCount === 1 ? 0.5 : i / (pipCount - 1);
-      const x = Math.round(44 + Math.sin(t * Math.PI) * 18);
-      const y = Math.round(14 + t * 110);
-      const tiltDeg = Math.round((t - 0.5) * 28);
-      pip.style.left = `${String(x)}px`;
-      pip.style.top = `${String(y)}px`;
-      pip.style.transform = `rotate(${String(tiltDeg)}deg)`;
+      if (weaponChanged) {
+        pip.style.display = "block";
+        const t = pipCount === 1 ? 0.5 : i / (pipCount - 1);
+        const x = Math.round(44 + Math.sin(t * Math.PI) * 18);
+        const y = Math.round(14 + t * 110);
+        const tiltDeg = Math.round((t - 0.5) * 28);
+        pip.style.left = `${String(x)}px`;
+        pip.style.top = `${String(y)}px`;
+        pip.style.transform = `rotate(${String(tiltDeg)}deg)`;
+      }
       const isLoaded = pipCount - 1 - i < filledPips;
       pip.className = `sq-bullet-pip${variantClass ? ` ${variantClass}` : ""}${isLoaded ? "" : " spent"}`;
     }
@@ -2108,7 +2150,14 @@ export class SquirrelHud {
     const spec = WEAPON_SPECS[p.equippedWeapon];
     const ammo = p.ammoByWeapon[p.equippedWeapon];
     const reloading = p.reloadingTimer > 0;
-    const sig = `${p.equippedWeapon}:${String(ammo)}:${reloading ? "1" : "0"}:${p.unlockedWeapons.join(",")}`;
+    let unlockedMask = 0;
+    for (let i = 0; i < WEAPON_ORDER.length; i += 1) {
+      const wId = WEAPON_ORDER[i];
+      if (wId && p.unlockedWeapons.includes(wId)) {
+        unlockedMask |= 1 << i;
+      }
+    }
+    const sig = `${p.equippedWeapon}:${String(ammo)}:${reloading ? "1" : "0"}:${String(unlockedMask)}`;
     if (sig === this.lastWeaponSig) return;
     this.lastWeaponSig = sig;
 

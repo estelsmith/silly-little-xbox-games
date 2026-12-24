@@ -17,6 +17,7 @@ export interface ResolvedModelManifestEntry {
   readonly maxBytes: number;
   readonly maxMaterials: number;
   readonly requiredAnimations: readonly string[];
+  readonly doubleSidedMaterials: readonly string[];
   readonly params: Readonly<Record<string, unknown>>;
   readonly styleNotes?: string;
 }
@@ -247,6 +248,20 @@ function validateModelEntry(raw: unknown, index: number): ResolvedModelManifestE
     }
   }
 
+  const doubleSidedMaterials: string[] = [];
+  if (raw["doubleSidedMaterials"] !== undefined) {
+    if (!Array.isArray(raw["doubleSidedMaterials"])) {
+      throw new Error(`${prefix}.doubleSidedMaterials must be an array of strings`);
+    }
+    for (let i = 0; i < raw["doubleSidedMaterials"].length; i += 1) {
+      const matName = raw["doubleSidedMaterials"][i] as unknown;
+      if (typeof matName !== "string" || matName.trim().length === 0) {
+        throw new Error(`${prefix}.doubleSidedMaterials[${String(i)}] must be a non-empty string`);
+      }
+      doubleSidedMaterials.push(matName);
+    }
+  }
+
   let params: Readonly<Record<string, unknown>> = {};
   if (raw["params"] !== undefined) {
     if (!isPlainRecord(raw["params"])) {
@@ -279,6 +294,7 @@ function validateModelEntry(raw: unknown, index: number): ResolvedModelManifestE
     maxBytes,
     maxMaterials,
     requiredAnimations,
+    doubleSidedMaterials,
     params,
     ...(styleNotes !== undefined ? { styleNotes } : {}),
   };

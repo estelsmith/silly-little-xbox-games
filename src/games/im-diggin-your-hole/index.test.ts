@@ -11,7 +11,7 @@ import {
   type InputReader,
   type InputSnapshot,
 } from "../../shared/input.ts";
-import { GAME_ID } from "./config.ts";
+import { CHARGER_PAD_POS, GAME_ID, MAX_ACTIVE_LAMP_LIGHTS } from "./config.ts";
 import { mountImDigginYourHole } from "./index.ts";
 import { DigSimulation } from "./simulation.ts";
 import { WorldRenderer } from "./worldRenderer.ts";
@@ -508,7 +508,7 @@ describe("I'm Diggin' Your Hole Babylon.js Integration (Headless NullEngine)", (
     renderer.update(0);
     expect(cloud0?.position.x).toBe(initCloudX);
 
-    // Placing 10 lamps enables all 8 pooled lights & uses nearest sorting cleanly
+    // Placing 10 lamps enables all MAX_ACTIVE_LAMP_LIGHTS (4) pooled lights & uses nearest sorting cleanly
     for (let i = 0; i < 10; i += 1) {
       sim.placedLamps.push({
         id: `lamp-test-${String(i)}`,
@@ -517,15 +517,20 @@ describe("I'm Diggin' Your Hole Babylon.js Integration (Headless NullEngine)", (
       });
     }
     renderer.update(0.016);
-    const lampLight0 = scene.getLightByName("glowLampLight_0");
-    const lampLight7 = scene.getLightByName("glowLampLight_7");
+    const lampLight0 = scene.getLightByName("glowLampLight_0") as PointLight | null;
+    const lastLampLight = scene.getLightByName(
+      `glowLampLight_${String(MAX_ACTIVE_LAMP_LIGHTS - 1)}`,
+    ) as PointLight | null;
     expect(lampLight0?.isEnabled()).toBe(true);
-    expect(lampLight7?.isEnabled()).toBe(true);
+    expect(lastLampLight?.isEnabled()).toBe(true);
+    expect(lampLight0?.range).toBe(12.5);
+    expect(scene.getLightByName(`glowLampLight_${String(MAX_ACTIVE_LAMP_LIGHTS)}`)).toBeNull();
 
-    // Deep carve creates geometry in deep chunk, then reset disposes stale geometry on empty chunk
+    // Deep carve creates geometry in deep 3D chunk, then reset disposes stale geometry on empty chunk
     sim.carveDebugShaft(0, 0, 20, 2.0);
     renderer.update(0.016);
-    const deepChunk = scene.getMeshByName("terrainChunk_2");
+    const deepChunkIdx = sim.world.getChunkIndexAtWorld(0, -16, 0);
+    const deepChunk = scene.getMeshByName(`terrainChunk_${String(deepChunkIdx)}`);
     expect(deepChunk?.isEnabled()).toBe(true);
     expect(deepChunk?.geometry).not.toBeNull();
 
@@ -535,7 +540,37 @@ describe("I'm Diggin' Your Hole Babylon.js Integration (Headless NullEngine)", (
     expect(deepChunk?.geometry).toBeNull();
     expect(lampLight0?.isEnabled()).toBe(false);
 
+    // Title screen (mode === "menu") forces headlamp off even if headlampOwned & headlampEnabled
+    sim.headlampOwned = true;
+    sim.headlampEnabled = true;
+    sim.openMainMenu();
+    renderer.update(0.016);
+    const headlamp = scene.getLightByName("headlamp") as PointLight | null;
+    expect(headlamp?.intensity).toBe(0);
+    expect(headlamp?.isEnabled()).toBe(false);
+
+    // Fixed underground light pool keeps all lamp lights enabled while underground (intensity 0 for unused)
+    sim.startNewGame();
+    sim.playerY = -3.0;
+    renderer.update(0.016);
+    expect(lampLight0?.isEnabled()).toBe(true);
+    expect(lastLampLight?.isEnabled()).toBe(true);
+    expect(lampLight0?.intensity).toBe(0);
+    expect(headlamp?.isEnabled()).toBe(true);
+
+    // WebGL context restore rebuilds all chunks from intact VoxelWorld density
+    sim.carveDebugShaft(0, 0, 20, 2.0);
+    renderer.update(0.016);
+    const geomBeforeRestore = deepChunk?.geometry;
+    expect(geomBeforeRestore).not.toBeNull();
+    engine.onContextRestoredObservable.notifyObservers(engine);
+    expect(deepChunk?.isEnabled()).toBe(true);
+    expect(deepChunk?.geometry).not.toBeNull();
+    expect(deepChunk?.geometry).not.toBe(geomBeforeRestore);
+
     renderer.dispose();
+    // Observer cleanly removed on dispose
+    expect(engine.onContextRestoredObservable.hasObservers()).toBe(false);
     scene.dispose();
     engine.dispose();
   });
@@ -546,23 +581,35 @@ describe("I'm Diggin' Your Hole Babylon.js Integration (Headless NullEngine)", (
     const sim = new DigSimulation(8112026, null, false);
     const renderer = new WorldRenderer(scene, sim);
 
-    // 1. Verify chunk meshes are unindexed with stride-3 vertex colors
+    // 1. Verify chunk meshes are unindexed with stride-3 vertex colors & updatable buffers reused in-place
+    const centerTopChunkIdx = sim.world.getChunkIndexAtWorld(0, -0.5, 0);
     const topChunk = scene.getMeshByName(
-      `terrainChunk_${String(sim.world.chunkCount - 1)}`,
+      `terrainChunk_${String(centerTopChunkIdx)}`,
     ) as Mesh | null;
     expect(topChunk).not.toBeNull();
     expect(topChunk?.isUnIndexed).toBe(true);
     expect(topChunk?.getVertexBuffer("color")?.getSize()).toBe(3);
+    const initialGeom = topChunk?.geometry;
+    const initialVertCount = topChunk?.subMeshes[0]?.verticesCount ?? 0;
+    sim.world.carveSphere(0, -0.35, 0, 0.9, 1);
+    renderer.update(0.016);
+    // Reuses the same Geometry & VBO in-place without reallocation when within capacity
+    expect(topChunk?.geometry).toBe(initialGeom);
+    expect(topChunk?.subMeshes[0]?.verticesCount).not.toBe(initialVertCount);
 
-    // 2. Verify material light budgets & disableLighting flags
+    // 2. Verify material light budgets, matte black terrain specular, & disableLighting flags
     const getMat = (name: string): StandardMaterial | null =>
       scene.getMaterialByName(name) as StandardMaterial | null;
-    expect(getMat("terrainMat")?.maxSimultaneousLights).toBe(11);
-    expect(getMat("dynamiteMatShared")?.maxSimultaneousLights).toBe(11);
-    expect(getMat("debrisMatShared")?.maxSimultaneousLights).toBe(11);
-    expect(getMat("lootMatShared")?.maxSimultaneousLights).toBe(11);
-    expect(getMat("lootMatVault")?.maxSimultaneousLights).toBe(11);
-    expect(getMat("toolWoodMat")?.maxSimultaneousLights).toBe(11);
+    const terrainMat = getMat("terrainMat");
+    expect(terrainMat?.maxSimultaneousLights).toBe(7);
+    expect(terrainMat?.specularColor.r).toBe(0);
+    expect(terrainMat?.specularColor.g).toBe(0);
+    expect(terrainMat?.specularColor.b).toBe(0);
+    expect(getMat("dynamiteMatShared")?.maxSimultaneousLights).toBe(7);
+    expect(getMat("debrisMatShared")?.maxSimultaneousLights).toBe(7);
+    expect(getMat("lootMatShared")?.maxSimultaneousLights).toBe(7);
+    expect(getMat("lootMatVault")?.maxSimultaneousLights).toBe(7);
+    expect(getMat("toolWoodMat")?.maxSimultaneousLights).toBe(6);
 
     expect(getMat("lampBulbMatShared")?.disableLighting).toBe(true);
     expect(getMat("targetRingMat")?.disableLighting).toBe(true);
@@ -624,7 +671,7 @@ describe("I'm Diggin' Your Hole Babylon.js Integration (Headless NullEngine)", (
     expect(lootProto?.isVisible).toBe(false);
     expect(scene.getMeshByName(`lootMesh_${firstLoot?.uid ?? ""}`)).not.toBeNull();
     expect(scene.getMeshByName(`pipe_${firstPipe?.spec.id ?? ""}`)).not.toBeNull();
-    expect(getMat(`pipeMat_${firstPipe?.spec.id ?? ""}`)?.maxSimultaneousLights).toBe(11);
+    expect(getMat(`pipeMat_${firstPipe?.spec.id ?? ""}`)?.maxSimultaneousLights).toBe(7);
     expect(scene.getMeshByName("dyn-flush-test")).not.toBeNull();
     const debrisMesh = scene.getMeshByName("debrisInstanced") as Mesh | null;
     expect(debrisMesh?.isEnabled()).toBe(true);
@@ -652,5 +699,132 @@ describe("I'm Diggin' Your Hole Babylon.js Integration (Headless NullEngine)", (
 
     scene.dispose();
     engine.dispose();
+  });
+
+  it("recovers left-click digging when requestPointerLock rejects or pointerlockerror fires, clamps mouse look spikes, and omits CHARGING label at 100%", async () => {
+    const { container, rootNode } = createFakeHostContainer();
+    const debug = new DebugRegistry();
+    const input = createMockInput();
+    const docListeners = new Map<string, ((e: unknown) => void)[]>();
+    const winListeners = new Map<string, ((e: unknown) => void)[]>();
+    const origDocument = globalThis.document;
+    const origWindow = globalThis.window;
+
+    const fakeDocument = {
+      pointerLockElement: null as unknown,
+      hidden: false,
+      body: { style: { cursor: "default" } },
+      addEventListener(type: string, cb: (e: unknown) => void) {
+        const list = docListeners.get(type) ?? [];
+        list.push(cb);
+        docListeners.set(type, list);
+      },
+      removeEventListener(type: string, cb: (e: unknown) => void) {
+        const list = docListeners.get(type) ?? [];
+        docListeners.set(
+          type,
+          list.filter((fn) => fn !== cb),
+        );
+      },
+      exitPointerLock: vi.fn(),
+    };
+    const fakeWindow = {
+      innerWidth: 1280,
+      innerHeight: 720,
+      devicePixelRatio: 1,
+      addEventListener(type: string, cb: (e: unknown) => void) {
+        const list = winListeners.get(type) ?? [];
+        list.push(cb);
+        winListeners.set(type, list);
+      },
+      removeEventListener(type: string, cb: (e: unknown) => void) {
+        const list = winListeners.get(type) ?? [];
+        winListeners.set(
+          type,
+          list.filter((fn) => fn !== cb),
+        );
+      },
+    };
+
+    Object.defineProperty(globalThis, "document", { configurable: true, value: fakeDocument });
+    Object.defineProperty(globalThis, "window", { configurable: true, value: fakeWindow });
+
+    try {
+      const handle = mountImDigginYourHole(
+        container,
+        {
+          input: input.reader,
+          pollInput: () => input.reader.getSnapshot(),
+          returnToLauncher: vi.fn(),
+          debug,
+          getAudioContext: () => null,
+        },
+        {
+          engineFactory: () => new NullEngine(),
+          seed: 8112026,
+          storage: null,
+        },
+      );
+
+      const canvasNode = rootNode.children.find((c) => c.tagName === "canvas");
+      expect(canvasNode).toBeDefined();
+      if (canvasNode) {
+        canvasNode.requestPointerLock = vi.fn(() => Promise.reject(new Error("cooldown")));
+      }
+
+      const actions = debug.getActive()?.actions;
+      actions?.["startNewGame"]?.();
+      actions?.["setPose"]?.(0, 0, 0, 0, -1.35);
+      debug.invoke("stepFrame");
+      debug.invoke("stepFrame");
+
+      // First click hits rejected requestPointerLock -> clears digLockUntilRelease & bypasses future latches
+      canvasNode?.listeners.get("mousedown")?.forEach((fn) => {
+        fn({ button: 0 });
+      });
+      canvasNode?.listeners.get("click")?.forEach((fn) => {
+        fn({});
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+
+      const dirtBefore = Number(debug.getState()?.["totalDirtDug"] ?? 0);
+      // Subsequent left-click mousedown + hold digs immediately despite unlocked pointer
+      canvasNode?.listeners.get("mousedown")?.forEach((fn) => {
+        fn({ button: 0 });
+      });
+      input.setSnapshot({ held: { triggerRight: true } });
+      debug.invoke("stepFrame");
+      expect(Number(debug.getState()?.["totalDirtDug"] ?? 0)).toBeGreaterThan(dirtBefore);
+      input.setSnapshot({});
+
+      // Mouse look movementX/Y spikes are clamped to +/-120px
+      const yawBefore = Number(debug.getState()?.["yaw"] ?? 0);
+      winListeners.get("mousemove")?.forEach((fn) => {
+        fn({ buttons: 2, movementX: 5000, movementY: 0 });
+      });
+      const yawAfter = Number(debug.getState()?.["yaw"] ?? 0);
+      expect(yawAfter - yawBefore).toBeCloseTo(120 * 0.0026, 2);
+
+      // On Solar Charger Pad at 100% battery, HUD battery label omits " · CHARGING"
+      actions?.["setPose"]?.(CHARGER_PAD_POS.x, 0, CHARGER_PAD_POS.z, 0, 0);
+      debug.invoke("refillBattery");
+      debug.invoke("stepFrame");
+      const allTexts: string[] = [];
+      const collectText = (n: FakeDomNode): void => {
+        if (n.textContent) allTexts.push(n.textContent);
+        for (const c of n.children) collectText(c);
+      };
+      collectText(rootNode);
+      expect(allTexts).toContain("100%");
+      expect(allTexts.some((t) => t.includes("100% · CHARGING"))).toBe(false);
+
+      handle.dispose();
+      expect(docListeners.get("pointerlockerror")?.length ?? 0).toBe(0);
+      expect(docListeners.get("pointerlockchange")?.length ?? 0).toBe(0);
+    } finally {
+      Object.defineProperty(globalThis, "document", { configurable: true, value: origDocument });
+      Object.defineProperty(globalThis, "window", { configurable: true, value: origWindow });
+    }
   });
 });

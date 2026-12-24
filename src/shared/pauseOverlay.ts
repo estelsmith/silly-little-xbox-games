@@ -401,8 +401,11 @@ export class PauseGameOverOverlay {
   }
 
   private setVisible(showPause: boolean, showGameOver: boolean): void {
+    const wasPauseVisible = this.lastPauseVisible === true;
     if (showPause) {
       this.ensurePauseCardsBuilt();
+    } else if (wasPauseVisible) {
+      this.releasePauseCards();
     }
     this.lastPauseVisible = showPause;
     this.lastGameOverVisible = showGameOver;

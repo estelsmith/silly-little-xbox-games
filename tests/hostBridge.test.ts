@@ -151,6 +151,41 @@ describe("parseNativeGamepadMessage", () => {
     expect(parseNativeGamepadMessageInto({ type: "gamepad-state", gamepads: [] }, pool)).toBe(0);
     expect(slot0?.connected).toBe(false);
   });
+
+  it("parses compact tuple gamepad messages and preserves fixed-slot null holes", () => {
+    const pool = createMutableGamepadPool(4);
+    const slot0 = pool[0];
+    const slot1 = pool[1];
+    const buttons1Ref = slot1?.buttons;
+    const axes1Ref = slot1?.axes;
+
+    // Bit 0 (A) + Bit 7 (RT) + Bit 15 (DPadRight)
+    const buttonMask = (1 << 0) | (1 << 7) | (1 << 15);
+    const compactPayload = {
+      type: "gamepad-state",
+      gamepads: [null, [buttonMask, 0.45, -0.8, 0.25, -0.5, 0.1, 0.85]],
+    };
+
+    const count = parseNativeGamepadMessageInto(compactPayload, pool);
+    expect(count).toBe(2);
+    expect(slot0?.connected).toBe(false);
+    expect(slot1?.connected).toBe(true);
+    expect(slot1?.buttons).toBe(buttons1Ref);
+    expect(slot1?.axes).toBe(axes1Ref);
+    expect(slot1?.axes).toEqual([0.45, -0.8, 0.25, -0.5]);
+    expect(slot1?.buttons[0]?.pressed).toBe(true);
+    expect(slot1?.buttons[1]?.pressed).toBe(false);
+    expect(slot1?.buttons[6]).toEqual({ pressed: false, value: 0.1 });
+    expect(slot1?.buttons[7]).toEqual({ pressed: true, value: 0.85 });
+    expect(slot1?.buttons[15]?.pressed).toBe(true);
+
+    const parsed = parseNativeGamepadMessage(compactPayload);
+    expect(parsed).toHaveLength(2);
+    expect(parsed?.[0]?.connected).toBe(false);
+    expect(parsed?.[1]?.connected).toBe(true);
+    expect(parsed?.[1]?.axes).toEqual([0.45, -0.8, 0.25, -0.5]);
+    expect(parsed?.[1]?.buttons[7]).toEqual({ pressed: true, value: 0.85 });
+  });
 });
 
 describe("postHostReady & postHostRumble", () => {

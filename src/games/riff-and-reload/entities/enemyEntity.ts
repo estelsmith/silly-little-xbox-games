@@ -419,7 +419,7 @@ function buildShieldFlashGraphic(r: number, colorHex: string): Graphic {
 interface EnemyGraphicSet {
   readonly normal: Graphic;
   readonly flash: Graphic;
-  readonly windup: Graphic;
+  readonly windup?: Graphic;
   readonly enraged?: Graphic;
   readonly shieldFlash?: Graphic;
 }
@@ -440,7 +440,10 @@ function getEnemyGraphicSet(archetype: EnemyArchetype): EnemyGraphicSet {
   const set: EnemyGraphicSet = {
     normal: buildEnemyGraphic(archetype, r, stats.colorHex, false),
     flash: buildEnemyFlashGraphic(r),
-    windup: buildEnemyWindupGraphic(archetype, r, stats.colorHex),
+    windup:
+      archetype === "brute" || archetype === "boss"
+        ? buildEnemyWindupGraphic(archetype, r, stats.colorHex)
+        : undefined,
     enraged: isBossArchetype(archetype)
       ? buildEnemyGraphic(archetype, r, stats.colorHex, true)
       : undefined,
@@ -490,7 +493,9 @@ export function createEnemyEntity(
   const graphics = getEnemyGraphicSet(archetype);
   enemy.graphics.add("default", graphics.normal);
   enemy.graphics.add("flash", graphics.flash);
-  enemy.graphics.add("windup", graphics.windup);
+  if (graphics.windup) {
+    enemy.graphics.add("windup", graphics.windup);
+  }
   if (graphics.enraged) {
     enemy.graphics.add("enraged", graphics.enraged);
   }

@@ -62,6 +62,7 @@ export interface BarHudCallbacks {
   readonly onHoverPauseOption?: (index: number) => void;
   readonly onSelectEndOption?: (option: EndOptionId) => void;
   readonly onHoverEndOption?: (index: number) => void;
+  readonly onPointerLockMouseDown?: () => void;
   readonly onPointerLockRequest?: () => void;
 }
 
@@ -304,7 +305,7 @@ const HUD_STYLES = `
   height: 100%;
   width: 100%;
   background: linear-gradient(90deg, #991b1b, #ef4444);
-  transition: width 70ms linear;
+  transform-origin: left center;
 }
 
 /* ---- Top-Right Score, Combo & Kill Feed ---- */
@@ -514,7 +515,7 @@ const HUD_STYLES = `
   height: 100%;
   width: 100%;
   background: linear-gradient(90deg, #9e191d, #ef4444);
-  transition: width 70ms linear;
+  transform-origin: left center;
 }
 .bar-hp-fill.low {
   background: linear-gradient(90deg, #b91c1c, #fca5a5);
@@ -530,7 +531,7 @@ const HUD_STYLES = `
   height: 100%;
   width: 100%;
   background: linear-gradient(90deg, #b45309, #fbbf24);
-  transition: width 50ms linear;
+  transform-origin: left center;
 }
 .bar-rage-section {
   margin-top: 10px;
@@ -586,9 +587,10 @@ const HUD_STYLES = `
 }
 .bar-rage-fill {
   height: 100%;
-  width: 0%;
+  width: 100%;
   background: linear-gradient(90deg, #9e191d, #f59e0b);
-  transition: width 60ms linear;
+  transform-origin: left center;
+  transform: scaleX(0);
 }
 .bar-rage-fill.ready {
   background: linear-gradient(90deg, #ef4444, #facc15);
@@ -665,7 +667,7 @@ const HUD_STYLES = `
   height: 100%;
   width: 100%;
   background: linear-gradient(90deg, #b91c1c, #f87171);
-  transition: width 60ms linear;
+  transform-origin: left center;
 }
 .bar-weapon-dur-text {
   min-width: 56px;
@@ -1299,13 +1301,14 @@ export function formatBarClock(elapsedSec: number): string {
 export function createBarHudInputFromSim(
   sim: BrawlSimulation,
   options: {
+    readonly snapshot?: BrawlStateSnapshot;
     readonly useXboxControls: boolean;
     readonly gamepadConnected?: boolean;
     readonly pointerLocked?: boolean;
     readonly killFeed?: readonly string[];
   },
 ): BarHudInput {
-  const snapshot = sim.getStateSnapshot();
+  const snapshot = options.snapshot ?? sim.getStateSnapshot();
   const bossPatron = sim.patrons.find((p) => p.archetype === "boss");
   const boss: BarHudBossInfo | null =
     snapshot.bossActive && bossPatron && bossPatron.state !== "downed"
@@ -1504,13 +1507,19 @@ export class BarHud {
   private readonly endStatBestTimeEl: HTMLDivElement | null = null;
   private readonly endButtons: HTMLButtonElement[] = [];
 
-  // Dirty-check caches for zero per-frame DOM churn
+  // Dirty-check primitive caches for zero per-frame DOM & allocation churn
   private lastMode: GameMode | null = null;
   private lastMenuLevelId: LevelId | null = null;
   private lastMenuSelectedIndex = -1;
   private lastHowToPlayOpen: boolean | null = null;
-  private lastMenuRecordSig = "";
-  private lastAllLevelRecordsSig = "";
+  private lastMenuRecLevelId: LevelId | null = null;
+  private lastMenuRecScore = -1;
+  private lastMenuRecTime = -1;
+  private lastMenuRecWins = -1;
+  private lastMenuRecCombo = -1;
+  private readonly lastLevelRecScores: number[] = LEVEL_IDS.map(() => -1);
+  private readonly lastLevelRecTimes: number[] = LEVEL_IDS.map(() => -1);
+  private readonly lastLevelRecWins: number[] = LEVEL_IDS.map(() => -1);
   private lastMenuInputMode: string | null = null;
   private lastPauseSelectedIndex = -1;
   private lastPauseLevelSig = "";
@@ -1518,24 +1527,48 @@ export class BarHud {
   private lastEndSelectedIndex = -1;
   private lastEndSig = "";
 
-  private lastAliveText = "";
-  private lastClockText = "";
-  private lastBrawlSig = "";
-  private lastBossSig = "";
-  private lastScoreText = "";
-  private lastComboSig = "";
-  private lastKillFeedSig = "";
-  private lastToastSig = "";
+  private lastRemainingPatrons = -1;
+  private lastClockSeconds = -1;
+  private lastBrawlLevelId: LevelId | null = null;
+  private lastBrawlStatusClass = "";
+  private lastBossVisible: boolean | null = null;
+  private lastBossLevelId: LevelId | null = null;
+  private lastBossName = "";
+  private lastBossHp = -1;
+  private lastBossMaxHp = -1;
+  private lastScore = -1;
+  private lastCombo = -1;
+  private lastKillFeedCount = -1;
+  private lastKillFeed0 = "";
+  private lastKillFeed1 = "";
+  private lastKillFeed2 = "";
+  private lastToastTone = "";
+  private lastToastText = "";
   private lastCrosshairSig = "";
-  private lastPickupSig = "";
+  private lastPickupId: string | null | undefined = undefined;
+  private lastPickupDurPct = -1;
+  private lastPickupXbox: boolean | null = null;
+  private lastPickupMoose: boolean | null = null;
   private lastLockPromptVisible: boolean | null = null;
-  private lastHpSig = "";
+  private lastHp = -1;
+  private lastHpPct = -1;
+  private lastLowHp: boolean | null = null;
   private lastStaminaPct = -1;
-  private lastRageSig = "";
-  private lastWeaponSig = "";
+  private lastRageSeg1Pct = -1;
+  private lastRageSeg2Pct = -1;
+  private lastRageValue = -1;
+  private lastRageShockwaveReady: boolean | null = null;
+  private lastRageBerserkReady: boolean | null = null;
+  private lastRageBerserkActive: boolean | null = null;
+  private lastRageBerserkTenths = -1;
+  private lastRageXbox: boolean | null = null;
+  private lastWeaponId = "";
+  private lastWeaponDurability = -1;
+  private lastWeaponMaxDurability = -1;
+  private lastWeaponBerserk: boolean | null = null;
   private lastActionHintsMode: string | null = null;
   private lastVignetteShadow = "";
-  private lastVignetteOpacity = "";
+  private lastVignetteOpacityHundredths = -1;
 
   private disposed = false;
 
@@ -1690,6 +1723,10 @@ export class BarHud {
     lockPromptBtn.className = "bar-lock-prompt";
     lockPromptBtn.dataset["hudField"] = "pointer-lock-prompt";
     lockPromptBtn.textContent = "Click canvas to lock mouse • Esc to pause";
+    lockPromptBtn.addEventListener("mousedown", (e) => {
+      e.stopPropagation();
+      this.callbacks.onPointerLockMouseDown?.();
+    });
     lockPromptBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       this.callbacks.onPointerLockRequest?.();
@@ -2225,7 +2262,7 @@ export class BarHud {
 
     if (snapshot.mode === "menu") {
       this.updateMenuOverlay(input);
-      this.setVignette(null, "0");
+      this.setVignette(null, 0);
       return;
     }
 
@@ -2236,7 +2273,7 @@ export class BarHud {
 
     if (isEnd) {
       this.updateEndOverlay(input);
-      this.setVignette(null, "0");
+      this.setVignette(null, 0);
       return;
     }
 
@@ -2279,9 +2316,19 @@ export class BarHud {
     }
 
     const rec = snapshot.records;
-    const recSig = `${snapshot.levelId}:${String(rec.bestScore)}:${String(rec.bestTimeSec)}:${String(rec.wins)}:${String(rec.bestCombo)}`;
-    if (this.menuRecordEl && recSig !== this.lastMenuRecordSig) {
-      this.lastMenuRecordSig = recSig;
+    if (
+      this.menuRecordEl &&
+      (snapshot.levelId !== this.lastMenuRecLevelId ||
+        rec.bestScore !== this.lastMenuRecScore ||
+        rec.bestTimeSec !== this.lastMenuRecTime ||
+        rec.wins !== this.lastMenuRecWins ||
+        rec.bestCombo !== this.lastMenuRecCombo)
+    ) {
+      this.lastMenuRecLevelId = snapshot.levelId;
+      this.lastMenuRecScore = rec.bestScore;
+      this.lastMenuRecTime = rec.bestTimeSec;
+      this.lastMenuRecWins = rec.wins;
+      this.lastMenuRecCombo = rec.bestCombo;
       const hasRecord = rec.bestScore > 0 || rec.wins > 0;
       this.menuRecordEl.classList.toggle("visible", hasRecord);
       if (hasRecord) {
@@ -2290,24 +2337,29 @@ export class BarHud {
       }
     }
 
-    const allRecSig = LEVEL_IDS.map((id) => {
+    for (let i = 0; i < LEVEL_IDS.length; i += 1) {
+      const id = LEVEL_IDS[i];
+      if (!id) continue;
       const r = snapshot.allLevelRecords[id];
-      return `${id}:${String(r.bestScore)}:${String(r.bestTimeSec)}:${String(r.wins)}`;
-    }).join("|");
-    if (allRecSig !== this.lastAllLevelRecordsSig) {
-      this.lastAllLevelRecordsSig = allRecSig;
-      for (const id of LEVEL_IDS) {
-        const badge = this.levelRecordEls.get(id);
-        if (!badge) continue;
-        const r = snapshot.allLevelRecords[id];
-        const hasRec = r.bestScore > 0 || r.wins > 0;
-        badge.classList.toggle("has-record", hasRec);
-        if (hasRec) {
-          const timePart = r.bestTimeSec > 0 ? ` • ${formatBarClock(r.bestTimeSec)}` : "";
-          badge.textContent = `BEST ${r.bestScore.toLocaleString()}${timePart}`;
-        } else {
-          badge.textContent = "UNPLAYED";
-        }
+      if (
+        r.bestScore === this.lastLevelRecScores[i] &&
+        r.bestTimeSec === this.lastLevelRecTimes[i] &&
+        r.wins === this.lastLevelRecWins[i]
+      ) {
+        continue;
+      }
+      this.lastLevelRecScores[i] = r.bestScore;
+      this.lastLevelRecTimes[i] = r.bestTimeSec;
+      this.lastLevelRecWins[i] = r.wins;
+      const badge = this.levelRecordEls.get(id);
+      if (!badge) continue;
+      const hasRec = r.bestScore > 0 || r.wins > 0;
+      badge.classList.toggle("has-record", hasRec);
+      if (hasRec) {
+        const timePart = r.bestTimeSec > 0 ? ` • ${formatBarClock(r.bestTimeSec)}` : "";
+        badge.textContent = `BEST ${r.bestScore.toLocaleString()}${timePart}`;
+      } else {
+        badge.textContent = "UNPLAYED";
       }
     }
 
@@ -2482,16 +2534,15 @@ export class BarHud {
     const doc = this.root?.ownerDocument;
 
     // 1. Top-Left Status & Clock
-    const aliveText = `${String(snapshot.remainingPatrons)} ALIVE`;
-    if (this.aliveCountEl && aliveText !== this.lastAliveText) {
-      this.lastAliveText = aliveText;
-      this.aliveCountEl.textContent = aliveText;
+    if (this.aliveCountEl && snapshot.remainingPatrons !== this.lastRemainingPatrons) {
+      this.lastRemainingPatrons = snapshot.remainingPatrons;
+      this.aliveCountEl.textContent = `${String(snapshot.remainingPatrons)} ALIVE`;
     }
 
-    const clockText = formatBarClock(snapshot.elapsedSec);
-    if (this.clockEl && clockText !== this.lastClockText) {
-      this.lastClockText = clockText;
-      this.clockEl.textContent = clockText;
+    const clockSeconds = Math.max(0, Math.floor(snapshot.elapsedSec));
+    if (this.clockEl && clockSeconds !== this.lastClockSeconds) {
+      this.lastClockSeconds = clockSeconds;
+      this.clockEl.textContent = formatBarClock(clockSeconds);
     }
 
     // 2. Boss Health Bar Banner & Status Badge (clears "ACTIVE!" once Boss is KO'd)
@@ -2499,60 +2550,85 @@ export class BarHud {
     const bossAlive = boss !== null;
 
     const brawlStatusClass = bossAlive ? "boss" : snapshot.brawlActive ? "brawl" : "calm";
-    const brawlStatusLabel = bossAlive
-      ? `${snapshot.brawlBadgeLabel} • ${snapshot.bossName.toUpperCase()} ACTIVE!`
-      : snapshot.brawlActive
-        ? `${snapshot.brawlBadgeLabel}!`
-        : `${snapshot.calmBadgeLabel} — START A FIGHT`;
-    const brawlSig = `${snapshot.levelId}:${brawlStatusClass}:${brawlStatusLabel}`;
-    if (this.brawlBadgeEl && brawlSig !== this.lastBrawlSig) {
-      this.lastBrawlSig = brawlSig;
+    if (
+      this.brawlBadgeEl &&
+      (snapshot.levelId !== this.lastBrawlLevelId || brawlStatusClass !== this.lastBrawlStatusClass)
+    ) {
+      this.lastBrawlLevelId = snapshot.levelId;
+      this.lastBrawlStatusClass = brawlStatusClass;
+      const brawlStatusLabel = bossAlive
+        ? `${snapshot.brawlBadgeLabel} • ${snapshot.bossName.toUpperCase()} ACTIVE!`
+        : snapshot.brawlActive
+          ? `${snapshot.brawlBadgeLabel}!`
+          : `${snapshot.calmBadgeLabel} — START A FIGHT`;
       this.brawlBadgeEl.textContent = brawlStatusLabel;
       this.brawlBadgeEl.className =
         brawlStatusClass === "calm" ? "bar-brawl-badge" : `bar-brawl-badge ${brawlStatusClass}`;
     }
 
-    const bossLabelName = boss ? boss.name : snapshot.bossName;
-    const bossSig = boss
-      ? `${snapshot.levelId}:${bossLabelName}:${String(boss.hp)}:${String(boss.maxHp)}`
-      : "hidden";
-    if (this.bossBannerEl && bossSig !== this.lastBossSig) {
-      this.lastBossSig = bossSig;
-      this.bossBannerEl.classList.toggle("visible", boss !== null);
+    const bossLabelName = boss ? boss.name : "";
+    const bossHp = boss ? boss.hp : -1;
+    const bossMaxHp = boss ? boss.maxHp : -1;
+    if (
+      this.bossBannerEl &&
+      (bossAlive !== this.lastBossVisible ||
+        (bossAlive &&
+          (snapshot.levelId !== this.lastBossLevelId ||
+            bossLabelName !== this.lastBossName ||
+            bossHp !== this.lastBossHp ||
+            bossMaxHp !== this.lastBossMaxHp)))
+    ) {
+      this.lastBossVisible = bossAlive;
+      this.lastBossLevelId = snapshot.levelId;
+      this.lastBossName = bossLabelName;
+      this.lastBossHp = bossHp;
+      this.lastBossMaxHp = bossMaxHp;
+      this.bossBannerEl.classList.toggle("visible", bossAlive);
       if (boss && this.bossNameEl && this.bossHpTextEl && this.bossFillEl) {
-        const pct = Math.max(
-          0,
-          Math.min(100, Math.round((boss.hp / Math.max(1, boss.maxHp)) * 100)),
-        );
+        const ratio = Math.max(0, Math.min(1, boss.hp / Math.max(1, boss.maxHp)));
         this.bossNameEl.textContent = `${bossLabelName.toUpperCase()} • SCENARIO BOSS`;
         this.bossHpTextEl.textContent = `${String(boss.hp)} / ${String(boss.maxHp)}`;
-        this.bossFillEl.style.width = `${String(pct)}%`;
+        this.bossFillEl.style.transform = `scaleX(${String(Math.round(ratio * 100) / 100)})`;
       }
     }
 
     // 3. Score, Combo & Kill Feed
-    const scoreText = `${snapshot.score.toLocaleString()} PTS`;
-    if (this.scoreValEl && scoreText !== this.lastScoreText) {
-      this.lastScoreText = scoreText;
-      this.scoreValEl.textContent = scoreText;
+    if (this.scoreValEl && snapshot.score !== this.lastScore) {
+      this.lastScore = snapshot.score;
+      this.scoreValEl.textContent = `${snapshot.score.toLocaleString()} PTS`;
     }
 
-    const comboVisible = snapshot.combo >= 2;
-    const comboSig = comboVisible ? String(snapshot.combo) : "0";
-    if (this.comboBadgeEl && comboSig !== this.lastComboSig) {
-      this.lastComboSig = comboSig;
-      this.comboBadgeEl.classList.toggle("visible", comboVisible);
-      if (comboVisible) {
-        this.comboBadgeEl.textContent = `${String(snapshot.combo)}× COMBO`;
+    const displayCombo = snapshot.combo >= 2 ? snapshot.combo : 0;
+    if (this.comboBadgeEl && displayCombo !== this.lastCombo) {
+      this.lastCombo = displayCombo;
+      this.comboBadgeEl.classList.toggle("visible", displayCombo > 0);
+      if (displayCombo > 0) {
+        this.comboBadgeEl.textContent = `${String(displayCombo)}× COMBO`;
       }
     }
 
-    const feed = input.killFeed?.slice(-3) ?? [];
-    const feedSig = feed.join("|");
-    if (doc && this.killFeedEl && feedSig !== this.lastKillFeedSig) {
-      this.lastKillFeedSig = feedSig;
+    const rawFeed = input.killFeed;
+    const rawLen = rawFeed ? rawFeed.length : 0;
+    const visibleCount = Math.min(3, rawLen);
+    const startIdx = rawLen - visibleCount;
+    const f0 = visibleCount > 0 ? (rawFeed?.[startIdx] ?? "") : "";
+    const f1 = visibleCount > 1 ? (rawFeed?.[startIdx + 1] ?? "") : "";
+    const f2 = visibleCount > 2 ? (rawFeed?.[startIdx + 2] ?? "") : "";
+    if (
+      doc &&
+      this.killFeedEl &&
+      (visibleCount !== this.lastKillFeedCount ||
+        f0 !== this.lastKillFeed0 ||
+        f1 !== this.lastKillFeed1 ||
+        f2 !== this.lastKillFeed2)
+    ) {
+      this.lastKillFeedCount = visibleCount;
+      this.lastKillFeed0 = f0;
+      this.lastKillFeed1 = f1;
+      this.lastKillFeed2 = f2;
       this.killFeedEl.textContent = "";
-      for (const line of feed) {
+      for (let i = 0; i < visibleCount; i += 1) {
+        const line = i === 0 ? f0 : i === 1 ? f1 : f2;
         const item = doc.createElement("div");
         item.className = "bar-killfeed-item";
         item.textContent = line;
@@ -2576,6 +2652,8 @@ export class BarHud {
     }
 
     const pickup = snapshot.targetedPickup;
+    const pickupId = pickup ? pickup.id : null;
+    const pickupMoose = Boolean(pickup?.isMooseMachete);
     const pickupDurPct =
       pickup && input.targetedPickupMaxDurability && input.targetedPickupMaxDurability > 0
         ? Math.max(
@@ -2590,13 +2668,21 @@ export class BarHud {
             ),
           )
         : 100;
-    const pickupSig = pickup
-      ? `${pickup.id}:${pickup.name}:${pickup.isMooseMachete ? "1" : "0"}:${String(pickupDurPct)}:${useXboxControls ? "x" : "k"}`
-      : "none";
-    if (doc && this.pickupPromptEl && pickupSig !== this.lastPickupSig) {
-      this.lastPickupSig = pickupSig;
+    if (
+      doc &&
+      this.pickupPromptEl &&
+      (pickupId !== this.lastPickupId ||
+        (pickup !== null &&
+          (pickupDurPct !== this.lastPickupDurPct ||
+            useXboxControls !== this.lastPickupXbox ||
+            pickupMoose !== this.lastPickupMoose)))
+    ) {
+      this.lastPickupId = pickupId;
+      this.lastPickupDurPct = pickupDurPct;
+      this.lastPickupXbox = useXboxControls;
+      this.lastPickupMoose = pickupMoose;
       this.pickupPromptEl.classList.toggle("visible", pickup !== null);
-      this.pickupPromptEl.classList.toggle("moose", Boolean(pickup?.isMooseMachete));
+      this.pickupPromptEl.classList.toggle("moose", pickupMoose);
       this.pickupPromptEl.textContent = "";
       if (pickup) {
         const verb = pickup.isMooseMachete ? "PULL" : "GRAB";
@@ -2621,18 +2707,23 @@ export class BarHud {
       this.lockPromptBtn.classList.toggle("visible", showLockPrompt);
     }
 
-    // 6. Bottom-Left Health, Stamina & 2-Segment Rage
+    // 6. Bottom-Left Health, Stamina & 2-Segment Rage (GPU-composited scaleX fills)
     const hpPct = Math.max(
       0,
       Math.min(100, Math.round((snapshot.playerHp / Math.max(1, snapshot.playerMaxHp)) * 100)),
     );
     const lowHp = snapshot.playerHp <= 30;
-    const hpSig = `${String(snapshot.playerHp)}:${String(hpPct)}:${lowHp ? "1" : "0"}`;
-    if (this.hpValEl && this.hpFillEl && hpSig !== this.lastHpSig) {
-      this.lastHpSig = hpSig;
+    if (
+      this.hpValEl &&
+      this.hpFillEl &&
+      (snapshot.playerHp !== this.lastHp || hpPct !== this.lastHpPct || lowHp !== this.lastLowHp)
+    ) {
+      this.lastHp = snapshot.playerHp;
+      this.lastHpPct = hpPct;
+      this.lastLowHp = lowHp;
       this.hpValEl.textContent = String(snapshot.playerHp);
       this.hpValEl.className = lowHp ? "bar-meter-val low" : "bar-meter-val";
-      this.hpFillEl.style.width = `${String(hpPct)}%`;
+      this.hpFillEl.style.transform = `scaleX(${String(hpPct / 100)})`;
       this.hpFillEl.className = lowHp ? "bar-hp-fill low" : "bar-hp-fill";
     }
 
@@ -2642,7 +2733,7 @@ export class BarHud {
     );
     if (this.staminaFillEl && staminaPct !== this.lastStaminaPct) {
       this.lastStaminaPct = staminaPct;
-      this.staminaFillEl.style.width = `${String(staminaPct)}%`;
+      this.staminaFillEl.style.transform = `scaleX(${String(staminaPct / 100)})`;
     }
 
     const seg1Pct = snapshot.berserkActive
@@ -2659,16 +2750,9 @@ export class BarHud {
         );
     const shockwaveReady = !snapshot.berserkActive && snapshot.playerRage >= SHOCKWAVE_RAGE_COST;
     const berserkReady = !snapshot.berserkActive && snapshot.playerRage >= BERSERK_RAGE_COST;
-    const berserkTimerStr = snapshot.berserkActive ? snapshot.berserkRemainingSec.toFixed(1) : "";
-    const rageSig = [
-      seg1Pct,
-      seg2Pct,
-      shockwaveReady ? "1" : "0",
-      berserkReady ? "1" : "0",
-      snapshot.berserkActive ? "1" : "0",
-      berserkTimerStr,
-      useXboxControls ? "x" : "k",
-    ].join(":");
+    const berserkTenths = snapshot.berserkActive
+      ? Math.round(snapshot.berserkRemainingSec * 10)
+      : -1;
 
     if (
       doc &&
@@ -2679,11 +2763,26 @@ export class BarHud {
       this.rageTrack2El &&
       this.rageFill2El &&
       this.rageLbl2El &&
-      rageSig !== this.lastRageSig
+      (seg1Pct !== this.lastRageSeg1Pct ||
+        seg2Pct !== this.lastRageSeg2Pct ||
+        snapshot.playerRage !== this.lastRageValue ||
+        shockwaveReady !== this.lastRageShockwaveReady ||
+        berserkReady !== this.lastRageBerserkReady ||
+        snapshot.berserkActive !== this.lastRageBerserkActive ||
+        berserkTenths !== this.lastRageBerserkTenths ||
+        useXboxControls !== this.lastRageXbox)
     ) {
-      this.lastRageSig = rageSig;
-      this.rageFill1El.style.width = `${String(seg1Pct)}%`;
-      this.rageFill2El.style.width = `${String(seg2Pct)}%`;
+      this.lastRageSeg1Pct = seg1Pct;
+      this.lastRageSeg2Pct = seg2Pct;
+      this.lastRageValue = snapshot.playerRage;
+      this.lastRageShockwaveReady = shockwaveReady;
+      this.lastRageBerserkReady = berserkReady;
+      this.lastRageBerserkActive = snapshot.berserkActive;
+      this.lastRageBerserkTenths = berserkTenths;
+      this.lastRageXbox = useXboxControls;
+
+      this.rageFill1El.style.transform = `scaleX(${String(seg1Pct / 100)})`;
+      this.rageFill2El.style.transform = `scaleX(${String(seg2Pct / 100)})`;
 
       const seg1Lit = shockwaveReady || snapshot.berserkActive;
       const seg2Lit = berserkReady || snapshot.berserkActive;
@@ -2697,7 +2796,7 @@ export class BarHud {
       this.rageStatusEl.textContent = "";
       if (snapshot.berserkActive) {
         this.rageStatusEl.className = "bar-rage-status active";
-        this.rageStatusEl.textContent = `BERSERK ${berserkTimerStr}s`;
+        this.rageStatusEl.textContent = `BERSERK ${snapshot.berserkRemainingSec.toFixed(1)}s`;
       } else if (berserkReady) {
         this.rageStatusEl.className = "bar-rage-status berserk";
         if (useXboxControls) {
@@ -2728,36 +2827,52 @@ export class BarHud {
       }
     }
 
-    // 7. Bottom-Right Equipped Weapon Card & Compact Hints
-    const weaponSpec = getWeaponSpec(snapshot.equippedWeapon);
-    const isFists = snapshot.equippedWeapon === "fists" || snapshot.weaponMaxDurability <= 0;
-    const weaponDurPct = isFists
-      ? 100
-      : Math.max(
-          0,
-          Math.min(
-            100,
-            Math.round(
-              (snapshot.weaponDurability / Math.max(1, snapshot.weaponMaxDurability)) * 100,
-            ),
-          ),
-        );
-    const weaponSig = `${snapshot.equippedWeapon}:${String(snapshot.weaponDurability)}:${String(snapshot.weaponMaxDurability)}`;
+    // 7. Bottom-Right Equipped Weapon Card & Compact Hints (shows BERSERK FISTS during Berserk)
     if (
       this.weaponKindEl &&
       this.weaponNameEl &&
       this.weaponDurFillEl &&
       this.weaponDurTextEl &&
-      weaponSig !== this.lastWeaponSig
+      (snapshot.berserkActive !== this.lastWeaponBerserk ||
+        snapshot.equippedWeapon !== this.lastWeaponId ||
+        snapshot.weaponDurability !== this.lastWeaponDurability ||
+        snapshot.weaponMaxDurability !== this.lastWeaponMaxDurability)
     ) {
-      this.lastWeaponSig = weaponSig;
-      this.weaponKindEl.textContent = WEAPON_KIND_LABELS[weaponSpec.kind];
-      this.weaponKindEl.className = weaponSpec.sharp ? "bar-weapon-kind sharp" : "bar-weapon-kind";
-      this.weaponNameEl.textContent = weaponSpec.name.toUpperCase();
-      this.weaponDurFillEl.style.width = `${String(weaponDurPct)}%`;
-      this.weaponDurTextEl.textContent = isFists
-        ? "∞"
-        : `${String(snapshot.weaponDurability)} / ${String(snapshot.weaponMaxDurability)}`;
+      this.lastWeaponBerserk = snapshot.berserkActive;
+      this.lastWeaponId = snapshot.equippedWeapon;
+      this.lastWeaponDurability = snapshot.weaponDurability;
+      this.lastWeaponMaxDurability = snapshot.weaponMaxDurability;
+
+      if (snapshot.berserkActive) {
+        this.weaponKindEl.textContent = "RAGE";
+        this.weaponKindEl.className = "bar-weapon-kind sharp";
+        this.weaponNameEl.textContent = "BERSERK FISTS";
+        this.weaponDurFillEl.style.transform = "scaleX(1)";
+        this.weaponDurTextEl.textContent = "∞";
+      } else {
+        const weaponSpec = getWeaponSpec(snapshot.equippedWeapon);
+        const isFists = snapshot.equippedWeapon === "fists" || snapshot.weaponMaxDurability <= 0;
+        const weaponDurPct = isFists
+          ? 100
+          : Math.max(
+              0,
+              Math.min(
+                100,
+                Math.round(
+                  (snapshot.weaponDurability / Math.max(1, snapshot.weaponMaxDurability)) * 100,
+                ),
+              ),
+            );
+        this.weaponKindEl.textContent = WEAPON_KIND_LABELS[weaponSpec.kind];
+        this.weaponKindEl.className = weaponSpec.sharp
+          ? "bar-weapon-kind sharp"
+          : "bar-weapon-kind";
+        this.weaponNameEl.textContent = weaponSpec.name.toUpperCase();
+        this.weaponDurFillEl.style.transform = `scaleX(${String(weaponDurPct / 100)})`;
+        this.weaponDurTextEl.textContent = isFists
+          ? "∞"
+          : `${String(snapshot.weaponDurability)} / ${String(snapshot.weaponMaxDurability)}`;
+      }
     }
 
     const hintsModeKey = useXboxControls ? "xbox" : "keyboard-mouse";
@@ -2807,13 +2922,13 @@ export class BarHud {
       vignetteShadow = VIGNETTE_LOW_HP;
       vignetteOpacity = Math.max(0.25, ((35 - snapshot.playerHp) / 35) * 0.78);
     }
-    this.setVignette(vignetteShadow, vignetteOpacity.toFixed(2));
+    this.setVignette(vignetteShadow, Math.round(vignetteOpacity * 100));
 
     // 9. Toast Banner
     this.updateToast(input.toast);
   }
 
-  private setVignette(boxShadow: string | null, opacity: string): void {
+  private setVignette(boxShadow: string | null, opacityHundredths: number): void {
     if (!this.vignetteEl) {
       return;
     }
@@ -2821,9 +2936,9 @@ export class BarHud {
       this.lastVignetteShadow = boxShadow;
       this.vignetteEl.style.boxShadow = boxShadow;
     }
-    if (opacity !== this.lastVignetteOpacity) {
-      this.lastVignetteOpacity = opacity;
-      this.vignetteEl.style.opacity = opacity;
+    if (opacityHundredths !== this.lastVignetteOpacityHundredths) {
+      this.lastVignetteOpacityHundredths = opacityHundredths;
+      this.vignetteEl.style.opacity = (opacityHundredths / 100).toFixed(2);
     }
   }
 
@@ -2831,11 +2946,13 @@ export class BarHud {
     if (!this.toastEl) {
       return;
     }
-    const sig = toast ? `${toast.tone}:${toast.text}` : "";
-    if (sig === this.lastToastSig) {
+    const tone = toast ? toast.tone : "";
+    const text = toast ? toast.text : "";
+    if (tone === this.lastToastTone && text === this.lastToastText) {
       return;
     }
-    this.lastToastSig = sig;
+    this.lastToastTone = tone;
+    this.lastToastText = text;
     if (!toast) {
       this.toastEl.style.display = "none";
       return;

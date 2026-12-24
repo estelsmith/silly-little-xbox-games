@@ -6,6 +6,7 @@ import { createEmptyActionMap, type InputAction, type InputReader } from "../../
 import { FrogComponent } from "../components/frogComponent.ts";
 import { LaneObjectComponent } from "../components/laneObjectComponent.ts";
 import { HOME_BAY_COUNT, SCORE_LEVEL_CLEAR } from "../config.ts";
+import { HEDGE_STRIP_HEIGHT } from "../entities/crossingBackdropEntity.ts";
 import { createHoppersCrossingScene } from "../index.ts";
 import { CrossingRulesSystem } from "../systems/crossingRulesSystem.ts";
 import { FrogControlSystem } from "../systems/frogControlSystem.ts";
@@ -117,6 +118,7 @@ describe("HoppersCrossingScene lifecycle, overlays & debug handle", () => {
     expect(scene.actors.find((a) => a.name === "hoppers-frame-mask")).toBeUndefined();
     const backdropCanvas = backdrop?.graphics.current;
     expect(backdropCanvas).toBeInstanceOf(Canvas);
+    expect(backdropCanvas?.height).toBe(HEDGE_STRIP_HEIGHT);
     if (backdropCanvas instanceof Canvas) {
       const noop = (): void => {};
       const stub2d = new Proxy<Record<string, unknown>>(
@@ -186,19 +188,26 @@ describe("HoppersCrossingScene lifecycle, overlays & debug handle", () => {
     scene.onPreUpdate();
     expect(debug.getState()?.isPaused).toBe(false);
     expect(canvasStyle.cursor).toBe("none");
+    // Resuming releases pause guide card canvases so ~12.8 MB of hidden surfaces aren't pinned mid-match
+    expect(pauseControlsActor?.graphics.current).toBeUndefined();
+    expect(pauseTipsActor?.graphics.current).toBeUndefined();
 
-    // Pause -> focus Launcher -> Confirm calls returnToLauncher
+    // Pause -> rebuilds cards -> focus Launcher -> Confirm calls returnToLauncher
     input.setJustPressed({ pause: true });
     scene.onPreUpdate();
+    expect(pauseControlsActor?.graphics.current).toBeInstanceOf(Canvas);
+    expect(pauseTipsActor?.graphics.current).toBeInstanceOf(Canvas);
     input.setJustPressed({ right: true });
     scene.onPreUpdate();
     input.setJustPressed({ confirm: true });
     scene.onPreUpdate();
     expect(returnToLauncher).toHaveBeenCalledOnce();
 
-    // Trigger Game Over -> title reads "SQUISHED!", buttons read "Retry" and "Launcher"
+    // Trigger Game Over -> releases pause guide cards -> title reads "SQUISHED!", buttons read "Retry" and "Launcher"
     expect(debug.invoke("triggerGameOver")).toBe(true);
     expect(debug.getState()?.isGameOver).toBe(true);
+    expect(pauseControlsActor?.graphics.current).toBeUndefined();
+    expect(pauseTipsActor?.graphics.current).toBeUndefined();
     const gameOverTitle = scene.actors.find(
       (a): a is Label => a instanceof Label && a.pos.y === 178,
     );
@@ -435,11 +444,17 @@ describe("HoppersCrossingScene lifecycle, overlays & debug handle", () => {
 
     expect(debug.invoke("togglePause")).toBe(true);
     expect(debug.getState()?.isPaused).toBe(true);
+    const pauseControlsBeforeReset = scene.actors.find((a) => a.name === "pause-controls-card");
+    const pauseTipsBeforeReset = scene.actors.find((a) => a.name === "pause-tips-card");
+    expect(pauseControlsBeforeReset?.graphics.current).toBeInstanceOf(Canvas);
+    expect(pauseTipsBeforeReset?.graphics.current).toBeInstanceOf(Canvas);
 
     expect(debug.invoke("resetMatch")).toBe(true);
     expect(debug.getState()?.level).toBe(1);
     expect(debug.getState()?.score).toBe(0);
     expect(debug.getState()?.isPaused).toBe(false);
+    expect(pauseControlsBeforeReset?.graphics.current).toBeUndefined();
+    expect(pauseTipsBeforeReset?.graphics.current).toBeUndefined();
 
     scene.onDeactivate();
   });
@@ -508,15 +523,26 @@ describe("HoppersCrossingScene lifecycle, overlays & debug handle", () => {
 
       const actions = debug.getActive()?.actions;
       actions?.setTimeRemaining?.(15);
-      scene.onPreUpdate();
+      scene.onPostUpdate();
       expect(timeFillRect instanceof Rectangle ? timeFillRect.width : -1).toBe(fixedWidth);
       expect(timeFillActor?.scale.x).toBeCloseTo(0.5, 5);
       expect(timeFillActor?.graphics.isVisible).toBe(true);
 
       actions?.setTimeRemaining?.(0);
-      scene.onPreUpdate();
+      scene.onPostUpdate();
       expect(timeFillRect instanceof Rectangle ? timeFillRect.width : -1).toBe(fixedWidth);
       expect(timeFillActor?.graphics.isVisible).toBe(false);
+
+      // Verify onPostUpdate syncs HUD & camera shake on the same frame as ECS updates (zero 1-frame lag)
+      const scoreLabel = scene.actors.find(
+        (a): a is Label => a instanceof Label && a.pos.x === 1280 - 34 && a.pos.y === 30,
+      );
+      expect(scoreLabel).toBeDefined();
+      actions?.setScore?.(1234);
+      scene.onPreUpdate();
+      expect(scoreLabel?.text).toBe("0");
+      scene.onPostUpdate();
+      expect(scoreLabel?.text).toBe("1,234");
 
       // Open Debug Panel -> pauses sim, shows cursor, stops audio
       debug.getActive()?.onPanelOpenChange?.(true);

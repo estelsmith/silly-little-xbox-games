@@ -1,7 +1,7 @@
 import { Actor, System, SystemType, type Query, type World } from "excalibur";
+import { releaseEntity } from "../../../shared/poolable.ts";
 import { VfxComponent } from "../components/vfxComponent.ts";
 import { MAX_FRAME_DT_SEC } from "../config.ts";
-import { VFX_PARK_X, VFX_PARK_Y } from "../entities/floatingTextEntity.ts";
 import type { CrossingParticleBatch } from "../entities/particleBatchEntity.ts";
 import type { HoppersMatchState } from "../state/matchState.ts";
 
@@ -32,13 +32,7 @@ export class VfxSystem extends System {
 
       vfx.remainingSec -= dtSec;
       if (vfx.remainingSec <= 0) {
-        if (vfx.pooled) {
-          vfx.deactivate();
-          entity.graphics.isVisible = false;
-          entity.pos.setTo(VFX_PARK_X, VFX_PARK_Y);
-        } else {
-          entity.kill();
-        }
+        releaseEntity(entity);
         continue;
       }
 

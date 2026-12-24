@@ -5,7 +5,7 @@ import { Matrix } from "@babylonjs/core/Maths/math.vector";
 import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
 import { CreateCylinder } from "@babylonjs/core/Meshes/Builders/cylinderBuilder";
 import { CreatePlane } from "@babylonjs/core/Meshes/Builders/planeBuilder";
-import type { Mesh } from "@babylonjs/core/Meshes/mesh";
+import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import "@babylonjs/core/Meshes/thinInstanceMesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Scene } from "@babylonjs/core/scene";
@@ -61,7 +61,7 @@ interface StaticPropSlot {
   readonly id: string;
   readonly modelId: BarModelId;
   readonly root: TransformNode;
-  readonly fallbackRoot: TransformNode;
+  fallbackRoot: TransformNode | null;
   readonly freezeInstance: boolean;
   instance: ModelInstance | null;
 }
@@ -131,18 +131,27 @@ function canCreateSignTexture(scene: Scene): boolean {
 class LevelBuilderContext implements LevelEnvironmentInstance {
   readonly levelId: LevelId;
   readonly scene: Scene;
+  private readonly catalog: BarModelCatalog;
 
   private readonly materials: StandardMaterial[] = [];
+  private readonly animatedMaterials = new Set<StandardMaterial>();
   private readonly textures: DynamicTexture[] = [];
   private readonly meshes: Mesh[] = [];
+  private readonly staticBoxBuckets = new Map<StandardMaterial, Mesh[]>();
   private readonly nodes: TransformNode[] = [];
   private readonly propSlots: StaticPropSlot[] = [];
   private readonly updaters: ((animTime: number, dtSec: number) => void)[] = [];
+  private signBackingMat: StandardMaterial | null = null;
   private disposed = false;
 
-  constructor(levelId: LevelId, scene: Scene) {
+  constructor(levelId: LevelId, scene: Scene, catalog: BarModelCatalog) {
     this.levelId = levelId;
     this.scene = scene;
+    this.catalog = catalog;
+  }
+
+  markAnimatedMaterial(mat: StandardMaterial): void {
+    this.animatedMaterials.add(mat);
   }
 
   makeMat(name: string, hex: string, maxLights = 4): StandardMaterial {
@@ -195,8 +204,12 @@ class LevelBuilderContext implements LevelEnvironmentInstance {
     }
     mesh.material = mat;
     mesh.isPickable = false;
-    mesh.freezeWorldMatrix();
-    this.meshes.push(mesh);
+    let bucket = this.staticBoxBuckets.get(mat);
+    if (!bucket) {
+      bucket = [];
+      this.staticBoxBuckets.set(mat, bucket);
+    }
+    bucket.push(mesh);
     return mesh;
   }
 
@@ -237,10 +250,13 @@ class LevelBuilderContext implements LevelEnvironmentInstance {
     root.rotation.y = rotY;
     this.nodes.push(root);
 
-    const fallbackRoot = new TransformNode(`prop-fallback-${id}`, this.scene);
-    fallbackRoot.parent = root;
-    this.nodes.push(fallbackRoot);
-    buildFallback(fallbackRoot);
+    let fallbackRoot: TransformNode | null = null;
+    if (!this.catalog.isLoaded(modelId)) {
+      fallbackRoot = new TransformNode(`prop-fallback-${id}`, this.scene);
+      fallbackRoot.parent = root;
+      this.nodes.push(fallbackRoot);
+      buildFallback(fallbackRoot);
+    }
 
     this.propSlots.push({
       id,
@@ -268,7 +284,8 @@ class LevelBuilderContext implements LevelEnvironmentInstance {
     bgHex = "#120B0D",
     showTubes = true,
   ): void {
-    const backingMat = this.makeMat(`${id}-back`, "#151214", 2);
+    const backingMat =
+      this.signBackingMat ?? (this.signBackingMat = this.makeMat("env-sign-backing", "#151214", 2));
     this.addStaticBox(
       `${id}-frame`,
       width + 0.14,
@@ -354,6 +371,55 @@ class LevelBuilderContext implements LevelEnvironmentInstance {
     }
   }
 
+  finalizeStaticGeometry(): void {
+    if (this.disposed) {
+      return;
+    }
+
+    // Merge static architectural boxes grouped by shared StandardMaterial to collapse
+    // ~220-300 static draw calls down to ~15-25 frozen static batches.
+    for (const [mat, boxes] of this.staticBoxBuckets) {
+      if (boxes.length === 0) {
+        continue;
+      }
+      if (boxes.length === 1) {
+        const single = boxes[0];
+        if (single) {
+          single.computeWorldMatrix(true);
+          single.freezeWorldMatrix();
+          this.meshes.push(single);
+        }
+        continue;
+      }
+
+      for (const box of boxes) {
+        box.computeWorldMatrix(true);
+      }
+      const merged = Mesh.MergeMeshes(boxes, true, true, undefined, false, false);
+      if (merged) {
+        merged.name = `static-batch-${mat.name}`;
+        merged.material = mat;
+        merged.isPickable = false;
+        merged.computeWorldMatrix(true);
+        merged.freezeWorldMatrix();
+        this.meshes.push(merged);
+      } else {
+        for (const box of boxes) {
+          box.freezeWorldMatrix();
+          this.meshes.push(box);
+        }
+      }
+    }
+    this.staticBoxBuckets.clear();
+
+    // Freeze all immutable environment materials to eliminate per-frame uniform/shader checks
+    for (const mat of this.materials) {
+      if (!this.animatedMaterials.has(mat)) {
+        mat.freeze();
+      }
+    }
+  }
+
   upgradeCompiledModels(catalog: BarModelCatalog): void {
     if (this.disposed) {
       return;
@@ -372,7 +438,22 @@ class LevelBuilderContext implements LevelEnvironmentInstance {
           inst.freeze();
         }
         slot.instance = inst;
-        slot.fallbackRoot.setEnabled(false);
+        if (slot.fallbackRoot) {
+          const fallbackChildren = slot.fallbackRoot.getChildMeshes(false);
+          for (const childMesh of fallbackChildren) {
+            const idx = this.meshes.indexOf(childMesh as Mesh);
+            if (idx >= 0) {
+              this.meshes.splice(idx, 1);
+            }
+            childMesh.dispose(false, false);
+          }
+          const nodeIdx = this.nodes.indexOf(slot.fallbackRoot);
+          if (nodeIdx >= 0) {
+            this.nodes.splice(nodeIdx, 1);
+          }
+          slot.fallbackRoot.dispose(false, false);
+          slot.fallbackRoot = null;
+        }
       }
     }
   }
@@ -400,6 +481,13 @@ class LevelBuilderContext implements LevelEnvironmentInstance {
       }
     }
     this.propSlots.length = 0;
+
+    for (const [, boxes] of this.staticBoxBuckets) {
+      for (const box of boxes) {
+        box.dispose(false, false);
+      }
+    }
+    this.staticBoxBuckets.clear();
 
     for (const mesh of this.meshes) {
       mesh.dispose(false, false);
@@ -1768,6 +1856,10 @@ function buildDiscoEnvironment(ctx: LevelBuilderContext): void {
   const tileRing1Mat = ctx.makeEmissiveMat("disco-led-ring-1", "#00D8FF");
   const tileRing2Mat = ctx.makeEmissiveMat("disco-led-ring-2", "#FFE620");
   const tileRing3Mat = ctx.makeEmissiveMat("disco-led-ring-3", "#221626");
+  ctx.markAnimatedMaterial(tileRing0Mat);
+  ctx.markAnimatedMaterial(tileRing1Mat);
+  ctx.markAnimatedMaterial(tileRing2Mat);
+  ctx.markAnimatedMaterial(tileRing3Mat);
 
   // ---- 1. Main Club Floor + Perimeter Plum Runner ----
   ctx.addStaticBox(
@@ -3189,7 +3281,7 @@ export function buildLevelEnvironment(
   scene: Scene,
   catalog: BarModelCatalog,
 ): LevelEnvironmentInstance {
-  const ctx = new LevelBuilderContext(level.id, scene);
+  const ctx = new LevelBuilderContext(level.id, scene, catalog);
 
   if (level.id === "disco") {
     buildDiscoEnvironment(ctx);
@@ -3199,6 +3291,7 @@ export function buildLevelEnvironment(
     buildBikerBarEnvironment(ctx);
   }
 
+  ctx.finalizeStaticGeometry();
   ctx.upgradeCompiledModels(catalog);
   return ctx;
 }

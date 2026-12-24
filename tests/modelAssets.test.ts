@@ -1,6 +1,9 @@
 import { AssetContainer } from "@babylonjs/core/assetContainer";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
+import { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
+import { Texture } from "@babylonjs/core/Materials/Textures/texture";
+import { Color3 } from "@babylonjs/core/Maths/math.color";
 import { MeshBuilder } from "@babylonjs/core/Meshes/meshBuilder";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
@@ -159,5 +162,191 @@ describe("ManagedModelAsset", () => {
     expect(await pending2).toBe(false);
     expect(lateSceneDisposeSpy).toHaveBeenCalledTimes(1);
     expect(sceneDisposedModel.isLoaded()).toBe(false);
+  });
+
+  it("does not clone or leak materials when doNotInstantiate is explicitly false with a light override", async () => {
+    engine = new NullEngine();
+    scene = new Scene(engine);
+    const activeScene = scene;
+
+    const model = createManagedModelAsset(SAMPLE_MODEL, activeScene, {
+      loader: () => Promise.resolve(createTestContainer(activeScene)),
+      maxSimultaneousLights: 4,
+    });
+    expect(await model.ensureLoaded()).toBe(true);
+
+    const containerMat = model.getContainer()?.materials[0];
+    const inst = model.instantiate({
+      namePrefix: "instanced",
+      doNotInstantiate: false,
+      maxSimultaneousLights: 2,
+    });
+    expect(inst).not.toBeNull();
+    // InstancedMesh must not trigger material cloning or leak cloned materials into scene.materials
+    expect(activeScene.materials).toEqual([containerMat]);
+
+    // Explicit doNotInstantiate: true shares one ref-counted light variant across instances and disposes on last release
+    const clonedA = model.instantiate({
+      namePrefix: "clonedA",
+      doNotInstantiate: true,
+      maxSimultaneousLights: 2,
+    });
+    const clonedB = model.instantiate({
+      namePrefix: "clonedB",
+      doNotInstantiate: true,
+      maxSimultaneousLights: 2,
+    });
+    const matA = clonedA?.root.getChildMeshes(false)[0]?.material as StandardMaterial | undefined;
+    const matB = clonedB?.root.getChildMeshes(false)[0]?.material as StandardMaterial | undefined;
+    expect(matA).toBeDefined();
+    expect(matA).toBe(matB);
+    expect(matA?.maxSimultaneousLights).toBe(2);
+    if (!matA) return;
+
+    clonedA?.dispose();
+    // Variant remains alive while clonedB still holds a reference
+    expect(activeScene.materials.includes(matA)).toBe(true);
+    clonedB?.dispose();
+    // Variant is disposed once last instance releases it
+    expect(activeScene.materials.includes(matA)).toBe(false);
+
+    inst?.dispose();
+    model.dispose();
+  });
+
+  it("converts textureless PBRMaterials to deduplicated ref-counted StandardMaterials and preserves emissiveIntensity", async () => {
+    engine = new NullEngine();
+    scene = new Scene(engine);
+    const activeScene = scene;
+
+    function createPbrContainer(
+      targetScene: Scene,
+      opts: {
+        readonly name: string;
+        readonly albedo: Color3;
+        readonly emissive?: Color3;
+        readonly emissiveIntensity?: number;
+        readonly metallic?: number;
+        readonly roughness?: number;
+        readonly alpha?: number;
+        readonly twoSided?: boolean;
+        readonly withTexture?: boolean;
+      },
+    ): { readonly container: AssetContainer; readonly pbr: PBRMaterial } {
+      const container = new AssetContainer(targetScene);
+      const root = new TransformNode("Root", targetScene);
+      const mesh = MeshBuilder.CreateBox("Mesh", { size: 1 }, targetScene);
+      mesh.parent = root;
+      const pbr = new PBRMaterial(opts.name, targetScene);
+      pbr.albedoColor = opts.albedo;
+      pbr.emissiveColor = opts.emissive ?? Color3.Black();
+      pbr.emissiveIntensity = opts.emissiveIntensity ?? 1;
+      pbr.metallic = opts.metallic ?? 0;
+      pbr.roughness = opts.roughness ?? 0.6;
+      pbr.alpha = opts.alpha ?? 1;
+      pbr.backFaceCulling = !opts.twoSided;
+      pbr.twoSidedLighting = Boolean(opts.twoSided);
+      if (opts.withTexture) {
+        pbr.albedoTexture = new Texture("data:image/png;base64,", targetScene);
+      }
+      mesh.material = pbr;
+      targetScene.removeTransformNode(root);
+      targetScene.removeMesh(mesh);
+      targetScene.removeMaterial(pbr);
+      container.rootNodes.push(root);
+      container.transformNodes.push(root);
+      container.meshes.push(mesh);
+      container.materials.push(pbr);
+      return { container, pbr };
+    }
+
+    const pbrA = createPbrContainer(activeScene, {
+      name: "SharedRed",
+      albedo: new Color3(0.5, 0.05, 0.05),
+      metallic: 0.2,
+      roughness: 0.4,
+    });
+    const pbrADispose = vi.spyOn(pbrA.pbr, "dispose");
+
+    const pbrB = createPbrContainer(activeScene, {
+      name: "SharedRedCopy",
+      albedo: new Color3(0.5, 0.05, 0.05),
+      metallic: 0.2,
+      roughness: 0.4,
+    });
+
+    const pbrEmissive = createPbrContainer(activeScene, {
+      name: "NeonCore",
+      albedo: new Color3(0.01, 0.01, 0.01),
+      emissive: new Color3(0.2, 0.8, 1.0),
+      emissiveIntensity: 3.5,
+      roughness: 0.2,
+    });
+
+    const pbrTextured = createPbrContainer(activeScene, {
+      name: "TexturedMat",
+      albedo: new Color3(1, 1, 1),
+      withTexture: true,
+    });
+
+    const modelA = createManagedModelAsset(SAMPLE_MODEL, activeScene, {
+      loader: () => Promise.resolve(pbrA.container),
+      maxSimultaneousLights: 3,
+      optimizeTexturelessPbr: true,
+    });
+    const modelB = createManagedModelAsset(SAMPLE_MODEL, activeScene, {
+      loader: () => Promise.resolve(pbrB.container),
+      maxSimultaneousLights: 3,
+      optimizeTexturelessPbr: true,
+    });
+    const modelEmissive = createManagedModelAsset(SAMPLE_MODEL, activeScene, {
+      loader: () => Promise.resolve(pbrEmissive.container),
+      maxSimultaneousLights: 2,
+      optimizeTexturelessPbr: true,
+    });
+    const modelTextured = createManagedModelAsset(SAMPLE_MODEL, activeScene, {
+      loader: () => Promise.resolve(pbrTextured.container),
+      maxSimultaneousLights: 4,
+      optimizeTexturelessPbr: true,
+    });
+
+    expect(await modelA.ensureLoaded()).toBe(true);
+    expect(await modelB.ensureLoaded()).toBe(true);
+    expect(await modelEmissive.ensureLoaded()).toBe(true);
+    expect(await modelTextured.ensureLoaded()).toBe(true);
+
+    // Temporary PBRMaterial was disposed and replaced with deduplicated StandardMaterial
+    expect(pbrADispose).toHaveBeenCalledTimes(1);
+    const stdA = modelA.getContainer()?.materials[0];
+    const stdB = modelB.getContainer()?.materials[0];
+    expect(stdA).toBeInstanceOf(StandardMaterial);
+    expect(stdA).toBe(stdB);
+    expect((stdA as StandardMaterial).maxSimultaneousLights).toBe(3);
+    expect((stdA as StandardMaterial).backFaceCulling).toBe(true);
+    expect((stdA as StandardMaterial).disableLighting).toBe(false);
+    expect((stdA as StandardMaterial).isFrozen).toBe(false);
+
+    // Pure-emissive dark-albedo material scales by emissiveIntensity (> 1.0), disables lighting & freezes
+    const stdEmissive = modelEmissive.getContainer()?.materials[0] as StandardMaterial;
+    expect(stdEmissive).toBeInstanceOf(StandardMaterial);
+    expect(stdEmissive.disableLighting).toBe(true);
+    expect(stdEmissive.isFrozen).toBe(true);
+    expect(stdEmissive.emissiveColor.b).toBeGreaterThan(1.0);
+
+    // Textured PBRMaterial is preserved untouched
+    expect(modelTextured.getContainer()?.materials[0]).toBe(pbrTextured.pbr);
+
+    // Ref-counted disposal: disposing modelA keeps shared StandardMaterial alive for modelB
+    expect(stdA).toBeDefined();
+    if (!stdA) return;
+    modelA.dispose();
+    expect(activeScene.materials.includes(stdA)).toBe(true);
+    // Disposing modelB drops refcount to 0 and disposes shared StandardMaterial
+    modelB.dispose();
+    expect(activeScene.materials.includes(stdA)).toBe(false);
+
+    modelEmissive.dispose();
+    expect(activeScene.materials.includes(stdEmissive)).toBe(false);
+    modelTextured.dispose();
   });
 });

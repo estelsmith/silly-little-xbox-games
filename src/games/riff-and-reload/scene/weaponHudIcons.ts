@@ -26,12 +26,10 @@ const COLOR_JAM_RED = "#ef4444";
 
 const weaponIconCache = new Map<string, Canvas>();
 const grenadeHudIconCache = new Map<boolean, Canvas>();
-const magazineGraphicCache = new Map<string, Canvas>();
 
 export function clearWeaponHudIconCache(): void {
   weaponIconCache.clear();
   grenadeHudIconCache.clear();
-  magazineGraphicCache.clear();
 }
 
 function resolveBorderColor(weaponId: WeaponId, visualState: WeaponHudVisualState): string {
@@ -553,32 +551,62 @@ function drawMagazineGraphic(ctx: CanvasRenderingContext2D, state: MagazineRende
   ctx.restore();
 }
 
-export function getMagazineGraphic(state: MagazineRenderState): Canvas {
-  const safeMax = Math.max(1, state.maxAmmo);
-  const safeCurrent = Math.max(0, Math.min(safeMax, state.currentAmmo));
-  const key = `${state.weaponId}:${String(safeMax)}:${String(safeCurrent)}:${state.visualState}`;
-  const cached = magazineGraphicCache.get(key);
-  if (cached) {
-    return cached;
-  }
-  const snapshot: MagazineRenderState = {
-    weaponId: state.weaponId,
-    currentAmmo: safeCurrent,
-    maxAmmo: safeMax,
-    visualState: state.visualState,
+export interface MutableMagazineGraphic {
+  readonly canvas: Canvas;
+  update(
+    weaponId: WeaponId,
+    currentAmmo: number,
+    maxAmmo: number,
+    visualState: WeaponHudVisualState,
+  ): void;
+}
+
+/**
+ * Creates a single persistent mutable `@2x` magazine Canvas that redraws in-place
+ * via `flagDirty()` only when weapon, ammo, or visual state changes.
+ */
+export function createMutableMagazineGraphic(
+  initialState: Readonly<MagazineRenderState>,
+): MutableMagazineGraphic {
+  const safeInitialMax = Math.max(1, initialState.maxAmmo);
+  const state: MagazineRenderState = {
+    weaponId: initialState.weaponId,
+    maxAmmo: safeInitialMax,
+    currentAmmo: Math.max(0, Math.min(safeInitialMax, initialState.currentAmmo)),
+    visualState: initialState.visualState,
   };
   const canvas = createCrispCanvas({
     width: MAGAZINE_ICON_WIDTH,
     height: MAGAZINE_ICON_HEIGHT,
     cache: true,
     draw: (ctx: CanvasRenderingContext2D) => {
-      drawMagazineGraphic(ctx, snapshot);
+      drawMagazineGraphic(ctx, state);
     },
   });
-  magazineGraphicCache.set(key, canvas);
-  return canvas;
-}
 
-export function createMagazineGraphic(state: MagazineRenderState): Canvas {
-  return getMagazineGraphic(state);
+  return {
+    canvas,
+    update(
+      weaponId: WeaponId,
+      currentAmmo: number,
+      maxAmmo: number,
+      visualState: WeaponHudVisualState,
+    ): void {
+      const safeMax = Math.max(1, maxAmmo);
+      const safeCurrent = Math.max(0, Math.min(safeMax, currentAmmo));
+      if (
+        state.weaponId === weaponId &&
+        state.maxAmmo === safeMax &&
+        state.currentAmmo === safeCurrent &&
+        state.visualState === visualState
+      ) {
+        return;
+      }
+      state.weaponId = weaponId;
+      state.maxAmmo = safeMax;
+      state.currentAmmo = safeCurrent;
+      state.visualState = visualState;
+      canvas.flagDirty();
+    },
+  };
 }

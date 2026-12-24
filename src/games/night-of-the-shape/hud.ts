@@ -1,6 +1,14 @@
 import { appendInlineHintElements, type InlineHintToken } from "../../shared/xboxIcons.ts";
-import { GAME_TITLE, PLAYABLE_CHARACTERS, type PlayableCharacterId } from "./config.ts";
+import {
+  GAME_TITLE,
+  PLAYABLE_CHARACTERS,
+  type NightId,
+  type PlayableCharacterId,
+} from "./config.ts";
 import type {
+  CameraPerspective,
+  ContextualPrompt,
+  EvilWithinTier,
   GameMode,
   HudToast,
   MenuOptionId,
@@ -12,10 +20,16 @@ import type {
 const LOGICAL_W = 1280;
 const LOGICAL_H = 720;
 
-const VIGNETTE_SHADOW_KILL_CAM = "inset 0 0 130px rgba(150, 14, 20, 0.52)";
-const VIGNETTE_SHADOW_TIER3 = "inset 0 0 110px rgba(185, 16, 24, 0.56)";
-const VIGNETTE_SHADOW_STALK = "inset 0 0 110px rgba(180, 75, 18, 0.34)";
-const VIGNETTE_SHADOW_DEFAULT = "inset 0 0 110px rgba(165, 16, 22, 0.48)";
+const VIGNETTE_BG_KILL_CAM =
+  "radial-gradient(ellipse at center, rgba(150, 14, 20, 0) 52%, rgba(150, 14, 20, 0.52) 100%)";
+const VIGNETTE_BG_TIER3 =
+  "radial-gradient(ellipse at center, rgba(185, 16, 24, 0) 56%, rgba(185, 16, 24, 0.56) 100%)";
+const VIGNETTE_BG_STALK =
+  "radial-gradient(ellipse at center, rgba(180, 75, 18, 0) 56%, rgba(180, 75, 18, 0.34) 100%)";
+const VIGNETTE_BG_DEFAULT =
+  "radial-gradient(ellipse at center, rgba(165, 16, 22, 0) 56%, rgba(165, 16, 22, 0.48) 100%)";
+
+const COMPASS_ARROWS = ["↑", "↗", "→", "↘", "↓", "↙", "←", "↖"] as const;
 
 interface PauseControlRow {
   readonly action: string;
@@ -124,6 +138,7 @@ const HUD_STYLES = `
   position: absolute;
   inset: 0;
   pointer-events: none;
+  will-change: opacity;
   transition: opacity 160ms linear;
 }
 .shape-letterbox-bar {
@@ -270,9 +285,12 @@ const HUD_STYLES = `
 }
 .shape-evil-fill {
   height: 100%;
-  width: 0%;
+  width: 100%;
+  transform-origin: left center;
+  transform: scaleX(0);
   background: linear-gradient(90deg, #94a3b8, #f8fafc);
-  transition: width 70ms linear;
+  will-change: transform;
+  transition: transform 70ms linear;
 }
 .shape-evil-fill.draining {
   background: linear-gradient(90deg, #f59e0b, #fef08a);
@@ -877,16 +895,16 @@ export function formatNightClock(elapsedSec: number): string {
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
-function directionArrow(angleDiff: number): string {
+function directionArrowIndex(angleDiff: number): number {
   const deg = (angleDiff * 180) / Math.PI;
-  if (deg >= -22.5 && deg < 22.5) return "↑";
-  if (deg >= 22.5 && deg < 67.5) return "↗";
-  if (deg >= 67.5 && deg < 112.5) return "→";
-  if (deg >= 112.5 && deg < 157.5) return "↘";
-  if (deg >= -67.5 && deg < -22.5) return "↖";
-  if (deg >= -112.5 && deg < -67.5) return "←";
-  if (deg >= -157.5 && deg < -112.5) return "↙";
-  return "↓";
+  if (deg >= -22.5 && deg < 22.5) return 0;
+  if (deg >= 22.5 && deg < 67.5) return 1;
+  if (deg >= 67.5 && deg < 112.5) return 2;
+  if (deg >= 112.5 && deg < 157.5) return 3;
+  if (deg >= -67.5 && deg < -22.5) return 7;
+  if (deg >= -112.5 && deg < -67.5) return 6;
+  if (deg >= -157.5 && deg < -112.5) return 5;
+  return 4;
 }
 
 function createKeycap(doc: Document, label: string, inline = false): HTMLSpanElement {
@@ -949,24 +967,46 @@ export class StalkerHud {
 
   private lastMode: GameMode | null = null;
   private lastKillCamActive: boolean | null = null;
-  private lastPauseGuideSig = "";
-  private lastMenuNightSig = "";
+  private lastPauseUseXbox: boolean | null = null;
+  private lastPauseCharacterId: PlayableCharacterId | null = null;
+  private lastMenuNightId: NightId | -1 = -1;
+  private lastMenuRecordRank = "";
+  private lastMenuRecordScore = -1;
   private lastMenuSelectedIndex = -1;
   private lastCharPreviewIndex = -1;
   private lastPauseSelectedIndex = -1;
-  private lastVictorySig = "";
-  private lastVictoryBtnSig = "";
-  private lastVignetteShadow = "";
-  private lastVignetteOpacity = "";
-  private lastTargetsKicker = "";
-  private lastStanceKicker = "";
-  private lastTargetsText = "";
-  private lastClockText = "";
-  private lastStanceSig = "";
-  private lastCompassText = "";
-  private lastEvilSig = "";
-  private lastPromptSig = "";
-  private lastToastSig = "";
+  private lastVictoryBtnNightId: NightId | -1 = -1;
+  private lastVictoryBtnSelectedId: VictoryOptionId | null = null;
+  private lastVictoryNightId: NightId | -1 = -1;
+  private lastVictoryRank = "";
+  private lastVictoryScore = -1;
+  private lastVictoryNewRecord: boolean | null = null;
+  private lastVictoryClockSec = -1;
+  private lastVictoryStealth = -1;
+  private lastVictoryEnv = -1;
+  private lastVictoryFuse = -1;
+  private lastVictoryChases = -1;
+  private lastVictoryBodies = -1;
+  private lastVignetteBg = "";
+  private lastVignetteOpacityBucket = -1;
+  private lastPlayingNightId: NightId | -1 = -1;
+  private lastStanceCharacterId: PlayableCharacterId | null = null;
+  private lastRemainingCount = -1;
+  private lastTotalCount = -1;
+  private lastEliminatedMask = -1;
+  private lastClockWholeSec = -1;
+  private lastStanceMode: "chase" | "stalking" | "prowling" | null = null;
+  private lastStanceCameraMode: CameraPerspective | null = null;
+  private lastCompassDistMeters = -2;
+  private lastCompassArrowIdx = -1;
+  private lastEvilTier: EvilWithinTier | 0 = 0;
+  private lastEvilDraining = false;
+  private lastEvilPct = -1;
+  private lastEvilTier3Sec = -1;
+  private lastPrompt: ContextualPrompt | null | undefined = undefined;
+  private lastToastRef: HudToast | null | undefined = undefined;
+  private lastToastTone = "";
+  private lastToastText = "";
   private disposed = false;
 
   constructor(container: HTMLElement, sim: StalkerSimulation) {
@@ -1579,16 +1619,23 @@ export class StalkerHud {
     }
 
     if (killCamActive) {
-      this.setVignette(VIGNETTE_SHADOW_KILL_CAM, "0.45");
+      this.setVignette(VIGNETTE_BG_KILL_CAM, 45);
       return;
     }
 
     if (sim.mode === "menu") {
       const preset = sim.getNightPreset();
       const rec = sim.nightRecords[preset.id];
-      const nightSig = `${String(preset.id)}:${rec ? `${rec.bestRank}:${String(rec.bestScore)}` : "none"}`;
-      if (nightSig !== this.lastMenuNightSig) {
-        this.lastMenuNightSig = nightSig;
+      const recRank = rec?.bestRank ?? "";
+      const recScore = rec?.bestScore ?? -1;
+      if (
+        preset.id !== this.lastMenuNightId ||
+        recRank !== this.lastMenuRecordRank ||
+        recScore !== this.lastMenuRecordScore
+      ) {
+        this.lastMenuNightId = preset.id;
+        this.lastMenuRecordRank = recRank;
+        this.lastMenuRecordScore = recScore;
         if (this.nightNameEl) {
           this.nightNameEl.textContent = `${preset.name} • ${preset.subtitle}`;
           this.nightNameEl.className = preset.bloodMoon
@@ -1607,7 +1654,7 @@ export class StalkerHud {
           this.menuButtons[i]?.classList.toggle("selected", i === sim.menuSelectedIndex);
         }
       }
-      this.setVignette(null, "0");
+      this.setVignette(null, 0);
       return;
     }
 
@@ -1620,14 +1667,17 @@ export class StalkerHud {
           card.el.classList.toggle("selected", i === sim.characterPreviewIndex);
         }
       }
-      this.setVignette(null, "0");
+      this.setVignette(null, 0);
       return;
     }
 
     if (sim.mode === "paused") {
-      const pauseGuideSig = `${useXboxControls ? "xbox" : "kb"}:${sim.selectedCharacterId}`;
-      if (this.lastPauseGuideSig !== pauseGuideSig) {
-        this.lastPauseGuideSig = pauseGuideSig;
+      if (
+        this.lastPauseUseXbox !== useXboxControls ||
+        this.lastPauseCharacterId !== sim.selectedCharacterId
+      ) {
+        this.lastPauseUseXbox = useXboxControls;
+        this.lastPauseCharacterId = sim.selectedCharacterId;
         this.renderPauseGuide(useXboxControls);
       }
       if (this.lastPauseSelectedIndex !== sim.pauseSelectedIndex) {
@@ -1640,13 +1690,16 @@ export class StalkerHud {
     }
 
     if (sim.mode === "victory") {
-      this.setVignette(null, "0");
+      this.setVignette(null, 0);
       const preset = sim.getNightPreset();
       const opts = sim.getVictoryOptions();
       const selectedId = opts[sim.victorySelectedIndex] ?? "restart";
-      const btnSig = `${String(preset.id)}:${selectedId}`;
-      if (btnSig !== this.lastVictoryBtnSig) {
-        this.lastVictoryBtnSig = btnSig;
+      if (
+        preset.id !== this.lastVictoryBtnNightId ||
+        selectedId !== this.lastVictoryBtnSelectedId
+      ) {
+        this.lastVictoryBtnNightId = preset.id;
+        this.lastVictoryBtnSelectedId = selectedId;
         for (const btn of this.victoryButtons) {
           const visible = opts.includes(btn.id);
           btn.el.style.display = visible ? "block" : "none";
@@ -1654,9 +1707,31 @@ export class StalkerHud {
         }
       }
       const breakdown = sim.lastScoreBreakdown;
-      const victorySig = `${String(preset.id)}:${breakdown ? `${breakdown.rank}:${String(breakdown.totalScore)}` : "none"}:${sim.lastRunWasNewRecord ? "1" : "0"}:${formatNightClock(sim.elapsedNightSec)}:${String(sim.stealthKills)}:${String(sim.environmentalKills)}:${String(sim.fuseBoxesSabotaged)}:${String(sim.chasesTriggered)}:${String(sim.bodiesDiscovered)}`;
-      if (victorySig !== this.lastVictorySig) {
-        this.lastVictorySig = victorySig;
+      const vicRank = breakdown?.rank ?? "";
+      const vicScore = breakdown?.totalScore ?? -1;
+      const vicClockSec = Math.max(0, Math.floor(sim.elapsedNightSec));
+      if (
+        preset.id !== this.lastVictoryNightId ||
+        vicRank !== this.lastVictoryRank ||
+        vicScore !== this.lastVictoryScore ||
+        sim.lastRunWasNewRecord !== this.lastVictoryNewRecord ||
+        vicClockSec !== this.lastVictoryClockSec ||
+        sim.stealthKills !== this.lastVictoryStealth ||
+        sim.environmentalKills !== this.lastVictoryEnv ||
+        sim.fuseBoxesSabotaged !== this.lastVictoryFuse ||
+        sim.chasesTriggered !== this.lastVictoryChases ||
+        sim.bodiesDiscovered !== this.lastVictoryBodies
+      ) {
+        this.lastVictoryNightId = preset.id;
+        this.lastVictoryRank = vicRank;
+        this.lastVictoryScore = vicScore;
+        this.lastVictoryNewRecord = sim.lastRunWasNewRecord;
+        this.lastVictoryClockSec = vicClockSec;
+        this.lastVictoryStealth = sim.stealthKills;
+        this.lastVictoryEnv = sim.environmentalKills;
+        this.lastVictoryFuse = sim.fuseBoxesSabotaged;
+        this.lastVictoryChases = sim.chasesTriggered;
+        this.lastVictoryBodies = sim.bodiesDiscovered;
         if (this.victoryEyebrowEl) {
           this.victoryEyebrowEl.textContent = `${preset.name.toUpperCase()} • ${preset.subtitle.toUpperCase()} COMPLETE`;
         }
@@ -1674,7 +1749,7 @@ export class StalkerHud {
           this.victoryNewRecordEl.style.display = sim.lastRunWasNewRecord ? "inline-block" : "none";
         }
         if (this.victoryTimeEl) {
-          this.victoryTimeEl.textContent = formatNightClock(sim.elapsedNightSec);
+          this.victoryTimeEl.textContent = formatNightClock(vicClockSec);
         }
         if (this.victoryStealthEl) {
           this.victoryStealthEl.textContent = `${String(sim.stealthKills)} / ${String(sim.townspeople.length)}`;
@@ -1689,90 +1764,131 @@ export class StalkerHud {
       return;
     }
 
-    // --- Live Gameplay HUD updates (dirty-checked for zero DOM churn) ---
-    const preset = sim.getNightPreset();
-    const kickerText = `${preset.subtitle.toUpperCase()} • ${preset.name.toUpperCase()}`;
-    if (this.targetsKickerEl && kickerText !== this.lastTargetsKicker) {
-      this.lastTargetsKicker = kickerText;
-      this.targetsKickerEl.textContent = kickerText;
+    // --- Live Gameplay HUD updates (primitive-cached for zero per-frame allocations & DOM churn) ---
+    if (this.targetsKickerEl && sim.selectedNightId !== this.lastPlayingNightId) {
+      this.lastPlayingNightId = sim.selectedNightId;
+      const preset = sim.getNightPreset();
+      this.targetsKickerEl.textContent = `${preset.subtitle.toUpperCase()} • ${preset.name.toUpperCase()}`;
     }
 
-    const remaining = sim.getRemainingCount();
     const total = sim.townspeople.length;
-    const targetsText = `${String(remaining)} / ${String(total)} LEFT`;
-    if (this.targetsValEl && targetsText !== this.lastTargetsText) {
-      this.lastTargetsText = targetsText;
-      this.targetsValEl.textContent = targetsText;
+    let eliminatedCount = 0;
+    let eliminatedMask = 0;
+    for (let i = 0; i < total; i += 1) {
+      if (sim.townspeople[i]?.state === "eliminated") {
+        eliminatedCount += 1;
+        eliminatedMask |= 1 << i;
+      }
+    }
+    const remaining = total - eliminatedCount;
+    if (
+      this.targetsValEl &&
+      (remaining !== this.lastRemainingCount ||
+        total !== this.lastTotalCount ||
+        eliminatedMask !== this.lastEliminatedMask)
+    ) {
+      this.lastRemainingCount = remaining;
+      this.lastTotalCount = total;
+      this.lastEliminatedMask = eliminatedMask;
+      this.targetsValEl.textContent = `${String(remaining)} / ${String(total)} LEFT`;
       for (let i = 0; i < this.pips.length; i += 1) {
-        const person = sim.townspeople[i];
-        this.pips[i]?.classList.toggle("dead", person?.state === "eliminated");
+        this.pips[i]?.classList.toggle("dead", (eliminatedMask & (1 << i)) !== 0);
       }
     }
 
-    const clockText = formatNightClock(sim.elapsedNightSec);
-    if (this.clockEl && clockText !== this.lastClockText) {
-      this.lastClockText = clockText;
-      this.clockEl.textContent = clockText;
+    const wholeClockSec = Math.max(0, Math.floor(sim.elapsedNightSec));
+    if (this.clockEl && wholeClockSec !== this.lastClockWholeSec) {
+      this.lastClockWholeSec = wholeClockSec;
+      this.clockEl.textContent = formatNightClock(wholeClockSec);
     }
 
-    const stanceKickerText = sim.getSelectedCharacterSpec().displayName.toUpperCase();
-    if (this.stanceKickerEl && stanceKickerText !== this.lastStanceKicker) {
-      this.lastStanceKicker = stanceKickerText;
-      this.stanceKickerEl.textContent = stanceKickerText;
+    if (this.stanceKickerEl && sim.selectedCharacterId !== this.lastStanceCharacterId) {
+      this.lastStanceCharacterId = sim.selectedCharacterId;
+      this.stanceKickerEl.textContent = sim.getSelectedCharacterSpec().displayName.toUpperCase();
     }
 
     const stanceMode =
       sim.activeChaseCount > 0 ? "chase" : sim.isStalking ? "stalking" : "prowling";
-    const stanceLabel =
-      stanceMode === "chase"
-        ? "PREY FLEEING!"
-        : stanceMode === "stalking"
-          ? "STALKING • SILENT"
-          : sim.cameraMode === "third-person"
-            ? "PROWLING • 3RD PERSON"
-            : "PROWLING";
-    const stanceSig = `${stanceMode}:${stanceLabel}`;
-    if (this.stanceEl && stanceSig !== this.lastStanceSig) {
-      this.lastStanceSig = stanceSig;
+    if (
+      this.stanceEl &&
+      (stanceMode !== this.lastStanceMode || sim.cameraMode !== this.lastStanceCameraMode)
+    ) {
+      this.lastStanceMode = stanceMode;
+      this.lastStanceCameraMode = sim.cameraMode;
+      const stanceLabel =
+        stanceMode === "chase"
+          ? "PREY FLEEING!"
+          : stanceMode === "stalking"
+            ? "STALKING • SILENT"
+            : sim.cameraMode === "third-person"
+              ? "PROWLING • 3RD PERSON"
+              : "PROWLING";
       this.stanceEl.textContent = stanceLabel;
-      this.stanceEl.className = `shape-stance ${stanceMode === "prowling" ? "" : stanceMode}`;
+      this.stanceEl.className =
+        stanceMode === "prowling" ? "shape-stance" : `shape-stance ${stanceMode}`;
     }
 
-    const compassText = Number.isFinite(sim.nearestTargetDist)
-      ? `Nearest Prey: ${String(Math.round(sim.nearestTargetDist))}m ${directionArrow(sim.nearestTargetAngleDiff)}`
-      : "Hollowbrook is silent";
-    if (this.compassEl && compassText !== this.lastCompassText) {
-      this.lastCompassText = compassText;
-      this.compassEl.textContent = compassText;
+    const hasFiniteDist = Number.isFinite(sim.nearestTargetDist);
+    const compassDistMeters = hasFiniteDist ? Math.round(sim.nearestTargetDist) : -1;
+    const compassArrowIdx = hasFiniteDist ? directionArrowIndex(sim.nearestTargetAngleDiff) : -1;
+    if (
+      this.compassEl &&
+      (compassDistMeters !== this.lastCompassDistMeters ||
+        compassArrowIdx !== this.lastCompassArrowIdx)
+    ) {
+      this.lastCompassDistMeters = compassDistMeters;
+      this.lastCompassArrowIdx = compassArrowIdx;
+      this.compassEl.textContent = hasFiniteDist
+        ? `Nearest Prey: ${String(compassDistMeters)}m ${COMPASS_ARROWS[compassArrowIdx] ?? "↑"}`
+        : "Hollowbrook is silent";
     }
 
-    const tierRoman = sim.evilTier === 3 ? "III" : sim.evilTier === 2 ? "II" : "I";
     const draining = sim.stalkingTargetId !== null && sim.evilTier < 3;
     const evilPct = Math.round(Math.max(0, Math.min(1, sim.evilProgress)) * 100);
-    const evilSubText =
-      sim.evilTier === 3
-        ? `EXPOSED ${String(Math.ceil(sim.evilTier3RemainingSec))}s`
-        : draining
-          ? "FEEDING..."
-          : sim.evilTier === 1
-            ? "UNDETECTABLE"
-            : "EMPOWERED";
-    const evilSig = `${tierRoman}:${draining ? "1" : "0"}:${String(evilPct)}:${evilSubText}`;
-    if (this.evilLabelEl && this.evilSubEl && this.evilFillEl && evilSig !== this.lastEvilSig) {
-      this.lastEvilSig = evilSig;
-      this.evilLabelEl.textContent = `EVIL WITHIN ${tierRoman}`;
-      const cls = sim.evilTier === 3 ? "tier3" : draining ? "draining" : "";
-      this.evilLabelEl.className = `shape-evil-label ${cls}`;
-      this.evilSubEl.textContent = evilSubText;
-      this.evilSubEl.className = `shape-evil-sub ${sim.evilTier === 3 ? "tier3" : ""}`;
-      this.evilFillEl.style.width = `${String(evilPct)}%`;
-      this.evilFillEl.className = `shape-evil-fill ${cls}`;
+    const evilTier3Sec = sim.evilTier === 3 ? Math.ceil(sim.evilTier3RemainingSec) : 0;
+    if (
+      this.evilLabelEl &&
+      this.evilSubEl &&
+      this.evilFillEl &&
+      (sim.evilTier !== this.lastEvilTier ||
+        draining !== this.lastEvilDraining ||
+        evilPct !== this.lastEvilPct ||
+        evilTier3Sec !== this.lastEvilTier3Sec)
+    ) {
+      const stateChanged = sim.evilTier !== this.lastEvilTier || draining !== this.lastEvilDraining;
+      const subChanged = stateChanged || evilTier3Sec !== this.lastEvilTier3Sec;
+      const pctChanged = evilPct !== this.lastEvilPct;
+      this.lastEvilTier = sim.evilTier;
+      this.lastEvilDraining = draining;
+      this.lastEvilPct = evilPct;
+      this.lastEvilTier3Sec = evilTier3Sec;
+
+      if (stateChanged) {
+        const tierRoman = sim.evilTier === 3 ? "III" : sim.evilTier === 2 ? "II" : "I";
+        const cls = sim.evilTier === 3 ? "tier3" : draining ? "draining" : "";
+        this.evilLabelEl.textContent = `EVIL WITHIN ${tierRoman}`;
+        this.evilLabelEl.className = cls ? `shape-evil-label ${cls}` : "shape-evil-label";
+        this.evilSubEl.className = sim.evilTier === 3 ? "shape-evil-sub tier3" : "shape-evil-sub";
+        this.evilFillEl.className = cls ? `shape-evil-fill ${cls}` : "shape-evil-fill";
+      }
+      if (subChanged) {
+        this.evilSubEl.textContent =
+          sim.evilTier === 3
+            ? `EXPOSED ${String(evilTier3Sec)}s`
+            : draining
+              ? "FEEDING..."
+              : sim.evilTier === 1
+                ? "UNDETECTABLE"
+                : "EMPOWERED";
+      }
+      if (pctChanged) {
+        this.evilFillEl.style.transform = `scaleX(${String(evilPct / 100)})`;
+      }
     }
 
     const prompt = sim.contextualPrompt;
-    const promptSig = prompt ? `${prompt.kind}:${prompt.label}` : "";
-    if (promptSig !== this.lastPromptSig) {
-      this.lastPromptSig = promptSig;
+    if (prompt !== this.lastPrompt) {
+      this.lastPrompt = prompt;
       const isFuse = prompt?.kind === "fuse-box";
       const isKill = prompt !== null && !isFuse;
       if (this.reticleEl) {
@@ -1805,28 +1921,28 @@ export class StalkerHud {
           : sim.isStalking
             ? 0.24
             : sim.heartbeatIntensity * 0.28;
-    const shadow =
+    const vignetteBg =
       sim.evilTier === 3
-        ? VIGNETTE_SHADOW_TIER3
+        ? VIGNETTE_BG_TIER3
         : sim.isStalking && sim.activeChaseCount === 0
-          ? VIGNETTE_SHADOW_STALK
-          : VIGNETTE_SHADOW_DEFAULT;
-    this.setVignette(shadow, edgeAlpha.toFixed(2));
+          ? VIGNETTE_BG_STALK
+          : VIGNETTE_BG_DEFAULT;
+    this.setVignette(vignetteBg, Math.round(edgeAlpha * 100));
 
     this.updateToast(sim.toast);
   }
 
-  private setVignette(boxShadow: string | null, opacity: string): void {
+  private setVignette(background: string | null, opacityBucket: number): void {
     if (!this.vignetteEl) {
       return;
     }
-    if (boxShadow !== null && boxShadow !== this.lastVignetteShadow) {
-      this.lastVignetteShadow = boxShadow;
-      this.vignetteEl.style.boxShadow = boxShadow;
+    if (background !== null && background !== this.lastVignetteBg) {
+      this.lastVignetteBg = background;
+      this.vignetteEl.style.background = background;
     }
-    if (opacity !== this.lastVignetteOpacity) {
-      this.lastVignetteOpacity = opacity;
-      this.vignetteEl.style.opacity = opacity;
+    if (opacityBucket !== this.lastVignetteOpacityBucket) {
+      this.lastVignetteOpacityBucket = opacityBucket;
+      this.vignetteEl.style.opacity = String(opacityBucket / 100);
     }
   }
 
@@ -1834,15 +1950,23 @@ export class StalkerHud {
     if (!this.toastEl) {
       return;
     }
-    const sig = toast ? `${toast.tone}:${toast.text}` : "";
-    if (sig === this.lastToastSig) {
+    if (toast === this.lastToastRef) {
       return;
     }
-    this.lastToastSig = sig;
+    this.lastToastRef = toast;
     if (!toast) {
-      this.toastEl.style.display = "none";
+      if (this.lastToastText !== "" || this.lastToastTone !== "") {
+        this.lastToastTone = "";
+        this.lastToastText = "";
+        this.toastEl.style.display = "none";
+      }
       return;
     }
+    if (toast.tone === this.lastToastTone && toast.text === this.lastToastText) {
+      return;
+    }
+    this.lastToastTone = toast.tone;
+    this.lastToastText = toast.text;
     this.toastEl.textContent = toast.text;
     this.toastEl.className = `shape-toast ${toast.tone}`;
     this.toastEl.style.display = "block";

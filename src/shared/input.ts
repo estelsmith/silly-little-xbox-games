@@ -4,6 +4,7 @@ import {
   normalizeRumbleOptions,
   parseNativeGamepadMessageInto,
   postHostRumble,
+  resetMutableGamepadSlot,
   type MutableGamepadSlot,
   type WebView2Host,
   type WebView2MessageEvent,
@@ -209,6 +210,67 @@ function isTriggerPressed(gamepad: GamepadLike, index: number): boolean {
     return button.value >= TRIGGER_THRESHOLD;
   }
   return button.pressed;
+}
+
+function computeGamepadButtonMask(gamepad: GamepadLike): number {
+  if (!gamepad.connected || gamepad.mapping !== "standard") {
+    return 0;
+  }
+  let mask = 0;
+  for (let i = 0; i < 16; i += 1) {
+    const pressed = i === 6 || i === 7 ? isTriggerPressed(gamepad, i) : isButtonPressed(gamepad, i);
+    if (pressed) {
+      mask |= 1 << i;
+    }
+  }
+  return mask;
+}
+
+function applyButtonMaskToActions(mask: number, actions: ActionMap): void {
+  if ((mask & (1 << 0)) !== 0) {
+    actions.confirm = true;
+    actions.actionPrimary = true;
+  }
+  if ((mask & (1 << 1)) !== 0) {
+    actions.cancel = true;
+  }
+  if ((mask & (1 << 2)) !== 0) {
+    actions.actionSecondary = true;
+  }
+  if ((mask & (1 << 3)) !== 0) {
+    actions.actionTertiary = true;
+  }
+  if ((mask & (1 << 4)) !== 0) {
+    actions.bumperLeft = true;
+  }
+  if ((mask & (1 << 5)) !== 0) {
+    actions.bumperRight = true;
+  }
+  if ((mask & (1 << 6)) !== 0) {
+    actions.triggerLeft = true;
+  }
+  if ((mask & (1 << 7)) !== 0) {
+    actions.triggerRight = true;
+  }
+  if ((mask & ((1 << 8) | (1 << 9))) !== 0) {
+    actions.pause = true;
+  }
+  if ((mask & (1 << 12)) !== 0) {
+    actions.dpadUp = true;
+    actions.up = true;
+  }
+  if ((mask & (1 << 13)) !== 0) {
+    actions.dpadDown = true;
+    actions.down = true;
+  }
+  if ((mask & (1 << 14)) !== 0) {
+    actions.dpadLeft = true;
+    actions.left = true;
+  }
+  if ((mask & (1 << 15)) !== 0) {
+    actions.dpadRight = true;
+    actions.right = true;
+  }
 }
 
 interface AnalogAxesResult {
@@ -499,12 +561,25 @@ export class SharedInput implements InputController {
   private hostBridge: WebView2Host | null = null;
   private readonly nativeGamepadPool: readonly MutableGamepadSlot[] =
     createMutableGamepadPool(MAX_GAMEPAD_SLOTS);
+  private readonly previousNativeButtonMask = new Uint32Array(MAX_GAMEPAD_SLOTS);
+  private readonly queuedNativeButtonMask = new Uint32Array(MAX_GAMEPAD_SLOTS);
+  private readonly scratchConsumedNativeMask = new Uint32Array(MAX_GAMEPAD_SLOTS);
   private nativeGamepadCount = 0;
 
   private readonly handleHostMessage = (event: WebView2MessageEvent): void => {
     const count = parseNativeGamepadMessageInto(event.data, this.nativeGamepadPool);
     if (count >= 0) {
       this.nativeGamepadCount = count;
+      for (let i = 0; i < MAX_GAMEPAD_SLOTS; i += 1) {
+        const slot = this.nativeGamepadPool[i];
+        const currentMask = i < count && slot ? computeGamepadButtonMask(slot) : 0;
+        const prevMask = this.previousNativeButtonMask[i] ?? 0;
+        const risingEdges = currentMask & ~prevMask;
+        if (risingEdges !== 0) {
+          this.queuedNativeButtonMask[i] = (this.queuedNativeButtonMask[i] ?? 0) | risingEdges;
+        }
+        this.previousNativeButtonMask[i] = currentMask;
+      }
     }
   };
 
@@ -559,6 +634,11 @@ export class SharedInput implements InputController {
     this.mouseRightHeld = false;
     this.mouseLeftQueued = false;
     this.mouseRightQueued = false;
+    this.previousNativeButtonMask.fill(0);
+    this.queuedNativeButtonMask.fill(0);
+    for (const slot of this.nativeGamepadPool) {
+      resetMutableGamepadSlot(slot, false);
+    }
   };
 
   private readonly handleContextMenu = (event: MouseEvent): void => {
@@ -759,6 +839,7 @@ export class SharedInput implements InputController {
     this.scratchCombinedAxes.moveY = this.scratchKeyAxes.moveY;
     this.scratchCombinedAxes.aimX = 0;
     this.scratchCombinedAxes.aimY = 0;
+    this.scratchConsumedNativeMask.fill(0);
     let hasConnectedGamepad = false;
 
     // When hosted inside the Xbox UWP WebView2 app, Windows.Gaming.Input (`nativeGamepads`)
@@ -766,14 +847,21 @@ export class SharedInput implements InputController {
     // Chromium's XInput ordering from merging/cross-wiring with WinRT's Gamepad.Gamepads order.
     if (this.hostBridge) {
       const nativeCount = Math.min(this.nativeGamepadCount, MAX_GAMEPAD_SLOTS);
-      for (let i = 0; i < nativeCount; i += 1) {
+      for (let i = 0; i < MAX_GAMEPAD_SLOTS; i += 1) {
+        const queuedMask = this.queuedNativeButtonMask[i] ?? 0;
+        this.queuedNativeButtonMask[i] = 0;
         const nativePad = this.nativeGamepadPool[i];
-        if (!nativePad?.connected) {
+        if (i >= nativeCount || !nativePad?.connected) {
           continue;
         }
         if (
           writeGamepadToInput(nativePad, this.deadzone, this.scratchPadActions, this.scratchPadAxes)
         ) {
+          if (queuedMask !== 0) {
+            applyButtonMaskToActions(queuedMask, this.scratchPadActions);
+            this.scratchPadAxes.hasActivity = true;
+            this.scratchConsumedNativeMask[i] = queuedMask;
+          }
           hasConnectedGamepad = true;
           this.mergeScratchPad(i);
         }
@@ -804,10 +892,16 @@ export class SharedInput implements InputController {
     }
 
     this.connectedGamepadIndices.length = 0;
+    let combinedConsumedNativeMask = 0;
     for (let i = 0; i < MAX_GAMEPAD_SLOTS; i += 1) {
       const ch = this.gamepadChannels[i];
       if (!ch) continue;
       writeJustPressed(ch.previousHeld, ch.currentHeld, ch.currentJustPressed);
+      const consumedMask = this.scratchConsumedNativeMask[i] ?? 0;
+      if (consumedMask !== 0) {
+        applyButtonMaskToActions(consumedMask, ch.currentJustPressed);
+        combinedConsumedNativeMask |= consumedMask;
+      }
       ch.snapshot.held = ch.currentHeld;
       ch.snapshot.justPressed = ch.currentJustPressed;
       if (this.padConnectedFlags[i]) {
@@ -816,6 +910,9 @@ export class SharedInput implements InputController {
     }
 
     writeJustPressed(this.previousHeld, this.currentHeld, this.currentJustPressed);
+    if (combinedConsumedNativeMask !== 0) {
+      applyButtonMaskToActions(combinedConsumedNativeMask, this.currentJustPressed);
+    }
     if (hasQueuedKeys) {
       for (const action of ALL_INPUT_ACTIONS) {
         if (this.scratchQueuedKeyActions[action]) {

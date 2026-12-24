@@ -203,7 +203,7 @@ export interface BrownAcornEntity {
   grounded: boolean;
   dynamic: boolean;
   collected: boolean;
-  readonly bobPhase: number;
+  bobPhase: number;
 }
 
 export interface WeaponPickupEntity {
@@ -665,6 +665,27 @@ export interface ThirdPersonCameraView {
   readonly fov: number;
 }
 
+export interface MutableThirdPersonCameraView {
+  camX: number;
+  camY: number;
+  camZ: number;
+  targetX: number;
+  targetY: number;
+  targetZ: number;
+  pivotX: number;
+  pivotY: number;
+  pivotZ: number;
+  fov: number;
+}
+
+export interface MutableVec3 {
+  x: number;
+  y: number;
+  z: number;
+}
+
+const CAMERA_CLAMP_SCRATCH: MutableVec3 = { x: 0, y: 0, z: 0 };
+
 /**
  * Clamps a third-person camera ray `(origin -> desired)` against static solids
  * so the camera pulls forward smoothly instead of clipping inside walls or decks.
@@ -678,6 +699,7 @@ export function clampCameraAgainstSolids(
   desiredZ: number,
   solids: readonly WorldSolid[] = WORLD_SOLIDS,
   padding = 0.28,
+  out?: MutableVec3,
 ): { readonly x: number; readonly y: number; readonly z: number } {
   const minCamY = originY >= 0.35 ? 0.35 : originY;
   const dx = desiredX - originX;
@@ -685,7 +707,14 @@ export function clampCameraAgainstSolids(
   const dz = desiredZ - originZ;
   const segLen = Math.hypot(dx, dy, dz);
   if (segLen < 1e-4) {
-    return { x: desiredX, y: Math.max(minCamY, desiredY), z: desiredZ };
+    const resY = Math.max(minCamY, desiredY);
+    if (out) {
+      out.x = desiredX;
+      out.y = resY;
+      out.z = desiredZ;
+      return out;
+    }
+    return { x: desiredX, y: resY, z: desiredZ };
   }
 
   let bestT = 1.0;
@@ -759,16 +788,22 @@ export function clampCameraAgainstSolids(
     }
   }
 
-  return {
-    x: originX + dx * bestT,
-    y: Math.max(minCamY, originY + dy * bestT),
-    z: originZ + dz * bestT,
-  };
+  const resX = originX + dx * bestT;
+  const resY = Math.max(minCamY, originY + dy * bestT);
+  const resZ = originZ + dz * bestT;
+  if (out) {
+    out.x = resX;
+    out.y = resY;
+    out.z = resZ;
+    return out;
+  }
+  return { x: resX, y: resY, z: resZ };
 }
 
 export function computeThirdPersonCamera(
   p: Pick<PlayerState, "x" | "y" | "z" | "yaw" | "pitch" | "adsBlend" | "jetpackInvertBlend">,
   solids: readonly WorldSolid[] = WORLD_SOLIDS,
+  out?: MutableThirdPersonCameraView,
 ): ThirdPersonCameraView {
   const ads = p.adsBlend;
   const invert = p.jetpackInvertBlend;
@@ -806,15 +841,35 @@ export function computeThirdPersonCamera(
     desiredY,
     desiredZ,
     solids,
+    0.28,
+    CAMERA_CLAMP_SCRATCH,
   );
+
+  const targetX = pivotX + fwdX * 16;
+  const targetY = pivotY + fwdY * 16;
+  const targetZ = pivotZ + fwdZ * 16;
+
+  if (out) {
+    out.camX = clamped.x;
+    out.camY = clamped.y;
+    out.camZ = clamped.z;
+    out.targetX = targetX;
+    out.targetY = targetY;
+    out.targetZ = targetZ;
+    out.pivotX = pivotX;
+    out.pivotY = pivotY;
+    out.pivotZ = pivotZ;
+    out.fov = fov;
+    return out;
+  }
 
   return {
     camX: clamped.x,
     camY: clamped.y,
     camZ: clamped.z,
-    targetX: pivotX + fwdX * 16,
-    targetY: pivotY + fwdY * 16,
-    targetZ: pivotZ + fwdZ * 16,
+    targetX,
+    targetY,
+    targetZ,
     pivotX,
     pivotY,
     pivotZ,
@@ -970,7 +1025,18 @@ export class SquirrelSimulation {
   private nextDynamicAcornId = 1000;
   private rngSeed = 0x51a7c0de;
   private postResumeGuardFrames = 0;
-  private navRepeatCooldown = 0;
+  private readonly crosshairCamScratch: MutableThirdPersonCameraView = {
+    camX: 0,
+    camY: 0,
+    camZ: 0,
+    targetX: 0,
+    targetY: 0,
+    targetZ: 0,
+    pivotX: 0,
+    pivotY: 0,
+    pivotZ: 0,
+    fov: 0.92,
+  };
 
   constructor(
     startInMenu = true,
@@ -999,6 +1065,15 @@ export class SquirrelSimulation {
     return true;
   }
 
+  selectMenuLevel(levelId: LevelId): boolean {
+    if (!isLevelId(levelId) || levelId === this.levelId) {
+      return false;
+    }
+    this.setLevel(levelId, true);
+    this.emit({ type: "ui-move" });
+    return true;
+  }
+
   cycleLevel(delta: -1 | 1, stayInMenu = true): void {
     const idx = LEVEL_ORDER.indexOf(this.levelId);
     const nextIdx = (idx + delta + LEVEL_ORDER.length) % LEVEL_ORDER.length;
@@ -1019,7 +1094,6 @@ export class SquirrelSimulation {
     this.endSelectedIndex = 0;
     this.returnToLauncherRequested = false;
     this.postResumeGuardFrames = startInMenu ? 0 : 1;
-    this.navRepeatCooldown = 0;
     this.waterBounceCooldown = 0;
 
     const startWeapons: WeaponId[] =
@@ -1312,7 +1386,6 @@ export class SquirrelSimulation {
     if (option === "start") {
       this.startGame();
     } else {
-      this.emit({ type: "ui-back" });
       this.returnToLauncherRequested = true;
     }
   }
@@ -1335,7 +1408,6 @@ export class SquirrelSimulation {
       this.reset(true);
       this.emit({ type: "ui-back" });
     } else {
-      this.emit({ type: "ui-back" });
       this.returnToLauncherRequested = true;
     }
   }
@@ -1364,7 +1436,6 @@ export class SquirrelSimulation {
       this.reset(true);
       this.emit({ type: "ui-back" });
     } else {
-      this.emit({ type: "ui-back" });
       this.returnToLauncherRequested = true;
     }
   }
@@ -1654,21 +1725,25 @@ export class SquirrelSimulation {
     this.emit({ type: "defeat" });
   }
 
+  private isPlaying(): boolean {
+    return this.mode === "playing";
+  }
+
   step(dt: number, input: InputSnapshot, mouseDeltaX = 0, mouseDeltaY = 0): void {
     const safeDt = clamp(Number.isFinite(dt) ? dt : 0, 0, 0.05);
 
     if (this.mode === "menu") {
-      this.stepMenuInput(safeDt, input);
+      this.stepMenuInput(input);
       return;
     }
 
     if (this.mode === "paused") {
-      this.stepPauseInput(safeDt, input);
+      this.stepPauseInput(input);
       return;
     }
 
     if (this.mode === "victory" || this.mode === "defeat") {
-      this.stepEndInput(safeDt, input);
+      this.stepEndInput(input);
       return;
     }
 
@@ -1701,9 +1776,11 @@ export class SquirrelSimulation {
       this.stepMovingPlatforms(scaledDt);
       this.stepAgents(scaledDt);
       this.stepBossTank(scaledDt);
+      if (!this.isPlaying()) return;
       this.stepDynamicAcorns(scaledDt);
       this.stepTrashBins(scaledDt);
       this.stepProjectiles(scaledDt);
+      if (!this.isPlaying()) return;
       this.updateContextualPrompt();
       return;
     }
@@ -1721,12 +1798,16 @@ export class SquirrelSimulation {
     this.stepPlayerMovement(safeDt, input);
     this.stepSlideChutes(safeDt);
     this.stepFloorHazards(safeDt);
+    if (!this.isPlaying()) return;
     this.stepReloadEconomy(safeDt, input);
     this.stepPickups();
+    if (!this.isPlaying()) return;
     this.stepUmbrellas(safeDt);
     this.stepAgents(safeDt);
     this.stepBossTank(safeDt);
+    if (!this.isPlaying()) return;
     this.stepProjectiles(safeDt);
+    if (!this.isPlaying()) return;
     this.stepTrashBins(safeDt);
     this.stepDynamicAcorns(safeDt);
     this.updateVaultAndHeat();
@@ -1737,8 +1818,7 @@ export class SquirrelSimulation {
     }
   }
 
-  private stepMenuInput(dt: number, input: InputSnapshot): void {
-    this.navRepeatCooldown = Math.max(0, this.navRepeatCooldown - dt);
+  private stepMenuInput(input: InputSnapshot): void {
     if (input.justPressed.left || input.justPressed.dpadLeft || input.justPressed.bumperLeft) {
       this.cycleLevel(-1, true);
     } else if (
@@ -1763,8 +1843,7 @@ export class SquirrelSimulation {
     }
   }
 
-  private stepPauseInput(dt: number, input: InputSnapshot): void {
-    this.navRepeatCooldown = Math.max(0, this.navRepeatCooldown - dt);
+  private stepPauseInput(input: InputSnapshot): void {
     if (input.justPressed.pause || (input.justPressed.cancel && !input.justPressed.confirm)) {
       this.setPaused(false);
       return;
@@ -1782,8 +1861,7 @@ export class SquirrelSimulation {
     }
   }
 
-  private stepEndInput(dt: number, input: InputSnapshot): void {
-    this.navRepeatCooldown = Math.max(0, this.navRepeatCooldown - dt);
+  private stepEndInput(input: InputSnapshot): void {
     const opts = this.getAvailableEndOptions();
     if (input.justPressed.up || input.justPressed.dpadUp) {
       this.setEndSelectedIndex((this.endSelectedIndex + opts.length - 1) % opts.length);
@@ -1869,6 +1947,24 @@ export class SquirrelSimulation {
       dirX: sx / len,
       dirZ: sz / len,
     };
+  }
+
+  private findActiveSlideChute(
+    x: number,
+    y: number,
+    z: number,
+  ): {
+    readonly dirX: number;
+    readonly dirZ: number;
+    readonly boostSpeed: number;
+  } | null {
+    for (const chute of this.slideChutes) {
+      const sample = this.sampleSlideChute(chute, x, z);
+      if (sample && Math.abs(y - sample.y) <= 0.55) {
+        return { dirX: sample.dirX, dirZ: sample.dirZ, boostSpeed: chute.boostSpeed };
+      }
+    }
+    return null;
   }
 
   private stepSlideChutes(dt: number): void {
@@ -2192,10 +2288,49 @@ export class SquirrelSimulation {
       p.vz *= scale;
     }
 
-    // Muzzle world origin
-    const originX = p.x + aim.x * spec.muzzleForward;
-    const originY = p.y + spec.muzzleUp + aim.y * 0.16;
-    const originZ = p.z + aim.z * spec.muzzleForward;
+    // Muzzle world origin — clamped against world solids so long barrels cannot poke through thin walls/fences
+    const baseX = p.x;
+    const baseY = p.y + spec.muzzleUp;
+    const baseZ = p.z;
+    const desiredOriginX = baseX + aim.x * spec.muzzleForward;
+    const desiredOriginY = baseY + aim.y * 0.16;
+    const desiredOriginZ = baseZ + aim.z * spec.muzzleForward;
+    const mDx = desiredOriginX - baseX;
+    const mDy = desiredOriginY - baseY;
+    const mDz = desiredOriginZ - baseZ;
+    const mLen = Math.hypot(mDx, mDy, mDz);
+    let originX = desiredOriginX;
+    let originY = desiredOriginY;
+    let originZ = desiredOriginZ;
+    if (mLen > 1e-4) {
+      const ndx = mDx / mLen;
+      const ndy = mDy / mLen;
+      const ndz = mDz / mLen;
+      let obsT: number | null = raycastWorldSolids(
+        baseX,
+        baseY,
+        baseZ,
+        ndx,
+        ndy,
+        ndz,
+        mLen,
+        this.level.solids,
+      );
+      const mpObsT = this.raycastMovingPlatforms(baseX, baseY, baseZ, ndx, ndy, ndz, obsT ?? mLen);
+      if (mpObsT !== null && (obsT === null || mpObsT < obsT)) {
+        obsT = mpObsT;
+      }
+      const hullObsT = this.raycastBossTankHull(baseX, baseY, baseZ, ndx, ndy, ndz, obsT ?? mLen);
+      if (hullObsT !== null && (obsT === null || hullObsT < obsT)) {
+        obsT = hullObsT;
+      }
+      if (obsT !== null) {
+        const clampedT = Math.max(0, obsT - 0.05);
+        originX = baseX + ndx * clampedT;
+        originY = baseY + ndy * clampedT;
+        originZ = baseZ + ndz * clampedT;
+      }
+    }
 
     // Converge projectile / hitscan ray onto the exact 3D point under the center Acorn Crosshair
     const shotDir = this.resolveCrosshairShotDirection(originX, originY, originZ, spec.range, aim);
@@ -2239,10 +2374,22 @@ export class SquirrelSimulation {
     let repHitZ = originZ + shotDir.z * spec.range;
     let repHitKind: HitKind = "none";
 
+    // Aggregate multi-pellet hits per target so a 6-pellet shotgun blast deals full damage
+    // without stacking 6x duplicate hit events, audio voices, rumble IPC calls, or bin impulses.
+    const agentHits = new Map<
+      AgentEntity,
+      { totalDamage: number; anyCrit: boolean; dirX: number; dirZ: number }
+    >();
+    const targetHits = new Set<ShootTargetEntity>();
+    const propaneHits = new Set<PropaneTankEntity>();
+    const binHits = new Map<TrashBinEntity, { dirX: number; dirZ: number }>();
+    const treadHits = new Map<TankTreadState, number>();
+    let hatchTotalDamage = 0;
+
     for (let pellet = 0; pellet < spec.pellets; pellet += 1) {
-      const sx = pellet === 0 && spec.pellets === 1 ? 0 : (this.nextRand() * 2 - 1) * spread;
-      const sy = pellet === 0 && spec.pellets === 1 ? 0 : (this.nextRand() * 2 - 1) * spread;
-      const sz = pellet === 0 && spec.pellets === 1 ? 0 : (this.nextRand() * 2 - 1) * spread;
+      const sx = (this.nextRand() * 2 - 1) * spread;
+      const sy = (this.nextRand() * 2 - 1) * spread;
+      const sz = (this.nextRand() * 2 - 1) * spread;
       const rawDx = shotDir.x + sx;
       const rawDy = shotDir.y + sy;
       const rawDz = shotDir.z + sz;
@@ -2268,6 +2415,59 @@ export class SquirrelSimulation {
         repHitZ = res.hitZ;
         repHitKind = res.hitKind;
       }
+
+      if (res.hitAgent) {
+        const prev = agentHits.get(res.hitAgent);
+        if (prev) {
+          prev.totalDamage += res.dealtDamage;
+          prev.anyCrit = prev.anyCrit || res.isHeadshot;
+        } else {
+          agentHits.set(res.hitAgent, {
+            totalDamage: res.dealtDamage,
+            anyCrit: res.isHeadshot,
+            dirX: dx,
+            dirZ: dz,
+          });
+        }
+      } else if (res.hitTarget) {
+        targetHits.add(res.hitTarget);
+      } else if (res.hitTankHatch) {
+        hatchTotalDamage += spec.damage;
+      } else if (res.hitTread) {
+        treadHits.set(res.hitTread, (treadHits.get(res.hitTread) ?? 0) + spec.damage);
+      } else if (res.hitPropane) {
+        propaneHits.add(res.hitPropane);
+      } else if (res.hitBin) {
+        if (!binHits.has(res.hitBin)) {
+          binHits.set(res.hitBin, { dirX: dx, dirZ: dz });
+        }
+      }
+    }
+
+    for (const [agent, info] of agentHits) {
+      this.damageAgent(
+        agent,
+        info.totalDamage,
+        info.anyCrit,
+        info.dirX,
+        info.dirZ,
+        info.anyCrit || info.totalDamage >= 50,
+      );
+    }
+    for (const target of targetHits) {
+      this.hitShootTarget(target);
+    }
+    if (hatchTotalDamage > 0) {
+      this.damageBossTankHatch(hatchTotalDamage);
+    }
+    for (const [tread, totalDmg] of treadHits) {
+      this.damageBossTankTread(tread, totalDmg);
+    }
+    for (const propane of propaneHits) {
+      this.detonatePropane(propane);
+    }
+    for (const [bin, dir] of binHits) {
+      this.blastTrashBin(bin, dir.dirX, dir.dirZ, 8.5);
     }
 
     this.emit({
@@ -2375,7 +2575,7 @@ export class SquirrelSimulation {
       return rawAim;
     }
 
-    const view = computeThirdPersonCamera(p, this.level.solids);
+    const view = computeThirdPersonCamera(p, this.level.solids, this.crosshairCamScratch);
     const rawCdx = view.targetX - view.camX;
     const rawCdy = view.targetY - view.camY;
     const rawCdz = view.targetZ - view.camZ;
@@ -2586,17 +2786,20 @@ export class SquirrelSimulation {
     if (dist < 1e-4) {
       return true;
     }
-    const hitT = raycastWorldSolids(
-      ax,
-      ay,
-      az,
-      dx / dist,
-      dy / dist,
-      dz / dist,
-      dist - 0.05,
-      this.level.solids,
-    );
-    return hitT === null;
+    const nx = dx / dist;
+    const ny = dy / dist;
+    const nz = dz / dist;
+    const maxDist = dist - 0.05;
+    if (raycastWorldSolids(ax, ay, az, nx, ny, nz, maxDist, this.level.solids) !== null) {
+      return false;
+    }
+    if (this.raycastMovingPlatforms(ax, ay, az, nx, ny, nz, maxDist) !== null) {
+      return false;
+    }
+    if (this.raycastBossTankHull(ax, ay, az, nx, ny, nz, maxDist) !== null) {
+      return false;
+    }
+    return true;
   }
 
   private traceHitscan(
@@ -2614,6 +2817,14 @@ export class SquirrelSimulation {
     readonly hitY: number;
     readonly hitZ: number;
     readonly hitKind: HitKind;
+    readonly hitAgent: AgentEntity | null;
+    readonly isHeadshot: boolean;
+    readonly dealtDamage: number;
+    readonly hitTarget: ShootTargetEntity | null;
+    readonly hitTankHatch: boolean;
+    readonly hitTread: TankTreadState | null;
+    readonly hitPropane: PropaneTankEntity | null;
+    readonly hitBin: TrashBinEntity | null;
   } {
     let bestT = range;
     let hitKind: HitKind = "none";
@@ -2672,6 +2883,9 @@ export class SquirrelSimulation {
       hitKind = "world";
     }
 
+    // Preserve closest solid world distance so Boss Tank weak-point tolerance never pierces cover
+    const worldBestT = bestT;
+
     // Boss Tank hull + weak points (treads checked slightly outside hull, hatch checked atop turret)
     if (this.bossTank && this.level.bossTank) {
       const tank = this.bossTank;
@@ -2684,6 +2898,7 @@ export class SquirrelSimulation {
       }
       if (tank.state !== "defeated") {
         if (tank.state === "stunned_hatch_open") {
+          const hatchMaxT = Math.min(worldBestT, hullT !== null ? hullT + 0.35 : worldBestT);
           const tHatch = rayIntersectAabb(
             ox,
             oy,
@@ -2697,15 +2912,16 @@ export class SquirrelSimulation {
             tank.y + spec.turretTopY + 0.85,
             tank.z - 1.15,
             tank.z + 1.15,
-            bestT + 0.35,
+            hatchMaxT,
           );
-          if (tHatch !== null && tHatch <= bestT + 0.35) {
+          if (tHatch !== null && tHatch <= hatchMaxT) {
             bestT = Math.min(bestT, tHatch);
             hitKind = "boss-tank";
             clearEntityHits();
             hitTankHatch = true;
           }
         } else {
+          let bestTreadT = Math.min(worldBestT, hullT !== null ? hullT + 0.25 : worldBestT);
           for (const tread of tank.treads) {
             if (tread.destroyed) continue;
             const wp = getTankTreadWorldPos(tank, tread);
@@ -2722,9 +2938,10 @@ export class SquirrelSimulation {
               wp.y + 0.65,
               wp.z - 0.68,
               wp.z + 0.68,
-              bestT + 0.25,
+              bestTreadT,
             );
-            if (tTread !== null && tTread <= bestT + 0.25) {
+            if (tTread !== null && tTread < bestTreadT) {
+              bestTreadT = tTread;
               bestT = Math.min(bestT, tTread);
               hitKind = "boss-tank";
               clearEntityHits();
@@ -2841,24 +3058,24 @@ export class SquirrelSimulation {
     const hitX = ox + dx * bestT;
     const hitY = oy + dy * bestT;
     const hitZ = oz + dz * bestT;
+    const isHeadshot = hitAgent !== null && hitY >= hitAgent.y + AGENT_HEAD_MIN_Y;
+    const dealtDamage =
+      hitAgent !== null ? Math.round(damage * (isHeadshot ? headshotMultiplier : 1)) : damage;
 
-    if (hitAgent) {
-      const isHeadshot = hitY >= hitAgent.y + AGENT_HEAD_MIN_Y;
-      const dealt = Math.round(damage * (isHeadshot ? headshotMultiplier : 1));
-      this.damageAgent(hitAgent, dealt, isHeadshot, dx, dz, isHeadshot || dealt >= 50);
-    } else if (hitTarget) {
-      this.hitShootTarget(hitTarget);
-    } else if (hitTankHatch) {
-      this.damageBossTankHatch(damage);
-    } else if (hitTread) {
-      this.damageBossTankTread(hitTread, damage);
-    } else if (hitPropane) {
-      this.detonatePropane(hitPropane);
-    } else if (hitBin) {
-      this.blastTrashBin(hitBin, dx, dz, 8.5);
-    }
-
-    return { hitX, hitY, hitZ, hitKind };
+    return {
+      hitX,
+      hitY,
+      hitZ,
+      hitKind,
+      hitAgent,
+      isHeadshot,
+      dealtDamage,
+      hitTarget,
+      hitTankHatch,
+      hitTread,
+      hitPropane,
+      hitBin,
+    };
   }
 
   private hitShootTarget(target: ShootTargetEntity): void {
@@ -3457,6 +3674,7 @@ export class SquirrelSimulation {
     this.player.vx = 0;
     this.player.vy = 0;
     this.player.vz = 0;
+    this.player.dashTimer = 0;
     this.player.invulnTimer = TAKEDOWN_DURATION_SEC + 0.35;
 
     agent.yaw = wrapAngle(angleToAgent + Math.PI);
@@ -3638,11 +3856,30 @@ export class SquirrelSimulation {
       const desiredVx = normX * maxSpeed * inputMag;
       const desiredVz = normZ * maxSpeed * inputMag;
 
+      const activeChute =
+        p.grounded && p.vy <= 2.5 ? this.findActiveSlideChute(p.x, p.y, p.z) : null;
+
       if (p.grounded) {
-        const accel = inputMag > 0.01 ? 26.0 : 18.0;
-        const alpha = Math.min(1, accel * dt);
-        p.vx += (desiredVx - p.vx) * alpha;
-        p.vz += (desiredVz - p.vz) * alpha;
+        if (activeChute) {
+          // On a water slide: preserve downhill chute speed instead of applying ground braking friction
+          const dirX = activeChute.dirX;
+          const dirZ = activeChute.dirZ;
+          const perpX = -dirZ;
+          const perpZ = dirX;
+          const alongV = p.vx * dirX + p.vz * dirZ;
+          const perpV = p.vx * perpX + p.vz * perpZ;
+          const desiredAlong = desiredVx * dirX + desiredVz * dirZ;
+          const desiredPerp = desiredVx * perpX + desiredVz * perpZ;
+          const nextAlong = Math.max(alongV, desiredAlong);
+          const nextPerp = perpV + (desiredPerp - perpV) * Math.min(1, 10.0 * dt);
+          p.vx = dirX * nextAlong + perpX * nextPerp;
+          p.vz = dirZ * nextAlong + perpZ * nextPerp;
+        } else {
+          const accel = inputMag > 0.01 ? 26.0 : 18.0;
+          const alpha = Math.min(1, accel * dt);
+          p.vx += (desiredVx - p.vx) * alpha;
+          p.vz += (desiredVz - p.vz) * alpha;
+        }
       } else {
         // Air steering without cancelling recoil momentum
         p.vx += normX * inputMag * AIR_CONTROL_ACCEL * dt;
@@ -3905,7 +4142,10 @@ export class SquirrelSimulation {
     // Auto-reload after brief grace delay when mag is empty
     const currentAmmo = p.ammoByWeapon[p.equippedWeapon];
     if (currentAmmo <= 0) {
-      if (input.held.triggerRight || p.emptyAutoReloadTimer >= EMPTY_AUTO_RELOAD_DELAY_SEC) {
+      if (
+        (input.held.triggerRight && p.fireCooldown <= 0) ||
+        p.emptyAutoReloadTimer >= EMPTY_AUTO_RELOAD_DELAY_SEC
+      ) {
         this.tryStartReload();
       } else {
         p.emptyAutoReloadTimer += dt;
@@ -3926,6 +4166,9 @@ export class SquirrelSimulation {
       const dist = Math.hypot(g.x - p.x, g.y - py, g.z - p.z);
       if (dist <= ACORN_PICKUP_RADIUS + 0.2) {
         this.awardGoldenAcorn(g);
+        if (this.mode !== "playing") {
+          return;
+        }
       }
     }
 
@@ -4081,11 +4324,26 @@ export class SquirrelSimulation {
           this.pushCircleOutOfSolid(a, AGENT_RADIUS, s);
         }
         a.y += a.vy * dt;
-        if (this.level.floorHazard === "void" && a.y < AGENT_VOID_KILL_Y) {
+        const isLiquidFloor =
+          this.level.floorHazard === "lava" || this.level.floorHazard === "water";
+        if (isLiquidFloor && a.y <= -1.5) {
+          a.y = -1.5;
           a.state = "defeated";
           a.vx = 0;
           a.vy = 0;
           a.vz = 0;
+          a.ragdollSpinX = 0;
+          a.ragdollSpinZ = 0;
+          continue;
+        }
+        if (this.level.floorHazard === "void" && a.y < AGENT_VOID_KILL_Y) {
+          a.y = AGENT_VOID_KILL_Y;
+          a.state = "defeated";
+          a.vx = 0;
+          a.vy = 0;
+          a.vz = 0;
+          a.ragdollSpinX = 0;
+          a.ragdollSpinZ = 0;
           continue;
         }
         const floorY = this.findSupportY(a.x, a.z, Math.max(prevY, a.y) + 0.25);
@@ -4102,15 +4360,32 @@ export class SquirrelSimulation {
           a.vx = 0;
           a.vy = 0;
           a.vz = 0;
-          a.y = Math.max(floorY, a.y);
+          const minY = isLiquidFloor ? -1.5 : floorY;
+          a.y = Math.max(minY, a.y);
         }
         continue;
       }
 
-      // If an agent somehow falls into void without ragdoll, defeat them immediately
+      // If an agent somehow falls into void or liquid hazard without ragdoll, defeat them cleanly
       if (this.level.floorHazard === "void" && a.y < AGENT_VOID_KILL_Y) {
         this.launchAgentRagdoll(a, 0, -2, 0, 0);
+        a.y = AGENT_VOID_KILL_Y;
         a.state = "defeated";
+        a.vx = 0;
+        a.vy = 0;
+        a.vz = 0;
+        continue;
+      }
+      if (
+        (this.level.floorHazard === "lava" || this.level.floorHazard === "water") &&
+        a.y <= -1.5
+      ) {
+        this.launchAgentRagdoll(a, 0, -2, 0, 0);
+        a.y = -1.5;
+        a.state = "defeated";
+        a.vx = 0;
+        a.vy = 0;
+        a.vz = 0;
         continue;
       }
 
@@ -4361,12 +4636,58 @@ export class SquirrelSimulation {
       if (proj.kind === "rocket") {
         const pad = 0.22;
         if (segLen > 1e-6) {
-          // Boss tank hull & weak points
+          // Boss tank hull, turret/open-hatch, and intact tread weak points
           if (this.bossTank && this.level.bossTank) {
+            const tank = this.bossTank;
+            const spec = this.level.bossTank;
             const hullT = this.raycastBossTankHull(prevX, prevY, prevZ, dirX, dirY, dirZ, bestT);
             if (hullT !== null && hullT <= bestT) {
               bestT = hullT;
               hit = true;
+            }
+            const tTurretHatch = rayIntersectAabb(
+              prevX,
+              prevY,
+              prevZ,
+              dirX,
+              dirY,
+              dirZ,
+              tank.x - (1.15 + pad),
+              tank.x + (1.15 + pad),
+              tank.y + spec.hullTopY - 0.15,
+              tank.y + spec.turretTopY + 0.85,
+              tank.z - (1.15 + pad),
+              tank.z + (1.15 + pad),
+              bestT,
+            );
+            if (tTurretHatch !== null && tTurretHatch <= bestT) {
+              bestT = tTurretHatch;
+              hit = true;
+            }
+            if (tank.state !== "defeated") {
+              for (const tread of tank.treads) {
+                if (tread.destroyed) continue;
+                const wp = getTankTreadWorldPos(tank, tread);
+                const tTread = rayIntersectAabb(
+                  prevX,
+                  prevY,
+                  prevZ,
+                  dirX,
+                  dirY,
+                  dirZ,
+                  wp.x - (0.68 + pad),
+                  wp.x + (0.68 + pad),
+                  wp.y - 0.55,
+                  wp.y + (0.65 + pad),
+                  wp.z - (0.68 + pad),
+                  wp.z + (0.68 + pad),
+                  bestT,
+                );
+                if (tTread !== null && tTread <= bestT) {
+                  bestT = tTread;
+                  hit = true;
+                }
+              }
             }
           }
           for (const target of this.shootTargets) {
@@ -4519,8 +4840,15 @@ export class SquirrelSimulation {
           this.projectiles.splice(i, 1);
         }
       } else {
-        // Swept Agent bullet vs squirrel hitbox
+        // Swept Agent bullet vs Boss Tank hull & squirrel hitbox
         if (segLen > 1e-6) {
+          if (this.bossTank && this.level.bossTank) {
+            const hullT = this.raycastBossTankHull(prevX, prevY, prevZ, dirX, dirY, dirZ, bestT);
+            if (hullT !== null && hullT <= bestT) {
+              bestT = hullT;
+              hit = true;
+            }
+          }
           const r = PLAYER_RADIUS + 0.24;
           const t = rayIntersectAabb(
             prevX,
@@ -4608,12 +4936,13 @@ export class SquirrelSimulation {
           this.damageBossTankHatch(Math.round(damage * falloff));
         }
       } else {
+        const treadSplashRadius = Math.min(radius, 2.15);
         for (const tread of tank.treads) {
           if (tread.destroyed) continue;
           const wp = getTankTreadWorldPos(tank, tread);
           const dist = Math.hypot(wp.x - x, wp.y - y, wp.z - z);
-          if (dist <= radius + 0.8) {
-            const falloff = 1 - (dist / (radius + 0.8)) * 0.4;
+          if (dist <= treadSplashRadius) {
+            const falloff = 1 - (dist / treadSplashRadius) * 0.4;
             this.damageBossTankTread(tread, Math.round(damage * falloff));
           }
         }
@@ -4686,9 +5015,29 @@ export class SquirrelSimulation {
 
   private stepTrashBins(dt: number): void {
     const limit = this.level.arenaPlayLimit;
+    const isLiquidFloor = this.level.floorHazard === "lava" || this.level.floorHazard === "water";
+    const hazardSettleY = isLiquidFloor
+      ? -1.5
+      : this.level.floorHazard === "void"
+        ? AGENT_VOID_KILL_Y
+        : null;
+
     for (const b of this.trashBins) {
       if (!b.blasted) continue;
-      if (Math.hypot(b.vx, b.vz) < 0.05 && Math.abs(b.vy) < 0.05 && b.y <= 0.01) {
+      if (hazardSettleY !== null && b.y <= hazardSettleY) {
+        b.y = hazardSettleY;
+        b.vx = 0;
+        b.vy = 0;
+        b.vz = 0;
+        b.vRotX = 0;
+        b.vRotZ = 0;
+        continue;
+      }
+      if (
+        Math.hypot(b.vx, b.vz) < 0.05 &&
+        Math.abs(b.vy) < 0.05 &&
+        b.y <= this.findSupportY(b.x, b.z, b.y + 0.15) + 0.02
+      ) {
         b.vx = 0;
         b.vy = 0;
         b.vz = 0;
@@ -4707,6 +5056,15 @@ export class SquirrelSimulation {
       b.y += b.vy * dt;
       b.rotX += b.vRotX * dt;
       b.rotZ += b.vRotZ * dt;
+      if (hazardSettleY !== null && b.y <= hazardSettleY) {
+        b.y = hazardSettleY;
+        b.vx = 0;
+        b.vy = 0;
+        b.vz = 0;
+        b.vRotX = 0;
+        b.vRotZ = 0;
+        continue;
+      }
       const floorY = this.findSupportY(b.x, b.z, Math.max(prevY, b.y) + 0.25);
       if (b.y <= floorY) {
         b.y = floorY;
@@ -4723,30 +5081,66 @@ export class SquirrelSimulation {
     for (let i = 0; i < count; i += 1) {
       const angle = (i / Math.max(1, count)) * Math.PI * 2 + this.nextRand() * 0.6;
       const speed = 2.6 + this.nextRand() * 2.4;
-      this.brownAcorns.push({
-        id: this.nextDynamicAcornId++,
-        x,
-        y,
-        z,
-        vx: Math.cos(angle) * speed,
-        vy: 5.0 + this.nextRand() * 2.8,
-        vz: Math.sin(angle) * speed,
-        grounded: false,
-        dynamic: true,
-        collected: false,
-        bobPhase: i * 0.9,
-      });
+      const vx = Math.cos(angle) * speed;
+      const vy = 5.0 + this.nextRand() * 2.8;
+      const vz = Math.sin(angle) * speed;
+
+      // Reuse any previously collected dynamic acorn slot before growing the array
+      let reused: BrownAcornEntity | null = null;
+      for (let j = 0; j < this.brownAcorns.length; j += 1) {
+        const candidate = this.brownAcorns[j];
+        if (candidate && candidate.dynamic && candidate.collected) {
+          reused = candidate;
+          break;
+        }
+      }
+      if (reused) {
+        reused.x = x;
+        reused.y = y;
+        reused.z = z;
+        reused.vx = vx;
+        reused.vy = vy;
+        reused.vz = vz;
+        reused.grounded = false;
+        reused.collected = false;
+        reused.bobPhase = i * 0.9;
+      } else {
+        this.brownAcorns.push({
+          id: this.nextDynamicAcornId++,
+          x,
+          y,
+          z,
+          vx,
+          vy,
+          vz,
+          grounded: false,
+          dynamic: true,
+          collected: false,
+          bobPhase: i * 0.9,
+        });
+      }
     }
   }
 
   private stepDynamicAcorns(dt: number): void {
     const limit = this.level.arenaPlayLimit;
+    const isLiquidFloor = this.level.floorHazard === "lava" || this.level.floorHazard === "water";
+    const isVoidFloor = this.level.floorHazard === "void";
+    const voidKillY = this.level.voidKillY;
     for (const a of this.brownAcorns) {
       if (a.collected || !a.dynamic || a.grounded) continue;
       a.vy -= GRAVITY * dt;
       a.x = clamp(a.x + a.vx * dt, -limit, limit);
       a.z = clamp(a.z + a.vz * dt, -limit, limit);
       a.y += a.vy * dt;
+      if ((isLiquidFloor && a.y < 0) || (isVoidFloor && a.y < voidKillY)) {
+        a.collected = true;
+        a.vx = 0;
+        a.vy = 0;
+        a.vz = 0;
+        a.grounded = true;
+        continue;
+      }
       const floorY = this.findSupportY(a.x, a.z, a.y + 0.2) + 0.35;
       if (a.y <= floorY) {
         a.y = floorY;

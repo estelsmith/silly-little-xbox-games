@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import { PATRON_SPAWNS, WORLD_WEAPON_SPAWNS } from "./config.ts";
 import { DISCO_LEVEL, PRISON_LEVEL } from "./levels.ts";
+import { LEVEL_MODEL_IDS } from "./modelCatalog.ts";
 import { BrawlSimulation, type SimEvent } from "./simulation.ts";
 import { paintVoxelFaceToContext, type FaceCanvasContext } from "./voxelFighter.ts";
 import { BarWorldRenderer } from "./worldRenderer.ts";
@@ -57,7 +58,7 @@ describe("BarWorldRenderer (Headless NullEngine)", () => {
     expect(stats.activeLevelId).toBe("biker-bar");
     expect(stats.fighterCount).toBe(PATRON_SPAWNS.length);
     expect(stats.modelsReady).toBe(true);
-    expect(stats.totalModels).toBe(20);
+    expect(stats.totalModels).toBe(LEVEL_MODEL_IDS["biker-bar"].length);
 
     // Every StandardMaterial in the scene must stay within maxSimultaneousLights <= 4
     for (const mat of scene.materials) {
@@ -66,13 +67,18 @@ describe("BarWorldRenderer (Headless NullEngine)", () => {
       }
     }
 
-    // Core landmarks & architecture meshes exist
+    // Core landmarks & merged static architecture batches exist, with empty VFX pools disabled
     expect(scene.getMeshByName("main-floor")).not.toBeNull();
+    expect(scene.getMeshByName("static-batch-mat-timber-dark")).not.toBeNull();
     expect(scene.getMeshByName("truss-gusset-proto")).not.toBeNull();
     expect(scene.getMeshByName("mezz-spindle-proto")).not.toBeNull();
     expect(scene.getMeshByName("back-steel-ibeam")).not.toBeNull();
-    expect(scene.getMeshByName("vfx-voxel-proto")).not.toBeNull();
-    expect(scene.getMeshByName("vfx-decal-proto")).not.toBeNull();
+    expect(scene.getMeshByName("vfx-voxel-proto")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("vfx-decal-proto")?.isEnabled()).toBe(false);
+
+    // Static environment materials & shared fighter vertex-color material are frozen
+    expect(scene.getMaterialByName("mat-timber-dark")?.isFrozen).toBe(true);
+    expect(scene.getMaterialByName("fighter-shared-vcol")?.isFrozen).toBe(true);
 
     // Syncing once creates pickup visuals for all world spawns
     renderer.sync(sim.getStateSnapshot(), [], 1 / 60);
@@ -170,7 +176,7 @@ describe("BarWorldRenderer (Headless NullEngine)", () => {
   });
 
   it("spawns blood voxels, floor/wall splatters, debris, parry sparks, shockwave, and flushes on reset", () => {
-    const { sim, renderer } = createHarness({ startInMenu: false });
+    const { scene, sim, renderer } = createHarness({ startInMenu: false });
 
     const events: SimEvent[] = [
       {
@@ -288,12 +294,23 @@ describe("BarWorldRenderer (Headless NullEngine)", () => {
     expect(renderer.getStats().projectileCount).toBe(0);
 
     // Resetting simulation increments worldRevision -> flushes all blood voxels & decals cleanly
+    // and pools/reuses existing VoxelFighterRig instances in place on same-level restart!
+    const existingRootNode = scene.getTransformNodeByName(
+      `fighter-${sim.patrons[0]?.id ?? ""}-root`,
+    );
+    expect(existingRootNode).not.toBeNull();
+
     sim.resetRun(false);
     renderer.sync(sim.getStateSnapshot(), sim.consumeEvents(), 0.05);
     const afterReset = renderer.getStats();
     expect(afterReset.activeBloodVoxels).toBe(0);
     expect(afterReset.activeBloodDecals).toBe(0);
     expect(afterReset.fighterCount).toBe(PATRON_SPAWNS.length);
+    expect(scene.getMeshByName("vfx-voxel-proto")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("vfx-decal-proto")?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName(`fighter-${sim.patrons[0]?.id ?? ""}-root`)).toBe(
+      existingRootNode,
+    );
   });
 
   it("upgrades static landmarks, pickups, and held weapons when compiled models load via loader", async () => {
@@ -317,18 +334,27 @@ describe("BarWorldRenderer (Headless NullEngine)", () => {
 
     const stats = renderer.getStats();
     expect(stats.modelsReady).toBe(true);
-    expect(stats.loadedModels).toBe(20);
+    expect(stats.loadedModels).toBe(LEVEL_MODEL_IDS["biker-bar"].length);
+    // Upgraded static prop fallbacks are disposed cleanly (not left hidden in scene)
+    expect(scene.getTransformNodeByName("prop-fallback-moose-head-wall")).toBeNull();
+    expect(scene.getMeshByName("moose-fb-plaque")).toBeNull();
 
-    // Switching to Disco & Prison with loaded models upgrades disco-ball, dj-booth, cafeteria-table & new weapons
+    // Switching to Disco & Prison lazily loads each level's exclusive models and upgrades landmarks
     sim.selectLevel("disco", true);
     renderer.sync(sim.getStateSnapshot(), [], 0.05);
+    await new Promise((resolve) => setTimeout(resolve, 10));
     expect(renderer.getStats().activeLevelId).toBe("disco");
+    expect(renderer.getStats().loadedModels).toBe(LEVEL_MODEL_IDS.disco.length);
     expect(scene.getMeshByName("disco-floor-ring-1")).not.toBeNull();
+    expect(scene.getTransformNodeByName("prop-fallback-disco-ball-center")).toBeNull();
 
     sim.selectLevel("prison", true);
     renderer.sync(sim.getStateSnapshot(), [], 0.05);
+    await new Promise((resolve) => setTimeout(resolve, 10));
     expect(renderer.getStats().activeLevelId).toBe("prison");
+    expect(renderer.getStats().loadedModels).toBe(LEVEL_MODEL_IDS.prison.length);
     expect(scene.getMeshByName("prison-floor-sage-slab")).not.toBeNull();
+    expect(scene.getTransformNodeByName("prop-fallback-prison-table-1")).toBeNull();
 
     for (const weaponId of [
       "pimp-cane",
@@ -399,7 +425,7 @@ describe("BarWorldRenderer (Headless NullEngine)", () => {
     expect(scene.getMeshByName("disco-main-floor")).toBeNull();
     expect(scene.getMeshByName("prison-floor-sage-slab")).not.toBeNull();
     expect(scene.getMeshByName("prison-floor-weight-mat")).not.toBeNull();
-    expect(scene.getMeshByName("prison-yellow-line-east")).not.toBeNull();
+    expect(scene.getMeshByName("static-batch-prison-yellow-line")).not.toBeNull();
     expect(scene.getMeshByName("prison-cell-bars-proto")).not.toBeNull();
     expect(scene.getTransformNodeByName("prop-slot-prison-table-1")).not.toBeNull();
 
@@ -490,6 +516,42 @@ describe("BarWorldRenderer (Headless NullEngine)", () => {
     expect(Math.abs(camera.upVector.x)).toBeLessThan(1e-4);
     expect(camera.upVector.y).toBeGreaterThan(0.9999);
     expect(Math.abs(camera.upVector.z)).toBeLessThan(1e-4);
+  });
+
+  it("reveals limb wounds even after bloodLevel saturates at 1.0 and skips settled KO pivot updates", () => {
+    const { scene, sim, renderer } = createHarness({ startInMenu: false });
+    const patron = sim.patrons[0];
+    expect(patron).toBeDefined();
+    if (!patron) return;
+
+    // Saturate bloodLevel to 1.0 before any arm hits occur
+    patron.bloodLevel = 1.0;
+    renderer.sync(sim.getStateSnapshot(), [], 0.05);
+    const leftArmWound = scene.getMeshByName(`fighter-${patron.id}-wound-6`);
+    expect(leftArmWound).not.toBeNull();
+    expect(leftArmWound?.isEnabled()).toBe(false);
+
+    // Accumulate a leftArm hit while bloodLevel remains 1.0 -> wound voxel must reveal!
+    patron.zoneHits.leftArm = 1;
+    renderer.sync(sim.getStateSnapshot(), [], 0.05);
+    expect(leftArmWound?.isEnabled()).toBe(true);
+
+    // Settled KO'd fighter skips rewriting pivots on subsequent frames
+    patron.state = "downed";
+    patron.koProgress = 1;
+    patron.grounded = true;
+    patron.vx = 0;
+    patron.vy = 0;
+    patron.vz = 0;
+    renderer.sync(sim.getStateSnapshot(), [], 0.05);
+    const headPivot = scene.getTransformNodeByName(`fighter-${patron.id}-head`);
+    expect(headPivot).not.toBeNull();
+    if (headPivot) {
+      // Mutate rotation manually to confirm settled KO early-return does NOT rewrite it
+      headPivot.rotation.x = 1.234;
+      renderer.sync(sim.getStateSnapshot(), [], 0.05);
+      expect(headPivot.rotation.x).toBeCloseTo(1.234, 4);
+    }
   });
 
   it("disposes cleanly and is idempotent", () => {

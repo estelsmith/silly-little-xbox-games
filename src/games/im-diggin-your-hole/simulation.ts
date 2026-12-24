@@ -931,6 +931,7 @@ export class DigSimulation {
     this.shopSelectedIndex = this.backpack.length > 0 ? 0 : 1;
     this.jetpackActive = false;
     this.winchHoldSec = 0;
+    this.actionGuardFrames = 2;
     this.events.push({ type: "uiConfirm" });
   }
 
@@ -948,6 +949,7 @@ export class DigSimulation {
     this.saveJustConfirmed = false;
     this.jetpackActive = false;
     this.winchHoldSec = 0;
+    this.actionGuardFrames = 2;
     this.events.push({ type: "uiBack" });
   }
 
@@ -1234,6 +1236,10 @@ export class DigSimulation {
   }
 
   private updateShopInput(input: InputSnapshot): void {
+    if (this.actionGuardFrames > 0) {
+      this.actionGuardFrames -= 1;
+      return;
+    }
     const items = this.getShopItems();
     if (input.justPressed.cancel || input.justPressed.pause) {
       this.closeShop();
@@ -1253,6 +1259,10 @@ export class DigSimulation {
   }
 
   private updatePauseInput(input: InputSnapshot): void {
+    if (this.actionGuardFrames > 0) {
+      this.actionGuardFrames -= 1;
+      return;
+    }
     const options = this.getPauseOptions();
     if (input.justPressed.cancel || input.justPressed.pause) {
       this.closePause(true);
@@ -1607,13 +1617,13 @@ export class DigSimulation {
     const shopDx = this.playerX - SHED_TERMINAL_POS.x;
     const shopDz = this.playerZ - SHED_TERMINAL_POS.z;
     this.nearShop =
-      this.getPlayerDepth() < 0.9 &&
+      Math.abs(this.playerY) < 0.9 &&
       shopDx * shopDx + shopDz * shopDz <= SHOP_INTERACT_RADIUS * SHOP_INTERACT_RADIUS;
 
     const chargerDx = this.playerX - CHARGER_PAD_POS.x;
     const chargerDz = this.playerZ - CHARGER_PAD_POS.z;
     this.onChargerPad =
-      this.getPlayerDepth() < 0.6 &&
+      Math.abs(this.playerY) < 0.6 &&
       chargerDx * chargerDx + chargerDz * chargerDz <= CHARGER_PAD_RADIUS * CHARGER_PAD_RADIUS;
 
     const cosPitch = Math.cos(this.pitch);

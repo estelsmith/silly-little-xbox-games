@@ -51,8 +51,8 @@ import { clearSpawnTelegraphGraphicCache } from "../entities/spawnTelegraphEntit
 import {
   clearStageFloorGraphicCache,
   createDamageVignetteEntity,
+  createStageFloorEntity,
   createStageOverlayEntity,
-  getStageFloorGraphic,
   type StageSpotlightTargets,
 } from "../entities/stageOverlayEntity.ts";
 import { createTelegraphOverlayEntity } from "../entities/telegraphOverlayEntity.ts";
@@ -963,15 +963,8 @@ export class RiffAndReloadScene extends Scene {
       return;
     }
 
-    // Arena floor (cached static grid) + reactive concert stage overlay + telegraphs + vignette
-    const floor = new Actor({
-      pos: vec(ARENA_WIDTH / 2, ARENA_HEIGHT / 2),
-      width: ARENA_WIDTH,
-      height: ARENA_HEIGHT,
-      z: 0,
-    });
-    floor.graphics.use(getStageFloorGraphic());
-    this.add(floor);
+    // Arena floor (zero-bitmap direct draw + cached speaker sprites) + reactive stage overlay + telegraphs + vignette
+    this.add(createStageFloorEntity());
     this.add(createStageOverlayEntity(this.state, () => this.getStageSpotlightTargets()));
     this.add(createTelegraphOverlayEntity(this.world));
     this.add(createDamageVignetteEntity(this.state, () => this.getPlayerHpRatio()));
@@ -986,6 +979,9 @@ export class RiffAndReloadScene extends Scene {
 
     this.hud = new ArenaHud(this, {
       onPrimaryAction: () => {
+        if (this.state.isGameOver && this.state.gameOverInputLockoutSec > 0) {
+          return;
+        }
         if (this.state.isGameOver) {
           this.context.uiSounds?.playConfirm();
           this.resetMatch({ enterLobby: false, preserveCoop: true });
@@ -996,6 +992,9 @@ export class RiffAndReloadScene extends Scene {
         }
       },
       onReturnToLauncher: () => {
+        if (this.state.isGameOver && this.state.gameOverInputLockoutSec > 0) {
+          return;
+        }
         this.context.returnToLauncher();
       },
       onSelectPerk: (idx, slot) => {

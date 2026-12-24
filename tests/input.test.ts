@@ -646,4 +646,85 @@ describe("SharedInput", () => {
 
     input.dispose();
   });
+
+  it("latches rapid native WebView2 button/trigger taps between polls, preserves fixed slot indices, and zeroes native state on blur", () => {
+    const hostListeners: ((event: { data: unknown }) => void)[] = [];
+    const windowListeners = new Map<string, Set<(event: unknown) => void>>();
+    const mockWindow = {
+      addEventListener: vi.fn((type: string, cb: (event: unknown) => void) => {
+        const set = windowListeners.get(type) ?? new Set();
+        set.add(cb);
+        windowListeners.set(type, set);
+      }),
+      removeEventListener: vi.fn(),
+      chrome: {
+        webview: {
+          postMessage: vi.fn(),
+          addEventListener: vi.fn((_type: string, cb: (event: { data: unknown }) => void) => {
+            hostListeners.push(cb);
+          }),
+          removeEventListener: vi.fn(),
+        },
+      },
+    };
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: mockWindow,
+    });
+
+    const emitHost = (data: unknown): void => {
+      for (const cb of hostListeners) {
+        cb({ data });
+      }
+    };
+
+    const input = new SharedInput(DEFAULT_DEADZONE);
+
+    // Rapid press + release of A (bit 0) and RT (bit 7) on slot 1 while slot 0 is null (disconnected)
+    emitHost({
+      type: "gamepad-state",
+      gamepads: [null, [(1 << 0) | (1 << 7), 0, 0, 0, 0, 0, 0.9]],
+    });
+    emitHost({
+      type: "gamepad-state",
+      gamepads: [null, [0, 0, 0, 0, 0, 0, 0]],
+    });
+
+    let snap = input.poll();
+    expect(snap.gamepadConnected).toBe(true);
+    expect(snap.justPressed.confirm).toBe(true);
+    expect(snap.justPressed.triggerRight).toBe(true);
+    expect(input.getConnectedGamepadIndices()).toEqual([1]);
+    expect(input.getChannelSnapshot({ kind: "gamepad", index: 0 }).gamepadConnected).toBe(false);
+    expect(input.getChannelSnapshot({ kind: "gamepad", index: 1 }).justPressed.confirm).toBe(true);
+    expect(input.getChannelSnapshot({ kind: "gamepad", index: 1 }).justPressed.triggerRight).toBe(
+      true,
+    );
+
+    // Next frame clears latched tap edges
+    snap = input.poll();
+    expect(snap.justPressed.confirm).toBe(false);
+    expect(snap.held.confirm).toBe(false);
+
+    // Held stick + button + trigger are zeroed cleanly when window blurs (e.g. Xbox Guide opens)
+    emitHost({
+      type: "gamepad-state",
+      gamepads: [null, [(1 << 0) | (1 << 7), 0.9, -0.8, 0.7, 0, 0, 1]],
+    });
+    snap = input.poll();
+    expect(snap.held.confirm).toBe(true);
+    expect(snap.moveX).toBeGreaterThan(0.8);
+
+    for (const cb of windowListeners.get("blur") ?? []) {
+      cb({});
+    }
+    snap = input.poll();
+    expect(snap.held.confirm).toBe(false);
+    expect(snap.held.triggerRight).toBe(false);
+    expect(snap.moveX).toBe(0);
+    expect(snap.moveY).toBe(0);
+    expect(snap.aimX).toBe(0);
+
+    input.dispose();
+  });
 });

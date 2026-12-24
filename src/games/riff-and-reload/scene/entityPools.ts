@@ -9,7 +9,6 @@ import {
 } from "excalibur";
 import { FloatingTextComponent } from "../components/floatingTextComponent.ts";
 import { GrenadeComponent } from "../components/grenadeComponent.ts";
-import { HealthComponent } from "../components/healthComponent.ts";
 import { PickupComponent } from "../components/pickupComponent.ts";
 import type { PlayerSlot } from "../components/playerComponent.ts";
 import { ProjectileComponent } from "../components/projectileComponent.ts";
@@ -67,7 +66,7 @@ const PARK_X = -10000;
 const PARK_Y = -10000;
 
 const MAX_POOL_BULLETS = 96;
-const MAX_POOL_ENEMIES_PER_TYPE = 32;
+export const MAX_POOL_ENEMIES_PER_TYPE = 32;
 const MAX_POOL_VFX = 40;
 const MAX_POOL_BEAMS = 12;
 const MAX_POOL_FLOATING_TEXTS = 24;
@@ -116,10 +115,6 @@ function getGrenadeRemainingSec(actor: Actor): number {
   return actor.get(GrenadeComponent).remainingFuseSec;
 }
 
-function getEnemyRemainingHp(actor: Actor): number {
-  return actor.get(HealthComponent).hp;
-}
-
 /**
  * Reusable entity object pools + fixed-capacity particle/casing batch renderer
  * for Riff & Reload. Dead actors are parked offscreen with `graphics.isVisible = false`
@@ -131,7 +126,6 @@ export class RiffEntityPools {
   private readonly bulletFree: Actor[] = [];
   private readonly bulletAll: Actor[] = [];
   private readonly enemyFree = new Map<EnemyArchetype, Actor[]>();
-  private readonly enemyAll = new Map<EnemyArchetype, Actor[]>();
   private readonly vfxFree: Actor[] = [];
   private readonly vfxAll: Actor[] = [];
   private readonly beamFree: PooledBeamEntry[] = [];
@@ -268,18 +262,15 @@ export class RiffEntityPools {
       freeBucket = [];
       this.enemyFree.set(archetype, freeBucket);
     }
-    let allBucket = this.enemyAll.get(archetype);
-    if (!allBucket) {
-      allBucket = [];
-      this.enemyAll.set(archetype, allBucket);
+    let enemy = freeBucket.pop();
+    if (enemy) {
+      this.reuses += 1;
+    } else {
+      // Never evict a live enemy (e.g., Boss enrage minions or debug spawns);
+      // SpawnWaveSystem pauses draining pendingSpawns at MAX_POOL_ENEMIES_PER_TYPE.
+      enemy = this.allocateEnemy(archetype);
     }
-    const enemy = this.acquireActor(
-      freeBucket,
-      allBucket,
-      MAX_POOL_ENEMIES_PER_TYPE,
-      () => this.allocateEnemy(archetype),
-      getEnemyRemainingHp,
-    );
+    enemy.get(PoolableComponent).inPool = false;
     configureEnemyEntity(enemy, archetype, x, y, hpOverride);
     return enemy;
   }
@@ -516,7 +507,6 @@ export class RiffEntityPools {
     this.bulletFree.length = 0;
     this.bulletAll.length = 0;
     this.enemyFree.clear();
-    this.enemyAll.clear();
     this.vfxFree.length = 0;
     this.vfxAll.length = 0;
     this.beamFree.length = 0;
@@ -583,6 +573,7 @@ export class RiffEntityPools {
       faction: "player",
     });
     bullet.removeComponent(PointerComponent, true);
+    bullet.graphics.forceOnScreen = true;
     const poolable = new PoolableComponent(() => {
       if (poolable.inPool) return;
       poolable.inPool = true;
@@ -601,6 +592,7 @@ export class RiffEntityPools {
     this.allocations += 1;
     const enemy = createEnemyEntity(archetype, PARK_X, PARK_Y);
     enemy.removeComponent(PointerComponent, true);
+    enemy.graphics.forceOnScreen = true;
     const poolable = new PoolableComponent(() => {
       if (poolable.inPool) return;
       poolable.inPool = true;
@@ -613,12 +605,6 @@ export class RiffEntityPools {
       bucket.push(enemy);
     });
     enemy.addComponent(poolable);
-    let allBucket = this.enemyAll.get(archetype);
-    if (!allBucket) {
-      allBucket = [];
-      this.enemyAll.set(archetype, allBucket);
-    }
-    allBucket.push(enemy);
     this.allEntities.add(enemy);
     this.combatEntities.add(enemy);
     this.scene.add(enemy);
@@ -757,6 +743,7 @@ export class RiffEntityPools {
     this.allocations += 1;
     const grenade = createGrenadeEntity(PARK_X, PARK_Y, 0, { speed: 0 });
     grenade.removeComponent(PointerComponent, true);
+    grenade.graphics.forceOnScreen = true;
     const poolable = new PoolableComponent(() => {
       if (poolable.inPool) return;
       poolable.inPool = true;

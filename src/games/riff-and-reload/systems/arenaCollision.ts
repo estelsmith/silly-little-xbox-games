@@ -384,12 +384,18 @@ export function resolveActorAgainstPillars(
 export interface PillarHitNormal {
   nx: number;
   ny: number;
+  hitX?: number;
+  hitY?: number;
 }
 
 /**
- * Checks whether a projectile hits a solid pillar. Returns the bounce normal if hit, or null.
+ * Swept segment-vs-expanded-AABB slab test against a solid Amp Pillar so fast
+ * bullets cannot tunnel through cover on frame hitches. Returns the bounce normal
+ * and contact point if hit, or null.
  */
 export function testBulletAgainstPillar(
+  prevX: number,
+  prevY: number,
   bx: number,
   by: number,
   bRadius: number,
@@ -398,28 +404,133 @@ export function testBulletAgainstPillar(
 ): Readonly<PillarHitNormal> | null {
   const comp = prop.get(ArenaPropComponent);
   if (comp.kind !== "pillar") return null;
+
+  const px = prop.pos.x;
+  const py = prop.pos.y;
   const half = comp.halfSize;
-  const nearestX = Math.max(prop.pos.x - half, Math.min(prop.pos.x + half, bx));
-  const nearestY = Math.max(prop.pos.y - half, Math.min(prop.pos.y + half, by));
-  const dx = bx - nearestX;
-  const dy = by - nearestY;
-  if (dx * dx + dy * dy > bRadius * bRadius) {
-    return null;
-  }
-  const absX = Math.abs(bx - prop.pos.x);
-  const absY = Math.abs(by - prop.pos.y);
-  if (absX >= absY) {
-    out.nx = bx >= prop.pos.x ? 1 : -1;
-    out.ny = 0;
+  const dx = bx - prevX;
+  const dy = by - prevY;
+
+  // Zero-displacement fallback: exact circle-vs-AABB overlap test
+  if (dx * dx + dy * dy <= 1e-8) {
+    const nearestX = Math.max(px - half, Math.min(px + half, bx));
+    const nearestY = Math.max(py - half, Math.min(py + half, by));
+    const cx = bx - nearestX;
+    const cy = by - nearestY;
+    if (cx * cx + cy * cy > bRadius * bRadius) {
+      return null;
+    }
+    const absX = Math.abs(bx - px);
+    const absY = Math.abs(by - py);
+    if (absX >= absY) {
+      out.nx = bx >= px ? 1 : -1;
+      out.ny = 0;
+    } else {
+      out.nx = 0;
+      out.ny = by >= py ? 1 : -1;
+    }
+    out.hitX = bx;
+    out.hitY = by;
     return out;
   }
-  out.nx = 0;
-  out.ny = by >= prop.pos.y ? 1 : -1;
+
+  const expandedHalf = half + bRadius;
+  const minX = px - expandedHalf;
+  const maxX = px + expandedHalf;
+  const minY = py - expandedHalf;
+  const maxY = py + expandedHalf;
+
+  let tMin = 0;
+  let tMax = 1;
+  let hitAxis: "none" | "x" | "y" = "none";
+  let hitSign = 0;
+
+  if (Math.abs(dx) < 1e-8) {
+    if (prevX < minX || prevX > maxX) {
+      return null;
+    }
+  } else {
+    const invDx = 1 / dx;
+    let tx1 = (minX - prevX) * invDx;
+    let tx2 = (maxX - prevX) * invDx;
+    let nx = -1;
+    if (tx1 > tx2) {
+      const tmp = tx1;
+      tx1 = tx2;
+      tx2 = tmp;
+      nx = 1;
+    }
+    if (tx1 > tMin) {
+      tMin = tx1;
+      hitAxis = "x";
+      hitSign = nx;
+    }
+    tMax = Math.min(tMax, tx2);
+    if (tMin > tMax) {
+      return null;
+    }
+  }
+
+  if (Math.abs(dy) < 1e-8) {
+    if (prevY < minY || prevY > maxY) {
+      return null;
+    }
+  } else {
+    const invDy = 1 / dy;
+    let ty1 = (minY - prevY) * invDy;
+    let ty2 = (maxY - prevY) * invDy;
+    let ny = -1;
+    if (ty1 > ty2) {
+      const tmp = ty1;
+      ty1 = ty2;
+      ty2 = tmp;
+      ny = 1;
+    }
+    if (ty1 > tMin) {
+      tMin = ty1;
+      hitAxis = "y";
+      hitSign = ny;
+    }
+    tMax = Math.min(tMax, ty2);
+    if (tMin > tMax) {
+      return null;
+    }
+  }
+
+  if (hitAxis === "x") {
+    out.nx = hitSign;
+    out.ny = 0;
+  } else if (hitAxis === "y") {
+    out.nx = 0;
+    out.ny = hitSign;
+  } else {
+    // Segment started inside the expanded AABB (tMin === 0).
+    // If the bullet's current position is already outside and moving away from the pillar
+    // (e.g., synthetic prevPos projected backward right after a ricochet or firing away from cover),
+    // do not re-collide with the pillar it is leaving.
+    const endInside = bx >= minX && bx <= maxX && by >= minY && by <= maxY;
+    if (!endInside && (px - prevX) * dx + (py - prevY) * dy <= 0) {
+      return null;
+    }
+    const absX = Math.abs(prevX - px);
+    const absY = Math.abs(prevY - py);
+    if (absX >= absY) {
+      out.nx = prevX >= px ? 1 : -1;
+      out.ny = 0;
+    } else {
+      out.nx = 0;
+      out.ny = prevY >= py ? 1 : -1;
+    }
+  }
+  out.hitX = prevX + dx * tMin;
+  out.hitY = prevY + dy * tMin;
   return out;
 }
 
 /**
  * Returns true if an incoming projectile hits the frontal shield arc (±55 deg) of a Shielded Roadie.
+ * Uses incoming velocity direction (`atan2(-vy, -vx)`) when provided so fast bullets stepping past
+ * enemy center on a frame hitch cannot bypass the shield head-on.
  */
 export function isBlockedByFrontalShield(
   enemyFacingAngle: number,
@@ -427,8 +538,16 @@ export function isBlockedByFrontalShield(
   bulletPosY: number,
   enemyPosX: number,
   enemyPosY: number,
+  bulletVelX?: number,
+  bulletVelY?: number,
 ): boolean {
-  const incomingAngle = Math.atan2(bulletPosY - enemyPosY, bulletPosX - enemyPosX);
+  const hasVel =
+    bulletVelX !== undefined &&
+    bulletVelY !== undefined &&
+    bulletVelX * bulletVelX + bulletVelY * bulletVelY > 1e-6;
+  const incomingAngle = hasVel
+    ? Math.atan2(-bulletVelY, -bulletVelX)
+    : Math.atan2(bulletPosY - enemyPosY, bulletPosX - enemyPosX);
   let diff = incomingAngle - enemyFacingAngle;
   while (diff > Math.PI) diff -= Math.PI * 2;
   while (diff < -Math.PI) diff += Math.PI * 2;

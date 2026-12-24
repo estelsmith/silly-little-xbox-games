@@ -12,7 +12,7 @@ import { CreateSphere } from "@babylonjs/core/Meshes/Builders/sphereBuilder";
 import { CreateTorus } from "@babylonjs/core/Meshes/Builders/torusBuilder";
 import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 import type { InstancedMesh } from "@babylonjs/core/Meshes/instancedMesh";
-import type { Mesh } from "@babylonjs/core/Meshes/mesh";
+import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import "@babylonjs/core/Meshes/thinInstanceMesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Node as BabylonNode } from "@babylonjs/core/node";
@@ -26,7 +26,7 @@ import {
   type WorldSolid,
 } from "./config.ts";
 import type { LevelDefinition, LevelId, LevelTheme } from "./levels.ts";
-import { SquirrelModelCatalog, type SquirrelModelId } from "./modelCatalog.ts";
+import { CORE_MODEL_IDS, SquirrelModelCatalog, type SquirrelModelId } from "./modelCatalog.ts";
 import {
   clampCameraAgainstSolids,
   computeThirdPersonCamera,
@@ -34,6 +34,9 @@ import {
   type AgentEntity,
   type BossTankEntity,
   type MovingPlatformEntity,
+  type MutableThirdPersonCameraView,
+  type MutableVec3,
+  type ProjectileEntity,
   type PropaneTankEntity,
   type ShootTargetEntity,
   type SimEvent,
@@ -48,7 +51,7 @@ import {
 export { clampCameraAgainstSolids };
 
 const MAX_LIGHTS = 2;
-const MAX_BROWN_ACORN_VISUALS = 96;
+const INITIAL_BROWN_ACORN_CAPACITY = 64;
 const TRACER_POOL_SIZE = 18;
 const PROJECTILE_POOL_SIZE = 16;
 const EXPLOSION_POOL_SIZE = 6;
@@ -83,8 +86,8 @@ interface SquirrelRigRefs {
   readonly modelWrap: TransformNode;
   readonly gunMount: TransformNode;
   readonly muzzleFlashRoot: TransformNode;
-  readonly fallbackRoot: TransformNode;
-  readonly fallbackGun: Mesh;
+  fallbackRoot: TransformNode | null;
+  fallbackGun: Mesh | null;
   modelInstance: ModelInstance | null;
   readonly weaponInstances: Partial<Record<WeaponId, ModelInstance>>;
   body: TransformNode | null;
@@ -105,8 +108,8 @@ interface AgentVisual {
   readonly modelWrap: TransformNode;
   readonly weaponShoulder: TransformNode;
   readonly weaponHandOffset: TransformNode;
-  readonly fallbackRoot: TransformNode;
-  readonly fallbackGun: Mesh;
+  fallbackRoot: TransformNode | null;
+  fallbackGun: Mesh | null;
   readonly markerRoot: TransformNode;
   readonly markerStem: Mesh;
   readonly markerDot: Mesh;
@@ -130,18 +133,20 @@ interface GoldenAcornVisual {
   readonly id: number;
   readonly root: TransformNode;
   readonly spinner: TransformNode;
-  readonly fallbackMesh: Mesh;
+  fallbackMesh: Mesh | null;
   readonly haloRing: Mesh;
   readonly lockDomeMesh: Mesh | null;
   readonly lockDomeMat: StandardMaterial | null;
   modelInstance: ModelInstance | null;
 }
 
-interface BrownAcornSlot {
-  readonly root: TransformNode;
-  readonly fallbackMesh: Mesh;
-  modelInstance: ModelInstance | null;
-  active: boolean;
+interface BrownAcornBatchMesh {
+  readonly mesh: Mesh;
+  readonly localMat: Matrix;
+  readonly localMatInv: Matrix;
+  readonly isIdentityLocal: boolean;
+  buffer: Float32Array;
+  bufferCapacity: number;
 }
 
 interface WeaponPickupVisual {
@@ -149,14 +154,14 @@ interface WeaponPickupVisual {
   readonly weaponId: WeaponId;
   readonly root: TransformNode;
   readonly spinner: TransformNode;
-  readonly fallbackMesh: Mesh;
+  fallbackMesh: Mesh | null;
   modelInstance: ModelInstance | null;
 }
 
 interface TrashBinVisual {
   readonly id: number;
   readonly root: TransformNode;
-  readonly fallbackMesh: Mesh;
+  fallbackMesh: Mesh | null;
   modelInstance: ModelInstance | null;
 }
 
@@ -194,11 +199,11 @@ interface MovingPlatformVisual {
 interface BossTankVisual {
   readonly root: TransformNode;
   readonly modelWrap: TransformNode;
-  readonly fallbackRoot: TransformNode;
-  readonly fallbackTurret: TransformNode;
-  readonly fallbackBarrel: Mesh;
-  readonly fallbackHatchPivot: TransformNode;
-  readonly fallbackTreadMeshes: Record<TankTreadId, Mesh>;
+  fallbackRoot: TransformNode | null;
+  fallbackTurret: TransformNode | null;
+  fallbackBarrel: Mesh | null;
+  fallbackHatchPivot: TransformNode | null;
+  fallbackTreadMeshes: Record<TankTreadId, Mesh> | null;
   readonly aimLaser: Mesh;
   readonly hatchHalo: Mesh;
   modelInstance: ModelInstance | null;
@@ -214,7 +219,7 @@ interface BossTankVisual {
 }
 
 interface TracerSlot {
-  readonly mesh: Mesh;
+  readonly mesh: InstancedMesh;
   active: boolean;
   age: number;
   lifetime: number;
@@ -222,15 +227,13 @@ interface TracerSlot {
 
 interface ProjectileSlot {
   readonly mesh: Mesh;
-  readonly mat: StandardMaterial;
+  lastKind: ProjectileEntity["kind"] | null;
   active: boolean;
 }
 
 interface ExplosionSlot {
   readonly sphere: Mesh;
   readonly ring: Mesh;
-  readonly sphereMat: StandardMaterial;
-  readonly ringMat: StandardMaterial;
   active: boolean;
   age: number;
   lifetime: number;
@@ -315,17 +318,26 @@ export class SquirrelWorldRenderer {
   private readonly persistentMaterials: StandardMaterial[] = [];
   private readonly persistentMeshes: Mesh[] = [];
   private readonly persistentNodes: TransformNode[] = [];
-  private persistentModelsPopulated = false;
 
   // Stage-scoped GPU resources (disposed & rebuilt cleanly on every level switch)
   private builtLevelId: LevelId | null = null;
+  private builtLevelHadBossTank = false;
   private readonly stageMaterials: StandardMaterial[] = [];
   private readonly stageMeshes: Mesh[] = [];
   private readonly stageInstances: ModelInstance[] = [];
   private readonly stageNodes: TransformNode[] = [];
 
+  // Lazy shared fallback materials for stage agents (only created when agent.glb isn't loaded yet)
+  private agentFbSuitMat: StandardMaterial | null = null;
+  private agentFbBossSuitMat: StandardMaterial | null = null;
+  private agentFbSkinMat: StandardMaterial | null = null;
+
   private readonly squirrel: SquirrelRigRefs;
-  private readonly brownAcornSlots: BrownAcornSlot[] = [];
+  private brownAcornFallbackProto: Mesh | null = null;
+  private brownAcornFallbackBuf = new Float32Array(INITIAL_BROWN_ACORN_CAPACITY * 16);
+  private brownAcornFallbackCapacity = INITIAL_BROWN_ACORN_CAPACITY;
+  private brownAcornModelInstance: ModelInstance | null = null;
+  private readonly brownAcornBatches: BrownAcornBatchMesh[] = [];
 
   private readonly agentVisuals = new Map<number, AgentVisual>();
   private readonly goldenAcornVisuals: GoldenAcornVisual[] = [];
@@ -334,7 +346,7 @@ export class SquirrelWorldRenderer {
   private readonly propaneVisuals: PropaneVisual[] = [];
   private readonly umbrellaVisuals: UmbrellaVisual[] = [];
   private readonly treeRoots: TransformNode[] = [];
-  private readonly treeFallbacks: Mesh[] = [];
+  private readonly treeFallbacks: (Mesh | null)[] = [];
   private readonly shootTargetVisuals: ShootTargetVisual[] = [];
   private readonly slideChuteVisuals: SlideChuteVisual[] = [];
   private readonly movingPlatformVisuals: MovingPlatformVisual[] = [];
@@ -357,6 +369,12 @@ export class SquirrelWorldRenderer {
   private readonly tracerMat: StandardMaterial;
   private readonly muzzleMat: StandardMaterial;
   private readonly particleMat: StandardMaterial;
+  private readonly projRocketMat: StandardMaterial;
+  private readonly projTankShellMat: StandardMaterial;
+  private readonly projAgentBulletMat: StandardMaterial;
+  private readonly expSphereMat: StandardMaterial;
+  private readonly expRingMat: StandardMaterial;
+  private readonly tracerProto: Mesh;
   private readonly particleProto: Mesh;
 
   private readonly tracers: TracerSlot[] = [];
@@ -367,10 +385,31 @@ export class SquirrelWorldRenderer {
   private explosionCursor = 0;
   private particleCursor = 0;
 
+  private readonly activeAgentIdsScratch = new Set<number>();
+  private readonly thirdPersonCamScratch: MutableThirdPersonCameraView = {
+    camX: 0,
+    camY: 0,
+    camZ: 0,
+    targetX: 0,
+    targetY: 0,
+    targetZ: 0,
+    pivotX: 0,
+    pivotY: 0,
+    pivotZ: 0,
+    fov: 0.92,
+  };
+  private readonly clampedCamScratch: MutableVec3 = { x: 0, y: 0, z: 0 };
   private readonly camTargetScratch = new Vector3();
   private readonly camLookScratch = new Vector3();
   private readonly tracerStartScratch = new Vector3();
   private readonly tracerEndScratch = new Vector3();
+  private readonly acornScaleScratch = new Vector3(1, 1, 1);
+  private readonly acornFallbackScaleScratch = new Vector3(0.62, 0.62, 0.62);
+  private readonly acornPosScratch = new Vector3();
+  private readonly acornRotScratch = new Quaternion();
+  private readonly acornWorldMatScratch = new Matrix();
+  private readonly acornTmpMatScratch = new Matrix();
+  private readonly acornFinalMatScratch = new Matrix();
 
   private animClock = 0;
   private screenShake = 0;
@@ -437,32 +476,79 @@ export class SquirrelWorldRenderer {
       alpha: 0.88,
       disableLighting: true,
     });
+    this.projRocketMat = this.createPersistentMat("sq-proj-rocket-mat", new Color3(0, 0, 0), {
+      emissive: new Color3(1.0, 0.45, 0.12),
+      disableLighting: true,
+    });
+    this.projTankShellMat = this.createPersistentMat(
+      "sq-proj-tank-shell-mat",
+      new Color3(0, 0, 0),
+      {
+        emissive: new Color3(1.0, 0.34, 0.08),
+        disableLighting: true,
+      },
+    );
+    this.projAgentBulletMat = this.createPersistentMat(
+      "sq-proj-agent-bullet-mat",
+      new Color3(0, 0, 0),
+      {
+        emissive: new Color3(1.0, 0.2, 0.18),
+        disableLighting: true,
+      },
+    );
+    this.expSphereMat = this.createPersistentMat("sq-exp-sphere-mat", new Color3(0, 0, 0), {
+      emissive: new Color3(1.0, 0.56, 0.12),
+      alpha: 0.85,
+      disableLighting: true,
+    });
+    this.expRingMat = this.createPersistentMat("sq-exp-ring-mat", new Color3(0, 0, 0), {
+      emissive: new Color3(1.0, 0.92, 0.55),
+      alpha: 0.9,
+      disableLighting: true,
+    });
 
-    // Build persistent hero rig, 96 brown acorn pool slots, and VFX pools
-    this.squirrel = this.createSquirrelRig();
-    this.buildBrownAcornPool();
-    this.particleProto = this.buildVfxPools();
-
-    // Load all 11 compiled Blender .glb models asynchronously (sync ready in headless NullEngine)
+    // Load core .glb models + only stage-exclusive models needed for the initial stage
     this.catalog = new SquirrelModelCatalog(scene, {
       ...(options.modelLoader ? { loader: options.modelLoader } : {}),
-      onAllLoaded: () => {
+      initialModels: this.getRequiredModelsForLevel(sim.level),
+      onModelsLoaded: () => {
         if (!this.disposed) {
+          if (!this.sim.level.bossTank && this.catalog.isLoaded("boss-tank")) {
+            this.catalog.unloadModel("boss-tank");
+          }
           this.populatePersistentModels();
           this.populateStageModels();
         }
       },
     });
 
+    // Build persistent hero rig, ThinInstance brown acorn batcher, and instanced VFX pools
+    this.squirrel = this.createSquirrelRig();
+    this.buildBrownAcornPool();
+    const vfxProtos = this.buildVfxPools();
+    this.tracerProto = vfxProtos.tracerProto;
+    this.particleProto = vfxProtos.particleProto;
+
     // Build initial stage biome geometry & stage entities
     this.rebuildStageIfNeeded();
 
-    if (this.catalog.isReady() && this.catalog.getLoadedCount() > 0) {
+    if (this.catalog.getLoadedCount() > 0) {
       this.populatePersistentModels();
       this.populateStageModels();
     }
 
     this.update(0);
+  }
+
+  private getRequiredModelsForLevel(level: LevelDefinition): SquirrelModelId[] {
+    const ids: SquirrelModelId[] = [...CORE_MODEL_IDS];
+    if (level.oakTrees.length > 0) {
+      ids.push("oak-tree");
+    }
+    if (level.bossTank !== null) {
+      ids.push("boss-tank");
+    }
+    return ids;
   }
 
   areModelsReady(): boolean {
@@ -491,6 +577,7 @@ export class SquirrelWorldRenderer {
       readonly alpha?: number;
       readonly disableLighting?: boolean;
       readonly backFaceCulling?: boolean;
+      readonly dynamic?: boolean;
     } = {},
   ): StandardMaterial {
     const mat = new StandardMaterial(name, this.scene);
@@ -509,6 +596,9 @@ export class SquirrelWorldRenderer {
       mat.backFaceCulling = opts.backFaceCulling;
     }
     mat.maxSimultaneousLights = MAX_LIGHTS;
+    if (!opts.dynamic) {
+      mat.freeze();
+    }
     targetList.push(mat);
     return mat;
   }
@@ -522,6 +612,7 @@ export class SquirrelWorldRenderer {
       readonly alpha?: number;
       readonly disableLighting?: boolean;
       readonly backFaceCulling?: boolean;
+      readonly dynamic?: boolean;
     } = {},
   ): StandardMaterial {
     return this.createMatInternal(name, diffuse, this.persistentMaterials, opts);
@@ -536,9 +627,23 @@ export class SquirrelWorldRenderer {
       readonly alpha?: number;
       readonly disableLighting?: boolean;
       readonly backFaceCulling?: boolean;
+      readonly dynamic?: boolean;
     } = {},
   ): StandardMaterial {
     return this.createMatInternal(name, diffuse, this.stageMaterials, opts);
+  }
+
+  private freezeHierarchy(root: TransformNode): void {
+    root.computeWorldMatrix(true);
+    root.freezeWorldMatrix();
+    for (const child of root.getChildTransformNodes(false)) {
+      child.computeWorldMatrix(true);
+      child.freezeWorldMatrix();
+    }
+    for (const mesh of root.getChildMeshes(false)) {
+      mesh.computeWorldMatrix(true);
+      mesh.freezeWorldMatrix();
+    }
   }
 
   private registerStageMesh(mesh: Mesh, material: StandardMaterial, freeze = true): Mesh {
@@ -657,6 +762,9 @@ export class SquirrelWorldRenderer {
     this.waterMat = null;
     this.flagPennant = null;
     this.skyCloudDeckRoot = null;
+    this.agentFbSuitMat = null;
+    this.agentFbBossSuitMat = null;
+    this.agentFbSkinMat = null;
   }
 
   private rebuildStageIfNeeded(): void {
@@ -664,17 +772,36 @@ export class SquirrelWorldRenderer {
       return;
     }
     const level = this.sim.level;
+    const prevHadBossTank = this.builtLevelHadBossTank;
     this.builtLevelId = level.id;
+    this.builtLevelHadBossTank = level.bossTank !== null;
     this.resetTransientVfx();
     this.disposeStageGeometry();
+
+    // Release Stage 5's Boss Tank AssetContainer from VRAM when leaving Stage 5
+    if (prevHadBossTank && !level.bossTank) {
+      this.catalog.unloadModel("boss-tank");
+    }
 
     this.applyLevelTheme(level.theme);
     this.buildBiomeBackdrop(level);
     this.buildStageSolids(level.solids);
     this.buildStageEntities(level);
 
-    if (this.catalog.isReady() && this.catalog.getLoadedCount() > 0) {
+    if (this.catalog.getLoadedCount() > 0) {
       this.populateStageModels();
+    }
+
+    // Lazy-load stage-exclusive .glb models (oak-tree for Stages 1 & 3, boss-tank for Stage 5) on demand
+    const missingStageModels: SquirrelModelId[] = [];
+    if (level.oakTrees.length > 0 && !this.catalog.isLoaded("oak-tree")) {
+      missingStageModels.push("oak-tree");
+    }
+    if (level.bossTank !== null && !this.catalog.isLoaded("boss-tank")) {
+      missingStageModels.push("boss-tank");
+    }
+    if (missingStageModels.length > 0) {
+      void this.catalog.ensureModelsLoaded(missingStageModels);
     }
   }
 
@@ -939,10 +1066,11 @@ export class SquirrelWorldRenderer {
     const scene = this.scene;
     const half = level.arenaHalfSize;
 
-    // Glowing molten orange lava floor at y = 0
+    // Glowing molten orange lava floor at y = 0 (emissive animates per frame)
     const lavaMat = this.createStageMat("sq-bunker-lava-mat", new Color3(0, 0, 0), {
       emissive: hexToColor3("#ff5a1f"),
       disableLighting: true,
+      dynamic: true,
     });
     this.lavaMat = lavaMat;
     const lavaFloor = CreateGround(
@@ -1098,10 +1226,11 @@ export class SquirrelWorldRenderer {
     sandSkirt.position.y = -0.05;
     this.registerStageMesh(sandSkirt, sandMat);
 
-    // Shimmering bright turquoise resort pool surface at y = 0
+    // Shimmering bright turquoise resort pool surface at y = 0 (emissive animates per frame)
     const waterMat = this.createStageMat("sq-wp-water-mat", hexToColor3("#18b8d8"), {
       emissive: new Color3(0.06, 0.3, 0.42),
       specular: new Color3(0.55, 0.88, 0.98),
+      dynamic: true,
     });
     this.waterMat = waterMat;
     const pool = CreateGround(
@@ -1154,17 +1283,25 @@ export class SquirrelWorldRenderer {
     for (const chute of level.slideChutes) {
       rippleSpots.push({ x: chute.endX, z: chute.endZ, r: 4.4 });
     }
-    for (let i = 0; i < rippleSpots.length; i += 1) {
-      const spot = rippleSpots[i];
-      if (!spot) continue;
-      const ring = CreateTorus(
-        `sq-wp-ripple-${String(i)}`,
-        { diameter: spot.r, thickness: 0.14, tessellation: 24 },
+    if (rippleSpots.length > 0) {
+      const rippleBatch = CreateTorus(
+        "sq-wp-ripples",
+        { diameter: 1.0, thickness: 0.032, tessellation: 24 },
         scene,
       );
-      ring.position.set(spot.x, 0.04, spot.z);
-      ring.scaling.set(1, 0.18, 1);
-      this.registerStageMesh(ring, rippleMat);
+      const buf = new Float32Array(rippleSpots.length * 16);
+      for (let i = 0; i < rippleSpots.length; i += 1) {
+        const spot = rippleSpots[i];
+        if (!spot) continue;
+        Matrix.Compose(
+          new Vector3(spot.r, 0.18, spot.r),
+          Quaternion.Identity(),
+          new Vector3(spot.x, 0.04, spot.z),
+        ).copyToArray(buf, i * 16);
+      }
+      rippleBatch.thinInstanceSetBuffer("matrix", buf, 16, true);
+      rippleBatch.thinInstanceRefreshBoundingInfo(false);
+      this.registerStageMesh(rippleBatch, rippleMat);
     }
 
     this.buildSkyCloudsAndSun(
@@ -1290,17 +1427,22 @@ export class SquirrelWorldRenderer {
       [-9.5, 9.5, 7.2],
       [9.5, 9.5, 7.2],
     ];
-    for (let i = 0; i < spotPositions.length; i += 1) {
-      const sp = spotPositions[i];
-      if (!sp) continue;
-      const disc = CreateDisc(
-        `sq-hangar-spot-${String(i)}`,
-        { radius: sp[2], tessellation: 28 },
-        scene,
-      );
-      disc.rotation.x = Math.PI * 0.5;
-      disc.position.set(sp[0], 0.025, sp[1]);
-      this.registerStageMesh(disc, spotPoolMat);
+    if (spotPositions.length > 0) {
+      const spotBatch = CreateDisc("sq-hangar-spots", { radius: 1.0, tessellation: 28 }, scene);
+      const spotRot = Quaternion.FromEulerAngles(Math.PI * 0.5, 0, 0);
+      const buf = new Float32Array(spotPositions.length * 16);
+      for (let i = 0; i < spotPositions.length; i += 1) {
+        const sp = spotPositions[i];
+        if (!sp) continue;
+        Matrix.Compose(
+          new Vector3(sp[2], sp[2], 1),
+          spotRot,
+          new Vector3(sp[0], 0.025, sp[1]),
+        ).copyToArray(buf, i * 16);
+      }
+      spotBatch.thinInstanceSetBuffer("matrix", buf, 16, true);
+      spotBatch.thinInstanceRefreshBoundingInfo(false);
+      this.registerStageMesh(spotBatch, spotPoolMat);
     }
 
     // Overhead dark steel roof trusses & warm amber hangar ceiling fixtures
@@ -1715,10 +1857,15 @@ export class SquirrelWorldRenderer {
   private buildStageEntities(level: LevelDefinition): void {
     const scene = this.scene;
 
-    // 1. Oak trees (stage-specific)
+    // 1. Oak trees (stage-specific; skip fallback primitives if oak-tree.glb is already loaded)
     if (level.oakTrees.length > 0) {
-      const trunkMat = this.createStageMat("sq-tree-fallback-trunk", hexToColor3("#6e472b"));
-      const canopyMat = this.createStageMat("sq-tree-fallback-canopy", hexToColor3("#4ea83a"));
+      const needOakFallback = !this.catalog.isLoaded("oak-tree");
+      const trunkMat = needOakFallback
+        ? this.createStageMat("sq-tree-fallback-trunk", hexToColor3("#6e472b"))
+        : null;
+      const canopyMat = needOakFallback
+        ? this.createStageMat("sq-tree-fallback-canopy", hexToColor3("#4ea83a"))
+        : null;
       for (let i = 0; i < level.oakTrees.length; i += 1) {
         const t = level.oakTrees[i];
         if (!t) continue;
@@ -1729,27 +1876,31 @@ export class SquirrelWorldRenderer {
         this.stageNodes.push(root);
         this.treeRoots.push(root);
 
-        const fallback = CreateCylinder(
-          `sq-oak-fb-${String(i)}`,
-          { height: 2.6, diameterTop: 0.45, diameterBottom: 0.65, tessellation: 7 },
-          scene,
-        );
-        fallback.parent = root;
-        fallback.position.y = 1.3;
-        fallback.material = trunkMat;
-        fallback.isPickable = false;
+        if (needOakFallback && trunkMat && canopyMat) {
+          const fallback = CreateCylinder(
+            `sq-oak-fb-${String(i)}`,
+            { height: 2.6, diameterTop: 0.45, diameterBottom: 0.65, tessellation: 7 },
+            scene,
+          );
+          fallback.parent = root;
+          fallback.position.y = 1.3;
+          fallback.material = trunkMat;
+          fallback.isPickable = false;
 
-        const crown = CreateSphere(
-          `sq-oak-fb-crown-${String(i)}`,
-          { diameter: 3.4, segments: 6 },
-          scene,
-        );
-        crown.parent = fallback;
-        crown.position.y = 2.1;
-        crown.material = canopyMat;
-        crown.isPickable = false;
+          const crown = CreateSphere(
+            `sq-oak-fb-crown-${String(i)}`,
+            { diameter: 3.4, segments: 6 },
+            scene,
+          );
+          crown.parent = fallback;
+          crown.position.y = 2.1;
+          crown.material = canopyMat;
+          crown.isPickable = false;
 
-        this.treeFallbacks.push(fallback);
+          this.treeFallbacks.push(fallback);
+        } else {
+          this.treeFallbacks.push(null);
+        }
       }
     }
 
@@ -1759,9 +1910,12 @@ export class SquirrelWorldRenderer {
     }
 
     // 3. Golden Acorns + per-acorn lock domes (vault / target-group / agent-group / slides-all)
-    const goldFallbackMat = this.createStageMat("sq-gold-fb-mat", hexToColor3("#fbbf24"), {
-      emissive: new Color3(0.42, 0.3, 0.04),
-    });
+    const needGoldFallback = !this.catalog.isLoaded("golden-acorn");
+    const goldFallbackMat = needGoldFallback
+      ? this.createStageMat("sq-gold-fb-mat", hexToColor3("#fbbf24"), {
+          emissive: new Color3(0.42, 0.3, 0.04),
+        })
+      : null;
     const goldHaloMat = this.createStageMat("sq-gold-halo-mat", new Color3(0, 0, 0), {
       emissive: new Color3(1.0, 0.86, 0.24),
       alpha: 0.72,
@@ -1775,15 +1929,18 @@ export class SquirrelWorldRenderer {
       spinner.parent = root;
       spinner.scaling.setAll(1.35);
 
-      const fallbackMesh = CreateSphere(
-        `sq-golden-fb-${String(g.id)}`,
-        { diameter: 0.56, segments: 8 },
-        scene,
-      );
-      fallbackMesh.parent = spinner;
-      fallbackMesh.position.y = 0.32;
-      fallbackMesh.material = goldFallbackMat;
-      fallbackMesh.isPickable = false;
+      let fallbackMesh: Mesh | null = null;
+      if (needGoldFallback && goldFallbackMat) {
+        fallbackMesh = CreateSphere(
+          `sq-golden-fb-${String(g.id)}`,
+          { diameter: 0.56, segments: 8 },
+          scene,
+        );
+        fallbackMesh.parent = spinner;
+        fallbackMesh.position.y = 0.32;
+        fallbackMesh.material = goldFallbackMat;
+        fallbackMesh.isPickable = false;
+      }
 
       const haloRing = CreateTorus(
         `sq-golden-halo-${String(g.id)}`,
@@ -1809,6 +1966,7 @@ export class SquirrelWorldRenderer {
           alpha: 0.3,
           disableLighting: true,
           backFaceCulling: false,
+          dynamic: true,
         });
         lockDomeMesh = CreateSphere(
           `sq-lock-dome-${String(g.id)}`,
@@ -1839,15 +1997,24 @@ export class SquirrelWorldRenderer {
         alpha: 0.72,
         disableLighting: true,
       });
-      const pickupFbMat = this.createStageMat("sq-pickup-fb-mat", hexToColor3("#334155"));
+      let pickupFbMat: StandardMaterial | null = null;
       for (const w of this.sim.weaponPickups) {
-        this.weaponPickupVisuals.push(this.createWeaponPickupVisual(w, pickupRingMat, pickupFbMat));
+        const needFb = !this.catalog.isLoaded(WEAPON_MODEL_IDS[w.weaponId]);
+        if (needFb && !pickupFbMat) {
+          pickupFbMat = this.createStageMat("sq-pickup-fb-mat", hexToColor3("#334155"));
+        }
+        this.weaponPickupVisuals.push(
+          this.createWeaponPickupVisual(w, pickupRingMat, needFb ? pickupFbMat : null),
+        );
       }
     }
 
     // 5. Dynamic Trash Bins
     if (this.sim.trashBins.length > 0) {
-      const binFbMat = this.createStageMat("sq-bin-fb-mat", hexToColor3("#2d8a6e"));
+      const needBinFb = !this.catalog.isLoaded("trash-bin");
+      const binFbMat = needBinFb
+        ? this.createStageMat("sq-bin-fb-mat", hexToColor3("#2d8a6e"))
+        : null;
       for (const bin of this.sim.trashBins) {
         this.trashBinVisuals.push(this.createTrashBinVisual(bin, binFbMat));
       }
@@ -2052,31 +2219,39 @@ export class SquirrelWorldRenderer {
   }
 
   private buildBrownAcornPool(): void {
+    if (this.catalog.isLoaded("acorn")) {
+      return;
+    }
     const scene = this.scene;
     const brownFbMat = this.createPersistentMat("sq-brown-acorn-fb", hexToColor3("#b86b2b"), {
       emissive: new Color3(0.14, 0.07, 0.02),
     });
-    for (let i = 0; i < MAX_BROWN_ACORN_VISUALS; i += 1) {
-      const root = new TransformNode(`sq-acorn-slot-${String(i)}`, scene);
-      root.scaling.setAll(0.62);
-      const fallbackMesh = CreateSphere(
-        `sq-acorn-fb-${String(i)}`,
-        { diameter: 0.34, segments: 6 },
-        scene,
+    const proto = CreateSphere("sq-acorn-fb-proto", { diameter: 0.34, segments: 6 }, scene);
+    proto.material = brownFbMat;
+    proto.isPickable = false;
+    proto.alwaysSelectAsActiveMesh = true;
+    proto.freezeWorldMatrix();
+    proto.thinInstanceSetBuffer("matrix", this.brownAcornFallbackBuf, 16, false);
+    proto.thinInstanceCount = 0;
+    proto.setEnabled(false);
+    this.brownAcornFallbackProto = proto;
+  }
+
+  private getAgentFallbackSuitMat(isBoss: boolean): StandardMaterial {
+    if (isBoss) {
+      this.agentFbBossSuitMat ??= this.createStageMat(
+        "sq-agent-fb-boss-suit",
+        hexToColor3("#161b26"),
       );
-      fallbackMesh.parent = root;
-      fallbackMesh.position.y = 0.18;
-      fallbackMesh.material = brownFbMat;
-      fallbackMesh.isPickable = false;
-      root.setEnabled(false);
-      this.persistentNodes.push(root);
-      this.brownAcornSlots.push({
-        root,
-        fallbackMesh,
-        modelInstance: null,
-        active: false,
-      });
+      return this.agentFbBossSuitMat;
     }
+    this.agentFbSuitMat ??= this.createStageMat("sq-agent-fb-suit", hexToColor3("#222a3a"));
+    return this.agentFbSuitMat;
+  }
+
+  private getAgentFallbackSkinMat(): StandardMaterial {
+    this.agentFbSkinMat ??= this.createStageMat("sq-agent-fb-skin", hexToColor3("#e6b79a"));
+    return this.agentFbSkinMat;
   }
 
   private createAgentVisual(agent: AgentEntity): AgentVisual {
@@ -2100,44 +2275,44 @@ export class SquirrelWorldRenderer {
     weaponHandOffset.position.set(0, -0.545, 0.055);
     weaponHandOffset.rotation.x = Math.PI * 0.5;
 
-    const fallbackRoot = new TransformNode(`sq-agent-fb-${String(agent.id)}`, scene);
-    fallbackRoot.parent = modelWrap;
-    const suitMat = this.createStageMat(
-      `sq-agent-fb-suit-${String(agent.id)}`,
-      agent.isBoss ? hexToColor3("#161b26") : hexToColor3("#222a3a"),
-    );
-    const fbTorso = CreateCylinder(
-      `sq-agent-fb-body-${String(agent.id)}`,
-      { height: 1.48, diameterTop: 0.44, diameterBottom: 0.4, tessellation: 8 },
-      scene,
-    );
-    fbTorso.parent = fallbackRoot;
-    fbTorso.position.y = 0.74;
-    fbTorso.material = suitMat;
-    fbTorso.isPickable = false;
+    let fallbackRoot: TransformNode | null = null;
+    if (!this.catalog.isLoaded("agent")) {
+      fallbackRoot = new TransformNode(`sq-agent-fb-${String(agent.id)}`, scene);
+      fallbackRoot.parent = modelWrap;
+      const suitMat = this.getAgentFallbackSuitMat(agent.isBoss);
+      const fbTorso = CreateCylinder(
+        `sq-agent-fb-body-${String(agent.id)}`,
+        { height: 1.48, diameterTop: 0.44, diameterBottom: 0.4, tessellation: 8 },
+        scene,
+      );
+      fbTorso.parent = fallbackRoot;
+      fbTorso.position.y = 0.74;
+      fbTorso.material = suitMat;
+      fbTorso.isPickable = false;
 
-    const fbHead = CreateSphere(
-      `sq-agent-fb-head-${String(agent.id)}`,
-      { diameter: 0.28, segments: 7 },
-      scene,
-    );
-    fbHead.parent = fallbackRoot;
-    fbHead.position.y = 1.66;
-    fbHead.material = this.createStageMat(
-      `sq-agent-fb-skin-${String(agent.id)}`,
-      hexToColor3("#e6b79a"),
-    );
-    fbHead.isPickable = false;
+      const fbHead = CreateSphere(
+        `sq-agent-fb-head-${String(agent.id)}`,
+        { diameter: 0.28, segments: 7 },
+        scene,
+      );
+      fbHead.parent = fallbackRoot;
+      fbHead.position.y = 1.66;
+      fbHead.material = this.getAgentFallbackSkinMat();
+      fbHead.isPickable = false;
+    }
 
-    const fallbackGun = CreateBox(
-      `sq-agent-fb-gun-${String(agent.id)}`,
-      { width: 0.06, height: 0.1, depth: 0.34 },
-      scene,
-    );
-    fallbackGun.parent = weaponHandOffset;
-    fallbackGun.position.set(0, 0.08, 0.14);
-    fallbackGun.material = suitMat;
-    fallbackGun.isPickable = false;
+    let fallbackGun: Mesh | null = null;
+    if (!this.catalog.isLoaded(WEAPON_MODEL_IDS[agent.weaponId])) {
+      fallbackGun = CreateBox(
+        `sq-agent-fb-gun-${String(agent.id)}`,
+        { width: 0.06, height: 0.1, depth: 0.34 },
+        scene,
+      );
+      fallbackGun.parent = weaponHandOffset;
+      fallbackGun.position.set(0, 0.08, 0.14);
+      fallbackGun.material = this.getAgentFallbackSuitMat(agent.isBoss);
+      fallbackGun.isPickable = false;
+    }
 
     const markerRoot = new TransformNode(`sq-agent-marker-${String(agent.id)}`, scene);
     markerRoot.parent = root;
@@ -2222,7 +2397,7 @@ export class SquirrelWorldRenderer {
   private createWeaponPickupVisual(
     w: WeaponPickupEntity,
     ringMat: StandardMaterial,
-    fbMat: StandardMaterial,
+    fbMat: StandardMaterial | null,
   ): WeaponPickupVisual {
     const scene = this.scene;
     const root = new TransformNode(`sq-wp-${w.id}`, scene);
@@ -2239,18 +2414,26 @@ export class SquirrelWorldRenderer {
     ring.material = ringMat;
     ring.isPickable = false;
 
+    root.computeWorldMatrix(true);
+    root.freezeWorldMatrix();
+    ring.computeWorldMatrix(true);
+    ring.freezeWorldMatrix();
+
     const spinner = new TransformNode(`sq-wp-spin-${w.id}`, scene);
     spinner.parent = root;
     spinner.position.y = 0.65;
 
-    const fallbackMesh = CreateBox(
-      `sq-wp-fb-${w.id}`,
-      { width: 0.18, height: 0.24, depth: 0.65 },
-      scene,
-    );
-    fallbackMesh.parent = spinner;
-    fallbackMesh.material = fbMat;
-    fallbackMesh.isPickable = false;
+    let fallbackMesh: Mesh | null = null;
+    if (fbMat) {
+      fallbackMesh = CreateBox(
+        `sq-wp-fb-${w.id}`,
+        { width: 0.18, height: 0.24, depth: 0.65 },
+        scene,
+      );
+      fallbackMesh.parent = spinner;
+      fallbackMesh.material = fbMat;
+      fallbackMesh.isPickable = false;
+    }
 
     this.stageNodes.push(root);
     return {
@@ -2263,19 +2446,25 @@ export class SquirrelWorldRenderer {
     };
   }
 
-  private createTrashBinVisual(bin: TrashBinEntity, fbMat: StandardMaterial): TrashBinVisual {
+  private createTrashBinVisual(
+    bin: TrashBinEntity,
+    fbMat: StandardMaterial | null,
+  ): TrashBinVisual {
     const root = new TransformNode(`sq-bin-${String(bin.id)}`, this.scene);
     root.position.set(bin.x, bin.y, bin.z);
 
-    const fallbackMesh = CreateBox(
-      `sq-bin-fb-${String(bin.id)}`,
-      { width: 0.68, height: 1.02, depth: 0.78 },
-      this.scene,
-    );
-    fallbackMesh.parent = root;
-    fallbackMesh.position.y = 0.51;
-    fallbackMesh.material = fbMat;
-    fallbackMesh.isPickable = false;
+    let fallbackMesh: Mesh | null = null;
+    if (fbMat) {
+      fallbackMesh = CreateBox(
+        `sq-bin-fb-${String(bin.id)}`,
+        { width: 0.68, height: 1.02, depth: 0.78 },
+        this.scene,
+      );
+      fallbackMesh.parent = root;
+      fallbackMesh.position.y = 0.51;
+      fallbackMesh.material = fbMat;
+      fallbackMesh.isPickable = false;
+    }
 
     this.stageNodes.push(root);
     return { id: bin.id, root, fallbackMesh, modelInstance: null };
@@ -2331,6 +2520,7 @@ export class SquirrelWorldRenderer {
     collar.material = silverMat;
     collar.isPickable = false;
 
+    this.freezeHierarchy(root);
     this.stageNodes.push(root);
     return { id: tank.id, root };
   }
@@ -2395,6 +2585,8 @@ export class SquirrelWorldRenderer {
       base.position.y = 0.08;
       base.material = steelPadMat;
       base.isPickable = false;
+      base.computeWorldMatrix(true);
+      base.freezeWorldMatrix();
 
       const topPad = CreateCylinder(
         `sq-bpad-top-${String(umb.id)}`,
@@ -2454,6 +2646,8 @@ export class SquirrelWorldRenderer {
       base.position.y = 0.07;
       base.material = poleMat;
       base.isPickable = false;
+      base.computeWorldMatrix(true);
+      base.freezeWorldMatrix();
 
       const pole = CreateCylinder(
         `sq-umb-pole-${String(umb.id)}`,
@@ -2464,6 +2658,8 @@ export class SquirrelWorldRenderer {
       pole.position.y = localCanopyY * 0.5;
       pole.material = poleMat;
       pole.isPickable = false;
+      pole.computeWorldMatrix(true);
+      pole.freezeWorldMatrix();
 
       const dome = CreateCylinder(
         `sq-umb-dome-${String(umb.id)}`,
@@ -2486,6 +2682,8 @@ export class SquirrelWorldRenderer {
       rim.isPickable = false;
     }
 
+    root.computeWorldMatrix(true);
+    root.freezeWorldMatrix();
     this.stageNodes.push(root);
     return { id: umb.id, root, canopy };
   }
@@ -2546,6 +2744,7 @@ export class SquirrelWorldRenderer {
     centerDot.material = redMat;
     centerDot.isPickable = false;
 
+    this.freezeHierarchy(root);
     this.stageNodes.push(root);
     return { id: target.id, root, outerDisc, centerDot, lit: false };
   }
@@ -2638,6 +2837,7 @@ export class SquirrelWorldRenderer {
       rails.push(post);
     }
 
+    this.freezeHierarchy(root);
     this.stageNodes.push(root);
     return { id: chute.id, root, rails, completed: false };
   }
@@ -2698,97 +2898,105 @@ export class SquirrelWorldRenderer {
     const modelWrap = new TransformNode("sq-boss-tank-wrap", scene);
     modelWrap.parent = root;
 
-    // Fallback articulated tank rig (used in headless NullEngine or before boss-tank.glb finishes loading)
-    const fallbackRoot = new TransformNode("sq-boss-tank-fb", scene);
-    fallbackRoot.parent = modelWrap;
+    // Fallback articulated tank rig (only built when boss-tank.glb is not yet loaded)
+    let fallbackRoot: TransformNode | null = null;
+    let fallbackTurret: TransformNode | null = null;
+    let fallbackBarrel: Mesh | null = null;
+    let fallbackHatchPivot: TransformNode | null = null;
+    let fallbackTreadMeshes: Record<TankTreadId, Mesh> | null = null;
 
-    const oliveMat = this.createStageMat("sq-tank-fb-olive", hexToColor3("#4a5946"));
-    const darkMat = this.createStageMat("sq-tank-fb-dark", hexToColor3("#2b333d"));
-    const greenGlowMat = this.createStageMat("sq-tank-fb-tread-glow", new Color3(0, 0, 0), {
-      emissive: hexToColor3("#22ff66"),
-      disableLighting: true,
-    });
-    const goldCoreMat = this.createStageMat("sq-tank-fb-core-gold", new Color3(0, 0, 0), {
-      emissive: hexToColor3("#fbbf24"),
-      disableLighting: true,
-    });
+    if (!this.catalog.isLoaded("boss-tank")) {
+      fallbackRoot = new TransformNode("sq-boss-tank-fb", scene);
+      fallbackRoot.parent = modelWrap;
 
-    const fbHull = CreateBox("sq-tank-fb-hull", { width: 2.6, height: 1.15, depth: 4.3 }, scene);
-    fbHull.parent = fallbackRoot;
-    fbHull.position.set(0, 0.96, 0);
-    fbHull.material = oliveMat;
-    fbHull.isPickable = false;
+      const oliveMat = this.createStageMat("sq-tank-fb-olive", hexToColor3("#4a5946"));
+      const darkMat = this.createStageMat("sq-tank-fb-dark", hexToColor3("#2b333d"));
+      const greenGlowMat = this.createStageMat("sq-tank-fb-tread-glow", new Color3(0, 0, 0), {
+        emissive: hexToColor3("#22ff66"),
+        disableLighting: true,
+      });
+      const goldCoreMat = this.createStageMat("sq-tank-fb-core-gold", new Color3(0, 0, 0), {
+        emissive: hexToColor3("#fbbf24"),
+        disableLighting: true,
+      });
 
-    for (const sx of [-1, 1]) {
-      const track = CreateBox(
-        `sq-tank-fb-track-${String(sx)}`,
-        { width: 0.55, height: 0.85, depth: 4.1 },
+      const fbHull = CreateBox("sq-tank-fb-hull", { width: 2.6, height: 1.15, depth: 4.3 }, scene);
+      fbHull.parent = fallbackRoot;
+      fbHull.position.set(0, 0.96, 0);
+      fbHull.material = oliveMat;
+      fbHull.isPickable = false;
+
+      for (const sx of [-1, 1]) {
+        const track = CreateBox(
+          `sq-tank-fb-track-${String(sx)}`,
+          { width: 0.55, height: 0.85, depth: 4.1 },
+          scene,
+        );
+        track.parent = fallbackRoot;
+        track.position.set(sx * 1.15, 0.44, 0);
+        track.material = darkMat;
+        track.isPickable = false;
+      }
+
+      fallbackTreadMeshes = {} as Record<TankTreadId, Mesh>;
+      for (const tread of tank.treads) {
+        const pod = CreateSphere(`sq-tank-fb-${tread.id}`, { diameter: 0.62, segments: 8 }, scene);
+        pod.parent = fallbackRoot;
+        pod.position.set(tread.localX, tread.localY, tread.localZ);
+        pod.material = greenGlowMat;
+        pod.isPickable = false;
+        fallbackTreadMeshes[tread.id] = pod;
+      }
+
+      fallbackTurret = new TransformNode("sq-tank-fb-turret-pivot", scene);
+      fallbackTurret.parent = fallbackRoot;
+      fallbackTurret.position.set(0, 1.55, -0.15);
+
+      const turretBox = CreateBox(
+        "sq-tank-fb-turret-box",
+        { width: 1.9, height: 0.68, depth: 2.1 },
         scene,
       );
-      track.parent = fallbackRoot;
-      track.position.set(sx * 1.15, 0.44, 0);
-      track.material = darkMat;
-      track.isPickable = false;
+      turretBox.parent = fallbackTurret;
+      turretBox.position.set(0, 0.34, 0);
+      turretBox.material = oliveMat;
+      turretBox.isPickable = false;
+
+      fallbackBarrel = CreateCylinder(
+        "sq-tank-fb-barrel",
+        { height: 2.4, diameter: 0.24, tessellation: 8 },
+        scene,
+      );
+      fallbackBarrel.parent = fallbackTurret;
+      fallbackBarrel.rotation.x = Math.PI * 0.5;
+      fallbackBarrel.position.set(0, 0.34, 1.85);
+      fallbackBarrel.material = darkMat;
+      fallbackBarrel.isPickable = false;
+
+      const cupolaCore = CreateCylinder(
+        "sq-tank-fb-core",
+        { height: 0.28, diameter: 0.72, tessellation: 10 },
+        scene,
+      );
+      cupolaCore.parent = fallbackTurret;
+      cupolaCore.position.set(0, 0.68, -0.1);
+      cupolaCore.material = goldCoreMat;
+      cupolaCore.isPickable = false;
+
+      fallbackHatchPivot = new TransformNode("sq-tank-fb-hatch-pivot", scene);
+      fallbackHatchPivot.parent = fallbackTurret;
+      fallbackHatchPivot.position.set(0, 0.72, -0.55);
+
+      const hatchLid = CreateCylinder(
+        "sq-tank-fb-hatch-lid",
+        { height: 0.14, diameter: 0.92, tessellation: 12 },
+        scene,
+      );
+      hatchLid.parent = fallbackHatchPivot;
+      hatchLid.position.set(0, 0.08, 0.45);
+      hatchLid.material = darkMat;
+      hatchLid.isPickable = false;
     }
-
-    const fallbackTreadMeshes = {} as Record<TankTreadId, Mesh>;
-    for (const tread of tank.treads) {
-      const pod = CreateSphere(`sq-tank-fb-${tread.id}`, { diameter: 0.62, segments: 8 }, scene);
-      pod.parent = fallbackRoot;
-      pod.position.set(tread.localX, tread.localY, tread.localZ);
-      pod.material = greenGlowMat;
-      pod.isPickable = false;
-      fallbackTreadMeshes[tread.id] = pod;
-    }
-
-    const fallbackTurret = new TransformNode("sq-tank-fb-turret-pivot", scene);
-    fallbackTurret.parent = fallbackRoot;
-    fallbackTurret.position.set(0, 1.55, -0.15);
-
-    const turretBox = CreateBox(
-      "sq-tank-fb-turret-box",
-      { width: 1.9, height: 0.68, depth: 2.1 },
-      scene,
-    );
-    turretBox.parent = fallbackTurret;
-    turretBox.position.set(0, 0.34, 0);
-    turretBox.material = oliveMat;
-    turretBox.isPickable = false;
-
-    const fallbackBarrel = CreateCylinder(
-      "sq-tank-fb-barrel",
-      { height: 2.4, diameter: 0.24, tessellation: 8 },
-      scene,
-    );
-    fallbackBarrel.parent = fallbackTurret;
-    fallbackBarrel.rotation.x = Math.PI * 0.5;
-    fallbackBarrel.position.set(0, 0.34, 1.85);
-    fallbackBarrel.material = darkMat;
-    fallbackBarrel.isPickable = false;
-
-    const cupolaCore = CreateCylinder(
-      "sq-tank-fb-core",
-      { height: 0.28, diameter: 0.72, tessellation: 10 },
-      scene,
-    );
-    cupolaCore.parent = fallbackTurret;
-    cupolaCore.position.set(0, 0.68, -0.1);
-    cupolaCore.material = goldCoreMat;
-    cupolaCore.isPickable = false;
-
-    const fallbackHatchPivot = new TransformNode("sq-tank-fb-hatch-pivot", scene);
-    fallbackHatchPivot.parent = fallbackTurret;
-    fallbackHatchPivot.position.set(0, 0.72, -0.55);
-
-    const hatchLid = CreateCylinder(
-      "sq-tank-fb-hatch-lid",
-      { height: 0.14, diameter: 0.92, tessellation: 12 },
-      scene,
-    );
-    hatchLid.parent = fallbackHatchPivot;
-    hatchLid.position.set(0, 0.08, 0.45);
-    hatchLid.material = darkMat;
-    hatchLid.isPickable = false;
 
     // Bright pulsing golden halo floating above the open hatch when stunned!
     const haloMat = this.createStageMat("sq-tank-hatch-halo-mat", new Color3(0, 0, 0), {
@@ -2842,72 +3050,71 @@ export class SquirrelWorldRenderer {
     };
   }
 
-  private buildVfxPools(): Mesh {
+  private buildVfxPools(): { readonly tracerProto: Mesh; readonly particleProto: Mesh } {
     const scene = this.scene;
 
-    // 1. Bullet tracer pool
+    // 1. Bullet tracer pool (1 shared prototype + 18 instances)
+    const tracerProto = CreateBox(
+      "sq-tracer-proto",
+      { width: 0.055, height: 0.055, depth: 1.0 },
+      scene,
+    );
+    tracerProto.material = this.tracerMat;
+    tracerProto.isPickable = false;
+    tracerProto.setEnabled(false);
+    this.persistentMeshes.push(tracerProto);
+
     for (let i = 0; i < TRACER_POOL_SIZE; i += 1) {
-      const mesh = CreateBox(
-        `sq-tracer-${String(i)}`,
-        { width: 0.055, height: 0.055, depth: 1.0 },
-        scene,
-      );
-      mesh.material = this.tracerMat;
-      mesh.isPickable = false;
-      mesh.setEnabled(false);
-      this.persistentMeshes.push(mesh);
-      this.tracers.push({ mesh, active: false, age: 0, lifetime: 0.09 });
+      const inst = tracerProto.createInstance(`sq-tracer-${String(i)}`);
+      inst.isPickable = false;
+      inst.setEnabled(false);
+      this.tracers.push({ mesh: inst, active: false, age: 0, lifetime: 0.09 });
     }
 
-    // 2. Active projectile visuals (rockets + agent bullets + fiery tank shells)
+    // 2. Active projectile visuals (1 shared VBO/IBO prototype cloned into 16 slots sharing 3 frozen materials)
+    const projProto = CreateSphere("sq-proj-proto", { diameter: 0.28, segments: 6 }, scene);
+    projProto.material = this.projRocketMat;
+    projProto.isPickable = false;
+    projProto.setEnabled(false);
+    this.persistentMeshes.push(projProto);
+
     for (let i = 0; i < PROJECTILE_POOL_SIZE; i += 1) {
-      const mat = this.createPersistentMat(`sq-proj-mat-${String(i)}`, new Color3(0, 0, 0), {
-        emissive: new Color3(1.0, 0.42, 0.14),
-        disableLighting: true,
-      });
-      const mesh = CreateSphere(`sq-proj-${String(i)}`, { diameter: 0.28, segments: 6 }, scene);
-      mesh.material = mat;
+      const mesh = projProto.clone(`sq-proj-${String(i)}`, null);
+      mesh.material = this.projRocketMat;
       mesh.isPickable = false;
       mesh.setEnabled(false);
       this.persistentMeshes.push(mesh);
-      this.projectileSlots.push({ mesh, mat, active: false });
+      this.projectileSlots.push({ mesh, lastKind: "rocket", active: false });
     }
 
-    // 3. Explosion spheres & shockwave rings
+    // 3. Explosion spheres & shockwave rings (shared prototypes & 2 frozen materials; alpha faded via mesh.visibility)
+    const expSphereProto = CreateSphere(
+      "sq-exp-sphere-proto",
+      { diameter: 1.0, segments: 8 },
+      scene,
+    );
+    expSphereProto.material = this.expSphereMat;
+    expSphereProto.isPickable = false;
+    expSphereProto.setEnabled(false);
+
+    const expRingProto = CreateTorus(
+      "sq-exp-ring-proto",
+      { diameter: 1.0, thickness: 0.14, tessellation: 20 },
+      scene,
+    );
+    expRingProto.material = this.expRingMat;
+    expRingProto.isPickable = false;
+    expRingProto.setEnabled(false);
+    this.persistentMeshes.push(expSphereProto, expRingProto);
+
     for (let i = 0; i < EXPLOSION_POOL_SIZE; i += 1) {
-      const sphereMat = this.createPersistentMat(
-        `sq-exp-sphere-mat-${String(i)}`,
-        new Color3(0, 0, 0),
-        {
-          emissive: new Color3(1.0, 0.56, 0.12),
-          alpha: 0.85,
-          disableLighting: true,
-        },
-      );
-      const ringMat = this.createPersistentMat(
-        `sq-exp-ring-mat-${String(i)}`,
-        new Color3(0, 0, 0),
-        {
-          emissive: new Color3(1.0, 0.92, 0.55),
-          alpha: 0.9,
-          disableLighting: true,
-        },
-      );
-      const sphere = CreateSphere(
-        `sq-exp-sphere-${String(i)}`,
-        { diameter: 1.0, segments: 8 },
-        scene,
-      );
-      sphere.material = sphereMat;
+      const sphere = expSphereProto.clone(`sq-exp-sphere-${String(i)}`, null);
+      sphere.material = this.expSphereMat;
       sphere.isPickable = false;
       sphere.setEnabled(false);
 
-      const ring = CreateTorus(
-        `sq-exp-ring-${String(i)}`,
-        { diameter: 1.0, thickness: 0.14, tessellation: 20 },
-        scene,
-      );
-      ring.material = ringMat;
+      const ring = expRingProto.clone(`sq-exp-ring-${String(i)}`, null);
+      ring.material = this.expRingMat;
       ring.isPickable = false;
       ring.setEnabled(false);
 
@@ -2915,8 +3122,6 @@ export class SquirrelWorldRenderer {
       this.explosions.push({
         sphere,
         ring,
-        sphereMat,
-        ringMat,
         active: false,
         age: 0,
         lifetime: 0.48,
@@ -2925,14 +3130,18 @@ export class SquirrelWorldRenderer {
     }
 
     // 4. Pooled spark/puff particles (1 shared prototype + 72 instances)
-    const proto = CreateSphere("sq-vfx-particle-proto", { diameter: 0.14, segments: 5 }, scene);
-    proto.material = this.particleMat;
-    proto.isPickable = false;
-    proto.setEnabled(false);
-    this.persistentMeshes.push(proto);
+    const particleProto = CreateSphere(
+      "sq-vfx-particle-proto",
+      { diameter: 0.14, segments: 5 },
+      scene,
+    );
+    particleProto.material = this.particleMat;
+    particleProto.isPickable = false;
+    particleProto.setEnabled(false);
+    this.persistentMeshes.push(particleProto);
 
     for (let i = 0; i < PARTICLE_POOL_SIZE; i += 1) {
-      const inst = proto.createInstance(`sq-vfx-p-${String(i)}`);
+      const inst = particleProto.createInstance(`sq-vfx-p-${String(i)}`);
       inst.isPickable = false;
       inst.setEnabled(false);
       this.particles.push({
@@ -2948,39 +3157,40 @@ export class SquirrelWorldRenderer {
       });
     }
 
-    return proto;
+    return { tracerProto, particleProto };
   }
 
   private populatePersistentModels(): void {
-    if (this.persistentModelsPopulated) {
-      return;
-    }
-    this.persistentModelsPopulated = true;
-
     // 1. Hero Squirrel articulated rig
-    const sqInst = this.catalog.instantiate("squirrel", "hero-squirrel");
-    if (sqInst) {
-      this.squirrel.fallbackRoot.setEnabled(false);
-      sqInst.root.parent = this.squirrel.modelWrap;
-      sqInst.root.position.set(0, 0, 0);
-      sqInst.root.rotation.set(0, 0, 0);
-      this.squirrel.modelInstance = sqInst;
-      this.squirrel.body = findNamedChildNode(sqInst.root, "BodyPivot");
-      this.squirrel.head = findNamedChildNode(sqInst.root, "HeadPivot");
-      this.squirrel.tail = findNamedChildNode(sqInst.root, "TailPivot");
-      this.squirrel.armLeft = findNamedChildNode(sqInst.root, "ArmLeftPivot");
-      this.squirrel.armRight = findNamedChildNode(sqInst.root, "ArmRightPivot");
-      this.squirrel.legLeft = findNamedChildNode(sqInst.root, "LegLeftPivot");
-      this.squirrel.legRight = findNamedChildNode(sqInst.root, "LegRightPivot");
-      this.squirrel.gunSocket = findNamedChildNode(sqInst.root, "GunSocket");
+    if (!this.squirrel.modelInstance && this.catalog.isLoaded("squirrel")) {
+      const sqInst = this.catalog.instantiate("squirrel", "hero-squirrel");
+      if (sqInst) {
+        this.squirrel.fallbackRoot?.dispose(false, false);
+        this.squirrel.fallbackRoot = null;
+        sqInst.root.parent = this.squirrel.modelWrap;
+        sqInst.root.position.set(0, 0, 0);
+        sqInst.root.rotation.set(0, 0, 0);
+        this.squirrel.modelInstance = sqInst;
+        this.squirrel.body = findNamedChildNode(sqInst.root, "BodyPivot");
+        this.squirrel.head = findNamedChildNode(sqInst.root, "HeadPivot");
+        this.squirrel.tail = findNamedChildNode(sqInst.root, "TailPivot");
+        this.squirrel.armLeft = findNamedChildNode(sqInst.root, "ArmLeftPivot");
+        this.squirrel.armRight = findNamedChildNode(sqInst.root, "ArmRightPivot");
+        this.squirrel.legLeft = findNamedChildNode(sqInst.root, "LegLeftPivot");
+        this.squirrel.legRight = findNamedChildNode(sqInst.root, "LegRightPivot");
+        this.squirrel.gunSocket = findNamedChildNode(sqInst.root, "GunSocket");
+      }
     }
 
     // 2. Hero oversized weapons mounted on squirrelGunMount
-    let anyWeaponLoaded = false;
+    let newlyLoadedWeapon = false;
     for (const weaponId of WEAPON_ORDER) {
-      const inst = this.catalog.instantiate(WEAPON_MODEL_IDS[weaponId], `hero-${weaponId}`);
+      if (this.squirrel.weaponInstances[weaponId]) continue;
+      const wModelId = WEAPON_MODEL_IDS[weaponId];
+      if (!this.catalog.isLoaded(wModelId)) continue;
+      const inst = this.catalog.instantiate(wModelId, `hero-${weaponId}`);
       if (inst) {
-        anyWeaponLoaded = true;
+        newlyLoadedWeapon = true;
         inst.root.parent = this.squirrel.gunMount;
         inst.root.position.set(0, 0, 0);
         inst.root.rotation.set(0, 0, 0);
@@ -2989,30 +3199,64 @@ export class SquirrelWorldRenderer {
         this.squirrel.weaponInstances[weaponId] = inst;
       }
     }
-    if (anyWeaponLoaded) {
-      this.squirrel.fallbackGun.setEnabled(false);
+    if (newlyLoadedWeapon) {
+      this.squirrel.fallbackGun?.dispose(false, false);
+      this.squirrel.fallbackGun = null;
       this.squirrel.lastWeaponId = null;
     }
 
-    // 3. Pooled Brown Acorns (96 persistent slots)
-    for (let i = 0; i < this.brownAcornSlots.length; i += 1) {
-      const slot = this.brownAcornSlots[i];
-      if (!slot) continue;
-      const inst = this.catalog.instantiate("acorn", `acorn-${String(i)}`);
+    // 3. Single ThinInstance master for all Brown Acorns (replaces 96 nodes & disposes fallback sphere)
+    if (!this.brownAcornModelInstance && this.catalog.isLoaded("acorn")) {
+      const inst = this.catalog.instantiate("acorn", "acorn-thin-master", false, true);
       if (inst) {
-        slot.fallbackMesh.setEnabled(false);
-        inst.root.parent = slot.root;
         inst.root.position.set(0, 0, 0);
-        slot.modelInstance = inst;
+        inst.root.rotation.set(0, 0, 0);
+        inst.root.scaling.setAll(0.62);
+        inst.root.computeWorldMatrix(true);
+        const batches: BrownAcornBatchMesh[] = [];
+        for (const child of inst.root.getChildMeshes(false)) {
+          if (!(child instanceof Mesh)) continue;
+          child.computeWorldMatrix(true);
+          const localMat = child.getWorldMatrix().clone();
+          const det = localMat.determinant();
+          if (Math.abs(det) <= 1e-8) continue;
+          const localMatInv = localMat.clone();
+          localMatInv.invert();
+          child.freezeWorldMatrix();
+          child.alwaysSelectAsActiveMesh = true;
+          const buffer = new Float32Array(INITIAL_BROWN_ACORN_CAPACITY * 16);
+          child.thinInstanceSetBuffer("matrix", buffer, 16, false);
+          child.thinInstanceCount = 0;
+          child.setEnabled(false);
+          batches.push({
+            mesh: child,
+            localMat,
+            localMatInv,
+            isIdentityLocal: localMat.isIdentity(),
+            buffer,
+            bufferCapacity: INITIAL_BROWN_ACORN_CAPACITY,
+          });
+        }
+        if (batches.length > 0) {
+          this.brownAcornModelInstance = inst;
+          this.brownAcornBatches.push(...batches);
+          if (this.brownAcornFallbackProto && !this.brownAcornFallbackProto.isDisposed()) {
+            this.brownAcornFallbackProto.dispose(false, false);
+          }
+          this.brownAcornFallbackProto = null;
+        } else {
+          inst.dispose();
+        }
       }
     }
   }
 
   private populateSingleAgentModel(agent: AgentEntity, vis: AgentVisual): void {
-    if (!vis.modelInstance) {
+    if (!vis.modelInstance && this.catalog.isLoaded("agent")) {
       const inst = this.catalog.instantiate("agent", `agent-${String(agent.id)}`);
       if (inst) {
-        vis.fallbackRoot.setEnabled(false);
+        vis.fallbackRoot?.dispose(false, false);
+        vis.fallbackRoot = null;
         inst.root.parent = vis.modelWrap;
         inst.root.position.set(0, 0, 0);
         inst.root.rotation.set(0, 0, 0);
@@ -3029,9 +3273,13 @@ export class SquirrelWorldRenderer {
 
     if (!vis.weaponInstance) {
       const wId = WEAPON_MODEL_IDS[agent.weaponId];
+      if (!this.catalog.isLoaded(wId)) {
+        return;
+      }
       const wInst = this.catalog.instantiate(wId, `agent-w-${String(agent.id)}`);
       if (wInst) {
-        vis.fallbackGun.setEnabled(false);
+        vis.fallbackGun?.dispose(false, false);
+        vis.fallbackGun = null;
         wInst.root.parent = vis.weaponHandOffset;
         wInst.root.position.set(0, 0, 0);
         wInst.root.rotation.set(0, 0, 0);
@@ -3051,23 +3299,29 @@ export class SquirrelWorldRenderer {
     }
 
     // 2. Golden Acorns
-    for (const gVis of this.goldenAcornVisuals) {
-      if (gVis.modelInstance) continue;
-      const inst = this.catalog.instantiate("golden-acorn", `golden-acorn-${String(gVis.id)}`);
-      if (inst) {
-        gVis.fallbackMesh.setEnabled(false);
-        inst.root.parent = gVis.spinner;
-        inst.root.position.set(0, 0, 0);
-        gVis.modelInstance = inst;
+    if (this.catalog.isLoaded("golden-acorn")) {
+      for (const gVis of this.goldenAcornVisuals) {
+        if (gVis.modelInstance) continue;
+        const inst = this.catalog.instantiate("golden-acorn", `golden-acorn-${String(gVis.id)}`);
+        if (inst) {
+          gVis.fallbackMesh?.dispose(false, false);
+          gVis.fallbackMesh = null;
+          inst.root.parent = gVis.spinner;
+          inst.root.position.set(0, 0, 0);
+          gVis.modelInstance = inst;
+        }
       }
     }
 
     // 3. Weapon Pickup pedestals
     for (const wp of this.weaponPickupVisuals) {
       if (wp.modelInstance) continue;
-      const inst = this.catalog.instantiate(WEAPON_MODEL_IDS[wp.weaponId], `pickup-${wp.id}`);
+      const wModelId = WEAPON_MODEL_IDS[wp.weaponId];
+      if (!this.catalog.isLoaded(wModelId)) continue;
+      const inst = this.catalog.instantiate(wModelId, `pickup-${wp.id}`);
       if (inst) {
-        wp.fallbackMesh.setEnabled(false);
+        wp.fallbackMesh?.dispose(false, false);
+        wp.fallbackMesh = null;
         inst.root.parent = wp.spinner;
         inst.root.position.set(0, 0, 0);
         inst.root.scaling.setAll(1.25);
@@ -3076,26 +3330,30 @@ export class SquirrelWorldRenderer {
     }
 
     // 4. Dynamic Trash Bins
-    for (const bin of this.trashBinVisuals) {
-      if (bin.modelInstance) continue;
-      const inst = this.catalog.instantiate("trash-bin", `trash-bin-${String(bin.id)}`);
-      if (inst) {
-        bin.fallbackMesh.setEnabled(false);
-        inst.root.parent = bin.root;
-        inst.root.position.set(0, 0, 0);
-        bin.modelInstance = inst;
+    if (this.catalog.isLoaded("trash-bin")) {
+      for (const bin of this.trashBinVisuals) {
+        if (bin.modelInstance) continue;
+        const inst = this.catalog.instantiate("trash-bin", `trash-bin-${String(bin.id)}`);
+        if (inst) {
+          bin.fallbackMesh?.dispose(false, false);
+          bin.fallbackMesh = null;
+          inst.root.parent = bin.root;
+          inst.root.position.set(0, 0, 0);
+          bin.modelInstance = inst;
+        }
       }
     }
 
     // 5. Stage Oak Trees (frozen world matrices!)
-    if (this.stageInstances.length === 0) {
+    if (this.stageInstances.length === 0 && this.catalog.isLoaded("oak-tree")) {
       for (let i = 0; i < this.treeRoots.length; i += 1) {
         const treeRoot = this.treeRoots[i];
         const fallback = this.treeFallbacks[i];
         if (!treeRoot) continue;
         const inst = this.catalog.instantiate("oak-tree", `oak-tree-${String(i)}`, false);
         if (inst) {
-          fallback?.setEnabled(false);
+          fallback?.dispose(false, false);
+          this.treeFallbacks[i] = null;
           inst.root.parent = treeRoot;
           inst.root.position.set(0, 0, 0);
           inst.freeze();
@@ -3105,11 +3363,20 @@ export class SquirrelWorldRenderer {
     }
 
     // 6. Father's Armored Tank Boss (boss-tank.glb)
-    if (this.bossTankVisual && !this.bossTankVisual.modelInstance) {
+    if (
+      this.bossTankVisual &&
+      !this.bossTankVisual.modelInstance &&
+      this.catalog.isLoaded("boss-tank")
+    ) {
       const tv = this.bossTankVisual;
       const inst = this.catalog.instantiate("boss-tank", "boss-tank");
       if (inst) {
-        tv.fallbackRoot.setEnabled(false);
+        tv.fallbackRoot?.dispose(false, false);
+        tv.fallbackRoot = null;
+        tv.fallbackTurret = null;
+        tv.fallbackBarrel = null;
+        tv.fallbackHatchPivot = null;
+        tv.fallbackTreadMeshes = null;
         inst.root.parent = tv.modelWrap;
         inst.root.position.set(0, 0, 0);
         inst.root.rotation.set(0, 0, 0);
@@ -3160,6 +3427,8 @@ export class SquirrelWorldRenderer {
     for (const vis of this.agentVisuals.values()) {
       vis.ragdollRotX = 0;
       vis.ragdollRotZ = 0;
+      vis.lastMarkerKind = "none";
+      vis.markerRoot.setEnabled(false);
     }
     if (this.bossTankVisual) {
       this.bossTankVisual.recoilTimer = 0;
@@ -3212,8 +3481,8 @@ export class SquirrelWorldRenderer {
     slot.ring.position.set(x, Math.max(0.15, y * 0.45), z);
     slot.sphere.scaling.setAll(0.4);
     slot.ring.scaling.set(0.5, 0.25, 0.5);
-    slot.sphereMat.alpha = 0.88;
-    slot.ringMat.alpha = 0.92;
+    slot.sphere.visibility = 1.0;
+    slot.ring.visibility = 1.0;
     slot.sphere.setEnabled(true);
     slot.ring.setEnabled(true);
     this.spawnParticleBurst(x, y, z, 14, 7.2, 1.35);
@@ -3507,7 +3776,8 @@ export class SquirrelWorldRenderer {
   private updateAgents(dt: number): void {
     const p = this.sim.player;
     const solids = this.sim.level.solids;
-    const activeIds = new Set<number>();
+    const activeIds = this.activeAgentIdsScratch;
+    activeIds.clear();
 
     for (const agent of this.sim.agents) {
       activeIds.add(agent.id);
@@ -3516,7 +3786,7 @@ export class SquirrelWorldRenderer {
         // Dynamically spawned reinforcement Agents (e.g., Tank Hangar Phase 2 & 3!)
         vis = this.createAgentVisual(agent);
         this.agentVisuals.set(agent.id, vis);
-        if (this.catalog.isReady() && this.catalog.getLoadedCount() > 0) {
+        if (this.catalog.getLoadedCount() > 0) {
           this.populateSingleAgentModel(agent, vis);
         }
       }
@@ -3538,6 +3808,7 @@ export class SquirrelWorldRenderer {
         vis.bodyPivot.rotation.set(vis.ragdollRotX, 0, vis.ragdollRotZ);
         vis.modelWrap.position.set(0, -0.9, 0);
         vis.markerRoot.setEnabled(false);
+        vis.lastMarkerKind = "none";
         vis.aimLaser.setEnabled(false);
         vis.bossRing?.setEnabled(false);
         continue;
@@ -3548,6 +3819,7 @@ export class SquirrelWorldRenderer {
         vis.bodyPivot.rotation.set(Math.PI * 0.48, 0, 0.25);
         vis.modelWrap.position.set(0, -0.1, 0);
         vis.markerRoot.setEnabled(false);
+        vis.lastMarkerKind = "none";
         vis.aimLaser.setEnabled(false);
         vis.bossRing?.setEnabled(false);
         continue;
@@ -3706,21 +3978,95 @@ export class SquirrelWorldRenderer {
       }
     }
 
-    // 2. Floating & Dynamic Brown Acorns
+    // 2. Floating & Dynamic Brown Acorns (compacted ThinInstance batch — zero 96-slot limit!)
     const acorns = this.sim.brownAcorns;
-    for (let i = 0; i < this.brownAcornSlots.length; i += 1) {
-      const slot = this.brownAcornSlots[i];
-      if (!slot) continue;
-      const entity = acorns[i];
-      const visible = Boolean(entity && !entity.collected);
-      if (slot.active !== visible) {
-        slot.active = visible;
-        slot.root.setEnabled(visible);
+    let activeAcornCount = 0;
+    for (let i = 0; i < acorns.length; i += 1) {
+      if (!acorns[i]?.collected) {
+        activeAcornCount += 1;
       }
-      if (visible && entity) {
-        const bob = entity.dynamic ? 0 : Math.sin(t * 3.1 + entity.bobPhase) * 0.12;
-        slot.root.position.set(entity.x, entity.y + bob, entity.z);
-        slot.root.rotation.y = t * 2.2 + entity.bobPhase;
+    }
+
+    if (this.brownAcornBatches.length > 0) {
+      if (activeAcornCount === 0) {
+        for (const batch of this.brownAcornBatches) {
+          batch.mesh.thinInstanceCount = 0;
+          batch.mesh.setEnabled(false);
+        }
+      } else {
+        for (const batch of this.brownAcornBatches) {
+          if (activeAcornCount > batch.bufferCapacity) {
+            const nextCap = Math.max(activeAcornCount, batch.bufferCapacity * 2);
+            batch.buffer = new Float32Array(nextCap * 16);
+            batch.bufferCapacity = nextCap;
+            batch.mesh.thinInstanceSetBuffer("matrix", batch.buffer, 16, false);
+          }
+        }
+        let slotIdx = 0;
+        for (let i = 0; i < acorns.length; i += 1) {
+          const entity = acorns[i];
+          if (!entity || entity.collected) continue;
+          const bob = entity.dynamic ? 0 : Math.sin(t * 3.1 + entity.bobPhase) * 0.12;
+          const rotY = t * 2.2 + entity.bobPhase;
+          Quaternion.FromEulerAnglesToRef(0, rotY, 0, this.acornRotScratch);
+          this.acornPosScratch.set(entity.x, entity.y + bob, entity.z);
+          Matrix.ComposeToRef(
+            this.acornScaleScratch,
+            this.acornRotScratch,
+            this.acornPosScratch,
+            this.acornWorldMatScratch,
+          );
+          const offset = slotIdx * 16;
+          for (const batch of this.brownAcornBatches) {
+            if (batch.isIdentityLocal) {
+              this.acornWorldMatScratch.copyToArray(batch.buffer, offset);
+            } else {
+              // p * (M_local * M_world * M_localInv) * M_local = p * M_local * M_world
+              batch.localMat.multiplyToRef(this.acornWorldMatScratch, this.acornTmpMatScratch);
+              this.acornTmpMatScratch.multiplyToRef(batch.localMatInv, this.acornFinalMatScratch);
+              this.acornFinalMatScratch.copyToArray(batch.buffer, offset);
+            }
+          }
+          slotIdx += 1;
+        }
+        for (const batch of this.brownAcornBatches) {
+          batch.mesh.thinInstanceCount = activeAcornCount;
+          batch.mesh.thinInstanceBufferUpdated("matrix");
+          batch.mesh.setEnabled(true);
+        }
+      }
+    } else if (this.brownAcornFallbackProto) {
+      const fb = this.brownAcornFallbackProto;
+      if (activeAcornCount === 0) {
+        fb.thinInstanceCount = 0;
+        fb.setEnabled(false);
+      } else {
+        if (activeAcornCount > this.brownAcornFallbackCapacity) {
+          const nextCap = Math.max(activeAcornCount, this.brownAcornFallbackCapacity * 2);
+          this.brownAcornFallbackBuf = new Float32Array(nextCap * 16);
+          this.brownAcornFallbackCapacity = nextCap;
+          fb.thinInstanceSetBuffer("matrix", this.brownAcornFallbackBuf, 16, false);
+        }
+        let slotIdx = 0;
+        for (let i = 0; i < acorns.length; i += 1) {
+          const entity = acorns[i];
+          if (!entity || entity.collected) continue;
+          const bob = entity.dynamic ? 0 : Math.sin(t * 3.1 + entity.bobPhase) * 0.12;
+          const rotY = t * 2.2 + entity.bobPhase;
+          Quaternion.FromEulerAnglesToRef(0, rotY, 0, this.acornRotScratch);
+          this.acornPosScratch.set(entity.x, entity.y + bob + 0.18 * 0.62, entity.z);
+          Matrix.ComposeToRef(
+            this.acornFallbackScaleScratch,
+            this.acornRotScratch,
+            this.acornPosScratch,
+            this.acornWorldMatScratch,
+          );
+          this.acornWorldMatScratch.copyToArray(this.brownAcornFallbackBuf, slotIdx * 16);
+          slotIdx += 1;
+        }
+        fb.thinInstanceCount = activeAcornCount;
+        fb.thinInstanceBufferUpdated("matrix");
+        fb.setEnabled(true);
       }
     }
 
@@ -3844,7 +4190,13 @@ export class SquirrelWorldRenderer {
           node?.setEnabled(!tread.destroyed);
         }
       }
-    } else {
+    } else if (
+      tv.fallbackRoot &&
+      tv.fallbackTurret &&
+      tv.fallbackBarrel &&
+      tv.fallbackHatchPivot &&
+      tv.fallbackTreadMeshes
+    ) {
       tv.fallbackRoot.rotation.z = tank.state === "defeated" ? 0.08 : 0;
       tv.fallbackTurret.rotation.y = relTurretYaw;
       tv.fallbackBarrel.position.z = 1.85 - recoilNorm * 0.42;
@@ -3938,19 +4290,22 @@ export class SquirrelWorldRenderer {
         this.tracerEndScratch.set(proj.x + proj.vx, proj.y + proj.vy, proj.z + proj.vz);
         slot.mesh.lookAt(this.tracerEndScratch);
       }
-      if (proj.kind === "tank-shell") {
-        slot.mesh.scaling.set(1.55, 1.55, 2.5);
-        slot.mat.emissiveColor.set(1.0, 0.34, 0.08);
-      } else if (proj.kind === "rocket") {
-        slot.mesh.scaling.set(1.2, 1.2, 2.2);
-        slot.mat.emissiveColor.set(1.0, 0.45, 0.12);
-      } else {
-        slot.mesh.scaling.set(0.6, 0.6, 1.3);
-        slot.mat.emissiveColor.set(1.0, 0.2, 0.18);
+      if (slot.lastKind !== proj.kind) {
+        slot.lastKind = proj.kind;
+        if (proj.kind === "tank-shell") {
+          slot.mesh.scaling.set(1.55, 1.55, 2.5);
+          slot.mesh.material = this.projTankShellMat;
+        } else if (proj.kind === "rocket") {
+          slot.mesh.scaling.set(1.2, 1.2, 2.2);
+          slot.mesh.material = this.projRocketMat;
+        } else {
+          slot.mesh.scaling.set(0.6, 0.6, 1.3);
+          slot.mesh.material = this.projAgentBulletMat;
+        }
       }
     }
 
-    // 3. Expanding explosions
+    // 3. Expanding explosions (shared frozen materials faded via per-mesh visibility)
     for (const exp of this.explosions) {
       if (!exp.active) continue;
       exp.age += dt;
@@ -3965,8 +4320,9 @@ export class SquirrelWorldRenderer {
       const r = 0.4 + ease * exp.maxRadius;
       exp.sphere.scaling.setAll(r);
       exp.ring.scaling.set(r * 1.4, 0.24, r * 1.4);
-      exp.sphereMat.alpha = Math.max(0, 0.85 * (1 - p));
-      exp.ringMat.alpha = Math.max(0, 0.9 * (1 - p));
+      const fade = Math.max(0, 1 - p);
+      exp.sphere.visibility = fade;
+      exp.ring.visibility = fade;
     }
 
     // 4. Pooled sparks & puffs
@@ -4027,7 +4383,17 @@ export class SquirrelWorldRenderer {
       const rawX = focusX - Math.sin(camYaw) * dist;
       const rawY = focusY + 0.06;
       const rawZ = focusZ - Math.cos(camYaw) * dist;
-      const clamped = clampCameraAgainstSolids(focusX, focusY, focusZ, rawX, rawY, rawZ, solids);
+      const clamped = clampCameraAgainstSolids(
+        focusX,
+        focusY,
+        focusZ,
+        rawX,
+        rawY,
+        rawZ,
+        solids,
+        0.28,
+        this.clampedCamScratch,
+      );
 
       const shakeX = Math.sin(this.animClock * 58) * this.screenShake * 0.14;
       const shakeY = Math.cos(this.animClock * 64) * this.screenShake * 0.14;
@@ -4039,7 +4405,7 @@ export class SquirrelWorldRenderer {
     }
 
     // 3. Dynamic over-the-shoulder 3rd-person camera (shared exact geometry with simulation crosshair convergence!)
-    const view = computeThirdPersonCamera(p, solids);
+    const view = computeThirdPersonCamera(p, solids, this.thirdPersonCamScratch);
     this.camera.fov = view.fov;
 
     const shakeX = Math.sin(this.animClock * 55) * this.screenShake * 0.12;
@@ -4060,20 +4426,32 @@ export class SquirrelWorldRenderer {
     this.disposeStageGeometry();
     this.builtLevelId = null;
 
-    // 2. Dispose persistent hero & pooled model instances
+    // 2. Dispose persistent hero & brown-acorn model instances
     this.squirrel.modelInstance?.dispose();
     for (const wId of WEAPON_ORDER) {
       this.squirrel.weaponInstances[wId]?.dispose();
     }
-    for (const slot of this.brownAcornSlots) {
-      slot.modelInstance?.dispose();
+    this.brownAcornModelInstance?.dispose();
+    this.brownAcornModelInstance = null;
+    this.brownAcornBatches.length = 0;
+    if (this.brownAcornFallbackProto && !this.brownAcornFallbackProto.isDisposed()) {
+      this.brownAcornFallbackProto.dispose();
     }
+    this.brownAcornFallbackProto = null;
 
-    // 3. Dispose persistent particles, meshes, nodes & materials
+    // 3. Dispose persistent tracers, particles, meshes, nodes & materials
+    for (const tr of this.tracers) {
+      tr.mesh.dispose();
+    }
+    if (!this.tracerProto.isDisposed()) {
+      this.tracerProto.dispose();
+    }
     for (const pt of this.particles) {
       pt.mesh.dispose();
     }
-    this.particleProto.dispose();
+    if (!this.particleProto.isDisposed()) {
+      this.particleProto.dispose();
+    }
     for (const mesh of this.persistentMeshes) {
       if (!mesh.isDisposed()) {
         mesh.dispose();

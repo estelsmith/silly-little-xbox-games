@@ -268,6 +268,15 @@ describe("SplashScene lifecycle & input handling", () => {
     expect(splash.actors.length).toBeGreaterThan(0);
     splash.onDeactivate();
     expect(splash.actors).toHaveLength(0);
+    // All world queries are flushed immediately so removed splash actors are not retained
+    for (const system of splash.world.systemManager.systems) {
+      const q = (
+        system as unknown as { readonly query?: { readonly entities: readonly unknown[] } }
+      ).query;
+      if (q) {
+        expect(q.entities).toHaveLength(0);
+      }
+    }
 
     // Re-activating lazily rebuilds visuals so confirm & pulse animations continue working
     splash.onActivate({ engine } as SceneActivationContext<unknown>);
@@ -350,11 +359,72 @@ describe("LauncherScene navigation & selection", () => {
     expect(onBeforeLaunch).toHaveBeenCalledOnce();
     expect(goToScene).toHaveBeenCalledOnce();
 
-    // Deactivate + activate resets launch guard
+    // Deactivate releases launcher visuals/actors and re-activate lazily rebuilds them
     launcher.onDeactivate();
+    expect(launcher.actors).toHaveLength(0);
     launcher.onActivate();
+    expect(launcher.actors.length).toBeGreaterThan(0);
+    expect(
+      launcher.actors.find((actor) => actor.name === "launcher-card-focus-overlay"),
+    ).toBeDefined();
     launcher.onPreUpdate(engine);
     expect(onBeforeLaunch).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows a controller-dismissible error banner and plays back sound when onLaunchGame rejects", async () => {
+    const input = createControllableInput({ gamepadConnected: false });
+    const sounds = new UiSoundPlayer(() => null);
+    const playBackSpy = vi.spyOn(sounds, "playBack");
+    const previewImages = new Map<string, ImageSource>(
+      testGames.map((game) => [
+        game.id,
+        {
+          isLoaded: true,
+          toSprite: () => new Rectangle({ width: 320, height: 180 }),
+        } as unknown as ImageSource,
+      ]),
+    );
+    const onLaunchGame = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("Offline chunk error"))
+      .mockResolvedValueOnce(undefined);
+    const launcher = new LauncherScene(
+      testGames,
+      input.reader,
+      previewImages,
+      sounds,
+      undefined,
+      onLaunchGame,
+    );
+    const { engine } = createFakeEngine();
+    launcher.onInitialize(engine);
+    launcher.onActivate();
+
+    const banner = launcher.actors.find((actor) => actor.name === "launcher-error-banner");
+    expect(banner).toBeDefined();
+    expect(banner?.graphics.isVisible).toBe(false);
+
+    input.setJustPressed({ confirm: true });
+    launcher.onPreUpdate(engine);
+    expect(onLaunchGame).toHaveBeenCalledTimes(1);
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(playBackSpy).toHaveBeenCalledOnce();
+    expect(banner?.graphics.isVisible).toBe(true);
+
+    // Pressing cancel (B) dismisses the banner without launching
+    input.setJustPressed({ cancel: true });
+    launcher.onPreUpdate(engine);
+    expect(banner?.graphics.isVisible).toBe(false);
+    expect(onLaunchGame).toHaveBeenCalledTimes(1);
+    expect(playBackSpy).toHaveBeenCalledTimes(2);
+
+    // Confirm launches cleanly afterward
+    input.setJustPressed({ confirm: true });
+    launcher.onPreUpdate(engine);
+    expect(onLaunchGame).toHaveBeenCalledTimes(2);
   });
 
   it("recovers launcher selection guard if onLaunchGame rejects", async () => {

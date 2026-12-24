@@ -236,14 +236,14 @@ describe("mountSquirrelWithAGun", () => {
     debug.getActive()?.onPanelOpenChange?.(true);
     debug.getActive()?.onPanelOpenChange?.(false);
 
-    // Reset to menu and cancel to trigger returnToLauncher (and flush ui-back sound)
+    // Reset to menu and cancel to trigger returnToLauncher (runtimeShell plays exit sound; sim avoids double ui-back)
     uiSounds.playBack.mockClear();
     debug.getActive()?.actions?.["setLevel"]?.("cookout-cul-de-sac", true);
     expect(debug.getState()?.["mode"]).toBe("menu");
     nextJustPressed = { cancel: true };
     debug.invoke("stepFrame");
     expect(returnToLauncher).toHaveBeenCalledOnce();
-    expect(uiSounds.playBack).toHaveBeenCalledOnce();
+    expect(uiSounds.playBack).not.toHaveBeenCalled();
 
     handle.dispose();
     expect(debug.getActive()).toBeNull();
@@ -505,12 +505,14 @@ describe("mountSquirrelWithAGun", () => {
       phaseHp: number;
       treadsIntact: number;
     };
-    // Aim at tank's front-left tread pod from close range with shotgun
+    // Aim at tank's front-left tread pod from close range with shotgun (multi-pellet hits coalesce into 1 rumble IPC call!)
+    rumble.mockClear();
     debug.getActive()?.actions?.["setWeapon"]?.("shotgun");
     debug.getActive()?.actions?.["setPose"]?.(tankInit.x - 1.4, 0.4, tankInit.z - 2.6, 0.1, 0.05);
     fireOnce();
     const afterTread = debug.getState()?.["bossTank"] as { treadsIntact: number };
     expect(afterTread.treadsIntact).toBeLessThan(tankInit.treadsIntact);
+    expect(rumble).toHaveBeenCalledTimes(1);
 
     // Phase 1: stun -> pistol chip hit -> shotgun phase clear!
     debug.getActive()?.actions?.["setBossTankStunned"]?.();

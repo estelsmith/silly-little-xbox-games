@@ -467,7 +467,7 @@ describe("BarSoundEngine", () => {
     expect(engine.getMusicTheme()).toBe("disco");
 
     // Regression: switching levels or resetting mid-Berserk while music stays active MUST stop the continuous Berserk hum
-    engine.setMusicState(true, true, true, "disco");
+    engine.setMusicState(true, true, false, "disco");
     const beforeBerserkOsc = fake.oscillators.length;
     engine.playBerserkStart();
     const humOsc = fake.oscillators[fake.oscillators.length - 1];
@@ -476,6 +476,30 @@ describe("BarSoundEngine", () => {
 
     engine.setMusicState(true, false, false, "prison");
     expect(humOsc?.stop).toHaveBeenCalledTimes(1);
+
+    // Regression (Finding #19): pausing/unpausing and muting/unmuting mid-Berserk restarts the Berserk hum
+    engine.setMusicState(true, true, false, "roadhouse");
+    engine.playBerserkStart();
+    const initialHum = fake.oscillators[fake.oscillators.length - 1];
+    expect(initialHum?.stop).not.toHaveBeenCalled();
+
+    // Pause -> stops hum; unpause -> restarts hum
+    engine.setMusicState(false, true, true, "roadhouse");
+    expect(initialHum?.stop).toHaveBeenCalledTimes(1);
+    const beforeResumeOsc = fake.oscillators.length;
+    engine.setMusicState(true, true, true, "roadhouse");
+    expect(fake.oscillators.length).toBeGreaterThan(beforeResumeOsc);
+    const resumedHum = fake.oscillators[fake.oscillators.length - 1];
+    expect(resumedHum?.stop).not.toHaveBeenCalled();
+
+    // Mute -> stops hum; unmute -> restarts hum
+    engine.setMuted(true);
+    expect(resumedHum?.stop).toHaveBeenCalledTimes(1);
+    const beforeUnmuteOsc = fake.oscillators.length;
+    engine.setMuted(false);
+    expect(fake.oscillators.length).toBeGreaterThan(beforeUnmuteOsc);
+    const unmutedHum = fake.oscillators[fake.oscillators.length - 1];
+    expect(unmutedHum?.stop).not.toHaveBeenCalled();
 
     engine.dispose();
   });

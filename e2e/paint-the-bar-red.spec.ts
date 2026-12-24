@@ -29,7 +29,7 @@ test.describe("Paint the Bar Red (3D Babylon.js)", () => {
     expect(box?.width).toBe(1280);
     expect(box?.height).toBe(720);
 
-    // Wait for all 20 compiled 3D .glb models to finish loading into the Babylon scene
+    // Wait for active-level (Biker Bar) compiled 3D .glb models to finish loading into the Babylon scene
     await page.waitForFunction(
       () => window.__GAME_DEBUG__?.getState()?.["modelsReady"] === true,
       undefined,
@@ -38,7 +38,7 @@ test.describe("Paint the Bar Red (3D Babylon.js)", () => {
     const loadedModels = await page.evaluate(() =>
       Number(window.__GAME_DEBUG__?.getState()?.["loadedModels"] ?? 0),
     );
-    expect(loadedModels).toBe(20);
+    expect(loadedModels).toBe(12);
 
     // 1. Title / Main Menu overlay over the live calm Biker Bar with 3-card Scenario Selector strip
     await page.evaluate(() => {
@@ -56,9 +56,12 @@ test.describe("Paint the Bar Red (3D Babylon.js)", () => {
     // 2. Main Menu live scenario switching: click THE DISCO card -> capture Disco Menu -> cycle to Prison & back
     await page.locator('[data-level-card="disco"]').click();
     await page.waitForFunction(
-      () => window.__GAME_DEBUG__?.getState()?.["levelId"] === "disco",
+      () => {
+        const state = window.__GAME_DEBUG__?.getState();
+        return state?.["levelId"] === "disco" && state["modelsReady"] === true;
+      },
       undefined,
-      { timeout: 5_000 },
+      { timeout: 15_000 },
     );
     await waitForAnimationFrames(page, 4);
     await expect(page.locator('[data-level-card="disco"]')).toHaveClass(/\bselected\b/);
@@ -136,6 +139,11 @@ test.describe("Paint the Bar Red (3D Babylon.js)", () => {
       dbg?.getActive()?.actions?.["setSwingProgress"]?.(0.35);
       dbg?.getActive()?.actions?.["clearToast"]?.();
     });
+    await page.waitForFunction(
+      () => window.__GAME_DEBUG__?.getState()?.["modelsReady"] === true,
+      undefined,
+      { timeout: 15_000 },
+    );
     await waitForAnimationFrames(page, 4);
 
     const discoState = await page.evaluate(() => window.__GAME_DEBUG__?.getState());
@@ -157,6 +165,11 @@ test.describe("Paint the Bar Red (3D Babylon.js)", () => {
       dbg?.getActive()?.actions?.["setSwingProgress"]?.(0.34);
       dbg?.getActive()?.actions?.["clearToast"]?.();
     });
+    await page.waitForFunction(
+      () => window.__GAME_DEBUG__?.getState()?.["modelsReady"] === true,
+      undefined,
+      { timeout: 15_000 },
+    );
     await waitForAnimationFrames(page, 4);
 
     const prisonState = await page.evaluate(() => window.__GAME_DEBUG__?.getState());

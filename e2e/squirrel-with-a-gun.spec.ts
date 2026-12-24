@@ -29,7 +29,7 @@ test.describe("Squirrel With a Gun (3D Babylon.js)", () => {
     expect(box?.width).toBe(1280);
     expect(box?.height).toBe(720);
 
-    // Wait for all 11 compiled 3D .glb models to finish loading into the Babylon scene
+    // Wait for Stage 1 compiled 3D .glb models (9 core + oak-tree; boss-tank lazy-loads on Stage 5)
     await page.waitForFunction(
       () => window.__GAME_DEBUG__?.getState()?.["modelsReady"] === true,
       undefined,
@@ -38,7 +38,7 @@ test.describe("Squirrel With a Gun (3D Babylon.js)", () => {
     const loadedModels = await page.evaluate(() =>
       Number(window.__GAME_DEBUG__?.getState()?.["loadedModels"] ?? 0),
     );
-    expect(loadedModels).toBe(11);
+    expect(loadedModels).toBe(10);
 
     // 1. Title Overlay with 5-Stage Level Selector over the sunlit suburban cul-de-sac
     await page.evaluate(() => {
@@ -277,6 +277,11 @@ test.describe("Squirrel With a Gun (3D Babylon.js)", () => {
       dbg?.getActive()?.actions?.["setPose"]?.(-4.2, 0, 2.6, 0.56, 0.07);
       dbg?.getActive()?.actions?.["clearToast"]?.();
     });
+    await page.waitForFunction(
+      () => window.__GAME_DEBUG__?.getState()?.["modelsReady"] === true,
+      undefined,
+      { timeout: 15_000 },
+    );
     await waitForAnimationFrames(page, 4);
     expect(await page.evaluate(() => window.__GAME_DEBUG__?.getState()?.["levelId"])).toBe(
       "fathers-tank-hangar",

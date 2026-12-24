@@ -26,8 +26,11 @@ interface FakeCanvas {
   width: number;
   height: number;
   tabIndex: number;
+  isConnected: boolean;
   removed: boolean;
-  loseContext: ReturnType<typeof vi.fn>;
+  emit: (type: string, event: unknown) => void;
+  addEventListener: ReturnType<typeof vi.fn>;
+  removeEventListener: ReturnType<typeof vi.fn>;
   getContext: ReturnType<typeof vi.fn>;
   remove: ReturnType<typeof vi.fn>;
 }
@@ -47,7 +50,7 @@ function createFakeDomHost(
     ownerDocument: {
       createElement: (tag: string) => {
         expect(tag).toBe("canvas");
-        const loseContext = vi.fn();
+        const listeners = new Map<string, Set<(event: unknown) => void>>();
         const canvas: FakeCanvas = {
           dataset: {},
           style: {
@@ -60,17 +63,24 @@ function createFakeDomHost(
           width: 0,
           height: 0,
           tabIndex: 0,
+          isConnected: true,
           removed: false,
-          loseContext,
-          getContext: vi.fn((type: string) =>
-            type === "webgl2"
-              ? {
-                  getExtension: (name: string) =>
-                    name === "WEBGL_lose_context" ? { loseContext } : null,
-                }
-              : null,
-          ),
+          emit(type: string, event: unknown): void {
+            for (const cb of listeners.get(type) ?? []) {
+              cb(event);
+            }
+          },
+          addEventListener: vi.fn((type: string, cb: (event: unknown) => void) => {
+            const set = listeners.get(type) ?? new Set();
+            set.add(cb);
+            listeners.set(type, set);
+          }),
+          removeEventListener: vi.fn((type: string, cb: (event: unknown) => void) => {
+            listeners.get(type)?.delete(cb);
+          }),
+          getContext: vi.fn(() => null),
           remove: vi.fn(() => {
+            canvas.isConnected = false;
             canvas.removed = true;
           }),
         };
@@ -91,6 +101,7 @@ function installFakeWindow(
   width = 1280,
   height = 720,
   devicePixelRatio = 1,
+  options?: { readonly xboxHost?: boolean },
 ): {
   emit(type: string, event: unknown): void;
   setViewport(nextWidth: number, nextHeight: number, nextDpr?: number): void;
@@ -104,6 +115,17 @@ function installFakeWindow(
     innerWidth: width,
     innerHeight: height,
     devicePixelRatio,
+    ...(options?.xboxHost
+      ? {
+          chrome: {
+            webview: {
+              postMessage: vi.fn(),
+              addEventListener: vi.fn(),
+              removeEventListener: vi.fn(),
+            },
+          },
+        }
+      : {}),
     addEventListener: vi.fn((type: string, cb: (event: unknown) => void) => {
       const set = listeners.get(type) ?? new Set();
       set.add(cb);
@@ -241,7 +263,10 @@ describe("mountBabylonGame (with real Babylon NullEngine)", () => {
     expect(canvas?.dataset["gameId"]).toBe("test-3d");
     expect(canvas?.style.width).toBe("1920px");
     expect(canvas?.style.height).toBe("1080px");
-    expect(scalingSpy).toHaveBeenCalledWith(0.5);
+    // Desktop 1920x1080 @ 2x is capped at 2560x1440 (effective pixelRatio 4/3 -> scaling 0.75)
+    expect(canvas?.width).toBe(2560);
+    expect(canvas?.height).toBe(1440);
+    expect(scalingSpy).toHaveBeenCalledWith(0.75);
 
     handle.start();
     // Calling start twice is a no-op
@@ -266,23 +291,30 @@ describe("mountBabylonGame (with real Babylon NullEngine)", () => {
     expect(resizeSpy).toHaveBeenCalledOnce();
     expect(onResize).toHaveBeenCalledWith(1024, 576);
 
-    // Idempotent dispose cleans up everything once
+    // Idempotent dispose cleans up everything once and zeroes canvas backing buffer
     handle.dispose();
     handle.dispose();
 
     expect(onDispose).toHaveBeenCalledOnce();
     expect(disposeEngineSpy).toHaveBeenCalledOnce();
-    expect(canvas?.loseContext).toHaveBeenCalledOnce();
+    expect(canvas?.width).toBe(0);
+    expect(canvas?.height).toBe(0);
+    expect(canvas?.getContext).not.toHaveBeenCalled();
     expect(canvas?.removed).toBe(true);
+    expect(canvas?.removeEventListener).toHaveBeenCalledWith(
+      "webglcontextlost",
+      expect.any(Function),
+    );
     expect(container.style.cursor).toBe("default");
     input.dispose();
   });
 
-  it("clamps backing buffer to native viewport resolution across 1080p, 4K, Retina, and 720p displays", () => {
+  it("caps backing buffer to 2560x1440 on desktop and 1920x1080 on Xbox UWP across displays", () => {
     const cases: readonly {
       width: number;
       height: number;
       dpr: number;
+      xboxHost?: boolean;
       expectedCanvasW: number;
       expectedCanvasH: number;
       expectedScaling: number;
@@ -299,17 +331,35 @@ describe("mountBabylonGame (with real Babylon NullEngine)", () => {
         width: 3840,
         height: 2160,
         dpr: 1,
-        expectedCanvasW: 3840,
-        expectedCanvasH: 2160,
-        expectedScaling: 1,
+        expectedCanvasW: 2560,
+        expectedCanvasH: 1440,
+        expectedScaling: 1.5,
       },
       {
         width: 1920,
         height: 1080,
         dpr: 2,
-        expectedCanvasW: 3840,
-        expectedCanvasH: 2160,
-        expectedScaling: 0.5,
+        expectedCanvasW: 2560,
+        expectedCanvasH: 1440,
+        expectedScaling: 0.75,
+      },
+      {
+        width: 3840,
+        height: 2160,
+        dpr: 1,
+        xboxHost: true,
+        expectedCanvasW: 1920,
+        expectedCanvasH: 1080,
+        expectedScaling: 2,
+      },
+      {
+        width: 1920,
+        height: 1080,
+        dpr: 2,
+        xboxHost: true,
+        expectedCanvasW: 1920,
+        expectedCanvasH: 1080,
+        expectedScaling: 1,
       },
       {
         width: 1280,
@@ -330,7 +380,7 @@ describe("mountBabylonGame (with real Babylon NullEngine)", () => {
     ];
 
     for (const c of cases) {
-      installFakeWindow(c.width, c.height, c.dpr);
+      installFakeWindow(c.width, c.height, c.dpr, { xboxHost: c.xboxHost });
       const { container, getCreatedCanvas } = createFakeDomHost(0, 0);
       const input = new SharedInput();
       const manual = createManualNullEngine();
@@ -359,6 +409,102 @@ describe("mountBabylonGame (with real Babylon NullEngine)", () => {
       expect(scalingSpy).toHaveBeenCalledWith(c.expectedScaling);
 
       handle.dispose();
+      input.dispose();
+    }
+  });
+
+  it("aborts immediately before allocating canvas or engine when context.isCancelled() is true", () => {
+    installFakeWindow(1280, 720, 1);
+    const { container, getCreatedCanvas } = createFakeDomHost(1280, 720);
+    const input = new SharedInput();
+    const engineFactory = vi.fn();
+    const setup = vi.fn();
+
+    const handle = mountBabylonGame(
+      container,
+      {
+        input,
+        pollInput: () => input.poll(),
+        returnToLauncher: vi.fn(),
+        isCancelled: () => true,
+      },
+      {
+        gameId: "cancelled-3d",
+        engineFactory,
+        setup,
+      },
+    );
+
+    expect(getCreatedCanvas()).toBeNull();
+    expect(engineFactory).not.toHaveBeenCalled();
+    expect(setup).not.toHaveBeenCalled();
+    expect(() => {
+      handle.start();
+      handle.dispose();
+    }).not.toThrow();
+    input.dispose();
+  });
+
+  it("disables Babylon pointer picking, handles webglcontextlost cleanly, and preserves body cursor when canvas was already detached", () => {
+    installFakeWindow(1280, 720, 1);
+    const { container, getCreatedCanvas } = createFakeDomHost(1280, 720);
+    const input = new SharedInput();
+    const manual = createManualNullEngine();
+    const returnToLauncher = vi.fn();
+    const fakeDocument = {
+      body: { style: { cursor: "none" } },
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    const originalDocument = globalThis.document;
+    Object.defineProperty(globalThis, "document", {
+      configurable: true,
+      value: fakeDocument,
+    });
+
+    try {
+      let pickingFlags: readonly boolean[] = [];
+      const handle = mountBabylonGame(
+        container,
+        {
+          input,
+          pollInput: () => input.poll(),
+          returnToLauncher,
+        },
+        {
+          gameId: "picking-and-context-loss",
+          engineFactory: () => manual.engine,
+          setup({ scene }) {
+            pickingFlags = [
+              scene.skipPointerMovePicking,
+              scene.skipPointerDownPicking,
+              scene.skipPointerUpPicking,
+            ];
+            new FreeCamera("cam", new Vector3(0, 1, -5), scene);
+            return undefined;
+          },
+        },
+      );
+
+      expect(pickingFlags).toEqual([true, true, true]);
+
+      const canvas = getCreatedCanvas();
+      const preventDefault = vi.fn();
+      canvas?.emit("webglcontextlost", { preventDefault });
+      expect(preventDefault).toHaveBeenCalledOnce();
+      expect(returnToLauncher).toHaveBeenCalledOnce();
+
+      // Simulate stale detached wrapper: disposing does NOT clobber active document.body.style.cursor
+      if (canvas) {
+        canvas.isConnected = false;
+      }
+      handle.dispose();
+      expect(fakeDocument.body.style.cursor).toBe("none");
+    } finally {
+      Object.defineProperty(globalThis, "document", {
+        configurable: true,
+        value: originalDocument,
+      });
       input.dispose();
     }
   });

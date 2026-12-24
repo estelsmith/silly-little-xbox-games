@@ -7,6 +7,7 @@ import { runAssetPipeline } from "../scripts/assets/compiler.ts";
 import {
   computeModelSourceHash,
   generateModelsModuleCode,
+  parseExistingSourceHashes,
   resolveBlenderBinary,
   runModelAssetPipeline,
 } from "../scripts/assets3d/compiler.ts";
@@ -134,6 +135,7 @@ describe("3D model manifest validation", () => {
     expect(mower?.decimateRatio).toBe(1);
     expect(mower?.flatShading).toBe(false);
     expect(mower?.exportAnimations).toBe(false);
+    expect(mower?.doubleSidedMaterials).toEqual([]);
 
     const arena = manifest.models[1];
     expect(arena?.maxTriangles).toBe(25000);
@@ -226,7 +228,9 @@ describe("GLB binary parser and budget auditing", () => {
     expect(info.meshCount).toBe(1);
     expect(info.primitiveCount).toBe(1);
     expect(info.triangleCount).toBe(240);
+    expect(info.sceneTriangleCount).toBe(240);
     expect(info.vertexCount).toBe(24);
+    expect(info.sceneVertexCount).toBe(24);
     expect(info.materialCount).toBe(4);
     expect(info.animationNames).toEqual(["Drive", "Idle"]);
     expect(info.nodeNames).toEqual(["MowerRoot"]);
@@ -254,6 +258,64 @@ describe("GLB binary parser and budget auditing", () => {
     const badLength = Buffer.from(stripGlb);
     badLength.writeUInt32LE(999999, 8);
     expect(() => parseGlbMetadata(badLength)).toThrow(/does not match/);
+
+    // Validate optional BIN chunk header/length and embedded buffers[0].byteLength
+    const validWithBin = buildSyntheticGlb(
+      {
+        asset: { version: "2.0" },
+        buffers: [{ byteLength: 12 }],
+        meshes: [{ primitives: [{ attributes: { POSITION: 0 }, mode: 4 }] }],
+        accessors: [{ count: 3, min: [0, 0, 0], max: [1, 1, 1] }],
+      },
+      new Uint8Array(12),
+    );
+    expect(parseGlbMetadata(validWithBin).triangleCount).toBe(1);
+
+    // Wrong BIN chunk type fails
+    const badBinType = Buffer.from(validWithBin);
+    const jsonLen = badBinType.readUInt32LE(12);
+    badBinType.writeUInt32LE(0xdeadbeef, 20 + jsonLen + 4);
+    expect(() => parseGlbMetadata(badBinType)).toThrow(/second chunk is not BIN/);
+
+    // buffers[0].byteLength exceeding BIN chunk length fails
+    const truncatedBuf = buildSyntheticGlb(
+      {
+        asset: { version: "2.0" },
+        buffers: [{ byteLength: 64 }],
+        meshes: [{ primitives: [{ attributes: { POSITION: 0 }, mode: 4 }] }],
+        accessors: [{ count: 3, min: [0, 0, 0], max: [1, 1, 1] }],
+      },
+      new Uint8Array(12),
+    );
+    expect(() => parseGlbMetadata(truncatedBuf)).toThrow(/exceeds BIN chunk length/);
+
+    // Multi-instance scene nodes accumulate sceneTriangleCount and trigger triangle budget
+    const instancedGlb = buildSyntheticGlb({
+      asset: { version: "2.0" },
+      scene: 0,
+      scenes: [{ nodes: [0, 1] }],
+      nodes: [
+        { name: "CopyA", mesh: 0 },
+        { name: "CopyB", mesh: 0 },
+      ],
+      meshes: [
+        {
+          name: "SharedMesh",
+          primitives: [{ attributes: { POSITION: 0 }, indices: 1, mode: 4 }],
+        },
+      ],
+      accessors: [{ count: 24, min: [0, 0, 0], max: [1, 1, 1] }, { count: 300 }],
+    });
+    const instancedInfo = parseGlbMetadata(instancedGlb);
+    expect(instancedInfo.triangleCount).toBe(100);
+    expect(instancedInfo.sceneTriangleCount).toBe(200);
+    const instancedBudget = auditGlbBudgets(instancedInfo, {
+      label: "instanced",
+      maxTriangles: 150,
+      maxBytes: 65536,
+      maxMaterials: 4,
+    });
+    expect(instancedBudget.some((e) => e.includes("200 exceeds maxTriangles"))).toBe(true);
   });
 
   it("flags exceeded triangle, byte, material, and missing animation budgets", () => {
@@ -380,6 +442,163 @@ describe("3D model contact sheet and check-mode pipeline", () => {
     const untracked = await runModelAssetPipeline({ rootDir, mode: "check" });
     expect(untracked.ok).toBe(false);
     expect(untracked.errors.some((e) => e.includes("Untracked 3D model"))).toBe(true);
+  });
+
+  it("canonicalizes params keys and hashes blender_runner.py in computeModelSourceHash", () => {
+    const rootDir = createTempWorkspace();
+    const gameSrcDir = path.join(rootDir, "assets-src", "demo");
+    fs.mkdirSync(path.join(gameSrcDir, "models"), { recursive: true });
+    fs.writeFileSync(path.join(gameSrcDir, "models", "prop.py"), "def build_model(b, p): pass\n");
+    const runnerA = path.join(rootDir, "runner_a.py");
+    const runnerB = path.join(rootDir, "runner_b.py");
+    fs.writeFileSync(runnerA, "# runner v1\n");
+    fs.writeFileSync(runnerB, "# runner v2\n");
+
+    const manifestA = validateGameModelManifest(
+      {
+        version: 1,
+        gameId: "demo",
+        models: [
+          {
+            id: "crate",
+            kind: "prop",
+            source: "models/prop.py",
+            params: { b: 2, a: { y: 1, x: 0 } },
+          },
+        ],
+      },
+      "demo",
+    );
+    const manifestB = validateGameModelManifest(
+      {
+        version: 1,
+        gameId: "demo",
+        models: [
+          {
+            id: "crate",
+            kind: "prop",
+            source: "models/prop.py",
+            params: { a: { x: 0, y: 1 }, b: 2 },
+          },
+        ],
+      },
+      "demo",
+    );
+
+    const entryA = manifestA.models[0];
+    const entryB = manifestB.models[0];
+    expect(entryA).toBeDefined();
+    expect(entryB).toBeDefined();
+    if (!entryA || !entryB) return;
+    expect(computeModelSourceHash(gameSrcDir, entryA, runnerA)).toBe(
+      computeModelSourceHash(gameSrcDir, entryB, runnerA),
+    );
+    expect(computeModelSourceHash(gameSrcDir, entryA, runnerA)).not.toBe(
+      computeModelSourceHash(gameSrcDir, entryA, runnerB),
+    );
+  });
+
+  it("preserves skipped sibling @source-hash values during assets3d:build --asset <id>", async () => {
+    const rootDir = createTempWorkspace();
+    const gameSrcDir = path.join(rootDir, "assets-src", "shared-game");
+    const gameOutAssetsDir = path.join(rootDir, "src", "games", "shared-game", "assets");
+    fs.mkdirSync(path.join(gameSrcDir, "models"), { recursive: true });
+    fs.mkdirSync(gameOutAssetsDir, { recursive: true });
+    fs.mkdirSync(path.join(rootDir, "scripts", "assets3d"), { recursive: true });
+    fs.writeFileSync(path.join(rootDir, "scripts", "assets3d", "blender_runner.py"), "# dummy\n");
+
+    const sharedPy = path.join(gameSrcDir, "models", "shared.py");
+    fs.writeFileSync(sharedPy, "# v1\n", "utf8");
+
+    const rawManifest = {
+      version: 1,
+      gameId: "shared-game",
+      models: [
+        { id: "prop-a", kind: "prop", source: "models/shared.py", params: { variant: "a" } },
+        { id: "prop-b", kind: "prop", source: "models/shared.py", params: { variant: "b" } },
+      ],
+    };
+    fs.writeFileSync(path.join(gameSrcDir, "models.json"), JSON.stringify(rawManifest), "utf8");
+
+    const glb = makeSampleBoxGlb({ triangleCount: 12, materialCount: 1 });
+    fs.writeFileSync(path.join(gameOutAssetsDir, "prop-a.glb"), glb);
+    fs.writeFileSync(path.join(gameOutAssetsDir, "prop-b.glb"), glb);
+
+    const manifest = validateGameModelManifest(rawManifest, "shared-game");
+    const entry0 = manifest.models[0];
+    const entry1 = manifest.models[1];
+    expect(entry0).toBeDefined();
+    expect(entry1).toBeDefined();
+    if (!entry0 || !entry1) return;
+    const hashA1 = computeModelSourceHash(gameSrcDir, entry0);
+    const hashB1 = computeModelSourceHash(gameSrcDir, entry1);
+
+    const initialCode = await generateModelsModuleCode(
+      manifest,
+      manifest.models.map((entry, idx) => ({
+        entry,
+        filename: `${entry.id}.glb`,
+        relativeImport: `./${entry.id}.glb`,
+        sourceHash: idx === 0 ? hashA1 : hashB1,
+        inspection: parseGlbMetadata(glb),
+      })),
+      rootDir,
+    );
+    fs.writeFileSync(path.join(gameOutAssetsDir, "models.generated.ts"), initialCode, "utf8");
+
+    // Create a tiny fake Blender script that writes a valid GLB + 4 PNG views from config.json
+    const viewPng = await sharp({
+      create: { width: 16, height: 16, channels: 4, background: { r: 20, g: 40, b: 60, alpha: 1 } },
+    })
+      .png()
+      .toBuffer();
+    const fakeGlbTemplate = path.join(rootDir, "template.glb");
+    const fakeViewTemplate = path.join(rootDir, "view.png");
+    fs.writeFileSync(fakeGlbTemplate, glb);
+    fs.writeFileSync(fakeViewTemplate, viewPng);
+
+    const fakeBlender = path.join(rootDir, "fake-blender.mjs");
+    fs.writeFileSync(
+      fakeBlender,
+      `#!/usr/bin/env node
+import fs from "node:fs";
+import path from "node:path";
+const cfgPath = process.argv[process.argv.indexOf("--") + 1];
+const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+fs.copyFileSync(${JSON.stringify(fakeGlbTemplate)}, cfg.outGlbPath);
+for (const slug of ["hero_front", "hero_rear", "side_profile", "top_view"]) {
+  fs.copyFileSync(${JSON.stringify(fakeViewTemplate)}, path.join(cfg.viewsDir, slug + ".png"));
+}
+`,
+      { mode: 0o755 },
+    );
+
+    // Edit shared.py and rebuild ONLY prop-a
+    fs.writeFileSync(sharedPy, "# v2 modified\n", "utf8");
+    const partialBuild = await runModelAssetPipeline({
+      rootDir,
+      mode: "build",
+      gameFilter: "shared-game",
+      assetFilter: "prop-a",
+      blenderBin: fakeBlender,
+    });
+    expect(partialBuild.ok).toBe(true);
+
+    const updatedCode = fs.readFileSync(path.join(gameOutAssetsDir, "models.generated.ts"), "utf8");
+    const hashesAfter = parseExistingSourceHashes(updatedCode);
+    const hashA2 = computeModelSourceHash(gameSrcDir, entry0);
+    expect(hashesAfter.get("prop-a")).toBe(hashA2);
+    // Sibling prop-b MUST retain its old v1 hash rather than getting stamped with v2!
+    expect(hashesAfter.get("prop-b")).toBe(hashB1);
+
+    // Check mode MUST catch unrebuilt prop-b as out of sync
+    const checkStale = await runModelAssetPipeline({
+      rootDir,
+      mode: "check",
+      gameFilter: "shared-game",
+    });
+    expect(checkStale.ok).toBe(false);
+    expect(checkStale.errors.some((e) => e.includes("out of sync"))).toBe(true);
   });
 
   it("resolves explicit executable Blender binaries via resolveBlenderBinary", () => {

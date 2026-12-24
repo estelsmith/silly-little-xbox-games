@@ -8,7 +8,7 @@ import {
   type InputReader,
 } from "../../../shared/input.ts";
 import { installCanvasMock } from "../../../../tests/helpers/canvasMock.ts";
-import { isLiveActor } from "../../../shared/poolable.ts";
+import { PoolableComponent, isLiveActor } from "../../../shared/poolable.ts";
 import { ProjectileComponent } from "../components/projectileComponent.ts";
 import { MAX_SPEED_MPH, MIN_SPEED_MPH } from "../config.ts";
 import { createHighwayInterceptorScene } from "../index.ts";
@@ -351,14 +351,36 @@ describe("HighwayInterceptorScene lifecycle, overlays & debug bridge", () => {
     expect(controlsCanvasBefore).toBeDefined();
     expect(tipsCanvasBefore).toBeDefined();
 
-    // Unpause and Pause again does not duplicate the guide card actors or rebuild canvases
+    // Unpausing releases the @2x pause guide cards to reclaim RAM; pausing again rebuilds without duplicating actors
     h.setJustPressed({ pause: true });
     h.scene.onPreUpdate();
+    expect(controlsCard?.graphics.current).toBeUndefined();
+    expect(tipsCard?.graphics.current).toBeUndefined();
     h.setJustPressed({ pause: true });
     h.scene.onPreUpdate();
     expect(h.scene.actors.filter((a) => a.name === "pause-controls-card")).toHaveLength(1);
     expect(h.scene.actors.filter((a) => a.name === "pause-tips-card")).toHaveLength(1);
-    expect(controlsCard?.graphics.current).toBe(controlsCanvasBefore);
+    expect(controlsCard?.graphics.current).toBeDefined();
+    expect(tipsCard?.graphics.current).toBeDefined();
+    expect(controlsCard?.graphics.current).not.toBe(controlsCanvasBefore);
+
+    // Game Over while paused also releases the @2x pause guide cards
+    h.debug.invoke("triggerGameOver");
+    expect(controlsCard?.graphics.current).toBeUndefined();
+    expect(tipsCard?.graphics.current).toBeUndefined();
+    h.debug.invoke("resetMatch");
+    h.setJustPressed({ pause: true });
+    h.scene.onPreUpdate();
+    expect(controlsCard?.graphics.current).toBeDefined();
+    h.debug.invoke("resetMatch");
+    expect(controlsCard?.graphics.current).toBeUndefined();
+    expect(tipsCard?.graphics.current).toBeUndefined();
+
+    // Pause again before deactivate check
+    h.setJustPressed({ pause: true });
+    h.scene.onPreUpdate();
+    expect(controlsCard?.graphics.current).toBeDefined();
+    expect(tipsCard?.graphics.current).toBeDefined();
 
     // 2. onDeactivate clears the scene, detaches player/pooled/pause-card graphics and disposes buttons
     const player = h.scene.actors.find((a) => a.name === "highway-player");
@@ -628,17 +650,93 @@ describe("HighwayInterceptorScene lifecycle, overlays & debug bridge", () => {
     hud.sync(state);
     expect(speedLabel?.text).toBe("102 MPH");
 
-    // Advancing past 60ms flushes pending 1 MPH change
+    // Staying steady at 103 MPH past 60ms flushes the pending 1 MPH change (never sticks 1 MPH off!)
+    state.elapsedSec = 0.07;
+    hud.sync(state);
+    expect(speedLabel?.text).toBe("103 MPH");
+
+    // Another 1 MPH delta within 20ms flushes immediately when paused
     state.speedMph = 104;
-    state.elapsedSec = 0.08;
+    state.elapsedSec = 0.085;
+    hud.sync(state);
+    expect(speedLabel?.text).toBe("103 MPH");
+    state.isPaused = true;
     hud.sync(state);
     expect(speedLabel?.text).toBe("104 MPH");
+    state.isPaused = false;
 
     // >= 2 MPH jump updates immediately even within 16ms
     state.speedMph = 107;
     state.elapsedSec = 0.096;
     hud.sync(state);
     expect(speedLabel?.text).toBe("107 MPH");
+
+    // Left and right HUD side panels share one Rectangle graphic instance
+    const sidePanels = hudScene.actors.filter(
+      (a) =>
+        a.z === 50 &&
+        a.pos.y === 92 &&
+        a.graphics.current instanceof Rectangle &&
+        a.graphics.current.width === 256,
+    );
+    expect(sidePanels).toHaveLength(2);
+    expect(sidePanels[0]?.graphics.current).toBe(sidePanels[1]?.graphics.current);
     hud.dispose();
+  });
+
+  it("optimizes player & pooled actors with staticMotion/forceOnScreen and clears ECS scratch arrays on reset and deactivate", () => {
+    const h = createTestHarness();
+    h.scene.onInitialize(h.fakeEngine);
+    h.scene.onActivate();
+
+    const player = h.scene.actors.find((a) => a.name === "highway-player");
+    expect(player).toBeDefined();
+    expect(player?.hasTag("ex.is_sleeping")).toBe(true);
+    expect(player?.graphics.forceOnScreen).toBe(true);
+
+    // Spawn traffic & fire guns, step a frame to populate ECS scratch arrays
+    const handle = h.debug.getActive();
+    handle?.actions?.spawnEnemy?.("switcher", 407.5, 300);
+    handle?.actions?.spawnCivilian?.("sedan_blue", 717.5, 340);
+    handle?.actions?.fireGuns?.();
+    h.debug.invoke("stepFrame", 16);
+
+    const liveProj = h.scene.actors.find((a) => isLiveActor(a) && a.has(ProjectileComponent));
+    expect(liveProj).toBeDefined();
+    expect(liveProj?.hasTag("ex.is_sleeping")).toBe(false);
+    expect(liveProj?.graphics.forceOnScreen).toBe(true);
+
+    const parkedProj = h.scene.actors.find(
+      (a) =>
+        a.has(ProjectileComponent) && a.has(PoolableComponent) && a.get(PoolableComponent).inPool,
+    );
+    expect(parkedProj).toBeDefined();
+    expect(parkedProj?.hasTag("ex.is_sleeping")).toBe(true);
+    expect(parkedProj?.graphics.forceOnScreen).toBe(true);
+
+    const internalScene = h.scene as unknown as {
+      aiSystem: { vehicles: unknown[] } | null;
+      collisionSystem: { enemies: unknown[]; civilians: unknown[] } | null;
+    };
+    expect(internalScene.aiSystem?.vehicles.length).toBeGreaterThan(0);
+    expect(internalScene.collisionSystem?.enemies.length).toBeGreaterThan(0);
+    expect(internalScene.collisionSystem?.civilians.length).toBeGreaterThan(0);
+
+    // resetMatch clears scratch arrays and re-sleeps released projectiles
+    h.debug.invoke("resetMatch");
+    expect(internalScene.aiSystem?.vehicles).toHaveLength(0);
+    expect(internalScene.collisionSystem?.enemies).toHaveLength(0);
+    expect(internalScene.collisionSystem?.civilians).toHaveLength(0);
+    expect(liveProj?.hasTag("ex.is_sleeping")).toBe(true);
+
+    // Repopulate and verify onDeactivate also clears scratch arrays
+    handle?.actions?.spawnEnemy?.("enforcer", 562.5, 300);
+    handle?.actions?.spawnCivilian?.("hatch_yellow", 872.5, 340);
+    h.debug.invoke("stepFrame", 16);
+    expect(internalScene.aiSystem?.vehicles.length).toBeGreaterThan(0);
+    h.scene.onDeactivate();
+    expect(internalScene.aiSystem?.vehicles).toHaveLength(0);
+    expect(internalScene.collisionSystem?.enemies).toHaveLength(0);
+    expect(internalScene.collisionSystem?.civilians).toHaveLength(0);
   });
 });

@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   BAR_COLLIDERS,
   BAR_SURFACES,
+  BIKER_BAR_LAYOUT,
+  getCeilingHeightAt,
   getFloorHeightAt,
   getStairHeightAt,
   getZoneAt,
@@ -428,5 +430,55 @@ describe("barLayout", () => {
     );
     expect(southPass.hitWall).toBe(false);
     expect(southPass.x).toBeCloseTo(-7.2, 2);
+  });
+
+  it("blocks kind === 'wall' (including Prison solitary bars) in combat LOS while keeping tables open", () => {
+    // Prison solitary divider at X = 1.85..2.05, Z = 11.6..15.5 has blocksSight: false, kind: "wall"
+    expect(hasLineOfSight(1.2, 1.2, 13.5, 2.8, 1.2, 13.5, PRISON_LEVEL.colliders, false)).toBe(
+      true,
+    );
+    expect(hasLineOfSight(1.2, 1.2, 13.5, 2.8, 1.2, 13.5, PRISON_LEVEL.colliders, true)).toBe(
+      false,
+    );
+
+    // Tables have blocksSight: false and kind: "table" -> remain open even with includeAllWalls
+    expect(hasLineOfSight(-3.6, 1.2, -6.0, -3.6, 1.2, -3.8, BIKER_BAR_LAYOUT.colliders, true)).toBe(
+      true,
+    );
+  });
+
+  it("computes overhead ceiling heights for bar canopy, backrooms, and mezzanine undersides", () => {
+    // Beneath Biker Bar hanging canopy (-5.6, -0.5)
+    expect(getCeilingHeightAt(-5.6, -0.5, 0.5, BIKER_BAR_LAYOUT)).toBeCloseTo(3.07, 2);
+    // Open Biker Bar main hall
+    expect(getCeilingHeightAt(0, -5, 0, BIKER_BAR_LAYOUT)).toBeCloseTo(6.4, 2);
+    // Biker Bar backroom
+    expect(getCeilingHeightAt(0, 11.5, 0, BIKER_BAR_LAYOUT)).toBeCloseTo(3.15, 2);
+    // Beneath Prison North Catwalk (0, 8.7) vs up on top of the catwalk (Y = 3.2)
+    expect(getCeilingHeightAt(0, 8.7, 0.8, PRISON_LEVEL)).toBeCloseTo(3.05, 2);
+    expect(getCeilingHeightAt(0, 8.7, 3.2, PRISON_LEVEL)).toBeCloseTo(7.0, 2);
+    // Prison kitchen/solitary backroom
+    expect(getCeilingHeightAt(0, 12.5, 0, PRISON_LEVEL)).toBeCloseTo(3.25, 2);
+    // Disco VIP office
+    expect(getCeilingHeightAt(0, 12.0, 0, DISCO_LEVEL)).toBeCloseTo(3.15, 2);
+  });
+
+  it("provides a climbable collider and walkable surface for Prison solitary bench", () => {
+    // Bench visual is at X = 5.02 (4.595..5.445), Z = 13.6 (12.5..14.7), height = 0.48
+    const blocked = resolveMovement(
+      4.1,
+      0,
+      13.6,
+      PLAYER_RADIUS,
+      5.0,
+      13.6,
+      PRISON_LEVEL.colliders,
+      false,
+      PRISON_LEVEL,
+    );
+    expect(blocked.hitWall).toBe(true);
+    expect(blocked.x).toBeLessThanOrEqual(4.595 - PLAYER_RADIUS + 0.02);
+
+    expect(getFloorHeightAt(5.02, 13.6, 0.3, PRISON_LEVEL)).toBeCloseTo(0.48, 2);
   });
 });

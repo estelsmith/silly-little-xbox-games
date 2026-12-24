@@ -1,4 +1,6 @@
+import { VertexBuffer } from "@babylonjs/core/Buffers/buffer";
 import { FreeCamera } from "@babylonjs/core/Cameras/freeCamera";
+import type { AbstractEngine } from "@babylonjs/core/Engines/abstractEngine";
 import { DirectionalLight } from "@babylonjs/core/Lights/directionalLight";
 import { HemisphericLight } from "@babylonjs/core/Lights/hemisphericLight";
 import { PointLight } from "@babylonjs/core/Lights/pointLight";
@@ -15,14 +17,17 @@ import { CreateTorus } from "@babylonjs/core/Meshes/Builders/torusBuilder";
 import "@babylonjs/core/Meshes/instancedMesh";
 import type { InstancedMesh } from "@babylonjs/core/Meshes/instancedMesh";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
-import { VertexBuffer } from "@babylonjs/core/Buffers/buffer";
 import "@babylonjs/core/Meshes/thinInstanceMesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
+import type { Observer } from "@babylonjs/core/Misc/observable";
 import { Scene } from "@babylonjs/core/scene";
 import type { ModelContainerLoader, ModelInstance } from "../../shared/modelAssets.ts";
 import {
   CHARGER_PAD_POS,
   DIG_HALF_EXTENT,
+  LAYER_SURFACE,
+  LAYER_UNDERGROUND,
+  LOOT_CATALOG,
   MAX_ACTIVE_LAMP_LIGHTS,
   MAX_PLACED_LAMPS,
   PLAYER_EYE_HEIGHT,
@@ -90,12 +95,29 @@ const CAVE_SKY = new Color4(0.03, 0.04, 0.07, 1);
 const DAY_FOG = new Color3(0.62, 0.84, 0.96);
 const CAVE_FOG = new Color3(0.04, 0.05, 0.09);
 const DEBRIS_POOL_SIZE = 36;
+const MAX_TERRAIN_LIGHTS = 3 + MAX_ACTIVE_LAMP_LIGHTS;
+const MAX_TOOL_LIGHTS = 6;
+const MIN_CHUNK_BUFFER_FLOATS = 1536;
 const UP_VECTOR = new Vector3(0, 1, 0);
 const X_AXIS = new Vector3(1, 0, 0);
 const IDENTITY_QUAT = Quaternion.Identity();
 const FLIP_X_QUAT = Quaternion.RotationAxis(X_AXIS, Math.PI);
-const LAYER_UNDERGROUND = 0x1;
-const LAYER_SURFACE = 0x2;
+const LOOT_SHAPES_BY_MODEL_IDS: Readonly<Record<LootShape, readonly DigModelId[]>> = (() => {
+  const grouped: Record<LootShape, DigModelId[]> = {
+    gem: [],
+    nugget: [],
+    artifact: [],
+    junk: [],
+    vault: ["loot-vault-811"],
+  };
+  for (const def of LOOT_CATALOG) {
+    const modelId = LOOT_ID_TO_MODEL_ID[def.id];
+    if (modelId) {
+      grouped[def.shape].push(modelId);
+    }
+  }
+  return grouped;
+})();
 const CLOUD_INITIAL_POSITIONS: readonly (readonly [number, number, number])[] = [
   [-14, 18, 16],
   [9, 21, 20],
@@ -241,38 +263,44 @@ export class WorldRenderer {
   private readonly lampLights: PointLight[] = [];
 
   private readonly terrainMaterial: StandardMaterial;
-  private readonly lampBulbMaterial: StandardMaterial;
-  private readonly dynamiteMaterial: StandardMaterial;
-  private readonly lootMaterial: StandardMaterial;
-  private readonly vaultLootMaterial: StandardMaterial;
+  private lampBulbMaterial: StandardMaterial | null;
+  private dynamiteMaterial: StandardMaterial | null;
+  private lootMaterial: StandardMaterial | null;
+  private vaultLootMaterial: StandardMaterial | null;
   private readonly chunkMeshes: Mesh[] = [];
+  private readonly chunkBufferCapacities: number[] = [];
+  private chunkPadPositions = new Float32Array(MIN_CHUNK_BUFFER_FLOATS);
+  private chunkPadNormals = new Float32Array(MIN_CHUNK_BUFFER_FLOATS);
+  private chunkPadColors = new Float32Array(MIN_CHUNK_BUFFER_FLOATS);
+  private readonly chunkBoundMin = new Vector3();
+  private readonly chunkBoundMax = new Vector3();
+  private contextRestoredObserver: Observer<AbstractEngine> | null = null;
 
   // Compiled 3D glTF model catalog + tracked ModelInstances
   private readonly models: DigModelCatalog;
   private readonly staticModelInstances: ModelInstance[] = [];
   private readonly fenceThinMeshes: Mesh[] = [];
-  private readonly toolModelInstances: ModelInstance[] = [];
+  private readonly toolModelInstances: (ModelInstance | null)[] = [];
   private readonly cloudModelInstances: ModelInstance[] = [];
   private readonly staticEnvironmentMeshes: Mesh[] = [];
   private readonly staticEnvironmentNodes: TransformNode[] = [];
   private readonly staticEnvironmentMaterials: StandardMaterial[] = [];
   private readonly fallbackBackyardMeshes: Mesh[] = [];
   private readonly fallbackBackyardMaterials: StandardMaterial[] = [];
-  private readonly fallbackToolNodes: TransformNode[] = [];
-  private readonly fallbackToolMaterials: StandardMaterial[] = [];
+  private readonly fallbackToolNodes: (TransformNode | null)[] = [];
+  private readonly fallbackToolMatTiers = new Map<StandardMaterial, readonly number[]>();
   private readonly fallbackCloudMeshes: Mesh[] = [];
   private readonly fallbackCloudMaterials: StandardMaterial[] = [];
   private staticUpgraded = false;
   private cloudsUpgraded = false;
-  private toolsUpgraded = false;
-  private dynamicUpgraded = false;
+  private readonly toolSlotUpgraded: boolean[] = [false, false, false, false];
+  private readonly toolSlotUsingGlb: boolean[] = [false, false, false, false];
 
   private readonly toolRoot: TransformNode;
-  private readonly toolModels: TransformNode[] = [];
-  private readonly drillSpinNodes: TransformNode[] = [];
+  private readonly toolModels: (TransformNode | null)[] = [];
+  private readonly drillSpinNodes: (TransformNode | null)[] = [null, null, null, null];
   private readonly glbSpinNodes: TransformNode[] = [];
   private activeToolTier = -1;
-  private usingGlbTools = false;
 
   private readonly targetRing: Mesh;
   private readonly targetRingMat: StandardMaterial;
@@ -284,12 +312,12 @@ export class WorldRenderer {
   private readonly lootModelInstances = new Map<string, ModelInstance>();
   private readonly pipeMeshes = new Map<string, Mesh>();
   private readonly pipeModelInstances = new Map<string, ModelInstance>();
-  private readonly dynamitePrototype: Mesh;
+  private dynamitePrototype: Mesh | null;
   private readonly dynamiteMeshes = new Map<string, InstancedMesh>();
   private readonly dynamiteModelInstances = new Map<string, ModelInstance>();
 
   // Placed Glow Lamps: glTF caged work-lantern instances (or fallback ThinInstance spheres)
-  private readonly lampMesh: Mesh;
+  private lampMesh: Mesh | null;
   private readonly lampMatrices = new Float32Array(MAX_PLACED_LAMPS * 16);
   private readonly syncedLampRefs: (PlacedLamp | undefined)[] = [];
   private readonly lampModelInstances = new Map<string, ModelInstance>();
@@ -371,7 +399,7 @@ export class WorldRenderer {
       const light = new PointLight(`glowLampLight_${String(i)}`, new Vector3(0, -100, 0), scene);
       light.diffuse = new Color3(1.0, 0.82, 0.45);
       light.specular = new Color3(0.35, 0.28, 0.16);
-      light.range = 10.5;
+      light.range = 12.5;
       light.intensity = 0;
       light.includeOnlyWithLayerMask = LAYER_UNDERGROUND;
       light.setEnabled(false);
@@ -381,8 +409,8 @@ export class WorldRenderer {
     // Shared vertex-colored terrain material & shared dynamic entity materials
     this.terrainMaterial = new StandardMaterial("terrainMat", scene);
     this.terrainMaterial.diffuseColor = Color3.White();
-    this.terrainMaterial.specularColor = new Color3(0.06, 0.06, 0.06);
-    this.terrainMaterial.maxSimultaneousLights = 11;
+    this.terrainMaterial.specularColor = Color3.Black();
+    this.terrainMaterial.maxSimultaneousLights = MAX_TERRAIN_LIGHTS;
 
     this.lampBulbMaterial = createSolidMat(
       "lampBulbMatShared",
@@ -398,7 +426,7 @@ export class WorldRenderer {
       new Color3(0.92, 0.16, 0.14),
       new Color3(0.45, 0.12, 0.04),
     );
-    this.dynamiteMaterial.maxSimultaneousLights = 11;
+    this.dynamiteMaterial.maxSimultaneousLights = MAX_TERRAIN_LIGHTS;
 
     this.lootMaterial = createSolidMat(
       "lootMatShared",
@@ -407,7 +435,7 @@ export class WorldRenderer {
       new Color3(0.45, 0.45, 0.45),
       new Color3(0.6, 0.6, 0.6),
     );
-    this.lootMaterial.maxSimultaneousLights = 11;
+    this.lootMaterial.maxSimultaneousLights = MAX_TERRAIN_LIGHTS;
 
     this.vaultLootMaterial = createSolidMat(
       "lootMatVault",
@@ -416,7 +444,7 @@ export class WorldRenderer {
       new Color3(0.75, 0.58, 0.12),
       new Color3(0.6, 0.6, 0.6),
     );
-    this.vaultLootMaterial.maxSimultaneousLights = 11;
+    this.vaultLootMaterial.maxSimultaneousLights = MAX_TERRAIN_LIGHTS;
 
     // Hidden prototype meshes for fallback hardware-instanced revealed loot
     this.buildLootPrototypes();
@@ -447,6 +475,7 @@ export class WorldRenderer {
       mesh.isUnIndexed = true;
       mesh.isPickable = false;
       this.chunkMeshes.push(mesh);
+      this.chunkBufferCapacities.push(0);
     }
 
     // Build backyard surface terrain, signs, beacons & initial synchronous fallback props
@@ -482,7 +511,7 @@ export class WorldRenderer {
 
     // Pre-allocate pooled 3D debris particles rendered via 1 ThinInstance mesh + 1 shared material
     this.debrisMaterial = createSolidMat("debrisMatShared", scene, Color3.White());
-    this.debrisMaterial.maxSimultaneousLights = 11;
+    this.debrisMaterial.maxSimultaneousLights = MAX_TERRAIN_LIGHTS;
     this.debrisMesh = CreateBox("debrisInstanced", { size: 0.16 }, scene);
     this.debrisMesh.material = this.debrisMaterial;
     this.debrisMesh.isPickable = false;
@@ -512,19 +541,27 @@ export class WorldRenderer {
       });
     }
 
-    // Load compiled Blender .glb models asynchronously and swap them into the scene once ready
+    // Load Wave 1 surface + starter tool .glb models immediately; lazy-load Wave 2 underground models on demand
     this.models = new DigModelCatalog(scene, {
       ...(options.modelLoader ? { loader: options.modelLoader } : {}),
       onSurfaceReady: () => {
         if (!this.disposed) {
-          this.upgradeSceneWithLoadedModels();
+          this.upgradeSurfaceModels();
         }
       },
-      onAllLoaded: () => {
+      onModelLoaded: (id) => {
         if (!this.disposed) {
-          this.upgradeSceneWithLoadedModels();
+          this.handleModelLoaded(id);
         }
       },
+    });
+
+    // Rebuild all voxel terrain chunks cleanly after WebGL context loss/restore (e.g. Xbox Quick Resume)
+    this.contextRestoredObserver = this.scene.getEngine().onContextRestoredObservable.add(() => {
+      if (this.disposed) {
+        return;
+      }
+      this.handleContextRestored();
     });
 
     this.lastWorldRevision = this.sim.worldRevision;
@@ -536,8 +573,26 @@ export class WorldRenderer {
     return this.models.isReady();
   }
 
+  areAllModelsLoaded(): boolean {
+    return this.models.isAllLoaded();
+  }
+
   getLoadedModelCount(): number {
     return this.models.loadedModelCount;
+  }
+
+  preloadAllModels(): Promise<void> {
+    return this.models.preloadAll();
+  }
+
+  private handleContextRestored(): void {
+    for (let i = 0; i < this.chunkMeshes.length; i += 1) {
+      const mesh = this.chunkMeshes[i];
+      mesh?.geometry?.dispose();
+      this.chunkBufferCapacities[i] = 0;
+    }
+    this.sim.world.markAllChunksDirty();
+    this.rebuildDirtyChunks();
   }
 
   private buildLootPrototypes(): void {
@@ -1075,9 +1130,14 @@ export class WorldRenderer {
       new Color3(0.2, 0.92, 0.58),
     );
     for (const mat of [woodMat, rustyMat, steelMat, drillYellowMat, darkMetalMat, plasmaGlowMat]) {
-      mat.maxSimultaneousLights = 11;
-      this.fallbackToolMaterials.push(mat);
+      mat.maxSimultaneousLights = MAX_TOOL_LIGHTS;
     }
+    this.fallbackToolMatTiers.set(woodMat, [0]);
+    this.fallbackToolMatTiers.set(rustyMat, [0]);
+    this.fallbackToolMatTiers.set(steelMat, [1, 2]);
+    this.fallbackToolMatTiers.set(darkMetalMat, [1, 3]);
+    this.fallbackToolMatTiers.set(drillYellowMat, [2]);
+    this.fallbackToolMatTiers.set(plasmaGlowMat, [3]);
 
     // Tier 0: Rusty Shovel
     const t0 = new TransformNode("toolTier0", this.scene);
@@ -1093,6 +1153,7 @@ export class WorldRenderer {
     b0.material = rustyMat;
     b0.parent = t0;
     this.toolModels.push(t0);
+    this.toolModelInstances.push(null);
     this.fallbackToolNodes.push(t0);
 
     // Tier 1: Steel Spade
@@ -1109,6 +1170,7 @@ export class WorldRenderer {
     b1.material = steelMat;
     b1.parent = t1;
     this.toolModels.push(t1);
+    this.toolModelInstances.push(null);
     this.fallbackToolNodes.push(t1);
 
     // Tier 2: Pneumatic Drill
@@ -1127,8 +1189,9 @@ export class WorldRenderer {
     bit2.position.set(0, 0.01, 0.35);
     bit2.material = steelMat;
     bit2.parent = t2;
-    this.drillSpinNodes.push(bit2);
+    this.drillSpinNodes[2] = bit2;
     this.toolModels.push(t2);
+    this.toolModelInstances.push(null);
     this.fallbackToolNodes.push(t2);
 
     // Tier 3: Plasma Bore
@@ -1148,12 +1211,135 @@ export class WorldRenderer {
     ring3.position.set(0, 0.02, 0.42);
     ring3.material = plasmaGlowMat;
     ring3.parent = t3;
-    this.drillSpinNodes.push(core3);
+    this.drillSpinNodes[3] = core3;
     this.toolModels.push(t3);
+    this.toolModelInstances.push(null);
     this.fallbackToolNodes.push(t3);
   }
 
-  private upgradeSceneWithLoadedModels(): void {
+  private upgradeToolSlot(tierIdx: number): void {
+    const id = TOOL_MODEL_IDS[tierIdx];
+    if (!id || this.toolSlotUpgraded[tierIdx] || !this.models.isLoaded(id)) {
+      return;
+    }
+    const inst = this.models.instantiate(id, {
+      namePrefix: `toolGlb_${String(tierIdx)}`,
+    });
+    if (!inst) {
+      return;
+    }
+    this.toolSlotUpgraded[tierIdx] = true;
+    this.toolSlotUsingGlb[tierIdx] = true;
+
+    const fallbackNode = this.fallbackToolNodes[tierIdx];
+    if (fallbackNode) {
+      fallbackNode.dispose(false, false);
+      this.fallbackToolNodes[tierIdx] = null;
+    }
+    this.drillSpinNodes[tierIdx] = null;
+
+    // Dispose any fallback tool material whose dependent tiers have all upgraded
+    for (const [mat, tiers] of this.fallbackToolMatTiers) {
+      if (tiers.every((t) => this.toolSlotUpgraded[t])) {
+        mat.dispose();
+        this.fallbackToolMatTiers.delete(mat);
+      }
+    }
+
+    inst.root.parent = this.toolRoot;
+    this.toolModelInstances[tierIdx] = inst;
+    this.toolModels[tierIdx] = inst.root;
+    for (const desc of inst.root.getDescendants(false)) {
+      if (
+        desc instanceof TransformNode &&
+        (desc.name.endsWith("_SpinBit") || desc.name.endsWith("_SpinCore"))
+      ) {
+        desc.rotationQuaternion = null;
+        this.glbSpinNodes.push(desc);
+      }
+    }
+    this.activeToolTier = -1;
+    this.setActiveToolTier(this.sim.shovelTierIdx);
+  }
+
+  private disposeReplacedFallbackDynamicAssets(id: DigModelId): void {
+    if (id === "glow-lamp") {
+      if (this.lampMesh) {
+        this.lampMesh.dispose();
+        this.lampMesh = null;
+      }
+      if (this.lampBulbMaterial) {
+        this.lampBulbMaterial.dispose();
+        this.lampBulbMaterial = null;
+      }
+      return;
+    }
+
+    if (id === "dynamite-bundle") {
+      if (this.dynamitePrototype) {
+        this.dynamitePrototype.dispose();
+        this.dynamitePrototype = null;
+      }
+      if (this.dynamiteMaterial) {
+        this.dynamiteMaterial.dispose();
+        this.dynamiteMaterial = null;
+      }
+      return;
+    }
+
+    if (id.startsWith("loot-")) {
+      const shapes: readonly LootShape[] = ["vault", "gem", "nugget", "artifact", "junk"];
+      for (const shape of shapes) {
+        const proto = this.lootPrototypes.get(shape);
+        if (!proto) continue;
+        const required = LOOT_SHAPES_BY_MODEL_IDS[shape];
+        if (required.every((modelId) => this.models.isLoaded(modelId))) {
+          proto.dispose();
+          this.lootPrototypes.delete(shape);
+          if (shape === "vault" && this.vaultLootMaterial) {
+            this.vaultLootMaterial.dispose();
+            this.vaultLootMaterial = null;
+          }
+        }
+      }
+      if (
+        this.lootMaterial &&
+        !this.lootPrototypes.has("gem") &&
+        !this.lootPrototypes.has("nugget") &&
+        !this.lootPrototypes.has("artifact") &&
+        !this.lootPrototypes.has("junk")
+      ) {
+        this.lootMaterial.dispose();
+        this.lootMaterial = null;
+      }
+    }
+  }
+
+  private handleModelLoaded(id: DigModelId): void {
+    const toolIdx = TOOL_MODEL_IDS.indexOf(id);
+    if (toolIdx >= 0) {
+      this.upgradeToolSlot(toolIdx);
+      return;
+    }
+
+    if (id === "fluffy-cloud") {
+      this.upgradeSurfaceModels();
+      return;
+    }
+
+    if (
+      id === "glow-lamp" ||
+      id === "dynamite-bundle" ||
+      id.startsWith("loot-") ||
+      id.startsWith("pipe-")
+    ) {
+      // Upgrade only fallback dynamic entities without touching in-flight debrisPool particles
+      this.syncDynamicWorld(0);
+      this.disposeReplacedFallbackDynamicAssets(id);
+    }
+  }
+
+  private upgradeSurfaceModels(): void {
     if (this.models.loadedModelCount === 0) {
       return;
     }
@@ -1219,53 +1405,9 @@ export class WorldRenderer {
       }
     }
 
-    // 3. Upgrade First-Person Digging Tool Viewmodels
-    const allToolsLoaded = TOOL_MODEL_IDS.every((id) => this.models.isLoaded(id));
-    if (!this.toolsUpgraded && allToolsLoaded) {
-      this.toolsUpgraded = true;
-      for (const node of this.fallbackToolNodes) {
-        node.dispose(false, false);
-      }
-      this.fallbackToolNodes.length = 0;
-      for (const mat of this.fallbackToolMaterials) {
-        mat.dispose();
-      }
-      this.fallbackToolMaterials.length = 0;
-      this.toolModels.length = 0;
-      this.drillSpinNodes.length = 0;
-      this.glbSpinNodes.length = 0;
-
-      for (let i = 0; i < TOOL_MODEL_IDS.length; i += 1) {
-        const id = TOOL_MODEL_IDS[i];
-        if (!id) continue;
-        const inst = this.models.instantiate(id, {
-          namePrefix: `toolGlb_${String(i)}`,
-        });
-        if (!inst) continue;
-        inst.root.parent = this.toolRoot;
-        this.toolModelInstances.push(inst);
-        this.toolModels.push(inst.root);
-
-        for (const desc of inst.root.getDescendants(false)) {
-          if (
-            desc instanceof TransformNode &&
-            (desc.name.endsWith("_SpinBit") || desc.name.endsWith("_SpinCore"))
-          ) {
-            desc.rotationQuaternion = null;
-            this.glbSpinNodes.push(desc);
-          }
-        }
-      }
-      this.usingGlbTools = true;
-      this.activeToolTier = -1;
-      this.setActiveToolTier(this.sim.shovelTierIdx);
-    }
-
-    // 4. Flush any dynamic fallback entities once all models finish loading
-    if (!this.dynamicUpgraded && this.models.isReady()) {
-      this.dynamicUpgraded = true;
-      this.flushDynamicWorld();
-      this.syncDynamicWorld(0);
+    // 3. Upgrade any loaded tool tiers
+    for (let i = 0; i < TOOL_MODEL_IDS.length; i += 1) {
+      this.upgradeToolSlot(i);
     }
   }
 
@@ -1440,6 +1582,19 @@ export class WorldRenderer {
     }
   }
 
+  private ensureChunkPadCapacity(requiredFloats: number): void {
+    if (requiredFloats <= this.chunkPadPositions.length) {
+      return;
+    }
+    let nextLen = this.chunkPadPositions.length;
+    while (nextLen < requiredFloats) {
+      nextLen *= 2;
+    }
+    this.chunkPadPositions = new Float32Array(nextLen);
+    this.chunkPadNormals = new Float32Array(nextLen);
+    this.chunkPadColors = new Float32Array(nextLen);
+  }
+
   rebuildDirtyChunks(): void {
     const dirty = this.sim.world.consumeDirtyChunks();
     if (dirty.length === 0) {
@@ -1454,16 +1609,68 @@ export class WorldRenderer {
       if (geom.triangleCount === 0) {
         mesh.geometry?.dispose();
         mesh.setEnabled(false);
+        this.chunkBufferCapacities[chunkIdx] = 0;
         continue;
       }
 
-      mesh.setVerticesData(VertexBuffer.PositionKind, geom.positions, false);
-      mesh.setVerticesData(VertexBuffer.NormalKind, geom.normals, false);
-      mesh.setVerticesData(VertexBuffer.ColorKind, geom.colors, false, 3);
-      mesh.geometry?.clearCachedData();
-      mesh.isUnIndexed = true;
-      mesh.setEnabled(true);
-      freezeStaticMesh(mesh);
+      const activeFloatCount = geom.positions.length;
+      const activeVertexCount = geom.triangleCount * 3;
+      const currentCapacity = this.chunkBufferCapacities[chunkIdx] ?? 0;
+
+      if (mesh.geometry && currentCapacity >= activeFloatCount) {
+        // Fast in-place dynamic VBO update (zero WebGL buffer/VAO churn)
+        mesh.geometry.updateVerticesDataDirectly(VertexBuffer.PositionKind, geom.positions, 0);
+        mesh.geometry.updateVerticesDataDirectly(VertexBuffer.NormalKind, geom.normals, 0);
+        mesh.geometry.updateVerticesDataDirectly(VertexBuffer.ColorKind, geom.colors, 0);
+        mesh.geometry.clearCachedData();
+        const subMesh = mesh.subMeshes[0];
+        if (subMesh) {
+          subMesh.verticesStart = 0;
+          subMesh.verticesCount = activeVertexCount;
+        }
+        mesh.setEnabled(true);
+      } else {
+        // Allocate pre-sized updatable buffers with headroom so subsequent digs update in-place
+        const nextCapacity = Math.max(
+          MIN_CHUNK_BUFFER_FLOATS,
+          Math.ceil((activeFloatCount * 1.5) / 9) * 9,
+        );
+        this.ensureChunkPadCapacity(nextCapacity);
+        this.chunkPadPositions.set(geom.positions, 0);
+        this.chunkPadNormals.set(geom.normals, 0);
+        this.chunkPadColors.set(geom.colors, 0);
+
+        mesh.setVerticesData(
+          VertexBuffer.PositionKind,
+          this.chunkPadPositions.subarray(0, nextCapacity),
+          true,
+        );
+        mesh.setVerticesData(
+          VertexBuffer.NormalKind,
+          this.chunkPadNormals.subarray(0, nextCapacity),
+          true,
+        );
+        mesh.setVerticesData(
+          VertexBuffer.ColorKind,
+          this.chunkPadColors.subarray(0, nextCapacity),
+          true,
+          3,
+        );
+        mesh.geometry?.clearCachedData();
+        mesh.isUnIndexed = true;
+        const subMesh = mesh.subMeshes[0];
+        if (subMesh) {
+          subMesh.verticesStart = 0;
+          subMesh.verticesCount = activeVertexCount;
+        }
+        const bounds = this.sim.world.getChunkWorldBounds(chunkIdx);
+        this.chunkBoundMin.set(bounds.minX, bounds.minY, bounds.minZ);
+        this.chunkBoundMax.set(bounds.maxX, bounds.maxY, bounds.maxZ);
+        mesh.buildBoundingInfo(this.chunkBoundMin, this.chunkBoundMax);
+        this.chunkBufferCapacities[chunkIdx] = nextCapacity;
+        mesh.setEnabled(true);
+        freezeStaticMesh(mesh);
+      }
     }
   }
 
@@ -1502,8 +1709,10 @@ export class WorldRenderer {
     this.lampModelInstances.clear();
 
     this.syncedLampRefs.length = 0;
-    this.lampMesh.thinInstanceCount = 0;
-    this.lampMesh.setEnabled(false);
+    if (this.lampMesh) {
+      this.lampMesh.thinInstanceCount = 0;
+      this.lampMesh.setEnabled(false);
+    }
     this.lastLightSortX = Number.NaN;
     this.lastLightSortY = Number.NaN;
     this.lastLightSortZ = Number.NaN;
@@ -1585,7 +1794,9 @@ export class WorldRenderer {
         }
       }
       for (const spinner of this.drillSpinNodes) {
-        spinner.rotation.y = 0;
+        if (spinner) {
+          spinner.rotation.y = 0;
+        }
       }
       for (const spinner of this.glbSpinNodes) {
         spinner.rotation.z = 0;
@@ -1608,7 +1819,7 @@ export class WorldRenderer {
     const camYaw = isTitleMenu ? PLAYER_SPAWN_YAW : this.sim.yaw;
     this.camera.rotation.set(-camPitch, camYaw, 0);
 
-    // 3. Dynamic depth-based sky, fog, sun & headlamp blending
+    // 3. Dynamic depth-based sky, fog, sun & fixed underground light pool
     const depth = isTitleMenu ? 0 : this.sim.getPlayerDepth();
     const darkFactor = clamp((depth - 1.2) / 10.5, 0, 1);
 
@@ -1623,13 +1834,39 @@ export class WorldRenderer {
     this.sunLight.intensity = lerp(0.95, 0.08, darkFactor);
     this.hemiLight.intensity = lerp(0.78, 0.16, darkFactor);
 
+    const undergroundPoolActive = !isTitleMenu && (depth > 0.5 || this.sim.placedLamps.length > 0);
     this.headlamp.position.set(eyeX, eyeY + 0.05, eyeZ);
     const headlampIntensity =
-      this.sim.headlampOwned && this.sim.headlampEnabled ? lerp(0.15, 1.45, darkFactor) : 0;
+      !isTitleMenu && this.sim.headlampOwned && this.sim.headlampEnabled
+        ? lerp(0.15, 1.45, darkFactor)
+        : 0;
     this.headlamp.intensity = headlampIntensity;
-    const headlampActive = headlampIntensity > 0.001;
+    const headlampActive = undergroundPoolActive || headlampIntensity > 0.001;
+    let lightsToggled = false;
     if (this.headlamp.isEnabled() !== headlampActive) {
       this.headlamp.setEnabled(headlampActive);
+      lightsToggled = true;
+    }
+    for (const light of this.lampLights) {
+      if (light.isEnabled() !== undergroundPoolActive) {
+        light.setEnabled(undergroundPoolActive);
+        if (!undergroundPoolActive) {
+          light.intensity = 0;
+        }
+        lightsToggled = true;
+      }
+    }
+    if (lightsToggled) {
+      this.models.resyncLightSources();
+    }
+
+    // Lazily request equipped tool tier & depth-band underground .glb models once gameplay starts
+    if (!isTitleMenu) {
+      const activeToolModel = TOOL_MODEL_IDS[this.sim.shovelTierIdx];
+      if (activeToolModel) {
+        this.models.requestModel(activeToolModel);
+      }
+      this.models.preloadDepthBand(depth);
     }
 
     // 4. First-person tool viewmodel tier, walk bob & swing animation (hidden on Main Menu)
@@ -1638,7 +1875,8 @@ export class WorldRenderer {
     const bobX = Math.sin(this.sim.walkPhase) * 0.018;
     const bobY = Math.abs(Math.cos(this.sim.walkPhase)) * 0.016;
     const swing = Math.sin(this.sim.swingAnim * Math.PI);
-    if (this.usingGlbTools) {
+    const activeUsesGlb = Boolean(this.toolSlotUsingGlb[this.sim.shovelTierIdx]);
+    if (activeUsesGlb) {
       this.toolRoot.position.set(0.36 + bobX, -0.3 - bobY - swing * 0.06, 0.56 + swing * 0.14);
       this.toolRoot.rotation.set(0.06 + swing * 0.48, -0.14 - swing * 0.18, 0);
     } else {
@@ -1648,7 +1886,9 @@ export class WorldRenderer {
     if (!worldChanged) {
       const spinSpeed = this.sim.swingAnim > 0.05 ? 18 : 2.5;
       for (const spinner of this.drillSpinNodes) {
-        spinner.rotation.y += animDt * spinSpeed;
+        if (spinner) {
+          spinner.rotation.y += animDt * spinSpeed;
+        }
       }
       for (const spinner of this.glbSpinNodes) {
         spinner.rotation.z += animDt * spinSpeed;
@@ -1740,6 +1980,9 @@ export class WorldRenderer {
           inst.root.rotation.y = this.elapsedTime * 1.6;
         }
       } else {
+        if (modelId) {
+          this.models.requestModel(modelId);
+        }
         let mesh = this.lootMeshes.get(item.uid);
         if (!mesh) {
           mesh = this.createLootMesh(item.uid, item.def.shape, item.def.color);
@@ -1786,28 +2029,37 @@ export class WorldRenderer {
             this.pipeModelInstances.set(pipe.spec.id, inst);
           }
         }
-      } else if (!this.pipeMeshes.has(pipe.spec.id)) {
-        const mat = createSolidMat(
-          `pipeMat_${pipe.spec.id}`,
-          this.scene,
-          new Color3(pipe.spec.color.r, pipe.spec.color.g, pipe.spec.color.b),
-          new Color3(pipe.spec.color.r * 0.25, pipe.spec.color.g * 0.25, pipe.spec.color.b * 0.25),
-        );
-        mat.maxSimultaneousLights = 11;
-        const mesh = CreateCylinder(
-          `pipe_${pipe.spec.id}`,
-          { height: 8.5, diameter: 0.34, tessellation: 10 },
-          this.scene,
-        );
-        mesh.position.set(pipe.pos.x, pipe.pos.y, pipe.pos.z);
-        if (pipe.spec.axis === "x") {
-          mesh.rotation.z = Math.PI / 2;
-        } else {
-          mesh.rotation.x = Math.PI / 2;
+      } else {
+        if (modelId) {
+          this.models.requestModel(modelId);
         }
-        mesh.material = mat;
-        freezeStaticMesh(mesh);
-        this.pipeMeshes.set(pipe.spec.id, mesh);
+        if (!this.pipeMeshes.has(pipe.spec.id)) {
+          const mat = createSolidMat(
+            `pipeMat_${pipe.spec.id}`,
+            this.scene,
+            new Color3(pipe.spec.color.r, pipe.spec.color.g, pipe.spec.color.b),
+            new Color3(
+              pipe.spec.color.r * 0.25,
+              pipe.spec.color.g * 0.25,
+              pipe.spec.color.b * 0.25,
+            ),
+          );
+          mat.maxSimultaneousLights = MAX_TERRAIN_LIGHTS;
+          const mesh = CreateCylinder(
+            `pipe_${pipe.spec.id}`,
+            { height: 8.5, diameter: 0.34, tessellation: 10 },
+            this.scene,
+          );
+          mesh.position.set(pipe.pos.x, pipe.pos.y, pipe.pos.z);
+          if (pipe.spec.axis === "x") {
+            mesh.rotation.z = Math.PI / 2;
+          } else {
+            mesh.rotation.x = Math.PI / 2;
+          }
+          mesh.material = mat;
+          freezeStaticMesh(mesh);
+          this.pipeMeshes.set(pipe.spec.id, mesh);
+        }
       }
     }
     for (const [id, mesh] of this.pipeMeshes) {
@@ -1840,7 +2092,7 @@ export class WorldRenderer {
     }
 
     if (this.models.isLoaded("glow-lamp")) {
-      if (this.lampMesh.isEnabled()) {
+      if (this.lampMesh && this.lampMesh.isEnabled()) {
         this.lampMesh.thinInstanceCount = 0;
         this.lampMesh.setEnabled(false);
         this.syncedLampRefs.length = 0;
@@ -1886,37 +2138,39 @@ export class WorldRenderer {
           }
         }
       }
-    } else if (lampsDirty) {
-      if (clampedLampCount === 0) {
-        this.syncedLampRefs.length = 0;
-        this.lampMesh.thinInstanceCount = 0;
-        this.lampMesh.setEnabled(false);
-      } else {
-        for (let i = 0; i < clampedLampCount; i += 1) {
-          const lamp = placedLamps[i];
-          if (!lamp) continue;
-          Matrix.TranslationToRef(lamp.pos.x, lamp.pos.y, lamp.pos.z, this.scratchMat);
-          this.scratchMat.copyToArray(this.lampMatrices, i * 16);
-          this.syncedLampRefs[i] = lamp;
-        }
-        this.syncedLampRefs.length = clampedLampCount;
-        this.lampMesh.thinInstanceCount = clampedLampCount;
-        this.lampMesh.thinInstanceBufferUpdated("matrix");
-        if (!this.lampMesh.isEnabled()) {
-          this.lampMesh.setEnabled(true);
+    } else {
+      if (clampedLampCount > 0) {
+        this.models.requestModel("glow-lamp");
+      }
+      if (lampsDirty && this.lampMesh) {
+        if (clampedLampCount === 0) {
+          this.syncedLampRefs.length = 0;
+          this.lampMesh.thinInstanceCount = 0;
+          this.lampMesh.setEnabled(false);
+        } else {
+          for (let i = 0; i < clampedLampCount; i += 1) {
+            const lamp = placedLamps[i];
+            if (!lamp) continue;
+            Matrix.TranslationToRef(lamp.pos.x, lamp.pos.y, lamp.pos.z, this.scratchMat);
+            this.scratchMat.copyToArray(this.lampMatrices, i * 16);
+            this.syncedLampRefs[i] = lamp;
+          }
+          this.syncedLampRefs.length = clampedLampCount;
+          this.lampMesh.thinInstanceCount = clampedLampCount;
+          this.lampMesh.thinInstanceBufferUpdated("matrix");
+          if (!this.lampMesh.isEnabled()) {
+            this.lampMesh.setEnabled(true);
+          }
         }
       }
     }
 
-    // Assign pooled PointLights to the nearest placed lamps (sorted nearest-first whenever lampCount > 1)
+    // Assign pooled PointLights to the nearest placed lamps (enable state stays fixed underground to prevent shader recompiles)
     if (lampCount === 0) {
       if (this.lastLightLampCount !== 0) {
         for (const light of this.lampLights) {
           if (light.intensity !== 0) {
             light.intensity = 0;
-          }
-          if (light.isEnabled()) {
-            light.setEnabled(false);
           }
         }
         this.lastLightLampCount = 0;
@@ -1935,16 +2189,8 @@ export class WorldRenderer {
           if (i === 0 && lamp) {
             light.position.set(lamp.pos.x, lamp.pos.y, lamp.pos.z);
             light.intensity = 1.25;
-            if (!light.isEnabled()) {
-              light.setEnabled(true);
-            }
-          } else {
-            if (light.intensity !== 0) {
-              light.intensity = 0;
-            }
-            if (light.isEnabled()) {
-              light.setEnabled(false);
-            }
+          } else if (light.intensity !== 0) {
+            light.intensity = 0;
           }
         }
         this.lastLightLampCount = 1;
@@ -1997,16 +2243,8 @@ export class WorldRenderer {
           if (entry) {
             light.position.set(entry.lamp.pos.x, entry.lamp.pos.y, entry.lamp.pos.z);
             light.intensity = 1.25;
-            if (!light.isEnabled()) {
-              light.setEnabled(true);
-            }
-          } else {
-            if (light.intensity !== 0) {
-              light.intensity = 0;
-            }
-            if (light.isEnabled()) {
-              light.setEnabled(false);
-            }
+          } else if (light.intensity !== 0) {
+            light.intensity = 0;
           }
         }
       }
@@ -2015,6 +2253,9 @@ export class WorldRenderer {
     // Active thrown dynamite sticks (3-stick .glb bundle or fallback cylinder)
     this.activeDynIds.clear();
     const useGlbDynamite = this.models.isLoaded("dynamite-bundle");
+    if (!useGlbDynamite && this.sim.activeDynamite.length > 0) {
+      this.models.requestModel("dynamite-bundle");
+    }
     for (const stick of this.sim.activeDynamite) {
       this.activeDynIds.add(stick.id);
       if (useGlbDynamite) {
@@ -2038,7 +2279,7 @@ export class WorldRenderer {
           inst.root.rotation.x += dt * 7;
           inst.root.rotation.z += dt * 5;
         }
-      } else {
+      } else if (this.dynamitePrototype) {
         let mesh = this.dynamiteMeshes.get(stick.id);
         if (!mesh) {
           mesh = this.dynamitePrototype.createInstance(stick.id);
@@ -2125,6 +2366,10 @@ export class WorldRenderer {
 
   dispose(): void {
     this.disposed = true;
+    if (this.contextRestoredObserver) {
+      this.scene.getEngine().onContextRestoredObservable.remove(this.contextRestoredObserver);
+      this.contextRestoredObserver = null;
+    }
     this.flushDynamicWorld();
     this.lampSortEntries.length = 0;
 
@@ -2141,7 +2386,7 @@ export class WorldRenderer {
     }
     this.cloudModelInstances.length = 0;
     for (const inst of this.toolModelInstances) {
-      inst.dispose();
+      inst?.dispose();
     }
     this.toolModelInstances.length = 0;
     this.cloudNodes.length = 0;
@@ -2164,13 +2409,13 @@ export class WorldRenderer {
     }
     this.fallbackCloudMaterials.length = 0;
     for (const node of this.fallbackToolNodes) {
-      node.dispose(false, false);
+      node?.dispose(false, false);
     }
     this.fallbackToolNodes.length = 0;
-    for (const mat of this.fallbackToolMaterials) {
+    for (const mat of this.fallbackToolMatTiers.keys()) {
       mat.dispose();
     }
-    this.fallbackToolMaterials.length = 0;
+    this.fallbackToolMatTiers.clear();
 
     this.shedSign.dispose();
     this.shedBeacon.dispose();
@@ -2193,18 +2438,25 @@ export class WorldRenderer {
       proto.dispose();
     }
     this.lootPrototypes.clear();
-    this.lootMaterial.dispose();
-    this.vaultLootMaterial.dispose();
-    this.dynamitePrototype.dispose();
-    this.dynamiteMaterial.dispose();
-    this.lampMesh.dispose();
-    this.lampBulbMaterial.dispose();
+    this.lootMaterial?.dispose();
+    this.lootMaterial = null;
+    this.vaultLootMaterial?.dispose();
+    this.vaultLootMaterial = null;
+    this.dynamitePrototype?.dispose();
+    this.dynamitePrototype = null;
+    this.dynamiteMaterial?.dispose();
+    this.dynamiteMaterial = null;
+    this.lampMesh?.dispose();
+    this.lampMesh = null;
+    this.lampBulbMaterial?.dispose();
+    this.lampBulbMaterial = null;
     this.debrisMesh.dispose();
     this.debrisMaterial.dispose();
     for (const mesh of this.chunkMeshes) {
       mesh.dispose();
     }
     this.chunkMeshes.length = 0;
+    this.chunkBufferCapacities.length = 0;
     this.terrainMaterial.dispose();
     this.targetRing.dispose();
     this.targetRingMat.dispose();

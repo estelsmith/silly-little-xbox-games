@@ -764,6 +764,30 @@ def build_model(bpy: Any, _params: dict[str, Any]) -> None:
             loc=(sx * 0.88, -0.66, 0.44),
             rot=(0.0, sx * -0.24, sx * 0.62),
         )
+    # Father's armored tank-commander helmet & brim (merged into TankTurretTrim — same pivot & material)
+    add_ellipsoid(
+        bm_turret_dark,
+        (0.172, 0.180, 0.092),
+        segments=8,
+        rings=4,
+        loc=(0.0, 0.092, 0.695),
+    )
+    add_box(
+        bm_turret_dark,
+        (0.25, 0.105, 0.030),
+        loc=(0.0, -0.052, 0.698),
+        rot=(0.14, 0.0, 0.0),
+    )
+    for sx in (-1.0, 1.0):
+        add_cone(
+            bm_turret_dark,
+            0.058,
+            0.048,
+            0.055,
+            segments=6,
+            loc=(sx * 0.168, 0.085, 0.652),
+            rot=(0.0, sx * (math.pi * 0.5), 0.0),
+        )
     new_mesh_object(bpy, "TankTurretTrim", bm_turret_dark, mat_dark, parent=turret_pivot)
 
     # Gunmetal turret details: turret base ring, smoke-grenade tubes, grab rails, whip radio antenna
@@ -797,6 +821,17 @@ def build_model(bpy: Any, _params: dict[str, Any]) -> None:
         loc=(-0.57, 0.95, 0.85),
         rot=(-0.14, -0.06, 0.0),
     )
+    # Father's bold dark aviator sunglasses & stern mustache (merged into TankTurretHardware — same pivot & material)
+    for sx in (-1.0, 1.0):
+        add_box(
+            bm_turret_metal,
+            (0.096, 0.040, 0.058),
+            loc=(sx * 0.062, -0.064, 0.656),
+            rot=(0.0, 0.0, sx * -0.14),
+        )
+        add_box(bm_turret_metal, (0.018, 0.155, 0.018), loc=(sx * 0.136, 0.018, 0.662))
+    add_box(bm_turret_metal, (0.056, 0.026, 0.018), loc=(0.0, -0.070, 0.668))
+    add_box(bm_turret_metal, (0.115, 0.028, 0.024), loc=(0.0, -0.060, 0.592))
     new_mesh_object(bpy, "TankTurretHardware", bm_turret_metal, mat_gunmetal, parent=turret_pivot)
 
     # Hazard yellow turret accent bars
@@ -822,8 +857,9 @@ def build_model(bpy: Any, _params: dict[str, Any]) -> None:
         height=0.09,
         segments=12,
     )
-    # Glowing optic lens on commander's forward sight
+    # Glowing optic lens on commander's forward sight + Father's golden officer helmet crest
     add_box(bm_cupola_core, (0.24, 0.04, 0.08), loc=(0.36, -0.70, 0.69))
+    add_box(bm_cupola_core, (0.105, 0.032, 0.036), loc=(0.0, -0.068, 0.728))
     new_mesh_object(bpy, "TankCupolaGoldCore", bm_cupola_core, mat_core_gold, parent=turret_pivot)
 
     # ------------------------------------------------------------------
@@ -861,57 +897,6 @@ def build_model(bpy: Any, _params: dict[str, Any]) -> None:
     for sx in (-1.0, 1.0):
         add_box(bm_father_skin, (0.034, 0.052, 0.066), loc=(sx * 0.150, 0.082, 0.642))
     new_mesh_object(bpy, "FatherHead", bm_father_skin, mat_skin, parent=turret_pivot)
-
-    # Father's bold dark aviator sunglasses & stern mustache/scowl accent
-    bm_father_shades = bmesh.new()
-    for sx in (-1.0, 1.0):
-        add_box(
-            bm_father_shades,
-            (0.096, 0.040, 0.058),
-            loc=(sx * 0.062, -0.064, 0.656),
-            rot=(0.0, 0.0, sx * -0.14),
-        )
-        # Temple arms
-        add_box(bm_father_shades, (0.018, 0.155, 0.018), loc=(sx * 0.136, 0.018, 0.662))
-    # Bridge bar
-    add_box(bm_father_shades, (0.056, 0.026, 0.018), loc=(0.0, -0.070, 0.668))
-    # Stern dark mustache / scowl bar
-    add_box(bm_father_shades, (0.115, 0.028, 0.024), loc=(0.0, -0.060, 0.592))
-    new_mesh_object(bpy, "FatherSunglasses", bm_father_shades, mat_gunmetal, parent=turret_pivot)
-
-    # Father's armored tank-commander helmet & brim (topped at z = 0.752, cleanly under hatch dome!)
-    bm_father_helmet = bmesh.new()
-    add_ellipsoid(
-        bm_father_helmet,
-        (0.172, 0.180, 0.092),
-        segments=8,
-        rings=4,
-        loc=(0.0, 0.092, 0.695),
-    )
-    # Chunky helmet visor bill facing -Y
-    add_box(
-        bm_father_helmet,
-        (0.25, 0.105, 0.030),
-        loc=(0.0, -0.052, 0.698),
-        rot=(0.14, 0.0, 0.0),
-    )
-    # Armored headset ear-cups on sides of helmet
-    for sx in (-1.0, 1.0):
-        add_cone(
-            bm_father_helmet,
-            0.058,
-            0.048,
-            0.055,
-            segments=6,
-            loc=(sx * 0.168, 0.085, 0.652),
-            rot=(0.0, sx * (math.pi * 0.5), 0.0),
-        )
-    new_mesh_object(bpy, "FatherHelmet", bm_father_helmet, mat_dark, parent=turret_pivot)
-
-    # Bold golden officer's crest bar on Father's helmet brow
-    bm_father_crest = bmesh.new()
-    add_box(bm_father_crest, (0.105, 0.032, 0.036), loc=(0.0, -0.068, 0.728))
-    new_mesh_object(bpy, "FatherHelmetCrest", bm_father_crest, mat_core_gold, parent=turret_pivot)
 
     # ==================================================================
     # 5. MAIN CANNON BARREL & MANTLET (BarrelPivot)

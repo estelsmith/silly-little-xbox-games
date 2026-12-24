@@ -1,5 +1,5 @@
 import "./styles/main.css";
-import { Color, DisplayMode, Engine, ImageFiltering, ImageSource } from "excalibur";
+import { Color, DisplayMode, Engine, FontCache, ImageFiltering, ImageSource } from "excalibur";
 import { games } from "./games/registry.ts";
 import { LauncherScene } from "./launcher/launcherScene.ts";
 import { SplashScene } from "./launcher/splashScene.ts";
@@ -49,16 +49,6 @@ const engine = new Engine({
   suppressPlayButton: true,
 });
 
-if (typeof window !== "undefined") {
-  window.addEventListener("resize", () => {
-    const nextRatio = getTargetPixelRatio();
-    if (Math.abs(engine.screen.pixelRatio - nextRatio) > 0.01) {
-      engine.screen.pixelRatioOverride = nextRatio;
-      engine.screen.applyResolutionAndViewport();
-    }
-  });
-}
-
 const debugEnabled = isDebugEnabled();
 const debug = debugEnabled ? new DebugRegistry() : undefined;
 const debugPanel = debug ? new DebugPanel(debug) : undefined;
@@ -95,18 +85,36 @@ const runtimeShell = new GameRuntimeShell({
   uiSounds: sounds,
   onSuspend: () => {
     engine.browser.pause();
+    FontCache.clearCache();
     const gc = getEngineGarbageCollector(engine);
     gc?.forceCollectAll();
     gc?.stop();
+    engine.canvas.width = 1;
+    engine.canvas.height = 1;
   },
   onResume: () => {
     engine.browser.resume();
+    engine.screen.pixelRatioOverride = getTargetPixelRatio();
+    engine.screen.applyResolutionAndViewport();
     const gc = getEngineGarbageCollector(engine);
     if (gc && !gc.isRunning) {
       gc.start();
     }
   },
 });
+
+if (typeof window !== "undefined") {
+  window.addEventListener("resize", () => {
+    if (runtimeShell.isCustomRuntimeActive()) {
+      return;
+    }
+    const nextRatio = getTargetPixelRatio();
+    if (Math.abs(engine.screen.pixelRatio - nextRatio) > 0.01) {
+      engine.screen.pixelRatioOverride = nextRatio;
+      engine.screen.applyResolutionAndViewport();
+    }
+  });
+}
 
 const debugSmokeEnabled = import.meta.env.DEV || import.meta.env.VITE_ENABLE_DEBUG === "true";
 
@@ -168,7 +176,11 @@ const loader = new XboxLoader(resourcesToPreload);
 engine.addScene(
   SPLASH_SCENE_KEY,
   new SplashScene(input, sounds, () => {
-    void engine.goToScene(LAUNCHER_SCENE_KEY);
+    void engine.goToScene(LAUNCHER_SCENE_KEY).then(() => {
+      if (engine.currentSceneName === LAUNCHER_SCENE_KEY) {
+        engine.removeScene(SPLASH_SCENE_KEY);
+      }
+    });
   }),
 );
 

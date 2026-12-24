@@ -960,11 +960,12 @@ export class DigHud {
     const batCap = this.sim.getBatteryTier().capacity;
     const batPct = Math.max(0, Math.min(100, Math.round((this.sim.battery / batCap) * 100)));
     const onCharger = this.sim.onChargerPad;
-    if ((batPct !== this.lastBatPct || onCharger !== this.lastOnCharger) && this.batteryLabelEl) {
-      this.batteryLabelEl.textContent = onCharger
+    const charging = onCharger && batPct < 100;
+    if ((batPct !== this.lastBatPct || charging !== this.lastOnCharger) && this.batteryLabelEl) {
+      this.batteryLabelEl.textContent = charging
         ? `${String(batPct)}% · CHARGING`
         : `${String(batPct)}%`;
-      this.lastOnCharger = onCharger;
+      this.lastOnCharger = charging;
     }
     if (batPct !== this.lastBatPct && this.batteryFillEl) {
       this.batteryFillEl.style.transform = `scaleX(${String(batPct / 100)})`;

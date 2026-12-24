@@ -542,7 +542,7 @@ def build_autumn_tree(bpy: Any) -> None:
         (0.45, -0.95, 5.10, 0.88, (1.00, 1.04, 0.76), 5.6),
     ):
         add_uv_sphere(
-            bm_org, rad, segments=14, rings=10, loc=(lx, ly, lz), scale=sc, organic_ripple=0.075, seed=sd
+            bm_org, rad, segments=10, rings=7, loc=(lx, ly, lz), scale=sc, organic_ripple=0.075, seed=sd
         )
     new_mesh_object(bpy, "FoliageOrange", bm_org, mat_orange, smooth=True)
 
@@ -554,7 +554,7 @@ def build_autumn_tree(bpy: Any) -> None:
         (1.05, 0.55, 4.65, 0.84, (1.02, 0.96, 0.76), 9.3),
     ):
         add_uv_sphere(
-            bm_crim, rad, segments=14, rings=10, loc=(lx, ly, lz), scale=sc, organic_ripple=0.08, seed=sd
+            bm_crim, rad, segments=10, rings=7, loc=(lx, ly, lz), scale=sc, organic_ripple=0.08, seed=sd
         )
     new_mesh_object(bpy, "FoliageCrimson", bm_crim, mat_crimson, smooth=True)
 
@@ -565,7 +565,7 @@ def build_autumn_tree(bpy: Any) -> None:
         (0.05, 0.15, 6.18, 0.76, (1.12, 1.05, 0.68), 12.9),
     ):
         add_uv_sphere(
-            bm_och, rad, segments=14, rings=10, loc=(lx, ly, lz), scale=sc, organic_ripple=0.075, seed=sd
+            bm_och, rad, segments=10, rings=7, loc=(lx, ly, lz), scale=sc, organic_ripple=0.075, seed=sd
         )
     new_mesh_object(bpy, "FoliageOchre", bm_och, mat_ochre, smooth=True)
 
@@ -596,8 +596,8 @@ def build_hedge_row(bpy: Any) -> None:
         add_uv_sphere(
             bm_mid,
             0.52,
-            segments=12,
-            rings=8,
+            segments=8,
+            rings=6,
             loc=(x, y_off, 1.30 + z_off),
             scale=(1.08, 0.96, 0.78),
             organic_ripple=0.07,
@@ -606,8 +606,8 @@ def build_hedge_row(bpy: Any) -> None:
         add_uv_sphere(
             bm_mid,
             0.50,
-            segments=12,
-            rings=8,
+            segments=8,
+            rings=6,
             loc=(x, -y_off * 1.05, 0.72),
             scale=(1.08, 0.94, 0.96),
             organic_ripple=0.07,
@@ -616,8 +616,8 @@ def build_hedge_row(bpy: Any) -> None:
         add_uv_sphere(
             bm_mid,
             0.44,
-            segments=10,
-            rings=8,
+            segments=8,
+            rings=6,
             loc=(x, y_off * 0.9, 0.56),
             scale=(1.12, 0.92, 0.82),
             organic_ripple=0.06,
@@ -630,8 +630,8 @@ def build_hedge_row(bpy: Any) -> None:
         add_uv_sphere(
             bm_hi,
             0.42,
-            segments=10,
-            rings=8,
+            segments=8,
+            rings=6,
             loc=(x, -0.08 if i % 2 == 0 else 0.08, 1.48),
             scale=(1.12, 0.92, 0.66),
             organic_ripple=0.06,
@@ -656,7 +656,7 @@ def build_jack_o_lantern(bpy: Any) -> None:
     # Continuous sculpted 12-ribbed pumpkin gourd (zero faceted icosphere look!)
     bm_shell = bmesh.new()
     tmp = bmesh.new()
-    bmesh.ops.create_uvsphere(tmp, u_segments=36, v_segments=18, radius=1.0)
+    bmesh.ops.create_uvsphere(tmp, u_segments=24, v_segments=12, radius=1.0)
     for v in tmp.verts:
         nx, ny, nz = v.co.x, v.co.y, v.co.z
         theta = math.atan2(ny, nx)

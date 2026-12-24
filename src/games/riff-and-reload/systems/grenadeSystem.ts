@@ -79,6 +79,9 @@ export class GrenadeSystem extends System {
       const grenade = entity;
       const comp = entity.get(GrenadeComponent);
 
+      let segStartX = grenade.pos.x - grenade.vel.x * dtSec;
+      let segStartY = grenade.pos.y - grenade.vel.y * dtSec;
+
       // Apply frame-rate-independent exponential friction so grenade slides to a stop
       const damping = Math.exp(-comp.drag * dtSec);
       grenade.vel.scaleEqual(damping);
@@ -87,6 +90,8 @@ export class GrenadeSystem extends System {
       if (grenade.pos.x < ARENA_MARGIN || grenade.pos.x > ARENA_WIDTH - ARENA_MARGIN) {
         grenade.vel.x *= -0.6;
         grenade.pos.x = Math.max(ARENA_MARGIN, Math.min(ARENA_WIDTH - ARENA_MARGIN, grenade.pos.x));
+        segStartX = grenade.pos.x;
+        segStartY = grenade.pos.y;
       }
       if (grenade.pos.y < ARENA_MARGIN || grenade.pos.y > ARENA_HEIGHT - ARENA_MARGIN) {
         grenade.vel.y *= -0.6;
@@ -94,6 +99,8 @@ export class GrenadeSystem extends System {
           ARENA_MARGIN,
           Math.min(ARENA_HEIGHT - ARENA_MARGIN, grenade.pos.y),
         );
+        segStartX = grenade.pos.x;
+        segStartY = grenade.pos.y;
       }
 
       // Bounce off solid amp pillars
@@ -101,6 +108,8 @@ export class GrenadeSystem extends System {
       for (const prop of props) {
         if (prop.isKilled) continue;
         const hitNormal = testBulletAgainstPillar(
+          segStartX,
+          segStartY,
           grenade.pos.x,
           grenade.pos.y,
           radius,
@@ -112,11 +121,15 @@ export class GrenadeSystem extends System {
           if (hitNormal.nx !== 0) {
             grenade.vel.x = Math.abs(grenade.vel.x) * hitNormal.nx * 0.65;
             grenade.pos.x = prop.pos.x + hitNormal.nx * (propComp.halfSize + radius + 1);
+            grenade.pos.y = hitNormal.hitY ?? grenade.pos.y;
           }
           if (hitNormal.ny !== 0) {
             grenade.vel.y = Math.abs(grenade.vel.y) * hitNormal.ny * 0.65;
+            grenade.pos.x = hitNormal.hitX ?? grenade.pos.x;
             grenade.pos.y = prop.pos.y + hitNormal.ny * (propComp.halfSize + radius + 1);
           }
+          segStartX = grenade.pos.x;
+          segStartY = grenade.pos.y;
         }
       }
 

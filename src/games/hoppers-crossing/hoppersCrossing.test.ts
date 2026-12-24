@@ -1,6 +1,7 @@
 import { Scene, type ExcaliburGraphicsContext } from "excalibur";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { installCanvasMock } from "../../../tests/helpers/canvasMock.ts";
+import { PoolableComponent, isLiveLabel } from "../../shared/poolable.ts";
 import { createEmptyActionMap, type InputAction, type InputReader } from "../../shared/input.ts";
 import { CrossingAudioEngine } from "./audio/crossingAudio.ts";
 import { FrogComponent } from "./components/frogComponent.ts";
@@ -39,7 +40,12 @@ import {
   isRiverRow,
 } from "./config.ts";
 import {
+  HEDGE_STRIP_HEIGHT,
+  createCrossingBackdropEntity,
+} from "./entities/crossingBackdropEntity.ts";
+import {
   clearCrossingGraphicsCache,
+  clearLevelScaledGraphicsCache,
   getCrocodileGraphic,
   getFrogGraphic,
   getLadyFrogGraphic,
@@ -276,7 +282,18 @@ describe("Hopper's Crossing graphics, particles, and audio", () => {
     expect(getCrocodileGraphic(176, 36, 1, false)).toBe(getCrocodileGraphic(176, 36, 1, false));
     expect(getCrocodileGraphic(176, 36, -1, true)).toBe(getCrocodileGraphic(176, 36, -1, true));
 
-    // Clearing the graphics cache releases cached bitmaps for texture GC
+    // Clearing only level-scaled caches evicts logs/crocs while preserving frog/vehicle/turtle/snake caches
+    const frogBeforeLevelClear = getFrogGraphic(false, false);
+    const vehicleBeforeLevelClear = getVehicleGraphic("sedan", 60, 32, 1);
+    const logBeforeLevelClear = getLogGraphic(180, 36);
+    const crocBeforeLevelClear = getCrocodileGraphic(176, 36, 1, false);
+    clearLevelScaledGraphicsCache();
+    expect(getFrogGraphic(false, false)).toBe(frogBeforeLevelClear);
+    expect(getVehicleGraphic("sedan", 60, 32, 1)).toBe(vehicleBeforeLevelClear);
+    expect(getLogGraphic(180, 36)).not.toBe(logBeforeLevelClear);
+    expect(getCrocodileGraphic(176, 36, 1, false)).not.toBe(crocBeforeLevelClear);
+
+    // Clearing the full graphics cache releases all cached bitmaps for texture GC
     const beforeClear = getFrogGraphic(false, false);
     clearCrossingGraphicsCache();
     expect(getFrogGraphic(false, false)).not.toBe(beforeClear);
@@ -334,12 +351,17 @@ describe("Hopper's Crossing graphics, particles, and audio", () => {
   it("runs procedural audio music steps and SFX safely", () => {
     vi.useFakeTimers();
     try {
+      const startedAt: number[] = [];
       const fakeOsc = () => ({
         type: "sine",
         frequency: { setValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() },
         connect: vi.fn(),
         disconnect: vi.fn(),
-        start: vi.fn(),
+        start: vi.fn((when?: number) => {
+          if (typeof when === "number") {
+            startedAt.push(when);
+          }
+        }),
         stop: vi.fn(),
         onended: null as (() => void) | null,
       });
@@ -351,7 +373,7 @@ describe("Hopper's Crossing graphics, particles, and audio", () => {
       const createOscillator = vi.fn(fakeOsc);
       const fakeCtx = {
         state: "running",
-        currentTime: 0,
+        currentTime: 10.0,
         destination: {},
         createOscillator,
         createGain: vi.fn(fakeGain),
@@ -362,6 +384,10 @@ describe("Hopper's Crossing graphics, particles, and audio", () => {
       const audio = new CrossingAudioEngine(() => fakeCtx);
       audio.start();
       expect(audio.isRunning).toBe(true);
+      // Opening music step is pumped immediately in the future (never in the past)
+      expect(startedAt.length).toBeGreaterThan(0);
+      expect(startedAt[0]).toBeCloseTo(10.01, 4);
+
       vi.advanceTimersByTime(350);
 
       audio.playHop();
@@ -376,6 +402,14 @@ describe("Hopper's Crossing graphics, particles, and audio", () => {
       expect(createOscillator).toHaveBeenCalled();
       audio.stop();
       expect(audio.isRunning).toBe(false);
+
+      // Resuming later also schedules the next step strictly ahead of currentTime
+      (fakeCtx as unknown as { currentTime: number }).currentTime = 25.0;
+      const countBeforeResume = startedAt.length;
+      audio.start();
+      expect(startedAt.length).toBeGreaterThan(countBeforeResume);
+      expect(startedAt[countBeforeResume]).toBeCloseTo(25.01, 4);
+
       audio.dispose();
     } finally {
       vi.useRealTimers();
@@ -1139,6 +1173,8 @@ describe("Hopper's Crossing ECS Systems", () => {
     vfxSystem.onUpdate(50);
     expect(recycled.isKilled).toBe(false);
     expect(recycled.graphics.isVisible).toBe(false);
+    expect(recycled.get(PoolableComponent).inPool).toBe(true);
+    expect(isLiveLabel(recycled)).toBe(false);
     pools.releaseAllFloatingTexts();
 
     const lane1 = pools.acquireLaneActor(500, {
@@ -1526,5 +1562,143 @@ describe("Hopper's Crossing ECS Systems", () => {
     expect(audio.musicStepIndex).toBe(0);
     audio.dispose();
     expect(audio.musicStepIndex).toBe(0);
+  });
+
+  it("aligns carried river frog coordinates with host logs, snakes, and open crocodile jaws at shared timestamp t", () => {
+    const scene = new Scene();
+    const state = new HoppersMatchState();
+    state.reset();
+    const input = createControllableInput();
+    const audio = new CrossingAudioEngine(() => null);
+    const particles = new CrossingParticleBatch();
+    const motion = new LaneMotionSystem(scene.world, state);
+    const rules = new CrossingRulesSystem(scene.world, state, audio, input.reader, particles, {
+      onSpawnFloatingText: vi.fn(),
+      onSpawnLadyFrog: vi.fn(),
+      onLevelAdvance: vi.fn(),
+      onGameOver: vi.fn(),
+    });
+    const frog = createFrogEntity();
+    scene.add(frog);
+
+    // 1. Snake patrolling behind a frog riding a fast log (+200 px/s) on a 50ms frame hitch:
+    //    Log-relative distance is 37px (> 32.3px hit radius), whereas stale pre-carry frog X
+    //    would lag 10px behind (27px <= 32.3px) and falsely trigger predator death.
+    const fastLog = createLaneObjectEntity(600, {
+      category: "log",
+      row: 3,
+      direction: 1,
+      speedPx: 200,
+      width: 260,
+      height: 38,
+      wrapSpan: 1400,
+      platformKind: "log_long",
+    });
+    const snake = createLaneObjectEntity(563, {
+      category: "snake",
+      row: 3,
+      direction: 1,
+      speedPx: 200,
+      width: 50,
+      height: 24,
+      wrapSpan: 1400,
+      hostLog: fastLog,
+      localOffsetX: -37,
+      patrolSpeedPx: 0,
+      patrolHalfRange: 90,
+    });
+    scene.add(fastLog);
+    scene.add(snake);
+
+    const frogComp = frog.get(FrogComponent);
+    frog.pos.setTo(600, getRowCenterY(3));
+    frogComp.row = 3;
+    frogComp.lastCarrierVx = 200;
+    frogComp.justLandedOnPlatform = false;
+
+    motion.onUpdate(50); // log -> 610, snake -> 573
+    rules.onUpdate(50); // evaluates frog at carriedX = 610 (37px ahead of snake -> safe!)
+    expect(state.lives).toBe(3);
+    expect(state.lastDeathReason).toBeNull();
+    expect(frog.pos.x).toBeCloseTo(610, 4);
+
+    // 2. Crocodile moving right (+200 px/s) with open jaws: frog at localX = +40 (inside danger head
+    //    > 200 * 0.18 = 36) is chomped accurately at timestamp t rather than lagging behind to +30.
+    const croc = createLaneObjectEntity(500, {
+      category: "croc",
+      row: 1,
+      direction: 1,
+      speedPx: 200,
+      width: 200,
+      height: 38,
+      wrapSpan: 1400,
+      platformKind: "croc",
+    });
+    croc.get(LaneObjectComponent).jawPhaseSec = 2.0; // inside open window [1.8..2.75]
+    croc.get(LaneObjectComponent).jawsOpen = true;
+    scene.add(croc);
+
+    frog.pos.setTo(540, getRowCenterY(1)); // localX = +40 inside danger head
+    frogComp.row = 1;
+    frogComp.lastCarrierVx = 200;
+    frogComp.justLandedOnPlatform = false;
+
+    motion.onUpdate(50); // croc -> 510, jaws stay open
+    rules.onUpdate(50); // evaluates frog at carriedX = 550 (localX = +40 -> chomped!)
+    expect(state.lives).toBe(2);
+    expect(state.lastDeathReason).toBe("predator");
+
+    // 3. Clearing system scratch arrays drops retained references cleanly
+    motion.clearScratch();
+    rules.clearScratch();
+    expect((motion as unknown as { passengers: unknown[] }).passengers).toHaveLength(0);
+    expect((rules as unknown as { liveLaneActors: unknown[] }).liveLaneActors).toHaveLength(0);
+  });
+
+  it("backdrop caches only the slim top hedge strip and batches bay crocodile rects before circles", () => {
+    const state = new HoppersMatchState();
+    state.reset();
+    state.setBayState(0, "filled");
+    state.setBayState(1, "croc");
+    state.setBayState(2, "fly");
+
+    const backdrop = createCrossingBackdropEntity(state);
+    const hedgeGraphic = backdrop.graphics.current;
+    expect(hedgeGraphic).toBeDefined();
+    expect(hedgeGraphic?.height).toBe(HEDGE_STRIP_HEIGHT);
+    expect(HEDGE_STRIP_HEIGHT).toBeLessThanOrEqual(64);
+    expect(backdrop.graphics.localBounds.width).toBe(1280);
+    expect(backdrop.graphics.localBounds.height).toBe(720);
+
+    const drawOrder: ("rect" | "circle")[] = [];
+    const fakeCtx = {
+      save: vi.fn(),
+      restore: vi.fn(),
+      drawRectangle: vi.fn(() => {
+        drawOrder.push("rect");
+      }),
+      drawCircle: vi.fn(() => {
+        drawOrder.push("circle");
+      }),
+      drawLine: vi.fn(),
+      opacity: 1,
+    } as unknown as ExcaliburGraphicsContext;
+
+    backdrop.graphics.onPreDraw?.(fakeCtx, 16);
+    backdrop.graphics.onPostDraw?.(fakeCtx, 16);
+
+    // Count contiguous rect <-> circle batch transitions (should be exactly 4 batches:
+    // 1. static zones + shimmers + bay croc rects, 2. croc eyes + lily pads,
+    // 3. lily-pad notches, 4. seated frogs + flies — zero mid-loop VBO switches!)
+    let batches = 0;
+    let prev: "rect" | "circle" | null = null;
+    for (const kind of drawOrder) {
+      if (kind !== prev) {
+        batches += 1;
+        prev = kind;
+      }
+    }
+    expect(batches).toBe(4);
+    expect(drawOrder[0]).toBe("rect");
   });
 });

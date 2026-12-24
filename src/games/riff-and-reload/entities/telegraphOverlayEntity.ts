@@ -1,13 +1,14 @@
 import {
   Actor,
   BoundingBox,
+  CollisionType,
   Color,
   vec,
   type ExcaliburGraphicsContext,
   type Vector,
   type World,
 } from "excalibur";
-import { isLiveActor } from "../../../shared/poolable.ts";
+import { isLiveActor, optimizeStaticActor } from "../../../shared/poolable.ts";
 import { VecPool } from "../../../shared/vecPool.ts";
 import { EnemyComponent } from "../components/enemyComponent.ts";
 import { PlayerComponent } from "../components/playerComponent.ts";
@@ -69,7 +70,9 @@ export function createTelegraphOverlayEntity(world: World): Actor {
   const overlay = new Actor({
     pos: vec(0, 0),
     z: 10,
+    collisionType: CollisionType.PreventCollision,
   });
+  optimizeStaticActor(overlay, { forceOnScreen: true });
   overlay.graphics.localBounds = BoundingBox.fromDimension(ARENA_WIDTH, ARENA_HEIGHT, vec(0, 0));
 
   const enemyQuery = world.query([EnemyComponent]);

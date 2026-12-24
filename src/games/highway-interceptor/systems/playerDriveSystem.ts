@@ -182,6 +182,8 @@ export class PlayerDriveSystem extends System {
       player.isSpinningOut = false;
       player.spinTimerSec = 0;
       player.spinReason = "none";
+      player.lateralVel = 0;
+      this.state.playerBraking = false;
       this.state.dockingTimerSec = Math.max(0, this.state.dockingTimerSec - dtSec);
       this.state.speedMph += (VAN_CRUISE_SPEED_MPH - this.state.speedMph) * Math.min(1, dtSec * 8);
       if (vanActor) {
@@ -421,6 +423,8 @@ export class PlayerDriveSystem extends System {
 
     this.state.isDocking = false;
     this.state.dockingTimerSec = 0;
+    this.state.playerBraking = false;
+    player.lateralVel = 0;
     this.state.vansDocked += 1;
     this.state.equipGadget(gadget);
     const repaired = player.heal(VAN_REPAIR_HP);

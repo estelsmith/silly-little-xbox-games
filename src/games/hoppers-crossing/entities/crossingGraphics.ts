@@ -12,15 +12,23 @@ const snakeCache = new Map<string, Canvas>();
 let ladyFrogGraphicCache: Canvas | null = null;
 
 /**
+ * Releases level-scaled log and crocodile bitmaps when rebuilding lanes for a
+ * new level so obsolete widths do not accumulate across multi-level runs.
+ */
+export function clearLevelScaledGraphicsCache(): void {
+  logCache.clear();
+  crocCache.clear();
+}
+
+/**
  * Releases cached offscreen Canvas bitmaps when leaving Hopper's Crossing so
  * Excalibur's texture GC can reclaim GPU memory between games.
  */
 export function clearCrossingGraphicsCache(): void {
   frogCache.clear();
   vehicleCache.clear();
-  logCache.clear();
+  clearLevelScaledGraphicsCache();
   turtleCache.clear();
-  crocCache.clear();
   snakeCache.clear();
   ladyFrogGraphicCache = null;
 }

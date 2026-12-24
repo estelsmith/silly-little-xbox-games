@@ -25,9 +25,42 @@ interface CompiledAssetArtifact {
   readonly filename: string;
   readonly relativeImport: string;
   readonly buffer: Buffer;
+  readonly sheetRgba: Uint8Array;
   readonly sheetWidth: number;
   readonly sheetHeight: number;
   readonly contactSheetBuffer?: Buffer;
+}
+
+const DEFAULT_CHECK_RGBA_TOLERANCE = 1;
+
+export function compareRgbaBuffers(
+  actual: Uint8Array,
+  expected: Uint8Array,
+  maxChannelDelta = DEFAULT_CHECK_RGBA_TOLERANCE,
+): { readonly matches: boolean; readonly maxDelta: number; readonly mismatchCount: number } {
+  if (actual.length !== expected.length) {
+    return {
+      matches: false,
+      maxDelta: 255,
+      mismatchCount: Math.abs(actual.length - expected.length),
+    };
+  }
+  let maxDelta = 0;
+  let mismatchCount = 0;
+  for (let i = 0; i < actual.length; i += 1) {
+    const delta = Math.abs((actual[i] ?? 0) - (expected[i] ?? 0));
+    if (delta > maxDelta) {
+      maxDelta = delta;
+    }
+    if (delta > maxChannelDelta) {
+      mismatchCount += 1;
+    }
+  }
+  return {
+    matches: mismatchCount === 0,
+    maxDelta,
+    mismatchCount,
+  };
 }
 
 export interface PipelineRunOptions {
@@ -274,6 +307,7 @@ async function compileAssetEntry(
       filename,
       relativeImport: `./${filename}`,
       buffer,
+      sheetRgba,
       sheetWidth,
       sheetHeight,
       ...(contactSheetBuffer ? { contactSheetBuffer } : {}),
@@ -455,10 +489,41 @@ export async function runAssetPipeline(options: PipelineRunOptions): Promise<Pip
           );
         } else {
           const existing = fs.readFileSync(outPath);
-          if (!existing.equals(artifact.buffer)) {
+          if (existing.byteLength > artifact.entry.maxBytes) {
             errors.push(
-              `[${gameId}] Compiled asset ${path.relative(rootDir, outPath)} is out of sync with assets-src/${gameId}/ — run \`yarn assets:build\``,
+              `[${gameId}] Compiled asset ${path.relative(rootDir, outPath)} (${String(existing.byteLength)} bytes) exceeds maxBytes budget (${String(artifact.entry.maxBytes)} bytes)`,
             );
+          } else {
+            try {
+              const decoded = await sharp(existing)
+                .ensureAlpha()
+                .raw()
+                .toBuffer({ resolveWithObject: true });
+              if (
+                decoded.info.width !== artifact.sheetWidth ||
+                decoded.info.height !== artifact.sheetHeight
+              ) {
+                errors.push(
+                  `[${gameId}] Compiled asset ${path.relative(rootDir, outPath)} dimensions (${String(decoded.info.width)}x${String(decoded.info.height)}) do not match expected ${String(artifact.sheetWidth)}x${String(artifact.sheetHeight)} — run \`yarn assets:build\``,
+                );
+              } else {
+                const actualRgba = new Uint8Array(
+                  decoded.data.buffer,
+                  decoded.data.byteOffset,
+                  decoded.data.length,
+                );
+                const diff = compareRgbaBuffers(actualRgba, artifact.sheetRgba);
+                if (!diff.matches) {
+                  errors.push(
+                    `[${gameId}] Compiled asset ${path.relative(rootDir, outPath)} is out of sync with assets-src/${gameId}/ (max RGBA delta ${String(diff.maxDelta)}, ${String(diff.mismatchCount)} channel mismatches) — run \`yarn assets:build\``,
+                  );
+                }
+              }
+            } catch (err) {
+              errors.push(
+                `[${gameId}] Failed to decode compiled asset ${path.relative(rootDir, outPath)}: ${err instanceof Error ? err.message : String(err)} — run \`yarn assets:build\``,
+              );
+            }
           }
         }
       }

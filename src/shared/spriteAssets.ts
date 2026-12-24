@@ -86,6 +86,9 @@ export class ManagedSpriteSheet {
       .load()
       .then(() => {
         if (generation !== this.disposalGeneration) {
+          if (typeof Image !== "undefined") {
+            image.unload();
+          }
           return false;
         }
         this.ensureSheetBuilt(image);
@@ -96,11 +99,11 @@ export class ManagedSpriteSheet {
         }
         return true;
       })
-      .catch(() => {
+      .catch(() => false)
+      .finally(() => {
         if (generation === this.disposalGeneration) {
           this.loadPromise = null;
         }
-        return false;
       });
     return this.loadPromise;
   }
@@ -125,7 +128,7 @@ export class ManagedSpriteSheet {
     const clampedIndex = Math.max(0, Math.min(this.asset.frameCount - 1, safeFrameIndex));
     const cached = this.frameCache.get(clampedIndex);
     if (cached) {
-      return cached;
+      return cached.clone();
     }
 
     const sheet = this.ensureSheetBuilt(image);
@@ -138,7 +141,7 @@ export class ManagedSpriteSheet {
     sprite.scale = vec(scaleX, scaleY);
 
     this.frameCache.set(clampedIndex, sprite);
-    return sprite;
+    return sprite.clone();
   }
 
   getFrameSpriteByName(frameName: string): Sprite | null {
@@ -164,8 +167,11 @@ export class ManagedSpriteSheet {
     this.frameCache.clear();
     this.loadedListeners.clear();
     this.sheet = null;
-    if (this.imageSource && typeof Image !== "undefined") {
-      this.imageSource.unload();
+    if (this.imageSource) {
+      if (typeof Image !== "undefined") {
+        this.imageSource.unload();
+      }
+      this.imageSource = null;
     }
   }
 

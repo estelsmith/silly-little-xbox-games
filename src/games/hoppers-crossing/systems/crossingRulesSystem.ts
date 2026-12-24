@@ -210,6 +210,10 @@ export class CrossingRulesSystem extends System {
     this.laneQuery = world.query([LaneObjectComponent]);
   }
 
+  clearScratch(): void {
+    this.liveLaneActors.length = 0;
+  }
+
   override onUpdate(elapsedMs: number): void {
     if (!this.state.shouldUpdateSim()) {
       return;
@@ -306,20 +310,28 @@ export class CrossingRulesSystem extends System {
     // 7. River platform riding, water splash, predator hazards & screen edge carry-off
     if (isRiverRow(frog.row) && !frog.isHopping) {
       const riverLanes = this.getLanesForRow(frog.row);
-      evaluateRiverSupportInto(frogActor.pos.x, frog.row, riverLanes, this.riverEval);
-      // Guard against trailing-edge false drowning when LaneMotionSystem advanced the host log first
-      if (!this.riverEval.supported && !this.riverEval.hitPredator && frog.lastCarrierVx !== 0) {
-        evaluateRiverSupportInto(
-          frogActor.pos.x + frog.lastCarrierVx * dtSec,
-          frog.row,
-          riverLanes,
-          this.riverEval,
-        );
+      let usedCarriedEval = false;
+      const carriedX = frogActor.pos.x + frog.lastCarrierVx * dtSec;
+      // LaneMotionSystem already advanced host logs, crocs, and snakes to timestamp t;
+      // evaluate the frog's carried X first so support and predator hitboxes share timestamp t.
+      if (!frog.justLandedOnPlatform && frog.lastCarrierVx !== 0) {
+        evaluateRiverSupportInto(carriedX, frog.row, riverLanes, this.riverEval);
+        if (this.riverEval.supported || this.riverEval.hitPredator) {
+          usedCarriedEval = true;
+        } else {
+          evaluateRiverSupportInto(frogActor.pos.x, frog.row, riverLanes, this.riverEval);
+        }
+      } else {
+        evaluateRiverSupportInto(frogActor.pos.x, frog.row, riverLanes, this.riverEval);
       }
 
       if (this.riverEval.hitPredator) {
         frog.lastCarrierVx = 0;
         if (!this.state.isGodMode) {
+          if (usedCarriedEval) {
+            frogActor.pos.x = carriedX;
+            frog.col = getNearestCol(frogActor.pos.x);
+          }
           this.triggerFrogDeath(frogActor, frog, "predator");
           return;
         }
@@ -334,6 +346,8 @@ export class CrossingRulesSystem extends System {
         frog.lastCarrierVx = this.riverEval.carrierVx;
         if (frog.justLandedOnPlatform) {
           frog.justLandedOnPlatform = false;
+        } else if (usedCarriedEval) {
+          frogActor.pos.x = carriedX;
         } else {
           frogActor.pos.x += this.riverEval.carrierVx * dtSec;
         }

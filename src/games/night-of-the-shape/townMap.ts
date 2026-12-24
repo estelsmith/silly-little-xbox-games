@@ -59,6 +59,12 @@ export interface ResolveMovementResult {
   readonly collided: boolean;
 }
 
+export interface MutableResolveMovementResult {
+  x: number;
+  z: number;
+  collided: boolean;
+}
+
 export function buildTownColliders(): readonly MapCollider[] {
   const colliders: MapCollider[] = [];
 
@@ -233,6 +239,7 @@ export function resolveCircleMovement(
   radius: number,
   colliders: readonly MapCollider[],
   boundHalfSize = TOWN_HALF_SIZE - 1.2,
+  out?: MutableResolveMovementResult,
 ): ResolveMovementResult {
   let outX = x;
   let outZ = z;
@@ -306,6 +313,12 @@ export function resolveCircleMovement(
 
   outX = Math.max(-limit, Math.min(limit, outX));
   outZ = Math.max(-limit, Math.min(limit, outZ));
+  if (out) {
+    out.x = outX;
+    out.z = outZ;
+    out.collided = collided;
+    return out;
+  }
   return { x: outX, z: outZ, collided };
 }
 
@@ -384,8 +397,31 @@ export function hasLineOfSight(
   return true;
 }
 
+export function hasPhysicalLineOfClearance(
+  x1: number,
+  z1: number,
+  x2: number,
+  z2: number,
+  colliders: readonly MapCollider[],
+): boolean {
+  for (const col of colliders) {
+    if (col.kind !== "box" || (!col.blocksSight && !col.blocksCamera)) {
+      continue;
+    }
+    const hitT = segmentIntersectsAabb(x1, z1, x2, z2, col.minX, col.maxX, col.minZ, col.maxZ);
+    if (hitT !== null) {
+      return false;
+    }
+  }
+  return true;
+}
+
 const CAMERA_WALL_PAD = 0.35;
+const CAMERA_SHOULDER_PAD = 0.38;
 const CAMERA_COLLISION_MIN_DIST = 0.22;
+const MIN_WALL_PIN_SPAN = 1.2;
+const WALL_PIN_CORNER_INSET = 0.55;
+const CLEARANCE_SCRATCH: MutableResolveMovementResult = { x: 0, z: 0, collided: false };
 
 const CANDIDATE_STEER_DIRS: readonly { readonly cos: number; readonly sin: number }[] = [
   0.55, -0.55, 1.1, -1.1, 1.7, -1.7,
@@ -397,7 +433,7 @@ export function clampCameraSegment(
   toX: number,
   toZ: number,
   colliders: readonly MapCollider[],
-  pad = 0.22,
+  pad = CAMERA_SHOULDER_PAD,
   out: { x: number; z: number } = { x: toX, z: toZ },
 ): Vec2 {
   let bestT = 1;
@@ -415,7 +451,7 @@ export function clampCameraSegment(
       col.minZ - pad,
       col.maxZ + pad,
     );
-    if (hitT !== null && hitT > 0.001 && hitT < bestT) {
+    if (hitT !== null && hitT < bestT) {
       bestT = hitT;
     }
   }
@@ -453,7 +489,10 @@ export function clampCameraDistance(
       col.minZ - CAMERA_WALL_PAD,
       col.maxZ + CAMERA_WALL_PAD,
     );
-    if (hitT !== null && hitT > 0.001 && hitT < bestT) {
+    if (hitT !== null && hitT < bestT) {
+      if (hitT <= 0.001) {
+        return CAMERA_COLLISION_MIN_DIST;
+      }
       bestT = hitT;
     }
   }
@@ -478,6 +517,80 @@ export function clampCameraDistance(
   return Math.max(minDistance, maxDistance);
 }
 
+function isSteerSegmentObstructed(
+  x1: number,
+  z1: number,
+  x2: number,
+  z2: number,
+  hardPad: number,
+  softPad: number,
+  colliders: readonly MapCollider[],
+  boundHalfSize = TOWN_HALF_SIZE - 1.2,
+): boolean {
+  const limit = Math.max(2, boundHalfSize - hardPad);
+  if (x2 < -limit || x2 > limit || z2 < -limit || z2 > limit) {
+    return true;
+  }
+
+  const dx = x2 - x1;
+  const dz = z2 - z1;
+  const lenSq = dx * dx + dz * dz;
+
+  for (const col of colliders) {
+    if (col.kind === "box") {
+      // Continuous hard-pad segment test catches thin 0.34m walls and 0.50m fences without overshoot
+      const hardHit = segmentIntersectsAabb(
+        x1,
+        z1,
+        x2,
+        z2,
+        col.minX - hardPad,
+        col.maxX + hardPad,
+        col.minZ - hardPad,
+        col.maxZ + hardPad,
+      );
+      if (hardHit !== null) {
+        return true;
+      }
+      // Soft-pad early avoidance only triggers when approaching a collider (hitT > 0.001)
+      if (softPad > hardPad) {
+        const softHit = segmentIntersectsAabb(
+          x1,
+          z1,
+          x2,
+          z2,
+          col.minX - softPad,
+          col.maxX + softPad,
+          col.minZ - softPad,
+          col.maxZ + softPad,
+        );
+        if (softHit !== null && softHit > 0.001) {
+          return true;
+        }
+      }
+    } else {
+      let t = 0;
+      if (lenSq > 1e-8) {
+        t = ((col.x - x1) * dx + (col.z - z1) * dz) / lenSq;
+        if (t < 0) t = 0;
+        else if (t > 1) t = 1;
+      }
+      const closestX = x1 + dx * t;
+      const closestZ = z1 + dz * t;
+      const cdx = closestX - col.x;
+      const cdz = closestZ - col.z;
+      const distSq = cdx * cdx + cdz * cdz;
+      const pad = t > 0.001 ? softPad : hardPad;
+      const minDist = col.radius + pad;
+      if (distSq < minDist * minDist) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
 export function steerAroundObstacles(
   x: number,
   z: number,
@@ -499,42 +612,19 @@ export function steerAroundObstacles(
   const probeX = x + nx * lookAhead;
   const probeZ = z + nz * lookAhead;
 
-  let blocked = false;
-  for (const col of colliders) {
-    if (col.kind === "box") {
-      const pad = 0.65;
-      if (
-        probeX >= col.minX - pad &&
-        probeX <= col.maxX + pad &&
-        probeZ >= col.minZ - pad &&
-        probeZ <= col.maxZ + pad
-      ) {
-        blocked = true;
-        break;
-      }
-    } else {
-      const d = Math.hypot(probeX - col.x, probeZ - col.z);
-      if (d < col.radius + 0.65) {
-        blocked = true;
-        break;
-      }
-    }
-  }
-
-  if (!blocked) {
+  if (!isSteerSegmentObstructed(x, z, probeX, probeZ, 0.42, 0.56, colliders)) {
     out.x = nx;
     out.z = nz;
     return out;
   }
 
-  // Test left and right angled feelers and pick the first clear direction
+  // Test left and right angled feelers via continuous segment checks and pick the first clear direction
   for (const dir of CANDIDATE_STEER_DIRS) {
     const cx = nx * dir.cos - nz * dir.sin;
     const cz = nx * dir.sin + nz * dir.cos;
     const testX = x + cx * lookAhead;
     const testZ = z + cz * lookAhead;
-    const resolved = resolveCircleMovement(testX, testZ, 0.52, colliders);
-    if (!resolved.collided) {
+    if (!isSteerSegmentObstructed(x, z, testX, testZ, 0.42, 0.5, colliders)) {
       out.x = cx;
       out.z = cz;
       return out;
@@ -615,26 +705,55 @@ export function findEnvironmentalKillAnchor(
     if (dist < 0.02 || dist >= bestWallDist) {
       continue;
     }
-    // Snap normal cleanly to the closest flat wall face (±X or ±Z)
+    // Snap normal cleanly to the closest flat wall face (±X or ±Z) and verify face width + corner inset
     let normalX = 0;
     let normalZ = 0;
+    let wallX: number;
+    let wallZ: number;
     if (Math.abs(dx) >= Math.abs(dz)) {
+      if (col.maxZ - col.minZ < MIN_WALL_PIN_SPAN) {
+        continue;
+      }
       normalX = dx >= 0 ? 1 : -1;
+      wallX = normalX > 0 ? col.maxX : col.minX;
+      wallZ = Math.max(
+        col.minZ + WALL_PIN_CORNER_INSET,
+        Math.min(col.maxZ - WALL_PIN_CORNER_INSET, nearestZ),
+      );
     } else {
+      if (col.maxX - col.minX < MIN_WALL_PIN_SPAN) {
+        continue;
+      }
       normalZ = dz >= 0 ? 1 : -1;
+      wallX = Math.max(
+        col.minX + WALL_PIN_CORNER_INSET,
+        Math.min(col.maxX - WALL_PIN_CORNER_INSET, nearestX),
+      );
+      wallZ = normalZ > 0 ? col.maxZ : col.minZ;
+    }
+    const clampedDist = Math.hypot(victimX - wallX, victimZ - wallZ);
+    if (clampedDist >= bestWallDist) {
+      continue;
     }
     // Ensure there's clear room in front of the wall for The Shape to stand (~1.35m)
-    const testX = nearestX + normalX * 1.3;
-    const testZ = nearestZ + normalZ * 1.3;
-    const clearance = resolveCircleMovement(testX, testZ, 0.44, colliders);
+    const testX = wallX + normalX * 1.3;
+    const testZ = wallZ + normalZ * 1.3;
+    const clearance = resolveCircleMovement(
+      testX,
+      testZ,
+      0.44,
+      colliders,
+      TOWN_HALF_SIZE - 1.2,
+      CLEARANCE_SCRATCH,
+    );
     if (clearance.collided) {
       continue;
     }
-    bestWallDist = dist;
+    bestWallDist = clampedDist;
     bestWall = {
       kind: "wall-pin",
-      wallX: nearestX,
-      wallZ: nearestZ,
+      wallX,
+      wallZ,
       normalX,
       normalZ,
     };

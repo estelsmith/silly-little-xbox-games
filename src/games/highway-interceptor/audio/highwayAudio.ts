@@ -55,6 +55,7 @@ export class HighwayAudioEngine {
   private engineGain: GainNode | null = null;
   private readonly scheduler: WebAudioLookaheadScheduler;
   private running = false;
+  private loopsActive = false;
   private currentSpeedMph = CRUISE_SPEED_MPH;
   private lastAppliedSpeedMph = -1;
   private unsubscribeVisibility: (() => void) | null = null;
@@ -66,7 +67,12 @@ export class HighwayAudioEngine {
       stepDurationSec: STEP_INTERVAL_MS / 1000,
       loopSteps: 64,
       canSchedule: () =>
-        this.running && !!this.ctx && !!this.musicBus && this.ctx.state === "running",
+        this.running &&
+        this.loopsActive &&
+        !this.isDocumentHidden() &&
+        !!this.ctx &&
+        !!this.musicBus &&
+        this.ctx.state === "running",
       onStep: (_ctx, when, step) => {
         this.scheduleMusicStep(step, when);
       },
@@ -83,6 +89,15 @@ export class HighwayAudioEngine {
 
   resetSequence(): void {
     this.scheduler.reset();
+    if (
+      this.running &&
+      this.loopsActive &&
+      !this.isDocumentHidden() &&
+      this.ctx &&
+      this.ctx.state !== "closed"
+    ) {
+      this.scheduler.start(this.ctx, false);
+    }
   }
 
   start(): void {
@@ -95,7 +110,7 @@ export class HighwayAudioEngine {
     }
     this.running = true;
     this.attachVisibilityListener();
-    if (typeof document === "undefined" || document.visibilityState !== "hidden") {
+    if (!this.isDocumentHidden()) {
       this.resumeLoops();
     }
   }
@@ -283,16 +298,29 @@ export class HighwayAudioEngine {
     this.unsubscribeVisibility = null;
   }
 
+  private isDocumentHidden(): boolean {
+    return (
+      typeof document !== "undefined" && (document.hidden || document.visibilityState === "hidden")
+    );
+  }
+
   private resumeLoops(): void {
     const ctx = this.ctx;
-    if (!ctx || ctx.state === "closed") {
+    if (!ctx || ctx.state === "closed" || this.isDocumentHidden()) {
       return;
     }
+    this.loopsActive = true;
     if (ctx.state === "suspended") {
       void ctx
         .resume()
         .then(() => {
-          if (this.running && this.ctx === ctx && ctx.state === "running") {
+          if (
+            this.running &&
+            this.loopsActive &&
+            !this.isDocumentHidden() &&
+            this.ctx === ctx &&
+            ctx.state === "running"
+          ) {
             this.startEngineLoop(ctx);
             this.scheduler.pump();
           }
@@ -305,6 +333,7 @@ export class HighwayAudioEngine {
   }
 
   private pauseLoops(): void {
+    this.loopsActive = false;
     this.scheduler.stop();
     this.stopEngineLoop();
   }
@@ -376,7 +405,14 @@ export class HighwayAudioEngine {
   }
 
   private scheduleMusicStep(step: number, when: number): void {
-    if (!this.running || !this.ctx || !this.musicBus || this.ctx.state !== "running") {
+    if (
+      !this.running ||
+      !this.loopsActive ||
+      this.isDocumentHidden() ||
+      !this.ctx ||
+      !this.musicBus ||
+      this.ctx.state !== "running"
+    ) {
       return;
     }
     if (!this.engineOsc) {

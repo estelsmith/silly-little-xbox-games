@@ -101,4 +101,62 @@ describe("SquirrelModelCatalog", () => {
     scene.dispose();
     engine.dispose();
   });
+
+  it("supports lazy stage-model loading, unloading, freezing, and safe StandardMaterial/PBRMaterial normalization", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const loadedSources: string[] = [];
+
+    const loader: ModelContainerLoader = (source, targetScene) => {
+      const srcStr = typeof source === "string" ? source : "";
+      loadedSources.push(srcStr);
+      const container = new AssetContainer(targetScene);
+      const box = CreateBox("lazy-mesh", { size: 1 }, targetScene);
+      const mat = new StandardMaterial("lazy-std-mat", targetScene);
+      mat.maxSimultaneousLights = 6;
+      box.material = mat;
+      targetScene.removeMesh(box);
+      targetScene.removeMaterial(mat);
+      container.meshes.push(box);
+      container.materials.push(mat);
+      return Promise.resolve(container);
+    };
+
+    const catalog = new SquirrelModelCatalog(scene, {
+      loader,
+      initialModels: ["squirrel", "acorn"],
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(catalog.isReady()).toBe(true);
+    expect(catalog.getLoadedCount()).toBe(2);
+    expect(catalog.isLoaded("squirrel")).toBe(true);
+    expect(catalog.isLoaded("boss-tank")).toBe(false);
+
+    // Instantiated materials are normalized and frozen
+    const inst = catalog.instantiate("squirrel", "sq-frozen", false);
+    expect(inst).not.toBeNull();
+    const mat = inst?.root.getChildMeshes(false)[0]?.material as StandardMaterial | undefined;
+    expect(mat?.maxSimultaneousLights).toBe(2);
+    expect(mat?.isFrozen).toBe(true);
+    inst?.dispose();
+
+    // Lazy-load boss-tank on demand, then unload it cleanly
+    await catalog.ensureModelsLoaded(["boss-tank"]);
+    expect(catalog.isLoaded("boss-tank")).toBe(true);
+    expect(catalog.getLoadedCount()).toBe(3);
+
+    catalog.unloadModel("boss-tank");
+    expect(catalog.isLoaded("boss-tank")).toBe(false);
+    expect(catalog.getLoadedCount()).toBe(2);
+
+    // Reloading after unload works cleanly
+    await catalog.ensureModelsLoaded(["boss-tank"]);
+    expect(catalog.isLoaded("boss-tank")).toBe(true);
+    expect(catalog.getLoadedCount()).toBe(3);
+
+    catalog.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
 });

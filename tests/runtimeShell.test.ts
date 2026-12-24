@@ -468,4 +468,104 @@ describe("GameRuntimeShell", () => {
     expect(dispose3d).toHaveBeenCalledTimes(2);
     expect(shell.getActiveCustomGameId()).toBeNull();
   });
+
+  it("exposes isCancelled, guards stale input mutations, and serializes overlapping goToScene transitions", async () => {
+    const fake = createFakeEngine();
+    const transitionLog: string[] = [];
+    let releaseIdleTransition: () => void = () => {};
+    fake.goToScene.mockImplementation((key: string) => {
+      transitionLog.push(`start:${key}`);
+      if (key === "__idle__") {
+        return new Promise<void>((resolve) => {
+          releaseIdleTransition = () => {
+            transitionLog.push(`end:${key}`);
+            resolve();
+          };
+        });
+      }
+      transitionLog.push(`end:${key}`);
+      return Promise.resolve();
+    });
+
+    const { container } = createFakeHostContainer();
+    const { input, setMouseRightAsTriggerLeft } = createMockInputController();
+    const shell = new GameRuntimeShell({
+      engine: fake.engine,
+      input,
+      launcherSceneKey: "launcher",
+      hostContainer: container,
+    });
+
+    const slowMount = vi.fn(() => ({ start: vi.fn(), dispose: vi.fn() }));
+    const slow3d: CustomGameModule = {
+      id: "slow-idle-3d",
+      title: "Slow Idle 3D",
+      description: "3D",
+      previewImage: "",
+      runtime: "babylon",
+      mount: slowMount,
+    };
+
+    // Start launching 3D (blocks inside goToScene("__idle__")), then returnToLauncher before it finishes
+    const launchPromise = shell.launch(slow3d);
+    const returnPromise = shell.returnToLauncher();
+
+    expect(transitionLog).toEqual(["start:__idle__"]);
+    releaseIdleTransition();
+    await Promise.all([launchPromise, returnPromise]);
+
+    // Transitions ran strictly sequentially without overlapping, ending on "launcher"
+    expect(transitionLog).toEqual([
+      "start:__idle__",
+      "end:__idle__",
+      "start:launcher",
+      "end:launcher",
+    ]);
+    expect(slowMount).not.toHaveBeenCalled();
+
+    // Verify isCancelled and generation-guarded input.setMouseRightAsTriggerLeft
+    fake.goToScene.mockImplementation(() => Promise.resolve());
+    const staleCtxHolder: { ctx?: Parameters<CustomGameModule["mount"]>[1] } = {};
+    const deferred: { resolve?: (handle: GameRuntimeHandle) => void } = {};
+    const async3d: CustomGameModule = {
+      id: "async-3d",
+      title: "Async 3D",
+      description: "3D",
+      previewImage: "",
+      runtime: "babylon",
+      mount(_host, ctx) {
+        staleCtxHolder.ctx = ctx;
+        expect(ctx.isCancelled?.()).toBe(false);
+        return new Promise<GameRuntimeHandle>((resolve) => {
+          deferred.resolve = resolve;
+        });
+      },
+    };
+    const fast3d: CustomGameModule = {
+      id: "fast-3d",
+      title: "Fast 3D",
+      description: "3D",
+      previewImage: "",
+      runtime: "babylon",
+      mount(_host, ctx) {
+        ctx.input.setMouseRightAsTriggerLeft?.(false);
+        return { start: vi.fn(), dispose: vi.fn() };
+      },
+    };
+
+    const p1 = shell.launch(async3d);
+    await Promise.resolve();
+    setMouseRightAsTriggerLeft.mockClear();
+    await shell.launch(fast3d);
+
+    expect(staleCtxHolder.ctx?.isCancelled?.()).toBe(true);
+    expect(setMouseRightAsTriggerLeft).toHaveBeenLastCalledWith(false);
+
+    // Stale game attempting to reset mouse-right trigger mapping cannot clobber active game
+    staleCtxHolder.ctx?.input.setMouseRightAsTriggerLeft?.(true);
+    expect(setMouseRightAsTriggerLeft).toHaveBeenLastCalledWith(false);
+
+    deferred.resolve?.({ start: vi.fn(), dispose: vi.fn() });
+    await p1;
+  });
 });

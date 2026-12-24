@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import sharp from "sharp";
 import { afterEach, describe, expect, it } from "vitest";
-import { runAssetPipeline } from "../scripts/assets/compiler.ts";
+import { compareRgbaBuffers, runAssetPipeline } from "../scripts/assets/compiler.ts";
 import {
   auditCellQuality,
   blitIntoCell,
@@ -222,6 +222,73 @@ describe("2D asset pipeline manifest validation", () => {
     expect(() => buildWithId("hero--walk")).toThrow(/\.id must match/);
     expect(buildWithId("hero-walk-2").assets[0]?.id).toBe("hero-walk-2");
   });
+
+  it("enforces atlas sheet dimension and uncompressed RGBA VRAM caps", () => {
+    // 5 frames * 512px = 2560px > default 2048px maxSheetDimension
+    expect(() =>
+      validateGameAssetManifest(
+        {
+          version: 1,
+          gameId: "g",
+          assets: [
+            {
+              id: "wide-sheet",
+              kind: "spritesheet",
+              cellSize: [512, 512],
+              frames: [
+                { source: "f0.png" },
+                { source: "f1.png" },
+                { source: "f2.png" },
+                { source: "f3.png" },
+                { source: "f4.png" },
+              ],
+            },
+          ],
+        },
+        "g",
+      ),
+    ).toThrow(/maxSheetDimension/);
+
+    // Explicit maxVramBytes rejection
+    expect(() =>
+      validateGameAssetManifest(
+        {
+          version: 1,
+          gameId: "g",
+          assets: [
+            {
+              id: "vram-heavy",
+              kind: "sprite",
+              cellSize: [512, 512],
+              maxVramBytes: 512 * 512,
+              frames: [{ source: "a.png" }],
+            },
+          ],
+        },
+        "g",
+      ),
+    ).toThrow(/maxVramBytes/);
+
+    // Hard cap > 4096px rejected
+    expect(() =>
+      validateGameAssetManifest(
+        {
+          version: 1,
+          gameId: "g",
+          assets: [
+            {
+              id: "too-big",
+              kind: "sprite",
+              cellSize: [64, 64],
+              maxSheetDimension: 8192,
+              frames: [{ source: "a.png" }],
+            },
+          ],
+        },
+        "g",
+      ),
+    ).toThrow(/cannot exceed 4096px/);
+  });
 });
 
 describe("2D asset pipeline imageOps", () => {
@@ -253,12 +320,24 @@ describe("2D asset pipeline imageOps", () => {
       minIslandPixels: 6,
     });
 
-    // Exterior corner is transparent
-    expect(cleaned[3]).toBe(0);
-    // Tiny 2px stray speck was removed
-    expect(cleaned[(1 * w + 1) * 4 + 3]).toBe(0);
-    // Enclosed pure-magenta hole was cleared
-    expect(cleaned[(15 * w + 15) * 4 + 3]).toBe(0);
+    // Exterior corner is transparent AND has zeroed RGB channels (no leftover chroma-key RGB)
+    expect([cleaned[0], cleaned[1], cleaned[2], cleaned[3]]).toEqual([0, 0, 0, 0]);
+    // Tiny 2px stray speck was removed with RGB zeroed
+    const speckIdx = (1 * w + 1) * 4;
+    expect([
+      cleaned[speckIdx],
+      cleaned[speckIdx + 1],
+      cleaned[speckIdx + 2],
+      cleaned[speckIdx + 3],
+    ]).toEqual([0, 0, 0, 0]);
+    // Enclosed pure-magenta hole was cleared with RGB zeroed
+    const holeIdx = (15 * w + 15) * 4;
+    expect([
+      cleaned[holeIdx],
+      cleaned[holeIdx + 1],
+      cleaned[holeIdx + 2],
+      cleaned[holeIdx + 3],
+    ]).toEqual([0, 0, 0, 0]);
     // Solid green interior stays opaque and intact
     const solidIdx = (8 * w + 8) * 4;
     expect(cleaned[solidIdx]).toBe(34);
@@ -455,6 +534,27 @@ describe("2D asset pipeline compiler & check mode", () => {
     // Check mode passes cleanly right after build
     const checkOk = await runAssetPipeline({ rootDir: tmpRoot, mode: "check" });
     expect(checkOk.ok).toBe(true);
+
+    // Re-encoding with different zlib compression level (different bytes, same decoded RGBA) still passes check mode
+    const originalBytes = fs.readFileSync(sheetPath);
+    const reencodedBytes = await sharp(originalBytes)
+      .png({ compressionLevel: 1, palette: false })
+      .toBuffer();
+    expect(reencodedBytes.equals(originalBytes)).toBe(false);
+    fs.writeFileSync(sheetPath, reencodedBytes);
+    const checkReencoded = await runAssetPipeline({ rootDir: tmpRoot, mode: "check" });
+    expect(checkReencoded.ok).toBe(true);
+    fs.writeFileSync(sheetPath, originalBytes);
+
+    // Bounded 1-LSB comparison helper accepts ±1 channel delta and rejects >= 2 channel drift
+    expect(
+      compareRgbaBuffers(new Uint8Array([10, 20, 30, 255]), new Uint8Array([11, 19, 30, 255]))
+        .matches,
+    ).toBe(true);
+    expect(
+      compareRgbaBuffers(new Uint8Array([10, 20, 30, 255]), new Uint8Array([12, 20, 30, 255]))
+        .matches,
+    ).toBe(false);
 
     // Dropping an untracked raster image into src/games/test-game/assets/ must fail check mode
     const roguePath = path.join(tmpRoot, "src", "games", "test-game", "assets", "rogue.png");

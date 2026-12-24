@@ -56,14 +56,15 @@ import {
 import { ENCORE_PERKS, type EncorePerkDefinition, type EncorePerkId } from "../state/perks.ts";
 import { getPerkIconGraphic } from "./perkIcons.ts";
 import {
+  createMutableMagazineGraphic,
   getGrenadeHudIconGraphic,
-  getMagazineGraphic,
   getWeaponIconGraphic,
   GRENADE_HUD_ICON_SIZE,
   MAGAZINE_ICON_HEIGHT,
   MAGAZINE_ICON_WIDTH,
   WEAPON_ICON_HEIGHT,
   WEAPON_ICON_WIDTH,
+  type MutableMagazineGraphic,
   type WeaponHudVisualState,
 } from "./weaponHudIcons.ts";
 
@@ -471,7 +472,7 @@ interface PerkCardHandle {
 interface LoadoutHudGroup {
   readonly grenadeSlots: readonly Actor[];
   readonly weaponIconActor: Actor;
-  readonly magazineActor: Actor;
+  readonly magazineGraphic: MutableMagazineGraphic;
   readonly ammoCountLabel: Label;
   readonly ammoStatusLabel: Label;
   readonly ownedPerkIcons: readonly Actor[];
@@ -538,9 +539,11 @@ export class ArenaHud {
   private readonly grenadeSlots: Actor[] = [];
   private readonly weaponIconActor: Actor;
   private readonly magazineActor: Actor;
+  private readonly p1MagazineGraphic: MutableMagazineGraphic;
   private readonly ammoCountLabel: Label;
   private readonly ammoStatusLabel: Label;
   private readonly ownedPerkIcons: Actor[] = [];
+  private readonly p1LoadoutGroup: LoadoutHudGroup;
 
   // P2 HUD group (hidden in 1P, grouped on right side in 2P)
   private readonly p2LoadoutCache = createLoadoutCacheState();
@@ -552,9 +555,11 @@ export class ArenaHud {
   private readonly p2GrenadeSlots: Actor[] = [];
   private readonly p2WeaponIconActor: Actor;
   private readonly p2MagazineActor: Actor;
+  private readonly p2MagazineGraphic: MutableMagazineGraphic;
   private readonly p2AmmoCountLabel: Label;
   private readonly p2AmmoStatusLabel: Label;
   private readonly p2OwnedPerkIcons: Actor[] = [];
+  private readonly p2LoadoutGroup: LoadoutHudGroup;
 
   private readonly waveLabel: Label;
   private readonly intensityFillActor: Actor;
@@ -591,18 +596,21 @@ export class ArenaHud {
   private readonly p2PerkHeader: Label;
   private readonly lobbyP1Card: Actor;
   private readonly lobbyP2Card: Actor;
-  private readonly lobbyP1Graphic: Canvas;
-  private readonly lobbyP2Graphic: Canvas;
+  private lobbyP1Graphic: Canvas | null = null;
+  private lobbyP2Graphic: Canvas | null = null;
   private readonly lobbyP1Click: PointerClickHandle;
   private readonly lobbyP2Click: PointerClickHandle;
   private readonly lobbyHintActor: Actor;
-  private readonly lobbyHintGraphic: Canvas;
+  private lobbyHintGraphic: Canvas | null = null;
   private readonly lobbyHintClick: PointerClickHandle;
   private lobbyP1Joined = true;
   private lobbyP1Binding: InputBinding | null = { kind: "keyboard-mouse" };
   private lobbyP2Joined = false;
   private lobbyP2Binding: InputBinding | null = null;
+  private readonly pauseControlsCard: Actor;
+  private readonly pauseTipsCard: Actor;
   private readonly pauseGuideActors: Actor[] = [];
+  private pauseCardsAttached = false;
 
   private lastCoopLayout = false;
   private lastP1Downed = false;
@@ -760,6 +768,7 @@ export class ArenaHud {
       maxAmmo: WEAPON_STATS.pistol.magSize,
       visualState: "normal" as const,
     };
+    this.p1MagazineGraphic = createMutableMagazineGraphic(initialMagazineState);
     this.magazineActor = new Actor({
       name: "hud-ammo-magazine",
       pos: vec(P1_MAGAZINE_ICON_X, WEAPON_HUD_Y),
@@ -767,7 +776,7 @@ export class ArenaHud {
       height: MAGAZINE_ICON_HEIGHT,
       z: 51,
     });
-    this.magazineActor.graphics.use(getMagazineGraphic(initialMagazineState));
+    this.magazineActor.graphics.use(this.p1MagazineGraphic.canvas);
     scene.add(this.magazineActor);
 
     this.ammoCountLabel = createUiLabel({
@@ -795,6 +804,15 @@ export class ArenaHud {
     });
     this.ammoStatusLabel.name = "hud-ammo-status";
     scene.add(this.ammoStatusLabel);
+
+    this.p1LoadoutGroup = {
+      grenadeSlots: this.grenadeSlots,
+      weaponIconActor: this.weaponIconActor,
+      magazineGraphic: this.p1MagazineGraphic,
+      ammoCountLabel: this.ammoCountLabel,
+      ammoStatusLabel: this.ammoStatusLabel,
+      ownedPerkIcons: this.ownedPerkIcons,
+    };
 
     // P2 Grouped HUD (Top-Right HP + Amp + Perks, Bottom-Right Loadout; hidden in 1P)
     this.p2TagLabel = createUiLabel({
@@ -890,6 +908,7 @@ export class ArenaHud {
     this.p2WeaponIconActor.graphics.isVisible = false;
     scene.add(this.p2WeaponIconActor);
 
+    this.p2MagazineGraphic = createMutableMagazineGraphic(initialMagazineState);
     this.p2MagazineActor = new Actor({
       name: "hud-p2-ammo-magazine",
       pos: vec(P2_MAGAZINE_ICON_X, WEAPON_HUD_Y),
@@ -897,7 +916,7 @@ export class ArenaHud {
       height: MAGAZINE_ICON_HEIGHT,
       z: 51,
     });
-    this.p2MagazineActor.graphics.use(getMagazineGraphic(initialMagazineState));
+    this.p2MagazineActor.graphics.use(this.p2MagazineGraphic.canvas);
     this.p2MagazineActor.graphics.isVisible = false;
     scene.add(this.p2MagazineActor);
 
@@ -928,6 +947,15 @@ export class ArenaHud {
     this.p2AmmoStatusLabel.name = "hud-p2-ammo-status";
     this.p2AmmoStatusLabel.graphics.isVisible = false;
     scene.add(this.p2AmmoStatusLabel);
+
+    this.p2LoadoutGroup = {
+      grenadeSlots: this.p2GrenadeSlots,
+      weaponIconActor: this.p2WeaponIconActor,
+      magazineGraphic: this.p2MagazineGraphic,
+      ammoCountLabel: this.p2AmmoCountLabel,
+      ammoStatusLabel: this.p2AmmoStatusLabel,
+      ownedPerkIcons: this.p2OwnedPerkIcons,
+    };
 
     // Wave (Left of Center), Score (Right of Center), & Overdrive Bar (Top-Center)
     this.waveLabel = createUiLabel({
@@ -1480,15 +1508,7 @@ export class ArenaHud {
       scene.add(cardActor);
     }
 
-    // Co-op Join Lobby Cards (P1 Emerald Left, P2 Cyan Right; either toggles Ready / (A))
-    this.lobbyP1Graphic = createCrispCanvas({
-      width: LOBBY_CARD_WIDTH,
-      height: LOBBY_CARD_HEIGHT,
-      cache: true,
-      draw: (ctx: CanvasRenderingContext2D) => {
-        drawLobbyPlayerCard(ctx, 0, this.lobbyP1Joined, this.lobbyP1Binding);
-      },
-    });
+    // Co-op Join Lobby Cards (graphics created lazily while in lobby and detached on exit)
     this.lobbyP1Card = new Actor({
       name: "lobby-p1-card",
       pos: vec(LOBBY_P1_CARD_X, LOBBY_CARD_Y),
@@ -1496,7 +1516,6 @@ export class ArenaHud {
       height: LOBBY_CARD_HEIGHT,
       z: 92,
     });
-    this.lobbyP1Card.graphics.use(this.lobbyP1Graphic);
     this.lobbyP1Card.graphics.isVisible = false;
     this.lobbyP1Click = bindPointerClick(this.lobbyP1Card, {
       isEnabled: () => this.lastOverlayMode === "lobby",
@@ -1506,14 +1525,6 @@ export class ArenaHud {
     });
     scene.add(this.lobbyP1Card);
 
-    this.lobbyP2Graphic = createCrispCanvas({
-      width: LOBBY_CARD_WIDTH,
-      height: LOBBY_CARD_HEIGHT,
-      cache: true,
-      draw: (ctx: CanvasRenderingContext2D) => {
-        drawLobbyPlayerCard(ctx, 1, this.lobbyP2Joined, this.lobbyP2Binding);
-      },
-    });
     this.lobbyP2Card = new Actor({
       name: "lobby-p2-card",
       pos: vec(LOBBY_P2_CARD_X, LOBBY_CARD_Y),
@@ -1521,7 +1532,6 @@ export class ArenaHud {
       height: LOBBY_CARD_HEIGHT,
       z: 92,
     });
-    this.lobbyP2Card.graphics.use(this.lobbyP2Graphic);
     this.lobbyP2Card.graphics.isVisible = false;
     this.lobbyP2Click = bindPointerClick(this.lobbyP2Card, {
       isEnabled: () => this.lastOverlayMode === "lobby",
@@ -1532,31 +1542,6 @@ export class ArenaHud {
     scene.add(this.lobbyP2Card);
 
     // Minimal Xbox controller hint bar below the join cards (Menu to Start, A Join/Leave, B Back)
-    this.lobbyHintGraphic = createCrispCanvas({
-      width: LOBBY_HINT_WIDTH,
-      height: LOBBY_HINT_HEIGHT,
-      cache: true,
-      draw: (ctx: CanvasRenderingContext2D) => {
-        const hasJoined = this.lobbyP1Joined || this.lobbyP2Joined;
-        const tokens: readonly InlineHintToken[] = hasJoined
-          ? [
-              { glyph: "MENU" },
-              " Start      ",
-              { glyph: "A" },
-              " Join / Leave      ",
-              { glyph: "B" },
-              " Back",
-            ]
-          : [{ glyph: "A" }, " Join      ", { glyph: "B" }, " Back"];
-        drawInlineHintLine(ctx, tokens, LOBBY_HINT_WIDTH / 2, LOBBY_HINT_HEIGHT / 2, {
-          fontSize: 19,
-          bold: true,
-          color: "#cbd5e1",
-          align: "center",
-          glyphHeight: 26,
-        });
-      },
-    });
     this.lobbyHintActor = new Actor({
       name: "lobby-hint-bar",
       pos: vec(ARENA_WIDTH / 2, LOBBY_HINT_Y),
@@ -1564,7 +1549,6 @@ export class ArenaHud {
       height: LOBBY_HINT_HEIGHT,
       z: 92,
     });
-    this.lobbyHintActor.graphics.use(this.lobbyHintGraphic);
     this.lobbyHintActor.graphics.isVisible = false;
     this.lobbyHintClick = bindPointerClick(this.lobbyHintActor, {
       isEnabled: () =>
@@ -1575,8 +1559,29 @@ export class ArenaHud {
     });
     scene.add(this.lobbyHintActor);
 
-    // Pause Screen Mini-Tutorial: Left = Controls Card, Right = How To Play Card
-    this.buildPauseGuideCards(scene);
+    // Pause Screen Mini-Tutorial shells (516x388 @2x cards built lazily on Pause & freed on resume)
+    const pauseCardY = 304;
+    this.pauseControlsCard = new Actor({
+      name: "pause-controls-card",
+      pos: vec(356, pauseCardY),
+      width: PAUSE_GUIDE_CARD_WIDTH,
+      height: PAUSE_GUIDE_CARD_HEIGHT,
+      z: 91,
+    });
+    this.pauseControlsCard.graphics.isVisible = false;
+    this.pauseGuideActors.push(this.pauseControlsCard);
+    scene.add(this.pauseControlsCard);
+
+    this.pauseTipsCard = new Actor({
+      name: "pause-tips-card",
+      pos: vec(924, pauseCardY),
+      width: PAUSE_GUIDE_CARD_WIDTH,
+      height: PAUSE_GUIDE_CARD_HEIGHT,
+      z: 91,
+    });
+    this.pauseTipsCard.graphics.isVisible = false;
+    this.pauseGuideActors.push(this.pauseTipsCard);
+    scene.add(this.pauseTipsCard);
 
     // Put all HUD elements on Screen CoordPlane & strip PointerComponent from non-interactive widgets
     configureHudActorTree(this.p1TagLabel);
@@ -1787,37 +1792,99 @@ export class ArenaHud {
     }
   }
 
-  private buildPauseGuideCards(scene: Scene): void {
-    const cardY = 304;
+  private ensureLobbyGraphics(): void {
+    if (!this.lobbyP1Graphic) {
+      this.lobbyP1Graphic = createCrispCanvas({
+        width: LOBBY_CARD_WIDTH,
+        height: LOBBY_CARD_HEIGHT,
+        cache: true,
+        draw: (ctx: CanvasRenderingContext2D) => {
+          drawLobbyPlayerCard(ctx, 0, this.lobbyP1Joined, this.lobbyP1Binding);
+        },
+      });
+      this.lobbyP1Card.graphics.use(this.lobbyP1Graphic);
+    }
+    if (!this.lobbyP2Graphic) {
+      this.lobbyP2Graphic = createCrispCanvas({
+        width: LOBBY_CARD_WIDTH,
+        height: LOBBY_CARD_HEIGHT,
+        cache: true,
+        draw: (ctx: CanvasRenderingContext2D) => {
+          drawLobbyPlayerCard(ctx, 1, this.lobbyP2Joined, this.lobbyP2Binding);
+        },
+      });
+      this.lobbyP2Card.graphics.use(this.lobbyP2Graphic);
+    }
+    if (!this.lobbyHintGraphic) {
+      this.lobbyHintGraphic = createCrispCanvas({
+        width: LOBBY_HINT_WIDTH,
+        height: LOBBY_HINT_HEIGHT,
+        cache: true,
+        draw: (ctx: CanvasRenderingContext2D) => {
+          const hasJoined = this.lobbyP1Joined || this.lobbyP2Joined;
+          const tokens: readonly InlineHintToken[] = hasJoined
+            ? [
+                { glyph: "MENU" },
+                " Start      ",
+                { glyph: "A" },
+                " Join / Leave      ",
+                { glyph: "B" },
+                " Back",
+              ]
+            : [{ glyph: "A" }, " Join      ", { glyph: "B" }, " Back"];
+          drawInlineHintLine(ctx, tokens, LOBBY_HINT_WIDTH / 2, LOBBY_HINT_HEIGHT / 2, {
+            fontSize: 19,
+            bold: true,
+            color: "#cbd5e1",
+            align: "center",
+            glyphHeight: 26,
+          });
+        },
+      });
+      this.lobbyHintActor.graphics.use(this.lobbyHintGraphic);
+    }
+  }
 
-    // Left Card: Xbox Controller Reference (with authentic button icons)
-    const controlsCard = new Actor({
-      name: "pause-controls-card",
-      pos: vec(356, cardY),
-      width: PAUSE_GUIDE_CARD_WIDTH,
-      height: PAUSE_GUIDE_CARD_HEIGHT,
-      z: 91,
-    });
-    controlsCard.graphics.use(getPauseControlsCardGraphic());
-    controlsCard.graphics.isVisible = false;
-    this.pauseGuideActors.push(controlsCard);
-    scene.add(controlsCard);
+  private releaseLobbyGraphics(): void {
+    if (!this.lobbyP1Graphic && !this.lobbyP2Graphic && !this.lobbyHintGraphic) {
+      return;
+    }
+    this.lobbyP1Card.graphics.isVisible = false;
+    this.lobbyP2Card.graphics.isVisible = false;
+    this.lobbyHintActor.graphics.isVisible = false;
+    this.lobbyP1Card.graphics.remove("default");
+    this.lobbyP2Card.graphics.remove("default");
+    this.lobbyHintActor.graphics.remove("default");
+    this.lobbyP1Graphic = null;
+    this.lobbyP2Graphic = null;
+    this.lobbyHintGraphic = null;
+  }
 
-    // Right Card: How To Play / Mechanics Mini-Tutorial (with inline Xbox icons)
-    const tipsCard = new Actor({
-      name: "pause-tips-card",
-      pos: vec(924, cardY),
-      width: PAUSE_GUIDE_CARD_WIDTH,
-      height: PAUSE_GUIDE_CARD_HEIGHT,
-      z: 91,
-    });
-    tipsCard.graphics.use(getPauseTipsCardGraphic());
-    tipsCard.graphics.isVisible = false;
-    this.pauseGuideActors.push(tipsCard);
-    scene.add(tipsCard);
+  private attachPauseGuideCards(): void {
+    if (this.pauseCardsAttached) {
+      return;
+    }
+    this.pauseCardsAttached = true;
+    this.pauseControlsCard.graphics.use(getPauseControlsCardGraphic());
+    this.pauseTipsCard.graphics.use(getPauseTipsCardGraphic());
+  }
+
+  private releasePauseGuideCards(): void {
+    if (!this.pauseCardsAttached) {
+      return;
+    }
+    this.pauseCardsAttached = false;
+    this.pauseControlsCard.graphics.isVisible = false;
+    this.pauseTipsCard.graphics.isVisible = false;
+    this.pauseControlsCard.graphics.remove("default");
+    this.pauseTipsCard.graphics.remove("default");
+    cachedPauseControlsCardGraphic = null;
+    cachedPauseTipsCardGraphic = null;
   }
 
   dispose(): void {
+    this.releaseLobbyGraphics();
+    this.releasePauseGuideCards();
     this.primaryButton.dispose();
     this.launcherButton.dispose();
     this.lobbyP1Click.dispose();
@@ -1926,6 +1993,8 @@ export class ArenaHud {
     this.gameOverStatsLabel.graphics.isVisible = false;
     this.primaryButton.setVisible(false);
     this.launcherButton.setVisible(false);
+    this.releaseLobbyGraphics();
+    this.releasePauseGuideCards();
     this.lobbyP1Card.graphics.isVisible = false;
     this.lobbyP2Card.graphics.isVisible = false;
     this.lobbyHintActor.graphics.isVisible = false;
@@ -2043,14 +2112,7 @@ export class ArenaHud {
       weapon,
       state.perksVersion,
       state.ownedPerks,
-      {
-        grenadeSlots: this.grenadeSlots,
-        weaponIconActor: this.weaponIconActor,
-        magazineActor: this.magazineActor,
-        ammoCountLabel: this.ammoCountLabel,
-        ammoStatusLabel: this.ammoStatusLabel,
-        ownedPerkIcons: this.ownedPerkIcons,
-      },
+      this.p1LoadoutGroup,
       this.p1LoadoutCache,
     );
 
@@ -2325,13 +2387,22 @@ export class ArenaHud {
       this.newBestBadge.graphics.isVisible = showGameOver && state.isNewBestScore;
       this.primaryButton.setVisible(showStdButtons);
       this.launcherButton.setVisible(showStdButtons);
-      this.lobbyP1Card.graphics.isVisible = showLobby;
-      this.lobbyP2Card.graphics.isVisible = showLobby;
-      this.lobbyHintActor.graphics.isVisible = showLobby;
-      if (!showLobby) {
+      if (showLobby) {
+        this.ensureLobbyGraphics();
+      } else {
+        this.releaseLobbyGraphics();
         this.lobbyP1Click.resetPointer();
         this.lobbyP2Click.resetPointer();
         this.lobbyHintClick.resetPointer();
+      }
+      this.lobbyP1Card.graphics.isVisible = showLobby;
+      this.lobbyP2Card.graphics.isVisible = showLobby;
+      this.lobbyHintActor.graphics.isVisible = showLobby;
+
+      if (showPauseGuide) {
+        this.attachPauseGuideCards();
+      } else {
+        this.releasePauseGuideCards();
       }
       for (const guideActor of this.pauseGuideActors) {
         guideActor.graphics.isVisible = showPauseGuide;
@@ -2353,9 +2424,9 @@ export class ArenaHud {
         this.lobbyP1Binding = b0;
         this.lobbyP2Joined = b1 !== null;
         this.lobbyP2Binding = b1;
-        this.lobbyP1Graphic.flagDirty();
-        this.lobbyP2Graphic.flagDirty();
-        this.lobbyHintGraphic.flagDirty();
+        this.lobbyP1Graphic?.flagDirty();
+        this.lobbyP2Graphic?.flagDirty();
+        this.lobbyHintGraphic?.flagDirty();
       } else if (overlayMode === "gameover") {
         this.lastGameOverScore = state.score;
         this.lastGameOverWave = state.wave;
@@ -2437,13 +2508,12 @@ export class ArenaHud {
     }
 
     if (weaponOrVisualChanged || ammoChanged) {
-      const nextMag = getMagazineGraphic({
-        weaponId: weapon.weaponId,
-        currentAmmo: weapon.currentAmmo,
-        maxAmmo: weapon.maxAmmo,
+      group.magazineGraphic.update(
+        weapon.weaponId,
+        weapon.currentAmmo,
+        weapon.maxAmmo,
         visualState,
-      });
-      setActorGraphicIfChanged(group.magazineActor, nextMag);
+      );
     }
 
     const ammoColor =
@@ -2542,14 +2612,7 @@ export class ArenaHud {
       p2.weapon,
       state.perksVersion,
       state.p2OwnedPerks,
-      {
-        grenadeSlots: this.p2GrenadeSlots,
-        weaponIconActor: this.p2WeaponIconActor,
-        magazineActor: this.p2MagazineActor,
-        ammoCountLabel: this.p2AmmoCountLabel,
-        ammoStatusLabel: this.p2AmmoStatusLabel,
-        ownedPerkIcons: this.p2OwnedPerkIcons,
-      },
+      this.p2LoadoutGroup,
       this.p2LoadoutCache,
     );
   }

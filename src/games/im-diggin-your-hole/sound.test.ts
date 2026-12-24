@@ -304,26 +304,39 @@ describe("DigSoundPlayer", () => {
     expect(fake.closeSpy).not.toHaveBeenCalled();
   });
 
-  it("anchors linear ramps and skips scheduling music notes while AudioContext is suspended", () => {
+  it("skips music timer & ramps while AudioContext is suspended, restarts on resume, and skips ramps in dispose()", async () => {
     vi.useFakeTimers();
     const fake = createFakeAudioContext("suspended");
+    let resolveResume: () => void = () => {};
+    fake.resumeSpy.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveResume = () => {
+            fake.setState("running");
+            resolve();
+          };
+        }),
+    );
     const player = new DigSoundPlayer(() => fake.ctx);
 
-    // Starting music while suspended must not stack oscillators or advance past beat 1
+    // Initially suspended: calling setMusicState triggers resume() without creating bus/timer synchronously
     player.setMusicState(true, 0);
-    vi.advanceTimersByTime(395 * 6);
+    vi.advanceTimersByTime(395 * 4);
+    expect(fake.resumeSpy).toHaveBeenCalledTimes(1);
+    expect(fake.gains.length).toBe(0);
+    expect(fake.filters.length).toBe(0);
     expect(fake.oscillators.length).toBe(0);
 
-    // Music bus ramp on start was anchored with cancelScheduledValues + setValueAtTime
+    // Once ctx.resume() resolves (context is now "running"), scheduler restarts and anchors bus ramp
+    const resumeTime = fake.ctx.currentTime;
+    resolveResume();
+    await Promise.resolve();
+    await Promise.resolve();
     const musicBus = fake.gains[0];
     expect(musicBus).toBeDefined();
-    expect(musicBus?.gain.cancelScheduledValues).toHaveBeenCalledWith(1.0);
-    expect(musicBus?.gain.setValueAtTime).toHaveBeenCalledWith(0.55, 1.0);
-    expect(musicBus?.gain.linearRampToValueAtTime).toHaveBeenCalledWith(0.55, 1.25);
-
-    // Once running, the very next timer tick plays beat 1 (4 chord notes + bass + 2 melody voices)
-    fake.setState("running");
-    vi.advanceTimersByTime(395);
+    expect(musicBus?.gain.cancelScheduledValues).toHaveBeenCalledWith(resumeTime);
+    expect(musicBus?.gain.setValueAtTime).toHaveBeenCalledWith(0.55, resumeTime);
+    expect(musicBus?.gain.linearRampToValueAtTime).toHaveBeenCalledWith(0.55, resumeTime + 0.25);
     expect(fake.oscillators.length).toBeGreaterThanOrEqual(5);
 
     // Depth change anchors filter frequency ramp before ramping
@@ -345,7 +358,10 @@ describe("DigSoundPlayer", () => {
       pauseCallTime + 0.18,
     );
 
+    // dispose() must NOT schedule another rampParam() call
+    const rampCallsBeforeDispose = musicBus?.gain.linearRampToValueAtTime.mock.calls.length ?? 0;
     player.dispose();
+    expect(musicBus?.gain.linearRampToValueAtTime.mock.calls.length).toBe(rampCallsBeforeDispose);
   });
 
   it("gates jetpack loop and music filter cutoff ramps on AudioContext running state", () => {
@@ -355,17 +371,20 @@ describe("DigSoundPlayer", () => {
     player.setJetpackLoop(true);
     expect(fake.sources.length).toBe(0);
 
+    // While suspended, setMusicState creates zero nodes and schedules zero ramps
     player.setMusicState(true, 0);
-    const musicFilter = fake.filters[0];
-    expect(musicFilter).toBeDefined();
     player.setMusicState(true, 28);
-    expect(musicFilter?.frequency.linearRampToValueAtTime).not.toHaveBeenCalled();
+    expect(fake.filters.length).toBe(0);
+    expect(fake.gains.length).toBe(0);
 
     fake.setState("running");
     player.setJetpackLoop(true);
     expect(fake.sources.length).toBe(1);
 
+    // Transitioning to running starts music bus and updates filter cutoff cleanly
     player.setMusicState(true, 28);
+    const musicFilter = fake.filters[fake.filters.length - 1];
+    expect(musicFilter).toBeDefined();
     expect(musicFilter?.frequency.linearRampToValueAtTime).toHaveBeenCalledTimes(1);
 
     player.dispose();

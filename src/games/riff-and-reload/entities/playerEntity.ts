@@ -1,4 +1,4 @@
-import { Actor, CollisionType, vec, type Graphic } from "excalibur";
+import { Actor, CollisionType, PointerComponent, vec, type Graphic } from "excalibur";
 import type { InputBinding } from "../../../shared/input.ts";
 import { createCrispCanvas } from "../../../shared/ui.ts";
 import { HealthComponent } from "../components/healthComponent.ts";
@@ -250,6 +250,8 @@ export function createPlayerEntity(options: CreatePlayerOptions = {}): Actor {
     z: 20,
     collisionType: CollisionType.PreventCollision,
   });
+  player.removeComponent(PointerComponent, true);
+  player.graphics.forceOnScreen = true;
 
   for (const weaponId of ALL_WEAPON_IDS) {
     player.graphics.add(weaponId, buildPlayerWeaponGraphic(slot, weaponId));

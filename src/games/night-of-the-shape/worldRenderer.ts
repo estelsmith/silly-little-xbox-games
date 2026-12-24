@@ -11,6 +11,7 @@ import { CreateDisc } from "@babylonjs/core/Meshes/Builders/discBuilder";
 import { CreateGround } from "@babylonjs/core/Meshes/Builders/groundBuilder";
 import { CreateSphere } from "@babylonjs/core/Meshes/Builders/sphereBuilder";
 import { CreateTorus } from "@babylonjs/core/Meshes/Builders/torusBuilder";
+import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 import type { InstancedMesh } from "@babylonjs/core/Meshes/instancedMesh";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { VertexData } from "@babylonjs/core/Meshes/mesh.vertexData";
@@ -46,8 +47,8 @@ import { clampCameraDistance, clampCameraSegment, isPointInsideEnterableHouse } 
 
 interface CharacterRigRefs {
   readonly root: TransformNode;
-  readonly modelInstance: ModelInstance | null;
-  readonly fallbackMesh: Mesh | null;
+  modelInstance: ModelInstance | null;
+  fallbackMesh: Mesh | null;
   torso: TransformNode | null;
   head: TransformNode | null;
   armLeft: TransformNode | null;
@@ -63,7 +64,7 @@ interface TownspersonVisual {
   readonly markerStem: Mesh;
   readonly markerDot: Mesh;
   readonly auraRing: Mesh;
-  readonly flashlightCone: Mesh;
+  readonly flashlightCone: InstancedMesh;
 }
 
 interface FuseBoxVisual {
@@ -337,10 +338,11 @@ export class TownWorldRenderer {
   private readonly staticInstances: ModelInstance[] = [];
   private readonly staticMeshes: Mesh[] = [];
   private readonly dynamicMaterials: StandardMaterial[] = [];
+  private readonly fallbackMaterials: StandardMaterial[] = [];
   private readonly lampPoolLights: PointLight[] = [];
   private readonly fuseBoxVisuals: FuseBoxVisual[] = [];
   private readonly fuseBoxRoots: TransformNode[] = [];
-  private readonly houseLampMeshes = new Map<string, Mesh[]>();
+  private readonly houseLampMeshes = new Map<string, AbstractMesh[]>();
 
   private readonly hemiLight: HemisphericLight;
   private readonly moonDirLight: DirectionalLight;
@@ -396,10 +398,12 @@ export class TownWorldRenderer {
   private fpKnifeInstance: ModelInstance | null = null;
   private fpMacheteInstance: ModelInstance | null = null;
   private fpHuntingKnifeInstance: ModelInstance | null = null;
-  private fpKnifeFallback: Mesh;
+  private fpKnifeFallback: Mesh | null;
 
   private readonly townVisuals = new Map<string, TownspersonVisual>();
+  private readonly townFallbackMat: StandardMaterial;
   private readonly flashlightConeMat: StandardMaterial;
+  private readonly flashlightConeProto: Mesh;
   private readonly markerYellowMat: StandardMaterial;
   private readonly markerRedMat: StandardMaterial;
   private readonly auraStalkedMat: StandardMaterial;
@@ -424,6 +428,7 @@ export class TownWorldRenderer {
     this.sim = sim;
 
     // Atmospheric foggy Halloween moonlight
+    scene.skipPointerMovePicking = true;
     scene.fogMode = Scene.FOGMODE_EXP2;
     scene.fogColor = new Color3(0.055, 0.075, 0.125);
     scene.fogDensity = 0.0175;
@@ -457,35 +462,53 @@ export class TownWorldRenderer {
       disableLighting: true,
     });
     this.flashlightConeMat.backFaceCulling = false;
+    this.flashlightConeMat.freeze();
 
-    // Shared awareness marker & stalk-sense aura materials (6 shared materials vs 24 per-NPC duplicates)
+    // Shared prototype cylinder for Watch patroller flashlight cones (12 cheap instances vs 12 VBOs)
+    const coneProto = CreateCylinder(
+      "flashlight-cone-proto",
+      { height: 6.4, diameterTop: 0.14, diameterBottom: 2.3, tessellation: 14 },
+      scene,
+    );
+    coneProto.material = this.flashlightConeMat;
+    coneProto.isPickable = false;
+    coneProto.setEnabled(false);
+    this.flashlightConeProto = coneProto;
+
+    // Shared awareness marker & stalk-sense aura materials (6 shared frozen materials vs 24 per-NPC duplicates)
     this.markerYellowMat = this.createMaterial("marker-yellow-mat", new Color3(0, 0, 0), {
       emissive: new Color3(1.0, 0.82, 0.2),
       disableLighting: true,
+      freeze: true,
     });
     this.markerRedMat = this.createMaterial("marker-red-mat", new Color3(0, 0, 0), {
       emissive: new Color3(1.0, 0.16, 0.14),
       disableLighting: true,
+      freeze: true,
     });
     this.auraStalkedMat = this.createMaterial("aura-stalked-mat", new Color3(0, 0, 0), {
       emissive: new Color3(1.0, 0.94, 0.78),
       alpha: 0.42,
       disableLighting: true,
+      freeze: true,
     });
     this.auraDangerMat = this.createMaterial("aura-danger-mat", new Color3(0, 0, 0), {
       emissive: new Color3(1.0, 0.18, 0.14),
       alpha: 0.42,
       disableLighting: true,
+      freeze: true,
     });
     this.auraInjuredMat = this.createMaterial("aura-injured-mat", new Color3(0, 0, 0), {
       emissive: new Color3(1.0, 0.48, 0.16),
       alpha: 0.42,
       disableLighting: true,
+      freeze: true,
     });
     this.auraDefaultMat = this.createMaterial("aura-default-mat", new Color3(0, 0, 0), {
       emissive: new Color3(0.95, 0.78, 0.35),
       alpha: 0.42,
       disableLighting: true,
+      freeze: true,
     });
 
     // Pre-allocate static streetlamp + enterable-house light candidates for zero-alloc top-4 selection
@@ -556,7 +579,7 @@ export class TownWorldRenderer {
     );
     this.fpKnifeFallback.parent = this.fpKnifeRoot;
     this.fpKnifeFallback.isPickable = false;
-    this.fpKnifeFallback.material = this.createMaterial(
+    this.fpKnifeFallback.material = this.createFallbackMaterial(
       "fp-knife-fallback-mat",
       new Color3(0.82, 0.86, 0.9),
     );
@@ -579,6 +602,7 @@ export class TownWorldRenderer {
       emissive: new Color3(0.28, 0.015, 0.02),
       specular: new Color3(0.55, 0.16, 0.16),
       maxSimultaneousLights: 4,
+      freeze: true,
     });
     const bloodProto = CreateSphere("vfx-blood-proto", { diameter: 0.068, segments: 5 }, scene);
     bloodProto.material = this.hitParticleMat;
@@ -623,6 +647,7 @@ export class TownWorldRenderer {
       emissive: new Color3(1.0, 0.38, 0.16),
       alpha: 0.94,
       disableLighting: true,
+      freeze: true,
     });
     this.selectGlowInner = CreateTorus(
       "char-select-glow-ring",
@@ -636,11 +661,27 @@ export class TownWorldRenderer {
     this.selectGlowInner.isPickable = false;
     this.selectGlowRoot.setEnabled(false);
 
-    // Create initial fallback player rigs (The Shape, Jason & Ghost) + townsperson rigs
+    // Create initial fallback player rigs (The Shape, Jason & Ghost) + shared townsperson fallback material
+    this.townFallbackMat = this.createFallbackMaterial(
+      "town-fallback-mat",
+      new Color3(0.55, 0.25, 0.25),
+    );
     this.playerRigs = {
-      "the-shape": this.createFallbackCharacter("player-shape", new Color3(0.1, 0.14, 0.22), 1.9),
-      jason: this.createFallbackCharacter("player-jason", new Color3(0.14, 0.16, 0.12), 1.94),
-      ghost: this.createFallbackCharacter("player-ghost", new Color3(0.06, 0.06, 0.08), 1.9),
+      "the-shape": this.createFallbackCharacter(
+        "player-shape",
+        this.createFallbackMaterial("player-shape-fallback-mat", new Color3(0.1, 0.14, 0.22)),
+        1.9,
+      ),
+      jason: this.createFallbackCharacter(
+        "player-jason",
+        this.createFallbackMaterial("player-jason-fallback-mat", new Color3(0.14, 0.16, 0.12)),
+        1.94,
+      ),
+      ghost: this.createFallbackCharacter(
+        "player-ghost",
+        this.createFallbackMaterial("player-ghost-fallback-mat", new Color3(0.06, 0.06, 0.08)),
+        1.9,
+      ),
     };
     this.playerRigs.jason.root.setEnabled(false);
     this.playerRigs.ghost.root.setEnabled(false);
@@ -682,6 +723,7 @@ export class TownWorldRenderer {
       readonly alpha?: number;
       readonly disableLighting?: boolean;
       readonly maxSimultaneousLights?: number;
+      readonly freeze?: boolean;
     } = {},
   ): StandardMaterial {
     const mat = new StandardMaterial(name, this.scene);
@@ -697,8 +739,42 @@ export class TownWorldRenderer {
       mat.disableLighting = true;
     }
     mat.maxSimultaneousLights = opts.maxSimultaneousLights ?? 6;
+    if (opts.freeze) {
+      mat.freeze();
+    }
     this.dynamicMaterials.push(mat);
     return mat;
+  }
+
+  private createFallbackMaterial(name: string, diffuse: Color3): StandardMaterial {
+    const mat = new StandardMaterial(name, this.scene);
+    mat.diffuseColor = diffuse;
+    mat.specularColor = new Color3(0.08, 0.09, 0.12);
+    mat.maxSimultaneousLights = 4;
+    this.fallbackMaterials.push(mat);
+    return mat;
+  }
+
+  private createThinInstancedBoxes(
+    name: string,
+    material: StandardMaterial,
+    matrices: readonly Matrix[],
+  ): Mesh | null {
+    if (matrices.length === 0) {
+      return null;
+    }
+    const mesh = CreateBox(name, { size: 1 }, this.scene);
+    mesh.material = material;
+    mesh.isPickable = false;
+    const buf = new Float32Array(matrices.length * 16);
+    for (let i = 0; i < matrices.length; i += 1) {
+      matrices[i]?.copyToArray(buf, i * 16);
+    }
+    mesh.thinInstanceSetBuffer("matrix", buf, 16, true);
+    mesh.thinInstanceRefreshBoundingInfo(false);
+    mesh.freezeWorldMatrix();
+    this.staticMeshes.push(mesh);
+    return mesh;
   }
 
   private buildGroundAndSky(): void {
@@ -708,6 +784,7 @@ export class TownWorldRenderer {
     const lawnMat = this.createMaterial("town-lawn-mat", new Color3(0.11, 0.16, 0.11), {
       specular: new Color3(0.02, 0.02, 0.02),
       maxSimultaneousLights: 6,
+      freeze: true,
     });
     const lawn = CreateGround(
       "town-lawn",
@@ -719,37 +796,30 @@ export class TownWorldRenderer {
     lawn.freezeWorldMatrix();
     this.staticMeshes.push(lawn);
 
-    // Dark asphalt streets (Main St & Elm Lane)
+    // Dark asphalt streets (Main St & Elm Lane batched into 1 ThinInstance draw call)
     const roadMat = this.createMaterial("road-asphalt-mat", new Color3(0.1, 0.11, 0.13), {
       specular: new Color3(0.12, 0.14, 0.18),
       maxSimultaneousLights: 6,
+      freeze: true,
     });
-    const mainRoad = CreateBox(
-      "road-main",
-      { width: STREET_HALF_WIDTH * 2, height: 0.04, depth: TOWN_HALF_SIZE * 2 },
-      scene,
-    );
-    mainRoad.position.set(0, 0.01, 0);
-    mainRoad.material = roadMat;
-    mainRoad.isPickable = false;
-    mainRoad.freezeWorldMatrix();
-    this.staticMeshes.push(mainRoad);
-
-    const elmRoad = CreateBox(
-      "road-elm",
-      { width: TOWN_HALF_SIZE * 2, height: 0.04, depth: STREET_HALF_WIDTH * 2 },
-      scene,
-    );
-    elmRoad.position.set(0, 0.011, 0);
-    elmRoad.material = roadMat;
-    elmRoad.isPickable = false;
-    elmRoad.freezeWorldMatrix();
-    this.staticMeshes.push(elmRoad);
+    this.createThinInstancedBoxes("roads-asphalt", roadMat, [
+      Matrix.Compose(
+        new Vector3(STREET_HALF_WIDTH * 2, 0.04, TOWN_HALF_SIZE * 2),
+        Quaternion.Identity(),
+        new Vector3(0, 0.01, 0),
+      ),
+      Matrix.Compose(
+        new Vector3(TOWN_HALF_SIZE * 2, 0.04, STREET_HALF_WIDTH * 2),
+        Quaternion.Identity(),
+        new Vector3(0, 0.011, 0),
+      ),
+    ]);
 
     // Faded yellow center lane dashes (batched into 1 ThinInstance draw call)
     const stripeMat = this.createMaterial("road-stripe-mat", new Color3(0.68, 0.56, 0.22), {
       emissive: new Color3(0.08, 0.06, 0.02),
       maxSimultaneousLights: 4,
+      freeze: true,
     });
     const dashMats: Matrix[] = [];
     for (let pos = -36; pos <= 36; pos += 5.5) {
@@ -769,83 +839,56 @@ export class TownWorldRenderer {
         ),
       );
     }
-    if (dashMats.length > 0) {
-      const dashMesh = CreateBox("road-center-dashes", { size: 1 }, scene);
-      dashMesh.material = stripeMat;
-      dashMesh.isPickable = false;
-      const dashBuf = new Float32Array(dashMats.length * 16);
-      for (let i = 0; i < dashMats.length; i += 1) {
-        dashMats[i]?.copyToArray(dashBuf, i * 16);
-      }
-      dashMesh.thinInstanceSetBuffer("matrix", dashBuf, 16, true);
-      dashMesh.thinInstanceRefreshBoundingInfo(false);
-      dashMesh.freezeWorldMatrix();
-      this.staticMeshes.push(dashMesh);
-    }
+    this.createThinInstancedBoxes("road-center-dashes", stripeMat, dashMats);
 
-    // Concrete sidewalks lining both streets
+    // Concrete sidewalks, curbs & expansion joints lining both streets (batched via ThinInstance per material)
     const sidewalkMat = this.createMaterial("sidewalk-mat", new Color3(0.28, 0.29, 0.31), {
       maxSimultaneousLights: 6,
+      freeze: true,
     });
     const curbMat = this.createMaterial("curb-mat", new Color3(0.35, 0.36, 0.38), {
       maxSimultaneousLights: 6,
+      freeze: true,
     });
     const jointMat = this.createMaterial("sidewalk-joint-mat", new Color3(0.14, 0.15, 0.17), {
       maxSimultaneousLights: 4,
+      freeze: true,
     });
     const swWidth = SIDEWALK_OUTER_HALF_WIDTH - STREET_HALF_WIDTH;
     const swCenter = STREET_HALF_WIDTH + swWidth * 0.5;
     const swLen = TOWN_HALF_SIZE - SIDEWALK_OUTER_HALF_WIDTH;
     const swMid = SIDEWALK_OUTER_HALF_WIDTH + swLen * 0.5;
 
+    const sidewalkMats: Matrix[] = [];
+    const curbMats: Matrix[] = [];
     const jointMatricesList: Matrix[] = [];
     for (const sx of [-1, 1]) {
       for (const sz of [-1, 1]) {
-        const walkNS = CreateBox(
-          `sidewalk-ns-${String(sx)}-${String(sz)}`,
-          { width: swWidth, height: 0.08, depth: swLen + swWidth },
-          scene,
+        sidewalkMats.push(
+          Matrix.Compose(
+            new Vector3(swWidth, 0.08, swLen + swWidth),
+            Quaternion.Identity(),
+            new Vector3(sx * swCenter, 0.035, sz * (swMid - swWidth * 0.5)),
+          ),
+          Matrix.Compose(
+            new Vector3(swLen, 0.08, swWidth),
+            Quaternion.Identity(),
+            new Vector3(sx * swMid, 0.035, sz * swCenter),
+          ),
         );
-        walkNS.position.set(sx * swCenter, 0.035, sz * (swMid - swWidth * 0.5));
-        walkNS.material = sidewalkMat;
-        walkNS.isPickable = false;
-        walkNS.freezeWorldMatrix();
-        this.staticMeshes.push(walkNS);
 
-        // Raised concrete curb along Main St edge
-        const curbNS = CreateBox(
-          `curb-ns-${String(sx)}-${String(sz)}`,
-          { width: 0.22, height: 0.11, depth: swLen + swWidth },
-          scene,
+        curbMats.push(
+          Matrix.Compose(
+            new Vector3(0.22, 0.11, swLen + swWidth),
+            Quaternion.Identity(),
+            new Vector3(sx * (STREET_HALF_WIDTH + 0.11), 0.055, sz * (swMid - swWidth * 0.5)),
+          ),
+          Matrix.Compose(
+            new Vector3(swLen, 0.11, 0.22),
+            Quaternion.Identity(),
+            new Vector3(sx * swMid, 0.055, sz * (STREET_HALF_WIDTH + 0.11)),
+          ),
         );
-        curbNS.position.set(sx * (STREET_HALF_WIDTH + 0.11), 0.055, sz * (swMid - swWidth * 0.5));
-        curbNS.material = curbMat;
-        curbNS.isPickable = false;
-        curbNS.freezeWorldMatrix();
-        this.staticMeshes.push(curbNS);
-
-        const walkEW = CreateBox(
-          `sidewalk-ew-${String(sx)}-${String(sz)}`,
-          { width: swLen, height: 0.08, depth: swWidth },
-          scene,
-        );
-        walkEW.position.set(sx * swMid, 0.035, sz * swCenter);
-        walkEW.material = sidewalkMat;
-        walkEW.isPickable = false;
-        walkEW.freezeWorldMatrix();
-        this.staticMeshes.push(walkEW);
-
-        // Raised concrete curb along Elm Lane edge
-        const curbEW = CreateBox(
-          `curb-ew-${String(sx)}-${String(sz)}`,
-          { width: swLen, height: 0.11, depth: 0.22 },
-          scene,
-        );
-        curbEW.position.set(sx * swMid, 0.055, sz * (STREET_HALF_WIDTH + 0.11));
-        curbEW.material = curbMat;
-        curbEW.isPickable = false;
-        curbEW.freezeWorldMatrix();
-        this.staticMeshes.push(curbEW);
 
         // Concrete expansion joint grooves along both sidewalk runs
         for (let d = SIDEWALK_OUTER_HALF_WIDTH + 2.4; d < TOWN_HALF_SIZE - 1; d += 2.8) {
@@ -865,24 +908,24 @@ export class TownWorldRenderer {
       }
     }
 
-    if (jointMatricesList.length > 0) {
-      const jointMesh = CreateBox("sidewalk-joints", { size: 1 }, scene);
-      jointMesh.material = jointMat;
-      jointMesh.isPickable = false;
-      const jointBuf = new Float32Array(jointMatricesList.length * 16);
-      for (let i = 0; i < jointMatricesList.length; i += 1) {
-        jointMatricesList[i]?.copyToArray(jointBuf, i * 16);
-      }
-      jointMesh.thinInstanceSetBuffer("matrix", jointBuf, 16, true);
-      jointMesh.thinInstanceRefreshBoundingInfo(false);
-      jointMesh.freezeWorldMatrix();
-      this.staticMeshes.push(jointMesh);
-    }
+    // Mini-park decorative coping border shares curbMat -> batch into same ThinInstance draw call
+    curbMats.push(
+      Matrix.Compose(
+        new Vector3(12.1, 0.045, 12.1),
+        Quaternion.Identity(),
+        new Vector3(-17.8, 0.018, -18.0),
+      ),
+    );
+
+    this.createThinInstancedBoxes("sidewalks", sidewalkMat, sidewalkMats);
+    this.createThinInstancedBoxes("curbs-and-border", curbMat, curbMats);
+    this.createThinInstancedBoxes("sidewalk-joints", jointMat, jointMatricesList);
 
     // Faded white zebra crosswalk bars framing the 4-way Main St / Elm Lane intersection
     const crosswalkMat = this.createMaterial("crosswalk-mat", new Color3(0.62, 0.63, 0.64), {
       emissive: new Color3(0.04, 0.04, 0.05),
       maxSimultaneousLights: 4,
+      freeze: true,
     });
     const cwMats: Matrix[] = [];
     const cwOffset = STREET_HALF_WIDTH + 1.15;
@@ -902,21 +945,12 @@ export class TownWorldRenderer {
         );
       }
     }
-    const crosswalkMesh = CreateBox("road-crosswalks", { size: 1 }, scene);
-    crosswalkMesh.material = crosswalkMat;
-    crosswalkMesh.isPickable = false;
-    const cwBuf = new Float32Array(cwMats.length * 16);
-    for (let i = 0; i < cwMats.length; i += 1) {
-      cwMats[i]?.copyToArray(cwBuf, i * 16);
-    }
-    crosswalkMesh.thinInstanceSetBuffer("matrix", cwBuf, 16, true);
-    crosswalkMesh.thinInstanceRefreshBoundingInfo(false);
-    crosswalkMesh.freezeWorldMatrix();
-    this.staticMeshes.push(crosswalkMesh);
+    this.createThinInstancedBoxes("road-crosswalks", crosswalkMat, cwMats);
 
-    // Mini-park stone plaza in SW quadrant with decorative coping border
+    // Mini-park stone plaza in SW quadrant
     const plazaMat = this.createMaterial("park-plaza-mat", new Color3(0.24, 0.23, 0.25), {
       maxSimultaneousLights: 4,
+      freeze: true,
     });
     const plaza = CreateBox("park-plaza", { width: 11.5, height: 0.06, depth: 11.5 }, scene);
     plaza.position.set(-17.8, 0.025, -18.0);
@@ -925,21 +959,11 @@ export class TownWorldRenderer {
     plaza.freezeWorldMatrix();
     this.staticMeshes.push(plaza);
 
-    const plazaBorder = CreateBox(
-      "park-plaza-border",
-      { width: 12.1, height: 0.045, depth: 12.1 },
-      scene,
-    );
-    plazaBorder.position.set(-17.8, 0.018, -18.0);
-    plazaBorder.material = curbMat;
-    plazaBorder.isPickable = false;
-    plazaBorder.freezeWorldMatrix();
-    this.staticMeshes.push(plazaBorder);
-
     // Deterministic fallen October autumn leaves scattered along curbs, trees & lawns (1 ThinInstance draw call!)
     const leafMat = this.createMaterial("fallen-leaves-mat", new Color3(1, 1, 1), {
       specular: new Color3(0.04, 0.03, 0.02),
       maxSimultaneousLights: 4,
+      freeze: true,
     });
     const leafPalette: readonly (readonly [number, number, number])[] = [
       [0.64, 0.28, 0.08],
@@ -1073,6 +1097,7 @@ export class TownWorldRenderer {
     const starMat = this.createMaterial("night-stars-mat", new Color3(0, 0, 0), {
       emissive: new Color3(0.82, 0.88, 0.98),
       disableLighting: true,
+      freeze: true,
     });
     const starCount = 84;
     const starBuf = new Float32Array(starCount * 16);
@@ -1099,28 +1124,39 @@ export class TownWorldRenderer {
     starsMesh.freezeWorldMatrix();
     this.staticMeshes.push(starsMesh);
 
-    // Dark perimeter hedgerow border + distant October forest treeline silhouette (1 ThinInstance draw call!)
+    // Dark perimeter hedgerow border + distant October forest treeline silhouette (ThinInstance draw calls!)
     const borderMat = this.createMaterial("border-fence-mat", new Color3(0.08, 0.09, 0.11), {
       maxSimultaneousLights: 2,
+      freeze: true,
     });
     const edge = TOWN_HALF_SIZE + 0.5;
-    for (const [name, w, d, x, z] of [
-      ["perim-n", TOWN_HALF_SIZE * 2 + 2, 0.8, 0, edge],
-      ["perim-s", TOWN_HALF_SIZE * 2 + 2, 0.8, 0, -edge],
-      ["perim-e", 0.8, TOWN_HALF_SIZE * 2 + 2, edge, 0],
-      ["perim-w", 0.8, TOWN_HALF_SIZE * 2 + 2, -edge, 0],
-    ] as const) {
-      const wall = CreateBox(name, { width: w, height: 1.5, depth: d }, scene);
-      wall.position.set(x, 0.75, z);
-      wall.material = borderMat;
-      wall.isPickable = false;
-      wall.freezeWorldMatrix();
-      this.staticMeshes.push(wall);
-    }
+    this.createThinInstancedBoxes("perimeter-walls", borderMat, [
+      Matrix.Compose(
+        new Vector3(TOWN_HALF_SIZE * 2 + 2, 1.5, 0.8),
+        Quaternion.Identity(),
+        new Vector3(0, 0.75, edge),
+      ),
+      Matrix.Compose(
+        new Vector3(TOWN_HALF_SIZE * 2 + 2, 1.5, 0.8),
+        Quaternion.Identity(),
+        new Vector3(0, 0.75, -edge),
+      ),
+      Matrix.Compose(
+        new Vector3(0.8, 1.5, TOWN_HALF_SIZE * 2 + 2),
+        Quaternion.Identity(),
+        new Vector3(edge, 0.75, 0),
+      ),
+      Matrix.Compose(
+        new Vector3(0.8, 1.5, TOWN_HALF_SIZE * 2 + 2),
+        Quaternion.Identity(),
+        new Vector3(-edge, 0.75, 0),
+      ),
+    ]);
 
     const pineMat = this.createMaterial("distant-treeline-mat", new Color3(0.06, 0.09, 0.09), {
       specular: new Color3(0.02, 0.03, 0.04),
       maxSimultaneousLights: 2,
+      freeze: true,
     });
     const pineMats: Matrix[] = [];
     const treeRing = TOWN_HALF_SIZE + 3.4;
@@ -1171,9 +1207,11 @@ export class TownWorldRenderer {
     const steelMat = this.createMaterial("fuse-box-steel-mat", new Color3(0.24, 0.27, 0.3), {
       specular: new Color3(0.32, 0.35, 0.38),
       maxSimultaneousLights: 4,
+      freeze: true,
     });
     const conduitMat = this.createMaterial("fuse-box-conduit-mat", new Color3(0.14, 0.16, 0.18), {
       maxSimultaneousLights: 4,
+      freeze: true,
     });
 
     for (const box of TOWN_FUSE_BOXES) {
@@ -1230,7 +1268,11 @@ export class TownWorldRenderer {
     }
   }
 
-  private createFallbackCharacter(name: string, color: Color3, height: number): CharacterRigRefs {
+  private createFallbackCharacter(
+    name: string,
+    material: StandardMaterial,
+    height: number,
+  ): CharacterRigRefs {
     const root = new TransformNode(`${name}-root`, this.scene);
     const body = CreateCylinder(
       `${name}-fallback`,
@@ -1240,9 +1282,7 @@ export class TownWorldRenderer {
     body.position.y = height * 0.5;
     body.parent = root;
     body.isPickable = false;
-    body.material = this.createMaterial(`${name}-fallback-mat`, color, {
-      maxSimultaneousLights: 6,
-    });
+    body.material = material;
     return {
       root,
       modelInstance: null,
@@ -1257,11 +1297,7 @@ export class TownWorldRenderer {
   }
 
   private createTownspersonVisual(person: TownspersonEntity): TownspersonVisual {
-    const rig = this.createFallbackCharacter(
-      `town-${person.id}`,
-      new Color3(0.55, 0.25, 0.25),
-      1.7,
-    );
+    const rig = this.createFallbackCharacter(`town-${person.id}`, this.townFallbackMat, 1.7);
     rig.root.position.set(person.x, 0, person.z);
     rig.root.rotation.y = person.yaw;
 
@@ -1303,16 +1339,11 @@ export class TownWorldRenderer {
     auraRing.isPickable = false;
     auraRing.setEnabled(false);
 
-    // Sweeping warm flashlight cone for Neighborhood Watch patrollers (zero extra PointLights!)
-    const flashlightCone = CreateCylinder(
-      `flashlight-cone-${person.id}`,
-      { height: 6.4, diameterTop: 0.14, diameterBottom: 2.3, tessellation: 14 },
-      this.scene,
-    );
+    // Sweeping warm flashlight cone for Neighborhood Watch patrollers (instanced from 1 prototype cylinder)
+    const flashlightCone = this.flashlightConeProto.createInstance(`flashlight-cone-${person.id}`);
     flashlightCone.parent = rig.root;
     flashlightCone.rotation.x = -Math.PI / 2 + 0.1;
     flashlightCone.position.set(0.24, 1.02, 3.45);
-    flashlightCone.material = this.flashlightConeMat;
     flashlightCone.isPickable = false;
     flashlightCone.setEnabled(person.archetype === "watch");
 
@@ -1333,12 +1364,13 @@ export class TownWorldRenderer {
       return;
     }
     if (rig.fallbackMesh) {
-      rig.fallbackMesh.setEnabled(false);
+      rig.fallbackMesh.dispose();
+      rig.fallbackMesh = null;
     }
     inst.root.parent = rig.root;
     inst.root.position.set(0, 0, 0);
     inst.root.rotation.set(0, 0, 0);
-    (rig as { modelInstance: ModelInstance | null }).modelInstance = inst;
+    rig.modelInstance = inst;
     rig.torso = findNamedChildNode(inst.root, "TorsoPivot");
     rig.head = findNamedChildNode(inst.root, "HeadPivot");
     rig.armLeft = findNamedChildNode(inst.root, "ArmLeftPivot");
@@ -1347,43 +1379,114 @@ export class TownWorldRenderer {
     rig.legRight = findNamedChildNode(inst.root, "LegRightPivot");
   }
 
+  private ensurePlayerRigAttached(characterId: PlayableCharacterId): void {
+    const rig = this.playerRigs[characterId];
+    if (rig.modelInstance) {
+      return;
+    }
+    const modelId: ShapeModelId =
+      characterId === "jason"
+        ? "jason-slasher"
+        : characterId === "ghost"
+          ? "ghost-slasher"
+          : "the-shape";
+    this.attachCompiledRig(rig, modelId, `player-${characterId}`);
+  }
+
+  private disposeFpKnifeFallback(): void {
+    if (this.fpKnifeFallback) {
+      this.fpKnifeFallback.dispose();
+      this.fpKnifeFallback = null;
+    }
+  }
+
+  private ensureFpWeaponAttached(characterId: PlayableCharacterId): void {
+    if (characterId === "the-shape") {
+      if (this.fpKnifeInstance) return;
+      const knifeInst = this.catalog.instantiate("kitchen-knife", { namePrefix: "fp-knife" });
+      if (knifeInst) {
+        this.disposeFpKnifeFallback();
+        knifeInst.root.parent = this.fpKnifeRoot;
+        knifeInst.root.position.set(0, -0.05, 0.04);
+        knifeInst.root.rotation.set(-1.12, 0.28, -0.18);
+        knifeInst.root.scaling.setAll(1.35);
+        this.fpKnifeInstance = knifeInst;
+      }
+    } else if (characterId === "jason") {
+      if (this.fpMacheteInstance) return;
+      const macheteInst = this.catalog.instantiate("camp-machete", { namePrefix: "fp-machete" });
+      if (macheteInst) {
+        this.disposeFpKnifeFallback();
+        macheteInst.root.parent = this.fpKnifeRoot;
+        macheteInst.root.position.set(0, -0.05, 0.04);
+        macheteInst.root.rotation.set(-1.12, 0.28, -0.18);
+        macheteInst.root.scaling.setAll(1.3);
+        macheteInst.root.setEnabled(false);
+        this.fpMacheteInstance = macheteInst;
+      }
+    } else {
+      if (this.fpHuntingKnifeInstance) return;
+      const huntingInst = this.catalog.instantiate("hunting-knife", { namePrefix: "fp-hunting" });
+      if (huntingInst) {
+        this.disposeFpKnifeFallback();
+        huntingInst.root.parent = this.fpKnifeRoot;
+        huntingInst.root.position.set(0, -0.05, 0.04);
+        huntingInst.root.rotation.set(-1.12, 0.28, -0.18);
+        huntingInst.root.scaling.setAll(1.34);
+        huntingInst.root.setEnabled(false);
+        this.fpHuntingKnifeInstance = huntingInst;
+      }
+    }
+  }
+
+  private disposeUnusedFallbackResources(): void {
+    // Dispose inactive killer fallbacks once their compiled .glb containers are loaded (instantiated on demand)
+    for (const spec of PLAYABLE_CHARACTERS) {
+      const rig = this.playerRigs[spec.id];
+      if (rig.fallbackMesh && this.catalog.isLoaded(spec.modelId)) {
+        rig.fallbackMesh.dispose();
+        rig.fallbackMesh = null;
+      }
+    }
+
+    let anyFallbackAlive = this.fpKnifeFallback !== null;
+    if (!anyFallbackAlive) {
+      for (const spec of PLAYABLE_CHARACTERS) {
+        if (this.playerRigs[spec.id].fallbackMesh !== null) {
+          anyFallbackAlive = true;
+          break;
+        }
+      }
+    }
+    if (!anyFallbackAlive) {
+      for (const [, vis] of this.townVisuals) {
+        if (vis.rig.fallbackMesh !== null) {
+          anyFallbackAlive = true;
+          break;
+        }
+      }
+    }
+    if (!anyFallbackAlive) {
+      for (const mat of this.fallbackMaterials) {
+        mat.dispose();
+      }
+      this.fallbackMaterials.length = 0;
+    }
+  }
+
   private populateCompiledModels(): void {
-    // 1. Replace all 3 playable killer fallbacks (The Shape, Jason & Ghost) with compiled articulated rigs
-    this.attachCompiledRig(this.playerRigs["the-shape"], "the-shape", "player-the-shape");
-    this.attachCompiledRig(this.playerRigs.jason, "jason-slasher", "player-jason");
-    this.attachCompiledRig(this.playerRigs.ghost, "ghost-slasher", "player-ghost");
+    // 1. Instantiate active playable killer rig (and all 3 if already in Character Select); inactive killers instantiate lazily on demand
+    if (this.sim.mode === "character-select") {
+      for (const spec of PLAYABLE_CHARACTERS) {
+        this.ensurePlayerRigAttached(spec.id);
+      }
+    } else {
+      this.ensurePlayerRigAttached(this.sim.selectedCharacterId);
+    }
     this.syncSlashArcAttachment(this.sim.selectedCharacterId);
 
-    // 2. Replace First-Person weapon viewmodels (kitchen knife, camp machete, hunting knife)
-    const knifeInst = this.catalog.instantiate("kitchen-knife", { namePrefix: "fp-knife" });
-    if (knifeInst) {
-      this.fpKnifeFallback.setEnabled(false);
-      knifeInst.root.parent = this.fpKnifeRoot;
-      knifeInst.root.position.set(0, -0.05, 0.04);
-      knifeInst.root.rotation.set(-1.12, 0.28, -0.18);
-      knifeInst.root.scaling.setAll(1.35);
-      this.fpKnifeInstance = knifeInst;
-    }
-    const macheteInst = this.catalog.instantiate("camp-machete", { namePrefix: "fp-machete" });
-    if (macheteInst) {
-      this.fpKnifeFallback.setEnabled(false);
-      macheteInst.root.parent = this.fpKnifeRoot;
-      macheteInst.root.position.set(0, -0.05, 0.04);
-      macheteInst.root.rotation.set(-1.12, 0.28, -0.18);
-      macheteInst.root.scaling.setAll(1.3);
-      macheteInst.root.setEnabled(false);
-      this.fpMacheteInstance = macheteInst;
-    }
-    const huntingInst = this.catalog.instantiate("hunting-knife", { namePrefix: "fp-hunting" });
-    if (huntingInst) {
-      this.fpKnifeFallback.setEnabled(false);
-      huntingInst.root.parent = this.fpKnifeRoot;
-      huntingInst.root.position.set(0, -0.05, 0.04);
-      huntingInst.root.rotation.set(-1.12, 0.28, -0.18);
-      huntingInst.root.scaling.setAll(1.34);
-      huntingInst.root.setEnabled(false);
-      this.fpHuntingKnifeInstance = huntingInst;
-    }
+    // 2. Instantiate active First-Person weapon viewmodel (others instantiate lazily when switching killer)
+    this.ensureFpWeaponAttached(this.sim.selectedCharacterId);
 
     // 3. Replace all 12 townspeople with compiled articulated models
     for (const person of this.sim.townspeople) {
@@ -1392,6 +1495,9 @@ export class TownWorldRenderer {
         this.attachCompiledRig(vis.rig, person.variant, `town-${person.id}`);
       }
     }
+
+    // Dispose all replaced fallback meshes & fallback materials so zero fallback RAM/VRAM remains
+    this.disposeUnusedFallbackResources();
 
     // 4. Populate suburban houses (record interior lamp meshes on enterable houses for fuse-box blackouts!)
     for (const house of TOWN_HOUSES) {
@@ -1405,9 +1511,9 @@ export class TownWorldRenderer {
         inst.freeze();
         this.staticInstances.push(inst);
         if (house.enterable) {
-          const lampMeshes: Mesh[] = [];
+          const lampMeshes: AbstractMesh[] = [];
           for (const m of inst.root.getChildMeshes(false)) {
-            if (m instanceof Mesh && m.name.includes("OpenHouseLamp")) {
+            if (m.name.includes("OpenHouseLamp")) {
               lampMeshes.push(m);
             }
           }
@@ -1591,11 +1697,16 @@ export class TownWorldRenderer {
   private updatePlayerVisuals(killCamPose: KillCamFramePose | null): void {
     const sim = this.sim;
     const selectedId = sim.selectedCharacterId;
+    this.ensurePlayerRigAttached(selectedId);
+    this.ensureFpWeaponAttached(selectedId);
     const activeRig = this.playerRigs[selectedId];
     this.syncSlashArcAttachment(selectedId);
 
     // Character Select 3D Showcase: The Shape (LEFT), Jason (CENTER), Ghost (RIGHT), facing camera
     if (sim.mode === "character-select") {
+      for (const slot of CHARACTER_SELECT_SLOTS) {
+        this.ensurePlayerRigAttached(slot.id);
+      }
       this.fpKnifeRoot.setEnabled(false);
       this.fpSlashTrailMesh.setEnabled(false);
       this.slashArcMesh.setEnabled(false);
@@ -1851,10 +1962,10 @@ export class TownWorldRenderer {
       }
 
       if (person.state === "eliminated") {
-        // Dramatic fall to ground
+        // Preserve exact kill-cam resting orientation & elevation (supine/prone, ground or sedan hood)
         const p = person.eliminatedProgress;
-        vis.rig.root.rotation.x = p * (Math.PI / 2 - 0.06);
-        vis.rig.root.position.y = p * 0.16;
+        vis.rig.root.rotation.x = p * person.corpsePitchX;
+        vis.rig.root.position.y = p * person.corpseY;
         vis.markerRoot.setEnabled(false);
         vis.auraRing.setEnabled(false);
         vis.flashlightCone.setEnabled(false);
@@ -2017,7 +2128,7 @@ export class TownWorldRenderer {
       sim.playerX + rightX * CAMERA_THIRD_PERSON_SHOULDER_X,
       sim.playerZ + rightZ * CAMERA_THIRD_PERSON_SHOULDER_X,
       sim.colliders,
-      0.22,
+      0.38,
       this.shoulderScratch,
     );
     const safeDist = clampCameraDistance(
@@ -2046,8 +2157,9 @@ export class TownWorldRenderer {
   }
 
   private updateNearestStreetLights(): void {
-    const px = this.sim.playerX;
-    const pz = this.sim.playerZ;
+    const isShowcase = this.sim.mode === "menu" || this.sim.mode === "character-select";
+    const px = isShowcase ? 0 : this.sim.playerX;
+    const pz = isShowcase ? -20.5 : this.sim.playerZ;
     let powerMask = 0;
     for (let i = 0; i < this.sim.fuseBoxes.length; i += 1) {
       if (!this.sim.fuseBoxes[i]?.sabotaged) {
@@ -2149,7 +2261,8 @@ export class TownWorldRenderer {
     this.fpKnifeInstance?.dispose();
     this.fpMacheteInstance?.dispose();
     this.fpHuntingKnifeInstance?.dispose();
-    this.fpKnifeFallback.dispose();
+    this.fpKnifeFallback?.dispose();
+    this.fpKnifeFallback = null;
     this.fpKnifeRoot.dispose();
 
     for (const [, vis] of this.townVisuals) {
@@ -2163,6 +2276,7 @@ export class TownWorldRenderer {
       vis.rig.root.dispose();
     }
     this.townVisuals.clear();
+    this.flashlightConeProto.dispose();
     this.fuseBoxVisuals.length = 0;
     for (const root of this.fuseBoxRoots) {
       root.dispose();
@@ -2203,6 +2317,11 @@ export class TownWorldRenderer {
       mat.dispose();
     }
     this.dynamicMaterials.length = 0;
+
+    for (const mat of this.fallbackMaterials) {
+      mat.dispose();
+    }
+    this.fallbackMaterials.length = 0;
 
     this.catalog.dispose();
   }

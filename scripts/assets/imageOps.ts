@@ -166,8 +166,11 @@ function clearSmallOpaqueIslands(
 
     if (compSize < minIslandPixels) {
       for (let i = 0; i < compSize; i += 1) {
-        const idx = component[i] ?? 0;
-        rgba[idx * 4 + 3] = 0;
+        const offset = (component[i] ?? 0) * 4;
+        rgba[offset] = 0;
+        rgba[offset + 1] = 0;
+        rgba[offset + 2] = 0;
+        rgba[offset + 3] = 0;
       }
     }
   }
@@ -290,10 +293,19 @@ export function removeChromaKey(
     if (origAlpha === 0) continue;
     const dist = rgbDistance(out[offset] ?? 0, out[offset + 1] ?? 0, out[offset + 2] ?? 0, keyRgb);
     if (dist <= config.tolerance || config.feather <= 0) {
+      out[offset] = 0;
+      out[offset + 1] = 0;
+      out[offset + 2] = 0;
       out[offset + 3] = 0;
     } else {
       const t = Math.max(0, Math.min(1, (dist - config.tolerance) / config.feather));
-      out[offset + 3] = Math.round(origAlpha * t * t);
+      const nextAlpha = Math.round(origAlpha * t * t);
+      out[offset + 3] = nextAlpha;
+      if (nextAlpha === 0) {
+        out[offset] = 0;
+        out[offset + 1] = 0;
+        out[offset + 2] = 0;
+      }
     }
   }
 
@@ -380,6 +392,17 @@ export function removeChromaKey(
   }
 
   clearSmallOpaqueIslands(out, width, height, config.minIslandPixels, visited, queue);
+
+  // Zero RGB channels on all fully transparent pixels to improve compression and prevent chroma fringes
+  for (let idx = 0; idx < pixelCount; idx += 1) {
+    const offset = idx * 4;
+    if ((out[offset + 3] ?? 0) === 0) {
+      out[offset] = 0;
+      out[offset + 1] = 0;
+      out[offset + 2] = 0;
+    }
+  }
+
   return out;
 }
 

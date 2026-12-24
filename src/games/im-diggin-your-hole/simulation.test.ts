@@ -162,6 +162,9 @@ describe("DigSimulation", () => {
     sim.update(1 / 60, makeInput({ justPressed: { actionSecondary: true } }));
     expect(sim.mode).toBe("shop");
 
+    // Clear 2-frame shop action guard before confirming sell
+    sim.update(1 / 60, makeInput());
+    sim.update(1 / 60, makeInput());
     // Confirm selected item (index 0 = Sell Backpack Loot)
     sim.update(1 / 60, makeInput({ justPressed: { confirm: true } }));
     expect(sim.backpack.length).toBe(0);
@@ -475,8 +478,10 @@ describe("DigSimulation", () => {
     sim.update(1 / 60, makeInput());
     sim.update(1 / 60, makeInput());
 
-    // 1. D-pad hold auto-repeat in Shop menu
+    // 1. D-pad hold auto-repeat in Shop menu (after 2-frame action guard clears)
     sim.openShop();
+    sim.update(1 / 60, makeInput());
+    sim.update(1 / 60, makeInput());
     const startIdx = sim.shopSelectedIndex;
     sim.update(0.05, makeInput({ justPressed: { dpadDown: true }, held: { dpadDown: true } }));
     expect(sim.shopSelectedIndex).toBe(startIdx + 1);
@@ -600,5 +605,50 @@ describe("DigSimulation", () => {
     }
     expect(sim.placedLamps.length).toBe(MAX_PLACED_LAMPS);
     expect(sim.placedLamps[0]?.pos.x).toBeCloseTo(0.5, 4);
+  });
+
+  it("guards Pause and Shop menus for 2 frames on open and blocks mid-air hovering over Charger Pad & Shed Shop", () => {
+    const sim = new DigSimulation(8112026, null, false);
+    sim.update(1 / 60, makeInput());
+    sim.update(1 / 60, makeInput());
+
+    // Opening Pause guards immediate Escape/pause/cancel inputs for 2 frames (prevents Esc pointer-lock exit unpause)
+    sim.openPause();
+    expect(sim.mode).toBe("paused");
+    sim.update(1 / 60, makeInput({ justPressed: { pause: true, cancel: true } }));
+    expect(sim.mode).toBe("paused");
+    sim.update(1 / 60, makeInput({ justPressed: { pause: true, cancel: true } }));
+    expect(sim.mode).toBe("paused");
+    // On the 3rd frame, cancel closes Pause cleanly
+    sim.update(1 / 60, makeInput({ justPressed: { cancel: true } }));
+    expect(sim.mode).toBe("playing");
+
+    // Opening Shop also guards immediate cancel/confirm for 2 frames
+    sim.openShop();
+    expect(sim.mode).toBe("shop");
+    sim.update(1 / 60, makeInput({ justPressed: { cancel: true } }));
+    expect(sim.mode).toBe("shop");
+    sim.update(1 / 60, makeInput({ justPressed: { cancel: true } }));
+    expect(sim.mode).toBe("shop");
+    sim.update(1 / 60, makeInput({ justPressed: { cancel: true } }));
+    expect(sim.mode).toBe("playing");
+
+    // Hovering mid-air above Solar Charger Pad must NOT recharge battery or activate onChargerPad
+    sim.battery = 25;
+    sim.playerX = CHARGER_PAD_POS.x;
+    sim.playerY = 2.0;
+    sim.playerZ = CHARGER_PAD_POS.z;
+    sim.velY = 0;
+    sim.update(1 / 60, makeInput());
+    expect(sim.onChargerPad).toBe(false);
+    expect(sim.battery).toBe(25);
+
+    // Hovering mid-air above Shed Shop terminal must NOT enable nearShop
+    sim.playerX = SHED_TERMINAL_POS.x;
+    sim.playerY = 2.0;
+    sim.playerZ = SHED_TERMINAL_POS.z;
+    sim.velY = 0;
+    sim.update(1 / 60, makeInput());
+    expect(sim.nearShop).toBe(false);
   });
 });

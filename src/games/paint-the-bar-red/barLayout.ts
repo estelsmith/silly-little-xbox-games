@@ -1,4 +1,5 @@
 import {
+  BAR_BACKROOM_CEILING_Y,
   BAR_BACKROOM_DOOR_HALF_WIDTH,
   BAR_BACKROOM_DOOR_HEIGHT,
   BAR_BACKROOM_MAX_X,
@@ -6,6 +7,7 @@ import {
   BAR_BACKROOM_MIN_X,
   BAR_BACKROOM_MIN_Z,
   BAR_COUNTER_HEIGHT,
+  BAR_MAIN_CEILING_Y,
   BAR_MAIN_MAX_X,
   BAR_MAIN_MAX_Z,
   BAR_MAIN_MIN_X,
@@ -101,11 +103,23 @@ interface StageRect {
   readonly maxZ: number;
 }
 
+interface OverheadRect {
+  readonly id: string;
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minZ: number;
+  readonly maxZ: number;
+  readonly bottomY: number;
+}
+
 export interface LevelLayoutSpec {
   readonly bounds: LevelBounds;
   readonly mezzanineY: number;
   readonly mezzanineSupportY: number;
   readonly railingVaultY: number;
+  readonly mainCeilingY?: number;
+  readonly backroomCeilingY?: number;
+  readonly overheads?: readonly OverheadRect[];
   readonly stageRect: StageRect;
   readonly surfaces: readonly SurfaceRect[];
   readonly colliders: readonly BoxCollider[];
@@ -820,6 +834,19 @@ export const BIKER_BAR_LAYOUT: LevelLayoutSpec = {
   mezzanineY: BAR_MEZZANINE_Y,
   mezzanineSupportY: MEZZANINE_SUPPORT_Y,
   railingVaultY: RAILING_VAULT_Y,
+  mainCeilingY: BAR_MAIN_CEILING_Y,
+  backroomCeilingY: BAR_BACKROOM_CEILING_Y,
+  overheads: [
+    // Hanging island bar canopy trim (X: -8.38..-2.82, Z: -3.58..2.58, bottom at Y = 3.07)
+    {
+      id: "bar-canopy",
+      minX: -8.38,
+      maxX: -2.82,
+      minZ: -3.58,
+      maxZ: 2.58,
+      bottomY: 3.07,
+    },
+  ],
   stageRect: {
     minX: BAR_STAGE_MIN_X,
     maxX: BAR_STAGE_MAX_X,
@@ -930,6 +957,53 @@ export function getFloorHeightAt(
   }
 
   return bestY;
+}
+
+/**
+ * Returns the lowest overhead ceiling or deck underside above an actor at (x, z, currentY).
+ * Prevents jumping off counters/tables from clipping the camera through ceilings, canopies,
+ * or mezzanine/catwalk undersides.
+ */
+export function getCeilingHeightAt(
+  x: number,
+  z: number,
+  currentY: number,
+  layout: LevelLayoutSpec = BIKER_BAR_LAYOUT,
+): number {
+  let ceilingY = isInBackroom(x, z, layout)
+    ? (layout.backroomCeilingY ?? BAR_BACKROOM_CEILING_Y)
+    : (layout.mainCeilingY ?? BAR_MAIN_CEILING_Y);
+
+  // Mezzanine / catwalk underside when standing below the upper deck
+  if (currentY < layout.mezzanineSupportY) {
+    for (const surf of layout.surfaces) {
+      if (surf.kind !== "mezzanine") continue;
+      if (x >= surf.minX && x <= surf.maxX && z >= surf.minZ && z <= surf.maxZ) {
+        const deckUndersideY = surf.heightY - 0.15;
+        if (deckUndersideY < ceilingY) {
+          ceilingY = deckUndersideY;
+        }
+      }
+    }
+  }
+
+  // Hanging canopies and other overhead structures
+  if (layout.overheads) {
+    for (const oh of layout.overheads) {
+      if (
+        x >= oh.minX &&
+        x <= oh.maxX &&
+        z >= oh.minZ &&
+        z <= oh.maxZ &&
+        currentY < oh.bottomY &&
+        oh.bottomY < ceilingY
+      ) {
+        ceilingY = oh.bottomY;
+      }
+    }
+  }
+
+  return ceilingY;
 }
 
 function colliderBlocksActorAtY(
@@ -1256,6 +1330,7 @@ export function hasLineOfSight(
   y2: number,
   z2: number,
   colliders: readonly BoxCollider[] = BAR_COLLIDERS,
+  includeAllWalls = false,
 ): boolean {
   const dx = x2 - x1;
   const dy = y2 - y1;
@@ -1269,7 +1344,7 @@ export function hasLineOfSight(
   const ndz = dz / dist;
 
   for (const col of colliders) {
-    if (!col.blocksSight) continue;
+    if (!col.blocksSight && !(includeAllWalls && col.kind === "wall")) continue;
     const hit = intersectRayAabb(x1, y1, z1, ndx, ndy, ndz, dist - 0.05, col);
     if (hit) {
       return false;

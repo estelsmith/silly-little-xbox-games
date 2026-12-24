@@ -75,4 +75,75 @@ describe("ShapeModelCatalog", () => {
     scene.dispose();
     engine.dispose();
   });
+
+  it("normalizes and freezes both StandardMaterial and PBR-like materials and caps static prop lights", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const createdMats: {
+      readonly id: string;
+      readonly mat: StandardMaterial & { usePhysicalLightFalloff?: boolean };
+    }[] = [];
+
+    let callIdx = 0;
+    const mockLoader = vi.fn((_source: string | ArrayBufferView, targetScene: Scene) => {
+      const idx = callIdx;
+      callIdx += 1;
+      const mat = new StandardMaterial(
+        `mock-mat-${String(idx)}`,
+        targetScene,
+      ) as StandardMaterial & {
+        usePhysicalLightFalloff?: boolean;
+      };
+      // Alternate StandardMaterial and PBR-like material with usePhysicalLightFalloff
+      if (idx % 2 === 1) {
+        mat.usePhysicalLightFalloff = true;
+      }
+      createdMats.push({ id: String(idx), mat });
+      const mesh = new Mesh(`mock-mesh-${String(idx)}`, targetScene);
+      mesh.material = mat;
+      const container = {
+        materials: [mat],
+        meshes: [mesh],
+        instantiateModelsToScene: (nameFn: (n: string) => string) => {
+          const node = new TransformNode(nameFn("Root"), targetScene);
+          return {
+            rootNodes: [node],
+            animationGroups: [],
+            dispose: () => {
+              node.dispose();
+            },
+          };
+        },
+        dispose: () => {
+          mesh.dispose();
+          mat.dispose();
+        },
+      } as unknown as AssetContainer;
+      return Promise.resolve(container);
+    });
+
+    const catalog = new ShapeModelCatalog(scene, { loader: mockLoader });
+    await vi.waitFor(() => {
+      expect(catalog.isReady()).toBe(true);
+    });
+
+    expect(createdMats).toHaveLength(19);
+    for (const entry of createdMats) {
+      expect(entry.mat.isFrozen).toBe(true);
+      if ("usePhysicalLightFalloff" in entry.mat) {
+        expect(entry.mat.usePhysicalLightFalloff).toBe(false);
+      }
+    }
+
+    // Open house is capped to <= 4 simultaneous lights
+    const openHouseInst = catalog.instantiate("suburban-house-open", { namePrefix: "open-check" });
+    expect(openHouseInst).not.toBeNull();
+    openHouseInst?.dispose();
+    const openHouseMat = createdMats.find((_, i) => i === 11)?.mat;
+    expect(openHouseMat?.maxSimultaneousLights).toBeLessThanOrEqual(4);
+
+    catalog.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
 });

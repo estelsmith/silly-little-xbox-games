@@ -330,6 +330,9 @@ export class BarSoundEngine {
         this.syncMasterGain();
         if (this.musicActive && this.ctx && !this.muted && !this.disposed) {
           this.scheduler.start(this.ctx, false);
+          if (this.berserkActive && !this.berserkHumOsc && this.ctx.state === "running") {
+            this.startBerserkHum(this.ctx);
+          }
         }
       }
     });
@@ -361,6 +364,9 @@ export class BarSoundEngine {
       this.stopBerserkHum();
     } else if (this.musicActive && this.ctx && !this.pageHidden && !this.disposed) {
       this.scheduler.start(this.ctx, false);
+      if (this.berserkActive && !this.berserkHumOsc && this.ctx.state === "running") {
+        this.startBerserkHum(this.ctx);
+      }
     }
   }
 
@@ -403,6 +409,9 @@ export class BarSoundEngine {
     }
     if (!this.scheduler.isRunning) {
       this.scheduler.start(ctx, false);
+    }
+    if (this.berserkActive && !this.berserkHumOsc && ctx.state === "running") {
+      this.startBerserkHum(ctx);
     }
   }
 

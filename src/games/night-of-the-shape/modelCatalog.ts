@@ -68,10 +68,10 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
   { id: "kitchen-knife", asset: KITCHEN_KNIFE_MODEL, maxSimultaneousLights: 6 },
   { id: "camp-machete", asset: CAMP_MACHETE_MODEL, maxSimultaneousLights: 6 },
   { id: "hunting-knife", asset: HUNTING_KNIFE_MODEL, maxSimultaneousLights: 6 },
-  // Town architecture & cover props
+  // Town architecture & cover props (capped to <= 4 simultaneous lights for WebView2 shader budget)
   { id: "suburban-house-a", asset: SUBURBAN_HOUSE_A_MODEL, maxSimultaneousLights: 4 },
   { id: "suburban-house-b", asset: SUBURBAN_HOUSE_B_MODEL, maxSimultaneousLights: 4 },
-  { id: "suburban-house-open", asset: SUBURBAN_HOUSE_OPEN_MODEL, maxSimultaneousLights: 6 },
+  { id: "suburban-house-open", asset: SUBURBAN_HOUSE_OPEN_MODEL, maxSimultaneousLights: 4 },
   { id: "retro-sedan", asset: RETRO_SEDAN_MODEL, maxSimultaneousLights: 4 },
   { id: "street-lamp", asset: STREET_LAMP_MODEL, maxSimultaneousLights: 3 },
   { id: "autumn-tree", asset: AUTUMN_TREE_MODEL, maxSimultaneousLights: 4 },
@@ -81,15 +81,20 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
   { id: "wooden-fence", asset: WOODEN_FENCE_MODEL, maxSimultaneousLights: 4 },
 ];
 
+const LOAD_CONCURRENCY = 4;
+
 interface PbrLikeMaterial extends Material {
   usePhysicalLightFalloff?: boolean;
 }
 
 function normalizeMaterialForScene(material: Material): void {
   const mat = material as PbrLikeMaterial;
-  // Match Babylon linear range falloff so sodium streetlamp pools illuminate cleanly
-  if ("usePhysicalLightFalloff" in mat) {
+  // Works safely with both PBRMaterial (linear range falloff for streetlamps) and converted StandardMaterial
+  if ("usePhysicalLightFalloff" in mat && typeof mat.usePhysicalLightFalloff === "boolean") {
     mat.usePhysicalLightFalloff = false;
+  }
+  if (!mat.isFrozen) {
+    mat.freeze();
   }
 }
 
@@ -158,13 +163,26 @@ export class ShapeModelCatalog {
     return inst;
   }
 
+  private isDisposed(): boolean {
+    return this.disposed;
+  }
+
   private async loadAll(): Promise<void> {
     const entries = Array.from(this.assets.entries());
-    await Promise.all(
-      entries.map(async ([, managed]) => {
-        const ok = await managed.ensureLoaded();
-        if (!ok || this.disposed) {
+    let nextIndex = 0;
+
+    const worker = async (): Promise<void> => {
+      while (!this.isDisposed()) {
+        const current = nextIndex;
+        nextIndex += 1;
+        const entry = entries[current];
+        if (!entry) {
           return;
+        }
+        const [, managed] = entry;
+        const ok = await managed.ensureLoaded();
+        if (!ok || this.isDisposed()) {
+          continue;
         }
         const container = managed.getContainer();
         if (container) {
@@ -176,10 +194,13 @@ export class ShapeModelCatalog {
           }
         }
         this.loadedCount += 1;
-      }),
-    );
+      }
+    };
 
-    if (this.disposed) {
+    const workerCount = Math.min(LOAD_CONCURRENCY, entries.length);
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+
+    if (this.isDisposed()) {
       return;
     }
     this.ready = true;
