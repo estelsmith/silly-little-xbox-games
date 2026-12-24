@@ -22,6 +22,7 @@ The project compiles to static distributable files (`dist/`) that can be hosted 
 - **Paint the Bar Red** — 3D first-person voxel melee brawler (Babylon.js): ignite chaotic free-for-alls across **Biker Bar**, **The Disco**, and **The Prison** with 14 improvised weapons, Guard faction riots, timed parries, front kicks, and rage powers.
 - **Squirrel With a Gun** — 3D suburban sandbox action-platformer (Babylon.js): recoil-jetpack across colorful rooftops with oversized firearms, disarm Men-in-Black Agents with slow-mo takedowns, and steal 6 Golden Acorns.
 - **Schedule I** — 3D first-person Hyland Point street-empire sim (Babylon.js): grow botanicals under purple LEDs, mix absurd custom strains with comedic 3D NPC mutations, deal via smartphone, cruise on a skateboard, and dodge curfew cops.
+- **Meccha Chameleon** — 3D camouflage hide-and-seek comedy (Babylon.js): paint your marshmallow body with real-time swatches, patterns, roughness gloss & 3D eyedropper, strike 8 silhouette-breaking poses or stick to walls to hide—or wield the Painted Shotgun as the Seeker.
 
 ## Core Requirements
 

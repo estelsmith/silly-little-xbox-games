@@ -1,0 +1,337 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" width="640" height="360">
+  <defs>
+    <!-- Grand Mansion Green Damask Wall Gradient -->
+    <linearGradient id="wallGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#2c3e12" />
+      <stop offset="55%" stop-color="#48651b" />
+      <stop offset="100%" stop-color="#293b10" />
+    </linearGradient>
+
+    <!-- Damask Wallpaper Diamond Pattern -->
+    <pattern id="damaskPat" width="36" height="36" patternUnits="userSpaceOnUse">
+      <path d="M18,2 L32,18 L18,34 L4,18 Z" fill="none" stroke="#6d9429" stroke-width="1.8" opacity="0.48" />
+      <circle cx="18" cy="18" r="5" fill="#77a32d" opacity="0.32" />
+      <circle cx="0" cy="0" r="3" fill="#212f0c" opacity="0.55" />
+      <circle cx="36" cy="0" r="3" fill="#212f0c" opacity="0.55" />
+      <circle cx="0" cy="36" r="3" fill="#212f0c" opacity="0.55" />
+      <circle cx="36" cy="36" r="3" fill="#212f0c" opacity="0.55" />
+    </pattern>
+
+    <!-- Walnut Wainscoting Gradient -->
+    <linearGradient id="wainscotGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#5d321c" />
+      <stop offset="100%" stop-color="#35190d" />
+    </linearGradient>
+
+    <!-- Ornate Gold Frame Gradient -->
+    <linearGradient id="goldFrameGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f7da73" />
+      <stop offset="45%" stop-color="#c99a2e" />
+      <stop offset="100%" stop-color="#7c5612" />
+    </linearGradient>
+
+    <!-- Warm Chandelier Spotlight Glow -->
+    <radialGradient id="chandelierGlow" cx="50%" cy="22%" r="55%">
+      <stop offset="0%" stop-color="#ffe799" stop-opacity="0.52" />
+      <stop offset="55%" stop-color="#ffd466" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#ffd466" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Marshmallow White Shading -->
+    <linearGradient id="marshmallowWhite" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="65%" stop-color="#eceff4" />
+      <stop offset="100%" stop-color="#cbd4e1" />
+    </linearGradient>
+
+    <!-- Half-Painted Mint & Gold Stripe Pattern for Chameleon -->
+    <pattern id="camoStripes" width="20" height="20" patternUnits="userSpaceOnUse" patternTransform="rotate(-22)">
+      <rect width="20" height="20" fill="#3effd3" />
+      <rect x="0" y="0" width="20" height="6" fill="#4f6e1e" />
+      <rect x="0" y="10" width="20" height="4" fill="#ffd466" />
+      <circle cx="10" cy="17" r="2.2" fill="#e821a5" />
+    </pattern>
+
+    <!-- Glossy Balloon Radial Shaders -->
+    <radialGradient id="mintBalloon" cx="34%" cy="28%" r="65%">
+      <stop offset="0%" stop-color="#b8ffef" />
+      <stop offset="35%" stop-color="#3effd3" />
+      <stop offset="100%" stop-color="#0b8f74" />
+    </radialGradient>
+    <radialGradient id="magentaBalloon" cx="34%" cy="28%" r="65%">
+      <stop offset="0%" stop-color="#ff9fe0" />
+      <stop offset="38%" stop-color="#e821a5" />
+      <stop offset="100%" stop-color="#870d5d" />
+    </radialGradient>
+    <radialGradient id="yellowBalloon" cx="34%" cy="28%" r="65%">
+      <stop offset="0%" stop-color="#ffffb3" />
+      <stop offset="38%" stop-color="#e6ec1c" />
+      <stop offset="100%" stop-color="#9e9908" />
+    </radialGradient>
+    <radialGradient id="blueBalloon" cx="34%" cy="28%" r="65%">
+      <stop offset="0%" stop-color="#93b4ff" />
+      <stop offset="38%" stop-color="#2b4fd9" />
+      <stop offset="100%" stop-color="#142678" />
+    </radialGradient>
+
+    <!-- Rainbow Brush / Tracer Gradient -->
+    <linearGradient id="rainbowBeam" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#3af2ff" />
+      <stop offset="50%" stop-color="#ffe63b" />
+      <stop offset="100%" stop-color="#ff4d8d" />
+    </linearGradient>
+
+    <!-- Bottom Title Band Vignette -->
+    <linearGradient id="titleBand" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#0b101d" stop-opacity="0" />
+      <stop offset="34%" stop-color="#0b101d" stop-opacity="0.82" />
+      <stop offset="100%" stop-color="#070a13" stop-opacity="0.97" />
+    </linearGradient>
+
+    <!-- Clip Path for Half-Painted Right Side of Chameleon -->
+    <clipPath id="chameleonPaintClip">
+      <path d="M-2,-74 C8,-50 -8,-28 4,-6 C16,18 -14,36 -4,72 C2,96 -10,126 6,144 L90,144 L90,-74 Z" />
+    </clipPath>
+  </defs>
+
+  <!-- Green Damask Mansion Wall -->
+  <rect x="0" y="0" width="640" height="232" fill="url(#wallGrad)" />
+  <rect x="0" y="0" width="640" height="170" fill="url(#damaskPat)" />
+
+  <!-- Warm Chandelier Glow -->
+  <ellipse cx="320" cy="44" rx="310" ry="135" fill="url(#chandelierGlow)" />
+
+  <!-- Walnut Wainscoting Rail & Panels -->
+  <rect x="0" y="166" width="640" height="66" fill="url(#wainscotGrad)" />
+  <rect x="0" y="164" width="640" height="7" fill="#7c4728" />
+  <g fill="none" stroke="#281209" stroke-width="2" opacity="0.8">
+    <rect x="18" y="178" width="90" height="44" rx="2" />
+    <rect x="124" y="178" width="90" height="44" rx="2" />
+    <rect x="230" y="178" width="90" height="44" rx="2" />
+    <rect x="336" y="178" width="90" height="44" rx="2" />
+    <rect x="442" y="178" width="90" height="44" rx="2" />
+    <rect x="548" y="178" width="76" height="44" rx="2" />
+  </g>
+
+  <!-- Black & White Checkerboard Ballroom Floor -->
+  <rect x="0" y="232" width="640" height="128" fill="#1b1f24" />
+  <g fill="#e9e4d4">
+    <!-- Row 1 -->
+    <polygon points="0,232 64,232 46,262 -18,262" />
+    <polygon points="128,232 192,232 178,262 114,262" />
+    <polygon points="256,232 320,232 316,262 252,262" />
+    <polygon points="384,232 448,232 456,262 392,262" />
+    <polygon points="512,232 576,232 594,262 530,262" />
+    <!-- Row 2 -->
+    <polygon points="46,262 114,262 96,296 24,296" />
+    <polygon points="178,262 252,262 246,296 170,296" />
+    <polygon points="316,262 392,262 400,296 322,296" />
+    <polygon points="456,262 530,262 552,296 474,296" />
+    <polygon points="594,262 664,262 694,296 620,296" />
+  </g>
+
+  <!-- Overhead Party Bunting Pennants -->
+  <g>
+    <path d="M0,18 Q170,58 340,14 Q500,56 640,16" fill="none" stroke="#f8fafc" stroke-width="2" opacity="0.7" />
+    <polygon points="36,27 64,33 46,56" fill="#3effd3" />
+    <polygon points="86,36 114,39 98,63" fill="#e821a5" />
+    <polygon points="136,41 164,41 150,66" fill="#e6ec1c" />
+    <polygon points="186,40 214,36 202,62" fill="#2b4fd9" />
+    <polygon points="424,33 452,38 435,61" fill="#e6ec1c" />
+    <polygon points="476,40 504,41 490,65" fill="#3effd3" />
+    <polygon points="528,39 556,35 544,60" fill="#e821a5" />
+    <polygon points="578,31 606,24 596,49" fill="#ffd466" />
+  </g>
+
+  <!-- Left Background: Ornate Gold Framed Painting (with Cheeky Camo Silhouette Hint!) -->
+  <g transform="translate(36, 36)">
+    <!-- Outer Gold Gilt Frame -->
+    <rect x="0" y="0" width="136" height="174" rx="4" fill="url(#goldFrameGrad)" stroke="#5c3d0b" stroke-width="3" />
+    <rect x="10" y="10" width="116" height="154" fill="#6b4b12" stroke="#f5d572" stroke-width="2" />
+    <!-- Moody Staircase Painting Canvas -->
+    <rect x="18" y="18" width="100" height="138" fill="#777e61" />
+    <!-- Painted Staircase & Shadow Hallway -->
+    <polygon points="18,156 18,62 66,62 84,156" fill="#4a3926" />
+    <rect x="22" y="76" width="46" height="9" fill="#624d35" />
+    <rect x="22" y="94" width="50" height="9" fill="#624d35" />
+    <rect x="22" y="112" width="54" height="9" fill="#624d35" />
+    <rect x="22" y="130" width="58" height="9" fill="#624d35" />
+    <rect x="78" y="32" width="36" height="114" fill="#242a21" />
+    <!-- Subtle Cheeky Chameleon Peeking Inside Frame! -->
+    <g opacity="0.42">
+      <circle cx="68" cy="70" r="11" fill="#9da386" />
+      <rect x="57" y="82" width="22" height="36" rx="10" fill="#5e523a" />
+      <rect x="49" y="86" width="9" height="24" rx="4.5" fill="#5e523a" />
+      <rect x="78" y="86" width="9" height="24" rx="4.5" fill="#5e523a" />
+    </g>
+    <!-- Corner Gold Rosettes -->
+    <circle cx="8" cy="8" r="5" fill="#fae28c" />
+    <circle cx="128" cy="8" r="5" fill="#fae28c" />
+    <circle cx="8" cy="166" r="5" fill="#fae28c" />
+    <circle cx="128" cy="166" r="5" fill="#fae28c" />
+  </g>
+
+  <!-- Right Side: Glossy Party Balloon Cluster -->
+  <g transform="translate(494, 152)">
+    <!-- Royal Blue Balloon (Back-Right) -->
+    <g transform="translate(52, -38) rotate(12)">
+      <ellipse cx="0" cy="0" rx="36" ry="44" fill="url(#blueBalloon)" stroke="#122164" stroke-width="2" />
+      <ellipse cx="-12" cy="-16" rx="9" ry="14" fill="#ffffff" opacity="0.45" transform="rotate(-18 -12 -16)" />
+    </g>
+    <!-- Neon Yellow Balloon (Right) -->
+    <g transform="translate(70, 26) rotate(22)">
+      <ellipse cx="0" cy="0" rx="34" ry="40" fill="url(#yellowBalloon)" stroke="#7a7504" stroke-width="2" />
+      <ellipse cx="-11" cy="-14" rx="8" ry="12" fill="#ffffff" opacity="0.52" transform="rotate(-18 -11 -14)" />
+    </g>
+    <!-- Mint Latex Balloon (Center-Left) -->
+    <g transform="translate(-14, 12) rotate(-14)">
+      <ellipse cx="0" cy="0" rx="38" ry="44" fill="url(#mintBalloon)" stroke="#086b56" stroke-width="2" />
+      <ellipse cx="-12" cy="-16" rx="9" ry="14" fill="#ffffff" opacity="0.56" transform="rotate(-20 -12 -16)" />
+    </g>
+    <!-- Hot Magenta Balloon (Front Hero) -->
+    <g transform="translate(26, 46) rotate(8)">
+      <ellipse cx="0" cy="0" rx="38" ry="42" fill="url(#magentaBalloon)" stroke="#6e0a4b" stroke-width="2" />
+      <ellipse cx="-12" cy="-14" rx="9" ry="13" fill="#ffffff" opacity="0.52" transform="rotate(-22 -12 -14)" />
+    </g>
+  </g>
+
+  <!-- Vivid Rainbow Paint Splashes & Neon Seeker Tracer Arc Behind Hero -->
+  <g opacity="0.9">
+    <line x1="204" y1="74" x2="438" y2="128" stroke="url(#rainbowBeam)" stroke-width="6" stroke-linecap="round" />
+    <line x1="196" y1="88" x2="394" y2="144" stroke="#3af2ff" stroke-width="3" stroke-linecap="round" opacity="0.7" />
+    <!-- Floating Paint Droplets -->
+    <circle cx="222" cy="112" r="7" fill="#3effd3" />
+    <circle cx="242" cy="96" r="4.5" fill="#e821a5" />
+    <circle cx="404" cy="86" r="6" fill="#e6ec1c" />
+    <circle cx="426" cy="108" r="4" fill="#3af2ff" />
+    <circle cx="212" cy="184" r="5" fill="#ffd466" />
+  </g>
+
+  <!-- Center Hero: Cheeky Pure-White Marshmallow Chameleon Half-Painted in Vibrant Ballroom/Mint/Gold Stripes! -->
+  <g transform="translate(322, 134)">
+    <!-- Soft Ground Contact Shadow -->
+    <ellipse cx="0" cy="114" rx="68" ry="14" fill="#090d16" opacity="0.55" />
+
+    <!-- Pure White Marshmallow Base Body (Smooth Rounded Capsule Mannequin) -->
+    <g fill="url(#marshmallowWhite)" stroke="#1e293b" stroke-width="3" stroke-linejoin="round">
+      <!-- Legs -->
+      <rect x="-32" y="42" width="26" height="72" rx="13" />
+      <rect x="6" y="42" width="26" height="72" rx="13" />
+      <!-- Left Arm (Waving / Posing Cheekily) -->
+      <rect x="-66" y="-22" width="24" height="68" rx="12" transform="rotate(24 -54 -8)" />
+      <!-- Right Arm (Holding Pose) -->
+      <rect x="42" y="-14" width="24" height="68" rx="12" transform="rotate(-18 54 -2)" />
+      <!-- Plump Pill Torso -->
+      <rect x="-40" y="-24" width="80" height="84" rx="34" />
+      <!-- Iconic Smooth Marshmallow Head -->
+      <circle cx="0" cy="-54" r="31" />
+    </g>
+
+    <!-- Half-Painted Vibrant Mint / Damask Green / Gold Stripe Camo Layer Clipped to Right Half -->
+    <g clip-path="url(#chameleonPaintClip)">
+      <g fill="url(#camoStripes)" stroke="#0f172a" stroke-width="2.5">
+        <rect x="-32" y="42" width="26" height="72" rx="13" />
+        <rect x="6" y="42" width="26" height="72" rx="13" />
+        <rect x="42" y="-14" width="24" height="68" rx="12" transform="rotate(-18 54 -2)" />
+        <rect x="-40" y="-24" width="80" height="84" rx="34" />
+        <circle cx="0" cy="-54" r="31" />
+      </g>
+      <!-- Glossy Latex Highlight on Painted Half -->
+      <ellipse cx="14" cy="-64" rx="9" ry="5" fill="#ffffff" opacity="0.55" transform="rotate(24 14 -64)" />
+      <ellipse cx="22" cy="-2" rx="8" ry="18" fill="#ffffff" opacity="0.32" />
+    </g>
+
+    <!-- Dripping Fresh Mint Paint Edge Down the Split Seam -->
+    <path
+      d="M-2,-82 C5,-62 -7,-44 3,-24 C12,-4 -9,14 0,38 C5,56 -4,78 4,98"
+      fill="none"
+      stroke="#3effd3"
+      stroke-width="4.5"
+      stroke-linecap="round"
+    />
+    <circle cx="-1" cy="18" r="5" fill="#3effd3" />
+    <circle cx="5" cy="64" r="4.5" fill="#ffd466" />
+
+    <!-- Goofy Expressive Peeking Eyes (Half White / Half Painted!) -->
+    <ellipse cx="-11" cy="-55" rx="5.5" ry="6.5" fill="#0f172a" />
+    <circle cx="-9.5" cy="-57" r="2.1" fill="#ffffff" />
+    <ellipse cx="12" cy="-55" rx="5.5" ry="6.5" fill="#0f172a" />
+    <circle cx="13.5" cy="-57" r="2.1" fill="#ffffff" />
+    <!-- Cheeky Little Smirk -->
+    <path d="M-8,-40 Q2,-33 11,-41" fill="none" stroke="#0f172a" stroke-width="2.8" stroke-linecap="round" />
+
+    <!-- Giant Artist Paintbrush Dabbing Fresh Mint Paint onto Torso -->
+    <g transform="translate(28, -4) rotate(-36)">
+      <!-- Wood Handle -->
+      <rect x="26" y="-5" width="74" height="10" rx="5" fill="#a85a2a" stroke="#3b1d0b" stroke-width="2" />
+      <!-- Silver Ferrule -->
+      <rect x="10" y="-6.5" width="18" height="13" rx="2" fill="#cbd5e1" stroke="#334155" stroke-width="2" />
+      <!-- Paint-Loaded Bristle Tip -->
+      <path d="M10,-6 C-6,-8 -14,-3 -20,0 C-14,4 -6,8 10,6 Z" fill="#3effd3" stroke="#086b56" stroke-width="2" />
+      <path d="M-2,-4 C-9,-4 -14,-1 -18,0 C-14,1 -9,4 -2,3 Z" fill="#e821a5" opacity="0.85" />
+    </g>
+  </g>
+
+  <!-- Left Foreground: Floating Artist Paint Palette (Ref #01 & #08 Icon!) -->
+  <g transform="translate(202, 186) rotate(-12)">
+    <path
+      d="M-38,-6 C-42,-28 -16,-40 12,-36 C36,-32 48,-14 44,8 C40,26 18,34 2,26 C-6,22 -2,12 -10,12 C-24,14 -34,12 -38,-6 Z"
+      fill="#f8fafc"
+      stroke="#1e293b"
+      stroke-width="2.8"
+    />
+    <!-- Thumb Hole -->
+    <circle cx="-18" cy="4" r="6" fill="#35190d" stroke="#1e293b" stroke-width="1.8" />
+    <!-- Vibrant Paint Blobs -->
+    <circle cx="-16" cy="-18" r="7.5" fill="#e821a5" />
+    <circle cx="4" cy="-22" r="7.5" fill="#e6ec1c" />
+    <circle cx="24" cy="-14" r="7.5" fill="#3effd3" />
+    <circle cx="28" cy="6" r="7.5" fill="#2b4fd9" />
+    <circle cx="10" cy="16" r="7.5" fill="#d92b2b" />
+  </g>
+
+  <!-- Bottom Title Band & 10-Foot TV Branding -->
+  <rect x="0" y="232" width="640" height="128" fill="url(#titleBand)" />
+  <rect x="0" y="354" width="640" height="6" fill="url(#rainbowBeam)" />
+
+  <!-- Genre Pill Badge -->
+  <rect x="26" y="254" width="198" height="22" rx="4" fill="#1b3a2c" stroke="#3effd3" stroke-width="1.8" />
+  <text
+    x="125"
+    y="269"
+    text-anchor="middle"
+    font-family="Bahnschrift, Segoe UI, sans-serif"
+    font-size="11.5"
+    font-weight="900"
+    letter-spacing="1.6"
+    fill="#b8ffef"
+  >
+    3D PAINT &amp; HIDE-AND-SEEK
+  </text>
+
+  <!-- Main Title -->
+  <text
+    x="26"
+    y="320"
+    font-family="Bahnschrift, Segoe UI, sans-serif"
+    font-size="44"
+    font-weight="900"
+    letter-spacing="1.8"
+    fill="#ffffff"
+  >
+    MECCHA <tspan fill="#3effd3">CHAMELEON</tspan>
+  </text>
+
+  <!-- Subtitle -->
+  <text
+    x="27"
+    y="343"
+    font-family="Bahnschrift, Segoe UI, sans-serif"
+    font-size="12.5"
+    font-weight="800"
+    letter-spacing="1.5"
+    fill="#ffd466"
+  >
+    PAINT YOUR BODY • STRIKE A POSE • BLEND IN • DON'T GET SPOTTED
+  </text>
+</svg>

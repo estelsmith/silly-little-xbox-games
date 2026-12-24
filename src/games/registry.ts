@@ -2,6 +2,7 @@ import type { CustomGameContext, GameContext, GameModule } from "../shared/types
 import highwayInterceptorPreviewUrl from "./highway-interceptor/preview.svg";
 import hoppersCrossingPreviewUrl from "./hoppers-crossing/preview.svg";
 import imDigginYourHolePreviewUrl from "./im-diggin-your-hole/preview.svg";
+import mecchaChameleonPreviewUrl from "./meccha-chameleon/preview.svg";
 import nightOfTheShapePreviewUrl from "./night-of-the-shape/preview.svg";
 import paintTheBarRedPreviewUrl from "./paint-the-bar-red/preview.svg";
 import riffAndReloadPreviewUrl from "./riff-and-reload/preview.svg";
@@ -100,6 +101,18 @@ export const games: readonly GameModule[] = [
     async mount(container: HTMLElement, context: CustomGameContext) {
       const { mountScheduleOne } = await import("./schedule-one/index.ts");
       return mountScheduleOne(container, context);
+    },
+  },
+  {
+    id: "meccha-chameleon",
+    title: "Meccha Chameleon",
+    description:
+      "3D camouflage hide-and-seek comedy. Paint your marshmallow body with color, patterns & gloss, strike 8 poses or stick to walls to fool the Seeker—or grab the Painted Shotgun to hunt them down.",
+    previewImage: mecchaChameleonPreviewUrl,
+    runtime: "babylon",
+    async mount(container: HTMLElement, context: CustomGameContext) {
+      const { mountMecchaChameleon } = await import("./meccha-chameleon/index.ts");
+      return mountMecchaChameleon(container, context);
     },
   },
 ];

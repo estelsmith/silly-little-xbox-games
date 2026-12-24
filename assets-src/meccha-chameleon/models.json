@@ -1,0 +1,157 @@
+{
+  "version": 1,
+  "gameId": "meccha-chameleon",
+  "styleGuide": "Playful, crisp 10-foot Xbox TV 3D hide-and-seek aesthetic inspired by Meccha Chameleon: glossy smooth neon latex balloons, paint-splattered seeker shotgun, ornate walnut-and-gold mansion ballroom pieces, theatrical soundstage barn props, and vintage liminal lounge furniture.",
+  "models": [
+    {
+      "id": "painted-shotgun",
+      "kind": "prop",
+      "source": "models/seeker_gear.py",
+      "pivot": "preserve",
+      "targetMaxExtent": 0.92,
+      "flatShading": true,
+      "maxTriangles": 1400,
+      "maxBytes": 110000,
+      "maxMaterials": 7,
+      "params": {
+        "variant": "painted-shotgun"
+      },
+      "styleNotes": "Iconic splattered-camo pump shotgun pointing forward (-Y in Blender / +Z in glTF), grip near origin, dark gunmetal barrel/magazine tube, warm burnt-orange wood receiver/stock, and vivid neon lime/cyan/crimson/yellow/magenta paint splatters across forend, receiver, and barrel."
+    },
+    {
+      "id": "balloon-cluster",
+      "kind": "prop",
+      "source": "models/party_props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.15,
+      "flatShading": false,
+      "maxTriangles": 2200,
+      "maxBytes": 160000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "balloon-cluster"
+      },
+      "styleNotes": "Smooth glossy latex party balloon cluster resting on floor: plump mint (#3EFFD3), magenta (#E821A5), neon yellow (#E6EC1C), royal blue (#2B4FD9), and primary red (#D92B2B) balloons with pinched knot nipples and crisp white ribbon strings."
+    },
+    {
+      "id": "chandelier",
+      "kind": "environment",
+      "source": "models/mansion_props.py",
+      "pivot": "center",
+      "targetHeight": 1.55,
+      "flatShading": true,
+      "maxTriangles": 2200,
+      "maxBytes": 160000,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "chandelier"
+      },
+      "styleNotes": "Grand ballroom multi-tier golden crystal chandelier with ornate gilt crown finial, scrolled arms, glowing warm candle bulbs (#FFD466), and sparkling faceted crystal bowl tiers."
+    },
+    {
+      "id": "ornate-painting",
+      "kind": "environment",
+      "source": "models/mansion_props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 2.15,
+      "flatShading": true,
+      "maxTriangles": 900,
+      "maxBytes": 80000,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "ornate-painting"
+      },
+      "styleNotes": "Tall stepped gilt-gold museum frame (#C99A2E) facing -Y with dark burnished inner molding and recessed moody ochre-sage staircase corridor painting motif inside."
+    },
+    {
+      "id": "grand-piano",
+      "kind": "environment",
+      "source": "models/mansion_props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.45,
+      "flatShading": true,
+      "maxTriangles": 1800,
+      "maxBytes": 140000,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "grand-piano"
+      },
+      "styleNotes": "Glossy jet-black concert grand piano with S-curved rim, propped open lid on antique brass rod, white-and-black keyboard bay facing -Y, music desk, brass pedals, and 3 tapered caster legs seated flush at y=0."
+    },
+    {
+      "id": "velvet-armchair",
+      "kind": "environment",
+      "source": "models/mansion_props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.05,
+      "flatShading": true,
+      "maxTriangles": 1500,
+      "maxBytes": 120000,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "velvet-armchair"
+      },
+      "styleNotes": "Plush burgundy velvet wingback mansion armchair (#572121) facing -Y with rolled armrests, thick seat cushion, antique brass stud accents, and 4 carved dark walnut legs flush at y=0."
+    },
+    {
+      "id": "fluted-column",
+      "kind": "environment",
+      "source": "models/mansion_props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 4.2,
+      "flatShading": true,
+      "maxTriangles": 1100,
+      "maxBytes": 90000,
+      "maxMaterials": 3,
+      "params": {
+        "variant": "fluted-column"
+      },
+      "styleNotes": "Classical ivory plaster Doric/Ionic column (#ECEAE4) with stepped square plinth base, crisp vertical fluted ribs along a tapered shaft, and flared capital abacus."
+    },
+    {
+      "id": "hay-bale",
+      "kind": "environment",
+      "source": "models/barn_props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.18,
+      "flatShading": true,
+      "maxTriangles": 900,
+      "maxBytes": 80000,
+      "maxMaterials": 3,
+      "params": {
+        "variant": "hay-bale"
+      },
+      "styleNotes": "Chunky standing cylindrical golden hay bale (#C2A656) with tactile faceted straw rings, layered recessed top/bottom spiral caps, and dark hemp baling twine bands."
+    },
+    {
+      "id": "studio-cow",
+      "kind": "prop",
+      "source": "models/barn_props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.38,
+      "flatShading": true,
+      "maxTriangles": 1500,
+      "maxBytes": 120000,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "studio-cow"
+      },
+      "styleNotes": "Charming stylized Holstein dairy cow facing -Y: milk-white barrel body with bold matte-black spots, warm pink muzzle and udder, cream curved horns, floppy ears, dark hooves flush at y=0, and hanging tail."
+    },
+    {
+      "id": "coat-rack",
+      "kind": "environment",
+      "source": "models/lounge_props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.88,
+      "flatShading": true,
+      "maxTriangles": 1200,
+      "maxBytes": 96000,
+      "maxMaterials": 3,
+      "params": {
+        "variant": "coat-rack"
+      },
+      "styleNotes": "Vintage bentwood mahogany hall tree coat rack (#6E3E1F) with 4 gracefully splayed curved feet flush at y=0, umbrella ring brace, turned central post, and 6 S-curved bentwood hooks with antique brass finials."
+    }
+  ]
+}
