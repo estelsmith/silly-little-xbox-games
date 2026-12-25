@@ -338,17 +338,67 @@ describe("ToxicModelCatalog", () => {
     const flameCone = scene.getMeshByName("vm-flame-cone");
     expect(flameCone?.isEnabled()).toBe(true);
 
-    // Roadkilled ragdoll zombie must remain rendered while ragdollSec > 0
+    // Slain zombie animates smoothly from standing (no frame-0 snap) -> lying flat -> sinking near 30s
     sim.enemies = [];
     sim.spawnHordeAround(0, -50, 1, false);
     const ragZombie = sim.enemies[0];
     if (ragZombie) {
       ragZombie.alive = false;
-      ragZombie.ragdollSec = 0.5;
+      ragZombie.deathElapsedSec = 0;
+      ragZombie.deathDurationSec = 0.52;
+      ragZombie.deathStyle = "collapse";
+      ragZombie.deathFallDir = -1;
+      ragZombie.ragdollSec = 30;
     }
     entities.sync(sim, 1 / 60);
     const ragSlot = scene.getTransformNodeByName("zombie-slot-0");
+    const ragEyeLeft = scene.getMeshByName("zombie-eyel-0");
     expect(ragSlot?.isEnabled()).toBe(true);
+    // Frame 0 of death starts upright (zero glitch snap!)
+    expect(Math.abs(ragSlot?.rotation.x ?? 99)).toBeLessThan(0.01);
+    expect(ragEyeLeft?.isEnabled()).toBe(true);
+
+    // Mid-collapse: smoothly rotating toward the ground
+    if (ragZombie) {
+      ragZombie.deathElapsedSec = 0.26;
+      ragZombie.ragdollSec = 29.74;
+    }
+    entities.sync(sim, 1 / 60);
+    expect(Math.abs(ragSlot?.rotation.x ?? 0)).toBeGreaterThan(0.2);
+    expect(Math.abs(ragSlot?.rotation.x ?? 0)).toBeLessThan(Math.PI * 0.45);
+
+    // Settled corpse: lying flat on the mud with extinguished eyes
+    if (ragZombie) {
+      ragZombie.deathElapsedSec = 1.2;
+      ragZombie.ragdollSec = 28.8;
+    }
+    entities.sync(sim, 1 / 60);
+    expect(Math.abs(ragSlot?.rotation.x ?? 0)).toBeCloseTo(Math.PI * 0.48, 2);
+    expect(ragSlot?.position.y ?? -1).toBeCloseTo(0.18, 2);
+    expect(ragEyeLeft?.isEnabled()).toBe(false);
+
+    // Final 1.8s: corpse sinks smoothly into the mud before removal
+    if (ragZombie) {
+      ragZombie.ragdollSec = 0.45;
+    }
+    entities.sync(sim, 1 / 60);
+    expect(ragSlot?.position.y ?? 99).toBeLessThan(0);
+
+    // Launch death style + pool reuse for a fresh alive zombie cleanly re-enables glowing eyes
+    if (ragZombie) {
+      ragZombie.deathStyle = "launch";
+      ragZombie.deathElapsedSec = 0.36;
+      ragZombie.deathDurationSec = 0.72;
+      ragZombie.ragdollSec = 29.64;
+    }
+    entities.sync(sim, 1 / 60);
+    expect(ragSlot?.position.y ?? 0).toBeGreaterThan(1.0);
+
+    if (ragZombie) {
+      ragZombie.alive = true;
+    }
+    entities.sync(sim, 1 / 60);
+    expect(ragEyeLeft?.isEnabled()).toBe(true);
 
     // Wonderboy melee swing + shotgun switch
     sim.step(1 / 60, { ...NEUTRAL_INPUT, meleePressed: true });
@@ -359,6 +409,16 @@ describe("ToxicModelCatalog", () => {
       interactOrReloadPressed: true,
     });
     viewmodels.sync(sim, 1 / 60);
+
+    // Maverick tailgate ammo box beacon toggles between ready (acid-green) and cooldown (slate)
+    const ammoBeacon = scene.getMeshByName("maverick-ammo-box-beacon");
+    expect(ammoBeacon).not.toBeNull();
+    sim.vehicle.ammoBoxCooldownSec = 0;
+    entities.sync(sim, 1 / 60);
+    expect(ammoBeacon?.scaling.y).toBeCloseTo(1, 2);
+    sim.vehicle.ammoBoxCooldownSec = 25;
+    entities.sync(sim, 1 / 60);
+    expect(ammoBeacon?.scaling.y).toBeCloseTo(0.7, 2);
 
     // Maverick driving + winch on Blast Gate + EMP + Boss + Extraction
     sim.setInVehicle(true);

@@ -1,12 +1,16 @@
 import {
   BLAST_GATE_HP,
   CLASS_SPECS,
+  CORPSE_LIFETIME_SEC,
   CRATE_RESPAWN_SEC,
   EXTRACTION_DURATION_SEC,
   MAX_ACTIVE_ZOMBIES,
+  MAX_ZOMBIE_CORPSES,
   NEST_MAX_HP,
   PLAYER_EYE_HEIGHT,
   SLOB_BOSS_MAX_HP,
+  VEHICLE_AMMO_BOX_COOLDOWN_SEC,
+  VEHICLE_AMMO_BOX_INTERACT_RADIUS,
   VEHICLE_INTERACT_RADIUS,
   WEAPON_ORDER,
   WEAPON_SPECS,
@@ -841,6 +845,7 @@ export class ToxicCommandoSimulation {
       winchPullingGate: false,
       pitchTilt: 0,
       rollTilt: 0,
+      ammoBoxCooldownSec: 0,
     };
 
     this.enemies = [];
@@ -952,6 +957,7 @@ export class ToxicCommandoSimulation {
     this.vehicle.empCooldownSec = Math.max(0, this.vehicle.empCooldownSec - dt);
     this.vehicle.empFlashSec = Math.max(0, this.vehicle.empFlashSec - dt);
     this.vehicle.turretCooldownSec = Math.max(0, this.vehicle.turretCooldownSec - dt);
+    this.vehicle.ammoBoxCooldownSec = Math.max(0, this.vehicle.ammoBoxCooldownSec - dt);
 
     if (!this.blastGateOpen && !this.vehicle.winchPullingGate && this.blastGatePullSec > 0) {
       this.blastGatePullSec = Math.max(0, this.blastGatePullSec - dt * 0.35);
@@ -1030,7 +1036,7 @@ export class ToxicCommandoSimulation {
       this.player.fireCooldownSec = Math.min(this.player.fireCooldownSec, 0.12);
     }
 
-    // Interact / Enter or Repair Maverick / Collect Crate / Reload
+    // Interact / Repair or Grab Tailgate Ammo Box or Enter Maverick / Collect Crate / Reload
     if (input.interactOrReloadPressed) {
       const distToVehicle = Math.hypot(
         this.player.x - this.vehicle.x,
@@ -1042,6 +1048,8 @@ export class ToxicCommandoSimulation {
           this.vehicle.armor = Math.round(this.vehicle.maxArmor * 0.65);
           this.emit({ type: "pickup-crate" });
           this.setRadio("MAVERICK", "Field wrench patch complete! Armor restored.", 3.5);
+        } else if (this.isNearVehicleAmmoBox() && this.tryGrabVehicleAmmoBox()) {
+          return;
         } else {
           this.setInVehicle(true);
           this.emit({ type: "vehicle-toggle", entered: true });
@@ -1156,6 +1164,52 @@ export class ToxicCommandoSimulation {
     } else {
       this.vehicle.speed = 0;
     }
+  }
+
+  private isNearVehicleAmmoBox(): boolean {
+    const boxX = this.vehicle.x - Math.sin(this.vehicle.yaw) * 2.35;
+    const boxZ = this.vehicle.z - Math.cos(this.vehicle.yaw) * 2.35;
+    return (
+      Math.hypot(this.player.x - boxX, this.player.z - boxZ) <= VEHICLE_AMMO_BOX_INTERACT_RADIUS
+    );
+  }
+
+  private equippedWeaponNeedsAmmo(): boolean {
+    const spec = WEAPON_SPECS[this.player.activeWeapon];
+    const ammo = this.player.ammo[this.player.activeWeapon];
+    return ammo.reserve < spec.maxReserve || ammo.mag < spec.magSize;
+  }
+
+  private tryGrabVehicleAmmoBox(): boolean {
+    if (this.vehicle.ammoBoxCooldownSec > 0 || !this.equippedWeaponNeedsAmmo()) {
+      return false;
+    }
+    const weaponId = this.player.activeWeapon;
+    const spec = WEAPON_SPECS[weaponId];
+    const ammo = this.player.ammo[weaponId];
+
+    // Grant exactly one clip's worth (magSize) strictly for the currently equipped weapon
+    let remainingGrant = spec.magSize;
+    const addReserve = Math.min(remainingGrant, Math.max(0, spec.maxReserve - ammo.reserve));
+    ammo.reserve += addReserve;
+    remainingGrant -= addReserve;
+
+    const addMag = Math.min(remainingGrant, Math.max(0, spec.magSize - ammo.mag));
+    ammo.mag += addMag;
+
+    const totalAdded = addReserve + addMag;
+    if (totalAdded <= 0) {
+      return false;
+    }
+
+    this.vehicle.ammoBoxCooldownSec = VEHICLE_AMMO_BOX_COOLDOWN_SEC;
+    this.emit({ type: "pickup-crate" });
+    this.setRadio(
+      "MAVERICK",
+      `Grabbed +${String(totalAdded)} ${spec.shortName} rounds from tailgate ammo box (30s cooldown).`,
+      3.5,
+    );
+    return true;
   }
 
   private tryStartReload(): void {
@@ -2519,11 +2573,24 @@ export class ToxicCommandoSimulation {
     if (enemy.hp <= 0) {
       enemy.hp = 0;
       enemy.alive = false;
-      enemy.ragdollSec = roadkill || knockback >= 11 ? 0.65 : 0.25;
+      enemy.hitFlashSec = 0;
+      enemy.deathElapsedSec = 0;
+      const isLaunch = enemy.kind !== "slob-boss" && (roadkill || knockback >= 11);
+      enemy.deathStyle = isLaunch ? "launch" : "collapse";
+      enemy.deathDurationSec = isLaunch ? 0.72 : 0.52;
+      // Fall backward when struck from the front, or forward when struck from behind
+      const facingDot = Math.sin(enemy.yaw) * knockX + Math.cos(enemy.yaw) * knockZ;
+      if (Math.abs(facingDot) > 0.15) {
+        enemy.deathFallDir = facingDot < 0 ? -1 : 1;
+      } else {
+        enemy.deathFallDir = enemy.id % 2 === 0 ? -1 : 1;
+      }
+      enemy.ragdollSec = enemy.kind === "slob-boss" ? 0.65 : CORPSE_LIFETIME_SEC;
       this.stats.kills += 1;
       if (roadkill) this.stats.roadkills += 1;
       if (melee) this.stats.meleeKills += 1;
       this.emit({ type: "enemy-killed", kind: enemy.kind, roadkill });
+      this.pruneExcessCorpses();
 
       if (enemy.kind === "nuker") {
         this.triggerAreaExplosion(enemy.x, 1.1, enemy.z, 5.5, 95, "nuker", "#FF3B1F", true);
@@ -2598,11 +2665,33 @@ export class ToxicCommandoSimulation {
       enemy.hitFlashSec = Math.max(0, enemy.hitFlashSec - dt);
 
       if (!enemy.alive) {
+        enemy.deathElapsedSec += dt;
         enemy.ragdollSec -= dt;
-        enemy.x += enemy.vx * dt;
-        enemy.z += enemy.vz * dt;
-        enemy.vx *= Math.max(0, 1 - dt * 3.5);
-        enemy.vz *= Math.max(0, 1 - dt * 3.5);
+        if (enemy.burnSec > 0) {
+          enemy.burnSec = Math.max(0, enemy.burnSec - dt * 4);
+        }
+        const settleWindow = enemy.deathDurationSec + 0.35;
+        if (
+          enemy.deathElapsedSec < settleWindow &&
+          (Math.abs(enemy.vx) > 0.02 || Math.abs(enemy.vz) > 0.02)
+        ) {
+          const resolved = resolveCircleWorldCollisions(
+            this.world,
+            this.blastGateOpen,
+            enemy.x + enemy.vx * dt,
+            enemy.z + enemy.vz * dt,
+            enemy.radius,
+            this.collisionScratch,
+          );
+          enemy.x = resolved.x;
+          enemy.z = resolved.z;
+          const damp = Math.max(0, 1 - dt * (enemy.deathStyle === "launch" ? 3.5 : 7.5));
+          enemy.vx *= damp;
+          enemy.vz *= damp;
+        } else {
+          enemy.vx = 0;
+          enemy.vz = 0;
+        }
         if (enemy.ragdollSec <= 0) {
           this.enemies.splice(i, 1);
         }
@@ -2716,7 +2805,13 @@ export class ToxicCommandoSimulation {
         if (enemy.kind === "nuker") {
           enemy.alive = false;
           enemy.hp = 0;
-          enemy.ragdollSec = 0.2;
+          enemy.hitFlashSec = 0;
+          enemy.deathElapsedSec = 0;
+          enemy.deathStyle = "collapse";
+          enemy.deathDurationSec = 0.52;
+          enemy.deathFallDir = enemy.id % 2 === 0 ? -1 : 1;
+          enemy.ragdollSec = CORPSE_LIFETIME_SEC;
+          this.pruneExcessCorpses();
           this.triggerAreaExplosion(enemy.x, 1.1, enemy.z, 5.5, 95, "nuker", "#FF3B1F", true);
           continue;
         }
@@ -2825,10 +2920,34 @@ export class ToxicCommandoSimulation {
       hitFlashSec: 0,
       walkPhase: this.nextRandom() * Math.PI * 2,
       ragdollSec: 0,
+      deathElapsedSec: 0,
+      deathDurationSec: 0.52,
+      deathStyle: "collapse",
+      deathFallDir: 1,
       alive: true,
     };
     this.enemies.push(enemy);
     return enemy;
+  }
+
+  private pruneExcessCorpses(): void {
+    let corpseCount = 0;
+    let oldestIdx = -1;
+    let oldestElapsed = -1;
+    for (let i = 0; i < this.enemies.length; i += 1) {
+      const e = this.enemies[i];
+      if (!e || e.alive || e.kind === "slob-boss") {
+        continue;
+      }
+      corpseCount += 1;
+      if (e.deathElapsedSec > oldestElapsed) {
+        oldestElapsed = e.deathElapsedSec;
+        oldestIdx = i;
+      }
+    }
+    if (corpseCount > MAX_ZOMBIE_CORPSES && oldestIdx >= 0) {
+      this.enemies.splice(oldestIdx, 1);
+    }
   }
 
   private pickHordeKind(index: number, includeSpecials: boolean): EnemyKind {
@@ -3007,6 +3126,21 @@ export class ToxicCommandoSimulation {
     if (distToVehicle <= VEHICLE_INTERACT_RADIUS) {
       if (this.vehicle.disabledSec > 0) {
         return { kind: "repair-vehicle", label: "REPAIR MAVERICK" };
+      }
+      if (this.isNearVehicleAmmoBox()) {
+        if (this.vehicle.ammoBoxCooldownSec <= 0 && this.equippedWeaponNeedsAmmo()) {
+          const spec = WEAPON_SPECS[this.player.activeWeapon];
+          return {
+            kind: "vehicle-ammo-box",
+            label: `GRAB ${spec.shortName} AMMO (+${String(spec.magSize)})`,
+          };
+        }
+        if (this.vehicle.ammoBoxCooldownSec > 0) {
+          return {
+            kind: "enter-vehicle",
+            label: `ENTER MAVERICK (AMMO BOX ${String(Math.ceil(this.vehicle.ammoBoxCooldownSec))}s)`,
+          };
+        }
       }
       return { kind: "enter-vehicle", label: "ENTER MAVERICK 4x4" };
     }

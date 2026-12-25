@@ -1,9 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  CORPSE_LIFETIME_SEC,
   CRATE_RESPAWN_SEC,
   EXTRACTION_DURATION_SEC,
   FIXED_DT,
   MAX_ACTIVE_ZOMBIES,
+  MAX_ZOMBIE_CORPSES,
+  VEHICLE_AMMO_BOX_COOLDOWN_SEC,
+  WEAPON_SPECS,
   WINCH_GATE_PULL_SEC,
 } from "./constants.ts";
 import { ToxicCommandoSimulation } from "./simulation.ts";
@@ -766,5 +770,131 @@ describe("ToxicCommandoSimulation", () => {
     expect(overlapping.burnSec).toBeGreaterThan(0);
     expect(Number.isFinite(overlapping.vx)).toBe(true);
     expect(Number.isFinite(overlapping.vz)).toBe(true);
+  });
+
+  it("animates slain zombies into corpses that persist for ~30s without blocking active horde spawns", () => {
+    const sim = new ToxicCommandoSimulation("strike", 108);
+    sim.startMission();
+    sim.godMode = true;
+    sim.enemies = [];
+    sim.setPlayerPose(0, -56, 0, 0);
+    sim.spawnHordeAround(0, -50, 1, false);
+    const target = sim.enemies[0];
+    expect(target).toBeDefined();
+    if (!target) return;
+
+    target.x = 0;
+    target.z = -50;
+    target.hp = 10;
+
+    // Shoot and kill zombie
+    sim.step(FIXED_DT, emptyInput({ fireHeld: true }));
+    expect(target.alive).toBe(false);
+    expect(target.deathElapsedSec).toBeGreaterThanOrEqual(0);
+    expect(target.deathElapsedSec).toBeLessThan(0.05);
+    expect(target.ragdollSec).toBeCloseTo(CORPSE_LIFETIME_SEC, 0);
+    expect(target.deathStyle).toBe("collapse");
+    expect(sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).activeHordeCount).toBe(
+      0,
+    );
+
+    // Advance 15s: corpse stays on the ground and settled (zero velocity), and does not count as alive
+    for (let i = 0; i < 150; i += 1) {
+      sim.step(0.1, emptyInput());
+    }
+    expect(sim.enemies.includes(target)).toBe(true);
+    expect(target.vx).toBe(0);
+    expect(target.vz).toBe(0);
+    const aliveAfter15s = sim.enemies.filter((e) => e.alive).length;
+    expect(sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).activeHordeCount).toBe(
+      aliveAfter15s,
+    );
+    expect(aliveAfter15s).toBeLessThan(sim.enemies.length);
+
+    // Advance another 16s (> 30s total): corpse expires and is cleaned up
+    for (let i = 0; i < 160; i += 1) {
+      sim.step(0.1, emptyInput());
+    }
+    expect(sim.enemies.includes(target)).toBe(false);
+
+    // Corpse cap prunes oldest corpses when exceeding MAX_ZOMBIE_CORPSES
+    sim.enemies = [];
+    for (let i = 0; i < MAX_ZOMBIE_CORPSES + 5; i += 1) {
+      sim.spawnHordeAround(0, -50, 1, false);
+      const z = sim.enemies.find((e) => e.alive);
+      if (z) {
+        z.x = 0;
+        z.z = -50;
+        z.hp = 1;
+        sim.player.ammo["assault-rifle"].mag = 30;
+        sim.player.fireCooldownSec = 0;
+        sim.step(FIXED_DT, emptyInput({ fireHeld: true }));
+      }
+    }
+    const deadCount = sim.enemies.filter((e) => !e.alive && e.kind !== "slob-boss").length;
+    expect(deadCount).toBeLessThanOrEqual(MAX_ZOMBIE_CORPSES);
+  });
+
+  it("lets the player grab one clip for only the equipped gun from the Maverick tailgate ammo box every 30s", () => {
+    const sim = new ToxicCommandoSimulation("strike", 109);
+    sim.startMission();
+    sim.godMode = true;
+    sim.enemies = [];
+
+    // Park Maverick facing North (+Z) at (0, -50); rear tailgate ammo box sits at (0, -52.35)
+    sim.setVehiclePose(0, -50, 0, 0);
+    sim.setPlayerPose(0, -53.2, 0, 0);
+
+    // Spend ammo on both AR and Shotgun; keep Shotgun equipped
+    sim.player.ammo["assault-rifle"].mag = 10;
+    sim.player.ammo["assault-rifle"].reserve = 20;
+    sim.player.ammo["holo-shotgun"].mag = 4;
+    sim.player.ammo["holo-shotgun"].reserve = 10;
+    sim.setActiveWeapon("holo-shotgun");
+
+    // Prompt offers grabbing a Shotgun clip (+8)
+    const promptReady = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).prompt;
+    expect(promptReady?.kind).toBe("vehicle-ammo-box");
+    expect(promptReady?.label).toContain("SHOTGUN");
+    expect(promptReady?.label).toContain(`+${String(WEAPON_SPECS["holo-shotgun"].magSize)}`);
+
+    // Interact grabs exactly one clip (8 rounds) for Shotgun ONLY and starts 30s cooldown
+    const grabEvents = sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true }));
+    expect(sim.player.inVehicle).toBe(false);
+    expect(sim.player.ammo["holo-shotgun"].reserve).toBe(10 + WEAPON_SPECS["holo-shotgun"].magSize);
+    expect(sim.player.ammo["holo-shotgun"].mag).toBe(4);
+    // Unequipped AR is untouched!
+    expect(sim.player.ammo["assault-rifle"].mag).toBe(10);
+    expect(sim.player.ammo["assault-rifle"].reserve).toBe(20);
+    expect(sim.vehicle.ammoBoxCooldownSec).toBeCloseTo(VEHICLE_AMMO_BOX_COOLDOWN_SEC, 1);
+    expect(grabEvents.some((e) => e.type === "pickup-crate")).toBe(true);
+
+    // While on cooldown, prompt shows remaining seconds and still allows boarding the Maverick
+    const promptCooldown = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).prompt;
+    expect(promptCooldown?.kind).toBe("enter-vehicle");
+    expect(promptCooldown?.label).toContain("AMMO BOX");
+    expect(promptCooldown?.label).toContain("30s");
+
+    // After 30s, ammo box is ready again; switching to AR grants +30 for AR ONLY (even topping mag when reserve is full)
+    for (let i = 0; i < 305; i += 1) {
+      sim.step(0.1, emptyInput());
+    }
+    expect(sim.vehicle.ammoBoxCooldownSec).toBe(0);
+
+    sim.setActiveWeapon("assault-rifle");
+    sim.player.ammo["assault-rifle"].mag = 12;
+    sim.player.ammo["assault-rifle"].reserve = WEAPON_SPECS["assault-rifle"].maxReserve;
+    sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true }));
+    expect(sim.player.ammo["assault-rifle"].mag).toBe(WEAPON_SPECS["assault-rifle"].magSize);
+    expect(sim.player.ammo["assault-rifle"].reserve).toBe(WEAPON_SPECS["assault-rifle"].maxReserve);
+    expect(sim.vehicle.ammoBoxCooldownSec).toBeCloseTo(VEHICLE_AMMO_BOX_COOLDOWN_SEC, 1);
+
+    // When equipped weapon is already 100% full, interacting boards the Maverick without wasting cooldown
+    sim.vehicle.ammoBoxCooldownSec = 0;
+    const promptFull = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).prompt;
+    expect(promptFull?.kind).toBe("enter-vehicle");
+    sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true }));
+    expect(sim.player.inVehicle).toBe(true);
+    expect(sim.vehicle.ammoBoxCooldownSec).toBe(0);
   });
 });

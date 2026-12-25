@@ -181,6 +181,7 @@ export interface VehicleSimState {
   winchPullingGate: boolean;
   pitchTilt: number;
   rollTilt: number;
+  ammoBoxCooldownSec: number;
 }
 
 export interface EnemySimState {
@@ -201,6 +202,10 @@ export interface EnemySimState {
   hitFlashSec: number;
   walkPhase: number;
   ragdollSec: number;
+  deathElapsedSec: number;
+  deathDurationSec: number;
+  deathStyle: "collapse" | "launch";
+  deathFallDir: number;
   alive: boolean;
 }
 
@@ -365,6 +370,7 @@ export interface ContextPrompt {
   readonly kind:
     | "enter-vehicle"
     | "repair-vehicle"
+    | "vehicle-ammo-box"
     | "winch-gate"
     | "winch-mud"
     | "supply-crate"

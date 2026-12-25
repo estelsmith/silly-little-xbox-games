@@ -174,7 +174,6 @@ export class ToxicCommandoSceneController {
   private fireLatchActive = false;
   private pendingMouseYaw = 0;
   private pendingMousePitch = 0;
-  private pendingWheelWeaponDelta: -1 | 0 | 1 = 0;
 
   private wasPointerLocked = false;
   private intentionalPointerUnlock = false;
@@ -195,7 +194,6 @@ export class ToxicCommandoSceneController {
   private readonly playingSimInputScratch: MutableSimInputFrame = createEmptySimInput();
 
   private readonly handleCanvasPointerDown: (event: MouseEvent) => void;
-  private readonly handleCanvasWheel: (event: WheelEvent) => void;
   private readonly handlePointerLockChange: () => void;
   private readonly handlePointerLockError: () => void;
   private readonly handleDocumentMouseMove: (event: MouseEvent) => void;
@@ -296,22 +294,6 @@ export class ToxicCommandoSceneController {
       }
     };
 
-    this.handleCanvasWheel = (event: WheelEvent): void => {
-      if (
-        this.sim.mode !== "playing" ||
-        this.isPaused ||
-        this.debugPanelPaused ||
-        this.sim.player.inVehicle
-      ) {
-        return;
-      }
-      if (event.deltaY > 0) {
-        this.pendingWheelWeaponDelta = 1;
-      } else if (event.deltaY < 0) {
-        this.pendingWheelWeaponDelta = -1;
-      }
-    };
-
     this.handlePointerLockError = (): void => {
       this.pointerLockBlocked = true;
       this.fireLatchActive = false;
@@ -362,7 +344,6 @@ export class ToxicCommandoSceneController {
 
     if (typeof this.canvas.addEventListener === "function") {
       this.canvas.addEventListener("pointerdown", this.handleCanvasPointerDown);
-      this.canvas.addEventListener("wheel", this.handleCanvasWheel, { passive: true });
     }
     if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
       document.addEventListener("pointerlockchange", this.handlePointerLockChange);
@@ -472,7 +453,6 @@ export class ToxicCommandoSceneController {
     this.fireLatchActive = this.context.input.isHeld("triggerRight");
     this.pendingMouseYaw = 0;
     this.pendingMousePitch = 0;
-    this.pendingWheelWeaponDelta = 0;
     this.shakeTime = 0;
     this.shakeIntensity = 0;
     this.chaseInitialized = false;
@@ -490,7 +470,6 @@ export class ToxicCommandoSceneController {
     this.fireLatchActive = false;
     this.pendingMouseYaw = 0;
     this.pendingMousePitch = 0;
-    this.pendingWheelWeaponDelta = 0;
     this.shakeTime = 0;
     this.shakeIntensity = 0;
     this.titleOrbitPhase = 0;
@@ -700,9 +679,6 @@ export class ToxicCommandoSceneController {
     this.pendingMouseYaw = 0;
     this.pendingMousePitch = 0;
 
-    const wheelDelta = this.pendingWheelWeaponDelta;
-    this.pendingWheelWeaponDelta = 0;
-
     const scratch = this.playingSimInputScratch;
     if (this.postTransitionGuardFrames > 0) {
       this.postTransitionGuardFrames -= 1;
@@ -737,10 +713,6 @@ export class ToxicCommandoSceneController {
         selectWeapon = WEAPON_ORDER[1] ?? "holo-shotgun";
       } else if (jp.dpadDown) {
         selectWeapon = WEAPON_ORDER[2] ?? "flamethrower";
-      } else if (wheelDelta !== 0) {
-        const curIdx = WEAPON_ORDER.indexOf(this.sim.player.activeWeapon);
-        const nextIdx = (curIdx + wheelDelta + WEAPON_ORDER.length) % WEAPON_ORDER.length;
-        selectWeapon = WEAPON_ORDER[nextIdx] ?? "assault-rifle";
       }
     }
 
@@ -990,6 +962,9 @@ export class ToxicCommandoSceneController {
   private syncCamera(dtSec: number): void {
     const dt = Number.isFinite(dtSec) ? clamp(dtSec, 0, 0.1) : 0;
 
+    // Keep camera upright every frame so Babylon's TargetCamera never bakes a sideways upVector tilt
+    this.camera.upVector.set(0, 1, 0);
+
     if (this.debugCameraOverride) {
       const ov = this.debugCameraOverride;
       this.camera.position.set(ov.x, ov.y, ov.z);
@@ -1007,14 +982,14 @@ export class ToxicCommandoSceneController {
       const swayZ = Math.cos(this.titleOrbitPhase) * 1.1;
       this.camera.position.set(1.5 + swayX, 3.1 + swayY, -65.2 + swayZ);
       this.camera.setTarget(TITLE_LOOK_TARGET);
+      this.camera.rotation.z = 0;
       this.camera.fov = BASE_FPS_FOV;
       return;
     }
 
-    // Camera shake decay
+    // Camera shake decay (pitch & yaw only — zero roll prevents horizon lean or TargetCamera upVector drift)
     let shakePitch = 0;
     let shakeYaw = 0;
-    let shakeRoll = 0;
     if (this.shakeTime > 0 && !this.frozen && !this.isPaused && this.sim.mode === "playing") {
       this.shakeTime = Math.max(0, this.shakeTime - dt);
       const decay =
@@ -1022,7 +997,6 @@ export class ToxicCommandoSceneController {
       const t = this.shakeTime * 52;
       shakePitch = Math.sin(t * 1.3) * decay;
       shakeYaw = Math.cos(t * 1.7) * decay * 0.72;
-      shakeRoll = Math.sin(t * 2.1) * decay * 0.65;
       if (this.shakeTime === 0) {
         this.shakeIntensity = 0;
       }
@@ -1053,7 +1027,7 @@ export class ToxicCommandoSceneController {
       this.camera.setTarget(this.chaseTargetScratch);
       this.camera.rotation.x += shakePitch * 0.7;
       this.camera.rotation.y += shakeYaw * 0.7;
-      this.camera.rotation.z = shakeRoll * 0.5;
+      this.camera.rotation.z = 0;
 
       const targetFov = VEHICLE_CHASE_FOV;
       this.currentFov =
@@ -1086,7 +1060,7 @@ export class ToxicCommandoSceneController {
     this.camera.rotation.set(
       player.pitch - player.recoilKick * 0.032 + shakePitch,
       player.yaw + shakeYaw,
-      shakeRoll,
+      0,
     );
     this.camera.fov = this.currentFov;
   }
@@ -1619,7 +1593,6 @@ export class ToxicCommandoSceneController {
 
     if (typeof this.canvas.removeEventListener === "function") {
       this.canvas.removeEventListener("pointerdown", this.handleCanvasPointerDown);
-      this.canvas.removeEventListener("wheel", this.handleCanvasWheel);
     }
     if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
       document.removeEventListener("pointerlockchange", this.handlePointerLockChange);

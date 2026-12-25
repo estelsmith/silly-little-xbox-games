@@ -12,11 +12,13 @@ import type { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Scene } from "@babylonjs/core/scene";
 import type { ModelInstance } from "../../shared/modelAssets.ts";
-import { MAX_ACTIVE_ZOMBIES } from "./constants.ts";
+import { MAX_ACTIVE_ZOMBIES, MAX_ZOMBIE_CORPSES } from "./constants.ts";
 import type { ToxicModelCatalog } from "./modelCatalog.ts";
 import type { ToxicCommandoSimulation } from "./simulation.ts";
 import type { EnemyKind, EnemySimState, ProjectileSimState } from "./types.ts";
 
+const MAX_POOLED_ZOMBIES = MAX_ACTIVE_ZOMBIES + MAX_ZOMBIE_CORPSES;
+const CORPSE_SINK_SEC = 1.8;
 const MAX_POOLED_PROJECTILES = 16;
 const MAX_POOLED_TRACERS = 24;
 const MAX_POOLED_EXPLOSIONS = 12;
@@ -98,6 +100,11 @@ export class ToxicEntitiesRenderer {
   private readonly turretYawNode: TransformNode;
   private readonly turretPitchNode: TransformNode;
   private readonly turretMuzzleFlash: Mesh;
+  private readonly ammoBoxBeaconMesh: Mesh;
+  private readonly ammoBoxBeaconMat: StandardMaterial;
+  private readonly ammoBoxReadyColor = Color3.FromHexString("#5CFF3B");
+  private readonly ammoBoxCooldownColor = Color3.FromHexString("#475569");
+  private ammoBoxReadyCached: boolean | null = null;
   private readonly headlightConesNode: TransformNode;
   private readonly disabledSmokeNode: TransformNode;
   private readonly smokePuffs: Mesh[] = [];
@@ -241,6 +248,81 @@ export class ToxicEntitiesRenderer {
     this.turretMuzzleFlash.isPickable = false;
     this.turretMuzzleFlash.setEnabled(false);
     this.ownedMeshes.push(this.turretMuzzleFlash);
+
+    // Rear tailgate mounted tactical ammo box (centered on rear steel bumper between fuel cans)
+    const ammoCrateMat = this.makeLitMat("maverick-ammo-box-mat", "#3A4A28", {
+      specular: 0.28,
+      maxLights: 4,
+    });
+    const ammoLidMat = this.makeLitMat("maverick-ammo-lid-mat", "#2B381E", {
+      specular: 0.32,
+      maxLights: 4,
+    });
+    const ammoStripeMat = this.makeEmissiveMat("maverick-ammo-stripe-mat", "#F5A623");
+    this.ammoBoxBeaconMat = this.makeEmissiveMat("maverick-ammo-beacon-mat", "#5CFF3B", {
+      freeze: false,
+    });
+
+    const ammoBoxRoot = new TransformNode("maverick-ammo-box-root", scene);
+    ammoBoxRoot.parent = this.maverickChassis;
+    ammoBoxRoot.position.set(0, 1.18, -2.56);
+    this.ownedNodes.push(ammoBoxRoot);
+
+    const ammoBody = CreateBox(
+      "maverick-ammo-box-body",
+      { width: 0.62, height: 0.42, depth: 0.36 },
+      scene,
+    );
+    ammoBody.parent = ammoBoxRoot;
+    ammoBody.material = ammoCrateMat;
+    ammoBody.isPickable = false;
+    this.ownedMeshes.push(ammoBody);
+
+    const ammoLid = CreateBox(
+      "maverick-ammo-box-lid",
+      { width: 0.66, height: 0.09, depth: 0.4 },
+      scene,
+    );
+    ammoLid.parent = ammoBoxRoot;
+    ammoLid.position.y = 0.24;
+    ammoLid.material = ammoLidMat;
+    ammoLid.isPickable = false;
+    this.ownedMeshes.push(ammoLid);
+
+    const ammoStripe = CreateBox(
+      "maverick-ammo-box-stripe",
+      { width: 0.48, height: 0.11, depth: 0.025 },
+      scene,
+    );
+    ammoStripe.parent = ammoBoxRoot;
+    ammoStripe.position.set(0, 0.01, -0.185);
+    ammoStripe.material = ammoStripeMat;
+    ammoStripe.isPickable = false;
+    this.ownedMeshes.push(ammoStripe);
+
+    for (const lx of [-0.19, 0.19]) {
+      const latch = CreateBox(
+        `maverick-ammo-latch-${String(lx)}`,
+        { width: 0.065, height: 0.14, depth: 0.035 },
+        scene,
+      );
+      latch.parent = ammoBoxRoot;
+      latch.position.set(lx, 0.16, -0.19);
+      latch.material = turretBarrelMat;
+      latch.isPickable = false;
+      this.ownedMeshes.push(latch);
+    }
+
+    this.ammoBoxBeaconMesh = CreateBox(
+      "maverick-ammo-box-beacon",
+      { width: 0.42, height: 0.065, depth: 0.1 },
+      scene,
+    );
+    this.ammoBoxBeaconMesh.parent = ammoBoxRoot;
+    this.ammoBoxBeaconMesh.position.set(0, 0.315, -0.04);
+    this.ammoBoxBeaconMesh.material = this.ammoBoxBeaconMat;
+    this.ammoBoxBeaconMesh.isPickable = false;
+    this.ownedMeshes.push(this.ammoBoxBeaconMesh);
 
     // Translucent volumetric headlight cones slicing through twilight fog
     this.headlightConesNode = new TransformNode("maverick-headlight-cones", scene);
@@ -660,7 +742,7 @@ export class ToxicEntitiesRenderer {
       burnProto,
     );
 
-    for (let i = 0; i < MAX_ACTIVE_ZOMBIES; i += 1) {
+    for (let i = 0; i < MAX_POOLED_ZOMBIES; i += 1) {
       const root = new TransformNode(`zombie-slot-${String(i)}`, this.scene);
       root.parent = this.entitiesRoot;
       root.setEnabled(false);
@@ -1122,6 +1204,7 @@ export class ToxicEntitiesRenderer {
       this.bossVisibleCached = null;
       this.droneVisibleCached = null;
       this.barricadeVisibleCached = null;
+      this.ammoBoxReadyCached = null;
       for (const slot of this.zombieSlots) {
         if (slot.active) {
           slot.active = false;
@@ -1158,6 +1241,21 @@ export class ToxicEntitiesRenderer {
     if (turretFiring) {
       const s = 0.85 + Math.sin(t * 60) * 0.3;
       this.turretMuzzleFlash.scaling.set(s, s, s * 1.4);
+    }
+
+    // Tailgate ammo box status beacon (bright acid-green when ready, dim slate on 30s cooldown)
+    const ammoReady = v.ammoBoxCooldownSec <= 0;
+    if (this.ammoBoxReadyCached !== ammoReady) {
+      this.ammoBoxReadyCached = ammoReady;
+      this.ammoBoxBeaconMat.emissiveColor.copyFrom(
+        ammoReady ? this.ammoBoxReadyColor : this.ammoBoxCooldownColor,
+      );
+    }
+    if (ammoReady) {
+      const pulse = 0.92 + Math.sin(t * 5.2) * 0.12;
+      this.ammoBoxBeaconMesh.scaling.set(pulse, 1, pulse);
+    } else {
+      this.ammoBoxBeaconMesh.scaling.set(0.85, 0.7, 0.85);
     }
 
     // Headlight volumetric cones & disabled smoke
@@ -1236,19 +1334,92 @@ export class ToxicEntitiesRenderer {
     if (slot.lastKind !== kind) {
       slot.lastKind = kind;
       slot.torso.material = this.zombieTorsoMats[kind];
-      slot.nukerSac.setEnabled(kind === "nuker");
       slot.spitterJaw.setEnabled(kind === "spitter");
     }
 
-    const ragdoll = !enemy.alive && enemy.ragdollSec > 0;
-    const ragY = ragdoll ? Math.sin(Math.min(1, enemy.ragdollSec / 0.65) * Math.PI) * 1.9 : 0;
-    slot.root.position.set(enemy.x, enemy.y + ragY, enemy.z);
-
-    if (ragdoll) {
-      slot.root.rotation.set(enemy.ragdollSec * 9.5, enemy.yaw, enemy.ragdollSec * 7.2);
-    } else {
-      slot.root.rotation.set(0, enemy.yaw, 0);
+    const showNukerSac = kind === "nuker" && enemy.alive;
+    if (slot.nukerSac.isEnabled() !== showNukerSac) {
+      slot.nukerSac.setEnabled(showNukerSac);
     }
+
+    if (!enemy.alive) {
+      const duration = enemy.deathDurationSec > 0.05 ? enemy.deathDurationSec : 0.52;
+      const p = Math.max(0, Math.min(1, enemy.deathElapsedSec / duration));
+      const fallDir = enemy.deathFallDir < 0 ? -1 : 1;
+      const sideSkew = ((enemy.id % 3) - 1) * 0.22;
+
+      // Smoothly sink into the toxic mud during the final 1.8s of the 30s corpse duration
+      const sinkProgress =
+        enemy.ragdollSec < CORPSE_SINK_SEC
+          ? Math.max(0, Math.min(1, 1 - enemy.ragdollSec / CORPSE_SINK_SEC))
+          : 0;
+      const sinkY = sinkProgress * sinkProgress * 0.7;
+
+      // Accelerating gravity collapse with subtle impact settle — strictly 0 at p=0 (zero snap!)
+      const easeFall =
+        p < 0.84 ? Math.pow(p / 0.84, 2.05) : 1 - Math.sin(((p - 0.84) / 0.16) * Math.PI) * 0.035;
+
+      let posY: number;
+      let rotX: number;
+      let rotY: number;
+      let rotZ: number;
+
+      if (enemy.deathStyle === "launch") {
+        // Ballistic hop from high-impact shotgun/melee/roadkill/explosion, landing flat on the mud
+        const arcY = Math.sin(p * Math.PI) * 1.35;
+        posY = enemy.y + arcY + 0.18 * p - sinkY;
+        rotX = fallDir * (Math.PI * 0.48) * easeFall;
+        rotY = enemy.yaw + fallDir * p * 1.15;
+        rotZ = sideSkew * 1.6 * easeFall;
+      } else {
+        // Natural stagger & collapse onto the mud
+        posY = enemy.y + 0.18 * easeFall - sinkY;
+        rotX = fallDir * (Math.PI * 0.48) * easeFall;
+        rotY = enemy.yaw + fallDir * 0.28 * easeFall;
+        rotZ = sideSkew * easeFall;
+      }
+
+      slot.root.position.set(enemy.x, posY, enemy.z);
+      slot.root.rotation.set(rotX, rotY, rotZ);
+
+      // Extinguish glowing orange zombie eyes once collapsed so alive threats stay unmistakable
+      const eyesOn = p < 0.35;
+      if (slot.eyeLeft.isEnabled() !== eyesOn) {
+        slot.eyeLeft.setEnabled(eyesOn);
+        slot.eyeRight.setEnabled(eyesOn);
+      }
+
+      // Relax limbs outward as body crumples onto the ground
+      const crouchLean = kind === "sprinter" ? 0.3 : 0.1;
+      slot.bodyPivot.rotation.set(crouchLean * (1 - easeFall), 0, sideSkew * 0.35 * easeFall);
+      slot.bodyPivot.scaling.set(1, 1, 1);
+      slot.armLeft.rotation.set(
+        -1.32 * (1 - easeFall) - 0.25 * easeFall,
+        0,
+        -0.08 - 0.58 * easeFall,
+      );
+      slot.armRight.rotation.set(
+        -1.32 * (1 - easeFall) - 0.18 * easeFall,
+        0,
+        0.08 + 0.52 * easeFall,
+      );
+      slot.legLeft.rotation.set(0.18 * easeFall, 0, -0.14 * easeFall);
+      slot.legRight.rotation.set(-0.12 * easeFall, 0, 0.16 * easeFall);
+
+      const burning = enemy.burnSec > 0 && p < 0.7;
+      if (slot.burnHalo.isEnabled() !== burning) {
+        slot.burnHalo.setEnabled(burning);
+      }
+      return;
+    }
+
+    if (!slot.eyeLeft.isEnabled()) {
+      slot.eyeLeft.setEnabled(true);
+      slot.eyeRight.setEnabled(true);
+    }
+
+    slot.root.position.set(enemy.x, enemy.y, enemy.z);
+    slot.root.rotation.set(0, enemy.yaw, 0);
 
     const swing = Math.sin(enemy.walkPhase);
     const crouchLean = kind === "sprinter" ? 0.3 : 0.1;
@@ -1258,8 +1429,8 @@ export class ToxicEntitiesRenderer {
     slot.bodyPivot.scaling.set(flinch, flinch, flinch);
     slot.armLeft.rotation.set(-1.32 + swing * 0.24, 0, -0.08);
     slot.armRight.rotation.set(-1.32 - swing * 0.24, 0, 0.08);
-    slot.legLeft.rotation.x = swing * 0.65;
-    slot.legRight.rotation.x = -swing * 0.65;
+    slot.legLeft.rotation.set(swing * 0.65, 0, 0);
+    slot.legRight.rotation.set(-swing * 0.65, 0, 0);
 
     if (kind === "nuker") {
       const sacPulse = 0.92 + Math.sin(t * 11 + enemy.id) * 0.18;

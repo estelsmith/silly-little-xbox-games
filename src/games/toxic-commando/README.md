@@ -18,18 +18,18 @@
 
 ### On-Foot FPS
 
-| Action                          | Xbox Gamepad                      | PC Keyboard / Mouse                       |
-| :------------------------------ | :-------------------------------- | :---------------------------------------- |
-| Move / Strafe                   | **LS**                            | **W A S D**                               |
-| Aim / Look                      | **RS**                            | **Mouse** (click canvas for pointer lock) |
-| Fire / ADS                      | **RT** / **LT**                   | **LMB** / **RMB** or **E**                |
-| Jump / Sprint                   | **A** / **LB**                    | **Space** / **Shift**                     |
-| `"WONDERBOY"` Quick Melee       | **B**                             | **B** / **Backspace**                     |
-| Reload / Enter Maverick / Crate | **X**                             | **R** / **X**                             |
-| Cycle / Select Weapon           | **Y** / **D-Pad** (Up/Right/Down) | **Q** / Wheel / **1 2 3**                 |
-| Throw Frag Grenade              | **D-Pad Left**                    | **4**                                     |
-| Class Tactical Skill            | **RB**                            | **F**                                     |
-| Pause                           | **Menu**                          | **Esc**                                   |
+| Action                                       | Xbox Gamepad                      | PC Keyboard / Mouse                       |
+| :------------------------------------------- | :-------------------------------- | :---------------------------------------- |
+| Move / Strafe                                | **LS**                            | **W A S D**                               |
+| Aim / Look                                   | **RS**                            | **Mouse** (click canvas for pointer lock) |
+| Fire / ADS                                   | **RT** / **LT**                   | **LMB** / **RMB** or **E**                |
+| Jump / Sprint                                | **A** / **LB**                    | **Space** / **Shift**                     |
+| `"WONDERBOY"` Quick Melee                    | **B**                             | **B** / **Backspace**                     |
+| Reload / Enter Truck / Tailgate Ammo / Crate | **X**                             | **R** / **X**                             |
+| Cycle / Select Weapon                        | **Y** / **D-Pad** (Up/Right/Down) | **Q** / **1 2 3**                         |
+| Throw Frag Grenade                           | **D-Pad Left**                    | **4**                                     |
+| Class Tactical Skill                         | **RB**                            | **F**                                     |
+| Pause                                        | **Menu**                          | **Esc**                                   |
 
 ### Maverick 4x4 Driving
 

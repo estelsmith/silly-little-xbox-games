@@ -131,6 +131,8 @@ export const WEAPON_SPECS: Readonly<Record<WeaponId, WeaponSpec>> = {
 };
 
 export const MAX_ACTIVE_ZOMBIES = 32;
+export const MAX_ZOMBIE_CORPSES = 36;
+export const CORPSE_LIFETIME_SEC = 30;
 export const WINCH_MAX_RANGE = 38;
 export const WINCH_GATE_PULL_SEC = 1.6;
 export const BLAST_GATE_HP = 220;
@@ -138,6 +140,8 @@ export const EXTRACTION_DURATION_SEC = 35;
 export const PLAYER_EYE_HEIGHT = 1.68;
 export const CRATE_RESPAWN_SEC = 35;
 export const VEHICLE_INTERACT_RADIUS = 5.4;
+export const VEHICLE_AMMO_BOX_INTERACT_RADIUS = 2.9;
+export const VEHICLE_AMMO_BOX_COOLDOWN_SEC = 30;
 export const NEST_MAX_HP = 450;
 export const SLOB_BOSS_MAX_HP = 1800;
 export const FIXED_DT = 1 / 60;

@@ -483,11 +483,8 @@ describe("mountToxicCommando headless NullEngine integration", () => {
       "flamethrower",
     );
 
-    // Wheel cycles back to assault-rifle
-    const canvasEl = rawContainer.findOne((el) => el.tagName === "CANVAS");
-    expect(canvasEl).not.toBeNull();
-    canvasEl?.dispatch("wheel", { deltaY: 120 });
-    inputCtrl.setJustPressed({});
+    // actionTertiary (Q / Y) cycles back to assault-rifle
+    inputCtrl.setJustPressed({ actionTertiary: true });
     debug.invoke("stepFrame");
     expect((debug.getState()?.["player"] as { activeWeapon: string }).activeWeapon).toBe(
       "assault-rifle",
@@ -526,6 +523,8 @@ describe("mountToxicCommando headless NullEngine integration", () => {
     expect(debug.getState()?.["inVehicle"]).toBe(false);
 
     // Dispose removes document & canvas listeners and restores cursor + debug registry
+    const canvasEl = rawContainer.findOne((el) => el.tagName === "CANVAS");
+    expect(canvasEl).not.toBeNull();
     handle.dispose();
     handle.dispose();
     expect(debug.getActive()).toBeNull();
@@ -534,6 +533,7 @@ describe("mountToxicCommando headless NullEngine integration", () => {
     expect(doc.listeners.get("pointerlockerror") ?? []).toHaveLength(0);
     expect(doc.listeners.get("mousemove") ?? []).toHaveLength(0);
     expect(canvasEl?.listeners.get("pointerdown") ?? []).toHaveLength(0);
+    expect(canvasEl?.listeners.get("wheel") ?? []).toHaveLength(0);
   });
 
   it("enforces pointer-lock fire latch, auto-pauses on unexpected unlock, and switches KBM/Xbox HUD modes", () => {
@@ -835,7 +835,7 @@ describe("mountToxicCommando headless NullEngine integration", () => {
     handle.dispose();
   });
 
-  it("prevents pointer-lock Esc double-unpause, supports bidirectional wheel swap, latches resume fire, and guards organic defeat dismissal", () => {
+  it("prevents pointer-lock Esc double-unpause, ignores mouse wheel for weapon switching, latches resume fire, and guards organic defeat dismissal", () => {
     const { doc, container, rawContainer } = installDomHarness();
     const debug = new DebugRegistry();
     const returnToLauncher = vi.fn();
@@ -863,23 +863,13 @@ describe("mountToxicCommando headless NullEngine integration", () => {
     // Clear initial postTransitionGuardFrames
     debug.invoke("stepFrame");
 
-    // 1. Bidirectional mouse wheel weapon switching (down -> shotgun, up -> assault-rifle -> flamethrower)
+    // 1. Mouse wheel must NOT switch weapons (prevents macOS Magic Mouse accidental spinning)
     canvasEl?.dispatch("wheel", { deltaY: 120 });
-    debug.invoke("stepFrame");
-    expect((debug.getState()?.["player"] as { activeWeapon: string }).activeWeapon).toBe(
-      "holo-shotgun",
-    );
-    canvasEl?.dispatch("wheel", { deltaY: -120 });
     debug.invoke("stepFrame");
     expect((debug.getState()?.["player"] as { activeWeapon: string }).activeWeapon).toBe(
       "assault-rifle",
     );
     canvasEl?.dispatch("wheel", { deltaY: -120 });
-    debug.invoke("stepFrame");
-    expect((debug.getState()?.["player"] as { activeWeapon: string }).activeWeapon).toBe(
-      "flamethrower",
-    );
-    canvasEl?.dispatch("wheel", { deltaY: 120 });
     debug.invoke("stepFrame");
     expect((debug.getState()?.["player"] as { activeWeapon: string }).activeWeapon).toBe(
       "assault-rifle",
@@ -1076,5 +1066,68 @@ describe("mountToxicCommando headless NullEngine integration", () => {
       setIntervalSpy.mockRestore();
       clearIntervalSpy.mockRestore();
     }
+  });
+
+  it("keeps the FPS camera strictly upright with zero sideways roll after pitched camera shakes and turning", () => {
+    const { container } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+    const engineRef: { current: NullEngine | null } = { current: null };
+
+    const handle = mountToxicCommando(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => {
+          const engine = new NullEngine();
+          engineRef.current = engine;
+          return engine;
+        },
+        storage: createMemoryStorage(),
+        startInTitle: false,
+      },
+    );
+
+    const active = debug.getActive();
+    const actions = active?.actions;
+    // Clear initial postTransitionGuardFrames
+    debug.invoke("stepFrame");
+
+    // Pitch upward, equip heavy-shake shotgun, fire, and render while shake is active and decaying
+    actions?.["setWeapon"]?.("holo-shotgun");
+    actions?.["setPlayerPose"]?.(0, -56, 0, -0.55);
+    inputCtrl.setHeld({ triggerRight: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setHeld({});
+
+    const scene = engineRef.current?.scenes[0];
+    const cam = scene?.activeCamera;
+    expect(cam).toBeDefined();
+
+    for (let i = 0; i < 20; i += 1) {
+      debug.invoke("stepFrame");
+      scene?.render();
+    }
+
+    // Turn 90 degrees right after shake finishes — horizon must remain strictly level (zero roll!)
+    actions?.["setPlayerPose"]?.(0, -56, Math.PI * 0.5, -0.55);
+    scene?.render();
+
+    expect(cam?.upVector.x).toBeCloseTo(0, 5);
+    expect(cam?.upVector.y).toBeCloseTo(1, 5);
+    expect(cam?.upVector.z).toBeCloseTo(0, 5);
+    if (cam) {
+      const view = cam.getViewMatrix();
+      // Right axis Y component in view matrix (row 0, col 1 -> m[4]) must be 0 for zero horizon roll
+      expect(Math.abs(view.m[4] ?? 0)).toBeLessThan(1e-5);
+    }
+
+    handle.dispose();
   });
 });
