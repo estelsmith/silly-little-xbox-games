@@ -181,25 +181,29 @@ export class ToxicEntitiesRenderer {
 
     this.buildMaverickFallbacks();
 
-    // Rotating roof HMG turret overlay + muzzle flash
+    // Rotating roof HMG turret assembly mounted cleanly on Maverick's cupola swivel ring
     const turretSteelMat = this.makeLitMat("maverick-turret-steel", "#262C33", {
       specular: 0.45,
       maxLights: 4,
     });
-    const turretBarrelMat = this.makeLitMat("maverick-turret-barrel", "#5A6572", {
-      specular: 0.5,
+    const turretShieldMat = this.makeLitMat("maverick-turret-shield", "#3E482A", {
+      specular: 0.28,
+      maxLights: 4,
+    });
+    const turretBarrelMat = this.makeLitMat("maverick-turret-barrel", "#788594", {
+      specular: 0.58,
       maxLights: 4,
     });
     const muzzleMat = this.makeEmissiveMat("maverick-turret-muzzle-mat", "#FFBC42");
 
     this.turretYawNode = new TransformNode("maverick-turret-yaw", scene);
     this.turretYawNode.parent = this.maverickChassis;
-    this.turretYawNode.position.set(0, 2.42, -0.25);
+    this.turretYawNode.position.set(0, 2.3, -0.25);
     this.ownedNodes.push(this.turretYawNode);
 
     const turretRing = CreateCylinder(
       "maverick-turret-ring",
-      { height: 0.12, diameter: 0.82, tessellation: 12 },
+      { height: 0.14, diameter: 0.92, tessellation: 14 },
       scene,
     );
     turretRing.parent = this.turretYawNode;
@@ -207,31 +211,66 @@ export class ToxicEntitiesRenderer {
     turretRing.isPickable = false;
     this.ownedMeshes.push(turretRing);
 
+    const turretShield = CreateBox(
+      "maverick-turret-shield",
+      { width: 0.72, height: 0.34, depth: 0.08 },
+      scene,
+    );
+    turretShield.parent = this.turretYawNode;
+    turretShield.position.set(0, 0.24, 0.36);
+    turretShield.rotation.x = -0.18;
+    turretShield.material = turretShieldMat;
+    turretShield.isPickable = false;
+    this.ownedMeshes.push(turretShield);
+
     this.turretPitchNode = new TransformNode("maverick-turret-pitch", scene);
     this.turretPitchNode.parent = this.turretYawNode;
-    this.turretPitchNode.position.set(0, 0.14, 0);
+    this.turretPitchNode.position.set(0, 0.18, 0);
     this.ownedNodes.push(this.turretPitchNode);
 
     const turretBreech = CreateBox(
       "maverick-turret-breech",
-      { width: 0.32, height: 0.22, depth: 0.52 },
+      { width: 0.34, height: 0.24, depth: 0.62 },
       scene,
     );
     turretBreech.parent = this.turretPitchNode;
-    turretBreech.position.set(0, 0, 0.18);
+    turretBreech.position.set(0, 0.02, 0.14);
     turretBreech.material = turretSteelMat;
     turretBreech.isPickable = false;
     this.ownedMeshes.push(turretBreech);
 
-    for (const bx of [-0.075, 0.075]) {
+    const turretAmmoDrum = CreateBox(
+      "maverick-turret-ammo-drum",
+      { width: 0.24, height: 0.26, depth: 0.34 },
+      scene,
+    );
+    turretAmmoDrum.parent = this.turretPitchNode;
+    turretAmmoDrum.position.set(0.28, 0.0, 0.14);
+    turretAmmoDrum.material = turretShieldMat;
+    turretAmmoDrum.isPickable = false;
+    this.ownedMeshes.push(turretAmmoDrum);
+
+    for (const bx of [-0.08, 0.08]) {
+      const jacket = CreateCylinder(
+        `maverick-hmg-jacket-${String(bx)}`,
+        { height: 0.56, diameterTop: 0.1, diameterBottom: 0.108, tessellation: 8 },
+        scene,
+      );
+      jacket.parent = this.turretPitchNode;
+      jacket.rotation.x = Math.PI * 0.5;
+      jacket.position.set(bx, 0.04, 0.66);
+      jacket.material = turretSteelMat;
+      jacket.isPickable = false;
+      this.ownedMeshes.push(jacket);
+
       const barrel = CreateCylinder(
         `maverick-hmg-barrel-${String(bx)}`,
-        { height: 1.12, diameterTop: 0.055, diameterBottom: 0.072, tessellation: 8 },
+        { height: 1.24, diameterTop: 0.062, diameterBottom: 0.076, tessellation: 8 },
         scene,
       );
       barrel.parent = this.turretPitchNode;
       barrel.rotation.x = Math.PI * 0.5;
-      barrel.position.set(bx, 0.02, 0.92);
+      barrel.position.set(bx, 0.04, 0.94);
       barrel.material = turretBarrelMat;
       barrel.isPickable = false;
       this.ownedMeshes.push(barrel);
@@ -239,11 +278,11 @@ export class ToxicEntitiesRenderer {
 
     this.turretMuzzleFlash = CreateSphere(
       "maverick-turret-flash",
-      { diameter: 0.42, segments: 6 },
+      { diameter: 0.44, segments: 6 },
       scene,
     );
     this.turretMuzzleFlash.parent = this.turretPitchNode;
-    this.turretMuzzleFlash.position.set(0, 0.02, 1.54);
+    this.turretMuzzleFlash.position.set(0, 0.04, 1.62);
     this.turretMuzzleFlash.material = muzzleMat;
     this.turretMuzzleFlash.isPickable = false;
     this.turretMuzzleFlash.setEnabled(false);
@@ -1231,9 +1270,9 @@ export class ToxicEntitiesRenderer {
     this.maverickRoot.rotation.y = v.yaw;
     this.maverickChassis.rotation.set(v.pitchTilt, 0, v.rollTilt);
 
-    // Roof HMG turret rotates cleanly to vehicle.turretYaw / turretPitch
-    this.turretYawNode.rotation.y = v.turretYaw - v.yaw;
-    this.turretPitchNode.rotation.x = v.turretPitch + 0.078;
+    // Roof HMG turret swivels 360° in yaw & pitches to point directly at the converged crosshair target
+    this.turretYawNode.rotation.y = v.turretAimYaw - v.yaw;
+    this.turretPitchNode.rotation.x = v.turretAimPitch;
     const turretFiring = v.turretCooldownSec > 0.045;
     if (this.turretMuzzleFlash.isEnabled() !== turretFiring) {
       this.turretMuzzleFlash.setEnabled(turretFiring);

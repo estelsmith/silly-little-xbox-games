@@ -420,14 +420,33 @@ describe("ToxicModelCatalog", () => {
     entities.sync(sim, 1 / 60);
     expect(ammoBeacon?.scaling.y).toBeCloseTo(0.7, 2);
 
-    // Maverick driving + winch on Blast Gate + EMP + Boss + Extraction
+    // ADS aligns AR and Shotgun sights dead-center (x = 0) on the camera axis
+    sim.setInVehicle(false);
+    sim.player.meleeSwingSec = 0;
+    sim.player.reloadingSec = 0;
+    sim.setActiveWeapon("assault-rifle");
+    sim.player.adsBlend = 1;
+    viewmodels.sync(sim, 1);
+    const gunPivot = scene.getTransformNodeByName("toxic-vm-gun-pivot");
+    expect(gunPivot?.position.x).toBeCloseTo(0, 2);
+    expect(gunPivot?.position.y).toBeCloseTo(-0.13, 1);
+
+    // Maverick driving + off-axis roof HMG turret rotation + winch + EMP + Boss + Extraction
     sim.setInVehicle(true);
     sim.setVehiclePose(0, -4, 0, 10);
     sim.forceWinchAttach("blast-gate-anchor");
-    sim.step(1 / 60, { ...NEUTRAL_INPUT, winchHeld: true, fireHeld: true, empPressed: true });
+    sim.step(1 / 60, {
+      ...NEUTRAL_INPUT,
+      aimDeltaYaw: Math.PI * 0.5,
+      winchHeld: true,
+      fireHeld: true,
+      empPressed: true,
+    });
     world.sync(sim);
     entities.sync(sim, 1 / 60);
     viewmodels.sync(sim, 1 / 60);
+    const turretYawNode = scene.getTransformNodeByName("maverick-turret-yaw");
+    expect(Math.abs(turretYawNode?.rotation.y ?? 0)).toBeGreaterThan(1.0);
     expect(world.getActiveLightCount()).toBeLessThanOrEqual(4);
 
     // Defender barricade + Slob boss + Extraction beacon

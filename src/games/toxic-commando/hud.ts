@@ -587,9 +587,13 @@ const HUD_STYLES = `
   background: #5cff3b;
   box-shadow: 0 0 6px #5cff3b;
 }
+.tc-crosshair.ads .tc-ch-arm {
+  opacity: 0;
+}
 .tc-crosshair.ads .tc-ch-dot {
+  opacity: 0.22;
   background: #ff2e88;
-  box-shadow: 0 0 8px #ff2e88;
+  box-shadow: 0 0 6px #ff2e88;
 }
 .tc-crosshair.vehicle .tc-ch-arm {
   background: #3de8ff;

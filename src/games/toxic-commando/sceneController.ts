@@ -32,6 +32,7 @@ import type {
 } from "./types.ts";
 import { ToxicViewmodelRenderer } from "./viewmodels.ts";
 import { ToxicWorldRenderer } from "./worldBuilder.ts";
+import { computeVehicleChaseCameraPose, type VehicleChaseCameraPose } from "./worldData.ts";
 
 const BASE_FPS_FOV = 0.96;
 const ADS_FPS_FOV = 0.62;
@@ -43,8 +44,6 @@ const STICK_PITCH_RATE = 1.75;
 const ADS_LOOK_MULT = 0.56;
 
 const TITLE_LOOK_TARGET = new Vector3(3.8, 1.45, -52.5);
-const CHASE_DISTANCE = 9.2;
-const CHASE_HEIGHT = 4.1;
 
 interface DebugCameraOverride {
   readonly x: number;
@@ -78,20 +77,6 @@ export interface ToxicCommandoSceneControllerOptions {
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
-}
-
-function wrapAngleRad(angle: number): number {
-  if (!Number.isFinite(angle)) {
-    return 0;
-  }
-  let a = angle;
-  while (a > Math.PI) a -= Math.PI * 2;
-  while (a < -Math.PI) a += Math.PI * 2;
-  return a;
-}
-
-function lerpAngle(current: number, target: number, alpha: number): number {
-  return wrapAngleRad(current + wrapAngleRad(target - current) * alpha);
 }
 
 function isCommandoClassId(value: unknown): value is CommandoClassId {
@@ -183,13 +168,17 @@ export class ToxicCommandoSceneController {
 
   private titleOrbitPhase = 0;
   private currentFov = BASE_FPS_FOV;
-  private chaseYaw = 0;
-  private chaseInitialized = false;
   private shakeTime = 0;
   private shakeIntensity = 0;
   private lastWorldRevision = -1;
 
-  private readonly chaseTargetScratch = new Vector3();
+  private readonly chaseCamScratch: VehicleChaseCameraPose = {
+    x: 0,
+    y: 0,
+    z: 0,
+    yaw: 0,
+    pitch: 0,
+  };
   private readonly emptySimInput: SimInputFrame = createEmptySimInput();
   private readonly playingSimInputScratch: MutableSimInputFrame = createEmptySimInput();
 
@@ -226,7 +215,6 @@ export class ToxicCommandoSceneController {
       this.sim.startMission(this.progress.selectedClass);
     }
     this.lastWorldRevision = this.sim.worldRevision;
-    this.chaseYaw = this.sim.vehicle.yaw;
 
     this.audio = new ToxicCommandoAudio(this.context.getAudioContext);
 
@@ -455,7 +443,6 @@ export class ToxicCommandoSceneController {
     this.pendingMousePitch = 0;
     this.shakeTime = 0;
     this.shakeIntensity = 0;
-    this.chaseInitialized = false;
     this.sim.startMission(this.sim.classId);
     this.syncVisualsAndHud(0);
   }
@@ -849,7 +836,6 @@ export class ToxicCommandoSceneController {
         }
         case "vehicle-toggle": {
           this.postTransitionGuardFrames = 1;
-          this.chaseInitialized = false;
           this.context.input.rumble?.({
             durationMs: 90,
             weakMagnitude: 0.35,
@@ -1004,30 +990,18 @@ export class ToxicCommandoSceneController {
 
     if (this.sim.player.inVehicle) {
       const veh = this.sim.vehicle;
-      // Align chase camera cleanly behind roof HMG turret aim so the center reticle matches turret fire
-      const desiredYaw = veh.turretYaw;
-      if (!this.chaseInitialized || dt <= 0) {
-        this.chaseYaw = desiredYaw;
-        this.chaseInitialized = true;
-      } else {
-        this.chaseYaw = lerpAngle(this.chaseYaw, desiredYaw, Math.min(1, dt * 8.5));
-      }
-
-      const halfBound = this.sim.world.arenaHalfExtent - 1.5;
-      const camX = clamp(veh.x - Math.sin(this.chaseYaw) * CHASE_DISTANCE, -halfBound, halfBound);
-      const camZ = clamp(veh.z - Math.cos(this.chaseYaw) * CHASE_DISTANCE, -halfBound, halfBound);
-      const camY = CHASE_HEIGHT + Math.sin(shakePitch * 8) * 0.14;
-
-      this.camera.position.set(camX, camY, camZ);
-      this.chaseTargetScratch.set(
-        veh.x + Math.sin(veh.turretYaw) * 6.0,
-        1.75 - veh.turretPitch * 8.5,
-        veh.z + Math.cos(veh.turretYaw) * 6.0,
+      const pose = computeVehicleChaseCameraPose(
+        this.sim.world.arenaHalfExtent,
+        veh.x,
+        veh.z,
+        veh.turretYaw,
+        veh.turretPitch,
+        this.chaseCamScratch,
       );
-      this.camera.setTarget(this.chaseTargetScratch);
-      this.camera.rotation.x += shakePitch * 0.7;
-      this.camera.rotation.y += shakeYaw * 0.7;
-      this.camera.rotation.z = 0;
+      const camY = pose.y + Math.sin(shakePitch * 8) * 0.14;
+
+      this.camera.position.set(pose.x, camY, pose.z);
+      this.camera.rotation.set(pose.pitch + shakePitch * 0.7, pose.yaw + shakeYaw * 0.7, 0);
 
       const targetFov = VEHICLE_CHASE_FOV;
       this.currentFov =
@@ -1085,7 +1059,6 @@ export class ToxicCommandoSceneController {
       this.titleOrbitPhase = 0;
       this.shakeTime = 0;
       this.shakeIntensity = 0;
-      this.chaseInitialized = false;
     }
 
     if (this.sim.mode !== "playing" || this.isPaused || this.debugPanelPaused) {
@@ -1279,7 +1252,6 @@ export class ToxicCommandoSceneController {
           run: () => {
             this.ensurePlaying();
             this.sim.setInVehicle(true);
-            this.chaseInitialized = false;
             this.syncVisualsAndHud(0);
           },
         },
@@ -1422,7 +1394,6 @@ export class ToxicCommandoSceneController {
               typeof yaw === "number" && Number.isFinite(yaw) ? yaw : this.sim.vehicle.yaw,
               typeof speed === "number" && Number.isFinite(speed) ? speed : 0,
             );
-            this.chaseInitialized = false;
             this.syncVisualsAndHud(0);
           }
         },
@@ -1434,7 +1405,6 @@ export class ToxicCommandoSceneController {
           this.ensurePlaying();
           this.debugCameraOverride = null;
           this.sim.setInVehicle(true);
-          this.chaseInitialized = false;
           this.syncVisualsAndHud(0);
         },
         exitVehicle: () => {
@@ -1447,7 +1417,6 @@ export class ToxicCommandoSceneController {
           this.ensurePlaying();
           if (!this.sim.player.inVehicle) {
             this.sim.setInVehicle(true);
-            this.chaseInitialized = false;
           }
           const attached = this.sim.forceWinchAttach(
             typeof anchorId === "string" && anchorId.length > 0 ? anchorId : undefined,

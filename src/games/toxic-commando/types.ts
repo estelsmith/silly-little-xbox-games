@@ -160,6 +160,8 @@ export interface VehicleSimState {
   yaw: number;
   turretYaw: number;
   turretPitch: number;
+  turretAimYaw: number;
+  turretAimPitch: number;
   speed: number;
   steerAngle: number;
   wheelSpin: number;

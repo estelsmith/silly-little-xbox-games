@@ -49,14 +49,25 @@ import type {
 } from "./types.ts";
 import {
   type CircleCollisionResult,
+  computeVehicleChaseCameraPose,
   createToxicWorldLayout,
   findBestWinchAnchor,
+  resolveCircleVsCircle,
+  resolveCircleVsObb,
   resolveCircleWorldCollisions,
   sampleMudFactor,
+  type VehicleChaseCameraPose,
 } from "./worldData.ts";
 
 const PLAYER_RADIUS = 0.55;
 const VEHICLE_RADIUS = 2.0;
+const VEHICLE_OBB_HALF_W = 1.28;
+const VEHICLE_OBB_HALF_L = 2.55;
+const BARREL_COLLIDER_RADIUS = 0.65;
+const NEST_COLLIDER_RADIUS = 2.05;
+const TURRET_PIVOT_HEIGHT = 2.48;
+const TURRET_PIVOT_LOCAL_Z = -0.25;
+const TURRET_MUZZLE_OFFSET = 1.42;
 const GRAVITY = 20;
 const JUMP_IMPULSE = 6.8;
 const WALK_SPEED = 7.2;
@@ -321,6 +332,15 @@ export class ToxicCommandoSimulation {
   private bossAcidTimerSec = 4.2;
   private pendingEvents: SimEvent[] = [];
   private readonly collisionScratch: CircleCollisionResult = { x: 0, z: 0, collided: false };
+  private readonly obstacleScratch: CircleCollisionResult = { x: 0, z: 0, collided: false };
+  private readonly chaseCamScratch: VehicleChaseCameraPose = {
+    x: 0,
+    y: 0,
+    z: 0,
+    yaw: 0,
+    pitch: 0,
+  };
+  private readonly turretAimScratch = { x: 0, y: 0, z: 0 };
   private readonly objectiveScratch = {
     title: "",
     detail: "",
@@ -558,10 +578,14 @@ export class ToxicCommandoSimulation {
     this.vehicle.y = 0;
     this.vehicle.yaw = wrapAngleRad(yaw);
     this.vehicle.turretYaw = this.vehicle.yaw;
+    this.vehicle.turretPitch = 0;
+    this.vehicle.turretAimYaw = this.vehicle.yaw;
+    this.vehicle.turretAimPitch = 0.08;
     this.vehicle.speed = clamp(speed, -VEHICLE_REVERSE_SPEED, VEHICLE_TOP_SPEED, 0);
     const mud = sampleMudFactor(this.world, this.vehicle.x, this.vehicle.z);
     this.vehicle.inMud = mud > 0.12;
     this.vehicle.mudDepth = mud;
+    this.updateVehicleTurretAim();
     if (this.player.inVehicle) {
       this.player.x = this.vehicle.x;
       this.player.z = this.vehicle.z;
@@ -585,6 +609,7 @@ export class ToxicCommandoSimulation {
       this.player.y = 0;
       this.vehicle.turretYaw = this.vehicle.yaw;
       this.vehicle.turretPitch = 0;
+      this.updateVehicleTurretAim();
       this.player.yaw = this.vehicle.turretYaw;
       this.player.pitch = this.vehicle.turretPitch;
       return;
@@ -825,6 +850,8 @@ export class ToxicCommandoSimulation {
       yaw: this.world.maverickSpawn.yaw,
       turretYaw: this.world.maverickSpawn.yaw,
       turretPitch: 0,
+      turretAimYaw: this.world.maverickSpawn.yaw,
+      turretAimPitch: 0.08,
       speed: 0,
       steerAngle: 0,
       wheelSpin: 0,
@@ -925,6 +952,108 @@ export class ToxicCommandoSimulation {
   private nextRandom(): number {
     this.rngState = (Math.imul(this.rngState, 1664525) + 1013904223) >>> 0;
     return this.rngState / 0x100000000;
+  }
+
+  private resolveDynamicCollisions(
+    rawX: number,
+    rawZ: number,
+    radius: number,
+    includeVehicle: boolean,
+    includeBarrels: boolean,
+    includeNests: boolean,
+  ): CircleCollisionResult {
+    const out = resolveCircleWorldCollisions(
+      this.world,
+      this.blastGateOpen,
+      rawX,
+      rawZ,
+      radius,
+      this.collisionScratch,
+    );
+    let cx = out.x;
+    let cz = out.z;
+    let collided = out.collided;
+    let dynamicPushed = false;
+
+    if (includeBarrels) {
+      for (const barrel of this.barrels) {
+        if (barrel.exploded) continue;
+        const res = resolveCircleVsCircle(
+          cx,
+          cz,
+          radius,
+          barrel.x,
+          barrel.z,
+          BARREL_COLLIDER_RADIUS,
+          this.obstacleScratch,
+        );
+        if (res.collided) {
+          cx = res.x;
+          cz = res.z;
+          collided = true;
+          dynamicPushed = true;
+        }
+      }
+    }
+
+    if (includeNests) {
+      for (const nest of this.nests) {
+        if (nest.destroyed) continue;
+        const res = resolveCircleVsCircle(
+          cx,
+          cz,
+          radius,
+          nest.x,
+          nest.z,
+          NEST_COLLIDER_RADIUS,
+          this.obstacleScratch,
+        );
+        if (res.collided) {
+          cx = res.x;
+          cz = res.z;
+          collided = true;
+          dynamicPushed = true;
+        }
+      }
+    }
+
+    if (includeVehicle) {
+      const res = resolveCircleVsObb(
+        cx,
+        cz,
+        radius,
+        this.vehicle.x,
+        this.vehicle.z,
+        this.vehicle.yaw,
+        VEHICLE_OBB_HALF_W,
+        VEHICLE_OBB_HALF_L,
+        this.obstacleScratch,
+      );
+      if (res.collided) {
+        cx = res.x;
+        cz = res.z;
+        collided = true;
+        dynamicPushed = true;
+      }
+    }
+
+    if (dynamicPushed) {
+      const clamped = resolveCircleWorldCollisions(
+        this.world,
+        this.blastGateOpen,
+        cx,
+        cz,
+        radius,
+        this.collisionScratch,
+      );
+      clamped.collided = true;
+      return clamped;
+    }
+
+    out.x = cx;
+    out.z = cz;
+    out.collided = collided;
+    return out;
   }
 
   private emit(event: SimEvent): void {
@@ -1106,13 +1235,13 @@ export class ToxicCommandoSimulation {
 
     const vx = (sinY * normForward + cosY * normStrafe) * speed;
     const vz = (cosY * normForward - sinY * normStrafe) * speed;
-    const resolved = resolveCircleWorldCollisions(
-      this.world,
-      this.blastGateOpen,
+    const resolved = this.resolveDynamicCollisions(
       this.player.x + vx * dt,
       this.player.z + vz * dt,
       PLAYER_RADIUS,
-      this.collisionScratch,
+      true,
+      true,
+      true,
     );
     this.player.x = resolved.x;
     this.player.z = resolved.z;
@@ -1443,6 +1572,8 @@ export class ToxicCommandoSimulation {
     damage: number,
     knockback: number,
     tracerColor: string,
+    tracerStartOffset = 0.45,
+    tracerStartYOffset = -0.1,
   ): void {
     let bestDist = range;
     let hitType: "none" | "world" | "gate" | "barrel" | "nest" | "enemy" = "none";
@@ -1526,10 +1657,11 @@ export class ToxicCommandoSimulation {
     const endX = ox + dx * bestDist;
     const endY = Math.max(0.05, oy + dy * bestDist);
     const endZ = oz + dz * bestDist;
+    const startOffset = Math.min(tracerStartOffset, bestDist * 0.5);
     this.pushTracerVfx(
-      ox + dx * 0.45,
-      oy - 0.1,
-      oz + dz * 0.45,
+      ox + dx * startOffset,
+      oy + dy * startOffset + tracerStartYOffset,
+      oz + dz * startOffset,
       endX,
       endY,
       endZ,
@@ -1823,13 +1955,15 @@ export class ToxicCommandoSimulation {
       this.detachWinch();
     }
 
-    const resolved = resolveCircleWorldCollisions(
-      this.world,
-      this.blastGateOpen,
+    const canRamBarrels =
+      Math.abs(this.vehicle.speed) >= VEHICLE_ROADKILL_SPEED && this.vehicle.disabledSec <= 0;
+    const resolved = this.resolveDynamicCollisions(
       this.vehicle.x + dxMove,
       this.vehicle.z + dzMove,
       VEHICLE_RADIUS,
-      this.collisionScratch,
+      false,
+      !canRamBarrels,
+      true,
     );
     this.vehicle.x = resolved.x;
     this.vehicle.z = resolved.z;
@@ -1852,6 +1986,9 @@ export class ToxicCommandoSimulation {
     this.player.pitch = this.vehicle.turretPitch;
     this.player.inMud = this.vehicle.inMud;
     this.player.sludgeContamination = Math.max(0, this.player.sludgeContamination - dt * 18);
+
+    // Converge roof HMG turret directly onto the exact 3D point under the 3rd-person crosshair
+    this.updateVehicleTurretAim();
 
     // Bullbar Roadkills & Barrel Ramming
     this.checkVehicleImpacts();
@@ -1999,27 +2136,166 @@ export class ToxicCommandoSimulation {
     }
   }
 
+  private updateVehicleTurretAim(): void {
+    const cam = computeVehicleChaseCameraPose(
+      this.world.arenaHalfExtent,
+      this.vehicle.x,
+      this.vehicle.z,
+      this.vehicle.turretYaw,
+      this.vehicle.turretPitch,
+      this.chaseCamScratch,
+    );
+    const cosPitch = Math.cos(cam.pitch);
+    const dx = Math.sin(cam.yaw) * cosPitch;
+    const dy = -Math.sin(cam.pitch);
+    const dz = Math.cos(cam.yaw) * cosPitch;
+
+    const minHitDist = 7.5;
+    let bestDist = VEHICLE_TURRET_RANGE + 10;
+
+    // 1. World solid walls/buildings + Blast Gate
+    for (const box of this.world.colliders) {
+      if (this.blastGateOpen && box.kind === "blast-gate") {
+        continue;
+      }
+      const dist = rayVsAabbDist(
+        cam.x,
+        cam.y,
+        cam.z,
+        dx,
+        dy,
+        dz,
+        box.minX,
+        box.maxX,
+        0,
+        box.height,
+        box.minZ,
+        box.maxZ,
+        bestDist,
+      );
+      if (dist !== null && dist >= minHitDist && dist < bestDist) {
+        bestDist = dist;
+      }
+    }
+
+    // 2. Explosive Red Barrels
+    for (const barrel of this.barrels) {
+      if (barrel.exploded) continue;
+      const hit = rayVsCylinderHit(
+        cam.x,
+        cam.y,
+        cam.z,
+        dx,
+        dy,
+        dz,
+        barrel.x,
+        barrel.z,
+        0.85,
+        1.45,
+        bestDist,
+      );
+      if (hit && hit.dist >= minHitDist && hit.dist < bestDist) {
+        bestDist = hit.dist;
+      }
+    }
+
+    // 3. Sludge Tendril Nests
+    for (const nest of this.nests) {
+      if (nest.destroyed) continue;
+      const hit = rayVsCylinderHit(
+        cam.x,
+        cam.y,
+        cam.z,
+        dx,
+        dy,
+        dz,
+        nest.x,
+        nest.z,
+        2.3,
+        4.6,
+        bestDist,
+      );
+      if (hit && hit.dist >= minHitDist && hit.dist < bestDist) {
+        bestDist = hit.dist;
+      }
+    }
+
+    // 4. Alive Enemies & Slob Boss
+    for (const enemy of this.enemies) {
+      if (!enemy.alive) continue;
+      const hit = rayVsCylinderHit(
+        cam.x,
+        cam.y,
+        cam.z,
+        dx,
+        dy,
+        dz,
+        enemy.x,
+        enemy.z,
+        enemy.radius + 0.2,
+        enemy.height,
+        bestDist,
+      );
+      if (hit && hit.dist >= minHitDist && hit.dist < bestDist) {
+        bestDist = hit.dist;
+      }
+    }
+
+    // 5. Ground plane fallback (y = 0) when aiming downward
+    if (dy < -0.004) {
+      const groundDist = -cam.y / dy;
+      if (groundDist >= minHitDist && groundDist < bestDist) {
+        bestDist = groundDist;
+      }
+    }
+
+    const aimX = cam.x + dx * bestDist;
+    const aimY = Math.max(0.05, cam.y + dy * bestDist);
+    const aimZ = cam.z + dz * bestDist;
+    this.turretAimScratch.x = aimX;
+    this.turretAimScratch.y = aimY;
+    this.turretAimScratch.z = aimZ;
+
+    const turretX = this.vehicle.x + Math.sin(this.vehicle.yaw) * TURRET_PIVOT_LOCAL_Z;
+    const turretZ = this.vehicle.z + Math.cos(this.vehicle.yaw) * TURRET_PIVOT_LOCAL_Z;
+    const tx = aimX - turretX;
+    const ty = aimY - TURRET_PIVOT_HEIGHT;
+    const tz = aimZ - turretZ;
+    const horiz = Math.hypot(tx, tz);
+    if (horiz > 0.2) {
+      this.vehicle.turretAimYaw = Math.atan2(tx, tz);
+      this.vehicle.turretAimPitch = clamp(Math.atan2(-ty, horiz), -0.65, 0.65, 0);
+    } else {
+      this.vehicle.turretAimYaw = this.vehicle.turretYaw;
+      this.vehicle.turretAimPitch = clamp(cam.pitch, -0.65, 0.65, 0);
+    }
+  }
+
   private fireVehicleTurret(): void {
     this.vehicle.turretCooldownSec = VEHICLE_TURRET_INTERVAL_SEC;
     this.emit({ type: "turret-fire" });
 
-    const spread = 0.016;
-    const yaw = this.vehicle.turretYaw + (this.nextRandom() - 0.5) * 2 * spread;
-    // Apply natural downward depression (+0.078 rad) from roof height (2.35m) so turret hits ground horde under the reticle
+    this.updateVehicleTurretAim();
+
+    const spread = 0.012;
+    const yaw = this.vehicle.turretAimYaw + (this.nextRandom() - 0.5) * 2 * spread;
     const pitch = clamp(
-      this.vehicle.turretPitch + 0.078 + (this.nextRandom() - 0.5) * 2 * spread,
-      -0.55,
-      0.48,
+      this.vehicle.turretAimPitch + (this.nextRandom() - 0.5) * 2 * spread,
+      -0.65,
+      0.65,
     );
     const dx = Math.sin(yaw) * Math.cos(pitch);
     const dy = -Math.sin(pitch);
     const dz = Math.cos(yaw) * Math.cos(pitch);
     const damage = VEHICLE_TURRET_DAMAGE * CLASS_SPECS[this.classId].damageMult;
 
+    const turretX = this.vehicle.x + Math.sin(this.vehicle.yaw) * TURRET_PIVOT_LOCAL_Z;
+    const turretZ = this.vehicle.z + Math.cos(this.vehicle.yaw) * TURRET_PIVOT_LOCAL_Z;
+
     this.fireHitscanRay(
-      this.vehicle.x,
-      2.35,
-      this.vehicle.z,
+      turretX,
+      TURRET_PIVOT_HEIGHT,
+      turretZ,
       dx,
       dy,
       dz,
@@ -2027,6 +2303,8 @@ export class ToxicCommandoSimulation {
       damage,
       4.5,
       "#FFCC55",
+      TURRET_MUZZLE_OFFSET,
+      0,
     );
   }
 
@@ -2097,13 +2375,13 @@ export class ToxicCommandoSimulation {
     for (const [ox, oz] of offsets) {
       const targetX = this.vehicle.x + ox;
       const targetZ = this.vehicle.z + oz;
-      const candidate = resolveCircleWorldCollisions(
-        this.world,
-        this.blastGateOpen,
+      const candidate = this.resolveDynamicCollisions(
         targetX,
         targetZ,
         PLAYER_RADIUS,
-        this.collisionScratch,
+        true,
+        true,
+        true,
       );
       if (
         !candidate.collided &&
@@ -2721,25 +2999,25 @@ export class ToxicCommandoSimulation {
       if (dist > stopDist && dist > 0.01) {
         const nx = dx / dist;
         const nz = dz / dist;
-        const resolved = resolveCircleWorldCollisions(
-          this.world,
-          this.blastGateOpen,
+        const resolved = this.resolveDynamicCollisions(
           enemy.x + (nx * moveSpeed + enemy.vx) * dt,
           enemy.z + (nz * moveSpeed + enemy.vz) * dt,
           enemy.radius,
-          this.collisionScratch,
+          true,
+          true,
+          true,
         );
         enemy.x = resolved.x;
         enemy.z = resolved.z;
         enemy.walkPhase += dt * moveSpeed * 1.65;
       } else if (Math.abs(enemy.vx) > 0.05 || Math.abs(enemy.vz) > 0.05) {
-        const resolved = resolveCircleWorldCollisions(
-          this.world,
-          this.blastGateOpen,
+        const resolved = this.resolveDynamicCollisions(
           enemy.x + enemy.vx * dt,
           enemy.z + enemy.vz * dt,
           enemy.radius,
-          this.collisionScratch,
+          true,
+          true,
+          true,
         );
         enemy.x = resolved.x;
         enemy.z = resolved.z;
@@ -2893,14 +3171,7 @@ export class ToxicCommandoSimulation {
 
   private spawnEnemy(kind: EnemyKind, rawX: number, rawZ: number): EnemySimState {
     const spec = ENEMY_SPECS[kind];
-    const resolved = resolveCircleWorldCollisions(
-      this.world,
-      this.blastGateOpen,
-      rawX,
-      rawZ,
-      spec.radius,
-      this.collisionScratch,
-    );
+    const resolved = this.resolveDynamicCollisions(rawX, rawZ, spec.radius, true, true, true);
     const enemy: EnemySimState = {
       id: this.nextEntityId++,
       kind,

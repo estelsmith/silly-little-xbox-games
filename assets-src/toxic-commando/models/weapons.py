@@ -129,6 +129,43 @@ def add_cylinder_between(
     merge_tmp(bm, tmp)
 
 
+def add_hollow_tube_y(
+    bm: bmesh.types.BMesh,
+    y_back: float,
+    y_front: float,
+    z_center: float,
+    r_inner: float,
+    r_outer: float,
+    segments: int = 14,
+) -> None:
+    """Adds a true hollow open-ended circular tube along the Y axis so ADS sees straight through it."""
+    verts_bo = []
+    verts_bi = []
+    verts_fo = []
+    verts_fi = []
+    for i in range(segments):
+        ang = (2.0 * math.pi * i) / segments
+        ca = math.cos(ang)
+        sa = math.sin(ang)
+        verts_bo.append(bm.verts.new((ca * r_outer, y_back, z_center + sa * r_outer)))
+        verts_bi.append(bm.verts.new((ca * r_inner, y_back, z_center + sa * r_inner)))
+        verts_fo.append(bm.verts.new((ca * r_outer, y_front, z_center + sa * r_outer)))
+        verts_fi.append(bm.verts.new((ca * r_inner, y_front, z_center + sa * r_inner)))
+
+    for i in range(segments):
+        j = (i + 1) % segments
+        for quad in (
+            (verts_bo[i], verts_bo[j], verts_fo[j], verts_fo[i]),  # outer wall
+            (verts_bi[j], verts_bi[i], verts_fi[i], verts_fi[j]),  # inner wall
+            (verts_bo[j], verts_bo[i], verts_bi[i], verts_bi[j]),  # back bezel
+            (verts_fo[i], verts_fo[j], verts_fi[j], verts_fi[i]),  # front bezel
+        ):
+            try:
+                bm.faces.new(quad)
+            except ValueError:
+                pass
+
+
 def build_assault_rifle(bpy: Any) -> None:
     """Ref 05 M4-Tactical AR: matte black receiver + safety orange handguard/stock + circular red-dot optic."""
     # 4 materials (<= 5 budget)
@@ -161,10 +198,18 @@ def build_assault_rifle(bpy: Any) -> None:
     add_cylinder_between(bm_black, (0.0, 0.080, 0.066), (0.0, 0.255, 0.066), 0.018, 0.018, segments=10)
     add_box(bm_black, (0.040, 0.135, 0.105), (0.0, 0.215, 0.032))
     add_box(bm_black, (0.042, 0.018, 0.116), (0.0, 0.285, 0.030))  # rubber buttpad
-    # Circular tactical red-dot scope body on top rail (iconic Ref 05 silhouette!)
-    add_box(bm_black, (0.036, 0.066, 0.028), (0.0, -0.045, 0.105))  # mount riser
-    add_cylinder_between(bm_black, (0.0, -0.005, 0.138), (0.0, -0.105, 0.138), 0.028, 0.030, segments=12)
-    add_cylinder_between(bm_black, (0.0, -0.055, 0.165), (0.0, -0.055, 0.174), 0.012, 0.012, segments=8)
+    # Hollow open-through circular tactical red-dot reflex sight on top rail (see-through ADS!)
+    add_box(bm_black, (0.032, 0.056, 0.020), (0.0, -0.050, 0.104))  # mount riser
+    add_hollow_tube_y(
+        bm_black,
+        y_back=-0.015,
+        y_front=-0.088,
+        z_center=0.142,
+        r_inner=0.024,
+        r_outer=0.030,
+        segments=14,
+    )
+    add_cylinder_between(bm_black, (0.0, -0.052, 0.172), (0.0, -0.052, 0.179), 0.009, 0.009, segments=8)
     # Charging handle T-latch
     add_box(bm_black, (0.056, 0.018, 0.014), (0.0, 0.088, 0.086))
     new_mesh_object(bpy, "ARBody", bm_black, mat_black)
@@ -194,9 +239,12 @@ def build_assault_rifle(bpy: Any) -> None:
     new_mesh_object(bpy, "ARSteel", bm_steel, mat_steel)
 
     bm_optic = bmesh.new()
-    # Front & rear glowing red-dot optic lens discs
-    add_cylinder_between(bm_optic, (0.0, -0.002, 0.138), (0.0, -0.008, 0.138), 0.021, 0.021, segments=10)
-    add_cylinder_between(bm_optic, (0.0, -0.102, 0.138), (0.0, -0.108, 0.138), 0.023, 0.023, segments=10)
+    # Floating pinpoint red-dot reticle + subtle inner ring ticks inside the hollow optic window
+    add_box(bm_optic, (0.0032, 0.003, 0.0032), (0.0, -0.052, 0.142))
+    # Tiny side & bottom index ticks anchored to the inner rim (leave center completely clear)
+    add_box(bm_optic, (0.0045, 0.003, 0.0018), (-0.020, -0.052, 0.142))
+    add_box(bm_optic, (0.0045, 0.003, 0.0018), (0.020, -0.052, 0.142))
+    add_box(bm_optic, (0.0018, 0.003, 0.0045), (0.0, -0.052, 0.122))
     new_mesh_object(bpy, "AROpticLens", bm_optic, mat_optic)
 
 
@@ -270,8 +318,12 @@ def build_holo_shotgun(bpy: Any) -> None:
     new_mesh_object(bpy, "ShotgunHazardTrim", bm_hazard, mat_hazard)
 
     bm_reticle = bmesh.new()
-    # Glowing holographic sight glass reticle pane
-    add_box(bm_reticle, (0.034, 0.006, 0.038), (0.0, -0.045, 0.148))
+    # Open see-through holographic sight reticle: pinpoint center dot + 4 micro EOTech ticks
+    add_box(bm_reticle, (0.0032, 0.003, 0.0032), (0.0, -0.042, 0.148))
+    add_box(bm_reticle, (0.0055, 0.003, 0.0018), (-0.013, -0.042, 0.148))
+    add_box(bm_reticle, (0.0055, 0.003, 0.0018), (0.013, -0.042, 0.148))
+    add_box(bm_reticle, (0.0018, 0.003, 0.0055), (0.0, -0.042, 0.161))
+    add_box(bm_reticle, (0.0018, 0.003, 0.0055), (0.0, -0.042, 0.135))
     new_mesh_object(bpy, "ShotgunHoloReticle", bm_reticle, mat_reticle)
 
 

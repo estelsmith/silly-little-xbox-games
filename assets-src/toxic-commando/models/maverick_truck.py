@@ -342,23 +342,9 @@ def build_maverick_truck(bpy: Any) -> None:
     # Heavy rear bumper + tow hooks
     add_box(bm_steel, (2.22, 0.24, 0.28), (0.0, 2.24, 0.72))
 
-    # ROOF TURRET HATCH RING & TWIN-BARREL HMG (pointing -Y)
+    # ROOF TURRET SWIVEL HATCH RING (rotating twin-barrel HMG is mounted dynamically in entities3d.ts!)
     add_cylinder_between(bm_steel, (0.0, 0.25, 2.16), (0.0, 0.25, 2.26), 0.58, 0.58, segments=14)
-    # Turret cradle & receiver
-    add_box(bm_steel, (0.28, 0.62, 0.26), (0.0, 0.16, 2.38))
-    # Side ammo box
-    add_box(bm_steel, (0.24, 0.34, 0.24), (0.28, 0.18, 2.34))
-    # Twin heavy machine gun barrels + perforated cooling jackets + flash hiders
-    for bx in (-0.075, 0.075):
-        add_cylinder_between(
-            bm_steel, (bx, -0.10, 2.41), (bx, -1.16, 2.41), 0.036, 0.030, segments=8
-        )
-        add_cylinder_between(
-            bm_steel, (bx, -0.14, 2.41), (bx, -0.64, 2.41), 0.052, 0.048, segments=8
-        )
-        add_cylinder_between(
-            bm_steel, (bx, -1.12, 2.41), (bx, -1.24, 2.41), 0.046, 0.034, segments=8
-        )
+    add_cylinder_between(bm_steel, (0.0, 0.25, 2.24), (0.0, 0.25, 2.30), 0.44, 0.44, segments=14)
     # Roof lightbar housing
     add_box(bm_steel, (1.42, 0.16, 0.12), (0.0, -0.48, 2.04))
 

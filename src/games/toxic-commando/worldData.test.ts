@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { WINCH_MAX_RANGE } from "./constants.ts";
 import {
+  computeVehicleChaseCameraPose,
   createToxicWorldLayout,
   findBestWinchAnchor,
+  resolveCircleVsCircle,
+  resolveCircleVsObb,
   resolveCircleWorldCollisions,
   sampleMudFactor,
 } from "./worldData.ts";
@@ -203,5 +206,49 @@ describe("worldData", () => {
 
     expect(findBestWinchAnchor(layout, true, Number.NaN, -20, 0)).toBeNull();
     expect(findBestWinchAnchor(layout, true, -12, -20, Number.NaN)).not.toBeNull();
+  });
+
+  it("blocks movement through static winch pylons, dead pines, floodlights, circles, and rotated OBBs", () => {
+    const layout = createToxicWorldLayout();
+    const pylon = layout.winchAnchors.find((a) => !a.isBlastGate);
+    expect(pylon).toBeDefined();
+    if (pylon) {
+      const hitPylon = resolveCircleWorldCollisions(layout, true, pylon.x + 0.1, pylon.z, 0.55);
+      expect(hitPylon.collided).toBe(true);
+      expect(Math.hypot(hitPylon.x - pylon.x, hitPylon.z - pylon.z)).toBeGreaterThanOrEqual(
+        0.55 + 0.62 - 0.01,
+      );
+    }
+
+    const pine = layout.props.find((p) => p.kind === "dead-pine");
+    expect(pine).toBeDefined();
+    if (pine) {
+      const hitPine = resolveCircleWorldCollisions(layout, true, pine.x, pine.z + 0.1, 0.55);
+      expect(hitPine.collided).toBe(true);
+    }
+
+    const out = { x: 0, z: 0, collided: false };
+    resolveCircleVsCircle(0.1, 0, 0.55, 0, 0, 0.65, out);
+    expect(out.collided).toBe(true);
+    expect(Math.hypot(out.x, out.z)).toBeGreaterThanOrEqual(1.19);
+
+    // Rotated Maverick OBB facing East (+X, yaw = PI/2): length along X (2.55), width along Z (1.28)
+    resolveCircleVsObb(1.8, 0.2, 0.55, 0, 0, Math.PI * 0.5, 1.28, 2.55, out);
+    expect(out.collided).toBe(true);
+    expect(Math.abs(out.x) >= 2.55 + 0.55 - 0.05 || Math.abs(out.z) >= 1.28 + 0.55 - 0.05).toBe(
+      true,
+    );
+
+    const camPose = computeVehicleChaseCameraPose(
+      layout.arenaHalfExtent,
+      0,
+      -20,
+      Math.PI * 0.5,
+      0.1,
+      { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 },
+    );
+    expect(camPose.x).toBeCloseTo(-9.0, 2);
+    expect(camPose.z).toBeCloseTo(-20, 2);
+    expect(camPose.yaw).toBeCloseTo(Math.PI * 0.5, 4);
   });
 });

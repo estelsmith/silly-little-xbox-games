@@ -216,6 +216,146 @@ export interface CircleCollisionResult {
   collided: boolean;
 }
 
+export interface VehicleChaseCameraPose {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  pitch: number;
+}
+
+const CHASE_CAMERA_DISTANCE = 9.0;
+const CHASE_CAMERA_HEIGHT = 3.95;
+const CHASE_CAMERA_BASE_PITCH = 0.095;
+
+/**
+ * Shared deterministic 3rd-person Maverick chase camera pose used identically by both
+ * `sceneController.ts` (rendering) and `simulation.ts` (crosshair-to-turret ray convergence).
+ */
+export function computeVehicleChaseCameraPose(
+  arenaHalfExtent: number,
+  vehX: number,
+  vehZ: number,
+  turretYaw: number,
+  turretPitch: number,
+  out: VehicleChaseCameraPose,
+): VehicleChaseCameraPose {
+  const halfBound = Math.max(2, arenaHalfExtent - 1.5);
+  const safeYaw = Number.isFinite(turretYaw) ? turretYaw : 0;
+  const safePitch = Number.isFinite(turretPitch) ? turretPitch : 0;
+  out.x = Math.max(
+    -halfBound,
+    Math.min(halfBound, vehX - Math.sin(safeYaw) * CHASE_CAMERA_DISTANCE),
+  );
+  out.y = CHASE_CAMERA_HEIGHT;
+  out.z = Math.max(
+    -halfBound,
+    Math.min(halfBound, vehZ - Math.cos(safeYaw) * CHASE_CAMERA_DISTANCE),
+  );
+  out.yaw = safeYaw;
+  out.pitch = Math.max(-0.48, Math.min(0.52, safePitch + CHASE_CAMERA_BASE_PITCH));
+  return out;
+}
+
+/**
+ * Resolves a moving circle `(cx, cz, radius)` against a solid circular obstacle `(ox, oz, obsRadius)`.
+ */
+export function resolveCircleVsCircle(
+  cx: number,
+  cz: number,
+  radius: number,
+  ox: number,
+  oz: number,
+  obsRadius: number,
+  out: CircleCollisionResult,
+): CircleCollisionResult {
+  const minDist = radius + obsRadius;
+  const dx = cx - ox;
+  const dz = cz - oz;
+  const distSq = dx * dx + dz * dz;
+  if (distSq >= minDist * minDist) {
+    out.x = cx;
+    out.z = cz;
+    out.collided = false;
+    return out;
+  }
+  out.collided = true;
+  if (distSq > 1e-8) {
+    const dist = Math.sqrt(distSq);
+    const push = minDist - dist;
+    out.x = cx + (dx / dist) * push;
+    out.z = cz + (dz / dist) * push;
+  } else {
+    out.x = ox + minDist;
+    out.z = oz;
+  }
+  return out;
+}
+
+/**
+ * Resolves a moving circle `(cx, cz, radius)` against an oriented bounding box centered at `(bx, bz)`
+ * with forward axis along `(sin(yaw), cos(yaw))` and half-extents `(halfW, halfL)`.
+ */
+export function resolveCircleVsObb(
+  cx: number,
+  cz: number,
+  radius: number,
+  bx: number,
+  bz: number,
+  yaw: number,
+  halfW: number,
+  halfL: number,
+  out: CircleCollisionResult,
+): CircleCollisionResult {
+  const sinY = Math.sin(yaw);
+  const cosY = Math.cos(yaw);
+  // Transform circle center into box local space: localX = right, localZ = forward
+  const relX = cx - bx;
+  const relZ = cz - bz;
+  let localX = relX * cosY - relZ * sinY;
+  let localZ = relX * sinY + relZ * cosY;
+
+  const clampedX = Math.max(-halfW, Math.min(halfW, localX));
+  const clampedZ = Math.max(-halfL, Math.min(halfL, localZ));
+  const dx = localX - clampedX;
+  const dz = localZ - clampedZ;
+  const distSq = dx * dx + dz * dz;
+
+  if (distSq >= radius * radius) {
+    out.x = cx;
+    out.z = cz;
+    out.collided = false;
+    return out;
+  }
+
+  if (distSq > 1e-8) {
+    const dist = Math.sqrt(distSq);
+    const push = radius - dist;
+    localX += (dx / dist) * push;
+    localZ += (dz / dist) * push;
+  } else {
+    const penLeft = localX + halfW;
+    const penRight = halfW - localX;
+    const penBack = localZ + halfL;
+    const penFront = halfL - localZ;
+    const minPen = Math.min(penLeft, penRight, penBack, penFront);
+    if (minPen === penLeft) {
+      localX = -halfW - radius;
+    } else if (minPen === penRight) {
+      localX = halfW + radius;
+    } else if (minPen === penBack) {
+      localZ = -halfL - radius;
+    } else {
+      localZ = halfL + radius;
+    }
+  }
+
+  out.x = bx + localX * cosY + localZ * sinY;
+  out.z = bz - localX * sinY + localZ * cosY;
+  out.collided = true;
+  return out;
+}
+
 /**
  * Samples mud bog depth/drag factor in `[0, 1]` at world coordinate `(x, z)`.
  */
@@ -312,6 +452,56 @@ export function resolveCircleWorldCollisions(
           cz = box.minZ - safeRadius;
         } else {
           cz = box.maxZ + safeRadius;
+        }
+      }
+    }
+
+    // Solid cylindrical winch pylons
+    for (const anchor of layout.winchAnchors) {
+      if (anchor.isBlastGate) {
+        continue;
+      }
+      const minDist = safeRadius + 0.62;
+      const dx = cx - anchor.x;
+      const dz = cz - anchor.z;
+      const distSq = dx * dx + dz * dz;
+      if (distSq < minDist * minDist) {
+        collided = true;
+        if (distSq > 1e-8) {
+          const dist = Math.sqrt(distSq);
+          const push = minDist - dist;
+          cx += (dx / dist) * push;
+          cz += (dz / dist) * push;
+        } else {
+          cx = anchor.x + minDist;
+        }
+      }
+    }
+
+    // Solid vertical static props (dead pines & floodlight towers)
+    for (const prop of layout.props) {
+      const propRadius =
+        prop.kind === "dead-pine"
+          ? 0.48 * prop.scale
+          : prop.kind === "floodlight"
+            ? 0.38 * prop.scale
+            : 0;
+      if (propRadius <= 0) {
+        continue;
+      }
+      const minDist = safeRadius + propRadius;
+      const dx = cx - prop.x;
+      const dz = cz - prop.z;
+      const distSq = dx * dx + dz * dz;
+      if (distSq < minDist * minDist) {
+        collided = true;
+        if (distSq > 1e-8) {
+          const dist = Math.sqrt(distSq);
+          const push = minDist - dist;
+          cx += (dx / dist) * push;
+          cz += (dz / dist) * push;
+        } else {
+          cx = prop.x + minDist;
         }
       }
     }

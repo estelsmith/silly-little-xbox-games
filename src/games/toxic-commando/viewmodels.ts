@@ -33,8 +33,8 @@ const WEAPON_POSE_CONFIGS: Readonly<Record<WeaponId, WeaponPoseConfig>> = {
     hipY: -0.22,
     hipZ: 0.44,
     adsX: 0.0,
-    adsY: -0.135,
-    adsZ: 0.34,
+    adsY: -0.13,
+    adsZ: 0.24,
     muzzleX: 0.0,
     muzzleY: 0.064,
     muzzleZ: 0.52,
@@ -45,8 +45,8 @@ const WEAPON_POSE_CONFIGS: Readonly<Record<WeaponId, WeaponPoseConfig>> = {
     hipY: -0.23,
     hipZ: 0.46,
     adsX: 0.0,
-    adsY: -0.145,
-    adsZ: 0.36,
+    adsY: -0.141,
+    adsZ: 0.25,
     muzzleX: 0.0,
     muzzleY: 0.068,
     muzzleZ: 0.56,
@@ -56,9 +56,9 @@ const WEAPON_POSE_CONFIGS: Readonly<Record<WeaponId, WeaponPoseConfig>> = {
     hipX: 0.27,
     hipY: -0.24,
     hipZ: 0.48,
-    adsX: 0.04,
-    adsY: -0.17,
-    adsZ: 0.42,
+    adsX: 0.0,
+    adsY: -0.175,
+    adsZ: 0.34,
     muzzleX: 0.0,
     muzzleY: 0.068,
     muzzleZ: 0.58,
@@ -172,18 +172,22 @@ export class ToxicViewmodelRenderer {
     batGlove.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
     this.ownedMeshes.push(batGlove);
 
-    // Build all 4 weapon slots with procedural fallbacks ready immediately
+    // Build all 4 weapon slots with open-sight procedural fallbacks ready immediately
     const arSlot = this.createWeaponSlot("assault-rifle", this.gunRigPivot, [
       this.makeFallbackBox("vm-ar-body", 0.055, 0.09, 0.44, 0, 0.05, 0.16, matDark),
       this.makeFallbackBox("vm-ar-guard", 0.068, 0.055, 0.22, 0, 0.055, 0.26, matOrange),
       this.makeFallbackBox("vm-ar-barrel", 0.025, 0.025, 0.24, 0, 0.064, 0.44, matSteel),
-      this.makeFallbackBox("vm-ar-optic", 0.045, 0.055, 0.11, 0, 0.12, 0.06, matOrange),
+      this.makeFallbackBox("vm-ar-optic-l", 0.008, 0.042, 0.07, -0.024, 0.13, 0.06, matDark),
+      this.makeFallbackBox("vm-ar-optic-r", 0.008, 0.042, 0.07, 0.024, 0.13, 0.06, matDark),
+      this.makeFallbackBox("vm-ar-optic-t", 0.056, 0.008, 0.07, 0, 0.155, 0.06, matDark),
     ]);
 
     const sgSlot = this.createWeaponSlot("holo-shotgun", this.gunRigPivot, [
       this.makeFallbackBox("vm-sg-body", 0.068, 0.095, 0.56, 0, 0.052, 0.2, matDark),
       this.makeFallbackBox("vm-sg-pump", 0.078, 0.055, 0.19, 0, 0.018, 0.28, matYellow),
-      this.makeFallbackBox("vm-sg-holo", 0.062, 0.058, 0.09, 0, 0.125, 0.07, matYellow),
+      this.makeFallbackBox("vm-sg-holo-l", 0.008, 0.054, 0.08, -0.028, 0.141, 0.07, matYellow),
+      this.makeFallbackBox("vm-sg-holo-r", 0.008, 0.054, 0.08, 0.028, 0.141, 0.07, matYellow),
+      this.makeFallbackBox("vm-sg-holo-t", 0.064, 0.01, 0.08, 0, 0.172, 0.07, matYellow),
     ]);
 
     const flSlot = this.createWeaponSlot("flamethrower", this.gunRigPivot, [

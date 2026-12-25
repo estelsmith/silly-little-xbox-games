@@ -939,4 +939,88 @@ describe("ToxicCommandoSimulation", () => {
     expect(sim.player.inVehicle).toBe(true);
     expect(sim.vehicle.ammoBoxCooldownSec).toBe(0);
   });
+
+  it("prevents walking through the parked Maverick 4x4, unexploded red barrels, and active Sludge Nests", () => {
+    const sim = new ToxicCommandoSimulation("strike", 110);
+    sim.startMission();
+    sim.godMode = true;
+    sim.enemies = [];
+
+    // 1. Walk straight toward parked Maverick at (0, -50, yaw=0) from its left flank
+    sim.setVehiclePose(0, -50, 0, 0);
+    sim.setPlayerPose(-2.1, -50, Math.PI * 0.5, 0);
+    for (let i = 0; i < 30; i += 1) {
+      sim.step(FIXED_DT, emptyInput({ moveY: -1 }));
+    }
+    // Must stop outside Maverick half-width (1.28) + player radius (0.55) = 1.83m
+    expect(sim.player.x).toBeLessThanOrEqual(-1.78);
+
+    // 2. Walk straight toward an unexploded red barrel — must stop outside barrel radius (0.65 + 0.55 = 1.2m)
+    const barrel = sim.barrels[0];
+    expect(barrel).toBeDefined();
+    if (barrel) {
+      sim.setPlayerPose(barrel.x, barrel.z - 1.6, 0, 0);
+      for (let i = 0; i < 25; i += 1) {
+        sim.step(FIXED_DT, emptyInput({ moveY: -1 }));
+      }
+      expect(Math.hypot(sim.player.x - barrel.x, sim.player.z - barrel.z)).toBeGreaterThanOrEqual(
+        1.15,
+      );
+
+      // Aim down at the barrel, shoot to explode it, then walk cleanly through its former location
+      sim.player.pitch = 0.45;
+      sim.step(FIXED_DT, emptyInput({ fireHeld: true }));
+      expect(barrel.exploded).toBe(true);
+      sim.player.pitch = 0;
+      for (let i = 0; i < 30; i += 1) {
+        sim.step(FIXED_DT, emptyInput({ moveY: -1 }));
+      }
+      expect(sim.player.z).toBeGreaterThan(barrel.z);
+    }
+
+    // 3. Walk straight toward an active Sludge Nest — must stop outside nest radius (2.05 + 0.55 = 2.6m)
+    const nest = sim.nests[0];
+    expect(nest).toBeDefined();
+    if (nest) {
+      sim.setPlayerPose(nest.x, nest.z - 3.2, 0, 0);
+      for (let i = 0; i < 30; i += 1) {
+        sim.step(FIXED_DT, emptyInput({ moveY: -1 }));
+      }
+      expect(Math.hypot(sim.player.x - nest.x, sim.player.z - nest.z)).toBeGreaterThanOrEqual(2.5);
+    }
+  });
+
+  it("swivels the roof HMG turret to aim off-axis and converges shots directly onto the 3rd-person crosshair target", () => {
+    const sim = new ToxicCommandoSimulation("strike", 111);
+    sim.startMission();
+    sim.godMode = true;
+    sim.enemies = [];
+
+    // Park Maverick facing North (yaw = 0) at (0, -30), board it, and aim 90 deg East (+X)
+    sim.setVehiclePose(0, -30, 0, 0);
+    sim.setInVehicle(true);
+    sim.step(FIXED_DT, emptyInput({ aimDeltaYaw: Math.PI * 0.5 }));
+
+    // Place a zombie directly along the East crosshair line at (18, -30)
+    sim.spawnHordeAround(18, -30, 1, false);
+    const target = sim.enemies[0];
+    expect(target).toBeDefined();
+    if (!target) return;
+    target.x = 18;
+    target.z = -30;
+    const hpBefore = target.hp;
+
+    // Fire roof HMG turret while chassis still faces North (yaw = 0)
+    sim.step(FIXED_DT, emptyInput({ fireHeld: true }));
+
+    // Turret aim yaw must have swiveled ~90 deg East to point at the zombie, NOT stuck forward!
+    expect(Math.abs(sim.vehicle.turretAimYaw - Math.PI * 0.5)).toBeLessThan(0.15);
+    expect(sim.vehicle.yaw).toBeCloseTo(0, 3);
+    // Bullet converged onto the exact crosshair target and damaged it!
+    expect(target.hp).toBeLessThan(hpBefore);
+    // Tracer starts from the rotating roof turret muzzle (above y=2.1m), not the side door
+    const tracer = sim.tracers[sim.tracers.length - 1];
+    expect(tracer).toBeDefined();
+    expect(tracer?.y0 ?? 0).toBeGreaterThan(2.0);
+  });
 });
