@@ -161,7 +161,6 @@ const DEFAULT_PROGRESS: PersistentProgress = {
 function createMockActions(): MockHudActions {
   return {
     onSelectClass: vi.fn(),
-    onStartMission: vi.fn(),
     onResume: vi.fn(),
     onRestart: vi.fn(),
     onReturnToTitle: vi.fn(),
@@ -260,8 +259,8 @@ describe("ToxicCommandoHud headless & lifecycle safety", () => {
     hud.resize(Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY);
     expect(root.style["transform"]).toContain("scale(1)");
 
-    const startBtn = root.findAll((el) => el.dataset["titleAction"] === "start")[0];
-    expect(startBtn).toBeDefined();
+    const classCard = root.findAll((el) => el.dataset["classOption"] === "strike")[0];
+    expect(classCard).toBeDefined();
 
     hud.dispose();
     hud.dispose();
@@ -269,8 +268,8 @@ describe("ToxicCommandoHud headless & lifecycle safety", () => {
     expect(doc.head.children).toHaveLength(0);
 
     // Clicking a detached button after dispose must not invoke callbacks
-    startBtn?.dispatch("click");
-    expect(actions.onStartMission).not.toHaveBeenCalled();
+    classCard?.dispatch("click");
+    expect(actions.onSelectClass).not.toHaveBeenCalled();
 
     // Post-dispose resize/update safely no-op
     expect(() => {
@@ -302,22 +301,17 @@ describe("ToxicCommandoHud Title, Gameplay, Vehicle, Boss, Pause & End Overlays"
       expect(actions.onSelectClass).toHaveBeenCalledWith(classId);
     }
 
-    const startBtn = root.findAll((el) => el.dataset["titleAction"] === "start")[0];
-    const launcherBtn = root.findAll((el) => el.dataset["titleAction"] === "launcher")[0];
-    expect(startBtn?.classList.contains("tc-focus-ring")).toBe(true);
-    expect(launcherBtn?.classList.contains("tc-focus-ring")).toBe(false);
-
-    startBtn?.dispatch("click");
-    launcherBtn?.dispatch("click");
-    expect(actions.onStartMission).toHaveBeenCalledTimes(1);
-    expect(actions.onReturnToLauncher).toHaveBeenCalledTimes(1);
+    // Title overlay keeps focus purely on the 4 class cards (no Deploy/Launcher buttons)
+    expect(root.findAll((el) => el.dataset["titleAction"] !== undefined)).toHaveLength(0);
+    const strikeCard = classCards.find((c) => c.dataset["classOption"] === "strike");
+    expect(strikeCard?.classList.contains("tc-focus-ring")).toBe(true);
 
     const hintsEl = root.findAll((el) => el.dataset["titleField"] === "hints")[0];
     expect(hintsEl?.findAll((el) => el.dataset["keycap"] === "true").length).toBeGreaterThan(0);
     expect(hintsEl?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)).toHaveLength(0);
 
-    // Focus class picker in Xbox mode
-    hud.update({ ...titleSnap, classId: "medic", focusIndex: 1, inputMode: "xbox" });
+    // Switch class in Xbox mode
+    hud.update({ ...titleSnap, classId: "medic", focusIndex: 0, inputMode: "xbox" });
     expect(root.dataset["inputMode"]).toBe("xbox");
     const medicCard = classCards.find((c) => c.dataset["classOption"] === "medic");
     expect(medicCard?.classList.contains("selected")).toBe(true);
@@ -326,10 +320,6 @@ describe("ToxicCommandoHud Title, Gameplay, Vehicle, Boss, Pause & End Overlays"
       0,
     );
     expect(hintsEl?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(0);
-
-    // Focus launcher button
-    hud.update({ ...titleSnap, focusIndex: 2, inputMode: "xbox" });
-    expect(launcherBtn?.classList.contains("tc-focus-ring")).toBe(true);
 
     hud.dispose();
   });

@@ -253,7 +253,7 @@ export function computeVehicleChaseCameraPose(
     Math.min(halfBound, vehZ - Math.cos(safeYaw) * CHASE_CAMERA_DISTANCE),
   );
   out.yaw = safeYaw;
-  out.pitch = Math.max(-0.48, Math.min(0.52, safePitch + CHASE_CAMERA_BASE_PITCH));
+  out.pitch = Math.max(-0.45, Math.min(0.34, safePitch + CHASE_CAMERA_BASE_PITCH));
   return out;
 }
 

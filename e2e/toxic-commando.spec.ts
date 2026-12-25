@@ -63,7 +63,8 @@ test.describe("Toxic Commando (3D Babylon.js)", () => {
     await expect(page.locator('[data-class-option="operator"]')).toBeVisible();
     await expect(page.locator('[data-class-option="medic"]')).toBeVisible();
     await expect(page.locator('[data-class-option="defender"]')).toBeVisible();
-    await expect(page.locator('[data-title-action="start"]')).toBeVisible();
+    await expect(page.locator('[data-title-action="start"]')).toHaveCount(0);
+    await expect(page.locator('[data-title-action="launcher"]')).toHaveCount(0);
     await expect(page).toHaveScreenshot("title-squad.png");
 
     // Live keyboard transitions: switch class -> deploy -> move -> cycle weapon -> pause/resume
@@ -74,8 +75,8 @@ test.describe("Toxic Commando (3D Babylon.js)", () => {
     });
     await waitForAnimationFrames(page, 2);
 
-    // Focus class picker with ArrowUp and switch from Strike -> Operator with ArrowRight
-    await pressKeyHeld(page, "ArrowUp");
+    // Switch directly from Strike -> Operator with ArrowRight (ArrowDown stays locked on class picker)
+    await pressKeyHeld(page, "ArrowDown");
     await waitForAnimationFrames(page, 2);
     await pressKeyHeld(page, "ArrowRight");
     await page.waitForFunction(

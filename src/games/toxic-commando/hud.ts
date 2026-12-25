@@ -1829,8 +1829,6 @@ export class ToxicCommandoHud {
   private readonly titleBestSubEl: HTMLDivElement | null = null;
   private readonly titleClassSectionEl: HTMLDivElement | null = null;
   private readonly titleClassCards = new Map<CommandoClassId, HTMLButtonElement>();
-  private readonly titleStartBtn: HTMLButtonElement | null = null;
-  private readonly titleLauncherBtn: HTMLButtonElement | null = null;
   private readonly titleHintsEl: HTMLDivElement | null = null;
 
   // Pause overlay
@@ -2088,8 +2086,6 @@ export class ToxicCommandoHud {
     this.titleBestTopEl = title.bestTop;
     this.titleBestSubEl = title.bestSub;
     this.titleClassSectionEl = title.classSection;
-    this.titleStartBtn = title.startBtn;
-    this.titleLauncherBtn = title.launcherBtn;
     this.titleHintsEl = title.hints;
 
     // Build Pause Overlay
@@ -2783,41 +2779,13 @@ export class ToxicCommandoHud {
     classSection.appendChild(grid);
     overlay.appendChild(classSection);
 
-    // Primary CTAs
-    const ctaRow = doc.createElement("div");
-    ctaRow.className = "tc-cta-row";
-
-    const startBtn = doc.createElement("button");
-    startBtn.type = "button";
-    startBtn.tabIndex = -1;
-    startBtn.className = "tc-btn primary";
-    startBtn.dataset["titleAction"] = "start";
-    startBtn.textContent = "DEPLOY SQUAD";
-    this.bindClick(startBtn, () => {
-      this.actions.onStartMission();
-    });
-
-    const launcherBtn = doc.createElement("button");
-    launcherBtn.type = "button";
-    launcherBtn.tabIndex = -1;
-    launcherBtn.className = "tc-btn";
-    launcherBtn.dataset["titleAction"] = "launcher";
-    launcherBtn.textContent = "LAUNCHER";
-    this.bindClick(launcherBtn, () => {
-      this.actions.onReturnToLauncher();
-    });
-
-    ctaRow.appendChild(startBtn);
-    ctaRow.appendChild(launcherBtn);
-    overlay.appendChild(ctaRow);
-
     // Dynamic Hints Footer
     const hints = doc.createElement("div");
     hints.className = "tc-hints-footer";
     hints.dataset["titleField"] = "hints";
     overlay.appendChild(hints);
 
-    return { overlay, bestTop, bestSub, classSection, startBtn, launcherBtn, hints };
+    return { overlay, bestTop, bestSub, classSection, hints };
   }
 
   private buildPauseOverlay(doc: Document) {
@@ -3171,14 +3139,10 @@ export class ToxicCommandoHud {
         const isSelected = id === snapshot.classId;
         btn.classList.toggle("selected", isSelected);
         btn.style.borderColor = isSelected ? spec.accentHex : "";
-        btn.classList.toggle("tc-focus-ring", snapshot.focusIndex === 1 && isSelected);
+        btn.classList.toggle("tc-focus-ring", isSelected);
       }
 
-      this.titleClassSectionEl?.classList.toggle("focused", snapshot.focusIndex === 1);
-      this.titleStartBtn?.classList.toggle("tc-focus-ring", snapshot.focusIndex === 0);
-      this.titleStartBtn?.classList.toggle("selected", snapshot.focusIndex === 0);
-      this.titleLauncherBtn?.classList.toggle("tc-focus-ring", snapshot.focusIndex === 2);
-      this.titleLauncherBtn?.classList.toggle("selected", snapshot.focusIndex === 2);
+      this.titleClassSectionEl?.classList.toggle("focused", true);
     }
 
     if (this.titleHintsEl && this.lastTitleHintMode !== snapshot.inputMode) {
@@ -3193,9 +3157,9 @@ export class ToxicCommandoHud {
             { glyph: "DPAD" },
             " / ",
             { glyph: "LS" },
-            " Navigate & Pick Class   •   ",
+            " Pick Class   •   ",
             { glyph: "A" },
-            " Deploy / Select   •   ",
+            " Deploy Squad   •   ",
             { glyph: "B" },
             " Launcher",
           ],
@@ -3203,14 +3167,14 @@ export class ToxicCommandoHud {
         );
       } else {
         this.appendKeyboardHintParts(doc, this.titleHintsEl, [
-          { key: "W A S D" },
+          { key: "A / D" },
           " / ",
           { key: "Arrows" },
-          " Navigate & Pick Class   •   ",
+          " Pick Class   •   ",
           { key: "Enter" },
           " / ",
           { key: "Click" },
-          " Deploy   •   ",
+          " Deploy Squad   •   ",
           { key: "Esc" },
           " Launcher",
         ]);

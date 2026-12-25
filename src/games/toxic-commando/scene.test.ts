@@ -421,8 +421,8 @@ describe("mountToxicCommando headless NullEngine integration", () => {
     // Step title orbital camera
     debug.invoke("stepFrame");
 
-    // Navigate up to Class Picker, cycle right to Operator, then left back to Strike, then bumperRight to Operator
-    inputCtrl.setJustPressed({ up: true });
+    // Cycle right to Operator directly (pressing down must NOT move focus off class selection!)
+    inputCtrl.setJustPressed({ down: true });
     debug.invoke("stepFrame");
     inputCtrl.setJustPressed({ right: true });
     debug.invoke("stepFrame");
@@ -437,9 +437,7 @@ describe("mountToxicCommando headless NullEngine integration", () => {
     debug.invoke("stepFrame");
     expect(debug.getState()?.["classId"]).toBe("operator");
 
-    // Move back down to Deploy Squad and press Confirm to start mission
-    inputCtrl.setJustPressed({ down: true });
-    debug.invoke("stepFrame");
+    // Press Confirm directly from Squad Select to deploy
     inputCtrl.setJustPressed({ confirm: true });
     debug.invoke("stepFrame");
     inputCtrl.setJustPressed({});
@@ -806,10 +804,11 @@ describe("mountToxicCommando headless NullEngine integration", () => {
       el?.dispatch("click", { button: 0 });
     };
 
-    // Click medic class option & start button on title overlay
+    // Click medic class option to select, then click medic again to deploy
     clickEl(rawContainer.findOne((el) => el.dataset["classOption"] === "medic"));
     expect(debug.getState()?.["classId"]).toBe("medic");
-    clickEl(rawContainer.findOne((el) => el.dataset["titleAction"] === "start"));
+    expect(debug.getState()?.["mode"]).toBe("title");
+    clickEl(rawContainer.findOne((el) => el.dataset["classOption"] === "medic"));
     expect(debug.getState()?.["mode"]).toBe("playing");
 
     // Pause and click resume, then pause and click restart
@@ -829,7 +828,9 @@ describe("mountToxicCommando headless NullEngine integration", () => {
     clickEl(rawContainer.findOne((el) => el.dataset["gameoverAction"] === "title"));
     expect(debug.getState()?.["mode"]).toBe("title");
 
-    clickEl(rawContainer.findOne((el) => el.dataset["titleAction"] === "launcher"));
+    // Cancel / Esc on Squad Select returns cleanly to Launcher
+    inputCtrl.setJustPressed({ cancel: true });
+    debug.invoke("stepFrame");
     expect(returnToLauncher).toHaveBeenCalledOnce();
 
     handle.dispose();

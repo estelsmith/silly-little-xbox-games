@@ -1650,7 +1650,7 @@ export class ToxicEntitiesRenderer {
       if (!tr || !slot) continue;
 
       const ratio = tr.maxTtlSec > 0 ? Math.max(0, Math.min(1, tr.ttlSec / tr.maxTtlSec)) : 0;
-      const thickness = 0.055 + ratio * 0.065;
+      const thickness = 0.036 + ratio * 0.036;
       const ok = this.orientSegment(slot.mesh, tr.x0, tr.y0, tr.z0, tr.x1, tr.y1, tr.z1, thickness);
       if (slot.active !== ok) {
         slot.active = ok;

@@ -1022,5 +1022,39 @@ describe("ToxicCommandoSimulation", () => {
     const tracer = sim.tracers[sim.tracers.length - 1];
     expect(tracer).toBeDefined();
     expect(tracer?.y0 ?? 0).toBeGreaterThan(2.0);
+
+    // Firing downward at open ground stops cleanly on the ground at the aimed spot (not 95m flat!)
+    sim.enemies = [];
+    sim.tracers = [];
+    sim.setVehiclePose(0, -30, 0, 0);
+    sim.vehicle.turretPitch = 0.2;
+    sim.vehicle.turretCooldownSec = 0;
+    sim.step(FIXED_DT, emptyInput({ fireHeld: true }));
+    const groundTracer = sim.tracers[sim.tracers.length - 1];
+    expect(groundTracer).toBeDefined();
+    const groundLen = Math.hypot(
+      (groundTracer?.x1 ?? 0) - (groundTracer?.x0 ?? 0),
+      (groundTracer?.z1 ?? 0) - (groundTracer?.z0 ?? 0),
+    );
+    expect(groundLen).toBeLessThan(20);
+    expect(groundTracer?.y1 ?? 99).toBeCloseTo(0.04, 1);
+
+    // On-foot hipfire bullets visually originate from the lower-right gun barrel, then center on ADS
+    sim.setInVehicle(false);
+    sim.setPlayerPose(0, -56, 0, 0);
+    sim.tracers = [];
+    sim.player.adsBlend = 0;
+    sim.player.fireCooldownSec = 0;
+    sim.step(FIXED_DT, emptyInput({ fireHeld: true }));
+    const hipTracer = sim.tracers[sim.tracers.length - 1];
+    expect(hipTracer?.x0 ?? 0).toBeGreaterThan(0.18);
+    expect(hipTracer?.y0 ?? 99).toBeLessThan(1.62);
+
+    sim.tracers = [];
+    sim.player.adsBlend = 1;
+    sim.player.fireCooldownSec = 0;
+    sim.step(FIXED_DT, emptyInput({ adsHeld: true, fireHeld: true }));
+    const adsTracer = sim.tracers[sim.tracers.length - 1];
+    expect(Math.abs(adsTracer?.x0 ?? 99)).toBeLessThan(0.05);
   });
 });

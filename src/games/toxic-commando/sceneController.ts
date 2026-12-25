@@ -238,12 +238,12 @@ export class ToxicCommandoSceneController {
     const hudActions: ToxicHudActions = {
       onSelectClass: (classId) => {
         this.audio.unlock();
-        this.selectClass(classId, true);
-      },
-      onStartMission: () => {
-        this.audio.unlock();
-        this.audio.playUiConfirm();
-        this.startMission();
+        if (this.sim.classId === classId) {
+          this.audio.playUiConfirm();
+          this.startMission();
+        } else {
+          this.selectClass(classId, true);
+        }
       },
       onResume: () => {
         this.audio.unlock();
@@ -511,65 +511,21 @@ export class ToxicCommandoSceneController {
       return true;
     }
 
-    // Bumpers always cycle commando classes on Title screen
-    if (jp.bumperLeft) {
+    if (jp.left || jp.dpadLeft || jp.bumperLeft) {
       const idx = CLASS_ORDER.indexOf(this.sim.classId);
       const next = CLASS_ORDER[(idx + CLASS_ORDER.length - 1) % CLASS_ORDER.length] ?? "strike";
       this.selectClass(next, true);
       return false;
     }
-    if (jp.bumperRight) {
+    if (jp.right || jp.dpadRight || jp.bumperRight) {
       const idx = CLASS_ORDER.indexOf(this.sim.classId);
       const next = CLASS_ORDER[(idx + 1) % CLASS_ORDER.length] ?? "strike";
       this.selectClass(next, true);
       return false;
     }
-
-    if (this.focusIndex === 1) {
-      // Class Picker focused
-      if (jp.left || jp.dpadLeft) {
-        const idx = CLASS_ORDER.indexOf(this.sim.classId);
-        const next = CLASS_ORDER[(idx + CLASS_ORDER.length - 1) % CLASS_ORDER.length] ?? "strike";
-        this.selectClass(next, true);
-        return false;
-      }
-      if (jp.right || jp.dpadRight) {
-        const idx = CLASS_ORDER.indexOf(this.sim.classId);
-        const next = CLASS_ORDER[(idx + 1) % CLASS_ORDER.length] ?? "strike";
-        this.selectClass(next, true);
-        return false;
-      }
-      if (jp.down || jp.dpadDown) {
-        this.focusIndex = 0;
-        this.audio.playUiMove();
-        return false;
-      }
-      if (jp.confirm) {
-        this.audio.playUiConfirm();
-        this.startMission();
-        return true;
-      }
-      return false;
-    }
-
-    // Action bar focused: 0 = Deploy Squad, 2 = Launcher
-    if (jp.up || jp.dpadUp) {
-      this.focusIndex = 1;
-      this.audio.playUiMove();
-      return false;
-    }
-    if (jp.left || jp.dpadLeft || jp.right || jp.dpadRight) {
-      this.focusIndex = this.focusIndex === 0 ? 2 : 0;
-      this.audio.playUiMove();
-      return false;
-    }
     if (jp.confirm) {
-      if (this.focusIndex === 2) {
-        this.triggerReturnToLauncher();
-      } else {
-        this.audio.playUiConfirm();
-        this.startMission();
-      }
+      this.audio.playUiConfirm();
+      this.startMission();
       return true;
     }
     return false;

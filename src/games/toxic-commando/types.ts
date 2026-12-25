@@ -439,7 +439,6 @@ export interface ToxicHudSnapshot {
 
 export interface ToxicHudActions {
   readonly onSelectClass: (classId: CommandoClassId) => void;
-  readonly onStartMission: () => void;
   readonly onResume: () => void;
   readonly onRestart: () => void;
   readonly onReturnToTitle: () => void;

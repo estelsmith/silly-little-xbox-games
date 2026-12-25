@@ -341,6 +341,8 @@ export class ToxicCommandoSimulation {
     pitch: 0,
   };
   private readonly turretAimScratch = { x: 0, y: 0, z: 0 };
+  private readonly muzzlePosScratch = { x: 0, y: 0, z: 0 };
+  private turretBarrelParity = 1;
   private readonly objectiveScratch = {
     title: "",
     detail: "",
@@ -1389,10 +1391,20 @@ export class ToxicCommandoSimulation {
     const ox = this.player.x;
     const oy = this.player.y + PLAYER_EYE_HEIGHT;
     const oz = this.player.z;
+    const muzzle = this.computePlayerWeaponMuzzlePos();
     const classSpec = CLASS_SPECS[this.classId];
 
     if (weapon === "flamethrower") {
-      this.fireFlamethrowerCone(ox, oy, oz, spec.damage * classSpec.damageMult, spec.range);
+      this.fireFlamethrowerCone(
+        ox,
+        oy,
+        oz,
+        muzzle.x,
+        muzzle.y,
+        muzzle.z,
+        spec.damage * classSpec.damageMult,
+        spec.range,
+      );
     } else {
       const spread = this.player.adsBlend > 0.5 ? spec.adsSpreadRad : spec.spreadRad;
       for (let p = 0; p < spec.pellets; p += 1) {
@@ -1414,6 +1426,9 @@ export class ToxicCommandoSimulation {
           spec.damage * classSpec.damageMult,
           spec.knockback,
           weapon === "holo-shotgun" ? "#FFD24D" : "#FFE8A3",
+          muzzle.x,
+          muzzle.y,
+          muzzle.z,
         );
       }
     }
@@ -1469,10 +1484,44 @@ export class ToxicCommandoSimulation {
     return false;
   }
 
+  private computePlayerWeaponMuzzlePos(): { x: number; y: number; z: number } {
+    const yaw = this.player.yaw;
+    const pitch = this.player.pitch;
+    const ads = this.player.adsBlend;
+    const cosP = Math.cos(pitch);
+    const sinP = Math.sin(pitch);
+    const sinY = Math.sin(yaw);
+    const cosY = Math.cos(yaw);
+
+    // Camera orthonormal basis in Babylon left-handed space (+Z forward at yaw=0, +X right, +Y up)
+    const fwdX = sinY * cosP;
+    const fwdY = -sinP;
+    const fwdZ = cosY * cosP;
+    const rightX = cosY;
+    const rightZ = -sinY;
+    const upX = sinY * sinP;
+    const upY = cosP;
+    const upZ = cosY * sinP;
+
+    // Match 3D viewmodel muzzle position from hipfire (lower-right barrel) -> ADS (centered barrel)
+    const localRight = 0.25 * (1 - ads);
+    const localUp = -0.155 * (1 - ads) - 0.065 * ads;
+    const localFwd = 0.92 * (1 - ads) + 0.76 * ads;
+
+    const eyeY = this.player.y + PLAYER_EYE_HEIGHT;
+    this.muzzlePosScratch.x = this.player.x + rightX * localRight + upX * localUp + fwdX * localFwd;
+    this.muzzlePosScratch.y = Math.max(0.15, eyeY + upY * localUp + fwdY * localFwd);
+    this.muzzlePosScratch.z = this.player.z + rightZ * localRight + upZ * localUp + fwdZ * localFwd;
+    return this.muzzlePosScratch;
+  }
+
   private fireFlamethrowerCone(
     ox: number,
     oy: number,
     oz: number,
+    muzzleX: number,
+    muzzleY: number,
+    muzzleZ: number,
     damage: number,
     range: number,
   ): void {
@@ -1480,13 +1529,21 @@ export class ToxicCommandoSimulation {
     const fy = -Math.sin(this.player.pitch);
     const fz = Math.cos(this.player.yaw) * Math.cos(this.player.pitch);
 
+    let flameDist = range * 0.85;
+    if (fy < -1e-4) {
+      const groundDist = (0.12 - oy) / fy;
+      if (groundDist > 0 && groundDist < flameDist) {
+        flameDist = groundDist;
+      }
+    }
+
     this.pushTracerVfx(
-      ox + fx * 0.6,
-      oy - 0.16,
-      oz + fz * 0.6,
-      ox + fx * (range * 0.85),
-      Math.max(0.2, oy + fy * (range * 0.85)),
-      oz + fz * (range * 0.85),
+      muzzleX,
+      muzzleY,
+      muzzleZ,
+      ox + fx * flameDist,
+      Math.max(0.12, oy + fy * flameDist),
+      oz + fz * flameDist,
       "#FF6A1A",
       0.11,
     );
@@ -1572,8 +1629,9 @@ export class ToxicCommandoSimulation {
     damage: number,
     knockback: number,
     tracerColor: string,
-    tracerStartOffset = 0.45,
-    tracerStartYOffset = -0.1,
+    tracerOriginX?: number,
+    tracerOriginY?: number,
+    tracerOriginZ?: number,
   ): void {
     let bestDist = range;
     let hitType: "none" | "world" | "gate" | "barrel" | "nest" | "enemy" = "none";
@@ -1581,6 +1639,15 @@ export class ToxicCommandoSimulation {
     let hitNest: NestSimState | null = null;
     let hitEnemy: EnemySimState | null = null;
     let hitEnemyY = 1.0;
+
+    // 0. Ground plane intersection (y = 0.04) so downward shots stop cleanly where aimed
+    if (dy < -1e-4) {
+      const groundDist = (0.04 - oy) / dy;
+      if (groundDist > 0 && groundDist < bestDist) {
+        bestDist = groundDist;
+        hitType = "world";
+      }
+    }
 
     // 1. World solid walls/buildings + Blast Gate
     for (const box of this.world.colliders) {
@@ -1655,19 +1722,12 @@ export class ToxicCommandoSimulation {
     }
 
     const endX = ox + dx * bestDist;
-    const endY = Math.max(0.05, oy + dy * bestDist);
+    const endY = Math.max(0.04, oy + dy * bestDist);
     const endZ = oz + dz * bestDist;
-    const startOffset = Math.min(tracerStartOffset, bestDist * 0.5);
-    this.pushTracerVfx(
-      ox + dx * startOffset,
-      oy + dy * startOffset + tracerStartYOffset,
-      oz + dz * startOffset,
-      endX,
-      endY,
-      endZ,
-      tracerColor,
-      0.08,
-    );
+    const startX = tracerOriginX ?? ox + dx * Math.min(0.45, bestDist * 0.5);
+    const startY = tracerOriginY ?? oy + dy * Math.min(0.45, bestDist * 0.5) - 0.1;
+    const startZ = tracerOriginZ ?? oz + dz * Math.min(0.45, bestDist * 0.5);
+    this.pushTracerVfx(startX, startY, startZ, endX, endY, endZ, tracerColor, 0.08);
 
     if (hitType === "enemy" && hitEnemy) {
       const crit =
@@ -1885,7 +1945,7 @@ export class ToxicCommandoSimulation {
     const aimDeltaYaw = Number.isFinite(input.aimDeltaYaw) ? input.aimDeltaYaw : 0;
     const aimDeltaPitch = Number.isFinite(input.aimDeltaPitch) ? input.aimDeltaPitch : 0;
     this.vehicle.turretYaw = wrapAngleRad(this.vehicle.turretYaw + aimDeltaYaw);
-    this.vehicle.turretPitch = clamp(this.vehicle.turretPitch + aimDeltaPitch, -0.55, 0.42, 0);
+    this.vehicle.turretPitch = clamp(this.vehicle.turretPitch + aimDeltaPitch, -0.52, 0.24, 0);
 
     const rawMoveY = Number.isFinite(input.moveY) ? input.moveY : 0;
     const rawMoveX = Number.isFinite(input.moveX) ? input.moveX : 0;
@@ -2150,7 +2210,7 @@ export class ToxicCommandoSimulation {
     const dy = -Math.sin(cam.pitch);
     const dz = Math.cos(cam.yaw) * cosPitch;
 
-    const minHitDist = 7.5;
+    const minHitDist = 11.2;
     let bestDist = VEHICLE_TURRET_RANGE + 10;
 
     // 1. World solid walls/buildings + Blast Gate
@@ -2256,10 +2316,12 @@ export class ToxicCommandoSimulation {
     this.turretAimScratch.y = aimY;
     this.turretAimScratch.z = aimZ;
 
+    const mudSink = this.vehicle.mudDepth * 0.14;
+    const turretY = TURRET_PIVOT_HEIGHT - mudSink;
     const turretX = this.vehicle.x + Math.sin(this.vehicle.yaw) * TURRET_PIVOT_LOCAL_Z;
     const turretZ = this.vehicle.z + Math.cos(this.vehicle.yaw) * TURRET_PIVOT_LOCAL_Z;
     const tx = aimX - turretX;
-    const ty = aimY - TURRET_PIVOT_HEIGHT;
+    const ty = aimY - turretY;
     const tz = aimZ - turretZ;
     const horiz = Math.hypot(tx, tz);
     if (horiz > 0.2) {
@@ -2289,12 +2351,23 @@ export class ToxicCommandoSimulation {
     const dz = Math.cos(yaw) * Math.cos(pitch);
     const damage = VEHICLE_TURRET_DAMAGE * CLASS_SPECS[this.classId].damageMult;
 
+    const mudSink = this.vehicle.mudDepth * 0.14;
+    const turretY = TURRET_PIVOT_HEIGHT - mudSink;
     const turretX = this.vehicle.x + Math.sin(this.vehicle.yaw) * TURRET_PIVOT_LOCAL_Z;
     const turretZ = this.vehicle.z + Math.cos(this.vehicle.yaw) * TURRET_PIVOT_LOCAL_Z;
 
+    // Alternate left & right twin HMG barrel tips so tracers erupt visibly from the rotating barrels
+    const barrelSide = this.turretBarrelParity * 0.08;
+    this.turretBarrelParity = -this.turretBarrelParity;
+    const rightX = Math.cos(yaw);
+    const rightZ = -Math.sin(yaw);
+    const muzzleX = turretX + dx * TURRET_MUZZLE_OFFSET + rightX * barrelSide;
+    const muzzleY = turretY + dy * TURRET_MUZZLE_OFFSET + 0.04;
+    const muzzleZ = turretZ + dz * TURRET_MUZZLE_OFFSET + rightZ * barrelSide;
+
     this.fireHitscanRay(
       turretX,
-      TURRET_PIVOT_HEIGHT,
+      turretY,
       turretZ,
       dx,
       dy,
@@ -2303,8 +2376,9 @@ export class ToxicCommandoSimulation {
       damage,
       4.5,
       "#FFCC55",
-      TURRET_MUZZLE_OFFSET,
-      0,
+      muzzleX,
+      muzzleY,
+      muzzleZ,
     );
   }
 
