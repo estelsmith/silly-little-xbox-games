@@ -27,6 +27,7 @@ The project compiles to static distributable files (`dist/`) that can be hosted 
 - **ARK: Survival Evolved** — 3D prehistoric island survival & dinosaur taming (Babylon.js): punch palms, unlock Engrams, build campfires & thatch shelters, knock out & ride Dodos, Parasaurs, Trikes, Raptors & a T-Rex, loot Supply Beacons, and ascend the Alien Obelisk.
 - **Enter the Gungeon** — Bullet-hell dungeon-crawler roguelike: choose from 4 Gungeoneers, dodge-roll through luminous bullet curtains, flip wooden tables for cover, trigger Blanks, loot chests & Bello's Shop, and defeat Bullet King, Trigger Twins, and Gatling Gull across 3 procedural Chambers.
 - **Teardown** — 3D voxel demolition heist sandbox (Babylon.js): plan your getaway across **Lee Chemicals**, **West Point Marina**, and **Villa Gordon** with 7 tools (Sledgehammer, Spray Can, Shotgun, Blowtorch, Plank Gun, Pipe Bomb, Extinguisher), smash walls in Heavy Dump Trucks, and beat the 60s alarm to the Escape Van.
+- **Tidewrack Rascals** — Print-shop storybook raft voyage: bolt a raft together from barrels, doors, and bathtubs, whistle a daft animal crew to the guns, buckets, or bunks, lob fruit at rival rafts, board them with a ladle, dig up tidal islands, and stop a very tidy heron from pulling the plug on the sea.
 
 ## Core Requirements
 

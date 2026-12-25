@@ -11,6 +11,7 @@ import riffAndReloadPreviewUrl from "./riff-and-reload/preview.svg";
 import scheduleOnePreviewUrl from "./schedule-one/preview.svg";
 import squirrelWithAGunPreviewUrl from "./squirrel-with-a-gun/preview.svg";
 import teardownPreviewUrl from "./teardown/preview.svg";
+import tidewrackRascalsPreviewUrl from "./tidewrack-rascals/preview.svg";
 import toxicCommandoPreviewUrl from "./toxic-commando/preview.svg";
 
 export const games: readonly GameModule[] = [
@@ -164,6 +165,17 @@ export const games: readonly GameModule[] = [
     async mount(container: HTMLElement, context: CustomGameContext) {
       const { mountTeardown } = await import("./teardown/index.ts");
       return mountTeardown(container, context);
+    },
+  },
+  {
+    id: "tidewrack-rascals",
+    title: "Tidewrack Rascals",
+    description:
+      "Bolt a raft together from doors and bathtubs, whistle a daft animal crew into action, and lob fruit at rivals before a very tidy heron drains the sea.",
+    previewImage: tidewrackRascalsPreviewUrl,
+    async createScene(context: GameContext) {
+      const { createTidewrackRascalsScene } = await import("./tidewrack-rascals/index.ts");
+      return createTidewrackRascalsScene(context);
     },
   },
 ];
