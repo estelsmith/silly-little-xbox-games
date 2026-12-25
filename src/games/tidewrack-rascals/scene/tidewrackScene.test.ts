@@ -1,4 +1,4 @@
-import type { Engine, Scene, SceneActivationContext } from "excalibur";
+import type { Actor, Engine, Scene, SceneActivationContext } from "excalibur";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installCanvasMock } from "../../../../tests/helpers/canvasMock.ts";
 import { DebugRegistry, type GameDebugHandle } from "../../../shared/debug.ts";
@@ -33,6 +33,7 @@ class Stage {
   readonly debug = new DebugRegistry();
   readonly launcher = vi.fn();
   readonly rumble = vi.fn<(options: RumbleOptions) => void>();
+  readonly sounds = { playMove: vi.fn(), playConfirm: vi.fn(), playBack: vi.fn() };
   readonly canvas = { style: { cursor: "default" } };
   readonly mouse = { lastScreenPos: { x: 0, y: 0 } };
   readonly engine = {
@@ -71,6 +72,7 @@ class Stage {
       returnToLauncher: this.launcher,
       debug: this.debug,
       getAudioContext: () => null,
+      uiSounds: this.sounds,
     });
     Object.defineProperty(this.scene, "engine", { configurable: true, value: this.engine });
     this.scene.onInitialize(this.engine);
@@ -463,6 +465,47 @@ describe("pausing", () => {
     stage.frame({ held: [...CHOOSE, "triggerRight"] });
     expect(stage.game.captain.stationPartId).toBeGreaterThanOrEqual(0);
     expect(stage.game.run.tally.shotsFired).toBe(shots);
+  });
+
+  it("sounds each selection, by button or by mouse, and only when it changes", () => {
+    const stage = fighting();
+    const { playMove, playConfirm, playBack } = stage.sounds;
+    const buttonAt = (x: number): Actor => {
+      const found = stage.scene.actors.find((actor) => actor.pos.x === x && actor.pos.y === 582);
+      if (!found) {
+        throw new Error(`no pause button at ${String(x)}`);
+      }
+      return found;
+    };
+    const hover = (x: number): void => {
+      buttonAt(x).emit("pointerenter", {} as never);
+    };
+    const [resumeX, launcherX] = [500, 780];
+
+    hover(launcherX);
+    stage.tap(...ESCAPE);
+    playMove.mockClear();
+    playConfirm.mockClear();
+    playBack.mockClear();
+
+    hover(resumeX);
+    expect(playMove).not.toHaveBeenCalled();
+    hover(launcherX);
+    expect(playMove).toHaveBeenCalledTimes(1);
+    hover(launcherX);
+    expect(playMove).toHaveBeenCalledTimes(1);
+    stage.tap("left");
+    expect(playMove).toHaveBeenCalledTimes(2);
+    expect(playConfirm).not.toHaveBeenCalled();
+
+    // Left moved back to Resume, so A resumes.
+    stage.tap(...CHOOSE);
+    expect(playConfirm).toHaveBeenCalledTimes(1);
+    expect(stage.state()["isPaused"]).toBe(false);
+
+    stage.tap(...ESCAPE);
+    stage.tap(...ESCAPE);
+    expect(playBack).toHaveBeenCalledTimes(1);
   });
 
   it("returns to the launcher from its second button", () => {

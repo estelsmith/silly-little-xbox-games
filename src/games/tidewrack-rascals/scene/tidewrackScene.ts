@@ -150,6 +150,13 @@ export class TidewrackScene extends Scene {
         this.setPaused(false);
       },
       onReturnToLauncher: context.returnToLauncher,
+      onHoverPauseButton: (index) => {
+        const overlay = this.pauseMenu?.overlay;
+        if (this.isPaused && overlay && index !== overlay.getPauseFocusIndex()) {
+          overlay.setPauseFocus(index);
+          context.uiSounds?.playMove();
+        }
+      },
     });
   }
 

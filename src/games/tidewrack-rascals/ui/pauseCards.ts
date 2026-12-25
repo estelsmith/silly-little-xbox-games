@@ -124,7 +124,10 @@ export class PauseMenu {
 
   constructor(
     private readonly scene: Scene,
-    callbacks: Pick<PauseGameOverOverlayCallbacks, "onResume" | "onReturnToLauncher">,
+    callbacks: Pick<
+      PauseGameOverOverlayCallbacks,
+      "onResume" | "onReturnToLauncher" | "onHoverPauseButton"
+    >,
   ) {
     this.overlay = new PauseGameOverOverlay({
       scene,
