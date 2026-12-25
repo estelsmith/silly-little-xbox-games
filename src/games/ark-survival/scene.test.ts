@@ -1,0 +1,998 @@
+import type { AssetContainer } from "@babylonjs/core/assetContainer";
+import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
+import { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
+import { Mesh } from "@babylonjs/core/Meshes/mesh";
+import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
+import type { Scene } from "@babylonjs/core/scene";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { DebugRegistry } from "../../shared/debug.ts";
+import {
+  createEmptyActionMap,
+  type InputAction,
+  type InputReader,
+  type InputSnapshot,
+} from "../../shared/input.ts";
+import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
+import type { StorageLike } from "../../shared/storage.ts";
+import { GAME_ID } from "./constants.ts";
+import { mountArkSurvival } from "./index.ts";
+import { ARK_MODEL_IDS } from "./modelCatalog.ts";
+import { ArkSimulation } from "./simulation.ts";
+import { sampleTerrainHeight } from "./worldData.ts";
+
+class FakeClassList {
+  private readonly classes = new Set<string>();
+
+  setFromString(value: string): void {
+    this.classes.clear();
+    for (const part of value.split(/\s+/)) {
+      if (part) this.classes.add(part);
+    }
+  }
+
+  toString(): string {
+    return Array.from(this.classes).join(" ");
+  }
+
+  contains(name: string): boolean {
+    return this.classes.has(name);
+  }
+
+  add(...names: string[]): void {
+    for (const name of names) this.classes.add(name);
+  }
+
+  remove(...names: string[]): void {
+    for (const name of names) this.classes.delete(name);
+  }
+
+  toggle(name: string, force?: boolean): boolean {
+    if (force === undefined) {
+      if (this.classes.has(name)) {
+        this.classes.delete(name);
+        return false;
+      }
+      this.classes.add(name);
+      return true;
+    }
+    if (force) {
+      this.classes.add(name);
+      return true;
+    }
+    this.classes.delete(name);
+    return false;
+  }
+}
+
+class FakeElement {
+  readonly tagName: string;
+  readonly ownerDocument: FakeDocument;
+  readonly dataset: Record<string, string | undefined> = {};
+  readonly style: Record<string, string> = {};
+  readonly classList = new FakeClassList();
+  readonly children: FakeElement[] = [];
+  readonly listeners = new Map<string, ((event: Record<string, unknown>) => void)[]>();
+  readonly requestPointerLock = vi.fn();
+  parentNode: FakeElement | null = null;
+  clientWidth = 1280;
+  clientHeight = 720;
+  width = 0;
+  height = 0;
+  type = "";
+  tabIndex = 0;
+  src = "";
+  alt = "";
+  draggable = false;
+  disabled = false;
+  title = "";
+  private _textContent = "";
+
+  constructor(tagName: string, doc: FakeDocument) {
+    this.tagName = tagName.toUpperCase();
+    this.ownerDocument = doc;
+  }
+
+  get className(): string {
+    return this.classList.toString();
+  }
+
+  set className(value: string) {
+    this.classList.setFromString(value);
+  }
+
+  get textContent(): string {
+    if (this.children.length === 0) {
+      return this._textContent;
+    }
+    return this._textContent + this.children.map((c) => c.textContent).join("");
+  }
+
+  set textContent(value: string) {
+    this._textContent = value;
+    for (const child of this.children) {
+      child.parentNode = null;
+    }
+    this.children.length = 0;
+  }
+
+  getContext(): null {
+    return null;
+  }
+
+  setAttribute(name: string, value: string): void {
+    if (name === "class") {
+      this.className = value;
+    } else if (name.startsWith("data-")) {
+      const key = name.slice(5).replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
+      this.dataset[key] = value;
+    }
+  }
+
+  appendChild(child: FakeElement): FakeElement {
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+
+  remove(): void {
+    if (!this.parentNode) return;
+    const idx = this.parentNode.children.indexOf(this);
+    if (idx >= 0) {
+      this.parentNode.children.splice(idx, 1);
+    }
+    this.parentNode = null;
+  }
+
+  addEventListener(type: string, fn: (event: Record<string, unknown>) => void): void {
+    const list = this.listeners.get(type) ?? [];
+    list.push(fn);
+    this.listeners.set(type, list);
+  }
+
+  removeEventListener(type: string, fn: (event: Record<string, unknown>) => void): void {
+    const list = this.listeners.get(type);
+    if (!list) return;
+    const idx = list.indexOf(fn);
+    if (idx >= 0) {
+      list.splice(idx, 1);
+    }
+  }
+
+  dispatch(type: string, extra: Record<string, unknown> = {}): void {
+    const list = [...(this.listeners.get(type) ?? [])];
+    const event = {
+      stopPropagation: () => {},
+      preventDefault: () => {},
+      ...extra,
+    };
+    for (const fn of list) {
+      fn(event);
+    }
+  }
+
+  findAll(predicate: (el: FakeElement) => boolean): FakeElement[] {
+    const out: FakeElement[] = [];
+    const visit = (el: FakeElement): void => {
+      if (predicate(el)) out.push(el);
+      for (const child of el.children) {
+        visit(child);
+      }
+    };
+    visit(this);
+    return out;
+  }
+
+  findOne(predicate: (el: FakeElement) => boolean): FakeElement | null {
+    return this.findAll(predicate)[0] ?? null;
+  }
+}
+
+class FakeDocument {
+  readonly head: FakeElement;
+  readonly body: FakeElement;
+  readonly listeners = new Map<string, ((event: Record<string, unknown>) => void)[]>();
+  pointerLockElement: unknown = null;
+  hidden = false;
+  readonly exitPointerLock = vi.fn(() => {
+    this.pointerLockElement = null;
+  });
+
+  constructor() {
+    this.head = new FakeElement("head", this);
+    this.body = new FakeElement("body", this);
+  }
+
+  createElement(tag: string): FakeElement {
+    return new FakeElement(tag, this);
+  }
+
+  createElementNS(_ns: string, tag: string): FakeElement {
+    return new FakeElement(tag, this);
+  }
+
+  createTextNode(text: string): FakeElement {
+    const node = new FakeElement("#text", this);
+    node.textContent = text;
+    return node;
+  }
+
+  addEventListener(type: string, fn: (event: Record<string, unknown>) => void): void {
+    const list = this.listeners.get(type) ?? [];
+    list.push(fn);
+    this.listeners.set(type, list);
+  }
+
+  removeEventListener(type: string, fn: (event: Record<string, unknown>) => void): void {
+    const list = this.listeners.get(type);
+    if (!list) return;
+    const idx = list.indexOf(fn);
+    if (idx >= 0) {
+      list.splice(idx, 1);
+    }
+  }
+
+  dispatch(type: string, extra: Record<string, unknown> = {}): void {
+    const list = [...(this.listeners.get(type) ?? [])];
+    for (const fn of list) {
+      fn(extra);
+    }
+  }
+}
+
+function createMemoryStorage(): StorageLike {
+  const map = new Map<string, string>();
+  return {
+    getItem: (key) => map.get(key) ?? null,
+    setItem: (key, value) => {
+      map.set(key, value);
+    },
+    removeItem: (key) => {
+      map.delete(key);
+    },
+  };
+}
+
+function createControllableInput(): {
+  readonly reader: InputReader;
+  readonly rumble: ReturnType<typeof vi.fn>;
+  readonly setMouseRightAsTriggerLeft: ReturnType<typeof vi.fn>;
+  setHeld(actions: Partial<Record<InputAction, boolean>>): void;
+  setJustPressed(actions: Partial<Record<InputAction, boolean>>): void;
+  setAxes(axes: { moveX?: number; moveY?: number; aimX?: number; aimY?: number }): void;
+  setGamepadConnected(connected: boolean): void;
+} {
+  let held = createEmptyActionMap();
+  let justPressed = createEmptyActionMap();
+  let moveX = 0;
+  let moveY = 0;
+  let aimX = 0;
+  let aimY = 0;
+  let gamepadConnected = false;
+  const rumble = vi.fn();
+  const setMouseRightAsTriggerLeft = vi.fn();
+
+  const reader: InputReader = {
+    getSnapshot: (): InputSnapshot => ({
+      held: { ...held },
+      justPressed: { ...justPressed },
+      moveX,
+      moveY,
+      aimX,
+      aimY,
+      gamepadConnected,
+    }),
+    isHeld: (action) => held[action],
+    justPressed: (action) => justPressed[action],
+    rumble,
+    setMouseRightAsTriggerLeft,
+  };
+
+  return {
+    reader,
+    rumble,
+    setMouseRightAsTriggerLeft,
+    setHeld(actions) {
+      held = { ...createEmptyActionMap(), ...actions };
+    },
+    setJustPressed(actions) {
+      justPressed = { ...createEmptyActionMap(), ...actions };
+    },
+    setAxes(axes) {
+      moveX = axes.moveX ?? 0;
+      moveY = axes.moveY ?? 0;
+      aimX = axes.aimX ?? 0;
+      aimY = axes.aimY ?? 0;
+    },
+    setGamepadConnected(connected) {
+      gamepadConnected = connected;
+    },
+  };
+}
+
+function createMockModelLoader(): ModelContainerLoader {
+  return (_source: string | ArrayBufferView, targetScene: Scene) => {
+    const mat = new PBRMaterial("mock-ark-pbr", targetScene);
+    mat.usePhysicalLightFalloff = true;
+    const mesh = new Mesh("mock-ark-mesh", targetScene);
+    mesh.material = mat;
+
+    const container = {
+      materials: [mat],
+      meshes: [mesh],
+      instantiateModelsToScene: (nameFn: (n: string) => string) => {
+        const rootNode = new TransformNode(nameFn("Root"), targetScene);
+        const childMesh = new Mesh(nameFn("Child"), targetScene);
+        childMesh.parent = rootNode;
+        return {
+          rootNodes: [rootNode],
+          animationGroups: [],
+          dispose: () => {
+            childMesh.dispose();
+            rootNode.dispose();
+          },
+        };
+      },
+      dispose: () => {
+        mesh.dispose();
+        mat.dispose();
+      },
+    } as unknown as AssetContainer;
+
+    return Promise.resolve(container);
+  };
+}
+
+describe("mountArkSurvival headless NullEngine integration", () => {
+  const originalDocument = Reflect.get(globalThis, "document") as Document | undefined;
+
+  afterEach(() => {
+    if (originalDocument === undefined) {
+      Reflect.deleteProperty(globalThis, "document");
+    } else {
+      Object.defineProperty(globalThis, "document", {
+        configurable: true,
+        writable: true,
+        value: originalDocument,
+      });
+    }
+  });
+
+  function installDomHarness(): {
+    readonly doc: FakeDocument;
+    readonly container: HTMLElement;
+    readonly rawContainer: FakeElement;
+  } {
+    const doc = new FakeDocument();
+    Object.defineProperty(globalThis, "document", {
+      configurable: true,
+      writable: true,
+      value: doc,
+    });
+    const rawContainer = doc.createElement("div");
+    doc.body.appendChild(rawContainer);
+    return {
+      doc,
+      container: rawContainer as unknown as HTMLElement,
+      rawContainer,
+    };
+  }
+
+  it("mounts with NullEngine, steps title/play/hotbar/implant/pause/death/ascension, exercises all debug actions, and disposes cleanly", () => {
+    const { doc, container, rawContainer } = installDomHarness();
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+    const inputCtrl = createControllableInput();
+    const storage = createMemoryStorage();
+
+    const handle = mountArkSurvival(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher,
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => new NullEngine(),
+        storage,
+        startInMenu: true,
+      },
+    );
+
+    expect(inputCtrl.setMouseRightAsTriggerLeft).toHaveBeenCalledWith(true);
+    expect(debug.getActive()?.gameId).toBe(GAME_ID);
+
+    const initState = debug.getState();
+    expect(initState?.["runtime"]).toBe("babylon");
+    expect(initState?.["mode"]).toBe("title");
+    expect(initState?.["totalModels"]).toBe(ARK_MODEL_IDS.length);
+    expect(initState?.["modelsReady"]).toBe(true);
+    expect(Number(initState?.["activeLights"])).toBeLessThanOrEqual(4);
+
+    // Title navigation & start via confirm
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({ right: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({ left: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({ confirm: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({});
+    expect(debug.getState()?.["mode"]).toBe("playing");
+
+    // Clear 2-frame transition guard
+    debug.invoke("stepFrame");
+    debug.invoke("stepFrame");
+
+    // Walk forward, sprint, look, jump & harvest swing
+    const beforePlayer = debug.getState()?.["player"] as { z: number; yaw: number };
+    inputCtrl.setAxes({ moveY: -1, aimX: 0.4, aimY: -0.1 });
+    inputCtrl.setHeld({ bumperLeft: true, triggerRight: true });
+    inputCtrl.setJustPressed({ actionPrimary: true, triggerRight: true });
+    for (let i = 0; i < 6; i += 1) {
+      debug.invoke("stepFrame");
+      inputCtrl.setJustPressed({});
+    }
+    const afterPlayer = debug.getState()?.["player"] as { z: number; yaw: number };
+    expect(afterPlayer.z).not.toBe(beforePlayer.z);
+    expect(afterPlayer.yaw).not.toBe(beforePlayer.yaw);
+    inputCtrl.setAxes({});
+    inputCtrl.setHeld({});
+
+    // Hotbar cycle via bumperRight, dpadLeft, and canvas wheel
+    inputCtrl.setJustPressed({ bumperRight: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["selectedSlot"]).toBe(1);
+    inputCtrl.setJustPressed({ dpadLeft: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["selectedSlot"]).toBe(0);
+    inputCtrl.setJustPressed({});
+
+    const canvas = rawContainer.findOne((el) => el.tagName === "CANVAS");
+    expect(canvas).not.toBeNull();
+    canvas?.dispatch("wheel", { deltaY: 120 });
+    expect(debug.getState()?.["selectedSlot"]).toBe(1);
+
+    // Open Implant Menu via dpadUp, cycle tabs & selection, unlock engram, close via cancel
+    inputCtrl.setJustPressed({ dpadUp: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({});
+    expect(debug.getState()?.["activeOverlay"]).toBe("implant");
+    debug.invoke("stepFrame");
+    debug.invoke("stepFrame");
+
+    inputCtrl.setJustPressed({ bumperRight: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["implantTab"]).toBe("engrams");
+    inputCtrl.setJustPressed({ right: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({ confirm: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({ cancel: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({});
+    expect(debug.getState()?.["activeOverlay"]).toBe("none");
+
+    // Clear transition guard then pause & resume via input
+    debug.invoke("stepFrame");
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({ pause: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({});
+    expect(debug.getState()?.["mode"]).toBe("paused");
+    debug.invoke("stepFrame");
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({ pause: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({});
+    expect(debug.getState()?.["mode"]).toBe("playing");
+
+    // Exercise ALL debug actions & scene presets
+    const actions = debug.getActive()?.actions;
+    expect(actions).toBeDefined();
+
+    debug.invoke("grantStarterKit");
+    expect(Number(debug.getState()?.["level"])).toBeGreaterThanOrEqual(5);
+
+    expect(actions?.["teleport"]?.("obelisk")).toBe(true);
+    expect(debug.getState()?.["biome"]).toBe("obelisk-plateau");
+    expect(actions?.["teleport"]?.("invalid-spot")).toBe(false);
+    expect(actions?.["teleport"]?.(0, -60, 0.2, 0.05)).toBe(true);
+
+    actions?.["setPose"]?.(-4, null, -54, 0.1, 0);
+    actions?.["setPlayerPose"]?.(-2, null, -52, 0.2, 0.05);
+    actions?.["setTime"]?.(1350);
+    expect(debug.getState()?.["dayPhase"]).toBe("night");
+    actions?.["setTimeOfDay"]?.(540);
+    expect(debug.getState()?.["dayPhase"]).toBe("day");
+
+    // Spawn, knockout, tame, and mount dinosaur -> 3rd-person chase camera stays above terrain
+    const spawnedId = actions?.["spawnDino"]?.("trike", 0, -48, false, false);
+    expect(typeof spawnedId).toBe("string");
+    expect(actions?.["knockoutNearest"]?.()).toBe(true);
+    expect(actions?.["tameNearest"]?.()).toBe(true);
+    expect(actions?.["mountNearest"]?.()).toBe(true);
+    expect(debug.getState()?.["mountedDinoId"]).not.toBeNull();
+    expect(inputCtrl.rumble).toHaveBeenCalled();
+
+    // Verify 3rd-person chase camera clamps safely above terrain
+    const mountCam = debug.getState()?.["camera"] as { x: number; y: number; z: number };
+    expect(mountCam.y).toBeGreaterThanOrEqual(sampleTerrainHeight(mountCam.x, mountCam.z) + 0.5);
+
+    // Step mounted movement + dino special (triggerLeft)
+    inputCtrl.setAxes({ moveY: -1 });
+    inputCtrl.setJustPressed({ triggerLeft: true });
+    debug.invoke("stepFrame");
+    debug.invoke("stepFrame");
+    inputCtrl.setAxes({});
+    inputCtrl.setJustPressed({});
+
+    // Deterministic E2E scene setup presets
+    actions?.["setupTameScene"]?.("parasaur");
+    expect(debug.getState()?.["mountedDinoId"]).toBeNull();
+
+    actions?.["setupMountedScene"]?.("trex");
+    expect(debug.getState()?.["mountedDinoId"]).not.toBeNull();
+
+    actions?.["setupNightCampScene"]?.();
+    expect(debug.getState()?.["dayPhase"]).toBe("night");
+    expect(Number(debug.getState()?.["activeLights"])).toBeLessThanOrEqual(4);
+
+    // Implant open/close, inputMode, pause, freeze, resetVisualPhase, clearToasts
+    actions?.["openImplant"]?.("craft");
+    expect(debug.getState()?.["activeOverlay"]).toBe("implant");
+    actions?.["closeImplant"]?.();
+    expect(debug.getState()?.["activeOverlay"]).toBe("none");
+
+    actions?.["setInputMode"]?.("xbox");
+    expect(debug.getState()?.["inputMode"]).toBe("xbox");
+    actions?.["setInputMode"]?.("keyboard-mouse");
+    expect(debug.getState()?.["inputMode"]).toBe("keyboard-mouse");
+    actions?.["setInputMode"]?.(null);
+
+    actions?.["setPause"]?.(true);
+    expect(debug.getState()?.["isPaused"]).toBe(true);
+    actions?.["setPaused"]?.(false);
+    expect(debug.getState()?.["isPaused"]).toBe(false);
+
+    debug.invoke("freezeSim", true);
+    expect(debug.getState()?.["frozen"]).toBe(true);
+    debug.invoke("freezeSim", false);
+
+    actions?.["clearToasts"]?.();
+    actions?.["resetVisualPhase"]?.();
+
+    // Death -> Respawn flow via input
+    actions?.["triggerDeath"]?.();
+    expect(debug.getState()?.["mode"]).toBe("dead");
+    debug.invoke("stepFrame");
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({ confirm: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({});
+    expect(debug.getState()?.["mode"]).toBe("playing");
+
+    // Ascension -> Continue Sandbox flow via input
+    actions?.["triggerAscension"]?.();
+    expect(debug.getState()?.["mode"]).toBe("ascended");
+    debug.invoke("stepFrame");
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({ confirm: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({});
+    expect(debug.getState()?.["mode"]).toBe("playing");
+
+    // debugPanelPaused MUST be preserved across Debug Panel "Reset Run"
+    debug.getActive()?.onPanelOpenChange?.(true);
+    expect(debug.getState()?.["debugPanelPaused"]).toBe(true);
+    debug.invoke("resetRun");
+    expect(debug.getState()?.["debugPanelPaused"]).toBe(true);
+    debug.getActive()?.onPanelOpenChange?.(false);
+    expect(debug.getState()?.["debugPanelPaused"]).toBe(false);
+
+    // Return to launcher
+    debug.invoke("returnToLauncher");
+    expect(returnToLauncher).toHaveBeenCalledTimes(1);
+
+    // Dispose cleans up listeners, debug handle, cursor, and mouse-right mapping idempotently
+    handle.dispose();
+    handle.dispose();
+    expect(debug.getActive()).toBeNull();
+    expect(doc.listeners.get("pointerlockchange")?.length ?? 0).toBe(0);
+    expect(doc.listeners.get("pointerlockerror")?.length ?? 0).toBe(0);
+    expect(doc.listeners.get("mousemove")?.length ?? 0).toBe(0);
+    expect(canvas?.listeners.get("mousedown")?.length ?? 0).toBe(0);
+    expect(canvas?.listeners.get("click")?.length ?? 0).toBe(0);
+    expect(canvas?.listeners.get("wheel")?.length ?? 0).toBe(0);
+    expect(container.style.cursor).toBe("default");
+    expect(inputCtrl.setMouseRightAsTriggerLeft).toHaveBeenLastCalledWith(true);
+  });
+
+  it("handles pointer lock click latch, mouse look, overlay auto-unlock, Esc auto-pause, and HUD button callbacks", async () => {
+    const { doc, container, rawContainer } = installDomHarness();
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+    const inputCtrl = createControllableInput();
+
+    const handle = mountArkSurvival(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher,
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => new NullEngine(),
+        modelLoader: createMockModelLoader(),
+        storage: createMemoryStorage(),
+        startInMenu: true,
+      },
+    );
+
+    // Wait for mock 3D models to finish loading & trigger rebuildFromModels()
+    await vi.waitFor(() => {
+      expect(debug.getState()?.["loadedModels"]).toBe(ARK_MODEL_IDS.length);
+    });
+
+    // Click Start New Run on Title overlay
+    const startBtn = rawContainer.findOne((el) => el.dataset["titleOption"] === "0");
+    expect(startBtn).not.toBeNull();
+    startBtn?.dispatch("click");
+    expect(debug.getState()?.["mode"]).toBe("playing");
+
+    const canvas = rawContainer.findOne((el) => el.tagName === "CANVAS");
+    expect(canvas).not.toBeNull();
+
+    // Pointer lock acquisition latches primary click until triggerRight is released
+    canvas?.dispatch("mousedown", { button: 0 });
+    canvas?.dispatch("click");
+    expect(canvas?.requestPointerLock).toHaveBeenCalledTimes(1);
+
+    doc.pointerLockElement = canvas;
+    doc.dispatch("pointerlockchange");
+    expect(debug.getState()?.["pointerLocked"]).toBe(true);
+
+    // Mouse look rotates yaw & pitch while locked
+    const yawBefore = (debug.getState()?.["player"] as { yaw: number }).yaw;
+    doc.dispatch("mousemove", { movementX: 100, movementY: -25 });
+    debug.invoke("stepFrame");
+    const yawAfter = (debug.getState()?.["player"] as { yaw: number }).yaw;
+    expect(yawAfter).not.toBe(yawBefore);
+
+    // Opening Implant intentionally releases pointer lock WITHOUT pausing
+    debug.getActive()?.actions?.["openImplant"]?.("engrams");
+    expect(doc.exitPointerLock).toHaveBeenCalled();
+    doc.dispatch("pointerlockchange");
+    expect(debug.getState()?.["mode"]).toBe("playing");
+    expect(debug.getState()?.["activeOverlay"]).toBe("implant");
+
+    // Click HUD Implant tab, engram unlock, craft button & close button
+    const craftTabBtn = rawContainer.findOne((el) => el.dataset["implantTab"] === "craft");
+    craftTabBtn?.dispatch("click");
+    expect(debug.getState()?.["implantTab"]).toBe("craft");
+
+    const closeBtn = rawContainer.findOne((el) => el.dataset["implantAction"] === "close");
+    closeBtn?.dispatch("click");
+    expect(debug.getState()?.["activeOverlay"]).toBe("none");
+
+    // Re-lock then simulate unexpected Esc pointer unlock -> opens Pause!
+    doc.pointerLockElement = canvas;
+    doc.dispatch("pointerlockchange");
+    doc.pointerLockElement = null;
+    doc.dispatch("pointerlockchange");
+    expect(debug.getState()?.["mode"]).toBe("paused");
+
+    // Click Resume & Save/Exit on Pause overlay
+    const resumeBtn = rawContainer.findOne((el) => el.dataset["pauseOption"] === "0");
+    resumeBtn?.dispatch("click");
+    expect(debug.getState()?.["mode"]).toBe("playing");
+
+    doc.dispatch("pointerlockerror");
+    expect(debug.getState()?.["mode"]).toBe("playing");
+
+    // Hotbar slot click
+    const slot2 = rawContainer.findOne((el) => el.dataset["hotbarSlot"] === "2");
+    slot2?.dispatch("click");
+    expect(debug.getState()?.["selectedSlot"]).toBe(2);
+
+    // Grant starter kit, unlock & craft via HUD buttons, command tamed dino, test Death & Ascension HUD buttons
+    const actions = debug.getActive()?.actions;
+    actions?.["grantStarterKit"]?.();
+    actions?.["spawnDino"]?.("parasaur", 0, -50, false, true);
+
+    actions?.["openImplant"]?.("engrams");
+    const engramCard = rawContainer.findOne((el) => el.dataset["implantItem"] === "0");
+    engramCard?.dispatch("click");
+
+    actions?.["openImplant"]?.("craft");
+    const craftCard = rawContainer.findOne((el) => el.dataset["recipeId"] === "campfire");
+    craftCard?.dispatch("click");
+    expect(debug.getState()?.["activeOverlay"]).toBe("none");
+
+    // Cancel placement via pause button press
+    debug.invoke("stepFrame");
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({ cancel: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({});
+
+    actions?.["openImplant"]?.("dinos");
+    const stayBtn = rawContainer.findOne((el) => el.dataset["dinoOrder"] === "stay");
+    stayBtn?.dispatch("click");
+    const followBtn = rawContainer.findOne((el) => el.dataset["dinoOrder"] === "follow");
+    followBtn?.dispatch("click");
+    actions?.["closeImplant"]?.();
+
+    // Death overlay Respawn button
+    actions?.["triggerDeath"]?.();
+    const respawnBtn = rawContainer.findOne((el) => el.dataset["deathAction"] === "respawn");
+    respawnBtn?.dispatch("click");
+    expect(debug.getState()?.["mode"]).toBe("playing");
+
+    // Ascension overlay Continue Sandbox & New Run buttons
+    actions?.["triggerAscension"]?.();
+    const continueSandboxBtn = rawContainer.findOne(
+      (el) => el.dataset["ascendAction"] === "continue",
+    );
+    continueSandboxBtn?.dispatch("click");
+    expect(debug.getState()?.["mode"]).toBe("playing");
+
+    actions?.["triggerAscension"]?.();
+    const newRunBtn = rawContainer.findOne((el) => el.dataset["ascendAction"] === "new-run");
+    newRunBtn?.dispatch("click");
+    expect(debug.getState()?.["mode"]).toBe("playing");
+
+    // Pause overlay Restart & Save/Exit buttons
+    actions?.["setPause"]?.(true);
+    const restartBtn = rawContainer.findOne((el) => el.dataset["pauseOption"] === "1");
+    restartBtn?.dispatch("click");
+    expect(debug.getState()?.["mode"]).toBe("playing");
+
+    // Exercise togglePause action & control + resize
+    actions?.["togglePause"]?.();
+    expect(debug.getState()?.["isPaused"]).toBe(true);
+    actions?.["togglePause"]?.();
+    expect(debug.getState()?.["isPaused"]).toBe(false);
+
+    const toggleCtrl = debug.getActive()?.controls.find((c) => c.id === "togglePause");
+    if (toggleCtrl?.kind === "action") {
+      toggleCtrl.run();
+      expect(debug.getState()?.["isPaused"]).toBe(true);
+      toggleCtrl.run();
+      expect(debug.getState()?.["isPaused"]).toBe(false);
+    }
+
+    actions?.["setPause"]?.(true);
+    const exitBtn = rawContainer.findOne((el) => el.dataset["pauseOption"] === "2");
+    exitBtn?.dispatch("click");
+    expect(returnToLauncher).toHaveBeenCalledTimes(1);
+
+    handle.dispose();
+  });
+
+  it("handles saved-run continuation from title screen and menu navigation across pause, death, and ascension", () => {
+    const { container, rawContainer } = installDomHarness();
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+    const inputCtrl = createControllableInput();
+    const storage = createMemoryStorage();
+
+    // First session creates a saved run by pausing
+    const first = mountArkSurvival(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => new NullEngine(),
+        storage,
+        startInMenu: false,
+      },
+    );
+    debug.getActive()?.actions?.["grantStarterKit"]?.();
+    debug.getActive()?.actions?.["setPause"]?.(true);
+    first.dispose();
+
+    // Second session sees saved run and clicks Continue Island
+    const second = mountArkSurvival(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher,
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => new NullEngine(),
+        storage,
+        startInMenu: true,
+      },
+    );
+
+    const continueBtn = rawContainer.findOne((el) => el.dataset["titleOption"] === "1");
+    expect(continueBtn).not.toBeNull();
+    continueBtn?.dispatch("click");
+    expect(debug.getState()?.["mode"]).toBe("playing");
+    expect(Number(debug.getState()?.["level"])).toBeGreaterThanOrEqual(5);
+
+    // Pause directional navigation + restart
+    debug.getActive()?.actions?.["setPause"]?.(true);
+    debug.invoke("stepFrame");
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({ right: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({ left: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({ confirm: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({});
+    expect(debug.getState()?.["mode"]).toBe("playing");
+
+    // Death directional navigation + return to launcher
+    debug.getActive()?.actions?.["triggerDeath"]?.();
+    debug.invoke("stepFrame");
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({ right: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({ confirm: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({});
+    expect(returnToLauncher).toHaveBeenCalledTimes(1);
+
+    second.dispose();
+  });
+
+  it("zooms FOV when aiming ranged weapons with triggerLeft and prevents click bleed after closing overlays", () => {
+    const { container, rawContainer } = installDomHarness();
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+    const inputCtrl = createControllableInput();
+
+    const handle = mountArkSurvival(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher,
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => new NullEngine(),
+        storage: createMemoryStorage(),
+        startInMenu: false,
+      },
+    );
+
+    const actions = debug.getActive()?.actions;
+    actions?.["grantStarterKit"]?.();
+    const slot3 = rawContainer.findOne((el) => el.dataset["hotbarSlot"] === "3");
+    slot3?.dispatch("click");
+    expect(debug.getState()?.["selectedSlot"]).toBe(3);
+
+    // Hold triggerLeft with Tranq Bow equipped -> FOV smoothly zooms in
+    const fovBefore = (debug.getState()?.["camera"] as { fov: number }).fov;
+    inputCtrl.setHeld({ triggerLeft: true });
+    for (let i = 0; i < 15; i += 1) {
+      debug.invoke("stepFrame");
+    }
+    const fovAiming = (debug.getState()?.["camera"] as { fov: number }).fov;
+    expect(fovAiming).toBeLessThan(fovBefore - 0.1);
+
+    // Release triggerLeft -> FOV returns toward base
+    inputCtrl.setHeld({});
+    for (let i = 0; i < 20; i += 1) {
+      debug.invoke("stepFrame");
+    }
+    const fovReleased = (debug.getState()?.["camera"] as { fov: number }).fov;
+    expect(fovReleased).toBeGreaterThan(fovAiming + 0.1);
+
+    // Clicking Resume with triggerRight still held latches primary attack until button release
+    actions?.["setPause"]?.(true);
+    inputCtrl.setHeld({ triggerRight: true });
+    inputCtrl.setJustPressed({ triggerRight: true });
+    const resumeBtn = rawContainer.findOne((el) => el.dataset["pauseOption"] === "0");
+    resumeBtn?.dispatch("click");
+    expect(debug.getState()?.["mode"]).toBe("playing");
+
+    const arrowsBefore = 18;
+    for (let i = 0; i < 5; i += 1) {
+      debug.invoke("stepFrame");
+      inputCtrl.setJustPressed({});
+    }
+    // Should not fire an arrow while mouse button from Resume click is still held
+    const slot3Text = slot3?.textContent ?? "";
+    expect(slot3Text).toContain(String(arrowsBefore));
+
+    handle.dispose();
+  });
+
+  it("avoids storage reads and snapshot rebuilds on mousemove/wheel and restores state on stepFrame throw (C-1, L-4)", () => {
+    const { doc, container, rawContainer } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+    const map = new Map<string, string>();
+    const getItem = vi.fn((key: string) => map.get(key) ?? null);
+    const storage: StorageLike = {
+      getItem,
+      setItem: (key, value) => {
+        map.set(key, value);
+      },
+      removeItem: (key) => {
+        map.delete(key);
+      },
+    };
+
+    const handle = mountArkSurvival(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => new NullEngine(),
+        storage,
+        startInMenu: false,
+      },
+    );
+
+    const canvas = rawContainer.findOne((el) => el.tagName === "CANVAS");
+    expect(canvas).not.toBeNull();
+    doc.pointerLockElement = canvas;
+    doc.dispatch("pointerlockchange");
+
+    getItem.mockClear();
+    const snapshotSpy = vi.spyOn(ArkSimulation.prototype, "getSnapshot");
+
+    // 50 rapid mousemove events must never trigger storage reads or full snapshot rebuilds
+    for (let i = 0; i < 50; i += 1) {
+      doc.dispatch("mousemove", { movementX: 4, movementY: -2 });
+    }
+    expect(snapshotSpy).toHaveBeenCalledTimes(0);
+
+    // Wheel with deltaY === 0 triggers 0 snapshot rebuilds; deltaY !== 0 syncs once
+    canvas?.dispatch("wheel", { deltaY: 0 });
+    expect(snapshotSpy).toHaveBeenCalledTimes(0);
+    canvas?.dispatch("wheel", { deltaY: 120 });
+    expect(snapshotSpy).toHaveBeenCalledTimes(1);
+
+    // Each gameplay frame builds snapshot once (in flushAndSync), never twice
+    snapshotSpy.mockClear();
+    for (let i = 0; i < 10; i += 1) {
+      debug.invoke("stepFrame");
+    }
+    expect(snapshotSpy).toHaveBeenCalledTimes(10);
+    expect(getItem).toHaveBeenCalledTimes(0);
+    snapshotSpy.mockRestore();
+
+    // L-4: if update() throws during stepFrame, frozen & debugPanelPaused are restored
+    debug.invoke("freezeSim", true);
+    debug.getActive()?.onPanelOpenChange?.(true);
+    expect(debug.getState()?.["frozen"]).toBe(true);
+    expect(debug.getState()?.["debugPanelPaused"]).toBe(true);
+
+    const throwSpy = vi.spyOn(inputCtrl.reader, "getSnapshot").mockImplementationOnce(() => {
+      throw new Error("simulated input failure");
+    });
+    expect(() => {
+      debug.invoke("stepFrame");
+    }).toThrow("simulated input failure");
+    throwSpy.mockRestore();
+
+    expect(debug.getState()?.["frozen"]).toBe(true);
+    expect(debug.getState()?.["debugPanelPaused"]).toBe(true);
+
+    handle.dispose();
+  });
+});

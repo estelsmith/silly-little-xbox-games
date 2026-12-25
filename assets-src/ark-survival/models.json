@@ -1,0 +1,187 @@
+{
+  "version": 1,
+  "gameId": "ark-survival",
+  "styleGuide": "Chunky flat-shaded low-poly prehistoric-meets-sci-fi aesthetic inspired by ARK: Survival Evolved for 10-foot Xbox TV readability: iconic dinosaur silhouettes facing -Y with distinct articulated parts, weathered obsidian alien monoliths with glowing cyan energy veins, warm thatch-and-timber beach shelters, tropical palms, and rugged primitive survival tools.",
+  "models": [
+    {
+      "id": "dodo",
+      "kind": "character",
+      "source": "models/dinos_small.py",
+      "pivot": "bottom-center",
+      "targetHeight": 0.92,
+      "flatShading": true,
+      "maxTriangles": 1400,
+      "maxBytes": 110000,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "dodo"
+      },
+      "styleNotes": "Plump slate-teal feathered body (#4A6B78), cream belly (#D9D2BE), stubby wings, tufted tail, oversized hooked yellow-amber beak (#E8B838), bright yellow eyes, orange webbed feet flush on y=0."
+    },
+    {
+      "id": "dilophosaur",
+      "kind": "character",
+      "source": "models/dinos_small.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.38,
+      "flatShading": true,
+      "maxTriangles": 1800,
+      "maxBytes": 135000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "dilophosaur"
+      },
+      "styleNotes": "Agile emerald-teal predator (#2F6E54), twin crimson-orange semicircular head crests (#D94B2B), flared ribbed neck frill with lime-yellow inner membrane (#B6E83A), sharp ivory teeth, slender clawed arms, long whip tail."
+    },
+    {
+      "id": "parasaur",
+      "kind": "character",
+      "source": "models/dinos_herbivores.py",
+      "pivot": "bottom-center",
+      "targetHeight": 2.35,
+      "flatShading": true,
+      "maxTriangles": 2200,
+      "maxBytes": 160000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "parasaur"
+      },
+      "styleNotes": "Iconic swept-back tubular head crest, olive-jade body (#4F7846) with warm ochre-gold dorsal stripe (#D4A438), pale cream belly (#D8CEA8), broad saddle-ready back, sturdy hind legs, long tapered tail."
+    },
+    {
+      "id": "trike",
+      "kind": "character",
+      "source": "models/dinos_herbivores.py",
+      "pivot": "bottom-center",
+      "targetHeight": 2.65,
+      "flatShading": true,
+      "maxTriangles": 2600,
+      "maxBytes": 180000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "trike"
+      },
+      "styleNotes": "Armored stocky quadruped: wide scalloped bone frill edged with ivory studs, 2 long brow horns + 1 nasal horn (#EFE4C6), weathered terracotta-ochre hide (#8F5134) with dark slate ridge plates (#484F54), 4 stout pillar legs."
+    },
+    {
+      "id": "raptor",
+      "kind": "character",
+      "source": "models/dinos_predators.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.85,
+      "flatShading": true,
+      "maxTriangles": 2200,
+      "maxBytes": 160000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "raptor"
+      },
+      "styleNotes": "Sleek horizontal sprinting theropod: deep slate-crimson body (#6B2D3A) with vibrant sunset-orange head feathers & tail plume (#F58A2A), curved ivory sickle claws on hind feet, lean toothy snout."
+    },
+    {
+      "id": "trex",
+      "kind": "character",
+      "source": "models/dinos_predators.py",
+      "pivot": "bottom-center",
+      "targetHeight": 4.8,
+      "flatShading": true,
+      "maxTriangles": 3400,
+      "maxBytes": 220000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "trex"
+      },
+      "styleNotes": "Towering apex predator: massive blocky jaw with ivory teeth (#DDD2AE), fiery amber eyes (#FF9E22), moss-olive hide (#334828) with tan dorsal osteoderm plates (#7A6955), tiny 2-finger arms, thick muscular thighs, long horizontal tail."
+    },
+    {
+      "id": "alien-obelisk",
+      "kind": "environment",
+      "source": "models/landmarks.py",
+      "pivot": "bottom-center",
+      "targetHeight": 24.0,
+      "flatShading": true,
+      "maxTriangles": 2000,
+      "maxBytes": 150000,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "alien-obelisk"
+      },
+      "styleNotes": "Hexagonal stepped stone/metal Tribute Pedestal at y=0, floating dark obsidian faceted obelisk spire (#1E2730) above it, glowing cyan crystalline vein inlays & 3 floating geometric halo rings (#40D8FF emissive)."
+    },
+    {
+      "id": "supply-beacon",
+      "kind": "prop",
+      "source": "models/landmarks.py",
+      "pivot": "bottom-center",
+      "targetHeight": 2.3,
+      "flatShading": true,
+      "maxTriangles": 1400,
+      "maxBytes": 110000,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "supply-beacon"
+      },
+      "styleNotes": "Octagonal alien metallic supply crate (#25313D) on 4 splayed landing legs, glowing cyan-gold core crystal chamber (#40D8FF), top beacon fin."
+    },
+    {
+      "id": "campfire",
+      "kind": "prop",
+      "source": "models/structures.py",
+      "pivot": "bottom-center",
+      "targetHeight": 0.72,
+      "flatShading": true,
+      "maxTriangles": 1100,
+      "maxBytes": 90000,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "campfire"
+      },
+      "styleNotes": "Ring of 10 rugged grey beach stones (#5B6268), crossed charred timber logs (#4A3322), glowing ember bed (#D9451A), and stylized layered flame tongues (#FF8A2B, #FFE270)."
+    },
+    {
+      "id": "thatch-hut",
+      "kind": "environment",
+      "source": "models/structures.py",
+      "pivot": "bottom-center",
+      "targetHeight": 3.3,
+      "flatShading": true,
+      "maxTriangles": 2000,
+      "maxBytes": 150000,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "thatch-hut"
+      },
+      "styleNotes": "Classic ARK beach shelter: raised lashed timber foundation (#6E4B2F), corner posts, woven straw-gold thatch walls (#D8C382) with open front doorway (-Y front) & side window, pitched overhanging thatch roof, cozy bedroll inside."
+    },
+    {
+      "id": "palm-tree",
+      "kind": "environment",
+      "source": "models/structures.py",
+      "pivot": "bottom-center",
+      "targetHeight": 7.4,
+      "flatShading": true,
+      "maxTriangles": 1100,
+      "maxBytes": 90000,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "palm-tree"
+      },
+      "styleNotes": "Gently curved segmented tropical trunk (#7B5838), 3 brown coconuts beneath crown (#523522), 7 arching serrated emerald palm fronds (#36752A, #4E9438)."
+    },
+    {
+      "id": "stone-pick",
+      "kind": "prop",
+      "source": "models/tools.py",
+      "pivot": "preserve",
+      "targetHeight": 0.56,
+      "flatShading": true,
+      "maxTriangles": 900,
+      "maxBytes": 75000,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "stone-pick"
+      },
+      "styleNotes": "Primitive ARK Stone Pick centered at grip near origin: curved driftwood handle (#6E4B2F), rawhide fiber cross-lashing (#C4A672), sharp chipped flint-slate pick blade (#6B747C) pointing forward (-Y Blender / +Z glTF)."
+    }
+  ]
+}

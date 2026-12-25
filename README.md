@@ -24,6 +24,7 @@ The project compiles to static distributable files (`dist/`) that can be hosted 
 - **Schedule I** — 3D first-person Hyland Point street-empire sim (Babylon.js): grow botanicals under purple LEDs, mix absurd custom strains with comedic 3D NPC mutations, deal via smartphone, cruise on a skateboard, and dodge curfew cops.
 - **Meccha Chameleon** — 3D camouflage hide-and-seek comedy (Babylon.js): paint your marshmallow body with real-time swatches, patterns, roughness gloss & 3D eyedropper, strike 8 silhouette-breaking poses or stick to walls to hide—or wield the Painted Shotgun as the Seeker.
 - **Toxic Commando** — 3D John Carpenter 80s horror FPS & off-road horde shooter (Babylon.js): pick from 4 Commando classes, blast glowing-eyed zombie hordes with firearms & the `"WONDERBOY"` bat, drive the armored Maverick 4x4 with a steel winch & EMP, and slay the Slob Abomination.
+- **ARK: Survival Evolved** — 3D prehistoric island survival & dinosaur taming (Babylon.js): punch palms, unlock Engrams, build campfires & thatch shelters, knock out & ride Dodos, Parasaurs, Trikes, Raptors & a T-Rex, loot Supply Beacons, and ascend the Alien Obelisk.
 - **Enter the Gungeon** — Bullet-hell dungeon-crawler roguelike: choose from 4 Gungeoneers, dodge-roll through luminous bullet curtains, flip wooden tables for cover, trigger Blanks, loot chests & Bello's Shop, and defeat Bullet King, Trigger Twins, and Gatling Gull across 3 procedural Chambers.
 
 ## Core Requirements

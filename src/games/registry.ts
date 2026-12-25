@@ -1,4 +1,5 @@
 import type { CustomGameContext, GameContext, GameModule } from "../shared/types.ts";
+import arkSurvivalPreviewUrl from "./ark-survival/preview.svg";
 import enterTheGungeonPreviewUrl from "./enter-the-gungeon/preview.svg";
 import highwayInterceptorPreviewUrl from "./highway-interceptor/preview.svg";
 import hoppersCrossingPreviewUrl from "./hoppers-crossing/preview.svg";
@@ -138,6 +139,18 @@ export const games: readonly GameModule[] = [
     async createScene(context: GameContext) {
       const { createEnterTheGungeonScene } = await import("./enter-the-gungeon/index.ts");
       return createEnterTheGungeonScene(context);
+    },
+  },
+  {
+    id: "ark-survival",
+    title: "ARK: Survival Evolved",
+    description:
+      "3D prehistoric island survival & dinosaur taming. Gather resources, craft primitive gear & thatch shelters, knock out & ride dinosaurs, and ascend the Alien Obelisk.",
+    previewImage: arkSurvivalPreviewUrl,
+    runtime: "babylon",
+    async mount(container: HTMLElement, context: CustomGameContext) {
+      const { mountArkSurvival } = await import("./ark-survival/index.ts");
+      return mountArkSurvival(container, context);
     },
   },
 ];

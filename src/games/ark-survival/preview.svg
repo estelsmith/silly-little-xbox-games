@@ -1,0 +1,316 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360" width="640" height="360">
+  <defs>
+    <!-- Sun-Drenched Tropical Cerulean Sky Gradient -->
+    <linearGradient id="skyGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#1959b0" />
+      <stop offset="48%" stop-color="#3c92df" />
+      <stop offset="82%" stop-color="#87ccf4" />
+      <stop offset="100%" stop-color="#d2f0fb" />
+    </linearGradient>
+
+    <!-- Warm Tropical Sun Bloom -->
+    <radialGradient id="sunGlow" cx="22%" cy="18%" r="36%">
+      <stop offset="0%" stop-color="#fff8d6" stop-opacity="0.95" />
+      <stop offset="32%" stop-color="#ffe082" stop-opacity="0.45" />
+      <stop offset="100%" stop-color="#ffe082" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Alien Obelisk Vertical Cyan Sky Beam -->
+    <linearGradient id="obeliskBeam" x1="0%" y1="100%" x2="0%" y2="0%">
+      <stop offset="0%" stop-color="#7ef2ff" stop-opacity="0.92" />
+      <stop offset="55%" stop-color="#40d8ff" stop-opacity="0.52" />
+      <stop offset="100%" stop-color="#40d8ff" stop-opacity="0.06" />
+    </linearGradient>
+
+    <!-- Obelisk Halo Glow -->
+    <radialGradient id="obeliskGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#70eeff" stop-opacity="0.72" />
+      <stop offset="55%" stop-color="#2ac7f5" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#2ac7f5" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Turquoise Cove Water Gradient -->
+    <linearGradient id="waterGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#1f8aa8" />
+      <stop offset="55%" stop-color="#35b3c4" />
+      <stop offset="100%" stop-color="#69d4d4" />
+    </linearGradient>
+
+    <!-- Warm Golden South Beach Sand Gradient -->
+    <linearGradient id="sandGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#f0dc9e" />
+      <stop offset="58%" stop-color="#deb974" />
+      <stop offset="100%" stop-color="#b08647" />
+    </linearGradient>
+
+    <!-- Campfire Warm Glow -->
+    <radialGradient id="fireGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ffdc6b" stop-opacity="0.88" />
+      <stop offset="45%" stop-color="#ff7a22" stop-opacity="0.42" />
+      <stop offset="100%" stop-color="#ff7a22" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Wrist Implant Cyan Glow -->
+    <radialGradient id="implantGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#c4fbff" stop-opacity="1" />
+      <stop offset="42%" stop-color="#40d8ff" stop-opacity="0.75" />
+      <stop offset="100%" stop-color="#40d8ff" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Holographic Bottom Title Band -->
+    <linearGradient id="titleBand" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#06141f" stop-opacity="0" />
+      <stop offset="32%" stop-color="#06141f" stop-opacity="0.80" />
+      <stop offset="100%" stop-color="#040c14" stop-opacity="0.96" />
+    </linearGradient>
+
+    <!-- Bottom Holographic Cyan Accent Bar -->
+    <linearGradient id="tekBar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#189bd8" />
+      <stop offset="45%" stop-color="#40e4ff" />
+      <stop offset="78%" stop-color="#7ef7ff" />
+      <stop offset="100%" stop-color="#ffae34" />
+    </linearGradient>
+  </defs>
+
+  <!-- Tropical Sky & Sun Glow -->
+  <rect x="0" y="0" width="640" height="240" fill="url(#skyGrad)" />
+  <rect x="0" y="0" width="640" height="240" fill="url(#sunGlow)" />
+
+  <!-- Stylized Tropical Cumulus Clouds -->
+  <g fill="#ffffff" opacity="0.84">
+    <path d="M52,72 C52,55 72,44 92,48 C102,32 132,30 144,46 C162,44 176,58 172,72 Z" />
+    <path d="M236,54 C238,42 254,36 268,40 C276,28 298,28 308,42 C320,42 328,50 326,56 Z" opacity="0.72" />
+    <path d="M474,70 C474,54 494,44 514,48 C524,32 554,32 566,48 C584,46 598,58 594,72 Z" opacity="0.82" />
+  </g>
+
+  <!-- Soaring Pteranodon Silhouettes in Sky -->
+  <g fill="#1c3c5c" opacity="0.78">
+    <path d="M188,68 L206,62 L214,67 L229,57 L218,71 L205,71 Z" />
+    <path d="M244,88 L256,84 L262,88 L272,81 L264,90 L255,90 Z" opacity="0.7" />
+  </g>
+
+  <!-- Distant Volcanic Highland Peak -->
+  <polygon points="404,194 484,84 522,82 598,194" fill="#3a6085" />
+  <polygon points="484,84 504,84 532,194 452,194" fill="#4f7ba2" opacity="0.65" />
+
+  <!-- Towering Alien Obelisk + Radiant Cyan Sky Beam (Center-Right Landmark) -->
+  <g transform="translate(364, 152)">
+    <!-- Vertical Sky Beam -->
+    <rect x="-24" y="-160" width="48" height="170" fill="url(#obeliskBeam)" opacity="0.45" />
+    <rect x="-8" y="-160" width="16" height="170" fill="url(#obeliskBeam)" />
+    <ellipse cx="0" cy="-42" rx="64" ry="74" fill="url(#obeliskGlow)" />
+
+    <!-- Stepped Pedestal -->
+    <polygon points="-22,12 22,12 16,3 -16,3" fill="#2c3a47" />
+    <rect x="-12" y="0" width="24" height="4" fill="#40d8ff" />
+
+    <!-- Floating Obsidian Spire -->
+    <polygon points="0,-116 14,-56 17,-26 0,-4 -17,-26 -14,-56" fill="#17222c" stroke="#476378" stroke-width="1.5" />
+    <polygon points="0,-116 14,-56 17,-26 0,-4" fill="#253645" />
+    <!-- Glowing Cyan Crystal Energy Vein -->
+    <polygon points="0,-104 4,-54 5,-28 0,-12 -5,-28 -4,-54" fill="#40d8ff" />
+    <polygon points="0,-96 2,-52 2.5,-30 0,-18 -2.5,-30 -2,-52" fill="#d4fbff" />
+    <!-- Flanking Obsidian Floating Shards -->
+    <polygon points="-24,-54 -19,-72 -18,-36" fill="#1b2936" />
+    <polygon points="24,-54 19,-72 18,-36" fill="#2a3e4f" />
+    <!-- Floating Cyan Geometric Halo Rings -->
+    <ellipse cx="0" cy="-78" rx="22" ry="5.5" fill="none" stroke="#68ecff" stroke-width="2.6" transform="rotate(-8 0 -78)" />
+    <ellipse cx="0" cy="-46" rx="30" ry="7" fill="none" stroke="#9cf6ff" stroke-width="2.8" transform="rotate(9 0 -46)" />
+    <ellipse cx="0" cy="-20" rx="23" ry="5.5" fill="none" stroke="#40d8ff" stroke-width="2.2" transform="rotate(-6 0 -20)" />
+  </g>
+
+  <!-- Midground Lush Emerald Jungle Hills & Ridges -->
+  <path d="M0,188 Q105,134 224,162 Q314,180 398,158 Q514,128 640,152 L640,218 L0,218 Z" fill="#2b6b37" />
+  <path d="M0,198 Q128,158 268,184 Q388,164 522,172 Q588,176 640,164 L640,224 L0,224 Z" fill="#44893c" />
+
+  <!-- Distant Triceratops Silhouette Grazing on Midground Jungle Ridge -->
+  <g transform="translate(262, 168) scale(0.74)" fill="#1d4425">
+    <ellipse cx="0" cy="0" rx="22" ry="12" />
+    <polygon points="-16,-4 -28,-16 -34,-4 -24,6" />
+    <polygon points="-26,-10 -42,-15 -28,-5" />
+    <polygon points="-27,-5 -40,-7 -28,0" />
+    <rect x="-15" y="6" width="6" height="12" rx="2" />
+    <rect x="8" y="6" width="6" height="12" rx="2" />
+    <polygon points="18,-2 40,5 20,6" />
+  </g>
+
+  <!-- Sparkling Turquoise River & Cove Shallows -->
+  <path d="M0,196 Q178,184 358,196 Q506,204 640,188 L640,256 L0,256 Z" fill="url(#waterGrad)" />
+  <!-- Sunlit Ocean Foam & Water Shimmers -->
+  <g stroke="#d6fbff" stroke-linecap="round" opacity="0.68">
+    <line x1="72" y1="205" x2="154" y2="205" stroke-width="2.5" />
+    <line x1="196" y1="214" x2="294" y2="214" stroke-width="2" />
+    <line x1="340" y1="206" x2="424" y2="206" stroke-width="2.2" />
+    <line x1="468" y1="216" x2="548" y2="216" stroke-width="2" />
+  </g>
+
+  <!-- Golden South Beach Cove Shoreline & Foreground Sand -->
+  <path d="M0,224 Q146,210 318,228 Q476,244 640,214 L640,360 L0,360 Z" fill="url(#sandGrad)" />
+  <!-- Gentle Foam Edge -->
+  <path d="M0,224 Q146,210 318,228 Q476,244 640,214" fill="none" stroke="#eefcff" stroke-width="3.5" opacity="0.82" />
+
+  <!-- Cozy Stone-Ring Campfire on Beach (Left-Center Midground) -->
+  <g transform="translate(226, 232)">
+    <ellipse cx="0" cy="-6" rx="44" ry="30" fill="url(#fireGlow)" />
+    <!-- Logs & Flame -->
+    <line x1="-14" y1="2" x2="12" y2="-8" stroke="#472d1c" stroke-width="4.5" stroke-linecap="round" />
+    <line x1="14" y1="2" x2="-12" y2="-8" stroke="#3b2416" stroke-width="4.5" stroke-linecap="round" />
+    <path d="M-11,0 C-13,-14 -4,-22 0,-30 C6,-20 13,-14 11,0 Z" fill="#ff7b24" />
+    <path d="M-6,0 C-7,-10 -2,-15 0,-22 C4,-14 7,-10 6,0 Z" fill="#ffe570" />
+    <!-- Beach Stones Ring -->
+    <g fill="#576066" stroke="#2c3338" stroke-width="1.2">
+      <ellipse cx="-14" cy="4" rx="5.5" ry="3.6" />
+      <ellipse cx="-5" cy="6" rx="5.8" ry="3.8" />
+      <ellipse cx="5" cy="6" rx="5.8" ry="3.8" />
+      <ellipse cx="14" cy="4" rx="5.5" ry="3.6" />
+    </g>
+    <!-- Rising Glowing Embers -->
+    <circle cx="-6" cy="-34" r="2" fill="#ffe370" />
+    <circle cx="8" cy="-40" r="1.6" fill="#ff9e36" />
+  </g>
+
+  <!-- Right-Center Hero: Iconic Towering Moss-Olive ARK T-Rex Roaring Left! -->
+  <g transform="translate(466, 176)">
+    <!-- Soft Ground Contact Shadow -->
+    <ellipse cx="-6" cy="84" rx="76" ry="14" fill="#4f3b1e" opacity="0.48" />
+
+    <!-- Muscular Counterweight Tail Sweeping Right -->
+    <path d="M32,-8 Q96,-14 166,-4 Q112,18 36,16 Z" fill="#2a3d20" stroke="#182412" stroke-width="2.5" stroke-linejoin="round" />
+    <!-- Back Leg (Far) -->
+    <path d="M-8,12 L-22,48 L-10,78 L-28,82 L-24,86 L4,84 L8,48 L12,14 Z" fill="#24341c" stroke="#151f10" stroke-width="2.2" />
+
+    <!-- Massive Barrel Torso -->
+    <path d="M-54,-22 C-34,-36 16,-36 42,-16 C48,6 32,26 -14,24 C-46,22 -64,4 -54,-22 Z" fill="#364e2a" stroke="#182412" stroke-width="2.8" />
+    <!-- Lighter Sage Belly -->
+    <path d="M-44,8 C-24,22 14,22 28,12 C12,14 -20,14 -44,8 Z" fill="#6f8054" opacity="0.88" />
+    <!-- Tan Dorsal Osteoderm Armor Plates -->
+    <g fill="#8c785c" stroke="#362c1f" stroke-width="1.4">
+      <polygon points="-40,-29 -28,-35 -22,-25" />
+      <polygon points="-20,-33 -6,-38 0,-27" />
+      <polygon points="4,-33 18,-36 22,-24" />
+      <polygon points="28,-25 42,-27 44,-16" />
+      <ellipse cx="-12" cy="-12" rx="6" ry="4" />
+      <ellipse cx="6" cy="-10" rx="5.5" ry="3.8" />
+      <ellipse cx="22" cy="-6" rx="5" ry="3.5" />
+    </g>
+
+    <!-- Front Muscular Leg (Near) -->
+    <path d="M2,2 C18,6 28,28 16,52 L28,74 L4,82 L-16,84 L-6,74 L4,50 L-8,20 Z" fill="#3a542d" stroke="#182412" stroke-width="2.6" stroke-linejoin="round" />
+    <!-- Tiny 2-Finger T-Rex Arm -->
+    <path d="M-44,2 L-58,12 L-64,20 L-58,22 L-50,15 L-38,8 Z" fill="#3a542d" stroke="#182412" stroke-width="2" />
+
+    <!-- Powerful Neck & Colossal Roaring T-Rex Head Facing Left -->
+    <path d="M-46,-18 L-74,-44 L-52,-58 L-28,-30 Z" fill="#364e2a" stroke="#182412" stroke-width="2.6" />
+    <!-- Upper Skull & Deep Square Snout -->
+    <path d="M-56,-58 L-108,-60 L-138,-48 L-134,-30 L-86,-30 L-62,-36 Z" fill="#3b562e" stroke="#182412" stroke-width="2.8" stroke-linejoin="round" />
+    <!-- Crimson Open Mouth Interior -->
+    <polygon points="-86,-30 -128,-30 -116,-14 -76,-22" fill="#78231e" />
+    <!-- Lower Roaring Jaw -->
+    <path d="M-64,-34 L-84,-16 L-126,-8 L-122,-18 L-86,-24 L-70,-34 Z" fill="#334a27" stroke="#182412" stroke-width="2.5" stroke-linejoin="round" />
+    <!-- Sharp Ivory Fangs -->
+    <g fill="#f0e5c8">
+      <polygon points="-128,-30 -124,-21 -120,-30" />
+      <polygon points="-116,-30 -112,-20 -108,-30" />
+      <polygon points="-104,-30 -100,-21 -96,-30" />
+      <polygon points="-92,-30 -89,-23 -86,-30" />
+      <polygon points="-118,-15 -114,-22 -110,-16" />
+      <polygon points="-104,-18 -100,-24 -96,-19" />
+    </g>
+    <!-- Armored Tan Brow Crest & Fiery Amber Eye -->
+    <path d="M-76,-58 L-94,-62 L-84,-52 Z" fill="#927d60" />
+    <ellipse cx="-82" cy="-48" rx="4.2" ry="3.4" fill="#ff9e22" stroke="#241204" stroke-width="1.2" />
+    <circle cx="-83" cy="-48" r="1.4" fill="#fff2a8" />
+  </g>
+
+  <!-- Left Foreground: Framing Tropical Palm Tree Silhouette -->
+  <g transform="translate(34, 248)">
+    <path d="M-8,32 Q6,-48 22,-142 L34,-140 Q18,-44 10,32 Z" fill="#5e4026" stroke="#2e1d10" stroke-width="2" />
+    <!-- Coconuts -->
+    <circle cx="24" cy="-136" r="6" fill="#462b19" />
+    <circle cx="33" cy="-134" r="6" fill="#462b19" />
+    <!-- Arching Emerald Palm Fronds -->
+    <g fill="#266425" stroke="#153c15" stroke-width="1.8">
+      <path d="M28,-142 Q-18,-182 -58,-154 Q-16,-158 28,-136 Z" />
+      <path d="M28,-142 Q-4,-204 42,-216 Q22,-176 32,-140 Z" />
+      <path d="M30,-142 Q76,-194 128,-168 Q80,-168 32,-136 Z" fill="#3a8430" />
+      <path d="M32,-140 Q88,-162 126,-122 Q78,-140 30,-134 Z" fill="#4a9938" />
+      <path d="M26,-138 Q-24,-146 -54,-114 Q-14,-130 26,-132 Z" fill="#3a8430" />
+    </g>
+  </g>
+
+  <!-- Left-Center Foreground: Hero Survivor Drawing Primitive Bow with Glowing Cyan Wrist Implant! -->
+  <g transform="translate(116, 174)">
+    <!-- Ground Shadow -->
+    <ellipse cx="2" cy="86" rx="34" ry="8" fill="#4f3b1e" opacity="0.45" />
+    <!-- Survivor Silhouette (Cloth/Hide Tunic & Leggings) -->
+    <g fill="#1c2733" stroke="#0c131a" stroke-width="2" stroke-linejoin="round">
+      <!-- Legs -->
+      <path d="M-12,32 L-18,84 L-4,84 L0,44 L8,84 L22,84 L14,32 Z" />
+      <!-- Torso -->
+      <path d="M-16,-14 L14,-14 L18,34 L-14,34 Z" fill="#2d3b46" />
+      <!-- Head -->
+      <circle cx="-2" cy="-28" r="12" fill="#24303a" />
+      <!-- Ponytail / Hair -->
+      <path d="M-12,-32 Q-26,-34 -28,-20 Q-20,-24 -12,-24 Z" />
+      <!-- Cloth-Wrapped Forearms -->
+      <path d="M8,-10 L42,-16 L44,-6 L10,4 Z" fill="#a89882" />
+      <path d="M-10,-8 L16,-18 L18,-8 L-8,4 Z" fill="#8f806b" />
+    </g>
+    <!-- Primitive Curved Wooden Bow & Nocked Tranq Arrow -->
+    <path d="M40,-52 Q64,-12 40,28" fill="none" stroke="#7d4f28" stroke-width="5" stroke-linecap="round" />
+    <path d="M40,-52 L16,-12 L40,28" fill="none" stroke="#e6dcc6" stroke-width="1.6" />
+    <!-- Arrow Shaft + Glowing Purple Tranq Tip -->
+    <line x1="16" y1="-12" x2="72" y2="-16" stroke="#d8c398" stroke-width="2.6" stroke-linecap="round" />
+    <polygon points="78,-16.5 68,-21 70,-12" fill="#a855f7" stroke="#f0d6ff" stroke-width="1" />
+
+    <!-- ICONIC GLOWING CYAN HEXAGONAL WRIST IMPLANT ON LEFT FOREARM! -->
+    <circle cx="32" cy="-11" r="14" fill="url(#implantGlow)" />
+    <polygon points="32,-16 36.5,-13.5 36.5,-8.5 32,-6 27.5,-8.5 27.5,-13.5" fill="#d4fcff" stroke="#22c8f2" stroke-width="1.6" />
+  </g>
+
+  <!-- Bottom Holographic Title Band & 10-Foot TV Branding -->
+  <rect x="0" y="232" width="640" height="128" fill="url(#titleBand)" />
+  <rect x="0" y="354" width="640" height="6" fill="url(#tekBar)" />
+
+  <!-- Holographic Cyan Genre Pill Badge -->
+  <rect x="26" y="252" width="234" height="22" rx="4" fill="#092434" stroke="#40d8ff" stroke-width="1.8" />
+  <text
+    x="143"
+    y="267"
+    text-anchor="middle"
+    font-family="Bahnschrift, Segoe UI, sans-serif"
+    font-size="11.5"
+    font-weight="900"
+    letter-spacing="1.5"
+    fill="#9ef2ff"
+  >
+    3D OPEN-ISLAND DINO SURVIVAL
+  </text>
+
+  <!-- Main Title (Crisp 10-Foot TV Readability) -->
+  <text
+    x="26"
+    y="319"
+    font-family="Bahnschrift, Segoe UI, sans-serif"
+    font-size="41"
+    font-weight="900"
+    letter-spacing="1.4"
+    fill="#ffffff"
+  >
+    ARK: <tspan fill="#40e0ff">SURVIVAL EVOLVED</tspan>
+  </text>
+
+  <!-- Subtitle -->
+  <text
+    x="27"
+    y="343"
+    font-family="Bahnschrift, Segoe UI, sans-serif"
+    font-size="12.2"
+    font-weight="800"
+    letter-spacing="1.4"
+    fill="#ffd166"
+  >
+    HARVEST • TAME DINOSAURS • BUILD SHELTER • ASCEND THE OBELISK
+  </text>
+</svg>
