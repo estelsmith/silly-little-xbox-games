@@ -1000,4 +1000,62 @@ describe("mountTeardown headless NullEngine integration", () => {
     scene.dispose();
     engine.dispose();
   });
+
+  it("never leaves the camera tilted sideways after camera shake decays while pitched steeply down", () => {
+    const { doc, container } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const canvasEl = doc.createElement("canvas") as unknown as HTMLCanvasElement;
+
+    const ctrl = new TeardownSceneController({
+      scene,
+      canvas: canvasEl,
+      container,
+      context: {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      fittedWidth: 1280,
+      fittedHeight: 720,
+      storage: createMemoryStorage(),
+      startInTitle: false,
+    });
+
+    // Pitch steeply downward while triggering explosion camera shake (non-zero shakeRoll)
+    ctrl.sim.setPose(27, 1, 41, 0, 1.1);
+    ctrl.sim.detonateAt({ x: 27, y: 1.5, z: 36 }, 3.2);
+    ctrl.update(1 / 60);
+    ctrl.camera.getViewMatrix(true);
+
+    let observedNonZeroRoll = Math.abs(ctrl.camera.rotation.z) > 1e-5;
+    for (let i = 0; i < 40; i += 1) {
+      ctrl.update(0.016);
+      ctrl.camera.getViewMatrix(true);
+      if (Math.abs(ctrl.camera.rotation.z) > 1e-5) {
+        observedNonZeroRoll = true;
+      }
+    }
+    expect(observedNonZeroRoll).toBe(true);
+    expect(Math.abs(ctrl.camera.rotation.z)).toBeLessThan(1e-6);
+
+    // Level out pitch and turn 90 degrees right: camera must be completely upright with zero roll
+    ctrl.sim.setPose(27, 1, 41, Math.PI / 2, 0);
+    ctrl.update(1 / 60);
+    const viewMatrix = ctrl.camera.getViewMatrix(true);
+
+    expect(Math.abs(viewMatrix.m[4] ?? 1)).toBeLessThan(1e-4);
+    expect(viewMatrix.m[5] ?? 0).toBeGreaterThan(0.9999);
+    expect(Math.abs(ctrl.camera.upVector.x)).toBeLessThan(1e-4);
+    expect(ctrl.camera.upVector.y).toBeGreaterThan(0.9999);
+    expect(Math.abs(ctrl.camera.upVector.z)).toBeLessThan(1e-4);
+
+    ctrl.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
 });

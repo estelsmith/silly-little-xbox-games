@@ -228,6 +228,9 @@ export class TeardownSceneController {
     // 1. UniversalCamera with default Babylon inputs disabled (100% routed via SharedInput)
     this.camera = new UniversalCamera("teardown-camera", new Vector3(27, 2.3, 41), options.scene);
     this.camera.inputs.clear();
+    // Recompute upVector from (pitch, yaw, roll) every frame so decaying camera shakeRoll
+    // while pitched up/down never leaves Babylon's cached upVector stuck tilted sideways.
+    this.camera.updateUpVectorFromRotation = true;
     this.camera.minZ = 0.08;
     this.camera.maxZ = 240;
     this.camera.fov = BASE_CAMERA_FOV;
