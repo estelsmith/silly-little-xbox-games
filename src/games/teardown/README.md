@@ -27,7 +27,7 @@ All gameplay and UI controls route through `src/shared/input.ts` (`SharedInput`)
 | Crouch / Duck                                          | `B`                       | `B` / `Backspace`                   |
 | Steal Target / Drive-Exit Vehicle / Escape             | `X`                       | `X` / `R`                           |
 | Tactical Blueprint Map                                 | `Y`                       | `Q`                                 |
-| Cycle 7 Tools                                          | `LB` / `RB`               | `Shift` / `F` / Mouse Wheel         |
+| Cycle 7 Tools                                          | `LB` / `RB`               | `Shift` / `F`                       |
 | Quick-Equip Core 4 (Sledge / Shotgun / Planks / Bombs) | `D-Pad` (`U`/`R`/`D`/`L`) | `1` / `2` / `3` / `4`               |
 | Pause / Resume                                         | `Menu` / `View`           | `Esc`                               |
 

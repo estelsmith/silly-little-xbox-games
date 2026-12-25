@@ -498,7 +498,7 @@ describe("mountTeardown headless NullEngine integration", () => {
     );
     expect(poseAfter.yaw).not.toBe(poseBefore.yaw);
 
-    // Tool switching: bumperRight, bumperLeft, D-Pad quick-equip (1-4), and canvas wheel
+    // Tool switching: bumperRight, bumperLeft, and D-Pad quick-equip (1-4); mouse wheel is ignored
     expect(debug.getState()?.["selectedTool"]).toBe("sledgehammer");
     inputCtrl.setJustPressed({ bumperRight: true });
     debug.invoke("stepFrame");
@@ -527,9 +527,10 @@ describe("mountTeardown headless NullEngine integration", () => {
 
     const canvas = rawContainer.findOne((el) => el.tagName === "CANVAS");
     expect(canvas).not.toBeNull();
+    expect(canvas?.listeners.get("wheel")?.length ?? 0).toBe(0);
     canvas?.dispatch("wheel", { deltaY: 120 });
     debug.invoke("stepFrame");
-    expect(debug.getState()?.["selectedTool"]).toBe("extinguisher");
+    expect(debug.getState()?.["selectedTool"]).toBe("pipe-bomb");
 
     // Toggle Tactical Blueprint Map via actionTertiary (Q / Y), then close via pause (Esc)
     inputCtrl.setJustPressed({ actionTertiary: true });

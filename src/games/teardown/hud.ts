@@ -75,7 +75,7 @@ const PAUSE_CONTROLS: readonly ControlRowSpec[] = [
   {
     action: "Cycle 7 Tools",
     xbox: [{ glyph: "LB" }, " / ", { glyph: "RB" }],
-    keys: ["Shift", "F", "Wheel"],
+    keys: ["Shift", "F"],
   },
   { action: "Quick-Equip Core 4", xbox: [{ glyph: "DPAD" }], keys: ["1-4"] },
   { action: "Pause / Resume", xbox: [{ glyph: "MENU" }], keys: ["Esc"] },

@@ -195,7 +195,6 @@ export class TeardownSceneController {
   private postResumeGuardFrames = 0;
   private pendingMouseYaw = 0;
   private pendingMousePitch = 0;
-  private pendingWheelDelta = 0;
 
   // Camera smoothing, chase cam & tactile shake
   private currentEyeHeight = PLAYER_EYE_STAND;
@@ -214,7 +213,6 @@ export class TeardownSceneController {
   // Bound DOM listeners (strictly detached in dispose())
   private readonly handleCanvasMouseDown: (event: MouseEvent) => void;
   private readonly handleCanvasClick: () => void;
-  private readonly handleCanvasWheel: (event: WheelEvent) => void;
   private readonly handlePointerLockChange: () => void;
   private readonly handlePointerLockError: () => void;
   private readonly handleDocumentMouseMove: (event: MouseEvent) => void;
@@ -374,7 +372,7 @@ export class TeardownSceneController {
 
     this.wasPointerLocked = this.isPointerLocked();
 
-    // 4. DOM event handlers (pointer lock, locked mouse look, canvas wheel cycling)
+    // 4. DOM event handlers (pointer lock and locked mouse look)
     this.handleCanvasMouseDown = (event: MouseEvent): void => {
       if (event.button !== 0 || !this.canAcquirePointerLock()) {
         return;
@@ -396,19 +394,6 @@ export class TeardownSceneController {
       }
       this.audio.unlock();
       this.requestCanvasPointerLock();
-    };
-
-    this.handleCanvasWheel = (event: WheelEvent): void => {
-      if (
-        this.sim.mode !== "playing" ||
-        this.getActiveOverlay() !== "none" ||
-        this.debugPanelPaused
-      ) {
-        return;
-      }
-      if (event.deltaY !== 0) {
-        this.pendingWheelDelta += event.deltaY > 0 ? 1 : -1;
-      }
     };
 
     this.handlePointerLockError = (): void => {
@@ -467,7 +452,6 @@ export class TeardownSceneController {
     if (typeof this.canvas.addEventListener === "function") {
       this.canvas.addEventListener("mousedown", this.handleCanvasMouseDown);
       this.canvas.addEventListener("click", this.handleCanvasClick);
-      this.canvas.addEventListener("wheel", this.handleCanvasWheel, { passive: true });
     }
     if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
       document.addEventListener("pointerlockchange", this.handlePointerLockChange);
@@ -743,7 +727,7 @@ export class TeardownSceneController {
     this.pendingMouseYaw = 0;
     this.pendingMousePitch = 0;
 
-    // Cycle tools via bumpers + mouse wheel
+    // Cycle tools via bumpers (Shift / F on keyboard, LB / RB on gamepad)
     let cycleDelta = 0;
     if (!guarded) {
       if (snap.justPressed.bumperLeft) {
@@ -752,11 +736,7 @@ export class TeardownSceneController {
       if (snap.justPressed.bumperRight) {
         cycleDelta += 1;
       }
-      if (this.pendingWheelDelta !== 0) {
-        cycleDelta += Math.sign(this.pendingWheelDelta);
-      }
     }
-    this.pendingWheelDelta = 0;
     const cycleToolDelta = cycleDelta === 0 ? 0 : Math.sign(cycleDelta);
 
     // Quick-equip Core 4 tools via D-Pad / keys 1-4
@@ -965,7 +945,6 @@ export class TeardownSceneController {
       this.lastActiveVehicleId = null;
       this.pendingMouseYaw = 0;
       this.pendingMousePitch = 0;
-      this.pendingWheelDelta = 0;
     }
 
     const clampedDt = Number.isFinite(dtSeconds) ? Math.max(0, Math.min(0.1, dtSeconds)) : 0;
@@ -1019,7 +998,6 @@ export class TeardownSceneController {
     if (this.debugPanelPaused) {
       this.pendingMouseYaw = 0;
       this.pendingMousePitch = 0;
-      this.pendingWheelDelta = 0;
       this.syncPresentation(0, []);
       return;
     }
@@ -1053,7 +1031,6 @@ export class TeardownSceneController {
         this.audio.playUiClick();
         this.pendingMouseYaw = 0;
         this.pendingMousePitch = 0;
-        this.pendingWheelDelta = 0;
         this.syncPresentation(0, []);
         return;
       }
@@ -1069,7 +1046,6 @@ export class TeardownSceneController {
         this.audio.playUiClick();
         this.pendingMouseYaw = 0;
         this.pendingMousePitch = 0;
-        this.pendingWheelDelta = 0;
         this.syncPresentation(0, []);
         return;
       }
@@ -1077,10 +1053,9 @@ export class TeardownSceneController {
 
     const overlay = this.getActiveOverlay();
     if (overlay !== "none") {
-      // Clear accumulated look/wheel deltas while an overlay is open
+      // Clear accumulated look deltas while an overlay is open
       this.pendingMouseYaw = 0;
       this.pendingMousePitch = 0;
-      this.pendingWheelDelta = 0;
 
       const jp = inputSnap.justPressed;
       const shouldPlayMove =
@@ -1113,7 +1088,6 @@ export class TeardownSceneController {
     } else {
       this.pendingMouseYaw = 0;
       this.pendingMousePitch = 0;
-      this.pendingWheelDelta = 0;
     }
 
     const events = this.sim.drainEvents();
@@ -1648,7 +1622,6 @@ export class TeardownSceneController {
     if (typeof this.canvas.removeEventListener === "function") {
       this.canvas.removeEventListener("mousedown", this.handleCanvasMouseDown);
       this.canvas.removeEventListener("click", this.handleCanvasClick);
-      this.canvas.removeEventListener("wheel", this.handleCanvasWheel);
     }
     if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
       document.removeEventListener("pointerlockchange", this.handlePointerLockChange);
