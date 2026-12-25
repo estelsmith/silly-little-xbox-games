@@ -25,6 +25,24 @@ describe("moveSelection", () => {
     expect(moveSelection(0, 4, 2, "up")).toBe(0);
   });
 
+  it("navigates across 11 cards in a 3-column grid including the 4th row", () => {
+    expect(moveSelection(0, 11, 3, "down")).toBe(3);
+    expect(moveSelection(6, 11, 3, "down")).toBe(9);
+    expect(moveSelection(7, 11, 3, "down")).toBe(10);
+    expect(moveSelection(8, 11, 3, "down")).toBe(8);
+    expect(moveSelection(9, 11, 3, "right")).toBe(10);
+    expect(moveSelection(10, 11, 3, "right")).toBe(0);
+    expect(moveSelection(10, 11, 3, "up")).toBe(7);
+  });
+
+  it("navigates across 13 cards in a 3-column grid including the 5th row", () => {
+    expect(moveSelection(9, 13, 3, "down")).toBe(12);
+    expect(moveSelection(10, 13, 3, "down")).toBe(10);
+    expect(moveSelection(12, 13, 3, "right")).toBe(0);
+    expect(moveSelection(0, 13, 3, "left")).toBe(12);
+    expect(moveSelection(12, 13, 3, "up")).toBe(9);
+  });
+
   it("returns -1 for empty lists", () => {
     expect(moveSelection(0, 0, 2, "right")).toBe(-1);
   });

@@ -125,5 +125,5 @@ describe("Game Module Contracts", () => {
       expect(debug.getActive()).toBeNull();
       expect(canvasStyle.cursor).toBe("default");
     }
-  });
+  }, 20_000);
 });

@@ -32,8 +32,10 @@ import {
 import { moveSelection, validateGameRegistry, wrapDescription } from "./navigation.ts";
 
 const GRID_COLUMNS = 3;
+const MAX_VISIBLE_ROWS = 3;
 const GRID_TOP_Y = 140;
 const GRID_BOTTOM_MARGIN = 84;
+const HIDDEN_CARD_POS = -2000;
 const CARD_GLOW_PAD = 24;
 const CARD_SHADOW_PAD = 18;
 const ERROR_BANNER_WIDTH = 660;
@@ -56,6 +58,7 @@ interface CardLayout {
 
 interface CardVisual {
   readonly root: Actor;
+  readonly preview: Actor;
   readonly pointerClick: PointerClickHandle;
 }
 
@@ -412,6 +415,14 @@ function createErrorBannerGraphic(getMessage: () => string): Canvas {
 
 export class LauncherScene extends Scene {
   private selectedIndex = 0;
+  private scrollRowOffset = 0;
+  private gridColumns = GRID_COLUMNS;
+  private gridTotalRows = 1;
+  private gridVisibleRows = 1;
+  private gridStartX = 0;
+  private gridStartY = 0;
+  private gridStepX = 0;
+  private gridStepY = 0;
   private readonly cards: CardVisual[] = [];
   private focusOverlayActor: Actor | null = null;
   private statusPillActor: Actor | null = null;
@@ -432,6 +443,33 @@ export class LauncherScene extends Scene {
   private errorBannerActor: Actor | null = null;
   private errorBannerGraphic: Canvas | null = null;
   private errorBannerPointerClick: PointerClickHandle | null = null;
+  private wheelListenerAttached = false;
+
+  private readonly handleWheel = (event: WheelEvent): void => {
+    if (this.isLaunching || this.gridTotalRows <= this.gridVisibleRows || event.deltaY === 0) {
+      return;
+    }
+    const maxScroll = Math.max(0, this.gridTotalRows - this.gridVisibleRows);
+    const dir = event.deltaY > 0 ? 1 : -1;
+    const nextScroll = Math.max(0, Math.min(maxScroll, this.scrollRowOffset + dir));
+    if (nextScroll === this.scrollRowOffset) {
+      return;
+    }
+    this.scrollRowOffset = nextScroll;
+    const selectedRow = Math.floor(this.selectedIndex / this.gridColumns);
+    if (selectedRow < this.scrollRowOffset) {
+      const targetRow = this.scrollRowOffset;
+      const col = this.selectedIndex % this.gridColumns;
+      this.selectedIndex = Math.min(this.games.length - 1, targetRow * this.gridColumns + col);
+    } else if (selectedRow >= this.scrollRowOffset + this.gridVisibleRows) {
+      const targetRow = this.scrollRowOffset + this.gridVisibleRows - 1;
+      const col = this.selectedIndex % this.gridColumns;
+      this.selectedIndex = Math.min(this.games.length - 1, targetRow * this.gridColumns + col);
+    }
+    this.dismissErrorBanner();
+    this.updateSelectionVisuals();
+    this.sounds.playMove();
+  };
 
   constructor(
     private readonly games: readonly GameModule[],
@@ -460,10 +498,18 @@ export class LauncherScene extends Scene {
       card.pointerClick.resetPointer();
     }
     this.lastGamepadConnected = null;
+    if (typeof window !== "undefined" && !this.wheelListenerAttached) {
+      window.addEventListener("wheel", this.handleWheel, { passive: true });
+      this.wheelListenerAttached = true;
+    }
     this.updateSelectionVisuals();
   }
 
   override onDeactivate(): void {
+    if (typeof window !== "undefined" && this.wheelListenerAttached) {
+      window.removeEventListener("wheel", this.handleWheel);
+      this.wheelListenerAttached = false;
+    }
     this.launchToken += 1;
     this.isLaunching = false;
     this.dismissErrorBanner();
@@ -482,6 +528,7 @@ export class LauncherScene extends Scene {
     this.indicatorGraphic = null;
     this.buildStampGraphic = null;
     this.lastGamepadConnected = null;
+    this.scrollRowOffset = 0;
     this.visualsBuilt = false;
     this.clear(false);
     flushSceneQueries(this);
@@ -524,24 +571,36 @@ export class LauncherScene extends Scene {
     this.statusPillActor = statusPill;
     this.add(statusPill);
 
-    // Adaptive card grid layout
+    // Adaptive card grid layout (3-row vertical scroll window for 10+ games)
     const columns = Math.min(GRID_COLUMNS, Math.max(1, this.games.length));
-    const rows = Math.max(1, Math.ceil(this.games.length / columns));
+    const totalRows = Math.max(1, Math.ceil(this.games.length / columns));
+    const visibleRows = Math.min(MAX_VISIBLE_ROWS, totalRows);
     const availableHeight = height - GRID_BOTTOM_MARGIN - GRID_TOP_Y;
     const cardWidth = columns <= 2 ? 420 : 366;
     const cardGapX = columns <= 2 ? 48 : 32;
-    const cardGapY = rows > 1 ? 22 : 40;
+    const cardGapY = visibleRows > 1 ? 22 : 40;
     const defaultCardHeight = columns <= 2 ? 368 : 344;
     const cardHeight =
-      rows > 1
-        ? Math.min(defaultCardHeight, Math.floor((availableHeight - (rows - 1) * cardGapY) / rows))
+      visibleRows > 1
+        ? Math.min(
+            defaultCardHeight,
+            Math.floor((availableHeight - (visibleRows - 1) * cardGapY) / visibleRows),
+          )
         : defaultCardHeight;
 
     const layout = computeCardLayout(cardWidth, cardHeight);
     const totalWidth = columns * cardWidth + (columns - 1) * cardGapX;
-    const totalHeight = rows * cardHeight + (rows - 1) * cardGapY;
+    const totalHeight = visibleRows * cardHeight + (visibleRows - 1) * cardGapY;
     const startX = (width - totalWidth) / 2 + cardWidth / 2;
     const startY = GRID_TOP_Y + (availableHeight - totalHeight) / 2 + cardHeight / 2;
+
+    this.gridColumns = columns;
+    this.gridTotalRows = totalRows;
+    this.gridVisibleRows = visibleRows;
+    this.gridStartX = startX;
+    this.gridStartY = startY;
+    this.gridStepX = cardWidth + cardGapX;
+    this.gridStepY = cardHeight + cardGapY;
 
     for (let i = 0; i < this.games.length; i += 1) {
       const game = this.games[i];
@@ -573,22 +632,25 @@ export class LauncherScene extends Scene {
     this.focusOverlayActor = focusOverlay;
     this.add(focusOverlay);
 
-    // Centered pagination / selection pill indicator below the cards
+    // Centered pagination / selection pill indicator below the cards (with scroll chevrons when > 3 rows)
     if (this.games.length > 1) {
-      const indicatorWidth = Math.max(120, this.games.length * 44);
+      const scrollable = totalRows > MAX_VISIBLE_ROWS;
+      const activeW = scrollable ? 30 : 34;
+      const inactiveW = scrollable ? 8 : 9;
+      const dotH = 8;
+      const gap = scrollable ? 10 : 12;
+      const chevronSpace = scrollable ? 56 : 0;
+      const dotsTotalW =
+        activeW + (this.games.length - 1) * inactiveW + (this.games.length - 1) * gap;
+      const indicatorWidth = Math.max(120, dotsTotalW + chevronSpace + 24);
       const indicatorHeight = 20;
       const indicatorGraphic = createCrispCanvas({
         width: indicatorWidth,
         height: indicatorHeight,
         cache: true,
         draw: (ctx: CanvasRenderingContext2D) => {
-          const activeW = 34;
-          const inactiveW = 9;
-          const dotH = 8;
-          const gap = 12;
-          const total =
-            activeW + (this.games.length - 1) * inactiveW + (this.games.length - 1) * gap;
-          let cursorX = (indicatorWidth - total) / 2;
+          const dotsStartX = (indicatorWidth - dotsTotalW) / 2;
+          let cursorX = dotsStartX;
           const cy = (indicatorHeight - dotH) / 2;
 
           for (let i = 0; i < this.games.length; i += 1) {
@@ -599,11 +661,38 @@ export class LauncherScene extends Scene {
             ctx.fill();
             cursorX += segW + gap;
           }
+
+          if (scrollable) {
+            const canScrollUp = this.scrollRowOffset > 0;
+            const canScrollDown = this.scrollRowOffset + this.gridVisibleRows < this.gridTotalRows;
+            const midY = indicatorHeight / 2;
+
+            // Up chevron (▲) on left
+            const leftX = dotsStartX - 18;
+            ctx.beginPath();
+            ctx.moveTo(leftX, midY - 4);
+            ctx.lineTo(leftX - 5, midY + 3);
+            ctx.lineTo(leftX + 5, midY + 3);
+            ctx.closePath();
+            ctx.fillStyle = canScrollUp ? XBOX_THEME.greenBright : "rgba(71, 85, 105, 0.45)";
+            ctx.fill();
+
+            // Down chevron (▼) on right
+            const rightX = dotsStartX + dotsTotalW + 18;
+            ctx.beginPath();
+            ctx.moveTo(rightX, midY + 4);
+            ctx.lineTo(rightX - 5, midY - 3);
+            ctx.lineTo(rightX + 5, midY - 3);
+            ctx.closePath();
+            ctx.fillStyle = canScrollDown ? XBOX_THEME.greenBright : "rgba(71, 85, 105, 0.45)";
+            ctx.fill();
+          }
         },
       });
       this.indicatorGraphic = indicatorGraphic;
 
       const indicatorActor = new Actor({
+        name: "launcher-pagination-indicator",
         pos: vec(width / 2, height - 52),
         width: indicatorWidth,
         height: indicatorHeight,
@@ -723,6 +812,7 @@ export class LauncherScene extends Scene {
     card.addChild(previewActor);
 
     const pointerClick = bindPointerClick(card, {
+      isEnabled: () => this.isCardVisible(index),
       onHover: () => {
         if (this.isLaunching) {
           return;
@@ -747,7 +837,13 @@ export class LauncherScene extends Scene {
       },
     });
 
-    return { root: card, pointerClick };
+    return { root: card, preview: previewActor, pointerClick };
+  }
+
+  private isCardVisible(index: number): boolean {
+    const row = Math.floor(index / this.gridColumns);
+    const localRow = row - this.scrollRowOffset;
+    return localRow >= 0 && localRow < this.gridVisibleRows;
   }
 
   private showErrorBanner(gameTitle: string): void {
@@ -770,14 +866,42 @@ export class LauncherScene extends Scene {
   }
 
   private updateSelectionVisuals(): void {
+    const selectedRow = Math.floor(this.selectedIndex / this.gridColumns);
+    const maxScroll = Math.max(0, this.gridTotalRows - this.gridVisibleRows);
+    if (selectedRow < this.scrollRowOffset) {
+      this.scrollRowOffset = selectedRow;
+    } else if (selectedRow >= this.scrollRowOffset + this.gridVisibleRows) {
+      this.scrollRowOffset = selectedRow - this.gridVisibleRows + 1;
+    }
+    this.scrollRowOffset = Math.max(0, Math.min(maxScroll, this.scrollRowOffset));
+
     let selectedCard: CardVisual | null = null;
     for (let i = 0; i < this.cards.length; i += 1) {
       const card = this.cards[i];
       if (!card) {
         continue;
       }
+      const col = i % this.gridColumns;
+      const row = Math.floor(i / this.gridColumns);
+      const localRow = row - this.scrollRowOffset;
+      const visible = localRow >= 0 && localRow < this.gridVisibleRows;
+
+      if (visible) {
+        card.root.pos.setTo(
+          this.gridStartX + col * this.gridStepX,
+          this.gridStartY + localRow * this.gridStepY,
+        );
+        card.root.graphics.isVisible = true;
+        card.preview.graphics.isVisible = true;
+      } else {
+        card.root.pos.setTo(HIDDEN_CARD_POS, HIDDEN_CARD_POS);
+        card.root.graphics.isVisible = false;
+        card.preview.graphics.isVisible = false;
+        card.pointerClick.resetPointer();
+      }
+
       const isSelected = i === this.selectedIndex;
-      if (isSelected) {
+      if (isSelected && visible) {
         card.root.scale.setTo(1.035, 1.035);
         selectedCard = card;
       } else {

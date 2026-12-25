@@ -1,4 +1,5 @@
 import {
+  Actor,
   Canvas,
   EventEmitter,
   PointerButton,
@@ -675,6 +676,173 @@ describe("LauncherScene navigation & selection", () => {
     expect(descLines.length).toBeGreaterThanOrEqual(2);
     expect(descLines.length).toBeLessThanOrEqual(3);
     expect(descLines.join(" ")).toContain("boss encounters.");
+  });
+
+  it("uses a 3-row vertical scrolling viewport for 10+ games with full-height cards, scroll chevrons, and offscreen pointer gating", () => {
+    const elevenGames: readonly GameModule[] = Array.from({ length: 11 }, (_, idx) => ({
+      id: `game-${String(idx + 1)}`,
+      title: `Title ${String(idx + 1)}`,
+      description:
+        "Bullet-hell dungeon action with dodge rolls, flipped tables, blanks, chests, shops, and Chamber bosses.",
+      previewImage: "data:image/svg+xml,<svg/>",
+      createScene: () => new Scene(),
+    }));
+    const input = createControllableInput({ gamepadConnected: false });
+    const sounds = new UiSoundPlayer(() => null);
+    const onLaunchGame = vi.fn().mockResolvedValue(undefined);
+    const previewImages = new Map<string, ImageSource>(
+      elevenGames.map((game) => [
+        game.id,
+        {
+          isLoaded: true,
+          toSprite: () => new Rectangle({ width: 320, height: 180 }),
+        } as unknown as ImageSource,
+      ]),
+    );
+    const launcher = new LauncherScene(
+      elevenGames,
+      input.reader,
+      previewImages,
+      sounds,
+      undefined,
+      onLaunchGame,
+    );
+    const { engine } = createFakeEngine();
+    launcher.onInitialize(engine);
+    launcher.onActivate();
+
+    const cardActors = launcher.actors.filter((actor) => actor.z === 1 || actor.z === 3);
+    expect(cardActors).toHaveLength(11);
+
+    // Rows 1..3 (indices 0..8) are visible at crisp full 3x3 height (~150px) inside safe bounds
+    for (let i = 0; i < 9; i += 1) {
+      const card = cardActors[i];
+      expect(card).toBeDefined();
+      expect(card?.graphics.isVisible).toBe(true);
+      expect(card?.height).toBeGreaterThanOrEqual(148);
+      expect((card?.pos.y ?? 0) - (card?.height ?? 0) / 2).toBeGreaterThanOrEqual(112);
+      expect((card?.pos.y ?? 0) + (card?.height ?? 0) / 2).toBeLessThanOrEqual(654);
+      const previewChild = card?.children[0];
+      expect(previewChild).toBeInstanceOf(Actor);
+      if (previewChild instanceof Actor) {
+        expect(previewChild.graphics.isVisible).toBe(true);
+      }
+    }
+
+    // Row 4 (indices 9..10) starts hidden & parked offscreen
+    for (let i = 9; i < 11; i += 1) {
+      const card = cardActors[i];
+      expect(card?.graphics.isVisible).toBe(false);
+      expect(card?.pos.y).toBeLessThan(-1000);
+      const previewChild = card?.children[0];
+      if (previewChild instanceof Actor) {
+        expect(previewChild.graphics.isVisible).toBe(false);
+      }
+    }
+
+    // Offscreen pointer gating: hovering or clicking hidden card 9 does NOT change selection or launch
+    const hiddenCard = cardActors[9];
+    hiddenCard?.emit("pointerenter", {} as never);
+    hiddenCard?.emit("pointerdown", {
+      button: PointerButton.Left,
+      pointerType: PointerType.Mouse,
+    } as never);
+    hiddenCard?.emit("pointerup", {
+      button: PointerButton.Left,
+      pointerType: PointerType.Mouse,
+    } as never);
+    expect(cardActors[0]?.z).toBe(3);
+    expect(onLaunchGame).not.toHaveBeenCalled();
+
+    // Render pagination indicator canvas at top scroll (down chevron active)
+    const indicatorActor = launcher.actors.find(
+      (actor) => actor.name === "launcher-pagination-indicator",
+    );
+    expect(indicatorActor).toBeDefined();
+    const indicatorGraphic = indicatorActor?.graphics.current;
+    expect(indicatorGraphic).toBeInstanceOf(Canvas);
+    if (indicatorGraphic instanceof Canvas) {
+      expect(() => {
+        indicatorGraphic.execute(createMockContext2D());
+      }).not.toThrow();
+    }
+
+    // Navigate down 3 rows (0 -> 3 -> 6 -> 9) to scroll viewport to Row 2..4
+    for (let step = 0; step < 3; step += 1) {
+      input.setJustPressed({ down: true });
+      launcher.onPreUpdate(engine);
+    }
+
+    // Now Row 1 (0..2) is hidden offscreen, and Row 2..4 (3..10) are visible
+    for (let i = 0; i < 3; i += 1) {
+      expect(cardActors[i]?.graphics.isVisible).toBe(false);
+      expect(cardActors[i]?.pos.y).toBeLessThan(-1000);
+    }
+    for (let i = 3; i < 11; i += 1) {
+      const card = cardActors[i];
+      expect(card?.graphics.isVisible).toBe(true);
+      expect((card?.pos.y ?? 0) - (card?.height ?? 0) / 2).toBeGreaterThanOrEqual(112);
+      expect((card?.pos.y ?? 0) + (card?.height ?? 0) / 2).toBeLessThanOrEqual(654);
+    }
+    expect(cardActors[9]?.z).toBe(3);
+
+    // Render pagination indicator canvas at bottom scroll (up chevron active)
+    if (indicatorGraphic instanceof Canvas) {
+      expect(() => {
+        indicatorGraphic.execute(createMockContext2D());
+      }).not.toThrow();
+    }
+
+    // Move right to card 10 (11th game) and click to launch
+    input.setJustPressed({ right: true });
+    launcher.onPreUpdate(engine);
+    expect(cardActors[10]?.z).toBe(3);
+    cardActors[10]?.emit("pointerdown", {
+      button: PointerButton.Left,
+      pointerType: PointerType.Mouse,
+    } as never);
+    cardActors[10]?.emit("pointerup", {
+      button: PointerButton.Left,
+      pointerType: PointerType.Mouse,
+    } as never);
+    expect(onLaunchGame).toHaveBeenCalledWith(elevenGames[10], engine);
+
+    // Mouse wheel scrolls up to reveal Row 1 and back down to reveal Row 4, cleaning up on deactivate
+    const wheelListeners: ((e: WheelEvent) => void)[] = [];
+    const origWindow = globalThis.window;
+    const mockWin = {
+      addEventListener: vi.fn((type: string, cb: (e: WheelEvent) => void) => {
+        if (type === "wheel") wheelListeners.push(cb);
+      }),
+      removeEventListener: vi.fn(),
+    };
+    Object.defineProperty(globalThis, "window", { configurable: true, value: mockWin });
+    try {
+      launcher.onDeactivate();
+      launcher.onActivate();
+      expect(mockWin.addEventListener).toHaveBeenCalledWith("wheel", expect.any(Function), {
+        passive: true,
+      });
+      const wheelCards = launcher.actors.filter((actor) => actor.z === 1 || actor.z === 3);
+      // On card 10 (row 3), wheel up reveals row 0 (card 0)
+      wheelListeners[0]?.({ deltaY: -120 } as WheelEvent);
+      expect(wheelCards[0]?.graphics.isVisible).toBe(true);
+      // Wheel down reveals row 3 (card 10) again
+      wheelListeners[0]?.({ deltaY: 120 } as WheelEvent);
+      expect(wheelCards[10]?.graphics.isVisible).toBe(true);
+      launcher.onDeactivate();
+      expect(mockWin.removeEventListener).toHaveBeenCalledWith("wheel", expect.any(Function));
+    } finally {
+      Object.defineProperty(globalThis, "window", { configurable: true, value: origWindow });
+    }
+
+    // Deactivating and re-activating resets scroll offset cleanly back to row 0
+    launcher.onActivate();
+    input.setJustPressed({ up: true });
+    launcher.onPreUpdate(engine);
+    // Focus stays valid and visible after rebuild
+    const rebuiltCards = launcher.actors.filter((actor) => actor.z === 1 || actor.z === 3);
+    expect(rebuiltCards.some((card) => card.z === 3 && card.graphics.isVisible)).toBe(true);
   });
 
   it("formats web and UWP build stamps and updates the launcher watermark when host-info arrives", () => {
