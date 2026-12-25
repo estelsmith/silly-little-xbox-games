@@ -394,6 +394,7 @@ export class ToxicCommandoSimulation {
     this.stepCrates(dt);
     this.stepNestsAndSpawners(dt);
     this.stepEnemies(dt);
+    this.pruneExcessCorpses();
     this.stepMissionObjectives(dt);
 
     if (this.player.hp <= 0 && !this.godMode) {
@@ -2590,7 +2591,6 @@ export class ToxicCommandoSimulation {
       if (roadkill) this.stats.roadkills += 1;
       if (melee) this.stats.meleeKills += 1;
       this.emit({ type: "enemy-killed", kind: enemy.kind, roadkill });
-      this.pruneExcessCorpses();
 
       if (enemy.kind === "nuker") {
         this.triggerAreaExplosion(enemy.x, 1.1, enemy.z, 5.5, 95, "nuker", "#FF3B1F", true);
@@ -2811,7 +2811,6 @@ export class ToxicCommandoSimulation {
           enemy.deathDurationSec = 0.52;
           enemy.deathFallDir = enemy.id % 2 === 0 ? -1 : 1;
           enemy.ragdollSec = CORPSE_LIFETIME_SEC;
-          this.pruneExcessCorpses();
           this.triggerAreaExplosion(enemy.x, 1.1, enemy.z, 5.5, 95, "nuker", "#FF3B1F", true);
           continue;
         }
@@ -2930,22 +2929,27 @@ export class ToxicCommandoSimulation {
     return enemy;
   }
 
+  /** Runs once per step: removing corpses mid-damage-loop would skip the next living enemy. */
   private pruneExcessCorpses(): void {
     let corpseCount = 0;
-    let oldestIdx = -1;
-    let oldestElapsed = -1;
-    for (let i = 0; i < this.enemies.length; i += 1) {
-      const e = this.enemies[i];
-      if (!e || e.alive || e.kind === "slob-boss") {
-        continue;
-      }
-      corpseCount += 1;
-      if (e.deathElapsedSec > oldestElapsed) {
-        oldestElapsed = e.deathElapsedSec;
-        oldestIdx = i;
+    for (const enemy of this.enemies) {
+      if (!enemy.alive && enemy.kind !== "slob-boss") {
+        corpseCount += 1;
       }
     }
-    if (corpseCount > MAX_ZOMBIE_CORPSES && oldestIdx >= 0) {
+    for (; corpseCount > MAX_ZOMBIE_CORPSES; corpseCount -= 1) {
+      let oldestIdx = -1;
+      let oldestElapsed = -1;
+      for (let i = 0; i < this.enemies.length; i += 1) {
+        const enemy = this.enemies[i];
+        if (!enemy || enemy.alive || enemy.kind === "slob-boss") {
+          continue;
+        }
+        if (enemy.deathElapsedSec > oldestElapsed) {
+          oldestElapsed = enemy.deathElapsedSec;
+          oldestIdx = i;
+        }
+      }
       this.enemies.splice(oldestIdx, 1);
     }
   }

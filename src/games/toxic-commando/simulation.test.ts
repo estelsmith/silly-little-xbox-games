@@ -835,6 +835,48 @@ describe("ToxicCommandoSimulation", () => {
     expect(deadCount).toBeLessThanOrEqual(MAX_ZOMBIE_CORPSES);
   });
 
+  it("hits every zombie in an area attack while the corpse cap is full", () => {
+    const sim = new ToxicCommandoSimulation("strike", 110);
+    sim.startMission();
+    sim.godMode = true;
+    sim.enemies = [];
+    sim.barrels = [];
+    sim.setVehiclePose(0, -56, 0, 0);
+    sim.setInVehicle(true);
+
+    const spawnAt = (x: number, z: number) => {
+      sim.spawnHordeAround(x, z, 1, false);
+      const zombie = sim.enemies.at(-1);
+      if (!zombie) throw new Error("Expected a spawned zombie.");
+      zombie.x = x;
+      zombie.z = z;
+      return zombie;
+    };
+
+    const corpses = Array.from({ length: MAX_ZOMBIE_CORPSES }, (_, index) => {
+      const corpse = spawnAt(0, -20);
+      corpse.alive = false;
+      corpse.hp = 0;
+      corpse.ragdollSec = CORPSE_LIFETIME_SEC - 5;
+      corpse.deathElapsedSec = 5 + (MAX_ZOMBIE_CORPSES - index) * 0.01;
+      return corpse;
+    });
+    const horde = Array.from({ length: 6 }, (_, index) => {
+      const zombie = spawnAt(-3 + index * 1.2, -51);
+      zombie.hp = 1;
+      return zombie;
+    });
+
+    const events = sim.step(FIXED_DT, emptyInput({ empPressed: true }));
+
+    expect(events.some((event) => event.type === "emp-blast")).toBe(true);
+    expect(horde.map((zombie) => zombie.alive)).toEqual(horde.map(() => false));
+
+    // The six oldest corpses make room for the six fresh ones.
+    expect(sim.enemies).toHaveLength(MAX_ZOMBIE_CORPSES);
+    expect(sim.enemies).toEqual([...corpses.slice(horde.length), ...horde]);
+  });
+
   it("lets the player grab one clip for only the equipped gun from the Maverick tailgate ammo box every 30s", () => {
     const sim = new ToxicCommandoSimulation("strike", 109);
     sim.startMission();
