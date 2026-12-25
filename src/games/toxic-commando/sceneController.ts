@@ -1,0 +1,1643 @@
+import { UniversalCamera } from "@babylonjs/core/Cameras/universalCamera";
+import { Vector3 } from "@babylonjs/core/Maths/math.vector";
+import type { Scene } from "@babylonjs/core/scene";
+import type { GameDebugHandle } from "../../shared/debug.ts";
+import type { InputSnapshot } from "../../shared/input.ts";
+import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
+import { getSafeStorage, type StorageLike } from "../../shared/storage.ts";
+import type { CustomGameContext } from "../../shared/types.ts";
+import { ToxicCommandoAudio } from "./audio.ts";
+import {
+  CLASS_ORDER,
+  FIXED_DT,
+  GAME_ID,
+  GAME_TITLE,
+  PLAYER_EYE_HEIGHT,
+  WEAPON_ORDER,
+} from "./constants.ts";
+import { ToxicEntitiesRenderer } from "./entities3d.ts";
+import { ToxicCommandoHud } from "./hud.ts";
+import { ToxicModelCatalog } from "./modelCatalog.ts";
+import { ToxicCommandoSimulation } from "./simulation.ts";
+import { loadProgress, recordMissionResult, saveProgress } from "./storage.ts";
+import type {
+  CommandoClassId,
+  InputDisplayMode,
+  MissionStage,
+  PersistentProgress,
+  SimEvent,
+  SimInputFrame,
+  ToxicHudActions,
+  WeaponId,
+} from "./types.ts";
+import { ToxicViewmodelRenderer } from "./viewmodels.ts";
+import { ToxicWorldRenderer } from "./worldBuilder.ts";
+
+const BASE_FPS_FOV = 0.96;
+const ADS_FPS_FOV = 0.62;
+const VEHICLE_CHASE_FOV = 1.0;
+
+const MOUSE_LOOK_SENSITIVITY = 0.0024;
+const STICK_YAW_RATE = 2.35;
+const STICK_PITCH_RATE = 1.75;
+const ADS_LOOK_MULT = 0.56;
+
+const TITLE_LOOK_TARGET = new Vector3(3.8, 1.45, -52.5);
+const CHASE_DISTANCE = 9.2;
+const CHASE_HEIGHT = 4.1;
+
+interface DebugCameraOverride {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly yaw: number;
+  readonly pitch: number;
+  readonly fov: number;
+}
+
+export interface ToxicCameraDebugState {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly yaw: number;
+  readonly pitch: number;
+  readonly fov: number;
+}
+
+export interface ToxicCommandoSceneControllerOptions {
+  readonly scene: Scene;
+  readonly canvas: HTMLCanvasElement;
+  readonly container: HTMLElement;
+  readonly context: CustomGameContext;
+  readonly fittedWidth: number;
+  readonly fittedHeight: number;
+  readonly modelLoader?: ModelContainerLoader;
+  readonly storage?: StorageLike | null;
+  readonly startInTitle?: boolean;
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+function wrapAngleRad(angle: number): number {
+  if (!Number.isFinite(angle)) {
+    return 0;
+  }
+  let a = angle;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+function lerpAngle(current: number, target: number, alpha: number): number {
+  return wrapAngleRad(current + wrapAngleRad(target - current) * alpha);
+}
+
+function isCommandoClassId(value: unknown): value is CommandoClassId {
+  return typeof value === "string" && (CLASS_ORDER as readonly string[]).includes(value);
+}
+
+function isMissionStage(value: unknown): value is MissionStage {
+  return value === "nests" || value === "boss" || value === "extraction";
+}
+
+function isWeaponId(value: unknown): value is WeaponId {
+  return typeof value === "string" && (WEAPON_ORDER as readonly string[]).includes(value);
+}
+
+function exitPointerLockIfOwned(canvas: HTMLCanvasElement): void {
+  if (typeof document === "undefined") {
+    return;
+  }
+  try {
+    if (document.pointerLockElement === canvas && typeof document.exitPointerLock === "function") {
+      document.exitPointerLock();
+    }
+  } catch {
+    // Ignore pointer lock exit errors in headless environments
+  }
+}
+
+type MutableSimInputFrame = {
+  -readonly [K in keyof SimInputFrame]: SimInputFrame[K];
+};
+
+function createEmptySimInput(): MutableSimInputFrame {
+  return {
+    moveX: 0,
+    moveY: 0,
+    aimDeltaYaw: 0,
+    aimDeltaPitch: 0,
+    fireHeld: false,
+    adsHeld: false,
+    sprintHeld: false,
+    winchHeld: false,
+    jumpPressed: false,
+    meleePressed: false,
+    interactOrReloadPressed: false,
+    cycleWeaponPressed: false,
+    selectWeapon: null,
+    grenadePressed: false,
+    skillPressed: false,
+    empPressed: false,
+  };
+}
+
+export class ToxicCommandoSceneController {
+  public readonly camera: UniversalCamera;
+  public readonly sim: ToxicCommandoSimulation;
+  public readonly catalog: ToxicModelCatalog;
+  public readonly worldRenderer: ToxicWorldRenderer;
+  public readonly entitiesRenderer: ToxicEntitiesRenderer;
+  public readonly viewmodelRenderer: ToxicViewmodelRenderer;
+  public readonly audio: ToxicCommandoAudio;
+  public readonly hud: ToxicCommandoHud;
+
+  private readonly canvas: HTMLCanvasElement;
+  private readonly container: HTMLElement;
+  private readonly context: CustomGameContext;
+  private readonly storage: StorageLike | null;
+
+  private progress: PersistentProgress;
+  private isPaused = false;
+  private frozen = false;
+  private debugPanelPaused = false;
+  private suppressContinuousAudio = false;
+  private debugInputModeOverride: InputDisplayMode | null = null;
+  private debugCameraOverride: DebugCameraOverride | null = null;
+
+  private focusIndex = 0;
+  private postTransitionGuardFrames = 0;
+  private pauseInputGuardFrames = 0;
+  private gameOverGuardSec = 0;
+  private fireLatchActive = false;
+  private pendingMouseYaw = 0;
+  private pendingMousePitch = 0;
+  private pendingWheelWeaponDelta: -1 | 0 | 1 = 0;
+
+  private wasPointerLocked = false;
+  private intentionalPointerUnlock = false;
+  private pointerLockBlocked = false;
+  private returnedToLauncher = false;
+  private disposed = false;
+
+  private titleOrbitPhase = 0;
+  private currentFov = BASE_FPS_FOV;
+  private chaseYaw = 0;
+  private chaseInitialized = false;
+  private shakeTime = 0;
+  private shakeIntensity = 0;
+  private lastWorldRevision = -1;
+
+  private readonly chaseTargetScratch = new Vector3();
+  private readonly emptySimInput: SimInputFrame = createEmptySimInput();
+  private readonly playingSimInputScratch: MutableSimInputFrame = createEmptySimInput();
+
+  private readonly handleCanvasPointerDown: (event: MouseEvent) => void;
+  private readonly handleCanvasWheel: (event: WheelEvent) => void;
+  private readonly handlePointerLockChange: () => void;
+  private readonly handlePointerLockError: () => void;
+  private readonly handleDocumentMouseMove: (event: MouseEvent) => void;
+
+  constructor(options: ToxicCommandoSceneControllerOptions) {
+    this.canvas = options.canvas;
+    this.container = options.container;
+    this.context = options.context;
+    this.storage = options.storage !== undefined ? options.storage : getSafeStorage();
+    this.progress = loadProgress(this.storage);
+
+    // Keep RMB mapped to triggerLeft (ADS on foot / Steel Winch in Maverick), restored on dispose
+    this.context.input.setMouseRightAsTriggerLeft?.(true);
+
+    // 1. UniversalCamera with all default Babylon inputs disabled
+    this.camera = new UniversalCamera(
+      "toxic-commando-camera",
+      new Vector3(1.5, 3.1, -65.2),
+      options.scene,
+    );
+    this.camera.inputs.clear();
+    this.camera.minZ = 0.08;
+    this.camera.maxZ = 240;
+    this.camera.fov = BASE_FPS_FOV;
+    options.scene.activeCamera = this.camera;
+
+    // 2. Simulation, audio, 3D model catalog, world, entities & viewmodels
+    this.sim = new ToxicCommandoSimulation(this.progress.selectedClass);
+    if (options.startInTitle === false) {
+      this.sim.startMission(this.progress.selectedClass);
+    }
+    this.lastWorldRevision = this.sim.worldRevision;
+    this.chaseYaw = this.sim.vehicle.yaw;
+
+    this.audio = new ToxicCommandoAudio(this.context.getAudioContext);
+
+    this.catalog = new ToxicModelCatalog(options.scene, {
+      ...(options.modelLoader ? { loader: options.modelLoader } : {}),
+      onAllLoaded: () => {
+        if (this.disposed) {
+          return;
+        }
+        this.worldRenderer.rebuildFromModels();
+        this.entitiesRenderer.rebuildFromModels();
+        this.viewmodelRenderer.rebuildFromModels();
+      },
+    });
+
+    this.worldRenderer = new ToxicWorldRenderer(options.scene, this.sim.world, this.catalog);
+    this.entitiesRenderer = new ToxicEntitiesRenderer(options.scene, this.catalog);
+    this.viewmodelRenderer = new ToxicViewmodelRenderer(options.scene, this.camera, this.catalog);
+
+    // 3. DOM HUD wiring
+    const hudActions: ToxicHudActions = {
+      onSelectClass: (classId) => {
+        this.audio.unlock();
+        this.selectClass(classId, true);
+      },
+      onStartMission: () => {
+        this.audio.unlock();
+        this.audio.playUiConfirm();
+        this.startMission();
+      },
+      onResume: () => {
+        this.audio.unlock();
+        this.audio.playUiConfirm();
+        this.setPaused(false);
+      },
+      onRestart: () => {
+        this.audio.unlock();
+        this.audio.playUiConfirm();
+        this.startMission();
+      },
+      onReturnToTitle: () => {
+        this.audio.unlock();
+        this.audio.playUiBack();
+        this.returnToTitle();
+      },
+      onReturnToLauncher: () => {
+        this.audio.unlock();
+        // runtimeShell.returnToLauncher() plays the shared back sound cleanly
+        this.triggerReturnToLauncher();
+      },
+    };
+    this.hud = new ToxicCommandoHud(options.container, hudActions);
+    this.hud.resize(options.fittedWidth, options.fittedHeight);
+
+    this.wasPointerLocked = this.isPointerLocked();
+
+    // 4. Pointer lock & mouse look handlers (removed strictly in dispose())
+    this.handleCanvasPointerDown = (event: MouseEvent): void => {
+      if (event.button !== 0 || !this.canAcquirePointerLock()) {
+        return;
+      }
+      this.audio.unlock();
+      if (!this.isPointerLocked()) {
+        this.requestCanvasPointerLock();
+      }
+    };
+
+    this.handleCanvasWheel = (event: WheelEvent): void => {
+      if (
+        this.sim.mode !== "playing" ||
+        this.isPaused ||
+        this.debugPanelPaused ||
+        this.sim.player.inVehicle
+      ) {
+        return;
+      }
+      if (event.deltaY > 0) {
+        this.pendingWheelWeaponDelta = 1;
+      } else if (event.deltaY < 0) {
+        this.pendingWheelWeaponDelta = -1;
+      }
+    };
+
+    this.handlePointerLockError = (): void => {
+      this.pointerLockBlocked = true;
+      this.fireLatchActive = false;
+    };
+
+    this.handlePointerLockChange = (): void => {
+      const locked = this.isPointerLocked();
+      if (this.wasPointerLocked && !locked) {
+        const shouldIgnore =
+          this.intentionalPointerUnlock ||
+          this.debugPanelPaused ||
+          this.frozen ||
+          this.isPaused ||
+          this.sim.mode !== "playing";
+        this.intentionalPointerUnlock = false;
+        if (!shouldIgnore) {
+          // Guard 1 frame so an Escape keypress that released pointer lock cannot immediately unpause
+          this.pauseInputGuardFrames = 1;
+          this.setPaused(true);
+        }
+      } else if (locked) {
+        this.intentionalPointerUnlock = false;
+        this.pointerLockBlocked = false;
+      }
+      this.wasPointerLocked = locked;
+    };
+
+    this.handleDocumentMouseMove = (event: MouseEvent): void => {
+      if (
+        !this.isPointerLocked() ||
+        this.sim.mode !== "playing" ||
+        this.isPaused ||
+        this.debugPanelPaused ||
+        this.frozen
+      ) {
+        return;
+      }
+      const dx = event.movementX;
+      const dy = event.movementY;
+      if (!Number.isFinite(dx) || !Number.isFinite(dy)) {
+        return;
+      }
+      const adsScale =
+        !this.sim.player.inVehicle && this.sim.player.adsBlend > 0.35 ? ADS_LOOK_MULT : 1;
+      this.pendingMouseYaw += dx * MOUSE_LOOK_SENSITIVITY * adsScale;
+      this.pendingMousePitch += dy * MOUSE_LOOK_SENSITIVITY * adsScale;
+    };
+
+    if (typeof this.canvas.addEventListener === "function") {
+      this.canvas.addEventListener("pointerdown", this.handleCanvasPointerDown);
+      this.canvas.addEventListener("wheel", this.handleCanvasWheel, { passive: true });
+    }
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      document.addEventListener("pointerlockchange", this.handlePointerLockChange);
+      document.addEventListener("pointerlockerror", this.handlePointerLockError);
+      document.addEventListener("mousemove", this.handleDocumentMouseMove);
+    }
+
+    // 5. Register GameDebugHandle
+    this.context.debug?.register(this.createDebugHandle());
+
+    // 6. Initial synchronous scene + HUD sync
+    this.syncVisualsAndHud(0);
+  }
+
+  private isPointerLocked(): boolean {
+    return typeof document !== "undefined" && document.pointerLockElement === this.canvas;
+  }
+
+  private canAcquirePointerLock(): boolean {
+    return this.sim.mode === "playing" && !this.isPaused && !this.debugPanelPaused && !this.frozen;
+  }
+
+  private getActiveInputMode(): InputDisplayMode {
+    if (this.debugInputModeOverride !== null) {
+      return this.debugInputModeOverride;
+    }
+    const activeBinding = this.context.input.getLastActiveBinding?.();
+    if (activeBinding) {
+      return activeBinding.kind === "gamepad" ? "xbox" : "keyboard-mouse";
+    }
+    return this.context.input.getSnapshot().gamepadConnected ? "xbox" : "keyboard-mouse";
+  }
+
+  private releasePointerLock(): void {
+    if (this.isPointerLocked()) {
+      this.intentionalPointerUnlock = true;
+      exitPointerLockIfOwned(this.canvas);
+    }
+  }
+
+  private requestCanvasPointerLock(): void {
+    if (!this.canAcquirePointerLock()) {
+      return;
+    }
+    if (
+      typeof document !== "undefined" &&
+      document.pointerLockElement !== this.canvas &&
+      typeof this.canvas.requestPointerLock === "function"
+    ) {
+      if (!this.pointerLockBlocked) {
+        // Latch firing until triggerRight / LMB is released so acquiring pointer lock never shoots
+        this.fireLatchActive = true;
+      }
+      try {
+        const result: unknown = this.canvas.requestPointerLock();
+        if (result && typeof (result as Promise<void>).then === "function") {
+          void (result as Promise<void>).then(
+            () => {
+              if (this.disposed || !this.canAcquirePointerLock()) {
+                if (!this.disposed) {
+                  this.intentionalPointerUnlock = true;
+                }
+                exitPointerLockIfOwned(this.canvas);
+                return;
+              }
+              this.pointerLockBlocked = false;
+            },
+            () => {
+              if (!this.disposed) {
+                this.pointerLockBlocked = true;
+                this.fireLatchActive = false;
+              }
+            },
+          );
+        }
+      } catch {
+        this.pointerLockBlocked = true;
+        this.fireLatchActive = false;
+      }
+    }
+  }
+
+  private selectClass(classId: CommandoClassId, playSound = false): void {
+    if (this.sim.classId !== classId) {
+      this.sim.setClass(classId);
+      this.progress = { ...this.progress, selectedClass: classId };
+      saveProgress(this.storage, this.progress);
+      if (playSound) {
+        this.audio.playUiMove();
+      }
+    }
+    this.syncHudOnly();
+  }
+
+  private startMission(classId?: CommandoClassId): void {
+    if (classId) {
+      this.sim.setClass(classId);
+      this.progress = { ...this.progress, selectedClass: classId };
+      saveProgress(this.storage, this.progress);
+    }
+    this.isPaused = false;
+    this.focusIndex = 0;
+    this.debugCameraOverride = null;
+    this.postTransitionGuardFrames = 1;
+    this.pauseInputGuardFrames = 0;
+    this.gameOverGuardSec = 0;
+    this.fireLatchActive = this.context.input.isHeld("triggerRight");
+    this.pendingMouseYaw = 0;
+    this.pendingMousePitch = 0;
+    this.pendingWheelWeaponDelta = 0;
+    this.shakeTime = 0;
+    this.shakeIntensity = 0;
+    this.chaseInitialized = false;
+    this.sim.startMission(this.sim.classId);
+    this.syncVisualsAndHud(0);
+  }
+
+  private returnToTitle(): void {
+    this.isPaused = false;
+    this.focusIndex = 0;
+    this.debugCameraOverride = null;
+    this.postTransitionGuardFrames = 1;
+    this.pauseInputGuardFrames = 0;
+    this.gameOverGuardSec = 0;
+    this.fireLatchActive = false;
+    this.pendingMouseYaw = 0;
+    this.pendingMousePitch = 0;
+    this.pendingWheelWeaponDelta = 0;
+    this.shakeTime = 0;
+    this.shakeIntensity = 0;
+    this.titleOrbitPhase = 0;
+    this.releasePointerLock();
+    this.sim.resetToTitle();
+    this.syncVisualsAndHud(0);
+  }
+
+  private setPaused(paused: boolean): void {
+    if (this.sim.mode !== "playing") {
+      return;
+    }
+    if (this.isPaused === paused) {
+      return;
+    }
+    this.isPaused = paused;
+    this.focusIndex = 0;
+    this.pendingMouseYaw = 0;
+    this.pendingMousePitch = 0;
+    if (paused) {
+      this.releasePointerLock();
+    } else {
+      this.postTransitionGuardFrames = 1;
+      this.pauseInputGuardFrames = 0;
+      if (this.context.input.isHeld("triggerRight")) {
+        this.fireLatchActive = true;
+      }
+    }
+    this.syncAudioState();
+    this.syncHudOnly();
+  }
+
+  private triggerReturnToLauncher(): void {
+    if (this.returnedToLauncher) {
+      return;
+    }
+    this.returnedToLauncher = true;
+    this.releasePointerLock();
+    this.context.returnToLauncher();
+  }
+
+  private addCameraShake(intensity: number, durationSec: number): void {
+    this.shakeIntensity = Math.max(this.shakeIntensity, intensity);
+    this.shakeTime = Math.max(this.shakeTime, durationSec);
+  }
+
+  private handleTitleInput(input: InputSnapshot): boolean {
+    const jp = input.justPressed;
+
+    if (jp.cancel || jp.pause) {
+      this.triggerReturnToLauncher();
+      return true;
+    }
+
+    // Bumpers always cycle commando classes on Title screen
+    if (jp.bumperLeft) {
+      const idx = CLASS_ORDER.indexOf(this.sim.classId);
+      const next = CLASS_ORDER[(idx + CLASS_ORDER.length - 1) % CLASS_ORDER.length] ?? "strike";
+      this.selectClass(next, true);
+      return false;
+    }
+    if (jp.bumperRight) {
+      const idx = CLASS_ORDER.indexOf(this.sim.classId);
+      const next = CLASS_ORDER[(idx + 1) % CLASS_ORDER.length] ?? "strike";
+      this.selectClass(next, true);
+      return false;
+    }
+
+    if (this.focusIndex === 1) {
+      // Class Picker focused
+      if (jp.left || jp.dpadLeft) {
+        const idx = CLASS_ORDER.indexOf(this.sim.classId);
+        const next = CLASS_ORDER[(idx + CLASS_ORDER.length - 1) % CLASS_ORDER.length] ?? "strike";
+        this.selectClass(next, true);
+        return false;
+      }
+      if (jp.right || jp.dpadRight) {
+        const idx = CLASS_ORDER.indexOf(this.sim.classId);
+        const next = CLASS_ORDER[(idx + 1) % CLASS_ORDER.length] ?? "strike";
+        this.selectClass(next, true);
+        return false;
+      }
+      if (jp.down || jp.dpadDown) {
+        this.focusIndex = 0;
+        this.audio.playUiMove();
+        return false;
+      }
+      if (jp.confirm) {
+        this.audio.playUiConfirm();
+        this.startMission();
+        return true;
+      }
+      return false;
+    }
+
+    // Action bar focused: 0 = Deploy Squad, 2 = Launcher
+    if (jp.up || jp.dpadUp) {
+      this.focusIndex = 1;
+      this.audio.playUiMove();
+      return false;
+    }
+    if (jp.left || jp.dpadLeft || jp.right || jp.dpadRight) {
+      this.focusIndex = this.focusIndex === 0 ? 2 : 0;
+      this.audio.playUiMove();
+      return false;
+    }
+    if (jp.confirm) {
+      if (this.focusIndex === 2) {
+        this.triggerReturnToLauncher();
+      } else {
+        this.audio.playUiConfirm();
+        this.startMission();
+      }
+      return true;
+    }
+    return false;
+  }
+
+  private handlePauseInput(input: InputSnapshot): void {
+    const jp = input.justPressed;
+    const guardActive = this.pauseInputGuardFrames > 0;
+    if (guardActive) {
+      this.pauseInputGuardFrames -= 1;
+    }
+
+    if (!guardActive && (jp.pause || jp.cancel)) {
+      this.audio.playUiBack();
+      this.setPaused(false);
+      return;
+    }
+
+    if (jp.left || jp.dpadLeft || jp.up || jp.dpadUp) {
+      this.focusIndex = (this.focusIndex + 2) % 3;
+      this.audio.playUiMove();
+      return;
+    }
+    if (jp.right || jp.dpadRight || jp.down || jp.dpadDown) {
+      this.focusIndex = (this.focusIndex + 1) % 3;
+      this.audio.playUiMove();
+      return;
+    }
+
+    if (jp.confirm) {
+      if (this.focusIndex === 0) {
+        this.audio.playUiConfirm();
+        this.setPaused(false);
+      } else if (this.focusIndex === 1) {
+        this.audio.playUiConfirm();
+        this.startMission();
+      } else {
+        this.triggerReturnToLauncher();
+      }
+    }
+  }
+
+  private handleGameOverInput(input: InputSnapshot, dtSec: number): boolean {
+    const jp = input.justPressed;
+    const guardActive = this.gameOverGuardSec > 0;
+    if (guardActive) {
+      this.gameOverGuardSec = Math.max(0, this.gameOverGuardSec - dtSec);
+    }
+
+    if (!guardActive && (jp.cancel || jp.pause)) {
+      this.triggerReturnToLauncher();
+      return true;
+    }
+
+    if (jp.left || jp.dpadLeft || jp.up || jp.dpadUp) {
+      this.focusIndex = (this.focusIndex + 2) % 3;
+      this.audio.playUiMove();
+      return false;
+    }
+    if (jp.right || jp.dpadRight || jp.down || jp.dpadDown) {
+      this.focusIndex = (this.focusIndex + 1) % 3;
+      this.audio.playUiMove();
+      return false;
+    }
+
+    if (!guardActive && jp.confirm) {
+      if (this.focusIndex === 0) {
+        this.audio.playUiConfirm();
+        this.startMission();
+      } else if (this.focusIndex === 1) {
+        this.audio.playUiBack();
+        this.returnToTitle();
+      } else {
+        this.triggerReturnToLauncher();
+      }
+      return true;
+    }
+    return false;
+  }
+
+  private buildPlayingSimInput(input: InputSnapshot, dtSec: number): SimInputFrame {
+    // Release pointer-lock click latch once triggerRight / LMB is released
+    if (this.fireLatchActive && !input.held.triggerRight) {
+      this.fireLatchActive = false;
+    }
+
+    const adsScale =
+      !this.sim.player.inVehicle && this.sim.player.adsBlend > 0.35 ? ADS_LOOK_MULT : 1;
+    const stickYaw = input.aimX * STICK_YAW_RATE * adsScale * dtSec;
+    const stickPitch = input.aimY * STICK_PITCH_RATE * adsScale * dtSec;
+
+    const aimDeltaYaw = stickYaw + this.pendingMouseYaw;
+    const aimDeltaPitch = stickPitch + this.pendingMousePitch;
+    this.pendingMouseYaw = 0;
+    this.pendingMousePitch = 0;
+
+    const wheelDelta = this.pendingWheelWeaponDelta;
+    this.pendingWheelWeaponDelta = 0;
+
+    const scratch = this.playingSimInputScratch;
+    if (this.postTransitionGuardFrames > 0) {
+      this.postTransitionGuardFrames -= 1;
+      scratch.moveX = input.moveX;
+      scratch.moveY = input.moveY;
+      scratch.aimDeltaYaw = aimDeltaYaw;
+      scratch.aimDeltaPitch = aimDeltaPitch;
+      scratch.fireHeld = false;
+      scratch.adsHeld = false;
+      scratch.sprintHeld = false;
+      scratch.winchHeld = false;
+      scratch.jumpPressed = false;
+      scratch.meleePressed = false;
+      scratch.interactOrReloadPressed = false;
+      scratch.cycleWeaponPressed = false;
+      scratch.selectWeapon = null;
+      scratch.grenadePressed = false;
+      scratch.skillPressed = false;
+      scratch.empPressed = false;
+      return scratch;
+    }
+
+    const jp = input.justPressed;
+    const held = input.held;
+    const inVehicle = this.sim.player.inVehicle;
+
+    let selectWeapon: WeaponId | null = null;
+    if (!inVehicle) {
+      if (jp.dpadUp) {
+        selectWeapon = WEAPON_ORDER[0] ?? "assault-rifle";
+      } else if (jp.dpadRight) {
+        selectWeapon = WEAPON_ORDER[1] ?? "holo-shotgun";
+      } else if (jp.dpadDown) {
+        selectWeapon = WEAPON_ORDER[2] ?? "flamethrower";
+      } else if (wheelDelta !== 0) {
+        const curIdx = WEAPON_ORDER.indexOf(this.sim.player.activeWeapon);
+        const nextIdx = (curIdx + wheelDelta + WEAPON_ORDER.length) % WEAPON_ORDER.length;
+        selectWeapon = WEAPON_ORDER[nextIdx] ?? "assault-rifle";
+      }
+    }
+
+    scratch.moveX = input.moveX;
+    scratch.moveY = input.moveY;
+    scratch.aimDeltaYaw = aimDeltaYaw;
+    scratch.aimDeltaPitch = aimDeltaPitch;
+    scratch.fireHeld = held.triggerRight && !this.fireLatchActive;
+    scratch.adsHeld = !inVehicle && held.triggerLeft;
+    scratch.sprintHeld = !inVehicle && held.bumperLeft;
+    scratch.winchHeld = inVehicle && (held.triggerLeft || held.bumperLeft);
+    scratch.jumpPressed = !inVehicle && jp.confirm;
+    scratch.meleePressed = !inVehicle && jp.cancel && !jp.pause;
+    scratch.interactOrReloadPressed = jp.actionSecondary;
+    scratch.cycleWeaponPressed = !inVehicle && jp.actionTertiary;
+    scratch.selectWeapon = selectWeapon;
+    scratch.grenadePressed = !inVehicle && jp.dpadLeft;
+    scratch.skillPressed = !inVehicle && jp.bumperRight;
+    scratch.empPressed = inVehicle && (jp.bumperRight || jp.confirm);
+    return scratch;
+  }
+
+  private handleSimEvents(events: readonly SimEvent[], fromLiveStep = true): void {
+    if (events.length === 0) {
+      return;
+    }
+
+    this.audio.handleEvents(events);
+    let rumbledEnemyHit = false;
+    let rumbledRoadkill = false;
+
+    for (const ev of events) {
+      switch (ev.type) {
+        case "weapon-fire": {
+          if (ev.weapon === "holo-shotgun") {
+            this.addCameraShake(0.032, 0.14);
+            this.context.input.rumble?.({
+              durationMs: 130,
+              weakMagnitude: 0.72,
+              strongMagnitude: 0.65,
+            });
+          } else if (ev.weapon === "flamethrower") {
+            this.context.input.rumble?.({
+              durationMs: 55,
+              weakMagnitude: 0.28,
+              strongMagnitude: 0.12,
+            });
+          } else {
+            this.addCameraShake(0.008, 0.06);
+            this.context.input.rumble?.({
+              durationMs: 48,
+              weakMagnitude: 0.34,
+              strongMagnitude: 0.18,
+            });
+          }
+          break;
+        }
+        case "turret-fire": {
+          this.addCameraShake(0.012, 0.07);
+          this.context.input.rumble?.({
+            durationMs: 55,
+            weakMagnitude: 0.42,
+            strongMagnitude: 0.24,
+          });
+          break;
+        }
+        case "melee-swing": {
+          if (ev.hitCount > 0) {
+            this.addCameraShake(0.034, 0.16);
+            this.context.input.rumble?.({
+              durationMs: 150,
+              weakMagnitude: 0.78,
+              strongMagnitude: 0.72,
+            });
+          } else {
+            this.context.input.rumble?.({
+              durationMs: 65,
+              weakMagnitude: 0.25,
+              strongMagnitude: 0.12,
+            });
+          }
+          break;
+        }
+        case "enemy-hit": {
+          if (!rumbledEnemyHit || ev.crit) {
+            rumbledEnemyHit = true;
+            this.context.input.rumble?.({
+              durationMs: ev.crit ? 85 : 42,
+              weakMagnitude: ev.crit ? 0.52 : 0.24,
+              strongMagnitude: ev.crit ? 0.32 : 0.08,
+            });
+          }
+          break;
+        }
+        case "enemy-killed": {
+          if (ev.roadkill && !rumbledRoadkill) {
+            rumbledRoadkill = true;
+            this.addCameraShake(0.038, 0.18);
+            this.context.input.rumble?.({
+              durationMs: 185,
+              weakMagnitude: 0.7,
+              strongMagnitude: 0.85,
+            });
+          }
+          break;
+        }
+        case "explosion": {
+          const heavy = ev.kind === "gate" || ev.kind === "nest" || ev.kind === "barrel";
+          this.addCameraShake(heavy ? 0.075 : 0.048, heavy ? 0.38 : 0.26);
+          this.context.input.rumble?.({
+            durationMs: heavy ? 340 : 220,
+            weakMagnitude: heavy ? 0.9 : 0.68,
+            strongMagnitude: heavy ? 1.0 : 0.78,
+          });
+          break;
+        }
+        case "emp-blast": {
+          this.addCameraShake(0.062, 0.3);
+          this.context.input.rumble?.({
+            durationMs: 280,
+            weakMagnitude: 0.92,
+            strongMagnitude: 0.88,
+          });
+          break;
+        }
+        case "winch-tick": {
+          this.addCameraShake(ev.pullingGate ? 0.022 : 0.01, 0.1);
+          this.context.input.rumble?.({
+            durationMs: 95,
+            weakMagnitude: ev.pullingGate ? 0.62 : 0.35,
+            strongMagnitude: ev.pullingGate ? 0.58 : 0.28,
+          });
+          break;
+        }
+        case "vehicle-toggle": {
+          this.postTransitionGuardFrames = 1;
+          this.chaseInitialized = false;
+          this.context.input.rumble?.({
+            durationMs: 90,
+            weakMagnitude: 0.35,
+            strongMagnitude: 0.3,
+          });
+          break;
+        }
+        case "pickup-crate": {
+          this.context.input.rumble?.({
+            durationMs: 85,
+            weakMagnitude: 0.4,
+            strongMagnitude: 0.18,
+          });
+          break;
+        }
+        case "skill-used": {
+          this.addCameraShake(0.022, 0.14);
+          this.context.input.rumble?.({
+            durationMs: 140,
+            weakMagnitude: 0.6,
+            strongMagnitude: 0.45,
+          });
+          break;
+        }
+        case "player-hurt": {
+          this.addCameraShake(0.045, 0.22);
+          this.context.input.rumble?.({
+            durationMs: 190,
+            weakMagnitude: 0.75,
+            strongMagnitude: 0.85,
+          });
+          break;
+        }
+        case "boss-spawned": {
+          this.addCameraShake(0.07, 0.45);
+          this.context.input.rumble?.({
+            durationMs: 380,
+            weakMagnitude: 0.85,
+            strongMagnitude: 0.95,
+          });
+          break;
+        }
+        case "extraction-started": {
+          this.context.input.rumble?.({
+            durationMs: 220,
+            weakMagnitude: 0.65,
+            strongMagnitude: 0.5,
+          });
+          break;
+        }
+        case "mission-end": {
+          this.releasePointerLock();
+          this.focusIndex = 0;
+          if (fromLiveStep) {
+            this.gameOverGuardSec = 0.35;
+          }
+          this.progress = recordMissionResult(this.progress, {
+            victory: ev.victory,
+            score: ev.score,
+            rank: ev.rank,
+            kills: this.sim.stats.kills,
+            classId: this.sim.classId,
+          });
+          saveProgress(this.storage, this.progress);
+          this.context.input.rumble?.({
+            durationMs: 320,
+            weakMagnitude: 0.75,
+            strongMagnitude: ev.victory ? 0.65 : 0.95,
+          });
+          break;
+        }
+      }
+    }
+  }
+
+  private syncAudioState(): void {
+    const activePlay =
+      this.sim.mode === "playing" &&
+      !this.isPaused &&
+      !this.frozen &&
+      !this.debugPanelPaused &&
+      !this.suppressContinuousAudio;
+
+    if (!activePlay) {
+      this.audio.setPlayingMusic(false, "calm");
+      this.audio.setEngineLoop(false, 0, false);
+      return;
+    }
+
+    let aliveHorde = 0;
+    const enemies = this.sim.enemies;
+    for (let i = 0; i < enemies.length; i += 1) {
+      if (enemies[i]?.alive) {
+        aliveHorde += 1;
+      }
+    }
+    const intensity: "calm" | "horde" | "boss" =
+      this.sim.stage === "boss" || this.sim.stage === "extraction"
+        ? "boss"
+        : aliveHorde >= 5
+          ? "horde"
+          : "calm";
+    this.audio.setPlayingMusic(true, intensity);
+
+    const engineActive = this.sim.player.inVehicle && this.sim.vehicle.disabledSec <= 0;
+    const speedNorm = clamp(Math.abs(this.sim.vehicle.speed) / 18.5, 0, 1);
+    this.audio.setEngineLoop(engineActive, speedNorm, this.sim.vehicle.inMud);
+  }
+
+  private syncCamera(dtSec: number): void {
+    const dt = Number.isFinite(dtSec) ? clamp(dtSec, 0, 0.1) : 0;
+
+    if (this.debugCameraOverride) {
+      const ov = this.debugCameraOverride;
+      this.camera.position.set(ov.x, ov.y, ov.z);
+      this.camera.rotation.set(ov.pitch, ov.yaw, 0);
+      this.camera.fov = ov.fov;
+      return;
+    }
+
+    if (this.sim.mode === "title") {
+      if (!this.frozen && !this.debugPanelPaused) {
+        this.titleOrbitPhase = (this.titleOrbitPhase + dt * 0.22) % (Math.PI * 200);
+      }
+      const swayX = Math.sin(this.titleOrbitPhase) * 2.4;
+      const swayY = Math.cos(this.titleOrbitPhase * 0.7) * 0.18;
+      const swayZ = Math.cos(this.titleOrbitPhase) * 1.1;
+      this.camera.position.set(1.5 + swayX, 3.1 + swayY, -65.2 + swayZ);
+      this.camera.setTarget(TITLE_LOOK_TARGET);
+      this.camera.fov = BASE_FPS_FOV;
+      return;
+    }
+
+    // Camera shake decay
+    let shakePitch = 0;
+    let shakeYaw = 0;
+    let shakeRoll = 0;
+    if (this.shakeTime > 0 && !this.frozen && !this.isPaused && this.sim.mode === "playing") {
+      this.shakeTime = Math.max(0, this.shakeTime - dt);
+      const decay =
+        this.shakeIntensity * (this.shakeTime > 0 ? Math.min(1, this.shakeTime * 5.5) : 0);
+      const t = this.shakeTime * 52;
+      shakePitch = Math.sin(t * 1.3) * decay;
+      shakeYaw = Math.cos(t * 1.7) * decay * 0.72;
+      shakeRoll = Math.sin(t * 2.1) * decay * 0.65;
+      if (this.shakeTime === 0) {
+        this.shakeIntensity = 0;
+      }
+    }
+
+    if (this.sim.player.inVehicle) {
+      const veh = this.sim.vehicle;
+      // Align chase camera cleanly behind roof HMG turret aim so the center reticle matches turret fire
+      const desiredYaw = veh.turretYaw;
+      if (!this.chaseInitialized || dt <= 0) {
+        this.chaseYaw = desiredYaw;
+        this.chaseInitialized = true;
+      } else {
+        this.chaseYaw = lerpAngle(this.chaseYaw, desiredYaw, Math.min(1, dt * 8.5));
+      }
+
+      const halfBound = this.sim.world.arenaHalfExtent - 1.5;
+      const camX = clamp(veh.x - Math.sin(this.chaseYaw) * CHASE_DISTANCE, -halfBound, halfBound);
+      const camZ = clamp(veh.z - Math.cos(this.chaseYaw) * CHASE_DISTANCE, -halfBound, halfBound);
+      const camY = CHASE_HEIGHT + Math.sin(shakePitch * 8) * 0.14;
+
+      this.camera.position.set(camX, camY, camZ);
+      this.chaseTargetScratch.set(
+        veh.x + Math.sin(veh.turretYaw) * 6.0,
+        1.75 - veh.turretPitch * 8.5,
+        veh.z + Math.cos(veh.turretYaw) * 6.0,
+      );
+      this.camera.setTarget(this.chaseTargetScratch);
+      this.camera.rotation.x += shakePitch * 0.7;
+      this.camera.rotation.y += shakeYaw * 0.7;
+      this.camera.rotation.z = shakeRoll * 0.5;
+
+      const targetFov = VEHICLE_CHASE_FOV;
+      this.currentFov =
+        dt <= 0 ? targetFov : this.currentFov + (targetFov - this.currentFov) * Math.min(1, dt * 8);
+      this.camera.fov = this.currentFov;
+      return;
+    }
+
+    // On-foot 1st-person eye camera
+    const player = this.sim.player;
+    const targetFov = BASE_FPS_FOV + (ADS_FPS_FOV - BASE_FPS_FOV) * player.adsBlend;
+    this.currentFov =
+      dt <= 0 ? targetFov : this.currentFov + (targetFov - this.currentFov) * Math.min(1, dt * 12);
+
+    const bobAmp = (1 - player.adsBlend * 0.85) * (player.sprinting ? 0.048 : 0.028);
+    const bobY =
+      this.sim.mode === "playing" && player.y <= 0.02 ? Math.sin(player.walkPhase * 2) * bobAmp : 0;
+    const bobX =
+      this.sim.mode === "playing" && player.y <= 0.02
+        ? Math.cos(player.walkPhase) * bobAmp * 0.6
+        : 0;
+    const rightX = Math.cos(player.yaw);
+    const rightZ = -Math.sin(player.yaw);
+
+    this.camera.position.set(
+      player.x + rightX * bobX,
+      player.y + PLAYER_EYE_HEIGHT + bobY,
+      player.z + rightZ * bobX,
+    );
+    this.camera.rotation.set(
+      player.pitch - player.recoilKick * 0.032 + shakePitch,
+      player.yaw + shakeYaw,
+      shakeRoll,
+    );
+    this.camera.fov = this.currentFov;
+  }
+
+  private syncHudOnly(): void {
+    const snap = this.sim.getHudSnapshot(
+      this.isPaused,
+      this.getActiveInputMode(),
+      this.progress,
+      this.focusIndex,
+    );
+    this.hud.update(snap);
+  }
+
+  private syncVisualsAndHud(dtSec: number): void {
+    if (this.disposed) {
+      return;
+    }
+
+    if (this.sim.worldRevision !== this.lastWorldRevision) {
+      this.lastWorldRevision = this.sim.worldRevision;
+      this.titleOrbitPhase = 0;
+      this.shakeTime = 0;
+      this.shakeIntensity = 0;
+      this.chaseInitialized = false;
+    }
+
+    if (this.sim.mode !== "playing" || this.isPaused || this.debugPanelPaused) {
+      this.releasePointerLock();
+    }
+
+    this.syncAudioState();
+
+    const visualDt = this.isPaused || this.frozen || this.debugPanelPaused ? 0 : dtSec;
+    this.syncCamera(visualDt);
+    this.worldRenderer.sync(this.sim);
+    this.entitiesRenderer.sync(this.sim, visualDt);
+    this.viewmodelRenderer.sync(this.sim, visualDt);
+    this.syncHudOnly();
+  }
+
+  public update(dtSeconds: number): void {
+    if (this.disposed) {
+      return;
+    }
+
+    const dt = Number.isFinite(dtSeconds) ? clamp(dtSeconds, 0, 0.1) : 0;
+    const input = this.context.input.getSnapshot();
+
+    if (
+      input.justPressed.confirm ||
+      input.justPressed.triggerRight ||
+      input.justPressed.actionPrimary ||
+      input.justPressed.actionSecondary
+    ) {
+      this.audio.unlock();
+    }
+
+    if (!this.debugPanelPaused) {
+      if (this.sim.mode === "title") {
+        const transitioned = this.handleTitleInput(input);
+        if (!transitioned && !this.frozen) {
+          this.sim.step(dt, this.emptySimInput);
+        }
+      } else if (this.sim.mode === "victory" || this.sim.mode === "defeat") {
+        const transitioned = this.handleGameOverInput(input, dt);
+        if (!transitioned && !this.frozen) {
+          this.sim.step(dt, this.emptySimInput);
+        }
+      } else if (this.isPaused) {
+        this.handlePauseInput(input);
+      } else {
+        if (input.justPressed.pause) {
+          this.audio.playUiBack();
+          this.setPaused(true);
+        } else if (!this.frozen) {
+          const simInput = this.buildPlayingSimInput(input, dt);
+          const events = this.sim.step(dt, simInput);
+          this.handleSimEvents(events);
+        }
+      }
+    }
+
+    if (!this.returnedToLauncher) {
+      this.syncVisualsAndHud(dt);
+    }
+  }
+
+  public resize(width: number, height: number): void {
+    if (this.disposed) {
+      return;
+    }
+    this.hud.resize(width, height);
+  }
+
+  public getCamera(): ToxicCameraDebugState {
+    return {
+      x: Number(this.camera.position.x.toFixed(2)),
+      y: Number(this.camera.position.y.toFixed(2)),
+      z: Number(this.camera.position.z.toFixed(2)),
+      yaw: Number(this.camera.rotation.y.toFixed(3)),
+      pitch: Number(this.camera.rotation.x.toFixed(3)),
+      fov: Number(this.camera.fov.toFixed(3)),
+    };
+  }
+
+  private ensurePlaying(): void {
+    if (this.sim.mode !== "playing") {
+      this.startMission();
+    }
+    if (this.isPaused) {
+      this.isPaused = false;
+    }
+  }
+
+  private setPhase(phase: MissionStage): void {
+    this.ensurePlaying();
+    if (phase === "nests") {
+      this.startMission();
+      return;
+    }
+    if (phase === "boss") {
+      this.sim.spawnSlobBossAt(0, 70);
+      this.sim.setPlayerPose(0, 56, 0, -0.05);
+      this.syncVisualsAndHud(0);
+      return;
+    }
+    this.sim.triggerExtractionPhase();
+    this.sim.setPlayerPose(0, 68, 0, 0);
+    this.syncVisualsAndHud(0);
+  }
+
+  private isDisposed(): boolean {
+    return this.disposed;
+  }
+
+  private stepDebugFrame(dtSec: number): void {
+    if (this.isDisposed()) {
+      return;
+    }
+    const prevFrozen = this.frozen;
+    const prevDebugPaused = this.debugPanelPaused;
+    this.frozen = false;
+    this.debugPanelPaused = false;
+    this.suppressContinuousAudio = prevFrozen || prevDebugPaused;
+    try {
+      this.update(dtSec);
+    } finally {
+      if (!this.isDisposed()) {
+        this.suppressContinuousAudio = false;
+        this.frozen = prevFrozen;
+        this.debugPanelPaused = prevDebugPaused;
+        this.syncAudioState();
+      }
+    }
+  }
+
+  private createDebugHandle(): GameDebugHandle {
+    const selectClassAction = (classId: unknown) => {
+      if (isCommandoClassId(classId)) {
+        this.selectClass(classId, false);
+      }
+    };
+
+    return {
+      gameId: GAME_ID,
+      title: GAME_TITLE,
+      onPanelOpenChange: (open: boolean) => {
+        this.debugPanelPaused = open;
+        if (open) {
+          this.releasePointerLock();
+        }
+        this.syncAudioState();
+        this.syncHudOnly();
+      },
+      controls: [
+        {
+          kind: "toggle",
+          id: "freezeSim",
+          label: "Freeze Simulation",
+          get: () => this.frozen,
+          set: (value) => {
+            this.frozen = value;
+            this.syncVisualsAndHud(0);
+          },
+        },
+        {
+          kind: "action",
+          id: "stepFrame",
+          label: "Step Frame",
+          run: () => {
+            this.stepDebugFrame(FIXED_DT);
+          },
+        },
+        {
+          kind: "action",
+          id: "resetRun",
+          label: "Reset Run",
+          run: () => {
+            this.startMission();
+          },
+        },
+        {
+          kind: "toggle",
+          id: "godMode",
+          label: "God Mode",
+          get: () => this.sim.godMode,
+          set: (value) => {
+            this.sim.godMode = value;
+          },
+        },
+        {
+          kind: "action",
+          id: "enterMaverick",
+          label: "Enter Maverick 4x4",
+          run: () => {
+            this.ensurePlaying();
+            this.sim.setInVehicle(true);
+            this.chaseInitialized = false;
+            this.syncVisualsAndHud(0);
+          },
+        },
+        {
+          kind: "action",
+          id: "openBlastGate",
+          label: "Open Blast Gate",
+          run: () => {
+            this.ensurePlaying();
+            this.sim.openBlastGate();
+            this.syncVisualsAndHud(0);
+          },
+        },
+        {
+          kind: "action",
+          id: "spawnBoss",
+          label: "Spawn Slob Boss",
+          run: () => {
+            this.ensurePlaying();
+            this.sim.spawnSlobBossAt(0, 70);
+            this.syncVisualsAndHud(0);
+          },
+        },
+        {
+          kind: "action",
+          id: "triggerExtraction",
+          label: "Start Extraction Holdout",
+          run: () => {
+            this.ensurePlaying();
+            this.sim.triggerExtractionPhase();
+            this.syncVisualsAndHud(0);
+          },
+        },
+        {
+          kind: "action",
+          id: "returnToLauncher",
+          label: "Return to Launcher",
+          run: () => {
+            this.triggerReturnToLauncher();
+          },
+        },
+      ],
+      actions: {
+        startGame: (classId?: unknown) => {
+          this.startMission(isCommandoClassId(classId) ? classId : undefined);
+        },
+        selectClass: selectClassAction,
+        setClass: selectClassAction,
+        setWeapon: (weaponId: unknown) => {
+          if (isWeaponId(weaponId)) {
+            this.sim.setActiveWeapon(weaponId);
+            this.syncVisualsAndHud(0);
+          }
+        },
+        triggerSkill: () => {
+          this.ensurePlaying();
+          this.sim.triggerClassSkill();
+          this.syncVisualsAndHud(0);
+        },
+        freezeSim: (value?: unknown) => {
+          this.frozen = typeof value === "boolean" ? value : !this.frozen;
+          this.syncVisualsAndHud(0);
+        },
+        stepFrame: (dt?: unknown) => {
+          const stepDt = typeof dt === "number" && Number.isFinite(dt) && dt > 0 ? dt : FIXED_DT;
+          this.stepDebugFrame(stepDt);
+        },
+        setInputMode: (mode: unknown) => {
+          if (mode === "xbox" || mode === "gamepad") {
+            this.debugInputModeOverride = "xbox";
+          } else if (mode === "keyboard-mouse" || mode === "keyboard") {
+            this.debugInputModeOverride = "keyboard-mouse";
+          } else {
+            this.debugInputModeOverride = null;
+          }
+          this.syncHudOnly();
+        },
+        setCameraPose: (
+          x: unknown,
+          y?: unknown,
+          z?: unknown,
+          yaw?: unknown,
+          pitch?: unknown,
+          fov?: unknown,
+        ) => {
+          if (x === null) {
+            this.debugCameraOverride = null;
+            this.syncVisualsAndHud(0);
+            return;
+          }
+          if (
+            typeof x === "number" &&
+            Number.isFinite(x) &&
+            typeof y === "number" &&
+            Number.isFinite(y) &&
+            typeof z === "number" &&
+            Number.isFinite(z)
+          ) {
+            this.debugCameraOverride = {
+              x,
+              y,
+              z,
+              yaw: typeof yaw === "number" && Number.isFinite(yaw) ? yaw : this.camera.rotation.y,
+              pitch:
+                typeof pitch === "number" && Number.isFinite(pitch)
+                  ? pitch
+                  : this.camera.rotation.x,
+              fov: typeof fov === "number" && Number.isFinite(fov) ? fov : this.camera.fov,
+            };
+            this.syncVisualsAndHud(0);
+          }
+        },
+        setPlayerPose: (x: unknown, z: unknown, yaw?: unknown, pitch?: unknown) => {
+          if (
+            typeof x === "number" &&
+            Number.isFinite(x) &&
+            typeof z === "number" &&
+            Number.isFinite(z)
+          ) {
+            this.debugCameraOverride = null;
+            this.sim.setPlayerPose(
+              x,
+              z,
+              typeof yaw === "number" && Number.isFinite(yaw) ? yaw : this.sim.player.yaw,
+              typeof pitch === "number" && Number.isFinite(pitch) ? pitch : this.sim.player.pitch,
+            );
+            this.syncVisualsAndHud(0);
+          }
+        },
+        setVehiclePose: (x: unknown, z: unknown, yaw?: unknown, speed?: unknown) => {
+          if (
+            typeof x === "number" &&
+            Number.isFinite(x) &&
+            typeof z === "number" &&
+            Number.isFinite(z)
+          ) {
+            this.sim.setVehiclePose(
+              x,
+              z,
+              typeof yaw === "number" && Number.isFinite(yaw) ? yaw : this.sim.vehicle.yaw,
+              typeof speed === "number" && Number.isFinite(speed) ? speed : 0,
+            );
+            this.chaseInitialized = false;
+            this.syncVisualsAndHud(0);
+          }
+        },
+        clearToast: () => {
+          this.sim.clearRadio();
+          this.syncHudOnly();
+        },
+        enterVehicle: () => {
+          this.ensurePlaying();
+          this.debugCameraOverride = null;
+          this.sim.setInVehicle(true);
+          this.chaseInitialized = false;
+          this.syncVisualsAndHud(0);
+        },
+        exitVehicle: () => {
+          this.ensurePlaying();
+          this.debugCameraOverride = null;
+          this.sim.setInVehicle(false);
+          this.syncVisualsAndHud(0);
+        },
+        triggerWinch: (anchorId?: unknown) => {
+          this.ensurePlaying();
+          if (!this.sim.player.inVehicle) {
+            this.sim.setInVehicle(true);
+            this.chaseInitialized = false;
+          }
+          const attached = this.sim.forceWinchAttach(
+            typeof anchorId === "string" && anchorId.length > 0 ? anchorId : undefined,
+          );
+          this.syncVisualsAndHud(0);
+          return attached;
+        },
+        openBlastGate: () => {
+          this.ensurePlaying();
+          this.sim.openBlastGate();
+          this.syncVisualsAndHud(0);
+        },
+        spawnHorde: (cx?: unknown, cz?: unknown, count?: unknown) => {
+          this.ensurePlaying();
+          const x = typeof cx === "number" && Number.isFinite(cx) ? cx : this.sim.player.x;
+          const z = typeof cz === "number" && Number.isFinite(cz) ? cz : this.sim.player.z + 12;
+          const n = typeof count === "number" && Number.isFinite(count) ? count : 6;
+          this.sim.spawnHordeAround(x, z, n, true);
+          this.syncVisualsAndHud(0);
+        },
+        spawnBoss: (x?: unknown, z?: unknown) => {
+          this.ensurePlaying();
+          const bx = typeof x === "number" && Number.isFinite(x) ? x : 0;
+          const bz = typeof z === "number" && Number.isFinite(z) ? z : 70;
+          this.sim.spawnSlobBossAt(bx, bz);
+          this.syncVisualsAndHud(0);
+        },
+        setPhase: (phase: unknown) => {
+          if (isMissionStage(phase)) {
+            this.setPhase(phase);
+          }
+        },
+        triggerExtraction: () => {
+          this.ensurePlaying();
+          this.sim.triggerExtractionPhase();
+          this.syncVisualsAndHud(0);
+        },
+        triggerVictory: () => {
+          this.ensurePlaying();
+          this.sim.triggerVictory();
+          const { score, rank } = this.sim.computeScoreAndRank();
+          this.handleSimEvents([{ type: "mission-end", victory: true, rank, score }], false);
+          this.syncVisualsAndHud(0);
+        },
+        triggerDefeat: () => {
+          this.ensurePlaying();
+          this.sim.triggerDefeat();
+          const { score, rank } = this.sim.computeScoreAndRank();
+          this.handleSimEvents([{ type: "mission-end", victory: false, rank, score }], false);
+          this.syncVisualsAndHud(0);
+        },
+        openPause: () => {
+          this.ensurePlaying();
+          this.setPaused(true);
+        },
+        closePause: () => {
+          this.setPaused(false);
+        },
+        setPaused: (paused: unknown) => {
+          if (typeof paused === "boolean") {
+            if (paused) {
+              this.ensurePlaying();
+            }
+            this.setPaused(paused);
+          }
+        },
+        resetVisualPhase: () => {
+          this.titleOrbitPhase = 0;
+          this.shakeTime = 0;
+          this.shakeIntensity = 0;
+          this.sim.resetVisualPhase();
+          this.syncVisualsAndHud(0);
+        },
+        resetRun: () => {
+          this.startMission();
+        },
+        returnToLauncher: () => {
+          this.triggerReturnToLauncher();
+        },
+      },
+      getState: () => {
+        const snap = this.sim.getHudSnapshot(
+          this.isPaused,
+          this.getActiveInputMode(),
+          this.progress,
+          this.focusIndex,
+        );
+        return {
+          runtime: "babylon",
+          mode: this.sim.mode,
+          stage: this.sim.stage,
+          classId: this.sim.classId,
+          isPaused: this.isPaused,
+          frozen: this.frozen,
+          debugPanelPaused: this.debugPanelPaused,
+          modelsReady: this.catalog.areModelsReady(),
+          loadedModels: this.catalog.getLoadedModelCount(),
+          totalModels: this.catalog.getTotalModelCount(),
+          activeLights: this.worldRenderer.getActiveLightCount(),
+          pointerLocked: this.isPointerLocked(),
+          inputMode: this.getActiveInputMode(),
+          inVehicle: this.sim.player.inVehicle,
+          blastGateOpen: this.sim.blastGateOpen,
+          nestsDestroyed: snap.nestsDestroyed,
+          activeHordeCount: snap.activeHordeCount,
+          camera: this.getCamera(),
+          player: {
+            x: Number(this.sim.player.x.toFixed(2)),
+            y: Number(this.sim.player.y.toFixed(2)),
+            z: Number(this.sim.player.z.toFixed(2)),
+            yaw: Number(this.sim.player.yaw.toFixed(3)),
+            pitch: Number(this.sim.player.pitch.toFixed(3)),
+            hp: snap.hp,
+            activeWeapon: this.sim.player.activeWeapon,
+            mag: snap.mag,
+            reserve: snap.reserve,
+          },
+          vehicle: {
+            x: Number(this.sim.vehicle.x.toFixed(2)),
+            z: Number(this.sim.vehicle.z.toFixed(2)),
+            yaw: Number(this.sim.vehicle.yaw.toFixed(3)),
+            armor: snap.vehicleArmor,
+            fuel: snap.vehicleFuel,
+            inMud: this.sim.vehicle.inMud,
+            winchActive: this.sim.vehicle.winchActive,
+          },
+          bossVisible: snap.bossVisible,
+          score: snap.score,
+          rank: snap.rank,
+        };
+      },
+    };
+  }
+
+  public dispose(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.disposed = true;
+    this.debugPanelPaused = false;
+    this.isPaused = false;
+    this.frozen = false;
+
+    if (typeof this.canvas.removeEventListener === "function") {
+      this.canvas.removeEventListener("pointerdown", this.handleCanvasPointerDown);
+      this.canvas.removeEventListener("wheel", this.handleCanvasWheel);
+    }
+    if (typeof document !== "undefined" && typeof document.removeEventListener === "function") {
+      document.removeEventListener("pointerlockchange", this.handlePointerLockChange);
+      document.removeEventListener("pointerlockerror", this.handlePointerLockError);
+      document.removeEventListener("mousemove", this.handleDocumentMouseMove);
+    }
+
+    this.releasePointerLock();
+    this.context.input.setMouseRightAsTriggerLeft?.(true);
+    this.container.style.cursor = "default";
+    this.context.debug?.unregister(GAME_ID);
+
+    this.audio.dispose();
+    this.hud.dispose();
+    this.viewmodelRenderer.dispose();
+    this.entitiesRenderer.dispose();
+    this.worldRenderer.dispose();
+    this.catalog.dispose();
+    this.camera.dispose();
+  }
+}

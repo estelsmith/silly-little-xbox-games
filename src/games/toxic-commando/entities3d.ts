@@ -1,0 +1,1543 @@
+import "@babylonjs/core/Meshes/instancedMesh";
+import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
+import { Color3 } from "@babylonjs/core/Maths/math.color";
+import { Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
+import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
+import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
+import { CreateCylinder } from "@babylonjs/core/Meshes/Builders/cylinderBuilder";
+import { CreateSphere } from "@babylonjs/core/Meshes/Builders/sphereBuilder";
+import { CreateTorus } from "@babylonjs/core/Meshes/Builders/torusBuilder";
+import type { InstancedMesh } from "@babylonjs/core/Meshes/instancedMesh";
+import type { Mesh } from "@babylonjs/core/Meshes/mesh";
+import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
+import type { Scene } from "@babylonjs/core/scene";
+import type { ModelInstance } from "../../shared/modelAssets.ts";
+import { MAX_ACTIVE_ZOMBIES } from "./constants.ts";
+import type { ToxicModelCatalog } from "./modelCatalog.ts";
+import type { ToxicCommandoSimulation } from "./simulation.ts";
+import type { EnemyKind, EnemySimState, ProjectileSimState } from "./types.ts";
+
+const MAX_POOLED_PROJECTILES = 16;
+const MAX_POOLED_TRACERS = 24;
+const MAX_POOLED_EXPLOSIONS = 12;
+
+const UP_AXIS = new Vector3(0, 1, 0);
+
+function setColor3FromHex(hex: string, target: Color3): void {
+  const start = hex.startsWith("#") ? 1 : 0;
+  if (hex.length - start < 6) {
+    return;
+  }
+  const value = Number.parseInt(hex.slice(start, start + 6), 16);
+  if (!Number.isFinite(value)) {
+    return;
+  }
+  const r = ((value >> 16) & 0xff) / 255;
+  const g = ((value >> 8) & 0xff) / 255;
+  const b = (value & 0xff) / 255;
+  target.set(r, g, b);
+}
+
+type RegularZombieKind = Exclude<EnemyKind, "slob-boss">;
+
+interface ZombiePoolSlot {
+  readonly root: TransformNode;
+  readonly bodyPivot: TransformNode;
+  readonly torso: Mesh;
+  readonly head: InstancedMesh;
+  readonly eyeLeft: InstancedMesh;
+  readonly eyeRight: InstancedMesh;
+  readonly armLeft: TransformNode;
+  readonly armRight: TransformNode;
+  readonly legLeft: TransformNode;
+  readonly legRight: TransformNode;
+  readonly nukerSac: InstancedMesh;
+  readonly spitterJaw: InstancedMesh;
+  readonly burnHalo: InstancedMesh;
+  active: boolean;
+  lastKind: RegularZombieKind | null;
+}
+
+interface ProjectileSlot {
+  readonly mesh: Mesh;
+  active: boolean;
+  lastKind: ProjectileSimState["kind"] | null;
+}
+
+interface TracerSlot {
+  readonly mesh: Mesh;
+  readonly mat: StandardMaterial;
+  active: boolean;
+  lastColorHex: string;
+}
+
+interface ExplosionSlot {
+  readonly mesh: Mesh;
+  readonly mat: StandardMaterial;
+  active: boolean;
+  lastColorHex: string;
+}
+
+export class ToxicEntitiesRenderer {
+  private readonly scene: Scene;
+  private readonly catalog: ToxicModelCatalog;
+
+  private readonly entitiesRoot: TransformNode;
+  private readonly ownedNodes: TransformNode[] = [];
+  private readonly ownedMeshes: AbstractMesh[] = [];
+  private readonly ownedMaterials: StandardMaterial[] = [];
+
+  // Maverick 4x4 Hero Rig
+  private readonly maverickRoot: TransformNode;
+  private readonly maverickChassis: TransformNode;
+  private readonly maverickModelAnchor: TransformNode;
+  private readonly maverickFallbacks: AbstractMesh[] = [];
+  private readonly maverickFallbackMaterials: StandardMaterial[] = [];
+  private maverickInstance: ModelInstance | null = null;
+  private maverickUsingModel = false;
+  private readonly turretYawNode: TransformNode;
+  private readonly turretPitchNode: TransformNode;
+  private readonly turretMuzzleFlash: Mesh;
+  private readonly headlightConesNode: TransformNode;
+  private readonly disabledSmokeNode: TransformNode;
+  private readonly smokePuffs: Mesh[] = [];
+  private readonly winchCableMesh: Mesh;
+  private readonly winchSparkMesh: Mesh;
+  private readonly empRingMesh: Mesh;
+  private readonly empRingMat: StandardMaterial;
+
+  // Pooled Zombie Horde (32 pre-allocated articulated rigs)
+  private readonly zombieSlots: ZombiePoolSlot[] = [];
+  private readonly zombieTorsoMats: Readonly<Record<RegularZombieKind, StandardMaterial>>;
+
+  // Slob Abomination Boss Rig
+  private readonly bossRoot: TransformNode;
+  private readonly bossBodyPivot: TransformNode;
+  private readonly bossFallbacks: AbstractMesh[] = [];
+  private readonly bossFallbackMaterials: StandardMaterial[] = [];
+  private readonly bossPustuleAuras: Mesh[] = [];
+  private readonly bossPustuleAuraMat: StandardMaterial;
+  private readonly bossPustuleBaseColor = Color3.FromHexString("#FF1E26");
+  private readonly bossPustuleCritColor = Color3.FromHexString("#FFF0F0");
+  private bossInstance: ModelInstance | null = null;
+  private bossUsingModel = false;
+  private bossVisibleCached: boolean | null = null;
+
+  // Operator Combat/Repair Drone Rig
+  private readonly droneRoot: TransformNode;
+  private readonly droneModelAnchor: TransformNode;
+  private readonly droneFallbacks: AbstractMesh[] = [];
+  private readonly droneFallbackMaterials: StandardMaterial[] = [];
+  private readonly droneBeamMesh: Mesh;
+  private droneInstance: ModelInstance | null = null;
+  private droneUsingModel = false;
+  private droneVisibleCached: boolean | null = null;
+
+  // Defender Shock Barricade Rig
+  private readonly barricadeRoot: TransformNode;
+  private readonly barricadeFieldMesh: Mesh;
+  private readonly barricadeFieldMat: StandardMaterial;
+  private barricadeVisibleCached: boolean | null = null;
+
+  // Fixed-capacity VFX & Projectile Pools
+  private readonly projectileSlots: ProjectileSlot[] = [];
+  private readonly projectileMats: Readonly<Record<ProjectileSimState["kind"], StandardMaterial>>;
+  private readonly tracerSlots: TracerSlot[] = [];
+  private readonly explosionSlots: ExplosionSlot[] = [];
+
+  // Zero-allocation scratch math objects
+  private readonly scratchDir = new Vector3();
+  private readonly scratchQuat = new Quaternion();
+
+  private lastWorldRevision = -1;
+  private disposed = false;
+
+  constructor(scene: Scene, catalog: ToxicModelCatalog) {
+    this.scene = scene;
+    this.catalog = catalog;
+
+    this.entitiesRoot = new TransformNode("toxic-entities-root", scene);
+    this.ownedNodes.push(this.entitiesRoot);
+
+    // 1. Maverick 4x4 + Roof HMG + Headlights + Winch + EMP
+    this.maverickRoot = new TransformNode("maverick-root", scene);
+    this.maverickRoot.parent = this.entitiesRoot;
+    this.ownedNodes.push(this.maverickRoot);
+
+    this.maverickChassis = new TransformNode("maverick-chassis", scene);
+    this.maverickChassis.parent = this.maverickRoot;
+    this.ownedNodes.push(this.maverickChassis);
+
+    this.maverickModelAnchor = new TransformNode("maverick-model-anchor", scene);
+    this.maverickModelAnchor.parent = this.maverickChassis;
+    this.ownedNodes.push(this.maverickModelAnchor);
+
+    this.buildMaverickFallbacks();
+
+    // Rotating roof HMG turret overlay + muzzle flash
+    const turretSteelMat = this.makeLitMat("maverick-turret-steel", "#262C33", {
+      specular: 0.45,
+      maxLights: 4,
+    });
+    const turretBarrelMat = this.makeLitMat("maverick-turret-barrel", "#5A6572", {
+      specular: 0.5,
+      maxLights: 4,
+    });
+    const muzzleMat = this.makeEmissiveMat("maverick-turret-muzzle-mat", "#FFBC42");
+
+    this.turretYawNode = new TransformNode("maverick-turret-yaw", scene);
+    this.turretYawNode.parent = this.maverickChassis;
+    this.turretYawNode.position.set(0, 2.42, -0.25);
+    this.ownedNodes.push(this.turretYawNode);
+
+    const turretRing = CreateCylinder(
+      "maverick-turret-ring",
+      { height: 0.12, diameter: 0.82, tessellation: 12 },
+      scene,
+    );
+    turretRing.parent = this.turretYawNode;
+    turretRing.material = turretSteelMat;
+    turretRing.isPickable = false;
+    this.ownedMeshes.push(turretRing);
+
+    this.turretPitchNode = new TransformNode("maverick-turret-pitch", scene);
+    this.turretPitchNode.parent = this.turretYawNode;
+    this.turretPitchNode.position.set(0, 0.14, 0);
+    this.ownedNodes.push(this.turretPitchNode);
+
+    const turretBreech = CreateBox(
+      "maverick-turret-breech",
+      { width: 0.32, height: 0.22, depth: 0.52 },
+      scene,
+    );
+    turretBreech.parent = this.turretPitchNode;
+    turretBreech.position.set(0, 0, 0.18);
+    turretBreech.material = turretSteelMat;
+    turretBreech.isPickable = false;
+    this.ownedMeshes.push(turretBreech);
+
+    for (const bx of [-0.075, 0.075]) {
+      const barrel = CreateCylinder(
+        `maverick-hmg-barrel-${String(bx)}`,
+        { height: 1.12, diameterTop: 0.055, diameterBottom: 0.072, tessellation: 8 },
+        scene,
+      );
+      barrel.parent = this.turretPitchNode;
+      barrel.rotation.x = Math.PI * 0.5;
+      barrel.position.set(bx, 0.02, 0.92);
+      barrel.material = turretBarrelMat;
+      barrel.isPickable = false;
+      this.ownedMeshes.push(barrel);
+    }
+
+    this.turretMuzzleFlash = CreateSphere(
+      "maverick-turret-flash",
+      { diameter: 0.42, segments: 6 },
+      scene,
+    );
+    this.turretMuzzleFlash.parent = this.turretPitchNode;
+    this.turretMuzzleFlash.position.set(0, 0.02, 1.54);
+    this.turretMuzzleFlash.material = muzzleMat;
+    this.turretMuzzleFlash.isPickable = false;
+    this.turretMuzzleFlash.setEnabled(false);
+    this.ownedMeshes.push(this.turretMuzzleFlash);
+
+    // Translucent volumetric headlight cones slicing through twilight fog
+    this.headlightConesNode = new TransformNode("maverick-headlight-cones", scene);
+    this.headlightConesNode.parent = this.maverickChassis;
+    this.ownedNodes.push(this.headlightConesNode);
+
+    const coneMat = this.makeEmissiveMat("maverick-headlight-cone-mat", "#D8EEFF", {
+      alpha: 0.12,
+      backFaceCulling: false,
+    });
+    for (const sx of [-0.74, 0.74]) {
+      const cone = CreateCylinder(
+        `maverick-hl-cone-${String(sx)}`,
+        { height: 12, diameterTop: 3.4, diameterBottom: 0.32, tessellation: 10 },
+        scene,
+      );
+      cone.parent = this.headlightConesNode;
+      cone.rotation.x = Math.PI * 0.5 + 0.08;
+      cone.position.set(sx, 0.82, 8.1);
+      cone.material = coneMat;
+      cone.isPickable = false;
+      this.ownedMeshes.push(cone);
+    }
+
+    // Disabled vehicle smoke puffs
+    this.disabledSmokeNode = new TransformNode("maverick-smoke-node", scene);
+    this.disabledSmokeNode.parent = this.maverickRoot;
+    this.disabledSmokeNode.setEnabled(false);
+    this.ownedNodes.push(this.disabledSmokeNode);
+    const smokeMat = this.makeLitMat("maverick-smoke-mat", "#22272D", {
+      alpha: 0.75,
+      maxLights: 2,
+    });
+    for (let i = 0; i < 3; i += 1) {
+      const puff = CreateSphere(
+        `maverick-smoke-${String(i)}`,
+        { diameter: 0.9, segments: 6 },
+        scene,
+      );
+      puff.parent = this.disabledSmokeNode;
+      puff.material = smokeMat;
+      puff.isPickable = false;
+      this.ownedMeshes.push(puff);
+      this.smokePuffs.push(puff);
+    }
+
+    // Taut steel winch cable & glowing amber tension spark
+    const winchCableMat = this.makeEmissiveMat("winch-cable-mat", "#D4DEE8");
+    this.winchCableMesh = CreateCylinder(
+      "maverick-winch-cable",
+      { height: 1, diameter: 1, tessellation: 6 },
+      scene,
+    );
+    this.winchCableMesh.parent = this.entitiesRoot;
+    this.winchCableMesh.material = winchCableMat;
+    this.winchCableMesh.rotationQuaternion = new Quaternion();
+    this.winchCableMesh.isPickable = false;
+    this.winchCableMesh.setEnabled(false);
+    this.ownedMeshes.push(this.winchCableMesh);
+
+    const winchSparkMat = this.makeEmissiveMat("winch-spark-mat", "#FFCC55");
+    this.winchSparkMesh = CreateSphere(
+      "maverick-winch-spark",
+      { diameter: 0.48, segments: 6 },
+      scene,
+    );
+    this.winchSparkMesh.parent = this.entitiesRoot;
+    this.winchSparkMesh.material = winchSparkMat;
+    this.winchSparkMesh.isPickable = false;
+    this.winchSparkMesh.setEnabled(false);
+    this.ownedMeshes.push(this.winchSparkMesh);
+
+    // Expanding cyan EMP shockwave torus
+    this.empRingMat = this.makeEmissiveMat("maverick-emp-mat", "#3DE8FF", {
+      alpha: 0.85,
+      freeze: false,
+    });
+    this.empRingMesh = CreateTorus(
+      "maverick-emp-ring",
+      { diameter: 2, thickness: 0.14, tessellation: 28 },
+      scene,
+    );
+    this.empRingMesh.parent = this.entitiesRoot;
+    this.empRingMesh.material = this.empRingMat;
+    this.empRingMesh.isPickable = false;
+    this.empRingMesh.setEnabled(false);
+    this.ownedMeshes.push(this.empRingMesh);
+
+    // 2. Pooled Articulated Zombie Horde (32 slots, zero per-frame allocations)
+    this.zombieTorsoMats = {
+      roamer: this.makeLitMat("zombie-torso-roamer", "#5F3E33", { maxLights: 2 }),
+      sprinter: this.makeLitMat("zombie-torso-sprinter", "#8C2A2A", { maxLights: 2 }),
+      nuker: this.makeLitMat("zombie-torso-nuker", "#362522", {
+        emissiveHex: "#5E140A",
+        maxLights: 2,
+      }),
+      spitter: this.makeLitMat("zombie-torso-spitter", "#334A32", {
+        emissiveHex: "#103A14",
+        maxLights: 2,
+      }),
+    };
+    this.buildZombiePool();
+
+    // 3. Slob Abomination Boss Rig
+    this.bossRoot = new TransformNode("slob-boss-root", scene);
+    this.bossRoot.parent = this.entitiesRoot;
+    this.bossRoot.setEnabled(false);
+    this.ownedNodes.push(this.bossRoot);
+
+    this.bossBodyPivot = new TransformNode("slob-boss-pivot", scene);
+    this.bossBodyPivot.parent = this.bossRoot;
+    this.ownedNodes.push(this.bossBodyPivot);
+
+    this.bossPustuleAuraMat = this.makeEmissiveMat("slob-pustule-aura-mat", "#FF1E26", {
+      alpha: 0.32,
+      freeze: false,
+    });
+    this.buildBossFallbacksAndAuras();
+
+    // 4. Operator Combat/Repair Drone Rig
+    this.droneRoot = new TransformNode("operator-drone-root", scene);
+    this.droneRoot.parent = this.entitiesRoot;
+    this.droneRoot.setEnabled(false);
+    this.ownedNodes.push(this.droneRoot);
+
+    this.droneModelAnchor = new TransformNode("operator-drone-anchor", scene);
+    this.droneModelAnchor.parent = this.droneRoot;
+    this.ownedNodes.push(this.droneModelAnchor);
+    this.buildDroneFallbacks();
+
+    const droneBeamMat = this.makeEmissiveMat("drone-beam-mat", "#FFB830", { alpha: 0.92 });
+    this.droneBeamMesh = CreateCylinder(
+      "operator-drone-beam",
+      { height: 1, diameter: 1, tessellation: 6 },
+      scene,
+    );
+    this.droneBeamMesh.parent = this.entitiesRoot;
+    this.droneBeamMesh.material = droneBeamMat;
+    this.droneBeamMesh.rotationQuaternion = new Quaternion();
+    this.droneBeamMesh.isPickable = false;
+    this.droneBeamMesh.setEnabled(false);
+    this.ownedMeshes.push(this.droneBeamMesh);
+
+    // 5. Defender Shock Barricade Rig
+    this.barricadeRoot = new TransformNode("defender-barricade-root", scene);
+    this.barricadeRoot.parent = this.entitiesRoot;
+    this.barricadeRoot.setEnabled(false);
+    this.ownedNodes.push(this.barricadeRoot);
+
+    const postMat = this.makeLitMat("barricade-post-mat", "#2B343E", {
+      specular: 0.4,
+      maxLights: 3,
+    });
+    const railMat = this.makeEmissiveMat("barricade-rail-mat", "#3DE8FF");
+    this.barricadeFieldMat = this.makeEmissiveMat("barricade-field-mat", "#3DE8FF", {
+      alpha: 0.34,
+      backFaceCulling: false,
+      freeze: false,
+    });
+
+    for (const sx of [-2.35, 2.35]) {
+      const post = CreateCylinder(
+        `barricade-post-${String(sx)}`,
+        { height: 1.75, diameter: 0.24, tessellation: 8 },
+        scene,
+      );
+      post.parent = this.barricadeRoot;
+      post.position.set(sx, 0.875, 0);
+      post.material = postMat;
+      post.isPickable = false;
+      this.ownedMeshes.push(post);
+    }
+    for (const ry of [0.45, 0.95, 1.45]) {
+      const rail = CreateBox(
+        `barricade-rail-${String(ry)}`,
+        { width: 4.7, height: 0.08, depth: 0.08 },
+        scene,
+      );
+      rail.parent = this.barricadeRoot;
+      rail.position.y = ry;
+      rail.material = railMat;
+      rail.isPickable = false;
+      this.ownedMeshes.push(rail);
+    }
+    this.barricadeFieldMesh = CreateBox(
+      "barricade-shock-field",
+      { width: 4.6, height: 1.4, depth: 0.06 },
+      scene,
+    );
+    this.barricadeFieldMesh.parent = this.barricadeRoot;
+    this.barricadeFieldMesh.position.y = 0.85;
+    this.barricadeFieldMesh.material = this.barricadeFieldMat;
+    this.barricadeFieldMesh.isPickable = false;
+    this.ownedMeshes.push(this.barricadeFieldMesh);
+
+    // 6. Fixed-capacity Projectile, Tracer & Explosion Pools
+    this.projectileMats = {
+      grenade: this.makeLitMat("proj-grenade-mat", "#4C5E34", {
+        emissiveHex: "#C92424",
+        maxLights: 2,
+      }),
+      fireball: this.makeEmissiveMat("proj-fireball-mat", "#FF661A"),
+      "acid-spit": this.makeEmissiveMat("proj-acid-mat", "#5CFF3B"),
+    };
+    this.buildVfxPools();
+
+    this.rebuildFromModels();
+  }
+
+  private makeLitMat(
+    name: string,
+    diffuseHex: string,
+    options: {
+      readonly specular?: number;
+      readonly emissiveHex?: string;
+      readonly alpha?: number;
+      readonly maxLights?: number;
+      readonly freeze?: boolean;
+      readonly bucket?: StandardMaterial[];
+    } = {},
+  ): StandardMaterial {
+    const mat = new StandardMaterial(name, this.scene);
+    mat.diffuseColor = Color3.FromHexString(diffuseHex);
+    const spec = options.specular ?? 0.16;
+    mat.specularColor = new Color3(spec, spec, spec);
+    mat.specularPower = 24;
+    if (options.emissiveHex) {
+      mat.emissiveColor = Color3.FromHexString(options.emissiveHex);
+    }
+    if (options.alpha !== undefined) {
+      mat.alpha = options.alpha;
+    }
+    mat.maxSimultaneousLights = options.maxLights ?? 3;
+    if (options.freeze !== false) {
+      mat.freeze();
+    }
+    (options.bucket ?? this.ownedMaterials).push(mat);
+    return mat;
+  }
+
+  private makeEmissiveMat(
+    name: string,
+    emissiveHex: string,
+    options: {
+      readonly alpha?: number;
+      readonly backFaceCulling?: boolean;
+      readonly freeze?: boolean;
+      readonly bucket?: StandardMaterial[];
+    } = {},
+  ): StandardMaterial {
+    const mat = new StandardMaterial(name, this.scene);
+    mat.disableLighting = true;
+    mat.emissiveColor = Color3.FromHexString(emissiveHex);
+    if (options.alpha !== undefined) {
+      mat.alpha = options.alpha;
+    }
+    if (options.backFaceCulling !== undefined) {
+      mat.backFaceCulling = options.backFaceCulling;
+    }
+    if (options.freeze !== false) {
+      mat.freeze();
+    }
+    (options.bucket ?? this.ownedMaterials).push(mat);
+    return mat;
+  }
+
+  private buildMaverickFallbacks(): void {
+    const oliveMat = this.makeLitMat("fb-mav-olive", "#444D2D", {
+      maxLights: 4,
+      bucket: this.maverickFallbackMaterials,
+    });
+    const steelMat = this.makeLitMat("fb-mav-steel", "#22262B", {
+      specular: 0.4,
+      maxLights: 4,
+      bucket: this.maverickFallbackMaterials,
+    });
+    const redMat = this.makeLitMat("fb-mav-red", "#C92424", {
+      emissiveHex: "#4D0C0C",
+      maxLights: 4,
+      bucket: this.maverickFallbackMaterials,
+    });
+    const lightMat = this.makeEmissiveMat("fb-mav-light", "#F0F8FF", {
+      bucket: this.maverickFallbackMaterials,
+    });
+
+    const hull = CreateBox("fb-mav-hull", { width: 2.1, height: 0.72, depth: 4.5 }, this.scene);
+    hull.parent = this.maverickModelAnchor;
+    hull.position.set(0, 0.92, 0);
+    hull.material = oliveMat;
+    hull.isPickable = false;
+
+    const cab = CreateBox("fb-mav-cab", { width: 1.95, height: 0.85, depth: 2.3 }, this.scene);
+    cab.parent = this.maverickModelAnchor;
+    cab.position.set(0, 1.68, -0.2);
+    cab.material = oliveMat;
+    cab.isPickable = false;
+
+    const bullbar = CreateBox(
+      "fb-mav-bullbar",
+      { width: 2.35, height: 0.65, depth: 0.42 },
+      this.scene,
+    );
+    bullbar.parent = this.maverickModelAnchor;
+    bullbar.position.set(0, 0.88, 2.38);
+    bullbar.material = steelMat;
+    bullbar.isPickable = false;
+
+    const jerrycan = CreateBox("fb-mav-fuel", { width: 0.55, height: 0.6, depth: 0.3 }, this.scene);
+    jerrycan.parent = this.maverickModelAnchor;
+    jerrycan.position.set(-0.55, 1.18, -2.25);
+    jerrycan.material = redMat;
+    jerrycan.isPickable = false;
+
+    this.maverickFallbacks.push(hull, cab, bullbar, jerrycan);
+
+    for (const sx of [-0.74, 0.74]) {
+      const hl = CreateBox(
+        `fb-mav-hl-${String(sx)}`,
+        { width: 0.28, height: 0.22, depth: 0.14 },
+        this.scene,
+      );
+      hl.parent = this.maverickModelAnchor;
+      hl.position.set(sx, 0.98, 2.24);
+      hl.material = lightMat;
+      hl.isPickable = false;
+      this.maverickFallbacks.push(hl);
+    }
+
+    for (const sx of [-1.06, 1.06]) {
+      for (const sz of [-1.48, 1.52]) {
+        const wheel = CreateCylinder(
+          `fb-mav-wheel-${String(sx)}-${String(sz)}`,
+          { height: 0.42, diameter: 1.04, tessellation: 10 },
+          this.scene,
+        );
+        wheel.parent = this.maverickModelAnchor;
+        wheel.rotation.z = Math.PI * 0.5;
+        wheel.position.set(sx, 0.52, sz);
+        wheel.material = steelMat;
+        wheel.isPickable = false;
+        this.maverickFallbacks.push(wheel);
+      }
+    }
+  }
+
+  private buildZombiePool(): void {
+    const skinMat = this.makeLitMat("zombie-skin-mat", "#9BA69E", { maxLights: 2 });
+    const denimMat = this.makeLitMat("zombie-denim-mat", "#2D3F52", { maxLights: 2 });
+    const eyeMat = this.makeEmissiveMat("zombie-eye-glow-mat", "#FF7A14");
+    const nukerSacMat = this.makeEmissiveMat("zombie-nuker-sac-mat", "#FF3B1F");
+    const spitterJawMat = this.makeEmissiveMat("zombie-spitter-jaw-mat", "#5CFF3B");
+    const burnMat = this.makeEmissiveMat("zombie-burn-mat", "#FF6A14", { alpha: 0.72 });
+
+    // Shared prototype meshes for InstancedMesh limbs/heads/eyes (ultra-lean draw overhead!)
+    const headProto = CreateBox(
+      "z-head-proto",
+      { width: 0.34, height: 0.36, depth: 0.34 },
+      this.scene,
+    );
+    headProto.material = skinMat;
+    headProto.isVisible = false;
+    headProto.isPickable = false;
+
+    const eyeProto = CreateSphere("z-eye-proto", { diameter: 0.095, segments: 5 }, this.scene);
+    eyeProto.material = eyeMat;
+    eyeProto.isVisible = false;
+    eyeProto.isPickable = false;
+
+    const armProto = CreateBox(
+      "z-arm-proto",
+      { width: 0.16, height: 0.66, depth: 0.16 },
+      this.scene,
+    );
+    armProto.material = skinMat;
+    armProto.isVisible = false;
+    armProto.isPickable = false;
+
+    const legProto = CreateBox("z-leg-proto", { width: 0.2, height: 0.78, depth: 0.2 }, this.scene);
+    legProto.material = denimMat;
+    legProto.isVisible = false;
+    legProto.isPickable = false;
+
+    const nukerSacProto = CreateSphere(
+      "z-nuker-sac-proto",
+      { diameter: 0.54, segments: 6 },
+      this.scene,
+    );
+    nukerSacProto.material = nukerSacMat;
+    nukerSacProto.isVisible = false;
+    nukerSacProto.isPickable = false;
+
+    const spitterJawProto = CreateBox(
+      "z-spitter-jaw-proto",
+      { width: 0.28, height: 0.18, depth: 0.26 },
+      this.scene,
+    );
+    spitterJawProto.material = spitterJawMat;
+    spitterJawProto.isVisible = false;
+    spitterJawProto.isPickable = false;
+
+    const burnProto = CreateCylinder(
+      "z-burn-proto",
+      { height: 1.4, diameterTop: 0.12, diameterBottom: 0.92, tessellation: 6 },
+      this.scene,
+    );
+    burnProto.material = burnMat;
+    burnProto.isVisible = false;
+    burnProto.isPickable = false;
+
+    this.ownedMeshes.push(
+      headProto,
+      eyeProto,
+      armProto,
+      legProto,
+      nukerSacProto,
+      spitterJawProto,
+      burnProto,
+    );
+
+    for (let i = 0; i < MAX_ACTIVE_ZOMBIES; i += 1) {
+      const root = new TransformNode(`zombie-slot-${String(i)}`, this.scene);
+      root.parent = this.entitiesRoot;
+      root.setEnabled(false);
+      this.ownedNodes.push(root);
+
+      const bodyPivot = new TransformNode(`zombie-body-${String(i)}`, this.scene);
+      bodyPivot.parent = root;
+      bodyPivot.position.y = 0.78;
+      this.ownedNodes.push(bodyPivot);
+
+      const torso = CreateBox(
+        `zombie-torso-${String(i)}`,
+        { width: 0.56, height: 0.7, depth: 0.34 },
+        this.scene,
+      );
+      torso.parent = bodyPivot;
+      torso.position.y = 0.35;
+      torso.material = this.zombieTorsoMats.roamer;
+      torso.isPickable = false;
+      this.ownedMeshes.push(torso);
+
+      const head = headProto.createInstance(`zombie-head-${String(i)}`);
+      head.parent = bodyPivot;
+      head.position.set(0, 0.88, 0.04);
+      head.isPickable = false;
+      this.ownedMeshes.push(head);
+
+      const eyeLeft = eyeProto.createInstance(`zombie-eyel-${String(i)}`);
+      eyeLeft.parent = head;
+      eyeLeft.position.set(-0.085, 0.03, 0.17);
+      eyeLeft.isPickable = false;
+      this.ownedMeshes.push(eyeLeft);
+
+      const eyeRight = eyeProto.createInstance(`zombie-eyer-${String(i)}`);
+      eyeRight.parent = head;
+      eyeRight.position.set(0.085, 0.03, 0.17);
+      eyeRight.isPickable = false;
+      this.ownedMeshes.push(eyeRight);
+
+      const armLeft = new TransformNode(`zombie-arml-${String(i)}`, this.scene);
+      armLeft.parent = bodyPivot;
+      armLeft.position.set(-0.37, 0.62, 0.04);
+      this.ownedNodes.push(armLeft);
+      const armLeftMesh = armProto.createInstance(`zombie-arml-m-${String(i)}`);
+      armLeftMesh.parent = armLeft;
+      armLeftMesh.position.y = -0.28;
+      armLeftMesh.isPickable = false;
+      this.ownedMeshes.push(armLeftMesh);
+
+      const armRight = new TransformNode(`zombie-armr-${String(i)}`, this.scene);
+      armRight.parent = bodyPivot;
+      armRight.position.set(0.37, 0.62, 0.04);
+      this.ownedNodes.push(armRight);
+      const armRightMesh = armProto.createInstance(`zombie-armr-m-${String(i)}`);
+      armRightMesh.parent = armRight;
+      armRightMesh.position.y = -0.28;
+      armRightMesh.isPickable = false;
+      this.ownedMeshes.push(armRightMesh);
+
+      const legLeft = new TransformNode(`zombie-legl-${String(i)}`, this.scene);
+      legLeft.parent = root;
+      legLeft.position.set(-0.15, 0.78, 0);
+      this.ownedNodes.push(legLeft);
+      const legLeftMesh = legProto.createInstance(`zombie-legl-m-${String(i)}`);
+      legLeftMesh.parent = legLeft;
+      legLeftMesh.position.y = -0.39;
+      legLeftMesh.isPickable = false;
+      this.ownedMeshes.push(legLeftMesh);
+
+      const legRight = new TransformNode(`zombie-legr-${String(i)}`, this.scene);
+      legRight.parent = root;
+      legRight.position.set(0.15, 0.78, 0);
+      this.ownedNodes.push(legRight);
+      const legRightMesh = legProto.createInstance(`zombie-legr-m-${String(i)}`);
+      legRightMesh.parent = legRight;
+      legRightMesh.position.y = -0.39;
+      legRightMesh.isPickable = false;
+      this.ownedMeshes.push(legRightMesh);
+
+      const nukerSac = nukerSacProto.createInstance(`zombie-nuker-${String(i)}`);
+      nukerSac.parent = bodyPivot;
+      nukerSac.position.set(0, 0.36, 0.22);
+      nukerSac.isPickable = false;
+      nukerSac.setEnabled(false);
+      this.ownedMeshes.push(nukerSac);
+
+      const spitterJaw = spitterJawProto.createInstance(`zombie-spitter-${String(i)}`);
+      spitterJaw.parent = head;
+      spitterJaw.position.set(0, -0.11, 0.12);
+      spitterJaw.isPickable = false;
+      spitterJaw.setEnabled(false);
+      this.ownedMeshes.push(spitterJaw);
+
+      const burnHalo = burnProto.createInstance(`zombie-burn-${String(i)}`);
+      burnHalo.parent = root;
+      burnHalo.position.y = 1.1;
+      burnHalo.isPickable = false;
+      burnHalo.setEnabled(false);
+      this.ownedMeshes.push(burnHalo);
+
+      this.zombieSlots.push({
+        root,
+        bodyPivot,
+        torso,
+        head,
+        eyeLeft,
+        eyeRight,
+        armLeft,
+        armRight,
+        legLeft,
+        legRight,
+        nukerSac,
+        spitterJaw,
+        burnHalo,
+        active: false,
+        lastKind: null,
+      });
+    }
+  }
+
+  private buildBossFallbacksAndAuras(): void {
+    const obsidianMat = this.makeLitMat("fb-boss-obsidian", "#261E22", {
+      specular: 0.28,
+      maxLights: 4,
+      bucket: this.bossFallbackMaterials,
+    });
+    const boneMat = this.makeLitMat("fb-boss-bone", "#E5DDD0", {
+      specular: 0.16,
+      maxLights: 4,
+      bucket: this.bossFallbackMaterials,
+    });
+    const pustuleMat = this.makeEmissiveMat("fb-boss-pustule", "#FF1E26", {
+      bucket: this.bossFallbackMaterials,
+    });
+
+    const torso = CreateBox("fb-boss-torso", { width: 2.3, height: 2.2, depth: 1.5 }, this.scene);
+    torso.parent = this.bossBodyPivot;
+    torso.position.set(0, 2.2, 0);
+    torso.material = obsidianMat;
+    torso.isPickable = false;
+
+    const ribs = CreateBox("fb-boss-ribs", { width: 1.45, height: 1.35, depth: 0.35 }, this.scene);
+    ribs.parent = this.bossBodyPivot;
+    ribs.position.set(0, 2.05, 0.72);
+    ribs.material = boneMat;
+    ribs.isPickable = false;
+
+    const head = CreateSphere("fb-boss-head", { diameter: 0.82, segments: 8 }, this.scene);
+    head.parent = this.bossBodyPivot;
+    head.position.set(0, 2.75, 0.82);
+    head.material = boneMat;
+    head.isPickable = false;
+
+    const leftArm = CreateBox(
+      "fb-boss-arml",
+      { width: 0.65, height: 2.3, depth: 0.65 },
+      this.scene,
+    );
+    leftArm.parent = this.bossBodyPivot;
+    leftArm.position.set(-1.55, 1.85, 0.25);
+    leftArm.rotation.z = 0.2;
+    leftArm.material = obsidianMat;
+    leftArm.isPickable = false;
+
+    const rightArm = CreateBox(
+      "fb-boss-armr",
+      { width: 0.65, height: 2.3, depth: 0.65 },
+      this.scene,
+    );
+    rightArm.parent = this.bossBodyPivot;
+    rightArm.position.set(1.55, 1.85, 0.25);
+    rightArm.rotation.z = -0.2;
+    rightArm.material = obsidianMat;
+    rightArm.isPickable = false;
+
+    const leftLeg = CreateBox(
+      "fb-boss-legl",
+      { width: 0.68, height: 1.3, depth: 0.75 },
+      this.scene,
+    );
+    leftLeg.parent = this.bossBodyPivot;
+    leftLeg.position.set(-0.62, 0.65, 0);
+    leftLeg.material = obsidianMat;
+    leftLeg.isPickable = false;
+
+    const rightLeg = CreateBox(
+      "fb-boss-legr",
+      { width: 0.68, height: 1.3, depth: 0.75 },
+      this.scene,
+    );
+    rightLeg.parent = this.bossBodyPivot;
+    rightLeg.position.set(0.62, 0.65, 0);
+    rightLeg.material = obsidianMat;
+    rightLeg.isPickable = false;
+
+    const pustuleL = CreateSphere("fb-boss-pustule-l", { diameter: 1.05, segments: 8 }, this.scene);
+    pustuleL.parent = this.bossBodyPivot;
+    pustuleL.position.set(-0.78, 3.45, 0.12);
+    pustuleL.material = pustuleMat;
+    pustuleL.isPickable = false;
+
+    const pustuleC = CreateSphere("fb-boss-pustule-c", { diameter: 1.15, segments: 8 }, this.scene);
+    pustuleC.parent = this.bossBodyPivot;
+    pustuleC.position.set(0.12, 3.65, 0.25);
+    pustuleC.material = pustuleMat;
+    pustuleC.isPickable = false;
+
+    this.bossFallbacks.push(
+      torso,
+      ribs,
+      head,
+      leftArm,
+      rightArm,
+      leftLeg,
+      rightLeg,
+      pustuleL,
+      pustuleC,
+    );
+
+    // Subtle pulsing crimson weak-spot aura halos (persist even with .glb so crits pop in fog!)
+    const auraOffsets: readonly [number, number, number][] = [
+      [-0.78, 3.45, 0.15],
+      [0.08, 3.62, 0.28],
+    ];
+    for (let i = 0; i < auraOffsets.length; i += 1) {
+      const off = auraOffsets[i];
+      if (!off) continue;
+      const aura = CreateSphere(
+        `boss-pustule-aura-${String(i)}`,
+        { diameter: 1.38, segments: 8 },
+        this.scene,
+      );
+      aura.parent = this.bossBodyPivot;
+      aura.position.set(off[0], off[1], off[2]);
+      aura.material = this.bossPustuleAuraMat;
+      aura.isPickable = false;
+      this.ownedMeshes.push(aura);
+      this.bossPustuleAuras.push(aura);
+    }
+  }
+
+  private buildDroneFallbacks(): void {
+    const bodyMat = this.makeLitMat("fb-drone-body", "#1E2226", {
+      specular: 0.4,
+      maxLights: 4,
+      bucket: this.droneFallbackMaterials,
+    });
+    const amberMat = this.makeLitMat("fb-drone-amber", "#F59E20", {
+      emissiveHex: "#5A3605",
+      maxLights: 4,
+      bucket: this.droneFallbackMaterials,
+    });
+    const eyeMat = this.makeEmissiveMat("fb-drone-eye", "#FFD866", {
+      bucket: this.droneFallbackMaterials,
+    });
+
+    const core = CreateBox("fb-drone-core", { width: 0.42, height: 0.24, depth: 0.54 }, this.scene);
+    core.parent = this.droneModelAnchor;
+    core.material = bodyMat;
+    core.isPickable = false;
+
+    const booms = CreateBox(
+      "fb-drone-booms",
+      { width: 0.96, height: 0.08, depth: 0.12 },
+      this.scene,
+    );
+    booms.parent = this.droneModelAnchor;
+    booms.material = bodyMat;
+    booms.isPickable = false;
+
+    const finL = CreateBox("fb-drone-finl", { width: 0.06, height: 0.34, depth: 0.28 }, this.scene);
+    finL.parent = this.droneModelAnchor;
+    finL.position.set(-0.18, 0.18, -0.05);
+    finL.rotation.z = 0.25;
+    finL.material = amberMat;
+    finL.isPickable = false;
+
+    const finR = CreateBox("fb-drone-finr", { width: 0.06, height: 0.34, depth: 0.28 }, this.scene);
+    finR.parent = this.droneModelAnchor;
+    finR.position.set(0.18, 0.18, -0.05);
+    finR.rotation.z = -0.25;
+    finR.material = amberMat;
+    finR.isPickable = false;
+
+    const eye = CreateSphere("fb-drone-eye-m", { diameter: 0.14, segments: 6 }, this.scene);
+    eye.parent = this.droneModelAnchor;
+    eye.position.set(0, -0.02, 0.28);
+    eye.material = eyeMat;
+    eye.isPickable = false;
+
+    this.droneFallbacks.push(core, booms, finL, finR, eye);
+  }
+
+  private buildVfxPools(): void {
+    // 16 Pooled Projectiles
+    for (let i = 0; i < MAX_POOLED_PROJECTILES; i += 1) {
+      const mesh = CreateSphere(
+        `proj-slot-${String(i)}`,
+        { diameter: 0.36, segments: 7 },
+        this.scene,
+      );
+      mesh.parent = this.entitiesRoot;
+      mesh.material = this.projectileMats.grenade;
+      mesh.isPickable = false;
+      mesh.setEnabled(false);
+      this.ownedMeshes.push(mesh);
+      this.projectileSlots.push({ mesh, active: false, lastKind: null });
+    }
+
+    // 24 Pooled Bullet/Flame/Laser Tracers
+    for (let i = 0; i < MAX_POOLED_TRACERS; i += 1) {
+      const mat = this.makeEmissiveMat(`tracer-mat-${String(i)}`, "#FFD166", {
+        alpha: 0.9,
+        freeze: false,
+      });
+      const mesh = CreateCylinder(
+        `tracer-slot-${String(i)}`,
+        { height: 1, diameter: 1, tessellation: 5 },
+        this.scene,
+      );
+      mesh.parent = this.entitiesRoot;
+      mesh.material = mat;
+      mesh.rotationQuaternion = new Quaternion();
+      mesh.isPickable = false;
+      mesh.setEnabled(false);
+      this.ownedMeshes.push(mesh);
+      this.tracerSlots.push({ mesh, mat, active: false, lastColorHex: "#FFD166" });
+    }
+
+    // 12 Pooled Expanding Explosion Spheres
+    for (let i = 0; i < MAX_POOLED_EXPLOSIONS; i += 1) {
+      const mat = this.makeEmissiveMat(`explosion-mat-${String(i)}`, "#FF6B1A", {
+        alpha: 0.82,
+        freeze: false,
+      });
+      const mesh = CreateSphere(
+        `explosion-slot-${String(i)}`,
+        { diameter: 2, segments: 10 },
+        this.scene,
+      );
+      mesh.parent = this.entitiesRoot;
+      mesh.material = mat;
+      mesh.isPickable = false;
+      mesh.setEnabled(false);
+      this.ownedMeshes.push(mesh);
+      this.explosionSlots.push({ mesh, mat, active: false, lastColorHex: "#FF6B1A" });
+    }
+  }
+
+  private disposeFallbackMaterials(materials: StandardMaterial[]): void {
+    for (const mat of materials) {
+      mat.dispose();
+    }
+    materials.length = 0;
+  }
+
+  rebuildFromModels(): void {
+    if (this.disposed) {
+      return;
+    }
+
+    // 1. Maverick 4x4 Truck
+    if (!this.maverickUsingModel && this.catalog.isLoaded("maverick-truck")) {
+      const inst = this.catalog.instantiate("maverick-truck", {
+        namePrefix: "glb-maverick",
+        freezeWorldMatrix: false,
+      });
+      if (inst) {
+        inst.root.parent = this.maverickModelAnchor;
+        inst.root.position.set(0, 0, 0);
+        inst.root.rotation.set(0, 0, 0);
+        this.maverickInstance = inst;
+        this.maverickUsingModel = true;
+        for (const fb of this.maverickFallbacks) fb.dispose();
+        this.maverickFallbacks.length = 0;
+        this.disposeFallbackMaterials(this.maverickFallbackMaterials);
+      }
+    }
+
+    // 2. Slob Abomination Boss
+    if (!this.bossUsingModel && this.catalog.isLoaded("slob-boss")) {
+      const inst = this.catalog.instantiate("slob-boss", {
+        namePrefix: "glb-slob-boss",
+        freezeWorldMatrix: false,
+      });
+      if (inst) {
+        inst.root.parent = this.bossBodyPivot;
+        inst.root.position.set(0, 0, 0);
+        inst.root.rotation.set(0, 0, 0);
+        this.bossInstance = inst;
+        this.bossUsingModel = true;
+        for (const fb of this.bossFallbacks) fb.dispose();
+        this.bossFallbacks.length = 0;
+        this.disposeFallbackMaterials(this.bossFallbackMaterials);
+      }
+    }
+
+    // 3. Operator Drone
+    if (!this.droneUsingModel && this.catalog.isLoaded("operator-drone")) {
+      const inst = this.catalog.instantiate("operator-drone", {
+        namePrefix: "glb-operator-drone",
+        freezeWorldMatrix: false,
+      });
+      if (inst) {
+        inst.root.parent = this.droneModelAnchor;
+        inst.root.position.set(0, 0, 0);
+        inst.root.rotation.set(0, 0, 0);
+        this.droneInstance = inst;
+        this.droneUsingModel = true;
+        for (const fb of this.droneFallbacks) fb.dispose();
+        this.droneFallbacks.length = 0;
+        this.disposeFallbackMaterials(this.droneFallbackMaterials);
+      }
+    }
+  }
+
+  private orientSegment(
+    mesh: Mesh,
+    x0: number,
+    y0: number,
+    z0: number,
+    x1: number,
+    y1: number,
+    z1: number,
+    thickness: number,
+  ): boolean {
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const dz = z1 - z0;
+    const len = Math.hypot(dx, dy, dz);
+    if (len < 1e-3) {
+      return false;
+    }
+    mesh.position.set((x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5);
+    mesh.scaling.set(thickness, len, thickness);
+
+    const invLen = 1 / len;
+    this.scratchDir.set(dx * invLen, dy * invLen, dz * invLen);
+    if (this.scratchDir.y > 0.9999) {
+      this.scratchQuat.set(0, 0, 0, 1);
+    } else if (this.scratchDir.y < -0.9999) {
+      this.scratchQuat.set(1, 0, 0, 0);
+    } else {
+      Quaternion.FromUnitVectorsToRef(UP_AXIS, this.scratchDir, this.scratchQuat);
+    }
+    if (mesh.rotationQuaternion) {
+      mesh.rotationQuaternion.copyFrom(this.scratchQuat);
+    }
+    return true;
+  }
+
+  sync(sim: ToxicCommandoSimulation, _dtSec: number): void {
+    if (this.disposed) {
+      return;
+    }
+
+    if (sim.worldRevision !== this.lastWorldRevision) {
+      this.lastWorldRevision = sim.worldRevision;
+      this.bossVisibleCached = null;
+      this.droneVisibleCached = null;
+      this.barricadeVisibleCached = null;
+      for (const slot of this.zombieSlots) {
+        if (slot.active) {
+          slot.active = false;
+          slot.root.setEnabled(false);
+        }
+      }
+    }
+
+    const t = sim.visualTimeSec;
+
+    this.syncMaverick(sim, t);
+    this.syncEnemiesAndBoss(sim, t);
+    this.syncDrone(sim, t);
+    this.syncBarricade(sim, t);
+    this.syncProjectiles(sim);
+    this.syncTracers(sim);
+    this.syncExplosions(sim);
+  }
+
+  private syncMaverick(sim: ToxicCommandoSimulation, t: number): void {
+    const v = sim.vehicle;
+    const mudSink = v.mudDepth * 0.14;
+    this.maverickRoot.position.set(v.x, v.y - mudSink, v.z);
+    this.maverickRoot.rotation.y = v.yaw;
+    this.maverickChassis.rotation.set(v.pitchTilt, 0, v.rollTilt);
+
+    // Roof HMG turret rotates cleanly to vehicle.turretYaw / turretPitch
+    this.turretYawNode.rotation.y = v.turretYaw - v.yaw;
+    this.turretPitchNode.rotation.x = v.turretPitch + 0.078;
+    const turretFiring = v.turretCooldownSec > 0.045;
+    if (this.turretMuzzleFlash.isEnabled() !== turretFiring) {
+      this.turretMuzzleFlash.setEnabled(turretFiring);
+    }
+    if (turretFiring) {
+      const s = 0.85 + Math.sin(t * 60) * 0.3;
+      this.turretMuzzleFlash.scaling.set(s, s, s * 1.4);
+    }
+
+    // Headlight volumetric cones & disabled smoke
+    const disabled = v.disabledSec > 0;
+    if (this.headlightConesNode.isEnabled() === disabled) {
+      this.headlightConesNode.setEnabled(!disabled);
+    }
+    if (this.disabledSmokeNode.isEnabled() !== disabled) {
+      this.disabledSmokeNode.setEnabled(disabled);
+    }
+    if (disabled) {
+      for (let i = 0; i < this.smokePuffs.length; i += 1) {
+        const puff = this.smokePuffs[i];
+        if (!puff) continue;
+        const phase = (t * 1.4 + i * 0.33) % 1;
+        puff.position.set(Math.sin(t * 3 + i) * 0.35, 1.4 + phase * 2.4, 1.45);
+        const s = 0.55 + phase * 1.1;
+        puff.scaling.set(s, s, s);
+      }
+    }
+
+    // Taut steel winch cable from front bullbar to winchTarget
+    if (v.winchActive) {
+      const bx = v.x + Math.sin(v.yaw) * 2.52;
+      const by = 0.82 - mudSink;
+      const bz = v.z + Math.cos(v.yaw) * 2.52;
+      const ok = this.orientSegment(
+        this.winchCableMesh,
+        bx,
+        by,
+        bz,
+        v.winchTargetX,
+        v.winchTargetY,
+        v.winchTargetZ,
+        0.095,
+      );
+      if (this.winchCableMesh.isEnabled() !== ok) {
+        this.winchCableMesh.setEnabled(ok);
+      }
+      if (!this.winchSparkMesh.isEnabled()) {
+        this.winchSparkMesh.setEnabled(true);
+      }
+      this.winchSparkMesh.position.set(v.winchTargetX, v.winchTargetY, v.winchTargetZ);
+      const sp = 0.75 + Math.sin(t * 28) * 0.35;
+      this.winchSparkMesh.scaling.set(sp, sp, sp);
+    } else {
+      if (this.winchCableMesh.isEnabled()) this.winchCableMesh.setEnabled(false);
+      if (this.winchSparkMesh.isEnabled()) this.winchSparkMesh.setEnabled(false);
+    }
+
+    // Expanding EMP shockwave torus
+    const empActive = v.empFlashSec > 0;
+    if (this.empRingMesh.isEnabled() !== empActive) {
+      this.empRingMesh.setEnabled(empActive);
+    }
+    if (empActive) {
+      const progress = Math.max(0, Math.min(1, 1 - v.empFlashSec / 0.65));
+      const radius = 1.6 + progress * 12.2;
+      this.empRingMesh.position.set(v.x, 0.85, v.z);
+      this.empRingMesh.scaling.set(radius, 1.5, radius);
+      this.empRingMat.alpha = Math.max(0.05, (1 - progress) * 0.9);
+    }
+  }
+
+  private syncRegularZombieSlot(slot: ZombiePoolSlot, enemy: EnemySimState, t: number): void {
+    if (enemy.kind === "slob-boss") {
+      return;
+    }
+
+    if (!slot.active) {
+      slot.active = true;
+      slot.root.setEnabled(true);
+    }
+
+    const kind: RegularZombieKind = enemy.kind;
+    if (slot.lastKind !== kind) {
+      slot.lastKind = kind;
+      slot.torso.material = this.zombieTorsoMats[kind];
+      slot.nukerSac.setEnabled(kind === "nuker");
+      slot.spitterJaw.setEnabled(kind === "spitter");
+    }
+
+    const ragdoll = !enemy.alive && enemy.ragdollSec > 0;
+    const ragY = ragdoll ? Math.sin(Math.min(1, enemy.ragdollSec / 0.65) * Math.PI) * 1.9 : 0;
+    slot.root.position.set(enemy.x, enemy.y + ragY, enemy.z);
+
+    if (ragdoll) {
+      slot.root.rotation.set(enemy.ragdollSec * 9.5, enemy.yaw, enemy.ragdollSec * 7.2);
+    } else {
+      slot.root.rotation.set(0, enemy.yaw, 0);
+    }
+
+    const swing = Math.sin(enemy.walkPhase);
+    const crouchLean = kind === "sprinter" ? 0.3 : 0.1;
+    const flinch = enemy.hitFlashSec > 0 ? 1.12 : 1.0;
+
+    slot.bodyPivot.rotation.set(crouchLean, 0, swing * 0.09);
+    slot.bodyPivot.scaling.set(flinch, flinch, flinch);
+    slot.armLeft.rotation.set(-1.32 + swing * 0.24, 0, -0.08);
+    slot.armRight.rotation.set(-1.32 - swing * 0.24, 0, 0.08);
+    slot.legLeft.rotation.x = swing * 0.65;
+    slot.legRight.rotation.x = -swing * 0.65;
+
+    if (kind === "nuker") {
+      const sacPulse = 0.92 + Math.sin(t * 11 + enemy.id) * 0.18;
+      slot.nukerSac.scaling.set(sacPulse, sacPulse, sacPulse);
+    }
+
+    const burning = enemy.burnSec > 0;
+    if (slot.burnHalo.isEnabled() !== burning) {
+      slot.burnHalo.setEnabled(burning);
+    }
+    if (burning) {
+      const bs = 0.85 + Math.sin(t * 24 + enemy.id) * 0.22;
+      slot.burnHalo.scaling.set(bs, 0.9 + bs * 0.2, bs);
+    }
+  }
+
+  private syncEnemiesAndBoss(sim: ToxicCommandoSimulation, t: number): void {
+    let zombieIdx = 0;
+    let bossVisible = false;
+
+    // Pass 1: Prioritize alive enemies & Slob Boss
+    for (let i = 0; i < sim.enemies.length; i += 1) {
+      const enemy = sim.enemies[i];
+      if (!enemy || !enemy.alive) {
+        continue;
+      }
+
+      if (enemy.kind === "slob-boss") {
+        bossVisible = true;
+        this.bossRoot.position.set(enemy.x, enemy.y, enemy.z);
+        this.bossRoot.rotation.y = enemy.yaw;
+
+        // Hulking stride bob + lunge slam tilt
+        const strideBob = Math.abs(Math.sin(enemy.walkPhase)) * 0.14;
+        const slamTilt = enemy.attackCooldownSec > 1.05 ? 0.24 : 0.06;
+        const flinchScale = enemy.hitFlashSec > 0 ? 1.04 : 1.0;
+        this.bossBodyPivot.position.y = strideBob;
+        this.bossBodyPivot.rotation.set(slamTilt, 0, Math.sin(enemy.walkPhase) * 0.07);
+        this.bossBodyPivot.scaling.set(flinchScale, flinchScale, flinchScale);
+
+        // Pulsing crimson pustule weak-spot aura
+        const pustulePulse = 0.9 + Math.sin(t * 7.5) * 0.14 + (enemy.hitFlashSec > 0 ? 0.26 : 0);
+        this.bossPustuleAuraMat.emissiveColor.copyFrom(
+          enemy.hitFlashSec > 0 ? this.bossPustuleCritColor : this.bossPustuleBaseColor,
+        );
+        this.bossPustuleAuraMat.alpha = enemy.hitFlashSec > 0 ? 0.62 : 0.3;
+        for (let a = 0; a < this.bossPustuleAuras.length; a += 1) {
+          const aura = this.bossPustuleAuras[a];
+          if (aura) {
+            aura.scaling.set(pustulePulse, pustulePulse, pustulePulse);
+          }
+        }
+        continue;
+      }
+
+      if (zombieIdx < this.zombieSlots.length) {
+        const slot = this.zombieSlots[zombieIdx];
+        zombieIdx += 1;
+        if (slot) {
+          this.syncRegularZombieSlot(slot, enemy, t);
+        }
+      }
+    }
+
+    // Pass 2: Render flying ragdoll zombies launched by Maverick bullbar, shotgun, or melee
+    for (let i = 0; i < sim.enemies.length && zombieIdx < this.zombieSlots.length; i += 1) {
+      const enemy = sim.enemies[i];
+      if (!enemy || enemy.alive || enemy.ragdollSec <= 0 || enemy.kind === "slob-boss") {
+        continue;
+      }
+      const slot = this.zombieSlots[zombieIdx];
+      zombieIdx += 1;
+      if (slot) {
+        this.syncRegularZombieSlot(slot, enemy, t);
+      }
+    }
+
+    // Park unused zombie pool slots hidden offscreen
+    for (let i = zombieIdx; i < this.zombieSlots.length; i += 1) {
+      const slot = this.zombieSlots[i];
+      if (slot && slot.active) {
+        slot.active = false;
+        slot.root.setEnabled(false);
+      }
+    }
+
+    if (this.bossVisibleCached !== bossVisible) {
+      this.bossVisibleCached = bossVisible;
+      this.bossRoot.setEnabled(bossVisible);
+    }
+  }
+
+  private syncDrone(sim: ToxicCommandoSimulation, t: number): void {
+    const d = sim.drone;
+    if (this.droneVisibleCached !== d.active) {
+      this.droneVisibleCached = d.active;
+      this.droneRoot.setEnabled(d.active);
+    }
+    if (!d.active) {
+      if (this.droneBeamMesh.isEnabled()) {
+        this.droneBeamMesh.setEnabled(false);
+      }
+      return;
+    }
+
+    const hoverY = d.y + Math.sin(t * 4.8) * 0.16;
+    this.droneRoot.position.set(d.x, hoverY, d.z);
+    this.droneRoot.rotation.set(0.12 + Math.sin(t * 3.1) * 0.05, d.yaw, Math.cos(t * 2.7) * 0.1);
+
+    const beamOn = d.beamFlashSec > 0;
+    if (beamOn) {
+      const ok = this.orientSegment(
+        this.droneBeamMesh,
+        d.x,
+        hoverY - 0.1,
+        d.z,
+        d.beamTargetX,
+        d.beamTargetY,
+        d.beamTargetZ,
+        0.09,
+      );
+      if (this.droneBeamMesh.isEnabled() !== ok) {
+        this.droneBeamMesh.setEnabled(ok);
+      }
+    } else if (this.droneBeamMesh.isEnabled()) {
+      this.droneBeamMesh.setEnabled(false);
+    }
+  }
+
+  private syncBarricade(sim: ToxicCommandoSimulation, t: number): void {
+    const b = sim.barricade;
+    if (this.barricadeVisibleCached !== b.active) {
+      this.barricadeVisibleCached = b.active;
+      this.barricadeRoot.setEnabled(b.active);
+    }
+    if (!b.active) {
+      return;
+    }
+    this.barricadeRoot.position.set(b.x, 0, b.z);
+    this.barricadeRoot.rotation.y = b.yaw;
+    this.barricadeFieldMat.alpha = 0.24 + Math.abs(Math.sin(t * 16)) * 0.22;
+  }
+
+  private syncProjectiles(sim: ToxicCommandoSimulation): void {
+    const count = Math.min(sim.projectiles.length, this.projectileSlots.length);
+    for (let i = 0; i < count; i += 1) {
+      const proj = sim.projectiles[i];
+      const slot = this.projectileSlots[i];
+      if (!proj || !slot) continue;
+
+      if (!slot.active) {
+        slot.active = true;
+        slot.mesh.setEnabled(true);
+      }
+      if (slot.lastKind !== proj.kind) {
+        slot.lastKind = proj.kind;
+        slot.mesh.material = this.projectileMats[proj.kind];
+        const s = proj.kind === "fireball" ? 1.85 : proj.kind === "acid-spit" ? 1.15 : 0.85;
+        slot.mesh.scaling.set(s, s, s);
+      }
+      slot.mesh.position.set(proj.x, proj.y, proj.z);
+    }
+
+    for (let i = count; i < this.projectileSlots.length; i += 1) {
+      const slot = this.projectileSlots[i];
+      if (slot && slot.active) {
+        slot.active = false;
+        slot.mesh.setEnabled(false);
+      }
+    }
+  }
+
+  private syncTracers(sim: ToxicCommandoSimulation): void {
+    const count = Math.min(sim.tracers.length, this.tracerSlots.length);
+    for (let i = 0; i < count; i += 1) {
+      const tr = sim.tracers[i];
+      const slot = this.tracerSlots[i];
+      if (!tr || !slot) continue;
+
+      const ratio = tr.maxTtlSec > 0 ? Math.max(0, Math.min(1, tr.ttlSec / tr.maxTtlSec)) : 0;
+      const thickness = 0.055 + ratio * 0.065;
+      const ok = this.orientSegment(slot.mesh, tr.x0, tr.y0, tr.z0, tr.x1, tr.y1, tr.z1, thickness);
+      if (slot.active !== ok) {
+        slot.active = ok;
+        slot.mesh.setEnabled(ok);
+      }
+      if (ok) {
+        if (slot.lastColorHex !== tr.colorHex) {
+          slot.lastColorHex = tr.colorHex;
+          setColor3FromHex(tr.colorHex, slot.mat.emissiveColor);
+        }
+        slot.mat.alpha = Math.max(0.1, ratio * 0.92);
+      }
+    }
+
+    for (let i = count; i < this.tracerSlots.length; i += 1) {
+      const slot = this.tracerSlots[i];
+      if (slot && slot.active) {
+        slot.active = false;
+        slot.mesh.setEnabled(false);
+      }
+    }
+  }
+
+  private syncExplosions(sim: ToxicCommandoSimulation): void {
+    const count = Math.min(sim.explosions.length, this.explosionSlots.length);
+    for (let i = 0; i < count; i += 1) {
+      const exp = sim.explosions[i];
+      const slot = this.explosionSlots[i];
+      if (!exp || !slot) continue;
+
+      if (!slot.active) {
+        slot.active = true;
+        slot.mesh.setEnabled(true);
+      }
+      if (slot.lastColorHex !== exp.colorHex) {
+        slot.lastColorHex = exp.colorHex;
+        setColor3FromHex(exp.colorHex, slot.mat.emissiveColor);
+      }
+      const remain = exp.maxTtlSec > 0 ? Math.max(0, Math.min(1, exp.ttlSec / exp.maxTtlSec)) : 0;
+      const progress = 1 - remain;
+      const scale = Math.max(0.4, exp.radius * (0.28 + progress * 0.85));
+      slot.mesh.position.set(exp.x, exp.y, exp.z);
+      slot.mesh.scaling.set(scale, scale, scale);
+      slot.mat.alpha = Math.max(0.06, remain * 0.85);
+    }
+
+    for (let i = count; i < this.explosionSlots.length; i += 1) {
+      const slot = this.explosionSlots[i];
+      if (slot && slot.active) {
+        slot.active = false;
+        slot.mesh.setEnabled(false);
+      }
+    }
+  }
+
+  dispose(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.disposed = true;
+
+    this.maverickInstance?.dispose();
+    this.maverickInstance = null;
+    for (const fb of this.maverickFallbacks) fb.dispose();
+    this.maverickFallbacks.length = 0;
+    this.disposeFallbackMaterials(this.maverickFallbackMaterials);
+
+    this.bossInstance?.dispose();
+    this.bossInstance = null;
+    for (const fb of this.bossFallbacks) fb.dispose();
+    this.bossFallbacks.length = 0;
+    this.disposeFallbackMaterials(this.bossFallbackMaterials);
+
+    this.droneInstance?.dispose();
+    this.droneInstance = null;
+    for (const fb of this.droneFallbacks) fb.dispose();
+    this.droneFallbacks.length = 0;
+    this.disposeFallbackMaterials(this.droneFallbackMaterials);
+
+    for (const mesh of this.ownedMeshes) {
+      mesh.dispose();
+    }
+    this.ownedMeshes.length = 0;
+
+    for (const node of this.ownedNodes) {
+      node.dispose();
+    }
+    this.ownedNodes.length = 0;
+
+    for (const mat of this.ownedMaterials) {
+      mat.dispose();
+    }
+    this.ownedMaterials.length = 0;
+
+    this.zombieSlots.length = 0;
+    this.projectileSlots.length = 0;
+    this.tracerSlots.length = 0;
+    this.explosionSlots.length = 0;
+  }
+}

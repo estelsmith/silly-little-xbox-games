@@ -23,6 +23,7 @@ The project compiles to static distributable files (`dist/`) that can be hosted 
 - **Squirrel With a Gun** — 3D suburban sandbox action-platformer (Babylon.js): recoil-jetpack across colorful rooftops with oversized firearms, disarm Men-in-Black Agents with slow-mo takedowns, and steal 6 Golden Acorns.
 - **Schedule I** — 3D first-person Hyland Point street-empire sim (Babylon.js): grow botanicals under purple LEDs, mix absurd custom strains with comedic 3D NPC mutations, deal via smartphone, cruise on a skateboard, and dodge curfew cops.
 - **Meccha Chameleon** — 3D camouflage hide-and-seek comedy (Babylon.js): paint your marshmallow body with real-time swatches, patterns, roughness gloss & 3D eyedropper, strike 8 silhouette-breaking poses or stick to walls to hide—or wield the Painted Shotgun as the Seeker.
+- **Toxic Commando** — 3D John Carpenter 80s horror FPS & off-road horde shooter (Babylon.js): pick from 4 Commando classes, blast glowing-eyed zombie hordes with firearms & the `"WONDERBOY"` bat, drive the armored Maverick 4x4 with a steel winch & EMP, and slay the Slob Abomination.
 
 ## Core Requirements
 

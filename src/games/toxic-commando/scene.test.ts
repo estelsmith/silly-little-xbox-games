@@ -1,0 +1,1080 @@
+import type { AssetContainer } from "@babylonjs/core/assetContainer";
+import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
+import { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
+import { Mesh } from "@babylonjs/core/Meshes/mesh";
+import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
+import type { Scene } from "@babylonjs/core/scene";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { DebugRegistry } from "../../shared/debug.ts";
+import {
+  createEmptyActionMap,
+  type InputAction,
+  type InputReader,
+  type InputSnapshot,
+} from "../../shared/input.ts";
+import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
+import type { StorageLike } from "../../shared/storage.ts";
+import { GAME_ID, PLAYER_EYE_HEIGHT } from "./constants.ts";
+import { mountToxicCommando } from "./index.ts";
+import { TOXIC_MODEL_IDS } from "./modelCatalog.ts";
+import { loadProgress } from "./storage.ts";
+
+class FakeClassList {
+  private readonly classes = new Set<string>();
+
+  setFromString(value: string): void {
+    this.classes.clear();
+    for (const part of value.split(/\s+/)) {
+      if (part) this.classes.add(part);
+    }
+  }
+
+  toString(): string {
+    return Array.from(this.classes).join(" ");
+  }
+
+  contains(name: string): boolean {
+    return this.classes.has(name);
+  }
+
+  add(name: string): void {
+    this.classes.add(name);
+  }
+
+  remove(name: string): void {
+    this.classes.delete(name);
+  }
+
+  toggle(name: string, force?: boolean): boolean {
+    if (force === undefined) {
+      if (this.classes.has(name)) {
+        this.classes.delete(name);
+        return false;
+      }
+      this.classes.add(name);
+      return true;
+    }
+    if (force) {
+      this.classes.add(name);
+      return true;
+    }
+    this.classes.delete(name);
+    return false;
+  }
+}
+
+class FakeElement {
+  readonly tagName: string;
+  readonly ownerDocument: FakeDocument;
+  readonly dataset: Record<string, string | undefined> = {};
+  readonly style: Record<string, string> = {};
+  readonly classList = new FakeClassList();
+  readonly children: FakeElement[] = [];
+  readonly listeners = new Map<string, ((event: Record<string, unknown>) => void)[]>();
+  readonly requestPointerLock = vi.fn();
+  parentNode: FakeElement | null = null;
+  clientWidth = 1280;
+  clientHeight = 720;
+  width = 0;
+  height = 0;
+  type = "";
+  tabIndex = 0;
+  src = "";
+  alt = "";
+  draggable = false;
+  disabled = false;
+  title = "";
+  private _textContent = "";
+
+  constructor(tagName: string, doc: FakeDocument) {
+    this.tagName = tagName.toUpperCase();
+    this.ownerDocument = doc;
+  }
+
+  get className(): string {
+    return this.classList.toString();
+  }
+
+  set className(value: string) {
+    this.classList.setFromString(value);
+  }
+
+  get textContent(): string {
+    if (this.children.length === 0) {
+      return this._textContent;
+    }
+    return this._textContent + this.children.map((c) => c.textContent).join("");
+  }
+
+  set textContent(value: string) {
+    this._textContent = value;
+    for (const child of this.children) {
+      child.parentNode = null;
+    }
+    this.children.length = 0;
+  }
+
+  getContext(): null {
+    return null;
+  }
+
+  setAttribute(name: string, value: string): void {
+    if (name === "class") {
+      this.className = value;
+    } else if (name.startsWith("data-")) {
+      const key = name.slice(5).replace(/-([a-z])/g, (_, ch: string) => ch.toUpperCase());
+      this.dataset[key] = value;
+    }
+  }
+
+  appendChild(child: FakeElement): FakeElement {
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+
+  remove(): void {
+    if (!this.parentNode) return;
+    const idx = this.parentNode.children.indexOf(this);
+    if (idx >= 0) {
+      this.parentNode.children.splice(idx, 1);
+    }
+    this.parentNode = null;
+  }
+
+  addEventListener(type: string, fn: (event: Record<string, unknown>) => void): void {
+    const list = this.listeners.get(type) ?? [];
+    list.push(fn);
+    this.listeners.set(type, list);
+  }
+
+  removeEventListener(type: string, fn: (event: Record<string, unknown>) => void): void {
+    const list = this.listeners.get(type);
+    if (!list) return;
+    const idx = list.indexOf(fn);
+    if (idx >= 0) {
+      list.splice(idx, 1);
+    }
+  }
+
+  dispatch(type: string, extra: Record<string, unknown> = {}): void {
+    const list = [...(this.listeners.get(type) ?? [])];
+    const event = {
+      stopPropagation: () => {},
+      preventDefault: () => {},
+      ...extra,
+    };
+    for (const fn of list) {
+      fn(event);
+    }
+  }
+
+  findAll(predicate: (el: FakeElement) => boolean): FakeElement[] {
+    const out: FakeElement[] = [];
+    const visit = (el: FakeElement): void => {
+      if (predicate(el)) out.push(el);
+      for (const child of el.children) {
+        visit(child);
+      }
+    };
+    visit(this);
+    return out;
+  }
+
+  findOne(predicate: (el: FakeElement) => boolean): FakeElement | null {
+    return this.findAll(predicate)[0] ?? null;
+  }
+}
+
+class FakeDocument {
+  readonly head: FakeElement;
+  readonly body: FakeElement;
+  readonly listeners = new Map<string, ((event: Record<string, unknown>) => void)[]>();
+  pointerLockElement: unknown = null;
+  hidden = false;
+  readonly exitPointerLock = vi.fn(() => {
+    this.pointerLockElement = null;
+  });
+
+  constructor() {
+    this.head = new FakeElement("head", this);
+    this.body = new FakeElement("body", this);
+  }
+
+  createElement(tag: string): FakeElement {
+    return new FakeElement(tag, this);
+  }
+
+  createElementNS(_ns: string, tag: string): FakeElement {
+    return new FakeElement(tag, this);
+  }
+
+  createTextNode(text: string): FakeElement {
+    const node = new FakeElement("#text", this);
+    node.textContent = text;
+    return node;
+  }
+
+  addEventListener(type: string, fn: (event: Record<string, unknown>) => void): void {
+    const list = this.listeners.get(type) ?? [];
+    list.push(fn);
+    this.listeners.set(type, list);
+  }
+
+  removeEventListener(type: string, fn: (event: Record<string, unknown>) => void): void {
+    const list = this.listeners.get(type);
+    if (!list) return;
+    const idx = list.indexOf(fn);
+    if (idx >= 0) {
+      list.splice(idx, 1);
+    }
+  }
+
+  dispatch(type: string, extra: Record<string, unknown> = {}): void {
+    const list = [...(this.listeners.get(type) ?? [])];
+    for (const fn of list) {
+      fn(extra);
+    }
+  }
+}
+
+function createMemoryStorage(): StorageLike {
+  const map = new Map<string, string>();
+  return {
+    getItem: (key) => map.get(key) ?? null,
+    setItem: (key, value) => {
+      map.set(key, value);
+    },
+    removeItem: (key) => {
+      map.delete(key);
+    },
+  };
+}
+
+function createControllableInput(): {
+  readonly reader: InputReader;
+  readonly rumble: ReturnType<typeof vi.fn>;
+  readonly setMouseRightAsTriggerLeft: ReturnType<typeof vi.fn>;
+  setHeld(actions: Partial<Record<InputAction, boolean>>): void;
+  setJustPressed(actions: Partial<Record<InputAction, boolean>>): void;
+  setAxes(axes: { moveX?: number; moveY?: number; aimX?: number; aimY?: number }): void;
+  setGamepadConnected(connected: boolean): void;
+} {
+  let held = createEmptyActionMap();
+  let justPressed = createEmptyActionMap();
+  let moveX = 0;
+  let moveY = 0;
+  let aimX = 0;
+  let aimY = 0;
+  let gamepadConnected = false;
+  const rumble = vi.fn();
+  const setMouseRightAsTriggerLeft = vi.fn();
+
+  const reader: InputReader = {
+    getSnapshot: (): InputSnapshot => ({
+      held: { ...held },
+      justPressed: { ...justPressed },
+      moveX,
+      moveY,
+      aimX,
+      aimY,
+      gamepadConnected,
+    }),
+    isHeld: (action) => held[action],
+    justPressed: (action) => justPressed[action],
+    rumble,
+    setMouseRightAsTriggerLeft,
+  };
+
+  return {
+    reader,
+    rumble,
+    setMouseRightAsTriggerLeft,
+    setHeld(actions) {
+      held = { ...createEmptyActionMap(), ...actions };
+    },
+    setJustPressed(actions) {
+      justPressed = { ...createEmptyActionMap(), ...actions };
+    },
+    setAxes(axes) {
+      moveX = axes.moveX ?? 0;
+      moveY = axes.moveY ?? 0;
+      aimX = axes.aimX ?? 0;
+      aimY = axes.aimY ?? 0;
+    },
+    setGamepadConnected(connected) {
+      gamepadConnected = connected;
+    },
+  };
+}
+
+function createMockModelLoader(): {
+  readonly loader: ModelContainerLoader;
+  readonly createdMaterials: PBRMaterial[];
+} {
+  const createdMaterials: PBRMaterial[] = [];
+  const loader: ModelContainerLoader = (_source: string | ArrayBufferView, targetScene: Scene) => {
+    const mat = new PBRMaterial("mock-tc-pbr", targetScene);
+    mat.usePhysicalLightFalloff = true;
+    createdMaterials.push(mat);
+
+    const mesh = new Mesh("mock-tc-mesh", targetScene);
+    mesh.material = mat;
+    mesh.isPickable = true;
+
+    const container = {
+      materials: [mat],
+      meshes: [mesh],
+      instantiateModelsToScene: (nameFn: (n: string) => string) => {
+        const rootNode = new TransformNode(nameFn("Root"), targetScene);
+        const childMesh = new Mesh(nameFn("Child"), targetScene);
+        childMesh.parent = rootNode;
+        childMesh.isPickable = true;
+        return {
+          rootNodes: [rootNode],
+          animationGroups: [],
+          dispose: () => {
+            childMesh.dispose();
+            rootNode.dispose();
+          },
+        };
+      },
+      dispose: () => {
+        mesh.dispose();
+        mat.dispose();
+      },
+    } as unknown as AssetContainer;
+
+    return Promise.resolve(container);
+  };
+  return { loader, createdMaterials };
+}
+
+describe("mountToxicCommando headless NullEngine integration", () => {
+  const originalDocument = Reflect.get(globalThis, "document") as Document | undefined;
+
+  afterEach(() => {
+    if (originalDocument === undefined) {
+      Reflect.deleteProperty(globalThis, "document");
+    } else {
+      Object.defineProperty(globalThis, "document", {
+        configurable: true,
+        writable: true,
+        value: originalDocument,
+      });
+    }
+  });
+
+  function installDomHarness(): {
+    readonly doc: FakeDocument;
+    readonly container: HTMLElement;
+    readonly rawContainer: FakeElement;
+  } {
+    const doc = new FakeDocument();
+    Object.defineProperty(globalThis, "document", {
+      configurable: true,
+      writable: true,
+      value: doc,
+    });
+    const rawContainer = doc.createElement("div");
+    doc.body.appendChild(rawContainer);
+    return {
+      doc,
+      container: rawContainer as unknown as HTMLElement,
+      rawContainer,
+    };
+  }
+
+  it("mounts on title screen, selects classes via input, plays on foot & in Maverick 4x4, and disposes cleanly", () => {
+    const { doc, container, rawContainer } = installDomHarness();
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+    const inputCtrl = createControllableInput();
+    const storage = createMemoryStorage();
+
+    const handle = mountToxicCommando(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher,
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => new NullEngine(),
+        storage,
+        startInTitle: true,
+      },
+    );
+
+    expect(inputCtrl.setMouseRightAsTriggerLeft).toHaveBeenCalledWith(true);
+    expect(debug.getActive()?.gameId).toBe(GAME_ID);
+
+    const initialState = debug.getState();
+    expect(initialState?.["runtime"]).toBe("babylon");
+    expect(initialState?.["mode"]).toBe("title");
+    expect(initialState?.["totalModels"]).toBe(TOXIC_MODEL_IDS.length);
+    expect(initialState?.["modelsReady"]).toBe(true);
+    expect(Number(initialState?.["activeLights"])).toBeLessThanOrEqual(4);
+
+    // Step title orbital camera
+    debug.invoke("stepFrame");
+
+    // Navigate up to Class Picker, cycle right to Operator, then left back to Strike, then bumperRight to Operator
+    inputCtrl.setJustPressed({ up: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({ right: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["classId"]).toBe("operator");
+    expect(loadProgress(storage).selectedClass).toBe("operator");
+
+    inputCtrl.setJustPressed({ left: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["classId"]).toBe("strike");
+
+    inputCtrl.setJustPressed({ bumperRight: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["classId"]).toBe("operator");
+
+    // Move back down to Deploy Squad and press Confirm to start mission
+    inputCtrl.setJustPressed({ down: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({ confirm: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({});
+    expect(debug.getState()?.["mode"]).toBe("playing");
+
+    // Clear 1-frame post-transition guard
+    debug.invoke("stepFrame");
+
+    const onFootCam = debug.getState()?.["camera"] as { y: number; fov: number };
+    expect(onFootCam.y).toBeCloseTo(PLAYER_EYE_HEIGHT, 1);
+
+    // Move forward, jump, ADS zoom, fire AR, switch weapons, melee, grenade, class skill
+    const actions = debug.getActive()?.actions;
+    expect(actions).toBeDefined();
+    actions?.["spawnHorde"]?.(0, -58, 4);
+
+    inputCtrl.setAxes({ moveY: -1, aimX: 0.25, aimY: 0.1 });
+    inputCtrl.setHeld({ triggerLeft: true, triggerRight: true });
+    for (let i = 0; i < 6; i += 1) {
+      debug.invoke("stepFrame");
+    }
+    const afterFire = debug.getState();
+    const playerAfterFire = afterFire?.["player"] as { z: number; mag: number };
+    expect(playerAfterFire.z).toBeGreaterThan(-68);
+    expect(playerAfterFire.mag).toBeLessThan(30);
+    expect((afterFire?.["camera"] as { fov: number }).fov).toBeLessThan(0.95);
+    expect(inputCtrl.rumble).toHaveBeenCalled();
+
+    // Direct weapon select via D-pad + wheel cycling + Wonderboy bat melee + grenade + skill
+    inputCtrl.setHeld({});
+    inputCtrl.setAxes({});
+    inputCtrl.setJustPressed({ dpadRight: true });
+    debug.invoke("stepFrame");
+    expect((debug.getState()?.["player"] as { activeWeapon: string }).activeWeapon).toBe(
+      "holo-shotgun",
+    );
+
+    inputCtrl.setJustPressed({ dpadDown: true });
+    debug.invoke("stepFrame");
+    expect((debug.getState()?.["player"] as { activeWeapon: string }).activeWeapon).toBe(
+      "flamethrower",
+    );
+
+    // Wheel cycles back to assault-rifle
+    const canvasEl = rawContainer.findOne((el) => el.tagName === "CANVAS");
+    expect(canvasEl).not.toBeNull();
+    canvasEl?.dispatch("wheel", { deltaY: 120 });
+    inputCtrl.setJustPressed({});
+    debug.invoke("stepFrame");
+    expect((debug.getState()?.["player"] as { activeWeapon: string }).activeWeapon).toBe(
+      "assault-rifle",
+    );
+
+    // Melee, grenade & Operator drone skill
+    inputCtrl.setJustPressed({ cancel: true, dpadLeft: true, bumperRight: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({});
+    debug.invoke("stepFrame");
+
+    // Enter Maverick 4x4, drive into mud, winch & fire roof HMG + EMP
+    actions?.["enterVehicle"]?.();
+    expect(debug.getState()?.["inVehicle"]).toBe(true);
+    const vehCam = debug.getState()?.["camera"] as { y: number; fov: number };
+    expect(vehCam.y).toBeGreaterThan(3.5);
+    expect(vehCam.fov).toBeCloseTo(1.0, 2);
+
+    actions?.["setVehiclePose"]?.(-12, -20, 0, 5);
+    expect((debug.getState()?.["vehicle"] as { inMud: boolean }).inMud).toBe(true);
+
+    const winchAttached = actions?.["triggerWinch"]?.();
+    expect(winchAttached).toBe(true);
+    expect((debug.getState()?.["vehicle"] as { winchActive: boolean }).winchActive).toBe(true);
+
+    inputCtrl.setAxes({ moveY: -1, moveX: 0.3 });
+    inputCtrl.setHeld({ triggerLeft: true, triggerRight: true });
+    inputCtrl.setJustPressed({ bumperRight: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setHeld({});
+    inputCtrl.setJustPressed({});
+    inputCtrl.setAxes({});
+
+    // Exit Maverick
+    actions?.["exitVehicle"]?.();
+    expect(debug.getState()?.["inVehicle"]).toBe(false);
+
+    // Dispose removes document & canvas listeners and restores cursor + debug registry
+    handle.dispose();
+    handle.dispose();
+    expect(debug.getActive()).toBeNull();
+    expect(rawContainer.style["cursor"]).toBe("default");
+    expect(doc.listeners.get("pointerlockchange") ?? []).toHaveLength(0);
+    expect(doc.listeners.get("pointerlockerror") ?? []).toHaveLength(0);
+    expect(doc.listeners.get("mousemove") ?? []).toHaveLength(0);
+    expect(canvasEl?.listeners.get("pointerdown") ?? []).toHaveLength(0);
+  });
+
+  it("enforces pointer-lock fire latch, auto-pauses on unexpected unlock, and switches KBM/Xbox HUD modes", () => {
+    const { doc, container, rawContainer } = installDomHarness();
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+    const inputCtrl = createControllableInput();
+
+    const handle = mountToxicCommando(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher,
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => new NullEngine(),
+        storage: createMemoryStorage(),
+        startInTitle: false,
+      },
+    );
+
+    const canvasEl = rawContainer.findOne((el) => el.tagName === "CANVAS");
+    expect(canvasEl).not.toBeNull();
+
+    // Left-clicking canvas requests pointer lock and latches triggerRight until release
+    canvasEl?.dispatch("pointerdown", { button: 0 });
+    expect(canvasEl?.requestPointerLock).toHaveBeenCalledOnce();
+
+    // Simulate holding triggerRight on the lock-acquiring click — MUST NOT fire!
+    inputCtrl.setHeld({ triggerRight: true });
+    debug.invoke("stepFrame");
+    expect((debug.getState()?.["player"] as { mag: number }).mag).toBe(30);
+
+    // Simulate pointer lock acquired + mouse movement
+    doc.pointerLockElement = canvasEl;
+    doc.dispatch("pointerlockchange");
+    expect(debug.getState()?.["pointerLocked"]).toBe(true);
+
+    const yawBefore = (debug.getState()?.["player"] as { yaw: number }).yaw;
+    doc.dispatch("mousemove", { movementX: 80, movementY: 20 });
+    inputCtrl.setHeld({}); // releasing clears fire latch
+    debug.invoke("stepFrame");
+    const yawAfter = (debug.getState()?.["player"] as { yaw: number }).yaw;
+    expect(yawAfter).toBeGreaterThan(yawBefore);
+
+    // Unexpected pointer lock drop auto-pauses cleanly
+    doc.pointerLockElement = null;
+    doc.dispatch("pointerlockchange");
+    expect(debug.getState()?.["isPaused"]).toBe(true);
+
+    // Verify Pause overlay KBM vs Xbox input mode toggle
+    const actions = debug.getActive()?.actions;
+    const ctrlList = rawContainer.findOne((el) => el.dataset["inputMode"] !== undefined);
+    expect(ctrlList?.dataset["inputMode"]).toBe("keyboard-mouse");
+
+    actions?.["setInputMode"]?.("xbox");
+    expect(debug.getState()?.["inputMode"]).toBe("xbox");
+    expect(
+      rawContainer.findAll((el) => el.dataset["xboxGlyph"] !== undefined).length,
+    ).toBeGreaterThan(0);
+
+    actions?.["setInputMode"]?.("keyboard-mouse");
+    expect(debug.getState()?.["inputMode"]).toBe("keyboard-mouse");
+
+    // Navigate Pause menu: Down -> Restart -> Down -> Return to Launcher -> Up -> Resume
+    inputCtrl.setJustPressed({ down: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({ up: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({ confirm: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({});
+    expect(debug.getState()?.["isPaused"]).toBe(false);
+
+    // Pointer lock error clears latch without throwing
+    doc.dispatch("pointerlockerror");
+
+    handle.dispose();
+  });
+
+  it("exercises all GameDebugHandle actions, controls, onPanelOpenChange persistence, and async model rebuild", async () => {
+    const { container, rawContainer } = installDomHarness();
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+    const inputCtrl = createControllableInput();
+    const storage = createMemoryStorage();
+    const { loader } = createMockModelLoader();
+
+    const handle = mountToxicCommando(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher,
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => new NullEngine(),
+        modelLoader: loader,
+        storage,
+        startInTitle: true,
+      },
+    );
+
+    // Wait for async mock model catalog to finish loading & trigger rebuildFromModels()
+    await vi.waitFor(() => {
+      expect(debug.getState()?.["modelsReady"]).toBe(true);
+    });
+    expect(debug.getState()?.["loadedModels"]).toBe(TOXIC_MODEL_IDS.length);
+
+    const active = debug.getActive();
+    expect(active).not.toBeNull();
+    const actions = active?.actions;
+
+    // Start game via debug action with explicit class
+    actions?.["startGame"]?.("defender");
+    expect(debug.getState()?.["mode"]).toBe("playing");
+    expect(debug.getState()?.["classId"]).toBe("defender");
+
+    // Clear toast removes radio banner cleanly
+    actions?.["clearToast"]?.();
+    const radioEl = rawContainer.findOne((el) => el.dataset["hudField"] === "radio");
+    expect(radioEl?.classList.contains("visible")).toBe(false);
+
+    // Freeze sim toggle & stepFrame
+    debug.invoke("freezeSim", true);
+    expect(debug.getState()?.["frozen"]).toBe(true);
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["frozen"]).toBe(true);
+
+    // Debug panel open preserves debugPanelPaused across resetRun
+    active?.onPanelOpenChange?.(true);
+    expect(debug.getState()?.["debugPanelPaused"]).toBe(true);
+    debug.invoke("resetRun");
+    expect(debug.getState()?.["debugPanelPaused"]).toBe(true);
+    active?.onPanelOpenChange?.(false);
+    expect(debug.getState()?.["debugPanelPaused"]).toBe(false);
+
+    // Custom camera pose override & clear
+    actions?.["setCameraPose"]?.(10, 8, -20, 0.5, 0.2, 0.9);
+    const camOv = debug.getState()?.["camera"] as { x: number; y: number; z: number };
+    expect(camOv.x).toBeCloseTo(10, 1);
+    expect(camOv.y).toBeCloseTo(8, 1);
+    actions?.["setCameraPose"]?.(null);
+
+    // Player pose, selectClass, spawnBoss, triggerExtraction, setPaused, resetRun, and control invocations
+    actions?.["selectClass"]?.("strike");
+    expect(debug.getState()?.["classId"]).toBe("strike");
+    actions?.["setPlayerPose"]?.(0, -50, 0.1, 0);
+    expect((debug.getState()?.["player"] as { z: number }).z).toBeCloseTo(-50, 1);
+    actions?.["setPhase"]?.("nests");
+    expect(debug.getState()?.["stage"]).toBe("nests");
+
+    // Open Blast Gate, spawn Slob Boss, switch phases, trigger Victory & Defeat
+    debug.invoke("godMode", true);
+    debug.invoke("openBlastGate");
+    expect(debug.getState()?.["blastGateOpen"]).toBe(true);
+    debug.invoke("enterMaverick");
+    expect(debug.getState()?.["inVehicle"]).toBe(true);
+    debug.invoke("spawnBoss");
+    expect(debug.getState()?.["bossVisible"]).toBe(true);
+    debug.invoke("triggerExtraction");
+    expect(debug.getState()?.["stage"]).toBe("extraction");
+
+    actions?.["spawnBoss"]?.(0, 68);
+    expect(debug.getState()?.["stage"]).toBe("boss");
+    actions?.["triggerExtraction"]?.();
+    expect(debug.getState()?.["stage"]).toBe("extraction");
+
+    actions?.["setPhase"]?.("boss");
+    expect(debug.getState()?.["stage"]).toBe("boss");
+    expect(debug.getState()?.["bossVisible"]).toBe(true);
+
+    actions?.["setPhase"]?.("extraction");
+    expect(debug.getState()?.["stage"]).toBe("extraction");
+
+    actions?.["openPause"]?.();
+    expect(debug.getState()?.["isPaused"]).toBe(true);
+    actions?.["closePause"]?.();
+    expect(debug.getState()?.["isPaused"]).toBe(false);
+    actions?.["setPaused"]?.(true);
+    expect(debug.getState()?.["isPaused"]).toBe(true);
+    actions?.["setPaused"]?.(false);
+    expect(debug.getState()?.["isPaused"]).toBe(false);
+
+    actions?.["resetRun"]?.();
+    expect(debug.getState()?.["stage"]).toBe("nests");
+
+    // Exercise shotgun, flamethrower, barrel explosion, crate pickup, and vehicle roadkill rumble/shake paths
+    actions?.["setPlayerPose"]?.(-5.5, -52, 0, 0);
+    inputCtrl.setJustPressed({ dpadRight: true }); // shotgun
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({});
+    inputCtrl.setHeld({ triggerRight: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({ dpadDown: true }); // flamethrower
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({});
+    debug.invoke("stepFrame");
+    inputCtrl.setHeld({});
+
+    // Pick up crate #1 at (-7, -62)
+    actions?.["setPlayerPose"]?.(-7, -62, 0, 0);
+    inputCtrl.setJustPressed({ actionSecondary: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({});
+
+    // Trigger barrel explosion & roadkill via Maverick
+    actions?.["enterVehicle"]?.();
+    actions?.["setVehiclePose"]?.(-5.5, -49, 0, 12);
+    actions?.["spawnHorde"]?.(-5.5, -45, 3);
+    inputCtrl.setAxes({ moveY: -1 });
+    for (let i = 0; i < 6; i += 1) {
+      debug.invoke("stepFrame");
+    }
+    inputCtrl.setAxes({});
+
+    actions?.["triggerVictory"]?.();
+    expect(debug.getState()?.["mode"]).toBe("victory");
+    expect(loadProgress(storage).missionsCompleted).toBe(1);
+
+    // Navigate game-over overlay -> Squad Select -> Title
+    inputCtrl.setJustPressed({ right: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({ confirm: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({});
+    expect(debug.getState()?.["mode"]).toBe("title");
+
+    // Trigger defeat & reset visual phase
+    actions?.["triggerDefeat"]?.();
+    expect(debug.getState()?.["mode"]).toBe("defeat");
+    actions?.["resetVisualPhase"]?.();
+
+    // Return to launcher via debug control & action
+    debug.invoke("returnToLauncher");
+    expect(returnToLauncher).toHaveBeenCalledOnce();
+
+    handle.dispose();
+  });
+
+  it("wires HUD overlay click callbacks cleanly (class select, start, resume, restart, title, launcher)", () => {
+    const { container, rawContainer } = installDomHarness();
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+    const inputCtrl = createControllableInput();
+
+    const handle = mountToxicCommando(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher,
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => new NullEngine(),
+        storage: createMemoryStorage(),
+        startInTitle: true,
+      },
+    );
+
+    const clickEl = (el: FakeElement | null): void => {
+      expect(el).not.toBeNull();
+      el?.dispatch("click", { button: 0 });
+    };
+
+    // Click medic class option & start button on title overlay
+    clickEl(rawContainer.findOne((el) => el.dataset["classOption"] === "medic"));
+    expect(debug.getState()?.["classId"]).toBe("medic");
+    clickEl(rawContainer.findOne((el) => el.dataset["titleAction"] === "start"));
+    expect(debug.getState()?.["mode"]).toBe("playing");
+
+    // Pause and click resume, then pause and click restart
+    debug.getActive()?.actions?.["openPause"]?.();
+    expect(debug.getState()?.["isPaused"]).toBe(true);
+    clickEl(rawContainer.findOne((el) => el.dataset["pauseAction"] === "resume"));
+    expect(debug.getState()?.["isPaused"]).toBe(false);
+
+    debug.getActive()?.actions?.["openPause"]?.();
+    clickEl(rawContainer.findOne((el) => el.dataset["pauseAction"] === "restart"));
+    expect(debug.getState()?.["isPaused"]).toBe(false);
+    expect(debug.getState()?.["mode"]).toBe("playing");
+
+    // Trigger defeat, click Squad Select (title), then click Launcher
+    debug.getActive()?.actions?.["triggerDefeat"]?.();
+    expect(debug.getState()?.["mode"]).toBe("defeat");
+    clickEl(rawContainer.findOne((el) => el.dataset["gameoverAction"] === "title"));
+    expect(debug.getState()?.["mode"]).toBe("title");
+
+    clickEl(rawContainer.findOne((el) => el.dataset["titleAction"] === "launcher"));
+    expect(returnToLauncher).toHaveBeenCalledOnce();
+
+    handle.dispose();
+  });
+
+  it("prevents pointer-lock Esc double-unpause, supports bidirectional wheel swap, latches resume fire, and guards organic defeat dismissal", () => {
+    const { doc, container, rawContainer } = installDomHarness();
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+    const inputCtrl = createControllableInput();
+
+    const handle = mountToxicCommando(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher,
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => new NullEngine(),
+        storage: createMemoryStorage(),
+        startInTitle: false,
+      },
+    );
+
+    const canvasEl = rawContainer.findOne((el) => el.tagName === "CANVAS");
+    expect(canvasEl).not.toBeNull();
+
+    // Clear initial postTransitionGuardFrames
+    debug.invoke("stepFrame");
+
+    // 1. Bidirectional mouse wheel weapon switching (down -> shotgun, up -> assault-rifle -> flamethrower)
+    canvasEl?.dispatch("wheel", { deltaY: 120 });
+    debug.invoke("stepFrame");
+    expect((debug.getState()?.["player"] as { activeWeapon: string }).activeWeapon).toBe(
+      "holo-shotgun",
+    );
+    canvasEl?.dispatch("wheel", { deltaY: -120 });
+    debug.invoke("stepFrame");
+    expect((debug.getState()?.["player"] as { activeWeapon: string }).activeWeapon).toBe(
+      "assault-rifle",
+    );
+    canvasEl?.dispatch("wheel", { deltaY: -120 });
+    debug.invoke("stepFrame");
+    expect((debug.getState()?.["player"] as { activeWeapon: string }).activeWeapon).toBe(
+      "flamethrower",
+    );
+    canvasEl?.dispatch("wheel", { deltaY: 120 });
+    debug.invoke("stepFrame");
+    expect((debug.getState()?.["player"] as { activeWeapon: string }).activeWeapon).toBe(
+      "assault-rifle",
+    );
+
+    // 2. Pointer lock drops unexpectedly AND Escape arrives on the same frame -> MUST STAY PAUSED!
+    doc.pointerLockElement = canvasEl;
+    doc.dispatch("pointerlockchange");
+    doc.pointerLockElement = null;
+    doc.dispatch("pointerlockchange");
+    expect(debug.getState()?.["isPaused"]).toBe(true);
+
+    inputCtrl.setJustPressed({ pause: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["isPaused"]).toBe(true);
+
+    // Next frame Escape cleanly unpauses
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["isPaused"]).toBe(false);
+    inputCtrl.setJustPressed({});
+
+    // 3. Resuming from pause while LMB/triggerRight is held must latch firing until release
+    debug.getActive()?.actions?.["openPause"]?.();
+    inputCtrl.setHeld({ triggerRight: true });
+    rawContainer
+      .findOne((el) => el.dataset["pauseAction"] === "resume")
+      ?.dispatch("click", { button: 0 });
+    debug.invoke("stepFrame");
+    debug.invoke("stepFrame");
+    expect((debug.getState()?.["player"] as { mag: number }).mag).toBe(30);
+    inputCtrl.setHeld({});
+
+    // 4. Non-primary button click on UI overlay button is ignored
+    debug.getActive()?.actions?.["openPause"]?.();
+    rawContainer
+      .findOne((el) => el.dataset["pauseAction"] === "resume")
+      ?.dispatch("click", { button: 2 });
+    expect(debug.getState()?.["isPaused"]).toBe(true);
+
+    handle.dispose();
+  });
+
+  it("prevents debug stepFrame audio leaks while debugPanelPaused and exits pointer lock on post-dispose resolve", async () => {
+    const { doc, container, rawContainer } = installDomHarness();
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+    const inputCtrl = createControllableInput();
+
+    // Minimal running AudioContext spy to verify zero continuous music/engine oscillator leaks
+    let activeIntervals = 0;
+    const setIntervalSpy = vi.spyOn(globalThis, "setInterval").mockImplementation((() => {
+      activeIntervals += 1;
+      return activeIntervals;
+    }) as unknown as typeof setInterval);
+    const clearIntervalSpy = vi.spyOn(globalThis, "clearInterval").mockImplementation(() => {
+      activeIntervals = Math.max(0, activeIntervals - 1);
+    });
+
+    let activeOscillators = 0;
+    const makeParam = () => ({
+      value: 0,
+      setValueAtTime: vi.fn(),
+      linearRampToValueAtTime: vi.fn(),
+      exponentialRampToValueAtTime: vi.fn(),
+      cancelScheduledValues: vi.fn(),
+    });
+    const fakeAudioCtx = {
+      state: "running",
+      currentTime: 1,
+      sampleRate: 44100,
+      destination: {},
+      resume: vi.fn(() => Promise.resolve()),
+      close: vi.fn(() => Promise.resolve()),
+      createGain: vi.fn(() => ({
+        gain: makeParam(),
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      })),
+      createBiquadFilter: vi.fn(() => ({
+        type: "lowpass",
+        frequency: makeParam(),
+        Q: makeParam(),
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      })),
+      createOscillator: vi.fn(() => {
+        activeOscillators += 1;
+        return {
+          type: "sawtooth",
+          frequency: makeParam(),
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+          start: vi.fn(),
+          stop: vi.fn(() => {
+            activeOscillators = Math.max(0, activeOscillators - 1);
+          }),
+          onended: null,
+        };
+      }),
+      createBuffer: vi.fn(() => ({
+        getChannelData: () => new Float32Array(128),
+      })),
+      createBufferSource: vi.fn(() => ({
+        buffer: null,
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+        start: vi.fn(),
+        stop: vi.fn(),
+        onended: null,
+      })),
+    } as unknown as AudioContext;
+
+    try {
+      const handle = mountToxicCommando(
+        container,
+        {
+          input: inputCtrl.reader,
+          pollInput: () => inputCtrl.reader.getSnapshot(),
+          returnToLauncher,
+          debug,
+          getAudioContext: () => fakeAudioCtx,
+        },
+        {
+          engineFactory: () => new NullEngine(),
+          storage: createMemoryStorage(),
+          startInTitle: false,
+        },
+      );
+
+      const active = debug.getActive();
+      expect(active).not.toBeNull();
+
+      // Enter Maverick so both music scheduler and engine loop are active during normal play
+      active?.actions?.["enterVehicle"]?.();
+      expect(activeIntervals).toBeGreaterThan(0);
+      expect(activeOscillators).toBeGreaterThan(0);
+
+      // Opening the Debug Panel pauses audio cleanly
+      active?.onPanelOpenChange?.(true);
+      expect(debug.getState()?.["debugPanelPaused"]).toBe(true);
+      expect(activeIntervals).toBe(0);
+      expect(activeOscillators).toBe(0);
+
+      // Stepping frames via both debug control and debug action must NOT leak music or engine audio
+      debug.invoke("stepFrame");
+      active?.actions?.["stepFrame"]?.(0.016);
+      expect(debug.getState()?.["debugPanelPaused"]).toBe(true);
+      expect(activeIntervals).toBe(0);
+      expect(activeOscillators).toBe(0);
+
+      // Close Debug Panel so we can request pointer lock
+      active?.onPanelOpenChange?.(false);
+
+      const canvasEl = rawContainer.findOne((el) => el.tagName === "CANVAS");
+      expect(canvasEl).not.toBeNull();
+
+      let resolveLockA: (() => void) | null = null;
+      canvasEl?.requestPointerLock.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveLockA = resolve;
+          }),
+      );
+      canvasEl?.dispatch("pointerdown", { button: 0 });
+      expect(resolveLockA).not.toBeNull();
+
+      // Pausing before pointer lock resolves causes resolution to immediately exit pointer lock
+      active?.actions?.["openPause"]?.();
+      doc.pointerLockElement = canvasEl;
+      (resolveLockA as (() => void) | null)?.();
+      await Promise.resolve();
+      expect(doc.exitPointerLock).toHaveBeenCalledTimes(1);
+      expect(doc.pointerLockElement).toBeNull();
+
+      // Resume, issue another pending pointer lock request, then dispose() before it resolves
+      active?.actions?.["closePause"]?.();
+      let resolveLockB: (() => void) | null = null;
+      canvasEl?.requestPointerLock.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveLockB = resolve;
+          }),
+      );
+      canvasEl?.dispatch("pointerdown", { button: 0 });
+      expect(resolveLockB).not.toBeNull();
+
+      handle.dispose();
+      doc.pointerLockElement = canvasEl;
+      (resolveLockB as (() => void) | null)?.();
+      await Promise.resolve();
+      expect(doc.exitPointerLock).toHaveBeenCalledTimes(2);
+      expect(doc.pointerLockElement).toBeNull();
+    } finally {
+      setIntervalSpy.mockRestore();
+      clearIntervalSpy.mockRestore();
+    }
+  });
+});

@@ -1,0 +1,439 @@
+export type ToxicModelId =
+  | "maverick-truck"
+  | "assault-rifle"
+  | "holo-shotgun"
+  | "flamethrower"
+  | "wonderboy-bat"
+  | "operator-drone"
+  | "slob-boss"
+  | "sludge-nest"
+  | "winch-pylon"
+  | "dead-pine";
+
+export type GameMode = "title" | "playing" | "victory" | "defeat";
+export type MissionStage = "nests" | "boss" | "extraction";
+export type CommandoClassId = "strike" | "operator" | "medic" | "defender";
+export type WeaponId = "assault-rifle" | "holo-shotgun" | "flamethrower";
+export type EnemyKind = "roamer" | "sprinter" | "nuker" | "spitter" | "slob-boss";
+export type MissionRank = "S" | "A" | "B" | "C";
+export type InputDisplayMode = "keyboard-mouse" | "xbox";
+
+interface Vec3Like {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+}
+
+export interface ClassSpec {
+  readonly id: CommandoClassId;
+  readonly name: string;
+  readonly mercName: string;
+  readonly roleTag: string;
+  readonly accentHex: string;
+  readonly skillName: string;
+  readonly skillSummary: string;
+  readonly skillCooldownSec: number;
+  readonly maxHp: number;
+  readonly damageMult: number;
+  readonly reloadSpeedMult: number;
+  readonly meleeMult: number;
+  readonly vehicleArmorMult: number;
+  readonly winchPullMult: number;
+}
+
+export interface WeaponSpec {
+  readonly id: WeaponId;
+  readonly name: string;
+  readonly shortName: string;
+  readonly magSize: number;
+  readonly maxReserve: number;
+  readonly fireIntervalSec: number;
+  readonly reloadSec: number;
+  readonly damage: number;
+  readonly pellets: number;
+  readonly range: number;
+  readonly spreadRad: number;
+  readonly adsSpreadRad: number;
+  readonly knockback: number;
+  readonly automatic: boolean;
+}
+
+export interface MudZoneDef {
+  readonly id: string;
+  readonly x: number;
+  readonly z: number;
+  readonly radiusX: number;
+  readonly radiusZ: number;
+  readonly drag: number;
+}
+
+export interface WinchAnchorDef {
+  readonly id: string;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly isBlastGate?: boolean;
+}
+
+export interface BoxColliderDef {
+  readonly id: string;
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minZ: number;
+  readonly maxZ: number;
+  readonly height: number;
+  readonly kind: "wall" | "building" | "barrier" | "blast-gate";
+}
+
+export interface PropPlacementDef {
+  readonly id: string;
+  readonly x: number;
+  readonly z: number;
+  readonly yaw: number;
+  readonly scale: number;
+  readonly kind:
+    "dead-pine" | "floodlight" | "outpost-tower" | "pier" | "drill-rig" | "tendril-arch";
+}
+
+export interface WorldLayout {
+  readonly arenaHalfExtent: number;
+  readonly playerSpawn: Vec3Like;
+  readonly maverickSpawn: { readonly x: number; readonly z: number; readonly yaw: number };
+  readonly extractionCenter: { readonly x: number; readonly z: number; readonly radius: number };
+  readonly blastGateCenter: { readonly x: number; readonly z: number; readonly width: number };
+  readonly mudZones: readonly MudZoneDef[];
+  readonly winchAnchors: readonly WinchAnchorDef[];
+  readonly colliders: readonly BoxColliderDef[];
+  readonly nestSpawns: readonly {
+    readonly id: string;
+    readonly label: string;
+    readonly x: number;
+    readonly z: number;
+  }[];
+  readonly barrelSpawns: readonly { readonly id: string; readonly x: number; readonly z: number }[];
+  readonly crateSpawns: readonly { readonly id: string; readonly x: number; readonly z: number }[];
+  readonly props: readonly PropPlacementDef[];
+}
+
+export interface WeaponAmmoState {
+  mag: number;
+  reserve: number;
+}
+
+export interface PlayerSimState {
+  x: number;
+  y: number;
+  z: number;
+  vy: number;
+  yaw: number;
+  pitch: number;
+  hp: number;
+  maxHp: number;
+  sludgeContamination: number;
+  inMud: boolean;
+  inVehicle: boolean;
+  activeWeapon: WeaponId;
+  ammo: Record<WeaponId, WeaponAmmoState>;
+  reloadingSec: number;
+  reloadDurationSec: number;
+  fireCooldownSec: number;
+  meleeSwingSec: number;
+  meleeCooldownSec: number;
+  grenades: number;
+  maxGrenades: number;
+  grenadeCooldownSec: number;
+  skillCooldownSec: number;
+  skillActiveSec: number;
+  adsBlend: number;
+  sprinting: boolean;
+  recoilKick: number;
+  damageFlashSec: number;
+  hitMarkerSec: number;
+  hitMarkerCrit: boolean;
+  walkPhase: number;
+}
+
+export interface VehicleSimState {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  turretYaw: number;
+  turretPitch: number;
+  speed: number;
+  steerAngle: number;
+  wheelSpin: number;
+  armor: number;
+  maxArmor: number;
+  fuel: number;
+  maxFuel: number;
+  inMud: boolean;
+  mudDepth: number;
+  disabledSec: number;
+  empCooldownSec: number;
+  empFlashSec: number;
+  turretCooldownSec: number;
+  winchActive: boolean;
+  winchAnchorId: string | null;
+  winchTargetX: number;
+  winchTargetY: number;
+  winchTargetZ: number;
+  winchPullingGate: boolean;
+  pitchTilt: number;
+  rollTilt: number;
+}
+
+export interface EnemySimState {
+  readonly id: number;
+  readonly kind: EnemyKind;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vz: number;
+  yaw: number;
+  hp: number;
+  maxHp: number;
+  radius: number;
+  height: number;
+  attackCooldownSec: number;
+  burnSec: number;
+  hitFlashSec: number;
+  walkPhase: number;
+  ragdollSec: number;
+  alive: boolean;
+}
+
+export interface NestSimState {
+  readonly id: string;
+  readonly label: string;
+  readonly x: number;
+  readonly z: number;
+  hp: number;
+  maxHp: number;
+  destroyed: boolean;
+  hitFlashSec: number;
+  spawnTimerSec: number;
+}
+
+export interface BarrelSimState {
+  readonly id: string;
+  readonly x: number;
+  readonly z: number;
+  exploded: boolean;
+}
+
+export interface SupplyCrateSimState {
+  readonly id: string;
+  readonly x: number;
+  readonly z: number;
+  available: boolean;
+  respawnTimerSec: number;
+}
+
+export interface ProjectileSimState {
+  readonly id: number;
+  readonly kind: "grenade" | "fireball" | "acid-spit";
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  ttlSec: number;
+  readonly fromPlayer: boolean;
+}
+
+export interface DroneSimState {
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  remainingSec: number;
+  fireCooldownSec: number;
+  beamTargetX: number;
+  beamTargetY: number;
+  beamTargetZ: number;
+  beamFlashSec: number;
+}
+
+export interface BarricadeSimState {
+  active: boolean;
+  x: number;
+  z: number;
+  yaw: number;
+  remainingSec: number;
+}
+
+export interface TracerVfxState {
+  readonly id: number;
+  readonly x0: number;
+  readonly y0: number;
+  readonly z0: number;
+  readonly x1: number;
+  readonly y1: number;
+  readonly z1: number;
+  readonly colorHex: string;
+  ttlSec: number;
+  readonly maxTtlSec: number;
+}
+
+export interface ExplosionVfxState {
+  readonly id: number;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly radius: number;
+  readonly colorHex: string;
+  ttlSec: number;
+  readonly maxTtlSec: number;
+}
+
+export interface RunStats {
+  kills: number;
+  crits: number;
+  roadkills: number;
+  meleeKills: number;
+  damageTaken: number;
+  elapsedSec: number;
+}
+
+export interface PersistentProgress {
+  readonly bestScore: number;
+  readonly bestRank: MissionRank | null;
+  readonly totalKills: number;
+  readonly missionsCompleted: number;
+  readonly selectedClass: CommandoClassId;
+}
+
+export interface RadioBannerState {
+  readonly speaker: string;
+  readonly text: string;
+  remainingSec: number;
+}
+
+export interface SimInputFrame {
+  readonly moveX: number;
+  readonly moveY: number;
+  readonly aimDeltaYaw: number;
+  readonly aimDeltaPitch: number;
+  readonly fireHeld: boolean;
+  readonly adsHeld: boolean;
+  readonly sprintHeld: boolean;
+  readonly winchHeld: boolean;
+  readonly jumpPressed: boolean;
+  readonly meleePressed: boolean;
+  readonly interactOrReloadPressed: boolean;
+  readonly cycleWeaponPressed: boolean;
+  readonly selectWeapon: WeaponId | null;
+  readonly grenadePressed: boolean;
+  readonly skillPressed: boolean;
+  readonly empPressed: boolean;
+}
+
+export type SimEvent =
+  | { readonly type: "weapon-fire"; readonly weapon: WeaponId }
+  | { readonly type: "turret-fire" }
+  | { readonly type: "reload-start" }
+  | { readonly type: "melee-swing"; readonly hitCount: number }
+  | { readonly type: "enemy-hit"; readonly crit: boolean }
+  | { readonly type: "enemy-killed"; readonly kind: EnemyKind; readonly roadkill: boolean }
+  | {
+      readonly type: "explosion";
+      readonly x: number;
+      readonly y: number;
+      readonly z: number;
+      readonly kind: "barrel" | "grenade" | "fireball" | "nuker" | "nest" | "gate";
+    }
+  | { readonly type: "emp-blast" }
+  | { readonly type: "winch-tick"; readonly pullingGate: boolean }
+  | { readonly type: "vehicle-toggle"; readonly entered: boolean }
+  | { readonly type: "pickup-crate" }
+  | { readonly type: "skill-used"; readonly classId: CommandoClassId }
+  | { readonly type: "player-hurt"; readonly amount: number }
+  | { readonly type: "boss-spawned" }
+  | { readonly type: "extraction-started" }
+  | {
+      readonly type: "mission-end";
+      readonly victory: boolean;
+      readonly rank: MissionRank;
+      readonly score: number;
+    };
+
+export interface ContextPrompt {
+  readonly kind:
+    | "enter-vehicle"
+    | "repair-vehicle"
+    | "winch-gate"
+    | "winch-mud"
+    | "supply-crate"
+    | "exit-vehicle";
+  readonly label: string;
+}
+
+export interface ToxicHudSnapshot {
+  readonly mode: GameMode;
+  readonly isPaused: boolean;
+  readonly inputMode: InputDisplayMode;
+  readonly classId: CommandoClassId;
+  readonly stage: MissionStage;
+  readonly objectiveTitle: string;
+  readonly objectiveDetail: string;
+  readonly objectiveDistanceM: number;
+  readonly objectiveBearingDeg: number;
+  readonly nestsDestroyed: number;
+  readonly nestsTotal: number;
+  readonly blastGateOpen: boolean;
+  readonly blastGatePullRatio: number;
+  readonly bossVisible: boolean;
+  readonly bossHp: number;
+  readonly bossMaxHp: number;
+  readonly extractionRemainingSec: number;
+  readonly extractionTotalSec: number;
+  readonly extractionInside: boolean;
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly sludgeContamination: number;
+  readonly inVehicle: boolean;
+  readonly activeWeapon: WeaponId;
+  readonly mag: number;
+  readonly magSize: number;
+  readonly reserve: number;
+  readonly reloadingRatio: number;
+  readonly grenades: number;
+  readonly skillCooldownSec: number;
+  readonly skillDurationSec: number;
+  readonly skillActiveSec: number;
+  readonly vehicleArmor: number;
+  readonly vehicleMaxArmor: number;
+  readonly vehicleFuel: number;
+  readonly vehicleMaxFuel: number;
+  readonly vehicleSpeedKph: number;
+  readonly vehicleInMud: boolean;
+  readonly vehicleWinchActive: boolean;
+  readonly vehicleWinchAvailable: boolean;
+  readonly vehicleEmpCooldownSec: number;
+  readonly vehicleDisabledSec: number;
+  readonly adsBlend: number;
+  readonly hitMarkerSec: number;
+  readonly hitMarkerCrit: boolean;
+  readonly damageFlashSec: number;
+  readonly prompt: ContextPrompt | null;
+  readonly radio: RadioBannerState | null;
+  readonly stats: RunStats;
+  readonly score: number;
+  readonly rank: MissionRank;
+  readonly progress: PersistentProgress;
+  readonly activeHordeCount: number;
+  readonly focusIndex: number;
+}
+
+export interface ToxicHudActions {
+  readonly onSelectClass: (classId: CommandoClassId) => void;
+  readonly onStartMission: () => void;
+  readonly onResume: () => void;
+  readonly onRestart: () => void;
+  readonly onReturnToTitle: () => void;
+  readonly onReturnToLauncher: () => void;
+}

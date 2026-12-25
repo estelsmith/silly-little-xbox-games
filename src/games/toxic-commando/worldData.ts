@@ -1,0 +1,390 @@
+import { WINCH_MAX_RANGE } from "./constants.ts";
+import type {
+  BoxColliderDef,
+  MudZoneDef,
+  PropPlacementDef,
+  WinchAnchorDef,
+  WorldLayout,
+} from "./types.ts";
+
+const MUD_ZONES: readonly MudZoneDef[] = [
+  { id: "marsh-west", x: -12, z: -20, radiusX: 24, radiusZ: 16, drag: 0.78 },
+  { id: "marsh-east", x: 18, z: -14, radiusX: 22, radiusZ: 15, drag: 0.78 },
+  { id: "drill-pit", x: 0, z: 30, radiusX: 18, radiusZ: 10, drag: 0.74 },
+];
+
+const WINCH_ANCHORS: readonly WinchAnchorDef[] = [
+  // 6 Black Sludge Marsh pylons ensuring every bog tile is <= 34m from an anchor
+  { id: "pylon-marsh-sw", x: -34, y: 1.8, z: -36 },
+  { id: "pylon-marsh-nw", x: -34, y: 1.8, z: -2 },
+  { id: "pylon-marsh-cs", x: 0, y: 1.8, z: -38 },
+  { id: "pylon-marsh-cn", x: 0, y: 1.8, z: 2 },
+  { id: "pylon-marsh-se", x: 38, y: 1.8, z: -30 },
+  { id: "pylon-marsh-ne", x: 38, y: 1.8, z: 2 },
+  // 2 Ruined Drill Site pylons
+  { id: "pylon-drill-w", x: -20, y: 1.8, z: 40 },
+  { id: "pylon-drill-e", x: 20, y: 1.8, z: 40 },
+  // 2 Sludge Pit pylons
+  { id: "pylon-pit-w", x: -22, y: 1.8, z: 64 },
+  { id: "pylon-pit-e", x: 22, y: 1.8, z: 64 },
+  // Virtual Blast Gate tow anchor (active only while Blast Gate is closed)
+  { id: "blast-gate-anchor", x: 0, y: 1.6, z: 12, isBlastGate: true },
+];
+
+const COLLIDERS: readonly BoxColliderDef[] = [
+  // Zone 3 perimeter wall + central Reinforced Steel Blast Gate
+  {
+    id: "perimeter-wall-west",
+    minX: -92,
+    maxX: -9,
+    minZ: 10.6,
+    maxZ: 13.4,
+    height: 4.2,
+    kind: "wall",
+  },
+  {
+    id: "perimeter-wall-east",
+    minX: 9,
+    maxX: 92,
+    minZ: 10.6,
+    maxZ: 13.4,
+    height: 4.2,
+    kind: "wall",
+  },
+  {
+    id: "blast-gate",
+    minX: -9,
+    maxX: 9,
+    minZ: 10.9,
+    maxZ: 13.1,
+    height: 4.0,
+    kind: "blast-gate",
+  },
+  // Zone 1 Outpost bunker & north exit barriers
+  {
+    id: "outpost-bunker-w",
+    minX: -24,
+    maxX: -14,
+    minZ: -74,
+    maxZ: -64,
+    height: 4.4,
+    kind: "building",
+  },
+  {
+    id: "outpost-barrier-w",
+    minX: -11,
+    maxX: -5,
+    minZ: -49,
+    maxZ: -47.4,
+    height: 1.3,
+    kind: "barrier",
+  },
+  {
+    id: "outpost-barrier-e",
+    minX: 11,
+    maxX: 17,
+    minZ: -49,
+    maxZ: -47.4,
+    height: 1.3,
+    kind: "barrier",
+  },
+  // Zone 3 Drill Site industrial foundations
+  {
+    id: "drill-pad-w",
+    minX: -36,
+    maxX: -28,
+    minZ: 28,
+    maxZ: 36,
+    height: 5.5,
+    kind: "building",
+  },
+  {
+    id: "drill-pad-e",
+    minX: 28,
+    maxX: 36,
+    minZ: 22,
+    maxZ: 30,
+    height: 5.5,
+    kind: "building",
+  },
+  // Zone 4 Extraction helipad low cover
+  {
+    id: "extract-barrier-w",
+    minX: -18,
+    maxX: -12,
+    minZ: 72,
+    maxZ: 73.5,
+    height: 1.3,
+    kind: "barrier",
+  },
+  {
+    id: "extract-barrier-e",
+    minX: 12,
+    maxX: 18,
+    minZ: 72,
+    maxZ: 73.5,
+    height: 1.3,
+    kind: "barrier",
+  },
+];
+
+const NEST_SPAWNS = [
+  { id: "nest-1", label: "Marsh Nest", x: -20, z: -18 },
+  { id: "nest-2", label: "Drill Site Nest", x: 22, z: 28 },
+  { id: "nest-3", label: "Sludge Pit Nest", x: 0, z: 56 },
+] as const;
+
+const BARREL_SPAWNS = [
+  { id: "barrel-1", x: -5.5, z: -45 },
+  { id: "barrel-2", x: 9.5, z: -45 },
+  { id: "barrel-3", x: -16, z: -22 },
+  { id: "barrel-4", x: -13, z: -16 },
+  { id: "barrel-5", x: 8, z: -12 },
+  { id: "barrel-6", x: -4.5, z: 8.5 },
+  { id: "barrel-7", x: 4.5, z: 8.5 },
+  { id: "barrel-8", x: 18, z: 26 },
+  { id: "barrel-9", x: -5, z: 54 },
+  { id: "barrel-10", x: 8, z: 66 },
+] as const;
+
+const CRATE_SPAWNS = [
+  { id: "crate-1", x: -7, z: -62 },
+  { id: "crate-2", x: 28, z: -24 },
+  { id: "crate-3", x: -24, z: 26 },
+  { id: "crate-4", x: 24, z: 68 },
+] as const;
+
+const PROPS: readonly PropPlacementDef[] = [
+  // Outpost & landmarks
+  { id: "outpost-tower-1", x: -19, z: -69, yaw: 0.2, scale: 1, kind: "outpost-tower" },
+  { id: "floodlight-outpost", x: 8, z: -58, yaw: -0.6, scale: 1, kind: "floodlight" },
+  { id: "floodlight-exit", x: -13, z: -46, yaw: 0.4, scale: 1, kind: "floodlight" },
+  { id: "floodlight-gate", x: -12, z: 8, yaw: 0.5, scale: 1, kind: "floodlight" },
+  { id: "floodlight-drill", x: 18, z: 36, yaw: -0.9, scale: 1, kind: "floodlight" },
+  { id: "floodlight-extract-w", x: -15, z: 76, yaw: 2.3, scale: 1, kind: "floodlight" },
+  { id: "floodlight-extract-e", x: 15, z: 76, yaw: -2.3, scale: 1, kind: "floodlight" },
+  { id: "marsh-pier-1", x: -30, z: -18, yaw: 1.57, scale: 1, kind: "pier" },
+  { id: "drill-rig-w", x: -32, z: 32, yaw: 0.35, scale: 1.1, kind: "drill-rig" },
+  { id: "drill-rig-e", x: 32, z: 26, yaw: -0.4, scale: 1.1, kind: "drill-rig" },
+  // Colossal Sludge Tendril Arches around Zone 4 crater
+  { id: "tendril-arch-1", x: -15, z: 52, yaw: 0.45, scale: 1.15, kind: "tendril-arch" },
+  { id: "tendril-arch-2", x: 15, z: 52, yaw: -0.45, scale: 1.15, kind: "tendril-arch" },
+  { id: "tendril-arch-3", x: -20, z: 66, yaw: 1.1, scale: 1.25, kind: "tendril-arch" },
+  { id: "tendril-arch-4", x: 20, z: 66, yaw: -1.1, scale: 1.25, kind: "tendril-arch" },
+  { id: "tendril-arch-5", x: 0, z: 84, yaw: 0, scale: 1.35, kind: "tendril-arch" },
+  // Twilight dead pines framing the valley perimeter and marsh flanks
+  { id: "pine-1", x: -42, z: -76, yaw: 0.3, scale: 1.05, kind: "dead-pine" },
+  { id: "pine-2", x: -32, z: -60, yaw: 1.4, scale: 0.95, kind: "dead-pine" },
+  { id: "pine-3", x: 26, z: -72, yaw: 2.1, scale: 1.1, kind: "dead-pine" },
+  { id: "pine-4", x: 38, z: -54, yaw: 0.9, scale: 1.0, kind: "dead-pine" },
+  { id: "pine-5", x: -48, z: -40, yaw: 1.8, scale: 1.15, kind: "dead-pine" },
+  { id: "pine-6", x: -46, z: -18, yaw: 2.7, scale: 1.0, kind: "dead-pine" },
+  { id: "pine-7", x: -44, z: 0, yaw: 0.5, scale: 0.92, kind: "dead-pine" },
+  { id: "pine-8", x: 46, z: -38, yaw: 2.4, scale: 1.08, kind: "dead-pine" },
+  { id: "pine-9", x: 48, z: -14, yaw: 0.1, scale: 1.12, kind: "dead-pine" },
+  { id: "pine-10", x: 46, z: 4, yaw: 1.9, scale: 0.95, kind: "dead-pine" },
+  { id: "pine-11", x: -50, z: 24, yaw: 0.8, scale: 1.18, kind: "dead-pine" },
+  { id: "pine-12", x: -46, z: 44, yaw: 2.2, scale: 1.04, kind: "dead-pine" },
+  { id: "pine-13", x: 50, z: 24, yaw: 1.2, scale: 1.1, kind: "dead-pine" },
+  { id: "pine-14", x: 46, z: 44, yaw: 2.9, scale: 1.02, kind: "dead-pine" },
+  { id: "pine-15", x: -42, z: 66, yaw: 0.6, scale: 1.16, kind: "dead-pine" },
+  { id: "pine-16", x: 42, z: 66, yaw: 1.7, scale: 1.14, kind: "dead-pine" },
+  { id: "pine-17", x: -28, z: 82, yaw: 2.5, scale: 1.08, kind: "dead-pine" },
+  { id: "pine-18", x: 28, z: 82, yaw: 0.4, scale: 1.06, kind: "dead-pine" },
+];
+
+export function createToxicWorldLayout(): WorldLayout {
+  return {
+    arenaHalfExtent: 92,
+    playerSpawn: { x: 0, y: 0, z: -68 },
+    maverickSpawn: { x: 5.5, z: -56, yaw: -0.22 },
+    extractionCenter: { x: 0, z: 74, radius: 16 },
+    blastGateCenter: { x: 0, z: 12, width: 18 },
+    mudZones: MUD_ZONES,
+    winchAnchors: WINCH_ANCHORS,
+    colliders: COLLIDERS,
+    nestSpawns: NEST_SPAWNS,
+    barrelSpawns: BARREL_SPAWNS,
+    crateSpawns: CRATE_SPAWNS,
+    props: PROPS,
+  };
+}
+
+export interface CircleCollisionResult {
+  x: number;
+  z: number;
+  collided: boolean;
+}
+
+/**
+ * Samples mud bog depth/drag factor in `[0, 1]` at world coordinate `(x, z)`.
+ */
+export function sampleMudFactor(layout: WorldLayout, x: number, z: number): number {
+  if (!Number.isFinite(x) || !Number.isFinite(z)) {
+    return 0;
+  }
+  let maxDrag = 0;
+  for (const zone of layout.mudZones) {
+    const nx = (x - zone.x) / zone.radiusX;
+    const nz = (z - zone.z) / zone.radiusZ;
+    const distSq = nx * nx + nz * nz;
+    if (distSq >= 1) {
+      continue;
+    }
+    const dist = Math.sqrt(distSq);
+    const edgeFactor = Math.min(1, (1 - dist) / 0.25);
+    const drag = zone.drag * edgeFactor;
+    if (drag > maxDrag) {
+      maxDrag = drag;
+    }
+  }
+  return maxDrag;
+}
+
+/**
+ * Resolves a 2D circle against arena bounds and solid world box colliders.
+ * When `blastGateOpen` is `true`, the Reinforced Steel Blast Gate collider is ignored.
+ * Pass a reusable `out` object on hot loops to avoid per-call allocations.
+ */
+export function resolveCircleWorldCollisions(
+  layout: WorldLayout,
+  blastGateOpen: boolean,
+  x: number,
+  z: number,
+  radius: number,
+  out?: CircleCollisionResult,
+): CircleCollisionResult {
+  const safeRadius = Math.max(0.1, Number.isFinite(radius) ? radius : 0.1);
+  const limit = Math.max(1, layout.arenaHalfExtent - safeRadius);
+
+  let cx = Number.isFinite(x) ? x : 0;
+  let cz = Number.isFinite(z) ? z : 0;
+  let collided = false;
+
+  if (cx < -limit) {
+    cx = -limit;
+    collided = true;
+  } else if (cx > limit) {
+    cx = limit;
+    collided = true;
+  }
+  if (cz < -limit) {
+    cz = -limit;
+    collided = true;
+  } else if (cz > limit) {
+    cz = limit;
+    collided = true;
+  }
+
+  for (let pass = 0; pass < 2; pass += 1) {
+    for (const box of layout.colliders) {
+      if (blastGateOpen && box.kind === "blast-gate") {
+        continue;
+      }
+      const closestX = Math.max(box.minX, Math.min(cx, box.maxX));
+      const closestZ = Math.max(box.minZ, Math.min(cz, box.maxZ));
+      const dx = cx - closestX;
+      const dz = cz - closestZ;
+      const distSq = dx * dx + dz * dz;
+
+      if (distSq >= safeRadius * safeRadius) {
+        continue;
+      }
+
+      collided = true;
+      if (distSq > 1e-8) {
+        const dist = Math.sqrt(distSq);
+        const push = safeRadius - dist;
+        cx += (dx / dist) * push;
+        cz += (dz / dist) * push;
+      } else {
+        // Circle center is inside AABB; push out along the nearest face
+        const penLeft = cx - box.minX;
+        const penRight = box.maxX - cx;
+        const penBottom = cz - box.minZ;
+        const penTop = box.maxZ - cz;
+        const minPen = Math.min(penLeft, penRight, penBottom, penTop);
+        if (minPen === penLeft) {
+          cx = box.minX - safeRadius;
+        } else if (minPen === penRight) {
+          cx = box.maxX + safeRadius;
+        } else if (minPen === penBottom) {
+          cz = box.minZ - safeRadius;
+        } else {
+          cz = box.maxZ + safeRadius;
+        }
+      }
+    }
+  }
+
+  cx = Math.max(-limit, Math.min(limit, cx));
+  cz = Math.max(-limit, Math.min(limit, cz));
+
+  if (out) {
+    out.x = cx;
+    out.z = cz;
+    out.collided = collided;
+    return out;
+  }
+  return { x: cx, z: cz, collided };
+}
+
+/**
+ * Selects the best reachable Winch Anchor within `WINCH_MAX_RANGE`.
+ * Prioritizes the closed Blast Gate when nearby, then forward-aligned pylons.
+ */
+export function findBestWinchAnchor(
+  layout: WorldLayout,
+  blastGateOpen: boolean,
+  vx: number,
+  vz: number,
+  yaw: number,
+): WinchAnchorDef | null {
+  if (!Number.isFinite(vx) || !Number.isFinite(vz)) {
+    return null;
+  }
+  const safeYaw = Number.isFinite(yaw) ? yaw : 0;
+  const fx = Math.sin(safeYaw);
+  const fz = Math.cos(safeYaw);
+  const inMud = sampleMudFactor(layout, vx, vz) > 0.12;
+
+  let best: WinchAnchorDef | null = null;
+  let bestScore = -Infinity;
+
+  for (const anchor of layout.winchAnchors) {
+    if (anchor.isBlastGate && blastGateOpen) {
+      continue;
+    }
+    const dx = anchor.x - vx;
+    const dz = anchor.z - vz;
+    const dist = Math.hypot(dx, dz);
+    if (dist > WINCH_MAX_RANGE || dist < 1.5) {
+      continue;
+    }
+
+    const forwardDot = (dx * fx + dz * fz) / dist;
+
+    if (anchor.isBlastGate) {
+      // Only lock onto the closed Blast Gate when reasonably close (never steal winch from deep marsh mud!)
+      if (dist > 18 || vz > anchor.z + 2 || forwardDot < -0.35) {
+        continue;
+      }
+      if (inMud && dist > 12) {
+        continue;
+      }
+    }
+
+    let score = forwardDot * 30 - dist * 0.45;
+
+    if (anchor.isBlastGate && !blastGateOpen) {
+      score += 45;
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      best = anchor;
+    }
+  }
+
+  return best;
+}

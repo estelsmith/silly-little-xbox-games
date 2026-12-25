@@ -1,0 +1,143 @@
+import type { ClassSpec, CommandoClassId, WeaponId, WeaponSpec } from "./types.ts";
+
+export const GAME_ID = "toxic-commando";
+export const GAME_TITLE = "Toxic Commando";
+export const STORAGE_KEY = "silly-little-xbox-games:toxic-commando:v1";
+
+export const CLASS_ORDER: readonly CommandoClassId[] = ["strike", "operator", "medic", "defender"];
+
+export const CLASS_SPECS: Readonly<Record<CommandoClassId, ClassSpec>> = {
+  strike: {
+    id: "strike",
+    name: "Strike",
+    mercName: "Walter",
+    roleTag: "ASSAULT / PYRO",
+    accentHex: "#D94A22",
+    skillName: "Kinetic Fireball",
+    skillSummary:
+      "Launches an explosive incendiary orb (7.5m blast, 180 dmg). +15% firearm damage.",
+    skillCooldownSec: 10,
+    maxHp: 100,
+    damageMult: 1.15,
+    reloadSpeedMult: 1,
+    meleeMult: 1,
+    vehicleArmorMult: 1,
+    winchPullMult: 1,
+  },
+  operator: {
+    id: "operator",
+    name: "Operator",
+    mercName: "Ruby",
+    roleTag: "DRONE / MECHANIC",
+    accentHex: "#F59E20",
+    skillName: "Combat/Repair Drone",
+    skillSummary:
+      "Deploys an armed drone for 12s that zaps zombies & repairs Maverick. +30% armor & winch speed.",
+    skillCooldownSec: 14,
+    maxHp: 100,
+    damageMult: 1,
+    reloadSpeedMult: 1,
+    meleeMult: 1,
+    vehicleArmorMult: 1.3,
+    winchPullMult: 1.3,
+  },
+  medic: {
+    id: "medic",
+    name: "Medic",
+    mercName: "Astrid",
+    roleTag: "FIELD SUPPORT",
+    accentHex: "#32D94E",
+    skillName: "Field Heal Pulse",
+    skillSummary:
+      "Restores +55 HP, purges sludge, and knocks back nearby horde. +25 Max HP & +25% reload speed.",
+    skillCooldownSec: 12,
+    maxHp: 125,
+    damageMult: 1,
+    reloadSpeedMult: 1.25,
+    meleeMult: 1,
+    vehicleArmorMult: 1,
+    winchPullMult: 1,
+  },
+  defender: {
+    id: "defender",
+    name: "Defender",
+    mercName: "Cato",
+    roleTag: "BREACHER / MELEE",
+    accentHex: "#3DE8FF",
+    skillName: "Shock Barricade",
+    skillSummary:
+      "Deploys an electrified barrier for 10s that slows & zaps horde. +35% Wonderboy melee power.",
+    skillCooldownSec: 12,
+    maxHp: 100,
+    damageMult: 1,
+    reloadSpeedMult: 1,
+    meleeMult: 1.35,
+    vehicleArmorMult: 1,
+    winchPullMult: 1,
+  },
+};
+
+export const WEAPON_ORDER: readonly WeaponId[] = ["assault-rifle", "holo-shotgun", "flamethrower"];
+
+export const WEAPON_SPECS: Readonly<Record<WeaponId, WeaponSpec>> = {
+  "assault-rifle": {
+    id: "assault-rifle",
+    name: "M4-Tactical AR",
+    shortName: "M4-AR",
+    magSize: 30,
+    maxReserve: 180,
+    fireIntervalSec: 1 / 9.5,
+    reloadSec: 1.55,
+    damage: 26,
+    pellets: 1,
+    range: 95,
+    spreadRad: 0.022,
+    adsSpreadRad: 0.005,
+    knockback: 2.2,
+    automatic: true,
+  },
+  "holo-shotgun": {
+    id: "holo-shotgun",
+    name: "Trench Holo Shotgun",
+    shortName: "SHOTGUN",
+    magSize: 8,
+    maxReserve: 56,
+    fireIntervalSec: 1 / 1.35,
+    reloadSec: 1.85,
+    damage: 18,
+    pellets: 6,
+    range: 32,
+    spreadRad: 0.09,
+    adsSpreadRad: 0.055,
+    knockback: 9.5,
+    automatic: false,
+  },
+  flamethrower: {
+    id: "flamethrower",
+    name: "Sludge-Melter",
+    shortName: "FLAMER",
+    magSize: 60,
+    maxReserve: 180,
+    fireIntervalSec: 1 / 14,
+    reloadSec: 2.1,
+    damage: 16,
+    pellets: 1,
+    range: 17,
+    spreadRad: 0.14,
+    adsSpreadRad: 0.1,
+    knockback: 1.6,
+    automatic: true,
+  },
+};
+
+export const MAX_ACTIVE_ZOMBIES = 32;
+export const WINCH_MAX_RANGE = 38;
+export const WINCH_GATE_PULL_SEC = 1.6;
+export const BLAST_GATE_HP = 220;
+export const EXTRACTION_DURATION_SEC = 35;
+export const PLAYER_EYE_HEIGHT = 1.68;
+export const CRATE_RESPAWN_SEC = 35;
+export const VEHICLE_INTERACT_RADIUS = 5.4;
+export const NEST_MAX_HP = 450;
+export const SLOB_BOSS_MAX_HP = 1800;
+export const FIXED_DT = 1 / 60;

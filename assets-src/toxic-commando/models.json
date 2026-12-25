@@ -1,0 +1,157 @@
+{
+  "version": 1,
+  "gameId": "toxic-commando",
+  "styleGuide": "John Carpenter's 80s horror-action stylized low-poly 3D aesthetic for 10-foot Xbox TV readability: moody military olive/charcoal armor and cold twilight forest silhouettes contrasted against vivid safety-orange, hazard-amber, crimson weak-spot pustules, and toxic-lime emissive pops.",
+  "models": [
+    {
+      "id": "maverick-truck",
+      "kind": "vehicle",
+      "source": "models/maverick_truck.py",
+      "pivot": "bottom-center",
+      "targetMaxExtent": 5.2,
+      "flatShading": true,
+      "maxTriangles": 3200,
+      "maxBytes": 220000,
+      "maxMaterials": 8,
+      "params": {
+        "variant": "maverick-truck"
+      },
+      "styleNotes": "Armored olive-drab Maverick 4x4 Humvee facing -Y with spiked charcoal steel ram bullbar and winch drum, roof barbed-wire ring, circular roof turret hatch with twin-barrel HMG, red rear jerrycan, emissive bright headlights, and 4 wide knobby mud tires seated flush at y=0."
+    },
+    {
+      "id": "assault-rifle",
+      "kind": "prop",
+      "source": "models/weapons.py",
+      "pivot": "preserve",
+      "targetMaxExtent": 0.72,
+      "flatShading": true,
+      "maxTriangles": 1400,
+      "maxBytes": 110000,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "assault-rifle"
+      },
+      "styleNotes": "M4-Tactical AR viewmodel pointing -Y with grip near origin: matte black receiver, barrel, curved mag, safety-orange vented handguard and stock trim, and circular top red-dot optic with glowing reticle."
+    },
+    {
+      "id": "holo-shotgun",
+      "kind": "prop",
+      "source": "models/weapons.py",
+      "pivot": "preserve",
+      "targetMaxExtent": 0.78,
+      "flatShading": true,
+      "maxTriangles": 1400,
+      "maxBytes": 110000,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "holo-shotgun"
+      },
+      "styleNotes": "Trench Holo Shotgun viewmodel pointing -Y with grip near origin: dark gunmetal ribbed barrel shroud, underbarrel pump and tube, hazard-yellow/tan rectangular EOTech holo sight hood with glowing red optic glass."
+    },
+    {
+      "id": "flamethrower",
+      "kind": "prop",
+      "source": "models/weapons.py",
+      "pivot": "preserve",
+      "targetMaxExtent": 0.82,
+      "flatShading": true,
+      "maxTriangles": 1400,
+      "maxBytes": 110000,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "flamethrower"
+      },
+      "styleNotes": "Sludge-Melter Flamethrower viewmodel pointing -Y with grip near origin: charcoal industrial frame and perforated heat shroud, acid-green twin pressurized fuel canisters, steel pipe fittings, and glowing orange pilot flame igniter."
+    },
+    {
+      "id": "wonderboy-bat",
+      "kind": "prop",
+      "source": "models/weapons.py",
+      "pivot": "preserve",
+      "targetMaxExtent": 0.76,
+      "flatShading": true,
+      "maxTriangles": 1100,
+      "maxBytes": 90000,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "wonderboy-bat"
+      },
+      "styleNotes": "Iconic WONDERBOY studded baseball bat held upright with slight forward (-Y) lean and grip at origin: matte-black barrel, crimson crown and racing stripes, and chunky metallic steel hex bolts studded around the head."
+    },
+    {
+      "id": "operator-drone",
+      "kind": "character",
+      "source": "models/enemies_and_drone.py",
+      "pivot": "center",
+      "targetMaxExtent": 0.95,
+      "flatShading": true,
+      "maxTriangles": 1400,
+      "maxBytes": 110000,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "operator-drone"
+      },
+      "styleNotes": "Hovering Operator Combat/Repair Drone facing -Y: sleek matte-black stealth angular fuselage, 4 vertical hazard-amber stabilizer fins, twin side rotor booms with blades, and glowing amber front sensor eye."
+    },
+    {
+      "id": "slob-boss",
+      "kind": "character",
+      "source": "models/enemies_and_drone.py",
+      "pivot": "bottom-center",
+      "targetHeight": 4.1,
+      "flatShading": true,
+      "maxTriangles": 2800,
+      "maxBytes": 200000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "slob-boss"
+      },
+      "styleNotes": "Towering 4.1m hunched Slob Abomination Boss facing -Y: jagged obsidian shoulder carapace, wide pale exposed bone ribcage over dark visceral torso, gnarled clawed arms, glowing eyes, and prominent blazing crimson pustule weak-spot clusters on upper shoulders and back."
+    },
+    {
+      "id": "sludge-nest",
+      "kind": "environment",
+      "source": "models/world_props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 4.8,
+      "flatShading": true,
+      "maxTriangles": 2000,
+      "maxBytes": 160000,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "sludge-nest"
+      },
+      "styleNotes": "Twisted colossal arching obsidian sludge tendrils erupting from a dark crater mound around a blazing toxic-green and crimson bioluminescent nest core."
+    },
+    {
+      "id": "winch-pylon",
+      "kind": "environment",
+      "source": "models/world_props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 2.4,
+      "flatShading": true,
+      "maxTriangles": 1100,
+      "maxBytes": 90000,
+      "maxMaterials": 4,
+      "params": {
+        "variant": "winch-pylon"
+      },
+      "styleNotes": "Heavy industrial concrete-footed steel winch anchor bollard with hazard-amber warning collar, tow hook loop, and glowing amber top beacon for fog visibility."
+    },
+    {
+      "id": "dead-pine",
+      "kind": "environment",
+      "source": "models/world_props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 7.2,
+      "flatShading": true,
+      "maxTriangles": 900,
+      "maxBytes": 75000,
+      "maxMaterials": 3,
+      "params": {
+        "variant": "dead-pine"
+      },
+      "styleNotes": "Weathered cold twilight Pacific Northwest conifer with gnarled dark trunk, bare lower limbs, and tiered jagged dark-green needle boughs."
+    }
+  ]
+}

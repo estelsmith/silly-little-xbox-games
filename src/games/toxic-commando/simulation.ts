@@ -1,0 +1,3020 @@
+import {
+  BLAST_GATE_HP,
+  CLASS_SPECS,
+  CRATE_RESPAWN_SEC,
+  EXTRACTION_DURATION_SEC,
+  MAX_ACTIVE_ZOMBIES,
+  NEST_MAX_HP,
+  PLAYER_EYE_HEIGHT,
+  SLOB_BOSS_MAX_HP,
+  VEHICLE_INTERACT_RADIUS,
+  WEAPON_ORDER,
+  WEAPON_SPECS,
+  WINCH_GATE_PULL_SEC,
+  WINCH_MAX_RANGE,
+} from "./constants.ts";
+import type {
+  BarrelSimState,
+  BarricadeSimState,
+  CommandoClassId,
+  ContextPrompt,
+  DroneSimState,
+  EnemyKind,
+  EnemySimState,
+  ExplosionVfxState,
+  GameMode,
+  InputDisplayMode,
+  MissionRank,
+  MissionStage,
+  NestSimState,
+  PersistentProgress,
+  PlayerSimState,
+  ProjectileSimState,
+  RadioBannerState,
+  RunStats,
+  SimEvent,
+  SimInputFrame,
+  SupplyCrateSimState,
+  ToxicHudSnapshot,
+  TracerVfxState,
+  VehicleSimState,
+  WeaponAmmoState,
+  WeaponId,
+  WinchAnchorDef,
+  WorldLayout,
+} from "./types.ts";
+import {
+  type CircleCollisionResult,
+  createToxicWorldLayout,
+  findBestWinchAnchor,
+  resolveCircleWorldCollisions,
+  sampleMudFactor,
+} from "./worldData.ts";
+
+const PLAYER_RADIUS = 0.55;
+const VEHICLE_RADIUS = 2.0;
+const GRAVITY = 20;
+const JUMP_IMPULSE = 6.8;
+const WALK_SPEED = 7.2;
+const SPRINT_SPEED = 10.4;
+const ADS_SPEED = 4.6;
+const MELEE_RANGE = 3.6;
+const MELEE_ARC_COS = Math.cos((55 * Math.PI) / 180);
+const MELEE_BASE_DAMAGE = 65;
+const MELEE_DURATION_SEC = 0.32;
+const MELEE_COOLDOWN_SEC = 1 / 1.6;
+const MAX_GRENADES = 4;
+const GRENADE_COOLDOWN_SEC = 0.9;
+const VEHICLE_BASE_ARMOR = 140;
+const VEHICLE_MAX_FUEL = 100;
+const VEHICLE_TOP_SPEED = 18.5;
+const VEHICLE_REVERSE_SPEED = 7.5;
+const VEHICLE_ROADKILL_SPEED = 6.5;
+const VEHICLE_WINCH_PULL_SPEED = 18;
+const VEHICLE_DISABLED_RECOVER_SEC = 6;
+const VEHICLE_EMP_COOLDOWN_SEC = 10;
+const VEHICLE_EMP_RADIUS = 13;
+const VEHICLE_TURRET_INTERVAL_SEC = 1 / 11;
+const VEHICLE_TURRET_DAMAGE = 32;
+const VEHICLE_TURRET_RANGE = 95;
+const DRONE_DURATION_SEC = 12;
+const DRONE_RANGE = 22;
+const DRONE_FIRE_INTERVAL_SEC = 0.45;
+const DRONE_DAMAGE = 34;
+const DRONE_REPAIR_PER_SEC = 12;
+const BARRICADE_DURATION_SEC = 10;
+const BARRICADE_RADIUS = 5.5;
+const BARRICADE_DPS = 45;
+const MAX_PROJECTILES = 16;
+const MAX_TRACERS = 24;
+const MAX_EXPLOSIONS = 12;
+
+interface EnemyArchetypeSpec {
+  readonly hp: number;
+  readonly speed: number;
+  readonly radius: number;
+  readonly height: number;
+  readonly damage: number;
+  readonly attackRange: number;
+  readonly attackCooldownSec: number;
+}
+
+const ENEMY_SPECS: Readonly<Record<EnemyKind, EnemyArchetypeSpec>> = {
+  roamer: {
+    hp: 75,
+    speed: 3.4,
+    radius: 0.55,
+    height: 1.8,
+    damage: 11,
+    attackRange: 1.75,
+    attackCooldownSec: 1.15,
+  },
+  sprinter: {
+    hp: 55,
+    speed: 6.4,
+    radius: 0.5,
+    height: 1.72,
+    damage: 13,
+    attackRange: 1.65,
+    attackCooldownSec: 0.85,
+  },
+  nuker: {
+    hp: 95,
+    speed: 4.1,
+    radius: 0.65,
+    height: 1.85,
+    damage: 24,
+    attackRange: 2.3,
+    attackCooldownSec: 1.2,
+  },
+  spitter: {
+    hp: 65,
+    speed: 3.6,
+    radius: 0.55,
+    height: 1.78,
+    damage: 12,
+    attackRange: 18,
+    attackCooldownSec: 2.2,
+  },
+  "slob-boss": {
+    hp: SLOB_BOSS_MAX_HP,
+    speed: 4.5,
+    radius: 1.55,
+    height: 4.1,
+    damage: 26,
+    attackRange: 3.6,
+    attackCooldownSec: 1.45,
+  },
+};
+
+function clamp(value: number, min: number, max: number, fallback = min): number {
+  if (!Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.max(min, Math.min(max, value));
+}
+
+function wrapAngleRad(angle: number): number {
+  if (!Number.isFinite(angle)) {
+    return 0;
+  }
+  let a = angle;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
+function createInitialAmmo(): Record<WeaponId, WeaponAmmoState> {
+  return {
+    "assault-rifle": {
+      mag: WEAPON_SPECS["assault-rifle"].magSize,
+      reserve: WEAPON_SPECS["assault-rifle"].maxReserve,
+    },
+    "holo-shotgun": {
+      mag: WEAPON_SPECS["holo-shotgun"].magSize,
+      reserve: WEAPON_SPECS["holo-shotgun"].maxReserve,
+    },
+    flamethrower: {
+      mag: WEAPON_SPECS.flamethrower.magSize,
+      reserve: WEAPON_SPECS.flamethrower.maxReserve,
+    },
+  };
+}
+
+function rayVsAabbDist(
+  ox: number,
+  oy: number,
+  oz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+  minZ: number,
+  maxZ: number,
+  maxDist: number,
+): number | null {
+  let tMin = 0;
+  let tMax = maxDist;
+
+  const checkAxis = (o: number, d: number, lo: number, hi: number): boolean => {
+    if (Math.abs(d) < 1e-8) {
+      return o >= lo && o <= hi;
+    }
+    let t1 = (lo - o) / d;
+    let t2 = (hi - o) / d;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    tMin = Math.max(tMin, t1);
+    tMax = Math.min(tMax, t2);
+    return tMin <= tMax;
+  };
+
+  if (!checkAxis(ox, dx, minX, maxX)) return null;
+  if (!checkAxis(oy, dy, minY, maxY)) return null;
+  if (!checkAxis(oz, dz, minZ, maxZ)) return null;
+  return tMin >= 0 && tMin <= maxDist ? tMin : null;
+}
+
+function rayVsCylinderHit(
+  ox: number,
+  oy: number,
+  oz: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  cx: number,
+  cz: number,
+  radius: number,
+  height: number,
+  maxDist: number,
+): { readonly dist: number; readonly hitY: number } | null {
+  const rx = ox - cx;
+  const rz = oz - cz;
+  const a = dx * dx + dz * dz;
+  let t: number;
+
+  if (a < 1e-8) {
+    if (rx * rx + rz * rz > radius * radius) {
+      return null;
+    }
+    // Looking nearly straight up/down inside cylinder
+    if (dy < 0 && oy >= height) {
+      t = (height - oy) / dy;
+    } else if (dy > 0 && oy <= 0) {
+      t = -oy / dy;
+    } else {
+      t = 0.01;
+    }
+  } else {
+    const b = 2 * (rx * dx + rz * dz);
+    const c = rx * rx + rz * rz - radius * radius;
+    const disc = b * b - 4 * a * c;
+    if (disc < 0) {
+      return null;
+    }
+    const sqrtDisc = Math.sqrt(disc);
+    const t0 = (-b - sqrtDisc) / (2 * a);
+    const t1 = (-b + sqrtDisc) / (2 * a);
+    if (t1 < 0) {
+      return null;
+    }
+    t = t0 >= 0 ? t0 : t1;
+  }
+
+  if (t < 0 || t > maxDist) {
+    return null;
+  }
+
+  const hitY = oy + dy * t;
+  if (hitY < -0.25 || hitY > height + 0.18) {
+    return null;
+  }
+
+  return { dist: t, hitY };
+}
+
+export class ToxicCommandoSimulation {
+  readonly world: WorldLayout;
+  worldRevision = 0;
+  mode: GameMode = "title";
+  stage: MissionStage = "nests";
+  classId: CommandoClassId;
+
+  player!: PlayerSimState;
+  vehicle!: VehicleSimState;
+  enemies: EnemySimState[] = [];
+  nests: NestSimState[] = [];
+  barrels: BarrelSimState[] = [];
+  crates: SupplyCrateSimState[] = [];
+  projectiles: ProjectileSimState[] = [];
+  drone!: DroneSimState;
+  barricade!: BarricadeSimState;
+  tracers: TracerVfxState[] = [];
+  explosions: ExplosionVfxState[] = [];
+
+  blastGateOpen = false;
+  blastGateHp = BLAST_GATE_HP;
+  blastGatePullSec = 0;
+  extractionRemainingSec = EXTRACTION_DURATION_SEC;
+  extractionInside = false;
+  stats!: RunStats;
+  radio: RadioBannerState | null = null;
+  godMode = false;
+  visualTimeSec = 0;
+
+  private readonly baseSeed: number;
+  private rngState: number;
+  private nextEntityId = 1;
+  private winchTickAccumSec = 0;
+  private bossWaveTimerSec = 5.5;
+  private extractionWaveTimerSec = 3.5;
+  private bossAcidTimerSec = 4.2;
+  private pendingEvents: SimEvent[] = [];
+  private readonly collisionScratch: CircleCollisionResult = { x: 0, z: 0, collided: false };
+  private readonly objectiveScratch = {
+    title: "",
+    detail: "",
+    distanceM: 0,
+    bearingDeg: 0,
+  };
+
+  constructor(initialClass: CommandoClassId = "strike", seed = 0x544f5849) {
+    this.world = createToxicWorldLayout();
+    this.classId = initialClass;
+    this.baseSeed = seed >>> 0 || 1;
+    this.rngState = this.baseSeed;
+    this.resetToTitle();
+  }
+
+  setClass(classId: CommandoClassId): void {
+    this.classId = classId;
+    if (this.mode === "title") {
+      this.applyClassAttributes();
+    }
+  }
+
+  startMission(classId?: CommandoClassId): void {
+    if (classId) {
+      this.classId = classId;
+    }
+    this.resetWorldState("playing");
+    this.spawnHordeAround(-6, -34, 4, false);
+    this.spawnHordeAround(12, -26, 3, true);
+    this.setRadio(
+      "LEON DORSEY",
+      "Welcome to the Toxic Valley! Hop in the Maverick and purge all 3 Sludge Nests.",
+      6.5,
+    );
+  }
+
+  resetToTitle(): void {
+    this.resetWorldState("title");
+    // Atmospheric silhouetted horde lurking in the misty marsh behind Maverick
+    this.spawnHordeAround(-4, -28, 5, true);
+  }
+
+  step(dtSec: number, input: SimInputFrame): readonly SimEvent[] {
+    const dt = Number.isFinite(dtSec) ? clamp(dtSec, 0, 0.1) : 0;
+    this.pendingEvents.length = 0;
+
+    if (dt <= 0) {
+      return this.pendingEvents;
+    }
+
+    this.visualTimeSec += dt;
+
+    if (this.mode !== "playing") {
+      this.tickAmbientTitleOrEnd(dt);
+      return this.pendingEvents;
+    }
+
+    this.stats.elapsedSec += dt;
+
+    this.tickTimersAndVfx(dt);
+
+    if (this.player.inVehicle) {
+      this.stepVehicleControl(dt, input);
+    } else {
+      this.stepOnFootControl(dt, input);
+    }
+
+    this.stepDrone(dt);
+    this.stepBarricade(dt);
+    this.stepProjectiles(dt);
+    this.stepCrates(dt);
+    this.stepNestsAndSpawners(dt);
+    this.stepEnemies(dt);
+    this.stepMissionObjectives(dt);
+
+    if (this.player.hp <= 0 && !this.godMode) {
+      this.finishMission(false);
+    }
+
+    return this.pendingEvents;
+  }
+
+  computeScoreAndRank(): { readonly score: number; readonly rank: MissionRank } {
+    const nestsDestroyed = this.countDestroyedNests();
+    const bossBonus = this.stage === "extraction" || this.mode === "victory" ? 800 : 0;
+    const victoryBonus = this.mode === "victory" ? 1500 : 0;
+    const timeBonus = Math.max(0, Math.round((300 - this.stats.elapsedSec) * 4));
+    const rawScore =
+      this.stats.kills * 40 +
+      this.stats.crits * 25 +
+      this.stats.roadkills * 50 +
+      this.stats.meleeKills * 30 +
+      nestsDestroyed * 300 +
+      bossBonus +
+      victoryBonus +
+      timeBonus -
+      Math.round(this.stats.damageTaken * 2);
+
+    const score = Math.max(0, Math.round(rawScore));
+    let rank: MissionRank = "C";
+    if (this.mode === "victory" && score >= 4200) {
+      rank = "S";
+    } else if (score >= 3000) {
+      rank = "A";
+    } else if (score >= 1800) {
+      rank = "B";
+    }
+    return { score, rank };
+  }
+
+  getHudSnapshot(
+    isPaused: boolean,
+    inputMode: InputDisplayMode,
+    progress: PersistentProgress,
+    focusIndex: number,
+  ): ToxicHudSnapshot {
+    const classSpec = CLASS_SPECS[this.classId];
+    const weaponSpec = WEAPON_SPECS[this.player.activeWeapon];
+    const ammo = this.player.ammo[this.player.activeWeapon];
+    const nestsDestroyed = this.countDestroyedNests();
+    const boss = this.findActiveBoss();
+    const objective = this.computeObjectiveInfo(nestsDestroyed);
+    const { score, rank } = this.computeScoreAndRank();
+
+    const winchCandidate = this.player.inVehicle
+      ? findBestWinchAnchor(
+          this.world,
+          this.blastGateOpen,
+          this.vehicle.x,
+          this.vehicle.z,
+          this.vehicle.yaw,
+        )
+      : null;
+
+    const reloadingRatio =
+      this.player.reloadingSec > 0 && this.player.reloadDurationSec > 0
+        ? clamp(1 - this.player.reloadingSec / this.player.reloadDurationSec, 0, 1)
+        : 0;
+
+    return {
+      mode: this.mode,
+      isPaused,
+      inputMode,
+      classId: this.classId,
+      stage: this.stage,
+      objectiveTitle: objective.title,
+      objectiveDetail: objective.detail,
+      objectiveDistanceM: objective.distanceM,
+      objectiveBearingDeg: objective.bearingDeg,
+      nestsDestroyed,
+      nestsTotal: this.nests.length,
+      blastGateOpen: this.blastGateOpen,
+      blastGatePullRatio: clamp(this.blastGatePullSec / WINCH_GATE_PULL_SEC, 0, 1),
+      bossVisible: boss !== null,
+      bossHp: boss ? Math.max(0, Math.ceil(boss.hp)) : 0,
+      bossMaxHp: boss ? boss.maxHp : SLOB_BOSS_MAX_HP,
+      extractionRemainingSec: Math.max(0, this.extractionRemainingSec),
+      extractionTotalSec: EXTRACTION_DURATION_SEC,
+      extractionInside: this.extractionInside,
+      hp: Math.max(0, Math.ceil(this.player.hp)),
+      maxHp: this.player.maxHp,
+      sludgeContamination: Math.round(this.player.sludgeContamination),
+      inVehicle: this.player.inVehicle,
+      activeWeapon: this.player.activeWeapon,
+      mag: ammo.mag,
+      magSize: weaponSpec.magSize,
+      reserve: ammo.reserve,
+      reloadingRatio,
+      grenades: this.player.grenades,
+      skillCooldownSec: Math.max(0, this.player.skillCooldownSec),
+      skillDurationSec: classSpec.skillCooldownSec,
+      skillActiveSec: Math.max(0, this.player.skillActiveSec),
+      vehicleArmor: Math.max(0, Math.ceil(this.vehicle.armor)),
+      vehicleMaxArmor: this.vehicle.maxArmor,
+      vehicleFuel: Math.max(0, Math.round(this.vehicle.fuel)),
+      vehicleMaxFuel: this.vehicle.maxFuel,
+      vehicleSpeedKph: Math.round(Math.abs(this.vehicle.speed) * 3.6),
+      vehicleInMud: this.vehicle.inMud,
+      vehicleWinchActive: this.vehicle.winchActive,
+      vehicleWinchAvailable: winchCandidate !== null,
+      vehicleEmpCooldownSec: Math.max(0, this.vehicle.empCooldownSec),
+      vehicleDisabledSec: Math.max(0, this.vehicle.disabledSec),
+      adsBlend: this.player.adsBlend,
+      hitMarkerSec: this.player.hitMarkerSec,
+      hitMarkerCrit: this.player.hitMarkerCrit,
+      damageFlashSec: this.player.damageFlashSec,
+      prompt: this.computeContextPrompt(winchCandidate),
+      radio: this.radio ? { ...this.radio } : null,
+      stats: { ...this.stats },
+      score,
+      rank,
+      progress,
+      activeHordeCount: this.countAliveEnemies(),
+      focusIndex,
+    };
+  }
+
+  // ============================================================================
+  // Deterministic Debug & E2E Helpers
+  // ============================================================================
+
+  setPlayerPose(x: number, z: number, yaw: number, pitch = 0): void {
+    const resolved = resolveCircleWorldCollisions(
+      this.world,
+      this.blastGateOpen,
+      x,
+      z,
+      PLAYER_RADIUS,
+      this.collisionScratch,
+    );
+    this.player.x = resolved.x;
+    this.player.z = resolved.z;
+    this.player.y = 0;
+    this.player.vy = 0;
+    this.player.yaw = wrapAngleRad(yaw);
+    this.player.pitch = clamp(pitch, -1.25, 1.25, 0);
+    this.player.inMud = sampleMudFactor(this.world, this.player.x, this.player.z) > 0.15;
+    if (this.player.inVehicle) {
+      this.setVehiclePose(this.player.x, this.player.z, yaw, this.vehicle.speed);
+    }
+  }
+
+  setVehiclePose(x: number, z: number, yaw: number, speed = 0): void {
+    const resolved = resolveCircleWorldCollisions(
+      this.world,
+      this.blastGateOpen,
+      x,
+      z,
+      VEHICLE_RADIUS,
+      this.collisionScratch,
+    );
+    this.vehicle.x = resolved.x;
+    this.vehicle.z = resolved.z;
+    this.vehicle.y = 0;
+    this.vehicle.yaw = wrapAngleRad(yaw);
+    this.vehicle.turretYaw = this.vehicle.yaw;
+    this.vehicle.speed = clamp(speed, -VEHICLE_REVERSE_SPEED, VEHICLE_TOP_SPEED, 0);
+    const mud = sampleMudFactor(this.world, this.vehicle.x, this.vehicle.z);
+    this.vehicle.inMud = mud > 0.12;
+    this.vehicle.mudDepth = mud;
+    if (this.player.inVehicle) {
+      this.player.x = this.vehicle.x;
+      this.player.z = this.vehicle.z;
+      this.player.y = 0;
+      this.player.yaw = this.vehicle.turretYaw;
+    }
+  }
+
+  setInVehicle(entered: boolean): void {
+    if (entered) {
+      if (this.vehicle.disabledSec > 0) {
+        this.vehicle.disabledSec = 0;
+        this.vehicle.armor = Math.max(this.vehicle.armor, Math.round(this.vehicle.maxArmor * 0.5));
+      }
+      this.player.inVehicle = true;
+      this.player.reloadingSec = 0;
+      this.player.reloadDurationSec = 0;
+      this.player.adsBlend = 0;
+      this.player.x = this.vehicle.x;
+      this.player.z = this.vehicle.z;
+      this.player.y = 0;
+      this.vehicle.turretYaw = this.vehicle.yaw;
+      this.vehicle.turretPitch = 0;
+      this.player.yaw = this.vehicle.turretYaw;
+      this.player.pitch = this.vehicle.turretPitch;
+      return;
+    }
+
+    if (!this.player.inVehicle) {
+      return;
+    }
+    this.player.inVehicle = false;
+    this.detachWinch();
+    const exitPos = this.findSafeVehicleExitPose();
+    this.player.x = exitPos.x;
+    this.player.z = exitPos.z;
+    this.player.y = 0;
+    this.player.vy = 0;
+    this.player.yaw = this.vehicle.turretYaw;
+  }
+
+  forceWinchAttach(anchorId?: string): boolean {
+    const anchor: WinchAnchorDef | null = anchorId
+      ? (this.world.winchAnchors.find(
+          (a) => a.id === anchorId && !(a.isBlastGate && this.blastGateOpen),
+        ) ?? null)
+      : findBestWinchAnchor(
+          this.world,
+          this.blastGateOpen,
+          this.vehicle.x,
+          this.vehicle.z,
+          this.vehicle.yaw,
+        );
+    if (!anchor) {
+      return false;
+    }
+    this.attachWinchTo(anchor);
+    return true;
+  }
+
+  openBlastGate(): void {
+    if (this.blastGateOpen) {
+      return;
+    }
+    this.blastGateOpen = true;
+    this.blastGateHp = 0;
+    this.blastGatePullSec = WINCH_GATE_PULL_SEC;
+    if (this.vehicle.winchPullingGate) {
+      this.detachWinch();
+    }
+    const { x, z } = this.world.blastGateCenter;
+    this.pushExplosionVfx(x, 1.8, z, 7.5, "#FF7A14");
+    this.emit({ type: "explosion", x, y: 1.8, z, kind: "gate" });
+    this.setRadio(
+      "LEON DORSEY",
+      "Blast Gate is ripped wide open! Push north to the Drill Site and Sludge Pit!",
+      5.5,
+    );
+  }
+
+  spawnHordeAround(cx: number, cz: number, count: number, includeSpecials = true): void {
+    const safeCount = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
+    for (let i = 0; i < safeCount; i += 1) {
+      if (this.countAliveRegularZombies() >= MAX_ACTIVE_ZOMBIES) {
+        break;
+      }
+      const angle = (i / Math.max(1, safeCount)) * Math.PI * 2 + this.nextRandom() * 0.45;
+      const dist = 3.2 + (i % 4) * 2.1 + this.nextRandom() * 2.4;
+      const rawX = cx + Math.cos(angle) * dist;
+      const rawZ = cz + Math.sin(angle) * dist;
+      const kind = this.pickHordeKind(i, includeSpecials);
+      this.spawnEnemy(kind, rawX, rawZ);
+    }
+  }
+
+  spawnSlobBossAt(x: number, z: number): void {
+    for (const nest of this.nests) {
+      nest.destroyed = true;
+      nest.hp = 0;
+    }
+    this.blastGateOpen = true;
+    this.blastGateHp = 0;
+    this.stage = "boss";
+
+    const existing = this.findActiveBoss();
+    if (existing) {
+      const resolved = resolveCircleWorldCollisions(
+        this.world,
+        this.blastGateOpen,
+        x,
+        z,
+        existing.radius,
+        this.collisionScratch,
+      );
+      existing.x = resolved.x;
+      existing.z = resolved.z;
+      existing.hp = existing.maxHp;
+      return;
+    }
+
+    this.spawnEnemy("slob-boss", x, z);
+    this.emit({ type: "boss-spawned" });
+    this.setRadio(
+      "LEON DORSEY",
+      "BIG UGLY INCOMING! Blast the glowing crimson pustules on the Slob's shoulders!",
+      6.5,
+    );
+  }
+
+  triggerExtractionPhase(): void {
+    for (const nest of this.nests) {
+      nest.destroyed = true;
+      nest.hp = 0;
+    }
+    for (const enemy of this.enemies) {
+      if (enemy.kind === "slob-boss" && enemy.alive) {
+        enemy.alive = false;
+        enemy.hp = 0;
+      }
+    }
+    this.blastGateOpen = true;
+    this.blastGateHp = 0;
+    this.stage = "extraction";
+    this.extractionRemainingSec = EXTRACTION_DURATION_SEC;
+    this.emit({ type: "extraction-started" });
+    this.setRadio(
+      "LEON DORSEY",
+      "Chopper is inbound! Hold the Extraction Helipad for 35 seconds!",
+      6.5,
+    );
+  }
+
+  triggerVictory(): void {
+    this.finishMission(true);
+  }
+
+  triggerDefeat(): void {
+    this.player.hp = 0;
+    this.finishMission(false);
+  }
+
+  clearRadio(): void {
+    this.radio = null;
+  }
+
+  setActiveWeapon(weaponId: WeaponId): void {
+    this.player.activeWeapon = weaponId;
+    this.player.reloadingSec = 0;
+    this.player.reloadDurationSec = 0;
+  }
+
+  triggerClassSkill(): void {
+    this.activateClassSkill();
+  }
+
+  resetVisualPhase(): void {
+    this.visualTimeSec = 0;
+    this.player.walkPhase = 0;
+    this.player.recoilKick = 0;
+    this.player.damageFlashSec = 0;
+    this.player.hitMarkerSec = 0;
+    this.vehicle.wheelSpin = 0;
+    this.vehicle.pitchTilt = 0;
+    this.vehicle.rollTilt = 0;
+    this.vehicle.empFlashSec = 0;
+    this.drone.beamFlashSec = 0;
+    this.tracers = [];
+    this.explosions = [];
+    for (const enemy of this.enemies) {
+      enemy.walkPhase = 0;
+      enemy.hitFlashSec = 0;
+    }
+    for (const nest of this.nests) {
+      nest.hitFlashSec = 0;
+    }
+  }
+
+  // ============================================================================
+  // Internal State Setup & Helpers
+  // ============================================================================
+
+  private resetWorldState(nextMode: GameMode): void {
+    this.worldRevision += 1;
+    this.rngState = this.baseSeed;
+    this.nextEntityId = 1;
+    this.mode = nextMode;
+    this.stage = "nests";
+    this.blastGateOpen = false;
+    this.blastGateHp = BLAST_GATE_HP;
+    this.blastGatePullSec = 0;
+    this.extractionRemainingSec = EXTRACTION_DURATION_SEC;
+    this.extractionInside = false;
+    this.radio = null;
+    this.visualTimeSec = 0;
+    this.winchTickAccumSec = 0;
+    this.bossWaveTimerSec = 5.5;
+    this.extractionWaveTimerSec = 3.5;
+    this.bossAcidTimerSec = 4.2;
+    this.pendingEvents.length = 0;
+
+    const spec = CLASS_SPECS[this.classId];
+
+    this.player = {
+      x: this.world.playerSpawn.x,
+      y: this.world.playerSpawn.y,
+      z: this.world.playerSpawn.z,
+      vy: 0,
+      yaw: 0,
+      pitch: 0,
+      hp: spec.maxHp,
+      maxHp: spec.maxHp,
+      sludgeContamination: 0,
+      inMud: false,
+      inVehicle: false,
+      activeWeapon: "assault-rifle",
+      ammo: createInitialAmmo(),
+      reloadingSec: 0,
+      reloadDurationSec: 0,
+      fireCooldownSec: 0,
+      meleeSwingSec: 0,
+      meleeCooldownSec: 0,
+      grenades: 3,
+      maxGrenades: MAX_GRENADES,
+      grenadeCooldownSec: 0,
+      skillCooldownSec: 0,
+      skillActiveSec: 0,
+      adsBlend: 0,
+      sprinting: false,
+      recoilKick: 0,
+      damageFlashSec: 0,
+      hitMarkerSec: 0,
+      hitMarkerCrit: false,
+      walkPhase: 0,
+    };
+
+    const maxArmor = Math.round(VEHICLE_BASE_ARMOR * spec.vehicleArmorMult);
+    this.vehicle = {
+      x: this.world.maverickSpawn.x,
+      y: 0,
+      z: this.world.maverickSpawn.z,
+      yaw: this.world.maverickSpawn.yaw,
+      turretYaw: this.world.maverickSpawn.yaw,
+      turretPitch: 0,
+      speed: 0,
+      steerAngle: 0,
+      wheelSpin: 0,
+      armor: maxArmor,
+      maxArmor,
+      fuel: VEHICLE_MAX_FUEL,
+      maxFuel: VEHICLE_MAX_FUEL,
+      inMud: false,
+      mudDepth: 0,
+      disabledSec: 0,
+      empCooldownSec: 0,
+      empFlashSec: 0,
+      turretCooldownSec: 0,
+      winchActive: false,
+      winchAnchorId: null,
+      winchTargetX: 0,
+      winchTargetY: 0,
+      winchTargetZ: 0,
+      winchPullingGate: false,
+      pitchTilt: 0,
+      rollTilt: 0,
+    };
+
+    this.enemies = [];
+    this.nests = this.world.nestSpawns.map((n, index) => ({
+      id: n.id,
+      label: n.label,
+      x: n.x,
+      z: n.z,
+      hp: NEST_MAX_HP,
+      maxHp: NEST_MAX_HP,
+      destroyed: false,
+      hitFlashSec: 0,
+      spawnTimerSec: 3.5 + index * 2.0,
+    }));
+
+    this.barrels = this.world.barrelSpawns.map((b) => ({
+      id: b.id,
+      x: b.x,
+      z: b.z,
+      exploded: false,
+    }));
+
+    this.crates = this.world.crateSpawns.map((c) => ({
+      id: c.id,
+      x: c.x,
+      z: c.z,
+      available: true,
+      respawnTimerSec: 0,
+    }));
+
+    this.projectiles = [];
+    this.tracers = [];
+    this.explosions = [];
+
+    this.drone = {
+      active: false,
+      x: this.player.x,
+      y: 2.8,
+      z: this.player.z,
+      yaw: 0,
+      remainingSec: 0,
+      fireCooldownSec: 0,
+      beamTargetX: 0,
+      beamTargetY: 0,
+      beamTargetZ: 0,
+      beamFlashSec: 0,
+    };
+
+    this.barricade = {
+      active: false,
+      x: 0,
+      z: 0,
+      yaw: 0,
+      remainingSec: 0,
+    };
+
+    this.stats = {
+      kills: 0,
+      crits: 0,
+      roadkills: 0,
+      meleeKills: 0,
+      damageTaken: 0,
+      elapsedSec: 0,
+    };
+  }
+
+  private applyClassAttributes(): void {
+    const spec = CLASS_SPECS[this.classId];
+    this.player.maxHp = spec.maxHp;
+    this.player.hp = spec.maxHp;
+    const maxArmor = Math.round(VEHICLE_BASE_ARMOR * spec.vehicleArmorMult);
+    this.vehicle.maxArmor = maxArmor;
+    this.vehicle.armor = maxArmor;
+  }
+
+  private nextRandom(): number {
+    this.rngState = (Math.imul(this.rngState, 1664525) + 1013904223) >>> 0;
+    return this.rngState / 0x100000000;
+  }
+
+  private emit(event: SimEvent): void {
+    this.pendingEvents.push(event);
+  }
+
+  private setRadio(speaker: string, text: string, durationSec: number): void {
+    this.radio = { speaker, text, remainingSec: durationSec };
+  }
+
+  private tickAmbientTitleOrEnd(dt: number): void {
+    for (const enemy of this.enemies) {
+      if (enemy.alive) {
+        enemy.walkPhase += dt * 2.2;
+      }
+    }
+    this.tickVfxOnly(dt);
+  }
+
+  private tickTimersAndVfx(dt: number): void {
+    this.player.fireCooldownSec = Math.max(0, this.player.fireCooldownSec - dt);
+    this.player.meleeSwingSec = Math.max(0, this.player.meleeSwingSec - dt);
+    this.player.meleeCooldownSec = Math.max(0, this.player.meleeCooldownSec - dt);
+    this.player.grenadeCooldownSec = Math.max(0, this.player.grenadeCooldownSec - dt);
+    this.player.skillCooldownSec = Math.max(0, this.player.skillCooldownSec - dt);
+    this.player.skillActiveSec = Math.max(0, this.player.skillActiveSec - dt);
+    this.player.recoilKick = Math.max(0, this.player.recoilKick - dt * 5.2);
+    this.player.damageFlashSec = Math.max(0, this.player.damageFlashSec - dt);
+    this.player.hitMarkerSec = Math.max(0, this.player.hitMarkerSec - dt);
+
+    this.vehicle.empCooldownSec = Math.max(0, this.vehicle.empCooldownSec - dt);
+    this.vehicle.empFlashSec = Math.max(0, this.vehicle.empFlashSec - dt);
+    this.vehicle.turretCooldownSec = Math.max(0, this.vehicle.turretCooldownSec - dt);
+
+    if (!this.blastGateOpen && !this.vehicle.winchPullingGate && this.blastGatePullSec > 0) {
+      this.blastGatePullSec = Math.max(0, this.blastGatePullSec - dt * 0.35);
+    }
+
+    if (this.vehicle.disabledSec > 0) {
+      this.vehicle.disabledSec = Math.max(0, this.vehicle.disabledSec - dt);
+      if (this.vehicle.disabledSec === 0) {
+        this.vehicle.armor = Math.round(this.vehicle.maxArmor * 0.45);
+        this.setRadio("MAVERICK", "Emergency repair complete! Maverick back online.", 4.0);
+      }
+    }
+
+    if (this.player.reloadingSec > 0) {
+      this.player.reloadingSec = Math.max(0, this.player.reloadingSec - dt);
+      if (this.player.reloadingSec === 0) {
+        this.completeReload();
+      }
+    }
+
+    if (this.radio) {
+      this.radio.remainingSec -= dt;
+      if (this.radio.remainingSec <= 0) {
+        this.radio = null;
+      }
+    }
+
+    for (const nest of this.nests) {
+      nest.hitFlashSec = Math.max(0, nest.hitFlashSec - dt);
+    }
+
+    this.tickVfxOnly(dt);
+  }
+
+  private tickVfxOnly(dt: number): void {
+    for (let i = this.tracers.length - 1; i >= 0; i -= 1) {
+      const t = this.tracers[i];
+      if (!t) continue;
+      t.ttlSec -= dt;
+      if (t.ttlSec <= 0) {
+        this.tracers.splice(i, 1);
+      }
+    }
+    for (let i = this.explosions.length - 1; i >= 0; i -= 1) {
+      const e = this.explosions[i];
+      if (!e) continue;
+      e.ttlSec -= dt;
+      if (e.ttlSec <= 0) {
+        this.explosions.splice(i, 1);
+      }
+    }
+  }
+
+  // ============================================================================
+  // On-Foot Controls, Firearms, Melee, Grenades & Skills
+  // ============================================================================
+
+  private stepOnFootControl(dt: number, input: SimInputFrame): void {
+    const aimDeltaYaw = Number.isFinite(input.aimDeltaYaw) ? input.aimDeltaYaw : 0;
+    const aimDeltaPitch = Number.isFinite(input.aimDeltaPitch) ? input.aimDeltaPitch : 0;
+    this.player.yaw = wrapAngleRad(this.player.yaw + aimDeltaYaw);
+    this.player.pitch = clamp(this.player.pitch + aimDeltaPitch, -1.25, 1.25, 0);
+
+    // Weapon switching
+    if (input.selectWeapon && input.selectWeapon !== this.player.activeWeapon) {
+      this.player.activeWeapon = input.selectWeapon;
+      this.player.reloadingSec = 0;
+      this.player.reloadDurationSec = 0;
+      this.player.fireCooldownSec = Math.min(this.player.fireCooldownSec, 0.12);
+    } else if (input.cycleWeaponPressed) {
+      const currentIdx = WEAPON_ORDER.indexOf(this.player.activeWeapon);
+      const nextWeapon = WEAPON_ORDER[(currentIdx + 1) % WEAPON_ORDER.length] ?? "assault-rifle";
+      this.player.activeWeapon = nextWeapon;
+      this.player.reloadingSec = 0;
+      this.player.reloadDurationSec = 0;
+      this.player.fireCooldownSec = Math.min(this.player.fireCooldownSec, 0.12);
+    }
+
+    // Interact / Enter or Repair Maverick / Collect Crate / Reload
+    if (input.interactOrReloadPressed) {
+      const distToVehicle = Math.hypot(
+        this.player.x - this.vehicle.x,
+        this.player.z - this.vehicle.z,
+      );
+      if (distToVehicle <= VEHICLE_INTERACT_RADIUS) {
+        if (this.vehicle.disabledSec > 0) {
+          this.vehicle.disabledSec = 0;
+          this.vehicle.armor = Math.round(this.vehicle.maxArmor * 0.65);
+          this.emit({ type: "pickup-crate" });
+          this.setRadio("MAVERICK", "Field wrench patch complete! Armor restored.", 3.5);
+        } else {
+          this.setInVehicle(true);
+          this.emit({ type: "vehicle-toggle", entered: true });
+          return;
+        }
+      } else {
+        const nearbyCrate = this.findNearbyAvailableCrate(this.player.x, this.player.z, 3.8);
+        if (nearbyCrate) {
+          this.collectCrate(nearbyCrate);
+        } else {
+          this.tryStartReload();
+        }
+      }
+    }
+
+    // ADS & Sprint
+    const targetAds =
+      input.adsHeld && this.player.reloadingSec <= 0 && this.player.meleeSwingSec <= 0 ? 1 : 0;
+    this.player.adsBlend += (targetAds - this.player.adsBlend) * Math.min(1, dt * 10);
+    if (Math.abs(targetAds - this.player.adsBlend) < 0.01) {
+      this.player.adsBlend = targetAds;
+    }
+
+    const rawMoveY = Number.isFinite(input.moveY) ? input.moveY : 0;
+    const rawMoveX = Number.isFinite(input.moveX) ? input.moveX : 0;
+    const forwardInput = clamp(-rawMoveY, -1, 1, 0);
+    const strafeInput = clamp(rawMoveX, -1, 1, 0);
+    this.player.sprinting =
+      input.sprintHeld && forwardInput > 0.2 && !input.adsHeld && this.player.reloadingSec <= 0;
+
+    // Movement & mud bogging
+    const mud = sampleMudFactor(this.world, this.player.x, this.player.z);
+    this.player.inMud = mud > 0.15;
+    if (this.player.inMud) {
+      this.player.sludgeContamination = Math.min(100, this.player.sludgeContamination + dt * 8);
+      if (this.player.sludgeContamination >= 75) {
+        this.damagePlayer(dt * 3);
+      }
+    } else {
+      this.player.sludgeContamination = Math.max(0, this.player.sludgeContamination - dt * 14);
+    }
+
+    let moveLen = Math.hypot(forwardInput, strafeInput);
+    const normForward = moveLen > 1 ? forwardInput / moveLen : forwardInput;
+    const normStrafe = moveLen > 1 ? strafeInput / moveLen : strafeInput;
+    moveLen = Math.min(1, moveLen);
+
+    const baseSpeed =
+      this.player.adsBlend > 0.4 ? ADS_SPEED : this.player.sprinting ? SPRINT_SPEED : WALK_SPEED;
+    const speed = baseSpeed * (1 - mud * 0.45);
+    const sinY = Math.sin(this.player.yaw);
+    const cosY = Math.cos(this.player.yaw);
+
+    const vx = (sinY * normForward + cosY * normStrafe) * speed;
+    const vz = (cosY * normForward - sinY * normStrafe) * speed;
+    const resolved = resolveCircleWorldCollisions(
+      this.world,
+      this.blastGateOpen,
+      this.player.x + vx * dt,
+      this.player.z + vz * dt,
+      PLAYER_RADIUS,
+      this.collisionScratch,
+    );
+    this.player.x = resolved.x;
+    this.player.z = resolved.z;
+
+    if (moveLen > 0.08 && this.player.y <= 0.01) {
+      this.player.walkPhase += dt * (this.player.sprinting ? 12.5 : 8.5) * moveLen;
+    }
+
+    // Jump & vertical physics
+    if (input.jumpPressed && this.player.y <= 0.01) {
+      this.player.vy = JUMP_IMPULSE;
+    }
+    if (this.player.y > 0 || this.player.vy > 0) {
+      this.player.y += this.player.vy * dt;
+      this.player.vy -= GRAVITY * dt;
+      if (this.player.y <= 0) {
+        this.player.y = 0;
+        this.player.vy = 0;
+      }
+    }
+
+    // Quick Melee ("WONDERBOY" Studded Bat)
+    if (input.meleePressed && this.player.meleeCooldownSec <= 0) {
+      this.performMeleeSwing();
+    }
+
+    // Frag Grenade
+    if (input.grenadePressed && this.player.grenades > 0 && this.player.grenadeCooldownSec <= 0) {
+      this.throwGrenade();
+    }
+
+    // Class Tactical Skill
+    if (input.skillPressed && this.player.skillCooldownSec <= 0) {
+      this.activateClassSkill();
+    }
+
+    // Firing Active Weapon
+    if (
+      input.fireHeld &&
+      this.player.fireCooldownSec <= 0 &&
+      this.player.reloadingSec <= 0 &&
+      this.player.meleeSwingSec <= 0
+    ) {
+      this.fireActiveWeapon();
+    }
+
+    // Idle vehicle deceleration if parked with speed
+    if (Math.abs(this.vehicle.speed) > 0.05) {
+      this.vehicle.speed *= Math.max(0, 1 - dt * 4.5);
+    } else {
+      this.vehicle.speed = 0;
+    }
+  }
+
+  private tryStartReload(): void {
+    const spec = WEAPON_SPECS[this.player.activeWeapon];
+    const ammo = this.player.ammo[this.player.activeWeapon];
+    if (this.player.reloadingSec > 0 || ammo.mag >= spec.magSize || ammo.reserve <= 0) {
+      return;
+    }
+    const classSpec = CLASS_SPECS[this.classId];
+    const duration = spec.reloadSec / classSpec.reloadSpeedMult;
+    this.player.reloadingSec = duration;
+    this.player.reloadDurationSec = duration;
+    this.emit({ type: "reload-start" });
+  }
+
+  private completeReload(): void {
+    const spec = WEAPON_SPECS[this.player.activeWeapon];
+    const ammo = this.player.ammo[this.player.activeWeapon];
+    const needed = Math.max(0, spec.magSize - ammo.mag);
+    const loaded = Math.min(needed, ammo.reserve);
+    ammo.mag += loaded;
+    ammo.reserve -= loaded;
+    this.player.reloadDurationSec = 0;
+  }
+
+  private fireActiveWeapon(): void {
+    const weapon = this.player.activeWeapon;
+    const spec = WEAPON_SPECS[weapon];
+    const ammo = this.player.ammo[weapon];
+    if (ammo.mag <= 0) {
+      if (ammo.reserve > 0) {
+        this.tryStartReload();
+      }
+      return;
+    }
+
+    ammo.mag -= 1;
+    this.player.fireCooldownSec = spec.fireIntervalSec;
+    this.player.recoilKick = clamp(
+      this.player.recoilKick +
+        (weapon === "holo-shotgun" ? 0.85 : weapon === "flamethrower" ? 0.14 : 0.34),
+      0,
+      1,
+    );
+    this.emit({ type: "weapon-fire", weapon });
+
+    const ox = this.player.x;
+    const oy = this.player.y + PLAYER_EYE_HEIGHT;
+    const oz = this.player.z;
+    const classSpec = CLASS_SPECS[this.classId];
+
+    if (weapon === "flamethrower") {
+      this.fireFlamethrowerCone(ox, oy, oz, spec.damage * classSpec.damageMult, spec.range);
+    } else {
+      const spread = this.player.adsBlend > 0.5 ? spec.adsSpreadRad : spec.spreadRad;
+      for (let p = 0; p < spec.pellets; p += 1) {
+        const yawOffset = (this.nextRandom() - 0.5) * 2 * spread;
+        const pitchOffset = (this.nextRandom() - 0.5) * 2 * spread;
+        const yaw = this.player.yaw + yawOffset;
+        const pitch = clamp(this.player.pitch + pitchOffset, -1.35, 1.35);
+        const dirX = Math.sin(yaw) * Math.cos(pitch);
+        const dirY = -Math.sin(pitch);
+        const dirZ = Math.cos(yaw) * Math.cos(pitch);
+        this.fireHitscanRay(
+          ox,
+          oy,
+          oz,
+          dirX,
+          dirY,
+          dirZ,
+          spec.range,
+          spec.damage * classSpec.damageMult,
+          spec.knockback,
+          weapon === "holo-shotgun" ? "#FFD24D" : "#FFE8A3",
+        );
+      }
+    }
+
+    if (ammo.mag === 0 && ammo.reserve > 0) {
+      this.tryStartReload();
+    }
+  }
+
+  private isOccludedByWorld(
+    ox: number,
+    oy: number,
+    oz: number,
+    tx: number,
+    ty: number,
+    tz: number,
+    ignoreBlastGate = false,
+  ): boolean {
+    const dx = tx - ox;
+    const dy = ty - oy;
+    const dz = tz - oz;
+    const dist = Math.hypot(dx, dy, dz);
+    if (dist < 1e-4) {
+      return false;
+    }
+    const inv = 1 / dist;
+    const ndx = dx * inv;
+    const ndy = dy * inv;
+    const ndz = dz * inv;
+    for (const box of this.world.colliders) {
+      if ((this.blastGateOpen || ignoreBlastGate) && box.kind === "blast-gate") {
+        continue;
+      }
+      const hitDist = rayVsAabbDist(
+        ox,
+        oy,
+        oz,
+        ndx,
+        ndy,
+        ndz,
+        box.minX,
+        box.maxX,
+        0,
+        box.height,
+        box.minZ,
+        box.maxZ,
+        dist,
+      );
+      if (hitDist !== null && hitDist < dist - 0.1) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private fireFlamethrowerCone(
+    ox: number,
+    oy: number,
+    oz: number,
+    damage: number,
+    range: number,
+  ): void {
+    const fx = Math.sin(this.player.yaw) * Math.cos(this.player.pitch);
+    const fy = -Math.sin(this.player.pitch);
+    const fz = Math.cos(this.player.yaw) * Math.cos(this.player.pitch);
+
+    this.pushTracerVfx(
+      ox + fx * 0.6,
+      oy - 0.16,
+      oz + fz * 0.6,
+      ox + fx * (range * 0.85),
+      Math.max(0.2, oy + fy * (range * 0.85)),
+      oz + fz * (range * 0.85),
+      "#FF6A1A",
+      0.11,
+    );
+
+    // Prevent roasting ground targets while aiming straight up into the sky
+    if (this.player.pitch < -0.78) {
+      return;
+    }
+
+    const coneCos = 0.88;
+    const flatFx = Math.sin(this.player.yaw);
+    const flatFz = Math.cos(this.player.yaw);
+
+    for (const enemy of this.enemies) {
+      if (!enemy.alive) continue;
+      const dx = enemy.x - ox;
+      const dz = enemy.z - oz;
+      const dist = Math.hypot(dx, dz);
+      if (dist > range) continue;
+      const dot = dist > 0.01 ? (dx * flatFx + dz * flatFz) / dist : 1;
+      if (
+        dot >= coneCos &&
+        !this.isOccludedByWorld(ox, oy, oz, enemy.x, enemy.height * 0.55, enemy.z)
+      ) {
+        const nx = dist > 0.01 ? dx / dist : flatFx;
+        const nz = dist > 0.01 ? dz / dist : flatFz;
+        enemy.burnSec = Math.max(enemy.burnSec, 4.0);
+        this.damageEnemy(enemy, damage, false, false, false, nx, nz, 1.4);
+      }
+    }
+
+    for (const nest of this.nests) {
+      if (nest.destroyed) continue;
+      const dx = nest.x - ox;
+      const dz = nest.z - oz;
+      const dist = Math.hypot(dx, dz);
+      if (dist <= range + 2.2) {
+        const dot = dist > 0.01 ? (dx * flatFx + dz * flatFz) / dist : 1;
+        if (dot >= coneCos && !this.isOccludedByWorld(ox, oy, oz, nest.x, 1.8, nest.z)) {
+          this.damageNest(nest, damage);
+        }
+      }
+    }
+
+    for (const barrel of this.barrels) {
+      if (barrel.exploded) continue;
+      const dx = barrel.x - ox;
+      const dz = barrel.z - oz;
+      const dist = Math.hypot(dx, dz);
+      if (dist <= range) {
+        const dot = dist > 0.01 ? (dx * flatFx + dz * flatFz) / dist : 1;
+        if (dot >= coneCos && !this.isOccludedByWorld(ox, oy, oz, barrel.x, 0.75, barrel.z)) {
+          this.detonateBarrel(barrel);
+        }
+      }
+    }
+
+    if (!this.blastGateOpen) {
+      const closestGateX = clamp(ox, -9, 9);
+      const gx = closestGateX - ox;
+      const gz = this.world.blastGateCenter.z - oz;
+      const dist = Math.hypot(gx, gz);
+      if (dist <= range + 2.5) {
+        const dot = dist > 0.01 ? (gx * flatFx + gz * flatFz) / dist : 1;
+        if (
+          dot >= coneCos &&
+          !this.isOccludedByWorld(ox, oy, oz, closestGateX, 1.6, this.world.blastGateCenter.z, true)
+        ) {
+          this.damageBlastGate(damage);
+        }
+      }
+    }
+  }
+
+  private fireHitscanRay(
+    ox: number,
+    oy: number,
+    oz: number,
+    dx: number,
+    dy: number,
+    dz: number,
+    range: number,
+    damage: number,
+    knockback: number,
+    tracerColor: string,
+  ): void {
+    let bestDist = range;
+    let hitType: "none" | "world" | "gate" | "barrel" | "nest" | "enemy" = "none";
+    let hitBarrel: BarrelSimState | null = null;
+    let hitNest: NestSimState | null = null;
+    let hitEnemy: EnemySimState | null = null;
+    let hitEnemyY = 1.0;
+
+    // 1. World solid walls/buildings + Blast Gate
+    for (const box of this.world.colliders) {
+      if (this.blastGateOpen && box.kind === "blast-gate") {
+        continue;
+      }
+      const dist = rayVsAabbDist(
+        ox,
+        oy,
+        oz,
+        dx,
+        dy,
+        dz,
+        box.minX,
+        box.maxX,
+        0,
+        box.height,
+        box.minZ,
+        box.maxZ,
+        bestDist,
+      );
+      if (dist !== null && dist < bestDist) {
+        bestDist = dist;
+        hitType = box.kind === "blast-gate" ? "gate" : "world";
+      }
+    }
+
+    // 2. Explosive Red Barrels
+    for (const barrel of this.barrels) {
+      if (barrel.exploded) continue;
+      const hit = rayVsCylinderHit(ox, oy, oz, dx, dy, dz, barrel.x, barrel.z, 0.8, 1.45, bestDist);
+      if (hit && hit.dist < bestDist) {
+        bestDist = hit.dist;
+        hitType = "barrel";
+        hitBarrel = barrel;
+      }
+    }
+
+    // 3. Sludge Tendril Nests
+    for (const nest of this.nests) {
+      if (nest.destroyed) continue;
+      const hit = rayVsCylinderHit(ox, oy, oz, dx, dy, dz, nest.x, nest.z, 2.3, 4.6, bestDist);
+      if (hit && hit.dist < bestDist) {
+        bestDist = hit.dist;
+        hitType = "nest";
+        hitNest = nest;
+      }
+    }
+
+    // 4. Alive Enemies & Slob Boss
+    for (const enemy of this.enemies) {
+      if (!enemy.alive) continue;
+      const hit = rayVsCylinderHit(
+        ox,
+        oy,
+        oz,
+        dx,
+        dy,
+        dz,
+        enemy.x,
+        enemy.z,
+        enemy.radius + 0.14,
+        enemy.height,
+        bestDist,
+      );
+      if (hit && hit.dist < bestDist) {
+        bestDist = hit.dist;
+        hitType = "enemy";
+        hitEnemy = enemy;
+        hitEnemyY = hit.hitY;
+      }
+    }
+
+    const endX = ox + dx * bestDist;
+    const endY = Math.max(0.05, oy + dy * bestDist);
+    const endZ = oz + dz * bestDist;
+    this.pushTracerVfx(
+      ox + dx * 0.45,
+      oy - 0.1,
+      oz + dz * 0.45,
+      endX,
+      endY,
+      endZ,
+      tracerColor,
+      0.08,
+    );
+
+    if (hitType === "enemy" && hitEnemy) {
+      const crit =
+        hitEnemy.kind === "slob-boss"
+          ? hitEnemyY >= 2.45 && hitEnemyY <= hitEnemy.height + 0.2
+          : hitEnemyY >= hitEnemy.height * 0.72;
+      const finalDamage = crit ? damage * 2.5 : damage;
+      const horizLen = Math.max(0.01, Math.hypot(dx, dz));
+      this.damageEnemy(
+        hitEnemy,
+        finalDamage,
+        crit,
+        false,
+        false,
+        dx / horizLen,
+        dz / horizLen,
+        knockback,
+      );
+    } else if (hitType === "nest" && hitNest) {
+      this.damageNest(hitNest, damage);
+    } else if (hitType === "barrel" && hitBarrel) {
+      this.detonateBarrel(hitBarrel);
+    } else if (hitType === "gate") {
+      this.damageBlastGate(damage);
+    }
+  }
+
+  private performMeleeSwing(): void {
+    this.player.meleeSwingSec = MELEE_DURATION_SEC;
+    this.player.meleeCooldownSec = MELEE_COOLDOWN_SEC;
+    this.player.reloadingSec = 0;
+    this.player.reloadDurationSec = 0;
+
+    const fx = Math.sin(this.player.yaw);
+    const fz = Math.cos(this.player.yaw);
+    const damage = MELEE_BASE_DAMAGE * CLASS_SPECS[this.classId].meleeMult;
+    const knockback = 12 * CLASS_SPECS[this.classId].meleeMult;
+
+    let hitCount = 0;
+    for (const enemy of this.enemies) {
+      if (!enemy.alive) continue;
+      const dx = enemy.x - this.player.x;
+      const dz = enemy.z - this.player.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > MELEE_RANGE + enemy.radius) continue;
+      const dot = dist > 0.01 ? (dx * fx + dz * fz) / dist : 1;
+      if (dot >= MELEE_ARC_COS || dist < 1.1) {
+        hitCount += 1;
+        const nx = dist > 0.01 ? dx / dist : fx;
+        const nz = dist > 0.01 ? dz / dist : fz;
+        this.damageEnemy(enemy, damage, false, false, true, nx, nz, knockback);
+      }
+    }
+
+    for (const barrel of this.barrels) {
+      if (barrel.exploded) continue;
+      const dx = barrel.x - this.player.x;
+      const dz = barrel.z - this.player.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist <= MELEE_RANGE + 0.6) {
+        const dot = dist > 0.01 ? (dx * fx + dz * fz) / dist : 1;
+        if (dot >= MELEE_ARC_COS || dist < 1.1) {
+          hitCount += 1;
+          this.detonateBarrel(barrel);
+        }
+      }
+    }
+
+    for (const nest of this.nests) {
+      if (nest.destroyed) continue;
+      const dx = nest.x - this.player.x;
+      const dz = nest.z - this.player.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist <= MELEE_RANGE + 2.2) {
+        const dot = dist > 0.01 ? (dx * fx + dz * fz) / dist : 1;
+        if (dot >= MELEE_ARC_COS || dist < 2.4) {
+          hitCount += 1;
+          this.damageNest(nest, damage);
+        }
+      }
+    }
+
+    if (!this.blastGateOpen) {
+      const closestGateX = clamp(this.player.x, -9, 9);
+      const dx = closestGateX - this.player.x;
+      const dz = this.world.blastGateCenter.z - this.player.z;
+      const dist = Math.hypot(dx, dz);
+      if (Math.abs(this.player.x) <= 9.5 && Math.abs(dz) <= MELEE_RANGE + 1.5) {
+        const dot = dist > 0.01 ? (dx * fx + dz * fz) / dist : 1;
+        if (dot >= MELEE_ARC_COS || dist < 1.8) {
+          hitCount += 1;
+          this.damageBlastGate(damage);
+        }
+      }
+    }
+
+    this.emit({ type: "melee-swing", hitCount });
+  }
+
+  private throwGrenade(): void {
+    this.player.grenades -= 1;
+    this.player.grenadeCooldownSec = GRENADE_COOLDOWN_SEC;
+
+    const fx = Math.sin(this.player.yaw) * Math.cos(this.player.pitch);
+    const fy = -Math.sin(this.player.pitch);
+    const fz = Math.cos(this.player.yaw) * Math.cos(this.player.pitch);
+    this.spawnProjectile({
+      kind: "grenade",
+      x: this.player.x + fx * 0.8,
+      y: this.player.y + PLAYER_EYE_HEIGHT - 0.15,
+      z: this.player.z + fz * 0.8,
+      vx: fx * 20,
+      vy: fy * 14 + 5.8,
+      vz: fz * 20,
+      ttlSec: 2.2,
+      fromPlayer: true,
+    });
+  }
+
+  private activateClassSkill(): void {
+    const spec = CLASS_SPECS[this.classId];
+    this.player.skillCooldownSec = spec.skillCooldownSec;
+    this.emit({ type: "skill-used", classId: this.classId });
+
+    if (this.classId === "strike") {
+      // Walter: Kinetic Fireball
+      const fx = Math.sin(this.player.yaw) * Math.cos(this.player.pitch);
+      const fy = -Math.sin(this.player.pitch);
+      const fz = Math.cos(this.player.yaw) * Math.cos(this.player.pitch);
+      this.player.skillActiveSec = 1.2;
+      this.spawnProjectile({
+        kind: "fireball",
+        x: this.player.x + fx * 0.9,
+        y: this.player.y + PLAYER_EYE_HEIGHT - 0.12,
+        z: this.player.z + fz * 0.9,
+        vx: fx * 32,
+        vy: fy * 32,
+        vz: fz * 32,
+        ttlSec: 2.4,
+        fromPlayer: true,
+      });
+      return;
+    }
+
+    if (this.classId === "operator") {
+      // Ruby: Combat/Repair Drone positioned as a forward-left wingman so it's clearly visible in FPS view
+      const fx = Math.sin(this.player.yaw);
+      const fz = Math.cos(this.player.yaw);
+      const rightX = Math.cos(this.player.yaw);
+      const rightZ = -Math.sin(this.player.yaw);
+      this.player.skillActiveSec = DRONE_DURATION_SEC;
+      this.drone.active = true;
+      this.drone.remainingSec = DRONE_DURATION_SEC;
+      this.drone.fireCooldownSec = 0.15;
+      const droneBound = this.world.arenaHalfExtent - 1.5;
+      this.drone.x = clamp(this.player.x + fx * 5.4 - rightX * 2.3, -droneBound, droneBound);
+      this.drone.y = 2.65;
+      this.drone.z = clamp(this.player.z + fz * 5.4 - rightZ * 2.3, -droneBound, droneBound);
+      this.drone.yaw = this.player.yaw;
+      return;
+    }
+
+    if (this.classId === "medic") {
+      // Astrid: Field Heal Pulse
+      this.player.skillActiveSec = 1.5;
+      this.player.hp = Math.min(this.player.maxHp, this.player.hp + 55);
+      this.player.sludgeContamination = 0;
+      this.pushExplosionVfx(this.player.x, 1.1, this.player.z, 9.0, "#32D94E");
+      for (const enemy of this.enemies) {
+        if (!enemy.alive) continue;
+        const dx = enemy.x - this.player.x;
+        const dz = enemy.z - this.player.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist <= 9.0) {
+          const nx = dist > 0.01 ? dx / dist : 0;
+          const nz = dist > 0.01 ? dz / dist : 1;
+          this.damageEnemy(enemy, 35, false, false, false, nx, nz, 14);
+        }
+      }
+      return;
+    }
+
+    // Cato (defender): Shock Barricade
+    this.player.skillActiveSec = BARRICADE_DURATION_SEC;
+    const fx = Math.sin(this.player.yaw);
+    const fz = Math.cos(this.player.yaw);
+    const resolved = resolveCircleWorldCollisions(
+      this.world,
+      this.blastGateOpen,
+      this.player.x + fx * 3.5,
+      this.player.z + fz * 3.5,
+      1.2,
+      this.collisionScratch,
+    );
+    this.barricade.active = true;
+    this.barricade.x = resolved.x;
+    this.barricade.z = resolved.z;
+    this.barricade.yaw = this.player.yaw;
+    this.barricade.remainingSec = BARRICADE_DURATION_SEC;
+  }
+
+  // ============================================================================
+  // Maverick 4x4 Driving, Mud, Winch, Roof HMG Turret & EMP
+  // ============================================================================
+
+  private stepVehicleControl(dt: number, input: SimInputFrame): void {
+    // Exit Maverick
+    if (input.interactOrReloadPressed) {
+      this.setInVehicle(false);
+      this.emit({ type: "vehicle-toggle", entered: false });
+      return;
+    }
+
+    // Turret Aim
+    const aimDeltaYaw = Number.isFinite(input.aimDeltaYaw) ? input.aimDeltaYaw : 0;
+    const aimDeltaPitch = Number.isFinite(input.aimDeltaPitch) ? input.aimDeltaPitch : 0;
+    this.vehicle.turretYaw = wrapAngleRad(this.vehicle.turretYaw + aimDeltaYaw);
+    this.vehicle.turretPitch = clamp(this.vehicle.turretPitch + aimDeltaPitch, -0.55, 0.42, 0);
+
+    const rawMoveY = Number.isFinite(input.moveY) ? input.moveY : 0;
+    const rawMoveX = Number.isFinite(input.moveX) ? input.moveX : 0;
+    const throttle = clamp(-rawMoveY, -1, 1, 0);
+    const steer = clamp(rawMoveX, -1, 1, 0);
+    this.vehicle.steerAngle += (steer * 0.55 - this.vehicle.steerAngle) * Math.min(1, dt * 10);
+
+    // Fuel consumption & limp-home anti-softlock
+    if (Math.abs(throttle) > 0.08 && this.vehicle.fuel > 0) {
+      this.vehicle.fuel = Math.max(0, this.vehicle.fuel - dt * 1.2);
+    }
+    const fuelSpeedMult = this.vehicle.fuel > 0 ? 1 : 0.35;
+
+    // Mud physics
+    const mud = sampleMudFactor(this.world, this.vehicle.x, this.vehicle.z);
+    this.vehicle.inMud = mud > 0.12;
+    this.vehicle.mudDepth += (mud - this.vehicle.mudDepth) * Math.min(1, dt * 6);
+    const mudSpeedMult = 1 - mud * 0.78;
+
+    const maxForward = VEHICLE_TOP_SPEED * fuelSpeedMult * mudSpeedMult;
+    const maxReverse = VEHICLE_REVERSE_SPEED * fuelSpeedMult * mudSpeedMult;
+
+    const prevSpeed = this.vehicle.speed;
+    if (throttle > 0.05) {
+      const accel = 16.5 * fuelSpeedMult * (1 - mud * 0.55);
+      this.vehicle.speed = Math.min(maxForward, this.vehicle.speed + throttle * accel * dt);
+    } else if (throttle < -0.05) {
+      const brakeOrRev = this.vehicle.speed > 0.5 ? 24 : 11 * fuelSpeedMult;
+      this.vehicle.speed = Math.max(-maxReverse, this.vehicle.speed + throttle * brakeOrRev * dt);
+    } else {
+      const drag = 5.5 + mud * 12;
+      if (Math.abs(this.vehicle.speed) <= drag * dt) {
+        this.vehicle.speed = 0;
+      } else {
+        this.vehicle.speed -= Math.sign(this.vehicle.speed) * drag * dt;
+      }
+    }
+
+    // Clamp overspeed when entering deep mud without winch
+    if (!this.vehicle.winchActive && this.vehicle.speed > maxForward) {
+      this.vehicle.speed = Math.max(maxForward, this.vehicle.speed - dt * 14);
+    }
+
+    // Steering turns vehicle proportional to speed (turret tracks chassis turn naturally)
+    const speedNorm = Math.min(1, Math.abs(this.vehicle.speed) / 5.5);
+    const turnDir = this.vehicle.speed >= -0.05 ? 1 : -1;
+    const turnRate = 2.05 * (0.25 + 0.75 * speedNorm);
+    if (
+      Math.abs(steer) > 0.04 &&
+      (Math.abs(this.vehicle.speed) > 0.25 || Math.abs(throttle) > 0.08)
+    ) {
+      const yawDelta = steer * turnDir * turnRate * dt;
+      this.vehicle.yaw = wrapAngleRad(this.vehicle.yaw + yawDelta);
+      this.vehicle.turretYaw = wrapAngleRad(this.vehicle.turretYaw + yawDelta);
+    }
+
+    // Steel Winch (mud extraction & Blast Gate ripping!)
+    let dxMove = Math.sin(this.vehicle.yaw) * this.vehicle.speed * dt;
+    let dzMove = Math.cos(this.vehicle.yaw) * this.vehicle.speed * dt;
+
+    if (input.winchHeld) {
+      this.stepVehicleWinch(dt, (pullDx, pullDz) => {
+        dxMove += pullDx;
+        dzMove += pullDz;
+      });
+    } else if (this.vehicle.winchActive) {
+      this.detachWinch();
+    }
+
+    const resolved = resolveCircleWorldCollisions(
+      this.world,
+      this.blastGateOpen,
+      this.vehicle.x + dxMove,
+      this.vehicle.z + dzMove,
+      VEHICLE_RADIUS,
+      this.collisionScratch,
+    );
+    this.vehicle.x = resolved.x;
+    this.vehicle.z = resolved.z;
+    if (resolved.collided && !this.vehicle.winchActive) {
+      this.vehicle.speed *= 0.35;
+    }
+
+    this.vehicle.wheelSpin += this.vehicle.speed * dt * 1.4;
+    const accelVal = (this.vehicle.speed - prevSpeed) / Math.max(0.001, dt);
+    this.vehicle.pitchTilt +=
+      (clamp(-accelVal * 0.008, -0.14, 0.14) - this.vehicle.pitchTilt) * Math.min(1, dt * 8);
+    this.vehicle.rollTilt +=
+      (clamp(-steer * speedNorm * 0.12, -0.15, 0.15) - this.vehicle.rollTilt) * Math.min(1, dt * 8);
+
+    // Sync player pose to vehicle
+    this.player.x = this.vehicle.x;
+    this.player.z = this.vehicle.z;
+    this.player.y = 0;
+    this.player.yaw = this.vehicle.turretYaw;
+    this.player.pitch = this.vehicle.turretPitch;
+    this.player.inMud = this.vehicle.inMud;
+    this.player.sludgeContamination = Math.max(0, this.player.sludgeContamination - dt * 18);
+
+    // Bullbar Roadkills & Barrel Ramming
+    this.checkVehicleImpacts();
+    if (!this.player.inVehicle || this.vehicle.disabledSec > 0) {
+      return;
+    }
+
+    // Roof HMG Turret
+    if (input.fireHeld && this.vehicle.turretCooldownSec <= 0) {
+      this.fireVehicleTurret();
+    }
+
+    // EMP Shockwave Blast
+    if (input.empPressed && this.vehicle.empCooldownSec <= 0) {
+      this.triggerVehicleEmp();
+    }
+  }
+
+  private stepVehicleWinch(dt: number, applyPull: (pullDx: number, pullDz: number) => void): void {
+    const classSpec = CLASS_SPECS[this.classId];
+
+    if (!this.vehicle.winchActive || !this.vehicle.winchAnchorId) {
+      const anchor = findBestWinchAnchor(
+        this.world,
+        this.blastGateOpen,
+        this.vehicle.x,
+        this.vehicle.z,
+        this.vehicle.yaw,
+      );
+      if (!anchor) {
+        return;
+      }
+      this.attachWinchTo(anchor);
+    }
+
+    if (this.vehicle.winchPullingGate && this.blastGateOpen) {
+      this.detachWinch();
+      return;
+    }
+
+    const dx = this.vehicle.winchTargetX - this.vehicle.x;
+    const dz = this.vehicle.winchTargetZ - this.vehicle.z;
+    const dist = Math.hypot(dx, dz);
+
+    if (dist > WINCH_MAX_RANGE + 5) {
+      this.detachWinch();
+      return;
+    }
+
+    this.winchTickAccumSec += dt;
+    if (this.winchTickAccumSec >= 0.18) {
+      this.winchTickAccumSec = 0;
+      this.emit({ type: "winch-tick", pullingGate: this.vehicle.winchPullingGate });
+    }
+
+    if (this.vehicle.winchPullingGate) {
+      this.blastGatePullSec += dt * classSpec.winchPullMult;
+      if (this.blastGatePullSec >= WINCH_GATE_PULL_SEC) {
+        this.openBlastGate();
+      }
+      return;
+    }
+
+    // Pulling toward a sturdy winch pylon — overcomes mud completely
+    if (dist <= 3.2) {
+      this.detachWinch();
+      return;
+    }
+
+    const pullSpeed = VEHICLE_WINCH_PULL_SPEED * classSpec.winchPullMult;
+    const nx = dx / dist;
+    const nz = dz / dist;
+    applyPull(nx * pullSpeed * dt, nz * pullSpeed * dt);
+    this.vehicle.speed = Math.max(this.vehicle.speed, pullSpeed * 0.55);
+
+    const targetYaw = Math.atan2(nx, nz);
+    const deltaYaw = wrapAngleRad(targetYaw - this.vehicle.yaw);
+    const appliedYaw = deltaYaw * Math.min(1, dt * 4.5);
+    this.vehicle.yaw = wrapAngleRad(this.vehicle.yaw + appliedYaw);
+    this.vehicle.turretYaw = wrapAngleRad(this.vehicle.turretYaw + appliedYaw);
+  }
+
+  private attachWinchTo(anchor: WinchAnchorDef): void {
+    this.vehicle.winchActive = true;
+    this.vehicle.winchAnchorId = anchor.id;
+    this.vehicle.winchTargetX = anchor.x;
+    this.vehicle.winchTargetY = anchor.y;
+    this.vehicle.winchTargetZ = anchor.z;
+    this.vehicle.winchPullingGate = Boolean(anchor.isBlastGate && !this.blastGateOpen);
+    this.winchTickAccumSec = 0;
+    this.emit({ type: "winch-tick", pullingGate: this.vehicle.winchPullingGate });
+  }
+
+  private detachWinch(): void {
+    this.vehicle.winchActive = false;
+    this.vehicle.winchAnchorId = null;
+    this.vehicle.winchPullingGate = false;
+  }
+
+  private canVehicleImpact(): boolean {
+    return (
+      Math.abs(this.vehicle.speed) >= VEHICLE_ROADKILL_SPEED &&
+      this.vehicle.disabledSec <= 0 &&
+      this.player.inVehicle
+    );
+  }
+
+  private checkVehicleImpacts(): void {
+    if (!this.canVehicleImpact()) {
+      return;
+    }
+
+    const fx = Math.sin(this.vehicle.yaw) * Math.sign(this.vehicle.speed || 1);
+    const fz = Math.cos(this.vehicle.yaw) * Math.sign(this.vehicle.speed || 1);
+
+    for (const enemy of this.enemies) {
+      if (!enemy.alive) continue;
+      const dx = enemy.x - this.vehicle.x;
+      const dz = enemy.z - this.vehicle.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 2.65 + enemy.radius) continue;
+
+      if (enemy.kind === "slob-boss") {
+        this.damageEnemy(enemy, 95, false, false, false, fx, fz, 5);
+        this.vehicle.speed *= -0.35;
+        this.damageVehicle(12);
+      } else {
+        this.damageEnemy(enemy, 180, false, true, false, fx, fz, 18);
+        this.damageVehicle(1.5);
+      }
+
+      if (!this.canVehicleImpact()) {
+        return;
+      }
+    }
+
+    for (const barrel of this.barrels) {
+      if (barrel.exploded) continue;
+      if (Math.hypot(barrel.x - this.vehicle.x, barrel.z - this.vehicle.z) <= 2.4) {
+        this.detonateBarrel(barrel);
+        if (!this.canVehicleImpact()) {
+          return;
+        }
+      }
+    }
+  }
+
+  private fireVehicleTurret(): void {
+    this.vehicle.turretCooldownSec = VEHICLE_TURRET_INTERVAL_SEC;
+    this.emit({ type: "turret-fire" });
+
+    const spread = 0.016;
+    const yaw = this.vehicle.turretYaw + (this.nextRandom() - 0.5) * 2 * spread;
+    // Apply natural downward depression (+0.078 rad) from roof height (2.35m) so turret hits ground horde under the reticle
+    const pitch = clamp(
+      this.vehicle.turretPitch + 0.078 + (this.nextRandom() - 0.5) * 2 * spread,
+      -0.55,
+      0.48,
+    );
+    const dx = Math.sin(yaw) * Math.cos(pitch);
+    const dy = -Math.sin(pitch);
+    const dz = Math.cos(yaw) * Math.cos(pitch);
+    const damage = VEHICLE_TURRET_DAMAGE * CLASS_SPECS[this.classId].damageMult;
+
+    this.fireHitscanRay(
+      this.vehicle.x,
+      2.35,
+      this.vehicle.z,
+      dx,
+      dy,
+      dz,
+      VEHICLE_TURRET_RANGE,
+      damage,
+      4.5,
+      "#FFCC55",
+    );
+  }
+
+  private triggerVehicleEmp(): void {
+    this.vehicle.empCooldownSec = VEHICLE_EMP_COOLDOWN_SEC;
+    this.vehicle.empFlashSec = 0.65;
+    this.emit({ type: "emp-blast" });
+    this.pushExplosionVfx(this.vehicle.x, 1.2, this.vehicle.z, VEHICLE_EMP_RADIUS, "#3DE8FF");
+
+    for (const enemy of this.enemies) {
+      if (!enemy.alive) continue;
+      const dx = enemy.x - this.vehicle.x;
+      const dz = enemy.z - this.vehicle.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist <= VEHICLE_EMP_RADIUS) {
+        const nx = dist > 0.01 ? dx / dist : 0;
+        const nz = dist > 0.01 ? dz / dist : 1;
+        this.damageEnemy(enemy, 110, false, false, false, nx, nz, 16);
+      }
+    }
+
+    for (const barrel of this.barrels) {
+      if (barrel.exploded) continue;
+      if (Math.hypot(barrel.x - this.vehicle.x, barrel.z - this.vehicle.z) <= VEHICLE_EMP_RADIUS) {
+        this.detonateBarrel(barrel);
+      }
+    }
+  }
+
+  private damageVehicle(amount: number): void {
+    if (this.godMode || this.vehicle.disabledSec > 0) {
+      return;
+    }
+    this.vehicle.armor = Math.max(0, this.vehicle.armor - amount);
+    if (this.vehicle.armor <= 0) {
+      this.vehicle.disabledSec = VEHICLE_DISABLED_RECOVER_SEC;
+      this.vehicle.speed = 0;
+      this.detachWinch();
+      this.pushExplosionVfx(this.vehicle.x, 1.3, this.vehicle.z, 4.5, "#FF5A1F");
+      if (this.player.inVehicle) {
+        this.setInVehicle(false);
+        this.emit({ type: "vehicle-toggle", entered: false });
+      }
+      this.setRadio(
+        "MAVERICK",
+        "Armor breached! Ejecting — Maverick auto-recovers in 6s (or repair at hood).",
+        5.5,
+      );
+    }
+  }
+
+  private findSafeVehicleExitPose(): { readonly x: number; readonly z: number } {
+    const fwdX = Math.sin(this.vehicle.yaw);
+    const fwdZ = Math.cos(this.vehicle.yaw);
+    const rightX = Math.cos(this.vehicle.yaw);
+    const rightZ = -Math.sin(this.vehicle.yaw);
+    const diag = Math.SQRT1_2;
+    const offsets: readonly (readonly [number, number])[] = [
+      [-rightX * 3.1, -rightZ * 3.1],
+      [rightX * 3.1, rightZ * 3.1],
+      [-fwdX * 3.6, -fwdZ * 3.6],
+      [fwdX * 3.6, fwdZ * 3.6],
+      [(-rightX - fwdX) * diag * 3.3, (-rightZ - fwdZ) * diag * 3.3],
+      [(rightX - fwdX) * diag * 3.3, (rightZ - fwdZ) * diag * 3.3],
+      [(-rightX + fwdX) * diag * 3.3, (-rightZ + fwdZ) * diag * 3.3],
+      [(rightX + fwdX) * diag * 3.3, (rightZ + fwdZ) * diag * 3.3],
+    ];
+    for (const [ox, oz] of offsets) {
+      const targetX = this.vehicle.x + ox;
+      const targetZ = this.vehicle.z + oz;
+      const candidate = resolveCircleWorldCollisions(
+        this.world,
+        this.blastGateOpen,
+        targetX,
+        targetZ,
+        PLAYER_RADIUS,
+        this.collisionScratch,
+      );
+      if (
+        !candidate.collided &&
+        !this.isOccludedByWorld(this.vehicle.x, 1.0, this.vehicle.z, candidate.x, 1.0, candidate.z)
+      ) {
+        return { x: candidate.x, z: candidate.z };
+      }
+    }
+    // Safe fallback stays at vehicle center so exiting never teleports across a closed Blast Gate or wall
+    const fallback = resolveCircleWorldCollisions(
+      this.world,
+      this.blastGateOpen,
+      this.vehicle.x,
+      this.vehicle.z,
+      PLAYER_RADIUS,
+      this.collisionScratch,
+    );
+    return { x: fallback.x, z: fallback.z };
+  }
+
+  // ============================================================================
+  // Class Deployables (Operator Drone & Defender Barricade)
+  // ============================================================================
+
+  private stepDrone(dt: number): void {
+    this.drone.beamFlashSec = Math.max(0, this.drone.beamFlashSec - dt);
+    if (!this.drone.active) {
+      return;
+    }
+
+    this.drone.remainingSec -= dt;
+    if (this.drone.remainingSec <= 0) {
+      this.drone.active = false;
+      this.drone.remainingSec = 0;
+      return;
+    }
+
+    // Hover as a forward-left wingman beside player/vehicle so the drone stays cleanly framed
+    const fx = Math.sin(this.player.yaw);
+    const fz = Math.cos(this.player.yaw);
+    const rightX = Math.cos(this.player.yaw);
+    const rightZ = -Math.sin(this.player.yaw);
+    const orbitAngle = this.visualTimeSec * 1.9;
+    const anchorX = this.player.x + fx * 5.4 - rightX * 2.3;
+    const anchorZ = this.player.z + fz * 5.4 - rightZ * 2.3;
+    const targetX = anchorX + Math.cos(orbitAngle) * 1.1;
+    const targetZ = anchorZ + Math.sin(orbitAngle) * 1.1;
+    const droneBound = this.world.arenaHalfExtent - 1.5;
+    this.drone.x = clamp(
+      this.drone.x + (targetX - this.drone.x) * Math.min(1, dt * 5),
+      -droneBound,
+      droneBound,
+    );
+    this.drone.z = clamp(
+      this.drone.z + (targetZ - this.drone.z) * Math.min(1, dt * 5),
+      -droneBound,
+      droneBound,
+    );
+    this.drone.y = 2.65 + Math.sin(this.visualTimeSec * 3.2) * 0.22;
+    this.drone.yaw = wrapAngleRad(this.drone.yaw + dt * 1.8);
+
+    // Repair Maverick passively while Operator Drone is active
+    if (this.vehicle.armor < this.vehicle.maxArmor) {
+      this.vehicle.armor = Math.min(
+        this.vehicle.maxArmor,
+        this.vehicle.armor + DRONE_REPAIR_PER_SEC * dt,
+      );
+      if (this.vehicle.disabledSec > 0 && this.vehicle.armor >= this.vehicle.maxArmor * 0.35) {
+        this.vehicle.disabledSec = 0;
+      }
+    }
+
+    // Zap nearest alive zombie within 22m
+    this.drone.fireCooldownSec = Math.max(0, this.drone.fireCooldownSec - dt);
+    if (this.drone.fireCooldownSec > 0) {
+      return;
+    }
+
+    let target: EnemySimState | null = null;
+    let bestDist = DRONE_RANGE;
+    for (const enemy of this.enemies) {
+      if (!enemy.alive) continue;
+      const dist = Math.hypot(enemy.x - this.drone.x, enemy.z - this.drone.z);
+      if (dist < bestDist) {
+        bestDist = dist;
+        target = enemy;
+      }
+    }
+
+    if (target) {
+      this.drone.fireCooldownSec = DRONE_FIRE_INTERVAL_SEC;
+      this.drone.beamTargetX = target.x;
+      this.drone.beamTargetY = target.height * 0.65;
+      this.drone.beamTargetZ = target.z;
+      this.drone.beamFlashSec = 0.14;
+      this.drone.yaw = Math.atan2(target.x - this.drone.x, target.z - this.drone.z);
+      this.pushTracerVfx(
+        this.drone.x,
+        this.drone.y,
+        this.drone.z,
+        target.x,
+        target.height * 0.65,
+        target.z,
+        "#F59E20",
+        0.1,
+      );
+      const dx = target.x - this.drone.x;
+      const dz = target.z - this.drone.z;
+      const dist = Math.max(0.01, Math.hypot(dx, dz));
+      this.damageEnemy(target, DRONE_DAMAGE, false, false, false, dx / dist, dz / dist, 2.5);
+    }
+  }
+
+  private stepBarricade(dt: number): void {
+    if (!this.barricade.active) {
+      return;
+    }
+    this.barricade.remainingSec -= dt;
+    if (this.barricade.remainingSec <= 0) {
+      this.barricade.active = false;
+      this.barricade.remainingSec = 0;
+      return;
+    }
+
+    for (const enemy of this.enemies) {
+      if (!enemy.alive) continue;
+      const dist = Math.hypot(enemy.x - this.barricade.x, enemy.z - this.barricade.z);
+      if (dist <= BARRICADE_RADIUS) {
+        this.damageEnemy(enemy, BARRICADE_DPS * dt, false, false, false, 0, 0, 0, true);
+      }
+    }
+  }
+
+  // ============================================================================
+  // Projectiles, Explosions, Barrels & Supply Crates
+  // ============================================================================
+
+  private spawnProjectile(spec: Omit<ProjectileSimState, "id">): void {
+    if (this.projectiles.length >= MAX_PROJECTILES) {
+      this.projectiles.shift();
+    }
+    this.projectiles.push({
+      id: this.nextEntityId++,
+      ...spec,
+    });
+  }
+
+  private stepProjectiles(dt: number): void {
+    for (let i = this.projectiles.length - 1; i >= 0; i -= 1) {
+      const p = this.projectiles[i];
+      if (!p) continue;
+
+      p.ttlSec -= dt;
+      if (p.kind === "grenade") {
+        p.vy -= 18 * dt;
+      } else if (p.kind === "acid-spit") {
+        p.vy -= 4.5 * dt;
+      }
+
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
+
+      let impacted = p.ttlSec <= 0 || p.y <= 0.12;
+
+      if (!impacted) {
+        const projLimit = this.world.arenaHalfExtent - 0.25;
+        if (Math.abs(p.x) >= projLimit || Math.abs(p.z) >= projLimit) {
+          impacted = true;
+        } else {
+          for (const box of this.world.colliders) {
+            if (this.blastGateOpen && box.kind === "blast-gate") {
+              continue;
+            }
+            if (p.y > box.height + 0.25) {
+              continue;
+            }
+            const closestX = clamp(p.x, box.minX, box.maxX);
+            const closestZ = clamp(p.z, box.minZ, box.maxZ);
+            const ddx = p.x - closestX;
+            const ddz = p.z - closestZ;
+            if (ddx * ddx + ddz * ddz < 0.25 * 0.25) {
+              impacted = true;
+              break;
+            }
+          }
+        }
+      }
+
+      if (!impacted && p.fromPlayer) {
+        for (const enemy of this.enemies) {
+          if (!enemy.alive) continue;
+          if (
+            Math.hypot(enemy.x - p.x, enemy.z - p.z) <= enemy.radius + 0.55 &&
+            p.y <= enemy.height + 0.5
+          ) {
+            impacted = true;
+            break;
+          }
+        }
+        if (!impacted) {
+          for (const nest of this.nests) {
+            if (nest.destroyed) continue;
+            if (Math.hypot(nest.x - p.x, nest.z - p.z) <= 2.4 && p.y <= 4.5) {
+              impacted = true;
+              break;
+            }
+          }
+        }
+      } else if (!impacted && !p.fromPlayer) {
+        const targetRadius = this.player.inVehicle ? 2.2 : 0.8;
+        if (Math.hypot(this.player.x - p.x, this.player.z - p.z) <= targetRadius && p.y <= 2.4) {
+          impacted = true;
+        }
+      }
+
+      if (!impacted) {
+        continue;
+      }
+
+      this.projectiles.splice(i, 1);
+
+      if (p.kind === "grenade") {
+        this.triggerAreaExplosion(
+          p.x,
+          Math.max(0.5, p.y),
+          p.z,
+          7.5,
+          175,
+          "grenade",
+          "#FF8C24",
+          false,
+        );
+      } else if (p.kind === "fireball") {
+        this.triggerAreaExplosion(
+          p.x,
+          Math.max(0.5, p.y),
+          p.z,
+          7.5,
+          180,
+          "fireball",
+          "#FF4A1C",
+          true,
+        );
+      } else {
+        // Acid spit impact
+        this.pushExplosionVfx(p.x, Math.max(0.3, p.y), p.z, 2.2, "#5CFF3B");
+        const hitDist = Math.hypot(this.player.x - p.x, this.player.z - p.z);
+        if (this.player.inVehicle && hitDist <= 3.0) {
+          this.damageVehicle(10);
+        } else if (!this.player.inVehicle && hitDist <= 2.2) {
+          this.player.sludgeContamination = Math.min(100, this.player.sludgeContamination + 22);
+          this.damagePlayer(12);
+        }
+      }
+    }
+  }
+
+  private detonateBarrel(barrel: BarrelSimState): void {
+    if (barrel.exploded) {
+      return;
+    }
+    barrel.exploded = true;
+    this.triggerAreaExplosion(barrel.x, 1.0, barrel.z, 8.2, 165, "barrel", "#FF5A1F", true);
+  }
+
+  private triggerAreaExplosion(
+    x: number,
+    y: number,
+    z: number,
+    radius: number,
+    damage: number,
+    kind: "barrel" | "grenade" | "fireball" | "nuker" | "nest" | "gate",
+    colorHex: string,
+    ignite: boolean,
+  ): void {
+    this.pushExplosionVfx(x, y, z, radius, colorHex);
+    this.emit({ type: "explosion", x, y, z, kind });
+
+    // Damage enemies
+    for (const enemy of this.enemies) {
+      if (!enemy.alive) continue;
+      const dx = enemy.x - x;
+      const dz = enemy.z - z;
+      const dist = Math.hypot(dx, dz);
+      if (dist <= radius + enemy.radius) {
+        const falloff = clamp(1 - (dist / (radius + enemy.radius)) * 0.55, 0.45, 1);
+        const nx = dist > 0.01 ? dx / dist : 0;
+        const nz = dist > 0.01 ? dz / dist : 1;
+        if (ignite) {
+          enemy.burnSec = Math.max(enemy.burnSec, 5.0);
+        }
+        this.damageEnemy(enemy, damage * falloff, false, false, false, nx, nz, 14);
+      }
+    }
+
+    // Damage Nests
+    for (const nest of this.nests) {
+      if (nest.destroyed) continue;
+      const dist = Math.hypot(nest.x - x, nest.z - z);
+      if (dist <= radius + 2.4) {
+        this.damageNest(nest, damage * 0.9);
+      }
+    }
+
+    // Damage Blast Gate (anti-softlock breach via barrels/grenades!)
+    if (!this.blastGateOpen) {
+      const gx = clamp(x, -9, 9);
+      const gz = this.world.blastGateCenter.z;
+      if (Math.hypot(x - gx, z - gz) <= radius + 1.5) {
+        this.damageBlastGate(damage * 0.85);
+      }
+    }
+
+    // Chain-detonate other red barrels within 8m
+    for (const other of this.barrels) {
+      if (other.exploded) continue;
+      if (Math.hypot(other.x - x, other.z - z) <= 8.0) {
+        this.detonateBarrel(other);
+      }
+    }
+
+    // Nuker explosions also hurt the player/vehicle if close
+    if (kind === "nuker") {
+      const pDist = Math.hypot(this.player.x - x, this.player.z - z);
+      if (this.player.inVehicle && pDist <= radius + 1.5) {
+        this.damageVehicle(20);
+      } else if (!this.player.inVehicle && pDist <= radius) {
+        this.damagePlayer(24);
+      }
+    }
+  }
+
+  private stepCrates(dt: number): void {
+    const collectRadius = this.player.inVehicle ? 4.2 : 2.4;
+    for (const crate of this.crates) {
+      if (!crate.available) {
+        crate.respawnTimerSec -= dt;
+        if (crate.respawnTimerSec <= 0) {
+          crate.available = true;
+          crate.respawnTimerSec = 0;
+        }
+        continue;
+      }
+      if (Math.hypot(crate.x - this.player.x, crate.z - this.player.z) <= collectRadius) {
+        this.collectCrate(crate);
+      }
+    }
+  }
+
+  private findNearbyAvailableCrate(
+    x: number,
+    z: number,
+    radius: number,
+  ): SupplyCrateSimState | null {
+    for (const crate of this.crates) {
+      if (!crate.available) continue;
+      if (Math.hypot(crate.x - x, crate.z - z) <= radius) {
+        return crate;
+      }
+    }
+    return null;
+  }
+
+  private collectCrate(crate: SupplyCrateSimState): void {
+    if (!crate.available) {
+      return;
+    }
+    crate.available = false;
+    crate.respawnTimerSec = CRATE_RESPAWN_SEC;
+
+    this.player.hp = Math.min(this.player.maxHp, this.player.hp + 40);
+    this.player.grenades = Math.min(this.player.maxGrenades, this.player.grenades + 2);
+    for (const weaponId of WEAPON_ORDER) {
+      const spec = WEAPON_SPECS[weaponId];
+      const ammo = this.player.ammo[weaponId];
+      ammo.reserve = spec.maxReserve;
+      if (ammo.mag === 0) {
+        ammo.mag = spec.magSize;
+      }
+    }
+    this.vehicle.fuel = Math.min(
+      this.vehicle.maxFuel,
+      this.vehicle.fuel + this.vehicle.maxFuel * 0.5,
+    );
+    this.vehicle.armor = Math.min(
+      this.vehicle.maxArmor,
+      this.vehicle.armor + Math.round(this.vehicle.maxArmor * 0.5),
+    );
+    if (this.vehicle.disabledSec > 0) {
+      this.vehicle.disabledSec = 0;
+    }
+
+    this.emit({ type: "pickup-crate" });
+  }
+
+  // ============================================================================
+  // Enemies, Nests, Boss & Mission Progression
+  // ============================================================================
+
+  private damageBlastGate(amount: number): void {
+    if (this.blastGateOpen || amount <= 0) {
+      return;
+    }
+    this.blastGateHp = Math.max(0, this.blastGateHp - amount);
+    this.player.hitMarkerSec = 0.14;
+    this.player.hitMarkerCrit = false;
+    if (this.blastGateHp <= 0) {
+      this.openBlastGate();
+    }
+  }
+
+  private damageNest(nest: NestSimState, amount: number): void {
+    if (nest.destroyed || amount <= 0) {
+      return;
+    }
+    nest.hp = Math.max(0, nest.hp - amount);
+    nest.hitFlashSec = 0.14;
+    this.player.hitMarkerSec = 0.14;
+    this.player.hitMarkerCrit = false;
+    this.emit({ type: "enemy-hit", crit: false });
+
+    if (nest.hp <= 0) {
+      nest.destroyed = true;
+      this.triggerAreaExplosion(nest.x, 1.5, nest.z, 7.5, 110, "nest", "#5CFF3B", false);
+      const remaining = this.nests.length - this.countDestroyedNests();
+      if (remaining > 0) {
+        this.setRadio(
+          "LEON DORSEY",
+          `${nest.label} vaporized! ${String(remaining)} Sludge Nest${remaining === 1 ? "" : "s"} left.`,
+          4.8,
+        );
+      } else if (this.stage === "nests") {
+        this.spawnSlobBossAt(0, 70);
+      }
+    }
+  }
+
+  private damageEnemy(
+    enemy: EnemySimState,
+    amount: number,
+    crit: boolean,
+    roadkill: boolean,
+    melee: boolean,
+    knockX: number,
+    knockZ: number,
+    knockback: number,
+    silentHit = false,
+  ): boolean {
+    if (!enemy.alive || amount <= 0) {
+      return enemy.alive;
+    }
+    enemy.hp -= amount;
+    if (!silentHit) {
+      enemy.hitFlashSec = 0.14;
+      this.player.hitMarkerSec = 0.16;
+      this.player.hitMarkerCrit = crit;
+      this.emit({ type: "enemy-hit", crit });
+    }
+    if (crit) {
+      this.stats.crits += 1;
+    }
+
+    const kbResist = enemy.kind === "slob-boss" ? 0.12 : 1;
+    enemy.vx += knockX * knockback * kbResist;
+    enemy.vz += knockZ * knockback * kbResist;
+
+    if (enemy.hp <= 0) {
+      enemy.hp = 0;
+      enemy.alive = false;
+      enemy.ragdollSec = roadkill || knockback >= 11 ? 0.65 : 0.25;
+      this.stats.kills += 1;
+      if (roadkill) this.stats.roadkills += 1;
+      if (melee) this.stats.meleeKills += 1;
+      this.emit({ type: "enemy-killed", kind: enemy.kind, roadkill });
+
+      if (enemy.kind === "nuker") {
+        this.triggerAreaExplosion(enemy.x, 1.1, enemy.z, 5.5, 95, "nuker", "#FF3B1F", true);
+      } else if (enemy.kind === "slob-boss" && this.stage === "boss") {
+        this.triggerAreaExplosion(enemy.x, 2.0, enemy.z, 9.0, 140, "nest", "#FF1E26", false);
+        this.triggerExtractionPhase();
+      }
+      return false;
+    }
+    return true;
+  }
+
+  private damagePlayer(amount: number): void {
+    if (this.godMode || amount <= 0 || this.mode !== "playing") {
+      return;
+    }
+    this.player.hp = Math.max(0, this.player.hp - amount);
+    this.player.damageFlashSec = 0.34;
+    this.stats.damageTaken += amount;
+    this.emit({ type: "player-hurt", amount });
+  }
+
+  private stepNestsAndSpawners(dt: number): void {
+    if (this.stage === "nests") {
+      for (const nest of this.nests) {
+        if (nest.destroyed) continue;
+        // Do not waste the horde cap spawning zombies behind the sealed Blast Gate
+        if (
+          !this.blastGateOpen &&
+          nest.z > this.world.blastGateCenter.z &&
+          this.player.z < this.world.blastGateCenter.z
+        ) {
+          continue;
+        }
+        const dist = Math.hypot(nest.x - this.player.x, nest.z - this.player.z);
+        if (dist > 58) continue;
+        nest.spawnTimerSec -= dt;
+        if (nest.spawnTimerSec <= 0) {
+          nest.spawnTimerSec = 7.5;
+          this.spawnHordeAround(nest.x, nest.z, 3, true);
+        }
+      }
+      return;
+    }
+
+    if (this.stage === "boss") {
+      this.bossWaveTimerSec -= dt;
+      if (this.bossWaveTimerSec <= 0) {
+        this.bossWaveTimerSec = 7.0;
+        const side = this.nextRandom() > 0.5 ? 16 : -16;
+        this.spawnHordeAround(side, 64, 3, true);
+      }
+      return;
+    }
+
+    // Extraction holdout wave pressure
+    this.extractionWaveTimerSec -= dt;
+    if (this.extractionWaveTimerSec <= 0) {
+      this.extractionWaveTimerSec = 5.0;
+      const angle = this.nextRandom() * Math.PI * 2;
+      const sx = this.world.extractionCenter.x + Math.cos(angle) * 22;
+      const sz = clamp(this.world.extractionCenter.z + Math.sin(angle) * 22, 46, 86);
+      this.spawnHordeAround(sx, sz, 4, true);
+    }
+  }
+
+  private stepEnemies(dt: number): void {
+    for (let i = this.enemies.length - 1; i >= 0; i -= 1) {
+      const enemy = this.enemies[i];
+      if (!enemy) continue;
+
+      enemy.hitFlashSec = Math.max(0, enemy.hitFlashSec - dt);
+
+      if (!enemy.alive) {
+        enemy.ragdollSec -= dt;
+        enemy.x += enemy.vx * dt;
+        enemy.z += enemy.vz * dt;
+        enemy.vx *= Math.max(0, 1 - dt * 3.5);
+        enemy.vz *= Math.max(0, 1 - dt * 3.5);
+        if (enemy.ragdollSec <= 0) {
+          this.enemies.splice(i, 1);
+        }
+        continue;
+      }
+
+      // Burn DoT
+      if (enemy.burnSec > 0) {
+        enemy.burnSec = Math.max(0, enemy.burnSec - dt);
+        if (!this.damageEnemy(enemy, 18 * dt, false, false, false, 0, 0, 0, true)) {
+          continue;
+        }
+      }
+
+      const spec = ENEMY_SPECS[enemy.kind];
+      const dx = this.player.x - enemy.x;
+      const dz = this.player.z - enemy.z;
+      const dist = Math.hypot(dx, dz);
+      enemy.yaw = Math.atan2(dx, dz);
+
+      const slowedByBarricade =
+        this.barricade.active &&
+        Math.hypot(enemy.x - this.barricade.x, enemy.z - this.barricade.z) <= BARRICADE_RADIUS;
+      const moveSpeed = spec.speed * (slowedByBarricade ? 0.35 : 1);
+
+      const stopDist = enemy.kind === "spitter" ? 13 : spec.attackRange * 0.85;
+      if (dist > stopDist && dist > 0.01) {
+        const nx = dx / dist;
+        const nz = dz / dist;
+        const resolved = resolveCircleWorldCollisions(
+          this.world,
+          this.blastGateOpen,
+          enemy.x + (nx * moveSpeed + enemy.vx) * dt,
+          enemy.z + (nz * moveSpeed + enemy.vz) * dt,
+          enemy.radius,
+          this.collisionScratch,
+        );
+        enemy.x = resolved.x;
+        enemy.z = resolved.z;
+        enemy.walkPhase += dt * moveSpeed * 1.65;
+      } else if (Math.abs(enemy.vx) > 0.05 || Math.abs(enemy.vz) > 0.05) {
+        const resolved = resolveCircleWorldCollisions(
+          this.world,
+          this.blastGateOpen,
+          enemy.x + enemy.vx * dt,
+          enemy.z + enemy.vz * dt,
+          enemy.radius,
+          this.collisionScratch,
+        );
+        enemy.x = resolved.x;
+        enemy.z = resolved.z;
+      }
+
+      enemy.vx *= Math.max(0, 1 - dt * 6);
+      enemy.vz *= Math.max(0, 1 - dt * 6);
+
+      enemy.attackCooldownSec = Math.max(0, enemy.attackCooldownSec - dt);
+
+      // Spitter ranged acid attack
+      if (enemy.kind === "spitter") {
+        if (dist <= spec.attackRange && enemy.attackCooldownSec <= 0) {
+          enemy.attackCooldownSec = spec.attackCooldownSec;
+          const invDist = 1 / Math.max(0.01, dist);
+          this.spawnProjectile({
+            kind: "acid-spit",
+            x: enemy.x + dx * invDist * 0.7,
+            y: 1.45,
+            z: enemy.z + dz * invDist * 0.7,
+            vx: dx * invDist * 19,
+            vy: 1.8,
+            vz: dz * invDist * 19,
+            ttlSec: 1.8,
+            fromPlayer: false,
+          });
+        }
+        continue;
+      }
+
+      // Slob Boss periodic ranged acid lob with ballistic arc aimed at player torso height
+      if (enemy.kind === "slob-boss") {
+        this.bossAcidTimerSec -= dt;
+        if (dist > 6 && dist <= 26 && this.bossAcidTimerSec <= 0) {
+          this.bossAcidTimerSec = 4.2;
+          const invDist = 1 / Math.max(0.01, dist);
+          const speed = 21;
+          const flightSec = Math.max(0.2, (dist - 1.4) / speed);
+          const targetY = this.player.y + 1.2;
+          const launchY = 2.8;
+          const ballisticVy = clamp(
+            (targetY - launchY + 0.5 * 4.5 * flightSec * flightSec) / flightSec,
+            -8,
+            6,
+          );
+          this.spawnProjectile({
+            kind: "acid-spit",
+            x: enemy.x + dx * invDist * 1.4,
+            y: launchY,
+            z: enemy.z + dz * invDist * 1.4,
+            vx: dx * invDist * speed,
+            vy: ballisticVy,
+            vz: dz * invDist * speed,
+            ttlSec: 2.2,
+            fromPlayer: false,
+          });
+        }
+      }
+
+      // Close-range melee / Nuker self-detonation
+      const reach = spec.attackRange + (this.player.inVehicle ? 1.5 : 0);
+      if (dist <= reach && enemy.attackCooldownSec <= 0) {
+        if (enemy.kind === "nuker") {
+          enemy.alive = false;
+          enemy.hp = 0;
+          enemy.ragdollSec = 0.2;
+          this.triggerAreaExplosion(enemy.x, 1.1, enemy.z, 5.5, 95, "nuker", "#FF3B1F", true);
+          continue;
+        }
+        enemy.attackCooldownSec = spec.attackCooldownSec;
+        if (this.player.inVehicle) {
+          this.damageVehicle(spec.damage * 0.75);
+        } else {
+          this.damagePlayer(spec.damage);
+        }
+      }
+    }
+
+    // Soft enemy-enemy separation so swarms fan out organically instead of collapsing to 1 point
+    for (let i = 0; i < this.enemies.length; i += 1) {
+      const a = this.enemies[i];
+      if (!a || !a.alive) continue;
+      for (let j = i + 1; j < this.enemies.length; j += 1) {
+        const b = this.enemies[j];
+        if (!b || !b.alive) continue;
+        const minDist = a.radius + b.radius + 0.15;
+        const sdx = b.x - a.x;
+        const sdz = b.z - a.z;
+        const dSq = sdx * sdx + sdz * sdz;
+        if (dSq >= minDist * minDist) continue;
+        const d = Math.sqrt(dSq);
+        const nx = d > 1e-4 ? sdx / d : 1;
+        const nz = d > 1e-4 ? sdz / d : 0;
+        const push = (minDist - d) * Math.min(0.5, dt * 6);
+        const aRes = resolveCircleWorldCollisions(
+          this.world,
+          this.blastGateOpen,
+          a.x - nx * push,
+          a.z - nz * push,
+          a.radius,
+          this.collisionScratch,
+        );
+        a.x = aRes.x;
+        a.z = aRes.z;
+        const bRes = resolveCircleWorldCollisions(
+          this.world,
+          this.blastGateOpen,
+          b.x + nx * push,
+          b.z + nz * push,
+          b.radius,
+          this.collisionScratch,
+        );
+        b.x = bRes.x;
+        b.z = bRes.z;
+      }
+    }
+  }
+
+  private stepMissionObjectives(dt: number): void {
+    if (this.stage !== "extraction") {
+      this.extractionInside = false;
+      return;
+    }
+    const dist = Math.hypot(
+      this.player.x - this.world.extractionCenter.x,
+      this.player.z - this.world.extractionCenter.z,
+    );
+    this.extractionInside = dist <= this.world.extractionCenter.radius;
+    if (this.extractionInside) {
+      this.extractionRemainingSec = Math.max(0, this.extractionRemainingSec - dt);
+      if (this.extractionRemainingSec <= 0) {
+        this.finishMission(true);
+      }
+    }
+  }
+
+  private finishMission(victory: boolean): void {
+    if (this.mode === "victory" || this.mode === "defeat") {
+      return;
+    }
+    this.mode = victory ? "victory" : "defeat";
+    this.detachWinch();
+    const { score, rank } = this.computeScoreAndRank();
+    this.emit({ type: "mission-end", victory, rank, score });
+  }
+
+  private spawnEnemy(kind: EnemyKind, rawX: number, rawZ: number): EnemySimState {
+    const spec = ENEMY_SPECS[kind];
+    const resolved = resolveCircleWorldCollisions(
+      this.world,
+      this.blastGateOpen,
+      rawX,
+      rawZ,
+      spec.radius,
+      this.collisionScratch,
+    );
+    const enemy: EnemySimState = {
+      id: this.nextEntityId++,
+      kind,
+      x: resolved.x,
+      y: 0,
+      z: resolved.z,
+      vx: 0,
+      vz: 0,
+      yaw: Math.atan2(this.player.x - resolved.x, this.player.z - resolved.z),
+      hp: spec.hp,
+      maxHp: spec.hp,
+      radius: spec.radius,
+      height: spec.height,
+      attackCooldownSec: 0.4,
+      burnSec: 0,
+      hitFlashSec: 0,
+      walkPhase: this.nextRandom() * Math.PI * 2,
+      ragdollSec: 0,
+      alive: true,
+    };
+    this.enemies.push(enemy);
+    return enemy;
+  }
+
+  private pickHordeKind(index: number, includeSpecials: boolean): EnemyKind {
+    if (!includeSpecials) {
+      return index % 3 === 0 ? "sprinter" : "roamer";
+    }
+    const roll = this.nextRandom();
+    if (roll < 0.14) return "nuker";
+    if (roll < 0.28) return "spitter";
+    if (roll < 0.56) return "sprinter";
+    return "roamer";
+  }
+
+  private findActiveBoss(): EnemySimState | null {
+    return this.enemies.find((e) => e.kind === "slob-boss" && e.alive) ?? null;
+  }
+
+  private countDestroyedNests(): number {
+    let count = 0;
+    for (const nest of this.nests) {
+      if (nest.destroyed) count += 1;
+    }
+    return count;
+  }
+
+  private countAliveEnemies(): number {
+    let count = 0;
+    for (const enemy of this.enemies) {
+      if (enemy.alive) count += 1;
+    }
+    return count;
+  }
+
+  private countAliveRegularZombies(): number {
+    let count = 0;
+    for (const enemy of this.enemies) {
+      if (enemy.alive && enemy.kind !== "slob-boss") count += 1;
+    }
+    return count;
+  }
+
+  private pushTracerVfx(
+    x0: number,
+    y0: number,
+    z0: number,
+    x1: number,
+    y1: number,
+    z1: number,
+    colorHex: string,
+    maxTtlSec: number,
+  ): void {
+    if (this.tracers.length >= MAX_TRACERS) {
+      this.tracers.shift();
+    }
+    this.tracers.push({
+      id: this.nextEntityId++,
+      x0,
+      y0,
+      z0,
+      x1,
+      y1,
+      z1,
+      colorHex,
+      ttlSec: maxTtlSec,
+      maxTtlSec,
+    });
+  }
+
+  private pushExplosionVfx(
+    x: number,
+    y: number,
+    z: number,
+    radius: number,
+    colorHex: string,
+  ): void {
+    if (this.explosions.length >= MAX_EXPLOSIONS) {
+      this.explosions.shift();
+    }
+    this.explosions.push({
+      id: this.nextEntityId++,
+      x,
+      y,
+      z,
+      radius,
+      colorHex,
+      ttlSec: 0.42,
+      maxTtlSec: 0.42,
+    });
+  }
+
+  private computeObjectiveInfo(destroyedNests: number): {
+    readonly title: string;
+    readonly detail: string;
+    readonly distanceM: number;
+    readonly bearingDeg: number;
+  } {
+    let targetX = this.world.extractionCenter.x;
+    let targetZ = this.world.extractionCenter.z;
+    let title = "HOLD EXTRACTION HELIPAD";
+    let detail = this.extractionInside
+      ? `Chopper inbound — ${String(Math.ceil(this.extractionRemainingSec))}s remaining`
+      : "Get inside the Extraction Helipad ring!";
+
+    if (this.stage === "nests") {
+      let nearestNest: NestSimState | null = null;
+      let bestDist = Infinity;
+      for (const nest of this.nests) {
+        if (nest.destroyed) continue;
+        const d = Math.hypot(nest.x - this.player.x, nest.z - this.player.z);
+        if (d < bestDist) {
+          bestDist = d;
+          nearestNest = nest;
+        }
+      }
+      if (nearestNest) {
+        if (
+          !this.blastGateOpen &&
+          nearestNest.z > this.world.blastGateCenter.z &&
+          this.player.z < this.world.blastGateCenter.z
+        ) {
+          targetX = this.world.blastGateCenter.x;
+          targetZ = this.world.blastGateCenter.z;
+          title = "BREACH BLAST GATE";
+          detail = "Rip open with Maverick Winch or blast through with firepower";
+        } else {
+          targetX = nearestNest.x;
+          targetZ = nearestNest.z;
+          title = `DESTROY SLUDGE NESTS: ${String(destroyedNests)}/${String(this.nests.length)}`;
+          detail = `Target: ${nearestNest.label}`;
+        }
+      }
+    } else if (this.stage === "boss") {
+      const boss = this.findActiveBoss();
+      targetX = boss ? boss.x : 0;
+      targetZ = boss ? boss.z : 70;
+      title = "SLAY THE SLOB ABOMINATION";
+      detail = "Shoot the glowing crimson shoulder pustules for 2.5× CRIT";
+    }
+
+    const dx = targetX - this.player.x;
+    const dz = targetZ - this.player.z;
+    const distanceM = Math.round(Math.hypot(dx, dz));
+    const lookYaw = this.player.inVehicle ? this.vehicle.turretYaw : this.player.yaw;
+    const targetYaw = Math.atan2(dx, dz);
+    const bearingDeg = Math.round((wrapAngleRad(targetYaw - lookYaw) * 180) / Math.PI);
+
+    this.objectiveScratch.title = title;
+    this.objectiveScratch.detail = detail;
+    this.objectiveScratch.distanceM = distanceM;
+    this.objectiveScratch.bearingDeg = bearingDeg;
+    return this.objectiveScratch;
+  }
+
+  private computeContextPrompt(winchCandidate: WinchAnchorDef | null): ContextPrompt | null {
+    if (this.mode !== "playing") {
+      return null;
+    }
+
+    if (this.player.inVehicle) {
+      if (this.vehicle.winchActive) {
+        return null;
+      }
+      if (winchCandidate?.isBlastGate && !this.blastGateOpen) {
+        return { kind: "winch-gate", label: "HOLD WINCH TO RIP BLAST GATE" };
+      }
+      if (this.vehicle.inMud && winchCandidate) {
+        return { kind: "winch-mud", label: "HOLD WINCH TO PULL FREE" };
+      }
+      return { kind: "exit-vehicle", label: "EXIT MAVERICK" };
+    }
+
+    const distToVehicle = Math.hypot(
+      this.player.x - this.vehicle.x,
+      this.player.z - this.vehicle.z,
+    );
+    if (distToVehicle <= VEHICLE_INTERACT_RADIUS) {
+      if (this.vehicle.disabledSec > 0) {
+        return { kind: "repair-vehicle", label: "REPAIR MAVERICK" };
+      }
+      return { kind: "enter-vehicle", label: "ENTER MAVERICK 4x4" };
+    }
+
+    if (this.findNearbyAvailableCrate(this.player.x, this.player.z, 3.8)) {
+      return { kind: "supply-crate", label: "RESUPPLY CRATE" };
+    }
+
+    return null;
+  }
+}

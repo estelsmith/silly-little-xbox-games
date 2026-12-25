@@ -8,6 +8,7 @@ import paintTheBarRedPreviewUrl from "./paint-the-bar-red/preview.svg";
 import riffAndReloadPreviewUrl from "./riff-and-reload/preview.svg";
 import scheduleOnePreviewUrl from "./schedule-one/preview.svg";
 import squirrelWithAGunPreviewUrl from "./squirrel-with-a-gun/preview.svg";
+import toxicCommandoPreviewUrl from "./toxic-commando/preview.svg";
 
 export const games: readonly GameModule[] = [
   {
@@ -113,6 +114,18 @@ export const games: readonly GameModule[] = [
     async mount(container: HTMLElement, context: CustomGameContext) {
       const { mountMecchaChameleon } = await import("./meccha-chameleon/index.ts");
       return mountMecchaChameleon(container, context);
+    },
+  },
+  {
+    id: "toxic-commando",
+    title: "Toxic Commando",
+    description:
+      "3D 80s horror FPS & off-road horde shooter. Blast glowing-eyed zombies, drive the armored Maverick 4x4 with a steel winch & EMP, and slay the Slob Abomination.",
+    previewImage: toxicCommandoPreviewUrl,
+    runtime: "babylon",
+    async mount(container: HTMLElement, context: CustomGameContext) {
+      const { mountToxicCommando } = await import("./toxic-commando/index.ts");
+      return mountToxicCommando(container, context);
     },
   },
 ];
