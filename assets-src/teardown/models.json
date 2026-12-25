@@ -1,0 +1,187 @@
+{
+  "version": 1,
+  "gameId": "teardown",
+  "styleGuide": "Chunky flat-shaded Scandinavian industrial voxel/low-poly aesthetic inspired by Teardown: bold readable silhouettes, safety-yellow demolition machinery, terracotta/gunmetal tools, crimson sports cars, cyan-accented escape vans, and high-contrast emissive heist beacons legible at 10-foot Xbox TV viewing distance.",
+  "models": [
+    {
+      "id": "sledgehammer",
+      "kind": "prop",
+      "source": "models/tools.py",
+      "pivot": "preserve",
+      "targetMaxExtent": 0.92,
+      "flatShading": true,
+      "maxTriangles": 900,
+      "maxBytes": 85000,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "sledgehammer"
+      },
+      "styleNotes": "Heavy industrial demolition sledgehammer: octagonal cast-iron head with chamfered bright-steel striking faces, safety-yellow neck guard collar, hickory handle, and dark rubberized grip centered near origin pointing forward along -Y."
+    },
+    {
+      "id": "shotgun",
+      "kind": "prop",
+      "source": "models/tools.py",
+      "pivot": "preserve",
+      "targetMaxExtent": 0.96,
+      "flatShading": true,
+      "maxTriangles": 1400,
+      "maxBytes": 110000,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "shotgun"
+      },
+      "styleNotes": "Tactical pump-action demolition shotgun pointing forward along -Y with grip centered near origin: gunmetal barrel and under-barrel mag tube, ribbed walnut forend and stock, receiver rail, brass bead sight, and side saddle with red 12-gauge shells."
+    },
+    {
+      "id": "blowtorch",
+      "kind": "prop",
+      "source": "models/tools.py",
+      "pivot": "preserve",
+      "targetMaxExtent": 0.68,
+      "flatShading": true,
+      "maxTriangles": 1200,
+      "maxBytes": 96000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "blowtorch"
+      },
+      "styleNotes": "Industrial steel-cutting blowtorch with grip near origin pointing forward along -Y: blue propane canister, brass regulator valve, red adjustment knob, angled steel burner shroud, and bright emissive cyan pilot flame cone."
+    },
+    {
+      "id": "spray-can",
+      "kind": "prop",
+      "source": "models/tools.py",
+      "pivot": "preserve",
+      "targetMaxExtent": 0.42,
+      "flatShading": true,
+      "maxTriangles": 800,
+      "maxBytes": 72000,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "spray-can"
+      },
+      "styleNotes": "High-vis Teardown route-marking spray paint can centered at grip origin with nozzle jet aimed along -Y: metallic silver aerosol cylinder, bold safety-yellow wrap label with black stripe band, domed shoulder, and crisp white spray cap."
+    },
+    {
+      "id": "pipe-bomb",
+      "kind": "prop",
+      "source": "models/tools.py",
+      "pivot": "preserve",
+      "targetMaxExtent": 0.44,
+      "flatShading": true,
+      "maxTriangles": 900,
+      "maxBytes": 80000,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "pipe-bomb"
+      },
+      "styleNotes": "Improvised demolition pipe bomb oriented along -Y near origin: galvanized steel pipe with hex threaded end caps, black electrical tape wraps, yellow detonator wires, and top timer module with glowing red LED indicator."
+    },
+    {
+      "id": "extinguisher",
+      "kind": "prop",
+      "source": "models/tools.py",
+      "pivot": "preserve",
+      "targetMaxExtent": 0.72,
+      "flatShading": true,
+      "maxTriangles": 1200,
+      "maxBytes": 96000,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "extinguisher"
+      },
+      "styleNotes": "Pressurized crimson-red fire extinguisher with handle centered near origin and flared black discharge horn aimed forward along -Y: red tank with white instruction placard, chrome squeeze valve, yellow pressure gauge, and curved black hose."
+    },
+    {
+      "id": "dump-truck",
+      "kind": "vehicle",
+      "source": "models/vehicles.py",
+      "pivot": "bottom-center",
+      "targetMaxExtent": 5.8,
+      "flatShading": true,
+      "maxTriangles": 3200,
+      "maxBytes": 200000,
+      "maxMaterials": 7,
+      "params": {
+        "variant": "dump-truck"
+      },
+      "styleNotes": "Heavy 6-wheel Scandinavian industrial dump truck facing -Y: safety-yellow forward cab with steel ram bumper, twin chrome exhaust stacks, ribbed reinforced dump bed with cab canopy, warm headlights, red taillights, and 6 chunky off-road tires flush on z=0."
+    },
+    {
+      "id": "sports-car",
+      "kind": "vehicle",
+      "source": "models/vehicles.py",
+      "pivot": "bottom-center",
+      "targetMaxExtent": 4.3,
+      "flatShading": true,
+      "maxTriangles": 2600,
+      "maxBytes": 175000,
+      "maxMaterials": 7,
+      "params": {
+        "variant": "sports-car"
+      },
+      "styleNotes": "Villa Gordon crimson-red rally sports coupe facing -Y: low wedge hood with twin white racing stripes and white rocker skirts, swept tinted cabin, black rear GT wing spoiler, glowing headlights and rear lightbar, and 4 alloy-rimmed tires flush on z=0."
+    },
+    {
+      "id": "escape-van",
+      "kind": "vehicle",
+      "source": "models/vehicles.py",
+      "pivot": "bottom-center",
+      "targetMaxExtent": 5.0,
+      "flatShading": true,
+      "maxTriangles": 2800,
+      "maxBytes": 185000,
+      "maxMaterials": 7,
+      "params": {
+        "variant": "escape-van"
+      },
+      "styleNotes": "Heist extraction utility panel van facing -Y: slate-navy body with high-contrast emissive cyan extraction stripe and glowing cyan roof beacon bar, steel roof rack, rear double cargo doors, warm headlights, red taillights, and 4 van wheels flush on z=0."
+    },
+    {
+      "id": "propane-tank",
+      "kind": "prop",
+      "source": "models/props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.15,
+      "flatShading": true,
+      "maxTriangles": 1100,
+      "maxBytes": 90000,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "propane-tank"
+      },
+      "styleNotes": "Explosive industrial red cylindrical propane tank seated flush on z=0: charcoal foot-ring, white and yellow hazard center bands, domed pressure vessel, protective steel top carry shroud, and brass valve handwheel."
+    },
+    {
+      "id": "heist-target",
+      "kind": "prop",
+      "source": "models/props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.05,
+      "flatShading": true,
+      "maxTriangles": 1200,
+      "maxBytes": 96000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "heist-target"
+      },
+      "styleNotes": "Industrial heist target terminal/server console seated flush on z=0: dark-slate steel chassis, safety-yellow armored carry frame and handles, glowing amber CRT monitor screen, cyan status LEDs, angled keypad deck, and red security cable port."
+    },
+    {
+      "id": "alarm-box",
+      "kind": "prop",
+      "source": "models/props.py",
+      "pivot": "center",
+      "targetHeight": 0.52,
+      "flatShading": true,
+      "maxTriangles": 750,
+      "maxBytes": 70000,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "alarm-box"
+      },
+      "styleNotes": "Wall-mounted security alarm transponder box centered at origin with front beacon facing -Y: dark-slate steel housing, safety-yellow hazard trim bezel, metallic siren louver grill, conduit stubs, and glowing crimson strobe dome."
+    }
+  ]
+}

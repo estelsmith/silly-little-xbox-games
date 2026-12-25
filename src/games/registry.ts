@@ -10,6 +10,7 @@ import paintTheBarRedPreviewUrl from "./paint-the-bar-red/preview.svg";
 import riffAndReloadPreviewUrl from "./riff-and-reload/preview.svg";
 import scheduleOnePreviewUrl from "./schedule-one/preview.svg";
 import squirrelWithAGunPreviewUrl from "./squirrel-with-a-gun/preview.svg";
+import teardownPreviewUrl from "./teardown/preview.svg";
 import toxicCommandoPreviewUrl from "./toxic-commando/preview.svg";
 
 export const games: readonly GameModule[] = [
@@ -151,6 +152,18 @@ export const games: readonly GameModule[] = [
     async mount(container: HTMLElement, context: CustomGameContext) {
       const { mountArkSurvival } = await import("./ark-survival/index.ts");
       return mountArkSurvival(container, context);
+    },
+  },
+  {
+    id: "teardown",
+    title: "Teardown",
+    description:
+      "3D voxel demolition heist sandbox. Carve brick walls, melt steel bars, place plank ramps, drive heavy dump trucks, and beat the 60s alarm to the Escape Van.",
+    previewImage: teardownPreviewUrl,
+    runtime: "babylon",
+    async mount(container: HTMLElement, context: CustomGameContext) {
+      const { mountTeardown } = await import("./teardown/index.ts");
+      return mountTeardown(container, context);
     },
   },
 ];
