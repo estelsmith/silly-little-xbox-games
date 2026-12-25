@@ -1,0 +1,187 @@
+{
+  "version": 1,
+  "gameId": "enter-the-gungeon",
+  "styleGuide": "Enter the Gungeon 3/4 top-down chunky chibi dungeon aesthetic: bold #141010 dark outlines, expressive dot eyes, vibrant metallic brass/crimson/cyan accents, legible at 10-foot Xbox TV distance.",
+  "assets": [
+    {
+      "id": "gungeoneers",
+      "kind": "spritesheet",
+      "cellSize": [72, 84],
+      "hiDpiScale": 2,
+      "padding": 4,
+      "anchor": "bottom-center",
+      "scaleMode": "match-base",
+      "format": "png",
+      "columns": 4,
+      "bleed": false,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        { "name": "marine-idle", "source": "marine-idle.raw.png" },
+        { "name": "marine-run", "source": "marine-run.raw.png" },
+        { "name": "hunter-idle", "source": "hunter-idle.raw.png" },
+        { "name": "hunter-run", "source": "hunter-run.raw.png" },
+        { "name": "convict-idle", "source": "convict-idle.raw.png" },
+        { "name": "convict-run", "source": "convict-run.raw.png" },
+        { "name": "pilot-idle", "source": "pilot-idle.raw.png" },
+        { "name": "pilot-run", "source": "pilot-run.raw.png" }
+      ],
+      "animations": {
+        "marine-idle": { "frames": [0], "fps": 4, "loop": true },
+        "marine-run": { "frames": [0, 1], "fps": 8, "loop": true },
+        "hunter-idle": { "frames": [2], "fps": 4, "loop": true },
+        "hunter-run": { "frames": [2, 3], "fps": 8, "loop": true },
+        "convict-idle": { "frames": [4], "fps": 4, "loop": true },
+        "convict-run": { "frames": [4, 5], "fps": 8, "loop": true },
+        "pilot-idle": { "frames": [6], "fps": 4, "loop": true },
+        "pilot-run": { "frames": [6, 7], "fps": 8, "loop": true }
+      }
+    },
+    {
+      "id": "gundead",
+      "kind": "spritesheet",
+      "cellSize": [72, 84],
+      "hiDpiScale": 2,
+      "padding": 4,
+      "anchor": "bottom-center",
+      "scaleMode": "match-base",
+      "format": "png",
+      "columns": 5,
+      "bleed": false,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        { "name": "bullet-kin-0", "source": "bullet-kin-0.raw.png" },
+        { "name": "bullet-kin-1", "source": "bullet-kin-1.raw.png" },
+        { "name": "red-shotgun-0", "source": "red-shotgun-0.raw.png" },
+        { "name": "blue-shotgun-0", "source": "blue-shotgun-0.raw.png" },
+        { "name": "bullet-bat-0", "source": "bullet-bat-0.raw.png" },
+        { "name": "bullet-bat-1", "source": "bullet-bat-1.raw.png" },
+        { "name": "bookllet-0", "source": "bookllet-0.raw.png" },
+        { "name": "blobulon-0", "source": "blobulon-0.raw.png" },
+        { "name": "gun-nut-0", "source": "gun-nut-0.raw.png" },
+        { "name": "gun-cultist-0", "source": "gun-cultist-0.raw.png" }
+      ],
+      "animations": {
+        "bullet-kin": { "frames": [0, 1], "fps": 6, "loop": true },
+        "red-shotgun": { "frames": [2], "fps": 4, "loop": true },
+        "blue-shotgun": { "frames": [3], "fps": 4, "loop": true },
+        "bullet-bat": { "frames": [4, 5], "fps": 10, "loop": true },
+        "bookllet": { "frames": [6], "fps": 4, "loop": true },
+        "blobulon": { "frames": [7], "fps": 4, "loop": true },
+        "gun-nut": { "frames": [8], "fps": 4, "loop": true },
+        "gun-cultist": { "frames": [9], "fps": 4, "loop": true }
+      }
+    },
+    {
+      "id": "bosses",
+      "kind": "spritesheet",
+      "cellSize": [160, 168],
+      "hiDpiScale": 2,
+      "padding": 4,
+      "anchor": "bottom-center",
+      "scaleMode": "match-base",
+      "format": "png",
+      "columns": 4,
+      "bleed": false,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        { "name": "bullet-king", "source": "bullet-king.raw.png" },
+        { "name": "trigger-smiley", "source": "trigger-smiley.raw.png" },
+        { "name": "trigger-shades", "source": "trigger-shades.raw.png" },
+        { "name": "gatling-gull", "source": "gatling-gull.raw.png" }
+      ],
+      "animations": {
+        "bullet-king": { "frames": [0], "fps": 4, "loop": true },
+        "trigger-smiley": { "frames": [1], "fps": 4, "loop": true },
+        "trigger-shades": { "frames": [2], "fps": 4, "loop": true },
+        "gatling-gull": { "frames": [3], "fps": 4, "loop": true }
+      }
+    },
+    {
+      "id": "props",
+      "kind": "spritesheet",
+      "cellSize": [88, 72],
+      "hiDpiScale": 2,
+      "padding": 4,
+      "anchor": "center",
+      "scaleMode": "fit",
+      "format": "png",
+      "columns": 5,
+      "bleed": false,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        { "name": "table-flat", "source": "table-flat.raw.png" },
+        { "name": "table-flipped", "source": "table-flipped.raw.png" },
+        { "name": "chest-brown", "source": "chest-brown.raw.png" },
+        { "name": "chest-blue", "source": "chest-blue.raw.png" },
+        { "name": "chest-green", "source": "chest-green.raw.png" },
+        { "name": "chest-red", "source": "chest-red.raw.png" },
+        { "name": "chest-black", "source": "chest-black.raw.png" },
+        { "name": "chest-open", "source": "chest-open.raw.png" },
+        { "name": "barrel", "source": "barrel.raw.png" },
+        { "name": "bello", "source": "bello.raw.png" }
+      ]
+    },
+    {
+      "id": "guns",
+      "kind": "spritesheet",
+      "cellSize": [72, 40],
+      "hiDpiScale": 2,
+      "padding": 4,
+      "anchor": "center",
+      "scaleMode": "fit",
+      "format": "png",
+      "columns": 4,
+      "bleed": false,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        { "name": "marine-sidearm", "source": "marine-sidearm.raw.png" },
+        { "name": "rusty-sidearm", "source": "rusty-sidearm.raw.png" },
+        { "name": "budget-revolver", "source": "budget-revolver.raw.png" },
+        { "name": "rogue-special", "source": "rogue-special.raw.png" },
+        { "name": "crossbow", "source": "crossbow.raw.png" },
+        { "name": "sawed-off", "source": "sawed-off.raw.png" },
+        { "name": "ak-47", "source": "ak-47.raw.png" },
+        { "name": "shotgun-full", "source": "shotgun-full.raw.png" },
+        { "name": "laser-rifle", "source": "laser-rifle.raw.png" },
+        { "name": "rpg-launcher", "source": "rpg-launcher.raw.png" },
+        { "name": "hexagun", "source": "hexagun.raw.png" },
+        { "name": "scrambler", "source": "scrambler.raw.png" }
+      ]
+    },
+    {
+      "id": "pickups",
+      "kind": "spritesheet",
+      "cellSize": [48, 48],
+      "hiDpiScale": 2,
+      "padding": 4,
+      "anchor": "center",
+      "scaleMode": "fit",
+      "format": "png",
+      "columns": 4,
+      "bleed": false,
+      "chromaKey": {
+        "color": "none"
+      },
+      "frames": [
+        { "name": "heart-full", "source": "heart-full.raw.png" },
+        { "name": "heart-half", "source": "heart-half.raw.png" },
+        { "name": "armor", "source": "armor.raw.png" },
+        { "name": "blank", "source": "blank.raw.png" },
+        { "name": "key", "source": "key.raw.png" },
+        { "name": "casing", "source": "casing.raw.png" },
+        { "name": "ammo-box", "source": "ammo-box.raw.png" },
+        { "name": "master-round", "source": "master-round.raw.png" }
+      ]
+    }
+  ]
+}

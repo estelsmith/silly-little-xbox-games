@@ -1,4 +1,5 @@
 import type { CustomGameContext, GameContext, GameModule } from "../shared/types.ts";
+import enterTheGungeonPreviewUrl from "./enter-the-gungeon/preview.svg";
 import highwayInterceptorPreviewUrl from "./highway-interceptor/preview.svg";
 import hoppersCrossingPreviewUrl from "./hoppers-crossing/preview.svg";
 import imDigginYourHolePreviewUrl from "./im-diggin-your-hole/preview.svg";
@@ -126,6 +127,17 @@ export const games: readonly GameModule[] = [
     async mount(container: HTMLElement, context: CustomGameContext) {
       const { mountToxicCommando } = await import("./toxic-commando/index.ts");
       return mountToxicCommando(container, context);
+    },
+  },
+  {
+    id: "enter-the-gungeon",
+    title: "Enter the Gungeon",
+    description:
+      "Bullet-hell dungeon-crawler roguelike. Dodge-roll through neon bullet curtains, flip wooden tables for cover, fire Blanks, loot chests & Bello's Shop, and defeat 3 Chamber Bosses.",
+    previewImage: enterTheGungeonPreviewUrl,
+    async createScene(context: GameContext) {
+      const { createEnterTheGungeonScene } = await import("./enter-the-gungeon/index.ts");
+      return createEnterTheGungeonScene(context);
     },
   },
 ];
