@@ -190,6 +190,9 @@ export class ArkSceneController {
       options.scene,
     );
     this.camera.inputs.clear();
+    // Recompute upVector from (pitch, yaw, roll) every frame so decaying camera shakeRoll
+    // while pitched up/down never leaves Babylon's cached upVector stuck tilted sideways.
+    this.camera.updateUpVectorFromRotation = true;
     this.camera.minZ = 0.08;
     this.camera.maxZ = 440;
     this.camera.fov = BASE_CAMERA_FOV;
@@ -985,6 +988,7 @@ export class ArkSceneController {
       const camX = Math.sin(this.titleOrbitPhase) * 2.8;
       const camZ = -68 + Math.cos(this.titleOrbitPhase) * 1.4;
       const camY = sampleTerrainHeight(camX, camZ) + 2.75;
+      this.camera.upVector.set(0, 1, 0);
       this.camera.position.set(camX, camY, camZ);
       this.camera.setTarget(SCRATCH_TITLE_TARGET);
       this.camera.fov = BASE_CAMERA_FOV;
@@ -1044,6 +1048,7 @@ export class ArkSceneController {
         this.currentFov += (MOUNTED_CAMERA_FOV - this.currentFov) * fovAlpha;
         this.camera.fov = this.currentFov;
 
+        this.camera.upVector.set(0, 1, 0);
         this.camera.position.set(
           this.chaseCamX + shakeYaw * 2.2,
           this.chaseCamY + shakePitch * 2.2,

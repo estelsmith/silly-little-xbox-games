@@ -3,7 +3,7 @@ import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
 import { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
-import type { Scene } from "@babylonjs/core/scene";
+import { Scene } from "@babylonjs/core/scene";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DebugRegistry } from "../../shared/debug.ts";
 import {
@@ -17,6 +17,7 @@ import type { StorageLike } from "../../shared/storage.ts";
 import { GAME_ID } from "./constants.ts";
 import { mountArkSurvival } from "./index.ts";
 import { ARK_MODEL_IDS } from "./modelCatalog.ts";
+import { ArkSceneController } from "./sceneController.ts";
 import { ArkSimulation } from "./simulation.ts";
 import { sampleTerrainHeight } from "./worldData.ts";
 
@@ -994,5 +995,71 @@ describe("mountArkSurvival headless NullEngine integration", () => {
     expect(debug.getState()?.["debugPanelPaused"]).toBe(true);
 
     handle.dispose();
+  });
+
+  it("never gets stuck leaning sideways after camera shake decays while pitched up or down", () => {
+    const { doc, container } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const canvas = doc.createElement("canvas") as unknown as HTMLCanvasElement;
+
+    const controller = new ArkSceneController({
+      scene,
+      canvas,
+      container,
+      context: {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      fittedWidth: 1280,
+      fittedHeight: 720,
+      storage: createMemoryStorage(),
+      startInMenu: false,
+    });
+
+    // Pitch steeply downward while triggering camera shake (non-zero shakeRoll)
+    const dinoId = controller.sim.spawnOrFocusDino("trex", {
+      x: 0,
+      z: -56,
+      tamed: true,
+      saddled: true,
+    });
+    controller.sim.mountDino(dinoId);
+    controller.sim.dismountDino();
+    controller.sim.setPlayerPose(0, null, -58, 0, -0.85);
+    controller.update(1 / 60);
+    controller.camera.getViewMatrix(true);
+
+    // Step one more frame so shakeRoll is actively applied while pitched steeply down
+    let observedNonZeroRoll = Math.abs(controller.camera.rotation.z) > 1e-5;
+    for (let i = 0; i < 40; i += 1) {
+      controller.update(0.016);
+      controller.camera.getViewMatrix(true);
+      if (Math.abs(controller.camera.rotation.z) > 1e-5) {
+        observedNonZeroRoll = true;
+      }
+    }
+    expect(observedNonZeroRoll).toBe(true);
+    expect(Math.abs(controller.camera.rotation.z)).toBeLessThan(1e-6);
+
+    // Level out pitch and turn 90 degrees right: camera right vector must have 0 vertical tilt
+    controller.sim.setPlayerPose(0, null, -58, Math.PI / 2, 0);
+    controller.update(1 / 60);
+    const viewMatrix = controller.camera.getViewMatrix(true);
+
+    expect(Math.abs(viewMatrix.m[4] ?? 1)).toBeLessThan(1e-4);
+    expect(viewMatrix.m[5] ?? 0).toBeGreaterThan(0.9999);
+    expect(Math.abs(controller.camera.upVector.x)).toBeLessThan(1e-4);
+    expect(controller.camera.upVector.y).toBeGreaterThan(0.9999);
+    expect(Math.abs(controller.camera.upVector.z)).toBeLessThan(1e-4);
+
+    controller.dispose();
+    scene.dispose();
+    engine.dispose();
   });
 });
