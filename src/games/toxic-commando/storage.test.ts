@@ -38,6 +38,7 @@ describe("storage", () => {
         totalKills: Number.NaN,
         missionsCompleted: 3.9,
         selectedClass: "unknown-class",
+        selectedOperation: "nonexistent-op",
       }),
     );
     expect(loadProgress(mem)).toEqual({
@@ -46,10 +47,31 @@ describe("storage", () => {
       totalKills: 0,
       missionsCompleted: 3,
       selectedClass: "strike",
+      selectedOperation: "sludge-valley",
+    });
+
+    // Legacy saved JSON without selectedOperation defaults safely to "sludge-valley"
+    mem.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        bestScore: 1800,
+        bestRank: "A",
+        totalKills: 50,
+        missionsCompleted: 1,
+        selectedClass: "medic",
+      }),
+    );
+    expect(loadProgress(mem)).toEqual({
+      bestScore: 1800,
+      bestRank: "A",
+      totalKills: 50,
+      missionsCompleted: 1,
+      selectedClass: "medic",
+      selectedOperation: "sludge-valley",
     });
   });
 
-  it("saves and reloads valid progress and ignores null storage writes", () => {
+  it("saves and reloads valid progress including selectedOperation and ignores null storage writes", () => {
     const mem = createMemoryStorage();
     const saved = {
       bestScore: 4450,
@@ -57,6 +79,7 @@ describe("storage", () => {
       totalKills: 120,
       missionsCompleted: 2,
       selectedClass: "operator" as const,
+      selectedOperation: "red-tide" as const,
     };
 
     saveProgress(null, saved);
@@ -64,14 +87,15 @@ describe("storage", () => {
     expect(loadProgress(mem)).toEqual(saved);
   });
 
-  it("records mission results, upgrades rank monotonically on victory, and never downgrades", () => {
-    // Defeat accumulates kills and score, updates class, does not set rank or missionsCompleted
+  it("records mission results, upgrades rank monotonically on victory, and preserves selectedOperation", () => {
+    // Defeat accumulates kills and score, updates class & operation, does not set rank or missionsCompleted
     const afterDefeat = recordMissionResult(DEFAULT_PROGRESS, {
       victory: false,
       score: 1200,
       rank: "C",
       kills: 24,
       classId: "medic",
+      operationId: "slob-blitz",
     });
     expect(afterDefeat).toEqual({
       bestScore: 1200,
@@ -79,9 +103,10 @@ describe("storage", () => {
       totalKills: 24,
       missionsCompleted: 0,
       selectedClass: "medic",
+      selectedOperation: "slob-blitz",
     });
 
-    // First victory with B rank
+    // First victory with B rank (omitting operationId preserves previous selection)
     const afterWinB = recordMissionResult(afterDefeat, {
       victory: true,
       score: 2600,
@@ -95,6 +120,7 @@ describe("storage", () => {
       totalKills: 64,
       missionsCompleted: 1,
       selectedClass: "defender",
+      selectedOperation: "slob-blitz",
     });
 
     // Lower rank victory does not downgrade bestRank or bestScore
@@ -104,11 +130,13 @@ describe("storage", () => {
       rank: "C",
       kills: 15,
       classId: "strike",
+      operationId: "red-tide",
     });
     expect(afterWinC.bestRank).toBe("B");
     expect(afterWinC.bestScore).toBe(2600);
     expect(afterWinC.totalKills).toBe(79);
     expect(afterWinC.missionsCompleted).toBe(2);
+    expect(afterWinC.selectedOperation).toBe("red-tide");
 
     // Higher S rank upgrades bestRank and bestScore
     const afterWinS = recordMissionResult(afterWinC, {
@@ -121,5 +149,6 @@ describe("storage", () => {
     expect(afterWinS.bestRank).toBe("S");
     expect(afterWinS.bestScore).toBe(5100);
     expect(afterWinS.missionsCompleted).toBe(3);
+    expect(afterWinS.selectedOperation).toBe("red-tide");
   });
 });

@@ -19,6 +19,7 @@ import { GAME_ID, PLAYER_EYE_HEIGHT } from "./constants.ts";
 import { mountToxicCommando } from "./index.ts";
 import { TOXIC_MODEL_IDS } from "./modelCatalog.ts";
 import { loadProgress } from "./storage.ts";
+import { sampleTerrainHeight } from "./worldData.ts";
 
 class FakeClassList {
   private readonly classes = new Set<string>();
@@ -520,12 +521,13 @@ describe("mountToxicCommando headless NullEngine integration", () => {
     };
   }
 
-  it("mounts on title screen, selects classes via input, plays on foot & in Maverick 4x4, and disposes cleanly", () => {
+  it("mounts directly in playable Outpost Hub, navigates Barracks Terminal, plays on foot & in Maverick 4x4, and disposes cleanly", () => {
     const { doc, container, rawContainer } = installDomHarness();
     const debug = new DebugRegistry();
     const returnToLauncher = vi.fn();
     const inputCtrl = createControllableInput();
     const storage = createMemoryStorage();
+    const engineRef: { current: NullEngine | null } = { current: null };
 
     const handle = mountToxicCommando(
       container,
@@ -537,7 +539,11 @@ describe("mountToxicCommando headless NullEngine integration", () => {
         getAudioContext: () => null,
       },
       {
-        engineFactory: () => new NullEngine(),
+        engineFactory: () => {
+          const engine = new NullEngine();
+          engineRef.current = engine;
+          return engine;
+        },
         storage,
         startInTitle: true,
       },
@@ -546,19 +552,45 @@ describe("mountToxicCommando headless NullEngine integration", () => {
     expect(inputCtrl.setMouseRightAsTriggerLeft).toHaveBeenCalledWith(true);
     expect(debug.getActive()?.gameId).toBe(GAME_ID);
 
+    const scene = engineRef.current?.scenes[0];
+    expect(scene?.shadowsEnabled).toBe(false);
+    expect(scene?.activeCamera?.maxZ).toBe(460);
+
     const initialState = debug.getState();
     expect(initialState?.["runtime"]).toBe("babylon");
-    expect(initialState?.["mode"]).toBe("title");
+    expect(initialState?.["mode"]).toBe("hub");
+    expect(initialState?.["hubModal"]).toBe("none");
+    expect(initialState?.["operationId"]).toBe("sludge-valley");
+    expect(initialState?.["totalModels"]).toBe(22);
     expect(initialState?.["totalModels"]).toBe(TOXIC_MODEL_IDS.length);
     expect(initialState?.["modelsReady"]).toBe(true);
     expect(Number(initialState?.["activeLights"])).toBeLessThanOrEqual(4);
 
-    // Step title orbital camera
+    // Step live playable Outpost Hub
     debug.invoke("stepFrame");
 
-    // Cycle right to Operator directly (pressing down must NOT move focus off class selection!)
+    // Open Barracks Mission Terminal and navigate all 3 sections (operation -> class -> deploy)
+    const actions = debug.getActive()?.actions;
+    expect(actions).toBeDefined();
+    actions?.["openBarracks"]?.();
+    expect(debug.getState()?.["hubModal"]).toBe("barracks");
+    expect(debug.getState()?.["barracksFocusSection"]).toBe("operation");
+
+    // Cycle Operations right -> red-tide -> slob-blitz -> left -> red-tide
+    inputCtrl.setJustPressed({ right: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["operationId"]).toBe("red-tide");
+    expect(loadProgress(storage).selectedOperation).toBe("red-tide");
+
+    inputCtrl.setJustPressed({ left: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["operationId"]).toBe("sludge-valley");
+
+    // Move down to class row and cycle classes
     inputCtrl.setJustPressed({ down: true });
     debug.invoke("stepFrame");
+    expect(debug.getState()?.["barracksFocusSection"]).toBe("class");
+
     inputCtrl.setJustPressed({ right: true });
     debug.invoke("stepFrame");
     expect(debug.getState()?.["classId"]).toBe("operator");
@@ -572,21 +604,28 @@ describe("mountToxicCommando headless NullEngine integration", () => {
     debug.invoke("stepFrame");
     expect(debug.getState()?.["classId"]).toBe("operator");
 
-    // Press Confirm directly from Squad Select to deploy
+    // Move down to Deploy button and press Confirm to deploy
+    inputCtrl.setJustPressed({ down: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["barracksFocusSection"]).toBe("deploy");
+
     inputCtrl.setJustPressed({ confirm: true });
     debug.invoke("stepFrame");
     inputCtrl.setJustPressed({});
     expect(debug.getState()?.["mode"]).toBe("playing");
+    expect(debug.getState()?.["hubModal"]).toBe("none");
 
     // Clear 1-frame post-transition guard
     debug.invoke("stepFrame");
 
+    const onFootPlayer = debug.getState()?.["player"] as { x: number; y: number; z: number };
     const onFootCam = debug.getState()?.["camera"] as { y: number; fov: number };
-    expect(onFootCam.y).toBeCloseTo(PLAYER_EYE_HEIGHT, 1);
+    expect(onFootCam.y).toBeCloseTo(
+      sampleTerrainHeight(onFootPlayer.x, onFootPlayer.z) + PLAYER_EYE_HEIGHT,
+      1,
+    );
 
     // Move forward, jump, ADS zoom, fire AR, switch weapons, melee, grenade, class skill
-    const actions = debug.getActive()?.actions;
-    expect(actions).toBeDefined();
     actions?.["spawnHorde"]?.(0, -58, 4);
 
     inputCtrl.setAxes({ moveY: -1, aimX: 0.25, aimY: 0.1 });
@@ -779,7 +818,7 @@ describe("mountToxicCommando headless NullEngine integration", () => {
     await vi.waitFor(() => {
       expect(debug.getState()?.["modelsReady"]).toBe(true);
     });
-    expect(debug.getState()?.["loadedModels"]).toBe(18);
+    expect(debug.getState()?.["loadedModels"]).toBe(22);
     expect(debug.getState()?.["totalModels"]).toBe(TOXIC_MODEL_IDS.length);
 
     const active = debug.getActive();
@@ -916,13 +955,13 @@ describe("mountToxicCommando headless NullEngine integration", () => {
     expect(debug.getState()?.["mode"]).toBe("victory");
     expect(loadProgress(storage).missionsCompleted).toBe(1);
 
-    // Navigate game-over overlay -> Squad Select -> Title
+    // Navigate game-over overlay -> Return to Outpost Hub
     inputCtrl.setJustPressed({ right: true });
     debug.invoke("stepFrame");
     inputCtrl.setJustPressed({ confirm: true });
     debug.invoke("stepFrame");
     inputCtrl.setJustPressed({});
-    expect(debug.getState()?.["mode"]).toBe("title");
+    expect(debug.getState()?.["mode"]).toBe("hub");
 
     // Trigger defeat & reset visual phase
     actions?.["triggerDefeat"]?.();
@@ -936,11 +975,12 @@ describe("mountToxicCommando headless NullEngine integration", () => {
     handle.dispose();
   });
 
-  it("wires HUD overlay click callbacks cleanly (class select, start, resume, restart, title, launcher)", () => {
+  it("wires HUD overlay click callbacks cleanly (Barracks, Class Locker, Pause, GameOver, Return to Hub & Launcher)", () => {
     const { container, rawContainer } = installDomHarness();
     const debug = new DebugRegistry();
     const returnToLauncher = vi.fn();
     const inputCtrl = createControllableInput();
+    const storage = createMemoryStorage();
 
     const handle = mountToxicCommando(
       container,
@@ -953,7 +993,7 @@ describe("mountToxicCommando headless NullEngine integration", () => {
       },
       {
         engineFactory: () => new NullEngine(),
-        storage: createMemoryStorage(),
+        storage,
         startInTitle: true,
       },
     );
@@ -963,33 +1003,63 @@ describe("mountToxicCommando headless NullEngine integration", () => {
       el?.dispatch("click", { button: 0 });
     };
 
-    // Click medic class option to select, then click medic again to deploy
-    clickEl(rawContainer.findOne((el) => el.dataset["classOption"] === "medic"));
+    const actions = debug.getActive()?.actions;
+
+    // 1. Open Barracks Terminal: click Operation 02, click Medic class, close modal
+    actions?.["openBarracks"]?.();
+    const barracksOverlay = rawContainer.findOne((el) => el.dataset["overlay"] === "barracks");
+    expect(barracksOverlay?.classList.contains("visible")).toBe(true);
+
+    clickEl(barracksOverlay?.findOne((el) => el.dataset["opId"] === "red-tide") ?? null);
+    expect(debug.getState()?.["operationId"]).toBe("red-tide");
+    expect(loadProgress(storage).selectedOperation).toBe("red-tide");
+
+    clickEl(barracksOverlay?.findOne((el) => el.dataset["classId"] === "medic") ?? null);
     expect(debug.getState()?.["classId"]).toBe("medic");
-    expect(debug.getState()?.["mode"]).toBe("title");
-    clickEl(rawContainer.findOne((el) => el.dataset["classOption"] === "medic"));
+    expect(debug.getState()?.["hubModal"]).toBe("barracks");
+
+    clickEl(barracksOverlay?.findOne((el) => el.dataset["action"] === "close-barracks") ?? null);
+    expect(debug.getState()?.["hubModal"]).toBe("none");
+
+    // 2. Open Class Locker: clicking a class equips it AND auto-closes back to playable Hub
+    actions?.["openClassLocker"]?.();
+    const lockerOverlay = rawContainer.findOne((el) => el.dataset["overlay"] === "locker");
+    expect(lockerOverlay?.classList.contains("visible")).toBe(true);
+
+    clickEl(lockerOverlay?.findOne((el) => el.dataset["classId"] === "defender") ?? null);
+    expect(debug.getState()?.["classId"]).toBe("defender");
+    expect(debug.getState()?.["hubModal"]).toBe("none");
+    expect(debug.getState()?.["mode"]).toBe("hub");
+
+    // 3. Open Barracks and click DEPLOY ON OPERATION
+    actions?.["openBarracks"]?.();
+    clickEl(barracksOverlay?.findOne((el) => el.dataset["action"] === "deploy-mission") ?? null);
     expect(debug.getState()?.["mode"]).toBe("playing");
 
-    // Pause and click resume, then pause and click restart
-    debug.getActive()?.actions?.["openPause"]?.();
+    // 4. Pause overlay clicks: resume, restart, return to hub
+    actions?.["openPause"]?.();
     expect(debug.getState()?.["isPaused"]).toBe(true);
     clickEl(rawContainer.findOne((el) => el.dataset["pauseAction"] === "resume"));
     expect(debug.getState()?.["isPaused"]).toBe(false);
 
-    debug.getActive()?.actions?.["openPause"]?.();
+    actions?.["openPause"]?.();
     clickEl(rawContainer.findOne((el) => el.dataset["pauseAction"] === "restart"));
     expect(debug.getState()?.["isPaused"]).toBe(false);
     expect(debug.getState()?.["mode"]).toBe("playing");
 
-    // Trigger defeat, click Squad Select (title), then click Launcher
-    debug.getActive()?.actions?.["triggerDefeat"]?.();
-    expect(debug.getState()?.["mode"]).toBe("defeat");
-    clickEl(rawContainer.findOne((el) => el.dataset["gameoverAction"] === "title"));
-    expect(debug.getState()?.["mode"]).toBe("title");
+    actions?.["openPause"]?.();
+    clickEl(rawContainer.findOne((el) => el.dataset["pauseAction"] === "hub"));
+    expect(debug.getState()?.["isPaused"]).toBe(false);
+    expect(debug.getState()?.["mode"]).toBe("hub");
 
-    // Cancel / Esc on Squad Select returns cleanly to Launcher
-    inputCtrl.setJustPressed({ cancel: true });
-    debug.invoke("stepFrame");
+    // 5. Trigger defeat, click Return to Outpost Hub, then Pause -> Return to Launcher
+    actions?.["triggerDefeat"]?.();
+    expect(debug.getState()?.["mode"]).toBe("defeat");
+    clickEl(rawContainer.findOne((el) => el.dataset["gameoverAction"] === "hub"));
+    expect(debug.getState()?.["mode"]).toBe("hub");
+
+    actions?.["openPause"]?.();
+    clickEl(rawContainer.findOne((el) => el.dataset["pauseAction"] === "launcher"));
     expect(returnToLauncher).toHaveBeenCalledOnce();
 
     handle.dispose();
@@ -1129,11 +1199,17 @@ describe("mountToxicCommando headless NullEngine integration", () => {
           onended: null,
         };
       }),
+      createDelay: vi.fn(() => ({
+        delayTime: makeParam(),
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      })),
       createBuffer: vi.fn(() => ({
         getChannelData: () => new Float32Array(128),
       })),
       createBufferSource: vi.fn(() => ({
         buffer: null,
+        loop: false,
         connect: vi.fn(),
         disconnect: vi.fn(),
         start: vi.fn(),
@@ -1291,7 +1367,7 @@ describe("mountToxicCommando headless NullEngine integration", () => {
     handle.dispose();
   });
 
-  it("runs progressive non-blocking startup, blocks confirm during load, reveals title on completion, and disables unused Babylon scene subsystems", async () => {
+  it("runs progressive non-blocking startup, blocks confirm during load, reveals playable Outpost Hub on completion, and gates shadowsEnabled in NullEngine", async () => {
     const { container, rawContainer } = installDomHarness();
     const debug = new DebugRegistry();
     const returnToLauncher = vi.fn();
@@ -1355,25 +1431,25 @@ describe("mountToxicCommando headless NullEngine integration", () => {
 
     // Frame 0: loading overlay visible, modelsReady false, progress initialized
     const loadingOverlay = rawContainer.findOne((el) => el.dataset["overlay"] === "loading");
-    const titleOverlay = rawContainer.findOne((el) => el.dataset["overlay"] === "title");
+    const playingHud = rawContainer.findOne((el) => el.classList.contains("tc-playing-hud"));
     expect(loadingOverlay?.classList.contains("visible")).toBe(true);
-    expect(titleOverlay?.classList.contains("visible")).toBe(false);
+    expect(playingHud?.classList.contains("visible")).toBe(false);
     expect(debug.getState()?.["loading"]).toBe(true);
     expect(debug.getState()?.["modelsReady"]).toBe(false);
     expect(Number(debug.getState()?.["loadingProgress"])).toBeCloseTo(0.04, 2);
 
-    // Pressing confirm while loading MUST NOT start the mission or leave title mode
+    // Pressing confirm while loading MUST NOT leave hub mode or trigger mission deploy
     inputCtrl.setJustPressed({ confirm: true });
     debug.invoke("stepFrame");
     inputCtrl.setJustPressed({});
     expect(debug.getState()?.["loading"]).toBe(true);
-    expect(debug.getState()?.["mode"]).toBe("title");
+    expect(debug.getState()?.["mode"]).toBe("hub");
     expect(returnToLauncher).not.toHaveBeenCalled();
 
     // Advance smoothly through every yielded startup stage until loading completes
     const seenProgress: number[] = [];
     let guard = 0;
-    while (debug.getState()?.["loading"] === true && guard < 120) {
+    while (debug.getState()?.["loading"] === true && guard < 160) {
       guard += 1;
       const pct = Number(debug.getState()?.["loadingProgress"] ?? 0);
       if (seenProgress.length === 0 || seenProgress[seenProgress.length - 1] !== pct) {
@@ -1385,9 +1461,11 @@ describe("mountToxicCommando headless NullEngine integration", () => {
     expect(debug.getState()?.["loading"]).toBe(false);
     expect(debug.getState()?.["loadingProgress"]).toBe(1);
     expect(debug.getState()?.["modelsReady"]).toBe(true);
+    expect(debug.getState()?.["loadedModels"]).toBe(22);
     expect(debug.getState()?.["loadedModels"]).toBe(TOXIC_MODEL_IDS.length);
+    expect(debug.getState()?.["mode"]).toBe("hub");
     expect(loadingOverlay?.classList.contains("visible")).toBe(false);
-    expect(titleOverlay?.classList.contains("visible")).toBe(true);
+    expect(playingHud?.classList.contains("visible")).toBe(true);
     expect(seenProgress.length).toBeGreaterThanOrEqual(5);
 
     // Verify new debug actions: startReload, setVehicleSteerAndSpin, fireMuzzleFlash
@@ -1936,5 +2014,224 @@ describe("mountToxicCommando headless NullEngine integration", () => {
     expect(getPlayer().grenades).toBe(initialGrenades - 1);
 
     handle.dispose();
+  });
+
+  it("integrates Hub Firing Range targets, station prompts, Class Locker navigation, Helipad fortifications, 4-state audio transitions, and reload shell/mag physics", () => {
+    const { doc, container, rawContainer } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+    const storage = createMemoryStorage();
+
+    const makeParam = () => ({
+      value: 0,
+      setValueAtTime: vi.fn(),
+      linearRampToValueAtTime: vi.fn(),
+      exponentialRampToValueAtTime: vi.fn(),
+      cancelScheduledValues: vi.fn(),
+    });
+    let setIntervalCalls = 0;
+    const setIntervalSpy = vi.spyOn(globalThis, "setInterval").mockImplementation((() => {
+      setIntervalCalls += 1;
+      return setIntervalCalls;
+    }) as unknown as typeof setInterval);
+    const clearIntervalSpy = vi.spyOn(globalThis, "clearInterval").mockImplementation(() => {});
+
+    const fakeAudioCtx = {
+      state: "running",
+      currentTime: 2,
+      sampleRate: 44100,
+      destination: {},
+      resume: vi.fn(() => Promise.resolve()),
+      close: vi.fn(() => Promise.resolve()),
+      createGain: vi.fn(() => ({
+        gain: makeParam(),
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      })),
+      createBiquadFilter: vi.fn(() => ({
+        type: "lowpass",
+        frequency: makeParam(),
+        Q: makeParam(),
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      })),
+      createDelay: vi.fn(() => ({
+        delayTime: makeParam(),
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      })),
+      createOscillator: vi.fn(() => ({
+        type: "sawtooth",
+        frequency: makeParam(),
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+        start: vi.fn(),
+        stop: vi.fn(),
+        onended: null,
+      })),
+      createBuffer: vi.fn(() => ({
+        getChannelData: () => new Float32Array(128),
+      })),
+      createBufferSource: vi.fn(() => ({
+        buffer: null,
+        loop: false,
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+        start: vi.fn(),
+        stop: vi.fn(),
+        onended: null,
+      })),
+    } as unknown as AudioContext;
+
+    try {
+      const handle = mountToxicCommando(
+        container,
+        {
+          input: inputCtrl.reader,
+          pollInput: () => inputCtrl.reader.getSnapshot(),
+          returnToLauncher: vi.fn(),
+          debug,
+          getAudioContext: () => fakeAudioCtx,
+        },
+        {
+          engineFactory: () => new NullEngine(),
+          storage,
+        },
+      );
+
+      const actions = debug.getActive()?.actions;
+      expect(debug.getState()?.["mode"]).toBe("hub");
+      expect(debug.getState()?.["hubModal"]).toBe("none");
+
+      // 1. Live Hub pointer lock works and is released cleanly when Barracks opens
+      const canvasEl = rawContainer.findOne((el) => el.tagName === "CANVAS");
+      canvasEl?.dispatch("pointerdown", { button: 0 });
+      expect(canvasEl?.requestPointerLock).toHaveBeenCalledOnce();
+      doc.pointerLockElement = canvasEl;
+      doc.dispatch("pointerlockchange");
+      expect(debug.getState()?.["pointerLocked"]).toBe(true);
+
+      // Clear transition guard frame
+      debug.invoke("stepFrame");
+
+      // 2. Walk to Barracks Terminal and interact in-world -> opens Barracks & unlocks pointer cleanly without pausing
+      actions?.["setPlayerPose"]?.(13.8, -71.5, 0, 0);
+      inputCtrl.setJustPressed({ actionSecondary: true });
+      debug.invoke("stepFrame");
+      inputCtrl.setJustPressed({});
+      expect(debug.getState()?.["hubModal"]).toBe("barracks");
+      expect(debug.getState()?.["isPaused"]).toBe(false);
+      expect(doc.exitPointerLock).toHaveBeenCalled();
+
+      // Cancel closes Barracks back to live Hub
+      inputCtrl.setJustPressed({ cancel: true });
+      debug.invoke("stepFrame");
+      inputCtrl.setJustPressed({});
+      expect(debug.getState()?.["hubModal"]).toBe("none");
+
+      // 3. Walk to Class Locker, interact, cycle right -> confirm equips & closes locker
+      debug.invoke("stepFrame");
+      actions?.["setPlayerPose"]?.(-13.2, -74.0, 0, 0);
+      inputCtrl.setJustPressed({ actionSecondary: true });
+      debug.invoke("stepFrame");
+      inputCtrl.setJustPressed({});
+      expect(debug.getState()?.["hubModal"]).toBe("locker");
+
+      inputCtrl.setJustPressed({ right: true });
+      debug.invoke("stepFrame");
+      inputCtrl.setJustPressed({ confirm: true });
+      debug.invoke("stepFrame");
+      inputCtrl.setJustPressed({});
+      expect(debug.getState()?.["classId"]).toBe("operator");
+      expect(debug.getState()?.["hubModal"]).toBe("none");
+
+      // 4. Walk to Maverick Bay & rev engine + Ammo Bench refill
+      debug.invoke("stepFrame");
+      actions?.["setPlayerPose"]?.(7.5, -62.5, 0, 0);
+      inputCtrl.setJustPressed({ actionSecondary: true });
+      debug.invoke("stepFrame");
+      inputCtrl.setJustPressed({});
+      expect(
+        (debug.getState()?.["vehicle"] as { revTimerSec: number }).revTimerSec,
+      ).toBeGreaterThan(0);
+
+      actions?.["setPlayerPose"]?.(-9.5, -71.5, 0, 0);
+      inputCtrl.setJustPressed({ actionSecondary: true });
+      debug.invoke("stepFrame");
+      inputCtrl.setJustPressed({});
+
+      // 5. Firing Range target hit, jump/land viewmodel motion, and AR + Flamethrower reload stages (mag/tank drop)
+      const hitOk = actions?.["hitRangeTarget"]?.(0, true);
+      expect(hitOk).toBe(true);
+      expect(debug.getState()?.["rangeHits"]).toBe(1);
+      expect(debug.getState()?.["rangeHeadshots"]).toBe(1);
+
+      // Jump & land on Outpost terrace to exercise airborne -> touchdown ViewmodelMotionInput
+      inputCtrl.setJustPressed({ confirm: true });
+      actions?.["step"]?.(1 / 60);
+      inputCtrl.setJustPressed({});
+      for (let i = 0; i < 45; i += 1) {
+        actions?.["step"]?.(1 / 60);
+      }
+
+      // Trigger AR fire + reload stages (emits weapon-fire shell + mag-out dropped mag)
+      actions?.["fireShot"]?.();
+      actions?.["startReload"]?.();
+      for (let i = 0; i < 50; i += 1) {
+        actions?.["step"]?.(1 / 30);
+      }
+
+      // Trigger Flamethrower reload stages (emits tank-hiss dropped fuel canister)
+      actions?.["setWeapon"]?.("flamethrower");
+      actions?.["startReload"]?.();
+      for (let i = 0; i < 60; i += 1) {
+        actions?.["step"]?.(1 / 30);
+      }
+
+      // 6. Deploy OP 03: SLOB BLITZ, test Helipad fortifications, 4-state audio (explore -> horde -> boss -> silent)
+      actions?.["selectOperation"]?.("slob-blitz");
+      expect(debug.getState()?.["operationId"]).toBe("slob-blitz");
+      actions?.["startMission"]?.("strike", "slob-blitz");
+      expect(debug.getState()?.["mode"]).toBe("playing");
+      expect(debug.getState()?.["spareParts"]).toBe(4);
+
+      expect(actions?.["buildFortification"]?.(0)).toBe(true);
+      expect(actions?.["buildFortification"]?.("fort-center-wire")).toBe(true);
+      expect(debug.getState()?.["fortificationsBuilt"]).toBe(2);
+      expect(debug.getState()?.["spareParts"]).toBe(1);
+
+      // Transition audio through horde & boss states and verify boss state exposed in getState()
+      actions?.["spawnHorde"]?.(0, 48, 8);
+      actions?.["step"]?.(1 / 60);
+      actions?.["spawnBoss"]?.(0, 68);
+      actions?.["step"]?.(1 / 60);
+      const bossState = debug.getState()?.["boss"] as {
+        alive: boolean;
+        hp: number;
+        telegraph: string;
+      } | null;
+      expect(bossState).not.toBeNull();
+      expect(bossState?.alive).toBe(true);
+      expect(bossState?.hp).toBeGreaterThan(0);
+
+      // Camera & stage aliases + forceWin + enterHub
+      actions?.["setCamera"]?.(2, 6, 40, 0, 0.1, 0.9);
+      expect((debug.getState()?.["camera"] as { y: number }).y).toBeCloseTo(6, 1);
+      actions?.["clearCamera"]?.();
+      actions?.["setStage"]?.("extraction");
+      expect(debug.getState()?.["stage"]).toBe("extraction");
+      actions?.["setGodMode"]?.(true);
+      actions?.["forceWin"]?.();
+      expect(debug.getState()?.["mode"]).toBe("victory");
+
+      actions?.["enterHub"]?.("medic");
+      expect(debug.getState()?.["mode"]).toBe("hub");
+      expect(debug.getState()?.["classId"]).toBe("medic");
+
+      handle.dispose();
+    } finally {
+      setIntervalSpy.mockRestore();
+      clearIntervalSpy.mockRestore();
+    }
   });
 });

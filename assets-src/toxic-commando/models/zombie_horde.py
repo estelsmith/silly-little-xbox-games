@@ -23,10 +23,19 @@ Coordinate conventions (Blender author space):
 from __future__ import annotations
 
 import math
+import os
+import sys
 from typing import Any, Callable
 
 import bmesh
+import numpy as np
 from mathutils import Euler, Matrix, Vector
+
+_MODELS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _MODELS_DIR not in sys.path:
+    sys.path.insert(0, _MODELS_DIR)
+
+import _pbr_textures as pbr
 
 # ---------------------------------------------------------------------------
 # Color & Material Helpers
@@ -134,7 +143,17 @@ class MultiMatBMesh:
         *,
         location: tuple[float, float, float] = (0.0, 0.0, 0.0),
         parent: Any = None,
+        uv_scale: float = 1.65,
+        uv_z_offset: float = 0.0,
     ) -> Any:
+        pbr.apply_box_uvs(self.bm, scale=uv_scale)
+        if abs(uv_z_offset) > 1e-5:
+            uv_layer = self.bm.loops.layers.uv.verify()
+            for face in self.bm.faces:
+                if abs(face.normal.z) < max(abs(face.normal.x), abs(face.normal.y)):
+                    for loop in face.loops:
+                        u, v = loop[uv_layer].uv
+                        loop[uv_layer].uv = (u, v + uv_z_offset)
         mesh = bpy.data.meshes.new(name)
         self.bm.to_mesh(mesh)
         self.bm.free()
@@ -834,7 +853,7 @@ def build_head_assembly(
             ]
             add_lofted_tube(hb, vein_pts, mats["flesh"], segments=4, smooth=True)
 
-    head_obj = hb.build_object(bpy, "Head", location=head_pivot_local, parent=body_pivot)
+    head_obj = hb.build_object(bpy, "Head", location=head_pivot_local, parent=body_pivot, uv_scale=2.5)
 
     # 4. Emissive EyeL (-X) & EyeR (+X) recessed cleanly inside dark eye sockets
     eye_r = 0.0150 if variant != "zombie-spitter" else 0.0168
@@ -883,7 +902,9 @@ def build_head_assembly(
                 smooth=True,
             )
         sac_pivot = tuple(xf(Vector((0.0, -0.048, 0.014))))
-        spitter_sac_obj = sb.build_object(bpy, "SpitterSac", location=sac_pivot, parent=head_obj)
+        spitter_sac_obj = sb.build_object(
+            bpy, "SpitterSac", location=sac_pivot, parent=head_obj, uv_scale=2.8
+        )
 
     return head_obj, eye_l_obj, eye_r_obj, spitter_sac_obj
 
@@ -1111,7 +1132,7 @@ def build_arm_object(
         ref_hint=palm_in,
     )
 
-    return ab.build_object(bpy, name, location=shoulder_pivot, parent=body_pivot)
+    return ab.build_object(bpy, name, location=shoulder_pivot, parent=body_pivot, uv_scale=1.8)
 
 
 # ---------------------------------------------------------------------------
@@ -1252,7 +1273,14 @@ def build_leg_object(
         tmp_s.faces.new((bot_verts[i], bot_verts[ni], top_verts[ni], top_verts[i]))
     lb.merge_closed(tmp_s, mats["leather"], smooth=False)
 
-    return lb.build_object(bpy, name, location=hip_pivot, parent=None)
+    return lb.build_object(
+        bpy,
+        name,
+        location=hip_pivot,
+        parent=None,
+        uv_scale=1.18,
+        uv_z_offset=hip_z * 1.18,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1569,7 +1597,7 @@ def build_torso_object(
                 smooth=True,
             )
 
-    return tb.build_object(bpy, "Torso", location=(0.0, 0.0, 0.0), parent=body_pivot)
+    return tb.build_object(bpy, "Torso", location=(0.0, 0.0, 0.0), parent=body_pivot, uv_scale=1.65)
 
 
 # ---------------------------------------------------------------------------
@@ -1620,7 +1648,7 @@ def build_nuker_sac(
             smooth=True,
         )
 
-    return nb.build_object(bpy, "NukerSac", location=sac_pivot, parent=body_pivot)
+    return nb.build_object(bpy, "NukerSac", location=sac_pivot, parent=body_pivot, uv_scale=2.6)
 
 
 # ---------------------------------------------------------------------------
@@ -1628,17 +1656,71 @@ def build_nuker_sac(
 # ---------------------------------------------------------------------------
 
 
+def _tint_rgb(rgb: np.ndarray, mult: tuple[float, float, float]) -> np.ndarray:
+    m = np.array(mult, dtype=np.float32)[None, None, :]
+    return np.clip(rgb * m, 0.0, 1.0).astype(np.float32)
+
+
+def _overlay_blood_or_slime(
+    albedo: np.ndarray,
+    seed: int,
+    color: tuple[float, float, float],
+    amount: float,
+) -> np.ndarray:
+    n = pbr.gen_fbm(albedo.shape[0], seed, octaves=4, base_freq=6)
+    thresh = max(0.25, 0.88 - amount * 0.55)
+    t = np.clip((n - thresh) / 0.16, 0.0, 1.0)
+    mask = (t * t * (3.0 - 2.0 * t))[..., None]
+    ov = np.array(color, dtype=np.float32)[None, None, :]
+    return np.clip(albedo * (1.0 - mask * 0.88) + ov * (mask * 0.88), 0.0, 1.0).astype(np.float32)
+
+
 def build_palette(bpy: Any, variant: str) -> dict[str, Any]:
-    """Create rich weathered horror PBR materials tuned per zombie archetype."""
+    """Create rich UV-mapped PS3-era PBR materials tuned per zombie archetype."""
     if variant == "zombie-roamer":
+        skin_a, _skin_r, skin_b = pbr.gen_zombie_skin_maps(size=256, seed=11, blood_amount=0.48)
+        flannel_a, _flannel_r, flannel_b = pbr.gen_plaid_flannel_maps(
+            size=256,
+            seed=21,
+            primary=(0.48, 0.14, 0.11),
+            secondary=(0.12, 0.10, 0.10),
+            blood=0.40,
+        )
+        denim_a, _denim_r, _denim_b = pbr.gen_fabric_denim_maps(
+            size=256, seed=31, base=(0.20, 0.28, 0.38), mud=0.52
+        )
+        bone_a, _bone_r, _bone_b = pbr.gen_stained_bone_maps(size=256, seed=71, blood=0.48)
+        obs_a, _obs_r, _obs_b = pbr.gen_obsidian_vein_maps(
+            size=256, seed=61, vein_color=(0.76, 0.10, 0.10)
+        )
+        gore_a, _gore_r, _gore_b = pbr.gen_organic_pustule_maps(
+            size=128, seed=87, core=(0.56, 0.04, 0.06), dark=(0.14, 0.015, 0.02)
+        )
+        boot_a, _boot_r, _boot_b = pbr.gen_fabric_denim_maps(
+            size=128, seed=49, base=(0.18, 0.13, 0.10), mud=0.55
+        )
         return {
-            "flesh": make_material(bpy, "ZombieFlesh", "#72645a", roughness=0.68),
-            "gore_wet": make_material(bpy, "WetCrimsonGore", "#720f12", roughness=0.16),
-            "bone": make_material(bpy, "DirtyBone", "#c4b596", roughness=0.56),
-            "cloth": make_material(bpy, "TatteredFlannel", "#6e2e24", roughness=0.86),
-            "pants": make_material(bpy, "MuddyDenim", "#2b3b4e", roughness=0.88),
-            "leather": make_material(bpy, "MuddyBoots", "#292019", roughness=0.72),
-            "obsidian": make_material(bpy, "ObsidianSludge", "#151922", roughness=0.22, metallic=0.38),
+            "flesh": pbr.make_pbr_textured_material(
+                "ZombieFlesh", skin_a, bump_map=skin_b, bump_strength=0.42, roughness=0.62, jpeg_quality=82
+            ),
+            "gore_wet": pbr.make_pbr_textured_material(
+                "WetCrimsonGore", gore_a, roughness=0.15, jpeg_quality=80
+            ),
+            "bone": pbr.make_pbr_textured_material(
+                "DirtyBone", bone_a, roughness=0.46, jpeg_quality=80
+            ),
+            "cloth": pbr.make_pbr_textured_material(
+                "TatteredFlannel", flannel_a, bump_map=flannel_b, bump_strength=0.35, roughness=0.84, jpeg_quality=82
+            ),
+            "pants": pbr.make_pbr_textured_material(
+                "MuddyDenim", denim_a, roughness=0.86, jpeg_quality=80
+            ),
+            "leather": pbr.make_pbr_textured_material(
+                "MuddyBoots", boot_a, roughness=0.70, jpeg_quality=78
+            ),
+            "obsidian": pbr.make_pbr_textured_material(
+                "ObsidianSludge", obs_a, roughness=0.22, metallic=0.38, jpeg_quality=80
+            ),
             "eye_glow": make_material(
                 bpy,
                 "EmberEyes",
@@ -1650,14 +1732,47 @@ def build_palette(bpy: Any, variant: str) -> dict[str, Any]:
         }
 
     if variant == "zombie-sprinter":
+        skin_a, _skin_r, skin_b = pbr.gen_zombie_skin_maps(size=256, seed=13, blood_amount=0.66)
+        skin_a = _tint_rgb(skin_a, (0.96, 0.88, 0.86))
+        hoodie_a, _hoodie_r, hoodie_b = pbr.gen_fabric_denim_maps(
+            size=256, seed=33, base=(0.24, 0.11, 0.12), mud=0.32
+        )
+        hoodie_a = _overlay_blood_or_slime(hoodie_a, 34, (0.42, 0.03, 0.04), 0.56)
+        pants_a, _pants_r, _pants_b = pbr.gen_fabric_denim_maps(
+            size=256, seed=35, base=(0.15, 0.16, 0.19), mud=0.48
+        )
+        bone_a, _bone_r, _bone_b = pbr.gen_stained_bone_maps(size=256, seed=73, blood=0.56)
+        obs_a, _obs_r, _obs_b = pbr.gen_obsidian_vein_maps(
+            size=256, seed=63, vein_color=(0.84, 0.11, 0.08)
+        )
+        gore_a, _gore_r, _gore_b = pbr.gen_organic_pustule_maps(
+            size=128, seed=88, core=(0.64, 0.04, 0.06), dark=(0.16, 0.015, 0.02)
+        )
+        boot_a, _boot_r, _boot_b = pbr.gen_fabric_denim_maps(
+            size=128, seed=50, base=(0.14, 0.11, 0.10), mud=0.50
+        )
         return {
-            "flesh": make_material(bpy, "SprinterFlesh", "#6b5954", roughness=0.62),
-            "gore_wet": make_material(bpy, "WetCrimsonGore", "#840e12", roughness=0.16),
-            "bone": make_material(bpy, "DirtyBone", "#bfb094", roughness=0.56),
-            "cloth": make_material(bpy, "ShreddedHoodie", "#421b1e", roughness=0.84),
-            "pants": make_material(bpy, "DarkRags", "#24252a", roughness=0.88),
-            "leather": make_material(bpy, "CharredBoots", "#1f1a18", roughness=0.74),
-            "obsidian": make_material(bpy, "ObsidianSludge", "#13161e", roughness=0.20, metallic=0.42),
+            "flesh": pbr.make_pbr_textured_material(
+                "SprinterFlesh", skin_a, bump_map=skin_b, bump_strength=0.42, roughness=0.56, jpeg_quality=82
+            ),
+            "gore_wet": pbr.make_pbr_textured_material(
+                "WetCrimsonGore", gore_a, roughness=0.14, jpeg_quality=80
+            ),
+            "bone": pbr.make_pbr_textured_material(
+                "DirtyBone", bone_a, roughness=0.46, jpeg_quality=80
+            ),
+            "cloth": pbr.make_pbr_textured_material(
+                "ShreddedHoodie", hoodie_a, bump_map=hoodie_b, bump_strength=0.32, roughness=0.80, jpeg_quality=82
+            ),
+            "pants": pbr.make_pbr_textured_material(
+                "DarkRags", pants_a, roughness=0.86, jpeg_quality=80
+            ),
+            "leather": pbr.make_pbr_textured_material(
+                "CharredBoots", boot_a, roughness=0.72, jpeg_quality=78
+            ),
+            "obsidian": pbr.make_pbr_textured_material(
+                "ObsidianSludge", obs_a, roughness=0.20, metallic=0.42, jpeg_quality=80
+            ),
             "eye_glow": make_material(
                 bpy,
                 "FieryEyes",
@@ -1669,13 +1784,43 @@ def build_palette(bpy: Any, variant: str) -> dict[str, Any]:
         }
 
     if variant == "zombie-nuker":
+        skin_a, _skin_r, skin_b = pbr.gen_zombie_skin_maps(size=256, seed=15, blood_amount=0.58)
+        skin_a = _tint_rgb(skin_a, (0.82, 0.74, 0.72))
+        pants_a, _pants_r, _pants_b = pbr.gen_fabric_denim_maps(
+            size=256, seed=36, base=(0.17, 0.16, 0.15), mud=0.50
+        )
+        bone_a, _bone_r, _bone_b = pbr.gen_stained_bone_maps(size=256, seed=75, blood=0.54)
+        obs_a, _obs_r, _obs_b = pbr.gen_obsidian_vein_maps(
+            size=256, seed=65, vein_color=(0.88, 0.14, 0.08)
+        )
+        gore_a, _gore_r, _gore_b = pbr.gen_organic_pustule_maps(
+            size=128, seed=89, core=(0.56, 0.04, 0.06), dark=(0.15, 0.015, 0.02)
+        )
+        boot_a, _boot_r, _boot_b = pbr.gen_fabric_denim_maps(
+            size=128, seed=51, base=(0.15, 0.12, 0.10), mud=0.52
+        )
+        sac_a, _sac_r, sac_b = pbr.gen_organic_pustule_maps(
+            size=256, seed=81, core=(0.95, 0.14, 0.12), dark=(0.22, 0.02, 0.03)
+        )
         return {
-            "flesh": make_material(bpy, "NukerFlesh", "#5c4d48", roughness=0.64),
-            "gore_wet": make_material(bpy, "WetCrimsonGore", "#720e11", roughness=0.16),
-            "bone": make_material(bpy, "CharredBone", "#baaa8e", roughness=0.56),
-            "pants": make_material(bpy, "CharredPants", "#292624", roughness=0.88),
-            "leather": make_material(bpy, "HeavyBoots", "#211b17", roughness=0.74),
-            "obsidian": make_material(bpy, "CharredObsidian", "#15171f", roughness=0.24, metallic=0.36),
+            "flesh": pbr.make_pbr_textured_material(
+                "NukerFlesh", skin_a, bump_map=skin_b, bump_strength=0.45, roughness=0.58, jpeg_quality=82
+            ),
+            "gore_wet": pbr.make_pbr_textured_material(
+                "WetCrimsonGore", gore_a, roughness=0.15, jpeg_quality=80
+            ),
+            "bone": pbr.make_pbr_textured_material(
+                "CharredBone", bone_a, roughness=0.48, jpeg_quality=80
+            ),
+            "pants": pbr.make_pbr_textured_material(
+                "CharredPants", pants_a, roughness=0.86, jpeg_quality=80
+            ),
+            "leather": pbr.make_pbr_textured_material(
+                "HeavyBoots", boot_a, roughness=0.72, jpeg_quality=78
+            ),
+            "obsidian": pbr.make_pbr_textured_material(
+                "CharredObsidian", obs_a, roughness=0.22, metallic=0.36, jpeg_quality=80
+            ),
             "eye_glow": make_material(
                 bpy,
                 "MoltenEyes",
@@ -1684,25 +1829,59 @@ def build_palette(bpy: Any, variant: str) -> dict[str, Any]:
                 emission_hex="#ff4408",
                 emission_strength=5.8,
             ),
-            # Deep glossy ruby-crimson magma with rich 3D specular shading (never washes out!)
-            "magma_sac": make_material(
-                bpy,
+            "magma_sac": pbr.make_pbr_textured_material(
                 "MagmaPustule",
-                "#8c0706",
+                sac_a,
+                bump_map=sac_b,
+                bump_strength=0.42,
                 roughness=0.14,
-                emission_hex="#ff1604",
-                emission_strength=1.15,
+                emission_color=(0.95, 0.10, 0.04),
+                emission_strength=0.90,
+                jpeg_quality=82,
             ),
         }
 
     # "zombie-spitter"
+    skin_a, _skin_r, skin_b = pbr.gen_zombie_skin_maps(size=256, seed=19, blood_amount=0.22)
+    skin_a = _tint_rgb(skin_a, (0.86, 1.06, 0.80))
+    skin_a = _overlay_blood_or_slime(skin_a, 20, (0.24, 0.62, 0.10), 0.36)
+    cloth_a, _cloth_r, cloth_b = pbr.gen_fabric_denim_maps(
+        size=256, seed=39, base=(0.22, 0.28, 0.18), mud=0.46
+    )
+    cloth_a = _overlay_blood_or_slime(cloth_a, 40, (0.26, 0.68, 0.12), 0.42)
+    pants_a, _pants_r, _pants_b = pbr.gen_fabric_denim_maps(
+        size=256, seed=41, base=(0.16, 0.20, 0.15), mud=0.54
+    )
+    bone_a, _bone_r, _bone_b = pbr.gen_stained_bone_maps(size=256, seed=79, blood=0.22)
+    bone_a = _tint_rgb(bone_a, (0.94, 1.02, 0.84))
+    slime_a, _slime_r, _slime_b = pbr.gen_organic_pustule_maps(
+        size=128, seed=90, core=(0.34, 0.62, 0.12), dark=(0.10, 0.20, 0.05)
+    )
+    boot_a, _boot_r, _boot_b = pbr.gen_fabric_denim_maps(
+        size=128, seed=52, base=(0.16, 0.15, 0.11), mud=0.56
+    )
+    sac_a, _sac_r, sac_b = pbr.gen_organic_pustule_maps(
+        size=256, seed=83, core=(0.36, 0.94, 0.14), dark=(0.08, 0.28, 0.04)
+    )
     return {
-        "flesh": make_material(bpy, "SpitterFlesh", "#5d6854", roughness=0.54),
-        "gore_wet": make_material(bpy, "AcidSlimeWet", "#3a541e", roughness=0.18),
-        "bone": make_material(bpy, "StainedBone", "#b3b892", roughness=0.58),
-        "cloth": make_material(bpy, "SlimyRags", "#36422d", roughness=0.82),
-        "pants": make_material(bpy, "MuddyOlivePants", "#272f24", roughness=0.86),
-        "leather": make_material(bpy, "SwampBoots", "#222119", roughness=0.72),
+        "flesh": pbr.make_pbr_textured_material(
+            "SpitterFlesh", skin_a, bump_map=skin_b, bump_strength=0.42, roughness=0.52, jpeg_quality=82
+        ),
+        "gore_wet": pbr.make_pbr_textured_material(
+            "AcidSlimeWet", slime_a, roughness=0.16, jpeg_quality=80
+        ),
+        "bone": pbr.make_pbr_textured_material(
+            "StainedBone", bone_a, roughness=0.50, jpeg_quality=80
+        ),
+        "cloth": pbr.make_pbr_textured_material(
+            "SlimyRags", cloth_a, bump_map=cloth_b, bump_strength=0.34, roughness=0.76, jpeg_quality=82
+        ),
+        "pants": pbr.make_pbr_textured_material(
+            "MuddyOlivePants", pants_a, roughness=0.84, jpeg_quality=80
+        ),
+        "leather": pbr.make_pbr_textured_material(
+            "SwampBoots", boot_a, roughness=0.70, jpeg_quality=78
+        ),
         "eye_glow": make_material(
             bpy,
             "AcidEyes",
@@ -1711,14 +1890,15 @@ def build_palette(bpy: Any, variant: str) -> dict[str, Any]:
             emission_hex="#62ff14",
             emission_strength=5.6,
         ),
-        # Rich glossy bioluminescent acid-lime with sculpted 3D crevices (no white-out!)
-        "acid_sac": make_material(
-            bpy,
+        "acid_sac": pbr.make_pbr_textured_material(
             "AcidPustule",
-            "#1f7d0c",
-            roughness=0.15,
-            emission_hex="#46f212",
-            emission_strength=1.05,
+            sac_a,
+            bump_map=sac_b,
+            bump_strength=0.42,
+            roughness=0.14,
+            emission_color=(0.28, 0.94, 0.08),
+            emission_strength=0.82,
+            jpeg_quality=82,
         ),
     }
 

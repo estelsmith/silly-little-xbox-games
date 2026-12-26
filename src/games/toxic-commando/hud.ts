@@ -4,15 +4,25 @@ import {
   type InlineHintToken,
   type XboxGlyphId,
 } from "../../shared/xboxIcons.ts";
-import { CLASS_ORDER, CLASS_SPECS, GAME_TITLE, WEAPON_ORDER, WEAPON_SPECS } from "./constants.ts";
+import {
+  CLASS_ORDER,
+  CLASS_SPECS,
+  GAME_TITLE,
+  OPERATION_ORDER,
+  OPERATION_SPECS,
+  WEAPON_ORDER,
+  WEAPON_SPECS,
+} from "./constants.ts";
 import type {
   ClassSpec,
   CommandoClassId,
   ContextPrompt,
   GameMode,
+  HubModalKind,
   InputDisplayMode,
   MissionRank,
   MissionStage,
+  OperationId,
   ToxicHudActions,
   ToxicHudSnapshot,
   ToxicLoadingState,
@@ -24,6 +34,8 @@ const LOGICAL_H = 720;
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 type TextOrKeyPart = string | { readonly key: string };
+type BarracksFocusSection = ToxicHudSnapshot["barracksFocusSection"];
+type BossTelegraphKind = ToxicHudSnapshot["bossTelegraph"];
 
 interface PauseControlRow {
   readonly action: string;
@@ -57,7 +69,7 @@ const ON_FOOT_CONTROL_ROWS: readonly PauseControlRow[] = [
     keyboardKeys: ["B", "Backspace"],
   },
   {
-    action: "Reload / Board Maverick",
+    action: "Reload / Interact / Fortify",
     xboxTokens: [{ glyph: "X" }],
     keyboardKeys: ["R", "X"],
   },
@@ -104,63 +116,67 @@ const VEHICLE_CONTROL_ROWS: readonly PauseControlRow[] = [
 
 const PAUSE_TIPS: readonly PauseTipSpec[] = [
   {
-    title: "STEEL WINCH: MUD & BLAST GATE",
+    title: "OUTPOST HUB & BARRACKS OPS",
     colorHex: "#5CFF3B",
     xboxTokens: [
-      "Bogged down in black sludge? Hold ",
-      { glyph: "LT" },
-      " or ",
-      { glyph: "LB" },
-      " inside the Maverick to winch onto pylons or rip open the Steel Blast Gate!",
+      "Test weapons on the Firing Range, swap classes at the Armory Locker, and tap ",
+      { glyph: "X" },
+      " at the Barracks Terminal to choose an Operation & deploy.",
     ],
     keyboardParts: [
-      "Bogged down in black sludge? Hold ",
-      { key: "RMB" },
-      " or ",
-      { key: "Shift" },
-      " inside the Maverick to winch onto pylons or rip open the Steel Blast Gate!",
+      "Test weapons on the Firing Range, swap classes at the Armory Locker, and tap ",
+      { key: "R / X" },
+      " at the Barracks Terminal to choose an Operation & deploy.",
     ],
   },
   {
-    title: "SLOB CRIMSON PUSTULES • 2.5× CRIT",
-    colorHex: "#FF2E88",
-    xboxTokens: [
-      "Aim down sights with ",
-      { glyph: "LT" },
-      " and target the glowing crimson pustules on the Slob Abomination's shoulders for massive 2.5× critical hits.",
-    ],
-    keyboardParts: [
-      "Aim down sights with ",
-      { key: "RMB" },
-      " and target the glowing crimson pustules on the Slob Abomination's shoulders for massive 2.5× critical hits.",
-    ],
-  },
-  {
-    title: '"WONDERBOY" BAT & RED BARRELS',
-    colorHex: "#FF7A14",
-    xboxTokens: [
-      "Swarmed at close range? Tap ",
-      { glyph: "B" },
-      " to swing the studded bat with heavy knockback—unlimited uses! Shoot red barrels for chain blasts.",
-    ],
-    keyboardParts: [
-      "Swarmed at close range? Tap ",
-      { key: "B" },
-      " to swing the studded bat with heavy knockback—unlimited uses! Shoot red barrels for chain blasts.",
-    ],
-  },
-  {
-    title: "SUPPLY CRATES & EMP RECOVERY",
+    title: "HELIPAD FORTIFICATIONS • SPARE PARTS",
     colorHex: "#3DE8FF",
     xboxTokens: [
-      "All 4 Supply Crates respawn every 35s with full ammo, +40 HP, grenades & Maverick fuel. Trigger ",
-      { glyph: "RB" },
-      " in the truck for an EMP blast!",
+      "Earn Spare Parts from Sludge Nests & Supply Crates. Tap ",
+      { glyph: "X" },
+      " on Helipad choke pads to deploy Barbed Wire, Shock Coils & Auto-Turrets!",
     ],
     keyboardParts: [
-      "All 4 Supply Crates respawn every 35s with full ammo, +40 HP, grenades & Maverick fuel. Trigger ",
+      "Earn Spare Parts from Sludge Nests & Supply Crates. Tap ",
+      { key: "R / X" },
+      " on Helipad choke pads to deploy Barbed Wire, Shock Coils & Auto-Turrets!",
+    ],
+  },
+  {
+    title: "SLOB PUSTULES & TELEGRAPHS",
+    colorHex: "#FF2E88",
+    xboxTokens: [
+      "Aim down sights (",
+      { glyph: "LT" },
+      ") at glowing crimson shoulder pustules for 2.5× crits. Evade immediately when Ground Slam or Bull Rush warnings flash!",
+    ],
+    keyboardParts: [
+      "Aim down sights (",
+      { key: "RMB" },
+      ") at glowing crimson shoulder pustules for 2.5× crits. Evade immediately when Ground Slam or Bull Rush warnings flash!",
+    ],
+  },
+  {
+    title: "STEEL WINCH, BAT & EMP RECOVERY",
+    colorHex: "#FF7A14",
+    xboxTokens: [
+      "Hold ",
+      { glyph: "LT" },
+      " in the Maverick to winch out of mud or rip open the Blast Gate. Tap ",
+      { glyph: "B" },
+      " for Wonderboy bat knockback & ",
+      { glyph: "RB" },
+      " for vehicle EMP!",
+    ],
+    keyboardParts: [
+      "Hold ",
+      { key: "RMB" },
+      " in the Maverick to winch out of mud or rip open the Blast Gate. Tap ",
+      { key: "B" },
+      " for Wonderboy bat knockback & ",
       { key: "F" },
-      " in the truck for an EMP blast!",
+      " for vehicle EMP!",
     ],
   },
 ];
@@ -195,7 +211,7 @@ const HUD_STYLES = `
   box-sizing: border-box;
 }
 .tc-panel {
-  background: rgba(11, 16, 23, 0.9);
+  background: rgba(11, 16, 23, 0.92);
   border: 1.5px solid rgba(92, 255, 59, 0.34);
   border-radius: 10px;
   box-shadow: 0 8px 26px rgba(0, 0, 0, 0.58);
@@ -262,7 +278,7 @@ const HUD_STYLES = `
   opacity: 1;
 }
 
-/* ---- Playing HUD Root ---- */
+/* ---- Live HUD Root (Playable Outpost Hub + Active Mission) ---- */
 .tc-playing-hud {
   position: absolute;
   inset: 0;
@@ -273,7 +289,7 @@ const HUD_STYLES = `
   display: block;
 }
 
-/* ---- Top-Left Score & Radio ---- */
+/* ---- Top-Left Score, Spare Parts & Radio ---- */
 .tc-top-left {
   position: absolute;
   top: 28px;
@@ -281,7 +297,7 @@ const HUD_STYLES = `
   width: 348px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 .tc-score-strip {
   padding: 8px 13px;
@@ -290,6 +306,9 @@ const HUD_STYLES = `
   justify-content: space-between;
   gap: 10px;
   border-left: 4px solid #ff2e88;
+}
+.tc-score-strip.hidden {
+  display: none;
 }
 .tc-stat-mini {
   display: flex;
@@ -314,6 +333,43 @@ const HUD_STYLES = `
 }
 .tc-stat-mini-val.horde {
   color: #ff7a14;
+}
+.tc-spare-parts-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: rgba(14, 22, 30, 0.94);
+  border: 1.5px solid rgba(245, 158, 32, 0.55);
+  border-left: 4px solid #f59e20;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
+}
+.tc-spare-parts-badge.hidden {
+  display: none;
+}
+.tc-spare-parts-badge.empty {
+  border-color: rgba(148, 163, 184, 0.34);
+  border-left-color: #64748b;
+}
+.tc-spare-parts-main {
+  font-size: 12.5px;
+  font-weight: 900;
+  letter-spacing: 1.1px;
+  text-transform: uppercase;
+  color: #ffd24d;
+  font-variant-numeric: tabular-nums;
+}
+.tc-spare-parts-badge.empty .tc-spare-parts-main {
+  color: #94a3b8;
+}
+.tc-spare-parts-sub {
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: #3de8ff;
 }
 .tc-radio-banner {
   display: none;
@@ -352,17 +408,92 @@ const HUD_STYLES = `
   color: #e2e8f0;
 }
 
-/* ---- Top-Center Objective, Compass, Boss & Extraction ---- */
+/* ---- Top-Center Outpost Hub Banner, Objective, Compass, Boss & Extraction ---- */
 .tc-top-center {
   position: absolute;
-  top: 28px;
+  top: 26px;
   left: 50%;
   transform: translateX(-50%);
-  width: 472px;
+  width: 520px;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 8px;
+}
+.tc-hub-banner {
+  display: none;
+  width: 100%;
+  padding: 9px 16px;
+  flex-direction: column;
+  gap: 4px;
+  background: rgba(10, 17, 22, 0.93);
+  border: 1.5px solid rgba(245, 158, 32, 0.56);
+  border-top: 3px solid #f59e20;
+  border-radius: 10px;
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.58);
+}
+.tc-hub-banner.visible {
+  display: flex;
+}
+.tc-hub-banner-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.tc-hub-title {
+  font-size: 15px;
+  font-weight: 900;
+  letter-spacing: 1.8px;
+  text-transform: uppercase;
+  color: #ffd24d;
+}
+.tc-hub-op-chip {
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(18, 30, 42, 0.96);
+  border: 1px solid rgba(61, 232, 255, 0.6);
+  font-size: 10.5px;
+  font-weight: 900;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: #3de8ff;
+  white-space: nowrap;
+}
+.tc-hub-guidance {
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.9px;
+  text-transform: uppercase;
+  color: #e2e8f0;
+}
+.tc-range-badge {
+  display: none;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 14px;
+  border-radius: 999px;
+  background: rgba(12, 22, 18, 0.94);
+  border: 1.5px solid #5cff3b;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
+}
+.tc-range-badge.visible {
+  display: inline-flex;
+}
+.tc-range-tag {
+  font-size: 10.5px;
+  font-weight: 900;
+  letter-spacing: 1.4px;
+  text-transform: uppercase;
+  color: #f59e20;
+}
+.tc-range-stats {
+  font-size: 12.5px;
+  font-weight: 900;
+  letter-spacing: 0.9px;
+  text-transform: uppercase;
+  color: #5cff3b;
+  font-variant-numeric: tabular-nums;
 }
 .tc-objective-card {
   width: 100%;
@@ -372,6 +503,9 @@ const HUD_STYLES = `
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+.tc-objective-card.hidden {
+  display: none;
 }
 .tc-obj-top-row {
   display: flex;
@@ -506,6 +640,34 @@ const HUD_STYLES = `
   text-transform: uppercase;
   color: #fda4af;
   text-align: center;
+}
+@keyframes tc-telegraph-pulse {
+  0%, 100% {
+    border-color: #ff2e4c;
+    box-shadow: 0 0 20px rgba(255, 30, 48, 0.65);
+  }
+  50% {
+    border-color: #ffd24d;
+    box-shadow: 0 0 28px rgba(255, 122, 20, 0.85);
+  }
+}
+.tc-boss-telegraph {
+  display: none;
+  width: 100%;
+  padding: 7px 16px;
+  border-radius: 9px;
+  background: rgba(74, 8, 18, 0.96);
+  border: 2px solid #ff2e4c;
+  color: #fff1f2;
+  font-size: 14px;
+  font-weight: 900;
+  letter-spacing: 1.8px;
+  text-transform: uppercase;
+  text-align: center;
+  animation: tc-telegraph-pulse 0.65s ease-in-out infinite;
+}
+.tc-boss-telegraph.visible {
+  display: block;
 }
 .tc-extract-bar {
   display: none;
@@ -659,7 +821,7 @@ const HUD_STYLES = `
   gap: 9px;
   padding: 8px 18px;
   border-radius: 999px;
-  background: rgba(11, 16, 23, 0.94);
+  background: rgba(11, 16, 23, 0.95);
   border: 2px solid #5cff3b;
   color: #ffffff;
   font-size: 14px;
@@ -675,6 +837,14 @@ const HUD_STYLES = `
 .tc-prompt-pill.winch {
   border-color: #ff7a14;
   color: #ffedd5;
+}
+.tc-prompt-pill.hub {
+  border-color: #f59e20;
+  color: #fef3c7;
+}
+.tc-prompt-pill.fortification {
+  border-color: #3de8ff;
+  color: #e0f2fe;
 }
 
 /* ---- Bottom-Left Vitals & Vehicle HUD ---- */
@@ -1088,7 +1258,7 @@ const HUD_STYLES = `
   color: #cbd5e1;
 }
 
-/* ---- Title Screen Overlay ---- */
+/* ---- Shared Modal Overlay Base ---- */
 .tc-overlay {
   position: absolute;
   inset: 0;
@@ -1096,48 +1266,20 @@ const HUD_STYLES = `
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 28px 36px;
+  padding: 24px 32px;
   pointer-events: auto;
   z-index: 5;
 }
 .tc-overlay.visible {
   display: flex;
 }
-.tc-title-overlay {
-  background: linear-gradient(180deg, rgba(8, 12, 18, 0.78) 0%, rgba(10, 14, 22, 0.88) 100%);
-  justify-content: space-between;
-}
-.tc-title-header {
-  width: 100%;
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 20px;
-  padding-bottom: 12px;
-  border-bottom: 2px solid rgba(255, 46, 136, 0.65);
-}
-.tc-brand-block {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
 .tc-kicker {
-  font-size: 14px;
+  font-size: 12.5px;
   font-weight: 900;
-  letter-spacing: 4px;
+  letter-spacing: 3.4px;
   text-transform: uppercase;
   color: #ff2e88;
-  text-shadow: 0 0 12px rgba(255, 46, 136, 0.65);
-}
-.tc-main-title {
-  margin: 0;
-  font-size: 52px;
-  font-weight: 900;
-  letter-spacing: 2.5px;
-  line-height: 0.96;
-  text-transform: uppercase;
-  color: #5cff3b;
-  text-shadow: 0 3px 0 #0a1410, 0 0 22px rgba(92, 255, 59, 0.45);
+  text-shadow: 0 0 12px rgba(255, 46, 136, 0.58);
 }
 .tc-title-sub {
   margin-top: 4px;
@@ -1148,193 +1290,55 @@ const HUD_STYLES = `
   color: #3de8ff;
 }
 .tc-best-badge {
-  padding: 10px 16px;
-  border-radius: 10px;
-  background: rgba(14, 20, 30, 0.94);
-  border: 1.5px solid rgba(61, 232, 255, 0.55);
+  padding: 8px 14px;
+  border-radius: 9px;
+  background: rgba(12, 22, 26, 0.96);
+  border: 1.5px solid rgba(92, 255, 59, 0.48);
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 3px;
-  min-width: 260px;
+  gap: 2px;
+  min-width: 240px;
 }
 .tc-best-top {
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 900;
   letter-spacing: 1px;
   color: #5cff3b;
   font-variant-numeric: tabular-nums;
 }
 .tc-best-sub {
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 800;
   letter-spacing: 0.9px;
   color: #cbd5e1;
   font-variant-numeric: tabular-nums;
 }
-.tc-class-section {
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px 14px;
-  border-radius: 12px;
-  background: rgba(11, 16, 23, 0.84);
-  border: 2px solid rgba(148, 163, 184, 0.25);
-}
-.tc-class-section.focused {
-  border-color: #5cff3b;
-  box-shadow: 0 0 22px rgba(92, 255, 59, 0.3);
-}
-.tc-section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 12.5px;
-  font-weight: 900;
-  letter-spacing: 1.8px;
-  text-transform: uppercase;
+.tc-close-btn {
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: 1.5px solid rgba(148, 163, 184, 0.45);
+  background: rgba(18, 28, 36, 0.95);
   color: #e2e8f0;
-}
-.tc-class-grid {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 14px;
-}
-.tc-class-card {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 13px 14px;
-  border-radius: 10px;
-  background: rgba(16, 23, 33, 0.94);
-  border: 2px solid rgba(148, 163, 184, 0.28);
-  color: #f8fafc;
   font-family: inherit;
-  text-align: left;
-  cursor: pointer;
-  min-height: 278px;
-}
-.tc-class-card:hover {
-  border-color: rgba(248, 250, 252, 0.65);
-}
-.tc-class-card.selected {
-  background: rgba(20, 31, 44, 0.98);
-  box-shadow: 0 0 20px rgba(92, 255, 59, 0.22);
-}
-.tc-class-accent-bar {
-  height: 4px;
-  width: 100%;
-  border-radius: 999px;
-}
-.tc-class-card-top {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.tc-class-icon-box {
-  width: 42px;
-  height: 42px;
-  border-radius: 9px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(11, 16, 23, 0.92);
-  border: 1.5px solid rgba(255, 255, 255, 0.25);
-  flex-shrink: 0;
-}
-.tc-class-names {
-  display: flex;
-  flex-direction: column;
-  line-height: 1.1;
-}
-.tc-class-name {
-  font-size: 20px;
-  font-weight: 900;
-  letter-spacing: 0.9px;
-  text-transform: uppercase;
-  color: #ffffff;
-}
-.tc-class-merc {
   font-size: 12px;
-  font-weight: 800;
-  letter-spacing: 1px;
-  text-transform: uppercase;
-  color: #94a3b8;
-}
-.tc-class-role {
-  font-size: 10.5px;
   font-weight: 900;
   letter-spacing: 1.2px;
   text-transform: uppercase;
+  cursor: pointer;
 }
-.tc-class-skill-box {
-  padding: 9px 10px;
-  border-radius: 8px;
-  background: rgba(10, 15, 22, 0.92);
-  border: 1px solid rgba(148, 163, 184, 0.24);
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  flex: 1;
-}
-.tc-class-skill-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-.tc-class-skill-name {
-  font-size: 12.5px;
-  font-weight: 900;
-  text-transform: uppercase;
-  letter-spacing: 0.6px;
+.tc-close-btn:hover {
+  border-color: #ff7a14;
   color: #ffffff;
 }
-.tc-class-skill-cd {
-  font-size: 11px;
-  font-weight: 900;
-  color: #3de8ff;
-}
-.tc-class-skill-desc {
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1.32;
-  color: #cbd5e1;
-}
-.tc-class-stats {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-.tc-stat-chip {
-  padding: 3px 8px;
-  border-radius: 999px;
-  background: rgba(25, 35, 48, 0.95);
-  border: 1px solid rgba(148, 163, 184, 0.35);
-  font-size: 11px;
-  font-weight: 900;
-  letter-spacing: 0.5px;
-  color: #e2e8f0;
-}
-.tc-cta-row {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 18px;
-  width: 100%;
-}
 .tc-btn {
-  min-width: 240px;
-  padding: 13px 26px;
+  min-width: 224px;
+  padding: 12px 22px;
   border-radius: 10px;
   font-family: inherit;
-  font-size: 17px;
+  font-size: 16px;
   font-weight: 900;
-  letter-spacing: 1.4px;
+  letter-spacing: 1.3px;
   text-transform: uppercase;
   cursor: pointer;
   border: 2px solid rgba(148, 163, 184, 0.45);
@@ -1355,25 +1359,402 @@ const HUD_STYLES = `
 .tc-btn.primary.selected {
   background: linear-gradient(180deg, #5cff3b, #28b43e);
   color: #041006;
+  box-shadow: 0 0 28px rgba(92, 255, 59, 0.52);
 }
 .tc-hints-footer {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-wrap: wrap;
-  gap: 16px;
+  gap: 14px;
   padding: 6px 18px;
   border-radius: 999px;
-  background: rgba(11, 16, 23, 0.9);
-  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: rgba(11, 16, 23, 0.94);
+  border: 1px solid rgba(148, 163, 184, 0.32);
   font-size: 12.5px;
   font-weight: 800;
   color: #cbd5e1;
 }
 
+/* ---- Barracks // OPS Mission Terminal Overlay ---- */
+.tc-barracks-overlay {
+  background: rgba(7, 13, 18, 0.94);
+  justify-content: space-between;
+  gap: 10px;
+  padding: 18px 30px;
+}
+.tc-barracks-frame {
+  width: 100%;
+  max-width: 1200px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1;
+  min-height: 0;
+  padding: 14px 18px;
+  border-radius: 12px;
+  background: linear-gradient(180deg, rgba(10, 20, 22, 0.96) 0%, rgba(7, 14, 19, 0.98) 100%);
+  border: 2px solid rgba(92, 255, 59, 0.44);
+  box-shadow: inset 0 0 36px rgba(92, 255, 59, 0.06), 0 14px 36px rgba(0, 0, 0, 0.72);
+}
+.tc-barracks-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding-bottom: 10px;
+  border-bottom: 2px solid rgba(245, 158, 32, 0.52);
+}
+.tc-barracks-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.tc-barracks-kicker {
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 2.8px;
+  text-transform: uppercase;
+  color: #f59e20;
+}
+.tc-barracks-title {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 900;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  color: #5cff3b;
+  text-shadow: 0 0 18px rgba(92, 255, 59, 0.36);
+}
+.tc-barracks-header-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.tc-terminal-section {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(11, 18, 25, 0.92);
+  border: 1.5px solid rgba(148, 163, 184, 0.25);
+}
+.tc-terminal-section.focused {
+  border-color: #5cff3b;
+  box-shadow: 0 0 18px rgba(92, 255, 59, 0.24);
+}
+.tc-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  font-weight: 900;
+  letter-spacing: 1.8px;
+  text-transform: uppercase;
+  color: #94a3b8;
+}
+.tc-terminal-section.focused .tc-section-head {
+  color: #e2e8f0;
+}
+.tc-op-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 12px;
+}
+.tc-op-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: rgba(14, 23, 32, 0.96);
+  border: 2px solid rgba(148, 163, 184, 0.28);
+  color: #f8fafc;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  min-height: 122px;
+}
+.tc-op-card:hover {
+  border-color: rgba(248, 250, 252, 0.6);
+}
+.tc-op-card.selected {
+  background: rgba(18, 32, 42, 0.98);
+  box-shadow: 0 0 18px rgba(61, 232, 255, 0.2);
+}
+.tc-op-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.tc-op-code-name {
+  font-size: 15px;
+  font-weight: 900;
+  letter-spacing: 0.7px;
+  text-transform: uppercase;
+  color: #ffffff;
+}
+.tc-op-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.tc-op-tag {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.9px;
+  text-transform: uppercase;
+  background: rgba(10, 16, 24, 0.95);
+  border: 1px solid rgba(148, 163, 184, 0.45);
+}
+.tc-op-mult {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.8px;
+  background: rgba(22, 42, 28, 0.94);
+  border: 1px solid rgba(92, 255, 59, 0.55);
+  color: #5cff3b;
+}
+.tc-op-tagline {
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: #cbd5e1;
+}
+.tc-op-meta {
+  font-size: 10.5px;
+  font-weight: 900;
+  letter-spacing: 0.8px;
+  text-transform: uppercase;
+  color: #ffd24d;
+}
+.tc-class-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 12px;
+}
+.tc-class-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: rgba(16, 23, 33, 0.95);
+  border: 2px solid rgba(148, 163, 184, 0.28);
+  color: #f8fafc;
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.tc-class-card.compact {
+  min-height: 186px;
+}
+.tc-class-card.locker {
+  min-height: 290px;
+  padding: 14px 15px;
+  gap: 10px;
+}
+.tc-class-card:hover {
+  border-color: rgba(248, 250, 252, 0.65);
+}
+.tc-class-card.selected {
+  background: rgba(20, 33, 46, 0.98);
+  box-shadow: 0 0 20px rgba(92, 255, 59, 0.22);
+}
+.tc-class-accent-bar {
+  height: 4px;
+  width: 100%;
+  border-radius: 999px;
+}
+.tc-class-card-top {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.tc-class-icon-box {
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(11, 16, 23, 0.92);
+  border: 1.5px solid rgba(255, 255, 255, 0.25);
+  flex-shrink: 0;
+}
+.tc-class-card.locker .tc-class-icon-box {
+  width: 44px;
+  height: 44px;
+}
+.tc-class-names {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.08;
+  min-width: 0;
+  flex: 1;
+}
+.tc-class-name {
+  font-size: 16px;
+  font-weight: 900;
+  letter-spacing: 0.8px;
+  text-transform: uppercase;
+  color: #ffffff;
+}
+.tc-class-card.locker .tc-class-name {
+  font-size: 20px;
+}
+.tc-class-merc {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.9px;
+  text-transform: uppercase;
+  color: #94a3b8;
+}
+.tc-class-role {
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+}
+.tc-equipped-pill {
+  display: none;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(24, 62, 32, 0.96);
+  border: 1px solid #5cff3b;
+  color: #5cff3b;
+  font-size: 9.5px;
+  font-weight: 900;
+  letter-spacing: 0.9px;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.tc-equipped-pill.visible {
+  display: inline-block;
+}
+.tc-class-skill-box {
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: rgba(10, 15, 22, 0.94);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+}
+.tc-class-skill-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.tc-class-skill-name {
+  font-size: 11.5px;
+  font-weight: 900;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: #ffffff;
+}
+.tc-class-skill-cd {
+  font-size: 10.5px;
+  font-weight: 900;
+  color: #3de8ff;
+  white-space: nowrap;
+}
+.tc-class-skill-desc {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.28;
+  color: #cbd5e1;
+}
+.tc-class-card.locker .tc-class-skill-desc {
+  font-size: 12.5px;
+  line-height: 1.36;
+}
+.tc-class-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.tc-stat-chip {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(25, 35, 48, 0.95);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.5px;
+  color: #e2e8f0;
+}
+.tc-barracks-deploy-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding-top: 2px;
+}
+.tc-deploy-btn {
+  min-width: 360px;
+  padding: 13px 34px;
+  font-size: 18px;
+  letter-spacing: 2px;
+}
+
+/* ---- Armory // Class Locker Overlay ---- */
+.tc-locker-overlay {
+  background: rgba(7, 13, 18, 0.93);
+  gap: 16px;
+}
+.tc-locker-frame {
+  width: 100%;
+  max-width: 1160px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px 24px;
+  border-radius: 12px;
+  background: rgba(11, 18, 26, 0.97);
+  border: 2px solid rgba(61, 232, 255, 0.55);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.72), 0 0 26px rgba(61, 232, 255, 0.14);
+}
+.tc-locker-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding-bottom: 12px;
+  border-bottom: 2px solid rgba(61, 232, 255, 0.42);
+}
+.tc-locker-title {
+  margin: 0;
+  font-size: 32px;
+  font-weight: 900;
+  letter-spacing: 2.4px;
+  text-transform: uppercase;
+  color: #3de8ff;
+}
+.tc-locker-sub {
+  margin-top: 3px;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 1.4px;
+  text-transform: uppercase;
+  color: #94a3b8;
+}
+
 /* ---- Pause Overlay ---- */
 .tc-pause-overlay {
-  background: rgba(7, 10, 16, 0.88);
+  background: rgba(7, 10, 16, 0.9);
   justify-content: space-between;
   gap: 14px;
 }
@@ -1382,7 +1763,7 @@ const HUD_STYLES = `
 }
 .tc-pause-title {
   margin: 0;
-  font-size: 36px;
+  font-size: 34px;
   font-weight: 900;
   letter-spacing: 3px;
   text-transform: uppercase;
@@ -1468,7 +1849,7 @@ const HUD_STYLES = `
 .tc-tip-list {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 11px;
 }
 .tc-tip-item {
   padding: 9px 11px;
@@ -1486,27 +1867,33 @@ const HUD_STYLES = `
 .tc-tip-body {
   font-size: 12.5px;
   font-weight: 600;
-  line-height: 1.38;
+  line-height: 1.36;
   color: #cbd5e1;
 }
 .tc-pause-actions {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 16px;
+  gap: 14px;
+}
+.tc-pause-actions .tc-btn {
+  min-width: 215px;
+  padding: 11px 18px;
+  font-size: 15px;
 }
 
 /* ---- Victory / Defeat Overlay ---- */
 .tc-gameover-overlay {
-  background: rgba(7, 10, 16, 0.9);
+  background: rgba(7, 10, 16, 0.91);
+  gap: 14px;
 }
 .tc-gameover-card {
   width: 100%;
-  max-width: 840px;
-  padding: 24px 28px;
+  max-width: 880px;
+  padding: 22px 28px;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 16px;
   border: 2px solid rgba(92, 255, 59, 0.55);
 }
 .tc-gameover-card.defeat {
@@ -1517,7 +1904,7 @@ const HUD_STYLES = `
 }
 .tc-go-title {
   margin: 0;
-  font-size: 44px;
+  font-size: 42px;
   font-weight: 900;
   letter-spacing: 3px;
   text-transform: uppercase;
@@ -1528,9 +1915,9 @@ const HUD_STYLES = `
 }
 .tc-go-sub {
   margin-top: 4px;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 800;
-  letter-spacing: 1.4px;
+  letter-spacing: 1.3px;
   text-transform: uppercase;
   color: #cbd5e1;
 }
@@ -1545,13 +1932,13 @@ const HUD_STYLES = `
   border: 1.5px solid rgba(148, 163, 184, 0.25);
 }
 .tc-rank-badge {
-  width: 98px;
-  height: 98px;
+  width: 96px;
+  height: 96px;
   border-radius: 16px;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 58px;
+  font-size: 56px;
   font-weight: 900;
   line-height: 1;
   background: rgba(11, 16, 23, 0.96);
@@ -1589,7 +1976,7 @@ const HUD_STYLES = `
   color: #94a3b8;
 }
 .tc-go-score-val {
-  font-size: 42px;
+  font-size: 40px;
   font-weight: 900;
   line-height: 1;
   color: #ffffff;
@@ -1650,6 +2037,11 @@ const HUD_STYLES = `
   align-items: center;
   justify-content: center;
   gap: 14px;
+}
+.tc-go-actions .tc-btn {
+  min-width: 230px;
+  padding: 12px 18px;
+  font-size: 15px;
 }
 
 /* ---- Dedicated Loading Screen Overlay ---- */
@@ -1770,6 +2162,11 @@ export function formatBearingLabel(bearingDeg: number): string {
   return safe > 0 ? "RIGHT" : "LEFT";
 }
 
+function formatScoreMultiplier(mult: number): string {
+  const roundedHundredths = Math.round(mult * 100);
+  return roundedHundredths % 10 !== 0 ? `${mult.toFixed(2)}×` : `${mult.toFixed(1)}×`;
+}
+
 function getStageTagText(stage: MissionStage): string {
   switch (stage) {
     case "nests":
@@ -1779,6 +2176,16 @@ function getStageTagText(stage: MissionStage): string {
     case "extraction":
       return "STAGE 3/3 • EXTRACTION";
   }
+}
+
+function getBossTelegraphText(telegraph: BossTelegraphKind): string {
+  if (telegraph === "slam") {
+    return "INCOMING GROUND SLAM — EVADE!";
+  }
+  if (telegraph === "charge") {
+    return "SLOB BULL RUSH — DODGE!";
+  }
+  return "";
 }
 
 function createKeycap(doc: Document, label: string, inline = false): HTMLElement {
@@ -1819,7 +2226,6 @@ interface BloodClusterSpec {
 // 4 irregular dark-crimson splatter & drip clusters hugging ONLY outer screen edges/corners
 // (center 240..1040 x 130..580 stays 100% clear of crosshair and HUD text)
 const BLOOD_CLUSTER_SPECS: readonly BloodClusterSpec[] = [
-  // Cluster 0: Top-left organic burst + gravity drips, Bottom-right diagonal fan
   {
     paths: [
       {
@@ -1858,7 +2264,6 @@ const BLOOD_CLUSTER_SPECS: readonly BloodClusterSpec[] = [
       { cx: 1228, cy: 536, rx: 6, ry: 11, fill: "#64040C", opacity: "0.78" },
     ],
   },
-  // Cluster 1: Top-right splash + long bezel drips, Bottom-left corner fan
   {
     paths: [
       {
@@ -1896,7 +2301,6 @@ const BLOOD_CLUSTER_SPECS: readonly BloodClusterSpec[] = [
       { cx: 52, cy: 544, rx: 5.5, ry: 11, fill: "#63040B", opacity: "0.78" },
     ],
   },
-  // Cluster 2: Left & Right mid-edge whip sprays + top bezel drips outside objective card
   {
     paths: [
       {
@@ -1931,7 +2335,6 @@ const BLOOD_CLUSTER_SPECS: readonly BloodClusterSpec[] = [
       { cx: 913, cy: 94, rx: 4, ry: 7, fill: "#7A0610", opacity: "0.76" },
     ],
   },
-  // Cluster 3: Deep horror perimeter smears & fine arterial mist on all 4 margins
   {
     paths: [
       {
@@ -2026,8 +2429,8 @@ function buildBloodSpatterOverlay(doc: Document): {
 function buildClassIconSvg(doc: Document, spec: ClassSpec): Element {
   const svg = createSvgElement(doc, "svg");
   svg.setAttribute("viewBox", "0 0 28 28");
-  svg.setAttribute("width", "26");
-  svg.setAttribute("height", "26");
+  svg.setAttribute("width", "24");
+  svg.setAttribute("height", "24");
 
   const path = createSvgElement(doc, "path");
   path.setAttribute("d", CLASS_ICON_PATHS[spec.id]);
@@ -2072,12 +2475,23 @@ function appendBindingBadge(
 function getPromptBinding(kind: ContextPrompt["kind"]): {
   readonly glyph: XboxGlyphId;
   readonly keyLabel: string;
-  readonly isWinch: boolean;
+  readonly variant: "winch" | "hub" | "fortification" | "default";
 } {
   if (kind === "winch-gate" || kind === "winch-mud") {
-    return { glyph: "LT", keyLabel: "RMB / E", isWinch: true };
+    return { glyph: "LT", keyLabel: "RMB / E", variant: "winch" };
   }
-  return { glyph: "X", keyLabel: "R / X", isWinch: false };
+  if (
+    kind === "hub-barracks" ||
+    kind === "hub-locker" ||
+    kind === "hub-ammo" ||
+    kind === "hub-maverick"
+  ) {
+    return { glyph: "X", keyLabel: "R / X", variant: "hub" };
+  }
+  if (kind === "build-fortification") {
+    return { glyph: "X", keyLabel: "R / X", variant: "fortification" };
+  }
+  return { glyph: "X", keyLabel: "R / X", variant: "default" };
 }
 
 function getClassPassiveChip(spec: ClassSpec): string {
@@ -2087,6 +2501,20 @@ function getClassPassiveChip(spec: ClassSpec): string {
   if (spec.reloadSpeedMult > 1)
     return `+${String(Math.round((spec.reloadSpeedMult - 1) * 100))}% RELOAD`;
   return `+${String(Math.round((spec.meleeMult - 1) * 100))}% MELEE`;
+}
+
+function isPrimaryPointerButton(event: Event): boolean {
+  if ("button" in event && typeof event.button === "number") {
+    return event.button === 0;
+  }
+  return true;
+}
+
+function clampIndex(index: number, count: number): number {
+  if (count <= 0 || !Number.isFinite(index)) {
+    return 0;
+  }
+  return Math.max(0, Math.min(count - 1, Math.floor(index)));
 }
 
 export class ToxicCommandoHud {
@@ -2101,17 +2529,27 @@ export class ToxicCommandoHud {
   private readonly bloodSpatterEl: HTMLDivElement | null = null;
   private readonly bloodClusterEls: readonly Element[] = [];
 
-  // Playing HUD containers
+  // Live HUD containers (shared by Playable Outpost Hub + Active Mission)
   private readonly playingHudEl: HTMLDivElement | null = null;
+  private readonly scoreStripEl: HTMLDivElement | null = null;
   private readonly scoreValEl: HTMLSpanElement | null = null;
   private readonly killsValEl: HTMLSpanElement | null = null;
   private readonly hordeValEl: HTMLSpanElement | null = null;
   private readonly timeValEl: HTMLSpanElement | null = null;
+  private readonly sparePartsBadgeEl: HTMLDivElement | null = null;
+  private readonly sparePartsValEl: HTMLSpanElement | null = null;
   private readonly radioBannerEl: HTMLDivElement | null = null;
   private readonly radioSpeakerEl: HTMLSpanElement | null = null;
   private readonly radioTextEl: HTMLDivElement | null = null;
 
-  // Top-center objective, compass, gate, boss & extraction
+  // Top-center Hub Banner & Range Counter
+  private readonly hubBannerEl: HTMLDivElement | null = null;
+  private readonly hubOpChipEl: HTMLSpanElement | null = null;
+  private readonly rangeBadgeEl: HTMLDivElement | null = null;
+  private readonly rangeStatsEl: HTMLSpanElement | null = null;
+
+  // Top-center Mission Objective, Compass, Gate, Boss, Telegraph & Extraction
+  private readonly objCardEl: HTMLDivElement | null = null;
   private readonly stageTagEl: HTMLSpanElement | null = null;
   private readonly compassArrowEl: HTMLSpanElement | null = null;
   private readonly compassDistEl: HTMLSpanElement | null = null;
@@ -2123,6 +2561,7 @@ export class ToxicCommandoHud {
   private readonly bossBarEl: HTMLDivElement | null = null;
   private readonly bossHpEl: HTMLSpanElement | null = null;
   private readonly bossFillEl: HTMLDivElement | null = null;
+  private readonly bossTelegraphEl: HTMLDivElement | null = null;
   private readonly extractBarEl: HTMLDivElement | null = null;
   private readonly extractTitleEl: HTMLSpanElement | null = null;
   private readonly extractStatusEl: HTMLSpanElement | null = null;
@@ -2184,16 +2623,26 @@ export class ToxicCommandoHud {
   private readonly loadingDetailEl: HTMLDivElement | null = null;
   private readonly loadingHintsEl: HTMLDivElement | null = null;
 
-  // Title overlay
-  private readonly titleOverlayEl: HTMLDivElement | null = null;
-  private readonly titleBestTopEl: HTMLDivElement | null = null;
-  private readonly titleBestSubEl: HTMLDivElement | null = null;
-  private readonly titleClassSectionEl: HTMLDivElement | null = null;
-  private readonly titleClassCards = new Map<CommandoClassId, HTMLButtonElement>();
-  private readonly titleHintsEl: HTMLDivElement | null = null;
+  // Barracks // OPS Mission Terminal overlay
+  private readonly barracksOverlayEl: HTMLDivElement | null = null;
+  private readonly barracksBestTopEl: HTMLDivElement | null = null;
+  private readonly barracksBestSubEl: HTMLDivElement | null = null;
+  private readonly barracksOpSectionEl: HTMLDivElement | null = null;
+  private readonly barracksClassSectionEl: HTMLDivElement | null = null;
+  private readonly barracksOpCards = new Map<OperationId, HTMLButtonElement>();
+  private readonly barracksClassCards = new Map<CommandoClassId, HTMLButtonElement>();
+  private readonly barracksDeployBtnEl: HTMLButtonElement | null = null;
+  private readonly barracksHintsEl: HTMLDivElement | null = null;
+
+  // Armory // Class Locker overlay
+  private readonly lockerOverlayEl: HTMLDivElement | null = null;
+  private readonly lockerClassCards = new Map<CommandoClassId, HTMLButtonElement>();
+  private readonly lockerEquippedPills = new Map<CommandoClassId, HTMLSpanElement>();
+  private readonly lockerHintsEl: HTMLDivElement | null = null;
 
   // Pause overlay
   private readonly pauseOverlayEl: HTMLDivElement | null = null;
+  private readonly pauseTitleEl: HTMLHeadingElement | null = null;
   private readonly pauseSubEl: HTMLDivElement | null = null;
   private readonly pauseCtrlListEl: HTMLDivElement | null = null;
   private readonly pauseTipListEl: HTMLDivElement | null = null;
@@ -2220,6 +2669,7 @@ export class ToxicCommandoHud {
   // Dirty-check caches (primitive fields for zero per-frame string/DOM churn)
   private lastInputMode: InputDisplayMode | null = null;
   private lastOverlayMode: GameMode | null = null;
+  private lastOverlayHubModal: HubModalKind | null = null;
   private lastOverlayPaused: boolean | null = null;
   private lastOverlayLoading: boolean | null = null;
 
@@ -2228,18 +2678,29 @@ export class ToxicCommandoHud {
   private lastLoadingDetail: string | null = null;
   private lastLoadingHintMode: InputDisplayMode | null = null;
 
-  private lastTitleClassId: CommandoClassId | null = null;
-  private lastTitleFocus = -1;
-  private lastTitleBestScore = -1;
-  private lastTitleBestRank: MissionRank | null | undefined = undefined;
-  private lastTitleTotalKills = -1;
-  private lastTitleMissionsCompleted = -1;
-  private lastTitleHintMode: InputDisplayMode | null = null;
+  private lastHubOpId: OperationId | null = null;
+  private lastRangeHits = -1;
+  private lastRangeHeadshots = -1;
+
+  private lastBarracksBestScore = -1;
+  private lastBarracksBestRank: MissionRank | null | undefined = undefined;
+  private lastBarracksTotalKills = -1;
+  private lastBarracksMissionsCompleted = -1;
+  private lastBarracksOpId: OperationId | null = null;
+  private lastBarracksClassId: CommandoClassId | null = null;
+  private lastBarracksFocusSection: BarracksFocusSection | null = null;
+  private lastBarracksFocusIndex = -1;
+  private lastBarracksHintMode: InputDisplayMode | null = null;
+
+  private lastLockerClassId: CommandoClassId | null = null;
+  private lastLockerFocusIndex = -1;
+  private lastLockerHintMode: InputDisplayMode | null = null;
 
   private lastScore = -1;
   private lastKills = -1;
   private lastHorde = -1;
   private lastElapsedFloor = -1;
+  private lastSpareParts = -1;
 
   private lastRadioPresent: boolean | null = null;
   private lastRadioSpeaker = "";
@@ -2257,6 +2718,7 @@ export class ToxicCommandoHud {
   private lastBossVisible: boolean | null = null;
   private lastBossHp = -1;
   private lastBossMaxHp = -1;
+  private lastBossTelegraph: BossTelegraphKind | null = null;
 
   private lastExtractVisible: boolean | null = null;
   private lastExtractRemainCeil = -1;
@@ -2307,12 +2769,15 @@ export class ToxicCommandoHud {
   private lastWepReloadPct = -1;
   private lastWeaponsHintMode: InputDisplayMode | null = null;
 
+  private lastPauseMode: GameMode | null = null;
+  private lastPauseOpId: OperationId | null = null;
   private lastPauseInputMode: InputDisplayMode | null = null;
   private lastPauseClassId: CommandoClassId | null = null;
   private lastPauseStage: MissionStage | null = null;
   private lastPauseFocus = -1;
 
   private lastGoMode: GameMode | null = null;
+  private lastGoOpId: OperationId | null = null;
   private lastGoClassId: CommandoClassId | null = null;
   private lastGoRank: MissionRank | null = null;
   private lastGoScore = -1;
@@ -2367,7 +2832,7 @@ export class ToxicCommandoHud {
     container.appendChild(root);
     this.root = root;
 
-    // Vignettes
+    // Vignettes & Screen-Edge Blood Spatter
     const damageVig = doc.createElement("div");
     damageVig.className = "tc-vignette damage";
     damageVig.dataset["hudField"] = "damage-vignette";
@@ -2385,17 +2850,25 @@ export class ToxicCommandoHud {
     this.bloodSpatterEl = bloodSpatter.root;
     this.bloodClusterEls = bloodSpatter.clusters;
 
-    // Build Playing HUD
+    // Build Live HUD (shared between Playable Outpost Hub & Active Mission)
     const playing = this.buildPlayingHud(doc);
     root.appendChild(playing.root);
     this.playingHudEl = playing.root;
+    this.scoreStripEl = playing.scoreStrip;
     this.scoreValEl = playing.scoreVal;
     this.killsValEl = playing.killsVal;
     this.hordeValEl = playing.hordeVal;
     this.timeValEl = playing.timeVal;
+    this.sparePartsBadgeEl = playing.sparePartsBadge;
+    this.sparePartsValEl = playing.sparePartsVal;
     this.radioBannerEl = playing.radioBanner;
     this.radioSpeakerEl = playing.radioSpeaker;
     this.radioTextEl = playing.radioText;
+    this.hubBannerEl = playing.hubBanner;
+    this.hubOpChipEl = playing.hubOpChip;
+    this.rangeBadgeEl = playing.rangeBadge;
+    this.rangeStatsEl = playing.rangeStats;
+    this.objCardEl = playing.objCard;
     this.stageTagEl = playing.stageTag;
     this.compassArrowEl = playing.compassArrow;
     this.compassDistEl = playing.compassDist;
@@ -2407,6 +2880,7 @@ export class ToxicCommandoHud {
     this.bossBarEl = playing.bossBar;
     this.bossHpEl = playing.bossHp;
     this.bossFillEl = playing.bossFill;
+    this.bossTelegraphEl = playing.bossTelegraph;
     this.extractBarEl = playing.extractBar;
     this.extractTitleEl = playing.extractTitle;
     this.extractStatusEl = playing.extractStatus;
@@ -2463,19 +2937,28 @@ export class ToxicCommandoHud {
     this.loadingDetailEl = loading.detail;
     this.loadingHintsEl = loading.hints;
 
-    // Build Title Overlay
-    const title = this.buildTitleOverlay(doc);
-    root.appendChild(title.overlay);
-    this.titleOverlayEl = title.overlay;
-    this.titleBestTopEl = title.bestTop;
-    this.titleBestSubEl = title.bestSub;
-    this.titleClassSectionEl = title.classSection;
-    this.titleHintsEl = title.hints;
+    // Build Barracks // OPS Mission Terminal Overlay
+    const barracks = this.buildBarracksOverlay(doc);
+    root.appendChild(barracks.overlay);
+    this.barracksOverlayEl = barracks.overlay;
+    this.barracksBestTopEl = barracks.bestTop;
+    this.barracksBestSubEl = barracks.bestSub;
+    this.barracksOpSectionEl = barracks.opSection;
+    this.barracksClassSectionEl = barracks.classSection;
+    this.barracksDeployBtnEl = barracks.deployBtn;
+    this.barracksHintsEl = barracks.hints;
+
+    // Build Armory // Class Locker Overlay
+    const locker = this.buildLockerOverlay(doc);
+    root.appendChild(locker.overlay);
+    this.lockerOverlayEl = locker.overlay;
+    this.lockerHintsEl = locker.hints;
 
     // Build Pause Overlay
     const pause = this.buildPauseOverlay(doc);
     root.appendChild(pause.overlay);
     this.pauseOverlayEl = pause.overlay;
+    this.pauseTitleEl = pause.title;
     this.pauseSubEl = pause.sub;
     this.pauseCtrlListEl = pause.ctrlList;
     this.pauseTipListEl = pause.tipList;
@@ -2501,17 +2984,66 @@ export class ToxicCommandoHud {
   }
 
   private bindClick(el: HTMLElement, handler: () => void): void {
-    const wrapped = (event: Event): void => {
-      if ("button" in event && typeof event.button === "number" && event.button !== 0) {
+    let armed = false;
+    let suppressNextClick = false;
+
+    const onPointerDown = (event: Event): void => {
+      if (!isPrimaryPointerButton(event)) {
+        armed = false;
+        return;
+      }
+      armed = true;
+      suppressNextClick = false;
+      event.stopPropagation();
+    };
+
+    const onPointerCancel = (): void => {
+      armed = false;
+    };
+
+    const onPointerUp = (event: Event): void => {
+      if (!armed || !isPrimaryPointerButton(event)) {
+        armed = false;
+        return;
+      }
+      armed = false;
+      suppressNextClick = true;
+      event.stopPropagation();
+      handler();
+    };
+
+    const onClick = (event: Event): void => {
+      if (suppressNextClick) {
+        suppressNextClick = false;
+        event.stopPropagation();
+        return;
+      }
+      if (!isPrimaryPointerButton(event)) {
+        return;
+      }
+      // Reject stray mouse clicks (detail > 0) that did not complete matched pointerdown->pointerup
+      if ("detail" in event && typeof event.detail === "number" && event.detail > 0) {
         return;
       }
       event.stopPropagation();
       handler();
     };
-    el.addEventListener("click", wrapped);
+
+    el.addEventListener("pointerdown", onPointerDown);
+    el.addEventListener("pointerleave", onPointerCancel);
+    el.addEventListener("pointercancel", onPointerCancel);
+    el.addEventListener("pointerup", onPointerUp);
+    el.addEventListener("click", onClick);
+
     this.cleanups.push(() => {
+      armed = false;
+      suppressNextClick = false;
       if (typeof el.removeEventListener === "function") {
-        el.removeEventListener("click", wrapped);
+        el.removeEventListener("pointerdown", onPointerDown);
+        el.removeEventListener("pointerleave", onPointerCancel);
+        el.removeEventListener("pointercancel", onPointerCancel);
+        el.removeEventListener("pointerup", onPointerUp);
+        el.removeEventListener("click", onClick);
       }
     });
   }
@@ -2521,7 +3053,7 @@ export class ToxicCommandoHud {
     root.className = "tc-playing-hud";
     root.dataset["hudRoot"] = "playing";
 
-    // Top-Left: Score Strip + Radio Banner
+    // Top-Left: Score Strip + Spare Parts Badge + Radio Banner
     const topLeft = doc.createElement("div");
     topLeft.className = "tc-top-left";
 
@@ -2551,6 +3083,19 @@ export class ToxicCommandoHud {
     timeVal.textContent = "00:00";
     topLeft.appendChild(scoreStrip);
 
+    const sparePartsBadge = doc.createElement("div");
+    sparePartsBadge.className = "tc-spare-parts-badge";
+    sparePartsBadge.dataset["hudField"] = "spare-parts";
+    const sparePartsVal = doc.createElement("span");
+    sparePartsVal.className = "tc-spare-parts-main";
+    sparePartsVal.textContent = "SPARE PARTS: 0";
+    const sparePartsSub = doc.createElement("span");
+    sparePartsSub.className = "tc-spare-parts-sub";
+    sparePartsSub.textContent = "FORTIFICATIONS";
+    sparePartsBadge.appendChild(sparePartsVal);
+    sparePartsBadge.appendChild(sparePartsSub);
+    topLeft.appendChild(sparePartsBadge);
+
     const radioBanner = doc.createElement("div");
     radioBanner.className = "tc-panel tc-radio-banner";
     radioBanner.dataset["hudField"] = "radio";
@@ -2569,10 +3114,47 @@ export class ToxicCommandoHud {
     topLeft.appendChild(radioBanner);
     root.appendChild(topLeft);
 
-    // Top-Center: Objective + Compass + Gate Progress + Boss Bar + Extraction Bar
+    // Top-Center: Hub Banner + Range Counter | Mission Objective + Boss + Telegraph + Extraction
     const topCenter = doc.createElement("div");
     topCenter.className = "tc-top-center";
 
+    // Outpost Hub Banner
+    const hubBanner = doc.createElement("div");
+    hubBanner.className = "tc-hub-banner";
+    hubBanner.dataset["hudField"] = "hub-banner";
+    const hubHead = doc.createElement("div");
+    hubHead.className = "tc-hub-banner-head";
+    const hubTitle = doc.createElement("span");
+    hubTitle.className = "tc-hub-title";
+    hubTitle.textContent = "OUTPOST HUB • LEON'S RIDGE";
+    const hubOpChip = doc.createElement("span");
+    hubOpChip.className = "tc-hub-op-chip";
+    hubOpChip.dataset["hudField"] = "hub-op-chip";
+    hubHead.appendChild(hubTitle);
+    hubHead.appendChild(hubOpChip);
+    const hubGuidance = doc.createElement("div");
+    hubGuidance.className = "tc-hub-guidance";
+    hubGuidance.textContent = "TEST WEAPONS ON RANGE • ENTER BARRACKS TERMINAL TO DEPLOY";
+    hubBanner.appendChild(hubHead);
+    hubBanner.appendChild(hubGuidance);
+    topCenter.appendChild(hubBanner);
+
+    // Firing Range Counter Badge
+    const rangeBadge = doc.createElement("div");
+    rangeBadge.className = "tc-range-badge";
+    rangeBadge.dataset["hudField"] = "range-badge";
+    const rangeTag = doc.createElement("span");
+    rangeTag.className = "tc-range-tag";
+    rangeTag.textContent = "FIRING RANGE";
+    const rangeStats = doc.createElement("span");
+    rangeStats.className = "tc-range-stats";
+    rangeStats.dataset["hudField"] = "range-stats";
+    rangeStats.textContent = "HITS: 0 • HEADSHOTS: 0";
+    rangeBadge.appendChild(rangeTag);
+    rangeBadge.appendChild(rangeStats);
+    topCenter.appendChild(rangeBadge);
+
+    // Mission Objective Card
     const objCard = doc.createElement("div");
     objCard.className = "tc-panel tc-objective-card";
     objCard.dataset["hudField"] = "objective";
@@ -2624,7 +3206,7 @@ export class ToxicCommandoHud {
     objCard.appendChild(gateProgress);
     topCenter.appendChild(objCard);
 
-    // Boss Health Bar
+    // Slob Boss Health Bar
     const bossBar = doc.createElement("div");
     bossBar.className = "tc-boss-bar";
     bossBar.dataset["hudField"] = "boss-bar";
@@ -2649,6 +3231,13 @@ export class ToxicCommandoHud {
     bossBar.appendChild(bossTrack);
     bossBar.appendChild(bossHint);
     topCenter.appendChild(bossBar);
+
+    // Slob Boss Attack Telegraph Warning Banner
+    const bossTelegraph = doc.createElement("div");
+    bossTelegraph.className = "tc-boss-telegraph";
+    bossTelegraph.dataset["hudField"] = "boss-telegraph";
+    bossTelegraph.dataset["telegraphKind"] = "none";
+    topCenter.appendChild(bossTelegraph);
 
     // Extraction Holdout Bar
     const extractBar = doc.createElement("div");
@@ -2960,13 +3549,21 @@ export class ToxicCommandoHud {
 
     return {
       root,
+      scoreStrip,
       scoreVal,
       killsVal,
       hordeVal,
       timeVal,
+      sparePartsBadge,
+      sparePartsVal,
       radioBanner,
       radioSpeaker,
       radioText,
+      hubBanner,
+      hubOpChip,
+      rangeBadge,
+      rangeStats,
+      objCard,
       stageTag,
       compassArrow,
       compassDist,
@@ -2978,6 +3575,7 @@ export class ToxicCommandoHud {
       bossBar,
       bossHp,
       bossFill,
+      bossTelegraph,
       extractBar,
       extractTitle,
       extractStatus,
@@ -3100,33 +3698,124 @@ export class ToxicCommandoHud {
     return { overlay, stage, pct, bar, detail, hints };
   }
 
-  private buildTitleOverlay(doc: Document) {
+  private buildClassCard(
+    doc: Document,
+    spec: ClassSpec,
+    variant: "compact" | "locker",
+  ): { readonly card: HTMLButtonElement; readonly equippedPill: HTMLSpanElement | null } {
+    const card = doc.createElement("button");
+    card.type = "button";
+    card.tabIndex = -1;
+    card.className = variant === "compact" ? "tc-class-card compact" : "tc-class-card locker";
+    card.dataset["classId"] = spec.id;
+
+    const accentBar = doc.createElement("div");
+    accentBar.className = "tc-class-accent-bar";
+    accentBar.style.backgroundColor = spec.accentHex;
+
+    const topRow = doc.createElement("div");
+    topRow.className = "tc-class-card-top";
+    const iconBox = doc.createElement("div");
+    iconBox.className = "tc-class-icon-box";
+    iconBox.style.borderColor = spec.accentHex;
+    iconBox.appendChild(buildClassIconSvg(doc, spec));
+
+    const names = doc.createElement("div");
+    names.className = "tc-class-names";
+    const nameEl = doc.createElement("span");
+    nameEl.className = "tc-class-name";
+    nameEl.textContent = spec.name;
+    const mercEl = doc.createElement("span");
+    mercEl.className = "tc-class-merc";
+    mercEl.textContent = spec.mercName;
+    const roleEl = doc.createElement("span");
+    roleEl.className = "tc-class-role";
+    roleEl.style.color = spec.accentHex;
+    roleEl.textContent = spec.roleTag;
+    names.appendChild(nameEl);
+    names.appendChild(mercEl);
+    names.appendChild(roleEl);
+    topRow.appendChild(iconBox);
+    topRow.appendChild(names);
+
+    let equippedPill: HTMLSpanElement | null = null;
+    if (variant === "locker") {
+      equippedPill = doc.createElement("span");
+      equippedPill.className = "tc-equipped-pill";
+      equippedPill.textContent = "EQUIPPED";
+      topRow.appendChild(equippedPill);
+    }
+
+    const skillBox = doc.createElement("div");
+    skillBox.className = "tc-class-skill-box";
+    const skillHead = doc.createElement("div");
+    skillHead.className = "tc-class-skill-head";
+    const skillNameEl = doc.createElement("span");
+    skillNameEl.className = "tc-class-skill-name";
+    skillNameEl.textContent = spec.skillName;
+    const skillCdEl = doc.createElement("span");
+    skillCdEl.className = "tc-class-skill-cd";
+    skillCdEl.textContent = `${String(spec.skillCooldownSec)}s CD`;
+    skillHead.appendChild(skillNameEl);
+    skillHead.appendChild(skillCdEl);
+    const skillDesc = doc.createElement("div");
+    skillDesc.className = "tc-class-skill-desc";
+    skillDesc.textContent = spec.skillSummary;
+    skillBox.appendChild(skillHead);
+    skillBox.appendChild(skillDesc);
+
+    const statsRow = doc.createElement("div");
+    statsRow.className = "tc-class-stats";
+    const hpChip = doc.createElement("span");
+    hpChip.className = "tc-stat-chip";
+    hpChip.textContent = `HP ${String(spec.maxHp)}`;
+    const bonusChip = doc.createElement("span");
+    bonusChip.className = "tc-stat-chip";
+    bonusChip.textContent = getClassPassiveChip(spec);
+    statsRow.appendChild(hpChip);
+    statsRow.appendChild(bonusChip);
+
+    card.appendChild(accentBar);
+    card.appendChild(topRow);
+    card.appendChild(skillBox);
+    card.appendChild(statsRow);
+
+    this.bindClick(card, () => {
+      this.actions.onSelectClass(spec.id);
+    });
+
+    return { card, equippedPill };
+  }
+
+  private buildBarracksOverlay(doc: Document) {
     const overlay = doc.createElement("div");
-    overlay.className = "tc-overlay tc-title-overlay";
-    overlay.dataset["overlay"] = "title";
+    overlay.className = "tc-overlay tc-barracks-overlay";
+    overlay.dataset["overlay"] = "barracks";
 
-    // Header + Best Record Badge
+    const frame = doc.createElement("div");
+    frame.className = "tc-barracks-frame";
+
+    // Header + Best Score Stamp + Close
     const header = doc.createElement("div");
-    header.className = "tc-title-header";
+    header.className = "tc-barracks-header";
 
-    const brand = doc.createElement("div");
-    brand.className = "tc-brand-block";
+    const titleWrap = doc.createElement("div");
+    titleWrap.className = "tc-barracks-title-wrap";
     const kicker = doc.createElement("div");
-    kicker.className = "tc-kicker";
-    kicker.textContent = "JOHN CARPENTER'S";
-    const title = doc.createElement("h1");
-    title.className = "tc-main-title";
-    title.textContent = GAME_TITLE.toUpperCase();
-    const sub = doc.createElement("div");
-    sub.className = "tc-title-sub";
-    sub.textContent = "80s HORDE SURVIVAL • MAVERICK 4x4 OFF-ROAD EXTRACTION";
-    brand.appendChild(kicker);
-    brand.appendChild(title);
-    brand.appendChild(sub);
+    kicker.className = "tc-barracks-kicker";
+    kicker.textContent = "LEON'S RIDGE OUTPOST • TACTICAL COMMAND";
+    const title = doc.createElement("h2");
+    title.className = "tc-barracks-title";
+    title.textContent = "BARRACKS // OPS MISSION TERMINAL";
+    titleWrap.appendChild(kicker);
+    titleWrap.appendChild(title);
+
+    const headerRight = doc.createElement("div");
+    headerRight.className = "tc-barracks-header-right";
 
     const bestBadge = doc.createElement("div");
     bestBadge.className = "tc-best-badge";
-    bestBadge.dataset["titleField"] = "best-badge";
+    bestBadge.dataset["barracksField"] = "best-badge";
     const bestTop = doc.createElement("div");
     bestTop.className = "tc-best-top";
     const bestSub = doc.createElement("div");
@@ -3134,116 +3823,204 @@ export class ToxicCommandoHud {
     bestBadge.appendChild(bestTop);
     bestBadge.appendChild(bestSub);
 
-    header.appendChild(brand);
-    header.appendChild(bestBadge);
-    overlay.appendChild(header);
+    const closeBtn = doc.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.tabIndex = -1;
+    closeBtn.className = "tc-close-btn";
+    closeBtn.dataset["action"] = "close-barracks";
+    closeBtn.textContent = "CLOSE";
+    this.bindClick(closeBtn, () => {
+      this.actions.onCloseHubModal();
+    });
 
-    // 4-Class Selection Section
-    const classSection = doc.createElement("div");
-    classSection.className = "tc-class-section";
-    classSection.dataset["titleSection"] = "classes";
-    const sectionHead = doc.createElement("div");
-    sectionHead.className = "tc-section-head";
-    const sectionTitle = doc.createElement("span");
-    sectionTitle.textContent = "SELECT COMMANDO CLASS";
-    const sectionSub = doc.createElement("span");
-    sectionSub.textContent = "4 MERCENARY LOADOUTS";
-    sectionHead.appendChild(sectionTitle);
-    sectionHead.appendChild(sectionSub);
-    classSection.appendChild(sectionHead);
+    headerRight.appendChild(bestBadge);
+    headerRight.appendChild(closeBtn);
+    header.appendChild(titleWrap);
+    header.appendChild(headerRight);
+    frame.appendChild(header);
 
-    const grid = doc.createElement("div");
-    grid.className = "tc-class-grid";
+    // Row 1: Select Operation (3 Interactive Cards)
+    const opSection = doc.createElement("div");
+    opSection.className = "tc-terminal-section";
+    opSection.dataset["barracksSection"] = "operation";
+    const opHead = doc.createElement("div");
+    opHead.className = "tc-section-head";
+    const opHeadLeft = doc.createElement("span");
+    opHeadLeft.textContent = "01 // SELECT OPERATION";
+    const opHeadRight = doc.createElement("span");
+    opHeadRight.textContent = "3 DEPLOYMENT PROFILES";
+    opHead.appendChild(opHeadLeft);
+    opHead.appendChild(opHeadRight);
+    opSection.appendChild(opHead);
 
-    for (const classId of CLASS_ORDER) {
-      const spec = CLASS_SPECS[classId];
+    const opGrid = doc.createElement("div");
+    opGrid.className = "tc-op-grid";
+    for (const opId of OPERATION_ORDER) {
+      const spec = OPERATION_SPECS[opId];
       const card = doc.createElement("button");
       card.type = "button";
       card.tabIndex = -1;
-      card.className = "tc-class-card";
-      card.dataset["classOption"] = classId;
+      card.className = "tc-op-card";
+      card.dataset["opId"] = opId;
 
       const accentBar = doc.createElement("div");
       accentBar.className = "tc-class-accent-bar";
       accentBar.style.backgroundColor = spec.accentHex;
 
       const topRow = doc.createElement("div");
-      topRow.className = "tc-class-card-top";
-      const iconBox = doc.createElement("div");
-      iconBox.className = "tc-class-icon-box";
-      iconBox.style.borderColor = spec.accentHex;
-      iconBox.appendChild(buildClassIconSvg(doc, spec));
+      topRow.className = "tc-op-top";
+      const opName = doc.createElement("span");
+      opName.className = "tc-op-code-name";
+      opName.textContent = `${spec.code}: ${spec.name}`;
+      topRow.appendChild(opName);
 
-      const names = doc.createElement("div");
-      names.className = "tc-class-names";
-      const nameEl = doc.createElement("span");
-      nameEl.className = "tc-class-name";
-      nameEl.textContent = spec.name;
-      const mercEl = doc.createElement("span");
-      mercEl.className = "tc-class-merc";
-      mercEl.textContent = spec.mercName;
-      const roleEl = doc.createElement("span");
-      roleEl.className = "tc-class-role";
-      roleEl.style.color = spec.accentHex;
-      roleEl.textContent = spec.roleTag;
-      names.appendChild(nameEl);
-      names.appendChild(mercEl);
-      names.appendChild(roleEl);
-      topRow.appendChild(iconBox);
-      topRow.appendChild(names);
+      const badges = doc.createElement("div");
+      badges.className = "tc-op-badges";
+      const diffTag = doc.createElement("span");
+      diffTag.className = "tc-op-tag";
+      diffTag.style.borderColor = spec.accentHex;
+      diffTag.style.color = spec.accentHex;
+      diffTag.textContent = spec.difficultyTag;
+      const multTag = doc.createElement("span");
+      multTag.className = "tc-op-mult";
+      multTag.textContent = `${formatScoreMultiplier(spec.scoreMult)} SCORE`;
+      badges.appendChild(diffTag);
+      badges.appendChild(multTag);
 
-      const skillBox = doc.createElement("div");
-      skillBox.className = "tc-class-skill-box";
-      const skillHead = doc.createElement("div");
-      skillHead.className = "tc-class-skill-head";
-      const skillNameEl = doc.createElement("span");
-      skillNameEl.className = "tc-class-skill-name";
-      skillNameEl.textContent = spec.skillName;
-      const skillCdEl = doc.createElement("span");
-      skillCdEl.className = "tc-class-skill-cd";
-      skillCdEl.textContent = `${String(spec.skillCooldownSec)}s CD`;
-      skillHead.appendChild(skillNameEl);
-      skillHead.appendChild(skillCdEl);
-      const skillDesc = doc.createElement("div");
-      skillDesc.className = "tc-class-skill-desc";
-      skillDesc.textContent = spec.skillSummary;
-      skillBox.appendChild(skillHead);
-      skillBox.appendChild(skillDesc);
+      const tagline = doc.createElement("div");
+      tagline.className = "tc-op-tagline";
+      tagline.textContent = spec.tagline;
 
-      const statsRow = doc.createElement("div");
-      statsRow.className = "tc-class-stats";
-      const hpChip = doc.createElement("span");
-      hpChip.className = "tc-stat-chip";
-      hpChip.textContent = `HP ${String(spec.maxHp)}`;
-      const bonusChip = doc.createElement("span");
-      bonusChip.className = "tc-stat-chip";
-      bonusChip.textContent = getClassPassiveChip(spec);
-      statsRow.appendChild(hpChip);
-      statsRow.appendChild(bonusChip);
+      const meta = doc.createElement("div");
+      meta.className = "tc-op-meta";
+      const partsWord = spec.startingSpareParts === 1 ? "PART" : "PARTS";
+      meta.textContent = `${String(spec.startingSpareParts)} SPARE ${partsWord} • ${String(spec.extractionDurationSec)}s EXTRACTION`;
 
       card.appendChild(accentBar);
       card.appendChild(topRow);
-      card.appendChild(skillBox);
-      card.appendChild(statsRow);
+      card.appendChild(badges);
+      card.appendChild(tagline);
+      card.appendChild(meta);
 
       this.bindClick(card, () => {
-        this.actions.onSelectClass(classId);
+        this.actions.onSelectOperation(opId);
       });
 
-      grid.appendChild(card);
-      this.titleClassCards.set(classId, card);
+      opGrid.appendChild(card);
+      this.barracksOpCards.set(opId, card);
     }
+    opSection.appendChild(opGrid);
+    frame.appendChild(opSection);
 
-    classSection.appendChild(grid);
-    overlay.appendChild(classSection);
+    // Row 2: Select Commando Class (4 Compact Interactive Cards)
+    const classSection = doc.createElement("div");
+    classSection.className = "tc-terminal-section";
+    classSection.dataset["barracksSection"] = "class";
+    const classHead = doc.createElement("div");
+    classHead.className = "tc-section-head";
+    const classHeadLeft = doc.createElement("span");
+    classHeadLeft.textContent = "02 // SELECT COMMANDO CLASS";
+    const classHeadRight = doc.createElement("span");
+    classHeadRight.textContent = "4 MERCENARY LOADOUTS";
+    classHead.appendChild(classHeadLeft);
+    classHead.appendChild(classHeadRight);
+    classSection.appendChild(classHead);
 
-    // Dynamic Hints Footer
+    const classGrid = doc.createElement("div");
+    classGrid.className = "tc-class-grid";
+    for (const classId of CLASS_ORDER) {
+      const spec = CLASS_SPECS[classId];
+      const { card } = this.buildClassCard(doc, spec, "compact");
+      classGrid.appendChild(card);
+      this.barracksClassCards.set(classId, card);
+    }
+    classSection.appendChild(classGrid);
+    frame.appendChild(classSection);
+
+    // Row 3: Primary Deploy CTA Button
+    const deployRow = doc.createElement("div");
+    deployRow.className = "tc-barracks-deploy-row";
+    const deployBtn = doc.createElement("button");
+    deployBtn.type = "button";
+    deployBtn.tabIndex = -1;
+    deployBtn.className = "tc-btn primary tc-deploy-btn";
+    deployBtn.dataset["action"] = "deploy-mission";
+    deployBtn.textContent = "DEPLOY ON OPERATION";
+    this.bindClick(deployBtn, () => {
+      this.actions.onDeployMission();
+    });
+    deployRow.appendChild(deployBtn);
+    frame.appendChild(deployRow);
+
+    overlay.appendChild(frame);
+
     const hints = doc.createElement("div");
     hints.className = "tc-hints-footer";
-    hints.dataset["titleField"] = "hints";
+    hints.dataset["barracksField"] = "hints";
     overlay.appendChild(hints);
 
-    return { overlay, bestTop, bestSub, classSection, hints };
+    return { overlay, bestTop, bestSub, opSection, classSection, deployBtn, hints };
+  }
+
+  private buildLockerOverlay(doc: Document) {
+    const overlay = doc.createElement("div");
+    overlay.className = "tc-overlay tc-locker-overlay";
+    overlay.dataset["overlay"] = "locker";
+
+    const frame = doc.createElement("div");
+    frame.className = "tc-locker-frame";
+
+    const header = doc.createElement("div");
+    header.className = "tc-locker-header";
+    const titleWrap = doc.createElement("div");
+    const kicker = doc.createElement("div");
+    kicker.className = "tc-barracks-kicker";
+    kicker.textContent = "LEON'S RIDGE OUTPOST • LIVE LOADOUT SWAP";
+    const title = doc.createElement("h2");
+    title.className = "tc-locker-title";
+    title.textContent = "ARMORY // CLASS LOCKER";
+    const sub = doc.createElement("div");
+    sub.className = "tc-locker-sub";
+    sub.textContent =
+      "SELECT A MERCENARY CLASS TO SWAP IMMEDIATELY & TEST SKILLS ON THE FIRING RANGE";
+    titleWrap.appendChild(kicker);
+    titleWrap.appendChild(title);
+    titleWrap.appendChild(sub);
+
+    const closeBtn = doc.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.tabIndex = -1;
+    closeBtn.className = "tc-close-btn";
+    closeBtn.dataset["action"] = "close-locker";
+    closeBtn.textContent = "CLOSE";
+    this.bindClick(closeBtn, () => {
+      this.actions.onCloseHubModal();
+    });
+
+    header.appendChild(titleWrap);
+    header.appendChild(closeBtn);
+    frame.appendChild(header);
+
+    const grid = doc.createElement("div");
+    grid.className = "tc-class-grid";
+    for (const classId of CLASS_ORDER) {
+      const spec = CLASS_SPECS[classId];
+      const { card, equippedPill } = this.buildClassCard(doc, spec, "locker");
+      grid.appendChild(card);
+      this.lockerClassCards.set(classId, card);
+      if (equippedPill) {
+        this.lockerEquippedPills.set(classId, equippedPill);
+      }
+    }
+    frame.appendChild(grid);
+    overlay.appendChild(frame);
+
+    const hints = doc.createElement("div");
+    hints.className = "tc-hints-footer";
+    hints.dataset["lockerField"] = "hints";
+    overlay.appendChild(hints);
+
+    return { overlay, hints };
   }
 
   private buildPauseOverlay(doc: Document) {
@@ -3295,7 +4072,7 @@ export class ToxicCommandoHud {
     const actionsRow = doc.createElement("div");
     actionsRow.className = "tc-pause-actions";
     const pauseDefs: readonly {
-      readonly action: "resume" | "restart" | "launcher";
+      readonly action: "resume" | "restart" | "hub" | "launcher";
       readonly label: string;
       readonly primary?: boolean;
       readonly fn: () => void;
@@ -3310,9 +4087,16 @@ export class ToxicCommandoHud {
       },
       {
         action: "restart",
-        label: "RESTART MISSION",
+        label: "RETRY OPERATION",
         fn: () => {
           this.actions.onRestart();
+        },
+      },
+      {
+        action: "hub",
+        label: "RETURN TO OUTPOST HUB",
+        fn: () => {
+          this.actions.onReturnToHub();
         },
       },
       {
@@ -3337,7 +4121,7 @@ export class ToxicCommandoHud {
     }
     overlay.appendChild(actionsRow);
 
-    return { overlay, sub, ctrlList, tipList };
+    return { overlay, title, sub, ctrlList, tipList };
   }
 
   private buildGameOverOverlay(doc: Document) {
@@ -3416,24 +4200,24 @@ export class ToxicCommandoHud {
     const actionsRow = doc.createElement("div");
     actionsRow.className = "tc-go-actions";
     const goDefs: readonly {
-      readonly action: "retry" | "title" | "launcher";
+      readonly action: "retry" | "hub" | "launcher";
       readonly label: string;
       readonly primary?: boolean;
       readonly fn: () => void;
     }[] = [
       {
         action: "retry",
-        label: "PLAY AGAIN",
+        label: "RETRY OPERATION",
         primary: true,
         fn: () => {
           this.actions.onRestart();
         },
       },
       {
-        action: "title",
-        label: "SQUAD SELECT",
+        action: "hub",
+        label: "RETURN TO OUTPOST HUB",
         fn: () => {
-          this.actions.onReturnToTitle();
+          this.actions.onReturnToHub();
         },
       },
       {
@@ -3512,7 +4296,7 @@ export class ToxicCommandoHud {
 
     const loadingState = snapshot.loading?.active === true ? snapshot.loading : null;
     const isLoading = loadingState !== null;
-    this.updateOverlayVisibility(snapshot.mode, snapshot.isPaused, isLoading);
+    this.updateOverlayVisibility(snapshot.mode, snapshot.hubModal, snapshot.isPaused, isLoading);
 
     if (loadingState) {
       this.updateLoadingOverlay(loadingState, snapshot.inputMode, useXbox);
@@ -3520,17 +4304,29 @@ export class ToxicCommandoHud {
       return;
     }
 
-    if (snapshot.mode === "title") {
-      this.updateTitleOverlay(snapshot, useXbox);
+    if (snapshot.isPaused && (snapshot.mode === "playing" || snapshot.mode === "hub")) {
       this.clearPlayingVignettes();
+      this.updatePauseOverlay(snapshot, useXbox);
+      return;
+    }
+
+    if (snapshot.mode === "hub") {
+      if (snapshot.hubModal === "barracks") {
+        this.clearPlayingVignettes();
+        this.updateBarracksOverlay(snapshot, useXbox);
+        return;
+      }
+      if (snapshot.hubModal === "locker") {
+        this.clearPlayingVignettes();
+        this.updateLockerOverlay(snapshot, useXbox);
+        return;
+      }
+      this.updateHubLiveHud(snapshot, useXbox);
       return;
     }
 
     if (snapshot.mode === "playing") {
       this.updatePlayingHud(snapshot, useXbox);
-      if (snapshot.isPaused) {
-        this.updatePauseOverlay(snapshot, useXbox);
-      }
       return;
     }
 
@@ -3538,32 +4334,83 @@ export class ToxicCommandoHud {
     this.updateGameOverOverlay(snapshot, useXbox);
   }
 
-  private updateOverlayVisibility(mode: GameMode, isPaused: boolean, isLoading: boolean): void {
+  private updateOverlayVisibility(
+    mode: GameMode,
+    hubModal: HubModalKind,
+    isPaused: boolean,
+    isLoading: boolean,
+  ): void {
     if (
       mode === this.lastOverlayMode &&
+      hubModal === this.lastOverlayHubModal &&
       isPaused === this.lastOverlayPaused &&
       isLoading === this.lastOverlayLoading
     ) {
       return;
     }
     this.lastOverlayMode = mode;
+    this.lastOverlayHubModal = hubModal;
     this.lastOverlayPaused = isPaused;
     this.lastOverlayLoading = isLoading;
 
     const showLoading = isLoading;
-    const showTitle = !isLoading && mode === "title";
-    const showPlaying = !isLoading && mode === "playing" && !isPaused;
-    const showPaused = !isLoading && mode === "playing" && isPaused;
+    const showPaused = !isLoading && isPaused && (mode === "playing" || mode === "hub");
+    const showBarracks = !isLoading && !isPaused && mode === "hub" && hubModal === "barracks";
+    const showLocker = !isLoading && !isPaused && mode === "hub" && hubModal === "locker";
+    const isHubLive = !isLoading && !isPaused && mode === "hub" && hubModal === "none";
+    const isPlayingLive = !isLoading && !isPaused && mode === "playing";
+    const showLiveHud = isHubLive || isPlayingLive;
     const showGameOver = !isLoading && (mode === "victory" || mode === "defeat");
 
     this.loadingOverlayEl?.classList.toggle("visible", showLoading);
-    this.titleOverlayEl?.classList.toggle("visible", showTitle);
-    this.playingHudEl?.classList.toggle("visible", showPlaying);
+    this.barracksOverlayEl?.classList.toggle("visible", showBarracks);
+    this.lockerOverlayEl?.classList.toggle("visible", showLocker);
+    this.playingHudEl?.classList.toggle("visible", showLiveHud);
+    this.playingHudEl?.classList.toggle("hub-mode", isHubLive);
     this.pauseOverlayEl?.classList.toggle("visible", showPaused);
     this.gameOverOverlayEl?.classList.toggle("visible", showGameOver);
 
+    // Toggle Hub vs Mission top-chrome cards cleanly
+    this.hubBannerEl?.classList.toggle("visible", isHubLive);
+    if (!isHubLive) {
+      this.rangeBadgeEl?.classList.toggle("visible", false);
+      this.lastRangeHits = -1;
+      this.lastRangeHeadshots = -1;
+    }
+    this.scoreStripEl?.classList.toggle("hidden", !isPlayingLive);
+    this.sparePartsBadgeEl?.classList.toggle("hidden", !isPlayingLive);
+    this.objCardEl?.classList.toggle("hidden", !isPlayingLive);
+
+    if (!isPlayingLive) {
+      this.hideMissionOnlyBars();
+    }
+
     if (this.crosshairEl) {
-      this.crosshairEl.style.display = showPlaying && !showPaused ? "block" : "none";
+      this.crosshairEl.style.display = showLiveHud ? "block" : "none";
+    }
+  }
+
+  private hideMissionOnlyBars(): void {
+    if (this.lastGateVisible !== false) {
+      this.lastGateVisible = false;
+      this.lastGatePct = 0;
+      this.gateProgressEl?.classList.toggle("visible", false);
+    }
+    if (this.lastBossVisible !== false) {
+      this.lastBossVisible = false;
+      this.bossBarEl?.classList.toggle("visible", false);
+    }
+    if (this.lastBossTelegraph !== "none") {
+      this.lastBossTelegraph = "none";
+      if (this.bossTelegraphEl) {
+        this.bossTelegraphEl.classList.toggle("visible", false);
+        this.bossTelegraphEl.dataset["telegraphKind"] = "none";
+        this.bossTelegraphEl.textContent = "";
+      }
+    }
+    if (this.lastExtractVisible !== false) {
+      this.lastExtractVisible = false;
+      this.extractBarEl?.classList.toggle("visible", false);
     }
   }
 
@@ -3644,64 +4491,195 @@ export class ToxicCommandoHud {
     }
   }
 
-  private updateTitleOverlay(snapshot: ToxicHudSnapshot, useXbox: boolean): void {
+  private updateHubLiveHud(snapshot: ToxicHudSnapshot, useXbox: boolean): void {
+    if (snapshot.operationId !== this.lastHubOpId) {
+      this.lastHubOpId = snapshot.operationId;
+      const opSpec = OPERATION_SPECS[snapshot.operationId];
+      if (this.hubOpChipEl) {
+        this.hubOpChipEl.textContent = `${opSpec.code}: ${opSpec.name}`;
+        this.hubOpChipEl.style.borderColor = opSpec.accentHex;
+        this.hubOpChipEl.style.color = opSpec.accentHex;
+      }
+    }
+
+    const safeHits = Math.max(
+      0,
+      Math.floor(Number.isFinite(snapshot.rangeHits) ? snapshot.rangeHits : 0),
+    );
+    const safeHeads = Math.max(
+      0,
+      Math.floor(Number.isFinite(snapshot.rangeHeadshots) ? snapshot.rangeHeadshots : 0),
+    );
+    if (safeHits !== this.lastRangeHits || safeHeads !== this.lastRangeHeadshots) {
+      this.lastRangeHits = safeHits;
+      this.lastRangeHeadshots = safeHeads;
+      this.rangeBadgeEl?.classList.toggle("visible", safeHits > 0);
+      if (this.rangeStatsEl) {
+        this.rangeStatsEl.textContent = `HITS: ${String(safeHits)} • HEADSHOTS: ${String(safeHeads)}`;
+      }
+    }
+
+    this.updateLiveHudCommon(snapshot, useXbox);
+  }
+
+  private updateBarracksOverlay(snapshot: ToxicHudSnapshot, useXbox: boolean): void {
     const p = snapshot.progress;
     if (
-      p.bestScore !== this.lastTitleBestScore ||
-      p.bestRank !== this.lastTitleBestRank ||
-      p.totalKills !== this.lastTitleTotalKills ||
-      p.missionsCompleted !== this.lastTitleMissionsCompleted
+      p.bestScore !== this.lastBarracksBestScore ||
+      p.bestRank !== this.lastBarracksBestRank ||
+      p.totalKills !== this.lastBarracksTotalKills ||
+      p.missionsCompleted !== this.lastBarracksMissionsCompleted
     ) {
-      this.lastTitleBestScore = p.bestScore;
-      this.lastTitleBestRank = p.bestRank;
-      this.lastTitleTotalKills = p.totalKills;
-      this.lastTitleMissionsCompleted = p.missionsCompleted;
-      if (this.titleBestTopEl) {
+      this.lastBarracksBestScore = p.bestScore;
+      this.lastBarracksBestRank = p.bestRank;
+      this.lastBarracksTotalKills = p.totalKills;
+      this.lastBarracksMissionsCompleted = p.missionsCompleted;
+      if (this.barracksBestTopEl) {
         const rankLabel = p.bestRank ? `RANK ${p.bestRank}` : "UNRANKED";
-        this.titleBestTopEl.textContent = `BEST ${String(p.bestScore)} PTS • ${rankLabel}`;
+        this.barracksBestTopEl.textContent = `BEST ${String(p.bestScore)} PTS • ${rankLabel}`;
       }
-      if (this.titleBestSubEl) {
-        this.titleBestSubEl.textContent = `${String(p.totalKills)} KILLS • ${String(p.missionsCompleted)} CLEARED`;
+      if (this.barracksBestSubEl) {
+        this.barracksBestSubEl.textContent = `${String(p.totalKills)} KILLS • ${String(p.missionsCompleted)} CLEARED`;
       }
     }
 
-    if (snapshot.classId !== this.lastTitleClassId || snapshot.focusIndex !== this.lastTitleFocus) {
-      this.lastTitleClassId = snapshot.classId;
-      this.lastTitleFocus = snapshot.focusIndex;
+    if (
+      snapshot.operationId !== this.lastBarracksOpId ||
+      snapshot.classId !== this.lastBarracksClassId ||
+      snapshot.barracksFocusSection !== this.lastBarracksFocusSection ||
+      snapshot.focusIndex !== this.lastBarracksFocusIndex
+    ) {
+      this.lastBarracksOpId = snapshot.operationId;
+      this.lastBarracksClassId = snapshot.classId;
+      this.lastBarracksFocusSection = snapshot.barracksFocusSection;
+      this.lastBarracksFocusIndex = snapshot.focusIndex;
 
-      for (const [id, btn] of this.titleClassCards) {
-        const spec = CLASS_SPECS[id];
-        const isSelected = id === snapshot.classId;
+      const isOpSection = snapshot.barracksFocusSection === "operation";
+      const isClassSection = snapshot.barracksFocusSection === "class";
+      const isDeploySection = snapshot.barracksFocusSection === "deploy";
+
+      this.barracksOpSectionEl?.classList.toggle("focused", isOpSection);
+      this.barracksClassSectionEl?.classList.toggle("focused", isClassSection);
+
+      const focusedOpIdx = clampIndex(snapshot.focusIndex, OPERATION_ORDER.length);
+      for (let i = 0; i < OPERATION_ORDER.length; i += 1) {
+        const opId = OPERATION_ORDER[i];
+        if (!opId) continue;
+        const btn = this.barracksOpCards.get(opId);
+        if (!btn) continue;
+        const spec = OPERATION_SPECS[opId];
+        const isSelected = opId === snapshot.operationId;
+        const isFocused = isOpSection && i === focusedOpIdx;
         btn.classList.toggle("selected", isSelected);
         btn.style.borderColor = isSelected ? spec.accentHex : "";
-        btn.classList.toggle("tc-focus-ring", isSelected);
+        btn.classList.toggle("tc-focus-ring", isFocused);
       }
 
-      this.titleClassSectionEl?.classList.toggle("focused", true);
+      const focusedClassIdx = clampIndex(snapshot.focusIndex, CLASS_ORDER.length);
+      for (let i = 0; i < CLASS_ORDER.length; i += 1) {
+        const classId = CLASS_ORDER[i];
+        if (!classId) continue;
+        const btn = this.barracksClassCards.get(classId);
+        if (!btn) continue;
+        const spec = CLASS_SPECS[classId];
+        const isSelected = classId === snapshot.classId;
+        const isFocused = isClassSection && i === focusedClassIdx;
+        btn.classList.toggle("selected", isSelected);
+        btn.style.borderColor = isSelected ? spec.accentHex : "";
+        btn.classList.toggle("tc-focus-ring", isFocused);
+      }
+
+      if (this.barracksDeployBtnEl) {
+        this.barracksDeployBtnEl.classList.toggle("selected", isDeploySection);
+        this.barracksDeployBtnEl.classList.toggle("tc-focus-ring", isDeploySection);
+      }
     }
 
-    if (this.titleHintsEl && this.lastTitleHintMode !== snapshot.inputMode) {
-      this.lastTitleHintMode = snapshot.inputMode;
-      const doc = this.titleHintsEl.ownerDocument;
-      this.titleHintsEl.textContent = "";
+    if (this.barracksHintsEl && this.lastBarracksHintMode !== snapshot.inputMode) {
+      this.lastBarracksHintMode = snapshot.inputMode;
+      const doc = this.barracksHintsEl.ownerDocument;
+      this.barracksHintsEl.textContent = "";
       if (useXbox) {
         appendInlineHintElements(
           doc,
-          this.titleHintsEl,
+          this.barracksHintsEl,
           [
-            { glyph: "DPAD" },
-            " / ",
             { glyph: "LS" },
-            " Pick Class   •   ",
+            " / ",
+            { glyph: "DPAD" },
+            " Navigate   •   ",
             { glyph: "A" },
-            " Deploy Squad   •   ",
+            " Select / Deploy   •   ",
             { glyph: "B" },
-            " Launcher",
+            " Close Terminal",
           ],
           { sizePx: 18, inline: true },
         );
       } else {
-        this.appendKeyboardHintParts(doc, this.titleHintsEl, [
+        this.appendKeyboardHintParts(doc, this.barracksHintsEl, [
+          { key: "W A S D" },
+          " / ",
+          { key: "Arrows" },
+          " Navigate   •   ",
+          { key: "Enter" },
+          " / ",
+          { key: "Click" },
+          " Select / Deploy   •   ",
+          { key: "Esc" },
+          " Close Terminal",
+        ]);
+      }
+    }
+  }
+
+  private updateLockerOverlay(snapshot: ToxicHudSnapshot, useXbox: boolean): void {
+    if (
+      snapshot.classId !== this.lastLockerClassId ||
+      snapshot.focusIndex !== this.lastLockerFocusIndex
+    ) {
+      this.lastLockerClassId = snapshot.classId;
+      this.lastLockerFocusIndex = snapshot.focusIndex;
+
+      const focusedIdx = clampIndex(snapshot.focusIndex, CLASS_ORDER.length);
+      for (let i = 0; i < CLASS_ORDER.length; i += 1) {
+        const classId = CLASS_ORDER[i];
+        if (!classId) continue;
+        const btn = this.lockerClassCards.get(classId);
+        const equipped = this.lockerEquippedPills.get(classId);
+        const spec = CLASS_SPECS[classId];
+        const isSelected = classId === snapshot.classId;
+        const isFocused = i === focusedIdx;
+        if (btn) {
+          btn.classList.toggle("selected", isSelected);
+          btn.style.borderColor = isSelected ? spec.accentHex : "";
+          btn.classList.toggle("tc-focus-ring", isFocused);
+        }
+        equipped?.classList.toggle("visible", isSelected);
+      }
+    }
+
+    if (this.lockerHintsEl && this.lastLockerHintMode !== snapshot.inputMode) {
+      this.lastLockerHintMode = snapshot.inputMode;
+      const doc = this.lockerHintsEl.ownerDocument;
+      this.lockerHintsEl.textContent = "";
+      if (useXbox) {
+        appendInlineHintElements(
+          doc,
+          this.lockerHintsEl,
+          [
+            { glyph: "LS" },
+            " / ",
+            { glyph: "DPAD" },
+            " Pick Class   •   ",
+            { glyph: "A" },
+            " Equip & Close   •   ",
+            { glyph: "B" },
+            " Back to Outpost",
+          ],
+          { sizePx: 18, inline: true },
+        );
+      } else {
+        this.appendKeyboardHintParts(doc, this.lockerHintsEl, [
           { key: "A / D" },
           " / ",
           { key: "Arrows" },
@@ -3709,71 +4687,15 @@ export class ToxicCommandoHud {
           { key: "Enter" },
           " / ",
           { key: "Click" },
-          " Deploy Squad   •   ",
+          " Equip & Close   •   ",
           { key: "Esc" },
-          " Launcher",
+          " Back to Outpost",
         ]);
       }
     }
   }
 
   private updatePlayingHud(snapshot: ToxicHudSnapshot, useXbox: boolean): void {
-    // Damage & Sludge Vignettes
-    const dmgBucket = Math.min(20, Math.round(Math.max(0, snapshot.damageFlashSec) * 60));
-    if (dmgBucket !== this.lastDamageBucket) {
-      this.lastDamageBucket = dmgBucket;
-      if (this.damageVignetteEl) {
-        const opacity = Math.min(1, dmgBucket / 20);
-        this.damageVignetteEl.style.opacity = opacity > 0 ? opacity.toFixed(2) : "0";
-      }
-    }
-
-    const sludgeBucket = Math.min(10, Math.round(Math.max(0, snapshot.sludgeContamination) / 10));
-    if (sludgeBucket !== this.lastSludgeBucket) {
-      this.lastSludgeBucket = sludgeBucket;
-      if (this.sludgeVignetteEl) {
-        const opacity = (sludgeBucket / 10) * 0.75;
-        this.sludgeVignetteEl.style.opacity = opacity > 0 ? opacity.toFixed(2) : "0";
-      }
-    }
-
-    // Screen-Edge Blood Spatter (quantized updates — zero per-frame DOM churn)
-    const rawBlood = snapshot.screenBloodIntensity ?? 0;
-    const safeBlood = Number.isFinite(rawBlood) ? Math.max(0, Math.min(1, rawBlood)) : 0;
-    const bloodBucket = snapshot.isPaused ? 0 : Math.min(25, Math.round(safeBlood * 25));
-    const rawSeed = snapshot.screenBloodSeed ?? 0;
-    const bloodSeed = Number.isFinite(rawSeed) ? Math.max(0, Math.floor(rawSeed)) : 0;
-    if (
-      bloodBucket !== this.lastBloodBucket ||
-      (bloodBucket > 0 && bloodSeed !== this.lastBloodSeed)
-    ) {
-      this.lastBloodBucket = bloodBucket;
-      this.lastBloodSeed = bloodSeed;
-      if (this.bloodSpatterEl) {
-        const opacity = Math.min(0.92, (bloodBucket / 25) * 0.92);
-        this.bloodSpatterEl.style.opacity = opacity > 0 ? opacity.toFixed(2) : "0";
-        this.bloodSpatterEl.dataset["bloodSeed"] = String(bloodSeed);
-      }
-      const clusterCount = this.bloodClusterEls.length;
-      if (clusterCount > 0) {
-        const activeCount =
-          bloodBucket <= 0
-            ? 0
-            : bloodBucket >= 19
-              ? 4
-              : bloodBucket >= 13
-                ? 3
-                : bloodBucket >= 7
-                  ? 2
-                  : 1;
-        const baseIdx = bloodSeed % clusterCount;
-        for (let i = 0; i < clusterCount; i += 1) {
-          const offset = (i - baseIdx + clusterCount) % clusterCount;
-          this.bloodClusterEls[i]?.classList.toggle("active", offset < activeCount);
-        }
-      }
-    }
-
     // Top-Left Score Strip
     const elapsedFloor = Math.floor(Math.max(0, snapshot.stats.elapsedSec));
     if (snapshot.score !== this.lastScore) {
@@ -3793,23 +4715,17 @@ export class ToxicCommandoHud {
       if (this.timeValEl) this.timeValEl.textContent = formatMissionTime(elapsedFloor);
     }
 
-    // Radio / Toast Banner (cleanly cleared when null)
-    const hasRadio = snapshot.radio !== null;
-    const radioSpeaker = snapshot.radio ? snapshot.radio.speaker : "";
-    const radioText = snapshot.radio ? snapshot.radio.text : "";
-    if (
-      hasRadio !== this.lastRadioPresent ||
-      radioSpeaker !== this.lastRadioSpeaker ||
-      radioText !== this.lastRadioText
-    ) {
-      this.lastRadioPresent = hasRadio;
-      this.lastRadioSpeaker = radioSpeaker;
-      this.lastRadioText = radioText;
-      if (this.radioBannerEl) {
-        this.radioBannerEl.classList.toggle("visible", hasRadio);
+    // Spare Parts Badge
+    const safeParts = Math.max(
+      0,
+      Math.floor(Number.isFinite(snapshot.spareParts) ? snapshot.spareParts : 0),
+    );
+    if (safeParts !== this.lastSpareParts) {
+      this.lastSpareParts = safeParts;
+      if (this.sparePartsValEl) {
+        this.sparePartsValEl.textContent = `SPARE PARTS: ${String(safeParts)}`;
       }
-      if (this.radioSpeakerEl) this.radioSpeakerEl.textContent = radioSpeaker;
-      if (this.radioTextEl) this.radioTextEl.textContent = radioText;
+      this.sparePartsBadgeEl?.classList.toggle("empty", safeParts <= 0);
     }
 
     // Top-Center Objective & Stage (decoupled from compass bearing so mouse look never rewrites text)
@@ -3892,6 +4808,17 @@ export class ToxicCommandoHud {
       }
     }
 
+    // Slob Boss Attack Telegraph Warning Banner
+    if (snapshot.bossTelegraph !== this.lastBossTelegraph) {
+      this.lastBossTelegraph = snapshot.bossTelegraph;
+      const showTelegraph = snapshot.bossTelegraph !== "none";
+      if (this.bossTelegraphEl) {
+        this.bossTelegraphEl.classList.toggle("visible", showTelegraph);
+        this.bossTelegraphEl.dataset["telegraphKind"] = snapshot.bossTelegraph;
+        this.bossTelegraphEl.textContent = getBossTelegraphText(snapshot.bossTelegraph);
+      }
+    }
+
     // Extraction Holdout Bar
     const showExtract = snapshot.stage === "extraction";
     const extRemainCeil = Math.ceil(Math.max(0, snapshot.extractionRemainingSec));
@@ -3934,6 +4861,85 @@ export class ToxicCommandoHud {
           this.extractFillEl.style.transform = `scaleX(${(extProgressPct / 100).toFixed(2)})`;
         }
       }
+    }
+
+    this.updateLiveHudCommon(snapshot, useXbox);
+  }
+
+  private updateLiveHudCommon(snapshot: ToxicHudSnapshot, useXbox: boolean): void {
+    // Damage & Sludge Vignettes
+    const dmgBucket = Math.min(20, Math.round(Math.max(0, snapshot.damageFlashSec) * 60));
+    if (dmgBucket !== this.lastDamageBucket) {
+      this.lastDamageBucket = dmgBucket;
+      if (this.damageVignetteEl) {
+        const opacity = Math.min(1, dmgBucket / 20);
+        this.damageVignetteEl.style.opacity = opacity > 0 ? opacity.toFixed(2) : "0";
+      }
+    }
+
+    const sludgeBucket = Math.min(10, Math.round(Math.max(0, snapshot.sludgeContamination) / 10));
+    if (sludgeBucket !== this.lastSludgeBucket) {
+      this.lastSludgeBucket = sludgeBucket;
+      if (this.sludgeVignetteEl) {
+        const opacity = (sludgeBucket / 10) * 0.75;
+        this.sludgeVignetteEl.style.opacity = opacity > 0 ? opacity.toFixed(2) : "0";
+      }
+    }
+
+    // Screen-Edge Blood Spatter (quantized updates — zero per-frame DOM churn)
+    const rawBlood = snapshot.screenBloodIntensity ?? 0;
+    const safeBlood = Number.isFinite(rawBlood) ? Math.max(0, Math.min(1, rawBlood)) : 0;
+    const bloodBucket = snapshot.isPaused ? 0 : Math.min(25, Math.round(safeBlood * 25));
+    const rawSeed = snapshot.screenBloodSeed ?? 0;
+    const bloodSeed = Number.isFinite(rawSeed) ? Math.max(0, Math.floor(rawSeed)) : 0;
+    if (
+      bloodBucket !== this.lastBloodBucket ||
+      (bloodBucket > 0 && bloodSeed !== this.lastBloodSeed)
+    ) {
+      this.lastBloodBucket = bloodBucket;
+      this.lastBloodSeed = bloodSeed;
+      if (this.bloodSpatterEl) {
+        const opacity = Math.min(0.92, (bloodBucket / 25) * 0.92);
+        this.bloodSpatterEl.style.opacity = opacity > 0 ? opacity.toFixed(2) : "0";
+        this.bloodSpatterEl.dataset["bloodSeed"] = String(bloodSeed);
+      }
+      const clusterCount = this.bloodClusterEls.length;
+      if (clusterCount > 0) {
+        const activeCount =
+          bloodBucket <= 0
+            ? 0
+            : bloodBucket >= 19
+              ? 4
+              : bloodBucket >= 13
+                ? 3
+                : bloodBucket >= 7
+                  ? 2
+                  : 1;
+        const baseIdx = bloodSeed % clusterCount;
+        for (let i = 0; i < clusterCount; i += 1) {
+          const offset = (i - baseIdx + clusterCount) % clusterCount;
+          this.bloodClusterEls[i]?.classList.toggle("active", offset < activeCount);
+        }
+      }
+    }
+
+    // Radio / Toast Banner (cleanly cleared when null)
+    const hasRadio = snapshot.radio !== null;
+    const radioSpeaker = snapshot.radio ? snapshot.radio.speaker : "";
+    const radioText = snapshot.radio ? snapshot.radio.text : "";
+    if (
+      hasRadio !== this.lastRadioPresent ||
+      radioSpeaker !== this.lastRadioSpeaker ||
+      radioText !== this.lastRadioText
+    ) {
+      this.lastRadioPresent = hasRadio;
+      this.lastRadioSpeaker = radioSpeaker;
+      this.lastRadioText = radioText;
+      if (this.radioBannerEl) {
+        this.radioBannerEl.classList.toggle("visible", hasRadio);
+      }
+      if (this.radioSpeakerEl) this.radioSpeakerEl.textContent = radioSpeaker;
+      if (this.radioTextEl) this.radioTextEl.textContent = radioText;
     }
 
     // Center Crosshair & Hitmarker
@@ -3988,12 +4994,18 @@ export class ToxicCommandoHud {
         this.promptPillEl.textContent = "";
         if (snapshot.prompt) {
           const binding = getPromptBinding(snapshot.prompt.kind);
-          this.promptPillEl.classList.toggle("winch", binding.isWinch);
+          this.promptPillEl.classList.toggle("winch", binding.variant === "winch");
+          this.promptPillEl.classList.toggle("hub", binding.variant === "hub");
+          this.promptPillEl.classList.toggle("fortification", binding.variant === "fortification");
           const doc = this.promptPillEl.ownerDocument;
           appendBindingBadge(doc, this.promptPillEl, useXbox, binding.glyph, binding.keyLabel, 20);
           const lbl = doc.createElement("span");
           lbl.textContent = snapshot.prompt.label;
           this.promptPillEl.appendChild(lbl);
+        } else {
+          this.promptPillEl.classList.toggle("winch", false);
+          this.promptPillEl.classList.toggle("hub", false);
+          this.promptPillEl.classList.toggle("fortification", false);
         }
       }
     }
@@ -4315,12 +5327,27 @@ export class ToxicCommandoHud {
   }
 
   private updatePauseOverlay(snapshot: ToxicHudSnapshot, useXbox: boolean): void {
-    if (snapshot.classId !== this.lastPauseClassId || snapshot.stage !== this.lastPauseStage) {
+    if (
+      snapshot.mode !== this.lastPauseMode ||
+      snapshot.operationId !== this.lastPauseOpId ||
+      snapshot.classId !== this.lastPauseClassId ||
+      snapshot.stage !== this.lastPauseStage
+    ) {
+      this.lastPauseMode = snapshot.mode;
+      this.lastPauseOpId = snapshot.operationId;
       this.lastPauseClassId = snapshot.classId;
       this.lastPauseStage = snapshot.stage;
       const spec = CLASS_SPECS[snapshot.classId];
+      const opSpec = OPERATION_SPECS[snapshot.operationId];
+      if (this.pauseTitleEl) {
+        this.pauseTitleEl.textContent =
+          snapshot.mode === "hub" ? "OUTPOST PAUSED" : "MISSION PAUSED";
+      }
       if (this.pauseSubEl) {
-        this.pauseSubEl.textContent = `${spec.mercName.toUpperCase()} (${spec.name.toUpperCase()}) • ${getStageTagText(snapshot.stage)}`;
+        this.pauseSubEl.textContent =
+          snapshot.mode === "hub"
+            ? `OUTPOST HUB • LEON'S RIDGE • ${spec.mercName.toUpperCase()} (${spec.name.toUpperCase()})`
+            : `${opSpec.code}: ${opSpec.name} • ${spec.mercName.toUpperCase()} (${spec.name.toUpperCase()}) • ${getStageTagText(snapshot.stage)}`;
       }
     }
 
@@ -4426,6 +5453,7 @@ export class ToxicCommandoHud {
 
     if (
       snapshot.mode !== this.lastGoMode ||
+      snapshot.operationId !== this.lastGoOpId ||
       snapshot.classId !== this.lastGoClassId ||
       snapshot.rank !== this.lastGoRank ||
       snapshot.score !== this.lastGoScore ||
@@ -4439,6 +5467,7 @@ export class ToxicCommandoHud {
       damageRounded !== this.lastGoDamageTaken
     ) {
       this.lastGoMode = snapshot.mode;
+      this.lastGoOpId = snapshot.operationId;
       this.lastGoClassId = snapshot.classId;
       this.lastGoRank = snapshot.rank;
       this.lastGoScore = snapshot.score;
@@ -4452,15 +5481,16 @@ export class ToxicCommandoHud {
       this.lastGoDamageTaken = damageRounded;
 
       const isVictory = snapshot.mode === "victory";
+      const spec = CLASS_SPECS[snapshot.classId];
+      const opSpec = OPERATION_SPECS[snapshot.operationId];
       this.gameOverCardEl?.classList.toggle("defeat", !isVictory);
       if (this.gameOverTitleEl) {
         this.gameOverTitleEl.textContent = isVictory ? "MISSION COMPLETE" : "SQUAD OVERRUN";
       }
       if (this.gameOverSubEl) {
-        const spec = CLASS_SPECS[snapshot.classId];
         this.gameOverSubEl.textContent = isVictory
-          ? `EXTRACTION SUCCESSFUL • ${spec.mercName.toUpperCase()} (${spec.name.toUpperCase()})`
-          : `THE SLUDGE HORDE PREVAILED • REDEPLOY & PURGE THE VALLEY`;
+          ? `${opSpec.code}: ${opSpec.name} • EXTRACTION SUCCESSFUL • ${spec.mercName.toUpperCase()} (${spec.name.toUpperCase()})`
+          : `${opSpec.code}: ${opSpec.name} • THE SLUDGE HORDE PREVAILED • REDEPLOY FROM OUTPOST`;
       }
       if (this.gameOverRankEl) {
         const rank: MissionRank = snapshot.rank;
@@ -4517,7 +5547,7 @@ export class ToxicCommandoHud {
             { glyph: "A" },
             " Confirm   •   ",
             { glyph: "B" },
-            " Launcher",
+            " Outpost Hub",
           ],
           { sizePx: 18, inline: true },
         );
@@ -4530,7 +5560,7 @@ export class ToxicCommandoHud {
           { key: "Click" },
           " Confirm   •   ",
           { key: "Esc" },
-          " Launcher",
+          " Outpost Hub",
         ]);
       }
     }

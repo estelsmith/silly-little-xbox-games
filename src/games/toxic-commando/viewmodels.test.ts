@@ -1,0 +1,749 @@
+import { AssetContainer } from "@babylonjs/core/assetContainer";
+import { UniversalCamera } from "@babylonjs/core/Cameras/universalCamera";
+import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
+import { Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
+import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
+import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
+import { Scene } from "@babylonjs/core/scene";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
+import { ToxicModelCatalog } from "./modelCatalog.ts";
+import type { GameMode, HubModalKind, PlayerSimState, WeaponId } from "./types.ts";
+import { ToxicViewmodelRenderer, type ViewmodelMotionInput } from "./viewmodels.ts";
+import { sampleTerrainHeight } from "./worldData.ts";
+
+interface MutableTestSim {
+  worldRevision: number;
+  mode: GameMode;
+  hubModal?: HubModalKind;
+  visualTimeSec: number;
+  player: PlayerSimState;
+}
+
+function createTestSim(overrides?: Partial<MutableTestSim>): MutableTestSim {
+  return {
+    worldRevision: 1,
+    mode: "playing",
+    hubModal: "none",
+    visualTimeSec: 0,
+    player: {
+      x: 0,
+      y: 2.4,
+      z: -70,
+      vy: 0,
+      yaw: 0,
+      pitch: 0,
+      hp: 100,
+      maxHp: 100,
+      sludgeContamination: 0,
+      inMud: false,
+      inVehicle: false,
+      activeWeapon: "assault-rifle",
+      ammo: {
+        "assault-rifle": { mag: 32, reserve: 160 },
+        "holo-shotgun": { mag: 6, reserve: 36 },
+        flamethrower: { mag: 80, reserve: 240 },
+      },
+      reloadingSec: 0,
+      reloadDurationSec: 0,
+      shotgunReloadPhase: "none",
+      shotgunPhaseElapsedSec: 0,
+      shotgunPhaseDurationSec: 0,
+      shotgunShellsLoaded: 0,
+      shotgunShellsTarget: 0,
+      fireCooldownSec: 0,
+      meleeSwingSec: 0,
+      meleeCooldownSec: 0,
+      grenades: 3,
+      maxGrenades: 4,
+      grenadeCooldownSec: 0,
+      skillCooldownSec: 0,
+      skillActiveSec: 0,
+      adsBlend: 0,
+      sprinting: false,
+      recoilKick: 0,
+      damageFlashSec: 0,
+      hitMarkerSec: 0,
+      hitMarkerCrit: false,
+      walkPhase: 0,
+      screenBloodSec: 0,
+      screenBloodIntensity: 0,
+      screenBloodSeed: 0,
+    },
+    ...overrides,
+  };
+}
+
+function createZeroMotion(overrides?: Partial<ViewmodelMotionInput>): ViewmodelMotionInput {
+  return {
+    lookDeltaYaw: 0,
+    lookDeltaPitch: 0,
+    strafeVel: 0,
+    forwardVel: 0,
+    verticalVel: 0,
+    landedImpulse: 0,
+    ...overrides,
+  };
+}
+
+function createMockSubPartContainer(scene: Scene, url: string): AssetContainer {
+  const container = new AssetContainer(scene);
+  const root = new TransformNode(`mock-root-${url}`, scene);
+  container.transformNodes.push(root);
+
+  const addPart = (name: string, withQuaternion = false): void => {
+    const mesh = CreateBox(name, { size: 0.05 }, scene);
+    mesh.parent = root;
+    if (withQuaternion) {
+      mesh.rotationQuaternion = Quaternion.Identity();
+    }
+    scene.removeMesh(mesh);
+    container.meshes.push(mesh);
+  };
+
+  if (url.includes("assault-rifle")) {
+    addPart("ARBody");
+    addPart("ARMagazine", true);
+    addPart("ARChargingHandle");
+    addPart("ARBoltCarrier");
+  } else if (url.includes("holo-shotgun")) {
+    addPart("ShotgunBody");
+    addPart("ShotgunPumpForend");
+    addPart("ShotgunReloadShell");
+  } else if (url.includes("flamethrower")) {
+    addPart("FlamerBody");
+    addPart("FlamerFuelTankL");
+    addPart("FlamerFuelTankR");
+  } else if (url.includes("tactical-hands")) {
+    addPart("HandRight");
+    addPart("HandLeft", true);
+  } else {
+    addPart("WonderboyBat");
+  }
+
+  scene.removeTransformNode(root);
+  return container;
+}
+
+function createRig(options?: { readonly withMockModels?: boolean }): {
+  engine: NullEngine;
+  scene: Scene;
+  camera: UniversalCamera;
+  catalog: ToxicModelCatalog;
+  renderer: ToxicViewmodelRenderer;
+  baselineCounts: {
+    meshes: number;
+    materials: number;
+    textures: number;
+    nodes: number;
+  };
+} {
+  const engine = new NullEngine();
+  const scene = new Scene(engine);
+  const camera = new UniversalCamera("test-cam", new Vector3(0, 4.1, -70), scene);
+  camera.rotation.set(0, 0, 0);
+
+  const mockLoader: ModelContainerLoader | undefined = options?.withMockModels
+    ? (url, targetScene) =>
+        Promise.resolve(createMockSubPartContainer(targetScene, typeof url === "string" ? url : ""))
+    : undefined;
+
+  const catalog = new ToxicModelCatalog(scene, {
+    autoLoad: false,
+    ...(mockLoader ? { loader: mockLoader } : {}),
+  });
+
+  const baselineCounts = {
+    meshes: scene.meshes.length,
+    materials: scene.materials.length,
+    textures: scene.textures.length,
+    nodes: scene.transformNodes.length,
+  };
+
+  const renderer = new ToxicViewmodelRenderer(scene, camera, catalog);
+  return { engine, scene, camera, catalog, renderer, baselineCounts };
+}
+
+function getEnabledMeshesByPrefix(scene: Scene, prefix: string) {
+  return scene.meshes.filter(
+    (m) => m.name.startsWith(prefix) && !m.name.endsWith("-proto") && m.isEnabled(),
+  );
+}
+
+describe("ToxicViewmodelRenderer", () => {
+  const cleanups: (() => void)[] = [];
+
+  afterEach(() => {
+    while (cleanups.length > 0) {
+      cleanups.pop()?.();
+    }
+    vi.restoreAllMocks();
+  });
+
+  it("renders viewmodels in playing mode and in hub mode only when hubModal is none and on foot", () => {
+    const { engine, scene, catalog, renderer } = createRig();
+    cleanups.push(() => {
+      renderer.dispose();
+      catalog.dispose();
+      scene.dispose();
+      engine.dispose();
+    });
+
+    const vmRoot = scene.getTransformNodeByName("toxic-vm-root");
+    expect(vmRoot).not.toBeNull();
+
+    const sim = createTestSim({ mode: "hub", hubModal: "none" });
+    renderer.sync(sim, 1 / 60);
+    expect(vmRoot?.isEnabled()).toBe(true);
+
+    // Opening Barracks terminal or Class Locker hides the weapon cleanly
+    sim.hubModal = "barracks";
+    renderer.sync(sim, 1 / 60);
+    expect(vmRoot?.isEnabled()).toBe(false);
+
+    sim.hubModal = "locker";
+    renderer.sync(sim, 1 / 60);
+    expect(vmRoot?.isEnabled()).toBe(false);
+
+    // Back to free Outpost Hub roaming restores viewmodel
+    sim.hubModal = "none";
+    renderer.sync(sim, 1 / 60);
+    expect(vmRoot?.isEnabled()).toBe(true);
+
+    // Omitted hubModal also defaults to "none" for backwards compatibility
+    delete sim.hubModal;
+    renderer.sync(sim, 1 / 60);
+    expect(vmRoot?.isEnabled()).toBe(true);
+
+    // Entering Maverick hides FPS viewmodel
+    sim.player.inVehicle = true;
+    renderer.sync(sim, 1 / 60);
+    expect(vmRoot?.isEnabled()).toBe(false);
+
+    // Playing on foot shows viewmodel; victory/defeat hides it
+    sim.mode = "playing";
+    sim.player.inVehicle = false;
+    renderer.sync(sim, 1 / 60);
+    expect(vmRoot?.isEnabled()).toBe(true);
+
+    sim.mode = "victory";
+    renderer.sync(sim, 1 / 60);
+    expect(vmRoot?.isEnabled()).toBe(false);
+
+    sim.mode = "defeat";
+    renderer.sync(sim, 1 / 60);
+    expect(vmRoot?.isEnabled()).toBe(false);
+  });
+
+  it("drives 2nd-order spring look sway, 80% ADS damping, strafe roll, sprint cant, jump rise, and landing dip", () => {
+    const { engine, scene, catalog, renderer } = createRig();
+    cleanups.push(() => {
+      renderer.dispose();
+      catalog.dispose();
+      scene.dispose();
+      engine.dispose();
+    });
+
+    const gunPivot = scene.getTransformNodeByName("toxic-vm-gun-pivot");
+    expect(gunPivot).not.toBeNull();
+
+    const sim = createTestSim({ mode: "playing" });
+    // Settle neutral baseline
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    const baseHipX = gunPivot?.position.x ?? 0;
+    const baseHipY = gunPivot?.position.y ?? 0;
+    const baseHipRotZ = gunPivot?.rotation.z ?? 0;
+
+    // 1. Hipfire horizontal & vertical look inertia sway
+    for (let i = 0; i < 6; i += 1) {
+      renderer.sync(sim, 1 / 60, createZeroMotion({ lookDeltaYaw: 0.06, lookDeltaPitch: 0.04 }));
+    }
+    const hipSwayDeltaX = Math.abs((gunPivot?.position.x ?? 0) - baseHipX);
+    const hipSwayDeltaY = Math.abs((gunPivot?.position.y ?? 0) - baseHipY);
+    expect(hipSwayDeltaX).toBeGreaterThan(0.015);
+    expect(hipSwayDeltaY).toBeGreaterThan(0.01);
+
+    // Return smoothly toward rest once look stops
+    for (let i = 0; i < 45; i += 1) {
+      renderer.sync(sim, 1 / 60, createZeroMotion());
+    }
+    expect(Math.abs((gunPivot?.position.x ?? 0) - baseHipX)).toBeLessThan(0.004);
+
+    // 2. ADS dampens look inertia sway by ~80%
+    sim.worldRevision += 1;
+    sim.player.adsBlend = 1;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    const baseAdsX = gunPivot?.position.x ?? 0;
+    for (let i = 0; i < 6; i += 1) {
+      renderer.sync(sim, 1 / 60, createZeroMotion({ lookDeltaYaw: 0.06, lookDeltaPitch: 0.04 }));
+    }
+    const adsSwayDeltaX = Math.abs((gunPivot?.position.x ?? 0) - baseAdsX);
+    expect(adsSwayDeltaX).toBeGreaterThan(0.001);
+    expect(adsSwayDeltaX).toBeLessThan(hipSwayDeltaX * 0.3);
+
+    // 3. Strafe roll banking left vs right
+    sim.worldRevision += 1;
+    sim.player.adsBlend = 0;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    for (let i = 0; i < 12; i += 1) {
+      renderer.sync(sim, 1 / 60, createZeroMotion({ strafeVel: 8 }));
+    }
+    const rightStrafeRotZ = gunPivot?.rotation.z ?? 0;
+    expect(rightStrafeRotZ).toBeLessThan(baseHipRotZ - 0.02);
+
+    for (let i = 0; i < 24; i += 1) {
+      renderer.sync(sim, 1 / 60, createZeroMotion({ strafeVel: -8 }));
+    }
+    const leftStrafeRotZ = gunPivot?.rotation.z ?? 0;
+    expect(leftStrafeRotZ).toBeGreaterThan(baseHipRotZ + 0.02);
+
+    // 4. Sprint diagonal cant
+    sim.worldRevision += 1;
+    sim.player.sprinting = true;
+    renderer.sync(sim, 1 / 60, createZeroMotion({ forwardVel: 10 }));
+    for (let i = 0; i < 20; i += 1) {
+      renderer.sync(sim, 1 / 60, createZeroMotion({ forwardVel: 10 }));
+    }
+    expect(gunPivot?.rotation.z ?? 0).toBeGreaterThan(baseHipRotZ + 0.15);
+    expect(gunPivot?.position.x ?? 0).toBeLessThan(baseHipX - 0.025);
+
+    // 5. Jump ascent lifts weapon & landing impulse dips weight then settles
+    sim.worldRevision += 1;
+    sim.player.sprinting = false;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    const neutralY = gunPivot?.position.y ?? 0;
+
+    for (let i = 0; i < 12; i += 1) {
+      renderer.sync(sim, 1 / 60, createZeroMotion({ verticalVel: 6.5 }));
+    }
+    expect(gunPivot?.position.y ?? 0).toBeGreaterThan(neutralY + 0.01);
+
+    // Reset to rest then trigger heavy landing impulse
+    sim.worldRevision += 1;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    renderer.sync(sim, 1 / 60, createZeroMotion({ landedImpulse: 1.0 }));
+    let minDipY = gunPivot?.position.y ?? 0;
+    for (let i = 0; i < 12; i += 1) {
+      renderer.sync(sim, 1 / 60, createZeroMotion());
+      minDipY = Math.min(minDipY, gunPivot?.position.y ?? 0);
+    }
+    expect(minDipY).toBeLessThan(neutralY - 0.01);
+
+    for (let i = 0; i < 50; i += 1) {
+      renderer.sync(sim, 1 / 60, createZeroMotion());
+    }
+    expect(Math.abs((gunPivot?.position.y ?? 0) - neutralY)).toBeLessThan(0.004);
+  });
+
+  it("applies progressive spring recoil kick, muzzle climb, rattle, and non-finite dt safety", () => {
+    const { engine, scene, catalog, renderer } = createRig();
+    cleanups.push(() => {
+      renderer.dispose();
+      catalog.dispose();
+      scene.dispose();
+      engine.dispose();
+    });
+
+    const gunPivot = scene.getTransformNodeByName("toxic-vm-gun-pivot");
+    const sim = createTestSim();
+    renderer.sync(sim, 1 / 60);
+    const restZ = gunPivot?.position.z ?? 0;
+    const restRotX = gunPivot?.rotation.x ?? 0;
+
+    // Trigger shot spike
+    sim.player.recoilKick = 0.85;
+    sim.player.fireCooldownSec = 0.09;
+    renderer.sync(sim, 1 / 60);
+    expect(gunPivot?.position.z ?? 0).toBeLessThan(restZ - 0.04);
+    expect(gunPivot?.rotation.x ?? 0).toBeLessThan(restRotX - 0.08);
+
+    // Non-finite dt / huge dt does not produce NaN transforms
+    renderer.sync(sim, Number.NaN, {
+      lookDeltaYaw: Number.NaN,
+      lookDeltaPitch: Number.POSITIVE_INFINITY,
+      strafeVel: Number.NaN,
+      forwardVel: Number.NaN,
+      verticalVel: Number.NaN,
+      landedImpulse: Number.NaN,
+    });
+    expect(Number.isFinite(gunPivot?.position.x ?? Number.NaN)).toBe(true);
+    expect(Number.isFinite(gunPivot?.position.y ?? Number.NaN)).toBe(true);
+    expect(Number.isFinite(gunPivot?.position.z ?? Number.NaN)).toBe(true);
+    expect(Number.isFinite(gunPivot?.rotation.x ?? Number.NaN)).toBe(true);
+
+    // Muzzle flash toggles for flamethrower & shotgun
+    sim.player.activeWeapon = "flamethrower";
+    sim.player.fireCooldownSec = 0.08;
+    sim.player.recoilKick = 0.25;
+    sim.visualTimeSec = 1.2;
+    renderer.sync(sim, 1 / 60);
+    expect(scene.getTransformNodeByName("vm-muzzle-node")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("vm-flame-cone")?.isEnabled()).toBe(true);
+
+    sim.player.activeWeapon = "holo-shotgun";
+    sim.player.recoilKick = 0.9;
+    sim.player.fireCooldownSec = 0.6;
+    renderer.sync(sim, 1 / 60);
+    expect(scene.getMeshByName("vm-flame-cone")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("vm-muzzle-star")?.isEnabled()).toBe(true);
+  });
+
+  it("animates spline-eased AR, Shotgun, Flamethrower reloads, post-shot pump, and Wonderboy melee with loaded sub-parts", async () => {
+    const { engine, scene, catalog, renderer } = createRig({ withMockModels: true });
+    cleanups.push(() => {
+      renderer.dispose();
+      catalog.dispose();
+      scene.dispose();
+      engine.dispose();
+    });
+
+    await catalog.loadProgressive();
+    renderer.rebuildFromModels();
+    // Second rebuild is an idempotent no-op
+    renderer.rebuildFromModels();
+
+    const sim = createTestSim();
+    const gunPivot = scene.getTransformNodeByName("toxic-vm-gun-pivot");
+
+    // 1. AR reload across entry, mag drop/swap, seat thump, bolt rack, recovery + ADS un-blend
+    sim.player.activeWeapon = "assault-rifle";
+    sim.player.adsBlend = 1;
+    renderer.sync(sim, 1 / 60);
+    sim.player.reloadDurationSec = 1.6;
+    const arSteps = [0.08, 0.25, 0.4, 0.62, 0.78, 0.94];
+    for (const frac of arSteps) {
+      sim.player.reloadingSec = sim.player.reloadDurationSec * (1 - frac);
+      renderer.sync(sim, 1 / 60);
+      expect(Number.isFinite(gunPivot?.position.y ?? Number.NaN)).toBe(true);
+    }
+
+    // Verify AR magazine hid during swap window (frac = 0.40) and re-enabled on insert
+    sim.player.reloadingSec = sim.player.reloadDurationSec * (1 - 0.4);
+    renderer.sync(sim, 1 / 60);
+    const arMagMesh = scene.meshes.find((m) => m.name.endsWith("_ARMagazine"));
+    expect(arMagMesh?.isEnabled()).toBe(false);
+
+    sim.player.reloadingSec = sim.player.reloadDurationSec * (1 - 0.62);
+    renderer.sync(sim, 1 / 60);
+    expect(arMagMesh?.isEnabled()).toBe(true);
+
+    // 2. Shotgun phase-driven reload ("enter", "shell" visible & hidden, "pump") + fallback ("none")
+    sim.player.activeWeapon = "holo-shotgun";
+    sim.player.reloadDurationSec = 1.8;
+    sim.player.reloadingSec = 1.2;
+
+    sim.player.shotgunReloadPhase = "enter";
+    sim.player.shotgunPhaseDurationSec = 0.3;
+    sim.player.shotgunPhaseElapsedSec = 0.15;
+    renderer.sync(sim, 1 / 60);
+
+    sim.player.shotgunReloadPhase = "shell";
+    sim.player.shotgunPhaseDurationSec = 0.4;
+    sim.player.shotgunPhaseElapsedSec = 0.2;
+    renderer.sync(sim, 1 / 60);
+    const reloadShellMesh = scene.meshes.find((m) => m.name.endsWith("_ShotgunReloadShell"));
+    expect(reloadShellMesh?.isEnabled()).toBe(true);
+
+    sim.player.shotgunPhaseElapsedSec = 0.38;
+    renderer.sync(sim, 1 / 60);
+    expect(reloadShellMesh?.isEnabled()).toBe(false);
+
+    sim.player.shotgunReloadPhase = "pump";
+    sim.player.shotgunPhaseDurationSec = 0.42;
+    sim.player.shotgunPhaseElapsedSec = 0.22;
+    renderer.sync(sim, 1 / 60);
+
+    // Fallback when shotgunReloadPhase is "none"
+    sim.player.shotgunReloadPhase = "none";
+    for (const frac of [0.1, 0.45, 0.85]) {
+      sim.player.reloadingSec = sim.player.reloadDurationSec * (1 - frac);
+      renderer.sync(sim, 1 / 60);
+    }
+
+    // Shotgun post-shot pump choreography
+    sim.player.reloadingSec = 0;
+    sim.player.fireCooldownSec = 0.42;
+    renderer.sync(sim, 1 / 60);
+    sim.player.fireCooldownSec = 0.2;
+    renderer.sync(sim, 1 / 60);
+
+    // Clear dirty subparts cleanly
+    sim.player.fireCooldownSec = 0;
+    renderer.sync(sim, 1 / 60);
+
+    // 3. Flamethrower reload across tank unlatch, drop, swap, and lock thump
+    sim.player.activeWeapon = "flamethrower";
+    sim.player.reloadDurationSec = 2.0;
+    for (const frac of [0.1, 0.22, 0.46, 0.78, 0.94]) {
+      sim.player.reloadingSec = sim.player.reloadDurationSec * (1 - frac);
+      renderer.sync(sim, 1 / 60);
+    }
+
+    // 4. Wonderboy bat melee swing switches pivots and resets dirty reload subparts
+    sim.player.meleeSwingSec = 0.2;
+    renderer.sync(sim, 1 / 60);
+    expect(scene.getTransformNodeByName("toxic-vm-bat-pivot")?.isEnabled()).toBe(true);
+    expect(gunPivot?.isEnabled()).toBe(false);
+
+    sim.player.meleeSwingSec = 0;
+    sim.player.reloadingSec = 0;
+    renderer.sync(sim, 1 / 60);
+    expect(scene.getTransformNodeByName("toxic-vm-bat-pivot")?.isEnabled()).toBe(false);
+    expect(gunPivot?.isEnabled()).toBe(true);
+  });
+
+  it("spawns ballistic AR brass casings, 12ga shotgun hulls, and dropped mags/canisters that bounce on 3D terrain and respect ring buffers", () => {
+    const { engine, scene, camera, catalog, renderer } = createRig();
+    cleanups.push(() => {
+      renderer.dispose();
+      catalog.dispose();
+      scene.dispose();
+      engine.dispose();
+    });
+
+    const ballisticsRoot = scene.getTransformNodeByName("toxic-vm-ballistics-root");
+    expect(ballisticsRoot).not.toBeNull();
+    expect(ballisticsRoot?.parent).toBeNull();
+
+    // Position camera above elevated Outpost Hub Terrace (terrain y = +2.40m at (0, -70))
+    const terraceY = sampleTerrainHeight(0, -70);
+    expect(terraceY).toBeCloseTo(2.4, 2);
+    camera.position.set(0, terraceY + 1.65, -70);
+    camera.rotation.set(0, 0, 0);
+
+    const sim = createTestSim({ mode: "hub", hubModal: "none" });
+    renderer.sync(sim, 1 / 60);
+
+    // Spawn AR shell, shotgun hull, AR dropped mag, and flamethrower canister
+    renderer.spawnShellCasing("assault-rifle");
+    renderer.spawnShellCasing("holo-shotgun");
+    renderer.spawnShellCasing("flamethrower"); // no-op
+    renderer.spawnDroppedMag("assault-rifle");
+    renderer.spawnDroppedMag("flamethrower");
+    renderer.spawnDroppedMag("holo-shotgun"); // no-op
+
+    const activeAr = getEnabledMeshesByPrefix(scene, "vm-shell-ar-");
+    const activeSg = getEnabledMeshesByPrefix(scene, "vm-shell-sg-");
+    const activeMags = getEnabledMeshesByPrefix(scene, "vm-dropped-mag-");
+
+    expect(activeAr).toHaveLength(1);
+    expect(activeSg).toHaveLength(1);
+    expect(activeMags).toHaveLength(2); // 1 AR polymer mag + 1 flamethrower alt canister
+    expect(activeMags.some((m) => m.name.endsWith("-alt"))).toBe(true);
+    expect(activeAr[0]?.renderingGroupId).toBe(0);
+    expect(activeSg[0]?.renderingGroupId).toBe(0);
+    expect(activeMags[0]?.renderingGroupId).toBe(0);
+
+    const shellMesh = activeAr[0];
+    expect(shellMesh).toBeDefined();
+    if (!shellMesh) {
+      throw new Error("Expected active AR shell mesh");
+    }
+
+    const startX = shellMesh.position.x;
+    const startRotX = shellMesh.rotation.x;
+
+    // Step ballistic flight until terrain contact and bounce
+    let minHeightAboveFloor = Number.POSITIVE_INFINITY;
+    let maxHeightAfterFirstTouch = -Number.POSITIVE_INFINITY;
+    let touchedFloor = false;
+
+    for (let i = 0; i < 120; i += 1) {
+      renderer.sync(sim, 1 / 60);
+      const groundY = sampleTerrainHeight(shellMesh.position.x, shellMesh.position.z);
+      const clearance = shellMesh.position.y - groundY;
+      // Never penetrates below terrain surface
+      expect(clearance).toBeGreaterThanOrEqual(0);
+      if (clearance < 0.025) {
+        touchedFloor = true;
+      } else if (touchedFloor) {
+        maxHeightAfterFirstTouch = Math.max(maxHeightAfterFirstTouch, clearance);
+      }
+      minHeightAboveFloor = Math.min(minHeightAboveFloor, clearance);
+    }
+
+    expect(shellMesh.position.x).toBeGreaterThan(startX + 0.4); // Ejected to camera right
+    expect(shellMesh.rotation.x).not.toBe(startRotX); // Spun in flight
+    expect(touchedFloor).toBe(true);
+    expect(minHeightAboveFloor).toBeLessThan(0.02);
+    expect(maxHeightAfterFirstTouch).toBeGreaterThan(0.03); // Visibly bounced off 3D terrain!
+
+    // Step another ~3.2s so settled shells/mags finish their ~2.2s rest timer and recycle
+    for (let i = 0; i < 200; i += 1) {
+      renderer.sync(sim, 1 / 60);
+    }
+    expect(getEnabledMeshesByPrefix(scene, "vm-shell-ar-")).toHaveLength(0);
+    expect(getEnabledMeshesByPrefix(scene, "vm-shell-sg-")).toHaveLength(0);
+    expect(getEnabledMeshesByPrefix(scene, "vm-dropped-mag-")).toHaveLength(0);
+
+    // Also test terrain bounce at sunken marsh elevation (y < 0)
+    const marshY = sampleTerrainHeight(-12, -20);
+    expect(marshY).toBeLessThan(0);
+    camera.position.set(-12, marshY + 1.65, -20);
+    renderer.spawnShellCasing("assault-rifle");
+    const marshShell = getEnabledMeshesByPrefix(scene, "vm-shell-ar-")[0];
+    expect(marshShell).toBeDefined();
+    for (let i = 0; i < 90; i += 1) {
+      renderer.sync(sim, 1 / 60);
+    }
+    if (marshShell) {
+      const floorAtMarsh = sampleTerrainHeight(marshShell.position.x, marshShell.position.z);
+      expect(marshShell.position.y).toBeGreaterThanOrEqual(floorAtMarsh);
+      expect(marshShell.position.y).toBeLessThan(0.2);
+    }
+
+    // Ring-buffer capping: 40 AR shells -> max 24, 20 SG shells -> max 12, 12 mags -> max 6
+    sim.worldRevision += 1;
+    renderer.sync(sim, 1 / 60);
+    expect(getEnabledMeshesByPrefix(scene, "vm-shell-ar-")).toHaveLength(0);
+
+    for (let i = 0; i < 40; i += 1) {
+      renderer.spawnShellCasing("assault-rifle");
+    }
+    for (let i = 0; i < 20; i += 1) {
+      renderer.spawnShellCasing("holo-shotgun");
+    }
+    for (let i = 0; i < 12; i += 1) {
+      renderer.spawnDroppedMag(i % 2 === 0 ? "assault-rifle" : "flamethrower");
+    }
+
+    expect(getEnabledMeshesByPrefix(scene, "vm-shell-ar-")).toHaveLength(24);
+    expect(getEnabledMeshesByPrefix(scene, "vm-shell-sg-")).toHaveLength(12);
+    expect(getEnabledMeshesByPrefix(scene, "vm-dropped-mag-")).toHaveLength(6);
+
+    // worldRevision bump clears all active shells & dropped mags deterministically
+    sim.worldRevision += 1;
+    renderer.sync(sim, 1 / 60);
+    expect(getEnabledMeshesByPrefix(scene, "vm-shell-ar-")).toHaveLength(0);
+    expect(getEnabledMeshesByPrefix(scene, "vm-shell-sg-")).toHaveLength(0);
+    expect(getEnabledMeshesByPrefix(scene, "vm-dropped-mag-")).toHaveLength(0);
+
+    // Deterministic PRNG replay check across worldRevision resets
+    renderer.spawnShellCasing("assault-rifle");
+    renderer.sync(sim, 1 / 60);
+    const firstPos = getEnabledMeshesByPrefix(scene, "vm-shell-ar-")[0]?.position.clone();
+
+    sim.worldRevision += 1;
+    renderer.sync(sim, 1 / 60);
+    renderer.spawnShellCasing("assault-rifle");
+    renderer.sync(sim, 1 / 60);
+    const secondPos = getEnabledMeshesByPrefix(scene, "vm-shell-ar-")[0]?.position.clone();
+
+    expect(firstPos).toBeDefined();
+    expect(secondPos).toBeDefined();
+    expect(secondPos?.x).toBeCloseTo(firstPos?.x ?? 999, 6);
+    expect(secondPos?.y).toBeCloseTo(firstPos?.y ?? 999, 6);
+    expect(secondPos?.z).toBeCloseTo(firstPos?.z ?? 999, 6);
+  });
+
+  it("disposes every mesh, material, texture, and transform node cleanly with zero leaks", async () => {
+    const { engine, scene, catalog, renderer, baselineCounts } = createRig({
+      withMockModels: true,
+    });
+    cleanups.push(() => {
+      catalog.dispose();
+      scene.dispose();
+      engine.dispose();
+    });
+
+    await catalog.loadProgressive();
+    renderer.rebuildFromModels();
+
+    const sim = createTestSim();
+    renderer.sync(sim, 1 / 60, createZeroMotion({ lookDeltaYaw: 0.05 }));
+    renderer.spawnShellCasing("assault-rifle");
+    renderer.spawnShellCasing("holo-shotgun");
+    renderer.spawnDroppedMag("assault-rifle");
+    renderer.spawnDroppedMag("flamethrower");
+    renderer.sync(sim, 1 / 60);
+
+    // Dispose renderer and assert exact return to baseline scene resource counts
+    renderer.dispose();
+    // Idempotent second dispose & safe post-dispose calls
+    renderer.dispose();
+    renderer.rebuildFromModels();
+    renderer.spawnShellCasing("assault-rifle");
+    renderer.spawnDroppedMag("assault-rifle");
+    renderer.sync(sim, 1 / 60);
+
+    expect(scene.meshes.length).toBe(baselineCounts.meshes);
+    expect(scene.materials.length).toBe(baselineCounts.materials);
+    expect(scene.textures.length).toBe(baselineCounts.textures);
+    expect(scene.transformNodes.length).toBe(baselineCounts.nodes);
+  });
+
+  it("builds procedural additive flash & flame jet Canvas 2D textures when a 2D canvas context is available and disposes them cleanly", () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const camera = new UniversalCamera("tex-cam", new Vector3(0, 4, -70), scene);
+    const catalog = new ToxicModelCatalog(scene, { autoLoad: false });
+
+    const fakeGradient = { addColorStop: vi.fn() };
+    const createFake2dCtx = (width: number, height: number) => ({
+      clearRect: vi.fn(),
+      createRadialGradient: vi.fn(() => fakeGradient),
+      createLinearGradient: vi.fn(() => fakeGradient),
+      beginPath: vi.fn(),
+      arc: vi.fn(),
+      moveTo: vi.fn(),
+      quadraticCurveTo: vi.fn(),
+      closePath: vi.fn(),
+      fill: vi.fn(),
+      save: vi.fn(),
+      translate: vi.fn(),
+      rotate: vi.fn(),
+      restore: vi.fn(),
+      fillStyle: "",
+      getImageData: vi.fn(() => ({ data: new Uint8ClampedArray(width * height * 4) })),
+      putImageData: vi.fn(),
+    });
+
+    const createFakeCanvas = () => {
+      const canvas = {
+        width: 128,
+        height: 128,
+        getContext: vi.fn(() => createFake2dCtx(canvas.width || 128, canvas.height || 128)),
+      };
+      return canvas;
+    };
+
+    const fakeCanvasEl = createFakeCanvas();
+    vi.spyOn(engine, "getRenderingCanvas").mockReturnValue(
+      fakeCanvasEl as unknown as HTMLCanvasElement,
+    );
+    const prevDocument = globalThis.document;
+    vi.stubGlobal("document", {
+      createElement: vi.fn(() => createFakeCanvas()),
+    });
+
+    cleanups.push(() => {
+      vi.stubGlobal("document", prevDocument);
+      catalog.dispose();
+      scene.dispose();
+      engine.dispose();
+    });
+
+    const baseTextures = scene.textures.length;
+    const baseMaterials = scene.materials.length;
+    const baseMeshes = scene.meshes.length;
+    const baseNodes = scene.transformNodes.length;
+
+    const renderer = new ToxicViewmodelRenderer(scene, camera, catalog);
+    expect(scene.textures.length).toBe(baseTextures + 3);
+
+    const weapons: readonly WeaponId[] = ["assault-rifle", "holo-shotgun", "flamethrower"];
+    const sim = createTestSim();
+    for (const weapon of weapons) {
+      sim.player.activeWeapon = weapon;
+      sim.player.recoilKick = 0.85;
+      sim.player.fireCooldownSec = 0.09;
+      renderer.sync(sim, 1 / 60);
+    }
+
+    renderer.dispose();
+    expect(scene.textures.length).toBe(baseTextures);
+    expect(scene.materials.length).toBe(baseMaterials);
+    expect(scene.meshes.length).toBe(baseMeshes);
+    expect(scene.transformNodes.length).toBe(baseNodes);
+  });
+});

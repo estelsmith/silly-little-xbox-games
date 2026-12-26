@@ -897,9 +897,11 @@ function generateCliffPair(
   readonly bump: DynamicTexture | null;
 } {
   const size = 256;
-  const fbmStrata = createFbmSampler(4, 4, 20011);
+  const fbmMacro = createFbmSampler(4, 4, 20011);
+  const fbmFacet = createFbmSampler(8, 4, 20543);
   const fbmCracks = createFbmSampler(16, 3, 21023);
   const fbmMoss = createFbmSampler(8, 3, 22037);
+  const fbmStreak = createFbmSampler(4, 3, 22717);
   const heights = includeBump ? new Float32Array(size * size) : null;
 
   const diffuse = new DynamicTexture(
@@ -916,30 +918,50 @@ function generateCliffPair(
     const v = y / size;
     for (let x = 0; x < size; x += 1) {
       const u = x / size;
-      // Diagonal fractured basalt/slate strata
-      const strataWave = Math.sin((v * 5 + u * 1.4 + fbmStrata(u, v) * 0.9) * Math.PI * 2);
-      const strata = strataWave * 0.5 + 0.5;
-      const crack = fbmCracks(u, v);
-      const moss = fbmMoss(u + 0.3, v);
+      // Organic multi-octave fractured basalt & dark granite (zero periodic zebra striping)
+      const macro = fbmMacro(u, v);
+      const warpU = u + (macro - 0.5) * 0.14;
+      const warpV = v + (fbmMacro(u + 0.37, v + 0.61) - 0.5) * 0.14;
+      const facet = fbmFacet(warpU, warpV);
+      const crack = fbmCracks(warpU, warpV);
+      const moss = fbmMoss(u + 0.3, v + 0.15);
+      // Seamless vertical rain-streak weathering (integer U multiplier wraps cleanly)
+      const rainStreak = fbmStreak(u * 4, v);
 
-      let r = lerp(24, 58, strata * 0.65 + crack * 0.35);
-      let g = lerp(31, 68, strata * 0.65 + crack * 0.35);
-      let b = lerp(39, 78, strata * 0.65 + crack * 0.35);
+      const rockTone = macro * 0.45 + facet * 0.4 + crack * 0.15;
+      let r = lerp(21, 52, rockTone);
+      let g = lerp(27, 61, rockTone);
+      let b = lerp(34, 71, rockTone);
 
-      // Sharp dark vertical rock fissures
-      if (crack < 0.32) {
-        const ft = smoothstep((0.32 - crack) / 0.32);
-        r *= 1 - ft * 0.55;
-        g *= 1 - ft * 0.55;
-        b *= 1 - ft * 0.52;
+      // Sharp fractured dark basalt crevices (both deep troughs and ridge seams)
+      const ridge = 1 - Math.abs(crack * 2 - 1);
+      let creviceDepth = 0;
+      if (crack < 0.34) {
+        creviceDepth = Math.max(creviceDepth, smoothstep((0.34 - crack) / 0.34));
+      }
+      if (ridge > 0.84) {
+        creviceDepth = Math.max(creviceDepth, smoothstep((ridge - 0.84) / 0.16) * 0.8);
+      }
+      if (creviceDepth > 0) {
+        r *= 1 - creviceDepth * 0.52;
+        g *= 1 - creviceDepth * 0.52;
+        b *= 1 - creviceDepth * 0.48;
       }
 
-      // Damp Pacific Northwest cliff moss on ledges
-      if (moss > 0.6 && strata > 0.45) {
-        const mt = smoothstep((moss - 0.6) / 0.4);
-        r = lerp(r, 32, mt * 0.55);
-        g = lerp(g, 52, mt * 0.62);
-        b = lerp(b, 34, mt * 0.52);
+      // Wet vertical rain-streak darkening down the basalt face
+      if (rainStreak < 0.46) {
+        const st = smoothstep((0.46 - rainStreak) / 0.46);
+        r *= 1 - st * 0.3;
+        g *= 1 - st * 0.26;
+        b *= 1 - st * 0.2;
+      }
+
+      // Damp Pacific Northwest cliff moss & dark lichen patches
+      if (moss > 0.58 && macro > 0.42) {
+        const mt = smoothstep((moss - 0.58) / 0.42);
+        r = lerp(r, 27, mt * 0.52);
+        g = lerp(g, 45, mt * 0.58);
+        b = lerp(b, 30, mt * 0.48);
       }
 
       const idx = (y * size + x) * 4;
@@ -949,7 +971,10 @@ function generateCliffPair(
       data[idx + 3] = 255;
 
       if (heights) {
-        heights[y * size + x] = strata * 0.58 + crack * 0.42;
+        heights[y * size + x] = Math.max(
+          0,
+          macro * 0.45 + facet * 0.35 + crack * 0.2 - creviceDepth * 0.24,
+        );
       }
     }
   }
@@ -1035,6 +1060,7 @@ function generateSkyDomeTexture(scene: Scene): DynamicTexture {
   const height = 256;
   const fbmClouds = createFbmSampler(8, 4, 24103);
   const fbmWisps = createFbmSampler(16, 3, 25117);
+  const fbmStorm = createFbmSampler(4, 3, 25771);
 
   const tex = new DynamicTexture("toxic-tex-sky-dome", { width, height }, scene, true);
   const ctx = tex.getContext();
@@ -1052,75 +1078,85 @@ function generateSkyDomeTexture(scene: Scene): DynamicTexture {
       let b: number;
 
       if (v <= 0.54) {
-        // Sky dome upper hemisphere (zenith -> storm clouds -> eerie misty teal-slate horizon)
+        // Dramatic John Carpenter Pacific Northwest night-twilight storm sky:
+        // Deep indigo-charcoal zenith (#0B1320) -> brooding storm cloud deck (#1A293B) ->
+        // glowing cold slate-teal misty horizon (#31495E)
         const skyT = v / 0.54;
-        const zenithR = 13;
-        const zenithG = 21;
-        const zenithB = 34;
+        const zenithR = 11;
+        const zenithG = 19;
+        const zenithB = 32;
 
-        const midR = 29;
-        const midG = 45;
-        const midB = 64;
+        const midR = 26;
+        const midG = 41;
+        const midB = 59;
 
-        const horizR = 64;
-        const horizG = 92;
-        const horizB = 112;
+        const horizR = 49;
+        const horizG = 73;
+        const horizB = 94;
 
-        if (skyT < 0.62) {
-          const t = smoothstep(skyT / 0.62);
+        if (skyT < 0.6) {
+          const t = smoothstep(skyT / 0.6);
           r = lerp(zenithR, midR, t);
           g = lerp(zenithG, midG, t);
           b = lerp(zenithB, midB, t);
         } else {
-          const t = smoothstep((skyT - 0.62) / 0.38);
+          const t = smoothstep((skyT - 0.6) / 0.4);
           r = lerp(midR, horizR, t);
           g = lerp(midG, horizG, t);
           b = lerp(midB, horizB, t);
         }
 
-        // Layered storm cloud decks (fade near zenith pole to avoid pinching)
-        const poleFade = smoothstep(Math.min(1, skyT / 0.18));
+        // Layered storm cloud decks (fade near zenith pole & low horizon mist to avoid pinching)
+        const poleFade = smoothstep(Math.min(1, skyT / 0.16));
         const horizFade = smoothstep(Math.min(1, (1 - skyT) / 0.14));
         const cloudMask = poleFade * horizFade;
-        const cloud = fbmClouds(u * 2, skyT * 1.4);
-        const wisp = fbmWisps(u * 3 + 0.25, skyT * 2.2);
+        const stormBank = fbmStorm(u * 2, skyT * 1.15);
+        const cloud = fbmClouds(u * 2 + (stormBank - 0.5) * 0.12, skyT * 1.45);
+        const wisp = fbmWisps(u * 3 + 0.25, skyT * 2.25);
 
-        // Dark stormy cloud undersides
-        if (cloud < 0.54) {
-          const dark = smoothstep((0.54 - cloud) / 0.54) * cloudMask;
-          r = lerp(r, 15, dark * 0.58);
-          g = lerp(g, 24, dark * 0.54);
-          b = lerp(b, 36, dark * 0.48);
+        // Heavy brooding charcoal-navy storm cloud underbellies
+        if (cloud < 0.56) {
+          const dark = smoothstep((0.56 - cloud) / 0.56) * cloudMask;
+          r = lerp(r, 9, dark * 0.66);
+          g = lerp(g, 15, dark * 0.62);
+          b = lerp(b, 25, dark * 0.56);
         }
-        // Subtle cold moonlit silver-blue cloud breaks
+
+        // Cold moonlit silver-teal rifts breaking through the storm ceiling
         const moonAzimuth = Math.cos((u - 0.62) * Math.PI * 2) * 0.5 + 0.5;
-        if (cloud > 0.55) {
-          const silver =
-            smoothstep((cloud - 0.55) / 0.45) * cloudMask * (0.45 + 0.55 * moonAzimuth);
-          r = lerp(r, 98, silver * 0.42);
-          g = lerp(g, 132, silver * 0.46);
-          b = lerp(b, 158, silver * 0.5);
+        if (cloud > 0.53) {
+          const silver = smoothstep((cloud - 0.53) / 0.47) * cloudMask * (0.4 + 0.6 * moonAzimuth);
+          r = lerp(r, 78, silver * 0.48);
+          g = lerp(g, 112, silver * 0.52);
+          b = lerp(b, 138, silver * 0.56);
         }
-        r += (wisp - 0.5) * 14 * cloudMask;
-        g += (wisp - 0.5) * 16 * cloudMask;
-        b += (wisp - 0.5) * 18 * cloudMask;
 
-        // Subtle overcast moon glow halo through storm cloud veil
+        // Subtle misty horizon band glow right above the treeline
+        const mistBand = Math.exp(-Math.pow((skyT - 0.93) / 0.11, 2));
+        r += mistBand * 12;
+        g += mistBand * 20;
+        b += mistBand * 25;
+
+        r += (wisp - 0.5) * 14 * cloudMask;
+        g += (wisp - 0.5) * 17 * cloudMask;
+        b += (wisp - 0.5) * 20 * cloudMask;
+
+        // Overcast cold lunar halo diffusing through high storm clouds
         const du = Math.min(Math.abs(u - 0.62), 1 - Math.abs(u - 0.62));
-        const dv = v - 0.26;
+        const dv = v - 0.25;
         const moonDist = Math.hypot(du * 2.2, dv * 2.0);
-        if (moonDist < 0.22) {
-          const glow = Math.pow(1 - moonDist / 0.22, 2.2) * 0.42;
-          r = lerp(r, 178, glow);
-          g = lerp(g, 212, glow);
-          b = lerp(b, 236, glow);
+        if (moonDist < 0.24) {
+          const glow = Math.pow(1 - moonDist / 0.24, 2.3) * 0.46;
+          r = lerp(r, 158, glow);
+          g = lerp(g, 194, glow);
+          b = lerp(b, 224, glow);
         }
       } else {
-        // Below horizon: misty dark valley floor blend
+        // Below horizon: misty dark Pacific Northwest valley floor blend
         const groundT = smoothstep((v - 0.54) / 0.46);
-        r = lerp(46, 18, groundT);
-        g = lerp(66, 26, groundT);
-        b = lerp(80, 34, groundT);
+        r = lerp(38, 12, groundT);
+        g = lerp(55, 18, groundT);
+        b = lerp(70, 26, groundT);
       }
 
       const idx = (y * width + x) * 4;
@@ -1132,30 +1168,45 @@ function generateSkyDomeTexture(scene: Scene): DynamicTexture {
   }
   ctx.putImageData(img, 0, 0);
 
-  // Distant misty Pacific Northwest mountain ridge & dark conifer silhouette along horizon rim
+  // Far misty Pacific Northwest mountain range ridge silhouette
   const horizonY = Math.round(height * 0.515);
-  ctx.fillStyle = "rgba(22, 34, 46, 0.72)";
+  ctx.fillStyle = "rgba(18, 29, 41, 0.72)";
   ctx.beginPath();
   ctx.moveTo(0, height * 0.58);
-  for (let x = 0; x <= width; x += 4) {
+  for (let x = 0; x <= width; x += 3) {
     const ang = (x / width) * Math.PI * 2;
-    const ridge =
-      Math.sin(ang * 3 + 0.4) * 7 + Math.sin(ang * 7 - 1.2) * 4 + Math.cos(ang * 13 + 2.1) * 2.5;
-    ctx.lineTo(x, horizonY - 4 - Math.max(0, ridge + 4));
+    const farPeak =
+      Math.sin(ang * 2 + 0.9) * 8 + Math.sin(ang * 5 - 0.7) * 5 + Math.cos(ang * 11 + 1.8) * 2.6;
+    ctx.lineTo(x, horizonY - 8 - Math.max(0, farPeak + 5));
   }
   ctx.lineTo(width, height * 0.58);
   ctx.closePath();
   ctx.fill();
 
-  // Jagged treeline silhouette tips
+  // Closer dark volcanic ridge layer
+  ctx.fillStyle = "rgba(13, 22, 32, 0.84)";
+  ctx.beginPath();
+  ctx.moveTo(0, height * 0.58);
+  for (let x = 0; x <= width; x += 3) {
+    const ang = (x / width) * Math.PI * 2;
+    const ridge =
+      Math.sin(ang * 3 + 0.4) * 6.5 + Math.sin(ang * 7 - 1.2) * 3.8 + Math.cos(ang * 15 + 2.1) * 2;
+    ctx.lineTo(x, horizonY - 3 - Math.max(0, ridge + 3.5));
+  }
+  ctx.lineTo(width, height * 0.58);
+  ctx.closePath();
+  ctx.fill();
+
+  // Jagged conifer treeline silhouette tips along horizon rim
   const rng = createRng(26203);
-  ctx.fillStyle = "rgba(18, 28, 38, 0.78)";
-  for (let x = 0; x < width; x += 3) {
-    const h = 3 + rng() * 9;
+  ctx.fillStyle = "rgba(10, 17, 25, 0.88)";
+  for (let x = 0; x < width; x += 2.5) {
+    const h = 3.5 + rng() * 10.5;
+    const halfW = 1.6 + rng() * 1.4;
     ctx.beginPath();
-    ctx.moveTo(x - 2.2, horizonY + 5);
+    ctx.moveTo(x - halfW, horizonY + 6);
     ctx.lineTo(x, horizonY + 3 - h);
-    ctx.lineTo(x + 2.2, horizonY + 5);
+    ctx.lineTo(x + halfW, horizonY + 6);
     ctx.closePath();
     ctx.fill();
   }

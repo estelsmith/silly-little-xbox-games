@@ -18,10 +18,18 @@ High-fidelity smooth-shaded armored military Humvee modeled after Refs 01, 03, a
 from __future__ import annotations
 
 import math
+import os
+import sys
 from typing import Any
 
 import bmesh
 from mathutils import Euler, Matrix, Vector
+
+_THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
+
+import _pbr_textures as pbr
 
 
 def srgb_to_linear(c: float) -> float:
@@ -70,8 +78,26 @@ def new_mesh_object(
     *,
     smooth: bool = True,
     split_angle_deg: float | None = 38.0,
+    uv_mode: str = "none",
+    uv_scale: float = 1.0,
+    uv_axis: str = "Z",
+    uv_scale_u: float = 1.0,
+    uv_scale_v: float = 1.0,
+    uv_z_min: float = 0.0,
+    uv_z_max: float = 1.0,
 ) -> Any:
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    if uv_mode == "box":
+        pbr.apply_box_uvs(bm, scale=uv_scale)
+    elif uv_mode == "cylindrical":
+        pbr.apply_cylindrical_uvs(
+            bm,
+            axis=uv_axis,
+            scale_u=uv_scale_u,
+            scale_v=uv_scale_v,
+            z_min=uv_z_min,
+            z_max=uv_z_max,
+        )
     mesh = bpy.data.meshes.new(name)
     bm.to_mesh(mesh)
     bm.free()
@@ -109,6 +135,8 @@ class MultiMatBMesh:
     def merge_bm(self, tmp: bmesh.types.BMesh, mat: Any, *, smooth: bool = True) -> None:
         bmesh.ops.recalc_face_normals(tmp, faces=tmp.faces)
         m_idx = self.mat_index(mat)
+        src_uv = tmp.loops.layers.uv.active
+        dst_uv = self.bm.loops.layers.uv.verify() if src_uv is not None else None
         tmp.verts.index_update()
         vert_map = {v.index: self.bm.verts.new(v.co) for v in tmp.verts}
         for f in tmp.faces:
@@ -116,6 +144,9 @@ class MultiMatBMesh:
                 nf = self.bm.faces.new([vert_map[v.index] for v in f.verts])
                 nf.material_index = m_idx
                 nf.smooth = smooth
+                if src_uv is not None and dst_uv is not None:
+                    for src_l, dst_l in zip(f.loops, nf.loops):
+                        dst_l[dst_uv].uv = src_l[src_uv].uv.copy()
             except ValueError:
                 pass
         tmp.free()
@@ -457,6 +488,17 @@ def build_mud_tire_object(
             segments=5,
         )
 
+    pbr.apply_cylindrical_uvs(
+        bm_tire,
+        axis="X",
+        scale_u=3.0,
+        scale_v=1.0,
+        z_min=-half_w,
+        z_max=half_w,
+    )
+    pbr.apply_box_uvs(bm_rim_dark, scale=1.4)
+    pbr.apply_box_uvs(bm_rim_steel, scale=1.8)
+
     wheel_builder = MultiMatBMesh()
     wheel_builder.merge_bm(bm_tire, mat_tire, smooth=True)
     wheel_builder.merge_bm(bm_rim_dark, mat_rim_dark, smooth=True)
@@ -559,28 +601,74 @@ def add_helical_coil_segment(
 
 
 def build_maverick_truck(bpy: Any) -> None:
-    # 11 PBR materials (strictly <= 11 budget)
-    mat_olive = make_material(bpy, "MaverickOliveArmor", "#46512E", roughness=0.56, metallic=0.16)
-    mat_olive_dark = make_material(
-        bpy, "MaverickOliveTrim", "#323A21", roughness=0.64, metallic=0.18
+    # 11 PBR materials (strictly <= 12 budget) with weathered PS3 UV-PBR textures
+    olive_alb, _, olive_bump = pbr.gen_painted_armor_maps(
+        size=512, seed=51, base=(0.24, 0.28, 0.17), mud_bottom=0.55, scratches=0.35
     )
-    mat_steel = make_material(bpy, "MaverickCharcoalSteel", "#1E2227", roughness=0.38, metallic=0.76)
-    mat_gunmetal = make_material(
-        bpy, "MaverickWeatheredSteel", "#545E68", roughness=0.38, metallic=0.76
+    mat_olive = pbr.make_pbr_textured_material(
+        "MaverickOliveArmor",
+        olive_alb,
+        bump_map=olive_bump,
+        bump_strength=0.36,
+        metallic=0.18,
+        roughness=0.58,
+        jpeg_quality=72,
     )
-    mat_tire = make_material(bpy, "MaverickMudTire", "#18191B", roughness=0.86, metallic=0.04)
+    trim_alb, _, _ = pbr.gen_painted_armor_maps(
+        size=256, seed=56, base=(0.16, 0.19, 0.11), mud_bottom=0.60, scratches=0.30
+    )
+    mat_olive_dark = pbr.make_pbr_textured_material(
+        "MaverickOliveTrim",
+        trim_alb,
+        metallic=0.18,
+        roughness=0.64,
+        jpeg_quality=74,
+    )
+    steel_alb, _, _ = pbr.gen_brushed_metal_maps(
+        size=256, seed=52, base=(0.14, 0.15, 0.17), wear=0.45, rust=0.32
+    )
+    mat_steel = pbr.make_pbr_textured_material(
+        "MaverickCharcoalSteel",
+        steel_alb,
+        metallic=0.72,
+        roughness=0.48,
+        jpeg_quality=76,
+    )
+    gunmetal_alb, _, _ = pbr.gen_brushed_metal_maps(
+        size=256, seed=55, base=(0.28, 0.32, 0.36), wear=0.42, rust=0.22
+    )
+    mat_gunmetal = pbr.make_pbr_textured_material(
+        "MaverickWeatheredSteel",
+        gunmetal_alb,
+        metallic=0.76,
+        roughness=0.40,
+        jpeg_quality=76,
+    )
+    tire_alb, _, tire_bump = pbr.gen_tire_tread_maps(size=256, seed=53, mud=0.58)
+    mat_tire = pbr.make_pbr_textured_material(
+        "MaverickMudTire",
+        tire_alb,
+        bump_map=tire_bump,
+        bump_strength=0.42,
+        metallic=0.04,
+        roughness=0.86,
+        jpeg_quality=78,
+    )
     mat_mud = make_material(bpy, "MaverickMudGrime", "#3D3024", roughness=0.92, metallic=0.02)
     mat_gore = make_material(bpy, "MaverickGoreSplatter", "#520A0E", roughness=0.26, metallic=0.04)
     mat_glass = make_material(bpy, "MaverickArmoredGlass", "#101E2A", roughness=0.10, metallic=0.40)
     mat_wire = make_material(bpy, "MaverickBarbedWire", "#8694A2", roughness=0.26, metallic=0.88)
-    mat_red = make_material(
-        bpy,
+    red_alb, _, _ = pbr.gen_painted_armor_maps(
+        size=256, seed=54, base=(0.62, 0.11, 0.09), mud_bottom=0.35, scratches=0.45
+    )
+    mat_red = pbr.make_pbr_textured_material(
         "MaverickRedFuelAndTail",
-        "#C82020",
-        roughness=0.34,
+        red_alb,
         metallic=0.14,
-        emission_hex="#B01818",
-        emission_strength=0.42,
+        roughness=0.38,
+        emission_color=(0.45, 0.05, 0.05),
+        emission_strength=0.28,
+        jpeg_quality=76,
     )
     mat_light = make_material(
         bpy,
@@ -662,7 +750,16 @@ def build_maverick_truck(bpy: Any) -> None:
         add_box(bm_olive, (0.10, 0.08, 0.54), (sx * 0.88, -0.64, 1.62), (0.37, 0.0, 0.0))
     # Rear armor bumper wings flanking the rear tailgate
     add_box(bm_olive, (2.18, 0.24, 0.30), (0.0, 2.20, 0.92), bevel=0.020)
-    new_mesh_object(bpy, "MaverickOliveBody", bm_olive, mat_olive, smooth=True, split_angle_deg=38.0)
+    new_mesh_object(
+        bpy,
+        "MaverickOliveBody",
+        bm_olive,
+        mat_olive,
+        smooth=True,
+        split_angle_deg=38.0,
+        uv_mode="box",
+        uv_scale=0.48,
+    )
 
     # =========================================================================
     # 2. DARK OLIVE TRIM (Flared wheel arches, roof cupola collar, side boxes)
@@ -691,7 +788,14 @@ def build_maverick_truck(bpy: Any) -> None:
     )
     add_box(bm_trim, (1.48, 0.96, 0.08), (0.0, 1.66, 1.66), (-0.58, 0.0, 0.0), bevel=0.014)
     new_mesh_object(
-        bpy, "MaverickOliveTrim", bm_trim, mat_olive_dark, smooth=True, split_angle_deg=38.0
+        bpy,
+        "MaverickOliveTrim",
+        bm_trim,
+        mat_olive_dark,
+        smooth=True,
+        split_angle_deg=38.0,
+        uv_mode="box",
+        uv_scale=0.55,
     )
 
     # =========================================================================
@@ -981,10 +1085,24 @@ def build_maverick_truck(bpy: Any) -> None:
     # 5. ARTICULATED DEEP-LUGGED MUD TIRES (Hub-pivoted, seated flush at z = 0!)
     # =========================================================================
     new_mesh_object(
-        bpy, "MaverickSteelHardware", bm_steel, mat_steel, smooth=True, split_angle_deg=38.0
+        bpy,
+        "MaverickSteelHardware",
+        bm_steel,
+        mat_steel,
+        smooth=True,
+        split_angle_deg=38.0,
+        uv_mode="box",
+        uv_scale=0.85,
     )
     new_mesh_object(
-        bpy, "MaverickWeatheredSteel", bm_gunmetal, mat_gunmetal, smooth=True, split_angle_deg=38.0
+        bpy,
+        "MaverickWeatheredSteel",
+        bm_gunmetal,
+        mat_gunmetal,
+        smooth=True,
+        split_angle_deg=38.0,
+        uv_mode="box",
+        uv_scale=1.1,
     )
 
     for pivot_name, wheel_name, side_sign in (
@@ -1120,7 +1238,14 @@ def build_maverick_truck(bpy: Any) -> None:
         )
         add_box(bm_red, (0.24, 0.07, 0.12), (sx * 0.90, 2.51, 0.80))
     new_mesh_object(
-        bpy, "MaverickRedFuelAndTail", bm_red, mat_red, smooth=True, split_angle_deg=38.0
+        bpy,
+        "MaverickRedFuelAndTail",
+        bm_red,
+        mat_red,
+        smooth=True,
+        split_angle_deg=38.0,
+        uv_mode="box",
+        uv_scale=1.4,
     )
 
     # =========================================================================

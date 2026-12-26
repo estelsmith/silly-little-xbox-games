@@ -16,9 +16,16 @@ export type ToxicModelId =
   | "dead-pine"
   | "explosive-barrel"
   | "supply-crate"
-  | "tendril-arch";
+  | "tendril-arch"
+  | "wrecked-car"
+  | "sandbag-bunker"
+  | "barracks-terminal"
+  | "range-target";
 
-export type GameMode = "title" | "playing" | "victory" | "defeat";
+export type GameMode = "hub" | "playing" | "victory" | "defeat";
+export type HubModalKind = "none" | "barracks" | "locker";
+export type OperationId = "sludge-valley" | "red-tide" | "slob-blitz";
+export type FortificationKind = "barbed-wire" | "shock-coil" | "auto-turret";
 export type MissionStage = "nests" | "boss" | "extraction";
 export type CommandoClassId = "strike" | "operator" | "medic" | "defender";
 export type WeaponId = "assault-rifle" | "holo-shotgun" | "flamethrower";
@@ -31,6 +38,102 @@ interface Vec3Like {
   readonly x: number;
   readonly y: number;
   readonly z: number;
+}
+
+export interface OperationSpec {
+  readonly id: OperationId;
+  readonly code: string;
+  readonly name: string;
+  readonly tagline: string;
+  readonly difficultyTag: string;
+  readonly accentHex: string;
+  readonly swarmMult: number;
+  readonly enemyHpMult: number;
+  readonly enemySpeedMult: number;
+  readonly scoreMult: number;
+  readonly startingSpareParts: number;
+  readonly skipToBossBlitz: boolean;
+  readonly extractionDurationSec: number;
+}
+
+export interface FortificationSlotDef {
+  readonly id: string;
+  readonly label: string;
+  readonly kind: FortificationKind;
+  readonly x: number;
+  readonly z: number;
+  readonly yaw: number;
+  readonly cost: number;
+}
+
+export interface FortificationSlotState {
+  readonly id: string;
+  readonly label: string;
+  readonly kind: FortificationKind;
+  readonly x: number;
+  readonly z: number;
+  readonly yaw: number;
+  readonly cost: number;
+  built: boolean;
+  activeSec: number;
+  fireCooldownSec: number;
+  turretYaw: number;
+  flashSec: number;
+}
+
+export interface RangeTargetDef {
+  readonly id: string;
+  readonly x: number;
+  readonly z: number;
+  readonly yaw: number;
+}
+
+export interface RangeTargetState {
+  readonly id: string;
+  readonly x: number;
+  readonly z: number;
+  readonly yaw: number;
+  knockedDown: boolean;
+  popUpTimerSec: number;
+  hitFlashSec: number;
+  tiltRad: number;
+  lastHitHeadshot: boolean;
+}
+
+export interface AcidPuddleVfxState {
+  readonly id: number;
+  readonly x: number;
+  readonly z: number;
+  readonly radius: number;
+  ttlSec: number;
+  readonly maxTtlSec: number;
+}
+
+export interface HubStationDef {
+  readonly barracks: Vec3Like;
+  readonly locker: Vec3Like;
+  readonly ammo: Vec3Like;
+  readonly maverick: { readonly x: number; readonly z: number; readonly yaw: number };
+}
+
+export interface WreckPlacementDef {
+  readonly id: string;
+  readonly x: number;
+  readonly z: number;
+  readonly yaw: number;
+  readonly scale: number;
+  readonly halfWidth: number;
+  readonly halfLength: number;
+}
+
+export interface SandbagPlacementDef {
+  readonly id: string;
+  readonly x: number;
+  readonly z: number;
+  readonly yaw: number;
+  readonly scale: number;
+  readonly halfWidth: number;
+  readonly halfDepth: number;
 }
 
 export interface ClassSpec {
@@ -128,6 +231,13 @@ export interface WorldLayout {
   readonly arenaHalfExtent: number;
   readonly playerSpawn: Vec3Like;
   readonly maverickSpawn: { readonly x: number; readonly z: number; readonly yaw: number };
+  readonly hubSpawn: { readonly x: number; readonly z: number; readonly yaw: number };
+  readonly hubBarrierZ: number;
+  readonly hubRangeTargets: readonly RangeTargetDef[];
+  readonly hubStations: HubStationDef;
+  readonly fortificationSlots: readonly FortificationSlotDef[];
+  readonly wreckedCars: readonly WreckPlacementDef[];
+  readonly sandbagBunkers: readonly SandbagPlacementDef[];
   readonly extractionCenter: { readonly x: number; readonly z: number; readonly radius: number };
   readonly blastGateCenter: { readonly x: number; readonly z: number; readonly width: number };
   readonly mudZones: readonly MudZoneDef[];
@@ -139,7 +249,12 @@ export interface WorldLayout {
     readonly x: number;
     readonly z: number;
   }[];
-  readonly barrelSpawns: readonly { readonly id: string; readonly x: number; readonly z: number }[];
+  readonly barrelSpawns: readonly {
+    readonly id: string;
+    readonly x: number;
+    readonly z: number;
+    readonly hubRespawnSec?: number;
+  }[];
   readonly crateSpawns: readonly { readonly id: string; readonly x: number; readonly z: number }[];
   readonly props: readonly PropPlacementDef[];
   readonly boulders: readonly BoulderPlacementDef[];
@@ -224,6 +339,8 @@ export interface VehicleSimState {
   rollTilt: number;
   ammoBoxCooldownSec: number;
   hoodGoreLevel: number;
+  wheelSlip: number;
+  revTimerSec: number;
 }
 
 export interface EnemySimState {
@@ -248,6 +365,15 @@ export interface EnemySimState {
   deathDurationSec: number;
   deathStyle: "collapse" | "launch";
   deathFallDir: number;
+  staggerSec: number;
+  staggerPitch: number;
+  staggerYaw: number;
+  headPopped: boolean;
+  bossAttackKind:
+    "none" | "slam-windup" | "slam-recover" | "charge-windup" | "charge-rush" | "charge-stun";
+  bossAttackTimerSec: number;
+  bossChargeDirX: number;
+  bossChargeDirZ: number;
   alive: boolean;
 }
 
@@ -268,6 +394,8 @@ export interface BarrelSimState {
   readonly x: number;
   readonly z: number;
   exploded: boolean;
+  respawnTimerSec: number;
+  readonly hubRespawnSec?: number;
 }
 
 export interface SupplyCrateSimState {
@@ -379,6 +507,7 @@ export interface PersistentProgress {
   readonly totalKills: number;
   readonly missionsCompleted: number;
   readonly selectedClass: CommandoClassId;
+  readonly selectedOperation?: OperationId;
 }
 
 export interface RadioBannerState {
@@ -411,6 +540,22 @@ export type SimEvent =
   | { readonly type: "turret-fire" }
   | { readonly type: "reload-start" }
   | { readonly type: "reload-shell" }
+  | {
+      readonly type: "reload-stage";
+      readonly weapon: WeaponId;
+      readonly stage: "mag-out" | "mag-in" | "bolt-rack" | "pump-rack" | "tank-hiss";
+    }
+  | { readonly type: "range-target-hit"; readonly headshot: boolean; readonly streak: number }
+  | {
+      readonly type: "hub-interact";
+      readonly station: "barracks" | "locker" | "ammo" | "maverick";
+    }
+  | { readonly type: "fortification-built"; readonly kind: FortificationKind }
+  | {
+      readonly type: "boss-attack";
+      readonly kind: "slam-windup" | "slam-impact" | "charge-roar" | "charge-crash";
+    }
+  | { readonly type: "zombie-vocal"; readonly kind: EnemyKind }
   | { readonly type: "melee-swing"; readonly hitCount: number }
   | { readonly type: "enemy-hit"; readonly crit: boolean }
   | { readonly type: "enemy-killed"; readonly kind: EnemyKind; readonly roadkill: boolean }
@@ -444,7 +589,12 @@ export interface ContextPrompt {
     | "winch-gate"
     | "winch-mud"
     | "supply-crate"
-    | "exit-vehicle";
+    | "exit-vehicle"
+    | "hub-barracks"
+    | "hub-locker"
+    | "hub-ammo"
+    | "hub-maverick"
+    | "build-fortification";
   readonly label: string;
 }
 
@@ -512,13 +662,23 @@ export interface ToxicHudSnapshot {
   readonly progress: PersistentProgress;
   readonly activeHordeCount: number;
   readonly focusIndex: number;
+  readonly hubModal: HubModalKind;
+  readonly operationId: OperationId;
+  readonly spareParts: number;
+  readonly rangeHits: number;
+  readonly rangeHeadshots: number;
+  readonly bossTelegraph: "none" | "slam" | "charge";
+  readonly barracksFocusSection: "operation" | "class" | "deploy";
   readonly loading?: ToxicLoadingState | null;
 }
 
 export interface ToxicHudActions {
   readonly onSelectClass: (classId: CommandoClassId) => void;
+  readonly onSelectOperation: (operationId: OperationId) => void;
+  readonly onDeployMission: () => void;
+  readonly onCloseHubModal: () => void;
   readonly onResume: () => void;
   readonly onRestart: () => void;
-  readonly onReturnToTitle: () => void;
+  readonly onReturnToHub: () => void;
   readonly onReturnToLauncher: () => void;
 }

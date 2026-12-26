@@ -1,4 +1,12 @@
-import type { ClassSpec, CommandoClassId, WeaponId, WeaponSpec } from "./types.ts";
+import type {
+  ClassSpec,
+  CommandoClassId,
+  FortificationKind,
+  OperationId,
+  OperationSpec,
+  WeaponId,
+  WeaponSpec,
+} from "./types.ts";
 
 export const GAME_ID = "toxic-commando";
 export const GAME_TITLE = "Toxic Commando";
@@ -148,3 +156,67 @@ export const FIXED_DT = 1 / 60;
 export const SHOTGUN_RELOAD_ENTER_SEC = 0.22;
 export const SHOTGUN_RELOAD_SHELL_SEC = 0.42;
 export const SHOTGUN_RELOAD_PUMP_SEC = 0.38;
+
+export const OPERATION_ORDER: readonly OperationId[] = ["sludge-valley", "red-tide", "slob-blitz"];
+
+export const OPERATION_SPECS: Readonly<Record<OperationId, OperationSpec>> = {
+  "sludge-valley": {
+    id: "sludge-valley",
+    code: "OP 01",
+    name: "SLUDGE VALLEY",
+    tagline:
+      "Cold twilight mist over the full 4-zone campaign: purge 3 Nests, slay the Slob Boss, and hold the 35s Extraction.",
+    difficultyTag: "STANDARD",
+    accentHex: "#3DE8FF",
+    swarmMult: 1.0,
+    enemyHpMult: 1.0,
+    enemySpeedMult: 1.0,
+    scoreMult: 1.0,
+    startingSpareParts: 1,
+    skipToBossBlitz: false,
+    extractionDurationSec: 35,
+  },
+  "red-tide": {
+    id: "red-tide",
+    code: "OP 02",
+    name: "RED TIDE NIGHTMARE",
+    tagline:
+      "Rust-amber storm haze: +40% swarm cap & spawn rate, +20% enemy HP, +15% speed, and 1.5x score multiplier.",
+    difficultyTag: "HARDCORE",
+    accentHex: "#E85D2A",
+    swarmMult: 1.4,
+    enemyHpMult: 1.2,
+    enemySpeedMult: 1.15,
+    scoreMult: 1.5,
+    startingSpareParts: 1,
+    skipToBossBlitz: false,
+    extractionDurationSec: 35,
+  },
+  "slob-blitz": {
+    id: "slob-blitz",
+    code: "OP 03",
+    name: "SLOB BLITZ",
+    tagline:
+      "Stormy midnight boss rush at the Drill Site: 4 Spare Parts, 15s mega-wave, immediate Slob Boss, and 25s Extraction.",
+    difficultyTag: "BOSS RUSH",
+    accentHex: "#FF3B5C",
+    swarmMult: 1.2,
+    enemyHpMult: 1.0,
+    enemySpeedMult: 1.05,
+    scoreMult: 1.25,
+    startingSpareParts: 4,
+    skipToBossBlitz: true,
+    extractionDurationSec: 25,
+  },
+};
+
+export const FORTIFICATION_COSTS: Readonly<Record<FortificationKind, number>> = {
+  "barbed-wire": 1,
+  "shock-coil": 2,
+  "auto-turret": 2,
+};
+
+export const RANGE_TARGET_POPUP_SEC = 3.0;
+export const HUB_BARREL_RESPAWN_SEC = 5.0;
+export const ACID_PUDDLE_DURATION_SEC = 7.0;
+export const MAX_ACID_PUDDLES = 12;

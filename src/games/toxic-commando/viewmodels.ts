@@ -1,20 +1,39 @@
+import "@babylonjs/core/Meshes/instancedMesh";
 import type { Camera } from "@babylonjs/core/Cameras/camera";
 import { Constants } from "@babylonjs/core/Engines/constants";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { DynamicTexture } from "@babylonjs/core/Materials/Textures/dynamicTexture";
 import { Texture } from "@babylonjs/core/Materials/Textures/texture";
 import { Color3 } from "@babylonjs/core/Maths/math.color";
-import { Vector4 } from "@babylonjs/core/Maths/math.vector";
+import { Vector3, Vector4 } from "@babylonjs/core/Maths/math.vector";
 import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
 import { CreateCylinder } from "@babylonjs/core/Meshes/Builders/cylinderBuilder";
 import { CreatePlane } from "@babylonjs/core/Meshes/Builders/planeBuilder";
+import type { InstancedMesh } from "@babylonjs/core/Meshes/instancedMesh";
 import type { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Scene } from "@babylonjs/core/scene";
 import type { ModelInstance } from "../../shared/modelAssets.ts";
 import type { ToxicModelCatalog } from "./modelCatalog.ts";
-import type { ToxicCommandoSimulation } from "./simulation.ts";
-import type { PlayerSimState, ToxicModelId, WeaponId } from "./types.ts";
+import type { GameMode, HubModalKind, PlayerSimState, ToxicModelId, WeaponId } from "./types.ts";
+import { sampleTerrainHeight } from "./worldData.ts";
+
+export interface ViewmodelMotionInput {
+  readonly lookDeltaYaw: number;
+  readonly lookDeltaPitch: number;
+  readonly strafeVel: number;
+  readonly forwardVel: number;
+  readonly verticalVel: number;
+  readonly landedImpulse: number;
+}
+
+interface ViewmodelSimState {
+  readonly worldRevision: number;
+  readonly mode: GameMode;
+  readonly hubModal?: HubModalKind;
+  readonly visualTimeSec: number;
+  readonly player: PlayerSimState;
+}
 
 type ViewmodelSlotId = WeaponId | "wonderboy-bat";
 
@@ -71,12 +90,56 @@ const WEAPON_POSE_CONFIGS: Readonly<Record<WeaponId, WeaponPoseConfig>> = {
 };
 
 const VIEWMODEL_RENDERING_GROUP = 1;
+const WORLD_RENDERING_GROUP = 0;
 const MELEE_TOTAL_DURATION_SEC = 0.32;
 const FLASH_TEX_SIZE = 128;
 const GOLDEN_ANGLE_RAD = 2.399963229728653;
 
+const AR_SHELL_POOL_SIZE = 24;
+const SG_SHELL_POOL_SIZE = 12;
+const DROPPED_MAG_POOL_SIZE = 6;
+const BALLISTIC_GRAVITY = 14.0;
+const BALLISTIC_RESTITUTION = 0.38;
+const BALLISTIC_REST_DURATION_SEC = 2.2;
+const BALLISTIC_MAX_LIFE_SEC = 5.0;
+const BALLISTIC_RNG_SEED = 0x54434d31;
+
+const LOCAL_RIGHT = new Vector3(1, 0, 0);
+const LOCAL_UP = new Vector3(0, 1, 0);
+const LOCAL_FORWARD = new Vector3(0, 0, 1);
+
 const EMPTY_CAP_UV = new Vector4(0, 0, 0, 0);
 const FULL_SIDE_UV = new Vector4(0, 0, 1, 1);
+
+interface SpringAxis {
+  value: number;
+  velocity: number;
+}
+
+interface BallisticBodySlot {
+  readonly mesh: InstancedMesh;
+  readonly altMesh: InstancedMesh | null;
+  active: boolean;
+  usingAlt: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  rx: number;
+  ry: number;
+  rz: number;
+  avx: number;
+  avy: number;
+  avz: number;
+  restHalfHeight: number;
+  restitution: number;
+  groundFriction: number;
+  restTimerSec: number;
+  lifeRemainingSec: number;
+  settled: boolean;
+}
 
 interface ViewmodelSlotRig {
   readonly id: ViewmodelSlotId;
@@ -120,13 +183,83 @@ function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
 
+function clamp(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) {
+    return 0;
+  }
+  return value < min ? min : value > max ? max : value;
+}
+
 function clamp01(value: number): number {
   return value <= 0 ? 0 : value >= 1 ? 1 : value;
+}
+
+function createSpringAxis(): SpringAxis {
+  return { value: 0, velocity: 0 };
+}
+
+function resetSpring(axis: SpringAxis): void {
+  axis.value = 0;
+  axis.velocity = 0;
+}
+
+/**
+ * Unconditionally stable implicit Euler 2nd-order spring step (zero allocations).
+ * `zeta = 1` is critically damped; `zeta ~ 0.78–0.88` yields subtle weighty settle.
+ */
+function stepSpring(
+  axis: SpringAxis,
+  target: number,
+  omega: number,
+  zeta: number,
+  dt: number,
+): number {
+  if (dt <= 0) {
+    return axis.value;
+  }
+  const f = 1 + 2 * dt * zeta * omega;
+  const oo = omega * omega;
+  const hoo = dt * oo;
+  const hhoo = dt * hoo;
+  const detInv = 1 / (f + hhoo);
+  const detX = f * axis.value + dt * axis.velocity + hhoo * target;
+  const detV = axis.velocity + hoo * (target - axis.value);
+  axis.value = detX * detInv;
+  axis.velocity = detV * detInv;
+  return axis.value;
 }
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = clamp01((x - edge0) / (edge1 - edge0));
   return t * t * (3 - 2 * t);
+}
+
+function easeInOutCubic(t: number): number {
+  const u = clamp01(t);
+  return u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) * 0.5;
+}
+
+function overshootEase(t: number, overshoot = 1.15): number {
+  const u = clamp01(t) - 1;
+  return 1 + (overshoot + 1) * u * u * u + overshoot * u * u;
+}
+
+/**
+ * Asymmetric tactile impulse curve: rapid snap attack (`start -> peak`) followed by
+ * weighty damped follow-through (`peak -> end`).
+ */
+function snapCurve(start: number, peak: number, end: number, x: number): number {
+  if (x <= start || x >= end) {
+    return 0;
+  }
+  if (x < peak) {
+    const u = (x - start) / Math.max(1e-5, peak - start);
+    const inv = 1 - u;
+    return 1 - inv * inv * inv;
+  }
+  const v = (x - peak) / Math.max(1e-5, end - peak);
+  const decay = (1 - v) * (1 - v);
+  return decay * Math.cos(v * Math.PI * 0.65);
 }
 
 function bellCurve(start: number, end: number, x: number): number {
@@ -434,6 +567,7 @@ function createFlameJetTexture(scene: Scene): DynamicTexture {
 
 export class ToxicViewmodelRenderer {
   private readonly scene: Scene;
+  private readonly camera: Camera;
   private readonly catalog: ToxicModelCatalog;
 
   private readonly viewmodelRoot: TransformNode;
@@ -448,6 +582,30 @@ export class ToxicViewmodelRenderer {
   private readonly gunFlashMeshes: readonly Mesh[];
   private readonly flameConeMesh: Mesh;
   private readonly flameInnerConeMesh: Mesh;
+
+  // World-space ballistic shell casing & dropped magazine pools (outside camera hierarchy)
+  private readonly ballisticsRoot: TransformNode;
+  private readonly ballisticPrototypes: Mesh[] = [];
+  private readonly arShellPool: BallisticBodySlot[] = [];
+  private readonly sgShellPool: BallisticBodySlot[] = [];
+  private readonly droppedMagPool: BallisticBodySlot[] = [];
+  private arShellCursor = 0;
+  private sgShellCursor = 0;
+  private droppedMagCursor = 0;
+  private ballisticRngState = BALLISTIC_RNG_SEED;
+  private readonly camRightScratch = new Vector3();
+  private readonly camUpScratch = new Vector3();
+  private readonly camForwardScratch = new Vector3();
+
+  // Zero-alloc 2nd-order spring channels for fluid FPS weapon feel
+  private readonly swayYawSpring = createSpringAxis();
+  private readonly swayPitchSpring = createSpringAxis();
+  private readonly strafeRollSpring = createSpringAxis();
+  private readonly sprintCantSpring = createSpringAxis();
+  private readonly verticalSpring = createSpringAxis();
+  private readonly recoilKickSpring = createSpringAxis();
+  private readonly recoilClimbSpring = createSpringAxis();
+  private readonly recoilRattleSpring = createSpringAxis();
 
   private readonly slots: Readonly<Record<ViewmodelSlotId, ViewmodelSlotRig>>;
   private readonly handsFallbacks: Mesh[] = [];
@@ -502,6 +660,7 @@ export class ToxicViewmodelRenderer {
 
   constructor(scene: Scene, camera: Camera, catalog: ToxicModelCatalog) {
     this.scene = scene;
+    this.camera = camera;
     this.catalog = catalog;
 
     // Clear depth buffer before rendering viewmodels so FPS weapons never clip into walls/zombies
@@ -509,6 +668,8 @@ export class ToxicViewmodelRenderer {
 
     this.viewmodelRoot = new TransformNode("toxic-vm-root", scene);
     this.viewmodelRoot.parent = camera;
+
+    this.ballisticsRoot = new TransformNode("toxic-vm-ballistics-root", scene);
 
     this.gunRigPivot = new TransformNode("toxic-vm-gun-pivot", scene);
     this.gunRigPivot.parent = this.viewmodelRoot;
@@ -731,7 +892,400 @@ export class ToxicViewmodelRenderer {
     this.flameInnerConeMesh.setEnabled(false);
     this.ownedMeshes.push(this.flameInnerConeMesh);
 
+    this.buildBallisticPools();
     this.rebuildFromModels();
+  }
+
+  private buildBallisticPools(): void {
+    const brassMat = this.makeMat(
+      "vm-ballistic-brass-mat",
+      "#D8A842",
+      0.78,
+      2,
+      this.ownedMaterials,
+    );
+    const hullMat = this.makeMat("vm-ballistic-hull-mat", "#C2241E", 0.45, 2, this.ownedMaterials);
+    const polymerMagMat = this.makeMat(
+      "vm-ballistic-mag-mat",
+      "#20252C",
+      0.28,
+      2,
+      this.ownedMaterials,
+    );
+    const canisterMat = this.makeMat(
+      "vm-ballistic-canister-mat",
+      "#4CC438",
+      0.42,
+      2,
+      this.ownedMaterials,
+    );
+
+    const arProto = CreateCylinder(
+      "vm-shell-ar-proto",
+      { diameter: 0.011, height: 0.036, tessellation: 6 },
+      this.scene,
+    );
+    arProto.parent = this.ballisticsRoot;
+    arProto.material = brassMat;
+    arProto.isVisible = false;
+    arProto.isPickable = false;
+    arProto.renderingGroupId = WORLD_RENDERING_GROUP;
+    this.ballisticPrototypes.push(arProto);
+
+    const sgProto = CreateCylinder(
+      "vm-shell-sg-proto",
+      { diameter: 0.018, height: 0.055, tessellation: 6 },
+      this.scene,
+    );
+    sgProto.parent = this.ballisticsRoot;
+    sgProto.material = hullMat;
+    sgProto.isVisible = false;
+    sgProto.isPickable = false;
+    sgProto.renderingGroupId = WORLD_RENDERING_GROUP;
+    this.ballisticPrototypes.push(sgProto);
+
+    const magProto = CreateBox(
+      "vm-dropped-mag-proto",
+      { width: 0.028, height: 0.145, depth: 0.064 },
+      this.scene,
+    );
+    magProto.parent = this.ballisticsRoot;
+    magProto.material = polymerMagMat;
+    magProto.isVisible = false;
+    magProto.isPickable = false;
+    magProto.renderingGroupId = WORLD_RENDERING_GROUP;
+    this.ballisticPrototypes.push(magProto);
+
+    const canisterProto = CreateBox(
+      "vm-dropped-canister-proto",
+      { width: 0.066, height: 0.185, depth: 0.066 },
+      this.scene,
+    );
+    canisterProto.parent = this.ballisticsRoot;
+    canisterProto.material = canisterMat;
+    canisterProto.isVisible = false;
+    canisterProto.isPickable = false;
+    canisterProto.renderingGroupId = WORLD_RENDERING_GROUP;
+    this.ballisticPrototypes.push(canisterProto);
+
+    for (let i = 0; i < AR_SHELL_POOL_SIZE; i += 1) {
+      this.arShellPool.push(this.createBallisticSlot(arProto, null, `vm-shell-ar-${String(i)}`));
+    }
+    for (let i = 0; i < SG_SHELL_POOL_SIZE; i += 1) {
+      this.sgShellPool.push(this.createBallisticSlot(sgProto, null, `vm-shell-sg-${String(i)}`));
+    }
+    for (let i = 0; i < DROPPED_MAG_POOL_SIZE; i += 1) {
+      this.droppedMagPool.push(
+        this.createBallisticSlot(magProto, canisterProto, `vm-dropped-mag-${String(i)}`),
+      );
+    }
+  }
+
+  private createBallisticSlot(
+    primaryProto: Mesh,
+    altProto: Mesh | null,
+    name: string,
+  ): BallisticBodySlot {
+    const mesh = primaryProto.createInstance(name);
+    mesh.parent = this.ballisticsRoot;
+    mesh.isPickable = false;
+    mesh.renderingGroupId = WORLD_RENDERING_GROUP;
+    mesh.setEnabled(false);
+
+    let altMesh: InstancedMesh | null = null;
+    if (altProto) {
+      altMesh = altProto.createInstance(`${name}-alt`);
+      altMesh.parent = this.ballisticsRoot;
+      altMesh.isPickable = false;
+      altMesh.renderingGroupId = WORLD_RENDERING_GROUP;
+      altMesh.setEnabled(false);
+    }
+
+    return {
+      mesh,
+      altMesh,
+      active: false,
+      usingAlt: false,
+      x: 0,
+      y: 0,
+      z: 0,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      rx: 0,
+      ry: 0,
+      rz: 0,
+      avx: 0,
+      avy: 0,
+      avz: 0,
+      restHalfHeight: 0.01,
+      restitution: BALLISTIC_RESTITUTION,
+      groundFriction: 0.6,
+      restTimerSec: BALLISTIC_REST_DURATION_SEC,
+      lifeRemainingSec: BALLISTIC_MAX_LIFE_SEC,
+      settled: false,
+    };
+  }
+
+  private nextBallisticRandom(): number {
+    let x = this.ballisticRngState | 0;
+    x ^= x << 13;
+    x ^= x >>> 17;
+    x ^= x << 5;
+    this.ballisticRngState = x >>> 0 || 1;
+    return (this.ballisticRngState & 0x00ffffff) / 0x01000000;
+  }
+
+  private nextBallisticSigned(): number {
+    return this.nextBallisticRandom() * 2 - 1;
+  }
+
+  private refreshCameraBasis(): void {
+    this.camera.getViewMatrix(true);
+    this.camera.getDirectionToRef(LOCAL_RIGHT, this.camRightScratch);
+    this.camera.getDirectionToRef(LOCAL_UP, this.camUpScratch);
+    this.camera.getDirectionToRef(LOCAL_FORWARD, this.camForwardScratch);
+  }
+
+  private resetAllSprings(): void {
+    resetSpring(this.swayYawSpring);
+    resetSpring(this.swayPitchSpring);
+    resetSpring(this.strafeRollSpring);
+    resetSpring(this.sprintCantSpring);
+    resetSpring(this.verticalSpring);
+    resetSpring(this.recoilKickSpring);
+    resetSpring(this.recoilClimbSpring);
+    resetSpring(this.recoilRattleSpring);
+  }
+
+  private clearBallisticPool(pool: BallisticBodySlot[]): void {
+    for (let i = 0; i < pool.length; i += 1) {
+      const slot = pool[i];
+      if (!slot) {
+        continue;
+      }
+      if (slot.active) {
+        slot.active = false;
+        slot.settled = false;
+        slot.mesh.setEnabled(false);
+        slot.altMesh?.setEnabled(false);
+      }
+    }
+  }
+
+  private clearAllBallistics(): void {
+    this.clearBallisticPool(this.arShellPool);
+    this.clearBallisticPool(this.sgShellPool);
+    this.clearBallisticPool(this.droppedMagPool);
+    this.arShellCursor = 0;
+    this.sgShellCursor = 0;
+    this.droppedMagCursor = 0;
+    this.ballisticRngState = BALLISTIC_RNG_SEED;
+  }
+
+  spawnShellCasing(weapon: WeaponId): void {
+    if (this.disposed || weapon === "flamethrower") {
+      return;
+    }
+
+    const isShotgun = weapon === "holo-shotgun";
+    const pool = isShotgun ? this.sgShellPool : this.arShellPool;
+    const idx = isShotgun ? this.sgShellCursor : this.arShellCursor;
+    if (isShotgun) {
+      this.sgShellCursor = (this.sgShellCursor + 1) % pool.length;
+    } else {
+      this.arShellCursor = (this.arShellCursor + 1) % pool.length;
+    }
+
+    const slot = pool[idx];
+    if (!slot) {
+      return;
+    }
+
+    this.refreshCameraBasis();
+    const camPos = this.camera.position;
+    const right = this.camRightScratch;
+    const up = this.camUpScratch;
+    const fwd = this.camForwardScratch;
+
+    const ads = this.smoothAds;
+    const localR = lerp(isShotgun ? 0.31 : 0.29, isShotgun ? 0.07 : 0.06, ads);
+    const localU = lerp(isShotgun ? -0.16 : -0.15, isShotgun ? -0.1 : -0.09, ads);
+    const localF = lerp(isShotgun ? 0.54 : 0.52, isShotgun ? 0.36 : 0.34, ads);
+
+    slot.x = camPos.x + right.x * localR + up.x * localU + fwd.x * localF;
+    slot.y = camPos.y + right.y * localR + up.y * localU + fwd.y * localF;
+    slot.z = camPos.z + right.z * localR + up.z * localU + fwd.z * localF;
+
+    const speedR = (isShotgun ? 2.45 : 2.2) + this.nextBallisticRandom() * 1.1;
+    const speedU = (isShotgun ? 1.55 : 1.35) + this.nextBallisticRandom() * 0.75;
+    const speedF = (isShotgun ? -0.45 : -0.35) + this.nextBallisticSigned() * 0.42;
+
+    slot.vx = right.x * speedR + up.x * speedU + fwd.x * speedF;
+    slot.vy = right.y * speedR + up.y * speedU + fwd.y * speedF;
+    slot.vz = right.z * speedR + up.z * speedU + fwd.z * speedF;
+
+    slot.rx = Math.PI * 0.5 + this.nextBallisticSigned() * 0.4;
+    slot.ry = this.nextBallisticSigned() * Math.PI;
+    slot.rz = this.nextBallisticSigned() * 0.5;
+
+    const spinScale = isShotgun ? 0.8 : 1.0;
+    slot.avx = (18 + this.nextBallisticSigned() * 12) * spinScale;
+    slot.avy = this.nextBallisticSigned() * 16 * spinScale;
+    slot.avz = (-14 + this.nextBallisticSigned() * 14) * spinScale;
+
+    slot.restHalfHeight = isShotgun ? 0.012 : 0.008;
+    slot.restitution = BALLISTIC_RESTITUTION;
+    slot.groundFriction = isShotgun ? 0.6 : 0.62;
+    slot.restTimerSec = BALLISTIC_REST_DURATION_SEC;
+    slot.lifeRemainingSec = BALLISTIC_MAX_LIFE_SEC;
+    slot.settled = false;
+    slot.usingAlt = false;
+    slot.active = true;
+
+    slot.mesh.position.set(slot.x, slot.y, slot.z);
+    slot.mesh.rotation.set(slot.rx, slot.ry, slot.rz);
+    slot.mesh.setEnabled(true);
+  }
+
+  spawnDroppedMag(weapon: WeaponId): void {
+    if (this.disposed || weapon === "holo-shotgun") {
+      return;
+    }
+
+    const pool = this.droppedMagPool;
+    const slot = pool[this.droppedMagCursor];
+    this.droppedMagCursor = (this.droppedMagCursor + 1) % pool.length;
+    if (!slot) {
+      return;
+    }
+
+    const isCanister = weapon === "flamethrower";
+    this.refreshCameraBasis();
+    const camPos = this.camera.position;
+    const right = this.camRightScratch;
+    const up = this.camUpScratch;
+    const fwd = this.camForwardScratch;
+
+    const localR = isCanister ? 0.08 : 0.11;
+    const localU = isCanister ? -0.26 : -0.24;
+    const localF = isCanister ? 0.5 : 0.48;
+
+    slot.x = camPos.x + right.x * localR + up.x * localU + fwd.x * localF;
+    slot.y = camPos.y + right.y * localR + up.y * localU + fwd.y * localF;
+    slot.z = camPos.z + right.z * localR + up.z * localU + fwd.z * localF;
+
+    const speedR = (isCanister ? -0.35 : -0.25) + this.nextBallisticSigned() * 0.48;
+    const speedU = (isCanister ? -0.28 : -0.36) + this.nextBallisticRandom() * 0.52;
+    const speedF = (isCanister ? 0.62 : 0.54) + this.nextBallisticRandom() * 0.42;
+
+    slot.vx = right.x * speedR + up.x * speedU + fwd.x * speedF;
+    slot.vy = right.y * speedR + up.y * speedU + fwd.y * speedF;
+    slot.vz = right.z * speedR + up.z * speedU + fwd.z * speedF;
+
+    slot.rx = 0.25 + this.nextBallisticSigned() * 0.35;
+    slot.ry = this.nextBallisticSigned() * 0.7;
+    slot.rz = -0.32 + this.nextBallisticSigned() * 0.35;
+
+    slot.avx = (isCanister ? 5.2 : 6.8) + this.nextBallisticSigned() * 3.4;
+    slot.avy = this.nextBallisticSigned() * (isCanister ? 4.2 : 5.5);
+    slot.avz = (isCanister ? 4.4 : -5.2) + this.nextBallisticSigned() * 3.6;
+
+    slot.restHalfHeight = isCanister ? 0.036 : 0.022;
+    slot.restitution = BALLISTIC_RESTITUTION;
+    slot.groundFriction = isCanister ? 0.52 : 0.56;
+    slot.restTimerSec = BALLISTIC_REST_DURATION_SEC;
+    slot.lifeRemainingSec = BALLISTIC_MAX_LIFE_SEC;
+    slot.settled = false;
+    slot.usingAlt = isCanister && slot.altMesh !== null;
+    slot.active = true;
+
+    const activeMesh = slot.usingAlt && slot.altMesh ? slot.altMesh : slot.mesh;
+    const inactiveMesh = slot.usingAlt ? slot.mesh : slot.altMesh;
+    inactiveMesh?.setEnabled(false);
+    activeMesh.position.set(slot.x, slot.y, slot.z);
+    activeMesh.rotation.set(slot.rx, slot.ry, slot.rz);
+    activeMesh.setEnabled(true);
+  }
+
+  private stepBallisticPool(pool: BallisticBodySlot[], dt: number): void {
+    for (let i = 0; i < pool.length; i += 1) {
+      const slot = pool[i];
+      if (!slot || !slot.active) {
+        continue;
+      }
+
+      const activeMesh = slot.usingAlt && slot.altMesh ? slot.altMesh : slot.mesh;
+      slot.lifeRemainingSec -= dt;
+      if (slot.lifeRemainingSec <= 0) {
+        slot.active = false;
+        slot.settled = false;
+        activeMesh.setEnabled(false);
+        continue;
+      }
+
+      if (slot.settled) {
+        slot.restTimerSec -= dt;
+        if (slot.restTimerSec <= 0) {
+          slot.active = false;
+          slot.settled = false;
+          activeMesh.setEnabled(false);
+        }
+        continue;
+      }
+
+      slot.vy -= BALLISTIC_GRAVITY * dt;
+      slot.x += slot.vx * dt;
+      slot.y += slot.vy * dt;
+      slot.z += slot.vz * dt;
+      slot.rx += slot.avx * dt;
+      slot.ry += slot.avy * dt;
+      slot.rz += slot.avz * dt;
+
+      const floorY = sampleTerrainHeight(slot.x, slot.z) + slot.restHalfHeight;
+      if (slot.y <= floorY) {
+        slot.y = floorY;
+        if (slot.vy < -0.55) {
+          slot.vy = -slot.vy * slot.restitution;
+          slot.vx *= slot.groundFriction;
+          slot.vz *= slot.groundFriction;
+          slot.avx *= 0.55;
+          slot.avy *= 0.55;
+          slot.avz *= 0.55;
+        } else {
+          slot.vy = 0;
+          const drag = Math.max(0, 1 - 10 * dt);
+          slot.vx *= drag;
+          slot.vz *= drag;
+          const spinDrag = Math.max(0, 1 - 12 * dt);
+          slot.avx *= spinDrag;
+          slot.avy *= spinDrag;
+          slot.avz *= spinDrag;
+
+          const horizSpeedSq = slot.vx * slot.vx + slot.vz * slot.vz;
+          if (horizSpeedSq < 0.0225) {
+            slot.vx = 0;
+            slot.vz = 0;
+            slot.avx = 0;
+            slot.avy = 0;
+            slot.avz = 0;
+            slot.settled = true;
+          }
+        }
+      }
+
+      activeMesh.position.set(slot.x, slot.y, slot.z);
+      activeMesh.rotation.set(slot.rx, slot.ry, slot.rz);
+    }
+  }
+
+  private stepBallistics(dt: number): void {
+    if (dt <= 0) {
+      return;
+    }
+    this.stepBallisticPool(this.arShellPool, dt);
+    this.stepBallisticPool(this.sgShellPool, dt);
+    this.stepBallisticPool(this.droppedMagPool, dt);
   }
 
   private makeMat(
@@ -888,41 +1442,60 @@ export class ToxicViewmodelRenderer {
   }
 
   private animateAssaultRifleReload(p: number, rig: RigPoseOffset): void {
-    // 0.00-0.16 lift & cant, 0.16-0.40 mag eject/drop, 0.40-0.66 fresh mag insert + bump, 0.66-0.88 charge rack, 0.88-1.00 recover
-    const cant = trapezoid(0.0, 0.16, 0.86, 1.0, p);
-    const seatBump = bellCurve(0.59, 0.68, p);
-    const pullBack = p < 0.8 ? smoothstep(0.69, 0.8, p) : 1 - smoothstep(0.8, 0.86, p);
-    const rackJolt = bellCurve(0.75, 0.87, p);
+    // 0.00-0.16 organic cant w/ overshoot, 0.16-0.40 mag eject/drop, 0.40-0.66 fresh mag insert + seat thump,
+    // 0.66-0.88 snappy bolt rack + follow-through, 0.88-1.00 recover
+    const cantIn = p < 0.16 ? overshootEase(p / 0.16, 0.85) : 1;
+    const cantOut = p > 0.86 ? 1 - easeInOutCubic((p - 0.86) / 0.14) : 1;
+    const cant = cantIn * cantOut;
+
+    const wristFlourish = bellCurve(0.05, 0.24, p);
+    const magTugAnticipation = bellCurve(0.14, 0.21, p);
+    const seatThump = snapCurve(0.58, 0.625, 0.71, p);
+    const pullBack = p < 0.79 ? easeInOutCubic((p - 0.68) / 0.11) : 1 - smoothstep(0.79, 0.84, p);
+    const boltSlapFollow = snapCurve(0.77, 0.815, 0.91, p);
 
     // Lift & pull inward above/left of bottom-right Weapon HUD; clockwise roll exposes magwell & ejection port
-    rig.posX = -0.11 * cant;
-    rig.posY = 0.105 * cant + 0.022 * seatBump;
-    rig.posZ = 0.05 * cant - 0.018 * rackJolt;
-    rig.rotX = -0.12 * cant - 0.06 * seatBump + 0.055 * rackJolt;
-    rig.rotY = -0.18 * cant;
-    rig.rotZ = -0.32 * cant;
+    rig.posX = -0.11 * cant - 0.008 * wristFlourish;
+    rig.posY = 0.105 * cant + 0.025 * seatThump - 0.007 * magTugAnticipation;
+    rig.posZ = 0.05 * cant - 0.016 * pullBack + 0.014 * boltSlapFollow;
+    rig.rotX =
+      -0.12 * cant - 0.072 * seatThump + 0.068 * boltSlapFollow + 0.028 * magTugAnticipation;
+    rig.rotY = -0.18 * cant - 0.035 * wristFlourish + 0.025 * boltSlapFollow;
+    rig.rotZ = -0.32 * cant - 0.055 * wristFlourish - 0.042 * seatThump + 0.048 * boltSlapFollow;
 
     const magVisible = p < 0.38 || p > 0.44;
-    const magDrop = p < 0.4 ? smoothstep(0.16, 0.39, p) : 1 - smoothstep(0.42, 0.63, p);
+    const magDrop =
+      p < 0.4
+        ? easeInOutCubic((p - 0.16) / 0.23)
+        : 1 - overshootEase(clamp01((p - 0.42) / 0.2), 0.35);
     setSubPartEnabled(this.arMagazine, magVisible);
-    applySubPartOffset(this.arMagazine, 0, -0.17 * magDrop, -0.012 * magDrop, 0.14 * magDrop, 0, 0);
+    applySubPartOffset(
+      this.arMagazine,
+      0,
+      -0.17 * magDrop + 0.008 * magTugAnticipation,
+      -0.012 * magDrop,
+      0.16 * magDrop,
+      0,
+      -0.06 * magDrop,
+    );
 
     applySubPartOffset(this.arChargingHandle, 0, 0, -0.075 * pullBack);
     applySubPartOffset(this.arBoltCarrier, 0, 0, -0.075 * pullBack);
 
     const toMag = trapezoid(0.08, 0.17, 0.62, 0.68, p);
     const toCharge = trapezoid(0.65, 0.72, 0.84, 0.94, p);
-    const handMagDrop = p < 0.41 ? smoothstep(0.16, 0.4, p) : 1 - smoothstep(0.41, 0.63, p);
+    const handMagDrop =
+      p < 0.41 ? easeInOutCubic((p - 0.16) / 0.24) : 1 - easeInOutCubic(clamp01((p - 0.41) / 0.22));
 
     // HandLeft stays cleanly on screen-LEFT & strictly below/left of the red-dot optic while racking
     applySubPartOffset(
       this.handLeft,
       0.018 * toMag - 0.042 * toCharge,
-      (-0.095 - 0.17 * handMagDrop) * toMag + 0.02 * toCharge,
-      -0.12 * toMag + (-0.27 - 0.075 * pullBack) * toCharge,
-      -0.18 * toMag + 0.1 * toCharge,
+      (-0.095 - 0.17 * handMagDrop) * toMag + (0.02 + 0.012 * seatThump) * toCharge,
+      -0.12 * toMag + (-0.27 - 0.075 * pullBack + 0.015 * boltSlapFollow) * toCharge,
+      -0.18 * toMag + (0.1 + 0.05 * boltSlapFollow) * toCharge,
       0,
-      -0.18 * toMag - 0.14 * toCharge,
+      (-0.18 - 0.08 * seatThump) * toMag - (0.14 + 0.06 * boltSlapFollow) * toCharge,
     );
   }
 
@@ -955,19 +1528,20 @@ export class ToxicViewmodelRenderer {
     let pumpPose = 0;
     let shellJolt = 0;
     let rackBack = 0;
+    let pumpSlam = 0;
     let toBreech: number;
     let toPump = 0;
     let strokeT = 0;
 
     if (phase === "enter") {
-      loadCant = smoothstep(0, 1, phaseT);
-      toBreech = smoothstep(0.15, 0.95, phaseT);
+      loadCant = overshootEase(phaseT, 0.72);
+      toBreech = easeInOutCubic(clamp01((phaseT - 0.12) / 0.82));
       resetSubPart(this.shotgunReloadShell, false);
     } else if (phase === "shell") {
       loadCant = 1;
       toBreech = 1;
       const shellVisible = phaseT >= 0.05 && phaseT <= 0.88;
-      const feedT = smoothstep(0.05, 0.82, phaseT);
+      const feedT = easeInOutCubic(clamp01((phaseT - 0.05) / 0.75));
       if (shellVisible) {
         const shellDx = lerp(-0.025, -0.005, feedT);
         const shellDy = lerp(-0.14, -0.015, feedT);
@@ -992,15 +1566,19 @@ export class ToxicViewmodelRenderer {
       } else {
         resetSubPart(this.shotgunReloadShell, false);
       }
-      shellJolt = bellCurve(0.68, 0.94, phaseT);
-      strokeT = phaseT < 0.82 ? feedT : 1 - smoothstep(0.82, 1.0, phaseT);
+      shellJolt = snapCurve(0.64, 0.75, 0.96, phaseT);
+      strokeT = phaseT < 0.8 ? feedT : 1 - easeInOutCubic((phaseT - 0.8) / 0.2);
     } else {
-      // "pump": unwind cant, sweep HandLeft onto forend, rack -0.095m, settle cleanly back to hipfire
+      // "pump": unwind cant, sweep HandLeft onto forend, snappy rack -0.095m + forward slam settle
       resetSubPart(this.shotgunReloadShell, false);
-      loadCant = 1 - smoothstep(0, 0.28, phaseT);
+      loadCant = 1 - easeInOutCubic(clamp01(phaseT / 0.28));
       pumpPose = bellCurve(0.05, 0.95, phaseT);
-      rackBack = bellCurve(0.24, 0.76, phaseT);
-      toBreech = 1 - smoothstep(0, 0.24, phaseT);
+      rackBack =
+        phaseT < 0.5
+          ? easeInOutCubic(clamp01((phaseT - 0.22) / 0.28))
+          : 1 - smoothstep(0.5, 0.76, phaseT);
+      pumpSlam = snapCurve(0.54, 0.67, 0.94, phaseT);
+      toBreech = 1 - easeInOutCubic(clamp01(phaseT / 0.24));
       toPump = trapezoid(0.14, 0.24, 0.76, 0.92, phaseT);
     }
 
@@ -1008,11 +1586,12 @@ export class ToxicViewmodelRenderer {
 
     // Lift into center-left open frame; clockwise roll (-Z) & left yaw (-Y) open the underside loading port toward camera
     rig.posX = -0.15 * loadCant - 0.09 * pumpPose;
-    rig.posY = 0.13 * loadCant + 0.085 * pumpPose + 0.02 * shellJolt;
-    rig.posZ = 0.06 * loadCant + 0.03 * pumpPose - 0.022 * rackBack;
-    rig.rotX = -0.18 * loadCant - 0.07 * pumpPose - 0.06 * shellJolt + 0.065 * rackBack;
+    rig.posY = 0.13 * loadCant + 0.085 * pumpPose + 0.024 * shellJolt - 0.008 * pumpSlam;
+    rig.posZ = 0.06 * loadCant + 0.03 * pumpPose - 0.022 * rackBack + 0.015 * pumpSlam;
+    rig.rotX =
+      -0.18 * loadCant - 0.07 * pumpPose - 0.068 * shellJolt + 0.065 * rackBack + 0.04 * pumpSlam;
     rig.rotY = -0.38 * loadCant - 0.1 * pumpPose;
-    rig.rotZ = -0.95 * loadCant - 0.14 * pumpPose;
+    rig.rotZ = -0.95 * loadCant - 0.14 * pumpPose - 0.045 * shellJolt + 0.05 * pumpSlam;
 
     const pathDx = lerp(-0.025, -0.005, strokeT);
     const pathDy = lerp(-0.14, -0.015, strokeT);
@@ -1028,25 +1607,33 @@ export class ToxicViewmodelRenderer {
       breechHandX * toBreech,
       breechHandY * toBreech - 0.01 * rackBack * toPump,
       breechHandZ * toBreech - 0.095 * rackBack * toPump,
-      -0.22 * toBreech + 0.08 * rackBack * toPump,
+      -0.22 * toBreech + (0.08 * rackBack + 0.04 * pumpSlam) * toPump,
       0,
       -0.18 * toBreech,
     );
   }
 
   private animateFlamethrowerReload(p: number, rig: RigPoseOffset): void {
-    // 0.00-0.16 lift & cant, 0.16-0.46 unlatch/twist/drop twin tanks, 0.48-0.84 hoist/lock + bump, 0.84-1.00 recover
-    const cant = trapezoid(0.0, 0.16, 0.84, 1.0, p);
-    const unlatchTwist = bellCurve(0.15, 0.28, p);
-    const lockTwist = bellCurve(0.73, 0.85, p);
-    const lockBump = bellCurve(0.74, 0.85, p);
+    // 0.00-0.16 weighty lift & cant, 0.16-0.46 unlatch/twist/drop twin tanks, 0.48-0.84 hoist/lock + thump, 0.84-1.00 recover
+    const cantIn = p < 0.16 ? overshootEase(p / 0.16, 0.78) : 1;
+    const cantOut = p > 0.84 ? 1 - easeInOutCubic((p - 0.84) / 0.16) : 1;
+    const cant = cantIn * cantOut;
 
-    const dropAmount = p < 0.48 ? smoothstep(0.2, 0.45, p) : 1 - smoothstep(0.5, 0.76, p);
+    const unlatchTwist = snapCurve(0.14, 0.2, 0.3, p);
+    const lockTwist = bellCurve(0.72, 0.85, p);
+    const lockBump = snapCurve(0.73, 0.78, 0.89, p);
+
+    const dropAmount =
+      p < 0.48
+        ? easeInOutCubic(clamp01((p - 0.2) / 0.25))
+        : 1 - overshootEase(clamp01((p - 0.5) / 0.25), 0.42);
     const twistHold =
-      p < 0.48 ? 0.42 * smoothstep(0.16, 0.26, p) : 0.42 * (1 - smoothstep(0.74, 0.84, p));
+      p < 0.48
+        ? 0.42 * easeInOutCubic(clamp01((p - 0.16) / 0.1))
+        : 0.42 * (1 - easeInOutCubic(clamp01((p - 0.74) / 0.1)));
     const tanksVisible = p < 0.44 || p > 0.5;
     const outward = 0.055 * dropAmount;
-    const tankTwist = twistHold + 0.15 * unlatchTwist;
+    const tankTwist = twistHold + 0.18 * unlatchTwist;
 
     setSubPartEnabled(this.flamerTankL, tanksVisible);
     setSubPartEnabled(this.flamerTankR, tanksVisible);
@@ -1072,11 +1659,11 @@ export class ToxicViewmodelRenderer {
 
     // Lift & pull inward above/left of Weapon HUD so both acid-green pressurized tanks showcase clearly
     rig.posX = -0.135 * cant;
-    rig.posY = 0.115 * cant + 0.028 * lockBump;
-    rig.posZ = 0.05 * cant;
-    rig.rotX = -0.14 * cant - 0.095 * lockBump;
+    rig.posY = 0.115 * cant + 0.032 * lockBump + 0.01 * unlatchTwist;
+    rig.posZ = 0.05 * cant + 0.012 * lockBump;
+    rig.rotX = -0.14 * cant - 0.105 * lockBump + 0.035 * unlatchTwist;
     rig.rotY = -0.22 * cant;
-    rig.rotZ = -0.26 * cant - 0.08 * lockBump;
+    rig.rotZ = -0.26 * cant - 0.09 * lockBump + 0.055 * unlatchTwist;
 
     const toTanks = trapezoid(0.1, 0.18, 0.82, 0.94, p);
     applySubPartOffset(
@@ -1096,17 +1683,18 @@ export class ToxicViewmodelRenderer {
     // Post-shot pump cycle during fireCooldownSec in (0.10, 0.56)
     const pumpProgress = clamp01((0.56 - fireCooldownSec) / (0.56 - 0.1));
     const rack =
-      pumpProgress < 0.42
-        ? smoothstep(0.0, 0.42, pumpProgress)
-        : 1 - smoothstep(0.42, 0.92, pumpProgress);
+      pumpProgress < 0.38
+        ? easeInOutCubic(pumpProgress / 0.38)
+        : 1 - easeInOutCubic(clamp01((pumpProgress - 0.38) / 0.48));
+    const lockSnap = snapCurve(0.62, 0.74, 0.96, pumpProgress);
     const adsDamp = 1 - this.smoothAds * 0.55;
 
     applySubPartOffset(this.shotgunPumpForend, 0, 0, -0.095 * rack);
     applySubPartOffset(this.handLeft, 0, -0.008 * rack, -0.095 * rack, 0.06 * rack, 0, 0);
 
-    rig.posZ = -0.018 * rack * adsDamp;
-    rig.rotX = 0.055 * rack * adsDamp;
-    rig.rotZ = 0.08 * rack * adsDamp;
+    rig.posZ = (-0.018 * rack + 0.01 * lockSnap) * adsDamp;
+    rig.rotX = (0.058 * rack - 0.028 * lockSnap) * adsDamp;
+    rig.rotZ = (0.085 * rack - 0.032 * lockSnap) * adsDamp;
   }
 
   rebuildFromModels(): void {
@@ -1188,10 +1776,12 @@ export class ToxicViewmodelRenderer {
     }
   }
 
-  sync(sim: ToxicCommandoSimulation, dtSec: number): void {
+  sync(sim: ViewmodelSimState, dtSec: number, motion?: ViewmodelMotionInput): void {
     if (this.disposed) {
       return;
     }
+
+    const dt = Number.isFinite(dtSec) ? Math.min(Math.max(0, dtSec), 0.05) : 0;
 
     if (sim.worldRevision !== this.lastWorldRevision) {
       this.lastWorldRevision = sim.worldRevision;
@@ -1200,9 +1790,17 @@ export class ToxicViewmodelRenderer {
       this.shotFlashSeed = 0;
       this.currentFlashRoll = 0;
       this.resetAllSubParts();
+      this.resetAllSprings();
+      this.clearAllBallistics();
     }
 
-    const shouldShow = sim.mode === "playing" && !sim.player.inVehicle;
+    // Always advance active world-space ejected shells & dropped magazines
+    this.stepBallistics(dt);
+
+    const hubModal = sim.hubModal ?? "none";
+    const shouldShow =
+      (sim.mode === "playing" || (sim.mode === "hub" && hubModal === "none")) &&
+      !sim.player.inVehicle;
     if (this.visibleCached !== shouldShow) {
       this.visibleCached = shouldShow;
       this.viewmodelRoot.setEnabled(shouldShow);
@@ -1250,8 +1848,10 @@ export class ToxicViewmodelRenderer {
     }
 
     const pose = WEAPON_POSE_CONFIGS[activeWeapon];
-    const blendRate = Math.min(1, Math.max(0, dtSec) * 18);
-    this.smoothAds = lerp(this.smoothAds, player.adsBlend, blendRate || 1);
+    // Smooth ADS-to-reload un-blend so reloading from ADS glides cleanly into the reload cant
+    const adsTarget = player.reloadingSec > 0 ? 0 : player.adsBlend;
+    const blendRate = Math.min(1, dt * 18);
+    this.smoothAds = lerp(this.smoothAds, adsTarget, blendRate || 1);
 
     // Multi-stage weapon reload choreography & post-shot shotgun pump action
     const rig = this.rigOffsetScratch;
@@ -1285,6 +1885,74 @@ export class ToxicViewmodelRenderer {
       this.resetAllSubParts();
     }
 
+    // 2nd-order critically damped spring weapon feel (zero allocations)
+    // Look inertia sway is dampened 80% during ADS so optic aiming stays razor-steady
+    const adsSwayDamp = 1 - this.smoothAds * 0.8;
+    const adsWeightDamp = 1 - this.smoothAds * 0.72;
+    const safeInvDt = dt > 1e-4 ? 1 / dt : 0;
+
+    const yawRate = motion ? clamp(motion.lookDeltaYaw * safeInvDt, -5.0, 5.0) : 0;
+    const pitchRate = motion ? clamp(motion.lookDeltaPitch * safeInvDt, -4.5, 4.5) : 0;
+    const strafeNorm = motion ? clamp(motion.strafeVel / 8.0, -1.25, 1.25) : 0;
+    const forwardVel = motion ? clamp(motion.forwardVel, -12, 14) : 0;
+    const verticalVel = motion ? clamp(motion.verticalVel, -16, 12) : 0;
+    const landedImpulse = motion ? clamp(motion.landedImpulse, 0, 2.0) : 0;
+
+    if (landedImpulse > 0.01) {
+      this.verticalSpring.velocity -= landedImpulse * 0.42 * adsWeightDamp;
+    }
+
+    const swayYawVal = stepSpring(
+      this.swayYawSpring,
+      clamp(-yawRate * 0.014, -0.048, 0.048) * adsSwayDamp,
+      15.0,
+      0.92,
+      dt,
+    );
+    const swayPitchVal = stepSpring(
+      this.swayPitchSpring,
+      clamp(-pitchRate * 0.012, -0.04, 0.04) * adsSwayDamp,
+      15.0,
+      0.92,
+      dt,
+    );
+    const strafeRollVal = stepSpring(
+      this.strafeRollSpring,
+      -strafeNorm * 0.056 * adsWeightDamp,
+      12.0,
+      0.95,
+      dt,
+    );
+
+    const sprintAllow =
+      player.sprinting &&
+      player.adsBlend < 0.15 &&
+      player.reloadingSec <= 0 &&
+      (!motion || forwardVel >= -0.5);
+    const sprintCantVal = stepSpring(this.sprintCantSpring, sprintAllow ? 1 : 0, 10.5, 0.94, dt);
+
+    const jumpTarget = clamp(verticalVel * 0.0038, -0.018, 0.028) * adsWeightDamp;
+    const verticalVal = stepSpring(this.verticalSpring, jumpTarget, 13.0, 0.78, dt);
+
+    const recoil = player.recoilKick;
+    const isFlamer = activeWeapon === "flamethrower";
+    const newShotSpike = recoil > this.prevRecoilKick + 0.05;
+    if (newShotSpike) {
+      const spikeDelta = Math.min(1.0, recoil - this.prevRecoilKick);
+      const weaponKickMult =
+        activeWeapon === "holo-shotgun" ? 1.5 : activeWeapon === "flamethrower" ? 0.32 : 0.95;
+      const weaponClimbMult =
+        activeWeapon === "holo-shotgun" ? 1.4 : activeWeapon === "flamethrower" ? 0.22 : 0.85;
+      const rattleSign = this.nextBallisticSigned();
+      this.recoilKickSpring.velocity += spikeDelta * 6.8 * weaponKickMult;
+      this.recoilClimbSpring.velocity += spikeDelta * 6.0 * weaponClimbMult;
+      this.recoilRattleSpring.velocity += rattleSign * spikeDelta * 4.4 * weaponKickMult;
+    }
+
+    const recoilKickVal = stepSpring(this.recoilKickSpring, recoil * 0.35, 24.0, 0.78, dt);
+    const recoilClimbVal = stepSpring(this.recoilClimbSpring, recoil * 0.3, 18.0, 0.84, dt);
+    const recoilRattleVal = stepSpring(this.recoilRattleSpring, 0, 28.0, 0.72, dt);
+
     // Subtle idle breathing + sprint/walk bob dampened while aiming down sights
     const bobScale = (1 - this.smoothAds * 0.82) * (player.sprinting ? 1.35 : 1);
     const walkSin = Math.sin(player.walkPhase);
@@ -1293,21 +1961,49 @@ export class ToxicViewmodelRenderer {
     const bobX = walkSin * 0.012 * bobScale;
     const bobY = walkCos * 0.009 * bobScale + breathY;
 
-    const recoil = player.recoilKick;
-    const gx = lerp(pose.hipX, pose.adsX, this.smoothAds) + bobX + rig.posX;
-    const gy = lerp(pose.hipY, pose.adsY, this.smoothAds) + bobY + rig.posY + recoil * 0.018;
-    const gz = lerp(pose.hipZ, pose.adsZ, this.smoothAds) + rig.posZ - recoil * 0.058;
+    const kickZ = recoil * 0.048 + Math.max(0, recoilKickVal) * 0.042;
+    const climbRotX =
+      -(recoil * 0.115 + Math.max(0, recoilClimbVal) * 0.09) * (1 - this.smoothAds * 0.35);
+    const rattleX = recoilRattleVal * 0.009 * (1 - this.smoothAds * 0.65);
+    const rattleRotZ = recoilRattleVal * 0.048 * (1 - this.smoothAds * 0.58);
+
+    const gx =
+      lerp(pose.hipX, pose.adsX, this.smoothAds) +
+      bobX +
+      rig.posX +
+      swayYawVal +
+      strafeRollVal * 0.24 -
+      sprintCantVal * 0.044 +
+      rattleX;
+    const gy =
+      lerp(pose.hipY, pose.adsY, this.smoothAds) +
+      bobY +
+      rig.posY +
+      recoil * 0.016 +
+      swayPitchVal +
+      verticalVal -
+      sprintCantVal * 0.026;
+    const gz =
+      lerp(pose.hipZ, pose.adsZ, this.smoothAds) + rig.posZ - kickZ - sprintCantVal * 0.018;
 
     this.gunRigPivot.position.set(gx, gy, gz);
     this.gunRigPivot.rotation.set(
-      -recoil * 0.14 + rig.rotX,
-      lerp(-0.04, 0, this.smoothAds) - walkSin * 0.018 * bobScale + rig.rotY,
-      lerp(0.02, 0, this.smoothAds) + rig.rotZ,
+      climbRotX + rig.rotX + swayPitchVal * 1.45 - verticalVal * 1.35 + sprintCantVal * 0.11,
+      lerp(-0.04, 0, this.smoothAds) -
+        walkSin * 0.018 * bobScale +
+        rig.rotY +
+        swayYawVal * 1.6 -
+        sprintCantVal * 0.22,
+      lerp(0.02, 0, this.smoothAds) +
+        rig.rotZ -
+        swayYawVal * 0.95 +
+        strafeRollVal +
+        sprintCantVal * 0.25 +
+        rattleRotZ,
     );
     this.gunRigPivot.scaling.set(pose.scale, pose.scale, pose.scale);
 
     // Translucent additive muzzle flash / flamethrower jet strictly forward of barrel tip
-    const isFlamer = activeWeapon === "flamethrower";
     const firingFlash =
       player.reloadingSec <= 0 &&
       (isFlamer
@@ -1317,7 +2013,6 @@ export class ToxicViewmodelRenderer {
 
     if (firingFlash) {
       const wasOff = !this.muzzleFlashEnabledCached;
-      const newShotSpike = recoil > this.prevRecoilKick + 0.06;
       if (!isFlamer && (wasOff || newShotSpike)) {
         this.shotFlashSeed = (this.shotFlashSeed + 1) | 0;
         this.currentFlashRoll = (this.shotFlashSeed * GOLDEN_ANGLE_RAD) % (Math.PI * 2);
@@ -1402,6 +2097,18 @@ export class ToxicViewmodelRenderer {
     }
     this.handsFallbackMaterials.length = 0;
 
+    for (const pool of [this.arShellPool, this.sgShellPool, this.droppedMagPool]) {
+      for (const slot of pool) {
+        slot.mesh.dispose();
+        slot.altMesh?.dispose();
+      }
+      pool.length = 0;
+    }
+    for (const proto of this.ballisticPrototypes) {
+      proto.dispose();
+    }
+    this.ballisticPrototypes.length = 0;
+
     for (const mesh of this.ownedMeshes) {
       mesh.dispose();
     }
@@ -1422,6 +2129,7 @@ export class ToxicViewmodelRenderer {
     }
     this.ownedTextures.length = 0;
 
+    this.ballisticsRoot.dispose();
     this.handsRoot.dispose();
     this.muzzleFlashNode.dispose();
     this.batRigPivot.dispose();

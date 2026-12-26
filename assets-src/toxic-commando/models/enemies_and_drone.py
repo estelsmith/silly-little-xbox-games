@@ -17,10 +17,19 @@ Variants (via params["variant"]):
 from __future__ import annotations
 
 import math
+import os
+import sys
 from typing import Any
 
 import bmesh
+import numpy as np
 from mathutils import Euler, Matrix, Vector
+
+_MODELS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _MODELS_DIR not in sys.path:
+    sys.path.insert(0, _MODELS_DIR)
+
+import _pbr_textures as pbr
 
 
 def srgb_to_linear(c: float) -> float:
@@ -69,8 +78,23 @@ def new_mesh_object(
     *,
     smooth: bool = True,
     split_angle_deg: float | None = None,
+    uv_scale: float | None = 1.0,
+    uv_mode: str = "box",
+    uv_z_range: tuple[float, float] = (0.0, 4.1),
 ) -> Any:
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    if uv_scale is not None:
+        if uv_mode == "cylindrical":
+            pbr.apply_cylindrical_uvs(
+                bm,
+                axis="Z",
+                scale_u=uv_scale * 2.5,
+                scale_v=uv_scale * (uv_z_range[1] - uv_z_range[0]),
+                z_min=uv_z_range[0],
+                z_max=uv_z_range[1],
+            )
+        else:
+            pbr.apply_box_uvs(bm, scale=uv_scale)
     mesh = bpy.data.meshes.new(name)
     bm.to_mesh(mesh)
     bm.free()
@@ -374,13 +398,72 @@ def add_crystal_spire(
 # =============================================================================
 # MODEL 1: OPERATOR COMBAT / REPAIR DRONE (Refs 01, 03, 06, 07)
 # =============================================================================
+def _add_carbon_weave(
+    albedo: np.ndarray,
+    bump: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Overlay crisp diagonal carbon-fiber twill micro-weave onto brushed dark metal."""
+    size = albedo.shape[0]
+    yv, xv = np.mgrid[0:size, 0:size].astype(np.float32)
+    diag = 0.5 + 0.5 * np.sin((xv + yv) * (math.pi / 4.0))
+    cross = 0.5 + 0.5 * np.sin((xv - yv) * (math.pi / 4.0))
+    weave = (0.65 * diag + 0.35 * cross).astype(np.float32)
+    alb_out = np.clip(albedo * (0.76 + 0.42 * weave)[..., None], 0.0, 1.0).astype(np.float32)
+    bmp_out = np.clip(bump * 0.55 + weave * 0.45, 0.0, 1.0).astype(np.float32)
+    return alb_out, bmp_out
+
+
 def build_operator_drone(bpy: Any) -> None:
     """High-fidelity stealth carbon-fiber Operator Drone facing -Y, pivot: center."""
-    # 6 PBR materials (<= 8 budget)
-    mat_carbon = make_material(bpy, "DroneCarbonFiber", "#1C2026", roughness=0.32, metallic=0.56)
-    mat_slate = make_material(bpy, "DroneArmorSlate", "#363E48", roughness=0.38, metallic=0.66)
-    mat_amber = make_material(bpy, "DroneHazardAmber", "#F49418", roughness=0.28, metallic=0.14)
-    mat_ti = make_material(bpy, "DroneBrushedTitanium", "#909DAB", roughness=0.22, metallic=0.88)
+    # 6 PBR materials (<= 8 budget), UV-textured with brushed carbon-weave & weathered amber fins
+    carb_a, _carb_r, carb_b = pbr.gen_brushed_metal_maps(
+        size=256, seed=41, base=(0.13, 0.15, 0.19), wear=0.34, rust=0.0
+    )
+    carb_a, carb_b = _add_carbon_weave(carb_a, carb_b)
+    mat_carbon = pbr.make_pbr_textured_material(
+        "DroneCarbonFiber",
+        carb_a,
+        bump_map=carb_b,
+        bump_strength=0.32,
+        metallic=0.56,
+        roughness=0.30,
+        jpeg_quality=80,
+    )
+
+    slate_a, _slate_r, _slate_b = pbr.gen_brushed_metal_maps(
+        size=256, seed=43, base=(0.24, 0.28, 0.34), wear=0.44, rust=0.0
+    )
+    mat_slate = pbr.make_pbr_textured_material(
+        "DroneArmorSlate",
+        slate_a,
+        metallic=0.66,
+        roughness=0.34,
+        jpeg_quality=80,
+    )
+
+    amber_a, _amber_r, amber_b = pbr.gen_painted_armor_maps(
+        size=256, seed=55, base=(0.88, 0.48, 0.07), mud_bottom=0.16, scratches=0.44
+    )
+    mat_amber = pbr.make_pbr_textured_material(
+        "DroneHazardAmber",
+        amber_a,
+        bump_map=amber_b,
+        bump_strength=0.28,
+        metallic=0.16,
+        roughness=0.28,
+        jpeg_quality=80,
+    )
+
+    ti_a, _ti_r, _ti_b = pbr.gen_brushed_metal_maps(
+        size=128, seed=47, base=(0.56, 0.62, 0.68), wear=0.36, rust=0.0
+    )
+    mat_ti = pbr.make_pbr_textured_material(
+        "DroneBrushedTitanium",
+        ti_a,
+        metallic=0.88,
+        roughness=0.22,
+        jpeg_quality=80,
+    )
     mat_optic = make_material(bpy, "DroneOpticLens", "#0A1118", roughness=0.06, metallic=0.25)
     mat_glow = make_material(
         bpy,
@@ -491,7 +574,7 @@ def build_operator_drone(bpy: Any) -> None:
         add_cylinder_between(
             bm_carbon, (sx, -0.06, -0.12), (sx, -0.27, -0.13), 0.022, 0.016, segments=10
         )
-    new_mesh_object(bpy, "DroneFuselage", bm_carbon, mat_carbon, smooth=True, split_angle_deg=36.0)
+    new_mesh_object(bpy, "DroneFuselage", bm_carbon, mat_carbon, smooth=True, split_angle_deg=36.0, uv_scale=2.8)
 
     # 2. SECONDARY SLATE ARMOR PLATES & DARK TRIM FRAMES ON SWEPT FINS
     bm_slate = bmesh.new()
@@ -535,7 +618,7 @@ def build_operator_drone(bpy: Any) -> None:
                 offset=(sx * fx_abs, fy, fz),
             )
     add_cylinder_between(bm_slate, (0.0, 0.27, 0.01), (0.0, 0.35, 0.01), 0.062, 0.052, segments=14)
-    new_mesh_object(bpy, "DroneArmorSlate", bm_slate, mat_slate, smooth=True, split_angle_deg=38.0)
+    new_mesh_object(bpy, "DroneArmorSlate", bm_slate, mat_slate, smooth=True, split_angle_deg=38.0, uv_scale=2.6)
 
     # 3. 4 DRAMATIC SWEPT HAZARD-AMBER PREDATOR TAIL FINS (Refs 03 & 07!)
     bm_amber = bmesh.new()
@@ -579,7 +662,7 @@ def build_operator_drone(bpy: Any) -> None:
             (0.46, 0.0, sx * -0.42),
             bevel=0.002,
         )
-    new_mesh_object(bpy, "DroneAmberFins", bm_amber, mat_amber, smooth=True, split_angle_deg=35.0)
+    new_mesh_object(bpy, "DroneAmberFins", bm_amber, mat_amber, smooth=True, split_angle_deg=35.0, uv_scale=2.4)
 
     # 4. BRUSHED TITANIUM MOTOR BELLS, PROPELLER TIPS & GIMBAL RING
     bm_ti = bmesh.new()
@@ -601,14 +684,14 @@ def build_operator_drone(bpy: Any) -> None:
             )
     add_cylinder_between(bm_ti, (0.0, -0.31, -0.05), (0.0, -0.335, -0.05), 0.054, 0.048, segments=16)
     add_cylinder_between(bm_ti, (0.0, 0.34, 0.01), (0.0, 0.365, 0.01), 0.048, 0.042, segments=14)
-    new_mesh_object(bpy, "DroneTitaniumHardware", bm_ti, mat_ti, smooth=True, split_angle_deg=38.0)
+    new_mesh_object(bpy, "DroneTitaniumHardware", bm_ti, mat_ti, smooth=True, split_angle_deg=38.0, uv_scale=3.2)
 
     # 5. DARK GLOSSY OPTIC CAMERA HOUSING
     bm_optic = bmesh.new()
     add_uv_sphere(
         bm_optic, 0.048, (0.0, -0.325, -0.05), scale=(1.0, 0.72, 0.95), segments=14, ring_count=10
     )
-    new_mesh_object(bpy, "DroneOpticLens", bm_optic, mat_optic, smooth=True, split_angle_deg=None)
+    new_mesh_object(bpy, "DroneOpticLens", bm_optic, mat_optic, smooth=True, split_angle_deg=None, uv_scale=None)
 
     # 6. GLOWING AMBER SENSOR EYE, UNDERBELLY EMITTERS & THRUSTER CORE
     bm_glow = bmesh.new()
@@ -621,7 +704,7 @@ def build_operator_drone(bpy: Any) -> None:
             bm_glow, (sx * 0.075, -0.265, -0.13), (sx * 0.075, -0.282, -0.13), 0.013, 0.010, segments=10
         )
     add_cylinder_between(bm_glow, (0.0, 0.348, 0.01), (0.0, 0.368, 0.01), 0.032, 0.028, segments=12)
-    new_mesh_object(bpy, "DroneSensorGlow", bm_glow, mat_glow, smooth=True, split_angle_deg=None)
+    new_mesh_object(bpy, "DroneSensorGlow", bm_glow, mat_glow, smooth=True, split_angle_deg=None, uv_scale=None)
 
 
 # =============================================================================
@@ -634,26 +717,91 @@ def build_slob_boss(bpy: Any) -> None:
       - Left shoulder aura: (-0.78, 3.45, 0.15)  -> Blender (-0.78, -0.15, 3.45)
       - Upper center aura:  ( 0.08, 3.62, 0.28)  -> Blender ( 0.08, -0.28, 3.62)
     """
-    # 8 PBR materials (strictly <= 10 budget)
-    mat_hide = make_material(bpy, "SlobObsidianHide", "#211C21", roughness=0.52, metallic=0.16)
-    mat_crystal = make_material(
-        bpy, "SlobObsidianCrystal", "#1B1E28", roughness=0.20, metallic=0.62
+    # 8 PBR materials (strictly <= 10 budget), UV-textured with obsidian veins, stained bone & berry pustules
+    hide_a, _hide_r, hide_b = pbr.gen_obsidian_vein_maps(
+        size=256, seed=62, vein_color=(0.36, 0.04, 0.05)
     )
-    mat_crystal_red = make_material(
-        bpy, "SlobCrimsonCrystal", "#6C161D", roughness=0.22, metallic=0.45
+    hide_a = np.clip(hide_a * 1.12 + 0.02, 0.0, 1.0).astype(np.float32)
+    mat_hide = pbr.make_pbr_textured_material(
+        "SlobObsidianHide",
+        hide_a,
+        bump_map=hide_b,
+        bump_strength=0.42,
+        roughness=0.42,
+        metallic=0.18,
+        jpeg_quality=78,
     )
-    mat_flesh = make_material(bpy, "SlobVisceralFlesh", "#641118", roughness=0.22, metallic=0.05)
-    mat_skin = make_material(bpy, "SlobPaleSkin", "#BEB0A6", roughness=0.52, metallic=0.02)
-    mat_bone = make_material(bpy, "SlobIvoryBone", "#EFE6D8", roughness=0.46, metallic=0.03)
-    mat_pustule = make_material(
-        bpy,
+
+    crys_a, _crys_r, _crys_b = pbr.gen_obsidian_vein_maps(
+        size=256, seed=61, vein_color=(0.82, 0.10, 0.11)
+    )
+    mat_crystal = pbr.make_pbr_textured_material(
+        "SlobObsidianCrystal",
+        crys_a,
+        roughness=0.20,
+        metallic=0.36,
+        jpeg_quality=78,
+    )
+
+    cred_a, _cred_r, _cred_b = pbr.gen_obsidian_vein_maps(
+        size=128, seed=65, vein_color=(0.94, 0.12, 0.14)
+    )
+    cred_a = np.clip(cred_a * np.array([1.45, 0.85, 0.88], dtype=np.float32) + np.array([0.14, 0.01, 0.02], dtype=np.float32), 0.0, 1.0).astype(np.float32)
+    mat_crystal_red = pbr.make_pbr_textured_material(
+        "SlobCrimsonCrystal",
+        cred_a,
+        roughness=0.22,
+        metallic=0.38,
+        emission_color=(0.75, 0.06, 0.08),
+        emission_strength=0.38,
+        jpeg_quality=78,
+    )
+
+    flesh_a, _flesh_r, _flesh_b = pbr.gen_organic_pustule_maps(
+        size=256, seed=85, core=(0.56, 0.06, 0.08), dark=(0.14, 0.015, 0.02)
+    )
+    mat_flesh = pbr.make_pbr_textured_material(
+        "SlobVisceralFlesh",
+        flesh_a,
+        roughness=0.14,
+        metallic=0.04,
+        jpeg_quality=78,
+    )
+
+    skin_a, _skin_r, _skin_b = pbr.gen_zombie_skin_maps(size=256, seed=17, blood_amount=0.36)
+    skin_a = np.clip(skin_a * 1.28 + 0.10, 0.0, 1.0).astype(np.float32)
+    mat_skin = pbr.make_pbr_textured_material(
+        "SlobPaleSkin",
+        skin_a,
+        roughness=0.50,
+        metallic=0.02,
+        jpeg_quality=78,
+    )
+
+    bone_a, _bone_r, _bone_b = pbr.gen_stained_bone_maps(size=256, seed=71, blood=0.52)
+    mat_bone = pbr.make_pbr_textured_material(
+        "SlobIvoryBone",
+        bone_a,
+        roughness=0.42,
+        metallic=0.03,
+        jpeg_quality=78,
+    )
+
+    pust_a, _pust_r, pust_b = pbr.gen_organic_pustule_maps(
+        size=256, seed=81, core=(0.95, 0.12, 0.16), dark=(0.20, 0.015, 0.03)
+    )
+    mat_pustule = pbr.make_pbr_textured_material(
         "SlobCrimsonPustule",
-        "#9E040A",
-        roughness=0.10,
+        pust_a,
+        bump_map=pust_b,
+        bump_strength=0.45,
+        roughness=0.12,
         metallic=0.0,
-        emission_hex="#E8060F",
-        emission_strength=0.92,
+        emission_color=(0.90, 0.07, 0.09),
+        emission_strength=0.78,
+        jpeg_quality=78,
     )
+
     mat_eyes = make_material(
         bpy,
         "SlobEyeGlow",
@@ -756,7 +904,7 @@ def build_slob_boss(bpy: Any) -> None:
                 (hx + f_off * 1.15 - sx * 0.06, hy - 0.28, hz - 0.35, 0.022, 0.020),
             ]
             add_organic_tube(bm_hide, f_spine, segments=6)
-    new_mesh_object(bpy, "SlobObsidianHide", bm_hide, mat_hide, smooth=True, split_angle_deg=None)
+    new_mesh_object(bpy, "SlobObsidianHide", bm_hide, mat_hide, smooth=True, split_angle_deg=None, uv_scale=0.65, uv_mode="cylindrical", uv_z_range=(0.0, 3.6))
 
     # =========================================================================
     # 2. TOWERING JAGGED BLACK OBSIDIAN & CRIMSON CRYSTAL ARMOR SPIRES (Ref 05!)
@@ -791,7 +939,7 @@ def build_slob_boss(bpy: Any) -> None:
     ]
     for b_pt, t_pt, rx, ry, sides, tw in obsidian_spires:
         add_crystal_spire(bm_crystal, b_pt, t_pt, rx, ry, sides=sides, twist=tw)
-    new_mesh_object(bpy, "SlobObsidianCrystals", bm_crystal, mat_crystal, smooth=False)
+    new_mesh_object(bpy, "SlobObsidianCrystals", bm_crystal, mat_crystal, smooth=False, uv_scale=0.78)
 
     # Crimson-veined crystalline shards erupting along the +X obsidian crest & forearm (Ref 05!)
     bm_cred = bmesh.new()
@@ -807,7 +955,7 @@ def build_slob_boss(bpy: Any) -> None:
     ]
     for b_pt, t_pt, rx, ry, sides, tw in crimson_shards:
         add_crystal_spire(bm_cred, b_pt, t_pt, rx, ry, sides=sides, twist=tw)
-    new_mesh_object(bpy, "SlobCrimsonCrystals", bm_cred, mat_crystal_red, smooth=False)
+    new_mesh_object(bpy, "SlobCrimsonCrystals", bm_cred, mat_crystal_red, smooth=False, uv_scale=0.88)
 
     # =========================================================================
     # 3. WET DARK-CRIMSON VISCERAL CHEST CAVITY & RUPTURED PUSTULE CRATERS
@@ -851,7 +999,7 @@ def build_slob_boss(bpy: Any) -> None:
         add_uv_sphere(
             bm_flesh, cr, (cx, cy, cz), scale=(1.15, 0.95, 0.62), segments=10, ring_count=6, organic_noise=0.14, seed=cx * 3.0 + cz
         )
-    new_mesh_object(bpy, "SlobVisceralFlesh", bm_flesh, mat_flesh, smooth=True, split_angle_deg=None)
+    new_mesh_object(bpy, "SlobVisceralFlesh", bm_flesh, mat_flesh, smooth=True, split_angle_deg=None, uv_scale=0.95, uv_mode="cylindrical", uv_z_range=(1.4, 3.4))
 
     # =========================================================================
     # 4. GROTESQUE GAUNT PALE MOTTLED SKULL / FACE RECESSED IN CHEST (Ref 05!)
@@ -871,7 +1019,7 @@ def build_slob_boss(bpy: Any) -> None:
     add_box(bm_skin, (0.24, 0.18, 0.10), (0.0, -0.79, 2.71), bevel=0.022)
     # Gaping snarling lower mandible jawbone
     add_box(bm_skin, (0.22, 0.22, 0.095), (0.0, -0.75, 2.52), (0.36, 0.0, 0.0), bevel=0.022)
-    new_mesh_object(bpy, "SlobPaleSkull", bm_skin, mat_skin, smooth=True, split_angle_deg=None)
+    new_mesh_object(bpy, "SlobPaleSkull", bm_skin, mat_skin, smooth=True, split_angle_deg=None, uv_scale=1.25)
 
     # =========================================================================
     # 5. DRAMATIC V-SPLAYED ANATOMICALLY CURVED IVORY RIBCAGE, FANGS & CLAWS (Ref 05!)
@@ -934,7 +1082,7 @@ def build_slob_boss(bpy: Any) -> None:
                 0.007,
                 segments=5,
             )
-    new_mesh_object(bpy, "SlobBoneRibcage", bm_bone, mat_bone, smooth=True, split_angle_deg=None)
+    new_mesh_object(bpy, "SlobBoneRibcage", bm_bone, mat_bone, smooth=True, split_angle_deg=None, uv_scale=0.95, uv_mode="cylindrical", uv_z_range=(0.0, 3.2))
 
     # =========================================================================
     # 6. LUSH MULTI-BERRY GLOWING CRIMSON PUSTULE CLUSTERS (Ref 05!)
@@ -1018,7 +1166,7 @@ def build_slob_boss(bpy: Any) -> None:
             (0.22, 0.12, -0.06, 0.14),
         ],
     )
-    new_mesh_object(bpy, "SlobCrimsonPustules", bm_pustule, mat_pustule, smooth=True, split_angle_deg=None)
+    new_mesh_object(bpy, "SlobCrimsonPustules", bm_pustule, mat_pustule, smooth=True, split_angle_deg=None, uv_scale=1.65, uv_mode="cylindrical", uv_z_range=(3.1, 3.9))
 
     # =========================================================================
     # 7. GLOWING RED-ORANGE EYES DEEP IN SKULL SOCKETS
@@ -1028,7 +1176,7 @@ def build_slob_boss(bpy: Any) -> None:
         add_uv_sphere(
             bm_eyes, 0.042, (sx, -0.865, 2.86), scale=(1.25, 0.70, 0.72), segments=8, ring_count=6
         )
-    new_mesh_object(bpy, "SlobEyes", bm_eyes, mat_eyes, smooth=True, split_angle_deg=None)
+    new_mesh_object(bpy, "SlobEyes", bm_eyes, mat_eyes, smooth=True, split_angle_deg=None, uv_scale=None)
 
 
 def build_model(bpy: Any, params: dict[str, Any] | None = None) -> None:

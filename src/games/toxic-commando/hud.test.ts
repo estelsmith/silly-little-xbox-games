@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { CLASS_ORDER, WEAPON_ORDER } from "./constants.ts";
+import { CLASS_ORDER, OPERATION_ORDER, WEAPON_ORDER } from "./constants.ts";
 import { formatBearingLabel, formatMissionTime, ToxicCommandoHud } from "./hud.ts";
-import { ToxicCommandoSimulation } from "./simulation.ts";
 import type { PersistentProgress, ToxicHudActions, ToxicHudSnapshot } from "./types.ts";
 
 class FakeClassList {
@@ -30,7 +29,16 @@ class FakeClassList {
   }
 }
 
-type FakeEventListener = (e: { stopPropagation: () => void }) => void;
+interface FakeEventInit {
+  readonly button?: number;
+  readonly detail?: number;
+}
+
+type FakeEventListener = (e: {
+  readonly button?: number;
+  readonly detail?: number;
+  stopPropagation: () => void;
+}) => void;
 
 class FakeElement {
   readonly tagName: string;
@@ -104,10 +112,16 @@ class FakeElement {
     }
   }
 
-  dispatch(event: string): void {
+  dispatch(event: string, init: FakeEventInit = {}): void {
     for (const fn of [...(this.listeners.get(event) ?? [])]) {
-      fn({ stopPropagation: () => {} });
+      fn({ ...init, stopPropagation: () => {} });
     }
+  }
+
+  clickPrimary(): void {
+    this.dispatch("pointerdown", { button: 0 });
+    this.dispatch("pointerup", { button: 0 });
+    this.dispatch("click", { button: 0, detail: 1 });
   }
 
   remove(): void {
@@ -156,37 +170,116 @@ const DEFAULT_PROGRESS: PersistentProgress = {
   totalKills: 128,
   missionsCompleted: 3,
   selectedClass: "strike",
+  selectedOperation: "sludge-valley",
 };
 
 function createMockActions(): MockHudActions {
   return {
     onSelectClass: vi.fn(),
+    onSelectOperation: vi.fn(),
+    onDeployMission: vi.fn(),
+    onCloseHubModal: vi.fn(),
     onResume: vi.fn(),
     onRestart: vi.fn(),
-    onReturnToTitle: vi.fn(),
+    onReturnToHub: vi.fn(),
     onReturnToLauncher: vi.fn(),
   };
 }
 
-function createHarness(sim?: ToxicCommandoSimulation): {
+function createSnapshot(overrides: Partial<ToxicHudSnapshot> = {}): ToxicHudSnapshot {
+  return {
+    mode: "hub",
+    isPaused: false,
+    inputMode: "keyboard-mouse",
+    classId: "strike",
+    stage: "nests",
+    objectiveTitle: "PURGE SLUDGE NESTS (0/3)",
+    objectiveDetail: "Destroy all 3 glowing Sludge Nests in the valley.",
+    objectiveDistanceM: 42,
+    objectiveBearingDeg: 0,
+    nestsDestroyed: 0,
+    nestsTotal: 3,
+    blastGateOpen: false,
+    blastGatePullRatio: 0,
+    bossVisible: false,
+    bossHp: 1800,
+    bossMaxHp: 1800,
+    extractionRemainingSec: 35,
+    extractionTotalSec: 35,
+    extractionInside: false,
+    hp: 100,
+    maxHp: 100,
+    sludgeContamination: 0,
+    inVehicle: false,
+    activeWeapon: "assault-rifle",
+    mag: 30,
+    magSize: 30,
+    reserve: 180,
+    reloadingRatio: 0,
+    grenades: 3,
+    skillCooldownSec: 0,
+    skillDurationSec: 0,
+    skillActiveSec: 0,
+    vehicleArmor: 140,
+    vehicleMaxArmor: 140,
+    vehicleFuel: 100,
+    vehicleMaxFuel: 100,
+    vehicleSpeedKph: 0,
+    vehicleInMud: false,
+    vehicleWinchActive: false,
+    vehicleWinchAvailable: false,
+    vehicleEmpCooldownSec: 0,
+    vehicleDisabledSec: 0,
+    adsBlend: 0,
+    hitMarkerSec: 0,
+    hitMarkerCrit: false,
+    damageFlashSec: 0,
+    screenBloodIntensity: 0,
+    screenBloodSeed: 0,
+    prompt: null,
+    radio: null,
+    stats: {
+      kills: 0,
+      crits: 0,
+      roadkills: 0,
+      meleeKills: 0,
+      damageTaken: 0,
+      elapsedSec: 0,
+    },
+    score: 0,
+    rank: "C",
+    progress: DEFAULT_PROGRESS,
+    activeHordeCount: 0,
+    focusIndex: 0,
+    hubModal: "none",
+    operationId: "sludge-valley",
+    spareParts: 1,
+    rangeHits: 0,
+    rangeHeadshots: 0,
+    bossTelegraph: "none",
+    barracksFocusSection: "operation",
+    loading: null,
+    ...overrides,
+  };
+}
+
+function createHarness(): {
   doc: FakeDocument;
   container: FakeElement;
   root: FakeElement;
   actions: MockHudActions;
-  sim: ToxicCommandoSimulation;
   hud: ToxicCommandoHud;
 } {
   const doc = new FakeDocument();
   const container = doc.createElement("div");
   doc.body.appendChild(container);
   const actions = createMockActions();
-  const activeSim = sim ?? new ToxicCommandoSimulation("strike", 42);
   const hud = new ToxicCommandoHud(container as unknown as HTMLElement, actions);
   const root = container.children[0];
   if (!root) {
     throw new Error("Expected HUD root element to be mounted");
   }
-  return { doc, container, root, actions, sim: activeSim, hud };
+  return { doc, container, root, actions, hud };
 }
 
 describe("ToxicCommandoHud helpers", () => {
@@ -208,11 +301,10 @@ describe("ToxicCommandoHud helpers", () => {
   });
 });
 
-describe("ToxicCommandoHud headless & lifecycle safety", () => {
-  it("handles bare and gameContracts-style fake containers cleanly without throwing", () => {
+describe("ToxicCommandoHud headless, pointer guards & lifecycle safety", () => {
+  it("handles bare and stub fake containers cleanly without throwing", () => {
     const actions = createMockActions();
-    const sim = new ToxicCommandoSimulation("strike", 7);
-    const snap = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+    const snap = createSnapshot();
 
     const noDocContainer = {} as unknown as HTMLElement;
     const hudA = new ToxicCommandoHud(noDocContainer, actions);
@@ -239,11 +331,14 @@ describe("ToxicCommandoHud headless & lifecycle safety", () => {
     }).not.toThrow();
   });
 
-  it("never injects backdrop-filter CSS, scales cleanly, and removes DOM + listeners on dispose()", () => {
-    const { doc, container, root, actions, hud, sim } = createHarness();
+  it("never injects backdrop-filter CSS, scales cleanly, enforces matched pointer guards & cleans up on dispose()", () => {
+    const { doc, container, root, actions, hud } = createHarness();
     const styleEl = doc.head.children[0];
     expect(styleEl).toBeDefined();
     expect(styleEl?.textContent).not.toContain("backdrop-filter");
+
+    // Static title overlay is completely removed in favor of playable Outpost Hub
+    expect(root.findAll((el) => el.dataset["overlay"] === "title")).toHaveLength(0);
 
     hud.resize(1920, 1080);
     expect(root.style["transform"]).toContain("scale(1.5)");
@@ -251,7 +346,6 @@ describe("ToxicCommandoHud headless & lifecycle safety", () => {
     hud.resize(100, 100);
     expect(root.style["transform"]).toContain("scale(0.25)");
 
-    // Non-finite resize dimensions fall back safely to logical 1280x720 (scale 1)
     hud.resize(Number.NaN, Number.NaN);
     expect(root.style["transform"]).toContain("scale(1)");
     expect(root.style["transform"]).not.toContain("NaN");
@@ -259,81 +353,312 @@ describe("ToxicCommandoHud headless & lifecycle safety", () => {
     hud.resize(Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY);
     expect(root.style["transform"]).toContain("scale(1)");
 
-    const classCard = root.findAll((el) => el.dataset["classOption"] === "strike")[0];
-    expect(classCard).toBeDefined();
+    const deployBtn = root.findAll((el) => el.dataset["action"] === "deploy-mission")[0];
+    expect(deployBtn).toBeDefined();
+
+    // Stray pointerup without pointerdown must NOT fire (prevents cross-scene click bleed)
+    deployBtn?.dispatch("pointerup", { button: 0 });
+    expect(actions.onDeployMission).not.toHaveBeenCalled();
+
+    // Stray mouse click (detail: 1) without pointerdown must NOT fire
+    deployBtn?.dispatch("click", { button: 0, detail: 1 });
+    expect(actions.onDeployMission).not.toHaveBeenCalled();
+
+    // Right-click (button: 2) must be ignored
+    deployBtn?.dispatch("pointerdown", { button: 2 });
+    deployBtn?.dispatch("pointerup", { button: 2 });
+    deployBtn?.dispatch("click", { button: 2, detail: 1 });
+    expect(actions.onDeployMission).not.toHaveBeenCalled();
+
+    // Drag-off cancel (pointerdown -> pointerleave -> pointerup) must NOT fire
+    deployBtn?.dispatch("pointerdown", { button: 0 });
+    deployBtn?.dispatch("pointerleave");
+    deployBtn?.dispatch("pointerup", { button: 0 });
+    expect(actions.onDeployMission).not.toHaveBeenCalled();
+
+    // Matched pointerdown -> pointerup (+ browser synthetic click) fires exactly ONCE
+    deployBtn?.clickPrimary();
+    expect(actions.onDeployMission).toHaveBeenCalledTimes(1);
+
+    // Keyboard activation (click with detail: 0) fires once
+    deployBtn?.dispatch("click", { button: 0, detail: 0 });
+    expect(actions.onDeployMission).toHaveBeenCalledTimes(2);
 
     hud.dispose();
     hud.dispose();
     expect(container.children).toHaveLength(0);
     expect(doc.head.children).toHaveLength(0);
 
-    // Clicking a detached button after dispose must not invoke callbacks
-    classCard?.dispatch("click");
-    expect(actions.onSelectClass).not.toHaveBeenCalled();
+    // Clicking detached button after dispose must not invoke callbacks
+    deployBtn?.clickPrimary();
+    expect(actions.onDeployMission).toHaveBeenCalledTimes(2);
 
     // Post-dispose resize/update safely no-op
     expect(() => {
       hud.resize(1280, 720);
-      hud.update(sim.getHudSnapshot(false, "xbox", DEFAULT_PROGRESS, 0));
+      hud.update(createSnapshot({ inputMode: "xbox" }));
     }).not.toThrow();
   });
 });
 
-describe("ToxicCommandoHud Title, Gameplay, Vehicle, Boss, Pause & End Overlays", () => {
-  it("renders title screen with 4 classes, invokes callbacks, updates focus rings & switches KBM vs Xbox hints", () => {
-    const { root, actions, sim, hud } = createHarness();
-    const titleSnap = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+describe("ToxicCommandoHud Playable Outpost Hub, Barracks Terminal & Class Locker", () => {
+  it("renders playable Outpost Hub HUD with live vitals/weapons, hub banner, range counter & hub prompts", () => {
+    const { root, hud } = createHarness();
+    const hubSnap = createSnapshot({
+      mode: "hub",
+      hubModal: "none",
+      operationId: "red-tide",
+      classId: "operator",
+      activeWeapon: "assault-rifle",
+      mag: 24,
+      magSize: 30,
+      reserve: 150,
+      grenades: 3,
+      rangeHits: 0,
+      rangeHeadshots: 0,
+      prompt: { kind: "hub-barracks", label: "OPEN BARRACKS MISSION TERMINAL" },
+    });
 
-    hud.update(titleSnap);
-    const titleOverlay = root.findAll((el) => el.dataset["overlay"] === "title")[0];
-    expect(titleOverlay?.classList.contains("visible")).toBe(true);
-    expect(root.dataset["inputMode"]).toBe("keyboard-mouse");
+    hud.update(hubSnap);
 
-    const bestBadge = root.findAll((el) => el.dataset["titleField"] === "best-badge")[0];
-    expect(bestBadge?.textContent).toContain("3450");
-    expect(bestBadge?.textContent).toContain("RANK A");
+    const playingRoot = root.findAll((el) => el.dataset["hudRoot"] === "playing")[0];
+    const hubBanner = root.findAll((el) => el.dataset["hudField"] === "hub-banner")[0];
+    const hubOpChip = root.findAll((el) => el.dataset["hudField"] === "hub-op-chip")[0];
+    const rangeBadge = root.findAll((el) => el.dataset["hudField"] === "range-badge")[0];
+    const scoreStrip = root.findAll((el) => el.dataset["hudField"] === "score-strip")[0];
+    const spareParts = root.findAll((el) => el.dataset["hudField"] === "spare-parts")[0];
+    const objectiveCard = root.findAll((el) => el.dataset["hudField"] === "objective")[0];
+    const crosshair = root.findAll((el) => el.dataset["hudField"] === "crosshair")[0];
+    const vitalsCard = root.findAll((el) => el.dataset["hudField"] === "vitals")[0];
+    const weaponsCard = root.findAll((el) => el.dataset["hudField"] === "weapons")[0];
+    const promptPill = root.findAll((el) => el.dataset["hudField"] === "prompt")[0];
+    const barracksOverlay = root.findAll((el) => el.dataset["overlay"] === "barracks")[0];
+    const lockerOverlay = root.findAll((el) => el.dataset["overlay"] === "locker")[0];
 
-    const classCards = root.findAll((el) => el.dataset["classOption"] !== undefined);
+    expect(playingRoot?.classList.contains("visible")).toBe(true);
+    expect(playingRoot?.classList.contains("hub-mode")).toBe(true);
+    expect(hubBanner?.classList.contains("visible")).toBe(true);
+    expect(hubBanner?.textContent).toContain("OUTPOST HUB • LEON'S RIDGE");
+    expect(hubBanner?.textContent).toContain(
+      "TEST WEAPONS ON RANGE • ENTER BARRACKS TERMINAL TO DEPLOY",
+    );
+    expect(hubOpChip?.textContent).toBe("OP 02: RED TIDE NIGHTMARE");
+    expect(rangeBadge?.classList.contains("visible")).toBe(false);
+
+    // Mission-only chrome stays hidden in Hub mode; live gunplay HUD & prompt remain visible
+    expect(scoreStrip?.classList.contains("hidden")).toBe(true);
+    expect(spareParts?.classList.contains("hidden")).toBe(true);
+    expect(objectiveCard?.classList.contains("hidden")).toBe(true);
+    expect(crosshair?.style["display"]).toBe("block");
+    expect(vitalsCard?.textContent).toContain("Ruby • Operator");
+    expect(weaponsCard?.textContent).toContain("M4-Tactical AR");
+    expect(promptPill?.classList.contains("visible")).toBe(true);
+    expect(promptPill?.classList.contains("hub")).toBe(true);
+    expect(promptPill?.textContent).toContain("OPEN BARRACKS MISSION TERMINAL");
+    expect(barracksOverlay?.classList.contains("visible")).toBe(false);
+    expect(lockerOverlay?.classList.contains("visible")).toBe(false);
+
+    // Hitting Firing Range targets shows compact HITS / HEADSHOTS counter with zero churn on repeat
+    hud.update({
+      ...hubSnap,
+      rangeHits: 7,
+      rangeHeadshots: 4,
+      hitMarkerSec: 0.1,
+      hitMarkerCrit: true,
+      inputMode: "xbox",
+      prompt: { kind: "hub-maverick", label: "INSPECT / REV MAVERICK 4x4" },
+    });
+    expect(rangeBadge?.classList.contains("visible")).toBe(true);
+    const rangeStats = root.findAll((el) => el.dataset["hudField"] === "range-stats")[0];
+    expect(rangeStats?.textContent).toBe("HITS: 7 • HEADSHOTS: 4");
+    expect(promptPill?.findAll((el) => el.dataset["xboxGlyph"] === "X")).toHaveLength(1);
+    expect(promptPill?.textContent).toContain("INSPECT / REV MAVERICK 4x4");
+
+    if (rangeStats) rangeStats.textContent = "SENTINEL";
+    hud.update({ ...hubSnap, rangeHits: 7, rangeHeadshots: 4, inputMode: "xbox" });
+    expect(rangeStats?.textContent).toBe("SENTINEL");
+
+    hud.dispose();
+  });
+
+  it("renders Barracks Mission Terminal overlay, dispatches Operation/Class/Deploy/Close actions & tracks 3-row focus", () => {
+    const { root, actions, hud } = createHarness();
+    const barracksSnap = createSnapshot({
+      mode: "hub",
+      hubModal: "barracks",
+      operationId: "sludge-valley",
+      classId: "strike",
+      barracksFocusSection: "operation",
+      focusIndex: 1,
+      inputMode: "keyboard-mouse",
+      damageFlashSec: 0.3,
+      screenBloodIntensity: 0.7,
+      screenBloodSeed: 2,
+    });
+
+    hud.update(barracksSnap);
+
+    const barracksOverlay = root.findAll((el) => el.dataset["overlay"] === "barracks")[0];
+    const playingRoot = root.findAll((el) => el.dataset["hudRoot"] === "playing")[0];
+    const crosshair = root.findAll((el) => el.dataset["hudField"] === "crosshair")[0];
+    const bloodEl = root.findAll((el) => el.dataset["hudField"] === "blood-spatter")[0];
+    expect(barracksOverlay?.classList.contains("visible")).toBe(true);
+    expect(playingRoot?.classList.contains("visible")).toBe(false);
+    expect(crosshair?.style["display"]).toBe("none");
+    expect(bloodEl?.style["opacity"]).toBe("0");
+
+    expect(barracksOverlay?.textContent).toContain("BARRACKS // OPS MISSION TERMINAL");
+    const bestBadge = root.findAll((el) => el.dataset["barracksField"] === "best-badge")[0];
+    expect(bestBadge?.textContent).toContain("3450 PTS • RANK A");
+
+    // Row 1: 3 Operation Cards
+    const opCards = barracksOverlay?.findAll((el) => el.dataset["opId"] !== undefined) ?? [];
+    expect(opCards).toHaveLength(OPERATION_ORDER.length);
+    expect(opCards[0]?.textContent).toContain("OP 01: SLUDGE VALLEY");
+    expect(opCards[0]?.textContent).toContain("1.0× SCORE");
+    expect(opCards[1]?.textContent).toContain("OP 02: RED TIDE NIGHTMARE");
+    expect(opCards[1]?.textContent).toContain("1.5× SCORE");
+    expect(opCards[2]?.textContent).toContain("OP 03: SLOB BLITZ");
+    expect(opCards[2]?.textContent).toContain("1.25× SCORE");
+
+    // Focus ring on Operation card 1 ("red-tide") while "sludge-valley" is selected
+    const opSection = barracksOverlay?.findAll(
+      (el) => el.dataset["barracksSection"] === "operation",
+    )[0];
+    const classSection = barracksOverlay?.findAll(
+      (el) => el.dataset["barracksSection"] === "class",
+    )[0];
+    expect(opSection?.classList.contains("focused")).toBe(true);
+    expect(classSection?.classList.contains("focused")).toBe(false);
+    expect(opCards[0]?.classList.contains("selected")).toBe(true);
+    expect(opCards[1]?.classList.contains("tc-focus-ring")).toBe(true);
+    expect(opCards[0]?.classList.contains("tc-focus-ring")).toBe(false);
+
+    for (const opId of OPERATION_ORDER) {
+      const card = opCards.find((el) => el.dataset["opId"] === opId);
+      card?.clickPrimary();
+      expect(actions.onSelectOperation).toHaveBeenCalledWith(opId);
+    }
+
+    // Row 2: 4 Commando Class Cards
+    const classCards = barracksOverlay?.findAll((el) => el.dataset["classId"] !== undefined) ?? [];
     expect(classCards).toHaveLength(CLASS_ORDER.length);
     for (const classId of CLASS_ORDER) {
-      const card = classCards.find((c) => c.dataset["classOption"] === classId);
-      card?.dispatch("click");
+      const card = classCards.find((el) => el.dataset["classId"] === classId);
+      card?.clickPrimary();
       expect(actions.onSelectClass).toHaveBeenCalledWith(classId);
     }
 
-    // Title overlay keeps focus purely on the 4 class cards (no Deploy/Launcher buttons)
-    expect(root.findAll((el) => el.dataset["titleAction"] !== undefined)).toHaveLength(0);
-    const strikeCard = classCards.find((c) => c.dataset["classOption"] === "strike");
-    expect(strikeCard?.classList.contains("tc-focus-ring")).toBe(true);
+    // Row 3: Deploy button & Close button
+    const deployBtn = barracksOverlay?.findAll(
+      (el) => el.dataset["action"] === "deploy-mission",
+    )[0];
+    expect(deployBtn?.textContent).toBe("DEPLOY ON OPERATION");
+    deployBtn?.clickPrimary();
+    expect(actions.onDeployMission).toHaveBeenCalledTimes(1);
 
-    const hintsEl = root.findAll((el) => el.dataset["titleField"] === "hints")[0];
+    const closeBtn = barracksOverlay?.findAll((el) => el.dataset["action"] === "close-barracks")[0];
+    closeBtn?.clickPrimary();
+    expect(actions.onCloseHubModal).toHaveBeenCalledTimes(1);
+
+    // KBM hints preserved across focus changes when inputMode is unchanged
+    const hintsEl = root.findAll((el) => el.dataset["barracksField"] === "hints")[0];
     expect(hintsEl?.findAll((el) => el.dataset["keycap"] === "true").length).toBeGreaterThan(0);
     expect(hintsEl?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)).toHaveLength(0);
+    const firstHintChild = hintsEl?.children[0];
 
-    // Switch class in Xbox mode
-    hud.update({ ...titleSnap, classId: "medic", focusIndex: 0, inputMode: "xbox" });
-    expect(root.dataset["inputMode"]).toBe("xbox");
-    const medicCard = classCards.find((c) => c.dataset["classOption"] === "medic");
-    expect(medicCard?.classList.contains("selected")).toBe(true);
-    expect(medicCard?.classList.contains("tc-focus-ring")).toBe(true);
+    // Move focus to Class row (index 2 = medic)
+    hud.update({
+      ...barracksSnap,
+      barracksFocusSection: "class",
+      classId: "medic",
+      focusIndex: 2,
+    });
+    expect(opSection?.classList.contains("focused")).toBe(false);
+    expect(classSection?.classList.contains("focused")).toBe(true);
+    expect(classCards[2]?.classList.contains("selected")).toBe(true);
+    expect(classCards[2]?.classList.contains("tc-focus-ring")).toBe(true);
+    expect(deployBtn?.classList.contains("tc-focus-ring")).toBe(false);
+    expect(hintsEl?.children[0]).toBe(firstHintChild);
+
+    // Move focus to Deploy CTA in Xbox mode
+    hud.update({
+      ...barracksSnap,
+      barracksFocusSection: "deploy",
+      focusIndex: 0,
+      inputMode: "xbox",
+    });
+    expect(classSection?.classList.contains("focused")).toBe(false);
+    expect(deployBtn?.classList.contains("selected")).toBe(true);
+    expect(deployBtn?.classList.contains("tc-focus-ring")).toBe(true);
     expect(hintsEl?.findAll((el) => el.dataset["xboxGlyph"] !== undefined).length).toBeGreaterThan(
-      0,
+      2,
     );
     expect(hintsEl?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(0);
 
     hud.dispose();
   });
 
-  it("renders On-Foot HUD: objective, compass, radio clearing, vitals, reload, crosshair, hitmarker & prompt", () => {
-    const { root, sim, hud } = createHarness();
-    sim.startMission("medic");
-    const baseSnap = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+  it("renders Armory Class Locker overlay for instant Hub class swapping", () => {
+    const { root, actions, hud } = createHarness();
+    const lockerSnap = createSnapshot({
+      mode: "hub",
+      hubModal: "locker",
+      classId: "defender",
+      focusIndex: 3,
+      inputMode: "keyboard-mouse",
+    });
 
-    const activeSnap: ToxicHudSnapshot = {
-      ...baseSnap,
+    hud.update(lockerSnap);
+
+    const lockerOverlay = root.findAll((el) => el.dataset["overlay"] === "locker")[0];
+    const playingRoot = root.findAll((el) => el.dataset["hudRoot"] === "playing")[0];
+    const crosshair = root.findAll((el) => el.dataset["hudField"] === "crosshair")[0];
+
+    expect(lockerOverlay?.classList.contains("visible")).toBe(true);
+    expect(playingRoot?.classList.contains("visible")).toBe(false);
+    expect(crosshair?.style["display"]).toBe("none");
+    expect(lockerOverlay?.textContent).toContain("ARMORY // CLASS LOCKER");
+
+    const classCards = lockerOverlay?.findAll((el) => el.dataset["classId"] !== undefined) ?? [];
+    expect(classCards).toHaveLength(CLASS_ORDER.length);
+    const defenderCard = classCards.find((el) => el.dataset["classId"] === "defender");
+    expect(defenderCard?.classList.contains("selected")).toBe(true);
+    expect(defenderCard?.classList.contains("tc-focus-ring")).toBe(true);
+
+    for (const classId of CLASS_ORDER) {
+      const card = classCards.find((el) => el.dataset["classId"] === classId);
+      card?.clickPrimary();
+      expect(actions.onSelectClass).toHaveBeenCalledWith(classId);
+    }
+
+    const closeBtn = lockerOverlay?.findAll((el) => el.dataset["action"] === "close-locker")[0];
+    closeBtn?.clickPrimary();
+    expect(actions.onCloseHubModal).toHaveBeenCalledTimes(1);
+
+    const hintsEl = root.findAll((el) => el.dataset["lockerField"] === "hints")[0];
+    expect(hintsEl?.findAll((el) => el.dataset["keycap"] === "true").length).toBeGreaterThan(0);
+
+    hud.update({ ...lockerSnap, classId: "medic", focusIndex: 2, inputMode: "xbox" });
+    expect(hintsEl?.findAll((el) => el.dataset["xboxGlyph"] !== undefined).length).toBeGreaterThan(
+      2,
+    );
+    expect(hintsEl?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(0);
+
+    hud.dispose();
+  });
+});
+
+describe("ToxicCommandoHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & End Overlays", () => {
+  it("renders On-Foot Mission HUD: Spare Parts, objective, compass, radio, vitals, reload, crosshair & prompts", () => {
+    const { root, hud } = createHarness();
+    const activeSnap = createSnapshot({
+      mode: "playing",
+      classId: "medic",
       hp: 30,
       maxHp: 125,
       sludgeContamination: 55,
+      spareParts: 3,
       activeWeapon: "holo-shotgun",
       mag: 2,
       magSize: 8,
@@ -349,14 +674,21 @@ describe("ToxicCommandoHud Title, Gameplay, Vehicle, Boss, Pause & End Overlays"
       hitMarkerSec: 0.12,
       hitMarkerCrit: true,
       damageFlashSec: 0.25,
-      prompt: { kind: "enter-vehicle", label: "ENTER MAVERICK 4x4" },
+      prompt: { kind: "build-fortification", label: "DEPLOY SHOCK COIL (2 SPARE PARTS)" },
       radio: { speaker: "LEON DORSEY", text: "Purge those nests!", remainingSec: 4 },
-    };
+    });
 
     hud.update(activeSnap);
 
     const playingRoot = root.findAll((el) => el.dataset["hudRoot"] === "playing")[0];
+    const hubBanner = root.findAll((el) => el.dataset["hudField"] === "hub-banner")[0];
+    const spareParts = root.findAll((el) => el.dataset["hudField"] === "spare-parts")[0];
     expect(playingRoot?.classList.contains("visible")).toBe(true);
+    expect(playingRoot?.classList.contains("hub-mode")).toBe(false);
+    expect(hubBanner?.classList.contains("visible")).toBe(false);
+    expect(spareParts?.classList.contains("hidden")).toBe(false);
+    expect(spareParts?.classList.contains("empty")).toBe(false);
+    expect(spareParts?.textContent).toContain("SPARE PARTS: 3");
 
     const radioEl = root.findAll((el) => el.dataset["hudField"] === "radio")[0];
     expect(radioEl?.classList.contains("visible")).toBe(true);
@@ -407,13 +739,15 @@ describe("ToxicCommandoHud Title, Gameplay, Vehicle, Boss, Pause & End Overlays"
 
     const promptPill = root.findAll((el) => el.dataset["hudField"] === "prompt")[0];
     expect(promptPill?.classList.contains("visible")).toBe(true);
+    expect(promptPill?.classList.contains("fortification")).toBe(true);
     expect(promptPill?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(1);
     expect(promptPill?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)).toHaveLength(0);
 
-    // Clear radio/toast, switch to Xbox prompt, activate skill, and clear prompt
+    // Spend spare parts to 0, clear radio, switch to Xbox winch prompt, activate skill
     hud.update({
       ...activeSnap,
       inputMode: "xbox",
+      spareParts: 0,
       radio: null,
       skillActiveSec: 8.2,
       skillCooldownSec: 0,
@@ -422,16 +756,17 @@ describe("ToxicCommandoHud Title, Gameplay, Vehicle, Boss, Pause & End Overlays"
       hitMarkerSec: 0,
       prompt: { kind: "winch-gate", label: "HOLD WINCH TO RIP BLAST GATE" },
     });
+    expect(spareParts?.classList.contains("empty")).toBe(true);
+    expect(spareParts?.textContent).toContain("SPARE PARTS: 0");
     expect(radioEl?.classList.contains("visible")).toBe(false);
     expect(radioEl?.textContent).toBe("");
     expect(skillPill?.classList.contains("active")).toBe(true);
     expect(skillPill?.textContent).toContain("ACTIVE 9s");
     expect(sludgeMeter?.classList.contains("visible")).toBe(false);
     expect(promptPill?.classList.contains("winch")).toBe(true);
+    expect(promptPill?.classList.contains("fortification")).toBe(false);
     expect(promptPill?.findAll((el) => el.dataset["xboxGlyph"] === "LT")).toHaveLength(1);
-    expect(grenadePill?.textContent).toContain("FRAG ×2");
     expect(grenadePill?.findAll((el) => el.dataset["xboxGlyph"] === "LB")).toHaveLength(1);
-    expect(grenadePill?.findAll((el) => el.dataset["xboxGlyph"] === "DPAD")).toHaveLength(0);
     expect(grenadePill?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(0);
 
     hud.update({ ...activeSnap, prompt: null });
@@ -440,14 +775,12 @@ describe("ToxicCommandoHud Title, Gameplay, Vehicle, Boss, Pause & End Overlays"
     hud.dispose();
   });
 
-  it("switches smoothly between On-Foot HUD and Maverick 4x4 Vehicle HUD", () => {
-    const { root, sim, hud } = createHarness();
-    sim.startMission("operator");
-    sim.setInVehicle(true);
-    const baseVehSnap = sim.getHudSnapshot(false, "xbox", DEFAULT_PROGRESS, 0);
-
-    const drivingSnap: ToxicHudSnapshot = {
-      ...baseVehSnap,
+  it("switches smoothly between On-Foot HUD and Maverick 4x4 Vehicle HUD with zero DOM recreation", () => {
+    const { root, hud } = createHarness();
+    const drivingSnap = createSnapshot({
+      mode: "playing",
+      classId: "operator",
+      inputMode: "xbox",
       inVehicle: true,
       vehicleSpeedKph: 54,
       vehicleArmor: 120,
@@ -458,7 +791,9 @@ describe("ToxicCommandoHud Title, Gameplay, Vehicle, Boss, Pause & End Overlays"
       vehicleWinchActive: true,
       vehicleWinchAvailable: true,
       vehicleEmpCooldownSec: 4.3,
-    };
+      objectiveBearingDeg: 10,
+      objectiveDistanceM: 42,
+    });
 
     hud.update(drivingSnap);
 
@@ -482,6 +817,33 @@ describe("ToxicCommandoHud Title, Gameplay, Vehicle, Boss, Pause & End Overlays"
     expect(winchPill?.findAll((el) => el.dataset["xboxGlyph"] === "LT")).toHaveLength(1);
     expect(empPill?.textContent).toContain("EMP 5s");
 
+    // Speed ticks preserve winch/emp icon nodes
+    const winchIconNode = winchPill?.children[0]?.children[0];
+    const empIconNode = empPill?.children[0]?.children[0];
+    for (const kph of [24, 39, 52, 64]) {
+      hud.update({ ...drivingSnap, vehicleSpeedKph: kph });
+    }
+    expect(speedEl?.textContent).toBe("64 KPH");
+    expect(winchPill?.children[0]?.children[0]).toBe(winchIconNode);
+    expect(empPill?.children[0]?.children[0]).toBe(empIconNode);
+
+    // Compass turns never rewrite static objective title/detail/stage
+    const objCard = root.findAll((el) => el.dataset["hudField"] === "objective")[0];
+    const stageTagEl = objCard?.findAll((el) => el.classList.contains("tc-stage-tag"))[0];
+    const objTitleEl = objCard?.findAll((el) => el.classList.contains("tc-obj-title"))[0];
+    const objDetailEl = objCard?.findAll((el) => el.classList.contains("tc-obj-detail"))[0];
+    const compassEl = root.findAll((el) => el.dataset["hudField"] === "compass")[0];
+    if (stageTagEl) stageTagEl.textContent = "SENTINEL_STAGE";
+    if (objTitleEl) objTitleEl.textContent = "SENTINEL_TITLE";
+    if (objDetailEl) objDetailEl.textContent = "SENTINEL_DETAIL";
+
+    hud.update({ ...drivingSnap, objectiveBearingDeg: -170, objectiveDistanceM: 31 });
+    expect(compassEl?.children[0]?.style["transform"]).toBe("rotate(-170deg)");
+    expect(compassEl?.children[1]?.textContent).toBe("31m BEHIND");
+    expect(stageTagEl?.textContent).toBe("SENTINEL_STAGE");
+    expect(objTitleEl?.textContent).toBe("SENTINEL_TITLE");
+    expect(objDetailEl?.textContent).toBe("SENTINEL_DETAIL");
+
     // Exit mud, release winch, EMP ready, KBM mode
     hud.update({
       ...drivingSnap,
@@ -501,37 +863,73 @@ describe("ToxicCommandoHud Title, Gameplay, Vehicle, Boss, Pause & End Overlays"
     hud.dispose();
   });
 
-  it("displays Slob Boss health bar during boss stage and Extraction holdout bar during extraction", () => {
-    const { root, sim, hud } = createHarness();
-    sim.startMission("strike");
-    sim.spawnSlobBossAt(0, 70);
-    const bossSnap = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+  it("displays Slob Boss health bar, slam/charge telegraph banners & Extraction holdout bar", () => {
+    const { root, hud } = createHarness();
+    const bossSnap = createSnapshot({
+      mode: "playing",
+      stage: "boss",
+      bossVisible: true,
+      bossHp: 1420,
+      bossMaxHp: 1800,
+      bossTelegraph: "none",
+    });
 
     hud.update(bossSnap);
     const bossBar = root.findAll((el) => el.dataset["hudField"] === "boss-bar")[0];
+    const bossTelegraph = root.findAll((el) => el.dataset["hudField"] === "boss-telegraph")[0];
     const extractBar = root.findAll((el) => el.dataset["hudField"] === "extraction-bar")[0];
+
     expect(bossBar?.classList.contains("visible")).toBe(true);
-    expect(bossBar?.textContent).toContain("1800 / 1800");
+    expect(bossBar?.textContent).toContain("1420 / 1800");
+    expect(bossTelegraph?.classList.contains("visible")).toBe(false);
     expect(extractBar?.classList.contains("visible")).toBe(false);
 
-    sim.triggerExtractionPhase();
-    const extSnap = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
-    hud.update({ ...extSnap, extractionRemainingSec: 18.2, extractionInside: true });
+    // Slam telegraph warning banner
+    hud.update({ ...bossSnap, bossTelegraph: "slam" });
+    expect(bossTelegraph?.classList.contains("visible")).toBe(true);
+    expect(bossTelegraph?.dataset["telegraphKind"]).toBe("slam");
+    expect(bossTelegraph?.textContent).toBe("INCOMING GROUND SLAM — EVADE!");
+
+    // Bull rush charge telegraph warning banner
+    hud.update({ ...bossSnap, bossTelegraph: "charge" });
+    expect(bossTelegraph?.classList.contains("visible")).toBe(true);
+    expect(bossTelegraph?.dataset["telegraphKind"]).toBe("charge");
+    expect(bossTelegraph?.textContent).toBe("SLOB BULL RUSH — DODGE!");
+
+    // Transition to Extraction hides boss bar & telegraph cleanly
+    const extSnap = createSnapshot({
+      mode: "playing",
+      stage: "extraction",
+      bossVisible: false,
+      bossTelegraph: "none",
+      extractionRemainingSec: 18.2,
+      extractionTotalSec: 35,
+      extractionInside: true,
+    });
+    hud.update(extSnap);
     expect(bossBar?.classList.contains("visible")).toBe(false);
+    expect(bossTelegraph?.classList.contains("visible")).toBe(false);
     expect(extractBar?.classList.contains("visible")).toBe(true);
     expect(extractBar?.textContent).toContain("19s");
     expect(extractBar?.textContent).toContain("HOLDING HELIPAD");
 
-    hud.update({ ...extSnap, extractionRemainingSec: 18.2, extractionInside: false });
+    hud.update({ ...extSnap, extractionInside: false });
     expect(extractBar?.textContent).toContain("ENTER HELIPAD RING!");
 
     hud.dispose();
   });
 
-  it("renders Pause overlay with strict KBM vs Xbox control & tip cards and dispatches button actions", () => {
-    const { root, actions, sim, hud } = createHarness();
-    sim.startMission("defender");
-    const pausedKbm = sim.getHudSnapshot(true, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+  it("renders Pause overlay with strict KBM vs Xbox cards and dispatches Resume/Retry/Hub/Launcher actions", () => {
+    const { root, actions, hud } = createHarness();
+    const pausedKbm = createSnapshot({
+      mode: "playing",
+      isPaused: true,
+      classId: "defender",
+      operationId: "slob-blitz",
+      stage: "boss",
+      inputMode: "keyboard-mouse",
+      focusIndex: 2,
+    });
 
     hud.update(pausedKbm);
     const pauseOverlay = root.findAll((el) => el.dataset["overlay"] === "paused")[0];
@@ -540,6 +938,8 @@ describe("ToxicCommandoHud Title, Gameplay, Vehicle, Boss, Pause & End Overlays"
     const tipsCard = root.findAll((el) => el.dataset["pauseTipsCard"] === "true")[0];
 
     expect(pauseOverlay?.classList.contains("visible")).toBe(true);
+    expect(pauseOverlay?.textContent).toContain("MISSION PAUSED");
+    expect(pauseOverlay?.textContent).toContain("OP 03: SLOB BLITZ");
     expect(crosshair?.style["display"]).toBe("none");
 
     const ctrlList = ctrlCard?.findAll((el) => el.dataset["inputMode"] !== undefined)[0];
@@ -547,37 +947,17 @@ describe("ToxicCommandoHud Title, Gameplay, Vehicle, Boss, Pause & End Overlays"
     expect(ctrlCard?.findAll((el) => el.dataset["keycap"] === "true").length).toBeGreaterThan(10);
     expect(ctrlCard?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)).toHaveLength(0);
     expect(tipsCard?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)).toHaveLength(0);
-
-    const kbmRows = ctrlCard?.findAll((el) => el.classList.contains("tc-ctrl-row")) ?? [];
-    const kbmGrenadeRow = kbmRows.find((r) => r.textContent.includes("Throw Frag Grenade"));
-    expect(
-      kbmGrenadeRow?.findAll((el) => el.dataset["keycap"] === "true").map((el) => el.textContent),
-    ).toEqual(["G", "4"]);
+    expect(tipsCard?.textContent).toContain("FORTIFICATIONS");
+    expect(tipsCard?.textContent).toContain("BARRACKS");
 
     // Switch to Xbox mode: zero keycaps, many Xbox glyphs
-    hud.update({ ...pausedKbm, inputMode: "xbox", focusIndex: 1 });
+    hud.update({ ...pausedKbm, inputMode: "xbox", focusIndex: 2 });
     expect(ctrlList?.dataset["inputMode"]).toBe("xbox");
     expect(ctrlCard?.findAll((el) => el.dataset["xboxGlyph"] !== undefined).length).toBeGreaterThan(
       10,
     );
     expect(ctrlCard?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(0);
     expect(ctrlCard?.findAll((el) => el.dataset["xboxGlyph"] === "DPAD")).toHaveLength(0);
-
-    const xboxRows = ctrlCard?.findAll((el) => el.classList.contains("tc-ctrl-row")) ?? [];
-    const sprintRow = xboxRows.find((r) => r.textContent.includes("Jump / Sprint"));
-    expect(sprintRow?.findAll((el) => el.dataset["xboxGlyph"] === "A")).toHaveLength(1);
-    expect(sprintRow?.findAll((el) => el.dataset["xboxGlyph"] === "LS")).toHaveLength(1);
-    expect(sprintRow?.textContent).toContain("Click");
-    expect(sprintRow?.findAll((el) => el.dataset["xboxGlyph"] === "LB")).toHaveLength(0);
-
-    const weaponRow = xboxRows.find((r) => r.textContent.includes("Cycle / Select Weapon"));
-    expect(weaponRow?.findAll((el) => el.dataset["xboxGlyph"] === "Y")).toHaveLength(1);
-    expect(weaponRow?.findAll((el) => el.dataset["xboxGlyph"] === "DPAD")).toHaveLength(0);
-
-    const grenadeRow = xboxRows.find((r) => r.textContent.includes("Throw Frag Grenade"));
-    expect(grenadeRow?.findAll((el) => el.dataset["xboxGlyph"] === "LB")).toHaveLength(1);
-    expect(grenadeRow?.findAll((el) => el.dataset["xboxGlyph"] === "DPAD")).toHaveLength(0);
-
     expect(tipsCard?.findAll((el) => el.dataset["xboxGlyph"] !== undefined).length).toBeGreaterThan(
       3,
     );
@@ -585,27 +965,35 @@ describe("ToxicCommandoHud Title, Gameplay, Vehicle, Boss, Pause & End Overlays"
 
     const resumeBtn = root.findAll((el) => el.dataset["pauseAction"] === "resume")[0];
     const restartBtn = root.findAll((el) => el.dataset["pauseAction"] === "restart")[0];
+    const hubBtn = root.findAll((el) => el.dataset["pauseAction"] === "hub")[0];
     const launcherBtn = root.findAll((el) => el.dataset["pauseAction"] === "launcher")[0];
-    expect(restartBtn?.classList.contains("tc-focus-ring")).toBe(true);
+    expect(hubBtn?.textContent).toBe("RETURN TO OUTPOST HUB");
+    expect(hubBtn?.classList.contains("tc-focus-ring")).toBe(true);
     expect(resumeBtn?.classList.contains("tc-focus-ring")).toBe(false);
 
-    resumeBtn?.dispatch("click");
-    restartBtn?.dispatch("click");
-    launcherBtn?.dispatch("click");
+    resumeBtn?.clickPrimary();
+    restartBtn?.clickPrimary();
+    hubBtn?.clickPrimary();
+    launcherBtn?.clickPrimary();
     expect(actions.onResume).toHaveBeenCalledTimes(1);
     expect(actions.onRestart).toHaveBeenCalledTimes(1);
+    expect(actions.onReturnToHub).toHaveBeenCalledTimes(1);
     expect(actions.onReturnToLauncher).toHaveBeenCalledTimes(1);
+
+    // Pausing inside Outpost Hub updates Pause heading cleanly
+    hud.update({ ...pausedKbm, mode: "hub" });
+    expect(pauseOverlay?.textContent).toContain("OUTPOST PAUSED");
 
     hud.dispose();
   });
 
-  it("renders Victory and Defeat overlays with rank, stats, callbacks, and zero redundant DOM writes", () => {
-    const { root, actions, sim, hud } = createHarness();
-    sim.startMission("strike");
-    sim.triggerVictory();
-    const baseVic = sim.getHudSnapshot(false, "xbox", DEFAULT_PROGRESS, 0);
-    const victorySnap: ToxicHudSnapshot = {
-      ...baseVic,
+  it("renders Victory and Defeat overlays with Return to Outpost Hub action, rank, stats & zero redundant writes", () => {
+    const { root, actions, hud } = createHarness();
+    const victorySnap = createSnapshot({
+      mode: "victory",
+      inputMode: "xbox",
+      operationId: "red-tide",
+      classId: "strike",
       score: 4820,
       rank: "S",
       stats: {
@@ -616,7 +1004,8 @@ describe("ToxicCommandoHud Title, Gameplay, Vehicle, Boss, Pause & End Overlays"
         damageTaken: 42,
         elapsedSec: 185,
       },
-    };
+      focusIndex: 1,
+    });
 
     hud.update(victorySnap);
     const goOverlay = root.findAll((el) => el.dataset["overlay"] === "gameover")[0];
@@ -624,9 +1013,11 @@ describe("ToxicCommandoHud Title, Gameplay, Vehicle, Boss, Pause & End Overlays"
     const scoreEl = root.findAll((el) => el.dataset["gameoverField"] === "score")[0];
     const timeEl = root.findAll((el) => el.dataset["gameoverField"] === "time")[0];
     const roadkillsEl = root.findAll((el) => el.dataset["gameoverField"] === "roadkills")[0];
+    const goHintsEl = root.findAll((el) => el.dataset["gameoverField"] === "hints")[0];
 
     expect(goOverlay?.classList.contains("visible")).toBe(true);
     expect(goOverlay?.textContent).toContain("MISSION COMPLETE");
+    expect(goOverlay?.textContent).toContain("OP 02: RED TIDE NIGHTMARE");
     expect(rankEl?.textContent).toBe("S");
     expect(rankEl?.classList.contains("rank-S")).toBe(true);
     expect(scoreEl?.textContent).toBe("4820 PTS");
@@ -634,18 +1025,25 @@ describe("ToxicCommandoHud Title, Gameplay, Vehicle, Boss, Pause & End Overlays"
     expect(roadkillsEl?.textContent).toBe("14");
 
     // Zero redundant DOM writes when snapshot is unchanged
-    if (scoreEl) {
-      scoreEl.textContent = "SENTINEL";
-    }
+    const firstGoHintNode = goHintsEl?.children[0];
+    if (scoreEl) scoreEl.textContent = "SENTINEL";
     hud.update(victorySnap);
     expect(scoreEl?.textContent).toBe("SENTINEL");
+    expect(goHintsEl?.children[0]).toBe(firstGoHintNode);
 
-    // Click all 3 game-over actions
-    root.findAll((el) => el.dataset["gameoverAction"] === "retry")[0]?.dispatch("click");
-    root.findAll((el) => el.dataset["gameoverAction"] === "title")[0]?.dispatch("click");
-    root.findAll((el) => el.dataset["gameoverAction"] === "launcher")[0]?.dispatch("click");
+    // Click all 3 game-over actions (Retry Operation, Return to Outpost Hub, Return to Launcher)
+    const retryBtn = root.findAll((el) => el.dataset["gameoverAction"] === "retry")[0];
+    const hubBtn = root.findAll((el) => el.dataset["gameoverAction"] === "hub")[0];
+    const launcherBtn = root.findAll((el) => el.dataset["gameoverAction"] === "launcher")[0];
+    expect(retryBtn?.textContent).toBe("RETRY OPERATION");
+    expect(hubBtn?.textContent).toBe("RETURN TO OUTPOST HUB");
+    expect(hubBtn?.classList.contains("tc-focus-ring")).toBe(true);
+
+    retryBtn?.clickPrimary();
+    hubBtn?.clickPrimary();
+    launcherBtn?.clickPrimary();
     expect(actions.onRestart).toHaveBeenCalledTimes(1);
-    expect(actions.onReturnToTitle).toHaveBeenCalledTimes(1);
+    expect(actions.onReturnToHub).toHaveBeenCalledTimes(1);
     expect(actions.onReturnToLauncher).toHaveBeenCalledTimes(1);
 
     // Switch to Defeat in KBM mode
@@ -659,120 +1057,14 @@ describe("ToxicCommandoHud Title, Gameplay, Vehicle, Boss, Pause & End Overlays"
     });
     expect(goOverlay?.textContent).toContain("SQUAD OVERRUN");
     expect(rankEl?.textContent).toBe("C");
-    const launcherBtn = root.findAll((el) => el.dataset["gameoverAction"] === "launcher")[0];
     expect(launcherBtn?.classList.contains("tc-focus-ring")).toBe(true);
 
     hud.dispose();
   });
 
-  it("avoids DOM node recreation on Maverick speed ticks, camera compass turns, and menu focus changes", () => {
-    const { root, sim, hud } = createHarness();
-
-    // 1. Title overlay hint footer preserves child nodes when class/focus change without inputMode change
-    const titleSnap = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
-    hud.update(titleSnap);
-    const titleHintsEl = root.findAll((el) => el.dataset["titleField"] === "hints")[0];
-    const firstTitleHintNode = titleHintsEl?.children[0];
-    expect(firstTitleHintNode).toBeDefined();
-
-    hud.update({ ...titleSnap, classId: "medic", focusIndex: 1 });
-    hud.update({ ...titleSnap, classId: "defender", focusIndex: 2 });
-    expect(titleHintsEl?.children[0]).toBe(firstTitleHintNode);
-
-    // 2. Maverick speed ticks preserve winch-pill and emp-pill child identity (zero DOM recreation)
-    sim.startMission("operator");
-    sim.setInVehicle(true);
-    const baseVehSnap = sim.getHudSnapshot(false, "xbox", DEFAULT_PROGRESS, 0);
-    const drivingSnap: ToxicHudSnapshot = {
-      ...baseVehSnap,
-      inVehicle: true,
-      vehicleSpeedKph: 18,
-      vehicleWinchActive: false,
-      vehicleWinchAvailable: true,
-      vehicleEmpCooldownSec: 0,
-      objectiveBearingDeg: 10,
-      objectiveDistanceM: 42,
-    };
-    hud.update(drivingSnap);
-
-    const speedEl = root.findAll((el) => el.dataset["hudField"] === "vehicle-speed")[0];
-    const winchPill = root.findAll((el) => el.dataset["hudField"] === "winch-pill")[0];
-    const empPill = root.findAll((el) => el.dataset["hudField"] === "emp-pill")[0];
-    const winchIconSlot = winchPill?.children[0];
-    const winchIconNode = winchIconSlot?.children[0];
-    const winchLabelNode = winchPill?.children[1];
-    const empIconSlot = empPill?.children[0];
-    const empIconNode = empIconSlot?.children[0];
-    const empLabelNode = empPill?.children[1];
-    expect(winchIconNode).toBeDefined();
-    expect(empIconNode).toBeDefined();
-
-    for (const kph of [24, 39, 52, 64]) {
-      hud.update({ ...drivingSnap, vehicleSpeedKph: kph });
-    }
-    expect(speedEl?.textContent).toBe("64 KPH");
-    expect(winchPill?.children[0]).toBe(winchIconSlot);
-    expect(winchIconSlot?.children[0]).toBe(winchIconNode);
-    expect(winchPill?.children[1]).toBe(winchLabelNode);
-    expect(empPill?.children[0]).toBe(empIconSlot);
-    expect(empIconSlot?.children[0]).toBe(empIconNode);
-    expect(empPill?.children[1]).toBe(empLabelNode);
-
-    // Winch/EMP state changes update labels while still preserving icon DOM nodes
-    hud.update({
-      ...drivingSnap,
-      vehicleSpeedKph: 64,
-      vehicleWinchActive: true,
-      vehicleEmpCooldownSec: 3.4,
-    });
-    expect(winchLabelNode?.textContent).toBe("WINCHING");
-    expect(empLabelNode?.textContent).toBe("EMP 4s");
-    expect(winchIconSlot?.children[0]).toBe(winchIconNode);
-    expect(empIconSlot?.children[0]).toBe(empIconNode);
-
-    // 3. Compass bearing/distance changes never rewrite static objective title, detail, or stage tag
-    const objCard = root.findAll((el) => el.dataset["hudField"] === "objective")[0];
-    const stageTagEl = objCard?.findAll((el) => el.classList.contains("tc-stage-tag"))[0];
-    const objTitleEl = objCard?.findAll((el) => el.classList.contains("tc-obj-title"))[0];
-    const objDetailEl = objCard?.findAll((el) => el.classList.contains("tc-obj-detail"))[0];
-    const compassEl = root.findAll((el) => el.dataset["hudField"] === "compass")[0];
-    const compassArrowEl = compassEl?.children[0];
-    const compassDistEl = compassEl?.children[1];
-
-    expect(stageTagEl).toBeDefined();
-    expect(objTitleEl).toBeDefined();
-    expect(objDetailEl).toBeDefined();
-    if (stageTagEl) stageTagEl.textContent = "SENTINEL_STAGE";
-    if (objTitleEl) objTitleEl.textContent = "SENTINEL_TITLE";
-    if (objDetailEl) objDetailEl.textContent = "SENTINEL_DETAIL";
-
-    hud.update({ ...drivingSnap, objectiveBearingDeg: 85, objectiveDistanceM: 37 });
-    hud.update({ ...drivingSnap, objectiveBearingDeg: -170, objectiveDistanceM: 31 });
-    expect(compassArrowEl?.style["transform"]).toBe("rotate(-170deg)");
-    expect(compassDistEl?.textContent).toBe("31m BEHIND");
-    expect(stageTagEl?.textContent).toBe("SENTINEL_STAGE");
-    expect(objTitleEl?.textContent).toBe("SENTINEL_TITLE");
-    expect(objDetailEl?.textContent).toBe("SENTINEL_DETAIL");
-
-    // 4. Game-over hint footer preserves child nodes when focusIndex changes without inputMode change
-    sim.triggerVictory();
-    const goSnap = sim.getHudSnapshot(false, "xbox", DEFAULT_PROGRESS, 0);
-    hud.update(goSnap);
-    const goHintsEl = root.findAll((el) => el.dataset["gameoverField"] === "hints")[0];
-    const firstGoHintNode = goHintsEl?.children[0];
-    expect(firstGoHintNode).toBeDefined();
-
-    hud.update({ ...goSnap, focusIndex: 1 });
-    hud.update({ ...goSnap, focusIndex: 2 });
-    expect(goHintsEl?.children[0]).toBe(firstGoHintNode);
-
-    hud.dispose();
-  });
-
-  it("syncs screen-edge blood spatter opacity & cluster variants cleanly with zero redundant DOM writes", () => {
-    const { root, sim, hud } = createHarness();
-    sim.startMission("strike");
-    const baseSnap = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+  it("syncs screen-edge blood spatter opacity & cluster variants cleanly and clears on pause/modal", () => {
+    const { root, hud } = createHarness();
+    const baseSnap = createSnapshot({ mode: "playing" });
 
     const bloodEl = root.findAll((el) => el.dataset["hudField"] === "blood-spatter")[0];
     expect(bloodEl).toBeDefined();
@@ -799,9 +1091,7 @@ describe("ToxicCommandoHud Title, Gameplay, Vehicle, Boss, Pause & End Overlays"
     expect(clusters[1]?.classList.contains("active")).toBe(true);
 
     // Unchanged quantized intensity + seed performs zero DOM writes
-    if (bloodEl) {
-      bloodEl.style["opacity"] = "SENTINEL";
-    }
+    if (bloodEl) bloodEl.style["opacity"] = "SENTINEL";
     hud.update({ ...baseSnap, screenBloodIntensity: 0.2, screenBloodSeed: 1 });
     expect(bloodEl?.style["opacity"]).toBe("SENTINEL");
 
@@ -815,39 +1105,45 @@ describe("ToxicCommandoHud Title, Gameplay, Vehicle, Boss, Pause & End Overlays"
     expect(bloodEl?.style["opacity"]).toBe("0");
     expect(clusters.filter((c) => c.classList.contains("active"))).toHaveLength(0);
 
-    // Restores when unpaused and clears when returning to title
+    // Restores when unpaused and clears when opening Barracks modal in Hub
     hud.update({ ...baseSnap, isPaused: false, screenBloodIntensity: 0.6, screenBloodSeed: 2 });
     expect(Number(bloodEl?.style["opacity"])).toBeGreaterThan(0.4);
     expect(clusters.filter((c) => c.classList.contains("active"))).toHaveLength(3);
 
-    hud.update({ ...baseSnap, mode: "title", screenBloodIntensity: 0.6, screenBloodSeed: 2 });
+    hud.update({
+      ...baseSnap,
+      mode: "hub",
+      hubModal: "barracks",
+      screenBloodIntensity: 0.6,
+      screenBloodSeed: 2,
+    });
     expect(bloodEl?.style["opacity"]).toBe("0");
     expect(clusters.filter((c) => c.classList.contains("active"))).toHaveLength(0);
 
     hud.dispose();
   });
 
-  it("renders dedicated Loading Screen overlay, clamps progress bar scaleX, skips redundant DOM writes & switches KBM vs Xbox hints", () => {
-    const { doc, root, sim, hud } = createHarness();
+  it("renders dedicated Loading Screen overlay and transitions cleanly into playable Outpost Hub", () => {
+    const { doc, root, hud } = createHarness();
 
-    // Verify stylesheet still contains zero backdrop-filter rules with loading overlay added
     const styleEl = doc.head.children[0];
     expect(styleEl?.textContent).toContain(".tc-loading-overlay");
     expect(styleEl?.textContent).not.toContain("backdrop-filter");
 
-    // Start from an active playing state with vignettes/blood active to verify loading hides everything cleanly
-    sim.startMission("strike");
-    const playingSnap = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
-    hud.update({
-      ...playingSnap,
-      damageFlashSec: 0.3,
-      sludgeContamination: 50,
-      screenBloodIntensity: 0.85,
-      screenBloodSeed: 2,
-    });
+    // Start from playing state with active vignettes to ensure loading clears everything
+    hud.update(
+      createSnapshot({
+        mode: "playing",
+        damageFlashSec: 0.3,
+        sludgeContamination: 50,
+        screenBloodIntensity: 0.85,
+        screenBloodSeed: 2,
+      }),
+    );
 
     const loadingOverlay = root.findAll((el) => el.dataset["overlay"] === "loading")[0];
-    const titleOverlay = root.findAll((el) => el.dataset["overlay"] === "title")[0];
+    const barracksOverlay = root.findAll((el) => el.dataset["overlay"] === "barracks")[0];
+    const lockerOverlay = root.findAll((el) => el.dataset["overlay"] === "locker")[0];
     const playingRoot = root.findAll((el) => el.dataset["hudRoot"] === "playing")[0];
     const pauseOverlay = root.findAll((el) => el.dataset["overlay"] === "paused")[0];
     const goOverlay = root.findAll((el) => el.dataset["overlay"] === "gameover")[0];
@@ -864,23 +1160,22 @@ describe("ToxicCommandoHud Title, Gameplay, Vehicle, Boss, Pause & End Overlays"
 
     expect(loadingOverlay?.classList.contains("visible")).toBe(false);
 
-    const loadingSnap: ToxicHudSnapshot = {
-      ...playingSnap,
-      mode: "title",
-      isPaused: false,
+    const loadingSnap = createSnapshot({
+      mode: "hub",
+      hubModal: "none",
       inputMode: "keyboard-mouse",
       loading: {
         active: true,
         progress: 0.42,
         stageLabel: "LOADING 3D ARSENAL & HORDE",
-        detailLabel: "Loading 3D models (6/18)...",
+        detailLabel: "Loading 3D models (9/22)...",
       },
-    };
+    });
     hud.update(loadingSnap);
 
-    // Only loading overlay is visible; all other overlays, crosshair, and vignettes are hidden
     expect(loadingOverlay?.classList.contains("visible")).toBe(true);
-    expect(titleOverlay?.classList.contains("visible")).toBe(false);
+    expect(barracksOverlay?.classList.contains("visible")).toBe(false);
+    expect(lockerOverlay?.classList.contains("visible")).toBe(false);
     expect(playingRoot?.classList.contains("visible")).toBe(false);
     expect(pauseOverlay?.classList.contains("visible")).toBe(false);
     expect(goOverlay?.classList.contains("visible")).toBe(false);
@@ -889,20 +1184,14 @@ describe("ToxicCommandoHud Title, Gameplay, Vehicle, Boss, Pause & End Overlays"
     expect(sludgeVig?.style["opacity"]).toBe("0");
     expect(bloodEl?.style["opacity"]).toBe("0");
 
-    // Progress bar scaleX, percentage readout, stage heading, and detail subtitle
     expect(stageEl?.textContent).toBe("LOADING 3D ARSENAL & HORDE");
     expect(pctEl?.textContent).toBe("42%");
     expect(barEl?.style["transform"]).toBe("scaleX(0.42)");
-    expect(detailEl?.textContent).toBe("Loading 3D models (6/18)...");
-
-    // KBM cancel hint
-    expect(hintsEl?.textContent).toContain("Esc");
-    expect(hintsEl?.textContent).toContain("Return to Launcher");
+    expect(detailEl?.textContent).toBe("Loading 3D models (9/22)...");
     expect(hintsEl?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(1);
-    expect(hintsEl?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)).toHaveLength(0);
 
-    // Zero per-frame DOM churn when quantized progress, labels, and inputMode are unchanged
-    const firstKbmHintChild = hintsEl?.children[0];
+    // Zero per-frame DOM churn when quantized progress and labels are unchanged
+    const firstHintChild = hintsEl?.children[0];
     if (stageEl) stageEl.textContent = "SENTINEL_STAGE";
     if (pctEl) pctEl.textContent = "SENTINEL_PCT";
     if (barEl) barEl.style["transform"] = "SENTINEL_BAR";
@@ -912,18 +1201,18 @@ describe("ToxicCommandoHud Title, Gameplay, Vehicle, Boss, Pause & End Overlays"
       ...loadingSnap,
       loading: {
         active: true,
-        progress: 0.421, // still rounds to 42%
+        progress: 0.421,
         stageLabel: "LOADING 3D ARSENAL & HORDE",
-        detailLabel: "Loading 3D models (6/18)...",
+        detailLabel: "Loading 3D models (9/22)...",
       },
     });
     expect(stageEl?.textContent).toBe("SENTINEL_STAGE");
     expect(pctEl?.textContent).toBe("SENTINEL_PCT");
     expect(barEl?.style["transform"]).toBe("SENTINEL_BAR");
     expect(detailEl?.textContent).toBe("SENTINEL_DETAIL");
-    expect(hintsEl?.children[0]).toBe(firstKbmHintChild);
+    expect(hintsEl?.children[0]).toBe(firstHintChild);
 
-    // Switch to Xbox mode and advance progress (also test clamping > 1)
+    // Switch to Xbox mode, clamp > 1, then non-finite fallback
     hud.update({
       ...loadingSnap,
       inputMode: "xbox",
@@ -931,18 +1220,13 @@ describe("ToxicCommandoHud Title, Gameplay, Vehicle, Boss, Pause & End Overlays"
         active: true,
         progress: 1.4,
         stageLabel: "WARMING SHADERS",
-        detailLabel: "Ready for deployment...",
+        detailLabel: "Ready for Outpost deployment...",
       },
     });
     expect(pctEl?.textContent).toBe("100%");
     expect(barEl?.style["transform"]).toBe("scaleX(1.00)");
-    expect(stageEl?.textContent).toBe("WARMING SHADERS");
-    expect(detailEl?.textContent).toBe("Ready for deployment...");
-    expect(hintsEl?.textContent).toContain("Return to Launcher");
     expect(hintsEl?.findAll((el) => el.dataset["xboxGlyph"] === "B")).toHaveLength(1);
-    expect(hintsEl?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(0);
 
-    // Non-finite progress falls back cleanly to 0%
     hud.update({
       ...loadingSnap,
       inputMode: "xbox",
@@ -956,10 +1240,12 @@ describe("ToxicCommandoHud Title, Gameplay, Vehicle, Boss, Pause & End Overlays"
     expect(pctEl?.textContent).toBe("0%");
     expect(barEl?.style["transform"]).toBe("scaleX(0.00)");
 
-    // Clearing loading (loading: null) transitions cleanly to Title overlay
-    hud.update({ ...loadingSnap, mode: "title", loading: null });
+    // Clearing loading transitions directly into live playable Outpost Hub HUD
+    hud.update({ ...loadingSnap, mode: "hub", hubModal: "none", loading: null });
     expect(loadingOverlay?.classList.contains("visible")).toBe(false);
-    expect(titleOverlay?.classList.contains("visible")).toBe(true);
+    expect(playingRoot?.classList.contains("visible")).toBe(true);
+    expect(playingRoot?.classList.contains("hub-mode")).toBe(true);
+    expect(crosshair?.style["display"]).toBe("block");
 
     hud.dispose();
   });

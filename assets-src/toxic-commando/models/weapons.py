@@ -18,10 +18,71 @@ All firearms point along -Y in Blender (+Z forward in glTF) with grip centered n
 from __future__ import annotations
 
 import math
+import os
+import sys
 from typing import Any
 
 import bmesh
 from mathutils import Euler, Matrix, Vector
+
+_MODELS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _MODELS_DIR not in sys.path:
+    sys.path.insert(0, _MODELS_DIR)
+
+import _pbr_textures as pbr
+
+
+def _half_res_map(arr: Any) -> Any:
+    """Downsample 256x256+ scalar roughness maps to 128x128 to keep glTF metallicRoughness PNGs lean."""
+    if arr is None:
+        return None
+    if hasattr(arr, "shape") and len(arr.shape) >= 2 and arr.shape[0] >= 256 and arr.shape[1] >= 256:
+        return arr[::2, ::2].copy()
+    return arr
+
+
+def apply_aligned_cylindrical_uvs(
+    bm: bmesh.types.BMesh,
+    p0: tuple[float, float, float],
+    p1: tuple[float, float, float],
+    *,
+    scale_u: float = 1.0,
+    scale_v: float = 1.0,
+    up_hint: tuple[float, float, float] = (0.0, 0.0, 1.0),
+) -> None:
+    """Applies seamless cylindrical UVs along an arbitrary 3D axis p0->p1 with bit-exact vertex preservation.
+
+    Local +X is aligned toward ``up_hint`` so the UV center (u=0.5) faces the viewer and the wrap
+    seam sits on the hidden underside. Original vertex coordinates are restored verbatim afterward.
+    """
+    if not bm.verts:
+        return
+    v0 = Vector(p0)
+    v1 = Vector(p1)
+    delta = v1 - v0
+    length = delta.length
+    if length < 1e-6:
+        pbr.apply_box_uvs(bm, scale=max(scale_u, scale_v))
+        return
+
+    z_axis = delta / length
+    hint = Vector(up_hint)
+    x_proj = hint - z_axis * hint.dot(z_axis)
+    if x_proj.length < 1e-5:
+        alt = Vector((1.0, 0.0, 0.0)) if abs(z_axis.x) < 0.9 else Vector((0.0, 1.0, 0.0))
+        x_proj = alt - z_axis * alt.dot(z_axis)
+    x_axis = x_proj.normalized()
+    y_axis = z_axis.cross(x_axis).normalized()
+
+    orig_coords = [v.co.copy() for v in bm.verts]
+    for v in bm.verts:
+        rel = v.co - v0
+        v.co = Vector((rel.dot(x_axis), rel.dot(y_axis), rel.dot(z_axis) / length))
+
+    pbr.apply_cylindrical_uvs(bm, axis="Z", scale_u=scale_u, scale_v=scale_v, z_min=0.0, z_max=1.0)
+
+    for v, co in zip(bm.verts, orig_coords):
+        v.co = co
 
 
 def srgb_to_linear(c: float) -> float:
@@ -70,11 +131,15 @@ def new_mesh_object(
     *,
     smooth_angle_deg: float | None = 38.0,
     pivot: tuple[float, float, float] | None = None,
+    uv_mode: str = "box",
+    uv_scale: float = 3.8,
 ) -> Any:
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    if uv_mode == "box":
+        pbr.apply_box_uvs(bm, scale=uv_scale)
     if pivot is not None:
         pv = Vector(pivot)
         bmesh.ops.transform(bm, matrix=Matrix.Translation(-pv), verts=bm.verts)
-    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     if smooth_angle_deg is not None:
         thresh = math.radians(smooth_angle_deg)
         sharp_edges = [
@@ -98,7 +163,7 @@ def new_mesh_object(
 
 
 class MultiMatBMesh:
-    """Accumulates sub-meshes with per-face materials centered around an explicit local pivot."""
+    """Accumulates sub-meshes with per-face materials and UVs centered around an explicit local pivot."""
 
     def __init__(self) -> None:
         self.bm: bmesh.types.BMesh = bmesh.new()
@@ -114,8 +179,19 @@ class MultiMatBMesh:
             self._mat_map[key] = idx
         return idx
 
-    def merge_bm(self, tmp: bmesh.types.BMesh, mat: Any, *, smooth: bool = True) -> None:
+    def merge_bm(
+        self,
+        tmp: bmesh.types.BMesh,
+        mat: Any,
+        *,
+        smooth: bool = True,
+        uv_scale: float | None = None,
+    ) -> None:
         bmesh.ops.recalc_face_normals(tmp, faces=tmp.faces)
+        if uv_scale is not None and tmp.loops.layers.uv.active is None:
+            pbr.apply_box_uvs(tmp, scale=uv_scale)
+        src_uv = tmp.loops.layers.uv.active
+        dst_uv = self.bm.loops.layers.uv.verify() if src_uv is not None else None
         m_idx = self.mat_index(mat)
         tmp.verts.index_update()
         vert_map = {v.index: self.bm.verts.new(v.co) for v in tmp.verts}
@@ -124,6 +200,9 @@ class MultiMatBMesh:
                 nf = self.bm.faces.new([vert_map[v.index] for v in f.verts])
                 nf.material_index = m_idx
                 nf.smooth = smooth
+                if src_uv is not None and dst_uv is not None:
+                    for src_loop, dst_loop in zip(f.loops, nf.loops):
+                        dst_loop[dst_uv].uv = src_loop[src_uv].uv.copy()
             except ValueError:
                 pass
         tmp.free()
@@ -579,12 +658,63 @@ def build_assault_rifle(bpy: Any) -> None:
       - Barrel centerline: z = 0.064, muzzle y = -0.495
       - Optic window center: (0, -0.052, 0.142) -> scaled glTF Y = 0.1296
     """
-    # 6 materials (<= 8 budget)
-    mat_gun = make_material(bpy, "ARMatteGunmetal", "#23282F", roughness=0.38, metallic=0.58)
-    mat_poly = make_material(bpy, "ARPolymerGrip", "#171A1F", roughness=0.72, metallic=0.06)
-    mat_orange = make_material(bpy, "ARSafetyOrange", "#DE4A1E", roughness=0.34, metallic=0.14)
-    mat_steel = make_material(bpy, "ARTacticalSteel", "#687686", roughness=0.26, metallic=0.86)
-    mat_brass = make_material(bpy, "ARBrassAccent", "#B58D47", roughness=0.32, metallic=0.82)
+    # 6 materials (<= 8 budget) — weathered PS3 PBR textures
+    ar_gun_alb, ar_gun_rough, ar_gun_bump = pbr.gen_brushed_metal_maps(
+        size=256, seed=201, base=(0.13, 0.14, 0.16), wear=0.38, rust=0.0
+    )
+    mat_gun = pbr.make_pbr_textured_material(
+        "ARMatteGunmetal",
+        ar_gun_alb,
+        roughness_map=_half_res_map(ar_gun_rough),
+        bump_map=ar_gun_bump,
+        bump_strength=0.28,
+        metallic=0.78,
+        roughness=0.36,
+        jpeg_quality=80,
+    )
+
+    ar_poly_alb, ar_poly_rough, ar_poly_bump = pbr.gen_brushed_metal_maps(
+        size=256, seed=203, base=(0.09, 0.10, 0.11), wear=0.22
+    )
+    mat_poly = pbr.make_pbr_textured_material(
+        "ARPolymerGrip",
+        ar_poly_alb,
+        roughness_map=_half_res_map(ar_poly_rough),
+        bump_map=ar_poly_bump,
+        bump_strength=0.34,
+        metallic=0.05,
+        roughness=0.72,
+        jpeg_quality=80,
+    )
+
+    ar_org_alb, ar_org_rough, ar_org_bump = pbr.gen_painted_armor_maps(
+        size=256, seed=202, base=(0.82, 0.27, 0.08), mud_bottom=0.12, scratches=0.38
+    )
+    mat_orange = pbr.make_pbr_textured_material(
+        "ARSafetyOrange",
+        ar_org_alb,
+        roughness_map=_half_res_map(ar_org_rough),
+        bump_map=ar_org_bump,
+        bump_strength=0.30,
+        metallic=0.25,
+        roughness=0.45,
+        jpeg_quality=80,
+    )
+
+    ar_steel_alb, _ar_steel_rough, ar_steel_bump = pbr.gen_brushed_metal_maps(
+        size=128, seed=204, base=(0.42, 0.47, 0.53), wear=0.34, rust=0.0
+    )
+    mat_steel = pbr.make_pbr_textured_material(
+        "ARTacticalSteel",
+        ar_steel_alb,
+        bump_map=ar_steel_bump,
+        bump_strength=0.22,
+        metallic=0.86,
+        roughness=0.28,
+        jpeg_quality=80,
+    )
+
+    mat_brass = make_material(bpy, "ARBrassAccent", "#B58D47", roughness=0.30, metallic=0.84)
     mat_optic = make_material(
         bpy,
         "AROpticGlow",
@@ -689,7 +819,7 @@ def build_assault_rifle(bpy: Any) -> None:
     # Low-profile rear iron backup sight base behind optic
     add_box(bm_gun, (0.026, 0.022, 0.012), (0.0, 0.042, 0.102))
 
-    new_mesh_object(bpy, "ARReceiverAndOptic", bm_gun, mat_gun, smooth_angle_deg=36.0)
+    new_mesh_object(bpy, "ARReceiverAndOptic", bm_gun, mat_gun, smooth_angle_deg=36.0, uv_scale=3.8)
 
     # Animated Charging Handle (pivoted at rear upper receiver latch)
     bm_charge = bmesh.new()
@@ -697,7 +827,13 @@ def build_assault_rifle(bpy: Any) -> None:
     add_box(bm_charge, (0.020, 0.024, 0.012), (0.0, 0.086, 0.084))
     add_box(bm_charge, (0.064, 0.014, 0.013), (0.0, 0.094, 0.084), bevel=0.002)
     new_mesh_object(
-        bpy, "ARChargingHandle", bm_charge, mat_gun, smooth_angle_deg=36.0, pivot=(0.0, 0.090, 0.084)
+        bpy,
+        "ARChargingHandle",
+        bm_charge,
+        mat_gun,
+        smooth_angle_deg=36.0,
+        pivot=(0.0, 0.090, 0.084),
+        uv_scale=4.5,
     )
 
     # --- 2. Ergonomic Polymer Pistol Grip & Rubber Buttpad ---
@@ -728,7 +864,7 @@ def build_assault_rifle(bpy: Any) -> None:
     # Underbarrel angled foregrip stop
     add_box(bm_poly, (0.030, 0.064, 0.020), (0.0, -0.258, 0.024), (-0.22, 0.0, 0.0), bevel=0.003)
 
-    new_mesh_object(bpy, "ARPolymerParts", bm_poly, mat_poly, smooth_angle_deg=40.0)
+    new_mesh_object(bpy, "ARPolymerParts", bm_poly, mat_poly, smooth_angle_deg=40.0, uv_scale=4.8)
 
     # Animated Curved 30-Round PMAG (pivoted at magwell lip)
     bm_mag = bmesh.new()
@@ -749,7 +885,13 @@ def build_assault_rifle(bpy: Any) -> None:
         add_box(bm_mag, (0.037, 0.062, 0.009), (0.0, my, mz), (ang, 0.0, 0.0))
     add_box(bm_mag, (0.038, 0.068, 0.013), (0.0, -0.122, -0.154), (-0.28, 0.0, 0.0))
     new_mesh_object(
-        bpy, "ARMagazine", bm_mag, mat_poly, smooth_angle_deg=40.0, pivot=(0.0, -0.095, 0.004)
+        bpy,
+        "ARMagazine",
+        bm_mag,
+        mat_poly,
+        smooth_angle_deg=40.0,
+        pivot=(0.0, -0.095, 0.004),
+        uv_scale=4.8,
     )
 
     # --- 3. Ref 05 Signature Safety-Orange M-LOK Vented Handguard & Stock Trim ---
@@ -782,7 +924,7 @@ def build_assault_rifle(bpy: Any) -> None:
     add_box(bm_orange, (0.046, 0.110, 0.038), (0.0, 0.222, 0.068), bevel=0.008)
     add_box(bm_orange, (0.050, 0.034, 0.008), (0.0, -0.094, 0.046))
 
-    new_mesh_object(bpy, "AROrangeHandguard", bm_orange, mat_orange, smooth_angle_deg=38.0)
+    new_mesh_object(bpy, "AROrangeHandguard", bm_orange, mat_orange, smooth_angle_deg=38.0, uv_scale=4.0)
 
     # --- 4. Tactical Steel Barrel, Fluted Flash Hider, Picatinny Teeth, Bolt & Mount Clamps ---
     bm_steel = bmesh.new()
@@ -827,20 +969,26 @@ def build_assault_rifle(bpy: Any) -> None:
         add_cylinder_between(bm_steel, (-0.021, by, 0.102), (-0.015, by, 0.102), 0.005, 0.005, segments=6)
     add_box(bm_steel, (0.014, 0.024, 0.012), (0.0, -0.332, 0.103))
 
-    new_mesh_object(bpy, "ARSteelHardware", bm_steel, mat_steel, smooth_angle_deg=34.0)
+    new_mesh_object(bpy, "ARSteelHardware", bm_steel, mat_steel, smooth_angle_deg=34.0, uv_scale=5.5)
 
     # Animated Ejection-Port Bolt Carrier Plate
     bm_bolt = bmesh.new()
     add_box(bm_bolt, (0.008, 0.068, 0.018), (0.023, -0.048, 0.065))
     new_mesh_object(
-        bpy, "ARBoltCarrier", bm_bolt, mat_steel, smooth_angle_deg=34.0, pivot=(0.023, -0.048, 0.065)
+        bpy,
+        "ARBoltCarrier",
+        bm_bolt,
+        mat_steel,
+        smooth_angle_deg=34.0,
+        pivot=(0.023, -0.048, 0.065),
+        uv_scale=5.5,
     )
 
     # --- 5. Subtle Brass Accents ---
     bm_brass = bmesh.new()
     add_cylinder_between(bm_brass, (0.0, 0.084, 0.066), (0.0, 0.098, 0.066), 0.0225, 0.0225, segments=10)
     add_cylinder_between(bm_brass, (0.034, 0.051, 0.060), (0.039, 0.059, 0.059), 0.008, 0.008, segments=8)
-    new_mesh_object(bpy, "ARBrassTrim", bm_brass, mat_brass, smooth_angle_deg=34.0)
+    new_mesh_object(bpy, "ARBrassTrim", bm_brass, mat_brass, smooth_angle_deg=34.0, uv_mode="none")
 
     # --- 6. Pinpoint Glowing Red-Dot Reticle (100% open & see-through ADS!) ---
     bm_optic = bmesh.new()
@@ -848,7 +996,7 @@ def build_assault_rifle(bpy: Any) -> None:
     add_box(bm_optic, (0.0042, 0.0024, 0.0014), (-0.0215, -0.052, 0.142))
     add_box(bm_optic, (0.0042, 0.0024, 0.0014), (0.0215, -0.052, 0.142))
     add_box(bm_optic, (0.0014, 0.0024, 0.0042), (0.0, -0.052, 0.1205))
-    new_mesh_object(bpy, "AROpticReticle", bm_optic, mat_optic, smooth_angle_deg=45.0)
+    new_mesh_object(bpy, "AROpticReticle", bm_optic, mat_optic, smooth_angle_deg=45.0, uv_mode="none")
 
 
 # ==============================================================================
@@ -867,13 +1015,64 @@ def build_holo_shotgun(bpy: Any) -> None:
       - Barrel centerline: z = 0.068, muzzle y = -0.535
       - Holo window center: (0, -0.042, 0.148) -> scaled glTF Y = 0.1411
     """
-    # 7 materials (<= 8 budget)
-    mat_gun = make_material(bpy, "ShotgunDarkGunmetal", "#252B33", roughness=0.36, metallic=0.66)
-    mat_poly = make_material(bpy, "ShotgunPolymerGrip", "#171A1F", roughness=0.74, metallic=0.05)
-    mat_steel = make_material(bpy, "ShotgunChromeSteel", "#7E8C9C", roughness=0.24, metallic=0.88)
-    mat_tan = make_material(bpy, "ShotgunHazardTan", "#D4A847", roughness=0.36, metallic=0.16)
-    mat_shell = make_material(bpy, "ShotgunShellRed", "#BA2222", roughness=0.36, metallic=0.06)
-    mat_brass = make_material(bpy, "ShotgunShellBrass", "#CFA246", roughness=0.26, metallic=0.88)
+    # 7 materials (<= 8 budget) — weathered PS3 PBR textures
+    sg_gun_alb, sg_gun_rough, sg_gun_bump = pbr.gen_brushed_metal_maps(
+        size=256, seed=211, base=(0.14, 0.15, 0.17), wear=0.44, rust=0.06
+    )
+    mat_gun = pbr.make_pbr_textured_material(
+        "ShotgunDarkGunmetal",
+        sg_gun_alb,
+        roughness_map=_half_res_map(sg_gun_rough),
+        bump_map=sg_gun_bump,
+        bump_strength=0.30,
+        metallic=0.80,
+        roughness=0.38,
+        jpeg_quality=80,
+    )
+
+    sg_poly_alb, sg_poly_rough, sg_poly_bump = pbr.gen_brushed_metal_maps(
+        size=256, seed=213, base=(0.09, 0.10, 0.12), wear=0.24, rust=0.0
+    )
+    mat_poly = pbr.make_pbr_textured_material(
+        "ShotgunPolymerGrip",
+        sg_poly_alb,
+        roughness_map=_half_res_map(sg_poly_rough),
+        bump_map=sg_poly_bump,
+        bump_strength=0.34,
+        metallic=0.05,
+        roughness=0.74,
+        jpeg_quality=80,
+    )
+
+    sg_steel_alb, _sg_steel_rough, sg_steel_bump = pbr.gen_brushed_metal_maps(
+        size=128, seed=214, base=(0.48, 0.53, 0.59), wear=0.34, rust=0.04
+    )
+    mat_steel = pbr.make_pbr_textured_material(
+        "ShotgunChromeSteel",
+        sg_steel_alb,
+        bump_map=sg_steel_bump,
+        bump_strength=0.22,
+        metallic=0.88,
+        roughness=0.26,
+        jpeg_quality=80,
+    )
+
+    sg_tan_alb, sg_tan_rough, sg_tan_bump = pbr.gen_painted_armor_maps(
+        size=256, seed=212, base=(0.66, 0.50, 0.22), mud_bottom=0.15, scratches=0.42
+    )
+    mat_tan = pbr.make_pbr_textured_material(
+        "ShotgunHazardTan",
+        sg_tan_alb,
+        roughness_map=_half_res_map(sg_tan_rough),
+        bump_map=sg_tan_bump,
+        bump_strength=0.28,
+        metallic=0.20,
+        roughness=0.48,
+        jpeg_quality=80,
+    )
+
+    mat_shell = make_material(bpy, "ShotgunShellRed", "#C41E22", roughness=0.24, metallic=0.05)
+    mat_brass = make_material(bpy, "ShotgunShellBrass", "#D2A648", roughness=0.24, metallic=0.90)
     mat_reticle = make_material(
         bpy,
         "ShotgunHoloGlow",
@@ -944,7 +1143,7 @@ def build_holo_shotgun(bpy: Any) -> None:
         sy = 0.024 - idx * 0.024
         add_box(bm_gun, (0.016, 0.010, 0.022), (-0.040, sy, 0.050))
 
-    new_mesh_object(bpy, "ShotgunGunmetal", bm_gun, mat_gun, smooth_angle_deg=35.0)
+    new_mesh_object(bpy, "ShotgunGunmetal", bm_gun, mat_gun, smooth_angle_deg=35.0, uv_scale=3.6)
 
     # --- 2. Polymer Stock, Ergonomic Grip & Checkered Ribbed Pump Forend ---
     bm_poly = bmesh.new()
@@ -971,7 +1170,7 @@ def build_holo_shotgun(bpy: Any) -> None:
     add_box(bm_poly, (0.022, 0.072, 0.009), (0.0, -0.016, -0.020))
     add_box(bm_poly, (0.022, 0.010, 0.028), (0.0, -0.050, -0.004))
 
-    new_mesh_object(bpy, "ShotgunPolymer", bm_poly, mat_poly, smooth_angle_deg=40.0)
+    new_mesh_object(bpy, "ShotgunPolymer", bm_poly, mat_poly, smooth_angle_deg=40.0, uv_scale=4.5)
 
     # Animated Checkered Ergonomic Pump Forend (pivoted at underbarrel center)
     bm_pump = bmesh.new()
@@ -997,8 +1196,17 @@ def build_holo_shotgun(bpy: Any) -> None:
         ]
     )
     add_lathe_y(bm_pump, pump_profile, center_xz=(0.0, 0.018), segments=14)
+    apply_aligned_cylindrical_uvs(
+        bm_pump, (0.0, -0.168, 0.018), (0.0, -0.384, 0.018), scale_u=2.0, scale_v=1.5
+    )
     new_mesh_object(
-        bpy, "ShotgunPumpForend", bm_pump, mat_poly, smooth_angle_deg=40.0, pivot=(0.0, -0.276, 0.018)
+        bpy,
+        "ShotgunPumpForend",
+        bm_pump,
+        mat_poly,
+        smooth_angle_deg=40.0,
+        pivot=(0.0, -0.276, 0.018),
+        uv_mode="keep",
     )
 
     # --- 3. Chrome Steel 12-Gauge Barrel, Compensator, Dual Underbarrel Tube, Rail & Light ---
@@ -1064,7 +1272,7 @@ def build_holo_shotgun(bpy: Any) -> None:
     add_cylinder_between(bm_steel, (0.028, -0.006, 0.058), (0.044, -0.006, 0.058), 0.005, 0.0065, segments=8)
     add_box(bm_steel, (0.007, 0.009, 0.024), (0.0, -0.014, -0.002), (0.30, 0.0, 0.0))
 
-    new_mesh_object(bpy, "ShotgunSteel", bm_steel, mat_steel, smooth_angle_deg=34.0)
+    new_mesh_object(bpy, "ShotgunSteel", bm_steel, mat_steel, smooth_angle_deg=34.0, uv_scale=5.0)
 
     # --- 4. Hazard-Amber / Coyote-Tan EOTech Front Battery Housing & Racing Accents ---
     bm_tan = bmesh.new()
@@ -1073,7 +1281,7 @@ def build_holo_shotgun(bpy: Any) -> None:
         add_box(bm_tan, (0.005, 0.046, 0.028), (sx * 0.0355, -0.042, 0.144))
         add_box(bm_tan, (0.006, 0.135, 0.011), (sx * 0.029, -0.310, 0.088))
     add_box(bm_tan, (0.010, 0.018, 0.014), (0.0, -0.474, 0.104))
-    new_mesh_object(bpy, "ShotgunHazardTan", bm_tan, mat_tan, smooth_angle_deg=36.0)
+    new_mesh_object(bpy, "ShotgunHazardTan", bm_tan, mat_tan, smooth_angle_deg=36.0, uv_scale=5.5)
 
     # --- 5. Side Shell-Carrier 12-Gauge Shotgun Shells (5 red hulls + 5 brass bases!) ---
     bm_shell = bmesh.new()
@@ -1089,8 +1297,8 @@ def build_holo_shotgun(bpy: Any) -> None:
         add_cylinder_between(
             bm_brass, (-0.043, sy, 0.083), (-0.043, sy, 0.086), 0.0105, 0.0105, segments=10
         )
-    new_mesh_object(bpy, "ShotgunShellHulls", bm_shell, mat_shell, smooth_angle_deg=38.0)
-    new_mesh_object(bpy, "ShotgunShellBrass", bm_brass, mat_brass, smooth_angle_deg=34.0)
+    new_mesh_object(bpy, "ShotgunShellHulls", bm_shell, mat_shell, smooth_angle_deg=38.0, uv_mode="none")
+    new_mesh_object(bpy, "ShotgunShellBrass", bm_brass, mat_brass, smooth_angle_deg=34.0, uv_mode="none")
 
     # Animated 12-Gauge Reload Shell (58mm long along -Y, hidden at rest in viewmodels.ts)
     bm_rshell = bmesh.new()
@@ -1118,7 +1326,7 @@ def build_holo_shotgun(bpy: Any) -> None:
     add_box(bm_reticle, (0.0052, 0.0024, 0.0014), (0.0135, -0.042, 0.148))
     add_box(bm_reticle, (0.0014, 0.0024, 0.0052), (0.0, -0.042, 0.1615))
     add_box(bm_reticle, (0.0014, 0.0024, 0.0052), (0.0, -0.042, 0.1345))
-    new_mesh_object(bpy, "ShotgunHoloReticle", bm_reticle, mat_reticle, smooth_angle_deg=45.0)
+    new_mesh_object(bpy, "ShotgunHoloReticle", bm_reticle, mat_reticle, smooth_angle_deg=45.0, uv_mode="none")
 
 
 # ==============================================================================
@@ -1135,12 +1343,74 @@ def build_flamethrower(bpy: Any) -> None:
       - Y span: [-0.570, +0.245] (max_dim = 0.815 -> scale 0.82/0.815 = 1.0061)
       - Grip near (0, 0.02, -0.03), nozzle centerline z = 0.068
     """
-    # 6 materials (<= 8 budget)
-    mat_dark = make_material(bpy, "FlamerCharcoal", "#242930", roughness=0.42, metallic=0.66)
-    mat_green = make_material(bpy, "FlamerAcidGreen", "#48C236", roughness=0.30, metallic=0.18)
-    mat_steel = make_material(bpy, "FlamerSteelPipe", "#8FA0B2", roughness=0.26, metallic=0.88)
-    mat_brass = make_material(bpy, "FlamerBrassValve", "#C89D42", roughness=0.28, metallic=0.86)
-    mat_hazard = make_material(bpy, "FlamerHazardAmber", "#F59E20", roughness=0.36, metallic=0.12)
+    # 6 materials (<= 8 budget) — weathered heat-scorched PS3 PBR textures
+    fl_dark_alb, fl_dark_rough, fl_dark_bump = pbr.gen_brushed_metal_maps(
+        size=256, seed=221, base=(0.15, 0.15, 0.16), wear=0.45, rust=0.22
+    )
+    mat_dark = pbr.make_pbr_textured_material(
+        "FlamerCharcoal",
+        fl_dark_alb,
+        roughness_map=_half_res_map(fl_dark_rough),
+        bump_map=fl_dark_bump,
+        bump_strength=0.32,
+        metallic=0.75,
+        roughness=0.44,
+        jpeg_quality=80,
+    )
+
+    fl_grn_alb, fl_grn_rough, fl_grn_bump = pbr.gen_painted_armor_maps(
+        size=256, seed=222, base=(0.24, 0.62, 0.14), mud_bottom=0.20, scratches=0.45
+    )
+    mat_green = pbr.make_pbr_textured_material(
+        "FlamerAcidGreen",
+        fl_grn_alb,
+        roughness_map=_half_res_map(fl_grn_rough),
+        bump_map=fl_grn_bump,
+        bump_strength=0.28,
+        metallic=0.22,
+        roughness=0.42,
+        jpeg_quality=80,
+    )
+
+    fl_steel_alb, _fl_steel_rough, fl_steel_bump = pbr.gen_brushed_metal_maps(
+        size=128, seed=223, base=(0.50, 0.54, 0.58), wear=0.38, rust=0.14
+    )
+    mat_steel = pbr.make_pbr_textured_material(
+        "FlamerSteelPipe",
+        fl_steel_alb,
+        bump_map=fl_steel_bump,
+        bump_strength=0.24,
+        metallic=0.86,
+        roughness=0.30,
+        jpeg_quality=80,
+    )
+
+    fl_brass_alb, _fl_brass_rough, fl_brass_bump = pbr.gen_brushed_metal_maps(
+        size=128, seed=224, base=(0.68, 0.52, 0.22), wear=0.36, rust=0.18
+    )
+    mat_brass = pbr.make_pbr_textured_material(
+        "FlamerBrassValve",
+        fl_brass_alb,
+        bump_map=fl_brass_bump,
+        bump_strength=0.22,
+        metallic=0.84,
+        roughness=0.32,
+        jpeg_quality=80,
+    )
+
+    fl_haz_alb, _fl_haz_rough, fl_haz_bump = pbr.gen_painted_armor_maps(
+        size=128, seed=225, base=(0.86, 0.56, 0.12), mud_bottom=0.18, scratches=0.40
+    )
+    mat_hazard = pbr.make_pbr_textured_material(
+        "FlamerHazardAmber",
+        fl_haz_alb,
+        bump_map=fl_haz_bump,
+        bump_strength=0.22,
+        metallic=0.14,
+        roughness=0.42,
+        jpeg_quality=80,
+    )
+
     mat_flame = make_material(
         bpy,
         "FlamerPilotFlame",
@@ -1213,7 +1483,7 @@ def build_flamethrower(bpy: Any) -> None:
         bevel_depth=0.0025,
     )
 
-    new_mesh_object(bpy, "FlamerChassis", bm_dark, mat_dark, smooth_angle_deg=36.0)
+    new_mesh_object(bpy, "FlamerChassis", bm_dark, mat_dark, smooth_angle_deg=36.0, uv_scale=3.4)
 
     # --- 2. Animated Twin Pressurized Acid-Green Fuel Canisters + Brass Valves ---
     for tank_name, sx in (("FlamerFuelTankL", -1.0), ("FlamerFuelTankR", 1.0)):
@@ -1234,6 +1504,14 @@ def build_flamethrower(bpy: Any) -> None:
             a = (math.pi * 0.5) * (s / 3.0)
             tank_prof.append((-0.208 - math.sin(a) * 0.036, max(0.008, math.cos(a) * 0.043)))
         add_lathe_y(bm_tank_green, tank_prof, center_xz=(sx * 0.072, 0.026), segments=16)
+        apply_aligned_cylindrical_uvs(
+            bm_tank_green,
+            (sx * 0.072, -0.244, 0.026),
+            (sx * 0.072, 0.064, 0.026),
+            scale_u=1.0,
+            scale_v=1.0,
+            up_hint=(sx, 0.0, 0.5),
+        )
 
         bm_tank_brass = bmesh.new()
         add_lathe_y(
@@ -1265,7 +1543,7 @@ def build_flamethrower(bpy: Any) -> None:
 
         tank_builder = MultiMatBMesh()
         tank_builder.merge_bm(bm_tank_green, mat_green, smooth=True)
-        tank_builder.merge_bm(bm_tank_brass, mat_brass, smooth=True)
+        tank_builder.merge_bm(bm_tank_brass, mat_brass, smooth=True, uv_scale=6.5)
         tank_builder.build_object(
             bpy, tank_name, pivot=(sx * 0.072, -0.095, 0.026), smooth_angle_deg=38.0
         )
@@ -1316,12 +1594,12 @@ def build_flamethrower(bpy: Any) -> None:
     )
     add_box(bm_steel, (0.008, 0.010, 0.026), (0.0, -0.022, 0.000), (0.28, 0.0, 0.0))
 
-    new_mesh_object(bpy, "FlamerSteelHardware", bm_steel, mat_steel, smooth_angle_deg=34.0)
+    new_mesh_object(bpy, "FlamerSteelHardware", bm_steel, mat_steel, smooth_angle_deg=34.0, uv_scale=4.5)
 
     # --- 4. Brass Pilot Nozzle Coupling (tank valves are on FlamerFuelTankL/R) ---
     bm_brass = bmesh.new()
     add_cylinder_between(bm_brass, (0.0, -0.558, 0.048), (0.0, -0.558, 0.060), 0.0095, 0.008, segments=8)
-    new_mesh_object(bpy, "FlamerBrassFittings", bm_brass, mat_brass, smooth_angle_deg=34.0)
+    new_mesh_object(bpy, "FlamerBrassFittings", bm_brass, mat_brass, smooth_angle_deg=34.0, uv_scale=6.5)
 
     # --- 5. Hazard-Amber Warning Collar & Pressure Gauge Dial ---
     bm_hazard = bmesh.new()
@@ -1329,7 +1607,7 @@ def build_flamethrower(bpy: Any) -> None:
     add_cylinder_between(bm_hazard, (0.053, -0.005, 0.111), (0.058, 0.001, 0.116), 0.0175, 0.0175, segments=14)
     for sx in (-1.0, 1.0):
         add_box(bm_hazard, (0.004, 0.075, 0.012), (sx * 0.043, -0.095, 0.078))
-    new_mesh_object(bpy, "FlamerHazardAccents", bm_hazard, mat_hazard, smooth_angle_deg=36.0)
+    new_mesh_object(bpy, "FlamerHazardAccents", bm_hazard, mat_hazard, smooth_angle_deg=36.0, uv_scale=5.0)
 
     # --- 6. Glowing Orange-Amber Pilot Flame & Nozzle Glow ---
     bm_flame = bmesh.new()
@@ -1346,7 +1624,7 @@ def build_flamethrower(bpy: Any) -> None:
         segments=10,
     )
     add_cylinder_between(bm_flame, (0.0, -0.518, 0.068), (0.0, -0.530, 0.068), 0.016, 0.010, segments=12)
-    new_mesh_object(bpy, "FlamerPilotGlow", bm_flame, mat_flame, smooth_angle_deg=65.0)
+    new_mesh_object(bpy, "FlamerPilotGlow", bm_flame, mat_flame, smooth_angle_deg=65.0, uv_mode="none")
 
 
 # ==============================================================================
@@ -1363,12 +1641,62 @@ def build_wonderboy_bat(bpy: Any) -> None:
       - Tilt: Euler((-0.26, 0.0, 0.0), "XYZ"), grip centered at z_local = 0.0
       - Pommel bottom at z_local = -0.075, top crown bolt spike at z_local = +0.756
     """
-    # 5 materials (<= 7 budget)
-    mat_black = make_material(bpy, "WonderboyMatteBlack", "#181C22", roughness=0.34, metallic=0.22)
-    mat_grip = make_material(bpy, "WonderboyTapeGrip", "#252A32", roughness=0.84, metallic=0.04)
-    mat_crimson = make_material(bpy, "WonderboyCrimson", "#C81E24", roughness=0.34, metallic=0.14)
-    mat_blood = make_material(bpy, "WonderboyDriedBlood", "#6E0C12", roughness=0.22, metallic=0.06)
-    mat_bolts = make_material(bpy, "WonderboySteelBolts", "#94A3B8", roughness=0.24, metallic=0.90)
+    # 5 materials (<= 7 budget) — rich stained ash wood, athletic tape, chipped crimson & brushed steel
+    wb_wood_alb, wb_wood_rough, wb_wood_bump = pbr.gen_wood_bat_maps(
+        size=256, seed=91, blood_tip=0.55
+    )
+    mat_black = pbr.make_pbr_textured_material(
+        "WonderboyMatteBlack",
+        wb_wood_alb,
+        roughness_map=_half_res_map(wb_wood_rough),
+        bump_map=wb_wood_bump,
+        bump_strength=0.34,
+        metallic=0.08,
+        roughness=0.38,
+        jpeg_quality=82,
+    )
+
+    wb_grip_alb, wb_grip_rough, wb_grip_bump = pbr.gen_fabric_denim_maps(
+        size=128, seed=232, base=(0.13, 0.14, 0.16), mud=0.18
+    )
+    mat_grip = pbr.make_pbr_textured_material(
+        "WonderboyTapeGrip",
+        wb_grip_alb,
+        roughness_map=wb_grip_rough,
+        bump_map=wb_grip_bump,
+        bump_strength=0.36,
+        metallic=0.03,
+        roughness=0.84,
+        jpeg_quality=80,
+    )
+
+    wb_crim_alb, _wb_crim_rough, wb_crim_bump = pbr.gen_painted_armor_maps(
+        size=128, seed=233, base=(0.74, 0.11, 0.13), mud_bottom=0.04, scratches=0.45
+    )
+    mat_crimson = pbr.make_pbr_textured_material(
+        "WonderboyCrimson",
+        wb_crim_alb,
+        bump_map=wb_crim_bump,
+        bump_strength=0.26,
+        metallic=0.14,
+        roughness=0.36,
+        jpeg_quality=80,
+    )
+
+    mat_blood = make_material(bpy, "WonderboyDriedBlood", "#5C080E", roughness=0.14, metallic=0.05)
+
+    wb_bolt_alb, _wb_bolt_rough, wb_bolt_bump = pbr.gen_brushed_metal_maps(
+        size=128, seed=234, base=(0.56, 0.60, 0.66), wear=0.38, rust=0.08
+    )
+    mat_bolts = pbr.make_pbr_textured_material(
+        "WonderboySteelBolts",
+        wb_bolt_alb,
+        bump_map=wb_bolt_bump,
+        bump_strength=0.22,
+        metallic=0.88,
+        roughness=0.26,
+        jpeg_quality=80,
+    )
 
     tilt = Euler((-0.26, 0.0, 0.0), "XYZ").to_matrix().to_4x4()
 
@@ -1376,7 +1704,7 @@ def build_wonderboy_bat(bpy: Any) -> None:
         v = tilt @ Vector((x_off, y_off, z_local))
         return (v.x, v.y, v.z)
 
-    # --- 1. Smooth Lathe-Turned Glossy Matte-Black Baseball Bat Barrel ---
+    # --- 1. Smooth Lathe-Turned Stained-Ash Baseball Bat Barrel (Cylindrical UVs Along Bat Axis) ---
     bm_black = bmesh.new()
     bat_profile = [
         (0.110, 0.0158),
@@ -1389,7 +1717,10 @@ def build_wonderboy_bat(bpy: Any) -> None:
         (0.672, 0.0408),
     ]
     add_lathe_z(bm_black, bat_profile, segments=20, xform=tilt, cap_bottom=True, cap_top=True)
-    new_mesh_object(bpy, "WonderboyBarrel", bm_black, mat_black, smooth_angle_deg=55.0)
+    apply_aligned_cylindrical_uvs(
+        bm_black, bat_pt(0.110), bat_pt(0.672), scale_u=1.0, scale_v=1.0, up_hint=(0.0, 1.0, 0.0)
+    )
+    new_mesh_object(bpy, "WonderboyBarrel", bm_black, mat_black, smooth_angle_deg=55.0, uv_mode="keep")
 
     # --- 2. Concentric Ribbed Athletic Grip Tape & Pommel Knob Centered at (0, 0, 0) ---
     bm_grip = bmesh.new()
@@ -1424,7 +1755,10 @@ def build_wonderboy_bat(bpy: Any) -> None:
             cap_bottom=False,
             cap_top=False,
         )
-    new_mesh_object(bpy, "WonderboyGripTape", bm_grip, mat_grip, smooth_angle_deg=45.0)
+    apply_aligned_cylindrical_uvs(
+        bm_grip, bat_pt(-0.075), bat_pt(0.118), scale_u=1.5, scale_v=2.0, up_hint=(0.0, 1.0, 0.0)
+    )
+    new_mesh_object(bpy, "WonderboyGripTape", bm_grip, mat_grip, smooth_angle_deg=45.0, uv_mode="keep")
 
     # --- 3. Ref 07 Crimson Crown Dome, Collar & Racing Stripes ---
     bm_crimson = bmesh.new()
@@ -1457,9 +1791,9 @@ def build_wonderboy_bat(bpy: Any) -> None:
             bat_pt(0.672, ca * 0.0412, sa * 0.0412),
         ]
         add_swept_tube(bm_crimson, stripe_pts, [0.0038, 0.0042, 0.0036], segments=6)
-    new_mesh_object(bpy, "WonderboyCrimsonTrim", bm_crimson, mat_crimson, smooth_angle_deg=50.0)
+    new_mesh_object(bpy, "WonderboyCrimsonTrim", bm_crimson, mat_crimson, smooth_angle_deg=50.0, uv_scale=2.4)
 
-    # --- 4. Dark Dried Crimson Blood Streaks on Impact Zone ---
+    # --- 4. Dark Wet Crimson Blood Streaks on Impact Zone ---
     bm_blood = bmesh.new()
     streak_specs = [
         (0.49, 0.65, -10.0, 0.0065),
@@ -1477,7 +1811,7 @@ def build_wonderboy_bat(bpy: Any) -> None:
             bat_pt(z1, math.cos(a1) * 0.0412, math.sin(a1) * 0.0412),
         ]
         add_swept_tube(bm_blood, pts, [rad * 0.55, rad, rad * 0.45], segments=6)
-    new_mesh_object(bpy, "WonderboyBloodStreaks", bm_blood, mat_blood, smooth_angle_deg=65.0)
+    new_mesh_object(bpy, "WonderboyBloodStreaks", bm_blood, mat_blood, smooth_angle_deg=65.0, uv_mode="none")
 
     # --- 5. Chunky Metallic Steel Hex Bolts, Washers & Nuts Studded Through Bat Head (Ref 07!) ---
     bm_bolts = bmesh.new()
@@ -1504,7 +1838,7 @@ def build_wonderboy_bat(bpy: Any) -> None:
     add_cylinder_between(bm_bolts, bat_pt(0.730), bat_pt(0.744), 0.013, 0.0125, segments=6)
     add_cylinder_between(bm_bolts, bat_pt(0.743), bat_pt(0.756), 0.0075, 0.0052, segments=6)
 
-    new_mesh_object(bpy, "WonderboySteelBolts", bm_bolts, mat_bolts, smooth_angle_deg=30.0)
+    new_mesh_object(bpy, "WonderboySteelBolts", bm_bolts, mat_bolts, smooth_angle_deg=30.0, uv_scale=6.5)
 
 
 # ==============================================================================
@@ -1519,12 +1853,75 @@ def build_tactical_hands(bpy: Any) -> None:
       - HandRight (trigger hand) sits on Blender -X (pivot (-0.014, 0.018, -0.028)) -> screen-RIGHT.
       - HandLeft (support hand) sits on Blender +X (pivot (+0.024, -0.222, 0.030)) -> screen-LEFT.
     """
-    # 5 materials (<= 6 budget)
-    mat_glove = make_material(bpy, "HandsGloveBlack", "#1D2229", roughness=0.72, metallic=0.06)
-    mat_knuckle = make_material(bpy, "HandsKnuckleCarbon", "#303842", roughness=0.38, metallic=0.32)
-    mat_skin = make_material(bpy, "HandsSkinTan", "#A87B5E", roughness=0.64, metallic=0.02)
-    mat_sleeve = make_material(bpy, "HandsSleeveCharcoal", "#2A323B", roughness=0.82, metallic=0.04)
-    mat_strap = make_material(bpy, "HandsStrapOlive", "#49523F", roughness=0.76, metallic=0.08)
+    # 5 materials (<= 6 budget) — ballistic weave, carbon knuckles, tattooed forearms & ripstop sleeves
+    th_glv_alb, th_glv_rough, th_glv_bump = pbr.gen_fabric_denim_maps(
+        size=128, seed=240, base=(0.11, 0.13, 0.16), mud=0.15
+    )
+    mat_glove = pbr.make_pbr_textured_material(
+        "HandsGloveBlack",
+        th_glv_alb,
+        roughness_map=th_glv_rough,
+        bump_map=th_glv_bump,
+        bump_strength=0.34,
+        metallic=0.06,
+        roughness=0.72,
+        jpeg_quality=80,
+    )
+
+    th_knk_alb, th_knk_rough, th_knk_bump = pbr.gen_brushed_metal_maps(
+        size=128, seed=242, base=(0.18, 0.21, 0.25), wear=0.25, rust=0.0
+    )
+    mat_knuckle = pbr.make_pbr_textured_material(
+        "HandsKnuckleCarbon",
+        th_knk_alb,
+        roughness_map=th_knk_rough,
+        bump_map=th_knk_bump,
+        bump_strength=0.28,
+        metallic=0.42,
+        roughness=0.36,
+        jpeg_quality=80,
+    )
+
+    th_skin_alb, th_skin_rough, th_skin_bump = pbr.gen_tactical_skin_tattoo_maps(
+        size=256, seed=141
+    )
+    mat_skin = pbr.make_pbr_textured_material(
+        "HandsSkinTan",
+        th_skin_alb,
+        roughness_map=_half_res_map(th_skin_rough),
+        bump_map=th_skin_bump,
+        bump_strength=0.24,
+        metallic=0.02,
+        roughness=0.62,
+        jpeg_quality=82,
+    )
+
+    th_slv_alb, th_slv_rough, th_slv_bump = pbr.gen_fabric_denim_maps(
+        size=256, seed=241, base=(0.14, 0.16, 0.19), mud=0.22
+    )
+    mat_sleeve = pbr.make_pbr_textured_material(
+        "HandsSleeveCharcoal",
+        th_slv_alb,
+        roughness_map=_half_res_map(th_slv_rough),
+        bump_map=th_slv_bump,
+        bump_strength=0.34,
+        metallic=0.04,
+        roughness=0.80,
+        jpeg_quality=80,
+    )
+
+    th_str_alb, _th_str_rough, th_str_bump = pbr.gen_painted_armor_maps(
+        size=128, seed=243, base=(0.28, 0.32, 0.22), mud_bottom=0.22, scratches=0.25
+    )
+    mat_strap = pbr.make_pbr_textured_material(
+        "HandsStrapOlive",
+        th_str_alb,
+        bump_map=th_str_bump,
+        bump_strength=0.26,
+        metallic=0.08,
+        roughness=0.76,
+        jpeg_quality=80,
+    )
 
     # --- RIGHT TRIGGER HAND (Blender -X -> Babylon screen-RIGHT +X) ---
     bm_r_glove = bmesh.new()
@@ -1577,10 +1974,17 @@ def build_tactical_hands(bpy: Any) -> None:
         segments=14,
     )
 
+    apply_aligned_cylindrical_uvs(
+        bm_r_skin, (-0.042, 0.084, -0.066), (-0.066, 0.156, -0.098), scale_u=1.0, scale_v=1.0, up_hint=(0.0, 0.0, 1.0)
+    )
+    apply_aligned_cylindrical_uvs(
+        bm_r_sleeve, (-0.062, 0.144, -0.093), (-0.104, 0.275, -0.150), scale_u=1.4, scale_v=0.92, up_hint=(0.0, 0.0, 1.0)
+    )
+
     hand_right = MultiMatBMesh()
-    hand_right.merge_bm(bm_r_glove, mat_glove, smooth=True)
-    hand_right.merge_bm(bm_r_knuckle, mat_knuckle, smooth=True)
-    hand_right.merge_bm(bm_r_strap, mat_strap, smooth=True)
+    hand_right.merge_bm(bm_r_glove, mat_glove, smooth=True, uv_scale=7.5)
+    hand_right.merge_bm(bm_r_knuckle, mat_knuckle, smooth=True, uv_scale=9.0)
+    hand_right.merge_bm(bm_r_strap, mat_strap, smooth=True, uv_scale=7.0)
     hand_right.merge_bm(bm_r_skin, mat_skin, smooth=True)
     hand_right.merge_bm(bm_r_sleeve, mat_sleeve, smooth=True)
     hand_right.build_object(
@@ -1630,10 +2034,17 @@ def build_tactical_hands(bpy: Any) -> None:
         segments=14,
     )
 
+    apply_aligned_cylindrical_uvs(
+        bm_l_skin, (0.072, -0.148, -0.014), (0.126, -0.064, -0.066), scale_u=1.0, scale_v=1.0, up_hint=(0.0, 0.0, 1.0)
+    )
+    apply_aligned_cylindrical_uvs(
+        bm_l_sleeve, (0.118, -0.076, -0.059), (0.210, 0.072, -0.148), scale_u=1.4, scale_v=0.92, up_hint=(0.0, 0.0, 1.0)
+    )
+
     hand_left = MultiMatBMesh()
-    hand_left.merge_bm(bm_l_glove, mat_glove, smooth=True)
-    hand_left.merge_bm(bm_l_knuckle, mat_knuckle, smooth=True)
-    hand_left.merge_bm(bm_l_strap, mat_strap, smooth=True)
+    hand_left.merge_bm(bm_l_glove, mat_glove, smooth=True, uv_scale=7.5)
+    hand_left.merge_bm(bm_l_knuckle, mat_knuckle, smooth=True, uv_scale=9.0)
+    hand_left.merge_bm(bm_l_strap, mat_strap, smooth=True, uv_scale=7.0)
     hand_left.merge_bm(bm_l_skin, mat_skin, smooth=True)
     hand_left.merge_bm(bm_l_sleeve, mat_sleeve, smooth=True)
     hand_left.build_object(

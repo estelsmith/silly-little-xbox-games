@@ -1,4 +1,5 @@
 import type { AssetContainer } from "@babylonjs/core/assetContainer";
+import { VertexBuffer } from "@babylonjs/core/Buffers/buffer";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
 import { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
@@ -13,6 +14,7 @@ import { createGoreTexturePack } from "./goreTextures.ts";
 import { ToxicModelCatalog } from "./modelCatalog.ts";
 import { ToxicCommandoSimulation } from "./simulation.ts";
 import { ToxicWorldRenderer } from "./worldBuilder.ts";
+import { sampleTerrainHeight } from "./worldData.ts";
 import {
   canCreateProceduralTexture,
   createToxicWorldTextures,
@@ -30,12 +32,16 @@ interface MockCanvas2DContext {
   fillStyle: unknown;
   strokeStyle: unknown;
   lineWidth: number;
+  font: string;
+  textAlign: string;
+  textBaseline: string;
   lastPutImageData: MockImageData | null;
   drawCalls: number;
   getImageData(sx: number, sy: number, sw: number, sh: number): MockImageData;
   putImageData(imageData: MockImageData, dx: number, dy: number): void;
   clearRect(x: number, y: number, w: number, h: number): void;
   fillRect(x: number, y: number, w: number, h: number): void;
+  fillText(text: string, x: number, y: number): void;
   beginPath(): void;
   closePath(): void;
   moveTo(x: number, y: number): void;
@@ -83,6 +89,9 @@ function createMockCanvas2DContext(): MockCanvas2DContext {
     fillStyle: "",
     strokeStyle: "",
     lineWidth: 1,
+    font: "",
+    textAlign: "left",
+    textBaseline: "alphabetic",
     lastPutImageData: null,
     drawCalls: 0,
     getImageData(_sx, _sy, sw, sh) {
@@ -104,6 +113,9 @@ function createMockCanvas2DContext(): MockCanvas2DContext {
       ctx.drawCalls += 1;
     },
     fillRect() {
+      ctx.drawCalls += 1;
+    },
+    fillText() {
       ctx.drawCalls += 1;
     },
     beginPath() {},
@@ -524,28 +536,37 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     });
     renderer = new ToxicWorldRenderer(scene, layout, catalog);
 
-    // Before async models resolve, procedural fallbacks exist for barrels, crates, and tendril arches
+    // Before async models resolve, procedural fallbacks exist for barrels, crates, arches, wrecks, sandbags & terminal
     expect(scene.meshes.some((m) => m.name.startsWith("fb-barrel-body-"))).toBe(true);
     expect(scene.meshes.some((m) => m.name.startsWith("fb-crate-body-"))).toBe(true);
     expect(scene.meshes.some((m) => m.name.startsWith("fb-arch-seg-"))).toBe(true);
+    expect(scene.meshes.some((m) => m.name.startsWith("fb-wreck-chassis-"))).toBe(true);
+    expect(scene.meshes.some((m) => m.name.startsWith("fb-sandbag-lo-"))).toBe(true);
+    expect(scene.meshes.some((m) => m.name === "fb-barracks-terminal-desk")).toBe(true);
 
     await vi.waitFor(() => {
       expect(catalog.areModelsReady()).toBe(true);
     });
 
-    // After rebuildFromModels(), all fallback meshes & materials for the 3 props are disposed
+    // After rebuildFromModels(), all fallback meshes & materials for swapped props are disposed
     expect(scene.meshes.some((m) => m.name.startsWith("fb-barrel-"))).toBe(false);
     expect(scene.meshes.some((m) => m.name.startsWith("fb-crate-"))).toBe(false);
     expect(scene.meshes.some((m) => m.name.startsWith("fb-arch-"))).toBe(false);
+    expect(scene.meshes.some((m) => m.name.startsWith("fb-wreck-"))).toBe(false);
+    expect(scene.meshes.some((m) => m.name.startsWith("fb-sandbag-"))).toBe(false);
+    expect(scene.meshes.some((m) => m.name.startsWith("fb-barracks-terminal-"))).toBe(false);
     expect(scene.materials.some((m) => m.name.startsWith("fb-barrel-"))).toBe(false);
     expect(scene.materials.some((m) => m.name.startsWith("fb-crate-"))).toBe(false);
     expect(scene.materials.some((m) => m.name.startsWith("fb-arch-"))).toBe(false);
+    expect(scene.materials.some((m) => m.name.startsWith("fb-wreck-"))).toBe(false);
+    expect(scene.materials.some((m) => m.name.startsWith("fb-sandbag-"))).toBe(false);
+    expect(scene.materials.some((m) => m.name.startsWith("fb-terminal-"))).toBe(false);
 
     // Shared cliff textures remain intact after disposing tendril arch fallback material
     expect(scene.textures.some((t) => t.name === "toxic-tex-cliff-diff")).toBe(true);
     expect(scene.textures.some((t) => t.name === "toxic-tex-cliff-bump")).toBe(true);
 
-    // All 10 barrels, 4 crates, and 5 tendril arches have live .glb child meshes, and crate beacons stay alive
+    // All barrels, crates, tendril arches, wrecked cars, sandbag bunkers & barracks terminal have live .glb meshes
     expect(scene.meshes.filter((m) => m.name.startsWith("glb-barrel-")).length).toBe(
       layout.barrelSpawns.length,
     );
@@ -559,15 +580,23 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(scene.meshes.filter((m) => m.name.startsWith("glb-tendril-arch-")).length).toBe(
       tendrilArchCount,
     );
+    expect(scene.meshes.filter((m) => m.name.startsWith("glb-wreck-")).length).toBe(
+      layout.wreckedCars.length,
+    );
+    expect(scene.meshes.filter((m) => m.name.startsWith("glb-sandbag-")).length).toBe(
+      layout.sandbagBunkers.length,
+    );
+    expect(scene.meshes.filter((m) => m.name.startsWith("glb-barracks-terminal")).length).toBe(1);
 
     // Verify sync() preserves barrel explosion & crate pickup visibility toggling
     renderer.sync(sim);
-    const barrelRoot = scene.getTransformNodeByName("barrel-root-barrel-1");
+    const firstBarrel = sim.barrels[0];
+    const barrelRoot = scene.getTransformNodeByName(`barrel-root-${firstBarrel?.id ?? "barrel-1"}`);
     const crateRoot = scene.getTransformNodeByName("crate-root-crate-1");
     expect(barrelRoot?.isEnabled()).toBe(true);
     expect(crateRoot?.isEnabled()).toBe(true);
 
-    if (sim.barrels[0]) sim.barrels[0].exploded = true;
+    if (firstBarrel) firstBarrel.exploded = true;
     if (sim.crates[0]) sim.crates[0].available = false;
     renderer.sync(sim);
     expect(barrelRoot?.isEnabled()).toBe(false);
@@ -597,7 +626,7 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     const { scene } = createBrowserLikeScene();
     const pack = createGoreTexturePack(scene);
     expect(pack.enabled).toBe(true);
-    expect(scene.textures).toHaveLength(3);
+    expect(scene.textures).toHaveLength(7);
 
     for (const key of ["crimson", "toxic", "molten"] as const) {
       const tex = pack[key];
@@ -833,5 +862,133 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(deferredCtx.scene.materials).toHaveLength(0);
     expect(deferredCtx.scene.textures).toHaveLength(0);
     expect(deferredCtx.scene.lights).toHaveLength(0);
+  });
+
+  it("fixes sky-dome whiteout, builds 96x96 3D vertex-colored terrain, Hub landmarks, weather, and atmosphere presets", () => {
+    const { scene } = createBrowserLikeScene();
+    const sim = new ToxicCommandoSimulation("operator");
+    const catalog = new ToxicModelCatalog(scene);
+    const renderer = new ToxicWorldRenderer(scene, sim.world, catalog);
+
+    // 1. Sky-dome whiteout bug fix: emissiveColor MUST be Black when emissiveTexture is attached
+    const skyMat = scene.getMaterialByName("toxic-sky-dome-mat") as StandardMaterial | null;
+    expect(skyMat).not.toBeNull();
+    expect(skyMat?.emissiveTexture).not.toBeNull();
+    expect(skyMat?.emissiveColor.r).toBe(0);
+    expect(skyMat?.emissiveColor.g).toBe(0);
+    expect(skyMat?.emissiveColor.b).toBe(0);
+
+    // 2. Indexed 96x96 smooth terrain with vertex colors, shadows, and 3D heightfield displacement
+    const ground = scene.getMeshByName("toxic-valley-ground") as Mesh | null;
+    expect(ground).not.toBeNull();
+    expect(ground?.isUnIndexed).toBe(false);
+    expect(ground?.receiveShadows).toBe(true);
+    const positions = ground?.getVerticesData(VertexBuffer.PositionKind);
+    const colors = ground?.getVerticesData(VertexBuffer.ColorKind);
+    expect(positions?.length).toBe(97 * 97 * 3);
+    expect(colors?.length).toBe(97 * 97 * 4);
+    let minY = Infinity;
+    let maxY = -Infinity;
+    if (positions) {
+      for (let i = 0; i < positions.length; i += 3) {
+        const vx = positions[i] ?? 0;
+        const vy = positions[i + 1] ?? 0;
+        const vz = positions[i + 2] ?? 0;
+        if (vy < minY) minY = vy;
+        if (vy > maxY) maxY = vy;
+        if (i % 300 === 0) {
+          expect(vy).toBeCloseTo(sampleTerrainHeight(vx, vz), 4);
+        }
+      }
+    }
+    expect(minY).toBeLessThan(-0.7);
+    expect(maxY).toBeGreaterThan(2.3);
+
+    // 3. Outpost Hub structures, backlit signs, Hub Perimeter Gate & strict <= 4 lights
+    expect(renderer.getActiveLightCount()).toBeLessThanOrEqual(4);
+    expect(scene.getMeshByName("hub-barracks-walls")).not.toBeNull();
+    expect(scene.getMeshByName("hub-barracks-sign-face")).not.toBeNull();
+    expect(scene.getMeshByName("hub-barracks-sign-face-s")).not.toBeNull();
+    expect(scene.getMeshByName("hub-barracks-floor-spill")).not.toBeNull();
+    expect(scene.getMeshByName("hub-barracks-wall-glow-n")).not.toBeNull();
+    expect(scene.getMeshByName("hub-locker-sign-face")).not.toBeNull();
+    expect(scene.getMeshByName("hub-ammo-supply-box")).not.toBeNull();
+    expect(scene.getMeshByName("hub-ammo-supply-lid")).not.toBeNull();
+    expect(scene.getTransformNodeByName("hub-barracks-terminal-root")).not.toBeNull();
+
+    // Swamp water sheen uses darkened slate-black material + feathered shoreline opacity mask
+    const puddleMat = scene.getMaterialByName("toxic-mud-puddle-mat") as StandardMaterial | null;
+    expect(puddleMat).not.toBeNull();
+    expect(puddleMat?.opacityTexture).not.toBeNull();
+    expect(puddleMat?.disableDepthWrite).toBe(true);
+    expect(puddleMat?.alpha).toBeCloseTo(0.58, 2);
+
+    // 4 varied asymmetric distant PNW conifer silhouette prototypes
+    expect(scene.getMeshByName("toxic-distant-pine-proto")).not.toBeNull();
+    expect(scene.getMeshByName("toxic-distant-pine-proto-b")).not.toBeNull();
+    expect(scene.getMeshByName("toxic-distant-pine-proto-c")).not.toBeNull();
+    expect(scene.getMeshByName("toxic-distant-pine-proto-d")).not.toBeNull();
+
+    const hubArmL = scene.getTransformNodeByName("hub-gate-arm-l");
+    const hubArmR = scene.getTransformNodeByName("hub-gate-arm-r");
+    expect(hubArmL).not.toBeNull();
+    expect(hubArmR).not.toBeNull();
+
+    sim.mode = "hub";
+    renderer.sync(sim);
+    expect(hubArmL?.rotation.z).toBeCloseTo(0, 4);
+    expect(hubArmR?.rotation.z).toBeCloseTo(0, 4);
+
+    sim.mode = "playing";
+    renderer.sync(sim);
+    expect(hubArmL?.rotation.z).toBeCloseTo(1.38, 4);
+    expect(hubArmR?.rotation.z).toBeCloseTo(-1.38, 4);
+
+    // 4. Deterministic instanced storm rain curtain (90 streaks) & floating embers (28 motes)
+    const rain0 = scene.getMeshByName("toxic-rain-0");
+    const rain89 = scene.getMeshByName("toxic-rain-89");
+    const ember0 = scene.getMeshByName("toxic-ember-0");
+    const ember27 = scene.getMeshByName("toxic-ember-27");
+    expect(rain0?.getClassName()).toBe("InstancedMesh");
+    expect(rain89?.getClassName()).toBe("InstancedMesh");
+    expect(ember0?.getClassName()).toBe("InstancedMesh");
+    expect(ember27?.getClassName()).toBe("InstancedMesh");
+
+    sim.visualTimeSec = 1.25;
+    renderer.sync(sim);
+    const rainY1 = rain0?.position.y ?? 0;
+    const emberY1 = ember0?.position.y ?? 0;
+    sim.visualTimeSec = 1.75;
+    renderer.sync(sim);
+    expect(rain0?.position.y).not.toBe(rainY1);
+    expect(ember0?.position.y).not.toBe(emberY1);
+    // Resetting visualTimeSec produces identical deterministic positions
+    sim.visualTimeSec = 1.25;
+    renderer.sync(sim);
+    expect(rain0?.position.y).toBeCloseTo(rainY1, 5);
+    expect(ember0?.position.y).toBeCloseTo(emberY1, 5);
+
+    // 5. Atmosphere presets update fog/clearColor/color grading cleanly across all 3 operations
+    renderer.setAtmospherePreset("red-tide");
+    expect(scene.fogColor.r).toBeGreaterThan(scene.fogColor.b);
+    renderer.setAtmospherePreset("slob-blitz");
+    expect(scene.fogColor.b).toBeGreaterThan(scene.fogColor.r);
+    renderer.setAtmospherePreset("sludge-valley");
+    expect(scene.fogColor.b).toBeGreaterThan(scene.fogColor.r);
+
+    // 6. ShadowCasterRegistrar methods are headless-safe no-ops under NullEngine
+    const dummyNode = new TransformNode("shadow-test-node", scene);
+    expect(() => {
+      renderer.registerShadowCaster(dummyNode, true);
+      renderer.unregisterShadowCaster(dummyNode, true);
+    }).not.toThrow();
+    dummyNode.dispose();
+
+    renderer.dispose();
+    catalog.dispose();
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.materials).toHaveLength(0);
+    expect(scene.textures).toHaveLength(0);
+    expect(scene.lights).toHaveLength(0);
   });
 });

@@ -150,6 +150,10 @@ const EXPECTED_LIGHT_BUDGETS: Readonly<Record<ToxicModelId, number>> = {
   "explosive-barrel": 2,
   "supply-crate": 3,
   "tendril-arch": 2,
+  "wrecked-car": 2,
+  "sandbag-bunker": 2,
+  "barracks-terminal": 4,
+  "range-target": 3,
 };
 
 describe("ToxicModelCatalog", () => {
@@ -158,8 +162,8 @@ describe("ToxicModelCatalog", () => {
     const scene = new Scene(engine);
     const catalog = new ToxicModelCatalog(scene);
 
-    expect(TOXIC_MODEL_IDS).toHaveLength(18);
-    expect(catalog.getTotalModelCount()).toBe(18);
+    expect(TOXIC_MODEL_IDS).toHaveLength(22);
+    expect(catalog.getTotalModelCount()).toBe(22);
     expect(catalog.areModelsReady()).toBe(true);
     expect(catalog.getLoadedModelCount()).toBe(0);
 
@@ -172,6 +176,10 @@ describe("ToxicModelCatalog", () => {
       "explosive-barrel",
       "supply-crate",
       "tendril-arch",
+      "wrecked-car",
+      "sandbag-bunker",
+      "barracks-terminal",
+      "range-target",
     ] as const) {
       expect(TOXIC_MODEL_IDS).toContain(id);
     }
@@ -192,7 +200,7 @@ describe("ToxicModelCatalog", () => {
     engine.dispose();
   });
 
-  it("loads all 18 models with a mock loader, applies 4/3/2 light budgets, and instantiates cleanly", async () => {
+  it("loads all 22 models with a mock loader, applies 4/3/2 light budgets, and instantiates cleanly", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const onAllLoaded = vi.fn();
@@ -204,7 +212,7 @@ describe("ToxicModelCatalog", () => {
       expect(catalog.areModelsReady()).toBe(true);
     });
 
-    expect(catalog.getLoadedModelCount()).toBe(18);
+    expect(catalog.getLoadedModelCount()).toBe(22);
     expect(onAllLoaded).toHaveBeenCalledOnce();
 
     for (const id of TOXIC_MODEL_IDS) {
@@ -562,22 +570,23 @@ describe("ToxicModelCatalog", () => {
     expect(Math.abs(ragSlot?.rotation.x ?? 0)).toBeGreaterThan(0.2);
     expect(Math.abs(ragSlot?.rotation.x ?? 0)).toBeLessThan(Math.PI * 0.45);
 
-    // Settled corpse: lying flat on the mud with extinguished eyes
+    // Settled corpse: lying flat on the terrain with extinguished eyes
     if (ragZombie) {
       ragZombie.deathElapsedSec = 1.2;
       ragZombie.ragdollSec = 28.8;
     }
     entities.sync(sim, 1 / 60);
+    const ragGroundY = ragZombie?.y ?? 0;
     expect(Math.abs(ragSlot?.rotation.x ?? 0)).toBeCloseTo(Math.PI * 0.48, 2);
-    expect(ragSlot?.position.y ?? -1).toBeCloseTo(0.18, 2);
+    expect(ragSlot?.position.y ?? -1).toBeCloseTo(ragGroundY + 0.18, 2);
     expect(ragEyeLeft?.isEnabled()).toBe(false);
 
-    // Final 1.8s: corpse sinks smoothly into the mud before removal
+    // Final 1.8s: corpse sinks smoothly into the mud below terrain ground before removal
     if (ragZombie) {
       ragZombie.ragdollSec = 0.45;
     }
     entities.sync(sim, 1 / 60);
-    expect(ragSlot?.position.y ?? 99).toBeLessThan(0);
+    expect(ragSlot?.position.y ?? 99).toBeLessThan(ragGroundY);
 
     // Launch death style + pool reuse for a fresh alive zombie cleanly re-enables glowing eyes
     if (ragZombie) {
@@ -587,7 +596,7 @@ describe("ToxicModelCatalog", () => {
       ragZombie.ragdollSec = 29.64;
     }
     entities.sync(sim, 1 / 60);
-    expect(ragSlot?.position.y ?? 0).toBeGreaterThan(1.0);
+    expect(ragSlot?.position.y ?? 0).toBeGreaterThan(ragGroundY + 1.0);
 
     if (ragZombie) {
       ragZombie.alive = true;
@@ -765,7 +774,7 @@ describe("ToxicModelCatalog", () => {
     }
 
     // 2. Load .glb models and swap Maverick: fallbacks disposed, .glb front pivots negate steerAngle & wheels keep +spin
-    await catalog.loadProgressive({ batchSize: 18 });
+    await catalog.loadProgressive({ batchSize: 22 });
     entities.rebuildHeroModels();
 
     expect(scene.getTransformNodeByName("fb-mav-wheel-fl-pivot")).toBeNull();
@@ -1038,14 +1047,14 @@ describe("ToxicModelCatalog", () => {
 
     expect(completed).toBe(true);
     expect(catalog.areModelsReady()).toBe(true);
-    expect(catalog.getLoadedModelCount()).toBe(18);
+    expect(catalog.getLoadedModelCount()).toBe(22);
     expect(onAllLoaded).toHaveBeenCalledOnce();
-    expect(progressLog).toHaveLength(18);
+    expect(progressLog).toHaveLength(22);
     expect(progressLog[0]?.loaded).toBe(1);
-    expect(progressLog[17]?.loaded).toBe(18);
-    expect(progressLog.every((p) => p.total === 18)).toBe(true);
-    // 18 models in batches of 3 -> 6 batches -> 5 inter-batch yields
-    expect(yieldFrame).toHaveBeenCalledTimes(5);
+    expect(progressLog[21]?.loaded).toBe(22);
+    expect(progressLog.every((p) => p.total === 22)).toBe(true);
+    // 22 models in batches of 3 -> 8 batches -> 7 inter-batch yields
+    expect(yieldFrame).toHaveBeenCalledTimes(7);
 
     catalog.dispose();
 
@@ -1194,12 +1203,13 @@ describe("ToxicModelCatalog", () => {
       expect(armRotSpy).not.toHaveBeenCalled();
 
       // Once sinking starts (ragdollSec < 1.8s), corpse resumes transform updates smoothly
+      const corpseGroundY = corpse?.y ?? 0;
       if (corpse) {
         corpse.ragdollSec = 0.6;
       }
       entities.sync(sim, 1 / 60);
       expect(rootPosSpy).toHaveBeenCalledOnce();
-      expect(corpseRoot.position.y).toBeLessThan(0.1);
+      expect(corpseRoot.position.y).toBeLessThan(corpseGroundY + 0.1);
 
       rootPosSpy.mockRestore();
       rootRotSpy.mockRestore();

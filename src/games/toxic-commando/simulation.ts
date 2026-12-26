@@ -1,13 +1,16 @@
 import {
+  ACID_PUDDLE_DURATION_SEC,
   BLAST_GATE_HP,
   CLASS_SPECS,
   CORPSE_LIFETIME_SEC,
   CRATE_RESPAWN_SEC,
-  EXTRACTION_DURATION_SEC,
+  MAX_ACID_PUDDLES,
   MAX_ACTIVE_ZOMBIES,
   MAX_ZOMBIE_CORPSES,
   NEST_MAX_HP,
+  OPERATION_SPECS,
   PLAYER_EYE_HEIGHT,
+  RANGE_TARGET_POPUP_SEC,
   SHOTGUN_RELOAD_ENTER_SEC,
   SHOTGUN_RELOAD_PUMP_SEC,
   SHOTGUN_RELOAD_SHELL_SEC,
@@ -21,6 +24,7 @@ import {
   WINCH_MAX_RANGE,
 } from "./constants.ts";
 import type {
+  AcidPuddleVfxState,
   BarrelSimState,
   BarricadeSimState,
   BloodBurstVfxState,
@@ -32,15 +36,19 @@ import type {
   EnemyKind,
   EnemySimState,
   ExplosionVfxState,
+  FortificationSlotState,
   GameMode,
+  HubModalKind,
   InputDisplayMode,
   MissionRank,
   MissionStage,
   NestSimState,
+  OperationId,
   PersistentProgress,
   PlayerSimState,
   ProjectileSimState,
   RadioBannerState,
+  RangeTargetState,
   RunStats,
   SimEvent,
   SimInputFrame,
@@ -58,10 +66,12 @@ import {
   computeVehicleChaseCameraPose,
   createToxicWorldLayout,
   findBestWinchAnchor,
+  raycastTerrain,
   resolveCircleVsCircle,
   resolveCircleVsObb,
   resolveCircleWorldCollisions,
   sampleMudFactor,
+  sampleTerrainHeight,
   type VehicleChaseCameraPose,
 } from "./worldData.ts";
 
@@ -114,6 +124,67 @@ const MAX_BLOOD_DECALS = 72;
 const BLOOD_DECAL_MAX_AGE_SEC = 45;
 const HOOD_GORE_ROADKILL_GAIN = 0.18;
 const HOOD_GORE_MUD_WASH_PER_SEC = 0.025;
+const VEHICLE_WHEEL_HALF_W = 1.05;
+const VEHICLE_WHEEL_HALF_L = 1.65;
+const HUB_BARRACKS_RADIUS = 3.8;
+const HUB_LOCKER_RADIUS = 3.4;
+const HUB_AMMO_RADIUS = 3.2;
+const HUB_MAVERICK_RADIUS = 4.2;
+const FORTIFICATION_BUILD_RADIUS = 3.6;
+const BARBED_WIRE_RADIUS = 3.6;
+const BARBED_WIRE_DPS = 12;
+const SHOCK_COIL_RADIUS = 5.2;
+const SHOCK_COIL_DPS = 32;
+const AUTO_TURRET_RANGE = 22;
+const AUTO_TURRET_INTERVAL_SEC = 0.15;
+const AUTO_TURRET_DAMAGE = 26;
+const ACID_PUDDLE_DPS = 11;
+const ACID_PUDDLE_SLUDGE_PER_SEC = 12;
+const BOSS_SLAM_WINDUP_SEC = 0.95;
+const BOSS_SLAM_RECOVER_SEC = 0.8;
+const BOSS_SLAM_RADIUS = 7.5;
+const BOSS_CHARGE_WINDUP_SEC = 0.85;
+const BOSS_CHARGE_RUSH_SEC = 1.35;
+const BOSS_CHARGE_STUN_SEC = 1.6;
+const BOSS_CHARGE_SPEED = 15.5;
+const SLOB_BLITZ_WAVE_SEC = 15.0;
+
+interface VehicleSuspensionSample {
+  avgY: number;
+  terrainPitch: number;
+  terrainRoll: number;
+}
+
+function sampleVehicleTerrainSuspension(
+  x: number,
+  z: number,
+  yaw: number,
+  out: VehicleSuspensionSample,
+): VehicleSuspensionSample {
+  const sinY = Math.sin(yaw);
+  const cosY = Math.cos(yaw);
+  const fx = sinY * VEHICLE_WHEEL_HALF_L;
+  const fz = cosY * VEHICLE_WHEEL_HALF_L;
+  const rx = cosY * VEHICLE_WHEEL_HALF_W;
+  const rz = -sinY * VEHICLE_WHEEL_HALF_W;
+
+  const hFL = sampleTerrainHeight(x + fx - rx, z + fz - rz);
+  const hFR = sampleTerrainHeight(x + fx + rx, z + fz + rz);
+  const hRL = sampleTerrainHeight(x - fx - rx, z - fz - rz);
+  const hRR = sampleTerrainHeight(x - fx + rx, z - fz + rz);
+
+  const frontAvg = 0.5 * (hFL + hFR);
+  const rearAvg = 0.5 * (hRL + hRR);
+  const leftAvg = 0.5 * (hFL + hRL);
+  const rightAvg = 0.5 * (hFR + hRR);
+
+  const rawPitch = -Math.atan2(frontAvg - rearAvg, VEHICLE_WHEEL_HALF_L * 2);
+  const rawRoll = Math.atan2(rightAvg - leftAvg, VEHICLE_WHEEL_HALF_W * 2);
+  out.avgY = 0.25 * (hFL + hFR + hRL + hRR);
+  out.terrainPitch = Math.abs(rawPitch) < 1e-6 ? 0 : clamp(rawPitch, -0.38, 0.38);
+  out.terrainRoll = Math.abs(rawRoll) < 1e-6 ? 0 : clamp(rawRoll, -0.32, 0.32);
+  return out;
+}
 
 function getEnemyBloodKind(kind: EnemyKind): BloodKind {
   if (kind === "spitter") {
@@ -265,11 +336,12 @@ function rayVsCylinderHit(
   dy: number,
   dz: number,
   cx: number,
+  baseY: number,
   cz: number,
   radius: number,
   height: number,
   maxDist: number,
-): { readonly dist: number; readonly hitY: number } | null {
+): { readonly dist: number; readonly hitY: number; readonly localY: number } | null {
   const rx = ox - cx;
   const rz = oz - cz;
   const a = dx * dx + dz * dz;
@@ -280,10 +352,10 @@ function rayVsCylinderHit(
       return null;
     }
     // Looking nearly straight up/down inside cylinder
-    if (dy < 0 && oy >= height) {
-      t = (height - oy) / dy;
-    } else if (dy > 0 && oy <= 0) {
-      t = -oy / dy;
+    if (dy < 0 && oy >= baseY + height) {
+      t = (baseY + height - oy) / dy;
+    } else if (dy > 0 && oy <= baseY) {
+      t = (baseY - oy) / dy;
     } else {
       t = 0.01;
     }
@@ -308,19 +380,23 @@ function rayVsCylinderHit(
   }
 
   const hitY = oy + dy * t;
-  if (hitY < -0.25 || hitY > height + 0.18) {
+  const localY = hitY - baseY;
+  if (localY < -0.25 || localY > height + 0.18) {
     return null;
   }
 
-  return { dist: t, hitY };
+  return { dist: t, hitY, localY };
 }
 
 export class ToxicCommandoSimulation {
   readonly world: WorldLayout;
   worldRevision = 0;
-  mode: GameMode = "title";
+  mode: GameMode = "hub";
   stage: MissionStage = "nests";
   classId: CommandoClassId;
+  operationId: OperationId = "sludge-valley";
+  hubModal: HubModalKind = "none";
+  barracksFocusSection: "operation" | "class" | "deploy" = "operation";
 
   player!: PlayerSimState;
   vehicle!: VehicleSimState;
@@ -335,11 +411,19 @@ export class ToxicCommandoSimulation {
   explosions: ExplosionVfxState[] = [];
   bloodBursts: BloodBurstVfxState[] = [];
   bloodDecals: BloodDecalVfxState[] = [];
+  rangeTargets: RangeTargetState[] = [];
+  fortifications: FortificationSlotState[] = [];
+  acidPuddles: AcidPuddleVfxState[] = [];
+
+  spareParts = 0;
+  rangeHits = 0;
+  rangeHeadshots = 0;
+  rangeStreak = 0;
 
   blastGateOpen = false;
   blastGateHp = BLAST_GATE_HP;
   blastGatePullSec = 0;
-  extractionRemainingSec = EXTRACTION_DURATION_SEC;
+  extractionRemainingSec = OPERATION_SPECS["sludge-valley"].extractionDurationSec;
   extractionInside = false;
   stats!: RunStats;
   radio: RadioBannerState | null = null;
@@ -353,9 +437,20 @@ export class ToxicCommandoSimulation {
   private bossWaveTimerSec = 5.5;
   private extractionWaveTimerSec = 3.5;
   private bossAcidTimerSec = 4.2;
+  private bossSpecialCooldownSec = 5.5;
+  private blitzWaveTimerSec = 0;
+  private blitzSpawnPulseSec = 2.0;
+  private zombieVocalTimerSec = 2.6;
+  private reloadStageFlags = 0;
+  private readonly lootedCrateIds = new Set<string>();
   private pendingEvents: SimEvent[] = [];
   private readonly collisionScratch: CircleCollisionResult = { x: 0, z: 0, collided: false };
   private readonly obstacleScratch: CircleCollisionResult = { x: 0, z: 0, collided: false };
+  private readonly suspensionScratch: VehicleSuspensionSample = {
+    avgY: 0,
+    terrainPitch: 0,
+    terrainRoll: 0,
+  };
   private readonly chaseCamScratch: VehicleChaseCameraPose = {
     x: 0,
     y: 0,
@@ -374,39 +469,148 @@ export class ToxicCommandoSimulation {
   };
   private readonly vehicleLocalScratch = { x: 0, z: 0 };
 
-  constructor(initialClass: CommandoClassId = "strike", seed = 0x544f5849) {
+  constructor(
+    initialClass: CommandoClassId = "strike",
+    seed = 0x544f5849,
+    initialOperation: OperationId = "sludge-valley",
+  ) {
     this.world = createToxicWorldLayout();
     this.classId = initialClass;
+    this.operationId = initialOperation;
     this.baseSeed = seed >>> 0 || 1;
     this.rngState = this.baseSeed;
-    this.resetToTitle();
+    this.enterHub(initialClass);
   }
 
   setClass(classId: CommandoClassId): void {
     this.classId = classId;
-    if (this.mode === "title") {
-      this.applyClassAttributes();
+    if (this.mode === "hub") {
+      this.switchClassInHub(classId);
     }
   }
 
-  startMission(classId?: CommandoClassId): void {
+  selectOperation(opId: OperationId): void {
+    this.operationId = opId;
+  }
+
+  setHubModal(modal: HubModalKind): void {
+    this.hubModal = modal;
+    if (modal === "barracks") {
+      this.barracksFocusSection = "operation";
+    }
+  }
+
+  switchClassInHub(classId: CommandoClassId): void {
+    this.classId = classId;
+    this.applyClassAttributes();
+    this.player.skillCooldownSec = 0;
+    this.player.skillActiveSec = 0;
+    this.drone.active = false;
+    this.drone.remainingSec = 0;
+    this.barricade.active = false;
+    this.barricade.remainingSec = 0;
+  }
+
+  enterHub(classId?: CommandoClassId): void {
     if (classId) {
       this.classId = classId;
     }
-    this.resetWorldState("playing");
-    this.spawnHordeAround(-6, -34, 4, false);
-    this.spawnHordeAround(12, -26, 3, true);
+    this.resetWorldState("hub");
+    this.hubModal = "none";
+
+    // Spawn player at Outpost Hub spawn pad facing North
+    this.player.x = this.world.hubSpawn.x;
+    this.player.z = this.world.hubSpawn.z;
+    this.player.y = sampleTerrainHeight(this.player.x, this.player.z);
+    this.player.vy = 0;
+    this.player.yaw = this.world.hubSpawn.yaw;
+    this.player.pitch = 0;
+
+    // Park Maverick 4x4 in the Outpost Inspection Bay
+    this.vehicle.x = this.world.hubStations.maverick.x;
+    this.vehicle.z = this.world.hubStations.maverick.z;
+    this.vehicle.yaw = this.world.hubStations.maverick.yaw;
+    this.vehicle.turretYaw = this.vehicle.yaw;
+    this.vehicle.turretAimYaw = this.vehicle.yaw;
+    this.applyVehicleTerrainAlignment(this.vehicle);
+
+    // Clear enemies and reset Firing Range targets & counters
+    this.enemies = [];
+    this.rangeHits = 0;
+    this.rangeHeadshots = 0;
+    this.rangeStreak = 0;
+    this.rangeTargets = this.world.hubRangeTargets.map((target) => ({
+      id: target.id,
+      x: target.x,
+      z: target.z,
+      yaw: target.yaw,
+      knockedDown: false,
+      popUpTimerSec: 0,
+      hitFlashSec: 0,
+      tiltRad: 0,
+      lastHitHeadshot: false,
+    }));
+
     this.setRadio(
       "LEON DORSEY",
-      "Welcome to the Toxic Valley! Hop in the Maverick and purge all 3 Sludge Nests.",
-      6.5,
+      "Welcome to Outpost Camp! Test your loadout on the Firing Range or hit the Barracks Mission Table.",
+      6.0,
     );
   }
 
+  returnToTitle(): void {
+    this.enterHub();
+  }
+
   resetToTitle(): void {
-    this.resetWorldState("title");
-    // Atmospheric silhouetted horde lurking in the misty marsh behind Maverick
-    this.spawnHordeAround(-4, -28, 5, true);
+    this.enterHub();
+  }
+
+  startMission(classId?: CommandoClassId, operationId?: OperationId): void {
+    if (classId) {
+      this.classId = classId;
+    }
+    if (operationId) {
+      this.operationId = operationId;
+    }
+    const op = OPERATION_SPECS[this.operationId];
+    this.resetWorldState("playing");
+    this.hubModal = "none";
+    this.spareParts = op.startingSpareParts;
+    this.extractionRemainingSec = op.extractionDurationSec;
+
+    if (op.skipToBossBlitz) {
+      // OP 03: SLOB BLITZ — Deploy at Drill Site / Crater approach, Blast Gate breached, Nests cleared
+      for (const nest of this.nests) {
+        nest.destroyed = true;
+        nest.hp = 0;
+      }
+      this.blastGateOpen = true;
+      this.blastGateHp = 0;
+      this.stage = "boss";
+      this.blitzWaveTimerSec = SLOB_BLITZ_WAVE_SEC;
+      this.blitzSpawnPulseSec = 2.5;
+
+      this.setPlayerPose(0, 36, 0, 0);
+      this.setVehiclePose(6.2, 36, -0.18, 0);
+      this.spawnHordeAround(0, 50, Math.round(7 * op.swarmMult), true);
+      this.setRadio(
+        "LEON DORSEY",
+        "SLOB BLITZ! 4 Spare Parts loaded — fortify the Helipad before the Mutated Slob hits in 15s!",
+        6.5,
+      );
+      return;
+    }
+
+    this.spawnHordeAround(-6, -34, Math.max(1, Math.round(4 * op.swarmMult)), false);
+    this.spawnHordeAround(12, -26, Math.max(1, Math.round(3 * op.swarmMult)), true);
+    this.setRadio(
+      "LEON DORSEY",
+      this.operationId === "red-tide"
+        ? "RED TIDE NIGHTMARE! Horde is frenzied and armored — purge all 3 Nests and stay alive!"
+        : "Welcome to the Toxic Valley! Hop in the Maverick and purge all 3 Sludge Nests.",
+      6.5,
+    );
   }
 
   step(dtSec: number, input: SimInputFrame): readonly SimEvent[] {
@@ -419,8 +623,25 @@ export class ToxicCommandoSimulation {
 
     this.visualTimeSec += dt;
 
-    if (this.mode !== "playing") {
+    if (this.mode === "victory" || this.mode === "defeat") {
       this.tickAmbientTitleOrEnd(dt);
+      return this.pendingEvents;
+    }
+
+    if (this.mode === "hub") {
+      this.tickTimersAndVfx(dt);
+      this.stepRangeTargets(dt);
+      this.stepHubBarrels(dt);
+      if (this.hubModal === "none") {
+        this.stepOnFootControl(dt, input);
+      } else {
+        this.player.adsBlend = Math.max(0, this.player.adsBlend - dt * 10);
+        this.player.sprinting = false;
+        this.stepUnmannedVehicle(dt);
+      }
+      this.stepDrone(dt);
+      this.stepBarricade(dt);
+      this.stepProjectiles(dt);
       return this.pendingEvents;
     }
 
@@ -436,6 +657,8 @@ export class ToxicCommandoSimulation {
 
     this.stepDrone(dt);
     this.stepBarricade(dt);
+    this.stepFortifications(dt);
+    this.stepAcidPuddles(dt);
     this.stepProjectiles(dt);
     this.stepCrates(dt);
     this.stepNestsAndSpawners(dt);
@@ -466,7 +689,8 @@ export class ToxicCommandoSimulation {
       timeBonus -
       Math.round(this.stats.damageTaken * 2);
 
-    const score = Math.max(0, Math.round(rawScore));
+    const scoreMult = OPERATION_SPECS[this.operationId].scoreMult;
+    const score = Math.max(0, Math.round(rawScore * scoreMult));
     let rank: MissionRank = "C";
     if (this.mode === "victory" && score >= 4200) {
       rank = "S";
@@ -483,8 +707,10 @@ export class ToxicCommandoSimulation {
     inputMode: InputDisplayMode,
     progress: PersistentProgress,
     focusIndex: number,
+    barracksFocusSection?: "operation" | "class" | "deploy",
   ): ToxicHudSnapshot {
     const classSpec = CLASS_SPECS[this.classId];
+    const opSpec = OPERATION_SPECS[this.operationId];
     const weaponSpec = WEAPON_SPECS[this.player.activeWeapon];
     const ammo = this.player.ammo[this.player.activeWeapon];
     const nestsDestroyed = this.countDestroyedNests();
@@ -507,6 +733,15 @@ export class ToxicCommandoSimulation {
         ? clamp(1 - this.player.reloadingSec / this.player.reloadDurationSec, 0, 1)
         : 0;
 
+    let bossTelegraph: "none" | "slam" | "charge" = "none";
+    if (boss) {
+      if (boss.bossAttackKind === "slam-windup") {
+        bossTelegraph = "slam";
+      } else if (boss.bossAttackKind === "charge-windup" || boss.bossAttackKind === "charge-rush") {
+        bossTelegraph = "charge";
+      }
+    }
+
     return {
       mode: this.mode,
       isPaused,
@@ -523,9 +758,9 @@ export class ToxicCommandoSimulation {
       blastGatePullRatio: clamp(this.blastGatePullSec / WINCH_GATE_PULL_SEC, 0, 1),
       bossVisible: boss !== null,
       bossHp: boss ? Math.max(0, Math.ceil(boss.hp)) : 0,
-      bossMaxHp: boss ? boss.maxHp : SLOB_BOSS_MAX_HP,
+      bossMaxHp: boss ? boss.maxHp : Math.round(SLOB_BOSS_MAX_HP * opSpec.enemyHpMult),
       extractionRemainingSec: Math.max(0, this.extractionRemainingSec),
-      extractionTotalSec: EXTRACTION_DURATION_SEC,
+      extractionTotalSec: opSpec.extractionDurationSec,
       extractionInside: this.extractionInside,
       hp: Math.max(0, Math.ceil(this.player.hp)),
       maxHp: this.player.maxHp,
@@ -564,6 +799,13 @@ export class ToxicCommandoSimulation {
       progress,
       activeHordeCount: this.countAliveEnemies(),
       focusIndex,
+      hubModal: this.hubModal,
+      operationId: this.operationId,
+      spareParts: this.spareParts,
+      rangeHits: this.rangeHits,
+      rangeHeadshots: this.rangeHeadshots,
+      bossTelegraph,
+      barracksFocusSection: barracksFocusSection ?? this.barracksFocusSection,
     };
   }
 
@@ -579,10 +821,11 @@ export class ToxicCommandoSimulation {
       z,
       PLAYER_RADIUS,
       this.collisionScratch,
+      this.mode === "hub",
     );
     this.player.x = resolved.x;
     this.player.z = resolved.z;
-    this.player.y = 0;
+    this.player.y = sampleTerrainHeight(this.player.x, this.player.z);
     this.player.vy = 0;
     this.player.yaw = wrapAngleRad(yaw);
     this.player.pitch = clamp(pitch, -1.25, 1.25, 0);
@@ -603,13 +846,13 @@ export class ToxicCommandoSimulation {
     );
     this.vehicle.x = resolved.x;
     this.vehicle.z = resolved.z;
-    this.vehicle.y = 0;
     this.vehicle.yaw = wrapAngleRad(yaw);
     this.vehicle.turretYaw = this.vehicle.yaw;
     this.vehicle.turretPitch = 0;
     this.vehicle.turretAimYaw = this.vehicle.yaw;
     this.vehicle.turretAimPitch = 0.08;
     this.vehicle.speed = clamp(speed, -VEHICLE_REVERSE_SPEED, VEHICLE_TOP_SPEED, 0);
+    this.applyVehicleTerrainAlignment(this.vehicle);
     const mud = sampleMudFactor(this.world, this.vehicle.x, this.vehicle.z);
     this.vehicle.inMud = mud > 0.12;
     this.vehicle.mudDepth = mud;
@@ -617,7 +860,7 @@ export class ToxicCommandoSimulation {
     if (this.player.inVehicle) {
       this.player.x = this.vehicle.x;
       this.player.z = this.vehicle.z;
-      this.player.y = 0;
+      this.player.y = this.vehicle.y;
       this.player.yaw = this.vehicle.turretYaw;
     }
   }
@@ -633,7 +876,7 @@ export class ToxicCommandoSimulation {
       this.player.adsBlend = 0;
       this.player.x = this.vehicle.x;
       this.player.z = this.vehicle.z;
-      this.player.y = 0;
+      this.player.y = this.vehicle.y;
       this.vehicle.turretYaw = this.vehicle.yaw;
       this.vehicle.turretPitch = 0;
       this.updateVehicleTurretAim();
@@ -650,7 +893,7 @@ export class ToxicCommandoSimulation {
     const exitPos = this.findSafeVehicleExitPose();
     this.player.x = exitPos.x;
     this.player.z = exitPos.z;
-    this.player.y = 0;
+    this.player.y = sampleTerrainHeight(this.player.x, this.player.z);
     this.player.vy = 0;
     this.player.yaw = this.vehicle.turretYaw;
   }
@@ -685,8 +928,9 @@ export class ToxicCommandoSimulation {
       this.detachWinch();
     }
     const { x, z } = this.world.blastGateCenter;
-    this.pushExplosionVfx(x, 1.8, z, 7.5, "#FF7A14");
-    this.emit({ type: "explosion", x, y: 1.8, z, kind: "gate" });
+    const gateY = sampleTerrainHeight(x, z) + 1.8;
+    this.pushExplosionVfx(x, gateY, z, 7.5, "#FF7A14");
+    this.emit({ type: "explosion", x, y: gateY, z, kind: "gate" });
     this.setRadio(
       "LEON DORSEY",
       "Blast Gate is ripped wide open! Push north to the Drill Site and Sludge Pit!",
@@ -696,8 +940,9 @@ export class ToxicCommandoSimulation {
 
   spawnHordeAround(cx: number, cz: number, count: number, includeSpecials = true): void {
     const safeCount = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
+    const maxRegular = Math.round(MAX_ACTIVE_ZOMBIES * OPERATION_SPECS[this.operationId].swarmMult);
     for (let i = 0; i < safeCount; i += 1) {
-      if (this.countAliveRegularZombies() >= MAX_ACTIVE_ZOMBIES) {
+      if (this.countAliveRegularZombies() >= maxRegular) {
         break;
       }
       const angle = (i / Math.max(1, safeCount)) * Math.PI * 2 + this.nextRandom() * 0.45;
@@ -717,6 +962,8 @@ export class ToxicCommandoSimulation {
     this.blastGateOpen = true;
     this.blastGateHp = 0;
     this.stage = "boss";
+    this.blitzWaveTimerSec = 0;
+    this.bossSpecialCooldownSec = 5.5;
 
     const existing = this.findActiveBoss();
     if (existing) {
@@ -730,7 +977,10 @@ export class ToxicCommandoSimulation {
       );
       existing.x = resolved.x;
       existing.z = resolved.z;
+      existing.y = sampleTerrainHeight(existing.x, existing.z);
       existing.hp = existing.maxHp;
+      existing.bossAttackKind = "none";
+      existing.bossAttackTimerSec = 0;
       return;
     }
 
@@ -756,12 +1006,14 @@ export class ToxicCommandoSimulation {
     }
     this.blastGateOpen = true;
     this.blastGateHp = 0;
+    this.blitzWaveTimerSec = 0;
     this.stage = "extraction";
-    this.extractionRemainingSec = EXTRACTION_DURATION_SEC;
+    const extractSec = OPERATION_SPECS[this.operationId].extractionDurationSec;
+    this.extractionRemainingSec = extractSec;
     this.emit({ type: "extraction-started" });
     this.setRadio(
       "LEON DORSEY",
-      "Chopper is inbound! Hold the Extraction Helipad for 35 seconds!",
+      `Chopper is inbound! Hold the Extraction Helipad for ${String(extractSec)} seconds!`,
       6.5,
     );
   }
@@ -801,10 +1053,32 @@ export class ToxicCommandoSimulation {
   }
 
   triggerDebugShot(): void {
-    if (this.mode !== "playing" || this.player.inVehicle) {
+    if ((this.mode !== "playing" && this.mode !== "hub") || this.player.inVehicle) {
       return;
     }
     this.fireActiveWeapon();
+  }
+
+  debugHitRangeTarget(index = 0, headshot = true): boolean {
+    const target = this.rangeTargets[index] ?? this.rangeTargets.find((t) => !t.knockedDown);
+    if (!target || target.knockedDown) {
+      return false;
+    }
+    this.hitRangeTarget(target, headshot);
+    return true;
+  }
+
+  buildFortification(slotId?: string): boolean {
+    const slot = slotId
+      ? (this.fortifications.find((f) => f.id === slotId && !f.built) ?? null)
+      : (this.fortifications.find((f) => !f.built) ?? null);
+    if (!slot) {
+      return false;
+    }
+    if (this.spareParts < slot.cost) {
+      this.spareParts = slot.cost;
+    }
+    return this.tryBuildFortification(slot);
   }
 
   resetVisualPhase(): void {
@@ -816,8 +1090,9 @@ export class ToxicCommandoSimulation {
     this.player.screenBloodSec = 0;
     this.player.screenBloodIntensity = 0;
     this.vehicle.wheelSpin = 0;
-    this.vehicle.pitchTilt = 0;
-    this.vehicle.rollTilt = 0;
+    this.vehicle.wheelSlip = 0;
+    this.vehicle.revTimerSec = 0;
+    this.applyVehicleTerrainAlignment(this.vehicle);
     this.vehicle.empFlashSec = 0;
     this.drone.beamFlashSec = 0;
     this.tracers = [];
@@ -826,9 +1101,18 @@ export class ToxicCommandoSimulation {
     for (const enemy of this.enemies) {
       enemy.walkPhase = 0;
       enemy.hitFlashSec = 0;
+      enemy.staggerSec = 0;
+      enemy.staggerPitch = 0;
+      enemy.staggerYaw = 0;
     }
     for (const nest of this.nests) {
       nest.hitFlashSec = 0;
+    }
+    for (const target of this.rangeTargets) {
+      target.hitFlashSec = 0;
+    }
+    for (const fort of this.fortifications) {
+      fort.flashSec = 0;
     }
   }
 
@@ -842,10 +1126,12 @@ export class ToxicCommandoSimulation {
     this.nextEntityId = 1;
     this.mode = nextMode;
     this.stage = "nests";
+    this.hubModal = "none";
+    this.barracksFocusSection = "operation";
     this.blastGateOpen = false;
     this.blastGateHp = BLAST_GATE_HP;
     this.blastGatePullSec = 0;
-    this.extractionRemainingSec = EXTRACTION_DURATION_SEC;
+    this.extractionRemainingSec = OPERATION_SPECS[this.operationId].extractionDurationSec;
     this.extractionInside = false;
     this.radio = null;
     this.visualTimeSec = 0;
@@ -853,13 +1139,21 @@ export class ToxicCommandoSimulation {
     this.bossWaveTimerSec = 5.5;
     this.extractionWaveTimerSec = 3.5;
     this.bossAcidTimerSec = 4.2;
+    this.bossSpecialCooldownSec = 5.5;
+    this.blitzWaveTimerSec = 0;
+    this.blitzSpawnPulseSec = 2.0;
+    this.zombieVocalTimerSec = 2.6;
+    this.reloadStageFlags = 0;
+    this.spareParts = 0;
+    this.lootedCrateIds.clear();
     this.pendingEvents.length = 0;
 
     const spec = CLASS_SPECS[this.classId];
+    const spawnY = sampleTerrainHeight(this.world.playerSpawn.x, this.world.playerSpawn.z);
 
     this.player = {
       x: this.world.playerSpawn.x,
-      y: this.world.playerSpawn.y,
+      y: spawnY,
       z: this.world.playerSpawn.z,
       vy: 0,
       yaw: 0,
@@ -901,7 +1195,7 @@ export class ToxicCommandoSimulation {
     const maxArmor = Math.round(VEHICLE_BASE_ARMOR * spec.vehicleArmorMult);
     this.vehicle = {
       x: this.world.maverickSpawn.x,
-      y: 0,
+      y: sampleTerrainHeight(this.world.maverickSpawn.x, this.world.maverickSpawn.z),
       z: this.world.maverickSpawn.z,
       yaw: this.world.maverickSpawn.yaw,
       turretYaw: this.world.maverickSpawn.yaw,
@@ -931,7 +1225,10 @@ export class ToxicCommandoSimulation {
       rollTilt: 0,
       ammoBoxCooldownSec: 0,
       hoodGoreLevel: 0,
+      wheelSlip: 0,
+      revTimerSec: 0,
     };
+    this.applyVehicleTerrainAlignment(this.vehicle);
 
     this.enemies = [];
     this.nests = this.world.nestSpawns.map((n, index) => ({
@@ -951,6 +1248,8 @@ export class ToxicCommandoSimulation {
       x: b.x,
       z: b.z,
       exploded: false,
+      respawnTimerSec: 0,
+      ...(b.hubRespawnSec !== undefined ? { hubRespawnSec: b.hubRespawnSec } : {}),
     }));
 
     this.crates = this.world.crateSpawns.map((c) => ({
@@ -961,16 +1260,44 @@ export class ToxicCommandoSimulation {
       respawnTimerSec: 0,
     }));
 
+    this.fortifications = this.world.fortificationSlots.map((slot) => ({
+      id: slot.id,
+      label: slot.label,
+      kind: slot.kind,
+      x: slot.x,
+      z: slot.z,
+      yaw: slot.yaw,
+      cost: slot.cost,
+      built: false,
+      activeSec: 0,
+      fireCooldownSec: 0,
+      turretYaw: slot.yaw,
+      flashSec: 0,
+    }));
+
+    this.rangeTargets = this.world.hubRangeTargets.map((target) => ({
+      id: target.id,
+      x: target.x,
+      z: target.z,
+      yaw: target.yaw,
+      knockedDown: false,
+      popUpTimerSec: 0,
+      hitFlashSec: 0,
+      tiltRad: 0,
+      lastHitHeadshot: false,
+    }));
+
     this.projectiles = [];
     this.tracers = [];
     this.explosions = [];
     this.bloodBursts = [];
     this.bloodDecals = [];
+    this.acidPuddles = [];
 
     this.drone = {
       active: false,
       x: this.player.x,
-      y: 2.8,
+      y: this.player.y + 2.8,
       z: this.player.z,
       yaw: 0,
       remainingSec: 0,
@@ -999,6 +1326,13 @@ export class ToxicCommandoSimulation {
     };
   }
 
+  private applyVehicleTerrainAlignment(v: VehicleSimState): void {
+    const susp = sampleVehicleTerrainSuspension(v.x, v.z, v.yaw, this.suspensionScratch);
+    v.y = susp.avgY;
+    v.pitchTilt = susp.terrainPitch;
+    v.rollTilt = susp.terrainRoll;
+  }
+
   private applyClassAttributes(): void {
     const spec = CLASS_SPECS[this.classId];
     this.player.maxHp = spec.maxHp;
@@ -1020,6 +1354,7 @@ export class ToxicCommandoSimulation {
     includeVehicle: boolean,
     includeBarrels: boolean,
     includeNests: boolean,
+    hubContained = false,
   ): CircleCollisionResult {
     const out = resolveCircleWorldCollisions(
       this.world,
@@ -1028,6 +1363,7 @@ export class ToxicCommandoSimulation {
       rawZ,
       radius,
       this.collisionScratch,
+      hubContained,
     );
     let cx = out.x;
     let cz = out.z;
@@ -1104,6 +1440,7 @@ export class ToxicCommandoSimulation {
         cz,
         radius,
         this.collisionScratch,
+        hubContained,
       );
       clamped.collided = true;
       return clamped;
@@ -1169,6 +1506,7 @@ export class ToxicCommandoSimulation {
     this.vehicle.empFlashSec = Math.max(0, this.vehicle.empFlashSec - dt);
     this.vehicle.turretCooldownSec = Math.max(0, this.vehicle.turretCooldownSec - dt);
     this.vehicle.ammoBoxCooldownSec = Math.max(0, this.vehicle.ammoBoxCooldownSec - dt);
+    this.vehicle.revTimerSec = Math.max(0, this.vehicle.revTimerSec - dt);
 
     if (!this.blastGateOpen && !this.vehicle.winchPullingGate && this.blastGatePullSec > 0) {
       this.blastGatePullSec = Math.max(0, this.blastGatePullSec - dt * 0.35);
@@ -1233,6 +1571,121 @@ export class ToxicCommandoSimulation {
         this.bloodDecals.splice(i, 1);
       }
     }
+    for (let i = this.acidPuddles.length - 1; i >= 0; i -= 1) {
+      const puddle = this.acidPuddles[i];
+      if (!puddle) continue;
+      puddle.ttlSec -= dt;
+      if (puddle.ttlSec <= 0) {
+        this.acidPuddles.splice(i, 1);
+      }
+    }
+  }
+
+  private stepRangeTargets(dt: number): void {
+    const knockedTilt = Math.PI * 0.48;
+    for (const target of this.rangeTargets) {
+      target.hitFlashSec = Math.max(0, target.hitFlashSec - dt);
+      if (target.knockedDown) {
+        target.popUpTimerSec -= dt;
+        target.tiltRad += (knockedTilt - target.tiltRad) * Math.min(1, dt * 16);
+        if (target.popUpTimerSec <= 0) {
+          target.knockedDown = false;
+          target.popUpTimerSec = 0;
+          target.lastHitHeadshot = false;
+        }
+      } else if (target.tiltRad !== 0) {
+        target.tiltRad += (0 - target.tiltRad) * Math.min(1, dt * 10);
+        if (Math.abs(target.tiltRad) < 0.001) {
+          target.tiltRad = 0;
+        }
+      }
+    }
+  }
+
+  private stepHubBarrels(dt: number): void {
+    for (const barrel of this.barrels) {
+      if (barrel.exploded && barrel.respawnTimerSec > 0) {
+        barrel.respawnTimerSec = Math.max(0, barrel.respawnTimerSec - dt);
+        if (barrel.respawnTimerSec === 0) {
+          barrel.exploded = false;
+        }
+      }
+    }
+  }
+
+  private hitRangeTarget(target: RangeTargetState, headshot: boolean): void {
+    if (target.knockedDown) {
+      return;
+    }
+    target.knockedDown = true;
+    target.popUpTimerSec = RANGE_TARGET_POPUP_SEC;
+    target.hitFlashSec = 0.25;
+    target.lastHitHeadshot = headshot;
+    this.rangeHits += 1;
+    if (headshot) {
+      this.rangeHeadshots += 1;
+    }
+    this.rangeStreak += 1;
+    this.player.hitMarkerSec = 0.16;
+    this.player.hitMarkerCrit = headshot;
+    this.emit({ type: "range-target-hit", headshot, streak: this.rangeStreak });
+  }
+
+  private findActiveHubStation(): "barracks" | "locker" | "ammo" | "maverick" | null {
+    if (this.mode !== "hub" || this.hubModal !== "none") {
+      return null;
+    }
+    const px = this.player.x;
+    const pz = this.player.z;
+    const { barracks, locker, ammo } = this.world.hubStations;
+    if (Math.hypot(px - barracks.x, pz - barracks.z) <= HUB_BARRACKS_RADIUS) {
+      return "barracks";
+    }
+    if (Math.hypot(px - locker.x, pz - locker.z) <= HUB_LOCKER_RADIUS) {
+      return "locker";
+    }
+    if (Math.hypot(px - ammo.x, pz - ammo.z) <= HUB_AMMO_RADIUS) {
+      return "ammo";
+    }
+    if (Math.hypot(px - this.vehicle.x, pz - this.vehicle.z) <= HUB_MAVERICK_RADIUS) {
+      return "maverick";
+    }
+    return null;
+  }
+
+  private interactHubStation(station: "barracks" | "locker" | "ammo" | "maverick"): void {
+    if (station === "barracks") {
+      this.hubModal = "barracks";
+      this.barracksFocusSection = "operation";
+      this.emit({ type: "hub-interact", station: "barracks" });
+      return;
+    }
+    if (station === "locker") {
+      this.hubModal = "locker";
+      this.emit({ type: "hub-interact", station: "locker" });
+      return;
+    }
+    if (station === "ammo") {
+      this.cancelReload();
+      for (const weaponId of WEAPON_ORDER) {
+        const spec = WEAPON_SPECS[weaponId];
+        const ammo = this.player.ammo[weaponId];
+        ammo.mag = spec.magSize;
+        ammo.reserve = spec.maxReserve;
+      }
+      this.player.grenades = this.player.maxGrenades;
+      this.player.skillCooldownSec = 0;
+      this.emit({ type: "hub-interact", station: "ammo" });
+      this.setRadio("ARMORY", "All weapons, grenades, and tactical skill recharged!", 3.2);
+      return;
+    }
+    this.vehicle.revTimerSec = 1.4;
+    this.emit({ type: "hub-interact", station: "maverick" });
+    this.setRadio(
+      "MAVERICK",
+      "V8 tuned and ready! Head to the Barracks Terminal to roll out.",
+      3.4,
+    );
   }
 
   // ============================================================================
@@ -1258,9 +1711,16 @@ export class ToxicCommandoSimulation {
       this.player.fireCooldownSec = Math.min(this.player.fireCooldownSec, 0.12);
     }
 
-    // Interact / Repair or Grab Tailgate Ammo Box or Enter Maverick / Collect Crate / Reload
+    // Interact / Hub Stations / Fortifications / Repair / Ammo Box / Enter Maverick / Crate / Reload
     if (input.interactOrReloadPressed) {
-      if (this.vehicle.disabledSec > 0 && this.canRepairVehicle()) {
+      if (this.mode === "hub") {
+        const hubStation = this.findActiveHubStation();
+        if (hubStation) {
+          this.interactHubStation(hubStation);
+          return;
+        }
+        this.tryStartReload();
+      } else if (this.vehicle.disabledSec > 0 && this.canRepairVehicle()) {
         this.vehicle.disabledSec = 0;
         this.vehicle.armor = Math.round(this.vehicle.maxArmor * 0.65);
         this.emit({ type: "pickup-crate" });
@@ -1277,11 +1737,20 @@ export class ToxicCommandoSimulation {
         this.emit({ type: "vehicle-toggle", entered: true });
         return;
       } else {
-        const nearbyCrate = this.findNearbyAvailableCrate(this.player.x, this.player.z, 3.8);
-        if (nearbyCrate) {
-          this.collectCrate(nearbyCrate);
+        const nearbyFort = this.findNearbyBuildableFortification(
+          this.player.x,
+          this.player.z,
+          FORTIFICATION_BUILD_RADIUS,
+        );
+        if (nearbyFort) {
+          this.tryBuildFortification(nearbyFort);
         } else {
-          this.tryStartReload();
+          const nearbyCrate = this.findNearbyAvailableCrate(this.player.x, this.player.z, 3.8);
+          if (nearbyCrate) {
+            this.collectCrate(nearbyCrate);
+          } else {
+            this.tryStartReload();
+          }
         }
       }
     }
@@ -1314,7 +1783,7 @@ export class ToxicCommandoSimulation {
       if (this.player.sludgeContamination >= 75) {
         this.damagePlayer(dt * 3);
       }
-    } else {
+    } else if (!this.isPlayerInAcidPuddle()) {
       this.player.sludgeContamination = Math.max(0, this.player.sludgeContamination - dt * 14);
     }
 
@@ -1338,25 +1807,33 @@ export class ToxicCommandoSimulation {
       true,
       true,
       true,
+      this.mode === "hub",
     );
     this.player.x = resolved.x;
     this.player.z = resolved.z;
 
-    if (moveLen > 0.08 && this.player.y <= 0.01) {
+    const groundY = sampleTerrainHeight(this.player.x, this.player.z);
+    const wasAirborne = this.player.vy !== 0;
+    const onGround = !wasAirborne && this.player.y <= groundY + 0.05;
+
+    if (moveLen > 0.08 && onGround) {
       this.player.walkPhase += dt * (this.player.sprinting ? 12.5 : 8.5) * moveLen;
     }
 
-    // Jump & vertical physics
-    if (input.jumpPressed && this.player.y <= 0.01) {
+    // Jump & 3D terrain vertical physics
+    if (input.jumpPressed && onGround) {
       this.player.vy = JUMP_IMPULSE;
     }
-    if (this.player.y > 0 || this.player.vy > 0) {
+    if (this.player.vy !== 0 || this.player.y > groundY + 0.35) {
       this.player.y += this.player.vy * dt;
       this.player.vy -= GRAVITY * dt;
-      if (this.player.y <= 0) {
-        this.player.y = 0;
+      if (this.player.y <= groundY) {
+        this.player.y = groundY;
         this.player.vy = 0;
       }
+    } else {
+      this.player.y = groundY;
+      this.player.vy = 0;
     }
 
     // Quick Melee ("WONDERBOY" Studded Bat)
@@ -1438,17 +1915,20 @@ export class ToxicCommandoSimulation {
       v.speed = 0;
     }
 
+    const susp = sampleVehicleTerrainSuspension(v.x, v.z, v.yaw, this.suspensionScratch);
+    v.y = susp.avgY;
+
     const alpha = Math.min(1, dt * 8);
-    if (v.pitchTilt !== 0) {
-      v.pitchTilt += (0 - v.pitchTilt) * alpha;
-      if (Math.abs(v.pitchTilt) < 0.0005) {
-        v.pitchTilt = 0;
+    if (v.pitchTilt !== susp.terrainPitch) {
+      v.pitchTilt += (susp.terrainPitch - v.pitchTilt) * alpha;
+      if (Math.abs(v.pitchTilt - susp.terrainPitch) < 0.0005) {
+        v.pitchTilt = susp.terrainPitch;
       }
     }
-    if (v.rollTilt !== 0) {
-      v.rollTilt += (0 - v.rollTilt) * alpha;
-      if (Math.abs(v.rollTilt) < 0.0005) {
-        v.rollTilt = 0;
+    if (v.rollTilt !== susp.terrainRoll) {
+      v.rollTilt += (susp.terrainRoll - v.rollTilt) * alpha;
+      if (Math.abs(v.rollTilt - susp.terrainRoll) < 0.0005) {
+        v.rollTilt = susp.terrainRoll;
       }
     }
     if (v.steerAngle !== 0) {
@@ -1456,6 +1936,9 @@ export class ToxicCommandoSimulation {
       if (Math.abs(v.steerAngle) < 0.0005) {
         v.steerAngle = 0;
       }
+    }
+    if (v.wheelSlip > 0) {
+      v.wheelSlip = Math.max(0, v.wheelSlip - dt * 4.5);
     }
   }
 
@@ -1575,6 +2058,7 @@ export class ToxicCommandoSimulation {
     this.player.shotgunPhaseDurationSec = 0;
     this.player.shotgunShellsLoaded = 0;
     this.player.shotgunShellsTarget = 0;
+    this.reloadStageFlags = 0;
   }
 
   private tryStartReload(): boolean {
@@ -1589,6 +2073,7 @@ export class ToxicCommandoSimulation {
     ) {
       return false;
     }
+    this.reloadStageFlags = 0;
     const invMult = 1 / CLASS_SPECS[this.classId].reloadSpeedMult;
 
     if (weapon === "holo-shotgun") {
@@ -1655,6 +2140,7 @@ export class ToxicCommandoSimulation {
             p.shotgunReloadPhase = "pump";
             p.shotgunPhaseElapsedSec = overflow;
             p.shotgunPhaseDurationSec = pumpDur;
+            this.emit({ type: "reload-stage", weapon: "holo-shotgun", stage: "pump-rack" });
           }
         } else {
           this.cancelReload();
@@ -1677,6 +2163,30 @@ export class ToxicCommandoSimulation {
 
     if (p.reloadingSec > 0) {
       p.reloadingSec = Math.max(0, p.reloadingSec - dt);
+      const progress = p.reloadDurationSec > 0 ? 1 - p.reloadingSec / p.reloadDurationSec : 1;
+      if (p.activeWeapon === "assault-rifle") {
+        if (progress >= 0.2 && (this.reloadStageFlags & 1) === 0) {
+          this.reloadStageFlags |= 1;
+          this.emit({ type: "reload-stage", weapon: "assault-rifle", stage: "mag-out" });
+        }
+        if (progress >= 0.58 && (this.reloadStageFlags & 2) === 0) {
+          this.reloadStageFlags |= 2;
+          this.emit({ type: "reload-stage", weapon: "assault-rifle", stage: "mag-in" });
+        }
+        if (progress >= 0.78 && (this.reloadStageFlags & 4) === 0) {
+          this.reloadStageFlags |= 4;
+          this.emit({ type: "reload-stage", weapon: "assault-rifle", stage: "bolt-rack" });
+        }
+      } else if (p.activeWeapon === "flamethrower") {
+        if (progress >= 0.22 && (this.reloadStageFlags & 1) === 0) {
+          this.reloadStageFlags |= 1;
+          this.emit({ type: "reload-stage", weapon: "flamethrower", stage: "tank-hiss" });
+        }
+        if (progress >= 0.68 && (this.reloadStageFlags & 2) === 0) {
+          this.reloadStageFlags |= 2;
+          this.emit({ type: "reload-stage", weapon: "flamethrower", stage: "tank-hiss" });
+        }
+      }
       if (p.reloadingSec === 0) {
         this.completeReload();
       }
@@ -1789,6 +2299,10 @@ export class ToxicCommandoSimulation {
       if ((this.blastGateOpen || ignoreBlastGate) && box.kind === "blast-gate") {
         continue;
       }
+      const boxBaseY = sampleTerrainHeight(
+        clamp(ox, box.minX, box.maxX),
+        clamp(oz, box.minZ, box.maxZ),
+      );
       const hitDist = rayVsAabbDist(
         ox,
         oy,
@@ -1798,8 +2312,8 @@ export class ToxicCommandoSimulation {
         ndz,
         box.minX,
         box.maxX,
-        0,
-        box.height,
+        -2.5,
+        boxBaseY + box.height,
         box.minZ,
         box.maxZ,
         dist,
@@ -1836,9 +2350,14 @@ export class ToxicCommandoSimulation {
     const localFwd = 0.92 * (1 - ads) + 0.76 * ads;
 
     const eyeY = this.player.y + PLAYER_EYE_HEIGHT;
-    this.muzzlePosScratch.x = this.player.x + rightX * localRight + upX * localUp + fwdX * localFwd;
-    this.muzzlePosScratch.y = Math.max(0.15, eyeY + upY * localUp + fwdY * localFwd);
-    this.muzzlePosScratch.z = this.player.z + rightZ * localRight + upZ * localUp + fwdZ * localFwd;
+    const mx = this.player.x + rightX * localRight + upX * localUp + fwdX * localFwd;
+    const mz = this.player.z + rightZ * localRight + upZ * localUp + fwdZ * localFwd;
+    this.muzzlePosScratch.x = mx;
+    this.muzzlePosScratch.y = Math.max(
+      sampleTerrainHeight(mx, mz) + 0.15,
+      eyeY + upY * localUp + fwdY * localFwd,
+    );
+    this.muzzlePosScratch.z = mz;
     return this.muzzlePosScratch;
   }
 
@@ -1857,20 +2376,20 @@ export class ToxicCommandoSimulation {
     const fz = Math.cos(this.player.yaw) * Math.cos(this.player.pitch);
 
     let flameDist = range * 0.85;
-    if (fy < -1e-4) {
-      const groundDist = (0.12 - oy) / fy;
-      if (groundDist > 0 && groundDist < flameDist) {
-        flameDist = groundDist;
-      }
+    const terrainHit = raycastTerrain(ox, oy, oz, fx, fy, fz, flameDist);
+    if (terrainHit !== null && terrainHit < flameDist) {
+      flameDist = terrainHit;
     }
 
+    const endX = ox + fx * flameDist;
+    const endZ = oz + fz * flameDist;
     this.pushTracerVfx(
       muzzleX,
       muzzleY,
       muzzleZ,
-      ox + fx * flameDist,
-      Math.max(0.12, oy + fy * flameDist),
-      oz + fz * flameDist,
+      endX,
+      Math.max(sampleTerrainHeight(endX, endZ) + 0.12, oy + fy * flameDist),
+      endZ,
       "#FF6A1A",
       0.11,
     );
@@ -1891,14 +2410,34 @@ export class ToxicCommandoSimulation {
       const dist = Math.hypot(dx, dz);
       if (dist > range) continue;
       const dot = dist > 0.01 ? (dx * flatFx + dz * flatFz) / dist : 1;
+      const enemyBaseY = sampleTerrainHeight(enemy.x, enemy.z);
       if (
         dot >= coneCos &&
-        !this.isOccludedByWorld(ox, oy, oz, enemy.x, enemy.height * 0.55, enemy.z)
+        !this.isOccludedByWorld(ox, oy, oz, enemy.x, enemyBaseY + enemy.height * 0.55, enemy.z)
       ) {
         const nx = dist > 0.01 ? dx / dist : flatFx;
         const nz = dist > 0.01 ? dz / dist : flatFz;
         enemy.burnSec = Math.max(enemy.burnSec, 4.0);
         this.damageEnemy(enemy, damage, false, false, false, nx, nz, 1.4);
+      }
+    }
+
+    if (this.mode === "hub") {
+      for (const target of this.rangeTargets) {
+        if (target.knockedDown) continue;
+        const dx = target.x - ox;
+        const dz = target.z - oz;
+        const dist = Math.hypot(dx, dz);
+        if (dist <= range) {
+          const dot = dist > 0.01 ? (dx * flatFx + dz * flatFz) / dist : 1;
+          const targetBaseY = sampleTerrainHeight(target.x, target.z);
+          if (
+            dot >= coneCos &&
+            !this.isOccludedByWorld(ox, oy, oz, target.x, targetBaseY + 1.1, target.z)
+          ) {
+            this.hitRangeTarget(target, false);
+          }
+        }
       }
     }
 
@@ -1909,7 +2448,11 @@ export class ToxicCommandoSimulation {
       const dist = Math.hypot(dx, dz);
       if (dist <= range + 2.2) {
         const dot = dist > 0.01 ? (dx * flatFx + dz * flatFz) / dist : 1;
-        if (dot >= coneCos && !this.isOccludedByWorld(ox, oy, oz, nest.x, 1.8, nest.z)) {
+        const nestBaseY = sampleTerrainHeight(nest.x, nest.z);
+        if (
+          dot >= coneCos &&
+          !this.isOccludedByWorld(ox, oy, oz, nest.x, nestBaseY + 1.8, nest.z)
+        ) {
           this.damageNest(nest, damage);
         }
       }
@@ -1922,7 +2465,11 @@ export class ToxicCommandoSimulation {
       const dist = Math.hypot(dx, dz);
       if (dist <= range) {
         const dot = dist > 0.01 ? (dx * flatFx + dz * flatFz) / dist : 1;
-        if (dot >= coneCos && !this.isOccludedByWorld(ox, oy, oz, barrel.x, 0.75, barrel.z)) {
+        const barrelBaseY = sampleTerrainHeight(barrel.x, barrel.z);
+        if (
+          dot >= coneCos &&
+          !this.isOccludedByWorld(ox, oy, oz, barrel.x, barrelBaseY + 0.75, barrel.z)
+        ) {
           this.detonateBarrel(barrel);
         }
       }
@@ -1935,9 +2482,18 @@ export class ToxicCommandoSimulation {
       const dist = Math.hypot(gx, gz);
       if (dist <= range + 2.5) {
         const dot = dist > 0.01 ? (gx * flatFx + gz * flatFz) / dist : 1;
+        const gateBaseY = sampleTerrainHeight(closestGateX, this.world.blastGateCenter.z);
         if (
           dot >= coneCos &&
-          !this.isOccludedByWorld(ox, oy, oz, closestGateX, 1.6, this.world.blastGateCenter.z, true)
+          !this.isOccludedByWorld(
+            ox,
+            oy,
+            oz,
+            closestGateX,
+            gateBaseY + 1.6,
+            this.world.blastGateCenter.z,
+            true,
+          )
         ) {
           this.damageBlastGate(damage);
         }
@@ -1962,19 +2518,20 @@ export class ToxicCommandoSimulation {
     isShotgun = false,
   ): void {
     let bestDist = range;
-    let hitType: "none" | "world" | "gate" | "barrel" | "nest" | "enemy" = "none";
+    let hitType: "none" | "world" | "gate" | "barrel" | "nest" | "enemy" | "range-target" = "none";
     let hitBarrel: BarrelSimState | null = null;
     let hitNest: NestSimState | null = null;
     let hitEnemy: EnemySimState | null = null;
+    let hitRangeTarget: RangeTargetState | null = null;
+    let hitRangeTargetHeadshot = false;
     let hitEnemyY = 1.0;
+    let hitEnemyLocalY = 1.0;
 
-    // 0. Ground plane intersection (y = 0.04) so downward shots stop cleanly where aimed
-    if (dy < -1e-4) {
-      const groundDist = (0.04 - oy) / dy;
-      if (groundDist > 0 && groundDist < bestDist) {
-        bestDist = groundDist;
-        hitType = "world";
-      }
+    // 0. 3D terrain raymarch intersection so shots strike undulating hills accurately
+    const terrainDist = raycastTerrain(ox, oy, oz, dx, dy, dz, bestDist);
+    if (terrainDist !== null && terrainDist < bestDist) {
+      bestDist = terrainDist;
+      hitType = "world";
     }
 
     // 1. World solid walls/buildings + Blast Gate
@@ -1982,6 +2539,10 @@ export class ToxicCommandoSimulation {
       if (this.blastGateOpen && box.kind === "blast-gate") {
         continue;
       }
+      const boxBaseY = sampleTerrainHeight(
+        clamp(ox, box.minX, box.maxX),
+        clamp(oz, box.minZ, box.maxZ),
+      );
       const dist = rayVsAabbDist(
         ox,
         oy,
@@ -1991,8 +2552,8 @@ export class ToxicCommandoSimulation {
         dz,
         box.minX,
         box.maxX,
-        0,
-        box.height,
+        -2.5,
+        boxBaseY + box.height,
         box.minZ,
         box.maxZ,
         bestDist,
@@ -2006,7 +2567,21 @@ export class ToxicCommandoSimulation {
     // 2. Explosive Red Barrels
     for (const barrel of this.barrels) {
       if (barrel.exploded) continue;
-      const hit = rayVsCylinderHit(ox, oy, oz, dx, dy, dz, barrel.x, barrel.z, 0.8, 1.45, bestDist);
+      const baseY = sampleTerrainHeight(barrel.x, barrel.z);
+      const hit = rayVsCylinderHit(
+        ox,
+        oy,
+        oz,
+        dx,
+        dy,
+        dz,
+        barrel.x,
+        baseY,
+        barrel.z,
+        0.8,
+        1.45,
+        bestDist,
+      );
       if (hit && hit.dist < bestDist) {
         bestDist = hit.dist;
         hitType = "barrel";
@@ -2014,10 +2589,52 @@ export class ToxicCommandoSimulation {
       }
     }
 
+    // 2.5. Outpost Hub Reactive Firing Range Targets
+    if (this.mode === "hub") {
+      for (const target of this.rangeTargets) {
+        if (target.knockedDown) continue;
+        const baseY = sampleTerrainHeight(target.x, target.z);
+        const hit = rayVsCylinderHit(
+          ox,
+          oy,
+          oz,
+          dx,
+          dy,
+          dz,
+          target.x,
+          baseY,
+          target.z,
+          0.48,
+          1.85,
+          bestDist,
+        );
+        if (hit && hit.dist < bestDist && hit.localY >= 0.35 && hit.localY <= 1.85) {
+          bestDist = hit.dist;
+          hitType = "range-target";
+          hitRangeTarget = target;
+          hitRangeTargetHeadshot = hit.localY >= 1.38;
+        }
+      }
+    }
+
     // 3. Sludge Tendril Nests
     for (const nest of this.nests) {
       if (nest.destroyed) continue;
-      const hit = rayVsCylinderHit(ox, oy, oz, dx, dy, dz, nest.x, nest.z, 2.3, 4.6, bestDist);
+      const baseY = sampleTerrainHeight(nest.x, nest.z);
+      const hit = rayVsCylinderHit(
+        ox,
+        oy,
+        oz,
+        dx,
+        dy,
+        dz,
+        nest.x,
+        baseY,
+        nest.z,
+        2.3,
+        4.6,
+        bestDist,
+      );
       if (hit && hit.dist < bestDist) {
         bestDist = hit.dist;
         hitType = "nest";
@@ -2028,6 +2645,7 @@ export class ToxicCommandoSimulation {
     // 4. Alive Enemies & Slob Boss
     for (const enemy of this.enemies) {
       if (!enemy.alive) continue;
+      const baseY = sampleTerrainHeight(enemy.x, enemy.z);
       const hit = rayVsCylinderHit(
         ox,
         oy,
@@ -2036,6 +2654,7 @@ export class ToxicCommandoSimulation {
         dy,
         dz,
         enemy.x,
+        baseY,
         enemy.z,
         enemy.radius + 0.14,
         enemy.height,
@@ -2046,22 +2665,26 @@ export class ToxicCommandoSimulation {
         hitType = "enemy";
         hitEnemy = enemy;
         hitEnemyY = hit.hitY;
+        hitEnemyLocalY = hit.localY;
       }
     }
 
     const endX = ox + dx * bestDist;
-    const endY = Math.max(0.04, oy + dy * bestDist);
     const endZ = oz + dz * bestDist;
+    const endY = Math.max(sampleTerrainHeight(endX, endZ) + 0.04, oy + dy * bestDist);
     const startX = tracerOriginX ?? ox + dx * Math.min(0.45, bestDist * 0.5);
     const startY = tracerOriginY ?? oy + dy * Math.min(0.45, bestDist * 0.5) - 0.1;
     const startZ = tracerOriginZ ?? oz + dz * Math.min(0.45, bestDist * 0.5);
     this.pushTracerVfx(startX, startY, startZ, endX, endY, endZ, tracerColor, 0.08);
 
-    if (hitType === "enemy" && hitEnemy) {
+    if (hitType === "range-target" && hitRangeTarget) {
+      this.hitRangeTarget(hitRangeTarget, hitRangeTargetHeadshot);
+    } else if (hitType === "enemy" && hitEnemy) {
+      const bossCritMinY = hitEnemy.bossAttackKind === "charge-stun" ? 1.9 : 2.45;
       const crit =
         hitEnemy.kind === "slob-boss"
-          ? hitEnemyY >= 2.45 && hitEnemyY <= hitEnemy.height + 0.2
-          : hitEnemyY >= hitEnemy.height * 0.72;
+          ? hitEnemyLocalY >= bossCritMinY && hitEnemyLocalY <= hitEnemy.height + 0.2
+          : hitEnemyLocalY >= hitEnemy.height * 0.72;
       const finalDamage = crit ? damage * 2.5 : damage;
       const horizLen = Math.max(0.01, Math.hypot(dx, dz));
       this.damageEnemy(
@@ -2122,6 +2745,22 @@ export class ToxicCommandoSimulation {
         if (dot >= MELEE_ARC_COS || dist < 1.1) {
           hitCount += 1;
           this.detonateBarrel(barrel);
+        }
+      }
+    }
+
+    if (this.mode === "hub") {
+      for (const target of this.rangeTargets) {
+        if (target.knockedDown) continue;
+        const dx = target.x - this.player.x;
+        const dz = target.z - this.player.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist <= MELEE_RANGE + 0.6) {
+          const dot = dist > 0.01 ? (dx * fx + dz * fz) / dist : 1;
+          if (dot >= MELEE_ARC_COS || dist < 1.1) {
+            hitCount += 1;
+            this.hitRangeTarget(target, false);
+          }
         }
       }
     }
@@ -2214,8 +2853,9 @@ export class ToxicCommandoSimulation {
       this.drone.fireCooldownSec = 0.15;
       const droneBound = this.world.arenaHalfExtent - 1.5;
       this.drone.x = clamp(this.player.x + fx * 5.4 - rightX * 2.3, -droneBound, droneBound);
-      this.drone.y = 2.65;
       this.drone.z = clamp(this.player.z + fz * 5.4 - rightZ * 2.3, -droneBound, droneBound);
+      this.drone.y =
+        Math.max(this.player.y, sampleTerrainHeight(this.drone.x, this.drone.z)) + 2.65;
       this.drone.yaw = this.player.yaw;
       return;
     }
@@ -2225,7 +2865,7 @@ export class ToxicCommandoSimulation {
       this.player.skillActiveSec = 1.5;
       this.player.hp = Math.min(this.player.maxHp, this.player.hp + 55);
       this.player.sludgeContamination = 0;
-      this.pushExplosionVfx(this.player.x, 1.1, this.player.z, 9.0, "#32D94E");
+      this.pushExplosionVfx(this.player.x, this.player.y + 1.1, this.player.z, 9.0, "#32D94E");
       for (const enemy of this.enemies) {
         if (!enemy.alive) continue;
         const dx = enemy.x - this.player.x;
@@ -2362,16 +3002,40 @@ export class ToxicCommandoSimulation {
     }
 
     this.vehicle.wheelSpin += this.vehicle.speed * dt * 1.4;
+    const susp = sampleVehicleTerrainSuspension(
+      this.vehicle.x,
+      this.vehicle.z,
+      this.vehicle.yaw,
+      this.suspensionScratch,
+    );
+    this.vehicle.y = susp.avgY;
+
     const accelVal = (this.vehicle.speed - prevSpeed) / Math.max(0.001, dt);
-    this.vehicle.pitchTilt +=
-      (clamp(-accelVal * 0.008, -0.14, 0.14) - this.vehicle.pitchTilt) * Math.min(1, dt * 8);
-    this.vehicle.rollTilt +=
-      (clamp(-steer * speedNorm * 0.12, -0.15, 0.15) - this.vehicle.rollTilt) * Math.min(1, dt * 8);
+    const accelPitch = clamp(-accelVal * 0.008, -0.14, 0.14);
+    const targetPitch = clamp(susp.terrainPitch + accelPitch, -0.45, 0.45);
+    const cornerRoll = clamp(-steer * speedNorm * 0.12, -0.15, 0.15);
+    const targetRoll = clamp(susp.terrainRoll + cornerRoll, -0.38, 0.38);
+    this.vehicle.pitchTilt += (targetPitch - this.vehicle.pitchTilt) * Math.min(1, dt * 8);
+    this.vehicle.rollTilt += (targetRoll - this.vehicle.rollTilt) * Math.min(1, dt * 8);
+
+    const throttleEffort = Math.abs(throttle);
+    const mudSlip = this.vehicle.inMud
+      ? clamp(mud * (0.45 + throttleEffort * 0.85 + (this.vehicle.winchActive ? 0.45 : 0)), 0, 1)
+      : 0;
+    const accelSlip =
+      throttleEffort > 0.35 && Math.abs(this.vehicle.speed) < VEHICLE_TOP_SPEED * 0.65
+        ? clamp((Math.abs(accelVal) / 18) * 0.65 + Math.abs(steer) * speedNorm * 0.25, 0, 0.85)
+        : 0;
+    const targetSlip = Math.max(mudSlip, accelSlip);
+    this.vehicle.wheelSlip += (targetSlip - this.vehicle.wheelSlip) * Math.min(1, dt * 10);
+    if (this.vehicle.wheelSlip < 0.005) {
+      this.vehicle.wheelSlip = 0;
+    }
 
     // Sync player pose to vehicle
     this.player.x = this.vehicle.x;
     this.player.z = this.vehicle.z;
-    this.player.y = 0;
+    this.player.y = this.vehicle.y;
     this.player.yaw = this.vehicle.turretYaw;
     this.player.pitch = this.vehicle.turretPitch;
     this.player.inMud = this.vehicle.inMud;
@@ -2465,7 +3129,7 @@ export class ToxicCommandoSimulation {
     this.vehicle.winchActive = true;
     this.vehicle.winchAnchorId = anchor.id;
     this.vehicle.winchTargetX = anchor.x;
-    this.vehicle.winchTargetY = anchor.y;
+    this.vehicle.winchTargetY = sampleTerrainHeight(anchor.x, anchor.z) + anchor.y;
     this.vehicle.winchTargetZ = anchor.z;
     this.vehicle.winchPullingGate = Boolean(anchor.isBlastGate && !this.blastGateOpen);
     this.winchTickAccumSec = 0;
@@ -2530,6 +3194,7 @@ export class ToxicCommandoSimulation {
     const cam = computeVehicleChaseCameraPose(
       this.world.arenaHalfExtent,
       this.vehicle.x,
+      this.vehicle.y,
       this.vehicle.z,
       this.vehicle.turretYaw,
       this.vehicle.turretPitch,
@@ -2548,6 +3213,10 @@ export class ToxicCommandoSimulation {
       if (this.blastGateOpen && box.kind === "blast-gate") {
         continue;
       }
+      const boxBaseY = sampleTerrainHeight(
+        clamp(cam.x, box.minX, box.maxX),
+        clamp(cam.z, box.minZ, box.maxZ),
+      );
       const dist = rayVsAabbDist(
         cam.x,
         cam.y,
@@ -2557,8 +3226,8 @@ export class ToxicCommandoSimulation {
         dz,
         box.minX,
         box.maxX,
-        0,
-        box.height,
+        -2.5,
+        boxBaseY + box.height,
         box.minZ,
         box.maxZ,
         bestDist,
@@ -2571,6 +3240,7 @@ export class ToxicCommandoSimulation {
     // 2. Explosive Red Barrels
     for (const barrel of this.barrels) {
       if (barrel.exploded) continue;
+      const baseY = sampleTerrainHeight(barrel.x, barrel.z);
       const hit = rayVsCylinderHit(
         cam.x,
         cam.y,
@@ -2579,6 +3249,7 @@ export class ToxicCommandoSimulation {
         dy,
         dz,
         barrel.x,
+        baseY,
         barrel.z,
         0.85,
         1.45,
@@ -2592,6 +3263,7 @@ export class ToxicCommandoSimulation {
     // 3. Sludge Tendril Nests
     for (const nest of this.nests) {
       if (nest.destroyed) continue;
+      const baseY = sampleTerrainHeight(nest.x, nest.z);
       const hit = rayVsCylinderHit(
         cam.x,
         cam.y,
@@ -2600,6 +3272,7 @@ export class ToxicCommandoSimulation {
         dy,
         dz,
         nest.x,
+        baseY,
         nest.z,
         2.3,
         4.6,
@@ -2613,6 +3286,7 @@ export class ToxicCommandoSimulation {
     // 4. Alive Enemies & Slob Boss
     for (const enemy of this.enemies) {
       if (!enemy.alive) continue;
+      const baseY = sampleTerrainHeight(enemy.x, enemy.z);
       const hit = rayVsCylinderHit(
         cam.x,
         cam.y,
@@ -2621,6 +3295,7 @@ export class ToxicCommandoSimulation {
         dy,
         dz,
         enemy.x,
+        baseY,
         enemy.z,
         enemy.radius + 0.2,
         enemy.height,
@@ -2631,23 +3306,21 @@ export class ToxicCommandoSimulation {
       }
     }
 
-    // 5. Ground plane fallback (y = 0) when aiming downward
-    if (dy < -0.004) {
-      const groundDist = -cam.y / dy;
-      if (groundDist >= minHitDist && groundDist < bestDist) {
-        bestDist = groundDist;
-      }
+    // 5. 3D terrain raymarch fallback
+    const terrainHit = raycastTerrain(cam.x, cam.y, cam.z, dx, dy, dz, bestDist);
+    if (terrainHit !== null && terrainHit >= minHitDist && terrainHit < bestDist) {
+      bestDist = terrainHit;
     }
 
     const aimX = cam.x + dx * bestDist;
-    const aimY = Math.max(0.05, cam.y + dy * bestDist);
     const aimZ = cam.z + dz * bestDist;
+    const aimY = Math.max(sampleTerrainHeight(aimX, aimZ) + 0.05, cam.y + dy * bestDist);
     this.turretAimScratch.x = aimX;
     this.turretAimScratch.y = aimY;
     this.turretAimScratch.z = aimZ;
 
     const mudSink = this.vehicle.mudDepth * 0.14;
-    const turretY = TURRET_PIVOT_HEIGHT - mudSink;
+    const turretY = this.vehicle.y + TURRET_PIVOT_HEIGHT - mudSink;
     const turretX = this.vehicle.x + Math.sin(this.vehicle.yaw) * TURRET_PIVOT_LOCAL_Z;
     const turretZ = this.vehicle.z + Math.cos(this.vehicle.yaw) * TURRET_PIVOT_LOCAL_Z;
     const tx = aimX - turretX;
@@ -2682,7 +3355,7 @@ export class ToxicCommandoSimulation {
     const damage = VEHICLE_TURRET_DAMAGE * CLASS_SPECS[this.classId].damageMult;
 
     const mudSink = this.vehicle.mudDepth * 0.14;
-    const turretY = TURRET_PIVOT_HEIGHT - mudSink;
+    const turretY = this.vehicle.y + TURRET_PIVOT_HEIGHT - mudSink;
     const turretX = this.vehicle.x + Math.sin(this.vehicle.yaw) * TURRET_PIVOT_LOCAL_Z;
     const turretZ = this.vehicle.z + Math.cos(this.vehicle.yaw) * TURRET_PIVOT_LOCAL_Z;
 
@@ -2716,7 +3389,13 @@ export class ToxicCommandoSimulation {
     this.vehicle.empCooldownSec = VEHICLE_EMP_COOLDOWN_SEC;
     this.vehicle.empFlashSec = 0.65;
     this.emit({ type: "emp-blast" });
-    this.pushExplosionVfx(this.vehicle.x, 1.2, this.vehicle.z, VEHICLE_EMP_RADIUS, "#3DE8FF");
+    this.pushExplosionVfx(
+      this.vehicle.x,
+      this.vehicle.y + 1.2,
+      this.vehicle.z,
+      VEHICLE_EMP_RADIUS,
+      "#3DE8FF",
+    );
 
     for (const enemy of this.enemies) {
       if (!enemy.alive) continue;
@@ -2747,7 +3426,7 @@ export class ToxicCommandoSimulation {
       this.vehicle.disabledSec = VEHICLE_DISABLED_RECOVER_SEC;
       this.vehicle.speed = 0;
       this.detachWinch();
-      this.pushExplosionVfx(this.vehicle.x, 1.3, this.vehicle.z, 4.5, "#FF5A1F");
+      this.pushExplosionVfx(this.vehicle.x, this.vehicle.y + 1.3, this.vehicle.z, 4.5, "#FF5A1F");
       if (this.player.inVehicle) {
         this.setInVehicle(false);
         this.emit({ type: "vehicle-toggle", entered: false });
@@ -2789,7 +3468,14 @@ export class ToxicCommandoSimulation {
       );
       if (
         !candidate.collided &&
-        !this.isOccludedByWorld(this.vehicle.x, 1.0, this.vehicle.z, candidate.x, 1.0, candidate.z)
+        !this.isOccludedByWorld(
+          this.vehicle.x,
+          this.vehicle.y + 1.0,
+          this.vehicle.z,
+          candidate.x,
+          sampleTerrainHeight(candidate.x, candidate.z) + 1.0,
+          candidate.z,
+        )
       ) {
         return { x: candidate.x, z: candidate.z };
       }
@@ -2844,7 +3530,10 @@ export class ToxicCommandoSimulation {
       -droneBound,
       droneBound,
     );
-    this.drone.y = 2.65 + Math.sin(this.visualTimeSec * 3.2) * 0.22;
+    this.drone.y =
+      Math.max(this.player.y, sampleTerrainHeight(this.drone.x, this.drone.z)) +
+      2.65 +
+      Math.sin(this.visualTimeSec * 3.2) * 0.22;
     this.drone.yaw = wrapAngleRad(this.drone.yaw + dt * 1.8);
 
     // Repair Maverick passively while Operator Drone is active
@@ -2876,9 +3565,10 @@ export class ToxicCommandoSimulation {
     }
 
     if (target) {
+      const targetY = sampleTerrainHeight(target.x, target.z) + target.height * 0.65;
       this.drone.fireCooldownSec = DRONE_FIRE_INTERVAL_SEC;
       this.drone.beamTargetX = target.x;
-      this.drone.beamTargetY = target.height * 0.65;
+      this.drone.beamTargetY = targetY;
       this.drone.beamTargetZ = target.z;
       this.drone.beamFlashSec = 0.14;
       this.drone.yaw = Math.atan2(target.x - this.drone.x, target.z - this.drone.z);
@@ -2887,7 +3577,7 @@ export class ToxicCommandoSimulation {
         this.drone.y,
         this.drone.z,
         target.x,
-        target.height * 0.65,
+        targetY,
         target.z,
         "#F59E20",
         0.1,
@@ -2920,6 +3610,180 @@ export class ToxicCommandoSimulation {
   }
 
   // ============================================================================
+  // Helipad Choke-Point Fortifications & Lingering Acid Puddles
+  // ============================================================================
+
+  private findNearbyBuildableFortification(
+    x: number,
+    z: number,
+    radius: number,
+  ): FortificationSlotState | null {
+    let best: FortificationSlotState | null = null;
+    let bestDist = radius;
+    for (const fort of this.fortifications) {
+      if (fort.built || this.spareParts < fort.cost) {
+        continue;
+      }
+      const dist = Math.hypot(fort.x - x, fort.z - z);
+      if (dist <= bestDist) {
+        bestDist = dist;
+        best = fort;
+      }
+    }
+    return best;
+  }
+
+  private tryBuildFortification(slot: FortificationSlotState): boolean {
+    if (slot.built || this.spareParts < slot.cost) {
+      return false;
+    }
+    this.spareParts -= slot.cost;
+    slot.built = true;
+    slot.activeSec = 0;
+    slot.fireCooldownSec = 0;
+    slot.flashSec = 0.35;
+    this.emit({ type: "fortification-built", kind: slot.kind });
+    this.setRadio("LEON DORSEY", `${slot.label} deployed! Hold that choke point!`, 3.6);
+    return true;
+  }
+
+  private stepFortifications(dt: number): void {
+    for (const fort of this.fortifications) {
+      fort.flashSec = Math.max(0, fort.flashSec - dt);
+      if (!fort.built) {
+        continue;
+      }
+      fort.activeSec += dt;
+      fort.fireCooldownSec = Math.max(0, fort.fireCooldownSec - dt);
+
+      if (fort.kind === "barbed-wire") {
+        for (const enemy of this.enemies) {
+          if (!enemy.alive) continue;
+          if (Math.hypot(enemy.x - fort.x, enemy.z - fort.z) <= BARBED_WIRE_RADIUS) {
+            this.damageEnemy(enemy, BARBED_WIRE_DPS * dt, false, false, false, 0, 0, 0, true);
+          }
+        }
+        continue;
+      }
+
+      if (fort.kind === "shock-coil") {
+        let shockedAny: EnemySimState | null = null;
+        const canStaggerPulse = fort.fireCooldownSec <= 0;
+        for (const enemy of this.enemies) {
+          if (!enemy.alive) continue;
+          if (Math.hypot(enemy.x - fort.x, enemy.z - fort.z) <= SHOCK_COIL_RADIUS) {
+            if (!shockedAny) {
+              shockedAny = enemy;
+            }
+            if (canStaggerPulse && enemy.kind !== "slob-boss") {
+              enemy.staggerSec = Math.max(enemy.staggerSec, 0.24);
+              enemy.staggerPitch = -0.22;
+            }
+            this.damageEnemy(enemy, SHOCK_COIL_DPS * dt, false, false, false, 0, 0, 0, true);
+          }
+        }
+        if (canStaggerPulse && shockedAny) {
+          fort.fireCooldownSec = 0.65;
+          fort.flashSec = 0.22;
+          const coilY = sampleTerrainHeight(fort.x, fort.z) + 1.55;
+          const targetY =
+            sampleTerrainHeight(shockedAny.x, shockedAny.z) + shockedAny.height * 0.65;
+          this.pushTracerVfx(
+            fort.x,
+            coilY,
+            fort.z,
+            shockedAny.x,
+            targetY,
+            shockedAny.z,
+            "#3DE8FF",
+            0.1,
+          );
+        }
+        continue;
+      }
+
+      // "auto-turret": 360-degree amber tracer bursts every 0.15s at nearest alive enemy within 22m
+      if (fort.fireCooldownSec > 0) {
+        continue;
+      }
+      let target: EnemySimState | null = null;
+      let bestDist = AUTO_TURRET_RANGE;
+      for (const enemy of this.enemies) {
+        if (!enemy.alive) continue;
+        const dist = Math.hypot(enemy.x - fort.x, enemy.z - fort.z);
+        if (dist < bestDist) {
+          bestDist = dist;
+          target = enemy;
+        }
+      }
+      if (target) {
+        fort.fireCooldownSec = AUTO_TURRET_INTERVAL_SEC;
+        fort.flashSec = 0.1;
+        fort.turretYaw = Math.atan2(target.x - fort.x, target.z - fort.z);
+        const fortY = sampleTerrainHeight(fort.x, fort.z) + 1.45;
+        const targetY = sampleTerrainHeight(target.x, target.z) + target.height * 0.62;
+        this.pushTracerVfx(fort.x, fortY, fort.z, target.x, targetY, target.z, "#FFBF47", 0.08);
+        const dx = target.x - fort.x;
+        const dz = target.z - fort.z;
+        const dist = Math.max(0.01, Math.hypot(dx, dz));
+        this.damageEnemy(
+          target,
+          AUTO_TURRET_DAMAGE,
+          false,
+          false,
+          false,
+          dx / dist,
+          dz / dist,
+          2.2,
+        );
+      }
+    }
+  }
+
+  private spawnAcidPuddle(x: number, z: number, radius = 2.6): void {
+    if (this.acidPuddles.length >= MAX_ACID_PUDDLES) {
+      this.acidPuddles.shift();
+    }
+    const bound = this.world.arenaHalfExtent - 1.0;
+    this.acidPuddles.push({
+      id: this.nextEntityId++,
+      x: clamp(x, -bound, bound),
+      z: clamp(z, -bound, bound),
+      radius,
+      ttlSec: ACID_PUDDLE_DURATION_SEC,
+      maxTtlSec: ACID_PUDDLE_DURATION_SEC,
+    });
+  }
+
+  private isPlayerInAcidPuddle(): boolean {
+    if (this.player.inVehicle || this.acidPuddles.length === 0) {
+      return false;
+    }
+    const playerGroundY = sampleTerrainHeight(this.player.x, this.player.z);
+    if (this.player.y > playerGroundY + 0.65) {
+      return false;
+    }
+    for (const puddle of this.acidPuddles) {
+      const dist = Math.hypot(this.player.x - puddle.x, this.player.z - puddle.z);
+      if (dist <= puddle.radius + PLAYER_RADIUS * 0.5) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private stepAcidPuddles(dt: number): void {
+    if (!this.isPlayerInAcidPuddle()) {
+      return;
+    }
+    this.player.sludgeContamination = Math.min(
+      100,
+      this.player.sludgeContamination + ACID_PUDDLE_SLUDGE_PER_SEC * dt,
+    );
+    this.damagePlayer(ACID_PUDDLE_DPS * dt);
+  }
+
+  // ============================================================================
   // Projectiles, Explosions, Barrels & Supply Crates
   // ============================================================================
 
@@ -2949,7 +3813,8 @@ export class ToxicCommandoSimulation {
       p.y += p.vy * dt;
       p.z += p.vz * dt;
 
-      let impacted = p.ttlSec <= 0 || p.y <= 0.12;
+      const groundY = sampleTerrainHeight(p.x, p.z);
+      let impacted = p.ttlSec <= 0 || p.y <= groundY + 0.12;
 
       if (!impacted) {
         const projLimit = this.world.arenaHalfExtent - 0.25;
@@ -2960,11 +3825,12 @@ export class ToxicCommandoSimulation {
             if (this.blastGateOpen && box.kind === "blast-gate") {
               continue;
             }
-            if (p.y > box.height + 0.25) {
-              continue;
-            }
             const closestX = clamp(p.x, box.minX, box.maxX);
             const closestZ = clamp(p.z, box.minZ, box.maxZ);
+            const boxTopY = sampleTerrainHeight(closestX, closestZ) + box.height;
+            if (p.y > boxTopY + 0.25) {
+              continue;
+            }
             const ddx = p.x - closestX;
             const ddz = p.z - closestZ;
             if (ddx * ddx + ddz * ddz < 0.25 * 0.25) {
@@ -2978,9 +3844,11 @@ export class ToxicCommandoSimulation {
       if (!impacted && p.fromPlayer) {
         for (const enemy of this.enemies) {
           if (!enemy.alive) continue;
+          const enemyBaseY = sampleTerrainHeight(enemy.x, enemy.z);
           if (
             Math.hypot(enemy.x - p.x, enemy.z - p.z) <= enemy.radius + 0.55 &&
-            p.y <= enemy.height + 0.5
+            p.y >= enemyBaseY - 0.25 &&
+            p.y <= enemyBaseY + enemy.height + 0.5
           ) {
             impacted = true;
             break;
@@ -2989,7 +3857,12 @@ export class ToxicCommandoSimulation {
         if (!impacted) {
           for (const nest of this.nests) {
             if (nest.destroyed) continue;
-            if (Math.hypot(nest.x - p.x, nest.z - p.z) <= 2.4 && p.y <= 4.5) {
+            const nestBaseY = sampleTerrainHeight(nest.x, nest.z);
+            if (
+              Math.hypot(nest.x - p.x, nest.z - p.z) <= 2.4 &&
+              p.y >= nestBaseY - 0.25 &&
+              p.y <= nestBaseY + 4.5
+            ) {
               impacted = true;
               break;
             }
@@ -2997,7 +3870,11 @@ export class ToxicCommandoSimulation {
         }
       } else if (!impacted && !p.fromPlayer) {
         const targetRadius = this.player.inVehicle ? 2.2 : 0.8;
-        if (Math.hypot(this.player.x - p.x, this.player.z - p.z) <= targetRadius && p.y <= 2.4) {
+        if (
+          Math.hypot(this.player.x - p.x, this.player.z - p.z) <= targetRadius &&
+          p.y >= this.player.y - 0.25 &&
+          p.y <= this.player.y + 2.4
+        ) {
           impacted = true;
         }
       }
@@ -3011,7 +3888,7 @@ export class ToxicCommandoSimulation {
       if (p.kind === "grenade") {
         this.triggerAreaExplosion(
           p.x,
-          Math.max(0.5, p.y),
+          Math.max(groundY + 0.5, p.y),
           p.z,
           7.5,
           175,
@@ -3022,7 +3899,7 @@ export class ToxicCommandoSimulation {
       } else if (p.kind === "fireball") {
         this.triggerAreaExplosion(
           p.x,
-          Math.max(0.5, p.y),
+          Math.max(groundY + 0.5, p.y),
           p.z,
           7.5,
           180,
@@ -3031,8 +3908,9 @@ export class ToxicCommandoSimulation {
           true,
         );
       } else {
-        // Acid spit impact
-        this.pushExplosionVfx(p.x, Math.max(0.3, p.y), p.z, 2.2, "#5CFF3B");
+        // Acid spit impact + lingering bubbling acid puddle
+        this.pushExplosionVfx(p.x, Math.max(groundY + 0.3, p.y), p.z, 2.2, "#5CFF3B");
+        this.spawnAcidPuddle(p.x, p.z, 2.6);
         const hitDist = Math.hypot(this.player.x - p.x, this.player.z - p.z);
         if (this.player.inVehicle && hitDist <= 3.0) {
           this.damageVehicle(10);
@@ -3049,7 +3927,11 @@ export class ToxicCommandoSimulation {
       return;
     }
     barrel.exploded = true;
-    this.triggerAreaExplosion(barrel.x, 1.0, barrel.z, 8.2, 165, "barrel", "#FF5A1F", true);
+    if (this.mode === "hub" && barrel.hubRespawnSec && barrel.hubRespawnSec > 0) {
+      barrel.respawnTimerSec = barrel.hubRespawnSec;
+    }
+    const barrelY = sampleTerrainHeight(barrel.x, barrel.z) + 1.0;
+    this.triggerAreaExplosion(barrel.x, barrelY, barrel.z, 8.2, 165, "barrel", "#FF5A1F", true);
   }
 
   private triggerAreaExplosion(
@@ -3097,6 +3979,16 @@ export class ToxicCommandoSimulation {
       const gz = this.world.blastGateCenter.z;
       if (Math.hypot(x - gx, z - gz) <= radius + 1.5) {
         this.damageBlastGate(damage * 0.85);
+      }
+    }
+
+    // Knock down Hub Firing Range targets inside blast radius
+    if (this.mode === "hub") {
+      for (const target of this.rangeTargets) {
+        if (target.knockedDown) continue;
+        if (Math.hypot(target.x - x, target.z - z) <= radius + 0.6) {
+          this.hitRangeTarget(target, false);
+        }
       }
     }
 
@@ -3179,6 +4071,11 @@ export class ToxicCommandoSimulation {
       this.vehicle.disabledSec = 0;
     }
 
+    if (!this.lootedCrateIds.has(crate.id)) {
+      this.lootedCrateIds.add(crate.id);
+      this.spareParts += 1;
+    }
+
     this.emit({ type: "pickup-crate" });
   }
 
@@ -3210,12 +4107,14 @@ export class ToxicCommandoSimulation {
 
     if (nest.hp <= 0) {
       nest.destroyed = true;
-      this.triggerAreaExplosion(nest.x, 1.5, nest.z, 7.5, 110, "nest", "#5CFF3B", false);
+      this.spareParts += 1;
+      const nestY = sampleTerrainHeight(nest.x, nest.z) + 1.5;
+      this.triggerAreaExplosion(nest.x, nestY, nest.z, 7.5, 110, "nest", "#5CFF3B", false);
       const remaining = this.nests.length - this.countDestroyedNests();
       if (remaining > 0) {
         this.setRadio(
           "LEON DORSEY",
-          `${nest.label} vaporized! ${String(remaining)} Sludge Nest${remaining === 1 ? "" : "s"} left.`,
+          `${nest.label} vaporized! +1 Spare Part. ${String(remaining)} Sludge Nest${remaining === 1 ? "" : "s"} left.`,
           4.8,
         );
       } else if (this.stage === "nests") {
@@ -3264,22 +4163,29 @@ export class ToxicCommandoSimulation {
     const sprayLen = Math.hypot(rawSprayX, rawSprayZ);
     const sprayX = sprayLen > 0.01 ? rawSprayX / sprayLen : 0;
     const sprayZ = sprayLen > 0.01 ? rawSprayZ / sprayLen : 1;
+    const enemyBaseY = sampleTerrainHeight(enemy.x, enemy.z);
     const burstY =
       hitY !== undefined
-        ? clamp(hitY, 0.35, enemy.height + 0.15)
-        : crit
-          ? enemy.kind === "slob-boss"
-            ? 3.05
-            : enemy.height * 0.82
-          : enemy.kind === "slob-boss"
-            ? 2.1
-            : 1.15;
+        ? clamp(hitY, enemyBaseY + 0.35, enemyBaseY + enemy.height + 0.15)
+        : enemyBaseY +
+          (crit
+            ? enemy.kind === "slob-boss"
+              ? 3.05
+              : enemy.height * 0.82
+            : enemy.kind === "slob-boss"
+              ? 2.1
+              : 1.15);
     const distToPlayer = Math.hypot(enemy.x - this.player.x, enemy.z - this.player.z);
 
     if (enemy.hp <= 0) {
       enemy.hp = 0;
       enemy.alive = false;
       enemy.hitFlashSec = 0;
+      enemy.staggerSec = 0;
+      enemy.staggerPitch = 0;
+      enemy.staggerYaw = 0;
+      enemy.bossAttackKind = "none";
+      enemy.bossAttackTimerSec = 0;
       enemy.deathElapsedSec = 0;
       const isLaunch = enemy.kind !== "slob-boss" && (roadkill || knockback >= 11);
       enemy.deathStyle = isLaunch ? "launch" : "collapse";
@@ -3296,6 +4202,21 @@ export class ToxicCommandoSimulation {
       if (roadkill) this.stats.roadkills += 1;
       if (melee) this.stats.meleeKills += 1;
       this.emit({ type: "enemy-killed", kind: enemy.kind, roadkill });
+
+      // Head-pop crit on lethal headshot
+      if (crit && enemy.kind !== "slob-boss") {
+        enemy.headPopped = true;
+        this.pushBloodBurstVfx(
+          enemy.x,
+          enemyBaseY + enemy.height * 0.88,
+          enemy.z,
+          sprayX * 0.65,
+          0.76,
+          sprayZ * 0.65,
+          1.6,
+          "crimson",
+        );
+      }
 
       // Heavy kill blood burst & persistent ground gore pool
       const killIntensity =
@@ -3344,15 +4265,45 @@ export class ToxicCommandoSimulation {
       }
 
       if (enemy.kind === "nuker") {
-        this.triggerAreaExplosion(enemy.x, 1.1, enemy.z, 5.5, 95, "nuker", "#FF3B1F", true);
+        this.triggerAreaExplosion(
+          enemy.x,
+          enemyBaseY + 1.1,
+          enemy.z,
+          5.5,
+          95,
+          "nuker",
+          "#FF3B1F",
+          true,
+        );
+      } else if (enemy.kind === "spitter") {
+        this.spawnAcidPuddle(enemy.x, enemy.z, 2.4);
       } else if (enemy.kind === "slob-boss" && this.stage === "boss") {
-        this.triggerAreaExplosion(enemy.x, 2.0, enemy.z, 9.0, 140, "nest", "#FF1E26", false);
+        this.triggerAreaExplosion(
+          enemy.x,
+          enemyBaseY + 2.0,
+          enemy.z,
+          9.0,
+          140,
+          "nest",
+          "#FF1E26",
+          false,
+        );
         this.triggerExtractionPhase();
       }
       return false;
     }
 
     if (!silentHit) {
+      // Directional hit stagger for regular zombies so gunshots feel weighty
+      if (enemy.kind !== "slob-boss") {
+        const staggerDur = crit || melee || isShotgun ? 0.34 : 0.24;
+        enemy.staggerSec = Math.max(enemy.staggerSec, staggerDur);
+        const fwdDot = Math.sin(enemy.yaw) * sprayX + Math.cos(enemy.yaw) * sprayZ;
+        const rightDot = Math.cos(enemy.yaw) * sprayX - Math.sin(enemy.yaw) * sprayZ;
+        enemy.staggerPitch = clamp(fwdDot * 0.42, -0.45, 0.45);
+        enemy.staggerYaw = clamp(rightDot * 0.38, -0.42, 0.42);
+      }
+
       const hitIntensity =
         melee || roadkill || isShotgun || (crit && enemy.kind === "slob-boss")
           ? 1.45
@@ -3408,6 +4359,8 @@ export class ToxicCommandoSimulation {
   }
 
   private stepNestsAndSpawners(dt: number): void {
+    const op = OPERATION_SPECS[this.operationId];
+
     if (this.stage === "nests") {
       for (const nest of this.nests) {
         if (nest.destroyed) continue;
@@ -3423,19 +4376,33 @@ export class ToxicCommandoSimulation {
         if (dist > 58) continue;
         nest.spawnTimerSec -= dt;
         if (nest.spawnTimerSec <= 0) {
-          nest.spawnTimerSec = 7.5;
-          this.spawnHordeAround(nest.x, nest.z, 3, true);
+          nest.spawnTimerSec = 7.5 / op.swarmMult;
+          this.spawnHordeAround(nest.x, nest.z, Math.max(2, Math.round(3 * op.swarmMult)), true);
         }
       }
       return;
     }
 
     if (this.stage === "boss") {
+      if (this.blitzWaveTimerSec > 0) {
+        this.blitzWaveTimerSec = Math.max(0, this.blitzWaveTimerSec - dt);
+        this.blitzSpawnPulseSec -= dt;
+        if (this.blitzSpawnPulseSec <= 0) {
+          this.blitzSpawnPulseSec = 4.2;
+          const side = this.nextRandom() > 0.5 ? 14 : -14;
+          this.spawnHordeAround(side, 56, Math.round(4 * op.swarmMult), true);
+        }
+        if (this.blitzWaveTimerSec === 0) {
+          this.spawnSlobBossAt(0, 62);
+        }
+        return;
+      }
+
       this.bossWaveTimerSec -= dt;
       if (this.bossWaveTimerSec <= 0) {
-        this.bossWaveTimerSec = 7.0;
+        this.bossWaveTimerSec = 7.0 / op.swarmMult;
         const side = this.nextRandom() > 0.5 ? 16 : -16;
-        this.spawnHordeAround(side, 64, 3, true);
+        this.spawnHordeAround(side, 64, Math.max(2, Math.round(3 * op.swarmMult)), true);
       }
       return;
     }
@@ -3443,20 +4410,60 @@ export class ToxicCommandoSimulation {
     // Extraction holdout wave pressure
     this.extractionWaveTimerSec -= dt;
     if (this.extractionWaveTimerSec <= 0) {
-      this.extractionWaveTimerSec = 5.0;
+      this.extractionWaveTimerSec = 5.0 / op.swarmMult;
       const angle = this.nextRandom() * Math.PI * 2;
       const sx = this.world.extractionCenter.x + Math.cos(angle) * 22;
       const sz = clamp(this.world.extractionCenter.z + Math.sin(angle) * 22, 46, 86);
-      this.spawnHordeAround(sx, sz, 4, true);
+      this.spawnHordeAround(sx, sz, Math.max(3, Math.round(4 * op.swarmMult)), true);
     }
   }
 
+  private isSlowedByBarbedWire(x: number, z: number): boolean {
+    for (const fort of this.fortifications) {
+      if (!fort.built || fort.kind !== "barbed-wire") continue;
+      if (Math.hypot(x - fort.x, z - fort.z) <= BARBED_WIRE_RADIUS) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private stepEnemies(dt: number): void {
+    const op = OPERATION_SPECS[this.operationId];
+
+    // Periodic rate-limited zombie vocals (~every 2.2-3.8s when alive zombies are within 30m)
+    this.zombieVocalTimerSec -= dt;
+    if (this.zombieVocalTimerSec <= 0) {
+      let nearestVocal: EnemySimState | null = null;
+      let nearestDist = 30;
+      for (const enemy of this.enemies) {
+        if (!enemy.alive) continue;
+        const d = Math.hypot(enemy.x - this.player.x, enemy.z - this.player.z);
+        if (d <= nearestDist) {
+          nearestDist = d;
+          nearestVocal = enemy;
+        }
+      }
+      if (nearestVocal) {
+        this.emit({ type: "zombie-vocal", kind: nearestVocal.kind });
+        this.zombieVocalTimerSec = 2.2 + this.nextRandom() * 1.6;
+      } else {
+        this.zombieVocalTimerSec = 1.0;
+      }
+    }
+
     for (let i = this.enemies.length - 1; i >= 0; i -= 1) {
       const enemy = this.enemies[i];
       if (!enemy) continue;
 
       enemy.hitFlashSec = Math.max(0, enemy.hitFlashSec - dt);
+      if (enemy.staggerSec > 0) {
+        enemy.staggerSec = Math.max(0, enemy.staggerSec - dt);
+        if (enemy.staggerSec === 0) {
+          enemy.staggerPitch = 0;
+          enemy.staggerYaw = 0;
+        }
+      }
 
       if (!enemy.alive) {
         enemy.deathElapsedSec += dt;
@@ -3479,12 +4486,14 @@ export class ToxicCommandoSimulation {
           );
           enemy.x = resolved.x;
           enemy.z = resolved.z;
+          enemy.y = sampleTerrainHeight(enemy.x, enemy.z);
           const damp = Math.max(0, 1 - dt * (enemy.deathStyle === "launch" ? 3.5 : 7.5));
           enemy.vx *= damp;
           enemy.vz *= damp;
         } else {
           enemy.vx = 0;
           enemy.vz = 0;
+          enemy.y = sampleTerrainHeight(enemy.x, enemy.z);
         }
         if (enemy.ragdollSec <= 0) {
           this.enemies.splice(i, 1);
@@ -3504,12 +4513,48 @@ export class ToxicCommandoSimulation {
       const dx = this.player.x - enemy.x;
       const dz = this.player.z - enemy.z;
       const dist = Math.hypot(dx, dz);
+
+      // Slob Boss telegraphed special attack state machine (Ground Slam & Bull Rush Charge)
+      if (enemy.kind === "slob-boss") {
+        if (enemy.bossAttackKind !== "none") {
+          this.stepSlobBossSpecialAttack(enemy, dt, dx, dz, dist, op.enemySpeedMult);
+          continue;
+        }
+        this.bossSpecialCooldownSec -= dt;
+        if (this.bossSpecialCooldownSec <= 0) {
+          if (dist <= 9.0) {
+            enemy.bossAttackKind = "slam-windup";
+            enemy.bossAttackTimerSec = BOSS_SLAM_WINDUP_SEC;
+            this.bossSpecialCooldownSec = 7.5;
+            enemy.yaw = Math.atan2(dx, dz);
+            this.emit({ type: "boss-attack", kind: "slam-windup" });
+            continue;
+          }
+          if (dist <= 28.0) {
+            const invD = 1 / Math.max(0.01, dist);
+            enemy.bossAttackKind = "charge-windup";
+            enemy.bossAttackTimerSec = BOSS_CHARGE_WINDUP_SEC;
+            enemy.bossChargeDirX = dx * invD;
+            enemy.bossChargeDirZ = dz * invD;
+            enemy.yaw = Math.atan2(enemy.bossChargeDirX, enemy.bossChargeDirZ);
+            this.bossSpecialCooldownSec = 8.0;
+            this.emit({ type: "boss-attack", kind: "charge-roar" });
+            continue;
+          }
+        }
+      }
+
       enemy.yaw = Math.atan2(dx, dz);
 
       const slowedByBarricade =
         this.barricade.active &&
         Math.hypot(enemy.x - this.barricade.x, enemy.z - this.barricade.z) <= BARRICADE_RADIUS;
-      const moveSpeed = spec.speed * (slowedByBarricade ? 0.35 : 1);
+      const slowedByWire = this.isSlowedByBarbedWire(enemy.x, enemy.z);
+      const slowMult =
+        (slowedByBarricade ? 0.35 : 1) *
+        (slowedByWire ? 0.45 : 1) *
+        (enemy.staggerSec > 0 ? 0.35 : 1);
+      const moveSpeed = spec.speed * op.enemySpeedMult * slowMult;
 
       const stopDist = enemy.kind === "spitter" ? 13 : spec.attackRange * 0.85;
       if (dist > stopDist && dist > 0.01) {
@@ -3538,6 +4583,7 @@ export class ToxicCommandoSimulation {
         enemy.x = resolved.x;
         enemy.z = resolved.z;
       }
+      enemy.y = sampleTerrainHeight(enemy.x, enemy.z);
 
       enemy.vx *= Math.max(0, 1 - dt * 6);
       enemy.vz *= Math.max(0, 1 - dt * 6);
@@ -3552,7 +4598,7 @@ export class ToxicCommandoSimulation {
           this.spawnProjectile({
             kind: "acid-spit",
             x: enemy.x + dx * invDist * 0.7,
-            y: 1.45,
+            y: enemy.y + 1.45,
             z: enemy.z + dz * invDist * 0.7,
             vx: dx * invDist * 19,
             vy: 1.8,
@@ -3573,7 +4619,7 @@ export class ToxicCommandoSimulation {
           const speed = 21;
           const flightSec = Math.max(0.2, (dist - 1.4) / speed);
           const targetY = this.player.y + 1.2;
-          const launchY = 2.8;
+          const launchY = enemy.y + 2.8;
           const ballisticVy = clamp(
             (targetY - launchY + 0.5 * 4.5 * flightSec * flightSec) / flightSec,
             -8,
@@ -3605,9 +4651,18 @@ export class ToxicCommandoSimulation {
           enemy.deathDurationSec = 0.52;
           enemy.deathFallDir = enemy.id % 2 === 0 ? -1 : 1;
           enemy.ragdollSec = CORPSE_LIFETIME_SEC;
-          this.pushBloodBurstVfx(enemy.x, 1.1, enemy.z, 0, 0.7, 0.7, 1.5, "molten");
+          this.pushBloodBurstVfx(enemy.x, enemy.y + 1.1, enemy.z, 0, 0.7, 0.7, 1.5, "molten");
           this.pushBloodDecalVfx(enemy.x, enemy.z, 1.4, "molten");
-          this.triggerAreaExplosion(enemy.x, 1.1, enemy.z, 5.5, 95, "nuker", "#FF3B1F", true);
+          this.triggerAreaExplosion(
+            enemy.x,
+            enemy.y + 1.1,
+            enemy.z,
+            5.5,
+            95,
+            "nuker",
+            "#FF3B1F",
+            true,
+          );
           continue;
         }
         enemy.attackCooldownSec = spec.attackCooldownSec;
@@ -3645,6 +4700,7 @@ export class ToxicCommandoSimulation {
         );
         a.x = aRes.x;
         a.z = aRes.z;
+        a.y = sampleTerrainHeight(a.x, a.z);
         const bRes = resolveCircleWorldCollisions(
           this.world,
           this.blastGateOpen,
@@ -3655,7 +4711,118 @@ export class ToxicCommandoSimulation {
         );
         b.x = bRes.x;
         b.z = bRes.z;
+        b.y = sampleTerrainHeight(b.x, b.z);
       }
+    }
+  }
+
+  private stepSlobBossSpecialAttack(
+    enemy: EnemySimState,
+    dt: number,
+    dx: number,
+    dz: number,
+    dist: number,
+    speedMult: number,
+  ): void {
+    enemy.vx *= Math.max(0, 1 - dt * 8);
+    enemy.vz *= Math.max(0, 1 - dt * 8);
+
+    if (enemy.bossAttackKind === "slam-windup") {
+      enemy.yaw = Math.atan2(dx, dz);
+      enemy.bossAttackTimerSec -= dt;
+      if (enemy.bossAttackTimerSec <= 0) {
+        this.pushExplosionVfx(enemy.x, enemy.y + 0.6, enemy.z, BOSS_SLAM_RADIUS, "#FF2B3A");
+        this.emit({ type: "boss-attack", kind: "slam-impact" });
+        const reach = BOSS_SLAM_RADIUS + (this.player.inVehicle ? 1.5 : 0);
+        if (dist <= reach) {
+          if (this.player.inVehicle) {
+            this.damageVehicle(22);
+          } else {
+            this.damagePlayer(32, true);
+          }
+        }
+        for (const barrel of this.barrels) {
+          if (barrel.exploded) continue;
+          if (Math.hypot(barrel.x - enemy.x, barrel.z - enemy.z) <= BOSS_SLAM_RADIUS) {
+            this.detonateBarrel(barrel);
+          }
+        }
+        enemy.bossAttackKind = "slam-recover";
+        enemy.bossAttackTimerSec = BOSS_SLAM_RECOVER_SEC;
+      }
+      return;
+    }
+
+    if (enemy.bossAttackKind === "slam-recover" || enemy.bossAttackKind === "charge-stun") {
+      enemy.bossAttackTimerSec -= dt;
+      if (enemy.bossAttackTimerSec <= 0) {
+        enemy.bossAttackKind = "none";
+        enemy.bossAttackTimerSec = 0;
+      }
+      return;
+    }
+
+    if (enemy.bossAttackKind === "charge-windup") {
+      if (dist > 0.01) {
+        const invD = 1 / dist;
+        enemy.bossChargeDirX = dx * invD;
+        enemy.bossChargeDirZ = dz * invD;
+        enemy.yaw = Math.atan2(enemy.bossChargeDirX, enemy.bossChargeDirZ);
+      }
+      enemy.bossAttackTimerSec -= dt;
+      if (enemy.bossAttackTimerSec <= 0) {
+        enemy.bossAttackKind = "charge-rush";
+        enemy.bossAttackTimerSec = BOSS_CHARGE_RUSH_SEC;
+      }
+      return;
+    }
+
+    // "charge-rush": high-speed dash along (bossChargeDirX, bossChargeDirZ)
+    const chargeSpeed = BOSS_CHARGE_SPEED * speedMult;
+    enemy.yaw = Math.atan2(enemy.bossChargeDirX, enemy.bossChargeDirZ);
+    const nextX = enemy.x + enemy.bossChargeDirX * chargeSpeed * dt;
+    const nextZ = enemy.z + enemy.bossChargeDirZ * chargeSpeed * dt;
+    const resolved = resolveCircleWorldCollisions(
+      this.world,
+      this.blastGateOpen,
+      nextX,
+      nextZ,
+      enemy.radius,
+      this.collisionScratch,
+    );
+    enemy.x = resolved.x;
+    enemy.z = resolved.z;
+    enemy.y = sampleTerrainHeight(enemy.x, enemy.z);
+    enemy.walkPhase += dt * chargeSpeed * 1.4;
+
+    const hitBarricade =
+      this.barricade.active &&
+      Math.hypot(enemy.x - this.barricade.x, enemy.z - this.barricade.z) <= enemy.radius + 1.1;
+
+    if (resolved.collided || hitBarricade) {
+      enemy.bossAttackKind = "charge-stun";
+      enemy.bossAttackTimerSec = BOSS_CHARGE_STUN_SEC;
+      this.pushExplosionVfx(enemy.x, enemy.y + 1.4, enemy.z, 4.5, "#FFB84D");
+      this.emit({ type: "boss-attack", kind: "charge-crash" });
+      return;
+    }
+
+    const curDist = Math.hypot(this.player.x - enemy.x, this.player.z - enemy.z);
+    if (curDist <= enemy.radius + (this.player.inVehicle ? 2.1 : 1.0)) {
+      if (this.player.inVehicle) {
+        this.damageVehicle(28);
+      } else {
+        this.damagePlayer(34, true);
+      }
+      enemy.bossAttackKind = "slam-recover";
+      enemy.bossAttackTimerSec = 0.7;
+      return;
+    }
+
+    enemy.bossAttackTimerSec -= dt;
+    if (enemy.bossAttackTimerSec <= 0) {
+      enemy.bossAttackKind = "slam-recover";
+      enemy.bossAttackTimerSec = 0.6;
     }
   }
 
@@ -3689,18 +4856,20 @@ export class ToxicCommandoSimulation {
 
   private spawnEnemy(kind: EnemyKind, rawX: number, rawZ: number): EnemySimState {
     const spec = ENEMY_SPECS[kind];
+    const hpMult = OPERATION_SPECS[this.operationId].enemyHpMult;
+    const scaledHp = Math.round(spec.hp * hpMult);
     const resolved = this.resolveDynamicCollisions(rawX, rawZ, spec.radius, true, true, true);
     const enemy: EnemySimState = {
       id: this.nextEntityId++,
       kind,
       x: resolved.x,
-      y: 0,
+      y: sampleTerrainHeight(resolved.x, resolved.z),
       z: resolved.z,
       vx: 0,
       vz: 0,
       yaw: Math.atan2(this.player.x - resolved.x, this.player.z - resolved.z),
-      hp: spec.hp,
-      maxHp: spec.hp,
+      hp: scaledHp,
+      maxHp: scaledHp,
       radius: spec.radius,
       height: spec.height,
       attackCooldownSec: 0.4,
@@ -3712,6 +4881,14 @@ export class ToxicCommandoSimulation {
       deathDurationSec: 0.52,
       deathStyle: "collapse",
       deathFallDir: 1,
+      staggerSec: 0,
+      staggerPitch: 0,
+      staggerYaw: 0,
+      headPopped: false,
+      bossAttackKind: "none",
+      bossAttackTimerSec: 0,
+      bossChargeDirX: 0,
+      bossChargeDirZ: 1,
       alive: true,
     };
     this.enemies.push(enemy);
@@ -3911,7 +5088,12 @@ export class ToxicCommandoSimulation {
       ? `Chopper inbound — ${String(Math.ceil(this.extractionRemainingSec))}s remaining`
       : "Get inside the Extraction Helipad ring!";
 
-    if (this.stage === "nests") {
+    if (this.mode === "hub") {
+      targetX = this.world.hubStations.barracks.x;
+      targetZ = this.world.hubStations.barracks.z;
+      title = "OUTPOST CAMP // HUB";
+      detail = "Test weapons on the Firing Range or open Barracks Mission Terminal";
+    } else if (this.stage === "nests") {
       let nearestNest: NestSimState | null = null;
       let bestDist = Infinity;
       for (const nest of this.nests) {
@@ -3940,11 +5122,18 @@ export class ToxicCommandoSimulation {
         }
       }
     } else if (this.stage === "boss") {
-      const boss = this.findActiveBoss();
-      targetX = boss ? boss.x : 0;
-      targetZ = boss ? boss.z : 70;
-      title = "SLAY THE SLOB ABOMINATION";
-      detail = "Shoot the glowing crimson shoulder pustules for 2.5× CRIT";
+      if (this.blitzWaveTimerSec > 0) {
+        targetX = 0;
+        targetZ = 62;
+        title = "SLOB BLITZ // MEGA-WAVE";
+        detail = `Mutated Slob incoming in ${String(Math.ceil(this.blitzWaveTimerSec))}s — fortify Helipad!`;
+      } else {
+        const boss = this.findActiveBoss();
+        targetX = boss ? boss.x : 0;
+        targetZ = boss ? boss.z : 70;
+        title = "SLAY THE SLOB ABOMINATION";
+        detail = "Shoot the glowing crimson shoulder pustules for 2.5× CRIT";
+      }
     }
 
     const dx = targetX - this.player.x;
@@ -3962,6 +5151,23 @@ export class ToxicCommandoSimulation {
   }
 
   private computeContextPrompt(winchCandidate: WinchAnchorDef | null): ContextPrompt | null {
+    if (this.mode === "hub") {
+      const station = this.findActiveHubStation();
+      if (station === "barracks") {
+        return { kind: "hub-barracks", label: "Open Barracks Mission Terminal" };
+      }
+      if (station === "locker") {
+        return { kind: "hub-locker", label: "Open Class Locker" };
+      }
+      if (station === "ammo") {
+        return { kind: "hub-ammo", label: "Refill Range Ammo & Grenades" };
+      }
+      if (station === "maverick") {
+        return { kind: "hub-maverick", label: "Inspect / Rev Maverick 4x4" };
+      }
+      return null;
+    }
+
     if (this.mode !== "playing") {
       return null;
     }
@@ -3998,6 +5204,18 @@ export class ToxicCommandoSimulation {
       if (this.canBoardVehicle()) {
         return { kind: "enter-vehicle", label: "ENTER MAVERICK 4x4" };
       }
+    }
+
+    const nearbyFort = this.findNearbyBuildableFortification(
+      this.player.x,
+      this.player.z,
+      FORTIFICATION_BUILD_RADIUS,
+    );
+    if (nearbyFort) {
+      return {
+        kind: "build-fortification",
+        label: `BUILD ${nearbyFort.label.toUpperCase()} (${String(nearbyFort.cost)} PARTS)`,
+      };
     }
 
     if (this.findNearbyAvailableCrate(this.player.x, this.player.z, 3.8)) {

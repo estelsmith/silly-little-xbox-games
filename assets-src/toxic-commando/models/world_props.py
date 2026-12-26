@@ -25,10 +25,19 @@ Variants (via params["variant"]):
 from __future__ import annotations
 
 import math
+import os
+import sys
 from typing import Any
 
 import bmesh
+import numpy as np
 from mathutils import Euler, Matrix, Vector
+
+_THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
+
+import _pbr_textures as pbr
 
 
 def srgb_to_linear(c: float) -> float:
@@ -76,8 +85,26 @@ def new_mesh_object(
     mat: Any,
     *,
     smooth_angle_deg: float | None = 42.0,
+    uv_mode: str = "none",
+    uv_scale: float = 1.0,
+    uv_axis: str = "Z",
+    uv_scale_u: float = 1.0,
+    uv_scale_v: float = 1.0,
+    uv_z_min: float = 0.0,
+    uv_z_max: float = 1.0,
 ) -> Any:
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    if uv_mode == "box":
+        pbr.apply_box_uvs(bm, scale=uv_scale)
+    elif uv_mode == "cylindrical":
+        pbr.apply_cylindrical_uvs(
+            bm,
+            axis=uv_axis,
+            scale_u=uv_scale_u,
+            scale_v=uv_scale_v,
+            z_min=uv_z_min,
+            z_max=uv_z_max,
+        )
     if smooth_angle_deg is not None:
         thresh = math.radians(smooth_angle_deg)
         sharp_edges = [
@@ -388,28 +415,63 @@ def build_sludge_nest(bpy: Any) -> None:
     """Organic gnarled knotted obsidian-sludge tendrils arching over a dark crater mound with
     ribbed root buttresses, jagged black sludge crystals, and a pulsating bioluminescent
     toxic-green & crimson inner biomass core."""
-    # 6 materials (<= 8 budget)
-    mat_mound = make_material(bpy, "SludgeCraterObsidian", "#15181C", roughness=0.22, metallic=0.24)
-    mat_tendril = make_material(bpy, "SludgeTendrilBark", "#2D363F", roughness=0.40, metallic=0.28)
-    mat_crystal = make_material(bpy, "SludgeObsidianCrystal", "#1B232B", roughness=0.14, metallic=0.48)
-    mat_flesh = make_material(bpy, "SludgeWetBiomass", "#2B1920", roughness=0.24, metallic=0.06)
-    mat_toxic = make_material(
-        bpy,
-        "SludgeToxicCore",
-        "#2EE61A",
-        roughness=0.18,
-        metallic=0.0,
-        emission_hex="#3CFF26",
-        emission_strength=2.2,
+    # 6 materials (<= 8 budget) with wet obsidian-vein & organic pustule UV-PBR textures
+    mound_alb, _, _ = pbr.gen_obsidian_vein_maps(
+        size=256, seed=61, vein_color=(0.75, 0.09, 0.10)
     )
-    mat_crimson = make_material(
-        bpy,
-        "SludgeCrimsonPustule",
-        "#D41634",
-        roughness=0.18,
+    mat_mound = pbr.make_pbr_textured_material(
+        "SludgeCraterObsidian",
+        mound_alb,
+        metallic=0.24,
+        roughness=0.24,
+        jpeg_quality=76,
+    )
+    tendril_alb, _, tendril_bump = pbr.gen_obsidian_vein_maps(
+        size=256, seed=62, vein_color=(0.24, 0.72, 0.16)
+    )
+    mat_tendril = pbr.make_pbr_textured_material(
+        "SludgeTendrilBark",
+        tendril_alb,
+        bump_map=tendril_bump,
+        bump_strength=0.38,
+        metallic=0.28,
+        roughness=0.38,
+        jpeg_quality=76,
+    )
+    mat_crystal = make_material(bpy, "SludgeObsidianCrystal", "#1B232B", roughness=0.14, metallic=0.48)
+    flesh_alb, _, _ = pbr.gen_organic_pustule_maps(
+        size=256, seed=85, core=(0.36, 0.10, 0.14), dark=(0.12, 0.05, 0.07)
+    )
+    mat_flesh = pbr.make_pbr_textured_material(
+        "SludgeWetBiomass",
+        flesh_alb,
+        metallic=0.06,
+        roughness=0.24,
+        jpeg_quality=78,
+    )
+    toxic_alb, _, _ = pbr.gen_organic_pustule_maps(
+        size=256, seed=82, core=(0.22, 0.94, 0.16), dark=(0.06, 0.24, 0.05)
+    )
+    mat_toxic = pbr.make_pbr_textured_material(
+        "SludgeToxicCore",
+        toxic_alb,
         metallic=0.0,
-        emission_hex="#FF1E3C",
-        emission_strength=2.1,
+        roughness=0.18,
+        emission_color=(0.22, 0.96, 0.15),
+        emission_strength=1.85,
+        jpeg_quality=78,
+    )
+    crimson_alb, _, _ = pbr.gen_organic_pustule_maps(
+        size=256, seed=81, core=(0.92, 0.12, 0.16), dark=(0.24, 0.02, 0.04)
+    )
+    mat_crimson = pbr.make_pbr_textured_material(
+        "SludgeCrimsonPustule",
+        crimson_alb,
+        metallic=0.0,
+        roughness=0.18,
+        emission_color=(0.94, 0.12, 0.22),
+        emission_strength=1.80,
+        jpeg_quality=78,
     )
 
     # --- 1. Dark Glossy Sludge Crater Mound + 8 Ribbed Root Buttresses seated at z=0 ---
@@ -442,7 +504,9 @@ def build_sludge_nest(bpy: Any) -> None:
             ridge_freq=3,
             phase=i * 0.9,
         )
-    new_mesh_object(bpy, "SludgeCraterMound", bm_mound, mat_mound, smooth_angle_deg=65.0)
+    new_mesh_object(
+        bpy, "SludgeCraterMound", bm_mound, mat_mound, smooth_angle_deg=65.0, uv_mode="box", uv_scale=0.35
+    )
 
     # --- 2. Six Colossal Knotted Helical Obsidian Tendrils Arching Overhead ---
     bm_tendril = bmesh.new()
@@ -494,7 +558,9 @@ def build_sludge_nest(bpy: Any) -> None:
             knot_pts.append((math.cos(a) * r, math.sin(a) * r, z))
         add_swept_tube(bm_tendril, knot_pts, [0.14, 0.12, 0.10, 0.08, 0.055, 0.025], segments=7)
 
-    new_mesh_object(bpy, "SludgeGnarledTendrils", bm_tendril, mat_tendril, smooth_angle_deg=60.0)
+    new_mesh_object(
+        bpy, "SludgeGnarledTendrils", bm_tendril, mat_tendril, smooth_angle_deg=60.0, uv_mode="box", uv_scale=0.40
+    )
 
     # --- 3. Jagged Black Obsidian Sludge Crystals Thrusting from Crater Rim ---
     bm_crystal = bmesh.new()
@@ -538,7 +604,9 @@ def build_sludge_nest(bpy: Any) -> None:
             [0.14, 0.11, 0.06],
             segments=6,
         )
-    new_mesh_object(bpy, "SludgeBiomassBase", bm_flesh, mat_flesh, smooth_angle_deg=70.0)
+    new_mesh_object(
+        bpy, "SludgeBiomassBase", bm_flesh, mat_flesh, smooth_angle_deg=70.0, uv_mode="box", uv_scale=0.65
+    )
 
     # --- 5. Pulsating Bioluminescent Toxic-Green Central Egg Core & Ooze Channels ---
     bm_toxic = bmesh.new()
@@ -564,7 +632,9 @@ def build_sludge_nest(bpy: Any) -> None:
             (ca * 2.50, sa * 2.50, 0.06),
         ]
         add_swept_tube(bm_toxic, ooze_pts, [0.16, 0.14, 0.11, 0.05], segments=6)
-    new_mesh_object(bpy, "SludgeToxicCore", bm_toxic, mat_toxic, smooth_angle_deg=70.0)
+    new_mesh_object(
+        bpy, "SludgeToxicCore", bm_toxic, mat_toxic, smooth_angle_deg=70.0, uv_mode="box", uv_scale=0.75
+    )
 
     # --- 6. Glowing Crimson Corruption Pustule Clusters Anchored Tightly on Core & Tendrils ---
     bm_crimson = bmesh.new()
@@ -592,7 +662,9 @@ def build_sludge_nest(bpy: Any) -> None:
             wobble_amp=0.07,
             wobble_seed=float(idx) * 2.1,
         )
-    new_mesh_object(bpy, "SludgeCrimsonPustules", bm_crimson, mat_crimson, smooth_angle_deg=70.0)
+    new_mesh_object(
+        bpy, "SludgeCrimsonPustules", bm_crimson, mat_crimson, smooth_angle_deg=70.0, uv_mode="box", uv_scale=1.2
+    )
 
 
 # ==============================================================================
@@ -655,15 +727,71 @@ def add_pine_bough_frond(
         merge_tmp(bm, tmp)
 
 
+def gen_conifer_needle_maps(
+    size: int = 256,
+    seed: int = 103,
+    deep: tuple[float, float, float] = (0.07, 0.14, 0.11),
+    tip: tuple[float, float, float] = (0.16, 0.26, 0.20),
+) -> tuple[Any, Any]:
+    """Deterministic mottled Pacific Northwest conifer needle albedo + bump via pbr.gen_fbm."""
+    coarse = pbr.gen_fbm(size, seed, octaves=4, base_freq=6)
+    fine = pbr.gen_fbm(size, seed + 17, octaves=4, base_freq=22)
+    yy = np.linspace(0.0, 24.0 * math.pi, size, dtype=np.float32)[:, None]
+    xx = np.linspace(0.0, 10.0 * math.pi, size, dtype=np.float32)[None, :]
+    streaks = 0.5 + 0.5 * np.sin(yy + xx * 0.6 + fine * 5.0)
+    mix = np.clip(0.55 * coarse + 0.30 * fine + 0.15 * streaks, 0.0, 1.0)
+    albedo = np.empty((size, size, 3), dtype=np.float32)
+    for c in range(3):
+        albedo[:, :, c] = np.clip(deep[c] + (tip[c] - deep[c]) * mix, 0.0, 1.0)
+    bump = np.clip(0.50 * fine + 0.35 * streaks + 0.15 * coarse, 0.0, 1.0).astype(np.float32)
+    return albedo, bump
+
+
 def build_dead_pine(bpy: Any) -> None:
     """Realistic Pacific Northwest weathered forest conifer: tapered ridged/gnarled bark trunk
     with root flare, crooked bare lower dead snag limbs, and multi-layered organic drooping
     dark-evergreen bough clusters (7.2m)."""
-    # 4 materials (<= 5 budget)
-    mat_bark = make_material(bpy, "DeadPineBarkDark", "#2E251F", roughness=0.90, metallic=0.02)
-    mat_snag = make_material(bpy, "DeadPineDeadwood", "#473D35", roughness=0.86, metallic=0.02)
-    mat_deep = make_material(bpy, "DeadPineNeedleDeep", "#1B2E26", roughness=0.78, metallic=0.02)
-    mat_frost = make_material(bpy, "DeadPineNeedleFrost", "#2D473B", roughness=0.74, metallic=0.02)
+    # 4 materials (<= 5 budget) with mossy bark & Pacific Northwest conifer needle UV-PBR textures
+    bark_alb, _, bark_bump = pbr.gen_bark_maps(size=256, seed=101, moss=0.38)
+    mat_bark = pbr.make_pbr_textured_material(
+        "DeadPineBarkDark",
+        bark_alb,
+        bump_map=bark_bump,
+        bump_strength=0.45,
+        metallic=0.02,
+        roughness=0.90,
+        jpeg_quality=80,
+    )
+    snag_alb, _, _ = pbr.gen_bark_maps(size=256, seed=102, moss=0.14)
+    mat_snag = pbr.make_pbr_textured_material(
+        "DeadPineDeadwood",
+        snag_alb,
+        metallic=0.02,
+        roughness=0.86,
+        jpeg_quality=78,
+    )
+    deep_alb, deep_bump = gen_conifer_needle_maps(
+        size=256, seed=103, deep=(0.06, 0.13, 0.10), tip=(0.15, 0.25, 0.19)
+    )
+    mat_deep = pbr.make_pbr_textured_material(
+        "DeadPineNeedleDeep",
+        deep_alb,
+        bump_map=deep_bump,
+        bump_strength=0.36,
+        metallic=0.02,
+        roughness=0.78,
+        jpeg_quality=78,
+    )
+    frost_alb, _ = gen_conifer_needle_maps(
+        size=256, seed=104, deep=(0.11, 0.20, 0.16), tip=(0.24, 0.35, 0.28)
+    )
+    mat_frost = pbr.make_pbr_textured_material(
+        "DeadPineNeedleFrost",
+        frost_alb,
+        metallic=0.02,
+        roughness=0.74,
+        jpeg_quality=78,
+    )
 
     # --- 1. Ridged Gnarled Tapered Bark Trunk & 5 Splayed Root Flares seated at z=0 ---
     bm_bark = bmesh.new()
@@ -696,7 +824,19 @@ def build_dead_pine(bpy: Any) -> None:
             (ca * 0.76, sa * 0.76, 0.04),
         ]
         add_swept_tube(bm_bark, root_pts, [0.16, 0.11, 0.045], segments=7)
-    new_mesh_object(bpy, "DeadPineTrunk", bm_bark, mat_bark, smooth_angle_deg=55.0)
+    new_mesh_object(
+        bpy,
+        "DeadPineTrunk",
+        bm_bark,
+        mat_bark,
+        smooth_angle_deg=55.0,
+        uv_mode="cylindrical",
+        uv_axis="Z",
+        uv_scale_u=2.0,
+        uv_scale_v=3.0,
+        uv_z_min=0.0,
+        uv_z_max=7.2,
+    )
 
     # --- 2. Crooked Bare Lower Dead Snag Limbs & Exposed Bough Skeleton ---
     bm_snag = bmesh.new()
@@ -712,7 +852,9 @@ def build_dead_pine(bpy: Any) -> None:
     ]
     for pts, rads in snag_chains:
         add_swept_tube(bm_snag, pts, rads, segments=6)
-    new_mesh_object(bpy, "DeadPineSnagLimbs", bm_snag, mat_snag, smooth_angle_deg=50.0)
+    new_mesh_object(
+        bpy, "DeadPineSnagLimbs", bm_snag, mat_snag, smooth_angle_deg=50.0, uv_mode="box", uv_scale=1.1
+    )
 
     # --- 3. Multi-Layered Organic Drooping Lower & Mid Evergreen Bough Clusters ---
     bm_deep = bmesh.new()
@@ -727,7 +869,9 @@ def build_dead_pine(bpy: Any) -> None:
             var = 0.86 + 0.24 * ((k * 3) % 4) / 3.0
             root = Vector((tx + math.cos(ang) * 0.12, ty + math.sin(ang) * 0.12, zc + 0.12 * math.cos(k * 1.9)))
             add_pine_bough_frond(bm_deep, root, ang, blen * var, bwid * var, droop * var, thick)
-    new_mesh_object(bpy, "DeadPineDeepBoughs", bm_deep, mat_deep, smooth_angle_deg=52.0)
+    new_mesh_object(
+        bpy, "DeadPineDeepBoughs", bm_deep, mat_deep, smooth_angle_deg=52.0, uv_mode="box", uv_scale=0.85
+    )
 
     # --- 4. Upper Frosted Twilight-Pine Bough Clusters & Ragged Spire Crown ---
     bm_frost = bmesh.new()
@@ -751,7 +895,9 @@ def build_dead_pine(bpy: Any) -> None:
         ridge_amp=0.20,
         ridge_freq=3,
     )
-    new_mesh_object(bpy, "DeadPineUpperBoughs", bm_frost, mat_frost, smooth_angle_deg=52.0)
+    new_mesh_object(
+        bpy, "DeadPineUpperBoughs", bm_frost, mat_frost, smooth_angle_deg=52.0, uv_mode="box", uv_scale=0.95
+    )
 
 
 # ==============================================================================
@@ -763,11 +909,49 @@ def build_winch_pylon(bpy: Any) -> None:
     """Chamfered reinforced concrete plinth with anchor bolts, flanged weathered steel winch
     bollard, diagonal hazard-amber warning collar, forged steel D-ring tow shackle, and
     protective wire-caged glowing amber top strobe beacon (2.4m)."""
-    # 6 materials (<= 6 budget)
-    mat_concrete = make_material(bpy, "PylonConcrete", "#5B646E", roughness=0.88, metallic=0.04)
-    mat_steel = make_material(bpy, "PylonSteelDark", "#343E4A", roughness=0.40, metallic=0.78)
-    mat_forged = make_material(bpy, "PylonForgedSteel", "#768494", roughness=0.28, metallic=0.88)
-    mat_amber = make_material(bpy, "PylonHazardAmber", "#F59E20", roughness=0.34, metallic=0.14)
+    # 6 materials (<= 6 budget) with grimy concrete & weathered steel UV-PBR textures
+    conc_alb, _, conc_bump = pbr.gen_concrete_grime_maps(size=256, seed=111, mud_base=0.45)
+    mat_concrete = pbr.make_pbr_textured_material(
+        "PylonConcrete",
+        conc_alb,
+        bump_map=conc_bump,
+        bump_strength=0.40,
+        metallic=0.04,
+        roughness=0.88,
+        jpeg_quality=80,
+    )
+    steel_alb, _, steel_bump = pbr.gen_brushed_metal_maps(
+        size=256, seed=112, base=(0.18, 0.22, 0.27), wear=0.40, rust=0.25
+    )
+    mat_steel = pbr.make_pbr_textured_material(
+        "PylonSteelDark",
+        steel_alb,
+        bump_map=steel_bump,
+        bump_strength=0.32,
+        metallic=0.76,
+        roughness=0.44,
+        jpeg_quality=80,
+    )
+    forged_alb, _, _ = pbr.gen_brushed_metal_maps(
+        size=256, seed=113, base=(0.42, 0.48, 0.54), wear=0.38, rust=0.25
+    )
+    mat_forged = pbr.make_pbr_textured_material(
+        "PylonForgedSteel",
+        forged_alb,
+        metallic=0.84,
+        roughness=0.32,
+        jpeg_quality=78,
+    )
+    amber_alb, _, _ = pbr.gen_painted_armor_maps(
+        size=256, seed=114, base=(0.90, 0.56, 0.08), mud_bottom=0.18, scratches=0.42
+    )
+    mat_amber = pbr.make_pbr_textured_material(
+        "PylonHazardAmber",
+        amber_alb,
+        metallic=0.14,
+        roughness=0.36,
+        jpeg_quality=78,
+    )
     mat_cable = make_material(bpy, "PylonSteelCable", "#4E5965", roughness=0.36, metallic=0.82)
     mat_beacon = make_material(
         bpy,
@@ -789,7 +973,9 @@ def build_winch_pylon(bpy: Any) -> None:
         (0.50, 0.47),
     ]
     add_lathe_z(bm_conc, plinth_prof, segments=8)
-    new_mesh_object(bpy, "WinchPylonConcrete", bm_conc, mat_concrete, smooth_angle_deg=32.0)
+    new_mesh_object(
+        bpy, "WinchPylonConcrete", bm_conc, mat_concrete, smooth_angle_deg=32.0, uv_mode="box", uv_scale=0.9
+    )
 
     # --- 2. Flanged Weathered Steel Winch Bollard, Gussets & Wire Beacon Cage ---
     bm_steel = bmesh.new()
@@ -845,7 +1031,19 @@ def build_winch_pylon(bpy: Any) -> None:
         ring_pts.append((math.cos(ang) * 0.248, math.sin(ang) * 0.248, 2.18))
     add_swept_tube(bm_steel, ring_pts, [0.013] * len(ring_pts), segments=6, cap_start=False, cap_end=False)
 
-    new_mesh_object(bpy, "WinchPylonSteel", bm_steel, mat_steel, smooth_angle_deg=36.0)
+    new_mesh_object(
+        bpy,
+        "WinchPylonSteel",
+        bm_steel,
+        mat_steel,
+        smooth_angle_deg=36.0,
+        uv_mode="cylindrical",
+        uv_axis="Z",
+        uv_scale_u=2.0,
+        uv_scale_v=1.5,
+        uv_z_min=0.45,
+        uv_z_max=2.40,
+    )
 
     # --- 3. Forged Steel D-Ring Tow Shackles, Clevis Pins & Plinth Anchor Bolts ---
     bm_forged = bmesh.new()
@@ -870,7 +1068,9 @@ def build_winch_pylon(bpy: Any) -> None:
 
     add_cylinder_between(bm_forged, (0.0, 0.0, 2.39), (0.0, 0.0, 2.43), 0.038, 0.032, segments=6)
 
-    new_mesh_object(bpy, "WinchPylonForgedHardware", bm_forged, mat_forged, smooth_angle_deg=36.0)
+    new_mesh_object(
+        bpy, "WinchPylonForgedHardware", bm_forged, mat_forged, smooth_angle_deg=36.0, uv_mode="box", uv_scale=1.8
+    )
 
     # --- 4. Coiled Steel Winch Cable Wrapped Around Spool Core ---
     bm_cable = bmesh.new()
@@ -900,7 +1100,19 @@ def build_winch_pylon(bpy: Any) -> None:
         add_swept_tube(bm_amber, pts, [0.022] * len(pts), segments=5)
     add_lathe_z(bm_amber, [(1.03, 0.360), (1.08, 0.360)], segments=16)
     add_lathe_z(bm_amber, [(1.40, 0.360), (1.45, 0.360)], segments=16)
-    new_mesh_object(bpy, "WinchPylonHazardAmber", bm_amber, mat_amber, smooth_angle_deg=38.0)
+    new_mesh_object(
+        bpy,
+        "WinchPylonHazardAmber",
+        bm_amber,
+        mat_amber,
+        smooth_angle_deg=38.0,
+        uv_mode="cylindrical",
+        uv_axis="Z",
+        uv_scale_u=2.0,
+        uv_scale_v=1.0,
+        uv_z_min=1.0,
+        uv_z_max=1.95,
+    )
 
     # --- 6. Ribbed Fresnel Glowing Amber Top Strobe Beacon ---
     bm_beacon = bmesh.new()
@@ -925,11 +1137,42 @@ def build_explosive_barrel(bpy: Any) -> None:
     """Classic ribbed 55-gallon red industrial fuel drum: smooth cylindrical body with 2 raised
     rolling hoops, rolled top/bottom chimes, top bung plugs, hazard-yellow midsection stripe,
     and dark industrial grime/scuff bands (1.18m)."""
-    # 5 materials (<= 5 budget)
-    mat_red = make_material(bpy, "BarrelRedEnamel", "#B8221D", roughness=0.38, metallic=0.42)
-    mat_yellow = make_material(bpy, "BarrelHazardYellow", "#E6B422", roughness=0.40, metallic=0.22)
+    # 5 materials (<= 6 budget) with weathered crimson enamel & scuffed hazard band UV-PBR
+    red_alb, _, red_bump = pbr.gen_painted_armor_maps(
+        size=256, seed=106, base=(0.64, 0.10, 0.09), mud_bottom=0.35, scratches=0.48
+    )
+    mat_red = pbr.make_pbr_textured_material(
+        "BarrelRedEnamel",
+        red_alb,
+        bump_map=red_bump,
+        bump_strength=0.34,
+        metallic=0.42,
+        roughness=0.42,
+        jpeg_quality=80,
+    )
+    yel_alb, _, yel_bump = pbr.gen_painted_armor_maps(
+        size=256, seed=108, base=(0.86, 0.64, 0.10), mud_bottom=0.22, scratches=0.45
+    )
+    mat_yellow = pbr.make_pbr_textured_material(
+        "BarrelHazardYellow",
+        yel_alb,
+        bump_map=yel_bump,
+        bump_strength=0.28,
+        metallic=0.22,
+        roughness=0.44,
+        jpeg_quality=80,
+    )
     mat_grime = make_material(bpy, "BarrelGrimeScuff", "#2A201E", roughness=0.78, metallic=0.26)
-    mat_steel = make_material(bpy, "BarrelSteelHardware", "#7E8B98", roughness=0.30, metallic=0.86)
+    steel_alb, _, _ = pbr.gen_brushed_metal_maps(
+        size=256, seed=109, base=(0.45, 0.50, 0.56), wear=0.38, rust=0.25
+    )
+    mat_steel = pbr.make_pbr_textured_material(
+        "BarrelSteelHardware",
+        steel_alb,
+        metallic=0.84,
+        roughness=0.32,
+        jpeg_quality=78,
+    )
     mat_rim = make_material(bpy, "BarrelDarkRim", "#4A1816", roughness=0.52, metallic=0.52)
 
     # --- 1. Main Smooth Lathe-Turned Red 55-Gallon Drum Body + 2 Raised Rolling Hoops ---
@@ -957,7 +1200,19 @@ def build_explosive_barrel(bpy: Any) -> None:
         (1.144, 0.220),
     ]
     add_lathe_z(bm_red, drum_profile, segments=22, cap_bottom=True, cap_top=True)
-    new_mesh_object(bpy, "ExplosiveBarrelBody", bm_red, mat_red, smooth_angle_deg=44.0)
+    new_mesh_object(
+        bpy,
+        "ExplosiveBarrelBody",
+        bm_red,
+        mat_red,
+        smooth_angle_deg=44.0,
+        uv_mode="cylindrical",
+        uv_axis="Z",
+        uv_scale_u=2.0,
+        uv_scale_v=1.0,
+        uv_z_min=0.0,
+        uv_z_max=1.18,
+    )
 
     # --- 2. Hazard-Yellow Midsection Warning Stripe ---
     bm_yellow = bmesh.new()
@@ -968,7 +1223,19 @@ def build_explosive_barrel(bpy: Any) -> None:
         (0.724, 0.3575),
     ]
     add_lathe_z(bm_yellow, stripe_prof, segments=22, cap_bottom=False, cap_top=False)
-    new_mesh_object(bpy, "ExplosiveBarrelStripe", bm_yellow, mat_yellow, smooth_angle_deg=44.0)
+    new_mesh_object(
+        bpy,
+        "ExplosiveBarrelStripe",
+        bm_yellow,
+        mat_yellow,
+        smooth_angle_deg=44.0,
+        uv_mode="cylindrical",
+        uv_axis="Z",
+        uv_scale_u=2.0,
+        uv_scale_v=1.0,
+        uv_z_min=0.45,
+        uv_z_max=0.73,
+    )
 
     # --- 3. Clean Non-Clipping Industrial Grime / Scuff Bands near Base & Top Rim ---
     bm_grime = bmesh.new()
@@ -1023,7 +1290,9 @@ def build_explosive_barrel(bpy: Any) -> None:
         loc=(-0.18, 0.07, 0.0),
     )
     add_box(bm_steel, (0.032, 0.010, 0.010), (-0.18, 0.07, 1.166))
-    new_mesh_object(bpy, "ExplosiveBarrelBungs", bm_steel, mat_steel, smooth_angle_deg=34.0)
+    new_mesh_object(
+        bpy, "ExplosiveBarrelBungs", bm_steel, mat_steel, smooth_angle_deg=34.0, uv_mode="box", uv_scale=4.0
+    )
 
 
 # ==============================================================================
@@ -1035,12 +1304,50 @@ def build_supply_crate(bpy: Any) -> None:
     """Heavy tactical military hard-case ammo trunk (~1.55m x 1.02m x 0.96m): olive-drab
     molded body with structural reinforcement ribs, beveled lid, rubber corner bumpers,
     steel toggle latches, side carry handles, and hazard-amber trim strip."""
-    # 6 materials (<= 6 budget)
-    mat_olive = make_material(bpy, "CrateOliveDrab", "#46523A", roughness=0.62, metallic=0.14)
-    mat_olive_dk = make_material(bpy, "CrateOliveDark", "#313B29", roughness=0.68, metallic=0.16)
+    # 6 materials (<= 6 budget) with scuffed military olive tactical case UV-PBR textures
+    olive_alb, _, olive_bump = pbr.gen_painted_armor_maps(
+        size=256, seed=107, base=(0.25, 0.30, 0.18), mud_bottom=0.38, scratches=0.40
+    )
+    mat_olive = pbr.make_pbr_textured_material(
+        "CrateOliveDrab",
+        olive_alb,
+        bump_map=olive_bump,
+        bump_strength=0.34,
+        metallic=0.16,
+        roughness=0.60,
+        jpeg_quality=80,
+    )
+    olive_dk_alb, _, _ = pbr.gen_painted_armor_maps(
+        size=256, seed=110, base=(0.17, 0.21, 0.13), mud_bottom=0.32, scratches=0.34
+    )
+    mat_olive_dk = pbr.make_pbr_textured_material(
+        "CrateOliveDark",
+        olive_dk_alb,
+        metallic=0.18,
+        roughness=0.68,
+        jpeg_quality=78,
+    )
     mat_rubber = make_material(bpy, "CrateRubberBlack", "#1B1F24", roughness=0.84, metallic=0.04)
-    mat_steel = make_material(bpy, "CrateSteelLatch", "#7D8B99", roughness=0.28, metallic=0.86)
-    mat_amber = make_material(bpy, "CrateHazardAmber", "#E8A220", roughness=0.38, metallic=0.12)
+    steel_alb, _, _ = pbr.gen_brushed_metal_maps(
+        size=256, seed=115, base=(0.45, 0.50, 0.56), wear=0.36, rust=0.18
+    )
+    mat_steel = pbr.make_pbr_textured_material(
+        "CrateSteelLatch",
+        steel_alb,
+        metallic=0.84,
+        roughness=0.32,
+        jpeg_quality=78,
+    )
+    amber_alb, _, _ = pbr.gen_painted_armor_maps(
+        size=256, seed=116, base=(0.86, 0.56, 0.10), mud_bottom=0.16, scratches=0.40
+    )
+    mat_amber = pbr.make_pbr_textured_material(
+        "CrateHazardAmber",
+        amber_alb,
+        metallic=0.14,
+        roughness=0.40,
+        jpeg_quality=78,
+    )
     mat_stencil = make_material(bpy, "CrateStencilCream", "#D2CCB8", roughness=0.64, metallic=0.04)
 
     # --- 1. Main Olive-Drab Molded Body & Beveled Lid ---
@@ -1060,7 +1367,9 @@ def build_supply_crate(bpy: Any) -> None:
     for rx in (-0.44, 0.0, 0.44):
         add_box(bm_olive, (0.10, 0.76, 0.036), (rx, 0.0, 0.942))
 
-    new_mesh_object(bpy, "SupplyCrateBody", bm_olive, mat_olive, smooth_angle_deg=38.0)
+    new_mesh_object(
+        bpy, "SupplyCrateBody", bm_olive, mat_olive, smooth_angle_deg=38.0, uv_mode="box", uv_scale=0.95
+    )
 
     # --- 2. Dark Olive Recessed Rim Gasket & Handle Wells ---
     bm_dark = bmesh.new()
@@ -1068,7 +1377,9 @@ def build_supply_crate(bpy: Any) -> None:
     for sx in (-1.0, 1.0):
         add_box(bm_dark, (0.034, 0.38, 0.18), (sx * 0.732, 0.0, 0.44))
     add_box(bm_dark, (0.42, 0.026, 0.22), (0.0, -0.478, 0.42))
-    new_mesh_object(bpy, "SupplyCrateTrimDark", bm_dark, mat_olive_dk, smooth_angle_deg=38.0)
+    new_mesh_object(
+        bpy, "SupplyCrateTrimDark", bm_dark, mat_olive_dk, smooth_angle_deg=38.0, uv_mode="box", uv_scale=0.95
+    )
 
     # --- 3. Chunky Black Rubber Corner Bumpers & Skid Feet seated flush at z=0 ---
     bm_rubber = bmesh.new()
@@ -1105,7 +1416,9 @@ def build_supply_crate(bpy: Any) -> None:
         add_swept_tube(bm_steel, bail_pts, [0.014] * len(bail_pts), segments=6)
         for ry in (-0.14, 0.14):
             add_box(bm_steel, (0.028, 0.044, 0.048), (sx * 0.746, ry, 0.48))
-    new_mesh_object(bpy, "SupplyCrateSteelHardware", bm_steel, mat_steel, smooth_angle_deg=34.0)
+    new_mesh_object(
+        bpy, "SupplyCrateSteelHardware", bm_steel, mat_steel, smooth_angle_deg=34.0, uv_mode="box", uv_scale=2.2
+    )
 
     # --- 5. High-Visibility Hazard-Amber Tactical Trim Strip ---
     bm_amber = bmesh.new()
@@ -1115,7 +1428,9 @@ def build_supply_crate(bpy: Any) -> None:
         add_box(bm_amber, (0.022, 0.64, 0.048), (sx * 0.752, 0.0, 0.728))
     add_box(bm_amber, (0.54, 0.055, 0.016), (0.0, -0.34, 0.946))
     add_box(bm_amber, (0.54, 0.055, 0.016), (0.0, 0.34, 0.946))
-    new_mesh_object(bpy, "SupplyCrateHazardTrim", bm_amber, mat_amber, smooth_angle_deg=38.0)
+    new_mesh_object(
+        bpy, "SupplyCrateHazardTrim", bm_amber, mat_amber, smooth_angle_deg=38.0, uv_mode="box", uv_scale=1.2
+    )
 
     # --- 6. Tactical Supply Cross / Ammo Emblem on Front Placard ---
     bm_stencil = bmesh.new()
@@ -1135,27 +1450,55 @@ def build_tendril_arch(bpy: Any) -> None:
     """Colossal ~12m wide organic arch directly inspired by Ref 04: wide sweeping intertwined
     gnarled obsidian-root cables & curved dead-wood branches arching high over the valley road,
     with jagged fungal ridges and subtle glowing crimson & toxic-green fissure veins (9.5m tall)."""
-    # 5 materials (<= 6 budget)
-    mat_bark = make_material(bpy, "ArchObsidianBark", "#272E36", roughness=0.52, metallic=0.20)
-    mat_root = make_material(bpy, "ArchCharcoalRoot", "#1B2026", roughness=0.38, metallic=0.26)
-    mat_ridge = make_material(bpy, "ArchFungalRidge", "#3B464F", roughness=0.58, metallic=0.14)
-    mat_crimson = make_material(
-        bpy,
-        "ArchCrimsonFissure",
-        "#C81832",
-        roughness=0.22,
-        metallic=0.0,
-        emission_hex="#FF2040",
-        emission_strength=1.95,
+    # 5 materials (<= 6 budget) with striated obsidian-vein & organic glowing fissure UV-PBR
+    bark_alb, _, bark_bump = pbr.gen_obsidian_vein_maps(
+        size=256, seed=63, vein_color=(0.74, 0.09, 0.10)
     )
-    mat_toxic = make_material(
-        bpy,
-        "ArchToxicFissure",
-        "#2CE01C",
-        roughness=0.24,
+    mat_bark = pbr.make_pbr_textured_material(
+        "ArchObsidianBark",
+        bark_alb,
+        bump_map=bark_bump,
+        bump_strength=0.42,
+        metallic=0.22,
+        roughness=0.46,
+        jpeg_quality=80,
+    )
+    root_alb, _, root_bump = pbr.gen_obsidian_vein_maps(
+        size=256, seed=64, vein_color=(0.18, 0.72, 0.14)
+    )
+    mat_root = pbr.make_pbr_textured_material(
+        "ArchCharcoalRoot",
+        root_alb,
+        bump_map=root_bump,
+        bump_strength=0.38,
+        metallic=0.26,
+        roughness=0.38,
+        jpeg_quality=80,
+    )
+    mat_ridge = make_material(bpy, "ArchFungalRidge", "#3B464F", roughness=0.58, metallic=0.14)
+    crimson_alb, _, _ = pbr.gen_organic_pustule_maps(
+        size=256, seed=83, core=(0.90, 0.12, 0.18), dark=(0.24, 0.02, 0.04)
+    )
+    mat_crimson = pbr.make_pbr_textured_material(
+        "ArchCrimsonFissure",
+        crimson_alb,
         metallic=0.0,
-        emission_hex="#3AFF28",
-        emission_strength=1.65,
+        roughness=0.22,
+        emission_color=(0.95, 0.12, 0.22),
+        emission_strength=1.85,
+        jpeg_quality=78,
+    )
+    toxic_alb, _, _ = pbr.gen_organic_pustule_maps(
+        size=256, seed=84, core=(0.20, 0.90, 0.14), dark=(0.05, 0.22, 0.04)
+    )
+    mat_toxic = pbr.make_pbr_textured_material(
+        "ArchToxicFissure",
+        toxic_alb,
+        metallic=0.0,
+        roughness=0.24,
+        emission_color=(0.24, 0.96, 0.16),
+        emission_strength=1.55,
+        jpeg_quality=78,
     )
 
     def arch_centerline(u: float) -> Vector:
@@ -1239,7 +1582,9 @@ def build_tendril_arch(bpy: Any) -> None:
         flank_rads.append(0.38 * (1.0 - 0.55 * frac) + 0.12)
     add_swept_tube(bm_bark, flank_pts, flank_rads, segments=7, ridge_amp=0.14, ridge_freq=3)
 
-    new_mesh_object(bpy, "TendrilArchMainBraids", bm_bark, mat_bark, smooth_angle_deg=62.0)
+    new_mesh_object(
+        bpy, "TendrilArchMainBraids", bm_bark, mat_bark, smooth_angle_deg=62.0, uv_mode="box", uv_scale=0.22
+    )
 
     # --- 2. Ground Anchor Root Buttresses, Curved Sweeping Gnarled Branches & Hanging Vines ---
     bm_root = bmesh.new()
@@ -1286,7 +1631,9 @@ def build_tendril_arch(bpy: Any) -> None:
         ]
         add_swept_tube(bm_root, h_pts, [0.11, 0.055, 0.016], segments=5)
 
-    new_mesh_object(bpy, "TendrilArchRootsAndBranches", bm_root, mat_root, smooth_angle_deg=58.0)
+    new_mesh_object(
+        bpy, "TendrilArchRootsAndBranches", bm_root, mat_root, smooth_angle_deg=58.0, uv_mode="box", uv_scale=0.25
+    )
 
     # --- 3. Jagged Fungal Ridges & Organic Bark Plates Hugging Arch Shoulders ---
     bm_ridge = bmesh.new()
@@ -1320,7 +1667,9 @@ def build_tendril_arch(bpy: Any) -> None:
     for side_x in (-5.8, 5.8):
         add_icosphere(bm_crimson, 0.28, (side_x, 0.55, 1.45), subdivisions=1)
         add_icosphere(bm_crimson, 0.24, (side_x * 0.90, -0.48, 2.55), subdivisions=1)
-    new_mesh_object(bpy, "TendrilArchCrimsonVeins", bm_crimson, mat_crimson, smooth_angle_deg=65.0)
+    new_mesh_object(
+        bpy, "TendrilArchCrimsonVeins", bm_crimson, mat_crimson, smooth_angle_deg=65.0, uv_mode="box", uv_scale=0.45
+    )
 
     # --- 5. Subtle Glowing Toxic-Green Fissure Veins ---
     bm_toxic = bmesh.new()
@@ -1333,7 +1682,9 @@ def build_tendril_arch(bpy: Any) -> None:
         t_pts.append((c.x, c.y + math.cos(ang) * 0.58, c.z + math.sin(ang) * 0.58))
         t_rads.append(0.075 + 0.025 * math.cos(u * math.pi * 3.0))
     add_swept_tube(bm_toxic, t_pts, t_rads, segments=5)
-    new_mesh_object(bpy, "TendrilArchToxicVeins", bm_toxic, mat_toxic, smooth_angle_deg=65.0)
+    new_mesh_object(
+        bpy, "TendrilArchToxicVeins", bm_toxic, mat_toxic, smooth_angle_deg=65.0, uv_mode="box", uv_scale=0.45
+    )
 
 
 def build_model(bpy: Any, params: dict[str, Any] | None = None) -> None:

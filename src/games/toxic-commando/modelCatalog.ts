@@ -10,12 +10,15 @@ import {
 } from "../../shared/modelAssets.ts";
 import {
   ASSAULT_RIFLE_MODEL,
+  BARRACKS_TERMINAL_MODEL,
   DEAD_PINE_MODEL,
   EXPLOSIVE_BARREL_MODEL,
   FLAMETHROWER_MODEL,
   HOLO_SHOTGUN_MODEL,
   MAVERICK_TRUCK_MODEL,
   OPERATOR_DRONE_MODEL,
+  RANGE_TARGET_MODEL,
+  SANDBAG_BUNKER_MODEL,
   SLOB_BOSS_MODEL,
   SLUDGE_NEST_MODEL,
   SUPPLY_CRATE_MODEL,
@@ -23,6 +26,7 @@ import {
   TENDRIL_ARCH_MODEL,
   WINCH_PYLON_MODEL,
   WONDERBOY_BAT_MODEL,
+  WRECKED_CAR_MODEL,
   ZOMBIE_NUKER_MODEL,
   ZOMBIE_ROAMER_MODEL,
   ZOMBIE_SPITTER_MODEL,
@@ -57,6 +61,11 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
   { id: "explosive-barrel", asset: EXPLOSIVE_BARREL_MODEL, maxSimultaneousLights: 2 },
   { id: "supply-crate", asset: SUPPLY_CRATE_MODEL, maxSimultaneousLights: 3 },
   { id: "tendril-arch", asset: TENDRIL_ARCH_MODEL, maxSimultaneousLights: 2 },
+  // PS3 Outpost Hub & Sludge Valley set-dressing props
+  { id: "wrecked-car", asset: WRECKED_CAR_MODEL, maxSimultaneousLights: 2 },
+  { id: "sandbag-bunker", asset: SANDBAG_BUNKER_MODEL, maxSimultaneousLights: 2 },
+  { id: "barracks-terminal", asset: BARRACKS_TERMINAL_MODEL, maxSimultaneousLights: 4 },
+  { id: "range-target", asset: RANGE_TARGET_MODEL, maxSimultaneousLights: 3 },
 ];
 
 export const TOXIC_MODEL_IDS: readonly ToxicModelId[] = CATALOG_SPECS.map((spec) => spec.id);

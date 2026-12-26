@@ -4,8 +4,8 @@ import {
   writeStorageJson,
   type StorageLike,
 } from "../../shared/storage.ts";
-import { CLASS_ORDER, STORAGE_KEY } from "./constants.ts";
-import type { CommandoClassId, MissionRank, PersistentProgress } from "./types.ts";
+import { CLASS_ORDER, OPERATION_ORDER, STORAGE_KEY } from "./constants.ts";
+import type { CommandoClassId, MissionRank, OperationId, PersistentProgress } from "./types.ts";
 
 export const DEFAULT_PROGRESS: PersistentProgress = {
   bestScore: 0,
@@ -13,6 +13,7 @@ export const DEFAULT_PROGRESS: PersistentProgress = {
   totalKills: 0,
   missionsCompleted: 0,
   selectedClass: "strike",
+  selectedOperation: "sludge-valley",
 };
 
 const RANK_WEIGHT: Readonly<Record<MissionRank, number>> = {
@@ -30,6 +31,10 @@ function isCommandoClassId(value: unknown): value is CommandoClassId {
   return typeof value === "string" && (CLASS_ORDER as readonly string[]).includes(value);
 }
 
+function isOperationId(value: unknown): value is OperationId {
+  return typeof value === "string" && (OPERATION_ORDER as readonly string[]).includes(value);
+}
+
 export function loadProgress(storage?: StorageLike | null): PersistentProgress {
   const parsed = readStorageJson(STORAGE_KEY, storage) as Partial<Record<string, unknown>> | null;
   if (!parsed || typeof parsed !== "object") {
@@ -44,6 +49,9 @@ export function loadProgress(storage?: StorageLike | null): PersistentProgress {
     selectedClass: isCommandoClassId(parsed["selectedClass"])
       ? parsed["selectedClass"]
       : DEFAULT_PROGRESS.selectedClass,
+    selectedOperation: isOperationId(parsed["selectedOperation"])
+      ? parsed["selectedOperation"]
+      : "sludge-valley",
   };
 }
 
@@ -59,6 +67,7 @@ export function recordMissionResult(
     readonly rank: MissionRank;
     readonly kills: number;
     readonly classId: CommandoClassId;
+    readonly operationId?: OperationId;
   },
 ): PersistentProgress {
   const safeScore = sanitizeMinInt(result.score, 0);
@@ -77,5 +86,6 @@ export function recordMissionResult(
     totalKills: current.totalKills + safeKills,
     missionsCompleted: current.missionsCompleted + (result.victory ? 1 : 0),
     selectedClass: result.classId,
+    selectedOperation: result.operationId ?? current.selectedOperation ?? "sludge-valley",
   };
 }

@@ -1,14 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { WINCH_MAX_RANGE } from "./constants.ts";
+import { HUB_BARREL_RESPAWN_SEC, WINCH_MAX_RANGE } from "./constants.ts";
 import {
   computeVehicleChaseCameraPose,
   createToxicWorldLayout,
   findBestWinchAnchor,
   getTendrilArchFootings,
+  raycastTerrain,
   resolveCircleVsCircle,
   resolveCircleVsObb,
   resolveCircleWorldCollisions,
   sampleMudFactor,
+  sampleTerrainHeight,
+  sampleTerrainNormal,
 } from "./worldData.ts";
 
 describe("worldData", () => {
@@ -16,7 +19,10 @@ describe("worldData", () => {
     const layout = createToxicWorldLayout();
     expect(layout.nestSpawns.length).toBe(3);
     expect(layout.crateSpawns.length).toBe(4);
-    expect(layout.barrelSpawns.length).toBe(10);
+    expect(layout.barrelSpawns.length).toBe(11);
+    const hubBarrel = layout.barrelSpawns.find((b) => b.id === "barrel-hub-range");
+    expect(hubBarrel).toBeDefined();
+    expect(hubBarrel?.hubRespawnSec).toBe(HUB_BARREL_RESPAWN_SEC);
 
     const nonGateAnchors = layout.winchAnchors.filter((a) => !a.isBlastGate);
     expect(nonGateAnchors.length).toBe(10);
@@ -243,6 +249,7 @@ describe("worldData", () => {
     const camPose = computeVehicleChaseCameraPose(
       layout.arenaHalfExtent,
       0,
+      sampleTerrainHeight(0, -20),
       -20,
       Math.PI * 0.5,
       0.1,
@@ -251,6 +258,7 @@ describe("worldData", () => {
     expect(camPose.x).toBeCloseTo(-9.0, 2);
     expect(camPose.z).toBeCloseTo(-20, 2);
     expect(camPose.yaw).toBeCloseTo(Math.PI * 0.5, 4);
+    expect(camPose.y).toBeGreaterThanOrEqual(sampleTerrainHeight(camPose.x, camPose.z) + 1.35);
   });
 
   it("places deterministic solid boulders that block player and Maverick while staying clear of all gameplay lanes", () => {
@@ -438,6 +446,270 @@ describe("worldData", () => {
       expect(maverickCenter.collided).toBe(false);
       expect(maverickCenter.x).toBeCloseTo(arch.x, 6);
       expect(maverickCenter.z).toBeCloseTo(arch.z, 6);
+    }
+  });
+
+  it("samples C1-smooth 3D heightfield elevation tiers with exact flat pads and drivable corridors", () => {
+    // Elevated flat Outpost Hub Terrace (+2.40m across z in [-86, -47], x in [-26, 22])
+    for (const [x, z] of [
+      [0, -78],
+      [-26, -86],
+      [22, -47],
+      [-13.2, -74],
+      [13.8, -71.5],
+      [7.5, -60.5],
+      [-9.5, -64],
+    ] as const) {
+      expect(sampleTerrainHeight(x, z)).toBeCloseTo(2.4, 5);
+    }
+
+    // Smooth Outpost Access Ramp descends from +2.40m at z=-47 to valley floor around z=-32
+    const rampTop = sampleTerrainHeight(0, -47);
+    const rampMid = sampleTerrainHeight(0, -39.5);
+    const rampBottom = sampleTerrainHeight(0, -32);
+    expect(rampTop).toBeCloseTo(2.4, 5);
+    expect(rampMid).toBeLessThan(rampTop);
+    expect(rampMid).toBeGreaterThan(rampBottom);
+    expect(rampBottom).toBeLessThan(0.25);
+    expect(rampBottom).toBeGreaterThan(-0.35);
+
+    // Sunken Black Sludge Marsh bowls (< -0.5m) with crowned central road causeway (-0.10..+0.25m)
+    expect(sampleTerrainHeight(-12, -20)).toBeCloseTo(-0.85, 2);
+    expect(sampleTerrainHeight(18, -14)).toBeCloseTo(-0.85, 2);
+    const roadMarsh = sampleTerrainHeight(0, -20);
+    expect(roadMarsh).toBeGreaterThanOrEqual(-0.1);
+    expect(roadMarsh).toBeLessThanOrEqual(0.25);
+
+    // Blast Gate perimeter sill (+0.55m across z in [9, 15])
+    expect(sampleTerrainHeight(0, 9)).toBeCloseTo(0.55, 4);
+    expect(sampleTerrainHeight(0, 12)).toBeCloseTo(0.55, 4);
+    expect(sampleTerrainHeight(0, 15)).toBeCloseTo(0.55, 4);
+    expect(sampleTerrainHeight(-16, 12)).toBeCloseTo(0.55, 4);
+
+    // Drill Site flanking rises (+1.85m) and central drill pit (-0.45m)
+    expect(sampleTerrainHeight(-32, 32)).toBeCloseTo(1.85, 2);
+    expect(sampleTerrainHeight(32, 26)).toBeCloseTo(1.85, 2);
+    expect(sampleTerrainHeight(0, 30)).toBeCloseTo(-0.45, 2);
+
+    // Sludge Crater (-1.10m) and flat Extraction Helipad deck (+0.85m within radius 12.5m)
+    expect(sampleTerrainHeight(0, 56)).toBeCloseTo(-1.1, 2);
+    expect(sampleTerrainHeight(0, 74)).toBeCloseTo(0.85, 5);
+    expect(sampleTerrainHeight(12, 74)).toBeCloseTo(0.85, 5);
+    expect(sampleTerrainHeight(0, 62)).toBeCloseTo(0.85, 5);
+
+    // Outer valley flanks rise into rolling Pacific Northwest hills (+1.5m to +3.6m)
+    const westHill = sampleTerrainHeight(-62, -10);
+    const eastHill = sampleTerrainHeight(64, 10);
+    expect(westHill).toBeGreaterThanOrEqual(1.5);
+    expect(westHill).toBeLessThanOrEqual(3.8);
+    expect(eastHill).toBeGreaterThanOrEqual(1.5);
+    expect(eastHill).toBeLessThanOrEqual(3.8);
+
+    // Finite and C1-smooth gradients with no cliffs along the central driving corridor
+    const normal = { x: 0, y: 0, z: 0 };
+    for (let z = -80; z <= 80; z += 1.0) {
+      const h = sampleTerrainHeight(0, z);
+      expect(Number.isFinite(h)).toBe(true);
+      const hNext = sampleTerrainHeight(0, z + 0.5);
+      expect(Math.abs(hNext - h)).toBeLessThan(0.45);
+      sampleTerrainNormal(0, z, normal);
+      expect(Math.hypot(normal.x, normal.y, normal.z)).toBeCloseTo(1, 5);
+      expect(normal.y).toBeGreaterThan(0.7);
+    }
+
+    // NaN/Infinity safety
+    expect(sampleTerrainHeight(Number.NaN, 0)).toBe(0);
+    expect(sampleTerrainHeight(0, Number.POSITIVE_INFINITY)).toBe(0);
+  });
+
+  it("computes unit-length upward terrain normals and raycasts sloped hills accurately", () => {
+    const out = { x: 0, y: 0, z: 0 };
+
+    // Flat Outpost terrace normal points straight up
+    const flatN = sampleTerrainNormal(0, -70, out);
+    expect(flatN).toBe(out);
+    expect(flatN.x).toBeCloseTo(0, 5);
+    expect(flatN.y).toBeCloseTo(1, 5);
+    expect(flatN.z).toBeCloseTo(0, 5);
+
+    // Outpost Access Ramp slopes downward toward +Z, so normal tilts toward +Z
+    const rampN = sampleTerrainNormal(0, -39.5, out);
+    expect(Math.hypot(rampN.x, rampN.y, rampN.z)).toBeCloseTo(1, 5);
+    expect(rampN.y).toBeGreaterThan(0.85);
+    expect(rampN.z).toBeGreaterThan(0.1);
+
+    // Non-finite inputs fall back to +Y up normal
+    sampleTerrainNormal(Number.NaN, 0, out);
+    expect(out).toEqual({ x: 0, y: 1, z: 0 });
+
+    // Downward ray onto flat terrace at y=+2.40m from y=5.40m hits at exact distance 3.0m
+    const downHit = raycastTerrain(0, 5.4, -70, 0, -1, 0, 20);
+    expect(downHit).not.toBeNull();
+    expect(downHit ?? 0).toBeCloseTo(3.0, 2);
+
+    // Horizontal ray from marsh floor (-0.2m) toward rising Outpost ramp hits the slope
+    const slopeHit = raycastTerrain(0, 0.8, -32, 0, 0, -1, 30);
+    expect(slopeHit).not.toBeNull();
+    if (slopeHit !== null) {
+      const hitZ = -32 - slopeHit;
+      expect(sampleTerrainHeight(0, hitZ)).toBeCloseTo(0.8, 1);
+    }
+
+    // Skyward ray returns null
+    expect(raycastTerrain(0, 4.0, -70, 0, 0.5, 0.866, 90)).toBeNull();
+
+    // Ray starting underground returns 0; invalid ray returns null
+    expect(raycastTerrain(0, 0.5, -70, 0, -1, 0, 10)).toBe(0);
+    expect(raycastTerrain(0, 5, 0, 0, 0, 0, 10)).toBeNull();
+    expect(raycastTerrain(Number.NaN, 5, 0, 0, -1, 0, 10)).toBeNull();
+  });
+
+  it("clamps Maverick chase camera above surrounding terrain so it never clips through hills", () => {
+    const layout = createToxicWorldLayout();
+    const pose = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 };
+
+    // Vehicle sitting at base of Outpost Access Ramp facing North (camera is 9m South up the hill!)
+    const vehX = 0;
+    const vehZ = -36;
+    const vehY = sampleTerrainHeight(vehX, vehZ);
+    computeVehicleChaseCameraPose(layout.arenaHalfExtent, vehX, vehY, vehZ, 0, 0, pose);
+    const camGroundY = sampleTerrainHeight(pose.x, pose.z);
+    expect(pose.y).toBeGreaterThanOrEqual(camGroundY + 1.35 - 1e-6);
+    expect(pose.y).toBeGreaterThanOrEqual(vehY + 3.95 - 1e-6);
+
+    // Vehicle deep inside Sludge Crater facing North while camera backs onto rim/hill
+    const craterY = sampleTerrainHeight(0, 56);
+    computeVehicleChaseCameraPose(layout.arenaHalfExtent, 0, craterY, 56, Math.PI * 0.5, 0, pose);
+    expect(pose.y).toBeGreaterThanOrEqual(sampleTerrainHeight(pose.x, pose.z) + 1.35 - 1e-6);
+
+    // Vehicle near rising west rim hills with camera backing directly up the flank
+    const flankVehY = sampleTerrainHeight(-38, -10);
+    computeVehicleChaseCameraPose(
+      layout.arenaHalfExtent,
+      -38,
+      flankVehY,
+      -10,
+      Math.PI * 0.5,
+      0,
+      pose,
+    );
+    expect(pose.y).toBeGreaterThanOrEqual(sampleTerrainHeight(pose.x, pose.z) + 1.35 - 1e-6);
+  });
+
+  it("validates Hub stations, 6 range targets, 4 fortifications, solid wrecks/sandbags, and hub containment", () => {
+    const layout = createToxicWorldLayout();
+
+    // Hub spawn & stations sit cleanly on the +2.40m Outpost Terrace
+    expect(layout.hubBarrierZ).toBe(-48.5);
+    expect(layout.hubRangeTargets.length).toBe(6);
+    expect(layout.fortificationSlots.length).toBe(4);
+    expect(layout.wreckedCars.length).toBeGreaterThanOrEqual(6);
+    expect(layout.sandbagBunkers.length).toBeGreaterThanOrEqual(6);
+
+    expect(sampleTerrainHeight(layout.hubSpawn.x, layout.hubSpawn.z)).toBeCloseTo(2.4, 5);
+    expect(
+      resolveCircleWorldCollisions(
+        layout,
+        false,
+        layout.hubSpawn.x,
+        layout.hubSpawn.z,
+        0.55,
+        undefined,
+        true,
+      ).collided,
+    ).toBe(false);
+
+    // Hub stations are collision-free for player approach
+    expect(
+      resolveCircleWorldCollisions(
+        layout,
+        false,
+        layout.hubStations.barracks.x,
+        layout.hubStations.barracks.z,
+        0.55,
+        undefined,
+        true,
+      ).collided,
+    ).toBe(false);
+    expect(
+      resolveCircleWorldCollisions(
+        layout,
+        false,
+        layout.hubStations.ammo.x,
+        layout.hubStations.ammo.z,
+        0.55,
+        undefined,
+        true,
+      ).collided,
+    ).toBe(false);
+    expect(
+      resolveCircleWorldCollisions(
+        layout,
+        false,
+        layout.hubStations.locker.x,
+        layout.hubStations.locker.z,
+        0.55,
+        undefined,
+        true,
+      ).collided,
+    ).toBe(false);
+    expect(
+      resolveCircleWorldCollisions(
+        layout,
+        false,
+        layout.hubStations.maverick.x,
+        layout.hubStations.maverick.z,
+        2.0,
+        undefined,
+        true,
+      ).collided,
+    ).toBe(false);
+
+    // Hub containment stops player at z <= hubBarrierZ - radius when hubContained is true
+    const contained = resolveCircleWorldCollisions(layout, false, 0, -45.0, 0.55, undefined, true);
+    expect(contained.collided).toBe(true);
+    expect(contained.z).toBeLessThanOrEqual(layout.hubBarrierZ - 0.55 + 1e-6);
+
+    // When hubContained is false, player can freely walk past hubBarrierZ down the ramp
+    const uncontained = resolveCircleWorldCollisions(
+      layout,
+      false,
+      0,
+      -45.0,
+      0.55,
+      undefined,
+      false,
+    );
+    expect(uncontained.collided).toBe(false);
+    expect(uncontained.z).toBeCloseTo(-45.0, 5);
+
+    // All 4 Helipad fortification slots are clear of static colliders & have valid costs
+    for (const slot of layout.fortificationSlots) {
+      expect(slot.cost).toBeGreaterThanOrEqual(1);
+      expect(slot.cost).toBeLessThanOrEqual(2);
+      expect(resolveCircleWorldCollisions(layout, true, slot.x, slot.z, 0.55).collided).toBe(false);
+    }
+
+    // All wrecked cars are strictly clear of central road, spawns, nests, helipad, Blast Gate, and block movement
+    for (const wreck of layout.wreckedCars) {
+      const boundR = Math.hypot(wreck.halfWidth, wreck.halfLength) * wreck.scale;
+      expect(Math.abs(wreck.x) - boundR).toBeGreaterThan(6.4);
+      expect(Math.abs(wreck.z - layout.blastGateCenter.z)).toBeGreaterThan(5.5);
+      expect(
+        Math.hypot(wreck.x - layout.extractionCenter.x, wreck.z - layout.extractionCenter.z),
+      ).toBeGreaterThan(15);
+      for (const nest of layout.nestSpawns) {
+        expect(Math.hypot(wreck.x - nest.x, wreck.z - nest.z)).toBeGreaterThan(4.5 + boundR);
+      }
+
+      const hit = resolveCircleWorldCollisions(layout, true, wreck.x, wreck.z, 0.55);
+      expect(hit.collided).toBe(true);
+    }
+
+    // All sandbag bunkers block player collision cleanly
+    for (const bunker of layout.sandbagBunkers) {
+      const hit = resolveCircleWorldCollisions(layout, true, bunker.x, bunker.z, 0.55);
+      expect(hit.collided).toBe(true);
     }
   });
 });

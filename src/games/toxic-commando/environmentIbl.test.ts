@@ -1,0 +1,284 @@
+import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
+import { GlowLayer } from "@babylonjs/core/Layers/glowLayer";
+import { ImageProcessingConfiguration } from "@babylonjs/core/Materials/imageProcessingConfiguration";
+import {
+  InternalTexture,
+  InternalTextureSource,
+} from "@babylonjs/core/Materials/Textures/internalTexture";
+import { RawCubeTexture } from "@babylonjs/core/Materials/Textures/rawCubeTexture";
+import { Scene } from "@babylonjs/core/scene";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  applyOperationColorGrading,
+  buildTwilightCubeFaces,
+  setupPs3Environment,
+  type ShadowCasterRegistrar,
+} from "./environmentIbl.ts";
+
+function averageFaceLuminance(face: Uint8Array): number {
+  let sum = 0;
+  const pixels = face.length / 4;
+  for (let i = 0; i < face.length; i += 4) {
+    const r = face[i] ?? 0;
+    const g = face[i + 1] ?? 0;
+    const b = face[i + 2] ?? 0;
+    sum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+  return pixels > 0 ? sum / pixels : 0;
+}
+
+function maxFaceLuminance(face: Uint8Array): number {
+  let best = 0;
+  for (let i = 0; i < face.length; i += 4) {
+    const r = face[i] ?? 0;
+    const g = face[i + 1] ?? 0;
+    const b = face[i + 2] ?? 0;
+    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    if (lum > best) {
+      best = lum;
+    }
+  }
+  return best;
+}
+
+describe("environmentIbl PS3 Twilight IBL, ACES grading & GlowLayer", () => {
+  const enginesToDispose: NullEngine[] = [];
+
+  function trackEngine(engine: NullEngine): NullEngine {
+    enginesToDispose.push(engine);
+    return engine;
+  }
+
+  afterEach(() => {
+    for (const engine of enginesToDispose) {
+      engine.dispose();
+    }
+    enginesToDispose.length = 0;
+  });
+
+  it("buildTwilightCubeFaces(32) returns 6 deterministic 4096-byte RGBA faces with brighter sky/horizon than ground", () => {
+    const facesA = buildTwilightCubeFaces(32);
+    const facesB = buildTwilightCubeFaces();
+
+    expect(facesA).toHaveLength(6);
+    expect(facesB).toHaveLength(6);
+
+    for (let f = 0; f < 6; f += 1) {
+      const faceA = facesA[f];
+      const faceB = facesB[f];
+      expect(faceA).toBeInstanceOf(Uint8Array);
+      expect(faceA?.byteLength).toBe(32 * 32 * 4);
+      expect(faceB?.byteLength).toBe(32 * 32 * 4);
+
+      let mismatches = 0;
+      let nonOpaque = 0;
+      let nonFinite = 0;
+      if (faceA && faceB) {
+        for (let i = 0; i < faceA.length; i += 4) {
+          const r = faceA[i] ?? -1;
+          const g = faceA[i + 1] ?? -1;
+          const b = faceA[i + 2] ?? -1;
+          const a = faceA[i + 3] ?? -1;
+          if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) {
+            nonFinite += 1;
+          }
+          if (a !== 255) {
+            nonOpaque += 1;
+          }
+          if (r !== faceB[i] || g !== faceB[i + 1] || b !== faceB[i + 2] || a !== faceB[i + 3]) {
+            mismatches += 1;
+          }
+        }
+      }
+      expect(nonFinite).toBe(0);
+      expect(nonOpaque).toBe(0);
+      expect(mismatches).toBe(0);
+    }
+
+    const lumRight = averageFaceLuminance(facesA[0]);
+    const lumLeft = averageFaceLuminance(facesA[1]);
+    const lumZenith = averageFaceLuminance(facesA[2]);
+    const lumGround = averageFaceLuminance(facesA[3]);
+    const lumFront = averageFaceLuminance(facesA[4]);
+    const lumBack = averageFaceLuminance(facesA[5]);
+
+    // Zenith and all 4 horizon faces must be brighter than dark muddy forest floor bounce (-Y)
+    expect(lumZenith).toBeGreaterThan(lumGround * 2);
+    expect(lumRight).toBeGreaterThan(lumGround * 1.4);
+    expect(lumLeft).toBeGreaterThan(lumGround * 1.4);
+    expect(lumFront).toBeGreaterThan(lumGround * 1.4);
+    expect(lumBack).toBeGreaterThan(lumGround * 1.4);
+
+    // Moon glint lobe produces a bright specular hotspot on the upper hemisphere (+Y face)
+    expect(maxFaceLuminance(facesA[2])).toBeGreaterThan(175);
+
+    // Small size parameter clamps cleanly to at least 2×2
+    const tinyFaces = buildTwilightCubeFaces(1);
+    expect(tinyFaces).toHaveLength(6);
+    expect(tinyFaces[0].byteLength).toBe(2 * 2 * 4);
+  });
+
+  it("safely no-ops GPU allocations under headless NullEngine and NullEngine with mock canvas", () => {
+    const headlessEngine = trackEngine(new NullEngine());
+    const headlessScene = new Scene(headlessEngine);
+
+    const bundle = setupPs3Environment(headlessScene);
+    expect(bundle.envTexture).toBeNull();
+    expect(bundle.glowLayer).toBeNull();
+    expect(headlessScene.environmentTexture).toBeNull();
+    expect(headlessScene.textures).toHaveLength(0);
+    expect(headlessScene.effectLayers).toHaveLength(0);
+
+    // Default ACES filmic grading for sludge-valley is applied cleanly even headless
+    const ip = headlessScene.imageProcessingConfiguration;
+    expect(ip.toneMappingEnabled).toBe(true);
+    expect(ip.toneMappingType).toBe(ImageProcessingConfiguration.TONEMAPPING_ACES);
+    expect(ip.exposure).toBeCloseTo(1.12, 3);
+    expect(ip.contrast).toBeCloseTo(1.14, 3);
+    expect(ip.vignetteEnabled).toBe(true);
+    expect(ip.vignetteWeight).toBeCloseTo(1.45, 3);
+    expect(ip.vignetteStretch).toBeCloseTo(0.5, 3);
+
+    expect(() => {
+      bundle.dispose();
+      bundle.dispose();
+    }).not.toThrow();
+
+    // NullEngine with a mock renderingCanvas (no _gl) must also stay headless-safe
+    const mockCanvas = {
+      width: 512,
+      height: 256,
+      addEventListener() {},
+      removeEventListener() {},
+    } as unknown as HTMLCanvasElement;
+    const mockCanvasEngine = trackEngine(
+      new NullEngine({
+        renderWidth: 512,
+        renderHeight: 256,
+        textureSize: 512,
+        deterministicLockstep: false,
+        lockstepMaxSteps: 4,
+        renderingCanvas: mockCanvas,
+      }),
+    );
+    const mockCanvasScene = new Scene(mockCanvasEngine);
+    const mockCanvasBundle = setupPs3Environment(mockCanvasScene);
+    expect(mockCanvasBundle.envTexture).toBeNull();
+    expect(mockCanvasBundle.glowLayer).toBeNull();
+    expect(mockCanvasScene.textures).toHaveLength(0);
+    mockCanvasBundle.dispose();
+  });
+
+  it("applies distinct ACES color grading presets across all 3 operations", () => {
+    const engine = trackEngine(new NullEngine());
+    const scene = new Scene(engine);
+    const ip = scene.imageProcessingConfiguration;
+
+    applyOperationColorGrading(scene, "sludge-valley");
+    expect(ip.toneMappingEnabled).toBe(true);
+    expect(ip.toneMappingType).toBe(ImageProcessingConfiguration.TONEMAPPING_ACES);
+    expect(ip.vignetteEnabled).toBe(true);
+    expect(ip.exposure).toBeCloseTo(1.12, 3);
+    expect(ip.contrast).toBeCloseTo(1.14, 3);
+    expect(ip.vignetteColor.b).toBeGreaterThan(ip.vignetteColor.r);
+
+    applyOperationColorGrading(scene, "red-tide");
+    expect(ip.toneMappingEnabled).toBe(true);
+    expect(ip.toneMappingType).toBe(ImageProcessingConfiguration.TONEMAPPING_ACES);
+    expect(ip.exposure).toBeCloseTo(1.08, 3);
+    expect(ip.contrast).toBeCloseTo(1.2, 3);
+    expect(ip.vignetteWeight).toBeCloseTo(1.65, 3);
+    // Red Tide uses ominous warm rust-crimson vignette tint
+    expect(ip.vignetteColor.r).toBeGreaterThan(ip.vignetteColor.b * 3);
+
+    applyOperationColorGrading(scene, "slob-blitz");
+    expect(ip.toneMappingEnabled).toBe(true);
+    expect(ip.toneMappingType).toBe(ImageProcessingConfiguration.TONEMAPPING_ACES);
+    expect(ip.exposure).toBeCloseTo(1.16, 3);
+    expect(ip.contrast).toBeCloseTo(1.24, 3);
+    expect(ip.vignetteWeight).toBeCloseTo(1.72, 3);
+    // Slob Blitz uses high-contrast midnight storm vignette tint
+    expect(ip.vignetteColor.b).toBeGreaterThan(ip.vignetteColor.r * 2);
+  });
+
+  it("initializes RawCubeTexture IBL, sphericalPolynomial, and GlowLayer on a WebGL-capable engine and disposes cleanly", () => {
+    const mockCanvas = {
+      width: 1280,
+      height: 720,
+      addEventListener() {},
+      removeEventListener() {},
+    } as unknown as HTMLCanvasElement;
+
+    const engine = trackEngine(
+      new NullEngine({
+        renderWidth: 1280,
+        renderHeight: 720,
+        textureSize: 512,
+        deterministicLockstep: false,
+        lockstepMaxSteps: 4,
+        renderingCanvas: mockCanvas,
+      }),
+    );
+
+    // Simulate a WebGL-capable engine for RawCubeTexture + GlowLayer creation in Vitest
+    Reflect.set(engine, "_gl", {
+      UNSIGNED_BYTE: 0x1401,
+      getExtension: () => null,
+      getParameter: () => 0,
+      isContextLost: () => false,
+    });
+    engine.createRawCubeTexture = (
+      _data,
+      size,
+      format,
+      type,
+      generateMipMaps,
+      invertY,
+      samplingMode,
+    ): InternalTexture => {
+      const tex = new InternalTexture(engine, InternalTextureSource.Raw);
+      tex.isCube = true;
+      tex.width = size;
+      tex.height = size;
+      tex.format = format;
+      tex.type = type;
+      tex.generateMipMaps = generateMipMaps;
+      tex.invertY = invertY;
+      tex.samplingMode = samplingMode;
+      tex.isReady = true;
+      return tex;
+    };
+
+    const scene = new Scene(engine);
+    const bundle = setupPs3Environment(scene);
+
+    expect(bundle.envTexture).toBeInstanceOf(RawCubeTexture);
+    expect(bundle.glowLayer).toBeInstanceOf(GlowLayer);
+    expect(scene.environmentTexture).toBe(bundle.envTexture);
+    expect(scene.environmentIntensity).toBeCloseTo(0.88, 3);
+    expect(bundle.envTexture?.sphericalPolynomial).not.toBeNull();
+    expect(bundle.envTexture?.gammaSpace).toBe(true);
+    expect(bundle.glowLayer?.name).toBe("toxic-glow");
+    expect(bundle.glowLayer?.intensity).toBeCloseTo(0.52, 3);
+    expect(scene.effectLayers).toContain(bundle.glowLayer);
+
+    // Verify ShadowCasterRegistrar interface contract is structurally usable
+    const registrar: ShadowCasterRegistrar = {
+      registerShadowCaster() {},
+      unregisterShadowCaster() {},
+    };
+    expect(typeof registrar.registerShadowCaster).toBe("function");
+    expect(typeof registrar.unregisterShadowCaster).toBe("function");
+
+    // Clean, idempotent disposal leaves zero leaked environment texture or effect layers
+    bundle.dispose();
+    expect(scene.environmentTexture).toBeNull();
+    expect(scene.effectLayers).toHaveLength(0);
+    expect(scene.textures).toHaveLength(0);
+
+    expect(() => {
+      bundle.dispose();
+    }).not.toThrow();
+    expect(scene.environmentTexture).toBeNull();
+  });
+});

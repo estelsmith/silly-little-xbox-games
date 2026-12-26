@@ -10,10 +10,10 @@ import {
 } from "./helpers.ts";
 
 test.describe("Toxic Commando (3D Babylon.js)", () => {
-  test("launches from launcher, exercises live controls, captures deterministic 3D/HUD/pause/victory frames & returns to launcher", async ({
+  test("launches into Outpost Hub, tests range & Barracks terminal, exercises live controls, captures 8 deterministic PS3 frames & returns to launcher", async ({
     page,
   }) => {
-    test.setTimeout(120_000);
+    test.setTimeout(180_000);
     const errors = attachErrorCollectors(page);
     await waitForAppReady(page);
     await enterLauncherFromSplash(page);
@@ -29,14 +29,14 @@ test.describe("Toxic Commando (3D Babylon.js)", () => {
     expect(box?.width).toBe(1280);
     expect(box?.height).toBe(720);
 
-    // Wait for progressive startup (textures, geometry, 18 compiled 3D .glb models & shader warmup) to finish
+    // Wait for progressive startup (textures, 3D terrain, 22 PBR .glb models & shader warmup) to finish
     await page.waitForFunction(
       () => {
         const state = window.__GAME_DEBUG__?.getState();
         return state?.["loading"] === false && state["modelsReady"] === true;
       },
       undefined,
-      { timeout: 25_000 },
+      { timeout: 30_000 },
     );
 
     const initialMetrics = await page.evaluate(() => {
@@ -46,62 +46,107 @@ test.describe("Toxic Commando (3D Babylon.js)", () => {
         loadedModels: Number(state?.["loadedModels"] ?? 0),
         totalModels: Number(state?.["totalModels"] ?? 0),
         activeLights: Number(state?.["activeLights"] ?? 99),
+        mode: typeof state?.["mode"] === "string" ? state["mode"] : "",
+        hubModal: typeof state?.["hubModal"] === "string" ? state["hubModal"] : "",
       };
     });
     expect(initialMetrics.loading).toBe(false);
-    expect(initialMetrics.loadedModels).toBe(18);
-    expect(initialMetrics.totalModels).toBe(18);
+    expect(initialMetrics.loadedModels).toBe(22);
+    expect(initialMetrics.totalModels).toBe(22);
     expect(initialMetrics.activeLights).toBeLessThanOrEqual(4);
+    expect(initialMetrics.mode).toBe("hub");
+    expect(initialMetrics.hubModal).toBe("none");
     await expect(page.locator('[data-overlay="loading"]')).toBeHidden();
+    await expect(page.locator('[data-hud-root="playing"]')).toBeVisible();
+    await expect(page.locator('[data-hud-field="hub-banner"]')).toBeVisible();
 
-    // 1. Title overlay with 4 Commando classes over dramatic Outpost & Maverick 4x4 twilight vista
+    // 1. Live Firing Range target hit + Playable Outpost Hub showcase (Firing Range, Maverick bay & warm-amber BARRACKS // OPS)
     await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
+      dbg?.getActive()?.actions?.["hitRangeTarget"]?.(1, true);
+    });
+    await page.waitForFunction(
+      () => Number(window.__GAME_DEBUG__?.getState()?.["rangeHits"] ?? 0) >= 1,
+      undefined,
+      { timeout: 5_000 },
+    );
+    await expect(page.locator('[data-hud-field="range-badge"]')).toBeVisible();
+
+    await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      const actions = dbg?.getActive()?.actions;
       dbg?.invoke("freezeSim", true);
-      dbg?.getActive()?.actions?.["setInputMode"]?.("keyboard-mouse");
-      dbg?.getActive()?.actions?.["selectClass"]?.("strike");
-      dbg?.getActive()?.actions?.["resetVisualPhase"]?.();
-      dbg?.getActive()?.actions?.["clearToast"]?.();
+      actions?.["setInputMode"]?.("keyboard-mouse");
+      actions?.["selectClass"]?.("strike");
+      actions?.["setWeapon"]?.("assault-rifle");
+      actions?.["setPlayerPose"]?.(-2.5, -83.5, 0.28, 0.03);
+      actions?.["resetVisualPhase"]?.();
+      actions?.["clearToast"]?.();
     });
     await waitForAnimationFrames(page, 4);
-    await expect(page.locator('[data-overlay="title"]')).toBeVisible();
-    await expect(page.locator('[data-class-option="strike"]')).toBeVisible();
-    await expect(page.locator('[data-class-option="operator"]')).toBeVisible();
-    await expect(page.locator('[data-class-option="medic"]')).toBeVisible();
-    await expect(page.locator('[data-class-option="defender"]')).toBeVisible();
-    await expect(page.locator('[data-title-action="start"]')).toHaveCount(0);
-    await expect(page.locator('[data-title-action="launcher"]')).toHaveCount(0);
-    await expect(page).toHaveScreenshot("title-squad.png");
+    await expect(page.locator('[data-hud-field="hub-banner"]')).toBeVisible();
+    await expect(page.locator('[data-hud-field="range-badge"]')).toBeVisible();
+    await expect(page.locator('[data-hud-field="vitals"]')).toBeVisible();
+    await expect(page.locator('[data-hud-field="weapons"]')).toBeVisible();
+    await expect(page.locator('[data-hud-field="crosshair"]')).toBeVisible();
+    await expect(page).toHaveScreenshot("hub-outpost.png");
 
-    // Live keyboard transitions: switch class -> deploy -> move -> cycle weapon -> pause/resume
+    // 2. Barracks // OPS Mission Terminal overlay (3 Operations + 4 Commando Classes + Deploy)
     await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
-      dbg?.getActive()?.actions?.["setInputMode"]?.(null);
+      const actions = dbg?.getActive()?.actions;
+      dbg?.invoke("freezeSim", true);
+      actions?.["setInputMode"]?.("keyboard-mouse");
+      actions?.["openBarracks"]?.();
+      actions?.["resetVisualPhase"]?.();
+      actions?.["clearToast"]?.();
+    });
+    await waitForAnimationFrames(page, 4);
+    await page.waitForFunction(
+      () => window.__GAME_DEBUG__?.getState()?.["hubModal"] === "barracks",
+      undefined,
+      { timeout: 5_000 },
+    );
+    await expect(page.locator('[data-overlay="barracks"]')).toBeVisible();
+    await expect(
+      page.locator('[data-overlay="barracks"] [data-op-id="sludge-valley"]'),
+    ).toBeVisible();
+    await expect(page.locator('[data-overlay="barracks"] [data-op-id="red-tide"]')).toBeVisible();
+    await expect(page.locator('[data-overlay="barracks"] [data-op-id="slob-blitz"]')).toBeVisible();
+    await expect(page.locator('[data-overlay="barracks"] [data-class-id="strike"]')).toBeVisible();
+    await expect(
+      page.locator('[data-overlay="barracks"] [data-class-id="operator"]'),
+    ).toBeVisible();
+    await expect(page.locator('[data-overlay="barracks"] [data-class-id="medic"]')).toBeVisible();
+    await expect(
+      page.locator('[data-overlay="barracks"] [data-class-id="defender"]'),
+    ).toBeVisible();
+    await expect(
+      page.locator('[data-overlay="barracks"] [data-action="deploy-mission"]'),
+    ).toBeVisible();
+    await expect(page).toHaveScreenshot("hub-barracks-terminal.png");
+
+    // Click Deploy on Barracks Mission Terminal and verify live transition to Sludge Valley
+    await page.locator('[data-overlay="barracks"] [data-action="deploy-mission"]').click();
+    await page.waitForFunction(
+      () => {
+        const state = window.__GAME_DEBUG__?.getState();
+        return state?.["mode"] === "playing" && state["hubModal"] === "none";
+      },
+      undefined,
+      { timeout: 5_000 },
+    );
+
+    // Live keyboard gameplay beat (with godMode enabled): walk (KeyW), cycle weapon (KeyQ), class skill (KeyF), pause & resume (Escape)
+    await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      const actions = dbg?.getActive()?.actions;
+      actions?.["setInputMode"]?.(null);
       dbg?.invoke("godMode", true);
       dbg?.invoke("freezeSim", false);
     });
     await waitForAnimationFrames(page, 2);
 
-    // Switch directly from Strike -> Operator with ArrowRight (ArrowDown stays locked on class picker)
-    await pressKeyHeld(page, "ArrowDown");
-    await waitForAnimationFrames(page, 2);
-    await pressKeyHeld(page, "ArrowRight");
-    await page.waitForFunction(
-      () => window.__GAME_DEBUG__?.getState()?.["classId"] === "operator",
-      undefined,
-      { timeout: 5_000 },
-    );
-
-    // Start mission live via Enter
-    await pressKeyHeld(page, "Enter");
-    await page.waitForFunction(
-      () => window.__GAME_DEBUG__?.getState()?.["mode"] === "playing",
-      undefined,
-      { timeout: 5_000 },
-    );
-    await waitForAnimationFrames(page, 2);
-
-    // Walk forward live with KeyW and verify player position updates
     const startPlayer = await page.evaluate(
       () =>
         window.__GAME_DEBUG__?.getState()?.["player"] as
@@ -128,7 +173,7 @@ test.describe("Toxic Commando (3D Babylon.js)", () => {
       return player?.activeWeapon === "holo-shotgun";
     });
 
-    // Trigger Operator Drone class skill live with KeyF
+    // Trigger class tactical skill live with KeyF
     await pressKeyHeld(page, "KeyF");
     await waitForAnimationFrames(page, 2);
 
@@ -146,47 +191,67 @@ test.describe("Toxic Commando (3D Babylon.js)", () => {
       { timeout: 5_000 },
     );
 
-    // 2. On-foot FPS viewmodel (M4-Tactical AR) + glowing-eyed zombie horde + live blood spatter/decals + Sludge Nest #1 + HUD
+    // 3. FPS Horde Combat with PS3 gore (wispy blood mist, arterial streaks, ground pools), Holo Shotgun recoil/flash & 3D terrain (zero blocking explosions)
     await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
+      const actions = dbg?.getActive()?.actions;
       dbg?.invoke("godMode", false);
       dbg?.invoke("freezeSim", true);
-      dbg?.getActive()?.actions?.["setInputMode"]?.("keyboard-mouse");
-      dbg?.getActive()?.actions?.["startGame"]?.("strike");
-      dbg?.getActive()?.actions?.["setPlayerPose"]?.(-14, -33, -0.38, 0.03);
-      dbg?.getActive()?.actions?.["spawnHorde"]?.(-17.5, -24.5, 8);
-      dbg?.getActive()?.actions?.["resetVisualPhase"]?.();
-      // Fire one deterministic close-range blast at the right-side zombie, then step 0.14s so muzzle flash clears while blood spray & ground gore pool bloom cleanly
-      dbg?.getActive()?.actions?.["setWeapon"]?.("holo-shotgun");
-      dbg?.getActive()?.actions?.["setPlayerPose"]?.(-14, -33, -0.02, 0.05);
-      dbg?.getActive()?.actions?.["fireShot"]?.();
-      dbg?.getActive()?.actions?.["stepFrame"]?.(0.07);
-      dbg?.getActive()?.actions?.["stepFrame"]?.(0.07);
-      dbg?.getActive()?.actions?.["setWeapon"]?.("assault-rifle");
-      dbg?.getActive()?.actions?.["setPlayerPose"]?.(-14, -33, -0.38, 0.03);
-      dbg?.getActive()?.actions?.["clearToast"]?.();
+      actions?.["setInputMode"]?.("keyboard-mouse");
+      (actions?.["startMission"] ?? actions?.["startGame"])?.("strike", "sludge-valley");
+      actions?.["setPlayerPose"]?.(-4.2, -39.5, -0.02, 0.11);
+      actions?.["spawnHorde"]?.(-4.5, -29.0, 9);
+      actions?.["resetVisualPhase"]?.();
+      // Deterministic 1-2 strike on non-exploding Roamers & Sprinters: AR stagger + close-range Holo Shotgun blast for wispy blood mist, arterial streaks, ground blood pools & crisp muzzle flash
+      actions?.["setWeapon"]?.("assault-rifle");
+      actions?.["setPlayerPose"]?.(-4.2, -39.5, -0.22, 0.12);
+      actions?.["fireShot"]?.();
+      actions?.["stepFrame"]?.(0.1);
+      actions?.["setWeapon"]?.("holo-shotgun");
+      actions?.["setPlayerPose"]?.(-4.2, -39.5, 0.28, 0.24);
+      actions?.["fireShot"]?.();
+      actions?.["stepFrame"]?.(0.045);
+      actions?.["setPlayerPose"]?.(-4.2, -39.5, 0.0, 0.11);
+      actions?.["clearToast"]?.();
     });
     await waitForAnimationFrames(page, 4);
     await expect(page.locator('[data-hud-root="playing"]')).toBeVisible();
     await expect(page.locator('[data-hud-field="objective"]')).toBeVisible();
+    await expect(page.locator('[data-hud-field="spare-parts"]')).toBeVisible();
     await expect(page.locator('[data-hud-field="vitals"]')).toBeVisible();
     await expect(page.locator('[data-hud-field="weapons"]')).toBeVisible();
     await expect(page.locator('[data-hud-field="crosshair"]')).toBeVisible();
     await expect(page).toHaveScreenshot("fps-horde-combat.png");
 
-    // 3. 3rd-person Maverick 4x4 in glossy black mud pulling taut steel winch cable + vehicle HUD
+    // 4. Maverick 4x4 in sunken 3D mud bog with spinning-tire mud rooster-tails, dark marsh water sheen & taut steel winch cable
     await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
+      const actions = dbg?.getActive()?.actions;
       dbg?.invoke("freezeSim", true);
-      dbg?.getActive()?.actions?.["setInputMode"]?.("keyboard-mouse");
-      dbg?.getActive()?.actions?.["startGame"]?.("operator");
-      dbg?.getActive()?.actions?.["setVehiclePose"]?.(-6.5, -13, 0.36, 3.2);
-      dbg?.getActive()?.actions?.["enterVehicle"]?.();
-      dbg?.getActive()?.actions?.["triggerWinch"]?.("pylon-marsh-cn");
-      dbg?.getActive()?.actions?.["spawnHorde"]?.(-1, -4, 5);
-      dbg?.getActive()?.actions?.["resetVisualPhase"]?.();
-      dbg?.getActive()?.actions?.["clearToast"]?.();
+      actions?.["setInputMode"]?.("keyboard-mouse");
+      (actions?.["startMission"] ?? actions?.["startGame"])?.("operator", "sludge-valley");
+      actions?.["setVehiclePose"]?.(-8.8, -11.6, 0.44, 3.2);
+      actions?.["enterVehicle"]?.();
+      actions?.["spawnHorde"]?.(-2.5, -3.5, 5);
+      actions?.["resetVisualPhase"]?.();
     });
+    await page.keyboard.down("KeyW");
+    await page.keyboard.down("ShiftLeft");
+    try {
+      await waitForAnimationFrames(page, 2);
+      await page.evaluate(() => {
+        const dbg = window.__GAME_DEBUG__;
+        const actions = dbg?.getActive()?.actions;
+        // Step a brief mud-churning throttle burst with taut winch so wheelSlip elevates and mud rooster-tails spray from rear tires
+        actions?.["stepFrame"]?.(0.06);
+        actions?.["triggerWinch"]?.("pylon-marsh-cn");
+        actions?.["stepFrame"]?.(0.06);
+        actions?.["clearToast"]?.();
+      });
+    } finally {
+      await page.keyboard.up("ShiftLeft");
+      await page.keyboard.up("KeyW");
+    }
     await waitForAnimationFrames(page, 4);
     await expect(page.locator('[data-hud-field="vehicle-hud"]')).toBeVisible();
     await expect(page.locator('[data-hud-field="mud-badge"]')).toBeVisible();
@@ -194,26 +259,35 @@ test.describe("Toxic Commando (3D Babylon.js)", () => {
     const vehicleState = await page.evaluate(
       () =>
         window.__GAME_DEBUG__?.getState()?.["vehicle"] as
-          { readonly inMud?: boolean; readonly winchActive?: boolean } | undefined,
+          | {
+              readonly inMud?: boolean;
+              readonly winchActive?: boolean;
+              readonly wheelSlip?: number;
+            }
+          | undefined,
     );
     expect(vehicleState?.inMud).toBe(true);
     expect(vehicleState?.winchActive).toBe(true);
+    expect(vehicleState?.wheelSlip ?? 0).toBeGreaterThan(0.35);
     await expect(page).toHaveScreenshot("maverick-mud-winch.png");
 
-    // 4. Slob Abomination Boss with glowing crimson pustules + Boss HP bar + Operator Drone + Holo Shotgun
+    // 5. Slob Abomination Boss Fight with Helipad fortification, crimson pustules, Operator Drone & Trench Holo Shotgun
     await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
+      const actions = dbg?.getActive()?.actions;
       dbg?.invoke("freezeSim", true);
-      dbg?.getActive()?.actions?.["setInputMode"]?.("keyboard-mouse");
-      dbg?.getActive()?.actions?.["startGame"]?.("operator");
-      dbg?.getActive()?.actions?.["setWeapon"]?.("holo-shotgun");
-      dbg?.getActive()?.actions?.["spawnBoss"]?.(0, 70);
-      dbg?.getActive()?.actions?.["setPlayerPose"]?.(0, 58, 0, -0.06);
-      dbg?.getActive()?.actions?.["triggerSkill"]?.();
-      dbg?.getActive()?.actions?.["spawnHorde"]?.(-7, 65, 3);
-      dbg?.getActive()?.actions?.["spawnHorde"]?.(7, 65, 3);
-      dbg?.getActive()?.actions?.["resetVisualPhase"]?.();
-      dbg?.getActive()?.actions?.["clearToast"]?.();
+      actions?.["setInputMode"]?.("keyboard-mouse");
+      (actions?.["startMission"] ?? actions?.["startGame"])?.("operator", "sludge-valley");
+      actions?.["setPhase"]?.("boss");
+      actions?.["setWeapon"]?.("holo-shotgun");
+      actions?.["buildFortification"]?.(0);
+      actions?.["spawnBoss"]?.(0, 70);
+      actions?.["setPlayerPose"]?.(-3.5, 53.5, 0.14, -0.07);
+      actions?.["triggerSkill"]?.();
+      actions?.["spawnHorde"]?.(-7, 65, 3);
+      actions?.["spawnHorde"]?.(7, 65, 3);
+      actions?.["resetVisualPhase"]?.();
+      actions?.["clearToast"]?.();
     });
     await waitForAnimationFrames(page, 4);
     await expect(page.locator('[data-hud-field="boss-bar"]')).toBeVisible();
@@ -228,14 +302,15 @@ test.describe("Toxic Commando (3D Babylon.js)", () => {
     expect(bossLightsState.activeLights).toBeLessThanOrEqual(4);
     await expect(page).toHaveScreenshot("slob-boss-fight.png");
 
-    // 5. Pause overlay in Keyboard & Mouse glyph mode (0 Xbox glyphs, >0 PC keycaps)
+    // 6. Pause overlay in Keyboard & Mouse glyph mode (0 Xbox glyphs, >0 PC keycaps)
     await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
+      const actions = dbg?.getActive()?.actions;
       dbg?.invoke("freezeSim", true);
-      dbg?.getActive()?.actions?.["setInputMode"]?.("keyboard-mouse");
-      dbg?.getActive()?.actions?.["openPause"]?.();
-      dbg?.getActive()?.actions?.["resetVisualPhase"]?.();
-      dbg?.getActive()?.actions?.["clearToast"]?.();
+      actions?.["setInputMode"]?.("keyboard-mouse");
+      actions?.["openPause"]?.();
+      actions?.["resetVisualPhase"]?.();
+      actions?.["clearToast"]?.();
     });
     await waitForAnimationFrames(page, 4);
     await expect(page.locator('[data-overlay="paused"]')).toBeVisible();
@@ -249,9 +324,11 @@ test.describe("Toxic Commando (3D Babylon.js)", () => {
       .locator('[data-pause-controls-card="true"] [data-keycap="true"]')
       .count();
     expect(kbmKeycapCount).toBeGreaterThan(0);
+    await expect(page.locator('[data-pause-action="hub"]')).toBeVisible();
+    await expect(page.locator('[data-pause-action="hub"]')).toHaveText("RETURN TO OUTPOST HUB");
     await expect(page).toHaveScreenshot("pause-kbm.png");
 
-    // 6. Pause overlay in Xbox controller glyph mode (>0 Xbox glyphs, 0 PC keycaps)
+    // 7. Pause overlay in Xbox controller glyph mode (LB, LS, Y present; 0 DPAD; 0 PC keycaps; Return to Outpost Hub)
     await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
       dbg?.getActive()?.actions?.["setInputMode"]?.("xbox");
@@ -264,28 +341,48 @@ test.describe("Toxic Commando (3D Babylon.js)", () => {
       .locator('[data-pause-controls-card="true"] img[data-xbox-glyph]')
       .count();
     expect(xboxGlyphCount).toBeGreaterThan(0);
+    expect(
+      await page.locator('[data-pause-controls-card="true"] img[data-xbox-glyph="LB"]').count(),
+    ).toBeGreaterThan(0);
+    expect(
+      await page.locator('[data-pause-controls-card="true"] img[data-xbox-glyph="LS"]').count(),
+    ).toBeGreaterThan(0);
+    expect(
+      await page.locator('[data-pause-controls-card="true"] img[data-xbox-glyph="Y"]').count(),
+    ).toBeGreaterThan(0);
+    await expect(
+      page.locator('[data-pause-controls-card="true"] img[data-xbox-glyph="DPAD"]'),
+    ).toHaveCount(0);
     await expect(
       page.locator('[data-pause-controls-card="true"] [data-keycap="true"]'),
     ).toHaveCount(0);
+    await expect(page.locator('[data-pause-action="hub"]')).toBeVisible();
+    await expect(page.locator('[data-pause-action="hub"]')).toHaveText("RETURN TO OUTPOST HUB");
     await expect(page).toHaveScreenshot("pause-xbox.png");
 
-    // 7. Mission Victory overlay with S rank & stats over Extraction Helipad
+    // 8. Mission Victory overlay with S rank, Outpost Hub & Launcher buttons over Extraction Helipad
     await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
+      const actions = dbg?.getActive()?.actions;
       dbg?.invoke("freezeSim", true);
-      dbg?.getActive()?.actions?.["setInputMode"]?.("keyboard-mouse");
-      dbg?.getActive()?.actions?.["closePause"]?.();
-      dbg?.getActive()?.actions?.["startGame"]?.("operator");
-      dbg?.getActive()?.actions?.["triggerExtraction"]?.();
-      dbg?.getActive()?.actions?.["setPlayerPose"]?.(0, 62, 0, -0.05);
-      dbg?.getActive()?.actions?.["triggerVictory"]?.();
-      dbg?.getActive()?.actions?.["resetVisualPhase"]?.();
-      dbg?.getActive()?.actions?.["clearToast"]?.();
+      actions?.["setInputMode"]?.("keyboard-mouse");
+      actions?.["closePause"]?.();
+      (actions?.["startMission"] ?? actions?.["startGame"])?.("operator", "sludge-valley");
+      actions?.["triggerExtraction"]?.();
+      actions?.["setPlayerPose"]?.(0, 62, 0, -0.05);
+      (actions?.["forceWin"] ?? actions?.["triggerVictory"])?.();
+      actions?.["resetVisualPhase"]?.();
+      actions?.["clearToast"]?.();
     });
     await waitForAnimationFrames(page, 4);
     await expect(page.locator('[data-overlay="gameover"]')).toBeVisible();
     await expect(page.locator('[data-gameover-field="rank"]')).toHaveText("S");
+    await expect(page.locator('[data-gameover-action="hub"]')).toBeVisible();
+    await expect(page.locator('[data-gameover-action="hub"]')).toHaveText("RETURN TO OUTPOST HUB");
     await expect(page.locator('[data-gameover-action="launcher"]')).toBeVisible();
+    await expect(page.locator('[data-gameover-action="launcher"]')).toHaveText(
+      "RETURN TO LAUNCHER",
+    );
     await expect(page).toHaveScreenshot("mission-victory.png");
 
     // Clean Return to Launcher via Victory overlay button -> verify Babylon runtime disposed
