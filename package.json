@@ -26,7 +26,11 @@
     "assets3d:build": "node scripts/assets3d/cli.ts build",
     "assets3d:check": "node scripts/assets3d/cli.ts check",
     "assets3d:render": "node scripts/assets3d/cli.ts render",
-    "verify": "yarn assets:check && yarn assets3d:check && yarn format:check && yarn typecheck && yarn lint && yarn lint:unused && yarn test:coverage && vite build",
+    "audio:setup": "bash scripts/audio/setup-tools.sh",
+    "audio:generate": "node scripts/audio/cli.ts generate",
+    "audio:build": "node scripts/audio/cli.ts build",
+    "audio:check": "node scripts/audio/cli.ts check",
+    "verify": "yarn assets:check && yarn assets3d:check && yarn audio:check && yarn format:check && yarn typecheck && yarn lint && yarn lint:unused && yarn test:coverage && vite build",
     "verify:ci": "node scripts/ci/cli.ts",
     "verify:all": "yarn verify && yarn test:e2e"
   },

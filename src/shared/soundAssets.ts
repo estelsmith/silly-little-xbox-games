@@ -1,0 +1,886 @@
+import { disconnectOnEnded } from "./audio.ts";
+
+export type AudioClipKind = "sfx" | "loop" | "music" | "ambience" | "ir";
+
+export interface CompiledAudioAsset {
+  readonly id: string;
+  readonly url: string;
+  readonly kind: AudioClipKind;
+  readonly durationSec: number;
+  readonly sampleRate: number;
+  readonly channels: 1 | 2;
+  readonly bytes: number;
+  readonly loop: boolean;
+  readonly gain: number;
+  readonly group?: string;
+}
+
+export type AudioBufferDecoder = (url: string, ctx: AudioContext) => Promise<AudioBuffer | null>;
+
+export interface PlaySfxOptions {
+  readonly gain?: number;
+  readonly rate?: number;
+  readonly rateJitter?: number;
+  readonly detuneCents?: number;
+  readonly pan?: number;
+  readonly sendToReverb?: number;
+  readonly duckMusic?: number;
+  readonly cooldownSec?: number;
+  readonly maxConcurrent?: number;
+}
+
+export interface SyncLoopOptions {
+  readonly active: boolean;
+  readonly gain: number;
+  readonly playbackRate?: number;
+  readonly lowpassHz?: number;
+  readonly fadeSec?: number;
+}
+
+export interface SoundBankOptions {
+  readonly loader?: AudioBufferDecoder;
+  readonly masterGain?: number;
+  readonly musicGain?: number;
+  readonly sfxGain?: number;
+  readonly reverbWet?: number;
+  readonly reverbIrClipId?: string;
+  readonly enableCompressor?: boolean;
+}
+
+interface BusVolumeOptions {
+  readonly master?: number;
+  readonly sfx?: number;
+  readonly music?: number;
+  readonly reverbWet?: number;
+}
+
+interface PreloadOptions {
+  readonly concurrency?: number;
+  readonly onClipLoaded?: (loaded: number, total: number, id: string) => void;
+}
+
+interface ActiveMusicTrack {
+  readonly clipId: string;
+  readonly source: AudioBufferSourceNode;
+  readonly gainNode: GainNode;
+  readonly targetGain: number;
+  stopTimer: ReturnType<typeof setTimeout> | null;
+}
+
+interface ActiveLoopTrack {
+  readonly clipId: string;
+  readonly source: AudioBufferSourceNode;
+  readonly gainNode: GainNode;
+  readonly filterNode: BiquadFilterNode | null;
+  stopTimer: ReturnType<typeof setTimeout> | null;
+}
+
+interface ActiveSfxVoice {
+  readonly clipId: string;
+  readonly source: AudioBufferSourceNode;
+  readonly nodes: readonly AudioNode[];
+  cleaned: boolean;
+}
+
+const DETERMINISTIC_JITTER_STEPS: readonly number[] = [0, 0.55, -0.45, 0.9, -0.8, 0.3, -0.25];
+const DEFAULT_CONCURRENCY = 4;
+const MIN_RAMP_GAIN = 0.0001;
+
+function clamp(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) {
+    return min;
+  }
+  return Math.max(min, Math.min(max, value));
+}
+
+function setParamValue(param: AudioParam, value: number, now: number): void {
+  if (typeof param.setValueAtTime === "function") {
+    param.setValueAtTime(value, now);
+  } else {
+    param.value = value;
+  }
+}
+
+function rampParamLinear(
+  param: AudioParam,
+  target: number,
+  now: number,
+  durationSec: number,
+): void {
+  const safeDuration = Math.max(0.001, durationSec);
+  if (typeof param.cancelScheduledValues === "function") {
+    param.cancelScheduledValues(now);
+  }
+  const currentValue = Number.isFinite(param.value) ? param.value : target;
+  setParamValue(param, currentValue, now);
+  if (typeof param.linearRampToValueAtTime === "function") {
+    param.linearRampToValueAtTime(target, now + safeDuration);
+  } else {
+    param.value = target;
+  }
+}
+
+function safeStopSource(source: AudioScheduledSourceNode): void {
+  try {
+    source.stop();
+  } catch {
+    // Source may already be stopped or never started
+  }
+}
+
+function safeDisconnect(node: AudioNode | null): void {
+  if (!node) {
+    return;
+  }
+  try {
+    node.disconnect();
+  } catch {
+    // Node may already be disconnected
+  }
+}
+
+function synthesizeCompactImpulseResponse(ctx: AudioContext): AudioBuffer | null {
+  if (typeof ctx.createBuffer !== "function") {
+    return null;
+  }
+  const sampleRate =
+    typeof ctx.sampleRate === "number" && Number.isFinite(ctx.sampleRate) && ctx.sampleRate > 0
+      ? Math.round(ctx.sampleRate)
+      : 44100;
+  const durationSec = 0.6;
+  const length = Math.max(1, Math.floor(sampleRate * durationSec));
+  let buffer: AudioBuffer;
+  try {
+    buffer = ctx.createBuffer(2, length, sampleRate);
+  } catch {
+    return null;
+  }
+
+  // Deterministic LCG PRNG for reproducible subtle studio/outdoor ambience tail
+  let seed = 0x51a7c3d9;
+  const nextSigned = (): number => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return (seed / 0xffffffff) * 2 - 1;
+  };
+
+  for (let ch = 0; ch < 2; ch += 1) {
+    const channelData = buffer.getChannelData(ch);
+    let lpState = 0;
+    const lpCoeff = ch === 0 ? 0.34 : 0.3;
+    for (let i = 0; i < length; i += 1) {
+      const t = i / length;
+      const decay = Math.pow(1 - t, 2.8);
+      const raw = nextSigned();
+      lpState += (raw - lpState) * lpCoeff;
+      // Add subtle early reflections in the first 45ms
+      const earlyBoost = i === Math.floor(sampleRate * (ch === 0 ? 0.014 : 0.019)) ? 0.35 : 0;
+      channelData[i] = lpState * decay * 0.45 + earlyBoost;
+    }
+  }
+  return buffer;
+}
+
+const defaultBufferDecoder: AudioBufferDecoder = async (url, ctx) => {
+  if (typeof globalThis.fetch !== "function") {
+    return null;
+  }
+  try {
+    const response = await globalThis.fetch(url);
+    if (!response.ok) {
+      return null;
+    }
+    const arrayBuffer = await response.arrayBuffer();
+    if (typeof ctx.decodeAudioData !== "function") {
+      return null;
+    }
+    return await ctx.decodeAudioData(arrayBuffer);
+  } catch {
+    return null;
+  }
+};
+
+export class SoundBank {
+  readonly assets: readonly CompiledAudioAsset[];
+
+  private readonly assetById = new Map<string, CompiledAudioAsset>();
+  private readonly assetsByGroup = new Map<string, CompiledAudioAsset[]>();
+  private readonly loader: AudioBufferDecoder;
+  private readonly reverbIrClipId: string | undefined;
+  private readonly enableCompressor: boolean;
+
+  private masterGainTarget: number;
+  private sfxGainTarget: number;
+  private musicGainTarget: number;
+  private reverbWetTarget: number;
+
+  private ctx: AudioContext | null = null;
+  private masterBus: GainNode | null = null;
+  private compressor: DynamicsCompressorNode | null = null;
+  private sfxBus: GainNode | null = null;
+  private musicBus: GainNode | null = null;
+  private musicDuckGain: GainNode | null = null;
+  private reverbSend: GainNode | null = null;
+  private convolver: ConvolverNode | null = null;
+  private reverbWetGain: GainNode | null = null;
+
+  private readonly buffers = new Map<string, AudioBuffer>();
+  private readonly lastPlayedAt = new Map<string, number>();
+  private readonly activeCountByClip = new Map<string, number>();
+  private readonly activeSfxVoices = new Set<ActiveSfxVoice>();
+  private readonly groupCursors = new Map<string, number>();
+  private readonly jitterCursors = new Map<string, number>();
+
+  private currentMusic: ActiveMusicTrack | null = null;
+  private readonly fadingMusic = new Set<ActiveMusicTrack>();
+  private readonly activeLoops = new Map<string, ActiveLoopTrack>();
+
+  private suspended = false;
+  private disposalGeneration = 0;
+
+  constructor(assets: readonly CompiledAudioAsset[], options: SoundBankOptions = {}) {
+    this.assets = assets;
+    this.loader = options.loader ?? defaultBufferDecoder;
+    this.masterGainTarget = clamp(options.masterGain ?? 1, 0, 2);
+    this.sfxGainTarget = clamp(options.sfxGain ?? 1, 0, 2);
+    this.musicGainTarget = clamp(options.musicGain ?? 0.7, 0, 2);
+    this.reverbWetTarget = clamp(options.reverbWet ?? 0.18, 0, 1);
+    this.reverbIrClipId = options.reverbIrClipId;
+    this.enableCompressor = options.enableCompressor ?? true;
+
+    for (const asset of assets) {
+      this.assetById.set(asset.id, asset);
+      if (asset.group) {
+        let groupList = this.assetsByGroup.get(asset.group);
+        if (!groupList) {
+          groupList = [];
+          this.assetsByGroup.set(asset.group, groupList);
+        }
+        groupList.push(asset);
+      }
+    }
+  }
+
+  attachContext(ctx: AudioContext): void {
+    if (this.ctx === ctx && this.masterBus) {
+      return;
+    }
+    if (this.ctx && this.ctx !== ctx) {
+      this.detachContext();
+    }
+
+    this.ctx = ctx;
+    const now = ctx.currentTime;
+
+    const masterBus = ctx.createGain();
+    setParamValue(masterBus.gain, this.suspended ? 0 : this.masterGainTarget, now);
+
+    let compressor: DynamicsCompressorNode | null = null;
+    if (this.enableCompressor && typeof ctx.createDynamicsCompressor === "function") {
+      try {
+        compressor = ctx.createDynamicsCompressor();
+        setParamValue(compressor.threshold, -12, now);
+        setParamValue(compressor.knee, 18, now);
+        setParamValue(compressor.ratio, 4, now);
+        setParamValue(compressor.attack, 0.003, now);
+        setParamValue(compressor.release, 0.18, now);
+        masterBus.connect(compressor);
+        compressor.connect(ctx.destination);
+      } catch {
+        compressor = null;
+        masterBus.connect(ctx.destination);
+      }
+    } else {
+      masterBus.connect(ctx.destination);
+    }
+
+    const sfxBus = ctx.createGain();
+    setParamValue(sfxBus.gain, this.sfxGainTarget, now);
+    sfxBus.connect(masterBus);
+
+    const musicDuckGain = ctx.createGain();
+    setParamValue(musicDuckGain.gain, 1, now);
+    musicDuckGain.connect(masterBus);
+
+    const musicBus = ctx.createGain();
+    setParamValue(musicBus.gain, this.musicGainTarget, now);
+    musicBus.connect(musicDuckGain);
+
+    let reverbSend: GainNode | null = null;
+    let convolver: ConvolverNode | null = null;
+    let reverbWetGain: GainNode | null = null;
+    if (typeof ctx.createConvolver === "function") {
+      try {
+        reverbSend = ctx.createGain();
+        setParamValue(reverbSend.gain, 1, now);
+        convolver = ctx.createConvolver();
+        reverbWetGain = ctx.createGain();
+        setParamValue(reverbWetGain.gain, this.reverbWetTarget, now);
+
+        if (this.reverbIrClipId) {
+          const irBuffer = this.buffers.get(this.reverbIrClipId);
+          if (irBuffer) {
+            convolver.buffer = irBuffer;
+          }
+        } else {
+          const synthIr = synthesizeCompactImpulseResponse(ctx);
+          if (synthIr) {
+            convolver.buffer = synthIr;
+          }
+        }
+
+        reverbSend.connect(convolver);
+        convolver.connect(reverbWetGain);
+        reverbWetGain.connect(masterBus);
+      } catch {
+        safeDisconnect(reverbSend);
+        safeDisconnect(convolver);
+        safeDisconnect(reverbWetGain);
+        reverbSend = null;
+        convolver = null;
+        reverbWetGain = null;
+      }
+    }
+
+    this.masterBus = masterBus;
+    this.compressor = compressor;
+    this.sfxBus = sfxBus;
+    this.musicBus = musicBus;
+    this.musicDuckGain = musicDuckGain;
+    this.reverbSend = reverbSend;
+    this.convolver = convolver;
+    this.reverbWetGain = reverbWetGain;
+  }
+
+  detachContext(): void {
+    // Stop and disconnect all active SFX voices
+    for (const voice of this.activeSfxVoices) {
+      voice.cleaned = true;
+      voice.source.onended = null;
+      safeStopSource(voice.source);
+      for (const node of voice.nodes) {
+        safeDisconnect(node);
+      }
+    }
+    this.activeSfxVoices.clear();
+    this.activeCountByClip.clear();
+
+    // Stop active & fading music tracks
+    if (this.currentMusic) {
+      this.cleanupMusicTrack(this.currentMusic);
+      this.currentMusic = null;
+    }
+    for (const track of this.fadingMusic) {
+      this.cleanupMusicTrack(track);
+    }
+    this.fadingMusic.clear();
+
+    // Stop continuous loops
+    for (const loop of this.activeLoops.values()) {
+      this.cleanupLoopTrack(loop);
+    }
+    this.activeLoops.clear();
+
+    // Disconnect all owned bus nodes WITHOUT closing the shared AudioContext
+    safeDisconnect(this.reverbSend);
+    safeDisconnect(this.convolver);
+    safeDisconnect(this.reverbWetGain);
+    safeDisconnect(this.sfxBus);
+    safeDisconnect(this.musicBus);
+    safeDisconnect(this.musicDuckGain);
+    safeDisconnect(this.masterBus);
+    safeDisconnect(this.compressor);
+
+    this.reverbSend = null;
+    this.convolver = null;
+    this.reverbWetGain = null;
+    this.sfxBus = null;
+    this.musicBus = null;
+    this.musicDuckGain = null;
+    this.masterBus = null;
+    this.compressor = null;
+    this.ctx = null;
+  }
+
+  async preload(ctx: AudioContext, options: PreloadOptions = {}): Promise<number> {
+    this.attachContext(ctx);
+    const generation = this.disposalGeneration;
+    const total = this.assets.length;
+    if (total === 0) {
+      return 0;
+    }
+
+    const pending = this.assets.filter((asset) => !this.buffers.has(asset.id));
+    if (pending.length === 0) {
+      return this.buffers.size;
+    }
+
+    const concurrency = Math.max(1, Math.floor(options.concurrency ?? DEFAULT_CONCURRENCY));
+    let cursor = 0;
+
+    const worker = async (): Promise<void> => {
+      while (cursor < pending.length) {
+        if (generation !== this.disposalGeneration) {
+          return;
+        }
+        const index = cursor;
+        cursor += 1;
+        const asset = pending[index];
+        if (!asset) {
+          return;
+        }
+
+        let decoded: AudioBuffer | null;
+        try {
+          decoded = await this.loader(asset.url, ctx);
+        } catch {
+          decoded = null;
+        }
+
+        if (generation !== this.disposalGeneration) {
+          return;
+        }
+
+        if (decoded) {
+          this.buffers.set(asset.id, decoded);
+          if (this.reverbIrClipId === asset.id && this.convolver) {
+            this.convolver.buffer = decoded;
+          }
+          options.onClipLoaded?.(this.buffers.size, total, asset.id);
+        }
+      }
+    };
+
+    const workerCount = Math.min(concurrency, pending.length);
+    const workers: Promise<void>[] = [];
+    for (let i = 0; i < workerCount; i += 1) {
+      workers.push(worker());
+    }
+    await Promise.all(workers);
+
+    return generation === this.disposalGeneration ? this.buffers.size : 0;
+  }
+
+  hasBuffer(id: string): boolean {
+    return this.buffers.has(id);
+  }
+
+  getLoadedCount(): number {
+    return this.buffers.size;
+  }
+
+  getTotalCount(): number {
+    return this.assets.length;
+  }
+
+  isReady(): boolean {
+    return this.buffers.size >= this.assets.length;
+  }
+
+  playClip(id: string, options: PlaySfxOptions = {}): boolean {
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== "running" || this.suspended || !this.sfxBus) {
+      return false;
+    }
+    const asset = this.assetById.get(id);
+    const buffer = this.buffers.get(id);
+    if (!asset || !buffer) {
+      return false;
+    }
+
+    const now = ctx.currentTime;
+    if (options.cooldownSec !== undefined && options.cooldownSec > 0) {
+      const lastAt = this.lastPlayedAt.get(id);
+      if (lastAt !== undefined && now - lastAt < options.cooldownSec) {
+        return false;
+      }
+    }
+
+    const activeCount = this.activeCountByClip.get(id) ?? 0;
+    if (options.maxConcurrent !== undefined && activeCount >= Math.max(1, options.maxConcurrent)) {
+      return false;
+    }
+
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+
+    let playbackRate = options.rate ?? 1;
+    if (options.rateJitter !== undefined && options.rateJitter > 0) {
+      const jitterIdx = this.jitterCursors.get(id) ?? 0;
+      this.jitterCursors.set(id, (jitterIdx + 1) % DETERMINISTIC_JITTER_STEPS.length);
+      const offset = DETERMINISTIC_JITTER_STEPS[jitterIdx] ?? 0;
+      playbackRate += offset * options.rateJitter;
+    }
+    setParamValue(source.playbackRate, clamp(playbackRate, 0.25, 4), now);
+
+    const detuneParam = (source as { readonly detune?: AudioParam }).detune;
+    if (options.detuneCents !== undefined && detuneParam) {
+      setParamValue(detuneParam, clamp(options.detuneCents, -2400, 2400), now);
+    }
+
+    const gainNode = ctx.createGain();
+    const targetGain = clamp(asset.gain * (options.gain ?? 1), 0, 4);
+    setParamValue(gainNode.gain, targetGain, now);
+
+    const ownedNodes: AudioNode[] = [source, gainNode];
+    source.connect(gainNode);
+
+    let outputNode: AudioNode = gainNode;
+    if (
+      options.pan !== undefined &&
+      options.pan !== 0 &&
+      typeof ctx.createStereoPanner === "function"
+    ) {
+      const panner = ctx.createStereoPanner();
+      setParamValue(panner.pan, clamp(options.pan, -1, 1), now);
+      gainNode.connect(panner);
+      outputNode = panner;
+      ownedNodes.push(panner);
+    }
+
+    outputNode.connect(this.sfxBus);
+
+    if (options.sendToReverb !== undefined && options.sendToReverb > 0 && this.reverbSend) {
+      const sendGain = ctx.createGain();
+      setParamValue(sendGain.gain, clamp(options.sendToReverb, 0, 1), now);
+      outputNode.connect(sendGain);
+      sendGain.connect(this.reverbSend);
+      ownedNodes.push(sendGain);
+    }
+
+    if (options.duckMusic !== undefined && options.duckMusic > 0 && this.musicDuckGain) {
+      const duckAmount = clamp(options.duckMusic, 0, 0.85);
+      const duckLevel = Math.max(0.15, 1 - duckAmount);
+      const duckParam = this.musicDuckGain.gain;
+      const releaseSec = clamp(buffer.duration * 0.7, 0.18, 0.65);
+      rampParamLinear(duckParam, duckLevel, now, 0.03);
+      if (typeof duckParam.linearRampToValueAtTime === "function") {
+        duckParam.linearRampToValueAtTime(1, now + 0.03 + releaseSec);
+      }
+    }
+
+    const voice: ActiveSfxVoice = {
+      clipId: id,
+      source,
+      nodes: ownedNodes,
+      cleaned: false,
+    };
+    this.activeSfxVoices.add(voice);
+    this.activeCountByClip.set(id, activeCount + 1);
+    this.lastPlayedAt.set(id, now);
+
+    disconnectOnEnded(source, ownedNodes);
+    const originalOnEnded = source.onended;
+    source.onended = (ev: Event): void => {
+      if (!voice.cleaned) {
+        voice.cleaned = true;
+        this.activeSfxVoices.delete(voice);
+        const remaining = (this.activeCountByClip.get(id) ?? 1) - 1;
+        if (remaining <= 0) {
+          this.activeCountByClip.delete(id);
+        } else {
+          this.activeCountByClip.set(id, remaining);
+        }
+      }
+      if (typeof originalOnEnded === "function") {
+        originalOnEnded.call(source, ev);
+      }
+    };
+
+    source.start(now);
+    return true;
+  }
+
+  playGroup(group: string, options: PlaySfxOptions = {}): boolean {
+    const groupAssets = this.assetsByGroup.get(group);
+    if (!groupAssets || groupAssets.length === 0) {
+      return false;
+    }
+
+    const loaded = groupAssets.filter((asset) => this.buffers.has(asset.id));
+    if (loaded.length === 0) {
+      return false;
+    }
+
+    const cursor = this.groupCursors.get(group) ?? 0;
+    const selected = loaded[cursor % loaded.length];
+    this.groupCursors.set(group, (cursor + 1) % loaded.length);
+    if (!selected) {
+      return false;
+    }
+    return this.playClip(selected.id, options);
+  }
+
+  setMusicTrack(clipId: string | null, fadeSec = 1.2): boolean {
+    const ctx = this.ctx;
+    if (!ctx || !this.musicBus) {
+      return false;
+    }
+
+    const safeFade = Math.max(0, fadeSec);
+
+    if (clipId === null) {
+      if (this.currentMusic) {
+        this.fadeOutMusicTrack(this.currentMusic, ctx, safeFade);
+        this.currentMusic = null;
+      }
+      return true;
+    }
+
+    if (this.currentMusic?.clipId === clipId) {
+      return true;
+    }
+
+    if (ctx.state !== "running" || this.suspended) {
+      return false;
+    }
+
+    const asset = this.assetById.get(clipId);
+    const buffer = this.buffers.get(clipId);
+    if (!asset || !buffer) {
+      return false;
+    }
+
+    if (this.currentMusic) {
+      this.fadeOutMusicTrack(this.currentMusic, ctx, safeFade);
+      this.currentMusic = null;
+    }
+
+    const now = ctx.currentTime;
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.loop = true;
+
+    const gainNode = ctx.createGain();
+    const targetGain = clamp(asset.gain, 0, 4);
+
+    if (safeFade > 0) {
+      setParamValue(gainNode.gain, MIN_RAMP_GAIN, now);
+      rampParamLinear(gainNode.gain, targetGain, now, safeFade);
+    } else {
+      setParamValue(gainNode.gain, targetGain, now);
+    }
+
+    source.connect(gainNode);
+    gainNode.connect(this.musicBus);
+    source.start(now);
+
+    this.currentMusic = {
+      clipId,
+      source,
+      gainNode,
+      targetGain,
+      stopTimer: null,
+    };
+    return true;
+  }
+
+  syncLoop(clipId: string, options: SyncLoopOptions): boolean {
+    const ctx = this.ctx;
+    const existing = this.activeLoops.get(clipId);
+    const fadeSec = Math.max(0.01, options.fadeSec ?? 0.08);
+
+    if (!options.active || this.suspended) {
+      if (existing) {
+        this.fadeOutLoopTrack(existing, ctx, fadeSec);
+      }
+      return this.buffers.has(clipId);
+    }
+
+    if (!ctx || ctx.state !== "running" || !this.sfxBus) {
+      return false;
+    }
+
+    const asset = this.assetById.get(clipId);
+    const buffer = this.buffers.get(clipId);
+    if (!asset || !buffer) {
+      return false;
+    }
+
+    const now = ctx.currentTime;
+    let track = existing;
+
+    if (!track) {
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.loop = true;
+
+      const gainNode = ctx.createGain();
+      setParamValue(gainNode.gain, MIN_RAMP_GAIN, now);
+
+      let filterNode: BiquadFilterNode | null = null;
+      if (typeof ctx.createBiquadFilter === "function") {
+        filterNode = ctx.createBiquadFilter();
+        filterNode.type = "lowpass";
+        setParamValue(filterNode.frequency, clamp(options.lowpassHz ?? 20000, 80, 20000), now);
+        source.connect(filterNode);
+        filterNode.connect(gainNode);
+      } else {
+        source.connect(gainNode);
+      }
+
+      gainNode.connect(this.sfxBus);
+      source.start(now);
+
+      track = {
+        clipId,
+        source,
+        gainNode,
+        filterNode,
+        stopTimer: null,
+      };
+      this.activeLoops.set(clipId, track);
+    } else if (track.stopTimer !== null) {
+      clearTimeout(track.stopTimer);
+      track.stopTimer = null;
+    }
+
+    const targetGain = clamp(asset.gain * options.gain, 0, 4);
+    rampParamLinear(track.gainNode.gain, targetGain, now, fadeSec);
+
+    if (options.playbackRate !== undefined) {
+      rampParamLinear(
+        track.source.playbackRate,
+        clamp(options.playbackRate, 0.25, 4),
+        now,
+        fadeSec,
+      );
+    }
+
+    if (options.lowpassHz !== undefined && track.filterNode) {
+      rampParamLinear(
+        track.filterNode.frequency,
+        clamp(options.lowpassHz, 80, 20000),
+        now,
+        fadeSec,
+      );
+    }
+
+    return true;
+  }
+
+  setSuspended(hidden: boolean): void {
+    this.suspended = hidden;
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== "running" || !this.masterBus) {
+      return;
+    }
+    const target = hidden ? 0 : this.masterGainTarget;
+    rampParamLinear(this.masterBus.gain, target, ctx.currentTime, 0.04);
+  }
+
+  setBusVolumes(volumes: BusVolumeOptions): void {
+    if (volumes.master !== undefined) {
+      this.masterGainTarget = clamp(volumes.master, 0, 2);
+    }
+    if (volumes.sfx !== undefined) {
+      this.sfxGainTarget = clamp(volumes.sfx, 0, 2);
+    }
+    if (volumes.music !== undefined) {
+      this.musicGainTarget = clamp(volumes.music, 0, 2);
+    }
+    if (volumes.reverbWet !== undefined) {
+      this.reverbWetTarget = clamp(volumes.reverbWet, 0, 1);
+    }
+
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== "running") {
+      return;
+    }
+    const now = ctx.currentTime;
+    if (volumes.master !== undefined && this.masterBus && !this.suspended) {
+      rampParamLinear(this.masterBus.gain, this.masterGainTarget, now, 0.03);
+    }
+    if (volumes.sfx !== undefined && this.sfxBus) {
+      rampParamLinear(this.sfxBus.gain, this.sfxGainTarget, now, 0.03);
+    }
+    if (volumes.music !== undefined && this.musicBus) {
+      rampParamLinear(this.musicBus.gain, this.musicGainTarget, now, 0.03);
+    }
+    if (volumes.reverbWet !== undefined && this.reverbWetGain) {
+      rampParamLinear(this.reverbWetGain.gain, this.reverbWetTarget, now, 0.03);
+    }
+  }
+
+  dispose(): void {
+    this.disposalGeneration += 1;
+    this.detachContext();
+    this.buffers.clear();
+    this.lastPlayedAt.clear();
+    this.groupCursors.clear();
+    this.jitterCursors.clear();
+    this.suspended = false;
+  }
+
+  private fadeOutMusicTrack(track: ActiveMusicTrack, ctx: AudioContext, fadeSec: number): void {
+    if (track.stopTimer !== null) {
+      clearTimeout(track.stopTimer);
+      track.stopTimer = null;
+    }
+    if (ctx.state !== "running" || fadeSec <= 0) {
+      this.cleanupMusicTrack(track);
+      return;
+    }
+    const now = ctx.currentTime;
+    rampParamLinear(track.gainNode.gain, MIN_RAMP_GAIN, now, fadeSec);
+    this.fadingMusic.add(track);
+    track.stopTimer = setTimeout(
+      () => {
+        track.stopTimer = null;
+        this.fadingMusic.delete(track);
+        this.cleanupMusicTrack(track);
+      },
+      Math.ceil((fadeSec + 0.05) * 1000),
+    );
+  }
+
+  private cleanupMusicTrack(track: ActiveMusicTrack): void {
+    if (track.stopTimer !== null) {
+      clearTimeout(track.stopTimer);
+      track.stopTimer = null;
+    }
+    track.source.onended = null;
+    safeStopSource(track.source);
+    safeDisconnect(track.source);
+    safeDisconnect(track.gainNode);
+  }
+
+  private fadeOutLoopTrack(
+    track: ActiveLoopTrack,
+    ctx: AudioContext | null,
+    fadeSec: number,
+  ): void {
+    if (track.stopTimer !== null) {
+      clearTimeout(track.stopTimer);
+      track.stopTimer = null;
+    }
+    if (!ctx || ctx.state !== "running") {
+      this.activeLoops.delete(track.clipId);
+      this.cleanupLoopTrack(track);
+      return;
+    }
+    const now = ctx.currentTime;
+    rampParamLinear(track.gainNode.gain, MIN_RAMP_GAIN, now, fadeSec);
+    track.stopTimer = setTimeout(
+      () => {
+        track.stopTimer = null;
+        if (this.activeLoops.get(track.clipId) === track) {
+          this.activeLoops.delete(track.clipId);
+        }
+        this.cleanupLoopTrack(track);
+      },
+      Math.ceil((fadeSec + 0.04) * 1000),
+    );
+  }
+
+  private cleanupLoopTrack(track: ActiveLoopTrack): void {
+    if (track.stopTimer !== null) {
+      clearTimeout(track.stopTimer);
+      track.stopTimer = null;
+    }
+    track.source.onended = null;
+    safeStopSource(track.source);
+    safeDisconnect(track.source);
+    safeDisconnect(track.filterNode);
+    safeDisconnect(track.gainNode);
+  }
+}

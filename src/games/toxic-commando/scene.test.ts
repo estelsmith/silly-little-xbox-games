@@ -1238,10 +1238,9 @@ describe("mountToxicCommando headless NullEngine integration", () => {
       const active = debug.getActive();
       expect(active).not.toBeNull();
 
-      // Enter Maverick so both music scheduler and engine loop are active during normal play
+      // Enter Maverick so continuous storm/engine audio is active during normal play
       active?.actions?.["enterVehicle"]?.();
       expect(activeIntervals).toBeGreaterThan(0);
-      expect(activeOscillators).toBeGreaterThan(0);
 
       // Opening the Debug Panel pauses audio cleanly
       active?.onPanelOpenChange?.(true);

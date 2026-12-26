@@ -216,6 +216,7 @@ export function buildVerifyLanes(
   const staticCommands: VerifyCommandSpec[] = [
     { label: "assets:check", tool: "node", args: ["scripts/assets/cli.ts", "check"] },
     { label: "assets3d:check", tool: "node", args: ["scripts/assets3d/cli.ts", "check"] },
+    { label: "audio:check", tool: "node", args: ["scripts/audio/cli.ts", "check"] },
   ];
 
   if (plan.prettierTargets === "all") {

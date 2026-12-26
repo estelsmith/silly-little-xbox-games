@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type MusicIntensityState, ToxicCommandoAudio } from "./audio.ts";
+import { AUDIO_ASSET_LIST } from "./assets/audio.generated.ts";
 import type { SimEvent } from "./types.ts";
 
 interface MockAudioParam {
@@ -34,38 +35,58 @@ interface MockFilter {
   disconnect: ReturnType<typeof vi.fn>;
 }
 
-interface MockDelay {
-  delayTime: MockAudioParam;
-  connect: ReturnType<typeof vi.fn>;
-  disconnect: ReturnType<typeof vi.fn>;
-}
-
 interface MockBufferSource {
   buffer: AudioBuffer | null;
   loop: boolean;
+  playbackRate: MockAudioParam;
+  detune: MockAudioParam;
   connect: ReturnType<typeof vi.fn>;
   disconnect: ReturnType<typeof vi.fn>;
   start: ReturnType<typeof vi.fn>;
   stop: ReturnType<typeof vi.fn>;
-  onended: (() => void) | null;
+  onended: ((ev: Event) => void) | null;
+}
+
+interface MockAudioBuffer extends AudioBuffer {
+  readonly __url: string;
 }
 
 function createMockAudioParam(initialValue: number): MockAudioParam {
-  return {
+  const param: MockAudioParam = {
     value: initialValue,
     cancelScheduledValues: vi.fn(),
-    setValueAtTime: vi.fn(),
-    linearRampToValueAtTime: vi.fn(),
-    exponentialRampToValueAtTime: vi.fn(),
+    setValueAtTime: vi.fn((val: number) => {
+      param.value = val;
+    }),
+    linearRampToValueAtTime: vi.fn((val: number) => {
+      param.value = val;
+    }),
+    exponentialRampToValueAtTime: vi.fn((val: number) => {
+      param.value = val;
+    }),
   };
+  return param;
 }
 
 function createFakeAudioContext(state: AudioContextState = "running") {
   const oscillators: MockOscillator[] = [];
   const gains: MockGain[] = [];
   const filters: MockFilter[] = [];
-  const delays: MockDelay[] = [];
   const bufferSources: MockBufferSource[] = [];
+  const convolvers: Array<{
+    buffer: AudioBuffer | null;
+    connect: ReturnType<typeof vi.fn>;
+    disconnect: ReturnType<typeof vi.fn>;
+  }> = [];
+  const compressors: Array<{
+    threshold: MockAudioParam;
+    knee: MockAudioParam;
+    ratio: MockAudioParam;
+    attack: MockAudioParam;
+    release: MockAudioParam;
+    connect: ReturnType<typeof vi.fn>;
+    disconnect: ReturnType<typeof vi.fn>;
+  }> = [];
   const close = vi.fn().mockResolvedValue(undefined);
   const resume = vi.fn().mockResolvedValue(undefined);
   const destination = {} as AudioDestinationNode;
@@ -79,7 +100,7 @@ function createFakeAudioContext(state: AudioContextState = "running") {
     resume,
     createGain: () => {
       const node: MockGain = {
-        gain: createMockAudioParam(0.56),
+        gain: createMockAudioParam(1),
         connect: vi.fn(),
         disconnect: vi.fn(),
       };
@@ -90,20 +111,33 @@ function createFakeAudioContext(state: AudioContextState = "running") {
       const node: MockFilter = {
         type: "lowpass",
         Q: createMockAudioParam(1),
-        frequency: createMockAudioParam(220),
+        frequency: createMockAudioParam(1200),
         connect: vi.fn(),
         disconnect: vi.fn(),
       };
       filters.push(node);
       return node;
     },
-    createDelay: () => {
-      const node: MockDelay = {
-        delayTime: createMockAudioParam(0),
+    createConvolver: () => {
+      const node = {
+        buffer: null as AudioBuffer | null,
         connect: vi.fn(),
         disconnect: vi.fn(),
       };
-      delays.push(node);
+      convolvers.push(node);
+      return node;
+    },
+    createDynamicsCompressor: () => {
+      const node = {
+        threshold: createMockAudioParam(-12),
+        knee: createMockAudioParam(18),
+        ratio: createMockAudioParam(4),
+        attack: createMockAudioParam(0.003),
+        release: createMockAudioParam(0.18),
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      };
+      compressors.push(node);
       return node;
     },
     createBuffer: (_ch: number, len: number, sampleRate = 44100) => ({
@@ -116,6 +150,8 @@ function createFakeAudioContext(state: AudioContextState = "running") {
       const src: MockBufferSource = {
         buffer: null,
         loop: false,
+        playbackRate: createMockAudioParam(1),
+        detune: createMockAudioParam(0),
         connect: vi.fn(),
         disconnect: vi.fn(),
         start: vi.fn(),
@@ -128,7 +164,7 @@ function createFakeAudioContext(state: AudioContextState = "running") {
     createOscillator: () => {
       const osc: MockOscillator = {
         type: "sine",
-        frequency: createMockAudioParam(50),
+        frequency: createMockAudioParam(440),
         connect: vi.fn(),
         disconnect: vi.fn(),
         start: vi.fn(),
@@ -140,7 +176,38 @@ function createFakeAudioContext(state: AudioContextState = "running") {
     },
   } as unknown as AudioContext;
 
-  return { ctx, oscillators, gains, filters, delays, bufferSources, close, resume };
+  return {
+    ctx,
+    oscillators,
+    gains,
+    filters,
+    bufferSources,
+    convolvers,
+    compressors,
+    close,
+    resume,
+  };
+}
+
+function createImmediateMockLoader() {
+  return vi.fn((url: string): Promise<AudioBuffer> => {
+    return Promise.resolve({
+      __url: url,
+      length: 44100,
+      sampleRate: 44100,
+      duration: 1.0,
+      numberOfChannels: 2,
+      getChannelData: () => new Float32Array(44100),
+      copyFromChannel: vi.fn(),
+      copyToChannel: vi.fn(),
+    } as unknown as MockAudioBuffer);
+  });
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 40; i += 1) {
+    await Promise.resolve();
+  }
 }
 
 afterEach(() => {
@@ -149,19 +216,24 @@ afterEach(() => {
 });
 
 describe("ToxicCommandoAudio", () => {
-  it("never closes a shared AudioContext and disconnects master + studio FX buses on dispose", () => {
+  it("never closes a shared AudioContext and disconnects SoundBank + UI buses on dispose", async () => {
     const fake = createFakeAudioContext("running");
-    const audio = new ToxicCommandoAudio(() => fake.ctx);
+    const loader = createImmediateMockLoader();
+    const audio = new ToxicCommandoAudio(() => fake.ctx, { loader });
 
     audio.unlock();
+    await flushMicrotasks();
+
+    expect(loader).toHaveBeenCalledTimes(AUDIO_ASSET_LIST.length);
+    expect(fake.convolvers.length).toBe(1);
+    expect(fake.compressors.length).toBe(1);
+
     audio.playUiMove();
     audio.playUiConfirm();
     audio.playUiBack();
     expect(fake.oscillators.length).toBeGreaterThanOrEqual(4);
-    expect(fake.delays.length).toBe(1);
-    expect(fake.delays[0]?.delayTime.setValueAtTime).toHaveBeenCalledWith(0.388, 1.5);
 
-    // Firing onended disconnects transient nodes
+    // Firing onended disconnects transient UI oscillators
     const firstOsc = fake.oscillators[0];
     firstOsc?.onended?.();
     expect(firstOsc?.disconnect).toHaveBeenCalledTimes(1);
@@ -169,13 +241,19 @@ describe("ToxicCommandoAudio", () => {
     audio.dispose();
     expect(fake.close).not.toHaveBeenCalled();
     expect(fake.gains[0]?.disconnect).toHaveBeenCalledTimes(1);
-    expect(fake.delays[0]?.disconnect).toHaveBeenCalledTimes(1);
+    expect(fake.convolvers[0]?.disconnect).toHaveBeenCalledTimes(1);
+    expect(fake.compressors[0]?.disconnect).toHaveBeenCalledTimes(1);
+
+    // Idempotent second dispose
+    audio.dispose();
+    expect(fake.close).not.toHaveBeenCalled();
   });
 
   it("gates all SFX, continuous loops, rain, and music scheduling when AudioContext is suspended", () => {
     vi.useFakeTimers();
     const fake = createFakeAudioContext("suspended");
-    const audio = new ToxicCommandoAudio(() => fake.ctx);
+    const loader = createImmediateMockLoader();
+    const audio = new ToxicCommandoAudio(() => fake.ctx, { loader });
 
     audio.setMusicIntensity("horde");
     audio.setRainAmbience(true, false);
@@ -190,72 +268,99 @@ describe("ToxicCommandoAudio", () => {
       { type: "zombie-vocal", kind: "slob-boss" },
       { type: "emp-blast" },
     ]);
-    vi.advanceTimersByTime(25000);
+    vi.advanceTimersByTime(30000);
 
     expect(fake.oscillators.length).toBe(0);
     expect(fake.bufferSources.length).toBe(0);
-    expect(fake.delays.length).toBe(0);
     expect(fake.resume).toHaveBeenCalled();
 
     audio.dispose();
   });
 
-  it("pumps all 4 John Carpenter 116 BPM adaptive states (hub, explore, horde, boss) across full bars and tears down cleanly", () => {
-    vi.useFakeTimers();
+  it("crossfades all 4 John Carpenter darksynth tracks (hub, explore, horde, boss) and stops cleanly on silent", async () => {
     const fake = createFakeAudioContext("running");
-    const mutableCtx = fake.ctx as unknown as { currentTime: number };
-    const audio = new ToxicCommandoAudio(() => fake.ctx);
+    const loader = createImmediateMockLoader();
+    const audio = new ToxicCommandoAudio(() => fake.ctx, { loader });
 
-    const states: readonly MusicIntensityState[] = ["hub", "explore", "horde", "boss"];
-    const stepCounts: Record<MusicIntensityState, number> = {
-      silent: 0,
-      hub: 0,
-      explore: 0,
-      horde: 0,
-      boss: 0,
-    };
+    audio.unlock();
+    await flushMicrotasks();
 
+    const states: readonly Exclude<MusicIntensityState, "silent">[] = [
+      "hub",
+      "explore",
+      "horde",
+      "boss",
+    ];
     for (const state of states) {
-      const beforeOsc = fake.oscillators.length;
+      const before = fake.bufferSources.length;
       audio.setMusicIntensity(state);
-      // Step through > 4 full bars (~8.4s at 116 BPM) so all 64 steps including bar-4 fills fire
-      for (let tick = 0; tick < 68; tick += 1) {
-        mutableCtx.currentTime += 0.13;
-        vi.advanceTimersByTime(130);
-      }
-      stepCounts[state] = fake.oscillators.length - beforeOsc;
+      expect(fake.bufferSources.length).toBeGreaterThan(before);
     }
 
-    expect(stepCounts.hub).toBeGreaterThan(10);
-    expect(stepCounts.explore).toBeGreaterThan(stepCounts.hub);
-    expect(stepCounts.horde).toBeGreaterThan(stepCounts.explore);
-    expect(stepCounts.boss).toBeGreaterThan(60);
+    const loopingMusic = fake.bufferSources.filter((src) => src.loop);
+    expect(loopingMusic.length).toBeGreaterThanOrEqual(4);
 
-    // Tape echo delay send + gated-reverb drum bus active
-    expect(fake.delays.length).toBe(1);
-    expect(fake.bufferSources.length).toBeGreaterThan(30);
-
-    // Switching to silent stops sequencer, drone pad, and rain bed
-    const oscBeforeSilent = fake.oscillators.length;
+    // Switching to silent fades out active music without spawning new sources
+    const countBeforeSilent = fake.bufferSources.length;
     audio.setMusicIntensity("silent");
-    mutableCtx.currentTime += 2.0;
-    vi.advanceTimersByTime(2000);
-    expect(fake.oscillators.length).toBe(oscBeforeSilent);
+    expect(fake.bufferSources.length).toBe(countBeforeSilent);
 
     // Legacy setPlayingMusic("calm") shim maps cleanly to "explore"
     audio.setPlayingMusic(true, "calm");
-    mutableCtx.currentTime += 0.5;
-    vi.advanceTimersByTime(200);
-    expect(fake.oscillators.length).toBeGreaterThan(oscBeforeSilent);
+    expect(fake.bufferSources.length).toBeGreaterThan(countBeforeSilent);
     audio.setPlayingMusic(false, "calm");
 
     audio.dispose();
   });
 
-  it("handles every legacy and PS3 SimEvent type including all reload stages, range hits, hub stations, fortifications, boss attacks, and zombie vocals", () => {
+  it("auto-starts desired music and rain loops once async SoundBank preload resolves", async () => {
+    const fake = createFakeAudioContext("running");
+    let releasePreload: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      releasePreload = resolve;
+    });
+    const loader = vi.fn(async (url: string): Promise<AudioBuffer> => {
+      await gate;
+      return {
+        __url: url,
+        length: 44100,
+        sampleRate: 44100,
+        duration: 1.0,
+        numberOfChannels: 2,
+        getChannelData: () => new Float32Array(44100),
+      } as unknown as AudioBuffer;
+    });
+
+    const audio = new ToxicCommandoAudio(() => fake.ctx, { loader });
+    audio.syncContinuous({
+      music: "hub",
+      engineActive: true,
+      engineSpeedNorm: 0.4,
+      engineInMud: true,
+      engineRevBoost: 0.2,
+    });
+
+    // Before preload finishes, no buffer sources have started yet
+    expect(fake.bufferSources.length).toBe(0);
+
+    // Once buffers decode, music + rain + V8 + mud loops start automatically
+    releasePreload();
+    await flushMicrotasks();
+
+    const loopingSources = fake.bufferSources.filter((src) => src.loop);
+    expect(loopingSources.length).toBeGreaterThanOrEqual(4);
+
+    audio.dispose();
+  });
+
+  it("plays studio audio samples for every SimEvent type, deduplicates stacked hits, and rate-limits zombie vocals", async () => {
     const fake = createFakeAudioContext("running");
     const mutableCtx = fake.ctx as unknown as { currentTime: number };
-    const audio = new ToxicCommandoAudio(() => fake.ctx);
+    const loader = createImmediateMockLoader();
+    const audio = new ToxicCommandoAudio(() => fake.ctx, { loader });
+
+    audio.unlock();
+    await flushMicrotasks();
 
     const events: readonly SimEvent[] = [
       { type: "weapon-fire", weapon: "assault-rifle" },
@@ -291,7 +396,7 @@ describe("ToxicCommandoAudio", () => {
       { type: "enemy-killed", kind: "sprinter", roadkill: true },
       { type: "explosion", x: 0, y: 1, z: 0, kind: "barrel" },
       { type: "explosion", x: 0, y: 1, z: 0, kind: "grenade" },
-      { type: "explosion", x: 0, y: 1, z: 0, kind: "gate" },
+      { type: "explosion", x: 0, y: 1, z: 0, kind: "gate" }, // Capped at 2 per tick
       { type: "emp-blast" },
       { type: "winch-tick", pullingGate: false },
       { type: "winch-tick", pullingGate: true },
@@ -310,18 +415,21 @@ describe("ToxicCommandoAudio", () => {
     ];
 
     audio.handleEvents(events);
-    expect(fake.oscillators.length).toBeGreaterThan(60);
-    expect(fake.bufferSources.length).toBeGreaterThan(20);
+    expect(fake.bufferSources.length).toBeGreaterThanOrEqual(35);
+
+    // Finish active mock voices before verifying cooldown & deduplication behavior
+    for (const src of fake.bufferSources) {
+      src.onended?.({} as Event);
+    }
 
     // Rate-limited zombie vocals across all 5 EnemyKinds
-    const beforeVocals = fake.oscillators.length;
+    const beforeVocals = fake.bufferSources.length;
     audio.handleEvents([
       { type: "zombie-vocal", kind: "roamer" },
-      { type: "zombie-vocal", kind: "sprinter" }, // Suppressed by cooldown at same timestamp
+      { type: "zombie-vocal", kind: "sprinter" }, // Suppressed by 0.9s cooldown
     ]);
-    expect(fake.oscillators.length).toBe(beforeVocals + 1);
+    expect(fake.bufferSources.length).toBe(beforeVocals + 1);
 
-    // Advancing past cooldown plays each remaining archetype cleanly
     mutableCtx.currentTime += 1.2;
     audio.handleEvents([{ type: "zombie-vocal", kind: "sprinter" }]);
     mutableCtx.currentTime += 1.2;
@@ -330,287 +438,161 @@ describe("ToxicCommandoAudio", () => {
     audio.handleEvents([{ type: "zombie-vocal", kind: "spitter" }]);
     // Slob boss vocal bypasses horde cooldown
     audio.handleEvents([{ type: "zombie-vocal", kind: "slob-boss" }]);
-    expect(fake.oscillators.length).toBeGreaterThanOrEqual(beforeVocals + 6);
+    expect(fake.bufferSources.length).toBe(beforeVocals + 5);
+
+    // Single-tick deduplication caps stacked hits & kills
+    mutableCtx.currentTime += 1.0;
+    const beforeDedup = fake.bufferSources.length;
+    audio.handleEvents([
+      { type: "enemy-hit", crit: false },
+      { type: "enemy-hit", crit: false },
+      { type: "enemy-hit", crit: true },
+      { type: "enemy-hit", crit: true },
+      { type: "enemy-killed", kind: "roamer", roadkill: false },
+      { type: "enemy-killed", kind: "roamer", roadkill: false },
+      { type: "enemy-killed", kind: "sprinter", roadkill: true },
+      { type: "enemy-killed", kind: "sprinter", roadkill: true },
+    ]);
+    expect(fake.bufferSources.length).toBe(beforeDedup + 4);
 
     audio.dispose();
   });
 
-  it("scales Firing Range headshot TING! pitch upward with streak", () => {
+  it("scales Firing Range headshot steel TING! playbackRate upward with streak", async () => {
     const fake = createFakeAudioContext("running");
-    const audio = new ToxicCommandoAudio(() => fake.ctx);
+    const loader = createImmediateMockLoader();
+    const audio = new ToxicCommandoAudio(() => fake.ctx, { loader });
+
+    audio.unlock();
+    await flushMicrotasks();
 
     audio.handleEvents([{ type: "range-target-hit", headshot: true, streak: 1 }]);
-    const streak1Freq = fake.oscillators[0]?.frequency.setValueAtTime.mock.calls[0]?.[0] as number;
+    const streak1Rate = fake.bufferSources[0]?.playbackRate.value ?? 0;
 
     audio.handleEvents([{ type: "range-target-hit", headshot: true, streak: 6 }]);
-    const streak6Freq = fake.oscillators[3]?.frequency.setValueAtTime.mock.calls[0]?.[0] as number;
+    const streak6Rate = fake.bufferSources[1]?.playbackRate.value ?? 0;
 
-    expect(streak1Freq).toBeCloseTo(1650, 1);
-    expect(streak6Freq).toBeGreaterThan(streak1Freq);
+    expect(streak1Rate).toBeCloseTo(1.1, 2);
+    expect(streak6Rate).toBeGreaterThan(streak1Rate);
 
     audio.dispose();
   });
 
-  it("modulates multi-harmonic Maverick V8 engine, revBoost, and mud-churn squelch with anchored ramps", () => {
+  it("falls back to lightweight procedural cue if fired before SoundBank buffers finish loading", () => {
     const fake = createFakeAudioContext("running");
-    const audio = new ToxicCommandoAudio(() => fake.ctx);
+    const neverResolvingLoader = vi.fn(() => new Promise<AudioBuffer | null>(() => {}));
+    const audio = new ToxicCommandoAudio(() => fake.ctx, { loader: neverResolvingLoader });
 
-    audio.setEngineLoop(true, 0.8, false, 0);
-    const engineOsc1 = fake.oscillators[0];
-    const engineOsc2 = fake.oscillators[1];
-    const engineFilter = fake.filters[fake.filters.length - 1];
-    const engineGain = fake.gains[fake.gains.length - 1];
-    expect(engineOsc1).toBeDefined();
-    expect(engineOsc2).toBeDefined();
-    expect(engineFilter).toBeDefined();
-    expect(engineOsc1?.frequency.cancelScheduledValues).toHaveBeenCalled();
-    expect(engineOsc1?.frequency.setValueAtTime).toHaveBeenCalled();
-    expect(engineOsc1?.frequency.linearRampToValueAtTime).toHaveBeenCalledTimes(1);
-    expect(engineOsc2?.frequency.linearRampToValueAtTime).toHaveBeenCalledTimes(1);
-    expect(fake.bufferSources.length).toBe(0); // Firm ground -> no mud squelch loop
+    audio.handleEvents([
+      { type: "weapon-fire", weapon: "assault-rifle" },
+      { type: "weapon-fire", weapon: "holo-shotgun" },
+      { type: "weapon-fire", weapon: "flamethrower" },
+      { type: "turret-fire" },
+      { type: "reload-shell" },
+      { type: "range-target-hit", headshot: true, streak: 2 },
+      { type: "hub-interact", station: "locker" },
+      { type: "hub-interact", station: "ammo" },
+      { type: "hub-interact", station: "maverick" },
+      { type: "fortification-built", kind: "auto-turret" },
+      { type: "explosion", x: 0, y: 0, z: 0, kind: "barrel" },
+      { type: "emp-blast" },
+    ]);
 
-    // Steady-state calls skip redundant ramps
-    for (let i = 0; i < 6; i += 1) {
-      audio.setEngineLoop(true, 0.8, false, 0);
-    }
-    expect(engineOsc1?.frequency.linearRampToValueAtTime).toHaveBeenCalledTimes(1);
-    expect(engineGain?.gain.linearRampToValueAtTime).toHaveBeenCalledTimes(1);
+    expect(fake.oscillators.length).toBeGreaterThanOrEqual(12);
+    audio.dispose();
+  });
 
-    // Hub revBoost raises RPM smoothly
-    audio.setEngineLoop(true, 0, false, 0.9);
-    expect(engineOsc1?.frequency.linearRampToValueAtTime).toHaveBeenCalledTimes(2);
+  it("modulates V8 engine loop + mud churn loop and triggers periodic storm thunder", async () => {
+    vi.useFakeTimers();
+    const fake = createFakeAudioContext("running");
+    const loader = createImmediateMockLoader();
+    const audio = new ToxicCommandoAudio(() => fake.ctx, { loader });
 
-    // Mud bogging while moving spawns looping wet mud-churn squelch layer + LFO
-    audio.setEngineLoop(true, 0.45, true, 0);
-    expect(engineFilter?.frequency.linearRampToValueAtTime).toHaveBeenCalledTimes(3);
-    expect(fake.bufferSources.length).toBe(1);
-    expect(fake.bufferSources[0]?.loop).toBe(true);
+    audio.unlock();
+    await flushMicrotasks();
 
-    // Exiting mud stops and disconnects mud squelch nodes
-    audio.setEngineLoop(true, 0.6, false, 0);
-    expect(fake.bufferSources[0]?.stop).toHaveBeenCalledTimes(1);
-    expect(fake.bufferSources[0]?.disconnect).toHaveBeenCalledTimes(1);
+    audio.syncContinuous({
+      music: "explore",
+      engineActive: true,
+      engineSpeedNorm: 0.7,
+      engineInMud: true,
+      engineRevBoost: 0.25,
+      rainActive: true,
+      rainDampened: false,
+    });
 
-    // Disabling engine loop stops and disconnects both V8 oscillators
-    audio.setEngineLoop(false, 0, false);
-    expect(engineOsc1?.stop).toHaveBeenCalledTimes(1);
-    expect(engineOsc1?.disconnect).toHaveBeenCalledTimes(1);
-    expect(engineOsc2?.stop).toHaveBeenCalledTimes(1);
-    expect(engineOsc2?.disconnect).toHaveBeenCalledTimes(1);
+    const beforeThunder = fake.bufferSources.length;
+    vi.advanceTimersByTime(22500);
+    expect(fake.bufferSources.length).toBeGreaterThan(beforeThunder);
+
+    // Stopping engine and rain fades loops cleanly and stops thunder timer
+    audio.syncContinuous({
+      music: "silent",
+      engineActive: false,
+      engineSpeedNorm: 0,
+      engineInMud: false,
+      rainActive: false,
+      rainDampened: true,
+    });
+    const afterStop = fake.bufferSources.length;
+    vi.advanceTimersByTime(45000);
+    expect(fake.bufferSources.length).toBe(afterStop);
 
     audio.dispose();
   });
 
-  it("runs continuous pink-noise storm rain + occasional distant rolling thunder via syncContinuous and pauses cleanly on visibility hide", () => {
-    vi.useFakeTimers();
-    const listeners = new Map<string, () => void>();
-    const fakeDoc = {
+  it("suspends SoundBank on document visibilitychange hide and resumes cleanly on show", async () => {
+    let visibilityListener: () => void = () => {};
+    const fakeDocument = {
       hidden: false,
       visibilityState: "visible",
-      addEventListener: vi.fn((event: string, fn: () => void) => {
-        listeners.set(event, fn);
+      addEventListener: vi.fn((event: string, listener: () => void) => {
+        if (event === "visibilitychange") {
+          visibilityListener = listener;
+        }
       }),
-      removeEventListener: vi.fn((event: string) => {
-        listeners.delete(event);
-      }),
+      removeEventListener: vi.fn(),
     };
-    const originalDoc = globalThis.document;
-    Object.defineProperty(globalThis, "document", {
-      value: fakeDoc,
-      configurable: true,
-    });
+    vi.stubGlobal("document", fakeDocument);
 
-    try {
-      const fake = createFakeAudioContext("running");
-      const mutableCtx = fake.ctx as unknown as { currentTime: number };
-      const audio = new ToxicCommandoAudio(() => fake.ctx);
-
-      audio.syncContinuous({
-        music: "explore",
-        engineActive: true,
-        engineSpeedNorm: 0.4,
-        engineInMud: false,
-        rainActive: true,
-        rainDampened: false,
-      });
-
-      const rainSource = fake.bufferSources.find((s) => s.loop);
-      expect(rainSource).toBeDefined();
-
-      // Advance past thunder interval -> distant rolling thunder schedules cleanly
-      const beforeThunder = fake.bufferSources.length;
-      mutableCtx.currentTime += 22;
-      vi.advanceTimersByTime(22000);
-      expect(fake.bufferSources.length).toBeGreaterThan(beforeThunder);
-
-      // Simulate tab hidden -> all continuous loops, FX buses, and rain tear down
-      fakeDoc.hidden = true;
-      fakeDoc.visibilityState = "hidden";
-      listeners.get("visibilitychange")?.();
-      expect(rainSource?.stop).toHaveBeenCalledTimes(1);
-      expect(fake.delays[0]?.disconnect).toHaveBeenCalledTimes(1);
-
-      const sourcesWhileHidden = fake.bufferSources.length;
-      mutableCtx.currentTime += 25;
-      vi.advanceTimersByTime(25000);
-      expect(fake.bufferSources.length).toBe(sourcesWhileHidden);
-
-      // Simulate tab visible again -> music, rain, and engine resume cleanly
-      fakeDoc.hidden = false;
-      fakeDoc.visibilityState = "visible";
-      listeners.get("visibilitychange")?.();
-      mutableCtx.currentTime += 0.4;
-      vi.advanceTimersByTime(200);
-      expect(fake.bufferSources.length).toBeGreaterThan(sourcesWhileHidden);
-      expect(fake.delays.length).toBe(2);
-
-      audio.dispose();
-    } finally {
-      Object.defineProperty(globalThis, "document", {
-        value: originalDoc,
-        configurable: true,
-      });
-    }
-  });
-
-  it("deduplicates stacked simultaneous enemy-hit and explosion events in a single batch", () => {
     const fake = createFakeAudioContext("running");
-    const audio = new ToxicCommandoAudio(() => fake.ctx);
+    const loader = createImmediateMockLoader();
+    const audio = new ToxicCommandoAudio(() => fake.ctx, { loader });
 
-    // 6-pellet shotgun hit in one tick should only schedule 1 hit tone + 1 thwack noise
-    audio.handleEvents([
-      { type: "enemy-hit", crit: false },
-      { type: "enemy-hit", crit: false },
-      { type: "enemy-hit", crit: false },
-      { type: "enemy-hit", crit: false },
-      { type: "enemy-hit", crit: false },
-      { type: "enemy-hit", crit: false },
-    ]);
-    expect(fake.oscillators.length).toBe(1);
-    expect(fake.bufferSources.length).toBe(1);
+    audio.unlock();
+    await flushMicrotasks();
+    audio.setMusicIntensity("horde");
 
-    // 4 stacked explosions in one tick cap at 2
-    const oscBeforeExp = fake.oscillators.length;
-    audio.handleEvents([
-      { type: "explosion", x: 0, y: 1, z: 0, kind: "barrel" },
-      { type: "explosion", x: 1, y: 1, z: 0, kind: "barrel" },
-      { type: "explosion", x: 2, y: 1, z: 0, kind: "barrel" },
-      { type: "explosion", x: 3, y: 1, z: 0, kind: "barrel" },
-    ]);
-    expect(fake.oscillators.length - oscBeforeExp).toBe(2);
+    fakeDocument.hidden = true;
+    fakeDocument.visibilityState = "hidden";
+    visibilityListener();
+
+    const countWhileHidden = fake.bufferSources.length;
+    audio.handleEvents([{ type: "weapon-fire", weapon: "assault-rifle" }]);
+    expect(fake.bufferSources.length).toBe(countWhileHidden);
+
+    fakeDocument.hidden = false;
+    fakeDocument.visibilityState = "visible";
+    visibilityListener();
+
+    audio.handleEvents([{ type: "weapon-fire", weapon: "assault-rifle" }]);
+    expect(fake.bufferSources.length).toBeGreaterThan(countWhileHidden);
 
     audio.dispose();
+    vi.unstubAllGlobals();
   });
 
-  it("closes an owned fallback AudioContext on dispose and resumes suspended unlock", async () => {
-    const fake = createFakeAudioContext("suspended");
-    fake.resume.mockImplementation(() => {
-      (fake.ctx as unknown as { state: AudioContextState }).state = "running";
-      return Promise.resolve();
+  it("closes an owned fallback AudioContext on dispose when no shared context is provided", () => {
+    const fake = createFakeAudioContext("running");
+    vi.stubGlobal("window", {
+      AudioContext: vi.fn(() => fake.ctx),
     });
+    const loader = createImmediateMockLoader();
+    const audio = new ToxicCommandoAudio(undefined, { loader });
 
-    const originalWindow = globalThis.window;
-    const MockCtor = vi.fn(() => fake.ctx);
-    Object.defineProperty(globalThis, "window", {
-      value: { AudioContext: MockCtor },
-      configurable: true,
-    });
-
-    try {
-      const audio = new ToxicCommandoAudio();
-      audio.setMusicIntensity("horde");
-      audio.setEngineLoop(true, 0.5, false);
-      audio.unlock();
-      await Promise.resolve();
-      await Promise.resolve();
-
-      audio.playUiConfirm();
-      expect(fake.oscillators.length).toBeGreaterThan(0);
-
-      audio.dispose();
-      // Idempotent second dispose
-      audio.dispose();
-      expect(fake.close).toHaveBeenCalledTimes(1);
-    } finally {
-      Object.defineProperty(globalThis, "window", {
-        value: originalWindow,
-        configurable: true,
-      });
-    }
-  });
-
-  it("does not schedule masterGain AudioParam while AudioContext is suspended and deduplicates concurrent unlock() resumes", async () => {
-    let resolveResume!: () => void;
-    const fake = createFakeAudioContext("suspended");
-    fake.resume.mockImplementation(
-      () =>
-        new Promise<void>((resolve) => {
-          resolveResume = () => {
-            (fake.ctx as unknown as { state: AudioContextState }).state = "running";
-            resolve();
-          };
-        }),
-    );
-
-    const audio = new ToxicCommandoAudio(() => fake.ctx);
     audio.unlock();
-    audio.unlock();
-    audio.unlock();
-
-    // Suspended ensureContext must not touch masterGain.gain.setValueAtTime
-    expect(fake.gains[0]?.gain.setValueAtTime).not.toHaveBeenCalled();
-    // Concurrent unlock() calls must only invoke ctx.resume() once while pending
-    expect(fake.resume).toHaveBeenCalledTimes(1);
-
-    resolveResume();
-    await Promise.resolve();
-    await Promise.resolve();
-
-    // Once resumed to running, masterGain syncs cleanly
-    expect(fake.gains[0]?.gain.linearRampToValueAtTime).toHaveBeenCalledTimes(1);
-
     audio.dispose();
-  });
-
-  it("covers heavy explosion noise duration and plays crisp reload-shell clicks", () => {
-    const running = createFakeAudioContext("running");
-    const runningAudio = new ToxicCommandoAudio(() => running.ctx);
-
-    // Heavy explosion (gate: dur = 0.55s, stop = start + 0.57s) must fit inside noiseBuffer duration
-    runningAudio.handleEvents([{ type: "explosion", x: 0, y: 1.8, z: 12, kind: "gate" }]);
-    const explosionSource = running.bufferSources[0];
-    expect(explosionSource?.buffer).not.toBeNull();
-    const startArg = explosionSource?.start.mock.calls[0]?.[0] as number;
-    const stopArg = explosionSource?.stop.mock.calls[0]?.[0] as number;
-    expect(explosionSource?.buffer?.duration).toBeGreaterThanOrEqual(stopArg - startArg);
-
-    const oscBefore = running.oscillators.length;
-    const srcBefore = running.bufferSources.length;
-    runningAudio.handleEvents([{ type: "reload-shell" }]);
-    expect(running.oscillators.length - oscBefore).toBe(2);
-    expect(running.bufferSources.length - srcBefore).toBe(1);
-
-    // Triggering onended disconnects scheduled click nodes cleanly
-    for (let i = oscBefore; i < running.oscillators.length; i += 1) {
-      const osc = running.oscillators[i];
-      osc?.onended?.();
-      expect(osc?.disconnect).toHaveBeenCalledTimes(1);
-    }
-    const clickNoise = running.bufferSources[srcBefore];
-    clickNoise?.onended?.();
-    expect(clickNoise?.disconnect).toHaveBeenCalledTimes(1);
-
-    runningAudio.playReloadShell();
-    expect(running.oscillators.length - oscBefore).toBe(4);
-    runningAudio.dispose();
-
-    // Suspended context stays strictly silent for both event dispatch and direct calls
-    const suspended = createFakeAudioContext("suspended");
-    const suspendedAudio = new ToxicCommandoAudio(() => suspended.ctx);
-    suspendedAudio.handleEvents([{ type: "reload-shell" }]);
-    suspendedAudio.playReloadShell();
-    expect(suspended.oscillators.length).toBe(0);
-    expect(suspended.bufferSources.length).toBe(0);
-    suspendedAudio.dispose();
+    expect(fake.close).toHaveBeenCalledTimes(1);
+    vi.unstubAllGlobals();
   });
 });

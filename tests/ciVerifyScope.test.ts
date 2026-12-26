@@ -175,11 +175,12 @@ describe("buildVerifyLanes", () => {
     expect(staticLane?.commands.map((cmd) => cmd.tool)).toEqual([
       "node",
       "node",
+      "node",
       "prettier",
       "knip",
       "vite",
     ]);
-    expect(staticLane?.commands[2]?.args).toEqual(["--check", "."]);
+    expect(staticLane?.commands[3]?.args).toEqual(["--check", "."]);
 
     const typecheckLane = lanes[1];
     expect(typecheckLane?.commands[0]?.args).toEqual([
@@ -211,10 +212,11 @@ describe("buildVerifyLanes", () => {
     expect(staticLane?.commands.map((cmd) => cmd.tool)).toEqual([
       "node",
       "node",
+      "node",
       "prettier",
       "knip",
     ]);
-    expect(staticLane?.commands[2]?.args).toEqual(["--check", "--ignore-unknown", "README.md"]);
+    expect(staticLane?.commands[3]?.args).toEqual(["--check", "--ignore-unknown", "README.md"]);
 
     const lintLane = lanes[2];
     expect(lintLane?.commands).toEqual([]);
@@ -241,7 +243,7 @@ describe("buildVerifyLanes", () => {
     });
 
     const staticLane = lanes[0];
-    expect(staticLane?.commands[2]?.args).toEqual([
+    expect(staticLane?.commands[3]?.args).toEqual([
       "--check",
       "--ignore-unknown",
       "src/games/squirrel-with-a-gun/simulation.ts",
