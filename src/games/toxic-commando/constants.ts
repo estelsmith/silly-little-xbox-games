@@ -145,3 +145,6 @@ export const VEHICLE_AMMO_BOX_COOLDOWN_SEC = 30;
 export const NEST_MAX_HP = 450;
 export const SLOB_BOSS_MAX_HP = 1800;
 export const FIXED_DT = 1 / 60;
+export const SHOTGUN_RELOAD_ENTER_SEC = 0.22;
+export const SHOTGUN_RELOAD_SHELL_SEC = 0.42;
+export const SHOTGUN_RELOAD_PUMP_SEC = 0.38;

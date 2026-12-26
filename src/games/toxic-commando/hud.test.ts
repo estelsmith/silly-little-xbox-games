@@ -375,6 +375,11 @@ describe("ToxicCommandoHud Title, Gameplay, Vehicle, Boss, Pause & End Overlays"
     expect(skillPill?.classList.contains("cooldown")).toBe(true);
     expect(skillPill?.textContent).toContain("COOLDOWN 6s");
 
+    const grenadePill = root.findAll((el) => el.dataset["hudField"] === "grenades")[0];
+    expect(grenadePill?.textContent).toContain("FRAG ×2");
+    expect(grenadePill?.findAll((el) => el.dataset["keycap"] === "true")[0]?.textContent).toBe("G");
+    expect(grenadePill?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)).toHaveLength(0);
+
     const recoverBadge = root.findAll((el) => el.dataset["hudField"] === "vehicle-recover")[0];
     expect(recoverBadge?.classList.contains("visible")).toBe(true);
     expect(recoverBadge?.textContent).toContain("5s");
@@ -424,6 +429,10 @@ describe("ToxicCommandoHud Title, Gameplay, Vehicle, Boss, Pause & End Overlays"
     expect(sludgeMeter?.classList.contains("visible")).toBe(false);
     expect(promptPill?.classList.contains("winch")).toBe(true);
     expect(promptPill?.findAll((el) => el.dataset["xboxGlyph"] === "LT")).toHaveLength(1);
+    expect(grenadePill?.textContent).toContain("FRAG ×2");
+    expect(grenadePill?.findAll((el) => el.dataset["xboxGlyph"] === "LB")).toHaveLength(1);
+    expect(grenadePill?.findAll((el) => el.dataset["xboxGlyph"] === "DPAD")).toHaveLength(0);
+    expect(grenadePill?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(0);
 
     hud.update({ ...activeSnap, prompt: null });
     expect(promptPill?.classList.contains("visible")).toBe(false);
@@ -539,6 +548,12 @@ describe("ToxicCommandoHud Title, Gameplay, Vehicle, Boss, Pause & End Overlays"
     expect(ctrlCard?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)).toHaveLength(0);
     expect(tipsCard?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)).toHaveLength(0);
 
+    const kbmRows = ctrlCard?.findAll((el) => el.classList.contains("tc-ctrl-row")) ?? [];
+    const kbmGrenadeRow = kbmRows.find((r) => r.textContent.includes("Throw Frag Grenade"));
+    expect(
+      kbmGrenadeRow?.findAll((el) => el.dataset["keycap"] === "true").map((el) => el.textContent),
+    ).toEqual(["G", "4"]);
+
     // Switch to Xbox mode: zero keycaps, many Xbox glyphs
     hud.update({ ...pausedKbm, inputMode: "xbox", focusIndex: 1 });
     expect(ctrlList?.dataset["inputMode"]).toBe("xbox");
@@ -546,6 +561,23 @@ describe("ToxicCommandoHud Title, Gameplay, Vehicle, Boss, Pause & End Overlays"
       10,
     );
     expect(ctrlCard?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(0);
+    expect(ctrlCard?.findAll((el) => el.dataset["xboxGlyph"] === "DPAD")).toHaveLength(0);
+
+    const xboxRows = ctrlCard?.findAll((el) => el.classList.contains("tc-ctrl-row")) ?? [];
+    const sprintRow = xboxRows.find((r) => r.textContent.includes("Jump / Sprint"));
+    expect(sprintRow?.findAll((el) => el.dataset["xboxGlyph"] === "A")).toHaveLength(1);
+    expect(sprintRow?.findAll((el) => el.dataset["xboxGlyph"] === "LS")).toHaveLength(1);
+    expect(sprintRow?.textContent).toContain("Click");
+    expect(sprintRow?.findAll((el) => el.dataset["xboxGlyph"] === "LB")).toHaveLength(0);
+
+    const weaponRow = xboxRows.find((r) => r.textContent.includes("Cycle / Select Weapon"));
+    expect(weaponRow?.findAll((el) => el.dataset["xboxGlyph"] === "Y")).toHaveLength(1);
+    expect(weaponRow?.findAll((el) => el.dataset["xboxGlyph"] === "DPAD")).toHaveLength(0);
+
+    const grenadeRow = xboxRows.find((r) => r.textContent.includes("Throw Frag Grenade"));
+    expect(grenadeRow?.findAll((el) => el.dataset["xboxGlyph"] === "LB")).toHaveLength(1);
+    expect(grenadeRow?.findAll((el) => el.dataset["xboxGlyph"] === "DPAD")).toHaveLength(0);
+
     expect(tipsCard?.findAll((el) => el.dataset["xboxGlyph"] !== undefined).length).toBeGreaterThan(
       3,
     );

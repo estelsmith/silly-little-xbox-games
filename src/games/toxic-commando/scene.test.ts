@@ -9,6 +9,7 @@ import { DebugRegistry } from "../../shared/debug.ts";
 import {
   createEmptyActionMap,
   type InputAction,
+  type InputBinding,
   type InputReader,
   type InputSnapshot,
 } from "../../shared/input.ts";
@@ -304,6 +305,140 @@ function createControllableInput(): {
     },
     setGamepadConnected(connected) {
       gamepadConnected = connected;
+    },
+  };
+}
+
+function createChannelAwareInput(): {
+  readonly reader: InputReader;
+  readonly rumble: ReturnType<typeof vi.fn>;
+  setKeyboard(opts: {
+    held?: Partial<Record<InputAction, boolean>>;
+    justPressed?: Partial<Record<InputAction, boolean>>;
+    moveX?: number;
+    moveY?: number;
+  }): void;
+  setGamepad(opts: {
+    connected?: boolean;
+    held?: Partial<Record<InputAction, boolean>>;
+    justPressed?: Partial<Record<InputAction, boolean>>;
+    moveX?: number;
+    moveY?: number;
+    aimX?: number;
+    aimY?: number;
+  }): void;
+  setLastActiveBinding(binding: InputBinding): void;
+} {
+  let kbHeld = createEmptyActionMap();
+  let kbJustPressed = createEmptyActionMap();
+  let kbMoveX = 0;
+  let kbMoveY = 0;
+
+  let padConnected = true;
+  let padHeld = createEmptyActionMap();
+  let padJustPressed = createEmptyActionMap();
+  let padMoveX = 0;
+  let padMoveY = 0;
+  let padAimX = 0;
+  let padAimY = 0;
+
+  let lastActiveBinding: InputBinding = { kind: "gamepad", index: 0 };
+  const rumble = vi.fn();
+  const setMouseRightAsTriggerLeft = vi.fn();
+
+  const buildCombinedHeld = (): Record<InputAction, boolean> => {
+    const out = createEmptyActionMap();
+    for (const key of Object.keys(out) as InputAction[]) {
+      out[key] = kbHeld[key] || (padConnected && padHeld[key]);
+    }
+    return out;
+  };
+
+  const buildCombinedJustPressed = (): Record<InputAction, boolean> => {
+    const out = createEmptyActionMap();
+    for (const key of Object.keys(out) as InputAction[]) {
+      out[key] = kbJustPressed[key] || (padConnected && padJustPressed[key]);
+    }
+    return out;
+  };
+
+  const getCombinedSnapshot = (): InputSnapshot => ({
+    held: buildCombinedHeld(),
+    justPressed: buildCombinedJustPressed(),
+    moveX: Math.abs(padMoveX) > Math.abs(kbMoveX) ? padMoveX : kbMoveX,
+    moveY: Math.abs(padMoveY) > Math.abs(kbMoveY) ? padMoveY : kbMoveY,
+    aimX: padConnected ? padAimX : 0,
+    aimY: padConnected ? padAimY : 0,
+    gamepadConnected: padConnected,
+  });
+
+  const getChannelSnapshot = (binding: InputBinding): InputSnapshot => {
+    if (binding.kind === "keyboard-mouse") {
+      return {
+        held: { ...kbHeld },
+        justPressed: { ...kbJustPressed },
+        moveX: kbMoveX,
+        moveY: kbMoveY,
+        aimX: 0,
+        aimY: 0,
+        gamepadConnected: false,
+      };
+    }
+    if (binding.index === 0 && padConnected) {
+      return {
+        held: { ...padHeld },
+        justPressed: { ...padJustPressed },
+        moveX: padMoveX,
+        moveY: padMoveY,
+        aimX: padAimX,
+        aimY: padAimY,
+        gamepadConnected: true,
+      };
+    }
+    return {
+      held: createEmptyActionMap(),
+      justPressed: createEmptyActionMap(),
+      moveX: 0,
+      moveY: 0,
+      aimX: 0,
+      aimY: 0,
+      gamepadConnected: false,
+    };
+  };
+
+  const reader: InputReader = {
+    getSnapshot: getCombinedSnapshot,
+    getChannelSnapshot,
+    getConnectedGamepadIndices: () => (padConnected ? [0] : []),
+    getLastActiveBinding: () => lastActiveBinding,
+    isHeld: (action) => buildCombinedHeld()[action],
+    justPressed: (action) => buildCombinedJustPressed()[action],
+    rumble,
+    setMouseRightAsTriggerLeft,
+  };
+
+  return {
+    reader,
+    rumble,
+    setKeyboard(opts) {
+      kbHeld = { ...createEmptyActionMap(), ...opts.held };
+      kbJustPressed = { ...createEmptyActionMap(), ...opts.justPressed };
+      kbMoveX = opts.moveX ?? 0;
+      kbMoveY = opts.moveY ?? 0;
+    },
+    setGamepad(opts) {
+      if (opts.connected !== undefined) {
+        padConnected = opts.connected;
+      }
+      padHeld = { ...createEmptyActionMap(), ...opts.held };
+      padJustPressed = { ...createEmptyActionMap(), ...opts.justPressed };
+      padMoveX = opts.moveX ?? 0;
+      padMoveY = opts.moveY ?? 0;
+      padAimX = opts.aimX ?? 0;
+      padAimY = opts.aimY ?? 0;
+    },
+    setLastActiveBinding(binding) {
+      lastActiveBinding = binding;
     },
   };
 }
@@ -1403,5 +1538,403 @@ describe("mountToxicCommando headless NullEngine integration", () => {
         });
       }
     }
+  });
+
+  it("latches gamepad LS-click sprint while walking forward and clears on stick neutral, ADS, reload, or Maverick entry", () => {
+    const { container } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createChannelAwareInput();
+
+    const handle = mountToxicCommando(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => new NullEngine(),
+        storage: createMemoryStorage(),
+        startInTitle: false,
+      },
+    );
+
+    const actions = debug.getActive()?.actions;
+    const getPlayer = () =>
+      debug.getState()?.["player"] as {
+        sprinting: boolean;
+        reloading: boolean;
+      };
+
+    // Clear initial 1-frame postTransitionGuardFrames
+    debug.invoke("stepFrame");
+
+    // Clicking LS while standing still must NOT latch sprint
+    inputCtrl.setGamepad({ justPressed: { stickLeft: true }, held: { stickLeft: true } });
+    debug.invoke("stepFrame");
+    inputCtrl.setGamepad({ moveY: -1 });
+    debug.invoke("stepFrame");
+    expect(getPlayer().sprinting).toBe(false);
+
+    // Click LS while pushing forward stick -> latches sprint across subsequent frames after release
+    inputCtrl.setGamepad({
+      moveY: -1,
+      justPressed: { stickLeft: true },
+      held: { stickLeft: true },
+    });
+    debug.invoke("stepFrame");
+    expect(getPlayer().sprinting).toBe(true);
+
+    inputCtrl.setGamepad({ moveY: -1 });
+    for (let i = 0; i < 4; i += 1) {
+      debug.invoke("stepFrame");
+      expect(getPlayer().sprinting).toBe(true);
+    }
+
+    // Returning left stick to neutral clears the sprint latch permanently until clicked again
+    inputCtrl.setGamepad({ moveX: 0, moveY: 0 });
+    debug.invoke("stepFrame");
+    expect(getPlayer().sprinting).toBe(false);
+
+    inputCtrl.setGamepad({ moveY: -1 });
+    debug.invoke("stepFrame");
+    expect(getPlayer().sprinting).toBe(false);
+
+    // Re-latch sprint, then hold ADS (triggerLeft) -> clears latch
+    inputCtrl.setGamepad({
+      moveY: -1,
+      justPressed: { stickLeft: true },
+      held: { stickLeft: true },
+    });
+    debug.invoke("stepFrame");
+    expect(getPlayer().sprinting).toBe(true);
+
+    inputCtrl.setGamepad({ moveY: -1, held: { triggerLeft: true } });
+    debug.invoke("stepFrame");
+    expect(getPlayer().sprinting).toBe(false);
+
+    inputCtrl.setGamepad({ moveY: -1 });
+    debug.invoke("stepFrame");
+    expect(getPlayer().sprinting).toBe(false);
+
+    // Re-latch sprint, then start reloading -> clears latch
+    inputCtrl.setGamepad({
+      moveY: -1,
+      justPressed: { stickLeft: true },
+      held: { stickLeft: true },
+    });
+    debug.invoke("stepFrame");
+    expect(getPlayer().sprinting).toBe(true);
+
+    actions?.["startReload"]?.();
+    inputCtrl.setGamepad({ moveY: -1 });
+    debug.invoke("stepFrame");
+    expect(getPlayer().reloading).toBe(true);
+    expect(getPlayer().sprinting).toBe(false);
+
+    // Cancel reload via fireMuzzleFlash, verify latch did NOT persist
+    actions?.["fireMuzzleFlash"]?.();
+    inputCtrl.setGamepad({ moveY: -1 });
+    debug.invoke("stepFrame");
+    expect(getPlayer().sprinting).toBe(false);
+
+    // Re-latch sprint, then enter Maverick -> clears latch
+    inputCtrl.setGamepad({
+      moveY: -1,
+      justPressed: { stickLeft: true },
+      held: { stickLeft: true },
+    });
+    debug.invoke("stepFrame");
+    expect(getPlayer().sprinting).toBe(true);
+
+    // Release LS click while continuing to push stick forward before entering Maverick
+    inputCtrl.setGamepad({ moveY: -1 });
+    debug.invoke("stepFrame");
+    expect(getPlayer().sprinting).toBe(true);
+
+    actions?.["enterVehicle"]?.();
+    expect(debug.getState()?.["inVehicle"]).toBe(true);
+    debug.invoke("stepFrame");
+
+    actions?.["exitVehicle"]?.();
+    debug.invoke("stepFrame");
+    expect(getPlayer().sprinting).toBe(false);
+
+    handle.dispose();
+  });
+
+  it("routes gamepad LB and PC G/4 to Frag Grenades while PC Shift sprints without throwing grenades", () => {
+    const { container } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createChannelAwareInput();
+
+    const handle = mountToxicCommando(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => new NullEngine(),
+        storage: createMemoryStorage(),
+        startInTitle: false,
+      },
+    );
+
+    const getPlayer = () =>
+      debug.getState()?.["player"] as {
+        sprinting: boolean;
+        grenades: number;
+      };
+
+    // Clear initial postTransitionGuardFrames
+    debug.invoke("stepFrame");
+    const initialGrenades = getPlayer().grenades;
+    expect(initialGrenades).toBeGreaterThanOrEqual(2);
+
+    // PC Shift sets BOTH kb.stickLeft and kb.bumperLeft in SharedInput:
+    // MUST sprint while held and MUST NOT throw a grenade!
+    inputCtrl.setKeyboard({
+      moveY: -1,
+      held: { stickLeft: true, bumperLeft: true },
+      justPressed: { stickLeft: true, bumperLeft: true },
+    });
+    debug.invoke("stepFrame");
+    expect(getPlayer().sprinting).toBe(true);
+    expect(getPlayer().grenades).toBe(initialGrenades);
+
+    // Releasing PC Shift immediately stops sprinting (does not latch on PC)
+    inputCtrl.setKeyboard({ moveY: -1 });
+    debug.invoke("stepFrame");
+    expect(getPlayer().sprinting).toBe(false);
+    expect(getPlayer().grenades).toBe(initialGrenades);
+
+    // Gamepad LB (pad.bumperLeft) throws a Frag Grenade
+    inputCtrl.setKeyboard({});
+    inputCtrl.setGamepad({
+      held: { bumperLeft: true },
+      justPressed: { bumperLeft: true },
+    });
+    debug.invoke("stepFrame");
+    expect(getPlayer().grenades).toBe(initialGrenades - 1);
+
+    // Advance past grenade cooldown (~1s) before throwing via PC G / 4 (kb.dpadLeft)
+    inputCtrl.setGamepad({});
+    const actions = debug.getActive()?.actions;
+    for (let i = 0; i < 65; i += 1) {
+      actions?.["stepFrame"]?.(1 / 60);
+    }
+
+    inputCtrl.setKeyboard({
+      held: { dpadLeft: true },
+      justPressed: { dpadLeft: true },
+    });
+    debug.invoke("stepFrame");
+    expect(getPlayer().grenades).toBe(initialGrenades - 2);
+
+    handle.dispose();
+  });
+
+  it("cycles weapons with gamepad Y, ignores all gamepad D-Pad on-foot inputs, and preserves PC 1/2/3 weapon selection", () => {
+    const { container } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createChannelAwareInput();
+
+    const handle = mountToxicCommando(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => new NullEngine(),
+        storage: createMemoryStorage(),
+        startInTitle: false,
+      },
+    );
+
+    const getPlayer = () =>
+      debug.getState()?.["player"] as {
+        activeWeapon: string;
+        grenades: number;
+      };
+
+    // Clear initial postTransitionGuardFrames
+    debug.invoke("stepFrame");
+    expect(getPlayer().activeWeapon).toBe("assault-rifle");
+    const initialGrenades = getPlayer().grenades;
+
+    // Gamepad D-Pad directions MUST NOT switch weapons or throw grenades during on-foot play
+    for (const dpadAction of ["dpadUp", "dpadRight", "dpadDown", "dpadLeft"] as const) {
+      inputCtrl.setGamepad({
+        held: { [dpadAction]: true },
+        justPressed: { [dpadAction]: true },
+      });
+      debug.invoke("stepFrame");
+      expect(getPlayer().activeWeapon).toBe("assault-rifle");
+      expect(getPlayer().grenades).toBe(initialGrenades);
+    }
+    inputCtrl.setGamepad({});
+
+    // Gamepad Y (actionTertiary) cycles through all 3 weapons
+    inputCtrl.setGamepad({
+      held: { actionTertiary: true },
+      justPressed: { actionTertiary: true },
+    });
+    debug.invoke("stepFrame");
+    expect(getPlayer().activeWeapon).toBe("holo-shotgun");
+
+    debug.invoke("stepFrame");
+    expect(getPlayer().activeWeapon).toBe("flamethrower");
+
+    debug.invoke("stepFrame");
+    expect(getPlayer().activeWeapon).toBe("assault-rifle");
+    inputCtrl.setGamepad({});
+
+    // PC 1 / 2 / 3 (kb.dpadUp / kb.dpadRight / kb.dpadDown) directly select weapons
+    inputCtrl.setKeyboard({ justPressed: { dpadRight: true } });
+    debug.invoke("stepFrame");
+    expect(getPlayer().activeWeapon).toBe("holo-shotgun");
+
+    inputCtrl.setKeyboard({ justPressed: { dpadDown: true } });
+    debug.invoke("stepFrame");
+    expect(getPlayer().activeWeapon).toBe("flamethrower");
+
+    inputCtrl.setKeyboard({ justPressed: { dpadUp: true } });
+    debug.invoke("stepFrame");
+    expect(getPlayer().activeWeapon).toBe("assault-rifle");
+
+    handle.dispose();
+  });
+
+  it("triggers shell-by-shell shotgun reload via startReload debug action and emits crisp reload-shell haptic ticks", () => {
+    const { container } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createChannelAwareInput();
+
+    const handle = mountToxicCommando(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => new NullEngine(),
+        storage: createMemoryStorage(),
+        startInTitle: false,
+      },
+    );
+
+    const actions = debug.getActive()?.actions;
+    const getPlayer = () =>
+      debug.getState()?.["player"] as {
+        activeWeapon: string;
+        mag: number;
+        reloading: boolean;
+        shotgunReloadPhase: string;
+      };
+
+    actions?.["setWeapon"]?.("holo-shotgun");
+    actions?.["startReload"]?.();
+
+    const startState = getPlayer();
+    expect(startState.activeWeapon).toBe("holo-shotgun");
+    expect(startState.reloading).toBe(true);
+    expect(startState.shotgunReloadPhase).toBe("enter");
+
+    // Step through enter + first shell stroke and verify reload-shell haptic rumble fires
+    inputCtrl.rumble.mockClear();
+    const startMag = startState.mag;
+    let sawShellPhase = false;
+    for (let i = 0; i < 60; i += 1) {
+      actions?.["stepFrame"]?.(1 / 60);
+      const st = getPlayer();
+      if (st.shotgunReloadPhase === "shell") {
+        sawShellPhase = true;
+      }
+      if (st.mag > startMag) {
+        break;
+      }
+    }
+
+    expect(sawShellPhase).toBe(true);
+    expect(getPlayer().mag).toBeGreaterThan(startMag);
+    expect(inputCtrl.rumble).toHaveBeenCalledWith({
+      durationMs: 35,
+      weakMagnitude: 0.28,
+      strongMagnitude: 0.14,
+    });
+
+    handle.dispose();
+  });
+
+  it("supports gamepad LS-click sprint latch and LB grenade fallback when InputReader omits getChannelSnapshot", () => {
+    const { container } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+    inputCtrl.setGamepadConnected(true);
+
+    const handle = mountToxicCommando(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => new NullEngine(),
+        storage: createMemoryStorage(),
+        startInTitle: false,
+      },
+    );
+
+    const getPlayer = () =>
+      debug.getState()?.["player"] as {
+        activeWeapon: string;
+        grenades: number;
+        sprinting: boolean;
+      };
+
+    // Clear initial postTransitionGuardFrames
+    debug.invoke("stepFrame");
+    const initialGrenades = getPlayer().grenades;
+
+    // Fallback gamepad LS-click latches sprint
+    inputCtrl.setAxes({ moveY: -1 });
+    inputCtrl.setHeld({ stickLeft: true });
+    inputCtrl.setJustPressed({ stickLeft: true });
+    debug.invoke("stepFrame");
+    expect(getPlayer().sprinting).toBe(true);
+
+    inputCtrl.setHeld({});
+    inputCtrl.setJustPressed({});
+    debug.invoke("stepFrame");
+    expect(getPlayer().sprinting).toBe(true);
+
+    // Fallback gamepad D-Pad does not switch weapons or throw grenades
+    inputCtrl.setJustPressed({ dpadRight: true, dpadLeft: true });
+    debug.invoke("stepFrame");
+    expect(getPlayer().activeWeapon).toBe("assault-rifle");
+    expect(getPlayer().grenades).toBe(initialGrenades);
+
+    // Fallback gamepad LB throws a grenade
+    inputCtrl.setJustPressed({ bumperLeft: true });
+    debug.invoke("stepFrame");
+    expect(getPlayer().grenades).toBe(initialGrenades - 1);
+
+    handle.dispose();
   });
 });

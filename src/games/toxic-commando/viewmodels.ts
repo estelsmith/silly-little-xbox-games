@@ -14,7 +14,7 @@ import type { Scene } from "@babylonjs/core/scene";
 import type { ModelInstance } from "../../shared/modelAssets.ts";
 import type { ToxicModelCatalog } from "./modelCatalog.ts";
 import type { ToxicCommandoSimulation } from "./simulation.ts";
-import type { ToxicModelId, WeaponId } from "./types.ts";
+import type { PlayerSimState, ToxicModelId, WeaponId } from "./types.ts";
 
 type ViewmodelSlotId = WeaponId | "wonderboy-bat";
 
@@ -926,20 +926,48 @@ export class ToxicViewmodelRenderer {
     );
   }
 
-  private animateShotgunReload(p: number, rig: RigPoseOffset): void {
-    // 0.00-0.15 lift & roll port toward camera, 0.15-0.70 3 cyclic shell feeds, 0.70-0.90 pump rack, 0.90-1.00 recover
-    const loadCant = trapezoid(0.0, 0.15, 0.67, 0.75, p);
-    const pumpPose = trapezoid(0.68, 0.75, 0.88, 1.0, p);
+  private animateShotgunReload(
+    player: PlayerSimState,
+    fallbackProgress: number,
+    rig: RigPoseOffset,
+  ): void {
+    // Phase-driven exact 1:1 shell-by-shell choreography: "enter" -> N × "shell" -> "pump"
+    let phase = player.shotgunReloadPhase;
+    let phaseT = clamp01(
+      player.shotgunPhaseElapsedSec / Math.max(0.01, player.shotgunPhaseDurationSec),
+    );
 
+    // Fallback safety if a synthetic test fixture sets reloadingSec > 0 without shotgunReloadPhase
+    if (phase === "none") {
+      if (fallbackProgress < 0.18) {
+        phase = "enter";
+        phaseT = clamp01(fallbackProgress / 0.18);
+      } else if (fallbackProgress < 0.72) {
+        phase = "shell";
+        phaseT = clamp01((fallbackProgress - 0.18) / 0.54);
+      } else {
+        phase = "pump";
+        phaseT = clamp01((fallbackProgress - 0.72) / 0.28);
+      }
+    }
+
+    let loadCant: number;
+    let pumpPose = 0;
     let shellJolt = 0;
-    let handFeedWeight = 0;
-    let handFeedPush = 0;
+    let rackBack = 0;
+    let toBreech: number;
+    let toPump = 0;
+    let strokeT = 0;
 
-    if (p > 0.15 && p < 0.7) {
-      const cycle = ((p - 0.15) / 0.55) * 3;
-      const frac = cycle - Math.floor(cycle);
-      const shellVisible = frac >= 0.05 && frac <= 0.84;
-      const feedT = smoothstep(0.06, 0.76, frac);
+    if (phase === "enter") {
+      loadCant = smoothstep(0, 1, phaseT);
+      toBreech = smoothstep(0.15, 0.95, phaseT);
+      resetSubPart(this.shotgunReloadShell, false);
+    } else if (phase === "shell") {
+      loadCant = 1;
+      toBreech = 1;
+      const shellVisible = phaseT >= 0.05 && phaseT <= 0.88;
+      const feedT = smoothstep(0.05, 0.82, phaseT);
       if (shellVisible) {
         const shellDx = lerp(-0.025, -0.005, feedT);
         const shellDy = lerp(-0.14, -0.015, feedT);
@@ -964,15 +992,18 @@ export class ToxicViewmodelRenderer {
       } else {
         resetSubPart(this.shotgunReloadShell, false);
       }
-      shellJolt = bellCurve(0.66, 0.9, frac);
-      handFeedWeight = trapezoid(0.15, 0.2, 0.65, 0.7, p);
-      handFeedPush = frac < 0.76 ? smoothstep(0.05, 0.76, frac) : 1 - smoothstep(0.76, 0.98, frac);
+      shellJolt = bellCurve(0.68, 0.94, phaseT);
+      strokeT = phaseT < 0.82 ? feedT : 1 - smoothstep(0.82, 1.0, phaseT);
     } else {
+      // "pump": unwind cant, sweep HandLeft onto forend, rack -0.095m, settle cleanly back to hipfire
       resetSubPart(this.shotgunReloadShell, false);
+      loadCant = 1 - smoothstep(0, 0.28, phaseT);
+      pumpPose = bellCurve(0.05, 0.95, phaseT);
+      rackBack = bellCurve(0.24, 0.76, phaseT);
+      toBreech = 1 - smoothstep(0, 0.24, phaseT);
+      toPump = trapezoid(0.14, 0.24, 0.76, 0.92, phaseT);
     }
 
-    const rackBack =
-      p > 0.7 && p < 0.92 ? (p < 0.8 ? smoothstep(0.71, 0.8, p) : 1 - smoothstep(0.8, 0.9, p)) : 0;
     applySubPartOffset(this.shotgunPumpForend, 0, 0, -0.095 * rackBack);
 
     // Lift into center-left open frame; clockwise roll (-Z) & left yaw (-Y) open the underside loading port toward camera
@@ -983,9 +1014,6 @@ export class ToxicViewmodelRenderer {
     rig.rotY = -0.38 * loadCant - 0.1 * pumpPose;
     rig.rotZ = -0.95 * loadCant - 0.14 * pumpPose;
 
-    const toBreech = trapezoid(0.08, 0.16, 0.66, 0.73, p);
-    const toPump = trapezoid(0.69, 0.74, 0.89, 0.96, p);
-    const strokeT = handFeedPush * handFeedWeight + (1 - handFeedWeight) * 0.35;
     const pathDx = lerp(-0.025, -0.005, strokeT);
     const pathDy = lerp(-0.14, -0.015, strokeT);
     const pathDz = lerp(0.02, 0.09, strokeT);
@@ -1063,6 +1091,8 @@ export class ToxicViewmodelRenderer {
   }
 
   private animateShotgunPostShotPump(fireCooldownSec: number, rig: RigPoseOffset): void {
+    // Ensure reload shell stays hidden & unscaled even when fire-interrupting straight into post-shot pump
+    resetSubPart(this.shotgunReloadShell, false);
     // Post-shot pump cycle during fireCooldownSec in (0.10, 0.56)
     const pumpProgress = clamp01((0.56 - fireCooldownSec) / (0.56 - 0.1));
     const rack =
@@ -1240,7 +1270,7 @@ export class ToxicViewmodelRenderer {
       if (activeWeapon === "assault-rifle") {
         this.animateAssaultRifleReload(reloadProgress, rig);
       } else if (activeWeapon === "holo-shotgun") {
-        this.animateShotgunReload(reloadProgress, rig);
+        this.animateShotgunReload(player, reloadProgress, rig);
       } else {
         this.animateFlamethrowerReload(reloadProgress, rig);
       }

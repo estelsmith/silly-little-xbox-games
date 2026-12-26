@@ -6,6 +6,9 @@ import {
   FIXED_DT,
   MAX_ACTIVE_ZOMBIES,
   MAX_ZOMBIE_CORPSES,
+  SHOTGUN_RELOAD_ENTER_SEC,
+  SHOTGUN_RELOAD_PUMP_SEC,
+  SHOTGUN_RELOAD_SHELL_SEC,
   VEHICLE_AMMO_BOX_COOLDOWN_SEC,
   WEAPON_SPECS,
   WINCH_GATE_PULL_SEC,
@@ -253,8 +256,14 @@ describe("ToxicCommandoSimulation", () => {
     sim.startMission();
     sim.enemies = [];
 
-    // Walk up to Maverick and enter
-    sim.setPlayerPose(sim.vehicle.x - 2, sim.vehicle.z, 0);
+    // Walk up to Maverick's left side door facing the door and enter
+    const vCos = Math.cos(sim.vehicle.yaw);
+    const vSin = Math.sin(sim.vehicle.yaw);
+    sim.setPlayerPose(
+      sim.vehicle.x - vCos * 2.2,
+      sim.vehicle.z + vSin * 2.2,
+      sim.vehicle.yaw + Math.PI * 0.5,
+    );
     const enterEvents = sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true }));
     expect(sim.player.inVehicle).toBe(true);
     expect(enterEvents.some((e) => e.type === "vehicle-toggle" && e.entered)).toBe(true);
@@ -438,10 +447,10 @@ describe("ToxicCommandoSimulation", () => {
     sim.startMission();
     sim.enemies = [];
 
-    // Disabled Maverick manual hood repair
+    // Disabled Maverick manual hood repair (facing the truck flank/hood)
     sim.vehicle.disabledSec = 5;
     sim.vehicle.armor = 0;
-    sim.setPlayerPose(sim.vehicle.x - 2, sim.vehicle.z, 0);
+    sim.setPlayerPose(sim.vehicle.x - 2, sim.vehicle.z, Math.PI * 0.5);
     const repairHud = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
     expect(repairHud.prompt?.kind).toBe("repair-vehicle");
     sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true }));
@@ -911,11 +920,12 @@ describe("ToxicCommandoSimulation", () => {
     expect(sim.vehicle.ammoBoxCooldownSec).toBeCloseTo(VEHICLE_AMMO_BOX_COOLDOWN_SEC, 1);
     expect(grabEvents.some((e) => e.type === "pickup-crate")).toBe(true);
 
-    // While on cooldown, prompt shows remaining seconds and still allows boarding the Maverick
+    // While on cooldown behind the rear tailgate, prompt is null and pressing interact reloads instead of boarding
     const promptCooldown = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).prompt;
-    expect(promptCooldown?.kind).toBe("enter-vehicle");
-    expect(promptCooldown?.label).toContain("AMMO BOX");
-    expect(promptCooldown?.label).toContain("30s");
+    expect(promptCooldown).toBeNull();
+    sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true }));
+    expect(sim.player.inVehicle).toBe(false);
+    expect(sim.player.shotgunReloadPhase).toBe("enter");
 
     // After 30s, ammo box is ready again; switching to AR grants +30 for AR ONLY (even topping mag when reserve is full)
     for (let i = 0; i < 305; i += 1) {
@@ -931,12 +941,12 @@ describe("ToxicCommandoSimulation", () => {
     expect(sim.player.ammo["assault-rifle"].reserve).toBe(WEAPON_SPECS["assault-rifle"].maxReserve);
     expect(sim.vehicle.ammoBoxCooldownSec).toBeCloseTo(VEHICLE_AMMO_BOX_COOLDOWN_SEC, 1);
 
-    // When equipped weapon is already 100% full, interacting boards the Maverick without wasting cooldown
+    // When equipped weapon is already 100% full behind rear tailgate, prompt is null and interacting NEVER boards or wastes cooldown
     sim.vehicle.ammoBoxCooldownSec = 0;
     const promptFull = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).prompt;
-    expect(promptFull?.kind).toBe("enter-vehicle");
+    expect(promptFull).toBeNull();
     sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true }));
-    expect(sim.player.inVehicle).toBe(true);
+    expect(sim.player.inVehicle).toBe(false);
     expect(sim.vehicle.ammoBoxCooldownSec).toBe(0);
   });
 
@@ -1291,5 +1301,275 @@ describe("ToxicCommandoSimulation", () => {
     expect(sim.player.screenBloodSec).toBe(0);
     expect(sim.player.screenBloodSeed).toBe(0);
     expect(sim.vehicle.hoodGoreLevel).toBe(0);
+  });
+
+  it("smoothly levels unmanned Maverick pitchTilt, rollTilt, steerAngle, and speed to exact 0 after exiting mid-turn/accel", () => {
+    const sim = new ToxicCommandoSimulation("strike", 113);
+    sim.startMission();
+    sim.godMode = true;
+    sim.enemies = [];
+    sim.setVehiclePose(0, -56, 0, 0);
+    sim.setInVehicle(true);
+
+    // Accelerate and steer hard so chassis tilts and wheels turn
+    stepFrames(sim, 30, emptyInput({ moveY: -1, moveX: 1 }));
+    expect(Math.abs(sim.vehicle.pitchTilt)).toBeGreaterThan(0.05);
+    expect(Math.abs(sim.vehicle.rollTilt)).toBeGreaterThan(0.05);
+    expect(Math.abs(sim.vehicle.steerAngle)).toBeGreaterThan(0.2);
+    expect(sim.vehicle.speed).toBeGreaterThan(5);
+
+    // Exit Maverick mid-maneuver
+    sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true }));
+    expect(sim.player.inVehicle).toBe(false);
+
+    // Step ~1.5s on foot -> pitchTilt, rollTilt, steerAngle, and speed settle cleanly to exact 0
+    stepFrames(sim, 95, emptyInput());
+    expect(sim.vehicle.pitchTilt).toBe(0);
+    expect(sim.vehicle.rollTilt).toBe(0);
+    expect(sim.vehicle.steerAngle).toBe(0);
+    expect(sim.vehicle.speed).toBe(0);
+
+    // Safety stop: unmanned coasting truck stops before running over a player standing directly ahead
+    sim.setVehiclePose(0, -56, 0, 10);
+    sim.setPlayerPose(0, -52.8, Math.PI, 0);
+    const vehZBefore = sim.vehicle.z;
+    sim.step(FIXED_DT, emptyInput());
+    expect(sim.vehicle.speed).toBe(0);
+    expect(sim.vehicle.z).toBe(vehZBefore);
+  });
+
+  it("loads Trench Holo Shotgun one shell at a time with proportional duration and supports fire-to-interrupt", () => {
+    const sim = new ToxicCommandoSimulation("strike", 114);
+    sim.startMission();
+    sim.godMode = true;
+    sim.enemies = [];
+    sim.setPlayerPose(0, -60, 0, 0);
+    sim.setActiveWeapon("holo-shotgun");
+
+    // 1. Missing 1 shell (mag = 7): loads 1 shell, emits 1 reload-shell, finishes in ~1.02s
+    sim.player.ammo["holo-shotgun"].mag = 7;
+    sim.player.ammo["holo-shotgun"].reserve = 20;
+    const expectedOneShellSec =
+      SHOTGUN_RELOAD_ENTER_SEC + SHOTGUN_RELOAD_SHELL_SEC + SHOTGUN_RELOAD_PUMP_SEC;
+
+    const start1 = sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true }));
+    expect(start1.some((e) => e.type === "reload-start")).toBe(true);
+    expect(sim.player.shotgunReloadPhase).toBe("enter");
+    expect(sim.player.shotgunShellsTarget).toBe(1);
+    expect(sim.player.reloadDurationSec).toBeCloseTo(expectedOneShellSec, 3);
+
+    let shellEvents1 = 0;
+    let elapsed1 = 0;
+    while (sim.player.shotgunReloadPhase !== "none" && elapsed1 < 3) {
+      const evs = sim.step(FIXED_DT, emptyInput());
+      shellEvents1 += evs.filter((e) => e.type === "reload-shell").length;
+      elapsed1 += FIXED_DT;
+    }
+    expect(shellEvents1).toBe(1);
+    expect(sim.player.ammo["holo-shotgun"].mag).toBe(8);
+    expect(sim.player.ammo["holo-shotgun"].reserve).toBe(19);
+    expect(sim.player.reloadingSec).toBe(0);
+    expect(elapsed1).toBeCloseTo(expectedOneShellSec, 1);
+
+    // 2. Missing 4 shells (mag = 4): increments 4 -> 5 -> 6 -> 7 -> 8 with 4 reload-shell events & ~2.28s duration
+    sim.player.ammo["holo-shotgun"].mag = 4;
+    sim.player.ammo["holo-shotgun"].reserve = 20;
+    const expectedFourShellSec =
+      SHOTGUN_RELOAD_ENTER_SEC + 4 * SHOTGUN_RELOAD_SHELL_SEC + SHOTGUN_RELOAD_PUMP_SEC;
+
+    sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true }));
+    expect(sim.player.shotgunShellsTarget).toBe(4);
+    expect(sim.player.reloadDurationSec).toBeCloseTo(expectedFourShellSec, 3);
+
+    const observedMags: number[] = [sim.player.ammo["holo-shotgun"].mag];
+    let shellEvents4 = 0;
+    let elapsed4 = 0;
+    let prevRatio = 0;
+    while (sim.player.shotgunReloadPhase !== "none" && elapsed4 < 4) {
+      const evs = sim.step(FIXED_DT, emptyInput());
+      shellEvents4 += evs.filter((e) => e.type === "reload-shell").length;
+      const magNow = sim.player.ammo["holo-shotgun"].mag;
+      if (magNow !== observedMags[observedMags.length - 1]) {
+        observedMags.push(magNow);
+      }
+      const snap = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+      if (sim.player.reloadingSec > 0) {
+        expect(snap.reloadingRatio).toBeGreaterThanOrEqual(prevRatio - 1e-6);
+        prevRatio = snap.reloadingRatio;
+      }
+      elapsed4 += FIXED_DT;
+    }
+    expect(observedMags).toEqual([4, 5, 6, 7, 8]);
+    expect(shellEvents4).toBe(4);
+    expect(sim.player.ammo["holo-shotgun"].reserve).toBe(16);
+    expect(elapsed4).toBeCloseTo(expectedFourShellSec, 1);
+
+    // 3. Fire-to-interrupt at partial mag (mag = 2 -> loads 1 shell to 3 -> fireHeld interrupts & fires immediately)
+    sim.player.ammo["holo-shotgun"].mag = 2;
+    sim.player.ammo["holo-shotgun"].reserve = 20;
+    sim.player.fireCooldownSec = 0;
+    sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true }));
+    while (sim.player.ammo["holo-shotgun"].mag < 3) {
+      sim.step(FIXED_DT, emptyInput());
+    }
+    expect(sim.player.ammo["holo-shotgun"].mag).toBe(3);
+    expect(sim.player.shotgunReloadPhase).toBe("shell");
+
+    const interruptEvents = sim.step(FIXED_DT, emptyInput({ fireHeld: true }));
+    expect(sim.player.shotgunReloadPhase).toBe("none");
+    expect(sim.player.reloadingSec).toBe(0);
+    expect(sim.player.ammo["holo-shotgun"].mag).toBe(2);
+    expect(
+      interruptEvents.some((e) => e.type === "weapon-fire" && e.weapon === "holo-shotgun"),
+    ).toBe(true);
+
+    // Stepping further must NOT load remaining shells
+    stepFrames(sim, 90, emptyInput());
+    expect(sim.player.ammo["holo-shotgun"].mag).toBe(2);
+    expect(sim.player.shotgunReloadPhase).toBe("none");
+
+    // 4. Empty shotgun (mag = 0): holding fire during enter/shell #1 waits until shell #1 clicks in, then fires
+    sim.player.ammo["holo-shotgun"].mag = 0;
+    sim.player.ammo["holo-shotgun"].reserve = 10;
+    sim.player.fireCooldownSec = 0;
+    sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true }));
+    expect(sim.player.shotgunReloadPhase).toBe("enter");
+
+    let firedFrame = -1;
+    let shellLoadedFrame = -1;
+    for (let f = 0; f < 60; f += 1) {
+      const evs = sim.step(FIXED_DT, emptyInput({ fireHeld: true }));
+      if (evs.some((e) => e.type === "reload-shell") && shellLoadedFrame < 0) {
+        shellLoadedFrame = f;
+      }
+      if (evs.some((e) => e.type === "weapon-fire" && e.weapon === "holo-shotgun")) {
+        firedFrame = f;
+        break;
+      }
+    }
+    expect(shellLoadedFrame).toBeGreaterThan(0);
+    expect(firedFrame).toBe(shellLoadedFrame);
+
+    // 5. Public triggerDebugReload() resets ADS/melee and begins a 5-shell shotgun reload
+    sim.player.adsBlend = 1;
+    sim.player.meleeSwingSec = 0.2;
+    sim.player.ammo["holo-shotgun"].mag = 8;
+    sim.player.ammo["holo-shotgun"].reserve = 2;
+    sim.triggerDebugReload();
+    expect(sim.player.adsBlend).toBe(0);
+    expect(sim.player.meleeSwingSec).toBe(0);
+    expect(sim.player.ammo["holo-shotgun"].mag).toBe(3);
+    expect(sim.player.shotgunReloadPhase).toBe("enter");
+    expect(sim.player.shotgunShellsTarget).toBe(5);
+  });
+
+  it("restricts Maverick boarding to left/right side doors facing the door, isolates rear tailgate ammo, and scopes hood repair", () => {
+    const sim = new ToxicCommandoSimulation("strike", 115);
+    sim.startMission();
+    sim.godMode = true;
+    sim.enemies = [];
+
+    // Park Maverick facing North (+Z) at (0, -50, yaw = 0)
+    sim.setVehiclePose(0, -50, 0, 0);
+    sim.player.ammo["assault-rifle"].mag = 20;
+
+    // 1. Left side door facing door (East, yaw = +pi/2) -> enter-vehicle & boards
+    sim.setPlayerPose(-2.2, -50, Math.PI * 0.5, 0);
+    expect(sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).prompt?.kind).toBe(
+      "enter-vehicle",
+    );
+    sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true }));
+    expect(sim.player.inVehicle).toBe(true);
+    sim.setInVehicle(false);
+
+    // 2. Right side door facing door (West, yaw = -pi/2) -> enter-vehicle & boards
+    sim.setPlayerPose(2.2, -50, -Math.PI * 0.5, 0);
+    expect(sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).prompt?.kind).toBe(
+      "enter-vehicle",
+    );
+    sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true }));
+    expect(sim.player.inVehicle).toBe(true);
+    sim.setInVehicle(false);
+
+    // 3. Beside left door facing AWAY (West, yaw = -pi/2) -> prompt null, interact reloads instead of boarding
+    sim.player.ammo["assault-rifle"].mag = 20;
+    sim.setPlayerPose(-2.2, -50, -Math.PI * 0.5, 0);
+    expect(sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).prompt).toBeNull();
+    sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true }));
+    expect(sim.player.inVehicle).toBe(false);
+    expect(sim.player.reloadingSec).toBeGreaterThan(0);
+
+    // 4. Beside left door facing PARALLEL (North, yaw = 0) -> prompt null, interact reloads instead of boarding
+    sim.setActiveWeapon("assault-rifle");
+    sim.player.ammo["assault-rifle"].mag = 20;
+    sim.setPlayerPose(-2.2, -50, 0, 0);
+    expect(sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).prompt).toBeNull();
+    sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true }));
+    expect(sim.player.inVehicle).toBe(false);
+    expect(sim.player.reloadingSec).toBeGreaterThan(0);
+
+    // 5. Behind rear tailgate ammo box: ready -> vehicle-ammo-box; cooldown -> null & reloads (NEVER boards)
+    sim.setActiveWeapon("assault-rifle");
+    sim.player.ammo["assault-rifle"].mag = 20;
+    sim.player.ammo["assault-rifle"].reserve = 60;
+    sim.vehicle.ammoBoxCooldownSec = 0;
+    sim.setPlayerPose(0, -53.2, 0, 0);
+    expect(sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).prompt?.kind).toBe(
+      "vehicle-ammo-box",
+    );
+    sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true }));
+    expect(sim.player.inVehicle).toBe(false);
+    expect(sim.player.ammo["assault-rifle"].reserve).toBe(90);
+    expect(sim.vehicle.ammoBoxCooldownSec).toBeGreaterThan(0);
+
+    // Now on cooldown behind tailgate -> prompt is null & interact reloads (never boards)
+    expect(sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).prompt).toBeNull();
+    sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true }));
+    expect(sim.player.inVehicle).toBe(false);
+    expect(sim.player.reloadingSec).toBeGreaterThan(0);
+
+    // 6. Standing in front of hood facing South (yaw = pi): active -> cannot board; disabled -> repairs!
+    sim.setActiveWeapon("assault-rifle");
+    sim.player.ammo["assault-rifle"].mag = 30;
+    sim.setPlayerPose(0, -46.8, Math.PI, 0);
+    expect(sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).prompt).toBeNull();
+    sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true }));
+    expect(sim.player.inVehicle).toBe(false);
+
+    sim.vehicle.disabledSec = 5;
+    sim.vehicle.armor = 0;
+    expect(sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).prompt?.kind).toBe(
+      "repair-vehicle",
+    );
+    // Behind rear tailgate while disabled -> cannot repair
+    sim.setPlayerPose(0, -53.2, 0, 0);
+    expect(sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).prompt).toBeNull();
+    // Back at hood facing truck -> repairs cleanly
+    sim.setPlayerPose(0, -46.8, Math.PI, 0);
+    sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true }));
+    expect(sim.vehicle.disabledSec).toBe(0);
+    expect(sim.vehicle.armor).toBeGreaterThan(0);
+  });
+
+  it("maintains sprint while walking forward-diagonally and clears sprint on pure strafe, backward walk, or ADS", () => {
+    const sim = new ToxicCommandoSimulation("strike", 116);
+    sim.startMission();
+    sim.godMode = true;
+    sim.enemies = [];
+    sim.setPlayerPose(0, -60, 0, 0);
+
+    // Diagonal forward sprint persists (moveY = -0.18 -> forwardInput = 0.18 > 0.1)
+    sim.step(FIXED_DT, emptyInput({ moveY: -0.18, moveX: 0.9, sprintHeld: true }));
+    expect(sim.player.sprinting).toBe(true);
+
+    // Pure strafe or backward cancels sprint
+    sim.step(FIXED_DT, emptyInput({ moveY: 0, moveX: 1, sprintHeld: true }));
+    expect(sim.player.sprinting).toBe(false);
+    sim.step(FIXED_DT, emptyInput({ moveY: 0.6, moveX: 0, sprintHeld: true }));
+    expect(sim.player.sprinting).toBe(false);
+
+    // ADS cancels sprint even while moving forward
+    sim.step(FIXED_DT, emptyInput({ moveY: -1, moveX: 0, sprintHeld: true, adsHeld: true }));
+    expect(sim.player.sprinting).toBe(false);
   });
 });

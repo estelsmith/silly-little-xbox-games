@@ -354,6 +354,9 @@ export class ToxicCommandoAudio {
       case "reload-start":
         this.playReload();
         break;
+      case "reload-shell":
+        this.playReloadShell();
+        break;
       case "melee-swing":
         this.playMeleeSwing(event.hitCount);
         break;
@@ -459,6 +462,22 @@ export class ToxicCommandoAudio {
     if (!ctx) return;
     this.scheduleTone(ctx, 560, 320, 0.055, 0.1, "square", 0);
     this.scheduleTone(ctx, 360, 680, 0.065, 0.11, "triangle", 0.14);
+  }
+
+  playReloadShell(): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) return;
+    // Crisp metallic brass shell slide & receiver tube latch click-clack
+    this.scheduleTone(ctx, 980, 1420, 0.032, 0.095, "triangle", 0);
+    this.scheduleTone(ctx, 1850, 760, 0.04, 0.085, "square", 0.028);
+    this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), ctx.currentTime + 0.022, {
+      filterType: "bandpass",
+      freqStart: 3200,
+      freqEnd: 1600,
+      q: 3.5,
+      peak: 0.09,
+      dur: 0.032,
+    });
   }
 
   private playMeleeSwing(hitCount: number): void {

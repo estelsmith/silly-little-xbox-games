@@ -129,6 +129,20 @@ describe("mapKeysToInput", () => {
     const grenadeKey = mapKeysToInput(new Set(["KeyE"]));
     expect(grenadeKey.actions.triggerLeft).toBe(true);
   });
+
+  it("maps ShiftLeft/ShiftRight to both stickLeft and bumperLeft, and KeyG to dpadLeft", () => {
+    const leftShift = mapKeysToInput(new Set(["ShiftLeft"]));
+    expect(leftShift.actions.stickLeft).toBe(true);
+    expect(leftShift.actions.bumperLeft).toBe(true);
+
+    const rightShift = mapKeysToInput(new Set(["ShiftRight"]));
+    expect(rightShift.actions.stickLeft).toBe(true);
+    expect(rightShift.actions.bumperLeft).toBe(true);
+
+    const keyG = mapKeysToInput(new Set(["KeyG"]));
+    expect(keyG.actions.dpadLeft).toBe(true);
+    expect(keyG.actions.left).toBe(false);
+  });
 });
 
 describe("mapGamepadToInput", () => {
@@ -203,6 +217,13 @@ describe("mapGamepadToInput", () => {
     const result = mapGamepadToInput(pad, 0.2);
     expect(result.actions.triggerLeft).toBe(false);
     expect(result.actions.triggerRight).toBe(true);
+  });
+
+  it("maps standard gamepad button 10 (L3) to stickLeft", () => {
+    const pad = makeGamepad({ pressedButtons: [10] });
+    const result = mapGamepadToInput(pad);
+    expect(result.actions.stickLeft).toBe(true);
+    expect(result.actions.bumperLeft).toBe(false);
   });
 });
 
@@ -724,6 +745,143 @@ describe("SharedInput", () => {
     expect(snap.moveX).toBe(0);
     expect(snap.moveY).toBe(0);
     expect(snap.aimX).toBe(0);
+
+    input.dispose();
+  });
+
+  it("maps L3 (button 10), ShiftLeft/ShiftRight, and KeyG with clean keyboard/gamepad channel separation and activity tracking", () => {
+    const { emit } = installMockWindow();
+    let padButtons: number[] = [];
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        getGamepads: () => [makeGamepad({ pressedButtons: padButtons })],
+      },
+    });
+
+    const input = new SharedInput(DEFAULT_DEADZONE);
+
+    // Keyboard ShiftLeft sets both stickLeft and bumperLeft on keyboard channel only
+    emit("keydown", { code: "ShiftLeft", repeat: false, target: {} });
+    emit("keydown", { code: "KeyG", repeat: false, target: {} });
+    let snap = input.poll();
+    expect(snap.held.stickLeft).toBe(true);
+    expect(snap.held.bumperLeft).toBe(true);
+    expect(snap.justPressed.stickLeft).toBe(true);
+    expect(snap.justPressed.bumperLeft).toBe(true);
+    expect(snap.justPressed.dpadLeft).toBe(true);
+
+    const kbSnap = input.getChannelSnapshot({ kind: "keyboard-mouse" });
+    const padSnap = input.getChannelSnapshot({ kind: "gamepad", index: 0 });
+    expect(kbSnap.held.stickLeft).toBe(true);
+    expect(kbSnap.held.bumperLeft).toBe(true);
+    expect(kbSnap.justPressed.dpadLeft).toBe(true);
+    expect(padSnap.held.stickLeft).toBe(false);
+    expect(padSnap.held.bumperLeft).toBe(false);
+    expect(padSnap.justPressed.dpadLeft).toBe(false);
+    expect(input.getLastActiveBinding()).toEqual({ kind: "keyboard-mouse" });
+
+    emit("keyup", { code: "ShiftLeft" });
+    emit("keyup", { code: "KeyG" });
+
+    // ShiftRight also maps to both stickLeft and bumperLeft
+    emit("keydown", { code: "ShiftRight", repeat: false, target: {} });
+    snap = input.poll();
+    expect(snap.held.stickLeft).toBe(true);
+    expect(snap.held.bumperLeft).toBe(true);
+    expect(kbSnap.held.stickLeft).toBe(true);
+    expect(kbSnap.held.bumperLeft).toBe(true);
+    emit("keyup", { code: "ShiftRight" });
+    input.poll();
+
+    // Gamepad button 10 (L3) sets stickLeft on gamepad channel (NOT bumperLeft) and marks gamepad active
+    padButtons = [10];
+    snap = input.poll();
+    expect(snap.held.stickLeft).toBe(true);
+    expect(snap.justPressed.stickLeft).toBe(true);
+    expect(snap.held.bumperLeft).toBe(false);
+    expect(padSnap.held.stickLeft).toBe(true);
+    expect(padSnap.justPressed.stickLeft).toBe(true);
+    expect(padSnap.held.bumperLeft).toBe(false);
+    expect(kbSnap.held.stickLeft).toBe(false);
+    expect(kbSnap.held.bumperLeft).toBe(false);
+    expect(input.getLastActiveBinding()).toEqual({ kind: "gamepad", index: 0 });
+
+    // Gamepad LB (button 4) sets bumperLeft on gamepad channel only (NOT stickLeft)
+    padButtons = [4];
+    snap = input.poll();
+    expect(snap.held.bumperLeft).toBe(true);
+    expect(snap.held.stickLeft).toBe(false);
+    expect(padSnap.held.bumperLeft).toBe(true);
+    expect(padSnap.justPressed.bumperLeft).toBe(true);
+    expect(padSnap.held.stickLeft).toBe(false);
+    expect(kbSnap.held.bumperLeft).toBe(false);
+
+    input.dispose();
+  });
+
+  it("latches rapid native WebView2 L3 (bit 1 << 10) taps and tracks gamepad activity", () => {
+    const hostListeners: ((event: { data: unknown }) => void)[] = [];
+    const mockWindow = {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      chrome: {
+        webview: {
+          postMessage: vi.fn(),
+          addEventListener: vi.fn((_type: string, cb: (event: { data: unknown }) => void) => {
+            hostListeners.push(cb);
+          }),
+          removeEventListener: vi.fn(),
+        },
+      },
+    };
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      value: mockWindow,
+    });
+
+    const emitHost = (data: unknown): void => {
+      for (const cb of hostListeners) {
+        cb({ data });
+      }
+    };
+
+    const input = new SharedInput(DEFAULT_DEADZONE);
+
+    // Sub-frame tap of L3 (bit 1 << 10) press + release before poll
+    emitHost({
+      type: "gamepad-state",
+      gamepads: [[1 << 10, 0, 0, 0, 0, 0, 0]],
+    });
+    emitHost({
+      type: "gamepad-state",
+      gamepads: [[0, 0, 0, 0, 0, 0, 0]],
+    });
+
+    let snap = input.poll();
+    expect(snap.gamepadConnected).toBe(true);
+    expect(snap.justPressed.stickLeft).toBe(true);
+    expect(snap.held.stickLeft).toBe(true);
+    expect(snap.held.bumperLeft).toBe(false);
+    expect(input.getChannelSnapshot({ kind: "gamepad", index: 0 }).justPressed.stickLeft).toBe(
+      true,
+    );
+    expect(input.getLastActiveBinding()).toEqual({ kind: "gamepad", index: 0 });
+
+    // Next poll clears latched tap edge
+    snap = input.poll();
+    expect(snap.justPressed.stickLeft).toBe(false);
+    expect(snap.held.stickLeft).toBe(false);
+
+    // Held L3 via native bitmask also sets hasActivity and held.stickLeft
+    emitHost({
+      type: "gamepad-state",
+      gamepads: [[1 << 10, 0, 0, 0, 0, 0, 0]],
+    });
+    snap = input.poll();
+    expect(snap.held.stickLeft).toBe(true);
+    expect(snap.justPressed.stickLeft).toBe(true);
+    expect(input.getLastActiveBinding()).toEqual({ kind: "gamepad", index: 0 });
 
     input.dispose();
   });

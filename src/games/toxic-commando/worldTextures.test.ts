@@ -800,6 +800,19 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(meshNames.has("tower-dark-outpost-tower-1")).toBe(true);
     expect(meshNames.has("fl-dark-floodlight-outpost")).toBe(true);
 
+    // Verify rendered scatter boulders match WorldLayout.boulders 1:1
+    const renderedBoulders = deferredCtx.scene.meshes.filter((m) =>
+      m.name.startsWith("scatter-boulder-"),
+    );
+    expect(renderedBoulders).toHaveLength(layout.boulders.length);
+    for (const boulder of layout.boulders) {
+      const mesh = deferredCtx.scene.meshes.find((m) => m.name === `scatter-${boulder.id}`);
+      expect(mesh).toBeDefined();
+      expect(mesh?.position.x).toBeCloseTo(boulder.x, 4);
+      expect(mesh?.position.z).toBeCloseTo(boulder.z, 4);
+      expect(mesh?.rotation.y).toBeCloseTo(boulder.yaw, 4);
+    }
+
     // Verify distant/secondary materials omit bumpTexture while foreground road & sludge keep bumpTexture
     const getStdMat = (name: string): StandardMaterial | undefined =>
       deferredCtx.scene.materials.find(

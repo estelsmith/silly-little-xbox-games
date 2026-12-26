@@ -867,31 +867,95 @@ describe("ToxicModelCatalog", () => {
     expect(handLeft?.position.y).toBeCloseTo(0, 5);
     expect(handLeft?.position.z).toBeCloseTo(0, 5);
 
-    // 2. Holo-Shotgun reload: shell feed -> pump rack -> rest -> post-shot pump action
+    // 2. Holo-Shotgun phase-driven 1:1 shell reload: "enter" -> "shell" -> "pump" -> fire-interrupt -> post-shot pump
     sim.setActiveWeapon("holo-shotgun");
-    sim.player.reloadDurationSec = 2.2;
-
-    // p = 0.25 (shell feed stroke 1: clockwise roll + left yaw + boosted readable shell scale)
-    sim.player.reloadingSec = 2.2 * (1 - 0.25);
-    viewmodels.sync(sim, 1 / 60);
+    sim.player.reloadDurationSec = 1.44;
     const sgGunPivot = scene.getTransformNodeByName("toxic-vm-gun-pivot");
+
+    // Phase "enter": shotgun cants clockwise & rolls loading port open, HandLeft sweeps toward breech, shell stays hidden
+    sim.player.reloadingSec = 1.28;
+    sim.player.shotgunReloadPhase = "enter";
+    sim.player.shotgunPhaseElapsedSec = 0.18;
+    sim.player.shotgunPhaseDurationSec = 0.22;
+    viewmodels.sync(sim, 1 / 60);
+    expect(sgGunPivot?.rotation.z ?? 0).toBeLessThan(-0.7);
+    expect(sgGunPivot?.rotation.y ?? 0).toBeLessThan(-0.3);
+    expect(sgShell?.isEnabled()).toBe(false);
+    expect(sgShell?.scaling.x).toBeCloseTo(1, 4);
+    expect(handLeft?.position.y ?? 0).toBeLessThan(-0.08);
+
+    // Phase "shell" (mid-feed): shell enabled, scaled 1.45x, rising into port with HandLeft cradling behind/below-left
+    sim.player.reloadingSec = 1.0;
+    sim.player.shotgunReloadPhase = "shell";
+    sim.player.shotgunPhaseElapsedSec = 0.14;
+    sim.player.shotgunPhaseDurationSec = 0.42;
+    viewmodels.sync(sim, 1 / 60);
+    const earlyShellY = sgShell?.position.y ?? -99;
     expect(sgGunPivot?.rotation.z ?? 0).toBeLessThan(-0.8);
     expect(sgGunPivot?.rotation.y ?? 0).toBeLessThan(-0.3);
     expect(sgShell?.isEnabled()).toBe(true);
     expect(sgShell?.scaling.x).toBeCloseTo(1.45, 4);
-    expect(handLeft?.position.y ?? 0).toBeLessThan(-0.02);
+    expect(sgShell?.scaling.y).toBeCloseTo(1.45, 4);
+    expect(sgShell?.scaling.z).toBeCloseTo(1.45, 4);
+    expect(handLeft?.position.y ?? 0).toBeLessThan(-0.05);
 
-    // p = 0.80 (final pump rack: shell hidden & scale reset to 1.0)
-    sim.player.reloadingSec = 2.2 * (1 - 0.8);
+    // Phase "shell" (near seat): shell climbs higher toward loading port & HandLeft tracks upward
+    sim.player.shotgunPhaseElapsedSec = 0.32;
+    viewmodels.sync(sim, 1 / 60);
+    expect(sgShell?.isEnabled()).toBe(true);
+    expect(sgShell?.position.y ?? -99).toBeGreaterThan(earlyShellY + 0.04);
+
+    // Phase "shell" (inter-shell gap > 0.88): shell briefly resets hidden before next shell stroke
+    sim.player.shotgunPhaseElapsedSec = 0.39;
     viewmodels.sync(sim, 1 / 60);
     expect(sgShell?.isEnabled()).toBe(false);
     expect(sgShell?.scaling.x).toBeCloseTo(1, 4);
-    expect(sgPump?.position.z ?? 0).toBeLessThan(-0.05);
 
-    // Post-shot pump cycle when not reloading
+    // Phase "pump": shell hidden & scale 1.0, cant unwound, pump forend & HandLeft racked back -0.095m at peak
+    sim.player.reloadingSec = 0.19;
+    sim.player.shotgunReloadPhase = "pump";
+    sim.player.shotgunPhaseElapsedSec = 0.19;
+    sim.player.shotgunPhaseDurationSec = 0.38;
+    viewmodels.sync(sim, 1 / 60);
+    expect(sgShell?.isEnabled()).toBe(false);
+    expect(sgShell?.scaling.x).toBeCloseTo(1, 4);
+    expect(sgPump?.position.z ?? 0).toBeCloseTo(-0.095, 4);
+    expect(handLeft?.position.z ?? 0).toBeCloseTo(-0.095, 4);
+
+    // Fire-interrupt mid-shell: immediately hides shell, restores 1.0 scale, and clears reload pose
+    sim.player.reloadingSec = 0.9;
+    sim.player.shotgunReloadPhase = "shell";
+    sim.player.shotgunPhaseElapsedSec = 0.2;
+    sim.player.shotgunPhaseDurationSec = 0.42;
+    viewmodels.sync(sim, 1 / 60);
+    expect(sgShell?.isEnabled()).toBe(true);
+    expect(sgShell?.scaling.x).toBeCloseTo(1.45, 4);
+
+    sim.player.shotgunReloadPhase = "none";
+    sim.player.reloadingSec = 0;
+    sim.player.fireCooldownSec = 0.68;
+    viewmodels.sync(sim, 1 / 60);
+    expect(sgShell?.isEnabled()).toBe(false);
+    expect(sgShell?.scaling.x).toBeCloseTo(1, 4);
+    expect(sgPump?.position.z).toBeCloseTo(0, 5);
+    expect(handLeft?.position.y).toBeCloseTo(0, 5);
+    expect(handLeft?.position.z).toBeCloseTo(0, 5);
+
+    // Fallback safety when a synthetic fixture sets reloadingSec > 0 with shotgunReloadPhase = "none"
+    sim.player.fireCooldownSec = 0;
+    sim.player.shotgunReloadPhase = "none";
+    sim.player.reloadDurationSec = 2.0;
+    sim.player.reloadingSec = 2.0 * (1 - 0.45);
+    viewmodels.sync(sim, 1 / 60);
+    expect(sgShell?.isEnabled()).toBe(true);
+    expect(sgShell?.scaling.x).toBeCloseTo(1.45, 4);
+
+    // Post-shot pump cycle directly after mid-shell interrupt also keeps reload shell hidden & unscaled
     sim.player.reloadingSec = 0;
     sim.player.fireCooldownSec = 0.36;
     viewmodels.sync(sim, 1 / 60);
+    expect(sgShell?.isEnabled()).toBe(false);
+    expect(sgShell?.scaling.x).toBeCloseTo(1, 4);
     expect(sgPump?.position.z ?? 0).toBeLessThan(-0.05);
     expect(handLeft?.position.z ?? 0).toBeLessThan(-0.05);
 

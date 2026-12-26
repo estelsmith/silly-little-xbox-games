@@ -2084,6 +2084,9 @@ export class ToxicWorldRenderer {
       for (const c of this.layout.crateSpawns) {
         if (Math.hypot(x - c.x, z - c.z) < 2.5 + margin) return true;
       }
+      for (const b of this.layout.boulders) {
+        if (Math.hypot(x - b.x, z - b.z) < b.colliderRadius + margin) return true;
+      }
       return false;
     };
 
@@ -2268,37 +2271,16 @@ export class ToxicWorldRenderer {
     logProto.isPickable = false;
     this.ownedMeshes.push(logProto);
 
-    let boulderIdx = 0;
-    const placeBoulder = (x: number, z: number, minScale: number, maxScale: number): void => {
-      if (isBlockedForScatter(x, z, 2.2)) return;
-      const proto = boulderIdx % 2 === 0 ? boulderA : boulderB;
-      const sx = minScale + rng() * (maxScale - minScale);
-      const sy = sx * (0.48 + rng() * 0.34);
-      const sz = sx * (0.78 + rng() * 0.42);
-      const inst = proto.createInstance(`scatter-boulder-${String(boulderIdx)}`);
+    // Deterministic solid boulders from WorldLayout (1:1 match with worldData colliders)
+    for (const boulder of this.layout.boulders) {
+      const proto = boulder.variant === 0 ? boulderA : boulderB;
+      const inst = proto.createInstance(`scatter-${boulder.id}`);
       inst.parent = this.worldRoot;
-      inst.position.set(x, sy * 0.24, z);
-      inst.rotation.set((rng() - 0.5) * 0.3, rng() * Math.PI * 2, (rng() - 0.5) * 0.3);
-      inst.scaling.set(sx, sy, sz);
+      inst.position.set(boulder.x, boulder.scaleY * 0.24, boulder.z);
+      inst.rotation.set(0, boulder.yaw, 0);
+      inst.scaling.set(boulder.scaleX, boulder.scaleY, boulder.scaleZ);
       freezeMesh(inst);
       this.ownedMeshes.push(inst);
-      boulderIdx += 1;
-    };
-
-    // Boulders framing mud zone shores, crater basin rim & outer valley rockfalls
-    for (const zone of this.layout.mudZones) {
-      for (let i = 0; i < 8; i += 1) {
-        const ang = (i / 8) * Math.PI * 2 + rng() * 0.4;
-        const bx = zone.x + Math.cos(ang) * zone.radiusX * (1.06 + rng() * 0.18);
-        const bz = zone.z + Math.sin(ang) * zone.radiusZ * (1.06 + rng() * 0.18);
-        placeBoulder(bx, bz, 0.7, 1.45);
-      }
-    }
-    for (let i = 0; i < 34; i += 1) {
-      const side = i % 2 === 0 ? -1 : 1;
-      const bx = side * (36 + rng() * 44);
-      const bz = -76 + rng() * 156;
-      placeBoulder(bx, bz, 0.9, 2.2);
     }
 
     // Half-buried fallen marsh logs along mud edges & crater outskirts

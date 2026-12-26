@@ -8,6 +8,9 @@ import {
   MAX_ZOMBIE_CORPSES,
   NEST_MAX_HP,
   PLAYER_EYE_HEIGHT,
+  SHOTGUN_RELOAD_ENTER_SEC,
+  SHOTGUN_RELOAD_PUMP_SEC,
+  SHOTGUN_RELOAD_SHELL_SEC,
   SLOB_BOSS_MAX_HP,
   VEHICLE_AMMO_BOX_COOLDOWN_SEC,
   VEHICLE_AMMO_BOX_INTERACT_RADIUS,
@@ -369,6 +372,7 @@ export class ToxicCommandoSimulation {
     distanceM: 0,
     bearingDeg: 0,
   };
+  private readonly vehicleLocalScratch = { x: 0, z: 0 };
 
   constructor(initialClass: CommandoClassId = "strike", seed = 0x544f5849) {
     this.world = createToxicWorldLayout();
@@ -625,8 +629,7 @@ export class ToxicCommandoSimulation {
         this.vehicle.armor = Math.max(this.vehicle.armor, Math.round(this.vehicle.maxArmor * 0.5));
       }
       this.player.inVehicle = true;
-      this.player.reloadingSec = 0;
-      this.player.reloadDurationSec = 0;
+      this.cancelReload();
       this.player.adsBlend = 0;
       this.player.x = this.vehicle.x;
       this.player.z = this.vehicle.z;
@@ -778,8 +781,19 @@ export class ToxicCommandoSimulation {
 
   setActiveWeapon(weaponId: WeaponId): void {
     this.player.activeWeapon = weaponId;
-    this.player.reloadingSec = 0;
-    this.player.reloadDurationSec = 0;
+    this.cancelReload();
+  }
+
+  triggerDebugReload(): void {
+    const weapon = this.player.activeWeapon;
+    const spec = WEAPON_SPECS[weapon];
+    const ammo = this.player.ammo[weapon];
+    ammo.mag = Math.max(0, spec.magSize - 5);
+    ammo.reserve = Math.max(ammo.reserve, spec.magSize);
+    this.player.adsBlend = 0;
+    this.player.meleeSwingSec = 0;
+    this.cancelReload();
+    this.tryStartReload();
   }
 
   triggerClassSkill(): void {
@@ -859,6 +873,11 @@ export class ToxicCommandoSimulation {
       ammo: createInitialAmmo(),
       reloadingSec: 0,
       reloadDurationSec: 0,
+      shotgunReloadPhase: "none",
+      shotgunPhaseElapsedSec: 0,
+      shotgunPhaseDurationSec: 0,
+      shotgunShellsLoaded: 0,
+      shotgunShellsTarget: 0,
       fireCooldownSec: 0,
       meleeSwingSec: 0,
       meleeCooldownSec: 0,
@@ -1163,11 +1182,8 @@ export class ToxicCommandoSimulation {
       }
     }
 
-    if (this.player.reloadingSec > 0) {
-      this.player.reloadingSec = Math.max(0, this.player.reloadingSec - dt);
-      if (this.player.reloadingSec === 0) {
-        this.completeReload();
-      }
+    if (this.player.reloadingSec > 0 || this.player.shotgunReloadPhase !== "none") {
+      this.stepReload(dt);
     }
 
     if (this.radio) {
@@ -1232,37 +1248,34 @@ export class ToxicCommandoSimulation {
     // Weapon switching
     if (input.selectWeapon && input.selectWeapon !== this.player.activeWeapon) {
       this.player.activeWeapon = input.selectWeapon;
-      this.player.reloadingSec = 0;
-      this.player.reloadDurationSec = 0;
+      this.cancelReload();
       this.player.fireCooldownSec = Math.min(this.player.fireCooldownSec, 0.12);
     } else if (input.cycleWeaponPressed) {
       const currentIdx = WEAPON_ORDER.indexOf(this.player.activeWeapon);
       const nextWeapon = WEAPON_ORDER[(currentIdx + 1) % WEAPON_ORDER.length] ?? "assault-rifle";
       this.player.activeWeapon = nextWeapon;
-      this.player.reloadingSec = 0;
-      this.player.reloadDurationSec = 0;
+      this.cancelReload();
       this.player.fireCooldownSec = Math.min(this.player.fireCooldownSec, 0.12);
     }
 
     // Interact / Repair or Grab Tailgate Ammo Box or Enter Maverick / Collect Crate / Reload
     if (input.interactOrReloadPressed) {
-      const distToVehicle = Math.hypot(
-        this.player.x - this.vehicle.x,
-        this.player.z - this.vehicle.z,
-      );
-      if (distToVehicle <= VEHICLE_INTERACT_RADIUS) {
-        if (this.vehicle.disabledSec > 0) {
-          this.vehicle.disabledSec = 0;
-          this.vehicle.armor = Math.round(this.vehicle.maxArmor * 0.65);
-          this.emit({ type: "pickup-crate" });
-          this.setRadio("MAVERICK", "Field wrench patch complete! Armor restored.", 3.5);
-        } else if (this.isNearVehicleAmmoBox() && this.tryGrabVehicleAmmoBox()) {
-          return;
-        } else {
-          this.setInVehicle(true);
-          this.emit({ type: "vehicle-toggle", entered: true });
-          return;
-        }
+      if (this.vehicle.disabledSec > 0 && this.canRepairVehicle()) {
+        this.vehicle.disabledSec = 0;
+        this.vehicle.armor = Math.round(this.vehicle.maxArmor * 0.65);
+        this.emit({ type: "pickup-crate" });
+        this.setRadio("MAVERICK", "Field wrench patch complete! Armor restored.", 3.5);
+      } else if (
+        this.vehicle.disabledSec <= 0 &&
+        this.isAtVehicleAmmoBox() &&
+        this.vehicle.ammoBoxCooldownSec <= 0 &&
+        this.equippedWeaponNeedsAmmo()
+      ) {
+        this.tryGrabVehicleAmmoBox();
+      } else if (this.vehicle.disabledSec <= 0 && this.canBoardVehicle()) {
+        this.setInVehicle(true);
+        this.emit({ type: "vehicle-toggle", entered: true });
+        return;
       } else {
         const nearbyCrate = this.findNearbyAvailableCrate(this.player.x, this.player.z, 3.8);
         if (nearbyCrate) {
@@ -1285,8 +1298,13 @@ export class ToxicCommandoSimulation {
     const rawMoveX = Number.isFinite(input.moveX) ? input.moveX : 0;
     const forwardInput = clamp(-rawMoveY, -1, 1, 0);
     const strafeInput = clamp(rawMoveX, -1, 1, 0);
+    const moveMag = Math.hypot(forwardInput, strafeInput);
     this.player.sprinting =
-      input.sprintHeld && forwardInput > 0.2 && !input.adsHeld && this.player.reloadingSec <= 0;
+      input.sprintHeld &&
+      !input.adsHeld &&
+      this.player.reloadingSec <= 0 &&
+      moveMag > 0.1 &&
+      forwardInput > 0.1;
 
     // Movement & mud bogging
     const mud = sampleMudFactor(this.world, this.player.x, this.player.z);
@@ -1356,6 +1374,18 @@ export class ToxicCommandoSimulation {
       this.activateClassSkill();
     }
 
+    // Fire-to-interrupt shotgun shell-by-shell reload once at least 1 shell is in the tube
+    if (
+      input.fireHeld &&
+      this.player.activeWeapon === "holo-shotgun" &&
+      this.player.shotgunReloadPhase !== "none" &&
+      this.player.ammo["holo-shotgun"].mag > 0 &&
+      this.player.fireCooldownSec <= 0 &&
+      this.player.meleeSwingSec <= 0
+    ) {
+      this.cancelReload();
+    }
+
     // Firing Active Weapon
     if (
       input.fireHeld &&
@@ -1366,20 +1396,137 @@ export class ToxicCommandoSimulation {
       this.fireActiveWeapon();
     }
 
-    // Idle vehicle deceleration if parked with speed
-    if (Math.abs(this.vehicle.speed) > 0.05) {
-      this.vehicle.speed *= Math.max(0, 1 - dt * 4.5);
-    } else {
-      this.vehicle.speed = 0;
+    // Idle unmanned vehicle coasting, leveling & steering recenter
+    this.stepUnmannedVehicle(dt);
+  }
+
+  private stepUnmannedVehicle(dt: number): void {
+    const v = this.vehicle;
+    if (Math.abs(v.speed) > 0.05) {
+      const nx = v.x + Math.sin(v.yaw) * v.speed * dt;
+      const nz = v.z + Math.cos(v.yaw) * v.speed * dt;
+      const safetyDist = VEHICLE_OBB_HALF_L + PLAYER_RADIUS + 0.35;
+      const curPlayerDist = Math.hypot(this.player.x - v.x, this.player.z - v.z);
+      const nextPlayerDist = Math.hypot(this.player.x - nx, this.player.z - nz);
+      if (nextPlayerDist < safetyDist && nextPlayerDist < curPlayerDist) {
+        v.speed = 0;
+      } else {
+        const resolved = resolveCircleWorldCollisions(
+          this.world,
+          this.blastGateOpen,
+          nx,
+          nz,
+          VEHICLE_RADIUS,
+          this.collisionScratch,
+        );
+        v.x = resolved.x;
+        v.z = resolved.z;
+        v.wheelSpin += v.speed * dt * 1.4;
+        if (resolved.collided) {
+          v.speed = 0;
+        } else {
+          v.speed *= Math.max(0, 1 - dt * 4.5);
+          if (Math.abs(v.speed) < 0.05) {
+            v.speed = 0;
+          }
+        }
+        const mud = sampleMudFactor(this.world, v.x, v.z);
+        v.inMud = mud > 0.12;
+        v.mudDepth += (mud - v.mudDepth) * Math.min(1, dt * 6);
+      }
+    } else if (v.speed !== 0) {
+      v.speed = 0;
+    }
+
+    const alpha = Math.min(1, dt * 8);
+    if (v.pitchTilt !== 0) {
+      v.pitchTilt += (0 - v.pitchTilt) * alpha;
+      if (Math.abs(v.pitchTilt) < 0.0005) {
+        v.pitchTilt = 0;
+      }
+    }
+    if (v.rollTilt !== 0) {
+      v.rollTilt += (0 - v.rollTilt) * alpha;
+      if (Math.abs(v.rollTilt) < 0.0005) {
+        v.rollTilt = 0;
+      }
+    }
+    if (v.steerAngle !== 0) {
+      v.steerAngle += (0 - v.steerAngle) * alpha;
+      if (Math.abs(v.steerAngle) < 0.0005) {
+        v.steerAngle = 0;
+      }
     }
   }
 
-  private isNearVehicleAmmoBox(): boolean {
-    const boxX = this.vehicle.x - Math.sin(this.vehicle.yaw) * 2.35;
-    const boxZ = this.vehicle.z - Math.cos(this.vehicle.yaw) * 2.35;
+  private toVehicleLocal(px: number, pz: number): { readonly x: number; readonly z: number } {
+    const dx = px - this.vehicle.x;
+    const dz = pz - this.vehicle.z;
+    const cosY = Math.cos(this.vehicle.yaw);
+    const sinY = Math.sin(this.vehicle.yaw);
+    this.vehicleLocalScratch.x = dx * cosY - dz * sinY;
+    this.vehicleLocalScratch.z = dx * sinY + dz * cosY;
+    return this.vehicleLocalScratch;
+  }
+
+  private isAtVehicleAmmoBox(): boolean {
+    const local = this.toVehicleLocal(this.player.x, this.player.z);
     return (
-      Math.hypot(this.player.x - boxX, this.player.z - boxZ) <= VEHICLE_AMMO_BOX_INTERACT_RADIUS
+      local.z >= -4.4 &&
+      local.z <= -1.6 &&
+      Math.abs(local.x) <= 1.85 &&
+      Math.hypot(local.x, local.z + 2.35) <= VEHICLE_AMMO_BOX_INTERACT_RADIUS
     );
+  }
+
+  private canBoardVehicle(): boolean {
+    const local = this.toVehicleLocal(this.player.x, this.player.z);
+    const absX = Math.abs(local.x);
+    if (local.z < -1.1 || local.z > 1.15 || absX < 1.05 || absX > 3.2) {
+      return false;
+    }
+    const doorLocalX = Math.sign(local.x) * VEHICLE_OBB_HALF_W;
+    const doorLocalZ = clamp(local.z, -0.75, 0.75);
+    const cosY = Math.cos(this.vehicle.yaw);
+    const sinY = Math.sin(this.vehicle.yaw);
+    const doorWorldX = this.vehicle.x + doorLocalX * cosY + doorLocalZ * sinY;
+    const doorWorldZ = this.vehicle.z - doorLocalX * sinY + doorLocalZ * cosY;
+    const toDoorX = doorWorldX - this.player.x;
+    const toDoorZ = doorWorldZ - this.player.z;
+    const dist = Math.hypot(toDoorX, toDoorZ);
+    if (dist < 1e-4) {
+      return true;
+    }
+    const lookX = Math.sin(this.player.yaw);
+    const lookZ = Math.cos(this.player.yaw);
+    const dot = (toDoorX * lookX + toDoorZ * lookZ) / dist;
+    return dot >= 0.45;
+  }
+
+  private canRepairVehicle(): boolean {
+    if (this.vehicle.disabledSec <= 0) {
+      return false;
+    }
+    const distToVehicle = Math.hypot(
+      this.player.x - this.vehicle.x,
+      this.player.z - this.vehicle.z,
+    );
+    if (distToVehicle > VEHICLE_INTERACT_RADIUS) {
+      return false;
+    }
+    const local = this.toVehicleLocal(this.player.x, this.player.z);
+    if (local.z < -1.2 || local.z > 4.0 || Math.abs(local.x) > 3.4) {
+      return false;
+    }
+    if (distToVehicle < 1e-4) {
+      return true;
+    }
+    const toCenterX = this.vehicle.x - this.player.x;
+    const toCenterZ = this.vehicle.z - this.player.z;
+    const lookX = Math.sin(this.player.yaw);
+    const lookZ = Math.cos(this.player.yaw);
+    const dotToCenter = (toCenterX * lookX + toCenterZ * lookZ) / distToVehicle;
+    return dotToCenter >= 0.35;
   }
 
   private equippedWeaponNeedsAmmo(): boolean {
@@ -1420,17 +1567,120 @@ export class ToxicCommandoSimulation {
     return true;
   }
 
-  private tryStartReload(): void {
-    const spec = WEAPON_SPECS[this.player.activeWeapon];
-    const ammo = this.player.ammo[this.player.activeWeapon];
-    if (this.player.reloadingSec > 0 || ammo.mag >= spec.magSize || ammo.reserve <= 0) {
-      return;
+  private cancelReload(): void {
+    this.player.reloadingSec = 0;
+    this.player.reloadDurationSec = 0;
+    this.player.shotgunReloadPhase = "none";
+    this.player.shotgunPhaseElapsedSec = 0;
+    this.player.shotgunPhaseDurationSec = 0;
+    this.player.shotgunShellsLoaded = 0;
+    this.player.shotgunShellsTarget = 0;
+  }
+
+  private tryStartReload(): boolean {
+    const weapon = this.player.activeWeapon;
+    const spec = WEAPON_SPECS[weapon];
+    const ammo = this.player.ammo[weapon];
+    if (
+      this.player.reloadingSec > 0 ||
+      this.player.shotgunReloadPhase !== "none" ||
+      ammo.mag >= spec.magSize ||
+      ammo.reserve <= 0
+    ) {
+      return false;
     }
-    const classSpec = CLASS_SPECS[this.classId];
-    const duration = spec.reloadSec / classSpec.reloadSpeedMult;
+    const invMult = 1 / CLASS_SPECS[this.classId].reloadSpeedMult;
+
+    if (weapon === "holo-shotgun") {
+      const shellsNeeded = Math.min(spec.magSize - ammo.mag, ammo.reserve);
+      if (shellsNeeded <= 0) {
+        return false;
+      }
+      const enterDur = SHOTGUN_RELOAD_ENTER_SEC * invMult;
+      const shellDur = SHOTGUN_RELOAD_SHELL_SEC * invMult;
+      const pumpDur = SHOTGUN_RELOAD_PUMP_SEC * invMult;
+      const totalDur = enterDur + shellsNeeded * shellDur + pumpDur;
+      this.player.shotgunReloadPhase = "enter";
+      this.player.shotgunPhaseElapsedSec = 0;
+      this.player.shotgunPhaseDurationSec = enterDur;
+      this.player.shotgunShellsLoaded = 0;
+      this.player.shotgunShellsTarget = shellsNeeded;
+      this.player.reloadDurationSec = totalDur;
+      this.player.reloadingSec = totalDur;
+      this.emit({ type: "reload-start" });
+      return true;
+    }
+
+    const duration = spec.reloadSec * invMult;
     this.player.reloadingSec = duration;
     this.player.reloadDurationSec = duration;
     this.emit({ type: "reload-start" });
+    return true;
+  }
+
+  private stepReload(dt: number): void {
+    const p = this.player;
+    if (p.shotgunReloadPhase !== "none") {
+      const spec = WEAPON_SPECS["holo-shotgun"];
+      const ammo = p.ammo["holo-shotgun"];
+      const invMult = 1 / CLASS_SPECS[this.classId].reloadSpeedMult;
+      const shellDur = SHOTGUN_RELOAD_SHELL_SEC * invMult;
+      const pumpDur = SHOTGUN_RELOAD_PUMP_SEC * invMult;
+
+      p.shotgunPhaseElapsedSec += dt;
+      while (
+        p.shotgunPhaseDurationSec > 0 &&
+        p.shotgunPhaseElapsedSec >= p.shotgunPhaseDurationSec
+      ) {
+        const overflow = p.shotgunPhaseElapsedSec - p.shotgunPhaseDurationSec;
+        if (p.shotgunReloadPhase === "enter") {
+          p.shotgunReloadPhase = "shell";
+          p.shotgunPhaseElapsedSec = overflow;
+          p.shotgunPhaseDurationSec = shellDur;
+        } else if (p.shotgunReloadPhase === "shell") {
+          if (ammo.mag < spec.magSize && ammo.reserve > 0) {
+            ammo.mag += 1;
+            ammo.reserve -= 1;
+            p.shotgunShellsLoaded += 1;
+            this.emit({ type: "reload-shell" });
+          }
+          if (
+            p.shotgunShellsLoaded < p.shotgunShellsTarget &&
+            ammo.mag < spec.magSize &&
+            ammo.reserve > 0
+          ) {
+            p.shotgunPhaseElapsedSec = overflow;
+            p.shotgunPhaseDurationSec = shellDur;
+          } else {
+            p.shotgunReloadPhase = "pump";
+            p.shotgunPhaseElapsedSec = overflow;
+            p.shotgunPhaseDurationSec = pumpDur;
+          }
+        } else {
+          this.cancelReload();
+          return;
+        }
+      }
+
+      if (p.shotgunReloadPhase === "enter") {
+        const enterRem = Math.max(0, p.shotgunPhaseDurationSec - p.shotgunPhaseElapsedSec);
+        p.reloadingSec = enterRem + p.shotgunShellsTarget * shellDur + pumpDur;
+      } else if (p.shotgunReloadPhase === "shell") {
+        const currentShellRem = Math.max(0, p.shotgunPhaseDurationSec - p.shotgunPhaseElapsedSec);
+        const remainingFullShells = Math.max(0, p.shotgunShellsTarget - p.shotgunShellsLoaded - 1);
+        p.reloadingSec = currentShellRem + remainingFullShells * shellDur + pumpDur;
+      } else {
+        p.reloadingSec = Math.max(0, p.shotgunPhaseDurationSec - p.shotgunPhaseElapsedSec);
+      }
+      return;
+    }
+
+    if (p.reloadingSec > 0) {
+      p.reloadingSec = Math.max(0, p.reloadingSec - dt);
+      if (p.reloadingSec === 0) {
+        this.completeReload();
+      }
+    }
   }
 
   private completeReload(): void {
@@ -1440,7 +1690,7 @@ export class ToxicCommandoSimulation {
     const loaded = Math.min(needed, ammo.reserve);
     ammo.mag += loaded;
     ammo.reserve -= loaded;
-    this.player.reloadDurationSec = 0;
+    this.cancelReload();
   }
 
   private fireActiveWeapon(): void {
@@ -1839,8 +2089,7 @@ export class ToxicCommandoSimulation {
   private performMeleeSwing(): void {
     this.player.meleeSwingSec = MELEE_DURATION_SEC;
     this.player.meleeCooldownSec = MELEE_COOLDOWN_SEC;
-    this.player.reloadingSec = 0;
-    this.player.reloadDurationSec = 0;
+    this.cancelReload();
 
     const fx = Math.sin(this.player.yaw);
     const fz = Math.cos(this.player.yaw);
@@ -3730,30 +3979,25 @@ export class ToxicCommandoSimulation {
       return { kind: "exit-vehicle", label: "EXIT MAVERICK" };
     }
 
-    const distToVehicle = Math.hypot(
-      this.player.x - this.vehicle.x,
-      this.player.z - this.vehicle.z,
-    );
-    if (distToVehicle <= VEHICLE_INTERACT_RADIUS) {
-      if (this.vehicle.disabledSec > 0) {
+    if (this.vehicle.disabledSec > 0) {
+      if (this.canRepairVehicle()) {
         return { kind: "repair-vehicle", label: "REPAIR MAVERICK" };
       }
-      if (this.isNearVehicleAmmoBox()) {
-        if (this.vehicle.ammoBoxCooldownSec <= 0 && this.equippedWeaponNeedsAmmo()) {
-          const spec = WEAPON_SPECS[this.player.activeWeapon];
-          return {
-            kind: "vehicle-ammo-box",
-            label: `GRAB ${spec.shortName} AMMO (+${String(spec.magSize)})`,
-          };
-        }
-        if (this.vehicle.ammoBoxCooldownSec > 0) {
-          return {
-            kind: "enter-vehicle",
-            label: `ENTER MAVERICK (AMMO BOX ${String(Math.ceil(this.vehicle.ammoBoxCooldownSec))}s)`,
-          };
-        }
+    } else {
+      if (
+        this.isAtVehicleAmmoBox() &&
+        this.vehicle.ammoBoxCooldownSec <= 0 &&
+        this.equippedWeaponNeedsAmmo()
+      ) {
+        const spec = WEAPON_SPECS[this.player.activeWeapon];
+        return {
+          kind: "vehicle-ammo-box",
+          label: `GRAB ${spec.shortName} AMMO (+${String(spec.magSize)})`,
+        };
       }
-      return { kind: "enter-vehicle", label: "ENTER MAVERICK 4x4" };
+      if (this.canBoardVehicle()) {
+        return { kind: "enter-vehicle", label: "ENTER MAVERICK 4x4" };
+      }
     }
 
     if (this.findNearbyAvailableCrate(this.player.x, this.player.z, 3.8)) {

@@ -18,18 +18,21 @@
 
 ### On-Foot FPS
 
-| Action                                       | Xbox Gamepad                      | PC Keyboard / Mouse                       |
-| :------------------------------------------- | :-------------------------------- | :---------------------------------------- |
-| Move / Strafe                                | **LS**                            | **W A S D**                               |
-| Aim / Look                                   | **RS**                            | **Mouse** (click canvas for pointer lock) |
-| Fire / ADS                                   | **RT** / **LT**                   | **LMB** / **RMB** or **E**                |
-| Jump / Sprint                                | **A** / **LB**                    | **Space** / **Shift**                     |
-| `"WONDERBOY"` Quick Melee                    | **B**                             | **B** / **Backspace**                     |
-| Reload / Enter Truck / Tailgate Ammo / Crate | **X**                             | **R** / **X**                             |
-| Cycle / Select Weapon                        | **Y** / **D-Pad** (Up/Right/Down) | **Q** / **1 2 3**                         |
-| Throw Frag Grenade                           | **D-Pad Left**                    | **4**                                     |
-| Class Tactical Skill                         | **RB**                            | **F**                                     |
-| Pause                                        | **Menu**                          | **Esc**                                   |
+| Action                                            | Xbox Gamepad                                  | PC Keyboard / Mouse                       |
+| :------------------------------------------------ | :-------------------------------------------- | :---------------------------------------- |
+| Move / Strafe                                     | **LS**                                        | **W A S D**                               |
+| Aim / Look                                        | **RS**                                        | **Mouse** (click canvas for pointer lock) |
+| Fire / ADS                                        | **RT** / **LT**                               | **LMB** / **RMB** or **E**                |
+| Jump / Sprint                                     | **A** / **LS Click** (persists until stopped) | **Space** / **Shift**                     |
+| `"WONDERBOY"` Quick Melee                         | **B**                                         | **B** / **Backspace**                     |
+| Reload / Board Truck (Side Doors) / Tailgate Ammo | **X**                                         | **R** / **X**                             |
+| Cycle / Select Weapon                             | **Y** (no D-Pad)                              | **Q** / **1 2 3**                         |
+| Throw Frag Grenade                                | **LB**                                        | **G** / **4**                             |
+| Class Tactical Skill                              | **RB**                                        | **F**                                     |
+| Pause                                             | **Menu**                                      | **Esc**                                   |
+
+- **Shotgun Reload**: Loads one shell at a time and can be interrupted immediately by firing whenever at least 1 shell is in the tube.
+- **Maverick 4x4 Boarding**: Stand beside and face either cabin side door to enter the truck; standing behind the rear tailgate stays dedicated to the tailgate ammo box so reloading nearby never accidentally boards the vehicle.
 
 ### Maverick 4x4 Driving
 

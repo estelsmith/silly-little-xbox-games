@@ -28,7 +28,8 @@ export type InputAction =
   | "bumperLeft"
   | "bumperRight"
   | "triggerRight"
-  | "triggerLeft";
+  | "triggerLeft"
+  | "stickLeft";
 
 const ALL_INPUT_ACTIONS: readonly InputAction[] = [
   "up",
@@ -49,6 +50,7 @@ const ALL_INPUT_ACTIONS: readonly InputAction[] = [
   "bumperRight",
   "triggerRight",
   "triggerLeft",
+  "stickLeft",
 ];
 
 export type ActionMap = Record<InputAction, boolean>;
@@ -94,6 +96,7 @@ export function createEmptyActionMap(): ActionMap {
     bumperRight: false,
     triggerRight: false,
     triggerLeft: false,
+    stickLeft: false,
   };
 }
 
@@ -164,7 +167,7 @@ function writeKeysToInput(
   actions.dpadUp = pressedKeys.has("Digit1");
   actions.dpadRight = pressedKeys.has("Digit2");
   actions.dpadDown = pressedKeys.has("Digit3");
-  actions.dpadLeft = pressedKeys.has("Digit4");
+  actions.dpadLeft = pressedKeys.has("Digit4") || pressedKeys.has("KeyG");
 
   const confirm = pressedKeys.has("Enter") || pressedKeys.has("Space");
   actions.confirm = confirm;
@@ -175,7 +178,9 @@ function writeKeysToInput(
   actions.cancel = cancel;
   actions.actionSecondary = pressedKeys.has("KeyR") || pressedKeys.has("KeyX");
   actions.actionTertiary = pressedKeys.has("KeyQ");
-  actions.bumperLeft = pressedKeys.has("ShiftLeft") || pressedKeys.has("ShiftRight");
+  const shift = pressedKeys.has("ShiftLeft") || pressedKeys.has("ShiftRight");
+  actions.bumperLeft = shift;
+  actions.stickLeft = shift;
   actions.bumperRight = pressedKeys.has("KeyF");
   actions.pause = pressedKeys.has("Escape");
   actions.triggerRight = pressedKeys.has("MouseLeft");
@@ -255,6 +260,9 @@ function applyButtonMaskToActions(mask: number, actions: ActionMap): void {
   if ((mask & ((1 << 8) | (1 << 9))) !== 0) {
     actions.pause = true;
   }
+  if ((mask & (1 << 10)) !== 0) {
+    actions.stickLeft = true;
+  }
   if ((mask & (1 << 12)) !== 0) {
     actions.dpadUp = true;
     actions.up = true;
@@ -331,6 +339,7 @@ function writeGamepadToInput(
   const rightTrigger = isTriggerPressed(gamepad, 7);
   const buttonView = isButtonPressed(gamepad, 8);
   const buttonMenu = isButtonPressed(gamepad, 9);
+  const stickLeft = isButtonPressed(gamepad, 10);
   const dpadUp = isButtonPressed(gamepad, 12);
   const dpadDown = isButtonPressed(gamepad, 13);
   const dpadLeft = isButtonPressed(gamepad, 14);
@@ -355,6 +364,7 @@ function writeGamepadToInput(
   actions.pause = buttonMenu || buttonView;
   actions.triggerRight = rightTrigger;
   actions.triggerLeft = leftTrigger;
+  actions.stickLeft = stickLeft;
 
   outAxes.moveX = moveX;
   outAxes.moveY = moveY;
@@ -375,6 +385,7 @@ function writeGamepadToInput(
     rightTrigger ||
     buttonView ||
     buttonMenu ||
+    stickLeft ||
     dpadUp ||
     dpadDown ||
     dpadLeft ||
@@ -426,6 +437,7 @@ const TRACKED_KEY_CODES: ReadonlySet<string> = new Set([
   "KeyQ",
   "KeyF",
   "KeyE",
+  "KeyG",
   "Digit1",
   "Digit2",
   "Digit3",

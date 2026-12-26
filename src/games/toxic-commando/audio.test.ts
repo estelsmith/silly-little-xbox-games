@@ -195,6 +195,7 @@ describe("ToxicCommandoAudio", () => {
       { type: "weapon-fire", weapon: "flamethrower" },
       { type: "turret-fire" },
       { type: "reload-start" },
+      { type: "reload-shell" },
       { type: "melee-swing", hitCount: 0 },
       { type: "melee-swing", hitCount: 2 },
       { type: "enemy-hit", crit: false },
@@ -387,5 +388,38 @@ describe("ToxicCommandoAudio", () => {
     expect(explosionSource?.buffer?.duration).toBeGreaterThanOrEqual(stopArg - startArg);
 
     audio.dispose();
+  });
+
+  it("plays crisp brass shell-click SFX for reload-shell when running and stays silent when suspended", () => {
+    const running = createFakeAudioContext("running");
+    const runningAudio = new ToxicCommandoAudio(() => running.ctx);
+
+    runningAudio.handleEvents([{ type: "reload-shell" }]);
+    expect(running.oscillators.length).toBe(2);
+    expect(running.bufferSources.length).toBe(1);
+
+    // Triggering onended disconnects scheduled click nodes cleanly
+    for (const osc of running.oscillators) {
+      osc.onended?.();
+      expect(osc.disconnect).toHaveBeenCalledTimes(1);
+    }
+    const clickNoise = running.bufferSources[0];
+    clickNoise?.onended?.();
+    expect(clickNoise?.disconnect).toHaveBeenCalledTimes(1);
+
+    // Direct playReloadShell() schedules another crisp brass click pair
+    runningAudio.playReloadShell();
+    expect(running.oscillators.length).toBe(4);
+    expect(running.bufferSources.length).toBe(2);
+    runningAudio.dispose();
+
+    // Suspended context stays strictly silent for both event dispatch and direct calls
+    const suspended = createFakeAudioContext("suspended");
+    const suspendedAudio = new ToxicCommandoAudio(() => suspended.ctx);
+    suspendedAudio.handleEvents([{ type: "reload-shell" }]);
+    suspendedAudio.playReloadShell();
+    expect(suspended.oscillators.length).toBe(0);
+    expect(suspended.bufferSources.length).toBe(0);
+    suspendedAudio.dispose();
   });
 });

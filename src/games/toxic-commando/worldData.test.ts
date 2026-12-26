@@ -4,6 +4,7 @@ import {
   computeVehicleChaseCameraPose,
   createToxicWorldLayout,
   findBestWinchAnchor,
+  getTendrilArchFootings,
   resolveCircleVsCircle,
   resolveCircleVsObb,
   resolveCircleWorldCollisions,
@@ -250,5 +251,193 @@ describe("worldData", () => {
     expect(camPose.x).toBeCloseTo(-9.0, 2);
     expect(camPose.z).toBeCloseTo(-20, 2);
     expect(camPose.yaw).toBeCloseTo(Math.PI * 0.5, 4);
+  });
+
+  it("places deterministic solid boulders that block player and Maverick while staying clear of all gameplay lanes", () => {
+    const layout = createToxicWorldLayout();
+    expect(layout.boulders.length).toBeGreaterThanOrEqual(28);
+    expect(layout.boulders.length).toBeLessThanOrEqual(42);
+
+    const tendrilArches = layout.props.filter((p) => p.kind === "tendril-arch");
+
+    for (let i = 0; i < layout.boulders.length; i += 1) {
+      const boulder = layout.boulders[i];
+      expect(boulder).toBeDefined();
+      if (!boulder) continue;
+
+      const expectedRadius =
+        (boulder.variant === 0 ? 0.75 : 0.7) * ((boulder.scaleX + boulder.scaleZ) * 0.5) * 0.92;
+      expect(boulder.colliderRadius).toBeCloseTo(expectedRadius, 6);
+      expect(boulder.colliderRadius).toBeGreaterThan(0.35);
+
+      // Must block player (0.55m) and Maverick (2.0m), including dead-center penetration
+      const playerOffset = resolveCircleWorldCollisions(
+        layout,
+        true,
+        boulder.x + 0.15,
+        boulder.z,
+        0.55,
+      );
+      expect(playerOffset.collided).toBe(true);
+      expect(
+        Math.hypot(playerOffset.x - boulder.x, playerOffset.z - boulder.z),
+      ).toBeGreaterThanOrEqual(0.55 + boulder.colliderRadius - 0.02);
+
+      const playerCenter = resolveCircleWorldCollisions(layout, true, boulder.x, boulder.z, 0.55);
+      expect(playerCenter.collided).toBe(true);
+      expect(
+        Math.hypot(playerCenter.x - boulder.x, playerCenter.z - boulder.z),
+      ).toBeGreaterThanOrEqual(0.55 + boulder.colliderRadius - 0.02);
+
+      const maverickHit = resolveCircleWorldCollisions(
+        layout,
+        true,
+        boulder.x,
+        boulder.z + 0.2,
+        2.0,
+      );
+      expect(maverickHit.collided).toBe(true);
+      expect(
+        Math.hypot(maverickHit.x - boulder.x, maverickHit.z - boulder.z),
+      ).toBeGreaterThanOrEqual(2.0 + boulder.colliderRadius - 0.02);
+
+      // Clear of arena perimeter, central road, outpost pad, helipad, and Blast Gate corridor
+      const r = boulder.colliderRadius;
+      expect(Math.abs(boulder.x) + r).toBeLessThanOrEqual(layout.arenaHalfExtent - 4);
+      expect(Math.abs(boulder.z) + r).toBeLessThanOrEqual(layout.arenaHalfExtent - 4);
+      expect(Math.abs(boulder.x) - r).toBeGreaterThanOrEqual(6.4 - 1e-6);
+      const insideOutpostPad = boulder.z - r < -47 && boulder.x + r > -27 && boulder.x - r < 23;
+      expect(insideOutpostPad).toBe(false);
+      expect(
+        Math.hypot(boulder.x - layout.extractionCenter.x, boulder.z - layout.extractionCenter.z),
+      ).toBeGreaterThanOrEqual(13.5 + r - 1e-6);
+      expect(Math.abs(boulder.z - layout.blastGateCenter.z)).toBeGreaterThanOrEqual(5.5 + r - 1e-6);
+
+      // Clear of spawns, box colliders, nests, crates, barrels, and winch pylons
+      expect(
+        Math.hypot(boulder.x - layout.playerSpawn.x, boulder.z - layout.playerSpawn.z),
+      ).toBeGreaterThanOrEqual(6.0 + r - 1e-6);
+      expect(
+        Math.hypot(boulder.x - layout.maverickSpawn.x, boulder.z - layout.maverickSpawn.z),
+      ).toBeGreaterThanOrEqual(6.5 + r - 1e-6);
+
+      for (const box of layout.colliders) {
+        const overlapsBox =
+          boulder.x > box.minX - r &&
+          boulder.x < box.maxX + r &&
+          boulder.z > box.minZ - r &&
+          boulder.z < box.maxZ + r;
+        expect(overlapsBox).toBe(false);
+      }
+      for (const nest of layout.nestSpawns) {
+        expect(Math.hypot(boulder.x - nest.x, boulder.z - nest.z)).toBeGreaterThanOrEqual(
+          4.8 + r - 1e-6,
+        );
+      }
+      for (const crate of layout.crateSpawns) {
+        expect(Math.hypot(boulder.x - crate.x, boulder.z - crate.z)).toBeGreaterThanOrEqual(
+          3.2 + r - 1e-6,
+        );
+      }
+      for (const barrel of layout.barrelSpawns) {
+        expect(Math.hypot(boulder.x - barrel.x, boulder.z - barrel.z)).toBeGreaterThanOrEqual(
+          2.8 + r - 1e-6,
+        );
+      }
+      for (const anchor of layout.winchAnchors) {
+        expect(Math.hypot(boulder.x - anchor.x, boulder.z - anchor.z)).toBeGreaterThanOrEqual(
+          3.2 + r - 1e-6,
+        );
+      }
+      for (const arch of tendrilArches) {
+        expect(Math.hypot(boulder.x - arch.x, boulder.z - arch.z)).toBeGreaterThanOrEqual(
+          4.0 + r - 1e-6,
+        );
+      }
+      for (const footing of layout.tendrilArchFootings) {
+        expect(Math.hypot(boulder.x - footing.x, boulder.z - footing.z)).toBeGreaterThanOrEqual(
+          footing.radius + r - 1e-6,
+        );
+      }
+      for (let j = i + 1; j < layout.boulders.length; j += 1) {
+        const other = layout.boulders[j];
+        if (!other) continue;
+        expect(Math.hypot(boulder.x - other.x, boulder.z - other.z)).toBeGreaterThanOrEqual(
+          r + other.colliderRadius + 1.0,
+        );
+      }
+    }
+  });
+
+  it("generates 2 solid root footings per tendril-arch that block player and Maverick while keeping arch centers drivable", () => {
+    const layout = createToxicWorldLayout();
+    const tendrilArches = layout.props.filter((p) => p.kind === "tendril-arch");
+    expect(tendrilArches.length).toBe(5);
+    expect(layout.tendrilArchFootings.length).toBe(tendrilArches.length * 2);
+
+    for (const arch of tendrilArches) {
+      const [left, right] = getTendrilArchFootings(arch);
+      const halfSpan = 5.65 * arch.scale;
+      const expectedRadius = 1.45 * arch.scale;
+
+      expect(left.kind).toBe("tendril-arch-footing");
+      expect(right.kind).toBe("tendril-arch-footing");
+      expect(left.radius).toBeCloseTo(expectedRadius, 6);
+      expect(right.radius).toBeCloseTo(expectedRadius, 6);
+      expect(left.x).toBeCloseTo(arch.x - halfSpan * Math.cos(arch.yaw), 6);
+      expect(left.z).toBeCloseTo(arch.z + halfSpan * Math.sin(arch.yaw), 6);
+      expect(right.x).toBeCloseTo(arch.x + halfSpan * Math.cos(arch.yaw), 6);
+      expect(right.z).toBeCloseTo(arch.z - halfSpan * Math.sin(arch.yaw), 6);
+
+      // Both footings must block player (0.55m) and Maverick (2.0m)
+      for (const footing of [left, right]) {
+        const playerHit = resolveCircleWorldCollisions(
+          layout,
+          true,
+          footing.x + 0.1,
+          footing.z,
+          0.55,
+        );
+        expect(playerHit.collided).toBe(true);
+        expect(Math.hypot(playerHit.x - footing.x, playerHit.z - footing.z)).toBeGreaterThanOrEqual(
+          0.55 + footing.radius - 0.02,
+        );
+
+        const playerDeadCenter = resolveCircleWorldCollisions(
+          layout,
+          true,
+          footing.x,
+          footing.z,
+          0.55,
+        );
+        expect(playerDeadCenter.collided).toBe(true);
+        expect(
+          Math.hypot(playerDeadCenter.x - footing.x, playerDeadCenter.z - footing.z),
+        ).toBeGreaterThanOrEqual(0.55 + footing.radius - 0.02);
+
+        const maverickHit = resolveCircleWorldCollisions(
+          layout,
+          true,
+          footing.x,
+          footing.z - 0.2,
+          2.0,
+        );
+        expect(maverickHit.collided).toBe(true);
+        expect(
+          Math.hypot(maverickHit.x - footing.x, maverickHit.z - footing.z),
+        ).toBeGreaterThanOrEqual(2.0 + footing.radius - 0.02);
+      }
+
+      // Arch center opening stays 100% passable for both player (0.55m) and Maverick (2.0m)
+      const playerCenter = resolveCircleWorldCollisions(layout, true, arch.x, arch.z, 0.55);
+      expect(playerCenter.collided).toBe(false);
+      expect(playerCenter.x).toBeCloseTo(arch.x, 6);
+      expect(playerCenter.z).toBeCloseTo(arch.z, 6);
+
+      const maverickCenter = resolveCircleWorldCollisions(layout, true, arch.x, arch.z, 2.0);
+      expect(maverickCenter.collided).toBe(false);
+      expect(maverickCenter.x).toBeCloseTo(arch.x, 6);
+      expect(maverickCenter.z).toBeCloseTo(arch.z, 6);
+    }
   });
 });

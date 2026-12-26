@@ -3,20 +3,18 @@ import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { Scene } from "@babylonjs/core/scene";
 import type { GameDebugHandle } from "../../shared/debug.ts";
 import { isXboxHostApp } from "../../shared/hostBridge.ts";
-import type { InputSnapshot } from "../../shared/input.ts";
+import type { InputBinding, InputSnapshot } from "../../shared/input.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import { getSafeStorage, type StorageLike } from "../../shared/storage.ts";
 import type { CustomGameContext } from "../../shared/types.ts";
 import { ToxicCommandoAudio } from "./audio.ts";
 import {
   CLASS_ORDER,
-  CLASS_SPECS,
   FIXED_DT,
   GAME_ID,
   GAME_TITLE,
   PLAYER_EYE_HEIGHT,
   WEAPON_ORDER,
-  WEAPON_SPECS,
 } from "./constants.ts";
 import { ToxicEntitiesRenderer } from "./entities3d.ts";
 import { createGoreTexturePack, type GoreTexturePack } from "./goreTextures.ts";
@@ -54,6 +52,13 @@ const ADS_LOOK_MULT = 0.56;
 
 const TITLE_LOOK_TARGET = new Vector3(3.8, 1.45, -52.5);
 const PROGRESSIVE_ZOMBIE_KINDS = ["roamer", "sprinter", "nuker", "spitter"] as const;
+const KEYBOARD_CHANNEL_BINDING: InputBinding = { kind: "keyboard-mouse" };
+const GAMEPAD_CHANNEL_BINDINGS: readonly InputBinding[] = [
+  { kind: "gamepad", index: 0 },
+  { kind: "gamepad", index: 1 },
+  { kind: "gamepad", index: 2 },
+  { kind: "gamepad", index: 3 },
+];
 
 interface DebugCameraOverride {
   readonly x: number;
@@ -173,6 +178,7 @@ export class ToxicCommandoSceneController {
   private pauseInputGuardFrames = 0;
   private gameOverGuardSec = 0;
   private fireLatchActive = false;
+  private gamepadSprintLatched = false;
   private pendingMouseYaw = 0;
   private pendingMousePitch = 0;
 
@@ -747,6 +753,7 @@ export class ToxicCommandoSceneController {
     this.pauseInputGuardFrames = 0;
     this.gameOverGuardSec = 0;
     this.fireLatchActive = this.context.input.isHeld("triggerRight");
+    this.gamepadSprintLatched = false;
     this.pendingMouseYaw = 0;
     this.pendingMousePitch = 0;
     this.shakeTime = 0;
@@ -763,6 +770,7 @@ export class ToxicCommandoSceneController {
     this.pauseInputGuardFrames = 0;
     this.gameOverGuardSec = 0;
     this.fireLatchActive = false;
+    this.gamepadSprintLatched = false;
     this.pendingMouseYaw = 0;
     this.pendingMousePitch = 0;
     this.shakeTime = 0;
@@ -785,6 +793,7 @@ export class ToxicCommandoSceneController {
     this.pendingMouseYaw = 0;
     this.pendingMousePitch = 0;
     if (paused) {
+      this.gamepadSprintLatched = false;
       this.releasePointerLock();
     } else {
       this.postTransitionGuardFrames = 1;
@@ -933,6 +942,7 @@ export class ToxicCommandoSceneController {
     const scratch = this.playingSimInputScratch;
     if (this.postTransitionGuardFrames > 0) {
       this.postTransitionGuardFrames -= 1;
+      this.gamepadSprintLatched = false;
       scratch.moveX = input.moveX;
       scratch.moveY = input.moveY;
       scratch.aimDeltaYaw = aimDeltaYaw;
@@ -956,13 +966,90 @@ export class ToxicCommandoSceneController {
     const held = input.held;
     const inVehicle = this.sim.player.inVehicle;
 
+    let kbHeldStickLeft = false;
+    let kbJustPressedDpadUp = false;
+    let kbJustPressedDpadRight = false;
+    let kbJustPressedDpadDown = false;
+    let kbJustPressedDpadLeft = false;
+    let padJustPressedStickLeft = false;
+    let padJustPressedBumperLeft = false;
+
+    const kbSnap = this.context.input.getChannelSnapshot?.(KEYBOARD_CHANNEL_BINDING);
+    if (kbSnap) {
+      kbHeldStickLeft = kbSnap.held.stickLeft;
+      kbJustPressedDpadUp = kbSnap.justPressed.dpadUp;
+      kbJustPressedDpadRight = kbSnap.justPressed.dpadRight;
+      kbJustPressedDpadDown = kbSnap.justPressed.dpadDown;
+      kbJustPressedDpadLeft = kbSnap.justPressed.dpadLeft;
+
+      const padIndices = this.context.input.getConnectedGamepadIndices?.();
+      if (padIndices && padIndices.length > 0) {
+        for (let i = 0; i < padIndices.length; i += 1) {
+          const padIndex = padIndices[i];
+          if (padIndex === undefined) {
+            continue;
+          }
+          const padBinding = GAMEPAD_CHANNEL_BINDINGS[padIndex] ?? {
+            kind: "gamepad" as const,
+            index: padIndex,
+          };
+          const padSnap = this.context.input.getChannelSnapshot?.(padBinding);
+          if (padSnap?.justPressed.stickLeft) {
+            padJustPressedStickLeft = true;
+          }
+          if (padSnap?.justPressed.bumperLeft) {
+            padJustPressedBumperLeft = true;
+          }
+        }
+      } else if (input.gamepadConnected) {
+        const padBinding = GAMEPAD_CHANNEL_BINDINGS[0] ?? { kind: "gamepad" as const, index: 0 };
+        const padSnap = this.context.input.getChannelSnapshot?.(padBinding);
+        if (padSnap) {
+          padJustPressedStickLeft = padSnap.justPressed.stickLeft;
+          padJustPressedBumperLeft = padSnap.justPressed.bumperLeft;
+        }
+      }
+    } else {
+      const lastActiveKind = this.context.input.getLastActiveBinding?.().kind;
+      const treatFallbackAsGamepad =
+        lastActiveKind === "gamepad" || (lastActiveKind === undefined && input.gamepadConnected);
+      if (treatFallbackAsGamepad) {
+        padJustPressedStickLeft = jp.stickLeft;
+        padJustPressedBumperLeft = jp.bumperLeft;
+      } else {
+        kbHeldStickLeft = held.stickLeft;
+        kbJustPressedDpadUp = jp.dpadUp;
+        kbJustPressedDpadRight = jp.dpadRight;
+        kbJustPressedDpadDown = jp.dpadDown;
+        kbJustPressedDpadLeft = jp.dpadLeft;
+      }
+    }
+
+    const adsHeld = !inVehicle && held.triggerLeft;
+    const moveX = Number.isFinite(input.moveX) ? input.moveX : 0;
+    const moveY = Number.isFinite(input.moveY) ? input.moveY : 0;
+    const moveMag = Math.hypot(moveX, moveY);
+    // Forward movement uses negative moveY (W / ArrowUp / Left Stick Up -> moveY < 0)
+    const forwardInput = -moveY;
+    const isWalkingForward = moveMag >= 0.15 && forwardInput > 0.1;
+    const canSprint =
+      !inVehicle && !adsHeld && this.sim.player.reloadingSec <= 0 && isWalkingForward;
+
+    if (!canSprint) {
+      this.gamepadSprintLatched = false;
+    } else if (padJustPressedStickLeft) {
+      this.gamepadSprintLatched = true;
+    }
+
+    const sprintHeld = !inVehicle && (kbHeldStickLeft || this.gamepadSprintLatched);
+
     let selectWeapon: WeaponId | null = null;
     if (!inVehicle) {
-      if (jp.dpadUp) {
+      if (kbJustPressedDpadUp) {
         selectWeapon = WEAPON_ORDER[0] ?? "assault-rifle";
-      } else if (jp.dpadRight) {
+      } else if (kbJustPressedDpadRight) {
         selectWeapon = WEAPON_ORDER[1] ?? "holo-shotgun";
-      } else if (jp.dpadDown) {
+      } else if (kbJustPressedDpadDown) {
         selectWeapon = WEAPON_ORDER[2] ?? "flamethrower";
       }
     }
@@ -972,15 +1059,15 @@ export class ToxicCommandoSceneController {
     scratch.aimDeltaYaw = aimDeltaYaw;
     scratch.aimDeltaPitch = aimDeltaPitch;
     scratch.fireHeld = held.triggerRight && !this.fireLatchActive;
-    scratch.adsHeld = !inVehicle && held.triggerLeft;
-    scratch.sprintHeld = !inVehicle && held.bumperLeft;
+    scratch.adsHeld = adsHeld;
+    scratch.sprintHeld = sprintHeld;
     scratch.winchHeld = inVehicle && (held.triggerLeft || held.bumperLeft);
     scratch.jumpPressed = !inVehicle && jp.confirm;
     scratch.meleePressed = !inVehicle && jp.cancel && !jp.pause;
     scratch.interactOrReloadPressed = jp.actionSecondary;
     scratch.cycleWeaponPressed = !inVehicle && jp.actionTertiary;
     scratch.selectWeapon = selectWeapon;
-    scratch.grenadePressed = !inVehicle && jp.dpadLeft;
+    scratch.grenadePressed = !inVehicle && (padJustPressedBumperLeft || kbJustPressedDpadLeft);
     scratch.skillPressed = !inVehicle && jp.bumperRight;
     scratch.empPressed = inVehicle && (jp.bumperRight || jp.confirm);
     return scratch;
@@ -1100,10 +1187,19 @@ export class ToxicCommandoSceneController {
         }
         case "vehicle-toggle": {
           this.postTransitionGuardFrames = 1;
+          this.gamepadSprintLatched = false;
           this.context.input.rumble?.({
             durationMs: 90,
             weakMagnitude: 0.35,
             strongMagnitude: 0.3,
+          });
+          break;
+        }
+        case "reload-shell": {
+          this.context.input.rumble?.({
+            durationMs: 35,
+            weakMagnitude: 0.28,
+            strongMagnitude: 0.14,
           });
           break;
         }
@@ -1328,6 +1424,7 @@ export class ToxicCommandoSceneController {
 
     if (this.sim.worldRevision !== this.lastWorldRevision) {
       this.lastWorldRevision = this.sim.worldRevision;
+      this.gamepadSprintLatched = false;
       this.titleOrbitPhase = 0;
       this.shakeTime = 0;
       this.shakeIntensity = 0;
@@ -1608,17 +1705,7 @@ export class ToxicCommandoSceneController {
           if (this.sim.player.inVehicle) {
             this.sim.setInVehicle(false);
           }
-          const weaponId = this.sim.player.activeWeapon;
-          const spec = WEAPON_SPECS[weaponId];
-          const ammo = this.sim.player.ammo[weaponId];
-          ammo.mag = Math.max(0, spec.magSize - 5);
-          ammo.reserve = Math.max(ammo.reserve, spec.magSize);
-          const classSpec = CLASS_SPECS[this.sim.classId];
-          const duration = spec.reloadSec / classSpec.reloadSpeedMult;
-          this.sim.player.adsBlend = 0;
-          this.sim.player.meleeSwingSec = 0;
-          this.sim.player.reloadingSec = duration;
-          this.sim.player.reloadDurationSec = duration;
+          this.sim.triggerDebugReload();
           this.syncVisualsAndHud(0);
         },
         setVehicleSteerAndSpin: (steerAngle?: unknown, wheelSpin?: unknown) => {
@@ -1637,6 +1724,9 @@ export class ToxicCommandoSceneController {
           }
           this.sim.player.reloadingSec = 0;
           this.sim.player.reloadDurationSec = 0;
+          this.sim.player.shotgunReloadPhase = "none";
+          this.sim.player.shotgunPhaseElapsedSec = 0;
+          this.sim.player.shotgunPhaseDurationSec = 0;
           this.sim.player.recoilKick = 0.85;
           this.sim.player.fireCooldownSec = 0.08;
           this.syncVisualsAndHud(0);
@@ -1734,6 +1824,7 @@ export class ToxicCommandoSceneController {
         enterVehicle: () => {
           this.ensurePlaying();
           this.debugCameraOverride = null;
+          this.gamepadSprintLatched = false;
           this.sim.setInVehicle(true);
           this.syncVisualsAndHud(0);
         },
@@ -1865,7 +1956,10 @@ export class ToxicCommandoSceneController {
             activeWeapon: this.sim.player.activeWeapon,
             mag: snap.mag,
             reserve: snap.reserve,
+            grenades: this.sim.player.grenades,
+            sprinting: this.sim.player.sprinting,
             reloading: this.sim.player.reloadingSec > 0,
+            shotgunReloadPhase: this.sim.player.shotgunReloadPhase,
             recoilKick: Number(this.sim.player.recoilKick.toFixed(3)),
           },
           vehicle: {

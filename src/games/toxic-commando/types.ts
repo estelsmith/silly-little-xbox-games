@@ -22,6 +22,7 @@ export type GameMode = "title" | "playing" | "victory" | "defeat";
 export type MissionStage = "nests" | "boss" | "extraction";
 export type CommandoClassId = "strike" | "operator" | "medic" | "defender";
 export type WeaponId = "assault-rifle" | "holo-shotgun" | "flamethrower";
+type ShotgunReloadPhase = "none" | "enter" | "shell" | "pump";
 export type EnemyKind = "roamer" | "sprinter" | "nuker" | "spitter" | "slob-boss";
 export type MissionRank = "S" | "A" | "B" | "C";
 export type InputDisplayMode = "keyboard-mouse" | "xbox";
@@ -103,6 +104,26 @@ export interface PropPlacementDef {
     "dead-pine" | "floodlight" | "outpost-tower" | "pier" | "drill-rig" | "tendril-arch";
 }
 
+export interface CircleColliderDef {
+  readonly id: string;
+  readonly x: number;
+  readonly z: number;
+  readonly radius: number;
+  readonly kind: "tendril-arch-footing" | "boulder";
+}
+
+export interface BoulderPlacementDef {
+  readonly id: string;
+  readonly x: number;
+  readonly z: number;
+  readonly yaw: number;
+  readonly scaleX: number;
+  readonly scaleY: number;
+  readonly scaleZ: number;
+  readonly variant: 0 | 1;
+  readonly colliderRadius: number;
+}
+
 export interface WorldLayout {
   readonly arenaHalfExtent: number;
   readonly playerSpawn: Vec3Like;
@@ -121,6 +142,8 @@ export interface WorldLayout {
   readonly barrelSpawns: readonly { readonly id: string; readonly x: number; readonly z: number }[];
   readonly crateSpawns: readonly { readonly id: string; readonly x: number; readonly z: number }[];
   readonly props: readonly PropPlacementDef[];
+  readonly boulders: readonly BoulderPlacementDef[];
+  readonly tendrilArchFootings: readonly CircleColliderDef[];
 }
 
 export interface WeaponAmmoState {
@@ -144,6 +167,11 @@ export interface PlayerSimState {
   ammo: Record<WeaponId, WeaponAmmoState>;
   reloadingSec: number;
   reloadDurationSec: number;
+  shotgunReloadPhase: ShotgunReloadPhase;
+  shotgunPhaseElapsedSec: number;
+  shotgunPhaseDurationSec: number;
+  shotgunShellsLoaded: number;
+  shotgunShellsTarget: number;
   fireCooldownSec: number;
   meleeSwingSec: number;
   meleeCooldownSec: number;
@@ -382,6 +410,7 @@ export type SimEvent =
   | { readonly type: "weapon-fire"; readonly weapon: WeaponId }
   | { readonly type: "turret-fire" }
   | { readonly type: "reload-start" }
+  | { readonly type: "reload-shell" }
   | { readonly type: "melee-swing"; readonly hitCount: number }
   | { readonly type: "enemy-hit"; readonly crit: boolean }
   | { readonly type: "enemy-killed"; readonly kind: EnemyKind; readonly roadkill: boolean }

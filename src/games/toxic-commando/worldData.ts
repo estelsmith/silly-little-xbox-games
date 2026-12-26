@@ -1,11 +1,21 @@
 import { WINCH_MAX_RANGE } from "./constants.ts";
 import type {
+  BoulderPlacementDef,
   BoxColliderDef,
+  CircleColliderDef,
   MudZoneDef,
   PropPlacementDef,
   WinchAnchorDef,
   WorldLayout,
 } from "./types.ts";
+
+const ARENA_HALF_EXTENT = 92;
+const PLAYER_SPAWN = { x: 0, y: 0, z: -68 } as const;
+const MAVERICK_SPAWN = { x: 5.5, z: -56, yaw: -0.22 } as const;
+const EXTRACTION_CENTER = { x: 0, z: 74, radius: 16 } as const;
+const BLAST_GATE_CENTER = { x: 0, z: 12, width: 18 } as const;
+const TENDRIL_ARCH_HALF_SPAN = 5.65;
+const TENDRIL_ARCH_FOOTING_RADIUS = 1.45;
 
 const MUD_ZONES: readonly MudZoneDef[] = [
   { id: "marsh-west", x: -12, z: -20, radiusX: 24, radiusZ: 16, drag: 0.78 },
@@ -193,21 +203,219 @@ const PROPS: readonly PropPlacementDef[] = [
   { id: "pine-18", x: 28, z: 82, yaw: 0.4, scale: 1.06, kind: "dead-pine" },
 ];
 
-export function createToxicWorldLayout(): WorldLayout {
-  return {
-    arenaHalfExtent: 92,
-    playerSpawn: { x: 0, y: 0, z: -68 },
-    maverickSpawn: { x: 5.5, z: -56, yaw: -0.22 },
-    extractionCenter: { x: 0, z: 74, radius: 16 },
-    blastGateCenter: { x: 0, z: 12, width: 18 },
-    mudZones: MUD_ZONES,
-    winchAnchors: WINCH_ANCHORS,
-    colliders: COLLIDERS,
-    nestSpawns: NEST_SPAWNS,
-    barrelSpawns: BARREL_SPAWNS,
-    crateSpawns: CRATE_SPAWNS,
-    props: PROPS,
+function createWorldRng(seed: number): () => number {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
+}
+
+/**
+ * Computes the two world-space circular root pillar footings for a `tendril-arch` prop.
+ * Under Babylon left-handed `rotation.y = prop.yaw`, local `(-halfSpan, 0)` and `(+halfSpan, 0)`
+ * map to `prop.x ∓ halfSpan * cos(yaw)`, `prop.z ± halfSpan * sin(yaw)`.
+ */
+export function getTendrilArchFootings(
+  prop: PropPlacementDef,
+): readonly [CircleColliderDef, CircleColliderDef] {
+  const halfSpan = TENDRIL_ARCH_HALF_SPAN * prop.scale;
+  const radius = TENDRIL_ARCH_FOOTING_RADIUS * prop.scale;
+  const cosY = Math.cos(prop.yaw);
+  const sinY = Math.sin(prop.yaw);
+  return [
+    {
+      id: `${prop.id}-footing-l`,
+      x: prop.x - halfSpan * cosY,
+      z: prop.z + halfSpan * sinY,
+      radius,
+      kind: "tendril-arch-footing",
+    },
+    {
+      id: `${prop.id}-footing-r`,
+      x: prop.x + halfSpan * cosY,
+      z: prop.z - halfSpan * sinY,
+      radius,
+      kind: "tendril-arch-footing",
+    },
+  ];
+}
+
+const TENDRIL_ARCH_PROPS: readonly PropPlacementDef[] = PROPS.filter(
+  (prop) => prop.kind === "tendril-arch",
+);
+
+const TENDRIL_ARCH_FOOTINGS: readonly CircleColliderDef[] = TENDRIL_ARCH_PROPS.flatMap((prop) => [
+  ...getTendrilArchFootings(prop),
+]);
+
+function generateDeterministicBoulders(): readonly BoulderPlacementDef[] {
+  const rng = createWorldRng(40779);
+  const placed: BoulderPlacementDef[] = [];
+
+  const isClearForBoulder = (x: number, z: number, r: number): boolean => {
+    // Keep clear of arena perimeter
+    if (Math.abs(x) > ARENA_HALF_EXTENT - 4.5 - r || Math.abs(z) > ARENA_HALF_EXTENT - 4.5 - r) {
+      return false;
+    }
+    // Keep central driving road clear (|x| < 6.4)
+    if (Math.abs(x) < 6.4 + r) {
+      return false;
+    }
+    // Keep Outpost pad clear (z < -47 && x > -27 && x < 23)
+    if (z < -47 + r && x > -27 - r && x < 23 + r) {
+      return false;
+    }
+    // Keep Extraction Helipad clear (dist < 13.5)
+    if (Math.hypot(x - EXTRACTION_CENTER.x, z - EXTRACTION_CENTER.z) < 13.5 + r) {
+      return false;
+    }
+    // Keep Blast Gate corridor clear (|z - blastGateCenter.z| < 5.5)
+    if (Math.abs(z - BLAST_GATE_CENTER.z) < 5.5 + r) {
+      return false;
+    }
+    // Keep player & Maverick spawns clear
+    if (Math.hypot(x - PLAYER_SPAWN.x, z - PLAYER_SPAWN.z) < 6.0 + r) {
+      return false;
+    }
+    if (Math.hypot(x - MAVERICK_SPAWN.x, z - MAVERICK_SPAWN.z) < 6.5 + r) {
+      return false;
+    }
+    // Keep all box colliders clear
+    for (const box of COLLIDERS) {
+      if (
+        x > box.minX - (2.2 + r) &&
+        x < box.maxX + (2.2 + r) &&
+        z > box.minZ - (2.2 + r) &&
+        z < box.maxZ + (2.2 + r)
+      ) {
+        return false;
+      }
+    }
+    // Keep Nests, Barrels, Crates, Winch Anchors clear
+    for (const n of NEST_SPAWNS) {
+      if (Math.hypot(x - n.x, z - n.z) < 4.8 + r) return false;
+    }
+    for (const b of BARREL_SPAWNS) {
+      if (Math.hypot(x - b.x, z - b.z) < 2.8 + r) return false;
+    }
+    for (const c of CRATE_SPAWNS) {
+      if (Math.hypot(x - c.x, z - c.z) < 3.2 + r) return false;
+    }
+    for (const a of WINCH_ANCHORS) {
+      if (Math.hypot(x - a.x, z - a.z) < 3.2 + r) return false;
+    }
+    // Keep static props clear (dead pines, floodlights, structures, tendril-arch center openings)
+    for (const prop of PROPS) {
+      if (prop.kind === "tendril-arch") {
+        // Keep the entire archway center span & approach drivable
+        const dx = x - prop.x;
+        const dz = z - prop.z;
+        const cosY = Math.cos(prop.yaw);
+        const sinY = Math.sin(prop.yaw);
+        const localX = dx * cosY - dz * sinY;
+        const localZ = dx * sinY + dz * cosY;
+        if (
+          Math.abs(localX) < TENDRIL_ARCH_HALF_SPAN * prop.scale + r + 1.5 &&
+          Math.abs(localZ) < 4.4 * prop.scale + r
+        ) {
+          return false;
+        }
+        continue;
+      }
+      const propClearance =
+        prop.kind === "dead-pine"
+          ? 2.2
+          : prop.kind === "floodlight"
+            ? 2.2
+            : prop.kind === "pier"
+              ? 6.5
+              : 4.8;
+      if (Math.hypot(x - prop.x, z - prop.z) < propClearance + r) {
+        return false;
+      }
+    }
+    // Keep tendril-arch footings clear
+    for (const footing of TENDRIL_ARCH_FOOTINGS) {
+      if (Math.hypot(x - footing.x, z - footing.z) < footing.radius + 1.8 + r) {
+        return false;
+      }
+    }
+    // Keep previously placed boulders separated
+    for (const prev of placed) {
+      if (Math.hypot(x - prev.x, z - prev.z) < prev.colliderRadius + r + 1.8) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const tryPlaceBoulder = (x: number, z: number, minScale: number, maxScale: number): void => {
+    const variant: 0 | 1 = placed.length % 2 === 0 ? 0 : 1;
+    const scaleX = minScale + rng() * (maxScale - minScale);
+    const scaleY = scaleX * (0.48 + rng() * 0.34);
+    const scaleZ = scaleX * (0.78 + rng() * 0.42);
+    const yaw = rng() * Math.PI * 2;
+    const colliderRadius = (variant === 0 ? 0.75 : 0.7) * ((scaleX + scaleZ) * 0.5) * 0.92;
+    if (!isClearForBoulder(x, z, colliderRadius)) {
+      return;
+    }
+    placed.push({
+      id: `boulder-${String(placed.length)}`,
+      x,
+      z,
+      yaw,
+      scaleX,
+      scaleY,
+      scaleZ,
+      variant,
+      colliderRadius,
+    });
+  };
+
+  // Boulders framing mud zone shores
+  for (const zone of MUD_ZONES) {
+    for (let i = 0; i < 8; i += 1) {
+      const ang = (i / 8) * Math.PI * 2 + rng() * 0.4;
+      const bx = zone.x + Math.cos(ang) * zone.radiusX * (1.06 + rng() * 0.18);
+      const bz = zone.z + Math.sin(ang) * zone.radiusZ * (1.06 + rng() * 0.18);
+      tryPlaceBoulder(bx, bz, 0.75, 1.45);
+    }
+  }
+  // Outer valley & roadside flank rockfalls
+  for (let i = 0; i < 26; i += 1) {
+    const side = i % 2 === 0 ? -1 : 1;
+    const bx = side * (32 + rng() * 46);
+    const bz = -76 + rng() * 156;
+    tryPlaceBoulder(bx, bz, 0.9, 2.15);
+  }
+
+  return placed;
+}
+
+const BOULDERS: readonly BoulderPlacementDef[] = generateDeterministicBoulders();
+
+const TOXIC_WORLD_LAYOUT: WorldLayout = {
+  arenaHalfExtent: ARENA_HALF_EXTENT,
+  playerSpawn: PLAYER_SPAWN,
+  maverickSpawn: MAVERICK_SPAWN,
+  extractionCenter: EXTRACTION_CENTER,
+  blastGateCenter: BLAST_GATE_CENTER,
+  mudZones: MUD_ZONES,
+  winchAnchors: WINCH_ANCHORS,
+  colliders: COLLIDERS,
+  nestSpawns: NEST_SPAWNS,
+  barrelSpawns: BARREL_SPAWNS,
+  crateSpawns: CRATE_SPAWNS,
+  props: PROPS,
+  boulders: BOULDERS,
+  tendrilArchFootings: TENDRIL_ARCH_FOOTINGS,
+};
+
+export function createToxicWorldLayout(): WorldLayout {
+  return TOXIC_WORLD_LAYOUT;
 }
 
 export interface CircleCollisionResult {
@@ -502,6 +710,44 @@ export function resolveCircleWorldCollisions(
           cz += (dz / dist) * push;
         } else {
           cx = prop.x + minDist;
+        }
+      }
+    }
+
+    // Solid tendril-arch root pillar footings
+    for (const footing of layout.tendrilArchFootings) {
+      const minDist = safeRadius + footing.radius;
+      const dx = cx - footing.x;
+      const dz = cz - footing.z;
+      const distSq = dx * dx + dz * dz;
+      if (distSq < minDist * minDist) {
+        collided = true;
+        if (distSq > 1e-8) {
+          const dist = Math.sqrt(distSq);
+          const push = minDist - dist;
+          cx += (dx / dist) * push;
+          cz += (dz / dist) * push;
+        } else {
+          cx = footing.x + minDist;
+        }
+      }
+    }
+
+    // Solid marsh-edge & valley boulders
+    for (const boulder of layout.boulders) {
+      const minDist = safeRadius + boulder.colliderRadius;
+      const dx = cx - boulder.x;
+      const dz = cz - boulder.z;
+      const distSq = dx * dx + dz * dz;
+      if (distSq < minDist * minDist) {
+        collided = true;
+        if (distSq > 1e-8) {
+          const dist = Math.sqrt(distSq);
+          const push = minDist - dist;
+          cx += (dx / dist) * push;
+          cz += (dz / dist) * push;
+        } else {
+          cx = boulder.x + minDist;
         }
       }
     }

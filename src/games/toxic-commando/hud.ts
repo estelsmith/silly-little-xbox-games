@@ -48,7 +48,7 @@ const ON_FOOT_CONTROL_ROWS: readonly PauseControlRow[] = [
   },
   {
     action: "Jump / Sprint",
-    xboxTokens: [{ glyph: "A" }, " / ", { glyph: "LB" }],
+    xboxTokens: [{ glyph: "A" }, " / ", { glyph: "LS" }, " Click"],
     keyboardKeys: ["Space", "Shift"],
   },
   {
@@ -63,13 +63,13 @@ const ON_FOOT_CONTROL_ROWS: readonly PauseControlRow[] = [
   },
   {
     action: "Cycle / Select Weapon",
-    xboxTokens: [{ glyph: "Y" }, " / ", { glyph: "DPAD" }],
+    xboxTokens: [{ glyph: "Y" }],
     keyboardKeys: ["Q", "1 2 3"],
   },
   {
     action: "Throw Frag Grenade",
-    xboxTokens: [{ glyph: "DPAD" }, "←"],
-    keyboardKeys: ["4"],
+    xboxTokens: [{ glyph: "LB" }],
+    keyboardKeys: ["G", "4"],
   },
   {
     action: "Class Tactical Skill",
@@ -4085,7 +4085,7 @@ export class ToxicCommandoHud {
         if (this.grenadeIconSlotEl) {
           const doc = this.grenadeIconSlotEl.ownerDocument;
           this.grenadeIconSlotEl.textContent = "";
-          appendBindingBadge(doc, this.grenadeIconSlotEl, useXbox, "DPAD", "4", 18);
+          appendBindingBadge(doc, this.grenadeIconSlotEl, useXbox, "LB", "G", 18);
         }
       }
 
