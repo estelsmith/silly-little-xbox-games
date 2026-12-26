@@ -1155,4 +1155,253 @@ describe("mountToxicCommando headless NullEngine integration", () => {
 
     handle.dispose();
   });
+
+  it("runs progressive non-blocking startup, blocks confirm during load, reveals title on completion, and disables unused Babylon scene subsystems", async () => {
+    const { container, rawContainer } = installDomHarness();
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+    const inputCtrl = createControllableInput();
+    const storage = createMemoryStorage();
+    const { loader } = createMockModelLoader();
+    const engineRef: { current: NullEngine | null } = { current: null };
+
+    // Deterministic step-by-step frame queue so we can assert mid-load state reliably
+    const pendingFrames: (() => void)[] = [];
+    const yieldFrame = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        pendingFrames.push(resolve);
+      });
+    const flushNextFrame = async (): Promise<void> => {
+      const next = pendingFrames.shift();
+      if (next) {
+        next();
+      }
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+
+    const handle = mountToxicCommando(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher,
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => {
+          const engine = new NullEngine();
+          engineRef.current = engine;
+          return engine;
+        },
+        modelLoader: loader,
+        storage,
+        startInTitle: true,
+        progressiveLoading: true,
+        yieldFrame,
+      },
+    );
+
+    // Unused Babylon scene subsystems must be disabled immediately on mount
+    const scene = engineRef.current?.scenes[0];
+    expect(scene).toBeDefined();
+    expect(scene?.shadowsEnabled).toBe(false);
+    expect(scene?.probesEnabled).toBe(false);
+    expect(scene?.lensFlaresEnabled).toBe(false);
+    expect(scene?.proceduralTexturesEnabled).toBe(false);
+    expect(scene?.postProcessesEnabled).toBe(false);
+    expect(scene?.particlesEnabled).toBe(false);
+    expect(scene?.spritesEnabled).toBe(false);
+    expect(scene?.collisionsEnabled).toBe(false);
+    expect(scene?.physicsEnabled).toBe(false);
+    expect(scene?.animationsEnabled).toBe(false);
+    expect(scene?.skipPointerMovePicking).toBe(true);
+
+    // Frame 0: loading overlay visible, modelsReady false, progress initialized
+    const loadingOverlay = rawContainer.findOne((el) => el.dataset["overlay"] === "loading");
+    const titleOverlay = rawContainer.findOne((el) => el.dataset["overlay"] === "title");
+    expect(loadingOverlay?.classList.contains("visible")).toBe(true);
+    expect(titleOverlay?.classList.contains("visible")).toBe(false);
+    expect(debug.getState()?.["loading"]).toBe(true);
+    expect(debug.getState()?.["modelsReady"]).toBe(false);
+    expect(Number(debug.getState()?.["loadingProgress"])).toBeCloseTo(0.04, 2);
+
+    // Pressing confirm while loading MUST NOT start the mission or leave title mode
+    inputCtrl.setJustPressed({ confirm: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({});
+    expect(debug.getState()?.["loading"]).toBe(true);
+    expect(debug.getState()?.["mode"]).toBe("title");
+    expect(returnToLauncher).not.toHaveBeenCalled();
+
+    // Advance smoothly through every yielded startup stage until loading completes
+    const seenProgress: number[] = [];
+    let guard = 0;
+    while (debug.getState()?.["loading"] === true && guard < 120) {
+      guard += 1;
+      const pct = Number(debug.getState()?.["loadingProgress"] ?? 0);
+      if (seenProgress.length === 0 || seenProgress[seenProgress.length - 1] !== pct) {
+        seenProgress.push(pct);
+      }
+      await flushNextFrame();
+    }
+
+    expect(debug.getState()?.["loading"]).toBe(false);
+    expect(debug.getState()?.["loadingProgress"]).toBe(1);
+    expect(debug.getState()?.["modelsReady"]).toBe(true);
+    expect(debug.getState()?.["loadedModels"]).toBe(TOXIC_MODEL_IDS.length);
+    expect(loadingOverlay?.classList.contains("visible")).toBe(false);
+    expect(titleOverlay?.classList.contains("visible")).toBe(true);
+    expect(seenProgress.length).toBeGreaterThanOrEqual(5);
+
+    // Verify new debug actions: startReload, setVehicleSteerAndSpin, fireMuzzleFlash
+    const actions = debug.getActive()?.actions;
+    actions?.["startGame"]?.("strike");
+
+    actions?.["startReload"]?.();
+    const reloadPlayer = debug.getState()?.["player"] as {
+      mag: number;
+      reserve: number;
+      reloading: boolean;
+    };
+    expect(reloadPlayer.reloading).toBe(true);
+    expect(reloadPlayer.mag).toBe(25);
+    expect(reloadPlayer.reserve).toBeGreaterThanOrEqual(30);
+
+    actions?.["fireMuzzleFlash"]?.();
+    const flashPlayer = debug.getState()?.["player"] as {
+      reloading: boolean;
+      recoilKick: number;
+    };
+    expect(flashPlayer.reloading).toBe(false);
+    expect(flashPlayer.recoilKick).toBeCloseTo(0.85, 2);
+
+    actions?.["setVehicleSteerAndSpin"]?.(0.45, 7.25);
+    const steerVeh = debug.getState()?.["vehicle"] as {
+      steerAngle: number;
+      wheelSpin: number;
+    };
+    expect(steerVeh.steerAngle).toBeCloseTo(0.45, 2);
+    expect(steerVeh.wheelSpin).toBeCloseTo(7.25, 2);
+
+    handle.dispose();
+  });
+
+  it("allows cancel mid-load to return to launcher and disposes pending progressive startup cleanly", async () => {
+    const { container, rawContainer } = installDomHarness();
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+    const inputCtrl = createControllableInput();
+    const { loader } = createMockModelLoader();
+
+    const pendingFrames: (() => void)[] = [];
+    const yieldFrame = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        pendingFrames.push(resolve);
+      });
+
+    const handle = mountToxicCommando(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher,
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => new NullEngine(),
+        modelLoader: loader,
+        storage: createMemoryStorage(),
+        startInTitle: true,
+        progressiveLoading: true,
+        yieldFrame,
+      },
+    );
+
+    const loadingOverlay = rawContainer.findOne((el) => el.dataset["overlay"] === "loading");
+    expect(loadingOverlay?.classList.contains("visible")).toBe(true);
+    expect(debug.getState()?.["loading"]).toBe(true);
+
+    // Advance a couple frames into startup, then press cancel (B / Esc) to abort to launcher
+    for (let i = 0; i < 3; i += 1) {
+      pendingFrames.shift()?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+    expect(debug.getState()?.["loading"]).toBe(true);
+
+    inputCtrl.setJustPressed({ cancel: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({});
+    expect(returnToLauncher).toHaveBeenCalledOnce();
+
+    // Dispose mid-load and drain remaining frame promises: must resolve cleanly with zero errors
+    handle.dispose();
+    while (pendingFrames.length > 0) {
+      pendingFrames.shift()?.();
+      await Promise.resolve();
+    }
+    expect(debug.getActive()).toBeNull();
+  });
+
+  it("caps Xbox WebView2 backing resolution at 1600x900 when hosted inside Xbox UWP", () => {
+    const originalWindow = Reflect.get(globalThis, "window") as Window | undefined;
+    const { container, rawContainer } = installDomHarness();
+    rawContainer.clientWidth = 1920;
+    rawContainer.clientHeight = 1080;
+
+    Object.defineProperty(globalThis, "window", {
+      configurable: true,
+      writable: true,
+      value: {
+        innerWidth: 1920,
+        innerHeight: 1080,
+        devicePixelRatio: 2,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        chrome: {
+          webview: {
+            postMessage: vi.fn(),
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+          },
+        },
+      },
+    });
+
+    try {
+      const inputCtrl = createControllableInput();
+      const handle = mountToxicCommando(
+        container,
+        {
+          input: inputCtrl.reader,
+          pollInput: () => inputCtrl.reader.getSnapshot(),
+          returnToLauncher: vi.fn(),
+          getAudioContext: () => null,
+        },
+        {
+          engineFactory: () => new NullEngine(),
+          storage: createMemoryStorage(),
+          startInTitle: true,
+        },
+      );
+
+      const canvasEl = rawContainer.findOne((el) => el.tagName === "CANVAS");
+      expect(canvasEl?.width).toBe(1600);
+      expect(canvasEl?.height).toBe(900);
+      handle.dispose();
+    } finally {
+      if (originalWindow === undefined) {
+        Reflect.deleteProperty(globalThis, "window");
+      } else {
+        Object.defineProperty(globalThis, "window", {
+          configurable: true,
+          writable: true,
+          value: originalWindow,
+        });
+      }
+    }
+  });
 });

@@ -89,6 +89,70 @@ def new_mesh_object(
     return obj
 
 
+class MultiMatBMesh:
+    """Accumulates sub-meshes with per-face materials into one multi-material Blender object."""
+
+    def __init__(self) -> None:
+        self.bm: bmesh.types.BMesh = bmesh.new()
+        self.materials: list[Any] = []
+        self._mat_map: dict[int, int] = {}
+
+    def mat_index(self, mat: Any) -> int:
+        key = id(mat)
+        idx = self._mat_map.get(key)
+        if idx is None:
+            idx = len(self.materials)
+            self.materials.append(mat)
+            self._mat_map[key] = idx
+        return idx
+
+    def merge_bm(self, tmp: bmesh.types.BMesh, mat: Any, *, smooth: bool = True) -> None:
+        bmesh.ops.recalc_face_normals(tmp, faces=tmp.faces)
+        m_idx = self.mat_index(mat)
+        tmp.verts.index_update()
+        vert_map = {v.index: self.bm.verts.new(v.co) for v in tmp.verts}
+        for f in tmp.faces:
+            try:
+                nf = self.bm.faces.new([vert_map[v.index] for v in f.verts])
+                nf.material_index = m_idx
+                nf.smooth = smooth
+            except ValueError:
+                pass
+        tmp.free()
+
+    def build_object(
+        self,
+        bpy: Any,
+        name: str,
+        *,
+        location: tuple[float, float, float] = (0.0, 0.0, 0.0),
+        parent: Any = None,
+        split_angle_deg: float | None = 40.0,
+    ) -> Any:
+        if split_angle_deg is not None:
+            thresh = math.radians(split_angle_deg)
+            sharp_edges = [
+                e
+                for e in self.bm.edges
+                if len(e.link_faces) == 2 and e.calc_face_angle(0.0) > thresh
+            ]
+            if sharp_edges:
+                bmesh.ops.split_edges(self.bm, edges=sharp_edges)
+        mesh = bpy.data.meshes.new(name)
+        self.bm.to_mesh(mesh)
+        self.bm.free()
+        for mat in self.materials:
+            mesh.materials.append(mat)
+        mesh.update()
+        obj = bpy.data.objects.new(name, mesh)
+        bpy.context.scene.collection.objects.link(obj)
+        if parent is not None:
+            obj.parent = parent
+            obj.matrix_parent_inverse = Matrix.Identity(4)
+        obj.location = Vector(location)
+        return obj
+
+
 def merge_tmp(bm: bmesh.types.BMesh, tmp: bmesh.types.BMesh) -> None:
     tmp.verts.index_update()
     vert_map = {v.index: bm.verts.new(v.co) for v in tmp.verts}
@@ -299,20 +363,28 @@ def add_lathe_x(
     merge_tmp(bm, tmp)
 
 
-def add_mud_tire(
-    bm_tire: bmesh.types.BMesh,
-    bm_rim_dark: bmesh.types.BMesh,
-    bm_rim_steel: bmesh.types.BMesh,
-    x_center: float,
-    y_center: float,
+def build_mud_tire_object(
+    bpy: Any,
+    name: str,
+    side_sign: float,
     radius: float,
     width: float,
-) -> None:
-    """Build a sculpted rounded-sidewall off-road mud tire centered at (x_center, y_center, radius)."""
+    mat_tire: Any,
+    mat_rim_dark: Any,
+    mat_rim_steel: Any,
+    *,
+    location: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    parent: Any = None,
+) -> Any:
+    """Build a hub-centered sculpted off-road mud tire as an articulated multi-material object."""
     half_w = width * 0.5
-    sign = 1.0 if x_center >= 0.0 else -1.0
+    sign = 1.0 if side_sign >= 0.0 else -1.0
     carcass_r = radius - 0.032
     rim_r = radius * 0.52
+
+    bm_tire = bmesh.new()
+    bm_rim_dark = bmesh.new()
+    bm_rim_steel = bmesh.new()
 
     # Smooth revolved rounded-sidewall tire carcass (7-station lean profile)
     profile = [
@@ -325,7 +397,7 @@ def add_mud_tire(
         (half_w * 0.98, rim_r + (carcass_r - rim_r) * 0.42),
         (half_w * 0.72, rim_r),
     ]
-    add_lathe_x(bm_tire, profile, (x_center, y_center, radius), segments=16)
+    add_lathe_x(bm_tire, profile, (0.0, 0.0, 0.0), segments=16)
 
     # Staggered chunky deep-lugged off-road mud tread blocks (12 per side, alternating chevron!)
     lug_count = 12
@@ -337,12 +409,12 @@ def add_mud_tire(
         ]:
             a = ang + ang_shift
             lug_r = radius - 0.019
-            ly = y_center + math.cos(a) * lug_r
-            lz = radius + math.sin(a) * lug_r
+            ly = math.cos(a) * lug_r
+            lz = math.sin(a) * lug_r
             add_box(
                 bm_tire,
                 (width * 0.44, 0.092, 0.040),
-                (x_center + x_off, ly, lz),
+                (x_off, ly, lz),
                 (a + math.pi * 0.5, 0.0, yaw_tilt),
             )
 
@@ -360,22 +432,22 @@ def add_mud_tire(
     ]
     if sign < 0:
         rim_profile = list(reversed(rim_profile))
-    add_lathe_x(bm_rim_dark, rim_profile, (x_center, y_center, radius), segments=14)
+    add_lathe_x(bm_rim_dark, rim_profile, (0.0, 0.0, 0.0), segments=14)
 
     # Central locking hub & 6 radial steel lug bolts
     add_cylinder_between(
         bm_rim_steel,
-        (x_center + sign * (half_w * 0.24), y_center, radius),
-        (x_center + sign * (half_w * 0.76), y_center, radius),
+        (sign * (half_w * 0.24), 0.0, 0.0),
+        (sign * (half_w * 0.76), 0.0, 0.0),
         rim_r * 0.34,
         rim_r * 0.26,
         segments=10,
     )
     for b in range(6):
         ang = (2.0 * math.pi * b) / 6.0
-        bx = x_center + sign * (half_w * 0.42)
-        by = y_center + math.cos(ang) * (rim_r * 0.58)
-        bz = radius + math.sin(ang) * (rim_r * 0.58)
+        bx = sign * (half_w * 0.42)
+        by = math.cos(ang) * (rim_r * 0.58)
+        bz = math.sin(ang) * (rim_r * 0.58)
         add_cylinder_between(
             bm_rim_steel,
             (bx - sign * 0.02, by, bz),
@@ -384,6 +456,14 @@ def add_mud_tire(
             0.020,
             segments=5,
         )
+
+    wheel_builder = MultiMatBMesh()
+    wheel_builder.merge_bm(bm_tire, mat_tire, smooth=True)
+    wheel_builder.merge_bm(bm_rim_dark, mat_rim_dark, smooth=True)
+    wheel_builder.merge_bm(bm_rim_steel, mat_rim_steel, smooth=True)
+    return wheel_builder.build_object(
+        bpy, name, location=location, parent=parent, split_angle_deg=40.0
+    )
 
 
 def add_curved_arch(
@@ -898,20 +978,48 @@ def build_maverick_truck(bpy: Any) -> None:
     )
 
     # =========================================================================
-    # 5. SCULPTED DEEP-LUGGED MUD TIRES (Seated flush at z = 0.0!)
+    # 5. ARTICULATED DEEP-LUGGED MUD TIRES (Hub-pivoted, seated flush at z = 0!)
     # =========================================================================
-    bm_tire = bmesh.new()
-    for sx in (-1.0, 1.0):
-        add_mud_tire(bm_tire, bm_steel, bm_gunmetal, sx * wheel_x, front_y, wheel_r, wheel_w)
-        add_mud_tire(bm_tire, bm_steel, bm_gunmetal, sx * wheel_x, rear_y, wheel_r, wheel_w)
-
     new_mesh_object(
         bpy, "MaverickSteelHardware", bm_steel, mat_steel, smooth=True, split_angle_deg=38.0
     )
     new_mesh_object(
         bpy, "MaverickWeatheredSteel", bm_gunmetal, mat_gunmetal, smooth=True, split_angle_deg=38.0
     )
-    new_mesh_object(bpy, "MaverickMudTires", bm_tire, mat_tire, smooth=True, split_angle_deg=44.0)
+
+    for pivot_name, wheel_name, side_sign in (
+        ("WheelFLPivot", "WheelFL", -1.0),
+        ("WheelFRPivot", "WheelFR", 1.0),
+    ):
+        pivot_obj = bpy.data.objects.new(pivot_name, None)
+        bpy.context.scene.collection.objects.link(pivot_obj)
+        pivot_obj.location = Vector((side_sign * wheel_x, front_y, wheel_r))
+        build_mud_tire_object(
+            bpy,
+            wheel_name,
+            side_sign,
+            wheel_r,
+            wheel_w,
+            mat_tire,
+            mat_steel,
+            mat_gunmetal,
+            location=(0.0, 0.0, 0.0),
+            parent=pivot_obj,
+        )
+
+    for wheel_name, side_sign in (("WheelRL", -1.0), ("WheelRR", 1.0)):
+        build_mud_tire_object(
+            bpy,
+            wheel_name,
+            side_sign,
+            wheel_r,
+            wheel_w,
+            mat_tire,
+            mat_steel,
+            mat_gunmetal,
+            location=(side_sign * wheel_x, rear_y, wheel_r),
+            parent=None,
+        )
 
     # =========================================================================
     # 6. MUD GRIME & ORGANIC DRIED CRIMSON GORE SPLATTER STREAKS (Refs 03 & 06!)
@@ -984,7 +1092,7 @@ def build_maverick_truck(bpy: Any) -> None:
             coil_radius=0.125,
             wire_radius=0.011,
             turns=turns,
-            samples_per_turn=7,
+            samples_per_turn=5,
             tube_segments=4,
             phase_offset=phase,
             with_barbs=True,

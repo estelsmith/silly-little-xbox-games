@@ -356,7 +356,7 @@ def add_crystal_shard(
     radius: float,
     mat: Any,
     *,
-    sides: int = 5,
+    sides: int = 4,
     seed: float = 0.0,
 ) -> None:
     """Add a razor-sharp faceted obsidian sludge crystal erupting from flesh/cloth."""
@@ -407,7 +407,7 @@ def add_rib_arch(
 ) -> None:
     """Sculpt a curved anatomical bone rib wrapping out of the bloody chest cavity."""
     pts: list[tuple[Vector, float, float]] = []
-    steps = 5
+    steps = 4
     max_t = 1.0 - broken_gap
     for i in range(steps):
         t = (i / (steps - 1)) * max_t
@@ -464,8 +464,7 @@ def build_head_assembly(
         neck_r = 0.048
     neck_rings: list[tuple[Vector, float, float]] = [
         (xf(Vector((0.0, 0.018, -0.062))), neck_r * 1.24, neck_r * 1.18),
-        (xf(Vector((0.0, 0.008, -0.005))), neck_r * 0.96, neck_r * 0.92),
-        (xf(Vector((0.0, -0.004, 0.048))), neck_r * 0.90, neck_r * 0.92),
+        (xf(Vector((0.0, 0.002, 0.018))), neck_r * 0.94, neck_r * 0.92),
         (xf(Vector((0.0, -0.008, 0.090))), neck_r * 0.96, neck_r * 0.98),
     ]
 
@@ -477,7 +476,7 @@ def build_head_assembly(
         hb,
         neck_rings,
         mats["flesh"],
-        segments=8,
+        segments=6,
         cap_start=True,
         cap_end=True,
         smooth=True,
@@ -492,17 +491,17 @@ def build_head_assembly(
         tuple(xf(Vector((-0.022, -0.036, 0.020)))),
         (0.028 * sx, 0.020 * sy, 0.036 * sz),
         mats["gore_wet"],
-        seg_u=6,
-        seg_v=4,
+        seg_u=5,
+        seg_v=3,
         noise_amp=0.14,
         noise_seed=12.4,
     )
 
-    # 2. High-contour sculpted anatomical cranium & upper face (14 x 10 UV-sphere sculpt)
+    # 2. High-contour sculpted anatomical cranium & upper face (10 x 7 UV-sphere sculpt)
     cranium_center = Vector((0.0, -0.012, 0.145))
     tmp = bmesh.new()
-    seg_u = 14
-    seg_v = 10
+    seg_u = 10
+    seg_v = 7
     grid: list[list[bmesh.types.BMVert]] = []
 
     for iv in range(1, seg_v):
@@ -609,9 +608,9 @@ def build_head_assembly(
             hb,
             tuple(xf(Vector((side * 0.035, -0.079, 0.150)))),
             (0.024 * sx, 0.014 * sy, 0.018 * sz),
-            mats["blood_dark"],
-            seg_u=6,
-            seg_v=4,
+            mats["gore_wet"],
+            seg_u=5,
+            seg_v=3,
             noise_amp=0.06,
             noise_seed=30.0 + side,
         )
@@ -621,9 +620,9 @@ def build_head_assembly(
         hb,
         tuple(xf(Vector((0.0, -0.072, 0.083 - jaw_open * 0.35)))),
         (0.036 * sx, 0.034 * sy, (0.026 + jaw_open * 0.45) * sz),
-        mats["blood_dark"],
-        seg_u=6,
-        seg_v=4,
+        mats["gore_wet"],
+        seg_u=5,
+        seg_v=3,
         noise_amp=0.08,
         noise_seed=33.0,
     )
@@ -632,18 +631,16 @@ def build_head_assembly(
     jaw_z_front = 0.066 - jaw_open
     jaw_rings: list[tuple[Vector, float, float]] = [
         (xf(Vector((-0.054, -0.026, 0.102))), 0.017 * sx, 0.022 * sy),
-        (xf(Vector((-0.044, -0.066, 0.078 - jaw_open * 0.55))), 0.017 * sx, 0.021 * sy),
-        (xf(Vector((-0.018, -0.096, jaw_z_front))), 0.018 * sx, 0.020 * sy),
+        (xf(Vector((-0.036, -0.076, 0.072 - jaw_open * 0.65))), 0.018 * sx, 0.021 * sy),
         (xf(Vector((0.0, -0.104, jaw_z_front - 0.004))), 0.020 * sx, 0.021 * sy),
-        (xf(Vector((0.018, -0.096, jaw_z_front))), 0.018 * sx, 0.020 * sy),
-        (xf(Vector((0.044, -0.066, 0.078 - jaw_open * 0.55))), 0.017 * sx, 0.021 * sy),
+        (xf(Vector((0.036, -0.076, 0.072 - jaw_open * 0.65))), 0.018 * sx, 0.021 * sy),
         (xf(Vector((0.054, -0.026, 0.102))), 0.017 * sx, 0.022 * sy),
     ]
     add_lofted_tube(
         hb,
         jaw_rings,
         mats["flesh"],
-        segments=6,
+        segments=5,
         cap_start=True,
         cap_end=True,
         smooth=True,
@@ -658,50 +655,51 @@ def build_head_assembly(
         tuple(xf(Vector((0.0, -0.096, jaw_z_front + 0.004)))),
         (0.032 * sx, 0.015 * sy, 0.020 * sz),
         mats["gore_wet"],
-        seg_u=6,
-        seg_v=4,
+        seg_u=5,
+        seg_v=3,
         noise_amp=0.16,
         noise_seed=44.0,
     )
 
-    # Jagged dirty ivory fangs along upper maxilla and lower mandible
-    for idx_t, tx in enumerate((-0.022, -0.008, 0.008, 0.022)):
+    # Jagged snarling fangs along upper maxilla and lower mandible (reusing flesh to keep Head lean)
+    for idx_t, tx in enumerate((-0.020, 0.0, 0.020)):
         ty = -0.097 + abs(tx) * 0.35
         add_crystal_shard(
             hb,
             tuple(xf(Vector((tx, ty, 0.098)))),
             tuple((pitch_m @ Vector((0.0, -0.15, -1.0))).normalized()),
-            0.015 * sz,
-            0.0052 * sx,
-            mats["bone"],
-            sides=4,
+            0.016 * sz,
+            0.0056 * sx,
+            mats["flesh"],
+            sides=3,
             seed=100.0 + idx_t,
         )
-    for idx_t, tx in enumerate((-0.018, 0.0, 0.018)):
+    for idx_t, tx in enumerate((-0.016, 0.016)):
         ty = -0.096 + abs(tx) * 0.35
         add_crystal_shard(
             hb,
             tuple(xf(Vector((tx, ty, jaw_z_front + 0.010)))),
             tuple((pitch_m @ Vector((0.0, -0.18, 1.0))).normalized()),
-            0.013 * sz,
-            0.0048 * sx,
-            mats["bone"],
-            sides=4,
+            0.014 * sz,
+            0.0052 * sx,
+            mats["flesh"],
+            sides=3,
             seed=120.0 + idx_t,
         )
 
     # Variant-specific realistic horror head details (scarred cranium & asymmetric sludge shards)
     if variant == "zombie-roamer":
-        # Tightly hugging matted patchy dark hair/scab along back & crown (conforms to skull!)
+        # Tightly hugging charred obsidian sludge crust along back & crown
         add_smooth_lobe(
             hb,
-            tuple(xf(Vector((-0.008, 0.022, 0.194)))),
-            (0.072 * sx, 0.076 * sy, 0.044 * sz),
-            mats["leather"],
-            seg_u=7,
-            seg_v=4,
-            noise_amp=0.14,
+            tuple(xf(Vector((-0.008, 0.024, 0.192)))),
+            (0.068 * sx, 0.072 * sy, 0.042 * sz),
+            mats["obsidian"],
+            seg_u=6,
+            seg_v=3,
+            noise_amp=0.18,
             noise_seed=5.2,
+            smooth=False,
         )
         # Asymmetric obsidian sludge shards erupting from left cheek/jaw & right brow (Ref 07)
         add_crystal_shard(
@@ -711,7 +709,7 @@ def build_head_assembly(
             0.068,
             0.014,
             mats["obsidian"],
-            sides=5,
+            sides=4,
             seed=4.1,
         )
         add_crystal_shard(
@@ -721,7 +719,7 @@ def build_head_assembly(
             0.050,
             0.011,
             mats["obsidian"],
-            sides=5,
+            sides=4,
             seed=4.8,
         )
         add_crystal_shard(
@@ -731,7 +729,7 @@ def build_head_assembly(
             0.060,
             0.013,
             mats["obsidian"],
-            sides=5,
+            sides=4,
             seed=2.9,
         )
         # Bloody scarred forehead gash
@@ -740,8 +738,8 @@ def build_head_assembly(
             tuple(xf(Vector((-0.022, -0.086, 0.194)))),
             (0.026 * sx, 0.012 * sy, 0.018 * sz),
             mats["gore_wet"],
-            seg_u=6,
-            seg_v=4,
+            seg_u=5,
+            seg_v=3,
             noise_amp=0.16,
             noise_seed=6.1,
         )
@@ -753,8 +751,8 @@ def build_head_assembly(
             tuple(xf(Vector((0.008, 0.032, 0.184)))),
             (0.066 * sx, 0.072 * sy, 0.046 * sz),
             mats["obsidian"],
-            seg_u=7,
-            seg_v=4,
+            seg_u=6,
+            seg_v=3,
             noise_amp=0.16,
             noise_seed=8.3,
             smooth=False,
@@ -766,7 +764,7 @@ def build_head_assembly(
             0.068,
             0.013,
             mats["obsidian"],
-            sides=5,
+            sides=4,
             seed=9.1,
         )
         add_crystal_shard(
@@ -776,7 +774,7 @@ def build_head_assembly(
             0.088,
             0.016,
             mats["obsidian"],
-            sides=5,
+            sides=4,
             seed=7.4,
         )
         add_crystal_shard(
@@ -786,7 +784,7 @@ def build_head_assembly(
             0.076,
             0.014,
             mats["obsidian"],
-            sides=5,
+            sides=4,
             seed=8.6,
         )
         # Blood-drenched snout/jaw
@@ -795,58 +793,46 @@ def build_head_assembly(
             tuple(xf(Vector((0.0, -0.090, 0.112)))),
             (0.040 * sx, 0.018 * sy, 0.028 * sz),
             mats["gore_wet"],
-            seg_u=6,
-            seg_v=4,
+            seg_u=5,
+            seg_v=3,
             noise_amp=0.16,
             noise_seed=14.2,
         )
 
     elif variant == "zombie-nuker":
-        # Asymmetric charred obsidian skull crust & glowing ruby boil on right temple/cheek
+        # Asymmetric charred obsidian skull crust & bloody temple rupture
         add_smooth_lobe(
             hb,
             tuple(xf(Vector((-0.044, 0.015, 0.182)))),
             (0.054 * sx, 0.065 * sy, 0.058 * sz),
             mats["obsidian"],
-            seg_u=7,
-            seg_v=4,
+            seg_u=6,
+            seg_v=3,
             noise_amp=0.22,
             noise_seed=19.3,
             smooth=False,
         )
         add_smooth_lobe(
             hb,
-            tuple(xf(Vector((0.058, -0.028, 0.162)))),
-            (0.034 * sx, 0.030 * sy, 0.036 * sz),
-            mats["magma_sac"],
-            seg_u=7,
-            seg_v=4,
+            tuple(xf(Vector((0.056, -0.028, 0.162)))),
+            (0.032 * sx, 0.028 * sy, 0.034 * sz),
+            mats["gore_wet"],
+            seg_u=5,
+            seg_v=3,
             noise_amp=0.14,
             noise_seed=22.7,
         )
 
     elif variant == "zombie-spitter":
-        # Asymmetric glowing acid blisters along right cheek & back of skull
-        add_smooth_lobe(
-            hb,
-            tuple(xf(Vector((0.054, -0.035, 0.158)))),
-            (0.024 * sx, 0.020 * sy, 0.024 * sz),
-            mats["acid_sac"],
-            seg_u=6,
-            seg_v=4,
-            noise_amp=0.14,
-            noise_seed=25.0,
-        )
-        add_smooth_lobe(
-            hb,
-            tuple(xf(Vector((-0.048, 0.022, 0.185)))),
-            (0.028 * sx, 0.026 * sy, 0.030 * sz),
-            mats["acid_sac"],
-            seg_u=6,
-            seg_v=4,
-            noise_amp=0.14,
-            noise_seed=26.2,
-        )
+        # Stretched necrotic neck tendons cradling the swollen toxic gullet sac
+        sac_base = xf(Vector((0.0, -0.048, 0.014)))
+        for side in (-1.0, 1.0):
+            vein_pts = [
+                (sac_base + Vector((side * 0.056, 0.010, 0.032)), 0.014, 0.012),
+                (sac_base + Vector((side * 0.054, -0.026, -0.040)), 0.012, 0.011),
+                (sac_base + Vector((side * 0.026, -0.040, -0.104)), 0.010, 0.010),
+            ]
+            add_lofted_tube(hb, vein_pts, mats["flesh"], segments=4, smooth=True)
 
     head_obj = hb.build_object(bpy, "Head", location=head_pivot_local, parent=body_pivot)
 
@@ -862,8 +848,8 @@ def build_head_assembly(
             (0.0, 0.0, 0.0),
             (eye_r * sx, eye_r * 0.85 * sy, eye_r * 0.92 * sz),
             mats["eye_glow"],
-            seg_u=8,
-            seg_v=5,
+            seg_u=6,
+            seg_v=4,
             noise_amp=0.0,
             smooth=True,
         )
@@ -878,13 +864,11 @@ def build_head_assembly(
         sb = MultiMatBMesh()
         # Swollen multi-lobed bioluminescent throat/gullet sac bulging beneath chin & down throat
         lobes = [
-            ((0.0, -0.024, -0.042), (0.066, 0.068, 0.078), 1.1),
-            ((-0.042, -0.008, -0.022), (0.046, 0.046, 0.054), 2.3),
-            ((0.042, -0.008, -0.022), (0.046, 0.046, 0.054), 3.7),
-            ((0.0, -0.056, -0.068), (0.054, 0.054, 0.056), 4.9),
-            ((-0.032, -0.042, -0.062), (0.038, 0.038, 0.042), 6.2),
-            ((0.032, -0.042, -0.062), (0.038, 0.038, 0.042), 7.5),
-            ((0.0, -0.016, -0.106), (0.050, 0.048, 0.048), 8.8),
+            ((0.0, -0.024, -0.042), (0.074, 0.076, 0.086), 1.1),
+            ((-0.044, -0.010, -0.026), (0.052, 0.052, 0.058), 2.3),
+            ((0.044, -0.010, -0.026), (0.052, 0.052, 0.058), 3.7),
+            ((0.0, -0.056, -0.068), (0.060, 0.060, 0.062), 4.9),
+            ((0.0, -0.018, -0.104), (0.056, 0.054, 0.054), 8.8),
         ]
         for loc_l, sc_l, sd in lobes:
             add_smooth_lobe(
@@ -892,20 +876,12 @@ def build_head_assembly(
                 loc_l,
                 sc_l,
                 mats["acid_sac"],
-                seg_u=6,
-                seg_v=4,
+                seg_u=5,
+                seg_v=3,
                 noise_amp=0.13,
                 noise_seed=sd,
                 smooth=True,
             )
-        # Stretched necrotic skin tendons cradling the swollen toxic gullet
-        for side in (-1.0, 1.0):
-            vein_pts = [
-                (Vector((side * 0.056, 0.010, 0.032)), 0.014, 0.012),
-                (Vector((side * 0.054, -0.026, -0.040)), 0.012, 0.011),
-                (Vector((side * 0.026, -0.040, -0.104)), 0.010, 0.010),
-            ]
-            add_lofted_tube(sb, vein_pts, mats["flesh"], segments=5, smooth=True)
         sac_pivot = tuple(xf(Vector((0.0, -0.048, 0.014))))
         spitter_sac_obj = sb.build_object(bpy, "SpitterSac", location=sac_pivot, parent=head_obj)
 
@@ -973,7 +949,7 @@ def build_arm_object(
         ab,
         flesh_rings,
         mats["flesh"],
-        segments=8,
+        segments=6,
         cap_start=True,
         cap_end=True,
         cap_dome_start=0.022,
@@ -983,8 +959,8 @@ def build_arm_object(
         noise_seed=51.0 + side * 7.0,
     )
 
-    # 2. Tattered outer cloth sleeve flowing smoothly off shoulder with ragged flared cuff
-    if sleeve_ratio > 0.08:
+    # 2. Tattered outer cloth sleeve (Roamer wears flannel sleeves; Sprinter/Nuker/Spitter bare arms -> 2 mats/arm!)
+    if variant == "zombie-roamer" and sleeve_ratio > 0.08:
         sleeve_pts: list[tuple[Vector, float, float]] = [
             (p_root, r_delt * 0.98, r_delt * 0.96),
             (p_delt, r_delt * 1.12, r_delt * 1.10),
@@ -1010,7 +986,7 @@ def build_arm_object(
             ab,
             sleeve_pts,
             mats["cloth"],
-            segments=8,
+            segments=6,
             cap_start=True,
             cap_end=True,
             cap_dome_start=0.018,
@@ -1021,7 +997,7 @@ def build_arm_object(
             noise_seed=63.0 + side * 5.0,
         )
 
-    # Variant arm mutations: obsidian shoulder/forearm shards or pustules (NO floating forearm pimples!)
+    # Variant arm mutations (kept strictly to 2 materials per arm for low draw-call count!)
     if variant == "zombie-nuker":
         for k, (pt_s, d_s, ln_s, rd_s) in enumerate(
             [
@@ -1037,59 +1013,17 @@ def build_arm_object(
                 ln_s,
                 rd_s,
                 mats["obsidian"],
-                sides=5,
+                sides=4,
                 seed=80.0 + k * 3.1 + side,
             )
-        add_smooth_lobe(
-            ab,
-            tuple(p_bicep + Vector((side * 0.048, -0.022, 0.020))),
-            (0.040, 0.038, 0.044),
-            mats["magma_sac"],
-            seg_u=7,
-            seg_v=4,
-            noise_amp=0.14,
-            noise_seed=88.0 + side,
-        )
-    elif variant == "zombie-sprinter":
-        add_crystal_shard(
-            ab,
-            tuple(p_elbow + Vector((side * 0.024, 0.032, 0.012))),
-            (side * 0.52, 0.80, 0.28),
-            0.105,
-            0.017,
-            mats["obsidian"],
-            sides=5,
-            seed=91.0 + side,
-        )
-        add_crystal_shard(
-            ab,
-            tuple(p_delt + Vector((side * 0.038, 0.014, 0.034))),
-            (side * 0.62, 0.28, 0.73),
-            0.092,
-            0.016,
-            mats["obsidian"],
-            sides=5,
-            seed=95.0 + side,
-        )
-    elif variant == "zombie-roamer" and side < 0.0:
-        add_crystal_shard(
-            ab,
-            tuple(p_delt + Vector((side * 0.044, 0.008, 0.032))),
-            (side * 0.68, 0.12, 0.72),
-            0.092,
-            0.018,
-            mats["obsidian"],
-            sides=5,
-            seed=97.0,
-        )
     elif variant == "zombie-spitter":
         add_smooth_lobe(
             ab,
             tuple(p_delt + Vector((side * 0.034, 0.014, 0.024))),
-            (0.028, 0.026, 0.030),
+            (0.030, 0.028, 0.032),
             mats["acid_sac"],
-            seg_u=6,
-            seg_v=4,
+            seg_u=5,
+            seg_v=3,
             noise_amp=0.14,
             noise_seed=99.0 + side,
         )
@@ -1119,7 +1053,7 @@ def build_arm_object(
         ab,
         palm_rings,
         hand_mat,
-        segments=6,
+        segments=5,
         cap_start=True,
         cap_end=True,
         cap_dome_end=0.012,
@@ -1128,7 +1062,12 @@ def build_arm_object(
     )
 
     claw_scale = 1.22 if variant in ("zombie-sprinter", "zombie-spitter") else 1.0
-    claw_mat = mats["acid_sac"] if variant == "zombie-spitter" else mats["gore_wet"]
+    if variant == "zombie-spitter":
+        claw_mat = mats["acid_sac"]
+    elif variant == "zombie-sprinter":
+        claw_mat = mats["gore_wet"]
+    else:
+        claw_mat = mats["flesh"]
 
     finger_specs = [
         (-0.026 * thickness, 0.082 * claw_scale, 0.0108 * thickness, 0.55),
@@ -1147,7 +1086,7 @@ def build_arm_object(
                 (f_tip, f_rad * 0.36, f_rad * 0.34),
             ],
             claw_mat,
-            segments=4,
+            segments=3,
             cap_start=True,
             cap_end=True,
             smooth=True,
@@ -1165,7 +1104,7 @@ def build_arm_object(
             (th_tip, 0.0045 * thickness, 0.0042 * thickness),
         ],
         claw_mat,
-        segments=4,
+        segments=3,
         cap_start=True,
         cap_end=True,
         smooth=True,
@@ -1219,7 +1158,6 @@ def build_leg_object(
     leg_rings: list[tuple[Vector, float, float]] = [
         (Vector((-side * 0.010, 0.0, z_hip_top)), r_hip * 0.96, r_hip * 0.94),
         (Vector((0.0, -0.006, z_upper_thigh)), r_thigh * 1.02, r_thigh * 1.06),
-        (Vector((x_knee * 0.6, -knee_fwd * 0.55, z_mid_thigh)), r_thigh * 0.88, r_thigh * 0.92),
         (Vector((x_knee, -knee_fwd, z_knee)), r_knee * 0.95, r_knee * 1.02),
         (Vector((x_foot * 0.85, -knee_fwd * 0.25, z_calf)), r_calf * 0.96, r_calf * 1.12),
         (Vector((x_foot, 0.010, z_boot_top)), r_ankle * 1.14, r_ankle * 1.14),
@@ -1229,9 +1167,9 @@ def build_leg_object(
     def leg_profile(theta: float, t: float, idx: int) -> tuple[float, float]:
         sn = math.sin(theta)
         wrinkle = 1.0 + 0.048 * math.sin(theta * 3.0 + t * 10.0 + side)
-        if idx == 4 and sn < 0.0:
+        if idx == 3 and sn < 0.0:
             return (wrinkle, wrinkle * (1.0 + 0.16 * (-sn)))
-        if idx == 3 and sn > 0.0:
+        if idx == 2 and sn > 0.0:
             return (wrinkle * 0.96, wrinkle * (1.0 + 0.10 * sn))
         return (wrinkle, wrinkle)
 
@@ -1239,7 +1177,7 @@ def build_leg_object(
         lb,
         leg_rings,
         mats["pants"],
-        segments=9,
+        segments=6,
         cap_start=True,
         cap_end=True,
         cap_dome_start=0.032,
@@ -1250,41 +1188,7 @@ def build_leg_object(
         noise_seed=111.0 + side * 9.0,
     )
 
-    if torn_knee:
-        add_smooth_lobe(
-            lb,
-            (x_knee + side * 0.006, -knee_fwd - r_knee * 0.86, z_knee + 0.010),
-            (0.038 * thickness, 0.020 * thickness, 0.046 * thickness),
-            mats["flesh"],
-            seg_u=6,
-            seg_v=4,
-            noise_amp=0.10,
-            noise_seed=115.0 + side,
-        )
-        add_smooth_lobe(
-            lb,
-            (x_knee + side * 0.008, -knee_fwd - r_knee * 0.95, z_knee + 0.006),
-            (0.028 * thickness, 0.014 * thickness, 0.034 * thickness),
-            mats["gore_wet"],
-            seg_u=6,
-            seg_v=4,
-            noise_amp=0.16,
-            noise_seed=118.0 + side,
-        )
-
-    if variant == "zombie-nuker":
-        add_crystal_shard(
-            lb,
-            (x_knee + side * 0.056, -knee_fwd * 0.5, z_calf + 0.05),
-            (side * 0.78, -0.35, 0.52),
-            0.10,
-            0.022,
-            mats["obsidian"],
-            sides=5,
-            seed=122.0 + side,
-        )
-
-    # Heavy Sculpted Work/Combat Boot
+    # Heavy Sculpted Work/Combat Boot (legs kept strictly to 2 materials: pants + leather)
     boot_w = 0.058 * max(0.95, thickness * 0.96)
     boot_ankle_rings: list[tuple[Vector, float, float]] = [
         (Vector((x_foot, 0.010, z_boot_top + 0.012)), r_ankle * 1.18, r_ankle * 1.18),
@@ -1295,7 +1199,7 @@ def build_leg_object(
         lb,
         boot_ankle_rings,
         mats["leather"],
-        segments=8,
+        segments=6,
         cap_start=True,
         cap_end=True,
         smooth=True,
@@ -1308,15 +1212,14 @@ def build_leg_object(
     vamp_rings: list[tuple[Vector, float, float]] = [
         (Vector((x_foot, heel_y, vamp_z + 0.012)), boot_w * 0.84, 0.040),
         (Vector((x_foot, 0.005, vamp_z + 0.022)), boot_w * 0.96, 0.048),
-        (Vector((x_foot, -foot_len_fwd * 0.45, vamp_z + 0.010)), boot_w * 1.02, 0.038),
-        (Vector((x_foot, -foot_len_fwd * 0.82, vamp_z - 0.002)), boot_w * 0.92, 0.028),
+        (Vector((x_foot, -foot_len_fwd * 0.52, vamp_z + 0.008)), boot_w * 1.00, 0.036),
         (Vector((x_foot, -foot_len_fwd, vamp_z - 0.008)), boot_w * 0.56, 0.017),
     ]
     add_lofted_tube(
         lb,
         vamp_rings,
         mats["leather"],
-        segments=7,
+        segments=6,
         cap_start=True,
         cap_end=True,
         cap_dome_end=0.016,
@@ -1328,13 +1231,11 @@ def build_leg_object(
     sole_pts_xy = [
         (x_foot - boot_w * 0.72, heel_y + 0.008),
         (x_foot + boot_w * 0.72, heel_y + 0.008),
-        (x_foot + boot_w * 0.92, 0.010),
-        (x_foot + boot_w * 1.06, -foot_len_fwd * 0.52),
-        (x_foot + boot_w * 0.86, -foot_len_fwd * 0.96),
+        (x_foot + boot_w * 1.04, -foot_len_fwd * 0.48),
+        (x_foot + boot_w * 0.84, -foot_len_fwd * 0.96),
         (x_foot, -foot_len_fwd * 1.08),
-        (x_foot - boot_w * 0.86, -foot_len_fwd * 0.96),
-        (x_foot - boot_w * 1.06, -foot_len_fwd * 0.52),
-        (x_foot - boot_w * 0.92, 0.010),
+        (x_foot - boot_w * 0.84, -foot_len_fwd * 0.96),
+        (x_foot - boot_w * 1.04, -foot_len_fwd * 0.48),
     ]
     tmp_s = bmesh.new()
     bot_verts = [tmp_s.verts.new((px, py, sole_z)) for px, py in sole_pts_xy]
@@ -1387,8 +1288,12 @@ def build_torso_object(
     #    The front center chest dips inward slightly so our exposed bloody chest wound
     #    and curved pale ribcage burst right out of the torn shirt!
     shirt_rings: list[tuple[Vector, float, float]] = [
-        (Vector((0.0, 0.008, -0.020)), waist_w * 1.14, waist_d * 1.14),
-        (Vector((0.0, 0.002, 0.060)), waist_w * 1.12, waist_d * 1.12),
+        (
+            Vector((0.0, 0.008, -0.044 if variant != "zombie-nuker" else -0.068)),
+            waist_w * (1.16 if variant != "zombie-nuker" else 1.06),
+            waist_d * (1.14 if variant != "zombie-nuker" else 1.06),
+        ),
+        (Vector((0.0, 0.004, 0.048)), waist_w * 1.14, waist_d * 1.14),
         (
             Vector((0.0, torso_y(0.24) - belly_bulge * 0.45, torso_height * 0.24)),
             waist_w * (1.06 + belly_bulge * 2.1),
@@ -1399,9 +1304,8 @@ def build_torso_object(
             chest_w * (0.98 + belly_bulge * 1.15),
             chest_d * (1.06 + belly_bulge * 2.0),
         ),
-        (Vector((0.0, torso_y(0.70), torso_height * 0.70)), chest_w * 1.12, chest_d * 1.14),
-        (Vector((0.0, torso_y(0.86), torso_height * 0.86)), chest_w * 1.08, chest_d * 1.02),
-        (Vector((0.0, torso_y(0.95), torso_height * 0.95)), chest_w * 0.62, chest_d * 0.68),
+        (Vector((0.0, torso_y(0.72), torso_height * 0.72)), chest_w * 1.12, chest_d * 1.14),
+        (Vector((0.0, torso_y(0.90), torso_height * 0.90)), chest_w * 0.96, chest_d * 0.94),
         (Vector((0.0, torso_y(1.00), torso_height * 1.01)), 0.072, 0.072),
     ]
 
@@ -1429,17 +1333,17 @@ def build_torso_object(
             mx += 0.05 * abs(ct)
         return (mx, my)
 
-    # Nuker has bare ruptured mutated flesh torso with shredded lower coveralls;
-    # Roamer/Sprinter/Spitter wear their tattered shirt/hoodie/rags seamlessly over shoulders!
+    # Nuker has bare ruptured mutated flesh torso;
+    # Roamer/Sprinter/Spitter wear their tattered shirt/hoodie/rags seamlessly over shoulders & waist!
     torso_base_mat = mats["flesh"] if variant == "zombie-nuker" else mats["cloth"]
     add_lofted_tube(
         tb,
         shirt_rings,
         torso_base_mat,
-        segments=14,
+        segments=10,
         cap_start=True,
         cap_end=True,
-        cap_dome_start=0.036,
+        cap_dome_start=0.0 if variant != "zombie-nuker" else 0.024,
         smooth=True,
         ref_hint=Vector((0.0, -1.0, 0.0)),
         profile_fn=shirt_profile,
@@ -1447,38 +1351,13 @@ def build_torso_object(
         noise_seed=201.0,
     )
 
-    # Pelvis/crotch trousers wrap seamlessly blending into LegL & LegR
-    pelvis_rings: list[tuple[Vector, float, float]] = [
-        (Vector((0.0, 0.008, -0.072)), waist_w * 0.98, waist_d * 0.98),
-        (Vector((0.0, 0.004, 0.018)), waist_w * 1.12, waist_d * 1.10),
-        (Vector((0.0, -0.002, 0.088)), waist_w * 1.08, waist_d * 1.07),
-    ]
-    add_lofted_tube(
-        tb,
-        pelvis_rings,
-        mats["pants"],
-        segments=10,
-        cap_start=True,
-        cap_end=True,
-        cap_dome_start=0.042,
-        smooth=True,
-    )
-
-    # Shredded coveralls wrap on Nuker's lower waist/hips
-    if variant == "zombie-nuker":
-        cov_rings = [
-            (Vector((0.0, 0.004, 0.015)), waist_w * 1.18, waist_d * 1.16),
-            (Vector((0.0, -0.006, 0.130)), waist_w * 1.24, waist_d * 1.22),
-            (Vector((0.0, torso_y(0.32), torso_height * 0.30)), waist_w * 1.26, waist_d * 1.24),
+    if variant in ("zombie-roamer", "zombie-sprinter"):
+        # Dark rugged belt reusing obsidian so Torso stays strictly at 4 primitives
+        belt_rings: list[tuple[Vector, float, float]] = [
+            (Vector((0.0, -0.002, 0.074)), waist_w * 1.16, waist_d * 1.15),
+            (Vector((0.0, -0.006, 0.112)), waist_w * 1.15, waist_d * 1.14),
         ]
-        add_lofted_tube(tb, cov_rings, mats["cloth"], segments=12, smooth=True, noise_amp=0.008, noise_seed=207.0)
-
-    # Rugged leather belt around waist
-    belt_rings: list[tuple[Vector, float, float]] = [
-        (Vector((0.0, -0.002, 0.074)), waist_w * 1.15, waist_d * 1.14),
-        (Vector((0.0, -0.006, 0.112)), waist_w * 1.14, waist_d * 1.13),
-    ]
-    add_lofted_tube(tb, belt_rings, mats["leather"], segments=10, smooth=False)
+        add_lofted_tube(tb, belt_rings, mats["obsidian"], segments=8, smooth=False)
 
     # 2. Torn Shirt Lapels & Sculpted Collar Framing the Open Bloody Chest Cavity!
     collar_z = torso_height * 0.92
@@ -1492,7 +1371,7 @@ def build_torso_object(
             (Vector((0.125, collar_y + 0.042, collar_z + 0.018)), 0.042, 0.034),
             (Vector((0.115, collar_y - 0.052, collar_z - 0.018)), 0.032, 0.026),
         ]
-        add_lofted_tube(tb, hood_pts, mats["cloth"], segments=7, smooth=True, ref_hint=Vector((0.0, 0.0, 1.0)))
+        add_lofted_tube(tb, hood_pts, mats["cloth"], segments=5, smooth=True, ref_hint=Vector((0.0, 0.0, 1.0)))
     elif variant in ("zombie-roamer", "zombie-spitter"):
         # Sculpted popped flannel/rag collar & torn chest lapel edges framing the bloody sternum!
         collar_pts = [
@@ -1502,7 +1381,7 @@ def build_torso_object(
             (Vector((0.105, collar_y + 0.032, collar_z + 0.016)), 0.028, 0.020),
             (Vector((0.100, collar_y - 0.056, collar_z - 0.012)), 0.024, 0.016),
         ]
-        add_lofted_tube(tb, collar_pts, mats["cloth"], segments=6, smooth=True, ref_hint=Vector((0.0, 0.0, 1.0)))
+        add_lofted_tube(tb, collar_pts, mats["cloth"], segments=5, smooth=True, ref_hint=Vector((0.0, 0.0, 1.0)))
 
     # Sculpted curled torn shirt lapels flanking the chest wound (Roamer / Sprinter / Spitter)
     if variant != "zombie-nuker":
@@ -1510,46 +1389,34 @@ def build_torso_object(
             lapel_pts = [
                 (Vector((side * (chest_w * 0.42), torso_y(0.86) - chest_d * 0.90, torso_height * 0.86)), 0.022, 0.014),
                 (Vector((side * (chest_w * 0.56), torso_y(0.66) - chest_d * 1.02, torso_height * 0.66)), 0.026, 0.015),
-                (Vector((side * (chest_w * 0.48), torso_y(0.42) - chest_d * 0.98, torso_height * 0.42)), 0.022, 0.014),
                 (Vector((side * (chest_w * 0.30), torso_y(0.24) - chest_d * 0.92, torso_height * 0.24)), 0.018, 0.012),
             ]
-            add_lofted_tube(tb, lapel_pts, mats["cloth"], segments=5, smooth=True)
+            add_lofted_tube(tb, lapel_pts, mats["cloth"], segments=4, smooth=True)
 
     # 3. Ruptured Bloody Chest Cavity + Exposed Anatomical Ribcage Arches!
     chest_z_mid = torso_height * 0.58
     chest_y_front = torso_y(0.58) - chest_d * (0.98 + belly_bulge * 1.45)
 
-    # Deep dark coagulated blood chest cavity (recessed cleanly behind ribs)
+    # Deep wet crimson gore chest cavity (recessed cleanly behind ribs)
     add_smooth_lobe(
         tb,
-        (0.0, chest_y_front + 0.024, chest_z_mid),
+        (0.0, chest_y_front + 0.022, chest_z_mid),
         (chest_w * 0.56, 0.048, torso_height * 0.27),
-        mats["blood_dark"],
-        seg_u=8,
-        seg_v=5,
+        mats["gore_wet"],
+        seg_u=6,
+        seg_v=4,
         noise_amp=0.14,
         noise_seed=210.0,
     )
-    # Glossy wet crimson gore ribbons inside the torn chest cavity
     add_smooth_lobe(
         tb,
-        (-0.026, chest_y_front + 0.008, chest_z_mid - 0.055),
+        (-0.024, chest_y_front + 0.008, chest_z_mid - 0.048),
         (chest_w * 0.36, 0.032, 0.072),
         mats["gore_wet"],
-        seg_u=7,
-        seg_v=4,
+        seg_u=5,
+        seg_v=3,
         noise_amp=0.18,
         noise_seed=215.0,
-    )
-    add_smooth_lobe(
-        tb,
-        (0.030, chest_y_front + 0.010, chest_z_mid + 0.068),
-        (chest_w * 0.34, 0.030, 0.062),
-        mats["gore_wet"],
-        seg_u=7,
-        seg_v=4,
-        noise_amp=0.18,
-        noise_seed=219.0,
     )
 
     # 4 pairs of bold curved anatomical pale bone ribs arching cleanly over the bloody cavity!
@@ -1580,23 +1447,22 @@ def build_torso_object(
     if variant != "zombie-nuker":
         sternum_pts = [
             (Vector((0.0, chest_y_front + 0.004, torso_height * 0.54)), 0.015, 0.011),
-            (Vector((0.0, chest_y_front, torso_height * 0.72)), 0.019, 0.012),
             (Vector((0.0, torso_y(0.84) - chest_d * 0.86, torso_height * 0.84)), 0.024, 0.013),
         ]
-        add_lofted_tube(tb, sternum_pts, mats["bone"], segments=5, smooth=True)
+        add_lofted_tube(tb, sternum_pts, mats["bone"], segments=4, smooth=True)
 
     # 4. Variant-Specific Torso Mutations (Obsidian Shards, Pustules, Charred Carapace)
     if variant == "zombie-roamer":
         # Signature Toxic Commando obsidian sludge shards erupting from shoulder & torn chest
         roamer_shards = [
             ((-0.15, torso_y(0.84) + 0.02, torso_height * 0.86), (-0.52, 0.18, 0.84), 0.135, 0.024, 1.2),
-            ((-0.18, torso_y(0.80) + 0.04, torso_height * 0.81), (-0.78, 0.35, 0.52), 0.100, 0.019, 2.4),
+            ((-0.20, torso_y(0.80) + 0.02, torso_height * 0.82), (-0.78, 0.22, 0.58), 0.110, 0.020, 2.4),
             ((0.05, chest_y_front + 0.002, torso_height * 0.68), (0.28, -0.86, 0.42), 0.088, 0.015, 3.6),
             ((-0.04, chest_y_front + 0.003, torso_height * 0.54), (-0.32, -0.88, 0.35), 0.076, 0.014, 4.8),
             ((0.12, torso_y(0.76) + chest_d * 0.88, torso_height * 0.76), (0.42, 0.78, 0.46), 0.110, 0.020, 6.0),
         ]
         for b_p, d_p, ln_p, rd_p, sd_p in roamer_shards:
-            add_crystal_shard(tb, b_p, d_p, ln_p, rd_p, mats["obsidian"], sides=5, seed=sd_p)
+            add_crystal_shard(tb, b_p, d_p, ln_p, rd_p, mats["obsidian"], sides=4, seed=sd_p)
 
     elif variant == "zombie-sprinter":
         # Fierce jagged dorsal obsidian crystal ridge erupting down upper spine & shoulder blades!
@@ -1612,7 +1478,7 @@ def build_torso_object(
                 ln,
                 0.022,
                 mats["obsidian"],
-                sides=5,
+                sides=4,
                 seed=30.0 + k * 1.7,
             )
         for side in (-1.0, 1.0):
@@ -1623,7 +1489,7 @@ def build_torso_object(
                 0.155,
                 0.023,
                 mats["obsidian"],
-                sides=5,
+                sides=4,
                 seed=45.0 + side,
             )
             add_crystal_shard(
@@ -1633,7 +1499,7 @@ def build_torso_object(
                 0.120,
                 0.019,
                 mats["obsidian"],
-                sides=5,
+                sides=4,
                 seed=49.0 + side,
             )
 
@@ -1648,7 +1514,7 @@ def build_torso_object(
             ((-0.14, torso_y(0.62) + chest_d * 1.00, torso_height * 0.62), (-0.36, 0.78, 0.50), 0.17, 0.038, 59.2),
         ]
         for b_p, d_p, ln_p, rd_p, sd_p in nuker_carapace:
-            add_crystal_shard(tb, b_p, d_p, ln_p, rd_p, mats["obsidian"], sides=5, seed=sd_p)
+            add_crystal_shard(tb, b_p, d_p, ln_p, rd_p, mats["obsidian"], sides=4, seed=sd_p)
 
         # Asymmetric charred obsidian crust on lower/right upper back (leaving room for NukerSac!)
         add_smooth_lobe(
@@ -1656,25 +1522,39 @@ def build_torso_object(
             (0.08, torso_y(0.72) + chest_d * 0.94, torso_height * 0.72),
             (chest_w * 0.62, 0.082, 0.155),
             mats["obsidian"],
-            seg_u=8,
-            seg_v=5,
+            seg_u=6,
+            seg_v=4,
             noise_amp=0.22,
             noise_seed=61.0,
             smooth=False,
         )
+        # Visceral crimson webbing behind NukerSac (kept on Torso so NukerSac stays 1 primitive!)
+        for loc_g, sc_g, sd_g in (
+            ((-0.145, -0.055, 0.585), (0.105, 0.082, 0.092), 32.0),
+            ((-0.035, 0.140, 0.505), (0.135, 0.078, 0.122), 33.0),
+        ):
+            add_smooth_lobe(
+                tb,
+                loc_g,
+                sc_g,
+                mats["gore_wet"],
+                seg_u=5,
+                seg_v=3,
+                noise_amp=0.16,
+                noise_seed=sd_g,
+                smooth=True,
+            )
 
     elif variant == "zombie-spitter":
         # Prominent glowing neon-lime acid pustule clusters bursting along hunched spine & shoulders!
         spitter_pustules = [
-            ((0.0, torso_y(0.84) + chest_d * 1.04, torso_height * 0.84), (0.058, 0.062, 0.064), 70.1),
-            ((-0.058, torso_y(0.78) + chest_d * 0.96, torso_height * 0.78), (0.048, 0.050, 0.052), 71.2),
-            ((0.060, torso_y(0.76) + chest_d * 0.96, torso_height * 0.75), (0.050, 0.052, 0.054), 72.3),
-            ((0.0, torso_y(0.64) + chest_d * 1.06, torso_height * 0.64), (0.062, 0.064, 0.068), 73.4),
-            ((-0.044, torso_y(0.50) + chest_d * 0.98, torso_height * 0.50), (0.044, 0.048, 0.050), 74.5),
-            ((0.040, torso_y(0.42) + chest_d * 0.94, torso_height * 0.42), (0.040, 0.044, 0.046), 75.6),
-            ((-0.148, torso_y(0.82) - 0.01, torso_height * 0.84), (0.044, 0.042, 0.046), 76.7),
-            ((0.150, torso_y(0.80) - 0.01, torso_height * 0.82), (0.046, 0.044, 0.048), 77.8),
-            ((0.0, chest_y_front + 0.002, torso_height * 0.64), (0.042, 0.036, 0.044), 78.9),
+            ((0.0, torso_y(0.84) + chest_d * 1.04, torso_height * 0.84), (0.064, 0.068, 0.070), 70.1),
+            ((-0.058, torso_y(0.78) + chest_d * 0.96, torso_height * 0.78), (0.052, 0.054, 0.056), 71.2),
+            ((0.060, torso_y(0.76) + chest_d * 0.96, torso_height * 0.75), (0.054, 0.056, 0.058), 72.3),
+            ((0.0, torso_y(0.62) + chest_d * 1.06, torso_height * 0.62), (0.068, 0.070, 0.074), 73.4),
+            ((-0.038, torso_y(0.46) + chest_d * 0.96, torso_height * 0.46), (0.048, 0.052, 0.054), 74.5),
+            ((-0.148, torso_y(0.82) - 0.01, torso_height * 0.84), (0.048, 0.046, 0.050), 76.7),
+            ((0.0, chest_y_front + 0.002, torso_height * 0.64), (0.046, 0.040, 0.048), 78.9),
         ]
         for loc_p, sc_p, sd_p in spitter_pustules:
             add_smooth_lobe(
@@ -1682,8 +1562,8 @@ def build_torso_object(
                 loc_p,
                 sc_p,
                 mats["acid_sac"],
-                seg_u=6,
-                seg_v=4,
+                seg_u=5,
+                seg_v=3,
                 noise_amp=0.14,
                 noise_seed=sd_p,
                 smooth=True,
@@ -1711,26 +1591,21 @@ def build_nuker_sac(
     """
     nb = MultiMatBMesh()
 
-    # Tightly clustered organic raspberry-like volatile magma pustules (deep crevices + 3D pop!)
+    # 11 lush fuller organic raspberry-like volatile magma pustules (1 primitive total!)
     chest_lobes = [
-        ((0.0, -0.055, 0.010), (0.112, 0.096, 0.115), 1.1),
-        ((-0.098, -0.032, 0.052), (0.088, 0.080, 0.092), 2.3),
-        ((0.100, -0.036, 0.058), (0.090, 0.082, 0.095), 3.7),
-        ((-0.074, -0.052, -0.072), (0.084, 0.078, 0.086), 4.9),
-        ((0.078, -0.046, -0.068), (0.086, 0.076, 0.088), 6.1),
-        ((0.0, -0.088, -0.098), (0.096, 0.086, 0.082), 7.3),
-        ((0.0, -0.090, 0.096), (0.080, 0.074, 0.078), 8.5),
-        ((-0.056, -0.104, 0.012), (0.064, 0.064, 0.066), 9.7),
-        ((0.058, -0.102, 0.016), (0.066, 0.064, 0.068), 10.9),
-        ((0.0, -0.114, -0.036), (0.060, 0.058, 0.060), 12.1),
+        ((0.0, -0.055, 0.010), (0.126, 0.106, 0.128), 1.1),
+        ((-0.098, -0.032, 0.056), (0.098, 0.090, 0.102), 2.3),
+        ((0.100, -0.036, 0.058), (0.100, 0.092, 0.105), 3.7),
+        ((-0.072, -0.056, -0.072), (0.094, 0.088, 0.096), 4.9),
+        ((0.076, -0.050, -0.068), (0.096, 0.086, 0.098), 6.1),
+        ((0.0, -0.094, -0.092), (0.104, 0.094, 0.090), 7.3),
+        ((0.0, -0.094, 0.092), (0.088, 0.082, 0.086), 8.5),
         # Upper left shoulder/collar glowing raspberry cluster (Ref 05 hero silhouette!)
-        ((-0.155, 0.115, 0.275), (0.105, 0.100, 0.105), 13.3),
-        ((-0.090, 0.170, 0.305), (0.084, 0.082, 0.086), 14.5),
-        ((-0.210, 0.085, 0.220), (0.078, 0.076, 0.078), 15.7),
+        ((-0.155, 0.115, 0.275), (0.116, 0.110, 0.116), 13.3),
+        ((-0.105, 0.155, 0.295), (0.094, 0.092, 0.096), 14.5),
         # Proudly erupting upper-back glowing magma cluster (unoccluded from rear!)
-        ((-0.045, 0.365, 0.195), (0.115, 0.105, 0.118), 16.9),
-        ((0.065, 0.355, 0.150), (0.092, 0.088, 0.094), 18.1),
-        ((-0.125, 0.330, 0.130), (0.084, 0.080, 0.086), 19.3),
+        ((-0.045, 0.365, 0.195), (0.128, 0.116, 0.130), 16.9),
+        ((0.060, 0.350, 0.148), (0.104, 0.098, 0.106), 18.1),
     ]
     for loc_l, sc_l, sd_l in chest_lobes:
         add_smooth_lobe(
@@ -1738,29 +1613,10 @@ def build_nuker_sac(
             loc_l,
             sc_l,
             mats["magma_sac"],
-            seg_u=6,
-            seg_v=4,
+            seg_u=5,
+            seg_v=3,
             noise_amp=0.13,
             noise_seed=sd_l,
-            smooth=True,
-        )
-
-    # Dark wet crimson visceral webbing cradling the magma lobes
-    gore_web = [
-        ((0.0, -0.015, 0.0), (0.160, 0.070, 0.158), 31.0),
-        ((-0.145, 0.125, 0.245), (0.105, 0.082, 0.092), 32.0),
-        ((-0.035, 0.320, 0.165), (0.135, 0.078, 0.122), 33.0),
-    ]
-    for loc_g, sc_g, sd_g in gore_web:
-        add_smooth_lobe(
-            nb,
-            loc_g,
-            sc_g,
-            mats["gore_wet"],
-            seg_u=6,
-            seg_v=4,
-            noise_amp=0.16,
-            noise_seed=sd_g,
             smooth=True,
         )
 
@@ -1768,7 +1624,7 @@ def build_nuker_sac(
 
 
 # ---------------------------------------------------------------------------
-# Variant Material Palettes (9-10 Principled BSDF materials per variant)
+# Variant Material Palettes (8 Principled BSDF materials per variant)
 # ---------------------------------------------------------------------------
 
 
@@ -1777,8 +1633,7 @@ def build_palette(bpy: Any, variant: str) -> dict[str, Any]:
     if variant == "zombie-roamer":
         return {
             "flesh": make_material(bpy, "ZombieFlesh", "#72645a", roughness=0.68),
-            "blood_dark": make_material(bpy, "CoagulatedBlood", "#360e0f", roughness=0.36),
-            "gore_wet": make_material(bpy, "WetCrimsonGore", "#861215", roughness=0.14),
+            "gore_wet": make_material(bpy, "WetCrimsonGore", "#720f12", roughness=0.16),
             "bone": make_material(bpy, "DirtyBone", "#c4b596", roughness=0.56),
             "cloth": make_material(bpy, "TatteredFlannel", "#6e2e24", roughness=0.86),
             "pants": make_material(bpy, "MuddyDenim", "#2b3b4e", roughness=0.88),
@@ -1797,8 +1652,7 @@ def build_palette(bpy: Any, variant: str) -> dict[str, Any]:
     if variant == "zombie-sprinter":
         return {
             "flesh": make_material(bpy, "SprinterFlesh", "#6b5954", roughness=0.62),
-            "blood_dark": make_material(bpy, "CoagulatedBlood", "#360c0d", roughness=0.32),
-            "gore_wet": make_material(bpy, "WetCrimsonGore", "#941013", roughness=0.14),
+            "gore_wet": make_material(bpy, "WetCrimsonGore", "#840e12", roughness=0.16),
             "bone": make_material(bpy, "DirtyBone", "#bfb094", roughness=0.56),
             "cloth": make_material(bpy, "ShreddedHoodie", "#421b1e", roughness=0.84),
             "pants": make_material(bpy, "DarkRags", "#24252a", roughness=0.88),
@@ -1817,10 +1671,8 @@ def build_palette(bpy: Any, variant: str) -> dict[str, Any]:
     if variant == "zombie-nuker":
         return {
             "flesh": make_material(bpy, "NukerFlesh", "#5c4d48", roughness=0.64),
-            "blood_dark": make_material(bpy, "CoagulatedBlood", "#320c0d", roughness=0.34),
-            "gore_wet": make_material(bpy, "WetCrimsonGore", "#841013", roughness=0.14),
+            "gore_wet": make_material(bpy, "WetCrimsonGore", "#720e11", roughness=0.16),
             "bone": make_material(bpy, "CharredBone", "#baaa8e", roughness=0.56),
-            "cloth": make_material(bpy, "RuinedCoveralls", "#343931", roughness=0.86),
             "pants": make_material(bpy, "CharredPants", "#292624", roughness=0.88),
             "leather": make_material(bpy, "HeavyBoots", "#211b17", roughness=0.74),
             "obsidian": make_material(bpy, "CharredObsidian", "#15171f", roughness=0.24, metallic=0.36),
@@ -1846,13 +1698,11 @@ def build_palette(bpy: Any, variant: str) -> dict[str, Any]:
     # "zombie-spitter"
     return {
         "flesh": make_material(bpy, "SpitterFlesh", "#5d6854", roughness=0.54),
-        "blood_dark": make_material(bpy, "ToxicBileDark", "#24301a", roughness=0.34),
-        "gore_wet": make_material(bpy, "AcidSlimeWet", "#496926", roughness=0.16),
+        "gore_wet": make_material(bpy, "AcidSlimeWet", "#3a541e", roughness=0.18),
         "bone": make_material(bpy, "StainedBone", "#b3b892", roughness=0.58),
         "cloth": make_material(bpy, "SlimyRags", "#36422d", roughness=0.82),
         "pants": make_material(bpy, "MuddyOlivePants", "#272f24", roughness=0.86),
         "leather": make_material(bpy, "SwampBoots", "#222119", roughness=0.72),
-        "obsidian": make_material(bpy, "ObsidianSludge", "#161c1a", roughness=0.22, metallic=0.34),
         "eye_glow": make_material(
             bpy,
             "AcidEyes",

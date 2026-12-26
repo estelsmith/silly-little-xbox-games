@@ -164,11 +164,17 @@ function sculptCraggyRockMesh(
   mesh.convertToFlatShadedMesh();
 }
 
+export interface ToxicWorldRendererOptions {
+  readonly deferBuild?: boolean;
+  readonly textures?: ToxicWorldTexturePack;
+  readonly skipHeavyBumps?: boolean;
+}
+
 export class ToxicWorldRenderer {
   private readonly scene: Scene;
   private readonly layout: WorldLayout;
   private readonly catalog: ToxicModelCatalog;
-  private readonly textures: ToxicWorldTexturePack;
+  private textures: ToxicWorldTexturePack | null = null;
 
   // Strictly <= 4 lights total (fxPointLight stays disabled when idle)
   private readonly ambientLight: HemisphericLight;
@@ -198,8 +204,8 @@ export class ToxicWorldRenderer {
   private readonly barrelRigs: BarrelRig[] = [];
   private readonly crateRigs: CrateRig[] = [];
   private readonly tendrilArchRigs: TendrilArchRig[] = [];
-  private readonly blastGate: BlastGateRig;
-  private readonly extraction: ExtractionRig;
+  private blastGate: BlastGateRig | null = null;
+  private extraction: ExtractionRig | null = null;
 
   private readonly fxColorExplosion = Color3.FromHexString("#FF7A14");
   private readonly fxColorEmp = Color3.FromHexString("#3DE8FF");
@@ -210,13 +216,18 @@ export class ToxicWorldRenderer {
   private readonly extractOutsideColor = Color3.FromHexString("#F59E20");
 
   private lastWorldRevision = -1;
+  private built = false;
   private disposed = false;
 
-  constructor(scene: Scene, layout: WorldLayout, catalog: ToxicModelCatalog) {
+  constructor(
+    scene: Scene,
+    layout: WorldLayout,
+    catalog: ToxicModelCatalog,
+    options?: ToxicWorldRendererOptions,
+  ) {
     this.scene = scene;
     this.layout = layout;
     this.catalog = catalog;
-    this.textures = createToxicWorldTextures(scene);
 
     // Cold overcast Pacific Northwest twilight mist & clearColor (Refs 03/05/08 silhouettes)
     scene.clearColor = new Color4(0.09, 0.14, 0.2, 1);
@@ -255,6 +266,29 @@ export class ToxicWorldRenderer {
     this.worldRoot = new TransformNode("toxic-world-root", scene);
     this.ownedNodes.push(this.worldRoot);
 
+    if (options?.deferBuild !== true) {
+      const textures =
+        options?.textures ??
+        createToxicWorldTextures(
+          scene,
+          options?.skipHeavyBumps !== undefined
+            ? { skipHeavyBumps: options.skipHeavyBumps }
+            : undefined,
+        );
+      this.buildWithTextures(textures);
+    }
+  }
+
+  buildWithTextures(textures: ToxicWorldTexturePack): void {
+    if (this.disposed) {
+      textures.dispose();
+      return;
+    }
+    if (this.built) {
+      return;
+    }
+
+    this.textures = textures;
     this.buildSkyAndTerrain();
     this.buildMudZonesAndPads();
     this.buildPerimeterCliffs();
@@ -266,6 +300,7 @@ export class ToxicWorldRenderer {
     this.buildBarrels();
     this.buildCrates();
     this.extraction = this.buildExtractionBeacon();
+    this.built = true;
 
     this.rebuildFromModels();
   }
@@ -408,10 +443,42 @@ export class ToxicWorldRenderer {
     return mesh;
   }
 
+  private mergeStaticGroup(name: string, meshes: Mesh[], material: StandardMaterial): void {
+    if (meshes.length === 0) {
+      return;
+    }
+    if (meshes.length === 1) {
+      const single = meshes[0];
+      if (single) {
+        single.material = material;
+        freezeMesh(single);
+        this.ownedMeshes.push(single);
+      }
+      return;
+    }
+    for (const mesh of meshes) {
+      mesh.computeWorldMatrix(true);
+    }
+    const merged = Mesh.MergeMeshes(meshes, true, true, undefined, false, false);
+    if (merged) {
+      merged.name = name;
+      merged.parent = this.worldRoot;
+      merged.material = material;
+      freezeMesh(merged);
+      this.ownedMeshes.push(merged);
+    } else {
+      for (const mesh of meshes) {
+        mesh.material = material;
+        freezeMesh(mesh);
+        this.ownedMeshes.push(mesh);
+      }
+    }
+  }
+
   private buildSkyAndTerrain(): void {
     // Inverted stormy twilight sky dome with multi-stop clouds, moon glow & distant horizon ridge
     const skyMat = this.makeEmissiveMat("toxic-sky-dome-mat", "#223244", {
-      emissiveTexture: this.textures.skyDiffuse,
+      emissiveTexture: this.textures?.skyDiffuse ?? null,
       backFaceCulling: false,
     });
     const skyDome = CreateSphere("toxic-sky-dome", { diameter: 360, segments: 18 }, this.scene);
@@ -438,10 +505,10 @@ export class ToxicWorldRenderer {
     freezeMesh(horizonBand);
     this.ownedMeshes.push(horizonBand);
 
-    // Unindexed frozen valley ground with procedural wet soil/gravel/moss texture & normal map
+    // Unindexed frozen valley ground with procedural wet soil/gravel/moss texture & optional normal map
     const groundMat = this.makeLitMat("toxic-ground-mat", "#322921", {
-      diffuseTexture: this.textures.terrainDiffuse,
-      bumpTexture: this.textures.terrainBump,
+      diffuseTexture: this.textures?.terrainDiffuse ?? null,
+      bumpTexture: this.textures?.terrainBump ?? null,
       bumpLevel: 0.85,
       specularHex: "#4E616E",
       specularPower: 26,
@@ -461,21 +528,21 @@ export class ToxicWorldRenderer {
 
   private buildMudZonesAndPads(): void {
     const concreteMat = this.makeLitMat("toxic-concrete-mat", "#46505C", {
-      diffuseTexture: this.textures.concreteDiffuse,
+      diffuseTexture: this.textures?.concreteDiffuse ?? null,
       specular: 0.18,
       specularPower: 28,
       maxLights: 3,
     });
     const roadMat = this.makeLitMat("toxic-road-mat", "#3A3129", {
-      diffuseTexture: this.textures.roadDiffuse,
-      bumpTexture: this.textures.roadBump,
+      diffuseTexture: this.textures?.roadDiffuse ?? null,
+      bumpTexture: this.textures?.roadBump ?? null,
       bumpLevel: 0.9,
       specularHex: "#556A78",
       specularPower: 36,
       maxLights: 3,
     });
     const stripeMat = this.makeLitMat("toxic-stripe-mat", "#D9A438", {
-      diffuseTexture: this.textures.gateHazardDiffuse,
+      diffuseTexture: this.textures?.gateHazardDiffuse ?? null,
       emissiveHex: "#362506",
       specular: 0.18,
       maxLights: 2,
@@ -494,6 +561,7 @@ export class ToxicWorldRenderer {
     this.ownedMeshes.push(outpostPad);
 
     // Outpost hazard bay stripes framing Maverick parking spot
+    const stripeMeshes: Mesh[] = [];
     for (const sx of [-1, 1]) {
       const stripe = CreateBox(
         `outpost-bay-stripe-${String(sx)}`,
@@ -507,9 +575,7 @@ export class ToxicWorldRenderer {
         this.layout.maverickSpawn.z,
       );
       stripe.rotation.y = this.layout.maverickSpawn.yaw;
-      stripe.material = stripeMat;
-      freezeMesh(stripe);
-      this.ownedMeshes.push(stripe);
+      stripeMeshes.push(stripe);
     }
 
     // Northbound churned mud & gravel road spine connecting Outpost -> Blast Gate -> Drill Site -> Crater
@@ -523,6 +589,7 @@ export class ToxicWorldRenderer {
       { x: 0, z: 12, w: 16, d: 34 },
       { x: 0, z: 46, w: 12, d: 36 },
     ];
+    const roadMeshes: Mesh[] = [];
     for (let i = 0; i < roadSegments.length; i += 1) {
       const seg = roadSegments[i];
       if (!seg) continue;
@@ -533,21 +600,20 @@ export class ToxicWorldRenderer {
       );
       road.parent = this.worldRoot;
       road.position.set(seg.x, 0.012, seg.z);
-      road.material = roadMat;
-      freezeMesh(road);
-      this.ownedMeshes.push(road);
+      roadMeshes.push(road);
     }
+    this.mergeStaticGroup("static-valley-roads", roadMeshes, roadMat);
 
     // Organic wet Pacific Northwest Toxic Mud Bogs (glossy dark oil-slicked mud + natural bank transitions)
     const mudBankMat = this.makeLitMat("toxic-mud-bank-mat", "#261E18", {
-      diffuseTexture: this.textures.mudBankDiffuse,
+      diffuseTexture: this.textures?.mudBankDiffuse ?? null,
       specularHex: "#495C69",
       specularPower: 30,
       maxLights: 3,
     });
     const mudSludgeMat = this.makeLitMat("toxic-mud-sludge-mat", "#161B20", {
-      diffuseTexture: this.textures.mudSludgeDiffuse,
-      bumpTexture: this.textures.mudSludgeBump,
+      diffuseTexture: this.textures?.mudSludgeDiffuse ?? null,
+      bumpTexture: this.textures?.mudSludgeBump ?? null,
       bumpLevel: 1.0,
       specularHex: "#82ACC4",
       specularPower: 86,
@@ -562,6 +628,10 @@ export class ToxicWorldRenderer {
       maxLights: 3,
     });
 
+    const mudBankMeshes: Mesh[] = [];
+    const mudSludgeMeshes: Mesh[] = [];
+    const mudPuddleMeshes: Mesh[] = [];
+
     const mudRng = createRng(9901);
     for (const zone of this.layout.mudZones) {
       // Soft wet churned mud-bank apron (replaces flat neon ring with grounded shoreline transition)
@@ -570,9 +640,7 @@ export class ToxicWorldRenderer {
       bank.rotation.x = Math.PI * 0.5;
       bank.position.set(zone.x, 0.022, zone.z);
       bank.scaling.set(zone.radiusX * 1.08, zone.radiusZ * 1.08, 1);
-      bank.material = mudBankMat;
-      freezeMesh(bank);
-      this.ownedMeshes.push(bank);
+      mudBankMeshes.push(bank);
 
       // Irregular secondary organic mud-bank spillout lobes so bogs break away from perfect ovals
       for (let lobe = 0; lobe < 3; lobe += 1) {
@@ -594,9 +662,7 @@ export class ToxicWorldRenderer {
           zone.radiusZ * (0.48 + mudRng() * 0.16),
           1,
         );
-        lobeMesh.material = mudBankMat;
-        freezeMesh(lobeMesh);
-        this.ownedMeshes.push(lobeMesh);
+        mudBankMeshes.push(lobeMesh);
       }
 
       // Main glossy swirled toxic sludge basin
@@ -609,9 +675,7 @@ export class ToxicWorldRenderer {
       sludge.rotation.x = Math.PI * 0.5;
       sludge.position.set(zone.x, 0.036, zone.z);
       sludge.scaling.set(zone.radiusX * 0.96, zone.radiusZ * 0.96, 1);
-      sludge.material = mudSludgeMat;
-      freezeMesh(sludge);
-      this.ownedMeshes.push(sludge);
+      mudSludgeMeshes.push(sludge);
 
       // Glistening standing swamp water puddles catching cool moonlight reflections (Ref 08!)
       for (let p = 0; p < 3; p += 1) {
@@ -634,9 +698,7 @@ export class ToxicWorldRenderer {
           zone.radiusZ * (0.2 + mudRng() * 0.14),
           1,
         );
-        puddle.material = puddleMat;
-        freezeMesh(puddle);
-        this.ownedMeshes.push(puddle);
+        mudPuddleMeshes.push(puddle);
       }
     }
 
@@ -645,9 +707,11 @@ export class ToxicWorldRenderer {
     craterBase.parent = this.worldRoot;
     craterBase.rotation.x = Math.PI * 0.5;
     craterBase.position.set(0, 0.026, 60);
-    craterBase.material = mudSludgeMat;
-    freezeMesh(craterBase);
-    this.ownedMeshes.push(craterBase);
+    mudSludgeMeshes.push(craterBase);
+
+    this.mergeStaticGroup("static-mud-banks", mudBankMeshes, mudBankMat);
+    this.mergeStaticGroup("static-mud-sludge", mudSludgeMeshes, mudSludgeMat);
+    this.mergeStaticGroup("static-mud-puddles", mudPuddleMeshes, puddleMat);
 
     const fissureMat = this.makeEmissiveMat("toxic-fissure-mat", "#36C952", { alpha: 0.54 });
     const fissureRimMat = this.makeLitMat("toxic-fissure-rim-mat", "#13171B", {
@@ -670,6 +734,8 @@ export class ToxicWorldRenderer {
       { x: -6.5, z: 48.5, len: 5.8, yaw: 0.2 },
       { x: 6.5, z: 48.5, len: 5.8, yaw: -0.2 },
     ];
+    const fissureRimMeshes: Mesh[] = [];
+    const fissureMeshes: Mesh[] = [];
     for (let i = 0; i < fissureSpecs.length; i += 1) {
       const f = fissureSpecs[i];
       if (!f) continue;
@@ -682,9 +748,7 @@ export class ToxicWorldRenderer {
       rim.parent = this.worldRoot;
       rim.position.set(f.x, 0.034, f.z);
       rim.rotation.y = f.yaw;
-      rim.material = fissureRimMat;
-      freezeMesh(rim);
-      this.ownedMeshes.push(rim);
+      fissureRimMeshes.push(rim);
 
       const fissure = CreateBox(
         `sludge-fissure-${String(i)}`,
@@ -694,14 +758,14 @@ export class ToxicWorldRenderer {
       fissure.parent = this.worldRoot;
       fissure.position.set(f.x, 0.04, f.z);
       fissure.rotation.y = f.yaw;
-      fissure.material = fissureMat;
-      freezeMesh(fissure);
-      this.ownedMeshes.push(fissure);
+      fissureMeshes.push(fissure);
     }
+    this.mergeStaticGroup("static-fissure-rims", fissureRimMeshes, fissureRimMat);
+    this.mergeStaticGroup("static-fissures", fissureMeshes, fissureMat);
 
     // Extraction Helipad concrete disc with weathered painted yellow "H" & perimeter rings
     const helipadMat = this.makeLitMat("extraction-helipad-mat", "#46505C", {
-      diffuseTexture: this.textures.helipadDiffuse,
+      diffuseTexture: this.textures?.helipadDiffuse ?? null,
       specular: 0.16,
       specularPower: 26,
       maxLights: 3,
@@ -719,7 +783,7 @@ export class ToxicWorldRenderer {
     this.ownedMeshes.push(helipad);
 
     // Fallback painted "H" bars only when procedural canvas texture is unavailable (NullEngine)
-    if (!this.textures.helipadDiffuse) {
+    if (!this.textures?.helipadDiffuse) {
       const hBars: readonly {
         readonly ox: number;
         readonly oz: number;
@@ -740,18 +804,16 @@ export class ToxicWorldRenderer {
         );
         bar.parent = this.worldRoot;
         bar.position.set(ex + b.ox, 0.06, ez + b.oz);
-        bar.material = stripeMat;
-        freezeMesh(bar);
-        this.ownedMeshes.push(bar);
+        stripeMeshes.push(bar);
       }
     }
+    this.mergeStaticGroup("static-pad-stripes", stripeMeshes, stripeMat);
   }
 
   private buildPerimeterCliffs(): void {
+    // Distant perimeter crags omit bumpTexture to eliminate unnecessary fragment-shader tangent-space math
     const cliffMat = this.makeLitMat("toxic-cliff-mat", "#28323D", {
-      diffuseTexture: this.textures.cliffDiffuse,
-      bumpTexture: this.textures.cliffBump,
-      bumpLevel: 1.0,
+      diffuseTexture: this.textures?.cliffDiffuse ?? null,
       specularHex: "#4D6274",
       specularPower: 32,
       maxLights: 2,
@@ -901,12 +963,12 @@ export class ToxicWorldRenderer {
 
   private buildStaticColliders(): void {
     const wallMat = this.makeLitMat("toxic-wall-mat", "#495461", {
-      diffuseTexture: this.textures.wallDiffuse,
+      diffuseTexture: this.textures?.wallDiffuse ?? null,
       specular: 0.16,
       maxLights: 2,
     });
     const buildingMat = this.makeLitMat("toxic-building-mat", "#3B4652", {
-      diffuseTexture: this.textures.buildingDiffuse,
+      diffuseTexture: this.textures?.buildingDiffuse ?? null,
       specular: 0.22,
       maxLights: 3,
     });
@@ -915,7 +977,7 @@ export class ToxicWorldRenderer {
       maxLights: 2,
     });
     const concretePlinthMat = this.makeLitMat("toxic-plinth-mat", "#3D4650", {
-      diffuseTexture: this.textures.concreteDiffuse,
+      diffuseTexture: this.textures?.concreteDiffuse ?? null,
       specular: 0.14,
       maxLights: 2,
     });
@@ -926,23 +988,21 @@ export class ToxicWorldRenderer {
       maxLights: 2,
     });
     const barrierMat = this.makeLitMat("toxic-barrier-mat", "#5B6673", {
-      diffuseTexture: this.textures.barrierDiffuse,
+      diffuseTexture: this.textures?.barrierDiffuse ?? null,
       specular: 0.15,
       maxLights: 2,
     });
     const hazardOrangeMat = this.makeEmissiveMat("toxic-reflector-orange", "#FF6B1A");
     const beaconAmberMat = this.makeEmissiveMat("toxic-building-amber", "#F59E20");
 
-    // Shared instanced wall pilaster buttress prototype
-    const pilasterProto = CreateBox(
-      "wall-pilaster-proto",
-      { width: 0.9, height: 1, depth: 3.3 },
-      this.scene,
-    );
-    pilasterProto.material = steelTrimMat;
-    pilasterProto.isVisible = false;
-    pilasterProto.isPickable = false;
-    this.ownedMeshes.push(pilasterProto);
+    const wallMeshes: Mesh[] = [];
+    const buildingMeshes: Mesh[] = [];
+    const steelTrimMeshes: Mesh[] = [];
+    const concretePlinthMeshes: Mesh[] = [];
+    const windowGrateMeshes: Mesh[] = [];
+    const barrierMeshes: Mesh[] = [];
+    const hazardOrangeMeshes: Mesh[] = [];
+    const beaconAmberMeshes: Mesh[] = [];
 
     for (const box of this.layout.colliders) {
       if (box.kind === "blast-gate") {
@@ -960,10 +1020,13 @@ export class ToxicWorldRenderer {
       );
       mesh.parent = this.worldRoot;
       mesh.position.set(cx, box.height * 0.5, cz);
-      mesh.material =
-        box.kind === "wall" ? wallMat : box.kind === "building" ? buildingMat : barrierMat;
-      freezeMesh(mesh);
-      this.ownedMeshes.push(mesh);
+      if (box.kind === "wall") {
+        wallMeshes.push(mesh);
+      } else if (box.kind === "building") {
+        buildingMeshes.push(mesh);
+      } else {
+        barrierMeshes.push(mesh);
+      }
 
       if (box.kind === "wall") {
         // Steel top coping cap
@@ -974,20 +1037,18 @@ export class ToxicWorldRenderer {
         );
         cap.parent = this.worldRoot;
         cap.position.set(cx, box.height + 0.16, cz);
-        cap.material = steelTrimMat;
-        freezeMesh(cap);
-        this.ownedMeshes.push(cap);
+        steelTrimMeshes.push(cap);
 
         // Reinforced vertical structural buttresses every 14m along perimeter walls
         for (let px = box.minX + 4; px <= box.maxX - 4; px += 14) {
-          const pilaster = pilasterProto.createInstance(
+          const pilaster = CreateBox(
             `wall-pil-${box.id}-${String(Math.round(px))}`,
+            { width: 0.9, height: box.height + 0.2, depth: 3.3 },
+            this.scene,
           );
           pilaster.parent = this.worldRoot;
           pilaster.position.set(px, box.height * 0.5, cz);
-          pilaster.scaling.set(1, box.height + 0.2, 1);
-          freezeMesh(pilaster);
-          this.ownedMeshes.push(pilaster);
+          steelTrimMeshes.push(pilaster);
         }
 
         // Security angled parapet rail along top of wall
@@ -998,9 +1059,7 @@ export class ToxicWorldRenderer {
         );
         rail.parent = this.worldRoot;
         rail.position.set(cx, box.height + 0.72, cz - d * 0.45);
-        rail.material = steelTrimMat;
-        freezeMesh(rail);
-        this.ownedMeshes.push(rail);
+        steelTrimMeshes.push(rail);
       } else if (box.kind === "building") {
         // Concrete foundation plinth
         const plinth = CreateBox(
@@ -1010,9 +1069,7 @@ export class ToxicWorldRenderer {
         );
         plinth.parent = this.worldRoot;
         plinth.position.set(cx, 0.25, cz);
-        plinth.material = concretePlinthMat;
-        freezeMesh(plinth);
-        this.ownedMeshes.push(plinth);
+        concretePlinthMeshes.push(plinth);
 
         // 4 corner steel I-beam buttresses
         for (const sx of [-1, 1]) {
@@ -1028,9 +1085,7 @@ export class ToxicWorldRenderer {
               box.height * 0.5,
               cz + sz * (d * 0.5 + 0.08),
             );
-            col.material = steelTrimMat;
-            freezeMesh(col);
-            this.ownedMeshes.push(col);
+            steelTrimMeshes.push(col);
           }
         }
 
@@ -1044,9 +1099,7 @@ export class ToxicWorldRenderer {
             );
             frame.parent = this.worldRoot;
             frame.position.set(cx + wx, box.height * 0.64, cz + sz * (d * 0.5 + 0.04));
-            frame.material = windowGrateMat;
-            freezeMesh(frame);
-            this.ownedMeshes.push(frame);
+            windowGrateMeshes.push(frame);
           }
         }
 
@@ -1060,9 +1113,7 @@ export class ToxicWorldRenderer {
         awning.parent = this.worldRoot;
         awning.position.set(cx + roadDir * (w * 0.5 + 0.68), 2.75, cz);
         awning.rotation.z = -roadDir * 0.24;
-        awning.material = steelTrimMat;
-        freezeMesh(awning);
-        this.ownedMeshes.push(awning);
+        steelTrimMeshes.push(awning);
 
         // Roof cornice
         const roof = CreateBox(
@@ -1072,9 +1123,7 @@ export class ToxicWorldRenderer {
         );
         roof.parent = this.worldRoot;
         roof.position.set(cx, box.height + 0.18, cz);
-        roof.material = steelTrimMat;
-        freezeMesh(roof);
-        this.ownedMeshes.push(roof);
+        steelTrimMeshes.push(roof);
 
         // Rooftop industrial HVAC chiller box + twin exhaust stacks
         const hvac = CreateBox(
@@ -1084,9 +1133,7 @@ export class ToxicWorldRenderer {
         );
         hvac.parent = this.worldRoot;
         hvac.position.set(cx - w * 0.18, box.height + 0.88, cz + d * 0.15);
-        hvac.material = buildingMat;
-        freezeMesh(hvac);
-        this.ownedMeshes.push(hvac);
+        buildingMeshes.push(hvac);
 
         for (const vx of [0.22, 0.32]) {
           const vent = CreateCylinder(
@@ -1096,9 +1143,7 @@ export class ToxicWorldRenderer {
           );
           vent.parent = this.worldRoot;
           vent.position.set(cx + w * vx, box.height + 0.9, cz - d * 0.22);
-          vent.material = steelTrimMat;
-          freezeMesh(vent);
-          this.ownedMeshes.push(vent);
+          steelTrimMeshes.push(vent);
         }
 
         // Amber aviation warning beacon on short rooftop mast
@@ -1109,9 +1154,7 @@ export class ToxicWorldRenderer {
         );
         mast.parent = this.worldRoot;
         mast.position.set(cx, box.height + 0.72, cz);
-        mast.material = steelTrimMat;
-        freezeMesh(mast);
-        this.ownedMeshes.push(mast);
+        steelTrimMeshes.push(mast);
 
         const lamp = CreateSphere(
           `bldg-lamp-${box.id}`,
@@ -1120,9 +1163,7 @@ export class ToxicWorldRenderer {
         );
         lamp.parent = this.worldRoot;
         lamp.position.set(cx, box.height + 1.18, cz);
-        lamp.material = beaconAmberMat;
-        freezeMesh(lamp);
-        this.ownedMeshes.push(lamp);
+        beaconAmberMeshes.push(lamp);
       } else {
         // Tapered Jersey barrier cap + high-contrast orange safety reflector strip
         const cap = CreateBox(
@@ -1132,9 +1173,7 @@ export class ToxicWorldRenderer {
         );
         cap.parent = this.worldRoot;
         cap.position.set(cx, box.height + 0.08, cz);
-        cap.material = barrierMat;
-        freezeMesh(cap);
-        this.ownedMeshes.push(cap);
+        barrierMeshes.push(cap);
 
         const strip = CreateBox(
           `barrier-strip-${box.id}`,
@@ -1143,11 +1182,18 @@ export class ToxicWorldRenderer {
         );
         strip.parent = this.worldRoot;
         strip.position.set(cx, box.height * 0.76, cz);
-        strip.material = hazardOrangeMat;
-        freezeMesh(strip);
-        this.ownedMeshes.push(strip);
+        hazardOrangeMeshes.push(strip);
       }
     }
+
+    this.mergeStaticGroup("static-colliders-walls", wallMeshes, wallMat);
+    this.mergeStaticGroup("static-colliders-buildings", buildingMeshes, buildingMat);
+    this.mergeStaticGroup("static-colliders-steel-trim", steelTrimMeshes, steelTrimMat);
+    this.mergeStaticGroup("static-colliders-plinths", concretePlinthMeshes, concretePlinthMat);
+    this.mergeStaticGroup("static-colliders-windows", windowGrateMeshes, windowGrateMat);
+    this.mergeStaticGroup("static-colliders-barriers", barrierMeshes, barrierMat);
+    this.mergeStaticGroup("static-colliders-hazard-orange", hazardOrangeMeshes, hazardOrangeMat);
+    this.mergeStaticGroup("static-colliders-beacons-amber", beaconAmberMeshes, beaconAmberMat);
   }
 
   private buildPropsAndPylons(): void {
@@ -1160,25 +1206,24 @@ export class ToxicWorldRenderer {
       maxLights: 2,
     });
     const concreteBaseMat = this.makeLitMat("toxic-prop-concrete", "#48515C", {
-      diffuseTexture: this.textures.concreteDiffuse,
+      diffuseTexture: this.textures?.concreteDiffuse ?? null,
       specular: 0.14,
       maxLights: 2,
     });
     const woodMat = this.makeLitMat("toxic-prop-wood", "#4F3F30", {
-      diffuseTexture: this.textures.woodDiffuse,
+      diffuseTexture: this.textures?.woodDiffuse ?? null,
       specular: 0.14,
       maxLights: 2,
     });
     const woodDarkMat = this.makeLitMat("toxic-prop-wood-dark", "#2E241B", {
-      diffuseTexture: this.textures.woodDiffuse,
+      diffuseTexture: this.textures?.woodDiffuse ?? null,
       textureTintHex: "#A89B8E",
       specular: 0.12,
       maxLights: 2,
     });
+    // Fallback tendril arch omits bumpTexture for lean fragment cost before .glb swap
     const tendrilMat = this.makeLitMat("fb-arch-obsidian", "#232B32", {
-      diffuseTexture: this.textures.cliffDiffuse,
-      bumpTexture: this.textures.cliffBump,
-      bumpLevel: 0.8,
+      diffuseTexture: this.textures?.cliffDiffuse ?? null,
       textureTintHex: "#7A8996",
       specularHex: "#557282",
       specularPower: 42,
@@ -1380,6 +1425,10 @@ export class ToxicWorldRenderer {
     freezeNode(root);
     this.ownedNodes.push(root);
 
+    const steelMeshes: Mesh[] = [];
+    const darkMeshes: Mesh[] = [];
+    const lampMeshes: Mesh[] = [];
+
     // Concrete base plinth + electrical control junction box
     const plinth = CreateBox(
       `fl-plinth-${prop.id}`,
@@ -1399,9 +1448,7 @@ export class ToxicWorldRenderer {
     );
     jbox.parent = root;
     jbox.position.set(0, 1.55, 0.36);
-    jbox.material = darkMat;
-    freezeMesh(jbox);
-    this.ownedMeshes.push(jbox);
+    darkMeshes.push(jbox);
 
     // Tapered 4-leg truss lattice mast
     const baseHalf = 0.34;
@@ -1424,6 +1471,8 @@ export class ToxicWorldRenderer {
         0.075,
         steelMat,
         root,
+        false,
+        steelMeshes,
       );
     }
 
@@ -1439,9 +1488,7 @@ export class ToxicWorldRenderer {
       );
       collar.parent = root;
       collar.position.y = y;
-      collar.material = darkMat;
-      freezeMesh(collar);
-      this.ownedMeshes.push(collar);
+      darkMeshes.push(collar);
     }
 
     // Cross-arm lamp gantry bar
@@ -1452,9 +1499,7 @@ export class ToxicWorldRenderer {
     );
     crossArm.parent = root;
     crossArm.position.set(0, 8.48, 0.12);
-    crossArm.material = darkMat;
-    freezeMesh(crossArm);
-    this.ownedMeshes.push(crossArm);
+    darkMeshes.push(crossArm);
 
     // Dual angled stadium floodlight lamp banks
     for (const sx of [-0.68, 0.68]) {
@@ -1467,9 +1512,7 @@ export class ToxicWorldRenderer {
       housing.position.set(sx, 8.38, 0.34);
       housing.rotation.x = 0.46;
       housing.rotation.y = sx * 0.12;
-      housing.material = darkMat;
-      freezeMesh(housing);
-      this.ownedMeshes.push(housing);
+      darkMeshes.push(housing);
 
       const lens = CreateBox(
         `fl-lens-${prop.id}-${String(sx)}`,
@@ -1480,10 +1523,12 @@ export class ToxicWorldRenderer {
       lens.position.set(sx, 8.29, 0.55);
       lens.rotation.x = 0.46;
       lens.rotation.y = sx * 0.12;
-      lens.material = lampMat;
-      freezeMesh(lens);
-      this.ownedMeshes.push(lens);
+      lampMeshes.push(lens);
     }
+
+    this.mergeStaticGroup(`fl-steel-${prop.id}`, steelMeshes, steelMat);
+    this.mergeStaticGroup(`fl-dark-${prop.id}`, darkMeshes, darkMat);
+    this.mergeStaticGroup(`fl-lamps-${prop.id}`, lampMeshes, lampMat);
 
     // Soft dual-layer atmospheric volumetric light cones (no harsh solid wall edge)
     const coneOuter = CreateCylinder(
@@ -1525,6 +1570,9 @@ export class ToxicWorldRenderer {
     freezeNode(root);
     this.ownedNodes.push(root);
 
+    const steelMeshes: Mesh[] = [];
+    const darkMeshes: Mesh[] = [];
+
     // Concrete anchor footings
     const basePad = CreateBox(
       `tower-base-${prop.id}`,
@@ -1557,6 +1605,8 @@ export class ToxicWorldRenderer {
         0.13,
         steelMat,
         root,
+        false,
+        steelMeshes,
       );
     }
 
@@ -1582,6 +1632,8 @@ export class ToxicWorldRenderer {
           0.08,
           darkMat,
           root,
+          false,
+          darkMeshes,
         );
         // Diagonal brace
         this.addStrut(
@@ -1591,6 +1643,8 @@ export class ToxicWorldRenderer {
           0.065,
           darkMat,
           root,
+          false,
+          darkMeshes,
         );
       }
     }
@@ -1603,9 +1657,7 @@ export class ToxicWorldRenderer {
     );
     catwalk.parent = root;
     catwalk.position.y = 9.4;
-    catwalk.material = darkMat;
-    freezeMesh(catwalk);
-    this.ownedMeshes.push(catwalk);
+    darkMeshes.push(catwalk);
 
     // Microwave comms dish + antenna whip spire
     const dish = CreateCylinder(
@@ -1616,9 +1668,7 @@ export class ToxicWorldRenderer {
     dish.parent = root;
     dish.position.set(0.95, 12.3, 0.72);
     dish.rotation.x = 1.25;
-    dish.material = darkMat;
-    freezeMesh(dish);
-    this.ownedMeshes.push(dish);
+    darkMeshes.push(dish);
 
     const spire = CreateCylinder(
       `tower-spire-${prop.id}`,
@@ -1627,9 +1677,10 @@ export class ToxicWorldRenderer {
     );
     spire.parent = root;
     spire.position.y = towerH + 1.25;
-    spire.material = steelMat;
-    freezeMesh(spire);
-    this.ownedMeshes.push(spire);
+    steelMeshes.push(spire);
+
+    this.mergeStaticGroup(`tower-steel-${prop.id}`, steelMeshes, steelMat);
+    this.mergeStaticGroup(`tower-dark-${prop.id}`, darkMeshes, darkMat);
 
     const beacon = CreateSphere(
       `tower-beacon-${prop.id}`,
@@ -1656,6 +1707,9 @@ export class ToxicWorldRenderer {
     freezeNode(root);
     this.ownedNodes.push(root);
 
+    const woodDarkMeshes: Mesh[] = [];
+    const ironMeshes: Mesh[] = [];
+
     // Twin heavy longitudinal timber stringer beams beneath deck
     for (const sx of [-1.25, 1.25]) {
       const stringer = CreateBox(
@@ -1665,9 +1719,7 @@ export class ToxicWorldRenderer {
       );
       stringer.parent = root;
       stringer.position.set(sx, 0.4, 0);
-      stringer.material = woodDarkMat;
-      freezeMesh(stringer);
-      this.ownedMeshes.push(stringer);
+      woodDarkMeshes.push(stringer);
     }
 
     // 18 individual weathered wooden deck planks with subtle organic swamp warp/gaps (Ref 08!)
@@ -1725,6 +1777,8 @@ export class ToxicWorldRenderer {
           0.11,
           woodDarkMat,
           root,
+          false,
+          woodDarkMeshes,
         );
       }
     }
@@ -1739,11 +1793,12 @@ export class ToxicWorldRenderer {
         );
         bollard.parent = root;
         bollard.position.set(sx, 0.76, sz);
-        bollard.material = ironMat;
-        freezeMesh(bollard);
-        this.ownedMeshes.push(bollard);
+        ironMeshes.push(bollard);
       }
     }
+
+    this.mergeStaticGroup(`pier-timber-${prop.id}`, woodDarkMeshes, woodDarkMat);
+    this.mergeStaticGroup(`pier-iron-${prop.id}`, ironMeshes, ironMat);
   }
 
   private buildDrillRig(
@@ -1760,6 +1815,9 @@ export class ToxicWorldRenderer {
     root.scaling.set(prop.scale, prop.scale, prop.scale);
     freezeNode(root);
     this.ownedNodes.push(root);
+
+    const steelMeshes: Mesh[] = [];
+    const darkMeshes: Mesh[] = [];
 
     // Industrial steel deck foundation plinth
     const deck = CreateBox(
@@ -1793,6 +1851,8 @@ export class ToxicWorldRenderer {
         0.18,
         steelMat,
         root,
+        false,
+        steelMeshes,
       );
     }
 
@@ -1816,6 +1876,8 @@ export class ToxicWorldRenderer {
           0.11,
           darkMat,
           root,
+          false,
+          darkMeshes,
         );
         this.addStrut(
           `drill-d-${prop.id}-${String(t)}-${String(side)}`,
@@ -1824,6 +1886,8 @@ export class ToxicWorldRenderer {
           0.09,
           darkMat,
           root,
+          false,
+          darkMeshes,
         );
       }
     }
@@ -1836,9 +1900,7 @@ export class ToxicWorldRenderer {
     );
     catwalk.parent = root;
     catwalk.position.y = 7.2;
-    catwalk.material = darkMat;
-    freezeMesh(catwalk);
-    this.ownedMeshes.push(catwalk);
+    darkMeshes.push(catwalk);
 
     const crown = CreateBox(
       `drill-crown-${prop.id}`,
@@ -1847,9 +1909,7 @@ export class ToxicWorldRenderer {
     );
     crown.parent = root;
     crown.position.y = derrickH + 0.15;
-    crown.material = steelMat;
-    freezeMesh(crown);
-    this.ownedMeshes.push(crown);
+    steelMeshes.push(crown);
 
     // Central rotary drill pipe & Kelly drive motor block
     const pipe = CreateCylinder(
@@ -1859,9 +1919,7 @@ export class ToxicWorldRenderer {
     );
     pipe.parent = root;
     pipe.position.y = 6.8;
-    pipe.material = darkMat;
-    freezeMesh(pipe);
-    this.ownedMeshes.push(pipe);
+    darkMeshes.push(pipe);
 
     const motor = CreateBox(
       `drill-motor-${prop.id}`,
@@ -1870,9 +1928,10 @@ export class ToxicWorldRenderer {
     );
     motor.parent = root;
     motor.position.y = 1.4;
-    motor.material = darkMat;
-    freezeMesh(motor);
-    this.ownedMeshes.push(motor);
+    darkMeshes.push(motor);
+
+    this.mergeStaticGroup(`drill-steel-${prop.id}`, steelMeshes, steelMat);
+    this.mergeStaticGroup(`drill-dark-${prop.id}`, darkMeshes, darkMat);
 
     const beacon = CreateSphere(
       `drill-beacon-${prop.id}`,
@@ -2028,23 +2087,23 @@ export class ToxicWorldRenderer {
       return false;
     };
 
-    // 1. Crossed-blade Marsh Reed & Cattail Prototype (Ref 08!)
+    // 1. Crossed-blade Marsh Reed & Cattail Prototype (Ref 08! 2 crossed quads to trim alpha overdraw)
     const reedMat = this.makeLitMat("toxic-marsh-reed-mat", "#36462B", {
-      diffuseTexture: this.textures.reedDiffuse,
+      diffuseTexture: this.textures?.reedDiffuse ?? null,
       alphaCutOff: 0.4,
       backFaceCulling: false,
       specular: 0.08,
       maxLights: 2,
     });
     const reedPlanes: Mesh[] = [];
-    for (let i = 0; i < 3; i += 1) {
+    for (let i = 0; i < 2; i += 1) {
       const plane = CreatePlane(
         `reed-blade-part-${String(i)}`,
         { width: 1.55, height: 1.95 },
         this.scene,
       );
       plane.position.y = 0.94;
-      plane.rotation.y = (i * Math.PI) / 3;
+      plane.rotation.y = i * Math.PI * 0.5;
       plane.computeWorldMatrix(true);
       reedPlanes.push(plane);
     }
@@ -2070,9 +2129,9 @@ export class ToxicWorldRenderer {
         reedIdx += 1;
       };
 
-      // Ring each mud bog's organic perimeter with lush marsh reed clusters
+      // Ring each mud bog's organic perimeter with marsh reed clusters (trimmed for low overdraw)
       for (const zone of this.layout.mudZones) {
-        const count = 34;
+        const count = 22;
         for (let i = 0; i < count; i += 1) {
           const ang = (i / count) * Math.PI * 2 + (rng() - 0.5) * 0.14;
           const rFrac = 0.86 + rng() * 0.3;
@@ -2080,7 +2139,7 @@ export class ToxicWorldRenderer {
           const rz = zone.z + Math.sin(ang) * zone.radiusZ * rFrac;
           placeReed(rx, rz, 0.72 + rng() * 0.65, 0.8 + rng() * 0.55);
           // Occasional paired clump for organic Ref 08 swamp thickness
-          if (rng() > 0.55) {
+          if (rng() > 0.75) {
             placeReed(
               rx + (rng() - 0.5) * 2.4,
               rz + (rng() - 0.5) * 2.4,
@@ -2102,7 +2161,7 @@ export class ToxicWorldRenderer {
 
     // 2. Crossed-blade Dead Pacific Northwest Scrub Grass Tufts along roadsides & cliffs
     const scrubMat = this.makeLitMat("toxic-scrub-grass-mat", "#49412A", {
-      diffuseTexture: this.textures.scrubDiffuse,
+      diffuseTexture: this.textures?.scrubDiffuse ?? null,
       alphaCutOff: 0.4,
       backFaceCulling: false,
       specular: 0.06,
@@ -2165,11 +2224,9 @@ export class ToxicWorldRenderer {
       }
     }
 
-    // 3. Instanced Moss-Crusted Wet Boulders & Fallen Logs (cosmetic scatter outside main driving lanes)
+    // 3. Instanced Moss-Crusted Wet Boulders & Fallen Logs (secondary scatter omits bumpTexture)
     const boulderMat = this.makeLitMat("toxic-boulder-mat", "#2B343E", {
-      diffuseTexture: this.textures.cliffDiffuse,
-      bumpTexture: this.textures.cliffBump,
-      bumpLevel: 0.9,
+      diffuseTexture: this.textures?.cliffDiffuse ?? null,
       specularHex: "#556A7A",
       specularPower: 34,
       maxLights: 2,
@@ -2197,7 +2254,7 @@ export class ToxicWorldRenderer {
     this.ownedMeshes.push(boulderB);
 
     const logMat = this.makeLitMat("toxic-fallen-log-mat", "#3D3125", {
-      diffuseTexture: this.textures.woodDiffuse,
+      diffuseTexture: this.textures?.woodDiffuse ?? null,
       specular: 0.12,
       maxLights: 2,
     });
@@ -2276,7 +2333,7 @@ export class ToxicWorldRenderer {
     const halfSpan = width * 0.5;
 
     const gateSteelMat = this.makeLitMat("blast-gate-steel", "#323A44", {
-      diffuseTexture: this.textures.gateDiffuse,
+      diffuseTexture: this.textures?.gateDiffuse ?? null,
       specular: 0.38,
       maxLights: 3,
     });
@@ -2290,12 +2347,12 @@ export class ToxicWorldRenderer {
       maxLights: 2,
     });
     const gatePylonMat = this.makeLitMat("blast-gate-pylon", "#434E5B", {
-      diffuseTexture: this.textures.wallDiffuse,
+      diffuseTexture: this.textures?.wallDiffuse ?? null,
       specular: 0.18,
       maxLights: 3,
     });
     const gateHazardMat = this.makeLitMat("blast-gate-hazard", "#E0A82E", {
-      diffuseTexture: this.textures.gateHazardDiffuse,
+      diffuseTexture: this.textures?.gateHazardDiffuse ?? null,
       emissiveHex: "#302104",
       specular: 0.24,
       maxLights: 3,
@@ -2514,7 +2571,7 @@ export class ToxicWorldRenderer {
       bucket: this.nestFallbackMaterials,
     });
     const craterMat = this.makeLitMat("nest-crater-mat", "#181B1F", {
-      diffuseTexture: this.textures.mudSludgeDiffuse,
+      diffuseTexture: this.textures?.mudSludgeDiffuse ?? null,
       specular: 0.18,
       maxLights: 2,
     });
@@ -2833,7 +2890,7 @@ export class ToxicWorldRenderer {
   }
 
   rebuildFromModels(): void {
-    if (this.disposed) {
+    if (this.disposed || !this.built) {
       return;
     }
 
@@ -2998,15 +3055,18 @@ export class ToxicWorldRenderer {
   }
 
   sync(sim: ToxicCommandoSimulation): void {
-    if (this.disposed) {
+    if (this.disposed || !this.built || !this.blastGate || !this.extraction) {
       return;
     }
 
+    const gate = this.blastGate;
+    const extraction = this.extraction;
+
     if (sim.worldRevision !== this.lastWorldRevision) {
       this.lastWorldRevision = sim.worldRevision;
-      this.blastGate.lastOpen = null;
-      this.extraction.lastVisible = null;
-      this.extraction.lastInside = null;
+      gate.lastOpen = null;
+      extraction.lastVisible = null;
+      extraction.lastInside = null;
       for (const nest of this.nestRigs) nest.lastDestroyed = null;
       for (const barrel of this.barrelRigs) barrel.lastExploded = null;
       for (const crate of this.crateRigs) crate.lastAvailable = null;
@@ -3079,7 +3139,6 @@ export class ToxicWorldRenderer {
     }
 
     // 3. Blast Gate (shakes & sparks while winched, parts open when breached)
-    const gate = this.blastGate;
     if (gate.lastOpen !== sim.blastGateOpen) {
       gate.lastOpen = sim.blastGateOpen;
       gate.statusMat.emissiveColor.copyFrom(
@@ -3168,21 +3227,21 @@ export class ToxicWorldRenderer {
 
     // 8. Extraction Helipad Ring, Flares & Sky Beacon
     const showExtraction = sim.stage === "extraction";
-    if (this.extraction.lastVisible !== showExtraction) {
-      this.extraction.lastVisible = showExtraction;
-      this.extraction.root.setEnabled(showExtraction);
+    if (extraction.lastVisible !== showExtraction) {
+      extraction.lastVisible = showExtraction;
+      extraction.root.setEnabled(showExtraction);
     }
     if (showExtraction) {
-      if (this.extraction.lastInside !== sim.extractionInside) {
-        this.extraction.lastInside = sim.extractionInside;
-        this.extraction.ringMat.emissiveColor.copyFrom(
+      if (extraction.lastInside !== sim.extractionInside) {
+        extraction.lastInside = sim.extractionInside;
+        extraction.ringMat.emissiveColor.copyFrom(
           sim.extractionInside ? this.extractInsideColor : this.extractOutsideColor,
         );
       }
       const beamPulse = 0.88 + Math.sin(t * 5.5) * 0.14;
-      this.extraction.beamMesh.scaling.set(beamPulse, 1, beamPulse);
-      for (let i = 0; i < this.extraction.flareMeshes.length; i += 1) {
-        const flare = this.extraction.flareMeshes[i];
+      extraction.beamMesh.scaling.set(beamPulse, 1, beamPulse);
+      for (let i = 0; i < extraction.flareMeshes.length; i += 1) {
+        const flare = extraction.flareMeshes[i];
         if (!flare) continue;
         const fy = 0.85 + Math.sin(t * 18 + i * 1.9) * 0.25;
         flare.scaling.set(1, fy, 1);
@@ -3266,7 +3325,10 @@ export class ToxicWorldRenderer {
     }
     this.ownedMaterials.length = 0;
 
-    this.textures.dispose();
+    this.textures?.dispose();
+    this.textures = null;
+    this.blastGate = null;
+    this.extraction = null;
 
     this.ambientLight.dispose();
     this.moonLight.dispose();

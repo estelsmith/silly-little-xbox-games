@@ -131,7 +131,7 @@ export const WEAPON_SPECS: Readonly<Record<WeaponId, WeaponSpec>> = {
 };
 
 export const MAX_ACTIVE_ZOMBIES = 32;
-export const MAX_ZOMBIE_CORPSES = 36;
+export const MAX_ZOMBIE_CORPSES = 20;
 export const CORPSE_LIFETIME_SEC = 30;
 export const WINCH_MAX_RANGE = 38;
 export const WINCH_GATE_PULL_SEC = 1.6;

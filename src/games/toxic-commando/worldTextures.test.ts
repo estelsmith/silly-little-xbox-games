@@ -1,6 +1,7 @@
 import type { AssetContainer } from "@babylonjs/core/assetContainer";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
 import { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
+import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { DynamicTexture } from "@babylonjs/core/Materials/Textures/dynamicTexture";
 import { Texture } from "@babylonjs/core/Materials/Textures/texture";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
@@ -15,6 +16,7 @@ import { ToxicWorldRenderer } from "./worldBuilder.ts";
 import {
   canCreateProceduralTexture,
   createToxicWorldTextures,
+  createToxicWorldTexturesProgressive,
   type ToxicWorldTexturePack,
 } from "./worldTextures.ts";
 
@@ -323,17 +325,18 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     for (const key of TEXTURE_KEYS) {
       const tex = pack[key];
       expect(tex).toBeInstanceOf(DynamicTexture);
-      expect(tex?.anisotropicFilteringLevel).toBeGreaterThanOrEqual(4);
+      expect(tex?.anisotropicFilteringLevel).toBe(4);
     }
 
-    // Verify wrap modes, UV tiling scales, anisotropy, and alpha flags
+    // Verify wrap modes, UV tiling scales, anisotropy, helipad resolution, and alpha flags
     expect(pack.terrainDiffuse?.wrapU).toBe(Texture.WRAP_ADDRESSMODE);
     expect(pack.terrainDiffuse?.wrapV).toBe(Texture.WRAP_ADDRESSMODE);
     expect(pack.terrainDiffuse?.uScale).toBe(28);
     expect(pack.terrainDiffuse?.vScale).toBe(28);
-    expect(pack.terrainDiffuse?.anisotropicFilteringLevel).toBe(8);
+    expect(pack.terrainDiffuse?.anisotropicFilteringLevel).toBe(4);
     expect(pack.terrainBump?.uScale).toBe(28);
     expect(pack.terrainBump?.vScale).toBe(28);
+    expect(pack.helipadDiffuse?.getSize()).toEqual({ width: 256, height: 256 });
 
     expect(pack.roadDiffuse?.uScale).toBe(1);
     expect(pack.roadDiffuse?.vScale).toBe(5);
@@ -614,5 +617,208 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
       pack.dispose();
     }).not.toThrow();
     expect(scene.textures).toHaveLength(0);
+  });
+
+  it("skips terrainBump and cliffBump when skipHeavyBumps is true while preserving foreground road/sludge bumps", () => {
+    const { scene } = createBrowserLikeScene();
+    const pack = createToxicWorldTextures(scene, { skipHeavyBumps: true });
+
+    expect(pack.enabled).toBe(true);
+    expect(pack.terrainBump).toBeNull();
+    expect(pack.cliffBump).toBeNull();
+    expect(pack.terrainDiffuse).toBeInstanceOf(DynamicTexture);
+    expect(pack.cliffDiffuse).toBeInstanceOf(DynamicTexture);
+    expect(pack.roadBump).toBeInstanceOf(DynamicTexture);
+    expect(pack.mudSludgeBump).toBeInstanceOf(DynamicTexture);
+    expect(scene.textures).toHaveLength(TEXTURE_KEYS.length - 2);
+
+    pack.dispose();
+    expect(scene.textures).toHaveLength(0);
+  });
+
+  it("builds textures progressively across yielded frames with monotonic progress, sync byte-parity, and clean cancellation", async () => {
+    // 1. Headless NullEngine returns empty disabled pack immediately without yielding
+    const headlessEngine = trackEngine(new NullEngine());
+    const headlessScene = new Scene(headlessEngine);
+    const headlessYield = vi.fn(() => Promise.resolve());
+    const headlessPack = await createToxicWorldTexturesProgressive(headlessScene, {
+      yieldFrame: headlessYield,
+    });
+    expect(headlessPack.enabled).toBe(false);
+    expect(headlessYield).not.toHaveBeenCalled();
+    expect(headlessScene.textures).toHaveLength(0);
+
+    // 2. Full progressive build matches synchronous pixel output byte-for-byte
+    const syncCtx = createBrowserLikeScene();
+    const syncPack = createToxicWorldTextures(syncCtx.scene);
+
+    const progCtx = createBrowserLikeScene();
+    const progressEvents: { readonly ratio: number; readonly detail: string }[] = [];
+    let yieldCount = 0;
+    const progPack = await createToxicWorldTexturesProgressive(progCtx.scene, {
+      yieldFrame: () => {
+        yieldCount += 1;
+        return Promise.resolve();
+      },
+      onProgress: (ratio, detail) => {
+        progressEvents.push({ ratio, detail });
+      },
+    });
+
+    expect(progPack.enabled).toBe(true);
+    expect(yieldCount).toBeGreaterThanOrEqual(5);
+    expect(progressEvents.length).toBeGreaterThanOrEqual(6);
+    expect(progressEvents[0]?.ratio).toBe(0);
+    expect(progressEvents[progressEvents.length - 1]?.ratio).toBe(1);
+    for (let i = 1; i < progressEvents.length; i += 1) {
+      const prev = progressEvents[i - 1];
+      const curr = progressEvents[i];
+      expect(curr?.ratio).toBeGreaterThanOrEqual(prev?.ratio ?? 0);
+      expect(curr?.detail.length ?? 0).toBeGreaterThan(0);
+    }
+
+    expect(progCtx.scene.textures).toHaveLength(TEXTURE_KEYS.length);
+    for (const key of PIXEL_SYNTH_KEYS) {
+      const ctxSync = syncPack[key]?.getContext() as unknown as MockCanvas2DContext;
+      const ctxProg = progPack[key]?.getContext() as unknown as MockCanvas2DContext;
+      const dataSync = ctxSync.lastPutImageData?.data;
+      const dataProg = ctxProg.lastPutImageData?.data;
+      expect(dataSync).toBeDefined();
+      expect(dataProg).toBeDefined();
+      expect(dataProg?.length).toBe(dataSync?.length);
+      let mismatches = 0;
+      if (dataSync && dataProg) {
+        for (let i = 0; i < dataSync.length; i += 1) {
+          if (dataSync[i] !== dataProg[i]) mismatches += 1;
+        }
+      }
+      expect(mismatches, `${key} progressive output diverged from sync`).toBe(0);
+    }
+
+    syncPack.dispose();
+    progPack.dispose();
+    expect(syncCtx.scene.textures).toHaveLength(0);
+    expect(progCtx.scene.textures).toHaveLength(0);
+
+    // 3. Mid-build cancellation cleanly disposes all partially created textures
+    const cancelCtx = createBrowserLikeScene();
+    let cancelYields = 0;
+    let cancelled = false;
+    const cancelledPack = await createToxicWorldTexturesProgressive(cancelCtx.scene, {
+      yieldFrame: () => {
+        cancelYields += 1;
+        if (cancelYields === 2) {
+          cancelled = true;
+        }
+        return Promise.resolve();
+      },
+      isCancelled: () => cancelled,
+    });
+    expect(cancelledPack.enabled).toBe(false);
+    expect(cancelYields).toBe(2);
+    expect(cancelCtx.scene.textures).toHaveLength(0);
+
+    // 4. Mid-build scene disposal aborts cleanly without throwing
+    const disposedCtx = createBrowserLikeScene();
+    let disposeYields = 0;
+    const disposedPack = await createToxicWorldTexturesProgressive(disposedCtx.scene, {
+      yieldFrame: () => {
+        disposeYields += 1;
+        if (disposeYields === 2) {
+          disposedCtx.scene.dispose();
+        }
+        return Promise.resolve();
+      },
+    });
+    expect(disposedPack.enabled).toBe(false);
+    expect(disposeYields).toBe(2);
+  });
+
+  it("supports ToxicWorldRenderer deferBuild lifecycle, static mesh merging, lean bump maps, and zero-leak disposal", async () => {
+    const sim = new ToxicCommandoSimulation("strike");
+    const layout = sim.world;
+
+    // 1. Safe dispose() BEFORE buildWithTextures() leaves zero leaked resources
+    const earlyCtx = createBrowserLikeScene();
+    const earlyCatalog = new ToxicModelCatalog(earlyCtx.scene);
+    const earlyRenderer = new ToxicWorldRenderer(earlyCtx.scene, layout, earlyCatalog, {
+      deferBuild: true,
+    });
+
+    expect(earlyCtx.scene.lights).toHaveLength(4);
+    expect(earlyCtx.scene.meshes).toHaveLength(0);
+    expect(earlyCtx.scene.textures).toHaveLength(0);
+
+    // Safe no-ops before buildWithTextures()
+    expect(() => {
+      earlyRenderer.sync(sim);
+      earlyRenderer.rebuildFromModels();
+    }).not.toThrow();
+
+    earlyRenderer.dispose();
+    earlyCatalog.dispose();
+    expect(earlyCtx.scene.lights).toHaveLength(0);
+    expect(earlyCtx.scene.meshes).toHaveLength(0);
+    expect(earlyCtx.scene.materials).toHaveLength(0);
+    expect(earlyCtx.scene.textures).toHaveLength(0);
+
+    // Passing a texture pack after dispose() cleanly disposes it with zero leaks
+    const postDisposePack = createToxicWorldTextures(earlyCtx.scene, { skipHeavyBumps: true });
+    expect(earlyCtx.scene.textures.length).toBeGreaterThan(0);
+    earlyRenderer.buildWithTextures(postDisposePack);
+    expect(earlyCtx.scene.textures).toHaveLength(0);
+
+    // 2. Full deferred progressive build -> sync -> verify merged meshes & lean bumps -> dispose
+    const deferredCtx = createBrowserLikeScene();
+    const deferredCatalog = new ToxicModelCatalog(deferredCtx.scene);
+    const renderer = new ToxicWorldRenderer(deferredCtx.scene, layout, deferredCatalog, {
+      deferBuild: true,
+    });
+
+    const textures = await createToxicWorldTexturesProgressive(deferredCtx.scene, {
+      skipHeavyBumps: true,
+      yieldFrame: () => Promise.resolve(),
+    });
+    expect(textures.terrainBump).toBeNull();
+    expect(textures.cliffBump).toBeNull();
+
+    renderer.buildWithTextures(textures);
+    // Repeated buildWithTextures() is a safe no-op
+    renderer.buildWithTextures(textures);
+    renderer.sync(sim);
+
+    // Verify merged static world meshes replaced unmerged box/disc/strut clusters
+    const meshNames = new Set(deferredCtx.scene.meshes.map((m) => m.name));
+    expect(meshNames.has("static-valley-roads")).toBe(true);
+    expect(meshNames.has("static-mud-banks")).toBe(true);
+    expect(meshNames.has("static-mud-sludge")).toBe(true);
+    expect(meshNames.has("static-mud-puddles")).toBe(true);
+    expect(meshNames.has("static-colliders-walls")).toBe(true);
+    expect(meshNames.has("static-colliders-steel-trim")).toBe(true);
+    expect(meshNames.has("drill-dark-drill-rig-w")).toBe(true);
+    expect(meshNames.has("drill-steel-drill-rig-w")).toBe(true);
+    expect(meshNames.has("tower-dark-outpost-tower-1")).toBe(true);
+    expect(meshNames.has("fl-dark-floodlight-outpost")).toBe(true);
+
+    // Verify distant/secondary materials omit bumpTexture while foreground road & sludge keep bumpTexture
+    const getStdMat = (name: string): StandardMaterial | undefined =>
+      deferredCtx.scene.materials.find(
+        (m): m is StandardMaterial => m instanceof StandardMaterial && m.name === name,
+      );
+
+    expect(getStdMat("toxic-cliff-mat")?.bumpTexture).toBeNull();
+    expect(getStdMat("toxic-boulder-mat")?.bumpTexture).toBeNull();
+    expect(getStdMat("fb-arch-obsidian")?.bumpTexture).toBeNull();
+    expect(getStdMat("toxic-ground-mat")?.bumpTexture).toBeNull();
+    expect(getStdMat("toxic-road-mat")?.bumpTexture).not.toBeNull();
+    expect(getStdMat("toxic-mud-sludge-mat")?.bumpTexture).not.toBeNull();
+
+    // Clean disposal removes every mesh, material, procedural texture, and light
+    renderer.dispose();
+    deferredCatalog.dispose();
+    expect(deferredCtx.scene.meshes).toHaveLength(0);
+    expect(deferredCtx.scene.materials).toHaveLength(0);
+    expect(deferredCtx.scene.textures).toHaveLength(0);
+    expect(deferredCtx.scene.lights).toHaveLength(0);
   });
 });

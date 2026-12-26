@@ -794,4 +794,141 @@ describe("ToxicCommandoHud Title, Gameplay, Vehicle, Boss, Pause & End Overlays"
 
     hud.dispose();
   });
+
+  it("renders dedicated Loading Screen overlay, clamps progress bar scaleX, skips redundant DOM writes & switches KBM vs Xbox hints", () => {
+    const { doc, root, sim, hud } = createHarness();
+
+    // Verify stylesheet still contains zero backdrop-filter rules with loading overlay added
+    const styleEl = doc.head.children[0];
+    expect(styleEl?.textContent).toContain(".tc-loading-overlay");
+    expect(styleEl?.textContent).not.toContain("backdrop-filter");
+
+    // Start from an active playing state with vignettes/blood active to verify loading hides everything cleanly
+    sim.startMission("strike");
+    const playingSnap = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+    hud.update({
+      ...playingSnap,
+      damageFlashSec: 0.3,
+      sludgeContamination: 50,
+      screenBloodIntensity: 0.85,
+      screenBloodSeed: 2,
+    });
+
+    const loadingOverlay = root.findAll((el) => el.dataset["overlay"] === "loading")[0];
+    const titleOverlay = root.findAll((el) => el.dataset["overlay"] === "title")[0];
+    const playingRoot = root.findAll((el) => el.dataset["hudRoot"] === "playing")[0];
+    const pauseOverlay = root.findAll((el) => el.dataset["overlay"] === "paused")[0];
+    const goOverlay = root.findAll((el) => el.dataset["overlay"] === "gameover")[0];
+    const crosshair = root.findAll((el) => el.dataset["hudField"] === "crosshair")[0];
+    const damageVig = root.findAll((el) => el.dataset["hudField"] === "damage-vignette")[0];
+    const sludgeVig = root.findAll((el) => el.dataset["hudField"] === "sludge-vignette")[0];
+    const bloodEl = root.findAll((el) => el.dataset["hudField"] === "blood-spatter")[0];
+
+    const stageEl = root.findAll((el) => el.dataset["loadingField"] === "stage")[0];
+    const pctEl = root.findAll((el) => el.dataset["loadingField"] === "pct")[0];
+    const barEl = root.findAll((el) => el.dataset["loadingField"] === "bar")[0];
+    const detailEl = root.findAll((el) => el.dataset["loadingField"] === "detail")[0];
+    const hintsEl = root.findAll((el) => el.dataset["loadingField"] === "hints")[0];
+
+    expect(loadingOverlay?.classList.contains("visible")).toBe(false);
+
+    const loadingSnap: ToxicHudSnapshot = {
+      ...playingSnap,
+      mode: "title",
+      isPaused: false,
+      inputMode: "keyboard-mouse",
+      loading: {
+        active: true,
+        progress: 0.42,
+        stageLabel: "LOADING 3D ARSENAL & HORDE",
+        detailLabel: "Loading 3D models (6/18)...",
+      },
+    };
+    hud.update(loadingSnap);
+
+    // Only loading overlay is visible; all other overlays, crosshair, and vignettes are hidden
+    expect(loadingOverlay?.classList.contains("visible")).toBe(true);
+    expect(titleOverlay?.classList.contains("visible")).toBe(false);
+    expect(playingRoot?.classList.contains("visible")).toBe(false);
+    expect(pauseOverlay?.classList.contains("visible")).toBe(false);
+    expect(goOverlay?.classList.contains("visible")).toBe(false);
+    expect(crosshair?.style["display"]).toBe("none");
+    expect(damageVig?.style["opacity"]).toBe("0");
+    expect(sludgeVig?.style["opacity"]).toBe("0");
+    expect(bloodEl?.style["opacity"]).toBe("0");
+
+    // Progress bar scaleX, percentage readout, stage heading, and detail subtitle
+    expect(stageEl?.textContent).toBe("LOADING 3D ARSENAL & HORDE");
+    expect(pctEl?.textContent).toBe("42%");
+    expect(barEl?.style["transform"]).toBe("scaleX(0.42)");
+    expect(detailEl?.textContent).toBe("Loading 3D models (6/18)...");
+
+    // KBM cancel hint
+    expect(hintsEl?.textContent).toContain("Esc");
+    expect(hintsEl?.textContent).toContain("Return to Launcher");
+    expect(hintsEl?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(1);
+    expect(hintsEl?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)).toHaveLength(0);
+
+    // Zero per-frame DOM churn when quantized progress, labels, and inputMode are unchanged
+    const firstKbmHintChild = hintsEl?.children[0];
+    if (stageEl) stageEl.textContent = "SENTINEL_STAGE";
+    if (pctEl) pctEl.textContent = "SENTINEL_PCT";
+    if (barEl) barEl.style["transform"] = "SENTINEL_BAR";
+    if (detailEl) detailEl.textContent = "SENTINEL_DETAIL";
+
+    hud.update({
+      ...loadingSnap,
+      loading: {
+        active: true,
+        progress: 0.421, // still rounds to 42%
+        stageLabel: "LOADING 3D ARSENAL & HORDE",
+        detailLabel: "Loading 3D models (6/18)...",
+      },
+    });
+    expect(stageEl?.textContent).toBe("SENTINEL_STAGE");
+    expect(pctEl?.textContent).toBe("SENTINEL_PCT");
+    expect(barEl?.style["transform"]).toBe("SENTINEL_BAR");
+    expect(detailEl?.textContent).toBe("SENTINEL_DETAIL");
+    expect(hintsEl?.children[0]).toBe(firstKbmHintChild);
+
+    // Switch to Xbox mode and advance progress (also test clamping > 1)
+    hud.update({
+      ...loadingSnap,
+      inputMode: "xbox",
+      loading: {
+        active: true,
+        progress: 1.4,
+        stageLabel: "WARMING SHADERS",
+        detailLabel: "Ready for deployment...",
+      },
+    });
+    expect(pctEl?.textContent).toBe("100%");
+    expect(barEl?.style["transform"]).toBe("scaleX(1.00)");
+    expect(stageEl?.textContent).toBe("WARMING SHADERS");
+    expect(detailEl?.textContent).toBe("Ready for deployment...");
+    expect(hintsEl?.textContent).toContain("Return to Launcher");
+    expect(hintsEl?.findAll((el) => el.dataset["xboxGlyph"] === "B")).toHaveLength(1);
+    expect(hintsEl?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(0);
+
+    // Non-finite progress falls back cleanly to 0%
+    hud.update({
+      ...loadingSnap,
+      inputMode: "xbox",
+      loading: {
+        active: true,
+        progress: Number.NaN,
+        stageLabel: "INITIALIZING ENGINE",
+        detailLabel: "Bootstrapping...",
+      },
+    });
+    expect(pctEl?.textContent).toBe("0%");
+    expect(barEl?.style["transform"]).toBe("scaleX(0.00)");
+
+    // Clearing loading (loading: null) transitions cleanly to Title overlay
+    hud.update({ ...loadingSnap, mode: "title", loading: null });
+    expect(loadingOverlay?.classList.contains("visible")).toBe(false);
+    expect(titleOverlay?.classList.contains("visible")).toBe(true);
+
+    hud.dispose();
+  });
 });

@@ -419,6 +419,13 @@ export interface ContextPrompt {
   readonly label: string;
 }
 
+export interface ToxicLoadingState {
+  readonly active: boolean;
+  readonly progress: number;
+  readonly stageLabel: string;
+  readonly detailLabel: string;
+}
+
 export interface ToxicHudSnapshot {
   readonly mode: GameMode;
   readonly isPaused: boolean;
@@ -476,6 +483,7 @@ export interface ToxicHudSnapshot {
   readonly progress: PersistentProgress;
   readonly activeHordeCount: number;
   readonly focusIndex: number;
+  readonly loading?: ToxicLoadingState | null;
 }
 
 export interface ToxicHudActions {

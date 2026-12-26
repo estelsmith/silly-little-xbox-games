@@ -69,7 +69,11 @@ def new_mesh_object(
     mat: Any,
     *,
     smooth_angle_deg: float | None = 38.0,
+    pivot: tuple[float, float, float] | None = None,
 ) -> Any:
+    if pivot is not None:
+        pv = Vector(pivot)
+        bmesh.ops.transform(bm, matrix=Matrix.Translation(-pv), verts=bm.verts)
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     if smooth_angle_deg is not None:
         thresh = math.radians(smooth_angle_deg)
@@ -88,7 +92,72 @@ def new_mesh_object(
     obj = bpy.data.objects.new(name, mesh)
     bpy.context.scene.collection.objects.link(obj)
     obj.data.materials.append(mat)
+    if pivot is not None:
+        obj.location = Vector(pivot)
     return obj
+
+
+class MultiMatBMesh:
+    """Accumulates sub-meshes with per-face materials centered around an explicit local pivot."""
+
+    def __init__(self) -> None:
+        self.bm: bmesh.types.BMesh = bmesh.new()
+        self.materials: list[Any] = []
+        self._mat_map: dict[int, int] = {}
+
+    def mat_index(self, mat: Any) -> int:
+        key = id(mat)
+        idx = self._mat_map.get(key)
+        if idx is None:
+            idx = len(self.materials)
+            self.materials.append(mat)
+            self._mat_map[key] = idx
+        return idx
+
+    def merge_bm(self, tmp: bmesh.types.BMesh, mat: Any, *, smooth: bool = True) -> None:
+        bmesh.ops.recalc_face_normals(tmp, faces=tmp.faces)
+        m_idx = self.mat_index(mat)
+        tmp.verts.index_update()
+        vert_map = {v.index: self.bm.verts.new(v.co) for v in tmp.verts}
+        for f in tmp.faces:
+            try:
+                nf = self.bm.faces.new([vert_map[v.index] for v in f.verts])
+                nf.material_index = m_idx
+                nf.smooth = smooth
+            except ValueError:
+                pass
+        tmp.free()
+
+    def build_object(
+        self,
+        bpy: Any,
+        name: str,
+        *,
+        pivot: tuple[float, float, float] = (0.0, 0.0, 0.0),
+        smooth_angle_deg: float | None = 38.0,
+    ) -> Any:
+        pv = Vector(pivot)
+        if pv.length_squared > 0.0:
+            bmesh.ops.transform(self.bm, matrix=Matrix.Translation(-pv), verts=self.bm.verts)
+        if smooth_angle_deg is not None:
+            thresh = math.radians(smooth_angle_deg)
+            sharp_edges = [
+                e
+                for e in self.bm.edges
+                if len(e.link_faces) == 2 and e.calc_face_angle(0.0) > thresh
+            ]
+            if sharp_edges:
+                bmesh.ops.split_edges(self.bm, edges=sharp_edges)
+        mesh = bpy.data.meshes.new(name)
+        self.bm.to_mesh(mesh)
+        self.bm.free()
+        for mat in self.materials:
+            mesh.materials.append(mat)
+        mesh.update()
+        obj = bpy.data.objects.new(name, mesh)
+        bpy.context.scene.collection.objects.link(obj)
+        obj.location = pv
+        return obj
 
 
 def merge_tmp(bm: bmesh.types.BMesh, tmp: bmesh.types.BMesh) -> None:
@@ -547,9 +616,6 @@ def build_assault_rifle(bpy: Any) -> None:
     for py in (0.060, -0.118):
         add_cylinder_between(bm_gun, (-0.025, py, 0.044), (0.025, py, 0.044), 0.0055, 0.0055, segments=8)
     add_box(bm_gun, (0.008, 0.024, 0.007), (-0.025, 0.016, 0.036), (0.35, 0.0, 0.0))
-    # Charging handle T-latch at rear upper receiver
-    add_box(bm_gun, (0.020, 0.024, 0.012), (0.0, 0.086, 0.084))
-    add_box(bm_gun, (0.064, 0.014, 0.013), (0.0, 0.094, 0.084), bevel=0.002)
 
     # Top Picatinny rail spine (receiver + handguard continuous top rail)
     add_box(bm_gun, (0.028, 0.415, 0.007), (0.0, -0.130, 0.093))
@@ -625,7 +691,16 @@ def build_assault_rifle(bpy: Any) -> None:
 
     new_mesh_object(bpy, "ARReceiverAndOptic", bm_gun, mat_gun, smooth_angle_deg=36.0)
 
-    # --- 2. Ergonomic Polymer Pistol Grip, Curved Ribbed Magazine & Rubber Buttpad ---
+    # Animated Charging Handle (pivoted at rear upper receiver latch)
+    bm_charge = bmesh.new()
+    add_box(bm_charge, (0.012, 0.086, 0.008), (0.0, 0.043, 0.084))
+    add_box(bm_charge, (0.020, 0.024, 0.012), (0.0, 0.086, 0.084))
+    add_box(bm_charge, (0.064, 0.014, 0.013), (0.0, 0.094, 0.084), bevel=0.002)
+    new_mesh_object(
+        bpy, "ARChargingHandle", bm_charge, mat_gun, smooth_angle_deg=36.0, pivot=(0.0, 0.090, 0.084)
+    )
+
+    # --- 2. Ergonomic Polymer Pistol Grip & Rubber Buttpad ---
     bm_poly = bmesh.new()
 
     grip_pts = [
@@ -646,24 +721,6 @@ def build_assault_rifle(bpy: Any) -> None:
     add_box(bm_poly, (0.020, 0.072, 0.009), (0.0, -0.034, -0.016), (-0.08, 0.0, 0.0))
     add_box(bm_poly, (0.020, 0.010, 0.026), (0.0, -0.068, -0.002))
 
-    # Curved 30-round PMAG with horizontal waffle ribs & beveled floorplate
-    mag_pts = [
-        (-0.062, 0.006),
-        (-0.124, 0.006),
-        (-0.130, -0.056),
-        (-0.152, -0.144),
-        (-0.092, -0.160),
-        (-0.068, -0.068),
-    ]
-    add_extruded_yz(bm_poly, mag_pts, 0.033, bevel=0.003)
-    for idx in range(4):
-        t = idx / 3.0
-        my = -0.098 - t * 0.020
-        mz = -0.030 - t * 0.088
-        ang = -0.14 - t * 0.16
-        add_box(bm_poly, (0.037, 0.062, 0.009), (0.0, my, mz), (ang, 0.0, 0.0))
-    add_box(bm_poly, (0.038, 0.068, 0.013), (0.0, -0.122, -0.154), (-0.28, 0.0, 0.0))
-
     # Ribbed rubber stock buttpad (y_max = 0.285 + 0.009 = 0.294 EXACT!)
     add_box(bm_poly, (0.044, 0.018, 0.112), (0.0, 0.285, 0.028), bevel=0.0035)
     for idx in range(4):
@@ -672,6 +729,28 @@ def build_assault_rifle(bpy: Any) -> None:
     add_box(bm_poly, (0.030, 0.064, 0.020), (0.0, -0.258, 0.024), (-0.22, 0.0, 0.0), bevel=0.003)
 
     new_mesh_object(bpy, "ARPolymerParts", bm_poly, mat_poly, smooth_angle_deg=40.0)
+
+    # Animated Curved 30-Round PMAG (pivoted at magwell lip)
+    bm_mag = bmesh.new()
+    mag_pts = [
+        (-0.062, 0.006),
+        (-0.124, 0.006),
+        (-0.130, -0.056),
+        (-0.152, -0.144),
+        (-0.092, -0.160),
+        (-0.068, -0.068),
+    ]
+    add_extruded_yz(bm_mag, mag_pts, 0.033, bevel=0.003)
+    for idx in range(4):
+        t = idx / 3.0
+        my = -0.098 - t * 0.020
+        mz = -0.030 - t * 0.088
+        ang = -0.14 - t * 0.16
+        add_box(bm_mag, (0.037, 0.062, 0.009), (0.0, my, mz), (ang, 0.0, 0.0))
+    add_box(bm_mag, (0.038, 0.068, 0.013), (0.0, -0.122, -0.154), (-0.28, 0.0, 0.0))
+    new_mesh_object(
+        bpy, "ARMagazine", bm_mag, mat_poly, smooth_angle_deg=40.0, pivot=(0.0, -0.095, 0.004)
+    )
 
     # --- 3. Ref 05 Signature Safety-Orange M-LOK Vented Handguard & Stock Trim ---
     bm_orange = bmesh.new()
@@ -743,13 +822,19 @@ def build_assault_rifle(bpy: Any) -> None:
             continue
         add_box(bm_steel, (0.024, 0.013, 0.006), (0.0, ry, 0.098))
 
-    add_box(bm_steel, (0.008, 0.068, 0.018), (0.023, -0.048, 0.065))
     add_box(bm_steel, (0.006, 0.008, 0.024), (0.0, -0.024, 0.002), (0.34, 0.0, 0.0))
     for by in (-0.034, -0.070):
         add_cylinder_between(bm_steel, (-0.021, by, 0.102), (-0.015, by, 0.102), 0.005, 0.005, segments=6)
     add_box(bm_steel, (0.014, 0.024, 0.012), (0.0, -0.332, 0.103))
 
     new_mesh_object(bpy, "ARSteelHardware", bm_steel, mat_steel, smooth_angle_deg=34.0)
+
+    # Animated Ejection-Port Bolt Carrier Plate
+    bm_bolt = bmesh.new()
+    add_box(bm_bolt, (0.008, 0.068, 0.018), (0.023, -0.048, 0.065))
+    new_mesh_object(
+        bpy, "ARBoltCarrier", bm_bolt, mat_steel, smooth_angle_deg=34.0, pivot=(0.023, -0.048, 0.065)
+    )
 
     # --- 5. Subtle Brass Accents ---
     bm_brass = bmesh.new()
@@ -883,8 +968,13 @@ def build_holo_shotgun(bpy: Any) -> None:
     ]
     add_extruded_yz(bm_poly, sg_stock, 0.042, bevel=0.0055)
     add_box(bm_poly, (0.046, 0.022, 0.110), (0.0, 0.272, 0.002), bevel=0.004)
+    add_box(bm_poly, (0.022, 0.072, 0.009), (0.0, -0.016, -0.020))
+    add_box(bm_poly, (0.022, 0.010, 0.028), (0.0, -0.050, -0.004))
 
-    # Checkered ergonomic pump forend underbarrel
+    new_mesh_object(bpy, "ShotgunPolymer", bm_poly, mat_poly, smooth_angle_deg=40.0)
+
+    # Animated Checkered Ergonomic Pump Forend (pivoted at underbarrel center)
+    bm_pump = bmesh.new()
     pump_profile: list[tuple[float, float]] = [
         (-0.168, 0.022),
         (-0.175, 0.034),
@@ -906,11 +996,10 @@ def build_holo_shotgun(bpy: Any) -> None:
             (-0.384, 0.022),
         ]
     )
-    add_lathe_y(bm_poly, pump_profile, center_xz=(0.0, 0.018), segments=14)
-    add_box(bm_poly, (0.022, 0.072, 0.009), (0.0, -0.016, -0.020))
-    add_box(bm_poly, (0.022, 0.010, 0.028), (0.0, -0.050, -0.004))
-
-    new_mesh_object(bpy, "ShotgunPolymer", bm_poly, mat_poly, smooth_angle_deg=40.0)
+    add_lathe_y(bm_pump, pump_profile, center_xz=(0.0, 0.018), segments=14)
+    new_mesh_object(
+        bpy, "ShotgunPumpForend", bm_pump, mat_poly, smooth_angle_deg=40.0, pivot=(0.0, -0.276, 0.018)
+    )
 
     # --- 3. Chrome Steel 12-Gauge Barrel, Compensator, Dual Underbarrel Tube, Rail & Light ---
     bm_steel = bmesh.new()
@@ -1002,6 +1091,25 @@ def build_holo_shotgun(bpy: Any) -> None:
         )
     new_mesh_object(bpy, "ShotgunShellHulls", bm_shell, mat_shell, smooth_angle_deg=38.0)
     new_mesh_object(bpy, "ShotgunShellBrass", bm_brass, mat_brass, smooth_angle_deg=34.0)
+
+    # Animated 12-Gauge Reload Shell (58mm long along -Y, hidden at rest in viewmodels.ts)
+    bm_rshell = bmesh.new()
+    bm_rbrass = bmesh.new()
+    add_cylinder_between(
+        bm_rshell, (0.0, -0.050, 0.008), (0.0, -0.094, 0.008), 0.0094, 0.0090, segments=10
+    )
+    add_cylinder_between(
+        bm_rbrass, (0.0, -0.038, 0.008), (0.0, -0.052, 0.008), 0.0096, 0.0096, segments=10
+    )
+    add_cylinder_between(
+        bm_rbrass, (0.0, -0.036, 0.008), (0.0, -0.039, 0.008), 0.0108, 0.0108, segments=10
+    )
+    reload_shell = MultiMatBMesh()
+    reload_shell.merge_bm(bm_rshell, mat_shell, smooth=True)
+    reload_shell.merge_bm(bm_rbrass, mat_brass, smooth=True)
+    reload_shell.build_object(
+        bpy, "ShotgunReloadShell", pivot=(0.0, -0.065, 0.008), smooth_angle_deg=36.0
+    )
 
     # --- 6. Open See-Through EOTech Holographic Reticle (centered at z=0.148 EXACT!) ---
     bm_reticle = bmesh.new()
@@ -1107,9 +1215,9 @@ def build_flamethrower(bpy: Any) -> None:
 
     new_mesh_object(bpy, "FlamerChassis", bm_dark, mat_dark, smooth_angle_deg=36.0)
 
-    # --- 2. Twin Rounded Pressurized Acid-Green Fuel Cylinders ---
-    bm_green = bmesh.new()
-    for sx in (-1.0, 1.0):
+    # --- 2. Animated Twin Pressurized Acid-Green Fuel Canisters + Brass Valves ---
+    for tank_name, sx in (("FlamerFuelTankL", -1.0), ("FlamerFuelTankR", 1.0)):
+        bm_tank_green = bmesh.new()
         tank_prof: list[tuple[float, float]] = []
         for s in range(4):
             a = (math.pi * 0.5) * (s / 3.0)
@@ -1125,8 +1233,42 @@ def build_flamethrower(bpy: Any) -> None:
         for s in range(1, 4):
             a = (math.pi * 0.5) * (s / 3.0)
             tank_prof.append((-0.208 - math.sin(a) * 0.036, max(0.008, math.cos(a) * 0.043)))
-        add_lathe_y(bm_green, tank_prof, center_xz=(sx * 0.072, 0.026), segments=16)
-    new_mesh_object(bpy, "FlamerFuelTanks", bm_green, mat_green, smooth_angle_deg=42.0)
+        add_lathe_y(bm_tank_green, tank_prof, center_xz=(sx * 0.072, 0.026), segments=16)
+
+        bm_tank_brass = bmesh.new()
+        add_lathe_y(
+            bm_tank_brass,
+            [
+                (-0.236, 0.018),
+                (-0.248, 0.019),
+                (-0.262, 0.014),
+            ],
+            center_xz=(sx * 0.072, 0.026),
+            segments=10,
+        )
+        add_cylinder_between(
+            bm_tank_brass,
+            (sx * 0.072, 0.056, 0.026),
+            (sx * 0.072, 0.072, 0.026),
+            0.014,
+            0.011,
+            segments=10,
+        )
+        add_cylinder_between(
+            bm_tank_brass,
+            (sx * 0.072, -0.088, 0.068),
+            (sx * 0.072, -0.088, 0.082),
+            0.011,
+            0.013,
+            segments=10,
+        )
+
+        tank_builder = MultiMatBMesh()
+        tank_builder.merge_bm(bm_tank_green, mat_green, smooth=True)
+        tank_builder.merge_bm(bm_tank_brass, mat_brass, smooth=True)
+        tank_builder.build_object(
+            bpy, tank_name, pivot=(sx * 0.072, -0.095, 0.026), smooth_angle_deg=38.0
+        )
 
     # --- 3. Steel Inner Burner Pipe, Tank Clamps, Braided Hoses & Gauge Bezel ---
     bm_steel = bmesh.new()
@@ -1176,25 +1318,8 @@ def build_flamethrower(bpy: Any) -> None:
 
     new_mesh_object(bpy, "FlamerSteelHardware", bm_steel, mat_steel, smooth_angle_deg=34.0)
 
-    # --- 4. Brass Valve Caps, Shutoff Handwheels & Nozzle Couplings ---
+    # --- 4. Brass Pilot Nozzle Coupling (tank valves are on FlamerFuelTankL/R) ---
     bm_brass = bmesh.new()
-    for sx in (-1.0, 1.0):
-        add_lathe_y(
-            bm_brass,
-            [
-                (-0.236, 0.018),
-                (-0.248, 0.019),
-                (-0.262, 0.014),
-            ],
-            center_xz=(sx * 0.072, 0.026),
-            segments=10,
-        )
-        add_cylinder_between(
-            bm_brass, (sx * 0.072, 0.056, 0.026), (sx * 0.072, 0.072, 0.026), 0.014, 0.011, segments=10
-        )
-        add_cylinder_between(
-            bm_brass, (sx * 0.072, -0.088, 0.068), (sx * 0.072, -0.088, 0.082), 0.011, 0.013, segments=10
-        )
     add_cylinder_between(bm_brass, (0.0, -0.558, 0.048), (0.0, -0.558, 0.060), 0.0095, 0.008, segments=8)
     new_mesh_object(bpy, "FlamerBrassFittings", bm_brass, mat_brass, smooth_angle_deg=34.0)
 
@@ -1389,8 +1514,10 @@ def build_wonderboy_bat(bpy: Any) -> None:
 
 def build_tactical_hands(bpy: Any) -> None:
     """First-person commando gloved tactical hands & rolled sleeves gripping rifle/shotgun.
-    Oriented along -Y with right trigger hand anchored at weapon grip origin (0, 0, 0)
-    and left support hand cradling forward handguard near (-0.018, -0.225, 0.026).
+    Oriented along -Y. Because Babylon's glTF __root__ reflects X -> -X, Blender -X maps to
+    screen-RIGHT (+X) and Blender +X maps to screen-LEFT (-X):
+      - HandRight (trigger hand) sits on Blender -X (pivot (-0.014, 0.018, -0.028)) -> screen-RIGHT.
+      - HandLeft (support hand) sits on Blender +X (pivot (+0.024, -0.222, 0.030)) -> screen-LEFT.
     """
     # 5 materials (<= 6 budget)
     mat_glove = make_material(bpy, "HandsGloveBlack", "#1D2229", roughness=0.72, metallic=0.06)
@@ -1399,18 +1526,18 @@ def build_tactical_hands(bpy: Any) -> None:
     mat_sleeve = make_material(bpy, "HandsSleeveCharcoal", "#2A323B", roughness=0.82, metallic=0.04)
     mat_strap = make_material(bpy, "HandsStrapOlive", "#49523F", roughness=0.76, metallic=0.08)
 
-    bm_glove = bmesh.new()
-    bm_knuckle = bmesh.new()
-    bm_skin = bmesh.new()
-    bm_sleeve = bmesh.new()
-    bm_strap = bmesh.new()
+    # --- RIGHT TRIGGER HAND (Blender -X -> Babylon screen-RIGHT +X) ---
+    bm_r_glove = bmesh.new()
+    bm_r_knuckle = bmesh.new()
+    bm_r_skin = bmesh.new()
+    bm_r_sleeve = bmesh.new()
+    bm_r_strap = bmesh.new()
 
-    # --- RIGHT TRIGGER HAND ---
-    add_box(bm_glove, (0.044, 0.072, 0.076), (0.014, 0.018, -0.028), (0.28, 0.0, -0.10), bevel=0.012)
-    add_box(bm_knuckle, (0.014, 0.056, 0.022), (0.036, 0.008, -0.014), (0.28, 0.0, -0.10), bevel=0.004)
+    add_box(bm_r_glove, (0.044, 0.072, 0.076), (-0.014, 0.018, -0.028), (0.28, 0.0, 0.10), bevel=0.012)
+    add_box(bm_r_knuckle, (0.014, 0.056, 0.022), (-0.036, 0.008, -0.014), (0.28, 0.0, 0.10), bevel=0.004)
     add_swept_tube(
-        bm_glove,
-        [(0.024, -0.008, -0.002), (0.022, -0.032, 0.002), (0.008, -0.042, 0.002)],
+        bm_r_glove,
+        [(-0.024, -0.008, -0.002), (-0.022, -0.032, 0.002), (-0.008, -0.042, 0.002)],
         [0.010, 0.009, 0.0075],
         segments=10,
     )
@@ -1418,80 +1545,100 @@ def build_tactical_hands(bpy: Any) -> None:
         fz = -0.022 - idx * 0.021
         fy = 0.000 + idx * 0.008
         add_swept_tube(
-            bm_glove,
-            [(0.028, fy, fz), (0.012, fy - 0.024, fz - 0.004), (-0.016, fy - 0.020, fz - 0.004)],
+            bm_r_glove,
+            [(-0.028, fy, fz), (-0.012, fy - 0.024, fz - 0.004), (0.016, fy - 0.020, fz - 0.004)],
             [0.010, 0.0095, 0.008],
             segments=10,
         )
     add_swept_tube(
-        bm_glove,
-        [(0.006, 0.034, -0.004), (-0.018, 0.022, 0.010), (-0.024, 0.000, 0.016)],
+        bm_r_glove,
+        [(-0.006, 0.034, -0.004), (0.018, 0.022, 0.010), (0.024, 0.000, 0.016)],
         [0.012, 0.0105, 0.0085],
         segments=10,
     )
     add_swept_tube(
-        bm_glove,
-        [(0.024, 0.044, -0.046), (0.042, 0.088, -0.068)],
+        bm_r_glove,
+        [(-0.024, 0.044, -0.046), (-0.042, 0.088, -0.068)],
         [0.033, 0.035],
         segments=14,
     )
-    add_cylinder_between(bm_strap, (0.034, 0.068, -0.058), (0.043, 0.088, -0.068), 0.037, 0.037, segments=14)
+    add_cylinder_between(bm_r_strap, (-0.034, 0.068, -0.058), (-0.043, 0.088, -0.068), 0.037, 0.037, segments=14)
     add_swept_tube(
-        bm_skin,
-        [(0.042, 0.084, -0.066), (0.066, 0.156, -0.098)],
+        bm_r_skin,
+        [(-0.042, 0.084, -0.066), (-0.066, 0.156, -0.098)],
         [0.034, 0.040],
         segments=14,
     )
-    # Rolled thick cuff + sleeve
+    # Rolled thick cuff + sleeve extending cleanly back-and-right into the lower-right corner
     add_swept_tube(
-        bm_sleeve,
-        [(0.062, 0.144, -0.093), (0.068, 0.160, -0.100), (0.076, 0.180, -0.110), (0.104, 0.275, -0.150)],
+        bm_r_sleeve,
+        [(-0.062, 0.144, -0.093), (-0.068, 0.160, -0.100), (-0.076, 0.180, -0.110), (-0.104, 0.275, -0.150)],
         [0.044, 0.052, 0.049, 0.053],
         segments=14,
     )
 
-    # --- LEFT SUPPORT HAND ---
-    add_box(bm_glove, (0.048, 0.074, 0.066), (-0.024, -0.222, 0.030), (0.12, -0.25, 0.18), bevel=0.012)
-    add_box(bm_knuckle, (0.014, 0.058, 0.022), (-0.046, -0.228, 0.036), (0.12, -0.25, 0.18), bevel=0.004)
+    hand_right = MultiMatBMesh()
+    hand_right.merge_bm(bm_r_glove, mat_glove, smooth=True)
+    hand_right.merge_bm(bm_r_knuckle, mat_knuckle, smooth=True)
+    hand_right.merge_bm(bm_r_strap, mat_strap, smooth=True)
+    hand_right.merge_bm(bm_r_skin, mat_skin, smooth=True)
+    hand_right.merge_bm(bm_r_sleeve, mat_sleeve, smooth=True)
+    hand_right.build_object(
+        bpy, "HandRight", pivot=(-0.014, 0.018, -0.028), smooth_angle_deg=52.0
+    )
+
+    # --- LEFT SUPPORT HAND (Blender +X -> Babylon screen-LEFT -X) ---
+    bm_l_glove = bmesh.new()
+    bm_l_knuckle = bmesh.new()
+    bm_l_skin = bmesh.new()
+    bm_l_sleeve = bmesh.new()
+    bm_l_strap = bmesh.new()
+
+    add_box(bm_l_glove, (0.048, 0.074, 0.066), (0.024, -0.222, 0.030), (0.12, 0.25, -0.18), bevel=0.012)
+    add_box(bm_l_knuckle, (0.014, 0.058, 0.022), (0.046, -0.228, 0.036), (0.12, 0.25, -0.18), bevel=0.004)
     for idx in range(4):
         fy = -0.198 - idx * 0.018
         add_swept_tube(
-            bm_glove,
-            [(-0.032, fy, 0.018), (0.002, fy - 0.004, 0.010), (0.030, fy - 0.004, 0.028)],
+            bm_l_glove,
+            [(0.032, fy, 0.018), (-0.002, fy - 0.004, 0.010), (-0.030, fy - 0.004, 0.028)],
             [0.010, 0.0092, 0.008],
             segments=10,
         )
     add_swept_tube(
-        bm_glove,
-        [(-0.034, -0.194, 0.046), (-0.034, -0.228, 0.068), (-0.026, -0.258, 0.076)],
+        bm_l_glove,
+        [(0.034, -0.194, 0.046), (0.034, -0.228, 0.068), (0.026, -0.258, 0.076)],
         [0.0125, 0.011, 0.009],
         segments=10,
     )
     add_swept_tube(
-        bm_glove,
-        [(-0.044, -0.192, 0.014), (-0.074, -0.146, -0.014)],
+        bm_l_glove,
+        [(0.044, -0.192, 0.014), (0.074, -0.146, -0.014)],
         [0.033, 0.035],
         segments=14,
     )
-    add_cylinder_between(bm_strap, (-0.062, -0.164, -0.004), (-0.076, -0.142, -0.016), 0.038, 0.038, segments=14)
+    add_cylinder_between(bm_l_strap, (0.062, -0.164, -0.004), (0.076, -0.142, -0.016), 0.038, 0.038, segments=14)
     add_swept_tube(
-        bm_skin,
-        [(-0.072, -0.148, -0.014), (-0.126, -0.064, -0.066)],
+        bm_l_skin,
+        [(0.072, -0.148, -0.014), (0.126, -0.064, -0.066)],
         [0.034, 0.041],
         segments=14,
     )
     add_swept_tube(
-        bm_sleeve,
-        [(-0.118, -0.076, -0.059), (-0.132, -0.054, -0.072), (-0.148, -0.030, -0.088), (-0.210, 0.072, -0.148)],
+        bm_l_sleeve,
+        [(0.118, -0.076, -0.059), (0.132, -0.054, -0.072), (0.148, -0.030, -0.088), (0.210, 0.072, -0.148)],
         [0.045, 0.054, 0.051, 0.055],
         segments=14,
     )
 
-    new_mesh_object(bpy, "TacticalGloves", bm_glove, mat_glove, smooth_angle_deg=55.0)
-    new_mesh_object(bpy, "TacticalKnuckles", bm_knuckle, mat_knuckle, smooth_angle_deg=36.0)
-    new_mesh_object(bpy, "TacticalForearms", bm_skin, mat_skin, smooth_angle_deg=65.0)
-    new_mesh_object(bpy, "TacticalSleeves", bm_sleeve, mat_sleeve, smooth_angle_deg=55.0)
-    new_mesh_object(bpy, "TacticalWristStraps", bm_strap, mat_strap, smooth_angle_deg=42.0)
+    hand_left = MultiMatBMesh()
+    hand_left.merge_bm(bm_l_glove, mat_glove, smooth=True)
+    hand_left.merge_bm(bm_l_knuckle, mat_knuckle, smooth=True)
+    hand_left.merge_bm(bm_l_strap, mat_strap, smooth=True)
+    hand_left.merge_bm(bm_l_skin, mat_skin, smooth=True)
+    hand_left.merge_bm(bm_l_sleeve, mat_sleeve, smooth=True)
+    hand_left.build_object(
+        bpy, "HandLeft", pivot=(0.024, -0.222, 0.030), smooth_angle_deg=52.0
+    )
 
 
 def build_model(bpy: Any, params: dict[str, Any] | None = None) -> None:

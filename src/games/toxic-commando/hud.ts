@@ -15,6 +15,7 @@ import type {
   MissionStage,
   ToxicHudActions,
   ToxicHudSnapshot,
+  ToxicLoadingState,
   WeaponId,
 } from "./types.ts";
 
@@ -1650,6 +1651,108 @@ const HUD_STYLES = `
   justify-content: center;
   gap: 14px;
 }
+
+/* ---- Dedicated Loading Screen Overlay ---- */
+.tc-loading-overlay {
+  background:
+    radial-gradient(circle at 50% 28%, rgba(92, 255, 59, 0.12) 0%, rgba(11, 18, 26, 0) 56%),
+    radial-gradient(circle at 50% 82%, rgba(255, 46, 136, 0.14) 0%, rgba(10, 12, 20, 0) 54%),
+    linear-gradient(180deg, #070b11 0%, #0b131b 52%, #110b16 100%);
+  justify-content: space-between;
+  padding: 56px 72px 40px;
+  z-index: 6;
+}
+.tc-loading-header {
+  width: 100%;
+  max-width: 820px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 6px;
+}
+.tc-loading-title {
+  margin: 0;
+  font-size: 62px;
+  font-weight: 900;
+  letter-spacing: 3.5px;
+  line-height: 0.96;
+  text-transform: uppercase;
+  color: #5cff3b;
+  text-shadow: 0 4px 0 #08120c, 0 0 28px rgba(92, 255, 59, 0.48);
+}
+.tc-loading-accent {
+  width: 100%;
+  max-width: 540px;
+  height: 3px;
+  margin-top: 10px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    rgba(92, 255, 59, 0) 0%,
+    #5cff3b 28%,
+    #ff2e88 72%,
+    rgba(255, 46, 136, 0) 100%
+  );
+  box-shadow: 0 0 14px rgba(255, 46, 136, 0.45);
+}
+.tc-loading-card {
+  width: 100%;
+  max-width: 740px;
+  padding: 26px 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  background: rgba(11, 16, 24, 0.96);
+  border: 2px solid rgba(92, 255, 59, 0.5);
+  border-top: 3px solid #ff2e88;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.72), 0 0 28px rgba(92, 255, 59, 0.14);
+}
+.tc-loading-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+}
+.tc-loading-stage {
+  font-size: 18px;
+  font-weight: 900;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  color: #f8fafc;
+}
+.tc-loading-pct {
+  font-size: 28px;
+  font-weight: 900;
+  letter-spacing: 1px;
+  color: #5cff3b;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 0 14px rgba(92, 255, 59, 0.45);
+}
+.tc-loading-track {
+  width: 100%;
+  height: 16px;
+  border-radius: 999px;
+  background: #101824;
+  border: 1.5px solid rgba(61, 232, 255, 0.45);
+  overflow: hidden;
+  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.75);
+}
+.tc-loading-bar {
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(90deg, #32d94e 0%, #5cff3b 62%, #ff2e88 100%);
+  transform-origin: left center;
+  transform: scaleX(0);
+  will-change: transform;
+}
+.tc-loading-detail {
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.6px;
+  color: #94a3b8;
+  min-height: 20px;
+}
 `;
 
 export function formatMissionTime(seconds: number): string {
@@ -2073,6 +2176,14 @@ export class ToxicCommandoHud {
   private readonly turretPanelEl: HTMLDivElement | null = null;
   private readonly turretHintsEl: HTMLDivElement | null = null;
 
+  // Loading overlay
+  private readonly loadingOverlayEl: HTMLDivElement | null = null;
+  private readonly loadingStageEl: HTMLDivElement | null = null;
+  private readonly loadingPctEl: HTMLSpanElement | null = null;
+  private readonly loadingBarEl: HTMLDivElement | null = null;
+  private readonly loadingDetailEl: HTMLDivElement | null = null;
+  private readonly loadingHintsEl: HTMLDivElement | null = null;
+
   // Title overlay
   private readonly titleOverlayEl: HTMLDivElement | null = null;
   private readonly titleBestTopEl: HTMLDivElement | null = null;
@@ -2110,6 +2221,12 @@ export class ToxicCommandoHud {
   private lastInputMode: InputDisplayMode | null = null;
   private lastOverlayMode: GameMode | null = null;
   private lastOverlayPaused: boolean | null = null;
+  private lastOverlayLoading: boolean | null = null;
+
+  private lastLoadingPct = -1;
+  private lastLoadingStage: string | null = null;
+  private lastLoadingDetail: string | null = null;
+  private lastLoadingHintMode: InputDisplayMode | null = null;
 
   private lastTitleClassId: CommandoClassId | null = null;
   private lastTitleFocus = -1;
@@ -2335,6 +2452,16 @@ export class ToxicCommandoHud {
     this.meleeHintEl = playing.meleeHint;
     this.turretPanelEl = playing.turretPanel;
     this.turretHintsEl = playing.turretHints;
+
+    // Build Loading Overlay
+    const loading = this.buildLoadingOverlay(doc);
+    root.appendChild(loading.overlay);
+    this.loadingOverlayEl = loading.overlay;
+    this.loadingStageEl = loading.stage;
+    this.loadingPctEl = loading.pct;
+    this.loadingBarEl = loading.bar;
+    this.loadingDetailEl = loading.detail;
+    this.loadingHintsEl = loading.hints;
 
     // Build Title Overlay
     const title = this.buildTitleOverlay(doc);
@@ -2899,6 +3026,80 @@ export class ToxicCommandoHud {
     };
   }
 
+  private buildLoadingOverlay(doc: Document) {
+    const overlay = doc.createElement("div");
+    overlay.className = "tc-overlay tc-loading-overlay";
+    overlay.dataset["overlay"] = "loading";
+
+    const header = doc.createElement("div");
+    header.className = "tc-loading-header";
+
+    const kicker = doc.createElement("div");
+    kicker.className = "tc-kicker";
+    kicker.textContent = "JOHN CARPENTER'S";
+
+    const title = doc.createElement("h1");
+    title.className = "tc-loading-title";
+    title.textContent = GAME_TITLE.toUpperCase();
+
+    const sub = doc.createElement("div");
+    sub.className = "tc-title-sub";
+    sub.textContent = "80s HORDE SURVIVAL • MAVERICK 4x4 OFF-ROAD EXTRACTION";
+
+    const accent = doc.createElement("div");
+    accent.className = "tc-loading-accent";
+
+    header.appendChild(kicker);
+    header.appendChild(title);
+    header.appendChild(sub);
+    header.appendChild(accent);
+
+    const card = doc.createElement("div");
+    card.className = "tc-panel tc-loading-card";
+
+    const headRow = doc.createElement("div");
+    headRow.className = "tc-loading-head";
+
+    const stage = doc.createElement("div");
+    stage.className = "tc-loading-stage";
+    stage.dataset["loadingField"] = "stage";
+    stage.textContent = "INITIALIZING...";
+
+    const pct = doc.createElement("span");
+    pct.className = "tc-loading-pct";
+    pct.dataset["loadingField"] = "pct";
+    pct.textContent = "0%";
+
+    headRow.appendChild(stage);
+    headRow.appendChild(pct);
+
+    const track = doc.createElement("div");
+    track.className = "tc-loading-track";
+
+    const bar = doc.createElement("div");
+    bar.className = "tc-loading-bar";
+    bar.dataset["loadingField"] = "bar";
+    track.appendChild(bar);
+
+    const detail = doc.createElement("div");
+    detail.className = "tc-loading-detail";
+    detail.dataset["loadingField"] = "detail";
+
+    card.appendChild(headRow);
+    card.appendChild(track);
+    card.appendChild(detail);
+
+    const hints = doc.createElement("div");
+    hints.className = "tc-hints-footer";
+    hints.dataset["loadingField"] = "hints";
+
+    overlay.appendChild(header);
+    overlay.appendChild(card);
+    overlay.appendChild(hints);
+
+    return { overlay, stage, pct, bar, detail, hints };
+  }
+
   private buildTitleOverlay(doc: Document) {
     const overlay = doc.createElement("div");
     overlay.className = "tc-overlay tc-title-overlay";
@@ -3309,7 +3510,15 @@ export class ToxicCommandoHud {
       this.root.dataset["inputMode"] = snapshot.inputMode;
     }
 
-    this.updateOverlayVisibility(snapshot.mode, snapshot.isPaused);
+    const loadingState = snapshot.loading?.active === true ? snapshot.loading : null;
+    const isLoading = loadingState !== null;
+    this.updateOverlayVisibility(snapshot.mode, snapshot.isPaused, isLoading);
+
+    if (loadingState) {
+      this.updateLoadingOverlay(loadingState, snapshot.inputMode, useXbox);
+      this.clearPlayingVignettes();
+      return;
+    }
 
     if (snapshot.mode === "title") {
       this.updateTitleOverlay(snapshot, useXbox);
@@ -3329,18 +3538,25 @@ export class ToxicCommandoHud {
     this.updateGameOverOverlay(snapshot, useXbox);
   }
 
-  private updateOverlayVisibility(mode: GameMode, isPaused: boolean): void {
-    if (mode === this.lastOverlayMode && isPaused === this.lastOverlayPaused) {
+  private updateOverlayVisibility(mode: GameMode, isPaused: boolean, isLoading: boolean): void {
+    if (
+      mode === this.lastOverlayMode &&
+      isPaused === this.lastOverlayPaused &&
+      isLoading === this.lastOverlayLoading
+    ) {
       return;
     }
     this.lastOverlayMode = mode;
     this.lastOverlayPaused = isPaused;
+    this.lastOverlayLoading = isLoading;
 
-    const showTitle = mode === "title";
-    const showPlaying = mode === "playing" && !isPaused;
-    const showPaused = mode === "playing" && isPaused;
-    const showGameOver = mode === "victory" || mode === "defeat";
+    const showLoading = isLoading;
+    const showTitle = !isLoading && mode === "title";
+    const showPlaying = !isLoading && mode === "playing" && !isPaused;
+    const showPaused = !isLoading && mode === "playing" && isPaused;
+    const showGameOver = !isLoading && (mode === "victory" || mode === "defeat");
 
+    this.loadingOverlayEl?.classList.toggle("visible", showLoading);
     this.titleOverlayEl?.classList.toggle("visible", showTitle);
     this.playingHudEl?.classList.toggle("visible", showPlaying);
     this.pauseOverlayEl?.classList.toggle("visible", showPaused);
@@ -3348,6 +3564,59 @@ export class ToxicCommandoHud {
 
     if (this.crosshairEl) {
       this.crosshairEl.style.display = showPlaying && !showPaused ? "block" : "none";
+    }
+  }
+
+  private updateLoadingOverlay(
+    loading: ToxicLoadingState,
+    inputMode: InputDisplayMode,
+    useXbox: boolean,
+  ): void {
+    const safeProgress = Number.isFinite(loading.progress)
+      ? Math.max(0, Math.min(1, loading.progress))
+      : 0;
+    const pct = Math.round(safeProgress * 100);
+    if (pct !== this.lastLoadingPct) {
+      this.lastLoadingPct = pct;
+      if (this.loadingPctEl) {
+        this.loadingPctEl.textContent = `${String(pct)}%`;
+      }
+      if (this.loadingBarEl) {
+        this.loadingBarEl.style.transform = `scaleX(${(pct / 100).toFixed(2)})`;
+      }
+    }
+
+    if (loading.stageLabel !== this.lastLoadingStage) {
+      this.lastLoadingStage = loading.stageLabel;
+      if (this.loadingStageEl) {
+        this.loadingStageEl.textContent = loading.stageLabel;
+      }
+    }
+
+    if (loading.detailLabel !== this.lastLoadingDetail) {
+      this.lastLoadingDetail = loading.detailLabel;
+      if (this.loadingDetailEl) {
+        this.loadingDetailEl.textContent = loading.detailLabel;
+      }
+    }
+
+    if (this.loadingHintsEl && this.lastLoadingHintMode !== inputMode) {
+      this.lastLoadingHintMode = inputMode;
+      const doc = this.loadingHintsEl.ownerDocument;
+      this.loadingHintsEl.textContent = "";
+      if (useXbox) {
+        appendInlineHintElements(
+          doc,
+          this.loadingHintsEl,
+          [{ glyph: "B" }, " Return to Launcher"],
+          { sizePx: 18, inline: true },
+        );
+      } else {
+        this.appendKeyboardHintParts(doc, this.loadingHintsEl, [
+          { key: "Esc" },
+          " Return to Launcher",
+        ]);
+      }
     }
   }
 

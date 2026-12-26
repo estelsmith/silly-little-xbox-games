@@ -80,6 +80,13 @@ function normalizeMaterialForScene(material: Material): void {
 export interface ToxicModelCatalogOptions {
   readonly loader?: ModelContainerLoader;
   readonly onAllLoaded?: () => void;
+  readonly autoLoad?: boolean;
+}
+
+export interface ProgressiveModelLoadOptions {
+  readonly batchSize?: number;
+  readonly yieldFrame?: () => Promise<void>;
+  readonly onModelLoaded?: (loaded: number, total: number, id: ToxicModelId) => void;
 }
 
 export class ToxicModelCatalog {
@@ -87,6 +94,7 @@ export class ToxicModelCatalog {
   private readonly assets = new Map<ToxicModelId, ManagedModelAsset>();
   private readonly loadedIds = new Set<ToxicModelId>();
   private readonly onAllLoaded: (() => void) | undefined;
+  private readonly skipNetworkLoad: boolean;
   private disposed = false;
   private ready = false;
 
@@ -107,8 +115,11 @@ export class ToxicModelCatalog {
 
     // In headless NullEngine tests without a mock loader, stay synchronous with procedural fallbacks
     const isHeadless = !scene.getEngine().getRenderingCanvas();
-    if (isHeadless && !options.loader) {
-      this.ready = true;
+    this.skipNetworkLoad = isHeadless && !options.loader;
+    if (this.skipNetworkLoad) {
+      if (options.autoLoad !== false) {
+        this.ready = true;
+      }
       return;
     }
 
@@ -116,7 +127,9 @@ export class ToxicModelCatalog {
       return;
     }
 
-    void this.loadAll();
+    if (options.autoLoad !== false) {
+      void this.loadAll();
+    }
   }
 
   areModelsReady(): boolean {
@@ -139,8 +152,12 @@ export class ToxicModelCatalog {
     return this.assets.get(id)?.asset;
   }
 
+  private isAborted(): boolean {
+    return this.disposed || this.scene.isDisposed;
+  }
+
   instantiate(id: ToxicModelId, options: ModelInstanceOptions = {}): ModelInstance | null {
-    if (this.disposed || this.scene.isDisposed) {
+    if (this.isAborted()) {
       return null;
     }
     const managed = this.assets.get(id);
@@ -156,31 +173,93 @@ export class ToxicModelCatalog {
     return inst;
   }
 
-  private async loadAll(): Promise<void> {
-    await Promise.all(
-      TOXIC_MODEL_IDS.map(async (id) => {
-        const managed = this.assets.get(id);
-        if (!managed) {
-          return;
-        }
-        const ok = await managed.ensureLoaded();
-        if (!ok || this.disposed || this.scene.isDisposed) {
-          return;
-        }
-        const container = managed.getContainer();
-        if (container) {
-          for (const mat of container.materials) {
-            normalizeMaterialForScene(mat);
-          }
-          for (const mesh of container.meshes) {
-            mesh.isPickable = false;
-          }
-        }
-        this.loadedIds.add(id);
-      }),
-    );
+  async loadProgressive(options: ProgressiveModelLoadOptions = {}): Promise<boolean> {
+    if (this.isAborted()) {
+      return false;
+    }
 
-    if (this.disposed || this.scene.isDisposed) {
+    if (this.skipNetworkLoad) {
+      await options.yieldFrame?.();
+      if (this.isAborted()) {
+        return false;
+      }
+      this.ready = true;
+      this.onAllLoaded?.();
+      return true;
+    }
+
+    const rawBatchSize = options.batchSize ?? 3;
+    const batchSize = Number.isFinite(rawBatchSize) ? Math.max(1, Math.floor(rawBatchSize)) : 3;
+    const total = TOXIC_MODEL_IDS.length;
+    let completed = this.loadedIds.size;
+    const pendingIds = TOXIC_MODEL_IDS.filter((id) => !this.loadedIds.has(id));
+
+    for (let i = 0; i < pendingIds.length; i += batchSize) {
+      if (this.isAborted()) {
+        return false;
+      }
+
+      const batch = pendingIds.slice(i, i + batchSize);
+      await Promise.all(
+        batch.map(async (id) => {
+          const ok = await this.loadSingleModel(id);
+          if (this.isAborted()) {
+            return;
+          }
+          if (ok) {
+            completed += 1;
+            options.onModelLoaded?.(completed, total, id);
+          }
+        }),
+      );
+
+      if (this.isAborted()) {
+        return false;
+      }
+
+      if (i + batchSize < pendingIds.length && options.yieldFrame) {
+        await options.yieldFrame();
+        if (this.isAborted()) {
+          return false;
+        }
+      }
+    }
+
+    if (this.isAborted()) {
+      return false;
+    }
+
+    this.ready = true;
+    this.onAllLoaded?.();
+    return true;
+  }
+
+  private async loadSingleModel(id: ToxicModelId): Promise<boolean> {
+    const managed = this.assets.get(id);
+    if (!managed) {
+      return false;
+    }
+    const ok = await managed.ensureLoaded();
+    if (!ok || this.isAborted()) {
+      return false;
+    }
+    const container = managed.getContainer();
+    if (container) {
+      for (const mat of container.materials) {
+        normalizeMaterialForScene(mat);
+      }
+      for (const mesh of container.meshes) {
+        mesh.isPickable = false;
+      }
+    }
+    this.loadedIds.add(id);
+    return true;
+  }
+
+  private async loadAll(): Promise<void> {
+    await Promise.all(TOXIC_MODEL_IDS.map((id) => this.loadSingleModel(id)));
+
+    if (this.isAborted()) {
       return;
     }
     this.ready = true;

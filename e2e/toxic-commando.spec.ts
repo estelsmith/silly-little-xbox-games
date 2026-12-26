@@ -29,24 +29,30 @@ test.describe("Toxic Commando (3D Babylon.js)", () => {
     expect(box?.width).toBe(1280);
     expect(box?.height).toBe(720);
 
-    // Wait for all 18 compiled 3D .glb models to finish loading into the Babylon scene
+    // Wait for progressive startup (textures, geometry, 18 compiled 3D .glb models & shader warmup) to finish
     await page.waitForFunction(
-      () => window.__GAME_DEBUG__?.getState()?.["modelsReady"] === true,
+      () => {
+        const state = window.__GAME_DEBUG__?.getState();
+        return state?.["loading"] === false && state["modelsReady"] === true;
+      },
       undefined,
-      { timeout: 15_000 },
+      { timeout: 25_000 },
     );
 
     const initialMetrics = await page.evaluate(() => {
       const state = window.__GAME_DEBUG__?.getState();
       return {
+        loading: Boolean(state?.["loading"]),
         loadedModels: Number(state?.["loadedModels"] ?? 0),
         totalModels: Number(state?.["totalModels"] ?? 0),
         activeLights: Number(state?.["activeLights"] ?? 99),
       };
     });
+    expect(initialMetrics.loading).toBe(false);
     expect(initialMetrics.loadedModels).toBe(18);
     expect(initialMetrics.totalModels).toBe(18);
     expect(initialMetrics.activeLights).toBeLessThanOrEqual(4);
+    await expect(page.locator('[data-overlay="loading"]')).toBeHidden();
 
     // 1. Title overlay with 4 Commando classes over dramatic Outpost & Maverick 4x4 twilight vista
     await page.evaluate(() => {

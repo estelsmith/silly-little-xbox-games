@@ -2,6 +2,7 @@ import { UniversalCamera } from "@babylonjs/core/Cameras/universalCamera";
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { Scene } from "@babylonjs/core/scene";
 import type { GameDebugHandle } from "../../shared/debug.ts";
+import { isXboxHostApp } from "../../shared/hostBridge.ts";
 import type { InputSnapshot } from "../../shared/input.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import { getSafeStorage, type StorageLike } from "../../shared/storage.ts";
@@ -9,13 +10,16 @@ import type { CustomGameContext } from "../../shared/types.ts";
 import { ToxicCommandoAudio } from "./audio.ts";
 import {
   CLASS_ORDER,
+  CLASS_SPECS,
   FIXED_DT,
   GAME_ID,
   GAME_TITLE,
   PLAYER_EYE_HEIGHT,
   WEAPON_ORDER,
+  WEAPON_SPECS,
 } from "./constants.ts";
 import { ToxicEntitiesRenderer } from "./entities3d.ts";
+import { createGoreTexturePack, type GoreTexturePack } from "./goreTextures.ts";
 import { ToxicCommandoHud } from "./hud.ts";
 import { ToxicModelCatalog } from "./modelCatalog.ts";
 import { ToxicCommandoSimulation } from "./simulation.ts";
@@ -28,11 +32,16 @@ import type {
   SimEvent,
   SimInputFrame,
   ToxicHudActions,
+  ToxicLoadingState,
   WeaponId,
 } from "./types.ts";
 import { ToxicViewmodelRenderer } from "./viewmodels.ts";
 import { ToxicWorldRenderer } from "./worldBuilder.ts";
 import { computeVehicleChaseCameraPose, type VehicleChaseCameraPose } from "./worldData.ts";
+import {
+  createToxicWorldTexturesProgressive,
+  type ToxicWorldTexturePack,
+} from "./worldTextures.ts";
 
 const BASE_FPS_FOV = 0.96;
 const ADS_FPS_FOV = 0.62;
@@ -44,6 +53,7 @@ const STICK_PITCH_RATE = 1.75;
 const ADS_LOOK_MULT = 0.56;
 
 const TITLE_LOOK_TARGET = new Vector3(3.8, 1.45, -52.5);
+const PROGRESSIVE_ZOMBIE_KINDS = ["roamer", "sprinter", "nuker", "spitter"] as const;
 
 interface DebugCameraOverride {
   readonly x: number;
@@ -73,6 +83,8 @@ export interface ToxicCommandoSceneControllerOptions {
   readonly modelLoader?: ModelContainerLoader;
   readonly storage?: StorageLike | null;
   readonly startInTitle?: boolean;
+  readonly progressiveLoading?: boolean;
+  readonly yieldFrame?: () => Promise<void>;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -143,8 +155,12 @@ export class ToxicCommandoSceneController {
   private readonly container: HTMLElement;
   private readonly context: CustomGameContext;
   private readonly storage: StorageLike | null;
+  private readonly customYieldFrame: (() => Promise<void>) | undefined;
 
   private progress: PersistentProgress;
+  private isLoading = false;
+  private sceneBuilt = true;
+  private loadingState: ToxicLoadingState | null = null;
   private isPaused = false;
   private frozen = false;
   private debugPanelPaused = false;
@@ -192,7 +208,21 @@ export class ToxicCommandoSceneController {
     this.container = options.container;
     this.context = options.context;
     this.storage = options.storage !== undefined ? options.storage : getSafeStorage();
+    this.customYieldFrame = options.yieldFrame;
     this.progress = loadProgress(this.storage);
+
+    // Disable unused Babylon scene subsystems to trim per-frame CPU overhead
+    options.scene.shadowsEnabled = false;
+    options.scene.probesEnabled = false;
+    options.scene.lensFlaresEnabled = false;
+    options.scene.proceduralTexturesEnabled = false;
+    options.scene.postProcessesEnabled = false;
+    options.scene.particlesEnabled = false;
+    options.scene.spritesEnabled = false;
+    options.scene.collisionsEnabled = false;
+    options.scene.physicsEnabled = false;
+    options.scene.animationsEnabled = false;
+    options.scene.skipPointerMovePicking = true;
 
     // Keep RMB mapped to triggerLeft (ADS on foot / Steel Winch in Maverick), restored on dispose
     this.context.input.setMouseRightAsTriggerLeft?.(true);
@@ -218,21 +248,50 @@ export class ToxicCommandoSceneController {
 
     this.audio = new ToxicCommandoAudio(this.context.getAudioContext);
 
-    this.catalog = new ToxicModelCatalog(options.scene, {
-      ...(options.modelLoader ? { loader: options.modelLoader } : {}),
-      onAllLoaded: () => {
-        if (this.disposed) {
-          return;
-        }
-        this.worldRenderer.rebuildFromModels();
-        this.entitiesRenderer.rebuildFromModels();
-        this.viewmodelRenderer.rebuildFromModels();
-      },
-    });
+    const useProgressive =
+      options.progressiveLoading ?? Boolean(options.scene.getEngine().getRenderingCanvas());
 
-    this.worldRenderer = new ToxicWorldRenderer(options.scene, this.sim.world, this.catalog);
-    this.entitiesRenderer = new ToxicEntitiesRenderer(options.scene, this.catalog);
-    this.viewmodelRenderer = new ToxicViewmodelRenderer(options.scene, this.camera, this.catalog);
+    if (useProgressive) {
+      this.isLoading = true;
+      this.sceneBuilt = false;
+      this.loadingState = {
+        active: true,
+        progress: 0.04,
+        stageLabel: "INITIALIZING ENGINE",
+        detailLabel: "Preparing Toxic Valley...",
+      };
+      this.catalog = new ToxicModelCatalog(options.scene, {
+        autoLoad: false,
+        ...(options.modelLoader ? { loader: options.modelLoader } : {}),
+      });
+      this.worldRenderer = new ToxicWorldRenderer(options.scene, this.sim.world, this.catalog, {
+        deferBuild: true,
+      });
+      this.entitiesRenderer = new ToxicEntitiesRenderer(options.scene, this.catalog, {
+        deferBuild: true,
+      });
+      this.viewmodelRenderer = new ToxicViewmodelRenderer(options.scene, this.camera, this.catalog);
+    } else {
+      this.isLoading = false;
+      this.sceneBuilt = true;
+      this.loadingState = null;
+      this.catalog = new ToxicModelCatalog(options.scene, {
+        ...(options.modelLoader ? { loader: options.modelLoader } : {}),
+        onAllLoaded: () => {
+          if (this.disposed) {
+            return;
+          }
+          this.worldRenderer.rebuildFromModels();
+          this.entitiesRenderer.rebuildFromModels();
+          this.viewmodelRenderer.rebuildFromModels();
+        },
+      });
+      this.worldRenderer = new ToxicWorldRenderer(options.scene, this.sim.world, this.catalog, {
+        skipHeavyBumps: isXboxHostApp(),
+      });
+      this.entitiesRenderer = new ToxicEntitiesRenderer(options.scene, this.catalog);
+      this.viewmodelRenderer = new ToxicViewmodelRenderer(options.scene, this.camera, this.catalog);
+    }
 
     // 3. DOM HUD wiring
     const hudActions: ToxicHudActions = {
@@ -342,8 +401,251 @@ export class ToxicCommandoSceneController {
     // 5. Register GameDebugHandle
     this.context.debug?.register(this.createDebugHandle());
 
-    // 6. Initial synchronous scene + HUD sync
-    this.syncVisualsAndHud(0);
+    // 6. Paint Frame 0 immediately: loading overlay in progressive mode, full scene in headless mode
+    if (useProgressive) {
+      this.syncHudOnly();
+      void this.runProgressiveStartup(options.scene);
+    } else {
+      this.syncVisualsAndHud(0);
+    }
+  }
+
+  private isStartupCancelled(scene: Scene): boolean {
+    return this.disposed || scene.isDisposed;
+  }
+
+  private yieldNextFrame(): Promise<void> {
+    if (this.customYieldFrame) {
+      return this.customYieldFrame();
+    }
+    return new Promise<void>((resolve) => {
+      if (typeof requestAnimationFrame === "function") {
+        requestAnimationFrame(() => {
+          resolve();
+        });
+      } else {
+        setTimeout(resolve, 0);
+      }
+    });
+  }
+
+  private setLoadingProgress(progress: number, stageLabel: string, detailLabel: string): void {
+    if (this.disposed || !this.isLoading) {
+      return;
+    }
+    this.loadingState = {
+      active: true,
+      progress: clamp(progress, 0, 1),
+      stageLabel,
+      detailLabel,
+    };
+    this.syncHudOnly();
+  }
+
+  private async runProgressiveStartup(scene: Scene): Promise<void> {
+    let pendingWorldTextures: ToxicWorldTexturePack | null = null;
+    let pendingGoreTextures: GoreTexturePack | null = null;
+
+    const cleanupPendingTextures = (): void => {
+      if (pendingWorldTextures) {
+        pendingWorldTextures.dispose();
+        pendingWorldTextures = null;
+      }
+      if (pendingGoreTextures) {
+        pendingGoreTextures.dispose();
+        pendingGoreTextures = null;
+      }
+    };
+
+    const yieldFrame = (): Promise<void> => this.yieldNextFrame();
+
+    try {
+      // Yield once so Frame 0 paints the opaque loading screen in < 16ms before texture work begins
+      await yieldFrame();
+      if (this.isStartupCancelled(scene)) {
+        cleanupPendingTextures();
+        return;
+      }
+
+      // Stage 1 (0.05 -> 0.35): Procedural terrain/mud textures + gore decals
+      this.setLoadingProgress(0.05, "SYNTHESIZING TERRAIN & MUD", "Generating valley ground...");
+      pendingWorldTextures = await createToxicWorldTexturesProgressive(scene, {
+        skipHeavyBumps: isXboxHostApp(),
+        yieldFrame,
+        isCancelled: () => this.isStartupCancelled(scene),
+        onProgress: (ratio, detail) => {
+          this.setLoadingProgress(0.05 + ratio * 0.27, "SYNTHESIZING TERRAIN & MUD", detail);
+        },
+      });
+      if (this.isStartupCancelled(scene)) {
+        cleanupPendingTextures();
+        return;
+      }
+
+      await yieldFrame();
+      if (this.isStartupCancelled(scene)) {
+        cleanupPendingTextures();
+        return;
+      }
+
+      this.setLoadingProgress(
+        0.33,
+        "SYNTHESIZING TERRAIN & MUD",
+        "Preparing gore & sludge decals...",
+      );
+      pendingGoreTextures = createGoreTexturePack(scene);
+      if (this.isStartupCancelled(scene)) {
+        cleanupPendingTextures();
+        return;
+      }
+      this.setLoadingProgress(0.35, "SYNTHESIZING TERRAIN & MUD", "Surface textures ready");
+
+      await yieldFrame();
+      if (this.isStartupCancelled(scene)) {
+        cleanupPendingTextures();
+        return;
+      }
+
+      // Stage 2 (0.35 -> 0.45): Outpost valley geometry + base entity rigs
+      this.setLoadingProgress(
+        0.38,
+        "CONSTRUCTING OUTPOST VALLEY",
+        "Building terrain, roads & drill sites...",
+      );
+      const worldTextures = pendingWorldTextures;
+      pendingWorldTextures = null; // Ownership transferred to worldRenderer
+      this.worldRenderer.buildWithTextures(worldTextures);
+      if (this.isStartupCancelled(scene)) {
+        cleanupPendingTextures();
+        return;
+      }
+
+      await yieldFrame();
+      if (this.isStartupCancelled(scene)) {
+        cleanupPendingTextures();
+        return;
+      }
+
+      this.setLoadingProgress(
+        0.43,
+        "CONSTRUCTING OUTPOST VALLEY",
+        "Staging Maverick 4x4 & combat VFX pools...",
+      );
+      const goreTextures = pendingGoreTextures;
+      pendingGoreTextures = null; // Ownership transferred to entitiesRenderer
+      this.entitiesRenderer.initializeBaseRigs(goreTextures);
+      if (this.isStartupCancelled(scene)) {
+        return;
+      }
+      this.setLoadingProgress(0.45, "CONSTRUCTING OUTPOST VALLEY", "Outpost geometry staged");
+
+      await yieldFrame();
+      if (this.isStartupCancelled(scene)) {
+        return;
+      }
+
+      // Stage 3 (0.45 -> 0.80): Batched 3D .glb model streaming
+      this.setLoadingProgress(0.46, "LOADING 3D ARSENAL & HORDE", "Streaming 3D models...");
+      const modelsOk = await this.catalog.loadProgressive({
+        batchSize: 3,
+        yieldFrame,
+        onModelLoaded: (loaded, total, id) => {
+          const ratio = total > 0 ? loaded / total : 1;
+          this.setLoadingProgress(
+            0.46 + ratio * 0.34,
+            "LOADING 3D ARSENAL & HORDE",
+            `Loading 3D models (${String(loaded)}/${String(total)}): ${id}`,
+          );
+        },
+      });
+      if (!modelsOk || this.isStartupCancelled(scene)) {
+        return;
+      }
+
+      await yieldFrame();
+      if (this.isStartupCancelled(scene)) {
+        return;
+      }
+
+      // Stage 4 (0.80 -> 0.94): Staggered world/hero/horde model pool staging
+      this.setLoadingProgress(0.81, "STAGING HORDE POOLS", "Placing valley props & nests...");
+      this.worldRenderer.rebuildFromModels();
+      if (this.isStartupCancelled(scene)) {
+        return;
+      }
+
+      await yieldFrame();
+      if (this.isStartupCancelled(scene)) {
+        return;
+      }
+
+      this.setLoadingProgress(
+        0.84,
+        "STAGING HORDE POOLS",
+        "Mounting weapons, Maverick 4x4 & Slob Boss...",
+      );
+      this.viewmodelRenderer.rebuildFromModels();
+      this.entitiesRenderer.rebuildHeroModels();
+      if (this.isStartupCancelled(scene)) {
+        return;
+      }
+
+      await yieldFrame();
+      if (this.isStartupCancelled(scene)) {
+        return;
+      }
+
+      for (let i = 0; i < PROGRESSIVE_ZOMBIE_KINDS.length; i += 1) {
+        const kind = PROGRESSIVE_ZOMBIE_KINDS[i];
+        if (!kind) {
+          continue;
+        }
+        this.setLoadingProgress(
+          0.85 + ((i + 1) / PROGRESSIVE_ZOMBIE_KINDS.length) * 0.08,
+          "STAGING HORDE POOLS",
+          `Staging ${kind} horde pool (${String(i + 1)}/${String(PROGRESSIVE_ZOMBIE_KINDS.length)})...`,
+        );
+        this.entitiesRenderer.buildZombieModelPoolForKind(kind);
+        if (this.isStartupCancelled(scene)) {
+          return;
+        }
+        await yieldFrame();
+        if (this.isStartupCancelled(scene)) {
+          return;
+        }
+      }
+
+      this.entitiesRenderer.finalizeZombieModelPools();
+      this.setLoadingProgress(0.94, "WARMING SHADERS", "Compiling WebGL2 shaders...");
+
+      // Stage 5 (0.94 -> 1.00): Warm shaders for 2 frames behind the opaque loading screen
+      this.sceneBuilt = true;
+      this.syncVisualsAndHud(0);
+
+      await yieldFrame();
+      if (this.isStartupCancelled(scene)) {
+        return;
+      }
+      this.setLoadingProgress(0.98, "WARMING SHADERS", "Finalizing render pipeline...");
+
+      await yieldFrame();
+      if (this.isStartupCancelled(scene)) {
+        return;
+      }
+
+      this.isLoading = false;
+      this.loadingState = null;
+      this.postTransitionGuardFrames = 1;
+      this.syncVisualsAndHud(0);
+    } catch {
+      cleanupPendingTextures();
+      if (!this.isStartupCancelled(scene)) {
+        this.sceneBuilt = true;
+        this.isLoading = false;
+        this.loadingState = null;
+        this.syncVisualsAndHud(0);
+      }
+    }
   }
 
   private isPointerLocked(): boolean {
@@ -351,7 +653,13 @@ export class ToxicCommandoSceneController {
   }
 
   private canAcquirePointerLock(): boolean {
-    return this.sim.mode === "playing" && !this.isPaused && !this.debugPanelPaused && !this.frozen;
+    return (
+      !this.isLoading &&
+      this.sim.mode === "playing" &&
+      !this.isPaused &&
+      !this.debugPanelPaused &&
+      !this.frozen
+    );
   }
 
   private getActiveInputMode(): InputDisplayMode {
@@ -869,6 +1177,7 @@ export class ToxicCommandoSceneController {
 
   private syncAudioState(): void {
     const activePlay =
+      !this.isLoading &&
       this.sim.mode === "playing" &&
       !this.isPaused &&
       !this.frozen &&
@@ -996,17 +1305,24 @@ export class ToxicCommandoSceneController {
   }
 
   private syncHudOnly(): void {
-    const snap = this.sim.getHudSnapshot(
+    const baseSnap = this.sim.getHudSnapshot(
       this.isPaused,
       this.getActiveInputMode(),
       this.progress,
       this.focusIndex,
     );
+    const snap = this.loadingState ? { ...baseSnap, loading: this.loadingState } : baseSnap;
     this.hud.update(snap);
   }
 
   private syncVisualsAndHud(dtSec: number): void {
     if (this.disposed) {
+      return;
+    }
+
+    if (!this.sceneBuilt) {
+      this.syncAudioState();
+      this.syncHudOnly();
       return;
     }
 
@@ -1038,6 +1354,21 @@ export class ToxicCommandoSceneController {
 
     const dt = Number.isFinite(dtSeconds) ? clamp(dtSeconds, 0, 0.1) : 0;
     const input = this.context.input.getSnapshot();
+
+    if (this.isLoading) {
+      if (!this.debugPanelPaused && (input.justPressed.cancel || input.justPressed.pause)) {
+        this.triggerReturnToLauncher();
+        return;
+      }
+      if (!this.returnedToLauncher) {
+        if (this.sceneBuilt) {
+          this.syncVisualsAndHud(0);
+        } else {
+          this.syncHudOnly();
+        }
+      }
+      return;
+    }
 
     if (
       input.justPressed.confirm ||
@@ -1272,6 +1603,44 @@ export class ToxicCommandoSceneController {
           this.sim.triggerDebugShot();
           this.syncVisualsAndHud(0);
         },
+        startReload: () => {
+          this.ensurePlaying();
+          if (this.sim.player.inVehicle) {
+            this.sim.setInVehicle(false);
+          }
+          const weaponId = this.sim.player.activeWeapon;
+          const spec = WEAPON_SPECS[weaponId];
+          const ammo = this.sim.player.ammo[weaponId];
+          ammo.mag = Math.max(0, spec.magSize - 5);
+          ammo.reserve = Math.max(ammo.reserve, spec.magSize);
+          const classSpec = CLASS_SPECS[this.sim.classId];
+          const duration = spec.reloadSec / classSpec.reloadSpeedMult;
+          this.sim.player.adsBlend = 0;
+          this.sim.player.meleeSwingSec = 0;
+          this.sim.player.reloadingSec = duration;
+          this.sim.player.reloadDurationSec = duration;
+          this.syncVisualsAndHud(0);
+        },
+        setVehicleSteerAndSpin: (steerAngle?: unknown, wheelSpin?: unknown) => {
+          if (typeof steerAngle === "number" && Number.isFinite(steerAngle)) {
+            this.sim.vehicle.steerAngle = clamp(steerAngle, -0.75, 0.75);
+          }
+          if (typeof wheelSpin === "number" && Number.isFinite(wheelSpin)) {
+            this.sim.vehicle.wheelSpin = wheelSpin;
+          }
+          this.syncVisualsAndHud(0);
+        },
+        fireMuzzleFlash: () => {
+          this.ensurePlaying();
+          if (this.sim.player.inVehicle) {
+            this.sim.setInVehicle(false);
+          }
+          this.sim.player.reloadingSec = 0;
+          this.sim.player.reloadDurationSec = 0;
+          this.sim.player.recoilKick = 0.85;
+          this.sim.player.fireCooldownSec = 0.08;
+          this.syncVisualsAndHud(0);
+        },
         freezeSim: (value?: unknown) => {
           this.frozen = typeof value === "boolean" ? value : !this.frozen;
           this.syncVisualsAndHud(0);
@@ -1473,7 +1842,9 @@ export class ToxicCommandoSceneController {
           isPaused: this.isPaused,
           frozen: this.frozen,
           debugPanelPaused: this.debugPanelPaused,
-          modelsReady: this.catalog.areModelsReady(),
+          loading: this.isLoading,
+          loadingProgress: Number((this.loadingState?.progress ?? 1).toFixed(2)),
+          modelsReady: !this.isLoading && this.catalog.areModelsReady(),
           loadedModels: this.catalog.getLoadedModelCount(),
           totalModels: this.catalog.getTotalModelCount(),
           activeLights: this.worldRenderer.getActiveLightCount(),
@@ -1494,6 +1865,8 @@ export class ToxicCommandoSceneController {
             activeWeapon: this.sim.player.activeWeapon,
             mag: snap.mag,
             reserve: snap.reserve,
+            reloading: this.sim.player.reloadingSec > 0,
+            recoilKick: Number(this.sim.player.recoilKick.toFixed(3)),
           },
           vehicle: {
             x: Number(this.sim.vehicle.x.toFixed(2)),
@@ -1503,6 +1876,8 @@ export class ToxicCommandoSceneController {
             fuel: snap.vehicleFuel,
             inMud: this.sim.vehicle.inMud,
             winchActive: this.sim.vehicle.winchActive,
+            steerAngle: Number(this.sim.vehicle.steerAngle.toFixed(3)),
+            wheelSpin: Number(this.sim.vehicle.wheelSpin.toFixed(3)),
           },
           bossVisible: snap.bossVisible,
           score: snap.score,
@@ -1517,6 +1892,8 @@ export class ToxicCommandoSceneController {
       return;
     }
     this.disposed = true;
+    this.isLoading = false;
+    this.loadingState = null;
     this.debugPanelPaused = false;
     this.isPaused = false;
     this.frozen = false;
