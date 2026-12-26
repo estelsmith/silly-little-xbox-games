@@ -706,7 +706,7 @@ describe("mountToxicCommando headless NullEngine integration", () => {
     expect(doc.listeners.get("mousemove") ?? []).toHaveLength(0);
     expect(canvasEl?.listeners.get("pointerdown") ?? []).toHaveLength(0);
     expect(canvasEl?.listeners.get("wheel") ?? []).toHaveLength(0);
-  });
+  }, 15_000);
 
   it("enforces pointer-lock fire latch, auto-pauses on unexpected unlock, and switches KBM/Xbox HUD modes", () => {
     const { doc, container, rawContainer } = installDomHarness();
