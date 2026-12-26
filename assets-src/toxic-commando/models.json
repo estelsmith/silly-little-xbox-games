@@ -1,7 +1,7 @@
 {
   "version": 1,
   "gameId": "toxic-commando",
-  "styleGuide": "John Carpenter's 80s horror-action stylized low-poly 3D aesthetic for 10-foot Xbox TV readability: moody military olive/charcoal armor and cold twilight forest silhouettes contrasted against vivid safety-orange, hazard-amber, crimson weak-spot pustules, and toxic-lime emissive pops.",
+  "styleGuide": "John Carpenter's Toxic Commando high-fidelity smooth-shaded 80s horror-action 3D aesthetic: gritty Pacific Northwest mud, rusted industrial steel, armored military olive, detailed firearms with hollow see-through optics, organic sculpted gruesome zombies, obsidian sludge tendrils, and visceral crimson/toxic-lime bioluminescent contrast.",
   "models": [
     {
       "id": "maverick-truck",
@@ -9,14 +9,14 @@
       "source": "models/maverick_truck.py",
       "pivot": "bottom-center",
       "targetMaxExtent": 5.2,
-      "flatShading": true,
-      "maxTriangles": 3200,
-      "maxBytes": 220000,
-      "maxMaterials": 8,
+      "flatShading": false,
+      "maxTriangles": 11500,
+      "maxBytes": 480000,
+      "maxMaterials": 12,
       "params": {
         "variant": "maverick-truck"
       },
-      "styleNotes": "Armored olive-drab Maverick 4x4 Humvee facing -Y with spiked charcoal steel ram bullbar and winch drum, roof barbed-wire ring, circular roof turret hatch with twin-barrel HMG, red rear jerrycan, emissive bright headlights, and 4 wide knobby mud tires seated flush at y=0."
+      "styleNotes": "High-detail armored olive-drab Maverick 4x4 Humvee facing -Y with tubular exo-cage bullbar, winch drum, anti-zombie door spike racks, helical concertina roof razor wire, circular cupola swivel ring, twin rear jerrycans, deep-lugged mud tires, and crimson bullbar gore smears."
     },
     {
       "id": "assault-rifle",
@@ -24,14 +24,14 @@
       "source": "models/weapons.py",
       "pivot": "preserve",
       "targetMaxExtent": 0.72,
-      "flatShading": true,
-      "maxTriangles": 1400,
-      "maxBytes": 110000,
-      "maxMaterials": 5,
+      "flatShading": false,
+      "maxTriangles": 4500,
+      "maxBytes": 180000,
+      "maxMaterials": 8,
       "params": {
         "variant": "assault-rifle"
       },
-      "styleNotes": "M4-Tactical AR viewmodel pointing -Y with grip near origin: matte black receiver, barrel, curved mag, safety-orange vented handguard and stock trim, and circular top red-dot optic with glowing reticle."
+      "styleNotes": "Detailed M4-Tactical AR viewmodel pointing -Y with grip at origin: gunmetal receiver, Picatinny rails, safety-orange vented M-LOK handguard exposing steel barrel, fluted flash hider, curved ribbed PMAG, and hollow see-through tubular red-dot optic."
     },
     {
       "id": "holo-shotgun",
@@ -39,14 +39,14 @@
       "source": "models/weapons.py",
       "pivot": "preserve",
       "targetMaxExtent": 0.78,
-      "flatShading": true,
-      "maxTriangles": 1400,
-      "maxBytes": 110000,
-      "maxMaterials": 5,
+      "flatShading": false,
+      "maxTriangles": 4500,
+      "maxBytes": 180000,
+      "maxMaterials": 8,
       "params": {
         "variant": "holo-shotgun"
       },
-      "styleNotes": "Trench Holo Shotgun viewmodel pointing -Y with grip near origin: dark gunmetal ribbed barrel shroud, underbarrel pump and tube, hazard-yellow/tan rectangular EOTech holo sight hood with glowing red optic glass."
+      "styleNotes": "Detailed Trench Holo Shotgun viewmodel pointing -Y with grip at origin: ventilated ribbed barrel shroud, compensator slots, underbarrel mag tube, checkered pump forend, loaded 12ga side shell saddle, and hollow see-through tan/gunmetal EOTech holo sight."
     },
     {
       "id": "flamethrower",
@@ -54,14 +54,14 @@
       "source": "models/weapons.py",
       "pivot": "preserve",
       "targetMaxExtent": 0.82,
-      "flatShading": true,
-      "maxTriangles": 1400,
-      "maxBytes": 110000,
-      "maxMaterials": 5,
+      "flatShading": false,
+      "maxTriangles": 4500,
+      "maxBytes": 180000,
+      "maxMaterials": 8,
       "params": {
         "variant": "flamethrower"
       },
-      "styleNotes": "Sludge-Melter Flamethrower viewmodel pointing -Y with grip near origin: charcoal industrial frame and perforated heat shroud, acid-green twin pressurized fuel canisters, steel pipe fittings, and glowing orange pilot flame igniter."
+      "styleNotes": "Detailed Sludge-Melter Flamethrower viewmodel pointing -Y with grip at origin: perforated cylindrical heat shield, twin domed acid-green fuel tanks with brass valves, braided hoses, pressure gauge, and glowing pilot igniter flame."
     },
     {
       "id": "wonderboy-bat",
@@ -69,14 +69,29 @@
       "source": "models/weapons.py",
       "pivot": "preserve",
       "targetMaxExtent": 0.76,
-      "flatShading": true,
-      "maxTriangles": 1100,
-      "maxBytes": 90000,
-      "maxMaterials": 4,
+      "flatShading": false,
+      "maxTriangles": 3500,
+      "maxBytes": 160000,
+      "maxMaterials": 7,
       "params": {
         "variant": "wonderboy-bat"
       },
-      "styleNotes": "Iconic WONDERBOY studded baseball bat held upright with slight forward (-Y) lean and grip at origin: matte-black barrel, crimson crown and racing stripes, and chunky metallic steel hex bolts studded around the head."
+      "styleNotes": "Smooth lathe-turned matte-black WONDERBOY baseball bat with grip tape, crimson crown/stripes, dried blood streaks, and chunky metallic steel hex bolts, washers, and nuts studded around the barrel."
+    },
+    {
+      "id": "tactical-hands",
+      "kind": "prop",
+      "source": "models/weapons.py",
+      "pivot": "preserve",
+      "targetMaxExtent": 0.56,
+      "flatShading": false,
+      "maxTriangles": 2000,
+      "maxBytes": 100000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "tactical-hands"
+      },
+      "styleNotes": "First-person gloved tactical right trigger hand and C-clamp support left hand with carbon knuckle plates, olive wrist straps, tanned forearms, and rolled charcoal sleeves."
     },
     {
       "id": "operator-drone",
@@ -84,14 +99,14 @@
       "source": "models/enemies_and_drone.py",
       "pivot": "center",
       "targetMaxExtent": 0.95,
-      "flatShading": true,
-      "maxTriangles": 1400,
-      "maxBytes": 110000,
-      "maxMaterials": 5,
+      "flatShading": false,
+      "maxTriangles": 4200,
+      "maxBytes": 220000,
+      "maxMaterials": 8,
       "params": {
         "variant": "operator-drone"
       },
-      "styleNotes": "Hovering Operator Combat/Repair Drone facing -Y: sleek matte-black stealth angular fuselage, 4 vertical hazard-amber stabilizer fins, twin side rotor booms with blades, and glowing amber front sensor eye."
+      "styleNotes": "Stealth carbon-fiber Operator Combat/Repair Drone facing -Y with chamfered fuselage, 4 swept hazard-amber dorsal tail fins, articulated rotor booms with tri-blade propellers, and glowing amber sensor gimbal."
     },
     {
       "id": "slob-boss",
@@ -99,14 +114,74 @@
       "source": "models/enemies_and_drone.py",
       "pivot": "bottom-center",
       "targetHeight": 4.1,
-      "flatShading": true,
-      "maxTriangles": 2800,
-      "maxBytes": 200000,
-      "maxMaterials": 6,
+      "flatShading": false,
+      "maxTriangles": 10500,
+      "maxBytes": 360000,
+      "maxMaterials": 10,
       "params": {
         "variant": "slob-boss"
       },
-      "styleNotes": "Towering 4.1m hunched Slob Abomination Boss facing -Y: jagged obsidian shoulder carapace, wide pale exposed bone ribcage over dark visceral torso, gnarled clawed arms, glowing eyes, and prominent blazing crimson pustule weak-spot clusters on upper shoulders and back."
+      "styleNotes": "Towering 4.1m organic sculpted Slob Abomination Boss facing -Y: asymmetrical gorilla musculature, jagged black obsidian crystal spires, sunken pale skull face, wide splayed ivory ribcage over wet crimson viscera, clawed arms, and lush multi-berry crimson shoulder pustule clusters."
+    },
+    {
+      "id": "zombie-roamer",
+      "kind": "character",
+      "source": "models/zombie_horde.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.76,
+      "flatShading": false,
+      "maxTriangles": 5000,
+      "maxBytes": 220000,
+      "maxMaterials": 10,
+      "params": {
+        "variant": "zombie-roamer"
+      },
+      "styleNotes": "Articulated organic sculpted Roamer infected in tattered plaid flannel and bloody denim with exposed chest ribs, gnarled claws, obsidian shoulder shards, and glowing amber eyes."
+    },
+    {
+      "id": "zombie-sprinter",
+      "kind": "character",
+      "source": "models/zombie_horde.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.68,
+      "flatShading": false,
+      "maxTriangles": 5000,
+      "maxBytes": 220000,
+      "maxMaterials": 10,
+      "params": {
+        "variant": "zombie-sprinter"
+      },
+      "styleNotes": "Articulated organic sculpted feral Sprinter runner in blood-drenched hoodie rags with predatory forward hunch, jagged obsidian spine spikes, bloody claws, and fierce red-orange eyes."
+    },
+    {
+      "id": "zombie-nuker",
+      "kind": "character",
+      "source": "models/zombie_horde.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.88,
+      "flatShading": false,
+      "maxTriangles": 5000,
+      "maxBytes": 240000,
+      "maxMaterials": 10,
+      "params": {
+        "variant": "zombie-nuker"
+      },
+      "styleNotes": "Articulated organic sculpted bloated Nuker bio-bomber with ruptured ribcage, obsidian shoulder spikes, and detachable glowing ruby-magma pustule cluster (NukerSac)."
+    },
+    {
+      "id": "zombie-spitter",
+      "kind": "character",
+      "source": "models/zombie_horde.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.74,
+      "flatShading": false,
+      "maxTriangles": 5000,
+      "maxBytes": 220000,
+      "maxMaterials": 10,
+      "params": {
+        "variant": "zombie-spitter"
+      },
+      "styleNotes": "Articulated organic sculpted gaunt acid Spitter with swollen glowing neon-lime throat sac (SpitterSac), dorsal acid blisters, slimy olive rags, and glowing acid-green eyes."
     },
     {
       "id": "sludge-nest",
@@ -114,14 +189,14 @@
       "source": "models/world_props.py",
       "pivot": "bottom-center",
       "targetHeight": 4.8,
-      "flatShading": true,
-      "maxTriangles": 2000,
-      "maxBytes": 160000,
-      "maxMaterials": 5,
+      "flatShading": false,
+      "maxTriangles": 6500,
+      "maxBytes": 240000,
+      "maxMaterials": 8,
       "params": {
         "variant": "sludge-nest"
       },
-      "styleNotes": "Twisted colossal arching obsidian sludge tendrils erupting from a dark crater mound around a blazing toxic-green and crimson bioluminescent nest core."
+      "styleNotes": "Organic gnarled obsidian-root tendrils arching over a crater mound with crystal shards and a wet pulsating bioluminescent toxic-green and crimson core."
     },
     {
       "id": "winch-pylon",
@@ -129,14 +204,14 @@
       "source": "models/world_props.py",
       "pivot": "bottom-center",
       "targetHeight": 2.4,
-      "flatShading": true,
-      "maxTriangles": 1100,
-      "maxBytes": 90000,
-      "maxMaterials": 4,
+      "flatShading": false,
+      "maxTriangles": 3200,
+      "maxBytes": 180000,
+      "maxMaterials": 6,
       "params": {
         "variant": "winch-pylon"
       },
-      "styleNotes": "Heavy industrial concrete-footed steel winch anchor bollard with hazard-amber warning collar, tow hook loop, and glowing amber top beacon for fog visibility."
+      "styleNotes": "Chamfered concrete plinth with anchor bolts, flanged weathered steel winch bollard, diagonal hazard-amber collar, forged steel D-ring shackles, and caged glowing amber strobe beacon."
     },
     {
       "id": "dead-pine",
@@ -144,14 +219,59 @@
       "source": "models/world_props.py",
       "pivot": "bottom-center",
       "targetHeight": 7.2,
-      "flatShading": true,
-      "maxTriangles": 900,
-      "maxBytes": 75000,
-      "maxMaterials": 3,
+      "flatShading": false,
+      "maxTriangles": 3600,
+      "maxBytes": 200000,
+      "maxMaterials": 5,
       "params": {
         "variant": "dead-pine"
       },
-      "styleNotes": "Weathered cold twilight Pacific Northwest conifer with gnarled dark trunk, bare lower limbs, and tiered jagged dark-green needle boughs."
+      "styleNotes": "Pacific Northwest weathered conifer with gnarled bark trunk, splayed roots, crooked dead snag limbs, and layered drooping dark-evergreen needle bough clusters."
+    },
+    {
+      "id": "explosive-barrel",
+      "kind": "prop",
+      "source": "models/world_props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.18,
+      "flatShading": false,
+      "maxTriangles": 2000,
+      "maxBytes": 110000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "explosive-barrel"
+      },
+      "styleNotes": "Ribbed 55-gallon red industrial fuel drum with rolled chimes, rolling hoops, top bung plugs, hazard-yellow midsection stripe, and industrial grime bands."
+    },
+    {
+      "id": "supply-crate",
+      "kind": "prop",
+      "source": "models/world_props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 0.96,
+      "flatShading": false,
+      "maxTriangles": 2200,
+      "maxBytes": 130000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "supply-crate"
+      },
+      "styleNotes": "Heavy tactical olive-drab military hard-case ammo trunk with corner rubber bumpers, toggle latches, carry handles, and hazard-amber trim."
+    },
+    {
+      "id": "tendril-arch",
+      "kind": "environment",
+      "source": "models/world_props.py",
+      "pivot": "bottom-center",
+      "targetHeight": 9.5,
+      "flatShading": false,
+      "maxTriangles": 5500,
+      "maxBytes": 220000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "tendril-arch"
+      },
+      "styleNotes": "Colossal Ref 04-inspired sweeping gnarled obsidian-root sludge arch with intertwined tendrils, crown branches, hanging vine filaments, and glowing crimson/toxic fissures."
     }
   ]
 }

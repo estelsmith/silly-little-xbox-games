@@ -228,12 +228,13 @@ const HUD_STYLES = `
   box-shadow: 0 0 0 2px rgba(11, 16, 23, 0.96), 0 0 22px rgba(92, 255, 59, 0.58);
 }
 
-/* ---- Vignettes ---- */
+/* ---- Vignettes & Screen-Edge Blood Spatter ---- */
 .tc-vignette {
   position: absolute;
   inset: 0;
   pointer-events: none;
   opacity: 0;
+  z-index: 1;
 }
 .tc-vignette.damage {
   background: radial-gradient(circle at center, rgba(255, 30, 38, 0) 48%, rgba(255, 30, 38, 0.72) 100%);
@@ -241,12 +242,31 @@ const HUD_STYLES = `
 .tc-vignette.sludge {
   background: radial-gradient(circle at center, rgba(92, 255, 59, 0) 58%, rgba(50, 217, 78, 0.48) 100%);
 }
+.tc-blood-spatter {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  z-index: 1;
+}
+.tc-blood-spatter svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.tc-blood-cluster {
+  opacity: 0;
+}
+.tc-blood-cluster.active {
+  opacity: 1;
+}
 
 /* ---- Playing HUD Root ---- */
 .tc-playing-hud {
   position: absolute;
   inset: 0;
   display: none;
+  z-index: 2;
 }
 .tc-playing-hud.visible {
   display: block;
@@ -1077,6 +1097,7 @@ const HUD_STYLES = `
   justify-content: center;
   padding: 28px 36px;
   pointer-events: auto;
+  z-index: 5;
 }
 .tc-overlay.visible {
   display: flex;
@@ -1665,11 +1686,238 @@ function createKeycap(doc: Document, label: string, inline = false): HTMLElement
   return kbd;
 }
 
-function createSvgElement(doc: Document, tag: "svg" | "path" | "line"): Element {
+function createSvgElement(
+  doc: Document,
+  tag: "svg" | "g" | "path" | "line" | "circle" | "ellipse",
+): Element {
   if (typeof doc.createElementNS === "function") {
     return doc.createElementNS(SVG_NS, tag);
   }
   return doc.createElement("span");
+}
+
+interface BloodClusterSpec {
+  readonly paths: readonly {
+    readonly d: string;
+    readonly fill: string;
+    readonly opacity: string;
+  }[];
+  readonly droplets: readonly {
+    readonly cx: number;
+    readonly cy: number;
+    readonly rx: number;
+    readonly ry: number;
+    readonly fill: string;
+    readonly opacity: string;
+    readonly rot?: number;
+  }[];
+}
+
+// 4 irregular dark-crimson splatter & drip clusters hugging ONLY outer screen edges/corners
+// (center 240..1040 x 130..580 stays 100% clear of crosshair and HUD text)
+const BLOOD_CLUSTER_SPECS: readonly BloodClusterSpec[] = [
+  // Cluster 0: Top-left organic burst + gravity drips, Bottom-right diagonal fan
+  {
+    paths: [
+      {
+        d: "M-8 -8 L168 -8 C154 24 134 22 118 44 C106 60 124 72 98 84 C74 96 62 72 44 92 C28 110 46 138 24 162 C12 174 4 156 -8 170 Z",
+        fill: "#6E050E",
+        opacity: "0.86",
+      },
+      {
+        d: "M12 14 C36 20 56 36 48 64 C42 84 62 94 56 122 C52 138 40 132 36 112 C32 90 14 78 6 54 Z",
+        fill: "#A60C19",
+        opacity: "0.68",
+      },
+      {
+        d: "M82 62 C88 86 91 124 85 156 C83 166 76 164 76 152 C76 122 73 88 76 64 Z",
+        fill: "#580309",
+        opacity: "0.82",
+      },
+      {
+        d: "M1288 728 L1112 728 C1126 694 1148 686 1166 664 C1180 648 1164 630 1192 612 C1214 598 1234 614 1252 586 C1264 566 1274 558 1288 548 Z",
+        fill: "#68040C",
+        opacity: "0.85",
+      },
+      {
+        d: "M1264 686 C1232 674 1208 652 1218 626 C1226 608 1252 600 1272 628 Z",
+        fill: "#9E0B18",
+        opacity: "0.64",
+      },
+    ],
+    droplets: [
+      { cx: 184, cy: 36, rx: 11, ry: 6, fill: "#840813", opacity: "0.82", rot: -24 },
+      { cx: 146, cy: 84, rx: 8, ry: 5, fill: "#9E0B18", opacity: "0.75", rot: 18 },
+      { cx: 64, cy: 182, rx: 5, ry: 13, fill: "#60040B", opacity: "0.84" },
+      { cx: 112, cy: 132, rx: 4, ry: 4, fill: "#B81220", opacity: "0.72" },
+      { cx: 1104, cy: 668, rx: 12, ry: 6, fill: "#820712", opacity: "0.8", rot: 28 },
+      { cx: 1152, cy: 626, rx: 7, ry: 4.5, fill: "#A60C19", opacity: "0.72", rot: -16 },
+      { cx: 1228, cy: 536, rx: 6, ry: 11, fill: "#64040C", opacity: "0.78" },
+    ],
+  },
+  // Cluster 1: Top-right splash + long bezel drips, Bottom-left corner fan
+  {
+    paths: [
+      {
+        d: "M1288 -8 L1106 -8 C1122 22 1154 28 1168 54 C1180 76 1160 94 1188 112 C1210 126 1226 106 1244 134 C1256 154 1242 182 1262 204 C1272 214 1280 202 1288 210 Z",
+        fill: "#6B040D",
+        opacity: "0.88",
+      },
+      {
+        d: "M1214 66 C1222 108 1225 162 1218 214 C1216 226 1207 224 1208 210 C1210 160 1206 110 1208 68 Z",
+        fill: "#530208",
+        opacity: "0.84",
+      },
+      {
+        d: "M1156 26 C1160 54 1161 92 1157 122 C1155 130 1149 128 1150 118 C1152 88 1150 56 1152 28 Z",
+        fill: "#8A0914",
+        opacity: "0.76",
+      },
+      {
+        d: "M-8 728 L182 728 C166 696 142 692 124 666 C110 646 126 626 98 610 C74 596 58 616 38 592 C22 574 16 544 -8 534 Z",
+        fill: "#6F050E",
+        opacity: "0.86",
+      },
+      {
+        d: "M24 692 C52 678 82 664 72 634 C64 612 36 606 14 636 Z",
+        fill: "#A90E1C",
+        opacity: "0.66",
+      },
+    ],
+    droplets: [
+      { cx: 1082, cy: 38, rx: 10, ry: 5.5, fill: "#880914", opacity: "0.8", rot: 22 },
+      { cx: 1126, cy: 96, rx: 6.5, ry: 4, fill: "#AD101D", opacity: "0.72", rot: -30 },
+      { cx: 1214, cy: 244, rx: 4.5, ry: 9, fill: "#5A0309", opacity: "0.82" },
+      { cx: 198, cy: 678, rx: 11, ry: 5.5, fill: "#860813", opacity: "0.8", rot: -20 },
+      { cx: 144, cy: 632, rx: 7, ry: 4.5, fill: "#B0101E", opacity: "0.72", rot: 14 },
+      { cx: 52, cy: 544, rx: 5.5, ry: 11, fill: "#63040B", opacity: "0.78" },
+    ],
+  },
+  // Cluster 2: Left & Right mid-edge whip sprays + top bezel drips outside objective card
+  {
+    paths: [
+      {
+        d: "M-8 232 C28 242 54 256 72 276 C86 292 64 312 88 332 C104 346 80 368 56 376 C36 382 48 408 26 426 C12 438 4 422 -8 432 Z",
+        fill: "#73050F",
+        opacity: "0.82",
+      },
+      {
+        d: "M1288 248 C1250 258 1222 272 1204 294 C1190 310 1212 332 1188 352 C1172 366 1196 388 1220 396 C1240 402 1230 430 1254 448 C1268 458 1278 446 1288 456 Z",
+        fill: "#70050E",
+        opacity: "0.82",
+      },
+      {
+        d: "M356 -6 L388 -6 C384 18 386 46 379 68 C376 76 368 74 369 64 C371 42 362 18 356 -6 Z",
+        fill: "#5E030A",
+        opacity: "0.78",
+      },
+      {
+        d: "M898 -6 L928 -6 C922 22 925 54 918 76 C915 84 908 82 909 72 C911 48 903 20 898 -6 Z",
+        fill: "#64040C",
+        opacity: "0.78",
+      },
+    ],
+    droplets: [
+      { cx: 112, cy: 292, rx: 12, ry: 4.5, fill: "#9B0B17", opacity: "0.78", rot: 14 },
+      { cx: 132, cy: 344, rx: 8, ry: 3.5, fill: "#B81220", opacity: "0.7", rot: -10 },
+      { cx: 88, cy: 404, rx: 6, ry: 4, fill: "#7C0611", opacity: "0.74", rot: 26 },
+      { cx: 1166, cy: 308, rx: 12, ry: 4.5, fill: "#9A0B17", opacity: "0.78", rot: -15 },
+      { cx: 1146, cy: 360, rx: 8, ry: 3.5, fill: "#B5111F", opacity: "0.7", rot: 12 },
+      { cx: 1190, cy: 422, rx: 6, ry: 4, fill: "#7C0611", opacity: "0.74", rot: -22 },
+      { cx: 374, cy: 86, rx: 4, ry: 7, fill: "#7A0610", opacity: "0.76" },
+      { cx: 913, cy: 94, rx: 4, ry: 7, fill: "#7A0610", opacity: "0.76" },
+    ],
+  },
+  // Cluster 3: Deep horror perimeter smears & fine arterial mist on all 4 margins
+  {
+    paths: [
+      {
+        d: "M-8 112 C22 120 42 138 36 164 C30 186 52 204 42 232 C36 248 16 244 -8 258 Z",
+        fill: "#4E0208",
+        opacity: "0.84",
+      },
+      {
+        d: "M1288 128 C1256 138 1236 156 1244 182 C1250 202 1228 220 1238 248 C1244 264 1266 260 1288 274 Z",
+        fill: "#4E0208",
+        opacity: "0.84",
+      },
+      {
+        d: "M272 728 L334 728 C324 704 306 692 292 696 C278 700 278 714 272 728 Z",
+        fill: "#66040C",
+        opacity: "0.78",
+      },
+      {
+        d: "M942 728 L1008 728 C998 702 982 688 966 694 C952 700 948 712 942 728 Z",
+        fill: "#66040C",
+        opacity: "0.78",
+      },
+    ],
+    droplets: [
+      { cx: 68, cy: 146, rx: 5, ry: 5, fill: "#C41422", opacity: "0.72" },
+      { cx: 94, cy: 212, rx: 4, ry: 9, fill: "#7C0611", opacity: "0.78", rot: 16 },
+      { cx: 1212, cy: 162, rx: 5, ry: 5, fill: "#C41422", opacity: "0.72" },
+      { cx: 1184, cy: 224, rx: 4, ry: 9, fill: "#7C0611", opacity: "0.78", rot: -16 },
+      { cx: 298, cy: 672, rx: 6, ry: 4, fill: "#9E0B18", opacity: "0.72", rot: -18 },
+      { cx: 974, cy: 670, rx: 6, ry: 4, fill: "#9E0B18", opacity: "0.72", rot: 18 },
+      { cx: 44, cy: 486, rx: 9, ry: 4.5, fill: "#8E0915", opacity: "0.76", rot: -28 },
+      { cx: 1236, cy: 492, rx: 9, ry: 4.5, fill: "#8E0915", opacity: "0.76", rot: 28 },
+    ],
+  },
+];
+
+function buildBloodSpatterOverlay(doc: Document): {
+  readonly root: HTMLDivElement;
+  readonly clusters: readonly Element[];
+} {
+  const root = doc.createElement("div");
+  root.className = "tc-blood-spatter";
+  root.dataset["hudField"] = "blood-spatter";
+
+  const svg = createSvgElement(doc, "svg");
+  svg.setAttribute("viewBox", `0 0 ${String(LOGICAL_W)} ${String(LOGICAL_H)}`);
+  svg.setAttribute("width", String(LOGICAL_W));
+  svg.setAttribute("height", String(LOGICAL_H));
+  svg.setAttribute("aria-hidden", "true");
+
+  const clusters: Element[] = [];
+  for (let i = 0; i < BLOOD_CLUSTER_SPECS.length; i += 1) {
+    const spec = BLOOD_CLUSTER_SPECS[i];
+    if (!spec) continue;
+    const g = createSvgElement(doc, "g");
+    g.setAttribute("class", "tc-blood-cluster");
+    g.setAttribute("data-blood-cluster", String(i));
+
+    for (const pathSpec of spec.paths) {
+      const p = createSvgElement(doc, "path");
+      p.setAttribute("d", pathSpec.d);
+      p.setAttribute("fill", pathSpec.fill);
+      p.setAttribute("fill-opacity", pathSpec.opacity);
+      g.appendChild(p);
+    }
+
+    for (const drop of spec.droplets) {
+      const e = createSvgElement(doc, "ellipse");
+      e.setAttribute("cx", String(drop.cx));
+      e.setAttribute("cy", String(drop.cy));
+      e.setAttribute("rx", String(drop.rx));
+      e.setAttribute("ry", String(drop.ry));
+      e.setAttribute("fill", drop.fill);
+      e.setAttribute("fill-opacity", drop.opacity);
+      if (drop.rot !== undefined) {
+        e.setAttribute(
+          "transform",
+          `rotate(${String(drop.rot)} ${String(drop.cx)} ${String(drop.cy)})`,
+        );
+      }
+      g.appendChild(e);
+    }
+
+    svg.appendChild(g);
+    clusters.push(g);
+  }
+
+  root.appendChild(svg);
+  return { root, clusters };
 }
 
 function buildClassIconSvg(doc: Document, spec: ClassSpec): Element {
@@ -1744,9 +1992,11 @@ export class ToxicCommandoHud {
   private readonly root: HTMLDivElement | null;
   private readonly cleanups: (() => void)[] = [];
 
-  // Vignettes
+  // Vignettes & Screen-Edge Blood Spatter
   private readonly damageVignetteEl: HTMLDivElement | null = null;
   private readonly sludgeVignetteEl: HTMLDivElement | null = null;
+  private readonly bloodSpatterEl: HTMLDivElement | null = null;
+  private readonly bloodClusterEls: readonly Element[] = [];
 
   // Playing HUD containers
   private readonly playingHudEl: HTMLDivElement | null = null;
@@ -1903,6 +2153,8 @@ export class ToxicCommandoHud {
 
   private lastDamageBucket = -1;
   private lastSludgeBucket = -1;
+  private lastBloodBucket = -1;
+  private lastBloodSeed = -1;
 
   private lastPromptKind: ContextPrompt["kind"] | null | undefined = undefined;
   private lastPromptLabel = "";
@@ -2010,6 +2262,11 @@ export class ToxicCommandoHud {
     sludgeVig.dataset["hudField"] = "sludge-vignette";
     root.appendChild(sludgeVig);
     this.sludgeVignetteEl = sludgeVig;
+
+    const bloodSpatter = buildBloodSpatterOverlay(doc);
+    root.appendChild(bloodSpatter.root);
+    this.bloodSpatterEl = bloodSpatter.root;
+    this.bloodClusterEls = bloodSpatter.clusters;
 
     // Build Playing HUD
     const playing = this.buildPlayingHud(doc);
@@ -3107,6 +3364,15 @@ export class ToxicCommandoHud {
         this.sludgeVignetteEl.style.opacity = "0";
       }
     }
+    if (this.lastBloodBucket !== 0) {
+      this.lastBloodBucket = 0;
+      if (this.bloodSpatterEl) {
+        this.bloodSpatterEl.style.opacity = "0";
+      }
+      for (const cluster of this.bloodClusterEls) {
+        cluster.classList.toggle("active", false);
+      }
+    }
   }
 
   private updateTitleOverlay(snapshot: ToxicHudSnapshot, useXbox: boolean): void {
@@ -3199,6 +3465,43 @@ export class ToxicCommandoHud {
       if (this.sludgeVignetteEl) {
         const opacity = (sludgeBucket / 10) * 0.75;
         this.sludgeVignetteEl.style.opacity = opacity > 0 ? opacity.toFixed(2) : "0";
+      }
+    }
+
+    // Screen-Edge Blood Spatter (quantized updates — zero per-frame DOM churn)
+    const rawBlood = snapshot.screenBloodIntensity ?? 0;
+    const safeBlood = Number.isFinite(rawBlood) ? Math.max(0, Math.min(1, rawBlood)) : 0;
+    const bloodBucket = snapshot.isPaused ? 0 : Math.min(25, Math.round(safeBlood * 25));
+    const rawSeed = snapshot.screenBloodSeed ?? 0;
+    const bloodSeed = Number.isFinite(rawSeed) ? Math.max(0, Math.floor(rawSeed)) : 0;
+    if (
+      bloodBucket !== this.lastBloodBucket ||
+      (bloodBucket > 0 && bloodSeed !== this.lastBloodSeed)
+    ) {
+      this.lastBloodBucket = bloodBucket;
+      this.lastBloodSeed = bloodSeed;
+      if (this.bloodSpatterEl) {
+        const opacity = Math.min(0.92, (bloodBucket / 25) * 0.92);
+        this.bloodSpatterEl.style.opacity = opacity > 0 ? opacity.toFixed(2) : "0";
+        this.bloodSpatterEl.dataset["bloodSeed"] = String(bloodSeed);
+      }
+      const clusterCount = this.bloodClusterEls.length;
+      if (clusterCount > 0) {
+        const activeCount =
+          bloodBucket <= 0
+            ? 0
+            : bloodBucket >= 19
+              ? 4
+              : bloodBucket >= 13
+                ? 3
+                : bloodBucket >= 7
+                  ? 2
+                  : 1;
+        const baseIdx = bloodSeed % clusterCount;
+        for (let i = 0; i < clusterCount; i += 1) {
+          const offset = (i - baseIdx + clusterCount) % clusterCount;
+          this.bloodClusterEls[i]?.classList.toggle("active", offset < activeCount);
+        }
       }
     }
 

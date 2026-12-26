@@ -1,9 +1,18 @@
 """Procedural Blender generator for Toxic Commando's Maverick 4x4 Armored Vehicle.
 
 Faces -Y in Blender (+Z forward in glTF), Z-up, seated flush at z=0 (pivot: bottom-center).
-Matches Ref 01: olive-drab armored Humvee, spiked charcoal bullbar & winch drum,
-roof barbed-wire ring, circular roof turret hatch + twin-barrel HMG, red rear jerrycan,
-bright emissive headlights, and 4 chunky mud tires.
+High-fidelity smooth-shaded armored military Humvee modeled after Refs 01, 03, and 06:
+  - Beveled olive-drab armored hull, louvered military hood, recessed split windshield with
+    wipers & bolted frame, recessed slatted side windows, wing mirrors, and side door spike racks.
+  - Heavy welded tubular steel exo-cage bullbar with diagonal brace struts, twin bolted armor
+    bash plates, mesh headlight guards, front winch drum with wound cable & recovery shackles,
+    jagged lower ram teeth, and irregular dried crimson gore/mud splatter streaks.
+  - Continuous 3D helical concertina razor-wire perimeter coils on roof stanchions surrounding
+    a clean circular roof cupola base at (0, +0.25, 2.28) for the runtime rotating HMG turret.
+  - Sculpted rounded-sidewall mud-terrain tires with staggered chunky lugs, deep-dish lugged
+    steel rims, visible chassis frame, solid axles, differentials, and coilover struts.
+  - Slantback armored rear deck with flanking red military fuel jerrycans, recessed taillights,
+    clean central tailgate shelf for the runtime ammo box, and flexible rear radio whip antenna.
 """
 
 from __future__ import annotations
@@ -53,17 +62,30 @@ def make_material(
     return mat
 
 
-def new_mesh_object(bpy: Any, name: str, bm: bmesh.types.BMesh, mat: Any) -> Any:
+def new_mesh_object(
+    bpy: Any,
+    name: str,
+    bm: bmesh.types.BMesh,
+    mat: Any,
+    *,
+    smooth: bool = True,
+    split_angle_deg: float | None = 38.0,
+) -> Any:
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     mesh = bpy.data.meshes.new(name)
     bm.to_mesh(mesh)
     bm.free()
     if len(mesh.polygons) > 0:
-        mesh.polygons.foreach_set("use_smooth", [False] * len(mesh.polygons))
+        mesh.polygons.foreach_set("use_smooth", [smooth] * len(mesh.polygons))
         mesh.update()
     obj = bpy.data.objects.new(name, mesh)
     bpy.context.scene.collection.objects.link(obj)
     obj.data.materials.append(mat)
+    if smooth and split_angle_deg is not None:
+        mod = obj.modifiers.new(name="EdgeSplit", type="EDGE_SPLIT")
+        mod.use_edge_angle = True
+        mod.use_edge_sharp = False
+        mod.split_angle = math.radians(split_angle_deg)
     return obj
 
 
@@ -83,12 +105,25 @@ def add_box(
     size: tuple[float, float, float],
     loc: tuple[float, float, float] = (0.0, 0.0, 0.0),
     rot: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    bevel: float = 0.0,
 ) -> None:
     tmp = bmesh.new()
     bmesh.ops.create_cube(tmp, size=1.0)
     bmesh.ops.transform(
         tmp, matrix=Matrix.Diagonal((size[0], size[1], size[2], 1.0)), verts=tmp.verts
     )
+    if bevel > 1e-5:
+        max_b = min(size[0], size[1], size[2]) * 0.42
+        bmesh.ops.bevel(
+            tmp,
+            geom=list(tmp.edges),
+            offset=min(bevel, max_b),
+            offset_type="OFFSET",
+            segments=1,
+            profile=0.5,
+            affect="EDGES",
+            clamp_overlap=True,
+        )
     xform = Matrix.Translation(Vector(loc)) @ Euler(rot, "XYZ").to_matrix().to_4x4()
     bmesh.ops.transform(tmp, matrix=xform, verts=tmp.verts)
     merge_tmp(bm, tmp)
@@ -131,8 +166,9 @@ def add_prism(
     pts_yz: list[tuple[float, float]],
     x_min: float,
     x_max: float,
+    bevel: float = 0.0,
 ) -> None:
-    """Extrude a 2D polygon in (Y, Z) along X from x_min to x_max."""
+    """Extrude a 2D polygon in (Y, Z) along X from x_min to x_max with optional edge bevel."""
     tmp = bmesh.new()
     left = [tmp.verts.new((x_min, y, z)) for y, z in pts_yz]
     right = [tmp.verts.new((x_max, y, z)) for y, z in pts_yz]
@@ -142,285 +178,856 @@ def add_prism(
     for i in range(n):
         j = (i + 1) % n
         tmp.faces.new((left[i], left[j], right[j], right[i]))
+    bmesh.ops.recalc_face_normals(tmp, faces=tmp.faces)
+    if bevel > 1e-5:
+        bmesh.ops.bevel(
+            tmp,
+            geom=list(tmp.edges),
+            offset=bevel,
+            offset_type="OFFSET",
+            segments=1,
+            profile=0.5,
+            affect="EDGES",
+            clamp_overlap=True,
+        )
+    merge_tmp(bm, tmp)
+
+
+def add_tube_path(
+    bm: bmesh.types.BMesh,
+    points: list[tuple[float, float, float]],
+    radius: float | list[float],
+    segments: int = 8,
+    closed: bool = False,
+    cap_ends: bool = True,
+) -> None:
+    """Sweep a smooth circular tube along a 3D polyline using parallel-transport frames."""
+    n = len(points)
+    if n < 2:
+        return
+    vecs = [Vector(p) for p in points]
+    radii = [radius] * n if isinstance(radius, (int, float)) else list(radius)
+
+    tangents: list[Vector] = []
+    for i in range(n):
+        if closed:
+            t = vecs[(i + 1) % n] - vecs[(i - 1) % n]
+        elif i == 0:
+            t = vecs[1] - vecs[0]
+        elif i == n - 1:
+            t = vecs[-1] - vecs[-2]
+        else:
+            t = vecs[i + 1] - vecs[i - 1]
+        if t.length < 1e-6:
+            t = Vector((0.0, 0.0, 1.0))
+        else:
+            t.normalize()
+        tangents.append(t)
+
+    up_ref = Vector((0.0, 0.0, 1.0)) if abs(tangents[0].z) < 0.92 else Vector((1.0, 0.0, 0.0))
+    normal = tangents[0].cross(up_ref).normalized()
+    binormal = tangents[0].cross(normal).normalized()
+
+    tmp = bmesh.new()
+    rings: list[list[bmesh.types.BMVert]] = []
+    for i in range(n):
+        if i > 0:
+            rot_q = tangents[i - 1].rotation_difference(tangents[i])
+            normal = (rot_q @ normal).normalized()
+            binormal = tangents[i].cross(normal).normalized()
+        r = radii[i]
+        ring: list[bmesh.types.BMVert] = []
+        for s in range(segments):
+            ang = (2.0 * math.pi * s) / segments
+            offset = (normal * math.cos(ang) + binormal * math.sin(ang)) * r
+            ring.append(tmp.verts.new(vecs[i] + offset))
+        rings.append(ring)
+
+    ring_pairs = n if closed else n - 1
+    for i in range(ring_pairs):
+        r0 = rings[i]
+        r1 = rings[(i + 1) % n]
+        for s in range(segments):
+            sn = (s + 1) % segments
+            try:
+                tmp.faces.new((r0[s], r0[sn], r1[sn], r1[s]))
+            except ValueError:
+                pass
+
+    if not closed and cap_ends:
+        try:
+            tmp.faces.new(list(reversed(rings[0])))
+        except ValueError:
+            pass
+        try:
+            tmp.faces.new(rings[-1])
+        except ValueError:
+            pass
+
+    bmesh.ops.recalc_face_normals(tmp, faces=tmp.faces)
+    merge_tmp(bm, tmp)
+
+
+def add_lathe_x(
+    bm: bmesh.types.BMesh,
+    profile_xr: list[tuple[float, float]],
+    center: tuple[float, float, float],
+    segments: int = 18,
+) -> None:
+    """Revolve a 2D (local_x, radius) profile around the X axis centered at `center`."""
+    cx, cy, cz = center
+    tmp = bmesh.new()
+    rings: list[list[bmesh.types.BMVert]] = []
+    for lx, rad in profile_xr:
+        ring: list[bmesh.types.BMVert] = []
+        for s in range(segments):
+            ang = (2.0 * math.pi * s) / segments
+            y = cy + math.cos(ang) * rad
+            z = cz + math.sin(ang) * rad
+            ring.append(tmp.verts.new((cx + lx, y, z)))
+        rings.append(ring)
+    for i in range(len(rings) - 1):
+        r0 = rings[i]
+        r1 = rings[i + 1]
+        for s in range(segments):
+            sn = (s + 1) % segments
+            try:
+                tmp.faces.new((r0[s], r0[sn], r1[sn], r1[s]))
+            except ValueError:
+                pass
+    bmesh.ops.recalc_face_normals(tmp, faces=tmp.faces)
     merge_tmp(bm, tmp)
 
 
 def add_mud_tire(
     bm_tire: bmesh.types.BMesh,
-    bm_rim: bmesh.types.BMesh,
+    bm_rim_dark: bmesh.types.BMesh,
+    bm_rim_steel: bmesh.types.BMesh,
     x_center: float,
     y_center: float,
     radius: float,
     width: float,
 ) -> None:
-    """Build chunky off-road tire centered at (x_center, y_center, radius), resting flush at z=0."""
+    """Build a sculpted rounded-sidewall off-road mud tire centered at (x_center, y_center, radius)."""
     half_w = width * 0.5
     sign = 1.0 if x_center >= 0.0 else -1.0
-    # Main tire carcass
-    add_cylinder_between(
-        bm_tire,
-        (x_center - half_w, y_center, radius),
-        (x_center + half_w, y_center, radius),
-        radius,
-        radius,
-        segments=14,
-    )
-    # Chunky mud tread lugs (10 around circumference)
-    lug_count = 10
+    carcass_r = radius - 0.032
+    rim_r = radius * 0.52
+
+    # Smooth revolved rounded-sidewall tire carcass (7-station lean profile)
+    profile = [
+        (-half_w * 0.72, rim_r),
+        (-half_w * 0.98, rim_r + (carcass_r - rim_r) * 0.42),
+        (-half_w * 0.96, carcass_r * 0.95),
+        (-half_w * 0.46, carcass_r),
+        (half_w * 0.46, carcass_r),
+        (half_w * 0.96, carcass_r * 0.95),
+        (half_w * 0.98, rim_r + (carcass_r - rim_r) * 0.42),
+        (half_w * 0.72, rim_r),
+    ]
+    add_lathe_x(bm_tire, profile, (x_center, y_center, radius), segments=16)
+
+    # Staggered chunky deep-lugged off-road mud tread blocks (12 per side, alternating chevron!)
+    lug_count = 12
     for i in range(lug_count):
         ang = (2.0 * math.pi * i) / lug_count
-        ly = y_center + math.cos(ang) * (radius - 0.015)
-        lz = radius + math.sin(ang) * (radius - 0.015)
-        add_box(
-            bm_tire,
-            (width * 0.92, 0.095, 0.065),
-            (x_center, ly, lz),
-            (ang + math.pi * 0.5, 0.0, 0.0),
-        )
-    # Heavy recessed wheel hub & beadlock ring
-    outer_x = x_center + sign * (half_w + 0.015)
-    inner_x = x_center - sign * (half_w + 0.01)
+        for x_off, ang_shift, yaw_tilt in [
+            (-width * 0.23, 0.0, 0.24),
+            (width * 0.23, math.pi / lug_count, -0.24),
+        ]:
+            a = ang + ang_shift
+            lug_r = radius - 0.019
+            ly = y_center + math.cos(a) * lug_r
+            lz = radius + math.sin(a) * lug_r
+            add_box(
+                bm_tire,
+                (width * 0.44, 0.092, 0.040),
+                (x_center + x_off, ly, lz),
+                (a + math.pi * 0.5, 0.0, yaw_tilt),
+            )
+
+    # Deep-dish heavy military wheel rim & beadlock ring
+    outer_face = sign * (half_w * 0.78)
+    inner_face = -sign * (half_w * 0.72)
+    dish_x = sign * (half_w * 0.28)
+    rim_profile = [
+        (inner_face, rim_r * 1.03),
+        (inner_face, rim_r * 0.34),
+        (dish_x, rim_r * 0.34),
+        (dish_x, rim_r * 0.86),
+        (outer_face, rim_r * 0.99),
+        (outer_face + sign * 0.022, rim_r * 1.05),
+    ]
+    if sign < 0:
+        rim_profile = list(reversed(rim_profile))
+    add_lathe_x(bm_rim_dark, rim_profile, (x_center, y_center, radius), segments=14)
+
+    # Central locking hub & 6 radial steel lug bolts
     add_cylinder_between(
-        bm_rim,
-        (inner_x, y_center, radius),
-        (outer_x, y_center, radius),
-        radius * 0.54,
-        radius * 0.54,
+        bm_rim_steel,
+        (x_center + sign * (half_w * 0.24), y_center, radius),
+        (x_center + sign * (half_w * 0.76), y_center, radius),
+        rim_r * 0.34,
+        rim_r * 0.26,
         segments=10,
     )
-    add_cylinder_between(
-        bm_rim,
-        (x_center + sign * (half_w - 0.02), y_center, radius),
-        (x_center + sign * (half_w + 0.045), y_center, radius),
-        radius * 0.25,
-        radius * 0.20,
-        segments=8,
-    )
+    for b in range(6):
+        ang = (2.0 * math.pi * b) / 6.0
+        bx = x_center + sign * (half_w * 0.42)
+        by = y_center + math.cos(ang) * (rim_r * 0.58)
+        bz = radius + math.sin(ang) * (rim_r * 0.58)
+        add_cylinder_between(
+            bm_rim_steel,
+            (bx - sign * 0.02, by, bz),
+            (bx + sign * 0.08, by, bz),
+            0.025,
+            0.020,
+            segments=5,
+        )
+
+
+def add_curved_arch(
+    bm: bmesh.types.BMesh,
+    x_inner: float,
+    x_outer: float,
+    y_center: float,
+    z_center: float,
+    r_inner: float,
+    r_outer: float,
+    start_deg: float = 16.0,
+    end_deg: float = 164.0,
+    steps: int = 8,
+) -> None:
+    """Build a smooth flared armored wheel arch fender over a wheel."""
+    tmp = bmesh.new()
+    rings: list[tuple[bmesh.types.BMVert, bmesh.types.BMVert, bmesh.types.BMVert, bmesh.types.BMVert]] = []
+    for i in range(steps + 1):
+        t = i / steps
+        ang = math.radians(start_deg + (end_deg - start_deg) * t)
+        cy = math.cos(ang)
+        sz = math.sin(ang)
+        v0 = tmp.verts.new((x_inner, y_center + cy * r_inner, z_center + sz * r_inner))
+        v1 = tmp.verts.new((x_outer, y_center + cy * (r_inner + 0.03), z_center + sz * (r_inner + 0.03)))
+        v2 = tmp.verts.new((x_outer * 0.985, y_center + cy * r_outer, z_center + sz * r_outer))
+        v3 = tmp.verts.new((x_inner, y_center + cy * (r_outer + 0.02), z_center + sz * (r_outer + 0.02)))
+        rings.append((v0, v1, v2, v3))
+
+    for i in range(steps):
+        a = rings[i]
+        b = rings[i + 1]
+        for k in range(4):
+            kn = (k + 1) % 4
+            try:
+                tmp.faces.new((a[k], a[kn], b[kn], b[k]))
+            except ValueError:
+                pass
+    try:
+        tmp.faces.new(list(reversed(rings[0])))
+        tmp.faces.new(rings[-1])
+    except ValueError:
+        pass
+    bmesh.ops.recalc_face_normals(tmp, faces=tmp.faces)
+    merge_tmp(bm, tmp)
+
+
+def add_helical_coil_segment(
+    bm: bmesh.types.BMesh,
+    p0: tuple[float, float, float],
+    p1: tuple[float, float, float],
+    coil_radius: float,
+    wire_radius: float,
+    turns: float,
+    samples_per_turn: int = 7,
+    tube_segments: int = 4,
+    phase_offset: float = 0.0,
+    with_barbs: bool = True,
+) -> None:
+    """Create a smooth 3D helical concertina razor-wire spring between p0 and p1."""
+    v0 = Vector(p0)
+    v1 = Vector(p1)
+    axis = v1 - v0
+    length = axis.length
+    if length < 1e-5:
+        return
+    u = axis.normalized()
+    up = Vector((0.0, 0.0, 1.0)) if abs(u.z) < 0.9 else Vector((1.0, 0.0, 0.0))
+    n1 = u.cross(up).normalized()
+    n2 = u.cross(n1).normalized()
+
+    total_steps = max(8, int(round(turns * samples_per_turn)))
+    pts: list[tuple[float, float, float]] = []
+    for i in range(total_steps + 1):
+        t = i / total_steps
+        ang = phase_offset + t * turns * 2.0 * math.pi
+        base = v0.lerp(v1, t)
+        pos = base + (n1 * math.cos(ang) + n2 * math.sin(ang)) * coil_radius
+        pts.append((pos.x, pos.y, pos.z))
+
+    add_tube_path(bm, pts, wire_radius, segments=tube_segments, closed=False, cap_ends=True)
+
+    if with_barbs:
+        barb_count = max(3, int(turns * 1.4))
+        for i in range(barb_count):
+            t = (i + 0.5) / barb_count
+            ang = phase_offset + t * turns * 2.0 * math.pi
+            radial = (n1 * math.cos(ang) + n2 * math.sin(ang)).normalized()
+            base = v0.lerp(v1, t) + radial * coil_radius
+            tip = base + (radial * 0.72 + Vector((0.0, 0.0, 0.68))).normalized() * 0.058
+            add_cylinder_between(
+                bm, tuple(base), tuple(tip), wire_radius * 1.15, 0.0025, segments=3, cap_ends=False
+            )
 
 
 def build_maverick_truck(bpy: Any) -> None:
-    # 7 materials (strictly <= 8 budget)
-    mat_olive = make_material(bpy, "MaverickOliveArmor", "#444D2D", roughness=0.58, metallic=0.14)
-    mat_steel = make_material(bpy, "MaverickCharcoalSteel", "#22262B", roughness=0.38, metallic=0.76)
-    mat_tire = make_material(bpy, "MaverickMudTire", "#17191C", roughness=0.82, metallic=0.05)
-    mat_glass = make_material(bpy, "MaverickArmoredGlass", "#14222E", roughness=0.14, metallic=0.35)
-    mat_wire = make_material(bpy, "MaverickBarbedWire", "#6B7885", roughness=0.34, metallic=0.84)
+    # 11 PBR materials (strictly <= 11 budget)
+    mat_olive = make_material(bpy, "MaverickOliveArmor", "#46512E", roughness=0.56, metallic=0.16)
+    mat_olive_dark = make_material(
+        bpy, "MaverickOliveTrim", "#323A21", roughness=0.64, metallic=0.18
+    )
+    mat_steel = make_material(bpy, "MaverickCharcoalSteel", "#1E2227", roughness=0.38, metallic=0.76)
+    mat_gunmetal = make_material(
+        bpy, "MaverickWeatheredSteel", "#545E68", roughness=0.38, metallic=0.76
+    )
+    mat_tire = make_material(bpy, "MaverickMudTire", "#18191B", roughness=0.86, metallic=0.04)
+    mat_mud = make_material(bpy, "MaverickMudGrime", "#3D3024", roughness=0.92, metallic=0.02)
+    mat_gore = make_material(bpy, "MaverickGoreSplatter", "#520A0E", roughness=0.26, metallic=0.04)
+    mat_glass = make_material(bpy, "MaverickArmoredGlass", "#101E2A", roughness=0.10, metallic=0.40)
+    mat_wire = make_material(bpy, "MaverickBarbedWire", "#8694A2", roughness=0.26, metallic=0.88)
     mat_red = make_material(
         bpy,
         "MaverickRedFuelAndTail",
-        "#C92424",
-        roughness=0.36,
-        metallic=0.15,
-        emission_hex="#B81D1D",
-        emission_strength=0.35,
+        "#C82020",
+        roughness=0.34,
+        metallic=0.14,
+        emission_hex="#B01818",
+        emission_strength=0.42,
     )
     mat_light = make_material(
         bpy,
         "MaverickHeadlightGlow",
-        "#F8FAFC",
-        roughness=0.15,
+        "#F8FBFF",
+        roughness=0.12,
         metallic=0.0,
         emission_hex="#E6F4FF",
-        emission_strength=3.6,
+        emission_strength=3.8,
     )
 
-    wheel_r = 0.52
-    wheel_w = 0.42
-    wheel_x = 1.06
-    front_y = -1.52
+    wheel_r = 0.54
+    wheel_w = 0.44
+    wheel_x = 1.09
+    front_y = -1.56
     rear_y = 1.48
 
-    # 1. Olive Armor Chassis, Sloped Hood, Cab, Slantback & Flared Wheel Arches
+    # =========================================================================
+    # 1. PRIMARY OLIVE ARMOR BODY (Beveled Humvee hull, hood, cab, slantback)
+    # =========================================================================
     bm_olive = bmesh.new()
-    # Lower hull tub
-    add_box(bm_olive, (1.88, 4.15, 0.44), (0.0, 0.0, 0.72))
-    # Wide flat military hood (-Y front)
+    # Lower armored tub & rocker body
+    add_box(bm_olive, (1.88, 4.18, 0.44), (0.0, 0.08, 0.78), bevel=0.032)
+    # Wide military front hood & front fender wings (-Y front)
     add_prism(
         bm_olive,
         [
-            (-2.12, 0.74),
-            (-2.10, 1.18),
-            (-0.78, 1.32),
-            (-0.78, 0.74),
+            (-2.12, 0.78),
+            (-2.12, 1.16),
+            (-2.00, 1.24),
+            (-0.76, 1.34),
+            (-0.76, 0.78),
         ],
-        -1.02,
-        1.02,
+        -1.08,
+        1.08,
+        bevel=0.030,
     )
-    # Main armored cab & slantback cargo shell
+    # Raised hood center power-dome cowl
     add_prism(
         bm_olive,
         [
-            (-0.82, 0.74),
-            (-0.56, 1.98),
-            (1.18, 1.98),
-            (2.08, 1.34),
-            (2.12, 0.74),
+            (-1.98, 1.23),
+            (-1.90, 1.32),
+            (-0.84, 1.40),
+            (-0.78, 1.33),
+        ],
+        -0.66,
+        0.66,
+        bevel=0.022,
+    )
+    # Main armored cab shell & slantback rear deck
+    add_prism(
+        bm_olive,
+        [
+            (-0.80, 0.76),
+            (-0.78, 1.34),
+            (-0.52, 2.00),
+            (1.18, 2.00),
+            (2.14, 1.36),
+            (2.24, 1.28),
+            (2.24, 0.76),
         ],
         -0.98,
         0.98,
+        bevel=0.035,
     )
-    # Armored wheel arch flares (4 corners)
+    # Armored door relief panels, A/B/C pillars, and upper roof brow visor
     for sx in (-1.0, 1.0):
+        add_box(bm_olive, (0.09, 0.80, 0.62), (sx * 0.99, -0.24, 1.06), bevel=0.018)
+        add_box(bm_olive, (0.09, 0.82, 0.62), (sx * 0.99, 0.64, 1.06), bevel=0.018)
+        add_box(bm_olive, (0.11, 0.14, 0.64), (sx * 0.97, 0.19, 1.65))
+        add_box(bm_olive, (0.11, 0.16, 0.62), (sx * 0.97, 1.06, 1.65))
+        add_box(bm_olive, (0.10, 1.72, 0.10), (sx * 0.96, 0.34, 1.94))
+        add_box(bm_olive, (0.16, 0.56, 0.42), (sx * 1.02, 1.96, 1.08), bevel=0.018)
+    # Windshield surround frame tucked cleanly flush into cowl & roof header
+    add_box(bm_olive, (1.88, 0.10, 0.10), (0.0, -0.54, 1.94), (0.37, 0.0, 0.0))
+    add_box(bm_olive, (0.11, 0.08, 0.56), (0.0, -0.65, 1.63), (0.37, 0.0, 0.0))
+    for sx in (-1.0, 1.0):
+        add_box(bm_olive, (0.10, 0.08, 0.54), (sx * 0.88, -0.64, 1.62), (0.37, 0.0, 0.0))
+    # Rear armor bumper wings flanking the rear tailgate
+    add_box(bm_olive, (2.18, 0.24, 0.30), (0.0, 2.20, 0.92), bevel=0.020)
+    new_mesh_object(bpy, "MaverickOliveBody", bm_olive, mat_olive, smooth=True, split_angle_deg=38.0)
+
+    # =========================================================================
+    # 2. DARK OLIVE TRIM (Flared wheel arches, roof cupola collar, side boxes)
+    # =========================================================================
+    bm_trim = bmesh.new()
+    for sx in (-1.0, 1.0):
+        x_in = sx * 0.98
+        x_out = sx * 1.325
         for wy in (front_y, rear_y):
-            add_box(bm_olive, (0.36, 1.12, 0.14), (sx * 1.05, wy, 1.14))
-            add_box(
-                bm_olive,
-                (0.34, 0.36, 0.12),
-                (sx * 1.05, wy - 0.62, 0.96),
-                (0.75, 0.0, 0.0),
+            add_curved_arch(
+                bm_trim,
+                x_inner=x_in,
+                x_outer=x_out,
+                y_center=wy,
+                z_center=wheel_r + 0.02,
+                r_inner=wheel_r + 0.08,
+                r_outer=wheel_r + 0.20,
+                start_deg=14.0,
+                end_deg=166.0,
+                steps=8,
             )
-            add_box(
-                bm_olive,
-                (0.34, 0.36, 0.12),
-                (sx * 1.05, wy + 0.62, 0.96),
-                (-0.75, 0.0, 0.0),
-            )
-        # Side armored door panels & rocker steps
-        add_box(bm_olive, (0.14, 1.65, 0.56), (sx * 1.01, 0.02, 1.02))
-        # Armored window pillar frames
-        add_box(bm_olive, (0.12, 0.14, 0.66), (sx * 0.96, 0.16, 1.62))
-    # Rear bumper deck wing
-    add_box(bm_olive, (2.14, 0.28, 0.34), (0.0, 2.12, 0.88))
-    # Circular roof turret cupola collar
-    add_cylinder_between(bm_olive, (0.0, 0.25, 1.96), (0.0, 0.25, 2.18), 0.56, 0.52, segments=14)
-    # Turret gun shield plate facing -Y
-    add_box(bm_olive, (0.58, 0.08, 0.42), (0.0, -0.18, 2.34), (-0.18, 0.0, 0.0))
-    new_mesh_object(bpy, "MaverickOliveBody", bm_olive, mat_olive)
+        add_box(bm_trim, (0.28, 0.44, 0.12), (sx * 0.90, -1.24, 1.32), bevel=0.014)
+    # Circular armored roof turret cupola base at (0, +0.25) — exact alignment with entities3d.ts!
+    add_cylinder_between(
+        bm_trim, (0.0, 0.25, 1.96), (0.0, 0.25, 2.18), 0.60, 0.54, segments=20
+    )
+    add_box(bm_trim, (1.48, 0.96, 0.08), (0.0, 1.66, 1.66), (-0.58, 0.0, 0.0), bevel=0.014)
+    new_mesh_object(
+        bpy, "MaverickOliveTrim", bm_trim, mat_olive_dark, smooth=True, split_angle_deg=38.0
+    )
 
-    # 2. Charcoal Steel: Spiked Bullbar, Winch Drum, Grille, Underbody, Axles, Roof Rack, Twin HMG
+    # =========================================================================
+    # 3. CHARCOAL STEEL (Exo-Cage Bullbar, Door Spike Racks, Axles, Cupola Ring)
+    # =========================================================================
     bm_steel = bmesh.new()
-    # Heavy chassis frame rails & solid axles
-    add_box(bm_steel, (1.10, 4.05, 0.22), (0.0, 0.0, 0.48))
-    add_cylinder_between(
-        bm_steel, (-1.05, front_y, wheel_r), (1.05, front_y, wheel_r), 0.08, 0.08, segments=8
-    )
-    add_cylinder_between(
-        bm_steel, (-1.05, rear_y, wheel_r), (1.05, rear_y, wheel_r), 0.08, 0.08, segments=8
-    )
-    # Side rocker skid rails
-    for sx in (-1.0, 1.0):
-        add_box(bm_steel, (0.16, 1.72, 0.12), (sx * 1.06, -0.02, 0.56))
-    # Armored hood intake louver grill
-    add_box(bm_steel, (0.98, 0.72, 0.09), (0.0, -1.45, 1.28), (0.10, 0.0, 0.0))
-    for i in range(4):
-        add_box(bm_steel, (0.86, 0.06, 0.07), (0.0, -1.72 + i * 0.18, 1.32))
-    # Front recessed radiator grille slats
-    add_box(bm_steel, (1.16, 0.12, 0.40), (0.0, -2.14, 0.96))
-
-    # AGGRESSIVE SPIKED FRONT BULLBAR & WINCH ASSEMBLY (-Y front)
-    # Main heavy steel front bumper beam
-    add_box(bm_steel, (2.28, 0.30, 0.34), (0.0, -2.28, 0.76))
-    # Central steel winch drum & fairlead roller
-    add_cylinder_between(bm_steel, (-0.28, -2.44, 0.78), (0.28, -2.44, 0.78), 0.12, 0.12, segments=10)
-    add_box(bm_steel, (0.68, 0.24, 0.24), (0.0, -2.38, 0.78))
-    # Angled V-plow brushguard uprights & horizontal guard bars
-    for sx in (-1.0, 1.0):
-        add_box(bm_steel, (0.10, 0.14, 0.74), (sx * 0.46, -2.38, 1.06), (0.24, 0.0, 0.0))
-        add_box(bm_steel, (0.10, 0.14, 0.62), (sx * 1.04, -2.26, 1.00), (0.18, 0.0, 0.0))
-        # Diagonal fender-wrap brush bars
+    # Ladder chassis frame rails, axles, differentials & coilover suspension struts
+    for sx in (-0.54, 0.54):
+        add_box(bm_steel, (0.14, 4.10, 0.18), (sx, 0.05, 0.48))
+    for wy in (front_y, rear_y):
         add_cylinder_between(
-            bm_steel, (sx * 0.46, -2.44, 1.32), (sx * 1.06, -2.28, 1.26), 0.042, 0.042, segments=8
+            bm_steel, (-1.06, wy, wheel_r), (1.06, wy, wheel_r), 0.068, 0.068, segments=8
         )
         add_cylinder_between(
-            bm_steel, (sx * 0.46, -2.40, 1.02), (sx * 1.06, -2.26, 0.98), 0.042, 0.042, segments=8
+            bm_steel, (-0.16, wy, wheel_r), (0.16, wy, wheel_r), 0.145, 0.145, segments=10
         )
-    # Center horizontal bullbar crossbars
-    add_cylinder_between(bm_steel, (-0.50, -2.46, 1.34), (0.50, -2.46, 1.34), 0.048, 0.048, segments=8)
-    add_cylinder_between(bm_steel, (-0.50, -2.42, 1.06), (0.50, -2.42, 1.06), 0.042, 0.042, segments=8)
-    # Forward ram spikes along the bullbar!
-    for ix in (-0.82, -0.46, 0.0, 0.46, 0.82):
-        add_cylinder_between(
-            bm_steel, (ix, -2.40, 0.76), (ix, -2.72, 0.72), 0.068, 0.010, segments=6
-        )
-
-    # Rear slantback armor cage & jerrycan rack
-    add_box(bm_steel, (1.42, 0.72, 0.10), (0.0, 1.66, 1.62), (-0.54, 0.0, 0.0))
-    for sx in (-0.64, 0.0, 0.64):
-        add_cylinder_between(
-            bm_steel, (sx, 1.26, 1.92), (sx, 2.04, 1.38), 0.036, 0.036, segments=6
-        )
-    # Heavy rear bumper + tow hooks
-    add_box(bm_steel, (2.22, 0.24, 0.28), (0.0, 2.24, 0.72))
-
-    # ROOF TURRET SWIVEL HATCH RING (rotating twin-barrel HMG is mounted dynamically in entities3d.ts!)
-    add_cylinder_between(bm_steel, (0.0, 0.25, 2.16), (0.0, 0.25, 2.26), 0.58, 0.58, segments=14)
-    add_cylinder_between(bm_steel, (0.0, 0.25, 2.24), (0.0, 0.25, 2.30), 0.44, 0.44, segments=14)
-    # Roof lightbar housing
-    add_box(bm_steel, (1.42, 0.16, 0.12), (0.0, -0.48, 2.04))
-
-    # 3. Mud Tires (seated flush at z=0)
-    bm_tire = bmesh.new()
+        for sx in (-1.0, 1.0):
+            add_cylinder_between(
+                bm_steel,
+                (sx * 0.80, wy, wheel_r + 0.06),
+                (sx * 0.62, wy, 0.94),
+                0.046,
+                0.046,
+                segments=6,
+            )
+    # Side steel running boards / rock sliders
     for sx in (-1.0, 1.0):
-        add_mud_tire(bm_tire, bm_steel, sx * wheel_x, front_y, wheel_r, wheel_w)
-        add_mud_tire(bm_tire, bm_steel, sx * wheel_x, rear_y, wheel_r, wheel_w)
-    new_mesh_object(bpy, "MaverickSteelHardware", bm_steel, mat_steel)
-    new_mesh_object(bpy, "MaverickMudTires", bm_tire, mat_tire)
+        add_box(bm_steel, (0.20, 1.72, 0.08), (sx * 1.11, -0.02, 0.56))
+        add_cylinder_between(
+            bm_steel, (sx * 1.20, -0.84, 0.56), (sx * 1.20, 0.80, 0.56), 0.032, 0.032, segments=6
+        )
 
-    # 4. Dark Armored Tinted Windshield & Side Slit Windows
-    bm_glass = bmesh.new()
-    # Front split armored windshield panes
-    for sx in (-0.42, 0.42):
-        add_box(bm_glass, (0.74, 0.06, 0.48), (sx, -0.71, 1.62), (0.38, 0.0, 0.0))
-    # Side armored window panes (front & rear doors)
-    for sx in (-1.0, 1.0):
-        add_box(bm_glass, (0.06, 0.62, 0.42), (sx * 0.99, -0.24, 1.60))
-        add_box(bm_glass, (0.06, 0.62, 0.42), (sx * 0.99, 0.58, 1.60))
-    new_mesh_object(bpy, "MaverickArmoredGlass", bm_glass, mat_glass)
+    # Recessed slatted military hood intake louver grill
+    add_box(bm_steel, (1.04, 0.74, 0.07), (0.0, -1.42, 1.36), (0.09, 0.0, 0.0))
+    for i in range(6):
+        add_box(
+            bm_steel,
+            (0.92, 0.055, 0.048),
+            (0.0, -1.70 + i * 0.115, 1.38 + i * 0.011),
+            (0.28, 0.0, 0.0),
+        )
+    # Front radiator recessed grille housing & vertical armor slats
+    add_box(bm_steel, (1.18, 0.10, 0.36), (0.0, -2.14, 0.98))
+    for gx in (-0.42, -0.25, -0.08, 0.08, 0.25, 0.42):
+        add_box(bm_steel, (0.04, 0.08, 0.34), (gx, -2.18, 0.98))
 
-    # 5. Roof Razor/Barbed-Wire Perimeter Coil Ring (Signature Ref 01 silhouette!)
-    bm_wire = bmesh.new()
-    # Perimeter steel posts & jagged razor coils along left, right, and rear roof edges
-    wire_points = [
-        (-0.92, -0.48),
-        (-0.92, 0.05),
-        (-0.92, 0.60),
-        (-0.92, 1.14),
-        (-0.35, 1.16),
-        (0.35, 1.16),
-        (0.92, 1.14),
-        (0.92, 0.60),
-        (0.92, 0.05),
-        (0.92, -0.48),
+    # --- SIGNATURE TUBULAR EXO-CAGE RAM BULLBAR (Refs 03 & 06!) ---
+    add_box(bm_steel, (2.38, 0.28, 0.26), (0.0, -2.28, 0.72), bevel=0.018)
+    upper_cage_pts = [
+        (-1.16, -1.78, 1.32),
+        (-1.18, -2.22, 1.28),
+        (-0.98, -2.44, 1.24),
+        (-0.50, -2.48, 1.28),
+        (0.50, -2.48, 1.28),
+        (0.98, -2.44, 1.24),
+        (1.18, -2.22, 1.28),
+        (1.16, -1.78, 1.32),
     ]
-    for i in range(len(wire_points) - 1):
-        x0, y0 = wire_points[i]
-        x1, y1 = wire_points[i + 1]
-        # Top and mid razor-wire rail strands
-        add_cylinder_between(bm_wire, (x0, y0, 2.16), (x1, y1, 2.16), 0.022, 0.022, segments=6)
-        # Diagonal concertina cross-coils
-        mx, my = (x0 + x1) * 0.5, (y0 + y1) * 0.5
-        add_cylinder_between(bm_wire, (x0, y0, 2.02), (mx, my, 2.24), 0.018, 0.018, segments=5)
-        add_cylinder_between(bm_wire, (mx, my, 2.24), (x1, y1, 2.02), 0.018, 0.018, segments=5)
-        # Sharp barb spikes jutting outward
-        add_cylinder_between(bm_wire, (mx, my, 2.18), (mx * 1.16, my, 2.30), 0.024, 0.005, segments=5)
-    # Corner mounting posts
-    for px, py in [(-0.92, -0.48), (-0.92, 1.14), (0.92, 1.14), (0.92, -0.48)]:
-        add_cylinder_between(bm_wire, (px, py, 1.96), (px, py, 2.22), 0.028, 0.024, segments=6)
-    new_mesh_object(bpy, "MaverickBarbedWire", bm_wire, mat_wire)
+    add_tube_path(bm_steel, upper_cage_pts, 0.044, segments=8, closed=False, cap_ends=True)
 
-    # 6. Red Rear Jerrycan Fuel Tank & Rear Taillights
-    bm_red = bmesh.new()
-    # Chunky military jerrycan mounted on rear-left (+X, +Y) rack
-    add_box(bm_red, (0.42, 0.24, 0.58), (0.58, 2.22, 1.16))
-    add_box(bm_red, (0.34, 0.10, 0.10), (0.58, 2.22, 1.50))  # handle
-    add_cylinder_between(bm_red, (0.72, 2.22, 1.44), (0.76, 2.22, 1.55), 0.045, 0.038, segments=6)
-    # Second red hazard canister on opposite rear flank
-    add_box(bm_red, (0.38, 0.22, 0.52), (-0.58, 2.20, 1.14))
-    # Rear brake/taillight lenses
-    for sx in (-0.86, 0.86):
-        add_box(bm_red, (0.24, 0.08, 0.14), (sx, 2.26, 0.94))
-    new_mesh_object(bpy, "MaverickRedFuelAndTail", bm_red, mat_red)
+    lower_cage_pts = [
+        (-1.20, -1.96, 0.80),
+        (-1.22, -2.28, 0.78),
+        (-1.02, -2.48, 0.76),
+        (-0.52, -2.52, 0.74),
+        (0.52, -2.52, 0.74),
+        (1.02, -2.48, 0.76),
+        (1.22, -2.28, 0.78),
+        (1.20, -1.96, 0.80),
+    ]
+    add_tube_path(bm_steel, lower_cage_pts, 0.046, segments=8, closed=False, cap_ends=True)
 
-    # 7. Bright Emissive Headlights & Roof Floodlight Pods
-    bm_light = bmesh.new()
+    for sx in (-1.0, 1.0):
+        hood_bar = [
+            (sx * 0.50, -2.48, 1.28),
+            (sx * 0.58, -2.24, 1.44),
+            (sx * 0.64, -1.86, 1.42),
+            (sx * 0.64, -1.68, 1.34),
+        ]
+        add_tube_path(bm_steel, hood_bar, 0.036, segments=6, closed=False, cap_ends=True)
+        add_cylinder_between(
+            bm_steel, (sx * 0.50, -2.50, 0.74), (sx * 0.50, -2.48, 1.28), 0.040, 0.038, segments=6
+        )
+        add_cylinder_between(
+            bm_steel, (sx * 1.00, -2.44, 0.76), (sx * 0.98, -2.42, 1.24), 0.038, 0.036, segments=6
+        )
+        add_cylinder_between(
+            bm_steel, (sx * 1.18, -2.22, 0.78), (sx * 1.18, -2.22, 1.28), 0.034, 0.034, segments=6
+        )
+        # Diagonal reinforcement struts across outer headlight mesh bays
+        add_cylinder_between(
+            bm_steel, (sx * 0.52, -2.48, 0.78), (sx * 0.98, -2.42, 1.22), 0.022, 0.022, segments=5
+        )
+        add_cylinder_between(
+            bm_steel, (sx * 0.52, -2.48, 1.24), (sx * 0.98, -2.42, 0.80), 0.022, 0.022, segments=5
+        )
+        for kz in (0.90, 1.08):
+            add_cylinder_between(
+                bm_steel, (sx * 0.52, -2.46, kz), (sx * 0.98, -2.40, kz), 0.014, 0.014, segments=5
+            )
+    add_cylinder_between(
+        bm_steel, (-0.58, -2.24, 1.44), (0.58, -2.24, 1.44), 0.032, 0.032, segments=6
+    )
+
+    # Jagged lower ram tusks / anti-horde plow teeth jutting to y = -2.60!
+    for tx in (-0.98, -0.56, -0.18, 0.18, 0.56, 0.98):
+        add_prism(
+            bm_steel,
+            [
+                (-2.40, 0.62),
+                (-2.60, 0.54),
+                (-2.54, 0.74),
+                (-2.38, 0.80),
+            ],
+            tx - 0.032,
+            tx + 0.032,
+        )
+
+    # --- WELDED ANTI-ZOMBIE DOOR SPIKE RACKS (Ref 03 signature!) ---
+    for sx in (-1.0, 1.0):
+        for dy in (-0.24, 0.62):
+            rx = sx * 1.08
+            for rz in (0.82, 1.04, 1.26):
+                add_cylinder_between(
+                    bm_steel, (rx, dy - 0.34, rz), (rx, dy + 0.34, rz), 0.018, 0.018, segments=5
+                )
+            for ry_off in (-0.30, 0.0, 0.30):
+                add_cylinder_between(
+                    bm_steel, (rx, dy + ry_off, 0.80), (rx, dy + ry_off, 1.28), 0.018, 0.018, segments=5
+                )
+            for rz in (0.86, 1.04, 1.22):
+                for ry_off in (-0.24, 0.0, 0.24):
+                    add_cylinder_between(
+                        bm_steel,
+                        (rx, dy + ry_off, rz),
+                        (sx * 1.25, dy + ry_off, rz + 0.025),
+                        0.018,
+                        0.004,
+                        segments=4,
+                        cap_ends=False,
+                    )
+
+        # Side rearview mirrors on tubular stalks
+        add_cylinder_between(
+            bm_steel, (sx * 0.98, -0.62, 1.44), (sx * 1.20, -0.64, 1.48), 0.018, 0.016, segments=6
+        )
+        add_box(bm_steel, (0.07, 0.14, 0.22), (sx * 1.22, -0.64, 1.54), bevel=0.012)
+
+        # Armored window mesh guard slats over side windows
+        for wy_win in (-0.24, 0.62):
+            for wz in (1.52, 1.64, 1.76):
+                add_cylinder_between(
+                    bm_steel,
+                    (sx * 1.02, wy_win - 0.30, wz),
+                    (sx * 1.02, wy_win + 0.30, wz),
+                    0.011,
+                    0.011,
+                    segments=4,
+                    cap_ends=False,
+                )
+
+    # --- REAR DECK, TAILGATE AMMO-BOX SHELF, JERRYCAN RACKS & WHIP ANTENNA ---
+    add_box(bm_steel, (2.28, 0.30, 0.26), (0.0, 2.38, 0.74), bevel=0.020)
+    # Central tailgate shelf for runtime ammo box (x in [-0.36, 0.36], z = 0.90, y = 2.26..2.58)
+    add_box(bm_steel, (0.76, 0.34, 0.06), (0.0, 2.41, 0.90))
+    # Rear tow D-shackles reaching y = +2.60 (balances front ram tips at -2.60 for exact 5.20m!)
+    for sx in (-0.84, 0.84):
+        add_box(bm_steel, (0.14, 0.14, 0.14), (sx, 2.53, 0.74))
+    # Slantback armor louver slats & roll-cage bars
+    for k in range(4):
+        ky = 1.38 + k * 0.18
+        kz = 1.88 - k * 0.115
+        add_box(bm_steel, (1.28, 0.06, 0.05), (0.0, ky, kz), (-0.42, 0.0, 0.0))
+    for sx in (-0.70, 0.70):
+        add_cylinder_between(
+            bm_steel, (sx, 1.22, 1.98), (sx, 2.18, 1.34), 0.032, 0.032, segments=6
+        )
+    for sx in (-1.0, 1.0):
+        jx = sx * 0.72
+        add_box(bm_steel, (0.44, 0.28, 0.05), (jx, 2.36, 0.91))
+        for rz in (1.06, 1.32):
+            add_cylinder_between(
+                bm_steel, (jx - 0.21, 2.50, rz), (jx + 0.21, 2.50, rz), 0.015, 0.015, segments=5
+            )
+    # Flexible curved rear radio whip antenna on rear-right corner (Ref 06!)
+    antenna_pts = [
+        (0.96, 2.18, 1.28),
+        (1.00, 2.22, 1.76),
+        (1.04, 2.30, 2.24),
+        (1.08, 2.42, 2.68),
+    ]
+    add_tube_path(bm_steel, antenna_pts, [0.022, 0.014, 0.009, 0.005], segments=5, cap_ends=True)
+
+    # --- ROOF TURRET SWIVEL RING (clean open cupola at z = 2.28 for runtime HMG!) ---
+    add_cylinder_between(bm_steel, (0.0, 0.25, 2.16), (0.0, 0.25, 2.28), 0.58, 0.57, segments=20)
+    add_cylinder_between(bm_steel, (0.0, 0.25, 2.24), (0.0, 0.25, 2.29), 0.44, 0.44, segments=18)
+    # Roof floodlight bar housing above windshield
+    add_box(bm_steel, (1.46, 0.16, 0.12), (0.0, -0.50, 2.06), bevel=0.014)
+    stanchion_coords = [
+        (-0.92, -0.44),
+        (-0.92, 0.08),
+        (-0.92, 0.62),
+        (-0.92, 1.14),
+        (-0.34, 1.16),
+        (0.34, 1.16),
+        (0.92, 1.14),
+        (0.92, 0.62),
+        (0.92, 0.08),
+        (0.92, -0.44),
+    ]
+    for px, py in stanchion_coords:
+        ox = px * 1.05
+        oy = py + (0.04 if py > 1.0 else (-0.04 if py < -0.3 else 0.0))
+        add_cylinder_between(bm_steel, (px, py, 1.98), (ox, oy, 2.24), 0.022, 0.016, segments=5)
+
+    # =========================================================================
+    # 4. WEATHERED GUNMETAL STEEL (Bash Plates, Winch Drum, Wipers, Rim Hubs)
+    # =========================================================================
+    bm_gunmetal = bmesh.new()
+    # Twin angled bolted front armor bash plates raised slightly above the exposed winch drum!
+    for sx in (-1.0, 1.0):
+        add_box(
+            bm_gunmetal,
+            (0.42, 0.045, 0.36),
+            (sx * 0.24, -2.47, 1.10),
+            (0.16, 0.0, sx * -0.05),
+            bevel=0.008,
+        )
+        for bx_off in (-0.15, 0.15):
+            for bz_off in (-0.12, 0.12):
+                add_cylinder_between(
+                    bm_gunmetal,
+                    (sx * 0.24 + bx_off, -2.48, 1.10 + bz_off),
+                    (sx * 0.24 + bx_off, -2.515, 1.10 + bz_off),
+                    0.015,
+                    0.013,
+                    segments=5,
+                )
+    # Prominent exposed front steel winch drum with wound cable & roller fairlead!
+    add_cylinder_between(
+        bm_gunmetal, (-0.32, -2.42, 0.80), (0.32, -2.42, 0.80), 0.115, 0.115, segments=14
+    )
+    for k in range(5):
+        wx = -0.22 + k * 0.11
+        add_cylinder_between(
+            bm_gunmetal, (wx - 0.022, -2.42, 0.80), (wx + 0.022, -2.42, 0.80), 0.130, 0.130, segments=12
+        )
+    add_cylinder_between(
+        bm_gunmetal, (-0.26, -2.55, 0.86), (0.26, -2.55, 0.86), 0.022, 0.022, segments=6
+    )
+    add_cylinder_between(
+        bm_gunmetal, (-0.26, -2.55, 0.74), (0.26, -2.55, 0.74), 0.022, 0.022, segments=6
+    )
+    # Twin front recovery D-shackle rings
     for sx in (-0.74, 0.74):
         add_cylinder_between(
-            bm_light, (sx, -2.10, 0.98), (sx, -2.19, 0.98), 0.135, 0.135, segments=10
+            bm_gunmetal, (sx, -2.44, 0.72), (sx, -2.56, 0.70), 0.042, 0.036, segments=7
         )
-    # 4 roof floodlight lenses on front roof bar
-    for lx in (-0.50, -0.18, 0.18, 0.50):
-        add_box(bm_light, (0.22, 0.08, 0.10), (lx, -0.56, 2.06))
-    new_mesh_object(bpy, "MaverickHeadlights", bm_light, mat_light)
+    # Windshield wiper arms & blades
+    for sx in (-0.42, 0.36):
+        add_cylinder_between(
+            bm_gunmetal, (sx - 0.16, -0.78, 1.38), (sx + 0.08, -0.70, 1.62), 0.012, 0.010, segments=5
+        )
+        add_box(bm_gunmetal, (0.32, 0.02, 0.024), (sx + 0.06, -0.71, 1.62), (0.37, 0.0, 0.25))
+    # Exhaust pipe under rear-right chassis
+    add_tube_path(
+        bm_gunmetal,
+        [(0.52, 1.25, 0.50), (0.64, 1.85, 0.52), (0.72, 2.34, 0.58)],
+        0.044,
+        segments=8,
+        cap_ends=True,
+    )
+    # Coiled metallic tow rope resting on left hood fender (Ref 03/06 detail!)
+    add_helical_coil_segment(
+        bm_gunmetal,
+        (-0.90, -1.68, 1.30),
+        (-0.90, -1.36, 1.32),
+        coil_radius=0.105,
+        wire_radius=0.017,
+        turns=3.0,
+        samples_per_turn=8,
+        tube_segments=5,
+        with_barbs=False,
+    )
+
+    # =========================================================================
+    # 5. SCULPTED DEEP-LUGGED MUD TIRES (Seated flush at z = 0.0!)
+    # =========================================================================
+    bm_tire = bmesh.new()
+    for sx in (-1.0, 1.0):
+        add_mud_tire(bm_tire, bm_steel, bm_gunmetal, sx * wheel_x, front_y, wheel_r, wheel_w)
+        add_mud_tire(bm_tire, bm_steel, bm_gunmetal, sx * wheel_x, rear_y, wheel_r, wheel_w)
+
+    new_mesh_object(
+        bpy, "MaverickSteelHardware", bm_steel, mat_steel, smooth=True, split_angle_deg=38.0
+    )
+    new_mesh_object(
+        bpy, "MaverickWeatheredSteel", bm_gunmetal, mat_gunmetal, smooth=True, split_angle_deg=38.0
+    )
+    new_mesh_object(bpy, "MaverickMudTires", bm_tire, mat_tire, smooth=True, split_angle_deg=44.0)
+
+    # =========================================================================
+    # 6. MUD GRIME & ORGANIC DRIED CRIMSON GORE SPLATTER STREAKS (Refs 03 & 06!)
+    # =========================================================================
+    bm_mud = bmesh.new()
+    for sx in (-1.0, 1.0):
+        add_box(bm_mud, (0.08, 1.52, 0.13), (sx * 1.04, -0.02, 0.66))
+        for wy in (front_y, rear_y):
+            add_box(bm_mud, (0.28, 0.12, 0.22), (sx * 1.14, wy + 0.62, 0.66))
+    add_box(bm_mud, (1.42, 0.34, 0.09), (0.0, -2.26, 0.58), (0.34, 0.0, 0.0))
+    new_mesh_object(bpy, "MaverickMudGrime", bm_mud, mat_mud, smooth=True, split_angle_deg=44.0)
+
+    bm_gore = bmesh.new()
+    # Flush dried-gore splatter smears hugging the sloped front bash plates, ram tusks & front arches
+    gore_plates = [
+        # Thin diagonal splatters flush against left/right bash-plate faces (matching 0.16 pitch)
+        ((-0.26, -2.494, 0.99), (0.28, 0.014, 0.11), (0.16, 0.24, -0.05)),
+        ((-0.18, -2.488, 1.05), (0.16, 0.014, 0.08), (0.16, -0.35, -0.05)),
+        ((0.24, -2.494, 0.98), (0.26, 0.014, 0.10), (0.16, -0.28, 0.05)),
+        ((0.32, -2.488, 1.06), (0.15, 0.014, 0.07), (0.16, 0.30, 0.05)),
+        # Lower front wheel-arch dried gore smears
+        ((-1.29, -2.02, 0.92), (0.025, 0.26, 0.09), (0.32, 0.0, 0.0)),
+        ((1.29, -2.00, 0.90), (0.025, 0.24, 0.09), (0.30, 0.0, 0.0)),
+    ]
+    for loc, sz, rot in gore_plates:
+        add_box(bm_gore, sz, loc, rot)
+    # Dried crimson gore coating the forward cutting edges of the lower ram tusks
+    for tx in (-0.98, -0.56, 0.56, 0.98):
+        add_prism(
+            bm_gore,
+            [
+                (-2.50, 0.59),
+                (-2.605, 0.54),
+                (-2.56, 0.67),
+                (-2.48, 0.68),
+            ],
+            tx - 0.036,
+            tx + 0.036,
+        )
+    new_mesh_object(bpy, "MaverickGoreSplatter", bm_gore, mat_gore, smooth=True, split_angle_deg=44.0)
+
+    # =========================================================================
+    # 7. RECESSED ARMORED TINTED WINDSHIELD & SIDE WINDOWS
+    # =========================================================================
+    bm_glass = bmesh.new()
+    for sx in (-0.43, 0.43):
+        add_box(bm_glass, (0.72, 0.05, 0.48), (sx, -0.68, 1.64), (0.37, 0.0, 0.0))
+    for sx in (-1.0, 1.0):
+        add_box(bm_glass, (0.05, 0.62, 0.40), (sx * 0.985, -0.24, 1.62))
+        add_box(bm_glass, (0.05, 0.62, 0.40), (sx * 0.985, 0.62, 1.62))
+    new_mesh_object(
+        bpy, "MaverickArmoredGlass", bm_glass, mat_glass, smooth=True, split_angle_deg=35.0
+    )
+
+    # =========================================================================
+    # 8. HELICAL COILED CONCERTINA RAZOR/BARBED-WIRE ROOF RING (Refs 01/03/06!)
+    # =========================================================================
+    bm_wire = bmesh.new()
+    coil_segments = [
+        ((-0.94, -0.42, 2.15), (-0.94, 1.14, 2.15), 6.5, 0.0),
+        ((-0.92, 1.16, 2.15), (0.92, 1.16, 2.15), 7.5, 0.6),
+        ((0.94, 1.14, 2.15), (0.94, -0.42, 2.15), 6.5, 1.2),
+        ((0.90, -0.44, 2.16), (-0.90, -0.44, 2.16), 6.5, 2.0),
+    ]
+    for p0, p1, turns, phase in coil_segments:
+        add_helical_coil_segment(
+            bm_wire,
+            p0,
+            p1,
+            coil_radius=0.125,
+            wire_radius=0.011,
+            turns=turns,
+            samples_per_turn=7,
+            tube_segments=4,
+            phase_offset=phase,
+            with_barbs=True,
+        )
+    wire_loop = [
+        (-0.94, -0.44, 2.15),
+        (-0.94, 1.16, 2.15),
+        (0.94, 1.16, 2.15),
+        (0.94, -0.44, 2.15),
+    ]
+    add_tube_path(bm_wire, wire_loop, 0.011, segments=4, closed=True)
+    new_mesh_object(bpy, "MaverickBarbedWire", bm_wire, mat_wire, smooth=True, split_angle_deg=None)
+
+    # =========================================================================
+    # 9. RED MILITARY FUEL JERRYCANS & RECESSED TAILLIGHTS
+    # =========================================================================
+    bm_red = bmesh.new()
+    for sx in (-1.0, 1.0):
+        jx = sx * 0.72
+        add_box(bm_red, (0.36, 0.22, 0.52), (jx, 2.34, 1.20), bevel=0.022)
+        add_box(bm_red, (0.24, 0.03, 0.34), (jx, 2.455, 1.18))
+        add_box(bm_red, (0.28, 0.07, 0.07), (jx, 2.34, 1.50))
+        add_cylinder_between(
+            bm_red, (jx + sx * 0.11, 2.34, 1.44), (jx + sx * 0.15, 2.34, 1.55), 0.038, 0.032, segments=6
+        )
+        add_box(bm_red, (0.24, 0.07, 0.12), (sx * 0.90, 2.51, 0.80))
+    new_mesh_object(
+        bpy, "MaverickRedFuelAndTail", bm_red, mat_red, smooth=True, split_angle_deg=38.0
+    )
+
+    # =========================================================================
+    # 10. BRIGHT EMISSIVE HEADLIGHTS & ROOF FLOODLIGHT PODS
+    # =========================================================================
+    bm_light = bmesh.new()
+    for sx in (-0.76, 0.76):
+        add_cylinder_between(
+            bm_light, (sx, -2.08, 0.98), (sx, -2.18, 0.98), 0.135, 0.125, segments=14
+        )
+    for lx in (-0.52, -0.18, 0.18, 0.52):
+        add_box(bm_light, (0.24, 0.06, 0.085), (lx, -0.57, 2.06))
+    new_mesh_object(
+        bpy, "MaverickHeadlights", bm_light, mat_light, smooth=True, split_angle_deg=38.0
+    )
 
 
 def build_model(bpy: Any, params: dict[str, Any] | None = None) -> None:

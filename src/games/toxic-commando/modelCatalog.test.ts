@@ -10,7 +10,7 @@ import { describe, expect, it, vi } from "vitest";
 import { ToxicEntitiesRenderer } from "./entities3d.ts";
 import { TOXIC_MODEL_IDS, ToxicModelCatalog } from "./modelCatalog.ts";
 import { ToxicCommandoSimulation } from "./simulation.ts";
-import type { SimInputFrame } from "./types.ts";
+import type { SimInputFrame, ToxicModelId } from "./types.ts";
 import { ToxicViewmodelRenderer } from "./viewmodels.ts";
 import { ToxicWorldRenderer } from "./worldBuilder.ts";
 
@@ -44,6 +44,8 @@ function createMockAssetLoader(materialBySource?: Map<string, PBRMaterial>) {
     mesh.material = mat;
     mesh.isPickable = true;
 
+    const isZombieModel = srcStr.includes("zombie-");
+
     const container = {
       materials: [mat],
       meshes: [mesh],
@@ -52,10 +54,32 @@ function createMockAssetLoader(materialBySource?: Map<string, PBRMaterial>) {
         const childMesh = new Mesh(nameFn("ChildMesh"), targetScene);
         childMesh.parent = rootNode;
         childMesh.isPickable = true;
+        const extraNodes: TransformNode[] = [];
+        if (isZombieModel) {
+          for (const part of [
+            "BodyPivot",
+            "Head",
+            "EyeL",
+            "EyeR",
+            "ArmL",
+            "ArmR",
+            "LegL",
+            "LegR",
+            "NukerSac",
+            "SpitterSac",
+          ]) {
+            const partNode = new TransformNode(nameFn(part), targetScene);
+            partNode.parent = rootNode;
+            extraNodes.push(partNode);
+          }
+        }
         return {
           rootNodes: [rootNode],
           animationGroups: [],
           dispose: () => {
+            for (const extra of extraNodes) {
+              extra.dispose();
+            }
             childMesh.dispose();
             rootNode.dispose();
           },
@@ -70,16 +94,50 @@ function createMockAssetLoader(materialBySource?: Map<string, PBRMaterial>) {
   });
 }
 
+const EXPECTED_LIGHT_BUDGETS: Readonly<Record<ToxicModelId, number>> = {
+  "maverick-truck": 4,
+  "assault-rifle": 4,
+  "holo-shotgun": 4,
+  flamethrower: 4,
+  "wonderboy-bat": 4,
+  "tactical-hands": 4,
+  "operator-drone": 4,
+  "slob-boss": 4,
+  "sludge-nest": 4,
+  "zombie-roamer": 2,
+  "zombie-sprinter": 2,
+  "zombie-nuker": 2,
+  "zombie-spitter": 2,
+  "winch-pylon": 2,
+  "dead-pine": 2,
+  "explosive-barrel": 2,
+  "supply-crate": 3,
+  "tendril-arch": 2,
+};
+
 describe("ToxicModelCatalog", () => {
   it("stays ready synchronously on NullEngine without a loader", () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const catalog = new ToxicModelCatalog(scene);
 
-    expect(TOXIC_MODEL_IDS).toHaveLength(10);
-    expect(catalog.getTotalModelCount()).toBe(10);
+    expect(TOXIC_MODEL_IDS).toHaveLength(18);
+    expect(catalog.getTotalModelCount()).toBe(18);
     expect(catalog.areModelsReady()).toBe(true);
     expect(catalog.getLoadedModelCount()).toBe(0);
+
+    for (const id of [
+      "tactical-hands",
+      "zombie-roamer",
+      "zombie-sprinter",
+      "zombie-nuker",
+      "zombie-spitter",
+      "explosive-barrel",
+      "supply-crate",
+      "tendril-arch",
+    ] as const) {
+      expect(TOXIC_MODEL_IDS).toContain(id);
+    }
 
     for (const id of TOXIC_MODEL_IDS) {
       expect(catalog.isLoaded(id)).toBe(false);
@@ -97,7 +155,7 @@ describe("ToxicModelCatalog", () => {
     engine.dispose();
   });
 
-  it("loads all 10 models with a mock loader, applies 4/2 light budgets, and instantiates cleanly", async () => {
+  it("loads all 18 models with a mock loader, applies 4/3/2 light budgets, and instantiates cleanly", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const onAllLoaded = vi.fn();
@@ -109,7 +167,7 @@ describe("ToxicModelCatalog", () => {
       expect(catalog.areModelsReady()).toBe(true);
     });
 
-    expect(catalog.getLoadedModelCount()).toBe(10);
+    expect(catalog.getLoadedModelCount()).toBe(18);
     expect(onAllLoaded).toHaveBeenCalledOnce();
 
     for (const id of TOXIC_MODEL_IDS) {
@@ -118,8 +176,7 @@ describe("ToxicModelCatalog", () => {
       const mat = spec ? materialBySource.get(spec.url) : undefined;
       expect(mat?.usePhysicalLightFalloff).toBe(false);
       expect(mat?.isFrozen).toBe(true);
-      const expectedLights = id === "winch-pylon" || id === "dead-pine" ? 2 : 4;
-      expect(mat?.maxSimultaneousLights).toBe(expectedLights);
+      expect(mat?.maxSimultaneousLights).toBe(EXPECTED_LIGHT_BUDGETS[id]);
     }
 
     const inst = catalog.instantiate("maverick-truck", { namePrefix: "test-maverick" });
@@ -225,12 +282,15 @@ describe("ToxicModelCatalog", () => {
 
     expect(world.getActiveLightCount()).toBeLessThanOrEqual(4);
 
-    // Sync title state (procedural fallbacks)
+    // Sync title state (procedural fallbacks before models finish loading)
+    expect(scene.getMeshByName("vm-glove")).not.toBeNull();
+    expect(scene.getMeshByName("vm-forearm")).not.toBeNull();
+    expect(scene.getMaterialByName("vm-fb-sleeve")?.isFrozen).toBe(true);
     world.sync(sim);
     entities.sync(sim, 1 / 60);
     viewmodels.sync(sim, 1 / 60);
 
-    // Wait for mock models to finish loading & hot-swap all 10 .glb slots
+    // Wait for mock models to finish loading & hot-swap all 18 .glb slots
     await vi.waitFor(() => {
       expect(catalog.areModelsReady()).toBe(true);
     });
@@ -240,14 +300,47 @@ describe("ToxicModelCatalog", () => {
 
     // Verify M5 static material freezing (viewmodels) & dynamic materials remaining unfrozen
     expect(scene.getMaterialByName("vm-fb-glove")?.isFrozen).toBe(true);
-    expect(scene.getMaterialByName("vm-fb-sleeve")?.isFrozen).toBe(true);
+    expect(scene.getMaterialByName("vm-fb-sleeve")).toBeNull();
     expect(scene.getMaterialByName("vm-muzzle-mat")?.isFrozen).toBe(true);
+    expect(scene.getMaterialByName("vm-muzzle-hot-mat")?.isFrozen).toBe(true);
     expect(scene.getMaterialByName("vm-flame-mat")?.isFrozen).toBe(true);
+    expect(scene.getMaterialByName("vm-flame-inner-mat")?.isFrozen).toBe(true);
     expect(scene.getMaterialByName("maverick-emp-mat")?.isFrozen).toBe(false);
     expect(scene.getMaterialByName("slob-pustule-aura-mat")?.isFrozen).toBe(false);
     expect(scene.getMaterialByName("barricade-field-mat")?.isFrozen).toBe(false);
     expect(scene.getMaterialByName("blast-gate-status-mat")?.isFrozen).toBe(false);
     expect(scene.getMaterialByName("extraction-ring-mat")?.isFrozen).toBe(false);
+
+    // Verify tactical-hands .glb swapped cleanly onto gunRigPivot and disposed fallback boxes
+    expect(scene.getMeshByName("vm-glove")).toBeNull();
+    expect(scene.getMeshByName("vm-forearm")).toBeNull();
+    const handsModelRoot = scene.getTransformNodeByName("vm-tactical-hands_root");
+    expect(handsModelRoot).not.toBeNull();
+    expect(handsModelRoot?.parent?.name).toBe("vm-slot-tactical-hands");
+    expect(handsModelRoot?.position.x).toBe(0);
+    expect(handsModelRoot?.position.y).toBe(0);
+    expect(handsModelRoot?.position.z).toBe(0);
+    const handsChildMeshes = handsModelRoot?.getChildMeshes(false) ?? [];
+    expect(handsChildMeshes.length).toBeGreaterThan(0);
+    for (const mesh of handsChildMeshes) {
+      expect(mesh.renderingGroupId).toBe(1);
+      expect(mesh.isPickable).toBe(false);
+    }
+
+    // Verify upgraded gunfire flash & layered flame plume meshes live in viewmodel rendering group
+    for (const flashMeshName of [
+      "vm-muzzle-spark",
+      "vm-muzzle-star-h",
+      "vm-muzzle-star-v",
+      "vm-muzzle-star-d1",
+      "vm-muzzle-star-d2",
+      "vm-flame-inner-cone",
+    ]) {
+      const m = scene.getMeshByName(flashMeshName);
+      expect(m).not.toBeNull();
+      expect(m?.renderingGroupId).toBe(1);
+      expect(m?.isPickable).toBe(false);
+    }
 
     // Verify L1 fallback-only prototypes & materials were disposed once .glb models swapped in
     expect(scene.getMeshByName("fb-pine-trunk-proto")).toBeNull();
@@ -285,19 +378,36 @@ describe("ToxicModelCatalog", () => {
       expect(
         scene.getTransformNodeByName(`barrel-root-${firstBarrel.id}`)?.isWorldMatrixFrozen,
       ).toBe(true);
-      expect(scene.getMeshByName(`barrel-body-${firstBarrel.id}`)?.isWorldMatrixFrozen).toBe(true);
-      expect(scene.getMeshByName(`barrel-band-${firstBarrel.id}`)?.isWorldMatrixFrozen).toBe(true);
+      expect(scene.getMeshByName(`fb-barrel-body-${firstBarrel.id}`)).toBeNull();
+      expect(scene.getMeshByName("fb-barrel-body-proto")).toBeNull();
+      expect(scene.getTransformNodeByName(`glb-${firstBarrel.id}_root`)?.isWorldMatrixFrozen).toBe(
+        true,
+      );
+      expect(scene.getMeshByName(`glb-${firstBarrel.id}_ChildMesh`)?.isWorldMatrixFrozen).toBe(
+        true,
+      );
     }
     const firstCrate = sim.world.crateSpawns[0];
     if (firstCrate) {
       expect(scene.getTransformNodeByName(`crate-root-${firstCrate.id}`)?.isWorldMatrixFrozen).toBe(
         true,
       );
-      expect(scene.getMeshByName(`crate-body-${firstCrate.id}`)?.isWorldMatrixFrozen).toBe(true);
-      expect(scene.getMeshByName(`crate-lid-${firstCrate.id}`)?.isWorldMatrixFrozen).toBe(true);
+      expect(scene.getMeshByName(`fb-crate-body-${firstCrate.id}`)).toBeNull();
+      expect(scene.getMeshByName("fb-crate-body-proto")).toBeNull();
+      expect(scene.getTransformNodeByName(`glb-${firstCrate.id}_root`)?.isWorldMatrixFrozen).toBe(
+        true,
+      );
+      expect(scene.getMeshByName(`glb-${firstCrate.id}_ChildMesh`)?.isWorldMatrixFrozen).toBe(true);
       const crateBeacon = scene.getMeshByName(`crate-beacon-${firstCrate.id}`);
       expect(crateBeacon?.getClassName()).toBe("InstancedMesh");
       expect(crateBeacon?.isWorldMatrixFrozen).toBe(false);
+    }
+    const firstArch = sim.world.props.find((p) => p.kind === "tendril-arch");
+    if (firstArch) {
+      expect(scene.getTransformNodeByName(`glb-${firstArch.id}_root`)?.isWorldMatrixFrozen).toBe(
+        true,
+      );
+      expect(scene.getMeshByName(`glb-${firstArch.id}_ChildMesh`)?.isWorldMatrixFrozen).toBe(true);
     }
     const firstPylon = sim.world.winchAnchors.find((a) => !a.isBlastGate);
     if (firstPylon) {
@@ -324,9 +434,17 @@ describe("ToxicModelCatalog", () => {
       flameSpy.mockRestore();
     }
 
-    // Active mission: on-foot firing, ADS, grenade, drone skill, melee bat swing
+    // Active mission: on-foot AR firing shows gunfire spark + cross-star fins (hiding flame cones)
     sim.startMission("operator");
     sim.step(1 / 60, { ...NEUTRAL_INPUT, fireHeld: true, adsHeld: true, skillPressed: true });
+    viewmodels.sync(sim, 1 / 60);
+    expect(scene.getMeshByName("vm-muzzle-spark")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("vm-muzzle-star-h")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("vm-muzzle-star-v")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("vm-flame-cone")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("vm-flame-inner-cone")?.isEnabled()).toBe(false);
+
+    // Switch to flamethrower & fire: both outer orange & bright yellow inner flame cones must enable
     sim.step(1 / 60, { ...NEUTRAL_INPUT, grenadePressed: true, selectWeapon: "flamethrower" });
     sim.player.fireCooldownSec = 0;
     sim.step(1 / 60, { ...NEUTRAL_INPUT, fireHeld: true });
@@ -334,11 +452,18 @@ describe("ToxicModelCatalog", () => {
     entities.sync(sim, 1 / 60);
     viewmodels.sync(sim, 1 / 60);
     expect(world.getActiveLightCount()).toBeLessThanOrEqual(4);
-    // Flamethrower flame cone must be enabled while firing!
     const flameCone = scene.getMeshByName("vm-flame-cone");
+    const flameInnerCone = scene.getMeshByName("vm-flame-inner-cone");
     expect(flameCone?.isEnabled()).toBe(true);
+    expect(flameInnerCone?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("vm-muzzle-spark")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("vm-muzzle-star-h")?.isEnabled()).toBe(false);
 
-    // Slain zombie animates smoothly from standing (no frame-0 snap) -> lying flat -> sinking near 30s
+    // Slain zombie (.glb articulated pool) animates smoothly from standing -> lying flat -> sinking
+    expect(scene.getTransformNodeByName("zombie-slot-0")).toBeNull();
+    expect(scene.getMeshByName("zombie-eyel-0")).toBeNull();
+    expect(scene.getMaterialByName("zombie-skin-mat")).toBeNull();
+
     sim.enemies = [];
     sim.spawnHordeAround(0, -50, 1, false);
     const ragZombie = sim.enemies[0];
@@ -351,8 +476,9 @@ describe("ToxicModelCatalog", () => {
       ragZombie.ragdollSec = 30;
     }
     entities.sync(sim, 1 / 60);
-    const ragSlot = scene.getTransformNodeByName("zombie-slot-0");
-    const ragEyeLeft = scene.getMeshByName("zombie-eyel-0");
+    const ragKind = ragZombie?.kind ?? "roamer";
+    const ragSlot = scene.getTransformNodeByName(`glb-zombie-${ragKind}-0_root`);
+    const ragEyeLeft = scene.getTransformNodeByName(`glb-zombie-${ragKind}-0_EyeL`);
     expect(ragSlot?.isEnabled()).toBe(true);
     // Frame 0 of death starts upright (zero glitch snap!)
     expect(Math.abs(ragSlot?.rotation.x ?? 99)).toBeLessThan(0.01);
@@ -466,9 +592,21 @@ describe("ToxicModelCatalog", () => {
     world.sync(sim);
     entities.sync(sim, 1 / 60);
 
-    // Idempotent disposal across all renderers
+    // Idempotent disposal across all renderers & zero tactical-hands / flash leaks
     viewmodels.dispose();
     viewmodels.dispose();
+    expect(scene.getTransformNodeByName("vm-tactical-hands_root")).toBeNull();
+    expect(scene.getTransformNodeByName("vm-slot-tactical-hands")).toBeNull();
+    expect(scene.getMeshByName("vm-muzzle-spark")).toBeNull();
+    expect(scene.getMeshByName("vm-muzzle-star-h")).toBeNull();
+    expect(scene.getMeshByName("vm-muzzle-star-v")).toBeNull();
+    expect(scene.getMeshByName("vm-muzzle-star-d1")).toBeNull();
+    expect(scene.getMeshByName("vm-muzzle-star-d2")).toBeNull();
+    expect(scene.getMeshByName("vm-flame-inner-cone")).toBeNull();
+    expect(scene.getMaterialByName("vm-muzzle-hot-mat")).toBeNull();
+    expect(scene.getMaterialByName("vm-flame-inner-mat")).toBeNull();
+    expect(scene.getMaterialByName("vm-fb-glove")).toBeNull();
+
     entities.dispose();
     entities.dispose();
     world.dispose();
@@ -477,5 +615,56 @@ describe("ToxicModelCatalog", () => {
     camera.dispose();
     scene.dispose();
     engine.dispose();
+  });
+
+  it("swaps tactical-hands cleanly on ToxicViewmodelRenderer and disposes fallbacks when unloaded", async () => {
+    // 1. Dispose before models load: fallback glove, forearm & sleeve material clean up with zero leaks
+    const engineA = new NullEngine();
+    const sceneA = new Scene(engineA);
+    const camA = new UniversalCamera("vm-cam-a", new Vector3(0, 1.68, 0), sceneA);
+    const catalogA = new ToxicModelCatalog(sceneA);
+    const vmA = new ToxicViewmodelRenderer(sceneA, camA, catalogA);
+
+    expect(sceneA.getMeshByName("vm-glove")).not.toBeNull();
+    expect(sceneA.getMeshByName("vm-forearm")).not.toBeNull();
+    expect(sceneA.getMaterialByName("vm-fb-sleeve")).not.toBeNull();
+    expect(sceneA.getTransformNodeByName("vm-tactical-hands_root")).toBeNull();
+
+    vmA.dispose();
+    expect(sceneA.getMeshByName("vm-glove")).toBeNull();
+    expect(sceneA.getMeshByName("vm-forearm")).toBeNull();
+    expect(sceneA.getMaterialByName("vm-fb-sleeve")).toBeNull();
+    expect(sceneA.getMaterialByName("vm-fb-glove")).toBeNull();
+
+    catalogA.dispose();
+    camA.dispose();
+    sceneA.dispose();
+    engineA.dispose();
+
+    // 2. Repeated rebuildFromModels() after load is idempotent (no duplicate tactical-hands instances)
+    const engineB = new NullEngine();
+    const sceneB = new Scene(engineB);
+    const camB = new UniversalCamera("vm-cam-b", new Vector3(0, 1.68, 0), sceneB);
+    const catalogB = new ToxicModelCatalog(sceneB, { loader: createMockAssetLoader() });
+    const vmB = new ToxicViewmodelRenderer(sceneB, camB, catalogB);
+
+    await vi.waitFor(() => {
+      expect(catalogB.areModelsReady()).toBe(true);
+    });
+    vmB.rebuildFromModels();
+    const firstHandsRoot = sceneB.getTransformNodeByName("vm-tactical-hands_root");
+    expect(firstHandsRoot).not.toBeNull();
+    const meshCountAfterFirstSwap = sceneB.meshes.length;
+
+    vmB.rebuildFromModels();
+    expect(sceneB.getTransformNodeByName("vm-tactical-hands_root")).toBe(firstHandsRoot);
+    expect(sceneB.meshes.length).toBe(meshCountAfterFirstSwap);
+
+    vmB.dispose();
+    expect(sceneB.getTransformNodeByName("vm-tactical-hands_root")).toBeNull();
+    catalogB.dispose();
+    camB.dispose();
+    sceneB.dispose();
+    engineB.dispose();
   });
 });

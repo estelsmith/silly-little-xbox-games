@@ -1057,4 +1057,239 @@ describe("ToxicCommandoSimulation", () => {
     const adsTracer = sim.tracers[sim.tracers.length - 1];
     expect(Math.abs(adsTracer?.x0 ?? 99)).toBeLessThan(0.05);
   });
+
+  it("spawns directional blood bursts by enemy kind, ground blood decals, roadkill hood gore, and screen spatter with caps and decay", () => {
+    const sim = new ToxicCommandoSimulation("strike", 112);
+    sim.startMission();
+    sim.enemies = [];
+    sim.setPlayerPose(0, -60, 0, 0);
+
+    // 1. Bullet hit spawns crimson directional burst; headshot crit also drops a ground decal
+    sim.spawnHordeAround(0, -48, 1, false);
+    const roamer = sim.enemies[0];
+    expect(roamer).toBeDefined();
+    if (!roamer) return;
+    roamer.x = 0;
+    roamer.z = -48;
+    roamer.hp = 200;
+
+    // Body shot (aim downward into chest so hitY is well below headshot threshold)
+    sim.setPlayerPose(0, -60, 0, 0.09);
+    sim.player.adsBlend = 1;
+    sim.player.fireCooldownSec = 0;
+    sim.step(FIXED_DT, emptyInput({ fireHeld: true, adsHeld: true }));
+    expect(sim.bloodBursts.length).toBe(1);
+    const bodyBurst = sim.bloodBursts[0];
+    expect(bodyBurst?.kind).toBe("crimson");
+    expect(bodyBurst?.intensity).toBeCloseTo(0.6, 2);
+    expect(bodyBurst?.dirZ ?? 0).toBeGreaterThan(0.5);
+
+    // Headshot crit on regular zombie -> intensity 1.0 + hit ground decal
+    sim.bloodBursts = [];
+    sim.bloodDecals = [];
+    sim.setPlayerPose(0, -60, 0, 0.01);
+    sim.player.adsBlend = 1;
+    sim.player.fireCooldownSec = 0;
+    sim.step(FIXED_DT, emptyInput({ fireHeld: true, adsHeld: true }));
+    expect(sim.bloodBursts[0]?.intensity).toBeCloseTo(1.0, 2);
+    expect(sim.bloodDecals.length).toBeGreaterThanOrEqual(1);
+
+    // Crit shot on Slob Boss crimson pustule -> heavy burst + ground decal
+    sim.bloodBursts = [];
+    sim.bloodDecals = [];
+    sim.spawnSlobBossAt(0, 70);
+    const boss = sim.enemies.find((e) => e.kind === "slob-boss");
+    expect(boss).toBeDefined();
+    if (boss) {
+      sim.setPlayerPose(0, 60, 0, -0.16);
+      sim.player.fireCooldownSec = 0;
+      sim.step(FIXED_DT, emptyInput({ fireHeld: true, adsHeld: true }));
+      expect(sim.bloodBursts.some((b) => b.kind === "crimson" && b.intensity >= 1.4)).toBe(true);
+      expect(sim.bloodDecals.some((d) => d.kind === "crimson" && d.radius >= 0.55)).toBe(true);
+    }
+
+    // 2. Spitter -> "toxic" blood, Nuker -> "molten" blood
+    sim.startMission();
+    sim.enemies = [];
+    sim.setPlayerPose(0, -60, 0, 0);
+    // Spawn enough specials to get both a spitter and a nuker
+    sim.spawnHordeAround(0, -30, 24, true);
+    const spitter = sim.enemies.find((e) => e.kind === "spitter");
+    const nuker = sim.enemies.find((e) => e.kind === "nuker");
+    expect(spitter).toBeDefined();
+    expect(nuker).toBeDefined();
+
+    if (spitter) {
+      sim.enemies = [spitter];
+      spitter.x = 0;
+      spitter.z = -52;
+      spitter.hp = 10;
+      sim.bloodBursts = [];
+      sim.bloodDecals = [];
+      sim.setPlayerPose(0, -60, 0, 0);
+      sim.player.fireCooldownSec = 0;
+      sim.step(FIXED_DT, emptyInput({ fireHeld: true, adsHeld: true }));
+      expect(sim.bloodBursts.some((b) => b.kind === "toxic")).toBe(true);
+      expect(sim.bloodDecals.some((d) => d.kind === "toxic")).toBe(true);
+    }
+
+    if (nuker) {
+      sim.enemies = [nuker];
+      nuker.x = 0;
+      nuker.z = -52;
+      nuker.hp = 10;
+      sim.bloodBursts = [];
+      sim.bloodDecals = [];
+      sim.setPlayerPose(0, -60, 0, 0);
+      sim.player.fireCooldownSec = 0;
+      sim.step(FIXED_DT, emptyInput({ fireHeld: true, adsHeld: true }));
+      expect(sim.bloodBursts.some((b) => b.kind === "molten")).toBe(true);
+      expect(sim.bloodDecals.some((d) => d.kind === "molten")).toBe(true);
+    }
+
+    // 3. Wonderboy bat melee splashes screen blood + increments seed, then decays cleanly to 0
+    sim.enemies = [];
+    sim.player.screenBloodIntensity = 0;
+    sim.player.screenBloodSec = 0;
+    const seedBeforeMelee = sim.player.screenBloodSeed;
+    sim.setPlayerPose(0, -60, 0, 0);
+    sim.spawnHordeAround(0, -58, 1, false);
+    const meleeTarget = sim.enemies[0];
+    if (meleeTarget) {
+      meleeTarget.x = 0;
+      meleeTarget.z = -58;
+      meleeTarget.hp = 120;
+    }
+    sim.step(FIXED_DT, emptyInput({ meleePressed: true }));
+    expect(sim.player.screenBloodIntensity).toBeGreaterThanOrEqual(0.5);
+    expect(sim.player.screenBloodSec).toBeGreaterThan(2.0);
+    expect(sim.player.screenBloodSeed).toBeGreaterThan(seedBeforeMelee);
+
+    const hudSnap = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+    expect(hudSnap.screenBloodIntensity).toBeCloseTo(sim.player.screenBloodIntensity, 4);
+    expect(hudSnap.screenBloodSeed).toBe(sim.player.screenBloodSeed);
+
+    // Advance 2.6s -> screen blood fades completely to 0
+    sim.enemies = [];
+    for (let i = 0; i < 26; i += 1) {
+      sim.step(0.1, emptyInput());
+    }
+    expect(sim.player.screenBloodSec).toBe(0);
+    expect(sim.player.screenBloodIntensity).toBe(0);
+
+    // 4. Close-range shotgun kill (< 6.5m) splashes screen blood; zombie claw hit also splashes
+    sim.setPlayerPose(0, -60, 0, 0);
+    sim.setActiveWeapon("holo-shotgun");
+    sim.spawnHordeAround(0, -56, 1, false);
+    const sgTarget = sim.enemies[0];
+    if (sgTarget) {
+      sgTarget.x = 0;
+      sgTarget.z = -56;
+      sgTarget.hp = 20;
+    }
+    sim.player.fireCooldownSec = 0;
+    sim.step(FIXED_DT, emptyInput({ fireHeld: true }));
+    expect(sim.player.screenBloodIntensity).toBeGreaterThan(0.25);
+
+    sim.player.screenBloodIntensity = 0;
+    sim.player.screenBloodSec = 0;
+    sim.enemies = [];
+    sim.spawnHordeAround(0, -59, 1, false);
+    const clawEnemy = sim.enemies[0];
+    if (clawEnemy) {
+      clawEnemy.x = 0;
+      clawEnemy.z = -59;
+      clawEnemy.attackCooldownSec = 0;
+    }
+    sim.step(FIXED_DT, emptyInput());
+    expect(sim.player.screenBloodIntensity).toBeGreaterThanOrEqual(0.35);
+
+    // 5. Maverick roadkill boosts hoodGoreLevel, drops kill + 2 smear decals, and mud washes hoodGoreLevel
+    sim.startMission();
+    sim.enemies = [];
+    sim.setInVehicle(true);
+    sim.setVehiclePose(0, -52, 0, 14);
+    sim.spawnHordeAround(0, -49.5, 1, false);
+    const roadTarget = sim.enemies[0];
+    if (roadTarget) {
+      roadTarget.x = 0;
+      roadTarget.z = -49.5;
+    }
+    sim.bloodDecals = [];
+    stepFrames(sim, 12, emptyInput({ moveY: -1 }));
+    expect(sim.stats.roadkills).toBeGreaterThanOrEqual(1);
+    expect(sim.vehicle.hoodGoreLevel).toBeCloseTo(0.18, 2);
+    expect(sim.bloodDecals.length).toBeGreaterThanOrEqual(3);
+    expect(sim.player.screenBloodIntensity).toBeGreaterThan(0);
+
+    // Deep mud washes hoodGoreLevel down slowly (-0.025/s)
+    const goreBeforeMud = sim.vehicle.hoodGoreLevel;
+    sim.setVehiclePose(-12, -20, 0, 0);
+    sim.enemies = [];
+    for (let i = 0; i < 20; i += 1) {
+      sim.step(0.1, emptyInput());
+    }
+    expect(sim.vehicle.inMud).toBe(true);
+    expect(sim.vehicle.hoodGoreLevel).toBeLessThan(goreBeforeMud);
+    expect(sim.vehicle.hoodGoreLevel).toBeCloseTo(goreBeforeMud - 0.025 * 2, 2);
+
+    // 6. Ring-buffer caps (48 bursts, 72 decals) & 45s decal expiration + startMission() reset
+    sim.startMission();
+    sim.godMode = true;
+    sim.enemies = [];
+    sim.setPlayerPose(0, -60, 0, 0);
+    for (let i = 0; i < 85; i += 1) {
+      sim.spawnHordeAround(0, -52, 1, false);
+      const z = sim.enemies.find((e) => e.alive);
+      if (z) {
+        z.x = 0;
+        z.z = -52;
+        z.hp = 1;
+        sim.player.ammo["assault-rifle"].mag = 30;
+        sim.player.fireCooldownSec = 0;
+        sim.step(FIXED_DT, emptyInput({ fireHeld: true, adsHeld: true }));
+      }
+    }
+    expect(sim.bloodBursts.length).toBeLessThanOrEqual(48);
+    expect(sim.bloodDecals.length).toBeLessThanOrEqual(72);
+    expect(sim.bloodDecals.length).toBeGreaterThan(50);
+
+    // Advance 0.7s -> all bursts expire while ground decals remain
+    sim.enemies = [];
+    for (const nest of sim.nests) {
+      nest.destroyed = true;
+    }
+    for (let i = 0; i < 7; i += 1) {
+      sim.step(0.1, emptyInput());
+    }
+    expect(sim.bloodBursts).toHaveLength(0);
+    expect(sim.bloodDecals.length).toBeGreaterThan(0);
+
+    // Advance 46s -> ground blood decals age out after maxAgeSec (45s)
+    for (let i = 0; i < 460; i += 1) {
+      sim.step(0.1, emptyInput());
+    }
+    expect(sim.bloodDecals).toHaveLength(0);
+
+    // startMission() clears lingering bursts, decals, screenBlood, and hoodGoreLevel
+    sim.spawnHordeAround(0, -56, 1, false);
+    const fresh = sim.enemies.find((e) => e.alive);
+    if (fresh) {
+      fresh.x = 0;
+      fresh.z = -56;
+      fresh.hp = 1;
+    }
+    sim.player.fireCooldownSec = 0;
+    sim.step(FIXED_DT, emptyInput({ fireHeld: true, adsHeld: true }));
+    sim.vehicle.hoodGoreLevel = 0.72;
+    expect(sim.bloodDecals.length).toBeGreaterThan(0);
+
+    sim.startMission();
+    expect(sim.bloodBursts).toHaveLength(0);
+    expect(sim.bloodDecals).toHaveLength(0);
+    expect(sim.player.screenBloodIntensity).toBe(0);
+    expect(sim.player.screenBloodSec).toBe(0);
+    expect(sim.player.screenBloodSeed).toBe(0);
+    expect(sim.vehicle.hoodGoreLevel).toBe(0);
+  });
 });

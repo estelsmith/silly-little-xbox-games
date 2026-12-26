@@ -11,14 +11,22 @@ import {
 import {
   ASSAULT_RIFLE_MODEL,
   DEAD_PINE_MODEL,
+  EXPLOSIVE_BARREL_MODEL,
   FLAMETHROWER_MODEL,
   HOLO_SHOTGUN_MODEL,
   MAVERICK_TRUCK_MODEL,
   OPERATOR_DRONE_MODEL,
   SLOB_BOSS_MODEL,
   SLUDGE_NEST_MODEL,
+  SUPPLY_CRATE_MODEL,
+  TACTICAL_HANDS_MODEL,
+  TENDRIL_ARCH_MODEL,
   WINCH_PYLON_MODEL,
   WONDERBOY_BAT_MODEL,
+  ZOMBIE_NUKER_MODEL,
+  ZOMBIE_ROAMER_MODEL,
+  ZOMBIE_SPITTER_MODEL,
+  ZOMBIE_SPRINTER_MODEL,
 } from "./assets/models.generated.ts";
 import type { ToxicModelId } from "./types.ts";
 
@@ -35,12 +43,20 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
   { id: "holo-shotgun", asset: HOLO_SHOTGUN_MODEL, maxSimultaneousLights: 4 },
   { id: "flamethrower", asset: FLAMETHROWER_MODEL, maxSimultaneousLights: 4 },
   { id: "wonderboy-bat", asset: WONDERBOY_BAT_MODEL, maxSimultaneousLights: 4 },
+  { id: "tactical-hands", asset: TACTICAL_HANDS_MODEL, maxSimultaneousLights: 4 },
   { id: "operator-drone", asset: OPERATOR_DRONE_MODEL, maxSimultaneousLights: 4 },
   { id: "slob-boss", asset: SLOB_BOSS_MODEL, maxSimultaneousLights: 4 },
   { id: "sludge-nest", asset: SLUDGE_NEST_MODEL, maxSimultaneousLights: 4 },
-  // Repeated valley props (lean 2-light shader budget)
+  // Articulated zombie horde & repeated valley props (lean 2–3 light shader budget)
+  { id: "zombie-roamer", asset: ZOMBIE_ROAMER_MODEL, maxSimultaneousLights: 2 },
+  { id: "zombie-sprinter", asset: ZOMBIE_SPRINTER_MODEL, maxSimultaneousLights: 2 },
+  { id: "zombie-nuker", asset: ZOMBIE_NUKER_MODEL, maxSimultaneousLights: 2 },
+  { id: "zombie-spitter", asset: ZOMBIE_SPITTER_MODEL, maxSimultaneousLights: 2 },
   { id: "winch-pylon", asset: WINCH_PYLON_MODEL, maxSimultaneousLights: 2 },
   { id: "dead-pine", asset: DEAD_PINE_MODEL, maxSimultaneousLights: 2 },
+  { id: "explosive-barrel", asset: EXPLOSIVE_BARREL_MODEL, maxSimultaneousLights: 2 },
+  { id: "supply-crate", asset: SUPPLY_CRATE_MODEL, maxSimultaneousLights: 3 },
+  { id: "tendril-arch", asset: TENDRIL_ARCH_MODEL, maxSimultaneousLights: 2 },
 ];
 
 export const TOXIC_MODEL_IDS: readonly ToxicModelId[] = CATALOG_SPECS.map((spec) => spec.id);

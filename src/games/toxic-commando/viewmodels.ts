@@ -95,18 +95,33 @@ export class ToxicViewmodelRenderer {
   private readonly viewmodelRoot: TransformNode;
   private readonly gunRigPivot: TransformNode;
   private readonly batRigPivot: TransformNode;
+  private readonly handsRoot: TransformNode;
   private readonly muzzleFlashNode: TransformNode;
   private readonly muzzleFlashCore: Mesh;
   private readonly muzzleFlashSpike: Mesh;
+  private readonly muzzleFlashSpark: Mesh;
+  private readonly muzzleFlashStarH: Mesh;
+  private readonly muzzleFlashStarV: Mesh;
+  private readonly muzzleFlashStarD1: Mesh;
+  private readonly muzzleFlashStarD2: Mesh;
+  private readonly gunFlashMeshes: readonly Mesh[];
   private readonly flameConeMesh: Mesh;
+  private readonly flameInnerConeMesh: Mesh;
 
   private readonly slots: Readonly<Record<ViewmodelSlotId, ViewmodelSlotRig>>;
+  private readonly handsFallbacks: Mesh[] = [];
+  private readonly handsFallbackMaterials: StandardMaterial[] = [];
+  private handsInstance: ModelInstance | null = null;
+  private handsUsingModel = false;
+
   private readonly ownedMaterials: StandardMaterial[] = [];
   private readonly fallbackMaterials: StandardMaterial[] = [];
   private readonly ownedMeshes: Mesh[] = [];
 
   private readonly muzzleFlashMat: StandardMaterial;
+  private readonly muzzleHotMat: StandardMaterial;
   private readonly flameConeMat: StandardMaterial;
+  private readonly flameInnerMat: StandardMaterial;
 
   private lastWorldRevision = -1;
   private smoothAds = 0;
@@ -136,32 +151,36 @@ export class ToxicViewmodelRenderer {
     this.batRigPivot.setEnabled(false);
 
     // Shared procedural fallback materials (high-contrast 10-foot silhouettes)
-    const matDark = this.makeMat("vm-fb-dark", "#212529", 0.35, 4, true);
-    const matOrange = this.makeMat("vm-fb-orange", "#D94A22", 0.3, 4, true);
-    const matYellow = this.makeMat("vm-fb-yellow", "#E0B84C", 0.3, 4, true);
-    const matAcid = this.makeMat("vm-fb-acid", "#4CC438", 0.35, 4, true);
-    const matCrimson = this.makeMat("vm-fb-crimson", "#C92424", 0.3, 4, true);
-    const matSteel = this.makeMat("vm-fb-steel", "#94A3B8", 0.5, 4, true);
-    const matSleeve = this.makeMat("vm-fb-sleeve", "#262E36", 0.15, 4);
-    const matGlove = this.makeMat("vm-fb-glove", "#1A1E24", 0.12, 4);
+    const matDark = this.makeMat("vm-fb-dark", "#212529", 0.35, 4, this.fallbackMaterials);
+    const matOrange = this.makeMat("vm-fb-orange", "#D94A22", 0.3, 4, this.fallbackMaterials);
+    const matYellow = this.makeMat("vm-fb-yellow", "#E0B84C", 0.3, 4, this.fallbackMaterials);
+    const matAcid = this.makeMat("vm-fb-acid", "#4CC438", 0.35, 4, this.fallbackMaterials);
+    const matCrimson = this.makeMat("vm-fb-crimson", "#C92424", 0.3, 4, this.fallbackMaterials);
+    const matSteel = this.makeMat("vm-fb-steel", "#94A3B8", 0.5, 4, this.fallbackMaterials);
+    const matSleeve = this.makeMat("vm-fb-sleeve", "#262E36", 0.15, 4, this.handsFallbackMaterials);
+    const matGlove = this.makeMat("vm-fb-glove", "#1A1E24", 0.12, 4, this.ownedMaterials);
 
-    // Gloved tactical right hand & rolled sleeve anchoring weapon grip
+    // Dedicated tactical hands rig attached to gunRigPivot (swapped to tactical-hands.glb on load)
+    this.handsRoot = new TransformNode("vm-slot-tactical-hands", scene);
+    this.handsRoot.parent = this.gunRigPivot;
+
+    // Fallback gloved right hand & rolled sleeve anchoring weapon grip until tactical-hands loads
     const glove = CreateBox("vm-glove", { width: 0.082, height: 0.09, depth: 0.12 }, scene);
-    glove.parent = this.gunRigPivot;
+    glove.parent = this.handsRoot;
     glove.position.set(0.01, -0.045, 0.01);
     glove.material = matGlove;
     glove.isPickable = false;
     glove.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
-    this.ownedMeshes.push(glove);
+    this.handsFallbacks.push(glove);
 
     const forearm = CreateBox("vm-forearm", { width: 0.095, height: 0.095, depth: 0.32 }, scene);
-    forearm.parent = this.gunRigPivot;
+    forearm.parent = this.handsRoot;
     forearm.position.set(0.07, -0.12, -0.14);
     forearm.rotation.set(0.24, -0.26, 0.08);
     forearm.material = matSleeve;
     forearm.isPickable = false;
     forearm.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
-    this.ownedMeshes.push(forearm);
+    this.handsFallbacks.push(forearm);
 
     // Gloved hand gripping the Wonderboy bat
     const batGlove = CreateBox("vm-bat-glove", { width: 0.09, height: 0.1, depth: 0.11 }, scene);
@@ -210,7 +229,7 @@ export class ToxicViewmodelRenderer {
       "wonderboy-bat": batSlot,
     };
 
-    // Pure-emissive muzzle flash & flamethrower plume attached to gunRigPivot
+    // Pure-emissive muzzle flash & multi-tone flamethrower plume attached to gunRigPivot
     this.muzzleFlashMat = new StandardMaterial("vm-muzzle-mat", scene);
     this.muzzleFlashMat.disableLighting = true;
     this.muzzleFlashMat.emissiveColor = Color3.FromHexString("#FFAE2B");
@@ -218,12 +237,26 @@ export class ToxicViewmodelRenderer {
     this.muzzleFlashMat.freeze();
     this.ownedMaterials.push(this.muzzleFlashMat);
 
+    this.muzzleHotMat = new StandardMaterial("vm-muzzle-hot-mat", scene);
+    this.muzzleHotMat.disableLighting = true;
+    this.muzzleHotMat.emissiveColor = Color3.FromHexString("#FFF6CC");
+    this.muzzleHotMat.alpha = 0.96;
+    this.muzzleHotMat.freeze();
+    this.ownedMaterials.push(this.muzzleHotMat);
+
     this.flameConeMat = new StandardMaterial("vm-flame-mat", scene);
     this.flameConeMat.disableLighting = true;
     this.flameConeMat.emissiveColor = Color3.FromHexString("#FF6A14");
     this.flameConeMat.alpha = 0.84;
     this.flameConeMat.freeze();
     this.ownedMaterials.push(this.flameConeMat);
+
+    this.flameInnerMat = new StandardMaterial("vm-flame-inner-mat", scene);
+    this.flameInnerMat.disableLighting = true;
+    this.flameInnerMat.emissiveColor = Color3.FromHexString("#FFE44D");
+    this.flameInnerMat.alpha = 0.92;
+    this.flameInnerMat.freeze();
+    this.ownedMaterials.push(this.flameInnerMat);
 
     this.muzzleFlashNode = new TransformNode("vm-muzzle-node", scene);
     this.muzzleFlashNode.parent = this.gunRigPivot;
@@ -249,6 +282,79 @@ export class ToxicViewmodelRenderer {
     this.muzzleFlashSpike.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
     this.ownedMeshes.push(this.muzzleFlashSpike);
 
+    // Bright white-yellow inner spark + volumetric 4-point/diagonal cross-star fins
+    this.muzzleFlashSpark = CreateSphere(
+      "vm-muzzle-spark",
+      { diameter: 0.095, segments: 6 },
+      scene,
+    );
+    this.muzzleFlashSpark.parent = this.muzzleFlashNode;
+    this.muzzleFlashSpark.position.z = 0.03;
+    this.muzzleFlashSpark.material = this.muzzleHotMat;
+    this.muzzleFlashSpark.isPickable = false;
+    this.muzzleFlashSpark.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    this.ownedMeshes.push(this.muzzleFlashSpark);
+
+    this.muzzleFlashStarH = CreateBox(
+      "vm-muzzle-star-h",
+      { width: 0.34, height: 0.032, depth: 0.045 },
+      scene,
+    );
+    this.muzzleFlashStarH.parent = this.muzzleFlashNode;
+    this.muzzleFlashStarH.position.z = 0.04;
+    this.muzzleFlashStarH.material = this.muzzleHotMat;
+    this.muzzleFlashStarH.isPickable = false;
+    this.muzzleFlashStarH.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    this.ownedMeshes.push(this.muzzleFlashStarH);
+
+    this.muzzleFlashStarV = CreateBox(
+      "vm-muzzle-star-v",
+      { width: 0.032, height: 0.34, depth: 0.045 },
+      scene,
+    );
+    this.muzzleFlashStarV.parent = this.muzzleFlashNode;
+    this.muzzleFlashStarV.position.z = 0.04;
+    this.muzzleFlashStarV.material = this.muzzleHotMat;
+    this.muzzleFlashStarV.isPickable = false;
+    this.muzzleFlashStarV.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    this.ownedMeshes.push(this.muzzleFlashStarV);
+
+    this.muzzleFlashStarD1 = CreateBox(
+      "vm-muzzle-star-d1",
+      { width: 0.26, height: 0.024, depth: 0.035 },
+      scene,
+    );
+    this.muzzleFlashStarD1.parent = this.muzzleFlashNode;
+    this.muzzleFlashStarD1.position.z = 0.045;
+    this.muzzleFlashStarD1.rotation.z = Math.PI * 0.25;
+    this.muzzleFlashStarD1.material = this.muzzleFlashMat;
+    this.muzzleFlashStarD1.isPickable = false;
+    this.muzzleFlashStarD1.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    this.ownedMeshes.push(this.muzzleFlashStarD1);
+
+    this.muzzleFlashStarD2 = CreateBox(
+      "vm-muzzle-star-d2",
+      { width: 0.26, height: 0.024, depth: 0.035 },
+      scene,
+    );
+    this.muzzleFlashStarD2.parent = this.muzzleFlashNode;
+    this.muzzleFlashStarD2.position.z = 0.045;
+    this.muzzleFlashStarD2.rotation.z = -Math.PI * 0.25;
+    this.muzzleFlashStarD2.material = this.muzzleFlashMat;
+    this.muzzleFlashStarD2.isPickable = false;
+    this.muzzleFlashStarD2.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    this.ownedMeshes.push(this.muzzleFlashStarD2);
+
+    this.gunFlashMeshes = [
+      this.muzzleFlashCore,
+      this.muzzleFlashSpike,
+      this.muzzleFlashSpark,
+      this.muzzleFlashStarH,
+      this.muzzleFlashStarV,
+      this.muzzleFlashStarD1,
+      this.muzzleFlashStarD2,
+    ];
+
     this.flameConeMesh = CreateCylinder(
       "vm-flame-cone",
       { height: 1.4, diameterTop: 0.52, diameterBottom: 0.07, tessellation: 8 },
@@ -263,6 +369,21 @@ export class ToxicViewmodelRenderer {
     this.flameConeMesh.setEnabled(false);
     this.ownedMeshes.push(this.flameConeMesh);
 
+    // Fiery bright yellow inner jet core layered inside the outer orange flame cone
+    this.flameInnerConeMesh = CreateCylinder(
+      "vm-flame-inner-cone",
+      { height: 0.96, diameterTop: 0.24, diameterBottom: 0.045, tessellation: 8 },
+      scene,
+    );
+    this.flameInnerConeMesh.parent = this.muzzleFlashNode;
+    this.flameInnerConeMesh.rotation.x = Math.PI * 0.5;
+    this.flameInnerConeMesh.position.z = 0.52;
+    this.flameInnerConeMesh.material = this.flameInnerMat;
+    this.flameInnerConeMesh.isPickable = false;
+    this.flameInnerConeMesh.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    this.flameInnerConeMesh.setEnabled(false);
+    this.ownedMeshes.push(this.flameInnerConeMesh);
+
     this.rebuildFromModels();
   }
 
@@ -271,7 +392,7 @@ export class ToxicViewmodelRenderer {
     hex: string,
     spec: number,
     maxLights: number,
-    fallbackOnly = false,
+    bucket: StandardMaterial[],
   ): StandardMaterial {
     const mat = new StandardMaterial(name, this.scene);
     mat.diffuseColor = Color3.FromHexString(hex);
@@ -279,11 +400,7 @@ export class ToxicViewmodelRenderer {
     mat.specularPower = 32;
     mat.maxSimultaneousLights = maxLights;
     mat.freeze();
-    if (fallbackOnly) {
-      this.fallbackMaterials.push(mat);
-    } else {
-      this.ownedMaterials.push(mat);
-    }
+    bucket.push(mat);
     return mat;
   }
 
@@ -298,8 +415,10 @@ export class ToxicViewmodelRenderer {
     if (this.flameModeCached !== isFlamer) {
       this.flameModeCached = isFlamer;
       this.flameConeMesh.setEnabled(isFlamer);
-      this.muzzleFlashCore.setEnabled(!isFlamer);
-      this.muzzleFlashSpike.setEnabled(!isFlamer);
+      this.flameInnerConeMesh.setEnabled(isFlamer);
+      for (const mesh of this.gunFlashMeshes) {
+        mesh.setEnabled(!isFlamer);
+      }
     }
   }
 
@@ -409,6 +528,32 @@ export class ToxicViewmodelRenderer {
       }
       this.fallbackMaterials.length = 0;
     }
+
+    // Swap blocky fallback glove & forearm boxes for the sculpted tactical-hands .glb model
+    if (!this.handsUsingModel && this.catalog.isLoaded("tactical-hands")) {
+      const inst = this.catalog.instantiate("tactical-hands", {
+        namePrefix: "vm-tactical-hands",
+        freezeWorldMatrix: false,
+      });
+      if (inst) {
+        inst.root.parent = this.handsRoot;
+        inst.root.position.set(0, 0, 0);
+        inst.root.rotation.set(0, 0, 0);
+        assignViewmodelRenderingGroup(inst.root);
+        this.handsInstance = inst;
+        this.handsUsingModel = true;
+
+        for (const fb of this.handsFallbacks) {
+          fb.dispose();
+        }
+        this.handsFallbacks.length = 0;
+
+        for (const mat of this.handsFallbackMaterials) {
+          mat.dispose();
+        }
+        this.handsFallbackMaterials.length = 0;
+      }
+    }
   }
 
   sync(sim: ToxicCommandoSimulation, dtSec: number): void {
@@ -516,12 +661,20 @@ export class ToxicViewmodelRenderer {
       this.setFlameMode(isFlamer);
       if (isFlamer) {
         const pulse = 0.85 + Math.sin(sim.visualTimeSec * 38) * 0.2;
+        const innerPulse = 0.88 + Math.cos(sim.visualTimeSec * 47) * 0.22;
         this.flameConeMesh.scaling.set(pulse, 1.0 + recoil * 0.35, pulse);
+        this.flameInnerConeMesh.scaling.set(innerPulse, 1.0 + recoil * 0.42, innerPulse);
       } else {
         const flashScale = activeWeapon === "holo-shotgun" ? 1.45 : 1.0;
         const s = flashScale * (0.7 + recoil * 0.55);
+        const sparkScale = s * (0.9 + Math.sin(sim.visualTimeSec * 71) * 0.18);
         this.muzzleFlashCore.scaling.set(s, s, s);
         this.muzzleFlashSpike.scaling.set(s, s, s);
+        this.muzzleFlashSpark.scaling.set(sparkScale, sparkScale, sparkScale);
+        this.muzzleFlashStarH.scaling.set(sparkScale, sparkScale, sparkScale);
+        this.muzzleFlashStarV.scaling.set(sparkScale, sparkScale, sparkScale);
+        this.muzzleFlashStarD1.scaling.set(s, s, s);
+        this.muzzleFlashStarD2.scaling.set(s, s, s);
       }
     } else {
       this.setMuzzleFlashEnabled(false);
@@ -544,6 +697,17 @@ export class ToxicViewmodelRenderer {
       slot.root.dispose();
     }
 
+    this.handsInstance?.dispose();
+    this.handsInstance = null;
+    for (const fb of this.handsFallbacks) {
+      fb.dispose();
+    }
+    this.handsFallbacks.length = 0;
+    for (const mat of this.handsFallbackMaterials) {
+      mat.dispose();
+    }
+    this.handsFallbackMaterials.length = 0;
+
     for (const mesh of this.ownedMeshes) {
       mesh.dispose();
     }
@@ -559,6 +723,7 @@ export class ToxicViewmodelRenderer {
     }
     this.ownedMaterials.length = 0;
 
+    this.handsRoot.dispose();
     this.muzzleFlashNode.dispose();
     this.batRigPivot.dispose();
     this.gunRigPivot.dispose();

@@ -736,4 +736,62 @@ describe("ToxicCommandoHud Title, Gameplay, Vehicle, Boss, Pause & End Overlays"
 
     hud.dispose();
   });
+
+  it("syncs screen-edge blood spatter opacity & cluster variants cleanly with zero redundant DOM writes", () => {
+    const { root, sim, hud } = createHarness();
+    sim.startMission("strike");
+    const baseSnap = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+
+    const bloodEl = root.findAll((el) => el.dataset["hudField"] === "blood-spatter")[0];
+    expect(bloodEl).toBeDefined();
+    const clusters = bloodEl?.findAll((el) => el.getAttribute("data-blood-cluster") !== null) ?? [];
+    expect(clusters).toHaveLength(4);
+
+    // Safe default when optional fields are omitted
+    const {
+      screenBloodIntensity: initialIntensity,
+      screenBloodSeed: initialSeed,
+      ...withoutBlood
+    } = baseSnap;
+    expect(initialIntensity).toBe(0);
+    expect(initialSeed).toBe(0);
+    hud.update(withoutBlood);
+    expect(bloodEl?.style["opacity"]).toBe("0");
+    expect(clusters.filter((c) => c.classList.contains("active"))).toHaveLength(0);
+
+    // Light spatter activates 1 cluster selected by seed % 4
+    hud.update({ ...baseSnap, screenBloodIntensity: 0.2, screenBloodSeed: 1 });
+    expect(Number(bloodEl?.style["opacity"])).toBeGreaterThan(0);
+    expect(bloodEl?.dataset["bloodSeed"]).toBe("1");
+    expect(clusters.filter((c) => c.classList.contains("active"))).toHaveLength(1);
+    expect(clusters[1]?.classList.contains("active")).toBe(true);
+
+    // Unchanged quantized intensity + seed performs zero DOM writes
+    if (bloodEl) {
+      bloodEl.style["opacity"] = "SENTINEL";
+    }
+    hud.update({ ...baseSnap, screenBloodIntensity: 0.2, screenBloodSeed: 1 });
+    expect(bloodEl?.style["opacity"]).toBe("SENTINEL");
+
+    // Heavy drenched spatter activates all 4 perimeter clusters
+    hud.update({ ...baseSnap, screenBloodIntensity: 0.9, screenBloodSeed: 3 });
+    expect(Number(bloodEl?.style["opacity"])).toBeGreaterThan(0.7);
+    expect(clusters.filter((c) => c.classList.contains("active"))).toHaveLength(4);
+
+    // Pausing hides screen blood spatter cleanly
+    hud.update({ ...baseSnap, isPaused: true, screenBloodIntensity: 0.9, screenBloodSeed: 3 });
+    expect(bloodEl?.style["opacity"]).toBe("0");
+    expect(clusters.filter((c) => c.classList.contains("active"))).toHaveLength(0);
+
+    // Restores when unpaused and clears when returning to title
+    hud.update({ ...baseSnap, isPaused: false, screenBloodIntensity: 0.6, screenBloodSeed: 2 });
+    expect(Number(bloodEl?.style["opacity"])).toBeGreaterThan(0.4);
+    expect(clusters.filter((c) => c.classList.contains("active"))).toHaveLength(3);
+
+    hud.update({ ...baseSnap, mode: "title", screenBloodIntensity: 0.6, screenBloodSeed: 2 });
+    expect(bloodEl?.style["opacity"]).toBe("0");
+    expect(clusters.filter((c) => c.classList.contains("active"))).toHaveLength(0);
+
+    hud.dispose();
+  });
 });

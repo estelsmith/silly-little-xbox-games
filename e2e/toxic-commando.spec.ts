@@ -29,7 +29,7 @@ test.describe("Toxic Commando (3D Babylon.js)", () => {
     expect(box?.width).toBe(1280);
     expect(box?.height).toBe(720);
 
-    // Wait for all 10 compiled 3D .glb models to finish loading into the Babylon scene
+    // Wait for all 18 compiled 3D .glb models to finish loading into the Babylon scene
     await page.waitForFunction(
       () => window.__GAME_DEBUG__?.getState()?.["modelsReady"] === true,
       undefined,
@@ -44,8 +44,8 @@ test.describe("Toxic Commando (3D Babylon.js)", () => {
         activeLights: Number(state?.["activeLights"] ?? 99),
       };
     });
-    expect(initialMetrics.loadedModels).toBe(10);
-    expect(initialMetrics.totalModels).toBe(10);
+    expect(initialMetrics.loadedModels).toBe(18);
+    expect(initialMetrics.totalModels).toBe(18);
     expect(initialMetrics.activeLights).toBeLessThanOrEqual(4);
 
     // 1. Title overlay with 4 Commando classes over dramatic Outpost & Maverick 4x4 twilight vista
@@ -71,6 +71,7 @@ test.describe("Toxic Commando (3D Babylon.js)", () => {
     await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
       dbg?.getActive()?.actions?.["setInputMode"]?.(null);
+      dbg?.invoke("godMode", true);
       dbg?.invoke("freezeSim", false);
     });
     await waitForAnimationFrames(page, 2);
@@ -139,15 +140,24 @@ test.describe("Toxic Commando (3D Babylon.js)", () => {
       { timeout: 5_000 },
     );
 
-    // 2. On-foot FPS viewmodel (M4-Tactical AR) + glowing-eyed zombie horde + Sludge Nest #1 + HUD
+    // 2. On-foot FPS viewmodel (M4-Tactical AR) + glowing-eyed zombie horde + live blood spatter/decals + Sludge Nest #1 + HUD
     await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
+      dbg?.invoke("godMode", false);
       dbg?.invoke("freezeSim", true);
       dbg?.getActive()?.actions?.["setInputMode"]?.("keyboard-mouse");
       dbg?.getActive()?.actions?.["startGame"]?.("strike");
       dbg?.getActive()?.actions?.["setPlayerPose"]?.(-14, -33, -0.38, 0.03);
       dbg?.getActive()?.actions?.["spawnHorde"]?.(-17.5, -24.5, 8);
       dbg?.getActive()?.actions?.["resetVisualPhase"]?.();
+      // Fire one deterministic close-range blast at the right-side zombie, then step 0.14s so muzzle flash clears while blood spray & ground gore pool bloom cleanly
+      dbg?.getActive()?.actions?.["setWeapon"]?.("holo-shotgun");
+      dbg?.getActive()?.actions?.["setPlayerPose"]?.(-14, -33, -0.02, 0.05);
+      dbg?.getActive()?.actions?.["fireShot"]?.();
+      dbg?.getActive()?.actions?.["stepFrame"]?.(0.07);
+      dbg?.getActive()?.actions?.["stepFrame"]?.(0.07);
+      dbg?.getActive()?.actions?.["setWeapon"]?.("assault-rifle");
+      dbg?.getActive()?.actions?.["setPlayerPose"]?.(-14, -33, -0.38, 0.03);
       dbg?.getActive()?.actions?.["clearToast"]?.();
     });
     await waitForAnimationFrames(page, 4);

@@ -20,6 +20,9 @@ import {
 import type {
   BarrelSimState,
   BarricadeSimState,
+  BloodBurstVfxState,
+  BloodDecalVfxState,
+  BloodKind,
   CommandoClassId,
   ContextPrompt,
   DroneSimState,
@@ -103,6 +106,21 @@ const BARRICADE_DPS = 45;
 const MAX_PROJECTILES = 16;
 const MAX_TRACERS = 24;
 const MAX_EXPLOSIONS = 12;
+const MAX_BLOOD_BURSTS = 48;
+const MAX_BLOOD_DECALS = 72;
+const BLOOD_DECAL_MAX_AGE_SEC = 45;
+const HOOD_GORE_ROADKILL_GAIN = 0.18;
+const HOOD_GORE_MUD_WASH_PER_SEC = 0.025;
+
+function getEnemyBloodKind(kind: EnemyKind): BloodKind {
+  if (kind === "spitter") {
+    return "toxic";
+  }
+  if (kind === "nuker") {
+    return "molten";
+  }
+  return "crimson";
+}
 
 interface EnemyArchetypeSpec {
   readonly hp: number;
@@ -312,6 +330,8 @@ export class ToxicCommandoSimulation {
   barricade!: BarricadeSimState;
   tracers: TracerVfxState[] = [];
   explosions: ExplosionVfxState[] = [];
+  bloodBursts: BloodBurstVfxState[] = [];
+  bloodDecals: BloodDecalVfxState[] = [];
 
   blastGateOpen = false;
   blastGateHp = BLAST_GATE_HP;
@@ -530,6 +550,8 @@ export class ToxicCommandoSimulation {
       hitMarkerSec: this.player.hitMarkerSec,
       hitMarkerCrit: this.player.hitMarkerCrit,
       damageFlashSec: this.player.damageFlashSec,
+      screenBloodIntensity: this.player.screenBloodIntensity,
+      screenBloodSeed: this.player.screenBloodSeed,
       prompt: this.computeContextPrompt(winchCandidate),
       radio: this.radio ? { ...this.radio } : null,
       stats: { ...this.stats },
@@ -764,12 +786,21 @@ export class ToxicCommandoSimulation {
     this.activateClassSkill();
   }
 
+  triggerDebugShot(): void {
+    if (this.mode !== "playing" || this.player.inVehicle) {
+      return;
+    }
+    this.fireActiveWeapon();
+  }
+
   resetVisualPhase(): void {
     this.visualTimeSec = 0;
     this.player.walkPhase = 0;
     this.player.recoilKick = 0;
     this.player.damageFlashSec = 0;
     this.player.hitMarkerSec = 0;
+    this.player.screenBloodSec = 0;
+    this.player.screenBloodIntensity = 0;
     this.vehicle.wheelSpin = 0;
     this.vehicle.pitchTilt = 0;
     this.vehicle.rollTilt = 0;
@@ -777,6 +808,7 @@ export class ToxicCommandoSimulation {
     this.drone.beamFlashSec = 0;
     this.tracers = [];
     this.explosions = [];
+    this.bloodBursts = [];
     for (const enemy of this.enemies) {
       enemy.walkPhase = 0;
       enemy.hitFlashSec = 0;
@@ -842,6 +874,9 @@ export class ToxicCommandoSimulation {
       hitMarkerSec: 0,
       hitMarkerCrit: false,
       walkPhase: 0,
+      screenBloodSec: 0,
+      screenBloodIntensity: 0,
+      screenBloodSeed: 0,
     };
 
     const maxArmor = Math.round(VEHICLE_BASE_ARMOR * spec.vehicleArmorMult);
@@ -876,6 +911,7 @@ export class ToxicCommandoSimulation {
       pitchTilt: 0,
       rollTilt: 0,
       ammoBoxCooldownSec: 0,
+      hoodGoreLevel: 0,
     };
 
     this.enemies = [];
@@ -909,6 +945,8 @@ export class ToxicCommandoSimulation {
     this.projectiles = [];
     this.tracers = [];
     this.explosions = [];
+    this.bloodBursts = [];
+    this.bloodDecals = [];
 
     this.drone = {
       active: false,
@@ -1085,6 +1123,28 @@ export class ToxicCommandoSimulation {
     this.player.recoilKick = Math.max(0, this.player.recoilKick - dt * 5.2);
     this.player.damageFlashSec = Math.max(0, this.player.damageFlashSec - dt);
     this.player.hitMarkerSec = Math.max(0, this.player.hitMarkerSec - dt);
+    if (this.player.screenBloodSec > 0) {
+      const prevSec = this.player.screenBloodSec;
+      this.player.screenBloodSec = Math.max(0, prevSec - dt);
+      if (this.player.screenBloodSec <= 0) {
+        this.player.screenBloodIntensity = 0;
+      } else {
+        this.player.screenBloodIntensity = clamp(
+          this.player.screenBloodIntensity * (this.player.screenBloodSec / prevSec),
+          0,
+          1,
+        );
+      }
+    } else if (this.player.screenBloodIntensity > 0) {
+      this.player.screenBloodIntensity = Math.max(0, this.player.screenBloodIntensity - dt * 0.6);
+    }
+
+    if (this.vehicle.inMud && this.vehicle.mudDepth >= 0.25 && this.vehicle.hoodGoreLevel > 0) {
+      this.vehicle.hoodGoreLevel = Math.max(
+        0,
+        this.vehicle.hoodGoreLevel - HOOD_GORE_MUD_WASH_PER_SEC * dt,
+      );
+    }
 
     this.vehicle.empCooldownSec = Math.max(0, this.vehicle.empCooldownSec - dt);
     this.vehicle.empFlashSec = Math.max(0, this.vehicle.empFlashSec - dt);
@@ -1139,6 +1199,22 @@ export class ToxicCommandoSimulation {
       e.ttlSec -= dt;
       if (e.ttlSec <= 0) {
         this.explosions.splice(i, 1);
+      }
+    }
+    for (let i = this.bloodBursts.length - 1; i >= 0; i -= 1) {
+      const b = this.bloodBursts[i];
+      if (!b) continue;
+      b.ttlSec -= dt;
+      if (b.ttlSec <= 0) {
+        this.bloodBursts.splice(i, 1);
+      }
+    }
+    for (let i = this.bloodDecals.length - 1; i >= 0; i -= 1) {
+      const d = this.bloodDecals[i];
+      if (!d) continue;
+      d.ageSec += dt;
+      if (d.ageSec >= d.maxAgeSec) {
+        this.bloodDecals.splice(i, 1);
       }
     }
   }
@@ -1429,6 +1505,7 @@ export class ToxicCommandoSimulation {
           muzzle.x,
           muzzle.y,
           muzzle.z,
+          weapon === "holo-shotgun",
         );
       }
     }
@@ -1632,6 +1709,7 @@ export class ToxicCommandoSimulation {
     tracerOriginX?: number,
     tracerOriginY?: number,
     tracerOriginZ?: number,
+    isShotgun = false,
   ): void {
     let bestDist = range;
     let hitType: "none" | "world" | "gate" | "barrel" | "nest" | "enemy" = "none";
@@ -1745,6 +1823,9 @@ export class ToxicCommandoSimulation {
         dx / horizLen,
         dz / horizLen,
         knockback,
+        false,
+        hitEnemyY,
+        isShotgun,
       );
     } else if (hitType === "nest" && hitNest) {
       this.damageNest(hitNest, damage);
@@ -2904,6 +2985,8 @@ export class ToxicCommandoSimulation {
     knockZ: number,
     knockback: number,
     silentHit = false,
+    hitY?: number,
+    isShotgun = false,
   ): boolean {
     if (!enemy.alive || amount <= 0) {
       return enemy.alive;
@@ -2922,6 +3005,27 @@ export class ToxicCommandoSimulation {
     const kbResist = enemy.kind === "slob-boss" ? 0.12 : 1;
     enemy.vx += knockX * knockback * kbResist;
     enemy.vz += knockZ * knockback * kbResist;
+
+    const bloodKind = getEnemyBloodKind(enemy.kind);
+    const hasKnockDir = Math.hypot(knockX, knockZ) > 0.01;
+    const srcX = this.player.inVehicle ? this.vehicle.x : this.player.x;
+    const srcZ = this.player.inVehicle ? this.vehicle.z : this.player.z;
+    const rawSprayX = hasKnockDir ? knockX : enemy.x - srcX;
+    const rawSprayZ = hasKnockDir ? knockZ : enemy.z - srcZ;
+    const sprayLen = Math.hypot(rawSprayX, rawSprayZ);
+    const sprayX = sprayLen > 0.01 ? rawSprayX / sprayLen : 0;
+    const sprayZ = sprayLen > 0.01 ? rawSprayZ / sprayLen : 1;
+    const burstY =
+      hitY !== undefined
+        ? clamp(hitY, 0.35, enemy.height + 0.15)
+        : crit
+          ? enemy.kind === "slob-boss"
+            ? 3.05
+            : enemy.height * 0.82
+          : enemy.kind === "slob-boss"
+            ? 2.1
+            : 1.15;
+    const distToPlayer = Math.hypot(enemy.x - this.player.x, enemy.z - this.player.z);
 
     if (enemy.hp <= 0) {
       enemy.hp = 0;
@@ -2944,6 +3048,52 @@ export class ToxicCommandoSimulation {
       if (melee) this.stats.meleeKills += 1;
       this.emit({ type: "enemy-killed", kind: enemy.kind, roadkill });
 
+      // Heavy kill blood burst & persistent ground gore pool
+      const killIntensity =
+        enemy.kind === "slob-boss" || roadkill || melee || isShotgun ? 1.5 : crit ? 1.35 : 1.18;
+      this.pushBloodBurstVfx(
+        enemy.x,
+        burstY,
+        enemy.z,
+        sprayX,
+        roadkill ? 0.55 : 0.38,
+        sprayZ,
+        killIntensity,
+        bloodKind,
+      );
+
+      const decalJitter = ((enemy.id * 29) % 21) * 0.01;
+      const killRadius =
+        enemy.kind === "slob-boss"
+          ? 1.65
+          : roadkill || melee || isShotgun
+            ? 1.35 + decalJitter
+            : crit
+              ? 1.15 + decalJitter
+              : 0.95 + decalJitter;
+      this.pushBloodDecalVfx(
+        enemy.x + sprayX * 0.25,
+        enemy.z + sprayZ * 0.25,
+        killRadius,
+        bloodKind,
+      );
+
+      if (roadkill) {
+        this.vehicle.hoodGoreLevel = clamp(
+          this.vehicle.hoodGoreLevel + HOOD_GORE_ROADKILL_GAIN,
+          0,
+          1,
+        );
+        this.splashScreenBlood(0.28, 2.2);
+        // Two elongated roadkill smear decals trailing along the Maverick's path
+        this.pushBloodDecalVfx(enemy.x + sprayX * 1.15, enemy.z + sprayZ * 1.15, 1.1, bloodKind);
+        this.pushBloodDecalVfx(enemy.x + sprayX * 2.35, enemy.z + sprayZ * 2.35, 0.9, bloodKind);
+      } else if (melee) {
+        this.splashScreenBlood(0.55, 2.4);
+      } else if (!silentHit && !this.player.inVehicle && distToPlayer < 6.5) {
+        this.splashScreenBlood(isShotgun || crit ? 0.52 : 0.36, 2.2);
+      }
+
       if (enemy.kind === "nuker") {
         this.triggerAreaExplosion(enemy.x, 1.1, enemy.z, 5.5, 95, "nuker", "#FF3B1F", true);
       } else if (enemy.kind === "slob-boss" && this.stage === "boss") {
@@ -2952,15 +3102,58 @@ export class ToxicCommandoSimulation {
       }
       return false;
     }
+
+    if (!silentHit) {
+      const hitIntensity =
+        melee || roadkill || isShotgun || (crit && enemy.kind === "slob-boss")
+          ? 1.45
+          : crit
+            ? 1.0
+            : 0.6;
+      this.pushBloodBurstVfx(
+        enemy.x,
+        burstY,
+        enemy.z,
+        sprayX,
+        crit || melee ? 0.34 : 0.22,
+        sprayZ,
+        hitIntensity,
+        bloodKind,
+      );
+
+      if (crit || amount >= 45) {
+        const hitDecalRadius = 0.55 + ((enemy.id * 17 + Math.round(amount)) % 31) * 0.01;
+        this.pushBloodDecalVfx(
+          enemy.x + sprayX * 0.35,
+          enemy.z + sprayZ * 0.35,
+          hitDecalRadius,
+          bloodKind,
+        );
+      }
+
+      if (melee) {
+        this.splashScreenBlood(0.55, 2.4);
+      } else if (!this.player.inVehicle && distToPlayer < 6.5) {
+        if (isShotgun || crit) {
+          this.splashScreenBlood(crit ? 0.42 : 0.32, 2.2);
+        } else if (amount >= 25) {
+          this.splashScreenBlood(0.32, 2.2);
+        }
+      }
+    }
+
     return true;
   }
 
-  private damagePlayer(amount: number): void {
+  private damagePlayer(amount: number, isZombieMelee = false): void {
     if (this.godMode || amount <= 0 || this.mode !== "playing") {
       return;
     }
     this.player.hp = Math.max(0, this.player.hp - amount);
     this.player.damageFlashSec = 0.34;
+    if (isZombieMelee) {
+      this.splashScreenBlood(0.42, 2.2);
+    }
     this.stats.damageTaken += amount;
     this.emit({ type: "player-hurt", amount });
   }
@@ -3163,6 +3356,8 @@ export class ToxicCommandoSimulation {
           enemy.deathDurationSec = 0.52;
           enemy.deathFallDir = enemy.id % 2 === 0 ? -1 : 1;
           enemy.ragdollSec = CORPSE_LIFETIME_SEC;
+          this.pushBloodBurstVfx(enemy.x, 1.1, enemy.z, 0, 0.7, 0.7, 1.5, "molten");
+          this.pushBloodDecalVfx(enemy.x, enemy.z, 1.4, "molten");
           this.triggerAreaExplosion(enemy.x, 1.1, enemy.z, 5.5, 95, "nuker", "#FF3B1F", true);
           continue;
         }
@@ -3170,7 +3365,7 @@ export class ToxicCommandoSimulation {
         if (this.player.inVehicle) {
           this.damageVehicle(spec.damage * 0.75);
         } else {
-          this.damagePlayer(spec.damage);
+          this.damagePlayer(spec.damage, true);
         }
       }
     }
@@ -3385,6 +3580,73 @@ export class ToxicCommandoSimulation {
       ttlSec: 0.42,
       maxTtlSec: 0.42,
     });
+  }
+
+  private pushBloodBurstVfx(
+    x: number,
+    y: number,
+    z: number,
+    rawDirX: number,
+    rawDirY: number,
+    rawDirZ: number,
+    intensity: number,
+    kind: BloodKind,
+  ): void {
+    if (this.bloodBursts.length >= MAX_BLOOD_BURSTS) {
+      this.bloodBursts.shift();
+    }
+    const id = this.nextEntityId++;
+    const len = Math.hypot(rawDirX, rawDirY, rawDirZ);
+    const inv = len > 1e-4 ? 1 / len : 0;
+    const dirX = inv > 0 ? rawDirX * inv : 0;
+    const dirY = inv > 0 ? rawDirY * inv : 0.41;
+    const dirZ = inv > 0 ? rawDirZ * inv : 0.912;
+    const maxTtlSec = 0.42 + ((id * 37) % 17) * 0.01;
+    this.bloodBursts.push({
+      id,
+      x,
+      y,
+      z,
+      dirX,
+      dirY,
+      dirZ,
+      intensity: clamp(intensity, 0.25, 2),
+      kind,
+      ttlSec: maxTtlSec,
+      maxTtlSec,
+    });
+  }
+
+  private pushBloodDecalVfx(x: number, z: number, radius: number, kind: BloodKind): void {
+    if (this.bloodDecals.length >= MAX_BLOOD_DECALS) {
+      this.bloodDecals.shift();
+    }
+    const id = this.nextEntityId++;
+    const bound = this.world.arenaHalfExtent - 0.8;
+    const yaw = (id * 2.399963229728653) % (Math.PI * 2);
+    this.bloodDecals.push({
+      id,
+      x: clamp(x, -bound, bound),
+      z: clamp(z, -bound, bound),
+      yaw,
+      radius: clamp(radius, 0.45, 1.85),
+      kind,
+      ageSec: 0,
+      maxAgeSec: BLOOD_DECAL_MAX_AGE_SEC,
+    });
+  }
+
+  private splashScreenBlood(intensityBoost: number, durationSec: number): void {
+    if (this.mode !== "playing" || intensityBoost <= 0) {
+      return;
+    }
+    this.player.screenBloodIntensity = clamp(
+      this.player.screenBloodIntensity + intensityBoost,
+      0,
+      1,
+    );
+    this.player.screenBloodSec = Math.max(this.player.screenBloodSec, durationSec);
+    this.player.screenBloodSeed += 1;
   }
 
   private computeObjectiveInfo(destroyedNests: number): {

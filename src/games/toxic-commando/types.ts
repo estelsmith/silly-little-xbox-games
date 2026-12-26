@@ -4,11 +4,19 @@ export type ToxicModelId =
   | "holo-shotgun"
   | "flamethrower"
   | "wonderboy-bat"
+  | "tactical-hands"
   | "operator-drone"
   | "slob-boss"
+  | "zombie-roamer"
+  | "zombie-sprinter"
+  | "zombie-nuker"
+  | "zombie-spitter"
   | "sludge-nest"
   | "winch-pylon"
-  | "dead-pine";
+  | "dead-pine"
+  | "explosive-barrel"
+  | "supply-crate"
+  | "tendril-arch";
 
 export type GameMode = "title" | "playing" | "victory" | "defeat";
 export type MissionStage = "nests" | "boss" | "extraction";
@@ -151,6 +159,9 @@ export interface PlayerSimState {
   hitMarkerSec: number;
   hitMarkerCrit: boolean;
   walkPhase: number;
+  screenBloodSec: number;
+  screenBloodIntensity: number;
+  screenBloodSeed: number;
 }
 
 export interface VehicleSimState {
@@ -184,6 +195,7 @@ export interface VehicleSimState {
   pitchTilt: number;
   rollTilt: number;
   ammoBoxCooldownSec: number;
+  hoodGoreLevel: number;
 }
 
 export interface EnemySimState {
@@ -295,6 +307,33 @@ export interface ExplosionVfxState {
   readonly colorHex: string;
   ttlSec: number;
   readonly maxTtlSec: number;
+}
+
+export type BloodKind = "crimson" | "toxic" | "molten";
+
+export interface BloodBurstVfxState {
+  readonly id: number;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly dirX: number;
+  readonly dirY: number;
+  readonly dirZ: number;
+  readonly intensity: number;
+  readonly kind: BloodKind;
+  ttlSec: number;
+  readonly maxTtlSec: number;
+}
+
+export interface BloodDecalVfxState {
+  readonly id: number;
+  readonly x: number;
+  readonly z: number;
+  readonly yaw: number;
+  readonly radius: number;
+  readonly kind: BloodKind;
+  ageSec: number;
+  readonly maxAgeSec: number;
 }
 
 export interface RunStats {
@@ -427,6 +466,8 @@ export interface ToxicHudSnapshot {
   readonly hitMarkerSec: number;
   readonly hitMarkerCrit: boolean;
   readonly damageFlashSec: number;
+  readonly screenBloodIntensity?: number;
+  readonly screenBloodSeed?: number;
   readonly prompt: ContextPrompt | null;
   readonly radio: RadioBannerState | null;
   readonly stats: RunStats;

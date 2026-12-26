@@ -644,7 +644,8 @@ describe("mountToxicCommando headless NullEngine integration", () => {
     await vi.waitFor(() => {
       expect(debug.getState()?.["modelsReady"]).toBe(true);
     });
-    expect(debug.getState()?.["loadedModels"]).toBe(TOXIC_MODEL_IDS.length);
+    expect(debug.getState()?.["loadedModels"]).toBe(18);
+    expect(debug.getState()?.["totalModels"]).toBe(TOXIC_MODEL_IDS.length);
 
     const active = debug.getActive();
     expect(active).not.toBeNull();
@@ -721,8 +722,31 @@ describe("mountToxicCommando headless NullEngine integration", () => {
     actions?.["setPaused"]?.(false);
     expect(debug.getState()?.["isPaused"]).toBe(false);
 
+    // Close-range Wonderboy bat melee hit splashes screen blood overlay, cleared on resetRun
+    actions?.["exitVehicle"]?.();
+    actions?.["spawnBoss"]?.(0, 68);
+    actions?.["setPlayerPose"]?.(0, 65.8, 0, 0);
+    // Clear 1-frame post-unpause guard before melee swing
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({ cancel: true });
+    debug.invoke("stepFrame");
+    inputCtrl.setJustPressed({});
+    const bloodSpatterEl = rawContainer.findOne((el) => el.dataset["hudField"] === "blood-spatter");
+    expect(bloodSpatterEl).not.toBeNull();
+    expect(Number(bloodSpatterEl?.style["opacity"] ?? "0")).toBeGreaterThan(0);
+
     actions?.["resetRun"]?.();
     expect(debug.getState()?.["stage"]).toBe("nests");
+    expect(Number(bloodSpatterEl?.style["opacity"] ?? "0")).toBe(0);
+
+    // Exercise deterministic fireShot debug action (on-foot consumes ammo; in-vehicle is a safe no-op)
+    const magBeforeShot = (debug.getState()?.["player"] as { mag: number }).mag;
+    actions?.["fireShot"]?.();
+    expect((debug.getState()?.["player"] as { mag: number }).mag).toBe(magBeforeShot - 1);
+    actions?.["enterVehicle"]?.();
+    actions?.["fireShot"]?.();
+    actions?.["exitVehicle"]?.();
+    actions?.["resetRun"]?.();
 
     // Exercise shotgun, flamethrower, barrel explosion, crate pickup, and vehicle roadkill rumble/shake paths
     actions?.["setPlayerPose"]?.(-5.5, -52, 0, 0);

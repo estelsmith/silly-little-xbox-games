@@ -1267,6 +1267,11 @@ export class ToxicCommandoSceneController {
           this.sim.triggerClassSkill();
           this.syncVisualsAndHud(0);
         },
+        fireShot: () => {
+          this.ensurePlaying();
+          this.sim.triggerDebugShot();
+          this.syncVisualsAndHud(0);
+        },
         freezeSim: (value?: unknown) => {
           this.frozen = typeof value === "boolean" ? value : !this.frozen;
           this.syncVisualsAndHud(0);

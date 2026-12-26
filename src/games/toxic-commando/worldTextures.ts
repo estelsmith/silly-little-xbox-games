@@ -1,0 +1,1442 @@
+import { DynamicTexture } from "@babylonjs/core/Materials/Textures/dynamicTexture";
+import { Texture } from "@babylonjs/core/Materials/Textures/texture";
+import type { Scene } from "@babylonjs/core/scene";
+
+export interface ToxicWorldTexturePack {
+  readonly enabled: boolean;
+  readonly terrainDiffuse: DynamicTexture | null;
+  readonly terrainBump: DynamicTexture | null;
+  readonly roadDiffuse: DynamicTexture | null;
+  readonly roadBump: DynamicTexture | null;
+  readonly mudSludgeDiffuse: DynamicTexture | null;
+  readonly mudSludgeBump: DynamicTexture | null;
+  readonly mudBankDiffuse: DynamicTexture | null;
+  readonly concreteDiffuse: DynamicTexture | null;
+  readonly wallDiffuse: DynamicTexture | null;
+  readonly buildingDiffuse: DynamicTexture | null;
+  readonly barrierDiffuse: DynamicTexture | null;
+  readonly gateDiffuse: DynamicTexture | null;
+  readonly gateHazardDiffuse: DynamicTexture | null;
+  readonly cliffDiffuse: DynamicTexture | null;
+  readonly cliffBump: DynamicTexture | null;
+  readonly woodDiffuse: DynamicTexture | null;
+  readonly skyDiffuse: DynamicTexture | null;
+  readonly helipadDiffuse: DynamicTexture | null;
+  readonly reedDiffuse: DynamicTexture | null;
+  readonly scrubDiffuse: DynamicTexture | null;
+  dispose(): void;
+}
+
+/**
+ * Headless-safe capability probe: returns `false` on Babylon `NullEngine` or
+ * non-DOM test environments so procedural textures cleanly fall back to solid colors.
+ */
+export function canCreateProceduralTexture(scene: Scene): boolean {
+  if (!scene.getEngine().getRenderingCanvas() || typeof document === "undefined") {
+    return false;
+  }
+  try {
+    const probe = document.createElement("canvas");
+    probe.width = 4;
+    probe.height = 4;
+    return probe.getContext("2d") !== null;
+  } catch {
+    return false;
+  }
+}
+
+function createRng(seed: number): () => number {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function clampByte(v: number): number {
+  if (v <= 0) return 0;
+  if (v >= 255) return 255;
+  return Math.round(v);
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function smoothstep(t: number): number {
+  return t * t * (3 - 2 * t);
+}
+
+interface PeriodicLattice {
+  readonly size: number;
+  readonly values: Float32Array;
+}
+
+function makeLattice(size: number, seed: number): PeriodicLattice {
+  const rng = createRng(seed);
+  const values = new Float32Array(size * size);
+  for (let i = 0; i < values.length; i += 1) {
+    values[i] = rng();
+  }
+  return { size, values };
+}
+
+function sampleLattice(lat: PeriodicLattice, u: number, v: number): number {
+  const s = lat.size;
+  const fx = (((u % 1) + 1) % 1) * s;
+  const fy = (((v % 1) + 1) % 1) * s;
+  const x0 = Math.floor(fx) % s;
+  const y0 = Math.floor(fy) % s;
+  const x1 = (x0 + 1) % s;
+  const y1 = (y0 + 1) % s;
+  const tx = smoothstep(fx - Math.floor(fx));
+  const ty = smoothstep(fy - Math.floor(fy));
+
+  const v00 = lat.values[y0 * s + x0] ?? 0;
+  const v10 = lat.values[y0 * s + x1] ?? 0;
+  const v01 = lat.values[y1 * s + x0] ?? 0;
+  const v11 = lat.values[y1 * s + x1] ?? 0;
+
+  return lerp(lerp(v00, v10, tx), lerp(v01, v11, tx), ty);
+}
+
+function createFbmSampler(
+  baseGrid: number,
+  octaves: number,
+  seed: number,
+): (u: number, v: number) => number {
+  const lattices: PeriodicLattice[] = [];
+  for (let i = 0; i < octaves; i += 1) {
+    lattices.push(makeLattice(baseGrid << i, seed + i * 7919));
+  }
+  return (u: number, v: number): number => {
+    let total = 0;
+    let amp = 0.5;
+    let norm = 0;
+    for (let i = 0; i < lattices.length; i += 1) {
+      const lat = lattices[i];
+      if (!lat) continue;
+      total += sampleLattice(lat, u, v) * amp;
+      norm += amp;
+      amp *= 0.5;
+    }
+    return norm > 0 ? total / norm : 0;
+  };
+}
+
+function configureTexture(
+  tex: DynamicTexture,
+  options: {
+    readonly uScale?: number;
+    readonly vScale?: number;
+    readonly wrapU?: number;
+    readonly wrapV?: number;
+    readonly hasAlpha?: boolean;
+    readonly anisotropy?: number;
+  } = {},
+): DynamicTexture {
+  tex.wrapU = options.wrapU ?? Texture.WRAP_ADDRESSMODE;
+  tex.wrapV = options.wrapV ?? Texture.WRAP_ADDRESSMODE;
+  tex.uScale = options.uScale ?? 1;
+  tex.vScale = options.vScale ?? 1;
+  tex.anisotropicFilteringLevel = options.anisotropy ?? 4;
+  if (options.hasAlpha) {
+    tex.hasAlpha = true;
+  }
+  return tex;
+}
+
+function buildNormalTexture(
+  scene: Scene,
+  name: string,
+  size: number,
+  heights: Float32Array,
+  strength: number,
+  uScale: number,
+  vScale: number,
+  anisotropy = 4,
+): DynamicTexture {
+  const tex = new DynamicTexture(name, { width: size, height: size }, scene, true);
+  const ctx = tex.getContext();
+  const img = ctx.getImageData(0, 0, size, size);
+  const data = img.data;
+
+  for (let y = 0; y < size; y += 1) {
+    const yU = (y - 1 + size) % size;
+    const yD = (y + 1) % size;
+    for (let x = 0; x < size; x += 1) {
+      const xL = (x - 1 + size) % size;
+      const xR = (x + 1) % size;
+
+      const hL = heights[y * size + xL] ?? 0;
+      const hR = heights[y * size + xR] ?? 0;
+      const hU = heights[yU * size + x] ?? 0;
+      const hD = heights[yD * size + x] ?? 0;
+
+      const dx = (hR - hL) * strength;
+      const dy = (hD - hU) * strength;
+      const invLen = 1 / Math.hypot(dx, dy, 1);
+      const nx = -dx * invLen;
+      const ny = -dy * invLen;
+      const nz = invLen;
+
+      const idx = (y * size + x) * 4;
+      data[idx] = clampByte(nx * 127.5 + 128);
+      data[idx + 1] = clampByte(ny * 127.5 + 128);
+      data[idx + 2] = clampByte(nz * 127.5 + 128);
+      data[idx + 3] = 255;
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  tex.update(true);
+  return configureTexture(tex, { uScale, vScale, anisotropy });
+}
+
+function generateTerrainPair(scene: Scene): {
+  readonly diffuse: DynamicTexture;
+  readonly bump: DynamicTexture;
+} {
+  const size = 256;
+  const fbmSoil = createFbmSampler(6, 4, 1013);
+  const fbmMoss = createFbmSampler(5, 3, 2029);
+  const fbmGravel = createFbmSampler(24, 2, 3037);
+  const heights = new Float32Array(size * size);
+
+  const diffuse = new DynamicTexture(
+    "toxic-tex-terrain-diff",
+    { width: size, height: size },
+    scene,
+    true,
+  );
+  const ctx = diffuse.getContext();
+  const img = ctx.getImageData(0, 0, size, size);
+  const data = img.data;
+
+  for (let y = 0; y < size; y += 1) {
+    const v = y / size;
+    for (let x = 0; x < size; x += 1) {
+      const u = x / size;
+      const soil = fbmSoil(u, v);
+      const moss = fbmMoss(u + 0.17, v + 0.31);
+      const gravel = fbmGravel(u, v);
+
+      // Wet Pacific Northwest dark umber earth + slate-mud depressions + damp olive moss
+      let r = lerp(24, 58, soil);
+      let g = lerp(22, 49, soil);
+      let b = lerp(19, 39, soil);
+
+      // Damp dark mud hollows
+      if (soil < 0.42) {
+        const wet = smoothstep((0.42 - soil) / 0.42);
+        r = lerp(r, 20, wet * 0.65);
+        g = lerp(g, 25, wet * 0.55);
+        b = lerp(b, 28, wet * 0.45);
+      }
+
+      // Mossy tufts in mid-high patches
+      if (moss > 0.56) {
+        const mt = smoothstep((moss - 0.56) / 0.44);
+        r = lerp(r, 34, mt * 0.52);
+        g = lerp(g, 52, mt * 0.62);
+        b = lerp(b, 30, mt * 0.52);
+      }
+
+      // Scattered coarse gravel & wet grit
+      const grit = (gravel - 0.5) * 26;
+      r += grit;
+      g += grit * 0.95;
+      b += grit * 0.9;
+
+      const idx = (y * size + x) * 4;
+      data[idx] = clampByte(r);
+      data[idx + 1] = clampByte(g);
+      data[idx + 2] = clampByte(b);
+      data[idx + 3] = 255;
+
+      heights[y * size + x] = soil * 0.68 + gravel * 0.32;
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+
+  // Deterministic scattered pebbles & dead pine needles on earth
+  const rng = createRng(4111);
+  for (let i = 0; i < 190; i += 1) {
+    const px = rng() * size;
+    const py = rng() * size;
+    const rad = 0.9 + rng() * 2.1;
+    const shade = Math.round(42 + rng() * 34);
+    ctx.fillStyle = `rgb(${String(shade)},${String(shade - 2)},${String(shade - 4)})`;
+    ctx.beginPath();
+    ctx.arc(px, py, rad, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  diffuse.update(true);
+  configureTexture(diffuse, { uScale: 28, vScale: 28, anisotropy: 8 });
+  const bump = buildNormalTexture(scene, "toxic-tex-terrain-bump", size, heights, 4.2, 28, 28, 8);
+  return { diffuse, bump };
+}
+
+function generateRoadPair(scene: Scene): {
+  readonly diffuse: DynamicTexture;
+  readonly bump: DynamicTexture;
+} {
+  const size = 256;
+  const fbm = createFbmSampler(8, 4, 5119);
+  const fbmFine = createFbmSampler(24, 2, 6131);
+  const heights = new Float32Array(size * size);
+
+  const diffuse = new DynamicTexture(
+    "toxic-tex-road-diff",
+    { width: size, height: size },
+    scene,
+    true,
+  );
+  const ctx = diffuse.getContext();
+  const img = ctx.getImageData(0, 0, size, size);
+  const data = img.data;
+
+  for (let y = 0; y < size; y += 1) {
+    const v = y / size;
+    for (let x = 0; x < size; x += 1) {
+      const u = x / size;
+      const n = fbm(u, v);
+      const fine = fbmFine(u, v);
+      const wander = (fbm(0.15, v * 0.5) - 0.5) * 0.04;
+
+      // Dual churned tire ruts at u ≈ 0.28 and 0.72
+      const dLeft = Math.abs(u - (0.28 + wander));
+      const dRight = Math.abs(u - (0.72 + wander));
+      const rut =
+        Math.max(0, 1 - dLeft / 0.13) * Math.max(0, 1 - dLeft / 0.13) +
+        Math.max(0, 1 - dRight / 0.13) * Math.max(0, 1 - dRight / 0.13);
+      const rutClamped = Math.min(1, rut);
+
+      // Shoulder fade to darker mud on outer edges
+      const edgeDist = Math.min(u, 1 - u);
+      const shoulder = edgeDist < 0.12 ? smoothstep(1 - edgeDist / 0.12) : 0;
+
+      // Base wet gravel-clay track
+      let r = lerp(46, 70, n);
+      let g = lerp(40, 59, n);
+      let b = lerp(34, 48, n);
+
+      // Tire ruts are deep wet dark slate-brown mud with subtle puddle sheen
+      r = lerp(r, 22, rutClamped * 0.75);
+      g = lerp(g, 25, rutClamped * 0.65);
+      b = lerp(b, 27, rutClamped * 0.55);
+
+      // Tire tread ribs inside ruts
+      const tread = rutClamped * (0.5 + 0.5 * Math.sin(v * Math.PI * 52));
+      r -= tread * 5;
+      g -= tread * 5;
+      b -= tread * 4;
+
+      // Muddy shoulders
+      r = lerp(r, 28, shoulder * 0.7);
+      g = lerp(g, 25, shoulder * 0.7);
+      b = lerp(b, 21, shoulder * 0.7);
+
+      const grit = (fine - 0.5) * 24;
+      const idx = (y * size + x) * 4;
+      data[idx] = clampByte(r + grit);
+      data[idx + 1] = clampByte(g + grit);
+      data[idx + 2] = clampByte(b + grit * 0.9);
+      data[idx + 3] = 255;
+
+      // Height drops in tire ruts and rises slightly on rut ridges
+      const ridge =
+        Math.exp(-Math.pow((dLeft - 0.13) / 0.04, 2)) +
+        Math.exp(-Math.pow((dRight - 0.13) / 0.04, 2));
+      heights[y * size + x] =
+        0.55 - rutClamped * 0.36 + ridge * 0.16 + n * 0.18 + fine * 0.12 - tread * 0.05;
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  diffuse.update(true);
+  configureTexture(diffuse, { uScale: 1, vScale: 5, anisotropy: 8 });
+  const bump = buildNormalTexture(scene, "toxic-tex-road-bump", size, heights, 5.2, 1, 5, 8);
+  return { diffuse, bump };
+}
+
+function generateMudSludgePair(scene: Scene): {
+  readonly diffuse: DynamicTexture;
+  readonly bump: DynamicTexture;
+} {
+  const size = 256;
+  const warpX = createFbmSampler(4, 3, 7211);
+  const warpY = createFbmSampler(4, 3, 8221);
+  const fbmMain = createFbmSampler(5, 4, 9239);
+  const fbmRipples = createFbmSampler(14, 3, 10247);
+  const heights = new Float32Array(size * size);
+
+  const diffuse = new DynamicTexture(
+    "toxic-tex-mud-sludge-diff",
+    { width: size, height: size },
+    scene,
+    true,
+  );
+  const ctx = diffuse.getContext();
+  const img = ctx.getImageData(0, 0, size, size);
+  const data = img.data;
+
+  for (let y = 0; y < size; y += 1) {
+    const v = y / size;
+    for (let x = 0; x < size; x += 1) {
+      const u = x / size;
+      // Domain-warped viscous mud swirls (Ref 03 / 04 / 08 black-brown oily swamp sludge)
+      const wx = (warpX(u, v) - 0.5) * 0.24;
+      const wy = (warpY(u, v) - 0.5) * 0.24;
+      const swirl = fbmMain(u + wx, v + wy);
+      const ripple = fbmRipples(u + wx * 0.6, v + wy * 0.6);
+
+      // Deep oil-slicked charcoal-umber mud base
+      let r = lerp(14, 42, swirl);
+      let g = lerp(18, 37, swirl);
+      let b = lerp(21, 31, swirl);
+
+      // Wet reflective slate-teal puddle sheen in deep basins
+      if (swirl < 0.44) {
+        const puddle = smoothstep((0.44 - swirl) / 0.44);
+        r = lerp(r, 22, puddle * 0.65);
+        g = lerp(g, 36, puddle * 0.62);
+        b = lerp(b, 44, puddle * 0.68);
+      }
+
+      // Subtle murky olive-ochre organic bog biofilm & dark rust-blood silt pockets
+      const vein = Math.abs(swirl - 0.56);
+      if (vein < 0.065) {
+        const vt = smoothstep(1 - vein / 0.065);
+        r = lerp(r, 46, vt * 0.42);
+        g = lerp(g, 52, vt * 0.44);
+        b = lerp(b, 28, vt * 0.36);
+      }
+      if (ripple > 0.72 && swirl > 0.58) {
+        const rust = smoothstep((ripple - 0.72) / 0.28);
+        r = lerp(r, 56, rust * 0.32);
+        g = lerp(g, 24, rust * 0.32);
+        b = lerp(b, 20, rust * 0.28);
+      }
+
+      const idx = (y * size + x) * 4;
+      data[idx] = clampByte(r);
+      data[idx + 1] = clampByte(g);
+      data[idx + 2] = clampByte(b);
+      data[idx + 3] = 255;
+
+      heights[y * size + x] = swirl * 0.62 + ripple * 0.38;
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  diffuse.update(true);
+  configureTexture(diffuse, { uScale: 4.5, vScale: 4.5, anisotropy: 8 });
+  const bump = buildNormalTexture(
+    scene,
+    "toxic-tex-mud-sludge-bump",
+    size,
+    heights,
+    5.4,
+    4.5,
+    4.5,
+    8,
+  );
+  return { diffuse, bump };
+}
+
+function generateMudBankTexture(scene: Scene): DynamicTexture {
+  const size = 256;
+  const fbm = createFbmSampler(6, 4, 11317);
+  const fbmFine = createFbmSampler(18, 2, 12329);
+
+  const tex = new DynamicTexture("toxic-tex-mud-bank", { width: size, height: size }, scene, true);
+  const ctx = tex.getContext();
+  const img = ctx.getImageData(0, 0, size, size);
+  const data = img.data;
+
+  for (let y = 0; y < size; y += 1) {
+    const v = y / size;
+    for (let x = 0; x < size; x += 1) {
+      const u = x / size;
+      const n = fbm(u, v);
+      const f = fbmFine(u, v);
+      const r = lerp(24, 52, n) + (f - 0.5) * 18;
+      const g = lerp(21, 43, n) + (f - 0.5) * 16;
+      const b = lerp(18, 34, n) + (f - 0.5) * 14;
+      const idx = (y * size + x) * 4;
+      data[idx] = clampByte(r);
+      data[idx + 1] = clampByte(g);
+      data[idx + 2] = clampByte(b);
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  tex.update(true);
+  return configureTexture(tex, { uScale: 6, vScale: 6, anisotropy: 6 });
+}
+
+function generateConcreteTexture(scene: Scene): DynamicTexture {
+  const size = 256;
+  const fbm = createFbmSampler(8, 4, 13411);
+  const rng = createRng(13457);
+
+  const tex = new DynamicTexture("toxic-tex-concrete", { width: size, height: size }, scene, true);
+  const ctx = tex.getContext();
+  const img = ctx.getImageData(0, 0, size, size);
+  const data = img.data;
+
+  for (let y = 0; y < size; y += 1) {
+    const v = y / size;
+    for (let x = 0; x < size; x += 1) {
+      const u = x / size;
+      const n = fbm(u, v);
+      const r = lerp(64, 96, n);
+      const g = lerp(71, 103, n);
+      const b = lerp(78, 111, n);
+      const idx = (y * size + x) * 4;
+      data[idx] = clampByte(r);
+      data[idx + 1] = clampByte(g);
+      data[idx + 2] = clampByte(b);
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  // Slab expansion joints (2x2 concrete slabs per tile)
+  ctx.strokeStyle = "rgba(22, 26, 30, 0.72)";
+  ctx.lineWidth = 3;
+  for (const p of [0, size * 0.5]) {
+    ctx.beginPath();
+    ctx.moveTo(p, 0);
+    ctx.lineTo(p, size);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(0, p);
+    ctx.lineTo(size, p);
+    ctx.stroke();
+  }
+
+  // Oil stains & damp grime pools
+  for (let i = 0; i < 8; i += 1) {
+    const ox = rng() * size;
+    const oy = rng() * size;
+    const rad = 12 + rng() * 24;
+    const grad = ctx.createRadialGradient(ox, oy, 2, ox, oy, rad);
+    grad.addColorStop(0, "rgba(18, 22, 24, 0.42)");
+    grad.addColorStop(1, "rgba(18, 22, 24, 0)");
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(ox, oy, rad, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Hairline concrete cracks
+  ctx.strokeStyle = "rgba(24, 28, 32, 0.55)";
+  ctx.lineWidth = 1.2;
+  for (let c = 0; c < 6; c += 1) {
+    let cx = rng() * size;
+    let cy = rng() * size;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    for (let s = 0; s < 5; s += 1) {
+      cx += (rng() - 0.5) * 34;
+      cy += (rng() - 0.5) * 34;
+      ctx.lineTo(cx, cy);
+    }
+    ctx.stroke();
+  }
+
+  tex.update(true);
+  return configureTexture(tex, { uScale: 6, vScale: 5, anisotropy: 8 });
+}
+
+function generateWallTexture(scene: Scene): DynamicTexture {
+  const size = 256;
+  const fbm = createFbmSampler(8, 3, 14519);
+  const rng = createRng(14533);
+
+  const tex = new DynamicTexture("toxic-tex-wall", { width: size, height: size }, scene, true);
+  const ctx = tex.getContext();
+  const img = ctx.getImageData(0, 0, size, size);
+  const data = img.data;
+
+  for (let y = 0; y < size; y += 1) {
+    const v = y / size;
+    // Bottom mud splash (y near bottom = size)
+    const mudSplash = v > 0.72 ? smoothstep((v - 0.72) / 0.28) : 0;
+    for (let x = 0; x < size; x += 1) {
+      const u = x / size;
+      const n = fbm(u, v);
+      let r = lerp(62, 92, n);
+      let g = lerp(70, 102, n);
+      let b = lerp(80, 114, n);
+      r = lerp(r, 34, mudSplash * 0.72);
+      g = lerp(g, 30, mudSplash * 0.72);
+      b = lerp(b, 25, mudSplash * 0.72);
+      const idx = (y * size + x) * 4;
+      data[idx] = clampByte(r);
+      data[idx + 1] = clampByte(g);
+      data[idx + 2] = clampByte(b);
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  // Horizontal precast military concrete seams & chamfer bevels
+  for (const py of [64, 128, 192]) {
+    ctx.fillStyle = "rgba(18, 22, 28, 0.65)";
+    ctx.fillRect(0, py - 2, size, 3);
+    ctx.fillStyle = "rgba(130, 148, 165, 0.22)";
+    ctx.fillRect(0, py + 1, size, 2);
+  }
+  // Vertical panel joints
+  for (const px of [0, 128]) {
+    ctx.fillStyle = "rgba(18, 22, 28, 0.62)";
+    ctx.fillRect(px, 0, 3, size);
+  }
+
+  // Vertical rain & rust streaks draining from coping
+  for (let i = 0; i < 28; i += 1) {
+    const sx = rng() * size;
+    const len = 36 + rng() * 140;
+    const w = 1.5 + rng() * 4.5;
+    const isRust = rng() > 0.55;
+    const grad = ctx.createLinearGradient(sx, 0, sx, len);
+    grad.addColorStop(0, isRust ? "rgba(86, 46, 26, 0.42)" : "rgba(24, 30, 36, 0.42)");
+    grad.addColorStop(1, "rgba(24, 30, 36, 0)");
+    ctx.fillStyle = grad;
+    ctx.fillRect(sx, 0, w, len);
+  }
+
+  // Industrial steel tie-rod bolt pockets
+  ctx.fillStyle = "rgba(24, 28, 34, 0.8)";
+  for (const py of [32, 96, 160]) {
+    for (const px of [24, 104, 152, 232]) {
+      ctx.beginPath();
+      ctx.arc(px, py, 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  tex.update(true);
+  return configureTexture(tex, { uScale: 9, vScale: 1, anisotropy: 6 });
+}
+
+function generateBuildingTexture(scene: Scene): DynamicTexture {
+  const size = 256;
+  const fbm = createFbmSampler(8, 3, 15607);
+  const rng = createRng(15641);
+
+  const tex = new DynamicTexture("toxic-tex-building", { width: size, height: size }, scene, true);
+  const ctx = tex.getContext();
+  const img = ctx.getImageData(0, 0, size, size);
+  const data = img.data;
+
+  for (let y = 0; y < size; y += 1) {
+    const v = y / size;
+    const grimeBottom = v > 0.78 ? smoothstep((v - 0.78) / 0.22) : 0;
+    for (let x = 0; x < size; x += 1) {
+      const u = x / size;
+      const n = fbm(u, v);
+      // Corrugated vertical steel siding ribs
+      const rib = Math.sin(u * Math.PI * 32) * 0.5 + 0.5;
+      let r = lerp(46, 74, n) + (rib - 0.5) * 18;
+      let g = lerp(55, 84, n) + (rib - 0.5) * 20;
+      let b = lerp(64, 96, n) + (rib - 0.5) * 22;
+
+      r = lerp(r, 34, grimeBottom * 0.65);
+      g = lerp(g, 30, grimeBottom * 0.65);
+      b = lerp(b, 26, grimeBottom * 0.65);
+
+      const idx = (y * size + x) * 4;
+      data[idx] = clampByte(r);
+      data[idx + 1] = clampByte(g);
+      data[idx + 2] = clampByte(b);
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  // Horizontal steel girts & rivet strips
+  for (const py of [8, 86, 170, 246]) {
+    ctx.fillStyle = "rgba(22, 28, 34, 0.78)";
+    ctx.fillRect(0, py, size, 7);
+    ctx.fillStyle = "rgba(120, 138, 154, 0.26)";
+    ctx.fillRect(0, py + 7, size, 2);
+  }
+
+  // Rust drip stains beneath horizontal girts
+  for (let i = 0; i < 24; i += 1) {
+    const rx = rng() * size;
+    const ry = rng() > 0.5 ? 92 : 176;
+    const len = 18 + rng() * 44;
+    const grad = ctx.createLinearGradient(rx, ry, rx, ry + len);
+    grad.addColorStop(0, "rgba(104, 52, 24, 0.45)");
+    grad.addColorStop(1, "rgba(104, 52, 24, 0)");
+    ctx.fillStyle = grad;
+    ctx.fillRect(rx, ry, 2 + rng() * 4, len);
+  }
+
+  tex.update(true);
+  return configureTexture(tex, { uScale: 3, vScale: 2, anisotropy: 6 });
+}
+
+function generateBarrierTexture(scene: Scene): DynamicTexture {
+  const width = 256;
+  const height = 128;
+  const fbm = createFbmSampler(8, 3, 16729);
+  const tex = new DynamicTexture("toxic-tex-barrier", { width, height }, scene, true);
+  const ctx = tex.getContext();
+  const img = ctx.getImageData(0, 0, width, height);
+  const data = img.data;
+
+  for (let y = 0; y < height; y += 1) {
+    const v = y / height;
+    const mud = v > 0.68 ? smoothstep((v - 0.68) / 0.32) : 0;
+    for (let x = 0; x < width; x += 1) {
+      const u = x / width;
+      const n = fbm(u, v);
+      let r = lerp(80, 114, n);
+      let g = lerp(88, 122, n);
+      let b = lerp(96, 130, n);
+      r = lerp(r, 38, mud * 0.72);
+      g = lerp(g, 33, mud * 0.72);
+      b = lerp(b, 28, mud * 0.72);
+      const idx = (y * width + x) * 4;
+      data[idx] = clampByte(r);
+      data[idx + 1] = clampByte(g);
+      data[idx + 2] = clampByte(b);
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  // Weathered orange & charcoal military checkpoint chevron band across top third
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 14, width, 28);
+  ctx.clip();
+  ctx.fillStyle = "rgba(218, 108, 28, 0.85)";
+  ctx.fillRect(0, 14, width, 28);
+  ctx.fillStyle = "rgba(22, 26, 30, 0.86)";
+  for (let x = -32; x < width + 32; x += 36) {
+    ctx.beginPath();
+    ctx.moveTo(x, 42);
+    ctx.lineTo(x + 18, 42);
+    ctx.lineTo(x + 34, 14);
+    ctx.lineTo(x + 16, 14);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+
+  tex.update(true);
+  return configureTexture(tex, { uScale: 2, vScale: 1, anisotropy: 4 });
+}
+
+function generateGateArmorTexture(scene: Scene): DynamicTexture {
+  const size = 256;
+  const fbm = createFbmSampler(8, 3, 17837);
+  const rng = createRng(17863);
+  const tex = new DynamicTexture(
+    "toxic-tex-gate-armor",
+    { width: size, height: size },
+    scene,
+    true,
+  );
+  const ctx = tex.getContext();
+  const img = ctx.getImageData(0, 0, size, size);
+  const data = img.data;
+
+  for (let y = 0; y < size; y += 1) {
+    const v = y / size;
+    for (let x = 0; x < size; x += 1) {
+      const u = x / size;
+      const n = fbm(u, v);
+      const brush = fbm(u * 3, v * 0.5);
+      const r = lerp(38, 62, n) + (brush - 0.5) * 14;
+      const g = lerp(45, 70, n) + (brush - 0.5) * 14;
+      const b = lerp(54, 80, n) + (brush - 0.5) * 16;
+      const idx = (y * size + x) * 4;
+      data[idx] = clampByte(r);
+      data[idx + 1] = clampByte(g);
+      data[idx + 2] = clampByte(b);
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  // Welded vertical armor plate seams
+  for (const px of [64, 128, 192]) {
+    ctx.fillStyle = "rgba(14, 18, 22, 0.85)";
+    ctx.fillRect(px - 2, 0, 4, size);
+    ctx.fillStyle = "rgba(130, 146, 162, 0.25)";
+    ctx.fillRect(px + 2, 0, 2, size);
+  }
+
+  // Heavy hex rivet rows
+  for (const px of [12, 52, 76, 116, 140, 180, 204, 244]) {
+    for (let py = 16; py < size; py += 28) {
+      ctx.fillStyle = "rgba(16, 20, 24, 0.85)";
+      ctx.beginPath();
+      ctx.arc(px + 1, py + 1, 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "rgba(116, 130, 144, 0.72)";
+      ctx.beginPath();
+      ctx.arc(px, py, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  // Claw scrapes & rust streaks from zombie horde impacts
+  for (let i = 0; i < 18; i += 1) {
+    const sx = rng() * size;
+    const sy = rng() * size;
+    ctx.strokeStyle = rng() > 0.45 ? "rgba(112, 54, 24, 0.35)" : "rgba(155, 170, 184, 0.28)";
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(sx, sy);
+    ctx.lineTo(sx + (rng() - 0.5) * 32, sy + 14 + rng() * 34);
+    ctx.stroke();
+  }
+
+  tex.update(true);
+  return configureTexture(tex, { uScale: 2, vScale: 1, anisotropy: 6 });
+}
+
+function generateGateHazardTexture(scene: Scene): DynamicTexture {
+  const width = 256;
+  const height = 64;
+  const rng = createRng(18911);
+  const tex = new DynamicTexture("toxic-tex-gate-hazard", { width, height }, scene, true);
+  const ctx = tex.getContext();
+
+  // Industrial hazard yellow base
+  ctx.fillStyle = "#D99F24";
+  ctx.fillRect(0, 0, width, height);
+
+  // Diagonal black chevron stripes
+  ctx.fillStyle = "#161A1E";
+  const stride = 42;
+  for (let x = -height; x < width + height; x += stride) {
+    ctx.beginPath();
+    ctx.moveTo(x, height);
+    ctx.lineTo(x + stride * 0.48, height);
+    ctx.lineTo(x + stride * 0.48 + height * 0.72, 0);
+    ctx.lineTo(x + height * 0.72, 0);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Paint chipping, grime & scorch wear
+  for (let i = 0; i < 140; i += 1) {
+    const px = rng() * width;
+    const py = rng() * height;
+    const w = 2 + rng() * 7;
+    const h = 1.5 + rng() * 4;
+    ctx.fillStyle = rng() > 0.5 ? "rgba(32, 36, 42, 0.42)" : "rgba(74, 46, 22, 0.28)";
+    ctx.fillRect(px, py, w, h);
+  }
+
+  // Dark steel border top/bottom
+  ctx.fillStyle = "rgba(18, 22, 26, 0.9)";
+  ctx.fillRect(0, 0, width, 4);
+  ctx.fillRect(0, height - 4, width, 4);
+
+  tex.update(true);
+  return configureTexture(tex, { uScale: 3, vScale: 1, anisotropy: 6 });
+}
+
+function generateCliffPair(scene: Scene): {
+  readonly diffuse: DynamicTexture;
+  readonly bump: DynamicTexture;
+} {
+  const size = 256;
+  const fbmStrata = createFbmSampler(5, 4, 20011);
+  const fbmCracks = createFbmSampler(12, 3, 21023);
+  const fbmMoss = createFbmSampler(6, 3, 22037);
+  const heights = new Float32Array(size * size);
+
+  const diffuse = new DynamicTexture(
+    "toxic-tex-cliff-diff",
+    { width: size, height: size },
+    scene,
+    true,
+  );
+  const ctx = diffuse.getContext();
+  const img = ctx.getImageData(0, 0, size, size);
+  const data = img.data;
+
+  for (let y = 0; y < size; y += 1) {
+    const v = y / size;
+    for (let x = 0; x < size; x += 1) {
+      const u = x / size;
+      // Diagonal fractured basalt/slate strata
+      const strataWave = Math.sin((v * 5 + u * 1.4 + fbmStrata(u, v) * 0.9) * Math.PI * 2);
+      const strata = strataWave * 0.5 + 0.5;
+      const crack = fbmCracks(u, v);
+      const moss = fbmMoss(u + 0.3, v);
+
+      let r = lerp(24, 58, strata * 0.65 + crack * 0.35);
+      let g = lerp(31, 68, strata * 0.65 + crack * 0.35);
+      let b = lerp(39, 78, strata * 0.65 + crack * 0.35);
+
+      // Sharp dark vertical rock fissures
+      if (crack < 0.32) {
+        const ft = smoothstep((0.32 - crack) / 0.32);
+        r *= 1 - ft * 0.55;
+        g *= 1 - ft * 0.55;
+        b *= 1 - ft * 0.52;
+      }
+
+      // Damp Pacific Northwest cliff moss on ledges
+      if (moss > 0.6 && strata > 0.45) {
+        const mt = smoothstep((moss - 0.6) / 0.4);
+        r = lerp(r, 32, mt * 0.55);
+        g = lerp(g, 52, mt * 0.62);
+        b = lerp(b, 34, mt * 0.52);
+      }
+
+      const idx = (y * size + x) * 4;
+      data[idx] = clampByte(r);
+      data[idx + 1] = clampByte(g);
+      data[idx + 2] = clampByte(b);
+      data[idx + 3] = 255;
+
+      heights[y * size + x] = strata * 0.58 + crack * 0.42;
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  diffuse.update(true);
+  configureTexture(diffuse, { uScale: 2, vScale: 2, anisotropy: 4 });
+  const bump = buildNormalTexture(scene, "toxic-tex-cliff-bump", size, heights, 6.2, 2, 2, 4);
+  return { diffuse, bump };
+}
+
+function generateWoodTexture(scene: Scene): DynamicTexture {
+  const size = 256;
+  const fbmGrain = createFbmSampler(6, 3, 23053);
+  const rng = createRng(23081);
+
+  const tex = new DynamicTexture("toxic-tex-wood", { width: size, height: size }, scene, true);
+  const ctx = tex.getContext();
+  const img = ctx.getImageData(0, 0, size, size);
+  const data = img.data;
+
+  const plankCount = 4;
+  const plankTint = [0.88, 1.04, 0.94, 1.08];
+
+  for (let y = 0; y < size; y += 1) {
+    const v = y / size;
+    const plankIdx = Math.min(plankCount - 1, Math.floor(v * plankCount));
+    const localV = (v * plankCount) % 1;
+    const tint = plankTint[plankIdx] ?? 1;
+    const inGap = localV < 0.05 || localV > 0.95;
+
+    for (let x = 0; x < size; x += 1) {
+      const u = x / size;
+      // Longitudinal wood grain
+      const grain = fbmGrain(u * 0.5 + plankIdx * 0.37, v * 4.5);
+      const fiber = Math.sin((v * 42 + grain * 5) * Math.PI) * 0.5 + 0.5;
+      let r = lerp(42, 78, grain * 0.7 + fiber * 0.3) * tint;
+      let g = lerp(34, 64, grain * 0.7 + fiber * 0.3) * tint;
+      let b = lerp(27, 50, grain * 0.7 + fiber * 0.3) * tint;
+
+      // Subtle dark swamp algae edge tint
+      if (localV < 0.14 || localV > 0.86) {
+        r *= 0.82;
+        g *= 0.9;
+        b *= 0.78;
+      }
+      if (inGap) {
+        r = 12;
+        g = 11;
+        b = 10;
+      }
+
+      const idx = (y * size + x) * 4;
+      data[idx] = clampByte(r);
+      data[idx + 1] = clampByte(g);
+      data[idx + 2] = clampByte(b);
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  // Rusted nail heads along plank cross-joints
+  for (let p = 0; p < plankCount; p += 1) {
+    const cy = (p + 0.5) * (size / plankCount);
+    for (const nx of [22, 128, 234]) {
+      for (const dy of [-14, 14]) {
+        ctx.fillStyle = "rgba(18, 15, 13, 0.88)";
+        ctx.beginPath();
+        ctx.arc(nx + (rng() - 0.5) * 3, cy + dy, 2.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  tex.update(true);
+  return configureTexture(tex, { uScale: 1, vScale: 2, anisotropy: 6 });
+}
+
+function generateSkyDomeTexture(scene: Scene): DynamicTexture {
+  const width = 512;
+  const height = 256;
+  const fbmClouds = createFbmSampler(6, 4, 24103);
+  const fbmWisps = createFbmSampler(12, 3, 25117);
+
+  const tex = new DynamicTexture("toxic-tex-sky-dome", { width, height }, scene, true);
+  const ctx = tex.getContext();
+  const img = ctx.getImageData(0, 0, width, height);
+  const data = img.data;
+
+  // Canvas y = 0 -> sphere +Y zenith; y = height * 0.5 -> horizon equator; y = height -> nadir
+  for (let y = 0; y < height; y += 1) {
+    const v = y / height;
+    for (let x = 0; x < width; x += 1) {
+      const u = x / width;
+
+      let r: number;
+      let g: number;
+      let b: number;
+
+      if (v <= 0.54) {
+        // Sky dome upper hemisphere (zenith -> storm clouds -> eerie misty teal-slate horizon)
+        const skyT = v / 0.54;
+        const zenithR = 13;
+        const zenithG = 21;
+        const zenithB = 34;
+
+        const midR = 29;
+        const midG = 45;
+        const midB = 64;
+
+        const horizR = 64;
+        const horizG = 92;
+        const horizB = 112;
+
+        if (skyT < 0.62) {
+          const t = smoothstep(skyT / 0.62);
+          r = lerp(zenithR, midR, t);
+          g = lerp(zenithG, midG, t);
+          b = lerp(zenithB, midB, t);
+        } else {
+          const t = smoothstep((skyT - 0.62) / 0.38);
+          r = lerp(midR, horizR, t);
+          g = lerp(midG, horizG, t);
+          b = lerp(midB, horizB, t);
+        }
+
+        // Layered storm cloud decks (fade near zenith pole to avoid pinching)
+        const poleFade = smoothstep(Math.min(1, skyT / 0.18));
+        const horizFade = smoothstep(Math.min(1, (1 - skyT) / 0.14));
+        const cloudMask = poleFade * horizFade;
+        const cloud = fbmClouds(u * 2, skyT * 1.4);
+        const wisp = fbmWisps(u * 3 + 0.25, skyT * 2.2);
+
+        // Dark stormy cloud undersides
+        if (cloud < 0.54) {
+          const dark = smoothstep((0.54 - cloud) / 0.54) * cloudMask;
+          r = lerp(r, 15, dark * 0.58);
+          g = lerp(g, 24, dark * 0.54);
+          b = lerp(b, 36, dark * 0.48);
+        }
+        // Subtle cold moonlit silver-blue cloud breaks
+        const moonAzimuth = Math.cos((u - 0.62) * Math.PI * 2) * 0.5 + 0.5;
+        if (cloud > 0.55) {
+          const silver =
+            smoothstep((cloud - 0.55) / 0.45) * cloudMask * (0.45 + 0.55 * moonAzimuth);
+          r = lerp(r, 98, silver * 0.42);
+          g = lerp(g, 132, silver * 0.46);
+          b = lerp(b, 158, silver * 0.5);
+        }
+        r += (wisp - 0.5) * 14 * cloudMask;
+        g += (wisp - 0.5) * 16 * cloudMask;
+        b += (wisp - 0.5) * 18 * cloudMask;
+
+        // Subtle overcast moon glow halo through storm cloud veil
+        const du = Math.min(Math.abs(u - 0.62), 1 - Math.abs(u - 0.62));
+        const dv = v - 0.26;
+        const moonDist = Math.hypot(du * 2.2, dv * 2.0);
+        if (moonDist < 0.22) {
+          const glow = Math.pow(1 - moonDist / 0.22, 2.2) * 0.42;
+          r = lerp(r, 178, glow);
+          g = lerp(g, 212, glow);
+          b = lerp(b, 236, glow);
+        }
+      } else {
+        // Below horizon: misty dark valley floor blend
+        const groundT = smoothstep((v - 0.54) / 0.46);
+        r = lerp(46, 18, groundT);
+        g = lerp(66, 26, groundT);
+        b = lerp(80, 34, groundT);
+      }
+
+      const idx = (y * width + x) * 4;
+      data[idx] = clampByte(r);
+      data[idx + 1] = clampByte(g);
+      data[idx + 2] = clampByte(b);
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  // Distant misty Pacific Northwest mountain ridge & dark conifer silhouette along horizon rim
+  const horizonY = Math.round(height * 0.515);
+  ctx.fillStyle = "rgba(22, 34, 46, 0.72)";
+  ctx.beginPath();
+  ctx.moveTo(0, height * 0.58);
+  for (let x = 0; x <= width; x += 4) {
+    const ang = (x / width) * Math.PI * 2;
+    const ridge =
+      Math.sin(ang * 3 + 0.4) * 7 + Math.sin(ang * 7 - 1.2) * 4 + Math.cos(ang * 13 + 2.1) * 2.5;
+    ctx.lineTo(x, horizonY - 4 - Math.max(0, ridge + 4));
+  }
+  ctx.lineTo(width, height * 0.58);
+  ctx.closePath();
+  ctx.fill();
+
+  // Jagged treeline silhouette tips
+  const rng = createRng(26203);
+  ctx.fillStyle = "rgba(18, 28, 38, 0.78)";
+  for (let x = 0; x < width; x += 3) {
+    const h = 3 + rng() * 9;
+    ctx.beginPath();
+    ctx.moveTo(x - 2.2, horizonY + 5);
+    ctx.lineTo(x, horizonY + 3 - h);
+    ctx.lineTo(x + 2.2, horizonY + 5);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  tex.update(true);
+  return configureTexture(tex, {
+    uScale: 1,
+    vScale: 1,
+    wrapU: Texture.WRAP_ADDRESSMODE,
+    wrapV: Texture.CLAMP_ADDRESSMODE,
+    anisotropy: 4,
+  });
+}
+
+function generateHelipadTexture(scene: Scene): DynamicTexture {
+  const size = 512;
+  const fbm = createFbmSampler(10, 4, 27319);
+  const rng = createRng(27361);
+
+  const tex = new DynamicTexture("toxic-tex-helipad", { width: size, height: size }, scene, true);
+  const ctx = tex.getContext();
+  const img = ctx.getImageData(0, 0, size, size);
+  const data = img.data;
+
+  const half = size * 0.5;
+  for (let y = 0; y < size; y += 1) {
+    const v = y / size;
+    for (let x = 0; x < size; x += 1) {
+      const u = x / size;
+      const n = fbm(u, v);
+      const dist = Math.hypot(x - half, y - half) / half;
+      const edgeMud = dist > 0.78 ? smoothstep((dist - 0.78) / 0.22) : 0;
+
+      let r = lerp(56, 86, n);
+      let g = lerp(63, 93, n);
+      let b = lerp(70, 102, n);
+
+      // Mud encroaching onto concrete helipad rim
+      r = lerp(r, 26, edgeMud * 0.7);
+      g = lerp(g, 24, edgeMud * 0.68);
+      b = lerp(b, 21, edgeMud * 0.65);
+
+      const idx = (y * size + x) * 4;
+      data[idx] = clampByte(r);
+      data[idx + 1] = clampByte(g);
+      data[idx + 2] = clampByte(b);
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  // Radial concrete expansion seams
+  ctx.strokeStyle = "rgba(22, 26, 30, 0.55)";
+  ctx.lineWidth = 3;
+  for (let i = 0; i < 8; i += 1) {
+    const ang = (i / 8) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.moveTo(half, half);
+    ctx.lineTo(half + Math.cos(ang) * half, half + Math.sin(ang) * half);
+    ctx.stroke();
+  }
+
+  // Weathered painted yellow outer helipad safety ring (dashed)
+  ctx.strokeStyle = "rgba(218, 166, 44, 0.88)";
+  ctx.lineWidth = 14;
+  ctx.setLineDash([28, 16]);
+  ctx.beginPath();
+  ctx.arc(half, half, half * 0.76, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Inner solid weathered yellow ring
+  ctx.strokeStyle = "rgba(214, 162, 42, 0.85)";
+  ctx.lineWidth = 10;
+  ctx.beginPath();
+  ctx.arc(half, half, half * 0.56, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Bold weathered stencil yellow "H"
+  ctx.fillStyle = "rgba(224, 174, 48, 0.9)";
+  const barW = 34;
+  const barH = 196;
+  ctx.fillRect(half - 84 - barW * 0.5, half - barH * 0.5, barW, barH);
+  ctx.fillRect(half + 84 - barW * 0.5, half - barH * 0.5, barW, barH);
+  ctx.fillRect(half - 84, half - barW * 0.5, 168, barW);
+
+  // Scuff wear, scorch marks & mud splatters across painted markings so it looks lived-in
+  for (let i = 0; i < 120; i += 1) {
+    const ang = rng() * Math.PI * 2;
+    const rad = rng() * half * 0.88;
+    const px = half + Math.cos(ang) * rad;
+    const py = half + Math.sin(ang) * rad;
+    const rw = 5 + rng() * 18;
+    const rh = 3 + rng() * 10;
+    ctx.fillStyle = rng() > 0.45 ? "rgba(42, 46, 52, 0.45)" : "rgba(30, 26, 22, 0.36)";
+    ctx.fillRect(px - rw * 0.5, py - rh * 0.5, rw, rh);
+  }
+
+  tex.update(true);
+  return configureTexture(tex, {
+    uScale: 1,
+    vScale: 1,
+    wrapU: Texture.CLAMP_ADDRESSMODE,
+    wrapV: Texture.CLAMP_ADDRESSMODE,
+    anisotropy: 8,
+  });
+}
+
+function generateMarshReedTexture(scene: Scene): DynamicTexture {
+  const width = 128;
+  const height = 256;
+  const rng = createRng(28411);
+
+  const tex = new DynamicTexture("toxic-tex-marsh-reed", { width, height }, scene, true);
+  const ctx = tex.getContext();
+  ctx.clearRect(0, 0, width, height);
+
+  // Draw dense organic Pacific Northwest swamp reeds & golden-olive sedge blades (Ref 08!)
+  const bladeCount = 19;
+  for (let i = 0; i < bladeCount; i += 1) {
+    const baseX = 16 + (i / (bladeCount - 1)) * (width - 32) + (rng() - 0.5) * 10;
+    const lean = (rng() - 0.5) * 44;
+    const tipY = 18 + rng() * 98;
+    const baseW = 4.2 + rng() * 3.8;
+
+    const grad = ctx.createLinearGradient(baseX, height, baseX + lean, tipY);
+    const deadStraw = rng() > 0.58;
+    if (deadStraw) {
+      grad.addColorStop(0, "#1E2218");
+      grad.addColorStop(0.55, "#4E4D32");
+      grad.addColorStop(1, "#7B7249");
+    } else {
+      grad.addColorStop(0, "#182419");
+      grad.addColorStop(0.55, "#364A2E");
+      grad.addColorStop(1, "#5C6D41");
+    }
+
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(baseX - baseW * 0.5, height);
+    ctx.quadraticCurveTo(
+      baseX + lean * 0.35 - baseW * 0.25,
+      (height + tipY) * 0.5,
+      baseX + lean,
+      tipY,
+    );
+    ctx.quadraticCurveTo(
+      baseX + lean * 0.35 + baseW * 0.35,
+      (height + tipY) * 0.5,
+      baseX + baseW * 0.5,
+      height,
+    );
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // 3 signature brown marsh cattails standing tall above the sedge blades
+  const cattailX = [34, 66, 94];
+  for (let i = 0; i < cattailX.length; i += 1) {
+    const bx = (cattailX[i] ?? 64) + (rng() - 0.5) * 8;
+    const lean = (rng() - 0.5) * 18;
+    const topY = 24 + rng() * 34;
+
+    ctx.strokeStyle = "#3E4B2E";
+    ctx.lineWidth = 3.2;
+    ctx.beginPath();
+    ctx.moveTo(bx, height);
+    ctx.quadraticCurveTo(bx + lean * 0.4, (height + topY) * 0.5, bx + lean, topY);
+    ctx.stroke();
+
+    // Brown velvety cattail cylinder head
+    const headX = bx + lean * 0.88;
+    const headY = topY + 22;
+    const rot = lean * 0.008;
+    ctx.save();
+    ctx.translate(headX, headY);
+    ctx.rotate(rot);
+    ctx.scale(5.2, 18);
+    ctx.fillStyle = "#3A2316";
+    ctx.beginPath();
+    ctx.arc(0, 0, 1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    ctx.translate(headX - 1.2, headY - 2);
+    ctx.rotate(rot);
+    ctx.scale(2.2, 13);
+    ctx.fillStyle = "#523523";
+    ctx.beginPath();
+    ctx.arc(0, 0, 1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  tex.update(true);
+  return configureTexture(tex, {
+    uScale: 1,
+    vScale: 1,
+    wrapU: Texture.CLAMP_ADDRESSMODE,
+    wrapV: Texture.CLAMP_ADDRESSMODE,
+    hasAlpha: true,
+    anisotropy: 4,
+  });
+}
+
+function generateScrubGrassTexture(scene: Scene): DynamicTexture {
+  const width = 128;
+  const height = 128;
+  const rng = createRng(29501);
+
+  const tex = new DynamicTexture("toxic-tex-scrub-grass", { width, height }, scene, true);
+  const ctx = tex.getContext();
+  ctx.clearRect(0, 0, width, height);
+
+  for (let i = 0; i < 22; i += 1) {
+    const bx = 22 + rng() * (width - 44);
+    const spread = (bx - width * 0.5) * 0.85 + (rng() - 0.5) * 30;
+    const tipY = 14 + rng() * 54;
+    const w = 3.6 + rng() * 3.4;
+
+    const grad = ctx.createLinearGradient(bx, height, bx + spread, tipY);
+    if (rng() > 0.45) {
+      grad.addColorStop(0, "#1F1D15");
+      grad.addColorStop(0.55, "#4A432C");
+      grad.addColorStop(1, "#6C603E");
+    } else {
+      grad.addColorStop(0, "#1A2118");
+      grad.addColorStop(0.55, "#344129");
+      grad.addColorStop(1, "#4E5B3A");
+    }
+
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(bx - w * 0.5, height);
+    ctx.quadraticCurveTo(bx + spread * 0.45, (height + tipY) * 0.55, bx + spread, tipY);
+    ctx.quadraticCurveTo(
+      bx + spread * 0.35 + w * 0.4,
+      (height + tipY) * 0.55,
+      bx + w * 0.5,
+      height,
+    );
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  tex.update(true);
+  return configureTexture(tex, {
+    uScale: 1,
+    vScale: 1,
+    wrapU: Texture.CLAMP_ADDRESSMODE,
+    wrapV: Texture.CLAMP_ADDRESSMODE,
+    hasAlpha: true,
+    anisotropy: 4,
+  });
+}
+
+export function createToxicWorldTextures(scene: Scene): ToxicWorldTexturePack {
+  if (!canCreateProceduralTexture(scene)) {
+    return {
+      enabled: false,
+      terrainDiffuse: null,
+      terrainBump: null,
+      roadDiffuse: null,
+      roadBump: null,
+      mudSludgeDiffuse: null,
+      mudSludgeBump: null,
+      mudBankDiffuse: null,
+      concreteDiffuse: null,
+      wallDiffuse: null,
+      buildingDiffuse: null,
+      barrierDiffuse: null,
+      gateDiffuse: null,
+      gateHazardDiffuse: null,
+      cliffDiffuse: null,
+      cliffBump: null,
+      woodDiffuse: null,
+      skyDiffuse: null,
+      helipadDiffuse: null,
+      reedDiffuse: null,
+      scrubDiffuse: null,
+      dispose: () => {},
+    };
+  }
+
+  const owned: DynamicTexture[] = [];
+  const track = <T extends DynamicTexture>(tex: T): T => {
+    owned.push(tex);
+    return tex;
+  };
+
+  const terrain = generateTerrainPair(scene);
+  const road = generateRoadPair(scene);
+  const mudSludge = generateMudSludgePair(scene);
+  const cliff = generateCliffPair(scene);
+
+  const pack: ToxicWorldTexturePack = {
+    enabled: true,
+    terrainDiffuse: track(terrain.diffuse),
+    terrainBump: track(terrain.bump),
+    roadDiffuse: track(road.diffuse),
+    roadBump: track(road.bump),
+    mudSludgeDiffuse: track(mudSludge.diffuse),
+    mudSludgeBump: track(mudSludge.bump),
+    mudBankDiffuse: track(generateMudBankTexture(scene)),
+    concreteDiffuse: track(generateConcreteTexture(scene)),
+    wallDiffuse: track(generateWallTexture(scene)),
+    buildingDiffuse: track(generateBuildingTexture(scene)),
+    barrierDiffuse: track(generateBarrierTexture(scene)),
+    gateDiffuse: track(generateGateArmorTexture(scene)),
+    gateHazardDiffuse: track(generateGateHazardTexture(scene)),
+    cliffDiffuse: track(cliff.diffuse),
+    cliffBump: track(cliff.bump),
+    woodDiffuse: track(generateWoodTexture(scene)),
+    skyDiffuse: track(generateSkyDomeTexture(scene)),
+    helipadDiffuse: track(generateHelipadTexture(scene)),
+    reedDiffuse: track(generateMarshReedTexture(scene)),
+    scrubDiffuse: track(generateScrubGrassTexture(scene)),
+    dispose: () => {
+      for (const tex of owned) {
+        tex.dispose();
+      }
+      owned.length = 0;
+    },
+  };
+
+  return pack;
+}
