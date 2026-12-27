@@ -29,7 +29,7 @@ test.describe("Sludge Squad (3D Babylon.js)", () => {
     expect(box?.width).toBe(1280);
     expect(box?.height).toBe(720);
 
-    // Wait for progressive startup (textures, 3D terrain, 34 PBR .glb models & shader warmup) to finish
+    // Wait for progressive startup (textures, 3D terrain, 36 PBR .glb models & shader warmup) to finish
     await page.waitForFunction(
       () => {
         const state = window.__GAME_DEBUG__?.getState();
@@ -51,8 +51,8 @@ test.describe("Sludge Squad (3D Babylon.js)", () => {
       };
     });
     expect(initialMetrics.loading).toBe(false);
-    expect(initialMetrics.loadedModels).toBe(34);
-    expect(initialMetrics.totalModels).toBe(34);
+    expect(initialMetrics.loadedModels).toBe(36);
+    expect(initialMetrics.totalModels).toBe(36);
     expect(initialMetrics.activeLights).toBeLessThanOrEqual(4);
     expect(initialMetrics.mode).toBe("hub");
     expect(initialMetrics.hubModal).toBe("none");
@@ -88,6 +88,8 @@ test.describe("Sludge Squad (3D Babylon.js)", () => {
     await expect(page.locator('[data-hud-field="range-badge"]')).toBeVisible();
     await expect(page.locator('[data-hud-field="vitals"]')).toBeVisible();
     await expect(page.locator('[data-hud-field="weapons"]')).toBeVisible();
+    await expect(page.locator('[data-hud-field="melee-stamina"]')).toBeVisible();
+    await expect(page.locator('[data-hud-field="melee-stamina"] .tc-melee-pip')).toHaveCount(3);
     await expect(page.locator('[data-hud-field="crosshair"]')).toBeVisible();
     await expect(page).toHaveScreenshot("hub-outpost.png");
 
@@ -220,6 +222,8 @@ test.describe("Sludge Squad (3D Babylon.js)", () => {
     await expect(page.locator('[data-hud-field="spare-parts"]')).toBeVisible();
     await expect(page.locator('[data-hud-field="vitals"]')).toBeVisible();
     await expect(page.locator('[data-hud-field="weapons"]')).toBeVisible();
+    await expect(page.locator('[data-hud-field="melee-stamina"]')).toBeVisible();
+    await expect(page.locator('[data-hud-field="melee-stamina"] .tc-melee-pip')).toHaveCount(3);
     await expect(page.locator('[data-hud-field="crosshair"]')).toBeVisible();
     await expect(page).toHaveScreenshot("fps-horde-combat.png");
 
@@ -317,15 +321,16 @@ test.describe("Sludge Squad (3D Babylon.js)", () => {
     await expect(
       page.locator('[data-pause-controls-card="true"] [data-input-mode="keyboard-mouse"]'),
     ).toBeVisible();
-    await expect(
-      page.locator('[data-pause-controls-card="true"] img[data-xbox-glyph]'),
-    ).toHaveCount(0);
+    await expect(page.locator('[data-overlay="paused"] img[data-xbox-glyph]')).toHaveCount(0);
     const kbmKeycapCount = await page
       .locator('[data-pause-controls-card="true"] [data-keycap="true"]')
       .count();
     expect(kbmKeycapCount).toBeGreaterThan(0);
     await expect(page.locator('[data-pause-action="hub"]')).toBeVisible();
     await expect(page.locator('[data-pause-action="hub"]')).toHaveText("RETURN TO OUTPOST HUB");
+    await expect(page.locator('[data-pause-action="toggle-audio"]')).toBeVisible();
+    await expect(page.locator('[data-pause-action="cycle-sensitivity"]')).toBeVisible();
+    await expect(page.locator('[data-pause-action="toggle-invert-y"]')).toBeVisible();
     await expect(page).toHaveScreenshot("pause-kbm.png");
 
     // 7. Pause overlay in Xbox controller glyph mode (LB, LS, Y present; 0 DPAD; 0 PC keycaps; Return to Outpost Hub)
@@ -350,15 +355,77 @@ test.describe("Sludge Squad (3D Babylon.js)", () => {
     expect(
       await page.locator('[data-pause-controls-card="true"] img[data-xbox-glyph="Y"]').count(),
     ).toBeGreaterThan(0);
-    await expect(
-      page.locator('[data-pause-controls-card="true"] img[data-xbox-glyph="DPAD"]'),
-    ).toHaveCount(0);
-    await expect(
-      page.locator('[data-pause-controls-card="true"] [data-keycap="true"]'),
-    ).toHaveCount(0);
+    await expect(page.locator('[data-overlay="paused"] img[data-xbox-glyph="DPAD"]')).toHaveCount(
+      0,
+    );
+    await expect(page.locator('[data-overlay="paused"] [data-keycap="true"]')).toHaveCount(0);
     await expect(page.locator('[data-pause-action="hub"]')).toBeVisible();
     await expect(page.locator('[data-pause-action="hub"]')).toHaveText("RETURN TO OUTPOST HUB");
+    await expect(page.locator('[data-pause-action="toggle-audio"]')).toBeVisible();
+    await expect(page.locator('[data-pause-action="cycle-sensitivity"]')).toBeVisible();
+    await expect(page.locator('[data-pause-action="toggle-invert-y"]')).toBeVisible();
     await expect(page).toHaveScreenshot("pause-xbox.png");
+
+    // Verify Pause settings keyboard/controller nav guard (Left/Right no-op on rows 0..3, mutates rows 4..6)
+    await pressKeyHeld(page, "ArrowRight");
+    await waitForAnimationFrames(page, 2);
+    const pauseGuardState = await page.evaluate(() => {
+      const state = window.__GAME_DEBUG__?.getState();
+      return {
+        focusIndex: Number(state?.["focusIndex"] ?? -1),
+        audioMuted: Boolean(state?.["audioMuted"]),
+      };
+    });
+    expect(pauseGuardState.focusIndex).toBe(0);
+    expect(pauseGuardState.audioMuted).toBe(false);
+    for (let i = 0; i < 4; i += 1) {
+      await pressKeyHeld(page, "ArrowDown");
+      await waitForAnimationFrames(page, 2);
+    }
+    await pressKeyHeld(page, "ArrowRight");
+    await waitForAnimationFrames(page, 2);
+    expect(
+      await page.evaluate(() => Boolean(window.__GAME_DEBUG__?.getState()?.["audioMuted"])),
+    ).toBe(true);
+    await pressKeyHeld(page, "ArrowLeft");
+    await waitForAnimationFrames(page, 2);
+    expect(
+      await page.evaluate(() => Boolean(window.__GAME_DEBUG__?.getState()?.["audioMuted"])),
+    ).toBe(false);
+
+    // Verify Floodlight Generator deployment (0 extra Lights) & ThinInstance triple chain explosion batching
+    await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      const actions = dbg?.getActive()?.actions;
+      actions?.["closePause"]?.();
+      actions?.["buildFortification"]?.("fort-east-ramp");
+      actions?.["setPlayerPose"]?.(6, 56, 0.35, -0.05);
+      actions?.["spawnExplosion"]?.(9, 64, 9);
+      actions?.["spawnExplosion"]?.(12, 65, 9);
+      actions?.["spawnExplosion"]?.(10.5, 68, 9);
+      for (let i = 0; i < 6; i += 1) {
+        actions?.["stepFrame"]?.(0.06);
+      }
+    });
+    await waitForAnimationFrames(page, 3);
+    const perfStats = await page.evaluate(() => {
+      const stats = window.__GAME_DEBUG__?.getActive()?.actions?.["getRenderStats"]?.() as
+        | {
+            readonly loadedModels?: number;
+            readonly totalModels?: number;
+            readonly activeLights?: number;
+            readonly explosionFireInstances?: number;
+            readonly explosionSmokeInstances?: number;
+          }
+        | undefined;
+      return stats ?? null;
+    });
+    expect(perfStats).not.toBeNull();
+    expect(perfStats?.loadedModels).toBe(36);
+    expect(perfStats?.totalModels).toBe(36);
+    expect(perfStats?.activeLights ?? 99).toBeLessThanOrEqual(4);
+    expect(perfStats?.explosionFireInstances ?? 0).toBeGreaterThan(0);
+    expect(perfStats?.explosionSmokeInstances ?? 0).toBeGreaterThan(0);
 
     // 8. Mission Victory overlay with S rank, Outpost Hub & Launcher buttons over Extraction Helipad
     await page.evaluate(() => {

@@ -570,7 +570,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     expect(initialState?.["mode"]).toBe("hub");
     expect(initialState?.["hubModal"]).toBe("none");
     expect(initialState?.["operationId"]).toBe("sludge-valley");
-    expect(initialState?.["totalModels"]).toBe(34);
+    expect(initialState?.["totalModels"]).toBe(36);
     expect(initialState?.["totalModels"]).toBe(TOXIC_MODEL_IDS.length);
     expect(initialState?.["modelsReady"]).toBe(true);
     expect(Number(initialState?.["activeLights"])).toBeLessThanOrEqual(4);
@@ -829,7 +829,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     await vi.waitFor(() => {
       expect(debug.getState()?.["modelsReady"]).toBe(true);
     });
-    expect(debug.getState()?.["loadedModels"]).toBe(34);
+    expect(debug.getState()?.["loadedModels"]).toBe(36);
     expect(debug.getState()?.["totalModels"]).toBe(TOXIC_MODEL_IDS.length);
 
     const active = debug.getActive();
@@ -1475,7 +1475,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     expect(debug.getState()?.["loading"]).toBe(false);
     expect(debug.getState()?.["loadingProgress"]).toBe(1);
     expect(debug.getState()?.["modelsReady"]).toBe(true);
-    expect(debug.getState()?.["loadedModels"]).toBe(34);
+    expect(debug.getState()?.["loadedModels"]).toBe(36);
     expect(debug.getState()?.["loadedModels"]).toBe(TOXIC_MODEL_IDS.length);
     expect(debug.getState()?.["mode"]).toBe("hub");
     expect(loadingOverlay?.classList.contains("visible")).toBe(false);
@@ -2489,9 +2489,9 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     // 4. Debug fireFlamethrower emits world-space flame puffs with zero cones
     actions?.["fireFlamethrower"]?.(10);
     expect(scene?.getMeshByName("vm-flame-cone")).toBeNull();
-    const activePuffs =
-      scene?.meshes.filter((m) => m.name.startsWith("vm-flame-puff-") && m.isEnabled()) ?? [];
-    expect(activePuffs.length).toBeGreaterThan(4);
+    const puffProto = scene?.getMeshByName("vm-flame-puff-proto") as Mesh | null;
+    expect(puffProto?.isEnabled()).toBe(true);
+    expect(puffProto?.thinInstanceCount ?? 0).toBeGreaterThan(4);
 
     // 5. Frozen debug mode: fireFlamethrower & stepFrame still advance visualDt cleanly (no dt=0 starvation)
     actions?.["resetRun"]?.();
@@ -2499,14 +2499,27 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     expect(debug.getState()?.["frozen"]).toBe(true);
 
     actions?.["fireFlamethrower"]?.(16);
-    const frozenPuffs =
-      scene?.meshes.filter((m) => m.name.startsWith("vm-flame-puff-") && m.isEnabled()) ?? [];
-    expect(frozenPuffs.length).toBeGreaterThan(8);
+    expect(puffProto?.isEnabled()).toBe(true);
+    const frozenPuffCount = puffProto?.thinInstanceCount ?? 0;
+    expect(frozenPuffCount).toBeGreaterThan(8);
     // World-space puffs actually travel & expand forward instead of stacking at age=0
-    const maxFrozenPuffScale = frozenPuffs.reduce((acc, m) => Math.max(acc, m.scaling.x), 0);
+    const frozenPuffMats = (puffProto?.thinInstanceGetWorldMatrices() ?? []).slice(
+      0,
+      frozenPuffCount,
+    );
+    const maxFrozenPuffScale = frozenPuffMats.reduce(
+      (acc, mat) => Math.max(acc, Math.hypot(mat.m[0] ?? 0, mat.m[1] ?? 0, mat.m[2] ?? 0)),
+      0,
+    );
     expect(maxFrozenPuffScale).toBeGreaterThan(0.45);
-    const zMin = frozenPuffs.reduce((acc, m) => Math.min(acc, m.position.z), Infinity);
-    const zMax = frozenPuffs.reduce((acc, m) => Math.max(acc, m.position.z), -Infinity);
+    const zMin = frozenPuffMats.reduce(
+      (acc, mat) => Math.min(acc, mat.m[14] ?? Infinity),
+      Infinity,
+    );
+    const zMax = frozenPuffMats.reduce(
+      (acc, mat) => Math.max(acc, mat.m[14] ?? -Infinity),
+      -Infinity,
+    );
     expect(zMax - zMin).toBeGreaterThan(1.2);
 
     // Frozen explosion light flash decays deterministically across stepFrame while staying frozen
@@ -2821,5 +2834,522 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
 
     scene.dispose();
     engine.dispose();
+  });
+
+  it("persists Pause settings (audioMuted, lookSensitivity, invertY), enforces left/right setting-row guard, scales look, and exposes Goon/Artillery/RenderStats debug actions", () => {
+    const { doc, container, rawContainer } = installDomHarness();
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+    const inputCtrl = createControllableInput();
+    const storage = createMemoryStorage();
+
+    // Mount 1: open Pause and verify 7-row navigation + left/right guard
+    const engineRef1: { current: NullEngine | null } = { current: null };
+    const handle1 = mountSludgeSquad(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher,
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => {
+          const engine = new NullEngine();
+          engineRef1.current = engine;
+          return engine;
+        },
+        storage,
+        startInTitle: false,
+      },
+    );
+
+    const actions1 = debug.getActive()?.actions;
+    expect(debug.getState()?.["totalModels"]).toBe(36);
+    expect(debug.getState()?.["audioMuted"]).toBe(false);
+    expect(debug.getState()?.["lookSensitivity"]).toBe("medium");
+    expect(debug.getState()?.["invertY"]).toBe(false);
+
+    // Open Pause (focusIndex = 0: RESUME)
+    actions1?.["openPause"]?.();
+    expect(debug.getState()?.["isPaused"]).toBe(true);
+    expect(debug.getState()?.["focusIndex"]).toBe(0);
+
+    // left/right on non-setting buttons 0..3 MUST NOT change focus or mutate settings
+    for (let row = 0; row < 4; row += 1) {
+      expect(debug.getState()?.["focusIndex"]).toBe(row);
+      inputCtrl.setJustPressed({ right: true });
+      debug.invoke("stepFrame");
+      expect(debug.getState()?.["focusIndex"]).toBe(row);
+      expect(debug.getState()?.["audioMuted"]).toBe(false);
+      expect(debug.getState()?.["lookSensitivity"]).toBe("medium");
+      expect(debug.getState()?.["invertY"]).toBe(false);
+
+      inputCtrl.setJustPressed({ left: true });
+      debug.invoke("stepFrame");
+      expect(debug.getState()?.["focusIndex"]).toBe(row);
+
+      inputCtrl.setJustPressed({ down: true });
+      debug.invoke("stepFrame");
+    }
+
+    // Now at row 4 (AUDIO): right toggles audioMuted -> true and persists
+    expect(debug.getState()?.["focusIndex"]).toBe(4);
+    inputCtrl.setJustPressed({ right: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["audioMuted"]).toBe(true);
+    expect(loadProgress(storage).audioMuted).toBe(true);
+
+    // Move to row 5 (LOOK SENSITIVITY): right cycles medium -> high; left cycles high -> medium -> low -> high
+    inputCtrl.setJustPressed({ down: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["focusIndex"]).toBe(5);
+    inputCtrl.setJustPressed({ right: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["lookSensitivity"]).toBe("high");
+    expect(loadProgress(storage).lookSensitivity).toBe("high");
+
+    // Move to row 6 (INVERT Y): confirm toggles invertY -> true and persists
+    inputCtrl.setJustPressed({ down: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["focusIndex"]).toBe(6);
+    inputCtrl.setJustPressed({ confirm: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["invertY"]).toBe(true);
+    expect(loadProgress(storage).invertY).toBe(true);
+
+    // Down from row 6 wraps back to row 0; Up wraps back to row 6
+    inputCtrl.setJustPressed({ down: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["focusIndex"]).toBe(0);
+    inputCtrl.setJustPressed({ up: true });
+    debug.invoke("stepFrame");
+    expect(debug.getState()?.["focusIndex"]).toBe(6);
+
+    inputCtrl.setJustPressed({});
+    actions1?.["closePause"]?.();
+
+    // Verify new debug actions: spawnGoon, triggerBossArtillery, getRenderStats
+    const spawnedGoon = actions1?.["spawnGoon"]?.(4, -50) as
+      { id: number; x: number; z: number; hp: number } | undefined;
+    expect(spawnedGoon?.hp).toBe(420);
+
+    actions1?.["triggerBossArtillery"]?.(false);
+    expect((debug.getState()?.["boss"] as { telegraph: string } | null)?.telegraph).toBe(
+      "artillery",
+    );
+    actions1?.["triggerBossArtillery"]?.(true);
+    expect((debug.getState()?.["boss"] as { attackKind: string } | null)?.attackKind).toBe(
+      "artillery-recover",
+    );
+
+    const renderStats = actions1?.["getRenderStats"]?.() as
+      | {
+          totalModels: number;
+          loadedModels: number;
+          activeLights: number;
+          activeMeshes: number;
+          drawCalls: number;
+          explosionFireInstances: number;
+          explosionSmokeInstances: number;
+        }
+      | undefined;
+    expect(renderStats?.totalModels).toBe(36);
+    expect(renderStats?.activeLights).toBeLessThanOrEqual(4);
+    expect(typeof renderStats?.activeMeshes).toBe("number");
+    expect(typeof renderStats?.drawCalls).toBe("number");
+    expect(Number.isFinite(renderStats?.drawCalls)).toBe(true);
+    expect(renderStats?.drawCalls).toBeGreaterThanOrEqual(0);
+    expect(renderStats?.explosionFireInstances).toBe(0);
+    expect(renderStats?.explosionSmokeInstances).toBe(0);
+
+    // Verify SceneInstrumentation resets per-frame draw calls on each render instead of accumulating unboundedly
+    const engine1 = engineRef1.current;
+    const scene1 = engine1?.scenes[0];
+    expect(scene1).toBeDefined();
+    expect(scene1?.onBeforeAnimationsObservable.hasObservers()).toBe(true);
+    const drawCallsCounter = Reflect.get(engine1 as object, "_drawCalls") as
+      { addCount: (count: number, fetchResult: boolean) => void } | undefined;
+    expect(drawCallsCounter).toBeDefined();
+    scene1?.render();
+    drawCallsCounter?.addCount(42, false);
+    const frame1Stats = actions1?.["getRenderStats"]?.() as { drawCalls: number } | undefined;
+    expect(frame1Stats?.drawCalls).toBe(42);
+
+    // Rendering the next frame must invoke fetchNewFrame(), resetting drawCalls rather than summing to 59
+    scene1?.render();
+    drawCallsCounter?.addCount(17, false);
+    const frame2Stats = actions1?.["getRenderStats"]?.() as { drawCalls: number } | undefined;
+    expect(frame2Stats?.drawCalls).toBe(17);
+
+    // Multiple consecutive ticks + renders stay bounded per frame
+    for (let i = 0; i < 4; i += 1) {
+      debug.invoke("stepFrame");
+      scene1?.render();
+    }
+    const steadyStats = actions1?.["getRenderStats"]?.() as { drawCalls: number } | undefined;
+    expect(Number.isFinite(steadyStats?.drawCalls)).toBe(true);
+    expect(steadyStats?.drawCalls).toBeGreaterThanOrEqual(0);
+    expect(steadyStats?.drawCalls).toBeLessThan(42);
+
+    handle1.dispose();
+
+    // SceneInstrumentation detaches its observers cleanly and post-dispose getRenderStats() never throws
+    expect(scene1?.onBeforeAnimationsObservable.hasObservers()).toBe(false);
+    expect(scene1?.onAfterRenderObservable.hasObservers()).toBe(false);
+    const disposedStats = actions1?.["getRenderStats"]?.() as { drawCalls: number } | undefined;
+    expect(disposedStats?.drawCalls).toBe(0);
+
+    // Mount 2: re-hydrates persisted settings and verifies lookSensitivity + invertY scaling on mouse & stick
+    const handle2 = mountSludgeSquad(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher,
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => new NullEngine(),
+        storage,
+        startInTitle: false,
+      },
+    );
+
+    expect(debug.getState()?.["audioMuted"]).toBe(true);
+    expect(debug.getState()?.["lookSensitivity"]).toBe("high");
+    expect(debug.getState()?.["invertY"]).toBe(true);
+
+    const actions2 = debug.getActive()?.actions;
+    const canvasEl = rawContainer.findOne((el) => el.tagName === "CANVAS");
+    doc.pointerLockElement = canvasEl;
+    doc.dispatch("pointerlockchange");
+
+    // Measure mouse yaw/pitch delta with sensitivity="high", invertY=true
+    actions2?.["setPlayerPose"]?.(0, -68, 0, 0);
+    doc.dispatch("mousemove", { movementX: 100, movementY: 50 });
+    debug.invoke("stepFrame");
+    const highInvPlayer = debug.getState()?.["player"] as { yaw: number; pitch: number };
+
+    // Compare with sensitivity="low", invertY=false
+    actions2?.["setLookSensitivity"]?.("low");
+    actions2?.["setInvertY"]?.(false);
+    actions2?.["setAudioMuted"]?.(false);
+    expect(debug.getState()?.["audioMuted"]).toBe(false);
+    actions2?.["setPlayerPose"]?.(0, -68, 0, 0);
+    doc.dispatch("mousemove", { movementX: 100, movementY: 50 });
+    debug.invoke("stepFrame");
+    const lowNormPlayer = debug.getState()?.["player"] as { yaw: number; pitch: number };
+
+    expect(highInvPlayer.yaw).toBeGreaterThan(lowNormPlayer.yaw * 1.8);
+    expect(Math.sign(highInvPlayer.pitch)).toBe(-Math.sign(lowNormPlayer.pitch));
+
+    // Also verify gamepad right-stick look applies invertY and sensitivity
+    actions2?.["setInvertY"]?.(true);
+    actions2?.["setLookSensitivity"]?.("high");
+    actions2?.["setPlayerPose"]?.(0, -68, 0, 0);
+    inputCtrl.setAxes({ aimX: 0.5, aimY: 0.5 });
+    debug.invoke("stepFrame");
+    const stickHighInv = debug.getState()?.["player"] as { yaw: number; pitch: number };
+
+    actions2?.["setInvertY"]?.(false);
+    actions2?.["setLookSensitivity"]?.("low");
+    actions2?.["setPlayerPose"]?.(0, -68, 0, 0);
+    inputCtrl.setAxes({ aimX: 0.5, aimY: 0.5 });
+    debug.invoke("stepFrame");
+    const stickLowNorm = debug.getState()?.["player"] as { yaw: number; pitch: number };
+    inputCtrl.setAxes({});
+
+    expect(stickHighInv.yaw).toBeGreaterThan(stickLowNorm.yaw * 1.8);
+    expect(Math.sign(stickHighInv.pitch)).toBe(-Math.sign(stickLowNorm.pitch));
+
+    handle2.dispose();
+  });
+
+  it("caches transparent sort decal-name classification per material in a WeakMap while respecting live numeric flags", () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const camera = new UniversalCamera("sort-cache-cam", new Vector3(0, 2, 0), scene);
+    camera.computeWorldMatrix();
+
+    const decalMat = new StandardMaterial("acid-puddle-mat", scene);
+    decalMat.alphaMode = Constants.ALPHA_COMBINE;
+    decalMat.disableDepthWrite = true;
+
+    const smokeMat = new StandardMaterial("smoke-plume-cache-mat", scene);
+    smokeMat.alphaMode = Constants.ALPHA_COMBINE;
+    smokeMat.disableDepthWrite = true;
+
+    const decalNameSpy = vi.fn(() => "acid-puddle-mat");
+    const smokeNameSpy = vi.fn(() => "smoke-plume-cache-mat");
+    Object.defineProperty(decalMat, "name", { configurable: true, get: decalNameSpy });
+    Object.defineProperty(smokeMat, "name", { configurable: true, get: smokeNameSpy });
+
+    const makePlane = (name: string, z: number, mat: StandardMaterial) => {
+      const m = CreatePlane(name, { size: 1 }, scene);
+      m.position.set(0, 1, z);
+      m.material = mat;
+      m.computeWorldMatrix(true);
+      m.refreshBoundingInfo();
+      return m.subMeshes[0];
+    };
+
+    const decalNear = makePlane("decal-cache-near", 4, decalMat);
+    const smokeFar = makePlane("smoke-cache-far", 30, smokeMat);
+    const smokeNear = makePlane("smoke-cache-near", 8, smokeMat);
+    const list = [smokeNear, decalNear, smokeFar].filter(
+      (sm): sm is NonNullable<typeof sm> => sm !== undefined,
+    );
+    expect(list).toHaveLength(3);
+
+    const compare = createTransparentSubMeshComparator(camera);
+    for (let i = 0; i < 6; i += 1) {
+      list.reverse();
+      list.sort(compare);
+    }
+
+    expect(list.map((sm) => sm.getMesh().name)).toEqual([
+      "decal-cache-near",
+      "smoke-cache-far",
+      "smoke-cache-near",
+    ]);
+    // Name classification is cached in WeakMap so mat.name is inspected at most once per material lifetime
+    expect(decalNameSpy).toHaveBeenCalledTimes(1);
+    expect(smokeNameSpy).toHaveBeenCalledTimes(1);
+
+    // Live numeric flag mutations (ALPHA_ADD / disableDepthWrite / zOffset) take immediate effect
+    decalMat.alphaMode = Constants.ALPHA_ADD;
+    list.sort(compare);
+    expect(list.map((sm) => sm.getMesh().name)).toEqual([
+      "smoke-cache-far",
+      "smoke-cache-near",
+      "decal-cache-near",
+    ]);
+    expect(decalNameSpy).toHaveBeenCalledTimes(1);
+
+    decalMat.alphaMode = Constants.ALPHA_COMBINE;
+    decalMat.disableDepthWrite = false;
+    smokeMat.zOffset = -1;
+    list.sort(compare);
+    expect(list.map((sm) => sm.getMesh().name)).toEqual([
+      "smoke-cache-far",
+      "smoke-cache-near",
+      "decal-cache-near",
+    ]);
+    expect(smokeNameSpy).toHaveBeenCalledTimes(1);
+
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("uses walkable support height in getPlayerGroundY for landing impulses and headbob on elevated props", () => {
+    const { container } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+    const landedImpulses: number[] = [];
+
+    const origVmSync = Object.getOwnPropertyDescriptor(ToxicViewmodelRenderer.prototype, "sync")
+      ?.value as (
+      this: ToxicViewmodelRenderer,
+      ...args: Parameters<ToxicViewmodelRenderer["sync"]>
+    ) => void;
+    const vmSyncSpy = vi
+      .spyOn(ToxicViewmodelRenderer.prototype, "sync")
+      .mockImplementation(function (this: ToxicViewmodelRenderer, sim, dtSec, motion) {
+        if (motion) {
+          landedImpulses.push(motion.landedImpulse);
+        }
+        origVmSync.call(this, sim, dtSec, motion);
+      });
+
+    try {
+      const handle = mountSludgeSquad(
+        container,
+        {
+          input: inputCtrl.reader,
+          pollInput: () => inputCtrl.reader.getSnapshot(),
+          returnToLauncher: vi.fn(),
+          debug,
+          getAudioContext: () => null,
+        },
+        {
+          engineFactory: () => new NullEngine(),
+          storage: createMemoryStorage(),
+          startInTitle: true,
+        },
+      );
+
+      const actions = debug.getActive()?.actions;
+      // Clear 1-frame post-transition guard
+      debug.invoke("stepFrame");
+
+      // Position player immediately south of walkable hub-ammo-bench (x in [-10.75, -8.25], z in [-71.96, -71.04], height 0.99m)
+      actions?.["setPlayerPose"]?.(-9.5, -72.8, 0, 0);
+      const baseTerrainY = sampleTerrainHeight(-9.5, -71.5);
+      landedImpulses.length = 0;
+
+      // Jump forward onto top of hub-ammo-bench
+      inputCtrl.setAxes({ moveY: -1 });
+      inputCtrl.setJustPressed({ confirm: true });
+      actions?.["stepFrame"]?.(1 / 60);
+      inputCtrl.setJustPressed({});
+
+      let landedOnBench = false;
+      for (let i = 0; i < 45; i += 1) {
+        const st = debug.getState()?.["player"] as { x: number; y: number; z: number };
+        // Stop pushing forward once horizontally centered on the bench so we land cleanly atop it
+        if (st.z >= -71.55) {
+          inputCtrl.setAxes({ moveY: 0 });
+        }
+        actions?.["stepFrame"]?.(1 / 60);
+        const after = debug.getState()?.["player"] as { x: number; y: number; z: number };
+        if (after.z >= -71.96 && after.z <= -71.04 && after.y > baseTerrainY + 0.85) {
+          landedOnBench = true;
+        }
+      }
+      inputCtrl.setAxes({});
+
+      const benchPlayer = debug.getState()?.["player"] as { x: number; y: number; z: number };
+      expect(landedOnBench).toBe(true);
+      expect(benchPlayer.y).toBeGreaterThan(baseTerrainY + 0.85);
+      // Touching down atop the walkable prop emits a real landing viewmodel impulse
+      expect(Math.max(0, ...landedImpulses)).toBeGreaterThan(0.2);
+
+      // Walk laterally along the top of the bench: headbob must be active and zero spurious landing impulses fire
+      landedImpulses.length = 0;
+      const bobOffsets: number[] = [];
+      inputCtrl.setAxes({ moveX: 0.35 });
+      for (let i = 0; i < 20; i += 1) {
+        actions?.["stepFrame"]?.(1 / 60);
+        const p = debug.getState()?.["player"] as { y: number };
+        const cam = debug.getState()?.["camera"] as { y: number };
+        if (p.y > baseTerrainY + 0.85) {
+          bobOffsets.push(cam.y - (p.y + PLAYER_EYE_HEIGHT));
+        }
+      }
+      inputCtrl.setAxes({});
+
+      expect(bobOffsets.length).toBeGreaterThan(10);
+      const bobRange = Math.max(...bobOffsets) - Math.min(...bobOffsets);
+      expect(bobRange).toBeGreaterThan(0.015);
+      expect(Math.max(0, ...landedImpulses)).toBe(0);
+
+      handle.dispose();
+    } finally {
+      vmSyncSpy.mockRestore();
+    }
+  });
+
+  it("keeps loading error overlay active if progressive startup fails before world/entity init, and gracefully recovers after Stage 2", async () => {
+    const { container, rawContainer } = installDomHarness();
+    const debug = new DebugRegistry();
+    const returnToLauncher = vi.fn();
+    const inputCtrl = createControllableInput();
+    const { loader } = createMockModelLoader();
+
+    const makeYielder = () => {
+      const queue: (() => void)[] = [];
+      const yieldFrame = (): Promise<void> =>
+        new Promise<void>((resolve) => {
+          queue.push(resolve);
+        });
+      const drain = async (untilDone: () => boolean, maxSteps = 160): Promise<void> => {
+        for (let i = 0; i < maxSteps && !untilDone(); i += 1) {
+          queue.shift()?.();
+          await Promise.resolve();
+          await Promise.resolve();
+          await Promise.resolve();
+        }
+      };
+      return { yieldFrame, drain };
+    };
+
+    // Case 1: Stage 2 buildWithTextures throws -> must NOT reveal an unbuilt void
+    const buildFailSpy = vi
+      .spyOn(ToxicWorldRenderer.prototype, "buildWithTextures")
+      .mockImplementationOnce(() => {
+        throw new Error("Simulated WebGL OOM during terrain build");
+      });
+
+    const yielder1 = makeYielder();
+    try {
+      const handle1 = mountSludgeSquad(
+        container,
+        {
+          input: inputCtrl.reader,
+          pollInput: () => inputCtrl.reader.getSnapshot(),
+          returnToLauncher,
+          debug,
+          getAudioContext: () => null,
+        },
+        {
+          engineFactory: () => new NullEngine(),
+          modelLoader: loader,
+          storage: createMemoryStorage(),
+          startInTitle: true,
+          progressiveLoading: true,
+          yieldFrame: yielder1.yieldFrame,
+        },
+      );
+
+      const loadingOverlay = rawContainer.findOne((el) => el.dataset["overlay"] === "loading");
+      await yielder1.drain(() => loadingOverlay?.textContent.includes("STARTUP FAILED") === true);
+
+      expect(debug.getState()?.["loading"]).toBe(true);
+      expect(debug.getState()?.["loadingProgress"]).toBe(0);
+      expect(loadingOverlay?.classList.contains("visible")).toBe(true);
+      expect(loadingOverlay?.textContent).toContain("STARTUP FAILED");
+
+      // Pressing cancel (B / Esc) exits cleanly back to the launcher
+      inputCtrl.setJustPressed({ cancel: true });
+      debug.invoke("stepFrame");
+      inputCtrl.setJustPressed({});
+      expect(returnToLauncher).toHaveBeenCalledOnce();
+
+      handle1.dispose();
+    } finally {
+      buildFailSpy.mockRestore();
+    }
+
+    // Case 2: Stage 4 rebuildHeroModels throws AFTER Stage 2 world + base rigs succeeded -> reveals built scene
+    const rebuildFailSpy = vi
+      .spyOn(ToxicEntitiesRenderer.prototype, "rebuildHeroModels")
+      .mockImplementationOnce(() => {
+        throw new Error("Simulated Stage 4 model staging error");
+      });
+
+    const yielder2 = makeYielder();
+    try {
+      const handle2 = mountSludgeSquad(
+        container,
+        {
+          input: inputCtrl.reader,
+          pollInput: () => inputCtrl.reader.getSnapshot(),
+          returnToLauncher: vi.fn(),
+          debug,
+          getAudioContext: () => null,
+        },
+        {
+          engineFactory: () => new NullEngine(),
+          modelLoader: loader,
+          storage: createMemoryStorage(),
+          startInTitle: true,
+          progressiveLoading: true,
+          yieldFrame: yielder2.yieldFrame,
+        },
+      );
+
+      await yielder2.drain(() => debug.getState()?.["loading"] === false);
+
+      expect(rebuildFailSpy).toHaveBeenCalledTimes(1);
+      expect(debug.getState()?.["loadingProgress"]).toBe(1);
+      expect(debug.getState()?.["loading"]).toBe(false);
+      expect(debug.getState()?.["mode"]).toBe("hub");
+      handle2.dispose();
+    } finally {
+      rebuildFailSpy.mockRestore();
+    }
   });
 });

@@ -5,6 +5,8 @@ import { Constants } from "@babylonjs/core/Engines/constants";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
 import { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
+import { BaseTexture } from "@babylonjs/core/Materials/Textures/baseTexture";
+import { Color3 } from "@babylonjs/core/Maths/math.color";
 import { Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
@@ -22,7 +24,7 @@ import { SludgeSquadSimulation } from "./simulation.ts";
 import type { SimInputFrame } from "./types.ts";
 import { ToxicViewmodelRenderer } from "./viewmodels.ts";
 import { ToxicWorldRenderer } from "./worldBuilder.ts";
-import { MARSH_WATER_LEVEL_Y, sampleTerrainHeight } from "./worldData.ts";
+import { MARSH_WATER_LEVEL_Y, sampleTerrainHeight, sampleTerrainNormal } from "./worldData.ts";
 
 const NEUTRAL_INPUT: SimInputFrame = {
   moveX: 0,
@@ -84,6 +86,7 @@ function createMockAssetLoader(
           return partNode;
         };
         if (isZombieModel) {
+          let headNode: TransformNode = rootNode;
           for (const part of [
             "BodyPivot",
             "Head",
@@ -96,7 +99,13 @@ function createMockAssetLoader(
             "NukerSac",
             "SpitterSac",
           ]) {
-            addNode(part);
+            const created = addNode(part);
+            if (part === "Head") {
+              headNode = created;
+            }
+          }
+          if (srcStr.includes("zombie-goon")) {
+            addNode("CrystalCrown", headNode);
           }
         }
         if (isMaverickModel) {
@@ -177,6 +186,7 @@ const EXPECTED_LIGHT_BUDGETS: Readonly<Record<CatalogModelId, number>> = {
   "zombie-sprinter": 2,
   "zombie-nuker": 2,
   "zombie-spitter": 2,
+  "zombie-goon": 2,
   "winch-pylon": 2,
   "dead-pine": 2,
   "explosive-barrel": 2,
@@ -194,6 +204,7 @@ const EXPECTED_LIGHT_BUDGETS: Readonly<Record<CatalogModelId, number>> = {
   "fort-shock-coil": 2,
   "fort-auto-turret": 2,
   "fort-barbed-wire": 2,
+  "fort-floodlight": 2,
   "jersey-barrier": 2,
   "sludge-nest-crater": 2,
   "mossy-boulder": 2,
@@ -206,8 +217,8 @@ describe("ToxicModelCatalog", () => {
     const scene = new Scene(engine);
     const catalog = new ToxicModelCatalog(scene);
 
-    expect(TOXIC_MODEL_IDS).toHaveLength(34);
-    expect(catalog.getTotalModelCount()).toBe(34);
+    expect(TOXIC_MODEL_IDS).toHaveLength(36);
+    expect(catalog.getTotalModelCount()).toBe(36);
     expect(catalog.areModelsReady()).toBe(true);
     expect(catalog.getLoadedModelCount()).toBe(0);
 
@@ -217,6 +228,7 @@ describe("ToxicModelCatalog", () => {
       "zombie-sprinter",
       "zombie-nuker",
       "zombie-spitter",
+      "zombie-goon",
       "explosive-barrel",
       "supply-crate",
       "tendril-arch",
@@ -229,6 +241,7 @@ describe("ToxicModelCatalog", () => {
       "fort-shock-coil",
       "fort-auto-turret",
       "fort-barbed-wire",
+      "fort-floodlight",
       "maverick-hmg-turret",
       "class-locker",
       "jersey-barrier",
@@ -256,7 +269,7 @@ describe("ToxicModelCatalog", () => {
     engine.dispose();
   });
 
-  it("loads all 34 models with a mock loader, converts horde/prop PBR to frozen 2-light StandardMaterial, keeps hero PBR at 4 lights, and instantiates cleanly", async () => {
+  it("loads all 36 models with a mock loader, converts horde/prop PBR to frozen 2-light StandardMaterial, keeps hero PBR at 4 lights, and instantiates cleanly", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const onAllLoaded = vi.fn();
@@ -269,17 +282,19 @@ describe("ToxicModelCatalog", () => {
       expect(catalog.areModelsReady()).toBe(true);
     });
 
-    expect(catalog.getLoadedModelCount()).toBe(34);
+    expect(catalog.getLoadedModelCount()).toBe(36);
     expect(onAllLoaded).toHaveBeenCalledOnce();
     expect(HORDE_AND_PROP_IDS.has("frag-grenade")).toBe(false);
     expect(HORDE_AND_PROP_IDS.has("maverick-hmg-turret")).toBe(false);
     expect(HORDE_AND_PROP_IDS.has("extraction-chopper")).toBe(false);
     expect(HORDE_AND_PROP_IDS.has("class-locker")).toBe(false);
     for (const id of [
+      "zombie-goon",
       "helipad-flare",
       "fort-shock-coil",
       "fort-auto-turret",
       "fort-barbed-wire",
+      "fort-floodlight",
       "jersey-barrier",
       "sludge-nest-crater",
       "mossy-boulder",
@@ -879,7 +894,7 @@ describe("ToxicModelCatalog", () => {
     }
 
     // 2. Load .glb models and swap Maverick: fallbacks disposed, .glb front pivots negate steerAngle & wheels keep +spin
-    await catalog.loadProgressive({ batchSize: 34 });
+    await catalog.loadProgressive({ batchSize: 36 });
     entities.rebuildHeroModels();
 
     expect(scene.getTransformNodeByName("fb-mav-wheel-fl-pivot")).toBeNull();
@@ -1152,14 +1167,14 @@ describe("ToxicModelCatalog", () => {
 
     expect(completed).toBe(true);
     expect(catalog.areModelsReady()).toBe(true);
-    expect(catalog.getLoadedModelCount()).toBe(34);
+    expect(catalog.getLoadedModelCount()).toBe(36);
     expect(onAllLoaded).toHaveBeenCalledOnce();
     expect(HORDE_AND_PROP_IDS.has("frag-grenade")).toBe(false);
-    expect(progressLog).toHaveLength(34);
+    expect(progressLog).toHaveLength(36);
     expect(progressLog[0]?.loaded).toBe(1);
-    expect(progressLog[33]?.loaded).toBe(34);
-    expect(progressLog.every((p) => p.total === 34)).toBe(true);
-    // 34 models in batches of 3 -> 12 batches -> 11 inter-batch yields
+    expect(progressLog[35]?.loaded).toBe(36);
+    expect(progressLog.every((p) => p.total === 36)).toBe(true);
+    // 36 models in batches of 3 -> 12 full batches -> 11 inter-batch yields
     expect(yieldFrame).toHaveBeenCalledTimes(11);
 
     catalog.dispose();
@@ -1258,9 +1273,10 @@ describe("ToxicModelCatalog", () => {
 
     entities.buildZombieModelPoolForKind("nuker");
     entities.buildZombieModelPoolForKind("spitter");
+    entities.buildZombieModelPoolForKind("goon");
     entities.finalizeZombieModelPools();
 
-    // Verify right-sized zombie pool capacities (22 + 16 + 10 + 12 = 60) and fallback disposal
+    // Verify right-sized zombie pool capacities (22 + 16 + 10 + 12 + 4 = 64) and fallback disposal
     expect(scene.getTransformNodeByName("zombie-slot-0")).toBeNull();
     expect(scene.getTransformNodeByName("glb-zombie-roamer-21_root")).not.toBeNull();
     expect(scene.getTransformNodeByName("glb-zombie-roamer-22_root")).toBeNull();
@@ -1270,6 +1286,8 @@ describe("ToxicModelCatalog", () => {
     expect(scene.getTransformNodeByName("glb-zombie-nuker-10_root")).toBeNull();
     expect(scene.getTransformNodeByName("glb-zombie-spitter-11_root")).not.toBeNull();
     expect(scene.getTransformNodeByName("glb-zombie-spitter-12_root")).toBeNull();
+    expect(scene.getTransformNodeByName("glb-zombie-goon-3_root")).not.toBeNull();
+    expect(scene.getTransformNodeByName("glb-zombie-goon-4_root")).toBeNull();
 
     // Settled corpse bone-skip optimization: motionless settled corpse skips redundant transform writes
     sim.startMission("operator");
@@ -1427,12 +1445,19 @@ describe("ToxicModelCatalog", () => {
     });
     entities.sync(sim, 1 / 60);
     expect(scene.getTransformNodeByName("explosion-slot-0")?.isEnabled()).toBe(true);
-    expect(scene.getMeshByName("explosion-fire-0-5")?.isEnabled()).toBe(true);
-    expect(scene.getMeshByName("explosion-smoke-0-4")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("explosion-fire-0-0")).toBeNull();
+    expect(scene.getMeshByName("explosion-smoke-0-0")).toBeNull();
+    const expFireBatch = scene.getMeshByName("explosion-fire-proto") as Mesh | null;
+    const expSmokeBatch = scene.getMeshByName("explosion-smoke-proto") as Mesh | null;
+    expect(expFireBatch?.isEnabled()).toBe(true);
+    expect(expFireBatch?.thinInstanceCount).toBe(6);
+    expect(expSmokeBatch?.isEnabled()).toBe(true);
+    expect(expSmokeBatch?.thinInstanceCount).toBe(5);
+    expect(entities.getExplosionBatchCounts()).toEqual({ fire: 6, smoke: 5 });
     expect(scene.getMeshByName("explosion-spark-0-11")?.isEnabled()).toBe(true);
     expect(scene.getMeshByName("blast-scorch-0")?.isEnabled()).toBe(true);
 
-    // World revision reset parks all instanced decals, scorch marks & projectiles cleanly
+    // World revision reset parks all instanced decals, scorch marks, ThinInstance explosion batches & projectiles cleanly
     sim.worldRevision += 1;
     sim.bloodDecals.length = 0;
     sim.projectiles.length = 0;
@@ -1446,6 +1471,11 @@ describe("ToxicModelCatalog", () => {
     expect(scene.getTransformNodeByName("glb-frag-grenade-0_root")).not.toBeNull();
     expect(fireballSlot?.isEnabled()).toBe(false);
     expect(acidSlot?.isEnabled()).toBe(false);
+    expect(expFireBatch?.isEnabled()).toBe(false);
+    expect(expFireBatch?.thinInstanceCount).toBe(0);
+    expect(expSmokeBatch?.isEnabled()).toBe(false);
+    expect(expSmokeBatch?.thinInstanceCount).toBe(0);
+    expect(entities.getExplosionBatchCounts()).toEqual({ fire: 0, smoke: 0 });
     expect(scene.getMeshByName("blast-scorch-0")?.isEnabled()).toBe(false);
 
     // Leak-free dispose
@@ -1480,7 +1510,7 @@ describe("ToxicModelCatalog", () => {
     });
     const entities = new ToxicEntitiesRenderer(scene, catalog);
 
-    await catalog.loadProgressive({ batchSize: 34 });
+    await catalog.loadProgressive({ batchSize: 36 });
     entities.rebuildFromModels();
 
     // Activate shader warmup: 1 representative slot of each zombie archetype, boss, drone, tracer, explosion, mist, puddle
@@ -1557,7 +1587,7 @@ describe("ToxicModelCatalog", () => {
       shadowCasterRegistrar: mockRegistrar,
     });
 
-    await catalog.loadProgressive({ batchSize: 34 });
+    await catalog.loadProgressive({ batchSize: 36 });
     entities.rebuildFromModels();
 
     // Zero zombies, drone, or range targets registered as shadow casters (only Maverick, Boss, Fortifications)
@@ -1618,7 +1648,7 @@ describe("ToxicModelCatalog", () => {
       },
     });
 
-    await catalog.loadProgressive({ batchSize: 34 });
+    await catalog.loadProgressive({ batchSize: 36 });
     entities.rebuildFromModels();
 
     // 1. Maverick roof HMG flash is a multi-plane TransformNode rig (ZERO CreateSphere yellow balls, excluded from shadow casters)
@@ -1830,7 +1860,7 @@ describe("ToxicModelCatalog", () => {
     });
     const entities = new ToxicEntitiesRenderer(scene, catalog);
 
-    await catalog.loadProgressive({ batchSize: 34 });
+    await catalog.loadProgressive({ batchSize: 36 });
     entities.rebuildFromModels();
 
     // 1. Warmup stages all new E1 VFX rigs & pools, then cleanly disables them
@@ -1968,7 +1998,10 @@ describe("ToxicModelCatalog", () => {
     entities.sync(sim, 1 / 60);
 
     expect(scene.getTransformNodeByName("medic-heal-dome-root")?.isEnabled()).toBe(true);
-    expect(scene.getMeshByName("explosion-smoke-0-0")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("explosion-smoke-0-0")).toBeNull();
+    expect((scene.getMeshByName("explosion-smoke-proto") as Mesh | null)?.thinInstanceCount).toBe(
+      0,
+    );
     expect(scene.getMeshByName("explosion-lightning-1-0")?.isEnabled()).toBe(true);
     expect(scene.getTransformNodeByName("defender-barricade-root")?.isEnabled()).toBe(true);
     expect(scene.getMeshByName("barricade-arc-0")).not.toBeNull();
@@ -2392,8 +2425,8 @@ describe("ToxicModelCatalog", () => {
     expect(rangeSpark0?.getTotalVertices()).toBe(12); // 3 crossed quads starburst (non-sphere!)
     expect(rangeSparkMat0?.alphaMode).toBe(Constants.ALPHA_ADD);
 
-    // 2. Load all 34 models & swap hero/fortification rigs
-    await catalog.loadProgressive({ batchSize: 34 });
+    // 2. Load all 36 models & swap hero/fortification rigs
+    await catalog.loadProgressive({ batchSize: 36 });
     entities.rebuildHeroModels();
 
     // Maverick Roof HMG Turret (.glb): fallbacks disposed, TurretPitch & BarrelL/R bound
@@ -2528,5 +2561,761 @@ describe("ToxicModelCatalog", () => {
     camera.dispose();
     scene.dispose();
     engine.dispose();
+  });
+
+  it("batches explosion fire & smoke puffs into 2 zero-alloc ThinInstance crossed-quad meshes (scaling on triple blasts, resetting to 0 on idle/worldRevision, and disposing cleanly)", () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const camera = new UniversalCamera("exp-batch-cam", new Vector3(0, 2, -60), scene);
+    scene.activeCamera = camera;
+    const sim = new SludgeSquadSimulation("strike");
+    const catalog = new ToxicModelCatalog(scene, { autoLoad: false });
+    const entities = new ToxicEntitiesRenderer(scene, catalog);
+
+    // Zero individual legacy explosion-fire-* or explosion-smoke-* planes exist
+    expect(scene.getMeshByName("explosion-fire-0-0")).toBeNull();
+    expect(scene.getMeshByName("explosion-smoke-0-0")).toBeNull();
+
+    const fireBatch = scene.getMeshByName("explosion-fire-proto") as Mesh | null;
+    const smokeBatch = scene.getMeshByName("explosion-smoke-proto") as Mesh | null;
+    const fireMat = scene.getMaterialByName("explosion-fire-batch-mat") as StandardMaterial | null;
+    const smokeMat = scene.getMaterialByName(
+      "explosion-smoke-batch-mat",
+    ) as StandardMaterial | null;
+    expect(fireBatch).not.toBeNull();
+    expect(smokeBatch).not.toBeNull();
+    expect(fireBatch?.billboardMode).toBe(AbstractMesh.BILLBOARDMODE_NONE);
+    expect(smokeBatch?.billboardMode).toBe(AbstractMesh.BILLBOARDMODE_NONE);
+    expect(fireBatch?.getTotalVertices()).toBe(12); // 3 crossed quads
+    expect(smokeBatch?.getTotalVertices()).toBe(12); // 3 crossed quads
+    expect(fireBatch?.useVertexColors).toBe(true);
+    expect(smokeBatch?.useVertexColors).toBe(true);
+    expect(fireBatch?.isEnabled()).toBe(false);
+    expect(smokeBatch?.isEnabled()).toBe(false);
+    expect(fireMat?.disableLighting).toBe(true);
+    expect(fireMat?.maxSimultaneousLights).toBe(0);
+    expect(fireMat?.alphaMode).toBe(Constants.ALPHA_ADD);
+    expect(fireMat?.isFrozen).toBe(true);
+    expect(smokeMat?.disableLighting).toBe(true);
+    expect(smokeMat?.maxSimultaneousLights).toBe(0);
+    expect(smokeMat?.alphaMode).toBe(Constants.ALPHA_COMBINE);
+    expect(smokeMat?.isFrozen).toBe(true);
+    expect(entities.getExplosionBatchCounts()).toEqual({ fire: 0, smoke: 0 });
+
+    // Triple simultaneous chain blasts -> 18 fire instances + 15 smoke instances across only 2 batched draw calls!
+    sim.startMission("strike");
+    sim.explosions.push(
+      {
+        id: 501,
+        x: -4,
+        y: 1.0,
+        z: -42,
+        radius: 7.5,
+        colorHex: "#FF7A14",
+        ttlSec: 1.15,
+        maxTtlSec: 1.55,
+      },
+      {
+        id: 502,
+        x: 0,
+        y: 1.0,
+        z: -40,
+        radius: 8.5,
+        colorHex: "#FF4A1C",
+        ttlSec: 1.1,
+        maxTtlSec: 1.55,
+      },
+      {
+        id: 503,
+        x: 4,
+        y: 1.0,
+        z: -38,
+        radius: 7.0,
+        colorHex: "#FF8824",
+        ttlSec: 1.05,
+        maxTtlSec: 1.55,
+      },
+    );
+    entities.sync(sim, 1 / 60);
+    expect(fireBatch?.isEnabled()).toBe(true);
+    expect(fireBatch?.thinInstanceCount).toBe(18);
+    expect(smokeBatch?.isEnabled()).toBe(true);
+    expect(smokeBatch?.thinInstanceCount).toBe(15);
+    expect(entities.getExplosionBatchCounts()).toEqual({ fire: 18, smoke: 15 });
+
+    // Idle (0 explosions) cleanly drops both batch counts back to 0 and disables meshes
+    sim.explosions.length = 0;
+    entities.sync(sim, 1 / 60);
+    expect(fireBatch?.isEnabled()).toBe(false);
+    expect(fireBatch?.thinInstanceCount).toBe(0);
+    expect(smokeBatch?.isEnabled()).toBe(false);
+    expect(smokeBatch?.thinInstanceCount).toBe(0);
+    expect(entities.getExplosionBatchCounts()).toEqual({ fire: 0, smoke: 0 });
+
+    // Shader warmup stages 1 fire + 1 smoke ThinInstance and tears back down to 0
+    entities.setShaderWarmupActive(true);
+    expect(fireBatch?.isEnabled()).toBe(true);
+    expect(fireBatch?.thinInstanceCount).toBe(1);
+    expect(smokeBatch?.isEnabled()).toBe(true);
+    expect(smokeBatch?.thinInstanceCount).toBe(1);
+    entities.setShaderWarmupActive(false);
+    expect(fireBatch?.isEnabled()).toBe(false);
+    expect(fireBatch?.thinInstanceCount).toBe(0);
+    expect(smokeBatch?.isEnabled()).toBe(false);
+    expect(smokeBatch?.thinInstanceCount).toBe(0);
+
+    // worldRevision reset clears active explosion batches cleanly
+    sim.explosions.push({
+      id: 504,
+      x: 0,
+      y: 1.0,
+      z: -42,
+      radius: 8.0,
+      colorHex: "#FF7A14",
+      ttlSec: 1.15,
+      maxTtlSec: 1.55,
+    });
+    entities.sync(sim, 1 / 60);
+    expect(entities.getExplosionBatchCounts()).toEqual({ fire: 6, smoke: 5 });
+    sim.worldRevision += 1;
+    sim.explosions.length = 0;
+    entities.sync(sim, 1 / 60);
+    expect(entities.getExplosionBatchCounts()).toEqual({ fire: 0, smoke: 0 });
+    expect(fireBatch?.isEnabled()).toBe(false);
+    expect(smokeBatch?.isEnabled()).toBe(false);
+
+    // Zero-leak disposal
+    entities.dispose();
+    expect(scene.getMeshByName("explosion-fire-proto")).toBeNull();
+    expect(scene.getMeshByName("explosion-smoke-proto")).toBeNull();
+    expect(scene.getMaterialByName("explosion-fire-batch-mat")).toBeNull();
+    expect(scene.getMaterialByName("explosion-smoke-batch-mat")).toBeNull();
+
+    catalog.dispose();
+    camera.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("renders Goon crystal-brute rig (fallback & .glb), Slob Boss sludge-artillery VFX & heave posture, and 0-light Floodlight Generator volumetric beams with zero leaks", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const camera = new UniversalCamera("gp-render-cam", new Vector3(0, 2, -60), scene);
+    scene.activeCamera = camera;
+    const sim = new SludgeSquadSimulation("operator");
+    const catalog = new ToxicModelCatalog(scene, {
+      loader: createMockAssetLoader(),
+      autoLoad: false,
+    });
+    const entities = new ToxicEntitiesRenderer(scene, catalog);
+    const initialLightCount = scene.lights.length;
+
+    // 1. Goon fallback rig (before .glb load): scaled 1.34x with glowing crystal crown cap
+    sim.startMission("operator");
+    sim.enemies = [
+      {
+        id: 901,
+        kind: "goon",
+        x: 0,
+        y: sampleTerrainHeight(0, -48),
+        z: -48,
+        vx: 0,
+        vz: 0,
+        yaw: 0,
+        hp: 420,
+        maxHp: 420,
+        radius: 0.92,
+        height: 2.35,
+        attackCooldownSec: 0,
+        burnSec: 0,
+        hitFlashSec: 0,
+        walkPhase: 0.8,
+        ragdollSec: 0,
+        deathElapsedSec: 0,
+        deathDurationSec: 0.52,
+        deathStyle: "collapse",
+        deathFallDir: -1,
+        staggerSec: 0,
+        staggerPitch: 0,
+        staggerYaw: 0,
+        headPopped: false,
+        emergeSec: 0,
+        emergeDurationSec: 0,
+        attackAnimSec: 0,
+        dismemberMask: 0,
+        bossAttackKind: "goon-slam-windup",
+        bossAttackTimerSec: 0.2,
+        bossChargeDirX: 0,
+        bossChargeDirZ: 1,
+        alive: true,
+      },
+    ];
+    entities.sync(sim, 1 / 60);
+    expect(scene.getTransformNodeByName("zombie-slot-0")?.scaling.y).toBeCloseTo(1.34, 2);
+    expect(scene.getMeshByName("zombie-goon-crown-0")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("goon-slam-ring-0")?.isEnabled()).toBe(true);
+
+    // 2. Load all 36 models and hot-swap Goon + Floodlight Generator rigs
+    await catalog.loadProgressive({ batchSize: 36 });
+    entities.rebuildFromModels();
+
+    // Goon .glb rig: CrystalCrown bound, arms raised overhead on goon-slam-windup, slam lunge on goon-slam-recover
+    entities.sync(sim, 1 / 60);
+    const goonRoot = scene.getTransformNodeByName("glb-zombie-goon-0_root");
+    const goonBody = scene.getTransformNodeByName("glb-zombie-goon-0_BodyPivot");
+    const goonCrown = scene.getTransformNodeByName("glb-zombie-goon-0_CrystalCrown");
+    const goonArmL = scene.getTransformNodeByName("glb-zombie-goon-0_ArmL");
+    const goonArmR = scene.getTransformNodeByName("glb-zombie-goon-0_ArmR");
+    expect(goonRoot?.isEnabled()).toBe(true);
+    expect(goonCrown).not.toBeNull();
+    expect(goonCrown?.scaling.x ?? 0).toBeGreaterThan(1.05);
+    expect(goonArmL?.rotation.x ?? 0).toBeLessThan(-1.5);
+    expect(goonArmR?.rotation.x ?? 0).toBeLessThan(-1.5);
+    expect(scene.getMeshByName("goon-slam-ring-0")?.isEnabled()).toBe(true);
+
+    const goonEnemy = sim.enemies[0];
+    if (goonEnemy) {
+      goonEnemy.bossAttackKind = "goon-slam-recover";
+      goonEnemy.bossAttackTimerSec = 0.5;
+    }
+    entities.sync(sim, 1 / 60);
+    expect(goonBody?.rotation.x ?? 0).toBeGreaterThan(0.5);
+    expect(scene.getMeshByName("goon-slam-ring-0")?.isEnabled()).toBe(true);
+
+    // 3. Slob Boss sludge-artillery projectile pool + artillery-windup/recover heave posture
+    sim.spawnSlobBossAt(0, 42);
+    const boss = sim.enemies.find((e) => e.kind === "slob-boss");
+    expect(boss).toBeDefined();
+    if (boss) {
+      boss.emergeSec = 0;
+      boss.bossAttackKind = "artillery-windup";
+      boss.bossAttackTimerSec = 0.25;
+    }
+    sim.projectiles.push(
+      {
+        id: 701,
+        kind: "sludge-artillery",
+        x: -2,
+        y: 6.5,
+        z: 36,
+        vx: -1.5,
+        vy: 3.2,
+        vz: -9.5,
+        ttlSec: 2.5,
+        fromPlayer: false,
+      },
+      {
+        id: 702,
+        kind: "sludge-artillery",
+        x: 0,
+        y: 7.2,
+        z: 35,
+        vx: 0,
+        vy: 3.4,
+        vz: -10.0,
+        ttlSec: 2.5,
+        fromPlayer: false,
+      },
+      {
+        id: 703,
+        kind: "sludge-artillery",
+        x: 2,
+        y: 6.5,
+        z: 36,
+        vx: 1.5,
+        vy: 3.2,
+        vz: -9.5,
+        ttlSec: 2.5,
+        fromPlayer: false,
+      },
+    );
+    entities.sync(sim, 1 / 60);
+
+    const bossPivot = scene.getTransformNodeByName("slob-boss-pivot");
+    expect(bossPivot?.rotation.x ?? 0).toBeLessThan(-0.3);
+    expect(bossPivot?.position.y ?? 0).toBeGreaterThan(0.15);
+
+    const artSlot0 = scene.getTransformNodeByName("proj-artillery-slot-0");
+    const artSlot2 = scene.getTransformNodeByName("proj-artillery-slot-2");
+    const artShellMat = scene.getMaterialByName(
+      "proj-artillery-shell-mat",
+    ) as StandardMaterial | null;
+    const artEmberMat = scene.getMaterialByName(
+      "proj-artillery-ember-mat",
+    ) as StandardMaterial | null;
+    expect(artSlot0?.isEnabled()).toBe(true);
+    expect(artSlot0?.position.y).toBeCloseTo(6.5, 2);
+    expect(artSlot2?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("proj-artillery-core-0")).not.toBeNull();
+    expect(scene.getMeshByName("proj-artillery-shell-0")).not.toBeNull();
+    expect(scene.getMeshByName("proj-artillery-fleck-0-0")?.isEnabled()).toBe(true);
+    expect(artShellMat?.disableLighting).toBe(true);
+    expect(artShellMat?.maxSimultaneousLights).toBe(0);
+    expect(artEmberMat?.disableLighting).toBe(true);
+    expect(artEmberMat?.maxSimultaneousLights).toBe(0);
+
+    if (boss) {
+      boss.bossAttackKind = "artillery-recover";
+      boss.bossAttackTimerSec = 0.6;
+    }
+    entities.sync(sim, 1 / 60);
+    expect(bossPivot?.rotation.x ?? 0).toBeGreaterThan(0.2);
+
+    // 4. Floodlight Generator Helipad fortification: fort-floodlight.glb + twin unlit volumetric cones + 12m ground ring + 0 extra Babylon lights!
+    const floodlightSlot = sim.fortifications.find((f) => f.kind === "floodlight-generator");
+    expect(floodlightSlot).toBeDefined();
+    if (floodlightSlot) {
+      expect(scene.getTransformNodeByName(`glb-fort-${floodlightSlot.id}_root`)?.parent?.name).toBe(
+        `fort-built-${floodlightSlot.id}`,
+      );
+      // Procedural fallbacks & fallback materials disposed after fort-floodlight.glb swap
+      expect(scene.getMeshByName(`fort-floodlight-gen-${floodlightSlot.id}`)).toBeNull();
+      expect(scene.getMeshByName(`fort-floodlight-mast-${floodlightSlot.id}`)).toBeNull();
+      expect(scene.getMaterialByName("fort-fb-floodlight-olive-mat")).toBeNull();
+      expect(scene.getMaterialByName("fort-fb-floodlight-steel-mat")).toBeNull();
+      expect(scene.getMaterialByName("fort-fb-floodlight-lens-mat")).toBeNull();
+
+      sim.triggerExtractionPhase();
+      floodlightSlot.built = true;
+      entities.sync(sim, 1 / 60);
+
+      const cone0 = scene.getMeshByName(`fort-floodlight-cone-${floodlightSlot.id}-0`);
+      const cone1 = scene.getMeshByName(`fort-floodlight-cone-${floodlightSlot.id}-1`);
+      const innerCone0 = scene.getMeshByName(`fort-floodlight-cone-inner-${floodlightSlot.id}-0`);
+      const innerCone1 = scene.getMeshByName(`fort-floodlight-cone-inner-${floodlightSlot.id}-1`);
+      const groundHalo = scene.getMeshByName(`fort-floodlight-ground-${floodlightSlot.id}`);
+      const coneMat = scene.getMaterialByName(
+        `fort-floodlight-cone-mat-${floodlightSlot.id}`,
+      ) as StandardMaterial | null;
+      const coneInnerMat = scene.getMaterialByName(
+        `fort-floodlight-cone-inner-mat-${floodlightSlot.id}`,
+      ) as StandardMaterial | null;
+      const groundMat = scene.getMaterialByName(
+        `fort-floodlight-ground-mat-${floodlightSlot.id}`,
+      ) as StandardMaterial | null;
+
+      expect(scene.getTransformNodeByName(`fort-built-${floodlightSlot.id}`)?.isEnabled()).toBe(
+        true,
+      );
+      expect(cone0).not.toBeNull();
+      expect(cone1).not.toBeNull();
+      expect(innerCone0).not.toBeNull();
+      expect(innerCone1).not.toBeNull();
+      expect(groundHalo).not.toBeNull();
+      expect(groundHalo?.isEnabled()).toBe(true);
+      // Ground pool is parented to unrotated entitiesRoot so terrain-normal quaternion is never double-rotated by slot.yaw
+      expect(groundHalo?.parent?.name).toBe("toxic-entities-root");
+      if (groundHalo) {
+        groundHalo.computeWorldMatrix(true);
+        const worldUp = Vector3.TransformNormal(Vector3.Up(), groundHalo.getWorldMatrix());
+        const expectedNormal = { x: 0, y: 1, z: 0 };
+        sampleTerrainNormal(floodlightSlot.x, floodlightSlot.z, expectedNormal);
+        expect(worldUp.x).toBeCloseTo(expectedNormal.x, 3);
+        expect(worldUp.y).toBeCloseTo(expectedNormal.y, 3);
+        expect(worldUp.z).toBeCloseTo(expectedNormal.z, 3);
+      }
+      expect(coneMat?.disableLighting).toBe(true);
+      expect(coneMat?.maxSimultaneousLights).toBe(0);
+      expect(coneMat?.alphaMode).toBe(Constants.ALPHA_ADD);
+      expect(coneMat?.alpha ?? 0).toBeGreaterThanOrEqual(0.22);
+      expect(coneInnerMat?.disableLighting).toBe(true);
+      expect(coneInnerMat?.maxSimultaneousLights).toBe(0);
+      expect(coneInnerMat?.alphaMode).toBe(Constants.ALPHA_ADD);
+      expect(coneInnerMat?.alpha ?? 0).toBeGreaterThanOrEqual(0.24);
+      expect(groundMat?.disableLighting).toBe(true);
+      expect(groundMat?.maxSimultaneousLights).toBe(0);
+      expect(groundMat?.alphaMode).toBe(Constants.ALPHA_ADD);
+      expect(groundMat?.alpha ?? 0).toBeGreaterThanOrEqual(0.27);
+      // Strictly ZERO Babylon lights added to the scene!
+      expect(scene.lights.length).toBe(initialLightCount);
+
+      // Returning to Hub hides the unparented ground pool cleanly
+      sim.enterHub();
+      entities.sync(sim, 1 / 60);
+      expect(groundHalo?.isEnabled()).toBe(false);
+    }
+
+    // 5. Zero-leak disposal
+    entities.dispose();
+    expect(scene.getTransformNodeByName("glb-zombie-goon-0_root")).toBeNull();
+    expect(scene.getMeshByName("goon-slam-ring-0")).toBeNull();
+    expect(scene.getTransformNodeByName("proj-artillery-slot-0")).toBeNull();
+    expect(scene.getMaterialByName("proj-artillery-shell-mat")).toBeNull();
+    if (floodlightSlot) {
+      expect(scene.getTransformNodeByName(`glb-fort-${floodlightSlot.id}_root`)).toBeNull();
+      expect(scene.getMeshByName(`fort-floodlight-cone-${floodlightSlot.id}-0`)).toBeNull();
+      expect(scene.getMeshByName(`fort-floodlight-cone-inner-${floodlightSlot.id}-0`)).toBeNull();
+      expect(scene.getMeshByName(`fort-floodlight-ground-${floodlightSlot.id}`)).toBeNull();
+    }
+
+    catalog.dispose();
+    camera.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("keeps goon-slam-ring-0 live for warmup and Goon slams after zombie .glb models load and fallbacks are disposed", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const camera = new UniversalCamera("goon-ring-cam", new Vector3(0, 2, -60), scene);
+    scene.activeCamera = camera;
+    const sim = new SludgeSquadSimulation("operator");
+    const catalog = new ToxicModelCatalog(scene, {
+      loader: createMockAssetLoader(),
+      autoLoad: false,
+    });
+    const entities = new ToxicEntitiesRenderer(scene, catalog);
+
+    // Load all 36 models & swap to .glb pools BEFORE any Goon slam occurs (triggers disposeZombieFallbacks())
+    await catalog.loadProgressive({ batchSize: 36 });
+    entities.rebuildFromModels();
+    expect(scene.getTransformNodeByName("zombie-slot-0")).toBeNull();
+
+    const slamRing = scene.getMeshByName("goon-slam-ring-0");
+    expect(slamRing).not.toBeNull();
+    expect(slamRing?.isEnabled()).toBe(false);
+
+    // Stage 5 shader warmup activates and then cleanly resets goon-slam-ring-0 even after fallback disposal
+    entities.setShaderWarmupActive(true);
+    expect(slamRing?.isEnabled()).toBe(true);
+    entities.setShaderWarmupActive(false);
+    expect(slamRing?.isEnabled()).toBe(false);
+
+    // Spawn an idle Goon after .glb swap -> ring stays disabled until slam windup
+    sim.startMission("operator");
+    sim.enemies = [
+      {
+        id: 951,
+        kind: "goon",
+        x: 6,
+        y: sampleTerrainHeight(6, -34),
+        z: -34,
+        vx: 0,
+        vz: 0,
+        yaw: 0,
+        hp: 420,
+        maxHp: 420,
+        radius: 0.92,
+        height: 2.35,
+        attackCooldownSec: 0,
+        burnSec: 0,
+        hitFlashSec: 0,
+        walkPhase: 0,
+        ragdollSec: 0,
+        deathElapsedSec: 0,
+        deathDurationSec: 0.52,
+        deathStyle: "collapse",
+        deathFallDir: -1,
+        staggerSec: 0,
+        staggerPitch: 0,
+        staggerYaw: 0,
+        headPopped: false,
+        emergeSec: 0,
+        emergeDurationSec: 0,
+        attackAnimSec: 0,
+        dismemberMask: 0,
+        bossAttackKind: "none",
+        bossAttackTimerSec: 0,
+        bossChargeDirX: 0,
+        bossChargeDirZ: 1,
+        alive: true,
+      },
+    ];
+    entities.sync(sim, 1 / 60);
+    expect(slamRing?.isEnabled()).toBe(false);
+
+    // Transition to goon-slam-windup -> goon-slam-ring-0 transitions false -> true at Goon coordinates
+    const goon = sim.enemies[0];
+    expect(goon).toBeDefined();
+    if (goon) {
+      goon.bossAttackKind = "goon-slam-windup";
+      goon.bossAttackTimerSec = 0.36;
+    }
+    entities.sync(sim, 1 / 60);
+    expect(slamRing?.isEnabled()).toBe(true);
+    expect(slamRing?.position.x).toBeCloseTo(6, 2);
+    expect(slamRing?.position.z).toBeCloseTo(-34, 2);
+
+    // Transition to goon-slam-recover -> shockwave stays enabled and expands
+    if (goon) {
+      goon.bossAttackKind = "goon-slam-recover";
+      goon.bossAttackTimerSec = 0.25;
+    }
+    entities.sync(sim, 1 / 60);
+    expect(slamRing?.isEnabled()).toBe(true);
+
+    // Return to idle -> ring disables cleanly
+    if (goon) {
+      goon.bossAttackKind = "none";
+      goon.bossAttackTimerSec = 0;
+    }
+    entities.sync(sim, 1 / 60);
+    expect(slamRing?.isEnabled()).toBe(false);
+
+    entities.dispose();
+    expect(scene.getMeshByName("goon-slam-ring-0")).toBeNull();
+    catalog.dispose();
+    camera.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("disposes orphaned PBR bump/metallic/ambient textures on horde/prop conversion while preserving active textures and setting maxSimultaneousLights=0 on unlit materials", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+
+    interface ContainerTexRecord {
+      readonly container: AssetContainer;
+      readonly albedoTex: BaseTexture;
+      readonly emissiveTex: BaseTexture;
+      readonly bumpTex: BaseTexture;
+      readonly metallicTex: BaseTexture;
+      readonly ambientTex: BaseTexture;
+      readonly sharedTex: BaseTexture;
+      readonly albedoDispose: ReturnType<typeof vi.spyOn>;
+      readonly emissiveDispose: ReturnType<typeof vi.spyOn>;
+      readonly bumpDispose: ReturnType<typeof vi.spyOn>;
+      readonly metallicDispose: ReturnType<typeof vi.spyOn>;
+      readonly ambientDispose: ReturnType<typeof vi.spyOn>;
+      readonly sharedDispose: ReturnType<typeof vi.spyOn>;
+    }
+
+    const recordsBySource = new Map<string, ContainerTexRecord>();
+    const mockLoader = vi.fn((source: string | ArrayBufferView, targetScene: Scene) => {
+      const srcStr = typeof source === "string" ? source : "buf";
+      const albedoTex = new BaseTexture(targetScene);
+      const emissiveTex = new BaseTexture(targetScene);
+      const bumpTex = new BaseTexture(targetScene);
+      const metallicTex = new BaseTexture(targetScene);
+      const ambientTex = new BaseTexture(targetScene);
+      const sharedTex = new BaseTexture(targetScene);
+
+      const albedoDispose = vi.spyOn(albedoTex, "dispose");
+      const emissiveDispose = vi.spyOn(emissiveTex, "dispose");
+      const bumpDispose = vi.spyOn(bumpTex, "dispose");
+      const metallicDispose = vi.spyOn(metallicTex, "dispose");
+      const ambientDispose = vi.spyOn(ambientTex, "dispose");
+      const sharedDispose = vi.spyOn(sharedTex, "dispose");
+
+      const pbrMat = new PBRMaterial("textured-pbr", targetScene);
+      pbrMat.albedoTexture = albedoTex;
+      pbrMat.emissiveTexture = emissiveTex;
+      pbrMat.bumpTexture = bumpTex;
+      pbrMat.metallicTexture = metallicTex;
+      pbrMat.ambientTexture = ambientTex;
+
+      const unlitPbrMat = new PBRMaterial("unlit-pbr", targetScene);
+      unlitPbrMat.unlit = true;
+      unlitPbrMat.albedoColor = Color3.FromHexString("#32FF88");
+      unlitPbrMat.bumpTexture = sharedTex;
+
+      const survivingStdMat = new StandardMaterial("surviving-std", targetScene);
+      survivingStdMat.diffuseTexture = sharedTex;
+
+      const mesh = new Mesh("textured-mesh", targetScene);
+      mesh.material = pbrMat;
+      const unlitMesh = new Mesh("unlit-mesh", targetScene);
+      unlitMesh.material = unlitPbrMat;
+      const stdMesh = new Mesh("std-mesh", targetScene);
+      stdMesh.material = survivingStdMat;
+
+      const container = {
+        materials: [pbrMat, unlitPbrMat, survivingStdMat],
+        meshes: [mesh, unlitMesh, stdMesh],
+        textures: [albedoTex, emissiveTex, bumpTex, metallicTex, ambientTex, sharedTex],
+        instantiateModelsToScene: () => ({
+          rootNodes: [],
+          animationGroups: [],
+          dispose: () => {},
+        }),
+        dispose: () => {
+          mesh.dispose();
+          unlitMesh.dispose();
+          stdMesh.dispose();
+          for (const mat of container.materials) {
+            mat.dispose(false, false);
+          }
+          for (const tex of container.textures) {
+            tex.dispose();
+          }
+        },
+      } as unknown as AssetContainer;
+
+      recordsBySource.set(srcStr, {
+        container,
+        albedoTex,
+        emissiveTex,
+        bumpTex,
+        metallicTex,
+        ambientTex,
+        sharedTex,
+        albedoDispose,
+        emissiveDispose,
+        bumpDispose,
+        metallicDispose,
+        ambientDispose,
+        sharedDispose,
+      });
+      return Promise.resolve(container);
+    });
+
+    const catalog = new ToxicModelCatalog(scene, { loader: mockLoader, autoLoad: false });
+    await catalog.loadProgressive({ batchSize: 36 });
+
+    const zombieSpec = catalog.getAssetSpec("zombie-roamer");
+    const zombieRec = zombieSpec ? recordsBySource.get(zombieSpec.url) : undefined;
+    expect(zombieRec).toBeDefined();
+    if (zombieRec) {
+      // Orphaned PBR maps are disposed immediately and removed from container.textures
+      expect(zombieRec.bumpDispose).toHaveBeenCalledOnce();
+      expect(zombieRec.metallicDispose).toHaveBeenCalledOnce();
+      expect(zombieRec.ambientDispose).toHaveBeenCalledOnce();
+
+      // Active diffuse/emissive maps and textures still referenced by surviving materials stay live
+      expect(zombieRec.albedoDispose).not.toHaveBeenCalled();
+      expect(zombieRec.emissiveDispose).not.toHaveBeenCalled();
+      expect(zombieRec.sharedDispose).not.toHaveBeenCalled();
+
+      expect(zombieRec.container.textures).toHaveLength(3);
+      expect(zombieRec.container.textures).toContain(zombieRec.albedoTex);
+      expect(zombieRec.container.textures).toContain(zombieRec.emissiveTex);
+      expect(zombieRec.container.textures).toContain(zombieRec.sharedTex);
+      expect(zombieRec.container.textures).not.toContain(zombieRec.bumpTex);
+      expect(zombieRec.container.textures).not.toContain(zombieRec.metallicTex);
+      expect(zombieRec.container.textures).not.toContain(zombieRec.ambientTex);
+
+      const convertedLit = zombieRec.container.materials[0] as StandardMaterial;
+      expect(convertedLit).toBeInstanceOf(StandardMaterial);
+      expect(convertedLit.diffuseTexture).toBe(zombieRec.albedoTex);
+      expect(convertedLit.emissiveTexture).toBe(zombieRec.emissiveTex);
+      expect(convertedLit.maxSimultaneousLights).toBe(2);
+
+      const convertedUnlit = zombieRec.container.materials[1] as StandardMaterial;
+      expect(convertedUnlit).toBeInstanceOf(StandardMaterial);
+      expect(convertedUnlit.disableLighting).toBe(true);
+      expect(convertedUnlit.maxSimultaneousLights).toBe(0);
+      expect(convertedUnlit.isFrozen).toBe(true);
+    }
+
+    // Hero PBR models keep all PBR textures intact
+    const heroSpec = catalog.getAssetSpec("maverick-truck");
+    const heroRec = heroSpec ? recordsBySource.get(heroSpec.url) : undefined;
+    expect(heroRec).toBeDefined();
+    if (heroRec) {
+      expect(heroRec.bumpDispose).not.toHaveBeenCalled();
+      expect(heroRec.metallicDispose).not.toHaveBeenCalled();
+      expect(heroRec.ambientDispose).not.toHaveBeenCalled();
+      expect(heroRec.container.textures).toHaveLength(6);
+    }
+
+    catalog.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("keeps blast-scorch-decal-mat emissiveColor black with scorchTex (zero beige washout) and caps unlit entity materials to 0 lights", () => {
+    const originalDocument = Reflect.get(globalThis, "document") as Document | undefined;
+    const noop = (): void => {};
+    const fakeGradient = { addColorStop: noop };
+    const createMock2dCanvas = (): HTMLCanvasElement => {
+      const canvas = {
+        width: 256,
+        height: 256,
+        style: {},
+        addEventListener: noop,
+        removeEventListener: noop,
+        getContext: (kind: string) => {
+          if (kind !== "2d") {
+            return null;
+          }
+          return new Proxy<Record<string, unknown>>(
+            {},
+            {
+              get: (_target, prop) => {
+                if (prop === "getImageData") {
+                  return (_x: number, _y: number, w: number, h: number) => ({
+                    width: w,
+                    height: h,
+                    data: new Uint8ClampedArray(w * h * 4),
+                  });
+                }
+                if (prop === "createLinearGradient" || prop === "createRadialGradient") {
+                  return () => fakeGradient;
+                }
+                return noop;
+              },
+            },
+          );
+        },
+      };
+      return canvas as unknown as HTMLCanvasElement;
+    };
+
+    Object.defineProperty(globalThis, "document", {
+      configurable: true,
+      writable: true,
+      value: {
+        addEventListener: noop,
+        removeEventListener: noop,
+        createElement: (tag: string) =>
+          tag.toLowerCase() === "canvas" ? createMock2dCanvas() : {},
+      },
+    });
+
+    const engine = new NullEngine({
+      renderWidth: 256,
+      renderHeight: 256,
+      textureSize: 256,
+      deterministicLockstep: false,
+      lockstepMaxSteps: 4,
+      renderingCanvas: createMock2dCanvas(),
+    });
+    const scene = new Scene(engine);
+    try {
+      const catalog = new ToxicModelCatalog(scene, { autoLoad: false });
+      const entities = new ToxicEntitiesRenderer(scene, catalog);
+
+      const scorchMat = scene.getMaterialByName(
+        "blast-scorch-decal-mat",
+      ) as StandardMaterial | null;
+      expect(scorchMat).not.toBeNull();
+      expect(scorchMat?.isFrozen).toBe(true);
+      expect(scorchMat?.diffuseTexture).not.toBeNull();
+      expect(scorchMat?.emissiveTexture).not.toBeNull();
+      expect(scorchMat?.emissiveColor.r).toBe(0);
+      expect(scorchMat?.emissiveColor.g).toBe(0);
+      expect(scorchMat?.emissiveColor.b).toBe(0);
+
+      for (const unlitName of [
+        "contact-shadow-mat",
+        "acid-puddle-mat",
+        "proj-fireball-core-mat",
+        "proj-fireball-shell-inner-mat",
+        "proj-fireball-shell-outer-mat",
+        "proj-fireball-ring-mat",
+        "tracer-mat-#FFD166",
+      ]) {
+        const mat = scene.getMaterialByName(unlitName) as StandardMaterial | null;
+        expect(mat).not.toBeNull();
+        expect(mat?.disableLighting).toBe(true);
+        expect(mat?.maxSimultaneousLights).toBe(0);
+        expect(mat?.isFrozen).toBe(true);
+      }
+
+      entities.dispose();
+      catalog.dispose();
+    } finally {
+      scene.dispose();
+      engine.dispose();
+      if (originalDocument === undefined) {
+        Reflect.deleteProperty(globalThis, "document");
+      } else {
+        Object.defineProperty(globalThis, "document", {
+          configurable: true,
+          writable: true,
+          value: originalDocument,
+        });
+      }
+    }
   });
 });

@@ -39,6 +39,9 @@ describe("storage", () => {
         missionsCompleted: 3.9,
         selectedClass: "unknown-class",
         selectedOperation: "nonexistent-op",
+        audioMuted: "yes",
+        lookSensitivity: "ultra",
+        invertY: 1,
       }),
     );
     expect(loadProgress(mem)).toEqual({
@@ -48,9 +51,12 @@ describe("storage", () => {
       missionsCompleted: 3,
       selectedClass: "strike",
       selectedOperation: "sludge-valley",
+      audioMuted: false,
+      lookSensitivity: "medium",
+      invertY: false,
     });
 
-    // Legacy saved JSON without selectedOperation defaults safely to "sludge-valley"
+    // Legacy saved JSON without selectedOperation or settings defaults safely
     mem.setItem(
       STORAGE_KEY,
       JSON.stringify({
@@ -68,10 +74,13 @@ describe("storage", () => {
       missionsCompleted: 1,
       selectedClass: "medic",
       selectedOperation: "sludge-valley",
+      audioMuted: false,
+      lookSensitivity: "medium",
+      invertY: false,
     });
   });
 
-  it("saves and reloads valid progress including selectedOperation and ignores null storage writes", () => {
+  it("saves and reloads valid progress including settings and ignores null storage writes", () => {
     const mem = createMemoryStorage();
     const saved = {
       bestScore: 4450,
@@ -80,16 +89,35 @@ describe("storage", () => {
       missionsCompleted: 2,
       selectedClass: "operator" as const,
       selectedOperation: "red-tide" as const,
+      audioMuted: true,
+      lookSensitivity: "high" as const,
+      invertY: true,
     };
 
     saveProgress(null, saved);
     saveProgress(mem, saved);
     expect(loadProgress(mem)).toEqual(saved);
+
+    const lowSens = {
+      ...saved,
+      audioMuted: false,
+      lookSensitivity: "low" as const,
+      invertY: false,
+    };
+    saveProgress(mem, lowSens);
+    expect(loadProgress(mem)).toEqual(lowSens);
   });
 
-  it("records mission results, upgrades rank monotonically on victory, and preserves selectedOperation", () => {
+  it("records mission results, upgrades rank monotonically on victory, and preserves selectedOperation and settings", () => {
+    const withCustomSettings = {
+      ...DEFAULT_PROGRESS,
+      audioMuted: true,
+      lookSensitivity: "high" as const,
+      invertY: true,
+    };
+
     // Defeat accumulates kills and score, updates class & operation, does not set rank or missionsCompleted
-    const afterDefeat = recordMissionResult(DEFAULT_PROGRESS, {
+    const afterDefeat = recordMissionResult(withCustomSettings, {
       victory: false,
       score: 1200,
       rank: "C",
@@ -104,9 +132,12 @@ describe("storage", () => {
       missionsCompleted: 0,
       selectedClass: "medic",
       selectedOperation: "slob-blitz",
+      audioMuted: true,
+      lookSensitivity: "high",
+      invertY: true,
     });
 
-    // First victory with B rank (omitting operationId preserves previous selection)
+    // First victory with B rank (omitting operationId preserves previous selection & settings)
     const afterWinB = recordMissionResult(afterDefeat, {
       victory: true,
       score: 2600,
@@ -121,6 +152,9 @@ describe("storage", () => {
       missionsCompleted: 1,
       selectedClass: "defender",
       selectedOperation: "slob-blitz",
+      audioMuted: true,
+      lookSensitivity: "high",
+      invertY: true,
     });
 
     // Lower rank victory does not downgrade bestRank or bestScore
@@ -137,9 +171,19 @@ describe("storage", () => {
     expect(afterWinC.totalKills).toBe(79);
     expect(afterWinC.missionsCompleted).toBe(2);
     expect(afterWinC.selectedOperation).toBe("red-tide");
+    expect(afterWinC.audioMuted).toBe(true);
+    expect(afterWinC.lookSensitivity).toBe("high");
+    expect(afterWinC.invertY).toBe(true);
 
-    // Higher S rank upgrades bestRank and bestScore
-    const afterWinS = recordMissionResult(afterWinC, {
+    // Higher S rank upgrades bestRank and bestScore and keeps settings defaults for legacy progress objects
+    const legacyProgress = {
+      bestScore: 1000,
+      bestRank: "C" as const,
+      totalKills: 10,
+      missionsCompleted: 1,
+      selectedClass: "strike" as const,
+    };
+    const afterWinS = recordMissionResult(legacyProgress, {
       victory: true,
       score: 5100,
       rank: "S",
@@ -148,7 +192,10 @@ describe("storage", () => {
     });
     expect(afterWinS.bestRank).toBe("S");
     expect(afterWinS.bestScore).toBe(5100);
-    expect(afterWinS.missionsCompleted).toBe(3);
-    expect(afterWinS.selectedOperation).toBe("red-tide");
+    expect(afterWinS.missionsCompleted).toBe(2);
+    expect(afterWinS.selectedOperation).toBe("sludge-valley");
+    expect(afterWinS.audioMuted).toBe(false);
+    expect(afterWinS.lookSensitivity).toBe("medium");
+    expect(afterWinS.invertY).toBe(false);
   });
 });

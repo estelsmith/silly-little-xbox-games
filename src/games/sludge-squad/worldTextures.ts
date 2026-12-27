@@ -1077,7 +1077,9 @@ function generateSkyDomeTexture(scene: Scene): DynamicTexture {
   const img = ctx.getImageData(0, 0, width, height);
   const data = img.data;
 
-  // Canvas y = 0 -> sphere +Y zenith; y = height * 0.5 -> horizon equator; y = height -> nadir
+  // Babylon CreateSphere uses useOpenGLOrientationForUV = false (uv.v = 0 at +Y zenith,
+  // uv.v = 0.5 at horizon equator, uv.v = 1 at -Y nadir). Uploading with tex.update(false)
+  // maps canvas y = 0 directly to zenith (+Y) and canvas y = height to nadir (-Y).
   for (let y = 0; y < height; y += 1) {
     const v = y / height;
     for (let x = 0; x < width; x += 1) {
@@ -1087,24 +1089,23 @@ function generateSkyDomeTexture(scene: Scene): DynamicTexture {
       let g: number;
       let b: number;
 
-      if (v <= 0.54) {
-        // Luminous Pacific Northwest overcast storm sky (smooth zenith -> teal-slate mist horizon):
-        // Brooding storm slate zenith (#182D39) -> misty teal-slate deck (#315662) ->
-        // luminous PNW teal-slate horizon mist (#4E828A)
-        const skyT = v / 0.54;
-        const zenithR = 24;
-        const zenithG = 45;
-        const zenithB = 57;
+      const horizR = 82;
+      const horizG = 133;
+      const horizB = 142;
 
-        const midR = 49;
-        const midG = 86;
-        const midB = 98;
+      if (v <= 0.5) {
+        // Smooth monotonic PNW overcast twilight sky matching ref-world-atmosphere.png:
+        // Brooding zenith (#1C2B3E) -> slate-teal mid-sky (#345764) -> luminous misty horizon (#52858E)
+        const skyT = v / 0.5;
+        const zenithR = 28;
+        const zenithG = 43;
+        const zenithB = 62;
 
-        const horizR = 78;
-        const horizG = 130;
-        const horizB = 138;
+        const midR = 52;
+        const midG = 87;
+        const midB = 100;
 
-        // Smooth continuous cubic blend across zenith -> mid -> horizon (eliminates dark zenith ring band)
+        // Smooth cubic smoothstep + quadratic Bezier blend across zenith -> mid -> horizon
         const s = smoothstep(skyT);
         const w0 = (1 - s) * (1 - s);
         const w1 = 2 * (1 - s) * s;
@@ -1113,57 +1114,74 @@ function generateSkyDomeTexture(scene: Scene): DynamicTexture {
         g = zenithG * w0 + midG * w1 + horizG * w2;
         b = zenithB * w0 + midB * w1 + horizB * w2;
 
-        // Layered storm cloud decks (gentle pole fade eliminates zenith ring pinch)
-        const poleFade = smoothstep(Math.min(1, skyT / 0.24));
-        const horizFade = smoothstep(Math.min(1, (1 - skyT) / 0.14));
-        const cloudMask = poleFade * horizFade;
+        // Soft high-altitude storm cloud decks & feathered wisps across v = 0.04..0.50 (zero dark shelf)
+        const cloudFadeIn = smoothstep(Math.max(0, Math.min(1, (v - 0.04) / 0.12)));
+        const cloudFadeOut = smoothstep(Math.max(0, Math.min(1, (0.5 - v) / 0.14)));
+        const cloudMask = cloudFadeIn * cloudFadeOut;
         const stormBank = fbmStorm(u * 2, skyT * 1.15);
-        const cloud = fbmClouds(u * 2 + (stormBank - 0.5) * 0.12, skyT * 1.45);
-        const wisp = fbmWisps(u * 3 + 0.25, skyT * 2.25);
+        const cloud = fbmClouds(u * 2 + (stormBank - 0.5) * 0.12, skyT * 1.4);
+        const wisp = fbmWisps(u * 3.5 + (stormBank - 0.5) * 0.18 + 0.25, skyT * 2.4);
 
-        // Soft brooding storm slate cloud underbellies (no pitch-black ceiling crush)
-        if (cloud < 0.54) {
-          const dark = smoothstep((0.54 - cloud) / 0.54) * cloudMask;
-          r = lerp(r, 20, dark * 0.48);
-          g = lerp(g, 38, dark * 0.46);
-          b = lerp(b, 48, dark * 0.42);
+        // Gentle atmospheric cloud shading relative to local sky tone (prevents dark horizontal band)
+        if (cloud < 0.52) {
+          const shade = smoothstep((0.52 - cloud) / 0.52) * cloudMask * 0.14;
+          r = lerp(r, r * 0.76, shade);
+          g = lerp(g, g * 0.8, shade);
+          b = lerp(b, b * 0.84, shade);
         }
 
-        // Luminous pale silvery-teal storm cloud rifts (#84B0B8) silhouetting conifers & landmarks
+        // Luminous pale silvery-teal storm cloud rifts (#8CB8C2)
         const moonAzimuth = Math.cos((u - 0.62) * Math.PI * 2) * 0.5 + 0.5;
         if (cloud > 0.5) {
-          const silver = smoothstep((cloud - 0.5) / 0.5) * cloudMask * (0.48 + 0.52 * moonAzimuth);
-          r = lerp(r, 132, silver * 0.62);
-          g = lerp(g, 176, silver * 0.64);
-          b = lerp(b, 184, silver * 0.66);
+          const silver = smoothstep((cloud - 0.5) / 0.5) * cloudMask * (0.45 + 0.55 * moonAzimuth);
+          r = lerp(r, 134, silver * 0.34);
+          g = lerp(g, 178, silver * 0.36);
+          b = lerp(b, 188, silver * 0.38);
         }
 
-        // Luminous Pacific Northwest teal-slate horizon mist glow (#5A8C90) right above the treeline
-        const mistBand = Math.exp(-Math.pow((skyT - 0.92) / 0.13, 2));
-        r += mistBand * 22;
-        g += mistBand * 36;
-        b += mistBand * 34;
+        // Soft high-altitude storm cloud wisps feathered smoothly across upper sky (v = 0.04..0.48)
+        const highWispMask =
+          smoothstep(Math.max(0, Math.min(1, (v - 0.04) / 0.09))) *
+          smoothstep(Math.max(0, Math.min(1, (0.48 - v) / 0.16)));
+        if (wisp > 0.52) {
+          const wispGlow = smoothstep((wisp - 0.52) / 0.48) * highWispMask;
+          r = lerp(r, 146, wispGlow * 0.22);
+          g = lerp(g, 188, wispGlow * 0.24);
+          b = lerp(b, 198, wispGlow * 0.26);
+        }
 
-        r += (wisp - 0.5) * 16 * cloudMask;
-        g += (wisp - 0.5) * 20 * cloudMask;
-        b += (wisp - 0.5) * 21 * cloudMask;
+        // Subtle misty texture variation
+        r += (wisp - 0.5) * 7 * cloudMask;
+        g += (wisp - 0.5) * 9 * cloudMask;
+        b += (wisp - 0.5) * 10 * cloudMask;
 
-        // Overcast pale silvery-teal lunar glow diffusing through high storm clouds
+        // Luminous Pacific Northwest teal-slate horizon mist glow smoothly merging into v = 0.50
+        const mistBand = Math.exp(-Math.pow((v - 0.5) / 0.115, 2));
+        r += mistBand * 16;
+        g += mistBand * 26;
+        b += mistBand * 25;
+
+        // Soft overcast lunar glow diffusing through upper storm cloud deck
         const du = Math.min(Math.abs(u - 0.62), 1 - Math.abs(u - 0.62));
-        const dv = v - 0.26;
-        const moonDist = Math.hypot(du * 2.2, dv * 2.0);
-        if (moonDist < 0.26) {
-          const glow = Math.pow(1 - moonDist / 0.26, 2.2) * 0.52;
-          r = lerp(r, 176, glow);
-          g = lerp(g, 216, glow);
-          b = lerp(b, 226, glow);
+        const dv = v - 0.28;
+        const moonDist = Math.hypot(du * 2.0, dv * 1.9);
+        if (moonDist < 0.3) {
+          const glow = Math.pow(1 - moonDist / 0.3, 2.2) * 0.28;
+          r = lerp(r, 172, glow);
+          g = lerp(g, 212, glow);
+          b = lerp(b, 222, glow);
         }
       } else {
-        // Below horizon: misty Pacific Northwest teal-slate valley floor blend
-        const groundT = smoothstep((v - 0.54) / 0.46);
-        r = lerp(54, 18, groundT);
-        g = lerp(88, 32, groundT);
-        b = lerp(98, 40, groundT);
+        // Below horizon (v = 0.50..1.00): seamless C1 handoff from exact equator mist glow
+        // -> matching horizon mist (#4C7F89) -> deep twilight ground haze (#1D2C3A) with zero hard cutoff
+        const mistT = smoothstep(Math.min(1, (v - 0.5) / 0.14));
+        const groundT = smoothstep(Math.max(0, (v - 0.56) / 0.44));
+        const mistR = lerp(horizR + 16, 76, mistT);
+        const mistG = lerp(horizG + 26, 127, mistT);
+        const mistB = lerp(horizB + 25, 137, mistT);
+        r = lerp(mistR, 29, groundT);
+        g = lerp(mistG, 44, groundT);
+        b = lerp(mistB, 58, groundT);
       }
 
       const idx = (y * width + x) * 4;
@@ -1175,50 +1193,8 @@ function generateSkyDomeTexture(scene: Scene): DynamicTexture {
   }
   ctx.putImageData(img, 0, 0);
 
-  // Far misty Pacific Northwest mountain range ridge silhouette
-  const horizonY = Math.round(height * 0.515);
-  ctx.fillStyle = "rgba(30, 56, 64, 0.62)";
-  ctx.beginPath();
-  ctx.moveTo(0, height * 0.58);
-  for (let x = 0; x <= width; x += 3) {
-    const ang = (x / width) * Math.PI * 2;
-    const farPeak =
-      Math.sin(ang * 2 + 0.9) * 8 + Math.sin(ang * 5 - 0.7) * 5 + Math.cos(ang * 11 + 1.8) * 2.6;
-    ctx.lineTo(x, horizonY - 8 - Math.max(0, farPeak + 5));
-  }
-  ctx.lineTo(width, height * 0.58);
-  ctx.closePath();
-  ctx.fill();
-
-  // Closer dark misty basalt ridge layer
-  ctx.fillStyle = "rgba(21, 41, 48, 0.78)";
-  ctx.beginPath();
-  ctx.moveTo(0, height * 0.58);
-  for (let x = 0; x <= width; x += 3) {
-    const ang = (x / width) * Math.PI * 2;
-    const ridge =
-      Math.sin(ang * 3 + 0.4) * 6.5 + Math.sin(ang * 7 - 1.2) * 3.8 + Math.cos(ang * 15 + 2.1) * 2;
-    ctx.lineTo(x, horizonY - 3 - Math.max(0, ridge + 3.5));
-  }
-  ctx.lineTo(width, height * 0.58);
-  ctx.closePath();
-  ctx.fill();
-
-  // Jagged conifer treeline silhouette tips along horizon rim
-  const rng = createRng(26203);
-  ctx.fillStyle = "rgba(15, 30, 36, 0.86)";
-  for (let x = 0; x < width; x += 2.5) {
-    const h = 3.5 + rng() * 10.5;
-    const halfW = 1.6 + rng() * 1.4;
-    ctx.beginPath();
-    ctx.moveTo(x - halfW, horizonY + 6);
-    ctx.lineTo(x, horizonY + 3 - h);
-    ctx.lineTo(x + halfW, horizonY + 6);
-    ctx.closePath();
-    ctx.fill();
-  }
-
-  tex.update(true);
+  // invertY = false aligns canvas y = 0 with Babylon CreateSphere's uv.v = 0 (+Y zenith)
+  tex.update(false);
   return configureTexture(tex, {
     uScale: 1,
     vScale: 1,

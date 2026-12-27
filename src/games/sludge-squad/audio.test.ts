@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type MusicIntensityState, SludgeSquadAudio } from "./audio.ts";
+import { SoundBank } from "../../shared/soundAssets.ts";
+import { computeStereoPan, type MusicIntensityState, SludgeSquadAudio } from "./audio.ts";
 import { AUDIO_ASSET_LIST } from "./assets/audio.generated.ts";
 import type { SimEvent } from "./types.ts";
 
@@ -51,6 +52,12 @@ interface MockAudioBuffer extends AudioBuffer {
   readonly __url: string;
 }
 
+interface MockPanner {
+  pan: MockAudioParam;
+  connect: ReturnType<typeof vi.fn>;
+  disconnect: ReturnType<typeof vi.fn>;
+}
+
 function createMockAudioParam(initialValue: number): MockAudioParam {
   const param: MockAudioParam = {
     value: initialValue,
@@ -72,6 +79,7 @@ function createFakeAudioContext(state: AudioContextState = "running") {
   const oscillators: MockOscillator[] = [];
   const gains: MockGain[] = [];
   const filters: MockFilter[] = [];
+  const panners: MockPanner[] = [];
   const bufferSources: MockBufferSource[] = [];
   const convolvers: Array<{
     buffer: AudioBuffer | null;
@@ -116,6 +124,15 @@ function createFakeAudioContext(state: AudioContextState = "running") {
         disconnect: vi.fn(),
       };
       filters.push(node);
+      return node;
+    },
+    createStereoPanner: () => {
+      const node: MockPanner = {
+        pan: createMockAudioParam(0),
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      };
+      panners.push(node);
       return node;
     },
     createConvolver: () => {
@@ -181,6 +198,7 @@ function createFakeAudioContext(state: AudioContextState = "running") {
     oscillators,
     gains,
     filters,
+    panners,
     bufferSources,
     convolvers,
     compressors,
@@ -225,18 +243,27 @@ describe("SludgeSquadAudio", () => {
     await flushMicrotasks();
 
     expect(loader).toHaveBeenCalledTimes(AUDIO_ASSET_LIST.length);
+    expect(AUDIO_ASSET_LIST.length).toBe(71);
     expect(fake.convolvers.length).toBe(1);
     expect(fake.compressors.length).toBe(1);
 
+    // Compiled UI clips play via SoundBank when loaded (zero oscillator fallback)
+    const beforeUi = fake.bufferSources.length;
     audio.playUiMove();
     audio.playUiConfirm();
     audio.playUiBack();
-    expect(fake.oscillators.length).toBeGreaterThanOrEqual(4);
+    expect(fake.oscillators.length).toBe(0);
+    const uiUrls = fake.bufferSources
+      .slice(beforeUi)
+      .map((s) => (s.buffer as MockAudioBuffer | null)?.__url ?? "");
+    expect(uiUrls[0]).toMatch(/ui-focus\.mp3/);
+    expect(uiUrls[1]).toMatch(/ui-confirm\.mp3/);
+    expect(uiUrls[2]).toMatch(/ui-back\.mp3/);
 
-    // Firing onended disconnects transient UI oscillators
-    const firstOsc = fake.oscillators[0];
-    firstOsc?.onended?.();
-    expect(firstOsc?.disconnect).toHaveBeenCalledTimes(1);
+    // Firing onended disconnects transient buffer source voice nodes
+    const firstSrc = fake.bufferSources[beforeUi];
+    firstSrc?.onended?.({} as Event);
+    expect(firstSrc?.disconnect).toHaveBeenCalledTimes(1);
 
     audio.dispose();
     expect(fake.close).not.toHaveBeenCalled();
@@ -385,10 +412,17 @@ describe("SludgeSquadAudio", () => {
       { type: "fortification-built", kind: "barbed-wire" },
       { type: "fortification-built", kind: "shock-coil" },
       { type: "fortification-built", kind: "auto-turret" },
-      { type: "boss-attack", kind: "slam-windup" },
-      { type: "boss-attack", kind: "slam-impact" },
-      { type: "boss-attack", kind: "charge-roar" },
-      { type: "boss-attack", kind: "charge-crash" },
+      { type: "fortification-built", kind: "floodlight-generator" },
+      { type: "boss-attack", kind: "slam-windup", x: 10, z: 0 },
+      { type: "boss-attack", kind: "slam-impact", x: 10, z: 0 },
+      { type: "boss-attack", kind: "charge-roar", x: -10, z: 0 },
+      { type: "boss-attack", kind: "charge-crash", x: -10, z: 0 },
+      { type: "boss-attack", kind: "artillery-launch", x: 8, z: 5 },
+      { type: "boss-attack", kind: "goon-slam", x: -6, z: 4 },
+      { type: "weapon-swap", weapon: "holo-shotgun" },
+      { type: "footstep", surface: "mud" },
+      { type: "footstep", surface: "concrete" },
+      { type: "sludge-emerge", x: 6, z: 8 },
       { type: "melee-swing", hitCount: 0 },
       { type: "melee-swing", hitCount: 2 },
       { type: "enemy-hit", crit: false },
@@ -550,7 +584,7 @@ describe("SludgeSquadAudio", () => {
     audio.dispose();
   });
 
-  it("plays the M4 ar-shot group pitched down for truck and auto-turret machine gun fire", async () => {
+  it("plays dedicated .50-cal turret-hmg-shot group for truck and auto-turret machine gun fire with stereo pan", async () => {
     const fake = createFakeAudioContext("running");
     const loader = createImmediateMockLoader();
     const audio = new SludgeSquadAudio(() => fake.ctx, { loader });
@@ -558,15 +592,16 @@ describe("SludgeSquadAudio", () => {
     audio.unlock();
     await flushMicrotasks();
 
+    audio.setListenerPosition(0, 0, 0);
     const before = fake.bufferSources.length;
-    audio.handleEvents([{ type: "turret-fire" }]);
+    const pannersBefore = fake.panners.length;
+    audio.handleEvents([{ type: "turret-fire", x: 10, z: 0 }]);
     const turretSrc = fake.bufferSources[before];
     const turretUrl = (turretSrc?.buffer as MockAudioBuffer | null)?.__url ?? "";
-    const turretRate = turretSrc?.playbackRate.value ?? 0;
 
-    expect(turretUrl).toMatch(/ar-shot-[123]\.mp3/);
-    expect(turretRate).toBeGreaterThan(0.65);
-    expect(turretRate).toBeLessThan(0.85);
+    expect(turretUrl).toMatch(/turret-hmg-shot-[12]\.mp3/);
+    expect(fake.panners.length).toBe(pannersBefore + 1);
+    expect(fake.panners[pannersBefore]?.pan.value).toBeCloseTo(0.85, 2);
 
     audio.dispose();
   });
@@ -604,6 +639,7 @@ describe("SludgeSquadAudio", () => {
       { type: "drone-fire" },
       { type: "reload-shell" },
       { type: "range-target-hit", headshot: true, streak: 2 },
+      { type: "hub-interact", station: "barracks" },
       { type: "hub-interact", station: "locker" },
       { type: "hub-interact", station: "ammo" },
       { type: "hub-interact", station: "maverick" },
@@ -612,9 +648,17 @@ describe("SludgeSquadAudio", () => {
       { type: "emp-blast" },
       { type: "vehicle-toggle", entered: true },
       { type: "vehicle-toggle", entered: false },
+      { type: "mission-end", victory: true, rank: "A", score: 3100 },
+      { type: "mission-end", victory: false, rank: "C", score: 500 },
     ]);
+    audio.playUiMove();
+    audio.playUiConfirm();
+    audio.playUiBack();
 
-    expect(fake.oscillators.length).toBeGreaterThanOrEqual(14);
+    expect(fake.oscillators.length).toBeGreaterThanOrEqual(24);
+    const firstOsc = fake.oscillators[0];
+    firstOsc?.onended?.();
+    expect(firstOsc?.disconnect).toHaveBeenCalledTimes(1);
     audio.dispose();
   });
 
@@ -735,5 +779,398 @@ describe("SludgeSquadAudio", () => {
     audio.dispose();
     expect(fake.close).toHaveBeenCalledTimes(1);
     vi.unstubAllGlobals();
+  });
+
+  it("computes clamped 3D stereo pan accurately for left, right, front, behind, close, rotated yaw & non-finite inputs", () => {
+    // Facing +Z (yaw = 0): +X is right (+0.85), -X is left (-0.85), +Z/-Z are centered (0)
+    expect(computeStereoPan(0, 0, 0, 10, 0)).toBeCloseTo(0.85, 5);
+    expect(computeStereoPan(0, 0, 0, -10, 0)).toBeCloseTo(-0.85, 5);
+    expect(computeStereoPan(0, 0, 0, 0, 12)).toBeCloseTo(0, 5);
+    expect(computeStereoPan(0, 0, 0, 0, -12)).toBeCloseTo(0, 5);
+
+    // 45-degree front-right -> sin(45) * 0.85
+    expect(computeStereoPan(0, 0, 0, 10, 10)).toBeCloseTo(Math.SQRT1_2 * 0.85, 4);
+
+    // Within 0.5m deadzone -> 0
+    expect(computeStereoPan(5, 5, 0, 5.2, 5.1)).toBe(0);
+
+    // Facing +X (yaw = +PI/2): right is -Z, left is +Z
+    expect(computeStereoPan(0, 0, Math.PI / 2, 0, -10)).toBeCloseTo(0.85, 5);
+    expect(computeStereoPan(0, 0, Math.PI / 2, 0, 10)).toBeCloseTo(-0.85, 5);
+
+    // Facing -Z (yaw = PI): right is -X, left is +X
+    expect(computeStereoPan(0, 0, Math.PI, -10, 0)).toBeCloseTo(0.85, 5);
+    expect(computeStereoPan(0, 0, Math.PI, 10, 0)).toBeCloseTo(-0.85, 5);
+
+    // Non-finite inputs return 0 safely
+    expect(computeStereoPan(Number.NaN, 0, 0, 10, 0)).toBe(0);
+    expect(computeStereoPan(0, 0, Number.POSITIVE_INFINITY, 10, 0)).toBe(0);
+    expect(computeStereoPan(0, 0, 0, Number.NaN, 10)).toBe(0);
+  });
+
+  it("supports setMuted()/isMuted() smoothly across SoundBank master bus and uiMasterGain without closing shared context", async () => {
+    const fake = createFakeAudioContext("running");
+    const loader = createImmediateMockLoader();
+    const audio = new SludgeSquadAudio(() => fake.ctx, { loader });
+
+    expect(audio.isMuted()).toBe(false);
+    // Pre-unlock mute initializes buses at 0
+    audio.setMuted(true);
+    expect(audio.isMuted()).toBe(true);
+
+    audio.unlock();
+    await flushMicrotasks();
+
+    // gains[0] is uiMasterGain, gains[1] is SoundBank masterBus
+    const uiMaster = fake.gains[0];
+    const bankMaster = fake.gains[1];
+    expect(uiMaster?.gain.value).toBe(0);
+    expect(bankMaster?.gain.value).toBe(0);
+
+    // Unmuting ramps master buses back to active gain levels with anchored ramps
+    audio.setMuted(false);
+    expect(audio.isMuted()).toBe(false);
+    expect(uiMaster?.gain.cancelScheduledValues).toHaveBeenCalled();
+    expect(uiMaster?.gain.linearRampToValueAtTime).toHaveBeenCalledWith(
+      0.45,
+      fake.ctx.currentTime + 0.03,
+    );
+    expect(bankMaster?.gain.linearRampToValueAtTime).toHaveBeenCalledWith(
+      0.94,
+      fake.ctx.currentTime + 0.03,
+    );
+
+    // Re-muting ramps back down to 0
+    audio.setMuted(true);
+    expect(uiMaster?.gain.value).toBe(0);
+    expect(bankMaster?.gain.value).toBe(0);
+
+    audio.dispose();
+    expect(fake.close).not.toHaveBeenCalled();
+  });
+
+  it("re-syncs muted gains and keeps SoundBank suspended when setMuted(true) is called while AudioContext is suspended and later resumes", async () => {
+    const fake = createFakeAudioContext("suspended");
+    const mutableCtx = fake.ctx as unknown as { state: AudioContextState };
+    let resolveResume: () => void = () => {};
+    fake.resume.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveResume = () => {
+            mutableCtx.state = "running";
+            resolve();
+          };
+        }),
+    );
+
+    const loader = createImmediateMockLoader();
+    const audio = new SludgeSquadAudio(() => fake.ctx, { loader });
+
+    // Attach suspended AudioContext while still unmuted (gains start at 0.45 / 0.94)
+    audio.unlock();
+    audio.setMusicIntensity("horde");
+
+    const uiMaster = fake.gains[0];
+    const bankMaster = fake.gains[1];
+    expect(uiMaster?.gain.value).toBeCloseTo(0.45, 5);
+    expect(bankMaster?.gain.value).toBeCloseTo(0.94, 5);
+
+    // Mute while ctx.state === "suspended": no AudioParam ramps yet, SoundBank state updates immediately
+    audio.setMuted(true);
+    expect(audio.isMuted()).toBe(true);
+    expect(uiMaster?.gain.linearRampToValueAtTime).not.toHaveBeenCalled();
+    expect(bankMaster?.gain.linearRampToValueAtTime).not.toHaveBeenCalled();
+
+    // Resolving ctx.resume() must immediately sync both master gains to 0 and keep SoundBank muted/suspended
+    resolveResume();
+    await flushMicrotasks();
+
+    expect(uiMaster?.gain.value).toBe(0);
+    expect(bankMaster?.gain.value).toBe(0);
+    expect(uiMaster?.gain.linearRampToValueAtTime).toHaveBeenCalledWith(
+      0,
+      fake.ctx.currentTime + 0.03,
+    );
+    expect(fake.bufferSources.length).toBe(0);
+    expect(fake.oscillators.length).toBe(0);
+
+    // Triggering UI/gameplay cues while still muted spawns no audible voices or fallback oscillators
+    audio.playUiMove();
+    audio.handleEvents([{ type: "weapon-fire", weapon: "assault-rifle" }]);
+    expect(fake.bufferSources.length).toBe(0);
+    expect(fake.oscillators.length).toBe(0);
+
+    // Unmuting restores both master gains and starts the queued adaptive music layer
+    audio.setMuted(false);
+    expect(uiMaster?.gain.value).toBeCloseTo(0.45, 5);
+    expect(bankMaster?.gain.value).toBeCloseTo(0.94, 5);
+    expect(fake.bufferSources.some((src) => src.loop)).toBe(true);
+
+    audio.dispose();
+    expect(fake.close).not.toHaveBeenCalled();
+  });
+
+  it("routes all 20 new compiled clips (UI, stingers, per-class skills, footsteps, swap, emerge, Goon roar, artillery) with spatial pan", async () => {
+    const fake = createFakeAudioContext("running");
+    const loader = createImmediateMockLoader();
+    const audio = new SludgeSquadAudio(() => fake.ctx, { loader });
+
+    const expectedNewIds = [
+      "ui-focus",
+      "ui-confirm",
+      "ui-back",
+      "ui-terminal-open",
+      "stinger-victory",
+      "stinger-defeat",
+      "turret-hmg-shot-1",
+      "turret-hmg-shot-2",
+      "footstep-mud-1",
+      "footstep-mud-2",
+      "footstep-concrete-1",
+      "footstep-concrete-2",
+      "weapon-swap",
+      "sludge-emerge",
+      "skill-fireball",
+      "skill-drone",
+      "skill-heal-dome",
+      "skill-barricade",
+      "goon-roar",
+      "artillery-launch",
+    ];
+    const assetIds = AUDIO_ASSET_LIST.map((a) => a.id);
+    for (const id of expectedNewIds) {
+      expect(assetIds).toContain(id);
+    }
+
+    audio.unlock();
+    await flushMicrotasks();
+    audio.setListenerPosition(0, 0, 0);
+
+    const recordUrl = (fn: () => void): { url: string; pan: number | undefined } => {
+      const beforeSrc = fake.bufferSources.length;
+      const beforePan = fake.panners.length;
+      fn();
+      const src = fake.bufferSources[beforeSrc];
+      const url = (src?.buffer as MockAudioBuffer | null)?.__url ?? "";
+      const pan = fake.panners.length > beforePan ? fake.panners[beforePan]?.pan.value : undefined;
+      return { url, pan };
+    };
+
+    expect(
+      recordUrl(() => {
+        audio.handleEvents([{ type: "hub-interact", station: "barracks" }]);
+      }).url,
+    ).toMatch(/ui-terminal-open\.mp3/);
+    expect(
+      recordUrl(() => {
+        audio.handleEvents([{ type: "skill-used", classId: "strike" }]);
+      }).url,
+    ).toMatch(/skill-fireball\.mp3/);
+    expect(
+      recordUrl(() => {
+        audio.handleEvents([{ type: "skill-used", classId: "operator" }]);
+      }).url,
+    ).toMatch(/skill-drone\.mp3/);
+    expect(
+      recordUrl(() => {
+        audio.handleEvents([{ type: "skill-used", classId: "medic" }]);
+      }).url,
+    ).toMatch(/skill-heal-dome\.mp3/);
+    expect(
+      recordUrl(() => {
+        audio.handleEvents([{ type: "skill-used", classId: "defender" }]);
+      }).url,
+    ).toMatch(/skill-barricade\.mp3/);
+    expect(
+      recordUrl(() => {
+        audio.playFootstep("mud");
+      }).url,
+    ).toMatch(/footstep-mud-[12]\.mp3/);
+    expect(
+      recordUrl(() => {
+        audio.playFootstep("concrete");
+      }).url,
+    ).toMatch(/footstep-concrete-[12]\.mp3/);
+    expect(
+      recordUrl(() => {
+        audio.playWeaponSwap();
+      }).url,
+    ).toMatch(/weapon-swap\.mp3/);
+
+    const emergeLeft = recordUrl(() => {
+      audio.handleEvents([{ type: "sludge-emerge", x: -12, z: 0 }]);
+    });
+    expect(emergeLeft.url).toMatch(/sludge-emerge\.mp3/);
+    expect(emergeLeft.pan).toBeCloseTo(-0.85, 2);
+
+    const goonRight = recordUrl(() => {
+      audio.handleEvents([{ type: "zombie-vocal", kind: "goon", x: 14, z: 0 }]);
+    });
+    expect(goonRight.url).toMatch(/goon-roar\.mp3/);
+    expect(goonRight.pan).toBeCloseTo(0.85, 2);
+
+    const artLeft = recordUrl(() => {
+      audio.handleEvents([{ type: "boss-attack", kind: "artillery-launch", x: -15, z: 0 }]);
+    });
+    expect(artLeft.url).toMatch(/artillery-launch\.mp3/);
+    expect(artLeft.pan).toBeCloseTo(-0.85, 2);
+
+    const blastRight = recordUrl(() => {
+      audio.handleEvents([{ type: "explosion", x: 10, y: 1, z: 0, kind: "grenade" }]);
+    });
+    expect(blastRight.url).toMatch(/grenade-explosion-[12]\.mp3/);
+    expect(blastRight.pan).toBeCloseTo(0.85, 2);
+
+    // Compiled victory & defeat stingers play without oscillator fallback
+    const oscBeforeStingers = fake.oscillators.length;
+    const srcBeforeVictory = fake.bufferSources.length;
+    audio.handleEvents([{ type: "mission-end", victory: true, rank: "S", score: 5000 }]);
+    const victoryUrls = fake.bufferSources
+      .slice(srcBeforeVictory)
+      .map((s) => (s.buffer as MockAudioBuffer | null)?.__url ?? "");
+    expect(victoryUrls.some((u) => /stinger-victory\.mp3/.test(u))).toBe(true);
+
+    const srcBeforeDefeat = fake.bufferSources.length;
+    audio.handleEvents([{ type: "mission-end", victory: false, rank: "C", score: 400 }]);
+    const defeatUrls = fake.bufferSources
+      .slice(srcBeforeDefeat)
+      .map((s) => (s.buffer as MockAudioBuffer | null)?.__url ?? "");
+    expect(defeatUrls.some((u) => /stinger-defeat\.mp3/.test(u))).toBe(true);
+    expect(fake.oscillators.length).toBe(oscBeforeStingers);
+
+    audio.dispose();
+  });
+
+  it("blocks flamethrower timers and late clip loads while muted, then restores queued layers on unmute", async () => {
+    vi.useFakeTimers();
+    const fake = createFakeAudioContext("running");
+    let releasePreload: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      releasePreload = resolve;
+    });
+    const loader = vi.fn(async (url: string): Promise<AudioBuffer> => {
+      await gate;
+      return {
+        __url: url,
+        length: 44100,
+        sampleRate: 44100,
+        duration: 1.0,
+        numberOfChannels: 2,
+        getChannelData: () => new Float32Array(44100),
+      } as unknown as AudioBuffer;
+    });
+
+    const syncLoopSpy = vi.spyOn(SoundBank.prototype, "syncLoop");
+    const setMusicSpy = vi.spyOn(SoundBank.prototype, "setMusicTrack");
+
+    const audio = new SludgeSquadAudio(() => fake.ctx, { loader });
+    audio.setMuted(true);
+    audio.unlock();
+
+    // Queue continuous layers and fire flamethrower while muted before clips finish loading
+    audio.syncContinuous({
+      music: "horde",
+      engineActive: true,
+      engineSpeedNorm: 0.65,
+      engineInMud: true,
+      engineRevBoost: 0.2,
+      rainActive: true,
+      rainDampened: false,
+    });
+    audio.handleEvents([{ type: "weapon-fire", weapon: "flamethrower" }]);
+
+    // Zero flamer hold timers or thunder timers scheduled while muted
+    expect(vi.getTimerCount()).toBe(0);
+    expect(syncLoopSpy).not.toHaveBeenCalled();
+    expect(setMusicSpy).not.toHaveBeenCalled();
+    expect(fake.bufferSources.length).toBe(0);
+    expect(fake.oscillators.length).toBe(0);
+
+    // Late clip loads finishing while still muted must NOT leak loops, music, or timers
+    releasePreload();
+    await flushMicrotasks();
+
+    expect(vi.getTimerCount()).toBe(0);
+    expect(syncLoopSpy).not.toHaveBeenCalled();
+    expect(setMusicSpy).not.toHaveBeenCalled();
+    expect(fake.bufferSources.length).toBe(0);
+
+    // Firing flamethrower again while muted after clips are loaded still schedules zero timers/voices
+    audio.handleEvents([{ type: "weapon-fire", weapon: "flamethrower" }]);
+    vi.advanceTimersByTime(30000);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(fake.bufferSources.length).toBe(0);
+
+    // Unmuting restores the queued music, rain, V8, and mud layers cleanly (without resurrecting flamer)
+    audio.setMuted(false);
+    const startedUrls = fake.bufferSources.map(
+      (src) => (src.buffer as MockAudioBuffer | null)?.__url ?? "",
+    );
+    expect(startedUrls.some((u) => /music-horde\.mp3/.test(u))).toBe(true);
+    expect(startedUrls.some((u) => /rain-ambience\.mp3/.test(u))).toBe(true);
+    expect(startedUrls.some((u) => /v8-engine-loop\.mp3/.test(u))).toBe(true);
+    expect(startedUrls.some((u) => /mud-churn-loop\.mp3/.test(u))).toBe(true);
+    expect(startedUrls.some((u) => /flamethrower-loop\.mp3/.test(u))).toBe(false);
+
+    audio.dispose();
+  });
+
+  it("skips redundant syncLoop and setMusicTrack calls on steady 60 FPS syncContinuous frames", async () => {
+    vi.useFakeTimers();
+    const fake = createFakeAudioContext("running");
+    const loader = createImmediateMockLoader();
+    const audio = new SludgeSquadAudio(() => fake.ctx, { loader });
+
+    audio.unlock();
+    await flushMicrotasks();
+
+    const syncLoopSpy = vi.spyOn(SoundBank.prototype, "syncLoop");
+    const setMusicSpy = vi.spyOn(SoundBank.prototype, "setMusicTrack");
+
+    const onFootState = {
+      music: "explore" as const,
+      engineActive: false,
+      engineSpeedNorm: 0,
+      engineInMud: false,
+      rainActive: true,
+      rainDampened: false,
+    };
+
+    // First frame establishes music & rain; on-foot never invokes engine/mud syncLoop
+    audio.syncContinuous(onFootState);
+    expect(setMusicSpy).toHaveBeenCalledTimes(1);
+    expect(syncLoopSpy).toHaveBeenCalledTimes(1);
+
+    syncLoopSpy.mockClear();
+    setMusicSpy.mockClear();
+
+    // 60 steady on-foot frames must perform zero redundant SoundBank syncLoop / setMusicTrack calls
+    for (let i = 0; i < 60; i += 1) {
+      audio.syncContinuous(onFootState);
+    }
+    expect(syncLoopSpy).not.toHaveBeenCalled();
+    expect(setMusicSpy).not.toHaveBeenCalled();
+
+    // Driving at steady speed: first frame starts V8 + mud, steady frames skip redundant syncLoop calls
+    const drivingState = {
+      music: "explore" as const,
+      engineActive: true,
+      engineSpeedNorm: 0.6,
+      engineInMud: true,
+      engineRevBoost: 0.1,
+      rainActive: true,
+      rainDampened: true,
+    };
+    audio.syncContinuous(drivingState);
+    expect(syncLoopSpy).toHaveBeenCalledTimes(3); // rain dampened + v8 + mud
+
+    syncLoopSpy.mockClear();
+    for (let i = 0; i < 30; i += 1) {
+      audio.syncContinuous(drivingState);
+    }
+    expect(syncLoopSpy).not.toHaveBeenCalled();
+    expect(setMusicSpy).not.toHaveBeenCalled();
+
+    audio.dispose();
   });
 });

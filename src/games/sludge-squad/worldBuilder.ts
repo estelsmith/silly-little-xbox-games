@@ -260,6 +260,7 @@ interface BlastGateRig {
   readonly baseZ: number;
   readonly halfSpan: number;
   lastOpen: boolean | null;
+  lastTransformState: "open" | "closed-idle" | "closed-pulling" | null;
 }
 
 interface ExtractionRig {
@@ -545,7 +546,8 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
   private readonly ps3Env: Ps3EnvironmentBundle;
   private shadowGenerator: ShadowGenerator | null = null;
 
-  // Strictly <= 4 lights total (fxPointLight stays disabled when idle)
+  // Strictly <= 4 lights total (fxPointLight stays permanently enabled with intensity = 0 when idle,
+  // restricted via includedOnlyMeshes to 4 ground/road/pad meshes to avoid frozen-material shader recompiles)
   private readonly ambientLight: HemisphericLight;
   private readonly moonLight: DirectionalLight;
   private readonly headlightGlowLight: PointLight;
@@ -760,8 +762,8 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       this.ambientLight.diffuse.copyFrom(Color3.FromHexString(preset.ambientSkyHex));
       this.ambientLight.groundColor.copyFrom(Color3.FromHexString(preset.ambientGroundHex));
       this.ambientLight.intensity = preset.ambientIntensity;
+      applyOperationColorGrading(this.scene, operationId);
     }
-    applyOperationColorGrading(this.scene, operationId);
   }
 
   public includeInGlow(mesh: AbstractMesh): void {
@@ -6827,6 +6829,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       baseZ: cz,
       halfSpan,
       lastOpen: null,
+      lastTransformState: null,
     };
   }
 
@@ -8062,6 +8065,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     if (sim.worldRevision !== this.lastWorldRevision) {
       this.lastWorldRevision = sim.worldRevision;
       gate.lastOpen = null;
+      gate.lastTransformState = null;
       extraction.lastVisible = null;
       extraction.lastInside = null;
       extraction.chopperRoot.position.set(0, 26, 0);
@@ -8195,28 +8199,48 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       );
     }
     if (sim.blastGateOpen) {
-      gate.root.position.set(gate.baseX, gate.baseY, gate.baseZ);
-      gate.leftLeaf.position.set(-gate.halfSpan * 1.38, 0, 1.2);
-      gate.leftLeaf.rotation.y = -0.35;
-      gate.rightLeaf.position.set(gate.halfSpan * 1.38, 0, 1.2);
-      gate.rightLeaf.rotation.y = 0.35;
-      if (gate.sparksNode.isEnabled()) gate.sparksNode.setEnabled(false);
+      if (gate.lastTransformState !== "open") {
+        gate.lastTransformState = "open";
+        gate.root.position.set(gate.baseX, gate.baseY, gate.baseZ);
+        gate.leftLeaf.position.set(-gate.halfSpan * 1.38, 0, 1.2);
+        gate.leftLeaf.rotation.y = -0.35;
+        gate.rightLeaf.position.set(gate.halfSpan * 1.38, 0, 1.2);
+        gate.rightLeaf.rotation.y = 0.35;
+        if (gate.sparksNode.isEnabled()) {
+          gate.sparksNode.setEnabled(false);
+        }
+      }
     } else {
       const pulling = veh.winchActive && veh.winchPullingGate;
-      const shakeX = pulling ? Math.sin(t * 58) * 0.14 : 0;
-      const shakeZ = pulling ? Math.cos(t * 64) * 0.12 : 0;
-      gate.root.position.set(gate.baseX + shakeX, gate.baseY, gate.baseZ + shakeZ);
-      gate.leftLeaf.position.set(-gate.halfSpan * 0.5, 0, 0);
-      gate.leftLeaf.rotation.y = 0;
-      gate.rightLeaf.position.set(gate.halfSpan * 0.5, 0, 0);
-      gate.rightLeaf.rotation.y = 0;
-      if (gate.sparksNode.isEnabled() !== pulling) {
-        gate.sparksNode.setEnabled(pulling);
-      }
       if (pulling) {
+        if (gate.lastTransformState !== "closed-pulling") {
+          if (gate.lastTransformState !== "closed-idle") {
+            gate.leftLeaf.position.set(-gate.halfSpan * 0.5, 0, 0);
+            gate.leftLeaf.rotation.y = 0;
+            gate.rightLeaf.position.set(gate.halfSpan * 0.5, 0, 0);
+            gate.rightLeaf.rotation.y = 0;
+          }
+          gate.lastTransformState = "closed-pulling";
+          if (!gate.sparksNode.isEnabled()) {
+            gate.sparksNode.setEnabled(true);
+          }
+        }
+        const shakeX = Math.sin(t * 58) * 0.14;
+        const shakeZ = Math.cos(t * 64) * 0.12;
+        gate.root.position.set(gate.baseX + shakeX, gate.baseY, gate.baseZ + shakeZ);
         gate.sparksNode.rotation.z = t * 24;
         const sc = 0.8 + Math.sin(t * 42) * 0.35;
         gate.sparksNode.scaling.set(sc, sc, sc);
+      } else if (gate.lastTransformState !== "closed-idle") {
+        gate.lastTransformState = "closed-idle";
+        gate.root.position.set(gate.baseX, gate.baseY, gate.baseZ);
+        gate.leftLeaf.position.set(-gate.halfSpan * 0.5, 0, 0);
+        gate.leftLeaf.rotation.y = 0;
+        gate.rightLeaf.position.set(gate.halfSpan * 0.5, 0, 0);
+        gate.rightLeaf.rotation.y = 0;
+        if (gate.sparksNode.isEnabled()) {
+          gate.sparksNode.setEnabled(false);
+        }
       }
     }
 
@@ -8310,10 +8334,10 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
           rig.lastDestroyed = true;
           rig.aliveGroup.setEnabled(false);
           rig.craterRoot.setEnabled(true);
-        }
-        if (rig.corruptionApron) {
-          const settled = rig.apronBaseScale * 0.48;
-          rig.corruptionApron.scaling.set(settled, 1, settled);
+          if (rig.corruptionApron) {
+            const settled = rig.apronBaseScale * 0.48;
+            rig.corruptionApron.scaling.set(settled, 1, settled);
+          }
         }
       }
     }

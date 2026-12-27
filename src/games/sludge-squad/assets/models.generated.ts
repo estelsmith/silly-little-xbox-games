@@ -34,6 +34,8 @@
 // @source-hash sludge-nest-crater:6fd83317ba81d687
 // @source-hash mossy-boulder:ece5ad7c3b1dea09
 // @source-hash fallen-log:2f964e9430eb70be
+// @source-hash zombie-goon:32704f5338981d1e
+// @source-hash fort-floodlight:96a790afba6de268
 
 import type { CompiledModelAsset } from "../../../shared/modelAssets.ts";
 import maverickTruckModelUrl from "./maverick-truck.glb";
@@ -70,6 +72,8 @@ import extractionChopperModelUrl from "./extraction-chopper.glb";
 import sludgeNestCraterModelUrl from "./sludge-nest-crater.glb";
 import mossyBoulderModelUrl from "./mossy-boulder.glb";
 import fallenLogModelUrl from "./fallen-log.glb";
+import zombieGoonModelUrl from "./zombie-goon.glb";
+import fortFloodlightModelUrl from "./fort-floodlight.glb";
 
 export const MAVERICK_TRUCK_MODEL: CompiledModelAsset = {
   id: "maverick-truck",
@@ -578,5 +582,35 @@ export const FALLEN_LOG_MODEL: CompiledModelAsset = {
   },
   triangles: 656,
   materials: 1,
+  animations: [],
+};
+
+export const ZOMBIE_GOON_MODEL: CompiledModelAsset = {
+  id: "zombie-goon",
+  url: zombieGoonModelUrl,
+  kind: "character",
+  pivot: "bottom-center",
+  bounds: {
+    width: 1.496,
+    height: 2.35,
+    depth: 0.8,
+  },
+  triangles: 3314,
+  materials: 6,
+  animations: [],
+};
+
+export const FORT_FLOODLIGHT_MODEL: CompiledModelAsset = {
+  id: "fort-floodlight",
+  url: fortFloodlightModelUrl,
+  kind: "environment",
+  pivot: "bottom-center",
+  bounds: {
+    width: 1.297,
+    height: 3.1,
+    depth: 1.516,
+  },
+  triangles: 2224,
+  materials: 6,
   animations: [],
 };

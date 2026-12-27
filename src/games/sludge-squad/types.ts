@@ -11,6 +11,7 @@ export type ToxicModelId =
   | "zombie-sprinter"
   | "zombie-nuker"
   | "zombie-spitter"
+  | "zombie-goon"
   | "sludge-nest"
   | "winch-pylon"
   | "dead-pine"
@@ -25,6 +26,7 @@ export type ToxicModelId =
   | "fort-shock-coil"
   | "fort-auto-turret"
   | "fort-barbed-wire"
+  | "fort-floodlight"
   | "maverick-hmg-turret"
   | "class-locker"
   | "jersey-barrier"
@@ -36,12 +38,27 @@ export type ToxicModelId =
 export type GameMode = "hub" | "playing" | "victory" | "defeat";
 export type HubModalKind = "none" | "barracks" | "locker";
 export type OperationId = "sludge-valley" | "red-tide" | "slob-blitz";
-export type FortificationKind = "barbed-wire" | "shock-coil" | "auto-turret";
+export type FortificationKind =
+  "barbed-wire" | "shock-coil" | "auto-turret" | "floodlight-generator";
 export type MissionStage = "nests" | "boss" | "extraction";
 export type CommandoClassId = "strike" | "operator" | "medic" | "defender";
 export type WeaponId = "assault-rifle" | "holo-shotgun" | "flamethrower";
 type ShotgunReloadPhase = "none" | "enter" | "shell" | "pump";
-export type EnemyKind = "roamer" | "sprinter" | "nuker" | "spitter" | "slob-boss";
+export type EnemyKind = "roamer" | "sprinter" | "nuker" | "spitter" | "goon" | "slob-boss";
+type BossAttackKind =
+  | "none"
+  | "slam-windup"
+  | "slam-recover"
+  | "charge-windup"
+  | "charge-rush"
+  | "charge-stun"
+  | "artillery-windup"
+  | "artillery-recover"
+  | "goon-slam-windup"
+  | "goon-slam-recover";
+export type LookSensitivityPreset = "low" | "medium" | "high";
+export type BossTelegraphKind = "none" | "slam" | "charge" | "artillery";
+export type FootstepSurface = "mud" | "concrete";
 export type MissionRank = "S" | "A" | "B" | "C";
 export type InputDisplayMode = "keyboard-mouse" | "xbox";
 
@@ -381,6 +398,9 @@ export interface PlayerSimState {
   meleeCooldownSec: number;
   meleeSwingIndex?: number;
   meleeHitstopSec?: number;
+  meleeStamina: number;
+  maxMeleeStamina: number;
+  meleeStaminaRegenDelaySec: number;
   grenades: number;
   maxGrenades: number;
   grenadeCooldownSec: number;
@@ -471,8 +491,7 @@ export interface EnemySimState {
   emergeDurationSec: number;
   attackAnimSec: number;
   dismemberMask: number;
-  bossAttackKind:
-    "none" | "slam-windup" | "slam-recover" | "charge-windup" | "charge-rush" | "charge-stun";
+  bossAttackKind: BossAttackKind;
   bossAttackTimerSec: number;
   bossChargeDirX: number;
   bossChargeDirZ: number;
@@ -512,7 +531,7 @@ export interface SupplyCrateSimState {
 
 export interface ProjectileSimState {
   readonly id: number;
-  readonly kind: "grenade" | "fireball" | "acid-spit";
+  readonly kind: "grenade" | "fireball" | "acid-spit" | "sludge-artillery";
   x: number;
   y: number;
   z: number;
@@ -612,6 +631,9 @@ export interface PersistentProgress {
   readonly missionsCompleted: number;
   readonly selectedClass: CommandoClassId;
   readonly selectedOperation?: OperationId;
+  readonly audioMuted?: boolean;
+  readonly lookSensitivity?: LookSensitivityPreset;
+  readonly invertY?: boolean;
 }
 
 export interface RadioBannerState {
@@ -642,7 +664,7 @@ export interface SimInputFrame {
 
 export type SimEvent =
   | { readonly type: "weapon-fire"; readonly weapon: WeaponId }
-  | { readonly type: "turret-fire" }
+  | { readonly type: "turret-fire"; readonly x?: number; readonly z?: number }
   | { readonly type: "drone-fire" }
   | { readonly type: "reload-start" }
   | { readonly type: "reload-shell" }
@@ -659,9 +681,25 @@ export type SimEvent =
   | { readonly type: "fortification-built"; readonly kind: FortificationKind }
   | {
       readonly type: "boss-attack";
-      readonly kind: "slam-windup" | "slam-impact" | "charge-roar" | "charge-crash";
+      readonly kind:
+        | "slam-windup"
+        | "slam-impact"
+        | "charge-roar"
+        | "charge-crash"
+        | "artillery-launch"
+        | "goon-slam";
+      readonly x?: number;
+      readonly z?: number;
     }
-  | { readonly type: "zombie-vocal"; readonly kind: EnemyKind }
+  | {
+      readonly type: "zombie-vocal";
+      readonly kind: EnemyKind;
+      readonly x?: number;
+      readonly z?: number;
+    }
+  | { readonly type: "weapon-swap"; readonly weapon: WeaponId }
+  | { readonly type: "footstep"; readonly surface: FootstepSurface }
+  | { readonly type: "sludge-emerge"; readonly x: number; readonly z: number }
   | { readonly type: "melee-swing"; readonly hitCount: number }
   | { readonly type: "enemy-hit"; readonly crit: boolean }
   | { readonly type: "enemy-killed"; readonly kind: EnemyKind; readonly roadkill: boolean }
@@ -789,7 +827,12 @@ export interface ToxicHudSnapshot {
   readonly spareParts: number;
   readonly rangeHits: number;
   readonly rangeHeadshots: number;
-  readonly bossTelegraph: "none" | "slam" | "charge";
+  readonly meleeStamina?: number;
+  readonly maxMeleeStamina?: number;
+  readonly bossTelegraph: BossTelegraphKind;
+  readonly audioMuted?: boolean;
+  readonly lookSensitivity?: LookSensitivityPreset;
+  readonly invertY?: boolean;
   readonly barracksFocusSection: "operation" | "class" | "deploy";
   readonly loading?: ToxicLoadingState | null;
 }
@@ -803,4 +846,7 @@ export interface ToxicHudActions {
   readonly onRestart: () => void;
   readonly onReturnToHub: () => void;
   readonly onReturnToLauncher: () => void;
+  readonly onToggleAudioMute?: () => void;
+  readonly onCycleLookSensitivity?: (dir?: -1 | 1) => void;
+  readonly onToggleInvertY?: () => void;
 }

@@ -2,6 +2,7 @@ import type {
   ClassSpec,
   CommandoClassId,
   FortificationKind,
+  LookSensitivityPreset,
   OperationId,
   OperationSpec,
   WeaponId,
@@ -210,10 +211,36 @@ export const OPERATION_SPECS: Readonly<Record<OperationId, OperationSpec>> = {
   },
 };
 
+export const GOON_MAX_HP = 420;
+export const GOON_BODY_ARMOR_MULT = 0.78;
+export const GOON_CROWN_CRIT_MULT = 2.4;
+export const GOON_SLAM_RADIUS = 3.8;
+export const GOON_SLAM_WINDUP_SEC = 0.72;
+export const GOON_SLAM_RECOVER_SEC = 0.65;
+export const MAX_ACTIVE_GOONS = 2;
+
+export const FLOODLIGHT_RADIUS = 12.0;
+export const FLOODLIGHT_DAMAGE_MULT = 1.15;
+export const FLOODLIGHT_CRIT_AMP_MULT = 1.15;
+
+export const MELEE_MAX_STAMINA = 3;
+export const MELEE_STAMINA_REGEN_DELAY_SEC = 0.65;
+export const MELEE_STAMINA_REGEN_PER_SEC = 1.15;
+export const MELEE_COOLDOWN_FRESH_SEC = 0.48;
+export const MELEE_COOLDOWN_EXHAUSTED_SEC = 0.82;
+
+export const LOOK_SENSITIVITY_ORDER: readonly LookSensitivityPreset[] = ["low", "medium", "high"];
+export const LOOK_SENSITIVITY_MULT: Readonly<Record<LookSensitivityPreset, number>> = {
+  low: 0.65,
+  medium: 1.0,
+  high: 1.45,
+};
+
 export const FORTIFICATION_COSTS: Readonly<Record<FortificationKind, number>> = {
   "barbed-wire": 1,
   "shock-coil": 2,
   "auto-turret": 2,
+  "floodlight-generator": 1,
 };
 
 export const RANGE_TARGET_POPUP_SEC = 3.0;

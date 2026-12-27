@@ -1,8 +1,11 @@
 import { AssetContainer } from "@babylonjs/core/assetContainer";
 import { UniversalCamera } from "@babylonjs/core/Cameras/universalCamera";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
+import type { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
+import { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
+import type { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -59,6 +62,9 @@ function createTestSim(overrides?: Partial<MutableTestSim>): MutableTestSim {
       fireCooldownSec: 0,
       meleeSwingSec: 0,
       meleeCooldownSec: 0,
+      meleeStamina: 3,
+      maxMeleeStamina: 3,
+      meleeStaminaRegenDelaySec: 0,
       grenades: 3,
       maxGrenades: 4,
       grenadeCooldownSec: 0,
@@ -802,13 +808,22 @@ describe("ToxicViewmodelRenderer", () => {
       scaleSpy.mockRestore();
     }
 
-    // Shader warmup enables flash/nozzle/flame-stream/offhand/ballistic pools & preserves them during sync, then cleans up on false
+    // Shader warmup enables flash/nozzle/flame-stream ThinInstance batches/offhand/ballistic pools & preserves them during sync, then cleans up on false
     renderer.setShaderWarmupActive(true);
+    const puffWarmupProto = scene.getMeshByName("vm-flame-puff-proto") as Mesh | null;
+    const sparkWarmupProto = scene.getMeshByName("vm-flame-spark-proto") as Mesh | null;
+    const smokeWarmupProto = scene.getMeshByName("vm-flame-smoke-proto") as Mesh | null;
     expect(scene.getTransformNodeByName("vm-muzzle-node")?.isEnabled()).toBe(true);
     expect(scene.getMeshByName("vm-flame-nozzle-flare")?.isEnabled()).toBe(true);
-    expect(scene.getMeshByName("vm-flame-puff-0")?.isEnabled()).toBe(true);
-    expect(scene.getMeshByName("vm-flame-spark-0")?.isEnabled()).toBe(true);
-    expect(scene.getMeshByName("vm-flame-smoke-0")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("vm-flame-puff-0")).toBeNull();
+    expect(scene.getMeshByName("vm-flame-spark-0")).toBeNull();
+    expect(scene.getMeshByName("vm-flame-smoke-0")).toBeNull();
+    expect(puffWarmupProto?.isEnabled()).toBe(true);
+    expect(puffWarmupProto?.thinInstanceCount).toBe(1);
+    expect(sparkWarmupProto?.isEnabled()).toBe(true);
+    expect(sparkWarmupProto?.thinInstanceCount).toBe(1);
+    expect(smokeWarmupProto?.isEnabled()).toBe(true);
+    expect(smokeWarmupProto?.thinInstanceCount).toBe(1);
     expect(scene.getTransformNodeByName("toxic-vm-offhand-throw-root")?.isEnabled()).toBe(true);
     expect(scene.getMeshByName("vm-skill-cast-flare")?.isEnabled()).toBe(true);
     expect(scene.getMeshByName("vm-skill-cast-core")?.isEnabled()).toBe(true);
@@ -820,9 +835,12 @@ describe("ToxicViewmodelRenderer", () => {
     renderer.setShaderWarmupActive(false);
     expect(scene.getTransformNodeByName("vm-muzzle-node")?.isEnabled()).toBe(false);
     expect(scene.getMeshByName("vm-flame-nozzle-flare")?.isEnabled()).toBe(false);
-    expect(scene.getMeshByName("vm-flame-puff-0")?.isEnabled()).toBe(false);
-    expect(scene.getMeshByName("vm-flame-spark-0")?.isEnabled()).toBe(false);
-    expect(scene.getMeshByName("vm-flame-smoke-0")?.isEnabled()).toBe(false);
+    expect(puffWarmupProto?.isEnabled()).toBe(false);
+    expect(puffWarmupProto?.thinInstanceCount).toBe(0);
+    expect(sparkWarmupProto?.isEnabled()).toBe(false);
+    expect(sparkWarmupProto?.thinInstanceCount).toBe(0);
+    expect(smokeWarmupProto?.isEnabled()).toBe(false);
+    expect(smokeWarmupProto?.thinInstanceCount).toBe(0);
     expect(scene.getTransformNodeByName("toxic-vm-offhand-throw-root")?.isEnabled()).toBe(false);
     expect(scene.getMeshByName("vm-skill-cast-flare")?.isEnabled()).toBe(false);
     expect(scene.getMeshByName("vm-skill-cast-core")?.isEnabled()).toBe(false);
@@ -1003,8 +1021,8 @@ describe("ToxicViewmodelRenderer", () => {
     expect(Math.abs((gunPivot?.position.y ?? 0) - restY)).toBeLessThan(0.015);
   });
 
-  it("emits world-space billowing flamethrower puffs, sparks, and smoke with zero cone geometry, terrain skimming, and clean lifecycle expiry", () => {
-    const { engine, scene, camera, catalog, renderer } = createRig();
+  it("batches world-space billowing flamethrower puffs, sparks, and smoke into 3 volumetric ThinInstance protos with zero cone geometry, terrain skimming, clean expiry, and zero leaks", () => {
+    const { engine, scene, camera, catalog, renderer, baselineCounts } = createRig();
     cleanups.push(() => {
       renderer.dispose();
       catalog.dispose();
@@ -1016,9 +1034,41 @@ describe("ToxicViewmodelRenderer", () => {
     expect(scene.getMeshByName("vm-flame-cone")).toBeNull();
     expect(scene.getMeshByName("vm-flame-inner-cone")).toBeNull();
 
+    // Zero individual per-particle flame meshes exist (84 meshes collapsed into 3 ThinInstance batches)
+    expect(scene.getMeshByName("vm-flame-puff-0")).toBeNull();
+    expect(scene.getMeshByName("vm-flame-spark-0")).toBeNull();
+    expect(scene.getMeshByName("vm-flame-smoke-0")).toBeNull();
+    expect(scene.meshes.filter((m) => m.name.startsWith("vm-flame-puff-"))).toHaveLength(1);
+    expect(scene.meshes.filter((m) => m.name.startsWith("vm-flame-spark-"))).toHaveLength(1);
+    expect(scene.meshes.filter((m) => m.name.startsWith("vm-flame-smoke-"))).toHaveLength(1);
+
     const flameRoot = scene.getTransformNodeByName("toxic-vm-flame-stream-root");
     expect(flameRoot).not.toBeNull();
     expect(flameRoot?.parent).toBeNull();
+
+    const puffProto = scene.getMeshByName("vm-flame-puff-proto") as Mesh | null;
+    const sparkProto = scene.getMeshByName("vm-flame-spark-proto") as Mesh | null;
+    const smokeProto = scene.getMeshByName("vm-flame-smoke-proto") as Mesh | null;
+    expect(puffProto).not.toBeNull();
+    expect(sparkProto).not.toBeNull();
+    expect(smokeProto).not.toBeNull();
+
+    for (const proto of [puffProto, sparkProto, smokeProto]) {
+      expect(proto?.parent).toBe(flameRoot);
+      expect(proto?.billboardMode).toBe(AbstractMesh.BILLBOARDMODE_NONE);
+      expect(proto?.renderingGroupId).toBe(0);
+      expect(proto?.isPickable).toBe(false);
+      expect(proto?.useVertexColors).toBe(true);
+      // 3-crossed-quad volumetric geometry: 3 planes * 4 vertices = 12 vertices, 3 * 6 = 18 indices
+      expect(proto?.getTotalVertices()).toBe(12);
+      expect(proto?.getTotalIndices()).toBe(18);
+      expect(proto?.thinInstanceCount).toBe(0);
+      expect(proto?.isEnabled()).toBe(false);
+      const mat = proto?.material as StandardMaterial | null;
+      expect(mat?.disableLighting).toBe(true);
+      expect(mat?.maxSimultaneousLights).toBe(0);
+      expect(mat?.isFrozen).toBe(true);
+    }
 
     const groundY = sampleTerrainHeight(0, -70);
     camera.position.set(0, groundY + 1.65, -70);
@@ -1036,58 +1086,104 @@ describe("ToxicViewmodelRenderer", () => {
       renderer.sync(sim, 1 / 60, createZeroMotion());
     }
 
-    const activePuffs = getEnabledMeshesByPrefix(scene, "vm-flame-puff-");
-    const activeSparks = getEnabledMeshesByPrefix(scene, "vm-flame-spark-");
-    const activeSmoke = getEnabledMeshesByPrefix(scene, "vm-flame-smoke-");
+    const activePuffCount = puffProto?.thinInstanceCount ?? 0;
+    const activeSparkCount = sparkProto?.thinInstanceCount ?? 0;
+    const activeSmokeCount = smokeProto?.thinInstanceCount ?? 0;
 
-    expect(activePuffs.length).toBeGreaterThanOrEqual(12);
-    expect(activePuffs.length).toBeLessThanOrEqual(44);
-    expect(activeSparks.length).toBeGreaterThanOrEqual(6);
-    expect(activeSparks.length).toBeLessThanOrEqual(26);
-    expect(activeSmoke.length).toBeGreaterThanOrEqual(3);
-    expect(activeSmoke.length).toBeLessThanOrEqual(14);
+    expect(puffProto?.isEnabled()).toBe(true);
+    expect(sparkProto?.isEnabled()).toBe(true);
+    expect(smokeProto?.isEnabled()).toBe(true);
+    expect(activePuffCount).toBeGreaterThanOrEqual(12);
+    expect(activePuffCount).toBeLessThanOrEqual(44);
+    expect(activeSparkCount).toBeGreaterThanOrEqual(6);
+    expect(activeSparkCount).toBeLessThanOrEqual(26);
+    expect(activeSmokeCount).toBeGreaterThanOrEqual(3);
+    expect(activeSmokeCount).toBeLessThanOrEqual(14);
 
-    // Verify all world-space stream meshes render in group 0 (non-pickable) and stay above terrain
+    // Inspect active puff world matrices for terrain skimming, forward billowing expansion, and curving sweep
+    const puffWorldMatrices = puffProto?.thinInstanceGetWorldMatrices() ?? [];
+    expect(puffWorldMatrices.length).toBeGreaterThanOrEqual(activePuffCount);
     let maxPuffScale = 0;
-    const seenMaterials = new Set<string>();
-    for (const puff of activePuffs) {
-      expect(puff.renderingGroupId).toBe(0);
-      expect(puff.isPickable).toBe(false);
-      maxPuffScale = Math.max(maxPuffScale, puff.scaling.x);
-      if (puff.material) {
-        seenMaterials.add(puff.material.name);
-      }
-      const floor = sampleTerrainHeight(puff.position.x, puff.position.z);
-      expect(puff.position.y).toBeGreaterThanOrEqual(floor + 0.2);
+    let minX = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let minZ = Number.POSITIVE_INFINITY;
+    let maxZ = Number.NEGATIVE_INFINITY;
+    for (let i = 0; i < activePuffCount; i += 1) {
+      const mat = puffWorldMatrices[i];
+      expect(mat).toBeDefined();
+      if (!mat) continue;
+      const m = mat.m;
+      const px = m[12] ?? 0;
+      const py = m[13] ?? 0;
+      const pz = m[14] ?? 0;
+      const scale = Math.hypot(m[0] ?? 0, m[1] ?? 0, m[2] ?? 0);
+      maxPuffScale = Math.max(maxPuffScale, scale);
+      minX = Math.min(minX, px);
+      maxX = Math.max(maxX, px);
+      minZ = Math.min(minZ, pz);
+      maxZ = Math.max(maxZ, pz);
+      const floor = sampleTerrainHeight(px, pz);
+      expect(py).toBeGreaterThanOrEqual(floor + 0.2);
     }
-    // Older puffs expand as they billow and cool across multiple temperature tiers
     expect(maxPuffScale).toBeGreaterThan(0.5);
-    expect(seenMaterials.size).toBeGreaterThanOrEqual(2);
+    expect(maxX - minX).toBeGreaterThan(0.2);
+    expect(maxZ - minZ).toBeGreaterThan(1.0);
 
-    // Stop firing and advance 1.1s -> all world-space puffs/sparks/smoke cool and recycle to 0
+    // Per-instance RGBA color buffer encodes multiple temperature tiers across active puffs
+    const puffColorData = puffProto?._userThinInstanceBuffersStorage.data["instanceColor"];
+    expect(puffColorData).toBeDefined();
+    const seenRgbTiers = new Set<string>();
+    if (puffColorData) {
+      for (let i = 0; i < activePuffCount; i += 1) {
+        const ci = i * 4;
+        const r = Math.round((puffColorData[ci] ?? 0) * 255);
+        const g = Math.round((puffColorData[ci + 1] ?? 0) * 255);
+        const b = Math.round((puffColorData[ci + 2] ?? 0) * 255);
+        seenRgbTiers.add(`${String(r)},${String(g)},${String(b)}`);
+      }
+    }
+    expect(seenRgbTiers.size).toBeGreaterThanOrEqual(2);
+
+    // Stop firing and advance 1.1s -> all 3 ThinInstance batches cool and recycle cleanly to 0
     sim.player.fireCooldownSec = 0;
     sim.player.recoilKick = 0;
     for (let i = 0; i < 70; i += 1) {
       sim.visualTimeSec += 1 / 60;
       renderer.sync(sim, 1 / 60, createZeroMotion());
     }
-    expect(getEnabledMeshesByPrefix(scene, "vm-flame-puff-")).toHaveLength(0);
-    expect(getEnabledMeshesByPrefix(scene, "vm-flame-spark-")).toHaveLength(0);
-    expect(getEnabledMeshesByPrefix(scene, "vm-flame-smoke-")).toHaveLength(0);
+    expect(puffProto?.thinInstanceCount).toBe(0);
+    expect(puffProto?.isEnabled()).toBe(false);
+    expect(sparkProto?.thinInstanceCount).toBe(0);
+    expect(sparkProto?.isEnabled()).toBe(false);
+    expect(smokeProto?.thinInstanceCount).toBe(0);
+    expect(smokeProto?.isEnabled()).toBe(false);
 
-    // Emit again and verify worldRevision bump clears active flame stream immediately
+    // Emit again and verify worldRevision bump clears all 3 ThinInstance batches immediately
     sim.player.fireCooldownSec = 0.08;
     sim.player.recoilKick = 0.25;
     renderer.sync(sim, 1 / 60, createZeroMotion());
-    expect(getEnabledMeshesByPrefix(scene, "vm-flame-puff-").length).toBeGreaterThan(0);
+    expect(puffProto?.thinInstanceCount ?? 0).toBeGreaterThan(0);
 
     sim.player.fireCooldownSec = 0;
     sim.player.recoilKick = 0;
     sim.worldRevision += 1;
     renderer.sync(sim, 1 / 60, createZeroMotion());
-    expect(getEnabledMeshesByPrefix(scene, "vm-flame-puff-")).toHaveLength(0);
-    expect(getEnabledMeshesByPrefix(scene, "vm-flame-spark-")).toHaveLength(0);
-    expect(getEnabledMeshesByPrefix(scene, "vm-flame-smoke-")).toHaveLength(0);
+    expect(puffProto?.thinInstanceCount).toBe(0);
+    expect(puffProto?.isEnabled()).toBe(false);
+    expect(sparkProto?.thinInstanceCount).toBe(0);
+    expect(sparkProto?.isEnabled()).toBe(false);
+    expect(smokeProto?.thinInstanceCount).toBe(0);
+    expect(smokeProto?.isEnabled()).toBe(false);
+
+    // Dispose cleans up all 3 ThinInstance batches & materials with zero leaks
+    renderer.dispose();
+    expect(scene.getMeshByName("vm-flame-puff-proto")).toBeNull();
+    expect(scene.getMeshByName("vm-flame-spark-proto")).toBeNull();
+    expect(scene.getMeshByName("vm-flame-smoke-proto")).toBeNull();
+    expect(scene.meshes.length).toBe(baselineCounts.meshes);
+    expect(scene.materials.length).toBe(baselineCounts.materials);
+    expect(scene.textures.length).toBe(baselineCounts.textures);
+    expect(scene.transformNodes.length).toBe(baselineCounts.nodes);
   });
 
   it("drives upgraded 6-plane AR/Shotgun muzzle flashes with compensator vents, spark starbursts, and clean multi-rig texture ref-counting", () => {

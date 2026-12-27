@@ -1,4 +1,5 @@
 import "@babylonjs/core/Meshes/instancedMesh";
+import "@babylonjs/core/Meshes/thinInstanceMesh";
 import type { Camera } from "@babylonjs/core/Cameras/camera";
 import { Constants } from "@babylonjs/core/Engines/constants";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
@@ -11,7 +12,7 @@ import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
 import { CreateCylinder } from "@babylonjs/core/Meshes/Builders/cylinderBuilder";
 import { CreatePlane } from "@babylonjs/core/Meshes/Builders/planeBuilder";
 import type { InstancedMesh } from "@babylonjs/core/Meshes/instancedMesh";
-import type { Mesh } from "@babylonjs/core/Meshes/mesh";
+import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import type { Scene } from "@babylonjs/core/scene";
 import type { ModelInstance } from "../../shared/modelAssets.ts";
@@ -120,6 +121,19 @@ const FLAME_SPARK_DRAG = 1.45;
 const FLAME_SMOKE_DRAG = 3.2;
 const FLAME_BUOYANCY = 2.8;
 const FLAME_GROUND_CLEARANCE = 0.22;
+const FLAME_PUFF_BASE_ALPHA = 0.92;
+const FLAME_SPARK_BASE_ALPHA = 0.92;
+const FLAME_SMOKE_BASE_ALPHA = 0.44;
+// 4 temperature-stage RGBA tints (white-gold -> bright orange -> deep orange -> crimson) for per-instance color buffer
+const FLAME_PUFF_TIERS: readonly (readonly [number, number, number, number])[] = [
+  [1.0, 244 / 255, 176 / 255, 1.0],
+  [1.0, 156 / 255, 30 / 255, 0.86 / FLAME_PUFF_BASE_ALPHA],
+  [235 / 255, 78 / 255, 12 / 255, 0.78 / FLAME_PUFF_BASE_ALPHA],
+  [184 / 255, 34 / 255, 8 / 255, 0.66 / FLAME_PUFF_BASE_ALPHA],
+];
+const FLAME_SPARK_RGB: readonly [number, number, number] = [1.0, 224 / 255, 122 / 255];
+const FLAME_SMOKE_RGB: readonly [number, number, number] = [38 / 255, 33 / 255, 31 / 255];
+const IDENTITY_QUAT = Quaternion.Identity();
 
 const AR_SHELL_POOL_SIZE = 24;
 const SG_SHELL_POOL_SIZE = 12;
@@ -168,7 +182,6 @@ const BAT_HAND_BASIS_HT = (() => {
 })();
 
 interface FlamePuffSlot {
-  readonly mesh: Mesh;
   active: boolean;
   x: number;
   y: number;
@@ -178,9 +191,13 @@ interface FlamePuffSlot {
   vz: number;
   ageSec: number;
   maxAgeSec: number;
+  yaw: number;
+  pitch: number;
   roll: number;
   spin: number;
   sizeScale: number;
+  scale: number;
+  alpha: number;
   turbPhase: number;
   turbAxisX: number;
   turbAxisZ: number;
@@ -188,7 +205,6 @@ interface FlamePuffSlot {
 }
 
 interface FlameSparkSlot {
-  readonly mesh: Mesh;
   active: boolean;
   x: number;
   y: number;
@@ -198,13 +214,17 @@ interface FlameSparkSlot {
   vz: number;
   ageSec: number;
   maxAgeSec: number;
+  yaw: number;
+  pitch: number;
   roll: number;
   width: number;
   height: number;
+  scaleX: number;
+  scaleY: number;
+  alpha: number;
 }
 
 interface FlameSmokeSlot {
-  readonly mesh: Mesh;
   active: boolean;
   x: number;
   y: number;
@@ -214,9 +234,13 @@ interface FlameSmokeSlot {
   vz: number;
   ageSec: number;
   maxAgeSec: number;
+  yaw: number;
+  pitch: number;
   roll: number;
   spin: number;
   sizeScale: number;
+  scale: number;
+  alpha: number;
 }
 
 interface SpringAxis {
@@ -1015,11 +1039,24 @@ export class ToxicViewmodelRenderer {
   private readonly sgTritiumRearRMesh: Mesh;
   private readonly batSlashArcMesh: Mesh;
 
-  // World-space billowing flamethrower stream pools (outside camera hierarchy, renderingGroupId = 0)
+  // World-space billowing flamethrower stream ThinInstance batches (outside camera hierarchy, renderingGroupId = 0)
   private readonly flameStreamRoot: TransformNode;
-  private readonly flamePuffMats: readonly StandardMaterial[];
+  private readonly flamePuffMat: StandardMaterial;
   private readonly flameSparkMat: StandardMaterial;
   private readonly flameSmokeMat: StandardMaterial;
+  private flamePuffBatchMesh!: Mesh;
+  private flameSparkBatchMesh!: Mesh;
+  private flameSmokeBatchMesh!: Mesh;
+  private readonly flamePuffMatrices = new Float32Array(FLAME_PUFF_POOL_SIZE * 16);
+  private readonly flamePuffColors = new Float32Array(FLAME_PUFF_POOL_SIZE * 4);
+  private readonly flameSparkMatrices = new Float32Array(FLAME_SPARK_POOL_SIZE * 16);
+  private readonly flameSparkColors = new Float32Array(FLAME_SPARK_POOL_SIZE * 4);
+  private readonly flameSmokeMatrices = new Float32Array(FLAME_SMOKE_POOL_SIZE * 16);
+  private readonly flameSmokeColors = new Float32Array(FLAME_SMOKE_POOL_SIZE * 4);
+  private readonly flameScaleScratch = new Vector3();
+  private readonly flamePosScratch = new Vector3();
+  private readonly flameRotScratch = new Quaternion();
+  private readonly flameMatScratch = new Matrix();
   private readonly flamePuffPool: FlamePuffSlot[] = [];
   private readonly flameSparkPool: FlameSparkSlot[] = [];
   private readonly flameSmokePool: FlameSmokeSlot[] = [];
@@ -1027,6 +1064,10 @@ export class ToxicViewmodelRenderer {
   private flameSparkCursor = 0;
   private flameSmokeCursor = 0;
   private activeFlameParticleCount = 0;
+  private flamePuffActiveCount = 0;
+  private flameSparkActiveCount = 0;
+  private flameSmokeActiveCount = 0;
+  private flameStreamDirty = false;
   private flamePuffEmitAccum = 0;
   private flameSparkEmitAccum = 0;
   private flameSmokeEmitAccum = 0;
@@ -1659,23 +1700,20 @@ export class ToxicViewmodelRenderer {
       flamePuffTex,
     );
 
-    // 4 temperature-stage frozen additive materials for world-space billowing flame puffs (zero per-frame alloc)
-    this.flamePuffMats = [
-      this.makeAdditiveFlashMat("vm-flame-puff-mat-0", "#FFF4B0", 0.92, flamePuffTex),
-      this.makeAdditiveFlashMat("vm-flame-puff-mat-1", "#FF9C1E", 0.86, flamePuffTex),
-      this.makeAdditiveFlashMat("vm-flame-puff-mat-2", "#EB4E0C", 0.78, flamePuffTex),
-      this.makeAdditiveFlashMat("vm-flame-puff-mat-3", "#B82208", 0.66, flamePuffTex),
-    ];
-    this.flameSparkMat = this.makeAdditiveFlashMat(
+    // 3 frozen ThinInstance batch materials for world-space billowing fire, sparks, and curling smoke (per-instance RGBA color buffers)
+    this.flamePuffMat = this.makeThinInstanceAdditiveMat(
+      "vm-flame-puff-mat-0",
+      FLAME_PUFF_BASE_ALPHA,
+      flamePuffTex,
+    );
+    this.flameSparkMat = this.makeThinInstanceAdditiveMat(
       "vm-flame-spark-mat",
-      "#FFE07A",
-      0.92,
+      FLAME_SPARK_BASE_ALPHA,
       emberSparkTex,
     );
     this.flameSmokeMat = this.makeAlphaSmokeMat(
       "vm-flame-smoke-mat",
-      "#26211F",
-      0.44,
+      FLAME_SMOKE_BASE_ALPHA,
       smokeWispTex,
     );
 
@@ -1710,22 +1748,87 @@ export class ToxicViewmodelRenderer {
     this.rebuildFromModels();
   }
 
-  private buildFlameStreamPools(): void {
-    const initialPuffMat = this.flamePuffMats[0];
-    if (!initialPuffMat) {
-      return;
+  private createFlameCrossedQuadProto(
+    name: string,
+    mat: StandardMaterial,
+    matrixBuf: Float32Array,
+    colorBuf: Float32Array,
+  ): Mesh {
+    const planeA = CreatePlane(`${name}-a`, { size: 1 }, this.scene);
+    planeA.computeWorldMatrix(true);
+    const planeB = CreatePlane(`${name}-b`, { size: 1 }, this.scene);
+    planeB.rotation.y = Math.PI * 0.5;
+    planeB.computeWorldMatrix(true);
+    const planeC = CreatePlane(`${name}-c`, { size: 1 }, this.scene);
+    planeC.rotation.x = Math.PI * 0.5;
+    planeC.computeWorldMatrix(true);
+    const merged =
+      Mesh.MergeMeshes([planeA, planeB, planeC], true, true, undefined, false, false) ?? planeA;
+    merged.name = name;
+    merged.parent = this.flameStreamRoot;
+    merged.material = mat;
+    merged.billboardMode = AbstractMesh.BILLBOARDMODE_NONE;
+    merged.isVisible = true;
+    merged.isPickable = false;
+    merged.renderingGroupId = WORLD_RENDERING_GROUP;
+    merged.useVertexColors = true;
+    merged.thinInstanceEnablePicking = false;
+    merged.thinInstanceSetBuffer("matrix", matrixBuf, 16, false);
+    merged.thinInstanceSetBuffer("color", colorBuf, 4, false);
+    merged.thinInstanceCount = 0;
+    merged.alwaysSelectAsActiveMesh = false;
+    merged.setEnabled(false);
+    return merged;
+  }
+
+  private writeFlameThinMatrix(
+    buf: Float32Array,
+    index: number,
+    sx: number,
+    sy: number,
+    sz: number,
+    rot: Quaternion,
+    px: number,
+    py: number,
+    pz: number,
+  ): void {
+    this.flameScaleScratch.set(sx, sy, sz);
+    this.flamePosScratch.set(px, py, pz);
+    Matrix.ComposeToRef(this.flameScaleScratch, rot, this.flamePosScratch, this.flameMatScratch);
+    this.flameMatScratch.copyToArray(buf, index * 16);
+  }
+
+  private clearFlameThinBatch(mesh: Mesh): void {
+    mesh.thinInstanceCount = 0;
+    mesh.alwaysSelectAsActiveMesh = false;
+    if (mesh.isEnabled()) {
+      mesh.setEnabled(false);
     }
+  }
+
+  private buildFlameStreamPools(): void {
+    // 3 volumetric 3-crossed-quad ThinInstance batches replace 84 individual CreatePlane meshes (84 -> 3 draw calls & VBOs)
+    this.flamePuffBatchMesh = this.createFlameCrossedQuadProto(
+      "vm-flame-puff-proto",
+      this.flamePuffMat,
+      this.flamePuffMatrices,
+      this.flamePuffColors,
+    );
+    this.flameSparkBatchMesh = this.createFlameCrossedQuadProto(
+      "vm-flame-spark-proto",
+      this.flameSparkMat,
+      this.flameSparkMatrices,
+      this.flameSparkColors,
+    );
+    this.flameSmokeBatchMesh = this.createFlameCrossedQuadProto(
+      "vm-flame-smoke-proto",
+      this.flameSmokeMat,
+      this.flameSmokeMatrices,
+      this.flameSmokeColors,
+    );
 
     for (let i = 0; i < FLAME_PUFF_POOL_SIZE; i += 1) {
-      const mesh = CreatePlane(`vm-flame-puff-${String(i)}`, { size: 1 }, this.scene);
-      mesh.parent = this.flameStreamRoot;
-      mesh.billboardMode = AbstractMesh.BILLBOARDMODE_ALL;
-      mesh.material = initialPuffMat;
-      mesh.isPickable = false;
-      mesh.renderingGroupId = WORLD_RENDERING_GROUP;
-      mesh.setEnabled(false);
       this.flamePuffPool.push({
-        mesh,
         active: false,
         x: 0,
         y: 0,
@@ -1735,9 +1838,13 @@ export class ToxicViewmodelRenderer {
         vz: 0,
         ageSec: 0,
         maxAgeSec: 0.5,
+        yaw: 0,
+        pitch: 0,
         roll: 0,
         spin: 0,
         sizeScale: 1,
+        scale: 0.18,
+        alpha: 0.85,
         turbPhase: 0,
         turbAxisX: 1,
         turbAxisZ: 0,
@@ -1746,15 +1853,7 @@ export class ToxicViewmodelRenderer {
     }
 
     for (let i = 0; i < FLAME_SPARK_POOL_SIZE; i += 1) {
-      const mesh = CreatePlane(`vm-flame-spark-${String(i)}`, { size: 1 }, this.scene);
-      mesh.parent = this.flameStreamRoot;
-      mesh.billboardMode = AbstractMesh.BILLBOARDMODE_ALL;
-      mesh.material = this.flameSparkMat;
-      mesh.isPickable = false;
-      mesh.renderingGroupId = WORLD_RENDERING_GROUP;
-      mesh.setEnabled(false);
       this.flameSparkPool.push({
-        mesh,
         active: false,
         x: 0,
         y: 0,
@@ -1764,22 +1863,19 @@ export class ToxicViewmodelRenderer {
         vz: 0,
         ageSec: 0,
         maxAgeSec: 0.45,
+        yaw: 0,
+        pitch: 0,
         roll: 0,
         width: 0.12,
         height: 0.3,
+        scaleX: 0.12,
+        scaleY: 0.3,
+        alpha: 1,
       });
     }
 
     for (let i = 0; i < FLAME_SMOKE_POOL_SIZE; i += 1) {
-      const mesh = CreatePlane(`vm-flame-smoke-${String(i)}`, { size: 1 }, this.scene);
-      mesh.parent = this.flameStreamRoot;
-      mesh.billboardMode = AbstractMesh.BILLBOARDMODE_ALL;
-      mesh.material = this.flameSmokeMat;
-      mesh.isPickable = false;
-      mesh.renderingGroupId = WORLD_RENDERING_GROUP;
-      mesh.setEnabled(false);
       this.flameSmokePool.push({
-        mesh,
         active: false,
         x: 0,
         y: 0,
@@ -1789,9 +1885,13 @@ export class ToxicViewmodelRenderer {
         vz: 0,
         ageSec: 0,
         maxAgeSec: 0.7,
+        yaw: 0,
+        pitch: 0,
         roll: 0,
         spin: 0,
         sizeScale: 1,
+        scale: 0.48,
+        alpha: 0.18,
       });
     }
   }
@@ -2245,9 +2345,35 @@ export class ToxicViewmodelRenderer {
     return mat;
   }
 
+  private makeThinInstanceAdditiveMat(
+    name: string,
+    alpha: number,
+    tex: DynamicTexture | null,
+  ): StandardMaterial {
+    const mat = new StandardMaterial(name, this.scene);
+    mat.disableLighting = true;
+    mat.needDepthPrePass = false;
+    mat.maxSimultaneousLights = 0;
+    mat.fogEnabled = false;
+    mat.alphaMode = Constants.ALPHA_ADD;
+    mat.disableDepthWrite = true;
+    mat.backFaceCulling = false;
+    mat.alpha = alpha;
+    if (tex) {
+      // StandardMaterial multiplies finalDiffuse by instanceColor (vColor.rgb) and opacity by vColor.a
+      mat.emissiveColor = Color3.Black();
+      mat.emissiveTexture = tex;
+      mat.opacityTexture = tex;
+    } else {
+      mat.emissiveColor = Color3.White();
+    }
+    mat.freeze();
+    this.ownedMaterials.push(mat);
+    return mat;
+  }
+
   private makeAlphaSmokeMat(
     name: string,
-    emissiveHex: string,
     alpha: number,
     tex: DynamicTexture | null,
   ): StandardMaterial {
@@ -2260,7 +2386,7 @@ export class ToxicViewmodelRenderer {
     mat.disableDepthWrite = true;
     mat.backFaceCulling = false;
     mat.alpha = alpha;
-    mat.emissiveColor = Color3.FromHexString(emissiveHex);
+    mat.emissiveColor = Color3.White();
     if (tex) {
       mat.opacityTexture = tex;
     }
@@ -2329,20 +2455,18 @@ export class ToxicViewmodelRenderer {
     slot.ageSec = 0;
     slot.maxAgeSec = 0.48 + this.nextBallisticRandom() * 0.18;
     slot.roll = this.nextBallisticRandom() * Math.PI * 2;
+    slot.yaw = (slot.roll * 1.37) % (Math.PI * 2);
+    slot.pitch = Math.sin(slot.roll * 2.13) * 0.35;
     slot.spin = this.nextBallisticSigned() * 1.2;
     slot.sizeScale = 0.24 + this.nextBallisticRandom() * 0.12;
+    slot.scale = 0.14 * slot.sizeScale;
+    slot.alpha = 0.14;
 
     if (!slot.active) {
       slot.active = true;
       this.activeFlameParticleCount += 1;
     }
-
-    const startSize = 0.14 * slot.sizeScale;
-    slot.mesh.position.set(slot.x, slot.y, slot.z);
-    slot.mesh.rotation.z = slot.roll;
-    slot.mesh.scaling.set(startSize, startSize, 1);
-    slot.mesh.visibility = 0.14;
-    slot.mesh.setEnabled(true);
+    this.flameStreamDirty = true;
   }
 
   private setFlameMode(isFlamer: boolean): void {
@@ -2362,27 +2486,31 @@ export class ToxicViewmodelRenderer {
       const slot = this.flamePuffPool[i];
       if (slot && slot.active) {
         slot.active = false;
-        slot.mesh.setEnabled(false);
       }
     }
     for (let i = 0; i < this.flameSparkPool.length; i += 1) {
       const slot = this.flameSparkPool[i];
       if (slot && slot.active) {
         slot.active = false;
-        slot.mesh.setEnabled(false);
       }
     }
     for (let i = 0; i < this.flameSmokePool.length; i += 1) {
       const slot = this.flameSmokePool[i];
       if (slot && slot.active) {
         slot.active = false;
-        slot.mesh.setEnabled(false);
       }
     }
+    this.clearFlameThinBatch(this.flamePuffBatchMesh);
+    this.clearFlameThinBatch(this.flameSparkBatchMesh);
+    this.clearFlameThinBatch(this.flameSmokeBatchMesh);
     this.flamePuffCursor = 0;
     this.flameSparkCursor = 0;
     this.flameSmokeCursor = 0;
     this.activeFlameParticleCount = 0;
+    this.flamePuffActiveCount = 0;
+    this.flameSparkActiveCount = 0;
+    this.flameSmokeActiveCount = 0;
+    this.flameStreamDirty = false;
     this.flamePuffEmitAccum = 0;
     this.flameSparkEmitAccum = 0;
     this.flameSmokeEmitAccum = 0;
@@ -2417,31 +2545,22 @@ export class ToxicViewmodelRenderer {
     slot.ageSec = 0;
     slot.maxAgeSec = 0.42 + this.nextBallisticRandom() * 0.16;
     slot.roll = this.nextBallisticRandom() * Math.PI * 2;
+    slot.yaw = (slot.roll * 1.37) % (Math.PI * 2);
+    slot.pitch = Math.sin(slot.roll * 2.13) * 0.42;
     slot.spin = this.nextBallisticSigned() * 3.4;
     slot.sizeScale = 0.85 + this.nextBallisticRandom() * 0.34;
+    slot.scale = 0.18 * slot.sizeScale;
+    slot.alpha = 0.85;
     slot.turbPhase = this.nextBallisticRandom() * Math.PI * 2;
     slot.turbAxisX = right.x;
     slot.turbAxisZ = right.z;
-
-    if (slot.matTier !== 0) {
-      const mat0 = this.flamePuffMats[0];
-      if (mat0) {
-        slot.mesh.material = mat0;
-      }
-      slot.matTier = 0;
-    }
+    slot.matTier = 0;
 
     if (!slot.active) {
       slot.active = true;
       this.activeFlameParticleCount += 1;
     }
-
-    const startSize = 0.18 * slot.sizeScale;
-    slot.mesh.position.set(slot.x, slot.y, slot.z);
-    slot.mesh.rotation.z = slot.roll;
-    slot.mesh.scaling.set(startSize, startSize, 1);
-    slot.mesh.visibility = 0.85;
-    slot.mesh.setEnabled(true);
+    this.flameStreamDirty = true;
   }
 
   private spawnFlameSpark(nozzleX: number, nozzleY: number, nozzleZ: number): void {
@@ -2470,19 +2589,19 @@ export class ToxicViewmodelRenderer {
     slot.ageSec = 0;
     slot.maxAgeSec = 0.36 + this.nextBallisticRandom() * 0.24;
     slot.roll = this.nextBallisticSigned() * 0.85;
+    slot.yaw = Math.atan2(slot.vx, slot.vz);
+    slot.pitch = Math.sin(slot.roll * 2.7) * 0.35;
     slot.width = 0.09 + this.nextBallisticRandom() * 0.06;
     slot.height = 0.24 + this.nextBallisticRandom() * 0.18;
+    slot.scaleX = slot.width;
+    slot.scaleY = slot.height;
+    slot.alpha = 1;
 
     if (!slot.active) {
       slot.active = true;
       this.activeFlameParticleCount += 1;
     }
-
-    slot.mesh.position.set(slot.x, slot.y, slot.z);
-    slot.mesh.rotation.z = slot.roll;
-    slot.mesh.scaling.set(slot.width, slot.height, 1);
-    slot.mesh.visibility = 1;
-    slot.mesh.setEnabled(true);
+    this.flameStreamDirty = true;
   }
 
   private spawnFlameSmoke(nozzleX: number, nozzleY: number, nozzleZ: number): void {
@@ -2514,20 +2633,18 @@ export class ToxicViewmodelRenderer {
     slot.ageSec = 0;
     slot.maxAgeSec = 0.55 + this.nextBallisticRandom() * 0.3;
     slot.roll = this.nextBallisticRandom() * Math.PI * 2;
+    slot.yaw = (slot.roll * 1.37) % (Math.PI * 2);
+    slot.pitch = Math.sin(slot.roll * 2.13) * 0.32;
     slot.spin = this.nextBallisticSigned() * 1.4;
     slot.sizeScale = 0.85 + this.nextBallisticRandom() * 0.4;
+    slot.scale = 0.48 * slot.sizeScale;
+    slot.alpha = 0.18;
 
     if (!slot.active) {
       slot.active = true;
       this.activeFlameParticleCount += 1;
     }
-
-    const startSize = 0.48 * slot.sizeScale;
-    slot.mesh.position.set(slot.x, slot.y, slot.z);
-    slot.mesh.rotation.z = slot.roll;
-    slot.mesh.scaling.set(startSize, startSize, 1);
-    slot.mesh.visibility = 0.18;
-    slot.mesh.setEnabled(true);
+    this.flameStreamDirty = true;
   }
 
   private emitFlameStream(
@@ -2589,6 +2706,8 @@ export class ToxicViewmodelRenderer {
       return;
     }
 
+    this.flameStreamDirty = true;
+
     const puffDrag = Math.exp(-FLAME_AIR_DRAG * dt);
     for (let i = 0; i < this.flamePuffPool.length; i += 1) {
       const slot = this.flamePuffPool[i];
@@ -2600,7 +2719,6 @@ export class ToxicViewmodelRenderer {
       if (slot.ageSec >= slot.maxAgeSec) {
         slot.active = false;
         this.activeFlameParticleCount = Math.max(0, this.activeFlameParticleCount - 1);
-        slot.mesh.setEnabled(false);
         continue;
       }
 
@@ -2626,24 +2744,13 @@ export class ToxicViewmodelRenderer {
       }
 
       slot.roll += slot.spin * dt;
+      slot.yaw += slot.spin * 0.32 * dt;
       const expand = Math.pow(ageRatio, 0.64);
-      const size = lerp(0.18, 1.35, expand) * slot.sizeScale;
+      slot.scale = lerp(0.18, 1.35, expand) * slot.sizeScale;
       const fadeIn = smoothstep(0, 0.08, ageRatio);
       const fadeOut = 1 - smoothstep(0.64, 1.0, ageRatio);
-
-      const nextTier = ageRatio < 0.18 ? 0 : ageRatio < 0.48 ? 1 : ageRatio < 0.76 ? 2 : 3;
-      if (slot.matTier !== nextTier) {
-        const nextMat = this.flamePuffMats[nextTier];
-        if (nextMat) {
-          slot.mesh.material = nextMat;
-        }
-        slot.matTier = nextTier;
-      }
-
-      slot.mesh.position.set(slot.x, slot.y, slot.z);
-      slot.mesh.rotation.z = slot.roll;
-      slot.mesh.scaling.set(size, size, 1);
-      slot.mesh.visibility = fadeIn * fadeOut;
+      slot.alpha = fadeIn * fadeOut;
+      slot.matTier = ageRatio < 0.18 ? 0 : ageRatio < 0.48 ? 1 : ageRatio < 0.76 ? 2 : 3;
     }
 
     const sparkDrag = Math.exp(-FLAME_SPARK_DRAG * dt);
@@ -2657,7 +2764,6 @@ export class ToxicViewmodelRenderer {
       if (slot.ageSec >= slot.maxAgeSec) {
         slot.active = false;
         this.activeFlameParticleCount = Math.max(0, this.activeFlameParticleCount - 1);
-        slot.mesh.setEnabled(false);
         continue;
       }
 
@@ -2678,10 +2784,9 @@ export class ToxicViewmodelRenderer {
       }
 
       const scaleDecay = lerp(1.0, 0.45, ageRatio);
-      slot.mesh.position.set(slot.x, slot.y, slot.z);
-      slot.mesh.rotation.z = slot.roll + ageRatio * 0.4;
-      slot.mesh.scaling.set(slot.width * scaleDecay, slot.height * scaleDecay, 1);
-      slot.mesh.visibility = 1 - smoothstep(0.58, 1.0, ageRatio);
+      slot.scaleX = slot.width * scaleDecay;
+      slot.scaleY = slot.height * scaleDecay;
+      slot.alpha = 1 - smoothstep(0.58, 1.0, ageRatio);
     }
 
     const smokeDrag = Math.exp(-FLAME_SMOKE_DRAG * dt);
@@ -2695,7 +2800,6 @@ export class ToxicViewmodelRenderer {
       if (slot.ageSec >= slot.maxAgeSec) {
         slot.active = false;
         this.activeFlameParticleCount = Math.max(0, this.activeFlameParticleCount - 1);
-        slot.mesh.setEnabled(false);
         continue;
       }
 
@@ -2714,15 +2818,145 @@ export class ToxicViewmodelRenderer {
       }
 
       slot.roll += slot.spin * dt;
-      const size = lerp(0.48, 1.65, Math.pow(ageRatio, 0.75)) * slot.sizeScale;
+      slot.yaw += slot.spin * 0.28 * dt;
+      slot.scale = lerp(0.48, 1.65, Math.pow(ageRatio, 0.75)) * slot.sizeScale;
       const fadeIn = smoothstep(0, 0.22, ageRatio);
       const fadeOut = 1 - smoothstep(0.52, 1.0, ageRatio);
-
-      slot.mesh.position.set(slot.x, slot.y, slot.z);
-      slot.mesh.rotation.z = slot.roll;
-      slot.mesh.scaling.set(size, size, 1);
-      slot.mesh.visibility = fadeIn * fadeOut;
+      slot.alpha = fadeIn * fadeOut;
     }
+  }
+
+  private updateFlameStream(): void {
+    if (!this.flameStreamDirty) {
+      return;
+    }
+    this.flameStreamDirty = false;
+
+    let puffCount = 0;
+    for (let i = 0; i < this.flamePuffPool.length; i += 1) {
+      const slot = this.flamePuffPool[i];
+      if (!slot || !slot.active) {
+        continue;
+      }
+      Quaternion.RotationYawPitchRollToRef(slot.yaw, slot.pitch, slot.roll, this.flameRotScratch);
+      this.writeFlameThinMatrix(
+        this.flamePuffMatrices,
+        puffCount,
+        slot.scale,
+        slot.scale,
+        slot.scale,
+        this.flameRotScratch,
+        slot.x,
+        slot.y,
+        slot.z,
+      );
+      const tier = FLAME_PUFF_TIERS[slot.matTier] ?? FLAME_PUFF_TIERS[0];
+      const ci = puffCount * 4;
+      if (tier) {
+        this.flamePuffColors[ci] = tier[0];
+        this.flamePuffColors[ci + 1] = tier[1];
+        this.flamePuffColors[ci + 2] = tier[2];
+        this.flamePuffColors[ci + 3] = tier[3] * slot.alpha;
+      }
+      puffCount += 1;
+    }
+
+    if (puffCount > 0) {
+      this.flamePuffBatchMesh.thinInstanceCount = puffCount;
+      this.flamePuffBatchMesh.alwaysSelectAsActiveMesh = true;
+      if (!this.flamePuffBatchMesh.isEnabled()) {
+        this.flamePuffBatchMesh.setEnabled(true);
+      }
+      this.flamePuffBatchMesh.thinInstanceBufferUpdated("matrix");
+      this.flamePuffBatchMesh.thinInstanceBufferUpdated("color");
+    } else if (this.flamePuffActiveCount > 0 || this.flamePuffBatchMesh.isEnabled()) {
+      this.clearFlameThinBatch(this.flamePuffBatchMesh);
+    }
+    this.flamePuffActiveCount = puffCount;
+
+    let sparkCount = 0;
+    for (let i = 0; i < this.flameSparkPool.length; i += 1) {
+      const slot = this.flameSparkPool[i];
+      if (!slot || !slot.active) {
+        continue;
+      }
+      const ageRatio = slot.maxAgeSec > 0 ? slot.ageSec / slot.maxAgeSec : 0;
+      Quaternion.RotationYawPitchRollToRef(
+        slot.yaw,
+        slot.pitch,
+        slot.roll + ageRatio * 0.4,
+        this.flameRotScratch,
+      );
+      this.writeFlameThinMatrix(
+        this.flameSparkMatrices,
+        sparkCount,
+        slot.scaleX,
+        slot.scaleY,
+        slot.scaleX,
+        this.flameRotScratch,
+        slot.x,
+        slot.y,
+        slot.z,
+      );
+      const ci = sparkCount * 4;
+      this.flameSparkColors[ci] = FLAME_SPARK_RGB[0];
+      this.flameSparkColors[ci + 1] = FLAME_SPARK_RGB[1];
+      this.flameSparkColors[ci + 2] = FLAME_SPARK_RGB[2];
+      this.flameSparkColors[ci + 3] = slot.alpha;
+      sparkCount += 1;
+    }
+
+    if (sparkCount > 0) {
+      this.flameSparkBatchMesh.thinInstanceCount = sparkCount;
+      this.flameSparkBatchMesh.alwaysSelectAsActiveMesh = true;
+      if (!this.flameSparkBatchMesh.isEnabled()) {
+        this.flameSparkBatchMesh.setEnabled(true);
+      }
+      this.flameSparkBatchMesh.thinInstanceBufferUpdated("matrix");
+      this.flameSparkBatchMesh.thinInstanceBufferUpdated("color");
+    } else if (this.flameSparkActiveCount > 0 || this.flameSparkBatchMesh.isEnabled()) {
+      this.clearFlameThinBatch(this.flameSparkBatchMesh);
+    }
+    this.flameSparkActiveCount = sparkCount;
+
+    let smokeCount = 0;
+    for (let i = 0; i < this.flameSmokePool.length; i += 1) {
+      const slot = this.flameSmokePool[i];
+      if (!slot || !slot.active) {
+        continue;
+      }
+      Quaternion.RotationYawPitchRollToRef(slot.yaw, slot.pitch, slot.roll, this.flameRotScratch);
+      this.writeFlameThinMatrix(
+        this.flameSmokeMatrices,
+        smokeCount,
+        slot.scale,
+        slot.scale,
+        slot.scale,
+        this.flameRotScratch,
+        slot.x,
+        slot.y,
+        slot.z,
+      );
+      const ci = smokeCount * 4;
+      this.flameSmokeColors[ci] = FLAME_SMOKE_RGB[0];
+      this.flameSmokeColors[ci + 1] = FLAME_SMOKE_RGB[1];
+      this.flameSmokeColors[ci + 2] = FLAME_SMOKE_RGB[2];
+      this.flameSmokeColors[ci + 3] = slot.alpha;
+      smokeCount += 1;
+    }
+
+    if (smokeCount > 0) {
+      this.flameSmokeBatchMesh.thinInstanceCount = smokeCount;
+      this.flameSmokeBatchMesh.alwaysSelectAsActiveMesh = true;
+      if (!this.flameSmokeBatchMesh.isEnabled()) {
+        this.flameSmokeBatchMesh.setEnabled(true);
+      }
+      this.flameSmokeBatchMesh.thinInstanceBufferUpdated("matrix");
+      this.flameSmokeBatchMesh.thinInstanceBufferUpdated("color");
+    } else if (this.flameSmokeActiveCount > 0 || this.flameSmokeBatchMesh.isEnabled()) {
+      this.clearFlameThinBatch(this.flameSmokeBatchMesh);
+    }
+    this.flameSmokeActiveCount = smokeCount;
   }
 
   private makeFallbackBox(
@@ -3674,17 +3908,45 @@ export class ToxicViewmodelRenderer {
       for (const m of this.gunFlashMeshes) {
         m.setEnabled(true);
       }
-      for (let i = 0; i < this.flamePuffMats.length; i += 1) {
-        const slot = this.flamePuffPool[i];
-        const mat = this.flamePuffMats[i];
-        if (slot && mat) {
-          slot.mesh.material = mat;
-          slot.matTier = i;
-          slot.mesh.setEnabled(true);
-        }
+      const tier0 = FLAME_PUFF_TIERS[0];
+      if (tier0) {
+        this.flamePuffColors[0] = tier0[0];
+        this.flamePuffColors[1] = tier0[1];
+        this.flamePuffColors[2] = tier0[2];
+        this.flamePuffColors[3] = tier0[3];
       }
-      this.flameSparkPool[0]?.mesh.setEnabled(true);
-      this.flameSmokePool[0]?.mesh.setEnabled(true);
+      this.writeFlameThinMatrix(this.flamePuffMatrices, 0, 1, 1, 1, IDENTITY_QUAT, 0, 0, 0);
+      this.flamePuffBatchMesh.thinInstanceCount = 1;
+      this.flamePuffBatchMesh.alwaysSelectAsActiveMesh = true;
+      this.flamePuffBatchMesh.setEnabled(true);
+      this.flamePuffBatchMesh.thinInstanceBufferUpdated("matrix");
+      this.flamePuffBatchMesh.thinInstanceBufferUpdated("color");
+      this.flamePuffActiveCount = 1;
+
+      this.flameSparkColors[0] = FLAME_SPARK_RGB[0];
+      this.flameSparkColors[1] = FLAME_SPARK_RGB[1];
+      this.flameSparkColors[2] = FLAME_SPARK_RGB[2];
+      this.flameSparkColors[3] = 1;
+      this.writeFlameThinMatrix(this.flameSparkMatrices, 0, 1, 1, 1, IDENTITY_QUAT, 0, 0, 0);
+      this.flameSparkBatchMesh.thinInstanceCount = 1;
+      this.flameSparkBatchMesh.alwaysSelectAsActiveMesh = true;
+      this.flameSparkBatchMesh.setEnabled(true);
+      this.flameSparkBatchMesh.thinInstanceBufferUpdated("matrix");
+      this.flameSparkBatchMesh.thinInstanceBufferUpdated("color");
+      this.flameSparkActiveCount = 1;
+
+      this.flameSmokeColors[0] = FLAME_SMOKE_RGB[0];
+      this.flameSmokeColors[1] = FLAME_SMOKE_RGB[1];
+      this.flameSmokeColors[2] = FLAME_SMOKE_RGB[2];
+      this.flameSmokeColors[3] = 0.5;
+      this.writeFlameThinMatrix(this.flameSmokeMatrices, 0, 1, 1, 1, IDENTITY_QUAT, 0, 0, 0);
+      this.flameSmokeBatchMesh.thinInstanceCount = 1;
+      this.flameSmokeBatchMesh.alwaysSelectAsActiveMesh = true;
+      this.flameSmokeBatchMesh.setEnabled(true);
+      this.flameSmokeBatchMesh.thinInstanceBufferUpdated("matrix");
+      this.flameSmokeBatchMesh.thinInstanceBufferUpdated("color");
+      this.flameSmokeActiveCount = 1;
+
       this.arShellPool[0]?.mesh.setEnabled(true);
       this.sgShellPool[0]?.mesh.setEnabled(true);
       this.droppedMagPool[0]?.mesh.setEnabled(true);
@@ -3716,14 +3978,6 @@ export class ToxicViewmodelRenderer {
     }
     this.batRigPivot.setEnabled(false);
     this.clearFlameStream();
-    for (let i = 0; i < this.flamePuffMats.length; i += 1) {
-      const slot = this.flamePuffPool[i];
-      if (slot) {
-        slot.mesh.setEnabled(false);
-      }
-    }
-    this.flameSparkPool[0]?.mesh.setEnabled(false);
-    this.flameSmokePool[0]?.mesh.setEnabled(false);
     this.clearAllBallistics();
     if (this.arShellPool[0]) this.arShellPool[0].mesh.setEnabled(false);
     if (this.sgShellPool[0]) this.sgShellPool[0].mesh.setEnabled(false);
@@ -3778,6 +4032,7 @@ export class ToxicViewmodelRenderer {
       this.setOffhandThrowEnabled(false);
       this.setSkillFlareEnabled(false);
       this.setBatSlashEnabled(false);
+      this.updateFlameStream();
       return;
     }
 
@@ -3864,6 +4119,7 @@ export class ToxicViewmodelRenderer {
         this.batSlashArcMesh.scaling.set(isBackhand ? -arcScale : arcScale, arcScale, 1);
         this.batSlashArcMesh.visibility = clamp01(slashAlpha);
       }
+      this.updateFlameStream();
       return;
     }
 
@@ -4159,6 +4415,7 @@ export class ToxicViewmodelRenderer {
       this.setMuzzleFlashEnabled(false);
     }
 
+    this.updateFlameStream();
     this.prevRecoilKick = recoil;
   }
 
@@ -4237,19 +4494,20 @@ export class ToxicViewmodelRenderer {
     }
     this.offhandGrenadeFallbackMaterials.length = 0;
 
-    for (const slot of this.flamePuffPool) {
-      slot.mesh.dispose();
-    }
+    this.clearFlameThinBatch(this.flamePuffBatchMesh);
+    this.clearFlameThinBatch(this.flameSparkBatchMesh);
+    this.clearFlameThinBatch(this.flameSmokeBatchMesh);
+    this.flamePuffBatchMesh.dispose();
+    this.flameSparkBatchMesh.dispose();
+    this.flameSmokeBatchMesh.dispose();
     this.flamePuffPool.length = 0;
-    for (const slot of this.flameSparkPool) {
-      slot.mesh.dispose();
-    }
     this.flameSparkPool.length = 0;
-    for (const slot of this.flameSmokePool) {
-      slot.mesh.dispose();
-    }
     this.flameSmokePool.length = 0;
     this.activeFlameParticleCount = 0;
+    this.flamePuffActiveCount = 0;
+    this.flameSparkActiveCount = 0;
+    this.flameSmokeActiveCount = 0;
+    this.flameStreamDirty = false;
 
     for (const pool of [this.arShellPool, this.sgShellPool, this.droppedMagPool]) {
       for (const slot of pool) {

@@ -4,7 +4,6 @@ import { GlowLayer } from "@babylonjs/core/Layers/glowLayer";
 import { ImageProcessingConfiguration } from "@babylonjs/core/Materials/imageProcessingConfiguration";
 import { RawCubeTexture } from "@babylonjs/core/Materials/Textures/rawCubeTexture";
 import { Texture } from "@babylonjs/core/Materials/Textures/texture";
-import { Color4 } from "@babylonjs/core/Maths/math.color";
 import type { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import type { TransformNode } from "@babylonjs/core/Meshes/transformNode";
@@ -284,7 +283,7 @@ export function applyOperationColorGrading(
   ip.vignetteEnabled = true;
   ip.vignetteWeight = preset.vignetteWeight;
   ip.vignetteStretch = preset.vignetteStretch;
-  ip.vignetteColor = new Color4(preset.vignetteR, preset.vignetteG, preset.vignetteB, 1);
+  ip.vignetteColor.set(preset.vignetteR, preset.vignetteG, preset.vignetteB, 1);
 }
 
 function canUseWebGlEnvironment(scene: Scene): boolean {

@@ -1724,6 +1724,29 @@ const HUD_STYLES = `
   color: rgba(245, 247, 250, 0.88);
   text-shadow: var(--tc-hud-shadow);
 }
+.tc-melee-stamina {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 2px;
+}
+.tc-melee-pip {
+  position: relative;
+  width: 10px;
+  height: 4px;
+  background: rgba(255, 255, 255, 0.22);
+  overflow: hidden;
+}
+.tc-melee-pip-fill {
+  position: absolute;
+  inset: 0;
+  background: #e8edf2;
+  transform-origin: left center;
+  transform: scaleX(1);
+}
+.tc-melee-pip-fill.recharging {
+  background: #f59e20;
+}
 
 /* ---- Maverick 4x4 Authentic Bottom-Right Cluster (Winch + EMP Diamond + 3 Circular SVG Gauges) ---- */
 .tc-vehicle-hud {
@@ -2519,10 +2542,10 @@ const HUD_STYLES = `
 .tc-pause-actions .tc-btn {
   width: 100%;
   min-width: 0;
-  padding: 15px 18px;
+  padding: 12px 16px;
   text-align: left;
-  font-size: 17px;
-  letter-spacing: 1.8px;
+  font-size: 16px;
+  letter-spacing: 1.7px;
   border: none;
   border-top: 1px solid rgba(255, 255, 255, 0.16);
   border-bottom: 1px solid rgba(255, 255, 255, 0.16);
@@ -2540,6 +2563,42 @@ const HUD_STYLES = `
   background: var(--tc-crimson-fill);
   color: #ffffff;
   border-left: 3px solid #dc2626;
+}
+.tc-pause-settings-label {
+  margin-top: 12px;
+  padding: 5px 2px 4px;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  color: #9ca3af;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.16);
+}
+.tc-pause-actions .tc-btn.setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 16px;
+  font-size: 15px;
+  letter-spacing: 1.5px;
+}
+.tc-pause-setting-val {
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 14px;
+  font-weight: 900;
+  letter-spacing: 1.4px;
+  color: #f5f7fa;
+}
+.tc-pause-setting-val.on {
+  color: #2ce66d;
+}
+.tc-pause-setting-val.muted {
+  color: #ef4444;
+}
+.tc-pause-setting-val.accent {
+  color: #e8c938;
 }
 .tc-pause-cards {
   display: grid;
@@ -2976,6 +3035,9 @@ function getBossTelegraphText(telegraph: BossTelegraphKind): string {
   }
   if (telegraph === "charge") {
     return "SLOB BULL RUSH — DODGE!";
+  }
+  if (telegraph === "artillery") {
+    return "SLUDGE ARTILLERY!";
   }
   return "";
 }
@@ -3903,6 +3965,8 @@ export class SludgeSquadHud {
   private readonly grenadeIconSlotEl: HTMLSpanElement | null = null;
   private readonly grenadeCountEl: HTMLSpanElement | null = null;
   private readonly meleeHintEl: HTMLDivElement | null = null;
+  private readonly meleeStaminaEl: HTMLSpanElement | null = null;
+  private readonly meleePipFillEls: HTMLSpanElement[] = [];
 
   private readonly vehicleHudEl: HTMLDivElement | null = null;
   private readonly vehicleSpeedEl: HTMLSpanElement | null = null;
@@ -3951,6 +4015,9 @@ export class SludgeSquadHud {
   private readonly pauseCtrlListEl: HTMLDivElement | null = null;
   private readonly pauseTipListEl: HTMLDivElement | null = null;
   private readonly pauseButtons: HTMLButtonElement[] = [];
+  private readonly pauseAudioValEl: HTMLSpanElement | null = null;
+  private readonly pauseSensValEl: HTMLSpanElement | null = null;
+  private readonly pauseInvertValEl: HTMLSpanElement | null = null;
   private readonly pauseHintsEl: HTMLDivElement | null = null;
 
   // Victory / Defeat overlay
@@ -4090,6 +4157,8 @@ export class SludgeSquadHud {
   private lastWepReserve = -1;
   private lastWepReloading: boolean | null = null;
   private lastWepReloadPct = -1;
+  private lastMeleeStaminaStep = -1;
+  private lastMeleeStaminaMax = -1;
   private lastWeaponsHintMode: InputDisplayMode | null = null;
 
   private lastPauseMode: GameMode | null = null;
@@ -4098,6 +4167,9 @@ export class SludgeSquadHud {
   private lastPauseClassId: CommandoClassId | null = null;
   private lastPauseStage: MissionStage | null = null;
   private lastPauseFocus = -1;
+  private lastPauseAudioMuted: boolean | null = null;
+  private lastPauseSensitivity: string | null = null;
+  private lastPauseInvertY: boolean | null = null;
 
   private lastGoMode: GameMode | null = null;
   private lastGoOpId: OperationId | null = null;
@@ -4254,6 +4326,8 @@ export class SludgeSquadHud {
     this.grenadeIconSlotEl = playing.grenadeIconSlot;
     this.grenadeCountEl = playing.grenadeCount;
     this.meleeHintEl = playing.meleeHint;
+    this.meleeStaminaEl = playing.meleeStamina;
+    this.meleePipFillEls = playing.meleePipFills;
     this.vehicleHudEl = playing.vehicleHud;
     this.vehicleSpeedEl = playing.vehicleSpeed;
     this.turretPanelEl = playing.turretPanel;
@@ -4303,6 +4377,9 @@ export class SludgeSquadHud {
     this.pauseSubEl = pause.sub;
     this.pauseCtrlListEl = pause.ctrlList;
     this.pauseTipListEl = pause.tipList;
+    this.pauseAudioValEl = pause.audioVal;
+    this.pauseSensValEl = pause.sensVal;
+    this.pauseInvertValEl = pause.invertVal;
     this.pauseHintsEl = pause.hints;
 
     // Build Victory / Defeat Overlay
@@ -4996,6 +5073,20 @@ export class SludgeSquadHud {
     const meleeHint = doc.createElement("div");
     meleeHint.className = "tc-melee-hint";
 
+    const meleeStamina = doc.createElement("span");
+    meleeStamina.className = "tc-melee-stamina";
+    meleeStamina.dataset["hudField"] = "melee-stamina";
+    const meleePipFills: HTMLSpanElement[] = [];
+    for (let i = 0; i < 3; i += 1) {
+      const pip = doc.createElement("span");
+      pip.className = "tc-melee-pip";
+      const fill = doc.createElement("span");
+      fill.className = "tc-melee-pip-fill";
+      pip.appendChild(fill);
+      meleeStamina.appendChild(pip);
+      meleePipFills.push(fill);
+    }
+
     weaponsSubRow.appendChild(grenadePill);
     weaponsSubRow.appendChild(meleeHint);
 
@@ -5172,6 +5263,8 @@ export class SludgeSquadHud {
       grenadeIconSlot,
       grenadeCount,
       meleeHint,
+      meleeStamina,
+      meleePipFills,
       vehicleHud,
       vehicleSpeed,
       turretPanel,
@@ -5678,6 +5771,69 @@ export class SludgeSquadHud {
       this.pauseButtons.push(btn);
     }
 
+    const settingsLabel = doc.createElement("div");
+    settingsLabel.className = "tc-pause-settings-label";
+    settingsLabel.textContent = "SETTINGS";
+    actionsCol.appendChild(settingsLabel);
+
+    const makeSettingBtn = (
+      action: "toggle-audio" | "cycle-sensitivity" | "toggle-invert-y",
+      settingKey: "audio" | "sensitivity" | "invert-y",
+      labelText: string,
+      initialValue: string,
+      initialValClass: string,
+      fn: () => void,
+    ): HTMLSpanElement => {
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.tabIndex = -1;
+      btn.className = "tc-btn setting";
+      btn.dataset["pauseAction"] = action;
+      const lbl = doc.createElement("span");
+      lbl.textContent = labelText;
+      const val = doc.createElement("span");
+      val.className = initialValClass;
+      val.dataset["pauseSetting"] = settingKey;
+      val.textContent = initialValue;
+      btn.appendChild(lbl);
+      btn.appendChild(val);
+      this.bindClick(btn, fn);
+      actionsCol.appendChild(btn);
+      this.pauseButtons.push(btn);
+      return val;
+    };
+
+    const audioVal = makeSettingBtn(
+      "toggle-audio",
+      "audio",
+      "AUDIO",
+      "ON",
+      "tc-pause-setting-val on",
+      () => {
+        this.actions.onToggleAudioMute?.();
+      },
+    );
+    const sensVal = makeSettingBtn(
+      "cycle-sensitivity",
+      "sensitivity",
+      "LOOK SENSITIVITY",
+      "MED",
+      "tc-pause-setting-val accent",
+      () => {
+        this.actions.onCycleLookSensitivity?.(1);
+      },
+    );
+    const invertVal = makeSettingBtn(
+      "toggle-invert-y",
+      "invert-y",
+      "INVERT Y",
+      "OFF",
+      "tc-pause-setting-val",
+      () => {
+        this.actions.onToggleInvertY?.();
+      },
+    );
+
     const divider = doc.createElement("div");
     divider.className = "tc-pause-divider-v";
 
@@ -5720,7 +5876,7 @@ export class SludgeSquadHud {
     hints.dataset["pauseField"] = "hints";
     overlay.appendChild(hints);
 
-    return { overlay, title, sub, ctrlList, tipList, hints };
+    return { overlay, title, sub, ctrlList, tipList, audioVal, sensVal, invertVal, hints };
   }
 
   private buildGameOverOverlay(doc: Document) {
@@ -7199,6 +7355,29 @@ export class SludgeSquadHud {
           this.reloadFillEl.style.transform = `scaleX(${(reloadPct / 100).toFixed(2)})`;
         }
       }
+
+      // 3-pip melee stamina micro-bar (quantized for zero per-frame DOM churn)
+      const maxStamina = Math.max(1, snapshot.maxMeleeStamina ?? 3);
+      const rawStamina = Math.max(0, Math.min(maxStamina, snapshot.meleeStamina ?? maxStamina));
+      const staminaStep = Math.round(rawStamina * 20);
+      if (staminaStep !== this.lastMeleeStaminaStep || maxStamina !== this.lastMeleeStaminaMax) {
+        this.lastMeleeStaminaStep = staminaStep;
+        this.lastMeleeStaminaMax = maxStamina;
+        const exhausted = rawStamina < 1;
+        const pipCount = this.meleePipFillEls.length;
+        for (let i = 0; i < pipCount; i += 1) {
+          const fillEl = this.meleePipFillEls[i];
+          if (!fillEl) {
+            continue;
+          }
+          const pipFill = Math.max(0, Math.min(1, rawStamina - i));
+          fillEl.style.transform = `scaleX(${pipFill.toFixed(2)})`;
+          fillEl.classList.toggle("recharging", exhausted || (pipFill > 0 && pipFill < 1));
+        }
+        if (this.meleeStaminaEl) {
+          this.meleeStaminaEl.dataset["staminaPips"] = String(Math.floor(rawStamina));
+        }
+      }
     }
 
     if (this.lastWeaponsHintMode !== snapshot.inputMode) {
@@ -7211,6 +7390,9 @@ export class SludgeSquadHud {
         meleeGroup.className = "tc-hint-inline";
         meleeGroup.appendChild(buildBatSvg(doc));
         appendBindingBadge(doc, meleeGroup, useXbox, "B", "B", 16);
+        if (this.meleeStaminaEl) {
+          meleeGroup.appendChild(this.meleeStaminaEl);
+        }
 
         const swapGroup = doc.createElement("span");
         swapGroup.className = "tc-hint-inline";
@@ -7286,6 +7468,38 @@ export class SludgeSquadHud {
         const focused = i === snapshot.focusIndex;
         this.pauseButtons[i]?.classList.toggle("selected", focused);
         this.pauseButtons[i]?.classList.toggle("tc-focus-ring", focused);
+      }
+    }
+
+    const audioMuted = snapshot.audioMuted ?? snapshot.progress.audioMuted ?? false;
+    if (audioMuted !== this.lastPauseAudioMuted) {
+      this.lastPauseAudioMuted = audioMuted;
+      if (this.pauseAudioValEl) {
+        this.pauseAudioValEl.textContent = audioMuted ? "MUTED" : "ON";
+        this.pauseAudioValEl.className = audioMuted
+          ? "tc-pause-setting-val muted"
+          : "tc-pause-setting-val on";
+      }
+    }
+
+    const sensitivity = snapshot.lookSensitivity ?? snapshot.progress.lookSensitivity ?? "medium";
+    if (sensitivity !== this.lastPauseSensitivity) {
+      this.lastPauseSensitivity = sensitivity;
+      if (this.pauseSensValEl) {
+        this.pauseSensValEl.textContent =
+          sensitivity === "low" ? "LOW" : sensitivity === "high" ? "HIGH" : "MED";
+        this.pauseSensValEl.className = "tc-pause-setting-val accent";
+      }
+    }
+
+    const invertY = snapshot.invertY ?? snapshot.progress.invertY ?? false;
+    if (invertY !== this.lastPauseInvertY) {
+      this.lastPauseInvertY = invertY;
+      if (this.pauseInvertValEl) {
+        this.pauseInvertValEl.textContent = invertY ? "ON" : "OFF";
+        this.pauseInvertValEl.className = invertY
+          ? "tc-pause-setting-val on"
+          : "tc-pause-setting-val";
       }
     }
   }
@@ -7381,7 +7595,7 @@ export class SludgeSquadHud {
             { glyph: "LS" },
             " Navigate   ",
             { glyph: "A" },
-            " Select",
+            " / ◄ ► Adjust",
           ],
           { sizePx: 18, inline: true },
         );
@@ -7394,7 +7608,9 @@ export class SludgeSquadHud {
           { key: "↑ ↓" },
           " Navigate   ",
           { key: "Enter" },
-          " Select",
+          " / ",
+          { key: "← →" },
+          " Adjust",
         ]);
       }
     }

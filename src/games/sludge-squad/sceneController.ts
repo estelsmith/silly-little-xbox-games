@@ -1,5 +1,6 @@
 import { UniversalCamera } from "@babylonjs/core/Cameras/universalCamera";
 import { Constants } from "@babylonjs/core/Engines/constants";
+import { SceneInstrumentation } from "@babylonjs/core/Instrumentation/sceneInstrumentation";
 import { PointLight } from "@babylonjs/core/Lights/pointLight";
 import type { Material } from "@babylonjs/core/Materials/material";
 import { Color3 } from "@babylonjs/core/Maths/math.color";
@@ -18,6 +19,8 @@ import {
   FIXED_DT,
   GAME_ID,
   GAME_TITLE,
+  LOOK_SENSITIVITY_MULT,
+  LOOK_SENSITIVITY_ORDER,
   OPERATION_ORDER,
   PLAYER_EYE_HEIGHT,
   WEAPON_ORDER,
@@ -31,6 +34,7 @@ import { loadProgress, recordMissionResult, saveProgress } from "./storage.ts";
 import type {
   CommandoClassId,
   InputDisplayMode,
+  LookSensitivityPreset,
   MissionStage,
   OperationId,
   PersistentProgress,
@@ -45,6 +49,7 @@ import { ToxicViewmodelRenderer, type ViewmodelMotionInput } from "./viewmodels.
 import { ToxicWorldRenderer } from "./worldBuilder.ts";
 import {
   computeVehicleChaseCameraPose,
+  sampleSupportHeight,
   sampleTerrainHeight,
   type VehicleChaseCameraPose,
 } from "./worldData.ts";
@@ -62,8 +67,11 @@ const MOUSE_LOOK_SENSITIVITY = 0.0024;
 const STICK_YAW_RATE = 2.35;
 const STICK_PITCH_RATE = 1.75;
 const ADS_LOOK_MULT = 0.56;
+const PLAYER_SUPPORT_RADIUS = 0.55;
+const MAX_DEBUG_EXPLOSIONS = 12;
 
-const PROGRESSIVE_ZOMBIE_KINDS = ["roamer", "sprinter", "nuker", "spitter"] as const;
+const PROGRESSIVE_ZOMBIE_KINDS = ["roamer", "sprinter", "nuker", "spitter", "goon"] as const;
+const PAUSE_ROW_COUNT = 7;
 const KEYBOARD_CHANNEL_BINDING: InputBinding = { kind: "keyboard-mouse" };
 const GAMEPAD_CHANNEL_BINDINGS: readonly InputBinding[] = [
   { kind: "gamepad", index: 0 },
@@ -172,6 +180,25 @@ function sortOpaqueSubMeshesByEffect(a: SubMesh, b: SubMesh): number {
   return matA - matB;
 }
 
+const decalMaterialNameCache = new WeakMap<Material, boolean>();
+
+function isDecalMaterialName(mat: Material): boolean {
+  const cached = decalMaterialNameCache.get(mat);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const name = mat.name;
+  const isDecal =
+    name.includes("tire-track") ||
+    name.includes("blood") ||
+    name.includes("scorch") ||
+    name.includes("apron") ||
+    name.includes("boil") ||
+    name.includes("puddle");
+  decalMaterialNameCache.set(mat, isDecal);
+  return isDecal;
+}
+
 function getTransparentSortLayer(mat: Material | null | undefined): 0 | 1 | 2 {
   if (!mat) {
     return 1;
@@ -182,18 +209,8 @@ function getTransparentSortLayer(mat: Material | null | undefined): 0 | 1 | 2 {
   if (mat.zOffset < 0) {
     return 0;
   }
-  if (mat.disableDepthWrite) {
-    const name = mat.name;
-    if (
-      name.includes("tire-track") ||
-      name.includes("blood") ||
-      name.includes("scorch") ||
-      name.includes("apron") ||
-      name.includes("boil") ||
-      name.includes("puddle")
-    ) {
-      return 0;
-    }
+  if (mat.disableDepthWrite && isDecalMaterialName(mat)) {
+    return 0;
   }
   return 1;
 }
@@ -278,6 +295,10 @@ function isWeaponId(value: unknown): value is WeaponId {
   return typeof value === "string" && (WEAPON_ORDER as readonly string[]).includes(value);
 }
 
+function isLookSensitivityPreset(value: unknown): value is LookSensitivityPreset {
+  return typeof value === "string" && (LOOK_SENSITIVITY_ORDER as readonly string[]).includes(value);
+}
+
 function exitPointerLockIfOwned(canvas: HTMLCanvasElement): void {
   if (typeof document === "undefined") {
     return;
@@ -328,6 +349,7 @@ export class SludgeSquadSceneController {
   public readonly hud: SludgeSquadHud;
 
   private readonly scene: Scene;
+  private readonly sceneInstrumentation: SceneInstrumentation;
   private readonly canvas: HTMLCanvasElement;
   private readonly container: HTMLElement;
   private readonly context: CustomGameContext;
@@ -335,6 +357,9 @@ export class SludgeSquadSceneController {
   private readonly customYieldFrame: (() => Promise<void>) | undefined;
 
   private progress: PersistentProgress;
+  private audioMuted = false;
+  private lookSensitivity: LookSensitivityPreset = "medium";
+  private invertY = false;
   private isLoading = false;
   private sceneBuilt = true;
   private loadingState: ToxicLoadingState | null = null;
@@ -390,8 +415,14 @@ export class SludgeSquadSceneController {
   private shadowMapsPaused = false;
   private readonly savedShadowRefreshRates = new Map<number, number>();
   private cachedPlayerGroundX = Number.NaN;
+  private cachedPlayerGroundYInput = Number.NaN;
   private cachedPlayerGroundZ = Number.NaN;
+  private cachedPlayerGroundBlastGateOpen = false;
+  private cachedPlayerGroundWorldRev = -1;
   private cachedPlayerGroundY = 0;
+  private pendingYieldRafId: number | null = null;
+  private pendingYieldTimeoutId: ReturnType<typeof setTimeout> | null = null;
+  private pendingYieldResolve: (() => void) | null = null;
 
   private lastAudioSynced = false;
   private lastAudioMusic: MusicIntensityState = "silent";
@@ -411,6 +442,7 @@ export class SludgeSquadSceneController {
     rainDampened: false,
     listenerX: 0,
     listenerZ: 0,
+    listenerYaw: 0,
   };
   private readonly rumbleScratch = {
     durationMs: 0,
@@ -449,6 +481,22 @@ export class SludgeSquadSceneController {
     this.storage = options.storage !== undefined ? options.storage : getSafeStorage();
     this.customYieldFrame = options.yieldFrame;
     this.progress = loadProgress(this.storage);
+    this.audioMuted = this.progress.audioMuted ?? false;
+    this.lookSensitivity = this.progress.lookSensitivity ?? "medium";
+    this.invertY = this.progress.invertY ?? false;
+
+    // Lightweight per-frame GPU draw-call instrumentation (all timing captures explicitly disabled)
+    this.sceneInstrumentation = new SceneInstrumentation(options.scene);
+    this.sceneInstrumentation.captureActiveMeshesEvaluationTime = false;
+    this.sceneInstrumentation.captureFrameTime = false;
+    this.sceneInstrumentation.captureRenderTime = false;
+    this.sceneInstrumentation.captureInterFrameTime = false;
+    this.sceneInstrumentation.captureRenderTargetsRenderTime = false;
+    this.sceneInstrumentation.captureParticlesRenderTime = false;
+    this.sceneInstrumentation.captureSpritesRenderTime = false;
+    this.sceneInstrumentation.capturePhysicsTime = false;
+    this.sceneInstrumentation.captureAnimationsTime = false;
+    this.sceneInstrumentation.captureCameraRenderTime = false;
 
     // Gate real-time shadows on a live WebGL context (enabled on GPU browsers & Xbox WebView2, false in NullEngine)
     const hasGpuCanvas =
@@ -494,6 +542,7 @@ export class SludgeSquadSceneController {
     this.lastWorldRevision = this.sim.worldRevision;
 
     this.audio = new SludgeSquadAudio(this.context.getAudioContext);
+    this.audio.setMuted(this.audioMuted);
 
     const useProgressive =
       options.progressiveLoading ?? Boolean(options.scene.getEngine().getRenderingCanvas());
@@ -527,7 +576,7 @@ export class SludgeSquadSceneController {
       this.catalog = new ToxicModelCatalog(options.scene, {
         ...(options.modelLoader ? { loader: options.modelLoader } : {}),
         onAllLoaded: () => {
-          if (this.disposed) {
+          if (this.disposed || this.scene.isDisposed) {
             return;
           }
           this.worldRenderer.rebuildFromModels();
@@ -613,6 +662,18 @@ export class SludgeSquadSceneController {
         // runtimeShell.returnToLauncher() plays the shared back sound cleanly
         this.triggerReturnToLauncher();
       },
+      onToggleAudioMute: () => {
+        this.audio.unlock();
+        this.setAudioMuted(!this.audioMuted, true);
+      },
+      onCycleLookSensitivity: (dir = 1) => {
+        this.audio.unlock();
+        this.cycleLookSensitivity(dir, true);
+      },
+      onToggleInvertY: () => {
+        this.audio.unlock();
+        this.setInvertY(!this.invertY, true);
+      },
     };
     this.hud = new SludgeSquadHud(options.container, hudActions);
     this.hud.resize(options.fittedWidth, options.fittedHeight);
@@ -674,8 +735,10 @@ export class SludgeSquadSceneController {
       }
       const adsScale =
         !this.sim.player.inVehicle && this.sim.player.adsBlend > 0.35 ? ADS_LOOK_MULT : 1;
-      this.pendingMouseYaw += dx * MOUSE_LOOK_SENSITIVITY * adsScale;
-      this.pendingMousePitch += dy * MOUSE_LOOK_SENSITIVITY * adsScale;
+      const sensMult = LOOK_SENSITIVITY_MULT[this.lookSensitivity];
+      const invertSign = this.invertY ? -1 : 1;
+      this.pendingMouseYaw += dx * MOUSE_LOOK_SENSITIVITY * adsScale * sensMult;
+      this.pendingMousePitch += dy * MOUSE_LOOK_SENSITIVITY * adsScale * sensMult * invertSign;
     };
 
     if (typeof this.canvas.addEventListener === "function") {
@@ -703,17 +766,44 @@ export class SludgeSquadSceneController {
     return this.disposed || scene.isDisposed;
   }
 
+  private cancelPendingYieldFrame(): void {
+    if (this.pendingYieldRafId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(this.pendingYieldRafId);
+    }
+    this.pendingYieldRafId = null;
+    if (this.pendingYieldTimeoutId !== null) {
+      clearTimeout(this.pendingYieldTimeoutId);
+      this.pendingYieldTimeoutId = null;
+    }
+    if (this.pendingYieldResolve) {
+      const resolve = this.pendingYieldResolve;
+      this.pendingYieldResolve = null;
+      resolve();
+    }
+  }
+
   private yieldNextFrame(): Promise<void> {
     if (this.customYieldFrame) {
       return this.customYieldFrame();
     }
     return new Promise<void>((resolve) => {
+      if (this.disposed) {
+        resolve();
+        return;
+      }
+      this.pendingYieldResolve = resolve;
       if (typeof requestAnimationFrame === "function") {
-        requestAnimationFrame(() => {
+        this.pendingYieldRafId = requestAnimationFrame(() => {
+          this.pendingYieldRafId = null;
+          this.pendingYieldResolve = null;
           resolve();
         });
       } else {
-        setTimeout(resolve, 0);
+        this.pendingYieldTimeoutId = setTimeout(() => {
+          this.pendingYieldTimeoutId = null;
+          this.pendingYieldResolve = null;
+          resolve();
+        }, 0);
       }
     });
   }
@@ -734,6 +824,8 @@ export class SludgeSquadSceneController {
   private async runProgressiveStartup(scene: Scene): Promise<void> {
     let pendingWorldTextures: ToxicWorldTexturePack | null = null;
     let pendingGoreTextures: GoreTexturePack | null = null;
+    let worldBuilt = false;
+    let entitiesInitialized = false;
 
     const cleanupPendingTextures = (): void => {
       if (pendingWorldTextures) {
@@ -804,6 +896,7 @@ export class SludgeSquadSceneController {
       const worldTextures = pendingWorldTextures;
       pendingWorldTextures = null; // Ownership transferred to worldRenderer
       this.worldRenderer.buildWithTextures(worldTextures);
+      worldBuilt = true;
       this.worldRenderer.setAtmospherePreset(this.sim.operationId);
       if (this.isStartupCancelled(scene)) {
         cleanupPendingTextures();
@@ -824,6 +917,7 @@ export class SludgeSquadSceneController {
       const goreTextures = pendingGoreTextures;
       pendingGoreTextures = null; // Ownership transferred to entitiesRenderer
       this.entitiesRenderer.initializeBaseRigs(goreTextures);
+      entitiesInitialized = true;
       if (this.isStartupCancelled(scene)) {
         return;
       }
@@ -957,10 +1051,33 @@ export class SludgeSquadSceneController {
         this.shaderWarmupPass = 0;
         setEntitiesShaderWarmup(this.entitiesRenderer, false);
         this.viewmodelRenderer.setShaderWarmupActive(false);
-        this.sceneBuilt = true;
-        this.isLoading = false;
-        this.loadingState = null;
-        this.syncVisualsAndHud(0, true);
+
+        if (worldBuilt && !entitiesInitialized) {
+          try {
+            this.entitiesRenderer.initializeBaseRigs();
+            entitiesInitialized = true;
+          } catch {
+            // Base rig fallback failed; keep error loading overlay active
+          }
+        }
+
+        if (worldBuilt && entitiesInitialized) {
+          this.sceneBuilt = true;
+          this.isLoading = false;
+          this.loadingState = null;
+          this.postTransitionGuardFrames = 1;
+          this.syncVisualsAndHud(0, true);
+        } else {
+          this.sceneBuilt = false;
+          this.isLoading = true;
+          this.loadingState = {
+            active: true,
+            progress: 0,
+            stageLabel: "STARTUP FAILED",
+            detailLabel: "Unable to initialize 3D scene. Return to Launcher to retry.",
+          };
+          this.syncHudOnly();
+        }
       }
     }
   }
@@ -1516,6 +1633,45 @@ export class SludgeSquadSceneController {
     return false;
   }
 
+  private setAudioMuted(muted: boolean, playConfirmOnUnmute = false): void {
+    this.audioMuted = muted;
+    this.audio.setMuted(muted);
+    this.progress = { ...this.progress, audioMuted: muted };
+    saveProgress(this.storage, this.progress);
+    if (playConfirmOnUnmute && !muted) {
+      this.audio.playUiConfirm();
+    }
+    this.syncHudOnly();
+  }
+
+  private setLookSensitivity(preset: LookSensitivityPreset, playSound = false): void {
+    this.lookSensitivity = preset;
+    this.progress = { ...this.progress, lookSensitivity: preset };
+    saveProgress(this.storage, this.progress);
+    if (playSound) {
+      this.audio.playUiMove();
+    }
+    this.syncHudOnly();
+  }
+
+  private cycleLookSensitivity(dir: -1 | 1 = 1, playSound = false): void {
+    const idx = Math.max(0, LOOK_SENSITIVITY_ORDER.indexOf(this.lookSensitivity));
+    const len = LOOK_SENSITIVITY_ORDER.length;
+    const nextIdx = (idx + dir + len) % len;
+    const nextPreset = LOOK_SENSITIVITY_ORDER[nextIdx] ?? "medium";
+    this.setLookSensitivity(nextPreset, playSound);
+  }
+
+  private setInvertY(invert: boolean, playSound = false): void {
+    this.invertY = invert;
+    this.progress = { ...this.progress, invertY: invert };
+    saveProgress(this.storage, this.progress);
+    if (playSound) {
+      this.audio.playUiConfirm();
+    }
+    this.syncHudOnly();
+  }
+
   private handlePauseInput(input: InputSnapshot): void {
     const jp = input.justPressed;
     const guardActive = this.pauseInputGuardFrames > 0;
@@ -1530,13 +1686,25 @@ export class SludgeSquadSceneController {
     }
 
     if (jp.up || jp.dpadUp) {
-      this.focusIndex = (this.focusIndex + 3) % 4;
+      this.focusIndex = (this.focusIndex + PAUSE_ROW_COUNT - 1) % PAUSE_ROW_COUNT;
       this.audio.playUiMove();
       return;
     }
     if (jp.down || jp.dpadDown) {
-      this.focusIndex = (this.focusIndex + 1) % 4;
+      this.focusIndex = (this.focusIndex + 1) % PAUSE_ROW_COUNT;
       this.audio.playUiMove();
+      return;
+    }
+
+    if (jp.left || jp.dpadLeft || jp.right || jp.dpadRight) {
+      const dir: -1 | 1 = jp.left || jp.dpadLeft ? -1 : 1;
+      if (this.focusIndex === 4) {
+        this.setAudioMuted(!this.audioMuted, true);
+      } else if (this.focusIndex === 5) {
+        this.cycleLookSensitivity(dir, true);
+      } else if (this.focusIndex === 6) {
+        this.setInvertY(!this.invertY, true);
+      }
       return;
     }
 
@@ -1550,8 +1718,14 @@ export class SludgeSquadSceneController {
       } else if (this.focusIndex === 2) {
         this.audio.playUiBack();
         this.returnToHub();
-      } else {
+      } else if (this.focusIndex === 3) {
         this.triggerReturnToLauncher();
+      } else if (this.focusIndex === 4) {
+        this.setAudioMuted(!this.audioMuted, true);
+      } else if (this.focusIndex === 5) {
+        this.cycleLookSensitivity(1, true);
+      } else if (this.focusIndex === 6) {
+        this.setInvertY(!this.invertY, true);
       }
     }
   }
@@ -1603,8 +1777,10 @@ export class SludgeSquadSceneController {
 
     const adsScale =
       !this.sim.player.inVehicle && this.sim.player.adsBlend > 0.35 ? ADS_LOOK_MULT : 1;
-    const stickYaw = input.aimX * STICK_YAW_RATE * adsScale * dtSec;
-    const stickPitch = input.aimY * STICK_PITCH_RATE * adsScale * dtSec;
+    const sensMult = LOOK_SENSITIVITY_MULT[this.lookSensitivity];
+    const invertSign = this.invertY ? -1 : 1;
+    const stickYaw = input.aimX * STICK_YAW_RATE * adsScale * sensMult * dtSec;
+    const stickPitch = input.aimY * STICK_PITCH_RATE * adsScale * sensMult * invertSign * dtSec;
 
     const aimDeltaYaw = stickYaw + this.pendingMouseYaw;
     const aimDeltaPitch = stickPitch + this.pendingMousePitch;
@@ -1774,7 +1950,10 @@ export class SludgeSquadSceneController {
 
     const listenerX = this.sim.player.inVehicle ? this.sim.vehicle.x : this.sim.player.x;
     const listenerZ = this.sim.player.inVehicle ? this.sim.vehicle.z : this.sim.player.z;
-    this.audio.setListenerPosition(listenerX, listenerZ);
+    const listenerYaw = this.sim.player.inVehicle
+      ? this.sim.vehicle.turretYaw
+      : this.sim.player.yaw;
+    this.audio.setListenerPosition(listenerX, listenerZ, listenerYaw);
     this.audio.handleEvents(events);
     const canRumble = this.context.input.getSnapshot().gamepadConnected;
     this.rumbleScratch.durationMs = 0;
@@ -1939,6 +2118,12 @@ export class SludgeSquadSceneController {
           if (ev.kind === "slam-impact" || ev.kind === "charge-crash") {
             this.addCameraShake(0.082, 0.42);
             this.queueRumble(canRumble, 340, 0.9, 1.0);
+          } else if (ev.kind === "goon-slam") {
+            this.addCameraShake(0.055, 0.26);
+            this.queueRumble(canRumble, 220, 0.72, 0.78);
+          } else if (ev.kind === "artillery-launch") {
+            this.addCameraShake(0.025, 0.18);
+            this.queueRumble(canRumble, 130, 0.42, 0.36);
           } else {
             this.addCameraShake(0.02, 0.16);
             this.queueRumble(canRumble, 110, 0.38, 0.32);
@@ -2033,7 +2218,10 @@ export class SludgeSquadSceneController {
   private syncAudioState(): void {
     const listenerX = this.sim.player.inVehicle ? this.sim.vehicle.x : this.sim.player.x;
     const listenerZ = this.sim.player.inVehicle ? this.sim.vehicle.z : this.sim.player.z;
-    this.audio.setListenerPosition(listenerX, listenerZ);
+    const listenerYaw = this.sim.player.inVehicle
+      ? this.sim.vehicle.turretYaw
+      : this.sim.player.yaw;
+    this.audio.setListenerPosition(listenerX, listenerZ, listenerYaw);
 
     const musicState = this.computeMusicIntensityState();
     let engineActive = false;
@@ -2093,18 +2281,37 @@ export class SludgeSquadSceneController {
     payload.rainDampened = rainDampened;
     payload.listenerX = listenerX;
     payload.listenerZ = listenerZ;
+    payload.listenerYaw = listenerYaw;
     this.audio.syncContinuous(payload);
   }
 
-  private getPlayerGroundY(x: number, z: number): number {
-    if (x === this.cachedPlayerGroundX && z === this.cachedPlayerGroundZ) {
+  private getPlayerGroundY(x: number, y: number, z: number): number {
+    const blastGateOpen = this.sim.blastGateOpen;
+    const worldRev = this.sim.worldRevision;
+    if (
+      x === this.cachedPlayerGroundX &&
+      y === this.cachedPlayerGroundYInput &&
+      z === this.cachedPlayerGroundZ &&
+      blastGateOpen === this.cachedPlayerGroundBlastGateOpen &&
+      worldRev === this.cachedPlayerGroundWorldRev
+    ) {
       return this.cachedPlayerGroundY;
     }
-    const y = sampleTerrainHeight(x, z);
+    const groundY = sampleSupportHeight(
+      this.sim.world,
+      blastGateOpen,
+      x,
+      z,
+      y,
+      PLAYER_SUPPORT_RADIUS,
+    );
     this.cachedPlayerGroundX = x;
+    this.cachedPlayerGroundYInput = y;
     this.cachedPlayerGroundZ = z;
-    this.cachedPlayerGroundY = y;
-    return y;
+    this.cachedPlayerGroundBlastGateOpen = blastGateOpen;
+    this.cachedPlayerGroundWorldRev = worldRev;
+    this.cachedPlayerGroundY = groundY;
+    return groundY;
   }
 
   private syncCamera(dtSec: number): void {
@@ -2181,8 +2388,8 @@ export class SludgeSquadSceneController {
     this.currentFov =
       dt <= 0 ? targetFov : this.currentFov + (targetFov - this.currentFov) * Math.min(1, dt * 12);
 
-    const playerGroundY = this.getPlayerGroundY(player.x, player.z);
-    const onGround = player.y <= playerGroundY + 0.03;
+    const playerGroundY = this.getPlayerGroundY(player.x, player.y, player.z);
+    const onGround = player.vy === 0 && player.y <= playerGroundY + 0.04;
     const bobActive = this.isLiveFirstPersonActive() && onGround;
     const bobAmp = (1 - player.adsBlend * 0.85) * (player.sprinting ? 0.048 : 0.028);
     const bobY = bobActive ? Math.sin(player.walkPhase * 2) * bobAmp : 0;
@@ -2344,12 +2551,14 @@ export class SludgeSquadSceneController {
       } else if (this.sim.mode === "hub" && this.sim.hubModal === "barracks") {
         const transitioned = this.handleBarracksInput(input);
         if (!transitioned && !this.frozen) {
-          this.sim.step(dt, this.emptySimInput);
+          const events = this.sim.step(dt, this.emptySimInput);
+          this.handleSimEvents(events);
         }
       } else if (this.sim.mode === "hub" && this.sim.hubModal === "locker") {
         const transitioned = this.handleLockerInput(input);
         if (!transitioned && !this.frozen) {
-          this.sim.step(dt, this.emptySimInput);
+          const events = this.sim.step(dt, this.emptySimInput);
+          this.handleSimEvents(events);
         }
       } else {
         if (input.justPressed.pause) {
@@ -2360,7 +2569,7 @@ export class SludgeSquadSceneController {
           const preY = this.sim.player.y;
           const preZ = this.sim.player.z;
           const preVy = this.sim.player.vy;
-          const preAirborne = preY > this.getPlayerGroundY(preX, preZ) + 0.05;
+          const preAirborne = preVy !== 0 || preY > this.getPlayerGroundY(preX, preY, preZ) + 0.05;
 
           const simInput = this.buildPlayingSimInput(input, dt);
           const events = this.sim.step(dt, simInput);
@@ -2372,8 +2581,8 @@ export class SludgeSquadSceneController {
             const vz = (p.z - preZ) * invDt;
             const sinY = Math.sin(p.yaw);
             const cosY = Math.cos(p.yaw);
-            const postGroundY = this.getPlayerGroundY(p.x, p.z);
-            const onGround = p.y <= postGroundY + 0.04;
+            const postGroundY = this.getPlayerGroundY(p.x, p.y, p.z);
+            const onGround = p.vy === 0 && p.y <= postGroundY + 0.04;
             const landedImpulse =
               (this.wasPlayerAirborne || preAirborne) && onGround
                 ? clamp(Math.abs(preVy) / 7.5, 0.25, 1.0)
@@ -2774,6 +2983,9 @@ export class SludgeSquadSceneController {
             typeof radius === "number" && Number.isFinite(radius) ? clamp(radius, 3, 18) : 9;
           const nextId =
             (this.sim.explosions.reduce((maxId, item) => Math.max(maxId, item.id), 0) || 0) + 1;
+          if (this.sim.explosions.length >= MAX_DEBUG_EXPLOSIONS) {
+            this.sim.explosions.shift();
+          }
           this.sim.explosions.push({
             id: nextId,
             x: ex,
@@ -2883,6 +3095,53 @@ export class SludgeSquadSceneController {
           this.ensurePlaying();
           this.sim.triggerBossCharge();
           this.syncVisualsAndHud(0, true);
+        },
+        triggerBossArtillery: (launchImmediately?: unknown) => {
+          this.ensurePlaying();
+          this.sim.triggerBossArtillery(launchImmediately === true);
+          this.syncVisualsAndHud(0, true);
+        },
+        spawnGoon: (x?: unknown, z?: unknown) => {
+          this.ensurePlaying();
+          const gx = typeof x === "number" && Number.isFinite(x) ? x : undefined;
+          const gz = typeof z === "number" && Number.isFinite(z) ? z : undefined;
+          const goon = this.sim.spawnGoon(gx, gz, 0);
+          this.syncVisualsAndHud(0, true);
+          return { id: goon.id, x: goon.x, z: goon.z, hp: goon.hp };
+        },
+        setAudioMuted: (muted?: unknown) => {
+          const next = typeof muted === "boolean" ? muted : !this.audioMuted;
+          this.setAudioMuted(next, false);
+          return this.audioMuted;
+        },
+        toggleAudioMute: () => {
+          this.setAudioMuted(!this.audioMuted, false);
+          return this.audioMuted;
+        },
+        setLookSensitivity: (preset: unknown) => {
+          if (isLookSensitivityPreset(preset)) {
+            this.setLookSensitivity(preset, false);
+          }
+          return this.lookSensitivity;
+        },
+        setInvertY: (invert?: unknown) => {
+          const next = typeof invert === "boolean" ? invert : !this.invertY;
+          this.setInvertY(next, false);
+          return this.invertY;
+        },
+        getRenderStats: () => {
+          const activeMeshes = this.scene.getActiveMeshes().length;
+          const drawCalls = this.getDrawCallCount();
+          const batchCounts = this.entitiesRenderer.getExplosionBatchCounts();
+          return {
+            totalModels: this.catalog.getTotalModelCount(),
+            loadedModels: this.catalog.getLoadedModelCount(),
+            activeLights: this.worldRenderer.getActiveLightCount(),
+            activeMeshes,
+            drawCalls,
+            explosionFireInstances: batchCounts.fire,
+            explosionSmokeInstances: batchCounts.smoke,
+          };
         },
         fireShot: () => {
           this.ensureLivePlayable();
@@ -3148,6 +3407,9 @@ export class SludgeSquadSceneController {
           fortificationsBuilt,
           isPaused: this.isPaused,
           focusIndex: this.focusIndex,
+          audioMuted: this.audioMuted,
+          lookSensitivity: this.lookSensitivity,
+          invertY: this.invertY,
           interactHoldProgress: Number((snap.interactHoldProgress ?? 0).toFixed(3)),
           frozen: this.frozen,
           debugPanelPaused: this.debugPanelPaused,
@@ -3182,6 +3444,8 @@ export class SludgeSquadSceneController {
             adsBlend: Number(this.sim.player.adsBlend.toFixed(3)),
             meleeSwingIndex: this.sim.player.meleeSwingIndex ?? 0,
             meleeHitstopSec: Number((this.sim.player.meleeHitstopSec ?? 0).toFixed(3)),
+            meleeStamina: Number(this.sim.player.meleeStamina.toFixed(2)),
+            maxMeleeStamina: this.sim.player.maxMeleeStamina,
             mag: snap.mag,
             reserve: snap.reserve,
             grenades: this.sim.player.grenades,
@@ -3224,11 +3488,20 @@ export class SludgeSquadSceneController {
     };
   }
 
+  private getDrawCallCount(): number {
+    if (this.disposed) {
+      return 0;
+    }
+    const current = this.sceneInstrumentation.drawCallsCounter.current;
+    return Number.isFinite(current) && current >= 0 ? current : 0;
+  }
+
   public dispose(): void {
     if (this.disposed) {
       return;
     }
     this.disposed = true;
+    this.cancelPendingYieldFrame();
     this.isLoading = false;
     this.loadingState = null;
     this.debugPanelPaused = false;
@@ -3264,6 +3537,7 @@ export class SludgeSquadSceneController {
     this.entitiesRenderer.dispose();
     this.worldRenderer.dispose();
     this.catalog.dispose();
+    this.sceneInstrumentation.dispose();
     this.camera.dispose();
   }
 }

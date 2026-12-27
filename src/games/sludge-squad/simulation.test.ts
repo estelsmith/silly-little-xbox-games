@@ -5,10 +5,21 @@ import {
   CRATE_RESPAWN_SEC,
   EXTRACTION_DURATION_SEC,
   FIXED_DT,
+  FLOODLIGHT_CRIT_AMP_MULT,
+  FLOODLIGHT_DAMAGE_MULT,
+  FLOODLIGHT_RADIUS,
+  GOON_BODY_ARMOR_MULT,
+  GOON_CROWN_CRIT_MULT,
+  GOON_MAX_HP,
   HUB_BARREL_RESPAWN_SEC,
   MAX_ACID_PUDDLES,
+  MAX_ACTIVE_GOONS,
   MAX_ACTIVE_ZOMBIES,
   MAX_ZOMBIE_CORPSES,
+  MELEE_COOLDOWN_EXHAUSTED_SEC,
+  MELEE_COOLDOWN_FRESH_SEC,
+  MELEE_MAX_STAMINA,
+  MELEE_STAMINA_REGEN_DELAY_SEC,
   OPERATION_SPECS,
   PLAYER_EYE_HEIGHT,
   RANGE_TARGET_POPUP_SEC,
@@ -3135,5 +3146,674 @@ describe("SludgeSquadSimulation", () => {
     bossSim.spawnSlobBossAt(4, 66);
     expect(boss?.emergeSec).toBe(0);
     expect(boss?.emergeDurationSec).toBe(0);
+  });
+
+  it("simulates Goon Crystal Brute armor, crown crits, telegraphed ground-pound slam, rewards, and gated spawning", () => {
+    const sim = new SludgeSquadSimulation("operator", 601);
+    sim.startMission("operator", "sludge-valley");
+    sim.enemies = [];
+    sim.setPlayerPose(0, -60, 0, 0);
+
+    // 1. Default spawnGoon() spawns 10m ahead of player with GOON_MAX_HP & brute dimensions
+    const defaultGoon = sim.spawnGoon();
+    expect(defaultGoon.kind).toBe("goon");
+    expect(defaultGoon.hp).toBe(GOON_MAX_HP);
+    expect(defaultGoon.height).toBeCloseTo(2.35, 3);
+    expect(defaultGoon.radius).toBeCloseTo(0.92, 3);
+    expect(defaultGoon.z).toBeCloseTo(-50, 1);
+
+    // 2. Armored body shot (0.78x) vs glowing Crystal Crown weak-spot headshot crit (2.4x)
+    sim.enemies = [];
+    const goon = sim.spawnGoonAt(0, -52);
+    goon.x = 0;
+    goon.z = -52;
+    goon.y = sampleTerrainHeight(goon.x, goon.z);
+    const baseArDmg = WEAPON_SPECS["assault-rifle"].damage;
+
+    // Body shot (localY ~ 1.1m < 2.35 * 0.72)
+    sim.setPlayerPose(0, -60, 0, 0.08);
+    sim.player.adsBlend = 1;
+    sim.player.fireCooldownSec = 0;
+    const hpBeforeBody = goon.hp;
+    sim.step(FIXED_DT, emptyInput({ fireHeld: true, adsHeld: true }));
+    const bodyDmg = hpBeforeBody - goon.hp;
+    expect(bodyDmg).toBeCloseTo(baseArDmg * GOON_BODY_ARMOR_MULT, 2);
+    expect(sim.player.hitMarkerCrit).toBe(false);
+    expect(sim.bloodBursts.some((b) => b.kind === "molten")).toBe(true);
+
+    // Crystal Crown weak-spot headshot (localY ~ 2.0m >= 2.35 * 0.72 = 1.692m)
+    goon.x = 0;
+    goon.z = -52;
+    sim.setPlayerPose(0, -60, 0, -0.04);
+    sim.player.adsBlend = 1;
+    sim.player.fireCooldownSec = 0;
+    const hpBeforeCrown = goon.hp;
+    sim.step(FIXED_DT, emptyInput({ fireHeld: true, adsHeld: true }));
+    const crownDmg = hpBeforeCrown - goon.hp;
+    expect(crownDmg).toBeCloseTo(baseArDmg * GOON_CROWN_CRIT_MULT, 2);
+    expect(sim.player.hitMarkerCrit).toBe(true);
+
+    // 3. Telegraphed Goon ground-pound slam (windup vocal -> slam impact VFX/event/damage -> recover -> none)
+    sim.enemies = [];
+    const slamGoon = sim.spawnGoonAt(0, -56);
+    slamGoon.x = 0;
+    slamGoon.z = -56.5;
+    slamGoon.attackCooldownSec = 0;
+    sim.setPlayerPose(0, -60, 0, 0);
+    sim.player.hp = 100;
+    const hpBeforeSlam = sim.player.hp;
+    let sawWindupVocal = false;
+    let sawWindupState = false;
+    let sawSlamEvent = false;
+    let sawRecoverState = false;
+    for (let i = 0; i < 120; i += 1) {
+      const evs = sim.step(FIXED_DT, emptyInput());
+      if (
+        evs.some(
+          (e) =>
+            e.type === "zombie-vocal" &&
+            e.kind === "goon" &&
+            typeof e.x === "number" &&
+            typeof e.z === "number",
+        )
+      ) {
+        sawWindupVocal = true;
+      }
+      if (slamGoon.bossAttackKind === "goon-slam-windup") {
+        sawWindupState = true;
+      }
+      if (
+        evs.some(
+          (e) =>
+            e.type === "boss-attack" &&
+            e.kind === "goon-slam" &&
+            typeof e.x === "number" &&
+            typeof e.z === "number",
+        )
+      ) {
+        sawSlamEvent = true;
+      }
+      if (slamGoon.bossAttackKind === "goon-slam-recover") {
+        sawRecoverState = true;
+      }
+      if (sawRecoverState && slamGoon.bossAttackKind === "none") {
+        break;
+      }
+    }
+    expect(sawWindupVocal).toBe(true);
+    expect(sawWindupState).toBe(true);
+    expect(sawSlamEvent).toBe(true);
+    expect(sawRecoverState).toBe(true);
+    expect(slamGoon.bossAttackKind).toBe("none");
+    expect(sim.player.hp).toBeLessThanOrEqual(hpBeforeSlam - 28);
+    expect(sim.explosions.some((ex) => ex.colorHex === "#FF5418")).toBe(true);
+
+    // 4. Lethal crown kill grants GOON CRUSHED killfeed (220 pts), headPopped, and +180 bonus score
+    const scoreBeforeKill = sim.computeScoreAndRank().score;
+    slamGoon.x = 0;
+    slamGoon.z = -52;
+    slamGoon.hp = 15;
+    sim.setPlayerPose(0, -60, 0, -0.04);
+    sim.player.adsBlend = 1;
+    sim.player.fireCooldownSec = 0;
+    sim.step(FIXED_DT, emptyInput({ fireHeld: true, adsHeld: true }));
+    expect(slamGoon.alive).toBe(false);
+    expect(slamGoon.headPopped).toBe(true);
+    expect(
+      sim.killFeed.some((k) => k.label === "GOON CRUSHED" && k.points === 220 && k.isHeadshot),
+    ).toBe(true);
+    expect(sim.computeScoreAndRank().score - scoreBeforeKill).toBeGreaterThanOrEqual(240);
+
+    // 5. Natural spawning gated to late Nests (1+ destroyed), OP 02 Red Tide, or Extraction, capped at MAX_ACTIVE_GOONS
+    const earlySim = new SludgeSquadSimulation("strike", 602);
+    earlySim.startMission("strike", "sludge-valley");
+    earlySim.enemies = [];
+    earlySim.spawnHordeAround(0, -30, 30, true);
+    expect(earlySim.enemies.some((e) => e.kind === "goon")).toBe(false);
+
+    const lateSim = new SludgeSquadSimulation("strike", 603);
+    lateSim.startMission("strike", "red-tide");
+    lateSim.enemies = [];
+    lateSim.spawnHordeAround(0, -30, 30, true);
+    const redTideGoons = lateSim.enemies.filter((e) => e.kind === "goon" && e.alive);
+    expect(redTideGoons.length).toBeGreaterThanOrEqual(1);
+    expect(redTideGoons.length).toBeLessThanOrEqual(MAX_ACTIVE_GOONS);
+
+    const extractSim = new SludgeSquadSimulation("strike", 604);
+    extractSim.startMission("strike", "sludge-valley");
+    extractSim.triggerExtractionPhase();
+    extractSim.enemies = [];
+    extractSim.spawnHordeAround(0, 66, 30, true);
+    const extractGoons = extractSim.enemies.filter((e) => e.kind === "goon" && e.alive);
+    expect(extractGoons.length).toBeGreaterThanOrEqual(1);
+    expect(extractGoons.length).toBeLessThanOrEqual(MAX_ACTIVE_GOONS);
+  });
+
+  it("executes Slob Boss Sludge Artillery mortar volley, HUD telegraph, splash puddles, and Maverick/kiting triggers", () => {
+    const sim = new SludgeSquadSimulation("strike", 610);
+    sim.startMission();
+    sim.enemies = [];
+    sim.spawnSlobBossAt(0, 74);
+    sim.setPlayerPose(0, 54, 0, 0);
+
+    // 1. triggerBossArtillery() stages windup & exposes bossTelegraph === "artillery"
+    sim.triggerBossArtillery();
+    const boss = sim.enemies.find((e) => e.kind === "slob-boss");
+    expect(boss?.bossAttackKind).toBe("artillery-windup");
+    const hudWindup = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+    expect(hudWindup.bossTelegraph).toBe("artillery");
+
+    // Stepping past windup launches 3 parabolic sludge-artillery globs & enters artillery-recover
+    stepFrames(sim, 65, emptyInput());
+    const launched = sim.projectiles.filter((p) => p.kind === "sludge-artillery");
+    expect(launched.length).toBe(3);
+    expect(launched.every((p) => p.vy > 0)).toBe(true);
+    expect(boss?.bossAttackKind).toBe("artillery-recover");
+
+    // Step until all 3 globs impact -> spawns crimson #C81428 explosion VFX & 3.1m puddles + damages/contaminates player
+    sim.player.hp = 100;
+    sim.player.sludgeContamination = 0;
+    const hpBefore = sim.player.hp;
+    stepFrames(sim, 160, emptyInput());
+    expect(sim.projectiles.filter((p) => p.kind === "sludge-artillery")).toHaveLength(0);
+    expect(sim.acidPuddles.some((p) => p.radius >= 3.0)).toBe(true);
+    expect(sim.explosions.some((ex) => ex.colorHex === "#C81428")).toBe(true);
+    expect(sim.player.hp).toBeLessThan(hpBefore);
+    expect(sim.player.sludgeContamination).toBeGreaterThanOrEqual(26);
+
+    // 2. triggerBossArtillery(true) immediately launches 3 globs mid-flight
+    sim.projectiles = [];
+    sim.triggerBossArtillery(true);
+    expect(sim.projectiles.filter((p) => p.kind === "sludge-artillery")).toHaveLength(3);
+    expect(boss?.bossAttackKind).toBe("artillery-recover");
+
+    // 3. Natural trigger when player stays in Maverick at > 8.5m -> emits spatial artillery-launch & damages vehicle on splash
+    const vehSim = new SludgeSquadSimulation("strike", 611);
+    vehSim.startMission();
+    vehSim.enemies = [];
+    vehSim.spawnSlobBossAt(0, 74);
+    vehSim.setVehiclePose(0, 38, 0, 0);
+    vehSim.setInVehicle(true);
+    const armorBefore = vehSim.vehicle.armor;
+    let sawArtilleryLaunch = false;
+    for (let i = 0; i < 620; i += 1) {
+      const evs = vehSim.step(FIXED_DT, emptyInput());
+      if (
+        evs.some(
+          (e) =>
+            e.type === "boss-attack" &&
+            e.kind === "artillery-launch" &&
+            typeof e.x === "number" &&
+            typeof e.z === "number",
+        )
+      ) {
+        sawArtilleryLaunch = true;
+      }
+      if (sawArtilleryLaunch && vehSim.vehicle.armor < armorBefore) {
+        break;
+      }
+    }
+    expect(sawArtilleryLaunch).toBe(true);
+    expect(vehSim.vehicle.armor).toBeLessThan(armorBefore);
+
+    // 4. Max-range perimeter volley computes horizSpeed from clamped (aimX, aimZ) minus muzzle offset so globs land accurately inside bounds
+    const edgeSim = new SludgeSquadSimulation("strike", 612);
+    edgeSim.startMission();
+    edgeSim.enemies = [];
+    const edgeBound = edgeSim.world.arenaHalfExtent - 1.5;
+    edgeSim.spawnSlobBossAt(edgeBound - 6, 40);
+    edgeSim.setPlayerPose(edgeBound - 1, 40, 0, 0);
+    edgeSim.triggerBossArtillery(true);
+    const edgeGlobs = edgeSim.projectiles.filter((p) => p.kind === "sludge-artillery");
+    expect(edgeGlobs).toHaveLength(3);
+    // Clamped aimX is edgeBound while boss sits at edgeBound - 6 -> horizontal travel <= ~6.5m (not unclamped 7.5m min targetDist!)
+    for (const glob of edgeGlobs) {
+      const horizSpeed = Math.hypot(glob.vx, glob.vz);
+      expect(horizSpeed).toBeLessThan(4.5);
+    }
+    edgeSim.acidPuddles = [];
+    stepFrames(edgeSim, 180, emptyInput());
+    expect(edgeSim.projectiles.filter((p) => p.kind === "sludge-artillery")).toHaveLength(0);
+    expect(edgeSim.acidPuddles.length).toBe(3);
+    for (const puddle of edgeSim.acidPuddles) {
+      expect(Math.abs(puddle.x)).toBeLessThanOrEqual(edgeBound + 0.35);
+      expect(Math.abs(puddle.z)).toBeLessThanOrEqual(edgeBound + 0.35);
+    }
+  });
+
+  it("amplifies weapon, crit, flamethrower, melee, drone, and turret damage inside Floodlight Generator radius", () => {
+    const sim = new SludgeSquadSimulation("operator", 620);
+    sim.startMission();
+    sim.godMode = true;
+    sim.openBlastGate();
+    sim.enemies = [];
+
+    const floodSlot = sim.fortifications.find((f) => f.kind === "floodlight-generator");
+    expect(floodSlot).toBeDefined();
+    if (!floodSlot) return;
+    expect(floodSlot.cost).toBe(1);
+    expect(sim.isIlluminatedByFloodlight(floodSlot.x, floodSlot.z)).toBe(false);
+
+    // Build floodlight via hold-interact using starting 1 Spare Part
+    sim.setPlayerPose(floodSlot.x, floodSlot.z - 1.5, 0, 0);
+    const buildEvents = holdInteract(sim, 0.7);
+    expect(floodSlot.built).toBe(true);
+    expect(
+      buildEvents.some(
+        (e) => e.type === "fortification-built" && e.kind === "floodlight-generator",
+      ),
+    ).toBe(true);
+    expect(sim.isIlluminatedByFloodlight(floodSlot.x + 2, floodSlot.z)).toBe(true);
+    expect(sim.isIlluminatedByFloodlight(floodSlot.x + FLOODLIGHT_RADIUS + 1.5, floodSlot.z)).toBe(
+      false,
+    );
+
+    // Floodlight ticks activeSec with flashSec === 0 and emits no tracers of its own
+    sim.tracers = [];
+    stepFrames(sim, 10, emptyInput());
+    expect(floodSlot.activeSec).toBeGreaterThan(0);
+    expect(floodSlot.flashSec).toBe(0);
+    expect(sim.tracers).toHaveLength(0);
+
+    // Compare AR non-crit & crit damage inside vs outside the 12m floodlight radius
+    const baseArDmg = WEAPON_SPECS["assault-rifle"].damage;
+
+    // Outside radius (unlit)
+    sim.enemies = [];
+    sim.spawnHordeAround(floodSlot.x + 20, floodSlot.z, 1, false);
+    const unlit = sim.enemies[0];
+    expect(unlit).toBeDefined();
+    if (unlit) {
+      unlit.x = floodSlot.x + 20;
+      unlit.z = floodSlot.z;
+      unlit.hp = 500;
+      sim.setPlayerPose(unlit.x, unlit.z - 8, 0, 0.08);
+      sim.player.adsBlend = 1;
+      sim.player.fireCooldownSec = 0;
+      sim.step(FIXED_DT, emptyInput({ fireHeld: true, adsHeld: true }));
+      expect(500 - unlit.hp).toBeCloseTo(baseArDmg, 2);
+    }
+
+    // Inside radius (lit): +15% non-crit and +15% * +15% crit amplification
+    sim.enemies = [];
+    sim.spawnHordeAround(floodSlot.x + 2, floodSlot.z, 1, false);
+    const lit = sim.enemies[0];
+    expect(lit).toBeDefined();
+    if (lit) {
+      lit.x = floodSlot.x + 2;
+      lit.z = floodSlot.z;
+      lit.y = sampleTerrainHeight(lit.x, lit.z);
+      lit.hp = 500;
+      sim.setPlayerPose(lit.x, lit.z - 8, 0, 0);
+      const eyeY = sim.player.y + PLAYER_EYE_HEIGHT;
+      const bodyPitch = Math.atan2(eyeY - (lit.y + lit.height * 0.45), 8);
+      const headPitch = Math.atan2(eyeY - (lit.y + lit.height * 0.86), 8);
+
+      sim.setPlayerPose(lit.x, lit.z - 8, 0, bodyPitch);
+      sim.player.adsBlend = 1;
+      sim.player.fireCooldownSec = 0;
+      sim.step(FIXED_DT, emptyInput({ fireHeld: true, adsHeld: true }));
+      const litBodyDmg = 500 - lit.hp;
+      expect(litBodyDmg).toBeCloseTo(baseArDmg * FLOODLIGHT_DAMAGE_MULT, 2);
+
+      // Headshot crit inside floodlight zone
+      lit.x = floodSlot.x + 2;
+      lit.z = floodSlot.z;
+      lit.y = sampleTerrainHeight(lit.x, lit.z);
+      lit.hp = 500;
+      sim.setPlayerPose(lit.x, lit.z - 8, 0, headPitch);
+      sim.player.adsBlend = 1;
+      sim.player.fireCooldownSec = 0;
+      sim.step(FIXED_DT, emptyInput({ fireHeld: true, adsHeld: true }));
+      const litCritDmg = 500 - lit.hp;
+      expect(litCritDmg).toBeCloseTo(
+        baseArDmg * 2.5 * FLOODLIGHT_DAMAGE_MULT * FLOODLIGHT_CRIT_AMP_MULT,
+        2,
+      );
+
+      // Melee swing inside floodlight zone gets +15% damage
+      lit.x = floodSlot.x + 2;
+      lit.z = floodSlot.z;
+      lit.hp = 500;
+      sim.setPlayerPose(lit.x, lit.z - 1.8, 0, 0);
+      sim.player.meleeCooldownSec = 0;
+      sim.step(FIXED_DT, emptyInput({ meleePressed: true }));
+      expect(500 - lit.hp).toBeCloseTo(65 * FLOODLIGHT_DAMAGE_MULT, 2);
+    }
+  });
+
+  it("tracks 3-pip regenerating melee stamina, rapid vs exhausted cleave cadence, and HUD snapshot exposure", () => {
+    const sim = new SludgeSquadSimulation("strike", 630);
+    sim.startMission();
+    sim.godMode = true;
+    sim.enemies = [];
+
+    expect(sim.player.meleeStamina).toBe(MELEE_MAX_STAMINA);
+    expect(sim.player.maxMeleeStamina).toBe(MELEE_MAX_STAMINA);
+    const hud0 = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+    expect(hud0.meleeStamina).toBe(MELEE_MAX_STAMINA);
+    expect(hud0.maxMeleeStamina).toBe(MELEE_MAX_STAMINA);
+
+    // 3 rapid cleaves consume 3 -> 2 -> 1 -> 0 pips with 0.48s fresh cooldown each
+    for (let swing = 1; swing <= 3; swing += 1) {
+      sim.step(FIXED_DT, emptyInput({ meleePressed: true }));
+      expect(sim.player.meleeStamina).toBe(MELEE_MAX_STAMINA - swing);
+      expect(sim.player.meleeCooldownSec).toBeCloseTo(MELEE_COOLDOWN_FRESH_SEC, 4);
+      expect(sim.player.meleeStaminaRegenDelaySec).toBeCloseTo(MELEE_STAMINA_REGEN_DELAY_SEC, 4);
+      // Wait just long enough for 0.48s fresh cooldown (< 0.65s regen delay)
+      stepFrames(sim, Math.ceil(MELEE_COOLDOWN_FRESH_SEC / FIXED_DT), emptyInput());
+    }
+    expect(sim.player.meleeStamina).toBe(0);
+
+    // 4th cleave at 0 pips triggers exhausted 0.82s cooldown
+    sim.step(FIXED_DT, emptyInput({ meleePressed: true }));
+    expect(sim.player.meleeStamina).toBe(0);
+    expect(sim.player.meleeCooldownSec).toBeCloseTo(MELEE_COOLDOWN_EXHAUSTED_SEC, 4);
+
+    // Stamina stays at 0 during the 0.65s regen delay, then regenerates smoothly to 3 pips
+    stepFrames(sim, Math.floor((MELEE_STAMINA_REGEN_DELAY_SEC - 0.05) / FIXED_DT), emptyInput());
+    expect(sim.player.meleeStamina).toBe(0);
+    stepFrames(sim, 60, emptyInput());
+    expect(sim.player.meleeStamina).toBeGreaterThan(0.5);
+    expect(sim.player.meleeStamina).toBeLessThan(MELEE_MAX_STAMINA);
+    const hudMid = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+    expect(hudMid.meleeStamina).toBeCloseTo(sim.player.meleeStamina, 4);
+
+    stepFrames(sim, 180, emptyInput());
+    expect(sim.player.meleeStamina).toBe(MELEE_MAX_STAMINA);
+  });
+
+  it("emits weapon-swap, surface-aware footstep cadence, sludge-emerge, and spatial turret/vocal events without spam", () => {
+    const sim = new SludgeSquadSimulation("strike", 640);
+    sim.startMission();
+    sim.godMode = true;
+    sim.enemies = [];
+
+    // 1. weapon-swap emitted on cycle / select, ignored on same weapon
+    const swapEvs = sim.step(FIXED_DT, emptyInput({ selectWeapon: "holo-shotgun" }));
+    expect(swapEvs.some((e) => e.type === "weapon-swap" && e.weapon === "holo-shotgun")).toBe(true);
+    const noopSwapEvs = sim.step(FIXED_DT, emptyInput({ selectWeapon: "holo-shotgun" }));
+    expect(noopSwapEvs.some((e) => e.type === "weapon-swap")).toBe(false);
+
+    // 2. Concrete footstep cadence when grounded & moving on Outpost concrete; zero footsteps while idle or airborne
+    sim.setPlayerPose(0, -68, 0, 0);
+    sim.resetVisualPhase();
+    const idleEvs = stepFrames(sim, 40, emptyInput());
+    expect(idleEvs.some((e) => e.type === "footstep")).toBe(false);
+
+    const concreteWalkEvs = stepFrames(sim, 45, emptyInput({ moveY: -1 }));
+    const concreteSteps = concreteWalkEvs.filter((e) => e.type === "footstep");
+    expect(concreteSteps.length).toBeGreaterThanOrEqual(1);
+    expect(concreteSteps.length).toBeLessThanOrEqual(3);
+    expect(concreteSteps.every((e) => e.surface === "concrete")).toBe(true);
+
+    // Airborne jump emits no footsteps while off-ground
+    sim.step(FIXED_DT, emptyInput({ jumpPressed: true, moveY: -1 }));
+    const airEvs = stepFrames(sim, 10, emptyInput({ moveY: -1 }));
+    expect(airEvs.some((e) => e.type === "footstep")).toBe(false);
+
+    // Mud footstep surface when wading inside marsh-west mud zone
+    const mudZone = sim.world.mudZones[0];
+    expect(mudZone).toBeDefined();
+    if (mudZone) {
+      sim.setPlayerPose(mudZone.x, mudZone.z, 0, 0);
+      sim.resetVisualPhase();
+      const mudWalkEvs = stepFrames(sim, 60, emptyInput({ moveY: -1 }));
+      const mudSteps = mudWalkEvs.filter((e) => e.type === "footstep");
+      expect(mudSteps.length).toBeGreaterThanOrEqual(1);
+      expect(mudSteps.every((e) => e.surface === "mud")).toBe(true);
+    }
+
+    // 3. sludge-emerge emitted with spatial x/z only when emergeDurationSec > 0
+    sim.step(FIXED_DT, emptyInput());
+    sim.spawnGoonAt(4, -40, 0);
+    const instantEvs = sim.step(FIXED_DT, emptyInput());
+    expect(instantEvs.some((e) => e.type === "sludge-emerge")).toBe(false);
+
+    sim.spawnGoonAt(6, -38, 1.2);
+    // spawnGoonAt pushes onto pendingEvents immediately before next step clears it; check via spawnHordeAround inside step or trigger
+    const emergeSim = new SludgeSquadSimulation("strike", 641);
+    emergeSim.startMission();
+    emergeSim.godMode = true;
+    emergeSim.enemies = [];
+    // Trigger nest wave spawn during step() so sludge-emerge is returned from step()
+    const nest1 = emergeSim.nests[0];
+    if (nest1) {
+      emergeSim.setPlayerPose(nest1.x, nest1.z - 12, 0, 0);
+      nest1.spawnTimerSec = 0.01;
+      const waveEvs = emergeSim.step(FIXED_DT, emptyInput());
+      expect(
+        waveEvs.some(
+          (e) => e.type === "sludge-emerge" && typeof e.x === "number" && typeof e.z === "number",
+        ),
+      ).toBe(true);
+    }
+
+    // 4. Spatial x/z attached on turret-fire (Maverick HMG + Auto-Turret) and zombie-vocal
+    sim.openBlastGate();
+    const turretSlot = sim.fortifications.find((f) => f.kind === "auto-turret");
+    if (turretSlot) {
+      sim.buildFortification(turretSlot.id);
+      sim.enemies = [];
+      sim.spawnHordeAround(turretSlot.x, turretSlot.z + 6, 1, false);
+      const tEvs = stepFrames(sim, 5, emptyInput());
+      const turretEv = tEvs.find((e) => e.type === "turret-fire");
+      expect(turretEv).toBeDefined();
+      if (turretEv) {
+        expect(turretEv.x).toBeCloseTo(turretSlot.x, 3);
+        expect(turretEv.z).toBeCloseTo(turretSlot.z, 3);
+      }
+    }
+
+    // Vehicle HMG turret spatial coords
+    sim.setVehiclePose(0, -50, 0, 0);
+    sim.setInVehicle(true);
+    sim.vehicle.turretCooldownSec = 0;
+    const hmgEvs = sim.step(FIXED_DT, emptyInput({ fireHeld: true }));
+    const hmgEv = hmgEvs.find((e) => e.type === "turret-fire");
+    expect(hmgEv).toBeDefined();
+    if (hmgEv) {
+      expect(hmgEv.x).toBeCloseTo(sim.vehicle.x, 2);
+      expect(hmgEv.z).toBeCloseTo(sim.vehicle.z, 2);
+    }
+  });
+
+  it("bounces the Maverick off a Goon mini-boss with ram cooldown instead of multi-frame shredding (P2-1)", () => {
+    const sim = new SludgeSquadSimulation("strike", 701);
+    sim.startMission();
+    sim.enemies = [];
+    sim.setVehiclePose(0, -42, 0, 14);
+    sim.setInVehicle(true);
+
+    const goon = sim.spawnGoonAt(0, -39.5, 0);
+    goon.x = 0;
+    goon.z = -39.5;
+    const hpBefore = goon.hp;
+    const armorBefore = sim.vehicle.armor;
+
+    // Frame 1: high-speed impact damages Goon once (130 dmg), bounces Maverick backward, and dents armor
+    sim.step(FIXED_DT, emptyInput({ moveY: -1 }));
+    expect(goon.alive).toBe(true);
+    expect(hpBefore - goon.hp).toBe(130);
+    expect(sim.stats.roadkills).toBe(0);
+    expect(sim.vehicle.speed).toBeLessThan(0);
+    expect(sim.vehicle.armor).toBeLessThan(armorBefore);
+
+    // Even if vehicle speed is immediately restored while overlapping, per-enemy ram cooldown blocks repeat ticks
+    sim.vehicle.speed = 16;
+    goon.x = sim.vehicle.x;
+    goon.z = sim.vehicle.z + 2.0;
+    sim.step(FIXED_DT, emptyInput({ moveY: -1 }));
+    sim.vehicle.speed = 16;
+    goon.x = sim.vehicle.x;
+    goon.z = sim.vehicle.z + 2.0;
+    sim.step(FIXED_DT, emptyInput({ moveY: -1 }));
+    expect(goon.alive).toBe(true);
+    expect(hpBefore - goon.hp).toBe(130);
+
+    // After the 0.5s ram invulnerability window expires, a fresh ram deals another single impact
+    stepFrames(sim, 32, emptyInput());
+    sim.setVehiclePose(0, -42, 0, 16);
+    goon.x = 0;
+    goon.z = -39.5;
+    sim.step(FIXED_DT, emptyInput({ moveY: -1 }));
+    expect(goon.alive).toBe(true);
+    expect(hpBefore - goon.hp).toBe(260);
+  });
+
+  it("does not overwrite dead Goon or Slob Boss attack state after barrel self-kill during slam (P2-2)", () => {
+    const sim = new SludgeSquadSimulation("strike", 702);
+    sim.startMission();
+    sim.godMode = true;
+    sim.enemies = [];
+
+    const barrel1 = sim.barrels[0];
+    const barrel2 = sim.barrels[1];
+    expect(barrel1).toBeDefined();
+    expect(barrel2).toBeDefined();
+    if (!barrel1 || !barrel2) return;
+
+    // Goon slam triggers adjacent barrel and dies -> corpse keeps bossAttackKind === "none" & timer === 0
+    const goon = sim.spawnGoonAt(barrel1.x, barrel1.z, 0);
+    goon.x = barrel1.x;
+    goon.z = barrel1.z;
+    goon.hp = 20;
+    goon.bossAttackKind = "goon-slam-windup";
+    goon.bossAttackTimerSec = 0.005;
+    sim.step(FIXED_DT, emptyInput());
+    expect(goon.alive).toBe(false);
+    expect(goon.bossAttackKind).toBe("none");
+    expect(goon.bossAttackTimerSec).toBe(0);
+
+    // Slob Boss slam triggers adjacent barrel and dies -> corpse keeps bossAttackKind === "none" & timer === 0
+    sim.spawnSlobBossAt(barrel2.x, barrel2.z, 0);
+    const boss = sim.enemies.find((e) => e.kind === "slob-boss");
+    expect(boss).toBeDefined();
+    if (!boss) return;
+    boss.x = barrel2.x;
+    boss.z = barrel2.z;
+    boss.hp = 20;
+    boss.bossAttackKind = "slam-windup";
+    boss.bossAttackTimerSec = 0.005;
+    sim.step(FIXED_DT, emptyInput());
+    expect(boss.alive).toBe(false);
+    expect(boss.bossAttackKind).toBe("none");
+    expect(boss.bossAttackTimerSec).toBe(0);
+  });
+
+  it("resolves player defeat before extraction victory when lethal damage lands on the final extraction tick (P2-3)", () => {
+    const sim = new SludgeSquadSimulation("strike", 703);
+    sim.startMission();
+    sim.triggerExtractionPhase();
+    sim.enemies = [];
+
+    const ex = sim.world.extractionCenter.x;
+    const ez = sim.world.extractionCenter.z;
+    sim.setPlayerPose(ex, ez, 0, 0);
+    sim.player.hp = 1;
+    sim.extractionRemainingSec = FIXED_DT * 0.5;
+
+    // Place a zombie right on the player ready to strike on this exact tick
+    sim.spawnHordeAround(ex, ez + 1.0, 1, false);
+    const killer = sim.enemies[0];
+    expect(killer).toBeDefined();
+    if (!killer) return;
+    killer.x = ex;
+    killer.z = ez + 0.8;
+    killer.emergeSec = 0;
+    killer.attackCooldownSec = 0;
+
+    const events = sim.step(FIXED_DT, emptyInput());
+    expect(sim.player.hp).toBe(0);
+    expect(sim.mode).toBe("defeat");
+    expect(events.some((e) => e.type === "mission-end" && !e.victory)).toBe(true);
+    expect(events.some((e) => e.type === "mission-end" && e.victory)).toBe(false);
+  });
+
+  it("blocks Wonderboy melee swings through solid concrete walls while preserving open hits and Blast Gate strikes (P2-7)", () => {
+    const sim = new SludgeSquadSimulation("strike", 704);
+    sim.startMission();
+    sim.godMode = true;
+    sim.enemies = [];
+
+    // outpost-wall-nw spans x in [-25.4, -5.0], z in [-49.0, -47.6], height 3.6m
+    sim.setPlayerPose(-10, -49.6, 0, 0);
+    sim.spawnHordeAround(-10, -46.8, 1, false);
+    const blockedEnemy = sim.enemies[0];
+    const barrel = sim.barrels[0];
+    expect(blockedEnemy).toBeDefined();
+    expect(barrel).toBeDefined();
+    if (!blockedEnemy || !barrel) return;
+
+    blockedEnemy.x = -10;
+    blockedEnemy.z = -46.8;
+    blockedEnemy.emergeSec = 0;
+    const enemyHpBefore = blockedEnemy.hp;
+    const placedBarrel = { ...barrel, x: -10, z: -46.8, exploded: false };
+    sim.barrels[0] = placedBarrel;
+
+    // Swing into the solid concrete wall -> zero hits, enemy and barrel untouched
+    const blockedEvs = sim.step(FIXED_DT, emptyInput({ meleePressed: true }));
+    expect(blockedEvs.some((e) => e.type === "melee-swing" && e.hitCount === 0)).toBe(true);
+    expect(blockedEnemy.hp).toBe(enemyHpBefore);
+    expect(placedBarrel.exploded).toBe(false);
+
+    // Move to the north side of the wall with clear line of sight -> melee hits both enemy & barrel
+    sim.setPlayerPose(-10, -44.6, Math.PI, 0);
+    sim.player.meleeCooldownSec = 0;
+    const clearEvs = sim.step(FIXED_DT, emptyInput({ meleePressed: true }));
+    expect(clearEvs.some((e) => e.type === "melee-swing" && e.hitCount >= 2)).toBe(true);
+    expect(placedBarrel.exploded).toBe(true);
+
+    // Closed Blast Gate itself remains hittable by melee from the approach side
+    const gateHpBefore = sim.blastGateHp;
+    sim.setPlayerPose(0, 9.8, 0, 0);
+    sim.player.meleeCooldownSec = 0;
+    const gateEvs = sim.step(FIXED_DT, emptyInput({ meleePressed: true }));
+    expect(gateEvs.some((e) => e.type === "melee-swing" && e.hitCount >= 1)).toBe(true);
+    expect(sim.blastGateHp).toBeLessThan(gateHpBefore);
+  });
+
+  it("keeps cached HUD objective/prompt strings and zero-alloc score/rank in sync across state changes (P2-5)", () => {
+    const sim = new SludgeSquadSimulation("strike", 705);
+    sim.startMission("strike", "slob-blitz");
+    sim.godMode = true;
+    sim.enemies = [];
+
+    const blitzHud1 = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+    const blitzDetail1 = blitzHud1.objectiveDetail;
+    expect(blitzDetail1).toContain("15s");
+    const score1 = sim.computeScoreAndRank();
+    expect(blitzHud1.score).toBe(score1.score);
+    expect(blitzHud1.rank).toBe(score1.rank);
+
+    // Advance blitz timer past a whole-second boundary so cached blitz detail updates
+    for (let i = 0; i < 65; i += 1) {
+      sim.step(0.05, emptyInput());
+    }
+    const blitzHud2 = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+    expect(blitzHud2.objectiveDetail).toContain("12s");
+    expect(blitzHud2.objectiveDetail).not.toBe(blitzDetail1);
+
+    // Extraction countdown cache updates cleanly across seconds
+    sim.triggerExtractionPhase();
+    sim.setPlayerPose(sim.world.extractionCenter.x, sim.world.extractionCenter.z, 0, 0);
+    sim.extractionInside = true;
+    sim.extractionRemainingSec = 19.4;
+    const extHud1 = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+    expect(extHud1.objectiveDetail).toContain("20s");
+    sim.extractionRemainingSec = 14.1;
+    const extHud2 = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+    expect(extHud2.objectiveDetail).toContain("15s");
+
+    // Fortification build prompt cache reflects nearby buildable slot
+    const fort = sim.fortifications.find((f) => !f.built);
+    expect(fort).toBeDefined();
+    if (fort) {
+      sim.setPlayerPose(fort.x, fort.z - 1.5, 0, 0);
+      const fortHud = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+      expect(fortHud.prompt?.kind).toBe("build-fortification");
+      expect(fortHud.prompt?.label).toContain(fort.label.toUpperCase());
+    }
   });
 });

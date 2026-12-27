@@ -171,6 +171,9 @@ const DEFAULT_PROGRESS: PersistentProgress = {
   missionsCompleted: 3,
   selectedClass: "strike",
   selectedOperation: "sludge-valley",
+  audioMuted: false,
+  lookSensitivity: "medium",
+  invertY: false,
 };
 
 function createMockActions(): MockHudActions {
@@ -183,6 +186,9 @@ function createMockActions(): MockHudActions {
     onRestart: vi.fn(),
     onReturnToHub: vi.fn(),
     onReturnToLauncher: vi.fn(),
+    onToggleAudioMute: vi.fn(),
+    onCycleLookSensitivity: vi.fn(),
+    onToggleInvertY: vi.fn(),
   };
 }
 
@@ -944,6 +950,12 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
     expect(bossTelegraph?.dataset["telegraphKind"]).toBe("charge");
     expect(bossTelegraph?.textContent).toBe("SLOB BULL RUSH — DODGE!");
 
+    // Sludge artillery telegraph warning banner
+    hud.update({ ...bossSnap, bossTelegraph: "artillery" });
+    expect(bossTelegraph?.classList.contains("visible")).toBe(true);
+    expect(bossTelegraph?.dataset["telegraphKind"]).toBe("artillery");
+    expect(bossTelegraph?.textContent).toBe("SLUDGE ARTILLERY!");
+
     // Transition to Extraction hides boss bar & telegraph cleanly
     const extSnap = createSnapshot({
       mode: "playing",
@@ -1039,6 +1051,103 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
     // Pausing inside Outpost Hub updates Pause heading cleanly
     hud.update({ ...pausedKbm, mode: "hub" });
     expect(pauseOverlay?.textContent).toContain("OUTPOST PAUSED");
+
+    // Pause settings rows (indices 4, 5, 6): AUDIO, LOOK SENSITIVITY, INVERT Y
+    const audioBtn = root.findAll((el) => el.dataset["pauseAction"] === "toggle-audio")[0];
+    const sensBtn = root.findAll((el) => el.dataset["pauseAction"] === "cycle-sensitivity")[0];
+    const invertBtn = root.findAll((el) => el.dataset["pauseAction"] === "toggle-invert-y")[0];
+    const audioVal = root.findAll((el) => el.dataset["pauseSetting"] === "audio")[0];
+    const sensVal = root.findAll((el) => el.dataset["pauseSetting"] === "sensitivity")[0];
+    const invertVal = root.findAll((el) => el.dataset["pauseSetting"] === "invert-y")[0];
+
+    expect(audioBtn).toBeDefined();
+    expect(sensBtn).toBeDefined();
+    expect(invertBtn).toBeDefined();
+    expect(audioVal?.textContent).toBe("ON");
+    expect(sensVal?.textContent).toBe("MED");
+    expect(invertVal?.textContent).toBe("OFF");
+
+    audioBtn?.clickPrimary();
+    sensBtn?.clickPrimary();
+    invertBtn?.clickPrimary();
+    expect(actions.onToggleAudioMute).toHaveBeenCalledTimes(1);
+    expect(actions.onCycleLookSensitivity).toHaveBeenCalledWith(1);
+    expect(actions.onToggleInvertY).toHaveBeenCalledTimes(1);
+
+    // Focus ring highlights setting row 5 & reflects updated setting values
+    hud.update({
+      ...pausedKbm,
+      focusIndex: 5,
+      audioMuted: true,
+      lookSensitivity: "high",
+      invertY: true,
+    });
+    expect(sensBtn?.classList.contains("tc-focus-ring")).toBe(true);
+    expect(hubBtn?.classList.contains("tc-focus-ring")).toBe(false);
+    expect(audioVal?.textContent).toBe("MUTED");
+    expect(audioVal?.classList.contains("muted")).toBe(true);
+    expect(sensVal?.textContent).toBe("HIGH");
+    expect(invertVal?.textContent).toBe("ON");
+
+    hud.update({
+      ...pausedKbm,
+      focusIndex: 6,
+      audioMuted: false,
+      lookSensitivity: "low",
+      invertY: false,
+    });
+    expect(invertBtn?.classList.contains("tc-focus-ring")).toBe(true);
+    expect(audioVal?.textContent).toBe("ON");
+    expect(sensVal?.textContent).toBe("LOW");
+    expect(invertVal?.textContent).toBe("OFF");
+
+    // Pause footer hints keep strict KBM vs Xbox glyph separation with Adjust cues
+    expect(pauseHints?.textContent).toContain("← →");
+    expect(pauseHints?.textContent).toContain("Adjust");
+    hud.update({ ...pausedKbm, inputMode: "xbox", focusIndex: 4 });
+    expect(pauseHints?.textContent).toContain("◄ ► Adjust");
+    expect(pauseHints?.findAll((el) => el.dataset["xboxGlyph"] === "DPAD")).toHaveLength(0);
+    expect(pauseHints?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(0);
+
+    hud.dispose();
+  });
+
+  it("renders box-free 3-pip melee stamina micro-bar beside Wonderboy prompt and preserves it across inputMode toggles", () => {
+    const { root, hud } = createHarness();
+    const baseSnap = createSnapshot({
+      mode: "playing",
+      meleeStamina: 3,
+      maxMeleeStamina: 3,
+      inputMode: "keyboard-mouse",
+    });
+
+    hud.update(baseSnap);
+    const staminaEl = root.findAll((el) => el.dataset["hudField"] === "melee-stamina")[0];
+    expect(staminaEl).toBeDefined();
+    expect(staminaEl?.dataset["staminaPips"]).toBe("3");
+    const fills = staminaEl?.findAll((el) => el.classList.contains("tc-melee-pip-fill")) ?? [];
+    expect(fills).toHaveLength(3);
+    expect(fills[0]?.style["transform"]).toBe("scaleX(1.00)");
+    expect(fills[1]?.style["transform"]).toBe("scaleX(1.00)");
+    expect(fills[2]?.style["transform"]).toBe("scaleX(1.00)");
+    expect(fills[2]?.classList.contains("recharging")).toBe(false);
+
+    // Partial recharge (1.5 pips): pip 0 full, pip 1 half & recharging, pip 2 empty
+    hud.update({ ...baseSnap, meleeStamina: 1.5 });
+    expect(staminaEl?.dataset["staminaPips"]).toBe("1");
+    expect(fills[0]?.style["transform"]).toBe("scaleX(1.00)");
+    expect(fills[0]?.classList.contains("recharging")).toBe(false);
+    expect(fills[1]?.style["transform"]).toBe("scaleX(0.50)");
+    expect(fills[1]?.classList.contains("recharging")).toBe(true);
+    expect(fills[2]?.style["transform"]).toBe("scaleX(0.00)");
+
+    // Exhausted (< 1 pip): recharging warning tint on active pip & survives KBM -> Xbox switch
+    hud.update({ ...baseSnap, meleeStamina: 0.4, inputMode: "xbox" });
+    const staminaAfterSwitch = root.findAll((el) => el.dataset["hudField"] === "melee-stamina")[0];
+    expect(staminaAfterSwitch).toBe(staminaEl);
+    expect(staminaEl?.dataset["staminaPips"]).toBe("0");
+    expect(fills[0]?.style["transform"]).toBe("scaleX(0.40)");
+    expect(fills[0]?.classList.contains("recharging")).toBe(true);
 
     hud.dispose();
   });

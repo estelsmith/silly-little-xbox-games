@@ -726,7 +726,23 @@ describe("worldData", () => {
     expect(uncontained.collided).toBe(false);
     expect(uncontained.z).toBeCloseTo(-45.0, 5);
 
-    // All 4 Helipad fortification slots are clear of static colliders & have valid costs
+    // All 4 Helipad fortification slots cover all 4 distinct kinds, stay clear of static colliders, & have valid costs
+    expect(layout.fortificationSlots.map((slot) => slot.kind)).toEqual([
+      "shock-coil",
+      "floodlight-generator",
+      "barbed-wire",
+      "auto-turret",
+    ]);
+    const floodlightSlot = layout.fortificationSlots.find((slot) => slot.id === "fort-east-ramp");
+    expect(floodlightSlot).toEqual({
+      id: "fort-east-ramp",
+      label: "East Ramp Floodlight",
+      kind: "floodlight-generator",
+      x: 10.5,
+      z: 65,
+      yaw: 0.45,
+      cost: 1,
+    });
     for (const slot of layout.fortificationSlots) {
       expect(slot.cost).toBeGreaterThanOrEqual(1);
       expect(slot.cost).toBeLessThanOrEqual(2);

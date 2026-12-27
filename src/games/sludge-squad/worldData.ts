@@ -56,12 +56,12 @@ const FORTIFICATION_SLOTS: readonly FortificationSlotDef[] = [
   },
   {
     id: "fort-east-ramp",
-    label: "East Ramp Shock Coil",
-    kind: "shock-coil",
+    label: "East Ramp Floodlight",
+    kind: "floodlight-generator",
     x: 10.5,
     z: 65,
     yaw: 0.45,
-    cost: FORTIFICATION_COSTS["shock-coil"],
+    cost: FORTIFICATION_COSTS["floodlight-generator"],
   },
   {
     id: "fort-center-wire",

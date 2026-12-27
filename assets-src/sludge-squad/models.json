@@ -1,7 +1,7 @@
 {
   "version": 1,
   "gameId": "sludge-squad",
-  "styleGuide": "Sludge Squad PS3-era UV-PBR 80s horror-action 3D aesthetic: gritty Pacific Northwest mud, weathered/rusted industrial steel, mud-splattered armored military olive, brushed gunmetal firearms with hollow see-through optics, textured gruesome zombies, obsidian sludge tendrils, and visceral crimson/toxic-lime bioluminescent contrast.",
+  "styleGuide": "Sludge Squad PS3-era UV-PBR 80s horror-action 3D aesthetic: gritty Pacific Northwest mud, weathered/rusted industrial steel, mud-splattered armored military olive, brushed gunmetal firearms with hollow see-through optics, textured gruesome zombies, obsidian sludge tendrils, and visceral obsidian-crimson and molten-amber bioluminescent contrast.",
   "models": [
     {
       "id": "maverick-truck",
@@ -209,7 +209,7 @@
         "variant": "sludge-nest",
         "texVersion": 2
       },
-      "styleNotes": "Organic gnarled wet obsidian-vein tendrils arching over a crater mound with crystal shards and a glossy pulsating bioluminescent toxic-green and crimson pustule core."
+      "styleNotes": "Organic gnarled wet obsidian-vein tendrils arching over a crater mound with crystal shards and a glossy pulsating bioluminescent obsidian-crimson and molten-amber pustule core."
     },
     {
       "id": "winch-pylon",
@@ -289,7 +289,7 @@
         "variant": "tendril-arch",
         "texVersion": 2
       },
-      "styleNotes": "Colossal Ref 04-inspired sweeping gnarled striated obsidian-vein sludge arch with intertwined tendrils, crown branches, hanging vine filaments, and glowing crimson/toxic organic fissures."
+      "styleNotes": "Colossal Ref 04-inspired sweeping gnarled striated obsidian-vein sludge arch with intertwined tendrils, crown branches, hanging vine filaments, and glowing obsidian-crimson organic fissures."
     },
     {
       "id": "wrecked-car",
@@ -546,6 +546,38 @@
         "texVersion": 1
       },
       "styleNotes": "Single-mesh, single-material Pacific Northwest fallen mossy spruce log oriented along Blender Z (4.2m long, center pivot) for 1-draw ThinInstance batching: gnarled bowed trunk taper, broken branch stubs, hollow jagged splintered end caps, and furrowed mossy bark UV-PBR."
+    },
+    {
+      "id": "zombie-goon",
+      "kind": "character",
+      "source": "models/zombie_goon.py",
+      "pivot": "bottom-center",
+      "targetHeight": 2.35,
+      "flatShading": false,
+      "maxTriangles": 4500,
+      "maxBytes": 320000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "zombie-goon",
+        "texVersion": 1
+      },
+      "styleNotes": "Hulking 2.35m articulated Goon crystal-brute mini-boss facing -Y with BodyPivot, Torso, Head (carrying detachable CrystalCrown, EyeL, EyeR), ArmL, ArmR, LegL, and LegR: striated dark wet obsidian-charred carapace armor plates, muscular crimson-brown under-flesh, angled fiery ember-orange/crimson crystal pips across shoulders, chest, and forearms, towering jagged glowing crimson-amber crystal crown weak spot, and molten amber eyes."
+    },
+    {
+      "id": "fort-floodlight",
+      "kind": "environment",
+      "source": "models/fort_floodlight.py",
+      "pivot": "bottom-center",
+      "targetHeight": 3.1,
+      "flatShading": false,
+      "maxTriangles": 2500,
+      "maxBytes": 240000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "fort-floodlight",
+        "texVersion": 1
+      },
+      "styleNotes": "Rugged 3.1m portable military Floodlight Generator fortification facing -Y grounded at z=0: heavy steel sled skids with twin mobility wheels, weathered olive-drab armored diesel generator housing with yellow/black hazard stripe band, ribbed exhaust stack, front control panel with amber LED, telescoping galvanized steel tripod mast with cross-braces, twin angled hooded industrial LED floodlight heads with cold-white #BDE5F5 glowing emitter lenses and wire cages, and top amber warning strobe beacon."
     }
   ]
 }

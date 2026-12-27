@@ -4,8 +4,14 @@ import {
   writeStorageJson,
   type StorageLike,
 } from "../../shared/storage.ts";
-import { CLASS_ORDER, OPERATION_ORDER, STORAGE_KEY } from "./constants.ts";
-import type { CommandoClassId, MissionRank, OperationId, PersistentProgress } from "./types.ts";
+import { CLASS_ORDER, LOOK_SENSITIVITY_ORDER, OPERATION_ORDER, STORAGE_KEY } from "./constants.ts";
+import type {
+  CommandoClassId,
+  LookSensitivityPreset,
+  MissionRank,
+  OperationId,
+  PersistentProgress,
+} from "./types.ts";
 
 export const DEFAULT_PROGRESS: PersistentProgress = {
   bestScore: 0,
@@ -14,6 +20,9 @@ export const DEFAULT_PROGRESS: PersistentProgress = {
   missionsCompleted: 0,
   selectedClass: "strike",
   selectedOperation: "sludge-valley",
+  audioMuted: false,
+  lookSensitivity: "medium",
+  invertY: false,
 };
 
 const RANK_WEIGHT: Readonly<Record<MissionRank, number>> = {
@@ -35,6 +44,10 @@ function isOperationId(value: unknown): value is OperationId {
   return typeof value === "string" && (OPERATION_ORDER as readonly string[]).includes(value);
 }
 
+function isLookSensitivityPreset(value: unknown): value is LookSensitivityPreset {
+  return typeof value === "string" && (LOOK_SENSITIVITY_ORDER as readonly string[]).includes(value);
+}
+
 export function loadProgress(storage?: StorageLike | null): PersistentProgress {
   const parsed = readStorageJson(STORAGE_KEY, storage) as Partial<Record<string, unknown>> | null;
   if (!parsed || typeof parsed !== "object") {
@@ -52,6 +65,11 @@ export function loadProgress(storage?: StorageLike | null): PersistentProgress {
     selectedOperation: isOperationId(parsed["selectedOperation"])
       ? parsed["selectedOperation"]
       : "sludge-valley",
+    audioMuted: typeof parsed["audioMuted"] === "boolean" ? parsed["audioMuted"] : false,
+    lookSensitivity: isLookSensitivityPreset(parsed["lookSensitivity"])
+      ? parsed["lookSensitivity"]
+      : "medium",
+    invertY: typeof parsed["invertY"] === "boolean" ? parsed["invertY"] : false,
   };
 }
 
@@ -87,5 +105,8 @@ export function recordMissionResult(
     missionsCompleted: current.missionsCompleted + (result.victory ? 1 : 0),
     selectedClass: result.classId,
     selectedOperation: result.operationId ?? current.selectedOperation ?? "sludge-valley",
+    audioMuted: current.audioMuted ?? false,
+    lookSensitivity: current.lookSensitivity ?? "medium",
+    invertY: current.invertY ?? false,
   };
 }

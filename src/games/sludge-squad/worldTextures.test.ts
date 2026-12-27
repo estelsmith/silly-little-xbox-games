@@ -38,6 +38,8 @@ interface MockCanvas2DContext {
   textBaseline: string;
   lastPutImageData: MockImageData | null;
   drawCalls: number;
+  minLineToY: number;
+  fillStyles: string[];
   getImageData(sx: number, sy: number, sw: number, sh: number): MockImageData;
   putImageData(imageData: MockImageData, dx: number, dy: number): void;
   clearRect(x: number, y: number, w: number, h: number): void;
@@ -95,6 +97,8 @@ function createMockCanvas2DContext(): MockCanvas2DContext {
     textBaseline: "alphabetic",
     lastPutImageData: null,
     drawCalls: 0,
+    minLineToY: Number.POSITIVE_INFINITY,
+    fillStyles: [],
     getImageData(_sx, _sy, sw, sh) {
       return {
         width: sw,
@@ -122,12 +126,19 @@ function createMockCanvas2DContext(): MockCanvas2DContext {
     beginPath() {},
     closePath() {},
     moveTo() {},
-    lineTo() {},
+    lineTo(_x, y) {
+      if (y < ctx.minLineToY) {
+        ctx.minLineToY = y;
+      }
+    },
     quadraticCurveTo() {},
     arc() {},
     rect() {},
     fill() {
       ctx.drawCalls += 1;
+      if (typeof ctx.fillStyle === "string") {
+        ctx.fillStyles.push(ctx.fillStyle);
+      }
     },
     stroke() {
       ctx.drawCalls += 1;
@@ -487,10 +498,106 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
       expect(mismatchCount, `${key} differed across runs`).toBe(0);
     }
 
+    // Clean disposal leaves zero leaked textures
     packA.dispose();
     packB.dispose();
     expect(first.scene.textures).toHaveLength(0);
     expect(second.scene.textures).toHaveLength(0);
+  });
+
+  it("uploads sky-dome non-inverted (invertY=false) with smooth monotonic zenith-to-horizon luminance and zero polygon cutoff bands", () => {
+    const { scene } = createBrowserLikeScene();
+    const updateSpy = vi.spyOn(DynamicTexture.prototype, "update");
+
+    let pack: ToxicWorldTexturePack;
+    let skyUpdateInvertYCalls: (boolean | undefined)[];
+    try {
+      pack = createToxicWorldTextures(scene);
+      skyUpdateInvertYCalls = updateSpy.mock.calls.flatMap((args, idx) => {
+        const ctxTex = updateSpy.mock.contexts[idx] as DynamicTexture | undefined;
+        return ctxTex?.name === "toxic-tex-sky-dome" ? [args[0]] : [];
+      });
+    } finally {
+      updateSpy.mockRestore();
+    }
+
+    // Babylon CreateSphere assigns uv.v = 0 to +Y zenith and uv.v = 1 to -Y nadir,
+    // so sky-dome MUST upload with tex.update(false) to avoid flipping clouds underground.
+    expect(skyUpdateInvertYCalls).toEqual([false]);
+
+    const skyTex = pack.skyDiffuse;
+    expect(skyTex).toBeInstanceOf(DynamicTexture);
+    const skyCtx = skyTex?.getContext() as unknown as MockCanvas2DContext;
+    const img = skyCtx.lastPutImageData;
+    expect(img).not.toBeNull();
+
+    if (img) {
+      const { width, height, data } = img;
+      const allRowLuminance: number[] = [];
+
+      for (let y = 0; y < height; y += 1) {
+        let sumLuma = 0;
+        for (let x = 0; x < width; x += 1) {
+          const idx = (y * width + x) * 4;
+          const r = data[idx] ?? 0;
+          const g = data[idx + 1] ?? 0;
+          const b = data[idx + 2] ?? 0;
+          sumLuma += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        }
+        allRowLuminance.push(sumLuma / width);
+      }
+
+      const startRow = Math.round(height * 0.1);
+      const endRow = Math.round(height * 0.49);
+      const upperLuma = allRowLuminance.slice(startRow, endRow + 1);
+
+      const zenithLuma = upperLuma[0] ?? 0;
+      const midLuma = upperLuma[Math.floor(upperLuma.length * 0.45)] ?? 0;
+      const horizonLuma = upperLuma[upperLuma.length - 1] ?? 0;
+
+      // Horizon mist is monotonically brighter than mid-sky and zenith
+      expect(midLuma).toBeGreaterThan(zenithLuma + 15);
+      expect(horizonLuma).toBeGreaterThan(midLuma + 20);
+
+      // No abrupt dark band dip anywhere between v = 0.10 and v = 0.49
+      let runningMax = -Infinity;
+      let maxDip = 0;
+      for (const luma of upperLuma) {
+        if (luma > runningMax) {
+          runningMax = luma;
+        } else {
+          maxDip = Math.max(maxDip, runningMax - luma);
+        }
+      }
+      expect(maxDip).toBeLessThan(3.0);
+
+      // Lower hemisphere (v = 0.50..1.00) blends smoothly from horizon mist into deep twilight haze
+      const equatorRow = Math.round(height * 0.5);
+      const lowerMistRow = Math.round(height * 0.62);
+      const nadirRow = height - 1;
+      const equatorLuma = allRowLuminance[equatorRow] ?? 0;
+      const lowerMistLuma = allRowLuminance[lowerMistRow] ?? 0;
+      const nadirLuma = allRowLuminance[nadirRow] ?? 0;
+      expect(equatorLuma).toBeGreaterThan(lowerMistLuma + 10);
+      expect(lowerMistLuma).toBeGreaterThan(nadirLuma + 45);
+
+      // Zero abrupt horizontal cutoff seams anywhere across the full height (v = 0..1)
+      let maxAdjacentStep = 0;
+      for (let y = 1; y < allRowLuminance.length; y += 1) {
+        const step = Math.abs((allRowLuminance[y] ?? 0) - (allRowLuminance[y - 1] ?? 0));
+        if (step > maxAdjacentStep) {
+          maxAdjacentStep = step;
+        }
+      }
+      expect(maxAdjacentStep).toBeLessThan(3.5);
+
+      // Zero 2D polygon cutoff overlays painted on top of the sky dome texture
+      expect(skyCtx.fillStyles).toHaveLength(0);
+      expect(skyCtx.minLineToY).toBe(Number.POSITIVE_INFINITY);
+    }
+
+    pack.dispose();
+    expect(scene.textures).toHaveLength(0);
   });
 
   it("swaps world prop fallbacks (barrels, crates, arches, class-locker, jersey-barriers, helipad-flares, chopper, nest-craters, mossy-boulders, fallen-logs) to .glb instances without leaking resources", async () => {
@@ -1436,6 +1543,117 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     // 5. Far-north skyline aviation warning lights (0 extra lights)
     expect(scene.getMeshByName("toxic-skyline-aviation-lights")).not.toBeNull();
     expect(renderer.getActiveLightCount()).toBeLessThanOrEqual(4);
+
+    renderer.dispose();
+    catalog.dispose();
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.materials).toHaveLength(0);
+    expect(scene.textures).toHaveLength(0);
+    expect(scene.lights).toHaveLength(0);
+  });
+
+  it("dirty-checks stationary Blast Gate transforms, settled destroyed Nest aprons, and in-place atmosphere grading", () => {
+    const { scene } = createBrowserLikeScene();
+    const sim = new SludgeSquadSimulation("strike");
+    const catalog = new ToxicModelCatalog(scene);
+    const renderer = new ToxicWorldRenderer(scene, sim.world, catalog);
+
+    const gateRoot = scene.getTransformNodeByName("blast-gate-root");
+    const gateLeft = scene.getTransformNodeByName("blast-gate-leaf-l");
+    const gateRight = scene.getTransformNodeByName("blast-gate-leaf-r");
+    const gateSparks = scene.getTransformNodeByName("blast-gate-sparks");
+    expect(gateRoot).not.toBeNull();
+    expect(gateLeft).not.toBeNull();
+    expect(gateRight).not.toBeNull();
+    if (!gateRoot || !gateLeft || !gateRight) {
+      throw new Error("Expected blast gate transform nodes");
+    }
+
+    // First sync establishes closed-idle Blast Gate transforms
+    sim.blastGateOpen = false;
+    sim.vehicle.winchActive = false;
+    sim.vehicle.winchPullingGate = false;
+    renderer.sync(sim);
+
+    const rootSetSpy = vi.spyOn(gateRoot.position, "set");
+    const leftSetSpy = vi.spyOn(gateLeft.position, "set");
+    const rightSetSpy = vi.spyOn(gateRight.position, "set");
+
+    // Repeated closed-idle frames skip redundant transform writes
+    sim.visualTimeSec = 1.0;
+    renderer.sync(sim);
+    sim.visualTimeSec = 2.0;
+    renderer.sync(sim);
+    expect(rootSetSpy).not.toHaveBeenCalled();
+    expect(leftSetSpy).not.toHaveBeenCalled();
+    expect(rightSetSpy).not.toHaveBeenCalled();
+
+    // Winch pulling shakes gate root & enables sparks without rewriting closed leaf positions
+    sim.vehicle.winchActive = true;
+    sim.vehicle.winchPullingGate = true;
+    sim.visualTimeSec = 2.5;
+    renderer.sync(sim);
+    expect(rootSetSpy).toHaveBeenCalledTimes(1);
+    expect(leftSetSpy).not.toHaveBeenCalled();
+    expect(rightSetSpy).not.toHaveBeenCalled();
+    expect(gateSparks?.isEnabled()).toBe(true);
+
+    // Stopping winch re-seats gate root once, then returns to zero-write idle
+    sim.vehicle.winchActive = false;
+    sim.vehicle.winchPullingGate = false;
+    renderer.sync(sim);
+    expect(gateSparks?.isEnabled()).toBe(false);
+    rootSetSpy.mockClear();
+    leftSetSpy.mockClear();
+    rightSetSpy.mockClear();
+    renderer.sync(sim);
+    expect(rootSetSpy).not.toHaveBeenCalled();
+    expect(leftSetSpy).not.toHaveBeenCalled();
+    expect(rightSetSpy).not.toHaveBeenCalled();
+
+    // Breaching gate parts leaves once, then skips writes on subsequent frames
+    sim.blastGateOpen = true;
+    renderer.sync(sim);
+    expect(leftSetSpy).toHaveBeenCalledTimes(1);
+    expect(rightSetSpy).toHaveBeenCalledTimes(1);
+    rootSetSpy.mockClear();
+    leftSetSpy.mockClear();
+    rightSetSpy.mockClear();
+    sim.visualTimeSec = 3.5;
+    renderer.sync(sim);
+    expect(rootSetSpy).not.toHaveBeenCalled();
+    expect(leftSetSpy).not.toHaveBeenCalled();
+    expect(rightSetSpy).not.toHaveBeenCalled();
+
+    // Destroyed Nest sets corruptionApron settled scale once and skips redundant per-frame writes
+    const firstNest = sim.nests[0];
+    expect(firstNest).toBeDefined();
+    if (firstNest) {
+      const apron = scene.getMeshByName(`corruption-apron-nest-${firstNest.id}`);
+      expect(apron).not.toBeNull();
+      if (apron) {
+        firstNest.destroyed = true;
+        firstNest.collapseSec = 0;
+        renderer.sync(sim);
+
+        const apronSetSpy = vi.spyOn(apron.scaling, "set");
+        sim.visualTimeSec = 4.0;
+        renderer.sync(sim);
+        sim.visualTimeSec = 5.0;
+        renderer.sync(sim);
+        expect(apronSetSpy).not.toHaveBeenCalled();
+      }
+    }
+
+    // Atmosphere preset guards redundant calls and mutates vignetteColor in place (no Color4 alloc)
+    const initialVignetteRef = scene.imageProcessingConfiguration.vignetteColor;
+    const vignetteSetSpy = vi.spyOn(initialVignetteRef, "set");
+    renderer.setAtmospherePreset("sludge-valley");
+    expect(vignetteSetSpy).not.toHaveBeenCalled();
+
+    renderer.setAtmospherePreset("red-tide");
+    expect(vignetteSetSpy).toHaveBeenCalledTimes(1);
+    expect(scene.imageProcessingConfiguration.vignetteColor).toBe(initialVignetteRef);
 
     renderer.dispose();
     catalog.dispose();

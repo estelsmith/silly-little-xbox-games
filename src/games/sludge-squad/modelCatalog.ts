@@ -23,6 +23,7 @@ import {
   FLAMETHROWER_MODEL,
   FORT_AUTO_TURRET_MODEL,
   FORT_BARBED_WIRE_MODEL,
+  FORT_FLOODLIGHT_MODEL,
   FORT_SHOCK_COIL_MODEL,
   FRAG_GRENADE_MODEL,
   HELIPAD_FLARE_MODEL,
@@ -43,6 +44,7 @@ import {
   WINCH_PYLON_MODEL,
   WONDERBOY_BAT_MODEL,
   WRECKED_CAR_MODEL,
+  ZOMBIE_GOON_MODEL,
   ZOMBIE_NUKER_MODEL,
   ZOMBIE_ROAMER_MODEL,
   ZOMBIE_SPITTER_MODEL,
@@ -74,6 +76,7 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
   { id: "zombie-sprinter", asset: ZOMBIE_SPRINTER_MODEL, maxSimultaneousLights: 2 },
   { id: "zombie-nuker", asset: ZOMBIE_NUKER_MODEL, maxSimultaneousLights: 2 },
   { id: "zombie-spitter", asset: ZOMBIE_SPITTER_MODEL, maxSimultaneousLights: 2 },
+  { id: "zombie-goon", asset: ZOMBIE_GOON_MODEL, maxSimultaneousLights: 2 },
   { id: "winch-pylon", asset: WINCH_PYLON_MODEL, maxSimultaneousLights: 2 },
   { id: "dead-pine", asset: DEAD_PINE_MODEL, maxSimultaneousLights: 2 },
   { id: "explosive-barrel", asset: EXPLOSIVE_BARREL_MODEL, maxSimultaneousLights: 2 },
@@ -95,6 +98,7 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
   { id: "fort-shock-coil", asset: FORT_SHOCK_COIL_MODEL, maxSimultaneousLights: 2 },
   { id: "fort-auto-turret", asset: FORT_AUTO_TURRET_MODEL, maxSimultaneousLights: 2 },
   { id: "fort-barbed-wire", asset: FORT_BARBED_WIRE_MODEL, maxSimultaneousLights: 2 },
+  { id: "fort-floodlight", asset: FORT_FLOODLIGHT_MODEL, maxSimultaneousLights: 2 },
   { id: "jersey-barrier", asset: JERSEY_BARRIER_MODEL, maxSimultaneousLights: 2 },
   { id: "sludge-nest-crater", asset: SLUDGE_NEST_CRATER_MODEL, maxSimultaneousLights: 2 },
   { id: "mossy-boulder", asset: MOSSY_BOULDER_MODEL, maxSimultaneousLights: 2 },
@@ -108,6 +112,7 @@ export const HORDE_AND_PROP_IDS: ReadonlySet<CatalogModelId> = new Set<CatalogMo
   "zombie-sprinter",
   "zombie-nuker",
   "zombie-spitter",
+  "zombie-goon",
   "dead-pine",
   "winch-pylon",
   "explosive-barrel",
@@ -120,6 +125,7 @@ export const HORDE_AND_PROP_IDS: ReadonlySet<CatalogModelId> = new Set<CatalogMo
   "fort-shock-coil",
   "fort-auto-turret",
   "fort-barbed-wire",
+  "fort-floodlight",
   "jersey-barrier",
   "sludge-nest-crater",
   "mossy-boulder",
@@ -288,9 +294,31 @@ function convertHordeOrPropPbrToStandard(
   std.backFaceCulling = pbr.backFaceCulling && !pbr.twoSidedLighting;
   std.twoSidedLighting = !std.backFaceCulling;
   std.sideOrientation = pbr.sideOrientation;
-  std.maxSimultaneousLights = Math.min(2, maxLights);
+  std.maxSimultaneousLights = std.disableLighting ? 0 : Math.min(2, maxLights);
   std.freeze();
   return std;
+}
+
+function collectReferencedTextures(mat: Material | null | undefined, out: Set<BaseTexture>): void {
+  if (!mat) {
+    return;
+  }
+  if (typeof mat.getActiveTextures === "function") {
+    for (const tex of mat.getActiveTextures()) {
+      out.add(tex);
+    }
+  }
+  if (mat instanceof StandardMaterial) {
+    if (mat.diffuseTexture) out.add(mat.diffuseTexture);
+    if (mat.emissiveTexture) out.add(mat.emissiveTexture);
+    if (mat.opacityTexture) out.add(mat.opacityTexture);
+    if (mat.ambientTexture) out.add(mat.ambientTexture);
+    if (mat.bumpTexture) out.add(mat.bumpTexture);
+    if (mat.specularTexture) out.add(mat.specularTexture);
+    if (mat.reflectionTexture) out.add(mat.reflectionTexture);
+    if (mat.refractionTexture) out.add(mat.refractionTexture);
+    if (mat.lightmapTexture) out.add(mat.lightmapTexture);
+  }
 }
 
 function normalizeMaterialForScene(material: Material, maxLights: number): void {
@@ -490,6 +518,7 @@ export class ToxicModelCatalog {
 
     const replacementMap = new Map<Material, StandardMaterial>();
     const oldPbrToDispose: PbrLikeMaterial[] = [];
+    const candidateOrphanTextures = new Set<BaseTexture>();
 
     for (let i = 0; i < container.materials.length; i += 1) {
       const mat = container.materials[i];
@@ -498,6 +527,7 @@ export class ToxicModelCatalog {
       }
       if (mat.getClassName() === "PBRMaterial") {
         const pbr = mat as PbrLikeMaterial;
+        collectReferencedTextures(mat, candidateOrphanTextures);
         const std = convertHordeOrPropPbrToStandard(pbr, maxLights, this.scene);
         // Detach transferred textures before disposing the source PBRMaterial
         pbr.albedoTexture = null;
@@ -542,6 +572,47 @@ export class ToxicModelCatalog {
 
     for (const oldPbr of oldPbrToDispose) {
       oldPbr.dispose(false, false);
+    }
+
+    // Reclaim orphaned PBR textures (normal/bump, metallicRoughness, occlusion) no longer
+    // referenced by any surviving material so decoded RGBA+mipmap VRAM is freed immediately.
+    const liveTextures = new Set<BaseTexture>();
+    for (const mat of container.materials) {
+      collectReferencedTextures(mat, liveTextures);
+    }
+    if (Array.isArray(container.multiMaterials)) {
+      for (const multiMat of container.multiMaterials) {
+        for (const sub of multiMat.subMaterials) {
+          collectReferencedTextures(sub, liveTextures);
+        }
+      }
+    }
+    for (const mesh of container.meshes) {
+      collectReferencedTextures(mesh.material, liveTextures);
+    }
+
+    const disposedTextures = new Set<BaseTexture>();
+    if (Array.isArray(container.textures)) {
+      const retainedTextures: BaseTexture[] = [];
+      for (const tex of container.textures) {
+        if (liveTextures.has(tex)) {
+          retainedTextures.push(tex);
+        } else if (!disposedTextures.has(tex)) {
+          disposedTextures.add(tex);
+          tex.dispose();
+        }
+      }
+      container.textures.length = 0;
+      for (const tex of retainedTextures) {
+        container.textures.push(tex);
+      }
+    }
+
+    for (const tex of candidateOrphanTextures) {
+      if (!liveTextures.has(tex) && !disposedTextures.has(tex)) {
+        disposedTextures.add(tex);
+        tex.dispose();
+      }
     }
   }
 
