@@ -1,9 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
+  ALL_DINO_SPECIES,
+  ALL_DINO_STATS,
   ALL_ENGRAM_IDS,
   ALL_PLAYER_STATS,
   ALL_RESOURCE_IDS,
   CRAFT_RECIPES,
+  DEATH_BEACON_DURATION_SECONDS,
+  DINO_COLOR_PALETTES,
+  DINO_SPECIES_SPECS,
   ENGRAM_SPECS,
   HOTBAR_SLOT_COUNT,
   ISLAND_BOUNDARY_RADIUS,
@@ -11,14 +16,18 @@ import {
   OBELISK_PLATEAU_Y,
   OBELISK_POS,
   PLAYER_SPAWN,
+  RESOURCE_META,
   RESOURCE_WEIGHTS,
   REX_CLEARING_POS,
+  SNAP_GRID_SIZE,
   formatClockTime,
   getDayPhase,
   getXpToNextLevel,
 } from "./constants.ts";
 import {
+  ARTIFACT_CAVE_SPEC,
   DISTANT_OBELISKS,
+  EXPLORER_NOTE_SPECS,
   ISLAND_MAP_BOUNDS,
   SUPPLY_BEACON_PADS,
   computeIslandBoundaryPush,
@@ -49,55 +58,104 @@ describe("ark-survival constants & worldData", () => {
     expect(getXpToNextLevel(4)).toBe(195);
   });
 
-  it("exposes valid 7-slot hotbar, 16 engrams, 19 recipes, player stats, and resource weights", () => {
+  it("exposes valid 7-slot hotbar, 28 engrams, 35 recipes, 19 resources, 11 species, and stats", () => {
     expect(HOTBAR_SLOT_COUNT).toBe(7);
     expect(MAX_WATERSKIN_CHARGES).toBe(3);
-    expect(ALL_PLAYER_STATS).toEqual(["health", "stamina", "weight", "melee"]);
+    expect(SNAP_GRID_SIZE).toBe(3.2);
+    expect(DEATH_BEACON_DURATION_SECONDS).toBe(600);
+    expect(ALL_PLAYER_STATS).toEqual(["health", "stamina", "oxygen", "weight", "melee"]);
+    expect(ALL_DINO_STATS).toEqual(["health", "stamina", "weight", "melee"]);
 
-    expect(ALL_ENGRAM_IDS.length).toBe(16);
-    expect(ENGRAM_SPECS.length).toBe(16);
+    expect(ALL_ENGRAM_IDS.length).toBe(28);
+    expect(ENGRAM_SPECS.length).toBe(28);
     expect(ENGRAM_SPECS.map((spec) => spec.id)).toEqual(ALL_ENGRAM_IDS);
 
-    const torchSpec = ENGRAM_SPECS.find((spec) => spec.id === "torch");
-    expect(torchSpec?.label).toBe("Torch");
-    expect(ENGRAM_SPECS.find((spec) => spec.id === "waterskin")).toMatchObject({
-      minLevel: 1,
-      epCost: 1,
-    });
-    expect(ENGRAM_SPECS.find((spec) => spec.id === "bola")).toMatchObject({
+    expect(ENGRAM_SPECS.find((spec) => spec.id === "torch")?.label).toBe("Torch");
+    expect(ENGRAM_SPECS.find((spec) => spec.id === "foundation")).toMatchObject({
       minLevel: 2,
       epCost: 2,
     });
-    expect(ENGRAM_SPECS.find((spec) => spec.id === "storage-box")).toMatchObject({
+    expect(ENGRAM_SPECS.find((spec) => spec.id === "mortar-pestle")).toMatchObject({
       minLevel: 2,
       epCost: 2,
     });
-    expect(ENGRAM_SPECS.find((spec) => spec.id === "wood-shelter")).toMatchObject({
+    expect(ENGRAM_SPECS.find((spec) => spec.id === "refining-forge")).toMatchObject({
       minLevel: 3,
       epCost: 3,
     });
+    expect(ENGRAM_SPECS.find((spec) => spec.id === "smithy")).toMatchObject({
+      minLevel: 4,
+      epCost: 3,
+    });
+    expect(ENGRAM_SPECS.find((spec) => spec.id === "crossbow")).toMatchObject({
+      minLevel: 5,
+      epCost: 4,
+    });
 
-    expect(CRAFT_RECIPES.length).toBe(19);
+    expect(CRAFT_RECIPES.length).toBe(35);
     const recipeIds = new Set(CRAFT_RECIPES.map((recipe) => recipe.id));
-    expect(recipeIds.size).toBe(19);
+    expect(recipeIds.size).toBe(35);
     for (const engramId of ALL_ENGRAM_IDS) {
       expect(recipeIds.has(engramId)).toBe(true);
     }
-    expect(recipeIds.has("narcotic")).toBe(true);
-    expect(recipeIds.has("tranq-arrows")).toBe(true);
-    expect(recipeIds.has("cook-meat")).toBe(true);
-    expect(CRAFT_RECIPES.find((recipe) => recipe.id === "bola")?.label).toContain("×2");
+    for (const extraId of [
+      "narcotic",
+      "sparkpowder",
+      "gunpowder",
+      "tranq-arrows",
+      "cook-meat",
+      "smelt-ingot",
+      "dino-saddle",
+    ] as const) {
+      expect(recipeIds.has(extraId)).toBe(true);
+    }
+    expect(CRAFT_RECIPES.find((recipe) => recipe.id === "narcotic")).toMatchObject({
+      requiresStation: "mortar-pestle",
+      costs: { narcoberry: 3, spoiledMeat: 1 },
+    });
+    expect(CRAFT_RECIPES.find((recipe) => recipe.id === "sparkpowder")).toMatchObject({
+      requiresStation: "mortar-pestle",
+      costs: { flint: 2, stone: 1 },
+    });
+    expect(CRAFT_RECIPES.find((recipe) => recipe.id === "gunpowder")).toMatchObject({
+      requiresStation: "mortar-pestle",
+      costs: { charcoal: 1, sparkpowder: 1 },
+    });
+    expect(CRAFT_RECIPES.find((recipe) => recipe.id === "smelt-ingot")).toMatchObject({
+      requiresStation: "refining-forge",
+      costs: { metalOre: 2 },
+    });
+    expect(CRAFT_RECIPES.find((recipe) => recipe.id === "metal-pick")?.requiresStation).toBe(
+      "smithy",
+    );
+    expect(CRAFT_RECIPES.find((recipe) => recipe.id === "cook-meat")?.requiresCampfire).toBe(true);
 
+    expect(ALL_RESOURCE_IDS.length).toBe(19);
     for (const resourceId of ALL_RESOURCE_IDS) {
       const weight = RESOURCE_WEIGHTS[resourceId];
       expect(Number.isFinite(weight)).toBe(true);
       expect(weight).toBeGreaterThan(0);
+      expect(RESOURCE_META[resourceId].label.length).toBeGreaterThan(0);
+      expect(RESOURCE_META[resourceId].color).toMatch(/^#[0-9a-f]{6}$/i);
     }
+    expect(RESOURCE_WEIGHTS.metalOre).toBeGreaterThan(RESOURCE_WEIGHTS.stone);
     expect(RESOURCE_WEIGHTS.stone).toBeGreaterThan(RESOURCE_WEIGHTS.wood);
     expect(RESOURCE_WEIGHTS.wood).toBeGreaterThan(RESOURCE_WEIGHTS.thatch);
+
+    expect(ALL_DINO_SPECIES.length).toBe(11);
+    for (const species of ALL_DINO_SPECIES) {
+      const spec = DINO_SPECIES_SPECS[species];
+      expect(spec.id).toBe(species);
+      expect(spec.baseHp).toBeGreaterThan(0);
+      expect(DINO_COLOR_PALETTES[species].length).toBe(4);
+    }
+    expect(DINO_SPECIES_SPECS.dodo.passiveTameable).toBe(true);
+    expect(DINO_SPECIES_SPECS.pteranodon.flying).toBe(true);
+    expect(DINO_SPECIES_SPECS.megalodon.aquatic).toBe(true);
+    expect(DINO_SPECIES_SPECS.anky.metalWeightMult).toBe(0.25);
   });
 
-  it("exports organic coastline sampling, distant horizon obelisks, and island map bounds", () => {
+  it("exports organic coastline sampling, distant horizon obelisks, explorer notes, and artifact cave", () => {
     const radii: number[] = [];
     for (let i = 0; i < 16; i += 1) {
       const angle = (i / 16) * Math.PI * 2;
@@ -106,7 +164,6 @@ describe("ark-survival constants & worldData", () => {
       expect(radius).toBeLessThanOrEqual(100);
       radii.push(radius);
     }
-    // Organic coastline is non-circular
     expect(Math.max(...radii) - Math.min(...radii)).toBeGreaterThan(4);
 
     expect(DISTANT_OBELISKS).toEqual([
@@ -114,9 +171,39 @@ describe("ark-survival constants & worldData", () => {
       { id: "blue", x: -136, y: 12, z: 126, colorHex: "#4FE8FF" },
     ]);
     expect(ISLAND_MAP_BOUNDS).toEqual({ min: -110, max: 110 });
+
+    expect(EXPLORER_NOTE_SPECS.length).toBe(5);
+    const noteIds = new Set<string>();
+    for (const note of EXPLORER_NOTE_SPECS) {
+      expect(noteIds.has(note.id)).toBe(false);
+      noteIds.add(note.id);
+      expect(note.title.length).toBeGreaterThan(0);
+      expect(note.author.length).toBeGreaterThan(0);
+      expect(note.excerpt.length).toBeGreaterThan(20);
+      expect(sampleTerrainHeight(note.x, note.z)).toBeGreaterThan(0.5);
+      expect(isWaterAt(note.x, note.z)).toBe(false);
+    }
+
+    expect(ARTIFACT_CAVE_SPEC).toEqual({
+      entranceX: -44,
+      entranceZ: 42,
+      pedestalX: -52,
+      pedestalZ: 50,
+      interiorRadius: 9.5,
+      artifactRespawnSeconds: 90,
+    });
+    expect(sampleBiome(ARTIFACT_CAVE_SPEC.entranceX, ARTIFACT_CAVE_SPEC.entranceZ)).toBe(
+      "highland-ridge",
+    );
+    expect(
+      sampleTerrainHeight(ARTIFACT_CAVE_SPEC.entranceX, ARTIFACT_CAVE_SPEC.entranceZ),
+    ).toBeGreaterThan(5);
+    expect(
+      sampleTerrainHeight(ARTIFACT_CAVE_SPEC.pedestalX, ARTIFACT_CAVE_SPEC.pedestalZ),
+    ).toBeGreaterThan(5);
   });
 
-  it("produces continuous, climbable terrain with flat spawn cove, shallow river, and Obelisk plateau", () => {
+  it("produces continuous, climbable terrain with flat spawn cove, shallow river, deep ocean shelf, and Obelisk plateau", () => {
     const spawnY = sampleTerrainHeight(PLAYER_SPAWN.x, PLAYER_SPAWN.z);
     expect(spawnY).toBeGreaterThan(1.0);
     expect(spawnY).toBeLessThan(3.0);
@@ -138,9 +225,11 @@ describe("ark-survival constants & worldData", () => {
     expect(isWaterAt(0, riverZ)).toBe(true);
     expect(isWaterAt(PLAYER_SPAWN.x, PLAYER_SPAWN.z)).toBe(false);
 
-    // Deep ocean outside coastline
-    expect(sampleTerrainHeight(108, 108)).toBeLessThan(-1.5);
+    // Deep ocean outside coastline reaches -5.5m shelf
+    expect(sampleTerrainHeight(108, 108)).toBeCloseTo(-5.5, 1);
     expect(isWaterAt(108, 0)).toBe(true);
+    // Diveable deep water exists inside ISLAND_BOUNDARY_RADIUS
+    expect(sampleTerrainHeight(0, -94)).toBeLessThan(-2.5);
 
     // Continuity check along south-to-north spine
     let prevY = sampleTerrainHeight(0, -70);
@@ -156,7 +245,6 @@ describe("ark-survival constants & worldData", () => {
     expect(sampleBiome(10, -10)).toBe("emerald-jungle");
     expect(sampleBiome(0, 30)).toBe("highland-ridge");
     expect(sampleBiome(0, 68)).toBe("obelisk-plateau");
-    // Outside plateau X band stays highland-ridge
     expect(sampleBiome(40, 60)).toBe("highland-ridge");
   });
 
@@ -173,7 +261,6 @@ describe("ark-survival constants & worldData", () => {
     expect(outside.hitBoundary).toBe(true);
     expect(Math.hypot(outside.x, outside.z)).toBeCloseTo(ISLAND_BOUNDARY_RADIUS, 4);
 
-    // Non-finite coordinates and overflowing distances safely reset to origin with hitBoundary = true
     for (const [bx, bz] of [
       [Number.NaN, 0],
       [0, Number.NaN],
@@ -190,17 +277,23 @@ describe("ark-survival constants & worldData", () => {
     }
   });
 
-  it("generates deterministic resource nodes with reserved clearings intact", () => {
+  it("generates deterministic resource nodes including Highland metal nodes and seabed silica pearls", () => {
     const first = generateInitialResourceNodes();
     const second = generateInitialResourceNodes();
     expect(first).toEqual(second);
-    expect(first.length).toBeGreaterThanOrEqual(90);
+    expect(first.length).toBeGreaterThanOrEqual(110);
 
-    const counts = { "palm-tree": 0, boulder: 0, "berry-bush": 0, "beach-stone": 0 };
+    const counts = {
+      "palm-tree": 0,
+      boulder: 0,
+      "berry-bush": 0,
+      "beach-stone": 0,
+      "metal-node": 0,
+      "silica-pearl": 0,
+    };
     for (const node of first) {
       counts[node.kind] += 1;
       expect(node.maxHp).toBeGreaterThan(0);
-      // No node overlaps the Obelisk pedestal or Rex clearing
       expect(Math.hypot(node.x - OBELISK_POS.x, node.z - OBELISK_POS.z)).toBeGreaterThanOrEqual(16);
       expect(
         Math.hypot(node.x - REX_CLEARING_POS.x, node.z - REX_CLEARING_POS.z),
@@ -208,11 +301,17 @@ describe("ark-survival constants & worldData", () => {
       for (const pad of SUPPLY_BEACON_PADS) {
         expect(Math.hypot(node.x - pad.x, node.z - pad.z)).toBeGreaterThanOrEqual(7);
       }
-      // No tree directly blocks spawn
       if (node.kind === "palm-tree") {
         expect(Math.hypot(node.x - PLAYER_SPAWN.x, node.z - PLAYER_SPAWN.z)).toBeGreaterThanOrEqual(
           10,
         );
+      }
+      if (node.kind === "metal-node") {
+        expect(node.y).toBeGreaterThanOrEqual(5.0);
+      }
+      if (node.kind === "silica-pearl") {
+        expect(node.y).toBeLessThanOrEqual(-0.9);
+        expect(Math.hypot(node.x, node.z)).toBeLessThanOrEqual(ISLAND_BOUNDARY_RADIUS);
       }
     }
 
@@ -220,16 +319,41 @@ describe("ark-survival constants & worldData", () => {
     expect(counts.boulder).toBeGreaterThanOrEqual(20);
     expect(counts["berry-bush"]).toBeGreaterThanOrEqual(24);
     expect(counts["beach-stone"]).toBeGreaterThanOrEqual(14);
+    expect(counts["metal-node"]).toBeGreaterThanOrEqual(10);
+    expect(counts["silica-pearl"]).toBeGreaterThanOrEqual(8);
   });
 
-  it("generates all 6 dinosaur species across the island ecosystem", () => {
+  it("generates all 11 dinosaur species across the island ecosystem and deep ocean", () => {
     const dinos = generateInitialDinos();
-    expect(dinos.length).toBe(16);
+    expect(dinos.length).toBe(25);
     const speciesSet = new Set(dinos.map((d) => d.species));
-    expect(speciesSet.size).toBe(6);
+    expect(speciesSet.size).toBe(11);
+    for (const species of ALL_DINO_SPECIES) {
+      expect(speciesSet.has(species)).toBe(true);
+    }
+
     const rex = dinos.find((d) => d.species === "trex");
     expect(rex).toBeDefined();
     expect(rex?.x).toBe(REX_CLEARING_POS.x);
     expect(rex?.z).toBe(REX_CLEARING_POS.z);
+
+    // Every dino spawns inside island boundary; Megalodons spawn in deep water and land species on land/shallows
+    for (const dino of dinos) {
+      expect(Math.hypot(dino.x, dino.z)).toBeLessThanOrEqual(ISLAND_BOUNDARY_RADIUS);
+      const y = sampleTerrainHeight(dino.x, dino.z);
+      if (dino.species === "megalodon") {
+        expect(y).toBeLessThan(-1.5);
+      } else {
+        expect(y).toBeGreaterThan(-0.5);
+      }
+      if (
+        dino.species === "pteranodon" ||
+        dino.species === "stego" ||
+        dino.species === "anky" ||
+        dino.species === "carno"
+      ) {
+        expect(y).toBeGreaterThan(0.5);
+      }
+    }
   });
 });

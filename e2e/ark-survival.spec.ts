@@ -29,7 +29,7 @@ test.describe("ARK: Survival Evolved (3D Babylon.js)", () => {
     expect(box?.width).toBe(1280);
     expect(box?.height).toBe(720);
 
-    // Wait for all 23 compiled 3D .glb models to finish loading into the Babylon scene
+    // Wait for all 35 compiled 3D .glb models to finish loading into the Babylon scene
     await page.waitForFunction(
       () => window.__GAME_DEBUG__?.getState()?.["modelsReady"] === true,
       undefined,
@@ -48,16 +48,18 @@ test.describe("ARK: Survival Evolved (3D Babylon.js)", () => {
         activeMeshCount: Number(state?.["activeMeshCount"] ?? 0),
         meshCount: Number(state?.["meshCount"] ?? 0),
         materialCount: Number(state?.["materialCount"] ?? 0),
+        hasShadowGenerator: Boolean(state?.["hasShadowGenerator"]),
       };
     });
-    expect(initialMetrics.loadedModels).toBe(23);
-    expect(initialMetrics.totalModels).toBe(23);
+    expect(initialMetrics.loadedModels).toBe(35);
+    expect(initialMetrics.totalModels).toBe(35);
     expect(initialMetrics.activeLights).toBeLessThanOrEqual(4);
-    expect(initialMetrics.audioTotalClips).toBeGreaterThanOrEqual(45);
+    expect(initialMetrics.audioTotalClips).toBeGreaterThanOrEqual(70);
     expect(initialMetrics.drawCalls).toBeGreaterThan(0);
     expect(initialMetrics.activeMeshCount).toBeGreaterThan(0);
     expect(initialMetrics.meshCount).toBeGreaterThan(0);
     expect(initialMetrics.materialCount).toBeGreaterThan(0);
+    expect(initialMetrics.hasShadowGenerator).toBe(true);
 
     // 1. Title screen over sunlit South Beach vista with palms & glowing Alien Obelisk
     await page.evaluate(() => {
@@ -344,11 +346,82 @@ test.describe("ARK: Survival Evolved (3D Babylon.js)", () => {
     expect(bossWeatherMetrics.activeLights).toBeLessThanOrEqual(4);
     await expect(page.locator('[data-hud-field="boss-bar"]')).toBeVisible();
 
+    // Verify 95% parity expansion flows: Underwater swim, Pteranodon flight, Whistle Wheel & Container Transfer
+    await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      dbg?.getActive()?.actions?.["resetRun"]?.();
+      dbg?.getActive()?.actions?.["setupUnderwaterScene"]?.();
+      dbg?.invoke("stepFrame");
+    });
+    await waitForAnimationFrames(page, 2);
+    const underwaterMetrics = await page.evaluate(() => {
+      const state = window.__GAME_DEBUG__?.getState();
+      const player = state?.["player"] as { readonly underwater?: boolean } | undefined;
+      return {
+        underwater: Boolean(player?.underwater),
+        underwaterVisual: Boolean(state?.["underwaterVisual"]),
+        activeLights: Number(state?.["activeLights"] ?? 99),
+      };
+    });
+    expect(underwaterMetrics.underwater).toBe(true);
+    expect(underwaterMetrics.underwaterVisual).toBe(true);
+    expect(underwaterMetrics.activeLights).toBeLessThanOrEqual(4);
+
+    await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      dbg?.getActive()?.actions?.["resetRun"]?.();
+      dbg?.getActive()?.actions?.["setupFlightScene"]?.();
+      dbg?.invoke("stepFrame");
+    });
+    await waitForAnimationFrames(page, 2);
+    await expect(page.locator('[data-hud-field="mount-vitals"]')).toBeVisible();
+    const flightMetrics = await page.evaluate(() => {
+      const state = window.__GAME_DEBUG__?.getState();
+      return {
+        mountedDinoId: state?.["mountedDinoId"] ?? null,
+        activeLights: Number(state?.["activeLights"] ?? 99),
+      };
+    });
+    expect(flightMetrics.mountedDinoId).not.toBeNull();
+    expect(flightMetrics.activeLights).toBeLessThanOrEqual(4);
+
+    await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      dbg?.getActive()?.actions?.["resetRun"]?.();
+      dbg?.getActive()?.actions?.["setupWhistleWheelScene"]?.();
+      dbg?.invoke("stepFrame");
+    });
+    await waitForAnimationFrames(page, 2);
+    await expect(page.locator('[data-overlay="whistle-wheel"]')).toBeVisible();
+
+    await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      dbg?.getActive()?.actions?.["resetRun"]?.();
+      dbg?.getActive()?.actions?.["setupContainerScene"]?.();
+      dbg?.invoke("stepFrame");
+    });
+    await waitForAnimationFrames(page, 2);
+    await expect(page.locator('[data-overlay="implant"]')).toBeVisible();
+    await expect(page.locator('[data-container-column="player"]')).toBeVisible();
+    await expect(page.locator('[data-container-column="center"]')).toBeVisible();
+    const containerMetrics = await page.evaluate(() => {
+      const state = window.__GAME_DEBUG__?.getState();
+      return {
+        implantTab: state?.["implantTab"],
+        activeContainerId: state?.["activeContainerId"] ?? null,
+        discoveredNotes: Number(state?.["discoveredNotes"] ?? 0),
+      };
+    });
+    expect(containerMetrics.implantTab).toBe("container");
+    expect(containerMetrics.activeContainerId).not.toBeNull();
+    expect(containerMetrics.discoveredNotes).toBeGreaterThanOrEqual(1);
+
     // 9. Obelisk Ascension victory overlay
     await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
       dbg?.invoke("freezeSim", true);
       dbg?.getActive()?.actions?.["setInputMode"]?.("keyboard-mouse");
+      dbg?.getActive()?.actions?.["resetRun"]?.();
       dbg?.getActive()?.actions?.["setPaused"]?.(false);
       dbg?.getActive()?.actions?.["setWeather"]?.("clear");
       dbg?.getActive()?.actions?.["setCameraView"]?.("first-person");

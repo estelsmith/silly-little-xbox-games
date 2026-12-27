@@ -7,6 +7,8 @@ Variants (via params["variant"]):
                       rings are driven at runtime by worldBuilder.ts).
   - "supply-beacon" : Octagonal alien metallic supply crate on 4 splayed landing legs with
                       faceted glowing cyan diamond prism core & top telemetry fins.
+  - "explorer-note" : Weathered ancient stone ruin chest on carved pedestal with ajar lid,
+                      glowing cyan Ark glyph seal & illuminated parchment dossier scroll.
 """
 
 from __future__ import annotations
@@ -487,11 +489,77 @@ def build_supply_beacon(bpy: Any) -> None:
     new_mesh_object(bpy, "BeaconGoldBands", bm_gold, mat_gold)
 
 
+# ---------------------------------------------------------------------------
+# 3. EXPLORER NOTE (pivot: bottom-center, targetHeight: 1.05, maxTri: 900)
+# ---------------------------------------------------------------------------
+def build_explorer_note(bpy: Any) -> None:
+    """Weathered ancient stone ruin chest with glowing cyan Ark glyph seal & dossier scroll."""
+    mat_stone = make_material(bpy, "NoteRuinBasalt", "#697178", roughness=0.78)
+    mat_sandstone = make_material(bpy, "NoteCarvedTrim", "#8F8776", roughness=0.76)
+    mat_bronze = make_material(bpy, "NoteBronzeClasp", "#5A625B", roughness=0.44, metallic=0.46)
+    mat_scroll = make_material(bpy, "NoteParchmentScroll", "#E6D4A6", roughness=0.62)
+    mat_glyph = make_material(
+        bpy,
+        "NoteCyanGlyphSeal",
+        "#4FE8FF",
+        roughness=0.16,
+        emission_hex="#4FE8FF",
+        emission_strength=3.2,
+    )
+
+    bm_stone = bmesh.new()
+    bm_trim = bmesh.new()
+    bm_bronze = bmesh.new()
+    bm_scroll = bmesh.new()
+    bm_glyph = bmesh.new()
+
+    # 1. Stepped ancient weathered ruin stone plinth seated flush at z=0
+    add_box(bm_stone, (1.16, 0.84, 0.14), (0.0, 0.0, 0.07))
+    add_box(bm_trim, (1.02, 0.72, 0.12), (0.0, 0.0, 0.20))
+
+    # 2. Carved rectangular ancient stone reliquary chest body (z = 0.26 .. 0.68)
+    add_box(bm_stone, (0.90, 0.58, 0.42), (0.0, 0.0, 0.47))
+    # Carved relief pilasters at all 4 corners & top stone cornice
+    for sx in (-0.43, 0.43):
+        for sy in (-0.27, 0.27):
+            add_box(bm_trim, (0.12, 0.12, 0.44), (sx, sy, 0.47))
+            add_box(bm_bronze, (0.14, 0.14, 0.08), (sx, sy, 0.66))
+    add_box(bm_trim, (0.96, 0.64, 0.07), (0.0, 0.0, 0.68))
+
+    # 3. Ornate front Ark diamond glyph tablet facing -Y
+    add_box(bm_bronze, (0.28, 0.06, 0.28), (0.0, -0.30, 0.48))
+    add_box(bm_glyph, (0.14, 0.04, 0.14), (0.0, -0.335, 0.48), (0.0, math.pi / 4.0, 0.0))
+    # Recessed front glow strip beneath chest lip
+    add_box(bm_glyph, (0.64, 0.04, 0.045), (0.0, -0.295, 0.64))
+
+    # 4. Heavy stone reliquary lid hinged at rear (+Y) angled invitingly open toward viewer (-Y)
+    add_box(bm_stone, (0.94, 0.62, 0.13), (0.0, 0.14, 0.88), (-0.62, 0.0, 0.0))
+    add_box(bm_trim, (0.86, 0.46, 0.08), (0.0, 0.20, 0.96), (-0.62, 0.0, 0.0))
+    for sx in (-0.30, 0.30):
+        add_box(bm_bronze, (0.08, 0.64, 0.15), (sx, 0.14, 0.89), (-0.62, 0.0, 0.0))
+
+    # 5. Glowing cyan energy cradle + rolled Helena/Rockwell parchment dossier scroll nestled inside!
+    add_box(bm_glyph, (0.72, 0.40, 0.05), (0.0, -0.02, 0.69))
+    add_cylinder_between(bm_scroll, (-0.28, -0.08, 0.76), (0.28, -0.04, 0.78), 0.064, 0.064, segments=8)
+    add_box(bm_scroll, (0.44, 0.24, 0.028), (0.0, -0.15, 0.72), (-0.16, 0.0, 0.06))
+    add_box(bm_bronze, (0.06, 0.14, 0.14), (0.0, -0.06, 0.77))
+    # Floating cyan Ark diamond beacon crystal hovering cleanly above open chest
+    add_crystal_prism(bm_glyph, 0.11, 0.09, 0.85, 0.93, 0.98, 1.06, sides=4, rot_z=math.pi / 4.0)
+
+    new_mesh_object(bpy, "NoteRuinStone", bm_stone, mat_stone)
+    new_mesh_object(bpy, "NoteCarvedTrim", bm_trim, mat_sandstone)
+    new_mesh_object(bpy, "NoteBronzeClasp", bm_bronze, mat_bronze)
+    new_mesh_object(bpy, "NoteDossierScroll", bm_scroll, mat_scroll)
+    new_mesh_object(bpy, "NoteCyanGlyph", bm_glyph, mat_glyph)
+
+
 def build_model(bpy: Any, params: dict[str, Any] | None = None) -> None:
     variant = (params or {}).get("variant", "alien-obelisk")
     if variant == "alien-obelisk":
         build_alien_obelisk(bpy)
     elif variant == "supply-beacon":
         build_supply_beacon(bpy)
+    elif variant == "explorer-note":
+        build_explorer_note(bpy)
     else:
         raise ValueError(f"Unknown landmarks variant: {variant!r}")

@@ -6,9 +6,16 @@ import {
 } from "../../shared/audio.ts";
 import { type AudioBufferDecoder, SoundBank } from "../../shared/soundAssets.ts";
 import { AUDIO_ASSET_LIST } from "./assets/audio.generated.ts";
-import type { DayPhase, DinoSpeciesId, SimEvent, WhistleOrder } from "./types.ts";
+import type {
+  DayPhase,
+  DinoSpeciesId,
+  SimEvent,
+  StegoPlateMode,
+  WeatherKind,
+  WhistleOrder,
+} from "./types.ts";
 
-export type ArkMusicMode = "off" | "title" | "explore" | "night" | "combat" | "obelisk";
+export type ArkMusicMode = "off" | "title" | "explore" | "night" | "combat" | "boss" | "obelisk";
 
 export interface ArkAudioEnvironmentState {
   readonly beachWeight: number;
@@ -17,6 +24,11 @@ export interface ArkAudioEnvironmentState {
   readonly campfireDistance: number;
   readonly obeliskDistance: number;
   readonly active: boolean;
+  readonly weather?: WeatherKind;
+  readonly underwater?: boolean;
+  readonly torchHeld?: boolean;
+  readonly hpRatio?: number;
+  readonly dt?: number;
 }
 
 export interface ArkAudioEngineOptions {
@@ -26,11 +38,22 @@ export interface ArkAudioEngineOptions {
 const PROCEDURAL_MASTER_GAIN = 0.56;
 const BANK_MASTER_GAIN = 0.85;
 const BANK_MUSIC_GAIN = 0.42;
+const BANK_MUSIC_UNDERWATER_GAIN = 0.24;
 const BANK_SFX_GAIN = 0.92;
 const BANK_REVERB_WET = 0.14;
 
 const CAMPFIRE_MAX_DIST_M = 14;
 const OBELISK_MAX_DIST_M = 32;
+
+const SURFACE_LOWPASS_HZ = 20000;
+const MASTER_SURFACE_LOWPASS_HZ = 22000;
+const UNDERWATER_LOWPASS_HZ = 550;
+const UNDERWATER_SURFACE_DUCK = 0.35;
+const CRITICAL_HP_RATIO = 0.28;
+
+const THUNDER_INITIAL_DELAY_SEC = 6.0;
+const THUNDER_INTERVALS_SEC: readonly number[] = [16, 22, 14, 25, 18, 21];
+const THUNDER_PANS: readonly number[] = [-0.55, 0.45, -0.2, 0.6, 0.1, -0.4];
 
 const MUSIC_CLIP_BY_MODE: Readonly<
   Record<Exclude<ArkMusicMode, "off">, { readonly clipId: string; readonly fadeSec: number }>
@@ -39,6 +62,7 @@ const MUSIC_CLIP_BY_MODE: Readonly<
   explore: { clipId: "music-explore", fadeSec: 1.8 },
   night: { clipId: "music-night", fadeSec: 2.0 },
   combat: { clipId: "music-combat", fadeSec: 0.65 },
+  boss: { clipId: "music-boss", fadeSec: 0.8 },
   obelisk: { clipId: "music-obelisk", fadeSec: 1.6 },
 };
 
@@ -49,31 +73,53 @@ const DINO_VOCAL_CLIP_BY_SPECIES: Readonly<Record<DinoSpeciesId, string>> = {
   trike: "dino-trike",
   raptor: "dino-raptor",
   trex: "dino-trex-roar",
+  pteranodon: "dino-ptera",
+  stego: "dino-stego",
+  anky: "dino-stego",
+  carno: "dino-carno",
+  megalodon: "water-submerge",
 };
 
 type EnvLoopId =
-  "amb-beach-waves" | "amb-jungle-day" | "amb-jungle-night" | "loop-campfire" | "loop-obelisk-hum";
+  | "amb-beach-waves"
+  | "amb-jungle-day"
+  | "amb-jungle-night"
+  | "amb-rain-storm"
+  | "amb-underwater"
+  | "loop-campfire"
+  | "loop-obelisk-hum"
+  | "loop-torch-flame"
+  | "loop-heartbeat";
 
 interface EnvLoopCacheEntry {
   initialized: boolean;
   active: boolean;
   gain: number;
+  lowpassHz: number;
+  playbackRate: number;
 }
 
 const ENV_LOOP_GAIN_EPSILON = 0.008;
+const ENV_LOOP_LOWPASS_EPSILON = 40;
+const ENV_LOOP_RATE_EPSILON = 0.02;
 
 const ENV_LOOP_IDS: readonly EnvLoopId[] = [
   "amb-beach-waves",
   "amb-jungle-day",
   "amb-jungle-night",
+  "amb-rain-storm",
+  "amb-underwater",
   "loop-campfire",
   "loop-obelisk-hum",
+  "loop-torch-flame",
+  "loop-heartbeat",
 ];
 
 const GROUP_CLIP_IDS: Readonly<Record<string, readonly string[]>> = {
   "harvest-wood": ["harvest-wood-1", "harvest-wood-2"],
   "harvest-stone": ["harvest-stone-1", "harvest-stone-2"],
   "step-sand": ["step-sand-1", "step-sand-2"],
+  "step-dirt": ["step-dirt-1", "step-dirt-2"],
 };
 
 // Gareth-Coker-inspired D minor pentatonic heroic exploration horn & marimba fallback motif
@@ -217,6 +263,25 @@ const COMBAT_BASS: readonly (number | null)[] = [
   null,
 ];
 
+const BOSS_BRASS: readonly (number | null)[] = [
+  146.83,
+  null,
+  146.83,
+  174.61,
+  220.0,
+  null,
+  207.65,
+  174.61,
+  146.83,
+  null,
+  130.81,
+  146.83,
+  220.0,
+  null,
+  261.63,
+  220.0,
+];
+
 const OBELISK_CHORDS: readonly (readonly number[])[] = [
   [220.0, 329.63, 440.0, 659.25],
   [196.0, 293.66, 392.0, 587.33],
@@ -238,6 +303,16 @@ function clampPan(pan: number | undefined): number | undefined {
   return clamp(pan, -0.8, 0.8);
 }
 
+function isHeavyDino(species: DinoSpeciesId): boolean {
+  return (
+    species === "trex" ||
+    species === "trike" ||
+    species === "stego" ||
+    species === "anky" ||
+    species === "megalodon"
+  );
+}
+
 function rampParamSmooth(
   param: AudioParam,
   target: number,
@@ -252,10 +327,78 @@ function rampParamSmooth(
   param.linearRampToValueAtTime(target, now + durationSec);
 }
 
+function createEnvLoopCache(): Record<EnvLoopId, EnvLoopCacheEntry> {
+  return {
+    "amb-beach-waves": {
+      initialized: false,
+      active: false,
+      gain: 0,
+      lowpassHz: SURFACE_LOWPASS_HZ,
+      playbackRate: 1,
+    },
+    "amb-jungle-day": {
+      initialized: false,
+      active: false,
+      gain: 0,
+      lowpassHz: SURFACE_LOWPASS_HZ,
+      playbackRate: 1,
+    },
+    "amb-jungle-night": {
+      initialized: false,
+      active: false,
+      gain: 0,
+      lowpassHz: SURFACE_LOWPASS_HZ,
+      playbackRate: 1,
+    },
+    "amb-rain-storm": {
+      initialized: false,
+      active: false,
+      gain: 0,
+      lowpassHz: SURFACE_LOWPASS_HZ,
+      playbackRate: 1,
+    },
+    "amb-underwater": {
+      initialized: false,
+      active: false,
+      gain: 0,
+      lowpassHz: SURFACE_LOWPASS_HZ,
+      playbackRate: 1,
+    },
+    "loop-campfire": {
+      initialized: false,
+      active: false,
+      gain: 0,
+      lowpassHz: SURFACE_LOWPASS_HZ,
+      playbackRate: 1,
+    },
+    "loop-obelisk-hum": {
+      initialized: false,
+      active: false,
+      gain: 0,
+      lowpassHz: SURFACE_LOWPASS_HZ,
+      playbackRate: 1,
+    },
+    "loop-torch-flame": {
+      initialized: false,
+      active: false,
+      gain: 0,
+      lowpassHz: 8500,
+      playbackRate: 1,
+    },
+    "loop-heartbeat": {
+      initialized: false,
+      active: false,
+      gain: 0,
+      lowpassHz: 450,
+      playbackRate: 1,
+    },
+  };
+}
+
 /**
  * Sample-backed adaptive Web Audio engine for ARK: Survival Evolved.
- * - Plays all 49 compiled MP3 clips (`music-*`, `amb-*`, `loop-*`, `stinger-*`, dino vocals,
- *   harvesting/weapon/footstep/UI foley) through shared `SoundBank`.
+ * - Plays all 72 compiled MP3 clips (`music-*`, `amb-*`, `loop-*`, `stinger-*`, 11-species dino
+ *   vocals, harvesting/weapon/footstep/weather/underwater/physiology/UI foley) via `SoundBank`.
  * - Falls back seamlessly to lightweight procedural Web Audio synth while buffers decode or in
  *   headless unit tests without fetch/decode.
  * - Reuses shared `AudioContext` when provided (NEVER closes a shared context).
@@ -265,6 +408,7 @@ export class ArkAudioEngine {
   private ctx: AudioContext | null = null;
   private ownedContext = false;
   private masterGain: GainNode | null = null;
+  private underwaterFilter: BiquadFilterNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private bankAttached = false;
   private preloadStarted = false;
@@ -279,15 +423,20 @@ export class ArkAudioEngine {
   private inCombat = false;
   private nearObelisk = false;
   private isTitle = false;
+  private bossActive = false;
   private musicStateSynced = false;
   private lastEnvState: ArkAudioEnvironmentState | null = null;
-  private readonly envLoopCache: Record<EnvLoopId, EnvLoopCacheEntry> = {
-    "amb-beach-waves": { initialized: false, active: false, gain: 0 },
-    "amb-jungle-day": { initialized: false, active: false, gain: 0 },
-    "amb-jungle-night": { initialized: false, active: false, gain: 0 },
-    "loop-campfire": { initialized: false, active: false, gain: 0 },
-    "loop-obelisk-hum": { initialized: false, active: false, gain: 0 },
-  };
+  private readonly envLoopCache: Record<EnvLoopId, EnvLoopCacheEntry> = createEnvLoopCache();
+  private hasUnderwaterState = false;
+  private lastUnderwater = false;
+  private syncedUnderwaterMuffle: boolean | null = null;
+  private hasTorchState = false;
+  private lastTorchHeld = false;
+  private lastTorchIgniteTime = Number.NEGATIVE_INFINITY;
+  private lastWaterSubmergeTime = Number.NEGATIVE_INFINITY;
+  private thunderTimerSec = THUNDER_INITIAL_DELAY_SEC;
+  private thunderRollCount = 0;
+
   private muted = false;
   private pageHidden = typeof document !== "undefined" ? document.hidden : false;
   private disposed = false;
@@ -344,6 +493,9 @@ export class ArkAudioEngine {
     }
     if (this.isTitle) {
       return "title";
+    }
+    if (this.bossActive) {
+      return "boss";
     }
     if (this.inCombat) {
       return "combat";
@@ -411,13 +563,15 @@ export class ArkAudioEngine {
     inCombat: boolean,
     nearObelisk: boolean,
     isTitle = false,
+    bossActive = false,
   ): void {
     const unchanged =
       this.musicActive === active &&
       this.dayPhase === dayPhase &&
       this.inCombat === inCombat &&
       this.nearObelisk === nearObelisk &&
-      this.isTitle === isTitle;
+      this.isTitle === isTitle &&
+      this.bossActive === bossActive;
 
     if (unchanged && this.musicStateSynced) {
       return;
@@ -428,6 +582,7 @@ export class ArkAudioEngine {
     this.inCombat = inCombat;
     this.nearObelisk = nearObelisk;
     this.isTitle = isTitle;
+    this.bossActive = bossActive;
 
     if (!active || this.muted || this.pageHidden || this.disposed) {
       this.scheduler.stop();
@@ -501,6 +656,10 @@ export class ArkAudioEngine {
       case "dino-feed":
         this.playDinoFeed(event.narcotic);
         break;
+      case "dino-passive-feed":
+        this.playDinoFeed(false);
+        this.playDinoVocal(event.species, false, pan);
+        break;
       case "dino-tamed":
         this.playTameComplete();
         break;
@@ -541,7 +700,7 @@ export class ArkAudioEngine {
         this.playCraftItem();
         break;
       case "place-structure":
-        this.playPlaceStructure(event.kind === "campfire");
+        this.playPlaceStructure(event.kind === "campfire" || event.kind === "refining-forge");
         break;
       case "level-up":
         this.playLevelUp();
@@ -561,10 +720,37 @@ export class ArkAudioEngine {
       case "footstep":
         this.playFootstep(event.surface, event.mounted);
         break;
+      case "bow-draw":
+        this.playBowDraw();
+        break;
+      case "spear-break":
+        this.playSpearBreak();
+        break;
+      case "torch-ignite":
+        this.playTorchIgnite();
+        break;
+      case "water-submerge":
+        this.playWaterSubmerge(event.submerged);
+        break;
+      case "explorer-note":
+        this.playExplorerNote();
+        break;
+      case "day-phase-change":
+        this.playDayPhaseTransition(event.phase);
+        break;
+      case "status-shiver":
+        this.playStatusShiver();
+        break;
+      case "stego-plate-swap":
+        this.playStegoPlateSwap(event.mode, pan);
+        break;
+      case "door-toggle":
+        this.playDoorToggle(event.open, pan);
+        break;
     }
   }
 
-  playFootstep(surface: "sand" | "dirt" | "water", mounted: boolean): void {
+  playFootstep(surface: "sand" | "dirt" | "water" | "swim", mounted: boolean): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
 
@@ -579,6 +765,29 @@ export class ArkAudioEngine {
         return;
       }
       this.scheduleTone(ctx, 92, 42, 0.14, 0.16, "triangle", 0);
+      return;
+    }
+
+    if (surface === "swim") {
+      if (
+        this.tryBankClip("step-water", {
+          rate: 0.76,
+          gain: 0.65,
+          rateJitter: 0.08,
+          cooldownSec: 0.22,
+          sendToReverb: 0.12,
+        })
+      ) {
+        return;
+      }
+      this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), ctx.currentTime, {
+        filterType: "lowpass",
+        freqStart: 620,
+        freqEnd: 260,
+        q: 1.2,
+        peak: 0.1,
+        dur: 0.16,
+      });
       return;
     }
 
@@ -603,9 +812,29 @@ export class ArkAudioEngine {
       return;
     }
 
+    if (surface === "dirt") {
+      if (
+        this.tryBankGroup("step-dirt", {
+          rateJitter: 0.07,
+          cooldownSec: 0.12,
+          sendToReverb: 0.06,
+        })
+      ) {
+        return;
+      }
+      this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), ctx.currentTime, {
+        filterType: "bandpass",
+        freqStart: 680,
+        freqEnd: 340,
+        q: 1.5,
+        peak: 0.08,
+        dur: 0.07,
+      });
+      return;
+    }
+
     if (
       this.tryBankGroup("step-sand", {
-        rate: surface === "dirt" ? 0.92 : 1.02,
         rateJitter: 0.08,
         cooldownSec: 0.12,
         sendToReverb: 0.06,
@@ -615,8 +844,8 @@ export class ArkAudioEngine {
     }
     this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), ctx.currentTime, {
       filterType: "bandpass",
-      freqStart: surface === "dirt" ? 680 : 1200,
-      freqEnd: surface === "dirt" ? 340 : 720,
+      freqStart: 1200,
+      freqEnd: 720,
       q: 1.5,
       peak: 0.08,
       dur: 0.07,
@@ -662,23 +891,72 @@ export class ArkAudioEngine {
     });
   }
 
+  playBowDraw(): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) return;
+    if (
+      this.tryBankClip("bow-draw", {
+        rateJitter: 0.04,
+        cooldownSec: 0.18,
+        sendToReverb: 0.06,
+      })
+    ) {
+      return;
+    }
+    this.scheduleTone(ctx, 210, 340, 0.22, 0.08, "triangle", 0);
+  }
+
+  playExplorerNote(): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) return;
+    if (
+      this.tryBankClip("stinger-explorer-note", {
+        duckMusic: 0.35,
+        sendToReverb: 0.22,
+      })
+    ) {
+      return;
+    }
+    this.scheduleTone(ctx, 587.33, 880.0, 0.14, 0.12, "sine", 0);
+    this.scheduleTone(ctx, 880.0, 1174.66, 0.24, 0.13, "triangle", 0.09);
+  }
+
   playWhistle(order: WhistleOrder): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
-    const clipId = order === "follow" ? "whistle-follow" : "whistle-stay";
+    if (order === "attack-target") {
+      if (
+        this.tryBankClip("whistle-attack", {
+          gain: 0.58,
+          sendToReverb: 0.28,
+          cooldownSec: 0.15,
+        })
+      ) {
+        return;
+      }
+      this.scheduleTone(ctx, 1960, 2640, 0.09, 0.14, "sine", 0);
+      this.scheduleTone(ctx, 2180, 2860, 0.1, 0.14, "sine", 0.11);
+      return;
+    }
+
+    const clipId = order === "stay" ? "whistle-stay" : "whistle-follow";
+    const rate = order === "move-to" ? 1.14 : 1.0;
     if (
       this.tryBankClip(clipId, {
+        rate,
         sendToReverb: 0.28,
         cooldownSec: 0.15,
       })
     ) {
       return;
     }
-    if (order === "follow") {
+    if (order === "stay") {
+      this.scheduleTone(ctx, 2100, 1340, 0.16, 0.13, "sine", 0);
+    } else if (order === "move-to") {
+      this.scheduleTone(ctx, 1680, 2460, 0.13, 0.13, "sine", 0);
+    } else {
       this.scheduleTone(ctx, 1480, 2180, 0.12, 0.13, "sine", 0);
       this.scheduleTone(ctx, 1760, 2440, 0.15, 0.13, "sine", 0.11);
-    } else {
-      this.scheduleTone(ctx, 2100, 1340, 0.16, 0.13, "sine", 0);
     }
   }
 
@@ -724,9 +1002,9 @@ export class ArkAudioEngine {
 
     if (material === "carcass") {
       if (
-        this.tryBankClip("hit-flesh", {
-          rate: 0.92,
-          rateJitter: 0.07,
+        this.tryBankClip("harvest-carcass", {
+          gain: 1.18,
+          rateJitter: 0.06,
           cooldownSec: 0.07,
           sendToReverb: 0.08,
         })
@@ -813,15 +1091,48 @@ export class ArkAudioEngine {
   private playHarvestHit(kind: string, depleted: boolean): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
-    if (kind === "boulder" || kind === "beach-stone") {
+    if (kind === "metal-node") {
+      if (
+        !this.tryBankGroup("harvest-stone", {
+          rate: 1.18,
+          rateJitter: 0.05,
+          cooldownSec: 0.07,
+          sendToReverb: 0.16,
+        })
+      ) {
+        this.scheduleTone(ctx, 1860, 1340, 0.09, 0.14, "triangle", 0);
+      }
+    } else if (kind === "silica-pearl") {
+      if (
+        !this.tryBankGroup("harvest-stone", {
+          rate: 1.28,
+          gain: 0.78,
+          rateJitter: 0.06,
+          cooldownSec: 0.07,
+          sendToReverb: 0.12,
+        })
+      ) {
+        this.scheduleTone(ctx, 1620, 2140, 0.08, 0.1, "sine", 0);
+      }
+    } else if (kind === "boulder" || kind === "beach-stone") {
       this.playHarvest("stone");
     } else if (kind === "berry-bush") {
       this.playHarvest("bush");
     } else {
       this.playHarvest("wood");
     }
+
     if (depleted) {
-      if (
+      if (kind === "palm-tree") {
+        if (
+          !this.tryBankClip("harvest-tree-fall", {
+            rateJitter: 0.05,
+            sendToReverb: 0.22,
+          })
+        ) {
+          this.scheduleTone(ctx, 140, 52, 0.32, 0.18, "sawtooth", 0.04);
+        }
+      } else if (
         !this.tryBankClip("build-snap", {
           rate: 0.78,
           gain: 0.75,
@@ -848,6 +1159,191 @@ export class ArkAudioEngine {
     this.scheduleTone(ctx, 165, 85, 0.11, 0.15, "sawtooth", 0);
   }
 
+  private playSpearBreak(): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) return;
+    if (
+      this.tryBankClip("spear-break", {
+        gain: 1.18,
+        rateJitter: 0.05,
+        sendToReverb: 0.12,
+      })
+    ) {
+      return;
+    }
+    this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), ctx.currentTime, {
+      filterType: "bandpass",
+      freqStart: 2200,
+      freqEnd: 740,
+      q: 2.0,
+      peak: 0.18,
+      dur: 0.14,
+    });
+  }
+
+  private playTorchIgnite(): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    if (now >= this.lastTorchIgniteTime && now - this.lastTorchIgniteTime < 0.25) {
+      return;
+    }
+    this.lastTorchIgniteTime = now;
+    if (
+      this.tryBankClip("torch-ignite", {
+        rateJitter: 0.05,
+        cooldownSec: 0.25,
+        sendToReverb: 0.1,
+      })
+    ) {
+      return;
+    }
+    this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), now, {
+      filterType: "bandpass",
+      freqStart: 900,
+      freqEnd: 2400,
+      q: 1.4,
+      peak: 0.15,
+      dur: 0.2,
+    });
+  }
+
+  private playWaterSubmerge(submerged: boolean): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    if (now >= this.lastWaterSubmergeTime && now - this.lastWaterSubmergeTime < 0.25) {
+      return;
+    }
+    this.lastWaterSubmergeTime = now;
+    if (
+      this.tryBankClip("water-submerge", {
+        rate: submerged ? 1.0 : 1.14,
+        cooldownSec: 0.25,
+        sendToReverb: 0.14,
+      })
+    ) {
+      return;
+    }
+    this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), now, {
+      filterType: "lowpass",
+      freqStart: submerged ? 1400 : 800,
+      freqEnd: submerged ? 320 : 1800,
+      q: 1.4,
+      peak: 0.16,
+      dur: 0.24,
+    });
+  }
+
+  private playThunderRoll(): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) return;
+    const pan = THUNDER_PANS[this.thunderRollCount % THUNDER_PANS.length];
+    this.thunderRollCount += 1;
+    if (
+      this.tryBankClip("sfx-thunder-roll", {
+        ...(pan !== undefined ? { pan } : {}),
+        rateJitter: 0.08,
+        sendToReverb: 0.35,
+      })
+    ) {
+      return;
+    }
+    this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), ctx.currentTime, {
+      filterType: "lowpass",
+      freqStart: 420,
+      freqEnd: 95,
+      q: 1.2,
+      peak: 0.22,
+      dur: 0.52,
+    });
+  }
+
+  private playDayPhaseTransition(phase: DayPhase): void {
+    if (phase !== "dawn" && phase !== "dusk") {
+      return;
+    }
+    const ctx = this.getRunningContext();
+    if (!ctx) return;
+    const clipId = phase === "dawn" ? "stinger-dawn" : "stinger-dusk";
+    if (
+      this.tryBankClip(clipId, {
+        duckMusic: 0.25,
+        sendToReverb: 0.24,
+        cooldownSec: 2.0,
+      })
+    ) {
+      return;
+    }
+    if (phase === "dawn") {
+      this.scheduleTone(ctx, 293.66, 440.0, 0.24, 0.11, "triangle", 0);
+      this.scheduleTone(ctx, 440.0, 587.33, 0.32, 0.1, "sine", 0.14);
+    } else {
+      this.scheduleTone(ctx, 440.0, 293.66, 0.28, 0.1, "sine", 0);
+      this.scheduleTone(ctx, 293.66, 220.0, 0.34, 0.09, "triangle", 0.16);
+    }
+  }
+
+  private playStatusShiver(): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) return;
+    if (
+      this.tryBankClip("status-shiver", {
+        rateJitter: 0.06,
+        cooldownSec: 4.0,
+        sendToReverb: 0.06,
+      })
+    ) {
+      return;
+    }
+    this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), ctx.currentTime, {
+      filterType: "bandpass",
+      freqStart: 1600,
+      freqEnd: 900,
+      q: 2.2,
+      peak: 0.08,
+      dur: 0.2,
+    });
+  }
+
+  private playStegoPlateSwap(mode: StegoPlateMode, pan?: number): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) return;
+    const rate = mode === "hardened" ? 0.92 : mode === "heavy" ? 1.04 : 1.16;
+    const playedSnap = this.tryBankClip("build-snap", {
+      ...(pan !== undefined ? { pan } : {}),
+      rate,
+      gain: 0.72,
+      sendToReverb: 0.12,
+    });
+    const playedGrunt = this.tryBankClip("dino-stego", {
+      ...(pan !== undefined ? { pan } : {}),
+      rate: rate * 0.96,
+      gain: 0.52,
+      cooldownSec: 0.18,
+      sendToReverb: 0.18,
+    });
+    if (!playedSnap && !playedGrunt) {
+      this.scheduleTone(ctx, 180 * rate, 120 * rate, 0.14, 0.13, "triangle", 0);
+    }
+  }
+
+  private playDoorToggle(open: boolean, pan?: number): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) return;
+    if (
+      this.tryBankClip("build-snap", {
+        ...(pan !== undefined ? { pan } : {}),
+        rate: open ? 1.12 : 0.88,
+        gain: 0.72,
+        sendToReverb: 0.1,
+      })
+    ) {
+      return;
+    }
+    this.scheduleTone(ctx, open ? 220 : 280, open ? 310 : 180, 0.11, 0.12, "triangle", 0);
+  }
+
   private playWeaponSwing(tool: string): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
@@ -855,9 +1351,10 @@ export class ArkAudioEngine {
       this.playBolaThrow();
       return;
     }
-    if (tool === "wooden-spear") {
+    if (tool === "wooden-spear" || tool === "pike") {
       if (
         this.tryBankClip("spear-thrust", {
+          rate: tool === "pike" ? 0.92 : 1.0,
           rateJitter: 0.06,
           cooldownSec: 0.06,
           sendToReverb: 0.08,
@@ -867,6 +1364,7 @@ export class ArkAudioEngine {
       }
     } else if (
       this.tryBankClip("melee-swing", {
+        rate: tool === "metal-pick" || tool === "metal-hatchet" ? 1.08 : 1.0,
         rateJitter: 0.07,
         cooldownSec: 0.06,
         sendToReverb: 0.08,
@@ -874,7 +1372,7 @@ export class ArkAudioEngine {
     ) {
       return;
     }
-    const pitchBoost = tool === "wooden-spear" ? 1.25 : 1.0;
+    const pitchBoost = tool === "wooden-spear" || tool === "pike" ? 1.25 : 1.0;
     this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), ctx.currentTime, {
       filterType: "bandpass",
       freqStart: 620 * pitchBoost,
@@ -943,10 +1441,11 @@ export class ArkAudioEngine {
     const ctx = this.getRunningContext();
     if (!ctx) return;
     const clipId = torporHit ? "club-bonk" : "hit-flesh";
+    const heavy = isHeavyDino(species);
     if (
       this.tryBankClip(clipId, {
         ...(pan !== undefined ? { pan } : {}),
-        rate: species === "trex" || species === "trike" ? 0.9 : 1.0,
+        rate: heavy ? 0.9 : 1.0,
         rateJitter: 0.06,
         cooldownSec: 0.06,
         sendToReverb: 0.1,
@@ -958,7 +1457,7 @@ export class ArkAudioEngine {
     if (torporHit) {
       this.scheduleTone(ctx, 540, 390, 0.14, 0.13, "sine", 0.02);
       this.scheduleTone(ctx, 810, 620, 0.11, 0.09, "triangle", 0.04);
-    } else if (species === "trex" || species === "trike") {
+    } else if (heavy) {
       this.scheduleTone(ctx, 110, 68, 0.14, 0.15, "sawtooth", 0.01);
     }
   }
@@ -966,7 +1465,7 @@ export class ArkAudioEngine {
   private playDinoKo(species: DinoSpeciesId, pan?: number): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
-    const heavy = species === "trex" || species === "trike";
+    const heavy = isHeavyDino(species);
     if (
       this.tryBankClip("dino-ko-thud", {
         ...(pan !== undefined ? { pan } : {}),
@@ -1006,20 +1505,48 @@ export class ArkAudioEngine {
   private playDinoVocal(species: DinoSpeciesId, intense: boolean, pan?: number): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
-    const clipId = DINO_VOCAL_CLIP_BY_SPECIES[species];
-    const duckMusic = species === "trex" && intense ? 0.4 : undefined;
-    if (
-      this.tryBankClip(clipId, {
+
+    if (species === "megalodon") {
+      const playedSurge = this.tryBankClip("water-submerge", {
         ...(pan !== undefined ? { pan } : {}),
-        ...(duckMusic !== undefined ? { duckMusic } : {}),
-        gain: intense ? 1.04 : 0.84,
+        rate: intense ? 0.76 : 0.68,
+        gain: intense ? 0.92 : 0.66,
         rateJitter: 0.05,
-        sendToReverb: 0.28,
-        cooldownSec: 0.16,
+        sendToReverb: 0.24,
+        cooldownSec: 0.18,
         maxConcurrent: 2,
-      })
-    ) {
-      return;
+      });
+      if (intense) {
+        this.tryBankClip("hit-flesh", {
+          ...(pan !== undefined ? { pan } : {}),
+          rate: 0.66,
+          gain: 0.52,
+          sendToReverb: 0.2,
+          cooldownSec: 0.18,
+          maxConcurrent: 2,
+        });
+      }
+      if (playedSurge) {
+        return;
+      }
+    } else {
+      const clipId = DINO_VOCAL_CLIP_BY_SPECIES[species];
+      const duckMusic = species === "trex" && intense ? 0.4 : undefined;
+      const baseRate = species === "anky" ? (intense ? 0.94 : 0.86) : intense ? 1.03 : 0.97;
+      if (
+        this.tryBankClip(clipId, {
+          ...(pan !== undefined ? { pan } : {}),
+          ...(duckMusic !== undefined ? { duckMusic } : {}),
+          rate: baseRate,
+          gain: intense ? 1.04 : 0.84,
+          rateJitter: 0.05,
+          sendToReverb: 0.28,
+          cooldownSec: 0.16,
+          maxConcurrent: 2,
+        })
+      ) {
+        return;
+      }
     }
 
     const now = ctx.currentTime;
@@ -1074,23 +1601,61 @@ export class ArkAudioEngine {
           dur: 0.55,
         });
         break;
+      case "pteranodon":
+        this.scheduleTone(ctx, 1480, 920, 0.22, 0.14, "sawtooth", 0);
+        this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), now + 0.12, {
+          filterType: "bandpass",
+          freqStart: 620,
+          freqEnd: 280,
+          q: 1.6,
+          peak: 0.14,
+          dur: 0.18,
+        });
+        break;
+      case "stego":
+      case "anky":
+        this.scheduleTone(ctx, 118, 72, 0.34, 0.18, "triangle", 0);
+        this.scheduleTone(ctx, 172, 112, 0.26, 0.12, "sawtooth", 0.04);
+        break;
+      case "carno":
+        this.scheduleTone(ctx, 290, 148, 0.26, 0.2, "sawtooth", 0);
+        this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), now + 0.02, {
+          filterType: "bandpass",
+          freqStart: 1120,
+          freqEnd: 460,
+          q: 1.8,
+          peak: intense ? 0.22 : 0.15,
+          dur: 0.28,
+        });
+        break;
+      case "megalodon":
+        this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), now, {
+          filterType: "lowpass",
+          freqStart: 460,
+          freqEnd: 140,
+          q: 1.3,
+          peak: intense ? 0.2 : 0.13,
+          dur: 0.28,
+        });
+        this.scheduleTone(ctx, 96, 46, 0.24, 0.16, "triangle", 0.02);
+        break;
     }
   }
 
   private playDinoMount(mounted: boolean, species: DinoSpeciesId, pan?: number): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
+    const playedSaddle = this.tryBankClip("dino-saddle-mount", {
+      ...(pan !== undefined ? { pan } : {}),
+      rate: mounted ? 1.0 : 0.9,
+      gain: mounted ? 0.92 : 0.78,
+      sendToReverb: 0.1,
+    });
     if (mounted) {
       this.playDinoVocal(species, false, pan);
       return;
     }
-    if (
-      this.tryBankClip("melee-swing", {
-        rate: 0.82,
-        gain: 0.72,
-        sendToReverb: 0.08,
-      })
-    ) {
+    if (playedSaddle) {
       return;
     }
     this.scheduleTone(ctx, 340, 190, 0.12, 0.14, "triangle", 0);
@@ -1161,16 +1726,22 @@ export class ArkAudioEngine {
   private playBossDefeated(): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
-    if (
-      this.tryBankClip("stinger-tame-complete", {
-        gain: 1.05,
-        duckMusic: 0.45,
-        sendToReverb: 0.24,
-      })
-    ) {
+    const playedFanfare = this.tryBankClip("stinger-level-up", {
+      rate: 0.9,
+      gain: 1.06,
+      duckMusic: 0.45,
+      sendToReverb: 0.28,
+    });
+    const playedShimmer = this.tryBankClip("stinger-explorer-note", {
+      rate: 1.0,
+      gain: 0.62,
+      sendToReverb: 0.25,
+    });
+    if (playedFanfare || playedShimmer) {
       return;
     }
-    this.scheduleTone(ctx, 293.66, 587.33, 0.45, 0.18, "sine", 0);
+    this.scheduleTone(ctx, 293.66, 440.0, 0.24, 0.17, "sawtooth", 0);
+    this.scheduleTone(ctx, 440.0, 587.33, 0.42, 0.18, "sine", 0.18);
   }
 
   private playPlayerHurt(venom: boolean): void {
@@ -1267,19 +1838,19 @@ export class ArkAudioEngine {
     this.scheduleTone(ctx, 660, 880, 0.11, 0.13, "sine", 0.07);
   }
 
-  private playPlaceStructure(isCampfire: boolean): void {
+  private playPlaceStructure(isFireStation: boolean): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
     if (
       this.tryBankClip("build-snap", {
-        rate: isCampfire ? 1.08 : 0.98,
+        rate: isFireStation ? 1.08 : 0.98,
         sendToReverb: 0.14,
       })
     ) {
       return;
     }
     this.scheduleTone(ctx, 160, 95, 0.15, 0.18, "triangle", 0);
-    if (isCampfire) {
+    if (isFireStation) {
       this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), ctx.currentTime + 0.05, {
         filterType: "bandpass",
         freqStart: 1400,
@@ -1389,7 +1960,10 @@ export class ArkAudioEngine {
     }
     if (!this.bankAttached) {
       this.soundBank.attachContext(ctx);
-      this.soundBank.setBusVolumes({ master: this.muted ? 0 : BANK_MASTER_GAIN });
+      this.soundBank.setBusVolumes({
+        master: this.muted ? 0 : BANK_MASTER_GAIN,
+        music: this.lastUnderwater ? BANK_MUSIC_UNDERWATER_GAIN : BANK_MUSIC_GAIN,
+      });
       this.soundBank.setSuspended(this.muted || this.pageHidden);
       this.bankAttached = true;
       this.resetEnvLoopCache();
@@ -1450,6 +2024,8 @@ export class ArkAudioEngine {
       entry.initialized = false;
       entry.active = false;
       entry.gain = 0;
+      entry.lowpassHz = SURFACE_LOWPASS_HZ;
+      entry.playbackRate = 1;
     }
   }
 
@@ -1459,16 +2035,22 @@ export class ArkAudioEngine {
     targetGain: number,
     fadeSec: number,
     lowpassHz?: number,
+    playbackRate?: number,
   ): void {
     const entry = this.envLoopCache[loopId];
     const normalizedGain = active ? targetGain : 0;
+    const normalizedLowpass = lowpassHz ?? SURFACE_LOWPASS_HZ;
+    const normalizedRate = playbackRate ?? 1;
     const isSilenceTransition = normalizedGain === 0 && entry.gain !== 0;
 
     if (
       entry.initialized &&
       entry.active === active &&
       !isSilenceTransition &&
-      Math.abs(normalizedGain - entry.gain) < ENV_LOOP_GAIN_EPSILON
+      Math.abs(normalizedGain - entry.gain) < ENV_LOOP_GAIN_EPSILON &&
+      (!active ||
+        (Math.abs(normalizedLowpass - entry.lowpassHz) < ENV_LOOP_LOWPASS_EPSILON &&
+          Math.abs(normalizedRate - entry.playbackRate) < ENV_LOOP_RATE_EPSILON))
     ) {
       return;
     }
@@ -1477,17 +2059,43 @@ export class ArkAudioEngine {
       return;
     }
 
-    const applied = this.soundBank.syncLoop(
-      loopId,
-      lowpassHz !== undefined
-        ? { active, gain: normalizedGain, lowpassHz, fadeSec }
-        : { active, gain: normalizedGain, fadeSec },
-    );
+    const applied = this.soundBank.syncLoop(loopId, {
+      active,
+      gain: normalizedGain,
+      fadeSec,
+      ...(lowpassHz !== undefined ? { lowpassHz } : {}),
+      ...(playbackRate !== undefined ? { playbackRate } : {}),
+    });
 
     if (applied || !active) {
       entry.initialized = true;
       entry.active = active;
       entry.gain = normalizedGain;
+      entry.lowpassHz = normalizedLowpass;
+      entry.playbackRate = normalizedRate;
+    }
+  }
+
+  private syncUnderwaterMuffle(underwater: boolean): void {
+    if (this.syncedUnderwaterMuffle === underwater) {
+      return;
+    }
+    this.syncedUnderwaterMuffle = underwater;
+    const ctx = this.ctx;
+    if (ctx && ctx.state === "running") {
+      if (this.underwaterFilter) {
+        rampParamSmooth(
+          this.underwaterFilter.frequency,
+          underwater ? UNDERWATER_LOWPASS_HZ : MASTER_SURFACE_LOWPASS_HZ,
+          ctx.currentTime,
+          0.18,
+        );
+      }
+      if (this.bankAttached) {
+        this.soundBank.setBusVolumes({
+          music: underwater ? BANK_MUSIC_UNDERWATER_GAIN : BANK_MUSIC_GAIN,
+        });
+      }
     }
   }
 
@@ -1499,44 +2107,115 @@ export class ArkAudioEngine {
 
     const beachWeight = clamp(env.beachWeight, 0, 1);
     const jungleWeight = clamp(env.jungleWeight, 0, 1);
+    const weather: WeatherKind = env.weather ?? "clear";
+    const underwater = env.underwater === true;
+    const torchHeld = env.torchHeld === true;
+    const hpRatio = env.hpRatio;
+    const dt = env.dt !== undefined && Number.isFinite(env.dt) ? Math.max(0, env.dt) : 0;
 
-    const beachGain = 0.08 + beachWeight * 0.47;
-    this.syncEnvLoop("amb-beach-waves", beachGain > 0.02, beachGain, 0.35);
+    if (this.hasUnderwaterState && this.lastUnderwater !== underwater) {
+      this.playWaterSubmerge(underwater);
+    }
+    this.hasUnderwaterState = true;
+    this.lastUnderwater = underwater;
+    this.syncUnderwaterMuffle(underwater);
 
-    const jungleDayGain = env.isNight ? 0 : 0.16 + jungleWeight * 0.3;
-    this.syncEnvLoop("amb-jungle-day", !env.isNight && jungleDayGain > 0.02, jungleDayGain, 0.45);
+    if (this.hasTorchState && !this.lastTorchHeld && torchHeld && !underwater) {
+      this.playTorchIgnite();
+    }
+    this.hasTorchState = true;
+    this.lastTorchHeld = torchHeld;
 
-    const jungleNightGain = env.isNight ? 0.28 + jungleWeight * 0.2 : 0;
+    const surfaceScale = underwater ? UNDERWATER_SURFACE_DUCK : 1;
+    const surfaceLowpass = underwater ? UNDERWATER_LOWPASS_HZ : SURFACE_LOWPASS_HZ;
+
+    const beachGain = (0.08 + beachWeight * 0.47) * surfaceScale;
+    this.syncEnvLoop("amb-beach-waves", beachGain > 0.02, beachGain, 0.35, surfaceLowpass);
+
+    const jungleDayGain = env.isNight ? 0 : (0.16 + jungleWeight * 0.3) * surfaceScale;
+    this.syncEnvLoop(
+      "amb-jungle-day",
+      !env.isNight && jungleDayGain > 0.02,
+      jungleDayGain,
+      0.45,
+      surfaceLowpass,
+    );
+
+    const jungleNightGain = env.isNight ? (0.28 + jungleWeight * 0.2) * surfaceScale : 0;
     this.syncEnvLoop(
       "amb-jungle-night",
       env.isNight && jungleNightGain > 0.02,
       jungleNightGain,
       0.45,
+      surfaceLowpass,
     );
+
+    const rainActive = weather === "rain";
+    const rainGain = rainActive ? 0.56 * surfaceScale : 0;
+    this.syncEnvLoop("amb-rain-storm", rainActive, rainGain, 0.5, surfaceLowpass);
+
+    if (rainActive && !underwater) {
+      if (dt > 0) {
+        this.thunderTimerSec -= dt;
+        if (this.thunderTimerSec <= 0) {
+          this.playThunderRoll();
+          const nextInterval =
+            THUNDER_INTERVALS_SEC[this.thunderRollCount % THUNDER_INTERVALS_SEC.length] ?? 18;
+          this.thunderTimerSec = nextInterval;
+        }
+      }
+    } else if (!rainActive) {
+      this.thunderTimerSec = THUNDER_INITIAL_DELAY_SEC;
+    }
+
+    this.syncEnvLoop("amb-underwater", underwater, underwater ? 0.58 : 0, 0.3, 950);
 
     const campfireProx = Number.isFinite(env.campfireDistance)
       ? clamp(1 - env.campfireDistance / CAMPFIRE_MAX_DIST_M, 0, 1)
       : 0;
     const campfireActive = campfireProx > 0.01;
+    const campfireLowpass = underwater
+      ? Math.min(UNDERWATER_LOWPASS_HZ, 1800 + campfireProx * 6700)
+      : 1800 + campfireProx * 6700;
     this.syncEnvLoop(
       "loop-campfire",
       campfireActive,
-      campfireActive ? campfireProx * campfireProx * 0.65 : 0,
+      campfireActive ? campfireProx * campfireProx * 0.65 * surfaceScale : 0,
       0.2,
-      1800 + campfireProx * 6700,
+      campfireLowpass,
     );
 
     const obeliskProx = Number.isFinite(env.obeliskDistance)
       ? clamp(1 - env.obeliskDistance / OBELISK_MAX_DIST_M, 0, 1)
       : 0;
     const obeliskActive = obeliskProx > 0.01;
+    const obeliskLowpass = underwater
+      ? Math.min(UNDERWATER_LOWPASS_HZ, 1400 + obeliskProx * 6600)
+      : 1400 + obeliskProx * 6600;
     this.syncEnvLoop(
       "loop-obelisk-hum",
       obeliskActive,
-      obeliskActive ? obeliskProx * obeliskProx * 0.62 : 0,
+      obeliskActive ? obeliskProx * obeliskProx * 0.62 * surfaceScale : 0,
       0.25,
-      1400 + obeliskProx * 6600,
+      obeliskLowpass,
     );
+
+    const torchLoopActive = torchHeld && !underwater;
+    this.syncEnvLoop("loop-torch-flame", torchLoopActive, torchLoopActive ? 0.42 : 0, 0.2, 8500);
+
+    const lowHpActive =
+      hpRatio !== undefined &&
+      Number.isFinite(hpRatio) &&
+      hpRatio > 0 &&
+      hpRatio < CRITICAL_HP_RATIO;
+    if (lowHpActive) {
+      const severity = clamp((CRITICAL_HP_RATIO - hpRatio) / CRITICAL_HP_RATIO, 0, 1);
+      const heartbeatGain = 0.22 + severity * 0.33;
+      const heartbeatRate = 0.95 + severity * 0.33;
+      this.syncEnvLoop("loop-heartbeat", true, heartbeatGain, 0.25, 450, heartbeatRate);
+    } else {
+      this.syncEnvLoop("loop-heartbeat", false, 0, 0.35, 450, 1);
+    }
   }
 
   private stopAllEnvironmentLoops(): void {
@@ -1556,6 +2235,25 @@ export class ArkAudioEngine {
 
     const mode = this.getMusicMode();
     if (mode === "off") {
+      return;
+    }
+
+    if (mode === "boss") {
+      const brass = BOSS_BRASS[stepIndex % BOSS_BRASS.length];
+      if (brass) {
+        this.scheduleMusicNote(ctx, brass, stepTime, 0.2, 0.13, "sawtooth");
+        this.scheduleMusicNote(ctx, brass * 1.5, stepTime, 0.18, 0.08, "triangle");
+      }
+      if (stepIndex % 2 === 0) {
+        this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), stepTime, {
+          filterType: "lowpass",
+          freqStart: 360,
+          freqEnd: 95,
+          q: 1.5,
+          peak: stepIndex % 4 === 0 ? 0.16 : 0.09,
+          dur: 0.09,
+        });
+      }
       return;
     }
 
@@ -1685,7 +2383,22 @@ export class ArkAudioEngine {
       this.masterGain.gain.value = initialGain;
       this.lastSyncedGainMuted = null;
     }
-    this.masterGain.connect(this.ctx.destination);
+    if (typeof this.ctx.createBiquadFilter === "function") {
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = "lowpass";
+      const initialCutoff = this.lastUnderwater ? UNDERWATER_LOWPASS_HZ : MASTER_SURFACE_LOWPASS_HZ;
+      if (this.ctx.state === "running") {
+        filter.frequency.setValueAtTime(initialCutoff, this.ctx.currentTime);
+      } else {
+        filter.frequency.value = initialCutoff;
+      }
+      this.masterGain.connect(filter);
+      filter.connect(this.ctx.destination);
+      this.underwaterFilter = filter;
+    } else {
+      this.masterGain.connect(this.ctx.destination);
+      this.underwaterFilter = null;
+    }
     return this.ctx;
   }
 
@@ -1702,6 +2415,7 @@ export class ArkAudioEngine {
         }
         this.resetEnvLoopCache();
         this.musicStateSynced = false;
+        this.syncedUnderwaterMuffle = null;
         this.attachSoundBankIfRunning(ctx);
         this.syncMasterGainIfNeeded();
         this.syncMusicPlayback(ctx);
@@ -1835,6 +2549,7 @@ export class ArkAudioEngine {
     }
     this.disposed = true;
     this.musicActive = false;
+    this.bossActive = false;
     this.musicStateSynced = false;
     this.resetEnvLoopCache();
     this.scheduler.stop();
@@ -1845,7 +2560,22 @@ export class ArkAudioEngine {
     this.bankAttached = false;
     this.preloadStarted = false;
     this.lastEnvState = null;
+    this.hasUnderwaterState = false;
+    this.lastUnderwater = false;
+    this.syncedUnderwaterMuffle = null;
+    this.hasTorchState = false;
+    this.lastTorchHeld = false;
+    this.thunderTimerSec = THUNDER_INITIAL_DELAY_SEC;
+    this.thunderRollCount = 0;
 
+    if (this.underwaterFilter) {
+      try {
+        this.underwaterFilter.disconnect();
+      } catch {
+        // Ignore disconnect errors during teardown
+      }
+      this.underwaterFilter = null;
+    }
     if (this.masterGain) {
       try {
         this.masterGain.disconnect();

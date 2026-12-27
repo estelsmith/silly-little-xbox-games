@@ -12,16 +12,23 @@ import { describe, expect, it, vi } from "vitest";
 import { ARK_MODEL_IDS, ArkModelCatalog } from "./modelCatalog.ts";
 import type { ArkModelId } from "./types.ts";
 
-const METALLIC_LANDMARKS: ReadonlySet<ArkModelId> = new Set(["alien-obelisk", "supply-beacon"]);
+const METALLIC_LANDMARKS: ReadonlySet<ArkModelId> = new Set([
+  "alien-obelisk",
+  "supply-beacon",
+  "refining-forge",
+  "smithy",
+  "metal-pick",
+  "metal-hatchet",
+]);
 
 describe("ArkModelCatalog", () => {
-  it("stays ready synchronously on NullEngine without a loader", () => {
+  it("stays ready synchronously on NullEngine without a loader and exposes all 35 model specs and glTF animations", () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const catalog = new ArkModelCatalog(scene);
 
-    expect(ARK_MODEL_IDS).toHaveLength(23);
-    expect(catalog.getTotalCount()).toBe(23);
+    expect(ARK_MODEL_IDS).toHaveLength(35);
+    expect(catalog.getTotalCount()).toBe(35);
     expect(catalog.areModelsReady()).toBe(true);
     expect(catalog.getLoadedCount()).toBe(0);
 
@@ -36,12 +43,21 @@ describe("ArkModelCatalog", () => {
       expect(spec?.bounds.depth).toBeGreaterThan(0);
     }
 
+    // Verify compiled glTF keyframe animations on hero dinos
+    expect(catalog.getAnimationNames("trex")).toContain("Roar");
+    expect(catalog.getAnimationNames("dilophosaur")).toContain("FrillFlare");
+    expect(catalog.getAnimationNames("pteranodon")).toContain("WingFlap");
+    expect(catalog.getAnimationNames("raptor")).toContain("Stride");
+    expect(catalog.getAnimationNames("trike")).toContain("Charge");
+    expect(catalog.getAnimationNames("dodo")).toEqual([]);
+    expect(catalog.getAnimationNames("unknown-id" as ArkModelId)).toEqual([]);
+
     catalog.dispose();
     scene.dispose();
     engine.dispose();
   });
 
-  it("loads all 23 models with a mock loader, enforces 4-light budgets, lifts landmark PBR metallic response, and instantiates cleanly", async () => {
+  it("loads all 35 models with a mock loader, enforces 4-light budgets, lifts metallic PBR response, and instantiates cleanly", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const onAllLoaded = vi.fn();
@@ -99,7 +115,7 @@ describe("ArkModelCatalog", () => {
       expect(catalog.areModelsReady()).toBe(true);
     });
 
-    expect(catalog.getLoadedCount()).toBe(23);
+    expect(catalog.getLoadedCount()).toBe(35);
     expect(onAllLoaded).toHaveBeenCalledOnce();
 
     for (const id of ARK_MODEL_IDS) {
@@ -117,7 +133,7 @@ describe("ArkModelCatalog", () => {
       }
 
       if (METALLIC_LANDMARKS.has(id)) {
-        // Alien Obelisk & Supply Beacon dark gunmetal ribs get capped metallic, floored roughness & albedo lift
+        // Metallic landmarks, metal stations & tools get capped metallic, floored roughness & albedo lift
         expect(mat?.metallic).toBeLessThanOrEqual(0.36);
         expect(mat?.roughness).toBeGreaterThanOrEqual(0.36);
         expect(mat?.albedoColor.r).toBeGreaterThanOrEqual(0.11);
@@ -136,9 +152,24 @@ describe("ArkModelCatalog", () => {
     }
     inst?.dispose();
 
-    const toolInst = catalog.instantiate("torch-item", { namePrefix: "test-torch" });
-    expect(toolInst).not.toBeNull();
-    toolInst?.dispose();
+    for (const newId of [
+      "pteranodon",
+      "stego",
+      "anky",
+      "carno",
+      "megalodon",
+      "wood-shelter",
+      "mortar-pestle",
+      "refining-forge",
+      "smithy",
+      "metal-pick",
+      "metal-hatchet",
+      "explorer-note",
+    ] as const) {
+      const newInst = catalog.instantiate(newId, { namePrefix: `test-${newId}` });
+      expect(newInst).not.toBeNull();
+      newInst?.dispose();
+    }
 
     // Idempotent disposal blocks further instantiation
     catalog.dispose();
@@ -196,7 +227,7 @@ describe("ArkModelCatalog", () => {
 
     const catalog = new ArkModelCatalog(scene, { loader: mockLoader, onAllLoaded });
     expect(catalog.areModelsReady()).toBe(false);
-    expect(resolvers).toHaveLength(23);
+    expect(resolvers).toHaveLength(35);
 
     // Resolve one model before scene disposal, then dispose the scene directly (without catalog.dispose())
     const firstDispose = vi.fn();
@@ -257,7 +288,7 @@ describe("ArkModelCatalog", () => {
     engine.dispose();
   });
 
-  it("unfreezes thatch-hut materials, softens island-boulder StandardMaterial specular, and resyncs dynamic point lights onto AssetContainer source meshes", async () => {
+  it("normalizes thatch-hut straw luminance <= 0.72, unfreezes lit materials, softens island-boulder specular, and resyncs dynamic point lights", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
 
@@ -269,7 +300,7 @@ describe("ArkModelCatalog", () => {
 
     const mockLoader = vi.fn((source: string | ArrayBufferView, targetScene: Scene) => {
       const stdMat = new StandardMaterial("mock-std", targetScene);
-      stdMat.diffuseColor = new Color3(0.8, 0.72, 0.5);
+      stdMat.diffuseColor = new Color3(0.95, 0.85, 0.55);
       stdMat.specularColor = new Color3(0.35, 0.35, 0.35);
       stdMat.specularPower = 32;
       stdMat.maxSimultaneousLights = 2;
@@ -319,9 +350,17 @@ describe("ArkModelCatalog", () => {
     const boulderMat = boulderSpec ? matsByUrl.get(boulderSpec.url) : undefined;
     const hutSourceMesh = hutSpec ? sourceMeshesByUrl.get(hutSpec.url) : undefined;
 
-    // Thatch hut materials are never frozen and always support 4 simultaneous lights
+    // Thatch hut materials are never frozen, support 4 lights, and clamp bright straw <= 0.72 max channel
     expect(hutMat?.isFrozen).toBe(false);
     expect(hutMat?.maxSimultaneousLights).toBe(4);
+    expect(
+      Math.max(
+        hutMat?.diffuseColor.r ?? 0,
+        hutMat?.diffuseColor.g ?? 0,
+        hutMat?.diffuseColor.b ?? 0,
+      ),
+    ).toBeLessThanOrEqual(0.7201);
+    expect(hutMat?.specularColor.r).toBeLessThanOrEqual(0.05);
 
     // Island boulder StandardMaterial specular is softened to prevent yellow daylight blowout
     expect(boulderMat?.isFrozen).toBe(false);

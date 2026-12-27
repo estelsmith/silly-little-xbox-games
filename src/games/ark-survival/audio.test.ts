@@ -26,6 +26,14 @@ interface MockBufferSource {
   onended: ((ev: Event) => void) | null;
 }
 
+interface MockBiquadFilter {
+  type: BiquadFilterType;
+  frequency: MockAudioParam;
+  Q: MockAudioParam;
+  connect: ReturnType<typeof vi.fn>;
+  disconnect: ReturnType<typeof vi.fn>;
+}
+
 interface MockAudioContext {
   state: AudioContextState;
   currentTime: number;
@@ -44,7 +52,22 @@ interface MockAudioContext {
   oscillators: { onended: (() => void) | null; stop: ReturnType<typeof vi.fn> }[];
   bufferSources: MockBufferSource[];
   panners: { pan: MockAudioParam }[];
+  filters: MockBiquadFilter[];
 }
+
+const ALL_ELEVEN_SPECIES: readonly DinoSpeciesId[] = [
+  "dodo",
+  "parasaur",
+  "dilophosaur",
+  "trike",
+  "raptor",
+  "trex",
+  "pteranodon",
+  "stego",
+  "anky",
+  "carno",
+  "megalodon",
+];
 
 function makeParam(initial = 0): MockAudioParam {
   const param: MockAudioParam = {
@@ -80,6 +103,7 @@ function createMockAudioContext(initialState: AudioContextState = "running"): Mo
   const oscillators: { onended: (() => void) | null; stop: ReturnType<typeof vi.fn> }[] = [];
   const bufferSources: MockBufferSource[] = [];
   const panners: { pan: MockAudioParam }[] = [];
+  const filters: MockBiquadFilter[] = [];
 
   const ctx: MockAudioContext = {
     state: initialState,
@@ -133,13 +157,17 @@ function createMockAudioContext(initialState: AudioContextState = "running"): Mo
       bufferSources.push(src);
       return src;
     }),
-    createBiquadFilter: vi.fn(() => ({
-      type: "lowpass",
-      frequency: makeParam(1000),
-      Q: makeParam(1),
-      connect: vi.fn(),
-      disconnect: vi.fn(),
-    })),
+    createBiquadFilter: vi.fn(() => {
+      const filter: MockBiquadFilter = {
+        type: "lowpass",
+        frequency: makeParam(1000),
+        Q: makeParam(1),
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      };
+      filters.push(filter);
+      return filter;
+    }),
     createStereoPanner: vi.fn(() => {
       const panner = {
         pan: makeParam(0),
@@ -166,6 +194,7 @@ function createMockAudioContext(initialState: AudioContextState = "running"): Mo
     oscillators,
     bufferSources,
     panners,
+    filters,
   };
   return ctx;
 }
@@ -174,6 +203,94 @@ async function flushMicrotasks(rounds = 8): Promise<void> {
   for (let i = 0; i < rounds; i += 1) {
     await Promise.resolve();
   }
+}
+
+function createAllEvents(): SimEvent[] {
+  return [
+    { type: "harvest-hit", kind: "palm-tree", depleted: true },
+    { type: "harvest-hit", kind: "boulder", depleted: true },
+    { type: "harvest-hit", kind: "beach-stone", depleted: false },
+    { type: "harvest-hit", kind: "metal-node", depleted: false },
+    { type: "harvest-hit", kind: "silica-pearl", depleted: false },
+    { type: "harvest-hit", kind: "berry-bush", depleted: false },
+    { type: "carcass-harvest", species: "parasaur", depleted: true },
+    { type: "punch-bruise" },
+    { type: "weapon-swing", tool: "wooden-spear" },
+    { type: "weapon-swing", tool: "pike" },
+    { type: "weapon-swing", tool: "metal-pick" },
+    { type: "weapon-swing", tool: "stone-pick" },
+    { type: "weapon-swing", tool: "bola" },
+    { type: "projectile-fire", kind: "spear" },
+    { type: "projectile-fire", kind: "stone" },
+    { type: "projectile-fire", kind: "tranq-arrow" },
+    { type: "projectile-fire", kind: "venom" },
+    { type: "projectile-fire", kind: "bola" },
+    { type: "dino-hit", species: "trex", torporHit: false },
+    { type: "dino-hit", species: "stego", torporHit: false },
+    { type: "dino-hit", species: "parasaur", torporHit: true },
+    { type: "dino-ko", species: "trex" },
+    { type: "dino-ko", species: "dodo" },
+    { type: "dino-feed", narcotic: false },
+    { type: "dino-feed", narcotic: true },
+    { type: "dino-passive-feed", species: "dodo" },
+    { type: "dino-tamed", species: "trex" },
+    { type: "dino-mount", mounted: true, species: "parasaur" },
+    { type: "dino-mount", mounted: false, species: "parasaur" },
+    { type: "dino-died", species: "raptor", tamed: true, name: "Swift" },
+    { type: "dino-died", species: "dodo", tamed: false, name: "Dodo" },
+    { type: "bola-trap", species: "raptor" },
+    { type: "boss-summon", name: "Alpha Rex" },
+    { type: "boss-defeated", name: "Alpha Rex" },
+    { type: "player-hurt", venom: true },
+    { type: "player-hurt", venom: false },
+    { type: "fall-damage", amount: 18 },
+    { type: "player-death" },
+    { type: "drink-water" },
+    { type: "eat-food" },
+    { type: "craft-item", recipe: "stone-pick" },
+    { type: "place-structure", kind: "campfire" },
+    { type: "place-structure", kind: "refining-forge" },
+    { type: "place-structure", kind: "thatch-hut" },
+    { type: "level-up", level: 2 },
+    { type: "whistle", order: "follow" },
+    { type: "whistle", order: "stay" },
+    { type: "whistle", order: "attack-target" },
+    { type: "whistle", order: "move-to" },
+    { type: "beacon-descend", tier: "gold" },
+    { type: "beacon-loot" },
+    { type: "ascension" },
+    { type: "footstep", surface: "sand", mounted: false },
+    { type: "footstep", surface: "dirt", mounted: false },
+    { type: "footstep", surface: "water", mounted: false },
+    { type: "footstep", surface: "swim", mounted: false },
+    { type: "footstep", surface: "dirt", mounted: true },
+    { type: "bow-draw" },
+    { type: "spear-break" },
+    { type: "torch-ignite" },
+    { type: "water-submerge", submerged: true },
+    { type: "water-submerge", submerged: false },
+    { type: "explorer-note", noteId: "note-1", title: "Helena #1" },
+    { type: "day-phase-change", phase: "dawn" },
+    { type: "day-phase-change", phase: "day" },
+    { type: "day-phase-change", phase: "dusk" },
+    { type: "day-phase-change", phase: "night" },
+    { type: "status-shiver" },
+    { type: "stego-plate-swap", mode: "hardened" },
+    { type: "stego-plate-swap", mode: "heavy" },
+    { type: "stego-plate-swap", mode: "sharpened" },
+    { type: "door-toggle", open: true },
+    { type: "door-toggle", open: false },
+    ...ALL_ELEVEN_SPECIES.map((species): SimEvent => ({
+      type: "dino-roar",
+      species,
+      intense: true,
+    })),
+    ...ALL_ELEVEN_SPECIES.map((species): SimEvent => ({
+      type: "dino-roar",
+      species,
+      intense: false,
+    })),
+  ];
 }
 
 describe("ArkAudioEngine", () => {
@@ -185,7 +302,7 @@ describe("ArkAudioEngine", () => {
     vi.useRealTimers();
   });
 
-  it("reports compiled clip inventory and plays decoded SoundBank SFX, groups, stereo pan, music, and spatial loops", async () => {
+  it("reports all 72 compiled clips and plays decoded SoundBank SFX, groups, stereo pan, boss music, and all SimEvents", async () => {
     const mockCtx = createMockAudioContext("running");
     const decodedByUrl = new Map<string, AudioBuffer>();
     const loader = vi.fn((url: string) => {
@@ -198,67 +315,37 @@ describe("ArkAudioEngine", () => {
     });
 
     const audio = new ArkAudioEngine(() => mockCtx as unknown as AudioContext, { loader });
-    expect(audio.getTotalClipCount()).toBe(49);
+    expect(audio.getTotalClipCount()).toBe(72);
     expect(audio.getLoadedClipCount()).toBe(0);
 
     audio.unlock();
-    await flushMicrotasks(24);
-    expect(audio.getLoadedClipCount()).toBe(49);
+    await flushMicrotasks(48);
+    expect(audio.getLoadedClipCount()).toBe(72);
 
-    // Adaptive music across all 5 states + off uses SoundBank (no oscillator fallback!)
+    // Adaptive music across all 6 active modes + off uses SoundBank (no oscillator fallback!)
     const oscBeforeMusic = mockCtx.createOscillator.mock.calls.length;
-    audio.setMusicState(true, "day", false, false, true);
+    audio.setMusicState(true, "day", false, false, true, false);
     expect(audio.getMusicMode()).toBe("title");
-    audio.setMusicState(true, "day", false, false, false);
+    audio.setMusicState(true, "day", false, false, false, false);
     expect(audio.getMusicMode()).toBe("explore");
-    audio.setMusicState(true, "night", false, false);
+    audio.setMusicState(true, "night", false, false, false, false);
     expect(audio.getMusicMode()).toBe("night");
-    audio.setMusicState(true, "day", false, true);
+    audio.setMusicState(true, "day", false, true, false, false);
     expect(audio.getMusicMode()).toBe("obelisk");
-    audio.setMusicState(true, "day", true, true);
+    audio.setMusicState(true, "day", true, true, false, false);
     expect(audio.getMusicMode()).toBe("combat");
+    audio.setMusicState(true, "day", true, true, false, true);
+    expect(audio.getMusicMode()).toBe("boss");
     mockCtx.currentTime += 0.5;
     vi.advanceTimersByTime(300);
     expect(mockCtx.createOscillator.mock.calls.length).toBe(oscBeforeMusic);
     expect(mockCtx.bufferSources.some((src) => src.loop)).toBe(true);
 
-    // Spatial environment loops (beach day + campfire + obelisk -> jungle night -> inactive)
-    const loopCountBefore = mockCtx.bufferSources.length;
-    audio.syncEnvironmentLoops({
-      beachWeight: 0.9,
-      jungleWeight: 0.2,
-      isNight: false,
-      campfireDistance: 4.5,
-      obeliskDistance: 12,
-      active: true,
-    });
-    expect(mockCtx.bufferSources.length).toBeGreaterThan(loopCountBefore);
-
-    audio.syncEnvironmentLoops({
-      beachWeight: 0.1,
-      jungleWeight: 0.95,
-      isNight: true,
-      campfireDistance: Number.POSITIVE_INFINITY,
-      obeliskDistance: 90,
-      active: true,
-    });
-
-    audio.syncEnvironmentLoops({
-      beachWeight: 0,
-      jungleWeight: 0,
-      isNight: false,
-      campfireDistance: Number.POSITIVE_INFINITY,
-      obeliskDistance: 90,
-      active: false,
-    });
-
-    // Round-robin harvest & cooldown checks
+    // Round-robin harvest & dirt footsteps + cooldown checks
     const srcsBeforeHarvest = mockCtx.bufferSources.length;
     audio.playHarvest("wood");
-    // Within 0.07s cooldown: second wood hit switches to harvest-wood-2 via group cursor
     audio.playHarvest("wood");
     expect(mockCtx.bufferSources.length).toBe(srcsBeforeHarvest + 2);
-    // Third immediate hit on harvest-wood-1 is blocked by cooldown
     audio.playHarvest("wood");
     expect(mockCtx.bufferSources.length).toBe(srcsBeforeHarvest + 2);
 
@@ -267,19 +354,29 @@ describe("ArkAudioEngine", () => {
     audio.playHarvest("bush");
     audio.playHarvest("carcass");
 
-    // Direct helper methods + stereo panning clamping
+    // Direct helper methods + stereo panning clamping + new public helpers
     audio.playFootstep("sand", false);
+    mockCtx.currentTime += 0.25;
+    audio.playFootstep("dirt", false);
     mockCtx.currentTime += 0.25;
     audio.playFootstep("dirt", false);
     mockCtx.currentTime += 0.25;
     audio.playFootstep("water", false);
     mockCtx.currentTime += 0.25;
+    audio.playFootstep("swim", false);
+    mockCtx.currentTime += 0.25;
     audio.playFootstep("dirt", true);
     audio.playDiloSpit(1.4); // clamped to 0.8
     audio.playBolaThrow();
+    audio.playBowDraw();
+    audio.playExplorerNote();
     audio.playWhistle("follow");
     mockCtx.currentTime += 0.25;
     audio.playWhistle("stay");
+    mockCtx.currentTime += 0.25;
+    audio.playWhistle("attack-target");
+    mockCtx.currentTime += 0.25;
+    audio.playWhistle("move-to");
     audio.playTameComplete();
     audio.playUiMove();
     audio.playUiConfirm();
@@ -287,66 +384,36 @@ describe("ArkAudioEngine", () => {
 
     expect(mockCtx.panners.some((p) => Math.abs(p.pan.value - 0.8) < 1e-4)).toBe(true);
 
-    // Every single SimEvent (including all 7 new Wave 3A events) through SoundBank
-    const speciesList: readonly DinoSpeciesId[] = [
-      "dodo",
-      "parasaur",
-      "dilophosaur",
-      "trike",
-      "raptor",
-      "trex",
-    ];
-    const events: SimEvent[] = [
-      { type: "harvest-hit", kind: "palm-tree", depleted: true },
-      { type: "harvest-hit", kind: "boulder", depleted: false },
-      { type: "harvest-hit", kind: "berry-bush", depleted: false },
-      { type: "carcass-harvest", species: "parasaur", depleted: true },
-      { type: "punch-bruise" },
-      { type: "weapon-swing", tool: "wooden-spear" },
-      { type: "weapon-swing", tool: "stone-pick" },
-      { type: "weapon-swing", tool: "bola" },
-      { type: "projectile-fire", kind: "spear" },
-      { type: "projectile-fire", kind: "stone" },
-      { type: "projectile-fire", kind: "tranq-arrow" },
-      { type: "projectile-fire", kind: "venom" },
-      { type: "projectile-fire", kind: "bola" },
-      { type: "dino-hit", species: "trex", torporHit: false },
-      { type: "dino-hit", species: "parasaur", torporHit: true },
-      { type: "dino-ko", species: "trex" },
-      { type: "dino-feed", narcotic: false },
-      { type: "dino-feed", narcotic: true },
-      { type: "dino-tamed", species: "trex" },
-      { type: "dino-mount", mounted: true, species: "parasaur" },
-      { type: "dino-mount", mounted: false, species: "parasaur" },
-      { type: "dino-died", species: "raptor", tamed: true, name: "Swift" },
-      { type: "dino-died", species: "dodo", tamed: false, name: "Dodo" },
-      { type: "bola-trap", species: "raptor" },
-      { type: "boss-summon", name: "Alpha Rex" },
-      { type: "boss-defeated", name: "Alpha Rex" },
-      { type: "player-hurt", venom: true },
-      { type: "player-hurt", venom: false },
-      { type: "fall-damage", amount: 18 },
-      { type: "player-death" },
-      { type: "drink-water" },
-      { type: "eat-food" },
-      { type: "craft-item", recipe: "stone-pick" },
-      { type: "place-structure", kind: "campfire" },
-      { type: "place-structure", kind: "thatch-hut" },
-      { type: "level-up", level: 2 },
-      { type: "whistle", order: "follow" },
-      { type: "whistle", order: "stay" },
-      { type: "beacon-descend", tier: "gold" },
-      { type: "beacon-loot" },
-      { type: "ascension" },
-      { type: "footstep", surface: "sand", mounted: false },
-      { type: "footstep", surface: "water", mounted: false },
-      { type: "footstep", surface: "dirt", mounted: true },
-      ...speciesList.map((species): SimEvent => ({ type: "dino-roar", species, intense: true })),
-    ];
-
-    mockCtx.currentTime += 1.0;
-    audio.handleEvents(events, -0.5);
+    // Every single SimEvent (including all 10 new expansion events & all 11 species) through SoundBank
+    const playClipSpy = vi.spyOn(
+      (audio as unknown as { soundBank: { playClip: (...args: unknown[]) => boolean } }).soundBank,
+      "playClip",
+    );
+    mockCtx.currentTime += 5.0;
+    for (const event of createAllEvents()) {
+      mockCtx.currentTime += 0.5;
+      audio.handleEvent(event, -0.5);
+    }
     expect(mockCtx.createOscillator.mock.calls.length).toBe(0);
+
+    // Verify dedicated new clips were actually dispatched (replacing placeholders!)
+    const playedIds = new Set(playClipSpy.mock.calls.map((call) => String(call[0])));
+    expect(playedIds.has("harvest-carcass")).toBe(true);
+    expect(playedIds.has("harvest-tree-fall")).toBe(true);
+    expect(playedIds.has("bow-draw")).toBe(true);
+    expect(playedIds.has("spear-break")).toBe(true);
+    expect(playedIds.has("torch-ignite")).toBe(true);
+    expect(playedIds.has("water-submerge")).toBe(true);
+    expect(playedIds.has("stinger-explorer-note")).toBe(true);
+    expect(playedIds.has("stinger-dawn")).toBe(true);
+    expect(playedIds.has("stinger-dusk")).toBe(true);
+    expect(playedIds.has("status-shiver")).toBe(true);
+    expect(playedIds.has("whistle-attack")).toBe(true);
+    expect(playedIds.has("dino-ptera")).toBe(true);
+    expect(playedIds.has("dino-stego")).toBe(true);
+    expect(playedIds.has("dino-carno")).toBe(true);
+    expect(playedIds.has("dino-saddle-mount")).toBe(true);
+    expect(playedIds.has("step-dirt-1") || playedIds.has("step-dirt-2")).toBe(true);
 
     // Mute and unmute cleans loops and restores cleanly
     audio.setMuted(true);
@@ -364,6 +431,189 @@ describe("ArkAudioEngine", () => {
     expect(mockCtx.close).not.toHaveBeenCalled();
   });
 
+  it("drives rain storm + thunder rolls, underwater LPF muffle + submerge splash, torch flame + ignite, and low-HP heartbeat", async () => {
+    const mockCtx = createMockAudioContext("running");
+    const loader = vi.fn(() => Promise.resolve(createFakeAudioBuffer(0.8)));
+
+    const audio = new ArkAudioEngine(() => mockCtx as unknown as AudioContext, { loader });
+    audio.unlock();
+    await flushMicrotasks(48);
+    expect(audio.getLoadedClipCount()).toBe(72);
+
+    const soundBank = (
+      audio as unknown as {
+        soundBank: {
+          syncLoop: (...args: unknown[]) => boolean;
+          playClip: (...args: unknown[]) => boolean;
+          setBusVolumes: (...args: unknown[]) => void;
+        };
+      }
+    ).soundBank;
+    const syncLoopSpy = vi.spyOn(soundBank, "syncLoop");
+    const playClipSpy = vi.spyOn(soundBank, "playClip");
+    const setBusVolumesSpy = vi.spyOn(soundBank, "setBusVolumes");
+
+    // 1. Enter clear surfaced weather with torch off and healthy HP
+    audio.syncEnvironmentLoops({
+      beachWeight: 0.7,
+      jungleWeight: 0.3,
+      isNight: false,
+      campfireDistance: Number.POSITIVE_INFINITY,
+      obeliskDistance: 100,
+      active: true,
+      weather: "clear",
+      underwater: false,
+      torchHeld: false,
+      hpRatio: 1.0,
+      dt: 0.1,
+    });
+    expect(syncLoopSpy).toHaveBeenCalledWith(
+      "amb-rain-storm",
+      expect.objectContaining({ active: false, gain: 0 }),
+    );
+    expect(syncLoopSpy).toHaveBeenCalledWith(
+      "amb-underwater",
+      expect.objectContaining({ active: false, gain: 0 }),
+    );
+    expect(playClipSpy).not.toHaveBeenCalledWith("water-submerge", expect.anything());
+
+    // 2. Rainstorm activates amb-rain-storm and schedules sparse sfx-thunder-roll as dt accumulates
+    syncLoopSpy.mockClear();
+    playClipSpy.mockClear();
+    audio.syncEnvironmentLoops({
+      beachWeight: 0.7,
+      jungleWeight: 0.3,
+      isNight: false,
+      campfireDistance: Number.POSITIVE_INFINITY,
+      obeliskDistance: 100,
+      active: true,
+      weather: "rain",
+      underwater: false,
+      torchHeld: true,
+      hpRatio: 0.2,
+      dt: 7.0,
+    });
+
+    expect(syncLoopSpy).toHaveBeenCalledWith(
+      "amb-rain-storm",
+      expect.objectContaining({ active: true, lowpassHz: 20000 }),
+    );
+    expect(syncLoopSpy).toHaveBeenCalledWith(
+      "loop-torch-flame",
+      expect.objectContaining({ active: true }),
+    );
+    expect(syncLoopSpy).toHaveBeenCalledWith(
+      "loop-heartbeat",
+      expect.objectContaining({ active: true }),
+    );
+    // Torch equip transition played torch-ignite, and 7s > 6s initial thunder delay played sfx-thunder-roll
+    expect(playClipSpy).toHaveBeenCalledWith("torch-ignite", expect.anything());
+    expect(playClipSpy).toHaveBeenCalledWith("sfx-thunder-roll", expect.anything());
+
+    // 3. Lower HP further (0.05) scales heartbeat gain and playbackRate up
+    syncLoopSpy.mockClear();
+    audio.syncEnvironmentLoops({
+      beachWeight: 0.7,
+      jungleWeight: 0.3,
+      isNight: false,
+      campfireDistance: Number.POSITIVE_INFINITY,
+      obeliskDistance: 100,
+      active: true,
+      weather: "rain",
+      underwater: false,
+      torchHeld: true,
+      hpRatio: 0.05,
+      dt: 0.1,
+    });
+    const heartbeatCall = syncLoopSpy.mock.calls.find((call) => call[0] === "loop-heartbeat");
+    expect(heartbeatCall).toBeDefined();
+    const hbOpts = heartbeatCall?.[1] as { gain: number; playbackRate: number };
+    expect(hbOpts.gain).toBeGreaterThan(0.45);
+    expect(hbOpts.playbackRate).toBeGreaterThan(1.18);
+
+    // 4. Dive underwater -> plays water-submerge, activates amb-underwater, muffles surface loops to 550 Hz,
+    // ducks music bus, ramps shared master LPF to 550 Hz, and extinguishes torch loop
+    syncLoopSpy.mockClear();
+    playClipSpy.mockClear();
+    setBusVolumesSpy.mockClear();
+    mockCtx.currentTime += 1.0;
+    audio.syncEnvironmentLoops({
+      beachWeight: 0.7,
+      jungleWeight: 0.3,
+      isNight: false,
+      campfireDistance: 4,
+      obeliskDistance: 12,
+      active: true,
+      weather: "rain",
+      underwater: true,
+      torchHeld: true,
+      hpRatio: 0.8,
+      dt: 0.1,
+    });
+    expect(playClipSpy).toHaveBeenCalledWith(
+      "water-submerge",
+      expect.objectContaining({ rate: 1 }),
+    );
+    expect(syncLoopSpy).toHaveBeenCalledWith(
+      "amb-underwater",
+      expect.objectContaining({ active: true, gain: 0.58 }),
+    );
+    expect(syncLoopSpy).toHaveBeenCalledWith(
+      "amb-beach-waves",
+      expect.objectContaining({ active: true, lowpassHz: 550 }),
+    );
+    expect(syncLoopSpy).toHaveBeenCalledWith(
+      "amb-rain-storm",
+      expect.objectContaining({ active: true, lowpassHz: 550 }),
+    );
+    expect(syncLoopSpy).toHaveBeenCalledWith(
+      "loop-torch-flame",
+      expect.objectContaining({ active: false, gain: 0 }),
+    );
+    expect(syncLoopSpy).toHaveBeenCalledWith(
+      "loop-heartbeat",
+      expect.objectContaining({ active: false, gain: 0 }),
+    );
+    expect(setBusVolumesSpy).toHaveBeenCalledWith(expect.objectContaining({ music: 0.24 }));
+    // Master underwater filter ramped to 550 Hz
+    const masterFilter = mockCtx.filters[0];
+    expect(masterFilter?.frequency.linearRampToValueAtTime).toHaveBeenCalledWith(
+      550,
+      expect.any(Number),
+    );
+
+    // 5. Resurface -> plays water-submerge (rate 1.14), restores 22000 Hz master LPF and music volume
+    playClipSpy.mockClear();
+    setBusVolumesSpy.mockClear();
+    mockCtx.currentTime += 1.0;
+    audio.syncEnvironmentLoops({
+      beachWeight: 0.7,
+      jungleWeight: 0.3,
+      isNight: false,
+      campfireDistance: 4,
+      obeliskDistance: 12,
+      active: true,
+      weather: "clear",
+      underwater: false,
+      torchHeld: false,
+      hpRatio: 0.8,
+      dt: 0.1,
+    });
+    expect(playClipSpy).toHaveBeenCalledWith(
+      "water-submerge",
+      expect.objectContaining({ rate: 1.14 }),
+    );
+    expect(setBusVolumesSpy).toHaveBeenCalledWith(expect.objectContaining({ music: 0.42 }));
+    expect(masterFilter?.frequency.linearRampToValueAtTime).toHaveBeenCalledWith(
+      22000,
+      expect.any(Number),
+    );
+
+    audio.dispose();
+    expect(masterFilter?.disconnect).toHaveBeenCalled();
+    expect(mockCtx.close).not.toHaveBeenCalled();
+  });
+
   it("gracefully falls back to procedural Web Audio when SoundBank buffers are not loaded yet", () => {
     const mockCtx = createMockAudioContext("running");
     const audio = new ArkAudioEngine(() => mockCtx as unknown as AudioContext, {
@@ -371,66 +621,24 @@ describe("ArkAudioEngine", () => {
     });
     audio.unlock();
 
-    const speciesList: readonly DinoSpeciesId[] = [
-      "dodo",
-      "parasaur",
-      "dilophosaur",
-      "trike",
-      "raptor",
-      "trex",
-    ];
-    const events: SimEvent[] = [
-      { type: "harvest-hit", kind: "palm-tree", depleted: true },
-      { type: "harvest-hit", kind: "boulder", depleted: false },
-      { type: "harvest-hit", kind: "berry-bush", depleted: false },
-      { type: "carcass-harvest", species: "dodo", depleted: false },
-      { type: "punch-bruise" },
-      { type: "weapon-swing", tool: "wooden-spear" },
-      { type: "weapon-swing", tool: "bola" },
-      { type: "projectile-fire", kind: "spear" },
-      { type: "projectile-fire", kind: "stone" },
-      { type: "projectile-fire", kind: "tranq-arrow" },
-      { type: "projectile-fire", kind: "venom" },
-      { type: "projectile-fire", kind: "bola" },
-      { type: "dino-hit", species: "trex", torporHit: false },
-      { type: "dino-hit", species: "parasaur", torporHit: true },
-      { type: "dino-ko", species: "trex" },
-      { type: "dino-feed", narcotic: false },
-      { type: "dino-feed", narcotic: true },
-      { type: "dino-tamed", species: "trex" },
-      { type: "dino-mount", mounted: true, species: "parasaur" },
-      { type: "dino-mount", mounted: false, species: "parasaur" },
-      { type: "dino-died", species: "raptor", tamed: true, name: "Swift" },
-      { type: "dino-died", species: "dodo", tamed: false, name: "Dodo" },
-      { type: "bola-trap", species: "raptor" },
-      { type: "boss-summon", name: "Alpha Rex" },
-      { type: "boss-defeated", name: "Alpha Rex" },
-      { type: "player-hurt", venom: true },
-      { type: "player-hurt", venom: false },
-      { type: "fall-damage", amount: 12 },
-      { type: "player-death" },
-      { type: "drink-water" },
-      { type: "eat-food" },
-      { type: "craft-item", recipe: "stone-pick" },
-      { type: "place-structure", kind: "campfire" },
-      { type: "place-structure", kind: "thatch-hut" },
-      { type: "level-up", level: 2 },
-      { type: "whistle", order: "follow" },
-      { type: "whistle", order: "stay" },
-      { type: "beacon-descend", tier: "gold" },
-      { type: "beacon-loot" },
-      { type: "ascension" },
-      { type: "footstep", surface: "sand", mounted: false },
-      { type: "footstep", surface: "dirt", mounted: false },
-      { type: "footstep", surface: "water", mounted: false },
-      { type: "footstep", surface: "dirt", mounted: true },
-      ...speciesList.map((species): SimEvent => ({ type: "dino-roar", species, intense: true })),
-    ];
-
-    audio.handleEvents(events);
+    audio.handleEvents(createAllEvents());
     audio.playUiMove();
     audio.playUiConfirm();
     audio.playUiBack();
+
+    // Procedural thunder fallback during rain
+    audio.syncEnvironmentLoops({
+      beachWeight: 0.5,
+      jungleWeight: 0.5,
+      isNight: false,
+      campfireDistance: Number.POSITIVE_INFINITY,
+      obeliskDistance: 100,
+      active: true,
+      weather: "rain",
+      underwater: false,
+      torchHeld: true,
+      dt: 7.0,
+    });
 
     expect(mockCtx.createOscillator).toHaveBeenCalled();
     expect(mockCtx.createBufferSource).toHaveBeenCalled();
@@ -446,7 +654,7 @@ describe("ArkAudioEngine", () => {
     expect(mockCtx.close).not.toHaveBeenCalled();
   });
 
-  it("transitions across all adaptive music modes and pumps procedural fallback lookahead steps", () => {
+  it("transitions across all adaptive music modes including boss and pumps procedural fallback lookahead steps", () => {
     const mockCtx = createMockAudioContext("running");
     const audio = new ArkAudioEngine(() => mockCtx as unknown as AudioContext, {
       loader: () => Promise.resolve(null),
@@ -461,27 +669,31 @@ describe("ArkAudioEngine", () => {
 
     expect(audio.getMusicMode()).toBe("off");
 
-    audio.setMusicState(true, "day", false, false, true);
+    audio.setMusicState(true, "day", false, false, true, false);
     expect(audio.getMusicMode()).toBe("title");
     pumpTime(8);
 
-    audio.setMusicState(true, "day", false, false);
+    audio.setMusicState(true, "day", false, false, false, false);
     expect(audio.getMusicMode()).toBe("explore");
     pumpTime(12);
 
-    audio.setMusicState(true, "night", false, false);
+    audio.setMusicState(true, "night", false, false, false, false);
     expect(audio.getMusicMode()).toBe("night");
     pumpTime(16);
 
-    audio.setMusicState(true, "day", false, true);
+    audio.setMusicState(true, "day", false, true, false, false);
     expect(audio.getMusicMode()).toBe("obelisk");
     pumpTime(16);
 
-    audio.setMusicState(true, "day", true, true);
+    audio.setMusicState(true, "day", true, true, false, false);
     expect(audio.getMusicMode()).toBe("combat");
     pumpTime(12);
 
-    expect(mockCtx.createOscillator.mock.calls.length).toBeGreaterThan(8);
+    audio.setMusicState(true, "day", true, true, false, true);
+    expect(audio.getMusicMode()).toBe("boss");
+    pumpTime(12);
+
+    expect(mockCtx.createOscillator.mock.calls.length).toBeGreaterThan(12);
 
     audio.setMuted(true);
     expect(audio.isMuted()).toBe(true);
@@ -589,7 +801,7 @@ describe("ArkAudioEngine", () => {
     audio.dispose(); // idempotent dispose
   });
 
-  it("epsilon-gates syncEnvironmentLoops() on steady ticks and force-applies on >= 0.008 delta, exact 0 silence, mute toggle, and context resume", async () => {
+  it("epsilon-gates syncEnvironmentLoops() across all 9 loops on steady ticks and force-applies on >= 0.008 delta, exact 0 silence, mute toggle, and context resume", async () => {
     const mockCtx = createMockAudioContext("running");
     const decodedByUrl = new Map<string, AudioBuffer>();
     const loader = vi.fn((url: string) => {
@@ -603,8 +815,8 @@ describe("ArkAudioEngine", () => {
 
     const audio = new ArkAudioEngine(() => mockCtx as unknown as AudioContext, { loader });
     audio.unlock();
-    await flushMicrotasks(24);
-    expect(audio.getLoadedClipCount()).toBe(49);
+    await flushMicrotasks(48);
+    expect(audio.getLoadedClipCount()).toBe(72);
 
     const soundBank = (
       audio as unknown as { soundBank: { syncLoop: (...args: unknown[]) => boolean } }
@@ -622,7 +834,7 @@ describe("ArkAudioEngine", () => {
       return total;
     };
 
-    // Initial environment sync starts active loops (beach, jungleDay, campfire, obelisk) and records inactive jungleNight
+    // Initial environment sync initializes all 9 loops
     const baseEnv = {
       beachWeight: 0.6,
       jungleWeight: 0.4,
@@ -632,7 +844,7 @@ describe("ArkAudioEngine", () => {
       active: true,
     };
     audio.syncEnvironmentLoops(baseEnv);
-    expect(syncLoopSpy).toHaveBeenCalledTimes(5);
+    expect(syncLoopSpy).toHaveBeenCalledTimes(9);
     const rampsAfterInit = countTotalRamps();
     expect(rampsAfterInit).toBeGreaterThan(0);
 
@@ -666,7 +878,6 @@ describe("ArkAudioEngine", () => {
     expect(countTotalRamps()).toBeGreaterThan(rampsAfterInit);
 
     // 4. Exact 0 silence transition MUST force-apply even when previous gain was < 0.008!
-    // Campfire at dist=13.3m -> prox=0.05 -> gain = 0.001625 (< 0.008), then dist=Infinity -> gain = 0
     audio.syncEnvironmentLoops({
       ...baseEnv,
       beachWeight: 0.65,
@@ -693,13 +904,13 @@ describe("ArkAudioEngine", () => {
     });
     expect(syncLoopSpy).not.toHaveBeenCalled();
 
-    // 5. Mute toggle resets cache -> stops all loops on mute, restores active loops on unmute
+    // 5. Mute toggle resets cache -> stops all 9 loops on mute, restores active loops on unmute
     syncLoopSpy.mockClear();
     audio.setMuted(true);
-    expect(syncLoopSpy).toHaveBeenCalledTimes(5);
+    expect(syncLoopSpy).toHaveBeenCalledTimes(9);
     syncLoopSpy.mockClear();
     audio.setMuted(false);
-    expect(syncLoopSpy).toHaveBeenCalledTimes(5);
+    expect(syncLoopSpy).toHaveBeenCalledTimes(9);
 
     // 6. Context suspended -> resume resets cache and re-applies loops immediately on running
     syncLoopSpy.mockClear();
@@ -713,7 +924,7 @@ describe("ArkAudioEngine", () => {
     audio.unlock();
     await flushMicrotasks(8);
     expect(mockCtx.state).toBe("running");
-    expect(syncLoopSpy).toHaveBeenCalledTimes(5);
+    expect(syncLoopSpy).toHaveBeenCalledTimes(9);
 
     // Steady after resume skips again
     syncLoopSpy.mockClear();
@@ -725,5 +936,113 @@ describe("ArkAudioEngine", () => {
     expect(syncLoopSpy).not.toHaveBeenCalled();
 
     audio.dispose();
+  });
+
+  it("applies runtime mix balance gains (whistle-attack 0.58, spear-break & harvest-carcass 1.18) and deduplicates pre-decode procedural torch-ignite & water-submerge triggers", async () => {
+    // 1. Verify SoundBank runtime playback gains
+    const bankCtx = createMockAudioContext("running");
+    const loader = vi.fn(() => Promise.resolve(createFakeAudioBuffer(0.6)));
+    const bankAudio = new ArkAudioEngine(() => bankCtx as unknown as AudioContext, { loader });
+    bankAudio.unlock();
+    await flushMicrotasks(48);
+
+    const soundBank = (
+      bankAudio as unknown as {
+        soundBank: { playClip: (...args: unknown[]) => boolean };
+      }
+    ).soundBank;
+    const playClipSpy = vi.spyOn(soundBank, "playClip");
+
+    bankAudio.playWhistle("attack-target");
+    expect(playClipSpy).toHaveBeenCalledWith(
+      "whistle-attack",
+      expect.objectContaining({ gain: 0.58 }),
+    );
+
+    bankCtx.currentTime += 0.5;
+    bankAudio.playHarvest("carcass");
+    expect(playClipSpy).toHaveBeenCalledWith(
+      "harvest-carcass",
+      expect.objectContaining({ gain: 1.18 }),
+    );
+
+    bankCtx.currentTime += 0.5;
+    bankAudio.handleEvent({ type: "spear-break" });
+    expect(playClipSpy).toHaveBeenCalledWith(
+      "spear-break",
+      expect.objectContaining({ gain: 1.18 }),
+    );
+    bankAudio.dispose();
+
+    // 2. Verify procedural fallback deduplicates same-tick event + env edge triggers
+    const fbCtx = createMockAudioContext("running");
+    const fbAudio = new ArkAudioEngine(() => fbCtx as unknown as AudioContext, {
+      loader: () => Promise.resolve(null),
+    });
+    fbAudio.unlock();
+
+    // Prime initial environment state (surfaced, torch off)
+    fbAudio.syncEnvironmentLoops({
+      beachWeight: 1,
+      jungleWeight: 0,
+      isNight: false,
+      campfireDistance: Number.POSITIVE_INFINITY,
+      obeliskDistance: 100,
+      active: true,
+      underwater: false,
+      torchHeld: false,
+      dt: 0.016,
+    });
+
+    // Same-tick torch-ignite event + env torchHeld edge -> only 1 procedural burst!
+    const burstsBeforeTorch = fbCtx.bufferSources.length;
+    fbAudio.handleEvent({ type: "torch-ignite" });
+    fbAudio.syncEnvironmentLoops({
+      beachWeight: 1,
+      jungleWeight: 0,
+      isNight: false,
+      campfireDistance: Number.POSITIVE_INFINITY,
+      obeliskDistance: 100,
+      active: true,
+      underwater: false,
+      torchHeld: true,
+      dt: 0.016,
+    });
+    expect(fbCtx.bufferSources.length).toBe(burstsBeforeTorch + 1);
+
+    // Same-tick water-submerge event + env underwater edge -> only 1 procedural burst!
+    fbCtx.currentTime += 0.5;
+    const burstsBeforeDive = fbCtx.bufferSources.length;
+    fbAudio.handleEvent({ type: "water-submerge", submerged: true });
+    fbAudio.syncEnvironmentLoops({
+      beachWeight: 1,
+      jungleWeight: 0,
+      isNight: false,
+      campfireDistance: Number.POSITIVE_INFINITY,
+      obeliskDistance: 100,
+      active: true,
+      underwater: true,
+      torchHeld: true,
+      dt: 0.016,
+    });
+    expect(fbCtx.bufferSources.length).toBe(burstsBeforeDive + 1);
+
+    // Later resurface after >= 0.25s still triggers cleanly
+    fbCtx.currentTime += 0.5;
+    const burstsBeforeSurface = fbCtx.bufferSources.length;
+    fbAudio.syncEnvironmentLoops({
+      beachWeight: 1,
+      jungleWeight: 0,
+      isNight: false,
+      campfireDistance: Number.POSITIVE_INFINITY,
+      obeliskDistance: 100,
+      active: true,
+      underwater: false,
+      torchHeld: false,
+      dt: 0.016,
+    });
+    expect(fbCtx.bufferSources.length).toBe(burstsBeforeSurface + 1);
+
+    fbAudio.dispose();
   });
 });

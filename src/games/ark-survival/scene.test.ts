@@ -14,7 +14,7 @@ import {
 } from "../../shared/input.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import type { StorageLike } from "../../shared/storage.ts";
-import { GAME_ID } from "./constants.ts";
+import { GAME_ID, WATER_Y } from "./constants.ts";
 import { mountArkSurvival } from "./index.ts";
 import { ARK_MODEL_IDS } from "./modelCatalog.ts";
 import { ArkSceneController } from "./sceneController.ts";
@@ -1459,7 +1459,7 @@ describe("mountArkSurvival headless NullEngine integration", () => {
 
     const ptsBefore = controller.sim.getSnapshot().player.statPoints;
     const staminaMaxBefore = controller.sim.getSnapshot().player.maxStamina;
-    const weightMaxBefore = controller.sim.getSnapshot().player.maxWeight;
+    const oxygenMaxBefore = controller.sim.getSnapshot().player.maxOxygen;
     expect(ptsBefore).toBeGreaterThanOrEqual(2);
 
     const snapSpy = vi.spyOn(controller.sim, "getSnapshot");
@@ -1473,10 +1473,10 @@ describe("mountArkSurvival headless NullEngine integration", () => {
     // Allocate stamina via triggerLeft (LT / E)
     inputCtrl.setJustPressed({ triggerLeft: true });
     controller.update(1 / 60);
-    // Cycle focus 1 (stamina) -> 2 (weight) via actionTertiary
+    // Cycle focus 1 (stamina) -> 2 (oxygen) via actionTertiary
     inputCtrl.setJustPressed({ actionTertiary: true });
     controller.update(1 / 60);
-    // Allocate weight via actionSecondary (X / R) while on craft tab
+    // Allocate oxygen via actionSecondary (X / R) while on craft tab
     inputCtrl.setJustPressed({ actionSecondary: true });
     controller.update(1 / 60);
     inputCtrl.setJustPressed({});
@@ -1488,9 +1488,9 @@ describe("mountArkSurvival headless NullEngine integration", () => {
     const afterAlloc = controller.sim.getSnapshot().player;
     expect(afterAlloc.statPoints).toBe(ptsBefore - 2);
     expect(afterAlloc.maxStamina).toBeGreaterThan(staminaMaxBefore);
-    expect(afterAlloc.maxWeight).toBeGreaterThan(weightMaxBefore);
+    expect(afterAlloc.maxOxygen).toBeGreaterThan(oxygenMaxBefore);
 
-    // Focused attribute button in HUD reflects index 2 (weight) while stat points remain
+    // Focused attribute button in HUD reflects index 2 (oxygen) while stat points remain
     const statBtns = rawContainer.findAll((el) => el.dataset["statKey"] !== undefined);
     if (afterAlloc.statPoints > 0 && statBtns.length >= 3) {
       expect(statBtns[2]?.dataset["focused"]).toBe("true");
@@ -1498,6 +1498,484 @@ describe("mountArkSurvival headless NullEngine integration", () => {
 
     // Clean disposal detaches SceneInstrumentation & observers without throwing
     controller.dispose();
+    controller.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("frames title camera cleanly past palms, resyncs dino variant lights on night fire toggle, wires ADS bow draw, hit feedback, boss music, crouch, underwater, flight, whistle wheel, and container transfer with 1 snapshot/frame", () => {
+    const { doc, container } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const canvas = doc.createElement("canvas") as unknown as HTMLCanvasElement;
+
+    const controller = new ArkSceneController({
+      scene,
+      canvas,
+      container,
+      context: {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      fittedWidth: 1280,
+      fittedHeight: 720,
+      storage: createMemoryStorage(),
+      startInMenu: true,
+    });
+
+    const actions = debug.getActive()?.actions;
+    expect(actions).toBeDefined();
+
+    // 1. P1 Fix V3: Title camera sits inside the palm-free South Beach corridor (x ≈ 3.6, z ≈ -69.5)
+    const titleCam = debug.getState()?.["camera"] as { x: number; y: number; z: number };
+    expect(titleCam.x).toBeCloseTo(3.6, 1);
+    expect(titleCam.z).toBeCloseTo(-69.5, 1);
+    expect(titleCam.y).toBeGreaterThanOrEqual(4.2);
+
+    // Start playing & clear 2-frame guard
+    actions?.["startGame"]?.();
+    actions?.["grantStarterKit"]?.();
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+
+    // 2. P1 Fix V1: Switching to night with lit campfire advances pointLightToggleGeneration & resyncs variant dino lights
+    const resyncSpy = vi.spyOn(controller.entities3d, "resyncVariantLights");
+    actions?.["setupNightCampScene"]?.();
+    controller.update(1 / 60);
+    expect(resyncSpy).toHaveBeenCalled();
+    resyncSpy.mockRestore();
+
+    // 3. Bow ADS draw triggers audio.playBowDraw() and ramps aimDrawProgress into entities3d.sync()
+    const bowDrawSpy = vi.spyOn(controller.audio, "playBowDraw");
+    const entitiesSyncSpy = vi.spyOn(controller.entities3d, "sync");
+    actions?.["selectSlot"]?.(3); // Tranq Bow
+    inputCtrl.setHeld({ triggerLeft: true });
+    for (let i = 0; i < 6; i += 1) {
+      controller.update(1 / 60);
+    }
+    expect(bowDrawSpy).toHaveBeenCalledTimes(1);
+    const lastDrawArg = entitiesSyncSpy.mock.calls[entitiesSyncSpy.mock.calls.length - 1]?.[3];
+    expect(Number(lastDrawArg)).toBeGreaterThan(0.15);
+    inputCtrl.setHeld({});
+    for (let i = 0; i < 12; i += 1) {
+      controller.update(1 / 60);
+    }
+    bowDrawSpy.mockRestore();
+    entitiesSyncSpy.mockRestore();
+
+    // 4. Crouch toggle lowers 1P eye height smoothly on dry land
+    controller.sim.setPlayerPose(0, null, -64, 0, 0);
+    controller.update(1 / 60);
+    const standingCamY = controller.getCamera().y;
+    inputCtrl.setJustPressed({ actionSecondary: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    for (let i = 0; i < 12; i += 1) {
+      controller.update(1 / 60);
+    }
+    expect((debug.getState()?.["player"] as { crouching: boolean }).crouching).toBe(true);
+    expect(controller.getCamera().y).toBeLessThan(standingCamY - 0.25);
+
+    // 5. Underwater setup + weather/underwater/torch/hpRatio audio loop wiring + diving without popping Implant
+    const syncEnvSpy = vi.spyOn(controller.audio, "syncEnvironmentLoops");
+    actions?.["setupUnderwaterScene"]?.();
+    actions?.["setWeather"]?.("rain");
+    controller.update(1 / 60);
+    const underwaterState = debug.getState();
+    expect((underwaterState?.["player"] as { underwater: boolean }).underwater).toBe(true);
+    expect(underwaterState?.["underwaterVisual"]).toBe(true);
+    const envCall = syncEnvSpy.mock.calls[syncEnvSpy.mock.calls.length - 1]?.[0];
+    expect(envCall?.weather).toBe("rain");
+    expect(envCall?.underwater).toBe(true);
+    expect(typeof envCall?.hpRatio).toBe("number");
+    expect(typeof envCall?.dt).toBe("number");
+    syncEnvSpy.mockRestore();
+
+    // Holding cancel while underwater dives instead of opening Implant!
+    inputCtrl.setHeld({ cancel: true });
+    inputCtrl.setJustPressed({ cancel: true });
+    controller.update(1 / 60);
+    inputCtrl.setHeld({});
+    inputCtrl.setJustPressed({});
+    expect(debug.getState()?.["activeOverlay"]).toBe("none");
+
+    // 6. Whistle Radial Wheel hold >= 0.28s opens overlay, stick/D-Pad selects sector, release/confirm executes!
+    actions?.["setUnderwater"]?.(false);
+    controller.update(1 / 60);
+    inputCtrl.setHeld({ dpadDown: true });
+    for (let i = 0; i < 20; i += 1) {
+      controller.update(1 / 60);
+    }
+    expect(debug.getState()?.["activeOverlay"]).toBe("whistle-wheel");
+    // Clear 2-frame transition guard then cycle selection and release to execute
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({ dpadRight: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    inputCtrl.setHeld({});
+    controller.update(1 / 60);
+    expect(debug.getState()?.["activeOverlay"]).toBe("none");
+
+    // Also test toggleWhistleWheel & cancel close
+    expect(actions?.["toggleWhistleWheel"]?.()).toBe(true);
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({ cancel: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    expect(debug.getState()?.["activeOverlay"]).toBe("none");
+
+    // 7. 3-Column Container Transfer & Explorer Note + strictly 1 getSnapshot() per frame
+    actions?.["setupContainerScene"]?.();
+    expect(debug.getState()?.["activeOverlay"]).toBe("implant");
+    expect(debug.getState()?.["implantTab"]).toBe("container");
+    expect(debug.getState()?.["activeContainerId"]).not.toBeNull();
+    expect(Number(debug.getState()?.["discoveredNotes"])).toBeGreaterThanOrEqual(1);
+
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+    const snapSpy = vi.spyOn(controller.sim, "getSnapshot");
+    inputCtrl.setJustPressed({ confirm: true }); // Transfer 1 item player -> container
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({ bumperRight: true }); // Switch column -> container
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({ actionSecondary: true }); // Bulk transfer back container -> player
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({ cancel: true }); // Close container + implant
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    expect(snapSpy).toHaveBeenCalledTimes(4);
+    snapSpy.mockRestore();
+    expect(debug.getState()?.["activeOverlay"]).toBe("none");
+
+    // 8. Pteranodon Flight + Barrel Roll + Hit Feedback + Boss Music + Extended Debug Actions
+    const pteraId = actions?.["setupFlightScene"]?.();
+    expect(typeof pteraId).toBe("string");
+    expect(debug.getState()?.["mountedDinoId"]).toBe(pteraId);
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({ bumperRight: true }); // Special Barrel Roll
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+
+    const hitSpy = vi.spyOn(controller.hud, "triggerHitFeedback");
+    const musicSpy = vi.spyOn(controller.audio, "setMusicState");
+    actions?.["summonBoss"]?.();
+    const drainSpy = vi.spyOn(controller.sim, "drainEvents").mockReturnValueOnce([
+      {
+        type: "dino-hit",
+        species: "trex",
+        torporHit: false,
+        amount: 42,
+        worldX: 0,
+        worldY: 4,
+        worldZ: -30,
+      },
+      { type: "spear-break" },
+      { type: "explorer-note", noteId: "note-helena-beach", title: "Helena's Beach Journal" },
+      { type: "water-submerge", submerged: true },
+      { type: "stego-plate-swap", mode: "heavy" },
+    ]);
+    controller.update(1 / 60);
+    drainSpy.mockRestore();
+    expect(hitSpy).toHaveBeenCalledTimes(1);
+    expect(hitSpy.mock.calls[0]?.[0]).toBe(42);
+    expect(musicSpy).toHaveBeenCalled();
+    expect(musicSpy.mock.calls[musicSpy.mock.calls.length - 1]?.[5]).toBe(true);
+    hitSpy.mockRestore();
+    musicSpy.mockRestore();
+
+    // Extended debug helpers (spawnSpecies, giveMetalKit, collectExplorerNote, discoverExplorerNote, openWhistleWheel, closeWhistleWheel, openContainer, setupWhistleWheelScene, allocateDinoStat)
+    const stegoId = String(actions?.["spawnSpecies"]?.("stego", 4, -56, false, true));
+    expect(stegoId.length).toBeGreaterThan(0);
+    expect(actions?.["allocateDinoStat"]?.(stegoId, "invalid")).toBe(false);
+    expect(typeof actions?.["allocateDinoStat"]?.(stegoId, "health")).toBe("boolean");
+    actions?.["giveMetalKit"]?.();
+    expect(typeof actions?.["collectExplorerNote"]?.("note-rockwell-narcotic")).toBe("boolean");
+    expect(typeof actions?.["discoverExplorerNote"]?.("note-meiyin-raptors")).toBe("boolean");
+    expect(typeof debug.getState()?.["hasShadowGenerator"]).toBe("boolean");
+    expect(typeof debug.getState()?.["activeAnimations"]).toBe("number");
+
+    // Whistle wheel stick navigation, up/left navigation, setupWhistleWheelScene, open/close actions
+    actions?.["setupWhistleWheelScene"]?.();
+    expect(debug.getState()?.["activeOverlay"]).toBe("whistle-wheel");
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+    inputCtrl.setAxes({ moveX: 0.9, moveY: 0.1 });
+    controller.update(1 / 60);
+    inputCtrl.setAxes({});
+    inputCtrl.setJustPressed({ dpadLeft: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({ confirm: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    expect(debug.getState()?.["activeOverlay"]).toBe("none");
+    actions?.["openWhistleWheel"]?.();
+    expect(debug.getState()?.["activeOverlay"]).toBe("whistle-wheel");
+    actions?.["closeWhistleWheel"]?.();
+    expect(debug.getState()?.["activeOverlay"]).toBe("none");
+
+    // Campfire container row up/down, power toggle (actionTertiary), column switch left/right, dino container stat level
+    const campfire = controller.sim.getSnapshot().structures.find((s) => s.kind === "campfire");
+    if (campfire) {
+      expect(actions?.["openContainer"]?.(campfire.id)).toBe(true);
+      controller.update(1 / 60);
+      controller.update(1 / 60);
+      inputCtrl.setJustPressed({ down: true });
+      controller.update(1 / 60);
+      inputCtrl.setJustPressed({ up: true });
+      controller.update(1 / 60);
+      inputCtrl.setJustPressed({ actionTertiary: true }); // toggle campfire lit
+      controller.update(1 / 60);
+      inputCtrl.setJustPressed({ bumperRight: true });
+      controller.update(1 / 60);
+      inputCtrl.setJustPressed({ bumperLeft: true });
+      controller.update(1 / 60);
+      inputCtrl.setJustPressed({ cancel: true });
+      controller.update(1 / 60);
+      inputCtrl.setJustPressed({});
+    }
+    expect(actions?.["openContainer"]?.(stegoId)).toBe(true);
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({ actionTertiary: true }); // dino stat allocation attempt
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({ cancel: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+
+    // Modular foundation tier cycle via dpadUp while placing
+    controller.sim.craftRecipe("foundation");
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({ dpadUp: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    controller.sim.cancelPlacement();
+
+    // Quick single-frame dpadDown tap triggers quick whistle without opening wheel
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({ dpadDown: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    expect(debug.getState()?.["activeOverlay"]).toBe("none");
+
+    controller.resize(1920, 1080);
+
+    controller.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("fixes Pteranodon sprint-without-dive, water-surface B dive, Xbox Tribe Dinos inventory access, and hit feedback filtering (P1-2, P1-4, P2-3, P1-U3)", () => {
+    const { doc, container } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const canvas = doc.createElement("canvas") as unknown as HTMLCanvasElement;
+
+    const controller = new ArkSceneController({
+      scene,
+      canvas,
+      container,
+      context: {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      fittedWidth: 1280,
+      fittedHeight: 720,
+      storage: createMemoryStorage(),
+      startInMenu: false,
+    });
+
+    const actions = debug.getActive()?.actions;
+    actions?.["grantStarterKit"]?.();
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+
+    // 1. P1-2: Flying Pteranodon sprint (LB / Shift) boosts speed WITHOUT diving/auto-landing,
+    //    while B (cancel) dives downward WITHOUT opening the Specimen Implant!
+    const pteraId = String(actions?.["setupFlightScene"]?.());
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+    // Take off with jumpHeld so mount.flying === true regardless of setupFlightScene ground clamp
+    inputCtrl.setHeld({ actionPrimary: true });
+    inputCtrl.setJustPressed({ actionPrimary: true });
+    for (let i = 0; i < 20; i += 1) {
+      controller.update(1 / 60);
+      inputCtrl.setJustPressed({});
+    }
+    inputCtrl.setHeld({});
+    const beforeSprintMount = controller.sim.getSnapshot().dinos.find((d) => d.id === pteraId);
+    expect(beforeSprintMount?.flying).toBe(true);
+    const yBeforeSprint = beforeSprintMount?.y ?? 0;
+    const zBeforeSprint = beforeSprintMount?.z ?? 0;
+
+    // Sprint forward with bumperLeft (LB / Shift) for 15 frames
+    inputCtrl.setAxes({ moveY: -1 });
+    inputCtrl.setHeld({ bumperLeft: true });
+    for (let i = 0; i < 15; i += 1) {
+      controller.update(1 / 60);
+    }
+    inputCtrl.setAxes({});
+    inputCtrl.setHeld({});
+    const afterSprintMount = controller.sim.getSnapshot().dinos.find((d) => d.id === pteraId);
+    expect(afterSprintMount?.flying).toBe(true);
+    expect(afterSprintMount?.z ?? 0).toBeGreaterThan(zBeforeSprint + 1.5);
+    // Must NOT plunge at -8 m/s (15 frames = 0.25s would lose ~2.0m if diveHeld collided with LB!)
+    expect(afterSprintMount?.y ?? 0).toBeGreaterThan(yBeforeSprint - 0.8);
+
+    // Pressing & holding cancel (B / C) while airborne dives cleanly WITHOUT opening Implant
+    const yBeforeDive = afterSprintMount?.y ?? 0;
+    inputCtrl.setHeld({ cancel: true });
+    inputCtrl.setJustPressed({ cancel: true });
+    for (let i = 0; i < 12; i += 1) {
+      controller.update(1 / 60);
+      inputCtrl.setJustPressed({});
+    }
+    inputCtrl.setHeld({});
+    expect(debug.getState()?.["activeOverlay"]).toBe("none");
+    const afterDiveMount = controller.sim.getSnapshot().dinos.find((d) => d.id === pteraId);
+    expect(afterDiveMount?.y ?? yBeforeDive).toBeLessThan(yBeforeDive - 0.5);
+
+    // 2. P1-4: Pressing B (cancel) while floating at the water surface (inWater && !underwater)
+    //    dives underwater instead of popping open the Specimen Implant menu!
+    controller.sim.dismountDino();
+    controller.sim.setPlayerPose(0, WATER_Y - 0.45, -88, 0, 0);
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+    const surfacePlayer = controller.sim.getSnapshot().player;
+    expect(surfacePlayer.inWater).toBe(true);
+    expect(surfacePlayer.underwater).toBe(false);
+
+    inputCtrl.setHeld({ cancel: true });
+    inputCtrl.setJustPressed({ cancel: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    for (let i = 0; i < 15; i += 1) {
+      controller.update(1 / 60);
+    }
+    inputCtrl.setHeld({});
+    expect(debug.getState()?.["activeOverlay"]).toBe("none");
+    expect(controller.sim.getSnapshot().player.y).toBeLessThan(surfacePlayer.y);
+
+    // 3. P2-3: Xbox Gamepad TRIBE DINOS tab opens selected dino's inventory & stat leveling via LT or Y
+    //    even when the survivor also has unspent statPoints, using strictly 1 getSnapshot() per frame!
+    controller.sim.setPlayerPose(0, null, -64, 0, 0);
+    for (const d of controller.sim.getSnapshot().dinos) {
+      if (!d.tamed && d.aiState !== "dead" && controller.sim.getSnapshot().player.statPoints < 2) {
+        controller.sim.tameDino(d.id);
+      }
+    }
+    expect(controller.sim.getSnapshot().player.statPoints).toBeGreaterThanOrEqual(1);
+    const firstTamed = controller.sim
+      .getSnapshot()
+      .dinos.find((d) => d.tamed && d.aiState !== "dead");
+    expect(firstTamed).toBeDefined();
+
+    actions?.["openImplant"]?.("dinos");
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+
+    const snapSpy = vi.spyOn(controller.sim, "getSnapshot");
+    inputCtrl.setJustPressed({ triggerLeft: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    expect(snapSpy).toHaveBeenCalledTimes(1);
+    expect(debug.getState()?.["activeOverlay"]).toBe("implant");
+    expect(debug.getState()?.["implantTab"]).toBe("container");
+    expect(debug.getState()?.["activeContainerId"]).toBe(firstTamed?.id);
+
+    // Also verify actionTertiary (Y) opens dino container from dinos tab cleanly
+    controller.sim.closeContainer();
+    actions?.["openImplant"]?.("dinos");
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+    snapSpy.mockClear();
+    inputCtrl.setJustPressed({ actionTertiary: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    expect(snapSpy).toHaveBeenCalledTimes(1);
+    expect(debug.getState()?.["implantTab"]).toBe("container");
+    expect(debug.getState()?.["activeContainerId"]).toBe(firstTamed?.id);
+    snapSpy.mockRestore();
+    controller.sim.closeContainer();
+    actions?.["closeImplant"]?.();
+
+    // 4. P1-U3: Hit feedback triggers on player combat/torpor hits, ignores distant wild AI fights,
+    //    and passes renderDt=0 on frozen syncs without prematurely decaying the hitmarker
+    const hitSpy = vi.spyOn(controller.hud, "triggerHitFeedback");
+    const hudUpdateSpy = vi.spyOn(controller.hud, "update");
+    const playerPos = controller.sim.getSnapshot().player;
+
+    // Distant wild AI fight (45m away, no player attack/swing) -> NO false hitmarker
+    const distantDrain = vi.spyOn(controller.sim, "drainEvents").mockReturnValueOnce([
+      {
+        type: "dino-hit",
+        species: "parasaur",
+        torporHit: false,
+        amount: 22,
+        worldX: playerPos.x + 45,
+        worldY: playerPos.y + 1,
+        worldZ: playerPos.z,
+      },
+    ]);
+    controller.update(1 / 60);
+    distantDrain.mockRestore();
+    expect(hitSpy).toHaveBeenCalledTimes(0);
+
+    // Player close melee / torpor hit -> triggers hitmarker cleanly
+    const playerHitDrain = vi.spyOn(controller.sim, "drainEvents").mockReturnValueOnce([
+      {
+        type: "dino-hit",
+        species: "stego",
+        torporHit: false,
+        amount: 34,
+        worldX: playerPos.x + 2,
+        worldY: playerPos.y + 1.2,
+        worldZ: playerPos.z + 2,
+      },
+      {
+        type: "dino-hit",
+        species: "parasaur",
+        torporHit: true,
+        amount: 10,
+        torporAmount: 48,
+        worldX: playerPos.x + 18,
+        worldY: playerPos.y + 1.2,
+        worldZ: playerPos.z + 18,
+      },
+    ]);
+    controller.update(1 / 60);
+    playerHitDrain.mockRestore();
+    expect(hitSpy).toHaveBeenCalledTimes(2);
+    expect(hitSpy.mock.calls[0]?.[0]).toBe(34);
+    expect(hitSpy.mock.calls[0]?.[1]).toBe(false);
+    expect(hitSpy.mock.calls[1]?.[0]).toBe(48);
+    expect(hitSpy.mock.calls[1]?.[1]).toBe(true);
+
+    // Frozen sync passes renderDt === 0 to hud.update (so hitmarker does not decay while frozen)
+    debug.invoke("freezeSim", true);
+    hudUpdateSpy.mockClear();
+    controller.update(1 / 60);
+    expect(hudUpdateSpy).toHaveBeenCalledTimes(1);
+    expect(hudUpdateSpy.mock.calls[0]?.[5]).toBe(0);
+    debug.invoke("freezeSim", false);
+
+    hitSpy.mockRestore();
+    hudUpdateSpy.mockRestore();
+
     controller.dispose();
     scene.dispose();
     engine.dispose();

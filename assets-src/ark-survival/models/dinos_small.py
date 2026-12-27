@@ -2,7 +2,7 @@
 
 Variants (via params["variant"]):
   - "dodo"        : Plump slate-teal feathered Dodo with hooked amber beak & orange webbed feet
-  - "dilophosaur" : Agile emerald-teal Dilophosaur with twin crimson head crests & flared neck frill
+  - "dilophosaur" : Agile emerald-teal Dilophosaur with articulated Dino_FrillL/R & FrillFlare anim
 """
 
 from __future__ import annotations
@@ -53,32 +53,78 @@ def make_material(
     return mat
 
 
-class PartBuilder:
-    """Multi-material bmesh builder for an articulated dinosaur sub-part."""
+def make_root_empty(bpy: Any, name: str = "Dino_Root") -> Any:
+    root = bpy.data.objects.new(name, None)
+    root.location = (0.0, 0.0, 0.0)
+    bpy.context.scene.collection.objects.link(root)
+    return root
 
-    def __init__(self, name: str, pivot: tuple[float, float, float]) -> None:
+
+def add_unified_rotation_action(
+    bpy: Any,
+    clip_name: str,
+    tracks: list[tuple[Any, list[tuple[int, tuple[float, float, float]]]]],
+    *,
+    fps: int = 24,
+) -> None:
+    bpy.context.scene.render.fps = fps
+    action = bpy.data.actions.new(name=clip_name)
+    for obj, keyframes in tracks:
+        if obj.animation_data is None:
+            obj.animation_data_create()
+        obj.animation_data.action = action
+        slot = None
+        if hasattr(action, "slots"):
+            slot = action.slots.new(id_type="OBJECT", name=obj.name)
+            obj.animation_data.action_slot = slot
+        for frame, euler in keyframes:
+            obj.rotation_euler = euler
+            obj.keyframe_insert(data_path="rotation_euler", frame=frame)
+        obj.rotation_euler = keyframes[0][1]
+        nla_track = obj.animation_data.nla_tracks.new()
+        nla_track.name = clip_name
+        strip = nla_track.strips.new(clip_name, int(keyframes[0][0]), action)
+        strip.name = clip_name
+        if slot is not None and hasattr(strip, "action_slot"):
+            strip.action_slot = slot
+        obj.animation_data.action = None
+
+
+class PartBuilder:
+    """Articulated dinosaur sub-part built as an Empty parent with welded single-material child meshes."""
+
+    def __init__(
+        self,
+        name: str,
+        pivot: tuple[float, float, float],
+        *,
+        parent: Any = None,
+        parent_pivot: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    ) -> None:
         self.name = name
         self.pivot = Vector(pivot)
-        self.bm = bmesh.new()
-        self.materials: list[Any] = []
-        self._mat_index: dict[str, int] = {}
+        self.parent = parent
+        self.parent_pivot = Vector(parent_pivot)
+        self._bms: dict[str, bmesh.types.BMesh] = {}
+        self._mats: dict[str, Any] = {}
+        self._order: list[str] = []
 
-    def _idx(self, mat: Any) -> int:
+    def _get_bm(self, mat: Any) -> bmesh.types.BMesh:
         key = mat.name
-        if key not in self._mat_index:
-            self._mat_index[key] = len(self.materials)
-            self.materials.append(mat)
-        return self._mat_index[key]
+        if key not in self._bms:
+            self._bms[key] = bmesh.new()
+            self._mats[key] = mat
+            self._order.append(key)
+        return self._bms[key]
 
     def _merge(self, tmp: bmesh.types.BMesh, mat: Any) -> None:
         bmesh.ops.recalc_face_normals(tmp, faces=tmp.faces)
-        mat_idx = self._idx(mat)
+        dst = self._get_bm(mat)
         tmp.verts.index_update()
-        vert_map = {v.index: self.bm.verts.new(v.co - self.pivot) for v in tmp.verts}
+        vert_map = {v.index: dst.verts.new(v.co - self.pivot) for v in tmp.verts}
         for f in tmp.faces:
             try:
-                nf = self.bm.faces.new([vert_map[v.index] for v in f.verts])
-                nf.material_index = mat_idx
+                dst.faces.new([vert_map[v.index] for v in f.verts])
             except ValueError:
                 pass
         tmp.free()
@@ -175,18 +221,32 @@ class PartBuilder:
         self._merge(tmp, mat)
 
     def finish(self, bpy: Any) -> Any:
-        mesh = bpy.data.meshes.new(self.name)
-        self.bm.to_mesh(mesh)
-        self.bm.free()
-        if len(mesh.polygons) > 0:
-            mesh.polygons.foreach_set("use_smooth", [False] * len(mesh.polygons))
-            mesh.update()
-        obj = bpy.data.objects.new(self.name, mesh)
-        obj.location = self.pivot.copy()
-        bpy.context.scene.collection.objects.link(obj)
-        for mat in self.materials:
-            obj.data.materials.append(mat)
-        return obj
+        pivot_obj = bpy.data.objects.new(self.name, None)
+        pivot_obj.location = self.pivot - self.parent_pivot
+        if self.parent is not None:
+            pivot_obj.parent = self.parent
+        bpy.context.scene.collection.objects.link(pivot_obj)
+
+        for idx, key in enumerate(self._order):
+            bm = self._bms[key]
+            mat = self._mats[key]
+            if len(bm.verts) > 0:
+                bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-4)
+                bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+            mesh_name = f"{self.name}_{idx}_{key}"
+            mesh = bpy.data.meshes.new(mesh_name)
+            bm.to_mesh(mesh)
+            bm.free()
+            if len(mesh.polygons) > 0:
+                mesh.polygons.foreach_set("use_smooth", [False] * len(mesh.polygons))
+                mesh.update()
+            child = bpy.data.objects.new(mesh_name, mesh)
+            child.location = (0.0, 0.0, 0.0)
+            child.parent = pivot_obj
+            bpy.context.scene.collection.objects.link(child)
+            child.data.materials.append(mat)
+        self._bms.clear()
+        return pivot_obj
 
 
 OCT_PROFILE = [
@@ -212,9 +272,9 @@ def build_dodo(bpy: Any) -> None:
     mat_feet = make_material(bpy, "DodoFeetOrange", "#E68630", roughness=0.64)
     mat_eye = make_material(bpy, "DodoEyeDark", "#1A1E24", roughness=0.18)
 
-    # --- Dino_Body ---
-    body = PartBuilder("Dino_Body", (0.0, 0.0, 0.44))
-    # Plump pear-shaped bird torso (chest at -Y, rump high at +Y)
+    root = make_root_empty(bpy)
+
+    body = PartBuilder("Dino_Body", (0.0, 0.0, 0.44), parent=root)
     body.add_loft(
         mat_body,
         [
@@ -226,11 +286,9 @@ def build_dodo(bpy: Any) -> None:
         ],
         OCT_PROFILE,
     )
-    # Soft cream belly & breast patch hugging underside
     body.add_blob(mat_belly, (0.0, -0.05, 0.34), (0.21, 0.25, 0.16), subdivisions=1)
     body.add_blob(mat_belly, (0.0, -0.22, 0.43), (0.15, 0.12, 0.14), subdivisions=1)
 
-    # Stubby flightless folded wings on flanks
     for sx in (-1.0, 1.0):
         body.add_box(
             mat_body,
@@ -238,7 +296,6 @@ def build_dodo(bpy: Any) -> None:
             (sx * 0.255, 0.03, 0.46),
             (-0.14, sx * 0.16, sx * -0.10),
         )
-        # Wing feather tips in cream accent
         body.add_box(
             mat_belly,
             (0.055, 0.12, 0.11),
@@ -247,17 +304,12 @@ def build_dodo(bpy: Any) -> None:
         )
     body.finish(bpy)
 
-    # --- Dino_Head (pivot at neck base) ---
-    head = PartBuilder("Dino_Head", (0.0, -0.22, 0.54))
-    # Thick S-curved neck
+    head = PartBuilder("Dino_Head", (0.0, -0.22, 0.54), parent=root)
     head.add_taper(mat_body, (0.0, -0.22, 0.52), (0.0, -0.29, 0.72), 0.125, 0.095, segments=8)
     head.add_taper(mat_belly, (0.0, -0.26, 0.52), (0.0, -0.32, 0.69), 0.09, 0.068, segments=7)
-    # Chunky rounded head
     head.add_blob(mat_body, (0.0, -0.32, 0.78), (0.125, 0.135, 0.125), subdivisions=1)
-    # Little head tuft feathers
     head.add_box(mat_belly, (0.04, 0.10, 0.05), (0.0, -0.26, 0.89), (0.45, 0.0, 0.0))
 
-    # Oversized iconic hooked yellow-amber Dodo beak pointing -Y
     head.add_taper(
         mat_beak,
         (0.0, -0.41, 0.78),
@@ -267,7 +319,6 @@ def build_dodo(bpy: Any) -> None:
         segments=7,
         scale_x=0.82,
     )
-    # Bulbous hooked tip curving downward
     head.add_taper(
         mat_beak,
         (0.0, -0.58, 0.75),
@@ -277,7 +328,6 @@ def build_dodo(bpy: Any) -> None:
         segments=7,
         scale_x=0.78,
     )
-    # Lower jaw mandible
     head.add_taper(
         mat_beak,
         (0.0, -0.41, 0.73),
@@ -287,14 +337,12 @@ def build_dodo(bpy: Any) -> None:
         segments=6,
         scale_x=0.80,
     )
-    # Prominent bright yellow eye rings + dark glossy pupils
     for sx in (-1.0, 1.0):
         head.add_blob(mat_beak, (sx * 0.112, -0.37, 0.81), (0.028, 0.034, 0.034), subdivisions=1)
         head.add_blob(mat_eye, (sx * 0.128, -0.38, 0.81), (0.018, 0.022, 0.022), subdivisions=1)
     head.finish(bpy)
 
-    # --- Dino_Tail (fluffy cream & slate plume tuft at rump) ---
-    tail = PartBuilder("Dino_Tail", (0.0, 0.34, 0.52))
+    tail = PartBuilder("Dino_Tail", (0.0, 0.34, 0.52), parent=root)
     tail.add_blob(mat_belly, (0.0, 0.40, 0.56), (0.11, 0.10, 0.11), subdivisions=1)
     for angle, dx, dz in ((-0.32, -0.05, 0.04), (0.0, 0.0, 0.07), (0.32, 0.05, 0.04)):
         tail.add_box(
@@ -305,16 +353,11 @@ def build_dodo(bpy: Any) -> None:
         )
     tail.finish(bpy)
 
-    # --- Dino_LegL / Dino_LegR (sturdy orange legs + webbed 3-toe feet flush on z=0) ---
     for name, sx in (("Dino_LegL", -1.0), ("Dino_LegR", 1.0)):
-        leg = PartBuilder(name, (sx * 0.12, 0.02, 0.28))
-        # Feathered upper drumstick
+        leg = PartBuilder(name, (sx * 0.12, 0.02, 0.28), parent=root)
         leg.add_taper(mat_body, (sx * 0.12, 0.02, 0.30), (sx * 0.12, 0.04, 0.19), 0.075, 0.048, segments=7)
-        # Orange lower shank
         leg.add_taper(mat_feet, (sx * 0.12, 0.04, 0.20), (sx * 0.12, 0.01, 0.03), 0.036, 0.032, segments=6)
-        # Flat sole pad flush at z=0
         leg.add_box(mat_feet, (0.11, 0.09, 0.032), (sx * 0.12, -0.01, 0.016))
-        # 3 forward toes + 1 rear spur resting flat on z=0
         for toe_yaw, toe_len in ((-0.36, 0.13), (0.0, 0.15), (0.36, 0.13)):
             tx = sx * 0.12 + math.sin(toe_yaw) * (toe_len * 0.55)
             ty = -0.03 - math.cos(toe_yaw) * (toe_len * 0.55)
@@ -327,7 +370,7 @@ def build_dodo(bpy: Any) -> None:
 # 2. DILOPHOSAUR (pivot: bottom-center, targetHeight: 1.38, maxTri: 1800, maxMat: 6)
 # ---------------------------------------------------------------------------
 def build_dilophosaur(bpy: Any) -> None:
-    """Agile emerald-teal ARK Dilophosaur facing -Y with twin red crests & flared neck frill."""
+    """Agile emerald-teal ARK Dilophosaur facing -Y with articulated Dino_FrillL/R & FrillFlare anim."""
     mat_hide = make_material(bpy, "DiloHideEmerald", "#367C5E", roughness=0.66)
     mat_belly = make_material(bpy, "DiloBellyPale", "#C2D0A4", roughness=0.72)
     mat_crest = make_material(bpy, "DiloCrestCrimson", "#E25230", roughness=0.54)
@@ -335,9 +378,10 @@ def build_dilophosaur(bpy: Any) -> None:
     mat_teeth = make_material(bpy, "DiloTeethIvory", "#F2E9CE", roughness=0.38)
     mat_eye = make_material(bpy, "DiloEyeAmber", "#FFB822", roughness=0.20, emission_hex="#FFB822", emission_strength=0.40)
 
+    root = make_root_empty(bpy)
+
     # --- Dino_Body ---
-    body = PartBuilder("Dino_Body", (0.0, 0.0, 0.72))
-    # Lean horizontal-tilted theropod torso
+    body = PartBuilder("Dino_Body", (0.0, 0.0, 0.72), parent=root)
     body.add_loft(
         mat_hide,
         [
@@ -349,13 +393,10 @@ def build_dilophosaur(bpy: Any) -> None:
         ],
         OCT_PROFILE,
     )
-    # Pale belly keel tucked cleanly along torso underside
     body.add_taper(mat_belly, (0.0, -0.34, 0.69), (0.0, 0.22, 0.65), 0.11, 0.08, segments=7, scale_x=0.88)
-    # Dorsal dark-reddish ridge spines down back
     for sy in (-0.28, -0.10, 0.08, 0.26, 0.42):
         body.add_box(mat_crest, (0.045, 0.10, 0.08), (0.0, sy, 0.96 - sy * 0.08), (0.28, 0.0, 0.0))
 
-    # Slender clawed forelimbs tucked at chest
     for sx in (-1.0, 1.0):
         body.add_taper(mat_hide, (sx * 0.17, -0.34, 0.72), (sx * 0.22, -0.44, 0.56), 0.055, 0.036, segments=6)
         body.add_taper(mat_hide, (sx * 0.22, -0.44, 0.56), (sx * 0.20, -0.56, 0.54), 0.036, 0.026, segments=6)
@@ -370,47 +411,20 @@ def build_dilophosaur(bpy: Any) -> None:
             )
     body.finish(bpy)
 
-    # --- Dino_Head (with iconic twin crimson head crests + dramatic flared ribbed neck frill!) ---
-    head = PartBuilder("Dino_Head", (0.0, -0.42, 0.84))
-    # Graceful S-curved neck rising forward
+    # --- Dino_Head ---
+    head_pivot = (0.0, -0.42, 0.84)
+    head = PartBuilder("Dino_Head", head_pivot, parent=root)
     head.add_taper(mat_hide, (0.0, -0.42, 0.82), (0.0, -0.56, 1.02), 0.125, 0.095, segments=7)
     head.add_taper(mat_hide, (0.0, -0.56, 1.02), (0.0, -0.68, 1.15), 0.095, 0.082, segments=7)
 
-    # Flared ribbed neck frill behind skull (iconic ARK Dilophosaur silhouette!)
-    # Built as solid thick fan-like radiating lobes around neck at y=-0.62, z=1.10
-    frill_center = Vector((0.0, -0.60, 1.08))
-    for side in (-1.0, 1.0):
-        # 5 radiating solid membrane petals + crimson spine ribs on each side
-        for k in range(5):
-            ang = math.radians(-58.0 + k * 29.0)  # fan from lower-side up to top-side
-            rad_len = 0.28 + 0.05 * math.cos(ang * 1.4)
-            dx = side * math.cos(ang) * rad_len
-            dz = math.sin(ang) * rad_len
-            tip = (frill_center.x + dx, frill_center.y - 0.04, frill_center.z + dz)
-            mid = (frill_center.x + dx * 0.55, frill_center.y - 0.02, frill_center.z + dz * 0.55)
-            # Thick solid lime-yellow membrane petal
-            head.add_box(
-                mat_frill,
-                (rad_len * 0.88, 0.032, 0.11),
-                mid,
-                (0.0, -side * ang, side * -0.14),
-            )
-            # Crimson rib spine framing the petal
-            head.add_taper(mat_crest, (frill_center.x + side * 0.05, frill_center.y, frill_center.z), tip, 0.022, 0.010, segments=5)
-
-    # Narrow predatory skull & gaping toothy jaws facing -Y
     head.add_box(mat_hide, (0.17, 0.24, 0.16), (0.0, -0.76, 1.16))
-    # Upper snout
     head.add_taper(mat_hide, (0.0, -0.84, 1.17), (0.0, -1.08, 1.13), 0.088, 0.048, segments=6, scale_x=0.82)
-    # Lower jaw slightly open in a hiss
     head.add_taper(mat_hide, (0.0, -0.80, 1.09), (0.0, -1.04, 1.03), 0.070, 0.036, segments=6, scale_x=0.78)
-    # Sharp ivory teeth along upper & lower jaw
     for sx in (-1.0, 1.0):
         for ty in (-0.88, -0.94, -1.00):
             head.add_taper(mat_teeth, (sx * 0.042, ty, 1.13), (sx * 0.042, ty - 0.01, 1.08), 0.011, 0.002, segments=4)
             head.add_taper(mat_teeth, (sx * 0.036, ty + 0.02, 1.06), (sx * 0.036, ty + 0.01, 1.10), 0.010, 0.002, segments=4)
 
-    # Twin semicircular crimson-orange head crests (distinctive double ridge!)
     for sx in (-1.0, 1.0):
         head.add_box(
             mat_crest,
@@ -424,12 +438,40 @@ def build_dilophosaur(bpy: Any) -> None:
             (sx * 0.044, -0.97, 1.24),
             (0.36, sx * -0.12, 0.0),
         )
-        # Glowing fierce amber eyes
         head.add_blob(mat_eye, (sx * 0.086, -0.80, 1.19), (0.020, 0.026, 0.024), subdivisions=1)
-    head.finish(bpy)
+    head_obj = head.finish(bpy)
 
-    # --- Dino_Tail (long counterbalancing whip tail extending +Y) ---
-    tail = PartBuilder("Dino_Tail", (0.0, 0.48, 0.74))
+    # --- Articulated Dino_FrillL / Dino_FrillR (parented under Dino_Head for FrillFlare!) ---
+    frill_objs: dict[str, Any] = {}
+    frill_center = Vector((0.0, -0.60, 1.08))
+    for fname, side in (("Dino_FrillL", -1.0), ("Dino_FrillR", 1.0)):
+        fpivot = (side * 0.06, -0.60, 1.08)
+        frill = PartBuilder(fname, fpivot, parent=head_obj, parent_pivot=head_pivot)
+        for k in range(5):
+            ang = math.radians(-58.0 + k * 29.0)
+            rad_len = 0.28 + 0.05 * math.cos(ang * 1.4)
+            dx = side * math.cos(ang) * rad_len
+            dz = math.sin(ang) * rad_len
+            tip = (frill_center.x + dx, frill_center.y - 0.04, frill_center.z + dz)
+            mid = (frill_center.x + dx * 0.55, frill_center.y - 0.02, frill_center.z + dz * 0.55)
+            frill.add_box(
+                mat_frill,
+                (rad_len * 0.88, 0.032, 0.11),
+                mid,
+                (0.0, -side * ang, side * -0.14),
+            )
+            frill.add_taper(
+                mat_crest,
+                (frill_center.x + side * 0.05, frill_center.y, frill_center.z),
+                tip,
+                0.022,
+                0.010,
+                segments=5,
+            )
+        frill_objs[fname] = frill.finish(bpy)
+
+    # --- Dino_Tail ---
+    tail = PartBuilder("Dino_Tail", (0.0, 0.48, 0.74), parent=root)
     tail_pts = [
         ((0.0, 0.46, 0.74), 0.135),
         ((0.0, 0.84, 0.76), 0.095),
@@ -443,16 +485,12 @@ def build_dilophosaur(bpy: Any) -> None:
         tail.add_taper(mat_hide, p0, p1, r0, r1, segments=7)
     tail.finish(bpy)
 
-    # --- Dino_LegL / Dino_LegR (digitigrade running legs flush on z=0) ---
+    # --- Dino_LegL / Dino_LegR ---
     for name, sx in (("Dino_LegL", -1.0), ("Dino_LegR", 1.0)):
-        leg = PartBuilder(name, (sx * 0.19, 0.08, 0.68))
-        # Muscular thigh
+        leg = PartBuilder(name, (sx * 0.19, 0.08, 0.68), parent=root)
         leg.add_taper(mat_hide, (sx * 0.19, 0.08, 0.69), (sx * 0.21, -0.04, 0.42), 0.125, 0.075, segments=7, scale_x=0.80)
-        # Calf back to ankle
         leg.add_taper(mat_hide, (sx * 0.21, -0.04, 0.42), (sx * 0.20, 0.10, 0.22), 0.072, 0.044, segments=6)
-        # Metatarsus down to foot
         leg.add_taper(mat_hide, (sx * 0.20, 0.10, 0.22), (sx * 0.20, 0.02, 0.04), 0.042, 0.038, segments=6)
-        # 3 clawed toes resting flat on z=0
         leg.add_box(mat_hide, (0.11, 0.10, 0.04), (sx * 0.20, 0.01, 0.02))
         for yaw, tlen in ((-0.32, 0.16), (0.0, 0.19), (0.32, 0.16)):
             tx = sx * 0.20 + math.sin(yaw) * (tlen * 0.55)
@@ -462,6 +500,17 @@ def build_dilophosaur(bpy: Any) -> None:
             cy = -0.03 - math.cos(yaw) * (tlen + 0.025)
             leg.add_taper(mat_teeth, (tx, ty - 0.04, 0.020), (cx, cy, 0.008), 0.014, 0.004, segments=4)
         leg.finish(bpy)
+
+    # --- FrillFlare glTF animation (20 frames @ 24fps): dramatic frill snap-flare & rattle ---
+    add_unified_rotation_action(
+        bpy,
+        "FrillFlare",
+        [
+            (frill_objs["Dino_FrillL"], [(1, (0.0, 0.0, 0.0)), (5, (0.0, 0.0, 0.36)), (9, (0.0, 0.0, 0.22)), (13, (0.0, 0.0, 0.38)), (17, (0.0, 0.0, 0.24)), (21, (0.0, 0.0, 0.0))]),
+            (frill_objs["Dino_FrillR"], [(1, (0.0, 0.0, 0.0)), (5, (0.0, 0.0, -0.36)), (9, (0.0, 0.0, -0.22)), (13, (0.0, 0.0, -0.38)), (17, (0.0, 0.0, -0.24)), (21, (0.0, 0.0, 0.0))]),
+            (head_obj, [(1, (0.0, 0.0, 0.0)), (6, (-0.16, 0.0, 0.0)), (14, (0.14, 0.0, 0.0)), (21, (0.0, 0.0, 0.0))]),
+        ],
+    )
 
 
 def build_model(bpy: Any, params: dict[str, Any] | None = None) -> None:

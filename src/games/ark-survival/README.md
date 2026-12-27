@@ -4,45 +4,45 @@
 
 ## Core Loop
 
-1. **Awaken & Gather on South Beach**: Inspect your glowing cyan wrist **Specimen Implant**, punch palm trees, pick beach stones, forage berry bushes, and stay hydrated via fresh water, rain, or a refillable **Waterskin**.
-2. **Unlock 16 Engrams, Allocate Stats & Build Base**: Open your holographic hex-grid **Specimen Implant** to spend **Stat Points** (`Health`, `Stamina`, `Weight`, `Melee`), learn 16 Engrams (`Stone Pick`, `Stone Hatchet`, `Torch`, `Waterskin`, `Campfire`, `Wooden Spear`, `Wooden Club`, `Bola`, `Thatch Hut`, `Storage Box`, `Hide Armor`, `Slingshot`, `Parasaur Saddle`, `Wood Shelter`, `Tranq Bow`, `Apex Saddle`), rotate/demolish structures, expand carry capacity with **Storage Boxes**, and establish sheltered **Thatch Hut** or **Wood Shelter** respawn beds.
-3. **Carcass Harvesting & Asymmetric Tools**: Slain wild dinosaurs drop harvestable carcasses—the **Stone Pick** favors Flint, Thatch, and Raw Meat while the **Stone Hatchet** favors Wood, Stone, and Hide.
-4. **Bola Snare & High-Efficiency Knockout Taming**: Snare agile creatures with the **Bola** (Slot 7), build Torpor with the Club, Slingshot, or Tranq Bow (with automatic Slot-4 ammo fallback), then feed **Raw Meat** (higher Taming Effectiveness than Cooked Meat) or **Mejoberries** plus **Narcotics** to earn bonus tamed levels.
-5. **Ride Mounts, Set Stances & Track on the Island Map**: Equip saddles to ride **Parasaurs**, **Triceratops**, **Raptors**, and **T-Rexes** with role-based mounted harvesting and species specials (**Predator Ping**, **Horned Charge**, **Leap Pounce**, **Apex Roar**). Toggle between **1st-person** and **3rd-person** views, assign per-dino **Passive / Neutral / Aggressive** stances, and plot routes on the live **2D Island Tactical Map**.
-6. **Survive Weather, Defeat the Obelisk Guardian & Ascend**: Brave dynamic **Clear / Rain / Fog** weather, night chill, overheating, encumbrance, fall damage, and venomous Dilophosaurs; claim continuous **Supply Beacons** for **3 Island Artifacts**, summon and defeat the **Alpha Rex Obelisk Guardian** at the North Obelisk, and Ascend (with Endless Sandbox continuation).
+1. **Awaken, Gather & Dive on South Beach**: Inspect your glowing cyan wrist **Specimen Implant**, punch palm trees, pick beach stones, forage berry bushes, stay hydrated via fresh water, rain, or a refillable **Waterskin**, and dive below the coastal shelf (`Oxygen` vital) to harvest seabed **Silica Pearls** while evading patrolling **Megalodons**.
+2. **Unlock 28 Engrams, Modular Snap Bases & Metal Tier**: Open your holographic hex-grid **Specimen Implant** to spend **Stat Points** across 5 attributes (`Health`, `Stamina`, `Oxygen`, `Weight`, `Melee`), learn 28 Engrams (`Stone Pick` through `Metal Pick`, `Metal Hatchet`, `Metal Pike`, `Crossbow`, and `Flak Armor`), snap **Foundations**, **Walls**, **Doorframes** (interactive swinging doors), and **Roofs** across `Thatch` / `Wood` / `Stone` tiers for the enclosed **Home** shelter buff, and manage real fuel-burning **Campfires**, **Mortar & Pestles**, **Refining Forges**, **Smithies**, and **Storage Boxes** via the 3-column **Container Transfer** UI.
+3. **Asymmetric Harvesting, Tool Durability & Spoilage**: Slain wild dinosaurs drop harvestable carcasses—Picks favor Flint, Metal Ore, Thatch & Raw Meat while Hatchets favor Wood, Stone & Hide. Track hotbar **durability/fuel strips**, retrieve stuck thrown spears, and turn spoiled meat + Narcoberries into **Narcotics** at a Mortar & Pestle.
+4. **Passive & High-Efficiency Knockout Taming Across 11 Species**: Hand-feed docile **Dodos** passively, or **Bola**-snare and knock out **Parasaurs**, **Dilophosaurs**, **Triceratops**, **Raptors**, **T-Rexes**, **Pteranodons** (3D stamina flight + Barrel Roll), **Stegosauruses** (3 swappable plate modes), **Ankylosauruses** (`-75%` metal carry weight), **Carnotauruses** (bleed headbutt), and ocean **Megalodons**—then level tamed dino stats (`HP`/`Stam`/`Weight`/`Melee`) and manage per-dino inventories & saddle armor.
+5. **Tactical Whistle Wheel, Explorer Notes & Artifact Cave**: Hold the 6-sector holographic **Whistle Radial Wheel** (`Follow All`, `Stop All`, `Attack Target`, `Move To`, `Passive`, `Neutral/Aggressive`), discover **5 Explorer Notes** for stacking `2× XP` boosts & Lore Codex entries, and brave the northwest Highland **Artifact Cave** gauntlet.
+6. **Survive Weather, Defeat the Obelisk Guardian & Ascend**: Brave dynamic **Clear / Rain / Fog** weather with lightning, night chill, overheating, dehydration, Torpor, and timed **Death Caches**; gather **3 Island Artifacts**, summon and defeat the **Alpha Rex Obelisk Guardian** at the North Green Obelisk, and Ascend (with Endless Sandbox continuation).
 
 ## Controls
 
 All input routes strictly through `src/shared/input.ts` (`SharedInput`).
 
-| Action                                          | Xbox Gamepad       | Keyboard & Mouse                               |
-| :---------------------------------------------- | :----------------- | :--------------------------------------------- |
-| Move / Steer Mount                              | Left Stick (`LS`)  | `WASD` / Arrows                                |
-| Look / Orbit Camera                             | Right Stick (`RS`) | Mouse (Click Canvas for Pointer Lock)          |
-| Primary Attack / Harvest / Shoot / Place        | `RT`               | `Left Click`                                   |
-| Aim / Throw Spear / Dino Special                | `LT`               | `Right Click` or `E`                           |
-| Jump / Mount Hop / Confirm                      | `A`                | `Space` / `Enter`                              |
-| Sprint (Hold)                                   | Hold `LB` or `LS`  | Hold `Shift`                                   |
-| Interact / Forage / Drink / Feed / Cook / Loot  | `X`                | `R` or `X`                                     |
-| Mount / Dismount / Feed Narcotic / Demolish     | `Y`                | `Q`                                            |
-| Cycle 7-Slot Hotbar (incl. Bola) / Rotate Build | `RB` / `D-Pad ← →` | `F` / Mouse Wheel / `2` & `4` (`Q`/`E` rotate) |
-| Implant Menu (Stats / Craft / Engrams / Map)    | `B` or `D-Pad ↑`   | `B` / `1`                                      |
-| Whistle Tamed Pack (Follow / Stay)              | `D-Pad ↓`          | `3`                                            |
-| Toggle 1st / 3rd-Person Camera                  | Click `RS`         | `V`                                            |
-| Pause / Cancel Placement / Close Overlay        | `Menu` / `View`    | `Esc`                                          |
+| Action                                          | Xbox Gamepad               | Keyboard & Mouse                               |
+| :---------------------------------------------- | :------------------------- | :--------------------------------------------- |
+| Move / Steer Mount / Swim                       | Left Stick (`LS`)          | `WASD` / Arrows                                |
+| Look / Orbit Camera                             | Right Stick (`RS`)         | Mouse (Click Canvas for Pointer Lock)          |
+| Primary Attack / Harvest / Shoot / Place        | `RT`                       | `Left Click`                                   |
+| Aim / Throw Spear / Dino Special                | `LT`                       | `Right Click` or `E`                           |
+| Jump / Swim Up / Mount Hop / Confirm            | `A`                        | `Space` / `Enter`                              |
+| Sprint / Dive Underwater (Hold)                 | Hold `LB` or `LS`          | Hold `Shift`                                   |
+| Interact / Container / Passive Feed / Loot      | `X`                        | `R` or `X`                                     |
+| Mount / Dismount / Feed Narcotic / Demolish     | `Y`                        | `Q`                                            |
+| Cycle 7-Slot Hotbar (incl. Bola) / Rotate Build | `RB` / `D-Pad ← →`         | `F` / Mouse Wheel / `2` & `4` (`Q`/`E` rotate) |
+| Implant Menu (Craft / Engrams / Map / Lore)     | `B` or `D-Pad ↑`           | `B` / `1`                                      |
+| Whistle Pack (Tap) / Whistle Wheel (Hold)       | `D-Pad ↓` (Hold for Wheel) | `3` (Hold for Wheel)                           |
+| Toggle 1st / 3rd-Person Camera                  | `LB + D-Pad ↓`             | `Shift + 3`                                    |
+| Pause / Cancel Placement / Close Overlay        | `Menu` / `View`            | `Esc`                                          |
 
 ## Architecture
 
-- `types.ts` / `constants.ts`: Immutable snapshot contracts, 7-slot hotbar, 16 Engrams, 19 crafting recipes, stat/weight tables, and 24-hour clock helpers.
-- `worldData.ts`: Deterministic `220m × 220m` island heightfield, exported `sampleCoastRadius` shoreline & `sampleRiverCenterZ` river, 4 biomes (`South Beach`, `Emerald Jungle`, `Highland Ridge`, `Obelisk Plateau`), distant Red/Blue horizon Obelisks, resource nodes, and 16-dino ecosystem.
-- `storage.ts`: Backward-compatible versioned `localStorage` persistence (`slxg.ark-survival.save.v1`) storing survivor stats, Waterskin/Bola counts, structures (`thatch-hut`, `wood-shelter`, `storage-box`, `campfire`), tamed dino stances, weather, and boss progress.
-- `simulation.ts`: Pure headless `ArkSimulation` handling vitals, weight/encumbrance, overheating/cold, weather, fall damage, injury, carcass harvesting, Bola snares, high-efficiency TE% taming, dino ecology/herds/obstacle steering, stances, Obelisk Guardian boss encounter, and continuous Sandbox beacons.
-- `audio.ts`: Compiled Web Audio `SoundBank` engine backed by **49 locally-generated `.mp3` clips** (`assets/audio.generated.ts`: 5 adaptive ACE-Step music tracks, 5 spatial proximity ambience/campfire/obelisk loops, 4 stingers, and 35 TangoFlux dino vocals/foley/UI SFX) with stereo panning, ducking, reverb send, and Pause mute toggle.
-- `modelCatalog.ts`: Managed loader for all **23 compiled Blender `.glb` assets** (`assets/models.generated.ts`: 6 dinosaurs, 2 landmarks, 3 structures, 4 biome props, and all 8 held first-person tools) with strict `4`/`2` light caps.
-- `worldBuilder.ts`: Procedural IBL `environmentTexture`, tiled terrain micro-detail, strict `<= 4` active lights with warm flickering firelight pools, `ThinInstance` foliage/pebbles/contact shadows, animated rippling ocean + organic coastline foam, distant Red/Blue Obelisks, night starfield, clouds, soaring Pteranodons, and rain/fog VFX.
-- `entities3d.ts`: Articulated PBR-tinted dinosaurs with contact shadows, KO lavender motes, slumped carcasses, Bola rope snares, Boss aura, sculpted 1P arms + glowing cyan diamond Specimen Implant wake-up inspect, all 8 compiled `.glb` held tools, articulated 3rd-person survivor/rider, and pooled directional VFX.
-- `hud.ts`: Scaled `1280×720` holographic hex-grid Implant HUD (`0` `backdrop-filter`, `0` steady-state DOM churn), 6-icon high-contrast vitals stack (XP/Level-Up `+`, Weight, Water, Food, Stamina, Health), 7 bottom-left status icons, acid-green venom vignette, 7-slot hotbar, pooled left-side harvest feed, compact right-aligned Dino Scan (TE%/Stance/Bola), Alpha Rex Boss HP bar, Survivor Stat Allocation, per-dino Stance controls, live 2D SVG Island Tactical Map, and Pause Audio Mute toggle with dual KBM/Xbox prompts.
-- `sceneController.ts` & `index.ts`: 1st-person & 3rd-person camera controller, spatial audio loop sync, pointer-lock lifecycle, gamepad rumble, `GameDebugHandle`, and `mountArkSurvival`.
+- `types.ts` / `constants.ts`: Immutable snapshot contracts, 7-slot hotbar with durability, 19 resources, 28 Engrams, 35 crafting recipes, 11 dino species, 11 structure kinds, 5 survivor attributes, and 4 dino attributes.
+- `worldData.ts`: Deterministic `220m × 220m` island heightfield with deep coastal ocean shelf (`-5.5m`), 4 biomes (`South Beach`, `Emerald Jungle`, `Highland Ridge`, `Obelisk Plateau`), distant Red/Blue horizon Obelisks, Highland `metal-node` & seabed `silica-pearl` nodes, **5 Explorer Notes**, **Artifact Cave**, and 25-dino ecosystem.
+- `storage.ts`: Backward-compatible versioned `localStorage` persistence (`slxg.ark-survival.save.v1`) storing survivor vitals (`oxygen`, `torpor`), `cameraView`, Explorer Notes, `2× XP` timer, tool durability, modular structures & station inventories/fuel, tamed dino XP/stats/inventories, weather, and boss progress.
+- `survivalSystems.ts` & `simulation.ts`: Pure headless survival simulation handling 3D underwater swimming & Oxygen, Player Torpor & Crouch, food spoilage, fuel-burning Campfire/Forge & Mortar/Smithy stations, `3.2m` modular snap-grid bases & `Home` shelter buff, weight-safe Container Transfer, Metal tier & tool durability, Passive & KO taming, Pteranodon flight, Stego plate modes, Anky metal reduction, Carno bleed, Megalodon patrols, tactical whistles, Explorer Notes, and Artifact Cave.
+- `audio.ts`: Compiled Web Audio `SoundBank` engine backed by **72 locally-generated `.mp3` clips** (`assets/audio.generated.ts`: 6 adaptive ACE-Step music tracks incl. Boss score, 9 spatial/weather/underwater/torch/heartbeat loops, 7 stingers incl. Dawn/Dusk/Explorer Note, and 50 TangoFlux dino vocals/foley/UI SFX) with dynamic underwater low-pass muffle, stereo panning, ducking, reverb send, and Pause mute toggle.
+- `modelCatalog.ts`: Managed loader for all **35 compiled Blender `.glb` assets** (`assets/models.generated.ts`: all 11 dinosaurs with articulated glTF animations, 3 landmarks incl. Explorer Note ruins, 7 structures/stations, 4 biome props, and 10 held primitive & metal tools) with strict `4`/`2` light caps.
+- `worldBuilder.ts`: Procedural IBL `environmentTexture`, player-centered `1024×1024` PCF directional `ShadowGenerator`, strict `<= 4` active lights with balanced burnt-amber firelight, underwater teal-cobalt fog/caustics/bubbles, rainstorm lightning, modular snap bases & swinging doors, Artifact Cave, Explorer Note ruins, and grounded Death Cache backpack.
+- `entities3d.ts`: Unfrozen PBR-tinted dinosaurs with glTF animation playback (`Roar`, `FrillFlare`, `WingFlap`, `Stride`, `Charge`), soft radial-alpha contact shadows, ADS bow/crossbow pullback & string tension, stuck retrievable thrown spears, 3rd-person equipped tools, and pooled directional VFX.
+- `hudStyles.ts` / `hudMap.ts` / `hudImplant.ts` / `hud.ts`: Modular `1280×720` holographic hex-grid HUD (`0` `backdrop-filter`, `0` steady-state DOM churn), conditional Oxygen & Player Torpor vitals, 10 status badges (`Home`, `2× XP`, `Crouch`), 5 screen-edge vignettes, `3px` hotbar durability/fuel strips, crimson `×` hitmarker, ADS tension brackets, 6-slot pooled floating damage/torpor numbers, 3-column Container Transfer UI, dark-silhouette locked Engrams, Explorer Note Dossier banner & Lore Codex, live 2D SVG Island Tactical Map, and 6-sector Whistle Radial Wheel.
+- `sceneController.ts` & `index.ts`: 1st-person & 3rd-person camera controller, spatial audio & weather/underwater loop sync, Whistle Wheel & Container Transfer input routing via `SharedInput`, pointer-lock lifecycle, gamepad rumble, `GameDebugHandle`, and `mountArkSurvival`.
 
 ## Debug Actions (`window.__GAME_DEBUG__`)
 
@@ -54,4 +54,4 @@ Available in dev mode, `VITE_ENABLE_DEBUG=true`, or `?debug=1`:
 - `setPaused(paused)`, `setPause(paused)`, `togglePause()`, `setInputMode(mode)`
 - `openImplant(tab?)`, `closeImplant()`, `grantStarterKit()`, `clearToast()`, `clearToasts()`
 - `spawnDino(species?, x?, z?, knockedOut?, tamed?)`, `knockoutNearest()`, `tameNearest()`, `mountNearest()`, `summonBoss()`
-- `setupTameScene(species?)`, `setupMountedScene(species?)`, `setupNightCampScene()`, `triggerAscension()`, `triggerDeath()`
+- `setupTameScene(species?)`, `setupMountedScene(species?)`, `setupNightCampScene()`, `setupUnderwaterScene()`, `setupContainerScene()`, `setupWhistleWheelScene()`, `setupFlightScene()`, `discoverExplorerNote(noteId?)`, `triggerAscension()`, `triggerDeath()`

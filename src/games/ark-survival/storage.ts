@@ -7,10 +7,12 @@ import {
 } from "../../shared/storage.ts";
 import {
   ALL_DINO_SPECIES,
+  ALL_DINO_STATS,
   ALL_ENGRAM_IDS,
   ALL_PLAYER_STATS,
   ALL_RESOURCE_IDS,
   DAY_MINUTES,
+  DEATH_BEACON_DURATION_SECONDS,
   HOTBAR_SLOT_COUNT,
   INITIAL_TIME_MINUTES,
   MAX_PITCH_RAD,
@@ -20,25 +22,34 @@ import {
   SAVE_STORAGE_KEY,
 } from "./constants.ts";
 import type {
+  CameraViewMode,
   DinoSpeciesId,
   DinoStance,
+  DinoStatKey,
   EngramId,
   PlayerStatKey,
   ResourceId,
+  StegoPlateMode,
   StructureKind,
+  StructureTier,
+  ToolTierId,
   WeatherKind,
   WhistleOrder,
 } from "./types.ts";
-import { computeIslandBoundaryPush } from "./worldData.ts";
+import { EXPLORER_NOTE_SPECS, computeIslandBoundaryPush } from "./worldData.ts";
 
 export interface SavedStructureRecord {
   readonly id: string;
   readonly kind: StructureKind;
+  readonly tier?: StructureTier;
   readonly x: number;
   readonly y: number;
   readonly z: number;
   readonly yaw: number;
   readonly lit: boolean;
+  readonly doorOpen?: boolean;
+  readonly fuelSeconds?: number;
+  readonly inventory?: Readonly<Partial<Record<ResourceId, number>>>;
 }
 
 export interface SavedTamedDinoRecord {
@@ -55,6 +66,12 @@ export interface SavedTamedDinoRecord {
   readonly saddled: boolean;
   readonly whistleOrder: WhistleOrder;
   readonly stance?: DinoStance;
+  readonly xp?: number;
+  readonly statPoints?: number;
+  readonly statLevels?: Readonly<Record<DinoStatKey, number>>;
+  readonly saddleArmor?: number;
+  readonly plateMode?: StegoPlateMode;
+  readonly inventory?: Readonly<Partial<Record<ResourceId, number>>>;
 }
 
 interface SavedDeathBeaconRecord {
@@ -62,6 +79,7 @@ interface SavedDeathBeaconRecord {
   readonly y: number;
   readonly z: number;
   readonly dropped: Readonly<Record<ResourceId, number>>;
+  readonly remainingSeconds?: number;
 }
 
 export interface ArkSaveData {
@@ -78,29 +96,40 @@ export interface ArkSaveData {
     readonly stamina: number;
     readonly food: number;
     readonly water: number;
+    readonly oxygen?: number;
+    readonly torpor?: number;
+    readonly cameraView?: CameraViewMode;
+    readonly xpBoostTimer?: number;
     readonly level: number;
     readonly xp: number;
     readonly engramPoints: number;
     readonly statPoints?: number;
     readonly statLevels?: Readonly<Record<PlayerStatKey, number>>;
     readonly hasHideArmor: boolean;
+    readonly hasFlakArmor?: boolean;
     readonly hasParasaurSaddle: boolean;
     readonly hasApexSaddle: boolean;
     readonly selectedSlot: number;
     readonly hasPick: boolean;
+    readonly hasMetalPick?: boolean;
     readonly hasHatchet: boolean;
+    readonly hasMetalHatchet?: boolean;
+    readonly hasPike?: boolean;
     readonly hasTorch: boolean;
     readonly hasClub: boolean;
     readonly hasSlingshot: boolean;
     readonly hasTranqBow: boolean;
+    readonly hasCrossbow?: boolean;
     readonly hasWaterskin?: boolean;
     readonly waterskinCharges?: number;
     readonly spearCount: number;
     readonly tranqArrowCount: number;
     readonly bolaCount?: number;
+    readonly toolDurability?: Readonly<Partial<Record<ToolTierId, number>>>;
   };
   readonly resources: Readonly<Record<ResourceId, number>>;
   readonly unlockedEngrams: readonly EngramId[];
+  readonly discoveredNotes?: readonly string[];
   readonly structures: readonly SavedStructureRecord[];
   readonly tamedDinos: readonly SavedTamedDinoRecord[];
   readonly lootedBeaconIds: readonly string[];
@@ -120,8 +149,38 @@ export interface ArkSaveData {
 
 const VALID_ENGRAMS = new Set<string>(ALL_ENGRAM_IDS);
 const VALID_SPECIES = new Set<string>(ALL_DINO_SPECIES);
+const VALID_EXPLORER_NOTES = new Set<string>(EXPLORER_NOTE_SPECS.map((note) => note.id));
+const VALID_TOOL_TIERS = new Set<string>([
+  "fists",
+  "stone-pick",
+  "metal-pick",
+  "stone-hatchet",
+  "metal-hatchet",
+  "wooden-spear",
+  "pike",
+  "wooden-club",
+  "slingshot",
+  "tranq-bow",
+  "crossbow",
+  "torch",
+  "food",
+  "bola",
+]);
+const VALID_STRUCTURE_KINDS = new Set<string>([
+  "campfire",
+  "thatch-hut",
+  "storage-box",
+  "wood-shelter",
+  "mortar-pestle",
+  "refining-forge",
+  "smithy",
+  "foundation",
+  "wall",
+  "doorframe",
+  "roof",
+]);
 const MAX_RESOURCE_QTY = 9999;
-const MAX_STRUCTURES = 48;
+const MAX_STRUCTURES = 96;
 const MAX_TAMED_DINOS = 24;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -147,16 +206,75 @@ function clampWorldXZ(
   return { x: pushed.x, z: pushed.z };
 }
 
+function createEmptyResourceRecord(): Record<ResourceId, number> {
+  return {
+    thatch: 0,
+    wood: 0,
+    stone: 0,
+    flint: 0,
+    fiber: 0,
+    mejoberry: 0,
+    narcoberry: 0,
+    rawMeat: 0,
+    cookedMeat: 0,
+    spoiledMeat: 0,
+    hide: 0,
+    narcotic: 0,
+    charcoal: 0,
+    sparkpowder: 0,
+    gunpowder: 0,
+    metalOre: 0,
+    metalIngot: 0,
+    silicaPearl: 0,
+    artifact: 0,
+  };
+}
+
+function sanitizePartialInventory(raw: unknown): Readonly<Partial<Record<ResourceId, number>>> {
+  const result: Partial<Record<ResourceId, number>> = {};
+  if (!isRecord(raw)) {
+    return result;
+  }
+  for (const key of ALL_RESOURCE_IDS) {
+    const qty = Math.min(MAX_RESOURCE_QTY, sanitizeMinInt(raw[key], 0));
+    if (qty > 0) {
+      result[key] = qty;
+    }
+  }
+  return result;
+}
+
+function sanitizeToolDurability(raw: unknown): Readonly<Partial<Record<ToolTierId, number>>> {
+  const result: Partial<Record<ToolTierId, number>> = {};
+  if (!isRecord(raw)) {
+    return result;
+  }
+  for (const [key, value] of Object.entries(raw)) {
+    if (VALID_TOOL_TIERS.has(key) && typeof value === "number" && Number.isFinite(value)) {
+      result[key as ToolTierId] = clampFloat(value, 0, 100, 100);
+    }
+  }
+  return result;
+}
+
 function parseStructureKind(raw: unknown): StructureKind | null {
-  if (
-    raw === "campfire" ||
-    raw === "thatch-hut" ||
-    raw === "storage-box" ||
-    raw === "wood-shelter"
-  ) {
-    return raw;
+  if (typeof raw === "string" && VALID_STRUCTURE_KINDS.has(raw)) {
+    return raw as StructureKind;
   }
   return null;
+}
+
+function parseStructureTier(raw: unknown, kind: StructureKind): StructureTier {
+  if (raw === "thatch" || raw === "wood" || raw === "stone") {
+    return raw;
+  }
+  if (kind === "wood-shelter") {
+    return "wood";
+  }
+  if (kind === "refining-forge" || kind === "smithy" || kind === "mortar-pestle") {
+    return "stone";
+  }
+  return "thatch";
 }
 
 function parseDinoStance(raw: unknown): DinoStance {
@@ -166,6 +284,20 @@ function parseDinoStance(raw: unknown): DinoStance {
   return "neutral";
 }
 
+function parseStegoPlateMode(raw: unknown): StegoPlateMode {
+  if (raw === "hardened" || raw === "heavy" || raw === "sharpened") {
+    return raw;
+  }
+  return "hardened";
+}
+
+function parseCameraView(raw: unknown): CameraViewMode {
+  if (raw === "third-person") {
+    return "third-person";
+  }
+  return "first-person";
+}
+
 function parseWeatherKind(raw: unknown): WeatherKind {
   if (raw === "clear" || raw === "rain" || raw === "fog") {
     return raw;
@@ -173,15 +305,30 @@ function parseWeatherKind(raw: unknown): WeatherKind {
   return "clear";
 }
 
-function sanitizeStatLevels(raw: unknown): Readonly<Record<PlayerStatKey, number>> {
+function sanitizePlayerStatLevels(raw: unknown): Readonly<Record<PlayerStatKey, number>> {
   const rec = isRecord(raw) ? raw : {};
   const result: Record<PlayerStatKey, number> = {
+    health: 0,
+    stamina: 0,
+    oxygen: 0,
+    weight: 0,
+    melee: 0,
+  };
+  for (const key of ALL_PLAYER_STATS) {
+    result[key] = Math.min(50, sanitizeMinInt(rec[key], 0));
+  }
+  return result;
+}
+
+function sanitizeDinoStatLevels(raw: unknown): Readonly<Record<DinoStatKey, number>> {
+  const rec = isRecord(raw) ? raw : {};
+  const result: Record<DinoStatKey, number> = {
     health: 0,
     stamina: 0,
     weight: 0,
     melee: 0,
   };
-  for (const key of ALL_PLAYER_STATS) {
+  for (const key of ALL_DINO_STATS) {
     result[key] = Math.min(50, sanitizeMinInt(rec[key], 0));
   }
   return result;
@@ -197,14 +344,19 @@ function sanitizeStructure(raw: unknown): SavedStructureRecord | null {
     return null;
   }
   const pos = clampWorldXZ(raw.x, raw.z, 0, 0);
+  const canBurn = kind === "campfire" || kind === "refining-forge";
   return {
     id,
     kind,
+    tier: parseStructureTier(raw.tier, kind),
     x: pos.x,
-    y: clampFloat(raw.y, -4, 30, 1.8),
+    y: clampFloat(raw.y, -6, 30, 1.8),
     z: pos.z,
     yaw: clampFloat(raw.yaw, -Math.PI * 2, Math.PI * 2, 0),
-    lit: kind === "campfire" ? Boolean(raw.lit) : false,
+    lit: canBurn ? Boolean(raw.lit) : false,
+    doorOpen: kind === "doorframe" ? Boolean(raw.doorOpen) : false,
+    fuelSeconds: canBurn ? clampFloat(raw.fuelSeconds, 0, 3600, 0) : 0,
+    inventory: sanitizePartialInventory(raw.inventory),
   };
 }
 
@@ -224,20 +376,28 @@ function sanitizeTamedDino(raw: unknown): SavedTamedDinoRecord | null {
   const whistleOrder: WhistleOrder = raw.whistleOrder === "stay" ? "stay" : "follow";
   const stance = parseDinoStance(raw.stance);
   const pos = clampWorldXZ(raw.x, raw.z, PLAYER_SPAWN.x, PLAYER_SPAWN.z);
+  const saddled = Boolean(raw.saddled);
+  const defaultArmor = saddled ? 25 : 0;
   return {
     id,
     species,
     name,
-    level: Math.min(120, sanitizeMinInt(raw.level, 1)),
+    level: Math.min(180, sanitizeMinInt(raw.level, 1)),
     colorVariant: Math.min(3, sanitizeMinInt(raw.colorVariant, 0)),
     x: pos.x,
     z: pos.z,
     yaw: clampFloat(raw.yaw, -Math.PI * 2, Math.PI * 2, 0),
-    hp: clampFloat(raw.hp, 1, 5000, 100),
-    stamina: clampFloat(raw.stamina, 0, 500, 100),
-    saddled: Boolean(raw.saddled),
+    hp: clampFloat(raw.hp, 1, 8000, 100),
+    stamina: clampFloat(raw.stamina, 0, 1000, 100),
+    saddled,
     whistleOrder,
     stance,
+    xp: Math.min(999999, sanitizeMinInt(raw.xp, 0)),
+    statPoints: Math.min(50, sanitizeMinInt(raw.statPoints, 0)),
+    statLevels: sanitizeDinoStatLevels(raw.statLevels),
+    saddleArmor: clampFloat(raw.saddleArmor, 0, 100, defaultArmor),
+    plateMode: parseStegoPlateMode(raw.plateMode),
+    inventory: sanitizePartialInventory(raw.inventory),
   };
 }
 
@@ -249,20 +409,7 @@ export function loadSavedRun(storage?: StorageLike | null): ArkSaveData | null {
 
   const rawPlayer = parsed.player;
   const rawResources = isRecord(parsed.resources) ? parsed.resources : {};
-  const resources: Record<ResourceId, number> = {
-    thatch: 0,
-    wood: 0,
-    stone: 0,
-    flint: 0,
-    fiber: 0,
-    mejoberry: 0,
-    narcoberry: 0,
-    rawMeat: 0,
-    cookedMeat: 0,
-    hide: 0,
-    narcotic: 0,
-    artifact: 0,
-  };
+  const resources = createEmptyResourceRecord();
   for (const key of ALL_RESOURCE_IDS) {
     resources[key] = Math.min(MAX_RESOURCE_QTY, sanitizeMinInt(rawResources[key], 0));
   }
@@ -272,6 +419,20 @@ export function loadSavedRun(storage?: StorageLike | null): ArkSaveData | null {
     for (const item of parsed.unlockedEngrams) {
       if (typeof item === "string" && VALID_ENGRAMS.has(item)) {
         unlockedSet.add(item as EngramId);
+      }
+    }
+  }
+
+  const discoveredNotes: string[] = [];
+  if (Array.isArray(parsed.discoveredNotes)) {
+    const seenNotes = new Set<string>();
+    for (const item of parsed.discoveredNotes) {
+      if (discoveredNotes.length >= 16) {
+        break;
+      }
+      if (typeof item === "string" && VALID_EXPLORER_NOTES.has(item) && !seenNotes.has(item)) {
+        seenNotes.add(item);
+        discoveredNotes.push(item);
       }
     }
   }
@@ -325,20 +486,7 @@ export function loadSavedRun(storage?: StorageLike | null): ArkSaveData | null {
 
   let deathBeacon: SavedDeathBeaconRecord | null = null;
   if (isRecord(parsed.deathBeacon) && isRecord(parsed.deathBeacon.dropped)) {
-    const dropped: Record<ResourceId, number> = {
-      thatch: 0,
-      wood: 0,
-      stone: 0,
-      flint: 0,
-      fiber: 0,
-      mejoberry: 0,
-      narcoberry: 0,
-      rawMeat: 0,
-      cookedMeat: 0,
-      hide: 0,
-      narcotic: 0,
-      artifact: 0,
-    };
+    const dropped = createEmptyResourceRecord();
     let totalDropped = 0;
     for (const key of ALL_RESOURCE_IDS) {
       const qty = Math.min(MAX_RESOURCE_QTY, sanitizeMinInt(parsed.deathBeacon.dropped[key], 0));
@@ -354,15 +502,21 @@ export function loadSavedRun(storage?: StorageLike | null): ArkSaveData | null {
       );
       deathBeacon = {
         x: beaconPos.x,
-        y: clampFloat(parsed.deathBeacon.y, -4, 35, 1.85),
+        y: clampFloat(parsed.deathBeacon.y, -6, 35, 1.85),
         z: beaconPos.z,
         dropped,
+        remainingSeconds: clampFloat(
+          parsed.deathBeacon.remainingSeconds,
+          1,
+          DEATH_BEACON_DURATION_SECONDS,
+          DEATH_BEACON_DURATION_SECONDS,
+        ),
       };
     }
   }
 
   const playerPos = clampWorldXZ(rawPlayer.x, rawPlayer.z, PLAYER_SPAWN.x, PLAYER_SPAWN.z);
-  const statLevels = sanitizeStatLevels(rawPlayer.statLevels);
+  const statLevels = sanitizePlayerStatLevels(rawPlayer.statLevels);
   const hasWaterskin = Boolean(rawPlayer.hasWaterskin);
   const waterskinCharges = hasWaterskin
     ? Math.min(MAX_WATERSKIN_CHARGES, sanitizeMinInt(rawPlayer.waterskinCharges, 0))
@@ -374,7 +528,7 @@ export function loadSavedRun(storage?: StorageLike | null): ArkSaveData | null {
     timeMinutes: clampFloat(parsed.timeMinutes, 0, DAY_MINUTES - 0.01, INITIAL_TIME_MINUTES),
     player: {
       x: playerPos.x,
-      y: clampFloat(rawPlayer.y, -3, 35, 1.85),
+      y: clampFloat(rawPlayer.y, -6, 45, 1.85),
       z: playerPos.z,
       yaw: clampFloat(rawPlayer.yaw, -Math.PI * 2, Math.PI * 2, 0),
       pitch: clampFloat(rawPlayer.pitch, MIN_PITCH_RAD, MAX_PITCH_RAD, 0),
@@ -382,29 +536,40 @@ export function loadSavedRun(storage?: StorageLike | null): ArkSaveData | null {
       stamina: clampFloat(rawPlayer.stamina, 0, 1200, 100),
       food: clampFloat(rawPlayer.food, 0, 100, 100),
       water: clampFloat(rawPlayer.water, 0, 100, 100),
+      oxygen: clampFloat(rawPlayer.oxygen, 0, 1200, 100),
+      torpor: clampFloat(rawPlayer.torpor, 0, 200, 0),
+      cameraView: parseCameraView(rawPlayer.cameraView),
+      xpBoostTimer: clampFloat(rawPlayer.xpBoostTimer, 0, 1800, 0),
       level: Math.min(50, sanitizeMinInt(rawPlayer.level, 1)),
       xp: Math.min(999999, sanitizeMinInt(rawPlayer.xp, 0)),
       engramPoints: Math.min(500, sanitizeMinInt(rawPlayer.engramPoints, 0)),
       statPoints: Math.min(50, sanitizeMinInt(rawPlayer.statPoints, 0)),
       statLevels,
       hasHideArmor: Boolean(rawPlayer.hasHideArmor),
+      hasFlakArmor: Boolean(rawPlayer.hasFlakArmor),
       hasParasaurSaddle: Boolean(rawPlayer.hasParasaurSaddle),
       hasApexSaddle: Boolean(rawPlayer.hasApexSaddle),
       selectedSlot: Math.min(HOTBAR_SLOT_COUNT - 1, sanitizeMinInt(rawPlayer.selectedSlot, 0)),
       hasPick: Boolean(rawPlayer.hasPick),
+      hasMetalPick: Boolean(rawPlayer.hasMetalPick),
       hasHatchet: Boolean(rawPlayer.hasHatchet),
+      hasMetalHatchet: Boolean(rawPlayer.hasMetalHatchet),
+      hasPike: Boolean(rawPlayer.hasPike),
       hasTorch: Boolean(rawPlayer.hasTorch),
       hasClub: Boolean(rawPlayer.hasClub),
       hasSlingshot: Boolean(rawPlayer.hasSlingshot),
       hasTranqBow: Boolean(rawPlayer.hasTranqBow),
+      hasCrossbow: Boolean(rawPlayer.hasCrossbow),
       hasWaterskin,
       waterskinCharges,
       spearCount: Math.min(99, sanitizeMinInt(rawPlayer.spearCount, 0)),
       tranqArrowCount: Math.min(999, sanitizeMinInt(rawPlayer.tranqArrowCount, 0)),
       bolaCount: Math.min(99, sanitizeMinInt(rawPlayer.bolaCount, 0)),
+      toolDurability: sanitizeToolDurability(rawPlayer.toolDurability),
     },
     resources,
     unlockedEngrams: [...unlockedSet],
+    discoveredNotes,
     structures,
     tamedDinos,
     lootedBeaconIds,

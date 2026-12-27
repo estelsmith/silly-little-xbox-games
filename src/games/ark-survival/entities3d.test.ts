@@ -1,9 +1,11 @@
 import type { AssetContainer } from "@babylonjs/core/assetContainer";
 import { UniversalCamera } from "@babylonjs/core/Cameras/universalCamera";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
+import { PointLight } from "@babylonjs/core/Lights/pointLight";
 import { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
+import { RawTexture } from "@babylonjs/core/Materials/Textures/rawTexture";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
-import { Color3 } from "@babylonjs/core/Maths/math.color";
+import { Color3, Color4 } from "@babylonjs/core/Maths/math.color";
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { InstancedMesh } from "@babylonjs/core/Meshes/instancedMesh";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
@@ -31,13 +33,23 @@ function createArticulatedPbrMockLoader() {
         const parts = [
           "Dino_Body",
           "Dino_Head",
+          "Dino_Jaw",
           "Dino_Tail",
           "Dino_LegL",
           "Dino_LegR",
           "Dino_FrontLegL",
           "Dino_FrontLegR",
+          "Dino_FrillL",
+          "Dino_FrillR",
+          "Dino_WingL",
+          "Dino_WingR",
           "TorchFlameOuter",
           "TorchFlameInner",
+          "BowString",
+          "BowFletching",
+          "BowTranqTip",
+          "SlingshotBands",
+          "SlingshotStone",
         ];
         const created: TransformNode[] = [rootNode];
         for (const partName of parts) {
@@ -48,10 +60,18 @@ function createArticulatedPbrMockLoader() {
           prim.parent = partNode;
           created.push(partNode, prim);
         }
+        const mockAnimGroup = {
+          name: nameFn("MockAnim"),
+          speedRatio: 1,
+          start: vi.fn(),
+          stop: vi.fn(),
+          dispose: vi.fn(),
+        };
         return {
           rootNodes: [rootNode],
-          animationGroups: [],
+          animationGroups: [mockAnimGroup],
           dispose: () => {
+            mockAnimGroup.stop();
             for (let i = created.length - 1; i >= 0; i -= 1) {
               created[i]?.dispose();
             }
@@ -77,10 +97,12 @@ describe("ArkEntities3D", () => {
     const sim = new ArkSimulation(null);
 
     // Title mode hides viewmodel cleanly
+    const initialDinoCount = sim.getSnapshot().dinos.length;
+    expect(initialDinoCount).toBeGreaterThanOrEqual(25);
     entities.sync(sim.getSnapshot(), 0.1, false);
     expect(entities.isViewmodelVisible()).toBe(false);
     expect(entities.isThirdPersonSurvivorVisible()).toBe(false);
-    expect(entities.getDinoCount()).toBe(16);
+    expect(entities.getDinoCount()).toBe(initialDinoCount);
 
     // Playing on foot shows viewmodel & cycles all 7 equipped hotbar slots (including Bola)
     sim.startNewRun();
@@ -123,7 +145,7 @@ describe("ArkEntities3D", () => {
     // worldRevision reset flushes dynamic rigs cleanly
     sim.resetRun();
     entities.sync(sim.getSnapshot(), 2.5, false);
-    expect(entities.getDinoCount()).toBe(16);
+    expect(entities.getDinoCount()).toBe(sim.getSnapshot().dinos.length);
     expect(entities.getActiveProjectileCount()).toBe(0);
 
     // Idempotent dispose
@@ -134,7 +156,7 @@ describe("ArkEntities3D", () => {
     engine.dispose();
   });
 
-  it("preserves PBRMaterial tinting for dino variants and mounts all 8 compiled .glb viewmodel tools", async () => {
+  it("preserves unfrozen PBRMaterial tinting for dino variants, resyncs variant lights, and mounts all 10 compiled .glb viewmodel tools", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const camera = new UniversalCamera("ark-cam", new Vector3(0, 2, -66), scene);
@@ -153,14 +175,14 @@ describe("ArkEntities3D", () => {
     });
 
     entities.rebuildFromModels();
-    expect(entities.getCompiledToolCount()).toBe(8);
+    expect(entities.getCompiledToolCount()).toBe(10);
 
     sim.step(0.1, createIdleSimInput());
     entities.sync(sim.getSnapshot(), 0.4, false);
-    expect(entities.getDinoCount()).toBe(16);
+    expect(entities.getDinoCount()).toBe(sim.getSnapshot().dinos.length);
     expect(entities.getActiveViewmodelTool()).toBe("torch");
 
-    // Verify non-zero color variants stay PBRMaterial with palette albedoColor (no StandardMaterial downgrade!)
+    // Verify non-zero color variants stay PBRMaterial with palette albedoColor AND stay UNFROZEN (P1 Fix V1!)
     const variantDodoMesh = scene.meshes.find(
       (m) => m.name.includes("ark-dino-dodo-2") && m.name.includes("Dino_Body_primitive0"),
     );
@@ -171,10 +193,34 @@ describe("ArkEntities3D", () => {
     expect(variantMat.albedoColor.r).toBeCloseTo(expectedColor.r, 3);
     expect(variantMat.albedoColor.g).toBeCloseTo(expectedColor.g, 3);
     expect(variantMat.albedoColor.b).toBeCloseTo(expectedColor.b, 3);
-    expect(variantMat.isFrozen).toBe(true);
+    expect(variantMat.isFrozen).toBe(false);
+    expect(variantMat.maxSimultaneousLights).toBe(4);
+
+    // resyncVariantLights() updates dynamic point-light binding cleanly without throwing
+    const fireLight = new PointLight("mock-fire-light", new Vector3(0, 1, -50), scene);
+    entities.resyncVariantLights();
+    entities.resyncVariantLights(fireLight);
+    fireLight.dispose();
+
+    // Verify Tranq Bow smooth draw pullback shifts compiled BowString/BowFletching/BowTranqTip rearward
+    const baseSnap = sim.getSnapshot();
+    const bowSnap: ArkSnapshot = {
+      ...baseSnap,
+      hotbar: baseSnap.hotbar.map((slot, idx) =>
+        idx === 3 ? { ...slot, itemId: "tranq-bow", unlocked: true, count: 12 } : slot,
+      ),
+      player: { ...baseSnap.player, selectedSlot: 3 },
+    };
+    entities.sync(bowSnap, 0.5, false, 0);
+    const bowString = scene.meshes.find(
+      (m) => m.name.includes("ark-vm-tranq-bow") && m.name.includes("BowString_primitive0"),
+    );
+    const restZ = bowString?.position.z ?? 0;
+    entities.sync(bowSnap, 0.6, false, 1);
+    const drawnZ = bowString?.position.z ?? 0;
+    expect(drawnZ).toBeLessThan(restZ - 0.05);
 
     // Verify Bola slot animates cleanly with compiled model
-    const baseSnap = sim.getSnapshot();
     const withBolaSnap: ArkSnapshot = {
       ...baseSnap,
       hotbar: baseSnap.hotbar.map((slot, idx) =>
@@ -189,6 +235,7 @@ describe("ArkEntities3D", () => {
     catalog.dispose();
     expect(scene.meshes).toHaveLength(0);
     expect(scene.materials).toHaveLength(0);
+    expect(scene.textures.filter((t) => t.name.startsWith("ark-"))).toHaveLength(0);
     scene.dispose();
     engine.dispose();
   });
@@ -214,7 +261,7 @@ describe("ArkEntities3D", () => {
         return { ...d, aiState: "dead", hp: 0, carcassRemaining: 0.75 };
       }
       if (d.id === raptor.id) {
-        return { ...d, bolaTimer: 12 };
+        return { ...d, x: -6, z: -48, bolaTimer: 12 };
       }
       if (d.id === trex.id) {
         return { ...d, isBoss: true };
@@ -314,9 +361,9 @@ describe("ArkEntities3D", () => {
     const entities = new ArkEntities3D(scene, camera, catalog);
     const sim = new ArkSimulation(null);
 
-    // 1. Pooled impact particles share 10 frozen burst materials & 1 prototype geometry
+    // 1. Pooled impact particles share 11 frozen burst materials & 1 prototype geometry
     const burstMats = scene.materials.filter((m) => m.name.startsWith("ark-burst-"));
-    expect(burstMats).toHaveLength(10);
+    expect(burstMats).toHaveLength(11);
     for (const mat of burstMats) {
       expect(mat.isFrozen).toBe(true);
     }
@@ -325,18 +372,27 @@ describe("ArkEntities3D", () => {
     const particleProto = scene.getMeshByName("ark-proto-particle");
     expect(particleProto).toBeInstanceOf(Mesh);
     const particleMeshes = scene.meshes.filter((m) => m.name.startsWith("ark-particle-"));
-    expect(particleMeshes).toHaveLength(40);
+    expect(particleMeshes).toHaveLength(48);
     for (const pm of particleMeshes) {
       expect(pm).toBeInstanceOf(Mesh);
       expect((pm as Mesh).geometry).toBe((particleProto as Mesh).geometry);
     }
 
-    // 2. Shockwave rings share 6 frozen species materials & 1 prototype torus geometry
+    // 2. Shockwave rings share 11 frozen species materials & 1 prototype torus geometry
     const shockwaveMats = scene.materials.filter((m) => m.name.startsWith("ark-shockwave-mat-"));
-    expect(shockwaveMats).toHaveLength(6);
+    expect(shockwaveMats).toHaveLength(11);
     for (const mat of shockwaveMats) {
       expect(mat.isFrozen).toBe(true);
     }
+
+    // Soft radial-alpha dino contact shadow uses RawTexture opacityTexture (P1 Fix V2)
+    const contactShadowMat = scene.getMaterialByName(
+      "ark-dino-contact-shadow-mat",
+    ) as StandardMaterial | null;
+    expect(contactShadowMat).toBeInstanceOf(StandardMaterial);
+    expect(contactShadowMat?.opacityTexture).toBeInstanceOf(RawTexture);
+    expect(contactShadowMat?.disableDepthWrite).toBe(true);
+    expect(contactShadowMat?.isFrozen).toBe(true);
 
     sim.startNewRun();
     sim.grantStarterKit();
@@ -344,7 +400,7 @@ describe("ArkEntities3D", () => {
 
     // 3. Dino accessories are lazily created on demand (0 idle saddles/riders/bossAuras on wild beach!)
     const shadowMeshes = scene.meshes.filter((m) => m.name.startsWith("ark-dino-shadow-"));
-    expect(shadowMeshes.length).toBe(16);
+    expect(shadowMeshes.length).toBe(sim.getSnapshot().dinos.length);
     for (const shadow of shadowMeshes) {
       expect(shadow).toBeInstanceOf(InstancedMesh);
     }
@@ -403,11 +459,19 @@ describe("ArkEntities3D", () => {
       expect(star).toBeInstanceOf(InstancedMesh);
     }
     const parasaurSleepRoot = scene.getTransformNodeByName(`ark-dino-sleep-${parasaurTarget.id}`);
-    expect(parasaurSleepRoot?.position.y).toBeLessThan(0.65);
+    expect(parasaurSleepRoot?.position.y).toBeGreaterThanOrEqual(0.85);
     for (const star of sleepStarMeshes) {
       expect(star.scaling.x).toBeGreaterThanOrEqual(0.15);
-      expect(star.scaling.x).toBeLessThanOrEqual(0.28);
+      expect(star.scaling.x).toBeLessThanOrEqual(0.3);
     }
+
+    // P1 Fix V6: Trike tamed collar sits cleanly behind frill base (no belly clipping!)
+    const trikeCollar = scene.getMeshByName(`ark-dino-collar-${trikeTarget.id}`);
+    expect(trikeCollar).not.toBeNull();
+    expect(trikeCollar?.position.y).toBeCloseTo(1.72, 2);
+    expect(trikeCollar?.position.z).toBeCloseTo(0.92, 2);
+    expect(trikeCollar?.scaling.x).toBeCloseTo(0.86, 2);
+    expect(trikeCollar?.rotation.x).toBeCloseTo(0.18, 2);
 
     // First-person arm/hand & bracer materials stay unfrozen with 4-light cap for campfire & torchlight
     for (const matName of [
@@ -633,8 +697,9 @@ describe("ArkEntities3D", () => {
     expect(fallbackMatsAfter).toHaveLength(0);
 
     // On color-variant dino (dodo-2, colorVariant = 1):
-    // - Primary hide mesh was cloned with the cached variant PBRMaterial
-    // - Non-hide meshes (eye, teeth) stayed InstancedMeshes!
+    // - Primary hide mesh stays an InstancedMesh using Babylon's hardware instanced "color" buffer
+    // - Zero cloned hide meshes & zero cloned PBR variant materials for normal wild dinos!
+    // - Non-hide meshes (eye, teeth) stay InstancedMeshes!
     const variantHide = scene.meshes.find(
       (m) => m.name.includes("ark-dino-dodo-2") && m.name.includes("Dino_Body_primitive0"),
     );
@@ -644,20 +709,272 @@ describe("ArkEntities3D", () => {
     const variantTeeth = scene.meshes.find(
       (m) => m.name.includes("ark-dino-dodo-2") && m.name.includes("Dino_Head_primitive2"),
     );
-    expect(variantHide).toBeInstanceOf(Mesh);
-    expect(variantHide).not.toBeInstanceOf(InstancedMesh);
+    expect(variantHide instanceof InstancedMesh).toBe(true);
     expect(variantHide?.material).toBeInstanceOf(PBRMaterial);
-    expect(variantEye).toBeInstanceOf(InstancedMesh);
-    expect(variantTeeth).toBeInstanceOf(InstancedMesh);
+    const variantBuffers = (variantHide as InstancedMesh).instancedBuffers as
+      Record<string, unknown> | undefined;
+    const variantColor = variantBuffers?.["color"];
+    expect(variantColor).toBeInstanceOf(Color4);
+    expect(
+      (variantColor as Color4).r !== 1 ||
+        (variantColor as Color4).g !== 1 ||
+        (variantColor as Color4).b !== 1,
+    ).toBe(true);
+    expect((variantColor as Color4).a).toBe(1);
+    expect(variantEye instanceof InstancedMesh).toBe(true);
+    expect(variantTeeth instanceof InstancedMesh).toBe(true);
 
-    // On variant-0 dino (dodo-1), even the primary hide mesh stays an InstancedMesh
+    // Zero cloned variant PBR materials for normal wild dinos
+    expect(scene.materials.filter((m) => m.name.startsWith("ark-dino-pbr-"))).toHaveLength(0);
+
+    // On variant-0 dino (dodo-1), primary hide stays an InstancedMesh with neutral white (1,1,1,1) buffer
     const defaultHide = scene.meshes.find(
       (m) => m.name.includes("ark-dino-dodo-1") && m.name.includes("Dino_Body_primitive0"),
     );
-    expect(defaultHide).toBeInstanceOf(InstancedMesh);
+    expect(defaultHide instanceof InstancedMesh).toBe(true);
+    const defaultBuffers = (defaultHide as InstancedMesh).instancedBuffers as
+      Record<string, unknown> | undefined;
+    const defaultColor = defaultBuffers?.["color"] as Color4 | undefined;
+    expect(defaultColor).toBeInstanceOf(Color4);
+    expect(defaultColor?.r).toBe(1);
+    expect(defaultColor?.g).toBe(1);
+    expect(defaultColor?.b).toBe(1);
+    expect(defaultColor?.a).toBe(1);
 
     entities.dispose();
     catalog.dispose();
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.materials).toHaveLength(0);
+    expect(scene.textures.filter((t) => t.name.startsWith("ark-"))).toHaveLength(0);
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("animates all 11 species (Pteranodon flight/barrel-roll, Stego plate glow, Anky tail club, Carno bleed, Megalodon swim), glTF AnimationGroups, damage scuffs, metal/pike/crossbow tools, 3P right-hand tools, dropped spears, and shadow casters", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const camera = new UniversalCamera("ark-cam", new Vector3(0, 2, -66), scene);
+    const addedCasters: string[] = [];
+    const removedCasters: string[] = [];
+    const loader = createArticulatedPbrMockLoader();
+    const catalog = new ArkModelCatalog(scene, { loader });
+    const entities = new ArkEntities3D(scene, camera, catalog, {
+      onAddShadowCaster: (m) => addedCasters.push(m.name),
+      onRemoveShadowCaster: (m) => removedCasters.push(m.name),
+    });
+    const sim = new ArkSimulation(null);
+    sim.startNewRun();
+    sim.grantStarterKit();
+
+    await vi.waitFor(() => {
+      expect(catalog.areModelsReady()).toBe(true);
+    });
+
+    const baseSnap = sim.getSnapshot();
+    const ptera = baseSnap.dinos.find((d) => d.species === "pteranodon") as DinoSnapshot;
+    const stego = baseSnap.dinos.find((d) => d.species === "stego") as DinoSnapshot;
+    const anky = baseSnap.dinos.find((d) => d.species === "anky") as DinoSnapshot;
+    const carno = baseSnap.dinos.find((d) => d.species === "carno") as DinoSnapshot;
+    const mega = baseSnap.dinos.find((d) => d.species === "megalodon") as DinoSnapshot;
+    const trex = baseSnap.dinos.find((d) => d.species === "trex") as DinoSnapshot;
+    const dilo = baseSnap.dinos.find((d) => d.species === "dilophosaur") as DinoSnapshot;
+    const raptor = baseSnap.dinos.find((d) => d.species === "raptor") as DinoSnapshot;
+    const trike = baseSnap.dinos.find((d) => d.species === "trike") as DinoSnapshot;
+    expect(ptera).toBeDefined();
+    expect(stego).toBeDefined();
+    expect(anky).toBeDefined();
+    expect(carno).toBeDefined();
+    expect(mega).toBeDefined();
+
+    // Position camera centrally so all 11 test species sit inside the 76m/105m visibility radius
+    camera.position.set(0, 2, -5);
+
+    // Activate glTF animations across all 5 animated hero species + Stego plate glow + Carno bleed + <25% damage scuff
+    const activeDinos: DinoSnapshot[] = baseSnap.dinos.map((d) => {
+      if (d.id === ptera.id) return { ...d, flying: true, speed: 12, roarPulse: 0.5 };
+      if (d.id === stego.id)
+        return { ...d, tamed: true, plateMode: "sharpened" as const, attackTimer: 0.4 };
+      if (d.id === anky.id) return { ...d, attackTimer: 0.5, hp: d.maxHp * 0.2 };
+      if (d.id === carno.id) return { ...d, attackTimer: 0.4, bleedTimer: 4.0, hp: d.maxHp * 0.4 };
+      if (d.id === mega.id)
+        return { ...d, x: 0, z: -20, aquatic: true, speed: 7, attackTimer: 0.3 };
+      if (d.id === trex.id) return { ...d, roarPulse: 0.8 };
+      if (d.id === dilo.id) return { ...d, aiState: "chase" as const };
+      if (d.id === raptor.id) return { ...d, speed: 8.5 };
+      if (d.id === trike.id) return { ...d, speed: 7.5 };
+      return d;
+    });
+
+    // Test Crossbow, Metal Pick, Metal Hatchet, Pike viewmodels + draw pullback + dropped spears + underwater bubbles
+    const expandedSnap: ArkSnapshot = {
+      ...baseSnap,
+      dinos: activeDinos,
+      droppedSpears: [{ id: "stuck-1", x: 1.5, y: 2.0, z: -60, yaw: 0.4, pitch: -0.35 }],
+      nodes: baseSnap.nodes.map((n) =>
+        n.kind === "metal-node" || n.kind === "silica-pearl" ? { ...n, hitShake: 0.9 } : n,
+      ),
+      hotbar: baseSnap.hotbar.map((slot, idx) => {
+        if (idx === 0) return { ...slot, itemId: "metal-pick", unlocked: true };
+        if (idx === 1) return { ...slot, itemId: "metal-hatchet", unlocked: true };
+        if (idx === 2) return { ...slot, itemId: "pike", unlocked: true };
+        if (idx === 3) return { ...slot, itemId: "crossbow", unlocked: true };
+        return slot;
+      }),
+      player: { ...baseSnap.player, selectedSlot: 3, underwater: true },
+    };
+
+    entities.sync(expandedSnap, 0.2, false, 0.95);
+    expect(entities.getActiveAnimationCount()).toBeGreaterThanOrEqual(5);
+    expect(entities.getDroppedSpearCount()).toBe(1);
+    expect(addedCasters.length).toBeGreaterThan(0);
+
+    // Megalodon aquatic contact shadow hidden; Stego plate accent & Anky/Carno damage scuffs visible
+    expect(scene.getMeshByName(`ark-dino-shadow-${mega.id}`)?.isVisible).toBe(false);
+    expect(scene.getMeshByName(`ark-stego-plate-${stego.id}`)?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName(`ark-dino-scuff-${anky.id}`)?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName(`ark-dino-scuff-${carno.id}`)?.isEnabled()).toBe(true);
+
+    // Trigger expanded Event VFX + advance for bleed droplets & underwater breath bubbles
+    entities.triggerEventVfx(
+      [
+        { type: "explorer-note", noteId: "note-helena-beach", title: "Helena's Beach Journal" },
+        { type: "stego-plate-swap", mode: "sharpened" },
+        { type: "water-submerge", submerged: true },
+        { type: "footstep", surface: "swim", mounted: false },
+        { type: "spear-break" },
+      ],
+      expandedSnap,
+    );
+    for (let step = 1; step <= 8; step += 1) {
+      entities.sync(expandedSnap, 0.2 + step * 0.1, false, 1.0);
+    }
+
+    // Equip tools in 3rd-person survivor's right hand (crouched & standing)
+    const tpSnap: ArkSnapshot = {
+      ...expandedSnap,
+      player: {
+        ...expandedSnap.player,
+        cameraView: "third-person",
+        underwater: false,
+        crouching: true,
+        selectedSlot: 2, // pike
+      },
+      droppedSpears: [],
+    };
+    entities.sync(tpSnap, 1.2, true, 0);
+    expect(entities.isThirdPersonSurvivorVisible()).toBe(true);
+    expect(entities.getDroppedSpearCount()).toBe(0);
+    expect(scene.getTransformNodeByName("ark-3p-tool-pike")?.isEnabled()).toBe(true);
+
+    // Clean disposal removes all shadow casters, textures, meshes, and materials
+    entities.dispose();
+    catalog.dispose();
+    expect(removedCasters.length).toBe(addedCasters.length);
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.materials).toHaveLength(0);
+    expect(scene.textures.filter((t) => t.name.startsWith("ark-"))).toHaveLength(0);
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("culls distant dinos by species radius (76m/105m), registers body+head shadow casters within 50m only, and cleans up stale boss casters", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const camera = new UniversalCamera("ark-cam", new Vector3(0, 2, -66), scene);
+    const activeCasters = new Set<string>();
+    const disposedCasterAdds: string[] = [];
+    const loader = createArticulatedPbrMockLoader();
+    const catalog = new ArkModelCatalog(scene, { loader });
+    const entities = new ArkEntities3D(scene, camera, catalog, {
+      onAddShadowCaster: (m) => {
+        if (m.isDisposed()) {
+          disposedCasterAdds.push(m.name);
+        }
+        activeCasters.add(m.name);
+      },
+      onRemoveShadowCaster: (m) => {
+        activeCasters.delete(m.name);
+      },
+    });
+    const sim = new ArkSimulation(null);
+    sim.startNewRun();
+
+    await vi.waitFor(() => {
+      expect(catalog.areModelsReady()).toBe(true);
+    });
+
+    const baseSnap = sim.getSnapshot();
+    const dodoNear = baseSnap.dinos.find((d) => d.id === "dino-dodo-1") as DinoSnapshot;
+    const stegoFar = baseSnap.dinos.find((d) => d.id === "dino-stego-1") as DinoSnapshot;
+    const pteraFly = baseSnap.dinos.find((d) => d.id === "dino-ptera-2") as DinoSnapshot;
+    const trex = baseSnap.dinos.find((d) => d.id === "dino-trex-1") as DinoSnapshot;
+
+    // 1. From South Beach (0, -66):
+    //    - dodoNear (~15m) is visible AND registers BOTH Dino_Body and Dino_Head shadow casters
+    //    - stegoFar (~81m > 76m) is culled (disabled) with 0 shadow casters
+    //    - pteraFly flying at 92m (<= 105m) stays visible but > 50m so 0 shadow casters
+    //    - trex at 98m (<= 105m) stays visible but > 50m so 0 shadow casters
+    const snap1: ArkSnapshot = {
+      ...baseSnap,
+      dinos: baseSnap.dinos.map((d) =>
+        d.id === pteraFly.id ? { ...d, x: 0, z: 26, flying: true } : d,
+      ),
+    };
+    entities.sync(snap1, 0.1, false);
+
+    const dodoRoot = scene.getTransformNodeByName(`ark-dino-${dodoNear.id}`);
+    const stegoRoot = scene.getTransformNodeByName(`ark-dino-${stegoFar.id}`);
+    const pteraRoot = scene.getTransformNodeByName(`ark-dino-${pteraFly.id}`);
+    const trexRoot = scene.getTransformNodeByName(`ark-dino-${trex.id}`);
+
+    expect(dodoRoot?.isEnabled()).toBe(true);
+    expect(stegoRoot?.isEnabled()).toBe(false);
+    expect(pteraRoot?.isEnabled()).toBe(true);
+    expect(trexRoot?.isEnabled()).toBe(true);
+
+    const dodoCasters = Array.from(activeCasters).filter((n) => n.includes(`ark-${dodoNear.id}`));
+    expect(dodoCasters.some((n) => n.includes("Dino_Body"))).toBe(true);
+    expect(dodoCasters.some((n) => n.includes("Dino_Head"))).toBe(true);
+    expect(Array.from(activeCasters).some((n) => n.includes(`ark-${stegoFar.id}`))).toBe(false);
+    expect(Array.from(activeCasters).some((n) => n.includes(`ark-${trex.id}`))).toBe(false);
+
+    // 2. Moving camera within 25m of stegoFar enables it AND adds its shadow casters, while culling dodoNear (> 80m)
+    camera.position.set(stegoFar.x, 2, stegoFar.z + 25);
+    entities.sync(snap1, 0.2, false);
+    expect(stegoRoot?.isEnabled()).toBe(true);
+    expect(dodoRoot?.isEnabled()).toBe(false);
+    expect(Array.from(activeCasters).some((n) => n.includes(`ark-${stegoFar.id}`))).toBe(true);
+    expect(Array.from(activeCasters).some((n) => n.includes(`ark-${dodoNear.id}`))).toBe(false);
+
+    // 3. Mounted dino stays visible & casts shadow even if camera is placed > 100m away
+    camera.position.set(0, 2, -66);
+    const mountedFarSnap: ArkSnapshot = {
+      ...snap1,
+      player: { ...snap1.player, mountedDinoId: stegoFar.id },
+    };
+    entities.sync(mountedFarSnap, 0.3, true);
+    expect(stegoRoot?.isEnabled()).toBe(true);
+    expect(Array.from(activeCasters).some((n) => n.includes(`ark-${stegoFar.id}`))).toBe(true);
+
+    // 4. Flipping isBoss on a nearby T-Rex cleanly replaces shadow casters with zero stale/disposed entries
+    camera.position.set(trex.x, 2, trex.z - 18);
+    entities.sync(snap1, 0.4, false);
+    expect(Array.from(activeCasters).some((n) => n.includes(`ark-${trex.id}`))).toBe(true);
+
+    const bossSnap: ArkSnapshot = {
+      ...snap1,
+      dinos: snap1.dinos.map((d) => (d.id === trex.id ? { ...d, isBoss: true } : d)),
+    };
+    entities.sync(bossSnap, 0.5, false);
+    const bossCasters = Array.from(activeCasters).filter((n) => n.includes(`ark-${trex.id}`));
+    expect(bossCasters.some((n) => n.includes("Dino_Body"))).toBe(true);
+    expect(bossCasters.some((n) => n.includes("Dino_Head"))).toBe(true);
+    expect(disposedCasterAdds).toHaveLength(0);
+
+    // 5. Disposing removes 100% of active shadow casters cleanly
+    entities.dispose();
+    catalog.dispose();
+    expect(activeCasters.size).toBe(0);
     expect(scene.meshes).toHaveLength(0);
     expect(scene.materials).toHaveLength(0);
     scene.dispose();

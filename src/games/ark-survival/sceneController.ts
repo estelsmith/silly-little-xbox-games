@@ -1,6 +1,7 @@
 import { UniversalCamera } from "@babylonjs/core/Cameras/universalCamera";
 import { SceneInstrumentation } from "@babylonjs/core/Instrumentation/sceneInstrumentation";
-import { Vector3 } from "@babylonjs/core/Maths/math.vector";
+import { Matrix, Vector3 } from "@babylonjs/core/Maths/math.vector";
+import { Viewport } from "@babylonjs/core/Maths/math.viewport";
 import type { Scene } from "@babylonjs/core/scene";
 import type { GameDebugHandle } from "../../shared/debug.ts";
 import type { InputSnapshot } from "../../shared/input.ts";
@@ -9,7 +10,10 @@ import type { StorageLike } from "../../shared/storage.ts";
 import type { CustomGameContext } from "../../shared/types.ts";
 import { ArkAudioEngine } from "./audio.ts";
 import {
+  ALL_DINO_SPECIES,
+  ALL_DINO_STATS,
   ALL_PLAYER_STATS,
+  ALL_RESOURCE_IDS,
   CRAFT_RECIPES,
   DINO_SPECIES_SPECS,
   ENGRAM_SPECS,
@@ -22,7 +26,7 @@ import {
   REX_CLEARING_POS,
 } from "./constants.ts";
 import { ArkEntities3D } from "./entities3d.ts";
-import { ArkHud, type HudActions } from "./hud.ts";
+import { ArkHud } from "./hud.ts";
 import { ArkModelCatalog } from "./modelCatalog.ts";
 import { ArkSimulation } from "./simulation.ts";
 import type {
@@ -31,36 +35,50 @@ import type {
   CraftRecipeId,
   DinoSpeciesId,
   DinoStance,
+  DinoStatKey,
+  HudActions,
   ImplantTab,
   InputMode,
   PlayerStatKey,
+  ResourceId,
   SimEvent,
   SimInputFrame,
   WeatherKind,
+  WhistleWheelOption,
 } from "./types.ts";
 import { ArkWorldBuilder } from "./worldBuilder.ts";
-import { SUPPLY_BEACON_PADS, sampleTerrainHeight } from "./worldData.ts";
+import {
+  ARTIFACT_CAVE_SPEC,
+  EXPLORER_NOTE_SPECS,
+  SUPPLY_BEACON_PADS,
+  sampleTerrainHeight,
+} from "./worldData.ts";
 
 const FIXED_STEP_SECONDS = 1 / 60;
 const BASE_CAMERA_FOV = 0.94;
 const AIM_CAMERA_FOV = 0.72;
 const MOUNTED_CAMERA_FOV = 1.02;
+const FLIGHT_CAMERA_FOV = 1.06;
+const CROUCH_EYE_HEIGHT = 1.1;
 const THIRD_PERSON_CAMERA_DIST = 4.2;
 const THIRD_PERSON_SHOULDER_OFFSET = 0.42;
 const MOUSE_LOOK_SENSITIVITY = 0.0024;
 const STICK_YAW_SPEED = 2.35;
 const STICK_PITCH_SPEED = 1.65;
+const WHISTLE_HOLD_THRESHOLD_SEC = 0.28;
 const IMPLANT_TABS: readonly ImplantTab[] = ["craft", "engrams", "dinos", "island"];
 const DINO_STANCE_CYCLE: readonly DinoStance[] = ["passive", "neutral", "aggressive"];
-
-const VALID_SPECIES: readonly DinoSpeciesId[] = [
-  "dodo",
-  "parasaur",
-  "dilophosaur",
-  "trike",
-  "raptor",
-  "trex",
+const WHISTLE_WHEEL_OPTIONS: readonly WhistleWheelOption[] = [
+  "follow",
+  "stay",
+  "attack-target",
+  "move-to",
+  "stance-passive",
+  "stance-neutral",
+  "stance-aggressive",
 ];
+
+const VALID_SPECIES: readonly DinoSpeciesId[] = ALL_DINO_SPECIES;
 
 interface TeleportPreset {
   readonly x: number;
@@ -72,9 +90,17 @@ interface TeleportPreset {
 const TELEPORT_PRESETS: Readonly<Record<string, TeleportPreset>> = {
   beach: { x: PLAYER_SPAWN.x, z: PLAYER_SPAWN.z, yaw: 0, pitch: 0.02 },
   "south-beach": { x: PLAYER_SPAWN.x, z: PLAYER_SPAWN.z, yaw: 0, pitch: 0.02 },
+  ocean: { x: 0, z: -92, yaw: Math.PI, pitch: -0.2 },
   river: { x: 0, z: -18, yaw: 0, pitch: 0.02 },
   jungle: { x: -4, z: -4, yaw: 0.12, pitch: 0.04 },
   highlands: { x: 0, z: 16, yaw: 0, pitch: 0.06 },
+  "highland-metal": { x: 18, z: 32, yaw: 0.35, pitch: 0.04 },
+  cave: {
+    x: ARTIFACT_CAVE_SPEC.entranceX + 3,
+    z: ARTIFACT_CAVE_SPEC.entranceZ - 3,
+    yaw: -0.78,
+    pitch: 0.02,
+  },
   rex: { x: REX_CLEARING_POS.x, z: REX_CLEARING_POS.z - 14, yaw: 0, pitch: 0.08 },
   obelisk: { x: OBELISK_POS.x, z: OBELISK_POS.z - 11, yaw: 0, pitch: 0.14 },
   "beacon-1": {
@@ -85,8 +111,12 @@ const TELEPORT_PRESETS: Readonly<Record<string, TeleportPreset>> = {
   },
 };
 
-const SCRATCH_TITLE_TARGET = new Vector3(0, 6.2, -10);
+const SCRATCH_TITLE_TARGET = new Vector3(0.2, 6.8, 12);
 const SCRATCH_CHASE_TARGET = new Vector3();
+const SCRATCH_HIT_WORLD = new Vector3();
+const SCRATCH_HIT_SCREEN = new Vector3();
+const SCRATCH_VIEWPORT = new Viewport(0, 0, 1280, 720);
+const IDENTITY_MATRIX = Matrix.Identity();
 
 interface MutableAudioEnvScratch {
   beachWeight: number;
@@ -95,6 +125,11 @@ interface MutableAudioEnvScratch {
   campfireDistance: number;
   obeliskDistance: number;
   active: boolean;
+  weather: WeatherKind;
+  underwater: boolean;
+  torchHeld: boolean;
+  hpRatio: number;
+  dt: number;
 }
 
 function clamp01(value: number): number {
@@ -102,7 +137,13 @@ function clamp01(value: number): number {
 }
 
 function isImplantTab(value: unknown): value is ImplantTab {
-  return value === "craft" || value === "engrams" || value === "dinos" || value === "island";
+  return (
+    value === "craft" ||
+    value === "engrams" ||
+    value === "dinos" ||
+    value === "island" ||
+    value === "container"
+  );
 }
 
 function isDinoSpecies(value: unknown): value is DinoSpeciesId {
@@ -118,6 +159,16 @@ function isCameraViewMode(value: unknown): value is CameraViewMode {
 }
 
 function isPlayerStatKey(value: unknown): value is PlayerStatKey {
+  return (
+    value === "health" ||
+    value === "stamina" ||
+    value === "oxygen" ||
+    value === "weight" ||
+    value === "melee"
+  );
+}
+
+function isDinoStatKey(value: unknown): value is DinoStatKey {
   return value === "health" || value === "stamina" || value === "weight" || value === "melee";
 }
 
@@ -130,8 +181,19 @@ function isStructurePlacementRecipe(recipe: CraftRecipeId): boolean {
     recipe === "campfire" ||
     recipe === "thatch-hut" ||
     recipe === "storage-box" ||
-    recipe === "wood-shelter"
+    recipe === "wood-shelter" ||
+    recipe === "mortar-pestle" ||
+    recipe === "refining-forge" ||
+    recipe === "smithy" ||
+    recipe === "foundation" ||
+    recipe === "wall" ||
+    recipe === "doorframe" ||
+    recipe === "roof"
   );
+}
+
+function isModularPlacementKind(kind: string | null): boolean {
+  return kind === "foundation" || kind === "wall" || kind === "doorframe" || kind === "roof";
 }
 
 function exitPointerLockIfOwned(canvas: HTMLCanvasElement): void {
@@ -188,21 +250,32 @@ export class ArkSceneController {
   private debugInputModeOverride: InputMode | null = null;
   private menuFocusIndex = 0;
   private implantStatFocusIndex = 0;
+  private containerColumn: "player" | "container" = "player";
+  private containerRowIndex = 0;
+  private dinoStatFocusIndex = 0;
   private lastMode: ArkSnapshot["mode"] = "title";
   private lastWorldRevision: number;
   private lastCameraView: CameraViewMode = "first-person";
+  private lastPointLightGen = -1;
   private lastSnapshot: ArkSnapshot;
 
-  // Pointer-lock, mouse-look & transition-guard state
+  // Pointer-lock, mouse-look, ADS draw, Whistle Wheel & transition-guard state
   private wasPointerLocked = false;
   private intentionalPointerUnlock = false;
   private pointerLockBlocked = false;
   private pointerLockAttempted = false;
   private interactLockUntilRelease = false;
   private aimingDownSights = false;
+  private aimDrawProgress = 0;
+  private bowDrawSoundPlayed = false;
+  private whistleHoldTimer = 0;
+  private whistleWheelOpenedByHold = false;
+  private recentPlayerAttackTimer = 0;
   private postTransitionGuardFrames = 0;
   private pendingMouseYaw = 0;
   private pendingMousePitch = 0;
+  private viewportWidth: number;
+  private viewportHeight: number;
   private returnedToLauncher = false;
   private disposed = false;
 
@@ -211,6 +284,7 @@ export class ArkSceneController {
   private titleOrbitPhase = 0;
   private walkBobPhase = 0;
   private currentFov = BASE_CAMERA_FOV;
+  private currentEyeHeight = PLAYER_EYE_HEIGHT;
   private shakeTime = 0;
   private shakeIntensity = 0;
   private chaseCamInitialized = false;
@@ -220,7 +294,7 @@ export class ArkSceneController {
   private prevPlayerX: number = PLAYER_SPAWN.x;
   private prevPlayerZ: number = PLAYER_SPAWN.z;
 
-  // Zero-alloc scratch buffer for spatial audio environment loops
+  // Zero-alloc scratch buffer for spatial audio environment loops (all 9 loops + weather/underwater)
   private readonly envAudioScratch: MutableAudioEnvScratch = {
     beachWeight: 1,
     jungleWeight: 0,
@@ -228,6 +302,11 @@ export class ArkSceneController {
     campfireDistance: Infinity,
     obeliskDistance: 134,
     active: false,
+    weather: "clear",
+    underwater: false,
+    torchHeld: false,
+    hpRatio: 1,
+    dt: 0,
   };
 
   // Bound DOM listeners (detached in dispose())
@@ -243,6 +322,8 @@ export class ArkSceneController {
     this.canvas = options.canvas;
     this.container = options.container;
     this.context = options.context;
+    this.viewportWidth = options.fittedWidth;
+    this.viewportHeight = options.fittedHeight;
 
     // Lightweight GPU draw-call instrumentation (all timing captures explicitly disabled)
     this.sceneInstrumentation = new SceneInstrumentation(options.scene);
@@ -302,7 +383,14 @@ export class ArkSceneController {
       },
     });
     this.worldBuilder = new ArkWorldBuilder(options.scene, this.catalog);
-    this.entities3d = new ArkEntities3D(options.scene, this.camera, this.catalog);
+    this.entities3d = new ArkEntities3D(options.scene, this.camera, this.catalog, {
+      onAddShadowCaster: (mesh) => {
+        this.worldBuilder.addShadowCaster(mesh);
+      },
+      onRemoveShadowCaster: (mesh) => {
+        this.worldBuilder.removeShadowCaster(mesh);
+      },
+    });
 
     // 3. Wire all HudActions cleanly (including stat allocation, dino stances & pause audio mute)
     const hudActions: HudActions = {
@@ -468,6 +556,83 @@ export class ArkSceneController {
         this.audio.setMuted(nextMuted);
         if (!nextMuted) {
           this.audio.playUiConfirm();
+        }
+        this.flushAndSync(0);
+      },
+      onTransferItem: (containerId, resource, delta) => {
+        this.audio.unlock();
+        if (this.sim.transferContainerItem(containerId, resource, delta)) {
+          this.audio.playUiConfirm();
+        } else {
+          this.audio.playUiBack();
+        }
+        this.flushAndSync(0);
+      },
+      onToggleContainerPower: (containerId) => {
+        this.audio.unlock();
+        if (this.sim.toggleContainerPower(containerId)) {
+          this.audio.playUiConfirm();
+        } else {
+          this.audio.playUiBack();
+        }
+        this.flushAndSync(0);
+      },
+      onAllocateDinoStat: (dinoId, stat) => {
+        this.audio.unlock();
+        if (this.sim.allocateDinoStat(dinoId, stat)) {
+          this.audio.playUiConfirm();
+        } else {
+          this.audio.playUiBack();
+        }
+        this.flushAndSync(0);
+      },
+      onSelectWhistleOption: (option) => {
+        this.audio.unlock();
+        this.audio.playUiConfirm();
+        this.sim.executeWhistleOption(option);
+        this.whistleWheelOpenedByHold = false;
+        this.postTransitionGuardFrames = 2;
+        this.interactLockUntilRelease = true;
+        this.pointerLockAttempted = false;
+        this.flushAndSync(0);
+      },
+      onCloseWhistleWheel: () => {
+        this.audio.unlock();
+        this.audio.playUiBack();
+        this.sim.closeWhistleWheel();
+        this.whistleWheelOpenedByHold = false;
+        this.postTransitionGuardFrames = 2;
+        this.interactLockUntilRelease = true;
+        this.pointerLockAttempted = false;
+        this.flushAndSync(0);
+      },
+      onRepairActiveTool: () => {
+        this.audio.unlock();
+        if (this.sim.repairActiveTool()) {
+          this.audio.playUiConfirm();
+        } else {
+          this.audio.playUiBack();
+        }
+        this.flushAndSync(0);
+      },
+      onDropResource: (resource, qty) => {
+        this.audio.unlock();
+        if (this.sim.dropResource(resource, qty)) {
+          this.audio.playUiConfirm();
+        } else {
+          this.audio.playUiBack();
+        }
+        this.flushAndSync(0);
+      },
+      onOpenDinoInventory: (dinoId) => {
+        this.audio.unlock();
+        if (this.sim.openContainer(dinoId)) {
+          this.containerColumn = "player";
+          this.containerRowIndex = 0;
+          this.hud.setContainerFocus(this.containerColumn, this.containerRowIndex);
+          this.audio.playUiConfirm();
+        } else {
+          this.audio.playUiBack();
         }
         this.flushAndSync(0);
       },
@@ -692,6 +857,7 @@ export class ArkSceneController {
       case "dino-roar":
       case "dino-mount":
       case "dino-died":
+      case "dino-passive-feed":
       case "bola-trap":
       case "carcass-harvest": {
         let bestX = snap.player.x;
@@ -798,7 +964,62 @@ export class ArkSceneController {
             strongMagnitude: 0.38,
           });
           break;
-        case "dino-hit":
+        case "weapon-swing":
+          this.recentPlayerAttackTimer = 1.2;
+          break;
+        case "projectile-fire":
+          if (ev.kind !== "venom") {
+            this.recentPlayerAttackTimer = 3.5;
+          }
+          break;
+        case "dino-hit": {
+          const hasCoords = ev.worldX !== undefined && ev.worldZ !== undefined;
+          const hitDist = hasCoords
+            ? Math.hypot(ev.worldX - snap.player.x, ev.worldZ - snap.player.z)
+            : 0;
+          const isPlayerHit =
+            !hasCoords ||
+            (ev.torporHit && hitDist <= 55) ||
+            ((this.recentPlayerAttackTimer > 0 || snap.player.swingProgress > 0) &&
+              hitDist <= 55) ||
+            (snap.player.mountedDinoId !== null && hitDist <= 14) ||
+            hitDist <= 7;
+          if (!isPlayerHit) {
+            break;
+          }
+          const hitAmount = ev.torporHit ? (ev.torporAmount ?? ev.amount ?? 16) : (ev.amount ?? 18);
+          let screenX: number | undefined;
+          let screenY: number | undefined;
+          if (
+            ev.worldX !== undefined &&
+            ev.worldY !== undefined &&
+            ev.worldZ !== undefined &&
+            this.viewportWidth > 0 &&
+            this.viewportHeight > 0
+          ) {
+            SCRATCH_HIT_WORLD.set(ev.worldX, ev.worldY, ev.worldZ);
+            SCRATCH_VIEWPORT.x = 0;
+            SCRATCH_VIEWPORT.y = 0;
+            SCRATCH_VIEWPORT.width = 1280;
+            SCRATCH_VIEWPORT.height = 720;
+            Vector3.ProjectToRef(
+              SCRATCH_HIT_WORLD,
+              IDENTITY_MATRIX,
+              this.scene.getTransformMatrix(),
+              SCRATCH_VIEWPORT,
+              SCRATCH_HIT_SCREEN,
+            );
+            if (
+              Number.isFinite(SCRATCH_HIT_SCREEN.x) &&
+              Number.isFinite(SCRATCH_HIT_SCREEN.y) &&
+              SCRATCH_HIT_SCREEN.z >= 0 &&
+              SCRATCH_HIT_SCREEN.z <= 1
+            ) {
+              screenX = SCRATCH_HIT_SCREEN.x;
+              screenY = SCRATCH_HIT_SCREEN.y;
+            }
+          }
+          this.hud.triggerHitFeedback(hitAmount, ev.torporHit, screenX, screenY);
           this.addCameraShake(0.014, 0.13);
           this.context.input.rumble?.({
             durationMs: 120,
@@ -806,6 +1027,7 @@ export class ArkSceneController {
             strongMagnitude: ev.torporHit ? 0.35 : 0.52,
           });
           break;
+        }
         case "bola-trap":
           this.addCameraShake(0.014, 0.14);
           this.context.input.rumble?.({
@@ -908,6 +1130,36 @@ export class ArkSceneController {
             strongMagnitude: 0.38,
           });
           break;
+        case "spear-break":
+          this.addCameraShake(0.018, 0.14);
+          this.context.input.rumble?.({
+            durationMs: 130,
+            weakMagnitude: 0.52,
+            strongMagnitude: 0.42,
+          });
+          break;
+        case "explorer-note":
+          this.addCameraShake(0.01, 0.16);
+          this.context.input.rumble?.({
+            durationMs: 180,
+            weakMagnitude: 0.45,
+            strongMagnitude: 0.35,
+          });
+          break;
+        case "water-submerge":
+          this.context.input.rumble?.({
+            durationMs: 95,
+            weakMagnitude: 0.36,
+            strongMagnitude: 0.24,
+          });
+          break;
+        case "stego-plate-swap":
+          this.context.input.rumble?.({
+            durationMs: 80,
+            weakMagnitude: 0.32,
+            strongMagnitude: 0.28,
+          });
+          break;
         case "ascension":
           this.addCameraShake(0.028, 0.4);
           this.context.input.rumble?.({
@@ -922,7 +1174,7 @@ export class ArkSceneController {
     }
   }
 
-  private syncEnvironmentAudio(snap: ArkSnapshot): void {
+  private syncEnvironmentAudio(snap: ArkSnapshot, dtSeconds: number): void {
     const px = snap.player.x;
     const pz = snap.player.z;
 
@@ -935,7 +1187,7 @@ export class ArkSceneController {
     let campfireDistance = Infinity;
     for (let i = 0; i < snap.structures.length; i += 1) {
       const s = snap.structures[i];
-      if (!s || s.kind !== "campfire" || !s.lit) continue;
+      if (!s || !s.lit || (s.kind !== "campfire" && s.kind !== "refining-forge")) continue;
       const d = Math.hypot(s.x - px, s.z - pz);
       if (d < campfireDistance) {
         campfireDistance = d;
@@ -943,6 +1195,11 @@ export class ArkSceneController {
     }
 
     const obeliskDistance = Math.hypot(OBELISK_POS.x - px, OBELISK_POS.z - pz);
+    const activeSlot = snap.hotbar[snap.player.selectedSlot];
+    const torchHeld =
+      snap.player.mountedDinoId === null &&
+      Boolean(activeSlot && activeSlot.unlocked && activeSlot.itemId === "torch");
+    const hpRatio = snap.player.maxHp > 0 ? clamp01(snap.player.hp / snap.player.maxHp) : 1;
 
     this.envAudioScratch.beachWeight = beachWeight;
     this.envAudioScratch.jungleWeight = jungleWeight;
@@ -950,6 +1207,11 @@ export class ArkSceneController {
     this.envAudioScratch.campfireDistance = campfireDistance;
     this.envAudioScratch.obeliskDistance = obeliskDistance;
     this.envAudioScratch.active = snap.mode === "playing" && !this.frozen && !this.debugPanelPaused;
+    this.envAudioScratch.weather = snap.weather;
+    this.envAudioScratch.underwater = snap.player.underwater;
+    this.envAudioScratch.torchHeld = torchHeld;
+    this.envAudioScratch.hpRatio = hpRatio;
+    this.envAudioScratch.dt = dtSeconds;
 
     this.audio.syncEnvironmentLoops(this.envAudioScratch);
   }
@@ -1179,9 +1441,201 @@ export class ArkSceneController {
     return null;
   }
 
+  private getContainerResourceList(
+    column: "player" | "container",
+    snap: ArkSnapshot,
+  ): readonly ResourceId[] {
+    const out: ResourceId[] = [];
+    if (column === "player") {
+      for (let i = 0; i < ALL_RESOURCE_IDS.length; i += 1) {
+        const res = ALL_RESOURCE_IDS[i];
+        if (res && snap.resources[res] > 0) {
+          out.push(res);
+        }
+      }
+      return out;
+    }
+    const active = snap.activeContainer;
+    if (!active) {
+      return out;
+    }
+    for (let i = 0; i < ALL_RESOURCE_IDS.length; i += 1) {
+      const res = ALL_RESOURCE_IDS[i];
+      if (res && (active.inventory[res] ?? 0) > 0) {
+        out.push(res);
+      }
+    }
+    return out;
+  }
+
+  private handleContainerTabInput(input: InputSnapshot): void {
+    const active = this.lastSnapshot.activeContainer;
+    if (!active) {
+      this.sim.setImplantTab("craft");
+      return;
+    }
+
+    if (input.justPressed.bumperLeft || input.justPressed.left || input.justPressed.dpadLeft) {
+      if (this.containerColumn !== "player") {
+        this.containerColumn = "player";
+        this.containerRowIndex = 0;
+        this.hud.setContainerFocus(this.containerColumn, this.containerRowIndex);
+        this.audio.playUiMove();
+      }
+      return;
+    }
+    if (input.justPressed.bumperRight || input.justPressed.right || input.justPressed.dpadRight) {
+      if (this.containerColumn !== "container") {
+        this.containerColumn = "container";
+        this.containerRowIndex = 0;
+        this.hud.setContainerFocus(this.containerColumn, this.containerRowIndex);
+        this.audio.playUiMove();
+      }
+      return;
+    }
+
+    const items = this.getContainerResourceList(this.containerColumn, this.lastSnapshot);
+    if (items.length > 0 && this.containerRowIndex >= items.length) {
+      this.containerRowIndex = items.length - 1;
+    }
+
+    if (input.justPressed.up || input.justPressed.dpadUp) {
+      if (items.length > 0) {
+        this.containerRowIndex = (this.containerRowIndex - 1 + items.length) % items.length;
+        this.hud.setContainerFocus(this.containerColumn, this.containerRowIndex);
+        this.audio.playUiMove();
+      }
+      return;
+    }
+    if (input.justPressed.down || input.justPressed.dpadDown) {
+      if (items.length > 0) {
+        this.containerRowIndex = (this.containerRowIndex + 1) % items.length;
+        this.hud.setContainerFocus(this.containerColumn, this.containerRowIndex);
+        this.audio.playUiMove();
+      }
+      return;
+    }
+
+    if (input.justPressed.actionTertiary) {
+      if (active.canToggleLit) {
+        if (this.sim.toggleContainerPower(active.id)) {
+          this.audio.playUiConfirm();
+        } else {
+          this.audio.playUiBack();
+        }
+        return;
+      }
+      if (active.dinoId) {
+        const stat = ALL_DINO_STATS[this.dinoStatFocusIndex % ALL_DINO_STATS.length] ?? "health";
+        this.dinoStatFocusIndex = (this.dinoStatFocusIndex + 1) % ALL_DINO_STATS.length;
+        if (this.sim.allocateDinoStat(active.dinoId, stat)) {
+          this.audio.playUiConfirm();
+        } else {
+          this.audio.playUiBack();
+        }
+        return;
+      }
+    }
+
+    const transferSingle = input.justPressed.confirm || input.justPressed.actionPrimary;
+    const transferBulk = input.justPressed.actionSecondary;
+    if ((transferSingle || transferBulk) && items.length > 0) {
+      const res = items[this.containerRowIndex];
+      if (res) {
+        const qty = transferBulk ? 5 : 1;
+        const delta = this.containerColumn === "player" ? qty : -qty;
+        if (this.sim.transferContainerItem(active.id, res, delta)) {
+          this.audio.playUiConfirm();
+        } else {
+          this.audio.playUiBack();
+        }
+      }
+    }
+  }
+
+  private handleWhistleWheelInput(input: InputSnapshot): void {
+    if (input.justPressed.pause || input.justPressed.cancel) {
+      this.audio.playUiBack();
+      this.sim.closeWhistleWheel();
+      this.whistleWheelOpenedByHold = false;
+      this.whistleHoldTimer = 0;
+      this.postTransitionGuardFrames = 2;
+      this.pointerLockAttempted = false;
+      return;
+    }
+
+    const currentOpt = this.lastSnapshot.whistleWheelSelection;
+    let curIdx = WHISTLE_WHEEL_OPTIONS.indexOf(currentOpt);
+    if (curIdx < 0) {
+      curIdx = 0;
+    }
+
+    // Analog stick radial angle selection (Left or Right stick)
+    const stickX = Math.abs(input.moveX) + Math.abs(input.moveY) > 0.35 ? input.moveX : input.aimX;
+    const stickY = Math.abs(input.moveX) + Math.abs(input.moveY) > 0.35 ? input.moveY : input.aimY;
+    const stickMag = Math.hypot(stickX, stickY);
+    if (stickMag >= 0.45) {
+      const rawAngle = Math.atan2(stickX, -stickY); // 0 = Up, clockwise positive
+      const normAngle = (rawAngle + Math.PI * 2) % (Math.PI * 2);
+      const sectorIdx =
+        Math.floor((normAngle / (Math.PI * 2)) * WHISTLE_WHEEL_OPTIONS.length + 0.5) %
+        WHISTLE_WHEEL_OPTIONS.length;
+      const nextOpt = WHISTLE_WHEEL_OPTIONS[sectorIdx];
+      if (nextOpt && nextOpt !== currentOpt) {
+        this.sim.setWhistleWheelSelection(nextOpt);
+        this.audio.playUiMove();
+      }
+    } else if (
+      input.justPressed.right ||
+      input.justPressed.down ||
+      input.justPressed.dpadRight ||
+      input.justPressed.dpadDown
+    ) {
+      const nextOpt = WHISTLE_WHEEL_OPTIONS[(curIdx + 1) % WHISTLE_WHEEL_OPTIONS.length];
+      if (nextOpt) {
+        this.sim.setWhistleWheelSelection(nextOpt);
+        this.audio.playUiMove();
+      }
+    } else if (
+      input.justPressed.left ||
+      input.justPressed.up ||
+      input.justPressed.dpadLeft ||
+      input.justPressed.dpadUp
+    ) {
+      const nextOpt =
+        WHISTLE_WHEEL_OPTIONS[
+          (curIdx - 1 + WHISTLE_WHEEL_OPTIONS.length) % WHISTLE_WHEEL_OPTIONS.length
+        ];
+      if (nextOpt) {
+        this.sim.setWhistleWheelSelection(nextOpt);
+        this.audio.playUiMove();
+      }
+    }
+
+    const releasedHold = this.whistleWheelOpenedByHold && !input.held.dpadDown;
+    if (
+      releasedHold ||
+      input.justPressed.confirm ||
+      input.justPressed.actionPrimary ||
+      input.justPressed.triggerRight
+    ) {
+      const selected = this.lastSnapshot.whistleWheelSelection;
+      this.sim.executeWhistleOption(selected);
+      this.audio.playUiConfirm();
+      this.whistleWheelOpenedByHold = false;
+      this.whistleHoldTimer = 0;
+      this.postTransitionGuardFrames = 2;
+      this.interactLockUntilRelease = true;
+      this.pointerLockAttempted = false;
+    }
+  }
+
   private handleImplantInput(input: InputSnapshot): void {
     if (input.justPressed.pause || input.justPressed.cancel) {
       this.audio.playUiBack();
+      if (this.lastSnapshot.activeContainer !== null) {
+        this.sim.closeContainer();
+      }
       this.sim.closeImplant();
       this.postTransitionGuardFrames = 2;
       this.pointerLockAttempted = false;
@@ -1189,6 +1643,11 @@ export class ArkSceneController {
     }
 
     const implantTab = this.sim.getImplantTab();
+    if (implantTab === "container") {
+      this.handleContainerTabInput(input);
+      return;
+    }
+
     if (input.justPressed.bumperLeft || input.justPressed.bumperRight) {
       const curIdx = IMPLANT_TABS.indexOf(implantTab);
       const delta = input.justPressed.bumperRight ? 1 : -1;
@@ -1197,6 +1656,25 @@ export class ArkSceneController {
       this.sim.setImplantTab(nextTab);
       this.audio.playUiMove();
       return;
+    }
+
+    // Xbox Gamepad & Keyboard TRIBE DINOS inventory & dino stat-leveling access (LT / Y opens selected dino container)
+    if (
+      implantTab === "dinos" &&
+      (input.justPressed.triggerLeft || input.justPressed.actionTertiary)
+    ) {
+      const target = this.findSelectedTamedDino(this.sim.getImplantSelection());
+      if (target) {
+        if (this.sim.openContainer(target.id)) {
+          this.containerColumn = "player";
+          this.containerRowIndex = 0;
+          this.hud.setContainerFocus(this.containerColumn, this.containerRowIndex);
+          this.audio.playUiConfirm();
+        } else {
+          this.audio.playUiBack();
+        }
+        return;
+      }
     }
 
     // Xbox Gamepad & Keyboard Survivor Stat Point allocation (uses cached lastSnapshot: 0 extra getSnapshot calls)
@@ -1289,8 +1767,18 @@ export class ArkSceneController {
   }
 
   private handleGameplayFrame(input: InputSnapshot, dtSeconds: number, guarded: boolean): void {
-    // Pause / Cancel placement / Implant toggle
+    // Pause / Cancel placement / Implant toggle / Modular placement tier cycle
     const placementKind = this.sim.getPlacementKind();
+    const isUnderwater = this.lastSnapshot.player.underwater;
+    const isInWater = this.lastSnapshot.player.inWater;
+    const mountedId = this.sim.getMountedDinoId();
+    const mounted = mountedId !== null;
+    const mountedDino =
+      mountedId !== null ? this.lastSnapshot.dinos.find((d) => d.id === mountedId) : undefined;
+    const mountedFlying = Boolean(mountedDino?.flying);
+    const mountedFlyer = mountedFlying || mountedDino?.species === "pteranodon";
+
+    let cyclePlacementTierPressed = false;
     if (!guarded) {
       if (placementKind !== null && (input.justPressed.pause || input.justPressed.cancel)) {
         this.sim.cancelPlacement();
@@ -1305,7 +1793,16 @@ export class ArkSceneController {
         this.audio.playUiBack();
         return;
       }
-      if (input.justPressed.dpadUp || input.justPressed.cancel) {
+      if (
+        placementKind !== null &&
+        isModularPlacementKind(placementKind) &&
+        input.justPressed.dpadUp
+      ) {
+        cyclePlacementTierPressed = true;
+      } else if (
+        input.justPressed.dpadUp ||
+        (!isInWater && !isUnderwater && !mountedFlying && input.justPressed.cancel)
+      ) {
         this.sim.openImplant();
         this.hud.setImplantStatFocus(this.implantStatFocusIndex);
         this.postTransitionGuardFrames = 2;
@@ -1315,14 +1812,29 @@ export class ArkSceneController {
     }
 
     const activeTool = this.sim.getActiveTool();
-    const mounted = this.sim.getMountedDinoId() !== null;
+
     const canAimZoom =
       !mounted &&
       placementKind === null &&
-      (activeTool === "tranq-bow" || activeTool === "slingshot");
+      (activeTool === "tranq-bow" || activeTool === "crossbow" || activeTool === "slingshot");
     this.aimingDownSights = !guarded && canAimZoom && input.held.triggerLeft;
 
     const effectiveDt = this.frozen ? 0 : dtSeconds;
+
+    // Smooth ADS bow/crossbow/slingshot draw tension (0..1) + bow-draw sound onset
+    if (this.aimingDownSights) {
+      if (!this.bowDrawSoundPlayed && this.aimDrawProgress < 0.08) {
+        this.bowDrawSoundPlayed = true;
+        this.audio.playBowDraw();
+      }
+      this.aimDrawProgress = Math.min(1, this.aimDrawProgress + Math.max(dtSeconds, 0) * 2.4);
+    } else {
+      this.aimDrawProgress = Math.max(0, this.aimDrawProgress - Math.max(dtSeconds, 0) * 6.0);
+      if (this.aimDrawProgress <= 0.01) {
+        this.bowDrawSoundPlayed = false;
+      }
+    }
+
     const aimScale = this.aimingDownSights ? 0.6 : 1;
     const lookYawDelta =
       (this.pendingMouseYaw + input.aimX * STICK_YAW_SPEED * Math.max(effectiveDt, 0)) * aimScale;
@@ -1351,7 +1863,7 @@ export class ArkSceneController {
           rotatePlacementDelta = -1;
         }
       } else {
-        if (input.justPressed.bumperRight || input.justPressed.dpadRight) {
+        if (!mounted && (input.justPressed.bumperRight || input.justPressed.dpadRight)) {
           hotbarDelta = 1;
         } else if (input.justPressed.dpadLeft) {
           hotbarDelta = -1;
@@ -1359,9 +1871,32 @@ export class ArkSceneController {
       }
     }
 
-    // Conflict-free camera view chord (LB/Shift + DpadDown/3) without conflicting with Whistle
+    // Conflict-free camera view chord (LB/Shift + DpadDown/3) vs Whistle tap / Hold >= 0.28s Radial Wheel
     const toggleCameraPressed = !guarded && input.held.bumperLeft && input.justPressed.dpadDown;
-    const whistlePressed = !guarded && !toggleCameraPressed && input.justPressed.dpadDown;
+    let whistlePressed = false;
+    if (!guarded && !toggleCameraPressed) {
+      if (input.held.dpadDown && !input.held.bumperLeft) {
+        this.whistleHoldTimer += Math.max(dtSeconds, FIXED_STEP_SECONDS * 0.5);
+        if (this.whistleHoldTimer >= WHISTLE_HOLD_THRESHOLD_SEC) {
+          this.whistleHoldTimer = 0;
+          this.whistleWheelOpenedByHold = true;
+          this.sim.openWhistleWheel();
+          this.audio.playUiConfirm();
+          this.postTransitionGuardFrames = 2;
+          return;
+        }
+      } else if (input.justPressed.dpadDown && !input.held.bumperLeft) {
+        // Single-frame quick tap without held state -> immediate quick whistle
+        whistlePressed = true;
+        this.whistleHoldTimer = 0;
+      } else if (this.whistleHoldTimer > 0) {
+        // Released before hold threshold -> quick whistle
+        whistlePressed = true;
+        this.whistleHoldTimer = 0;
+      }
+    } else {
+      this.whistleHoldTimer = 0;
+    }
 
     // Gate demolish strictly to structure prompts so Y/Q mounting or feeding narcotics never demolishes base structures
     const promptKind = this.lastSnapshot.prompt.kind;
@@ -1372,6 +1907,30 @@ export class ArkSceneController {
         (promptKind === "storage-box" &&
           this.lastSnapshot.prompt.secondaryLabel === "Demolish (50% Refund)"));
 
+    // Crouch toggle: actionSecondary tap when no interact prompt on dry land, or LB + actionTertiary when not near mount/demolish
+    const crouchChord =
+      !guarded &&
+      !mounted &&
+      placementKind === null &&
+      !isInWater &&
+      ((promptKind === "none" && input.justPressed.actionSecondary) ||
+        (input.held.bumperLeft &&
+          !canDemolishPrompt &&
+          promptKind !== "mount-dino" &&
+          promptKind !== "tame-dino" &&
+          input.justPressed.actionTertiary));
+
+    const openContainerPressed =
+      !guarded &&
+      placementKind === null &&
+      !mounted &&
+      promptKind !== "none" &&
+      input.held.bumperLeft &&
+      input.justPressed.actionSecondary;
+
+    const specialPressed =
+      !guarded && mounted && (input.justPressed.triggerLeft || input.justPressed.bumperRight);
+
     const primaryBlocked = guarded || this.interactLockUntilRelease;
     const simInput: SimInputFrame = {
       moveX: input.moveX,
@@ -1380,19 +1939,34 @@ export class ArkSceneController {
       lookPitchDelta,
       sprint: input.held.bumperLeft || input.held.stickLeft,
       jumpPressed: !guarded && (input.justPressed.actionPrimary || input.justPressed.confirm),
+      jumpHeld: !guarded && (input.held.actionPrimary || input.held.confirm),
+      diveHeld:
+        !guarded &&
+        ((!mounted && isInWater && (input.held.cancel || input.held.bumperLeft)) ||
+          (mountedFlyer && input.held.cancel)),
+      crouchPressed: crouchChord,
       primaryHeld: !primaryBlocked && input.held.triggerRight,
       primaryPressed: !primaryBlocked && input.justPressed.triggerRight,
       secondaryHeld: !guarded && placementKind === null && input.held.triggerLeft,
       secondaryPressed: !guarded && placementKind === null && input.justPressed.triggerLeft,
-      interactPressed: !guarded && placementKind === null && input.justPressed.actionSecondary,
+      specialPressed,
+      interactPressed:
+        !guarded &&
+        placementKind === null &&
+        !crouchChord &&
+        !openContainerPressed &&
+        input.justPressed.actionSecondary,
+      openContainerPressed,
       mountOrNarcoticPressed:
         !guarded &&
         placementKind === null &&
         !canDemolishPrompt &&
+        !crouchChord &&
         input.justPressed.actionTertiary,
       hotbarDelta,
       whistlePressed,
       rotatePlacementDelta,
+      cyclePlacementTierPressed,
       demolishPressed: !guarded && canDemolishPrompt && input.justPressed.actionTertiary,
       toggleCameraPressed,
     };
@@ -1408,6 +1982,9 @@ export class ArkSceneController {
       if (rotatePlacementDelta !== 0) {
         this.sim.rotatePlacement(rotatePlacementDelta);
       }
+      if (cyclePlacementTierPressed) {
+        this.sim.cyclePlacementTier();
+      }
       if (toggleCameraPressed) {
         this.sim.toggleCameraView();
       }
@@ -1417,15 +1994,15 @@ export class ArkSceneController {
   private syncCamera(snapshot: ArkSnapshot, dtSeconds: number): void {
     const dt = Number.isFinite(dtSeconds) ? Math.max(0, Math.min(0.1, dtSeconds)) : 0;
 
-    // 1. Title screen scenic framing across turquoise cove shoreline + palms + towering Obelisk
+    // 1. Title screen scenic framing: clean palm-free sightline up South Beach toward the Green Obelisk
     if (snapshot.mode === "title") {
       this.chaseCamInitialized = false;
       if (!this.frozen && !this.debugPanelPaused) {
-        this.titleOrbitPhase = (this.titleOrbitPhase + dt * 0.14) % (Math.PI * 200);
+        this.titleOrbitPhase = (this.titleOrbitPhase + dt * 0.12) % (Math.PI * 200);
       }
-      const camX = -14 + Math.sin(this.titleOrbitPhase) * 2.6;
-      const camZ = -74 + Math.cos(this.titleOrbitPhase) * 1.6;
-      const camY = Math.max(sampleTerrainHeight(camX, camZ) + 2.8, 5.0);
+      const camX = 3.6 + Math.sin(this.titleOrbitPhase) * 1.1;
+      const camZ = -69.5 + (Math.cos(this.titleOrbitPhase) - 1) * 0.7;
+      const camY = Math.max(sampleTerrainHeight(camX, camZ) + 2.35, 4.35);
       this.camera.upVector.set(0, 1, 0);
       this.camera.position.set(camX, camY, camZ);
       this.camera.setTarget(SCRATCH_TITLE_TARGET);
@@ -1482,8 +2059,9 @@ export class ArkSceneController {
           );
         }
 
+        const fovTarget = mount.flying ? FLIGHT_CAMERA_FOV : MOUNTED_CAMERA_FOV;
         const fovAlpha = dt <= 0 ? 1 : Math.min(1, dt * 8);
-        this.currentFov += (MOUNTED_CAMERA_FOV - this.currentFov) * fovAlpha;
+        this.currentFov += (fovTarget - this.currentFov) * fovAlpha;
         this.camera.fov = this.currentFov;
 
         this.camera.upVector.set(0, 1, 0);
@@ -1588,8 +2166,14 @@ export class ArkSceneController {
     const rightZ = -Math.sin(snapshot.player.yaw);
     const camX = snapshot.player.x + rightX * bobX;
     const camZ = snapshot.player.z + rightZ * bobX;
-    const minY = sampleTerrainHeight(camX, camZ) + 0.55;
-    const camY = Math.max(minY, snapshot.player.y + PLAYER_EYE_HEIGHT + bobY);
+    const targetEyeHeight =
+      snapshot.player.crouching && !snapshot.player.underwater
+        ? CROUCH_EYE_HEIGHT
+        : PLAYER_EYE_HEIGHT;
+    const eyeAlpha = dt <= 0 ? 1 : Math.min(1, dt * 12);
+    this.currentEyeHeight += (targetEyeHeight - this.currentEyeHeight) * eyeAlpha;
+    const minY = sampleTerrainHeight(camX, camZ) + (snapshot.player.underwater ? 0.35 : 0.55);
+    const camY = Math.max(minY, snapshot.player.y + this.currentEyeHeight + bobY);
 
     const targetFov =
       this.aimingDownSights && snapshot.mode === "playing" && snapshot.activeOverlay === "none"
@@ -1627,20 +2211,32 @@ export class ArkSceneController {
 
     if (snap.mode !== "playing" || snap.activeOverlay !== "none") {
       this.aimingDownSights = false;
+      this.aimDrawProgress = 0;
+      this.bowDrawSoundPlayed = false;
       this.releasePointerLock();
     }
 
     if (snap.worldRevision !== this.lastWorldRevision) {
       this.lastWorldRevision = snap.worldRevision;
       this.implantStatFocusIndex = 0;
+      this.containerColumn = "player";
+      this.containerRowIndex = 0;
       this.hud.setImplantStatFocus(0);
       this.titleOrbitPhase = 0;
       this.walkBobPhase = 0;
+      this.currentEyeHeight = PLAYER_EYE_HEIGHT;
       this.shakeTime = 0;
       this.shakeIntensity = 0;
+      this.whistleHoldTimer = 0;
+      this.whistleWheelOpenedByHold = false;
+      this.recentPlayerAttackTimer = 0;
       this.chaseCamInitialized = false;
       this.prevPlayerX = snap.player.x;
       this.prevPlayerZ = snap.player.z;
+    }
+
+    if (this.recentPlayerAttackTimer > 0 && dtSeconds > 0) {
+      this.recentPlayerAttackTimer = Math.max(0, this.recentPlayerAttackTimer - dtSeconds);
     }
 
     const events = this.sim.drainEvents();
@@ -1651,22 +2247,41 @@ export class ArkSceneController {
     const isTitle = snap.mode === "title";
     const musicActive =
       (snap.mode === "playing" || isTitle) && !this.frozen && !this.debugPanelPaused;
-    this.audio.setMusicState(musicActive, snap.dayPhase, snap.inCombat, snap.nearObelisk, isTitle);
-    this.syncEnvironmentAudio(snap);
-
+    this.audio.setMusicState(
+      musicActive,
+      snap.dayPhase,
+      snap.inCombat,
+      snap.nearObelisk,
+      isTitle,
+      snap.boss.active,
+    );
     const renderDt = snap.mode === "paused" || this.frozen || this.debugPanelPaused ? 0 : dtSeconds;
+    this.syncEnvironmentAudio(snap, renderDt);
+
     if (renderDt > 0) {
       this.elapsedSeconds += renderDt;
     }
 
     this.syncCamera(snap, renderDt);
     this.worldBuilder.sync(snap, this.elapsedSeconds);
+    const pointLightGen = this.worldBuilder.getPointLightToggleGeneration();
+    if (pointLightGen !== this.lastPointLightGen) {
+      this.lastPointLightGen = pointLightGen;
+      this.entities3d.resyncVariantLights();
+    }
     const hideViewmodel =
       snap.mode === "title" ||
       snap.player.mountedDinoId !== null ||
       snap.player.cameraView === "third-person";
-    this.entities3d.sync(snap, this.elapsedSeconds, hideViewmodel);
-    this.hud.update(snap, this.getActiveInputMode(), this.menuFocusIndex, this.audio.isMuted());
+    this.entities3d.sync(snap, this.elapsedSeconds, hideViewmodel, this.aimDrawProgress);
+    this.hud.update(
+      snap,
+      this.getActiveInputMode(),
+      this.menuFocusIndex,
+      this.audio.isMuted(),
+      this.aimDrawProgress,
+      renderDt,
+    );
   }
 
   public update(dtSeconds: number): void {
@@ -1717,6 +2332,10 @@ export class ArkSceneController {
         if (!guarded) {
           this.handleImplantInput(inputSnap);
         }
+      } else if (this.sim.getActiveOverlay() === "whistle-wheel") {
+        if (!guarded) {
+          this.handleWhistleWheelInput(inputSnap);
+        }
       } else {
         this.handleGameplayFrame(inputSnap, safeDt, guarded);
       }
@@ -1729,6 +2348,8 @@ export class ArkSceneController {
     if (this.disposed) {
       return;
     }
+    this.viewportWidth = width;
+    this.viewportHeight = height;
     this.hud.resize(width, height);
   }
 
@@ -2079,6 +2700,172 @@ export class ArkSceneController {
           this.flushAndSync(0);
           return id;
         },
+        spawnSpecies: (
+          species?: unknown,
+          x?: unknown,
+          z?: unknown,
+          knockedOut?: unknown,
+          tamed?: unknown,
+        ) => {
+          this.ensurePlayingMode();
+          const sp: DinoSpeciesId = isDinoSpecies(species) ? species : "parasaur";
+          const id = this.sim.spawnOrFocusDino(sp, {
+            ...(typeof x === "number" && Number.isFinite(x) ? { x } : {}),
+            ...(typeof z === "number" && Number.isFinite(z) ? { z } : {}),
+            ...(knockedOut === true ? { knockedOut: true } : {}),
+            ...(tamed === true ? { tamed: true, saddled: true } : {}),
+          });
+          this.flushAndSync(0);
+          return id;
+        },
+        allocateDinoStat: (dinoId: unknown, stat: unknown) => {
+          if (typeof dinoId !== "string" || !isDinoStatKey(stat)) {
+            return false;
+          }
+          const ok = this.sim.allocateDinoStat(dinoId, stat);
+          this.flushAndSync(0);
+          return ok;
+        },
+        toggleWhistleWheel: () => {
+          this.ensurePlayingMode();
+          if (this.sim.getActiveOverlay() === "whistle-wheel") {
+            this.sim.closeWhistleWheel();
+          } else {
+            this.sim.openWhistleWheel();
+          }
+          this.flushAndSync(0);
+          return this.sim.getActiveOverlay() === "whistle-wheel";
+        },
+        openWhistleWheel: () => {
+          this.ensurePlayingMode();
+          this.sim.openWhistleWheel();
+          this.flushAndSync(0);
+        },
+        closeWhistleWheel: () => {
+          this.sim.closeWhistleWheel();
+          this.flushAndSync(0);
+        },
+        openContainer: (containerId?: unknown) => {
+          this.ensurePlayingMode();
+          const id =
+            typeof containerId === "string"
+              ? containerId
+              : (this.sim.getSnapshot().structures.find((s) => s.hasContainer)?.id ?? "");
+          if (!id) {
+            return false;
+          }
+          const ok = this.sim.openContainer(id);
+          if (ok) {
+            this.containerColumn = "player";
+            this.containerRowIndex = 0;
+            this.hud.setContainerFocus(this.containerColumn, this.containerRowIndex);
+          }
+          this.flushAndSync(0);
+          return ok;
+        },
+        setUnderwater: (submerged?: unknown) => {
+          this.ensurePlayingMode();
+          this.sim.setPlayerUnderwaterDebug(submerged !== false);
+          this.flushAndSync(0);
+          return this.sim.getSnapshot().player.underwater;
+        },
+        collectExplorerNote: (noteId?: unknown) => {
+          this.ensurePlayingMode();
+          const targetId =
+            typeof noteId === "string"
+              ? noteId
+              : (EXPLORER_NOTE_SPECS[0]?.id ?? "note-helena-beach");
+          const ok = this.sim.discoverExplorerNoteDirect(targetId);
+          this.flushAndSync(0);
+          return ok;
+        },
+        discoverExplorerNote: (noteId?: unknown) => {
+          this.ensurePlayingMode();
+          const targetId =
+            typeof noteId === "string"
+              ? noteId
+              : (EXPLORER_NOTE_SPECS[0]?.id ?? "note-helena-beach");
+          const ok = this.sim.discoverExplorerNoteDirect(targetId);
+          this.flushAndSync(0);
+          return ok;
+        },
+        giveMetalKit: () => {
+          this.ensurePlayingMode();
+          this.sim.grantStarterKit();
+          const p = this.sim.getSnapshot().player;
+          this.sim.placeStructureDirect("refining-forge", p.x + 2.5, p.z + 2.5, 0);
+          this.sim.placeStructureDirect("smithy", p.x - 2.5, p.z + 2.5, 0);
+          this.flushAndSync(0);
+        },
+        setupUnderwaterScene: () => {
+          this.ensurePlayingMode();
+          this.sim.closeImplant();
+          this.sim.dismountDino();
+          this.sim.grantStarterKit();
+          this.sim.setTimeMinutes(660);
+          this.sim.setPlayerUnderwaterDebug(true);
+          this.sim.clearToast();
+          this.sim.clearHarvestFeed();
+          this.sim.resetVisualPhase();
+          this.flushAndSync(0);
+        },
+        setupContainerScene: () => {
+          this.ensurePlayingMode();
+          this.sim.dismountDino();
+          this.sim.grantStarterKit();
+          this.sim.setTimeMinutes(600);
+          this.sim.placeStructureDirect("storage-box", 0, -62, 0);
+          this.sim.placeStructureDirect("campfire", 3.2, -62, 0);
+          this.sim.setPlayerPose(0, null, -65, 0, 0);
+          const box = this.sim.getSnapshot().structures.find((s) => s.kind === "storage-box");
+          if (box) {
+            this.sim.openContainer(box.id);
+            this.containerColumn = "player";
+            this.containerRowIndex = 0;
+            this.hud.setContainerFocus(this.containerColumn, this.containerRowIndex);
+          }
+          const firstNote = EXPLORER_NOTE_SPECS[0];
+          if (firstNote) {
+            this.sim.discoverExplorerNoteDirect(firstNote.id);
+          }
+          this.flushAndSync(0);
+        },
+        setupWhistleWheelScene: () => {
+          this.ensurePlayingMode();
+          this.sim.closeImplant();
+          this.sim.dismountDino();
+          this.sim.grantStarterKit();
+          this.sim.setTimeMinutes(580);
+          this.sim.setPlayerPose(0, null, -62, 0, 0.04);
+          this.sim.spawnOrFocusDino("parasaur", { x: -3.5, z: -55, tamed: true, saddled: true });
+          this.sim.spawnOrFocusDino("raptor", { x: 3.5, z: -55, tamed: true, saddled: true });
+          this.sim.openWhistleWheel();
+          this.sim.clearToast();
+          this.sim.clearHarvestFeed();
+          this.flushAndSync(0);
+        },
+        setupFlightScene: () => {
+          this.ensurePlayingMode();
+          this.sim.closeImplant();
+          this.sim.dismountDino();
+          this.sim.grantStarterKit();
+          this.sim.setTimeMinutes(600);
+          const pteraId = this.sim.spawnOrFocusDino("pteranodon", {
+            x: 0,
+            z: -36,
+            yaw: 0,
+            tamed: true,
+            saddled: true,
+          });
+          this.sim.mountDino(pteraId);
+          this.sim.setPlayerPose(0, 18, -36, 0, -0.08);
+          this.sim.clearToast();
+          this.sim.clearHarvestFeed();
+          this.sim.resetVisualPhase();
+          this.chaseCamInitialized = false;
+          this.flushAndSync(0);
+          return pteraId;
+        },
         knockoutNearest: () => {
           this.ensurePlayingMode();
           const id = this.findNearestDinoId((d) => !d.tamed);
@@ -2216,6 +3003,9 @@ export class ArkSceneController {
           loadedModels: this.catalog.getLoadedCount(),
           totalModels: this.catalog.getTotalCount(),
           activeLights: this.worldBuilder.getActiveLightCount(),
+          hasShadowGenerator: this.worldBuilder.hasShadowGenerator(),
+          underwaterVisual: this.worldBuilder.isUnderwaterVisualActive(),
+          activeAnimations: this.entities3d.getActiveAnimationCount(),
           drawCalls: this.getDrawCallCount(),
           activeMeshCount: this.getActiveMeshCount(),
           meshCount: this.scene.meshes.length,
@@ -2235,6 +3025,10 @@ export class ArkSceneController {
           artifacts: snap.milestones.artifactsCollected,
           mountedDinoId: snap.player.mountedDinoId,
           focusedDinoId: snap.focusedDinoId,
+          activeContainerId: snap.activeContainer?.id ?? null,
+          whistleWheelSelection: snap.whistleWheelSelection,
+          discoveredNotes: snap.explorerNotes.filter((n) => n.discovered).length,
+          droppedSpears: snap.droppedSpears.length,
           camera: this.getCamera(),
           player: {
             x: Number(snap.player.x.toFixed(2)),
@@ -2244,6 +3038,11 @@ export class ArkSceneController {
             pitch: Number(snap.player.pitch.toFixed(3)),
             hp: Math.round(snap.player.hp),
             stamina: Math.round(snap.player.stamina),
+            oxygen: Math.round(snap.player.oxygen),
+            torpor: Math.round(snap.player.torpor),
+            underwater: snap.player.underwater,
+            crouching: snap.player.crouching,
+            hasHomeShelter: snap.player.hasHomeShelter,
             food: Math.round(snap.player.food),
             water: Math.round(snap.player.water),
             temperatureC: snap.player.temperatureC,

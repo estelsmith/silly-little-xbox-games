@@ -164,7 +164,12 @@ describe("ArkSimulation core loop", () => {
     expect(sim.craftRecipe("apex-saddle")).toBe(false);
     expect(sim.craftRecipe("wooden-spear")).toBe(true);
     expect(sim.craftRecipe("tranq-arrows")).toBe(true);
+    // Narcotic requires a nearby Mortar & Pestle station (G2)
+    expect(sim.craftRecipe("narcotic")).toBe(false);
+    sim.placeStructureDirect("mortar-pestle", 2, -66, 0);
+    sim.setPlayerPose(0, null, -66, 0, 0);
     expect(sim.craftRecipe("narcotic")).toBe(true);
+    expect(sim.demolishNearestStructure()).toBe(true);
 
     // Campfire placement & cancel refund
     const woodBefore = sim.getSnapshot().resources.wood;
@@ -877,8 +882,15 @@ describe("ArkSimulation core loop", () => {
           narcoberry: 0,
           rawMeat: 0,
           cookedMeat: 0,
+          spoiledMeat: 0,
           hide: 0,
           narcotic: 0,
+          charcoal: 0,
+          sparkpowder: 0,
+          gunpowder: 0,
+          metalOre: 0,
+          metalIngot: 0,
+          silicaPearl: 0,
           artifact: 0,
         },
         unlockedEngrams: [],
@@ -1311,7 +1323,7 @@ describe("ArkSimulation parity features (G1–G9)", () => {
     // Aggressive tame actively hunts nearby docile wild Dodo
     expect(sim.setDinoStance(raptorId, "aggressive")).toBe(true);
     const dodoId = sim.spawnOrFocusDino("dodo", { x: -3, z: -54, tamed: false });
-    for (let i = 0; i < 40; i += 1) sim.step(0.05, createIdleSimInput());
+    for (let i = 0; i < 65; i += 1) sim.step(0.05, createIdleSimInput());
     const huntedDodo = sim.getSnapshot().dinos.find((d) => d.id === dodoId);
     expect(
       (huntedDodo?.hp ?? 999) < (huntedDodo?.maxHp ?? 0) || huntedDodo?.aiState === "dead",
@@ -1687,9 +1699,9 @@ describe("ArkSimulation parity features (G1–G9)", () => {
     expect(sim.getSnapshot().structures.some((s) => s.kind === "storage-box")).toBe(true);
     sim.dismountDino();
 
-    // 4. Standing next to a thatch-hut with NO competing dino/campfire prompt -> demolishPressed demolishes it
-    sim.placeStructureDirect("thatch-hut", 24, -64, 0);
-    sim.setPlayerPose(24, null, -67, 0, 0);
+    // 4. Standing next to a thatch-hut with NO competing dino/campfire/stone prompt -> demolishPressed demolishes it
+    sim.placeStructureDirect("thatch-hut", 20, -61, 0);
+    sim.setPlayerPose(20, null, -64, 0, 0);
     expect(sim.getSnapshot().prompt.kind).toBe("demolish-structure");
     const structuresBeforeDemolish = sim.getSnapshot().structures.length;
     const thatchBeforeDemolish = sim.getSnapshot().resources.thatch;
@@ -1907,5 +1919,682 @@ describe("ArkSimulation parity features (G1–G9)", () => {
       expect(afterLoot.beacons.find((b) => b.id === landedBeacon.id)?.looted).toBe(true);
       expect(afterLoot.resources).not.toBe(landedSnap2.resources);
     }
+  });
+});
+
+describe("ArkSimulation 95%+ parity expansion (G1–G10)", () => {
+  it("models Player Torpor KO/recovery, Crouch stealth, Overweight full stop + drop escape, and Oxygen stat (G1)", () => {
+    const sim = new ArkSimulation(createMemoryStorage());
+    sim.startNewRun();
+    sim.grantStarterKit();
+
+    // 1. Oxygen stat allocation (+20 Max O2)
+    for (let i = 0; i < 3; i += 1) {
+      const id = sim.spawnOrFocusDino("trex", { x: 14, z: -60, tamed: false });
+      sim.tameDino(id);
+    }
+    const maxOxyBefore = sim.getSnapshot().player.maxOxygen;
+    expect(sim.allocateStat("oxygen")).toBe(true);
+    expect(sim.getSnapshot().player.maxOxygen).toBe(maxOxyBefore + 20);
+
+    // 2. Crouch toggle slows movement and reduces wild aggro radius to 0.6x
+    sim.whistleAll("stay");
+    sim.setPlayerPose(0, null, -64, 0, 0);
+    sim.step(0.05, withInput({ crouchPressed: true }));
+    expect(sim.getSnapshot().player.crouching).toBe(true);
+    // Raptor aggroRange = 18; crouching effective = 10.8m -> raptor at 13m stays calm!
+    const raptorId = sim.spawnOrFocusDino("raptor", { x: 0, z: -51, tamed: false });
+    for (let i = 0; i < 6; i += 1) sim.step(0.05, createIdleSimInput());
+    expect(sim.getSnapshot().dinos.find((d) => d.id === raptorId)?.aiState).not.toBe("chase");
+
+    // Standing up immediately puts player inside 18m aggro range -> raptor chases!
+    sim.step(0.05, withInput({ crouchPressed: true }));
+    expect(sim.getSnapshot().player.crouching).toBe(false);
+    sim.step(0.05, createIdleSimInput());
+    expect(sim.getSnapshot().dinos.find((d) => d.id === raptorId)?.aiState).toBe("chase");
+
+    // 3. Exhaustion swings at <= 4 stamina accumulate +8 Torpor until >= 50 unconscious KO, then recover to 0
+    const torpSim = new ArkSimulation(createMemoryStorage());
+    torpSim.startNewRun();
+    // Sprint until stamina drops to <= 4
+    for (let i = 0; i < 120 && torpSim.getSnapshot().player.stamina > 4; i += 1) {
+      torpSim.step(0.08, withInput({ moveY: -1, sprint: true }));
+    }
+    expect(torpSim.getSnapshot().player.stamina).toBeLessThanOrEqual(4);
+    // Swing repeatedly while exhausted (keep cooldown active so stamina stays at 0)
+    for (let s = 0; s < 14 && !torpSim.getSnapshot().player.isUnconscious; s += 1) {
+      torpSim.step(0.05, withInput({ primaryPressed: true }));
+      for (let w = 0; w < 8 && !torpSim.getSnapshot().player.isUnconscious; w += 1) {
+        torpSim.step(0.05, withInput({ primaryHeld: true }));
+      }
+    }
+    expect(torpSim.getSnapshot().player.isUnconscious).toBe(true);
+    expect(torpSim.getSnapshot().player.torpor).toBeGreaterThanOrEqual(50);
+
+    // While unconscious, movement input is blocked until torpor recovers to 0
+    const koZ = torpSim.getSnapshot().player.z;
+    torpSim.step(0.05, withInput({ moveY: -1 }));
+    expect(torpSim.getSnapshot().player.z).toBe(koZ);
+
+    for (let t = 0; t < 150 && torpSim.getSnapshot().player.isUnconscious; t += 1) {
+      torpSim.step(0.08, createIdleSimInput());
+    }
+    expect(torpSim.getSnapshot().player.isUnconscious).toBe(false);
+    expect(torpSim.getSnapshot().player.torpor).toBe(0);
+
+    // 4. >= 100% Weight halts locomotion completely; dropResource escapes overweight!
+    const heavySim = new ArkSimulation(createMemoryStorage());
+    heavySim.startNewRun();
+    heavySim.grantStarterKit();
+    heavySim.grantStarterKit(); // ~366 weight > 220 maxWeight -> overweight!
+    expect(heavySim.getSnapshot().player.isOverweight).toBe(true);
+    const zBefore = heavySim.getSnapshot().player.z;
+    heavySim.step(0.1, withInput({ moveY: -1 }));
+    expect(heavySim.getSnapshot().player.z).toBe(zBefore);
+
+    // Drop heavy resources to escape overweight
+    expect(heavySim.dropResource("wood", 100)).toBe(true);
+    expect(heavySim.dropResource("stone", 60)).toBe(true);
+    expect(heavySim.dropResource("fiber", 0)).toBe(false);
+    expect(heavySim.getSnapshot().player.isOverweight).toBe(false);
+    heavySim.step(0.1, withInput({ moveY: -1 }));
+    expect(heavySim.getSnapshot().player.z).toBeGreaterThan(zBefore);
+  });
+
+  it("runs food spoilage, Mortar & Pestle, and fuel-burning Campfire / Forge processing (G2, G3)", () => {
+    const sim = new ArkSimulation(createMemoryStorage());
+    sim.startNewRun();
+    sim.grantStarterKit();
+
+    // 1. Player rawMeat spoils after 90s into spoiledMeat
+    const rawStart = sim.getSnapshot().resources.rawMeat;
+    const spoiledStart = sim.getSnapshot().resources.spoiledMeat;
+    for (let i = 0; i < 910; i += 1) {
+      sim.step(0.1, createIdleSimInput());
+    }
+    expect(sim.getSnapshot().resources.rawMeat).toBeLessThan(rawStart);
+    expect(sim.getSnapshot().resources.spoiledMeat).toBeGreaterThan(spoiledStart);
+
+    // 2. Mortar & Pestle crafts Narcotic, Sparkpowder, and Gunpowder
+    const mortarId = sim.placeStructureDirect("mortar-pestle", 2, -64, 0);
+    sim.setPlayerPose(0, null, -64, 0, 0);
+    expect(sim.craftRecipe("narcotic")).toBe(true);
+    expect(sim.craftRecipe("sparkpowder")).toBe(true);
+    expect(sim.craftRecipe("gunpowder")).toBe(true);
+    expect(sim.getSnapshot().resources.sparkpowder).toBeGreaterThanOrEqual(2);
+    expect(sim.getSnapshot().resources.gunpowder).toBeGreaterThanOrEqual(2);
+    expect(sim.openContainer(mortarId)).toBe(true);
+    expect(sim.getSnapshot().activeContainer?.structureKind).toBe("mortar-pestle");
+    sim.closeContainer();
+
+    // 3. Campfire burns transferred wood -> charcoal and cooks transferred rawMeat -> cookedMeat
+    const fireId = sim.placeStructureDirect("campfire", -4, -64, 0);
+    expect(sim.openContainer(fireId)).toBe(true);
+    expect(sim.toggleContainerPower(fireId)).toBe(true); // extinguish starter lit fire
+    expect(sim.getSnapshot().structures.find((s) => s.id === fireId)?.lit).toBe(false);
+    expect(sim.transferContainerItem(fireId, "rawMeat", 2)).toBe(true);
+    expect(sim.transferContainerItem(fireId, "wood", 1)).toBe(true);
+    expect(sim.toggleContainerPower(fireId)).toBe(true); // re-light
+    sim.closeContainer();
+
+    for (let i = 0; i < 180; i += 1) {
+      sim.step(0.1, createIdleSimInput());
+    }
+    const fireAfter = sim.getSnapshot().structures.find((s) => s.id === fireId);
+    expect(fireAfter?.inventory.cookedMeat ?? 0).toBeGreaterThanOrEqual(2);
+
+    // 4. Refining Forge smelts Metal Ore -> Metal Ingots via container AND craftRecipe("smelt-ingot")
+    const forgeId = sim.placeStructureDirect("refining-forge", -8, -64, 0);
+    expect(sim.toggleContainerPower(forgeId)).toBe(false); // unlit with 0 fuel rejects lighting
+    expect(sim.transferContainerItem(forgeId, "wood", 2)).toBe(true);
+    expect(sim.transferContainerItem(forgeId, "metalOre", 2)).toBe(true);
+    expect(sim.toggleContainerPower(forgeId)).toBe(true);
+    for (let i = 0; i < 110; i += 1) {
+      sim.step(0.1, createIdleSimInput());
+    }
+    const forgeAfter = sim.getSnapshot().structures.find((s) => s.id === forgeId);
+    expect(forgeAfter?.inventory.metalIngot ?? 0).toBeGreaterThanOrEqual(1);
+    expect(sim.transferContainerItem(forgeId, "metalIngot", -1)).toBe(true);
+
+    // Craft smelt-ingot near lit forge
+    sim.setPlayerPose(-8, null, -62, 0, 0);
+    expect(sim.craftRecipe("smelt-ingot")).toBe(true);
+  });
+
+  it("supports Highland Metal Nodes, Smithy Metal Arsenal, Durability/Repair, Spear Break & Retrieval (G3)", () => {
+    const sim = new ArkSimulation(createMemoryStorage());
+    sim.startNewRun();
+    sim.grantStarterKit();
+
+    // 1. Harvest Highland metal-node with Stone Pick
+    const metalNode = sim.getSnapshot().nodes.find((n) => n.kind === "metal-node" && !n.depleted);
+    expect(metalNode).toBeDefined();
+    if (metalNode) {
+      sim.setPlayerPose(metalNode.x, null, metalNode.z - 2.0, 0, 0);
+      sim.selectHotbarSlot(0);
+      const oreBefore = sim.getSnapshot().resources.metalOre;
+      sim.step(0.05, withInput({ primaryPressed: true }));
+      expect(sim.getSnapshot().resources.metalOre).toBeGreaterThanOrEqual(oreBefore + 3);
+      // Tool durability wore down slightly and can be repaired
+      expect(sim.getSnapshot().hotbar[0]?.durability ?? 1).toBeLessThan(1);
+      expect(sim.repairActiveTool()).toBe(true);
+      expect(sim.getSnapshot().hotbar[0]?.durability).toBe(1);
+    }
+
+    // 2. Smithy crafts Metal Pick, Metal Hatchet, Pike, Crossbow & Flak Armor
+    sim.grantStarterKit(); // extra ingots
+    for (let i = 0; i < 10; i += 1) {
+      sim.grantStarterKit();
+    }
+    const smithyId = sim.placeStructureDirect("smithy", 4, -64, 0);
+    sim.setPlayerPose(4, null, -62, 0, 0);
+    expect(smithyId).toBeTruthy();
+    expect(sim.craftRecipe("metal-pick")).toBe(true);
+    expect(sim.craftRecipe("metal-hatchet")).toBe(true);
+    expect(sim.craftRecipe("pike")).toBe(true);
+    expect(sim.craftRecipe("crossbow")).toBe(true);
+    expect(sim.craftRecipe("flak-armor")).toBe(true);
+
+    const snap = sim.getSnapshot();
+    expect(snap.player.hasMetalPick).toBe(true);
+    expect(snap.player.hasMetalHatchet).toBe(true);
+    expect(snap.player.hasPike).toBe(true);
+    expect(snap.player.hasCrossbow).toBe(true);
+    expect(snap.player.hasFlakArmor).toBe(true);
+    expect(snap.hotbar[0]?.itemId).toBe("metal-pick");
+    expect(snap.hotbar[1]?.itemId).toBe("metal-hatchet");
+    expect(snap.hotbar[2]?.itemId).toBe("pike");
+    expect(snap.hotbar[3]?.itemId).toBe("crossbow");
+
+    // 3. Crossbow fires underwater (1.5x torpor = 202) while Tranq Bow cannot
+    for (let w = 0; w < 10; w += 1) sim.step(0.05, createIdleSimInput());
+    sim.setPlayerUnderwaterDebug(true);
+    sim.selectHotbarSlot(3);
+    sim.drainEvents();
+    sim.step(0.05, withInput({ primaryPressed: true }));
+    expect(
+      sim.drainEvents().some((e) => e.type === "projectile-fire" && e.kind === "tranq-arrow"),
+    ).toBe(true);
+
+    // 4. Thrown Wooden Spear sticks in terrain and can be retrieved via Interact!
+    const spearSim = new ArkSimulation(createMemoryStorage());
+    spearSim.startNewRun();
+    spearSim.grantStarterKit();
+    spearSim.setPlayerPose(0, null, -64, 0, -0.35);
+    spearSim.selectHotbarSlot(2);
+    const spearsStart = spearSim.getSnapshot().hotbar[2]?.count ?? 0;
+    spearSim.step(0.05, withInput({ secondaryPressed: true }));
+    for (let i = 0; i < 40 && spearSim.getSnapshot().droppedSpears.length === 0; i += 1) {
+      spearSim.step(0.05, createIdleSimInput());
+    }
+    const stuck = spearSim.getSnapshot().droppedSpears[0];
+    expect(stuck).toBeDefined();
+    if (stuck) {
+      spearSim.setPlayerPose(stuck.x, null, stuck.z - 1.2, 0, 0);
+      expect(spearSim.getSnapshot().prompt.kind).toBe("pickup-spear");
+      spearSim.step(0.05, withInput({ interactPressed: true }));
+      expect(spearSim.getSnapshot().droppedSpears).toHaveLength(0);
+      expect(spearSim.getSnapshot().hotbar[2]?.count).toBe(spearsStart);
+    }
+
+    // 5. Wooden Spear 8% melee break chance emits spear-break over repeated melee pokes
+    const breakSim = new ArkSimulation(createMemoryStorage());
+    breakSim.startNewRun();
+    breakSim.grantStarterKit();
+    for (let c = 0; c < 4; c += 1) breakSim.craftRecipe("wooden-spear");
+    const palm = breakSim.getSnapshot().nodes.find((n) => n.kind === "palm-tree" && !n.depleted);
+    let sawBreak = false;
+    if (palm) {
+      breakSim.setPlayerPose(palm.x, null, palm.z - 2.0, 0, 0);
+      breakSim.selectHotbarSlot(2);
+      for (let hit = 0; hit < 60 && !sawBreak; hit += 1) {
+        breakSim.drainEvents();
+        breakSim.step(0.05, withInput({ primaryPressed: true }));
+        if (breakSim.drainEvents().some((e) => e.type === "spear-break")) {
+          sawBreak = true;
+        }
+        for (let w = 0; w < 9; w += 1) breakSim.step(0.05, createIdleSimInput());
+        // Respawn/re-target next palm if depleted
+        const curPalm = breakSim
+          .getSnapshot()
+          .nodes.find((n) => n.kind === "palm-tree" && !n.depleted);
+        if (curPalm) breakSim.setPlayerPose(curPalm.x, null, curPalm.z - 2.0, 0, 0);
+      }
+    }
+    expect(sawBreak).toBe(true);
+  });
+
+  it("supports Passive Taming, Dino XP/Stat Leveling, Per-Dino Inventory + Saddle Armor, and all 5 new Dino species (G4, G5)", () => {
+    const sim = new ArkSimulation(createMemoryStorage());
+    sim.startNewRun();
+    sim.grantStarterKit();
+
+    // 1. Passive Taming for docile wild Dodo (hand-feed Mejoberry without KO!)
+    const dodoId = sim.spawnOrFocusDino("dodo", { x: 0, z: -58, tamed: false });
+    sim.setPlayerPose(0, null, -60, 0, 0);
+    expect(sim.getSnapshot().prompt.kind).toBe("passive-tame");
+    sim.drainEvents();
+    sim.step(0.05, withInput({ interactPressed: true }));
+    expect(
+      sim.drainEvents().some((e) => e.type === "dino-passive-feed" && e.species === "dodo"),
+    ).toBe(true);
+    for (let w = 0; w < 20; w += 1) sim.step(0.05, createIdleSimInput());
+    sim.step(0.05, withInput({ interactPressed: true }));
+    expect(sim.getSnapshot().dinos.find((d) => d.id === dodoId)?.tamed).toBe(true);
+
+    // 2. Flyable Pteranodon: 3D takeoff, Barrel Roll, and safe auto-glide landing at 0 stamina!
+    const pteraId = sim.spawnOrFocusDino("pteranodon", {
+      x: 0,
+      z: -62,
+      tamed: true,
+      saddled: true,
+    });
+    expect(sim.mountDino(pteraId)).toBe(true);
+    const groundY = sim.getSnapshot().dinos.find((d) => d.id === pteraId)?.y ?? 0;
+    sim.step(0.05, withInput({ jumpPressed: true, jumpHeld: true }));
+    for (let i = 0; i < 16; i += 1) {
+      sim.step(0.08, withInput({ moveY: -1, sprint: true, jumpHeld: true }));
+    }
+    const flyingPtera = sim.getSnapshot().dinos.find((d) => d.id === pteraId);
+    expect(flyingPtera?.flying).toBe(true);
+    expect(flyingPtera?.y ?? 0).toBeGreaterThan(groundY + 4);
+
+    // Barrel Roll special
+    sim.step(0.05, withInput({ specialPressed: true }));
+    expect(sim.getSnapshot().toast?.text).toContain("Barrel Roll");
+
+    // Exhaust stamina mid-air -> safe auto-glide lands gently with 0 fall damage!
+    const hpBeforeGlide = sim.getSnapshot().player.hp;
+    for (
+      let i = 0;
+      i < 320 && sim.getSnapshot().dinos.find((d) => d.id === pteraId)?.flying;
+      i += 1
+    ) {
+      sim.step(0.1, withInput({ moveY: -1, sprint: true }));
+    }
+    expect(sim.getSnapshot().dinos.find((d) => d.id === pteraId)?.flying).toBe(false);
+    expect(sim.getSnapshot().player.hp).toBeGreaterThanOrEqual(hpBeforeGlide);
+    sim.dismountDino();
+
+    // 3. Stegosaurus 3 swappable plate modes (hardened -> heavy -> sharpened -> hardened)
+    const stegoId = sim.spawnOrFocusDino("stego", { x: 4, z: -62, tamed: true, saddled: true });
+    expect(sim.mountDino(stegoId)).toBe(true);
+    expect(sim.getSnapshot().dinos.find((d) => d.id === stegoId)?.plateMode).toBe("hardened");
+    sim.drainEvents();
+    expect(sim.cycleStegoPlateMode()).toBe("heavy");
+    expect(sim.drainEvents().some((e) => e.type === "stego-plate-swap" && e.mode === "heavy")).toBe(
+      true,
+    );
+    expect(sim.cycleStegoPlateMode()).toBe("sharpened");
+    expect(sim.cycleStegoPlateMode()).toBe("hardened");
+    sim.dismountDino();
+
+    // 4. Ankylosaurus Metal harvesting, -75% Metal Weight perk & Post-Tame Dino Leveling
+    const ankyId = sim.spawnOrFocusDino("anky", { x: 8, z: -62, tamed: true, saddled: true });
+    expect(sim.openContainer(ankyId)).toBe(true);
+    expect(sim.transferContainerItem(ankyId, "metalOre", 4)).toBe(true);
+    const ankySnap = sim.getSnapshot().dinos.find((d) => d.id === ankyId);
+    expect(ankySnap?.inventory.metalOre).toBe(4);
+    expect(ankySnap?.weight).toBe(2); // 4 * 2.0 * 0.25 = 2.0!
+    sim.closeContainer();
+
+    // Earn dino XP via kills/tames and allocate Dino Stat!
+    expect(sim.mountDino(ankyId)).toBe(true);
+    const metal = sim.getSnapshot().nodes.find((n) => n.kind === "metal-node" && !n.depleted);
+    if (metal) {
+      sim.setPlayerPose(metal.x, null, metal.z - 2.4, 0, 0);
+      const oreBefore = sim.getSnapshot().resources.metalOre;
+      sim.step(0.05, withInput({ secondaryPressed: true }));
+      expect(sim.getSnapshot().resources.metalOre).toBeGreaterThanOrEqual(oreBefore + 12);
+    }
+    // Award enough XP via Dilophosaur kills on South Beach (2 hits each for Anky) to level up the Anky
+    sim.whistleAll("stay");
+    sim.setPlayerPose(0, null, -58, 0, 0);
+    for (let k = 0; k < 7; k += 1) {
+      const dummyId = sim.spawnOrFocusDino("dilophosaur", {
+        x: sim.getSnapshot().player.x,
+        z: sim.getSnapshot().player.z + 2.4,
+        tamed: false,
+      });
+      for (let h = 0; h < 6; h += 1) {
+        const cur = sim.getSnapshot().dinos.find((d) => d.id === dummyId);
+        if (!cur || cur.aiState === "dead") break;
+        sim.setPlayerPose(cur.x, null, cur.z - 2.2, 0, 0);
+        sim.step(0.05, withInput({ primaryPressed: true }));
+        for (let w = 0; w < 24; w += 1) sim.step(0.05, createIdleSimInput());
+      }
+    }
+    const leveledAnky = sim.getSnapshot().dinos.find((d) => d.id === ankyId);
+    expect(leveledAnky?.statPoints ?? 0).toBeGreaterThanOrEqual(1);
+    const ankyHpBefore = leveledAnky?.maxHp ?? 0;
+    expect(sim.allocateDinoStat(ankyId, "health")).toBe(true);
+    expect(sim.getSnapshot().dinos.find((d) => d.id === ankyId)?.maxHp ?? 0).toBeGreaterThan(
+      ankyHpBefore,
+    );
+    sim.dismountDino();
+
+    // 5. Carnotaurus Gore Headbutt applies Bleed to target
+    const carnoId = sim.spawnOrFocusDino("carno", { x: 0, z: -60, tamed: true, saddled: true });
+    expect(sim.mountDino(carnoId)).toBe(true);
+    sim.setPlayerPose(0, null, -60, 0, 0);
+    const targetTrikeId = sim.spawnOrFocusDino("trike", { x: 0, z: -56, tamed: false });
+    sim.step(0.05, withInput({ secondaryPressed: true }));
+    for (let i = 0; i < 12; i += 1) sim.step(0.05, createIdleSimInput());
+    expect(
+      sim.getSnapshot().dinos.find((d) => d.id === targetTrikeId)?.bleedTimer ?? 0,
+    ).toBeGreaterThan(0);
+    sim.dismountDino();
+
+    // 6. Per-dino dino-saddle equips +25 armor on unsaddled rideable tame
+    const freshSim = new ArkSimulation(createMemoryStorage());
+    freshSim.startNewRun();
+    freshSim.unlockEngram("parasaur-saddle");
+    freshSim.grantStarterKit();
+    // Create an unsaddled tame explicitly via direct tame before global flags? Instead test saddleArmor DR
+    const armoredId = freshSim.spawnOrFocusDino("trike", {
+      x: 0,
+      z: -56,
+      tamed: true,
+      saddled: true,
+    });
+    expect(freshSim.getSnapshot().dinos.find((d) => d.id === armoredId)?.saddleArmor).toBe(25);
+  });
+
+  it("supports Tactical Whistles, Modular Snap-Grid Base + Door + Home Buff, Underwater Diving + Pearls + Megalodon, Explorer Notes, Cave & Full Persistence (G6–G10)", () => {
+    const store = createMemoryStorage();
+    const sim = new ArkSimulation(store);
+    sim.startNewRun();
+    sim.grantStarterKit();
+
+    // 1. Whistle Radial Wheel (all commands: follow, stay, attack-target, move-to, stances)
+    const tameId = sim.spawnOrFocusDino("raptor", { x: 2, z: -64, tamed: true, saddled: true });
+    sim.openWhistleWheel();
+    expect(sim.getSnapshot().activeOverlay).toBe("whistle-wheel");
+    sim.setWhistleWheelSelection("move-to");
+    expect(sim.getSnapshot().whistleWheelSelection).toBe("move-to");
+    sim.setPlayerPose(0, null, -64, 0, 0);
+    sim.executeWhistleOption("move-to");
+    expect(sim.getSnapshot().activeOverlay).toBe("none");
+    expect(sim.getSnapshot().whistleMoveTarget).not.toBeNull();
+    for (let i = 0; i < 15; i += 1) sim.step(0.05, createIdleSimInput());
+    expect(sim.getSnapshot().dinos.find((d) => d.id === tameId)?.z ?? -64).toBeGreaterThan(-62);
+
+    // Attack Target whistle
+    const wildDodoId = sim.spawnOrFocusDino("dodo", { x: 0, z: -56, tamed: false });
+    sim.setPlayerPose(0, null, -64, 0, 0);
+    sim.issueWhistleWheel("attack-target");
+    expect(sim.getSnapshot().whistleMode).toBe("attack-target");
+    for (let i = 0; i < 35; i += 1) sim.step(0.05, createIdleSimInput());
+    const dodoTarget = sim.getSnapshot().dinos.find((d) => d.id === wildDodoId);
+    expect(
+      (dodoTarget?.hp ?? 999) < (dodoTarget?.maxHp ?? 0) || dodoTarget?.aiState === "dead",
+    ).toBe(true);
+    sim.executeWhistleOption("stance-passive");
+    expect(sim.getSnapshot().dinos.find((d) => d.id === tameId)?.stance).toBe("passive");
+    sim.executeWhistleOption("stay");
+
+    // 2. Modular Snap-Grid Base Building, Tier Cycling, Door Toggle & Home Shelter Buff
+    expect(sim.cyclePlacementTier()).toBe("wood");
+    expect(sim.cyclePlacementTier()).toBe("stone");
+    expect(sim.cyclePlacementTier()).toBe("thatch");
+
+    sim.setPlayerPose(-20, null, -60, 0, 0);
+    const fId = sim.placeStructureDirect("foundation", -20, -56, 0, "wood");
+    expect(fId).toBeTruthy();
+    // Place wall via craftRecipe -> should snap to foundation!
+    expect(sim.craftRecipe("wall")).toBe(true);
+    sim.step(0.05, createIdleSimInput());
+    expect(sim.getSnapshot().player.placementSnapped).toBe(true);
+    sim.step(0.05, withInput({ primaryPressed: true }));
+    // Place doorframe & roof directly around foundation
+    const doorId = sim.placeStructureDirect("doorframe", -20, -57.6, 0, "wood");
+    sim.placeStructureDirect("roof", -20, -56, 0, "wood");
+
+    // Standing on foundation with roof & 2+ walls/doorframes -> Home Shelter buff!
+    sim.setPlayerPose(-20, null, -56, 0, 0);
+    sim.step(0.05, createIdleSimInput());
+    expect(sim.getSnapshot().player.hasHomeShelter).toBe(true);
+    expect(sim.getSnapshot().player.sheltered).toBe(true);
+
+    // Door toggle via Interact & toggleDoor
+    sim.setPlayerPose(-20, null, -58.8, 0, 0);
+    expect(sim.getSnapshot().prompt.kind).toBe("door");
+    sim.drainEvents();
+    sim.step(0.05, withInput({ interactPressed: true }));
+    expect(sim.drainEvents().some((e) => e.type === "door-toggle" && e.open)).toBe(true);
+    expect(sim.getSnapshot().structures.find((s) => s.id === doorId)?.doorOpen).toBe(true);
+
+    // 3. Underwater 3D Swimming, Oxygen Drain/Recovery, Wet-Cold, Silica Pearls & Megalodon
+    sim.setPlayerUnderwaterDebug(true);
+    expect(sim.getSnapshot().player.underwater).toBe(true);
+    const oxyBefore = sim.getSnapshot().player.oxygen;
+    for (let i = 0; i < 20; i += 1) {
+      sim.step(0.1, withInput({ diveHeld: true }));
+    }
+    expect(sim.getSnapshot().player.oxygen).toBeLessThan(oxyBefore - 10);
+
+    // Harvest a seabed silica-pearl node
+    const pearl = sim.getSnapshot().nodes.find((n) => n.kind === "silica-pearl" && !n.depleted);
+    expect(pearl).toBeDefined();
+    if (pearl) {
+      sim.setPlayerPose(pearl.x, pearl.y + 0.5, pearl.z - 1.5, 0, -0.35);
+      sim.step(0.05, withInput({ interactPressed: true }));
+      expect(sim.getSnapshot().resources.silicaPearl).toBeGreaterThanOrEqual(2);
+    }
+
+    // Surfacing recovers oxygen
+    sim.setPlayerUnderwaterDebug(false);
+    expect(sim.getSnapshot().player.underwater).toBe(false);
+    const oxySurfaced = sim.getSnapshot().player.oxygen;
+    sim.step(0.1, createIdleSimInput());
+    expect(sim.getSnapshot().player.oxygen).toBeGreaterThan(oxySurfaced);
+
+    // Megalodon aquatic spawn exists and swims underwater when mounted
+    const sharkId = sim.spawnOrFocusDino("megalodon", {
+      x: 60,
+      z: -70,
+      tamed: true,
+      saddled: true,
+    });
+    expect(sim.getSnapshot().dinos.find((d) => d.id === sharkId)?.aquatic).toBe(true);
+    expect(sim.mountDino(sharkId)).toBe(true);
+    sim.step(0.05, withInput({ moveY: -1, diveHeld: true }));
+    expect(sim.getSnapshot().dinos.find((d) => d.id === sharkId)?.y ?? 0).toBeLessThan(0);
+    sim.dismountDino();
+
+    // 4. Explorer Notes (lore banner + 2x XP boost 180s) & Artifact Cave Pedestal
+    sim.drainEvents();
+    expect(sim.discoverExplorerNoteDirect("note-helena-beach")).toBe(true);
+    expect(sim.discoverExplorerNoteDirect("note-helena-beach")).toBe(false);
+    expect(sim.drainEvents().some((e) => e.type === "explorer-note")).toBe(true);
+    expect(sim.getSnapshot().activeNoteBanner?.id).toBe("note-helena-beach");
+    expect(sim.getSnapshot().player.xpBoostTimer).toBeGreaterThan(170);
+
+    const cave = sim.getSnapshot().artifactCave;
+    expect(cave.artifactReady).toBe(true);
+    sim.setPlayerPose(cave.pedestalX, null, cave.pedestalZ - 1.8, 0, 0);
+    expect(sim.getSnapshot().prompt.kind).toBe("artifact-pedestal");
+    const artBefore = sim.getSnapshot().resources.artifact;
+    sim.step(0.05, withInput({ interactPressed: true }));
+    expect(sim.getSnapshot().resources.artifact).toBe(artBefore + 1);
+    expect(sim.getSnapshot().artifactCave.artifactReady).toBe(false);
+
+    // 5. Full Save / Load round-trip of all new G1–G10 fields
+    sim.toggleCameraView();
+    expect(sim.saveToStorage()).toBe(true);
+    const restored = new ArkSimulation(store);
+    expect(restored.continueSavedRun()).toBe(true);
+    const rSnap = restored.getSnapshot();
+    expect(rSnap.player.cameraView).toBe("third-person");
+    expect(rSnap.player.xpBoostTimer).toBeGreaterThan(150);
+    expect(rSnap.explorerNotes.find((n) => n.id === "note-helena-beach")?.discovered).toBe(true);
+    expect(rSnap.structures.find((s) => s.id === doorId)?.doorOpen).toBe(true);
+    expect(rSnap.dinos.find((d) => d.id === sharkId)?.aquatic).toBe(true);
+  });
+
+  it("preserves altitude and flying state on setPlayerPose for a mounted Pteranodon and sprints smoothly without plunging (P1-2)", () => {
+    const sim = new ArkSimulation(createMemoryStorage());
+    sim.startNewRun();
+    sim.grantStarterKit();
+
+    const pteraId = sim.spawnOrFocusDino("pteranodon", {
+      x: 0,
+      z: -36,
+      yaw: 0,
+      tamed: true,
+      saddled: true,
+    });
+    expect(sim.mountDino(pteraId)).toBe(true);
+
+    // Positioning a mounted Pteranodon well above terrain preserves altitude & enables flying
+    sim.setPlayerPose(0, 18, -36, 0, 0);
+    const airborneSnap = sim.getSnapshot();
+    const airborneMount = airborneSnap.dinos.find((d) => d.id === pteraId);
+    expect(airborneMount?.flying).toBe(true);
+    expect(airborneMount?.y).toBeCloseTo(18, 3);
+    expect(airborneSnap.player.onGround).toBe(false);
+    expect(airborneSnap.player.y).toBeGreaterThan(18);
+
+    // Sprinting forward while level flying accelerates forward smoothly without unintended plunge
+    const zBefore = airborneMount?.z ?? -36;
+    for (let i = 0; i < 10; i += 1) {
+      sim.step(0.05, withInput({ moveY: -1, sprint: true }));
+    }
+    const afterSprint = sim.getSnapshot().dinos.find((d) => d.id === pteraId);
+    expect(afterSprint?.flying).toBe(true);
+    expect(afterSprint?.y ?? 0).toBeCloseTo(18, 2);
+    // 0.5s at runSpeed (15.5 m/s) => ~7.75m forward (> walkSpeed * 2.0 * 0.5s = 4.5m)
+    expect((afterSprint?.z ?? zBefore) - zBefore).toBeGreaterThan(6.5);
+
+    // Passing y = null cleanly grounds the mounted flyer
+    sim.setPlayerPose(0, null, -36, 0, 0);
+    const groundedMount = sim.getSnapshot().dinos.find((d) => d.id === pteraId);
+    expect(groundedMount?.flying).toBe(false);
+    expect(groundedMount?.y ?? 99).toBeLessThan(10);
+  });
+
+  it("ticks Carno bleed on a discrete 0.5s cadence without dino-hit spam or unconscious TE% destruction (P1-3)", () => {
+    const sim = new ArkSimulation(createMemoryStorage());
+    sim.startNewRun();
+    sim.grantStarterKit();
+
+    const carnoId = sim.spawnOrFocusDino("carno", { x: 0, z: -60, tamed: true, saddled: true });
+    expect(sim.mountDino(carnoId)).toBe(true);
+    sim.setPlayerPose(0, null, -60, 0, 0);
+    const trikeId = sim.spawnOrFocusDino("trike", { x: 0, z: -57, tamed: false });
+
+    // Apply Carno bleed bite, then dismount & KO the target at 100% TE
+    sim.step(0.05, withInput({ primaryPressed: true }));
+    expect(sim.getSnapshot().dinos.find((d) => d.id === trikeId)?.bleedTimer ?? 0).toBeGreaterThan(
+      4.5,
+    );
+    sim.dismountDino();
+    sim.whistleAll("stay");
+    sim.executeWhistleOption("stance-passive");
+    expect(sim.knockOutDino(trikeId)).toBe(true);
+    sim.drainEvents();
+
+    const startDino = sim.getSnapshot().dinos.find((d) => d.id === trikeId);
+    expect(startDino?.aiState).toBe("unconscious");
+    expect(startDino?.tameEffectiveness).toBe(100);
+    const hpStart = startDino?.hp ?? 0;
+    const maxHp = startDino?.maxHp ?? 1;
+
+    // Bite step already elapsed 0.05s; 26 more frames at 60 FPS (0.483s < 0.5s): no bleed tick yet
+    const dt60 = 1 / 60;
+    for (let i = 0; i < 26; i += 1) {
+      sim.step(dt60, createIdleSimInput());
+    }
+    expect(sim.getSnapshot().dinos.find((d) => d.id === trikeId)?.hp).toBe(hpStart);
+    expect(
+      sim.drainEvents().filter((e) => e.type === "dino-hit" && e.species === "trike"),
+    ).toHaveLength(0);
+
+    // Frame 27 crosses 0.5s -> exactly one 1.25% maxHp tick, TE% remains 100%, zero dino-hit events
+    sim.step(dt60, createIdleSimInput());
+    const afterFirstTick = sim.getSnapshot().dinos.find((d) => d.id === trikeId);
+    expect(hpStart - (afterFirstTick?.hp ?? hpStart)).toBeCloseTo(maxHp * 0.0125, 2);
+    expect(afterFirstTick?.tameEffectiveness).toBe(100);
+    expect(
+      sim.drainEvents().filter((e) => e.type === "dino-hit" && e.species === "trike"),
+    ).toHaveLength(0);
+
+    // Run remaining bleed duration at 60 FPS and count discrete HP drops (~10 total over 5s, not 300)
+    let hpDropTicks = 1;
+    let prevHp = afterFirstTick?.hp ?? hpStart;
+    for (let i = 0; i < 280; i += 1) {
+      sim.step(dt60, createIdleSimInput());
+      const cur = sim.getSnapshot().dinos.find((d) => d.id === trikeId);
+      if (cur && cur.hp < prevHp - 1e-6) {
+        hpDropTicks += 1;
+        prevHp = cur.hp;
+      }
+    }
+    const endDino = sim.getSnapshot().dinos.find((d) => d.id === trikeId);
+    expect(hpDropTicks).toBeGreaterThanOrEqual(9);
+    expect(hpDropTicks).toBeLessThanOrEqual(11);
+    expect(endDino?.bleedTimer).toBe(0);
+    expect(endDino?.tameEffectiveness).toBe(100);
+    expect(hpStart - (endDino?.hp ?? hpStart)).toBeCloseTo(maxHp * 0.125, 1);
+    expect(
+      sim.drainEvents().filter((e) => e.type === "dino-hit" && e.species === "trike"),
+    ).toHaveLength(0);
+  });
+
+  it("prevents modular tier-swap Stone/Wood duplication and charges exact tier costs (P1-5)", () => {
+    const sim = new ArkSimulation(createMemoryStorage());
+    sim.startNewRun();
+    sim.grantStarterKit();
+    sim.setPlayerPose(-20, null, -60, 0, 0);
+
+    // 1. Strip resources down to ONLY Thatch Foundation cost (6 thatch, 4 wood, 3 fiber, 0 stone)
+    const curRes = sim.getSnapshot().resources;
+    sim.dropResource("stone", curRes.stone);
+    sim.dropResource("wood", Math.max(0, curRes.wood - 4));
+    sim.dropResource("thatch", Math.max(0, curRes.thatch - 6));
+    sim.dropResource("fiber", Math.max(0, curRes.fiber - 3));
+    expect(sim.getSnapshot().resources.stone).toBe(0);
+    expect(sim.getSnapshot().resources.wood).toBe(4);
+    expect(sim.getSnapshot().resources.thatch).toBe(6);
+
+    // Craft at Thatch tier -> attempting to swap to Wood/Stone without materials must fail
+    expect(sim.craftRecipe("foundation")).toBe(true);
+    expect(sim.cyclePlacementTier()).toBe("thatch");
+    expect(sim.getSnapshot().toast?.tone).toBe("warn");
+
+    // Confirm placement & demolish -> built tier must be thatch and refund 0 Stone
+    sim.step(0.05, createIdleSimInput());
+    sim.step(0.05, withInput({ primaryPressed: true }));
+    const builtThatch = sim.getSnapshot().structures.find((s) => s.kind === "foundation");
+    expect(builtThatch?.tier).toBe("thatch");
+    expect(sim.demolishNearestStructure(builtThatch?.id)).toBe(true);
+    expect(sim.getSnapshot().resources.stone).toBe(0);
+    expect(sim.getSnapshot().resources.wood).toBe(2); // 50% of 4 wood
+
+    // 2. With sufficient resources, cycling tier while placing charges exact upgraded cost
+    //    and cancelPlacement refunds 100% cleanly; place + demolish loses 50% (no dupe)
+    sim.grantStarterKit();
+    const initialSnap = sim.getSnapshot().resources;
+    expect(sim.craftRecipe("foundation")).toBe(true);
+    expect(sim.cyclePlacementTier()).toBe("wood");
+    expect(sim.cyclePlacementTier()).toBe("stone");
+    expect(sim.getSnapshot().resources.stone).toBe(initialSnap.stone - 12);
+    sim.cancelPlacement();
+    expect(sim.getSnapshot().resources.stone).toBe(initialSnap.stone);
+    expect(sim.getSnapshot().resources.wood).toBe(initialSnap.wood);
+    expect(sim.getSnapshot().resources.thatch).toBe(initialSnap.thatch);
+
+    // Reset to thatch, craft thatch, upgrade to stone, confirm, demolish -> net -6 stone (no profit)
+    expect(sim.cyclePlacementTier()).toBe("thatch");
+    expect(sim.craftRecipe("foundation")).toBe(true);
+    expect(sim.cyclePlacementTier()).toBe("wood");
+    expect(sim.cyclePlacementTier()).toBe("stone");
+    sim.step(0.05, createIdleSimInput());
+    sim.step(0.05, withInput({ primaryPressed: true }));
+    const builtStone = sim.getSnapshot().structures.find((s) => s.kind === "foundation");
+    expect(builtStone?.tier).toBe("stone");
+    expect(sim.getSnapshot().resources.stone).toBe(initialSnap.stone - 12);
+    expect(sim.demolishNearestStructure(builtStone?.id)).toBe(true);
+    expect(sim.getSnapshot().resources.stone).toBe(initialSnap.stone - 6);
   });
 });

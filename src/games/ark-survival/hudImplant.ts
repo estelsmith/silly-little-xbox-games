@@ -1,0 +1,1232 @@
+import { appendInlineHintElements } from "../../shared/xboxIcons.ts";
+import {
+  ALL_DINO_STATS,
+  ALL_PLAYER_STATS,
+  ALL_RESOURCE_IDS,
+  CRAFT_RECIPES,
+  DINO_SPECIES_SPECS,
+  ENGRAM_SPECS,
+  OBELISK_POS,
+  RESOURCE_META,
+  RESOURCE_WEIGHTS,
+} from "./constants.ts";
+import { buildIslandMapSvg } from "./hudMap.ts";
+import { RECIPE_ICON_META, buildIconSvg, clamp01, createKeycap } from "./hudStyles.ts";
+import { computeModularBuildCosts, isModularStructureKind } from "./survivalSystems.ts";
+import type {
+  ActiveContainerSnapshot,
+  ArkSnapshot,
+  CraftRecipeId,
+  CraftRecipeSpec,
+  DinoSnapshot,
+  DinoStance,
+  DinoStatKey,
+  EngramId,
+  HudActions,
+  ImplantTab,
+  PlayerStatKey,
+  ResourceId,
+  StructureKind,
+} from "./types.ts";
+
+export const IMPLANT_TABS: readonly { readonly id: ImplantTab; readonly label: string }[] = [
+  { id: "craft", label: "CRAFT" },
+  { id: "engrams", label: "ENGRAMS" },
+  { id: "dinos", label: "TRIBE DINOS" },
+  { id: "island", label: "ISLAND & LORE" },
+  { id: "container", label: "CONTAINER" },
+];
+
+const DINO_STANCES: readonly { readonly id: DinoStance; readonly label: string }[] = [
+  { id: "passive", label: "Passive" },
+  { id: "neutral", label: "Neutral" },
+  { id: "aggressive", label: "Aggressive" },
+];
+
+const STAT_META: Readonly<
+  Record<PlayerStatKey, { readonly label: string; readonly short: string; readonly gain: string }>
+> = {
+  health: { label: "Health", short: "HP", gain: "+20" },
+  stamina: { label: "Stamina", short: "STAM", gain: "+20" },
+  oxygen: { label: "Oxygen", short: "O₂", gain: "+20" },
+  weight: { label: "Weight", short: "WT", gain: "+35" },
+  melee: { label: "Melee", short: "DMG", gain: "+12%" },
+};
+
+const DINO_STAT_META: Readonly<
+  Record<DinoStatKey, { readonly label: string; readonly short: string; readonly gain: string }>
+> = {
+  health: { label: "Health", short: "HP", gain: "+35" },
+  stamina: { label: "Stamina", short: "STAM", gain: "+25" },
+  weight: { label: "Weight", short: "WT", gain: "+45" },
+  melee: { label: "Melee", short: "DMG", gain: "+15%" },
+};
+
+const STATION_LABELS: Readonly<
+  Record<"campfire" | "mortar-pestle" | "refining-forge" | "smithy", string>
+> = {
+  campfire: "CAMPFIRE",
+  "mortar-pestle": "MORTAR",
+  "refining-forge": "FORGE",
+  smithy: "SMITHY",
+};
+
+export interface ContainerFocusState {
+  readonly column: "player" | "container";
+  readonly index: number;
+}
+
+export function isRecipeOwned(snapshot: ArkSnapshot, recipeId: CraftRecipeId): boolean {
+  const p = snapshot.player;
+  switch (recipeId) {
+    case "stone-pick":
+      return p.hasPick;
+    case "metal-pick":
+      return p.hasMetalPick;
+    case "stone-hatchet":
+      return p.hasHatchet;
+    case "metal-hatchet":
+      return p.hasMetalHatchet;
+    case "pike":
+      return p.hasPike;
+    case "torch":
+      return p.hasTorch;
+    case "waterskin":
+      return p.hasWaterskin;
+    case "wooden-club":
+      return p.hasClub;
+    case "slingshot":
+      return p.hasSlingshot;
+    case "tranq-bow":
+      return p.hasTranqBow;
+    case "crossbow":
+      return p.hasCrossbow;
+    case "hide-armor":
+      return p.hasHideArmor;
+    case "flak-armor":
+      return p.hasFlakArmor;
+    case "parasaur-saddle":
+      return p.hasParasaurSaddle;
+    case "apex-saddle":
+      return p.hasApexSaddle;
+    default:
+      return false;
+  }
+}
+
+const STATION_CRAFT_RANGE = 6.8;
+const CAMPFIRE_CRAFT_RANGE = 9.0;
+
+export function hasNearbyStation(
+  snapshot: ArkSnapshot,
+  station: "campfire" | "mortar-pestle" | "refining-forge" | "smithy",
+): boolean {
+  if (station === "campfire" && snapshot.player.nearFire) {
+    return true;
+  }
+  const active = snapshot.activeContainer;
+  if (active && active.kind === "structure" && active.structureKind === station) {
+    if (station === "campfire" || station === "refining-forge") {
+      return active.lit;
+    }
+    return true;
+  }
+  const px = snapshot.player.x;
+  const pz = snapshot.player.z;
+  const maxDist = station === "campfire" ? CAMPFIRE_CRAFT_RANGE : STATION_CRAFT_RANGE;
+  for (const s of snapshot.structures) {
+    if (s.kind !== station) continue;
+    const dist = Math.hypot(s.x - px, s.z - pz);
+    if (dist <= maxDist) {
+      if (station === "campfire" || station === "refining-forge") {
+        if (s.lit) return true;
+      } else {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function renderStatAllocBar(
+  statBarEl: HTMLDivElement,
+  statBtnsOut: HTMLButtonElement[],
+  snapshot: ArkSnapshot,
+  useXbox: boolean,
+  focusIndex: number | null,
+  onFocusStat: (index: number) => void,
+  actions: HudActions,
+): void {
+  const doc = statBarEl.ownerDocument;
+  const p = snapshot.player;
+  statBarEl.textContent = "";
+  statBtnsOut.length = 0;
+
+  const head = doc.createElement("div");
+  head.className = "ark-stat-alloc-head";
+
+  const lbl = doc.createElement("span");
+  lbl.className = "ark-stat-alloc-label";
+  lbl.textContent =
+    p.statPoints > 0 ? `ATTRIBUTES (${String(p.statPoints)} PTS AVAILABLE)` : "SURVIVOR ATTRIBUTES";
+  head.appendChild(lbl);
+
+  if (p.statPoints > 0) {
+    const hint = doc.createElement("span");
+    hint.className = "ark-stat-alloc-hint";
+    hint.dataset["implantField"] = "stat-hint";
+    if (useXbox) {
+      appendInlineHintElements(
+        doc,
+        hint,
+        [{ glyph: "Y" }, " Cycle · ", { glyph: "LT" }, " Upgrade"],
+        { sizePx: 15, inline: true },
+      );
+    } else {
+      hint.appendChild(createKeycap(doc, "Q", true));
+      const cycleTxt = doc.createElement("span");
+      cycleTxt.textContent = "Cycle ·";
+      hint.appendChild(cycleTxt);
+      hint.appendChild(createKeycap(doc, "E", true));
+      const upgradeTxt = doc.createElement("span");
+      upgradeTxt.textContent = "Upgrade";
+      hint.appendChild(upgradeTxt);
+    }
+    head.appendChild(hint);
+  }
+
+  statBarEl.appendChild(head);
+
+  const items = doc.createElement("div");
+  items.className = "ark-stat-alloc-items";
+
+  const statValues: Readonly<Record<PlayerStatKey, string>> = {
+    health: `${String(Math.round(p.maxHp))} HP`,
+    stamina: `${String(Math.round(p.maxStamina))} ST`,
+    oxygen: `${String(Math.round(p.maxOxygen))} O₂`,
+    weight: `${String(Math.round(p.maxWeight))} WT`,
+    melee: `${String(100 + p.statLevels.melee * 12)}%`,
+  };
+
+  for (let i = 0; i < ALL_PLAYER_STATS.length; i += 1) {
+    const stat = ALL_PLAYER_STATS[i];
+    if (!stat) continue;
+    const meta = STAT_META[stat];
+    const chip = doc.createElement("span");
+    chip.className = "ark-stat-alloc-chip";
+
+    const txt = doc.createElement("span");
+    txt.textContent = `${meta.short}: ${statValues[stat]}`;
+    chip.appendChild(txt);
+
+    const isFocused = p.statPoints > 0 && i === focusIndex;
+    const plusBtn = doc.createElement("button");
+    plusBtn.type = "button";
+    plusBtn.tabIndex = -1;
+    plusBtn.disabled = p.statPoints <= 0;
+    plusBtn.className =
+      p.statPoints > 0
+        ? isFocused
+          ? "ark-stat-plus-btn ready focused"
+          : "ark-stat-plus-btn ready"
+        : "ark-stat-plus-btn";
+    plusBtn.dataset["implantStat"] = stat;
+    plusBtn.dataset["focused"] = isFocused ? "true" : "false";
+    plusBtn.textContent = `+${meta.short} (${meta.gain})`;
+    const statIndex = i;
+    plusBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      onFocusStat(statIndex);
+      actions.onAllocateStat(stat);
+    });
+    chip.appendChild(plusBtn);
+    items.appendChild(chip);
+    statBtnsOut.push(plusBtn);
+  }
+
+  // Repair Active Tool quick button if currently selected tool has worn durability
+  const activeSlot = snapshot.hotbar[p.selectedSlot];
+  if (activeSlot && activeSlot.durability !== null && activeSlot.durability < 0.99) {
+    const repairBtn = doc.createElement("button");
+    repairBtn.type = "button";
+    repairBtn.tabIndex = -1;
+    repairBtn.className = "ark-stat-plus-btn ready";
+    repairBtn.dataset["implantAction"] = "repair-tool";
+    repairBtn.textContent = `REPAIR ${activeSlot.label.toUpperCase()} (${String(Math.round(activeSlot.durability * 100))}%)`;
+    repairBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      actions.onRepairActiveTool();
+    });
+    items.appendChild(repairBtn);
+  }
+
+  statBarEl.appendChild(items);
+}
+
+export function renderCraftTab(
+  bodyEl: HTMLDivElement,
+  snapshot: ArkSnapshot,
+  unlockedSet: ReadonlySet<EngramId>,
+  actions: HudActions,
+): HTMLElement | null {
+  const doc = bodyEl.ownerDocument;
+  const grid = doc.createElement("div");
+  grid.className = "ark-recipe-grid";
+  let selectedCard: HTMLElement | null = null;
+
+  for (let i = 0; i < CRAFT_RECIPES.length; i += 1) {
+    const recipe: CraftRecipeSpec | undefined = CRAFT_RECIPES[i];
+    if (!recipe) continue;
+
+    const owned = isRecipeOwned(snapshot, recipe.id);
+    const engramOk = !recipe.requiresEngram || unlockedSet.has(recipe.requiresEngram);
+    const reqStation = recipe.requiresStation ?? (recipe.requiresCampfire ? "campfire" : undefined);
+    const stationOk = !reqStation || hasNearbyStation(snapshot, reqStation);
+    const isModular =
+      recipe.category === "structure" && isModularStructureKind(recipe.id as StructureKind);
+    const effectiveCosts = isModular
+      ? computeModularBuildCosts(recipe.id as StructureKind, snapshot.player.placementTier)
+      : recipe.costs;
+    let canAfford = true;
+    for (const [k, qty] of Object.entries(effectiveCosts) as [ResourceId, number | undefined][]) {
+      if (qty !== undefined && snapshot.resources[k] < qty) {
+        canAfford = false;
+      }
+    }
+    const craftable = !owned && engramOk && stationOk && canAfford;
+
+    const card = doc.createElement("button");
+    card.type = "button";
+    card.tabIndex = -1;
+    card.className = "ark-item-card";
+    if (i === snapshot.implantSelection) {
+      card.classList.add("selected");
+      selectedCard = card;
+    }
+    if (owned) card.classList.add("unlocked-engram");
+    else if (!engramOk) card.classList.add("locked");
+    card.dataset["implantItem"] = String(i);
+    card.dataset["recipeId"] = recipe.id;
+    if (isModular) {
+      card.dataset["modularTier"] = snapshot.player.placementTier;
+    }
+
+    const head = doc.createElement("div");
+    head.className = "ark-item-head";
+    const titleWrap = doc.createElement("span");
+    titleWrap.className = "ark-item-title-wrap";
+
+    const iconMeta = RECIPE_ICON_META[recipe.id];
+    const iconBox = doc.createElement("span");
+    iconBox.className = engramOk ? "ark-item-icon" : "ark-item-icon silhouette";
+    iconBox.appendChild(
+      buildIconSvg(
+        doc,
+        iconMeta.path,
+        engramOk ? iconMeta.color : "#4fe8ff",
+        15,
+        Boolean(iconMeta.stroke),
+        engramOk ? undefined : "#4fe8ff",
+      ),
+    );
+
+    const name = doc.createElement("span");
+    name.className = "ark-item-name";
+    name.textContent = recipe.label;
+    titleWrap.appendChild(iconBox);
+    titleWrap.appendChild(name);
+
+    const badge = doc.createElement("span");
+    badge.className = owned
+      ? "ark-item-badge ep"
+      : craftable
+        ? "ark-item-badge ready"
+        : !engramOk || !stationOk
+          ? "ark-item-badge warn"
+          : "ark-item-badge";
+    badge.textContent = owned
+      ? "OWNED"
+      : !engramOk
+        ? "LOCKED ENGRAM"
+        : reqStation && !stationOk
+          ? `NEEDS ${STATION_LABELS[reqStation]}`
+          : craftable
+            ? recipe.category === "structure"
+              ? "BUILD"
+              : "CRAFT"
+            : "MISSING MATS";
+    head.appendChild(titleWrap);
+    head.appendChild(badge);
+
+    const desc = doc.createElement("div");
+    desc.className = "ark-item-desc";
+    desc.textContent = recipe.description;
+
+    const costRow = doc.createElement("div");
+    costRow.className = "ark-cost-row";
+    if (isModular) {
+      const tierPill = doc.createElement("span");
+      tierPill.className = "ark-cost-pill tier";
+      tierPill.textContent = `${snapshot.player.placementTier.toUpperCase()} TIER`;
+      costRow.appendChild(tierPill);
+    }
+    if (reqStation) {
+      const stPill = doc.createElement("span");
+      stPill.className = stationOk ? "ark-cost-pill ok" : "ark-cost-pill miss";
+      stPill.textContent = STATION_LABELS[reqStation];
+      costRow.appendChild(stPill);
+    }
+    for (const [k, qty] of Object.entries(effectiveCosts) as [ResourceId, number | undefined][]) {
+      if (qty === undefined) continue;
+      const have = snapshot.resources[k];
+      const pill = doc.createElement("span");
+      pill.className = have >= qty ? "ark-cost-pill ok" : "ark-cost-pill miss";
+      pill.textContent = `${RESOURCE_META[k].label} ${String(have)}/${String(qty)}`;
+      costRow.appendChild(pill);
+    }
+
+    card.appendChild(head);
+    card.appendChild(desc);
+    card.appendChild(costRow);
+
+    const itemIdx = i;
+    const recipeId = recipe.id;
+    card.addEventListener("click", (e) => {
+      e.stopPropagation();
+      actions.onSelectImplantItem(itemIdx);
+      actions.onCraftRecipe(recipeId);
+    });
+
+    grid.appendChild(card);
+  }
+
+  bodyEl.appendChild(grid);
+  return selectedCard;
+}
+
+export function renderEngramsTab(
+  bodyEl: HTMLDivElement,
+  snapshot: ArkSnapshot,
+  unlockedSet: ReadonlySet<EngramId>,
+  actions: HudActions,
+): HTMLElement | null {
+  const doc = bodyEl.ownerDocument;
+  const layout = doc.createElement("div");
+  layout.className = "ark-engram-layout";
+
+  const clampedSelection = Math.max(
+    0,
+    Math.min(ENGRAM_SPECS.length - 1, snapshot.implantSelection),
+  );
+  const selectedSpec = ENGRAM_SPECS[clampedSelection] ?? ENGRAM_SPECS[0];
+
+  // Pinned non-scrolling Engram header bar above the scrollable card grid
+  const bar = doc.createElement("div");
+  bar.className = "ark-engram-bar";
+  bar.dataset["implantField"] = "engram-bar";
+
+  const pts = doc.createElement("span");
+  pts.className = "ark-engram-pts";
+  pts.textContent = `POINTS AVAILABLE: ${String(snapshot.player.engramPoints)} EP · LEARNED ${String(unlockedSet.size)}/${String(ENGRAM_SPECS.length)}`;
+  bar.appendChild(pts);
+
+  if (selectedSpec) {
+    const isLearned = unlockedSet.has(selectedSpec.id);
+    const learnBtn = doc.createElement("button");
+    learnBtn.type = "button";
+    learnBtn.tabIndex = -1;
+    learnBtn.className = isLearned ? "ark-mini-btn active" : "ark-btn primary";
+    learnBtn.dataset["engramAction"] = "learn-selected";
+    learnBtn.disabled = isLearned;
+    learnBtn.textContent = isLearned
+      ? `${selectedSpec.label.toUpperCase()} LEARNED`
+      : `LEARN ENGRAM: ${selectedSpec.label.toUpperCase()} (${String(selectedSpec.epCost)} EP)`;
+    const selectedId = selectedSpec.id;
+    learnBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      actions.onUnlockEngram(selectedId);
+    });
+    bar.appendChild(learnBtn);
+  }
+  layout.appendChild(bar);
+
+  const scrollWrap = doc.createElement("div");
+  scrollWrap.className = "ark-engram-grid-scroll";
+  scrollWrap.dataset["implantField"] = "engram-scroll";
+
+  const grid = doc.createElement("div");
+  grid.className = "ark-engram-grid";
+  let selectedCard: HTMLElement | null = null;
+
+  for (let i = 0; i < ENGRAM_SPECS.length; i += 1) {
+    const spec = ENGRAM_SPECS[i];
+    if (!spec) continue;
+
+    const unlocked = unlockedSet.has(spec.id);
+    const levelOk = snapshot.player.level >= spec.minLevel;
+    const epOk = snapshot.player.engramPoints >= spec.epCost;
+    const canUnlock = !unlocked && levelOk && epOk;
+
+    const card = doc.createElement("button");
+    card.type = "button";
+    card.tabIndex = -1;
+    card.className = "ark-item-card";
+    if (i === clampedSelection) {
+      card.classList.add("selected");
+      selectedCard = card;
+    }
+    if (unlocked) card.classList.add("unlocked-engram");
+    else card.classList.add("locked");
+    card.dataset["implantItem"] = String(i);
+    card.dataset["engramId"] = spec.id;
+    card.dataset["engramState"] = unlocked ? "unlocked" : "locked";
+
+    const head = doc.createElement("div");
+    head.className = "ark-item-head";
+    const titleWrap = doc.createElement("span");
+    titleWrap.className = "ark-item-title-wrap";
+
+    const iconMeta = RECIPE_ICON_META[spec.id];
+    const iconBox = doc.createElement("span");
+    iconBox.className = unlocked ? "ark-item-icon" : "ark-item-icon silhouette";
+    iconBox.appendChild(
+      buildIconSvg(
+        doc,
+        iconMeta.path,
+        unlocked ? iconMeta.color : "#4fe8ff",
+        15,
+        Boolean(iconMeta.stroke),
+        unlocked ? undefined : "#4fe8ff",
+      ),
+    );
+
+    const name = doc.createElement("span");
+    name.className = "ark-item-name";
+    name.textContent = spec.label;
+    titleWrap.appendChild(iconBox);
+    titleWrap.appendChild(name);
+
+    const badge = doc.createElement("span");
+    badge.className = unlocked
+      ? "ark-item-badge ready"
+      : canUnlock
+        ? "ark-item-badge ep"
+        : "ark-item-badge warn";
+    badge.textContent = unlocked
+      ? "LEARNED"
+      : !levelOk
+        ? `LV ${String(spec.minLevel)}`
+        : `${String(spec.epCost)} EP`;
+    head.appendChild(titleWrap);
+    head.appendChild(badge);
+
+    const desc = doc.createElement("div");
+    desc.className = "ark-item-desc";
+    desc.textContent = spec.description;
+
+    const metaRow = doc.createElement("div");
+    metaRow.className = "ark-cost-row";
+    const lvPill = doc.createElement("span");
+    lvPill.className = levelOk ? "ark-cost-pill ok" : "ark-cost-pill miss";
+    lvPill.textContent = `Min Lv ${String(spec.minLevel)}`;
+    const epPill = doc.createElement("span");
+    epPill.className = unlocked || epOk ? "ark-cost-pill ok" : "ark-cost-pill miss";
+    epPill.textContent = `${String(spec.epCost)} EP`;
+    metaRow.appendChild(lvPill);
+    metaRow.appendChild(epPill);
+
+    card.appendChild(head);
+    card.appendChild(desc);
+    card.appendChild(metaRow);
+
+    const itemIdx = i;
+    const engramId = spec.id;
+    card.addEventListener("click", (e) => {
+      e.stopPropagation();
+      actions.onSelectImplantItem(itemIdx);
+      actions.onUnlockEngram(engramId);
+    });
+
+    grid.appendChild(card);
+  }
+
+  scrollWrap.appendChild(grid);
+  layout.appendChild(scrollWrap);
+  bodyEl.appendChild(layout);
+  return selectedCard;
+}
+
+export function renderDinosTab(
+  bodyEl: HTMLDivElement,
+  snapshot: ArkSnapshot,
+  tamedDinos: readonly DinoSnapshot[],
+  actions: HudActions,
+  useXbox = false,
+): HTMLElement | null {
+  const doc = bodyEl.ownerDocument;
+  if (tamedDinos.length === 0) {
+    const empty = doc.createElement("div");
+    empty.className = "ark-empty-note";
+    empty.textContent =
+      "No dinosaurs tamed yet. Hand-feed a docile Dodo, or Bola & knock out Parasaurs, Pteranodons, Trikes, Stegos, Ankys, Raptors, Carnos, Megalodons, or T-Rexes!";
+    bodyEl.appendChild(empty);
+    return null;
+  }
+
+  const controlsHint = doc.createElement("div");
+  controlsHint.className = "ark-dino-controls-hint";
+  controlsHint.dataset["implantField"] = "dinos-hint";
+  if (useXbox) {
+    appendInlineHintElements(
+      doc,
+      controlsHint,
+      [
+        { glyph: "A" },
+        " Follow / Stay   ·   ",
+        { glyph: "X" },
+        " Cycle Stance   ·   ",
+        { glyph: "LT" },
+        " / ",
+        { glyph: "Y" },
+        " Open Inventory",
+      ],
+      { sizePx: 15, inline: true },
+    );
+  } else {
+    const addKbHint = (keyLabel: string, text: string, withSep: boolean): void => {
+      if (withSep) {
+        const sep = doc.createElement("span");
+        sep.textContent = "·";
+        controlsHint.appendChild(sep);
+      }
+      controlsHint.appendChild(createKeycap(doc, keyLabel, true));
+      const sp = doc.createElement("span");
+      sp.textContent = text;
+      controlsHint.appendChild(sp);
+    };
+    addKbHint("Enter / Click", "Follow / Stay", false);
+    addKbHint("R / X", "Cycle Stance", true);
+    addKbHint("E / Q / Click", "Open Inventory", true);
+  }
+  bodyEl.appendChild(controlsHint);
+
+  const list = doc.createElement("div");
+  list.className = "ark-dino-list";
+  let selectedCard: HTMLElement | null = null;
+
+  for (let i = 0; i < tamedDinos.length; i += 1) {
+    const dino = tamedDinos[i];
+    if (!dino) continue;
+
+    const card = doc.createElement("div");
+    card.className = "ark-dino-card";
+    if (i === snapshot.implantSelection) {
+      card.classList.add("selected");
+      selectedCard = card;
+    }
+    card.dataset["implantItem"] = String(i);
+    card.dataset["dinoId"] = dino.id;
+
+    const head = doc.createElement("div");
+    head.className = "ark-item-head";
+    const name = doc.createElement("span");
+    name.className = "ark-item-name";
+    name.textContent = `${dino.name} · Lv ${String(dino.level)}${dino.statPoints > 0 ? ` (+${String(dino.statPoints)} PT)` : ""}`;
+    const status = doc.createElement("span");
+    status.className = dino.saddled ? "ark-item-badge ready" : "ark-item-badge";
+    status.textContent = !dino.rideable
+      ? "COMPANION"
+      : dino.saddled
+        ? `SADDLED (+${String(Math.round(dino.saddleArmor))} ARM)`
+        : "NEEDS SADDLE";
+    head.appendChild(name);
+    head.appendChild(status);
+
+    const desc = doc.createElement("div");
+    desc.className = "ark-item-desc";
+    const spec = DINO_SPECIES_SPECS[dino.species];
+    const plateTag = dino.species === "stego" ? ` · Plates: ${dino.plateMode.toUpperCase()}` : "";
+    const flyTag = dino.flying ? " · AIRBORNE" : "";
+    desc.textContent = `HP ${String(Math.ceil(dino.hp))}/${String(Math.round(dino.maxHp))} · ST ${String(Math.round(dino.stamina))}/${String(Math.round(dino.maxStamina))} · WT ${String(Math.round(dino.weight))}/${String(Math.round(dino.maxWeight))} · XP ${String(Math.round(dino.xp))}/${String(Math.round(dino.xpToNext))}${plateTag}${flyTag}${spec.specialLabel ? ` · ${spec.specialLabel}` : ""}`;
+
+    const orderRow = doc.createElement("div");
+    orderRow.className = "ark-dino-actions";
+
+    const followBtn = doc.createElement("button");
+    followBtn.type = "button";
+    followBtn.tabIndex = -1;
+    followBtn.className = dino.whistleOrder === "follow" ? "ark-mini-btn active" : "ark-mini-btn";
+    followBtn.dataset["dinoOrder"] = "follow";
+    followBtn.textContent = "Follow";
+    followBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      actions.onSelectImplantItem(i);
+      actions.onCommandDino(dino.id, "follow");
+    });
+
+    const stayBtn = doc.createElement("button");
+    stayBtn.type = "button";
+    stayBtn.tabIndex = -1;
+    stayBtn.className = dino.whistleOrder === "stay" ? "ark-mini-btn active" : "ark-mini-btn";
+    stayBtn.dataset["dinoOrder"] = "stay";
+    stayBtn.textContent = "Stay";
+    stayBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      actions.onSelectImplantItem(i);
+      actions.onCommandDino(dino.id, "stay");
+    });
+
+    const invBtn = doc.createElement("button");
+    invBtn.type = "button";
+    invBtn.tabIndex = -1;
+    invBtn.className = "ark-mini-btn gold";
+    invBtn.dataset["dinoAction"] = "open-inventory";
+    invBtn.textContent = "Inventory";
+    invBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      actions.onSelectImplantItem(i);
+      actions.onOpenDinoInventory(dino.id);
+    });
+
+    orderRow.appendChild(followBtn);
+    orderRow.appendChild(stayBtn);
+    orderRow.appendChild(invBtn);
+
+    // Stance selector row (Passive / Neutral / Aggressive)
+    const stanceRow = doc.createElement("div");
+    stanceRow.className = "ark-dino-actions";
+    for (const st of DINO_STANCES) {
+      const stBtn = doc.createElement("button");
+      stBtn.type = "button";
+      stBtn.tabIndex = -1;
+      const activeClass = dino.stance === st.id ? " active" : "";
+      stBtn.className = `ark-mini-btn stance-${st.id}${activeClass}`;
+      stBtn.dataset["dinoStance"] = st.id;
+      stBtn.textContent = st.label;
+      stBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        actions.onSelectImplantItem(i);
+        actions.onSetDinoStance(dino.id, st.id);
+      });
+      stanceRow.appendChild(stBtn);
+    }
+
+    card.addEventListener("click", (e) => {
+      e.stopPropagation();
+      actions.onSelectImplantItem(i);
+    });
+
+    card.appendChild(head);
+    card.appendChild(desc);
+    card.appendChild(orderRow);
+    card.appendChild(stanceRow);
+
+    // Post-tame Dino Stat Leveling row when stat points are available
+    if (dino.statPoints > 0) {
+      const levelRow = doc.createElement("div");
+      levelRow.className = "ark-dino-actions";
+      for (const statKey of ALL_DINO_STATS) {
+        const stMeta = DINO_STAT_META[statKey];
+        const upBtn = doc.createElement("button");
+        upBtn.type = "button";
+        upBtn.tabIndex = -1;
+        upBtn.className = "ark-mini-btn gold";
+        upBtn.dataset["dinoStat"] = statKey;
+        upBtn.textContent = `+${stMeta.short}`;
+        upBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          actions.onAllocateDinoStat(dino.id, statKey);
+        });
+        levelRow.appendChild(upBtn);
+      }
+      card.appendChild(levelRow);
+    }
+
+    list.appendChild(card);
+  }
+
+  bodyEl.appendChild(list);
+  return selectedCard;
+}
+
+export function renderContainerTab(
+  bodyEl: HTMLDivElement,
+  snapshot: ArkSnapshot,
+  containerFocus: ContainerFocusState,
+  actions: HudActions,
+): void {
+  const doc = bodyEl.ownerDocument;
+  const container: ActiveContainerSnapshot | null = snapshot.activeContainer;
+  if (!container) {
+    const empty = doc.createElement("div");
+    empty.className = "ark-empty-note";
+    empty.dataset["containerField"] = "empty";
+    empty.textContent =
+      "No active container or tame inventory selected. Interact with a Storage Box, Campfire, Mortar & Pestle, Refining Forge, Smithy, or open a Tamed Dino's Inventory.";
+    bodyEl.appendChild(empty);
+    return;
+  }
+
+  const grid = doc.createElement("div");
+  grid.className = "ark-container-grid";
+  grid.dataset["containerView"] = container.id;
+
+  // ---- Column 1: Player Inventory ----
+  const playerCol = doc.createElement("div");
+  playerCol.className =
+    containerFocus.column === "player" ? "ark-container-col focused-col" : "ark-container-col";
+  playerCol.dataset["containerColumn"] = "player";
+
+  const pHead = doc.createElement("div");
+  pHead.className = "ark-container-head";
+  const pTitle = doc.createElement("span");
+  pTitle.className = "ark-container-title";
+  pTitle.textContent = "PLAYER INVENTORY";
+  const pSub = doc.createElement("span");
+  pSub.className = "ark-container-sub";
+  pSub.textContent = `WT ${String(Math.round(snapshot.player.weight))}/${String(Math.round(snapshot.player.maxWeight))}`;
+  pHead.appendChild(pTitle);
+  pHead.appendChild(pSub);
+  playerCol.appendChild(pHead);
+
+  const pList = doc.createElement("div");
+  pList.className = "ark-transfer-list";
+  const playerItems: ResourceId[] = ALL_RESOURCE_IDS.filter((id) => snapshot.resources[id] > 0);
+  if (playerItems.length === 0) {
+    const none = doc.createElement("div");
+    none.className = "ark-empty-note";
+    none.textContent = "Player inventory is empty.";
+    pList.appendChild(none);
+  } else {
+    for (let i = 0; i < playerItems.length; i += 1) {
+      const resId = playerItems[i];
+      if (!resId) continue;
+      const qty = snapshot.resources[resId];
+      const meta = RESOURCE_META[resId];
+      const itemWt = Math.round(qty * RESOURCE_WEIGHTS[resId] * 10) / 10;
+
+      const row = doc.createElement("div");
+      row.className =
+        containerFocus.column === "player" && containerFocus.index === i
+          ? "ark-transfer-row selected"
+          : "ark-transfer-row";
+      row.dataset["transferRow"] = `player:${resId}`;
+
+      const info = doc.createElement("span");
+      info.className = "ark-transfer-meta";
+      const dot = doc.createElement("span");
+      dot.className = "ark-pouch-dot";
+      dot.style.backgroundColor = meta.color;
+      const lbl = doc.createElement("span");
+      lbl.textContent = `${meta.label} ×${String(qty)} (${String(itemWt)}w)`;
+      info.appendChild(dot);
+      info.appendChild(lbl);
+
+      const btns = doc.createElement("span");
+      btns.className = "ark-transfer-btns";
+
+      const giveOne = doc.createElement("button");
+      giveOne.type = "button";
+      giveOne.tabIndex = -1;
+      giveOne.className = "ark-xfer-btn";
+      giveOne.dataset["transferAction"] = `deposit-one:${resId}`;
+      giveOne.textContent = "→ 1";
+      giveOne.addEventListener("click", (e) => {
+        e.stopPropagation();
+        actions.onTransferItem(container.id, resId, 1);
+      });
+
+      const giveAll = doc.createElement("button");
+      giveAll.type = "button";
+      giveAll.tabIndex = -1;
+      giveAll.className = "ark-xfer-btn";
+      giveAll.dataset["transferAction"] = `deposit-all:${resId}`;
+      giveAll.textContent = "→ ALL";
+      giveAll.addEventListener("click", (e) => {
+        e.stopPropagation();
+        actions.onTransferItem(container.id, resId, qty);
+      });
+
+      const dropBtn = doc.createElement("button");
+      dropBtn.type = "button";
+      dropBtn.tabIndex = -1;
+      dropBtn.className = "ark-xfer-btn danger";
+      dropBtn.dataset["transferAction"] = `drop:${resId}`;
+      dropBtn.textContent = "DROP";
+      dropBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        actions.onDropResource(resId, Math.min(5, qty));
+      });
+
+      btns.appendChild(giveOne);
+      btns.appendChild(giveAll);
+      btns.appendChild(dropBtn);
+      row.appendChild(info);
+      row.appendChild(btns);
+      pList.appendChild(row);
+    }
+  }
+  playerCol.appendChild(pList);
+
+  // ---- Column 2: Center Control / Fuel / Processing / Dino Leveling ----
+  const centerCol = doc.createElement("div");
+  centerCol.className = "ark-container-col ark-center-box";
+  centerCol.dataset["containerColumn"] = "center";
+
+  const cHead = doc.createElement("div");
+  cHead.className = "ark-container-head";
+  const cTitle = doc.createElement("span");
+  cTitle.className = "ark-container-title";
+  cTitle.textContent = container.title.toUpperCase();
+  cHead.appendChild(cTitle);
+  centerCol.appendChild(cHead);
+
+  const cSub = doc.createElement("div");
+  cSub.className = "ark-island-line";
+  cSub.textContent = container.subtitle;
+  centerCol.appendChild(cSub);
+
+  // Weight bar
+  const wtBar = buildCenterBar(
+    doc,
+    "CAPACITY",
+    `${String(Math.round(container.weight))} / ${String(Math.round(container.maxWeight))} WT`,
+    container.weight / Math.max(1, container.maxWeight),
+    "stamina",
+  );
+  centerCol.appendChild(wtBar);
+
+  // Fuel & Ignite / Extinguish toggle for Campfire & Refining Forge
+  if (container.canToggleLit) {
+    const fuelBar = buildCenterBar(
+      doc,
+      container.lit ? "FUEL (BURNING)" : "FUEL (IDLE)",
+      `${String(Math.ceil(container.fuelSeconds))}s / ${String(Math.round(container.maxFuelSeconds))}s`,
+      container.fuelSeconds / Math.max(1, container.maxFuelSeconds),
+      "tame",
+    );
+    centerCol.appendChild(fuelBar);
+
+    if (container.processProgress > 0) {
+      const procBar = buildCenterBar(
+        doc,
+        container.structureKind === "refining-forge" ? "SMELTING INGOT" : "COOKING MEAT",
+        `${String(Math.round(container.processProgress * 100))}%`,
+        container.processProgress,
+        "hp",
+      );
+      centerCol.appendChild(procBar);
+    }
+
+    const powerBtn = doc.createElement("button");
+    powerBtn.type = "button";
+    powerBtn.tabIndex = -1;
+    powerBtn.className = container.lit ? "ark-btn danger" : "ark-btn primary";
+    powerBtn.dataset["containerAction"] = "toggle-power";
+    powerBtn.textContent = container.lit ? "EXTINGUISH FIRE" : "IGNITE FIRE";
+    powerBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      actions.onToggleContainerPower(container.id);
+    });
+    centerCol.appendChild(powerBtn);
+  }
+
+  // Station recipes quick-craft section
+  if (
+    container.structureKind === "campfire" ||
+    container.structureKind === "mortar-pestle" ||
+    container.structureKind === "refining-forge" ||
+    container.structureKind === "smithy"
+  ) {
+    const stationKind = container.structureKind;
+    const stationRecipes = CRAFT_RECIPES.filter(
+      (r) =>
+        r.requiresStation === stationKind || (stationKind === "campfire" && r.requiresCampfire),
+    );
+    if (stationRecipes.length > 0) {
+      const sLbl = doc.createElement("div");
+      sLbl.className = "ark-stat-alloc-label";
+      sLbl.textContent = `${STATION_LABELS[stationKind]} RECIPES`;
+      centerCol.appendChild(sLbl);
+
+      for (const rec of stationRecipes) {
+        const craftBtn = doc.createElement("button");
+        craftBtn.type = "button";
+        craftBtn.tabIndex = -1;
+        craftBtn.className = "ark-mini-btn";
+        craftBtn.dataset["containerCraft"] = rec.id;
+        craftBtn.textContent = `CRAFT ${rec.label.toUpperCase()}`;
+        const recId = rec.id;
+        craftBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          actions.onCraftRecipe(recId);
+        });
+        centerCol.appendChild(craftBtn);
+      }
+    }
+  }
+
+  // Tamed Dino Stat Leveling & Info inside Center Column
+  if (container.kind === "dino" && container.dinoId) {
+    const dino = snapshot.dinos.find((d) => d.id === container.dinoId) ?? null;
+    if (dino) {
+      const dinoInfo = doc.createElement("div");
+      dinoInfo.className = "ark-island-line";
+      dinoInfo.textContent = `Lv ${String(dino.level)} · HP ${String(Math.ceil(dino.hp))}/${String(Math.round(dino.maxHp))} · Saddle +${String(Math.round(dino.saddleArmor))} Armor · XP ${String(Math.round(dino.xp))}/${String(Math.round(dino.xpToNext))}`;
+      centerCol.appendChild(dinoInfo);
+
+      const lvLbl = doc.createElement("div");
+      lvLbl.className = "ark-stat-alloc-label";
+      lvLbl.textContent =
+        dino.statPoints > 0 ? `DINO LEVEL UP (+${String(dino.statPoints)} PTS)` : "DINO ATTRIBUTES";
+      centerCol.appendChild(lvLbl);
+
+      const statGrid = doc.createElement("div");
+      statGrid.className = "ark-center-stat-grid";
+      for (const statKey of ALL_DINO_STATS) {
+        const meta = DINO_STAT_META[statKey];
+        const btn = doc.createElement("button");
+        btn.type = "button";
+        btn.tabIndex = -1;
+        btn.disabled = dino.statPoints <= 0;
+        btn.className = dino.statPoints > 0 ? "ark-mini-btn gold" : "ark-mini-btn";
+        btn.dataset["containerDinoStat"] = statKey;
+        btn.textContent = `+${meta.short} (${meta.gain})`;
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          actions.onAllocateDinoStat(dino.id, statKey);
+        });
+        statGrid.appendChild(btn);
+      }
+      centerCol.appendChild(statGrid);
+    }
+  }
+
+  // ---- Column 3: Active Container / Dino Inventory ----
+  const rightCol = doc.createElement("div");
+  rightCol.className =
+    containerFocus.column === "container" ? "ark-container-col focused-col" : "ark-container-col";
+  rightCol.dataset["containerColumn"] = "container";
+
+  const rHead = doc.createElement("div");
+  rHead.className = "ark-container-head";
+  const rTitle = doc.createElement("span");
+  rTitle.className = "ark-container-title";
+  rTitle.textContent = container.kind === "dino" ? "DINO INVENTORY" : "CONTAINER STORAGE";
+  const rSub = doc.createElement("span");
+  rSub.className = "ark-container-sub";
+  rSub.textContent = `${String(Math.round(container.weight))}/${String(Math.round(container.maxWeight))} WT`;
+  rHead.appendChild(rTitle);
+  rHead.appendChild(rSub);
+  rightCol.appendChild(rHead);
+
+  const rList = doc.createElement("div");
+  rList.className = "ark-transfer-list";
+  const containerItems: ResourceId[] = ALL_RESOURCE_IDS.filter(
+    (id) => (container.inventory[id] ?? 0) > 0,
+  );
+  if (containerItems.length === 0) {
+    const none = doc.createElement("div");
+    none.className = "ark-empty-note";
+    none.textContent = "Stored inventory is empty. Deposit fuel, ore, meat, or heavy materials.";
+    rList.appendChild(none);
+  } else {
+    for (let i = 0; i < containerItems.length; i += 1) {
+      const resId = containerItems[i];
+      if (!resId) continue;
+      const qty = container.inventory[resId] ?? 0;
+      const meta = RESOURCE_META[resId];
+
+      const row = doc.createElement("div");
+      row.className =
+        containerFocus.column === "container" && containerFocus.index === i
+          ? "ark-transfer-row selected"
+          : "ark-transfer-row";
+      row.dataset["transferRow"] = `container:${resId}`;
+
+      const info = doc.createElement("span");
+      info.className = "ark-transfer-meta";
+      const dot = doc.createElement("span");
+      dot.className = "ark-pouch-dot";
+      dot.style.backgroundColor = meta.color;
+      const lbl = doc.createElement("span");
+      lbl.textContent = `${meta.label} ×${String(qty)}`;
+      info.appendChild(dot);
+      info.appendChild(lbl);
+
+      const btns = doc.createElement("span");
+      btns.className = "ark-transfer-btns";
+
+      const takeOne = doc.createElement("button");
+      takeOne.type = "button";
+      takeOne.tabIndex = -1;
+      takeOne.className = "ark-xfer-btn";
+      takeOne.dataset["transferAction"] = `take-one:${resId}`;
+      takeOne.textContent = "← 1";
+      takeOne.addEventListener("click", (e) => {
+        e.stopPropagation();
+        actions.onTransferItem(container.id, resId, -1);
+      });
+
+      const takeAll = doc.createElement("button");
+      takeAll.type = "button";
+      takeAll.tabIndex = -1;
+      takeAll.className = "ark-xfer-btn";
+      takeAll.dataset["transferAction"] = `take-all:${resId}`;
+      takeAll.textContent = "← ALL";
+      takeAll.addEventListener("click", (e) => {
+        e.stopPropagation();
+        actions.onTransferItem(container.id, resId, -qty);
+      });
+
+      btns.appendChild(takeOne);
+      btns.appendChild(takeAll);
+      row.appendChild(info);
+      row.appendChild(btns);
+      rList.appendChild(row);
+    }
+  }
+  rightCol.appendChild(rList);
+
+  grid.appendChild(playerCol);
+  grid.appendChild(centerCol);
+  grid.appendChild(rightCol);
+  bodyEl.appendChild(grid);
+}
+
+function buildCenterBar(
+  doc: Document,
+  label: string,
+  valueText: string,
+  ratio: number,
+  variant: "hp" | "torpor" | "tame" | "stamina",
+): HTMLDivElement {
+  const row = doc.createElement("div");
+  row.className = "ark-bar-row";
+  const meta = doc.createElement("div");
+  meta.className = "ark-bar-meta";
+  const lbl = doc.createElement("span");
+  lbl.textContent = label;
+  const val = doc.createElement("span");
+  val.textContent = valueText;
+  meta.appendChild(lbl);
+  meta.appendChild(val);
+
+  const track = doc.createElement("div");
+  track.className = "ark-bar-track";
+  const fill = doc.createElement("div");
+  fill.className = `ark-bar-fill ${variant}`;
+  fill.style.transform = `scaleX(${String(clamp01(ratio))})`;
+  track.appendChild(fill);
+
+  row.appendChild(meta);
+  row.appendChild(track);
+  return row;
+}
+
+export function renderIslandTab(
+  bodyEl: HTMLDivElement,
+  snapshot: ArkSnapshot,
+  tamedDinos: readonly DinoSnapshot[],
+  computeDistanceMeters: (x1: number, z1: number, x2: number, z2: number) => number,
+): void {
+  const doc = bodyEl.ownerDocument;
+  const grid = doc.createElement("div");
+  grid.className = "ark-island-grid";
+
+  // Left Column: Crisp 2D Holographic Island Map
+  const mapCard = doc.createElement("div");
+  mapCard.className = "ark-island-card ark-map-frame";
+  const mapTitle = doc.createElement("h3");
+  mapTitle.className = "ark-island-h3";
+  mapTitle.textContent = "THE ISLAND · TACTICAL MAP";
+  mapCard.appendChild(mapTitle);
+  mapCard.appendChild(buildIslandMapSvg(doc, snapshot, tamedDinos));
+
+  const legend = doc.createElement("div");
+  legend.className = "ark-map-legend";
+  legend.textContent = "▲ You · ◆ Obelisks · ◇ Beacons · △ Cave · ★ Notes · ■ Base · ● Tames";
+  mapCard.appendChild(legend);
+
+  // Right Column: Obelisk Tribute + Explorer Notes Lore Codex + Biome Survival Guide
+  const rightCol = doc.createElement("div");
+  rightCol.className = "ark-island-col";
+
+  const obCard = doc.createElement("div");
+  obCard.className = "ark-island-card";
+  const obTitle = doc.createElement("h3");
+  obTitle.className = "ark-island-h3";
+  obTitle.textContent = "OBELISK TRIBUTE & ARTIFACT CAVE";
+  obCard.appendChild(obTitle);
+
+  const obDist = computeDistanceMeters(
+    snapshot.player.x,
+    snapshot.player.z,
+    OBELISK_POS.x,
+    OBELISK_POS.z,
+  );
+  const caveDist = computeDistanceMeters(
+    snapshot.player.x,
+    snapshot.player.z,
+    snapshot.artifactCave.entranceX,
+    snapshot.artifactCave.entranceZ,
+  );
+  const bossStatus = snapshot.boss.active
+    ? `Guardian Active: ${snapshot.boss.name} (${String(Math.ceil(snapshot.boss.hp))}/${String(Math.round(snapshot.boss.maxHp))} HP)`
+    : snapshot.boss.defeated
+      ? "Obelisk Guardian Defeated — Terminal Ready for Ascension!"
+      : "Bring 3 Artifacts to summon & defeat the Alpha Rex Guardian.";
+  const caveStatus = snapshot.artifactCave.artifactReady
+    ? `Artifact Cave (${String(caveDist)}m NW): Artifact Pedestal READY`
+    : `Artifact Cave (${String(caveDist)}m NW): Respawning in ${String(Math.ceil(snapshot.artifactCave.respawnRemaining))}s`;
+  const obLines = [
+    `Artifacts: ${String(snapshot.milestones.artifactsCollected)} / ${String(snapshot.milestones.artifactsRequired)} · Green Obelisk ${String(obDist)}m`,
+    bossStatus,
+    caveStatus,
+  ];
+  for (const line of obLines) {
+    const p = doc.createElement("div");
+    p.className = "ark-island-line";
+    p.textContent = line;
+    obCard.appendChild(p);
+  }
+
+  // Explorer Notes Lore Codex
+  const codexCard = doc.createElement("div");
+  codexCard.className = "ark-island-card";
+  codexCard.dataset["implantField"] = "lore-codex";
+  const discoveredCount = snapshot.explorerNotes.filter((n) => n.discovered).length;
+  const codexTitle = doc.createElement("h3");
+  codexTitle.className = "ark-island-h3";
+  codexTitle.textContent = `EXPLORER NOTES CODEX (${String(discoveredCount)} / ${String(snapshot.explorerNotes.length)} DISCOVERED)`;
+  codexCard.appendChild(codexTitle);
+
+  const codexList = doc.createElement("div");
+  codexList.className = "ark-codex-list";
+  for (const note of snapshot.explorerNotes) {
+    const entry = doc.createElement("div");
+    entry.className = note.discovered ? "ark-codex-entry discovered" : "ark-codex-entry";
+    entry.dataset["codexNote"] = note.id;
+    const titleEl = doc.createElement("div");
+    titleEl.className = "ark-codex-title";
+    titleEl.textContent = note.discovered
+      ? `★ ${note.title} — ${note.author}`
+      : `◇ Undiscovered Island Dossier`;
+    entry.appendChild(titleEl);
+    if (note.discovered) {
+      const ex = doc.createElement("div");
+      ex.className = "ark-codex-excerpt";
+      ex.textContent = note.excerpt;
+      entry.appendChild(ex);
+    }
+    codexList.appendChild(entry);
+  }
+  codexCard.appendChild(codexList);
+
+  rightCol.appendChild(obCard);
+  rightCol.appendChild(codexCard);
+
+  grid.appendChild(mapCard);
+  grid.appendChild(rightCol);
+  bodyEl.appendChild(grid);
+}

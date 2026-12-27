@@ -6,6 +6,8 @@ the striking/aiming end oriented forward along -Y (Blender) -> +Z (glTF / Babylo
 Variants (via params["variant"]):
   - "stone-pick"    : Curved driftwood handle, rawhide X-lashing & chipped flint pick blade
   - "stone-hatchet" : Split wood haft, rawhide lashing & broad chipped wedge flint axe head
+  - "metal-pick"    : Polished hardwood shaft, leather grip & forged brushed-steel pickaxe head
+  - "metal-hatchet" : Ergonomic hardwood haft, leather grip & forged brushed-steel bearded axe head
   - "wooden-spear"  : Debarked tapered hardwood shaft, cord binding & leaf-shaped flint spearhead
   - "wooden-club"   : Knotted hardwood bludgeon with rawhide grip wrap & bone stud band
   - "slingshot"     : Y-forked wooden frame, stretched leather bands, leather pouch & river stone
@@ -760,12 +762,167 @@ def build_bola_item(bpy: Any) -> None:
     new_mesh_object(bpy, "BolaKnots", bm_knot, mat_knot)
 
 
+# ---------------------------------------------------------------------------
+# 9. METAL PICK (pivot: preserve, targetHeight: 0.58, maxTri: 800, maxMat: 4)
+# ---------------------------------------------------------------------------
+def build_metal_pick(bpy: Any) -> None:
+    """Forged ARK Metal Pick centered at grip near (0,0,0), brushed steel point facing -Y."""
+    mat_wood = make_material(bpy, "MetalPickShaft", "#6D482A", roughness=0.70)
+    mat_leather = make_material(bpy, "MetalPickLeather", "#4A311E", roughness=0.74)
+    mat_steel = make_material(bpy, "MetalPickSteelBody", "#9AAAB8", roughness=0.34, metallic=0.62)
+    mat_edge = make_material(bpy, "MetalPickSteelEdge", "#CEDAE4", roughness=0.26, metallic=0.68)
+
+    bm_wood = bmesh.new()
+    bm_leather = bmesh.new()
+    bm_steel = bmesh.new()
+    bm_edge = bmesh.new()
+
+    # Ergonomic turned hardwood handle (matching stone-pick grip origin at z=0)
+    handle_pts = [
+        ((0.0, 0.012, -0.145), 0.027),
+        ((0.0, 0.004, -0.02), 0.022),
+        ((0.0, 0.000, 0.14), 0.023),
+        ((0.0, -0.006, 0.28), 0.025),
+        ((0.0, -0.004, 0.42), 0.028),
+    ]
+    for i in range(len(handle_pts) - 1):
+        p0, r0 = handle_pts[i]
+        p1, r1 = handle_pts[i + 1]
+        add_cylinder_between(bm_wood, p0, p1, r0, r1, segments=8)
+
+    # Stitched dark leather grip wraps + steel pommel cap
+    for k in range(5):
+        gz = -0.072 + k * 0.032
+        add_cylinder_between(bm_leather, (0.0, 0.003, gz), (0.0, 0.001, gz + 0.025), 0.0255, 0.0255, segments=8)
+    add_cylinder_between(bm_steel, (0.0, 0.012, -0.155), (0.0, 0.012, -0.132), 0.028, 0.028, segments=8)
+
+    # Heavy forged iron-steel collar & eye socket gripping the handle top
+    add_box(bm_steel, (0.068, 0.095, 0.092), (0.0, -0.004, 0.365))
+    add_cylinder_between(bm_steel, (0.0, -0.004, 0.285), (0.0, -0.004, 0.325), 0.032, 0.036, segments=8)
+
+    # Curved double-ended forged steel pickaxe head: keen pointed pick (-Y) + flat chisel adze (+Y)
+    tmp_head = bmesh.new()
+    sections = [
+        (0.16, 0.335, 0.028, 0.010),    # rear flat chisel adze edge
+        (0.09, 0.358, 0.030, 0.026),    # rear neck
+        (0.02, 0.368, 0.034, 0.042),    # socket shoulder
+        (-0.04, 0.368, 0.034, 0.042),   # front shoulder
+        (-0.14, 0.354, 0.024, 0.032),   # mid pick curve
+        (-0.24, 0.326, 0.014, 0.020),   # tapering pick spike
+        (-0.32, 0.292, 0.004, 0.006),   # needle steel tip
+    ]
+    diamond = [(0.0, 1.0), (1.0, 0.0), (0.0, -1.0), (-1.0, 0.0)]
+    rings: list[list[Any]] = []
+    for y, cz, rx, rz in sections:
+        rings.append([tmp_head.verts.new((px * rx, y, cz + pz * rz)) for px, pz in diamond])
+    for i in range(len(rings) - 1):
+        r0, r1 = rings[i], rings[i + 1]
+        for k in range(4):
+            kn = (k + 1) % 4
+            tmp_head.faces.new((r0[k], r0[kn], r1[kn], r1[k]))
+    tmp_head.faces.new(list(reversed(rings[0])))
+    tmp_head.faces.new(rings[-1])
+    merge_tmp(bm_steel, tmp_head)
+
+    # Honed mirror-bright steel pick spine & adze cutting bevel
+    add_box(bm_edge, (0.022, 0.16, 0.022), (0.0, -0.20, 0.338), (0.28, 0.0, 0.0))
+    add_box(bm_edge, (0.056, 0.045, 0.018), (0.0, 0.145, 0.340), (-0.28, 0.0, 0.0))
+
+    new_mesh_object(bpy, "MetalPickHandle", bm_wood, mat_wood)
+    new_mesh_object(bpy, "MetalPickLeather", bm_leather, mat_leather)
+    new_mesh_object(bpy, "MetalPickSteelHead", bm_steel, mat_steel)
+    new_mesh_object(bpy, "MetalPickEdge", bm_edge, mat_edge)
+
+
+# ---------------------------------------------------------------------------
+# 10. METAL HATCHET (pivot: preserve, targetHeight: 0.56, maxTri: 800, maxMat: 4)
+# ---------------------------------------------------------------------------
+def build_metal_hatchet(bpy: Any) -> None:
+    """Forged ARK Metal Hatchet centered at grip near (0,0,0), bearded steel axe bit facing -Y."""
+    mat_wood = make_material(bpy, "MetalHatchetShaft", "#6D482A", roughness=0.70)
+    mat_leather = make_material(bpy, "MetalHatchetLeather", "#4A311E", roughness=0.74)
+    mat_steel = make_material(bpy, "MetalHatchetSteel", "#9AAAB8", roughness=0.34, metallic=0.62)
+    mat_edge = make_material(bpy, "MetalHatchetBit", "#D4E0EA", roughness=0.24, metallic=0.68)
+
+    bm_wood = bmesh.new()
+    bm_leather = bmesh.new()
+    bm_steel = bmesh.new()
+    bm_edge = bmesh.new()
+
+    # Ergonomic S-curved hardwood axe haft (matching stone-hatchet grip origin at z=0)
+    haft_pts = [
+        ((0.0, 0.020, -0.14), 0.028),
+        ((0.0, 0.005, -0.02), 0.022),
+        ((0.0, 0.000, 0.12), 0.024),
+        ((0.0, -0.006, 0.26), 0.026),
+        ((0.0, -0.004, 0.41), 0.028),
+    ]
+    for i in range(len(haft_pts) - 1):
+        p0, r0 = haft_pts[i]
+        p1, r1 = haft_pts[i + 1]
+        add_cylinder_between(bm_wood, p0, p1, r0, r1, segments=8)
+
+    # Dark leather grip wraps + steel pommel ferrule
+    for k in range(5):
+        gz = -0.070 + k * 0.031
+        add_cylinder_between(bm_leather, (0.0, 0.004, gz), (0.0, 0.002, gz + 0.024), 0.026, 0.026, segments=8)
+    add_cylinder_between(bm_steel, (0.0, 0.020, -0.152), (0.0, 0.020, -0.130), 0.029, 0.029, segments=8)
+
+    # Heavy forged steel axe socket + rear hammer poll (+Y) + flared bearded axe blade (-Y)
+    add_box(bm_steel, (0.068, 0.090, 0.105), (0.0, -0.004, 0.345))
+    add_box(bm_steel, (0.056, 0.048, 0.076), (0.0, 0.062, 0.348))  # rear hammer poll
+
+    tmp_blade = bmesh.new()
+    sections = [
+        (0.03, 0.348, 0.026, 0.046),
+        (-0.04, 0.345, 0.024, 0.062),
+        (-0.11, 0.338, 0.016, 0.088),
+        (-0.175, 0.332, 0.009, 0.112),
+        (-0.205, 0.330, 0.003, 0.118),
+    ]
+    hex_prof = [
+        (0.0, 1.0),
+        (0.85, 0.65),
+        (1.0, 0.0),
+        (0.85, -0.65),
+        (0.0, -1.0),
+        (-0.85, -0.65),
+        (-1.0, 0.0),
+        (-0.85, 0.65),
+    ]
+    rings: list[list[Any]] = []
+    for y, cz, rx, rz in sections:
+        rings.append([tmp_blade.verts.new((px * rx, y, cz + pz * rz)) for px, pz in hex_prof])
+    n = len(hex_prof)
+    for i in range(len(rings) - 1):
+        r0, r1 = rings[i], rings[i + 1]
+        for k in range(n):
+            kn = (k + 1) % n
+            tmp_blade.faces.new((r0[k], r0[kn], r1[kn], r1[k]))
+    tmp_blade.faces.new(list(reversed(rings[0])))
+    tmp_blade.faces.new(rings[-1])
+    bmesh.ops.triangulate(tmp_blade, faces=[f for f in tmp_blade.faces if len(f.verts) > 4])
+    merge_tmp(bm_steel, tmp_blade)
+
+    # Honed razor steel cutting edge bevel along the bearded bit
+    add_box(bm_edge, (0.012, 0.046, 0.215), (0.0, -0.184, 0.330))
+
+    new_mesh_object(bpy, "MetalHatchetHandle", bm_wood, mat_wood)
+    new_mesh_object(bpy, "MetalHatchetLeather", bm_leather, mat_leather)
+    new_mesh_object(bpy, "MetalHatchetSteelHead", bm_steel, mat_steel)
+    new_mesh_object(bpy, "MetalHatchetBit", bm_edge, mat_edge)
+
+
 def build_model(bpy: Any, params: dict[str, Any] | None = None) -> None:
     variant = (params or {}).get("variant", "stone-pick")
     if variant == "stone-pick":
         build_stone_pick(bpy)
     elif variant == "stone-hatchet":
         build_stone_hatchet(bpy)
+    elif variant == "metal-pick":
+        build_metal_pick(bpy)
+    elif variant == "metal-hatchet":
+        build_metal_hatchet(bpy)
     elif variant == "wooden-spear":
         build_wooden_spear(bpy)
     elif variant == "wooden-club":

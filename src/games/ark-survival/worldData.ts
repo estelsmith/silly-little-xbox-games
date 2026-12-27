@@ -14,6 +14,78 @@ import type {
   SupplyBeaconPadSpec,
 } from "./types.ts";
 
+export interface ExplorerNoteSpec {
+  readonly id: string;
+  readonly title: string;
+  readonly author: string;
+  readonly excerpt: string;
+  readonly x: number;
+  readonly z: number;
+  readonly yaw: number;
+}
+
+export const EXPLORER_NOTE_SPECS: readonly ExplorerNoteSpec[] = [
+  {
+    id: "note-helena-beach",
+    title: "Helena's Beach Journal",
+    author: "Helena Walker",
+    excerpt:
+      "I woke beneath a prism implant on golden sand. Gentle Dodos will eat Mejoberries straight from your hand—start small before challenging the jungle.",
+    x: 24,
+    z: -60,
+    yaw: -0.6,
+  },
+  {
+    id: "note-rockwell-narcotic",
+    title: "Rockwell's Narcotic Formula",
+    author: "Sir Edmund Rockwell",
+    excerpt:
+      "Crush three Narcoberries with Spoiled Meat inside a Mortar & Pestle. The resulting tincture keeps even fierce beasts asleep long enough to earn their loyalty.",
+    x: -26,
+    z: -22,
+    yaw: 0.8,
+  },
+  {
+    id: "note-meiyin-raptors",
+    title: "Mei-Yin's Raptor Pack",
+    author: "Mei-Yin Li",
+    excerpt:
+      "A single survivor is prey, yet a disciplined pack turns the tide. Hold the Whistle Wheel to send your beasts onto a target or guard a ridge.",
+    x: 30,
+    z: 14,
+    yaw: -1.2,
+  },
+  {
+    id: "note-helena-flyers",
+    title: "Helena's Sky Flyers",
+    author: "Helena Walker",
+    excerpt:
+      "Pteranodons ride the coastal thermals while Ankylosaurs shatter highland gold-veined metal ore. Mind the cavern northwest of the ridge—something glows inside.",
+    x: -18,
+    z: 42,
+    yaw: 0.4,
+  },
+  {
+    id: "note-rockwell-obelisk",
+    title: "Rockwell's Obelisk Warning",
+    author: "Sir Edmund Rockwell",
+    excerpt:
+      "Three Artifacts awaken the Green Obelisk's guardian. Bring forged Flak, a Pike, and your strongest companions before invoking the Ascension trial.",
+    x: 16,
+    z: 58,
+    yaw: -2.1,
+  },
+];
+
+export const ARTIFACT_CAVE_SPEC = {
+  entranceX: -44,
+  entranceZ: 42,
+  pedestalX: -52,
+  pedestalZ: 50,
+  interiorRadius: 9.5,
+  artifactRespawnSeconds: 90,
+} as const;
+
 export const SUPPLY_BEACON_PADS: readonly SupplyBeaconPadSpec[] = [
   { id: "beacon-pad-1", x: 34, z: -16, tier: "green" },
   { id: "beacon-pad-2", x: -36, z: 22, tier: "blue" },
@@ -60,6 +132,7 @@ export function sampleCoastRadius(x: number, z: number): number {
 /**
  * Deterministic continuous island heightfield (`x, z ∈ [-110, 110]`, `WATER_Y = 0`).
  * - South Beach cove around `(0, -66)` sits at gentle golden sand (`y ≈ 1.8m`), sloping into wadeable shallows.
+ * - Outer coastal shelf deepens smoothly to `-5.5m` for underwater diving, Silica Pearls & Megalodons.
  * - Emerald Jungle hosts a shallow turquoise river (`y ≈ -0.32m`).
  * - Highland Ridge climbs smoothly to `y ∈ [5.5, 13.5]`, with a scenic Rex clearing at `(0, 30)`.
  * - Obelisk Plateau forms a flat ancient terrace at `(0, 68)` (`y = 14.5m`).
@@ -68,9 +141,10 @@ export function sampleTerrainHeight(x: number, z: number): number {
   const distFromCenter = Math.hypot(x, z);
   const coastRadius = sampleCoastRadius(x, z);
 
-  // Smooth coastal falloff into ocean seabed (-2.6m)
-  const coastFactor = 1 - smoothstep(coastRadius - 14, coastRadius + 8, distFromCenter);
-  const seabed = -2.6;
+  // Smooth coastal falloff into deep ocean seabed (-5.5m beyond outer coastal shelf)
+  const coastFactor = 1 - smoothstep(coastRadius - 14, coastRadius + 2, distFromCenter);
+  const shelfDepth = smoothstep(coastRadius - 8, coastRadius + 6, distFromCenter);
+  const seabed = -2.6 - 2.9 * shelfDepth;
 
   // Base south-to-north elevation ramp: gentle coastal & river lowlands, climbing north to highlands
   const northProgress = smoothstep(-16, 60, z);
@@ -209,6 +283,20 @@ function isInReservedClearing(x: number, z: number, kind: ResourceNodeKind): boo
       return true;
     }
   }
+  for (const note of EXPLORER_NOTE_SPECS) {
+    if (Math.hypot(x - note.x, z - note.z) < 4.5) {
+      return true;
+    }
+  }
+  if (Math.hypot(x - ARTIFACT_CAVE_SPEC.entranceX, z - ARTIFACT_CAVE_SPEC.entranceZ) < 7.5) {
+    return true;
+  }
+  if (
+    Math.hypot(x - ARTIFACT_CAVE_SPEC.pedestalX, z - ARTIFACT_CAVE_SPEC.pedestalZ) <
+    ARTIFACT_CAVE_SPEC.interiorRadius
+  ) {
+    return true;
+  }
   // Preserve clear sightline corridor directly north from spawn toward Obelisk
   if (Math.abs(x) < 4.5 && z > PLAYER_SPAWN.z && z < -34 && kind === "palm-tree") {
     return true;
@@ -226,13 +314,17 @@ function getNodeMaxHp(kind: ResourceNodeKind): number {
       return 25;
     case "beach-stone":
       return 15;
+    case "metal-node":
+      return 115;
+    case "silica-pearl":
+      return 20;
   }
 }
 
 /**
- * Generates deterministic resource nodes across all 4 biomes:
- * ~55 palm trees, ~28 boulders, ~34 berry bushes, ~18 beach stones, plus
- * curated starter nodes right around South Beach so the player can gather immediately.
+ * Generates deterministic resource nodes across all 4 biomes & coastal seabed:
+ * ~55 palm trees, ~28 boulders, ~34 berry bushes, ~18 beach stones, ~12 Highland metal nodes,
+ * and ~10 underwater seabed silica-pearl clams, plus curated starter nodes around South Beach.
  */
 export function generateInitialResourceNodes(): readonly ResourceNodeSpec[] {
   const rng = createSeededRng(0x41524b31);
@@ -249,9 +341,19 @@ export function generateInitialResourceNodes(): readonly ResourceNodeSpec[] {
     ignoreClearings = false,
   ): boolean => {
     const y = sampleTerrainHeight(x, z);
-    const minY = kind === "beach-stone" ? 0.05 : 0.35;
-    if (y < minY) {
-      return false;
+    if (kind === "silica-pearl") {
+      if (y > -0.9 || Math.hypot(x, z) > ISLAND_BOUNDARY_RADIUS - 2) {
+        return false;
+      }
+    } else if (kind === "metal-node") {
+      if (y < 5.0) {
+        return false;
+      }
+    } else {
+      const minY = kind === "beach-stone" ? 0.05 : 0.35;
+      if (y < minY) {
+        return false;
+      }
     }
     if (!ignoreClearings && isInReservedClearing(x, z, kind)) {
       return false;
@@ -337,15 +439,45 @@ export function generateInitialResourceNodes(): readonly ResourceNodeSpec[] {
   scatter("beach-stone", 10, -80, -34, 3.6, 0.85, 1.2);
   scatter("beach-stone", 5, -24, 10, 4.0, 0.85, 1.2);
 
+  // Highland Ridge gold-veined metal nodes (curated outcrops + scattered clusters, total ~12)
+  const curatedMetalNodes: readonly { x: number; z: number; scale: number }[] = [
+    { x: 20, z: 34, scale: 1.15 },
+    { x: -24, z: 34, scale: 1.2 },
+    { x: 26, z: 46, scale: 1.1 },
+    { x: -30, z: 48, scale: 1.25 },
+  ];
+  for (const metal of curatedMetalNodes) {
+    tryAddNode("metal-node", metal.x, metal.z, metal.scale, rng() * Math.PI * 2, 4.5);
+  }
+  scatter("metal-node", 8, 18, 56, 5.0, 0.95, 1.3);
+
+  // Coastal underwater seabed silica-pearl clams (10 seabed nodes, sampleTerrainHeight <= -0.9)
+  const pearlAngles: readonly number[] = [
+    -1.68, -1.46, -1.18, -0.82, -0.45, -2.02, -2.38, -2.72, 0.28, 2.75,
+  ];
+  for (const angle of pearlAngles) {
+    const dirX = Math.cos(angle);
+    const dirZ = Math.sin(angle);
+    const coastR = sampleCoastRadius(dirX * 50, dirZ * 50);
+    for (let offset = -2; offset <= 8; offset += 1) {
+      const radius = Math.min(ISLAND_BOUNDARY_RADIUS - 2.5, coastR + offset);
+      const px = dirX * radius;
+      const pz = dirZ * radius;
+      if (tryAddNode("silica-pearl", px, pz, 0.9 + rng() * 0.25, rng() * Math.PI * 2, 3.0, true)) {
+        break;
+      }
+    }
+  }
+
   return nodes;
 }
 
 /**
- * Deterministic initial dinosaur ecosystem (16 dinos across the 4 biomes).
+ * Deterministic initial dinosaur ecosystem (25 dinos across all 11 species, 4 biomes & deep ocean).
  */
 export function generateInitialDinos(): readonly DinoSpawnSpec[] {
   return [
-    // South Beach: 4 docile Dodos (immediately visible in opening vista)
+    // South Beach: 4 docile Dodos (immediately visible in opening vista, passive-tameable)
     {
       id: "dino-dodo-1",
       species: "dodo",
@@ -510,6 +642,101 @@ export function generateInitialDinos(): readonly DinoSpawnSpec[] {
       x: REX_CLEARING_POS.x,
       z: REX_CLEARING_POS.z,
       yaw: Math.PI,
+    },
+    // Coastal & Highland Overlooks: 2 flyable Pteranodons
+    {
+      id: "dino-ptera-1",
+      species: "pteranodon",
+      name: "Pteranodon",
+      level: 14,
+      colorVariant: 0,
+      x: 28,
+      z: -54,
+      yaw: -0.9,
+    },
+    {
+      id: "dino-ptera-2",
+      species: "pteranodon",
+      name: "Pteranodon",
+      level: 18,
+      colorVariant: 1,
+      x: -36,
+      z: 12,
+      yaw: 0.7,
+    },
+    // Jungle & Ridge Meadows: 2 defensive Stegosauruses
+    {
+      id: "dino-stego-1",
+      species: "stego",
+      name: "Stegosaurus",
+      level: 18,
+      colorVariant: 0,
+      x: 34,
+      z: 8,
+      yaw: -1.2,
+    },
+    {
+      id: "dino-stego-2",
+      species: "stego",
+      name: "Stegosaurus",
+      level: 22,
+      colorVariant: 1,
+      x: -18,
+      z: 26,
+      yaw: 0.5,
+    },
+    // Highland Metal Ridges: 2 armored Ankylosauruses
+    {
+      id: "dino-anky-1",
+      species: "anky",
+      name: "Ankylosaurus",
+      level: 20,
+      colorVariant: 0,
+      x: 24,
+      z: 40,
+      yaw: -0.8,
+    },
+    {
+      id: "dino-anky-2",
+      species: "anky",
+      name: "Ankylosaurus",
+      level: 24,
+      colorVariant: 2,
+      x: -32,
+      z: 36,
+      yaw: 1.1,
+    },
+    // Highland Hunter: 1 horned Carnotaurus
+    {
+      id: "dino-carno-1",
+      species: "carno",
+      name: "Carnotaurus",
+      level: 28,
+      colorVariant: 0,
+      x: 36,
+      z: 22,
+      yaw: -1.6,
+    },
+    // Deep Ocean Coastal Patrols: 2 Megalodons
+    {
+      id: "dino-megalodon-1",
+      species: "megalodon",
+      name: "Megalodon",
+      level: 24,
+      colorVariant: 0,
+      x: 60,
+      z: -70,
+      yaw: -0.6,
+    },
+    {
+      id: "dino-megalodon-2",
+      species: "megalodon",
+      name: "Megalodon",
+      level: 28,
+      colorVariant: 1,
+      x: -60,
+      z: -70,
+      yaw: 0.6,
     },
   ];
 }

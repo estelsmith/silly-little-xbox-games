@@ -5,17 +5,29 @@ export type ArkModelId =
   | "trike"
   | "raptor"
   | "trex"
+  | "pteranodon"
+  | "stego"
+  | "anky"
+  | "carno"
+  | "megalodon"
   | "alien-obelisk"
   | "supply-beacon"
   | "campfire"
   | "thatch-hut"
+  | "wood-shelter"
+  | "storage-box"
+  | "mortar-pestle"
+  | "refining-forge"
+  | "smithy"
+  | "explorer-note"
   | "palm-tree"
   | "jungle-tree"
   | "island-boulder"
   | "berry-bush"
-  | "storage-box"
   | "stone-pick"
   | "stone-hatchet"
+  | "metal-pick"
+  | "metal-hatchet"
   | "wooden-spear"
   | "wooden-club"
   | "slingshot"
@@ -24,13 +36,15 @@ export type ArkModelId =
   | "bola-item";
 
 export type WeatherKind = "clear" | "rain" | "fog";
-export type PlayerStatKey = "health" | "stamina" | "weight" | "melee";
+export type PlayerStatKey = "health" | "stamina" | "oxygen" | "weight" | "melee";
+export type DinoStatKey = "health" | "stamina" | "weight" | "melee";
 export type DinoStance = "passive" | "neutral" | "aggressive";
+export type StegoPlateMode = "hardened" | "heavy" | "sharpened";
 export type CameraViewMode = "first-person" | "third-person";
 
 export type GameMode = "title" | "playing" | "paused" | "dead" | "ascended";
-export type ActiveOverlay = "none" | "implant";
-export type ImplantTab = "craft" | "engrams" | "dinos" | "island";
+export type ActiveOverlay = "none" | "implant" | "whistle-wheel";
+export type ImplantTab = "craft" | "engrams" | "dinos" | "island" | "container";
 export type InputMode = "keyboard-mouse" | "xbox";
 export type DayPhase = "dawn" | "day" | "dusk" | "night";
 export type BiomeId = "south-beach" | "emerald-jungle" | "highland-ridge" | "obelisk-plateau";
@@ -45,18 +59,29 @@ export type ResourceId =
   | "narcoberry"
   | "rawMeat"
   | "cookedMeat"
+  | "spoiledMeat"
   | "hide"
   | "narcotic"
+  | "charcoal"
+  | "sparkpowder"
+  | "gunpowder"
+  | "metalOre"
+  | "metalIngot"
+  | "silicaPearl"
   | "artifact";
 
 export type ToolTierId =
   | "fists"
   | "stone-pick"
+  | "metal-pick"
   | "stone-hatchet"
+  | "metal-hatchet"
   | "wooden-spear"
+  | "pike"
   | "wooden-club"
   | "slingshot"
   | "tranq-bow"
+  | "crossbow"
   | "torch"
   | "food"
   | "bola";
@@ -73,17 +98,49 @@ export type EngramId =
   | "wooden-club"
   | "bola"
   | "thatch-hut"
+  | "foundation"
+  | "wall"
+  | "doorframe"
+  | "roof"
   | "storage-box"
+  | "mortar-pestle"
   | "hide-armor"
   | "slingshot"
   | "parasaur-saddle"
   | "wood-shelter"
+  | "refining-forge"
+  | "smithy"
   | "tranq-bow"
+  | "metal-pick"
+  | "metal-hatchet"
+  | "pike"
+  | "crossbow"
+  | "flak-armor"
   | "apex-saddle";
 
-export type CraftRecipeId = EngramId | "narcotic" | "tranq-arrows" | "cook-meat";
+export type CraftRecipeId =
+  | EngramId
+  | "narcotic"
+  | "sparkpowder"
+  | "gunpowder"
+  | "tranq-arrows"
+  | "cook-meat"
+  | "smelt-ingot"
+  | "dino-saddle";
 
-export type DinoSpeciesId = "dodo" | "parasaur" | "dilophosaur" | "trike" | "raptor" | "trex";
+export type DinoSpeciesId =
+  | "dodo"
+  | "parasaur"
+  | "dilophosaur"
+  | "trike"
+  | "raptor"
+  | "trex"
+  | "pteranodon"
+  | "stego"
+  | "anky"
+  | "carno"
+  | "megalodon";
+
 type DinoDiet = "herbivore" | "carnivore";
 export type DinoAiState =
   | "idle"
@@ -96,10 +153,34 @@ export type DinoAiState =
   | "stay"
   | "mounted"
   | "dead";
-export type WhistleOrder = "follow" | "stay";
 
-export type ResourceNodeKind = "palm-tree" | "boulder" | "berry-bush" | "beach-stone";
-export type StructureKind = "campfire" | "thatch-hut" | "storage-box" | "wood-shelter";
+export type WhistleOrder = "follow" | "stay" | "attack-target" | "move-to";
+export type WhistleWheelOption =
+  | "follow"
+  | "stay"
+  | "attack-target"
+  | "move-to"
+  | "stance-passive"
+  | "stance-neutral"
+  | "stance-aggressive";
+
+export type ResourceNodeKind =
+  "palm-tree" | "boulder" | "berry-bush" | "beach-stone" | "metal-node" | "silica-pearl";
+
+export type StructureTier = "thatch" | "wood" | "stone";
+export type StructureKind =
+  | "campfire"
+  | "thatch-hut"
+  | "storage-box"
+  | "wood-shelter"
+  | "mortar-pestle"
+  | "refining-forge"
+  | "smithy"
+  | "foundation"
+  | "wall"
+  | "doorframe"
+  | "roof";
+
 export type BeaconTier = "white" | "green" | "blue" | "gold";
 export type ProjectileKind = "spear" | "stone" | "tranq-arrow" | "venom" | "bola";
 
@@ -116,6 +197,7 @@ export interface HotbarSlotSnapshot {
   readonly label: string;
   readonly unlocked: boolean;
   readonly count: number | null;
+  readonly durability: number | null;
 }
 
 interface PlayerSnapshot {
@@ -137,6 +219,15 @@ interface PlayerSnapshot {
   readonly maxFood: number;
   readonly water: number;
   readonly maxWater: number;
+  readonly oxygen: number;
+  readonly maxOxygen: number;
+  readonly underwater: boolean;
+  readonly torpor: number;
+  readonly maxTorpor: number;
+  readonly isUnconscious: boolean;
+  readonly crouching: boolean;
+  readonly isOverweight: boolean;
+  readonly hasHomeShelter: boolean;
   readonly temperatureC: number;
   readonly isCold: boolean;
   readonly venomTimer: number;
@@ -145,14 +236,19 @@ interface PlayerSnapshot {
   readonly xpToNext: number;
   readonly engramPoints: number;
   readonly hasHideArmor: boolean;
+  readonly hasFlakArmor: boolean;
   readonly hasParasaurSaddle: boolean;
   readonly hasApexSaddle: boolean;
   readonly hasPick: boolean;
+  readonly hasMetalPick: boolean;
   readonly hasHatchet: boolean;
+  readonly hasMetalHatchet: boolean;
+  readonly hasPike: boolean;
   readonly hasTorch: boolean;
   readonly hasClub: boolean;
   readonly hasSlingshot: boolean;
   readonly hasTranqBow: boolean;
+  readonly hasCrossbow: boolean;
   readonly selectedSlot: number;
   readonly mountedDinoId: string | null;
   readonly swingProgress: number;
@@ -161,6 +257,8 @@ interface PlayerSnapshot {
   readonly placementKind: StructureKind | null;
   readonly placementPos: Vec3State | null;
   readonly placementValid: boolean;
+  readonly placementSnapped: boolean;
+  readonly placementTier: StructureTier;
   readonly statPoints: number;
   readonly statLevels: Readonly<Record<PlayerStatKey, number>>;
   readonly weight: number;
@@ -174,6 +272,8 @@ interface PlayerSnapshot {
   readonly bolaCount: number;
   readonly placementYawOffset: number;
   readonly cameraView: CameraViewMode;
+  readonly xpBoostTimer: number;
+  readonly rawMeatSpoilTimer: number;
 }
 
 export interface DinoSnapshot {
@@ -209,6 +309,19 @@ export interface DinoSnapshot {
   readonly bolaTimer: number;
   readonly carcassRemaining: number;
   readonly isBoss: boolean;
+  readonly xp: number;
+  readonly xpToNext: number;
+  readonly statPoints: number;
+  readonly statLevels: Readonly<Record<DinoStatKey, number>>;
+  readonly weight: number;
+  readonly maxWeight: number;
+  readonly saddleArmor: number;
+  readonly passiveTameable: boolean;
+  readonly flying: boolean;
+  readonly aquatic: boolean;
+  readonly plateMode: StegoPlateMode;
+  readonly bleedTimer: number;
+  readonly inventory: Readonly<Partial<Record<ResourceId, number>>>;
 }
 
 export interface ResourceNodeSnapshot {
@@ -228,11 +341,18 @@ export interface ResourceNodeSnapshot {
 export interface StructureSnapshot {
   readonly id: string;
   readonly kind: StructureKind;
+  readonly tier: StructureTier;
   readonly x: number;
   readonly y: number;
   readonly z: number;
   readonly yaw: number;
   readonly lit: boolean;
+  readonly doorOpen: boolean;
+  readonly fuelSeconds: number;
+  readonly maxFuelSeconds: number;
+  readonly hasContainer: boolean;
+  readonly inventory: Readonly<Partial<Record<ResourceId, number>>>;
+  readonly processProgress: number;
 }
 
 export interface SupplyBeaconSnapshot {
@@ -257,11 +377,68 @@ export interface ProjectileSnapshot {
   readonly vz: number;
 }
 
+export interface DroppedSpearSnapshot {
+  readonly id: string;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly yaw: number;
+  readonly pitch: number;
+}
+
+export interface ExplorerNoteSnapshot {
+  readonly id: string;
+  readonly title: string;
+  readonly author: string;
+  readonly excerpt: string;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly yaw: number;
+  readonly discovered: boolean;
+}
+
+export interface ActiveNoteBannerSnapshot {
+  readonly id: string;
+  readonly title: string;
+  readonly author: string;
+  readonly excerpt: string;
+  readonly remaining: number;
+}
+
+export interface ActiveContainerSnapshot {
+  readonly id: string;
+  readonly kind: "structure" | "dino";
+  readonly title: string;
+  readonly subtitle: string;
+  readonly structureKind: StructureKind | null;
+  readonly dinoId: string | null;
+  readonly lit: boolean;
+  readonly canToggleLit: boolean;
+  readonly fuelSeconds: number;
+  readonly maxFuelSeconds: number;
+  readonly processProgress: number;
+  readonly weight: number;
+  readonly maxWeight: number;
+  readonly inventory: Readonly<Partial<Record<ResourceId, number>>>;
+}
+
+export interface ArtifactCaveSnapshot {
+  readonly entranceX: number;
+  readonly entranceZ: number;
+  readonly pedestalX: number;
+  readonly pedestalY: number;
+  readonly pedestalZ: number;
+  readonly artifactReady: boolean;
+  readonly respawnRemaining: number;
+}
+
 interface DeathBeaconSnapshot {
   readonly x: number;
   readonly y: number;
   readonly z: number;
   readonly active: boolean;
+  readonly remainingSeconds: number;
 }
 
 export interface ContextPromptSnapshot {
@@ -269,9 +446,11 @@ export interface ContextPromptSnapshot {
     | "none"
     | "forage-bush"
     | "pickup-stone"
+    | "pickup-spear"
     | "drink-water"
     | "campfire"
     | "tame-dino"
+    | "passive-tame"
     | "mount-dino"
     | "supply-beacon"
     | "obelisk"
@@ -279,6 +458,10 @@ export interface ContextPromptSnapshot {
     | "placement"
     | "harvest-carcass"
     | "storage-box"
+    | "station"
+    | "door"
+    | "explorer-note"
+    | "artifact-pedestal"
     | "demolish-structure"
     | "summon-guardian"
     | "drink-waterskin";
@@ -337,10 +520,17 @@ export interface ArkSnapshot {
   readonly structures: readonly StructureSnapshot[];
   readonly beacons: readonly SupplyBeaconSnapshot[];
   readonly projectiles: readonly ProjectileSnapshot[];
+  readonly droppedSpears: readonly DroppedSpearSnapshot[];
   readonly deathBeacon: DeathBeaconSnapshot;
   readonly prompt: ContextPromptSnapshot;
   readonly milestones: MilestoneSnapshot;
   readonly whistleMode: WhistleOrder;
+  readonly whistleWheelSelection: WhistleWheelOption;
+  readonly whistleMoveTarget: Vec3State | null;
+  readonly activeContainer: ActiveContainerSnapshot | null;
+  readonly explorerNotes: readonly ExplorerNoteSnapshot[];
+  readonly activeNoteBanner: ActiveNoteBannerSnapshot | null;
+  readonly artifactCave: ArtifactCaveSnapshot;
   readonly toast: ToastSnapshot | null;
   readonly stats: {
     readonly dinosTamed: number;
@@ -385,6 +575,12 @@ export interface SimInputFrame {
   readonly rotatePlacementDelta?: number;
   readonly demolishPressed?: boolean;
   readonly toggleCameraPressed?: boolean;
+  readonly crouchPressed?: boolean;
+  readonly jumpHeld?: boolean;
+  readonly diveHeld?: boolean;
+  readonly specialPressed?: boolean;
+  readonly openContainerPressed?: boolean;
+  readonly cyclePlacementTierPressed?: boolean;
 }
 
 export type SimEvent =
@@ -392,7 +588,16 @@ export type SimEvent =
   | { readonly type: "punch-bruise" }
   | { readonly type: "weapon-swing"; readonly tool: ToolTierId }
   | { readonly type: "projectile-fire"; readonly kind: ProjectileKind }
-  | { readonly type: "dino-hit"; readonly species: DinoSpeciesId; readonly torporHit: boolean }
+  | {
+      readonly type: "dino-hit";
+      readonly species: DinoSpeciesId;
+      readonly torporHit: boolean;
+      readonly amount?: number;
+      readonly torporAmount?: number;
+      readonly worldX?: number;
+      readonly worldY?: number;
+      readonly worldZ?: number;
+    }
   | { readonly type: "dino-ko"; readonly species: DinoSpeciesId }
   | { readonly type: "dino-feed"; readonly narcotic: boolean }
   | { readonly type: "dino-tamed"; readonly species: DinoSpeciesId }
@@ -426,9 +631,19 @@ export type SimEvent =
   | { readonly type: "fall-damage"; readonly amount: number }
   | {
       readonly type: "footstep";
-      readonly surface: "sand" | "dirt" | "water";
+      readonly surface: "sand" | "dirt" | "water" | "swim";
       readonly mounted: boolean;
-    };
+    }
+  | { readonly type: "bow-draw" }
+  | { readonly type: "spear-break" }
+  | { readonly type: "torch-ignite" }
+  | { readonly type: "water-submerge"; readonly submerged: boolean }
+  | { readonly type: "explorer-note"; readonly noteId: string; readonly title: string }
+  | { readonly type: "day-phase-change"; readonly phase: DayPhase }
+  | { readonly type: "status-shiver" }
+  | { readonly type: "dino-passive-feed"; readonly species: DinoSpeciesId }
+  | { readonly type: "stego-plate-swap"; readonly mode: StegoPlateMode }
+  | { readonly type: "door-toggle"; readonly open: boolean };
 
 export interface HudActions {
   readonly onStartNew: () => void;
@@ -448,6 +663,14 @@ export interface HudActions {
   readonly onAllocateStat: (stat: PlayerStatKey) => void;
   readonly onSetDinoStance: (dinoId: string, stance: DinoStance) => void;
   readonly onToggleAudioMute: () => void;
+  readonly onTransferItem: (containerId: string, resource: ResourceId, delta: number) => void;
+  readonly onToggleContainerPower: (containerId: string) => void;
+  readonly onAllocateDinoStat: (dinoId: string, stat: DinoStatKey) => void;
+  readonly onSelectWhistleOption: (option: WhistleWheelOption) => void;
+  readonly onCloseWhistleWheel: () => void;
+  readonly onRepairActiveTool: () => void;
+  readonly onDropResource: (resource: ResourceId, qty: number) => void;
+  readonly onOpenDinoInventory: (dinoId: string) => void;
 }
 
 export interface EngramSpec {
@@ -464,6 +687,7 @@ export interface CraftRecipeSpec {
   readonly description: string;
   readonly requiresEngram: EngramId | null;
   readonly requiresCampfire?: boolean;
+  readonly requiresStation?: "campfire" | "mortar-pestle" | "refining-forge" | "smithy";
   readonly costs: Readonly<Partial<Record<ResourceId, number>>>;
   readonly category: "tool" | "structure" | "gear" | "consumable";
 }
@@ -493,6 +717,10 @@ export interface DinoSpeciesSpec {
   readonly xpOnTame: number;
   readonly specialLabel: string | null;
   readonly rangedSpit?: boolean;
+  readonly flying?: boolean;
+  readonly aquatic?: boolean;
+  readonly passiveTameable?: boolean;
+  readonly metalWeightMult?: number;
 }
 
 export interface ResourceNodeSpec {

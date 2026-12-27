@@ -13,17 +13,28 @@ import {
 } from "../../shared/modelAssets.ts";
 import {
   ALIEN_OBELISK_MODEL,
+  ANKY_MODEL,
   BERRY_BUSH_MODEL,
   BOLA_ITEM_MODEL,
   CAMPFIRE_MODEL,
+  CARNO_MODEL,
   DILOPHOSAUR_MODEL,
   DODO_MODEL,
+  EXPLORER_NOTE_MODEL,
   ISLAND_BOULDER_MODEL,
   JUNGLE_TREE_MODEL,
+  MEGALODON_MODEL,
+  METAL_HATCHET_MODEL,
+  METAL_PICK_MODEL,
+  MORTAR_PESTLE_MODEL,
   PALM_TREE_MODEL,
   PARASAUR_MODEL,
+  PTERANODON_MODEL,
   RAPTOR_MODEL,
+  REFINING_FORGE_MODEL,
   SLINGSHOT_MODEL,
+  SMITHY_MODEL,
+  STEGO_MODEL,
   STONE_HATCHET_MODEL,
   STONE_PICK_MODEL,
   STORAGE_BOX_MODEL,
@@ -35,6 +46,7 @@ import {
   TRIKE_MODEL,
   WOODEN_CLUB_MODEL,
   WOODEN_SPEAR_MODEL,
+  WOOD_SHELTER_MODEL,
 } from "./assets/models.generated.ts";
 import type { ArkModelId } from "./types.ts";
 
@@ -46,27 +58,44 @@ interface CatalogEntrySpec {
 }
 
 const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
-  // Hero dinosaurs (4-light budget: sun, hemi, campfire, torch)
+  // 11 Island dinosaurs (4-light budget: sun, hemi, campfire, torch)
   { id: "dodo", asset: DODO_MODEL, maxSimultaneousLights: 4 },
   { id: "dilophosaur", asset: DILOPHOSAUR_MODEL, maxSimultaneousLights: 4 },
   { id: "parasaur", asset: PARASAUR_MODEL, maxSimultaneousLights: 4 },
   { id: "trike", asset: TRIKE_MODEL, maxSimultaneousLights: 4 },
   { id: "raptor", asset: RAPTOR_MODEL, maxSimultaneousLights: 4 },
   { id: "trex", asset: TREX_MODEL, maxSimultaneousLights: 4 },
-  // Iconic landmarks & placed structures (4-light budget; metallic landmarks preserve PBR IBL)
+  { id: "pteranodon", asset: PTERANODON_MODEL, maxSimultaneousLights: 4 },
+  { id: "stego", asset: STEGO_MODEL, maxSimultaneousLights: 4 },
+  { id: "anky", asset: ANKY_MODEL, maxSimultaneousLights: 4 },
+  { id: "carno", asset: CARNO_MODEL, maxSimultaneousLights: 4 },
+  { id: "megalodon", asset: MEGALODON_MODEL, maxSimultaneousLights: 4 },
+  // Iconic landmarks, ruins & placed structures/stations (4-light budget; metallic pieces preserve PBR IBL)
   { id: "alien-obelisk", asset: ALIEN_OBELISK_MODEL, maxSimultaneousLights: 4, preservePbr: true },
   { id: "supply-beacon", asset: SUPPLY_BEACON_MODEL, maxSimultaneousLights: 4, preservePbr: true },
+  { id: "explorer-note", asset: EXPLORER_NOTE_MODEL, maxSimultaneousLights: 4 },
   { id: "campfire", asset: CAMPFIRE_MODEL, maxSimultaneousLights: 4 },
   { id: "thatch-hut", asset: THATCH_HUT_MODEL, maxSimultaneousLights: 4 },
+  { id: "wood-shelter", asset: WOOD_SHELTER_MODEL, maxSimultaneousLights: 4 },
   { id: "storage-box", asset: STORAGE_BOX_MODEL, maxSimultaneousLights: 4 },
+  { id: "mortar-pestle", asset: MORTAR_PESTLE_MODEL, maxSimultaneousLights: 4 },
+  {
+    id: "refining-forge",
+    asset: REFINING_FORGE_MODEL,
+    maxSimultaneousLights: 4,
+    preservePbr: true,
+  },
+  { id: "smithy", asset: SMITHY_MODEL, maxSimultaneousLights: 4, preservePbr: true },
   // ThinInstance-batched tropical foliage & rocks (4-light budget so boulders/palms/bushes catch warm campfire & torch light)
   { id: "palm-tree", asset: PALM_TREE_MODEL, maxSimultaneousLights: 4 },
   { id: "jungle-tree", asset: JUNGLE_TREE_MODEL, maxSimultaneousLights: 4 },
   { id: "island-boulder", asset: ISLAND_BOULDER_MODEL, maxSimultaneousLights: 4 },
   { id: "berry-bush", asset: BERRY_BUSH_MODEL, maxSimultaneousLights: 4 },
-  // First-person primitive survival tools (4-light budget)
+  // 10 First-person primitive-to-metal survival tools (4-light budget)
   { id: "stone-pick", asset: STONE_PICK_MODEL, maxSimultaneousLights: 4 },
   { id: "stone-hatchet", asset: STONE_HATCHET_MODEL, maxSimultaneousLights: 4 },
+  { id: "metal-pick", asset: METAL_PICK_MODEL, maxSimultaneousLights: 4, preservePbr: true },
+  { id: "metal-hatchet", asset: METAL_HATCHET_MODEL, maxSimultaneousLights: 4, preservePbr: true },
   { id: "wooden-spear", asset: WOODEN_SPEAR_MODEL, maxSimultaneousLights: 4 },
   { id: "wooden-club", asset: WOODEN_CLUB_MODEL, maxSimultaneousLights: 4 },
   { id: "slingshot", asset: SLINGSHOT_MODEL, maxSimultaneousLights: 4 },
@@ -77,7 +106,17 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
 
 export const ARK_MODEL_IDS: readonly ArkModelId[] = CATALOG_SPECS.map((spec) => spec.id);
 
-const METALLIC_LANDMARK_IDS: ReadonlySet<ArkModelId> = new Set(["alien-obelisk", "supply-beacon"]);
+const METALLIC_LANDMARK_IDS: ReadonlySet<ArkModelId> = new Set([
+  "alien-obelisk",
+  "supply-beacon",
+  "refining-forge",
+  "smithy",
+  "metal-pick",
+  "metal-hatchet",
+]);
+
+const THATCH_MAX_ALBEDO_CHANNEL = 0.72;
+const EMPTY_ANIMATIONS: readonly string[] = [];
 
 interface PbrLikeMaterial extends Material {
   usePhysicalLightFalloff?: boolean;
@@ -102,6 +141,14 @@ function isPureEmissive(mat: PbrLikeMaterial): boolean {
   return Boolean(em && Math.max(em.r, em.g, em.b) > 0.35);
 }
 
+function clampColorMaxChannel(color: Color3, maxAllowed: number): void {
+  const maxCh = Math.max(color.r, color.g, color.b);
+  if (maxCh > maxAllowed && maxCh > 0) {
+    const scale = maxAllowed / maxCh;
+    color.set(color.r * scale, color.g * scale, color.b * scale);
+  }
+}
+
 function normalizeMaterialForScene(material: Material, id: ArkModelId): void {
   const mat = material as PbrLikeMaterial;
   const emissiveOnly = isPureEmissive(mat);
@@ -120,6 +167,22 @@ function normalizeMaterialForScene(material: Material, id: ArkModelId): void {
     }
   }
 
+  // Keep thatch-hut warm straw albedo normalized <= 0.72 so night campfire light never clips yellow
+  if (id === "thatch-hut" && !emissiveOnly) {
+    if (mat.albedoColor) {
+      clampColorMaxChannel(mat.albedoColor, THATCH_MAX_ALBEDO_CHANNEL);
+    }
+    if (mat.diffuseColor) {
+      clampColorMaxChannel(mat.diffuseColor, THATCH_MAX_ALBEDO_CHANNEL);
+    }
+    if (typeof mat.roughness === "number" && mat.roughness < 0.82) {
+      mat.roughness = 0.82;
+    }
+    if (mat.specularColor) {
+      mat.specularColor.set(0.05, 0.05, 0.05);
+    }
+  }
+
   // Keep island boulders matte so sunlit coastal limestone facets never blow out neon-yellow
   if (id === "island-boulder" && !emissiveOnly) {
     if (typeof mat.roughness === "number" && mat.roughness < 0.88) {
@@ -133,8 +196,8 @@ function normalizeMaterialForScene(material: Material, id: ArkModelId): void {
     }
   }
 
-  // Lift dark gunmetal PBR/Standard response on Alien Obelisk & Supply Beacon so architectural ribbing
-  // reads crisply against day, fog, and night skies instead of crushing near-black.
+  // Lift dark gunmetal/iron PBR/Standard response on metallic landmarks, metal stations & tools
+  // so architectural ribbing & forged steel blades read crisply across day, fog, and night skies.
   if (METALLIC_LANDMARK_IDS.has(id) && !emissiveOnly) {
     if (typeof mat.metallic === "number" && mat.metallic > 0.36) {
       mat.metallic = 0.36;
@@ -185,8 +248,8 @@ export interface ArkModelCatalogOptions {
 }
 
 /**
- * Manages asynchronous loading, light-budget capping, and instancing for all 23
- * compiled `.glb` models in `ark-survival`.
+ * Manages asynchronous loading, light-budget capping, animation metadata, and instancing
+ * for all 35 compiled `.glb` models in `ark-survival`.
  */
 export class ArkModelCatalog {
   private readonly scene: Scene;
@@ -243,6 +306,14 @@ export class ArkModelCatalog {
 
   getAssetSpec(id: ArkModelId): CompiledModelAsset | undefined {
     return this.assets.get(id)?.asset;
+  }
+
+  getAnimationNames(id: ArkModelId): readonly string[] {
+    const managed = this.assets.get(id);
+    if (!managed) {
+      return EMPTY_ANIMATIONS;
+    }
+    return managed.asset.animations;
   }
 
   private isInactive(): boolean {

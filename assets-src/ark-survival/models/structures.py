@@ -2,7 +2,8 @@
 
 Variants (via params["variant"]):
   - "campfire"       : Stone-ring beach campfire with crossed charred logs, embers & layered flames
-  - "thatch-hut"     : Raised timber-and-thatch beach shelter with shaggy overhanging roof eaves
+  - "thatch-hut"     : Raised timber-and-thatch beach shelter with warm muted straw & shaggy eaves
+  - "wood-shelter"   : Notched horizontal log timber cabin with porch deck, plank door & pitched roof
   - "palm-tree"      : Curved segmented tropical palm trunk, 3 coconuts & 9 arching serrated fronds
   - "jungle-tree"    : Twisted mossy tropical trunk with buttress roots & multi-tier emerald canopy
   - "island-boulder" : Faceted weathered coastal slate rock boulder with flint/ochre strata
@@ -266,12 +267,12 @@ def build_campfire(bpy: Any) -> None:
 # 2. THATCH HUT (pivot: bottom-center, targetHeight: 3.3, maxTri: 2000, maxMat: 5)
 # ---------------------------------------------------------------------------
 def build_thatch_hut(bpy: Any) -> None:
-    """Classic ARK beach shelter with bright warm straw thatch, shaggy layered eaves & timber frame."""
+    """Classic ARK beach shelter with warm muted straw thatch, shaggy layered eaves & timber frame."""
     mat_timber = make_material(bpy, "HutTimberFrame", "#7E5636", roughness=0.78)
-    mat_thatch = make_material(bpy, "HutThatchGold", "#D8BE7B", roughness=0.78)
-    mat_thatch_dark = make_material(bpy, "HutThatchTrim", "#BC9E58", roughness=0.80)
-    mat_lash = make_material(bpy, "HutFiberLash", "#A6865A", roughness=0.82)
-    mat_bedroll = make_material(bpy, "HutBedrollHide", "#C26546", roughness=0.76)
+    mat_thatch = make_material(bpy, "HutThatchGold", "#B8985A", roughness=0.82)
+    mat_thatch_dark = make_material(bpy, "HutThatchTrim", "#9D8048", roughness=0.84)
+    mat_lash = make_material(bpy, "HutFiberLash", "#9A7D54", roughness=0.84)
+    mat_bedroll = make_material(bpy, "HutBedrollHide", "#B85C40", roughness=0.76)
 
     bm_timber = bmesh.new()
     bm_thatch = bmesh.new()
@@ -865,12 +866,152 @@ def build_storage_box(bpy: Any) -> None:
     new_mesh_object(bpy, "StorageBoxClasp", bm_clasp, mat_clasp)
 
 
+# ---------------------------------------------------------------------------
+# 8. WOOD SHELTER (pivot: bottom-center, targetHeight: 3.45, maxTri: 2000, maxMat: 5)
+# ---------------------------------------------------------------------------
+def build_wood_shelter(bpy: Any) -> None:
+    """Detailed notched-log ARK timber cabin with elevated porch deck, plank door & pitched roof."""
+    mat_log = make_material(bpy, "WoodShelterLog", "#7D5636", roughness=0.78)
+    mat_beam = make_material(bpy, "WoodShelterBeam", "#5A3C23", roughness=0.82)
+    mat_plank = make_material(bpy, "WoodShelterPlank", "#9E7044", roughness=0.76)
+    mat_roof = make_material(bpy, "WoodShelterShingle", "#64442A", roughness=0.80)
+    mat_iron = make_material(bpy, "WoodShelterIron", "#404952", roughness=0.46, metallic=0.48)
+
+    bm_log = bmesh.new()
+    bm_beam = bmesh.new()
+    bm_plank = bmesh.new()
+    bm_roof = bmesh.new()
+    bm_iron = bmesh.new()
+
+    hw = 1.60
+    hd = 1.62
+    floor_z = 0.34
+    wall_top = 2.34
+    ridge_z = 3.45
+
+    # 1. Elevated timber foundation stilts, perimeter joists & front porch deck (y = -hd - 0.56 .. +hd)
+    for px in (-hw + 0.12, 0.0, hw - 0.12):
+        for py in (-hd - 0.46, -hd + 0.12, hd - 0.12):
+            add_cylinder_between(bm_beam, (px, py, 0.0), (px, py, floor_z + 0.02), 0.13, 0.12, segments=6)
+    add_box(bm_beam, (hw * 2.12, hd * 2.08 + 0.60, 0.16), (0.0, -0.26, floor_z - 0.06))
+    # Deck planks running cleanly across cabin floor + front porch
+    for k in range(10):
+        py = -hd - 0.46 + k * ((hd * 2.0 + 0.42) / 9.0)
+        add_box(bm_plank, (hw * 2.04, 0.30, 0.05), (0.0, py, floor_z + 0.025))
+    # Front timber step leading onto porch (-Y)
+    add_box(bm_beam, (1.28, 0.30, 0.16), (0.0, -hd - 0.66, 0.08))
+    add_box(bm_plank, (1.32, 0.32, 0.05), (0.0, -hd - 0.66, 0.17))
+
+    # Porch corner rails flanking entrance
+    for sx in (-1.0, 1.0):
+        rx = sx * (hw - 0.12)
+        add_cylinder_between(bm_beam, (rx, -hd - 0.46, floor_z), (rx, -hd - 0.46, floor_z + 0.88), 0.075, 0.07, segments=6)
+        add_cylinder_between(bm_beam, (rx, -hd - 0.46, floor_z + 0.80), (rx, -hd + 0.08, floor_z + 0.80), 0.06, 0.06, segments=6)
+        add_cylinder_between(bm_beam, (rx, -hd - 0.46, floor_z + 0.80), (sx * 0.64, -hd - 0.46, floor_z + 0.80), 0.06, 0.06, segments=6)
+        add_cylinder_between(bm_beam, (sx * 0.64, -hd - 0.46, floor_z), (sx * 0.64, -hd - 0.46, floor_z + 0.86), 0.068, 0.064, segments=6)
+
+    # 2. Notched horizontal cabin log courses (7 stacked courses with protruding corner saddle notches!)
+    num_courses = 7
+    course_h = (wall_top - floor_z) / num_courses
+    for c in range(num_courses):
+        lz = floor_z + course_h * (c + 0.5)
+        r_log = course_h * 0.54
+        # Back wall (+Y) full notched log
+        add_cylinder_between(bm_log, (-hw - 0.16, hd - 0.10, lz), (hw + 0.16, hd - 0.10, lz), r_log, r_log, segments=6)
+        # Left wall (-X) full notched log
+        add_cylinder_between(bm_log, (-hw + 0.10, -hd - 0.12, lz), (-hw + 0.10, hd + 0.14, lz), r_log, r_log, segments=6)
+        # Right wall (+X) with framed side window gap on middle 3 courses
+        if 2 <= c <= 4:
+            add_cylinder_between(bm_log, (hw - 0.10, -hd - 0.12, lz), (hw - 0.10, -0.52, lz), r_log, r_log, segments=6)
+            add_cylinder_between(bm_log, (hw - 0.10, 0.52, lz), (hw - 0.10, hd + 0.14, lz), r_log, r_log, segments=6)
+        else:
+            add_cylinder_between(bm_log, (hw - 0.10, -hd - 0.12, lz), (hw - 0.10, hd + 0.14, lz), r_log, r_log, segments=6)
+        # Front wall (-Y) flanking enterable doorway on courses 0..5, continuous lintel log on top course
+        if c < 6:
+            add_cylinder_between(bm_log, (-hw - 0.16, -hd + 0.10, lz), (-0.56, -hd + 0.10, lz), r_log, r_log, segments=6)
+            add_cylinder_between(bm_log, (0.56, -hd + 0.10, lz), (hw + 0.16, -hd + 0.10, lz), r_log, r_log, segments=6)
+        else:
+            add_cylinder_between(bm_log, (-hw - 0.16, -hd + 0.10, lz), (hw + 0.16, -hd + 0.10, lz), r_log, r_log, segments=6)
+
+    # Corner vertical timber reinforcements, doorway jambs, window sill/frame & iron corner brackets
+    for sx in (-1.0, 1.0):
+        for sy in (-1.0, 1.0):
+            add_box(bm_beam, (0.15, 0.15, wall_top - floor_z + 0.08), (sx * (hw - 0.10), sy * (hd - 0.10), (floor_z + wall_top) * 0.5))
+            add_box(bm_iron, (0.19, 0.19, 0.10), (sx * (hw - 0.10), sy * (hd - 0.10), wall_top - 0.16))
+        # Doorway vertical jambs
+        add_box(bm_beam, (0.12, 0.22, 1.78), (sx * 0.58, -hd + 0.10, floor_z + 0.89))
+    add_box(bm_beam, (1.30, 0.24, 0.12), (0.0, -hd + 0.10, floor_z + 1.78))
+    # Window frame on right wall (+X)
+    add_box(bm_beam, (0.24, 1.12, 0.10), (hw - 0.10, 0.0, floor_z + course_h * 2.0))
+    add_box(bm_beam, (0.24, 1.12, 0.10), (hw - 0.10, 0.0, floor_z + course_h * 5.0))
+    add_box(bm_beam, (0.22, 0.10, course_h * 3.1), (hw - 0.10, -0.52, floor_z + course_h * 3.5))
+    add_box(bm_beam, (0.22, 0.10, course_h * 3.1), (hw - 0.10, 0.52, floor_z + course_h * 3.5))
+
+    # Warm hinged plank door swung invitingly half-open to the left so shelter is clearly enterable!
+    door_rot_z = -1.05
+    door_w = 0.94
+    hinge_x, hinge_y = -0.52, -hd + 0.04
+    door_cx = hinge_x + math.cos(door_rot_z) * (door_w * 0.5)
+    door_cy = hinge_y + math.sin(door_rot_z) * (door_w * 0.5)
+    add_box(bm_plank, (door_w, 0.09, 1.66), (door_cx, door_cy, floor_z + 0.86), (0.0, 0.0, door_rot_z))
+    for hz in (floor_z + 0.44, floor_z + 1.28):
+        add_box(bm_iron, (door_w * 0.86, 0.12, 0.09), (door_cx, door_cy, hz), (0.0, 0.0, door_rot_z))
+
+    # 3. Gable timber infill triangles (front & back)
+    for gy in (-hd + 0.10, hd - 0.10):
+        add_box(bm_plank, (2.48, 0.14, 0.36), (0.0, gy, wall_top + 0.18))
+        add_box(bm_plank, (1.62, 0.14, 0.34), (0.0, gy, wall_top + 0.52))
+        add_box(bm_plank, (0.78, 0.14, 0.30), (0.0, gy, wall_top + 0.84))
+
+    # 4. Overhanging Pitched Heavy Timber Shingle Roof + Exposed Ridge Beam & Rafters
+    slope_angle = math.atan2(ridge_z - wall_top, hw + 0.34)
+    slope_len = math.hypot(ridge_z - wall_top, hw + 0.46)
+    roof_depth = hd * 2.0 + 1.04
+    roof_cy = -0.14
+    for sx in (-1.0, 1.0):
+        cx = sx * (hw * 0.54 + 0.10)
+        cz = (wall_top + ridge_z) * 0.5 - 0.04
+        add_box(bm_roof, (slope_len, roof_depth, 0.16), (cx, roof_cy, cz), (0.0, sx * slope_angle, 0.0))
+        # Stepped wooden roof shake trim battens
+        for x_frac, cz_c in ((0.84, wall_top + 0.18), (0.50, wall_top + 0.58), (0.18, wall_top + 0.94)):
+            add_box(
+                bm_beam,
+                (0.24, roof_depth + 0.06, 0.075),
+                (sx * (hw * x_frac + 0.14), roof_cy, cz_c),
+                (0.0, sx * slope_angle, 0.0),
+            )
+        # Exposed front & back roof rafters
+        for ry in (-hd - 0.48, hd + 0.24):
+            add_cylinder_between(
+                bm_beam,
+                (0.0, ry, ridge_z - 0.06),
+                (sx * (hw + 0.36), ry, wall_top - 0.14),
+                0.08,
+                0.075,
+                segments=6,
+            )
+
+    # Heavy ridge log & iron ridge cap plates
+    add_cylinder_between(
+        bm_beam, (0.0, -hd - 0.68, ridge_z - 0.02), (0.0, hd + 0.42, ridge_z - 0.02), 0.105, 0.105, segments=7
+    )
+    add_box(bm_iron, (0.34, roof_depth + 0.08, 0.10), (0.0, roof_cy, ridge_z + 0.06))
+
+    new_mesh_object(bpy, "WoodShelterLogs", bm_log, mat_log)
+    new_mesh_object(bpy, "WoodShelterBeams", bm_beam, mat_beam)
+    new_mesh_object(bpy, "WoodShelterPlanks", bm_plank, mat_plank)
+    new_mesh_object(bpy, "WoodShelterRoof", bm_roof, mat_roof)
+    new_mesh_object(bpy, "WoodShelterIron", bm_iron, mat_iron)
+
+
 def build_model(bpy: Any, params: dict[str, Any] | None = None) -> None:
     variant = (params or {}).get("variant", "campfire")
     if variant == "campfire":
         build_campfire(bpy)
     elif variant == "thatch-hut":
         build_thatch_hut(bpy)
+    elif variant == "wood-shelter":
+        build_wood_shelter(bpy)
     elif variant == "palm-tree":
         build_palm_tree(bpy)
     elif variant == "jungle-tree":

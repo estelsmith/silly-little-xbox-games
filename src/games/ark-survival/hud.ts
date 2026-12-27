@@ -1,6 +1,5 @@
 import {
   appendInlineHintElements,
-  createXboxGlyphElement,
   type InlineHintToken,
   type XboxGlyphId,
 } from "../../shared/xboxIcons.ts";
@@ -8,9 +7,7 @@ import {
   ALL_PLAYER_STATS,
   ALL_RESOURCE_IDS,
   BIOME_LABELS,
-  CRAFT_RECIPES,
   DINO_SPECIES_SPECS,
-  ENGRAM_SPECS,
   GAME_TITLE,
   HOTBAR_SLOT_COUNT,
   MAX_WATERSKIN_CHARGES,
@@ -19,10 +16,36 @@ import {
   SUPPLY_BEACON_COLORS,
   formatClockTime,
 } from "./constants.ts";
+import {
+  IMPLANT_TABS,
+  type ContainerFocusState,
+  renderContainerTab,
+  renderCraftTab,
+  renderDinosTab,
+  renderEngramsTab,
+  renderIslandTab,
+  renderStatAllocBar,
+} from "./hudImplant.ts";
+import {
+  HUD_STYLES,
+  LOGICAL_H,
+  LOGICAL_W,
+  STATUS_ICON_SPECS,
+  STATUS_ORDER,
+  TOOL_ICON_COLORS,
+  TOOL_ICON_PATHS,
+  VITAL_ICON_PATHS,
+  VITAL_ORDER,
+  type StatusIconKey,
+  type VitalKey,
+  appendHintToken,
+  buildIconSvg,
+  clamp01,
+  createKeycap,
+  createSvgElement,
+} from "./hudStyles.ts";
 import type {
   ArkSnapshot,
-  CraftRecipeId,
-  CraftRecipeSpec,
   DinoSnapshot,
   DinoSpeciesId,
   DinoStance,
@@ -31,62 +54,116 @@ import type {
   HudActions,
   ImplantTab,
   InputMode,
-  PlayerStatKey,
-  ResourceId,
+  StegoPlateMode,
   ToolTierId,
   WeatherKind,
+  WhistleWheelOption,
 } from "./types.ts";
-import {
-  DISTANT_OBELISKS,
-  ISLAND_MAP_BOUNDS,
-  sampleCoastRadius,
-  sampleRiverCenterZ,
-} from "./worldData.ts";
 
 export type { HudActions } from "./types.ts";
 
-const LOGICAL_W = 1280;
-const LOGICAL_H = 720;
-const SVG_NS = "http://www.w3.org/2000/svg";
 const MAX_HARVEST_FEED_ROWS = 5;
-const MAP_SIZE = 240;
+const DAMAGE_NUMBER_POOL_SIZE = 6;
+const HITMARKER_DURATION_SEC = 0.28;
+const DAMAGE_NUMBER_DURATION_SEC = 0.9;
 const COMPASS_MIN_PCT = 9;
 const COMPASS_MAX_PCT = 91;
 const COMPASS_MIN_GAP_PCT = 16;
+
 const AUDIO_ON_ICON_PATH =
   "M3 9v6h4l5 4V5L7 9H3Zm13.5 3a4.5 4.5 0 0 0-2.5-4.03v8.05A4.5 4.5 0 0 0 16.5 12ZM14 3.23v2.06a7 7 0 0 1 0 13.42v2.06a9 9 0 0 0 0-17.54Z";
 const AUDIO_MUTED_ICON_PATH =
   "M3 9v6h4l5 4V5L7 9H3Zm12.5 1.5L18 8l1.5 1.5L17 12l2.5 2.5L18 16l-2.5-2.5L13 16l-1.5-1.5L14 12l-2.5-2.5L13 8l2.5 2.5Z";
-
-const IMPLANT_TABS: readonly { readonly id: ImplantTab; readonly label: string }[] = [
-  { id: "craft", label: "CRAFT" },
-  { id: "engrams", label: "ENGRAMS" },
-  { id: "dinos", label: "TRIBE DINOS" },
-  { id: "island", label: "ISLAND & OBELISK" },
-];
+const HITMARKER_PATH = "M3 3l6.5 6.5M21 3l-6.5 6.5M3 21l6.5-6.5M21 21l-6.5-6.5";
 
 const CARDINALS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"] as const;
-
-const DINO_STANCES: readonly { readonly id: DinoStance; readonly label: string }[] = [
-  { id: "passive", label: "Passive" },
-  { id: "neutral", label: "Neutral" },
-  { id: "aggressive", label: "Aggressive" },
-];
-
-const STAT_META: Readonly<
-  Record<PlayerStatKey, { readonly label: string; readonly short: string; readonly gain: string }>
-> = {
-  health: { label: "Health", short: "HP", gain: "+20" },
-  stamina: { label: "Stamina", short: "STAM", gain: "+20" },
-  weight: { label: "Weight", short: "WT", gain: "+35" },
-  melee: { label: "Melee", short: "DMG", gain: "+12%" },
-};
 
 const WEATHER_LABELS: Readonly<Record<WeatherKind, string>> = {
   clear: "☀ CLEAR",
   rain: "🌧 RAIN",
   fog: "🌫 FOG",
 };
+
+export interface WhistleWheelSectorSpec {
+  readonly index: number;
+  readonly option: WhistleWheelOption;
+  readonly label: string;
+  readonly sublabel: string;
+  readonly angleDeg: number;
+}
+
+const WHISTLE_STEP_DEG = 360 / 7;
+
+export const WHISTLE_WHEEL_SECTORS: readonly WhistleWheelSectorSpec[] = [
+  {
+    index: 0,
+    option: "follow",
+    label: "FOLLOW ALL",
+    sublabel: "Call pack",
+    angleDeg: -90,
+  },
+  {
+    index: 1,
+    option: "stay",
+    label: "STOP ALL",
+    sublabel: "Hold position",
+    angleDeg: -90 + WHISTLE_STEP_DEG,
+  },
+  {
+    index: 2,
+    option: "attack-target",
+    label: "ATTACK TARGET",
+    sublabel: "Focus aimed dino",
+    angleDeg: -90 + WHISTLE_STEP_DEG * 2,
+  },
+  {
+    index: 3,
+    option: "move-to",
+    label: "MOVE TO",
+    sublabel: "Send to marker",
+    angleDeg: -90 + WHISTLE_STEP_DEG * 3,
+  },
+  {
+    index: 4,
+    option: "stance-passive",
+    label: "PASSIVE",
+    sublabel: "Ignore threats",
+    angleDeg: -90 + WHISTLE_STEP_DEG * 4,
+  },
+  {
+    index: 5,
+    option: "stance-neutral",
+    label: "NEUTRAL",
+    sublabel: "Defend pack",
+    angleDeg: -90 + WHISTLE_STEP_DEG * 5,
+  },
+  {
+    index: 6,
+    option: "stance-aggressive",
+    label: "AGGRESSIVE",
+    sublabel: "Attack on sight",
+    angleDeg: -90 + WHISTLE_STEP_DEG * 6,
+  },
+];
+
+function optionToSectorIndex(option: WhistleWheelOption): number {
+  switch (option) {
+    case "follow":
+      return 0;
+    case "stay":
+      return 1;
+    case "attack-target":
+      return 2;
+    case "move-to":
+      return 3;
+    case "stance-passive":
+      return 4;
+    case "stance-neutral":
+      return 5;
+    case "stance-aggressive":
+      return 6;
+  }
+}
 
 interface PauseControlRow {
   readonly action: string;
@@ -102,7 +179,7 @@ interface PauseTipSpec {
 }
 
 const PAUSE_CONTROL_ROWS: readonly PauseControlRow[] = [
-  { action: "Move / Steer Mount", xboxTokens: [{ glyph: "LS" }], keyboardKeys: ["WASD"] },
+  { action: "Move / Steer Mount / Swim", xboxTokens: [{ glyph: "LS" }], keyboardKeys: ["WASD"] },
   { action: "Look / Orbit Camera", xboxTokens: [{ glyph: "RS" }], keyboardKeys: ["Mouse"] },
   {
     action: "Harvest / Attack / Place",
@@ -114,14 +191,14 @@ const PAUSE_CONTROL_ROWS: readonly PauseControlRow[] = [
     xboxTokens: [{ glyph: "LT" }],
     keyboardKeys: ["RMB", "E"],
   },
-  { action: "Jump / Confirm", xboxTokens: [{ glyph: "A" }], keyboardKeys: ["Space"] },
+  { action: "Jump / Swim Up / Confirm", xboxTokens: [{ glyph: "A" }], keyboardKeys: ["Space"] },
   {
-    action: "Sprint (Hold)",
+    action: "Sprint / Dive Underwater",
     xboxTokens: [{ glyph: "LB" }, " / ", { glyph: "LS" }],
     keyboardKeys: ["Shift"],
   },
   {
-    action: "Interact / Forage / Drink / Feed",
+    action: "Interact / Container / Passive Feed",
     xboxTokens: [{ glyph: "X" }],
     keyboardKeys: ["R", "X"],
   },
@@ -131,17 +208,17 @@ const PAUSE_CONTROL_ROWS: readonly PauseControlRow[] = [
     keyboardKeys: ["Q"],
   },
   {
-    action: "7-Slot Hotbar (incl. Bola) / Rotate",
+    action: "7-Slot Hotbar / Rotate Build",
     xboxTokens: [{ glyph: "RB" }, " / ", { glyph: "DPAD" }, "←→"],
     keyboardKeys: ["F", "Wheel", "2/4"],
   },
   {
-    action: "Implant Menu (Stats / Map / Craft)",
+    action: "Implant (Stats / Craft / Map / Lore)",
     xboxTokens: [{ glyph: "B" }, " / ", { glyph: "DPAD" }, "↑"],
     keyboardKeys: ["B", "1"],
   },
   {
-    action: "Whistle Pack / 3rd-Person View",
+    action: "Whistle Wheel / 3rd-Person View",
     xboxTokens: [{ glyph: "DPAD" }, "↓ / ", { glyph: "LB" }, "+", { glyph: "DPAD" }, "↓"],
     keyboardKeys: ["3", "Shift+3"],
   },
@@ -150,2153 +227,62 @@ const PAUSE_CONTROL_ROWS: readonly PauseControlRow[] = [
 
 const PAUSE_TIPS: readonly PauseTipSpec[] = [
   {
-    title: "CRAFT GEAR, WATERSKIN & SHELTER",
+    title: "MODULAR BASES, CONTAINERS & METAL TIER",
     colorHex: "#4FE8FF",
     xboxTokens: [
-      "Pick harvests Flint & Raw Meat; Hatchet harvests Wood & Hide. Open Implant with ",
-      { glyph: "B" },
-      " to spend Stat Points, learn Bola/Waterskin, and build a sheltered Respawn Bed.",
+      "Snap Foundations, Walls, Doorframes & Roofs for the enclosed Home shelter buff. Smelt Metal Ore in a Refining Forge and forge Pike, Crossbow & Flak Armor at a Smithy via ",
+      { glyph: "X" },
+      ".",
     ],
     keyboardParts: [
-      "Pick harvests Flint & Raw Meat; Hatchet harvests Wood & Hide. Open Implant with ",
-      { key: "B" },
-      " to spend Stat Points, learn Bola/Waterskin, and build a sheltered Respawn Bed.",
+      "Snap Foundations, Walls, Doorframes & Roofs for the enclosed Home shelter buff. Smelt Metal Ore in a Refining Forge and forge Pike, Crossbow & Flak Armor at a Smithy via ",
+      { key: "R" },
+      ".",
     ],
   },
   {
-    title: "BOLA SNARE & HIGH-EFFICIENCY TAMING",
+    title: "PASSIVE & KNOCKOUT TAMING + LEVELING",
     colorHex: "#C084FC",
     xboxTokens: [
-      "Snare fast dinos with the Bola (Slot 7), knock them out with Torpor weapons, then feed Raw Meat or Mejoberries with ",
+      "Hand-feed docile Dodos with ",
       { glyph: "X" },
-      " and Narcotics with ",
-      { glyph: "Y" },
-      " without hitting them for bonus levels!",
+      ", or Bola & KO 10 other species (Pteranodon, Stego, Anky, Carno, Megalodon, Rex). Open a tame's Inventory to transfer gear & spend Dino Stat Points!",
     ],
     keyboardParts: [
-      "Snare fast dinos with the Bola (Slot 7), knock them out with Torpor weapons, then feed Raw Meat or Mejoberries with ",
+      "Hand-feed docile Dodos with ",
       { key: "R" },
-      " and Narcotics with ",
-      { key: "Q" },
-      " without hitting them for bonus levels!",
+      ", or Bola & KO 10 other species (Pteranodon, Stego, Anky, Carno, Megalodon, Rex). Open a tame's Inventory to transfer gear & spend Dino Stat Points!",
     ],
   },
   {
-    title: "MOUNTS, STANCES & ISLAND MAP",
+    title: "WHISTLE WHEEL, FLYERS & DIVING",
     colorHex: "#4ADE80",
     xboxTokens: [
-      "Set Passive/Neutral/Aggressive stances in Tribe Dinos, track beacons on the Island Map, mount saddled dinos with ",
-      { glyph: "Y" },
-      ", and trigger specials with ",
+      "Hold ",
+      { glyph: "DPAD" },
+      "↓ for the 6-sector Whistle Wheel. Dive for coastal Silica Pearls (watch Oxygen!), or soar on a Pteranodon and trigger specials with ",
       { glyph: "LT" },
       "!",
     ],
     keyboardParts: [
-      "Set Passive/Neutral/Aggressive stances in Tribe Dinos, track beacons on the Island Map, mount saddled dinos with ",
-      { key: "Q" },
-      ", and trigger specials with ",
+      "Hold ",
+      { key: "3" },
+      " for the 6-sector Whistle Wheel. Dive for coastal Silica Pearls (watch Oxygen!), or soar on a Pteranodon and trigger specials with ",
       { key: "RMB" },
       "!",
     ],
   },
   {
-    title: "WEATHER, WEIGHT & OBELISK GUARDIAN",
+    title: "EXPLORER NOTES, ARTIFACT CAVE & BOSS",
     colorHex: "#FBBF24",
     xboxTokens: [
-      "Rain refills Water & Waterskins; Storage Boxes boost carry Weight. Gather 3 Artifacts, defeat the Alpha Rex Obelisk Guardian, and Ascend!",
+      "Discover 5 Explorer Notes for stacking 2× XP boosts, brave the NW Highland Artifact Cave & Supply Beacons for 3 Artifacts, and defeat the Obelisk Guardian!",
     ],
     keyboardParts: [
-      "Rain refills Water & Waterskins; Storage Boxes boost carry Weight. Gather 3 Artifacts, defeat the Alpha Rex Obelisk Guardian, and Ascend!",
+      "Discover 5 Explorer Notes for stacking 2× XP boosts, brave the NW Highland Artifact Cave & Supply Beacons for 3 Artifacts, and defeat the Obelisk Guardian!",
     ],
   },
 ];
-
-type VitalKey = "xp" | "weight" | "water" | "food" | "stamina" | "health";
-type StatusIconKey = "cold" | "hot" | "injured" | "encumbered" | "venom" | "fire" | "shelter";
-
-const VITAL_ORDER: readonly VitalKey[] = ["xp", "weight", "water", "food", "stamina", "health"];
-
-const VITAL_ICON_PATHS: Readonly<Record<VitalKey, string>> = {
-  // Canonical ARK upward level-up arrow with crisp inner plus bar
-  xp: "M12 2.5L4.5 10.5h4.2V21h6.6V10.5h4.2L12 2.5Zm-1 9h2v2h2v2h-2v2h-2v-2H9v-2h2v-2Z",
-  // Canonical ARK weight / anvil silhouette
-  weight:
-    "M8.5 5a3.5 3.5 0 0 1 7 0v1.5h2.2l1.8 12.5a1.5 1.5 0 0 1-1.5 1.7H6a1.5 1.5 0 0 1-1.5-1.7L6.3 6.5h2.2V5Zm2 1.5h3V5a1.5 1.5 0 0 0-3 0v1.5Z",
-  water: "M12 2.8C12 2.8 5.5 10.2 5.5 14.8a6.5 6.5 0 0 0 13 0C18.5 10.2 12 2.8 12 2.8Z",
-  food: "M15.8 4.2a4.6 4.6 0 0 1 4 6.8c-1.1 2-3.4 3.4-5.9 4.2l-3.7 3.7a1.8 1.8 0 0 1-2.5 0 1.8 1.8 0 0 1-2.5-2.5 1.8 1.8 0 0 1 0-2.5l3.7-3.7c.8-2.5 2.2-4.8 4.2-5.9.9-.5 1.8-.3 2.7-.1Z",
-  stamina: "M13.5 2.5L5.2 13.5h5.6l-1.3 8 8.3-11h-5.6l1.3-8Z",
-  health: "M9 3.5h6v5.5h5.5v6H15v5.5H9V15H3.5V9H9V3.5Z",
-};
-
-const STATUS_ICON_SPECS: Readonly<
-  Record<
-    StatusIconKey,
-    {
-      readonly label: string;
-      readonly color: string;
-      readonly path: string;
-      readonly stroke?: boolean;
-    }
-  >
-> = {
-  cold: {
-    label: "COLD",
-    color: "#7DD3FC",
-    path: "M12 2.5v19M2.5 12h19M5.2 5.2l13.6 13.6M18.8 5.2L5.2 18.8",
-    stroke: true,
-  },
-  hot: {
-    label: "HOT",
-    color: "#FF8A38",
-    path: "M12.6 2.5c1.8 3 4.8 5.1 4.8 9.2a5.4 5.4 0 0 1-10.8 0c0-2.1 1-4.1 2.4-5.6.3 1.5 1.1 2.4 2.1 2.7-.4-2.3.1-4.6 1.5-6.3Z",
-  },
-  injured: {
-    label: "INJURED",
-    color: "#F87171",
-    path: "M6.5 4.5a2.3 2.3 0 0 1 3.7 1.8l1.6 1.6-2.3 2.3 1.9 1.9-1.8 1.8-2.4-2.4-1.6-1.6a2.3 2.3 0 1 1-1-4.3 2.3 2.3 0 0 1 1.9-1.1Zm11 15a2.3 2.3 0 0 1-3.7-1.8l-1.6-1.6 2.3-2.3-1.9-1.9 1.8-1.8 2.4 2.4 1.6 1.6a2.3 2.3 0 1 1 1 4.3 2.3 2.3 0 0 1-1.9 1.1Z",
-  },
-  encumbered: {
-    label: "HEAVY",
-    color: "#FBBF24",
-    path: VITAL_ICON_PATHS.weight,
-  },
-  venom: {
-    label: "VENOM",
-    color: "#65E85A",
-    path: "M12 3C12 3 6.5 9.8 6.5 14a5.5 5.5 0 0 0 11 0C17.5 9.8 12 3 12 3Zm-1.8 10.5a1.3 1.3 0 1 1 0 2.6 1.3 1.3 0 0 1 0-2.6Zm3.6-1.5a1.1 1.1 0 1 1 0 2.2 1.1 1.1 0 0 1 0-2.2Z",
-  },
-  fire: {
-    label: "WARM",
-    color: "#FDBA74",
-    path: "M12 3c2.5 2.8 4.4 5.2 4.4 8.2a4.4 4.4 0 0 1-8.8 0C7.6 8.2 9.5 5.8 12 3ZM6 19.5l12-3m-12 0l12 3",
-    stroke: true,
-  },
-  shelter: {
-    label: "SHELTER",
-    color: "#6EE7B7",
-    path: "M12 3.5L3 10.5h2.5V20h13v-9.5H21L12 3.5Zm-2 9.5h4v5h-4v-5Z",
-  },
-};
-
-const TOOL_ICON_PATHS: Readonly<Record<ToolTierId, string>> = {
-  fists:
-    "M7 12V7.5a1.5 1.5 0 0 1 3 0V11h1V6.5a1.5 1.5 0 0 1 3 0V11h1V7.5a1.5 1.5 0 0 1 3 0V14a6 6 0 0 1-6 6H9.5A4.5 4.5 0 0 1 5 15.5V11a1.5 1.5 0 0 1 2 1Z",
-  "stone-pick":
-    "M4.5 19.5l9.2-9.2 1.8 1.8-9.2 9.2-1.8-1.8ZM10 5.5c3.5-1.5 7.5-.8 10.5 2.2l-2.8 2.8c-1.8-1.8-4.2-2.4-6.2-1.6L10 5.5Z",
-  "stone-hatchet":
-    "M5 19.5l9.5-9.5 1.8 1.8-9.5 9.5L5 19.5ZM12 5l6.5 1.2c1.4 2.4 1.5 5.4-.3 7.5L13.5 9 12 5Z",
-  "wooden-spear": "M4.5 19.5l11-11 1.4 1.4-11 11-1.4-1.4ZM14.5 5.5L20.5 3.5l-2 6-4-4Z",
-  "wooden-club":
-    "M5 19l4.8-4.8 1.4 1.4L6.4 20.4 5 19Zm5.2-6.2l5.6-7.6c1.1-1.4 3.2-1.3 4.1.2s.3 3.4-1.2 4.3l-7.2 4.8-1.3-1.7Z",
-  slingshot:
-    "M11 21v-7.2L6.2 6.2a1.3 1.3 0 0 1 2.2-1.4L12 10.5l3.6-5.7a1.3 1.3 0 0 1 2.2 1.4L13 13.8V21h-2ZM8 6.5h8",
-  "tranq-bow": "M7.5 4.5c6.5 2.5 9 7.5 9 15M7.5 4.5v15M5 12h14m-2.5-2.5L19.5 12l-3 2.5",
-  torch:
-    "M10.5 12h3l-.7 9h-1.6l-.7-9ZM12 3c2.4 2.2 3.8 4.4 3.8 6.3a3.8 3.8 0 0 1-7.6 0C8.2 7.4 9.6 5.2 12 3Z",
-  food: VITAL_ICON_PATHS.food,
-  bola: "M6.5 17.5a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm11-5a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM8.8 12.6C10.5 9.8 13 8.4 15.2 9.4",
-};
-
-const TOOL_ICON_COLORS: Readonly<Record<ToolTierId, string>> = {
-  fists: "#d8c3a5",
-  "stone-pick": "#9ec5d8",
-  "stone-hatchet": "#cbd5e1",
-  "wooden-spear": "#e8c488",
-  "wooden-club": "#c79663",
-  slingshot: "#d6a46c",
-  "tranq-bow": "#c084fc",
-  torch: "#ff9f43",
-  food: "#f59e0b",
-  bola: "#e2b872",
-};
-
-const RECIPE_ICON_META: Readonly<
-  Record<
-    CraftRecipeId,
-    { readonly path: string; readonly color: string; readonly stroke?: boolean }
-  >
-> = {
-  "stone-pick": { path: TOOL_ICON_PATHS["stone-pick"], color: TOOL_ICON_COLORS["stone-pick"] },
-  "stone-hatchet": {
-    path: TOOL_ICON_PATHS["stone-hatchet"],
-    color: TOOL_ICON_COLORS["stone-hatchet"],
-  },
-  torch: { path: TOOL_ICON_PATHS.torch, color: TOOL_ICON_COLORS.torch },
-  waterskin: {
-    path: "M9 3.5h6l-1 2.8c3 1.4 4.5 4.4 4 8.2-.4 3.2-2.7 5.5-6 5.5s-5.6-2.3-6-5.5c-.5-3.8 1-6.8 4-8.2L9 3.5Z",
-    color: "#5cebff",
-  },
-  campfire: {
-    path: "M12 3c2.5 2.4 4.2 4.8 4.2 7.4a4.2 4.2 0 0 1-8.4 0C7.8 7.8 9.5 5.4 12 3ZM5 19.5l14-4.2m-14 0l14 4.2",
-    color: "#fb923c",
-    stroke: true,
-  },
-  "wooden-spear": {
-    path: TOOL_ICON_PATHS["wooden-spear"],
-    color: TOOL_ICON_COLORS["wooden-spear"],
-  },
-  "wooden-club": { path: TOOL_ICON_PATHS["wooden-club"], color: TOOL_ICON_COLORS["wooden-club"] },
-  bola: { path: TOOL_ICON_PATHS.bola, color: TOOL_ICON_COLORS.bola, stroke: true },
-  "thatch-hut": {
-    path: "M12 3.5L3 11h2.5v9h13v-9H21L12 3.5Zm-2 9.5h4v7h-4v-7Z",
-    color: "#d8be7b",
-  },
-  "storage-box": {
-    path: "M4 7.5h16v12H4v-12Zm0 4h16M10 11.5v3h4v-3",
-    color: "#c69257",
-    stroke: true,
-  },
-  "hide-armor": {
-    path: "M8 4l4 2 4-2 4 3-2 4-2-1v10H8V10l-2 1-2-4 4-3Z",
-    color: "#d6a46c",
-  },
-  slingshot: { path: TOOL_ICON_PATHS.slingshot, color: TOOL_ICON_COLORS.slingshot, stroke: true },
-  "parasaur-saddle": {
-    path: "M5 14c1-5 5-7 7-7s6 2 7 7l-2.5 4h-9L5 14Zm4-2h6",
-    color: "#86efac",
-    stroke: true,
-  },
-  "wood-shelter": {
-    path: "M12 3L2.5 10.5H5V20h14v-9.5h2.5L12 3ZM8 13h3v7H8v-7Zm5 0h3v3.5h-3V13Z",
-    color: "#b07d4f",
-  },
-  narcotic: {
-    path: "M9 3.5h6v2l3.5 6.8a5.5 5.5 0 0 1-5 7.7h-3a5.5 5.5 0 0 1-5-7.7L9 5.5v-2Z",
-    color: "#a855f7",
-  },
-  "tranq-bow": {
-    path: TOOL_ICON_PATHS["tranq-bow"],
-    color: TOOL_ICON_COLORS["tranq-bow"],
-    stroke: true,
-  },
-  "tranq-arrows": {
-    path: "M4.5 19.5l14-14M13 5.5h5.5V11M4.5 19.5l3.5-.5m-3.5.5.5-3.5",
-    color: "#c084fc",
-    stroke: true,
-  },
-  "apex-saddle": {
-    path: "M4.5 13.5c1-5.5 5-7.5 7.5-7.5s6.5 2 7.5 7.5L17 19H7l-2.5-5.5ZM8.5 10.5l3.5-2 3.5 2",
-    color: "#fbbf24",
-    stroke: true,
-  },
-  "cook-meat": { path: TOOL_ICON_PATHS.food, color: "#fb923c" },
-};
-
-// Subtle inline SVG hexagonal honeycomb data-URI for authentic ARK holographic slate panels (ZERO backdrop-filter!)
-const HEX_GRID_BG =
-  "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='28' height='24' viewBox='0 0 28 24'%3E%3Cpath d='M7 0L14 4V12L7 16L0 12V4Z M21 12L28 16V24L21 28L14 24V16Z' fill='none' stroke='%234fe8ff' stroke-opacity='0.085' stroke-width='0.9'/%3E%3C/svg%3E\")";
-
-const HUD_STYLES = `
-.ark-hud-root {
-  position: fixed;
-  left: 50%;
-  top: 50%;
-  width: 1280px;
-  height: 720px;
-  transform-origin: center center;
-  pointer-events: none;
-  z-index: 4;
-  font-family: "Bahnschrift", "Barlow Condensed", "Segoe UI", "Trebuchet MS", system-ui, sans-serif;
-  color: #e8faff;
-  user-select: none;
-  box-sizing: border-box;
-  overflow: hidden;
-}
-.ark-hud-root * {
-  box-sizing: border-box;
-}
-
-/* ---- Authentic ARK Holographic Hex-Grid Slate Panel (Opaque/Translucent Only) ---- */
-.ark-panel {
-  background-color: rgba(8, 28, 36, 0.86);
-  background-image: ${HEX_GRID_BG}, linear-gradient(155deg, rgba(16, 48, 62, 0.84) 0%, rgba(7, 22, 32, 0.9) 100%);
-  border: 1.5px solid rgba(79, 232, 255, 0.68);
-  border-radius: 6px;
-  box-shadow:
-    0 8px 24px rgba(0, 8, 16, 0.62),
-    inset 0 1px 0 rgba(142, 255, 255, 0.24),
-    inset 0 0 0 1px rgba(79, 232, 255, 0.14);
-}
-.ark-keycap {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 24px;
-  padding: 2px 7px;
-  border-radius: 4px;
-  background: #0d2a3a;
-  border: 1.5px solid #4fe8ff;
-  color: #ecfbff;
-  font-size: 11px;
-  font-weight: 900;
-  letter-spacing: 0.45px;
-  line-height: 1.2;
-  box-shadow: 0 2px 0 rgba(0, 10, 18, 0.78);
-  white-space: nowrap;
-}
-.ark-keycap.inline {
-  padding: 1px 5px;
-  font-size: 10.5px;
-  margin: 0 2px;
-}
-
-/* ---- Full-Screen Edge Vignettes ---- */
-.ark-vignette {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  opacity: 0;
-}
-.ark-vignette.hurt {
-  background: radial-gradient(circle at center, rgba(230, 69, 69, 0) 52%, rgba(220, 38, 38, 0.66) 100%);
-}
-.ark-vignette.cold {
-  background: radial-gradient(circle at center, rgba(59, 184, 255, 0) 56%, rgba(56, 189, 248, 0.42) 100%);
-}
-.ark-vignette.venom {
-  background: radial-gradient(circle at center, rgba(54, 196, 48, 0.08) 38%, rgba(44, 188, 38, 0.56) 82%, rgba(18, 92, 16, 0.78) 100%);
-}
-
-/* ---- Live Gameplay Layer ---- */
-.ark-playing-hud {
-  position: absolute;
-  inset: 0;
-  display: none;
-}
-.ark-playing-hud.visible {
-  display: block;
-}
-
-/* ---- Top-Left: Day/Clock/Biome, Milestones & Stacked Harvest Feed ---- */
-.ark-top-left {
-  position: absolute;
-  top: 14px;
-  left: 18px;
-  width: 298px;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-.ark-env-card {
-  padding: 8px 12px;
-  border-left: 3.5px solid #4fe8ff;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.ark-env-row {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-.ark-clock-text {
-  font-size: 16.5px;
-  font-weight: 900;
-  letter-spacing: 0.65px;
-  color: #ffffff;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.ark-temp-pill {
-  font-size: 13px;
-  font-weight: 900;
-  color: #93e7ff;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.ark-temp-pill.cold {
-  color: #7dd3fc;
-}
-.ark-temp-pill.warm {
-  color: #fdba74;
-}
-.ark-temp-pill.hot {
-  color: #ff8a38;
-}
-.ark-biome-text {
-  font-size: 11.5px;
-  font-weight: 800;
-  letter-spacing: 1.1px;
-  text-transform: uppercase;
-  color: #8cefff;
-  white-space: nowrap;
-}
-.ark-obelisk-dist {
-  font-size: 11px;
-  font-weight: 900;
-  letter-spacing: 0.6px;
-  color: #5cebff;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.ark-env-chips {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px;
-  margin-top: 2px;
-}
-.ark-milestones-card {
-  padding: 7px 11px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.ark-milestones-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 10px;
-  font-weight: 900;
-  letter-spacing: 1.4px;
-  text-transform: uppercase;
-  color: #66f0ff;
-  border-bottom: 1px solid rgba(79, 232, 255, 0.28);
-  padding-bottom: 3px;
-}
-.ark-milestone-row {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 11.5px;
-  font-weight: 700;
-  color: #d2f2fa;
-}
-.ark-milestone-row.done {
-  color: #6ee7b7;
-}
-.ark-milestone-check {
-  width: 14px;
-  height: 14px;
-  border-radius: 3px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 9.5px;
-  font-weight: 900;
-  border: 1.5px solid rgba(79, 232, 255, 0.58);
-  color: #4fe8ff;
-  flex-shrink: 0;
-}
-.ark-milestone-row.done .ark-milestone-check {
-  background: rgba(16, 185, 129, 0.28);
-  border-color: #34d399;
-  color: #a7f3d0;
-}
-.ark-pack-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px;
-  margin-top: 2px;
-}
-.ark-mini-chip {
-  padding: 2px 7px;
-  border-radius: 4px;
-  background: rgba(10, 36, 50, 0.92);
-  border: 1px solid rgba(79, 232, 255, 0.52);
-  font-size: 10px;
-  font-weight: 900;
-  letter-spacing: 0.6px;
-  text-transform: uppercase;
-  color: #9befff;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-.ark-mini-chip.armor {
-  border-color: rgba(251, 191, 36, 0.72);
-  color: #fde68a;
-}
-.ark-mini-chip.weather-rain {
-  border-color: rgba(56, 189, 248, 0.72);
-  color: #bae6fd;
-}
-.ark-mini-chip.weather-fog {
-  border-color: rgba(148, 163, 184, 0.72);
-  color: #e2e8f0;
-}
-.ark-mini-chip.waterskin {
-  border-color: rgba(59, 184, 255, 0.75);
-  color: #7ee7ff;
-}
-.ark-mini-chip.camera {
-  border-color: rgba(192, 132, 252, 0.72);
-  color: #e9d5ff;
-}
-
-/* ---- Left-Side Stacked Harvest & Event Feed (Pooled Fixed Rows) ---- */
-.ark-harvest-feed {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  margin-top: 2px;
-}
-.ark-feed-row {
-  display: none;
-  max-width: 288px;
-  padding: 4px 10px;
-  border-radius: 4px;
-  background: rgba(6, 22, 30, 0.86);
-  border-left: 3px solid #4fe8ff;
-  border-top: 1px solid rgba(79, 232, 255, 0.25);
-  border-right: 1px solid rgba(79, 232, 255, 0.2);
-  border-bottom: 1px solid rgba(79, 232, 255, 0.2);
-  font-size: 12px;
-  font-weight: 900;
-  letter-spacing: 0.3px;
-  color: #ebfbff;
-  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.ark-feed-row.visible {
-  display: block;
-}
-
-/* ---- Top-Center: Holographic Compass, Boss HP Bar & Toast ---- */
-.ark-compass-wrap {
-  position: absolute;
-  top: 14px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 436px;
-  padding: 5px 13px 7px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.ark-compass-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 10.5px;
-  font-weight: 900;
-  letter-spacing: 1.1px;
-  color: #8be8ff;
-  font-variant-numeric: tabular-nums;
-}
-.ark-compass-track {
-  position: relative;
-  height: 20px;
-  border-radius: 4px;
-  background: rgba(4, 15, 24, 0.88);
-  border: 1px solid rgba(79, 232, 255, 0.36);
-  overflow: hidden;
-}
-.ark-compass-center-tick {
-  position: absolute;
-  left: 50%;
-  top: 0;
-  bottom: 0;
-  width: 2px;
-  margin-left: -1px;
-  background: rgba(142, 255, 255, 0.72);
-}
-.ark-compass-marker {
-  position: absolute;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  display: none;
-  align-items: center;
-  gap: 3px;
-  padding: 0 4px;
-  border-radius: 3px;
-  background: rgba(4, 15, 24, 0.8);
-  font-size: 11px;
-  font-weight: 900;
-  line-height: 1.25;
-  white-space: nowrap;
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
-}
-.ark-compass-marker.visible {
-  display: inline-flex;
-}
-.ark-compass-marker.obelisk {
-  color: #4fe8ff;
-}
-.ark-compass-marker.beacon {
-  color: #ffcb47;
-}
-.ark-compass-marker.bed {
-  color: #6ee7b7;
-}
-.ark-compass-marker.death {
-  color: #4ade80;
-}
-
-/* ---- Alpha Rex Obelisk Guardian Boss Bar ---- */
-.ark-boss-bar {
-  position: absolute;
-  top: 72px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 454px;
-  padding: 7px 14px 9px;
-  display: none;
-  flex-direction: column;
-  gap: 5px;
-  background-color: rgba(24, 8, 12, 0.92);
-  background-image: ${HEX_GRID_BG}, linear-gradient(180deg, rgba(46, 12, 16, 0.9) 0%, rgba(18, 6, 10, 0.94) 100%);
-  border: 2px solid #f59e0b;
-  border-radius: 6px;
-  box-shadow: 0 0 22px rgba(245, 158, 11, 0.35), 0 8px 20px rgba(0, 0, 0, 0.65);
-  z-index: 15;
-}
-.ark-boss-bar.visible {
-  display: flex;
-}
-.ark-boss-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-.ark-boss-name {
-  font-size: 13px;
-  font-weight: 900;
-  letter-spacing: 1.4px;
-  text-transform: uppercase;
-  color: #fef08a;
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
-}
-.ark-boss-hp {
-  font-size: 12px;
-  font-weight: 900;
-  color: #fecaca;
-  font-variant-numeric: tabular-nums;
-}
-.ark-boss-track {
-  height: 11px;
-  border-radius: 4px;
-  background: rgba(8, 4, 6, 0.94);
-  border: 1px solid rgba(251, 191, 36, 0.55);
-  overflow: hidden;
-}
-.ark-boss-fill {
-  height: 100%;
-  width: 100%;
-  transform-origin: left center;
-  transform: scaleX(1);
-  background: linear-gradient(90deg, #b91c1c 0%, #ef4444 55%, #f59e0b 100%);
-}
-
-.ark-toast {
-  position: absolute;
-  top: 72px;
-  left: 50%;
-  transform: translateX(-50%);
-  display: none;
-  max-width: 560px;
-  padding: 6px 16px;
-  border-radius: 999px;
-  background: rgba(7, 22, 32, 0.94);
-  border: 2px solid #4fe8ff;
-  color: #ecfbff;
-  font-size: 13px;
-  font-weight: 800;
-  letter-spacing: 0.35px;
-  text-align: center;
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.55);
-  z-index: 20;
-}
-.ark-toast.visible {
-  display: block;
-}
-.ark-toast.boss-offset {
-  top: 132px;
-}
-.ark-toast.gain {
-  border-color: #34d399;
-  color: #d1fae5;
-}
-.ark-toast.warn {
-  border-color: #f59e0b;
-  color: #fef3c7;
-  background: rgba(38, 22, 8, 0.95);
-}
-.ark-toast.tame {
-  border-color: #4ade80;
-  color: #dcfce7;
-  background: rgba(8, 34, 24, 0.95);
-}
-.ark-toast.level {
-  border-color: #facc15;
-  color: #fef9c3;
-  background: rgba(24, 28, 12, 0.95);
-}
-
-/* ---- Compact Non-Obstructing Dino Scan (Right-Aligned so Obelisk Spire Stays Clear) ---- */
-.ark-dino-scan {
-  position: absolute;
-  top: 16px;
-  right: 18px;
-  min-width: 316px;
-  max-width: 382px;
-  width: auto;
-  padding: 8px 11px;
-  display: none;
-  flex-direction: column;
-  gap: 5px;
-  border: 2px solid #f5d061;
-  box-shadow: 0 0 16px rgba(79, 232, 255, 0.22), 0 8px 20px rgba(0, 0, 0, 0.58);
-}
-.ark-dino-scan.visible {
-  display: flex;
-}
-.ark-dino-scan.mount-below {
-  top: 150px;
-}
-.ark-dino-scan.hostile {
-  border-color: #ff5a4e;
-}
-.ark-dino-scan.unconscious {
-  border-color: #c084fc;
-}
-.ark-dino-scan.tamed {
-  border-color: #4ade80;
-}
-.ark-scan-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.ark-scan-name {
-  font-size: 14.5px;
-  font-weight: 900;
-  letter-spacing: 0.45px;
-  line-height: 1.2;
-  color: #fde68a;
-  white-space: normal;
-  overflow-wrap: break-word;
-}
-.ark-dino-scan.boss .ark-scan-name {
-  font-size: 13.5px;
-  letter-spacing: 0.3px;
-}
-.ark-dino-scan.hostile .ark-scan-name {
-  color: #fca5a5;
-}
-.ark-dino-scan.tamed .ark-scan-name {
-  color: #86efac;
-}
-.ark-dino-scan.unconscious .ark-scan-name {
-  color: #e9d5ff;
-}
-.ark-scan-badges {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
-.ark-scan-tag {
-  padding: 1.5px 6px;
-  border-radius: 4px;
-  font-size: 9.5px;
-  font-weight: 900;
-  letter-spacing: 0.75px;
-  text-transform: uppercase;
-  background: rgba(245, 208, 97, 0.18);
-  border: 1px solid #f5d061;
-  color: #fef3c7;
-  white-space: nowrap;
-}
-.ark-scan-tag.hostile {
-  background: rgba(255, 90, 78, 0.22);
-  border-color: #ff5a4e;
-  color: #fecaca;
-}
-.ark-scan-tag.unconscious {
-  background: rgba(192, 132, 252, 0.22);
-  border-color: #c084fc;
-  color: #f3e8ff;
-}
-.ark-scan-tag.tamed {
-  background: rgba(74, 222, 128, 0.22);
-  border-color: #4ade80;
-  color: #dcfce7;
-}
-.ark-scan-sub {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-.ark-scan-diet {
-  font-size: 9.5px;
-  font-weight: 800;
-  letter-spacing: 0.7px;
-  text-transform: uppercase;
-  color: #9dd9eb;
-}
-.ark-scan-extra {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-.ark-scan-chip {
-  display: none;
-  padding: 1px 6px;
-  border-radius: 3px;
-  font-size: 9.5px;
-  font-weight: 900;
-  letter-spacing: 0.6px;
-  text-transform: uppercase;
-  white-space: nowrap;
-}
-.ark-scan-chip.visible {
-  display: inline-block;
-}
-.ark-scan-chip.stance {
-  background: rgba(79, 232, 255, 0.16);
-  border: 1px solid rgba(79, 232, 255, 0.65);
-  color: #aef4ff;
-}
-.ark-scan-chip.bola {
-  background: rgba(251, 191, 36, 0.2);
-  border: 1px solid #fbbf24;
-  color: #fef08a;
-}
-.ark-bar-row {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.ark-bar-row.hidden {
-  display: none;
-}
-.ark-bar-meta {
-  display: flex;
-  justify-content: space-between;
-  font-size: 10.5px;
-  font-weight: 800;
-  letter-spacing: 0.45px;
-  color: #d4f3fc;
-  font-variant-numeric: tabular-nums;
-}
-.ark-bar-track {
-  height: 7px;
-  border-radius: 3px;
-  background: rgba(4, 14, 22, 0.94);
-  border: 1px solid rgba(148, 163, 184, 0.3);
-  overflow: hidden;
-}
-.ark-bar-fill {
-  height: 100%;
-  width: 100%;
-  transform-origin: left center;
-  transform: scaleX(1);
-}
-.ark-bar-fill.hp {
-  background: linear-gradient(90deg, #dc2626, #f87171);
-}
-.ark-dino-scan.tamed .ark-bar-fill.hp {
-  background: linear-gradient(90deg, #16a34a, #4ade80);
-}
-.ark-bar-fill.torpor {
-  background: linear-gradient(90deg, #7e22ce, #c084fc);
-}
-.ark-bar-fill.tame {
-  background: linear-gradient(90deg, #d97706, #fbbf24);
-}
-.ark-bar-fill.stamina {
-  background: linear-gradient(90deg, #d97706, #facc15);
-}
-
-/* ---- Top-Right: Mounted Dino Vitals ---- */
-.ark-mount-card {
-  position: absolute;
-  top: 16px;
-  right: 18px;
-  width: 316px;
-  padding: 9px 12px;
-  display: none;
-  flex-direction: column;
-  gap: 5px;
-  border-right: 3.5px solid #4ade80;
-}
-.ark-mount-card.visible {
-  display: flex;
-}
-.ark-mount-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-.ark-mount-kicker {
-  font-size: 10px;
-  font-weight: 900;
-  letter-spacing: 1.4px;
-  text-transform: uppercase;
-  color: #6ee7b7;
-}
-.ark-mount-name {
-  font-size: 15px;
-  font-weight: 900;
-  color: #ffffff;
-}
-.ark-mount-hints {
-  margin-top: 2px;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  font-size: 11px;
-  font-weight: 800;
-  color: #bae6fd;
-}
-
-/* ---- Center Crosshair & Context Prompt ---- */
-.ark-crosshair {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 22px;
-  height: 22px;
-  margin-left: -11px;
-  margin-top: -11px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.ark-crosshair-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: #ecfbff;
-  border: 1px solid rgba(4, 15, 24, 0.9);
-  box-shadow: 0 0 6px rgba(79, 232, 255, 0.9);
-}
-.ark-crosshair.active .ark-crosshair-dot {
-  width: 7px;
-  height: 7px;
-  background: #4ade80;
-  box-shadow: 0 0 9px rgba(74, 222, 128, 0.95);
-}
-
-.ark-prompt-pill {
-  position: absolute;
-  left: 50%;
-  top: calc(50% + 28px);
-  transform: translateX(-50%);
-  display: none;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  min-width: 230px;
-  max-width: 460px;
-  padding: 8px 15px;
-  border: 1.5px solid #4fe8ff;
-}
-.ark-prompt-pill.visible {
-  display: flex;
-}
-.ark-prompt-pill.invalid {
-  border-color: #f87171;
-}
-.ark-prompt-title {
-  font-size: 10.5px;
-  font-weight: 900;
-  letter-spacing: 1.3px;
-  text-transform: uppercase;
-  color: #8cefff;
-}
-.ark-prompt-line {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  font-size: 13.5px;
-  font-weight: 900;
-  color: #ffffff;
-  white-space: nowrap;
-}
-.ark-prompt-line.secondary {
-  font-size: 12px;
-  font-weight: 800;
-  color: #d8b4fe;
-}
-.ark-prompt-line.hidden {
-  display: none;
-}
-
-/* ---- Bottom-Left: Canonical ARK Status Effects Strip ---- */
-.ark-status-strip {
-  position: absolute;
-  left: 18px;
-  bottom: 16px;
-  display: flex;
-  align-items: flex-end;
-  gap: 7px;
-  flex-wrap: wrap;
-  max-width: 320px;
-}
-.ark-status-badge {
-  display: none;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  width: 46px;
-  height: 46px;
-  border-radius: 6px;
-  background: rgba(6, 20, 28, 0.9);
-  border: 1.5px solid rgba(79, 232, 255, 0.65);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.56);
-  gap: 2px;
-}
-.ark-status-badge.visible {
-  display: flex;
-}
-.ark-status-badge.cold {
-  border-color: #38bdf8;
-}
-.ark-status-badge.hot {
-  border-color: #ff8a38;
-}
-.ark-status-badge.injured {
-  border-color: #f87171;
-}
-.ark-status-badge.encumbered {
-  border-color: #fbbf24;
-}
-.ark-status-badge.venom {
-  border-color: #4ade80;
-}
-.ark-status-badge.fire {
-  border-color: #fb923c;
-}
-.ark-status-badge.shelter {
-  border-color: #34d399;
-}
-.ark-status-label {
-  font-size: 8px;
-  font-weight: 900;
-  letter-spacing: 0.45px;
-  color: #e8faff;
-  line-height: 1;
-}
-
-/* ---- Bottom-Right: Canonical ARK Vertical 6-Icon Vitals Stack ---- */
-.ark-vitals-dock {
-  position: absolute;
-  right: 18px;
-  bottom: 16px;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 6px;
-}
-.ark-vitals-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-.ark-vital-row {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 7px;
-}
-.ark-vital-num {
-  font-size: 11.5px;
-  font-weight: 900;
-  letter-spacing: 0.4px;
-  color: #f0fcff;
-  background: rgba(6, 20, 28, 0.84);
-  border: 1px solid rgba(79, 232, 255, 0.36);
-  border-radius: 5px;
-  padding: 2px 7px;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
-  font-variant-numeric: tabular-nums;
-  min-width: 56px;
-  text-align: right;
-  white-space: nowrap;
-}
-.ark-vital-num.level-ready {
-  background: rgba(42, 30, 6, 0.92);
-  border-color: #facc15;
-  color: #fef08a;
-}
-.ark-vital-num.warn {
-  background: rgba(46, 12, 12, 0.9);
-  border-color: #f87171;
-  color: #fecaca;
-}
-.ark-vital-cell {
-  position: relative;
-  width: 38px;
-  height: 38px;
-  border-radius: 6px;
-  background: rgba(6, 18, 28, 0.92);
-  border: 1.5px solid rgba(79, 232, 255, 0.65);
-  overflow: hidden;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.52);
-}
-.ark-vital-cell.low {
-  border-color: #f87171;
-  box-shadow: 0 0 11px rgba(239, 68, 68, 0.62);
-}
-.ark-vital-cell.level-ready {
-  border-color: #facc15;
-  box-shadow: 0 0 12px rgba(250, 204, 21, 0.65);
-}
-.ark-vital-fill {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 100%;
-  transform-origin: bottom center;
-  transform: scaleY(1);
-  opacity: 0.88;
-}
-.ark-vital-fill.xp {
-  background: linear-gradient(0deg, #0284c7, #66f0ff);
-}
-.ark-vital-cell.level-ready .ark-vital-fill.xp {
-  background: linear-gradient(0deg, #ca8a04, #fde047);
-}
-.ark-vital-fill.weight {
-  background: linear-gradient(0deg, #0e7490, #4fe8ff);
-}
-.ark-vital-cell.warn-weight .ark-vital-fill.weight {
-  background: linear-gradient(0deg, #b45309, #fbbf24);
-}
-.ark-vital-cell.low .ark-vital-fill.weight {
-  background: linear-gradient(0deg, #991b1b, #ef4444);
-}
-.ark-vital-fill.water {
-  background: linear-gradient(0deg, #0284c7, #3bb8ff);
-}
-.ark-vital-fill.food {
-  background: linear-gradient(0deg, #b45309, #e8883a);
-}
-.ark-vital-fill.stamina {
-  background: linear-gradient(0deg, #ca8a04, #f5c43d);
-}
-.ark-vital-fill.health {
-  background: linear-gradient(0deg, #991b1b, #e64545);
-}
-.ark-vital-icon {
-  position: relative;
-  z-index: 1;
-  width: 21px;
-  height: 21px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-/* ---- Bottom-Center: 7-Slot Holographic Hotbar ---- */
-.ark-hotbar-dock {
-  position: absolute;
-  left: 50%;
-  bottom: 12px;
-  transform: translateX(-50%);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 5px;
-}
-.ark-hotbar-row {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  pointer-events: auto;
-}
-.ark-slot {
-  position: relative;
-  width: 64px;
-  height: 60px;
-  border-radius: 6px;
-  background-color: rgba(8, 28, 38, 0.86);
-  background-image: ${HEX_GRID_BG};
-  border: 1.5px solid rgba(79, 232, 255, 0.44);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 4px 3px 4px;
-  cursor: pointer;
-  color: #ecfbff;
-  font-family: inherit;
-  box-shadow: 0 5px 14px rgba(0, 0, 0, 0.54);
-}
-.ark-slot:hover {
-  border-color: #8effff;
-}
-.ark-slot.locked {
-  opacity: 0.44;
-  border-color: rgba(148, 163, 184, 0.25);
-}
-.ark-slot.active {
-  background-color: rgba(18, 62, 84, 0.94);
-  border: 2px solid #ffffff;
-  box-shadow:
-    0 0 0 2px rgba(79, 232, 255, 0.48),
-    0 0 18px rgba(79, 232, 255, 0.46);
-  transform: translateY(-2px);
-}
-.ark-slot-idx {
-  position: absolute;
-  top: 3px;
-  left: 5px;
-  font-size: 9.5px;
-  font-weight: 900;
-  color: #8cefff;
-  line-height: 1;
-}
-.ark-slot-count {
-  position: absolute;
-  top: 3px;
-  right: 5px;
-  font-size: 10px;
-  font-weight: 900;
-  color: #fde68a;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
-}
-.ark-slot-svg {
-  width: 24px;
-  height: 24px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin-top: 5px;
-}
-.ark-slot-label {
-  font-size: 9px;
-  font-weight: 800;
-  color: #dff8ff;
-  max-width: 60px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  margin-top: 2px;
-}
-.ark-slot-bar {
-  position: absolute;
-  left: 4px;
-  right: 4px;
-  bottom: 2px;
-  height: 2.5px;
-  border-radius: 2px;
-  background: rgba(79, 232, 255, 0.35);
-}
-.ark-slot.active .ark-slot-bar {
-  background: #54f27a;
-}
-.ark-slot.locked .ark-slot-bar {
-  background: rgba(148, 163, 184, 0.2);
-}
-.ark-hotbar-hints {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  padding: 3px 13px;
-  border-radius: 999px;
-  background: rgba(7, 22, 32, 0.86);
-  border: 1px solid rgba(79, 232, 255, 0.4);
-  font-size: 11px;
-  font-weight: 800;
-  color: #bdeeff;
-}
-.ark-hint-pair {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  white-space: nowrap;
-}
-
-/* ---- Shared Overlay Backdrop & High-Contrast White-Focus Buttons ---- */
-.ark-overlay {
-  position: absolute;
-  inset: 0;
-  display: none;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  pointer-events: auto;
-}
-.ark-overlay.visible {
-  display: flex;
-}
-.ark-btn {
-  padding: 10px 20px;
-  border-radius: 6px;
-  background: rgba(20, 68, 86, 0.88);
-  border: 1.5px solid rgba(79, 232, 255, 0.62);
-  color: #ecfbff;
-  font-family: inherit;
-  font-size: 14px;
-  font-weight: 900;
-  letter-spacing: 0.75px;
-  text-transform: uppercase;
-  cursor: pointer;
-}
-.ark-btn:hover {
-  border-color: #8effff;
-  background: rgba(34, 102, 128, 0.94);
-}
-.ark-btn.selected {
-  background: rgba(36, 114, 140, 0.96);
-  border: 2px solid #ffffff;
-  outline: 2px solid #8effff;
-  outline-offset: 2px;
-  color: #ffffff;
-  box-shadow: 0 0 20px rgba(79, 232, 255, 0.5);
-}
-.ark-btn.primary {
-  background: rgba(24, 88, 112, 0.94);
-  border-color: #4fe8ff;
-}
-.ark-btn.danger {
-  border-color: rgba(248, 113, 113, 0.72);
-  background: rgba(74, 20, 26, 0.9);
-}
-.ark-btn.danger.selected {
-  border-color: #ffffff;
-  outline-color: #f87171;
-  box-shadow: 0 0 18px rgba(239, 68, 68, 0.5);
-}
-.ark-btn.gold {
-  border-color: rgba(250, 204, 21, 0.78);
-  color: #fef9c3;
-}
-.ark-btn.gold.selected {
-  border-color: #ffffff;
-  outline-color: #fde047;
-  box-shadow: 0 0 18px rgba(250, 204, 21, 0.5);
-}
-
-/* ---- Title Screen Overlay ---- */
-.ark-title-overlay {
-  justify-content: space-between;
-  padding: 38px 48px 28px;
-  background: linear-gradient(
-    180deg,
-    rgba(4, 14, 24, 0.56) 0%,
-    rgba(4, 14, 24, 0.14) 45%,
-    rgba(4, 14, 24, 0.72) 100%
-  );
-}
-.ark-title-header {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 7px;
-  padding: 15px 36px;
-  border: 2px solid rgba(79, 232, 255, 0.75);
-  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.62), 0 0 28px rgba(79, 232, 255, 0.25);
-}
-.ark-title-eyebrow {
-  font-size: 12px;
-  font-weight: 900;
-  letter-spacing: 3.4px;
-  text-transform: uppercase;
-  color: #66f0ff;
-}
-.ark-title-main {
-  margin: 0;
-  font-size: 46px;
-  font-weight: 900;
-  letter-spacing: 3px;
-  line-height: 1;
-  color: #ffffff;
-  text-shadow: 0 4px 16px rgba(0, 12, 24, 0.85);
-}
-.ark-title-sub {
-  font-size: 14px;
-  font-weight: 700;
-  letter-spacing: 1px;
-  color: #baefff;
-}
-.ark-title-bottom {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 13px;
-}
-.ark-title-actions {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 14px;
-}
-.ark-title-actions .ark-btn {
-  min-width: 224px;
-  padding: 12px 24px;
-  font-size: 15px;
-}
-.ark-title-btn-hidden {
-  display: none;
-}
-.ark-title-hints {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  padding: 5px 18px;
-  border-radius: 999px;
-  background: rgba(7, 22, 32, 0.88);
-  border: 1.5px solid rgba(79, 232, 255, 0.5);
-  font-size: 12.5px;
-  font-weight: 800;
-  color: #cfeffb;
-}
-
-/* ---- Holographic Implant Menu Overlay ---- */
-.ark-implant-overlay {
-  background: rgba(4, 12, 20, 0.8);
-  padding: 12px 24px;
-}
-.ark-implant-shell {
-  width: 1216px;
-  height: 696px;
-  padding: 10px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  border: 2px solid #4fe8ff;
-  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.75), 0 0 28px rgba(79, 232, 255, 0.24);
-}
-.ark-implant-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  border-bottom: 1.5px solid rgba(79, 232, 255, 0.35);
-  padding-bottom: 5px;
-}
-.ark-implant-brand {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.ark-implant-diamond {
-  width: 22px;
-  height: 22px;
-  transform: rotate(45deg);
-  background: linear-gradient(135deg, #66f0ff, #0ea5e9);
-  border: 2px solid #ecfbff;
-  box-shadow: 0 0 12px rgba(79, 232, 255, 0.82);
-  flex-shrink: 0;
-}
-.ark-implant-title {
-  font-size: 18px;
-  font-weight: 900;
-  letter-spacing: 2px;
-  color: #8cefff;
-  text-shadow: 0 0 8px rgba(79, 232, 255, 0.4);
-}
-.ark-implant-stats {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.ark-implant-pill {
-  padding: 3px 10px;
-  border-radius: 5px;
-  background: rgba(10, 38, 54, 0.92);
-  border: 1.5px solid rgba(79, 232, 255, 0.55);
-  font-size: 12px;
-  font-weight: 900;
-  color: #ecfbff;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.ark-implant-pill.ep {
-  border-color: #facc15;
-  color: #fef08a;
-}
-.ark-implant-pill.stat-pts {
-  border-color: #4ade80;
-  color: #bbf7d0;
-  background: rgba(12, 46, 30, 0.92);
-}
-.ark-implant-close {
-  padding: 4px 12px;
-  font-size: 12px;
-}
-
-.ark-implant-tabs {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.ark-tab-btn {
-  flex: 1;
-  padding: 5px 10px;
-  border-radius: 5px;
-  background: rgba(10, 30, 44, 0.9);
-  border: 1.5px solid rgba(79, 232, 255, 0.36);
-  color: #9dd9eb;
-  font-family: inherit;
-  font-size: 12px;
-  font-weight: 900;
-  letter-spacing: 1.2px;
-  cursor: pointer;
-}
-.ark-tab-btn:hover {
-  border-color: #8effff;
-  color: #ffffff;
-}
-.ark-tab-btn.active {
-  background: rgba(24, 88, 114, 0.96);
-  border: 2px solid #ffffff;
-  color: #ffffff;
-  box-shadow: 0 0 12px rgba(79, 232, 255, 0.42);
-}
-
-/* ---- Survivor Stat Allocation Bar Inside Implant ---- */
-.ark-stat-alloc-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 4px 9px;
-  border-radius: 5px;
-  background: rgba(6, 22, 32, 0.9);
-  border: 1px solid rgba(79, 232, 255, 0.34);
-}
-.ark-stat-alloc-head {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.ark-stat-alloc-label {
-  font-size: 10px;
-  font-weight: 900;
-  letter-spacing: 1px;
-  text-transform: uppercase;
-  color: #7ee7ff;
-  white-space: nowrap;
-}
-.ark-stat-alloc-hint {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 10.5px;
-  font-weight: 800;
-  color: #c8f3ff;
-  white-space: nowrap;
-}
-.ark-stat-alloc-items {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: 1;
-  justify-content: flex-end;
-}
-.ark-stat-alloc-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 5px 2px 8px;
-  border-radius: 4px;
-  background: rgba(12, 38, 52, 0.92);
-  border: 1px solid rgba(79, 232, 255, 0.38);
-  font-size: 10.5px;
-  font-weight: 800;
-  color: #e2f8ff;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.ark-stat-plus-btn {
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: rgba(22, 64, 80, 0.85);
-  border: 1.5px solid rgba(79, 232, 255, 0.45);
-  color: #8eeeff;
-  font-family: inherit;
-  font-size: 10.5px;
-  font-weight: 900;
-  cursor: pointer;
-}
-.ark-stat-plus-btn.ready {
-  background: rgba(202, 138, 4, 0.92);
-  border-color: #fef08a;
-  color: #ffffff;
-  box-shadow: 0 0 10px rgba(250, 204, 21, 0.45);
-}
-.ark-stat-plus-btn.focused {
-  border-color: #ffffff;
-  outline: 2px solid #4fe8ff;
-  outline-offset: 1px;
-  box-shadow: 0 0 12px rgba(79, 232, 255, 0.72), 0 0 8px rgba(250, 204, 21, 0.55);
-  color: #ffffff;
-}
-.ark-stat-plus-btn:disabled {
-  opacity: 0.38;
-  cursor: default;
-}
-
-.ark-pouch-bar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  padding: 4px 8px;
-  border-radius: 5px;
-  background: rgba(4, 15, 24, 0.88);
-  border: 1px solid rgba(79, 232, 255, 0.28);
-}
-.ark-pouch-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  padding: 1.5px 6px;
-  border-radius: 4px;
-  background: rgba(12, 34, 48, 0.9);
-  border: 1px solid rgba(148, 163, 184, 0.25);
-  font-size: 10.5px;
-  font-weight: 800;
-  color: #d9f4fc;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.ark-pouch-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-
-.ark-implant-body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 3px 4px 3px 3px;
-}
-.ark-recipe-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 5px;
-}
-.ark-item-card {
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 3px;
-  padding: 5px 8px;
-  border-radius: 6px;
-  background: rgba(10, 32, 46, 0.92);
-  border: 1.5px solid rgba(79, 232, 255, 0.36);
-  color: #ecfbff;
-  text-align: left;
-  font-family: inherit;
-  cursor: pointer;
-}
-.ark-item-card:hover {
-  border-color: #8effff;
-}
-.ark-item-card.selected {
-  background: rgba(20, 68, 92, 0.96);
-  border: 2px solid #ffffff;
-  outline: 2px solid #4fe8ff;
-  outline-offset: 1px;
-}
-.ark-item-card.locked {
-  border-color: rgba(73, 181, 204, 0.56);
-  background: rgba(8, 22, 34, 0.92);
-}
-.ark-item-card.locked .ark-item-name {
-  color: #cdecf7;
-}
-.ark-item-card.locked .ark-item-desc {
-  color: #93c4d6;
-}
-.ark-item-card.unlocked-engram {
-  border-color: rgba(74, 222, 128, 0.68);
-  background: rgba(10, 40, 38, 0.9);
-}
-.ark-item-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-.ark-item-title-wrap {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-.ark-item-icon {
-  width: 20px;
-  height: 20px;
-  border-radius: 4px;
-  background: rgba(5, 18, 26, 0.88);
-  border: 1px solid rgba(79, 232, 255, 0.45);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-.ark-item-icon.silhouette {
-  background: rgba(10, 34, 48, 0.92);
-  border-color: #49b5cc;
-  opacity: 0.62;
-}
-.ark-item-name {
-  font-size: 12.5px;
-  font-weight: 900;
-  color: #ffffff;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.ark-item-badge {
-  padding: 1px 6px;
-  border-radius: 4px;
-  font-size: 9.5px;
-  font-weight: 900;
-  letter-spacing: 0.6px;
-  text-transform: uppercase;
-  background: rgba(79, 232, 255, 0.16);
-  border: 1px solid rgba(79, 232, 255, 0.55);
-  color: #9beeff;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-.ark-item-badge.ready {
-  background: rgba(34, 197, 94, 0.24);
-  border-color: #4ade80;
-  color: #bbf7d0;
-}
-.ark-item-badge.warn {
-  background: rgba(239, 68, 68, 0.26);
-  border-color: #f87171;
-  color: #fee2e2;
-}
-.ark-item-badge.ep {
-  background: rgba(250, 204, 21, 0.22);
-  border-color: #facc15;
-  color: #fef08a;
-}
-.ark-item-desc {
-  font-size: 10.5px;
-  font-weight: 600;
-  line-height: 1.22;
-  color: #b2dfee;
-}
-.ark-cost-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-.ark-cost-pill {
-  padding: 1px 5px;
-  border-radius: 3px;
-  font-size: 10px;
-  font-weight: 800;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.ark-cost-pill.ok {
-  background: rgba(16, 185, 129, 0.2);
-  border: 1px solid rgba(52, 211, 153, 0.65);
-  color: #a7f3d0;
-}
-.ark-cost-pill.miss {
-  background: rgba(239, 68, 68, 0.2);
-  border: 1px solid rgba(248, 113, 113, 0.65);
-  color: #fecaca;
-}
-
-/* ---- Tribe Dinos Tab (Order + Stance Controls) ---- */
-.ark-dino-list {
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 9px;
-}
-.ark-dino-card {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 10px 13px;
-  border-radius: 6px;
-  background: rgba(10, 32, 46, 0.92);
-  border: 1.5px solid rgba(79, 232, 255, 0.4);
-}
-.ark-dino-card.selected {
-  border: 2px solid #ffffff;
-  outline: 2px solid #4fe8ff;
-  outline-offset: 1px;
-}
-.ark-dino-actions {
-  display: flex;
-  gap: 6px;
-}
-.ark-mini-btn {
-  flex: 1;
-  padding: 4px 8px;
-  border-radius: 4px;
-  background: rgba(14, 42, 58, 0.9);
-  border: 1.5px solid rgba(79, 232, 255, 0.44);
-  color: #d9f4fc;
-  font-family: inherit;
-  font-size: 11px;
-  font-weight: 900;
-  letter-spacing: 0.6px;
-  text-transform: uppercase;
-  cursor: pointer;
-}
-.ark-mini-btn.active {
-  background: rgba(16, 185, 129, 0.3);
-  border-color: #4ade80;
-  color: #dcfce7;
-}
-.ark-mini-btn.stance-neutral.active {
-  background: rgba(14, 116, 144, 0.45);
-  border-color: #4fe8ff;
-  color: #ecfbff;
-}
-.ark-mini-btn.stance-aggressive.active {
-  background: rgba(185, 28, 28, 0.42);
-  border-color: #f87171;
-  color: #fee2e2;
-}
-.ark-empty-note {
-  padding: 28px;
-  text-align: center;
-  font-size: 14.5px;
-  font-weight: 700;
-  color: #9bd9ea;
-}
-
-/* ---- Island Map & Obelisk Tab ---- */
-.ark-island-grid {
-  display: grid;
-  grid-template-columns: 340px 1fr;
-  gap: 12px;
-  height: 100%;
-}
-.ark-island-col {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.ark-island-card {
-  padding: 11px 14px;
-  border-radius: 6px;
-  background: rgba(10, 32, 46, 0.92);
-  border: 1.5px solid rgba(79, 232, 255, 0.4);
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-.ark-island-h3 {
-  margin: 0;
-  font-size: 12.5px;
-  font-weight: 900;
-  letter-spacing: 1.3px;
-  text-transform: uppercase;
-  color: #66f0ff;
-  border-bottom: 1px solid rgba(79, 232, 255, 0.28);
-  padding-bottom: 4px;
-}
-.ark-island-line {
-  font-size: 12px;
-  font-weight: 700;
-  line-height: 1.38;
-  color: #d6f3fb;
-}
-.ark-map-frame {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 7px;
-}
-.ark-map-svg {
-  width: 240px;
-  height: 240px;
-  border-radius: 6px;
-  background: #0a263c;
-  border: 1.5px solid rgba(79, 232, 255, 0.65);
-  box-shadow: inset 0 0 24px rgba(0, 12, 24, 0.65);
-}
-.ark-map-legend {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 8px;
-  font-size: 10.5px;
-  font-weight: 800;
-  color: #bdeeff;
-}
-.ark-implant-footer {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 14px;
-  padding-top: 4px;
-  border-top: 1px solid rgba(79, 232, 255, 0.26);
-  font-size: 11px;
-  font-weight: 800;
-  color: #9ee3f5;
-}
-
-/* ---- Pause Overlay (Dual 10-Foot KBM / Xbox Guide Cards + Audio Mute Toggle) ---- */
-.ark-pause-overlay {
-  gap: 14px;
-  padding: 20px 34px;
-  background: rgba(4, 12, 20, 0.88);
-}
-.ark-pause-header {
-  width: 100%;
-  max-width: 1120px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-}
-.ark-pause-head-center {
-  text-align: center;
-  flex: 1;
-}
-.ark-pause-spacer {
-  width: 174px;
-  flex-shrink: 0;
-}
-.ark-pause-audio-btn {
-  width: 174px;
-  flex-shrink: 0;
-  padding: 8px 12px;
-  font-size: 12px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 7px;
-}
-.ark-pause-audio-btn.muted {
-  border-color: #f87171;
-  background: rgba(68, 20, 26, 0.9);
-  color: #fecaca;
-}
-.ark-pause-title {
-  margin: 0;
-  font-size: 31px;
-  font-weight: 900;
-  letter-spacing: 2.5px;
-  color: #ffffff;
-}
-.ark-pause-sub {
-  margin-top: 2px;
-  font-size: 12.5px;
-  font-weight: 800;
-  letter-spacing: 1.4px;
-  text-transform: uppercase;
-  color: #66f0ff;
-}
-.ark-pause-cards {
-  width: 100%;
-  max-width: 1120px;
-  display: grid;
-  grid-template-columns: 1.12fr 0.88fr;
-  gap: 16px;
-}
-.ark-guide-card {
-  padding: 13px 16px;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-.ark-guide-title {
-  font-size: 13.5px;
-  font-weight: 900;
-  letter-spacing: 1.6px;
-  text-transform: uppercase;
-  color: #66f0ff;
-  border-bottom: 1px solid rgba(79, 232, 255, 0.32);
-  padding-bottom: 5px;
-}
-.ark-ctrl-list {
-  display: flex;
-  flex-direction: column;
-  gap: 4.5px;
-}
-.ark-ctrl-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 12px;
-  font-weight: 800;
-}
-.ark-ctrl-action {
-  color: #e4f8ff;
-  white-space: nowrap;
-}
-.ark-ctrl-dots {
-  flex: 1;
-  border-bottom: 1px dotted rgba(79, 232, 255, 0.35);
-}
-.ark-ctrl-keys {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: #bae6fd;
-}
-.ark-tip-list {
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-}
-.ark-tip-title {
-  font-size: 12px;
-  font-weight: 900;
-  letter-spacing: 0.8px;
-}
-.ark-tip-body {
-  margin-top: 2px;
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1.38;
-  color: #cdecf5;
-}
-.ark-pause-actions {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 14px;
-  width: 100%;
-  max-width: 820px;
-}
-
-/* ---- Death / Respawn Overlay ---- */
-.ark-death-overlay {
-  background: rgba(24, 6, 8, 0.86);
-}
-.ark-modal-card {
-  width: 580px;
-  padding: 26px 32px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-  gap: 14px;
-}
-.ark-death-card {
-  border: 2px solid #f87171;
-  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.72), 0 0 28px rgba(239, 68, 68, 0.32);
-}
-.ark-modal-eyebrow {
-  font-size: 12px;
-  font-weight: 900;
-  letter-spacing: 2.5px;
-  text-transform: uppercase;
-  color: #fca5a5;
-}
-.ark-modal-title {
-  margin: 0;
-  font-size: 34px;
-  font-weight: 900;
-  letter-spacing: 2px;
-  color: #ffffff;
-}
-.ark-modal-desc {
-  font-size: 14px;
-  font-weight: 700;
-  line-height: 1.45;
-  color: #e2e8f0;
-}
-.ark-modal-actions {
-  display: flex;
-  gap: 12px;
-  width: 100%;
-  margin-top: 4px;
-}
-.ark-modal-actions .ark-btn {
-  flex: 1;
-}
-
-/* ---- Obelisk Ascension Victory Overlay ---- */
-.ark-ascend-overlay {
-  background: rgba(4, 14, 24, 0.86);
-}
-.ark-ascend-card {
-  width: 680px;
-  border: 2px solid #66f0ff;
-  box-shadow: 0 16px 46px rgba(0, 0, 0, 0.75), 0 0 34px rgba(79, 232, 255, 0.36);
-}
-.ark-ascend-eyebrow {
-  color: #fde047;
-}
-.ark-ascend-top {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  text-align: left;
-}
-.ark-rank-badge {
-  width: 78px;
-  height: 78px;
-  border-radius: 12px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 46px;
-  font-weight: 900;
-  flex-shrink: 0;
-  border: 3px solid #fde047;
-  background: linear-gradient(135deg, #f59e0b, #fde047);
-  color: #1c1917;
-  box-shadow: 0 0 22px rgba(250, 204, 21, 0.45);
-}
-.ark-rank-badge.rank-A {
-  border-color: #5cebff;
-  background: linear-gradient(135deg, #0284c7, #5cebff);
-  color: #062130;
-}
-.ark-rank-badge.rank-B {
-  border-color: #4ade80;
-  background: linear-gradient(135deg, #059669, #4ade80);
-  color: #052e16;
-}
-.ark-rank-badge.rank-C {
-  border-color: #94a3b8;
-  background: linear-gradient(135deg, #475569, #cbd5e1);
-  color: #0f172a;
-}
-.ark-stats-grid {
-  width: 100%;
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 10px;
-}
-.ark-stat-box {
-  padding: 10px 12px;
-  border-radius: 6px;
-  background: rgba(10, 32, 46, 0.92);
-  border: 1px solid rgba(79, 232, 255, 0.36);
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-.ark-stat-label {
-  font-size: 10.5px;
-  font-weight: 900;
-  letter-spacing: 1.1px;
-  text-transform: uppercase;
-  color: #88d8ed;
-}
-.ark-stat-val {
-  font-size: 22px;
-  font-weight: 900;
-  color: #ffffff;
-  font-variant-numeric: tabular-nums;
-}
-.ark-stat-val.score {
-  color: #fde047;
-}
-`;
 
 export function formatHeadingCardinal(yawRad: number): string {
   const safe = Number.isFinite(yawRad) ? yawRad : 0;
@@ -2325,13 +311,6 @@ export function computeRelativeBearingDeg(
 export function computeDistanceMeters(x1: number, z1: number, x2: number, z2: number): number {
   const dist = Math.hypot(x2 - x1, z2 - z1);
   return Number.isFinite(dist) ? Math.round(dist) : 0;
-}
-
-function clamp01(value: number): number {
-  if (!Number.isFinite(value)) {
-    return 0;
-  }
-  return Math.max(0, Math.min(1, value));
 }
 
 function bearingToCompassPercent(bearingDeg: number): number {
@@ -2396,111 +375,8 @@ export function resolveCompassMarkerPositions(
   return out;
 }
 
-function worldToMapCoord(
-  worldX: number,
-  worldZ: number,
-): { readonly mx: number; readonly my: number } {
-  const span = ISLAND_MAP_BOUNDS.max - ISLAND_MAP_BOUNDS.min;
-  const nx = clamp01((worldX - ISLAND_MAP_BOUNDS.min) / span);
-  // North (+Z) is top of the map (my = 0)
-  const ny = clamp01((ISLAND_MAP_BOUNDS.max - worldZ) / span);
-  return {
-    mx: Math.round((12 + nx * (MAP_SIZE - 24)) * 10) / 10,
-    my: Math.round((12 + ny * (MAP_SIZE - 24)) * 10) / 10,
-  };
-}
-
-function buildCoastlinePoints(): string {
-  const pts: string[] = [];
-  const segments = 48;
-  for (let i = 0; i < segments; i += 1) {
-    const angle = (i / segments) * Math.PI * 2;
-    const ux = Math.cos(angle);
-    const uz = Math.sin(angle);
-    const r = sampleCoastRadius(ux, uz);
-    const { mx, my } = worldToMapCoord(ux * r, uz * r);
-    pts.push(`${String(mx)},${String(my)}`);
-  }
-  return pts.join(" ");
-}
-
-function buildRiverPoints(): string {
-  const pts: string[] = [];
-  for (let x = -74; x <= 74; x += 8) {
-    const z = sampleRiverCenterZ(x);
-    const { mx, my } = worldToMapCoord(x, z);
-    pts.push(`${String(mx)},${String(my)}`);
-  }
-  return pts.join(" ");
-}
-
-const CACHED_COASTLINE_POINTS = buildCoastlinePoints();
-const CACHED_RIVER_POINTS = buildRiverPoints();
-
-function createKeycap(doc: Document, label: string, inline = false): HTMLSpanElement {
-  const el = doc.createElement("span");
-  el.className = inline ? "ark-keycap inline" : "ark-keycap";
-  el.textContent = label;
-  return el;
-}
-
-type SvgTagName = "svg" | "path" | "polygon" | "polyline" | "circle" | "rect" | "line" | "g";
-
-function createSvgElement(doc: Document, tag: SvgTagName): Element {
-  if (typeof doc.createElementNS === "function") {
-    return doc.createElementNS(SVG_NS, tag);
-  }
-  return doc.createElement("span");
-}
-
-function buildIconSvg(
-  doc: Document,
-  pathData: string,
-  fillHex: string,
-  sizePx: number,
-  strokeOnly = false,
-): Element {
-  const svg = createSvgElement(doc, "svg");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("width", String(sizePx));
-  svg.setAttribute("height", String(sizePx));
-
-  const path = createSvgElement(doc, "path");
-  path.setAttribute("d", pathData);
-  const useStroke =
-    strokeOnly ||
-    pathData.includes("M7.5 4.5") ||
-    pathData.includes("M8 6.5") ||
-    pathData.includes("M8.8 12.6");
-  if (useStroke) {
-    path.setAttribute("fill", "none");
-    path.setAttribute("stroke", fillHex);
-    path.setAttribute("stroke-width", "2");
-    path.setAttribute("stroke-linecap", "round");
-    path.setAttribute("stroke-linejoin", "round");
-  } else {
-    path.setAttribute("fill", fillHex);
-  }
-  svg.appendChild(path);
-  return svg;
-}
-
-function appendHintToken(
-  doc: Document,
-  parent: HTMLElement,
-  useXbox: boolean,
-  glyph: XboxGlyphId,
-  kbKey: string,
-  sizePx = 18,
-): void {
-  if (useXbox) {
-    parent.appendChild(createXboxGlyphElement(doc, glyph, { sizePx, inline: true }));
-  } else {
-    parent.appendChild(createKeycap(doc, kbKey, true));
-  }
-}
-
 interface VitalCellRefs {
+  readonly row: HTMLDivElement;
   readonly cell: HTMLDivElement;
   readonly fill: HTMLDivElement;
   readonly num: HTMLSpanElement;
@@ -2511,11 +387,14 @@ interface HotbarSlotRefs {
   readonly count: HTMLSpanElement;
   readonly iconWrap: HTMLDivElement;
   readonly label: HTMLSpanElement;
+  readonly durabilityFill: HTMLSpanElement;
   lastToolId: ToolTierId | null;
   lastLabel: string;
   lastUnlocked: boolean | null;
   lastCount: number | null;
   lastActive: boolean | null;
+  lastDurabilityPct: number;
+  lastDurabilityClass: string;
 }
 
 interface MilestoneRowRefs {
@@ -2533,6 +412,20 @@ interface HarvestFeedRowRefs {
   lastAlphaBucket: number;
 }
 
+interface PooledDamageNumberSlot {
+  readonly el: HTMLDivElement;
+  active: boolean;
+  remaining: number;
+  startX: number;
+  startY: number;
+  torpor: boolean;
+}
+
+interface WhistleSectorRefs {
+  readonly btn: HTMLButtonElement;
+  readonly spec: WhistleWheelSectorSpec;
+}
+
 /**
  * 10-foot Xbox TV & PC holographic Implant HUD for ARK: Survival Evolved (`ark-survival`).
  * Uses strict dirty-checking caches for zero per-frame DOM churn and zero `backdrop-filter`.
@@ -2542,10 +435,12 @@ export class ArkHud {
   private readonly styleEl: HTMLStyleElement | null;
   private readonly root: HTMLDivElement | null;
 
-  // Vignettes
+  // Vignettes (5 edge effects)
   private readonly hurtVignetteEl: HTMLDivElement | null = null;
   private readonly coldVignetteEl: HTMLDivElement | null = null;
   private readonly venomVignetteEl: HTMLDivElement | null = null;
+  private readonly underwaterVignetteEl: HTMLDivElement | null = null;
+  private readonly heatVignetteEl: HTMLDivElement | null = null;
 
   // Live Playing HUD
   private readonly playingHudEl: HTMLDivElement | null = null;
@@ -2556,12 +451,13 @@ export class ArkHud {
   private readonly weatherChipEl: HTMLSpanElement | null = null;
   private readonly waterskinChipEl: HTMLSpanElement | null = null;
   private readonly cameraChipEl: HTMLSpanElement | null = null;
+  private readonly xpBoostChipEl: HTMLSpanElement | null = null;
   private readonly milestoneRows: MilestoneRowRefs[] = [];
   private readonly packChipEl: HTMLSpanElement | null = null;
   private readonly armorChipEl: HTMLSpanElement | null = null;
   private readonly harvestFeedRows: HarvestFeedRowRefs[] = [];
 
-  // Compass & Boss Bar
+  // Compass, Boss Bar, Explorer Note Dossier & Toast
   private readonly compassHeadingEl: HTMLSpanElement | null = null;
   private readonly compassObeliskEl: HTMLSpanElement | null = null;
   private readonly compassBeaconEl: HTMLSpanElement | null = null;
@@ -2571,8 +467,10 @@ export class ArkHud {
   private readonly bossNameEl: HTMLSpanElement | null = null;
   private readonly bossHpTextEl: HTMLSpanElement | null = null;
   private readonly bossHpFillEl: HTMLDivElement | null = null;
-
-  // Toast
+  private readonly noteBannerEl: HTMLDivElement | null = null;
+  private readonly noteKickerEl: HTMLSpanElement | null = null;
+  private readonly noteTitleEl: HTMLDivElement | null = null;
+  private readonly noteExcerptEl: HTMLDivElement | null = null;
   private readonly toastEl: HTMLDivElement | null = null;
 
   // Dino Scan Bracket
@@ -2582,6 +480,8 @@ export class ArkHud {
   private readonly scanDietEl: HTMLSpanElement | null = null;
   private readonly scanStanceChipEl: HTMLSpanElement | null = null;
   private readonly scanBolaChipEl: HTMLSpanElement | null = null;
+  private readonly scanBleedChipEl: HTMLSpanElement | null = null;
+  private readonly scanPassiveChipEl: HTMLSpanElement | null = null;
   private readonly scanHpTextEl: HTMLSpanElement | null = null;
   private readonly scanHpFillEl: HTMLDivElement | null = null;
   private readonly scanTorporRowEl: HTMLDivElement | null = null;
@@ -2594,26 +494,51 @@ export class ArkHud {
   // Mount Vitals
   private readonly mountCardEl: HTMLDivElement | null = null;
   private readonly mountNameEl: HTMLSpanElement | null = null;
+  private readonly mountModeBadgeEl: HTMLSpanElement | null = null;
   private readonly mountHpTextEl: HTMLSpanElement | null = null;
   private readonly mountHpFillEl: HTMLDivElement | null = null;
   private readonly mountStamTextEl: HTMLSpanElement | null = null;
   private readonly mountStamFillEl: HTMLDivElement | null = null;
   private readonly mountHintsEl: HTMLDivElement | null = null;
 
-  // Center Crosshair & Prompt
+  // Center Crosshair, ADS Tension Brackets, Hitmarker, Pooled Damage Numbers & Prompt
   private readonly crosshairEl: HTMLDivElement | null = null;
+  private readonly adsBracketsEl: HTMLDivElement | null = null;
+  private readonly adsLeftBracketEl: HTMLSpanElement | null = null;
+  private readonly adsRightBracketEl: HTMLSpanElement | null = null;
+  private readonly hitmarkerEl: HTMLDivElement | null = null;
+  private readonly hitmarkerPathEl: Element | null = null;
+  private readonly damageNumberPool: PooledDamageNumberSlot[] = [];
+  private damagePoolCursor = 0;
+  private hitmarkerRemaining = 0;
+  private hitmarkerTorpor = false;
   private readonly promptEl: HTMLDivElement | null = null;
   private readonly promptTitleEl: HTMLDivElement | null = null;
   private readonly promptPrimaryEl: HTMLDivElement | null = null;
   private readonly promptSecondaryEl: HTMLDivElement | null = null;
 
-  // Bottom-Left Status Badges & Bottom-Right Vitals Stack
+  // Bottom-Left Status Badges & Bottom-Right Player Torpor + Vitals Stack
   private readonly statusBadges = new Map<StatusIconKey, HTMLDivElement>();
+  private readonly playerTorporEl: HTMLDivElement | null = null;
+  private readonly playerTorporLabelEl: HTMLSpanElement | null = null;
+  private readonly playerTorporValEl: HTMLSpanElement | null = null;
+  private readonly playerTorporFillEl: HTMLDivElement | null = null;
   private readonly vitalCells = new Map<VitalKey, VitalCellRefs>();
 
   // Hotbar
   private readonly hotbarSlots: HotbarSlotRefs[] = [];
   private readonly hotbarHintsEl: HTMLDivElement | null = null;
+
+  // Whistle Radial Wheel Overlay
+  private readonly whistleOverlayEl: HTMLDivElement | null = null;
+  private readonly whistleSectorRefs: WhistleSectorRefs[] = [];
+  private readonly whistleCenterActiveEl: HTMLSpanElement | null = null;
+  private readonly whistleHintsEl: HTMLDivElement | null = null;
+  private whistleWheelOverrideOpen = false;
+  private whistleWheelOverrideIndex: number | null = null;
+  private lastWhistleOpen = false;
+  private lastWhistleSectorIdx = -1;
+  private lastWhistleHintsXbox: boolean | null = null;
 
   // Title Overlay
   private readonly titleOverlayEl: HTMLDivElement | null = null;
@@ -2632,9 +557,11 @@ export class ArkHud {
   private readonly implantStatBarEl: HTMLDivElement | null = null;
   private readonly implantStatBtns: HTMLButtonElement[] = [];
   private implantStatFocusIndex: number | null = 0;
+  private containerFocus: ContainerFocusState = { column: "player", index: 0 };
   private readonly implantPouchEl: HTMLDivElement | null = null;
   private readonly implantBodyEl: HTMLDivElement | null = null;
   private readonly implantFooterEl: HTMLDivElement | null = null;
+  private lastImplantTab: ImplantTab | null = null;
 
   // Pause Overlay
   private readonly pauseOverlayEl: HTMLDivElement | null = null;
@@ -2663,13 +590,15 @@ export class ArkHud {
   private readonly ascendNewBtn: HTMLButtonElement | null = null;
   private readonly ascendLauncherBtn: HTMLButtonElement | null = null;
 
-  // Dirty-check caches for zero per-frame DOM churn and zero hot-path allocations
+  // Dirty-check caches for zero per-frame DOM churn
   private lastInputMode: InputMode | null = null;
   private lastMode: ArkSnapshot["mode"] | null = null;
   private lastOverlay: ArkSnapshot["activeOverlay"] | null = null;
   private lastVigHurtBucket = -1;
   private lastVigCold: boolean | null = null;
   private lastVigVenom: boolean | null = null;
+  private lastVigUnderwater: boolean | null = null;
+  private lastVigHeat: boolean | null = null;
   private lastEnvDay = -1;
   private lastEnvMins = -1;
   private lastEnvBiome: ArkSnapshot["biome"] | null = null;
@@ -2680,13 +609,14 @@ export class ArkHud {
   private lastHasWaterskin: boolean | null = null;
   private lastWaterskinCharges = -1;
   private lastCameraView: ArkSnapshot["player"]["cameraView"] | null = null;
+  private lastXpBoostSec = -1;
   private lastMsSurvived: boolean | null = null;
   private lastMsMastered: boolean | null = null;
   private lastMsArtifacts = -1;
   private lastMsArtifactsReq = -1;
   private lastMsTamedCount = -1;
   private lastMsWhistle: ArkSnapshot["whistleMode"] | null = null;
-  private lastMsHasArmor: boolean | null = null;
+  private lastMsArmorTier = -1;
   private lastCompassYawDeg = -1;
   private lastCompassCardinal = "";
   private lastCompassObRawPct = -1;
@@ -2709,9 +639,12 @@ export class ArkHud {
   private lastBossName = "";
   private lastBossHpInt = -1;
   private lastBossMaxHpInt = -1;
+  private lastNoteBannerId: string | null = null;
+  private lastNoteBannerBossOffset: boolean | null = null;
   private lastToastText: string | null = null;
   private lastToastTone: string | null = null;
   private lastToastBossOffset: boolean | null = null;
+  private lastToastNoteOffset: boolean | null = null;
   private lastScanVisible = false;
   private lastScanMountOffset: boolean | null = null;
   private lastScanId: string | null = null;
@@ -2722,6 +655,9 @@ export class ArkHud {
   private lastScanBoss: boolean | null = null;
   private lastScanStance: DinoStance | null = null;
   private lastScanBolaSec = -1;
+  private lastScanBleedSec = -1;
+  private lastScanPassive: boolean | null = null;
+  private lastScanPlateMode: StegoPlateMode | null = null;
   private lastScanHpInt = -1;
   private lastScanMaxHpInt = -1;
   private lastScanTorporInt = -1;
@@ -2738,6 +674,7 @@ export class ArkHud {
   private lastMountMaxHpInt = -1;
   private lastMountStamInt = -1;
   private lastMountMaxStamInt = -1;
+  private lastMountModeLabel = "";
   private lastMountHintsSpecies: DinoSpeciesId | null = null;
   private lastMountHintsXbox: boolean | null = null;
   private lastVitalHp = -1;
@@ -2748,6 +685,9 @@ export class ArkHud {
   private lastVitalMaxFood = -1;
   private lastVitalWater = -1;
   private lastVitalMaxWater = -1;
+  private lastVitalOxygenVisible: boolean | null = null;
+  private lastVitalOxygen = -1;
+  private lastVitalMaxOxygen = -1;
   private lastVitalWeight = -1;
   private lastVitalMaxWeight = -1;
   private lastVitalEncumbered: boolean | null = null;
@@ -2755,13 +695,21 @@ export class ArkHud {
   private lastVitalLevel = -1;
   private lastVitalXpPct = -1;
   private lastVitalStatPoints = -1;
+  private lastPlayerTorporVisible: boolean | null = null;
+  private lastPlayerTorporInt = -1;
+  private lastPlayerTorporMax = -1;
+  private lastPlayerUnconscious: boolean | null = null;
   private lastStatusCold: boolean | null = null;
   private lastStatusHot: boolean | null = null;
   private lastStatusInjured: boolean | null = null;
   private lastStatusEncumbered: boolean | null = null;
   private lastStatusFire: boolean | null = null;
   private lastStatusSheltered: boolean | null = null;
+  private lastStatusHome: boolean | null = null;
+  private lastStatusXpBoost: boolean | null = null;
+  private lastStatusCrouch: boolean | null = null;
   private lastStatusVenom: boolean | null = null;
+  private lastAdsDrawBucket = 0;
   private lastPromptKind: ArkSnapshot["prompt"]["kind"] | null = null;
   private lastPromptTitle = "";
   private lastPromptPrimary = "";
@@ -2817,24 +765,19 @@ export class ArkHud {
     container.appendChild(root);
     this.root = root;
 
-    // Vignettes
-    const hurtVig = doc.createElement("div");
-    hurtVig.className = "ark-vignette hurt";
-    hurtVig.dataset["hudField"] = "hurt-vignette";
-    root.appendChild(hurtVig);
-    this.hurtVignetteEl = hurtVig;
-
-    const coldVig = doc.createElement("div");
-    coldVig.className = "ark-vignette cold";
-    coldVig.dataset["hudField"] = "cold-vignette";
-    root.appendChild(coldVig);
-    this.coldVignetteEl = coldVig;
-
-    const venomVig = doc.createElement("div");
-    venomVig.className = "ark-vignette venom";
-    venomVig.dataset["hudField"] = "venom-vignette";
-    root.appendChild(venomVig);
-    this.venomVignetteEl = venomVig;
+    // 5 Full-Screen Edge Vignettes
+    const makeVignette = (kind: string, field: string): HTMLDivElement => {
+      const el = doc.createElement("div");
+      el.className = `ark-vignette ${kind}`;
+      el.dataset["hudField"] = field;
+      root.appendChild(el);
+      return el;
+    };
+    this.hurtVignetteEl = makeVignette("hurt", "hurt-vignette");
+    this.coldVignetteEl = makeVignette("cold", "cold-vignette");
+    this.venomVignetteEl = makeVignette("venom", "venom-vignette");
+    this.underwaterVignetteEl = makeVignette("underwater", "underwater-vignette");
+    this.heatVignetteEl = makeVignette("heat", "heat-vignette");
 
     // Live Playing HUD
     const playing = this.buildPlayingHud(doc);
@@ -2847,6 +790,7 @@ export class ArkHud {
     this.weatherChipEl = playing.weatherChip;
     this.waterskinChipEl = playing.waterskinChip;
     this.cameraChipEl = playing.cameraChip;
+    this.xpBoostChipEl = playing.xpBoostChip;
     this.packChipEl = playing.packChip;
     this.armorChipEl = playing.armorChip;
     this.compassHeadingEl = playing.compassHeading;
@@ -2858,6 +802,10 @@ export class ArkHud {
     this.bossNameEl = playing.bossName;
     this.bossHpTextEl = playing.bossHpText;
     this.bossHpFillEl = playing.bossHpFill;
+    this.noteBannerEl = playing.noteBanner;
+    this.noteKickerEl = playing.noteKicker;
+    this.noteTitleEl = playing.noteTitle;
+    this.noteExcerptEl = playing.noteExcerpt;
     this.toastEl = playing.toast;
     this.dinoScanEl = playing.dinoScan;
     this.scanNameEl = playing.scanName;
@@ -2865,6 +813,8 @@ export class ArkHud {
     this.scanDietEl = playing.scanDiet;
     this.scanStanceChipEl = playing.scanStanceChip;
     this.scanBolaChipEl = playing.scanBolaChip;
+    this.scanBleedChipEl = playing.scanBleedChip;
+    this.scanPassiveChipEl = playing.scanPassiveChip;
     this.scanHpTextEl = playing.scanHpText;
     this.scanHpFillEl = playing.scanHpFill;
     this.scanTorporRowEl = playing.scanTorporRow;
@@ -2875,19 +825,36 @@ export class ArkHud {
     this.scanTameFillEl = playing.scanTameFill;
     this.mountCardEl = playing.mountCard;
     this.mountNameEl = playing.mountName;
+    this.mountModeBadgeEl = playing.mountModeBadge;
     this.mountHpTextEl = playing.mountHpText;
     this.mountHpFillEl = playing.mountHpFill;
     this.mountStamTextEl = playing.mountStamText;
     this.mountStamFillEl = playing.mountStamFill;
     this.mountHintsEl = playing.mountHints;
     this.crosshairEl = playing.crosshair;
+    this.adsBracketsEl = playing.adsBrackets;
+    this.adsLeftBracketEl = playing.adsLeftBracket;
+    this.adsRightBracketEl = playing.adsRightBracket;
+    this.hitmarkerEl = playing.hitmarker;
+    this.hitmarkerPathEl = playing.hitmarkerPath;
     this.promptEl = playing.prompt;
     this.promptTitleEl = playing.promptTitle;
     this.promptPrimaryEl = playing.promptPrimary;
     this.promptSecondaryEl = playing.promptSecondary;
+    this.playerTorporEl = playing.playerTorpor;
+    this.playerTorporLabelEl = playing.playerTorporLabel;
+    this.playerTorporValEl = playing.playerTorporVal;
+    this.playerTorporFillEl = playing.playerTorporFill;
     this.hotbarHintsEl = playing.hotbarHints;
 
-    // Overlays
+    // Whistle Radial Wheel Overlay
+    const whistleLayer = this.buildWhistleOverlay(doc);
+    root.appendChild(whistleLayer.overlay);
+    this.whistleOverlayEl = whistleLayer.overlay;
+    this.whistleCenterActiveEl = whistleLayer.centerActive;
+    this.whistleHintsEl = whistleLayer.hints;
+
+    // Modal Overlays
     const titleLayer = this.buildTitleOverlay(doc);
     root.appendChild(titleLayer.overlay);
     this.titleOverlayEl = titleLayer.overlay;
@@ -2949,6 +916,7 @@ export class ArkHud {
     readonly weatherChip: HTMLSpanElement;
     readonly waterskinChip: HTMLSpanElement;
     readonly cameraChip: HTMLSpanElement;
+    readonly xpBoostChip: HTMLSpanElement;
     readonly packChip: HTMLSpanElement;
     readonly armorChip: HTMLSpanElement;
     readonly compassHeading: HTMLSpanElement;
@@ -2960,6 +928,10 @@ export class ArkHud {
     readonly bossName: HTMLSpanElement;
     readonly bossHpText: HTMLSpanElement;
     readonly bossHpFill: HTMLDivElement;
+    readonly noteBanner: HTMLDivElement;
+    readonly noteKicker: HTMLSpanElement;
+    readonly noteTitle: HTMLDivElement;
+    readonly noteExcerpt: HTMLDivElement;
     readonly toast: HTMLDivElement;
     readonly dinoScan: HTMLDivElement;
     readonly scanName: HTMLSpanElement;
@@ -2967,6 +939,8 @@ export class ArkHud {
     readonly scanDiet: HTMLSpanElement;
     readonly scanStanceChip: HTMLSpanElement;
     readonly scanBolaChip: HTMLSpanElement;
+    readonly scanBleedChip: HTMLSpanElement;
+    readonly scanPassiveChip: HTMLSpanElement;
     readonly scanHpText: HTMLSpanElement;
     readonly scanHpFill: HTMLDivElement;
     readonly scanTorporRow: HTMLDivElement;
@@ -2977,16 +951,26 @@ export class ArkHud {
     readonly scanTameFill: HTMLDivElement;
     readonly mountCard: HTMLDivElement;
     readonly mountName: HTMLSpanElement;
+    readonly mountModeBadge: HTMLSpanElement;
     readonly mountHpText: HTMLSpanElement;
     readonly mountHpFill: HTMLDivElement;
     readonly mountStamText: HTMLSpanElement;
     readonly mountStamFill: HTMLDivElement;
     readonly mountHints: HTMLDivElement;
     readonly crosshair: HTMLDivElement;
+    readonly adsBrackets: HTMLDivElement;
+    readonly adsLeftBracket: HTMLSpanElement;
+    readonly adsRightBracket: HTMLSpanElement;
+    readonly hitmarker: HTMLDivElement;
+    readonly hitmarkerPath: Element;
     readonly prompt: HTMLDivElement;
     readonly promptTitle: HTMLDivElement;
     readonly promptPrimary: HTMLDivElement;
     readonly promptSecondary: HTMLDivElement;
+    readonly playerTorpor: HTMLDivElement;
+    readonly playerTorporLabel: HTMLSpanElement;
+    readonly playerTorporVal: HTMLSpanElement;
+    readonly playerTorporFill: HTMLDivElement;
     readonly hotbarHints: HTMLDivElement;
   } {
     const layer = doc.createElement("div");
@@ -3041,9 +1025,14 @@ export class ArkHud {
     cameraChip.dataset["hudField"] = "camera-chip";
     cameraChip.textContent = "3RD PERSON";
     cameraChip.style.display = "none";
+    const xpBoostChip = doc.createElement("span");
+    xpBoostChip.className = "ark-mini-chip xp-boost";
+    xpBoostChip.dataset["hudField"] = "xp-boost-chip";
+    xpBoostChip.style.display = "none";
     envChips.appendChild(weatherChip);
     envChips.appendChild(waterskinChip);
     envChips.appendChild(cameraChip);
+    envChips.appendChild(xpBoostChip);
 
     envCard.appendChild(envTop);
     envCard.appendChild(envBot);
@@ -3087,6 +1076,7 @@ export class ArkHud {
     packChip.style.display = "none";
     const armorChip = doc.createElement("span");
     armorChip.className = "ark-mini-chip armor";
+    armorChip.dataset["hudField"] = "armor-chip";
     armorChip.textContent = "HIDE ARMOR -35%";
     armorChip.style.display = "none";
     packRow.appendChild(packChip);
@@ -3182,13 +1172,36 @@ export class ArkHud {
     bossBar.appendChild(bossTrack);
     layer.appendChild(bossBar);
 
+    // Explorer Note Dossier Banner
+    const noteBanner = doc.createElement("div");
+    noteBanner.className = "ark-note-banner";
+    noteBanner.dataset["hudField"] = "note-banner";
+    const noteHead = doc.createElement("div");
+    noteHead.className = "ark-note-head";
+    const noteKicker = doc.createElement("span");
+    noteKicker.className = "ark-note-kicker";
+    noteKicker.textContent = "EXPLORER NOTE DISCOVERED";
+    const noteXpPill = doc.createElement("span");
+    noteXpPill.className = "ark-note-xp-pill";
+    noteXpPill.textContent = "2× XP BOOST · 180s";
+    noteHead.appendChild(noteKicker);
+    noteHead.appendChild(noteXpPill);
+    const noteTitle = doc.createElement("div");
+    noteTitle.className = "ark-note-title";
+    const noteExcerpt = doc.createElement("div");
+    noteExcerpt.className = "ark-note-excerpt";
+    noteBanner.appendChild(noteHead);
+    noteBanner.appendChild(noteTitle);
+    noteBanner.appendChild(noteExcerpt);
+    layer.appendChild(noteBanner);
+
     // Toast Notification
     const toast = doc.createElement("div");
     toast.className = "ark-toast";
     toast.dataset["hudField"] = "toast";
     layer.appendChild(toast);
 
-    // Compact Right-Side Dino Scan Bracket (Never Obstructs Center Obelisk Spire)
+    // Compact Right-Side Dino Scan Bracket
     const dinoScan = doc.createElement("div");
     dinoScan.className = "ark-panel ark-dino-scan";
     dinoScan.dataset["hudField"] = "dino-scan";
@@ -3218,8 +1231,17 @@ export class ArkHud {
     const scanBolaChip = doc.createElement("span");
     scanBolaChip.className = "ark-scan-chip bola";
     scanBolaChip.dataset["scanField"] = "bola";
+    const scanBleedChip = doc.createElement("span");
+    scanBleedChip.className = "ark-scan-chip bleed";
+    scanBleedChip.dataset["scanField"] = "bleed";
+    const scanPassiveChip = doc.createElement("span");
+    scanPassiveChip.className = "ark-scan-chip passive";
+    scanPassiveChip.dataset["scanField"] = "passive";
+    scanPassiveChip.textContent = "PASSIVE TAME";
     scanExtra.appendChild(scanStanceChip);
     scanExtra.appendChild(scanBolaChip);
+    scanExtra.appendChild(scanBleedChip);
+    scanExtra.appendChild(scanPassiveChip);
     scanSub.appendChild(scanDiet);
     scanSub.appendChild(scanExtra);
     dinoScan.appendChild(scanSub);
@@ -3247,25 +1269,87 @@ export class ArkHud {
     mountHead.appendChild(mountKicker);
     mountHead.appendChild(mountName);
 
+    const mountModeBadge = doc.createElement("span");
+    mountModeBadge.className = "ark-mount-mode-badge";
+    mountModeBadge.dataset["mountField"] = "mode-badge";
+
     const mountHpBar = this.createBarRow(doc, "MOUNT HP", "hp");
     const mountStamBar = this.createBarRow(doc, "STAMINA", "stamina");
     const mountHints = doc.createElement("div");
     mountHints.className = "ark-mount-hints";
 
     mountCard.appendChild(mountHead);
+    mountCard.appendChild(mountModeBadge);
     mountCard.appendChild(mountHpBar.row);
     mountCard.appendChild(mountStamBar.row);
     mountCard.appendChild(mountHints);
     layer.appendChild(mountCard);
 
-    // Center Crosshair
+    // Center Crosshair + ADS Bow/Crossbow Tension Brackets
     const crosshair = doc.createElement("div");
     crosshair.className = "ark-crosshair";
     crosshair.dataset["hudField"] = "crosshair";
     const dot = doc.createElement("div");
     dot.className = "ark-crosshair-dot";
+    const adsBrackets = doc.createElement("div");
+    adsBrackets.className = "ark-ads-brackets";
+    adsBrackets.dataset["hudField"] = "ads-brackets";
+    const adsLeftBracket = doc.createElement("span");
+    adsLeftBracket.className = "ark-ads-bracket left";
+    const adsRightBracket = doc.createElement("span");
+    adsRightBracket.className = "ark-ads-bracket right";
+    adsBrackets.appendChild(adsLeftBracket);
+    adsBrackets.appendChild(adsRightBracket);
     crosshair.appendChild(dot);
+    crosshair.appendChild(adsBrackets);
     layer.appendChild(crosshair);
+
+    // Center High-Contrast Crimson / Violet × Hitmarker
+    const hitmarker = doc.createElement("div");
+    hitmarker.className = "ark-hitmarker";
+    hitmarker.dataset["hudField"] = "hitmarker";
+    hitmarker.dataset["hitmarkerMode"] = "damage";
+    const hmSvg = createSvgElement(doc, "svg");
+    hmSvg.setAttribute("viewBox", "0 0 24 24");
+    hmSvg.setAttribute("width", "32");
+    hmSvg.setAttribute("height", "32");
+    const hitmarkerOutline = createSvgElement(doc, "path");
+    hitmarkerOutline.setAttribute("d", HITMARKER_PATH);
+    hitmarkerOutline.setAttribute("fill", "none");
+    hitmarkerOutline.setAttribute("stroke", "#040d14");
+    hitmarkerOutline.setAttribute("stroke-width", "5.2");
+    hitmarkerOutline.setAttribute("stroke-opacity", "0.92");
+    hitmarkerOutline.setAttribute("stroke-linecap", "round");
+    const hitmarkerPath = createSvgElement(doc, "path");
+    hitmarkerPath.setAttribute("d", HITMARKER_PATH);
+    hitmarkerPath.setAttribute("fill", "none");
+    hitmarkerPath.setAttribute("stroke", "#ff2e2e");
+    hitmarkerPath.setAttribute("stroke-width", "3.0");
+    hitmarkerPath.setAttribute("stroke-linecap", "round");
+    hmSvg.appendChild(hitmarkerOutline);
+    hmSvg.appendChild(hitmarkerPath);
+    hitmarker.appendChild(hmSvg);
+    layer.appendChild(hitmarker);
+
+    // Pre-allocated 6-Slot Pooled Floating Damage / Torpor Number Layer (Zero runtime createElement)
+    const dmgLayer = doc.createElement("div");
+    dmgLayer.className = "ark-dmg-layer";
+    dmgLayer.dataset["hudField"] = "damage-numbers";
+    for (let i = 0; i < DAMAGE_NUMBER_POOL_SIZE; i += 1) {
+      const el = doc.createElement("div");
+      el.className = "ark-dmg-num";
+      el.dataset["damageSlot"] = String(i);
+      dmgLayer.appendChild(el);
+      this.damageNumberPool.push({
+        el,
+        active: false,
+        remaining: 0,
+        startX: LOGICAL_W * 0.5,
+        startY: LOGICAL_H * 0.45,
+        torpor: false,
+      });
+    }
+    layer.appendChild(dmgLayer);
 
     // Context Interact Prompt
     const prompt = doc.createElement("div");
@@ -3282,25 +1366,16 @@ export class ArkHud {
     prompt.appendChild(promptSecondary);
     layer.appendChild(prompt);
 
-    // Bottom-Left Canonical Status Effects Strip
+    // Bottom-Left Canonical Status Effects Strip (10 badges incl. Home, 2x XP & Crouch)
     const statusStrip = doc.createElement("div");
     statusStrip.className = "ark-status-strip";
     statusStrip.dataset["hudField"] = "status-alerts";
-    const statusOrder: readonly StatusIconKey[] = [
-      "cold",
-      "hot",
-      "injured",
-      "encumbered",
-      "venom",
-      "fire",
-      "shelter",
-    ];
-    for (const key of statusOrder) {
+    for (const key of STATUS_ORDER) {
       const spec = STATUS_ICON_SPECS[key];
       const badge = doc.createElement("div");
       badge.className = `ark-status-badge ${key}`;
       badge.dataset["statusIcon"] = key;
-      badge.appendChild(buildIconSvg(doc, spec.path, spec.color, 22, Boolean(spec.stroke)));
+      badge.appendChild(buildIconSvg(doc, spec.path, spec.color, 21, Boolean(spec.stroke)));
       const lbl = doc.createElement("span");
       lbl.className = "ark-status-label";
       lbl.textContent = spec.label;
@@ -3310,9 +1385,29 @@ export class ArkHud {
     }
     layer.appendChild(statusStrip);
 
-    // Bottom-Right Canonical ARK Vertical 6-Icon Vitals Stack
+    // Bottom-Right: Conditional Player Torpor Alert + Vertical 7-Icon Vitals Stack (with Conditional Oxygen)
     const vitalsDock = doc.createElement("div");
     vitalsDock.className = "ark-vitals-dock";
+
+    const playerTorpor = doc.createElement("div");
+    playerTorpor.className = "ark-player-torpor";
+    playerTorpor.dataset["hudField"] = "player-torpor";
+    const torporHead = doc.createElement("div");
+    torporHead.className = "ark-torpor-head";
+    const playerTorporLabel = doc.createElement("span");
+    playerTorporLabel.textContent = "TORPOR";
+    const playerTorporVal = doc.createElement("span");
+    playerTorporVal.textContent = "0 / 100";
+    torporHead.appendChild(playerTorporLabel);
+    torporHead.appendChild(playerTorporVal);
+    const torporTrack = doc.createElement("div");
+    torporTrack.className = "ark-bar-track";
+    const playerTorporFill = doc.createElement("div");
+    playerTorporFill.className = "ark-bar-fill torpor";
+    torporTrack.appendChild(playerTorporFill);
+    playerTorpor.appendChild(torporHead);
+    playerTorpor.appendChild(torporTrack);
+    vitalsDock.appendChild(playerTorpor);
 
     const vitalsStack = doc.createElement("div");
     vitalsStack.className = "ark-vitals-stack";
@@ -3320,12 +1415,13 @@ export class ArkHud {
 
     for (const key of VITAL_ORDER) {
       const row = doc.createElement("div");
-      row.className = "ark-vital-row";
+      row.className = key === "oxygen" ? "ark-vital-row conditional" : "ark-vital-row";
       row.dataset["vital"] = key;
 
       const num = doc.createElement("span");
       num.className = "ark-vital-num";
-      num.textContent = key === "xp" ? "LV 1" : key === "weight" ? "0/180" : "100";
+      num.textContent =
+        key === "xp" ? "LV 1" : key === "weight" ? "0/180" : key === "oxygen" ? "100 O₂" : "100";
 
       const cell = doc.createElement("div");
       cell.className = "ark-vital-cell";
@@ -3342,13 +1438,13 @@ export class ArkHud {
       row.appendChild(num);
       row.appendChild(cell);
       vitalsStack.appendChild(row);
-      this.vitalCells.set(key, { cell, fill, num });
+      this.vitalCells.set(key, { row, cell, fill, num });
     }
 
     vitalsDock.appendChild(vitalsStack);
     layer.appendChild(vitalsDock);
 
-    // Bottom-Center 7-Slot Hotbar (Slots 1–7 including Bola)
+    // Bottom-Center 7-Slot Hotbar with 3px Durability/Fuel Progress Strips
     const hotbarDock = doc.createElement("div");
     hotbarDock.className = "ark-hotbar-dock";
 
@@ -3377,14 +1473,18 @@ export class ArkHud {
       const labelEl = doc.createElement("span");
       labelEl.className = "ark-slot-label";
 
-      const barEl = doc.createElement("span");
-      barEl.className = "ark-slot-bar";
+      const barTrack = doc.createElement("span");
+      barTrack.className = "ark-slot-bar";
+      const durabilityFill = doc.createElement("span");
+      durabilityFill.className = "ark-slot-bar-fill ok";
+      durabilityFill.dataset["slotDurability"] = "true";
+      barTrack.appendChild(durabilityFill);
 
       slotBtn.appendChild(idxEl);
       slotBtn.appendChild(countEl);
       slotBtn.appendChild(iconWrap);
       slotBtn.appendChild(labelEl);
-      slotBtn.appendChild(barEl);
+      slotBtn.appendChild(barTrack);
 
       const slotIndex = i;
       slotBtn.addEventListener("click", (e) => {
@@ -3398,11 +1498,14 @@ export class ArkHud {
         count: countEl,
         iconWrap,
         label: labelEl,
+        durabilityFill,
         lastToolId: null,
         lastLabel: "",
         lastUnlocked: null,
         lastCount: null,
         lastActive: null,
+        lastDurabilityPct: -1,
+        lastDurabilityClass: "",
       });
     }
 
@@ -3421,6 +1524,7 @@ export class ArkHud {
       weatherChip,
       waterskinChip,
       cameraChip,
+      xpBoostChip,
       packChip,
       armorChip,
       compassHeading,
@@ -3432,6 +1536,10 @@ export class ArkHud {
       bossName,
       bossHpText,
       bossHpFill,
+      noteBanner,
+      noteKicker,
+      noteTitle,
+      noteExcerpt,
       toast,
       dinoScan,
       scanName,
@@ -3439,6 +1547,8 @@ export class ArkHud {
       scanDiet,
       scanStanceChip,
       scanBolaChip,
+      scanBleedChip,
+      scanPassiveChip,
       scanHpText: hpBar.valueEl,
       scanHpFill: hpBar.fillEl,
       scanTorporRow: torporBar.row,
@@ -3449,18 +1559,106 @@ export class ArkHud {
       scanTameFill: tameBar.fillEl,
       mountCard,
       mountName,
+      mountModeBadge,
       mountHpText: mountHpBar.valueEl,
       mountHpFill: mountHpBar.fillEl,
       mountStamText: mountStamBar.valueEl,
       mountStamFill: mountStamBar.fillEl,
       mountHints,
       crosshair,
+      adsBrackets,
+      adsLeftBracket,
+      adsRightBracket,
+      hitmarker,
+      hitmarkerPath,
       prompt,
       promptTitle,
       promptPrimary,
       promptSecondary,
+      playerTorpor,
+      playerTorporLabel,
+      playerTorporVal,
+      playerTorporFill,
       hotbarHints,
     };
+  }
+
+  private buildWhistleOverlay(doc: Document): {
+    readonly overlay: HTMLDivElement;
+    readonly centerActive: HTMLSpanElement;
+    readonly hints: HTMLDivElement;
+  } {
+    const overlay = doc.createElement("div");
+    overlay.className = "ark-overlay ark-whistle-overlay";
+    overlay.dataset["overlay"] = "whistle-wheel";
+
+    const wheel = doc.createElement("div");
+    wheel.className = "ark-whistle-wheel";
+    wheel.dataset["whistleWheel"] = "true";
+
+    const radius = 148;
+    for (const spec of WHISTLE_WHEEL_SECTORS) {
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.tabIndex = -1;
+      btn.className = "ark-whistle-sector";
+      btn.dataset["whistleSector"] = String(spec.index);
+      btn.dataset["whistleOption"] = spec.option;
+
+      const rad = (spec.angleDeg * Math.PI) / 180;
+      const dx = Math.round(Math.cos(rad) * radius);
+      const dy = Math.round(Math.sin(rad) * radius);
+      btn.style.transform = `translate(calc(-50% + ${String(dx)}px), calc(-50% + ${String(dy)}px))`;
+
+      const title = doc.createElement("span");
+      title.className = "ark-whistle-sector-title";
+      title.textContent = spec.label;
+      const subEl = doc.createElement("span");
+      subEl.className = "ark-whistle-sector-sub";
+      subEl.textContent = spec.sublabel;
+
+      btn.appendChild(title);
+      btn.appendChild(subEl);
+
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.actions.onSelectWhistleOption(spec.option);
+      });
+
+      wheel.appendChild(btn);
+      this.whistleSectorRefs.push({ btn, spec });
+    }
+
+    const center = doc.createElement("button");
+    center.type = "button";
+    center.tabIndex = -1;
+    center.className = "ark-whistle-center";
+    center.dataset["whistleAction"] = "close";
+    const kicker = doc.createElement("span");
+    kicker.className = "ark-whistle-center-kicker";
+    kicker.textContent = "WHISTLE";
+    const centerActive = doc.createElement("span");
+    centerActive.className = "ark-whistle-center-active";
+    centerActive.textContent = "FOLLOW ALL";
+    const closeLbl = doc.createElement("span");
+    closeLbl.className = "ark-whistle-center-close";
+    closeLbl.textContent = "CANCEL";
+    center.appendChild(kicker);
+    center.appendChild(centerActive);
+    center.appendChild(closeLbl);
+    center.addEventListener("click", (e) => {
+      e.stopPropagation();
+      this.actions.onCloseWhistleWheel();
+    });
+    wheel.appendChild(center);
+
+    const hints = doc.createElement("div");
+    hints.className = "ark-whistle-hints";
+    hints.dataset["whistleField"] = "hints";
+
+    overlay.appendChild(wheel);
+    overlay.appendChild(hints);
+    return { overlay, centerActive, hints };
   }
 
   private createBarRow(
@@ -3518,7 +1716,7 @@ export class ArkHud {
 
     const subtitle = doc.createElement("div");
     subtitle.className = "ark-title-sub";
-    subtitle.textContent = "Harvest · Craft · Tame Dinosaurs · Defeat the Obelisk Guardian";
+    subtitle.textContent = "Harvest · Build · Dive · Tame 11 Species · Defeat the Obelisk Guardian";
 
     header.appendChild(eyebrow);
     header.appendChild(mainTitle);
@@ -3662,7 +1860,7 @@ export class ArkHud {
       const btn = doc.createElement("button");
       btn.type = "button";
       btn.tabIndex = -1;
-      btn.className = "ark-tab-btn";
+      btn.className = tab.id === "container" ? "ark-tab-btn hidden" : "ark-tab-btn";
       btn.dataset["implantTab"] = tab.id;
       btn.textContent = tab.label;
       btn.addEventListener("click", (e) => {
@@ -4051,11 +2249,92 @@ export class ArkHud {
     }
   }
 
+  /**
+   * Sets active Xbox/KBM focus column & row inside the 3-column Container Transfer overlay.
+   */
+  setContainerFocus(column: "player" | "container", index: number): void {
+    const safeIdx = Number.isFinite(index) ? Math.max(0, Math.trunc(index)) : 0;
+    if (this.containerFocus.column === column && this.containerFocus.index === safeIdx) {
+      return;
+    }
+    this.containerFocus = { column, index: safeIdx };
+  }
+
+  /**
+   * Directly opens/updates/closes the 7-sector holographic Whistle Radial Wheel.
+   */
+  setWhistleWheelState(open: boolean, selectedIndex?: number): void {
+    if (this.disposed || !this.root) {
+      return;
+    }
+    this.whistleWheelOverrideOpen = open;
+    if (selectedIndex !== undefined && Number.isFinite(selectedIndex)) {
+      const count = WHISTLE_WHEEL_SECTORS.length;
+      this.whistleWheelOverrideIndex = ((Math.trunc(selectedIndex) % count) + count) % count;
+    } else if (!open) {
+      this.whistleWheelOverrideIndex = null;
+    }
+    this.syncWhistleWheelDom(
+      open,
+      this.whistleWheelOverrideIndex ?? Math.max(0, this.lastWhistleSectorIdx),
+      this.lastInputMode === "xbox",
+    );
+  }
+
+  /**
+   * Triggers a crisp 0.28s crimson/violet reticle hit-confirm flash and activates
+   * one pre-allocated slot in the 6-slot pooled floating damage/torpor number layer (0.9s).
+   */
+  triggerHitFeedback(amount: number, torporHit: boolean, screenX?: number, screenY?: number): void {
+    if (this.disposed || !this.root) {
+      return;
+    }
+    this.hitmarkerRemaining = HITMARKER_DURATION_SEC;
+    if (torporHit !== this.hitmarkerTorpor) {
+      this.hitmarkerTorpor = torporHit;
+      this.hitmarkerPathEl?.setAttribute("stroke", torporHit ? "#c084fc" : "#ff2e2e");
+      if (this.hitmarkerEl) {
+        this.hitmarkerEl.classList.toggle("torpor", torporHit);
+        this.hitmarkerEl.dataset["hitmarkerMode"] = torporHit ? "torpor" : "damage";
+      }
+    }
+    this.hitmarkerEl?.classList.add("visible");
+
+    const slot = this.damageNumberPool[this.damagePoolCursor];
+    this.damagePoolCursor = (this.damagePoolCursor + 1) % this.damageNumberPool.length;
+    if (!slot) {
+      return;
+    }
+
+    const safeAmt = Math.max(1, Math.round(Number.isFinite(amount) ? amount : 0));
+    const jitterX = ((this.damagePoolCursor - 3) * 14) | 0;
+    const x =
+      screenX !== undefined && Number.isFinite(screenX)
+        ? Math.max(80, Math.min(LOGICAL_W - 80, Math.round(screenX)))
+        : LOGICAL_W * 0.5 + jitterX;
+    const y =
+      screenY !== undefined && Number.isFinite(screenY)
+        ? Math.max(70, Math.min(LOGICAL_H - 90, Math.round(screenY)))
+        : LOGICAL_H * 0.44;
+
+    slot.active = true;
+    slot.remaining = DAMAGE_NUMBER_DURATION_SEC;
+    slot.startX = x;
+    slot.startY = y;
+    slot.torpor = torporHit;
+    slot.el.textContent = torporHit ? `+${String(safeAmt)} TORPOR` : `-${String(safeAmt)}`;
+    slot.el.className = torporHit ? "ark-dmg-num visible torpor" : "ark-dmg-num visible damage";
+    slot.el.style.transform = `translate(calc(${String(Math.round(x))}px - 50%), ${String(Math.round(y))}px)`;
+    slot.el.style.opacity = "1";
+  }
+
   update(
     snapshot: ArkSnapshot,
     inputMode: InputMode,
     menuFocusIndex = 0,
     audioMuted = false,
+    aimDrawProgress = 0,
+    dtSeconds = 1 / 60,
   ): void {
     if (this.disposed || !this.root) {
       return;
@@ -4074,14 +2353,17 @@ export class ArkHud {
       this.lastMode = snapshot.mode;
       this.lastOverlay = snapshot.activeOverlay;
       const inPlaying = snapshot.mode === "playing";
-      const showLiveHud = inPlaying && snapshot.activeOverlay === "none";
+      const showLiveHud =
+        inPlaying &&
+        (snapshot.activeOverlay === "none" || snapshot.activeOverlay === "whistle-wheel");
 
+      const showImplant = inPlaying && snapshot.activeOverlay === "implant";
       this.playingHudEl?.classList.toggle("visible", showLiveHud);
       this.titleOverlayEl?.classList.toggle("visible", snapshot.mode === "title");
-      this.implantOverlayEl?.classList.toggle(
-        "visible",
-        inPlaying && snapshot.activeOverlay === "implant",
-      );
+      this.implantOverlayEl?.classList.toggle("visible", showImplant);
+      if (showImplant && this.implantBodyEl) {
+        this.implantBodyEl.scrollTop = 0;
+      }
       this.pauseOverlayEl?.classList.toggle("visible", snapshot.mode === "paused");
       this.deathOverlayEl?.classList.toggle("visible", snapshot.mode === "dead");
       this.ascendOverlayEl?.classList.toggle("visible", snapshot.mode === "ascended");
@@ -4092,26 +2374,31 @@ export class ArkHud {
 
     // 3. Mode-specific updates
     if (snapshot.mode === "title") {
+      this.syncWhistleWheelDom(false, 0, useXbox);
       this.updateTitleOverlay(snapshot, menuFocusIndex);
       return;
     }
 
     if (snapshot.mode === "paused") {
+      this.syncWhistleWheelDom(false, 0, useXbox);
       this.updatePauseOverlay(snapshot, useXbox, menuFocusIndex, audioMuted);
       return;
     }
 
     if (snapshot.mode === "dead") {
+      this.syncWhistleWheelDom(false, 0, useXbox);
       this.updateDeathOverlay(snapshot, menuFocusIndex);
       return;
     }
 
     if (snapshot.mode === "ascended") {
+      this.syncWhistleWheelDom(false, 0, useXbox);
       this.updateAscendOverlay(snapshot, menuFocusIndex);
       return;
     }
 
     if (snapshot.activeOverlay === "implant") {
+      this.syncWhistleWheelDom(false, 0, useXbox);
       this.updateImplantOverlay(snapshot, inputMode);
       return;
     }
@@ -4122,19 +2409,97 @@ export class ArkHud {
     this.updateHarvestFeed(snapshot);
     this.updateCompass(snapshot);
     this.updateBossBar(snapshot);
+    this.updateNoteBanner(snapshot);
     this.updateToast(snapshot);
     this.updateMountVitals(snapshot, useXbox);
     this.updateDinoScan(snapshot);
     this.updateVitals(snapshot);
     this.updateHotbar(snapshot);
+    this.updateAdsBrackets(aimDrawProgress);
+    this.updateHitFeedback(dtSeconds);
     this.updatePromptAndCrosshair(snapshot, useXbox);
+
+    // Whistle Radial Wheel overlay
+    const wheelOpen = snapshot.activeOverlay === "whistle-wheel" || this.whistleWheelOverrideOpen;
+    const wheelIdx =
+      this.whistleWheelOverrideOpen && this.whistleWheelOverrideIndex !== null
+        ? this.whistleWheelOverrideIndex
+        : optionToSectorIndex(snapshot.whistleWheelSelection);
+    this.syncWhistleWheelDom(wheelOpen, wheelIdx, useXbox);
+  }
+
+  private syncWhistleWheelDom(open: boolean, selectedIdx: number, useXbox: boolean): void {
+    const safeIdx =
+      ((selectedIdx % WHISTLE_WHEEL_SECTORS.length) + WHISTLE_WHEEL_SECTORS.length) %
+      WHISTLE_WHEEL_SECTORS.length;
+
+    if (open !== this.lastWhistleOpen) {
+      this.lastWhistleOpen = open;
+      this.whistleOverlayEl?.classList.toggle("visible", open);
+    }
+
+    if (!open) {
+      return;
+    }
+
+    if (safeIdx !== this.lastWhistleSectorIdx) {
+      this.lastWhistleSectorIdx = safeIdx;
+      for (const ref of this.whistleSectorRefs) {
+        const isSel = ref.spec.index === safeIdx;
+        ref.btn.classList.toggle("selected", isSel);
+        ref.btn.dataset["selected"] = isSel ? "true" : "false";
+      }
+      const activeSpec = WHISTLE_WHEEL_SECTORS[safeIdx];
+      if (this.whistleCenterActiveEl && activeSpec) {
+        this.whistleCenterActiveEl.textContent = activeSpec.label;
+      }
+    }
+
+    if (useXbox !== this.lastWhistleHintsXbox && this.whistleHintsEl) {
+      this.lastWhistleHintsXbox = useXbox;
+      const doc = this.whistleHintsEl.ownerDocument;
+      this.whistleHintsEl.textContent = "";
+      if (useXbox) {
+        appendInlineHintElements(
+          doc,
+          this.whistleHintsEl,
+          [
+            { glyph: "LS" },
+            " / ",
+            { glyph: "DPAD" },
+            " Aim Sector   ",
+            { glyph: "A" },
+            " Whistle   ",
+            { glyph: "B" },
+            " Cancel",
+          ],
+          { sizePx: 16, inline: true },
+        );
+      } else {
+        this.whistleHintsEl.appendChild(createKeycap(doc, "Mouse / Click", true));
+        const aim = doc.createElement("span");
+        aim.textContent = "Select Order";
+        this.whistleHintsEl.appendChild(aim);
+        this.whistleHintsEl.appendChild(createKeycap(doc, "Release 3 / Enter", true));
+        const go = doc.createElement("span");
+        go.textContent = "Whistle";
+        this.whistleHintsEl.appendChild(go);
+        this.whistleHintsEl.appendChild(createKeycap(doc, "Esc", true));
+        const cancel = doc.createElement("span");
+        cancel.textContent = "Cancel";
+        this.whistleHintsEl.appendChild(cancel);
+      }
+    }
   }
 
   private updateVignettes(snapshot: ArkSnapshot): void {
     const inPlay = snapshot.mode === "playing";
-    const hurtBucket = inPlay ? Math.round(clamp01(snapshot.player.hurtFlash) * 20) : 0;
-    const coldOn = inPlay && snapshot.player.isCold;
-    const venomOn = inPlay && snapshot.player.venomTimer > 0;
+    const p = snapshot.player;
+    const hurtBucket = inPlay ? Math.round(clamp01(p.hurtFlash) * 20) : 0;
+    const coldOn = inPlay && p.isCold;
+    const venomOn = inPlay && p.venomTimer > 0;
+    const underwaterOn = inPlay && p.underwater;
+    const heatOn = inPlay && (p.isHot || p.water <= 18);
 
     if (hurtBucket !== this.lastVigHurtBucket) {
       this.lastVigHurtBucket = hurtBucket;
@@ -4154,6 +2519,18 @@ export class ArkHud {
         this.venomVignetteEl.style.opacity = venomOn ? "0.8" : "0";
       }
     }
+    if (underwaterOn !== this.lastVigUnderwater) {
+      this.lastVigUnderwater = underwaterOn;
+      if (this.underwaterVignetteEl) {
+        this.underwaterVignetteEl.style.opacity = underwaterOn ? "0.82" : "0";
+      }
+    }
+    if (heatOn !== this.lastVigHeat) {
+      this.lastVigHeat = heatOn;
+      if (this.heatVignetteEl) {
+        this.heatVignetteEl.style.opacity = heatOn ? "0.68" : "0";
+      }
+    }
   }
 
   private updateEnvironmentCard(snapshot: ArkSnapshot): void {
@@ -4162,6 +2539,7 @@ export class ArkHud {
     const tempInt = Math.round(p.temperatureC);
     const tempState = p.isCold ? 1 : p.isHot ? 3 : p.nearFire ? 2 : 0;
     const obDist = computeDistanceMeters(p.x, p.z, OBELISK_POS.x, OBELISK_POS.z);
+    const xpBoostSec = p.xpBoostTimer > 0 ? Math.ceil(p.xpBoostTimer) : 0;
 
     if (snapshot.day !== this.lastEnvDay || mins !== this.lastEnvMins) {
       this.lastEnvDay = snapshot.day;
@@ -4236,6 +2614,17 @@ export class ArkHud {
         this.cameraChipEl.style.display = p.cameraView === "third-person" ? "inline-block" : "none";
       }
     }
+    if (xpBoostSec !== this.lastXpBoostSec) {
+      this.lastXpBoostSec = xpBoostSec;
+      if (this.xpBoostChipEl) {
+        if (xpBoostSec > 0) {
+          this.xpBoostChipEl.style.display = "inline-block";
+          this.xpBoostChipEl.textContent = `★ 2× XP ${String(xpBoostSec)}s`;
+        } else {
+          this.xpBoostChipEl.style.display = "none";
+        }
+      }
+    }
   }
 
   private updateMilestones(snapshot: ArkSnapshot): void {
@@ -4249,7 +2638,7 @@ export class ArkHud {
       }
     }
 
-    const hasArmor = snapshot.player.hasHideArmor;
+    const armorTier = snapshot.player.hasFlakArmor ? 2 : snapshot.player.hasHideArmor ? 1 : 0;
     if (
       ms.survivedBuilt === this.lastMsSurvived &&
       ms.masteredBeasts === this.lastMsMastered &&
@@ -4257,7 +2646,7 @@ export class ArkHud {
       ms.artifactsRequired === this.lastMsArtifactsReq &&
       tamedCount === this.lastMsTamedCount &&
       snapshot.whistleMode === this.lastMsWhistle &&
-      hasArmor === this.lastMsHasArmor
+      armorTier === this.lastMsArmorTier
     ) {
       return;
     }
@@ -4310,10 +2699,18 @@ export class ArkHud {
       }
     }
 
-    if (hasArmor !== this.lastMsHasArmor) {
-      this.lastMsHasArmor = hasArmor;
+    if (armorTier !== this.lastMsArmorTier) {
+      this.lastMsArmorTier = armorTier;
       if (this.armorChipEl) {
-        this.armorChipEl.style.display = hasArmor ? "inline-block" : "none";
+        if (armorTier === 2) {
+          this.armorChipEl.style.display = "inline-block";
+          this.armorChipEl.textContent = "FLAK ARMOR -55%";
+        } else if (armorTier === 1) {
+          this.armorChipEl.style.display = "inline-block";
+          this.armorChipEl.textContent = "HIDE ARMOR -35%";
+        } else {
+          this.armorChipEl.style.display = "none";
+        }
       }
     }
   }
@@ -4377,7 +2774,7 @@ export class ArkHud {
       }
     }
 
-    // Nearest active unlooted beacon (zero temporary objects)
+    // Nearest active unlooted beacon
     let hasBeacon = false;
     let beaconDist = 0;
     let beaconX = 0;
@@ -4419,7 +2816,7 @@ export class ArkHud {
       }
     }
 
-    // Latest Respawn Shelter (Wood Shelter or Thatch Hut) or fallback to latest placed structure
+    // Latest Respawn Shelter or fallback to latest placed structure
     let homeStruct = null;
     const structures = snapshot.structures;
     for (let i = structures.length - 1; i >= 0; i -= 1) {
@@ -4488,7 +2885,6 @@ export class ArkHud {
       }
     }
 
-    // Recompute de-overlapped marker X positions only when visibility or raw bearings change
     const positionsDirty =
       obRawPct !== this.lastCompassObRawPct ||
       hasBeacon !== this.lastCompassHasBeacon ||
@@ -4593,21 +2989,55 @@ export class ArkHud {
     }
   }
 
+  private updateNoteBanner(snapshot: ArkSnapshot): void {
+    const banner = snapshot.activeNoteBanner;
+    const nextId = banner && banner.remaining > 0 ? banner.id : null;
+    const bossOffset = snapshot.boss.active;
+    if (nextId === this.lastNoteBannerId && bossOffset === this.lastNoteBannerBossOffset) {
+      return;
+    }
+    this.lastNoteBannerId = nextId;
+    this.lastNoteBannerBossOffset = bossOffset;
+    if (!this.noteBannerEl) {
+      return;
+    }
+    if (!banner || nextId === null) {
+      this.noteBannerEl.className = "ark-note-banner";
+      return;
+    }
+    this.noteBannerEl.className = bossOffset
+      ? "ark-note-banner visible boss-offset"
+      : "ark-note-banner visible";
+    if (this.noteKickerEl) {
+      this.noteKickerEl.textContent = `EXPLORER NOTE · ${banner.author.toUpperCase()}`;
+    }
+    if (this.noteTitleEl) {
+      this.noteTitleEl.textContent = banner.title;
+    }
+    if (this.noteExcerptEl) {
+      this.noteExcerptEl.textContent = `"${banner.excerpt}"`;
+    }
+  }
+
   private updateToast(snapshot: ArkSnapshot): void {
     const toast = snapshot.toast;
     const nextText = toast ? toast.text : null;
     const nextTone = toast ? toast.tone : null;
     const bossOffset = snapshot.boss.active;
+    const noteOffset =
+      snapshot.activeNoteBanner !== null && snapshot.activeNoteBanner.remaining > 0;
     if (
       nextText === this.lastToastText &&
       nextTone === this.lastToastTone &&
-      bossOffset === this.lastToastBossOffset
+      bossOffset === this.lastToastBossOffset &&
+      noteOffset === this.lastToastNoteOffset
     ) {
       return;
     }
     this.lastToastText = nextText;
     this.lastToastTone = nextTone;
     this.lastToastBossOffset = bossOffset;
+    this.lastToastNoteOffset = noteOffset;
     if (!this.toastEl) {
       return;
     }
@@ -4616,9 +3046,8 @@ export class ArkHud {
       this.toastEl.textContent = "";
       return;
     }
-    this.toastEl.className = bossOffset
-      ? `ark-toast visible boss-offset ${toast.tone}`
-      : `ark-toast visible ${toast.tone}`;
+    const offsetCls = noteOffset ? " note-offset" : bossOffset ? " boss-offset" : "";
+    this.toastEl.className = `ark-toast visible${offsetCls} ${toast.tone}`;
     this.toastEl.textContent = toast.text;
   }
 
@@ -4659,7 +3088,9 @@ export class ArkHud {
     const tePct = Math.round(focused.tameEffectiveness);
     const hungerReady = focused.hungerProgress >= 0.95;
     const bolaSec = focused.bolaTimer > 0 ? Math.ceil(focused.bolaTimer) : 0;
+    const bleedSec = focused.bleedTimer > 0 ? Math.ceil(focused.bleedTimer) : 0;
     const isKo = focused.aiState === "unconscious";
+    const isPassiveReady = !focused.tamed && !isKo && focused.passiveTameable;
     const spec = DINO_SPECIES_SPECS[focused.species];
     const isHostile =
       !focused.tamed &&
@@ -4679,6 +3110,9 @@ export class ArkHud {
       focused.isBoss === this.lastScanBoss &&
       focused.stance === this.lastScanStance &&
       bolaSec === this.lastScanBolaSec &&
+      bleedSec === this.lastScanBleedSec &&
+      isPassiveReady === this.lastScanPassive &&
+      focused.plateMode === this.lastScanPlateMode &&
       hpInt === this.lastScanHpInt &&
       maxHpInt === this.lastScanMaxHpInt &&
       torporInt === this.lastScanTorporInt &&
@@ -4747,8 +3181,17 @@ export class ArkHud {
         this.scanNameEl.textContent = `${focused.name} · Lv ${String(focused.level)}`;
       }
     }
-    if (identityChanged && this.scanDietEl) {
-      this.scanDietEl.textContent = focused.diet === "herbivore" ? "HERBIVORE" : "CARNIVORE";
+    if ((identityChanged || focused.plateMode !== this.lastScanPlateMode) && this.scanDietEl) {
+      const baseDiet = focused.diet === "herbivore" ? "HERBIVORE" : "CARNIVORE";
+      const extraTrait =
+        focused.species === "stego"
+          ? ` · ${focused.plateMode.toUpperCase()} PLATES`
+          : focused.aquatic
+            ? " · AQUATIC"
+            : spec.flying
+              ? " · FLYER"
+              : "";
+      this.scanDietEl.textContent = `${baseDiet}${extraTrait}`;
     }
 
     if (stateChanged || focused.stance !== this.lastScanStance) {
@@ -4773,6 +3216,21 @@ export class ArkHud {
       }
     }
 
+    if (identityChanged || bleedSec !== this.lastScanBleedSec) {
+      if (this.scanBleedChipEl) {
+        if (bleedSec > 0) {
+          this.scanBleedChipEl.classList.add("visible");
+          this.scanBleedChipEl.textContent = `BLEED ${String(bleedSec)}s`;
+        } else {
+          this.scanBleedChipEl.classList.remove("visible");
+        }
+      }
+    }
+
+    if (identityChanged || isPassiveReady !== this.lastScanPassive) {
+      this.scanPassiveChipEl?.classList.toggle("visible", isPassiveReady);
+    }
+
     if (hpChanged) {
       if (this.scanHpTextEl) {
         this.scanHpTextEl.textContent = `${String(hpInt)} / ${String(maxHpInt)}`;
@@ -4785,9 +3243,7 @@ export class ArkHud {
     const showTorpor = !focused.tamed;
     if (showTorpor !== this.lastScanShowTorpor) {
       this.lastScanShowTorpor = showTorpor;
-      if (this.scanTorporRowEl) {
-        this.scanTorporRowEl.classList.toggle("hidden", !showTorpor);
-      }
+      this.scanTorporRowEl?.classList.toggle("hidden", !showTorpor);
     }
     if (showTorpor && (torporChanged || stateChanged)) {
       if (this.scanTorporTextEl) {
@@ -4801,9 +3257,7 @@ export class ArkHud {
     const showTame = !focused.tamed && (isKo || tamePct > 0);
     if (showTame !== this.lastScanShowTame) {
       this.lastScanShowTame = showTame;
-      if (this.scanTameRowEl) {
-        this.scanTameRowEl.classList.toggle("hidden", !showTame);
-      }
+      this.scanTameRowEl?.classList.toggle("hidden", !showTame);
     }
     if (showTame && (tameChanged || stateChanged)) {
       if (this.scanTameTextEl) {
@@ -4822,6 +3276,9 @@ export class ArkHud {
     this.lastScanBoss = focused.isBoss;
     this.lastScanStance = focused.stance;
     this.lastScanBolaSec = bolaSec;
+    this.lastScanBleedSec = bleedSec;
+    this.lastScanPassive = isPassiveReady;
+    this.lastScanPlateMode = focused.plateMode;
     this.lastScanHpInt = hpInt;
     this.lastScanMaxHpInt = maxHpInt;
     this.lastScanTorporInt = torporInt;
@@ -4854,6 +3311,7 @@ export class ArkHud {
         this.lastMountMaxHpInt = -1;
         this.lastMountStamInt = -1;
         this.lastMountMaxStamInt = -1;
+        this.lastMountModeLabel = "";
         this.lastMountHintsSpecies = null;
         this.lastMountHintsXbox = null;
         this.mountCardEl?.classList.remove("visible");
@@ -4865,6 +3323,14 @@ export class ArkHud {
     const maxHpInt = Math.max(1, Math.round(mount.maxHp));
     const stamInt = Math.round(mount.stamina);
     const maxStamInt = Math.max(1, Math.round(mount.maxStamina));
+    const modeLabel =
+      mount.species === "pteranodon"
+        ? mount.flying
+          ? "AIRBORNE FLIGHT · BARREL ROLL READY"
+          : "PERCHED · JUMP TO TAKE OFF"
+        : mount.species === "stego"
+          ? `PLATE MODE: ${mount.plateMode.toUpperCase()}`
+          : "";
 
     const becameVisible = !this.lastMountVisible;
     if (becameVisible) {
@@ -4878,6 +3344,18 @@ export class ArkHud {
       this.lastMountLevel = mount.level;
       if (this.mountNameEl) {
         this.mountNameEl.textContent = `${mount.name} Lv ${String(mount.level)}`;
+      }
+    }
+
+    if (mountChanged || modeLabel !== this.lastMountModeLabel) {
+      this.lastMountModeLabel = modeLabel;
+      if (this.mountModeBadgeEl) {
+        if (modeLabel) {
+          this.mountModeBadgeEl.classList.add("visible");
+          this.mountModeBadgeEl.textContent = modeLabel;
+        } else {
+          this.mountModeBadgeEl.classList.remove("visible");
+        }
       }
     }
 
@@ -4907,7 +3385,6 @@ export class ArkHud {
       }
     }
 
-    // Separate hint-mode dirty tracking: rebuild mountHintsEl only on species or inputMode changes
     if (mount.species !== this.lastMountHintsSpecies || useXbox !== this.lastMountHintsXbox) {
       this.lastMountHintsSpecies = mount.species;
       this.lastMountHintsXbox = useXbox;
@@ -4934,7 +3411,7 @@ export class ArkHud {
     ratio: number,
     label: string,
     isLow: boolean,
-    extraClass?: "level-ready" | "warn-weight",
+    extraClass?: "level-ready" | "warn-weight" | "oxygen-low",
   ): void {
     const ref = this.vitalCells.get(key);
     if (!ref) return;
@@ -4943,6 +3420,7 @@ export class ArkHud {
     ref.cell.classList.toggle("low", isLow);
     ref.cell.classList.toggle("level-ready", extraClass === "level-ready");
     ref.cell.classList.toggle("warn-weight", extraClass === "warn-weight");
+    ref.cell.classList.toggle("oxygen-low", extraClass === "oxygen-low");
     ref.num.classList.toggle("level-ready", extraClass === "level-ready");
     ref.num.classList.toggle("warn", isLow);
   }
@@ -4957,10 +3435,43 @@ export class ArkHud {
     const maxFood = Math.max(1, p.maxFood);
     const water = Math.round(p.water);
     const maxWater = Math.max(1, p.maxWater);
+    const oxygen = Math.round(p.oxygen);
+    const maxOxygen = Math.max(1, Math.round(p.maxOxygen));
+    const showOxygen = p.inWater || p.underwater || p.oxygen < p.maxOxygen - 0.5;
     const weight = Math.round(p.weight);
     const maxWeight = Math.max(1, Math.round(p.maxWeight));
     const xpPct = Math.round(clamp01(p.xp / Math.max(1, p.xpToNext)) * 100);
     const venom = p.venomTimer > 0;
+    const xpBoostOn = p.xpBoostTimer > 0;
+
+    // Conditional Player Torpor Alert Meter
+    const showTorpor = p.torpor > 0.25 || p.isUnconscious;
+    const torporInt = Math.round(p.torpor);
+    const maxTorporInt = Math.max(1, Math.round(p.maxTorpor));
+    if (showTorpor !== this.lastPlayerTorporVisible) {
+      this.lastPlayerTorporVisible = showTorpor;
+      this.playerTorporEl?.classList.toggle("visible", showTorpor);
+    }
+    if (
+      showTorpor &&
+      (torporInt !== this.lastPlayerTorporInt ||
+        maxTorporInt !== this.lastPlayerTorporMax ||
+        p.isUnconscious !== this.lastPlayerUnconscious)
+    ) {
+      this.lastPlayerTorporInt = torporInt;
+      this.lastPlayerTorporMax = maxTorporInt;
+      this.lastPlayerUnconscious = p.isUnconscious;
+      this.playerTorporEl?.classList.toggle("unconscious", p.isUnconscious);
+      if (this.playerTorporLabelEl) {
+        this.playerTorporLabelEl.textContent = p.isUnconscious ? "UNCONSCIOUS!" : "TORPOR";
+      }
+      if (this.playerTorporValEl) {
+        this.playerTorporValEl.textContent = `${String(torporInt)} / ${String(maxTorporInt)}`;
+      }
+      if (this.playerTorporFillEl) {
+        this.playerTorporFillEl.style.transform = `scaleX(${String(clamp01(p.torpor / maxTorporInt))})`;
+      }
+    }
 
     if (
       xpPct !== this.lastVitalXpPct ||
@@ -4998,6 +3509,25 @@ export class ArkHud {
       );
     }
 
+    // Conditional Oxygen vital icon
+    if (showOxygen !== this.lastVitalOxygenVisible) {
+      this.lastVitalOxygenVisible = showOxygen;
+      this.vitalCells.get("oxygen")?.row.classList.toggle("visible", showOxygen);
+    }
+    if (showOxygen && (oxygen !== this.lastVitalOxygen || maxOxygen !== this.lastVitalMaxOxygen)) {
+      this.lastVitalOxygen = oxygen;
+      this.lastVitalMaxOxygen = maxOxygen;
+      const o2Ratio = p.oxygen / maxOxygen;
+      const o2Low = o2Ratio < 0.25;
+      this.setVitalCell(
+        "oxygen",
+        o2Ratio,
+        `${String(oxygen)} O₂`,
+        o2Low,
+        o2Low ? "oxygen-low" : undefined,
+      );
+    }
+
     if (water !== this.lastVitalWater || maxWater !== this.lastVitalMaxWater) {
       this.lastVitalWater = water;
       this.lastVitalMaxWater = maxWater;
@@ -5024,7 +3554,7 @@ export class ArkHud {
       this.setVitalCell("health", p.hp / maxHp, `${String(hp)} HP`, hp <= 30 || p.isInjured);
     }
 
-    // Bottom-left status badges (dirty-checked individually)
+    // Bottom-left status badges (10 dirty-checked badges)
     if (p.isCold !== this.lastStatusCold) {
       this.lastStatusCold = p.isCold;
       this.statusBadges.get("cold")?.classList.toggle("visible", p.isCold);
@@ -5048,6 +3578,18 @@ export class ArkHud {
     if (p.sheltered !== this.lastStatusSheltered) {
       this.lastStatusSheltered = p.sheltered;
       this.statusBadges.get("shelter")?.classList.toggle("visible", p.sheltered);
+    }
+    if (p.hasHomeShelter !== this.lastStatusHome) {
+      this.lastStatusHome = p.hasHomeShelter;
+      this.statusBadges.get("home")?.classList.toggle("visible", p.hasHomeShelter);
+    }
+    if (xpBoostOn !== this.lastStatusXpBoost) {
+      this.lastStatusXpBoost = xpBoostOn;
+      this.statusBadges.get("xp-boost")?.classList.toggle("visible", xpBoostOn);
+    }
+    if (p.crouching !== this.lastStatusCrouch) {
+      this.lastStatusCrouch = p.crouching;
+      this.statusBadges.get("crouch")?.classList.toggle("visible", p.crouching);
     }
     if (venom !== this.lastStatusVenom) {
       this.lastStatusVenom = venom;
@@ -5089,6 +3631,80 @@ export class ArkHud {
           buildIconSvg(doc, TOOL_ICON_PATHS[slot.itemId], TOOL_ICON_COLORS[slot.itemId], 22),
         );
       }
+
+      // 3px Bottom Durability / Torch Fuel Strip
+      const durRatio = slot.unlocked
+        ? slot.durability !== null
+          ? clamp01(slot.durability)
+          : 1
+        : 0;
+      const durPct = Math.round(durRatio * 100);
+      const durCls =
+        slot.itemId === "torch" && slot.durability !== null
+          ? durRatio <= 0.25
+            ? "ark-slot-bar-fill low"
+            : "ark-slot-bar-fill fuel"
+          : durRatio <= 0.25
+            ? "ark-slot-bar-fill low"
+            : durRatio <= 0.55
+              ? "ark-slot-bar-fill mid"
+              : "ark-slot-bar-fill ok";
+      if (durPct !== ref.lastDurabilityPct) {
+        ref.lastDurabilityPct = durPct;
+        ref.durabilityFill.style.transform = `scaleX(${String(durPct / 100)})`;
+      }
+      if (durCls !== ref.lastDurabilityClass) {
+        ref.lastDurabilityClass = durCls;
+        ref.durabilityFill.className = durCls;
+      }
+    }
+  }
+
+  private updateAdsBrackets(aimDrawProgress: number): void {
+    const drawBucket = Math.round(clamp01(aimDrawProgress) * 20);
+    if (drawBucket === this.lastAdsDrawBucket) {
+      return;
+    }
+    this.lastAdsDrawBucket = drawBucket;
+    const visible = drawBucket > 0;
+    this.adsBracketsEl?.classList.toggle("visible", visible);
+    if (!visible) {
+      return;
+    }
+    const spreadPx = Math.round(24 - (drawBucket / 20) * 14);
+    if (this.adsLeftBracketEl) {
+      this.adsLeftBracketEl.style.transform = `translateX(-${String(spreadPx)}px)`;
+    }
+    if (this.adsRightBracketEl) {
+      this.adsRightBracketEl.style.transform = `translateX(${String(spreadPx)}px)`;
+    }
+  }
+
+  private updateHitFeedback(dtSeconds: number): void {
+    const dt = Number.isFinite(dtSeconds) && dtSeconds > 0 ? Math.min(0.1, dtSeconds) : 0;
+    if (this.hitmarkerRemaining > 0) {
+      this.hitmarkerRemaining = Math.max(0, this.hitmarkerRemaining - dt);
+      if (this.hitmarkerRemaining <= 0) {
+        this.hitmarkerEl?.classList.remove("visible");
+      }
+    }
+
+    for (let i = 0; i < this.damageNumberPool.length; i += 1) {
+      const slot = this.damageNumberPool[i];
+      if (!slot || !slot.active) continue;
+      slot.remaining -= dt;
+      if (slot.remaining <= 0) {
+        slot.active = false;
+        slot.remaining = 0;
+        slot.el.className = "ark-dmg-num";
+        continue;
+      }
+      const progress = 1 - slot.remaining / DAMAGE_NUMBER_DURATION_SEC;
+      const y = Math.round(slot.startY - progress * 48);
+      const alpha =
+        Math.round(clamp01(slot.remaining / (DAMAGE_NUMBER_DURATION_SEC * 0.45)) * 10) / 10;
+      slot.el.style.transform = `translate(calc(${String(Math.round(slot.startX))}px - 50%), ${String(y)}px)`;
+      slot.el.style.opacity = String(alpha);
     }
   }
 
@@ -5286,7 +3902,7 @@ export class ArkHud {
             { glyph: "DPAD" },
             " Select   ",
             { glyph: "A" },
-            " Craft / Unlock   ",
+            " Craft / Transfer   ",
             { glyph: "B" },
             " Close",
           ],
@@ -5301,7 +3917,7 @@ export class ArkHud {
         };
         addKb("Shift / F", "Switch Tab");
         addKb("WASD / Click", "Select");
-        addKb("Enter / Click", "Craft / Unlock");
+        addKb("Enter / Click", "Craft / Transfer");
         addKb("B / Esc", "Close");
       }
     }
@@ -5314,18 +3930,27 @@ export class ArkHud {
     const dinoSig = tamedDinos
       .map(
         (d) =>
-          `${d.id}:${String(Math.ceil(d.hp))}:${d.saddled ? "s" : ""}:${d.whistleOrder}:${d.stance}`,
+          `${d.id}:${String(Math.ceil(d.hp))}:${d.saddled ? "s" : ""}:${d.whistleOrder}:${d.stance}:${String(d.statPoints)}:${d.plateMode}`,
       )
       .join("|");
     const ms = snapshot.milestones;
     const p = snapshot.player;
-    const statSig = `${String(p.statPoints)}:${String(p.statLevels.health)},${String(p.statLevels.stamina)},${String(p.statLevels.weight)},${String(p.statLevels.melee)}:${String(Math.round(p.weight))}/${String(Math.round(p.maxWeight))}`;
-    const ownedSig = `${p.hasPick ? "1" : "0"}${p.hasHatchet ? "1" : "0"}${p.hasTorch ? "1" : "0"}${p.hasClub ? "1" : "0"}${p.hasSlingshot ? "1" : "0"}${p.hasTranqBow ? "1" : "0"}${p.hasHideArmor ? "1" : "0"}${p.hasParasaurSaddle ? "1" : "0"}${p.hasApexSaddle ? "1" : "0"}${p.hasWaterskin ? "1" : "0"}`;
+    const statSig = `${String(p.statPoints)}:${String(p.statLevels.health)},${String(p.statLevels.stamina)},${String(p.statLevels.oxygen)},${String(p.statLevels.weight)},${String(p.statLevels.melee)}:${String(Math.round(p.weight))}/${String(Math.round(p.maxWeight))}`;
+    const ownedSig = `${p.hasPick ? "1" : "0"}${p.hasMetalPick ? "1" : "0"}${p.hasHatchet ? "1" : "0"}${p.hasMetalHatchet ? "1" : "0"}${p.hasPike ? "1" : "0"}${p.hasTorch ? "1" : "0"}${p.hasClub ? "1" : "0"}${p.hasSlingshot ? "1" : "0"}${p.hasTranqBow ? "1" : "0"}${p.hasCrossbow ? "1" : "0"}${p.hasHideArmor ? "1" : "0"}${p.hasFlakArmor ? "1" : "0"}${p.hasParasaurSaddle ? "1" : "0"}${p.hasApexSaddle ? "1" : "0"}${p.hasWaterskin ? "1" : "0"}`;
+    const activeSlot = snapshot.hotbar[p.selectedSlot];
+    const durSig =
+      activeSlot?.durability !== null && activeSlot
+        ? String(Math.round(activeSlot.durability * 100))
+        : "n";
+    const ac = snapshot.activeContainer;
+    const containerSig = ac
+      ? `${ac.id}:${ac.lit ? "1" : "0"}:${String(Math.ceil(ac.fuelSeconds))}:${String(Math.round(ac.processProgress * 20))}:${String(Math.round(ac.weight))}:${ALL_RESOURCE_IDS.map((id) => String(ac.inventory[id] ?? 0)).join(",")}:${this.containerFocus.column}:${String(this.containerFocus.index)}`
+      : "none";
     const mapSig =
       snapshot.implantTab === "island"
-        ? `:${String(Math.round(p.x))},${String(Math.round(p.z))},${String(Math.round((p.yaw * 36) / Math.PI))}:${String(snapshot.structures.length)}:${snapshot.beacons.map((b) => (b.looted ? "0" : b.tier[0])).join("")}:${snapshot.boss.active ? "a" : snapshot.boss.defeated ? "d" : "i"}:${snapshot.deathBeacon.active ? "1" : "0"}`
+        ? `:${String(Math.round(p.x))},${String(Math.round(p.z))},${String(Math.round((p.yaw * 36) / Math.PI))}:${String(snapshot.structures.length)}:${snapshot.beacons.map((b) => (b.looted ? "0" : b.tier[0])).join("")}:${snapshot.boss.active ? "a" : snapshot.boss.defeated ? "d" : "i"}:${snapshot.deathBeacon.active ? "1" : "0"}:${snapshot.artifactCave.artifactReady ? "1" : "0"}:${snapshot.explorerNotes.map((n) => (n.discovered ? "1" : "0")).join("")}`
         : "";
-    const sig = `${inputMode}:${snapshot.implantTab}:${String(snapshot.implantSelection)}:${String(p.level)}:${String(p.xp)}/${String(p.xpToNext)}:${String(p.engramPoints)}:${statSig}:${p.nearFire ? "1" : "0"}:${ownedSig}:${snapshot.unlockedEngrams.join(",")}:${resSig}:${dinoSig}:${ms.survivedBuilt ? "1" : "0"}:${ms.masteredBeasts ? "1" : "0"}:${String(ms.artifactsCollected)}${mapSig}`;
+    const sig = `${inputMode}:${snapshot.implantTab}:${String(snapshot.implantSelection)}:${p.placementTier}:${String(p.level)}:${String(p.xp)}/${String(p.xpToNext)}:${String(p.engramPoints)}:${statSig}:${p.nearFire ? "1" : "0"}:${ownedSig}:${durSig}:${snapshot.unlockedEngrams.join(",")}:${resSig}:${dinoSig}:${ms.survivedBuilt ? "1" : "0"}:${ms.masteredBeasts ? "1" : "0"}:${String(ms.artifactsCollected)}:${containerSig}${mapSig}`;
     if (sig === this.lastImplantSig) {
       return;
     }
@@ -5348,17 +3973,38 @@ export class ArkHud {
         this.implantStatPtsEl.style.display = "none";
       }
     }
+
+    const showContainerTab = ac !== null || snapshot.implantTab === "container";
     for (const [tabId, btn] of this.implantTabBtns) {
       btn.classList.toggle("active", tabId === snapshot.implantTab);
+      if (tabId === "container") {
+        btn.classList.toggle("hidden", !showContainerTab);
+        btn.textContent = ac ? ac.title.toUpperCase() : "CONTAINER";
+      }
     }
 
-    this.renderStatAllocBar(snapshot, useXbox);
+    if (this.implantStatBarEl) {
+      renderStatAllocBar(
+        this.implantStatBarEl,
+        this.implantStatBtns,
+        snapshot,
+        useXbox,
+        this.implantStatFocusIndex,
+        (idx) => {
+          this.setImplantStatFocus(idx);
+        },
+        this.actions,
+      );
+    }
 
     if (this.implantPouchEl) {
       const doc = this.implantPouchEl.ownerDocument;
       this.implantPouchEl.textContent = "";
       for (const resId of ALL_RESOURCE_IDS) {
         const count = snapshot.resources[resId];
+        if (count === 0 && snapshot.implantTab === "container") {
+          continue;
+        }
         const meta = RESOURCE_META[resId];
         const chip = doc.createElement("span");
         chip.className = "ark-pouch-chip";
@@ -5376,719 +4022,31 @@ export class ArkHud {
     if (!this.implantBodyEl) {
       return;
     }
-    const doc = this.implantBodyEl.ownerDocument;
-    this.implantBodyEl.textContent = "";
+    const tabChanged = snapshot.implantTab !== this.lastImplantTab;
+    this.lastImplantTab = snapshot.implantTab;
+    if (tabChanged) {
+      this.implantBodyEl.scrollTop = 0;
+    }
 
+    this.implantBodyEl.textContent = "";
     const unlockedSet = new Set<EngramId>(snapshot.unlockedEngrams);
 
+    let selectedEl: HTMLElement | null = null;
     if (snapshot.implantTab === "craft") {
-      this.renderCraftTab(doc, snapshot, unlockedSet);
+      selectedEl = renderCraftTab(this.implantBodyEl, snapshot, unlockedSet, this.actions);
     } else if (snapshot.implantTab === "engrams") {
-      this.renderEngramsTab(doc, snapshot, unlockedSet);
+      selectedEl = renderEngramsTab(this.implantBodyEl, snapshot, unlockedSet, this.actions);
     } else if (snapshot.implantTab === "dinos") {
-      this.renderDinosTab(doc, snapshot, tamedDinos);
+      selectedEl = renderDinosTab(this.implantBodyEl, snapshot, tamedDinos, this.actions, useXbox);
+    } else if (snapshot.implantTab === "container") {
+      renderContainerTab(this.implantBodyEl, snapshot, this.containerFocus, this.actions);
     } else {
-      this.renderIslandTab(doc, snapshot, tamedDinos);
-    }
-  }
-
-  private renderStatAllocBar(snapshot: ArkSnapshot, useXbox: boolean): void {
-    if (!this.implantStatBarEl) return;
-    const doc = this.implantStatBarEl.ownerDocument;
-    const p = snapshot.player;
-    this.implantStatBarEl.textContent = "";
-    this.implantStatBtns.length = 0;
-
-    const head = doc.createElement("div");
-    head.className = "ark-stat-alloc-head";
-
-    const lbl = doc.createElement("span");
-    lbl.className = "ark-stat-alloc-label";
-    lbl.textContent =
-      p.statPoints > 0
-        ? `ATTRIBUTES (${String(p.statPoints)} PTS AVAILABLE)`
-        : "SURVIVOR ATTRIBUTES";
-    head.appendChild(lbl);
-
-    if (p.statPoints > 0) {
-      const hint = doc.createElement("span");
-      hint.className = "ark-stat-alloc-hint";
-      hint.dataset["implantField"] = "stat-hint";
-      if (useXbox) {
-        appendInlineHintElements(
-          doc,
-          hint,
-          [{ glyph: "Y" }, " Cycle · ", { glyph: "LT" }, " Upgrade"],
-          { sizePx: 15, inline: true },
-        );
-      } else {
-        hint.appendChild(createKeycap(doc, "Q", true));
-        const cycleTxt = doc.createElement("span");
-        cycleTxt.textContent = "Cycle ·";
-        hint.appendChild(cycleTxt);
-        hint.appendChild(createKeycap(doc, "E", true));
-        const upgradeTxt = doc.createElement("span");
-        upgradeTxt.textContent = "Upgrade";
-        hint.appendChild(upgradeTxt);
-      }
-      head.appendChild(hint);
+      renderIslandTab(this.implantBodyEl, snapshot, tamedDinos, computeDistanceMeters);
     }
 
-    this.implantStatBarEl.appendChild(head);
-
-    const items = doc.createElement("div");
-    items.className = "ark-stat-alloc-items";
-
-    const statValues: Readonly<Record<PlayerStatKey, string>> = {
-      health: `${String(Math.round(p.maxHp))} HP`,
-      stamina: `${String(Math.round(p.maxStamina))} ST`,
-      weight: `${String(Math.round(p.maxWeight))} WT`,
-      melee: `${String(100 + p.statLevels.melee * 12)}% DMG`,
-    };
-
-    for (let i = 0; i < ALL_PLAYER_STATS.length; i += 1) {
-      const stat = ALL_PLAYER_STATS[i];
-      if (!stat) continue;
-      const meta = STAT_META[stat];
-      const chip = doc.createElement("span");
-      chip.className = "ark-stat-alloc-chip";
-
-      const txt = doc.createElement("span");
-      txt.textContent = `${meta.label}: ${statValues[stat]}`;
-      chip.appendChild(txt);
-
-      const isFocused = p.statPoints > 0 && i === this.implantStatFocusIndex;
-      const plusBtn = doc.createElement("button");
-      plusBtn.type = "button";
-      plusBtn.tabIndex = -1;
-      plusBtn.disabled = p.statPoints <= 0;
-      plusBtn.className =
-        p.statPoints > 0
-          ? isFocused
-            ? "ark-stat-plus-btn ready focused"
-            : "ark-stat-plus-btn ready"
-          : "ark-stat-plus-btn";
-      plusBtn.dataset["implantStat"] = stat;
-      plusBtn.dataset["focused"] = isFocused ? "true" : "false";
-      plusBtn.textContent = `+${meta.short} (${meta.gain})`;
-      const statIndex = i;
-      plusBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        this.setImplantStatFocus(statIndex);
-        this.actions.onAllocateStat(stat);
-      });
-      chip.appendChild(plusBtn);
-      items.appendChild(chip);
-      this.implantStatBtns.push(plusBtn);
+    if (selectedEl && typeof selectedEl.scrollIntoView === "function") {
+      selectedEl.scrollIntoView({ block: "nearest" });
     }
-
-    this.implantStatBarEl.appendChild(items);
-  }
-
-  private isRecipeOwned(snapshot: ArkSnapshot, recipeId: CraftRecipeSpec["id"]): boolean {
-    const p = snapshot.player;
-    switch (recipeId) {
-      case "stone-pick":
-        return p.hasPick;
-      case "stone-hatchet":
-        return p.hasHatchet;
-      case "torch":
-        return p.hasTorch;
-      case "waterskin":
-        return p.hasWaterskin;
-      case "wooden-club":
-        return p.hasClub;
-      case "slingshot":
-        return p.hasSlingshot;
-      case "tranq-bow":
-        return p.hasTranqBow;
-      case "hide-armor":
-        return p.hasHideArmor;
-      case "parasaur-saddle":
-        return p.hasParasaurSaddle;
-      case "apex-saddle":
-        return p.hasApexSaddle;
-      default:
-        return false;
-    }
-  }
-
-  private renderCraftTab(
-    doc: Document,
-    snapshot: ArkSnapshot,
-    unlockedSet: ReadonlySet<EngramId>,
-  ): void {
-    const grid = doc.createElement("div");
-    grid.className = "ark-recipe-grid";
-
-    for (let i = 0; i < CRAFT_RECIPES.length; i += 1) {
-      const recipe: CraftRecipeSpec | undefined = CRAFT_RECIPES[i];
-      if (!recipe) continue;
-
-      const owned = this.isRecipeOwned(snapshot, recipe.id);
-      const engramOk = !recipe.requiresEngram || unlockedSet.has(recipe.requiresEngram);
-      const fireOk = !recipe.requiresCampfire || snapshot.player.nearFire;
-      let canAfford = true;
-      for (const [k, qty] of Object.entries(recipe.costs) as [ResourceId, number | undefined][]) {
-        if (qty !== undefined && snapshot.resources[k] < qty) {
-          canAfford = false;
-        }
-      }
-      const craftable = !owned && engramOk && fireOk && canAfford;
-
-      const card = doc.createElement("button");
-      card.type = "button";
-      card.tabIndex = -1;
-      card.className = "ark-item-card";
-      if (i === snapshot.implantSelection) card.classList.add("selected");
-      if (owned) card.classList.add("unlocked-engram");
-      else if (!engramOk) card.classList.add("locked");
-      card.dataset["implantItem"] = String(i);
-      card.dataset["recipeId"] = recipe.id;
-
-      const head = doc.createElement("div");
-      head.className = "ark-item-head";
-      const titleWrap = doc.createElement("span");
-      titleWrap.className = "ark-item-title-wrap";
-
-      const iconMeta = RECIPE_ICON_META[recipe.id];
-      const iconBox = doc.createElement("span");
-      iconBox.className = engramOk ? "ark-item-icon" : "ark-item-icon silhouette";
-      iconBox.appendChild(
-        buildIconSvg(
-          doc,
-          iconMeta.path,
-          engramOk ? iconMeta.color : "#67d4ea",
-          14,
-          Boolean(iconMeta.stroke),
-        ),
-      );
-
-      const name = doc.createElement("span");
-      name.className = "ark-item-name";
-      name.textContent = recipe.label;
-      titleWrap.appendChild(iconBox);
-      titleWrap.appendChild(name);
-
-      const badge = doc.createElement("span");
-      badge.className = owned
-        ? "ark-item-badge ep"
-        : craftable
-          ? "ark-item-badge ready"
-          : !engramOk || !fireOk
-            ? "ark-item-badge warn"
-            : "ark-item-badge";
-      badge.textContent = owned
-        ? "OWNED"
-        : !engramOk
-          ? "LOCKED ENGRAM"
-          : !fireOk
-            ? "NEEDS CAMPFIRE"
-            : craftable
-              ? recipe.category === "structure"
-                ? "BUILD"
-                : "CRAFT"
-              : "MISSING MATS";
-      head.appendChild(titleWrap);
-      head.appendChild(badge);
-
-      const desc = doc.createElement("div");
-      desc.className = "ark-item-desc";
-      desc.textContent = recipe.description;
-
-      const costRow = doc.createElement("div");
-      costRow.className = "ark-cost-row";
-      for (const [k, qty] of Object.entries(recipe.costs) as [ResourceId, number | undefined][]) {
-        if (qty === undefined) continue;
-        const have = snapshot.resources[k];
-        const pill = doc.createElement("span");
-        pill.className = have >= qty ? "ark-cost-pill ok" : "ark-cost-pill miss";
-        pill.textContent = `${RESOURCE_META[k].label} ${String(have)}/${String(qty)}`;
-        costRow.appendChild(pill);
-      }
-
-      card.appendChild(head);
-      card.appendChild(desc);
-      card.appendChild(costRow);
-
-      const itemIdx = i;
-      const recipeId = recipe.id;
-      card.addEventListener("click", (e) => {
-        e.stopPropagation();
-        this.actions.onSelectImplantItem(itemIdx);
-        this.actions.onCraftRecipe(recipeId);
-      });
-
-      grid.appendChild(card);
-    }
-
-    this.implantBodyEl?.appendChild(grid);
-  }
-
-  private renderEngramsTab(
-    doc: Document,
-    snapshot: ArkSnapshot,
-    unlockedSet: ReadonlySet<EngramId>,
-  ): void {
-    const grid = doc.createElement("div");
-    grid.className = "ark-recipe-grid";
-
-    for (let i = 0; i < ENGRAM_SPECS.length; i += 1) {
-      const spec = ENGRAM_SPECS[i];
-      if (!spec) continue;
-
-      const unlocked = unlockedSet.has(spec.id);
-      const levelOk = snapshot.player.level >= spec.minLevel;
-      const epOk = snapshot.player.engramPoints >= spec.epCost;
-      const canUnlock = !unlocked && levelOk && epOk;
-
-      const card = doc.createElement("button");
-      card.type = "button";
-      card.tabIndex = -1;
-      card.className = "ark-item-card";
-      if (i === snapshot.implantSelection) card.classList.add("selected");
-      if (unlocked) card.classList.add("unlocked-engram");
-      else if (!levelOk) card.classList.add("locked");
-      card.dataset["implantItem"] = String(i);
-      card.dataset["engramId"] = spec.id;
-
-      const head = doc.createElement("div");
-      head.className = "ark-item-head";
-      const titleWrap = doc.createElement("span");
-      titleWrap.className = "ark-item-title-wrap";
-
-      const iconMeta = RECIPE_ICON_META[spec.id];
-      const iconBox = doc.createElement("span");
-      iconBox.className = unlocked || levelOk ? "ark-item-icon" : "ark-item-icon silhouette";
-      iconBox.appendChild(
-        buildIconSvg(
-          doc,
-          iconMeta.path,
-          unlocked ? iconMeta.color : levelOk ? "#8cefff" : "#67d4ea",
-          14,
-          Boolean(iconMeta.stroke),
-        ),
-      );
-
-      const name = doc.createElement("span");
-      name.className = "ark-item-name";
-      name.textContent = spec.label;
-      titleWrap.appendChild(iconBox);
-      titleWrap.appendChild(name);
-
-      const badge = doc.createElement("span");
-      badge.className = unlocked
-        ? "ark-item-badge ready"
-        : canUnlock
-          ? "ark-item-badge ep"
-          : "ark-item-badge warn";
-      badge.textContent = unlocked
-        ? "LEARNED"
-        : !levelOk
-          ? `REQ LV ${String(spec.minLevel)}`
-          : `UNLOCK (${String(spec.epCost)} EP)`;
-      head.appendChild(titleWrap);
-      head.appendChild(badge);
-
-      const desc = doc.createElement("div");
-      desc.className = "ark-item-desc";
-      desc.textContent = spec.description;
-
-      const metaRow = doc.createElement("div");
-      metaRow.className = "ark-cost-row";
-      const lvPill = doc.createElement("span");
-      lvPill.className = levelOk ? "ark-cost-pill ok" : "ark-cost-pill miss";
-      lvPill.textContent = `Min Lv ${String(spec.minLevel)}`;
-      const epPill = doc.createElement("span");
-      epPill.className = unlocked || epOk ? "ark-cost-pill ok" : "ark-cost-pill miss";
-      epPill.textContent = `${String(spec.epCost)} EP`;
-      metaRow.appendChild(lvPill);
-      metaRow.appendChild(epPill);
-
-      card.appendChild(head);
-      card.appendChild(desc);
-      card.appendChild(metaRow);
-
-      const itemIdx = i;
-      const engramId = spec.id;
-      card.addEventListener("click", (e) => {
-        e.stopPropagation();
-        this.actions.onSelectImplantItem(itemIdx);
-        this.actions.onUnlockEngram(engramId);
-      });
-
-      grid.appendChild(card);
-    }
-
-    this.implantBodyEl?.appendChild(grid);
-  }
-
-  private renderDinosTab(
-    doc: Document,
-    snapshot: ArkSnapshot,
-    tamedDinos: readonly DinoSnapshot[],
-  ): void {
-    if (tamedDinos.length === 0) {
-      const empty = doc.createElement("div");
-      empty.className = "ark-empty-note";
-      empty.textContent =
-        "No dinosaurs tamed yet. Snare agile prey with a Bola, knock out a wild Dodo, Parasaur, Trike, Raptor, or T-Rex with Torpor weapons, then feed it Mejoberries or Meat!";
-      this.implantBodyEl?.appendChild(empty);
-      return;
-    }
-
-    const list = doc.createElement("div");
-    list.className = "ark-dino-list";
-
-    for (let i = 0; i < tamedDinos.length; i += 1) {
-      const dino = tamedDinos[i];
-      if (!dino) continue;
-
-      const card = doc.createElement("div");
-      card.className = "ark-dino-card";
-      if (i === snapshot.implantSelection) {
-        card.classList.add("selected");
-      }
-      card.dataset["implantItem"] = String(i);
-      card.dataset["dinoId"] = dino.id;
-
-      const head = doc.createElement("div");
-      head.className = "ark-item-head";
-      const name = doc.createElement("span");
-      name.className = "ark-item-name";
-      name.textContent = `${dino.name} · Lv ${String(dino.level)}`;
-      const status = doc.createElement("span");
-      status.className = dino.saddled ? "ark-item-badge ready" : "ark-item-badge";
-      status.textContent = !dino.rideable
-        ? "COMPANION"
-        : dino.saddled
-          ? "SADDLED MOUNT"
-          : "NEEDS SADDLE";
-      head.appendChild(name);
-      head.appendChild(status);
-
-      const desc = doc.createElement("div");
-      desc.className = "ark-item-desc";
-      const spec = DINO_SPECIES_SPECS[dino.species];
-      desc.textContent = `HP ${String(Math.ceil(dino.hp))}/${String(Math.round(dino.maxHp))} · Stamina ${String(Math.round(dino.stamina))}/${String(Math.round(dino.maxStamina))} · Stance: ${dino.stance.toUpperCase()}${spec.specialLabel ? ` · ${spec.specialLabel}` : ""}`;
-
-      const orderRow = doc.createElement("div");
-      orderRow.className = "ark-dino-actions";
-
-      const followBtn = doc.createElement("button");
-      followBtn.type = "button";
-      followBtn.tabIndex = -1;
-      followBtn.className = dino.whistleOrder === "follow" ? "ark-mini-btn active" : "ark-mini-btn";
-      followBtn.dataset["dinoOrder"] = "follow";
-      followBtn.textContent = "Follow";
-      followBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        this.actions.onSelectImplantItem(i);
-        this.actions.onCommandDino(dino.id, "follow");
-      });
-
-      const stayBtn = doc.createElement("button");
-      stayBtn.type = "button";
-      stayBtn.tabIndex = -1;
-      stayBtn.className = dino.whistleOrder === "stay" ? "ark-mini-btn active" : "ark-mini-btn";
-      stayBtn.dataset["dinoOrder"] = "stay";
-      stayBtn.textContent = "Stay";
-      stayBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        this.actions.onSelectImplantItem(i);
-        this.actions.onCommandDino(dino.id, "stay");
-      });
-
-      orderRow.appendChild(followBtn);
-      orderRow.appendChild(stayBtn);
-
-      // Stance selector row (Passive / Neutral / Aggressive)
-      const stanceRow = doc.createElement("div");
-      stanceRow.className = "ark-dino-actions";
-      for (const st of DINO_STANCES) {
-        const stBtn = doc.createElement("button");
-        stBtn.type = "button";
-        stBtn.tabIndex = -1;
-        const activeClass = dino.stance === st.id ? " active" : "";
-        stBtn.className = `ark-mini-btn stance-${st.id}${activeClass}`;
-        stBtn.dataset["dinoStance"] = st.id;
-        stBtn.textContent = st.label;
-        stBtn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          this.actions.onSelectImplantItem(i);
-          this.actions.onSetDinoStance(dino.id, st.id);
-        });
-        stanceRow.appendChild(stBtn);
-      }
-
-      card.addEventListener("click", (e) => {
-        e.stopPropagation();
-        this.actions.onSelectImplantItem(i);
-      });
-
-      card.appendChild(head);
-      card.appendChild(desc);
-      card.appendChild(orderRow);
-      card.appendChild(stanceRow);
-      list.appendChild(card);
-    }
-
-    this.implantBodyEl?.appendChild(list);
-  }
-
-  private buildIslandMapSvg(
-    doc: Document,
-    snapshot: ArkSnapshot,
-    tamedDinos: readonly DinoSnapshot[],
-  ): Element {
-    const svg = createSvgElement(doc, "svg");
-    svg.setAttribute("class", "ark-map-svg");
-    svg.setAttribute("viewBox", `0 0 ${String(MAP_SIZE)} ${String(MAP_SIZE)}`);
-    svg.setAttribute("width", String(MAP_SIZE));
-    svg.setAttribute("height", String(MAP_SIZE));
-    svg.setAttribute("data-island-map", "true");
-
-    // Holographic coordinate grid
-    for (let g = 40; g < MAP_SIZE; g += 40) {
-      const hLine = createSvgElement(doc, "line");
-      hLine.setAttribute("x1", "0");
-      hLine.setAttribute("y1", String(g));
-      hLine.setAttribute("x2", String(MAP_SIZE));
-      hLine.setAttribute("y2", String(g));
-      hLine.setAttribute("stroke", "rgba(79, 232, 255, 0.14)");
-      hLine.setAttribute("stroke-width", "0.75");
-      svg.appendChild(hLine);
-
-      const vLine = createSvgElement(doc, "line");
-      vLine.setAttribute("x1", String(g));
-      vLine.setAttribute("y1", "0");
-      vLine.setAttribute("x2", String(g));
-      vLine.setAttribute("y2", String(MAP_SIZE));
-      vLine.setAttribute("stroke", "rgba(79, 232, 255, 0.14)");
-      vLine.setAttribute("stroke-width", "0.75");
-      svg.appendChild(vLine);
-    }
-
-    // Island shoreline silhouette sampled from sampleCoastRadius()
-    const coast = createSvgElement(doc, "polygon");
-    coast.setAttribute("points", CACHED_COASTLINE_POINTS);
-    coast.setAttribute("fill", "#2c5f41");
-    coast.setAttribute("stroke", "#d8be7b");
-    coast.setAttribute("stroke-width", "3");
-    coast.setAttribute("data-map-feature", "coastline");
-    svg.appendChild(coast);
-
-    // Highland Ridge & Obelisk Plateau elevation hint
-    const highlands = createSvgElement(doc, "circle");
-    const highPos = worldToMapCoord(0, 44);
-    highlands.setAttribute("cx", String(highPos.mx));
-    highlands.setAttribute("cy", String(highPos.my));
-    highlands.setAttribute("r", "34");
-    highlands.setAttribute("fill", "rgba(116, 132, 86, 0.45)");
-    svg.appendChild(highlands);
-
-    // Emerald Jungle turquoise river sampled from sampleRiverCenterZ()
-    const river = createSvgElement(doc, "polyline");
-    river.setAttribute("points", CACHED_RIVER_POINTS);
-    river.setAttribute("fill", "none");
-    river.setAttribute("stroke", "#35b3c4");
-    river.setAttribute("stroke-width", "5");
-    river.setAttribute("stroke-linecap", "round");
-    river.setAttribute("data-map-feature", "river");
-    svg.appendChild(river);
-
-    // Distant Red & Blue horizon Obelisk edge indicators
-    for (const distOb of DISTANT_OBELISKS) {
-      const clampedX = Math.max(ISLAND_MAP_BOUNDS.min, Math.min(ISLAND_MAP_BOUNDS.max, distOb.x));
-      const clampedZ = Math.max(ISLAND_MAP_BOUNDS.min, Math.min(ISLAND_MAP_BOUNDS.max, distOb.z));
-      const pos = worldToMapCoord(clampedX, clampedZ);
-      const marker = createSvgElement(doc, "circle");
-      marker.setAttribute("cx", String(pos.mx));
-      marker.setAttribute("cy", String(pos.my));
-      marker.setAttribute("r", "4.5");
-      marker.setAttribute("fill", distOb.colorHex);
-      marker.setAttribute("stroke", "#ffffff");
-      marker.setAttribute("stroke-width", "1.2");
-      marker.setAttribute("data-map-marker", `obelisk-${distOb.id}`);
-      svg.appendChild(marker);
-    }
-
-    // Central North Green Obelisk marker
-    const obPos = worldToMapCoord(OBELISK_POS.x, OBELISK_POS.z);
-    const obDiamond = createSvgElement(doc, "polygon");
-    obDiamond.setAttribute(
-      "points",
-      `${String(obPos.mx)},${String(obPos.my - 7)} ${String(obPos.mx + 6)},${String(obPos.my)} ${String(obPos.mx)},${String(obPos.my + 7)} ${String(obPos.mx - 6)},${String(obPos.my)}`,
-    );
-    obDiamond.setAttribute("fill", "#58ff92");
-    obDiamond.setAttribute("stroke", "#ecfbff");
-    obDiamond.setAttribute("stroke-width", "1.5");
-    obDiamond.setAttribute("data-map-marker", "obelisk-green");
-    svg.appendChild(obDiamond);
-
-    // Active Supply Beacons
-    for (const beacon of snapshot.beacons) {
-      if (beacon.looted) continue;
-      const pos = worldToMapCoord(beacon.x, beacon.z);
-      const bMark = createSvgElement(doc, "polygon");
-      bMark.setAttribute(
-        "points",
-        `${String(pos.mx)},${String(pos.my - 5)} ${String(pos.mx + 5)},${String(pos.my)} ${String(pos.mx)},${String(pos.my + 5)} ${String(pos.mx - 5)},${String(pos.my)}`,
-      );
-      bMark.setAttribute("fill", SUPPLY_BEACON_COLORS[beacon.tier]);
-      bMark.setAttribute("stroke", "#081c24");
-      bMark.setAttribute("stroke-width", "1");
-      bMark.setAttribute("data-map-marker", "beacon");
-      svg.appendChild(bMark);
-    }
-
-    // Placed Base Structures
-    for (const s of snapshot.structures) {
-      const pos = worldToMapCoord(s.x, s.z);
-      const rect = createSvgElement(doc, "rect");
-      rect.setAttribute("x", String(pos.mx - 3.5));
-      rect.setAttribute("y", String(pos.my - 3.5));
-      rect.setAttribute("width", "7");
-      rect.setAttribute("height", "7");
-      rect.setAttribute("rx", "1");
-      rect.setAttribute(
-        "fill",
-        s.kind === "campfire" ? "#fb923c" : s.kind === "storage-box" ? "#fbbf24" : "#6ee7b7",
-      );
-      rect.setAttribute("stroke", "#081c24");
-      rect.setAttribute("stroke-width", "1");
-      rect.setAttribute("data-map-marker", `structure-${s.kind}`);
-      svg.appendChild(rect);
-    }
-
-    // Tamed Dinosaurs
-    for (const dino of tamedDinos) {
-      const pos = worldToMapCoord(dino.x, dino.z);
-      const dot = createSvgElement(doc, "circle");
-      dot.setAttribute("cx", String(pos.mx));
-      dot.setAttribute("cy", String(pos.my));
-      dot.setAttribute("r", "3.5");
-      dot.setAttribute("fill", "#4ade80");
-      dot.setAttribute("stroke", "#052e16");
-      dot.setAttribute("stroke-width", "1");
-      dot.setAttribute("data-map-marker", "tamed-dino");
-      svg.appendChild(dot);
-    }
-
-    // Death Beacon
-    if (snapshot.deathBeacon.active) {
-      const pos = worldToMapCoord(snapshot.deathBeacon.x, snapshot.deathBeacon.z);
-      const mark = createSvgElement(doc, "circle");
-      mark.setAttribute("cx", String(pos.mx));
-      mark.setAttribute("cy", String(pos.my));
-      mark.setAttribute("r", "5");
-      mark.setAttribute("fill", "none");
-      mark.setAttribute("stroke", "#4ade80");
-      mark.setAttribute("stroke-width", "2");
-      mark.setAttribute("data-map-marker", "death-beacon");
-      svg.appendChild(mark);
-    }
-
-    // Player Directional Arrow (yaw = 0 faces North / -Y on map)
-    const pPos = worldToMapCoord(snapshot.player.x, snapshot.player.z);
-    const yawDeg = Math.round((snapshot.player.yaw * 180) / Math.PI);
-    const playerArrow = createSvgElement(doc, "polygon");
-    playerArrow.setAttribute("points", "0,-7 5,5 0,2 -5,5");
-    playerArrow.setAttribute("fill", "#ffffff");
-    playerArrow.setAttribute("stroke", "#4fe8ff");
-    playerArrow.setAttribute("stroke-width", "1.4");
-    playerArrow.setAttribute(
-      "transform",
-      `translate(${String(pPos.mx)}, ${String(pPos.my)}) rotate(${String(yawDeg)})`,
-    );
-    playerArrow.setAttribute("data-map-marker", "player");
-    svg.appendChild(playerArrow);
-
-    return svg;
-  }
-
-  private renderIslandTab(
-    doc: Document,
-    snapshot: ArkSnapshot,
-    tamedDinos: readonly DinoSnapshot[],
-  ): void {
-    const grid = doc.createElement("div");
-    grid.className = "ark-island-grid";
-
-    // Left Column: Crisp 2D Holographic Island Map
-    const mapCard = doc.createElement("div");
-    mapCard.className = "ark-island-card ark-map-frame";
-    const mapTitle = doc.createElement("h3");
-    mapTitle.className = "ark-island-h3";
-    mapTitle.textContent = "THE ISLAND · TACTICAL MAP";
-    mapCard.appendChild(mapTitle);
-    mapCard.appendChild(this.buildIslandMapSvg(doc, snapshot, tamedDinos));
-
-    const legend = doc.createElement("div");
-    legend.className = "ark-map-legend";
-    legend.textContent = "▲ You · ◆ Obelisks · ◇ Beacons · ■ Base · ● Tames";
-    mapCard.appendChild(legend);
-
-    // Right Column: Obelisk Tribute + Biomes Guide
-    const rightCol = doc.createElement("div");
-    rightCol.className = "ark-island-col";
-
-    const obCard = doc.createElement("div");
-    obCard.className = "ark-island-card";
-    const obTitle = doc.createElement("h3");
-    obTitle.className = "ark-island-h3";
-    obTitle.textContent = "OBELISK TRIBUTE & ASCENSION";
-    obCard.appendChild(obTitle);
-
-    const obDist = computeDistanceMeters(
-      snapshot.player.x,
-      snapshot.player.z,
-      OBELISK_POS.x,
-      OBELISK_POS.z,
-    );
-    const bossStatus = snapshot.boss.active
-      ? `Guardian Active: ${snapshot.boss.name} (${String(Math.ceil(snapshot.boss.hp))}/${String(Math.round(snapshot.boss.maxHp))} HP)`
-      : snapshot.boss.defeated
-        ? "Obelisk Guardian Defeated — Terminal Ready for Ascension!"
-        : "Bring 3 Artifacts to summon & defeat the Alpha Rex Guardian.";
-    const obLines = [
-      `Artifacts Collected: ${String(snapshot.milestones.artifactsCollected)} / ${String(snapshot.milestones.artifactsRequired)} · Obelisk ${String(obDist)}m`,
-      bossStatus,
-      "Earn Artifacts by looting descending Supply Beacons or slaying apex Highland predators.",
-    ];
-    for (const line of obLines) {
-      const p = doc.createElement("div");
-      p.className = "ark-island-line";
-      p.textContent = line;
-      obCard.appendChild(p);
-    }
-
-    const guideCard = doc.createElement("div");
-    guideCard.className = "ark-island-card";
-    const guideTitle = doc.createElement("h3");
-    guideTitle.className = "ark-island-h3";
-    guideTitle.textContent = "ISLAND BIOMES & TAMING GUIDE";
-    guideCard.appendChild(guideTitle);
-
-    const biomeLines = [
-      "South Beach: Starter golden cove — Dodos, Parasaurs, palm trees, berry bushes & fresh water.",
-      "Emerald Jungle: Shallow river valley — Triceratops herds, venomous Dilophosaurs & Beacon Pad #1.",
-      "Highland Ridge: Sunlit rocky slopes — Raptors, Apex T-Rex clearing & Beacon Pads #2–#3.",
-      "Taming Rule: Herbivores eat Mejoberries; Carnivores prefer Raw Meat for peak Taming Effectiveness & bonus levels.",
-    ];
-    for (const line of biomeLines) {
-      const p = doc.createElement("div");
-      p.className = "ark-island-line";
-      p.textContent = line;
-      guideCard.appendChild(p);
-    }
-
-    rightCol.appendChild(obCard);
-    rightCol.appendChild(guideCard);
-
-    grid.appendChild(mapCard);
-    grid.appendChild(rightCol);
-    this.implantBodyEl?.appendChild(grid);
   }
 
   private updatePauseOverlay(
@@ -6216,7 +4174,10 @@ export class ArkHud {
         break;
       }
     }
-    const sig = `${bedKind}:${String(snapshot.stats.deaths)}:${String(menuFocusIndex)}`;
+    const cacheMin = snapshot.deathBeacon.active
+      ? Math.max(1, Math.ceil(snapshot.deathBeacon.remainingSeconds / 60))
+      : 0;
+    const sig = `${bedKind}:${String(snapshot.stats.deaths)}:${String(cacheMin)}:${String(menuFocusIndex)}`;
     if (sig === this.lastDeathSig) {
       return;
     }
@@ -6231,10 +4192,11 @@ export class ArkHud {
             : "Respawn at South Beach";
     }
     if (this.deathDescEl) {
+      const timerNote = cacheMin > 0 ? ` (${String(cacheMin)}m remaining)` : "";
       this.deathDescEl.textContent =
         bedKind !== "none"
-          ? "Your shelter bed is ready. A green Death Beacon marks your dropped supplies on the island."
-          : "A green Death Beacon marks your dropped materials. Build a Thatch Hut or Wood Shelter to unlock a camp respawn bed!";
+          ? `Your shelter bed is ready. A green Death Beacon marks your dropped supplies${timerNote}.`
+          : `A green Death Beacon marks your dropped materials${timerNote}. Build a Thatch Hut or Wood Shelter to unlock a camp respawn bed!`;
     }
 
     const focus = ((menuFocusIndex % 2) + 2) % 2;

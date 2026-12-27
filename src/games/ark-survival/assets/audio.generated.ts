@@ -49,6 +49,29 @@
 // @source-hash build-snap:3ebdf49ee8746d3d
 // @source-hash drink-water:de8cb49e89eddfcf
 // @source-hash beacon-chime:c1b4be2d9f0876f4
+// @source-hash music-boss:3ef3e8a9611d739b
+// @source-hash stinger-dawn:d1a3d10aeba55089
+// @source-hash stinger-dusk:a8c6dcfad9ecb7d7
+// @source-hash stinger-explorer-note:6f71504764fb4b55
+// @source-hash amb-rain-storm:2013b3b5d852e999
+// @source-hash amb-underwater:805aca888714763f
+// @source-hash loop-torch-flame:ce15900695addcd5
+// @source-hash loop-heartbeat:213e105a6a3014ba
+// @source-hash sfx-thunder-roll:adb18a1f149da9b2
+// @source-hash water-submerge:387236b7e2262e9d
+// @source-hash bow-draw:f260b614fd9824b1
+// @source-hash spear-break:1cc2ae429eaa7488
+// @source-hash harvest-carcass:d9d6f23f16a1c31f
+// @source-hash harvest-tree-fall:9e6dbc85fc25a3f6
+// @source-hash step-dirt-1:831edee4be028f49
+// @source-hash step-dirt-2:39c6558dcf98ac8a
+// @source-hash torch-ignite:7745dcf60de8878b
+// @source-hash status-shiver:e77b1c5fde3b62be
+// @source-hash whistle-attack:ddb55135df5d62c7
+// @source-hash dino-ptera:170d39051e3c2918
+// @source-hash dino-stego:34c9d5cc5ea49813
+// @source-hash dino-carno:cb74c1fe2b76601d
+// @source-hash dino-saddle-mount:6ba2d95397ace2de
 
 import type { CompiledAudioAsset } from "../../../shared/soundAssets.ts";
 import musicTitleAudioUrl from "./audio/music-title.mp3";
@@ -100,6 +123,29 @@ import craftCompleteAudioUrl from "./audio/craft-complete.mp3";
 import buildSnapAudioUrl from "./audio/build-snap.mp3";
 import drinkWaterAudioUrl from "./audio/drink-water.mp3";
 import beaconChimeAudioUrl from "./audio/beacon-chime.mp3";
+import musicBossAudioUrl from "./audio/music-boss.mp3";
+import stingerDawnAudioUrl from "./audio/stinger-dawn.mp3";
+import stingerDuskAudioUrl from "./audio/stinger-dusk.mp3";
+import stingerExplorerNoteAudioUrl from "./audio/stinger-explorer-note.mp3";
+import ambRainStormAudioUrl from "./audio/amb-rain-storm.mp3";
+import ambUnderwaterAudioUrl from "./audio/amb-underwater.mp3";
+import loopTorchFlameAudioUrl from "./audio/loop-torch-flame.mp3";
+import loopHeartbeatAudioUrl from "./audio/loop-heartbeat.mp3";
+import sfxThunderRollAudioUrl from "./audio/sfx-thunder-roll.mp3";
+import waterSubmergeAudioUrl from "./audio/water-submerge.mp3";
+import bowDrawAudioUrl from "./audio/bow-draw.mp3";
+import spearBreakAudioUrl from "./audio/spear-break.mp3";
+import harvestCarcassAudioUrl from "./audio/harvest-carcass.mp3";
+import harvestTreeFallAudioUrl from "./audio/harvest-tree-fall.mp3";
+import stepDirt1AudioUrl from "./audio/step-dirt-1.mp3";
+import stepDirt2AudioUrl from "./audio/step-dirt-2.mp3";
+import torchIgniteAudioUrl from "./audio/torch-ignite.mp3";
+import statusShiverAudioUrl from "./audio/status-shiver.mp3";
+import whistleAttackAudioUrl from "./audio/whistle-attack.mp3";
+import dinoPteraAudioUrl from "./audio/dino-ptera.mp3";
+import dinoStegoAudioUrl from "./audio/dino-stego.mp3";
+import dinoCarnoAudioUrl from "./audio/dino-carno.mp3";
+import dinoSaddleMountAudioUrl from "./audio/dino-saddle-mount.mp3";
 
 const MUSIC_TITLE_AUDIO: CompiledAudioAsset = {
   id: "music-title",
@@ -695,6 +741,284 @@ const BEACON_CHIME_AUDIO: CompiledAudioAsset = {
   gain: 0.92,
 };
 
+const MUSIC_BOSS_AUDIO: CompiledAudioAsset = {
+  id: "music-boss",
+  url: musicBossAudioUrl,
+  kind: "music",
+  durationSec: 20.95,
+  sampleRate: 44100,
+  channels: 2,
+  bytes: 335665,
+  loop: true,
+  gain: 0.9,
+};
+
+const STINGER_DAWN_AUDIO: CompiledAudioAsset = {
+  id: "stinger-dawn",
+  url: stingerDawnAudioUrl,
+  kind: "sfx",
+  durationSec: 2.586,
+  sampleRate: 44100,
+  channels: 2,
+  bytes: 41839,
+  loop: false,
+  gain: 0.9,
+};
+
+const STINGER_DUSK_AUDIO: CompiledAudioAsset = {
+  id: "stinger-dusk",
+  url: stingerDuskAudioUrl,
+  kind: "sfx",
+  durationSec: 2.612,
+  sampleRate: 44100,
+  channels: 2,
+  bytes: 42257,
+  loop: false,
+  gain: 0.9,
+};
+
+const STINGER_EXPLORER_NOTE_AUDIO: CompiledAudioAsset = {
+  id: "stinger-explorer-note",
+  url: stingerExplorerNoteAudioUrl,
+  kind: "sfx",
+  durationSec: 1.593,
+  sampleRate: 44100,
+  channels: 2,
+  bytes: 25957,
+  loop: false,
+  gain: 0.92,
+};
+
+const AMB_RAIN_STORM_AUDIO: CompiledAudioAsset = {
+  id: "amb-rain-storm",
+  url: ambRainStormAudioUrl,
+  kind: "ambience",
+  durationSec: 7.131,
+  sampleRate: 44100,
+  channels: 2,
+  bytes: 114564,
+  loop: true,
+  gain: 0.84,
+};
+
+const AMB_UNDERWATER_AUDIO: CompiledAudioAsset = {
+  id: "amb-underwater",
+  url: ambUnderwaterAudioUrl,
+  kind: "ambience",
+  durationSec: 6.348,
+  sampleRate: 44100,
+  channels: 2,
+  bytes: 102026,
+  loop: true,
+  gain: 0.86,
+};
+
+const LOOP_TORCH_FLAME_AUDIO: CompiledAudioAsset = {
+  id: "loop-torch-flame",
+  url: loopTorchFlameAudioUrl,
+  kind: "loop",
+  durationSec: 4.728,
+  sampleRate: 44100,
+  channels: 2,
+  bytes: 76112,
+  loop: true,
+  gain: 0.82,
+};
+
+const LOOP_HEARTBEAT_AUDIO: CompiledAudioAsset = {
+  id: "loop-heartbeat",
+  url: loopHeartbeatAudioUrl,
+  kind: "loop",
+  durationSec: 2.325,
+  sampleRate: 44100,
+  channels: 2,
+  bytes: 37660,
+  loop: true,
+  gain: 0.88,
+};
+
+const SFX_THUNDER_ROLL_AUDIO: CompiledAudioAsset = {
+  id: "sfx-thunder-roll",
+  url: sfxThunderRollAudioUrl,
+  kind: "sfx",
+  durationSec: 3.422,
+  sampleRate: 44100,
+  channels: 2,
+  bytes: 55214,
+  loop: false,
+  gain: 0.96,
+};
+
+const WATER_SUBMERGE_AUDIO: CompiledAudioAsset = {
+  id: "water-submerge",
+  url: waterSubmergeAudioUrl,
+  kind: "sfx",
+  durationSec: 0.836,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 10389,
+  loop: false,
+  gain: 0.92,
+};
+
+const BOW_DRAW_AUDIO: CompiledAudioAsset = {
+  id: "bow-draw",
+  url: bowDrawAudioUrl,
+  kind: "sfx",
+  durationSec: 0.679,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 8508,
+  loop: false,
+  gain: 0.86,
+};
+
+const SPEAR_BREAK_AUDIO: CompiledAudioAsset = {
+  id: "spear-break",
+  url: spearBreakAudioUrl,
+  kind: "sfx",
+  durationSec: 0.496,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 6314,
+  loop: false,
+  gain: 0.96,
+};
+
+const HARVEST_CARCASS_AUDIO: CompiledAudioAsset = {
+  id: "harvest-carcass",
+  url: harvestCarcassAudioUrl,
+  kind: "sfx",
+  durationSec: 0.444,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 5687,
+  loop: false,
+  gain: 0.94,
+};
+
+const HARVEST_TREE_FALL_AUDIO: CompiledAudioAsset = {
+  id: "harvest-tree-fall",
+  url: harvestTreeFallAudioUrl,
+  kind: "sfx",
+  durationSec: 1.672,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 20420,
+  loop: false,
+  gain: 0.96,
+};
+
+const STEP_DIRT_1_AUDIO: CompiledAudioAsset = {
+  id: "step-dirt-1",
+  url: stepDirt1AudioUrl,
+  kind: "sfx",
+  durationSec: 0.261,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 3493,
+  loop: false,
+  gain: 0.74,
+  group: "step-dirt",
+};
+
+const STEP_DIRT_2_AUDIO: CompiledAudioAsset = {
+  id: "step-dirt-2",
+  url: stepDirt2AudioUrl,
+  kind: "sfx",
+  durationSec: 0.261,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 3493,
+  loop: false,
+  gain: 0.55,
+  group: "step-dirt",
+};
+
+const TORCH_IGNITE_AUDIO: CompiledAudioAsset = {
+  id: "torch-ignite",
+  url: torchIgniteAudioUrl,
+  kind: "sfx",
+  durationSec: 0.679,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 8508,
+  loop: false,
+  gain: 0.92,
+};
+
+const STATUS_SHIVER_AUDIO: CompiledAudioAsset = {
+  id: "status-shiver",
+  url: statusShiverAudioUrl,
+  kind: "sfx",
+  durationSec: 0.758,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 9449,
+  loop: false,
+  gain: 0.82,
+};
+
+const WHISTLE_ATTACK_AUDIO: CompiledAudioAsset = {
+  id: "whistle-attack",
+  url: whistleAttackAudioUrl,
+  kind: "sfx",
+  durationSec: 0.549,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 6941,
+  loop: false,
+  gain: 0.96,
+};
+
+const DINO_PTERA_AUDIO: CompiledAudioAsset = {
+  id: "dino-ptera",
+  url: dinoPteraAudioUrl,
+  kind: "sfx",
+  durationSec: 1.176,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 14464,
+  loop: false,
+  gain: 0.94,
+};
+
+const DINO_STEGO_AUDIO: CompiledAudioAsset = {
+  id: "dino-stego",
+  url: dinoStegoAudioUrl,
+  kind: "sfx",
+  durationSec: 1.28,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 15718,
+  loop: false,
+  gain: 0.96,
+};
+
+const DINO_CARNO_AUDIO: CompiledAudioAsset = {
+  id: "dino-carno",
+  url: dinoCarnoAudioUrl,
+  kind: "sfx",
+  durationSec: 1.176,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 14464,
+  loop: false,
+  gain: 0.98,
+};
+
+const DINO_SADDLE_MOUNT_AUDIO: CompiledAudioAsset = {
+  id: "dino-saddle-mount",
+  url: dinoSaddleMountAudioUrl,
+  kind: "sfx",
+  durationSec: 0.496,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 6314,
+  loop: false,
+  gain: 0.9,
+};
+
 export const AUDIO_ASSET_LIST: readonly CompiledAudioAsset[] = [
   MUSIC_TITLE_AUDIO,
   MUSIC_EXPLORE_AUDIO,
@@ -745,4 +1069,27 @@ export const AUDIO_ASSET_LIST: readonly CompiledAudioAsset[] = [
   BUILD_SNAP_AUDIO,
   DRINK_WATER_AUDIO,
   BEACON_CHIME_AUDIO,
+  MUSIC_BOSS_AUDIO,
+  STINGER_DAWN_AUDIO,
+  STINGER_DUSK_AUDIO,
+  STINGER_EXPLORER_NOTE_AUDIO,
+  AMB_RAIN_STORM_AUDIO,
+  AMB_UNDERWATER_AUDIO,
+  LOOP_TORCH_FLAME_AUDIO,
+  LOOP_HEARTBEAT_AUDIO,
+  SFX_THUNDER_ROLL_AUDIO,
+  WATER_SUBMERGE_AUDIO,
+  BOW_DRAW_AUDIO,
+  SPEAR_BREAK_AUDIO,
+  HARVEST_CARCASS_AUDIO,
+  HARVEST_TREE_FALL_AUDIO,
+  STEP_DIRT_1_AUDIO,
+  STEP_DIRT_2_AUDIO,
+  TORCH_IGNITE_AUDIO,
+  STATUS_SHIVER_AUDIO,
+  WHISTLE_ATTACK_AUDIO,
+  DINO_PTERA_AUDIO,
+  DINO_STEGO_AUDIO,
+  DINO_CARNO_AUDIO,
+  DINO_SADDLE_MOUNT_AUDIO,
 ];

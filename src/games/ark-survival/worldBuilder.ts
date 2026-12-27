@@ -1,10 +1,12 @@
 import "@babylonjs/core/Engines/Extensions/engine.rawTexture";
+import "@babylonjs/core/Lights/Shadows/shadowGeneratorSceneComponent";
 import "@babylonjs/core/Meshes/instancedMesh";
 import "@babylonjs/core/Meshes/thinInstanceMesh";
 import { Constants } from "@babylonjs/core/Engines/constants";
 import { DirectionalLight } from "@babylonjs/core/Lights/directionalLight";
 import { HemisphericLight } from "@babylonjs/core/Lights/hemisphericLight";
 import { PointLight } from "@babylonjs/core/Lights/pointLight";
+import { ShadowGenerator } from "@babylonjs/core/Lights/Shadows/shadowGenerator";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import type { BaseTexture } from "@babylonjs/core/Materials/Textures/baseTexture";
 import { RawCubeTexture } from "@babylonjs/core/Materials/Textures/rawCubeTexture";
@@ -33,22 +35,28 @@ import {
   OBELISK_PLATEAU_Y,
   OBELISK_POS,
   PLAYER_EYE_HEIGHT,
+  SNAP_GRID_SIZE,
   SUPPLY_BEACON_COLORS,
   WATER_Y,
 } from "./constants.ts";
 import type { ArkModelCatalog } from "./modelCatalog.ts";
+import { computeModularSnapPose, isModularStructureKind } from "./survivalSystems.ts";
 import type {
   ArkModelId,
   ArkSnapshot,
+  ArtifactCaveSnapshot,
   BeaconTier,
+  ExplorerNoteSnapshot,
   ResourceNodeKind,
   ResourceNodeSnapshot,
   StructureKind,
   StructureSnapshot,
+  StructureTier,
   SupplyBeaconSnapshot,
   WeatherKind,
 } from "./types.ts";
 import {
+  ARTIFACT_CAVE_SPEC,
   DISTANT_OBELISKS,
   sampleBiome,
   sampleCoastRadius,
@@ -107,18 +115,18 @@ const LIGHTING_KEYFRAMES: readonly LightingKeyframe[] = [
     fogEnd: 195,
     hemiDiffuse: Color3.FromHexString("#d8a694"),
     hemiGround: Color3.FromHexString("#423940"),
-    hemiIntensity: 0.58,
+    hemiIntensity: 0.46,
     sunDir: new Vector3(-0.82, -0.28, -0.5).normalize(),
     sunColor: Color3.FromHexString("#ffb478"),
-    sunIntensity: 0.68,
-    envIntensity: 0.62,
+    sunIntensity: 0.88,
+    envIntensity: 0.58,
     cloudTint: Color3.FromHexString("#f5be9f"),
     waterTint: Color3.FromHexString("#8aaeb8"),
     sunVisible: 0.55,
     moonVisible: 0.35,
   },
   {
-    // 08:30 Tropical Morning — vivid ARK cerulean & golden beach sunlight
+    // 08:30 Tropical Morning — vivid ARK cerulean & golden beach sunlight with crisp shadow contrast
     minute: 510,
     skyZenith: Color3.FromHexString("#3278cf"),
     skyHorizon: Color3.FromHexString("#9ed4f7"),
@@ -127,18 +135,18 @@ const LIGHTING_KEYFRAMES: readonly LightingKeyframe[] = [
     fogEnd: 245,
     hemiDiffuse: Color3.FromHexString("#e8f4ff"),
     hemiGround: Color3.FromHexString("#5d6c52"),
-    hemiIntensity: 0.82,
+    hemiIntensity: 0.54,
     sunDir: new Vector3(-0.54, -0.72, -0.44).normalize(),
     sunColor: Color3.FromHexString("#fff4d8"),
-    sunIntensity: 1.08,
-    envIntensity: 0.82,
+    sunIntensity: 1.44,
+    envIntensity: 0.72,
     cloudTint: Color3.FromHexString("#f7fbff"),
     waterTint: Color3.FromHexString("#c8f4f8"),
     sunVisible: 1,
     moonVisible: 0,
   },
   {
-    // 13:00 High Noon — crisp vibrant sunlit turquoise island
+    // 13:00 High Noon — crisp vibrant sunlit turquoise island with strong sun-to-shadow contrast
     minute: 780,
     skyZenith: Color3.FromHexString("#2d74cc"),
     skyHorizon: Color3.FromHexString("#a4daf9"),
@@ -147,11 +155,11 @@ const LIGHTING_KEYFRAMES: readonly LightingKeyframe[] = [
     fogEnd: 255,
     hemiDiffuse: Color3.FromHexString("#f2f8ff"),
     hemiGround: Color3.FromHexString("#647354"),
-    hemiIntensity: 0.88,
-    sunDir: new Vector3(-0.22, -0.92, -0.32).normalize(),
+    hemiIntensity: 0.56,
+    sunDir: new Vector3(-0.32, -0.86, -0.38).normalize(),
     sunColor: Color3.FromHexString("#fff9eb"),
-    sunIntensity: 1.15,
-    envIntensity: 0.85,
+    sunIntensity: 1.48,
+    envIntensity: 0.75,
     cloudTint: Color3.FromHexString("#ffffff"),
     waterTint: Color3.FromHexString("#d8fbff"),
     sunVisible: 1,
@@ -167,11 +175,11 @@ const LIGHTING_KEYFRAMES: readonly LightingKeyframe[] = [
     fogEnd: 195,
     hemiDiffuse: Color3.FromHexString("#f5b687"),
     hemiGround: Color3.FromHexString("#473936"),
-    hemiIntensity: 0.58,
+    hemiIntensity: 0.46,
     sunDir: new Vector3(0.84, -0.26, -0.47).normalize(),
     sunColor: Color3.FromHexString("#ff954a"),
-    sunIntensity: 0.82,
-    envIntensity: 0.66,
+    sunIntensity: 1.05,
+    envIntensity: 0.62,
     cloudTint: Color3.FromHexString("#ffc492"),
     waterTint: Color3.FromHexString("#9eb0ba"),
     sunVisible: 0.75,
@@ -208,6 +216,9 @@ const SCRATCH_HEMI_GND = new Color3();
 const SCRATCH_SUN_COL = new Color3();
 const SCRATCH_CLOUD = new Color3();
 const SCRATCH_WATER = new Color3();
+const SCRATCH_UW_FOG = new Color3();
+const SCRATCH_FLASH_ZENITH = new Color3();
+const SCRATCH_FLASH_HORIZON = new Color3();
 const SCRATCH_SUN_DIR = new Vector3();
 const SCRATCH_SCALE = new Vector3();
 const SCRATCH_POS = new Vector3();
@@ -218,30 +229,67 @@ const SCRATCH_TEMP_MATRIX = new Matrix();
 
 const COLOR_BLACK = new Color3(0, 0, 0);
 const COLOR_LOW_SPEC = new Color3(0.07, 0.07, 0.07);
+const COLOR_TERRAIN_DRY = new Color3(1, 1, 1);
+const COLOR_TERRAIN_WET = Color3.FromHexString("#c2ccd2");
+const COLOR_WET_SPEC = new Color3(0.22, 0.25, 0.28);
 const COLOR_CAMPFIRE_LIGHT = Color3.FromHexString("#ff8c2a");
-const COLOR_CAMPFIRE_SPEC = Color3.FromHexString("#8c5624");
-const COLOR_TORCH_LIGHT = Color3.FromHexString("#ffa438");
-const COLOR_TORCH_SPEC = Color3.FromHexString("#96602c");
+const COLOR_CAMPFIRE_SPEC = Color3.FromHexString("#703e16");
+const COLOR_TORCH_LIGHT = Color3.FromHexString("#ff922e");
+const COLOR_TORCH_SPEC = Color3.FromHexString("#6b3c18");
 const COLOR_GHOST_VALID = Color3.FromHexString("#3be87a");
+const COLOR_GHOST_SNAPPED = Color3.FromHexString("#22f2c8");
 const COLOR_GHOST_INVALID = Color3.FromHexString("#ff4b4b");
 const COLOR_RAIN_SKY = Color3.FromHexString("#2a3b4c");
 const COLOR_RAIN_HORIZON = Color3.FromHexString("#4e6272");
 const COLOR_RAIN_SUN = Color3.FromHexString("#b5c7d6");
+const COLOR_LIGHTNING_FLASH = Color3.FromHexString("#cfe8ff");
 const COLOR_FOG_MIST = Color3.FromHexString("#7b96a6");
 const COLOR_FOG_NIGHT = Color3.FromHexString("#1e3145");
+const COLOR_UNDERWATER_SHALLOW = Color3.FromHexString("#0c4b5c");
+const COLOR_UNDERWATER_DEEP = Color3.FromHexString("#062330");
+const COLOR_UNDERWATER_LIGHT = Color3.FromHexString("#6fd6e6");
+const COLOR_UNDERWATER_GND = Color3.FromHexString("#0a3240");
+const COLOR_UNDERWATER_WATER_EMISSIVE = Color3.FromHexString("#1a6f82");
+const COLOR_SURFACE_WATER_EMISSIVE = Color3.FromHexString("#082936");
 
 const TERRAIN_SUBDIVISIONS = 96;
 const OCEAN_SUBDIVISIONS = 56;
 const OCEAN_SIZE = 340;
+const CAMPFIRE_LIGHT_RANGE = 19;
 const CAMPFIRE_LIGHT_RANGE_SQ = 30 * 30;
-const MAX_PROP_SHADOWS = 256;
+const CAMPFIRE_NIGHT_BASE_INTENSITY = 1.52;
+const CAMPFIRE_DAY_BASE_INTENSITY = 0.52;
+const TORCH_LIGHT_RANGE = 16;
+const TORCH_NIGHT_BASE_INTENSITY = 1.04;
+const TORCH_DAY_BASE_INTENSITY = 0.32;
+const SHADOW_MAP_SIZE = 1024;
+const SHADOW_ORTHO_HALF = 42;
+const SHADOW_SNAP_GRID = 2;
+const SHADOW_CASTER_MAX_DIST = 50;
+const SHADOW_CASTER_MAX_DIST_SQ = SHADOW_CASTER_MAX_DIST * SHADOW_CASTER_MAX_DIST;
+const SHADOW_FILTER_INTERVAL_SEC = 0.25;
+const MAX_SHADOW_CASTERS = 36;
+const MAX_PROP_SHADOWS = 280;
 const IBL_CUBE_SIZE = 16;
 const RAIN_FALL_HEIGHT = 14;
 const CAMPFIRE_EMBER_COUNT = 10;
 const CAMPFIRE_SMOKE_COUNT = 5;
+const UNDERWATER_CAUSTIC_SIZE = 18;
+const UNDERWATER_CAUSTIC_SUBDIVISIONS = 12;
+const UNDERWATER_CAUSTIC_REDRAPE_DIST_SQ = 2 * 2;
+const UNDERWATER_CAUSTIC_HEIGHT_OFFSET = 0.18;
+const UNDERWATER_BUBBLE_COUNT = 18;
+const UNDERWATER_BUBBLE_BASE_RADIUS = 0.09;
+const DOOR_OPEN_ANGLE_RAD = -1.48;
 
 type ResourceBatchKey =
-  "palm-tree" | "jungle-tree" | "island-boulder" | "berry-bush" | "beach-stone";
+  | "palm-tree"
+  | "jungle-tree"
+  | "island-boulder"
+  | "berry-bush"
+  | "beach-stone"
+  | "metal-node"
+  | "silica-pearl";
 
 interface BatchedMeshPart {
   readonly mesh: Mesh;
@@ -264,6 +312,7 @@ interface ResourceNodeBatch {
   readonly templateInstance: ModelInstance | null;
   readonly ownedMeshes: Mesh[];
   readonly parts: BatchedMeshPart[];
+  readonly shadowMeshes: AbstractMesh[];
   readonly shakers: PooledShakerVisual[];
   capacity: number;
   count: number;
@@ -289,6 +338,7 @@ interface ResourceNodeVisual {
 interface StructureVisual {
   readonly id: string;
   readonly kind: StructureKind;
+  readonly tier: StructureTier;
   readonly baseX: number;
   readonly baseY: number;
   readonly baseZ: number;
@@ -297,8 +347,22 @@ interface StructureVisual {
   fallbackMeshes: Mesh[];
   flameMeshes: AbstractMesh[];
   firePoolMesh: Mesh | null;
+  doorPivot: TransformNode | null;
+  shadowMeshes: AbstractMesh[];
   usingCompiled: boolean;
   lastLit: boolean;
+  lastDoorOpen: boolean;
+}
+
+interface ExplorerNoteVisual {
+  readonly id: string;
+  readonly root: TransformNode;
+  readonly auraMesh: Mesh;
+  instance: ModelInstance | null;
+  fallbackMeshes: Mesh[];
+  glyphMeshes: AbstractMesh[];
+  usingCompiled: boolean;
+  lastDiscovered: boolean;
 }
 
 interface BeaconVisual {
@@ -602,14 +666,14 @@ function createTerrainDetailTexture(scene: Scene): RawTexture {
       const ripple = 0.5 + 0.5 * Math.sin((u * 12 + v * 4 + n1 * 1.4) * Math.PI * 2);
       const grain = hashGrid2D(px, py, size, 9);
 
-      // Neutral bright detail factor (~212..255) so vertex biome colors stay vibrant and natural
+      // Enriched natural micro-detail range (~194..255) so beach sand, jungle turf & cliffs read crisply up close
       const combined = n1 * 0.34 + n2 * 0.28 + n3 * 0.18 + ripple * 0.12 + grain * 0.08;
-      const shade = 212 + combined * 43;
-      const pebbleSpeck = grain > 0.965 ? -22 : grain < 0.025 ? 10 : 0;
+      const shade = 194 + combined * 61;
+      const pebbleSpeck = grain > 0.962 ? -28 : grain < 0.028 ? 12 : 0;
 
-      data[offset] = clampByte(shade + pebbleSpeck + 2);
+      data[offset] = clampByte(shade + pebbleSpeck + 3);
       data[offset + 1] = clampByte(shade + pebbleSpeck);
-      data[offset + 2] = clampByte(shade + pebbleSpeck - 3);
+      data[offset + 2] = clampByte(shade + pebbleSpeck - 4);
       data[offset + 3] = 255;
       offset += 4;
     }
@@ -781,6 +845,44 @@ function createWoodGrainTexture(scene: Scene): RawTexture {
   return tex;
 }
 
+function createUnderwaterCausticTexture(scene: Scene): RawTexture {
+  const size = 128;
+  const data = new Uint8Array(size * size * 4);
+  let offset = 0;
+  for (let py = 0; py < size; py += 1) {
+    const v = py / size;
+    for (let px = 0; px < size; px += 1) {
+      const u = px / size;
+      const n1 = periodicValueNoise(u, v, 6, 31);
+      const n2 = periodicValueNoise(u, v, 12, 47);
+      const ridgeA = 1 - Math.abs(Math.sin((u * 4 + v * 2.5 + n1 * 1.15) * Math.PI * 2));
+      const ridgeB = 1 - Math.abs(Math.sin((u * 2.5 - v * 4.5 + n2 * 1.2) * Math.PI * 2));
+      const web = Math.pow(clamp01(ridgeA * 0.56 + ridgeB * 0.56), 2.5);
+      data[offset] = 135;
+      data[offset + 1] = 248;
+      data[offset + 2] = 255;
+      data[offset + 3] = clampByte(web * 245);
+      offset += 4;
+    }
+  }
+  const tex = RawTexture.CreateRGBATexture(
+    data,
+    size,
+    size,
+    scene,
+    true,
+    false,
+    Texture.TRILINEAR_SAMPLINGMODE,
+  );
+  tex.name = "ark-underwater-caustic-tex";
+  tex.hasAlpha = true;
+  tex.wrapU = Texture.WRAP_ADDRESSMODE;
+  tex.wrapV = Texture.WRAP_ADDRESSMODE;
+  tex.uScale = 3.5;
+  tex.vScale = 3.5;
+  return tex;
+}
+
 function createRadialSoftTexture(
   scene: Scene,
   name: string,
@@ -885,10 +987,10 @@ function sampleTerrainVertexColor(
   }
 
   const macroVar =
-    (Math.sin(vx * 0.09 + vz * 0.07) * 0.5 + Math.cos(vx * 0.14 - vz * 0.11) * 0.5) * 0.028;
+    (Math.sin(vx * 0.09 + vz * 0.07) * 0.5 + Math.cos(vx * 0.14 - vz * 0.11) * 0.5) * 0.036;
   outRgb[0] = clamp01(r + macroVar);
-  outRgb[1] = clamp01(g + macroVar);
-  outRgb[2] = clamp01(b + macroVar * 0.8);
+  outRgb[1] = clamp01(g + macroVar * 0.95);
+  outRgb[2] = clamp01(b + macroVar * 0.78);
 }
 
 function getResourceBatchKey(kind: ResourceNodeKind, x: number, z: number): ResourceBatchKey {
@@ -901,6 +1003,10 @@ function getResourceBatchKey(kind: ResourceNodeKind, x: number, z: number): Reso
       return "berry-bush";
     case "beach-stone":
       return "beach-stone";
+    case "metal-node":
+      return "metal-node";
+    case "silica-pearl":
+      return "silica-pearl";
   }
 }
 
@@ -913,6 +1019,8 @@ function getResourceModelId(kind: ResourceNodeKind, x: number, z: number): ArkMo
     case "berry-bush":
       return "berry-bush";
     case "beach-stone":
+    case "metal-node":
+    case "silica-pearl":
       return null;
   }
 }
@@ -923,9 +1031,20 @@ function getStructureModelId(kind: StructureKind): ArkModelId | null {
       return "campfire";
     case "thatch-hut":
       return "thatch-hut";
+    case "wood-shelter":
+      return "wood-shelter";
     case "storage-box":
       return "storage-box";
-    case "wood-shelter":
+    case "mortar-pestle":
+      return "mortar-pestle";
+    case "refining-forge":
+      return "refining-forge";
+    case "smithy":
+      return "smithy";
+    case "foundation":
+    case "wall":
+    case "doorframe":
+    case "roof":
       return null;
   }
 }
@@ -936,9 +1055,12 @@ function getResourceShadowRadius(kind: ResourceNodeKind): number {
       return 3.8;
     case "boulder":
       return 3.0;
+    case "metal-node":
+      return 3.2;
     case "berry-bush":
       return 1.85;
     case "beach-stone":
+    case "silica-pearl":
       return 0;
   }
 }
@@ -947,13 +1069,59 @@ function getStructureShadowRadius(kind: StructureKind): number {
   switch (kind) {
     case "campfire":
       return 1.6;
+    case "mortar-pestle":
+      return 0.9;
     case "storage-box":
       return 1.85;
+    case "smithy":
+      return 2.1;
+    case "refining-forge":
+      return 2.35;
     case "thatch-hut":
       return 4.9;
     case "wood-shelter":
       return 5.4;
+    case "foundation":
+      return 4.2;
+    case "wall":
+    case "doorframe":
+    case "roof":
+      return 0;
   }
+}
+
+/**
+ * Nudges any palm/jungle tree that falls directly inside the narrow title-camera -> Green Obelisk
+ * sightline corridor so `01-title.png` always frames an unobstructed Obelisk landmark.
+ */
+function computeSightlineSafeRenderPos(
+  kind: ResourceNodeKind,
+  x: number,
+  y: number,
+  z: number,
+): { readonly x: number; readonly y: number; readonly z: number } {
+  if (kind !== "palm-tree" || z < -70 || z > 22) {
+    return { x, y, z };
+  }
+  // Sightline A: shifted title camera (3.8, -69.5) -> Green Obelisk (0, 68)
+  const rayAX = 3.8 * ((OBELISK_POS.z - z) / (OBELISK_POS.z - -69.5));
+  // Sightline B: legacy title camera (-14, -74) -> Green Obelisk (0, 68)
+  const rayBX = -14 * ((OBELISK_POS.z - z) / (OBELISK_POS.z - -74));
+
+  const dxA = x - rayAX;
+  const dxB = x - rayBX;
+
+  if (Math.abs(dxA) < 3.6) {
+    const dir = dxA >= 0 ? 1 : -1;
+    const nudgedX = rayAX + dir * 4.8;
+    return { x: nudgedX, y: sampleTerrainHeight(nudgedX, z), z };
+  }
+  if (z < -34 && Math.abs(dxB) < 2.6) {
+    const dir = dxB >= 0 ? 1 : -1;
+    const nudgedX = rayBX + dir * 4.4;
+    return { x: nudgedX, y: sampleTerrainHeight(nudgedX, z), z };
+  }
+  return { x, y, z };
 }
 
 function sampleShorelineRadiusAtAngle(angle: number): number {
@@ -1009,6 +1177,20 @@ export class ArkWorldBuilder {
   private readonly sunLight: DirectionalLight;
   private readonly campfireLight: PointLight;
   private readonly torchLight: PointLight;
+  private pointLightToggleGeneration = 0;
+
+  // Player-centered 1024x1024 directional ShadowGenerator (null safely in headless NullEngine)
+  private shadowGenerator: ShadowGenerator | null = null;
+  private readonly staticShadowCasters = new Set<AbstractMesh>();
+  private readonly shadowCasters = new Set<AbstractMesh>();
+  private readonly activeDynamicShadowCasters = new Set<AbstractMesh>();
+  private shadowCastersDirty = false;
+  private lastShadowFilterX = Number.NaN;
+  private lastShadowFilterZ = Number.NaN;
+  private lastShadowFilterTime = Number.NEGATIVE_INFINITY;
+  private lastShadowSnapX = Number.NaN;
+  private lastShadowSnapY = Number.NaN;
+  private lastShadowSnapZ = Number.NaN;
 
   // Procedural IBL & tracked disposables
   private readonly environmentTex: BaseTexture;
@@ -1024,6 +1206,7 @@ export class ArkWorldBuilder {
   private readonly cloudMesh: Mesh;
   private readonly starfieldMat: StandardMaterial;
   private readonly starfieldMesh: Mesh;
+  private readonly terrainMat: StandardMaterial;
   private readonly waterMat: StandardMaterial;
   private readonly waterRippleTex: RawTexture;
   private readonly shoreFoamMat: StandardMaterial;
@@ -1035,10 +1218,27 @@ export class ArkWorldBuilder {
   private readonly volcanoSmokePuffs: Mesh[] = [];
   private readonly pteranodons: SoaringPteranodon[] = [];
 
-  // Weather Rain VFX
+  // Underwater immersion visuals (terrain-draped 12x12 caustic mesh + forward rising breath bubbles)
+  private readonly underwaterCausticsMesh: Mesh;
+  private readonly underwaterCausticsTex: RawTexture;
+  private readonly underwaterCausticPositions: Float32Array;
+  private lastCausticAnchorX = Number.NaN;
+  private lastCausticAnchorZ = Number.NaN;
+  private readonly underwaterBubblesRoot: TransformNode;
+  private readonly underwaterBubblesMesh: Mesh;
+  private readonly underwaterBubbleMatrices: Float32Array;
+  private underwaterVisualActive = false;
+
+  // Highland Artifact Cave pedestal crystal
+  private readonly artifactCaveCrystal: Mesh;
+  private lastArtifactCaveReady = true;
+
+  // Weather Rain VFX & lightning/wet-terrain state
   private readonly rainRoot: TransformNode;
   private readonly rainLayerA: Mesh;
   private readonly rainLayerB: AbstractMesh;
+  private lastTerrainWet = false;
+  private lastLightningActive = false;
 
   // Campfire fire-pool decal & batched rising ember/smoke particles
   private readonly firePoolMat: StandardMaterial;
@@ -1063,6 +1263,10 @@ export class ArkWorldBuilder {
   private bushFoliageProto: Mesh | null;
   private bushBerryProto: Mesh | null;
   private readonly beachStoneProto: Mesh;
+  private readonly metalRockProto: Mesh;
+  private readonly metalVeinProto: Mesh;
+  private readonly pearlShellProto: Mesh;
+  private readonly pearlCoreProto: Mesh;
   private boulderFallbackMat: StandardMaterial | null = null;
   private bushFallbackMat: StandardMaterial | null = null;
   private berryFallbackMat: StandardMaterial | null = null;
@@ -1078,12 +1282,16 @@ export class ArkWorldBuilder {
   private storageBoxWoodMat: StandardMaterial | null;
   private storageBoxIronMat: StandardMaterial | null;
   private beaconFallbackHullMat: StandardMaterial | null;
+  private stationFallbackStoneMat: StandardMaterial | null;
+  private stationFallbackMetalMat: StandardMaterial | null;
+  private stationFallbackEmberMat: StandardMaterial | null;
+  private explorerNoteFallbackStoneMat: StandardMaterial | null;
 
-  // Wood Shelter permanent textured materials (unfrozen 4-light so firelight washes cabin walls)
-  private readonly woodShelterPlankMat: StandardMaterial;
-  private readonly woodShelterDarkMat: StandardMaterial;
-  private readonly woodShelterRoofMat: StandardMaterial;
-  private readonly woodShelterWindowGlowMat: StandardMaterial;
+  // Shared modular structure tier materials (unfrozen 4-light so campfire & torch wash walls)
+  private readonly modularTierMats: Readonly<Record<StructureTier, StandardMaterial>>;
+  private readonly modularTrimMat: StandardMaterial;
+  private readonly modularDoorMat: StandardMaterial;
+  private readonly explorerNoteAuraMat: StandardMaterial;
   private readonly beaconTierMats: Readonly<Record<BeaconTier, StandardMaterial>>;
 
   // Dynamic world collections reconciled with ArkSnapshot
@@ -1091,19 +1299,17 @@ export class ArkWorldBuilder {
   private readonly nodeVisuals = new Map<string, ResourceNodeVisual>();
   private readonly structureVisuals = new Map<string, StructureVisual>();
   private readonly beaconVisuals = new Map<string, BeaconVisual>();
+  private readonly explorerNoteVisuals = new Map<string, ExplorerNoteVisual>();
   private readonly seenStructureIds = new Set<string>();
   private lastNodesRef: readonly ResourceNodeSnapshot[] | null = null;
   private activeShakingCount = 0;
 
-  // Death beacon & structure placement ghost
+  // Death beacon & structure placement ghost (all 11 StructureKinds)
   private readonly deathBeaconRoot: TransformNode;
   private readonly deathBeaconDiamond: Mesh;
   private readonly placementRoot: TransformNode;
   private readonly placementGhostMat: StandardMaterial;
-  private readonly placementCampfireGhost: Mesh;
-  private readonly placementHutGhost: Mesh;
-  private readonly placementStorageBoxGhost: Mesh;
-  private readonly placementWoodShelterGhost: Mesh;
+  private readonly placementGhosts: Readonly<Record<StructureKind, Mesh>>;
 
   private lastWorldRevision = -1;
   private lastLightingMinute = -1;
@@ -1117,7 +1323,12 @@ export class ArkWorldBuilder {
   private lastCampfireParticlesEnabled = false;
   private lastDeathBeaconActive = false;
   private lastPlacementKind: StructureKind | null = null;
-  private lastPlacementValid: boolean | null = null;
+  private lastPlacementColorMode: "invalid" | "valid" | "snapped" | null = null;
+  private lastPlacementYawInputX = Number.NaN;
+  private lastPlacementYawInputZ = Number.NaN;
+  private lastPlacementYawRaw = Number.NaN;
+  private lastPlacementStructuresRef: readonly StructureSnapshot[] | null = null;
+  private lastPlacementResolvedYaw = 0;
   private modelsUpgraded = false;
   private disposed = false;
 
@@ -1129,7 +1340,7 @@ export class ArkWorldBuilder {
     // Procedural IBL environment texture so PBR metals & structures never render pitch-black
     this.environmentTex = createIslandEnvironmentIbl(scene);
     scene.environmentTexture = this.environmentTex;
-    scene.environmentIntensity = 0.82;
+    scene.environmentIntensity = 0.72;
 
     // Fog & clear color initialized to tropical morning
     scene.fogMode = Scene.FOGMODE_LINEAR;
@@ -1140,33 +1351,54 @@ export class ArkWorldBuilder {
 
     // 1. Hemispheric Sky/Ground Light (always active)
     this.hemiLight = new HemisphericLight("ark-hemi", new Vector3(0.1, 1, 0.1), scene);
-    this.hemiLight.intensity = 0.82;
+    this.hemiLight.intensity = 0.54;
 
-    // 2. Directional Sun / Moon Light (always active)
+    // 2. Directional Sun / Moon Light (always active, with tight player-centered shadow frustum)
     this.sunLight = new DirectionalLight(
       "ark-sun",
       new Vector3(-0.54, -0.72, -0.44).normalize(),
       scene,
     );
-    this.sunLight.intensity = 1.08;
+    this.sunLight.intensity = 1.44;
+    this.sunLight.shadowMinZ = 1;
+    this.sunLight.shadowMaxZ = 120;
+    this.sunLight.autoCalcShadowZBounds = false;
+    this.sunLight.autoUpdateExtends = false;
+    this.sunLight.shadowOrthoScale = 0;
+    this.sunLight.orthoLeft = -SHADOW_ORTHO_HALF;
+    this.sunLight.orthoRight = SHADOW_ORTHO_HALF;
+    this.sunLight.orthoTop = SHADOW_ORTHO_HALF;
+    this.sunLight.orthoBottom = -SHADOW_ORTHO_HALF;
+    this.sunLight.position.set(30, 56, -40);
 
-    // 3. Dynamic Campfire PointLight (disabled unless lit campfire within 30m)
+    // Create 1024x1024 PCF directional ShadowGenerator only on real WebGL2 engines (skipped safely in NullEngine)
+    if (canUseWebGlEnvironment(scene)) {
+      const sg = new ShadowGenerator(SHADOW_MAP_SIZE, this.sunLight);
+      sg.usePercentageCloserFiltering = true;
+      sg.filteringQuality = ShadowGenerator.QUALITY_LOW;
+      sg.bias = 0.0008;
+      sg.normalBias = 0.025;
+      sg.darkness = 0.16;
+      this.shadowGenerator = sg;
+    }
+
+    // 3. Dynamic Campfire / Forge PointLight (disabled unless lit fire within 30m, clamped <= 1.68)
     this.campfireLight = new PointLight("ark-campfire-light", new Vector3(0, 2, 0), scene);
     this.campfireLight.diffuse = COLOR_CAMPFIRE_LIGHT.clone();
     this.campfireLight.specular = COLOR_CAMPFIRE_SPEC.clone();
-    this.campfireLight.range = 30;
-    this.campfireLight.intensity = 4.6;
+    this.campfireLight.range = CAMPFIRE_LIGHT_RANGE;
+    this.campfireLight.intensity = CAMPFIRE_NIGHT_BASE_INTENSITY;
     this.campfireLight.setEnabled(false);
 
-    // 4. Dynamic Held Torch PointLight (disabled unless player holds Torch)
+    // 4. Dynamic Held Torch PointLight (disabled unless player holds Torch on land, clamped <= 1.18)
     this.torchLight = new PointLight("ark-torch-light", new Vector3(0, 2, 0), scene);
     this.torchLight.diffuse = COLOR_TORCH_LIGHT.clone();
     this.torchLight.specular = COLOR_TORCH_SPEC.clone();
-    this.torchLight.range = 22;
-    this.torchLight.intensity = 3.2;
+    this.torchLight.range = TORCH_LIGHT_RANGE;
+    this.torchLight.intensity = TORCH_NIGHT_BASE_INTENSITY;
     this.torchLight.setEnabled(false);
 
-    // Sky dome, horizon haze band, starfield, sun/moon discs, drifting ThinInstance clouds
+    // Sky dome, horizon haze band, starfield, sun/moon discs, smooth drifting ThinInstance clouds
     const sky = this.buildSkyAndClouds();
     this.skyDomeMat = sky.skyDomeMat;
     this.horizonBandMat = sky.horizonBandMat;
@@ -1177,20 +1409,30 @@ export class ArkWorldBuilder {
     this.sunDiscMesh = sky.sunDisc;
     this.moonDiscMesh = sky.moonDisc;
 
-    // Static unindexed Island terrain with tiled procedural micro-detail + animated ocean + organic shore foam
-    this.buildIslandTerrain();
+    // Static unindexed Island terrain (receives directional shadows) + animated ocean + organic shore foam
+    this.terrainMat = this.buildIslandTerrain();
     const ocean = this.buildOceanAndSeabed();
     this.waterMat = ocean.waterMat;
     this.waterRippleTex = ocean.waterRippleTex;
     this.shoreFoamMat = ocean.shoreFoamMat;
     this.shoreFoamTex = ocean.shoreFoamTex;
 
-    // Horizon landmarks: upgraded volcanic peak + distant Red & Blue Obelisks + soaring Pteranodons
+    // Underwater immersion terrain-draped caustic mesh & forward rising breath bubbles
+    const underwater = this.buildUnderwaterVisuals();
+    this.underwaterCausticsMesh = underwater.causticsMesh;
+    this.underwaterCausticsTex = underwater.causticsTex;
+    this.underwaterCausticPositions = underwater.causticPositions;
+    this.underwaterBubblesRoot = underwater.bubblesRoot;
+    this.underwaterBubblesMesh = underwater.bubblesMesh;
+    this.underwaterBubbleMatrices = underwater.bubbleMatrices;
+
+    // Horizon landmarks: smooth volcanic peak + distant Red & Blue Obelisks + soaring Pteranodons + Artifact Cave
     this.buildDistantVolcanicPeak();
     this.buildDistantObelisks();
     this.buildSoaringPteranodons();
+    this.artifactCaveCrystal = this.buildArtifactCave();
 
-    // Deterministic ThinInstance ground clutter (beach pebbles + tropical grass/fern tufts)
+    // Deterministic ThinInstance ground clutter (beach pebbles + natural olive grass/fern tufts)
     this.buildThinInstanceGroundCover();
 
     // Shared grounded contact shadow ThinInstance mesh
@@ -1208,13 +1450,13 @@ export class ArkWorldBuilder {
       scene,
       "ark-fire-pool-tex",
       255,
-      146,
-      46,
-      0.56,
-      1.65,
+      138,
+      44,
+      0.42,
+      1.75,
     );
     this.textures.push(firePoolTex);
-    this.firePoolMat = this.createEmissiveMat("ark-fire-pool-mat", "#ff9632", false, 0.99);
+    this.firePoolMat = this.createEmissiveMat("ark-fire-pool-mat", "#ff8c2a", false, 0.78);
     this.firePoolMat.opacityTexture = firePoolTex;
     this.firePoolMat.zOffset = -1;
 
@@ -1232,25 +1474,41 @@ export class ArkWorldBuilder {
     this.campfireFallbackWoodMat = this.createFallbackLitMat("ark-camp-fb-wood", "#4a3322", 4);
     this.campfireFlameMat = this.createFallbackEmissiveMat("ark-camp-flame", "#ff9a2e", false);
     this.hutFallbackTimberMat = this.createFallbackLitMat("ark-hut-fb-timber", "#6e4b2f", 4);
-    this.hutFallbackThatchMat = this.createFallbackLitMat("ark-hut-fb-thatch", "#d8be7b", 4);
+    this.hutFallbackThatchMat = this.createFallbackLitMat("ark-hut-fb-thatch", "#b8985a", 4);
     this.storageBoxWoodMat = this.createFallbackLitMat("ark-storage-box-wood", "#825b38", 4);
     this.storageBoxIronMat = this.createFallbackLitMat("ark-storage-box-iron", "#353c42", 4);
     this.beaconFallbackHullMat = this.createFallbackLitMat("ark-beacon-fb-hull", "#25313d", 4);
+    this.stationFallbackStoneMat = this.createFallbackLitMat("ark-station-fb-stone", "#636c74", 4);
+    this.stationFallbackMetalMat = this.createFallbackLitMat("ark-station-fb-metal", "#4b5561", 4);
+    this.stationFallbackEmberMat = this.createFallbackEmissiveMat(
+      "ark-station-fb-ember",
+      "#ff781c",
+      false,
+    );
+    this.explorerNoteFallbackStoneMat = this.createFallbackLitMat(
+      "ark-note-fb-stone",
+      "#747b80",
+      4,
+    );
 
-    // Permanent Wood Shelter textured timber materials (unfrozen 4-light so campfire & torch illuminate walls)
+    // Permanent modular base building materials (unfrozen 4-light so campfire & torch illuminate walls)
     const woodGrainTex = createWoodGrainTexture(scene);
     this.textures.push(woodGrainTex);
-    this.woodShelterPlankMat = this.createLitMat("ark-wood-shelter-plank", "#996c42", 4, false);
-    this.woodShelterPlankMat.diffuseTexture = woodGrainTex;
-    this.woodShelterDarkMat = this.createLitMat("ark-wood-shelter-dark", "#5d3e24", 4, false);
-    this.woodShelterDarkMat.diffuseTexture = woodGrainTex;
-    this.woodShelterRoofMat = this.createLitMat("ark-wood-shelter-roof", "#744c2c", 4, false);
-    this.woodShelterRoofMat.diffuseTexture = woodGrainTex;
-    this.woodShelterWindowGlowMat = this.createEmissiveMat(
-      "ark-wood-shelter-hearth-glow",
-      "#ffb85e",
-      true,
-    );
+    const thatchTierMat = this.createLitMat("ark-modular-thatch-mat", "#b59458", 4, false);
+    const woodTierMat = this.createLitMat("ark-modular-wood-mat", "#8c613b", 4, false);
+    woodTierMat.diffuseTexture = woodGrainTex;
+    const stoneTierMat = this.createLitMat("ark-modular-stone-mat", "#747e87", 4, false);
+    this.modularTierMats = {
+      thatch: thatchTierMat,
+      wood: woodTierMat,
+      stone: stoneTierMat,
+    };
+    this.modularTrimMat = this.createLitMat("ark-modular-trim-mat", "#5d3e24", 4, false);
+    this.modularTrimMat.diffuseTexture = woodGrainTex;
+    this.modularDoorMat = this.createLitMat("ark-modular-door-mat", "#7f5532", 4, false);
+    this.modularDoorMat.diffuseTexture = woodGrainTex;
+
+    this.explorerNoteAuraMat = this.createEmissiveMat("ark-note-aura-mat", "#4fe8ff", true, 0.24);
 
     this.beaconTierMats = {
       white: this.createEmissiveMat("ark-beacon-white", SUPPLY_BEACON_COLORS.white, true, 0.28),
@@ -1259,34 +1517,200 @@ export class ArkWorldBuilder {
       gold: this.createEmissiveMat("ark-beacon-gold", SUPPLY_BEACON_COLORS.gold, true, 0.32),
     };
 
-    // Instanced resource prototypes (fallbacks when headless or before .glb load)
+    // Instanced resource prototypes (including Highland metal-node & seabed silica-pearl)
     const protos = this.buildResourcePrototypes();
     this.boulderProto = protos.boulderProto;
     this.bushFoliageProto = protos.bushFoliageProto;
     this.bushBerryProto = protos.bushBerryProto;
     this.beachStoneProto = protos.beachStoneProto;
+    this.metalRockProto = protos.metalRockProto;
+    this.metalVeinProto = protos.metalVeinProto;
+    this.pearlShellProto = protos.pearlShellProto;
+    this.pearlCoreProto = protos.pearlCoreProto;
 
     // Towering Alien Obelisk landmark on northern plateau
     const obelisk = this.buildObeliskLandmark();
     this.obeliskRoot = obelisk.root;
     this.obeliskTerminalRing = obelisk.terminalRing;
 
-    // Reusable Death Beacon shaft
+    // Reusable Death Beacon shaft + grounded leather survivor backpack
     const death = this.buildDeathBeacon();
     this.deathBeaconRoot = death.root;
     this.deathBeaconDiamond = death.diamond;
 
-    // Reusable Structure Placement Ghost (all 4 structure kinds)
+    // Reusable Structure Placement Ghost (all 11 structure kinds)
     const ghost = this.buildPlacementGhost();
     this.placementRoot = ghost.root;
     this.placementGhostMat = ghost.mat;
-    this.placementCampfireGhost = ghost.campfireGhost;
-    this.placementHutGhost = ghost.hutGhost;
-    this.placementStorageBoxGhost = ghost.storageBoxGhost;
-    this.placementWoodShelterGhost = ghost.woodShelterGhost;
+    this.placementGhosts = ghost.ghosts;
 
     // Apply default morning lighting
-    this.applyDayNightLighting(510, "clear");
+    this.applyDayNightLighting(510, "clear", 0);
+  }
+
+  private addStaticShadowCaster(mesh: AbstractMesh): void {
+    if (this.disposed || mesh.isDisposed() || this.staticShadowCasters.has(mesh)) {
+      return;
+    }
+    this.staticShadowCasters.add(mesh);
+    if (this.shadowGenerator) {
+      this.shadowGenerator.addShadowCaster(mesh, false);
+    }
+  }
+
+  private removeStaticShadowCaster(mesh: AbstractMesh): void {
+    if (!this.staticShadowCasters.delete(mesh)) {
+      return;
+    }
+    if (this.shadowGenerator) {
+      this.shadowGenerator.removeShadowCaster(mesh, true);
+    }
+  }
+
+  private isDynamicCasterWithinRange(mesh: AbstractMesh, refX: number, refZ: number): boolean {
+    if (mesh.isDisposed() || !mesh.isEnabled(true)) {
+      return false;
+    }
+    if (!mesh.isWorldMatrixFrozen) {
+      const p1 = mesh.parent;
+      const p2 = p1?.parent ?? null;
+      const p3 = p2?.parent ?? null;
+      if (p3 && (!(p3 instanceof TransformNode) || !p3.isWorldMatrixFrozen)) {
+        p3.computeWorldMatrix(true);
+      }
+      if (p2 && (!(p2 instanceof TransformNode) || !p2.isWorldMatrixFrozen)) {
+        p2.computeWorldMatrix(true);
+      }
+      if (p1 && (!(p1 instanceof TransformNode) || !p1.isWorldMatrixFrozen)) {
+        p1.computeWorldMatrix(true);
+      }
+      mesh.computeWorldMatrix(true);
+    }
+    const absPos = mesh.getAbsolutePosition();
+    const dx = absPos.x - refX;
+    const dz = absPos.z - refZ;
+    return dx * dx + dz * dz <= SHADOW_CASTER_MAX_DIST_SQ;
+  }
+
+  private activateDynamicShadowCaster(mesh: AbstractMesh): void {
+    if (this.activeDynamicShadowCasters.has(mesh)) {
+      return;
+    }
+    this.activeDynamicShadowCasters.add(mesh);
+    if (this.shadowGenerator) {
+      this.shadowGenerator.addShadowCaster(mesh, mesh.getTotalVertices() === 0);
+    }
+  }
+
+  private deactivateDynamicShadowCaster(mesh: AbstractMesh): void {
+    if (!this.activeDynamicShadowCasters.delete(mesh)) {
+      return;
+    }
+    if (this.shadowGenerator) {
+      this.shadowGenerator.removeShadowCaster(mesh, true);
+    }
+  }
+
+  private syncShadowCasterProximity(
+    playerX: number,
+    playerZ: number,
+    elapsedSeconds: number,
+  ): void {
+    const dxAnchor = playerX - this.lastShadowFilterX;
+    const dzAnchor = playerZ - this.lastShadowFilterZ;
+    const movedEnough =
+      Number.isNaN(this.lastShadowFilterX) ||
+      Number.isNaN(this.lastShadowFilterZ) ||
+      dxAnchor * dxAnchor + dzAnchor * dzAnchor >= 4;
+    const elapsedEnough = elapsedSeconds - this.lastShadowFilterTime >= SHADOW_FILTER_INTERVAL_SEC;
+
+    if (!this.shadowCastersDirty && !movedEnough && !elapsedEnough) {
+      return;
+    }
+    this.shadowCastersDirty = false;
+    this.lastShadowFilterX = playerX;
+    this.lastShadowFilterZ = playerZ;
+    this.lastShadowFilterTime = elapsedSeconds;
+
+    // Pass 1: prune disposed casters and deactivate casters beyond 50m or disabled
+    for (const mesh of this.shadowCasters) {
+      if (mesh.isDisposed()) {
+        this.shadowCasters.delete(mesh);
+        this.deactivateDynamicShadowCaster(mesh);
+        continue;
+      }
+      if (
+        this.activeDynamicShadowCasters.has(mesh) &&
+        !this.isDynamicCasterWithinRange(mesh, playerX, playerZ)
+      ) {
+        this.deactivateDynamicShadowCaster(mesh);
+      }
+    }
+
+    // Pass 2: activate in-range casters up to MAX_SHADOW_CASTERS cap
+    for (const mesh of this.shadowCasters) {
+      if (this.activeDynamicShadowCasters.size >= MAX_SHADOW_CASTERS) {
+        break;
+      }
+      if (this.activeDynamicShadowCasters.has(mesh)) {
+        continue;
+      }
+      if (this.isDynamicCasterWithinRange(mesh, playerX, playerZ)) {
+        this.activateDynamicShadowCaster(mesh);
+      }
+    }
+  }
+
+  addShadowCaster(mesh: AbstractMesh): void {
+    if (this.disposed || mesh.isDisposed() || this.shadowCasters.has(mesh)) {
+      return;
+    }
+    this.shadowCasters.add(mesh);
+    this.shadowCastersDirty = true;
+    if (
+      !Number.isNaN(this.lastShadowFilterX) &&
+      !Number.isNaN(this.lastShadowFilterZ) &&
+      this.activeDynamicShadowCasters.size < MAX_SHADOW_CASTERS &&
+      this.isDynamicCasterWithinRange(mesh, this.lastShadowFilterX, this.lastShadowFilterZ)
+    ) {
+      this.activateDynamicShadowCaster(mesh);
+    }
+  }
+
+  removeShadowCaster(mesh: AbstractMesh): void {
+    if (!this.shadowCasters.delete(mesh)) {
+      return;
+    }
+    this.deactivateDynamicShadowCaster(mesh);
+    this.shadowCastersDirty = true;
+  }
+
+  getActiveShadowCasterCount(): number {
+    return this.staticShadowCasters.size + this.activeDynamicShadowCasters.size;
+  }
+
+  getActiveDynamicShadowCasterCount(): number {
+    return this.activeDynamicShadowCasters.size;
+  }
+
+  getStaticShadowCasterCount(): number {
+    return this.staticShadowCasters.size;
+  }
+
+  isShadowCasterActive(mesh: AbstractMesh): boolean {
+    return this.activeDynamicShadowCasters.has(mesh) || this.staticShadowCasters.has(mesh);
+  }
+
+  hasShadowGenerator(): boolean {
+    return this.shadowGenerator !== null;
+  }
+
+  isUnderwaterVisualActive(): boolean {
+    return this.underwaterVisualActive;
+  }
+
+  getPointLightToggleGeneration(): number {
+    return this.pointLightToggleGeneration;
   }
 
   getActiveLightCount(): number {
@@ -1402,6 +1826,15 @@ export class ArkWorldBuilder {
       }
     }
 
+    // 4b. Upgrade existing Explorer Note ruin chests
+    if (this.catalog.isLoaded("explorer-note")) {
+      for (const note of this.explorerNoteVisuals.values()) {
+        if (!note.usingCompiled) {
+          this.upgradeExplorerNoteVisual(note);
+        }
+      }
+    }
+
     // 5. Purge unused procedural fallback prototypes & materials once compiled .glb models replace them
     this.disposeUpgradedFallbackResources();
 
@@ -1420,8 +1853,14 @@ export class ArkWorldBuilder {
     const bushLoaded = this.catalog.isLoaded("berry-bush");
     const campfireLoaded = this.catalog.isLoaded("campfire");
     const hutLoaded = this.catalog.isLoaded("thatch-hut");
+    const woodShelterLoaded = this.catalog.isLoaded("wood-shelter");
     const boxLoaded = this.catalog.isLoaded("storage-box");
     const beaconLoaded = this.catalog.isLoaded("supply-beacon");
+    const stationsLoaded =
+      this.catalog.isLoaded("mortar-pestle") &&
+      this.catalog.isLoaded("refining-forge") &&
+      this.catalog.isLoaded("smithy");
+    const noteLoaded = this.catalog.isLoaded("explorer-note");
 
     if (palmLoaded && this.palmFallbackTrunkMat) {
       this.palmFallbackTrunkMat.dispose();
@@ -1481,7 +1920,7 @@ export class ArkWorldBuilder {
         this.campfireFlameMat = null;
       }
     }
-    if (hutLoaded) {
+    if (hutLoaded && woodShelterLoaded) {
       if (this.hutFallbackTimberMat) {
         this.hutFallbackTimberMat.dispose();
         this.hutFallbackTimberMat = null;
@@ -1505,6 +1944,24 @@ export class ArkWorldBuilder {
       this.beaconFallbackHullMat.dispose();
       this.beaconFallbackHullMat = null;
     }
+    if (stationsLoaded) {
+      if (this.stationFallbackStoneMat) {
+        this.stationFallbackStoneMat.dispose();
+        this.stationFallbackStoneMat = null;
+      }
+      if (this.stationFallbackMetalMat) {
+        this.stationFallbackMetalMat.dispose();
+        this.stationFallbackMetalMat = null;
+      }
+      if (this.stationFallbackEmberMat) {
+        this.stationFallbackEmberMat.dispose();
+        this.stationFallbackEmberMat = null;
+      }
+    }
+    if (noteLoaded && this.explorerNoteFallbackStoneMat) {
+      this.explorerNoteFallbackStoneMat.dispose();
+      this.explorerNoteFallbackStoneMat = null;
+    }
   }
 
   /**
@@ -1527,12 +1984,15 @@ export class ArkWorldBuilder {
       this.rebuildFromModels();
     }
 
-    // 1. 24-hour Day–Night + Weather sky, IBL intensity, fog & sun/moon lighting
-    this.applyDayNightLighting(snapshot.timeMinutes, snapshot.weather);
+    // 1. Atmosphere: Underwater teal immersion OR 24-hour Day–Night + Weather + Storm Lightning
+    this.syncAtmosphereAndUnderwater(snapshot, elapsedSeconds);
+
+    // 1b. Update player-centered snapped directional shadow frustum
+    this.updateSunShadowFrustum(snapshot.player);
 
     // 2. Animate sky elements: drifting clouds, twinkling stars, ocean ripples, shore foam, volcano smoke, Pteranodons
     this.cloudMesh.rotation.y = elapsedSeconds * 0.0065;
-    if (this.lastStarsEnabled) {
+    if (this.lastStarsEnabled && !this.underwaterVisualActive) {
       const baseStarAlpha = clamp01((this.lastMoonVisible - 0.12) * 1.15);
       this.starfieldMat.alpha = baseStarAlpha * (0.82 + Math.sin(elapsedSeconds * 2.1) * 0.18);
     }
@@ -1564,21 +2024,26 @@ export class ArkWorldBuilder {
     // 4. Reconcile & update resource nodes (frozen when idle, unfrozen only while shaking)
     this.syncResourceNodes(snapshot.nodes, elapsedSeconds);
 
-    // 5. Reconcile & update placed structures + nearest campfire point light & rising embers/smoke
+    // 5. Reconcile & update placed structures + nearest campfire/forge point light & rising embers/smoke
     this.syncStructuresAndCampfireLight(snapshot.structures, snapshot.player, elapsedSeconds);
+
+    // 5b. Filter dynamic shadow casters to <= 50m around player (saving out-of-frustum shadow draw calls)
+    this.syncShadowCasterProximity(snapshot.player.x, snapshot.player.z, elapsedSeconds);
 
     // 6. Refresh ThinInstance contact shadows only when nodes or structures changed
     if (this.propShadowsDirty) {
       this.rebuildPropShadowMatrices();
     }
 
-    // 7. Update held Torch point light (only enabled when holding Torch on foot)
+    // 7. Update held Torch point light (only enabled when holding Torch on foot & above water)
     this.syncTorchLight(snapshot, elapsedSeconds);
 
-    // 8. Reconcile & animate descending Supply Beacons
+    // 8. Reconcile & animate descending Supply Beacons, Explorer Notes & Artifact Cave pedestal
     this.syncBeacons(snapshot.beacons, elapsedSeconds);
+    this.syncExplorerNotes(snapshot.explorerNotes, elapsedSeconds);
+    this.syncArtifactCave(snapshot.artifactCave, elapsedSeconds);
 
-    // 9. Update Death Beacon
+    // 9. Update Death Beacon + dropped backpack
     const deathActive = snapshot.deathBeacon.active;
     if (deathActive !== this.lastDeathBeaconActive) {
       this.deathBeaconRoot.setEnabled(deathActive);
@@ -1594,7 +2059,7 @@ export class ArkWorldBuilder {
       this.deathBeaconDiamond.position.y = 2.4 + Math.sin(elapsedSeconds * 3.1) * 0.35;
     }
 
-    // 10. Update rotatable Structure Placement Ghost
+    // 10. Update rotatable & snapped Structure Placement Ghost
     this.syncPlacementGhost(snapshot);
   }
 
@@ -1782,11 +2247,11 @@ export class ArkWorldBuilder {
     moonDisc.parent = this.worldRoot;
     this.staticMeshes.push(moonDisc);
 
-    // Slow-drifting low-poly stylized cumulus clouds (12 clusters × 3 puffs in 1 ThinInstance draw call)
+    // Slow-drifting smooth cumulus clouds (12 clusters × 4 puffs in 1 ThinInstance draw call)
     const cloudMat = this.createEmissiveMat("ark-cloud-mat", "#f7fbff", false, 1, false);
     const cloudMesh = CreateIcoSphere(
       "ark-clouds",
-      { radius: 1, subdivisions: 1, flat: true },
+      { radius: 1, subdivisions: 2, flat: false },
       this.scene,
     );
     cloudMesh.material = cloudMat;
@@ -1801,9 +2266,10 @@ export class ArkWorldBuilder {
       readonly sy: number;
       readonly sz: number;
     }[] = [
-      { ox: 0, oy: 0.7, oz: 0, sx: 11.5, sy: 4.6, sz: 7.8 },
-      { ox: -7.8, oy: -0.4, oz: 1.5, sx: 7.8, sy: 3.5, sz: 6.0 },
-      { ox: 8.5, oy: -0.2, oz: -1.3, sx: 8.6, sy: 3.8, sz: 6.4 },
+      { ox: 0, oy: 1.0, oz: 0, sx: 11.2, sy: 4.4, sz: 7.6 },
+      { ox: -7.8, oy: -0.35, oz: 1.5, sx: 7.8, sy: 3.3, sz: 5.8 },
+      { ox: 8.5, oy: -0.2, oz: -1.3, sx: 8.4, sy: 3.6, sz: 6.2 },
+      { ox: -1.8, oy: -0.6, oz: -3.2, sx: 7.4, sy: 2.8, sz: 5.6 },
     ];
 
     const clusterCount = 12;
@@ -1855,7 +2321,7 @@ export class ArkWorldBuilder {
     };
   }
 
-  private buildIslandTerrain(): void {
+  private buildIslandTerrain(): StandardMaterial {
     const subs = TERRAIN_SUBDIVISIONS;
     const size = ISLAND_HALF_SIZE * 2;
     const step = size / subs;
@@ -2005,11 +2471,104 @@ export class ArkWorldBuilder {
     this.materials.push(terrainMat);
 
     terrain.material = terrainMat;
+    terrain.receiveShadows = true;
     terrain.isPickable = false;
     terrain.parent = this.worldRoot;
     terrain.computeWorldMatrix(true);
     terrain.freezeWorldMatrix();
     this.staticMeshes.push(terrain);
+    return terrainMat;
+  }
+
+  private buildUnderwaterVisuals(): {
+    readonly causticsMesh: Mesh;
+    readonly causticsTex: RawTexture;
+    readonly causticPositions: Float32Array;
+    readonly bubblesRoot: TransformNode;
+    readonly bubblesMesh: Mesh;
+    readonly bubbleMatrices: Float32Array;
+  } {
+    const causticsTex = createUnderwaterCausticTexture(this.scene);
+    this.textures.push(causticsTex);
+    const causticsMat = this.createEmissiveMat(
+      "ark-underwater-caustics-mat",
+      "#7af4ff",
+      false,
+      0.48,
+    );
+    causticsMat.opacityTexture = causticsTex;
+    causticsMat.alphaMode = Constants.ALPHA_ADD;
+    causticsMat.zOffset = -2;
+    causticsMat.backFaceCulling = false;
+    causticsMat.disableDepthWrite = true;
+
+    const causticsMesh = CreateGround(
+      "ark-underwater-caustics",
+      {
+        width: UNDERWATER_CAUSTIC_SIZE,
+        height: UNDERWATER_CAUSTIC_SIZE,
+        subdivisions: UNDERWATER_CAUSTIC_SUBDIVISIONS,
+        updatable: true,
+      },
+      this.scene,
+    );
+    const rawPositions = causticsMesh.getVerticesData("position");
+    const causticPositions = rawPositions ? new Float32Array(rawPositions) : new Float32Array(0);
+    causticsMesh.material = causticsMat;
+    causticsMesh.isPickable = false;
+    causticsMesh.alwaysSelectAsActiveMesh = true;
+    causticsMesh.alphaIndex = 0;
+    causticsMesh.parent = this.worldRoot;
+    causticsMesh.setEnabled(false);
+    this.staticMeshes.push(causticsMesh);
+
+    const bubblesRoot = new TransformNode("ark-underwater-bubbles-root", this.scene);
+    bubblesRoot.parent = this.worldRoot;
+    const bubbleMat = this.createEmissiveMat("ark-underwater-bubble-mat", "#d8faff", true, 0.78);
+    const bubblesMesh = CreateIcoSphere(
+      "ark-underwater-bubbles",
+      { radius: UNDERWATER_BUBBLE_BASE_RADIUS, subdivisions: 2, flat: false },
+      this.scene,
+    );
+    bubblesMesh.material = bubbleMat;
+    bubblesMesh.isPickable = false;
+    bubblesMesh.alwaysSelectAsActiveMesh = true;
+    bubblesMesh.parent = bubblesRoot;
+
+    const bubbleMatrices = new Float32Array(UNDERWATER_BUBBLE_COUNT * 16);
+    for (let i = 0; i < UNDERWATER_BUBBLE_COUNT; i += 1) {
+      writeTrsToBuffer(bubbleMatrices, i, 0, 0, 0, 0, 0, 0, 1, 1, 1);
+    }
+    bubblesMesh.thinInstanceSetBuffer("matrix", bubbleMatrices, 16, false);
+    bubblesMesh.thinInstanceCount = UNDERWATER_BUBBLE_COUNT;
+    this.staticMeshes.push(bubblesMesh);
+    bubblesRoot.setEnabled(false);
+
+    return {
+      causticsMesh,
+      causticsTex,
+      causticPositions,
+      bubblesRoot,
+      bubblesMesh,
+      bubbleMatrices,
+    };
+  }
+
+  private drapeUnderwaterCaustics(anchorX: number, anchorZ: number): void {
+    this.lastCausticAnchorX = anchorX;
+    this.lastCausticAnchorZ = anchorZ;
+    this.underwaterCausticsMesh.position.set(anchorX, 0, anchorZ);
+    const pos = this.underwaterCausticPositions;
+    for (let i = 0; i < pos.length; i += 3) {
+      const lx = pos[i] ?? 0;
+      const lz = pos[i + 2] ?? 0;
+      const groundY = sampleTerrainHeight(anchorX + lx, anchorZ + lz);
+      pos[i + 1] =
+        groundY >= WATER_Y - 0.12
+          ? groundY - 0.35
+          : Math.min(WATER_Y - 0.12, groundY + UNDERWATER_CAUSTIC_HEIGHT_OFFSET);
+    }
+    this.underwaterCausticsMesh.updateVerticesData("position", pos, false, false);
   }
 
   private buildOceanAndSeabed(): {
@@ -2217,7 +2776,7 @@ export class ArkWorldBuilder {
 
     const peak = CreateCylinder(
       "ark-distant-volcano",
-      { height: 44, diameterTop: 10, diameterBottom: 58, tessellation: 9 },
+      { height: 44, diameterTop: 10, diameterBottom: 58, tessellation: 16 },
       this.scene,
     );
     peak.position.set(78, 19.5, 98);
@@ -2245,7 +2804,7 @@ export class ArkWorldBuilder {
     for (const crag of cragSpecs) {
       const m = CreateCylinder(
         crag.name,
-        { height: crag.h, diameterTop: crag.dt, diameterBottom: crag.db, tessellation: 7 },
+        { height: crag.h, diameterTop: crag.dt, diameterBottom: crag.db, tessellation: 12 },
         this.scene,
       );
       m.position.set(crag.x, crag.y, crag.z);
@@ -2261,7 +2820,7 @@ export class ArkWorldBuilder {
     const calderaMat = this.createEmissiveMat("ark-volcano-caldera-mat", "#ff5428", true, 0.72);
     const caldera = CreateTorus(
       "ark-volcano-caldera",
-      { diameter: 8.4, thickness: 1.25, tessellation: 12 },
+      { diameter: 8.4, thickness: 1.25, tessellation: 16 },
       this.scene,
     );
     caldera.position.set(78, 41.2, 98);
@@ -2272,12 +2831,12 @@ export class ArkWorldBuilder {
     caldera.freezeWorldMatrix();
     this.staticMeshes.push(caldera);
 
-    // 3 slow-drifting translucent volcanic smoke puffs
+    // 3 slow-drifting smooth translucent volcanic smoke puffs
     const smokeMat = this.createEmissiveMat("ark-volcano-smoke-mat", "#6b737c", true, 0.22);
     for (let i = 0; i < 3; i += 1) {
       const puff = CreateIcoSphere(
         `ark-volcano-smoke-${String(i)}`,
-        { radius: 3.6, subdivisions: 1, flat: true },
+        { radius: 3.6, subdivisions: 2, flat: false },
         this.scene,
       );
       puff.position.set(78, 44 + i * 7, 98);
@@ -2287,6 +2846,207 @@ export class ArkWorldBuilder {
       this.volcanoSmokePuffs.push(puff);
       this.staticMeshes.push(puff);
     }
+  }
+
+  private buildArtifactCave(): Mesh {
+    const caveRockMat = this.createLitMat("ark-artifact-cave-rock-mat", "#4b545d", 4, false);
+    const cavePedestalMat = this.createLitMat(
+      "ark-artifact-cave-pedestal-mat",
+      "#5f6a73",
+      4,
+      false,
+    );
+    const crystalGlowMat = this.createEmissiveMat("ark-artifact-cave-crystal-mat", "#45f2d8", true);
+    const artifactMat = this.createEmissiveMat("ark-artifact-orb-mat", "#6bf7ff", true);
+
+    const ex = ARTIFACT_CAVE_SPEC.entranceX;
+    const ez = ARTIFACT_CAVE_SPEC.entranceZ;
+    const px = ARTIFACT_CAVE_SPEC.pedestalX;
+    const pz = ARTIFACT_CAVE_SPEC.pedestalZ;
+    const py = sampleTerrainHeight(px, pz);
+
+    // Compute axis from entrance toward interior pedestal
+    const dx = px - ex;
+    const dz = pz - ez;
+    const len = Math.hypot(dx, dz) || 1;
+    const fx = dx / len;
+    const fz = dz / len;
+    const rx = -fz;
+    const rz = fx;
+    const yaw = Math.atan2(fx, fz);
+
+    // 1. Massive basalt entrance archway + subterranean vaulted cavern walls & roof (1 merged mesh)
+    const rockParts: Mesh[] = [];
+    const pillarOffsets: readonly {
+      readonly along: number;
+      readonly side: number;
+      readonly h: number;
+      readonly rad: number;
+    }[] = [
+      { along: 0, side: -3.2, h: 6.2, rad: 1.9 },
+      { along: 0, side: 3.2, h: 6.2, rad: 1.9 },
+      { along: 4.0, side: -4.4, h: 6.6, rad: 2.2 },
+      { along: 4.0, side: 4.4, h: 6.6, rad: 2.2 },
+      { along: 8.6, side: -5.0, h: 6.8, rad: 2.4 },
+      { along: 8.6, side: 5.0, h: 6.8, rad: 2.4 },
+      { along: 13.0, side: -3.4, h: 6.4, rad: 2.4 },
+      { along: 13.0, side: 3.4, h: 6.4, rad: 2.4 },
+      { along: 14.6, side: 0, h: 6.8, rad: 3.1 },
+    ];
+    for (let i = 0; i < pillarOffsets.length; i += 1) {
+      const p = pillarOffsets[i];
+      if (!p) continue;
+      const wx = ex + fx * p.along + rx * p.side;
+      const wz = ez + fz * p.along + rz * p.side;
+      const wy = sampleTerrainHeight(wx, wz);
+      const col = CreateCylinder(
+        `ark-cave-pillar-${String(i)}`,
+        {
+          height: p.h,
+          diameterTop: p.rad * 1.45,
+          diameterBottom: p.rad * 2.0,
+          tessellation: 7,
+        },
+        this.scene,
+      );
+      col.position.set(wx, wy + p.h * 0.44, wz);
+      col.computeWorldMatrix(true);
+      rockParts.push(col);
+    }
+
+    // Overhanging rocky arch keystone & vaulted ceiling domes
+    const archLintels: readonly {
+      readonly along: number;
+      readonly lift: number;
+      readonly w: number;
+      readonly h: number;
+      readonly d: number;
+    }[] = [
+      { along: 0.4, lift: 5.6, w: 8.2, h: 2.2, d: 3.2 },
+      { along: 4.8, lift: 6.1, w: 10.6, h: 2.6, d: 5.6 },
+      { along: 9.8, lift: 6.4, w: 11.4, h: 2.8, d: 6.2 },
+    ];
+    for (let i = 0; i < archLintels.length; i += 1) {
+      const l = archLintels[i];
+      if (!l) continue;
+      const wx = ex + fx * l.along;
+      const wz = ez + fz * l.along;
+      const wy = sampleTerrainHeight(wx, wz);
+      const slab = CreateIcoSphere(
+        `ark-cave-vault-${String(i)}`,
+        { radius: 1, subdivisions: 1, flat: true },
+        this.scene,
+      );
+      slab.scaling.set(l.w * 0.55, l.h * 0.55, l.d * 0.55);
+      slab.rotation.y = yaw;
+      slab.position.set(wx, wy + l.lift, wz);
+      slab.computeWorldMatrix(true);
+      rockParts.push(slab);
+    }
+
+    const mergedCave = Mesh.MergeMeshes(rockParts, true, true, undefined, false, false);
+    if (mergedCave) {
+      mergedCave.name = "ark-artifact-cave-shell";
+      mergedCave.material = caveRockMat;
+      mergedCave.receiveShadows = true;
+      mergedCave.isPickable = false;
+      mergedCave.parent = this.worldRoot;
+      mergedCave.computeWorldMatrix(true);
+      mergedCave.freezeWorldMatrix();
+      this.staticMeshes.push(mergedCave);
+    }
+
+    // 2. Glowing interior teal crystal clusters lining the entrance & cavern chamber (1 merged mesh)
+    const crystalParts: Mesh[] = [];
+    const crystalSpots: readonly {
+      readonly along: number;
+      readonly side: number;
+      readonly h: number;
+      readonly tilt: number;
+    }[] = [
+      { along: -0.6, side: -2.5, h: 1.9, tilt: 0.25 },
+      { along: -0.4, side: 2.5, h: 1.7, tilt: -0.22 },
+      { along: 4.2, side: -3.4, h: 2.1, tilt: 0.3 },
+      { along: 4.5, side: 3.4, h: 1.9, tilt: -0.28 },
+      { along: 9.2, side: -3.8, h: 2.3, tilt: 0.24 },
+      { along: 9.4, side: 3.8, h: 2.2, tilt: -0.24 },
+      { along: 12.2, side: -1.8, h: 2.0, tilt: 0.18 },
+      { along: 12.2, side: 1.8, h: 2.0, tilt: -0.18 },
+    ];
+    for (let i = 0; i < crystalSpots.length; i += 1) {
+      const sp = crystalSpots[i];
+      if (!sp) continue;
+      const wx = ex + fx * sp.along + rx * sp.side;
+      const wz = ez + fz * sp.along + rz * sp.side;
+      const wy = sampleTerrainHeight(wx, wz);
+      const shard = CreateCylinder(
+        `ark-cave-crystal-shard-${String(i)}`,
+        { height: sp.h, diameterTop: 0.06, diameterBottom: 0.42, tessellation: 5 },
+        this.scene,
+      );
+      shard.position.set(wx, wy + sp.h * 0.42, wz);
+      shard.rotation.z = sp.tilt;
+      shard.rotation.y = yaw + i * 0.7;
+      shard.computeWorldMatrix(true);
+      crystalParts.push(shard);
+    }
+    const mergedCrystals = Mesh.MergeMeshes(crystalParts, true, true, undefined, false, false);
+    if (mergedCrystals) {
+      mergedCrystals.name = "ark-artifact-cave-crystals";
+      mergedCrystals.material = crystalGlowMat;
+      mergedCrystals.isPickable = false;
+      mergedCrystals.parent = this.worldRoot;
+      mergedCrystals.computeWorldMatrix(true);
+      mergedCrystals.freezeWorldMatrix();
+      this.staticMeshes.push(mergedCrystals);
+    }
+
+    // 3. Stepped ancient Artifact Pedestal inside the chamber
+    const pedestalParts: Mesh[] = [];
+    const baseStep = CreateCylinder(
+      "ark-cave-pedestal-base",
+      { height: 0.42, diameterTop: 1.8, diameterBottom: 2.2, tessellation: 6 },
+      this.scene,
+    );
+    baseStep.position.set(px, py + 0.21, pz);
+    baseStep.computeWorldMatrix(true);
+    pedestalParts.push(baseStep);
+
+    const altarPillar = CreateCylinder(
+      "ark-cave-pedestal-pillar",
+      { height: 0.72, diameterTop: 1.05, diameterBottom: 1.35, tessellation: 6 },
+      this.scene,
+    );
+    altarPillar.position.set(px, py + 0.74, pz);
+    altarPillar.computeWorldMatrix(true);
+    pedestalParts.push(altarPillar);
+
+    const mergedPedestal = Mesh.MergeMeshes(pedestalParts, true, true, undefined, false, false);
+    if (mergedPedestal) {
+      mergedPedestal.name = "ark-artifact-cave-pedestal";
+      mergedPedestal.material = cavePedestalMat;
+      mergedPedestal.receiveShadows = true;
+      mergedPedestal.isPickable = false;
+      mergedPedestal.parent = this.worldRoot;
+      mergedPedestal.computeWorldMatrix(true);
+      mergedPedestal.freezeWorldMatrix();
+      this.staticMeshes.push(mergedPedestal);
+    }
+
+    // 4. Floating rotating Artifact Crystal hovering cleanly over the Pedestal
+    const artifactCrystal = CreateIcoSphere(
+      "ark-artifact-cave-crystal",
+      { radius: 0.44, subdivisions: 0, flat: true },
+      this.scene,
+    );
+    artifactCrystal.scaling.set(0.85, 1.38, 0.85);
+    artifactCrystal.position.set(px, py + 1.68, pz);
+    artifactCrystal.material = artifactMat;
+    artifactCrystal.isPickable = false;
+    artifactCrystal.parent = this.worldRoot;
+    this.staticMeshes.push(artifactCrystal);
+
+    return artifactCrystal;
   }
 
   private buildDistantObelisks(): void {
@@ -2618,15 +3378,16 @@ export class ArkWorldBuilder {
     pebbleMesh.freezeWorldMatrix();
     this.staticMeshes.push(pebbleMesh);
 
-    // 2. ~320 tropical grass & jungle fern tufts (1 ThinInstance draw call, unfrozen 4-light so firelight warms grass)
-    const grassMat = this.createLitMat("ark-grass-tufts-mat", "#54792a", 4, false);
+    // 2. ~320 natural coastal-olive tropical grass & jungle fern tufts (1 ThinInstance draw call, unfrozen 4-light)
+    const grassMat = this.createLitMat("ark-grass-tufts-mat", "#ffffff", 4, false);
     grassMat.backFaceCulling = false;
 
     const tuftMesh = new Mesh("ark-grass-tufts", this.scene);
     const tuftData = new VertexData();
-    // 3 crossed tapered triangular blades forming a crisp lush tuft (18 verts, 6 triangles)
+    // 3 crossed tapered triangular blades with earthy-root -> sunlit-olive tip vertex gradient (18 verts, 6 tris)
     const tPos: number[] = [];
     const tNorm: number[] = [];
+    const tCol: number[] = [];
     const tIdx: number[] = [];
     const bladeAngles = [0, (Math.PI * 2) / 3, (Math.PI * 4) / 3];
     for (let b = 0; b < bladeAngles.length; b += 1) {
@@ -2634,9 +3395,9 @@ export class ArkWorldBuilder {
       const cosA = Math.cos(a);
       const sinA = Math.sin(a);
       const base = b * 6;
-      const w = 0.24;
-      const h = 0.62;
-      const lean = 0.26;
+      const w = 0.22;
+      const h = 0.56;
+      const lean = 0.25;
       // Front-leaning blade
       tPos.push(-w * sinA, 0, w * cosA, w * sinA, 0, -w * cosA, cosA * lean, h, sinA * lean);
       // Opposite-leaning frond blade
@@ -2654,10 +3415,38 @@ export class ArkWorldBuilder {
       for (let k = 0; k < 6; k += 1) {
         tNorm.push(0, 1, 0);
       }
+      // Root vertices darker earthy moss (#2f471e), tips warm coastal olive (#667e36)
+      tCol.push(
+        0.19,
+        0.29,
+        0.12,
+        1,
+        0.19,
+        0.29,
+        0.12,
+        1,
+        0.4,
+        0.5,
+        0.21,
+        1,
+        0.17,
+        0.27,
+        0.11,
+        1,
+        0.17,
+        0.27,
+        0.11,
+        1,
+        0.37,
+        0.47,
+        0.19,
+        1,
+      );
       tIdx.push(base, base + 1, base + 2, base + 3, base + 4, base + 5);
     }
     tuftData.positions = tPos;
     tuftData.normals = tNorm;
+    tuftData.colors = tCol;
     tuftData.indices = tIdx;
     tuftData.applyToMesh(tuftMesh, false);
     tuftMesh.material = grassMat;
@@ -2763,6 +3552,7 @@ export class ArkWorldBuilder {
     for (const st of this.structureVisuals.values()) {
       if (count >= MAX_PROP_SHADOWS) break;
       const diam = getStructureShadowRadius(st.kind);
+      if (diam <= 0) continue;
       writeTrsToBuffer(
         this.propShadowMatrices,
         count,
@@ -2927,6 +3717,10 @@ export class ArkWorldBuilder {
     readonly bushFoliageProto: Mesh;
     readonly bushBerryProto: Mesh;
     readonly beachStoneProto: Mesh;
+    readonly metalRockProto: Mesh;
+    readonly metalVeinProto: Mesh;
+    readonly pearlShellProto: Mesh;
+    readonly pearlCoreProto: Mesh;
   } {
     const boulderMat = this.createFallbackLitMat("ark-boulder-mat", "#596066", 4);
     this.boulderFallbackMat = boulderMat;
@@ -2979,7 +3773,122 @@ export class ArkWorldBuilder {
     beachStoneProto.parent = this.worldRoot;
     this.staticMeshes.push(beachStoneProto);
 
-    return { boulderProto, bushFoliageProto, bushBerryProto, beachStoneProto };
+    // Highland metal-node boulder: dark iron-basalt rock + gleaming gold-bronze metallic ore veins
+    const metalRockMat = this.createLitMat("ark-metal-node-rock-mat", "#464d54", 4, false);
+    metalRockMat.specularColor = Color3.FromHexString("#7b838c");
+    metalRockMat.specularPower = 26;
+    const metalRockProto = CreateIcoSphere(
+      "ark-metal-node-rock-proto",
+      { radius: 1.08, subdivisions: 1, flat: true },
+      this.scene,
+    );
+    metalRockProto.scaling.set(1.22, 0.92, 1.08);
+    metalRockProto.material = metalRockMat;
+    metalRockProto.isPickable = false;
+    metalRockProto.setEnabled(false);
+    metalRockProto.parent = this.worldRoot;
+    this.staticMeshes.push(metalRockProto);
+
+    const metalVeinMat = this.createLitMat("ark-metal-node-vein-mat", "#d4ae58", 4, false);
+    metalVeinMat.specularColor = Color3.FromHexString("#ffe6a0");
+    metalVeinMat.specularPower = 48;
+    metalVeinMat.emissiveColor = Color3.FromHexString("#2e2108");
+    const veinParts: Mesh[] = [];
+    const veinOffsets: readonly [number, number, number, number, number, number][] = [
+      [0.48, 0.42, 0.36, 0.44, 0.24, 0.34],
+      [-0.52, 0.34, 0.28, 0.38, 0.22, 0.42],
+      [0.14, 0.72, -0.34, 0.42, 0.2, 0.36],
+      [-0.18, 0.22, -0.58, 0.36, 0.24, 0.32],
+    ];
+    for (let i = 0; i < veinOffsets.length; i += 1) {
+      const vo = veinOffsets[i];
+      if (!vo) continue;
+      const chunk = CreateIcoSphere(
+        `ark-metal-vein-part-${String(i)}`,
+        { radius: 1, subdivisions: 0, flat: true },
+        this.scene,
+      );
+      chunk.position.set(vo[0], vo[1], vo[2]);
+      chunk.scaling.set(vo[3], vo[4], vo[5]);
+      chunk.computeWorldMatrix(true);
+      veinParts.push(chunk);
+    }
+    const mergedVein = Mesh.MergeMeshes(veinParts, true, true, undefined, false, false);
+    const metalVeinProto =
+      mergedVein ??
+      CreateIcoSphere(
+        "ark-metal-node-vein-proto",
+        { radius: 0.42, subdivisions: 0, flat: true },
+        this.scene,
+      );
+    metalVeinProto.name = "ark-metal-node-vein-proto";
+    metalVeinProto.material = metalVeinMat;
+    metalVeinProto.isPickable = false;
+    metalVeinProto.setEnabled(false);
+    metalVeinProto.parent = this.worldRoot;
+    this.staticMeshes.push(metalVeinProto);
+
+    // Seabed silica-pearl giant clam: fluted pale-teal bivalve shell + luminous emissive pearl core
+    const pearlShellMat = this.createLitMat("ark-silica-pearl-shell-mat", "#7c949c", 4, false);
+    const shellParts: Mesh[] = [];
+    const lowerShell = CreateIcoSphere(
+      "ark-pearl-shell-lower",
+      { radius: 0.56, subdivisions: 1, flat: true },
+      this.scene,
+    );
+    lowerShell.scaling.set(1.22, 0.32, 1.05);
+    lowerShell.position.set(0, 0.16, 0);
+    lowerShell.computeWorldMatrix(true);
+    shellParts.push(lowerShell);
+
+    const upperShell = CreateIcoSphere(
+      "ark-pearl-shell-upper",
+      { radius: 0.54, subdivisions: 1, flat: true },
+      this.scene,
+    );
+    upperShell.scaling.set(1.18, 0.28, 1.0);
+    upperShell.position.set(0, 0.52, -0.22);
+    upperShell.rotation.x = -0.68;
+    upperShell.computeWorldMatrix(true);
+    shellParts.push(upperShell);
+
+    const mergedShell = Mesh.MergeMeshes(shellParts, true, true, undefined, false, false);
+    const pearlShellProto =
+      mergedShell ??
+      CreateIcoSphere(
+        "ark-silica-pearl-shell-proto",
+        { radius: 0.52, subdivisions: 1, flat: true },
+        this.scene,
+      );
+    pearlShellProto.name = "ark-silica-pearl-shell-proto";
+    pearlShellProto.material = pearlShellMat;
+    pearlShellProto.isPickable = false;
+    pearlShellProto.setEnabled(false);
+    pearlShellProto.parent = this.worldRoot;
+    this.staticMeshes.push(pearlShellProto);
+
+    const pearlCoreMat = this.createEmissiveMat("ark-silica-pearl-core-mat", "#dff7ff", true);
+    const pearlCoreProto = CreateSphere(
+      "ark-silica-pearl-core-proto",
+      { diameter: 0.34, segments: 8 },
+      this.scene,
+    );
+    pearlCoreProto.material = pearlCoreMat;
+    pearlCoreProto.isPickable = false;
+    pearlCoreProto.setEnabled(false);
+    pearlCoreProto.parent = this.worldRoot;
+    this.staticMeshes.push(pearlCoreProto);
+
+    return {
+      boulderProto,
+      bushFoliageProto,
+      bushBerryProto,
+      beachStoneProto,
+      metalRockProto,
+      metalVeinProto,
+      pearlShellProto,
+      pearlCoreProto,
+    };
   }
 
   private buildObeliskLandmark(): { readonly root: TransformNode; readonly terminalRing: Mesh } {
@@ -3113,6 +4022,70 @@ export class ArkWorldBuilder {
     diamond.parent = root;
     this.staticMeshes.push(diamond);
 
+    // Grounded leather survivor backpack / death cache bag resting cleanly beneath the beam
+    const leatherMat = this.createLitMat("ark-death-backpack-leather-mat", "#6b472c", 4, false);
+    const buckleMat = this.createLitMat("ark-death-backpack-buckle-mat", "#c9a452", 4, false);
+    const packParts: Mesh[] = [];
+
+    const mainBag = CreateBox(
+      "ark-death-pack-body",
+      { width: 0.62, height: 0.44, depth: 0.42 },
+      this.scene,
+    );
+    mainBag.position.set(0, 0.22, 0);
+    mainBag.rotation.z = 0.08;
+    mainBag.computeWorldMatrix(true);
+    packParts.push(mainBag);
+
+    const topFlap = CreateBox(
+      "ark-death-pack-flap",
+      { width: 0.64, height: 0.14, depth: 0.44 },
+      this.scene,
+    );
+    topFlap.position.set(0.02, 0.45, 0.03);
+    topFlap.rotation.x = 0.14;
+    topFlap.computeWorldMatrix(true);
+    packParts.push(topFlap);
+
+    const bedroll = CreateCylinder(
+      "ark-death-pack-bedroll",
+      { height: 0.68, diameter: 0.2, tessellation: 8 },
+      this.scene,
+    );
+    bedroll.rotation.z = Math.PI * 0.5;
+    bedroll.position.set(0, 0.54, -0.14);
+    bedroll.computeWorldMatrix(true);
+    packParts.push(bedroll);
+
+    const mergedPack = Mesh.MergeMeshes(packParts, true, true, undefined, false, false);
+    if (mergedPack) {
+      mergedPack.name = "ark-death-backpack";
+      mergedPack.material = leatherMat;
+      mergedPack.isPickable = false;
+      mergedPack.parent = root;
+      this.staticMeshes.push(mergedPack);
+    }
+
+    const buckleParts: Mesh[] = [];
+    for (const bx of [-0.16, 0.16]) {
+      const buckle = CreateBox(
+        `ark-death-pack-buckle-${String(bx)}`,
+        { width: 0.08, height: 0.1, depth: 0.04 },
+        this.scene,
+      );
+      buckle.position.set(bx, 0.34, 0.23);
+      buckle.computeWorldMatrix(true);
+      buckleParts.push(buckle);
+    }
+    const mergedBuckles = Mesh.MergeMeshes(buckleParts, true, true, undefined, false, false);
+    if (mergedBuckles) {
+      mergedBuckles.name = "ark-death-backpack-buckles";
+      mergedBuckles.material = buckleMat;
+      mergedBuckles.isPickable = false;
+      mergedBuckles.parent = root;
+      this.staticMeshes.push(mergedBuckles);
+    }
+
     root.setEnabled(false);
     return { root, diamond };
   }
@@ -3120,70 +4093,299 @@ export class ArkWorldBuilder {
   private buildPlacementGhost(): {
     readonly root: TransformNode;
     readonly mat: StandardMaterial;
-    readonly campfireGhost: Mesh;
-    readonly hutGhost: Mesh;
-    readonly storageBoxGhost: Mesh;
-    readonly woodShelterGhost: Mesh;
+    readonly ghosts: Readonly<Record<StructureKind, Mesh>>;
   } {
     const root = new TransformNode("ark-placement-ghost-root", this.scene);
     root.parent = this.worldRoot;
 
     const mat = this.createEmissiveMat("ark-placement-ghost-mat", "#3be87a", false, 0.42);
-    const campfireGhost = CreateCylinder(
-      "ark-placement-ghost-campfire",
-      { height: 0.7, diameterTop: 0.85, diameterBottom: 1.1, tessellation: 10 },
-      this.scene,
-    );
-    campfireGhost.position.y = 0.35;
-    campfireGhost.material = mat;
-    campfireGhost.isPickable = false;
-    campfireGhost.parent = root;
-    this.staticMeshes.push(campfireGhost);
+    const registerGhost = (mesh: Mesh, yPos: number): Mesh => {
+      mesh.position.y = yPos;
+      mesh.material = mat;
+      mesh.isPickable = false;
+      mesh.setEnabled(false);
+      mesh.parent = root;
+      this.staticMeshes.push(mesh);
+      return mesh;
+    };
 
-    const hutGhost = CreateBox(
-      "ark-placement-ghost-hut",
-      { width: 3.5, height: 3.1, depth: 3.6 },
-      this.scene,
+    const campfire = registerGhost(
+      CreateCylinder(
+        "ark-placement-ghost-campfire",
+        { height: 0.7, diameterTop: 0.85, diameterBottom: 1.1, tessellation: 10 },
+        this.scene,
+      ),
+      0.35,
     );
-    hutGhost.position.y = 1.55;
-    hutGhost.material = mat;
-    hutGhost.isPickable = false;
-    hutGhost.parent = root;
-    this.staticMeshes.push(hutGhost);
+    const thatchHut = registerGhost(
+      CreateBox("ark-placement-ghost-hut", { width: 3.5, height: 3.1, depth: 3.6 }, this.scene),
+      1.55,
+    );
+    const storageBox = registerGhost(
+      CreateBox(
+        "ark-placement-ghost-storage-box",
+        { width: 1.32, height: 0.85, depth: 0.86 },
+        this.scene,
+      ),
+      0.425,
+    );
+    const woodShelter = registerGhost(
+      CreateBox(
+        "ark-placement-ghost-wood-shelter",
+        { width: 3.9, height: 3.45, depth: 4.3 },
+        this.scene,
+      ),
+      1.725,
+    );
+    const mortarPestle = registerGhost(
+      CreateCylinder(
+        "ark-placement-ghost-mortar-pestle",
+        { height: 0.56, diameterTop: 0.64, diameterBottom: 0.54, tessellation: 10 },
+        this.scene,
+      ),
+      0.28,
+    );
+    const refiningForge = registerGhost(
+      CreateCylinder(
+        "ark-placement-ghost-refining-forge",
+        { height: 2.15, diameterTop: 0.75, diameterBottom: 1.8, tessellation: 10 },
+        this.scene,
+      ),
+      1.075,
+    );
+    const smithy = registerGhost(
+      CreateBox(
+        "ark-placement-ghost-smithy",
+        { width: 1.68, height: 1.45, depth: 0.96 },
+        this.scene,
+      ),
+      0.725,
+    );
+    const foundation = registerGhost(
+      CreateBox(
+        "ark-placement-ghost-foundation",
+        { width: SNAP_GRID_SIZE, height: 0.36, depth: SNAP_GRID_SIZE },
+        this.scene,
+      ),
+      0.18,
+    );
+    const wall = registerGhost(
+      CreateBox(
+        "ark-placement-ghost-wall",
+        { width: SNAP_GRID_SIZE, height: 2.86, depth: 0.24 },
+        this.scene,
+      ),
+      1.43,
+    );
+    const doorframe = registerGhost(
+      CreateBox(
+        "ark-placement-ghost-doorframe",
+        { width: SNAP_GRID_SIZE, height: 2.86, depth: 0.28 },
+        this.scene,
+      ),
+      1.43,
+    );
+    const roof = registerGhost(
+      CreateBox(
+        "ark-placement-ghost-roof",
+        { width: SNAP_GRID_SIZE + 0.1, height: 0.24, depth: SNAP_GRID_SIZE + 0.1 },
+        this.scene,
+      ),
+      0.12,
+    );
 
-    const storageBoxGhost = CreateBox(
-      "ark-placement-ghost-storage-box",
-      { width: 1.32, height: 0.85, depth: 0.86 },
-      this.scene,
-    );
-    storageBoxGhost.position.y = 0.425;
-    storageBoxGhost.material = mat;
-    storageBoxGhost.isPickable = false;
-    storageBoxGhost.parent = root;
-    this.staticMeshes.push(storageBoxGhost);
-
-    const woodShelterGhost = CreateBox(
-      "ark-placement-ghost-wood-shelter",
-      { width: 3.9, height: 3.3, depth: 4.1 },
-      this.scene,
-    );
-    woodShelterGhost.position.y = 1.65;
-    woodShelterGhost.material = mat;
-    woodShelterGhost.isPickable = false;
-    woodShelterGhost.parent = root;
-    this.staticMeshes.push(woodShelterGhost);
+    const ghosts: Readonly<Record<StructureKind, Mesh>> = {
+      campfire,
+      "thatch-hut": thatchHut,
+      "storage-box": storageBox,
+      "wood-shelter": woodShelter,
+      "mortar-pestle": mortarPestle,
+      "refining-forge": refiningForge,
+      smithy,
+      foundation,
+      wall,
+      doorframe,
+      roof,
+    };
 
     root.setEnabled(false);
-    return { root, mat, campfireGhost, hutGhost, storageBoxGhost, woodShelterGhost };
+    return { root, mat, ghosts };
   }
 
-  private applyDayNightLighting(timeMinutes: number, weather: WeatherKind): void {
+  private updateSunShadowFrustum(player: ArkSnapshot["player"]): void {
+    const snapX = Math.round(player.x / SHADOW_SNAP_GRID) * SHADOW_SNAP_GRID;
+    const snapY = Math.round(player.y / SHADOW_SNAP_GRID) * SHADOW_SNAP_GRID;
+    const snapZ = Math.round(player.z / SHADOW_SNAP_GRID) * SHADOW_SNAP_GRID;
+    if (
+      snapX === this.lastShadowSnapX &&
+      snapY === this.lastShadowSnapY &&
+      snapZ === this.lastShadowSnapZ
+    ) {
+      return;
+    }
+    this.lastShadowSnapX = snapX;
+    this.lastShadowSnapY = snapY;
+    this.lastShadowSnapZ = snapZ;
+
+    const dir = this.sunLight.direction;
+    this.sunLight.position.set(snapX - dir.x * 58, snapY - dir.y * 58, snapZ - dir.z * 58);
+  }
+
+  private syncAtmosphereAndUnderwater(snapshot: ArkSnapshot, elapsedSeconds: number): void {
+    const underwater = snapshot.player.underwater;
+
+    if (underwater !== this.underwaterVisualActive) {
+      this.underwaterVisualActive = underwater;
+      this.underwaterCausticsMesh.setEnabled(underwater);
+      this.underwaterBubblesRoot.setEnabled(underwater);
+      this.waterMat.backFaceCulling = !underwater;
+      if (underwater) {
+        this.waterMat.emissiveColor.copyFrom(COLOR_UNDERWATER_WATER_EMISSIVE);
+        if (this.lastSunEnabled !== false) {
+          this.sunDiscMesh.setEnabled(false);
+          this.lastSunEnabled = false;
+        }
+        if (this.lastMoonEnabled !== false) {
+          this.moonDiscMesh.setEnabled(false);
+          this.lastMoonEnabled = false;
+        }
+        if (this.lastStarsEnabled !== false) {
+          this.starfieldMesh.setEnabled(false);
+          this.lastStarsEnabled = false;
+        }
+        if (this.shadowGenerator) {
+          this.shadowGenerator.darkness = 0.85;
+        }
+      } else {
+        this.waterMat.emissiveColor.copyFrom(COLOR_SURFACE_WATER_EMISSIVE);
+        this.lastCausticAnchorX = Number.NaN;
+        this.lastCausticAnchorZ = Number.NaN;
+        // Force immediate surface sky/fog/light re-application on surfacing
+        this.lastLightingMinute = -1;
+      }
+    }
+
+    if (underwater) {
+      const depthT = clamp01((WATER_Y - snapshot.player.y) / 4.5);
+      Color3.LerpToRef(COLOR_UNDERWATER_SHALLOW, COLOR_UNDERWATER_DEEP, depthT, SCRATCH_UW_FOG);
+      this.scene.fogStart = 4;
+      this.scene.fogEnd = 38;
+      this.scene.fogColor.copyFrom(SCRATCH_UW_FOG);
+      this.scene.clearColor.set(SCRATCH_UW_FOG.r, SCRATCH_UW_FOG.g, SCRATCH_UW_FOG.b, 1);
+      this.skyDomeMat.emissiveColor.copyFrom(SCRATCH_UW_FOG);
+      this.horizonBandMat.emissiveColor.copyFrom(SCRATCH_UW_FOG);
+      this.scene.environmentIntensity = 0.42;
+
+      this.hemiLight.diffuse.copyFrom(COLOR_UNDERWATER_LIGHT);
+      this.hemiLight.groundColor.copyFrom(COLOR_UNDERWATER_GND);
+      this.hemiLight.intensity = lerp(0.68, 0.46, depthT);
+
+      this.sunLight.diffuse.copyFrom(COLOR_UNDERWATER_LIGHT);
+      this.sunLight.specular.copyFrom(COLOR_UNDERWATER_LIGHT);
+      this.sunLight.intensity = lerp(0.55, 0.3, depthT);
+
+      // Terrain-draped 12x12 seabed caustic lace (re-draped in-place whenever diver swims > 2m)
+      const sinYaw = Math.sin(snapshot.player.yaw);
+      const cosYaw = Math.cos(snapshot.player.yaw);
+      const causticAnchorX = snapshot.player.x + sinYaw * 3.5;
+      const causticAnchorZ = snapshot.player.z + cosYaw * 3.5;
+      const cdx = causticAnchorX - this.lastCausticAnchorX;
+      const cdz = causticAnchorZ - this.lastCausticAnchorZ;
+      if (
+        Number.isNaN(this.lastCausticAnchorX) ||
+        Number.isNaN(this.lastCausticAnchorZ) ||
+        cdx * cdx + cdz * cdz > UNDERWATER_CAUSTIC_REDRAPE_DIST_SQ
+      ) {
+        this.drapeUnderwaterCaustics(causticAnchorX, causticAnchorZ);
+      }
+      this.underwaterCausticsTex.uOffset = (elapsedSeconds * 0.065) % 1;
+      this.underwaterCausticsTex.vOffset =
+        (elapsedSeconds * 0.048 + Math.sin(elapsedSeconds * 0.7) * 0.02) % 1;
+
+      // Rising pearlescent breath bubbles forward of camera eye (1.65–4.5m ahead, zero allocations)
+      const eyeY = Math.max(
+        sampleTerrainHeight(snapshot.player.x, snapshot.player.z) + 0.35,
+        snapshot.player.y + PLAYER_EYE_HEIGHT,
+      );
+      this.underwaterBubblesRoot.position.set(snapshot.player.x, eyeY, snapshot.player.z);
+
+      const cosPitch = Math.cos(snapshot.player.pitch);
+      const fwdX = sinYaw * cosPitch;
+      const fwdY = Math.sin(snapshot.player.pitch);
+      const fwdZ = cosYaw * cosPitch;
+      const rightX = cosYaw;
+      const rightZ = -sinYaw;
+      const surfaceCeiling = WATER_Y - 0.08 - eyeY;
+
+      for (let i = 0; i < UNDERWATER_BUBBLE_COUNT; i += 1) {
+        const life = (elapsedSeconds * 0.38 + i / UNDERWATER_BUBBLE_COUNT) % 1;
+        const distT = ((i * 7) % UNDERWATER_BUBBLE_COUNT) / (UNDERWATER_BUBBLE_COUNT - 1);
+        const ahead = 1.65 + distT * 2.85;
+        const sideRatio = ((i % 6) - 2.5) / 2.5;
+        const side =
+          sideRatio * (0.45 + ahead * 0.3) + Math.sin(elapsedSeconds * 2.3 + i * 1.7) * 0.09;
+        const bx = fwdX * ahead + rightX * side;
+        const bz = fwdZ * ahead + rightZ * side;
+
+        const startBy = fwdY * ahead - 0.72;
+        const riseSpan = Math.min(1.85, Math.max(0.55, surfaceCeiling - startBy));
+        const floorLocal =
+          sampleTerrainHeight(snapshot.player.x + bx, snapshot.player.z + bz) + 0.15 - eyeY;
+        const by = Math.min(surfaceCeiling, Math.max(floorLocal, startBy + life * riseSpan));
+
+        const fade = life > 0.85 ? 1 - (life - 0.85) * 2.5 : 1;
+        const s = (0.84 + (i % 4) * 0.125) * fade;
+        writeTrsToBuffer(this.underwaterBubbleMatrices, i, bx, by, bz, 0, 0, 0, s, s, s);
+      }
+      this.underwaterBubblesMesh.thinInstanceBufferUpdated("matrix");
+      return;
+    }
+
+    this.applyDayNightLighting(snapshot.timeMinutes, snapshot.weather, elapsedSeconds);
+  }
+
+  private applyDayNightLighting(
+    timeMinutes: number,
+    weather: WeatherKind,
+    elapsedSeconds: number,
+  ): void {
     const wrapped = ((timeMinutes % DAY_MINUTES) + DAY_MINUTES) % DAY_MINUTES;
-    if (weather === this.lastWeather && Math.abs(wrapped - this.lastLightingMinute) < 0.05) {
+    const wetNow = weather === "rain";
+    if (wetNow !== this.lastTerrainWet) {
+      this.lastTerrainWet = wetNow;
+      if (wetNow) {
+        this.terrainMat.diffuseColor.copyFrom(COLOR_TERRAIN_WET);
+        this.terrainMat.specularColor.copyFrom(COLOR_WET_SPEC);
+        this.terrainMat.specularPower = 28;
+      } else {
+        this.terrainMat.diffuseColor.copyFrom(COLOR_TERRAIN_DRY);
+        this.terrainMat.specularColor.copyFrom(COLOR_LOW_SPEC);
+        this.terrainMat.specularPower = 14;
+      }
+    }
+
+    const stormCycle = ((elapsedSeconds % 11.5) + 11.5) % 11.5;
+    const lightningFlash =
+      weather === "rain"
+        ? stormCycle < 0.12
+          ? Math.sin((stormCycle / 0.12) * Math.PI)
+          : stormCycle > 0.18 && stormCycle < 0.34
+            ? Math.sin(((stormCycle - 0.18) / 0.16) * Math.PI) * 0.72
+            : 0
+        : 0;
+    const lightningNow = lightningFlash > 0.01;
+
+    if (
+      weather === this.lastWeather &&
+      Math.abs(wrapped - this.lastLightingMinute) < 0.05 &&
+      !lightningNow &&
+      !this.lastLightningActive
+    ) {
       return;
     }
     this.lastLightingMinute = wrapped;
     this.lastWeather = weather;
+    this.lastLightningActive = lightningNow;
 
     const frames = LIGHTING_KEYFRAMES;
     const count = frames.length;
@@ -3262,14 +4464,36 @@ export class ArkWorldBuilder {
       envIntensity *= 0.86;
     }
 
-    this.scene.clearColor.set(SCRATCH_ZENITH.r, SCRATCH_ZENITH.g, SCRATCH_ZENITH.b, 1);
+    if (lightningNow) {
+      const skyFlash = lightningFlash * 0.65;
+      Color3.LerpToRef(SCRATCH_ZENITH, COLOR_LIGHTNING_FLASH, skyFlash, SCRATCH_FLASH_ZENITH);
+      Color3.LerpToRef(
+        SCRATCH_HORIZON,
+        COLOR_LIGHTNING_FLASH,
+        lightningFlash * 0.55,
+        SCRATCH_FLASH_HORIZON,
+      );
+      this.scene.clearColor.set(
+        SCRATCH_FLASH_ZENITH.r,
+        SCRATCH_FLASH_ZENITH.g,
+        SCRATCH_FLASH_ZENITH.b,
+        1,
+      );
+      this.skyDomeMat.emissiveColor.copyFrom(SCRATCH_FLASH_ZENITH);
+      this.horizonBandMat.emissiveColor.copyFrom(SCRATCH_FLASH_HORIZON);
+      hemiIntensity += lightningFlash * 0.52;
+      sunIntensity += lightningFlash * 0.7;
+    } else {
+      this.scene.clearColor.set(SCRATCH_ZENITH.r, SCRATCH_ZENITH.g, SCRATCH_ZENITH.b, 1);
+      this.skyDomeMat.emissiveColor.copyFrom(SCRATCH_ZENITH);
+      this.horizonBandMat.emissiveColor.copyFrom(SCRATCH_HORIZON);
+    }
+
     this.scene.fogColor.copyFrom(SCRATCH_FOG);
     this.scene.fogStart = fogStart;
     this.scene.fogEnd = fogEnd;
     this.scene.environmentIntensity = envIntensity;
 
-    this.skyDomeMat.emissiveColor.copyFrom(SCRATCH_ZENITH);
-    this.horizonBandMat.emissiveColor.copyFrom(SCRATCH_HORIZON);
     this.cloudMat.emissiveColor.copyFrom(SCRATCH_CLOUD);
     this.waterMat.diffuseColor.copyFrom(SCRATCH_WATER);
 
@@ -3281,6 +4505,10 @@ export class ArkWorldBuilder {
     this.sunLight.diffuse.copyFrom(SCRATCH_SUN_COL);
     this.sunLight.specular.copyFrom(SCRATCH_SUN_COL);
     this.sunLight.intensity = sunIntensity;
+    this.lastShadowSnapX = Number.NaN;
+    if (this.shadowGenerator) {
+      this.shadowGenerator.darkness = lerp(0.16, 0.56, clamp01(1 - sunVis));
+    }
 
     // Position sun & moon opposite directional light vector
     const sunEnabled = sunVis > 0.05 && weather !== "rain";
@@ -3354,7 +4582,7 @@ export class ArkWorldBuilder {
   }
 
   private syncWeatherVfx(snapshot: ArkSnapshot, elapsedSeconds: number): void {
-    const raining = snapshot.weather === "rain";
+    const raining = snapshot.weather === "rain" && !snapshot.player.underwater;
     if (raining !== this.lastRainEnabled) {
       this.rainRoot.setEnabled(raining);
       this.lastRainEnabled = raining;
@@ -3366,6 +4594,20 @@ export class ArkWorldBuilder {
       this.rainLayerA.position.y = RAIN_FALL_HEIGHT * 0.5 - fallA;
       this.rainLayerB.position.y = RAIN_FALL_HEIGHT * 0.5 - fallB;
     }
+  }
+
+  private disposeStructureVisual(visual: StructureVisual): void {
+    for (const sm of visual.shadowMeshes) {
+      this.removeShadowCaster(sm);
+    }
+    visual.shadowMeshes.length = 0;
+    visual.instance?.dispose();
+    for (const m of visual.fallbackMeshes) {
+      m.dispose();
+    }
+    visual.doorPivot?.dispose();
+    visual.firePoolMesh?.dispose();
+    visual.root.dispose();
   }
 
   private resetDynamicWorld(worldRevision: number): void {
@@ -3380,12 +4622,7 @@ export class ArkWorldBuilder {
     this.nodeVisuals.clear();
 
     for (const st of this.structureVisuals.values()) {
-      st.instance?.dispose();
-      for (const m of st.fallbackMeshes) {
-        m.dispose();
-      }
-      st.firePoolMesh?.dispose();
-      st.root.dispose();
+      this.disposeStructureVisual(st);
     }
     this.structureVisuals.clear();
     this.seenStructureIds.clear();
@@ -3402,8 +4639,28 @@ export class ArkWorldBuilder {
     }
     this.beaconVisuals.clear();
 
+    for (const note of this.explorerNoteVisuals.values()) {
+      note.instance?.dispose();
+      for (const m of note.fallbackMeshes) {
+        m.dispose();
+      }
+      note.auraMesh.dispose();
+      note.root.dispose();
+    }
+    this.explorerNoteVisuals.clear();
+
     this.propShadowsMesh.thinInstanceCount = 0;
     this.propShadowsDirty = true;
+    this.shadowCastersDirty = true;
+    this.lastShadowFilterX = Number.NaN;
+    this.lastShadowFilterZ = Number.NaN;
+    this.lastShadowFilterTime = Number.NEGATIVE_INFINITY;
+    this.lastCausticAnchorX = Number.NaN;
+    this.lastCausticAnchorZ = Number.NaN;
+    this.lastPlacementYawInputX = Number.NaN;
+    this.lastPlacementYawInputZ = Number.NaN;
+    this.lastPlacementYawRaw = Number.NaN;
+    this.lastPlacementStructuresRef = null;
   }
 
   private getInitialBatchCapacity(key: ResourceBatchKey): number {
@@ -3418,10 +4675,41 @@ export class ArkWorldBuilder {
         return 48;
       case "beach-stone":
         return 32;
+      case "metal-node":
+        return 16;
+      case "silica-pearl":
+        return 16;
+    }
+  }
+
+  private registerResourceBatchShadowCasters(batch: ResourceNodeBatch): void {
+    const maxParts =
+      batch.key === "palm-tree" || batch.key === "jungle-tree"
+        ? 3
+        : batch.key === "island-boulder"
+          ? 1
+          : 0;
+    if (maxParts <= 0 || batch.parts.length === 0) {
+      return;
+    }
+    const sorted = [...batch.parts].sort(
+      (a, b) => b.mesh.getTotalVertices() - a.mesh.getTotalVertices(),
+    );
+    const limit = Math.min(maxParts, sorted.length);
+    for (let i = 0; i < limit; i += 1) {
+      const part = sorted[i];
+      if (!part) continue;
+      this.addStaticShadowCaster(part.mesh);
+      batch.shadowMeshes.push(part.mesh);
     }
   }
 
   private disposeResourceBatch(batch: ResourceNodeBatch): void {
+    for (const sm of batch.shadowMeshes) {
+      this.removeStaticShadowCaster(sm);
+    }
+    batch.shadowMeshes.length = 0;
+
     for (const shaker of batch.shakers) {
       shaker.instance?.dispose();
       for (const m of shaker.meshes) {
@@ -3466,7 +4754,8 @@ export class ArkWorldBuilder {
 
   private createResourceBatch(key: ResourceBatchKey): ResourceNodeBatch {
     const capacity = this.getInitialBatchCapacity(key);
-    const modelId: ArkModelId | null = key === "beach-stone" ? null : key;
+    const modelId: ArkModelId | null =
+      key === "beach-stone" || key === "metal-node" || key === "silica-pearl" ? null : key;
 
     // Prefer compiled .glb ThinInstance batch when loaded
     if (modelId && this.catalog.isLoaded(modelId)) {
@@ -3499,18 +4788,21 @@ export class ArkWorldBuilder {
         }
         templateInstance.freeze();
 
-        return {
+        const batch: ResourceNodeBatch = {
           key,
           modelId,
           usingCompiled: true,
           templateInstance,
           ownedMeshes: [],
           parts,
+          shadowMeshes: [],
           shakers: [],
           capacity,
           count: 0,
           dirty: false,
         };
+        this.registerResourceBatchShadowCasters(batch);
+        return batch;
       }
     }
 
@@ -3522,6 +4814,22 @@ export class ArkWorldBuilder {
       this.beachStoneProto.position.set(0, 0.16, 0);
       this.beachStoneProto.scaling.set(1.3, 0.56, 1.05);
       parts.push(this.makeBatchedPart(this.beachStoneProto, capacity));
+    } else if (key === "metal-node") {
+      this.metalRockProto.position.set(0, 0.62, 0);
+      this.metalRockProto.scaling.set(1.22, 0.92, 1.08);
+      parts.push(this.makeBatchedPart(this.metalRockProto, capacity));
+
+      this.metalVeinProto.position.set(0, 0.62, 0);
+      this.metalVeinProto.scaling.set(1, 1, 1);
+      parts.push(this.makeBatchedPart(this.metalVeinProto, capacity));
+    } else if (key === "silica-pearl") {
+      this.pearlShellProto.position.set(0, 0, 0);
+      this.pearlShellProto.scaling.set(1, 1, 1);
+      parts.push(this.makeBatchedPart(this.pearlShellProto, capacity));
+
+      this.pearlCoreProto.position.set(0, 0.28, 0.04);
+      this.pearlCoreProto.scaling.set(1, 1, 1);
+      parts.push(this.makeBatchedPart(this.pearlCoreProto, capacity));
     } else if (key === "island-boulder" && this.boulderProto) {
       this.boulderProto.position.set(0, 0.58, 0);
       this.boulderProto.scaling.set(1.18, 0.86, 1.04);
@@ -3594,18 +4902,21 @@ export class ArkWorldBuilder {
       parts.push(this.makeBatchedPart(trunk, capacity), this.makeBatchedPart(crown, capacity));
     }
 
-    return {
+    const batch: ResourceNodeBatch = {
       key,
       modelId,
       usingCompiled: false,
       templateInstance: null,
       ownedMeshes,
       parts,
+      shadowMeshes: [],
       shakers: [],
       capacity,
       count: 0,
       dirty: false,
     };
+    this.registerResourceBatchShadowCasters(batch);
+    return batch;
   }
 
   private getOrCreateResourceBatch(key: ResourceBatchKey): ResourceNodeBatch {
@@ -3748,6 +5059,27 @@ export class ArkWorldBuilder {
         stone.isPickable = false;
         stone.parent = root;
         meshes.push(stone);
+      } else if (batch.key === "metal-node") {
+        const rock = this.metalRockProto.createInstance(`ark-shake-metal-${String(poolIndex)}`);
+        rock.position.y = 0.62;
+        rock.isPickable = false;
+        rock.parent = root;
+        const vein = this.metalVeinProto.createInstance(`ark-shake-vein-${String(poolIndex)}`);
+        vein.position.y = 0.62;
+        vein.isPickable = false;
+        vein.parent = root;
+        meshes.push(rock, vein);
+      } else if (batch.key === "silica-pearl") {
+        const shell = this.pearlShellProto.createInstance(`ark-shake-pearl-${String(poolIndex)}`);
+        shell.isPickable = false;
+        shell.parent = root;
+        const core = this.pearlCoreProto.createInstance(
+          `ark-shake-pearl-core-${String(poolIndex)}`,
+        );
+        core.position.set(0, 0.28, 0.04);
+        core.isPickable = false;
+        core.parent = root;
+        meshes.push(shell, core);
       } else if (batch.key === "island-boulder" && this.boulderProto) {
         const b = this.boulderProto.createInstance(`ark-shake-boulder-${String(poolIndex)}`);
         b.position.y = 0.58;
@@ -3818,6 +5150,7 @@ export class ArkWorldBuilder {
     const slotIndex = batch.count;
     batch.count += 1;
     this.ensureBatchCapacity(batch, batch.count);
+    const renderPos = computeSightlineSafeRenderPos(node.kind, node.x, node.y, node.z);
 
     const visual: ResourceNodeVisual = {
       id: node.id,
@@ -3825,9 +5158,9 @@ export class ArkWorldBuilder {
       modelId,
       batchKey,
       slotIndex,
-      baseX: node.x,
-      baseY: node.y,
-      baseZ: node.z,
+      baseX: renderPos.x,
+      baseY: renderPos.y,
+      baseZ: renderPos.z,
       baseYaw: node.yaw,
       baseScale: node.scale,
       lastDepleted: node.depleted,
@@ -3914,6 +5247,10 @@ export class ArkWorldBuilder {
     if (!compiled) {
       return;
     }
+    for (const sm of visual.shadowMeshes) {
+      this.removeShadowCaster(sm);
+    }
+    visual.shadowMeshes.length = 0;
     for (const fb of visual.fallbackMeshes) {
       fb.dispose();
     }
@@ -3924,14 +5261,31 @@ export class ArkWorldBuilder {
     visual.instance = compiled;
     visual.usingCompiled = true;
 
-    if (visual.kind === "campfire") {
-      for (const mesh of compiled.root.getChildMeshes(false)) {
-        if (mesh.name.includes("CampfireFlame")) {
-          visual.flameMeshes.push(mesh);
-          mesh.setEnabled(visual.lastLit);
-        }
+    const childMeshes = compiled.root.getChildMeshes(false);
+    const shadowCandidates: AbstractMesh[] = [];
+    for (const mesh of childMeshes) {
+      mesh.receiveShadows = true;
+      if (visual.kind === "campfire" && mesh.name.includes("CampfireFlame")) {
+        visual.flameMeshes.push(mesh);
+        mesh.setEnabled(visual.lastLit);
+      } else if (visual.kind === "refining-forge" && mesh.name.includes("ForgeEmber")) {
+        visual.flameMeshes.push(mesh);
+        mesh.setEnabled(visual.lastLit);
+      } else if (mesh.getTotalVertices() > 0) {
+        shadowCandidates.push(mesh);
       }
-    } else {
+    }
+    const maxStructCasters = visual.kind === "thatch-hut" || visual.kind === "wood-shelter" ? 3 : 2;
+    shadowCandidates.sort((a, b) => b.getTotalVertices() - a.getTotalVertices());
+    const casterCount = Math.min(maxStructCasters, shadowCandidates.length);
+    for (let i = 0; i < casterCount; i += 1) {
+      const caster = shadowCandidates[i];
+      if (!caster) continue;
+      this.addShadowCaster(caster);
+      visual.shadowMeshes.push(caster);
+    }
+
+    if (visual.kind !== "campfire" && visual.kind !== "refining-forge") {
       visual.root.computeWorldMatrix(true);
       compiled.freeze();
     }
@@ -3947,7 +5301,7 @@ export class ArkWorldBuilder {
     if (structure.kind === "campfire") {
       firePoolMesh = CreateGround(
         `ark-fire-pool-${structure.id}`,
-        { width: 5.8, height: 5.8, subdivisions: 1, updatable: false },
+        { width: 5.2, height: 5.2, subdivisions: 1, updatable: false },
         this.scene,
       );
       firePoolMesh.position.y = 0.06;
@@ -3960,6 +5314,7 @@ export class ArkWorldBuilder {
     const visual: StructureVisual = {
       id: structure.id,
       kind: structure.kind,
+      tier: structure.tier,
       baseX: structure.x,
       baseY: structure.y,
       baseZ: structure.z,
@@ -3968,8 +5323,11 @@ export class ArkWorldBuilder {
       fallbackMeshes: [],
       flameMeshes: [],
       firePoolMesh,
+      doorPivot: null,
+      shadowMeshes: [],
       usingCompiled: false,
       lastLit: structure.lit,
+      lastDoorOpen: structure.doorOpen,
     };
 
     const modelId = getStructureModelId(structure.kind);
@@ -3977,6 +5335,21 @@ export class ArkWorldBuilder {
       this.upgradeStructureVisual(visual);
       return visual;
     }
+
+    const registerPart = (mesh: Mesh, castShadow = false, freeze = true): void => {
+      mesh.isPickable = false;
+      mesh.receiveShadows = true;
+      mesh.parent = root;
+      if (freeze) {
+        mesh.computeWorldMatrix(true);
+        mesh.freezeWorldMatrix();
+      }
+      visual.fallbackMeshes.push(mesh);
+      if (castShadow && visual.shadowMeshes.length < 2) {
+        this.addShadowCaster(mesh);
+        visual.shadowMeshes.push(mesh);
+      }
+    };
 
     if (structure.kind === "campfire") {
       const ring = CreateTorus(
@@ -4014,6 +5387,7 @@ export class ArkWorldBuilder {
       visual.fallbackMeshes.push(ring, log, flame);
       visual.flameMeshes.push(flame);
     } else if (structure.kind === "storage-box") {
+      root.computeWorldMatrix(true);
       const crate = CreateBox(
         `ark-fb-box-body-${structure.id}`,
         { width: 1.3, height: 0.72, depth: 0.84 },
@@ -4021,8 +5395,7 @@ export class ArkWorldBuilder {
       );
       crate.position.y = 0.36;
       crate.material = this.storageBoxWoodMat;
-      crate.isPickable = false;
-      crate.parent = root;
+      registerPart(crate, true);
 
       const lid = CreateBox(
         `ark-fb-box-lid-${structure.id}`,
@@ -4031,8 +5404,7 @@ export class ArkWorldBuilder {
       );
       lid.position.y = 0.78;
       lid.material = this.storageBoxWoodMat;
-      lid.isPickable = false;
-      lid.parent = root;
+      registerPart(lid);
 
       const strap = CreateBox(
         `ark-fb-box-strap-${structure.id}`,
@@ -4041,387 +5413,219 @@ export class ArkWorldBuilder {
       );
       strap.position.y = 0.43;
       strap.material = this.storageBoxIronMat;
-      strap.isPickable = false;
-      strap.parent = root;
-
-      root.computeWorldMatrix(true);
-      crate.computeWorldMatrix(true);
-      crate.freezeWorldMatrix();
-      lid.computeWorldMatrix(true);
-      lid.freezeWorldMatrix();
-      strap.computeWorldMatrix(true);
-      strap.freezeWorldMatrix();
-      visual.fallbackMeshes.push(crate, lid, strap);
+      registerPart(strap);
     } else if (structure.kind === "wood-shelter") {
-      // Detailed notched-log Island timber cabin (matching ref-base-shelter.jpg) merged into 5 clean meshes
-      const mergeCabinGroup = (
-        meshes: Mesh[],
-        name: string,
-        mat: StandardMaterial,
-      ): Mesh | null => {
-        for (const m of meshes) {
-          m.computeWorldMatrix(true);
-        }
-        const merged = Mesh.MergeMeshes(meshes, true, true, undefined, false, false);
-        if (!merged) {
-          return null;
-        }
-        merged.name = name;
-        merged.material = mat;
-        merged.isPickable = false;
-        merged.parent = root;
-        return merged;
-      };
-
-      const parts: Mesh[] = [];
-
-      // 1. Raised stilt timber deck, front porch posts, split-rail porch railings & entry step
-      const deckGroup: Mesh[] = [];
-      const deckFloor = CreateBox(
-        `ark-ws-deck-floor-${structure.id}`,
-        { width: 4.35, height: 0.24, depth: 4.55 },
-        this.scene,
-      );
-      deckFloor.position.set(0, 0.28, 0.05);
-      deckGroup.push(deckFloor);
-
-      const frontStep = CreateBox(
-        `ark-ws-step-${structure.id}`,
-        { width: 1.5, height: 0.15, depth: 0.42 },
-        this.scene,
-      );
-      frontStep.position.set(0, 0.09, 2.42);
-      deckGroup.push(frontStep);
-
-      // 4 foundation corner pilings & 2 front porch support posts supporting roof eaves
-      const pilingCoords: readonly [number, number][] = [
-        [-1.96, -1.96],
-        [1.96, -1.96],
-        [-1.96, 2.06],
-        [1.96, 2.06],
-      ];
-      for (let i = 0; i < pilingCoords.length; i += 1) {
-        const c = pilingCoords[i];
-        if (!c) continue;
-        const piling = CreateCylinder(
-          `ark-ws-piling-${structure.id}-${String(i)}`,
-          { height: 0.36, diameter: 0.24, tessellation: 6 },
-          this.scene,
-        );
-        piling.position.set(c[0], 0.14, c[1]);
-        deckGroup.push(piling);
-      }
-
-      for (const side of [-1, 1]) {
-        const porchPost = CreateCylinder(
-          `ark-ws-post-${structure.id}-${String(side)}`,
-          { height: 2.28, diameter: 0.18, tessellation: 6 },
-          this.scene,
-        );
-        porchPost.position.set(side * 1.98, 1.48, 2.06);
-        deckGroup.push(porchPost);
-
-        // Front split porch rail flanking the centered doorway walkway
-        const frontRailTop = CreateBox(
-          `ark-ws-frail-t-${structure.id}-${String(side)}`,
-          { width: 1.32, height: 0.1, depth: 0.1 },
-          this.scene,
-        );
-        frontRailTop.position.set(side * 1.36, 1.04, 2.06);
-        deckGroup.push(frontRailTop);
-
-        const frontRailMid = CreateBox(
-          `ark-ws-frail-m-${structure.id}-${String(side)}`,
-          { width: 1.32, height: 0.08, depth: 0.08 },
-          this.scene,
-        );
-        frontRailMid.position.set(side * 1.36, 0.7, 2.06);
-        deckGroup.push(frontRailMid);
-
-        const railBaluster = CreateBox(
-          `ark-ws-bal-${structure.id}-${String(side)}`,
-          { width: 0.12, height: 0.72, depth: 0.12 },
-          this.scene,
-        );
-        railBaluster.position.set(side * 0.72, 0.74, 2.06);
-        deckGroup.push(railBaluster);
-
-        // Side porch rail connecting front post to cabin corner
-        const sideRail = CreateBox(
-          `ark-ws-srail-${structure.id}-${String(side)}`,
-          { width: 0.1, height: 0.1, depth: 0.86 },
-          this.scene,
-        );
-        sideRail.position.set(side * 1.98, 1.04, 1.64);
-        deckGroup.push(sideRail);
-      }
-
-      const mergedDeck = mergeCabinGroup(
-        deckGroup,
-        `ark-wood-shelter-deck-${structure.id}`,
-        this.woodShelterDarkMat,
-      );
-      if (mergedDeck) {
-        parts.push(mergedDeck);
-      }
-
-      // 2. Stacked horizontal notched-log walls (protruding interlocking corner logs + recessed plank door)
-      const logWallGroup: Mesh[] = [];
-      const logTiers = 6;
-      for (let t = 0; t < logTiers; t += 1) {
-        const ly = 0.56 + t * 0.34;
-        // Left & right interlocking horizontal logs (overhanging corners front & back)
-        for (const side of [-1, 1]) {
-          const sideLog = CreateCylinder(
-            `ark-ws-slog-${structure.id}-${String(t)}-${String(side)}`,
-            { height: 3.74, diameter: 0.34, tessellation: 6 },
-            this.scene,
-          );
-          sideLog.rotation.x = Math.PI * 0.5;
-          sideLog.position.set(side * 1.82, ly, -0.35);
-          logWallGroup.push(sideLog);
-        }
-
-        // Rear horizontal log spanning full width + corner overhangs
-        const rearLog = CreateCylinder(
-          `ark-ws-rlog-${structure.id}-${String(t)}`,
-          { height: 4.18, diameter: 0.34, tessellation: 6 },
-          this.scene,
-        );
-        rearLog.rotation.z = Math.PI * 0.5;
-        rearLog.position.set(0, ly + 0.04, -1.96);
-        logWallGroup.push(rearLog);
-
-        // Front wall logs: top tier spans full width above doorway; lower 5 tiers flank the framed doorway
-        if (t === logTiers - 1) {
-          const headerLog = CreateCylinder(
-            `ark-ws-flog-top-${structure.id}`,
-            { height: 4.18, diameter: 0.34, tessellation: 6 },
-            this.scene,
-          );
-          headerLog.rotation.z = Math.PI * 0.5;
-          headerLog.position.set(0, ly + 0.04, 1.24);
-          logWallGroup.push(headerLog);
-        } else {
-          for (const side of [-1, 1]) {
-            const frontSeg = CreateCylinder(
-              `ark-ws-flog-${structure.id}-${String(t)}-${String(side)}`,
-              { height: 1.54, diameter: 0.34, tessellation: 6 },
-              this.scene,
-            );
-            frontSeg.rotation.z = Math.PI * 0.5;
-            frontSeg.position.set(side * 1.33, ly + 0.04, 1.24);
-            logWallGroup.push(frontSeg);
-          }
-        }
-      }
-
-      // Recessed warm cedar vertical plank door + upper gable filler triangles
-      const doorPlank = CreateBox(
-        `ark-ws-door-${structure.id}`,
-        { width: 1.04, height: 1.82, depth: 0.1 },
-        this.scene,
-      );
-      doorPlank.position.set(0, 1.3, 1.16);
-      logWallGroup.push(doorPlank);
-
-      // Gable peak timber infill on front & rear beneath pitched roof
-      for (const gz of [-1.92, 1.22]) {
-        const gableLow = CreateBox(
-          `ark-ws-gable-a-${structure.id}-${String(gz)}`,
-          { width: 3.1, height: 0.44, depth: 0.24 },
-          this.scene,
-        );
-        gableLow.position.set(0, 2.66, gz);
-        logWallGroup.push(gableLow);
-
-        const gableHigh = CreateBox(
-          `ark-ws-gable-b-${structure.id}-${String(gz)}`,
-          { width: 1.65, height: 0.42, depth: 0.24 },
-          this.scene,
-        );
-        gableHigh.position.set(0, 3.06, gz);
-        logWallGroup.push(gableHigh);
-      }
-
-      const mergedWalls = mergeCabinGroup(
-        logWallGroup,
-        `ark-wood-shelter-walls-${structure.id}`,
-        this.woodShelterPlankMat,
-      );
-      if (mergedWalls) {
-        parts.push(mergedWalls);
-      }
-
-      // 3. Doorway frame & lintel, door Z-brace, porch beam, ridge pole & shuttered window frames
-      const trimGroup: Mesh[] = [];
-      for (const side of [-1, 1]) {
-        const jamb = CreateBox(
-          `ark-ws-jamb-${structure.id}-${String(side)}`,
-          { width: 0.16, height: 1.88, depth: 0.36 },
-          this.scene,
-        );
-        jamb.position.set(side * 0.56, 1.32, 1.24);
-        trimGroup.push(jamb);
-      }
-      const lintel = CreateBox(
-        `ark-ws-lintel-${structure.id}`,
-        { width: 1.56, height: 0.22, depth: 0.4 },
-        this.scene,
-      );
-      lintel.position.set(0, 2.26, 1.26);
-      trimGroup.push(lintel);
-
-      // Door cross-battens & diagonal Z-brace
-      for (const by of [0.76, 1.84]) {
-        const batten = CreateBox(
-          `ark-ws-batten-${structure.id}-${String(by)}`,
-          { width: 0.94, height: 0.12, depth: 0.06 },
-          this.scene,
-        );
-        batten.position.set(0, by, 1.23);
-        trimGroup.push(batten);
-      }
-      const zBrace = CreateBox(
-        `ark-ws-zbrace-${structure.id}`,
-        { width: 1.15, height: 0.1, depth: 0.06 },
-        this.scene,
-      );
-      zBrace.position.set(0, 1.3, 1.23);
-      zBrace.rotation.z = 0.85;
-      trimGroup.push(zBrace);
-
-      // Front porch overhead beam & heavy overhanging roof ridge pole
-      const porchHeader = CreateBox(
-        `ark-ws-pheader-${structure.id}`,
-        { width: 4.3, height: 0.2, depth: 0.2 },
-        this.scene,
-      );
-      porchHeader.position.set(0, 2.54, 2.06);
-      trimGroup.push(porchHeader);
-
-      const ridgePole = CreateCylinder(
-        `ark-ws-ridge-${structure.id}`,
-        { height: 5.15, diameter: 0.28, tessellation: 6 },
-        this.scene,
-      );
-      ridgePole.rotation.x = Math.PI * 0.5;
-      ridgePole.position.set(0, 3.56, 0.08);
-      trimGroup.push(ridgePole);
-
-      // Window frames & mullions (front-left, front-right, left, right)
-      const windowSpecs: readonly {
-        readonly x: number;
-        readonly z: number;
-        readonly rotY: number;
-      }[] = [
-        { x: -1.26, z: 1.4, rotY: 0 },
-        { x: 1.26, z: 1.4, rotY: 0 },
-        { x: -1.98, z: -0.35, rotY: Math.PI * 0.5 },
-        { x: 1.98, z: -0.35, rotY: Math.PI * 0.5 },
-      ];
-      for (let i = 0; i < windowSpecs.length; i += 1) {
-        const w = windowSpecs[i];
-        if (!w) continue;
-        const frameOuter = CreateBox(
-          `ark-ws-wframe-${structure.id}-${String(i)}`,
-          { width: 0.72, height: 0.62, depth: 0.14 },
-          this.scene,
-        );
-        frameOuter.position.set(w.x, 1.44, w.z);
-        frameOuter.rotation.y = w.rotY;
-        trimGroup.push(frameOuter);
-
-        const mullionV = CreateBox(
-          `ark-ws-wmv-${structure.id}-${String(i)}`,
-          { width: 0.07, height: 0.54, depth: 0.18 },
-          this.scene,
-        );
-        mullionV.position.set(w.x, 1.44, w.z);
-        mullionV.rotation.y = w.rotY;
-        trimGroup.push(mullionV);
-
-        const mullionH = CreateBox(
-          `ark-ws-wmh-${structure.id}-${String(i)}`,
-          { width: 0.62, height: 0.07, depth: 0.18 },
-          this.scene,
-        );
-        mullionH.position.set(w.x, 1.44, w.z);
-        mullionH.rotation.y = w.rotY;
-        trimGroup.push(mullionH);
-      }
-
-      const mergedTrim = mergeCabinGroup(
-        trimGroup,
-        `ark-wood-shelter-trim-${structure.id}`,
-        this.woodShelterDarkMat,
-      );
-      if (mergedTrim) {
-        parts.push(mergedTrim);
-      }
-
-      // 4. Pitched double-slope overhanging timber gable roof with stepped shingle tiers
-      const roofGroup: Mesh[] = [];
-      for (const side of [-1, 1]) {
-        const slope = CreateBox(
-          `ark-ws-roof-slope-${structure.id}-${String(side)}`,
-          { width: 2.86, height: 0.18, depth: 4.86 },
-          this.scene,
-        );
-        slope.position.set(side * 1.18, 2.98, 0.08);
-        slope.rotation.z = -side * 0.46;
-        roofGroup.push(slope);
-
-        // Stepped overlapping shingle trim course along lower eave
-        const eave = CreateBox(
-          `ark-ws-roof-eave-${structure.id}-${String(side)}`,
-          { width: 1.05, height: 0.12, depth: 4.92 },
-          this.scene,
-        );
-        eave.position.set(side * 1.98, 2.66, 0.08);
-        eave.rotation.z = -side * 0.46;
-        roofGroup.push(eave);
-      }
-
-      const mergedRoof = mergeCabinGroup(
-        roofGroup,
-        `ark-wood-shelter-roof-${structure.id}`,
-        this.woodShelterRoofMat,
-      );
-      if (mergedRoof) {
-        parts.push(mergedRoof);
-      }
-
-      // 5. Warm glowing interior hearth window panes visible through framed shuttered windows
-      const windowGlowGroup: Mesh[] = [];
-      for (let i = 0; i < windowSpecs.length; i += 1) {
-        const w = windowSpecs[i];
-        if (!w) continue;
-        const pane = CreateBox(
-          `ark-ws-wpane-${structure.id}-${String(i)}`,
-          { width: 0.56, height: 0.46, depth: 0.16 },
-          this.scene,
-        );
-        pane.position.set(w.x, 1.44, w.z);
-        pane.rotation.y = w.rotY;
-        windowGlowGroup.push(pane);
-      }
-      const mergedWindows = mergeCabinGroup(
-        windowGlowGroup,
-        `ark-wood-shelter-windows-${structure.id}`,
-        this.woodShelterWindowGlowMat,
-      );
-      if (mergedWindows) {
-        parts.push(mergedWindows);
-      }
-
+      // Lean procedural fallback (replaced immediately by compiled wood-shelter.glb when loaded)
       root.computeWorldMatrix(true);
-      for (const part of parts) {
-        part.computeWorldMatrix(true);
-        part.freezeWorldMatrix();
+      const deck = CreateBox(
+        `ark-fb-wood-shelter-deck-${structure.id}`,
+        { width: 3.9, height: 0.3, depth: 4.3 },
+        this.scene,
+      );
+      deck.position.y = 0.15;
+      deck.material = this.modularTrimMat;
+      registerPart(deck);
+
+      const walls = CreateBox(
+        `ark-fb-wood-shelter-walls-${structure.id}`,
+        { width: 3.6, height: 2.15, depth: 3.4 },
+        this.scene,
+      );
+      walls.position.set(0, 1.38, -0.2);
+      walls.material = this.modularTierMats.wood;
+      registerPart(walls, true);
+
+      const roof = CreateCylinder(
+        `ark-fb-wood-shelter-roof-${structure.id}`,
+        { height: 1.15, diameterTop: 0.35, diameterBottom: 5.1, tessellation: 4 },
+        this.scene,
+      );
+      roof.position.set(0, 2.95, 0);
+      roof.rotation.y = Math.PI * 0.25;
+      roof.material = this.modularTrimMat;
+      registerPart(roof, true);
+    } else if (structure.kind === "mortar-pestle") {
+      root.computeWorldMatrix(true);
+      const bowl = CreateCylinder(
+        `ark-fb-mortar-bowl-${structure.id}`,
+        { height: 0.38, diameterTop: 0.62, diameterBottom: 0.44, tessellation: 10 },
+        this.scene,
+      );
+      bowl.position.y = 0.19;
+      bowl.material = this.stationFallbackStoneMat;
+      registerPart(bowl, true);
+
+      const pestle = CreateCylinder(
+        `ark-fb-mortar-pestle-${structure.id}`,
+        { height: 0.46, diameterTop: 0.1, diameterBottom: 0.12, tessellation: 7 },
+        this.scene,
+      );
+      pestle.position.set(0.1, 0.38, 0.04);
+      pestle.rotation.z = -0.45;
+      pestle.material = this.modularTrimMat;
+      registerPart(pestle);
+    } else if (structure.kind === "refining-forge") {
+      root.computeWorldMatrix(true);
+      const kiln = CreateCylinder(
+        `ark-fb-forge-kiln-${structure.id}`,
+        { height: 2.1, diameterTop: 0.68, diameterBottom: 1.72, tessellation: 10 },
+        this.scene,
+      );
+      kiln.position.y = 1.05;
+      kiln.material = this.stationFallbackStoneMat;
+      registerPart(kiln, true);
+
+      const ember = CreateBox(
+        `ark-fb-forge-ember-${structure.id}`,
+        { width: 0.52, height: 0.44, depth: 0.4 },
+        this.scene,
+      );
+      ember.position.set(0, 0.56, -0.62);
+      ember.material = this.stationFallbackEmberMat;
+      ember.isPickable = false;
+      ember.setEnabled(structure.lit);
+      ember.parent = root;
+      visual.fallbackMeshes.push(ember);
+      visual.flameMeshes.push(ember);
+    } else if (structure.kind === "smithy") {
+      root.computeWorldMatrix(true);
+      const bench = CreateBox(
+        `ark-fb-smithy-bench-${structure.id}`,
+        { width: 1.66, height: 0.88, depth: 0.9 },
+        this.scene,
+      );
+      bench.position.y = 0.44;
+      bench.material = this.modularTierMats.wood;
+      registerPart(bench, true);
+
+      const anvil = CreateBox(
+        `ark-fb-smithy-anvil-${structure.id}`,
+        { width: 0.56, height: 0.36, depth: 0.28 },
+        this.scene,
+      );
+      anvil.position.set(0.38, 1.06, 0);
+      anvil.material = this.stationFallbackMetalMat;
+      registerPart(anvil);
+    } else if (structure.kind === "foundation") {
+      const tierMat = this.modularTierMats[structure.tier];
+      root.computeWorldMatrix(true);
+      const slab = CreateBox(
+        `ark-mod-foundation-slab-${structure.id}`,
+        { width: SNAP_GRID_SIZE, height: 0.36, depth: SNAP_GRID_SIZE },
+        this.scene,
+      );
+      slab.position.y = 0.18;
+      slab.material = tierMat;
+      registerPart(slab, true);
+
+      const trim = CreateBox(
+        `ark-mod-foundation-trim-${structure.id}`,
+        { width: SNAP_GRID_SIZE + 0.06, height: 0.12, depth: SNAP_GRID_SIZE + 0.06 },
+        this.scene,
+      );
+      trim.position.y = 0.06;
+      trim.material = this.modularTrimMat;
+      registerPart(trim);
+    } else if (structure.kind === "wall") {
+      const tierMat = this.modularTierMats[structure.tier];
+      root.computeWorldMatrix(true);
+      const panel = CreateBox(
+        `ark-mod-wall-panel-${structure.id}`,
+        { width: SNAP_GRID_SIZE, height: 2.86, depth: 0.22 },
+        this.scene,
+      );
+      panel.position.y = 1.43;
+      panel.material = tierMat;
+      registerPart(panel, true);
+
+      const cap = CreateBox(
+        `ark-mod-wall-cap-${structure.id}`,
+        { width: SNAP_GRID_SIZE + 0.04, height: 0.14, depth: 0.28 },
+        this.scene,
+      );
+      cap.position.y = 2.84;
+      cap.material = this.modularTrimMat;
+      registerPart(cap);
+    } else if (structure.kind === "doorframe") {
+      const tierMat = this.modularTierMats[structure.tier];
+      root.computeWorldMatrix(true);
+
+      const frameParts: Mesh[] = [];
+      const leftPier = CreateBox(
+        `ark-mod-df-l-${structure.id}`,
+        { width: 1.0, height: 2.86, depth: 0.22 },
+        this.scene,
+      );
+      leftPier.position.set(-1.1, 1.43, 0);
+      leftPier.computeWorldMatrix(true);
+      frameParts.push(leftPier);
+
+      const rightPier = CreateBox(
+        `ark-mod-df-r-${structure.id}`,
+        { width: 1.0, height: 2.86, depth: 0.22 },
+        this.scene,
+      );
+      rightPier.position.set(1.1, 1.43, 0);
+      rightPier.computeWorldMatrix(true);
+      frameParts.push(rightPier);
+
+      const header = CreateBox(
+        `ark-mod-df-h-${structure.id}`,
+        { width: 1.24, height: 0.72, depth: 0.22 },
+        this.scene,
+      );
+      header.position.set(0, 2.5, 0);
+      header.computeWorldMatrix(true);
+      frameParts.push(header);
+
+      const mergedFrame = Mesh.MergeMeshes(frameParts, true, true, undefined, false, false);
+      if (mergedFrame) {
+        mergedFrame.name = `ark-mod-doorframe-body-${structure.id}`;
+        mergedFrame.material = tierMat;
+        registerPart(mergedFrame, true);
       }
-      visual.fallbackMeshes.push(...parts);
+
+      // Hinged pivoting wooden door leaf synced to structure.doorOpen
+      const doorPivot = new TransformNode(`ark-mod-door-pivot-${structure.id}`, this.scene);
+      doorPivot.position.set(-0.58, 0, 0);
+      doorPivot.rotation.y = structure.doorOpen ? DOOR_OPEN_ANGLE_RAD : 0;
+      doorPivot.parent = root;
+      visual.doorPivot = doorPivot;
+
+      const doorLeaf = CreateBox(
+        `ark-mod-door-leaf-${structure.id}`,
+        { width: 1.14, height: 2.08, depth: 0.1 },
+        this.scene,
+      );
+      doorLeaf.position.set(0.57, 1.06, 0);
+      doorLeaf.material = this.modularDoorMat;
+      doorLeaf.isPickable = false;
+      doorLeaf.receiveShadows = true;
+      doorLeaf.parent = doorPivot;
+      visual.fallbackMeshes.push(doorLeaf);
+    } else if (structure.kind === "roof") {
+      const tierMat = this.modularTierMats[structure.tier];
+      root.computeWorldMatrix(true);
+      const slab = CreateBox(
+        `ark-mod-roof-slab-${structure.id}`,
+        { width: SNAP_GRID_SIZE + 0.1, height: 0.22, depth: SNAP_GRID_SIZE + 0.1 },
+        this.scene,
+      );
+      slab.position.y = 0.11;
+      slab.material = tierMat;
+      registerPart(slab, true);
+
+      const beam = CreateBox(
+        `ark-mod-roof-beam-${structure.id}`,
+        { width: SNAP_GRID_SIZE, height: 0.14, depth: 0.22 },
+        this.scene,
+      );
+      beam.position.y = -0.04;
+      beam.material = this.modularTrimMat;
+      registerPart(beam);
     } else {
+      // Thatch Hut lean fallback
+      root.computeWorldMatrix(true);
       const base = CreateBox(
         `ark-fb-hut-base-${structure.id}`,
         { width: 3.5, height: 0.32, depth: 3.6 },
@@ -4429,8 +5633,7 @@ export class ArkWorldBuilder {
       );
       base.position.y = 0.16;
       base.material = this.hutFallbackTimberMat;
-      base.isPickable = false;
-      base.parent = root;
+      registerPart(base);
 
       const walls = CreateBox(
         `ark-fb-hut-walls-${structure.id}`,
@@ -4439,8 +5642,7 @@ export class ArkWorldBuilder {
       );
       walls.position.y = 1.35;
       walls.material = this.hutFallbackThatchMat;
-      walls.isPickable = false;
-      walls.parent = root;
+      registerPart(walls, true);
 
       const roof = CreateCylinder(
         `ark-fb-hut-roof-${structure.id}`,
@@ -4450,15 +5652,7 @@ export class ArkWorldBuilder {
       roof.position.y = 2.9;
       roof.rotation.y = Math.PI * 0.25;
       roof.material = this.hutFallbackThatchMat;
-      roof.isPickable = false;
-      roof.parent = root;
-
-      root.computeWorldMatrix(true);
-      for (const part of [base, walls, roof]) {
-        part.computeWorldMatrix(true);
-        part.freezeWorldMatrix();
-      }
-      visual.fallbackMeshes.push(base, walls, roof);
+      registerPart(roof, true);
     }
 
     return visual;
@@ -4476,6 +5670,11 @@ export class ArkWorldBuilder {
     let nearestFireY = 0;
     let nearestFireZ = 0;
     let hasNearbyFire = false;
+    let nearestCampfireDistSq = CAMPFIRE_LIGHT_RANGE_SQ;
+    let nearestCampfireX = 0;
+    let nearestCampfireY = 0;
+    let nearestCampfireZ = 0;
+    let hasNearbyCampfire = false;
 
     for (let i = 0; i < structures.length; i += 1) {
       const st = structures[i];
@@ -4489,7 +5688,7 @@ export class ArkWorldBuilder {
         this.propShadowsDirty = true;
       }
 
-      if (st.kind === "campfire") {
+      if (st.kind === "campfire" || st.kind === "refining-forge") {
         if (st.lit !== visual.lastLit) {
           visual.lastLit = st.lit;
           for (const flame of visual.flameMeshes) {
@@ -4500,17 +5699,17 @@ export class ArkWorldBuilder {
         if (st.lit) {
           const flicker =
             0.92 +
-            Math.sin(elapsedSeconds * 14 + i * 2.1) * 0.12 +
-            Math.sin(elapsedSeconds * 23 + i * 1.3) * 0.05;
+            Math.sin(elapsedSeconds * 14 + i * 2.1) * 0.1 +
+            Math.sin(elapsedSeconds * 23 + i * 1.3) * 0.04;
           for (const flame of visual.flameMeshes) {
             flame.scaling.set(
-              0.92 + (flicker - 0.92) * 0.5,
+              0.92 + (flicker - 0.92) * 0.45,
               flicker,
-              0.92 + (flicker - 0.92) * 0.5,
+              0.92 + (flicker - 0.92) * 0.45,
             );
           }
           if (visual.firePoolMesh) {
-            const poolScale = 0.95 + (flicker - 0.92) * 0.45;
+            const poolScale = 0.95 + (flicker - 0.92) * 0.4;
             visual.firePoolMesh.scaling.set(poolScale, 1, poolScale);
           }
           const dx = st.x - player.x;
@@ -4523,6 +5722,25 @@ export class ArkWorldBuilder {
             nearestFireZ = st.z;
             hasNearbyFire = true;
           }
+          if (st.kind === "campfire" && distSq < nearestCampfireDistSq) {
+            nearestCampfireDistSq = distSq;
+            nearestCampfireX = st.x;
+            nearestCampfireY = st.y;
+            nearestCampfireZ = st.z;
+            hasNearbyCampfire = true;
+          }
+        }
+      } else if (st.kind === "doorframe" && visual.doorPivot) {
+        const targetAngle = st.doorOpen ? DOOR_OPEN_ANGLE_RAD : 0;
+        if (st.doorOpen !== visual.lastDoorOpen) {
+          visual.lastDoorOpen = st.doorOpen;
+        }
+        const curr = visual.doorPivot.rotation.y;
+        const delta = targetAngle - curr;
+        if (Math.abs(delta) > 0.005) {
+          visual.doorPivot.rotation.y = curr + delta * 0.25;
+        } else if (curr !== targetAngle) {
+          visual.doorPivot.rotation.y = targetAngle;
         }
       }
     }
@@ -4530,42 +5748,46 @@ export class ArkWorldBuilder {
     // Reconcile demolished structures cleanly
     for (const [id, visual] of this.structureVisuals) {
       if (!this.seenStructureIds.has(id)) {
-        visual.instance?.dispose();
-        for (const m of visual.fallbackMeshes) {
-          m.dispose();
-        }
-        visual.firePoolMesh?.dispose();
-        visual.root.dispose();
+        this.disposeStructureVisual(visual);
         this.structureVisuals.delete(id);
         this.propShadowsDirty = true;
       }
     }
 
     const nightWeight = clamp01(1 - this.lastSunVisible);
-    if (hasNearbyFire) {
+    const fireLightActive = hasNearbyFire && !player.underwater;
+    if (fireLightActive) {
       if (!this.campfireLight.isEnabled()) {
         this.campfireLight.setEnabled(true);
+        this.pointLightToggleGeneration += 1;
         this.catalog.resyncContainerLights(this.campfireLight);
       }
-      this.campfireLight.position.set(nearestFireX, nearestFireY + 1.45, nearestFireZ);
-      const baseIntensity = lerp(0.72, 4.65, nightWeight);
+      this.campfireLight.position.set(nearestFireX, nearestFireY + 1.35, nearestFireZ);
+      const baseIntensity = lerp(
+        CAMPFIRE_DAY_BASE_INTENSITY,
+        CAMPFIRE_NIGHT_BASE_INTENSITY,
+        nightWeight,
+      );
       const flickerAmp = lerp(0.25, 1.0, nightWeight);
-      this.campfireLight.intensity =
+      const rawIntensity =
         baseIntensity +
-        (Math.sin(elapsedSeconds * 13.5) * 0.26 + Math.sin(elapsedSeconds * 21.3) * 0.14) *
+        (Math.sin(elapsedSeconds * 13.5) * 0.1 + Math.sin(elapsedSeconds * 21.3) * 0.06) *
           flickerAmp;
-      this.firePoolMat.alpha = lerp(0.58, 0.99, nightWeight);
+      this.campfireLight.intensity = Math.min(1.68, rawIntensity);
+      this.firePoolMat.alpha = lerp(0.45, 0.78, nightWeight);
     } else if (this.campfireLight.isEnabled()) {
       this.campfireLight.setEnabled(false);
+      this.pointLightToggleGeneration += 1;
       this.catalog.resyncContainerLights(this.campfireLight);
     }
 
-    if (hasNearbyFire !== this.lastCampfireParticlesEnabled) {
-      this.campfireParticlesRoot.setEnabled(hasNearbyFire);
-      this.lastCampfireParticlesEnabled = hasNearbyFire;
+    const showCampParticles = hasNearbyCampfire && !player.underwater;
+    if (showCampParticles !== this.lastCampfireParticlesEnabled) {
+      this.campfireParticlesRoot.setEnabled(showCampParticles);
+      this.lastCampfireParticlesEnabled = showCampParticles;
     }
-    if (hasNearbyFire) {
-      this.campfireParticlesRoot.position.set(nearestFireX, nearestFireY, nearestFireZ);
+    if (showCampParticles) {
+      this.campfireParticlesRoot.position.set(nearestCampfireX, nearestCampfireY, nearestCampfireZ);
       for (let i = 0; i < CAMPFIRE_EMBER_COUNT; i += 1) {
         const life = (elapsedSeconds * 0.72 + i / CAMPFIRE_EMBER_COUNT) % 1;
         const angle = i * 1.7 + elapsedSeconds * 2.4;
@@ -4590,7 +5812,6 @@ export class ArkWorldBuilder {
         const smoke = this.campfireSmokes[i];
         if (!smoke) continue;
         const life = (elapsedSeconds * 0.32 + i / CAMPFIRE_SMOKE_COUNT) % 1;
-        // Soft curling lateral wind drift & smooth swell-then-dissipate scale
         const driftX =
           life * 0.42 + Math.sin(elapsedSeconds * 0.95 + i * 1.9) * (0.08 + life * 0.16);
         const driftZ = Math.cos(elapsedSeconds * 0.75 + i * 1.5) * (0.08 + life * 0.16);
@@ -4606,6 +5827,7 @@ export class ArkWorldBuilder {
     const activeSlot = snapshot.hotbar[snapshot.player.selectedSlot];
     const holdingTorch =
       snapshot.mode !== "title" &&
+      !snapshot.player.underwater &&
       snapshot.player.mountedDinoId === null &&
       activeSlot !== undefined &&
       activeSlot.unlocked &&
@@ -4614,6 +5836,7 @@ export class ArkWorldBuilder {
     if (holdingTorch) {
       if (!this.torchLight.isEnabled()) {
         this.torchLight.setEnabled(true);
+        this.pointLightToggleGeneration += 1;
         this.catalog.resyncContainerLights(this.torchLight);
       }
       const sinYaw = Math.sin(snapshot.player.yaw);
@@ -4623,14 +5846,16 @@ export class ArkWorldBuilder {
       const tz = snapshot.player.z + cosYaw * 0.75 - sinYaw * 0.35;
       this.torchLight.position.set(tx, ty, tz);
       const nightWeight = clamp01(1 - this.lastSunVisible);
-      const baseIntensity = lerp(0.42, 3.2, nightWeight);
+      const baseIntensity = lerp(TORCH_DAY_BASE_INTENSITY, TORCH_NIGHT_BASE_INTENSITY, nightWeight);
       const flickerAmp = lerp(0.25, 1.0, nightWeight);
-      this.torchLight.intensity =
+      const rawIntensity =
         baseIntensity +
-        (Math.sin(elapsedSeconds * 16.2) * 0.18 + Math.sin(elapsedSeconds * 24.7) * 0.1) *
+        (Math.sin(elapsedSeconds * 16.2) * 0.09 + Math.sin(elapsedSeconds * 24.7) * 0.05) *
           flickerAmp;
+      this.torchLight.intensity = Math.min(1.18, rawIntensity);
     } else if (this.torchLight.isEnabled()) {
       this.torchLight.setEnabled(false);
+      this.pointLightToggleGeneration += 1;
       this.catalog.resyncContainerLights(this.torchLight);
     }
   }
@@ -4746,6 +5971,128 @@ export class ArkWorldBuilder {
     }
   }
 
+  private upgradeExplorerNoteVisual(visual: ExplorerNoteVisual): void {
+    const compiled = this.catalog.instantiate("explorer-note", {
+      namePrefix: `ark-${visual.id}`,
+    });
+    if (!compiled) {
+      return;
+    }
+    for (const fb of visual.fallbackMeshes) {
+      fb.dispose();
+    }
+    visual.fallbackMeshes = [];
+    visual.glyphMeshes = [];
+    compiled.root.parent = visual.root;
+    compiled.root.position.set(0, 0, 0);
+    visual.instance = compiled;
+    visual.usingCompiled = true;
+
+    for (const mesh of compiled.root.getChildMeshes(false)) {
+      if (mesh.name.includes("NoteCyanGlyph")) {
+        visual.glyphMeshes.push(mesh);
+        mesh.setEnabled(!visual.lastDiscovered);
+      }
+    }
+  }
+
+  private createExplorerNoteVisual(note: ExplorerNoteSnapshot): ExplorerNoteVisual {
+    const root = new TransformNode(`ark-note-${note.id}`, this.scene);
+    root.position.set(note.x, note.y, note.z);
+    root.rotation.y = note.yaw;
+    root.parent = this.worldRoot;
+
+    const auraMesh = CreateCylinder(
+      `ark-note-aura-${note.id}`,
+      { height: 3.4, diameterTop: 0.22, diameterBottom: 0.65, tessellation: 8 },
+      this.scene,
+    );
+    auraMesh.position.y = 1.9;
+    auraMesh.material = this.explorerNoteAuraMat;
+    auraMesh.isPickable = false;
+    auraMesh.setEnabled(!note.discovered);
+    auraMesh.parent = root;
+
+    const visual: ExplorerNoteVisual = {
+      id: note.id,
+      root,
+      auraMesh,
+      instance: null,
+      fallbackMeshes: [],
+      glyphMeshes: [],
+      usingCompiled: false,
+      lastDiscovered: note.discovered,
+    };
+
+    if (this.catalog.isLoaded("explorer-note")) {
+      this.upgradeExplorerNoteVisual(visual);
+      return visual;
+    }
+
+    const chest = CreateBox(
+      `ark-fb-note-chest-${note.id}`,
+      { width: 0.96, height: 0.62, depth: 0.64 },
+      this.scene,
+    );
+    chest.position.y = 0.31;
+    chest.material = this.explorerNoteFallbackStoneMat;
+    chest.isPickable = false;
+    chest.parent = root;
+
+    const glyph = CreateIcoSphere(
+      `ark-fb-note-glyph-${note.id}`,
+      { radius: 0.16, subdivisions: 0, flat: true },
+      this.scene,
+    );
+    glyph.position.y = 0.92;
+    glyph.material = this.explorerNoteAuraMat;
+    glyph.isPickable = false;
+    glyph.setEnabled(!note.discovered);
+    glyph.parent = root;
+
+    visual.fallbackMeshes.push(chest, glyph);
+    visual.glyphMeshes.push(glyph);
+    return visual;
+  }
+
+  private syncExplorerNotes(notes: readonly ExplorerNoteSnapshot[], elapsedSeconds: number): void {
+    for (let i = 0; i < notes.length; i += 1) {
+      const note = notes[i];
+      if (!note) continue;
+      let visual = this.explorerNoteVisuals.get(note.id);
+      if (!visual) {
+        visual = this.createExplorerNoteVisual(note);
+        this.explorerNoteVisuals.set(note.id, visual);
+      }
+      if (note.discovered !== visual.lastDiscovered) {
+        visual.lastDiscovered = note.discovered;
+        visual.auraMesh.setEnabled(!note.discovered);
+        for (const g of visual.glyphMeshes) {
+          g.setEnabled(!note.discovered);
+        }
+      }
+      if (!note.discovered) {
+        const pulse = 0.92 + Math.sin(elapsedSeconds * 2.8 + i * 1.4) * 0.12;
+        visual.auraMesh.scaling.set(pulse, 1, pulse);
+      }
+    }
+  }
+
+  private syncArtifactCave(cave: ArtifactCaveSnapshot, elapsedSeconds: number): void {
+    if (cave.artifactReady !== this.lastArtifactCaveReady) {
+      this.lastArtifactCaveReady = cave.artifactReady;
+      this.artifactCaveCrystal.setEnabled(cave.artifactReady);
+    }
+    if (cave.artifactReady) {
+      this.artifactCaveCrystal.position.set(
+        cave.pedestalX,
+        cave.pedestalY + 1.58 + Math.sin(elapsedSeconds * 2.4) * 0.16,
+        cave.pedestalZ,
+      );
+      this.artifactCaveCrystal.rotation.y = elapsedSeconds * 1.6;
+    }
+  }
+
   private syncPlacementGhost(snapshot: ArkSnapshot): void {
     const kind = snapshot.player.placementKind;
     const pos = snapshot.player.placementPos;
@@ -4753,32 +6100,73 @@ export class ArkWorldBuilder {
 
     if (!active) {
       if (this.lastPlacementKind !== null) {
+        this.placementGhosts[this.lastPlacementKind].setEnabled(false);
         this.placementRoot.setEnabled(false);
         this.lastPlacementKind = null;
-        this.lastPlacementValid = null;
+        this.lastPlacementColorMode = null;
+        this.lastPlacementYawInputX = Number.NaN;
+        this.lastPlacementYawInputZ = Number.NaN;
+        this.lastPlacementYawRaw = Number.NaN;
+        this.lastPlacementStructuresRef = null;
       }
       return;
     }
 
-    if (this.lastPlacementKind !== kind) {
+    const kindChanged = this.lastPlacementKind !== kind;
+    if (kindChanged) {
       this.placementRoot.setEnabled(true);
-      this.placementCampfireGhost.setEnabled(kind === "campfire");
-      this.placementHutGhost.setEnabled(kind === "thatch-hut");
-      this.placementStorageBoxGhost.setEnabled(kind === "storage-box");
-      this.placementWoodShelterGhost.setEnabled(kind === "wood-shelter");
+      const prevKind = this.lastPlacementKind;
+      if (prevKind) {
+        this.placementGhosts[prevKind].setEnabled(false);
+      }
+      this.placementGhosts[kind].setEnabled(true);
       this.lastPlacementKind = kind;
     }
 
-    if (this.lastPlacementValid !== snapshot.player.placementValid) {
+    const colorMode: "invalid" | "valid" | "snapped" = !snapshot.player.placementValid
+      ? "invalid"
+      : snapshot.player.placementSnapped
+        ? "snapped"
+        : "valid";
+    if (this.lastPlacementColorMode !== colorMode) {
       this.placementGhostMat.emissiveColor.copyFrom(
-        snapshot.player.placementValid ? COLOR_GHOST_VALID : COLOR_GHOST_INVALID,
+        colorMode === "invalid"
+          ? COLOR_GHOST_INVALID
+          : colorMode === "snapped"
+            ? COLOR_GHOST_SNAPPED
+            : COLOR_GHOST_VALID,
       );
-      this.lastPlacementValid = snapshot.player.placementValid;
+      this.lastPlacementColorMode = colorMode;
     }
 
     this.placementRoot.position.set(pos.x, pos.y, pos.z);
-    this.placementRoot.rotation.y =
-      snapshot.player.yaw + Math.PI + snapshot.player.placementYawOffset;
+    const rawYaw = snapshot.player.yaw + Math.PI + snapshot.player.placementYawOffset;
+    if (isModularStructureKind(kind)) {
+      if (
+        kindChanged ||
+        pos.x !== this.lastPlacementYawInputX ||
+        pos.z !== this.lastPlacementYawInputZ ||
+        rawYaw !== this.lastPlacementYawRaw ||
+        snapshot.structures !== this.lastPlacementStructuresRef
+      ) {
+        this.lastPlacementYawInputX = pos.x;
+        this.lastPlacementYawInputZ = pos.z;
+        this.lastPlacementYawRaw = rawYaw;
+        this.lastPlacementStructuresRef = snapshot.structures;
+        const snap = computeModularSnapPose(
+          kind,
+          pos.x,
+          pos.z,
+          rawYaw,
+          snapshot.structures,
+          sampleTerrainHeight,
+        );
+        this.lastPlacementResolvedYaw = snap.yaw;
+      }
+      this.placementRoot.rotation.y = this.lastPlacementResolvedYaw;
+    } else {
+      this.placementRoot.rotation.y = rawYaw;
+    }
   }
 
   dispose(): void {
@@ -4788,6 +6176,14 @@ export class ArkWorldBuilder {
     this.disposed = true;
 
     this.resetDynamicWorld(-1);
+
+    this.staticShadowCasters.clear();
+    this.shadowCasters.clear();
+    this.activeDynamicShadowCasters.clear();
+    if (this.shadowGenerator) {
+      this.shadowGenerator.dispose();
+      this.shadowGenerator = null;
+    }
 
     this.obeliskInstance?.dispose();
     this.obeliskInstance = null;
@@ -4829,6 +6225,10 @@ export class ArkWorldBuilder {
       this.storageBoxWoodMat,
       this.storageBoxIronMat,
       this.beaconFallbackHullMat,
+      this.stationFallbackStoneMat,
+      this.stationFallbackMetalMat,
+      this.stationFallbackEmberMat,
+      this.explorerNoteFallbackStoneMat,
     ];
     for (const mat of remainingFallbackMats) {
       mat?.dispose();
@@ -4848,6 +6248,10 @@ export class ArkWorldBuilder {
     this.storageBoxWoodMat = null;
     this.storageBoxIronMat = null;
     this.beaconFallbackHullMat = null;
+    this.stationFallbackStoneMat = null;
+    this.stationFallbackMetalMat = null;
+    this.stationFallbackEmberMat = null;
+    this.explorerNoteFallbackStoneMat = null;
 
     this.rainLayerB.dispose();
     for (const smoke of this.campfireSmokes) {
@@ -4890,6 +6294,7 @@ export class ArkWorldBuilder {
     this.campfireLight.dispose();
     this.torchLight.dispose();
 
+    this.underwaterBubblesRoot.dispose();
     this.rainRoot.dispose();
     this.campfireParticlesRoot.dispose();
     this.obeliskRoot.dispose();

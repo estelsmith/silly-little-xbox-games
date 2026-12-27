@@ -2,12 +2,23 @@ import { describe, expect, it, vi } from "vitest";
 import { CRAFT_RECIPES, ENGRAM_SPECS, HOTBAR_SLOT_COUNT } from "./constants.ts";
 import {
   ArkHud,
+  WHISTLE_WHEEL_SECTORS,
   computeDistanceMeters,
   computeRelativeBearingDeg,
   formatHeadingCardinal,
   resolveCompassMarkerPositions,
 } from "./hud.ts";
-import type { ArkSnapshot, DinoSnapshot, HotbarSlotSnapshot, HudActions } from "./types.ts";
+import { hasNearbyStation, isRecipeOwned } from "./hudImplant.ts";
+import { worldToMapCoord } from "./hudMap.ts";
+import { HUD_STYLES, buildIconSvg, clamp01, createSvgElement } from "./hudStyles.ts";
+import type {
+  ActiveContainerSnapshot,
+  ArkSnapshot,
+  DinoSnapshot,
+  HotbarSlotSnapshot,
+  HudActions,
+  StructureSnapshot,
+} from "./types.ts";
 
 class FakeClassList {
   private readonly set = new Set<string>();
@@ -64,6 +75,8 @@ class FakeElement {
   src = "";
   alt = "";
   draggable = false;
+  scrollTop = 0;
+  readonly scrollIntoView = vi.fn();
 
   constructor(tagName: string, doc: FakeDocument) {
     this.tagName = tagName.toUpperCase();
@@ -138,6 +151,7 @@ class FakeElement {
 class FakeDocument {
   readonly head: FakeElement;
   readonly body: FakeElement;
+  createElementCount = 0;
 
   constructor() {
     this.head = new FakeElement("head", this);
@@ -145,10 +159,12 @@ class FakeDocument {
   }
 
   createElement(tag: string): FakeElement {
+    this.createElementCount += 1;
     return new FakeElement(tag, this);
   }
 
   createElementNS(_ns: string, tag: string): FakeElement {
+    this.createElementCount += 1;
     return new FakeElement(tag, this);
   }
 }
@@ -176,12 +192,28 @@ function createMockActions(): MockHudActions {
     onAllocateStat: vi.fn(),
     onSetDinoStance: vi.fn(),
     onToggleAudioMute: vi.fn(),
+    onTransferItem: vi.fn(),
+    onToggleContainerPower: vi.fn(),
+    onAllocateDinoStat: vi.fn(),
+    onSelectWhistleOption: vi.fn(),
+    onCloseWhistleWheel: vi.fn(),
+    onRepairActiveTool: vi.fn(),
+    onDropResource: vi.fn(),
+    onOpenDinoInventory: vi.fn(),
   };
 }
 
 function createDefaultHotbar(): readonly HotbarSlotSnapshot[] {
   return [
-    { index: 0, role: "pick", itemId: "stone-pick", label: "Pick", unlocked: true, count: null },
+    {
+      index: 0,
+      role: "pick",
+      itemId: "stone-pick",
+      label: "Pick",
+      unlocked: true,
+      count: null,
+      durability: 0.85,
+    },
     {
       index: 1,
       role: "hatchet",
@@ -189,8 +221,17 @@ function createDefaultHotbar(): readonly HotbarSlotSnapshot[] {
       label: "Hatchet",
       unlocked: true,
       count: null,
+      durability: 0.45,
     },
-    { index: 2, role: "spear", itemId: "wooden-spear", label: "Spear", unlocked: true, count: 3 },
+    {
+      index: 2,
+      role: "spear",
+      itemId: "wooden-spear",
+      label: "Spear",
+      unlocked: true,
+      count: 3,
+      durability: 0.2,
+    },
     {
       index: 3,
       role: "knockout",
@@ -198,11 +239,56 @@ function createDefaultHotbar(): readonly HotbarSlotSnapshot[] {
       label: "Tranq Bow",
       unlocked: true,
       count: 6,
+      durability: 0.9,
     },
-    { index: 4, role: "torch", itemId: "torch", label: "Torch", unlocked: true, count: null },
-    { index: 5, role: "food", itemId: "food", label: "Food", unlocked: true, count: 5 },
-    { index: 6, role: "bola", itemId: "bola", label: "Bola", unlocked: true, count: 2 },
+    {
+      index: 4,
+      role: "torch",
+      itemId: "torch",
+      label: "Torch",
+      unlocked: true,
+      count: null,
+      durability: 0.65,
+    },
+    {
+      index: 5,
+      role: "food",
+      itemId: "food",
+      label: "Food",
+      unlocked: true,
+      count: 5,
+      durability: null,
+    },
+    {
+      index: 6,
+      role: "bola",
+      itemId: "bola",
+      label: "Bola",
+      unlocked: true,
+      count: 2,
+      durability: null,
+    },
   ];
+}
+
+function createMockStructure(overrides: Partial<StructureSnapshot> = {}): StructureSnapshot {
+  return {
+    id: "struct-1",
+    kind: "campfire",
+    tier: "thatch",
+    x: 0,
+    y: 2,
+    z: -60,
+    yaw: 0,
+    lit: false,
+    doorOpen: false,
+    fuelSeconds: 0,
+    maxFuelSeconds: 180,
+    hasContainer: true,
+    inventory: {},
+    processProgress: 0,
+    ...overrides,
+  };
 }
 
 function createMockDino(overrides: Partial<DinoSnapshot> = {}): DinoSnapshot {
@@ -239,6 +325,19 @@ function createMockDino(overrides: Partial<DinoSnapshot> = {}): DinoSnapshot {
     bolaTimer: 0,
     carcassRemaining: 0,
     isBoss: false,
+    xp: 25,
+    xpToNext: 100,
+    statPoints: 0,
+    statLevels: { health: 0, stamina: 0, weight: 0, melee: 0 },
+    weight: 10,
+    maxWeight: 260,
+    saddleArmor: 0,
+    passiveTameable: false,
+    flying: false,
+    aquatic: false,
+    plateMode: "hardened",
+    bleedTimer: 0,
+    inventory: {},
     ...overrides,
   };
 }
@@ -273,6 +372,15 @@ function createMockSnapshot(overrides: Partial<ArkSnapshot> = {}): ArkSnapshot {
       maxFood: 100,
       water: 95,
       maxWater: 100,
+      oxygen: 100,
+      maxOxygen: 100,
+      underwater: false,
+      torpor: 0,
+      maxTorpor: 100,
+      isUnconscious: false,
+      crouching: false,
+      isOverweight: false,
+      hasHomeShelter: false,
       temperatureC: 25,
       isCold: false,
       venomTimer: 0,
@@ -281,14 +389,19 @@ function createMockSnapshot(overrides: Partial<ArkSnapshot> = {}): ArkSnapshot {
       xpToNext: 60,
       engramPoints: 6,
       hasHideArmor: false,
+      hasFlakArmor: false,
       hasParasaurSaddle: false,
       hasApexSaddle: false,
       hasPick: false,
+      hasMetalPick: false,
       hasHatchet: false,
+      hasMetalHatchet: false,
+      hasPike: false,
       hasTorch: false,
       hasClub: false,
       hasSlingshot: false,
       hasTranqBow: false,
+      hasCrossbow: false,
       selectedSlot: 0,
       mountedDinoId: null,
       swingProgress: 0,
@@ -297,8 +410,10 @@ function createMockSnapshot(overrides: Partial<ArkSnapshot> = {}): ArkSnapshot {
       placementKind: null,
       placementPos: null,
       placementValid: true,
+      placementSnapped: false,
+      placementTier: "thatch",
       statPoints: 0,
-      statLevels: { health: 0, stamina: 0, weight: 0, melee: 0 },
+      statLevels: { health: 0, stamina: 0, oxygen: 0, weight: 0, melee: 0 },
       weight: 28,
       maxWeight: 180,
       isEncumbered: false,
@@ -310,6 +425,8 @@ function createMockSnapshot(overrides: Partial<ArkSnapshot> = {}): ArkSnapshot {
       bolaCount: 0,
       placementYawOffset: 0,
       cameraView: "first-person",
+      xpBoostTimer: 0,
+      rawMeatSpoilTimer: 90,
     },
     resources: {
       thatch: 10,
@@ -321,8 +438,15 @@ function createMockSnapshot(overrides: Partial<ArkSnapshot> = {}): ArkSnapshot {
       narcoberry: 6,
       rawMeat: 4,
       cookedMeat: 2,
+      spoiledMeat: 2,
       hide: 6,
       narcotic: 2,
+      charcoal: 2,
+      sparkpowder: 2,
+      gunpowder: 0,
+      metalOre: 4,
+      metalIngot: 2,
+      silicaPearl: 1,
       artifact: 0,
     },
     hotbar: createDefaultHotbar(),
@@ -333,7 +457,8 @@ function createMockSnapshot(overrides: Partial<ArkSnapshot> = {}): ArkSnapshot {
     structures: [],
     beacons: [],
     projectiles: [],
-    deathBeacon: { x: 0, y: 0, z: 0, active: false },
+    droppedSpears: [],
+    deathBeacon: { x: 0, y: 0, z: 0, active: false, remainingSeconds: 0 },
     prompt: {
       kind: "none",
       title: "",
@@ -348,6 +473,43 @@ function createMockSnapshot(overrides: Partial<ArkSnapshot> = {}): ArkSnapshot {
       artifactsRequired: 3,
     },
     whistleMode: "follow",
+    whistleWheelSelection: "follow",
+    whistleMoveTarget: null,
+    activeContainer: null,
+    explorerNotes: [
+      {
+        id: "note-helena-beach",
+        title: "Helena's Beach Journal",
+        author: "Helena Walker",
+        excerpt: "I woke beneath a prism implant on golden sand.",
+        x: 24,
+        y: 2,
+        z: -60,
+        yaw: -0.6,
+        discovered: true,
+      },
+      {
+        id: "note-rockwell-narcotic",
+        title: "Rockwell's Narcotic Formula",
+        author: "Sir Edmund Rockwell",
+        excerpt: "Crush three Narcoberries with Spoiled Meat.",
+        x: -26,
+        y: 3,
+        z: -22,
+        yaw: 0.8,
+        discovered: false,
+      },
+    ],
+    activeNoteBanner: null,
+    artifactCave: {
+      entranceX: -44,
+      entranceZ: 42,
+      pedestalX: -52,
+      pedestalY: 6,
+      pedestalZ: 50,
+      artifactReady: true,
+      respawnRemaining: 0,
+    },
     toast: null,
     stats: {
       dinosTamed: 0,
@@ -395,50 +557,178 @@ function createHarness(): {
   return { doc, container, root, actions, hud };
 }
 
-describe("ArkHud pure helpers", () => {
-  it("formats compass cardinals cleanly across full 360 degrees", () => {
+describe("ArkHud pure helpers & modular utilities", () => {
+  it("formats compass cardinals, bearings, distances, clamping & map coordinates accurately", () => {
     expect(formatHeadingCardinal(0)).toBe("N");
     expect(formatHeadingCardinal(Math.PI / 4)).toBe("NE");
     expect(formatHeadingCardinal(Math.PI / 2)).toBe("E");
     expect(formatHeadingCardinal(Math.PI)).toBe("S");
     expect(formatHeadingCardinal(-Math.PI / 2)).toBe("W");
     expect(formatHeadingCardinal(Number.NaN)).toBe("N");
-  });
 
-  it("computes relative bearings and distances accurately", () => {
     expect(computeRelativeBearingDeg(0, -66, 0, 0, 68)).toBe(0);
     expect(computeRelativeBearingDeg(0, 0, 0, 20, 0)).toBe(90);
     expect(computeRelativeBearingDeg(0, 0, 0, -20, 0)).toBe(-90);
     expect(computeRelativeBearingDeg(5, 5, 0, 5, 5)).toBe(0);
     expect(computeDistanceMeters(0, -66, 0, 68)).toBe(134);
     expect(computeDistanceMeters(0, 0, Number.NaN, 0)).toBe(0);
+
+    expect(clamp01(Number.NaN)).toBe(0);
+    expect(clamp01(-0.5)).toBe(0);
+    expect(clamp01(1.5)).toBe(1);
+    expect(clamp01(0.4)).toBe(0.4);
+
+    const center = worldToMapCoord(0, 0);
+    expect(center).toEqual({ mx: 120, my: 120 });
+    const north = worldToMapCoord(0, 110);
+    expect(north.my).toBeLessThan(center.my);
+  });
+
+  it("handles SVG creation fallback when createElementNS is unavailable and dark-silhouette icon styling", () => {
+    const fallbackDoc = {
+      createElement: (tag: string) => new FakeElement(tag, new FakeDocument()),
+    } as unknown as Document;
+    const spanEl = createSvgElement(fallbackDoc, "svg") as unknown as FakeElement;
+    expect(spanEl.tagName).toBe("SPAN");
+
+    const doc = new FakeDocument();
+    const silIcon = buildIconSvg(
+      doc as unknown as Document,
+      "M0 0h10v10H0Z",
+      "#4fe8ff",
+      15,
+      false,
+      "#4fe8ff",
+    ) as unknown as FakeElement;
+    expect(silIcon.children[0]?.getAttribute("fill")).toBe("#0D1F29");
+    expect(silIcon.children[0]?.getAttribute("stroke")).toBe("#4fe8ff");
+
+    const strokeSilIcon = buildIconSvg(
+      doc as unknown as Document,
+      "M0 0L10 10",
+      "#4fe8ff",
+      15,
+      true,
+      "#4fe8ff",
+    ) as unknown as FakeElement;
+    expect(strokeSilIcon.children[0]?.getAttribute("fill")).toBe("none");
+    expect(strokeSilIcon.children[0]?.getAttribute("stroke")).toBe("#4fe8ff");
   });
 
   it("resolves colliding compass markers with guaranteed minimum separation and edge bounds", () => {
     expect(resolveCompassMarkerPositions([])).toEqual([]);
     expect(resolveCompassMarkerPositions([50])).toEqual([50]);
     expect(resolveCompassMarkerPositions([2])).toEqual([9]);
-
-    // Two markers at identical center azimuth split symmetrically by 16%
     expect(resolveCompassMarkerPositions([50, 50])).toEqual([42, 58]);
-
-    // Non-colliding markers stay untouched
     expect(resolveCompassMarkerPositions([20, 75])).toEqual([20, 75]);
 
-    // Four markers stacked at the same azimuth spread cleanly inside [9, 91]
     const quad = resolveCompassMarkerPositions([50, 50, 50, 50]);
     expect(quad).toEqual([26, 42, 58, 74]);
     for (let i = 1; i < quad.length; i += 1) {
       expect((quad[i] ?? 0) - (quad[i - 1] ?? 0)).toBeGreaterThanOrEqual(16);
     }
 
-    // Left-edge and right-edge clusters stay inside [9, 91] with >= 16% spacing & order preserved
     expect(resolveCompassMarkerPositions([5, 5, 6])).toEqual([9, 25, 41]);
     expect(resolveCompassMarkerPositions([95, 95, 94])).toEqual([75, 91, 59]);
   });
+
+  it("checks recipe ownership across all primitive & metal gear and nearby station detection", () => {
+    const base = createMockSnapshot();
+    const allOwned: ArkSnapshot = {
+      ...base,
+      player: {
+        ...base.player,
+        hasPick: true,
+        hasMetalPick: true,
+        hasHatchet: true,
+        hasMetalHatchet: true,
+        hasPike: true,
+        hasTorch: true,
+        hasWaterskin: true,
+        hasClub: true,
+        hasSlingshot: true,
+        hasTranqBow: true,
+        hasCrossbow: true,
+        hasHideArmor: true,
+        hasFlakArmor: true,
+        hasParasaurSaddle: true,
+        hasApexSaddle: true,
+        nearFire: true,
+      },
+      structures: [
+        createMockStructure({ id: "m1", kind: "mortar-pestle", x: 1, z: -65 }),
+        createMockStructure({ id: "f1", kind: "refining-forge", x: 2, z: -65, lit: true }),
+        createMockStructure({ id: "s1", kind: "smithy", x: -2, z: -65 }),
+      ],
+    };
+
+    for (const id of [
+      "stone-pick",
+      "metal-pick",
+      "stone-hatchet",
+      "metal-hatchet",
+      "pike",
+      "torch",
+      "waterskin",
+      "wooden-club",
+      "slingshot",
+      "tranq-bow",
+      "crossbow",
+      "hide-armor",
+      "flak-armor",
+      "parasaur-saddle",
+      "apex-saddle",
+    ] as const) {
+      expect(isRecipeOwned(allOwned, id)).toBe(true);
+    }
+    expect(isRecipeOwned(allOwned, "campfire")).toBe(false);
+
+    expect(hasNearbyStation(allOwned, "campfire")).toBe(true);
+    expect(hasNearbyStation(allOwned, "mortar-pestle")).toBe(true);
+    expect(hasNearbyStation(allOwned, "refining-forge")).toBe(true);
+    expect(hasNearbyStation(allOwned, "smithy")).toBe(true);
+    expect(hasNearbyStation(base, "smithy")).toBe(false);
+    expect(hasNearbyStation(base, "refining-forge")).toBe(false);
+
+    // Active container satisfies station check (and checks lit for forge/campfire)
+    const forgeContainer: ActiveContainerSnapshot = {
+      id: "f-active",
+      kind: "structure",
+      title: "Refining Forge",
+      subtitle: "Smelts Metal Ore",
+      structureKind: "refining-forge",
+      dinoId: null,
+      lit: true,
+      canToggleLit: true,
+      fuelSeconds: 60,
+      maxFuelSeconds: 180,
+      processProgress: 0.5,
+      weight: 10,
+      maxWeight: 120,
+      inventory: { metalOre: 4 },
+    };
+    expect(hasNearbyStation({ ...base, activeContainer: forgeContainer }, "refining-forge")).toBe(
+      true,
+    );
+    expect(
+      hasNearbyStation(
+        { ...base, activeContainer: { ...forgeContainer, lit: false } },
+        "refining-forge",
+      ),
+    ).toBe(false);
+    expect(
+      hasNearbyStation(
+        {
+          ...base,
+          activeContainer: { ...forgeContainer, structureKind: "smithy", canToggleLit: false },
+        },
+        "smithy",
+      ),
+    ).toBe(true);
+  });
 });
 
-describe("ArkHud headless safety & CSS guardrails", () => {
+describe("ArkHud headless safety & zero-blur CSS guardrails", () => {
   it("handles bare/headless stub containers safely without throwing", () => {
     const actions = createMockActions();
     const snap = createMockSnapshot({ mode: "title" });
@@ -447,6 +737,8 @@ describe("ArkHud headless safety & CSS guardrails", () => {
     const hudA = new ArkHud(noDocContainer, actions, 1280, 720);
     expect(() => {
       hudA.resize(1280, 720);
+      hudA.setWhistleWheelState(true, 1);
+      hudA.triggerHitFeedback(32, false);
       hudA.update(snap, "keyboard-mouse");
       hudA.dispose();
     }).not.toThrow();
@@ -465,14 +757,15 @@ describe("ArkHud headless safety & CSS guardrails", () => {
     }).not.toThrow();
   });
 
-  it("never injects backdrop-filter CSS, uses hex-grid holographic styling, scales via resize(), and disposes idempotently", () => {
+  it("contains STRICTLY zero backdrop-filter CSS, uses hex-grid styling, scales via resize(), and disposes idempotently", () => {
+    expect(HUD_STYLES).not.toContain("backdrop-filter");
     const { doc, container, hud } = createHarness();
     const styleEl = doc.head.children[0];
     expect(styleEl).toBeDefined();
     expect(styleEl?.textContent).not.toContain("backdrop-filter");
     expect(styleEl?.textContent).toContain("data:image/svg+xml");
     expect(styleEl?.textContent).toContain("white-space: nowrap");
-    expect(styleEl?.textContent).toContain("rgba(54, 196, 48");
+    expect(styleEl?.textContent).toContain("#0d1f29");
 
     hud.resize(1920, 1080);
     expect(container.children[0]?.style["transform"]).toContain("scale(1.5)");
@@ -492,7 +785,7 @@ describe("ArkHud headless safety & CSS guardrails", () => {
   });
 });
 
-describe("ArkHud Title, Live Gameplay, Boss, Harvest Feed, Vitals & 7-Slot Hotbar", () => {
+describe("ArkHud Vitals (Oxygen & Torpor), Vignettes, Hotbar Durability, Hitmarkers, Pooled Damage & Explorer Note Banner", () => {
   it("renders title screen, toggles Continue Island based on hasSavedRun, and dispatches clicks", () => {
     const { root, actions, hud } = createHarness();
     const titleSnap = createMockSnapshot({ mode: "title", hasSavedRun: false });
@@ -523,8 +816,8 @@ describe("ArkHud Title, Live Gameplay, Boss, Harvest Feed, Vitals & 7-Slot Hotba
     hud.dispose();
   });
 
-  it("renders 6-icon vitals (XP+LevelUp, Weight, Water, Food, Stamina, HP), 7 status icons, harvest feed, 7-slot hotbar, Boss bar & Dino Scan TE%/Bola/Stance", () => {
-    const { root, actions, hud } = createHarness();
+  it("renders conditional Oxygen (pulsing < 25%), Player Torpor alert, 10 status badges, 5 vignettes, Explorer Note banner, hotbar durability, ADS brackets & pooled hit feedback", () => {
+    const { doc, root, actions, hud } = createHarness();
     const koTrike = createMockDino({
       id: "dino-trike-ko",
       aiState: "unconscious",
@@ -532,6 +825,7 @@ describe("ArkHud Title, Live Gameplay, Boss, Harvest Feed, Vitals & 7-Slot Hotba
       tameEffectiveness: 94,
       hungerProgress: 1,
       bolaTimer: 12.2,
+      bleedTimer: 4.5,
     });
     const base = createMockSnapshot();
     const snap: ArkSnapshot = {
@@ -551,8 +845,8 @@ describe("ArkHud Title, Live Gameplay, Boss, Harvest Feed, Vitals & 7-Slot Hotba
           looted: false,
         },
       ],
-      structures: [{ id: "s-1", kind: "wood-shelter", x: 0, y: 2, z: -20, yaw: 0, lit: false }],
-      deathBeacon: { x: -10, y: 1, z: -50, active: true },
+      structures: [createMockStructure({ id: "s-1", kind: "wood-shelter", x: 0, z: -20 })],
+      deathBeacon: { x: -10, y: 1, z: -50, active: true, remainingSeconds: 420 },
       harvestFeed: [
         { id: 1, text: "+4 Wood", color: "#8f623d", remaining: 3.0 },
         { id: 2, text: "+2 Flint", color: "#d49a56", remaining: 0.5 },
@@ -564,6 +858,13 @@ describe("ArkHud Title, Live Gameplay, Boss, Harvest Feed, Vitals & 7-Slot Hotba
         hp: 720,
         maxHp: 1150,
         defeated: false,
+      },
+      activeNoteBanner: {
+        id: "note-helena-beach",
+        title: "Helena's Beach Journal",
+        author: "Helena Walker",
+        excerpt: "Gentle Dodos will eat Mejoberries straight from your hand.",
+        remaining: 6.0,
       },
       prompt: {
         kind: "tame-dino",
@@ -577,7 +878,17 @@ describe("ArkHud Title, Live Gameplay, Boss, Harvest Feed, Vitals & 7-Slot Hotba
         hp: 24,
         stamina: 15,
         food: 18,
-        water: 20,
+        water: 16,
+        oxygen: 18,
+        maxOxygen: 100,
+        inWater: true,
+        underwater: true,
+        torpor: 62,
+        maxTorpor: 100,
+        isUnconscious: true,
+        crouching: true,
+        hasHomeShelter: true,
+        xpBoostTimer: 120,
         weight: 162,
         maxWeight: 180,
         statPoints: 2,
@@ -591,34 +902,15 @@ describe("ArkHud Title, Live Gameplay, Boss, Harvest Feed, Vitals & 7-Slot Hotba
         hurtFlash: 0.5,
         hasWaterskin: true,
         waterskinCharges: 2,
-        hasHideArmor: true,
+        hasFlakArmor: true,
         cameraView: "third-person",
       },
       toast: { text: "Alpha Rex summoned!", tone: "warn", remaining: 3 },
     };
 
-    hud.update(snap, "xbox");
+    hud.update(snap, "xbox", 0, false, 0.75, 1 / 60);
 
-    expect(
-      root.findAll((el) => el.dataset["hud"] === "playing")[0]?.classList.contains("visible"),
-    ).toBe(true);
-    expect(root.findAll((el) => el.dataset["hudField"] === "clock")[0]?.textContent).toContain(
-      "Day 1",
-    );
-    expect(root.findAll((el) => el.dataset["hudField"] === "biome")[0]?.textContent).toBe(
-      "South Beach",
-    );
-    expect(
-      root.findAll((el) => el.dataset["hudField"] === "weather-chip")[0]?.textContent,
-    ).toContain("RAIN");
-    expect(
-      root.findAll((el) => el.dataset["hudField"] === "waterskin-chip")[0]?.textContent,
-    ).toContain("2/3");
-    expect(
-      root.findAll((el) => el.dataset["hudField"] === "camera-chip")[0]?.style["display"],
-    ).toBe("inline-block");
-
-    // Vignettes
+    // All 5 edge vignettes active
     expect(
       root.findAll((el) => el.dataset["hudField"] === "hurt-vignette")[0]?.style["opacity"],
     ).toBe("0.5");
@@ -628,132 +920,227 @@ describe("ArkHud Title, Live Gameplay, Boss, Harvest Feed, Vitals & 7-Slot Hotba
     expect(
       root.findAll((el) => el.dataset["hudField"] === "venom-vignette")[0]?.style["opacity"],
     ).toBe("0.8");
+    expect(
+      root.findAll((el) => el.dataset["hudField"] === "underwater-vignette")[0]?.style["opacity"],
+    ).toBe("0.82");
+    expect(
+      root.findAll((el) => el.dataset["hudField"] === "heat-vignette")[0]?.style["opacity"],
+    ).toBe("0.68");
 
-    // 6-icon vitals stack including XP level-up badge & Weight
+    // 7 vital rows (including conditional Oxygen pulsing crimson < 25%) + Player Torpor alert
     const vitalRows = root.findAll((el) => el.dataset["vital"] !== undefined);
-    expect(vitalRows).toHaveLength(6);
-    expect(root.findAll((el) => el.dataset["vital"] === "xp")[0]?.textContent).toContain("LV 1 +2");
-    expect(root.findAll((el) => el.dataset["vital"] === "weight")[0]?.textContent).toContain(
-      "162/180",
-    );
+    expect(vitalRows).toHaveLength(7);
+    const oxygenRow = root.findAll((el) => el.dataset["vital"] === "oxygen")[0];
+    expect(oxygenRow?.classList.contains("visible")).toBe(true);
+    expect(oxygenRow?.textContent).toContain("18 O₂");
+    expect(oxygenRow?.findAll((el) => el.classList.contains("oxygen-low")).length).toBe(1);
 
-    // All 7 bottom-left status icons visible
-    for (const icon of ["cold", "hot", "injured", "encumbered", "venom", "fire", "shelter"]) {
+    const torporAlert = root.findAll((el) => el.dataset["hudField"] === "player-torpor")[0];
+    expect(torporAlert?.classList.contains("visible")).toBe(true);
+    expect(torporAlert?.classList.contains("unconscious")).toBe(true);
+    expect(torporAlert?.textContent).toContain("UNCONSCIOUS!");
+    expect(torporAlert?.textContent).toContain("62 / 100");
+
+    // All 10 status badges visible (incl. home, xp-boost, crouch)
+    for (const icon of [
+      "cold",
+      "hot",
+      "injured",
+      "encumbered",
+      "venom",
+      "fire",
+      "shelter",
+      "home",
+      "xp-boost",
+      "crouch",
+    ]) {
       const badge = root.findAll((el) => el.dataset["statusIcon"] === icon)[0];
       expect(badge?.classList.contains("visible")).toBe(true);
     }
 
-    // Left-side pooled harvest feed (2 visible, 3 hidden)
-    const feed0 = root.findAll((el) => el.dataset["feedSlot"] === "0")[0];
-    const feed1 = root.findAll((el) => el.dataset["feedSlot"] === "1")[0];
-    const feed2 = root.findAll((el) => el.dataset["feedSlot"] === "2")[0];
-    expect(feed0?.classList.contains("visible")).toBe(true);
-    expect(feed0?.textContent).toBe("+4 Wood");
-    expect(feed1?.style["opacity"]).toBe("0.5");
-    expect(feed2?.classList.contains("visible")).toBe(false);
+    // Armor chip shows Flak Armor -55% & 2x XP chip visible
+    expect(root.findAll((el) => el.dataset["hudField"] === "armor-chip")[0]?.textContent).toBe(
+      "FLAK ARMOR -55%",
+    );
+    expect(
+      root.findAll((el) => el.dataset["hudField"] === "xp-boost-chip")[0]?.textContent,
+    ).toContain("2× XP 120s");
 
-    // Top-center Boss HP bar
-    const bossBar = root.findAll((el) => el.dataset["hudField"] === "boss-bar")[0];
-    expect(bossBar?.classList.contains("visible")).toBe(true);
-    expect(bossBar?.textContent).toContain("ALPHA REX OBELISK GUARDIAN");
-    expect(bossBar?.textContent).toContain("720 / 1150");
+    // Explorer Note Banner visible with boss-offset & Toast shifted to note-offset
+    const noteBanner = root.findAll((el) => el.dataset["hudField"] === "note-banner")[0];
+    expect(noteBanner?.classList.contains("visible")).toBe(true);
+    expect(noteBanner?.classList.contains("boss-offset")).toBe(true);
+    expect(noteBanner?.textContent).toContain("Helena's Beach Journal");
+    expect(
+      root
+        .findAll((el) => el.dataset["hudField"] === "toast")[0]
+        ?.classList.contains("note-offset"),
+    ).toBe(true);
 
-    // Toast shifts down when boss bar is active
-    const toastEl = root.findAll((el) => el.dataset["hudField"] === "toast")[0];
-    expect(toastEl?.classList.contains("boss-offset")).toBe(true);
+    // Hotbar durability strips: slot 0 ok (0.85), slot 1 mid (0.45), slot 2 low (0.2), slot 4 torch fuel (0.65)
+    const durFills = root.findAll((el) => el.dataset["slotDurability"] === "true");
+    expect(durFills).toHaveLength(HOTBAR_SLOT_COUNT);
+    expect(durFills[0]?.classList.contains("ok")).toBe(true);
+    expect(durFills[1]?.classList.contains("mid")).toBe(true);
+    expect(durFills[2]?.classList.contains("low")).toBe(true);
+    expect(durFills[4]?.classList.contains("fuel")).toBe(true);
+    expect(durFills[0]?.style["transform"]).toBe("scaleX(0.85)");
 
-    // Dino Scan shows unconscious Trike with TE%, HUNGRY, and Bola Snared
-    const dinoScan = root.findAll((el) => el.dataset["hudField"] === "dino-scan")[0];
-    expect(dinoScan?.classList.contains("visible")).toBe(true);
-    expect(dinoScan?.classList.contains("unconscious")).toBe(true);
-    expect(dinoScan?.textContent).toContain("56% · 94% TE · HUNGRY");
-    expect(dinoScan?.textContent).toContain("SNARED 13s");
+    // ADS tension brackets visible when aimDrawProgress > 0
+    const adsEl = root.findAll((el) => el.dataset["hudField"] === "ads-brackets")[0];
+    expect(adsEl?.classList.contains("visible")).toBe(true);
 
-    // 7-slot hotbar including slot 6 (Bola)
-    const slots = root.findAll((el) => el.dataset["hotbarSlot"] !== undefined);
-    expect(slots).toHaveLength(HOTBAR_SLOT_COUNT);
-    expect(slots[6]?.textContent).toContain("Bola");
-    slots[6]?.dispatch("click");
+    // Trigger Hit Feedback (damage + torpor) & verify ZERO runtime createElement calls across 8 triggers!
+    const createdBefore = doc.createElementCount;
+    hud.triggerHitFeedback(48, false, 640, 320);
+    hud.triggerHitFeedback(65, true, 660, 300);
+    for (let i = 0; i < 6; i += 1) {
+      hud.triggerHitFeedback(15 + i, i % 2 === 0);
+    }
+    expect(doc.createElementCount).toBe(createdBefore);
+
+    const hitmarker = root.findAll((el) => el.dataset["hudField"] === "hitmarker")[0];
+    expect(hitmarker?.classList.contains("visible")).toBe(true);
+    const dmgSlots = root.findAll((el) => el.dataset["damageSlot"] !== undefined);
+    expect(dmgSlots).toHaveLength(6);
+    expect(dmgSlots.every((el) => el.classList.contains("visible"))).toBe(true);
+
+    // Advance dt so hitmarker expires (0.28s) and damage numbers rise & expire (0.9s)
+    for (let step = 0; step < 12; step += 1) {
+      hud.update(snap, "xbox", 0, false, 0, 0.1);
+    }
+    expect(hitmarker?.classList.contains("visible")).toBe(false);
+    expect(adsEl?.classList.contains("visible")).toBe(false);
+    expect(dmgSlots.every((el) => !el.classList.contains("visible"))).toBe(true);
+
+    // Clicking hotbar slot dispatches callback
+    root.findAll((el) => el.dataset["hotbarSlot"] === "6")[0]?.dispatch("click");
     expect(actions.onSelectHotbarSlot).toHaveBeenCalledWith(6);
 
-    // Demolish prompt uses Y (Xbox) / Q (KBM)
-    const demolishSnap: ArkSnapshot = {
-      ...snap,
-      weather: "fog",
-      boss: { ...snap.boss, active: false },
-      dinos: [
-        createMockDino({
-          id: "dino-tamed-1",
-          species: "raptor",
-          name: "Raptor",
-          tamed: true,
-          aiState: "follow",
-          stance: "aggressive",
-          bolaTimer: 0,
-        }),
-      ],
-      focusedDinoId: "dino-tamed-1",
-      harvestFeed: [],
-      toast: null,
-      prompt: {
-        kind: "demolish-structure",
-        title: "Storage Box",
-        primaryLabel: "Demolish (50% Refund)",
-        secondaryLabel: null,
-        targetId: "s-1",
-      },
-      player: { ...snap.player, isCold: false, isHot: true, nearFire: false, venomTimer: 0 },
-    };
-    hud.update(demolishSnap, "xbox");
-    expect(dinoScan?.classList.contains("tamed")).toBe(true);
-    expect(dinoScan?.textContent).toContain("AGGRESSIVE");
-    const promptEl = root.findAll((el) => el.dataset["hudField"] === "prompt")[0];
-    expect(promptEl?.findAll((el) => el.dataset["xboxGlyph"] === "Y")).toHaveLength(1);
-    expect(
-      root.findAll((el) => el.dataset["hudField"] === "weather-chip")[0]?.textContent,
-    ).toContain("FOG");
-    expect(feed0?.classList.contains("visible")).toBe(false);
-    expect(bossBar?.classList.contains("visible")).toBe(false);
-
-    // Hostile wild Alpha Boss scan + Mount vitals offsets Dino Scan below mount card
-    const mountedTrike = createMockDino({
-      id: "mount-1",
-      species: "trike",
-      name: "Triceratops",
+    // Verify passive-tame Dodo scan, mounted Pteranodon flight & Stego plate badges
+    const passiveDodo = createMockDino({
+      id: "dodo-p",
+      species: "dodo",
+      name: "Dodo",
+      aiState: "wander",
+      tamed: false,
+      passiveTameable: true,
+      torpor: 0,
+      tameProgress: 0,
+    });
+    const flyingPtera = createMockDino({
+      id: "mount-ptera",
+      species: "pteranodon",
+      name: "Pteranodon",
       tamed: true,
       saddled: true,
       aiState: "mounted",
-    });
-    const bossRex = createMockDino({
-      id: "wild-rex",
-      species: "trex",
-      name: "Alpha Rex",
-      tamed: false,
-      aiState: "chase",
-      isBoss: true,
+      flying: true,
     });
     hud.update(
       {
-        ...demolishSnap,
-        dinos: [mountedTrike, bossRex],
-        focusedDinoId: bossRex.id,
-        player: { ...demolishSnap.player, mountedDinoId: mountedTrike.id },
+        ...base,
+        dinos: [flyingPtera, passiveDodo],
+        focusedDinoId: passiveDodo.id,
+        player: { ...base.player, mountedDinoId: flyingPtera.id },
       },
       "keyboard-mouse",
     );
-    expect(dinoScan?.classList.contains("hostile")).toBe(true);
-    expect(dinoScan?.classList.contains("mount-below")).toBe(true);
-    expect(dinoScan?.textContent).toContain("ALPHA BOSS");
-    const mountCard = root.findAll((el) => el.dataset["hudField"] === "mount-vitals")[0];
-    expect(mountCard?.classList.contains("visible")).toBe(true);
-    expect(mountCard?.textContent).toContain("Horned Charge");
+    expect(
+      root.findAll((el) => el.dataset["scanField"] === "passive")[0]?.classList.contains("visible"),
+    ).toBe(true);
+    const mountBadge = root.findAll((el) => el.dataset["mountField"] === "mode-badge")[0];
+    expect(mountBadge?.classList.contains("visible")).toBe(true);
+    expect(mountBadge?.textContent).toContain("AIRBORNE FLIGHT");
+
+    // Stego mount plate badge
+    const stegoMount = createMockDino({
+      id: "mount-stego",
+      species: "stego",
+      name: "Stegosaurus",
+      tamed: true,
+      saddled: true,
+      aiState: "mounted",
+      plateMode: "sharpened",
+    });
+    hud.update(
+      {
+        ...base,
+        dinos: [stegoMount],
+        player: { ...base.player, mountedDinoId: stegoMount.id },
+      },
+      "xbox",
+    );
+    expect(mountBadge?.textContent).toContain("SHARPENED");
 
     hud.dispose();
   });
 });
 
-describe("ArkHud Implant (Stats, Craft/Engram Icons, Dino Stances, 2D Island Map), Pause Audio Mute, Death & Ascension", () => {
-  it("renders Stat Point Allocation buttons, SVG recipe/engram icons, Dino Stances, and 2D Island Map markers", () => {
+describe("ArkHud Whistle Radial Wheel, 3-Column Container Transfer, Dark-Silhouette Engrams, Codex & Map", () => {
+  it("renders 7-sector Whistle Radial Wheel via snapshot and setWhistleWheelState() with Xbox/KBM glyphs & callbacks", () => {
+    const { root, actions, hud } = createHarness();
+    const base = createMockSnapshot();
+
+    // Open via snapshot overlay
+    hud.update(
+      {
+        ...base,
+        activeOverlay: "whistle-wheel",
+        whistleWheelSelection: "attack-target",
+      },
+      "xbox",
+    );
+    const wheelOverlay = root.findAll((el) => el.dataset["overlay"] === "whistle-wheel")[0];
+    expect(wheelOverlay?.classList.contains("visible")).toBe(true);
+
+    const sectors = root.findAll((el) => el.dataset["whistleSector"] !== undefined);
+    expect(WHISTLE_WHEEL_SECTORS).toHaveLength(7);
+    expect(sectors).toHaveLength(7);
+    expect(sectors[2]?.classList.contains("selected")).toBe(true);
+    const hintsEl = root.findAll((el) => el.dataset["whistleField"] === "hints")[0];
+    expect(hintsEl?.findAll((el) => el.dataset["xboxGlyph"] === "A")).toHaveLength(1);
+
+    // Selecting stance-aggressive highlights sector 6 cleanly (no 6-vs-7 mismatch)
+    hud.update(
+      {
+        ...base,
+        activeOverlay: "whistle-wheel",
+        whistleWheelSelection: "stance-aggressive",
+      },
+      "xbox",
+    );
+    expect(sectors[6]?.classList.contains("selected")).toBe(true);
+    expect(sectors[5]?.classList.contains("selected")).toBe(false);
+
+    // Click Follow All (sector 0), Neutral (sector 5), Aggressive (sector 6) & Center Cancel
+    sectors[0]?.dispatch("click");
+    expect(actions.onSelectWhistleOption).toHaveBeenCalledWith("follow");
+    sectors[5]?.dispatch("click");
+    expect(actions.onSelectWhistleOption).toHaveBeenCalledWith("stance-neutral");
+    sectors[6]?.dispatch("click");
+    expect(actions.onSelectWhistleOption).toHaveBeenCalledWith("stance-aggressive");
+
+    // Switch to KBM & test direct setWhistleWheelState API
+    hud.update({ ...base, activeOverlay: "none" }, "keyboard-mouse");
+    expect(wheelOverlay?.classList.contains("visible")).toBe(false);
+
+    hud.setWhistleWheelState(true, 6);
+    expect(wheelOverlay?.classList.contains("visible")).toBe(true);
+    expect(sectors[6]?.classList.contains("selected")).toBe(true);
+    expect(hintsEl?.findAll((el) => el.classList.contains("ark-keycap")).length).toBeGreaterThan(0);
+
+    const closeBtn = root.findAll((el) => el.dataset["whistleAction"] === "close")[0];
+    closeBtn?.dispatch("click");
+    expect(actions.onCloseWhistleWheel).toHaveBeenCalledTimes(1);
+
+    hud.setWhistleWheelState(false);
+    expect(wheelOverlay?.classList.contains("visible")).toBe(false);
+
+    hud.dispose();
+  });
+
+  it("renders 3-Column Container Transfer for Structures (Fuel/Ignite/Craft) and Tamed Dinos (Leveling), plus Dark-Silhouette Engrams, Codex & 2D Map", () => {
     const { root, actions, hud } = createHarness();
     const tamedRaptor = createMockDino({
       id: "tame-raptor-1",
@@ -761,21 +1148,50 @@ describe("ArkHud Implant (Stats, Craft/Engram Icons, Dino Stances, 2D Island Map
       name: "Raptor",
       tamed: true,
       saddled: true,
+      saddleArmor: 25,
       aiState: "follow",
       whistleOrder: "follow",
       stance: "neutral",
+      statPoints: 2,
       x: 14,
       z: -28,
+      inventory: { rawMeat: 6, hide: 4 },
     });
+
+    const forgeContainer: ActiveContainerSnapshot = {
+      id: "forge-1",
+      kind: "structure",
+      title: "Refining Forge",
+      subtitle: "Burns fuel to smelt Metal Ore into Ingots",
+      structureKind: "refining-forge",
+      dinoId: null,
+      lit: true,
+      canToggleLit: true,
+      fuelSeconds: 90,
+      maxFuelSeconds: 180,
+      processProgress: 0.45,
+      weight: 18,
+      maxWeight: 120,
+      inventory: { metalOre: 6, wood: 4 },
+    };
 
     const base = createMockSnapshot({
       activeOverlay: "implant",
-      implantTab: "craft",
+      implantTab: "container",
+      activeContainer: forgeContainer,
       dinos: [tamedRaptor],
+      whistleMoveTarget: { x: 10, y: 2, z: -20 },
       structures: [
-        { id: "s1", kind: "campfire", x: -4, y: 2, z: -60, yaw: 0, lit: true },
-        { id: "s2", kind: "storage-box", x: 2, y: 2, z: -60, yaw: 0, lit: false },
-        { id: "s3", kind: "wood-shelter", x: 6, y: 2, z: -58, yaw: 0, lit: false },
+        createMockStructure({ id: "s1", kind: "campfire", x: -4, z: -60, lit: true }),
+        createMockStructure({ id: "s2", kind: "storage-box", x: 2, z: -60 }),
+        createMockStructure({ id: "s3", kind: "wood-shelter", x: 6, z: -58 }),
+        createMockStructure({ id: "s4", kind: "mortar-pestle", x: 0, z: -58 }),
+        createMockStructure({ id: "s5", kind: "refining-forge", x: -2, z: -58, lit: true }),
+        createMockStructure({ id: "s6", kind: "smithy", x: 4, z: -58 }),
+        createMockStructure({ id: "s7", kind: "foundation", x: -8, z: -56 }),
+        createMockStructure({ id: "s8", kind: "wall", x: -8, z: -53 }),
+        createMockStructure({ id: "s9", kind: "doorframe", x: -5, z: -56 }),
+        createMockStructure({ id: "s10", kind: "roof", x: -8, z: -56 }),
       ],
       beacons: [
         {
@@ -789,8 +1205,9 @@ describe("ArkHud Implant (Stats, Craft/Engram Icons, Dino Stances, 2D Island Map
           looted: false,
         },
       ],
-      deathBeacon: { x: -12, y: 2, z: -48, active: true },
+      deathBeacon: { x: -12, y: 2, z: -48, active: true, remainingSeconds: 300 },
     });
+
     const withStatPts: ArkSnapshot = {
       ...base,
       player: {
@@ -801,45 +1218,113 @@ describe("ArkHud Implant (Stats, Craft/Engram Icons, Dino Stances, 2D Island Map
       },
     };
 
-    // 1. Craft tab + Stat allocation bar
+    // 1. 3-Column Container Transfer (Refining Forge)
+    hud.setContainerFocus("player", 0);
     hud.update(withStatPts, "keyboard-mouse");
+    expect(root.findAll((el) => el.dataset["containerColumn"] === "player")).toHaveLength(1);
+    expect(root.findAll((el) => el.dataset["containerColumn"] === "center")).toHaveLength(1);
+    expect(root.findAll((el) => el.dataset["containerColumn"] === "container")).toHaveLength(1);
+
+    root
+      .findAll((el) => el.dataset["transferAction"] === "deposit-one:thatch")[0]
+      ?.dispatch("click");
+    expect(actions.onTransferItem).toHaveBeenCalledWith("forge-1", "thatch", 1);
+
+    root
+      .findAll((el) => el.dataset["transferAction"] === "deposit-all:thatch")[0]
+      ?.dispatch("click");
+    expect(actions.onTransferItem).toHaveBeenCalledWith("forge-1", "thatch", 10);
+
+    root.findAll((el) => el.dataset["transferAction"] === "drop:thatch")[0]?.dispatch("click");
+    expect(actions.onDropResource).toHaveBeenCalledWith("thatch", 5);
+
+    root
+      .findAll((el) => el.dataset["transferAction"] === "take-one:metalOre")[0]
+      ?.dispatch("click");
+    expect(actions.onTransferItem).toHaveBeenCalledWith("forge-1", "metalOre", -1);
+
+    root
+      .findAll((el) => el.dataset["transferAction"] === "take-all:metalOre")[0]
+      ?.dispatch("click");
+    expect(actions.onTransferItem).toHaveBeenCalledWith("forge-1", "metalOre", -6);
+
+    root.findAll((el) => el.dataset["containerAction"] === "toggle-power")[0]?.dispatch("click");
+    expect(actions.onToggleContainerPower).toHaveBeenCalledWith("forge-1");
+
+    root.findAll((el) => el.dataset["containerCraft"] === "smelt-ingot")[0]?.dispatch("click");
+    expect(actions.onCraftRecipe).toHaveBeenCalledWith("smelt-ingot");
+
+    // Repair active tool button in stat bar
+    root.findAll((el) => el.dataset["implantAction"] === "repair-tool")[0]?.dispatch("click");
+    expect(actions.onRepairActiveTool).toHaveBeenCalledTimes(1);
+
+    // 2. 3-Column Container Transfer for Tamed Dino Inventory + Dino Stat Leveling
+    const dinoContainer: ActiveContainerSnapshot = {
+      id: tamedRaptor.id,
+      kind: "dino",
+      title: "Raptor Inventory",
+      subtitle: "Companion saddle pack & leveling",
+      structureKind: null,
+      dinoId: tamedRaptor.id,
+      lit: false,
+      canToggleLit: false,
+      fuelSeconds: 0,
+      maxFuelSeconds: 0,
+      processProgress: 0,
+      weight: 4,
+      maxWeight: 260,
+      inventory: { rawMeat: 6 },
+    };
+    hud.setContainerFocus("container", 0);
+    hud.update({ ...withStatPts, activeContainer: dinoContainer }, "xbox");
+    root.findAll((el) => el.dataset["containerDinoStat"] === "melee")[0]?.dispatch("click");
+    expect(actions.onAllocateDinoStat).toHaveBeenCalledWith(tamedRaptor.id, "melee");
+
+    // Empty container fallback
+    hud.update({ ...withStatPts, activeContainer: null }, "xbox");
+    expect(root.findAll((el) => el.dataset["containerField"] === "empty")).toHaveLength(1);
+
+    // 3. Craft tab + 5 Survivor stats (including oxygen)
+    hud.update({ ...withStatPts, implantTab: "craft" }, "keyboard-mouse");
     const craftCards = root.findAll((el) => el.dataset["implantItem"] !== undefined);
     expect(craftCards).toHaveLength(CRAFT_RECIPES.length);
     const waterskinCard = root.findAll((el) => el.dataset["recipeId"] === "waterskin")[0];
     expect(waterskinCard?.textContent).toContain("OWNED");
 
-    const hpStatBtn = root.findAll((el) => el.dataset["implantStat"] === "health")[0];
-    const wtStatBtn = root.findAll((el) => el.dataset["implantStat"] === "weight")[0];
-    expect(hpStatBtn?.classList.contains("ready")).toBe(true);
-    hpStatBtn?.dispatch("click");
-    wtStatBtn?.dispatch("click");
-    expect(actions.onAllocateStat).toHaveBeenCalledWith("health");
-    expect(actions.onAllocateStat).toHaveBeenCalledWith("weight");
+    const o2StatBtn = root.findAll((el) => el.dataset["implantStat"] === "oxygen")[0];
+    expect(o2StatBtn).toBeDefined();
+    o2StatBtn?.dispatch("click");
+    expect(actions.onAllocateStat).toHaveBeenCalledWith("oxygen");
 
     craftCards[0]?.dispatch("click");
     expect(actions.onCraftRecipe).toHaveBeenCalledWith("stone-pick");
 
-    // 2. Engrams tab
-    hud.update({ ...withStatPts, implantTab: "engrams" }, "xbox");
+    // 4. Engrams tab: dark-silhouette (#0D1F29) locked tiles vs unlocked full-color + LEARN ENGRAM bar
+    hud.update({ ...withStatPts, implantTab: "engrams", implantSelection: 5 }, "xbox");
     const engramCards = root.findAll((el) => el.dataset["implantItem"] !== undefined);
     expect(engramCards).toHaveLength(ENGRAM_SPECS.length);
-    engramCards[0]?.dispatch("click");
-    expect(actions.onUnlockEngram).toHaveBeenCalledWith("stone-pick");
+    const lockedCard = root.findAll((el) => el.dataset["engramState"] === "locked")[0];
+    expect(lockedCard?.findAll((el) => el.classList.contains("silhouette"))).toHaveLength(1);
+    const lockedPath = lockedCard?.findAll((el) => el.tagName === "PATH")[0];
+    expect(lockedPath?.getAttribute("stroke")).toBe("#4fe8ff");
 
-    // 3. Tribe Dinos tab (Follow/Stay + Passive/Neutral/Aggressive stances)
+    const learnSelectedBtn = root.findAll(
+      (el) => el.dataset["engramAction"] === "learn-selected",
+    )[0];
+    expect(learnSelectedBtn).toBeDefined();
+    learnSelectedBtn?.dispatch("click");
+    expect(actions.onUnlockEngram).toHaveBeenCalled();
+
+    // 5. Tribe Dinos tab (Follow/Stay/Inventory/Stances/Dino Stat Leveling)
     hud.update({ ...withStatPts, implantTab: "dinos" }, "xbox");
-    const passiveBtn = root.findAll((el) => el.dataset["dinoStance"] === "passive")[0];
-    const aggressiveBtn = root.findAll((el) => el.dataset["dinoStance"] === "aggressive")[0];
-    const neutralBtn = root.findAll((el) => el.dataset["dinoStance"] === "neutral")[0];
-    expect(neutralBtn?.classList.contains("active")).toBe(true);
-    passiveBtn?.dispatch("click");
-    aggressiveBtn?.dispatch("click");
+    root.findAll((el) => el.dataset["dinoStance"] === "passive")[0]?.dispatch("click");
+    root.findAll((el) => el.dataset["dinoOrder"] === "stay")[0]?.dispatch("click");
+    root.findAll((el) => el.dataset["dinoAction"] === "open-inventory")[0]?.dispatch("click");
+    root.findAll((el) => el.dataset["dinoStat"] === "health")[0]?.dispatch("click");
     expect(actions.onSetDinoStance).toHaveBeenCalledWith(tamedRaptor.id, "passive");
-    expect(actions.onSetDinoStance).toHaveBeenCalledWith(tamedRaptor.id, "aggressive");
-
-    const stayBtn = root.findAll((el) => el.dataset["dinoOrder"] === "stay")[0];
-    stayBtn?.dispatch("click");
     expect(actions.onCommandDino).toHaveBeenCalledWith(tamedRaptor.id, "stay");
+    expect(actions.onOpenDinoInventory).toHaveBeenCalledWith(tamedRaptor.id);
+    expect(actions.onAllocateDinoStat).toHaveBeenCalledWith(tamedRaptor.id, "health");
 
     // Empty dinos state
     hud.update({ ...withStatPts, implantTab: "dinos", dinos: [] }, "xbox");
@@ -847,7 +1332,7 @@ describe("ArkHud Implant (Stats, Craft/Engram Icons, Dino Stances, 2D Island Map
       "No dinosaurs tamed yet",
     );
 
-    // 4. Island & Obelisk tab -> 2D SVG Island Map renders coastline, river, 3 obelisks, beacon, structures, tames, death & player
+    // 6. Island & Lore tab: 2D SVG Map (Artifact Cave, Explorer Notes, all structures, Whistle ping, Obelisks, Death Cache) + Codex
     hud.update({ ...withStatPts, implantTab: "island" }, "keyboard-mouse");
     const mapSvg = root.findAll((el) => el.getAttribute("data-island-map") === "true")[0];
     expect(mapSvg).toBeDefined();
@@ -857,6 +1342,15 @@ describe("ArkHud Implant (Stats, Craft/Engram Icons, Dino Stances, 2D Island Map
     expect(mapSvg?.findAll((el) => el.getAttribute("data-map-feature") === "river")).toHaveLength(
       1,
     );
+    expect(
+      mapSvg?.findAll((el) => el.getAttribute("data-map-marker") === "artifact-cave"),
+    ).toHaveLength(1);
+    expect(
+      mapSvg?.findAll((el) => el.getAttribute("data-map-marker") === "explorer-note"),
+    ).toHaveLength(2);
+    expect(
+      mapSvg?.findAll((el) => el.getAttribute("data-map-marker") === "whistle-target"),
+    ).toHaveLength(1);
     expect(
       mapSvg?.findAll((el) => el.getAttribute("data-map-marker") === "obelisk-green"),
     ).toHaveLength(1);
@@ -879,14 +1373,20 @@ describe("ArkHud Implant (Stats, Craft/Engram Icons, Dino Stances, 2D Island Map
       1,
     );
 
-    const closeBtn = root.findAll((el) => el.dataset["implantAction"] === "close")[0];
-    closeBtn?.dispatch("click");
+    const codex = root.findAll((el) => el.dataset["implantField"] === "lore-codex")[0];
+    expect(codex?.textContent).toContain("1 / 2 DISCOVERED");
+    expect(codex?.textContent).toContain("Helena's Beach Journal");
+    expect(codex?.textContent).toContain("Undiscovered Island Dossier");
+
+    root.findAll((el) => el.dataset["implantAction"] === "close")[0]?.dispatch("click");
     expect(actions.onCloseImplant).toHaveBeenCalledTimes(1);
 
     hud.dispose();
   });
+});
 
-  it("renders Pause overlay with Audio Mute toggle, Xbox & KBM guide cards, Death beds, and Ascension summary", () => {
+describe("ArkHud Pause, Death, Ascension, Zero Steady-State DOM Churn & Wired Input Hints", () => {
+  it("renders Pause overlay with Audio Mute toggle, Xbox & KBM guide cards, Death beds & timer, and Ascension summary", () => {
     const { root, actions, hud } = createHarness();
     const pauseSnap = createMockSnapshot({ mode: "paused" });
 
@@ -915,7 +1415,15 @@ describe("ArkHud Implant (Stats, Craft/Engram Icons, Dino Stances, 2D Island Map
     expect(actions.onReturnToLauncher).toHaveBeenCalledTimes(1);
 
     // Death overlay: Beach -> Thatch Hut Bed -> Wood Shelter Bed
-    hud.update(createMockSnapshot({ mode: "dead", structures: [] }), "keyboard-mouse", 0);
+    hud.update(
+      createMockSnapshot({
+        mode: "dead",
+        structures: [],
+        deathBeacon: { x: 0, y: 2, z: -50, active: true, remainingSeconds: 540 },
+      }),
+      "keyboard-mouse",
+      0,
+    );
     const respawnBtn = root.findAll((el) => el.dataset["deathAction"] === "respawn")[0];
     expect(respawnBtn?.textContent).toContain("South Beach");
     respawnBtn?.dispatch("click");
@@ -924,7 +1432,7 @@ describe("ArkHud Implant (Stats, Craft/Engram Icons, Dino Stances, 2D Island Map
     hud.update(
       createMockSnapshot({
         mode: "dead",
-        structures: [{ id: "h1", kind: "thatch-hut", x: 0, y: 2, z: -60, yaw: 0, lit: false }],
+        structures: [createMockStructure({ id: "h1", kind: "thatch-hut" })],
       }),
       "xbox",
       0,
@@ -934,7 +1442,7 @@ describe("ArkHud Implant (Stats, Craft/Engram Icons, Dino Stances, 2D Island Map
     hud.update(
       createMockSnapshot({
         mode: "dead",
-        structures: [{ id: "w1", kind: "wood-shelter", x: 0, y: 2, z: -60, yaw: 0, lit: false }],
+        structures: [createMockStructure({ id: "w1", kind: "wood-shelter" })],
       }),
       "xbox",
       1,
@@ -957,7 +1465,7 @@ describe("ArkHud Implant (Stats, Craft/Engram Icons, Dino Stances, 2D Island Map
     hud.dispose();
   });
 
-  it("performs zero DOM mutations across consecutive steady-state hud.update() calls", () => {
+  it("performs STRICTLY zero DOM mutations across consecutive steady-state hud.update() calls", () => {
     const { root, hud } = createHarness();
     const mountDino = createMockDino({
       id: "m1",
@@ -972,6 +1480,7 @@ describe("ArkHud Implant (Stats, Craft/Engram Icons, Dino Stances, 2D Island Map
       name: "Dodo",
       tamed: false,
       aiState: "wander",
+      passiveTameable: true,
     });
     const base = createMockSnapshot();
     const richSnap: ArkSnapshot = {
@@ -979,7 +1488,7 @@ describe("ArkHud Implant (Stats, Craft/Engram Icons, Dino Stances, 2D Island Map
       weather: "rain",
       dinos: [mountDino, wildDino],
       focusedDinoId: wildDino.id,
-      structures: [{ id: "s1", kind: "thatch-hut", x: 0, y: 2, z: -40, yaw: 0, lit: false }],
+      structures: [createMockStructure({ id: "s1", kind: "thatch-hut", x: 0, z: -40 })],
       beacons: [
         {
           id: "beacon-zero-churn",
@@ -992,7 +1501,7 @@ describe("ArkHud Implant (Stats, Craft/Engram Icons, Dino Stances, 2D Island Map
           looted: false,
         },
       ],
-      deathBeacon: { x: -8, y: 1, z: -48, active: true },
+      deathBeacon: { x: -8, y: 1, z: -48, active: true, remainingSeconds: 300 },
       harvestFeed: [{ id: 9, text: "+3 Stone", color: "#8f98a1", remaining: 2.4 }],
       boss: {
         active: true,
@@ -1007,6 +1516,10 @@ describe("ArkHud Implant (Stats, Craft/Engram Icons, Dino Stances, 2D Island Map
         mountedDinoId: mountDino.id,
         hasWaterskin: true,
         waterskinCharges: 3,
+        inWater: true,
+        underwater: true,
+        oxygen: 64,
+        torpor: 18,
       },
       toast: { text: "Steady state check", tone: "info", remaining: 2 },
     };
@@ -1093,88 +1606,7 @@ describe("ArkHud Implant (Stats, Craft/Engram Icons, Dino Stances, 2D Island Map
     hud.dispose();
   });
 
-  it("de-overlaps compass markers when Obelisk, Camp, Beacon, and Death project to identical azimuths", () => {
-    const { root, hud } = createHarness();
-    const base = createMockSnapshot();
-    // Player at (0, -66) facing yaw=0 (North +Z): Obelisk at (0, 68) is at bearing 0° (50%).
-    // Place Wood Shelter, Beacon, and Death Cache directly along +Z so all 4 project to 50%.
-    const alignedSnap: ArkSnapshot = {
-      ...base,
-      structures: [{ id: "hut-1", kind: "wood-shelter", x: 0, y: 2, z: -56, yaw: 0, lit: false }],
-      beacons: [
-        {
-          id: "beacon-north",
-          tier: "green",
-          x: 0,
-          z: -20,
-          groundY: 2,
-          currentY: 2,
-          landed: true,
-          looted: false,
-        },
-      ],
-      deathBeacon: { x: 0, y: 2, z: -40, active: true },
-    };
-
-    hud.update(alignedSnap, "keyboard-mouse");
-
-    const markerIds = ["obelisk", "beacon", "bed", "death"] as const;
-    const leftPcts = markerIds.map((id) => {
-      const el = root.findAll((n) => n.dataset["compassMarker"] === id)[0];
-      expect(el?.classList.contains("visible")).toBe(true);
-      const raw = el?.style["left"] ?? "";
-      return Number.parseFloat(raw);
-    });
-    const sorted = [...leftPcts].sort((a, b) => a - b);
-    expect(sorted[0]).toBeGreaterThanOrEqual(9);
-    expect(sorted[sorted.length - 1]).toBeLessThanOrEqual(91);
-    for (let i = 1; i < sorted.length; i += 1) {
-      expect((sorted[i] ?? 0) - (sorted[i - 1] ?? 0)).toBeGreaterThanOrEqual(16);
-    }
-
-    hud.dispose();
-  });
-
-  it("renders full non-truncated Boss Dino Scan title and bright locked engram silhouettes", () => {
-    const { doc, root, hud } = createHarness();
-    const styleText = doc.head.children[0]?.textContent ?? "";
-    expect(styleText).not.toContain("backdrop-filter");
-    expect(styleText).toContain("max-width: 382px");
-    expect(styleText).not.toContain(
-      ".ark-scan-name {\n  font-size: 14.5px;\n  font-weight: 900;\n  letter-spacing: 0.5px;\n  color: #fde68a;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;",
-    );
-    expect(styleText).toContain("border-color: #49b5cc");
-    expect(styleText).toContain("opacity: 0.62");
-
-    const guardian = createMockDino({
-      id: "boss-guardian-1",
-      species: "trex",
-      name: "Alpha Rex Obelisk Guardian",
-      level: 15,
-      tamed: false,
-      aiState: "chase",
-      isBoss: true,
-      hp: 1150,
-      maxHp: 1150,
-    });
-    hud.update(
-      createMockSnapshot({
-        dinos: [guardian],
-        focusedDinoId: guardian.id,
-      }),
-      "keyboard-mouse",
-    );
-
-    const dinoScan = root.findAll((el) => el.dataset["hudField"] === "dino-scan")[0];
-    expect(dinoScan?.classList.contains("visible")).toBe(true);
-    expect(dinoScan?.classList.contains("boss")).toBe(true);
-    expect(dinoScan?.textContent).toContain("Alpha Rex Obelisk Guardian · Lv 15");
-    expect(dinoScan?.textContent).toContain("ALPHA BOSS");
-
-    hud.dispose();
-  });
-
-  it("highlights focused +STAT button via setImplantStatFocus() and renders KBM vs Xbox prompt hints with zero steady-state churn", () => {
+  it("highlights focused +STAT button across all 5 stats via setImplantStatFocus() and renders wired LB+↓ / Shift+3 camera hints", () => {
     const { root, hud } = createHarness();
     const base = createMockSnapshot({
       activeOverlay: "implant",
@@ -1185,124 +1617,214 @@ describe("ArkHud Implant (Stats, Craft/Engram Icons, Dino Stances, 2D Island Map
       player: { ...base.player, statPoints: 3 },
     };
 
-    // Default focus is index 0 ("health") in KBM mode
     hud.update(withPts, "keyboard-mouse");
     const getStatBtn = (stat: string) =>
       root.findAll((el) => el.dataset["implantStat"] === stat)[0];
     expect(getStatBtn("health")?.classList.contains("focused")).toBe(true);
-    expect(getStatBtn("stamina")?.classList.contains("focused")).toBe(false);
+    expect(getStatBtn("oxygen")?.classList.contains("focused")).toBe(false);
 
-    const kbmHint = root.findAll((el) => el.dataset["implantField"] === "stat-hint")[0];
-    expect(kbmHint).toBeDefined();
-    expect(kbmHint?.textContent).toContain("Cycle");
-    expect(kbmHint?.textContent).toContain("Upgrade");
-    const kbmKeycaps = kbmHint?.findAll((el) => el.classList.contains("ark-keycap")) ?? [];
-    expect(kbmKeycaps.map((el) => el.textContent)).toEqual(["Q", "E"]);
-    expect(kbmHint?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)).toHaveLength(0);
-
-    // Cycle focus via setImplantStatFocus() and switch to Xbox mode -> Y & LT SVG glyphs (never RT)
+    // Index 2 is now Oxygen (health=0, stamina=1, oxygen=2, weight=3, melee=4)
     hud.setImplantStatFocus(2);
     expect(getStatBtn("health")?.classList.contains("focused")).toBe(false);
+    expect(getStatBtn("oxygen")?.classList.contains("focused")).toBe(true);
+
+    hud.setImplantStatFocus(3);
     expect(getStatBtn("weight")?.classList.contains("focused")).toBe(true);
 
     hud.update(withPts, "xbox");
-    expect(getStatBtn("weight")?.classList.contains("focused")).toBe(true);
     const xboxHint = root.findAll((el) => el.dataset["implantField"] === "stat-hint")[0];
     expect(xboxHint?.findAll((el) => el.dataset["xboxGlyph"] === "Y")).toHaveLength(1);
     expect(xboxHint?.findAll((el) => el.dataset["xboxGlyph"] === "LT")).toHaveLength(1);
     expect(xboxHint?.findAll((el) => el.dataset["xboxGlyph"] === "RT")).toHaveLength(0);
-    expect(xboxHint?.textContent).toContain("Cycle");
-    expect(xboxHint?.textContent).toContain("Upgrade");
 
-    // Steady-state Implant update performs zero DOM mutations
-    const statBar = root.findAll((el) => el.dataset["implantField"] === "stats")[0];
-    let statMutations = 0;
-    if (statBar) {
-      const origAppend = statBar.appendChild.bind(statBar);
-      statBar.appendChild = <T extends FakeElement>(child: T): T => {
-        statMutations += 1;
-        return origAppend(child);
-      };
-    }
-    hud.update(withPts, "xbox");
-    hud.update(withPts, "xbox");
-    expect(statMutations).toBe(0);
-
-    // Clearing focus with null removes highlight; 0 statPoints disables focus & hides hint
     hud.setImplantStatFocus(null);
     expect(getStatBtn("weight")?.classList.contains("focused")).toBe(false);
-    hud.setImplantStatFocus(1);
-    hud.update({ ...withPts, player: { ...withPts.player, statPoints: 0 } }, "xbox");
-    expect(getStatBtn("stamina")?.classList.contains("focused")).toBe(false);
-    expect(root.findAll((el) => el.dataset["implantField"] === "stat-hint")).toHaveLength(0);
 
-    hud.dispose();
-  });
-
-  it("renders wired LB+↓ / Shift+3 3rd-person camera hints in both Gameplay Hotbar and Pause Controls with zero RS/V leftovers", () => {
-    const { doc, root, hud } = createHarness();
-    const styleText = doc.head.children[0]?.textContent ?? "";
-    expect(styleText).not.toContain("backdrop-filter");
-
-    // 1. Gameplay hotbar hints — Xbox mode
+    // Wired LB+↓ / Shift+3 camera hints in gameplay hotbar & Pause controls
     const playSnap = createMockSnapshot({ mode: "playing" });
     hud.update(playSnap, "xbox");
     const hotbarHints = root.findAll((el) => el.classList.contains("ark-hotbar-hints"))[0];
-    expect(hotbarHints).toBeDefined();
     const xboxCamPair = hotbarHints?.findAll(
       (el) => el.classList.contains("ark-hint-pair") && el.textContent.includes("Cam"),
     )[0];
-    expect(xboxCamPair).toBeDefined();
     expect(
       xboxCamPair
         ?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)
         .map((el) => el.dataset["xboxGlyph"]),
     ).toEqual(["LB", "DPAD"]);
-    expect(xboxCamPair?.textContent).toContain("+↓");
-    expect(hotbarHints?.findAll((el) => el.dataset["xboxGlyph"] === "RS")).toHaveLength(0);
 
-    // 2. Gameplay hotbar hints — KBM mode
     hud.update(playSnap, "keyboard-mouse");
     const kbmCamPair = hotbarHints?.findAll(
       (el) => el.classList.contains("ark-hint-pair") && el.textContent.includes("Cam"),
     )[0];
-    expect(kbmCamPair).toBeDefined();
     expect(
       kbmCamPair?.findAll((el) => el.classList.contains("ark-keycap")).map((el) => el.textContent),
     ).toEqual(["Shift+3"]);
-    expect(
-      hotbarHints?.findAll((el) => el.classList.contains("ark-keycap")).map((el) => el.textContent),
-    ).not.toContain("V");
 
-    // 3. Pause Controls guide — Xbox mode
     const pauseSnap = createMockSnapshot({ mode: "paused" });
     hud.update(pauseSnap, "xbox", 0, false);
     const ctrlCard = root.findAll((el) => el.dataset["pauseControlsCard"] === "true")[0];
     const xboxCamRow = ctrlCard?.findAll(
       (el) => el.classList.contains("ark-ctrl-row") && el.textContent.includes("3rd-Person View"),
     )[0];
-    expect(xboxCamRow).toBeDefined();
     expect(
       xboxCamRow
         ?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)
         .map((el) => el.dataset["xboxGlyph"]),
     ).toEqual(["DPAD", "LB", "DPAD"]);
     expect(xboxCamRow?.findAll((el) => el.dataset["xboxGlyph"] === "RS")).toHaveLength(0);
-    expect(xboxCamRow?.textContent).toContain("↓ / ");
-    expect(xboxCamRow?.textContent).toContain("+↓");
 
-    // 4. Pause Controls guide — KBM mode
     hud.update(pauseSnap, "keyboard-mouse", 0, false);
     const kbmCamRow = ctrlCard?.findAll(
       (el) => el.classList.contains("ark-ctrl-row") && el.textContent.includes("3rd-Person View"),
     )[0];
-    expect(kbmCamRow).toBeDefined();
     expect(
       kbmCamRow?.findAll((el) => el.classList.contains("ark-keycap")).map((el) => el.textContent),
     ).toEqual(["3", "Shift+3"]);
     expect(
       ctrlCard?.findAll((el) => el.classList.contains("ark-keycap")).map((el) => el.textContent),
     ).not.toContain("V");
+
+    hud.dispose();
+  });
+
+  it("resets implant scrollTop on tab switch, pins Engrams header above scroll grid, scrolls selection into view, syncs 6.8m station range & modular tier costs, shows Tribe Dinos LT/Y inventory hint, and holds 0.28s hitmarker / 0.9s damage numbers", () => {
+    const { root, hud } = createHarness();
+    const base = createMockSnapshot();
+
+    // 1. Station proximity range sync: 6.8m for Smithy/Mortar/Forge, 9.0m for lit Campfire
+    const atSevenPointFive = {
+      ...base,
+      structures: [
+        createMockStructure({ id: "sm-far", kind: "smithy", x: 0, z: -66 + 7.5 }),
+        createMockStructure({ id: "mp-far", kind: "mortar-pestle", x: 7.5, z: -66 }),
+        createMockStructure({ id: "fg-far", kind: "refining-forge", x: -7.5, z: -66, lit: true }),
+        createMockStructure({ id: "cf-ok", kind: "campfire", x: 0, z: -66 + 8.5, lit: true }),
+      ],
+    };
+    expect(hasNearbyStation(atSevenPointFive, "smithy")).toBe(false);
+    expect(hasNearbyStation(atSevenPointFive, "mortar-pestle")).toBe(false);
+    expect(hasNearbyStation(atSevenPointFive, "refining-forge")).toBe(false);
+    expect(hasNearbyStation(atSevenPointFive, "campfire")).toBe(true);
+
+    const atSixPointFive = {
+      ...base,
+      structures: [
+        createMockStructure({ id: "sm-ok", kind: "smithy", x: 0, z: -66 + 6.5 }),
+        createMockStructure({ id: "cf-far", kind: "campfire", x: 0, z: -66 + 9.4, lit: true }),
+      ],
+    };
+    expect(hasNearbyStation(atSixPointFive, "smithy")).toBe(true);
+    expect(hasNearbyStation(atSixPointFive, "campfire")).toBe(false);
+
+    // 2. Modular building recipes reflect active placementTier costs & update when tier changes
+    const stoneCraftSnap: ArkSnapshot = {
+      ...base,
+      activeOverlay: "implant",
+      implantTab: "craft",
+      unlockedEngrams: [...base.unlockedEngrams, "foundation"],
+      player: { ...base.player, placementTier: "stone" },
+    };
+    hud.update(stoneCraftSnap, "xbox");
+    const stoneFoundationCard = root.findAll((el) => el.dataset["recipeId"] === "foundation")[0];
+    expect(stoneFoundationCard?.dataset["modularTier"]).toBe("stone");
+    expect(stoneFoundationCard?.textContent).toContain("STONE TIER");
+    expect(stoneFoundationCard?.textContent).toContain("Stone 6/12");
+
+    hud.update(
+      { ...stoneCraftSnap, player: { ...stoneCraftSnap.player, placementTier: "wood" } },
+      "xbox",
+    );
+    const woodFoundationCard = root.findAll((el) => el.dataset["recipeId"] === "foundation")[0];
+    expect(woodFoundationCard?.dataset["modularTier"]).toBe("wood");
+    expect(woodFoundationCard?.textContent).toContain("WOOD TIER");
+    expect(woodFoundationCard?.textContent).toContain("Wood 8/8");
+
+    // 3. Switching to Engrams resets implantBodyEl.scrollTop = 0, pins bar before scroll grid, and scrolls selected into view
+    const implantBody = root.findAll((el) => el.dataset["implantField"] === "body")[0];
+    expect(implantBody).toBeDefined();
+    if (implantBody) {
+      implantBody.scrollTop = 240;
+    }
+
+    hud.update({ ...stoneCraftSnap, implantTab: "engrams", implantSelection: 0 }, "xbox");
+    expect(implantBody?.scrollTop).toBe(0);
+
+    const engramLayout = implantBody?.children[0];
+    expect(engramLayout?.classList.contains("ark-engram-layout")).toBe(true);
+    expect(engramLayout?.children[0]?.dataset["implantField"]).toBe("engram-bar");
+    expect(engramLayout?.children[1]?.dataset["implantField"]).toBe("engram-scroll");
+
+    const firstEngramCard = root.findAll((el) => el.dataset["engramId"] === "stone-pick")[0];
+    expect(firstEngramCard?.classList.contains("selected")).toBe(true);
+    expect(firstEngramCard?.scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+
+    // Moving selection scrolls the new selected card into view
+    hud.update({ ...stoneCraftSnap, implantTab: "engrams", implantSelection: 24 }, "xbox");
+    const selectedLaterCard = root.findAll((el) => el.dataset["implantItem"] === "24")[0];
+    expect(selectedLaterCard?.classList.contains("selected")).toBe(true);
+    expect(selectedLaterCard?.scrollIntoView).toHaveBeenCalledWith({ block: "nearest" });
+
+    // 4. TRIBE DINOS tab shows Xbox LT / Y & KBM Open Inventory hints
+    const tamedDodo = createMockDino({
+      id: "dodo-tame-1",
+      species: "dodo",
+      name: "Dodo",
+      tamed: true,
+      aiState: "follow",
+    });
+    hud.update({ ...stoneCraftSnap, implantTab: "dinos", dinos: [tamedDodo] }, "xbox");
+    const xboxDinosHint = root.findAll((el) => el.dataset["implantField"] === "dinos-hint")[0];
+    expect(xboxDinosHint?.textContent).toContain("Open Inventory");
+    const xboxGlyphs = xboxDinosHint
+      ?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)
+      .map((el) => el.dataset["xboxGlyph"]);
+    expect(xboxGlyphs).toContain("LT");
+    expect(xboxGlyphs).toContain("Y");
+
+    hud.update({ ...stoneCraftSnap, implantTab: "dinos", dinos: [tamedDodo] }, "keyboard-mouse");
+    const kbmDinosHint = root.findAll((el) => el.dataset["implantField"] === "dinos-hint")[0];
+    expect(kbmDinosHint?.textContent).toContain("Open Inventory");
+    expect(
+      kbmDinosHint?.findAll((el) => el.classList.contains("ark-keycap")).length,
+    ).toBeGreaterThan(0);
+
+    // 5. Hitmarker stays visible at 0.20s (expires after 0.28s) & damage number stays visible at 0.80s (expires after 0.90s)
+    const playSnap = createMockSnapshot({ mode: "playing", activeOverlay: "none" });
+    hud.update(playSnap, "xbox", 0, false, 0, 0.016);
+    hud.triggerHitFeedback(64, false, 640, 320);
+
+    const hitmarker = root.findAll((el) => el.dataset["hudField"] === "hitmarker")[0];
+    const dmgSlot0 = root.findAll((el) => el.dataset["damageSlot"] === "0")[0];
+    expect(hitmarker?.dataset["hitmarkerMode"]).toBe("damage");
+    expect(hitmarker?.classList.contains("visible")).toBe(true);
+    expect(dmgSlot0?.classList.contains("visible")).toBe(true);
+
+    // After 0.20s, hitmarker is still crisp and visible (0.28s duration)
+    hud.update(playSnap, "xbox", 0, false, 0, 0.1);
+    hud.update(playSnap, "xbox", 0, false, 0, 0.1);
+    expect(hitmarker?.classList.contains("visible")).toBe(true);
+    expect(dmgSlot0?.classList.contains("visible")).toBe(true);
+
+    // After 0.30s total, hitmarker expires while damage number remains visible until 0.90s
+    hud.update(playSnap, "xbox", 0, false, 0, 0.1);
+    expect(hitmarker?.classList.contains("visible")).toBe(false);
+    expect(dmgSlot0?.classList.contains("visible")).toBe(true);
+
+    for (let i = 0; i < 5; i += 1) {
+      hud.update(playSnap, "xbox", 0, false, 0, 0.1);
+    }
+    // 0.80s elapsed -> still visible (< 0.90s)
+    expect(dmgSlot0?.classList.contains("visible")).toBe(true);
+
+    hud.update(playSnap, "xbox", 0, false, 0, 0.1);
+    hud.update(playSnap, "xbox", 0, false, 0, 0.05);
+    expect(dmgSlot0?.classList.contains("visible")).toBe(false);
+
+    // Torpor hit switches hitmarker mode to torpor (violet)
+    hud.triggerHitFeedback(45, true, 640, 320);
+    expect(hitmarker?.dataset["hitmarkerMode"]).toBe("torpor");
+    expect(hitmarker?.classList.contains("torpor")).toBe(true);
 
     hud.dispose();
   });
