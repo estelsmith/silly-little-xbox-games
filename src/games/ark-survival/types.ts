@@ -274,6 +274,7 @@ interface PlayerSnapshot {
   readonly cameraView: CameraViewMode;
   readonly xpBoostTimer: number;
   readonly rawMeatSpoilTimer: number;
+  readonly cookedMeatSpoilTimer: number;
 }
 
 export interface DinoSnapshot {
@@ -581,6 +582,7 @@ export interface SimInputFrame {
   readonly specialPressed?: boolean;
   readonly openContainerPressed?: boolean;
   readonly cyclePlacementTierPressed?: boolean;
+  readonly aimDrawProgress?: number;
 }
 
 export type SimEvent =

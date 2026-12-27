@@ -6,11 +6,13 @@ import {
   computeDistanceMeters,
   computeRelativeBearingDeg,
   formatHeadingCardinal,
+  formatSpoilCountdown,
   resolveCompassMarkerPositions,
 } from "./hud.ts";
-import { hasNearbyStation, isRecipeOwned } from "./hudImplant.ts";
+import { getContainerCenterActions, hasNearbyStation, isRecipeOwned } from "./hudImplant.ts";
 import { worldToMapCoord } from "./hudMap.ts";
 import { HUD_STYLES, buildIconSvg, clamp01, createSvgElement } from "./hudStyles.ts";
+import { formatDinoStatGainLabel } from "./survivalSystems.ts";
 import type {
   ActiveContainerSnapshot,
   ArkSnapshot,
@@ -76,6 +78,8 @@ class FakeElement {
   alt = "";
   draggable = false;
   scrollTop = 0;
+  scrollHeight = 0;
+  clientHeight = 0;
   readonly scrollIntoView = vi.fn();
 
   constructor(tagName: string, doc: FakeDocument) {
@@ -427,6 +431,7 @@ function createMockSnapshot(overrides: Partial<ArkSnapshot> = {}): ArkSnapshot {
       cameraView: "first-person",
       xpBoostTimer: 0,
       rawMeatSpoilTimer: 90,
+      cookedMeatSpoilTimer: 360,
     },
     resources: {
       thatch: 10,
@@ -683,12 +688,31 @@ describe("ArkHud pure helpers & modular utilities", () => {
     }
     expect(isRecipeOwned(allOwned, "campfire")).toBe(false);
 
-    expect(hasNearbyStation(allOwned, "campfire")).toBe(true);
+    // A lit Refining Forge sets player.nearFire=true, but MUST NOT satisfy "campfire" (Cook Raw Meat)!
+    expect(hasNearbyStation(allOwned, "campfire")).toBe(false);
     expect(hasNearbyStation(allOwned, "mortar-pestle")).toBe(true);
     expect(hasNearbyStation(allOwned, "refining-forge")).toBe(true);
     expect(hasNearbyStation(allOwned, "smithy")).toBe(true);
     expect(hasNearbyStation(base, "smithy")).toBe(false);
     expect(hasNearbyStation(base, "refining-forge")).toBe(false);
+
+    // Only an actual lit campfire satisfies "campfire"
+    const withLitCampfire: ArkSnapshot = {
+      ...allOwned,
+      structures: [
+        ...allOwned.structures,
+        createMockStructure({ id: "cf-1", kind: "campfire", x: 1, z: -65, lit: true }),
+      ],
+    };
+    expect(hasNearbyStation(withLitCampfire, "campfire")).toBe(true);
+    const withUnlitCampfire: ArkSnapshot = {
+      ...base,
+      player: { ...base.player, nearFire: true },
+      structures: [
+        createMockStructure({ id: "cf-unlit", kind: "campfire", x: 1, z: -65, lit: false }),
+      ],
+    };
+    expect(hasNearbyStation(withUnlitCampfire, "campfire")).toBe(false);
 
     // Active container satisfies station check (and checks lit for forge/campfire)
     const forgeContainer: ActiveContainerSnapshot = {
@@ -1827,5 +1851,347 @@ describe("ArkHud Pause, Death, Ascension, Zero Steady-State DOM Churn & Wired In
     expect(hitmarker?.classList.contains("torpor")).toBe(true);
 
     hud.dispose();
+  });
+});
+
+describe("ArkHud Round 3 Parity: Distinct Mount Prompts, 3-Column Container Focus, Spoilage Chip, Scroll-Fold Cue & Pause Accuracy", () => {
+  it("renders distinct [Y/Q] Ride Mount and [X/R] Open Inventory glyphs for mount-dino prompts (zero duplicate Y/Q)", () => {
+    const { root, hud } = createHarness();
+    const base = createMockSnapshot();
+    const mountPromptSnap: ArkSnapshot = {
+      ...base,
+      prompt: {
+        kind: "mount-dino",
+        title: "Tamed Triceratops (Lv 18)",
+        primaryLabel: "Ride Mount",
+        secondaryLabel: "Open Inventory",
+        targetId: "dino-trike-1",
+      },
+    };
+
+    // Xbox glyphs: Primary = Y, Secondary = X (never duplicate Y!)
+    hud.update(mountPromptSnap, "xbox");
+    const promptEl = root.findAll((el) => el.dataset["hudField"] === "prompt")[0];
+    expect(promptEl?.classList.contains("visible")).toBe(true);
+    const primEl = promptEl?.children[1];
+    const secEl = promptEl?.children[2];
+    expect(primEl?.textContent).toContain("Ride Mount");
+    expect(secEl?.textContent).toContain("Open Inventory");
+    expect(
+      primEl
+        ?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)
+        .map((el) => el.dataset["xboxGlyph"]),
+    ).toEqual(["Y"]);
+    expect(
+      secEl
+        ?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)
+        .map((el) => el.dataset["xboxGlyph"]),
+    ).toEqual(["X"]);
+
+    // KBM keycaps: Primary = Q, Secondary = R (never duplicate Q!)
+    hud.update(mountPromptSnap, "keyboard-mouse");
+    expect(
+      primEl?.findAll((el) => el.classList.contains("ark-keycap")).map((el) => el.textContent),
+    ).toEqual(["Q"]);
+    expect(
+      secEl?.findAll((el) => el.classList.contains("ark-keycap")).map((el) => el.textContent),
+    ).toEqual(["R"]);
+
+    // Placement prompt keeps RT/LMB primary and B/Esc secondary
+    hud.update(
+      {
+        ...base,
+        prompt: {
+          kind: "placement",
+          title: "Place WOOD Foundation (D-Pad ↑ / 1: Tier)",
+          primaryLabel: "Place Structure",
+          secondaryLabel: "Cancel Placement",
+          targetId: null,
+        },
+      },
+      "xbox",
+    );
+    expect(
+      primEl
+        ?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)
+        .map((el) => el.dataset["xboxGlyph"]),
+    ).toEqual(["RT"]);
+    expect(
+      secEl
+        ?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)
+        .map((el) => el.dataset["xboxGlyph"]),
+    ).toEqual(["B"]);
+
+    hud.dispose();
+  });
+
+  it("exposes deterministic getContainerCenterActions(), highlights 3-column center focus, renders per-species Dino Stat gains & Repair/Drop Heavy buttons", () => {
+    const { root, actions, hud } = createHarness();
+    const base = createMockSnapshot();
+
+    // Null activeContainer -> empty actions
+    expect(getContainerCenterActions(base)).toEqual([]);
+
+    // Refining Forge center actions: toggle-power + smelt-ingot
+    const forgeContainer: ActiveContainerSnapshot = {
+      id: "forge-9",
+      kind: "structure",
+      title: "Refining Forge",
+      subtitle: "Smelts Metal Ore",
+      structureKind: "refining-forge",
+      dinoId: null,
+      lit: false,
+      canToggleLit: true,
+      fuelSeconds: 0,
+      maxFuelSeconds: 180,
+      processProgress: 0,
+      weight: 4,
+      maxWeight: 120,
+      inventory: { wood: 4 },
+    };
+    const forgeSnap: ArkSnapshot = {
+      ...base,
+      activeOverlay: "implant",
+      implantTab: "container",
+      activeContainer: forgeContainer,
+      player: {
+        ...base.player,
+        isEncumbered: true,
+        isOverweight: true,
+      },
+    };
+    expect(getContainerCenterActions(forgeSnap)).toEqual([
+      { kind: "toggle-power", containerId: "forge-9" },
+      { kind: "craft-recipe", recipeId: "smelt-ingot" },
+    ]);
+
+    // Focus center column index 0 -> Ignite Fire button selected + center column has focused-col
+    hud.setContainerFocus("center", 0);
+    hud.update(forgeSnap, "xbox");
+    const centerCol = root.findAll((el) => el.dataset["containerColumn"] === "center")[0];
+    expect(centerCol?.classList.contains("focused-col")).toBe(true);
+    const powerBtn = root.findAll((el) => el.dataset["containerAction"] === "toggle-power")[0];
+    expect(powerBtn?.classList.contains("selected")).toBe(true);
+    expect(powerBtn?.dataset["focused"]).toBe("true");
+    const smeltBtn = root.findAll((el) => el.dataset["containerCraft"] === "smelt-ingot")[0];
+    expect(smeltBtn?.classList.contains("selected")).toBe(false);
+
+    // Focus center column index 1 -> Smelt Metal Ingot recipe button selected
+    hud.setContainerFocus("center", 1);
+    hud.update(forgeSnap, "xbox");
+    const smeltBtnFocused = root.findAll((el) => el.dataset["containerCraft"] === "smelt-ingot")[0];
+    expect(smeltBtnFocused?.classList.contains("selected")).toBe(true);
+    expect(smeltBtnFocused?.dataset["focused"]).toBe("true");
+
+    // Repair button shows [RT] glyph on Xbox; Drop Heavy button shows [X] glyph & danger class when overweight
+    const repairBtn = root.findAll((el) => el.dataset["implantAction"] === "repair-tool")[0];
+    expect(repairBtn?.findAll((el) => el.dataset["xboxGlyph"] === "RT")).toHaveLength(1);
+    const dropBtn = root.findAll((el) => el.dataset["implantAction"] === "drop-heavy")[0];
+    expect(dropBtn?.classList.contains("danger")).toBe(true);
+    expect(dropBtn?.findAll((el) => el.dataset["xboxGlyph"] === "X")).toHaveLength(1);
+    expect(dropBtn?.dataset["dropResource"]).not.toBe("artifact");
+    dropBtn?.dispatch("click");
+    expect(actions.onDropResource).toHaveBeenCalledTimes(1);
+
+    // KBM Repair & Drop Heavy hints (encumbered -> warn)
+    hud.update(
+      {
+        ...forgeSnap,
+        player: { ...forgeSnap.player, isEncumbered: true, isOverweight: false },
+      },
+      "keyboard-mouse",
+    );
+    const kbmDropBtn = root.findAll((el) => el.dataset["implantAction"] === "drop-heavy")[0];
+    expect(kbmDropBtn?.classList.contains("warn")).toBe(true);
+    expect(
+      kbmDropBtn?.findAll((el) => el.classList.contains("ark-keycap")).map((el) => el.textContent),
+    ).toEqual(["R"]);
+
+    // Tamed Trike Container -> 4 dino stat actions with exact per-species formatDinoStatGainLabel() values!
+    const tamedTrike = createMockDino({
+      id: "trike-lvl-1",
+      species: "trike",
+      name: "Triceratops",
+      tamed: true,
+      saddled: true,
+      aiState: "follow",
+      statPoints: 2,
+    });
+    const trikeContainer: ActiveContainerSnapshot = {
+      id: tamedTrike.id,
+      kind: "dino",
+      title: "Triceratops Inventory",
+      subtitle: "Companion pack & leveling",
+      structureKind: null,
+      dinoId: tamedTrike.id,
+      lit: false,
+      canToggleLit: false,
+      fuelSeconds: 0,
+      maxFuelSeconds: 0,
+      processProgress: 0,
+      weight: 10,
+      maxWeight: 320,
+      inventory: {},
+    };
+    const trikeSnap: ArkSnapshot = {
+      ...base,
+      activeOverlay: "implant",
+      implantTab: "container",
+      dinos: [tamedTrike],
+      activeContainer: trikeContainer,
+    };
+    expect(getContainerCenterActions(trikeSnap)).toEqual([
+      { kind: "dino-stat", dinoId: "trike-lvl-1", stat: "health" },
+      { kind: "dino-stat", dinoId: "trike-lvl-1", stat: "stamina" },
+      { kind: "dino-stat", dinoId: "trike-lvl-1", stat: "weight" },
+      { kind: "dino-stat", dinoId: "trike-lvl-1", stat: "melee" },
+    ]);
+
+    hud.setContainerFocus("center", 2);
+    hud.update(trikeSnap, "xbox");
+    const hpStatBtn = root.findAll((el) => el.dataset["containerDinoStat"] === "health")[0];
+    const wtStatBtn = root.findAll((el) => el.dataset["containerDinoStat"] === "weight")[0];
+    const dmgStatBtn = root.findAll((el) => el.dataset["containerDinoStat"] === "melee")[0];
+    expect(hpStatBtn?.textContent).toBe(`+HP (${formatDinoStatGainLabel("trike", "health")})`);
+    expect(wtStatBtn?.textContent).toBe("+WT (+40)");
+    expect(dmgStatBtn?.textContent).toBe("+DMG (+10%)");
+    expect(wtStatBtn?.classList.contains("selected")).toBe(true);
+    expect(hpStatBtn?.classList.contains("selected")).toBe(false);
+
+    // Container footer hints show 3-column controls + LB/RB Tabs
+    const footer = root.findAll((el) => el.classList.contains("ark-implant-footer"))[0];
+    expect(footer?.textContent).toContain("Column");
+    expect(footer?.textContent).toContain("Tabs");
+
+    hud.dispose();
+  });
+
+  it("renders live Raw/Cooked Meat spoilage chip with urgent amber < 30s, Implant pouch countdowns, scroll-fold cue, and 7-sector Pause guides", () => {
+    const { root, hud } = createHarness();
+    const base = createMockSnapshot();
+
+    expect(formatSpoilCountdown(84)).toBe("1:24");
+    expect(formatSpoilCountdown(5.2)).toBe("0:06");
+    expect(formatSpoilCountdown(Number.NaN)).toBe("0:00");
+
+    // 1. Live HUD spoil chip shows Raw Meat when shorter than Cooked Meat (normal green >= 30s)
+    hud.update(
+      {
+        ...base,
+        resources: { ...base.resources, rawMeat: 3, cookedMeat: 2 },
+        player: { ...base.player, rawMeatSpoilTimer: 84, cookedMeatSpoilTimer: 340 },
+      },
+      "xbox",
+    );
+    const spoilChip = root.findAll((el) => el.dataset["hudField"] === "spoil-chip")[0];
+    expect(spoilChip?.style["display"]).toBe("inline-block");
+    expect(spoilChip?.textContent).toBe("🥩 Raw 1:24");
+    expect(spoilChip?.classList.contains("urgent")).toBe(false);
+
+    // Urgent amber when < 30s
+    hud.update(
+      {
+        ...base,
+        resources: { ...base.resources, rawMeat: 3, cookedMeat: 2 },
+        player: { ...base.player, rawMeatSpoilTimer: 18, cookedMeatSpoilTimer: 300 },
+      },
+      "xbox",
+    );
+    expect(spoilChip?.textContent).toBe("🥩 Raw 0:18");
+    expect(spoilChip?.classList.contains("urgent")).toBe(true);
+
+    // Cooked Meat shown when no Raw Meat carried
+    hud.update(
+      {
+        ...base,
+        resources: { ...base.resources, rawMeat: 0, cookedMeat: 4 },
+        player: { ...base.player, rawMeatSpoilTimer: 0, cookedMeatSpoilTimer: 215 },
+      },
+      "xbox",
+    );
+    expect(spoilChip?.textContent).toBe("🍖 Cooked 3:35");
+    expect(spoilChip?.classList.contains("urgent")).toBe(false);
+
+    // Hidden when carrying neither Raw nor Cooked Meat
+    hud.update(
+      {
+        ...base,
+        resources: { ...base.resources, rawMeat: 0, cookedMeat: 0 },
+        player: { ...base.player, rawMeatSpoilTimer: 0, cookedMeatSpoilTimer: 0 },
+      },
+      "xbox",
+    );
+    expect(spoilChip?.style["display"]).toBe("none");
+
+    // 2. Implant pouch displays live spoilage countdowns & scroll-fold cue responds to overflow/scroll
+    const implantBody = root.findAll((el) => el.dataset["implantField"] === "body")[0];
+    const scrollCue = root.findAll((el) => el.dataset["implantField"] === "scroll-cue")[0];
+    if (implantBody) {
+      implantBody.scrollHeight = 900;
+      implantBody.clientHeight = 360;
+      implantBody.scrollTop = 0;
+    }
+    hud.update(
+      {
+        ...base,
+        activeOverlay: "implant",
+        implantTab: "craft",
+        resources: { ...base.resources, rawMeat: 2, cookedMeat: 3 },
+        player: { ...base.player, rawMeatSpoilTimer: 22, cookedMeatSpoilTimer: 185 },
+      },
+      "xbox",
+    );
+    const pouch = root.findAll((el) => el.dataset["implantField"] === "resources")[0];
+    expect(pouch?.textContent).toContain("Raw Meat: 2 (0:22)");
+    expect(pouch?.textContent).toContain("Cooked Meat: 3 (3:05)");
+    expect(pouch?.findAll((el) => el.classList.contains("spoil-warn"))).toHaveLength(1);
+    expect(scrollCue?.classList.contains("visible")).toBe(true);
+    expect(scrollCue?.textContent).toContain("MORE BELOW");
+
+    // Scrolling to bottom hides scroll-fold cue cleanly
+    if (implantBody) {
+      implantBody.scrollTop = 540;
+      implantBody.dispatch("scroll");
+    }
+    expect(scrollCue?.classList.contains("visible")).toBe(false);
+
+    // 3. Pause Guides (Xbox & KBM) strictly say "7-sector Whistle Wheel" (ZERO "6-sector") & document Crouch / Dive / Tier Cycle
+    const pauseSnap = createMockSnapshot({ mode: "paused" });
+    hud.update(pauseSnap, "xbox", 0, false);
+    const tipsCard = root.findAll((el) => el.dataset["pauseTipsCard"] === "true")[0];
+    const ctrlCard = root.findAll((el) => el.dataset["pauseControlsCard"] === "true")[0];
+    expect(tipsCard?.textContent).toContain("7-sector Whistle Wheel");
+    expect(tipsCard?.textContent).not.toContain("6-sector");
+    expect(ctrlCard?.textContent).toContain("Crouch");
+    expect(ctrlCard?.textContent).toContain("Flyer Descend");
+    expect(ctrlCard?.textContent).toContain("Build Tier Cycle");
+
+    hud.update(pauseSnap, "keyboard-mouse", 0, false);
+    expect(tipsCard?.textContent).toContain("7-sector Whistle Wheel");
+    expect(tipsCard?.textContent).not.toContain("6-sector");
+
+    hud.dispose();
+  });
+
+  it("scopes flex: 1 to .ark-dino-actions .ark-mini-btn and prevents .ark-center-box recipe buttons from stretching vertically with zero backdrop-filter", () => {
+    expect(HUD_STYLES).not.toContain("backdrop-filter");
+
+    const baseMiniBtnRule = /(?:^|\n)\.ark-mini-btn\s*\{([^}]*)\}/.exec(HUD_STYLES);
+    expect(baseMiniBtnRule).not.toBeNull();
+    expect(baseMiniBtnRule?.[1]).not.toMatch(/\bflex\s*:\s*1\b/);
+
+    const dinoActionsMiniBtnRule = /(?:^|\n)\.ark-dino-actions\s+\.ark-mini-btn\s*\{([^}]*)\}/.exec(
+      HUD_STYLES,
+    );
+    expect(dinoActionsMiniBtnRule).not.toBeNull();
+    expect(dinoActionsMiniBtnRule?.[1]).toMatch(/\bflex\s*:\s*1\s*;/);
+
+    const centerBoxMiniBtnRule = /(?:^|\n)\.ark-center-box\s*>\s*\.ark-mini-btn\s*\{([^}]*)\}/.exec(
+      HUD_STYLES,
+    );
+    expect(centerBoxMiniBtnRule).not.toBeNull();
+    expect(centerBoxMiniBtnRule?.[1]).toMatch(/\bflex\s*:\s*0\s+0\s+auto\s*;/);
+    expect(centerBoxMiniBtnRule?.[1]).toMatch(/\bwidth\s*:\s*100%\s*;/);
+    expect(centerBoxMiniBtnRule?.[1]).toMatch(/\bpadding\s*:\s*7px\s+10px\s*;/);
   });
 });

@@ -29,12 +29,15 @@ export interface PlaySfxOptions {
   readonly maxConcurrent?: number;
 }
 
+export type LoopBusKind = "sfx" | "ambience";
+
 export interface SyncLoopOptions {
   readonly active: boolean;
   readonly gain: number;
   readonly playbackRate?: number;
   readonly lowpassHz?: number;
   readonly fadeSec?: number;
+  readonly bus?: LoopBusKind;
 }
 
 export interface SoundBankOptions {
@@ -42,20 +45,24 @@ export interface SoundBankOptions {
   readonly masterGain?: number;
   readonly musicGain?: number;
   readonly sfxGain?: number;
+  readonly ambienceGain?: number;
   readonly reverbWet?: number;
   readonly reverbIrClipId?: string;
   readonly enableCompressor?: boolean;
+  readonly priorityIds?: readonly string[];
 }
 
-interface BusVolumeOptions {
+export interface BusVolumeOptions {
   readonly master?: number;
   readonly sfx?: number;
+  readonly ambience?: number;
   readonly music?: number;
   readonly reverbWet?: number;
 }
 
-interface PreloadOptions {
+export interface PreloadOptions {
   readonly concurrency?: number;
+  readonly priorityIds?: readonly string[];
   readonly onClipLoaded?: (loaded: number, total: number, id: string) => void;
 }
 
@@ -72,6 +79,7 @@ interface ActiveLoopTrack {
   readonly source: AudioBufferSourceNode;
   readonly gainNode: GainNode;
   readonly filterNode: BiquadFilterNode | null;
+  bus: LoopBusKind;
   stopTimer: ReturnType<typeof setTimeout> | null;
   lastTargetGain: number;
   lastPlaybackRate: number;
@@ -153,7 +161,7 @@ function synthesizeCompactImpulseResponse(ctx: AudioContext): AudioBuffer | null
     typeof ctx.sampleRate === "number" && Number.isFinite(ctx.sampleRate) && ctx.sampleRate > 0
       ? Math.round(ctx.sampleRate)
       : 44100;
-  const durationSec = 0.6;
+  const durationSec = 0.55;
   const length = Math.max(1, Math.floor(sampleRate * durationSec));
   let buffer: AudioBuffer;
   try {
@@ -162,25 +170,42 @@ function synthesizeCompactImpulseResponse(ctx: AudioContext): AudioBuffer | null
     return null;
   }
 
-  // Deterministic LCG PRNG for reproducible subtle studio/outdoor ambience tail
+  // Deterministic LCG PRNG for smooth, spike-free diffuse velvet-noise outdoor ambience tail.
+  // Avoids isolated Dirac early-reflection spikes that cause metallic comb-filter slapback.
   let seed = 0x51a7c3d9;
-  const nextSigned = (): number => {
+  const nextUnit = (): number => {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-    return (seed / 0xffffffff) * 2 - 1;
+    return seed / 0x100000000;
   };
+
+  const attackSamples = Math.max(1, Math.floor(sampleRate * 0.018));
+  const gridSize = Math.max(1, Math.round(sampleRate * 0.00025));
 
   for (let ch = 0; ch < 2; ch += 1) {
     const channelData = buffer.getChannelData(ch);
-    let lpState = 0;
-    const lpCoeff = ch === 0 ? 0.34 : 0.3;
+    const cutoffHz = ch === 0 ? 1850 : 1750;
+    const lpCoeff = 1 - Math.exp((-2 * Math.PI * cutoffHz) / sampleRate);
+    let lp1 = 0;
+    let lp2 = 0;
+
+    let gridStart = 0;
+    let nextPulse = Math.floor(nextUnit() * gridSize);
+    let nextSign = nextUnit() < 0.5 ? 1 : -1;
+
     for (let i = 0; i < length; i += 1) {
+      if (i >= gridStart + gridSize) {
+        gridStart += gridSize;
+        nextPulse = gridStart + Math.floor(nextUnit() * gridSize);
+        nextSign = nextUnit() < 0.5 ? 1 : -1;
+      }
+      const impulse = i === nextPulse ? nextSign : 0;
+      lp1 += (impulse - lp1) * lpCoeff;
+      lp2 += (lp1 - lp2) * lpCoeff;
+
       const t = i / length;
-      const decay = Math.pow(1 - t, 2.8);
-      const raw = nextSigned();
-      lpState += (raw - lpState) * lpCoeff;
-      // Add subtle early reflections in the first 45ms
-      const earlyBoost = i === Math.floor(sampleRate * (ch === 0 ? 0.014 : 0.019)) ? 0.35 : 0;
-      channelData[i] = lpState * decay * 0.45 + earlyBoost;
+      const attackEnv = i < attackSamples ? i / attackSamples : 1;
+      const decay = Math.pow(1 - t, 3.0);
+      channelData[i] = lp2 * attackEnv * decay * 0.28;
     }
   }
   return buffer;
@@ -213,16 +238,21 @@ export class SoundBank {
   private readonly loader: AudioBufferDecoder;
   private readonly reverbIrClipId: string | undefined;
   private readonly enableCompressor: boolean;
+  private readonly defaultPriorityIds: readonly string[] | undefined;
 
   private masterGainTarget: number;
   private sfxGainTarget: number;
+  private ambienceGainTarget: number;
   private musicGainTarget: number;
   private reverbWetTarget: number;
+  private masterLowpassTargetHz = 20000;
 
   private ctx: AudioContext | null = null;
   private masterBus: GainNode | null = null;
+  private masterLowpass: BiquadFilterNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
   private sfxBus: GainNode | null = null;
+  private ambienceBus: GainNode | null = null;
   private musicBus: GainNode | null = null;
   private musicDuckGain: GainNode | null = null;
   private reverbSend: GainNode | null = null;
@@ -248,10 +278,12 @@ export class SoundBank {
     this.loader = options.loader ?? defaultBufferDecoder;
     this.masterGainTarget = clamp(options.masterGain ?? 1, 0, 2);
     this.sfxGainTarget = clamp(options.sfxGain ?? 1, 0, 2);
+    this.ambienceGainTarget = clamp(options.ambienceGain ?? 1, 0, 2);
     this.musicGainTarget = clamp(options.musicGain ?? 0.7, 0, 2);
     this.reverbWetTarget = clamp(options.reverbWet ?? 0.18, 0, 1);
     this.reverbIrClipId = options.reverbIrClipId;
     this.enableCompressor = options.enableCompressor ?? true;
+    this.defaultPriorityIds = options.priorityIds;
 
     for (const asset of assets) {
       this.assetById.set(asset.id, asset);
@@ -299,13 +331,36 @@ export class SoundBank {
       masterBus.connect(ctx.destination);
     }
 
+    let masterLowpass: BiquadFilterNode | null = null;
+    if (typeof ctx.createBiquadFilter === "function") {
+      try {
+        masterLowpass = ctx.createBiquadFilter();
+        masterLowpass.type = "lowpass";
+        setParamValue(masterLowpass.frequency, this.masterLowpassTargetHz, now);
+        const qParam = (masterLowpass as { readonly Q?: AudioParam }).Q;
+        if (qParam) {
+          setParamValue(qParam, 0.707, now);
+        }
+        masterLowpass.connect(masterBus);
+      } catch {
+        safeDisconnect(masterLowpass);
+        masterLowpass = null;
+      }
+    }
+
+    const busDestination: AudioNode = masterLowpass ?? masterBus;
+
     const sfxBus = ctx.createGain();
     setParamValue(sfxBus.gain, this.sfxGainTarget, now);
-    sfxBus.connect(masterBus);
+    sfxBus.connect(busDestination);
+
+    const ambienceBus = ctx.createGain();
+    setParamValue(ambienceBus.gain, this.ambienceGainTarget, now);
+    ambienceBus.connect(busDestination);
 
     const musicDuckGain = ctx.createGain();
     setParamValue(musicDuckGain.gain, 1, now);
-    musicDuckGain.connect(masterBus);
+    musicDuckGain.connect(busDestination);
 
     const musicBus = ctx.createGain();
     setParamValue(musicBus.gain, this.musicGainTarget, now);
@@ -336,7 +391,7 @@ export class SoundBank {
 
         reverbSend.connect(convolver);
         convolver.connect(reverbWetGain);
-        reverbWetGain.connect(masterBus);
+        reverbWetGain.connect(busDestination);
       } catch {
         safeDisconnect(reverbSend);
         safeDisconnect(convolver);
@@ -348,8 +403,10 @@ export class SoundBank {
     }
 
     this.masterBus = masterBus;
+    this.masterLowpass = masterLowpass;
     this.compressor = compressor;
     this.sfxBus = sfxBus;
+    this.ambienceBus = ambienceBus;
     this.musicBus = musicBus;
     this.musicDuckGain = musicDuckGain;
     this.reverbSend = reverbSend;
@@ -391,8 +448,10 @@ export class SoundBank {
     safeDisconnect(this.convolver);
     safeDisconnect(this.reverbWetGain);
     safeDisconnect(this.sfxBus);
+    safeDisconnect(this.ambienceBus);
     safeDisconnect(this.musicBus);
     safeDisconnect(this.musicDuckGain);
+    safeDisconnect(this.masterLowpass);
     safeDisconnect(this.masterBus);
     safeDisconnect(this.compressor);
 
@@ -400,8 +459,10 @@ export class SoundBank {
     this.convolver = null;
     this.reverbWetGain = null;
     this.sfxBus = null;
+    this.ambienceBus = null;
     this.musicBus = null;
     this.musicDuckGain = null;
+    this.masterLowpass = null;
     this.masterBus = null;
     this.compressor = null;
     this.ctx = null;
@@ -415,9 +476,34 @@ export class SoundBank {
       return 0;
     }
 
-    const pending = this.assets.filter((asset) => !this.buffers.has(asset.id));
+    let pending = this.assets.filter((asset) => !this.buffers.has(asset.id));
     if (pending.length === 0) {
       return this.buffers.size;
+    }
+
+    const effectivePriorityIds = options.priorityIds ?? this.defaultPriorityIds;
+    if (effectivePriorityIds && effectivePriorityIds.length > 0) {
+      const priorityRank = new Map<string, number>();
+      for (let i = 0; i < effectivePriorityIds.length; i += 1) {
+        const id = effectivePriorityIds[i];
+        if (id !== undefined && !priorityRank.has(id)) {
+          priorityRank.set(id, i);
+        }
+      }
+      pending = [...pending].sort((a, b) => {
+        const rankA = priorityRank.get(a.id);
+        const rankB = priorityRank.get(b.id);
+        if (rankA !== undefined && rankB !== undefined) {
+          return rankA - rankB;
+        }
+        if (rankA !== undefined) {
+          return -1;
+        }
+        if (rankB !== undefined) {
+          return 1;
+        }
+        return 0;
+      });
     }
 
     const concurrency = Math.max(1, Math.floor(options.concurrency ?? DEFAULT_CONCURRENCY));
@@ -691,7 +777,10 @@ export class SoundBank {
       return this.buffers.has(clipId);
     }
 
-    if (!ctx || ctx.state !== "running" || !this.sfxBus) {
+    const busKind: LoopBusKind = options.bus ?? "sfx";
+    const targetBus = busKind === "ambience" ? this.ambienceBus : this.sfxBus;
+
+    if (!ctx || ctx.state !== "running" || !targetBus) {
       return false;
     }
 
@@ -723,7 +812,7 @@ export class SoundBank {
         source.connect(gainNode);
       }
 
-      gainNode.connect(this.sfxBus);
+      gainNode.connect(targetBus);
       source.start(now);
 
       track = {
@@ -731,18 +820,26 @@ export class SoundBank {
         source,
         gainNode,
         filterNode,
+        bus: busKind,
         stopTimer: null,
         lastTargetGain: Number.NaN,
         lastPlaybackRate: Number.NaN,
         lastLowpassHz: Number.NaN,
       };
       this.activeLoops.set(clipId, track);
-    } else if (track.stopTimer !== null) {
-      clearTimeout(track.stopTimer);
-      track.stopTimer = null;
-      track.lastTargetGain = Number.NaN;
-      track.lastPlaybackRate = Number.NaN;
-      track.lastLowpassHz = Number.NaN;
+    } else {
+      if (track.bus !== busKind) {
+        safeDisconnect(track.gainNode);
+        track.gainNode.connect(targetBus);
+        track.bus = busKind;
+      }
+      if (track.stopTimer !== null) {
+        clearTimeout(track.stopTimer);
+        track.stopTimer = null;
+        track.lastTargetGain = Number.NaN;
+        track.lastPlaybackRate = Number.NaN;
+        track.lastLowpassHz = Number.NaN;
+      }
     }
 
     const targetGain = clamp(asset.gain * options.gain, 0, 4);
@@ -780,12 +877,34 @@ export class SoundBank {
     rampParamLinear(this.masterBus.gain, target, ctx.currentTime, 0.04);
   }
 
+  setAmbienceVolume(gain: number): void {
+    this.setBusVolumes({ ambience: gain });
+  }
+
+  setMasterLowpassHz(hz: number, rampSeconds = 0.16): void {
+    const clampedHz = clamp(hz, 120, 20000);
+    this.masterLowpassTargetHz = clampedHz;
+    const ctx = this.ctx;
+    if (!ctx || ctx.state !== "running" || !this.masterLowpass) {
+      return;
+    }
+    rampParamLinear(
+      this.masterLowpass.frequency,
+      clampedHz,
+      ctx.currentTime,
+      Math.max(0.005, rampSeconds),
+    );
+  }
+
   setBusVolumes(volumes: BusVolumeOptions): void {
     if (volumes.master !== undefined) {
       this.masterGainTarget = clamp(volumes.master, 0, 2);
     }
     if (volumes.sfx !== undefined) {
       this.sfxGainTarget = clamp(volumes.sfx, 0, 2);
+    }
+    if (volumes.ambience !== undefined) {
+      this.ambienceGainTarget = clamp(volumes.ambience, 0, 2);
     }
     if (volumes.music !== undefined) {
       this.musicGainTarget = clamp(volumes.music, 0, 2);
@@ -805,6 +924,9 @@ export class SoundBank {
     if (volumes.sfx !== undefined && this.sfxBus) {
       rampParamLinear(this.sfxBus.gain, this.sfxGainTarget, now, 0.03);
     }
+    if (volumes.ambience !== undefined && this.ambienceBus) {
+      rampParamLinear(this.ambienceBus.gain, this.ambienceGainTarget, now, 0.03);
+    }
     if (volumes.music !== undefined && this.musicBus) {
       rampParamLinear(this.musicBus.gain, this.musicGainTarget, now, 0.03);
     }
@@ -821,6 +943,7 @@ export class SoundBank {
     this.groupCursors.clear();
     this.jitterCursors.clear();
     this.suspended = false;
+    this.masterLowpassTargetHz = 20000;
   }
 
   private fadeOutMusicTrack(track: ActiveMusicTrack, ctx: AudioContext, fadeSec: number): void {

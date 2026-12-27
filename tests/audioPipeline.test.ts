@@ -1,11 +1,16 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  buildPreNormFilterGraph,
+  buildShortClipNormFilter,
+  buildTwoPassLoudnormFilter,
   computeAudioSourceHash,
   generateAudioModuleCode,
   parseExistingAudioSourceHashes,
+  parseLoudnormJson,
   resolveFfmpegBinary,
   runAudioAssetPipeline,
 } from "../scripts/audio/compiler.ts";
@@ -273,6 +278,64 @@ describe("audio manifest validation", () => {
         "g",
       ),
     ).toThrow(/Duplicate audio clip id/);
+  });
+
+  it("validates optional playbackRate, lowShelfDb, and highShelfDb mastering fields", () => {
+    const manifest = validateGameAudioManifest(
+      {
+        version: 1,
+        gameId: "g",
+        clips: [
+          {
+            id: "hmg-shot",
+            kind: "sfx",
+            source: "audio/ar-shot.wav",
+            playbackRate: 0.72,
+            lowShelfDb: 3.0,
+            highShelfDb: -1.5,
+          },
+        ],
+      },
+      "g",
+    );
+
+    const entry = manifest.clips[0];
+    expect(entry?.playbackRate).toBe(0.72);
+    expect(entry?.lowShelfDb).toBe(3.0);
+    expect(entry?.highShelfDb).toBe(-1.5);
+
+    expect(() =>
+      validateGameAudioManifest(
+        {
+          version: 1,
+          gameId: "g",
+          clips: [{ id: "a", kind: "sfx", source: "audio/a.wav", playbackRate: 0.1 }],
+        },
+        "g",
+      ),
+    ).toThrow(/playbackRate/);
+
+    expect(() =>
+      validateGameAudioManifest(
+        {
+          version: 1,
+          gameId: "g",
+          clips: [{ id: "a", kind: "sfx", source: "audio/a.wav", lowShelfDb: 18 }],
+        },
+        "g",
+      ),
+    ).toThrow(/lowShelfDb/);
+
+    expect(() =>
+      validateGameAudioManifest(
+        {
+          version: 1,
+          gameId: "g",
+          clips: [{ id: "a", kind: "sfx", source: "audio/a.wav", highShelfDb: -15 }],
+        },
+        "g",
+      ),
+    ).toThrow(/highShelfDb/);
   });
 });
 
@@ -657,5 +720,523 @@ console.error("Duration: 00:00:01.50, start: 0.000000");
     const fakeBin = path.join(dir, "ffmpeg-fake");
     fs.writeFileSync(fakeBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     expect(resolveFfmpegBinary(fakeBin)).toBe(fakeBin);
+  });
+
+  it("orders mono downmix first in pre-norm filter graph and applies RMS-capped safe limiting on short clips", () => {
+    const manifest = validateGameAudioManifest(
+      {
+        version: 1,
+        gameId: "filter-test",
+        clips: [
+          {
+            id: "mono-hmg",
+            kind: "sfx",
+            source: "audio/ar.wav",
+            channels: 1,
+            trimSilence: true,
+            maxDurationSec: 0.34,
+            highpassHz: 28,
+            lowpassHz: 5200,
+            playbackRate: 0.72,
+            lowShelfDb: 3.0,
+            highShelfDb: -1.0,
+          },
+          {
+            id: "stereo-bed",
+            kind: "ambience",
+            source: "audio/bed.wav",
+            channels: 2,
+          },
+        ],
+      },
+      "filter-test",
+    );
+
+    const monoEntry = manifest.clips[0];
+    const stereoEntry = manifest.clips[1];
+    expect(monoEntry).toBeDefined();
+    expect(stereoEntry).toBeDefined();
+    if (!monoEntry || !stereoEntry) return;
+
+    const monoGraph = buildPreNormFilterGraph(monoEntry, 0.34);
+    expect(monoGraph.filterComplex).toMatch(/^\[0:a\]pan=mono\|c0<c0\+c1,/);
+    expect(monoGraph.filterComplex).toContain("asetrate=31752,aresample=44100");
+    expect(monoGraph.filterComplex).toContain("bass=g=3:f=120:w=0.6");
+    expect(monoGraph.filterComplex).toContain("treble=g=-1:f=3500:w=0.6");
+    expect(monoGraph.filterComplex.indexOf("pan=mono")).toBeLessThan(
+      monoGraph.filterComplex.indexOf("silenceremove"),
+    );
+    // Leading silenceremove MUST precede atrim=duration so leading silence never truncates real onset
+    const leadingSilenceIdx = monoGraph.filterComplex.indexOf("silenceremove=");
+    const durationTrimIdx = monoGraph.filterComplex.indexOf("atrim=duration=0.34");
+    const trailingReverseIdx = monoGraph.filterComplex.indexOf("areverse,silenceremove=");
+    expect(leadingSilenceIdx).toBeGreaterThan(-1);
+    expect(durationTrimIdx).toBeGreaterThan(leadingSilenceIdx);
+    expect(trailingReverseIdx).toBeGreaterThan(durationTrimIdx);
+
+    const stereoGraph = buildPreNormFilterGraph(stereoEntry, 4.0);
+    expect(stereoGraph.filterComplex).not.toContain("pan=mono");
+
+    // Dense short clip (mean -6.5 dB, max -0.2 dB) targeting -14 LUFS -> target RMS -16 dB (-9.5 dB)
+    const denseFilter = buildShortClipNormFilter(
+      { sampleCount: 11025, meanVolumeDb: -6.5, maxVolumeDb: -0.2 },
+      -14,
+    );
+    expect(denseFilter).toBe("volume=-9.50dB,alimiter=limit=0.84:level=false:attack=2:release=40");
+
+    // Quiet transient clip (mean -26 dB, max -8 dB) is peak-capped to -2.0 dBFS (+6.0 dB)
+    const transientFilter = buildShortClipNormFilter(
+      { sampleCount: 11025, meanVolumeDb: -26.0, maxVolumeDb: -8.0 },
+      -14,
+    );
+    expect(transientFilter).toBe(
+      "volume=6.00dB,alimiter=limit=0.84:level=false:attack=2:release=40",
+    );
+
+    // Extreme hot short clip clamps attenuation at -24.00 dB and missing maxVolumeDb falls back safely
+    const hotFilter = buildShortClipNormFilter(
+      { sampleCount: 8000, meanVolumeDb: 0, maxVolumeDb: 0 },
+      -26,
+    );
+    expect(hotFilter).toBe("volume=-24.00dB,alimiter=limit=0.84:level=false:attack=2:release=40");
+    expect(
+      buildShortClipNormFilter({ sampleCount: null, meanVolumeDb: null, maxVolumeDb: null }, -16),
+    ).toBe("alimiter=limit=0.84:level=false:attack=2:release=40");
+  });
+
+  it("orders trimStartSec before leading silenceremove and parses 2-pass loudnorm JSON safely", () => {
+    const manifest = validateGameAudioManifest(
+      {
+        version: 1,
+        gameId: "order-test",
+        clips: [
+          {
+            id: "trimmed-sfx",
+            kind: "sfx",
+            source: "audio/trimmed.wav",
+            trimStartSec: 0.15,
+            maxDurationSec: 0.4,
+            trimSilence: true,
+          },
+        ],
+      },
+      "order-test",
+    );
+    const entry = manifest.clips[0];
+    expect(entry).toBeDefined();
+    if (!entry) return;
+
+    const graph = buildPreNormFilterGraph(entry, 0.4);
+    const startIdx = graph.filterComplex.indexOf("atrim=start=0.15");
+    const leadSilenceIdx = graph.filterComplex.indexOf("silenceremove=");
+    const durIdx = graph.filterComplex.indexOf("atrim=duration=0.4");
+    const trailSilenceIdx = graph.filterComplex.indexOf("areverse,silenceremove=");
+    expect(startIdx).toBeGreaterThan(-1);
+    expect(leadSilenceIdx).toBeGreaterThan(startIdx);
+    expect(durIdx).toBeGreaterThan(leadSilenceIdx);
+    expect(trailSilenceIdx).toBeGreaterThan(durIdx);
+
+    const parsed = parseLoudnormJson(`
+[Parsed_loudnorm_0 @ 0x1]
+{
+  "input_i" : "-21.75",
+  "input_tp" : "-3.12",
+  "input_lra" : "4.20",
+  "input_thresh" : "-32.10",
+  "target_offset" : "0.18"
+}
+`);
+    expect(parsed).toEqual({
+      inputI: -21.75,
+      inputTp: -3.12,
+      inputLra: 4.2,
+      inputThresh: -32.1,
+      targetOffset: 0.18,
+    });
+    expect(parsed && buildTwoPassLoudnormFilter(-16, parsed)).toBe(
+      "loudnorm=I=-16:TP=-2.0:LRA=11:measured_I=-21.75:measured_TP=-3.12:measured_LRA=4.20:measured_thresh=-32.10:offset=0.18:linear=true:print_format=summary,alimiter=limit=0.84:level=false:attack=2:release=40",
+    );
+
+    expect(parseLoudnormJson('{"input_i":"-inf","input_tp":"-inf"}')).toBeNull();
+    expect(parseLoudnormJson("no json here")).toBeNull();
+    expect(parseLoudnormJson('{"input_i": invalid')).toBeNull();
+  });
+
+  it("runs RMS norm for <1.2s post-trim clips and 2-pass linear loudnorm for >=1.2s clips", async () => {
+    const rootDir = createTempWorkspace();
+    const gameSrcDir = path.join(rootDir, "assets-src", "norm-test");
+    const gameOutAudioDir = path.join(rootDir, "src", "games", "norm-test", "assets", "audio");
+    fs.mkdirSync(path.join(gameSrcDir, "audio"), { recursive: true });
+    fs.mkdirSync(gameOutAudioDir, { recursive: true });
+
+    fs.writeFileSync(path.join(gameSrcDir, "audio", "short.wav"), Buffer.from("wav-short"));
+    fs.writeFileSync(path.join(gameSrcDir, "audio", "long.wav"), Buffer.from("wav-long"));
+
+    fs.writeFileSync(
+      path.join(gameSrcDir, "audio.json"),
+      JSON.stringify({
+        version: 1,
+        gameId: "norm-test",
+        clips: [
+          {
+            id: "short-hit",
+            kind: "sfx",
+            source: "audio/short.wav",
+            targetLufs: -17,
+            channels: 1,
+            sampleRate: 44100,
+          },
+          {
+            id: "long-loop",
+            kind: "ambience",
+            source: "audio/long.wav",
+            targetLufs: -22,
+            channels: 2,
+            sampleRate: 44100,
+          },
+        ],
+      }),
+      "utf8",
+    );
+
+    const monoMp3 = buildSyntheticMp3({
+      channels: 1,
+      sampleRate: 44100,
+      bitrateKbps: 96,
+      frameCount: 10,
+    });
+    const stereoMp3 = buildSyntheticMp3({
+      channels: 2,
+      sampleRate: 44100,
+      bitrateKbps: 128,
+      frameCount: 20,
+    });
+    const monoTemplate = path.join(rootDir, "mono.mp3");
+    const stereoTemplate = path.join(rootDir, "stereo.mp3");
+    const logPath = path.join(rootDir, "ffmpeg-calls.log");
+    fs.writeFileSync(monoTemplate, monoMp3);
+    fs.writeFileSync(stereoTemplate, stereoMp3);
+
+    const fakeFfmpeg = path.join(rootDir, "fake-ffmpeg-norm.mjs");
+    fs.writeFileSync(
+      fakeFfmpeg,
+      `#!/usr/bin/env node
+import fs from "node:fs";
+const args = process.argv.slice(2);
+fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify(args) + "\\n");
+const filterIdx = args.indexOf("-filter_complex");
+const filterArg = filterIdx >= 0 ? args[filterIdx + 1] : "";
+const inputIdx = args.indexOf("-i");
+const inputArg = inputIdx >= 0 ? args[inputIdx + 1] : "";
+const isShort = inputArg.endsWith("short.wav");
+const last = args[args.length - 1];
+
+if (!last || !last.endsWith(".mp3")) {
+  if (filterArg.includes("volumedetect")) {
+    // short.wav has 0.9s post-trim (<1.2s) even though raw Duration is 2.5s
+    console.error("[Parsed_volumedetect_0] n_samples: " + (isShort ? "39690" : "264600"));
+    console.error("[Parsed_volumedetect_0] mean_volume: -10.0 dB");
+    console.error("[Parsed_volumedetect_0] max_volume: -1.0 dB");
+    process.exit(0);
+  }
+  if (filterArg.includes("print_format=json")) {
+    console.error(JSON.stringify({
+      input_i: "-18.40",
+      input_tp: "-2.30",
+      input_lra: "3.50",
+      input_thresh: "-28.60",
+      target_offset: "0.12"
+    }));
+    process.exit(0);
+  }
+  console.error("Duration: 00:00:02.50, start: 0.000000");
+  process.exit(0);
+}
+fs.copyFileSync(isShort ? ${JSON.stringify(monoTemplate)} : ${JSON.stringify(stereoTemplate)}, last);
+`,
+      { mode: 0o755 },
+    );
+
+    const res = await runAudioAssetPipeline({
+      rootDir,
+      mode: "build",
+      gameFilter: "norm-test",
+      ffmpegBin: fakeFfmpeg,
+    });
+    expect(res.ok).toBe(true);
+
+    const calls = fs
+      .readFileSync(logPath, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as string[]);
+
+    const shortEncode = calls.find(
+      (c) => c.some((a) => a.endsWith("short.wav")) && c.some((a) => a.endsWith(".mp3")),
+    );
+    expect(shortEncode?.join(" ")).toContain(
+      "volume=-9.00dB,alimiter=limit=0.84:level=false:attack=2:release=40",
+    );
+    expect(shortEncode?.join(" ")).not.toContain("loudnorm=");
+
+    const longPass1 = calls.find(
+      (c) => c.some((a) => a.endsWith("long.wav")) && c.join(" ").includes("print_format=json"),
+    );
+    expect(longPass1?.join(" ")).toContain("loudnorm=I=-22:TP=-2.0:LRA=11:print_format=json");
+
+    const longEncode = calls.find(
+      (c) => c.some((a) => a.endsWith("long.wav")) && c.some((a) => a.endsWith(".mp3")),
+    );
+    expect(longEncode?.join(" ")).toContain(
+      "loudnorm=I=-22:TP=-2.0:LRA=11:measured_I=-18.40:measured_TP=-2.30:measured_LRA=3.50:measured_thresh=-28.60:offset=0.12:linear=true:print_format=summary,alimiter=limit=0.84:level=false:attack=2:release=40",
+    );
+  });
+
+  it("keeps computeAudioSourceHash backwards-compatible when optional tone/pitch fields are omitted and updates when set", () => {
+    const rootDir = createTempWorkspace();
+    const gameSrcDir = path.join(rootDir, "assets-src", "hash-game");
+    fs.mkdirSync(path.join(gameSrcDir, "audio"), { recursive: true });
+    fs.writeFileSync(path.join(gameSrcDir, "audio", "shot.wav"), Buffer.from("stable-wav-bytes"));
+
+    const baseManifest = validateGameAudioManifest(
+      {
+        version: 1,
+        gameId: "hash-game",
+        clips: [{ id: "shot", kind: "sfx", source: "audio/shot.wav" }],
+      },
+      "hash-game",
+    );
+    const shapedManifest = validateGameAudioManifest(
+      {
+        version: 1,
+        gameId: "hash-game",
+        clips: [
+          {
+            id: "shot",
+            kind: "sfx",
+            source: "audio/shot.wav",
+            playbackRate: 0.72,
+            lowShelfDb: 3.0,
+            highShelfDb: -1.5,
+          },
+        ],
+      },
+      "hash-game",
+    );
+    const baseEntry = baseManifest.clips[0];
+    const shapedEntry = shapedManifest.clips[0];
+    expect(baseEntry).toBeDefined();
+    expect(shapedEntry).toBeDefined();
+    if (!baseEntry || !shapedEntry) return;
+
+    const baseHash = computeAudioSourceHash(gameSrcDir, baseEntry);
+    const shapedHash = computeAudioSourceHash(gameSrcDir, shapedEntry);
+    expect(shapedHash).not.toBe(baseHash);
+
+    // Re-verifying with explicit undefined optional fields produces the exact same base hash
+    const omittedHash = computeAudioSourceHash(gameSrcDir, { ...baseEntry });
+    expect(omittedHash).toBe(baseHash);
+  });
+
+  it("compiles a loud stereo short WAV to mono without post-limiter clipping when ffmpeg is available", async () => {
+    const ffmpegBin = resolveFfmpegBinary();
+    if (!ffmpegBin) {
+      return;
+    }
+
+    const rootDir = createTempWorkspace();
+    const gameSrcDir = path.join(rootDir, "assets-src", "clip-guard");
+    const gameOutAudioDir = path.join(rootDir, "src", "games", "clip-guard", "assets", "audio");
+    fs.mkdirSync(path.join(gameSrcDir, "audio"), { recursive: true });
+    fs.mkdirSync(gameOutAudioDir, { recursive: true });
+
+    // Generate a loud 0.25s 0 dBFS stereo WAV (correlated L=R sine + harmonics)
+    const wavPath = path.join(gameSrcDir, "audio", "loud-stereo.wav");
+    const gen = spawnSync(
+      ffmpegBin,
+      [
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=220:sample_rate=44100:duration=0.25",
+        "-ac",
+        "2",
+        "-af",
+        "volume=0.98",
+        wavPath,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(gen.status).toBe(0);
+
+    fs.writeFileSync(
+      path.join(gameSrcDir, "audio.json"),
+      JSON.stringify({
+        version: 1,
+        gameId: "clip-guard",
+        clips: [
+          {
+            id: "loud-mono",
+            kind: "sfx",
+            source: "audio/loud-stereo.wav",
+            trimSilence: false,
+            maxDurationSec: 0.25,
+            fadeInMs: 0,
+            fadeOutMs: 10,
+            targetLufs: -13.5,
+            channels: 1,
+            sampleRate: 44100,
+          },
+        ],
+      }),
+      "utf8",
+    );
+
+    const res = await runAudioAssetPipeline({
+      rootDir,
+      mode: "build",
+      gameFilter: "clip-guard",
+      ffmpegBin,
+    });
+    expect(res.ok).toBe(true);
+
+    const mp3Path = path.join(gameOutAudioDir, "loud-mono.mp3");
+    const vd = spawnSync(
+      ffmpegBin,
+      ["-hide_banner", "-i", mp3Path, "-af", "volumedetect", "-f", "null", "-"],
+      { encoding: "utf8" },
+    );
+    const out = `${vd.stderr || ""}\n${vd.stdout || ""}`;
+    const maxMatch = /max_volume:\s*(-?\d+(?:\.\d+)?)\s*dB/.exec(out);
+    const meanMatch = /mean_volume:\s*(-?\d+(?:\.\d+)?)\s*dB/.exec(out);
+    expect(maxMatch).not.toBeNull();
+    expect(meanMatch).not.toBeNull();
+    expect(Number(maxMatch?.[1])).toBeLessThanOrEqual(-1.5);
+    expect(Number(meanMatch?.[1])).toBeLessThanOrEqual(-11.5);
+  });
+
+  it("strips leading silence before maxDurationSec and enforces <= -1.5 dB peak on 2-pass loudnorm clips with real ffmpeg", async () => {
+    const ffmpegBin = resolveFfmpegBinary();
+    if (!ffmpegBin) {
+      return;
+    }
+
+    const rootDir = createTempWorkspace();
+    const gameSrcDir = path.join(rootDir, "assets-src", "real-master");
+    const gameOutAudioDir = path.join(rootDir, "src", "games", "real-master", "assets", "audio");
+    fs.mkdirSync(path.join(gameSrcDir, "audio"), { recursive: true });
+    fs.mkdirSync(gameOutAudioDir, { recursive: true });
+
+    // 1. Short clip with 400ms leading silence + 800ms tone, trimmed to maxDurationSec: 0.25
+    const paddedWav = path.join(gameSrcDir, "audio", "padded-hit.wav");
+    const genShort = spawnSync(
+      ffmpegBin,
+      [
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-filter_complex",
+        "aevalsrc=0:s=44100:d=0.4[s];sine=f=440:r=44100:d=0.8[t];[s][t]concat=n=2:v=0:a=1,volume=0.95[out]",
+        "-map",
+        "[out]",
+        paddedWav,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(genShort.status).toBe(0);
+
+    // 2. Long 2.0s loud stereo clip to exercise 2-pass linear=true loudnorm + non-boosting alimiter
+    const longWav = path.join(gameSrcDir, "audio", "long-bed.wav");
+    const genLong = spawnSync(
+      ffmpegBin,
+      [
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-f",
+        "lavfi",
+        "-i",
+        "sine=frequency=330:sample_rate=44100:duration=2.0",
+        "-ac",
+        "2",
+        "-af",
+        "volume=0.98",
+        longWav,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(genLong.status).toBe(0);
+
+    fs.writeFileSync(
+      path.join(gameSrcDir, "audio.json"),
+      JSON.stringify({
+        version: 1,
+        gameId: "real-master",
+        clips: [
+          {
+            id: "padded-hit",
+            kind: "sfx",
+            source: "audio/padded-hit.wav",
+            trimSilence: true,
+            maxDurationSec: 0.25,
+            targetLufs: -17,
+            channels: 1,
+            sampleRate: 44100,
+          },
+          {
+            id: "long-bed",
+            kind: "ambience",
+            source: "audio/long-bed.wav",
+            trimSilence: false,
+            seamlessLoop: false,
+            targetLufs: -20,
+            channels: 2,
+            sampleRate: 44100,
+          },
+        ],
+      }),
+      "utf8",
+    );
+
+    const res = await runAudioAssetPipeline({
+      rootDir,
+      mode: "build",
+      gameFilter: "real-master",
+      ffmpegBin,
+    });
+    expect(res.ok).toBe(true);
+
+    // Verify padded-hit kept ~0.25s of real audio (NOT chopped into a 0.02s dud!) and <= -1.5 dB peak
+    const shortMp3Path = path.join(gameOutAudioDir, "padded-hit.mp3");
+    const shortInfo = parseMp3Metadata(fs.readFileSync(shortMp3Path));
+    expect(shortInfo.durationSec).toBeGreaterThanOrEqual(0.2);
+
+    const vdShort = spawnSync(
+      ffmpegBin,
+      ["-hide_banner", "-i", shortMp3Path, "-af", "volumedetect", "-f", "null", "-"],
+      { encoding: "utf8" },
+    );
+    const shortOut = `${vdShort.stderr || ""}\n${vdShort.stdout || ""}`;
+    const shortMax = /max_volume:\s*(-?\d+(?:\.\d+)?)\s*dB/.exec(shortOut);
+    expect(shortMax).not.toBeNull();
+    expect(Number(shortMax?.[1])).toBeLessThanOrEqual(-1.5);
+
+    // Verify 2-pass loudnorm clip also stays <= -1.5 dB peak
+    const longMp3Path = path.join(gameOutAudioDir, "long-bed.mp3");
+    const vdLong = spawnSync(
+      ffmpegBin,
+      ["-hide_banner", "-i", longMp3Path, "-af", "volumedetect", "-f", "null", "-"],
+      { encoding: "utf8" },
+    );
+    const longOut = `${vdLong.stderr || ""}\n${vdLong.stdout || ""}`;
+    const longMax = /max_volume:\s*(-?\d+(?:\.\d+)?)\s*dB/.exec(longOut);
+    expect(longMax).not.toBeNull();
+    expect(Number(longMax?.[1])).toBeLessThanOrEqual(-1.5);
   });
 });

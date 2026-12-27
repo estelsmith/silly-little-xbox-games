@@ -3,8 +3,11 @@ import {
   SoundBank,
   type AudioBufferDecoder,
   type AudioClipKind,
+  type BusVolumeOptions,
   type CompiledAudioAsset,
+  type LoopBusKind,
   type PlaySfxOptions,
+  type PreloadOptions,
   type SoundBankOptions,
   type SyncLoopOptions,
 } from "../src/shared/soundAssets.ts";
@@ -37,6 +40,7 @@ interface MockGainNode {
 interface MockBiquadFilterNode {
   type: BiquadFilterType;
   frequency: MockAudioParam;
+  Q: MockAudioParam;
   connect: ReturnType<typeof vi.fn>;
   disconnect: ReturnType<typeof vi.fn>;
 }
@@ -176,6 +180,7 @@ function createMockWebAudioContext(options?: {
       const filter: MockBiquadFilterNode = {
         type: "lowpass",
         frequency: makeParam(20000),
+        Q: makeParam(1),
         connect: vi.fn(),
         disconnect: vi.fn(),
       };
@@ -439,9 +444,10 @@ describe("SoundBank", () => {
       };
       expect(bank.syncLoop("engine", startOpts)).toBe(true);
       expect(harness.sources).toHaveLength(1);
-      expect(harness.filters).toHaveLength(1);
+      // filters[0] is masterLowpass, filters[1] is the per-loop lowpass filter
+      expect(harness.filters).toHaveLength(2);
       expect(harness.sources[0]?.playbackRate.linearRampToValueAtTime).toHaveBeenCalled();
-      expect(harness.filters[0]?.frequency.linearRampToValueAtTime).toHaveBeenCalled();
+      expect(harness.filters[1]?.frequency.linearRampToValueAtTime).toHaveBeenCalled();
 
       // Deactivating fades out and stops after timer
       expect(bank.syncLoop("engine", { active: false, gain: 0, fadeSec: 0.05 })).toBe(true);
@@ -561,7 +567,8 @@ describe("SoundBank", () => {
     ).toBe(true);
 
     const source = harness.sources[0];
-    const filter = harness.filters[0];
+    // filters[0] is masterLowpass; filters[1] is the per-loop filter
+    const filter = harness.filters[1];
     const loopGain = harness.gains[harness.gains.length - 1];
     expect(loopGain?.gain.linearRampToValueAtTime).toHaveBeenCalledTimes(1);
     expect(source?.playbackRate.linearRampToValueAtTime).toHaveBeenCalledTimes(1);
@@ -633,5 +640,170 @@ describe("SoundBank", () => {
     expect(harness.sources[2]?.buffer).toBe(buffers.get("/audio/step-1.mp3"));
 
     bank.dispose();
+  });
+
+  it("synthesizes a smooth spike-free velvet-noise reverb IR without metallic Dirac impulses", async () => {
+    const bank = new SoundBank([makeAsset("hit", "sfx")], {
+      loader: () => Promise.resolve(makeFakeBuffer(0.3)),
+    });
+    const harness = createMockWebAudioContext();
+    await bank.preload(harness.ctx);
+
+    const irBuffer = harness.convolvers[0]?.buffer;
+    expect(irBuffer).not.toBeNull();
+    if (!irBuffer) return;
+
+    expect(irBuffer.numberOfChannels).toBe(2);
+    expect(irBuffer.duration).toBeCloseTo(0.55, 2);
+
+    const ch0 = irBuffer.getChannelData(0);
+    const ch1 = irBuffer.getChannelData(1);
+
+    let maxAbs0 = 0;
+    let maxAbs1 = 0;
+    let sumSq0 = 0;
+    let diffSum = 0;
+    for (let i = 0; i < ch0.length; i += 1) {
+      const s0 = ch0[i] ?? 0;
+      const s1 = ch1[i] ?? 0;
+      maxAbs0 = Math.max(maxAbs0, Math.abs(s0));
+      maxAbs1 = Math.max(maxAbs1, Math.abs(s1));
+      sumSq0 += s0 * s0;
+      diffSum += Math.abs(s0 - s1);
+    }
+
+    // Zero metallic 0.35 Dirac spike anywhere; smooth velvet-noise peak strictly < 0.25
+    expect(maxAbs0).toBeLessThan(0.25);
+    expect(maxAbs1).toBeLessThan(0.25);
+    // Non-zero diffuse stereo tail with soft onset
+    expect(Math.sqrt(sumSq0 / ch0.length)).toBeGreaterThan(0.001);
+    expect(diffSum).toBeGreaterThan(0);
+    expect(Math.abs(ch0[0] ?? 0)).toBeLessThan(0.01);
+
+    // Explicitly verify the old 14ms / 19ms Dirac spike samples are smooth
+    const oldSpikeL = Math.floor(irBuffer.sampleRate * 0.014);
+    const oldSpikeR = Math.floor(irBuffer.sampleRate * 0.019);
+    expect(Math.abs(ch0[oldSpikeL] ?? 0)).toBeLessThan(0.15);
+    expect(Math.abs(ch1[oldSpikeR] ?? 0)).toBeLessThan(0.15);
+
+    bank.dispose();
+  });
+
+  it("routes ambience loops to dedicated ambienceBus, controls setAmbienceVolume(), and filters all buses via setMasterLowpassHz()", async () => {
+    const assets: readonly CompiledAudioAsset[] = [
+      makeAsset("waves", "ambience", { gain: 1.0 }),
+      makeAsset("torch", "loop", { gain: 0.9 }),
+    ];
+    const bank = new SoundBank(assets, {
+      loader: () => Promise.resolve(makeFakeBuffer(1.5)),
+      ambienceGain: 0.42,
+    });
+    const harness = createMockWebAudioContext();
+
+    // Calling setMasterLowpassHz() before attachContext stores target for initial setup
+    bank.setMasterLowpassHz(800, 0.2);
+
+    await bank.preload(harness.ctx);
+
+    // gains order in attachContext: [0]=masterBus, [1]=sfxBus, [2]=ambienceBus, [3]=musicDuckGain, [4]=musicBus, [5]=reverbSend, [6]=reverbWetGain
+    const sfxBus = harness.gains[1];
+    const ambienceBus = harness.gains[2];
+    const masterFilter = harness.filters[0];
+    expect(ambienceBus?.gain.value).toBeCloseTo(0.42, 4);
+    expect(masterFilter?.type).toBe("lowpass");
+    expect(masterFilter?.frequency.value).toBe(800);
+    expect(masterFilter?.Q.value).toBeCloseTo(0.707, 3);
+
+    // Master lowpass ramp clamps bounds [120, 20000] and anchors linear ramp
+    masterFilter?.frequency.linearRampToValueAtTime.mockClear();
+    bank.setMasterLowpassHz(550, 0.18);
+    expect(masterFilter?.frequency.cancelScheduledValues).toHaveBeenCalled();
+    expect(masterFilter?.frequency.linearRampToValueAtTime).toHaveBeenCalledWith(550, 1.18);
+
+    bank.setMasterLowpassHz(50, 0.1);
+    expect(masterFilter?.frequency.linearRampToValueAtTime).toHaveBeenLastCalledWith(120, 1.1);
+
+    bank.setMasterLowpassHz(30000, 0.1);
+    expect(masterFilter?.frequency.linearRampToValueAtTime).toHaveBeenLastCalledWith(20000, 1.1);
+
+    // Route ambience loop to ambienceBus and default loop to sfxBus
+    const ambienceBusKind: LoopBusKind = "ambience";
+    expect(bank.syncLoop("waves", { active: true, gain: 0.8, bus: ambienceBusKind })).toBe(true);
+    const wavesGain = harness.gains[harness.gains.length - 1];
+    expect(wavesGain?.connect).toHaveBeenCalledWith(ambienceBus);
+
+    expect(bank.syncLoop("torch", { active: true, gain: 0.5 })).toBe(true);
+    const torchGain = harness.gains[harness.gains.length - 1];
+    expect(torchGain?.connect).toHaveBeenCalledWith(sfxBus);
+
+    // Re-routing an active loop dynamically moves its gainNode to the new bus
+    expect(bank.syncLoop("torch", { active: true, gain: 0.5, bus: "ambience" })).toBe(true);
+    expect(torchGain?.disconnect).toHaveBeenCalled();
+    expect(torchGain?.connect).toHaveBeenLastCalledWith(ambienceBus);
+
+    // setAmbienceVolume() and setBusVolumes({ ambience }) ramp ambienceBus.gain smoothly
+    ambienceBus?.gain.linearRampToValueAtTime.mockClear();
+    bank.setAmbienceVolume(0.65);
+    expect(ambienceBus?.gain.linearRampToValueAtTime).toHaveBeenCalledWith(0.65, 1.03);
+
+    const busVolumes: BusVolumeOptions = { ambience: 0.35 };
+    bank.setBusVolumes(busVolumes);
+    expect(ambienceBus?.gain.linearRampToValueAtTime).toHaveBeenLastCalledWith(0.35, 1.03);
+
+    // Suspended context skips ramping masterLowpass & ambienceBus cleanly
+    harness.setState("suspended");
+    masterFilter?.frequency.linearRampToValueAtTime.mockClear();
+    ambienceBus?.gain.linearRampToValueAtTime.mockClear();
+    bank.setMasterLowpassHz(550, 0.18);
+    bank.setAmbienceVolume(0.9);
+    expect(masterFilter?.frequency.linearRampToValueAtTime).not.toHaveBeenCalled();
+    expect(ambienceBus?.gain.linearRampToValueAtTime).not.toHaveBeenCalled();
+
+    // detachContext disconnects ambienceBus and masterLowpass without closing shared ctx
+    bank.detachContext();
+    expect(ambienceBus?.disconnect).toHaveBeenCalled();
+    expect(masterFilter?.disconnect).toHaveBeenCalled();
+    expect(harness.closeSpy).not.toHaveBeenCalled();
+
+    bank.dispose();
+  });
+
+  it("decodes priorityIds first in preload() and supports constructor default priorityIds", async () => {
+    const assets: readonly CompiledAudioAsset[] = [
+      makeAsset("a", "sfx"),
+      makeAsset("b", "sfx"),
+      makeAsset("c", "sfx"),
+      makeAsset("d", "sfx"),
+    ];
+
+    const decodeOrder: string[] = [];
+    const bank = new SoundBank(assets, {
+      loader: (url) => {
+        decodeOrder.push(url);
+        return Promise.resolve(makeFakeBuffer(0.25));
+      },
+    });
+    const harness = createMockWebAudioContext();
+    const preloadOpts: PreloadOptions = {
+      concurrency: 1,
+      priorityIds: ["c", "a", "nonexistent", "c"],
+    };
+    await bank.preload(harness.ctx, preloadOpts);
+
+    expect(decodeOrder).toEqual(["/audio/c.mp3", "/audio/a.mp3", "/audio/b.mp3", "/audio/d.mp3"]);
+    bank.dispose();
+
+    // Constructor priorityIds used when preload() omits priorityIds
+    const ctorOrder: string[] = [];
+    const bank2 = new SoundBank(assets, {
+      priorityIds: ["d", "b"],
+      loader: (url) => {
+        ctorOrder.push(url);
+        return Promise.resolve(makeFakeBuffer(0.25));
+      },
+    });
+    await bank2.preload(harness.ctx, { concurrency: 1 });
+    expect(ctorOrder).toEqual(["/audio/d.mp3", "/audio/b.mp3", "/audio/a.mp3", "/audio/c.mp3"]);
+    bank2.dispose();
   });
 });

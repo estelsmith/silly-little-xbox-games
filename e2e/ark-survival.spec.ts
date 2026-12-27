@@ -54,7 +54,7 @@ test.describe("ARK: Survival Evolved (3D Babylon.js)", () => {
     expect(initialMetrics.loadedModels).toBe(35);
     expect(initialMetrics.totalModels).toBe(35);
     expect(initialMetrics.activeLights).toBeLessThanOrEqual(4);
-    expect(initialMetrics.audioTotalClips).toBeGreaterThanOrEqual(70);
+    expect(initialMetrics.audioTotalClips).toBe(72);
     expect(initialMetrics.drawCalls).toBeGreaterThan(0);
     expect(initialMetrics.activeMeshCount).toBeGreaterThan(0);
     expect(initialMetrics.meshCount).toBeGreaterThan(0);
@@ -393,6 +393,7 @@ test.describe("ARK: Survival Evolved (3D Babylon.js)", () => {
     });
     await waitForAnimationFrames(page, 2);
     await expect(page.locator('[data-overlay="whistle-wheel"]')).toBeVisible();
+    await expect(page.locator("[data-whistle-sector]")).toHaveCount(7);
 
     await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
@@ -404,6 +405,7 @@ test.describe("ARK: Survival Evolved (3D Babylon.js)", () => {
     await expect(page.locator('[data-overlay="implant"]')).toBeVisible();
     await expect(page.locator('[data-container-column="player"]')).toBeVisible();
     await expect(page.locator('[data-container-column="center"]')).toBeVisible();
+    await expect(page.locator('[data-container-column="container"]')).toBeVisible();
     const containerMetrics = await page.evaluate(() => {
       const state = window.__GAME_DEBUG__?.getState();
       return {

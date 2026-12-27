@@ -6,30 +6,34 @@
 
 1. **Awaken, Gather & Dive on South Beach**: Inspect your glowing cyan wrist **Specimen Implant**, punch palm trees, pick beach stones, forage berry bushes, stay hydrated via fresh water, rain, or a refillable **Waterskin**, and dive below the coastal shelf (`Oxygen` vital) to harvest seabed **Silica Pearls** while evading patrolling **Megalodons**.
 2. **Unlock 28 Engrams, Modular Snap Bases & Metal Tier**: Open your holographic hex-grid **Specimen Implant** to spend **Stat Points** across 5 attributes (`Health`, `Stamina`, `Oxygen`, `Weight`, `Melee`), learn 28 Engrams (`Stone Pick` through `Metal Pick`, `Metal Hatchet`, `Metal Pike`, `Crossbow`, and `Flak Armor`), snap **Foundations**, **Walls**, **Doorframes** (interactive swinging doors), and **Roofs** across `Thatch` / `Wood` / `Stone` tiers for the enclosed **Home** shelter buff, and manage real fuel-burning **Campfires**, **Mortar & Pestles**, **Refining Forges**, **Smithies**, and **Storage Boxes** via the 3-column **Container Transfer** UI.
-3. **Asymmetric Harvesting, Tool Durability & Spoilage**: Slain wild dinosaurs drop harvestable carcasses—Picks favor Flint, Metal Ore, Thatch & Raw Meat while Hatchets favor Wood, Stone & Hide. Track hotbar **durability/fuel strips**, retrieve stuck thrown spears, and turn spoiled meat + Narcoberries into **Narcotics** at a Mortar & Pestle.
-4. **Passive & High-Efficiency Knockout Taming Across 11 Species**: Hand-feed docile **Dodos** passively, or **Bola**-snare and knock out **Parasaurs**, **Dilophosaurs**, **Triceratops**, **Raptors**, **T-Rexes**, **Pteranodons** (3D stamina flight + Barrel Roll), **Stegosauruses** (3 swappable plate modes), **Ankylosauruses** (`-75%` metal carry weight), **Carnotauruses** (bleed headbutt), and ocean **Megalodons**—then level tamed dino stats (`HP`/`Stam`/`Weight`/`Melee`) and manage per-dino inventories & saddle armor.
-5. **Tactical Whistle Wheel, Explorer Notes & Artifact Cave**: Hold the 6-sector holographic **Whistle Radial Wheel** (`Follow All`, `Stop All`, `Attack Target`, `Move To`, `Passive`, `Neutral/Aggressive`), discover **5 Explorer Notes** for stacking `2× XP` boosts & Lore Codex entries, and brave the northwest Highland **Artifact Cave** gauntlet.
+3. **Asymmetric Harvesting, Tool Durability & Spoilage**: Slain wild dinosaurs drop harvestable carcasses—Picks favor Flint, Metal Ore, Thatch & Raw Meat while Hatchets favor Wood, Stone & Hide. Track hotbar **durability/fuel strips**, live **Raw & Cooked Meat spoilage timers**, retrieve stuck thrown spears, repair worn tools directly in the Implant, and turn spoiled meat + Narcoberries into **Narcotics** at a Mortar & Pestle.
+4. **Passive & High-Efficiency Knockout Taming Across 11 Species**: Hand-feed docile **Dodos** passively, or **Bola**-snare and knock out **Parasaurs**, **Dilophosaurs**, **Triceratops**, **Raptors**, **T-Rexes**, **Pteranodons** (3D stamina flight + Barrel Roll), **Stegosauruses** (3 swappable plate modes), **Ankylosauruses** (`-75%` metal carry weight), **Carnotauruses** (bleed headbutt), and ocean **Megalodons**—then open a tame's Inventory (`X`/`R`) to transfer gear & select exact per-species Dino Stat upgrades (`HP`/`Stam`/`Weight`/`Melee`) in the 3-column Container center column.
+5. **7-Sector Tactical Whistle Wheel, Explorer Notes & Artifact Cave**: Hold the 7-sector holographic **Whistle Radial Wheel** (`Follow All`, `Stop All`, `Attack Target`, `Move To`, `Passive`, `Neutral`, `Aggressive`), discover **5 Explorer Notes** for stacking `2× XP` boosts & Lore Codex entries, and brave the northwest Highland **Artifact Cave** gauntlet.
 6. **Survive Weather, Defeat the Obelisk Guardian & Ascend**: Brave dynamic **Clear / Rain / Fog** weather with lightning, night chill, overheating, dehydration, Torpor, and timed **Death Caches**; gather **3 Island Artifacts**, summon and defeat the **Alpha Rex Obelisk Guardian** at the North Green Obelisk, and Ascend (with Endless Sandbox continuation).
 
 ## Controls
 
 All input routes strictly through `src/shared/input.ts` (`SharedInput`).
 
-| Action                                          | Xbox Gamepad               | Keyboard & Mouse                               |
-| :---------------------------------------------- | :------------------------- | :--------------------------------------------- |
-| Move / Steer Mount / Swim                       | Left Stick (`LS`)          | `WASD` / Arrows                                |
-| Look / Orbit Camera                             | Right Stick (`RS`)         | Mouse (Click Canvas for Pointer Lock)          |
-| Primary Attack / Harvest / Shoot / Place        | `RT`                       | `Left Click`                                   |
-| Aim / Throw Spear / Dino Special                | `LT`                       | `Right Click` or `E`                           |
-| Jump / Swim Up / Mount Hop / Confirm            | `A`                        | `Space` / `Enter`                              |
-| Sprint / Dive Underwater (Hold)                 | Hold `LB` or `LS`          | Hold `Shift`                                   |
-| Interact / Container / Passive Feed / Loot      | `X`                        | `R` or `X`                                     |
-| Mount / Dismount / Feed Narcotic / Demolish     | `Y`                        | `Q`                                            |
-| Cycle 7-Slot Hotbar (incl. Bola) / Rotate Build | `RB` / `D-Pad ← →`         | `F` / Mouse Wheel / `2` & `4` (`Q`/`E` rotate) |
-| Implant Menu (Craft / Engrams / Map / Lore)     | `B` or `D-Pad ↑`           | `B` / `1`                                      |
-| Whistle Pack (Tap) / Whistle Wheel (Hold)       | `D-Pad ↓` (Hold for Wheel) | `3` (Hold for Wheel)                           |
-| Toggle 1st / 3rd-Person Camera                  | `LB + D-Pad ↓`             | `Shift + 3`                                    |
-| Pause / Cancel Placement / Close Overlay        | `Menu` / `View`            | `Esc`                                          |
+| Action                                           | Xbox Gamepad                                       | Keyboard & Mouse                                           |
+| :----------------------------------------------- | :------------------------------------------------- | :--------------------------------------------------------- |
+| Move / Steer Mount / Swim                        | Left Stick (`LS`)                                  | `WASD` / Arrows                                            |
+| Look / Orbit Camera                              | Right Stick (`RS`)                                 | Mouse (Click Canvas for Pointer Lock)                      |
+| Primary Attack / Harvest / Shoot / Place         | `RT`                                               | `Left Click`                                               |
+| Aim (Draw Charge) / Throw Spear / Dino Special   | `LT`                                               | `Right Click` or `E`                                       |
+| Jump / Swim Up / Mount Hop / Confirm             | `A`                                                | `Space` / `Enter`                                          |
+| Sprint (Surface & Land)                          | Hold `LB` or `LS`                                  | Hold `Shift`                                               |
+| Crouch (Stealth — Decoupled from Interact)       | `LB + Y`                                           | `Shift + Q`                                                |
+| Dive Underwater / Pteranodon Descend             | Hold `B`                                           | Hold `B`                                                   |
+| Interact / Container / Mount Inv / Passive Feed  | `X`                                                | `R` or `X`                                                 |
+| Ride Mount / Dismount / Feed Narcotic / Demolish | `Y`                                                | `Q`                                                        |
+| Cycle 7-Slot Hotbar (incl. Bola) / Rotate Build  | `RB` / `D-Pad ← →`                                 | `F` / Mouse Wheel / `2` & `4` (`Q`/`E` rotate)             |
+| Implant Menu / Cycle Modular Build Tier          | `B` or `D-Pad ↑` (`D-Pad ↑` while build)           | `B` / `1` (`1` cycles Thatch/Wood/Stone tier)              |
+| Implant Tool Repair / Drop Heavy Item (-5)       | `RT` (Repair) / `X` (Drop Heavy)                   | Click Repair / `R` or `X` (Drop Heavy)                     |
+| 3-Column Container Navigation                    | `D-Pad ←→` Col · `↑↓` Row · `A` Act · `LB/RB` Tabs | `A`/`D` Col · `W`/`S` Row · `Enter` Act · `Shift`/`F` Tabs |
+| Whistle Pack (Tap) / 7-Sector Whistle Wheel      | `D-Pad ↓` (Hold for Wheel)                         | `3` (Hold for Wheel)                                       |
+| Toggle 1st / 3rd-Person Camera                   | `LB + D-Pad ↓`                                     | `Shift + 3`                                                |
+| Pause / Cancel Placement / Close Overlay         | `Menu` / `View`                                    | `Esc`                                                      |
 
 ## Architecture
 
@@ -41,7 +45,7 @@ All input routes strictly through `src/shared/input.ts` (`SharedInput`).
 - `modelCatalog.ts`: Managed loader for all **35 compiled Blender `.glb` assets** (`assets/models.generated.ts`: all 11 dinosaurs with articulated glTF animations, 3 landmarks incl. Explorer Note ruins, 7 structures/stations, 4 biome props, and 10 held primitive & metal tools) with strict `4`/`2` light caps.
 - `worldBuilder.ts`: Procedural IBL `environmentTexture`, player-centered `1024×1024` PCF directional `ShadowGenerator`, strict `<= 4` active lights with balanced burnt-amber firelight, underwater teal-cobalt fog/caustics/bubbles, rainstorm lightning, modular snap bases & swinging doors, Artifact Cave, Explorer Note ruins, and grounded Death Cache backpack.
 - `entities3d.ts`: Unfrozen PBR-tinted dinosaurs with glTF animation playback (`Roar`, `FrillFlare`, `WingFlap`, `Stride`, `Charge`), soft radial-alpha contact shadows, ADS bow/crossbow pullback & string tension, stuck retrievable thrown spears, 3rd-person equipped tools, and pooled directional VFX.
-- `hudStyles.ts` / `hudMap.ts` / `hudImplant.ts` / `hud.ts`: Modular `1280×720` holographic hex-grid HUD (`0` `backdrop-filter`, `0` steady-state DOM churn), conditional Oxygen & Player Torpor vitals, 10 status badges (`Home`, `2× XP`, `Crouch`), 5 screen-edge vignettes, `3px` hotbar durability/fuel strips, crimson `×` hitmarker, ADS tension brackets, 6-slot pooled floating damage/torpor numbers, 3-column Container Transfer UI, dark-silhouette locked Engrams, Explorer Note Dossier banner & Lore Codex, live 2D SVG Island Tactical Map, and 6-sector Whistle Radial Wheel.
+- `hudStyles.ts` / `hudMap.ts` / `hudImplant.ts` / `hud.ts`: Modular `1280×720` holographic hex-grid HUD (`0` `backdrop-filter`, `0` steady-state DOM churn), conditional Oxygen & Player Torpor vitals, live Raw/Cooked Meat spoilage countdown chips, 10 status badges (`Home`, `2× XP`, `Crouch`), 5 screen-edge vignettes, `3px` hotbar durability/fuel strips, crimson `×` hitmarker, ADS tension brackets, 6-slot pooled floating damage/torpor numbers, 3-column focusable Container Transfer UI (Player ↔ Center Recipes/Fuel/Dino Stats ↔ Storage), Implant Repair/Drop Heavy actions & scroll-fold cue, dark-silhouette locked Engrams, Explorer Note Dossier banner & Lore Codex, live 2D SVG Island Tactical Map, and 7-sector Whistle Radial Wheel.
 - `sceneController.ts` & `index.ts`: 1st-person & 3rd-person camera controller, spatial audio & weather/underwater loop sync, Whistle Wheel & Container Transfer input routing via `SharedInput`, pointer-lock lifecycle, gamepad rumble, `GameDebugHandle`, and `mountArkSurvival`.
 
 ## Debug Actions (`window.__GAME_DEBUG__`)

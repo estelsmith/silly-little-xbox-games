@@ -646,6 +646,17 @@ export const HUD_STYLES = `
   background: rgba(42, 32, 6, 0.92);
   color: #fef08a;
 }
+.ark-mini-chip.spoil {
+  border-color: rgba(134, 239, 172, 0.68);
+  background: rgba(10, 38, 30, 0.92);
+  color: #bbf7d0;
+  font-variant-numeric: tabular-nums;
+}
+.ark-mini-chip.spoil.urgent {
+  border-color: rgba(251, 191, 36, 0.9);
+  background: rgba(54, 32, 6, 0.94);
+  color: #fef08a;
+}
 
 /* ---- Left-Side Stacked Harvest & Event Feed (Pooled Fixed Rows) ---- */
 .ark-harvest-feed {
@@ -2074,10 +2085,10 @@ export const HUD_STYLES = `
 .ark-stat-alloc-items {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   flex: 1;
   justify-content: flex-end;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
 }
 .ark-stat-alloc-chip {
   display: inline-flex;
@@ -2094,7 +2105,10 @@ export const HUD_STYLES = `
   white-space: nowrap;
 }
 .ark-stat-plus-btn {
-  padding: 1px 5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1.5px 6px;
   border-radius: 4px;
   background: rgba(22, 64, 80, 0.85);
   border: 1.5px solid rgba(79, 232, 255, 0.45);
@@ -2102,6 +2116,7 @@ export const HUD_STYLES = `
   font-family: inherit;
   font-size: 10px;
   font-weight: 900;
+  white-space: nowrap;
   cursor: pointer;
 }
 .ark-stat-plus-btn.ready {
@@ -2109,6 +2124,23 @@ export const HUD_STYLES = `
   border-color: #fef08a;
   color: #ffffff;
   box-shadow: 0 0 10px rgba(250, 204, 21, 0.45);
+}
+.ark-stat-plus-btn.drop-btn {
+  background: rgba(18, 48, 64, 0.92);
+  border-color: rgba(79, 232, 255, 0.56);
+  color: #d9f4fc;
+}
+.ark-stat-plus-btn.drop-btn.warn {
+  background: rgba(120, 62, 8, 0.94);
+  border-color: #fbbf24;
+  color: #fef3c7;
+  box-shadow: 0 0 8px rgba(251, 191, 36, 0.42);
+}
+.ark-stat-plus-btn.drop-btn.danger {
+  background: rgba(138, 22, 28, 0.96);
+  border-color: #f87171;
+  color: #fee2e2;
+  box-shadow: 0 0 10px rgba(239, 68, 68, 0.55);
 }
 .ark-stat-plus-btn.focused {
   border-color: #ffffff;
@@ -2145,6 +2177,11 @@ export const HUD_STYLES = `
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+.ark-pouch-chip.spoil-warn {
+  border-color: rgba(251, 191, 36, 0.85);
+  background: rgba(52, 30, 8, 0.94);
+  color: #fef08a;
+}
 .ark-pouch-dot {
   width: 6px;
   height: 6px;
@@ -2152,11 +2189,71 @@ export const HUD_STYLES = `
   flex-shrink: 0;
 }
 
+.ark-implant-body-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
 .ark-implant-body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 3px 4px 3px 3px;
+  padding: 3px 6px 26px 3px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(79, 232, 255, 0.58) rgba(6, 20, 30, 0.45);
+}
+.ark-implant-body::-webkit-scrollbar,
+.ark-engram-grid-scroll::-webkit-scrollbar,
+.ark-container-col::-webkit-scrollbar {
+  width: 6px;
+}
+.ark-implant-body::-webkit-scrollbar-track,
+.ark-engram-grid-scroll::-webkit-scrollbar-track,
+.ark-container-col::-webkit-scrollbar-track {
+  background: rgba(6, 20, 30, 0.48);
+  border-radius: 3px;
+}
+.ark-implant-body::-webkit-scrollbar-thumb,
+.ark-engram-grid-scroll::-webkit-scrollbar-thumb,
+.ark-container-col::-webkit-scrollbar-thumb {
+  background: rgba(79, 232, 255, 0.58);
+  border-radius: 3px;
+}
+.ark-implant-scroll-cue {
+  position: absolute;
+  left: 0;
+  right: 8px;
+  bottom: 0;
+  height: 36px;
+  display: none;
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 3px;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    rgba(6, 20, 30, 0) 0%,
+    rgba(6, 20, 30, 0.88) 65%,
+    rgba(6, 20, 30, 0.98) 100%
+  );
+  z-index: 4;
+}
+.ark-implant-scroll-cue.visible {
+  display: flex;
+}
+.ark-implant-scroll-pill {
+  padding: 1.5px 10px;
+  border-radius: 999px;
+  background: rgba(8, 32, 46, 0.96);
+  border: 1px solid rgba(79, 232, 255, 0.72);
+  font-size: 9.5px;
+  font-weight: 900;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: #8cefff;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.65);
 }
 .ark-recipe-grid {
   display: grid;
@@ -2174,7 +2271,9 @@ export const HUD_STYLES = `
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 3px 4px 6px 3px;
+  padding: 3px 6px 26px 3px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(79, 232, 255, 0.58) rgba(6, 20, 30, 0.45);
 }
 .ark-engram-grid {
   display: grid;
@@ -2363,10 +2462,12 @@ export const HUD_STYLES = `
   border: 1.5px solid rgba(79, 232, 255, 0.45);
   min-height: 0;
   overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(79, 232, 255, 0.58) rgba(6, 20, 30, 0.45);
 }
 .ark-container-col.focused-col {
-  border-color: #4fe8ff;
-  box-shadow: inset 0 0 0 1px rgba(79, 232, 255, 0.26);
+  border: 2px solid #66f0ff;
+  box-shadow: inset 0 0 0 1px rgba(79, 232, 255, 0.34), 0 0 14px rgba(79, 232, 255, 0.22);
 }
 .ark-container-head {
   display: flex;
@@ -2449,6 +2550,11 @@ export const HUD_STYLES = `
   flex-direction: column;
   gap: 8px;
 }
+.ark-center-box > .ark-mini-btn {
+  flex: 0 0 auto;
+  width: 100%;
+  padding: 7px 10px;
+}
 .ark-center-stat-grid {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
@@ -2495,8 +2601,10 @@ export const HUD_STYLES = `
   gap: 5px;
   flex-wrap: wrap;
 }
-.ark-mini-btn {
+.ark-dino-actions .ark-mini-btn {
   flex: 1;
+}
+.ark-mini-btn {
   padding: 4px 7px;
   border-radius: 4px;
   background: rgba(14, 42, 58, 0.9);
@@ -2529,6 +2637,22 @@ export const HUD_STYLES = `
   border-color: #facc15;
   color: #fef08a;
   background: rgba(62, 44, 10, 0.9);
+}
+.ark-mini-btn.selected {
+  background: rgba(24, 86, 112, 0.96);
+  border: 2px solid #ffffff;
+  outline: 1.5px solid #4fe8ff;
+  outline-offset: 1px;
+  color: #ffffff;
+  box-shadow: 0 0 12px rgba(79, 232, 255, 0.52);
+}
+.ark-mini-btn.gold.selected {
+  background: rgba(110, 78, 12, 0.96);
+  border: 2px solid #ffffff;
+  outline: 1.5px solid #fde047;
+  outline-offset: 1px;
+  color: #ffffff;
+  box-shadow: 0 0 12px rgba(250, 204, 21, 0.55);
 }
 .ark-empty-note {
   padding: 24px;
@@ -2634,12 +2758,14 @@ export const HUD_STYLES = `
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 14px;
+  flex-wrap: nowrap;
+  gap: 10px;
   padding-top: 4px;
   border-top: 1px solid rgba(79, 232, 255, 0.26);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 800;
   color: #9ee3f5;
+  white-space: nowrap;
 }
 
 /* ---- Pause Overlay (Dual 10-Foot KBM / Xbox Guide Cards + Audio Mute Toggle) ---- */

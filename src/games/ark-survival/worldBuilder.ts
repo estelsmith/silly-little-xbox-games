@@ -215,6 +215,7 @@ const SCRATCH_HEMI_DIFF = new Color3();
 const SCRATCH_HEMI_GND = new Color3();
 const SCRATCH_SUN_COL = new Color3();
 const SCRATCH_CLOUD = new Color3();
+const SCRATCH_CLOUD_EMISSIVE = new Color3();
 const SCRATCH_WATER = new Color3();
 const SCRATCH_UW_FOG = new Color3();
 const SCRATCH_FLASH_ZENITH = new Color3();
@@ -232,8 +233,8 @@ const COLOR_LOW_SPEC = new Color3(0.07, 0.07, 0.07);
 const COLOR_TERRAIN_DRY = new Color3(1, 1, 1);
 const COLOR_TERRAIN_WET = Color3.FromHexString("#c2ccd2");
 const COLOR_WET_SPEC = new Color3(0.22, 0.25, 0.28);
-const COLOR_CAMPFIRE_LIGHT = Color3.FromHexString("#ff8c2a");
-const COLOR_CAMPFIRE_SPEC = Color3.FromHexString("#703e16");
+const COLOR_CAMPFIRE_LIGHT = Color3.FromHexString("#ff9233");
+const COLOR_CAMPFIRE_SPEC = Color3.FromHexString("#4e2b10");
 const COLOR_TORCH_LIGHT = Color3.FromHexString("#ff922e");
 const COLOR_TORCH_SPEC = Color3.FromHexString("#6b3c18");
 const COLOR_GHOST_VALID = Color3.FromHexString("#3be87a");
@@ -255,10 +256,10 @@ const COLOR_SURFACE_WATER_EMISSIVE = Color3.FromHexString("#082936");
 const TERRAIN_SUBDIVISIONS = 96;
 const OCEAN_SUBDIVISIONS = 56;
 const OCEAN_SIZE = 340;
-const CAMPFIRE_LIGHT_RANGE = 19;
+const CAMPFIRE_LIGHT_RANGE = 17.5;
 const CAMPFIRE_LIGHT_RANGE_SQ = 30 * 30;
-const CAMPFIRE_NIGHT_BASE_INTENSITY = 1.52;
-const CAMPFIRE_DAY_BASE_INTENSITY = 0.52;
+const CAMPFIRE_NIGHT_BASE_INTENSITY = 1.08;
+const CAMPFIRE_DAY_BASE_INTENSITY = 0.44;
 const TORCH_LIGHT_RANGE = 16;
 const TORCH_NIGHT_BASE_INTENSITY = 1.04;
 const TORCH_DAY_BASE_INTENSITY = 0.32;
@@ -968,11 +969,11 @@ function sampleTerrainVertexColor(
     g = 0.39;
     b = 0.4;
   } else if (biome === "south-beach" || vy < 1.95) {
-    // Warm sunlit golden-tan South Beach sand (#C8B08D lifted for bright sun)
+    // Warm sunlit golden South Beach sand (#C9AE86 / #D8C28C lifted for bright sun)
     const dryT = smoothstep01((vy - 0.36) / 1.2);
-    r = lerp(0.68, 0.85, dryT);
-    g = lerp(0.58, 0.75, dryT);
-    b = lerp(0.44, 0.58, dryT);
+    r = lerp(0.71, 0.89, dryT);
+    g = lerp(0.6, 0.77, dryT);
+    b = lerp(0.42, 0.53, dryT);
   } else if (biome === "emerald-jungle") {
     // Multi-tone tropical jungle turf & riverside moss
     const nearRiver = riverDist < 14;
@@ -2247,13 +2248,43 @@ export class ArkWorldBuilder {
     moonDisc.parent = this.worldRoot;
     this.staticMeshes.push(moonDisc);
 
-    // Slow-drifting smooth cumulus clouds (12 clusters × 4 puffs in 1 ThinInstance draw call)
-    const cloudMat = this.createEmissiveMat("ark-cloud-mat", "#f7fbff", false, 1, false);
+    // Slow-drifting softly shaded cumulus clouds (12 clusters × 4 puffs in 1 ThinInstance draw call)
+    const cloudMat = new StandardMaterial("ark-cloud-mat", this.scene);
+    cloudMat.disableLighting = false;
+    cloudMat.maxSimultaneousLights = 2;
+    cloudMat.diffuseColor = Color3.FromHexString("#fffaf2");
+    cloudMat.specularColor = COLOR_BLACK.clone();
+    cloudMat.emissiveColor = Color3.FromHexString("#8fb4d8");
+    cloudMat.alpha = 0.85;
+    cloudMat.fogEnabled = false;
+    cloudMat.backFaceCulling = true;
+    this.materials.push(cloudMat);
+
     const cloudMesh = CreateIcoSphere(
       "ark-clouds",
       { radius: 1, subdivisions: 2, flat: false },
       this.scene,
     );
+    // Shape flat-bottomed tropical cumulus domes with warm sunlit crown -> cool sky-tinted underside
+    const cloudPositions = cloudMesh.getVerticesData("position");
+    if (cloudPositions) {
+      const cloudColors = new Float32Array((cloudPositions.length / 3) * 4);
+      let colorIdx = 0;
+      for (let i = 0; i < cloudPositions.length; i += 3) {
+        const py = cloudPositions[i + 1] ?? 0;
+        if (py < 0) {
+          cloudPositions[i + 1] = py * 0.62;
+        }
+        const heightT = smoothstep01((py + 1) * 0.5);
+        cloudColors[colorIdx] = lerp(0.66, 1.0, heightT);
+        cloudColors[colorIdx + 1] = lerp(0.74, 0.99, heightT);
+        cloudColors[colorIdx + 2] = lerp(0.88, 0.96, heightT);
+        cloudColors[colorIdx + 3] = 1;
+        colorIdx += 4;
+      }
+      cloudMesh.updateVerticesData("position", cloudPositions, false, false);
+      cloudMesh.setVerticesData("color", cloudColors, false);
+    }
     cloudMesh.material = cloudMat;
     cloudMesh.isPickable = false;
     cloudMesh.parent = this.worldRoot;
@@ -2266,10 +2297,10 @@ export class ArkWorldBuilder {
       readonly sy: number;
       readonly sz: number;
     }[] = [
-      { ox: 0, oy: 1.0, oz: 0, sx: 11.2, sy: 4.4, sz: 7.6 },
-      { ox: -7.8, oy: -0.35, oz: 1.5, sx: 7.8, sy: 3.3, sz: 5.8 },
-      { ox: 8.5, oy: -0.2, oz: -1.3, sx: 8.4, sy: 3.6, sz: 6.2 },
-      { ox: -1.8, oy: -0.6, oz: -3.2, sx: 7.4, sy: 2.8, sz: 5.6 },
+      { ox: 0, oy: 1.25, oz: 0, sx: 10.6, sy: 5.0, sz: 7.4 },
+      { ox: -7.4, oy: -0.25, oz: 1.4, sx: 8.0, sy: 3.6, sz: 6.0 },
+      { ox: 8.1, oy: -0.1, oz: -1.2, sx: 8.6, sy: 3.9, sz: 6.4 },
+      { ox: -1.4, oy: -0.45, oz: -3.0, sx: 7.6, sy: 3.1, sz: 5.8 },
     ];
 
     const clusterCount = 12;
@@ -2524,7 +2555,16 @@ export class ArkWorldBuilder {
 
     const bubblesRoot = new TransformNode("ark-underwater-bubbles-root", this.scene);
     bubblesRoot.parent = this.worldRoot;
-    const bubbleMat = this.createEmissiveMat("ark-underwater-bubble-mat", "#d8faff", true, 0.78);
+    const bubbleMat = new StandardMaterial("ark-underwater-bubble-mat", this.scene);
+    bubbleMat.diffuseColor = Color3.FromHexString("#a8ecff");
+    bubbleMat.emissiveColor = Color3.FromHexString("#c8faff");
+    bubbleMat.specularColor = Color3.FromHexString("#ffffff");
+    bubbleMat.specularPower = 96;
+    bubbleMat.alpha = 0.36;
+    bubbleMat.maxSimultaneousLights = 2;
+    bubbleMat.disableDepthWrite = true;
+    bubbleMat.freeze();
+    this.materials.push(bubbleMat);
     const bubblesMesh = CreateIcoSphere(
       "ark-underwater-bubbles",
       { radius: UNDERWATER_BUBBLE_BASE_RADIUS, subdivisions: 2, flat: false },
@@ -3457,12 +3497,25 @@ export class ArkWorldBuilder {
     const tuftMatrices = new Float32Array(targetTufts * 16);
     let tuftCount = 0;
     attempts = 0;
+    const caveEx = ARTIFACT_CAVE_SPEC.entranceX;
+    const caveEz = ARTIFACT_CAVE_SPEC.entranceZ;
+    const cavePx = ARTIFACT_CAVE_SPEC.pedestalX;
+    const cavePz = ARTIFACT_CAVE_SPEC.pedestalZ;
+    const caveDx = cavePx - caveEx;
+    const caveDz = cavePz - caveEz;
+    const caveLenSq = caveDx * caveDx + caveDz * caveDz || 1;
+    const caveClearanceSq = 9.0 * 9.0;
     while (tuftCount < targetTufts && attempts < targetTufts * 14) {
       attempts += 1;
       const x = (rng() * 2 - 1) * 82;
       const z = -56 + rng() * 112;
       if (Math.hypot(x, z) > 84) continue;
       if (Math.hypot(x - OBELISK_POS.x, z - OBELISK_POS.z) < 16.5) continue;
+      // Exclude Artifact Cave entrance-to-pedestal basalt corridor (9m clearance)
+      const tSeg = clamp01(((x - caveEx) * caveDx + (z - caveEz) * caveDz) / caveLenSq);
+      const caveDistX = x - (caveEx + caveDx * tSeg);
+      const caveDistZ = z - (caveEz + caveDz * tSeg);
+      if (caveDistX * caveDistX + caveDistZ * caveDistZ < caveClearanceSq) continue;
       const y = sampleTerrainHeight(x, z);
       if (y < 1.15) continue;
       const s = 0.72 + rng() * 0.78;
@@ -4494,7 +4547,14 @@ export class ArkWorldBuilder {
     this.scene.fogEnd = fogEnd;
     this.scene.environmentIntensity = envIntensity;
 
-    this.cloudMat.emissiveColor.copyFrom(SCRATCH_CLOUD);
+    this.cloudMat.diffuseColor.copyFrom(SCRATCH_CLOUD);
+    const cloudNightBlend = clamp01(moonVis);
+    Color3.LerpToRef(SCRATCH_HORIZON, SCRATCH_CLOUD, 0.55, SCRATCH_CLOUD_EMISSIVE);
+    SCRATCH_CLOUD_EMISSIVE.scaleToRef(
+      lerp(0.42, 0.24, cloudNightBlend),
+      this.cloudMat.emissiveColor,
+    );
+    this.cloudMat.alpha = lerp(0.85, 0.44, cloudNightBlend);
     this.waterMat.diffuseColor.copyFrom(SCRATCH_WATER);
 
     this.hemiLight.diffuse.copyFrom(SCRATCH_HEMI_DIFF);
@@ -5768,12 +5828,12 @@ export class ArkWorldBuilder {
         CAMPFIRE_NIGHT_BASE_INTENSITY,
         nightWeight,
       );
-      const flickerAmp = lerp(0.25, 1.0, nightWeight);
+      const flickerAmp = lerp(0.22, 0.72, nightWeight);
       const rawIntensity =
         baseIntensity +
-        (Math.sin(elapsedSeconds * 13.5) * 0.1 + Math.sin(elapsedSeconds * 21.3) * 0.06) *
+        (Math.sin(elapsedSeconds * 13.5) * 0.08 + Math.sin(elapsedSeconds * 21.3) * 0.05) *
           flickerAmp;
-      this.campfireLight.intensity = Math.min(1.68, rawIntensity);
+      this.campfireLight.intensity = Math.min(1.18, rawIntensity);
       this.firePoolMat.alpha = lerp(0.45, 0.78, nightWeight);
     } else if (this.campfireLight.isEnabled()) {
       this.campfireLight.setEnabled(false);

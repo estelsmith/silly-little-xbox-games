@@ -12,7 +12,11 @@ import {
 } from "./constants.ts";
 import { buildIslandMapSvg } from "./hudMap.ts";
 import { RECIPE_ICON_META, buildIconSvg, clamp01, createKeycap } from "./hudStyles.ts";
-import { computeModularBuildCosts, isModularStructureKind } from "./survivalSystems.ts";
+import {
+  computeModularBuildCosts,
+  formatDinoStatGainLabel,
+  isModularStructureKind,
+} from "./survivalSystems.ts";
 import type {
   ActiveContainerSnapshot,
   ArkSnapshot,
@@ -54,12 +58,12 @@ const STAT_META: Readonly<
 };
 
 const DINO_STAT_META: Readonly<
-  Record<DinoStatKey, { readonly label: string; readonly short: string; readonly gain: string }>
+  Record<DinoStatKey, { readonly label: string; readonly short: string }>
 > = {
-  health: { label: "Health", short: "HP", gain: "+35" },
-  stamina: { label: "Stamina", short: "STAM", gain: "+25" },
-  weight: { label: "Weight", short: "WT", gain: "+45" },
-  melee: { label: "Melee", short: "DMG", gain: "+15%" },
+  health: { label: "Health", short: "HP" },
+  stamina: { label: "Stamina", short: "STAM" },
+  weight: { label: "Weight", short: "WT" },
+  melee: { label: "Melee", short: "DMG" },
 };
 
 const STATION_LABELS: Readonly<
@@ -71,9 +75,92 @@ const STATION_LABELS: Readonly<
   smithy: "SMITHY",
 };
 
+export type ContainerFocusColumn = "player" | "center" | "container";
+
 export interface ContainerFocusState {
-  readonly column: "player" | "container";
+  readonly column: ContainerFocusColumn;
   readonly index: number;
+}
+
+export type ContainerCenterAction =
+  | { readonly kind: "toggle-power"; readonly containerId: string }
+  | { readonly kind: "craft-recipe"; readonly recipeId: CraftRecipeId }
+  | { readonly kind: "dino-stat"; readonly dinoId: string; readonly stat: DinoStatKey };
+
+/**
+ * Pure deterministic list of focusable center-column actions for the active container,
+ * shared identically by hudImplant.ts (rendering focus highlights) and sceneController.ts (Xbox/KBM navigation).
+ */
+export function getContainerCenterActions(snapshot: ArkSnapshot): readonly ContainerCenterAction[] {
+  const container = snapshot.activeContainer;
+  if (!container) {
+    return [];
+  }
+  const actions: ContainerCenterAction[] = [];
+
+  if (container.canToggleLit) {
+    actions.push({ kind: "toggle-power", containerId: container.id });
+  }
+
+  if (
+    container.structureKind === "campfire" ||
+    container.structureKind === "mortar-pestle" ||
+    container.structureKind === "refining-forge" ||
+    container.structureKind === "smithy"
+  ) {
+    const stationKind = container.structureKind;
+    for (const rec of CRAFT_RECIPES) {
+      if (
+        rec.requiresStation === stationKind ||
+        (stationKind === "campfire" && rec.requiresCampfire)
+      ) {
+        actions.push({ kind: "craft-recipe", recipeId: rec.id });
+      }
+    }
+  }
+
+  if (container.kind === "dino" && container.dinoId) {
+    const dino = snapshot.dinos.find((d) => d.id === container.dinoId) ?? null;
+    if (dino) {
+      for (const stat of ALL_DINO_STATS) {
+        actions.push({ kind: "dino-stat", dinoId: dino.id, stat });
+      }
+    }
+  }
+
+  return actions;
+}
+
+function findHeaviestDroppableResource(
+  snapshot: ArkSnapshot,
+  qty = 5,
+): { readonly id: ResourceId; readonly qty: number } | null {
+  let bestKey: ResourceId | null = null;
+  let bestDropQty = 0;
+  let bestShedWeight = 0;
+  let bestUnitWeight = -1;
+  for (const key of ALL_RESOURCE_IDS) {
+    if (key === "artifact") {
+      continue;
+    }
+    const owned = snapshot.resources[key];
+    if (owned <= 0) {
+      continue;
+    }
+    const dropQty = Math.min(owned, qty);
+    const unitWeight = RESOURCE_WEIGHTS[key];
+    const shedWeight = dropQty * unitWeight;
+    if (
+      shedWeight > bestShedWeight ||
+      (shedWeight === bestShedWeight && unitWeight > bestUnitWeight)
+    ) {
+      bestKey = key;
+      bestDropQty = dropQty;
+      bestShedWeight = shedWeight;
+      bestUnitWeight = unitWeight;
+    }
+  }
+  return bestKey ? { id: bestKey, qty: bestDropQty } : null;
 }
 
 export function isRecipeOwned(snapshot: ArkSnapshot, recipeId: CraftRecipeId): boolean {
@@ -121,9 +208,6 @@ export function hasNearbyStation(
   snapshot: ArkSnapshot,
   station: "campfire" | "mortar-pestle" | "refining-forge" | "smithy",
 ): boolean {
-  if (station === "campfire" && snapshot.player.nearFire) {
-    return true;
-  }
   const active = snapshot.activeContainer;
   if (active && active.kind === "structure" && active.structureKind === station) {
     if (station === "campfire" || station === "refining-forge") {
@@ -252,12 +336,59 @@ export function renderStatAllocBar(
     repairBtn.tabIndex = -1;
     repairBtn.className = "ark-stat-plus-btn ready";
     repairBtn.dataset["implantAction"] = "repair-tool";
-    repairBtn.textContent = `REPAIR ${activeSlot.label.toUpperCase()} (${String(Math.round(activeSlot.durability * 100))}%)`;
+    const pctText = `${String(Math.round(activeSlot.durability * 100))}%`;
+    if (useXbox) {
+      appendInlineHintElements(
+        doc,
+        repairBtn,
+        [{ glyph: "RT" }, ` REPAIR ${activeSlot.label.toUpperCase()} (${pctText})`],
+        { sizePx: 14, inline: true },
+      );
+    } else {
+      repairBtn.appendChild(createKeycap(doc, "Click", true));
+      const repTxt = doc.createElement("span");
+      repTxt.textContent = `REPAIR ${activeSlot.label.toUpperCase()} (${pctText})`;
+      repairBtn.appendChild(repTxt);
+    }
     repairBtn.addEventListener("click", (e) => {
       e.stopPropagation();
       actions.onRepairActiveTool();
     });
     items.appendChild(repairBtn);
+  }
+
+  // Drop Heavy Item quick button (prevents Xbox/KBM overweight softlock anywhere)
+  const heaviest = findHeaviestDroppableResource(snapshot, 5);
+  if (heaviest) {
+    const dropBtn = doc.createElement("button");
+    dropBtn.type = "button";
+    dropBtn.tabIndex = -1;
+    dropBtn.className = p.isOverweight
+      ? "ark-stat-plus-btn drop-btn danger"
+      : p.isEncumbered
+        ? "ark-stat-plus-btn drop-btn warn"
+        : "ark-stat-plus-btn drop-btn";
+    dropBtn.dataset["implantAction"] = "drop-heavy";
+    dropBtn.dataset["dropResource"] = heaviest.id;
+    const dropLabel = `DROP HEAVY (-${String(heaviest.qty)})`;
+    if (useXbox) {
+      appendInlineHintElements(doc, dropBtn, [{ glyph: "X" }, ` ${dropLabel}`], {
+        sizePx: 14,
+        inline: true,
+      });
+    } else {
+      dropBtn.appendChild(createKeycap(doc, "R", true));
+      const dropTxt = doc.createElement("span");
+      dropTxt.textContent = dropLabel;
+      dropBtn.appendChild(dropTxt);
+    }
+    const targetRes = heaviest.id;
+    const targetQty = heaviest.qty;
+    dropBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      actions.onDropResource(targetRes, targetQty);
+    });
+    items.appendChild(dropBtn);
   }
 
   statBarEl.appendChild(items);
@@ -727,12 +858,13 @@ export function renderDinosTab(
       levelRow.className = "ark-dino-actions";
       for (const statKey of ALL_DINO_STATS) {
         const stMeta = DINO_STAT_META[statKey];
+        const gain = formatDinoStatGainLabel(dino.species, statKey);
         const upBtn = doc.createElement("button");
         upBtn.type = "button";
         upBtn.tabIndex = -1;
         upBtn.className = "ark-mini-btn gold";
         upBtn.dataset["dinoStat"] = statKey;
-        upBtn.textContent = `+${stMeta.short}`;
+        upBtn.textContent = `+${stMeta.short} (${gain})`;
         upBtn.addEventListener("click", (e) => {
           e.stopPropagation();
           actions.onAllocateDinoStat(dino.id, statKey);
@@ -870,8 +1002,15 @@ export function renderContainerTab(
 
   // ---- Column 2: Center Control / Fuel / Processing / Dino Leveling ----
   const centerCol = doc.createElement("div");
-  centerCol.className = "ark-container-col ark-center-box";
+  centerCol.className =
+    containerFocus.column === "center"
+      ? "ark-container-col ark-center-box focused-col"
+      : "ark-container-col ark-center-box";
   centerCol.dataset["containerColumn"] = "center";
+
+  let centerActionIdx = 0;
+  const isCenterFocused = (idx: number): boolean =>
+    containerFocus.column === "center" && containerFocus.index === idx;
 
   const cHead = doc.createElement("div");
   cHead.className = "ark-container-head";
@@ -918,11 +1057,20 @@ export function renderContainerTab(
       centerCol.appendChild(procBar);
     }
 
+    const powerFocused = isCenterFocused(centerActionIdx);
+    centerActionIdx += 1;
     const powerBtn = doc.createElement("button");
     powerBtn.type = "button";
     powerBtn.tabIndex = -1;
-    powerBtn.className = container.lit ? "ark-btn danger" : "ark-btn primary";
+    powerBtn.className = container.lit
+      ? powerFocused
+        ? "ark-btn danger selected"
+        : "ark-btn danger"
+      : powerFocused
+        ? "ark-btn primary selected"
+        : "ark-btn primary";
     powerBtn.dataset["containerAction"] = "toggle-power";
+    powerBtn.dataset["focused"] = powerFocused ? "true" : "false";
     powerBtn.textContent = container.lit ? "EXTINGUISH FIRE" : "IGNITE FIRE";
     powerBtn.addEventListener("click", (e) => {
       e.stopPropagation();
@@ -950,11 +1098,14 @@ export function renderContainerTab(
       centerCol.appendChild(sLbl);
 
       for (const rec of stationRecipes) {
+        const craftFocused = isCenterFocused(centerActionIdx);
+        centerActionIdx += 1;
         const craftBtn = doc.createElement("button");
         craftBtn.type = "button";
         craftBtn.tabIndex = -1;
-        craftBtn.className = "ark-mini-btn";
+        craftBtn.className = craftFocused ? "ark-mini-btn selected" : "ark-mini-btn";
         craftBtn.dataset["containerCraft"] = rec.id;
+        craftBtn.dataset["focused"] = craftFocused ? "true" : "false";
         craftBtn.textContent = `CRAFT ${rec.label.toUpperCase()}`;
         const recId = rec.id;
         craftBtn.addEventListener("click", (e) => {
@@ -985,13 +1136,18 @@ export function renderContainerTab(
       statGrid.className = "ark-center-stat-grid";
       for (const statKey of ALL_DINO_STATS) {
         const meta = DINO_STAT_META[statKey];
+        const gain = formatDinoStatGainLabel(dino.species, statKey);
+        const statFocused = isCenterFocused(centerActionIdx);
+        centerActionIdx += 1;
         const btn = doc.createElement("button");
         btn.type = "button";
         btn.tabIndex = -1;
         btn.disabled = dino.statPoints <= 0;
-        btn.className = dino.statPoints > 0 ? "ark-mini-btn gold" : "ark-mini-btn";
+        const baseCls = dino.statPoints > 0 ? "ark-mini-btn gold" : "ark-mini-btn";
+        btn.className = statFocused ? `${baseCls} selected` : baseCls;
         btn.dataset["containerDinoStat"] = statKey;
-        btn.textContent = `+${meta.short} (${meta.gain})`;
+        btn.dataset["focused"] = statFocused ? "true" : "false";
+        btn.textContent = `+${meta.short} (${gain})`;
         btn.addEventListener("click", (e) => {
           e.stopPropagation();
           actions.onAllocateDinoStat(dino.id, statKey);

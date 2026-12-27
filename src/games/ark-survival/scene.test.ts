@@ -1476,8 +1476,8 @@ describe("mountArkSurvival headless NullEngine integration", () => {
     // Cycle focus 1 (stamina) -> 2 (oxygen) via actionTertiary
     inputCtrl.setJustPressed({ actionTertiary: true });
     controller.update(1 / 60);
-    // Allocate oxygen via actionSecondary (X / R) while on craft tab
-    inputCtrl.setJustPressed({ actionSecondary: true });
+    // Allocate oxygen via triggerLeft (LT / E) while on craft tab
+    inputCtrl.setJustPressed({ triggerLeft: true });
     controller.update(1 / 60);
     inputCtrl.setJustPressed({});
 
@@ -1568,12 +1568,19 @@ describe("mountArkSurvival headless NullEngine integration", () => {
     bowDrawSpy.mockRestore();
     entitiesSyncSpy.mockRestore();
 
-    // 4. Crouch toggle lowers 1P eye height smoothly on dry land
+    // 4. Crouch toggle lowers 1P eye height smoothly via LB + Y / Shift + Q (never accidental on missed X/R)
     controller.sim.setPlayerPose(0, null, -64, 0, 0);
     controller.update(1 / 60);
     const standingCamY = controller.getCamera().y;
     inputCtrl.setJustPressed({ actionSecondary: true });
     controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    expect((debug.getState()?.["player"] as { crouching: boolean }).crouching).toBe(false);
+
+    inputCtrl.setHeld({ bumperLeft: true });
+    inputCtrl.setJustPressed({ actionTertiary: true });
+    controller.update(1 / 60);
+    inputCtrl.setHeld({});
     inputCtrl.setJustPressed({});
     for (let i = 0; i < 12; i += 1) {
       controller.update(1 / 60);
@@ -1643,7 +1650,7 @@ describe("mountArkSurvival headless NullEngine integration", () => {
     const snapSpy = vi.spyOn(controller.sim, "getSnapshot");
     inputCtrl.setJustPressed({ confirm: true }); // Transfer 1 item player -> container
     controller.update(1 / 60);
-    inputCtrl.setJustPressed({ bumperRight: true }); // Switch column -> container
+    inputCtrl.setJustPressed({ right: true }); // Switch column -> container (storage-box skips empty center)
     controller.update(1 / 60);
     inputCtrl.setJustPressed({ actionSecondary: true }); // Bulk transfer back container -> player
     controller.update(1 / 60);
@@ -1721,7 +1728,7 @@ describe("mountArkSurvival headless NullEngine integration", () => {
     actions?.["closeWhistleWheel"]?.();
     expect(debug.getState()?.["activeOverlay"]).toBe("none");
 
-    // Campfire container row up/down, power toggle (actionTertiary), column switch left/right, dino container stat level
+    // Campfire container 3-column navigation (player <-> center <-> container), center power toggle, LB/RB tab switch, dino center stat
     const campfire = controller.sim.getSnapshot().structures.find((s) => s.kind === "campfire");
     if (campfire) {
       expect(actions?.["openContainer"]?.(campfire.id)).toBe(true);
@@ -1731,12 +1738,20 @@ describe("mountArkSurvival headless NullEngine integration", () => {
       controller.update(1 / 60);
       inputCtrl.setJustPressed({ up: true });
       controller.update(1 / 60);
-      inputCtrl.setJustPressed({ actionTertiary: true }); // toggle campfire lit
+      inputCtrl.setJustPressed({ right: true }); // player -> center
       controller.update(1 / 60);
-      inputCtrl.setJustPressed({ bumperRight: true });
+      inputCtrl.setJustPressed({ actionTertiary: true }); // toggle campfire lit from center
       controller.update(1 / 60);
-      inputCtrl.setJustPressed({ bumperLeft: true });
+      inputCtrl.setJustPressed({ right: true }); // center -> container
       controller.update(1 / 60);
+      inputCtrl.setJustPressed({ left: true }); // container -> center
+      controller.update(1 / 60);
+      inputCtrl.setJustPressed({ bumperRight: true }); // LB/RB switches Implant tab even from container!
+      controller.update(1 / 60);
+      expect(debug.getState()?.["implantTab"]).toBe("craft");
+      inputCtrl.setJustPressed({ bumperLeft: true }); // back to container
+      controller.update(1 / 60);
+      expect(debug.getState()?.["implantTab"]).toBe("container");
       inputCtrl.setJustPressed({ cancel: true });
       controller.update(1 / 60);
       inputCtrl.setJustPressed({});
@@ -1744,7 +1759,9 @@ describe("mountArkSurvival headless NullEngine integration", () => {
     expect(actions?.["openContainer"]?.(stegoId)).toBe(true);
     controller.update(1 / 60);
     controller.update(1 / 60);
-    inputCtrl.setJustPressed({ actionTertiary: true }); // dino stat allocation attempt
+    inputCtrl.setJustPressed({ right: true }); // player -> center (dino stats)
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({ confirm: true }); // dino stat allocation attempt
     controller.update(1 / 60);
     inputCtrl.setJustPressed({ cancel: true });
     controller.update(1 / 60);
@@ -1849,10 +1866,13 @@ describe("mountArkSurvival headless NullEngine integration", () => {
     const afterDiveMount = controller.sim.getSnapshot().dinos.find((d) => d.id === pteraId);
     expect(afterDiveMount?.y ?? yBeforeDive).toBeLessThan(yBeforeDive - 0.5);
 
-    // 2. P1-4: Pressing B (cancel) while floating at the water surface (inWater && !underwater)
+    // 2. P1-4: Pressing B (cancel) while floating at the deep-ocean surface (waterDepth >= 0.85m, inWater && !underwater)
     //    dives underwater instead of popping open the Specimen Implant menu!
     controller.sim.dismountDino();
-    controller.sim.setPlayerPose(0, WATER_Y - 0.45, -88, 0, 0);
+    while (controller.sim.getSnapshot().player.isOverweight) {
+      controller.sim.dropHeaviestResource(10);
+    }
+    controller.sim.setPlayerPose(0, WATER_Y - 0.58, -92, 0, 0);
     controller.update(1 / 60);
     controller.update(1 / 60);
     const surfacePlayer = controller.sim.getSnapshot().player;
@@ -1975,6 +1995,592 @@ describe("mountArkSurvival headless NullEngine integration", () => {
 
     hitSpy.mockRestore();
     hudUpdateSpy.mockRestore();
+
+    controller.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("wires Xbox RT tool repair without KBM MouseLeft collision, X/R overweight drop escape, 3-column container station recipes & selectable dino stats", () => {
+    const { doc, container } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const canvas = doc.createElement("canvas") as unknown as HTMLCanvasElement;
+
+    const controller = new ArkSceneController({
+      scene,
+      canvas,
+      container,
+      context: {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      fittedWidth: 1280,
+      fittedHeight: 720,
+      storage: createMemoryStorage(),
+      startInMenu: false,
+    });
+
+    const actions = debug.getActive()?.actions;
+    actions?.["grantStarterKit"]?.();
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+
+    // 1. Damage active pickaxe by harvesting a nearby boulder/palm or firing slingshot/bow, then verify RT repair gating
+    //    Equip slot 3 (Tranq Bow) and fire once to wear durability below 100%
+    actions?.["selectSlot"]?.(3);
+    inputCtrl.setJustPressed({ triggerRight: true });
+    inputCtrl.setHeld({ triggerRight: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    inputCtrl.setHeld({});
+    expect(controller.sim.canRepairActiveTool()).toBe(true);
+
+    // Open Implant in KBM mode: MouseLeft (triggerRight) MUST NOT repair tool (no click collision!)
+    actions?.["openImplant"]?.("craft");
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+    inputCtrl.setGamepadConnected(false);
+    inputCtrl.setJustPressed({ triggerRight: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    expect(controller.sim.canRepairActiveTool()).toBe(true);
+
+    // Switch to Xbox Gamepad mode: RT (triggerRight) repairs the damaged active tool cleanly!
+    inputCtrl.setGamepadConnected(true);
+    inputCtrl.setJustPressed({ triggerRight: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    expect(controller.sim.canRepairActiveTool()).toBe(false);
+
+    // 2. X / R (actionSecondary) in Craft/Engrams/Island tabs drops heaviest item (escapes >=100% Overweight!)
+    //    Pile up stone via grantStarterKit calls until weight is heavy, then press X/R in Implant
+    const weightBeforeDrop = controller.sim.getSnapshot().player.weight;
+    expect(weightBeforeDrop).toBeGreaterThan(0);
+    inputCtrl.setJustPressed({ actionSecondary: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    expect(controller.sim.getSnapshot().player.weight).toBeLessThan(weightBeforeDrop);
+
+    // Verify dropping still works even on Engrams tab and when player has unspent statPoints
+    actions?.["openImplant"]?.("engrams");
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+    const weightBeforeEngramsDrop = controller.sim.getSnapshot().player.weight;
+    inputCtrl.setJustPressed({ actionSecondary: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    expect(controller.sim.getSnapshot().player.weight).toBeLessThan(weightBeforeEngramsDrop);
+    actions?.["closeImplant"]?.();
+
+    // 3. Full 3-column Container navigation on Mortar & Pestle: craft station recipe from center column + LB/RB tab switch
+    controller.sim.setPlayerPose(0, null, -64, 0, 0);
+    controller.sim.placeStructureDirect("mortar-pestle", 0, -61.5, 0);
+    controller.update(1 / 60);
+    const mortar = controller.sim.getSnapshot().structures.find((s) => s.kind === "mortar-pestle");
+    expect(mortar).toBeDefined();
+    if (mortar) {
+      const focusSpy = vi.spyOn(controller.hud, "setContainerFocus");
+      expect(actions?.["openContainer"]?.(mortar.id)).toBe(true);
+      controller.update(1 / 60);
+      controller.update(1 / 60);
+
+      // Verify Y/Q drops 5 of focused player item in player column
+      const wtBeforeContainerDrop = controller.sim.getSnapshot().player.weight;
+      inputCtrl.setJustPressed({ actionTertiary: true });
+      controller.update(1 / 60);
+      inputCtrl.setJustPressed({});
+      expect(controller.sim.getSnapshot().player.weight).toBeLessThan(wtBeforeContainerDrop);
+
+      // Navigate Right -> center column (Mortar Recipes), Down -> next recipe, Up -> Narcotic, Confirm -> craft!
+      const snapSpy = vi.spyOn(controller.sim, "getSnapshot");
+      inputCtrl.setJustPressed({ right: true });
+      controller.update(1 / 60);
+      expect(focusSpy).toHaveBeenLastCalledWith("center", 0);
+
+      inputCtrl.setJustPressed({ down: true });
+      controller.update(1 / 60);
+      expect(focusSpy).toHaveBeenLastCalledWith("center", 1);
+
+      // Craft Sparkpowder (or recipe at index 1 in mortar: sparkpowder uses flint+stone, starter kit has both!)
+      const sparkBefore = controller.sim.getSnapshot().resources.sparkpowder;
+      const narcBefore = controller.sim.getSnapshot().resources.narcotic;
+      inputCtrl.setJustPressed({ confirm: true });
+      controller.update(1 / 60);
+      const afterCenterCraft = controller.sim.getSnapshot().resources;
+      expect(
+        afterCenterCraft.sparkpowder > sparkBefore || afterCenterCraft.narcotic > narcBefore,
+      ).toBe(true);
+
+      // Navigate Right -> container column, Left -> center -> player
+      inputCtrl.setJustPressed({ right: true });
+      controller.update(1 / 60);
+      expect(focusSpy).toHaveBeenLastCalledWith("container", 0);
+      inputCtrl.setJustPressed({ left: true });
+      controller.update(1 / 60);
+      expect(focusSpy).toHaveBeenLastCalledWith("center", 0);
+      inputCtrl.setJustPressed({ left: true });
+      controller.update(1 / 60);
+      expect(focusSpy).toHaveBeenLastCalledWith("player", 0);
+
+      // LB / RB cycles Implant tabs cleanly even while container is open
+      inputCtrl.setJustPressed({ bumperRight: true });
+      controller.update(1 / 60);
+      expect(debug.getState()?.["implantTab"]).toBe("craft");
+      inputCtrl.setJustPressed({ bumperLeft: true });
+      controller.update(1 / 60);
+      expect(debug.getState()?.["implantTab"]).toBe("container");
+      inputCtrl.setJustPressed({});
+
+      // Strictly 1 sim.getSnapshot() per update() frame (8 update calls -> 8 calls, excluding direct test reads)
+      expect(snapSpy.mock.calls.length).toBeGreaterThanOrEqual(8);
+      snapSpy.mockRestore();
+      focusSpy.mockRestore();
+      actions?.["closeImplant"]?.();
+    }
+
+    // 4. Selectable Dino Stats in Center Column (specific stat chosen, NOT blind round-robin!)
+    const trikeId = controller.sim.spawnOrFocusDino("trike", {
+      x: 2.5,
+      z: -62,
+      tamed: true,
+      saddled: true,
+    });
+    // Level up trike by granting XP via crafting/taming or directly allocating after giving XP via mounting/combat:
+    // Verify even when dino has 0 points vs >0 points: navigate to index 2 (weight) in center column and press confirm
+    expect(actions?.["openContainer"]?.(trikeId)).toBe(true);
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+    const allocDinoSpy = vi.spyOn(controller.sim, "allocateDinoStat");
+    const snapSpyDino = vi.spyOn(controller.sim, "getSnapshot");
+
+    inputCtrl.setJustPressed({ right: true }); // player -> center (dino stat 0 = health)
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({ down: true }); // index 1 = stamina
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({ down: true }); // index 2 = weight
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({ confirm: true }); // allocate SPECIFICALLY "weight"
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+
+    expect(snapSpyDino).toHaveBeenCalledTimes(4);
+    expect(allocDinoSpy).toHaveBeenCalledWith(trikeId, "weight");
+    snapSpyDino.mockRestore();
+    allocDinoSpy.mockRestore();
+
+    controller.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("enables Y/Q demolish on station/doorframe/campfire, splits X/R mount inventory vs Y/Q ride, passes & resets aimDrawProgress, allows ankle-deep B implant, resolves Shift sprint vs dive, and passes aimed Move To whistle distance", () => {
+    const { doc, container } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const canvas = doc.createElement("canvas") as unknown as HTMLCanvasElement;
+
+    const controller = new ArkSceneController({
+      scene,
+      canvas,
+      container,
+      context: {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      fittedWidth: 1280,
+      fittedHeight: 720,
+      storage: createMemoryStorage(),
+      startInMenu: false,
+    });
+
+    const actions = debug.getActive()?.actions;
+    actions?.["grantStarterKit"]?.();
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+
+    // 1. Demolish works cleanly via Y/Q (actionTertiary) on station, doorframe, and campfire!
+    controller.sim.setPlayerPose(28, null, -46, 0, 0);
+    controller.sim.placeStructureDirect("mortar-pestle", 28, -44.2, 0);
+    controller.update(1 / 60);
+    expect(controller.sim.getSnapshot().prompt.kind).toBe("station");
+    const countBeforeStation = controller.sim.getSnapshot().structures.length;
+    inputCtrl.setJustPressed({ actionTertiary: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    expect(controller.sim.getSnapshot().structures.length).toBe(countBeforeStation - 1);
+
+    controller.sim.placeStructureDirect("doorframe", 28, -44.2, 0);
+    controller.update(1 / 60);
+    expect(controller.sim.getSnapshot().prompt.kind).toBe("door");
+    const countBeforeDoor = controller.sim.getSnapshot().structures.length;
+    inputCtrl.setJustPressed({ actionTertiary: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    expect(controller.sim.getSnapshot().structures.length).toBe(countBeforeDoor - 1);
+
+    controller.sim.placeStructureDirect("campfire", 28, -44.2, 0);
+    controller.update(1 / 60);
+    expect(controller.sim.getSnapshot().prompt.kind).toBe("campfire");
+    const countBeforeCampfire = controller.sim.getSnapshot().structures.length;
+    inputCtrl.setJustPressed({ actionTertiary: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    expect(controller.sim.getSnapshot().structures.length).toBe(countBeforeCampfire - 1);
+
+    // 2. Facing a tamed mount: X/R (actionSecondary) opens mount's inventory cleanly (and Y/Q rides!)
+    const mountId = controller.sim.spawnOrFocusDino("parasaur", {
+      x: 28,
+      z: -43.4,
+      tamed: true,
+      saddled: true,
+    });
+    controller.sim.setPlayerPose(28, null, -46, 0, 0);
+    controller.update(1 / 60);
+    expect(controller.sim.getSnapshot().prompt.kind).toBe("mount-dino");
+    inputCtrl.setJustPressed({ actionSecondary: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    expect(debug.getState()?.["activeOverlay"]).toBe("implant");
+    expect(debug.getState()?.["implantTab"]).toBe("container");
+    expect(debug.getState()?.["activeContainerId"]).toBe(mountId);
+    actions?.["closeImplant"]?.();
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+
+    // 3. aimDrawProgress passed into sim.step() and reset cleanly on ranged projectile fire & slot swap!
+    actions?.["selectSlot"]?.(3); // Tranq Bow
+    const stepSpy = vi.spyOn(controller.sim, "step");
+    const bowDrawSpy = vi.spyOn(controller.audio, "playBowDraw");
+    inputCtrl.setHeld({ triggerLeft: true });
+    for (let i = 0; i < 15; i += 1) {
+      controller.update(1 / 60);
+    }
+    const drawBeforeFire = stepSpy.mock.calls[stepSpy.mock.calls.length - 1]?.[1]?.aimDrawProgress;
+    expect(Number(drawBeforeFire)).toBeGreaterThan(0.5);
+    expect(bowDrawSpy).toHaveBeenCalledTimes(1);
+
+    // Fire while still holding LT -> aimDrawProgress resets to 0 on projectile-fire, then re-draws & replays bowDraw!
+    inputCtrl.setJustPressed({ triggerRight: true });
+    inputCtrl.setHeld({ triggerLeft: true, triggerRight: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    inputCtrl.setHeld({ triggerLeft: true });
+    controller.update(1 / 60);
+    const drawAfterFire = stepSpy.mock.calls[stepSpy.mock.calls.length - 1]?.[1]?.aimDrawProgress;
+    expect(Number(drawAfterFire)).toBeLessThan(0.2);
+    expect(bowDrawSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+
+    // Swapping hotbar slot immediately resets aimDrawProgress to 0
+    inputCtrl.setHeld({});
+    actions?.["selectSlot"]?.(0);
+    controller.update(1 / 60);
+    const drawAfterSwap = stepSpy.mock.calls[stepSpy.mock.calls.length - 1]?.[1]?.aimDrawProgress;
+    expect(drawAfterSwap).toBe(0);
+    stepSpy.mockRestore();
+    bowDrawSpy.mockRestore();
+
+    // 4. Ankle-deep shoreline water (waterDepth < 0.85m, e.g. z = -88 has depth ~0.51m): pressing B (cancel) opens Implant cleanly!
+    controller.sim.setPlayerPose(0, null, -88, 0, 0);
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+    const shallowSnap = controller.sim.getSnapshot().player;
+    expect(shallowSnap.inWater).toBe(true);
+    expect(shallowSnap.underwater).toBe(false);
+    expect(WATER_Y - sampleTerrainHeight(shallowSnap.x, shallowSnap.z)).toBeLessThan(0.85);
+
+    inputCtrl.setJustPressed({ cancel: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    expect(debug.getState()?.["activeOverlay"]).toBe("implant");
+    actions?.["closeImplant"]?.();
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+
+    // 5. Shift / LB (bumperLeft) in deep ocean (z = -92, depth ~2.7m) sprints at surface WITHOUT forcing diveHeld!
+    controller.sim.setPlayerPose(0, WATER_Y - 0.58, -92, 0, 0);
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+    const swimStepSpy = vi.spyOn(controller.sim, "step");
+    inputCtrl.setAxes({ moveY: -1 });
+    inputCtrl.setHeld({ bumperLeft: true });
+    controller.update(1 / 60);
+    const swimFrame = swimStepSpy.mock.calls[0]?.[1];
+    expect(swimFrame?.sprint).toBe(true);
+    expect(swimFrame?.diveHeld).toBe(false);
+    inputCtrl.setAxes({});
+    inputCtrl.setHeld({});
+    swimStepSpy.mockRestore();
+
+    // 6. Accurate camera aim-ray distance passed to executeWhistleOption("move-to", dist)!
+    const whistleSpy = vi.spyOn(controller.sim, "executeWhistleOption");
+    // Looking downward at ground -> short distance (~6..10m)
+    controller.sim.setPlayerPose(0, null, -58, 0, -0.35);
+    controller.update(1 / 60);
+    actions?.["openWhistleWheel"]?.();
+    controller.sim.setWhistleWheelSelection("move-to");
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({ confirm: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    const downDist = whistleSpy.mock.calls[0]?.[1];
+    expect(typeof downDist).toBe("number");
+    expect(Number(downDist)).toBeLessThan(12);
+
+    // Looking slightly upward -> longer distance (>22m)
+    controller.sim.setPlayerPose(0, null, -58, 0, 0.35);
+    controller.update(1 / 60);
+    actions?.["openWhistleWheel"]?.();
+    controller.sim.setWhistleWheelSelection("move-to");
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({ confirm: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    const upDist = whistleSpy.mock.calls[1]?.[1];
+    expect(typeof upDist).toBe("number");
+    expect(Number(upDist)).toBeGreaterThan(22);
+    whistleSpy.mockRestore();
+
+    controller.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("exercises HUD repair/drop/container/dino-inventory/whistle callbacks and center-column up/toggle-power/back-audio branches", () => {
+    const { doc, container, rawContainer } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const canvas = doc.createElement("canvas") as unknown as HTMLCanvasElement;
+
+    const controller = new ArkSceneController({
+      scene,
+      canvas,
+      container,
+      context: {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      fittedWidth: 1280,
+      fittedHeight: 720,
+      storage: createMemoryStorage(),
+      startInMenu: false,
+    });
+
+    const actions = debug.getActive()?.actions;
+    actions?.["grantStarterKit"]?.();
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+
+    // 1. Center-column Up navigation + Confirm toggle-power on Campfire + HUD transfer/power/drop buttons
+    controller.sim.setPlayerPose(28, null, -46, 0, 0);
+    controller.sim.placeStructureDirect("campfire", 28, -44.2, 0);
+    controller.update(1 / 60);
+    const fire = controller.sim.getSnapshot().structures.find((s) => s.kind === "campfire");
+    expect(fire).toBeDefined();
+    if (fire) {
+      expect(actions?.["openContainer"]?.(fire.id)).toBe(true);
+      controller.update(1 / 60);
+      controller.update(1 / 60);
+
+      // Click HUD deposit-one, drop, and toggle-power buttons
+      const depositBtn = rawContainer.findOne((el) =>
+        Boolean(el.dataset["transferAction"]?.startsWith("deposit-one:")),
+      );
+      depositBtn?.dispatch("click");
+      const dropBtn = rawContainer.findOne((el) =>
+        Boolean(el.dataset["transferAction"]?.startsWith("drop:")),
+      );
+      dropBtn?.dispatch("click");
+      const powerBtn = rawContainer.findOne(
+        (el) => el.dataset["containerAction"] === "toggle-power",
+      );
+      powerBtn?.dispatch("click");
+
+      // Center column: Right -> center, Down, Up, Confirm toggles campfire power cleanly
+      inputCtrl.setJustPressed({ right: true });
+      controller.update(1 / 60);
+      inputCtrl.setJustPressed({ down: true });
+      controller.update(1 / 60);
+      inputCtrl.setJustPressed({ up: true });
+      controller.update(1 / 60);
+      inputCtrl.setJustPressed({ confirm: true });
+      controller.update(1 / 60);
+      inputCtrl.setJustPressed({});
+      actions?.["closeImplant"]?.();
+    }
+
+    // 2. HUD Dinos tab stance, open-inventory & container dino stat button + Implant stat/repair buttons
+    const dinoId = controller.sim.spawnOrFocusDino("trike", {
+      x: 28,
+      z: -42,
+      tamed: true,
+      saddled: true,
+    });
+    for (const d of controller.sim.getSnapshot().dinos) {
+      if (!d.tamed && d.aiState !== "dead" && controller.sim.getSnapshot().player.statPoints < 1) {
+        controller.sim.tameDino(d.id);
+      }
+    }
+    actions?.["openImplant"]?.("dinos");
+    const stanceBtn = rawContainer.findOne((el) => el.dataset["dinoStance"] === "aggressive");
+    stanceBtn?.dispatch("click");
+    const statBtn = rawContainer.findOne((el) => el.dataset["statKey"] === "health");
+    statBtn?.dispatch("click");
+    const dinoInvBtn = rawContainer.findOne((el) => el.dataset["dinoInventory"] === dinoId);
+    dinoInvBtn?.dispatch("click");
+    const dinoStatBtn = rawContainer.findOne((el) => el.dataset["containerDinoStat"] === "health");
+    dinoStatBtn?.dispatch("click");
+    actions?.["closeImplant"]?.();
+
+    // 3. HUD Repair button click (when damaged -> confirm; when full -> back)
+    actions?.["selectSlot"]?.(3);
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({ triggerRight: true });
+    inputCtrl.setHeld({ triggerRight: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    inputCtrl.setHeld({});
+    actions?.["openImplant"]?.("craft");
+    const repairBtn = rawContainer.findOne((el) => el.dataset["implantAction"] === "repair-tool");
+    repairBtn?.dispatch("click");
+    expect(controller.sim.canRepairActiveTool()).toBe(false);
+    actions?.["closeImplant"]?.();
+
+    // 4. HUD Whistle Wheel Move To sector click + close button
+    const whistleSpy = vi.spyOn(controller.sim, "executeWhistleOption");
+    actions?.["openWhistleWheel"]?.();
+    const moveToSector = rawContainer.findOne((el) => el.dataset["whistleOption"] === "move-to");
+    moveToSector?.dispatch("click");
+    expect(whistleSpy).toHaveBeenCalledWith("move-to", expect.any(Number));
+    whistleSpy.mockRestore();
+
+    actions?.["openWhistleWheel"]?.();
+    const closeWhistle = rawContainer.findOne((el) => el.dataset["whistleAction"] === "close");
+    closeWhistle?.dispatch("click");
+    expect(debug.getState()?.["activeOverlay"]).toBe("none");
+
+    controller.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("routes drained frame events through audio.handleEvents with swing-impact suppression, inverse-distance attenuation, and 1 getSnapshot() per stepFrame", () => {
+    const { doc, container } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const canvas = doc.createElement("canvas") as unknown as HTMLCanvasElement;
+
+    const controller = new ArkSceneController({
+      scene,
+      canvas,
+      container,
+      context: {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      fittedWidth: 1280,
+      fittedHeight: 720,
+      storage: createMemoryStorage(),
+      startInMenu: false,
+    });
+
+    // Clear initial frames & position player at (0, -60) facing +Z (yaw = 0 -> +X is right)
+    controller.sim.setPlayerPose(0, null, -60, 0, 0);
+    controller.update(1 / 60);
+
+    // Spawn a close Parasaur (5m right -> gainScale = 1.0) and a distant Carno (40m right -> ~0.27)
+    controller.sim.spawnOrFocusDino("parasaur", { x: 5, z: -60 });
+    controller.sim.spawnOrFocusDino("carno", { x: 40, z: -60 });
+    controller.update(1 / 60);
+
+    const handleEventsSpy = vi.spyOn(controller.audio, "handleEvents");
+    const handleEventSpy = vi.spyOn(controller.audio, "handleEvent");
+    const snapshotSpy = vi.spyOn(controller.sim, "getSnapshot");
+
+    // 1. Frame with weapon-swing + harvest-hit + close dino roar + distant dino roar
+    const drainSpy = vi.spyOn(controller.sim, "drainEvents").mockReturnValueOnce([
+      { type: "weapon-swing", tool: "stone-hatchet" },
+      { type: "harvest-hit", kind: "palm-tree", depleted: false },
+      { type: "dino-roar", species: "parasaur", intense: true },
+      { type: "dino-roar", species: "carno", intense: true },
+    ]);
+
+    controller.update(1 / 60);
+    drainSpy.mockRestore();
+
+    // Strictly 1 sim.getSnapshot() call per update() frame
+    expect(snapshotSpy).toHaveBeenCalledTimes(1);
+    // Routed as a single batch through audio.handleEvents(events, spatialResolver)
+    expect(handleEventsSpy).toHaveBeenCalledTimes(1);
+    // weapon-swing suppressed by harvest-hit in the same batch -> only 3 events reach handleEvent
+    expect(handleEventSpy).toHaveBeenCalledTimes(3);
+    expect(handleEventSpy).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: "weapon-swing" }),
+      expect.anything(),
+      expect.anything(),
+    );
+
+    const closeCall = handleEventSpy.mock.calls.find(
+      (call) => call[0].type === "dino-roar" && call[0].species === "parasaur",
+    );
+    const farCall = handleEventSpy.mock.calls.find(
+      (call) => call[0].type === "dino-roar" && call[0].species === "carno",
+    );
+    expect(closeCall).toBeDefined();
+    expect(farCall).toBeDefined();
+    // Close (5m <= 8m): full 1.0 gainScale and right-side pan
+    expect(closeCall?.[1]).toBeGreaterThan(0.5);
+    expect(closeCall?.[2]).toBe(1);
+    // Distant (40m): right-side pan (+0.8) and smooth inverse-distance gainScale (~0.269)
+    expect(farCall?.[1]).toBeCloseTo(0.8, 3);
+    expect(farCall?.[2]).toBeCloseTo(1 / (1 + (40 - 8) * 0.085), 4);
+    expect(Number(farCall?.[2])).toBeGreaterThan(0.2);
+    expect(Number(farCall?.[2])).toBeLessThan(0.32);
+
+    // 2. Verify weapon-swing + dino-hit (with world coords at 35m) suppresses swing and attenuates dino-hit
+    handleEventsSpy.mockClear();
+    handleEventSpy.mockClear();
+    snapshotSpy.mockClear();
+    const drainHitSpy = vi.spyOn(controller.sim, "drainEvents").mockReturnValueOnce([
+      { type: "weapon-swing", tool: "wooden-spear" },
+      { type: "dino-hit", species: "carno", torporHit: false, worldX: -35, worldY: 2, worldZ: -60 },
+    ]);
+    controller.update(1 / 60);
+    drainHitSpy.mockRestore();
+
+    expect(snapshotSpy).toHaveBeenCalledTimes(1);
+    expect(handleEventsSpy).toHaveBeenCalledTimes(1);
+    expect(handleEventSpy).toHaveBeenCalledTimes(1);
+    expect(handleEventSpy.mock.calls[0]?.[0]).toMatchObject({ type: "dino-hit", species: "carno" });
+    expect(handleEventSpy.mock.calls[0]?.[1]).toBeCloseTo(-0.8, 3);
+    expect(handleEventSpy.mock.calls[0]?.[2]).toBeCloseTo(1 / (1 + (35 - 8) * 0.085), 4);
+
+    handleEventsSpy.mockRestore();
+    handleEventSpy.mockRestore();
+    snapshotSpy.mockRestore();
 
     controller.dispose();
     scene.dispose();

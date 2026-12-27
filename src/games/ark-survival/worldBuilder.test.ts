@@ -3,6 +3,7 @@ import { Constants } from "@babylonjs/core/Engines/constants";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
 import { DirectionalLight } from "@babylonjs/core/Lights/directionalLight";
 import { HemisphericLight } from "@babylonjs/core/Lights/hemisphericLight";
+import { PointLight } from "@babylonjs/core/Lights/pointLight";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { Color3 } from "@babylonjs/core/Maths/math.color";
 import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
@@ -226,6 +227,7 @@ function createTestSnapshot(overrides: Partial<ArkSnapshot> = {}): ArkSnapshot {
       cameraView: "first-person",
       xpBoostTimer: 0,
       rawMeatSpoilTimer: 90,
+      cookedMeatSpoilTimer: 0,
     },
     resources: makeEmptyResources(),
     hotbar: [
@@ -467,7 +469,7 @@ describe("ArkWorldBuilder", () => {
     expect(dayEnv).toBeGreaterThan(nightEnv);
     expect(nightEnv).toBeGreaterThanOrEqual(0.38);
 
-    // Night Campfire enables campfireLight clamped <= 1.68 (range 19) and advances pointLightToggleGeneration
+    // Night Campfire enables campfireLight clamped <= 1.18 (range 17.5) and advances pointLightToggleGeneration
     const nightCampSnap: ArkSnapshot = {
       ...baseSnap,
       timeMinutes: 1350,
@@ -481,9 +483,10 @@ describe("ArkWorldBuilder", () => {
     expect(world.isCampfireLightEnabled()).toBe(true);
     expect(world.getActiveLightCount()).toBe(3);
     expect(world.getPointLightToggleGeneration()).toBe(1);
-    const campLight = scene.getLightByName("ark-campfire-light");
-    expect(campLight?.intensity).toBeGreaterThanOrEqual(1.3);
-    expect(campLight?.intensity).toBeLessThanOrEqual(1.68);
+    const campLight = scene.getLightByName("ark-campfire-light") as PointLight | null;
+    expect(campLight?.range).toBeCloseTo(17.5, 2);
+    expect(campLight?.intensity).toBeGreaterThanOrEqual(0.92);
+    expect(campLight?.intensity).toBeLessThanOrEqual(1.18);
     expect(scene.getTransformNodeByName("ark-campfire-particles-root")?.isEnabled()).toBe(true);
 
     // Equipping Torch at night enables torchLight clamped <= 1.18 (range 16) -> 4 active lights max, gen 2
@@ -499,10 +502,10 @@ describe("ArkWorldBuilder", () => {
     expect(torchLight?.intensity).toBeGreaterThanOrEqual(0.85);
     expect(torchLight?.intensity).toBeLessThanOrEqual(1.18);
 
-    // Sweep multiple flicker phases at night to guarantee firelight NEVER exceeds caps (1.68 / 1.18)
+    // Sweep multiple flicker phases at night to guarantee firelight NEVER exceeds caps (1.18 / 1.18)
     for (let step = 0; step < 25; step += 1) {
       world.sync(nightTorchSnap, 3.6 + step * 0.13);
-      expect(campLight?.intensity ?? 0).toBeLessThanOrEqual(1.68);
+      expect(campLight?.intensity ?? 0).toBeLessThanOrEqual(1.18);
       expect(torchLight?.intensity ?? 0).toBeLessThanOrEqual(1.18);
     }
 
@@ -1094,7 +1097,11 @@ describe("ArkWorldBuilder", () => {
     expect(bubblesMesh).toBeInstanceOf(Mesh);
     expect(causticsMat.alpha).toBeCloseTo(0.48, 2);
     expect(causticsMat.alphaMode).toBe(Constants.ALPHA_ADD);
-    expect(bubblesMat.emissiveColor.equalsWithEpsilon(Color3.FromHexString("#d8faff"), 0.01)).toBe(
+    expect(bubblesMat.alpha).toBeCloseTo(0.36, 2);
+    expect(bubblesMat.alpha).toBeLessThanOrEqual(0.44);
+    expect(bubblesMat.specularPower).toBeGreaterThanOrEqual(64);
+    expect(bubblesMat.maxSimultaneousLights).toBeLessThanOrEqual(2);
+    expect(bubblesMat.emissiveColor.equalsWithEpsilon(Color3.FromHexString("#c8faff"), 0.01)).toBe(
       true,
     );
 
@@ -1290,6 +1297,63 @@ describe("ArkWorldBuilder", () => {
     );
     expect(ghostRoot?.rotation.y).toBeCloseTo(0.5 + Math.PI + 0.75, 4);
 
+    world.dispose();
+    catalog.dispose();
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.materials).toHaveLength(0);
+    expect(scene.lights).toHaveLength(0);
+    expect(scene.textures).toHaveLength(0);
+    expect(scene.environmentTexture).toBeNull();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("renders softly shaded cumulus clouds with night alpha dimming and excludes Artifact Cave corridor from grass tufts", () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const catalog = new ArkModelCatalog(scene);
+    const world = new ArkWorldBuilder(scene, catalog);
+    const baseSnap = createTestSnapshot({ timeMinutes: 780 });
+
+    // 1. Cumulus clouds use soft vertex-shaded lighting (<=2 lights), alpha 0.85 daytime -> 0.44 night
+    const cloudMesh = scene.getMeshByName("ark-clouds");
+    const cloudMat = scene.getMaterialByName("ark-cloud-mat") as StandardMaterial | null;
+    expect(cloudMesh).toBeInstanceOf(Mesh);
+    expect(cloudMat).toBeInstanceOf(StandardMaterial);
+    expect(cloudMat?.disableLighting).toBe(false);
+    expect(cloudMat?.maxSimultaneousLights).toBeLessThanOrEqual(2);
+    const cloudColors = cloudMesh instanceof Mesh ? cloudMesh.getVerticesData("color") : null;
+    expect(cloudColors).not.toBeNull();
+
+    world.sync({ ...baseSnap, timeMinutes: 780 }, 0.2);
+    expect(cloudMat?.alpha).toBeCloseTo(0.85, 2);
+    expect(cloudMat?.alpha ?? 1).toBeLessThan(0.95);
+
+    world.sync({ ...baseSnap, timeMinutes: 1350 }, 0.4);
+    expect(cloudMat?.alpha).toBeCloseTo(0.44, 2);
+
+    // 2. Zero grass tufts spawn inside the 9.0m Artifact Cave entrance-to-pedestal corridor
+    const grassMesh = scene.getMeshByName("ark-grass-tufts");
+    expect(grassMesh).toBeInstanceOf(Mesh);
+    if (grassMesh instanceof Mesh) {
+      const matrices = grassMesh.thinInstanceGetWorldMatrices();
+      expect(matrices.length).toBeGreaterThanOrEqual(200);
+      const ex = ARTIFACT_CAVE_SPEC.entranceX;
+      const ez = ARTIFACT_CAVE_SPEC.entranceZ;
+      const dx = ARTIFACT_CAVE_SPEC.pedestalX - ex;
+      const dz = ARTIFACT_CAVE_SPEC.pedestalZ - ez;
+      const lenSq = dx * dx + dz * dz || 1;
+      for (const mat of matrices) {
+        const tx = mat.m[12] ?? 0;
+        const tz = mat.m[14] ?? 0;
+        const tSeg = Math.max(0, Math.min(1, ((tx - ex) * dx + (tz - ez) * dz) / lenSq));
+        const dist = Math.hypot(tx - (ex + dx * tSeg), tz - (ez + dz * tSeg));
+        expect(dist).toBeGreaterThanOrEqual(9.0);
+      }
+    }
+
+    // 3. Strictly <= 4 active lights and clean zero-leak disposal
+    expect(world.getActiveLightCount()).toBeLessThanOrEqual(4);
     world.dispose();
     catalog.dispose();
     expect(scene.meshes).toHaveLength(0);

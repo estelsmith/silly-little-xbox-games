@@ -444,12 +444,14 @@ describe("ArkEntities3D", () => {
     expect(scene.getTransformNodeByName(`ark-dino-saddle-${diloTarget.id}`)).toBeNull();
     expect(scene.getTransformNodeByName(`ark-dino-rider-${diloTarget.id}`)).toBeNull();
 
-    // Rideable saddled & mounted trike creates saddle & rider meshes
+    // Rideable saddled & mounted trike creates saddle & rider meshes AND hides tamedCollar (zero belly clipping!)
     expect(scene.getTransformNodeByName(`ark-dino-saddle-${trikeTarget.id}`)).not.toBeNull();
     expect(scene.getTransformNodeByName(`ark-dino-rider-${trikeTarget.id}`)).not.toBeNull();
+    expect(scene.getMeshByName(`ark-dino-collar-${trikeTarget.id}`)).toBeNull();
 
+    // Non-rideable tames (dodo, dilophosaur) still display their tamed collars cleanly
     const collarMeshes = scene.meshes.filter((m) => m.name.startsWith("ark-dino-collar-"));
-    expect(collarMeshes.length).toBe(3);
+    expect(collarMeshes.length).toBe(2);
     for (const collar of collarMeshes) {
       expect(collar).toBeInstanceOf(InstancedMesh);
     }
@@ -464,14 +466,6 @@ describe("ArkEntities3D", () => {
       expect(star.scaling.x).toBeGreaterThanOrEqual(0.15);
       expect(star.scaling.x).toBeLessThanOrEqual(0.3);
     }
-
-    // P1 Fix V6: Trike tamed collar sits cleanly behind frill base (no belly clipping!)
-    const trikeCollar = scene.getMeshByName(`ark-dino-collar-${trikeTarget.id}`);
-    expect(trikeCollar).not.toBeNull();
-    expect(trikeCollar?.position.y).toBeCloseTo(1.72, 2);
-    expect(trikeCollar?.position.z).toBeCloseTo(0.92, 2);
-    expect(trikeCollar?.scaling.x).toBeCloseTo(0.86, 2);
-    expect(trikeCollar?.rotation.x).toBeCloseTo(0.18, 2);
 
     // First-person arm/hand & bracer materials stay unfrozen with 4-light cap for campfire & torchlight
     for (const matName of [
@@ -977,6 +971,107 @@ describe("ArkEntities3D", () => {
     expect(activeCasters.size).toBe(0);
     expect(scene.meshes).toHaveLength(0);
     expect(scene.materials).toHaveLength(0);
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("hides tamedCollar when saddled or mounted, tightens unsaddled Trike/Parasaur neck collars, sharpens diamond wrist implant bezel, and suppresses stray mounted tame rings", () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const camera = new UniversalCamera("ark-cam", new Vector3(0, 2, -66), scene);
+    const catalog = new ArkModelCatalog(scene);
+    const entities = new ArkEntities3D(scene, camera, catalog);
+    const sim = new ArkSimulation(null);
+    sim.startNewRun();
+    sim.grantStarterKit();
+
+    const baseSnap = sim.getSnapshot();
+    const trike = baseSnap.dinos.find((d) => d.species === "trike") as DinoSnapshot;
+    const parasaur = baseSnap.dinos.find((d) => d.species === "parasaur") as DinoSnapshot;
+    camera.position.set(trike.x, 2, trike.z - 8);
+
+    // 1. Unsaddled tamed Trike & Parasaur show tightened non-clipping neck collars
+    const unsaddledSnap: ArkSnapshot = {
+      ...baseSnap,
+      dinos: baseSnap.dinos.map((d) => {
+        if (d.id === trike.id) {
+          return { ...d, tamed: true, saddled: false };
+        }
+        if (d.id === parasaur.id) {
+          return { ...d, x: trike.x + 4, z: trike.z, tamed: true, saddled: false };
+        }
+        return d;
+      }),
+    };
+    entities.sync(unsaddledSnap, 0.1, false);
+
+    const trikeCollar = scene.getMeshByName(`ark-dino-collar-${trike.id}`);
+    const parasaurCollar = scene.getMeshByName(`ark-dino-collar-${parasaur.id}`);
+    expect(trikeCollar?.isEnabled()).toBe(true);
+    expect(trikeCollar?.position.y).toBeCloseTo(1.48, 2);
+    expect(trikeCollar?.position.z).toBeCloseTo(1.18, 2);
+    expect(trikeCollar?.scaling.x).toBeCloseTo(0.64, 2);
+    expect(trikeCollar?.rotation.x).toBeCloseTo(0.35, 2);
+
+    expect(parasaurCollar?.isEnabled()).toBe(true);
+    expect(parasaurCollar?.position.y).toBeCloseTo(1.54, 2);
+    expect(parasaurCollar?.position.z).toBeCloseTo(0.96, 2);
+    expect(parasaurCollar?.scaling.x).toBeCloseTo(0.42, 2);
+    expect(parasaurCollar?.rotation.x).toBeCloseTo(0.42, 2);
+
+    // 2. Saddling Trike immediately hides tamedCollar (zero belly/saddle clipping)
+    const saddledSnap: ArkSnapshot = {
+      ...unsaddledSnap,
+      dinos: unsaddledSnap.dinos.map((d) => (d.id === trike.id ? { ...d, saddled: true } : d)),
+    };
+    entities.sync(saddledSnap, 0.2, false);
+    expect(trikeCollar?.isEnabled()).toBe(false);
+    expect(parasaurCollar?.isEnabled()).toBe(true);
+
+    // 3. Mounting even an unsaddled Parasaur hides tamedCollar, and dino-tamed skips stray ring beneath mount
+    const mountedSnap: ArkSnapshot = {
+      ...unsaddledSnap,
+      player: { ...unsaddledSnap.player, mountedDinoId: parasaur.id },
+    };
+    entities.sync(mountedSnap, 0.3, true);
+    expect(parasaurCollar?.isEnabled()).toBe(false);
+
+    entities.triggerEventVfx([{ type: "dino-tamed", species: "parasaur" }], mountedSnap);
+    const activeRingsWhileMounted = scene.meshes.filter(
+      (m) => m.name.startsWith("ark-vfx-ring-") && m.isEnabled(),
+    );
+    expect(activeRingsWhileMounted).toHaveLength(0);
+
+    // 4. Unmounted dino-tamed spawns crisp ring that fades and disables within 0.8s
+    entities.triggerEventVfx([{ type: "dino-tamed", species: "trike" }], unsaddledSnap);
+    const activeRingsUnmounted = scene.meshes.filter(
+      (m) => m.name.startsWith("ark-vfx-ring-") && m.isEnabled(),
+    );
+    expect(activeRingsUnmounted).toHaveLength(1);
+    for (let step = 1; step <= 9; step += 1) {
+      entities.sync(unsaddledSnap, 0.3 + step * 0.1, false);
+    }
+    expect(
+      scene.meshes.filter((m) => m.name.startsWith("ark-vfx-ring-") && m.isEnabled()),
+    ).toHaveLength(0);
+
+    // 5. Left-wrist Specimen Implant has faceted diamond gunmetal bezel + metallic rim aligned to diamond axes
+    const implantBezel = scene.getMeshByName("ark-vm-implant-bezel");
+    const implantRim = scene.getMeshByName("ark-vm-implant-rim");
+    const implantCrystal = scene.getMeshByName("ark-vm-implant-crystal");
+    expect(implantBezel).not.toBeNull();
+    expect(implantRim).not.toBeNull();
+    expect(implantCrystal).not.toBeNull();
+    expect(implantBezel?.rotation.y).toBeCloseTo(0, 4);
+    expect(implantRim?.rotation.y).toBeCloseTo(0, 4);
+    expect(implantCrystal?.rotation.y).toBeCloseTo(0, 4);
+
+    // 6. Clean zero-leak disposal
+    entities.dispose();
+    catalog.dispose();
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.materials).toHaveLength(0);
+    expect(scene.textures.filter((t) => t.name.startsWith("ark-"))).toHaveLength(0);
     scene.dispose();
     engine.dispose();
   });

@@ -33,22 +33,52 @@ export interface ArkAudioEnvironmentState {
 
 export interface ArkAudioEngineOptions {
   readonly loader?: AudioBufferDecoder;
+  readonly suppressProceduralDuringPreload?: boolean;
 }
 
-const PROCEDURAL_MASTER_GAIN = 0.56;
+export interface ArkSpatialAudioMix {
+  readonly pan?: number;
+  readonly gainScale?: number;
+}
+
+export type ArkSpatialEventResolver = (event: SimEvent) => ArkSpatialAudioMix | number | undefined;
+
+const PROCEDURAL_MASTER_GAIN = 0.3;
 const BANK_MASTER_GAIN = 0.85;
-const BANK_MUSIC_GAIN = 0.42;
-const BANK_MUSIC_UNDERWATER_GAIN = 0.24;
-const BANK_SFX_GAIN = 0.92;
-const BANK_REVERB_WET = 0.14;
+const BANK_MUSIC_GAIN = 0.36;
+const BANK_MUSIC_UNDERWATER_GAIN = 0.2;
+const BANK_SFX_GAIN = 0.88;
+const BANK_AMBIENCE_GAIN = 0.38;
+const BANK_REVERB_WET = 0.07;
+
+const PRIORITY_CLIP_IDS: readonly string[] = [
+  "music-title",
+  "amb-beach-waves",
+  "ui-click",
+  "ui-confirm",
+  "ui-back",
+  "step-sand-1",
+  "step-sand-2",
+  "harvest-wood-1",
+  "harvest-wood-2",
+  "harvest-stone-1",
+  "harvest-bush",
+  "melee-swing",
+  "hit-flesh",
+];
+
+const AMBIENT_DINO_VOCAL_SPECIES_COOLDOWN_SEC = 12;
+const AMBIENT_DINO_VOCAL_GLOBAL_COOLDOWN_SEC = 5;
 
 const CAMPFIRE_MAX_DIST_M = 14;
 const OBELISK_MAX_DIST_M = 32;
 
 const SURFACE_LOWPASS_HZ = 20000;
-const MASTER_SURFACE_LOWPASS_HZ = 22000;
+const MASTER_SURFACE_LOWPASS_HZ = 20000;
 const UNDERWATER_LOWPASS_HZ = 550;
+const UNDERWATER_MUFFLE_RAMP_SEC = 0.25;
 const UNDERWATER_SURFACE_DUCK = 0.35;
+const RAIN_DRY_JUNGLE_DUCK = 0.4;
 const CRITICAL_HP_RATIO = 0.28;
 
 const THUNDER_INITIAL_DELAY_SEC = 6.0;
@@ -193,41 +223,6 @@ const EXPLORE_MARIMBA: readonly (number | null)[] = [
   null,
 ];
 
-const NIGHT_PAD: readonly (number | null)[] = [
-  110.0,
-  null,
-  null,
-  null,
-  null,
-  null,
-  null,
-  null,
-  130.81,
-  null,
-  null,
-  null,
-  null,
-  null,
-  null,
-  null,
-  98.0,
-  null,
-  null,
-  null,
-  null,
-  null,
-  null,
-  null,
-  110.0,
-  null,
-  null,
-  null,
-  null,
-  null,
-  null,
-  null,
-];
-
 const COMBAT_BASS: readonly (number | null)[] = [
   73.42,
   73.42,
@@ -301,6 +296,13 @@ function clampPan(pan: number | undefined): number | undefined {
     return undefined;
   }
   return clamp(pan, -0.8, 0.8);
+}
+
+function clampGainScale(gainScale: number | undefined): number {
+  if (gainScale === undefined || !Number.isFinite(gainScale)) {
+    return 1;
+  }
+  return clamp(gainScale, 0.15, 1);
 }
 
 function isHeavyDino(species: DinoSpeciesId): boolean {
@@ -382,7 +384,7 @@ function createEnvLoopCache(): Record<EnvLoopId, EnvLoopCacheEntry> {
       initialized: false,
       active: false,
       gain: 0,
-      lowpassHz: 8500,
+      lowpassHz: 4200,
       playbackRate: 1,
     },
     "loop-heartbeat": {
@@ -412,8 +414,11 @@ export class ArkAudioEngine {
   private noiseBuffer: AudioBuffer | null = null;
   private bankAttached = false;
   private preloadStarted = false;
+  private preloadInFlight = false;
+  private preloadCompleted = false;
 
   private readonly soundBank: SoundBank;
+  private readonly suppressProceduralDuringPreload: boolean;
   private readonly getSharedContext: (() => AudioContext | null) | undefined;
   private readonly unsubscribeVisibility: () => void;
   private readonly scheduler: WebAudioLookaheadScheduler;
@@ -434,6 +439,8 @@ export class ArkAudioEngine {
   private lastTorchHeld = false;
   private lastTorchIgniteTime = Number.NEGATIVE_INFINITY;
   private lastWaterSubmergeTime = Number.NEGATIVE_INFINITY;
+  private lastAmbientDinoVocalGlobal = Number.NEGATIVE_INFINITY;
+  private readonly lastAmbientDinoVocalBySpecies = new Map<DinoSpeciesId, number>();
   private thunderTimerSec = THUNDER_INITIAL_DELAY_SEC;
   private thunderRollCount = 0;
 
@@ -445,12 +452,17 @@ export class ArkAudioEngine {
 
   constructor(getSharedContext?: () => AudioContext | null, options: ArkAudioEngineOptions = {}) {
     this.getSharedContext = getSharedContext;
+    this.suppressProceduralDuringPreload =
+      options.suppressProceduralDuringPreload ??
+      (options.loader === undefined && typeof globalThis.fetch === "function");
     this.soundBank = new SoundBank(AUDIO_ASSET_LIST, {
       ...(options.loader !== undefined ? { loader: options.loader } : {}),
       masterGain: BANK_MASTER_GAIN,
       musicGain: BANK_MUSIC_GAIN,
       sfxGain: BANK_SFX_GAIN,
+      ambienceGain: BANK_AMBIENCE_GAIN,
       reverbWet: BANK_REVERB_WET,
+      priorityIds: PRIORITY_CLIP_IDS,
       enableCompressor: true,
     });
 
@@ -503,10 +515,9 @@ export class ArkAudioEngine {
     if (this.nearObelisk) {
       return "obelisk";
     }
-    if (this.dayPhase === "night") {
-      return "night";
-    }
-    return "explore";
+    // Authentic ARK mix: normal day/night exploration breathes in calm natural island ambience
+    // without nonstop looping music (Dawn/Dusk stingers mark cycle transitions).
+    return "off";
   }
 
   isMuted(): boolean {
@@ -623,20 +634,57 @@ export class ArkAudioEngine {
     this.applyEnvironmentLoops(env);
   }
 
-  handleEvents(events: readonly SimEvent[], spatialPan?: number): void {
-    for (const event of events) {
-      this.handleEvent(event, spatialPan);
+  handleEvents(
+    events: readonly SimEvent[],
+    resolveSpatial?: ArkSpatialEventResolver | number,
+  ): void {
+    let hasImpactEvent = false;
+    for (let i = 0; i < events.length; i += 1) {
+      const event = events[i];
+      if (
+        event &&
+        (event.type === "harvest-hit" ||
+          event.type === "carcass-harvest" ||
+          event.type === "dino-hit")
+      ) {
+        hasImpactEvent = true;
+        break;
+      }
+    }
+    const isResolver = typeof resolveSpatial === "function";
+    const staticPan = typeof resolveSpatial === "number" ? resolveSpatial : undefined;
+    for (let i = 0; i < events.length; i += 1) {
+      const event = events[i];
+      if (!event) {
+        continue;
+      }
+      if (hasImpactEvent && event.type === "weapon-swing" && event.tool !== "bola") {
+        continue;
+      }
+      if (isResolver) {
+        const resolved = resolveSpatial(event);
+        if (typeof resolved === "number") {
+          this.handleEvent(event, resolved);
+        } else if (resolved !== undefined) {
+          this.handleEvent(event, resolved.pan, resolved.gainScale);
+        } else {
+          this.handleEvent(event);
+        }
+      } else {
+        this.handleEvent(event, staticPan);
+      }
     }
   }
 
-  handleEvent(event: SimEvent, spatialPan?: number): void {
+  handleEvent(event: SimEvent, spatialPan?: number, gainScale = 1): void {
     const pan = clampPan(spatialPan);
+    const scale = clampGainScale(gainScale);
     switch (event.type) {
       case "harvest-hit":
-        this.playHarvestHit(event.kind, event.depleted);
+        this.playHarvestHit(event.kind, event.depleted, pan, scale);
         break;
       case "carcass-harvest":
-        this.playHarvest("carcass");
+        this.playHarvest("carcass", pan, scale);
         break;
       case "punch-bruise":
         this.playPunchBruise();
@@ -645,38 +693,38 @@ export class ArkAudioEngine {
         this.playWeaponSwing(event.tool);
         break;
       case "projectile-fire":
-        this.playProjectileFire(event.kind, pan);
+        this.playProjectileFire(event.kind, pan, scale);
         break;
       case "dino-hit":
-        this.playDinoHit(event.species, event.torporHit, pan);
+        this.playDinoHit(event.species, event.torporHit, pan, scale);
         break;
       case "dino-ko":
-        this.playDinoKo(event.species, pan);
+        this.playDinoKo(event.species, pan, scale);
         break;
       case "dino-feed":
         this.playDinoFeed(event.narcotic);
         break;
       case "dino-passive-feed":
         this.playDinoFeed(false);
-        this.playDinoVocal(event.species, false, pan);
+        this.playDinoVocal(event.species, false, pan, true, scale);
         break;
       case "dino-tamed":
         this.playTameComplete();
         break;
       case "dino-roar":
-        this.playDinoVocal(event.species, event.intense, pan);
+        this.playDinoVocal(event.species, event.intense, pan, false, scale);
         break;
       case "dino-mount":
-        this.playDinoMount(event.mounted, event.species, pan);
+        this.playDinoMount(event.mounted, event.species, pan, scale);
         break;
       case "dino-died":
-        this.playDinoDied(event.tamed, pan);
+        this.playDinoDied(event.tamed, pan, scale);
         break;
       case "bola-trap":
-        this.playBolaTrap(pan);
+        this.playBolaTrap(pan, scale);
         break;
       case "boss-summon":
-        this.playBossSummon(pan);
+        this.playBossSummon(pan, scale);
         break;
       case "boss-defeated":
         this.playBossDefeated();
@@ -709,16 +757,16 @@ export class ArkAudioEngine {
         this.playWhistle(event.order);
         break;
       case "beacon-descend":
-        this.playBeaconDescend(pan);
+        this.playBeaconDescend(pan, scale);
         break;
       case "beacon-loot":
-        this.playBeaconLoot(pan);
+        this.playBeaconLoot(pan, scale);
         break;
       case "ascension":
         this.playAscension();
         break;
       case "footstep":
-        this.playFootstep(event.surface, event.mounted);
+        this.playFootstep(event.surface, event.mounted, scale);
         break;
       case "bow-draw":
         this.playBowDraw();
@@ -742,29 +790,31 @@ export class ArkAudioEngine {
         this.playStatusShiver();
         break;
       case "stego-plate-swap":
-        this.playStegoPlateSwap(event.mode, pan);
+        this.playStegoPlateSwap(event.mode, pan, scale);
         break;
       case "door-toggle":
-        this.playDoorToggle(event.open, pan);
+        this.playDoorToggle(event.open, pan, scale);
         break;
     }
   }
 
-  playFootstep(surface: "sand" | "dirt" | "water" | "swim", mounted: boolean): void {
+  playFootstep(surface: "sand" | "dirt" | "water" | "swim", mounted: boolean, gainScale = 1): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
 
     if (mounted) {
+      const scale = clampGainScale(gainScale);
       if (
         this.tryBankClip("dino-stomp", {
+          gain: scale,
           rateJitter: 0.07,
           cooldownSec: 0.14,
-          sendToReverb: 0.12,
+          sendToReverb: 0,
         })
       ) {
         return;
       }
-      this.scheduleTone(ctx, 92, 42, 0.14, 0.16, "triangle", 0);
+      this.scheduleTone(ctx, 92, 42, 0.14, 0.16 * scale, "triangle", 0);
       return;
     }
 
@@ -775,7 +825,7 @@ export class ArkAudioEngine {
           gain: 0.65,
           rateJitter: 0.08,
           cooldownSec: 0.22,
-          sendToReverb: 0.12,
+          sendToReverb: 0,
         })
       ) {
         return;
@@ -796,7 +846,7 @@ export class ArkAudioEngine {
         this.tryBankClip("step-water", {
           rateJitter: 0.08,
           cooldownSec: 0.12,
-          sendToReverb: 0.1,
+          sendToReverb: 0,
         })
       ) {
         return;
@@ -817,7 +867,7 @@ export class ArkAudioEngine {
         this.tryBankGroup("step-dirt", {
           rateJitter: 0.07,
           cooldownSec: 0.12,
-          sendToReverb: 0.06,
+          sendToReverb: 0,
         })
       ) {
         return;
@@ -837,7 +887,7 @@ export class ArkAudioEngine {
       this.tryBankGroup("step-sand", {
         rateJitter: 0.08,
         cooldownSec: 0.12,
-        sendToReverb: 0.06,
+        sendToReverb: 0,
       })
     ) {
       return;
@@ -852,20 +902,22 @@ export class ArkAudioEngine {
     });
   }
 
-  playDiloSpit(pan?: number): void {
+  playDiloSpit(pan?: number, gainScale = 1): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
     const clampedPan = clampPan(pan);
+    const scale = clampGainScale(gainScale);
     if (
       this.tryBankClip("venom-splash", {
         ...(clampedPan !== undefined ? { pan: clampedPan } : {}),
+        gain: scale,
         rateJitter: 0.06,
-        sendToReverb: 0.14,
+        sendToReverb: 0,
       })
     ) {
       return;
     }
-    this.scheduleTone(ctx, 680, 260, 0.14, 0.13, "sawtooth", 0);
+    this.scheduleTone(ctx, 680, 260, 0.14, 0.13 * scale, "sawtooth", 0);
   }
 
   playBolaThrow(): void {
@@ -875,7 +927,7 @@ export class ArkAudioEngine {
       this.tryBankClip("bola-throw", {
         rateJitter: 0.05,
         cooldownSec: 0.12,
-        sendToReverb: 0.1,
+        sendToReverb: 0,
       })
     ) {
       return;
@@ -898,7 +950,7 @@ export class ArkAudioEngine {
       this.tryBankClip("bow-draw", {
         rateJitter: 0.04,
         cooldownSec: 0.18,
-        sendToReverb: 0.06,
+        sendToReverb: 0,
       })
     ) {
       return;
@@ -912,7 +964,7 @@ export class ArkAudioEngine {
     if (
       this.tryBankClip("stinger-explorer-note", {
         duckMusic: 0.35,
-        sendToReverb: 0.22,
+        sendToReverb: 0,
       })
     ) {
       return;
@@ -927,8 +979,8 @@ export class ArkAudioEngine {
     if (order === "attack-target") {
       if (
         this.tryBankClip("whistle-attack", {
-          gain: 0.58,
-          sendToReverb: 0.28,
+          gain: 0.85,
+          sendToReverb: 0.2,
           cooldownSec: 0.15,
         })
       ) {
@@ -943,8 +995,9 @@ export class ArkAudioEngine {
     const rate = order === "move-to" ? 1.14 : 1.0;
     if (
       this.tryBankClip(clipId, {
+        gain: 0.85,
         rate,
-        sendToReverb: 0.28,
+        sendToReverb: 0.2,
         cooldownSec: 0.15,
       })
     ) {
@@ -960,31 +1013,37 @@ export class ArkAudioEngine {
     }
   }
 
-  playHarvest(material: "wood" | "stone" | "bush" | "carcass"): void {
+  playHarvest(material: "wood" | "stone" | "bush" | "carcass", pan?: number, gainScale = 1): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
+    const clampedPan = clampPan(pan);
+    const scale = clampGainScale(gainScale);
 
     if (material === "stone") {
       if (
         this.tryBankGroup("harvest-stone", {
+          ...(clampedPan !== undefined ? { pan: clampedPan } : {}),
+          gain: scale,
           rateJitter: 0.06,
           cooldownSec: 0.07,
-          sendToReverb: 0.12,
+          sendToReverb: 0,
         })
       ) {
         return;
       }
-      this.scheduleTone(ctx, 1380, 920, 0.08, 0.14, "triangle", 0);
-      this.scheduleTone(ctx, 2120, 1540, 0.055, 0.09, "sine", 0.015);
+      this.scheduleTone(ctx, 1380, 920, 0.08, 0.14 * scale, "triangle", 0);
+      this.scheduleTone(ctx, 2120, 1540, 0.055, 0.09 * scale, "sine", 0.015);
       return;
     }
 
     if (material === "bush") {
       if (
         this.tryBankClip("harvest-bush", {
+          ...(clampedPan !== undefined ? { pan: clampedPan } : {}),
+          gain: scale,
           rateJitter: 0.07,
           cooldownSec: 0.07,
-          sendToReverb: 0.08,
+          sendToReverb: 0,
         })
       ) {
         return;
@@ -994,7 +1053,7 @@ export class ArkAudioEngine {
         freqStart: 2200,
         freqEnd: 3800,
         q: 1.4,
-        peak: 0.16,
+        peak: 0.16 * scale,
         dur: 0.14,
       });
       return;
@@ -1003,34 +1062,37 @@ export class ArkAudioEngine {
     if (material === "carcass") {
       if (
         this.tryBankClip("harvest-carcass", {
-          gain: 1.18,
+          ...(clampedPan !== undefined ? { pan: clampedPan } : {}),
+          gain: scale,
           rateJitter: 0.06,
           cooldownSec: 0.07,
-          sendToReverb: 0.08,
+          sendToReverb: 0,
         })
       ) {
         return;
       }
-      this.scheduleTone(ctx, 165, 86, 0.1, 0.15, "triangle", 0);
+      this.scheduleTone(ctx, 165, 86, 0.1, 0.15 * scale, "triangle", 0);
       return;
     }
 
     if (
       this.tryBankGroup("harvest-wood", {
+        ...(clampedPan !== undefined ? { pan: clampedPan } : {}),
+        gain: scale,
         rateJitter: 0.06,
         cooldownSec: 0.07,
-        sendToReverb: 0.1,
+        sendToReverb: 0,
       })
     ) {
       return;
     }
-    this.scheduleTone(ctx, 195, 92, 0.09, 0.17, "triangle", 0);
+    this.scheduleTone(ctx, 195, 92, 0.09, 0.17 * scale, "triangle", 0);
     this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), ctx.currentTime, {
       filterType: "bandpass",
       freqStart: 950,
       freqEnd: 420,
       q: 1.8,
-      peak: 0.16,
+      peak: 0.16 * scale,
       dur: 0.09,
     });
   }
@@ -1041,7 +1103,7 @@ export class ArkAudioEngine {
     if (
       this.tryBankClip("stinger-tame-complete", {
         duckMusic: 0.4,
-        sendToReverb: 0.2,
+        sendToReverb: 0,
       })
     ) {
       return;
@@ -1088,58 +1150,65 @@ export class ArkAudioEngine {
     return this.soundBank.getTotalCount();
   }
 
-  private playHarvestHit(kind: string, depleted: boolean): void {
+  private playHarvestHit(kind: string, depleted: boolean, pan?: number, gainScale = 1): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
+    const scale = clampGainScale(gainScale);
     if (kind === "metal-node") {
       if (
         !this.tryBankGroup("harvest-stone", {
+          ...(pan !== undefined ? { pan } : {}),
+          gain: scale,
           rate: 1.18,
           rateJitter: 0.05,
           cooldownSec: 0.07,
-          sendToReverb: 0.16,
+          sendToReverb: 0,
         })
       ) {
-        this.scheduleTone(ctx, 1860, 1340, 0.09, 0.14, "triangle", 0);
+        this.scheduleTone(ctx, 1860, 1340, 0.09, 0.14 * scale, "triangle", 0);
       }
     } else if (kind === "silica-pearl") {
       if (
         !this.tryBankGroup("harvest-stone", {
+          ...(pan !== undefined ? { pan } : {}),
           rate: 1.28,
-          gain: 0.78,
+          gain: 0.78 * scale,
           rateJitter: 0.06,
           cooldownSec: 0.07,
-          sendToReverb: 0.12,
+          sendToReverb: 0,
         })
       ) {
-        this.scheduleTone(ctx, 1620, 2140, 0.08, 0.1, "sine", 0);
+        this.scheduleTone(ctx, 1620, 2140, 0.08, 0.1 * scale, "sine", 0);
       }
     } else if (kind === "boulder" || kind === "beach-stone") {
-      this.playHarvest("stone");
+      this.playHarvest("stone", pan, scale);
     } else if (kind === "berry-bush") {
-      this.playHarvest("bush");
+      this.playHarvest("bush", pan, scale);
     } else {
-      this.playHarvest("wood");
+      this.playHarvest("wood", pan, scale);
     }
 
     if (depleted) {
       if (kind === "palm-tree") {
         if (
           !this.tryBankClip("harvest-tree-fall", {
+            ...(pan !== undefined ? { pan } : {}),
+            gain: scale,
             rateJitter: 0.05,
-            sendToReverb: 0.22,
+            sendToReverb: 0,
           })
         ) {
-          this.scheduleTone(ctx, 140, 52, 0.32, 0.18, "sawtooth", 0.04);
+          this.scheduleTone(ctx, 140, 52, 0.32, 0.18 * scale, "sawtooth", 0.04);
         }
       } else if (
         !this.tryBankClip("build-snap", {
+          ...(pan !== undefined ? { pan } : {}),
           rate: 0.78,
-          gain: 0.75,
-          sendToReverb: 0.16,
+          gain: 0.75 * scale,
+          sendToReverb: 0,
         })
       ) {
-        this.scheduleTone(ctx, 140, 62, 0.22, 0.16, "sawtooth", 0.04);
+        this.scheduleTone(ctx, 140, 62, 0.22, 0.16 * scale, "sawtooth", 0.04);
       }
     }
   }
@@ -1151,7 +1220,7 @@ export class ArkAudioEngine {
       this.tryBankClip("club-bonk", {
         rate: 1.08,
         gain: 0.85,
-        sendToReverb: 0.08,
+        sendToReverb: 0,
       })
     ) {
       return;
@@ -1164,9 +1233,9 @@ export class ArkAudioEngine {
     if (!ctx) return;
     if (
       this.tryBankClip("spear-break", {
-        gain: 1.18,
+        gain: 1.0,
         rateJitter: 0.05,
-        sendToReverb: 0.12,
+        sendToReverb: 0,
       })
     ) {
       return;
@@ -1193,7 +1262,7 @@ export class ArkAudioEngine {
       this.tryBankClip("torch-ignite", {
         rateJitter: 0.05,
         cooldownSec: 0.25,
-        sendToReverb: 0.1,
+        sendToReverb: 0,
       })
     ) {
       return;
@@ -1220,7 +1289,7 @@ export class ArkAudioEngine {
       this.tryBankClip("water-submerge", {
         rate: submerged ? 1.0 : 1.14,
         cooldownSec: 0.25,
-        sendToReverb: 0.14,
+        sendToReverb: 0,
       })
     ) {
       return;
@@ -1244,7 +1313,7 @@ export class ArkAudioEngine {
       this.tryBankClip("sfx-thunder-roll", {
         ...(pan !== undefined ? { pan } : {}),
         rateJitter: 0.08,
-        sendToReverb: 0.35,
+        sendToReverb: 0.2,
       })
     ) {
       return;
@@ -1269,7 +1338,7 @@ export class ArkAudioEngine {
     if (
       this.tryBankClip(clipId, {
         duckMusic: 0.25,
-        sendToReverb: 0.24,
+        sendToReverb: 0,
         cooldownSec: 2.0,
       })
     ) {
@@ -1291,7 +1360,7 @@ export class ArkAudioEngine {
       this.tryBankClip("status-shiver", {
         rateJitter: 0.06,
         cooldownSec: 4.0,
-        sendToReverb: 0.06,
+        sendToReverb: 0,
       })
     ) {
       return;
@@ -1306,42 +1375,44 @@ export class ArkAudioEngine {
     });
   }
 
-  private playStegoPlateSwap(mode: StegoPlateMode, pan?: number): void {
+  private playStegoPlateSwap(mode: StegoPlateMode, pan?: number, gainScale = 1): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
+    const scale = clampGainScale(gainScale);
     const rate = mode === "hardened" ? 0.92 : mode === "heavy" ? 1.04 : 1.16;
     const playedSnap = this.tryBankClip("build-snap", {
       ...(pan !== undefined ? { pan } : {}),
       rate,
-      gain: 0.72,
-      sendToReverb: 0.12,
+      gain: 0.72 * scale,
+      sendToReverb: 0,
     });
     const playedGrunt = this.tryBankClip("dino-stego", {
       ...(pan !== undefined ? { pan } : {}),
       rate: rate * 0.96,
-      gain: 0.52,
+      gain: 0.52 * scale,
       cooldownSec: 0.18,
-      sendToReverb: 0.18,
+      sendToReverb: 0.2,
     });
     if (!playedSnap && !playedGrunt) {
-      this.scheduleTone(ctx, 180 * rate, 120 * rate, 0.14, 0.13, "triangle", 0);
+      this.scheduleTone(ctx, 180 * rate, 120 * rate, 0.14, 0.13 * scale, "triangle", 0);
     }
   }
 
-  private playDoorToggle(open: boolean, pan?: number): void {
+  private playDoorToggle(open: boolean, pan?: number, gainScale = 1): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
+    const scale = clampGainScale(gainScale);
     if (
       this.tryBankClip("build-snap", {
         ...(pan !== undefined ? { pan } : {}),
         rate: open ? 1.12 : 0.88,
-        gain: 0.72,
-        sendToReverb: 0.1,
+        gain: 0.72 * scale,
+        sendToReverb: 0,
       })
     ) {
       return;
     }
-    this.scheduleTone(ctx, open ? 220 : 280, open ? 310 : 180, 0.11, 0.12, "triangle", 0);
+    this.scheduleTone(ctx, open ? 220 : 280, open ? 310 : 180, 0.11, 0.12 * scale, "triangle", 0);
   }
 
   private playWeaponSwing(tool: string): void {
@@ -1357,7 +1428,7 @@ export class ArkAudioEngine {
           rate: tool === "pike" ? 0.92 : 1.0,
           rateJitter: 0.06,
           cooldownSec: 0.06,
-          sendToReverb: 0.08,
+          sendToReverb: 0,
         })
       ) {
         return;
@@ -1367,7 +1438,7 @@ export class ArkAudioEngine {
         rate: tool === "metal-pick" || tool === "metal-hatchet" ? 1.08 : 1.0,
         rateJitter: 0.07,
         cooldownSec: 0.06,
-        sendToReverb: 0.08,
+        sendToReverb: 0,
       })
     ) {
       return;
@@ -1383,11 +1454,11 @@ export class ArkAudioEngine {
     });
   }
 
-  private playProjectileFire(kind: string, pan?: number): void {
+  private playProjectileFire(kind: string, pan?: number, gainScale = 1): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
     if (kind === "venom") {
-      this.playDiloSpit(pan);
+      this.playDiloSpit(pan, gainScale);
       return;
     }
     if (kind === "bola") {
@@ -1398,7 +1469,7 @@ export class ArkAudioEngine {
       if (
         this.tryBankClip("slingshot-fire", {
           rateJitter: 0.06,
-          sendToReverb: 0.08,
+          sendToReverb: 0,
         })
       ) {
         return;
@@ -1410,7 +1481,7 @@ export class ArkAudioEngine {
       if (
         this.tryBankClip("bow-release", {
           rateJitter: 0.05,
-          sendToReverb: 0.1,
+          sendToReverb: 0,
         })
       ) {
         return;
@@ -1422,7 +1493,7 @@ export class ArkAudioEngine {
     if (
       this.tryBankClip("spear-thrust", {
         rateJitter: 0.05,
-        sendToReverb: 0.1,
+        sendToReverb: 0,
       })
     ) {
       return;
@@ -1437,47 +1508,56 @@ export class ArkAudioEngine {
     });
   }
 
-  private playDinoHit(species: DinoSpeciesId, torporHit: boolean, pan?: number): void {
+  private playDinoHit(
+    species: DinoSpeciesId,
+    torporHit: boolean,
+    pan?: number,
+    gainScale = 1,
+  ): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
+    const scale = clampGainScale(gainScale);
     const clipId = torporHit ? "club-bonk" : "hit-flesh";
     const heavy = isHeavyDino(species);
     if (
       this.tryBankClip(clipId, {
         ...(pan !== undefined ? { pan } : {}),
+        gain: scale,
         rate: heavy ? 0.9 : 1.0,
         rateJitter: 0.06,
         cooldownSec: 0.06,
-        sendToReverb: 0.1,
+        sendToReverb: 0,
       })
     ) {
       return;
     }
-    this.scheduleTone(ctx, 180, 95, 0.1, 0.16, "triangle", 0);
+    this.scheduleTone(ctx, 180, 95, 0.1, 0.16 * scale, "triangle", 0);
     if (torporHit) {
-      this.scheduleTone(ctx, 540, 390, 0.14, 0.13, "sine", 0.02);
-      this.scheduleTone(ctx, 810, 620, 0.11, 0.09, "triangle", 0.04);
+      this.scheduleTone(ctx, 540, 390, 0.14, 0.13 * scale, "sine", 0.02);
+      this.scheduleTone(ctx, 810, 620, 0.11, 0.09 * scale, "triangle", 0.04);
     } else if (heavy) {
-      this.scheduleTone(ctx, 110, 68, 0.14, 0.15, "sawtooth", 0.01);
+      this.scheduleTone(ctx, 110, 68, 0.14, 0.15 * scale, "sawtooth", 0.01);
     }
   }
 
-  private playDinoKo(species: DinoSpeciesId, pan?: number): void {
+  private playDinoKo(species: DinoSpeciesId, pan?: number, gainScale = 1): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
+    const scale = clampGainScale(gainScale);
     const heavy = isHeavyDino(species);
     if (
       this.tryBankClip("dino-ko-thud", {
         ...(pan !== undefined ? { pan } : {}),
+        gain: scale,
         rate: heavy ? 0.86 : 1.04,
-        sendToReverb: 0.18,
+        sendToReverb: 0,
       })
     ) {
       return;
     }
-    this.scheduleTone(ctx, heavy ? 110 : 155, 42, 0.32, 0.2, "triangle", 0);
-    this.scheduleTone(ctx, 520, 330, 0.18, 0.11, "sine", 0.08);
-    this.scheduleTone(ctx, 390, 260, 0.22, 0.1, "sine", 0.18);
+    this.scheduleTone(ctx, heavy ? 110 : 155, 42, 0.32, 0.2 * scale, "triangle", 0);
+    this.scheduleTone(ctx, 520, 330, 0.18, 0.11 * scale, "sine", 0.08);
+    this.scheduleTone(ctx, 390, 260, 0.22, 0.1 * scale, "sine", 0.18);
   }
 
   private playDinoFeed(narcotic: boolean): void {
@@ -1488,7 +1568,7 @@ export class ArkAudioEngine {
         rate: narcotic ? 1.12 : 1.0,
         rateJitter: 0.05,
         cooldownSec: 0.08,
-        sendToReverb: 0.08,
+        sendToReverb: 0,
       })
     ) {
       return;
@@ -1502,27 +1582,50 @@ export class ArkAudioEngine {
     }
   }
 
-  private playDinoVocal(species: DinoSpeciesId, intense: boolean, pan?: number): void {
+  private playDinoVocal(
+    species: DinoSpeciesId,
+    intense: boolean,
+    pan?: number,
+    bypassAmbientThrottle = false,
+    gainScale = 1,
+  ): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
+    const scale = clampGainScale(gainScale);
+
+    const now = ctx.currentTime;
+    if (!intense && !bypassAmbientThrottle) {
+      if (now - this.lastAmbientDinoVocalGlobal < AMBIENT_DINO_VOCAL_GLOBAL_COOLDOWN_SEC) {
+        return;
+      }
+      const lastSpeciesTime = this.lastAmbientDinoVocalBySpecies.get(species);
+      if (
+        lastSpeciesTime !== undefined &&
+        now - lastSpeciesTime < AMBIENT_DINO_VOCAL_SPECIES_COOLDOWN_SEC
+      ) {
+        return;
+      }
+      this.lastAmbientDinoVocalGlobal = now;
+      this.lastAmbientDinoVocalBySpecies.set(species, now);
+    }
 
     if (species === "megalodon") {
       const playedSurge = this.tryBankClip("water-submerge", {
         ...(pan !== undefined ? { pan } : {}),
         rate: intense ? 0.76 : 0.68,
-        gain: intense ? 0.92 : 0.66,
+        gain: (intense ? 0.9 : 0.65) * scale,
         rateJitter: 0.05,
-        sendToReverb: 0.24,
-        cooldownSec: 0.18,
+        sendToReverb: 0.2,
+        cooldownSec: 0.2,
         maxConcurrent: 2,
       });
       if (intense) {
         this.tryBankClip("hit-flesh", {
           ...(pan !== undefined ? { pan } : {}),
           rate: 0.66,
-          gain: 0.52,
-          sendToReverb: 0.2,
-          cooldownSec: 0.18,
+          gain: 0.5 * scale,
+          sendToReverb: 0,
+          cooldownSec: 0.2,
           maxConcurrent: 2,
         });
       }
@@ -1531,34 +1634,32 @@ export class ArkAudioEngine {
       }
     } else {
       const clipId = DINO_VOCAL_CLIP_BY_SPECIES[species];
-      const duckMusic = species === "trex" && intense ? 0.4 : undefined;
+      const duckMusic = species === "trex" && intense ? 0.35 * scale : undefined;
       const baseRate = species === "anky" ? (intense ? 0.94 : 0.86) : intense ? 1.03 : 0.97;
       if (
         this.tryBankClip(clipId, {
           ...(pan !== undefined ? { pan } : {}),
           ...(duckMusic !== undefined ? { duckMusic } : {}),
           rate: baseRate,
-          gain: intense ? 1.04 : 0.84,
+          gain: (intense ? 0.98 : 0.76) * scale,
           rateJitter: 0.05,
-          sendToReverb: 0.28,
-          cooldownSec: 0.16,
+          sendToReverb: 0.2,
+          cooldownSec: 0.2,
           maxConcurrent: 2,
         })
       ) {
         return;
       }
     }
-
-    const now = ctx.currentTime;
     switch (species) {
       case "dodo":
-        this.scheduleTone(ctx, 680, 520, 0.09, 0.11, "triangle", 0);
-        this.scheduleTone(ctx, 590, 740, 0.08, 0.1, "triangle", 0.09);
+        this.scheduleTone(ctx, 680, 520, 0.09, 0.11 * scale, "triangle", 0);
+        this.scheduleTone(ctx, 590, 740, 0.08, 0.1 * scale, "triangle", 0.09);
         break;
       case "parasaur":
-        this.scheduleTone(ctx, 310, 460, 0.22, 0.15, "sawtooth", 0);
+        this.scheduleTone(ctx, 310, 460, 0.22, 0.15 * scale, "sawtooth", 0);
         if (intense) {
-          this.scheduleTone(ctx, 880, 1320, 0.28, 0.11, "sine", 0.06);
+          this.scheduleTone(ctx, 880, 1320, 0.28, 0.11 * scale, "sine", 0.06);
         }
         break;
       case "dilophosaur":
@@ -1567,64 +1668,64 @@ export class ArkAudioEngine {
           freqStart: 2400,
           freqEnd: 1100,
           q: 3.2,
-          peak: 0.18,
+          peak: 0.18 * scale,
           dur: 0.2,
         });
-        this.scheduleTone(ctx, 540, 320, 0.16, 0.12, "sawtooth", 0.02);
+        this.scheduleTone(ctx, 540, 320, 0.16, 0.12 * scale, "sawtooth", 0.02);
         break;
       case "trike":
-        this.scheduleTone(ctx, 145, 95, 0.28, 0.19, "sawtooth", 0);
+        this.scheduleTone(ctx, 145, 95, 0.28, 0.19 * scale, "sawtooth", 0);
         if (intense) {
           this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), now + 0.04, {
             filterType: "lowpass",
             freqStart: 480,
             freqEnd: 140,
             q: 1.5,
-            peak: 0.22,
+            peak: 0.22 * scale,
             dur: 0.24,
           });
         }
         break;
       case "raptor":
-        this.scheduleTone(ctx, 480, 790, 0.1, 0.14, "sawtooth", 0);
-        this.scheduleTone(ctx, 740, 360, 0.12, 0.14, "sawtooth", 0.09);
+        this.scheduleTone(ctx, 480, 790, 0.1, 0.14 * scale, "sawtooth", 0);
+        this.scheduleTone(ctx, 740, 360, 0.12, 0.14 * scale, "sawtooth", 0.09);
         break;
       case "trex":
-        this.scheduleTone(ctx, 135, 58, 0.62, 0.24, "sawtooth", 0);
-        this.scheduleTone(ctx, 82, 42, 0.68, 0.22, "triangle", 0.03);
+        this.scheduleTone(ctx, 135, 58, 0.62, 0.24 * scale, "sawtooth", 0);
+        this.scheduleTone(ctx, 82, 42, 0.68, 0.22 * scale, "triangle", 0.03);
         this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), now + 0.04, {
           filterType: "bandpass",
           freqStart: 760,
           freqEnd: 240,
           q: 1.4,
-          peak: intense ? 0.26 : 0.18,
+          peak: (intense ? 0.26 : 0.18) * scale,
           dur: 0.55,
         });
         break;
       case "pteranodon":
-        this.scheduleTone(ctx, 1480, 920, 0.22, 0.14, "sawtooth", 0);
+        this.scheduleTone(ctx, 1480, 920, 0.22, 0.14 * scale, "sawtooth", 0);
         this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), now + 0.12, {
           filterType: "bandpass",
           freqStart: 620,
           freqEnd: 280,
           q: 1.6,
-          peak: 0.14,
+          peak: 0.14 * scale,
           dur: 0.18,
         });
         break;
       case "stego":
       case "anky":
-        this.scheduleTone(ctx, 118, 72, 0.34, 0.18, "triangle", 0);
-        this.scheduleTone(ctx, 172, 112, 0.26, 0.12, "sawtooth", 0.04);
+        this.scheduleTone(ctx, 118, 72, 0.34, 0.18 * scale, "triangle", 0);
+        this.scheduleTone(ctx, 172, 112, 0.26, 0.12 * scale, "sawtooth", 0.04);
         break;
       case "carno":
-        this.scheduleTone(ctx, 290, 148, 0.26, 0.2, "sawtooth", 0);
+        this.scheduleTone(ctx, 290, 148, 0.26, 0.2 * scale, "sawtooth", 0);
         this.scheduleNoiseBurst(ctx, this.getNoiseBuffer(ctx), now + 0.02, {
           filterType: "bandpass",
           freqStart: 1120,
           freqEnd: 460,
           q: 1.8,
-          peak: intense ? 0.22 : 0.15,
+          peak: (intense ? 0.22 : 0.15) * scale,
           dur: 0.28,
         });
         break;
@@ -1634,46 +1735,54 @@ export class ArkAudioEngine {
           freqStart: 460,
           freqEnd: 140,
           q: 1.3,
-          peak: intense ? 0.2 : 0.13,
+          peak: (intense ? 0.2 : 0.13) * scale,
           dur: 0.28,
         });
-        this.scheduleTone(ctx, 96, 46, 0.24, 0.16, "triangle", 0.02);
+        this.scheduleTone(ctx, 96, 46, 0.24, 0.16 * scale, "triangle", 0.02);
         break;
     }
   }
 
-  private playDinoMount(mounted: boolean, species: DinoSpeciesId, pan?: number): void {
+  private playDinoMount(
+    mounted: boolean,
+    species: DinoSpeciesId,
+    pan?: number,
+    gainScale = 1,
+  ): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
+    const scale = clampGainScale(gainScale);
     const playedSaddle = this.tryBankClip("dino-saddle-mount", {
       ...(pan !== undefined ? { pan } : {}),
       rate: mounted ? 1.0 : 0.9,
-      gain: mounted ? 0.92 : 0.78,
-      sendToReverb: 0.1,
+      gain: (mounted ? 0.92 : 0.78) * scale,
+      sendToReverb: 0,
     });
     if (mounted) {
-      this.playDinoVocal(species, false, pan);
+      this.playDinoVocal(species, false, pan, true, scale);
       return;
     }
     if (playedSaddle) {
       return;
     }
-    this.scheduleTone(ctx, 340, 190, 0.12, 0.14, "triangle", 0);
+    this.scheduleTone(ctx, 340, 190, 0.12, 0.14 * scale, "triangle", 0);
   }
 
-  private playDinoDied(tamed: boolean, pan?: number): void {
+  private playDinoDied(tamed: boolean, pan?: number, gainScale = 1): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
+    const scale = clampGainScale(gainScale);
     const playedThud = this.tryBankClip("dino-ko-thud", {
       ...(pan !== undefined ? { pan } : {}),
+      gain: scale,
       rate: 0.85,
-      sendToReverb: 0.18,
+      sendToReverb: 0,
     });
     if (tamed) {
       const playedStinger = this.tryBankClip("stinger-death", {
         gain: 0.72,
         duckMusic: 0.35,
-        sendToReverb: 0.2,
+        sendToReverb: 0,
       });
       if (!playedStinger) {
         this.scheduleTone(ctx, 280, 135, 0.3, 0.16, "triangle", 0.04);
@@ -1681,45 +1790,47 @@ export class ArkAudioEngine {
       return;
     }
     if (!playedThud) {
-      this.scheduleTone(ctx, 140, 52, 0.26, 0.16, "triangle", 0);
+      this.scheduleTone(ctx, 140, 52, 0.26, 0.16 * scale, "triangle", 0);
     }
   }
 
-  private playBolaTrap(pan?: number): void {
+  private playBolaTrap(pan?: number, gainScale = 1): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
+    const scale = clampGainScale(gainScale);
     if (
       this.tryBankClip("hit-flesh", {
         ...(pan !== undefined ? { pan } : {}),
         rate: 1.15,
-        gain: 0.85,
-        sendToReverb: 0.12,
+        gain: 0.85 * scale,
+        sendToReverb: 0,
       })
     ) {
       return;
     }
-    this.scheduleTone(ctx, 260, 130, 0.14, 0.15, "triangle", 0);
+    this.scheduleTone(ctx, 260, 130, 0.14, 0.15 * scale, "triangle", 0);
   }
 
-  private playBossSummon(pan?: number): void {
+  private playBossSummon(pan?: number, gainScale = 1): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
+    const scale = clampGainScale(gainScale);
     const playedRoar = this.tryBankClip("dino-trex-roar", {
       ...(pan !== undefined ? { pan } : {}),
       rate: 0.86,
-      gain: 1.1,
-      duckMusic: 0.45,
-      sendToReverb: 0.32,
+      gain: 1.04 * scale,
+      duckMusic: 0.45 * scale,
+      sendToReverb: 0.2,
     });
     const playedChime = this.tryBankClip("beacon-chime", {
       ...(pan !== undefined ? { pan } : {}),
       rate: 0.78,
-      gain: 0.85,
-      sendToReverb: 0.28,
+      gain: 0.85 * scale,
+      sendToReverb: 0.2,
     });
     if (!playedRoar && !playedChime) {
-      this.scheduleTone(ctx, 110, 48, 0.7, 0.24, "sawtooth", 0);
-      this.scheduleTone(ctx, 440, 293.66, 0.45, 0.14, "sine", 0.06);
+      this.scheduleTone(ctx, 110, 48, 0.7, 0.24 * scale, "sawtooth", 0);
+      this.scheduleTone(ctx, 440, 293.66, 0.45, 0.14 * scale, "sine", 0.06);
     }
   }
 
@@ -1728,14 +1839,14 @@ export class ArkAudioEngine {
     if (!ctx) return;
     const playedFanfare = this.tryBankClip("stinger-level-up", {
       rate: 0.9,
-      gain: 1.06,
+      gain: 1.0,
       duckMusic: 0.45,
-      sendToReverb: 0.28,
+      sendToReverb: 0,
     });
     const playedShimmer = this.tryBankClip("stinger-explorer-note", {
       rate: 1.0,
       gain: 0.62,
-      sendToReverb: 0.25,
+      sendToReverb: 0,
     });
     if (playedFanfare || playedShimmer) {
       return;
@@ -1752,7 +1863,7 @@ export class ArkAudioEngine {
       this.tryBankClip(clipId, {
         rateJitter: 0.06,
         cooldownSec: 0.08,
-        sendToReverb: 0.1,
+        sendToReverb: 0,
       })
     ) {
       return;
@@ -1763,12 +1874,12 @@ export class ArkAudioEngine {
   private playFallDamage(amount: number): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
-    const gain = clamp(0.7 + amount * 0.012, 0.7, 1.15);
+    const gain = clamp(0.7 + amount * 0.012, 0.7, 1.05);
     if (
       this.tryBankClip("player-hurt", {
         rate: 0.86,
         gain,
-        sendToReverb: 0.12,
+        sendToReverb: 0,
       })
     ) {
       return;
@@ -1782,7 +1893,7 @@ export class ArkAudioEngine {
     if (
       this.tryBankClip("stinger-death", {
         duckMusic: 0.45,
-        sendToReverb: 0.22,
+        sendToReverb: 0,
       })
     ) {
       return;
@@ -1797,7 +1908,7 @@ export class ArkAudioEngine {
     if (
       this.tryBankClip("drink-water", {
         rateJitter: 0.04,
-        sendToReverb: 0.06,
+        sendToReverb: 0,
       })
     ) {
       return;
@@ -1814,7 +1925,7 @@ export class ArkAudioEngine {
         rate: 1.06,
         gain: 0.82,
         rateJitter: 0.06,
-        sendToReverb: 0.05,
+        sendToReverb: 0,
       })
     ) {
       return;
@@ -1829,7 +1940,7 @@ export class ArkAudioEngine {
     if (
       this.tryBankClip("craft-complete", {
         rateJitter: 0.04,
-        sendToReverb: 0.1,
+        sendToReverb: 0,
       })
     ) {
       return;
@@ -1844,7 +1955,7 @@ export class ArkAudioEngine {
     if (
       this.tryBankClip("build-snap", {
         rate: isFireStation ? 1.08 : 0.98,
-        sendToReverb: 0.14,
+        sendToReverb: 0,
       })
     ) {
       return;
@@ -1868,7 +1979,7 @@ export class ArkAudioEngine {
     if (
       this.tryBankClip("stinger-level-up", {
         duckMusic: 0.4,
-        sendToReverb: 0.2,
+        sendToReverb: 0,
       })
     ) {
       return;
@@ -1879,36 +1990,40 @@ export class ArkAudioEngine {
     this.scheduleTone(ctx, 880, 880, 0.28, 0.16, "sine", 0.27);
   }
 
-  private playBeaconDescend(pan?: number): void {
+  private playBeaconDescend(pan?: number, gainScale = 1): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
+    const scale = clampGainScale(gainScale);
     if (
       this.tryBankClip("beacon-chime", {
         ...(pan !== undefined ? { pan } : {}),
+        gain: scale,
         rate: 0.94,
-        sendToReverb: 0.3,
+        sendToReverb: 0.2,
       })
     ) {
       return;
     }
-    this.scheduleTone(ctx, 660, 440, 0.28, 0.11, "sine", 0);
-    this.scheduleTone(ctx, 990, 660, 0.34, 0.09, "triangle", 0.08);
+    this.scheduleTone(ctx, 660, 440, 0.28, 0.11 * scale, "sine", 0);
+    this.scheduleTone(ctx, 990, 660, 0.34, 0.09 * scale, "triangle", 0.08);
   }
 
-  private playBeaconLoot(pan?: number): void {
+  private playBeaconLoot(pan?: number, gainScale = 1): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
+    const scale = clampGainScale(gainScale);
     if (
       this.tryBankClip("beacon-chime", {
         ...(pan !== undefined ? { pan } : {}),
+        gain: scale,
         rate: 1.16,
-        sendToReverb: 0.26,
+        sendToReverb: 0.2,
       })
     ) {
       return;
     }
-    this.scheduleTone(ctx, 587.33, 880, 0.12, 0.14, "sine", 0);
-    this.scheduleTone(ctx, 880, 1174.66, 0.2, 0.15, "triangle", 0.09);
+    this.scheduleTone(ctx, 587.33, 880, 0.12, 0.14 * scale, "sine", 0);
+    this.scheduleTone(ctx, 880, 1174.66, 0.2, 0.15 * scale, "triangle", 0.09);
   }
 
   private playAscension(): void {
@@ -1917,7 +2032,7 @@ export class ArkAudioEngine {
     if (
       this.tryBankClip("stinger-ascension", {
         duckMusic: 0.5,
-        sendToReverb: 0.3,
+        sendToReverb: 0,
       })
     ) {
       return;
@@ -1954,6 +2069,16 @@ export class ArkAudioEngine {
     return true;
   }
 
+  private canUseProceduralFallback(): boolean {
+    if (!this.suppressProceduralDuringPreload) {
+      return true;
+    }
+    if (this.preloadInFlight) {
+      return false;
+    }
+    return this.preloadCompleted && this.soundBank.getLoadedCount() === 0;
+  }
+
   private attachSoundBankIfRunning(ctx: AudioContext): void {
     if (this.disposed || ctx.state !== "running") {
       return;
@@ -1962,16 +2087,23 @@ export class ArkAudioEngine {
       this.soundBank.attachContext(ctx);
       this.soundBank.setBusVolumes({
         master: this.muted ? 0 : BANK_MASTER_GAIN,
+        ambience: BANK_AMBIENCE_GAIN,
         music: this.lastUnderwater ? BANK_MUSIC_UNDERWATER_GAIN : BANK_MUSIC_GAIN,
       });
+      this.soundBank.setMasterLowpassHz(
+        this.lastUnderwater ? UNDERWATER_LOWPASS_HZ : MASTER_SURFACE_LOWPASS_HZ,
+        0.01,
+      );
       this.soundBank.setSuspended(this.muted || this.pageHidden);
       this.bankAttached = true;
       this.resetEnvLoopCache();
     }
     if (!this.preloadStarted) {
       this.preloadStarted = true;
+      this.preloadInFlight = true;
       void this.soundBank
         .preload(ctx, {
+          priorityIds: PRIORITY_CLIP_IDS,
           onClipLoaded: (_loaded, _total, clipId) => {
             if (this.disposed || this.ctx !== ctx || ctx.state !== "running") {
               return;
@@ -1989,7 +2121,11 @@ export class ArkAudioEngine {
             }
           },
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          this.preloadInFlight = false;
+          this.preloadCompleted = true;
+        });
     }
   }
 
@@ -1998,13 +2134,19 @@ export class ArkAudioEngine {
     if (mode === "off" || this.muted || this.pageHidden || this.disposed) {
       this.scheduler.stop();
       if (this.bankAttached) {
-        this.soundBank.setMusicTrack(null, 0.35);
+        const fadeSec = this.musicActive && !this.muted && !this.pageHidden ? 1.6 : 0.35;
+        this.soundBank.setMusicTrack(null, fadeSec);
       }
       return;
     }
 
     const spec = MUSIC_CLIP_BY_MODE[mode];
     if (this.bankAttached && this.soundBank.setMusicTrack(spec.clipId, spec.fadeSec)) {
+      this.scheduler.stop();
+      return;
+    }
+
+    if (!this.canUseProceduralFallback()) {
       this.scheduler.stop();
       return;
     }
@@ -2063,6 +2205,7 @@ export class ArkAudioEngine {
       active,
       gain: normalizedGain,
       fadeSec,
+      bus: "ambience",
       ...(lowpassHz !== undefined ? { lowpassHz } : {}),
       ...(playbackRate !== undefined ? { playbackRate } : {}),
     });
@@ -2088,10 +2231,14 @@ export class ArkAudioEngine {
           this.underwaterFilter.frequency,
           underwater ? UNDERWATER_LOWPASS_HZ : MASTER_SURFACE_LOWPASS_HZ,
           ctx.currentTime,
-          0.18,
+          UNDERWATER_MUFFLE_RAMP_SEC,
         );
       }
       if (this.bankAttached) {
+        this.soundBank.setMasterLowpassHz(
+          underwater ? UNDERWATER_LOWPASS_HZ : MASTER_SURFACE_LOWPASS_HZ,
+          UNDERWATER_MUFFLE_RAMP_SEC,
+        );
         this.soundBank.setBusVolumes({
           music: underwater ? BANK_MUSIC_UNDERWATER_GAIN : BANK_MUSIC_GAIN,
         });
@@ -2105,8 +2252,13 @@ export class ArkAudioEngine {
       return;
     }
 
-    const beachWeight = clamp(env.beachWeight, 0, 1);
-    const jungleWeight = clamp(env.jungleWeight, 0, 1);
+    const rawBeach = clamp(env.beachWeight, 0, 1);
+    const rawJungle = clamp(env.jungleWeight, 0, 1);
+    const biomeSum = rawBeach + rawJungle;
+    const biomeNorm = biomeSum > 1 ? 1 / biomeSum : 1;
+    const beachWeight = rawBeach * biomeNorm;
+    const jungleWeight = rawJungle * biomeNorm;
+
     const weather: WeatherKind = env.weather ?? "clear";
     const underwater = env.underwater === true;
     const torchHeld = env.torchHeld === true;
@@ -2128,11 +2280,14 @@ export class ArkAudioEngine {
 
     const surfaceScale = underwater ? UNDERWATER_SURFACE_DUCK : 1;
     const surfaceLowpass = underwater ? UNDERWATER_LOWPASS_HZ : SURFACE_LOWPASS_HZ;
+    const rainActive = weather === "rain";
+    const rainDryDuck = rainActive ? RAIN_DRY_JUNGLE_DUCK : 1;
 
-    const beachGain = (0.08 + beachWeight * 0.47) * surfaceScale;
+    const beachGain = beachWeight * 0.62 * surfaceScale;
     this.syncEnvLoop("amb-beach-waves", beachGain > 0.02, beachGain, 0.35, surfaceLowpass);
 
-    const jungleDayGain = env.isNight ? 0 : (0.16 + jungleWeight * 0.3) * surfaceScale;
+    // Zero beach cicada/jungle floor: South Beach (jungleWeight === 0) plays ONLY warm ocean waves!
+    const jungleDayGain = env.isNight ? 0 : jungleWeight * 0.46 * rainDryDuck * surfaceScale;
     this.syncEnvLoop(
       "amb-jungle-day",
       !env.isNight && jungleDayGain > 0.02,
@@ -2141,7 +2296,7 @@ export class ArkAudioEngine {
       surfaceLowpass,
     );
 
-    const jungleNightGain = env.isNight ? (0.28 + jungleWeight * 0.2) * surfaceScale : 0;
+    const jungleNightGain = env.isNight ? jungleWeight * 0.44 * rainDryDuck * surfaceScale : 0;
     this.syncEnvLoop(
       "amb-jungle-night",
       env.isNight && jungleNightGain > 0.02,
@@ -2150,8 +2305,7 @@ export class ArkAudioEngine {
       surfaceLowpass,
     );
 
-    const rainActive = weather === "rain";
-    const rainGain = rainActive ? 0.56 * surfaceScale : 0;
+    const rainGain = rainActive ? 0.52 * surfaceScale : 0;
     this.syncEnvLoop("amb-rain-storm", rainActive, rainGain, 0.5, surfaceLowpass);
 
     if (rainActive && !underwater) {
@@ -2168,19 +2322,19 @@ export class ArkAudioEngine {
       this.thunderTimerSec = THUNDER_INITIAL_DELAY_SEC;
     }
 
-    this.syncEnvLoop("amb-underwater", underwater, underwater ? 0.58 : 0, 0.3, 950);
+    this.syncEnvLoop("amb-underwater", underwater, underwater ? 0.68 : 0, 0.3, 800);
 
     const campfireProx = Number.isFinite(env.campfireDistance)
       ? clamp(1 - env.campfireDistance / CAMPFIRE_MAX_DIST_M, 0, 1)
       : 0;
     const campfireActive = campfireProx > 0.01;
     const campfireLowpass = underwater
-      ? Math.min(UNDERWATER_LOWPASS_HZ, 1800 + campfireProx * 6700)
-      : 1800 + campfireProx * 6700;
+      ? Math.min(UNDERWATER_LOWPASS_HZ, 1200 + campfireProx * 3600)
+      : 1200 + campfireProx * 3600;
     this.syncEnvLoop(
       "loop-campfire",
       campfireActive,
-      campfireActive ? campfireProx * campfireProx * 0.65 * surfaceScale : 0,
+      campfireActive ? campfireProx * campfireProx * 0.42 * surfaceScale : 0,
       0.2,
       campfireLowpass,
     );
@@ -2190,18 +2344,18 @@ export class ArkAudioEngine {
       : 0;
     const obeliskActive = obeliskProx > 0.01;
     const obeliskLowpass = underwater
-      ? Math.min(UNDERWATER_LOWPASS_HZ, 1400 + obeliskProx * 6600)
-      : 1400 + obeliskProx * 6600;
+      ? Math.min(UNDERWATER_LOWPASS_HZ, 1000 + obeliskProx * 3200)
+      : 1000 + obeliskProx * 3200;
     this.syncEnvLoop(
       "loop-obelisk-hum",
       obeliskActive,
-      obeliskActive ? obeliskProx * obeliskProx * 0.62 * surfaceScale : 0,
+      obeliskActive ? obeliskProx * obeliskProx * 0.38 * surfaceScale : 0,
       0.25,
       obeliskLowpass,
     );
 
     const torchLoopActive = torchHeld && !underwater;
-    this.syncEnvLoop("loop-torch-flame", torchLoopActive, torchLoopActive ? 0.42 : 0, 0.2, 8500);
+    this.syncEnvLoop("loop-torch-flame", torchLoopActive, torchLoopActive ? 0.24 : 0, 0.2, 4200);
 
     const lowHpActive =
       hpRatio !== undefined &&
@@ -2210,7 +2364,7 @@ export class ArkAudioEngine {
       hpRatio < CRITICAL_HP_RATIO;
     if (lowHpActive) {
       const severity = clamp((CRITICAL_HP_RATIO - hpRatio) / CRITICAL_HP_RATIO, 0, 1);
-      const heartbeatGain = 0.22 + severity * 0.33;
+      const heartbeatGain = 0.24 + severity * 0.36;
       const heartbeatRate = 0.95 + severity * 0.33;
       this.syncEnvLoop("loop-heartbeat", true, heartbeatGain, 0.25, 450, heartbeatRate);
     } else {
@@ -2288,29 +2442,10 @@ export class ArkAudioEngine {
       return;
     }
 
-    if (mode === "night") {
-      const pad = NIGHT_PAD[stepIndex % NIGHT_PAD.length];
-      if (pad) {
-        this.scheduleMusicNote(ctx, pad, stepTime, 1.2, 0.06, "sine");
-      }
-      if (stepIndex % 8 === 5) {
-        this.scheduleMusicNote(ctx, 2960, stepTime, 0.05, 0.025, "sine");
-        this.scheduleMusicNote(ctx, 3120, stepTime + 0.06, 0.05, 0.022, "sine");
-      }
-      return;
-    }
-
-    // Explore / Title fallback: sweeping pentatonic horn + tropical marimba pulse
+    // Title fallback: sweeping pentatonic horn + tropical marimba pulse
     const horn = EXPLORE_HORN[stepIndex % EXPLORE_HORN.length];
     if (horn) {
-      this.scheduleMusicNote(
-        ctx,
-        horn,
-        stepTime,
-        0.58,
-        mode === "title" ? 0.095 : 0.075,
-        "triangle",
-      );
+      this.scheduleMusicNote(ctx, horn, stepTime, 0.58, 0.095, "triangle");
     }
     const marimba = EXPLORE_MARIMBA[stepIndex % EXPLORE_MARIMBA.length];
     if (marimba) {
@@ -2479,7 +2614,7 @@ export class ArkAudioEngine {
     type: OscillatorType,
     delaySec: number,
   ): void {
-    if (!this.masterGain) {
+    if (!this.masterGain || !this.canUseProceduralFallback()) {
       return;
     }
     const t = ctx.currentTime + delaySec;
@@ -2516,7 +2651,7 @@ export class ArkAudioEngine {
       readonly dur: number;
     },
   ): void {
-    if (!buffer || !this.masterGain) {
+    if (!buffer || !this.masterGain || !this.canUseProceduralFallback()) {
       return;
     }
     const noise = ctx.createBufferSource();
@@ -2559,12 +2694,16 @@ export class ArkAudioEngine {
     this.soundBank.dispose();
     this.bankAttached = false;
     this.preloadStarted = false;
+    this.preloadInFlight = false;
+    this.preloadCompleted = false;
     this.lastEnvState = null;
     this.hasUnderwaterState = false;
     this.lastUnderwater = false;
     this.syncedUnderwaterMuffle = null;
     this.hasTorchState = false;
     this.lastTorchHeld = false;
+    this.lastAmbientDinoVocalGlobal = Number.NEGATIVE_INFINITY;
+    this.lastAmbientDinoVocalBySpecies.clear();
     this.thunderTimerSec = THUNDER_INITIAL_DELAY_SEC;
     this.thunderRollCount = 0;
 

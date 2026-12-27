@@ -16,6 +16,8 @@ import type {
 
 export const PLAYER_RAW_MEAT_SPOIL_SECONDS = 90;
 export const CONTAINER_RAW_MEAT_SPOIL_SECONDS = 360;
+export const PLAYER_COOKED_MEAT_SPOIL_SECONDS = 360;
+export const CONTAINER_COOKED_MEAT_SPOIL_SECONDS = 1440;
 export const PLAYER_BERRY_SPOIL_SECONDS = 240;
 export const CONTAINER_BERRY_SPOIL_SECONDS = 960;
 
@@ -30,11 +32,13 @@ export const SUFFOCATION_DAMAGE_PER_SEC = 6;
 
 export interface SpoilageState {
   rawMeatTimer: number;
+  cookedMeatTimer: number;
   berryTimer: number;
 }
 
 export interface SpoilageResult {
   readonly meatSpoiled: number;
+  readonly cookedMeatSpoiled: number;
   readonly berriesSpoiled: number;
 }
 
@@ -86,7 +90,7 @@ export interface ShelterEvaluation {
 const FUEL_ORDER: readonly ResourceId[] = ["thatch", "wood", "sparkpowder"];
 
 export function createSpoilageState(): SpoilageState {
-  return { rawMeatTimer: 0, berryTimer: 0 };
+  return { rawMeatTimer: 0, cookedMeatTimer: 0, berryTimer: 0 };
 }
 
 export function isContainerStructureKind(kind: StructureKind): boolean {
@@ -174,11 +178,14 @@ export function stepFoodSpoilage(
   isContainer: boolean,
 ): SpoilageResult {
   if (dt <= 0) {
-    return { meatSpoiled: 0, berriesSpoiled: 0 };
+    return { meatSpoiled: 0, cookedMeatSpoiled: 0, berriesSpoiled: 0 };
   }
   const meatDuration = isContainer
     ? CONTAINER_RAW_MEAT_SPOIL_SECONDS
     : PLAYER_RAW_MEAT_SPOIL_SECONDS;
+  const cookedDuration = isContainer
+    ? CONTAINER_COOKED_MEAT_SPOIL_SECONDS
+    : PLAYER_COOKED_MEAT_SPOIL_SECONDS;
   const berryDuration = isContainer ? CONTAINER_BERRY_SPOIL_SECONDS : PLAYER_BERRY_SPOIL_SECONDS;
 
   let meatSpoiled = 0;
@@ -203,6 +210,32 @@ export function stepFoodSpoilage(
         state.rawMeatTimer += meatDuration;
       } else {
         state.rawMeatTimer = 0;
+      }
+    }
+  }
+
+  let cookedMeatSpoiled = 0;
+  const cookedMeat = inventory.cookedMeat ?? 0;
+  if (cookedMeat <= 0) {
+    state.cookedMeatTimer = 0;
+  } else {
+    if (state.cookedMeatTimer <= 0) {
+      state.cookedMeatTimer = cookedDuration;
+    }
+    state.cookedMeatTimer -= dt;
+    while (state.cookedMeatTimer <= 0 && (inventory.cookedMeat ?? 0) > 0) {
+      const nextCooked = (inventory.cookedMeat ?? 0) - 1;
+      if (nextCooked > 0) {
+        inventory.cookedMeat = nextCooked;
+      } else {
+        delete inventory.cookedMeat;
+      }
+      inventory.spoiledMeat = (inventory.spoiledMeat ?? 0) + 1;
+      cookedMeatSpoiled += 1;
+      if (nextCooked > 0) {
+        state.cookedMeatTimer += cookedDuration;
+      } else {
+        state.cookedMeatTimer = 0;
       }
     }
   }
@@ -241,7 +274,7 @@ export function stepFoodSpoilage(
     }
   }
 
-  return { meatSpoiled, berriesSpoiled };
+  return { meatSpoiled, cookedMeatSpoiled, berriesSpoiled };
 }
 
 export function stepStationProcessing(
@@ -833,6 +866,20 @@ export function computeDinoMaxStats(
   const maxWeight = Math.round(140 + spec.baseHp * 0.45) + statLevels.weight * 40;
   const meleeMult = 1 + statLevels.melee * 0.1;
   return { maxHp, maxStamina, maxWeight, meleeMult };
+}
+
+export function formatDinoStatGainLabel(species: DinoSpeciesId, stat: DinoStatKey): string {
+  const spec = DINO_SPECIES_SPECS[species];
+  switch (stat) {
+    case "health":
+      return `+${String(Math.max(15, Math.round(spec.baseHp * 0.15)))}`;
+    case "stamina":
+      return `+${String(Math.max(12, Math.round(spec.baseStamina * 0.12)))}`;
+    case "weight":
+      return "+40";
+    case "melee":
+      return "+10%";
+  }
 }
 
 export function computeSaddleDamageMultiplier(saddleArmor: number): number {

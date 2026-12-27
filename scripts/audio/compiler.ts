@@ -15,9 +15,12 @@ import { auditMp3Budgets, parseMp3Metadata, type Mp3Inspection } from "./mp3Insp
 const AUDIO_ASSET_EXTENSIONS = new Set([".mp3", ".wav", ".ogg", ".m4a"]);
 const SOURCE_HASH_COMMENT_PATTERN = /^\/\/ @source-hash ([a-z0-9-]+):([a-z0-9]+)$/gm;
 const FFMPEG_DURATION_PATTERN = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/;
+const FFMPEG_MEAN_VOLUME_PATTERN = /mean_volume:\s*(-?\d+(?:\.\d+)?)\s*dB/;
 const FFMPEG_MAX_VOLUME_PATTERN = /max_volume:\s*(-?\d+(?:\.\d+)?)\s*dB/;
 const FFMPEG_N_SAMPLES_PATTERN = /n_samples:\s*(\d+)/g;
 const MIN_AUDIBLE_PEAK_DB = -65;
+const SHORT_CLIP_NORM_THRESHOLD_SEC = 1.2;
+const SAFE_ALIMITER_FILTER = "alimiter=limit=0.84:level=false:attack=2:release=40";
 
 export interface AudioPipelineRunOptions {
   readonly rootDir: string;
@@ -181,6 +184,9 @@ export function computeAudioSourceHash(
       channels: entry.channels,
       sampleRate: entry.sampleRate,
       bitrateKbps: entry.bitrateKbps,
+      ...(entry.playbackRate !== undefined ? { playbackRate: entry.playbackRate } : {}),
+      ...(entry.lowShelfDb !== undefined ? { lowShelfDb: entry.lowShelfDb } : {}),
+      ...(entry.highShelfDb !== undefined ? { highShelfDb: entry.highShelfDb } : {}),
     }),
   );
 
@@ -210,26 +216,44 @@ function probeDurationWithFfmpeg(ffmpegBin: string, sourcePath: string): number 
   return hours * 3600 + minutes * 60 + seconds;
 }
 
-function buildPreNormFilterGraph(
+export function buildPreNormFilterGraph(
   entry: ResolvedAudioManifestEntry,
   effectiveDurationSec: number | null,
 ): { readonly filterComplex: string; readonly outputLabel: string } {
   const preStages: string[] = [];
 
-  if (entry.trimStartSec !== undefined || entry.maxDurationSec !== undefined) {
-    const trimArgs: string[] = [];
-    if (entry.trimStartSec !== undefined) {
-      trimArgs.push(`start=${String(entry.trimStartSec)}`);
-    }
-    if (entry.maxDurationSec !== undefined) {
-      trimArgs.push(`duration=${String(entry.maxDurationSec)}`);
-    }
-    preStages.push(`atrim=${trimArgs.join(":")}`, "asetpts=PTS-STARTPTS");
+  // Downmix stereo sources to mono BEFORE silence trimming, volume detection, loudnorm,
+  // and limiting so centered mono SFX never receive a post-limiter +3 dB sum boost.
+  // Using `<` preserves 1.0x gain on already-mono inputs and 0.5*L+0.5*R on stereo inputs.
+  if (entry.channels === 1) {
+    preStages.push("pan=mono|c0<c0+c1");
+  }
+
+  if (entry.playbackRate !== undefined && entry.playbackRate !== 1) {
+    const scaledRate = Math.max(1000, Math.round(entry.sampleRate * entry.playbackRate));
+    preStages.push(
+      `aresample=${String(entry.sampleRate)}`,
+      `asetrate=${String(scaledRate)}`,
+      `aresample=${String(entry.sampleRate)}`,
+    );
+  }
+
+  if (entry.trimStartSec !== undefined) {
+    preStages.push(`atrim=start=${String(entry.trimStartSec)}`, "asetpts=PTS-STARTPTS");
   }
 
   if (entry.trimSilence) {
     preStages.push(
       "silenceremove=start_periods=1:start_duration=0.01:start_threshold=-42dB:detection=peak",
+    );
+  }
+
+  if (entry.maxDurationSec !== undefined) {
+    preStages.push(`atrim=duration=${String(entry.maxDurationSec)}`, "asetpts=PTS-STARTPTS");
+  }
+
+  if (entry.trimSilence) {
+    preStages.push(
       "areverse",
       "silenceremove=start_periods=1:start_duration=0.01:start_threshold=-42dB:detection=peak",
       "areverse",
@@ -241,6 +265,12 @@ function buildPreNormFilterGraph(
   }
   if (entry.lowpassHz !== undefined) {
     preStages.push(`lowpass=f=${String(entry.lowpassHz)}`);
+  }
+  if (entry.lowShelfDb !== undefined && entry.lowShelfDb !== 0) {
+    preStages.push(`bass=g=${String(entry.lowShelfDb)}:f=120:w=0.6`);
+  }
+  if (entry.highShelfDb !== undefined && entry.highShelfDb !== 0) {
+    preStages.push(`treble=g=${String(entry.highShelfDb)}:f=3500:w=0.6`);
   }
 
   const crossfadeSec = entry.loopCrossfadeMs / 1000;
@@ -290,9 +320,133 @@ function buildPreNormFilterGraph(
   };
 }
 
-interface VolumeDetectStats {
+export interface VolumeDetectStats {
   readonly sampleCount: number | null;
+  readonly meanVolumeDb: number | null;
   readonly maxVolumeDb: number | null;
+}
+
+export interface LoudnormMeasuredStats {
+  readonly inputI: number;
+  readonly inputTp: number;
+  readonly inputLra: number;
+  readonly inputThresh: number;
+  readonly targetOffset: number;
+}
+
+export function buildShortClipNormFilter(
+  volumeStats: VolumeDetectStats,
+  targetLufs: number | null,
+): string {
+  const maxVolDb = volumeStats.maxVolumeDb;
+  if (maxVolDb !== null && maxVolDb > -70) {
+    const peakCapGain = -2.0 - maxVolDb;
+    const meanVolDb = volumeStats.meanVolumeDb;
+    const rawGainDb =
+      meanVolDb !== null && targetLufs !== null
+        ? Math.min(peakCapGain, targetLufs - 2.0 - meanVolDb)
+        : peakCapGain;
+    const gainDb = Math.max(-24, Math.min(18, rawGainDb));
+    return `volume=${gainDb.toFixed(2)}dB,${SAFE_ALIMITER_FILTER}`;
+  }
+  return SAFE_ALIMITER_FILTER;
+}
+
+export function parseLoudnormJson(output: string): LoudnormMeasuredStats | null {
+  const jsonMatches = output.match(/\{[\s\S]*?"input_i"[\s\S]*?\}/g);
+  if (!jsonMatches || jsonMatches.length === 0) {
+    return null;
+  }
+  const candidate = jsonMatches[jsonMatches.length - 1];
+  if (!candidate) {
+    return null;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(candidate);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object") {
+    return null;
+  }
+  const record = parsed as Record<string, unknown>;
+  const inputI = Number(record["input_i"]);
+  const inputTp = Number(record["input_tp"]);
+  const inputLra = Number(record["input_lra"]);
+  const inputThresh = Number(record["input_thresh"]);
+  const targetOffset = Number(record["target_offset"]);
+
+  if (
+    !Number.isFinite(inputI) ||
+    !Number.isFinite(inputTp) ||
+    !Number.isFinite(inputLra) ||
+    !Number.isFinite(inputThresh) ||
+    !Number.isFinite(targetOffset) ||
+    inputI <= -70
+  ) {
+    return null;
+  }
+  return { inputI, inputTp, inputLra, inputThresh, targetOffset };
+}
+
+export function buildTwoPassLoudnormFilter(
+  targetLufs: number,
+  measured: LoudnormMeasuredStats,
+): string {
+  return (
+    [
+      `loudnorm=I=${String(targetLufs)}`,
+      "TP=-2.0",
+      "LRA=11",
+      `measured_I=${measured.inputI.toFixed(2)}`,
+      `measured_TP=${measured.inputTp.toFixed(2)}`,
+      `measured_LRA=${measured.inputLra.toFixed(2)}`,
+      `measured_thresh=${measured.inputThresh.toFixed(2)}`,
+      `offset=${measured.targetOffset.toFixed(2)}`,
+      "linear=true",
+      "print_format=summary",
+    ].join(":") + `,${SAFE_ALIMITER_FILTER}`
+  );
+}
+
+function measureLoudnormPass1(
+  ffmpegBin: string,
+  sourcePath: string,
+  filterComplex: string,
+  outputLabel: string,
+  targetLufs: number,
+): LoudnormMeasuredStats | null {
+  const pass1Filter = `loudnorm=I=${String(targetLufs)}:TP=-2.0:LRA=11:print_format=json`;
+  const fullGraph = filterComplex
+    ? `${filterComplex};[${outputLabel}]${pass1Filter}[ln]`
+    : `[${outputLabel}]${pass1Filter}[ln]`;
+
+  const proc = spawnSync(
+    ffmpegBin,
+    [
+      "-hide_banner",
+      "-i",
+      sourcePath,
+      "-filter_complex",
+      fullGraph,
+      "-map",
+      "[ln]",
+      "-f",
+      "null",
+      "-",
+    ],
+    {
+      encoding: "utf8",
+      maxBuffer: 8 * 1024 * 1024,
+    },
+  );
+
+  if (proc.error || proc.status !== 0) {
+    return null;
+  }
+  const output = `${proc.stderr || ""}\n${proc.stdout || ""}`;
+  return parseLoudnormJson(output);
 }
 
 function detectVolumeStats(
@@ -336,10 +490,14 @@ function detectVolumeStats(
     }
   }
 
+  const meanMatch = FFMPEG_MEAN_VOLUME_PATTERN.exec(output);
+  const parsedMeanDb = meanMatch ? Number(meanMatch[1]) : Number.NaN;
+  const meanVolumeDb = Number.isFinite(parsedMeanDb) ? parsedMeanDb : null;
+
   const match = FFMPEG_MAX_VOLUME_PATTERN.exec(output);
   const parsedDb = match ? Number(match[1]) : Number.NaN;
   const maxVolumeDb = Number.isFinite(parsedDb) ? parsedDb : null;
-  return { sampleCount, maxVolumeDb };
+  return { sampleCount, meanVolumeDb, maxVolumeDb };
 }
 
 function runFfmpegEncode(
@@ -412,6 +570,9 @@ function compileClipWithFfmpeg(
   const rawDuration = probeDurationWithFfmpeg(ffmpegBin, sourcePath);
   let effectiveDuration = rawDuration;
   if (effectiveDuration !== null) {
+    if (entry.playbackRate !== undefined) {
+      effectiveDuration = effectiveDuration / entry.playbackRate;
+    }
     if (entry.trimStartSec !== undefined) {
       effectiveDuration = Math.max(0, effectiveDuration - entry.trimStartSec);
     }
@@ -434,15 +595,7 @@ function compileClipWithFfmpeg(
     );
   }
 
-  const buildPeakNormFilter = (): string => {
-    const maxVolDb = volumeStats.maxVolumeDb;
-    if (maxVolDb !== null && maxVolDb > -70) {
-      const targetPeakDb = -1.5;
-      const gainDb = Math.max(-12, Math.min(18, targetPeakDb - maxVolDb));
-      return `volume=${gainDb.toFixed(2)}dB,alimiter=limit=0.89:attack=2:release=40`;
-    }
-    return "alimiter=limit=0.89:attack=2:release=40";
-  };
+  const buildPeakNormFilter = (): string => buildShortClipNormFilter(volumeStats, entry.targetLufs);
 
   if (entry.targetLufs === null) {
     const res = runFfmpegEncode(
@@ -460,9 +613,14 @@ function compileClipWithFfmpeg(
     return;
   }
 
-  // Ultra-short transient SFX (< 0.8s) can fail or distort under EBU R128 loudnorm;
-  // use peak-targeted volume + limiter to preserve transient punch cleanly.
-  const useShortTransientNorm = effectiveDuration !== null && effectiveDuration < 0.8;
+  // Short transient SFX (< 1.2s post-trim) can fail or distort under EBU R128 loudnorm;
+  // use RMS/peak-targeted linear volume + non-boosting limiter to hit targetLufs without clipping.
+  const postTrimDurationSec =
+    volumeStats.sampleCount !== null && volumeStats.sampleCount > 0
+      ? volumeStats.sampleCount / (entry.sampleRate * entry.channels)
+      : effectiveDuration;
+  const useShortTransientNorm =
+    postTrimDurationSec !== null && postTrimDurationSec < SHORT_CLIP_NORM_THRESHOLD_SEC;
   if (useShortTransientNorm) {
     const res = runFfmpegEncode(
       ffmpegBin,
@@ -479,7 +637,16 @@ function compileClipWithFfmpeg(
     return;
   }
 
-  const loudnormFilter = `loudnorm=I=${String(entry.targetLufs)}:TP=-1.5:LRA=11`;
+  const measuredLoudnorm = measureLoudnormPass1(
+    ffmpegBin,
+    sourcePath,
+    filterComplex,
+    outputLabel,
+    entry.targetLufs,
+  );
+  const loudnormFilter = measuredLoudnorm
+    ? buildTwoPassLoudnormFilter(entry.targetLufs, measuredLoudnorm)
+    : `loudnorm=I=${String(entry.targetLufs)}:TP=-2.0:LRA=11,${SAFE_ALIMITER_FILTER}`;
   const primary = runFfmpegEncode(
     ffmpegBin,
     sourcePath,
@@ -493,7 +660,7 @@ function compileClipWithFfmpeg(
     return;
   }
 
-  // Fallback to peak normalization if loudnorm rejects a post-trimmed short clip
+  // Fallback to peak/RMS normalization if loudnorm rejects a post-trimmed clip
   const fallback = runFfmpegEncode(
     ffmpegBin,
     sourcePath,

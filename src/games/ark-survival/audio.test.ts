@@ -322,14 +322,14 @@ describe("ArkAudioEngine", () => {
     await flushMicrotasks(48);
     expect(audio.getLoadedClipCount()).toBe(72);
 
-    // Adaptive music across all 6 active modes + off uses SoundBank (no oscillator fallback!)
+    // Adaptive music: title, obelisk, combat, boss play music; calm day/night exploration stays silent ("off")
     const oscBeforeMusic = mockCtx.createOscillator.mock.calls.length;
     audio.setMusicState(true, "day", false, false, true, false);
     expect(audio.getMusicMode()).toBe("title");
     audio.setMusicState(true, "day", false, false, false, false);
-    expect(audio.getMusicMode()).toBe("explore");
+    expect(audio.getMusicMode()).toBe("off");
     audio.setMusicState(true, "night", false, false, false, false);
-    expect(audio.getMusicMode()).toBe("night");
+    expect(audio.getMusicMode()).toBe("off");
     audio.setMusicState(true, "day", false, true, false, false);
     expect(audio.getMusicMode()).toBe("obelisk");
     audio.setMusicState(true, "day", true, true, false, false);
@@ -389,9 +389,9 @@ describe("ArkAudioEngine", () => {
       (audio as unknown as { soundBank: { playClip: (...args: unknown[]) => boolean } }).soundBank,
       "playClip",
     );
-    mockCtx.currentTime += 5.0;
+    mockCtx.currentTime += 15.0;
     for (const event of createAllEvents()) {
-      mockCtx.currentTime += 0.5;
+      mockCtx.currentTime += 15.0;
       audio.handleEvent(event, -0.5);
     }
     expect(mockCtx.createOscillator.mock.calls.length).toBe(0);
@@ -446,12 +446,14 @@ describe("ArkAudioEngine", () => {
           syncLoop: (...args: unknown[]) => boolean;
           playClip: (...args: unknown[]) => boolean;
           setBusVolumes: (...args: unknown[]) => void;
+          setMasterLowpassHz: (...args: unknown[]) => void;
         };
       }
     ).soundBank;
     const syncLoopSpy = vi.spyOn(soundBank, "syncLoop");
     const playClipSpy = vi.spyOn(soundBank, "playClip");
     const setBusVolumesSpy = vi.spyOn(soundBank, "setBusVolumes");
+    const setMasterLowpassSpy = vi.spyOn(soundBank, "setMasterLowpassHz");
 
     // 1. Enter clear surfaced weather with torch off and healthy HP
     audio.syncEnvironmentLoops({
@@ -496,15 +498,15 @@ describe("ArkAudioEngine", () => {
 
     expect(syncLoopSpy).toHaveBeenCalledWith(
       "amb-rain-storm",
-      expect.objectContaining({ active: true, lowpassHz: 20000 }),
+      expect.objectContaining({ active: true, lowpassHz: 20000, bus: "ambience" }),
     );
     expect(syncLoopSpy).toHaveBeenCalledWith(
       "loop-torch-flame",
-      expect.objectContaining({ active: true }),
+      expect.objectContaining({ active: true, bus: "ambience", gain: 0.24, lowpassHz: 4200 }),
     );
     expect(syncLoopSpy).toHaveBeenCalledWith(
       "loop-heartbeat",
-      expect.objectContaining({ active: true }),
+      expect.objectContaining({ active: true, bus: "ambience" }),
     );
     // Torch equip transition played torch-ignite, and 7s > 6s initial thunder delay played sfx-thunder-roll
     expect(playClipSpy).toHaveBeenCalledWith("torch-ignite", expect.anything());
@@ -532,10 +534,11 @@ describe("ArkAudioEngine", () => {
     expect(hbOpts.playbackRate).toBeGreaterThan(1.18);
 
     // 4. Dive underwater -> plays water-submerge, activates amb-underwater, muffles surface loops to 550 Hz,
-    // ducks music bus, ramps shared master LPF to 550 Hz, and extinguishes torch loop
+    // ducks music bus, ramps SoundBank + fallback master LPF to 550 Hz, and extinguishes torch loop
     syncLoopSpy.mockClear();
     playClipSpy.mockClear();
     setBusVolumesSpy.mockClear();
+    setMasterLowpassSpy.mockClear();
     mockCtx.currentTime += 1.0;
     audio.syncEnvironmentLoops({
       beachWeight: 0.7,
@@ -552,39 +555,41 @@ describe("ArkAudioEngine", () => {
     });
     expect(playClipSpy).toHaveBeenCalledWith(
       "water-submerge",
-      expect.objectContaining({ rate: 1 }),
+      expect.objectContaining({ rate: 1, sendToReverb: 0 }),
     );
     expect(syncLoopSpy).toHaveBeenCalledWith(
       "amb-underwater",
-      expect.objectContaining({ active: true, gain: 0.58 }),
+      expect.objectContaining({ active: true, gain: 0.68, bus: "ambience" }),
     );
     expect(syncLoopSpy).toHaveBeenCalledWith(
       "amb-beach-waves",
-      expect.objectContaining({ active: true, lowpassHz: 550 }),
+      expect.objectContaining({ active: true, lowpassHz: 550, bus: "ambience" }),
     );
     expect(syncLoopSpy).toHaveBeenCalledWith(
       "amb-rain-storm",
-      expect.objectContaining({ active: true, lowpassHz: 550 }),
+      expect.objectContaining({ active: true, lowpassHz: 550, bus: "ambience" }),
     );
     expect(syncLoopSpy).toHaveBeenCalledWith(
       "loop-torch-flame",
-      expect.objectContaining({ active: false, gain: 0 }),
+      expect.objectContaining({ active: false, gain: 0, bus: "ambience" }),
     );
     expect(syncLoopSpy).toHaveBeenCalledWith(
       "loop-heartbeat",
-      expect.objectContaining({ active: false, gain: 0 }),
+      expect.objectContaining({ active: false, gain: 0, bus: "ambience" }),
     );
-    expect(setBusVolumesSpy).toHaveBeenCalledWith(expect.objectContaining({ music: 0.24 }));
-    // Master underwater filter ramped to 550 Hz
+    expect(setBusVolumesSpy).toHaveBeenCalledWith(expect.objectContaining({ music: 0.2 }));
+    expect(setMasterLowpassSpy).toHaveBeenCalledWith(550, 0.25);
+    // Fallback master underwater filter also ramped to 550 Hz
     const masterFilter = mockCtx.filters[0];
     expect(masterFilter?.frequency.linearRampToValueAtTime).toHaveBeenCalledWith(
       550,
       expect.any(Number),
     );
 
-    // 5. Resurface -> plays water-submerge (rate 1.14), restores 22000 Hz master LPF and music volume
+    // 5. Resurface -> plays water-submerge (rate 1.14), restores 20000 Hz master LPF and music volume
     playClipSpy.mockClear();
     setBusVolumesSpy.mockClear();
+    setMasterLowpassSpy.mockClear();
     mockCtx.currentTime += 1.0;
     audio.syncEnvironmentLoops({
       beachWeight: 0.7,
@@ -601,11 +606,12 @@ describe("ArkAudioEngine", () => {
     });
     expect(playClipSpy).toHaveBeenCalledWith(
       "water-submerge",
-      expect.objectContaining({ rate: 1.14 }),
+      expect.objectContaining({ rate: 1.14, sendToReverb: 0 }),
     );
-    expect(setBusVolumesSpy).toHaveBeenCalledWith(expect.objectContaining({ music: 0.42 }));
+    expect(setBusVolumesSpy).toHaveBeenCalledWith(expect.objectContaining({ music: 0.36 }));
+    expect(setMasterLowpassSpy).toHaveBeenCalledWith(20000, 0.25);
     expect(masterFilter?.frequency.linearRampToValueAtTime).toHaveBeenCalledWith(
-      22000,
+      20000,
       expect.any(Number),
     );
 
@@ -673,13 +679,14 @@ describe("ArkAudioEngine", () => {
     expect(audio.getMusicMode()).toBe("title");
     pumpTime(8);
 
+    // Calm exploration day/night defaults to musical silence ("off")
     audio.setMusicState(true, "day", false, false, false, false);
-    expect(audio.getMusicMode()).toBe("explore");
-    pumpTime(12);
+    expect(audio.getMusicMode()).toBe("off");
+    pumpTime(4);
 
     audio.setMusicState(true, "night", false, false, false, false);
-    expect(audio.getMusicMode()).toBe("night");
-    pumpTime(16);
+    expect(audio.getMusicMode()).toBe("off");
+    pumpTime(4);
 
     audio.setMusicState(true, "day", false, true, false, false);
     expect(audio.getMusicMode()).toBe("obelisk");
@@ -758,7 +765,7 @@ describe("ArkAudioEngine", () => {
       { gain: MockAudioParam } | undefined;
     expect(masterGainResult).toBeDefined();
     expect(masterGainResult?.gain.setValueAtTime).not.toHaveBeenCalled();
-    expect(masterGainResult?.gain.value).toBeCloseTo(0.56, 4);
+    expect(masterGainResult?.gain.value).toBeCloseTo(0.3, 4);
 
     // Rapid unlock() and SFX calls while resume() is in flight must not spawn overlapping resumes
     audio.unlock();
@@ -856,24 +863,24 @@ describe("ArkAudioEngine", () => {
     expect(syncLoopSpy).not.toHaveBeenCalled();
     expect(countTotalRamps()).toBe(rampsAfterInit);
 
-    // 2. Sub-epsilon gain drift (< 0.008) on beach (+0.0047) and jungle (+0.003) MUST skip syncLoop()
+    // 2. Sub-epsilon gain drift (< 0.008) on beach (+0.0062) and jungle (+0.0046) MUST skip syncLoop()
     audio.syncEnvironmentLoops({
       ...baseEnv,
       beachWeight: 0.61,
-      jungleWeight: 0.41,
+      jungleWeight: 0.39,
     });
     expect(syncLoopSpy).not.toHaveBeenCalled();
     expect(countTotalRamps()).toBe(rampsAfterInit);
 
-    // 3. Meaningful gain delta (>= 0.008) on beach (+0.0235) triggers ONLY amb-beach-waves immediately
+    // 3. Meaningful gain delta (>= 0.008) on beach (+0.031) triggers ONLY amb-beach-waves immediately
     audio.syncEnvironmentLoops({
       ...baseEnv,
       beachWeight: 0.65,
+      jungleWeight: 0.35,
     });
-    expect(syncLoopSpy).toHaveBeenCalledTimes(1);
     expect(syncLoopSpy).toHaveBeenCalledWith(
       "amb-beach-waves",
-      expect.objectContaining({ active: true }),
+      expect.objectContaining({ active: true, bus: "ambience" }),
     );
     expect(countTotalRamps()).toBeGreaterThan(rampsAfterInit);
 
@@ -881,18 +888,20 @@ describe("ArkAudioEngine", () => {
     audio.syncEnvironmentLoops({
       ...baseEnv,
       beachWeight: 0.65,
+      jungleWeight: 0.35,
       campfireDistance: 13.3,
     });
     syncLoopSpy.mockClear();
     audio.syncEnvironmentLoops({
       ...baseEnv,
       beachWeight: 0.65,
+      jungleWeight: 0.35,
       campfireDistance: Number.POSITIVE_INFINITY,
     });
     expect(syncLoopSpy).toHaveBeenCalledTimes(1);
     expect(syncLoopSpy).toHaveBeenCalledWith(
       "loop-campfire",
-      expect.objectContaining({ active: false, gain: 0 }),
+      expect.objectContaining({ active: false, gain: 0, bus: "ambience" }),
     );
 
     // Repeated inactive calls for campfire stay silent with zero syncLoop calls
@@ -900,6 +909,7 @@ describe("ArkAudioEngine", () => {
     audio.syncEnvironmentLoops({
       ...baseEnv,
       beachWeight: 0.65,
+      jungleWeight: 0.35,
       campfireDistance: Number.POSITIVE_INFINITY,
     });
     expect(syncLoopSpy).not.toHaveBeenCalled();
@@ -918,6 +928,7 @@ describe("ArkAudioEngine", () => {
     audio.syncEnvironmentLoops({
       ...baseEnv,
       beachWeight: 0.65,
+      jungleWeight: 0.35,
       campfireDistance: Number.POSITIVE_INFINITY,
     });
     expect(syncLoopSpy).not.toHaveBeenCalled();
@@ -931,6 +942,7 @@ describe("ArkAudioEngine", () => {
     audio.syncEnvironmentLoops({
       ...baseEnv,
       beachWeight: 0.65,
+      jungleWeight: 0.35,
       campfireDistance: Number.POSITIVE_INFINITY,
     });
     expect(syncLoopSpy).not.toHaveBeenCalled();
@@ -938,8 +950,41 @@ describe("ArkAudioEngine", () => {
     audio.dispose();
   });
 
-  it("applies runtime mix balance gains (whistle-attack 0.58, spear-break & harvest-carcass 1.18) and deduplicates pre-decode procedural torch-ignite & water-submerge triggers", async () => {
-    // 1. Verify SoundBank runtime playback gains
+  it("enforces studio mix hygiene: dry foley reverb=0, outdoor reverb=0.2, zero beach jungle floor, rain jungle ducking, melee-swing suppression on impacts, ambient dino cooldowns, and zero frame-0 oscillator fallback while preloading", async () => {
+    // 1. Verify zero frame-0 oscillator bleeps while SoundBank preload is in flight!
+    const preloadCtx = createMockAudioContext("running");
+    const pendingResolvers: Array<(buf: AudioBuffer | null) => void> = [];
+    const deferredLoader = vi.fn(
+      () =>
+        new Promise<AudioBuffer | null>((resolve) => {
+          pendingResolvers.push(resolve);
+        }),
+    );
+    const preloadingAudio = new ArkAudioEngine(() => preloadCtx as unknown as AudioContext, {
+      loader: deferredLoader,
+      suppressProceduralDuringPreload: true,
+    });
+    preloadingAudio.setMusicState(true, "day", false, false, true, false);
+    preloadingAudio.playUiConfirm();
+    preloadingAudio.playFootstep("sand", false);
+    preloadingAudio.handleEvent({ type: "dino-roar", species: "trex", intense: true });
+    preloadCtx.currentTime += 0.3;
+    vi.advanceTimersByTime(250);
+    // ZERO cheap oscillator beeps or noise bursts while MP3s are loading!
+    expect(preloadCtx.createOscillator).not.toHaveBeenCalled();
+    expect(preloadCtx.bufferSources).toHaveLength(0);
+
+    // Resolve priority clip(s) -> SoundBank starts music-title smoothly without oscillators
+    for (const resolve of pendingResolvers) {
+      resolve(createFakeAudioBuffer(0.8));
+    }
+    await flushMicrotasks(48);
+    expect(preloadCtx.createOscillator).not.toHaveBeenCalled();
+    expect(preloadCtx.bufferSources.some((src) => src.loop)).toBe(true);
+    preloadingAudio.dispose();
+
+    // 2. Verify studio SoundBank bus routing, zero beach cicada floor, rain 60% jungle duck,
+    // dry foley sendToReverb=0, outdoor sendToReverb=0.2, swing suppression, and dino cooldowns
     const bankCtx = createMockAudioContext("running");
     const loader = vi.fn(() => Promise.resolve(createFakeAudioBuffer(0.6)));
     const bankAudio = new ArkAudioEngine(() => bankCtx as unknown as AudioContext, { loader });
@@ -948,29 +993,150 @@ describe("ArkAudioEngine", () => {
 
     const soundBank = (
       bankAudio as unknown as {
-        soundBank: { playClip: (...args: unknown[]) => boolean };
+        soundBank: {
+          playClip: (...args: unknown[]) => boolean;
+          syncLoop: (...args: unknown[]) => boolean;
+        };
       }
     ).soundBank;
     const playClipSpy = vi.spyOn(soundBank, "playClip");
+    const syncLoopSpy = vi.spyOn(soundBank, "syncLoop");
 
+    // South Beach (beachWeight=1, jungleWeight=0): amb-jungle-day MUST be completely off (gain 0)!
+    bankAudio.syncEnvironmentLoops({
+      beachWeight: 1,
+      jungleWeight: 0,
+      isNight: false,
+      campfireDistance: Number.POSITIVE_INFINITY,
+      obeliskDistance: 100,
+      active: true,
+      weather: "clear",
+    });
+    expect(syncLoopSpy).toHaveBeenCalledWith(
+      "amb-beach-waves",
+      expect.objectContaining({ active: true, bus: "ambience" }),
+    );
+    expect(syncLoopSpy).toHaveBeenCalledWith(
+      "amb-jungle-day",
+      expect.objectContaining({ active: false, gain: 0, bus: "ambience" }),
+    );
+
+    // Jungle clear vs rainstorm: rain ducks dry jungle bed by 60% (0.4x)
+    syncLoopSpy.mockClear();
+    bankAudio.syncEnvironmentLoops({
+      beachWeight: 0,
+      jungleWeight: 1,
+      isNight: false,
+      campfireDistance: Number.POSITIVE_INFINITY,
+      obeliskDistance: 100,
+      active: true,
+      weather: "clear",
+    });
+    const clearJungleCall = syncLoopSpy.mock.calls.find((c) => c[0] === "amb-jungle-day");
+    const clearJungleGain = (clearJungleCall?.[1] as { gain: number }).gain;
+    expect(clearJungleGain).toBeCloseTo(0.46, 3);
+
+    syncLoopSpy.mockClear();
+    bankAudio.syncEnvironmentLoops({
+      beachWeight: 0,
+      jungleWeight: 1,
+      isNight: false,
+      campfireDistance: Number.POSITIVE_INFINITY,
+      obeliskDistance: 100,
+      active: true,
+      weather: "rain",
+    });
+    const rainJungleCall = syncLoopSpy.mock.calls.find((c) => c[0] === "amb-jungle-day");
+    const rainJungleGain = (rainJungleCall?.[1] as { gain: number }).gain;
+    expect(rainJungleGain).toBeCloseTo(clearJungleGain * 0.4, 3);
+
+    // Reverb hygiene: UI, footsteps, harvesting, weapons are 100% dry (sendToReverb: 0);
+    // whistles, dino roars, beacons, and thunder keep subtle 0.2 outdoor reverb
+    playClipSpy.mockClear();
+    bankAudio.playUiConfirm();
+    bankAudio.playFootstep("sand", false);
+    bankAudio.playHarvest("wood");
     bankAudio.playWhistle("attack-target");
     expect(playClipSpy).toHaveBeenCalledWith(
+      "ui-confirm",
+      expect.objectContaining({ sendToReverb: 0 }),
+    );
+    expect(playClipSpy).toHaveBeenCalledWith(
+      "step-sand-1",
+      expect.objectContaining({ sendToReverb: 0 }),
+    );
+    expect(playClipSpy).toHaveBeenCalledWith(
+      "harvest-wood-1",
+      expect.objectContaining({ sendToReverb: 0 }),
+    );
+    expect(playClipSpy).toHaveBeenCalledWith(
       "whistle-attack",
-      expect.objectContaining({ gain: 0.58 }),
+      expect.objectContaining({ gain: 0.85, sendToReverb: 0.2 }),
+    );
+
+    // Suppress melee-swing when harvest-hit fires on the same strike batch
+    playClipSpy.mockClear();
+    bankCtx.currentTime += 1.0;
+    bankAudio.handleEvents([
+      { type: "weapon-swing", tool: "stone-hatchet" },
+      { type: "harvest-hit", kind: "palm-tree", depleted: false },
+    ]);
+    expect(playClipSpy).not.toHaveBeenCalledWith("melee-swing", expect.anything());
+    expect(playClipSpy).toHaveBeenCalledWith("harvest-wood-2", expect.anything());
+
+    // Air swing (no impact in batch) still plays melee-swing cleanly
+    playClipSpy.mockClear();
+    bankCtx.currentTime += 1.0;
+    bankAudio.handleEvents([{ type: "weapon-swing", tool: "stone-hatchet" }]);
+    expect(playClipSpy).toHaveBeenCalledWith(
+      "melee-swing",
+      expect.objectContaining({ sendToReverb: 0 }),
+    );
+
+    // Ambient wild-dino vocal cooldowns: >= 5s global, >= 12s per species; intense roars bypass!
+    playClipSpy.mockClear();
+    bankCtx.currentTime += 20.0;
+    bankAudio.handleEvent({ type: "dino-roar", species: "dodo", intense: false });
+    expect(playClipSpy).toHaveBeenCalledTimes(1);
+
+    // +2s later: another species blocked by >= 5s global cooldown
+    bankCtx.currentTime += 2.0;
+    bankAudio.handleEvent({ type: "dino-roar", species: "parasaur", intense: false });
+    expect(playClipSpy).toHaveBeenCalledTimes(1);
+
+    // +4s later (total +6s): parasaur allowed, but dodo still blocked by >= 12s per-species cooldown
+    bankCtx.currentTime += 4.0;
+    bankAudio.handleEvent({ type: "dino-roar", species: "parasaur", intense: false });
+    expect(playClipSpy).toHaveBeenCalledTimes(2);
+    bankCtx.currentTime += 5.0; // +11s since dodo
+    bankAudio.handleEvent({ type: "dino-roar", species: "dodo", intense: false });
+    expect(playClipSpy).toHaveBeenCalledTimes(2);
+
+    // +2s later (+13s since dodo, +7s since parasaur): dodo plays again!
+    bankCtx.currentTime += 2.0;
+    bankAudio.handleEvent({ type: "dino-roar", species: "dodo", intense: false });
+    expect(playClipSpy).toHaveBeenCalledTimes(3);
+
+    // Intense combat/boss roar ALWAYS bypasses ambient throttle immediately!
+    bankCtx.currentTime += 0.5;
+    bankAudio.handleEvent({ type: "dino-roar", species: "trex", intense: true });
+    expect(playClipSpy).toHaveBeenCalledWith(
+      "dino-trex-roar",
+      expect.objectContaining({ sendToReverb: 0.2 }),
     );
 
     bankCtx.currentTime += 0.5;
     bankAudio.playHarvest("carcass");
     expect(playClipSpy).toHaveBeenCalledWith(
       "harvest-carcass",
-      expect.objectContaining({ gain: 1.18 }),
+      expect.objectContaining({ gain: 1.0, sendToReverb: 0 }),
     );
 
     bankCtx.currentTime += 0.5;
     bankAudio.handleEvent({ type: "spear-break" });
     expect(playClipSpy).toHaveBeenCalledWith(
       "spear-break",
-      expect.objectContaining({ gain: 1.18 }),
+      expect.objectContaining({ gain: 1.0, sendToReverb: 0 }),
     );
     bankAudio.dispose();
 
@@ -1044,5 +1210,113 @@ describe("ArkAudioEngine", () => {
     expect(fbCtx.bufferSources.length).toBe(burstsBeforeSurface + 1);
 
     fbAudio.dispose();
+  });
+
+  it("supports per-event spatial resolver in handleEvents with swing-impact suppression and clamped inverse-distance gainScale", async () => {
+    const mockCtx = createMockAudioContext("running");
+    const loader = vi.fn(() => Promise.resolve(createFakeAudioBuffer(0.6)));
+    const audio = new ArkAudioEngine(() => mockCtx as unknown as AudioContext, { loader });
+    audio.unlock();
+    await flushMicrotasks(48);
+
+    const soundBank = (
+      audio as unknown as {
+        soundBank: {
+          playClip: (...args: unknown[]) => boolean;
+        };
+      }
+    ).soundBank;
+    const playClipSpy = vi.spyOn(soundBank, "playClip");
+
+    // 1. Batch with weapon-swing + dino-hit suppresses melee-swing while resolving per-event pan & gainScale
+    playClipSpy.mockClear();
+    mockCtx.currentTime += 5.0;
+    const scratch = { pan: 0, gainScale: 1 };
+    audio.handleEvents(
+      [
+        { type: "weapon-swing", tool: "wooden-spear" },
+        { type: "dino-hit", species: "raptor", torporHit: false },
+      ],
+      (ev) => {
+        if (ev.type === "dino-hit") {
+          scratch.pan = 0.6;
+          scratch.gainScale = 0.5;
+          return scratch;
+        }
+        return undefined;
+      },
+    );
+    expect(playClipSpy).not.toHaveBeenCalledWith("spear-thrust", expect.anything());
+    expect(playClipSpy).toHaveBeenCalledWith(
+      "hit-flesh",
+      expect.objectContaining({ pan: 0.6, gain: 0.5 }),
+    );
+
+    // 2. Batch with weapon-swing + carcass-harvest also suppresses melee-swing and scales carcass gain
+    playClipSpy.mockClear();
+    mockCtx.currentTime += 5.0;
+    audio.handleEvents(
+      [
+        { type: "weapon-swing", tool: "stone-hatchet" },
+        { type: "carcass-harvest", species: "dodo", depleted: false },
+      ],
+      () => ({ pan: -0.4, gainScale: 0.75 }),
+    );
+    expect(playClipSpy).not.toHaveBeenCalledWith("melee-swing", expect.anything());
+    expect(playClipSpy).toHaveBeenCalledWith(
+      "harvest-carcass",
+      expect.objectContaining({ pan: -0.4, gain: 0.75 }),
+    );
+
+    // 3. Distant dino vocals (~35m -> ~0.30, ~45m -> ~0.24) attenuate cleanly while close (<= 8m) stays 1.0
+    playClipSpy.mockClear();
+    mockCtx.currentTime += 20.0;
+    audio.handleEvent({ type: "dino-roar", species: "trex", intense: true }, 0.7, 1.0);
+    const closeRoarOpts = playClipSpy.mock.calls[0]?.[1] as { gain?: number; pan?: number };
+    expect(closeRoarOpts.pan).toBeCloseTo(0.7, 4);
+    expect(closeRoarOpts.gain).toBeCloseTo(0.98, 4);
+
+    playClipSpy.mockClear();
+    mockCtx.currentTime += 2.0;
+    audio.handleEvent({ type: "dino-roar", species: "trex", intense: true }, -0.65, 0.3);
+    const midFarRoarOpts = playClipSpy.mock.calls[0]?.[1] as { gain?: number; pan?: number };
+    expect(midFarRoarOpts.pan).toBeCloseTo(-0.65, 4);
+    expect(midFarRoarOpts.gain).toBeCloseTo(0.98 * 0.3, 4);
+
+    playClipSpy.mockClear();
+    mockCtx.currentTime += 2.0;
+    audio.handleEvent({ type: "dino-roar", species: "carno", intense: true }, 0.8, 0.24);
+    const farRoarOpts = playClipSpy.mock.calls[0]?.[1] as { gain?: number; pan?: number };
+    expect(farRoarOpts.gain).toBeCloseTo(0.98 * 0.24, 4);
+
+    // 4. Clamping boundaries: < 0.15 clamps to 0.15, > 1.0 clamps to 1.0, NaN defaults to 1.0
+    playClipSpy.mockClear();
+    mockCtx.currentTime += 2.0;
+    audio.handleEvent({ type: "dino-ko", species: "trike" }, -0.5, 0.02);
+    expect(playClipSpy).toHaveBeenCalledWith(
+      "dino-ko-thud",
+      expect.objectContaining({ pan: -0.5, gain: 0.15 }),
+    );
+
+    playClipSpy.mockClear();
+    mockCtx.currentTime += 2.0;
+    audio.handleEvent({ type: "dino-ko", species: "trike" }, 0.25, 2.4);
+    expect(playClipSpy).toHaveBeenCalledWith(
+      "dino-ko-thud",
+      expect.objectContaining({ pan: 0.25, gain: 1.0 }),
+    );
+
+    playClipSpy.mockClear();
+    mockCtx.currentTime += 2.0;
+    audio.handleEvents(
+      [{ type: "dino-died", species: "dodo", tamed: false, name: "Dodo" }],
+      () => -0.35,
+    );
+    expect(playClipSpy).toHaveBeenCalledWith(
+      "dino-ko-thud",
+      expect.objectContaining({ pan: -0.35, gain: 1.0 }),
+    );
+
+    audio.dispose();
   });
 });

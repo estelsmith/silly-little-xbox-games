@@ -190,7 +190,7 @@ describe("ArkSimulation core loop", () => {
     ).toBe(true);
     expect(sim.getSnapshot().structures.length).toBe(1);
 
-    // Cook raw meat via campfire interact & via craftRecipe("cook-meat")
+    // Interact opens Campfire fuel container; craftRecipe("cook-meat") consumes real campfire fuel
     const fire = sim.getSnapshot().structures[0];
     expect(fire).toBeDefined();
     if (fire) {
@@ -198,11 +198,16 @@ describe("ArkSimulation core loop", () => {
       sim.step(0.05, createIdleSimInput());
       expect(sim.getSnapshot().player.nearFire).toBe(true);
       expect(sim.getSnapshot().prompt.kind).toBe("campfire");
+      expect(sim.getSnapshot().prompt.primaryLabel).toBe("Open Campfire");
       const cookedBefore = sim.getSnapshot().resources.cookedMeat;
+      const fuelBefore = sim.getSnapshot().structures[0]?.fuelSeconds ?? 0;
       sim.step(0.05, withInput({ interactPressed: true }));
-      expect(sim.getSnapshot().resources.cookedMeat).toBe(cookedBefore + 1);
+      expect(sim.getSnapshot().activeContainer?.structureKind).toBe("campfire");
+      expect(sim.getSnapshot().resources.cookedMeat).toBe(cookedBefore);
+      sim.closeContainer();
       expect(sim.craftRecipe("cook-meat")).toBe(true);
-      expect(sim.getSnapshot().resources.cookedMeat).toBe(cookedBefore + 2);
+      expect(sim.getSnapshot().resources.cookedMeat).toBe(cookedBefore + 1);
+      expect(sim.getSnapshot().structures[0]?.fuelSeconds ?? fuelBefore).toBeLessThan(fuelBefore);
     }
 
     // Eat food via hotbar slot 5
@@ -240,6 +245,9 @@ describe("ArkSimulation core loop", () => {
     for (let f = 0; f < 18; f += 1) sim.step(0.05, createIdleSimInput());
 
     for (let feed = 0; feed < 4; feed += 1) {
+      if (sim.getSnapshot().dinos.find((d) => d.id === paraId)?.tamed) {
+        break;
+      }
       sim.step(0.05, withInput({ interactPressed: true }));
       for (let f = 0; f < 46; f += 1) sim.step(0.05, createIdleSimInput());
     }
@@ -469,6 +477,9 @@ describe("ArkSimulation core loop", () => {
     const raptorId = sim.spawnOrFocusDino("raptor", { x: 0, z: -51, knockedOut: true });
     sim.setPlayerPose(0, null, -53, 0, 0);
     for (let feed = 0; feed < 4; feed += 1) {
+      if (sim.getSnapshot().dinos.find((d) => d.id === raptorId)?.tamed) {
+        break;
+      }
       sim.step(0.05, withInput({ interactPressed: true }));
       for (let w = 0; w < 46; w += 1) sim.step(0.05, createIdleSimInput());
     }
@@ -506,10 +517,10 @@ describe("ArkSimulation core loop", () => {
     expect(snap.prompt.kind).toBe("campfire");
     expect(snap.prompt.secondaryLabel).toContain("Parasaur");
 
-    // Pressing interact cooks meat cleanly instead of being blocked by the following mount
-    const cookedBefore = snap.resources.cookedMeat;
+    // Pressing interact opens Campfire container cleanly instead of being blocked by the following mount
     sim.step(0.05, withInput({ interactPressed: true }));
-    expect(sim.getSnapshot().resources.cookedMeat).toBe(cookedBefore + 1);
+    expect(sim.getSnapshot().activeContainer?.structureKind).toBe("campfire");
+    sim.closeContainer();
 
     // Forage a berry bush even while a saddled mount stands right beside the player
     const bush = sim.getSnapshot().nodes.find((n) => n.kind === "berry-bush");
@@ -1111,8 +1122,8 @@ describe("ArkSimulation parity features (G1–G9)", () => {
     expect(sim.getSnapshot().hotbar[3]?.itemId).toBe("wooden-club");
 
     // Bola throws & snares wild Raptor (immobilized for 20s) + enforces immunity + rejects T-Rex
-    sim.setPlayerPose(0, null, -62, 0, 0);
-    const raptorId = sim.spawnOrFocusDino("raptor", { x: 0, z: -55, yaw: Math.PI, tamed: false });
+    sim.setPlayerPose(-22, null, -62, 0, 0);
+    const raptorId = sim.spawnOrFocusDino("raptor", { x: -22, z: -55, yaw: Math.PI, tamed: false });
     sim.selectHotbarSlot(6);
     sim.drainEvents();
     sim.step(0.05, withInput({ primaryPressed: true }));
@@ -1135,8 +1146,8 @@ describe("ArkSimulation parity features (G1–G9)", () => {
     ).toBeLessThan(0.01);
 
     // Bola does NOT snare T-Rex (too large)
-    sim.setPlayerPose(0, null, -62, 0, 0);
-    const rexId = sim.spawnOrFocusDino("trex", { x: 0, z: -54, yaw: Math.PI, tamed: false });
+    sim.setPlayerPose(-22, null, -62, 0, 0);
+    const rexId = sim.spawnOrFocusDino("trex", { x: -22, z: -54, yaw: Math.PI, tamed: false });
     sim.step(0.05, withInput({ primaryPressed: true }));
     for (let f = 0; f < 25; f += 1) sim.step(0.05, createIdleSimInput());
     expect(sim.getSnapshot().dinos.find((d) => d.id === rexId)?.bolaTimer).toBe(0);
@@ -1549,7 +1560,7 @@ describe("ArkSimulation parity features (G1–G9)", () => {
     sim.step(0.05, withInput({ interactPressed: true }));
     expect(sim.drainEvents().some((e) => e.type === "boss-summon")).toBe(true);
     expect(sim.getSnapshot().boss.active).toBe(true);
-    expect(sim.getSnapshot().boss.maxHp).toBe(1150);
+    expect(sim.getSnapshot().boss.maxHp).toBe(2600);
     expect(sim.summonObeliskGuardian()).toBe(false); // cannot summon duplicate while active
 
     // Defeat the Guardian using a mounted tamed T-Rex
@@ -2346,6 +2357,9 @@ describe("ArkSimulation 95%+ parity expansion (G1–G10)", () => {
     sim.step(0.05, createIdleSimInput());
     expect(sim.getSnapshot().player.placementSnapped).toBe(true);
     sim.step(0.05, withInput({ primaryPressed: true }));
+    // Continuous modular placement stays active while affordable; cancel to resume normal prompts
+    expect(sim.getSnapshot().player.placementKind).toBe("wall");
+    sim.cancelPlacement();
     // Place doorframe & roof directly around foundation
     const doorId = sim.placeStructureDirect("doorframe", -20, -57.6, 0, "wood");
     sim.placeStructureDirect("roof", -20, -56, 0, "wood");
@@ -2591,10 +2605,463 @@ describe("ArkSimulation 95%+ parity expansion (G1–G10)", () => {
     expect(sim.cyclePlacementTier()).toBe("stone");
     sim.step(0.05, createIdleSimInput());
     sim.step(0.05, withInput({ primaryPressed: true }));
+    // Continuous modular placement pre-charges next piece while affordable; cancel refunds it cleanly
+    expect(sim.getSnapshot().player.placementKind).toBe("foundation");
+    sim.cancelPlacement();
     const builtStone = sim.getSnapshot().structures.find((s) => s.kind === "foundation");
     expect(builtStone?.tier).toBe("stone");
     expect(sim.getSnapshot().resources.stone).toBe(initialSnap.stone - 12);
     expect(sim.demolishNearestStructure(builtStone?.id)).toBe(true);
     expect(sim.getSnapshot().resources.stone).toBe(initialSnap.stone - 6);
+  });
+});
+
+describe("ArkSimulation Round 3 gameplay, boss, AI & loop parity", () => {
+  it("enforces real Campfire fuel cooking, wood->charcoal conversion, and Cooked Meat spoilage with persistence", () => {
+    const store = createMemoryStorage();
+    const sim = new ArkSimulation(store);
+    sim.startNewRun();
+    sim.grantStarterKit();
+
+    const fireId = sim.placeStructureDirect("campfire", 0, -64, 0);
+    sim.setPlayerPose(0, null, -62.2, Math.PI, 0);
+
+    // 1. Interacting with lit Campfire while holding Raw Meat opens Campfire container (no 0-fuel roast)
+    expect(sim.getSnapshot().prompt.kind).toBe("campfire");
+    expect(sim.getSnapshot().prompt.primaryLabel).toBe("Open Campfire");
+    const rawBefore = sim.getSnapshot().resources.rawMeat;
+    sim.step(0.05, withInput({ interactPressed: true }));
+    expect(sim.getSnapshot().activeContainer?.id).toBe(fireId);
+    expect(sim.getSnapshot().resources.rawMeat).toBe(rawBefore);
+    sim.closeContainer();
+
+    // 2. craftRecipe("cook-meat") consumes 8s of real fuel, yields charcoal on wood finish, and rejects 0-fuel fire
+    expect(sim.toggleContainerPower(fireId)).toBe(true);
+    expect(sim.toggleContainerPower(fireId)).toBe(true);
+    const fuelStart = sim.getSnapshot().structures.find((s) => s.id === fireId)?.fuelSeconds ?? 0;
+    expect(sim.craftRecipe("cook-meat")).toBe(true);
+    const fuelAfterOne =
+      sim.getSnapshot().structures.find((s) => s.id === fireId)?.fuelSeconds ?? 0;
+    expect(fuelStart - fuelAfterOne).toBeCloseTo(8, 1);
+
+    // Exhaust fire2's starter 180s fuel, load 1 wood (36s), save/reload mid-burn, cook 5 meat -> 1 charcoal & extinguishes
+    const fire2Id = sim.placeStructureDirect("campfire", 4, -64, 0);
+    sim.setPlayerPose(4, null, -62.2, Math.PI, 0);
+    for (let i = 0; i < 1810; i += 1) {
+      sim.step(0.1, createIdleSimInput());
+    }
+    expect(sim.getSnapshot().structures.find((s) => s.id === fire2Id)?.lit).toBe(false);
+    expect(sim.transferContainerItem(fire2Id, "wood", 1)).toBe(true);
+    expect(sim.toggleContainerPower(fire2Id)).toBe(true);
+    expect(sim.saveToStorage()).toBe(true);
+    const reloaded = new ArkSimulation(store);
+    expect(reloaded.continueSavedRun()).toBe(true);
+    reloaded.grantStarterKit();
+    reloaded.setPlayerPose(4, null, -62.2, Math.PI, 0);
+    for (let c = 0; c < 5; c += 1) {
+      expect(reloaded.craftRecipe("cook-meat")).toBe(true);
+    }
+    const spentFire = reloaded.getSnapshot().structures.find((s) => s.id === fire2Id);
+    expect(spentFire?.lit).toBe(false);
+    expect(spentFire?.inventory.charcoal).toBe(1);
+    expect(reloaded.craftRecipe("cook-meat")).toBe(false);
+
+    // 3. Cooked Meat spoils after 360s on player and exposes cookedMeatSpoilTimer across save/load
+    const spoilStore = createMemoryStorage();
+    const spoilSim = new ArkSimulation(spoilStore);
+    spoilSim.startNewRun();
+    spoilSim.grantStarterKit();
+    spoilSim.step(0.1, createIdleSimInput());
+    expect(spoilSim.getSnapshot().player.cookedMeatSpoilTimer).toBeGreaterThan(359);
+    const cookedStart = spoilSim.getSnapshot().resources.cookedMeat;
+    const spoiledStart = spoilSim.getSnapshot().resources.spoiledMeat;
+    for (let i = 0; i < 1800; i += 1) {
+      spoilSim.step(0.1, createIdleSimInput());
+    }
+    expect(spoilSim.getSnapshot().player.cookedMeatSpoilTimer).toBeCloseTo(180, 0);
+    expect(spoilSim.saveToStorage()).toBe(true);
+    const spoilRestored = new ArkSimulation(spoilStore);
+    expect(spoilRestored.continueSavedRun()).toBe(true);
+    expect(spoilRestored.getSnapshot().player.cookedMeatSpoilTimer).toBeCloseTo(180, 0);
+    for (let i = 0; i < 1850; i += 1) {
+      spoilRestored.step(0.1, createIdleSimInput());
+    }
+    expect(spoilRestored.getSnapshot().resources.cookedMeat).toBeLessThan(cookedStart);
+    expect(spoilRestored.getSnapshot().resources.spoiledMeat).toBeGreaterThan(spoiledStart);
+  });
+
+  it("scales Bow/Crossbow/Slingshot by aimDrawProgress, enforces 0% durability, keeps spears safe on bushes/carcasses, and applies knockback & swept arrows", () => {
+    const sim = new ArkSimulation(createMemoryStorage());
+    sim.startNewRun();
+    sim.grantStarterKit();
+
+    // 1. ADS draw scaling: hip-tap (0) fires much slower & deals less damage/torpor than full draw (1)
+    sim.setPlayerPose(0, null, -64, 0, 0);
+    sim.selectHotbarSlot(3);
+    sim.step(0.05, withInput({ primaryPressed: true, aimDrawProgress: 0 }));
+    const hipProj = sim.getSnapshot().projectiles[0];
+    expect(hipProj).toBeDefined();
+    const hipSpeed = Math.hypot(hipProj?.vx ?? 0, hipProj?.vz ?? 0);
+
+    for (let w = 0; w < 14; w += 1) sim.step(0.05, createIdleSimInput());
+    sim.step(0.05, withInput({ primaryPressed: true, aimDrawProgress: 1 }));
+    const fullProj = sim.getSnapshot().projectiles[sim.getSnapshot().projectiles.length - 1];
+    const fullSpeed = Math.hypot(fullProj?.vx ?? 0, fullProj?.vz ?? 0);
+    expect(hipSpeed).toBeLessThan(fullSpeed * 0.55);
+
+    const trikeHipId = sim.spawnOrFocusDino("trike", { x: -20, z: -56, yaw: 0, tamed: false });
+    sim.setPlayerPose(-20, null, -62, 0, 0);
+    for (let w = 0; w < 14; w += 1) sim.step(0.05, createIdleSimInput());
+    sim.step(0.05, withInput({ primaryPressed: true, aimDrawProgress: 0 }));
+    for (let f = 0; f < 16; f += 1) sim.step(0.05, createIdleSimInput());
+    const hipTorpor = sim.getSnapshot().dinos.find((d) => d.id === trikeHipId)?.torpor ?? 0;
+
+    const trikeFullId = sim.spawnOrFocusDino("trike", { x: 20, z: -56, yaw: 0, tamed: false });
+    sim.setPlayerPose(20, null, -62, 0, 0);
+    for (let w = 0; w < 14; w += 1) sim.step(0.05, createIdleSimInput());
+    sim.step(0.05, withInput({ primaryPressed: true, aimDrawProgress: 1 }));
+    for (let f = 0; f < 16; f += 1) sim.step(0.05, createIdleSimInput());
+    const fullTorpor = sim.getSnapshot().dinos.find((d) => d.id === trikeFullId)?.torpor ?? 0;
+    expect(hipTorpor).toBeGreaterThan(20);
+    expect(fullTorpor).toBeGreaterThan(hipTorpor * 1.8);
+
+    // 2. 0% durability Torch extinguishes & gives 0°C warmth; canRepairActiveTool + repairActiveTool restores it
+    const torchSim = new ArkSimulation(createMemoryStorage());
+    torchSim.startNewRun();
+    torchSim.grantStarterKit();
+    torchSim.setTimeMinutes(120);
+    torchSim.setPlayerPose(0, null, -66, 0, 0);
+    torchSim.selectHotbarSlot(4);
+    torchSim.step(0.05, createIdleSimInput());
+    const warmWithLitTorch = torchSim.getSnapshot().player.temperatureC;
+    expect(torchSim.getSnapshot().hotbar[4]?.unlocked).toBe(true);
+    for (let i = 0; i < 2050; i += 1) {
+      torchSim.step(0.1, createIdleSimInput());
+    }
+    // Reset clock back to 2:00 AM so temperature comparison is at identical ambient time
+    torchSim.setTimeMinutes(120);
+    torchSim.step(0.05, createIdleSimInput());
+    expect(torchSim.getSnapshot().hotbar[4]?.durability).toBe(0);
+    expect(torchSim.getSnapshot().hotbar[4]?.unlocked).toBe(false);
+    expect(torchSim.getSnapshot().hotbar[4]?.label).toBe("Torch (Out)");
+    expect(torchSim.getSnapshot().player.temperatureC).toBeLessThan(warmWithLitTorch - 10);
+    expect(torchSim.canRepairActiveTool()).toBe(true);
+    expect(torchSim.repairActiveTool()).toBe(true);
+    expect(torchSim.getSnapshot().hotbar[4]?.unlocked).toBe(true);
+    expect(torchSim.canRepairActiveTool()).toBe(false);
+
+    // 3. 0% durability Tranq Bow applies 0.5x penalty and warns broken
+    const bowSim = new ArkSimulation(createMemoryStorage());
+    bowSim.startNewRun();
+    bowSim.grantStarterKit();
+    bowSim.selectHotbarSlot(3);
+    bowSim.setPlayerPose(0, null, -64, Math.PI, 0.8);
+    for (let s = 0; s < 51; s += 1) {
+      if ((bowSim.getSnapshot().hotbar[3]?.count ?? 0) < 2) {
+        bowSim.grantStarterKit();
+      }
+      bowSim.step(0.05, withInput({ primaryPressed: true, aimDrawProgress: 1 }));
+      for (let w = 0; w < 12; w += 1) bowSim.step(0.05, createIdleSimInput());
+    }
+    expect(bowSim.getSnapshot().hotbar[3]?.durability).toBe(0);
+    expect(bowSim.canRepairActiveTool()).toBe(true);
+    bowSim.step(0.05, withInput({ primaryPressed: true, aimDrawProgress: 1 }));
+    expect(bowSim.getSnapshot().toast?.text).toContain("broken");
+
+    // 4. Wooden Spear NEVER snaps when hitting berry bushes across 80 hits
+    const bushSim = new ArkSimulation(createMemoryStorage());
+    bushSim.startNewRun();
+    bushSim.grantStarterKit();
+    bushSim.selectHotbarSlot(2);
+    const spearsBefore = bushSim.getSnapshot().hotbar[2]?.count ?? 0;
+    let sawSpearBreak = false;
+    for (let i = 0; i < 80; i += 1) {
+      const bush = bushSim.getSnapshot().nodes.find((n) => n.kind === "berry-bush" && !n.depleted);
+      if (!bush) break;
+      bushSim.setPlayerPose(bush.x, null, bush.z - 1.8, 0, 0);
+      bushSim.drainEvents();
+      bushSim.step(0.05, withInput({ primaryPressed: true }));
+      if (bushSim.drainEvents().some((e) => e.type === "spear-break")) {
+        sawSpearBreak = true;
+      }
+      for (let w = 0; w < 9; w += 1) bushSim.step(0.05, createIdleSimInput());
+    }
+    expect(sawSpearBreak).toBe(false);
+    expect(bushSim.getSnapshot().hotbar[2]?.count).toBe(spearsBefore);
+
+    // 5. Melee knockback pushes aggressive Raptor away on Spear hit + swept arrow hits small Dodo
+    const kbSim = new ArkSimulation(createMemoryStorage());
+    kbSim.startNewRun();
+    kbSim.grantStarterKit();
+    kbSim.setPlayerPose(0, null, -62, 0, 0);
+    const raptorId = kbSim.spawnOrFocusDino("raptor", { x: 0, z: -59, yaw: Math.PI, tamed: false });
+    const raptorZBefore = kbSim.getSnapshot().dinos.find((d) => d.id === raptorId)?.z ?? -59;
+    kbSim.selectHotbarSlot(2);
+    kbSim.step(0.05, withInput({ primaryPressed: true }));
+    expect(kbSim.getSnapshot().dinos.find((d) => d.id === raptorId)?.z ?? -59).toBeGreaterThan(
+      raptorZBefore + 0.8,
+    );
+
+    const sweepSim = new ArkSimulation(createMemoryStorage());
+    sweepSim.startNewRun();
+    for (let i = 0; i < 4; i += 1) sweepSim.grantStarterKit();
+    sweepSim.placeStructureDirect("smithy", 3, -64, 0);
+    sweepSim.setPlayerPose(0, null, -64, 0, 0);
+    expect(sweepSim.craftRecipe("crossbow")).toBe(true);
+    const smallDodoId = sweepSim.spawnOrFocusDino("dodo", {
+      x: 0,
+      z: -61,
+      yaw: Math.PI,
+      tamed: false,
+    });
+    sweepSim.selectHotbarSlot(3);
+    sweepSim.step(0.08, withInput({ primaryPressed: true, aimDrawProgress: 1 }));
+    sweepSim.step(0.08, createIdleSimInput());
+    const hitDodo = sweepSim.getSnapshot().dinos.find((d) => d.id === smallDodoId);
+    expect(
+      hitDodo?.aiState === "unconscious" ||
+        hitDodo?.aiState === "dead" ||
+        (hitDodo?.hp ?? 99) < (hitDodo?.maxHp ?? 0),
+    ).toBe(true);
+  });
+
+  it("opens mount inventory on interact, demolishes stations/doors/campfires with stored item refund, supports dropHeaviestResource & tier prompt", () => {
+    const store = createMemoryStorage();
+    const sim = new ArkSimulation(store);
+    sim.startNewRun();
+    sim.grantStarterKit();
+
+    // 1. mount-dino prompt splits Ride Mount vs Open Inventory and interactPressed opens dino container
+    const paraId = sim.spawnOrFocusDino("parasaur", {
+      x: 0,
+      z: -62,
+      tamed: true,
+      saddled: true,
+    });
+    sim.whistleAll("stay");
+    sim.setPlayerPose(0, null, -64, 0, 0);
+    expect(sim.getSnapshot().prompt.kind).toBe("mount-dino");
+    expect(sim.getSnapshot().prompt.primaryLabel).toBe("Ride Mount");
+    expect(sim.getSnapshot().prompt.secondaryLabel).toBe("Open Inventory");
+    sim.step(0.05, withInput({ interactPressed: true }));
+    expect(sim.getSnapshot().activeContainer?.kind).toBe("dino");
+    expect(sim.getSnapshot().activeContainer?.dinoId).toBe(paraId);
+    sim.closeContainer();
+
+    // 2. Demolishing mortar-pestle, refining-forge, smithy, doorframe, and campfire returns 50% materials + 100% stored items
+    const demolishable: readonly (
+      "mortar-pestle" | "refining-forge" | "smithy" | "doorframe" | "campfire"
+    )[] = ["mortar-pestle", "refining-forge", "smithy", "doorframe", "campfire"];
+    for (const kind of demolishable) {
+      const dSim = new ArkSimulation(createMemoryStorage());
+      dSim.startNewRun();
+      dSim.grantStarterKit();
+      const id = dSim.placeStructureDirect(
+        kind,
+        0,
+        -64,
+        0,
+        kind === "doorframe" ? "wood" : undefined,
+      );
+      if (kind !== "doorframe") {
+        expect(dSim.transferContainerItem(id, "metalIngot", 2)).toBe(true);
+      }
+      const ingotsBefore = dSim.getSnapshot().resources.metalIngot;
+      dSim.setPlayerPose(0, null, -62, Math.PI, 0);
+      expect(dSim.getSnapshot().prompt.secondaryLabel).toBe("Demolish (50% Refund)");
+      dSim.step(0.05, withInput({ demolishPressed: true }));
+      expect(dSim.getSnapshot().structures.find((s) => s.id === id)).toBeUndefined();
+      if (kind !== "doorframe") {
+        expect(dSim.getSnapshot().resources.metalIngot).toBeGreaterThanOrEqual(ingotsBefore + 2);
+      }
+    }
+
+    // 3. Modular placement prompt shows D-Pad ↑ / 1 Tier hint
+    expect(sim.craftRecipe("foundation")).toBe(true);
+    expect(sim.getSnapshot().prompt.kind).toBe("placement");
+    expect(sim.getSnapshot().prompt.title).toContain("D-Pad ↑ / 1");
+    sim.cancelPlacement();
+
+    // 4. dropHeaviestResource escapes overweight and NEVER drops artifact
+    const dropSim = new ArkSimulation(createMemoryStorage());
+    dropSim.startNewRun();
+    dropSim.grantStarterKit();
+    dropSim.grantStarterKit();
+    expect(dropSim.getSnapshot().player.isOverweight).toBe(true);
+    const weightBefore = dropSim.getSnapshot().player.weight;
+    expect(dropSim.dropHeaviestResource(5)).toBe(true);
+    expect(dropSim.getSnapshot().player.weight).toBeLessThan(weightBefore);
+
+    const artOnlySim = new ArkSimulation(createMemoryStorage());
+    artOnlySim.startNewRun();
+    artOnlySim.triggerAscension();
+    artOnlySim.continueSandbox();
+    expect(artOnlySim.getSnapshot().resources.artifact).toBe(3);
+    expect(artOnlySim.dropHeaviestResource(5)).toBe(false);
+    expect(artOnlySim.getSnapshot().resources.artifact).toBe(3);
+
+    // 5. Crafting permanent tool auto-saves to storage
+    const craftStore = createMemoryStorage();
+    const craftSim = new ArkSimulation(craftStore);
+    craftSim.startNewRun();
+    craftSim.unlockEngram("stone-pick");
+    const palm = craftSim.getSnapshot().nodes.find((n) => n.kind === "palm-tree");
+    const stone = craftSim.getSnapshot().nodes.find((n) => n.kind === "beach-stone");
+    if (palm) {
+      craftSim.setPlayerPose(palm.x, null, palm.z - 2, 0, 0);
+      for (let i = 0; i < 2; i += 1) {
+        craftSim.step(0.05, withInput({ primaryPressed: true }));
+        for (let w = 0; w < 10; w += 1) craftSim.step(0.05, createIdleSimInput());
+      }
+    }
+    if (stone) {
+      craftSim.setPlayerPose(stone.x, null, stone.z - 1.5, 0, 0);
+      craftSim.step(0.05, withInput({ interactPressed: true }));
+    }
+    expect(craftSim.craftRecipe("stone-pick")).toBe(true);
+    expect(craftSim.getHasSavedRun()).toBe(true);
+  });
+
+  it("buffs Alpha Rex Boss with Roar Shockwave, adds Artifact Cave wall colliders & 240s respawn, fixes Move To defense, Pteranodon & Megalodon AI, and swim drag", () => {
+    const sim = new ArkSimulation(createMemoryStorage());
+    sim.startNewRun();
+    sim.grantStarterKit();
+
+    // 1. Alpha Rex Obelisk Guardian is Lv 45, 2,600 HP (stronger than wild Lv 36 T-Rex 1,632 HP) with Roar Shockwave
+    const wildRex = sim.getSnapshot().dinos.find((d) => d.id === "dino-trex-1");
+    expect(wildRex?.maxHp).toBeLessThan(2600);
+    sim.triggerAscension();
+    sim.continueSandbox();
+    expect(sim.summonObeliskGuardian()).toBe(true);
+    const boss = sim.getSnapshot().dinos.find((d) => d.isBoss);
+    expect(boss?.level).toBe(45);
+    expect(boss?.maxHp).toBe(2600);
+    let sawRoarToast = false;
+    for (let i = 0; i < 160; i += 1) {
+      const b = sim.getSnapshot().dinos.find((d) => d.isBoss);
+      if (b) {
+        sim.setPlayerPose(b.x, null, b.z - 9.5, 0, 0);
+      }
+      sim.step(0.1, createIdleSimInput());
+      if (sim.getSnapshot().toast?.text.includes("Shockwave")) {
+        sawRoarToast = true;
+        break;
+      }
+    }
+    expect(sawRoarToast).toBe(true);
+    expect(sim.getSnapshot().player.stamina).toBeLessThan(100);
+
+    // 2. Artifact Cave solid basalt back wall blocks clipping from behind & enforces 240s respawn
+    const caveSim = new ArkSimulation(createMemoryStorage());
+    caveSim.startNewRun();
+    const cave = caveSim.getSnapshot().artifactCave;
+    caveSim.setPlayerPose(cave.pedestalX - 5.5, null, cave.pedestalZ + 5.5, (3 * Math.PI) / 4, 0);
+    for (let i = 0; i < 50; i += 1) {
+      caveSim.step(0.05, withInput({ moveY: -1, sprint: true }));
+    }
+    const distToPedestalFromBehind = Math.hypot(
+      caveSim.getSnapshot().player.x - cave.pedestalX,
+      caveSim.getSnapshot().player.z - cave.pedestalZ,
+    );
+    expect(distToPedestalFromBehind).toBeGreaterThan(4.0);
+    expect(caveSim.getSnapshot().prompt.kind).not.toBe("artifact-pedestal");
+
+    caveSim.setPlayerPose(cave.pedestalX + 1.5, null, cave.pedestalZ - 1.5, 0, 0);
+    expect(caveSim.getSnapshot().prompt.kind).toBe("artifact-pedestal");
+    caveSim.step(0.05, withInput({ interactPressed: true }));
+    expect(caveSim.getSnapshot().artifactCave.artifactReady).toBe(false);
+    expect(caveSim.getSnapshot().artifactCave.respawnRemaining).toBe(240);
+
+    // 3. Move To whistle accepts explicit distance, transitions to stay on arrival, and STILL defends on Aggressive/Neutral stance!
+    const whistleSim = new ArkSimulation(createMemoryStorage());
+    whistleSim.startNewRun();
+    whistleSim.grantStarterKit();
+    const guardId = whistleSim.spawnOrFocusDino("raptor", {
+      x: 0,
+      z: -62,
+      tamed: true,
+      saddled: true,
+    });
+    whistleSim.setDinoStance(guardId, "aggressive");
+    whistleSim.setPlayerPose(0, null, -64, 0, 0);
+    whistleSim.executeWhistleOption("move-to", 8);
+    expect(whistleSim.getSnapshot().whistleMoveTarget?.z).toBeCloseTo(-56, 1);
+    for (let i = 0; i < 40; i += 1) whistleSim.step(0.05, createIdleSimInput());
+    expect(whistleSim.getSnapshot().dinos.find((d) => d.id === guardId)?.whistleOrder).toBe("stay");
+    const arrivedGuard = whistleSim.getSnapshot().dinos.find((d) => d.id === guardId);
+    const nearbyPreyId = whistleSim.spawnOrFocusDino("dodo", {
+      x: (arrivedGuard?.x ?? 0) + 1.5,
+      z: arrivedGuard?.z ?? -56,
+      tamed: false,
+    });
+    for (let i = 0; i < 40; i += 1) whistleSim.step(0.05, createIdleSimInput());
+    const preyAfter = whistleSim.getSnapshot().dinos.find((d) => d.id === nearbyPreyId);
+    expect((preyAfter?.hp ?? 999) < (preyAfter?.maxHp ?? 0) || preyAfter?.aiState === "dead").toBe(
+      true,
+    );
+
+    // Attack Target on a stay-ordered guard preserves "stay" after target dies
+    whistleSim.commandDino(guardId, "stay");
+    const targetDodoId = whistleSim.spawnOrFocusDino("dodo", {
+      x: 0,
+      z: -58,
+      tamed: false,
+    });
+    whistleSim.setPlayerPose(0, null, -64, 0, 0);
+    whistleSim.executeWhistleOption("attack-target");
+    for (let i = 0; i < 80; i += 1) {
+      whistleSim.step(0.05, createIdleSimInput());
+      if (whistleSim.getSnapshot().dinos.find((d) => d.id === targetDodoId)?.aiState === "dead") {
+        break;
+      }
+    }
+    whistleSim.step(0.05, createIdleSimInput());
+    expect(whistleSim.getSnapshot().dinos.find((d) => d.id === guardId)?.whistleOrder).toBe("stay");
+
+    // 4. Wild Pteranodons do NOT hunt Dodos or Parasaurs on foot
+    const pteraSim = new ArkSimulation(createMemoryStorage());
+    pteraSim.startNewRun();
+    pteraSim.setPlayerPose(0, null, -66, 0, 0);
+    const pteraId = pteraSim.spawnOrFocusDino("pteranodon", { x: 25, z: -50, tamed: false });
+    const safeDodoId = pteraSim.spawnOrFocusDino("dodo", { x: 27, z: -50, tamed: false });
+    const safeDodoHp = pteraSim.getSnapshot().dinos.find((d) => d.id === safeDodoId)?.hp ?? 0;
+    for (let i = 0; i < 60; i += 1) pteraSim.step(0.05, createIdleSimInput());
+    expect(pteraSim.getSnapshot().dinos.find((d) => d.id === safeDodoId)?.hp).toBe(safeDodoHp);
+    expect(pteraSim.getSnapshot().dinos.find((d) => d.id === pteraId)?.aiState).not.toBe("attack");
+
+    // 5. Wild Megalodon ignores shallow surf (< 1.2m depth) without idle<->chase thrashing
+    const sharkSim = new ArkSimulation(createMemoryStorage());
+    sharkSim.startNewRun();
+    const riverZ = sampleRiverCenterZ(0);
+    sharkSim.setPlayerPose(0, null, riverZ, 0, 0);
+    const sharkId = sharkSim.spawnOrFocusDino("megalodon", { x: 6, z: riverZ, tamed: false });
+    for (let i = 0; i < 20; i += 1) sharkSim.step(0.05, createIdleSimInput());
+    expect(sharkSim.getSnapshot().dinos.find((d) => d.id === sharkId)?.aiState).not.toBe("chase");
+
+    // 6. Swimming at 0 stamina applies 0.62x speed drag
+    const swimSim = new ArkSimulation(createMemoryStorage());
+    swimSim.startNewRun();
+    swimSim.setPlayerUnderwaterDebug(true);
+    const startX = swimSim.getSnapshot().player.x;
+    const startZ = swimSim.getSnapshot().player.z;
+    swimSim.step(0.1, withInput({ moveY: -1 }));
+    const freshDist = Math.hypot(
+      swimSim.getSnapshot().player.x - startX,
+      swimSim.getSnapshot().player.z - startZ,
+    );
+    // Swim in a tight deep-water circle until stamina hits 0 while staying underwater
+    for (let i = 0; i < 270 && swimSim.getSnapshot().player.stamina > 0; i += 1) {
+      swimSim.step(0.1, withInput({ moveY: -1, lookYawDelta: 0.35, diveHeld: true }));
+    }
+    expect(swimSim.getSnapshot().player.underwater).toBe(true);
+    expect(swimSim.getSnapshot().player.stamina).toBe(0);
+    const exX = swimSim.getSnapshot().player.x;
+    const exZ = swimSim.getSnapshot().player.z;
+    swimSim.step(0.1, withInput({ moveY: -1 }));
+    const exhaustedDist = Math.hypot(
+      swimSim.getSnapshot().player.x - exX,
+      swimSim.getSnapshot().player.z - exZ,
+    );
+    expect(exhaustedDist).toBeLessThan(freshDist * 0.72);
   });
 });

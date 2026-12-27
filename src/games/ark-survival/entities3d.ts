@@ -250,9 +250,10 @@ const SPECIES_ANCHORS: Readonly<Record<DinoSpeciesId, SpeciesMountAnchor>> = {
     roarColorHex: "#8cff38",
   },
   parasaur: {
-    collarY: 1.62,
-    collarZ: 0.85,
-    collarDiameter: 0.52,
+    collarY: 1.54,
+    collarZ: 0.96,
+    collarDiameter: 0.42,
+    collarRotX: 0.42,
     saddleY: 1.72,
     saddleZ: 0.05,
     saddleScale: 0.92,
@@ -261,10 +262,10 @@ const SPECIES_ANCHORS: Readonly<Record<DinoSpeciesId, SpeciesMountAnchor>> = {
     roarColorHex: "#40d8ff",
   },
   trike: {
-    collarY: 1.72,
-    collarZ: 0.92,
-    collarDiameter: 0.86,
-    collarRotX: 0.18,
+    collarY: 1.48,
+    collarZ: 1.18,
+    collarDiameter: 0.64,
+    collarRotX: 0.35,
     saddleY: 1.98,
     saddleZ: -0.08,
     saddleScale: 1.15,
@@ -887,7 +888,7 @@ export class ArkEntities3D {
     this.bootMat = this.makeLitMat("ark-survivor-boot-mat", "#4e3626", 4);
     this.implantCyanMat = this.makeEmissiveMat("ark-implant-cyan-mat", "#4fe8ff", true);
     this.implantCoreMat = this.makeEmissiveMat("ark-implant-core-mat", "#b5faff", true);
-    this.implantBezelMat = this.makeLitMat("ark-implant-bezel-mat", "#1c2630", 4);
+    this.implantBezelMat = this.makeLitMat("ark-implant-bezel-mat", "#24323b", 4);
     this.woodMat = this.makeLitMat("ark-tool-wood-mat", "#6e4b2f", 4);
     this.flintMat = this.makeLitMat("ark-tool-flint-mat", "#737d85", 4);
     this.steelMat = this.makeSteelMat("ark-tool-steel-mat", "#adb9c4");
@@ -910,7 +911,7 @@ export class ArkEntities3D {
       water: this.makeEmissiveMat("ark-burst-water-mat", "#a6f0ff", true),
       gold: this.makeEmissiveMat("ark-burst-gold-mat", "#ffe066", true),
       cyan: this.makeEmissiveMat("ark-burst-cyan-mat", "#54eeff", true),
-      bubble: this.makeTranslucentEmissiveMat("ark-burst-bubble-mat", "#d6faff", 0.52),
+      bubble: this.makeTranslucentEmissiveMat("ark-burst-bubble-mat", "#c8faff", 0.38),
     };
 
     // 11 frozen shared materials for all species shockwave rings
@@ -944,7 +945,7 @@ export class ArkEntities3D {
       this.contactShadowMat,
     );
     this.collarProto = this.registerPrototype(
-      CreateTorus("ark-proto-collar", { diameter: 1, thickness: 0.1, tessellation: 10 }, scene),
+      CreateTorus("ark-proto-collar", { diameter: 1, thickness: 0.06, tessellation: 12 }, scene),
       this.collarMat,
     );
     this.damageScuffProto = this.registerPrototype(
@@ -1462,13 +1463,13 @@ export class ArkEntities3D {
           const ty = target ? target.y + 0.35 : py + 0.4;
           const tz = target ? target.z : pz + fz * 3.5;
           this.spawnBurst(tx, ty, tz, "wood", 6, 9);
-          this.spawnRing(tx, ty, tz, "level", 0.35, 1.8, 0.42, 0.3);
+          this.spawnRing(tx, ty, tz, "level", 0.35, 1.65, 0.36, 0.3);
           break;
         }
         case "player-hurt": {
           if (ev.venom) {
             this.spawnBurst(px + fx * 0.8, py + 1.2, pz + fz * 0.8, "venom", 8, 6);
-            this.spawnRing(px, py + 0.25, pz, "venom", 0.4, 2.2, 0.48, 0.5);
+            this.spawnRing(px, py + 0.25, pz, "venom", 0.4, 2.0, 0.4, 0.5);
           }
           break;
         }
@@ -1522,10 +1523,14 @@ export class ArkEntities3D {
         }
         case "dino-tamed": {
           const tamed = findNearestDinoForEvent(snapshot, ev.species, (d) => d.tamed);
+          // Skip celebration ring if the dino is already mounted in the same frame
+          if (tamed && snapshot.player.mountedDinoId === tamed.id) {
+            break;
+          }
           const tx = tamed ? tamed.x : px + fx * 3.0;
           const ty = tamed ? tamed.y + 0.4 : py + 0.4;
           const tz = tamed ? tamed.z : pz + fz * 3.0;
-          this.spawnRing(tx, ty, tz, "tame", 0.6, 5.2, 1.05, 1.2);
+          this.spawnRing(tx, ty, tz, "tame", 0.55, 4.2, 0.72, 1.35);
           this.spawnBurst(tx, ty + 0.8, tz, "cyan", 6, -2.2);
           this.spawnBurst(tx, ty + 0.9, tz, "gold", 6, -2.6);
           break;
@@ -1535,7 +1540,7 @@ export class ArkEntities3D {
           const bx = bossDino ? bossDino.x : px + fx * 10;
           const by = bossDino ? bossDino.y + 0.5 : py + 0.5;
           const bz = bossDino ? bossDino.z : pz + fz * 10;
-          this.spawnRing(bx, by, bz, "boss", 1.2, 10.5, 1.2, 0.8);
+          this.spawnRing(bx, by, bz, "boss", 1.2, 9.6, 0.9, 0.8);
           this.spawnBurst(bx, by + 2.2, bz, "hit", 12, 3.5);
           break;
         }
@@ -2695,8 +2700,12 @@ export class ArkEntities3D {
         rig.bossAuraRing.visibility = 0.52 + Math.sin(elapsedSeconds * 4.2) * 0.14;
       }
 
-      // Toggle tamed collar, leather saddle, seated rider & Bola snare lazily on state changes
-      const showTamed = dino.tamed && !isCarcass;
+      // Toggle tamed collar, leather saddle, seated rider & Bola snare lazily on state changes.
+      // Hide tamedCollar whenever the dino is saddled, mounted, or dead (saddle already marks tamed status).
+      const saddled = dino.saddled && dino.rideable && spec.rideable && !isCarcass;
+      const isMounted = mountedId === dino.id && spec.rideable && !isCarcass;
+      const showTamed =
+        dino.tamed && !isCarcass && dino.aiState !== "dead" && !saddled && !isMounted;
       if (showTamed !== rig.lastTamed) {
         if (showTamed) {
           this.ensureTamedCollar(rig).setEnabled(true);
@@ -2705,7 +2714,6 @@ export class ArkEntities3D {
         }
         rig.lastTamed = showTamed;
       }
-      const saddled = dino.saddled && dino.rideable && spec.rideable && !isCarcass;
       if (saddled !== rig.lastSaddled) {
         if (saddled) {
           this.ensureSaddleRoot(rig)?.setEnabled(true);
@@ -2714,7 +2722,6 @@ export class ArkEntities3D {
         }
         rig.lastSaddled = saddled;
       }
-      const isMounted = mountedId === dino.id && spec.rideable && !isCarcass;
       if (isMounted !== rig.lastMounted) {
         if (isMounted) {
           this.ensureRiderRoot(rig)?.setEnabled(true);
@@ -2999,7 +3006,7 @@ export class ArkEntities3D {
       }
 
       // Expanding roar / charge / sonar-ping shockwave torus (lazy-created on first roar)
-      const hasRoar = dino.roarPulse > 0.01;
+      const hasRoar = dino.roarPulse > 0.04;
       if (hasRoar !== rig.lastShockwaveActive) {
         if (hasRoar) {
           this.ensureShockwaveRing(rig).setEnabled(true);
@@ -3009,10 +3016,11 @@ export class ArkEntities3D {
         rig.lastShockwaveActive = hasRoar;
       }
       if (hasRoar && rig.shockwaveRing) {
-        const progress = 1 - Math.max(0, Math.min(1, dino.roarPulse));
-        const ringScale = 0.8 + progress * (dino.species === "trex" ? 11.5 : 7.5);
+        const pulseNorm = Math.max(0, Math.min(1, dino.roarPulse));
+        const progress = 1 - pulseNorm;
+        const ringScale = 0.8 + progress * (dino.species === "trex" ? 10.5 : 6.8);
         rig.shockwaveRing.scaling.set(ringScale, 1, ringScale);
-        rig.shockwaveRing.visibility = Math.max(0.06, Math.min(1, dino.roarPulse));
+        rig.shockwaveRing.visibility = Math.max(0.04, pulseNorm * pulseNorm * 0.82);
       }
     }
   }
@@ -3565,44 +3573,58 @@ export class ArkEntities3D {
     leftFingers.position.set(0.056, 0.024, 0.295);
     leftFingers.scaling.set(0.95, 0.62, 0.85);
 
-    // Iconic ARK Glowing Cyan Diamond Specimen Implant recessed into inner left wrist
+    // Iconic ARK Glowing Cyan Diamond Specimen Implant recessed into faceted gunmetal wrist bezel
     const implantBezel = addVmMesh(
       CreateCylinder(
         "ark-vm-implant-bezel",
-        { height: 0.022, diameter: 0.068, tessellation: 4 },
+        { height: 0.022, diameterTop: 0.064, diameterBottom: 0.078, tessellation: 4 },
         this.scene,
       ),
       this.implantBezelMat,
       leftArmPivot,
     );
     implantBezel.position.set(0.046, 0.046, 0.15);
-    implantBezel.rotation.set(0.08, Math.PI * 0.25, -Math.PI * 0.3);
-    implantBezel.scaling.set(0.78, 1.0, 1.38);
+    implantBezel.rotation.set(0.08, 0, -Math.PI * 0.3);
+    implantBezel.scaling.set(0.78, 1.0, 1.48);
+
+    const implantRim = addVmMesh(
+      CreateCylinder(
+        "ark-vm-implant-rim",
+        { height: 0.025, diameterTop: 0.056, diameterBottom: 0.062, tessellation: 4 },
+        this.scene,
+      ),
+      this.steelMat,
+      leftArmPivot,
+    );
+    implantRim.position.set(0.049, 0.048, 0.15);
+    implantRim.rotation.set(0.08, 0, -Math.PI * 0.3);
+    implantRim.scaling.set(0.74, 1.0, 1.42);
 
     const implantCrystal = addVmMesh(
       CreateCylinder(
         "ark-vm-implant-crystal",
-        { height: 0.03, diameter: 0.05, tessellation: 4 },
+        { height: 0.03, diameterTop: 0.042, diameterBottom: 0.052, tessellation: 4 },
         this.scene,
       ),
       this.implantCyanMat,
       leftArmPivot,
     );
     implantCrystal.position.set(0.052, 0.05, 0.15);
-    implantCrystal.rotation.set(0.08, Math.PI * 0.25, -Math.PI * 0.3);
-    implantCrystal.scaling.set(0.72, 1.0, 1.32);
+    implantCrystal.rotation.set(0.08, 0, -Math.PI * 0.3);
+    implantCrystal.scaling.set(0.68, 1.0, 1.34);
 
     const implantInnerCore = addVmMesh(
       CreateIcoSphere(
         "ark-vm-implant-core",
-        { radius: 0.018, subdivisions: 0, flat: true },
+        { radius: 0.017, subdivisions: 0, flat: true },
         this.scene,
       ),
       this.implantCoreMat,
       leftArmPivot,
     );
-    implantInnerCore.position.set(0.056, 0.054, 0.15);
-    implantInnerCore.scaling.set(0.7, 0.55, 1.25);
+    implantInnerCore.position.set(0.057, 0.054, 0.15);
+    implantInnerCore.rotation.set(0.08, 0, -Math.PI * 0.3);
+    implantInnerCore.scaling.set(0.58, 0.48, 1.18);
 
     // --- Sculpted Right Forearm, Cloth Wraps, Rounded Fist & Active Tool/Weapon Anchor ---
     const rightArmPivot = new TransformNode("ark-vm-right-arm", this.scene);
@@ -4182,7 +4204,7 @@ export class ArkEntities3D {
 
     // Subtle Specimen Implant pulse when inspecting or leveling up
     const implantPulse = 1 + awake * 0.18 + Math.sin(elapsedSeconds * 3.6) * 0.04;
-    this.implantCrystalMesh.scaling.set(0.72 * implantPulse, 1.0, 1.32 * implantPulse);
+    this.implantCrystalMesh.scaling.set(0.68 * implantPulse, 1.0, 1.34 * implantPulse);
 
     // Flicker held torch flame (compact sleek scale so flame stays cleanly in lower-right foreground)
     if (nextTool === "torch") {
@@ -4534,9 +4556,10 @@ export class ArkEntities3D {
       }
       const t = r.age / r.lifetime;
       const scale = r.startScale + (r.endScale - r.startScale) * t;
+      const fade = (1 - t) * (1 - t);
       r.mesh.position.y = r.baseY + r.riseSpeed * r.age;
       r.mesh.scaling.set(scale, 0.5, scale);
-      r.mesh.visibility = Math.max(0.05, 0.85 * (1 - t));
+      r.mesh.visibility = Math.max(0.02, 0.78 * fade);
     }
   }
 

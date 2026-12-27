@@ -8,6 +8,7 @@ import {
   SAVE_STORAGE_KEY,
 } from "./constants.ts";
 import { clearSavedRun, hasSavedRun, loadSavedRun, saveRun, type ArkSaveData } from "./storage.ts";
+import { PLAYER_COOKED_MEAT_SPOIL_SECONDS } from "./survivalSystems.ts";
 
 function createMemoryStorage(): StorageLike {
   const map = new Map<string, string>();
@@ -713,5 +714,85 @@ describe("ark-survival storage", () => {
     expect(() => {
       clearSavedRun(throwingStore);
     }).not.toThrow();
+  });
+
+  it("persists and sanitizes pendingCharcoalFromFuel and cookedMeatSpoilTimer with v1 compatibility", () => {
+    const store = createMemoryStorage();
+    const withRound3: ArkSaveData = {
+      ...makeSampleSave(),
+      player: {
+        ...makeSampleSave().player,
+        cookedMeatSpoilTimer: 215.5,
+      },
+      structures: [
+        {
+          id: "fire-charcoal",
+          kind: "campfire",
+          tier: "thatch",
+          x: 2,
+          y: 2,
+          z: -60,
+          yaw: 0,
+          lit: true,
+          doorOpen: false,
+          fuelSeconds: 22,
+          pendingCharcoalFromFuel: true,
+          inventory: { wood: 2 },
+        },
+        {
+          id: "box-no-charcoal",
+          kind: "storage-box",
+          tier: "thatch",
+          x: 6,
+          y: 2,
+          z: -60,
+          yaw: 0,
+          lit: false,
+          doorOpen: false,
+          fuelSeconds: 0,
+          pendingCharcoalFromFuel: true,
+          inventory: {},
+        },
+      ],
+    };
+
+    expect(saveRun(withRound3, store)).toBe(true);
+    const loaded = loadSavedRun(store);
+    expect(loaded?.player.cookedMeatSpoilTimer).toBe(215.5);
+    expect(loaded?.structures[0]?.pendingCharcoalFromFuel).toBe(true);
+    expect(loaded?.structures[1]?.pendingCharcoalFromFuel).toBeUndefined();
+
+    // Clamps out-of-range cookedMeatSpoilTimer values cleanly
+    store.setItem(
+      SAVE_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        player: { cookedMeatSpoilTimer: 9999 },
+        structures: [
+          {
+            id: "f",
+            kind: "refining-forge",
+            x: 0,
+            y: 2,
+            z: -60,
+            yaw: 0,
+            lit: true,
+            pendingCharcoalFromFuel: true,
+          },
+        ],
+      }),
+    );
+    const clampedHigh = loadSavedRun(store);
+    expect(clampedHigh?.player.cookedMeatSpoilTimer).toBe(PLAYER_COOKED_MEAT_SPOIL_SECONDS);
+    expect(clampedHigh?.structures[0]?.pendingCharcoalFromFuel).toBe(true);
+
+    store.setItem(
+      SAVE_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        player: { cookedMeatSpoilTimer: -40 },
+      }),
+    );
+    expect(loadSavedRun(store)?.player.cookedMeatSpoilTimer).toBe(0);
   });
 });

@@ -11,7 +11,6 @@ import type { CustomGameContext } from "../../shared/types.ts";
 import { ArkAudioEngine } from "./audio.ts";
 import {
   ALL_DINO_SPECIES,
-  ALL_DINO_STATS,
   ALL_PLAYER_STATS,
   ALL_RESOURCE_IDS,
   CRAFT_RECIPES,
@@ -24,9 +23,11 @@ import {
   PLAYER_EYE_HEIGHT,
   PLAYER_SPAWN,
   REX_CLEARING_POS,
+  WATER_Y,
 } from "./constants.ts";
 import { ArkEntities3D } from "./entities3d.ts";
 import { ArkHud } from "./hud.ts";
+import { getContainerCenterActions, type ContainerFocusColumn } from "./hudImplant.ts";
 import { ArkModelCatalog } from "./modelCatalog.ts";
 import { ArkSimulation } from "./simulation.ts";
 import type {
@@ -43,6 +44,7 @@ import type {
   ResourceId,
   SimEvent,
   SimInputFrame,
+  ToolTierId,
   WeatherKind,
   WhistleWheelOption,
 } from "./types.ts";
@@ -66,7 +68,17 @@ const MOUSE_LOOK_SENSITIVITY = 0.0024;
 const STICK_YAW_SPEED = 2.35;
 const STICK_PITCH_SPEED = 1.65;
 const WHISTLE_HOLD_THRESHOLD_SEC = 0.28;
+const DEEP_WATER_MIN_DEPTH = 0.85;
 const IMPLANT_TABS: readonly ImplantTab[] = ["craft", "engrams", "dinos", "island"];
+const IMPLANT_TABS_WITH_CONTAINER: readonly ImplantTab[] = [
+  "craft",
+  "engrams",
+  "dinos",
+  "island",
+  "container",
+];
+const CONTAINER_COLUMNS_3: readonly ContainerFocusColumn[] = ["player", "center", "container"];
+const CONTAINER_COLUMNS_2: readonly ContainerFocusColumn[] = ["player", "container"];
 const DINO_STANCE_CYCLE: readonly DinoStance[] = ["passive", "neutral", "aggressive"];
 const WHISTLE_WHEEL_OPTIONS: readonly WhistleWheelOption[] = [
   "follow",
@@ -132,8 +144,25 @@ interface MutableAudioEnvScratch {
   dt: number;
 }
 
+interface MutableSpatialAudioScratch {
+  pan: number;
+  gainScale: number;
+}
+
+const SPATIAL_ATTENUATION_NEAR_M = 8;
+const SPATIAL_ATTENUATION_SLOPE = 0.085;
+const SPATIAL_ATTENUATION_MIN_GAIN = 0.18;
+
 function clamp01(value: number): number {
   return value < 0 ? 0 : value > 1 ? 1 : value;
+}
+
+function computeDistanceGainScale(dist: number): number {
+  if (!Number.isFinite(dist) || dist <= SPATIAL_ATTENUATION_NEAR_M) {
+    return 1;
+  }
+  const raw = 1 / (1 + (dist - SPATIAL_ATTENUATION_NEAR_M) * SPATIAL_ATTENUATION_SLOPE);
+  return raw < SPATIAL_ATTENUATION_MIN_GAIN ? SPATIAL_ATTENUATION_MIN_GAIN : raw > 1 ? 1 : raw;
 }
 
 function isImplantTab(value: unknown): value is ImplantTab {
@@ -250,9 +279,11 @@ export class ArkSceneController {
   private debugInputModeOverride: InputMode | null = null;
   private menuFocusIndex = 0;
   private implantStatFocusIndex = 0;
-  private containerColumn: "player" | "container" = "player";
+  private containerColumn: ContainerFocusColumn = "player";
   private containerRowIndex = 0;
-  private dinoStatFocusIndex = 0;
+  private lastActiveContainerId: string | null = null;
+  private lastActiveTool: ToolTierId = "fists";
+  private readonly containerItemsScratch: ResourceId[] = [];
   private lastMode: ArkSnapshot["mode"] = "title";
   private lastWorldRevision: number;
   private lastCameraView: CameraViewMode = "first-person";
@@ -308,6 +339,11 @@ export class ArkSceneController {
     hpRatio: 1,
     dt: 0,
   };
+
+  // Zero-alloc scratch buffer & bound resolver for per-event spatial stereo pan + distance attenuation
+  private readonly spatialMixScratch: MutableSpatialAudioScratch = { pan: 0, gainScale: 1 };
+  private activeDispatchSnapshot: ArkSnapshot | null = null;
+  private readonly spatialResolver: (ev: SimEvent) => MutableSpatialAudioScratch | undefined;
 
   // Bound DOM listeners (detached in dispose())
   private readonly handleCanvasMouseDown: (event: MouseEvent) => void;
@@ -367,10 +403,19 @@ export class ArkSceneController {
     this.lastMode = initSnap.mode;
     this.lastWorldRevision = initSnap.worldRevision;
     this.lastCameraView = initSnap.player.cameraView;
+    this.lastActiveContainerId = initSnap.activeContainer?.id ?? null;
+    this.lastActiveTool = this.sim.getActiveTool();
     this.prevPlayerX = initSnap.player.x;
     this.prevPlayerZ = initSnap.player.z;
 
     this.audio = new ArkAudioEngine(this.context.getAudioContext);
+    this.spatialResolver = (ev: SimEvent): MutableSpatialAudioScratch | undefined => {
+      const snap = this.activeDispatchSnapshot;
+      if (!snap) {
+        return undefined;
+      }
+      return this.resolveSpatialAudioForEvent(ev, snap, this.spatialMixScratch);
+    };
 
     this.catalog = new ArkModelCatalog(options.scene, {
       ...(options.modelLoader ? { loader: options.modelLoader } : {}),
@@ -589,7 +634,10 @@ export class ArkSceneController {
       onSelectWhistleOption: (option) => {
         this.audio.unlock();
         this.audio.playUiConfirm();
-        this.sim.executeWhistleOption(option);
+        this.sim.executeWhistleOption(
+          option,
+          option === "move-to" ? this.computeCameraAimMoveToDistance() : undefined,
+        );
         this.whistleWheelOpenedByHold = false;
         this.postTransitionGuardFrames = 2;
         this.interactLockUntilRelease = true;
@@ -836,30 +884,39 @@ export class ArkSceneController {
     this.shakeTime = Math.max(this.shakeTime, durationSec);
   }
 
-  private computePanToPoint(snap: ArkSnapshot, wx: number, wz: number): number {
+  private writeSpatialMixToPoint(
+    snap: ArkSnapshot,
+    wx: number,
+    wz: number,
+    outScratch: MutableSpatialAudioScratch,
+  ): MutableSpatialAudioScratch {
     const dx = wx - snap.player.x;
     const dz = wz - snap.player.z;
     const dist = Math.hypot(dx, dz);
     if (dist < 0.35) {
-      return 0;
+      outScratch.pan = 0;
+      outScratch.gainScale = 1;
+      return outScratch;
     }
     const rightX = Math.cos(snap.player.yaw);
     const rightZ = -Math.sin(snap.player.yaw);
     const dot = (dx * rightX + dz * rightZ) / dist;
     const distGain = Math.min(1, dist / 6);
-    return Math.max(-0.8, Math.min(0.8, dot * distGain * 0.8));
+    outScratch.pan = Math.max(-0.8, Math.min(0.8, dot * distGain * 0.8));
+    outScratch.gainScale = computeDistanceGainScale(dist);
+    return outScratch;
   }
 
-  private computeSpatialPanForEvent(ev: SimEvent, snap: ArkSnapshot): number | undefined {
+  private resolveSpatialAudioForEvent(
+    ev: SimEvent,
+    snap: ArkSnapshot,
+    outScratch: MutableSpatialAudioScratch,
+  ): MutableSpatialAudioScratch | undefined {
     switch (ev.type) {
-      case "dino-hit":
-      case "dino-ko":
-      case "dino-roar":
-      case "dino-mount":
-      case "dino-died":
-      case "dino-passive-feed":
-      case "bola-trap":
-      case "carcass-harvest": {
+      case "dino-hit": {
+        if (ev.worldX !== undefined && ev.worldZ !== undefined) {
+          return this.writeSpatialMixToPoint(snap, ev.worldX, ev.worldZ, outScratch);
+        }
         let bestX = snap.player.x;
         let bestZ = snap.player.z;
         let bestDist = Infinity;
@@ -873,16 +930,44 @@ export class ArkSceneController {
             bestZ = d.z;
           }
         }
-        return bestDist < Infinity ? this.computePanToPoint(snap, bestX, bestZ) : undefined;
+        return bestDist < Infinity
+          ? this.writeSpatialMixToPoint(snap, bestX, bestZ, outScratch)
+          : undefined;
+      }
+      case "dino-ko":
+      case "dino-roar":
+      case "dino-mount":
+      case "dino-died":
+      case "dino-passive-feed":
+      case "bola-trap":
+      case "carcass-harvest": {
+        let bestX = snap.player.x;
+        let bestZ = snap.player.z;
+        let bestDist = Infinity;
+        const requireAlive = ev.type === "dino-roar" || ev.type === "dino-passive-feed";
+        for (let i = 0; i < snap.dinos.length; i += 1) {
+          const d = snap.dinos[i];
+          if (!d || d.species !== ev.species) continue;
+          if (requireAlive && d.aiState === "dead") continue;
+          const dist = Math.hypot(d.x - snap.player.x, d.z - snap.player.z);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestX = d.x;
+            bestZ = d.z;
+          }
+        }
+        return bestDist < Infinity
+          ? this.writeSpatialMixToPoint(snap, bestX, bestZ, outScratch)
+          : undefined;
       }
       case "boss-summon": {
         for (let i = 0; i < snap.dinos.length; i += 1) {
           const d = snap.dinos[i];
           if (d?.isBoss) {
-            return this.computePanToPoint(snap, d.x, d.z);
+            return this.writeSpatialMixToPoint(snap, d.x, d.z, outScratch);
           }
         }
-        return this.computePanToPoint(snap, OBELISK_POS.x, OBELISK_POS.z);
+        return this.writeSpatialMixToPoint(snap, OBELISK_POS.x, OBELISK_POS.z, outScratch);
       }
       case "beacon-descend":
       case "beacon-loot": {
@@ -899,7 +984,9 @@ export class ArkSceneController {
             bestZ = b.z;
           }
         }
-        return bestDist < Infinity ? this.computePanToPoint(snap, bestX, bestZ) : undefined;
+        return bestDist < Infinity
+          ? this.writeSpatialMixToPoint(snap, bestX, bestZ, outScratch)
+          : undefined;
       }
       case "projectile-fire": {
         if (ev.kind === "venom") {
@@ -916,7 +1003,9 @@ export class ArkSceneController {
               bestZ = d.z;
             }
           }
-          return bestDist < Infinity ? this.computePanToPoint(snap, bestX, bestZ) : undefined;
+          return bestDist < Infinity
+            ? this.writeSpatialMixToPoint(snap, bestX, bestZ, outScratch)
+            : undefined;
         }
         return undefined;
       }
@@ -932,12 +1021,16 @@ export class ArkSceneController {
 
     this.entities3d.triggerEventVfx(events, snap);
 
+    this.activeDispatchSnapshot = snap;
+    try {
+      this.audio.handleEvents(events, this.spatialResolver);
+    } finally {
+      this.activeDispatchSnapshot = null;
+    }
+
     for (let i = 0; i < events.length; i += 1) {
       const ev = events[i];
       if (!ev) continue;
-
-      const pan = this.computeSpatialPanForEvent(ev, snap);
-      this.audio.handleEvent(ev, pan);
 
       switch (ev.type) {
         case "harvest-hit":
@@ -970,6 +1063,10 @@ export class ArkSceneController {
         case "projectile-fire":
           if (ev.kind !== "venom") {
             this.recentPlayerAttackTimer = 3.5;
+          }
+          if (ev.kind === "tranq-arrow" || ev.kind === "stone") {
+            this.aimDrawProgress = 0;
+            this.bowDrawSoundPlayed = false;
           }
           break;
         case "dino-hit": {
@@ -1441,11 +1538,49 @@ export class ArkSceneController {
     return null;
   }
 
+  private computeCameraAimMoveToDistance(): number {
+    const p = this.lastSnapshot.player;
+    const minDist = 6;
+    const maxDist = 36;
+    if (p.pitch < -0.04) {
+      const cosPitch = Math.cos(p.pitch);
+      const dirX = Math.sin(p.yaw) * cosPitch;
+      const dirY = Math.sin(p.pitch);
+      const dirZ = Math.cos(p.yaw) * cosPitch;
+      const eyeY =
+        p.mountedDinoId === null && p.cameraView === "first-person"
+          ? this.camera.position.y
+          : p.y + this.currentEyeHeight;
+      let prevD = 0;
+      let prevDiff = eyeY - Math.max(sampleTerrainHeight(p.x, p.z), WATER_Y);
+      for (let d = 1.5; d <= maxDist; d += 0.75) {
+        const rx = p.x + dirX * d;
+        const ry = eyeY + dirY * d;
+        const rz = p.z + dirZ * d;
+        const groundY = Math.max(sampleTerrainHeight(rx, rz), WATER_Y);
+        const diff = ry - groundY;
+        if (diff <= 0) {
+          const span = prevDiff - diff;
+          const frac = span > 1e-4 ? clamp01(prevDiff / span) : 1;
+          const hitD = prevD + (d - prevD) * frac;
+          const horizDist = hitD * cosPitch;
+          return Math.max(minDist, Math.min(maxDist, horizDist));
+        }
+        prevD = d;
+        prevDiff = diff;
+      }
+      return maxDist;
+    }
+    const upwardBoost = clamp01(p.pitch / 0.5);
+    return Math.max(minDist, Math.min(maxDist, 16 + upwardBoost * (maxDist - 16)));
+  }
+
   private getContainerResourceList(
     column: "player" | "container",
     snap: ArkSnapshot,
   ): readonly ResourceId[] {
-    const out: ResourceId[] = [];
+    const out = this.containerItemsScratch;
+    out.length = 0;
     if (column === "player") {
       for (let i = 0; i < ALL_RESOURCE_IDS.length; i += 1) {
         const res = ALL_RESOURCE_IDS[i];
@@ -1475,18 +1610,32 @@ export class ArkSceneController {
       return;
     }
 
-    if (input.justPressed.bumperLeft || input.justPressed.left || input.justPressed.dpadLeft) {
-      if (this.containerColumn !== "player") {
-        this.containerColumn = "player";
+    const centerActions = getContainerCenterActions(this.lastSnapshot);
+    const columns = centerActions.length > 0 ? CONTAINER_COLUMNS_3 : CONTAINER_COLUMNS_2;
+    if (this.containerColumn === "center" && centerActions.length === 0) {
+      this.containerColumn = "player";
+      this.containerRowIndex = 0;
+      this.hud.setContainerFocus(this.containerColumn, this.containerRowIndex);
+    }
+
+    if (input.justPressed.left || input.justPressed.dpadLeft) {
+      const colIdx = columns.indexOf(this.containerColumn);
+      const nextIdx = Math.max(0, (colIdx >= 0 ? colIdx : 0) - 1);
+      const nextCol = columns[nextIdx] ?? "player";
+      if (nextCol !== this.containerColumn) {
+        this.containerColumn = nextCol;
         this.containerRowIndex = 0;
         this.hud.setContainerFocus(this.containerColumn, this.containerRowIndex);
         this.audio.playUiMove();
       }
       return;
     }
-    if (input.justPressed.bumperRight || input.justPressed.right || input.justPressed.dpadRight) {
-      if (this.containerColumn !== "container") {
-        this.containerColumn = "container";
+    if (input.justPressed.right || input.justPressed.dpadRight) {
+      const colIdx = columns.indexOf(this.containerColumn);
+      const nextIdx = Math.min(columns.length - 1, (colIdx >= 0 ? colIdx : 0) + 1);
+      const nextCol = columns[nextIdx] ?? "container";
+      if (nextCol !== this.containerColumn) {
+        this.containerColumn = nextCol;
         this.containerRowIndex = 0;
         this.hud.setContainerFocus(this.containerColumn, this.containerRowIndex);
         this.audio.playUiMove();
@@ -1494,9 +1643,76 @@ export class ArkSceneController {
       return;
     }
 
+    if (this.containerColumn === "center") {
+      const count = centerActions.length;
+      if (count > 0 && this.containerRowIndex >= count) {
+        this.containerRowIndex = count - 1;
+        this.hud.setContainerFocus(this.containerColumn, this.containerRowIndex);
+      }
+
+      if (input.justPressed.up || input.justPressed.dpadUp) {
+        if (count > 0) {
+          this.containerRowIndex = (this.containerRowIndex - 1 + count) % count;
+          this.hud.setContainerFocus(this.containerColumn, this.containerRowIndex);
+          this.audio.playUiMove();
+        }
+        return;
+      }
+      if (input.justPressed.down || input.justPressed.dpadDown) {
+        if (count > 0) {
+          this.containerRowIndex = (this.containerRowIndex + 1) % count;
+          this.hud.setContainerFocus(this.containerColumn, this.containerRowIndex);
+          this.audio.playUiMove();
+        }
+        return;
+      }
+
+      if (input.justPressed.actionTertiary && active.canToggleLit) {
+        if (this.sim.toggleContainerPower(active.id)) {
+          this.audio.playUiConfirm();
+        } else {
+          this.audio.playUiBack();
+        }
+        return;
+      }
+
+      if (input.justPressed.confirm || input.justPressed.actionPrimary) {
+        const action = centerActions[this.containerRowIndex];
+        if (!action) {
+          return;
+        }
+        if (action.kind === "toggle-power") {
+          if (this.sim.toggleContainerPower(action.containerId)) {
+            this.audio.playUiConfirm();
+          } else {
+            this.audio.playUiBack();
+          }
+        } else if (action.kind === "craft-recipe") {
+          const crafted = this.sim.craftRecipe(action.recipeId);
+          if (crafted) {
+            if (isStructurePlacementRecipe(action.recipeId)) {
+              this.audio.playUiConfirm();
+              this.postTransitionGuardFrames = 2;
+              this.pointerLockAttempted = false;
+            }
+          } else {
+            this.audio.playUiBack();
+          }
+        } else {
+          if (this.sim.allocateDinoStat(action.dinoId, action.stat)) {
+            this.audio.playUiConfirm();
+          } else {
+            this.audio.playUiBack();
+          }
+        }
+      }
+      return;
+    }
+
     const items = this.getContainerResourceList(this.containerColumn, this.lastSnapshot);
     if (items.length > 0 && this.containerRowIndex >= items.length) {
       this.containerRowIndex = items.length - 1;
+      this.hud.setContainerFocus(this.containerColumn, this.containerRowIndex);
     }
 
     if (input.justPressed.up || input.justPressed.dpadUp) {
@@ -1517,18 +1733,17 @@ export class ArkSceneController {
     }
 
     if (input.justPressed.actionTertiary) {
-      if (active.canToggleLit) {
-        if (this.sim.toggleContainerPower(active.id)) {
+      if (this.containerColumn === "player" && items.length > 0) {
+        const res = items[this.containerRowIndex];
+        if (res && this.sim.dropResource(res, 5)) {
           this.audio.playUiConfirm();
         } else {
           this.audio.playUiBack();
         }
         return;
       }
-      if (active.dinoId) {
-        const stat = ALL_DINO_STATS[this.dinoStatFocusIndex % ALL_DINO_STATS.length] ?? "health";
-        this.dinoStatFocusIndex = (this.dinoStatFocusIndex + 1) % ALL_DINO_STATS.length;
-        if (this.sim.allocateDinoStat(active.dinoId, stat)) {
+      if (active.canToggleLit) {
+        if (this.sim.toggleContainerPower(active.id)) {
           this.audio.playUiConfirm();
         } else {
           this.audio.playUiBack();
@@ -1620,7 +1835,10 @@ export class ArkSceneController {
       input.justPressed.triggerRight
     ) {
       const selected = this.lastSnapshot.whistleWheelSelection;
-      this.sim.executeWhistleOption(selected);
+      this.sim.executeWhistleOption(
+        selected,
+        selected === "move-to" ? this.computeCameraAimMoveToDistance() : undefined,
+      );
       this.audio.playUiConfirm();
       this.whistleWheelOpenedByHold = false;
       this.whistleHoldTimer = 0;
@@ -1643,18 +1861,37 @@ export class ArkSceneController {
     }
 
     const implantTab = this.sim.getImplantTab();
-    if (implantTab === "container") {
-      this.handleContainerTabInput(input);
+    const tabs =
+      this.lastSnapshot.activeContainer !== null ? IMPLANT_TABS_WITH_CONTAINER : IMPLANT_TABS;
+    if (input.justPressed.bumperLeft || input.justPressed.bumperRight) {
+      const curIdx = tabs.indexOf(implantTab);
+      const safeIdx = curIdx >= 0 ? curIdx : 0;
+      const delta = input.justPressed.bumperRight ? 1 : -1;
+      const nextTab = tabs[(safeIdx + delta + tabs.length) % tabs.length] ?? "craft";
+      this.sim.setImplantTab(nextTab);
+      if (nextTab === "container") {
+        this.hud.setContainerFocus(this.containerColumn, this.containerRowIndex);
+      }
+      this.audio.playUiMove();
       return;
     }
 
-    if (input.justPressed.bumperLeft || input.justPressed.bumperRight) {
-      const curIdx = IMPLANT_TABS.indexOf(implantTab);
-      const delta = input.justPressed.bumperRight ? 1 : -1;
-      const nextTab =
-        IMPLANT_TABS[(curIdx + delta + IMPLANT_TABS.length) % IMPLANT_TABS.length] ?? "craft";
-      this.sim.setImplantTab(nextTab);
-      this.audio.playUiMove();
+    // Xbox Gamepad RT Tool Repair (gated strictly to Xbox mode so KBM MouseLeft clicks on buttons never collide)
+    if (
+      this.getActiveInputMode() === "xbox" &&
+      input.justPressed.triggerRight &&
+      this.sim.canRepairActiveTool()
+    ) {
+      if (this.sim.repairActiveTool()) {
+        this.audio.playUiConfirm();
+      } else {
+        this.audio.playUiBack();
+      }
+      return;
+    }
+
+    if (implantTab === "container") {
+      this.handleContainerTabInput(input);
       return;
     }
 
@@ -1685,10 +1922,7 @@ export class ArkSceneController {
         this.audio.playUiMove();
         return;
       }
-      if (
-        input.justPressed.triggerLeft ||
-        (implantTab !== "dinos" && input.justPressed.actionSecondary)
-      ) {
+      if (input.justPressed.triggerLeft) {
         const stat = ALL_PLAYER_STATS[this.implantStatFocusIndex];
         if (stat && this.sim.allocateStat(stat)) {
           this.audio.playUiConfirm();
@@ -1697,6 +1931,16 @@ export class ArkSceneController {
         }
         return;
       }
+    }
+
+    // Xbox Gamepad & Keyboard Drop Heaviest Resource (X / R) — overweight escape on Craft / Engrams / Island tabs
+    if (implantTab !== "dinos" && input.justPressed.actionSecondary) {
+      if (this.sim.dropHeaviestResource(5)) {
+        this.audio.playUiConfirm();
+      } else {
+        this.audio.playUiBack();
+      }
+      return;
     }
 
     const rowStride = implantTab === "dinos" ? 1 : 3;
@@ -1771,6 +2015,9 @@ export class ArkSceneController {
     const placementKind = this.sim.getPlacementKind();
     const isUnderwater = this.lastSnapshot.player.underwater;
     const isInWater = this.lastSnapshot.player.inWater;
+    const waterDepth =
+      WATER_Y - sampleTerrainHeight(this.lastSnapshot.player.x, this.lastSnapshot.player.z);
+    const inDeepWater = isUnderwater || (isInWater && waterDepth >= DEEP_WATER_MIN_DEPTH);
     const mountedId = this.sim.getMountedDinoId();
     const mounted = mountedId !== null;
     const mountedDino =
@@ -1801,7 +2048,7 @@ export class ArkSceneController {
         cyclePlacementTierPressed = true;
       } else if (
         input.justPressed.dpadUp ||
-        (!isInWater && !isUnderwater && !mountedFlying && input.justPressed.cancel)
+        (!inDeepWater && !mountedFlying && input.justPressed.cancel)
       ) {
         this.sim.openImplant();
         this.hud.setImplantStatFocus(this.implantStatFocusIndex);
@@ -1812,6 +2059,11 @@ export class ArkSceneController {
     }
 
     const activeTool = this.sim.getActiveTool();
+    if (activeTool !== this.lastActiveTool) {
+      this.lastActiveTool = activeTool;
+      this.aimDrawProgress = 0;
+      this.bowDrawSoundPlayed = false;
+    }
 
     const canAimZoom =
       !mounted &&
@@ -1898,27 +2150,25 @@ export class ArkSceneController {
       this.whistleHoldTimer = 0;
     }
 
-    // Gate demolish strictly to structure prompts so Y/Q mounting or feeding narcotics never demolishes base structures
+    // Gate demolish to structure/station/door/campfire/storage prompts when no nearby mount overrides Y/Q
     const promptKind = this.lastSnapshot.prompt.kind;
     const canDemolishPrompt =
       !mounted &&
       placementKind === null &&
       (promptKind === "demolish-structure" ||
-        (promptKind === "storage-box" &&
-          this.lastSnapshot.prompt.secondaryLabel === "Demolish (50% Refund)"));
+        this.lastSnapshot.prompt.secondaryLabel === "Demolish (50% Refund)");
 
-    // Crouch toggle: actionSecondary tap when no interact prompt on dry land, or LB + actionTertiary when not near mount/demolish
+    // Crouch toggle: strictly LB + Y / Shift + Q on dry land (decoupled from missed X / R Interact!)
     const crouchChord =
       !guarded &&
       !mounted &&
       placementKind === null &&
       !isInWater &&
-      ((promptKind === "none" && input.justPressed.actionSecondary) ||
-        (input.held.bumperLeft &&
-          !canDemolishPrompt &&
-          promptKind !== "mount-dino" &&
-          promptKind !== "tame-dino" &&
-          input.justPressed.actionTertiary));
+      input.held.bumperLeft &&
+      !canDemolishPrompt &&
+      promptKind !== "mount-dino" &&
+      promptKind !== "tame-dino" &&
+      input.justPressed.actionTertiary;
 
     const openContainerPressed =
       !guarded &&
@@ -1942,8 +2192,7 @@ export class ArkSceneController {
       jumpHeld: !guarded && (input.held.actionPrimary || input.held.confirm),
       diveHeld:
         !guarded &&
-        ((!mounted && isInWater && (input.held.cancel || input.held.bumperLeft)) ||
-          (mountedFlyer && input.held.cancel)),
+        ((!mounted && inDeepWater && input.held.cancel) || (mountedFlyer && input.held.cancel)),
       crouchPressed: crouchChord,
       primaryHeld: !primaryBlocked && input.held.triggerRight,
       primaryPressed: !primaryBlocked && input.justPressed.triggerRight,
@@ -1969,6 +2218,7 @@ export class ArkSceneController {
       cyclePlacementTierPressed,
       demolishPressed: !guarded && canDemolishPrompt && input.justPressed.actionTertiary,
       toggleCameraPressed,
+      aimDrawProgress: this.aimDrawProgress,
     };
 
     if (!this.frozen && effectiveDt > 0) {
@@ -2221,7 +2471,10 @@ export class ArkSceneController {
       this.implantStatFocusIndex = 0;
       this.containerColumn = "player";
       this.containerRowIndex = 0;
+      this.lastActiveContainerId = null;
+      this.lastActiveTool = this.sim.getActiveTool();
       this.hud.setImplantStatFocus(0);
+      this.hud.setContainerFocus("player", 0);
       this.titleOrbitPhase = 0;
       this.walkBobPhase = 0;
       this.currentEyeHeight = PLAYER_EYE_HEIGHT;
@@ -2233,6 +2486,16 @@ export class ArkSceneController {
       this.chaseCamInitialized = false;
       this.prevPlayerX = snap.player.x;
       this.prevPlayerZ = snap.player.z;
+    }
+
+    const currentContainerId = snap.activeContainer?.id ?? null;
+    if (currentContainerId !== this.lastActiveContainerId) {
+      this.lastActiveContainerId = currentContainerId;
+      if (currentContainerId !== null) {
+        this.containerColumn = "player";
+        this.containerRowIndex = 0;
+        this.hud.setContainerFocus(this.containerColumn, this.containerRowIndex);
+      }
     }
 
     if (this.recentPlayerAttackTimer > 0 && dtSeconds > 0) {
@@ -3061,6 +3324,7 @@ export class ArkSceneController {
     this.disposed = true;
     this.debugPanelPaused = false;
     this.frozen = false;
+    this.activeDispatchSnapshot = null;
 
     if (typeof this.canvas.removeEventListener === "function") {
       this.canvas.removeEventListener("mousedown", this.handleCanvasMouseDown);

@@ -36,6 +36,7 @@ import type {
   WeatherKind,
   WhistleOrder,
 } from "./types.ts";
+import { PLAYER_COOKED_MEAT_SPOIL_SECONDS } from "./survivalSystems.ts";
 import { EXPLORER_NOTE_SPECS, computeIslandBoundaryPush } from "./worldData.ts";
 
 export interface SavedStructureRecord {
@@ -49,6 +50,7 @@ export interface SavedStructureRecord {
   readonly lit: boolean;
   readonly doorOpen?: boolean;
   readonly fuelSeconds?: number;
+  readonly pendingCharcoalFromFuel?: boolean;
   readonly inventory?: Readonly<Partial<Record<ResourceId, number>>>;
 }
 
@@ -126,6 +128,7 @@ export interface ArkSaveData {
     readonly tranqArrowCount: number;
     readonly bolaCount?: number;
     readonly toolDurability?: Readonly<Partial<Record<ToolTierId, number>>>;
+    readonly cookedMeatSpoilTimer?: number;
   };
   readonly resources: Readonly<Record<ResourceId, number>>;
   readonly unlockedEngrams: readonly EngramId[];
@@ -356,6 +359,7 @@ function sanitizeStructure(raw: unknown): SavedStructureRecord | null {
     lit: canBurn ? Boolean(raw.lit) : false,
     doorOpen: kind === "doorframe" ? Boolean(raw.doorOpen) : false,
     fuelSeconds: canBurn ? clampFloat(raw.fuelSeconds, 0, 3600, 0) : 0,
+    ...(canBurn && Boolean(raw.pendingCharcoalFromFuel) ? { pendingCharcoalFromFuel: true } : {}),
     inventory: sanitizePartialInventory(raw.inventory),
   };
 }
@@ -566,6 +570,17 @@ export function loadSavedRun(storage?: StorageLike | null): ArkSaveData | null {
       tranqArrowCount: Math.min(999, sanitizeMinInt(rawPlayer.tranqArrowCount, 0)),
       bolaCount: Math.min(99, sanitizeMinInt(rawPlayer.bolaCount, 0)),
       toolDurability: sanitizeToolDurability(rawPlayer.toolDurability),
+      ...(typeof rawPlayer.cookedMeatSpoilTimer === "number" &&
+      Number.isFinite(rawPlayer.cookedMeatSpoilTimer)
+        ? {
+            cookedMeatSpoilTimer: clampFloat(
+              rawPlayer.cookedMeatSpoilTimer,
+              0,
+              PLAYER_COOKED_MEAT_SPOIL_SECONDS,
+              0,
+            ),
+          }
+        : {}),
     },
     resources,
     unlockedEngrams: [...unlockedSet],

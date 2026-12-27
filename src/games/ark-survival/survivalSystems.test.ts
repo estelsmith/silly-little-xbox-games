@@ -3,6 +3,7 @@ import { SNAP_GRID_SIZE, WATER_Y } from "./constants.ts";
 import {
   CAMPFIRE_COOK_SECONDS,
   CONTAINER_BERRY_SPOIL_SECONDS,
+  CONTAINER_COOKED_MEAT_SPOIL_SECONDS,
   CONTAINER_RAW_MEAT_SPOIL_SECONDS,
   FORGE_SMELT_SECONDS,
   HOME_HYPER_INSULATION,
@@ -11,6 +12,7 @@ import {
   OXYGEN_DRAIN_PER_SEC,
   OXYGEN_RECOVER_PER_SEC,
   PLAYER_BERRY_SPOIL_SECONDS,
+  PLAYER_COOKED_MEAT_SPOIL_SECONDS,
   PLAYER_RAW_MEAT_SPOIL_SECONDS,
   SUFFOCATION_DAMAGE_PER_SEC,
   computeDinoMaxStats,
@@ -22,6 +24,7 @@ import {
   consumeNextFuelItem,
   createSpoilageState,
   evaluateShelterStatus,
+  formatDinoStatGainLabel,
   getDinoXpToNextLevel,
   getFuelSpec,
   getStructureMaxWeight,
@@ -103,6 +106,7 @@ describe("survivalSystems pure helpers", () => {
     // Non-positive dt is a no-op
     expect(stepFoodSpoilage(playerInv, playerState, 0, false)).toEqual({
       meatSpoiled: 0,
+      cookedMeatSpoiled: 0,
       berriesSpoiled: 0,
     });
 
@@ -136,6 +140,35 @@ describe("survivalSystems pure helpers", () => {
     expect(
       stepFoodSpoilage(boxInv, boxState, CONTAINER_BERRY_SPOIL_SECONDS - 360, true).berriesSpoiled,
     ).toBe(1);
+
+    // Cooked meat spoils 4x slower than raw meat (360s on player, 1440s in container)
+    expect(PLAYER_COOKED_MEAT_SPOIL_SECONDS).toBe(360);
+    expect(CONTAINER_COOKED_MEAT_SPOIL_SECONDS).toBe(1440);
+    const cookedPlayerInv: Partial<Record<ResourceId, number>> = { cookedMeat: 2 };
+    const cookedPlayerState = createSpoilageState();
+    expect(stepFoodSpoilage(cookedPlayerInv, cookedPlayerState, 180, false).cookedMeatSpoiled).toBe(
+      0,
+    );
+    expect(cookedPlayerState.cookedMeatTimer).toBe(180);
+    expect(stepFoodSpoilage(cookedPlayerInv, cookedPlayerState, 180, false).cookedMeatSpoiled).toBe(
+      1,
+    );
+    expect(cookedPlayerInv.cookedMeat).toBe(1);
+    expect(cookedPlayerInv.spoiledMeat).toBe(1);
+    expect(
+      stepFoodSpoilage(cookedPlayerInv, cookedPlayerState, PLAYER_COOKED_MEAT_SPOIL_SECONDS, false)
+        .cookedMeatSpoiled,
+    ).toBe(1);
+    expect(cookedPlayerInv.cookedMeat).toBeUndefined();
+    expect(cookedPlayerInv.spoiledMeat).toBe(2);
+    expect(cookedPlayerState.cookedMeatTimer).toBe(0);
+
+    const cookedBoxInv: Partial<Record<ResourceId, number>> = { cookedMeat: 1 };
+    const cookedBoxState = createSpoilageState();
+    expect(stepFoodSpoilage(cookedBoxInv, cookedBoxState, 720, true).cookedMeatSpoiled).toBe(0);
+    expect(stepFoodSpoilage(cookedBoxInv, cookedBoxState, 720, true).cookedMeatSpoiled).toBe(1);
+    expect(cookedBoxInv.cookedMeat).toBeUndefined();
+    expect(cookedBoxInv.spoiledMeat).toBe(1);
   });
 
   it("burns fuel (thatch 12s, wood 36s -> charcoal, sparkpowder 72s) and processes Campfire & Forge", () => {
@@ -356,5 +389,36 @@ describe("survivalSystems pure helpers", () => {
     expect(computeSaddleDamageMultiplier(0)).toBe(1);
     expect(computeSaddleDamageMultiplier(25)).toBe(0.65);
     expect(computeSaddleDamageMultiplier(50)).toBeLessThan(0.65);
+
+    // formatDinoStatGainLabel matches exact computeDinoMaxStats per-point gains
+    expect(formatDinoStatGainLabel("dodo", "health")).toBe("+15");
+    expect(formatDinoStatGainLabel("dodo", "stamina")).toBe("+12");
+    expect(formatDinoStatGainLabel("dodo", "weight")).toBe("+40");
+    expect(formatDinoStatGainLabel("dodo", "melee")).toBe("+10%");
+    const trikeBase = computeDinoMaxStats("trike", 10, {
+      health: 0,
+      stamina: 0,
+      weight: 0,
+      melee: 0,
+    });
+    const trikePlusHp = computeDinoMaxStats("trike", 10, {
+      health: 1,
+      stamina: 0,
+      weight: 0,
+      melee: 0,
+    });
+    const trikePlusStam = computeDinoMaxStats("trike", 10, {
+      health: 0,
+      stamina: 1,
+      weight: 0,
+      melee: 0,
+    });
+    expect(formatDinoStatGainLabel("trike", "health")).toBe(
+      `+${String(trikePlusHp.maxHp - trikeBase.maxHp)}`,
+    );
+    expect(formatDinoStatGainLabel("trike", "stamina")).toBe(
+      `+${String(trikePlusStam.maxStamina - trikeBase.maxStamina)}`,
+    );
+    expect(formatDinoStatGainLabel("trex", "health")).toBe("+102");
   });
 });

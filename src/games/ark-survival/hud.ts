@@ -18,7 +18,9 @@ import {
 } from "./constants.ts";
 import {
   IMPLANT_TABS,
+  type ContainerFocusColumn,
   type ContainerFocusState,
+  hasNearbyStation,
   renderContainerTab,
   renderCraftTab,
   renderDinosTab,
@@ -182,7 +184,7 @@ const PAUSE_CONTROL_ROWS: readonly PauseControlRow[] = [
   { action: "Move / Steer Mount / Swim", xboxTokens: [{ glyph: "LS" }], keyboardKeys: ["WASD"] },
   { action: "Look / Orbit Camera", xboxTokens: [{ glyph: "RS" }], keyboardKeys: ["Mouse"] },
   {
-    action: "Harvest / Attack / Place",
+    action: "Harvest / Attack / Place / Repair",
     xboxTokens: [{ glyph: "RT" }],
     keyboardKeys: ["LMB"],
   },
@@ -193,17 +195,22 @@ const PAUSE_CONTROL_ROWS: readonly PauseControlRow[] = [
   },
   { action: "Jump / Swim Up / Confirm", xboxTokens: [{ glyph: "A" }], keyboardKeys: ["Space"] },
   {
-    action: "Sprint / Dive Underwater",
-    xboxTokens: [{ glyph: "LB" }, " / ", { glyph: "LS" }],
-    keyboardKeys: ["Shift"],
+    action: "Sprint / Crouch",
+    xboxTokens: [{ glyph: "LB" }, " · ", { glyph: "LB" }, "+", { glyph: "Y" }],
+    keyboardKeys: ["Shift", "Shift+Q"],
   },
   {
-    action: "Interact / Container / Passive Feed",
+    action: "Dive Underwater / Flyer Descend",
+    xboxTokens: ["Hold ", { glyph: "B" }],
+    keyboardKeys: ["Hold B"],
+  },
+  {
+    action: "Interact / Mount Inv / Drop (Menu)",
     xboxTokens: [{ glyph: "X" }],
     keyboardKeys: ["R", "X"],
   },
   {
-    action: "Mount / Narcotic / Demolish",
+    action: "Ride Mount / Narcotic / Demolish",
     xboxTokens: [{ glyph: "Y" }],
     keyboardKeys: ["Q"],
   },
@@ -213,7 +220,7 @@ const PAUSE_CONTROL_ROWS: readonly PauseControlRow[] = [
     keyboardKeys: ["F", "Wheel", "2/4"],
   },
   {
-    action: "Implant (Stats / Craft / Map / Lore)",
+    action: "Implant / Build Tier Cycle",
     xboxTokens: [{ glyph: "B" }, " / ", { glyph: "DPAD" }, "↑"],
     keyboardKeys: ["B", "1"],
   },
@@ -222,7 +229,7 @@ const PAUSE_CONTROL_ROWS: readonly PauseControlRow[] = [
     xboxTokens: [{ glyph: "DPAD" }, "↓ / ", { glyph: "LB" }, "+", { glyph: "DPAD" }, "↓"],
     keyboardKeys: ["3", "Shift+3"],
   },
-  { action: "Pause / Back", xboxTokens: [{ glyph: "MENU" }], keyboardKeys: ["Esc"] },
+  { action: "Pause / Cancel Build", xboxTokens: [{ glyph: "MENU" }], keyboardKeys: ["Esc"] },
 ];
 
 const PAUSE_TIPS: readonly PauseTipSpec[] = [
@@ -230,44 +237,66 @@ const PAUSE_TIPS: readonly PauseTipSpec[] = [
     title: "MODULAR BASES, CONTAINERS & METAL TIER",
     colorHex: "#4FE8FF",
     xboxTokens: [
-      "Snap Foundations, Walls, Doorframes & Roofs for the enclosed Home shelter buff. Smelt Metal Ore in a Refining Forge and forge Pike, Crossbow & Flak Armor at a Smithy via ",
+      "Snap Foundations, Walls, Doorframes & Roofs (cycle Thatch/Wood/Stone with ",
+      { glyph: "DPAD" },
+      "↑). In 3-column Containers use ",
+      { glyph: "DPAD" },
+      "←→ for center recipes/fuel, and repair tools (",
+      { glyph: "RT" },
+      ") or drop heavy items (",
       { glyph: "X" },
-      ".",
+      ") in Implant.",
     ],
     keyboardParts: [
-      "Snap Foundations, Walls, Doorframes & Roofs for the enclosed Home shelter buff. Smelt Metal Ore in a Refining Forge and forge Pike, Crossbow & Flak Armor at a Smithy via ",
+      "Snap Foundations, Walls, Doorframes & Roofs (cycle Thatch/Wood/Stone with ",
+      { key: "1" },
+      "). In 3-column Containers use ",
+      { key: "A/D" },
+      " for center recipes/fuel, and click Repair or press ",
       { key: "R" },
-      ".",
+      " to drop heavy items in Implant.",
     ],
   },
   {
     title: "PASSIVE & KNOCKOUT TAMING + LEVELING",
     colorHex: "#C084FC",
     xboxTokens: [
-      "Hand-feed docile Dodos with ",
+      "Hand-feed Dodos with ",
       { glyph: "X" },
-      ", or Bola & KO 10 other species (Pteranodon, Stego, Anky, Carno, Megalodon, Rex). Open a tame's Inventory to transfer gear & spend Dino Stat Points!",
+      ", or Bola & KO 10 other species. Press ",
+      { glyph: "Y" },
+      " to Ride Mount or ",
+      { glyph: "X" },
+      " to Open Inventory & spend Dino Stat Points in the center column!",
     ],
     keyboardParts: [
-      "Hand-feed docile Dodos with ",
+      "Hand-feed Dodos with ",
       { key: "R" },
-      ", or Bola & KO 10 other species (Pteranodon, Stego, Anky, Carno, Megalodon, Rex). Open a tame's Inventory to transfer gear & spend Dino Stat Points!",
+      ", or Bola & KO 10 other species. Press ",
+      { key: "Q" },
+      " to Ride Mount or ",
+      { key: "R" },
+      " to Open Inventory & spend Dino Stat Points in the center column!",
     ],
   },
   {
-    title: "WHISTLE WHEEL, FLYERS & DIVING",
+    title: "7-SECTOR WHISTLE WHEEL, FLYERS & DIVING",
     colorHex: "#4ADE80",
     xboxTokens: [
       "Hold ",
       { glyph: "DPAD" },
-      "↓ for the 6-sector Whistle Wheel. Dive for coastal Silica Pearls (watch Oxygen!), or soar on a Pteranodon and trigger specials with ",
+      "↓ for the 7-sector Whistle Wheel. Hold ",
+      { glyph: "B" },
+      " to dive for Silica Pearls or descend on a Pteranodon, and trigger mount specials with ",
       { glyph: "LT" },
       "!",
     ],
     keyboardParts: [
       "Hold ",
       { key: "3" },
-      " for the 6-sector Whistle Wheel. Dive for coastal Silica Pearls (watch Oxygen!), or soar on a Pteranodon and trigger specials with ",
+      " for the 7-sector Whistle Wheel. Hold ",
+      { key: "B" },
+      " to dive for Silica Pearls or descend on a Pteranodon, and trigger mount specials with ",
       { key: "RMB" },
       "!",
     ],
@@ -283,6 +312,13 @@ const PAUSE_TIPS: readonly PauseTipSpec[] = [
     ],
   },
 ];
+
+export function formatSpoilCountdown(seconds: number): string {
+  const total = Math.max(0, Math.ceil(Number.isFinite(seconds) ? seconds : 0));
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${String(mins)}:${String(secs).padStart(2, "0")}`;
+}
 
 export function formatHeadingCardinal(yawRad: number): string {
   const safe = Number.isFinite(yawRad) ? yawRad : 0;
@@ -452,6 +488,7 @@ export class ArkHud {
   private readonly waterskinChipEl: HTMLSpanElement | null = null;
   private readonly cameraChipEl: HTMLSpanElement | null = null;
   private readonly xpBoostChipEl: HTMLSpanElement | null = null;
+  private readonly spoilChipEl: HTMLSpanElement | null = null;
   private readonly milestoneRows: MilestoneRowRefs[] = [];
   private readonly packChipEl: HTMLSpanElement | null = null;
   private readonly armorChipEl: HTMLSpanElement | null = null;
@@ -560,8 +597,10 @@ export class ArkHud {
   private containerFocus: ContainerFocusState = { column: "player", index: 0 };
   private readonly implantPouchEl: HTMLDivElement | null = null;
   private readonly implantBodyEl: HTMLDivElement | null = null;
+  private readonly implantScrollCueEl: HTMLDivElement | null = null;
   private readonly implantFooterEl: HTMLDivElement | null = null;
   private lastImplantTab: ImplantTab | null = null;
+  private lastImplantScrollCueVisible = false;
 
   // Pause Overlay
   private readonly pauseOverlayEl: HTMLDivElement | null = null;
@@ -610,6 +649,9 @@ export class ArkHud {
   private lastWaterskinCharges = -1;
   private lastCameraView: ArkSnapshot["player"]["cameraView"] | null = null;
   private lastXpBoostSec = -1;
+  private lastSpoilKind: 0 | 1 | 2 = 0;
+  private lastSpoilSec = -1;
+  private lastSpoilUrgent: boolean | null = null;
   private lastMsSurvived: boolean | null = null;
   private lastMsMastered: boolean | null = null;
   private lastMsArtifacts = -1;
@@ -719,7 +761,7 @@ export class ArkHud {
   private lastPromptXbox: boolean | null = null;
   private lastTitleSig = "";
   private lastImplantSig = "";
-  private lastImplantFooterMode: InputMode | null = null;
+  private lastImplantFooterSig = "";
   private lastPauseGuideSig = "";
   private lastPauseFocus = -1;
   private lastAudioMuted: boolean | null = null;
@@ -791,6 +833,7 @@ export class ArkHud {
     this.waterskinChipEl = playing.waterskinChip;
     this.cameraChipEl = playing.cameraChip;
     this.xpBoostChipEl = playing.xpBoostChip;
+    this.spoilChipEl = playing.spoilChip;
     this.packChipEl = playing.packChip;
     this.armorChipEl = playing.armorChip;
     this.compassHeadingEl = playing.compassHeading;
@@ -873,6 +916,7 @@ export class ArkHud {
     this.implantStatBarEl = implantLayer.statBarEl;
     this.implantPouchEl = implantLayer.pouchEl;
     this.implantBodyEl = implantLayer.bodyEl;
+    this.implantScrollCueEl = implantLayer.scrollCueEl;
     this.implantFooterEl = implantLayer.footerEl;
 
     const pauseLayer = this.buildPauseOverlay(doc);
@@ -917,6 +961,7 @@ export class ArkHud {
     readonly waterskinChip: HTMLSpanElement;
     readonly cameraChip: HTMLSpanElement;
     readonly xpBoostChip: HTMLSpanElement;
+    readonly spoilChip: HTMLSpanElement;
     readonly packChip: HTMLSpanElement;
     readonly armorChip: HTMLSpanElement;
     readonly compassHeading: HTMLSpanElement;
@@ -1029,10 +1074,15 @@ export class ArkHud {
     xpBoostChip.className = "ark-mini-chip xp-boost";
     xpBoostChip.dataset["hudField"] = "xp-boost-chip";
     xpBoostChip.style.display = "none";
+    const spoilChip = doc.createElement("span");
+    spoilChip.className = "ark-mini-chip spoil";
+    spoilChip.dataset["hudField"] = "spoil-chip";
+    spoilChip.style.display = "none";
     envChips.appendChild(weatherChip);
     envChips.appendChild(waterskinChip);
     envChips.appendChild(cameraChip);
     envChips.appendChild(xpBoostChip);
+    envChips.appendChild(spoilChip);
 
     envCard.appendChild(envTop);
     envCard.appendChild(envBot);
@@ -1525,6 +1575,7 @@ export class ArkHud {
       waterskinChip,
       cameraChip,
       xpBoostChip,
+      spoilChip,
       packChip,
       armorChip,
       compassHeading,
@@ -1789,6 +1840,7 @@ export class ArkHud {
     readonly statBarEl: HTMLDivElement;
     readonly pouchEl: HTMLDivElement;
     readonly bodyEl: HTMLDivElement;
+    readonly scrollCueEl: HTMLDivElement;
     readonly footerEl: HTMLDivElement;
   } {
     const overlay = doc.createElement("div");
@@ -1882,17 +1934,45 @@ export class ArkHud {
     pouchEl.dataset["implantField"] = "resources";
     shell.appendChild(pouchEl);
 
+    const bodyWrap = doc.createElement("div");
+    bodyWrap.className = "ark-implant-body-wrap";
+
     const bodyEl = doc.createElement("div");
     bodyEl.className = "ark-implant-body";
     bodyEl.dataset["implantField"] = "body";
-    shell.appendChild(bodyEl);
+    bodyEl.addEventListener("scroll", () => {
+      this.syncImplantScrollCue(bodyEl);
+    });
+
+    const scrollCueEl = doc.createElement("div");
+    scrollCueEl.className = "ark-implant-scroll-cue";
+    scrollCueEl.dataset["implantField"] = "scroll-cue";
+    const scrollPill = doc.createElement("span");
+    scrollPill.className = "ark-implant-scroll-pill";
+    scrollPill.textContent = "▼ MORE BELOW";
+    scrollCueEl.appendChild(scrollPill);
+
+    bodyWrap.appendChild(bodyEl);
+    bodyWrap.appendChild(scrollCueEl);
+    shell.appendChild(bodyWrap);
 
     const footerEl = doc.createElement("div");
     footerEl.className = "ark-implant-footer";
     shell.appendChild(footerEl);
 
     overlay.appendChild(shell);
-    return { overlay, levelEl, weightEl, epEl, statPtsEl, statBarEl, pouchEl, bodyEl, footerEl };
+    return {
+      overlay,
+      levelEl,
+      weightEl,
+      epEl,
+      statPtsEl,
+      statBarEl,
+      pouchEl,
+      bodyEl,
+      scrollCueEl,
+      footerEl,
+    };
   }
 
   private buildPauseOverlay(doc: Document): {
@@ -2252,12 +2332,37 @@ export class ArkHud {
   /**
    * Sets active Xbox/KBM focus column & row inside the 3-column Container Transfer overlay.
    */
-  setContainerFocus(column: "player" | "container", index: number): void {
+  setContainerFocus(column: ContainerFocusColumn, index: number): void {
     const safeIdx = Number.isFinite(index) ? Math.max(0, Math.trunc(index)) : 0;
     if (this.containerFocus.column === column && this.containerFocus.index === safeIdx) {
       return;
     }
     this.containerFocus = { column, index: safeIdx };
+  }
+
+  private syncImplantScrollCue(scrollTarget: HTMLElement | null): void {
+    if (!this.implantScrollCueEl) {
+      return;
+    }
+    let hasMore = false;
+    if (scrollTarget) {
+      const sh = scrollTarget.scrollHeight;
+      const ch = scrollTarget.clientHeight;
+      const st = scrollTarget.scrollTop;
+      if (
+        typeof sh === "number" &&
+        typeof ch === "number" &&
+        typeof st === "number" &&
+        sh > ch + 6 &&
+        st + ch < sh - 6
+      ) {
+        hasMore = true;
+      }
+    }
+    if (hasMore !== this.lastImplantScrollCueVisible) {
+      this.lastImplantScrollCueVisible = hasMore;
+      this.implantScrollCueEl.classList.toggle("visible", hasMore);
+    }
   }
 
   /**
@@ -2363,6 +2468,7 @@ export class ArkHud {
       this.implantOverlayEl?.classList.toggle("visible", showImplant);
       if (showImplant && this.implantBodyEl) {
         this.implantBodyEl.scrollTop = 0;
+        this.syncImplantScrollCue(this.implantBodyEl);
       }
       this.pauseOverlayEl?.classList.toggle("visible", snapshot.mode === "paused");
       this.deathOverlayEl?.classList.toggle("visible", snapshot.mode === "dead");
@@ -2622,6 +2728,57 @@ export class ArkHud {
           this.xpBoostChipEl.textContent = `★ 2× XP ${String(xpBoostSec)}s`;
         } else {
           this.xpBoostChipEl.style.display = "none";
+        }
+      }
+    }
+
+    // Live Raw / Cooked Meat spoilage countdown chip (integer-second cached, zero churn)
+    const hasRaw = snapshot.resources.rawMeat > 0 && p.rawMeatSpoilTimer > 0;
+    const hasCooked = snapshot.resources.cookedMeat > 0 && p.cookedMeatSpoilTimer > 0;
+    let spoilKind: 0 | 1 | 2 = 0;
+    let spoilSec = 0;
+    if (hasRaw && hasCooked) {
+      if (p.rawMeatSpoilTimer <= p.cookedMeatSpoilTimer) {
+        spoilKind = 1;
+        spoilSec = Math.ceil(p.rawMeatSpoilTimer);
+      } else {
+        spoilKind = 2;
+        spoilSec = Math.ceil(p.cookedMeatSpoilTimer);
+      }
+    } else if (hasRaw) {
+      spoilKind = 1;
+      spoilSec = Math.ceil(p.rawMeatSpoilTimer);
+    } else if (hasCooked) {
+      spoilKind = 2;
+      spoilSec = Math.ceil(p.cookedMeatSpoilTimer);
+    }
+    const spoilUrgent = spoilKind !== 0 && spoilSec < 30;
+    if (
+      spoilKind !== this.lastSpoilKind ||
+      spoilSec !== this.lastSpoilSec ||
+      spoilUrgent !== this.lastSpoilUrgent
+    ) {
+      const wasKind = this.lastSpoilKind;
+      const wasUrgent = this.lastSpoilUrgent;
+      this.lastSpoilKind = spoilKind;
+      this.lastSpoilSec = spoilSec;
+      this.lastSpoilUrgent = spoilUrgent;
+      if (this.spoilChipEl) {
+        if (spoilKind === 0) {
+          this.spoilChipEl.style.display = "none";
+        } else {
+          if (wasKind === 0) {
+            this.spoilChipEl.style.display = "inline-block";
+          }
+          if (wasUrgent !== spoilUrgent || wasKind === 0) {
+            this.spoilChipEl.className = spoilUrgent
+              ? "ark-mini-chip spoil urgent"
+              : "ark-mini-chip spoil";
+          }
+          this.spoilChipEl.textContent =
+            spoilKind === 1
+              ? `🥩 Raw ${formatSpoilCountdown(spoilSec)}`
+              : `🍖 Cooked ${formatSpoilCountdown(spoilSec)}`;
         }
       }
     }
@@ -3814,8 +3971,9 @@ export class ArkHud {
     if (nextSecondary) {
       this.promptSecondaryEl.classList.remove("hidden");
       this.promptSecondaryEl.textContent = "";
-      const secGlyph: XboxGlyphId = prompt.kind === "placement" ? "B" : "Y";
-      const secKey = prompt.kind === "placement" ? "Esc" : "Q";
+      const secGlyph: XboxGlyphId =
+        prompt.kind === "placement" ? "B" : prompt.kind === "mount-dino" ? "X" : "Y";
+      const secKey = prompt.kind === "placement" ? "Esc" : prompt.kind === "mount-dino" ? "R" : "Q";
       appendHintToken(doc, this.promptSecondaryEl, useXbox, secGlyph, secKey, 16);
       const secSpan = doc.createElement("span");
       secSpan.textContent = nextSecondary;
@@ -3886,27 +4044,52 @@ export class ArkHud {
 
   private updateImplantOverlay(snapshot: ArkSnapshot, inputMode: InputMode): void {
     const useXbox = inputMode === "xbox";
-    if (this.lastImplantFooterMode !== inputMode && this.implantFooterEl) {
-      this.lastImplantFooterMode = inputMode;
+    const isContainerTab = snapshot.implantTab === "container";
+    const footerSig = `${inputMode}:${isContainerTab ? "container" : "general"}`;
+    if (this.lastImplantFooterSig !== footerSig && this.implantFooterEl) {
+      this.lastImplantFooterSig = footerSig;
       const doc = this.implantFooterEl.ownerDocument;
       this.implantFooterEl.textContent = "";
       if (useXbox) {
         appendInlineHintElements(
           doc,
           this.implantFooterEl,
-          [
-            { glyph: "LB" },
-            " / ",
-            { glyph: "RB" },
-            " Switch Tab   ",
-            { glyph: "DPAD" },
-            " Select   ",
-            { glyph: "A" },
-            " Craft / Transfer   ",
-            { glyph: "B" },
-            " Close",
-          ],
-          { sizePx: 17, inline: true },
+          isContainerTab
+            ? [
+                { glyph: "DPAD" },
+                " ←→ Column   ",
+                { glyph: "DPAD" },
+                " ↑↓ Select   ",
+                { glyph: "A" },
+                " Act   ",
+                { glyph: "X" },
+                " ±5   ",
+                { glyph: "Y" },
+                " Drop/Fire   ",
+                { glyph: "LB" },
+                "/",
+                { glyph: "RB" },
+                " Tabs   ",
+                { glyph: "B" },
+                " Close",
+              ]
+            : [
+                { glyph: "LB" },
+                "/",
+                { glyph: "RB" },
+                " Tabs   ",
+                { glyph: "DPAD" },
+                " Select   ",
+                { glyph: "A" },
+                " Craft/Learn   ",
+                { glyph: "RT" },
+                " Repair   ",
+                { glyph: "X" },
+                " Drop Heavy   ",
+                { glyph: "B" },
+                " Close",
+              ],
+          { sizePx: 16, inline: true },
         );
       } else {
         const addKb = (k: string, t: string): void => {
@@ -3915,10 +4098,21 @@ export class ArkHud {
           sp.textContent = t;
           this.implantFooterEl?.appendChild(sp);
         };
-        addKb("Shift / F", "Switch Tab");
-        addKb("WASD / Click", "Select");
-        addKb("Enter / Click", "Craft / Transfer");
-        addKb("B / Esc", "Close");
+        if (isContainerTab) {
+          addKb("A / D", "Column");
+          addKb("W / S", "Select");
+          addKb("Enter", "Act");
+          addKb("R", "±5");
+          addKb("Q", "Drop/Fire");
+          addKb("Shift / F", "Tabs");
+          addKb("Esc", "Close");
+        } else {
+          addKb("Shift / F", "Tabs");
+          addKb("WASD / Click", "Select");
+          addKb("Enter / Click", "Craft/Learn");
+          addKb("R / X", "Drop Heavy");
+          addKb("B / Esc", "Close");
+        }
       }
     }
 
@@ -3935,8 +4129,17 @@ export class ArkHud {
       .join("|");
     const ms = snapshot.milestones;
     const p = snapshot.player;
-    const statSig = `${String(p.statPoints)}:${String(p.statLevels.health)},${String(p.statLevels.stamina)},${String(p.statLevels.oxygen)},${String(p.statLevels.weight)},${String(p.statLevels.melee)}:${String(Math.round(p.weight))}/${String(Math.round(p.maxWeight))}`;
+    const statSig = `${String(p.statPoints)}:${String(p.statLevels.health)},${String(p.statLevels.stamina)},${String(p.statLevels.oxygen)},${String(p.statLevels.weight)},${String(p.statLevels.melee)}:${String(Math.round(p.weight))}/${String(Math.round(p.maxWeight))}:${p.isEncumbered ? "1" : "0"}${p.isOverweight ? "1" : "0"}`;
     const ownedSig = `${p.hasPick ? "1" : "0"}${p.hasMetalPick ? "1" : "0"}${p.hasHatchet ? "1" : "0"}${p.hasMetalHatchet ? "1" : "0"}${p.hasPike ? "1" : "0"}${p.hasTorch ? "1" : "0"}${p.hasClub ? "1" : "0"}${p.hasSlingshot ? "1" : "0"}${p.hasTranqBow ? "1" : "0"}${p.hasCrossbow ? "1" : "0"}${p.hasHideArmor ? "1" : "0"}${p.hasFlakArmor ? "1" : "0"}${p.hasParasaurSaddle ? "1" : "0"}${p.hasApexSaddle ? "1" : "0"}${p.hasWaterskin ? "1" : "0"}`;
+    const stationSig = `${hasNearbyStation(snapshot, "campfire") ? "1" : "0"}${hasNearbyStation(snapshot, "mortar-pestle") ? "1" : "0"}${hasNearbyStation(snapshot, "refining-forge") ? "1" : "0"}${hasNearbyStation(snapshot, "smithy") ? "1" : "0"}`;
+    const rawSpoilSec =
+      snapshot.resources.rawMeat > 0 && p.rawMeatSpoilTimer > 0
+        ? Math.ceil(p.rawMeatSpoilTimer)
+        : 0;
+    const cookedSpoilSec =
+      snapshot.resources.cookedMeat > 0 && p.cookedMeatSpoilTimer > 0
+        ? Math.ceil(p.cookedMeatSpoilTimer)
+        : 0;
     const activeSlot = snapshot.hotbar[p.selectedSlot];
     const durSig =
       activeSlot?.durability !== null && activeSlot
@@ -3950,7 +4153,7 @@ export class ArkHud {
       snapshot.implantTab === "island"
         ? `:${String(Math.round(p.x))},${String(Math.round(p.z))},${String(Math.round((p.yaw * 36) / Math.PI))}:${String(snapshot.structures.length)}:${snapshot.beacons.map((b) => (b.looted ? "0" : b.tier[0])).join("")}:${snapshot.boss.active ? "a" : snapshot.boss.defeated ? "d" : "i"}:${snapshot.deathBeacon.active ? "1" : "0"}:${snapshot.artifactCave.artifactReady ? "1" : "0"}:${snapshot.explorerNotes.map((n) => (n.discovered ? "1" : "0")).join("")}`
         : "";
-    const sig = `${inputMode}:${snapshot.implantTab}:${String(snapshot.implantSelection)}:${p.placementTier}:${String(p.level)}:${String(p.xp)}/${String(p.xpToNext)}:${String(p.engramPoints)}:${statSig}:${p.nearFire ? "1" : "0"}:${ownedSig}:${durSig}:${snapshot.unlockedEngrams.join(",")}:${resSig}:${dinoSig}:${ms.survivedBuilt ? "1" : "0"}:${ms.masteredBeasts ? "1" : "0"}:${String(ms.artifactsCollected)}:${containerSig}${mapSig}`;
+    const sig = `${inputMode}:${snapshot.implantTab}:${String(snapshot.implantSelection)}:${p.placementTier}:${String(p.level)}:${String(p.xp)}/${String(p.xpToNext)}:${String(p.engramPoints)}:${statSig}:${stationSig}:${String(rawSpoilSec)}:${String(cookedSpoilSec)}:${ownedSig}:${durSig}:${snapshot.unlockedEngrams.join(",")}:${resSig}:${dinoSig}:${ms.survivedBuilt ? "1" : "0"}:${ms.masteredBeasts ? "1" : "0"}:${String(ms.artifactsCollected)}:${containerSig}${mapSig}`;
     if (sig === this.lastImplantSig) {
       return;
     }
@@ -4007,12 +4210,18 @@ export class ArkHud {
         }
         const meta = RESOURCE_META[resId];
         const chip = doc.createElement("span");
-        chip.className = "ark-pouch-chip";
+        const spoilTimerSec =
+          resId === "rawMeat" ? rawSpoilSec : resId === "cookedMeat" ? cookedSpoilSec : 0;
+        chip.className =
+          spoilTimerSec > 0 && spoilTimerSec < 30 ? "ark-pouch-chip spoil-warn" : "ark-pouch-chip";
         const dot = doc.createElement("span");
         dot.className = "ark-pouch-dot";
         dot.style.backgroundColor = meta.color;
         const txt = doc.createElement("span");
-        txt.textContent = `${meta.label}: ${String(count)}`;
+        txt.textContent =
+          spoilTimerSec > 0
+            ? `${meta.label}: ${String(count)} (${formatSpoilCountdown(spoilTimerSec)})`
+            : `${meta.label}: ${String(count)}`;
         chip.appendChild(dot);
         chip.appendChild(txt);
         this.implantPouchEl.appendChild(chip);
@@ -4047,6 +4256,19 @@ export class ArkHud {
     if (selectedEl && typeof selectedEl.scrollIntoView === "function") {
       selectedEl.scrollIntoView({ block: "nearest" });
     }
+
+    let scrollEl: HTMLElement = this.implantBodyEl;
+    if (snapshot.implantTab === "engrams") {
+      const layoutEl = this.implantBodyEl.children[0] as HTMLElement | undefined;
+      const engramScroll = layoutEl?.children[1] as HTMLElement | undefined;
+      if (engramScroll) {
+        scrollEl = engramScroll;
+        engramScroll.addEventListener("scroll", () => {
+          this.syncImplantScrollCue(engramScroll);
+        });
+      }
+    }
+    this.syncImplantScrollCue(scrollEl);
   }
 
   private updatePauseOverlay(
