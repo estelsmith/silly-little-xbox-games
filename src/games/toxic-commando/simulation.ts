@@ -71,6 +71,7 @@ import {
   resolveCircleVsObb,
   resolveCircleWorldCollisions,
   sampleMudFactor,
+  sampleSupportHeight,
   sampleTerrainHeight,
   type VehicleChaseCameraPose,
 } from "./worldData.ts";
@@ -84,11 +85,14 @@ const NEST_COLLIDER_RADIUS = 2.05;
 const TURRET_PIVOT_HEIGHT = 2.48;
 const TURRET_PIVOT_LOCAL_Z = -0.25;
 const TURRET_MUZZLE_OFFSET = 1.42;
-const GRAVITY = 20;
-const JUMP_IMPULSE = 6.8;
+const GRAVITY = 23;
+const JUMP_IMPULSE = 8.1;
 const WALK_SPEED = 7.2;
 const SPRINT_SPEED = 10.4;
 const ADS_SPEED = 4.6;
+const WEAPON_SWAP_DURATION_SEC = 0.46;
+const FLAMETHROWER_SWAP_DURATION_SEC = 0.52;
+const WEAPON_SWAP_FIRE_BLOCK_RATIO = 0.45;
 const MELEE_RANGE = 3.6;
 const MELEE_ARC_COS = Math.cos((55 * Math.PI) / 180);
 const MELEE_BASE_DAMAGE = 65;
@@ -96,6 +100,11 @@ const MELEE_DURATION_SEC = 0.32;
 const MELEE_COOLDOWN_SEC = 1 / 1.6;
 const MAX_GRENADES = 4;
 const GRENADE_COOLDOWN_SEC = 0.9;
+const GRENADE_THROW_ANIM_SEC = 0.5;
+const EXPLOSION_VFX_DURATION_SEC = 1.55;
+const EXPLOSION_SHAKE_RANGE = 24;
+const EXPLOSION_SHAKE_HEAVY = 0.28;
+const EXPLOSION_SHAKE_MEDIUM = 0.22;
 const VEHICLE_BASE_ARMOR = 140;
 const VEHICLE_MAX_FUEL = 100;
 const VEHICLE_TOP_SPEED = 18.5;
@@ -129,7 +138,6 @@ const VEHICLE_WHEEL_HALF_L = 1.65;
 const HUB_BARRACKS_RADIUS = 3.8;
 const HUB_LOCKER_RADIUS = 3.4;
 const HUB_AMMO_RADIUS = 3.2;
-const HUB_MAVERICK_RADIUS = 4.2;
 const FORTIFICATION_BUILD_RADIUS = 3.6;
 const BARBED_WIRE_RADIUS = 3.6;
 const BARBED_WIRE_DPS = 12;
@@ -478,6 +486,7 @@ export class ToxicCommandoSimulation {
   radio: RadioBannerState | null = null;
   godMode = false;
   visualTimeSec = 0;
+  cameraShake = 0;
 
   private readonly baseSeed: number;
   private rngState: number;
@@ -599,6 +608,10 @@ export class ToxicCommandoSimulation {
     this.applyClassAttributes();
     this.player.skillCooldownSec = 0;
     this.player.skillActiveSec = 0;
+    this.player.weaponSwapTimerSec = 0;
+    this.player.weaponSwapDurationSec = 0;
+    this.player.weaponSwapFrom = this.player.activeWeapon;
+    this.player.grenadeThrowTimerSec = 0;
     this.drone.active = false;
     this.drone.remainingSec = 0;
     this.barricade.active = false;
@@ -1057,6 +1070,10 @@ export class ToxicCommandoSimulation {
       }
       this.player.inVehicle = true;
       this.cancelReload();
+      this.player.weaponSwapTimerSec = 0;
+      this.player.weaponSwapDurationSec = 0;
+      this.player.weaponSwapFrom = this.player.activeWeapon;
+      this.player.grenadeThrowTimerSec = 0;
       this.player.adsBlend = 0;
       this.player.x = this.vehicle.x;
       this.player.z = this.vehicle.z;
@@ -1114,6 +1131,7 @@ export class ToxicCommandoSimulation {
     const { x, z } = this.world.blastGateCenter;
     const gateY = sampleTerrainHeight(x, z) + 1.8;
     this.pushExplosionVfx(x, gateY, z, 7.5, "#FF7A14");
+    this.applyExplosionCameraShake(x, z, "gate");
     this.emit({ type: "explosion", x, y: gateY, z, kind: "gate" });
     this.setRadio(
       "LEON DORSEY",
@@ -1217,6 +1235,9 @@ export class ToxicCommandoSimulation {
 
   setActiveWeapon(weaponId: WeaponId): void {
     this.player.activeWeapon = weaponId;
+    this.player.weaponSwapFrom = weaponId;
+    this.player.weaponSwapTimerSec = 0;
+    this.player.weaponSwapDurationSec = 0;
     this.cancelReload();
   }
 
@@ -1267,8 +1288,13 @@ export class ToxicCommandoSimulation {
 
   resetVisualPhase(): void {
     this.visualTimeSec = 0;
+    this.cameraShake = 0;
     this.player.walkPhase = 0;
     this.player.recoilKick = 0;
+    this.player.weaponSwapTimerSec = 0;
+    this.player.weaponSwapDurationSec = 0;
+    this.player.weaponSwapFrom = this.player.activeWeapon;
+    this.player.grenadeThrowTimerSec = 0;
     this.player.damageFlashSec = 0;
     this.player.hitMarkerSec = 0;
     this.player.screenBloodSec = 0;
@@ -1319,6 +1345,7 @@ export class ToxicCommandoSimulation {
     this.extractionInside = false;
     this.radio = null;
     this.visualTimeSec = 0;
+    this.cameraShake = 0;
     this.winchTickAccumSec = 0;
     this.bossWaveTimerSec = 5.5;
     this.extractionWaveTimerSec = 3.5;
@@ -1348,6 +1375,9 @@ export class ToxicCommandoSimulation {
       inMud: false,
       inVehicle: false,
       activeWeapon: "assault-rifle",
+      weaponSwapTimerSec: 0,
+      weaponSwapDurationSec: 0,
+      weaponSwapFrom: "assault-rifle",
       ammo: createInitialAmmo(),
       reloadingSec: 0,
       reloadDurationSec: 0,
@@ -1362,6 +1392,7 @@ export class ToxicCommandoSimulation {
       grenades: 3,
       maxGrenades: MAX_GRENADES,
       grenadeCooldownSec: 0,
+      grenadeThrowTimerSec: 0,
       skillCooldownSec: 0,
       skillActiveSec: 0,
       adsBlend: 0,
@@ -1540,6 +1571,7 @@ export class ToxicCommandoSimulation {
     includeBarrels: boolean,
     includeNests: boolean,
     hubContained = false,
+    entityFootY?: number,
   ): CircleCollisionResult {
     const out = resolveCircleWorldCollisions(
       this.world,
@@ -1549,6 +1581,7 @@ export class ToxicCommandoSimulation {
       radius,
       this.collisionScratch,
       hubContained,
+      entityFootY,
     );
     let cx = out.x;
     let cz = out.z;
@@ -1626,6 +1659,7 @@ export class ToxicCommandoSimulation {
         radius,
         this.collisionScratch,
         hubContained,
+        entityFootY,
       );
       clamped.collided = true;
       return clamped;
@@ -1655,10 +1689,19 @@ export class ToxicCommandoSimulation {
   }
 
   private tickTimersAndVfx(dt: number): void {
+    this.cameraShake = Math.max(0, this.cameraShake - dt * 1.15);
     this.player.fireCooldownSec = Math.max(0, this.player.fireCooldownSec - dt);
+    if (this.player.weaponSwapTimerSec > 0) {
+      this.player.weaponSwapTimerSec = Math.max(0, this.player.weaponSwapTimerSec - dt);
+      if (this.player.weaponSwapTimerSec === 0) {
+        this.player.weaponSwapDurationSec = 0;
+        this.player.weaponSwapFrom = this.player.activeWeapon;
+      }
+    }
     this.player.meleeSwingSec = Math.max(0, this.player.meleeSwingSec - dt);
     this.player.meleeCooldownSec = Math.max(0, this.player.meleeCooldownSec - dt);
     this.player.grenadeCooldownSec = Math.max(0, this.player.grenadeCooldownSec - dt);
+    this.player.grenadeThrowTimerSec = Math.max(0, this.player.grenadeThrowTimerSec - dt);
     this.player.skillCooldownSec = Math.max(0, this.player.skillCooldownSec - dt);
     this.player.skillActiveSec = Math.max(0, this.player.skillActiveSec - dt);
     this.player.recoilKick = Math.max(0, this.player.recoilKick - dt * 5.2);
@@ -1816,7 +1859,7 @@ export class ToxicCommandoSimulation {
     this.emit({ type: "range-target-hit", headshot, streak: this.rangeStreak });
   }
 
-  private findActiveHubStation(): "barracks" | "locker" | "ammo" | "maverick" | null {
+  private findActiveHubStation(): "barracks" | "locker" | "ammo" | null {
     if (this.mode !== "hub" || this.hubModal !== "none") {
       return null;
     }
@@ -1838,15 +1881,10 @@ export class ToxicCommandoSimulation {
     if (dx * dx + dz * dz <= HUB_AMMO_RADIUS * HUB_AMMO_RADIUS) {
       return "ammo";
     }
-    dx = px - this.vehicle.x;
-    dz = pz - this.vehicle.z;
-    if (dx * dx + dz * dz <= HUB_MAVERICK_RADIUS * HUB_MAVERICK_RADIUS) {
-      return "maverick";
-    }
     return null;
   }
 
-  private interactHubStation(station: "barracks" | "locker" | "ammo" | "maverick"): void {
+  private interactHubStation(station: "barracks" | "locker" | "ammo"): void {
     if (station === "barracks") {
       this.hubModal = "barracks";
       this.barracksFocusSection = "operation";
@@ -1858,26 +1896,38 @@ export class ToxicCommandoSimulation {
       this.emit({ type: "hub-interact", station: "locker" });
       return;
     }
-    if (station === "ammo") {
-      this.cancelReload();
-      for (const weaponId of WEAPON_ORDER) {
-        const spec = WEAPON_SPECS[weaponId];
-        const ammo = this.player.ammo[weaponId];
-        ammo.mag = spec.magSize;
-        ammo.reserve = spec.maxReserve;
-      }
-      this.player.grenades = this.player.maxGrenades;
-      this.player.skillCooldownSec = 0;
-      this.emit({ type: "hub-interact", station: "ammo" });
-      this.setRadio("ARMORY", "All weapons, grenades, and tactical skill recharged!", 3.2);
+    this.cancelReload();
+    for (const weaponId of WEAPON_ORDER) {
+      const spec = WEAPON_SPECS[weaponId];
+      const ammo = this.player.ammo[weaponId];
+      ammo.mag = spec.magSize;
+      ammo.reserve = spec.maxReserve;
+    }
+    this.player.grenades = this.player.maxGrenades;
+    this.player.skillCooldownSec = 0;
+    this.emit({ type: "hub-interact", station: "ammo" });
+    this.setRadio("ARMORY", "All weapons, grenades, and tactical skill recharged!", 3.2);
+  }
+
+  private switchWeapon(nextWeapon: WeaponId): void {
+    const prevWeapon = this.player.activeWeapon;
+    if (nextWeapon === prevWeapon) {
       return;
     }
-    this.vehicle.revTimerSec = 1.4;
-    this.emit({ type: "hub-interact", station: "maverick" });
-    this.setRadio(
-      "MAVERICK",
-      "V8 tuned and ready! Head to the Barracks Terminal to roll out.",
-      3.4,
+    const duration =
+      nextWeapon === "flamethrower" ? FLAMETHROWER_SWAP_DURATION_SEC : WEAPON_SWAP_DURATION_SEC;
+    this.player.weaponSwapFrom = prevWeapon;
+    this.player.activeWeapon = nextWeapon;
+    this.player.weaponSwapDurationSec = duration;
+    this.player.weaponSwapTimerSec = duration;
+    this.cancelReload();
+    this.player.fireCooldownSec = Math.min(this.player.fireCooldownSec, 0.12);
+  }
+
+  private isWeaponSwapBlockingFire(): boolean {
+    return (
+      this.player.weaponSwapTimerSec >
+      this.player.weaponSwapDurationSec * WEAPON_SWAP_FIRE_BLOCK_RATIO
     );
   }
 
@@ -1893,15 +1943,11 @@ export class ToxicCommandoSimulation {
 
     // Weapon switching
     if (input.selectWeapon && input.selectWeapon !== this.player.activeWeapon) {
-      this.player.activeWeapon = input.selectWeapon;
-      this.cancelReload();
-      this.player.fireCooldownSec = Math.min(this.player.fireCooldownSec, 0.12);
+      this.switchWeapon(input.selectWeapon);
     } else if (input.cycleWeaponPressed) {
       const currentIdx = WEAPON_ORDER.indexOf(this.player.activeWeapon);
       const nextWeapon = WEAPON_ORDER[(currentIdx + 1) % WEAPON_ORDER.length] ?? "assault-rifle";
-      this.player.activeWeapon = nextWeapon;
-      this.cancelReload();
-      this.player.fireCooldownSec = Math.min(this.player.fireCooldownSec, 0.12);
+      this.switchWeapon(nextWeapon);
     }
 
     // Interact / Hub Stations / Fortifications / Repair / Ammo Box / Enter Maverick / Crate / Reload
@@ -1949,8 +1995,14 @@ export class ToxicCommandoSimulation {
     }
 
     // ADS & Sprint
+    const swapBlockingFire = this.isWeaponSwapBlockingFire();
     const targetAds =
-      input.adsHeld && this.player.reloadingSec <= 0 && this.player.meleeSwingSec <= 0 ? 1 : 0;
+      input.adsHeld &&
+      this.player.reloadingSec <= 0 &&
+      this.player.meleeSwingSec <= 0 &&
+      !swapBlockingFire
+        ? 1
+        : 0;
     this.player.adsBlend += (targetAds - this.player.adsBlend) * Math.min(1, dt * 10);
     if (Math.abs(targetAds - this.player.adsBlend) < 0.01) {
       this.player.adsBlend = targetAds;
@@ -1968,8 +2020,12 @@ export class ToxicCommandoSimulation {
       moveMag > 0.1 &&
       forwardInput > 0.1;
 
-    // Movement & mud bogging
-    const mud = sampleMudFactor(this.world, this.player.x, this.player.z);
+    // Movement & mud bogging (standing elevated on docks/boulders keeps boots out of the sludge)
+    const preMoveTerrainY = sampleTerrainHeight(this.player.x, this.player.z);
+    const elevatedAboveTerrain = this.player.y > preMoveTerrainY + 0.2;
+    const mud = elevatedAboveTerrain
+      ? 0
+      : sampleMudFactor(this.world, this.player.x, this.player.z);
     this.player.inMud = mud > 0.15;
     if (this.player.inMud) {
       this.player.sludgeContamination = Math.min(100, this.player.sludgeContamination + dt * 8);
@@ -2001,11 +2057,20 @@ export class ToxicCommandoSimulation {
       true,
       true,
       this.mode === "hub",
+      this.player.y,
     );
     this.player.x = resolved.x;
     this.player.z = resolved.z;
 
-    const groundY = sampleTerrainHeight(this.player.x, this.player.z);
+    const terrainY = sampleTerrainHeight(this.player.x, this.player.z);
+    const groundY = sampleSupportHeight(
+      this.world,
+      this.blastGateOpen,
+      this.player.x,
+      this.player.z,
+      this.player.y,
+      PLAYER_RADIUS,
+    );
     const wasAirborne = this.player.vy !== 0;
     const onGround = !wasAirborne && this.player.y <= groundY + 0.05;
 
@@ -2013,16 +2078,21 @@ export class ToxicCommandoSimulation {
       this.player.walkPhase += dt * (this.player.sprinting ? 12.5 : 8.5) * moveLen;
     }
 
-    // Jump & 3D terrain vertical physics
+    // Jump & 3D terrain / walkable-surface vertical physics
     if (input.jumpPressed && onGround) {
       this.player.vy = JUMP_IMPULSE;
     }
     if (this.player.vy !== 0 || this.player.y > groundY + 0.35) {
       this.player.y += this.player.vy * dt;
       this.player.vy -= GRAVITY * dt;
-      if (this.player.y <= groundY) {
+      if (this.player.vy <= 0 && this.player.y <= groundY) {
         this.player.y = groundY;
         this.player.vy = 0;
+      } else if (this.player.y < terrainY) {
+        this.player.y = terrainY;
+        if (this.player.vy < 0) {
+          this.player.vy = 0;
+        }
       }
     } else {
       this.player.y = groundY;
@@ -2051,7 +2121,8 @@ export class ToxicCommandoSimulation {
       this.player.shotgunReloadPhase !== "none" &&
       this.player.ammo["holo-shotgun"].mag > 0 &&
       this.player.fireCooldownSec <= 0 &&
-      this.player.meleeSwingSec <= 0
+      this.player.meleeSwingSec <= 0 &&
+      !swapBlockingFire
     ) {
       this.cancelReload();
     }
@@ -2061,7 +2132,8 @@ export class ToxicCommandoSimulation {
       input.fireHeld &&
       this.player.fireCooldownSec <= 0 &&
       this.player.reloadingSec <= 0 &&
-      this.player.meleeSwingSec <= 0
+      this.player.meleeSwingSec <= 0 &&
+      !swapBlockingFire
     ) {
       this.fireActiveWeapon();
     }
@@ -2455,16 +2527,7 @@ export class ToxicCommandoSimulation {
     const classSpec = CLASS_SPECS[this.classId];
 
     if (weapon === "flamethrower") {
-      this.fireFlamethrowerCone(
-        ox,
-        oy,
-        oz,
-        muzzle.x,
-        muzzle.y,
-        muzzle.z,
-        spec.damage * classSpec.damageMult,
-        spec.range,
-      );
+      this.fireFlamethrowerCone(ox, oy, oz, spec.damage * classSpec.damageMult, spec.range);
     } else {
       const spread = this.player.adsBlend > 0.5 ? spec.adsSpreadRad : spec.spreadRad;
       for (let p = 0; p < spec.pellets; p += 1) {
@@ -2523,10 +2586,10 @@ export class ToxicCommandoSimulation {
       if ((this.blastGateOpen || ignoreBlastGate) && box.kind === "blast-gate") {
         continue;
       }
-      const boxBaseY = sampleTerrainHeight(
-        clamp(ox, box.minX, box.maxX),
-        clamp(oz, box.minZ, box.maxZ),
-      );
+      const boxTopY =
+        box.topY ??
+        sampleTerrainHeight(clamp(ox, box.minX, box.maxX), clamp(oz, box.minZ, box.maxZ)) +
+          box.height;
       const hitDist = rayVsAabbDist(
         ox,
         oy,
@@ -2537,7 +2600,7 @@ export class ToxicCommandoSimulation {
         box.minX,
         box.maxX,
         -2.5,
-        boxBaseY + box.height,
+        boxTopY,
         box.minZ,
         box.maxZ,
         dist,
@@ -2589,35 +2652,9 @@ export class ToxicCommandoSimulation {
     ox: number,
     oy: number,
     oz: number,
-    muzzleX: number,
-    muzzleY: number,
-    muzzleZ: number,
     damage: number,
     range: number,
   ): void {
-    const fx = Math.sin(this.player.yaw) * Math.cos(this.player.pitch);
-    const fy = -Math.sin(this.player.pitch);
-    const fz = Math.cos(this.player.yaw) * Math.cos(this.player.pitch);
-
-    let flameDist = range * 0.85;
-    const terrainHit = raycastTerrain(ox, oy, oz, fx, fy, fz, flameDist);
-    if (terrainHit !== null && terrainHit < flameDist) {
-      flameDist = terrainHit;
-    }
-
-    const endX = ox + fx * flameDist;
-    const endZ = oz + fz * flameDist;
-    this.pushTracerVfx(
-      muzzleX,
-      muzzleY,
-      muzzleZ,
-      endX,
-      Math.max(sampleTerrainHeight(endX, endZ) + 0.12, oy + fy * flameDist),
-      endZ,
-      "#FF6A1A",
-      0.11,
-    );
-
     // Prevent roasting ground targets while aiming straight up into the sky
     if (this.player.pitch < -0.78) {
       return;
@@ -2761,10 +2798,10 @@ export class ToxicCommandoSimulation {
       if (this.blastGateOpen && box.kind === "blast-gate") {
         continue;
       }
-      const boxBaseY = sampleTerrainHeight(
-        clamp(ox, box.minX, box.maxX),
-        clamp(oz, box.minZ, box.maxZ),
-      );
+      const boxTopY =
+        box.topY ??
+        sampleTerrainHeight(clamp(ox, box.minX, box.maxX), clamp(oz, box.minZ, box.maxZ)) +
+          box.height;
       const dist = rayVsAabbDist(
         ox,
         oy,
@@ -2775,7 +2812,7 @@ export class ToxicCommandoSimulation {
         box.minX,
         box.maxX,
         -2.5,
-        boxBaseY + box.height,
+        boxTopY,
         box.minZ,
         box.maxZ,
         bestDist,
@@ -3017,6 +3054,7 @@ export class ToxicCommandoSimulation {
   private throwGrenade(): void {
     this.player.grenades -= 1;
     this.player.grenadeCooldownSec = GRENADE_COOLDOWN_SEC;
+    this.player.grenadeThrowTimerSec = GRENADE_THROW_ANIM_SEC;
 
     const fx = Math.sin(this.player.yaw) * Math.cos(this.player.pitch);
     const fy = -Math.sin(this.player.pitch);
@@ -3434,10 +3472,10 @@ export class ToxicCommandoSimulation {
       if (this.blastGateOpen && box.kind === "blast-gate") {
         continue;
       }
-      const boxBaseY = sampleTerrainHeight(
-        clamp(cam.x, box.minX, box.maxX),
-        clamp(cam.z, box.minZ, box.maxZ),
-      );
+      const boxTopY =
+        box.topY ??
+        sampleTerrainHeight(clamp(cam.x, box.minX, box.maxX), clamp(cam.z, box.minZ, box.maxZ)) +
+          box.height;
       const dist = rayVsAabbDist(
         cam.x,
         cam.y,
@@ -3448,7 +3486,7 @@ export class ToxicCommandoSimulation {
         box.minX,
         box.maxX,
         -2.5,
-        boxBaseY + box.height,
+        boxTopY,
         box.minZ,
         box.maxZ,
         bestDist,
@@ -4067,7 +4105,7 @@ export class ToxicCommandoSimulation {
             if (ddx * ddx + ddz * ddz >= 0.25 * 0.25) {
               continue;
             }
-            const boxTopY = sampleTerrainHeight(closestX, closestZ) + box.height;
+            const boxTopY = box.topY ?? sampleTerrainHeight(closestX, closestZ) + box.height;
             if (p.y <= boxTopY + 0.25) {
               impacted = true;
               break;
@@ -4130,11 +4168,12 @@ export class ToxicCommandoSimulation {
           p.x,
           Math.max(groundY + 0.5, p.y),
           p.z,
-          7.5,
-          175,
+          8.5,
+          240,
           "grenade",
           "#FF8C24",
           false,
+          22,
         );
       } else if (p.kind === "fireball") {
         this.triggerAreaExplosion(
@@ -4146,6 +4185,7 @@ export class ToxicCommandoSimulation {
           "fireball",
           "#FF4A1C",
           true,
+          18,
         );
       } else {
         // Acid spit impact + lingering bubbling acid puddle
@@ -4171,7 +4211,24 @@ export class ToxicCommandoSimulation {
       barrel.respawnTimerSec = barrel.hubRespawnSec;
     }
     const barrelY = sampleTerrainHeight(barrel.x, barrel.z) + 1.0;
-    this.triggerAreaExplosion(barrel.x, barrelY, barrel.z, 8.2, 165, "barrel", "#FF5A1F", true);
+    this.triggerAreaExplosion(barrel.x, barrelY, barrel.z, 9.5, 260, "barrel", "#FF5A1F", true, 24);
+  }
+
+  private applyExplosionCameraShake(
+    x: number,
+    z: number,
+    kind: "barrel" | "grenade" | "fireball" | "nuker" | "nest" | "gate",
+  ): void {
+    const dist = Math.hypot(this.player.x - x, this.player.z - z);
+    if (dist >= EXPLOSION_SHAKE_RANGE) {
+      return;
+    }
+    const falloff = 1 - dist / EXPLOSION_SHAKE_RANGE;
+    const base =
+      kind === "barrel" || kind === "grenade" || kind === "gate" || kind === "nest"
+        ? EXPLOSION_SHAKE_HEAVY
+        : EXPLOSION_SHAKE_MEDIUM;
+    this.cameraShake = Math.max(this.cameraShake, base * falloff);
   }
 
   private triggerAreaExplosion(
@@ -4183,11 +4240,13 @@ export class ToxicCommandoSimulation {
     kind: "barrel" | "grenade" | "fireball" | "nuker" | "nest" | "gate",
     colorHex: string,
     ignite: boolean,
+    knockback = 16,
   ): void {
     this.pushExplosionVfx(x, y, z, radius, colorHex);
+    this.applyExplosionCameraShake(x, z, kind);
     this.emit({ type: "explosion", x, y, z, kind });
 
-    // Damage enemies
+    // Damage enemies with forceful radial launch & generous explosive gore bursts
     for (const enemy of this.enemies) {
       if (!enemy.alive) continue;
       const dx = enemy.x - x;
@@ -4200,7 +4259,31 @@ export class ToxicCommandoSimulation {
         if (ignite) {
           enemy.burnSec = Math.max(enemy.burnSec, 5.0);
         }
-        this.damageEnemy(enemy, damage * falloff, false, false, false, nx, nz, 14);
+        const blastKnockback = knockback * (0.75 + 0.5 * falloff);
+        const stillAlive = this.damageEnemy(
+          enemy,
+          damage * falloff,
+          false,
+          false,
+          false,
+          nx,
+          nz,
+          blastKnockback,
+        );
+        if (!stillAlive && (kind === "barrel" || kind === "grenade")) {
+          const bloodKind = getEnemyBloodKind(enemy.kind);
+          this.pushBloodBurstVfx(
+            enemy.x,
+            sampleTerrainHeight(enemy.x, enemy.z) + 1.15,
+            enemy.z,
+            nx,
+            0.72,
+            nz,
+            1.75,
+            bloodKind,
+          );
+          this.pushBloodDecalVfx(enemy.x + nx * 0.85, enemy.z + nz * 0.85, 1.45, bloodKind);
+        }
       }
     }
 
@@ -4843,18 +4926,19 @@ export class ToxicCommandoSimulation {
 
       enemy.attackCooldownSec = Math.max(0, enemy.attackCooldownSec - dt);
 
-      // Spitter ranged acid attack
+      // Spitter ranged acid attack (compensates arc when player is perched on rocks/docks)
       if (enemy.kind === "spitter") {
         if (dist <= spec.attackRange && enemy.attackCooldownSec <= 0) {
           enemy.attackCooldownSec = spec.attackCooldownSec;
           const invDist = 1 / Math.max(0.01, dist);
+          const elevComp = clamp((this.player.y - enemy.y) * 0.85, -1.5, 3.5);
           this.spawnProjectile({
             kind: "acid-spit",
             x: enemy.x + dx * invDist * 0.7,
             y: enemy.y + 1.45,
             z: enemy.z + dz * invDist * 0.7,
             vx: dx * invDist * 19,
-            vy: 1.8,
+            vy: 1.8 + elevComp,
             vz: dz * invDist * 19,
             ttlSec: 1.8,
             fromPlayer: false,
@@ -4894,7 +4978,12 @@ export class ToxicCommandoSimulation {
 
       // Close-range melee / Nuker self-detonation
       const reach = spec.attackRange + (this.player.inVehicle ? 1.5 : 0);
-      if (dist <= reach && enemy.attackCooldownSec <= 0) {
+      const maxVerticalReach = enemy.kind === "slob-boss" ? 3.2 : 1.75;
+      if (
+        dist <= reach &&
+        Math.abs(this.player.y - enemy.y) <= maxVerticalReach &&
+        enemy.attackCooldownSec <= 0
+      ) {
         if (enemy.kind === "nuker") {
           enemy.alive = false;
           enemy.hp = 0;
@@ -5285,8 +5374,8 @@ export class ToxicCommandoSimulation {
       z,
       radius,
       colorHex,
-      ttlSec: 0.42,
-      maxTtlSec: 0.42,
+      ttlSec: EXPLOSION_VFX_DURATION_SEC,
+      maxTtlSec: EXPLOSION_VFX_DURATION_SEC,
     });
   }
 
@@ -5449,9 +5538,6 @@ export class ToxicCommandoSimulation {
       }
       if (station === "ammo") {
         return this.setPromptScratch("hub-ammo", "Refill Range Ammo & Grenades");
-      }
-      if (station === "maverick") {
-        return this.setPromptScratch("hub-maverick", "Inspect / Rev Maverick 4x4");
       }
       return null;
     }

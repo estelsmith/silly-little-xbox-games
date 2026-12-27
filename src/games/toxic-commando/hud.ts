@@ -32,6 +32,9 @@ import type {
 const LOGICAL_W = 1280;
 const LOGICAL_H = 720;
 const SVG_NS = "http://www.w3.org/2000/svg";
+const COMPASS_HALF_TRAVEL_PX = 152;
+const GAUGE_RADIUS = 14.5;
+const GAUGE_CIRCUMFERENCE = Number((2 * Math.PI * GAUGE_RADIUS).toFixed(2));
 
 type TextOrKeyPart = string | { readonly key: string };
 type BarracksFocusSection = ToxicHudSnapshot["barracksFocusSection"];
@@ -45,7 +48,7 @@ interface PauseControlRow {
 
 interface PauseTipSpec {
   readonly title: string;
-  readonly colorHex: string;
+  readonly accentHex: string;
   readonly xboxTokens: readonly InlineHintToken[];
   readonly keyboardParts: readonly TextOrKeyPart[];
 }
@@ -117,7 +120,7 @@ const VEHICLE_CONTROL_ROWS: readonly PauseControlRow[] = [
 const PAUSE_TIPS: readonly PauseTipSpec[] = [
   {
     title: "OUTPOST HUB & BARRACKS OPS",
-    colorHex: "#5CFF3B",
+    accentHex: "#E8C938",
     xboxTokens: [
       "Test weapons on the Firing Range, swap classes at the Armory Locker, and tap ",
       { glyph: "X" },
@@ -131,35 +134,35 @@ const PAUSE_TIPS: readonly PauseTipSpec[] = [
   },
   {
     title: "HELIPAD FORTIFICATIONS • SPARE PARTS",
-    colorHex: "#3DE8FF",
+    accentHex: "#3B82F6",
     xboxTokens: [
       "Earn Spare Parts from Sludge Nests & Supply Crates. Tap ",
       { glyph: "X" },
-      " on Helipad choke pads to deploy Barbed Wire, Shock Coils & Auto-Turrets!",
+      " on Helipad choke pads to deploy Barbed Wire, Shock Coils & Auto-Turrets.",
     ],
     keyboardParts: [
       "Earn Spare Parts from Sludge Nests & Supply Crates. Tap ",
       { key: "R / X" },
-      " on Helipad choke pads to deploy Barbed Wire, Shock Coils & Auto-Turrets!",
+      " on Helipad choke pads to deploy Barbed Wire, Shock Coils & Auto-Turrets.",
     ],
   },
   {
     title: "SLOB PUSTULES & TELEGRAPHS",
-    colorHex: "#FF2E88",
+    accentHex: "#DC2626",
     xboxTokens: [
       "Aim down sights (",
       { glyph: "LT" },
-      ") at glowing crimson shoulder pustules for 2.5× crits. Evade immediately when Ground Slam or Bull Rush warnings flash!",
+      ") at glowing crimson shoulder pustules for 2.5× crits. Evade immediately when Ground Slam or Bull Rush warnings flash.",
     ],
     keyboardParts: [
       "Aim down sights (",
       { key: "RMB" },
-      ") at glowing crimson shoulder pustules for 2.5× crits. Evade immediately when Ground Slam or Bull Rush warnings flash!",
+      ") at glowing crimson shoulder pustules for 2.5× crits. Evade immediately when Ground Slam or Bull Rush warnings flash.",
     ],
   },
   {
     title: "STEEL WINCH, BAT & EMP RECOVERY",
-    colorHex: "#FF7A14",
+    accentHex: "#2CE66D",
     xboxTokens: [
       "Hold ",
       { glyph: "LT" },
@@ -167,7 +170,7 @@ const PAUSE_TIPS: readonly PauseTipSpec[] = [
       { glyph: "B" },
       " for Wonderboy bat knockback & ",
       { glyph: "RB" },
-      " for vehicle EMP!",
+      " for vehicle EMP.",
     ],
     keyboardParts: [
       "Hold ",
@@ -176,14 +179,14 @@ const PAUSE_TIPS: readonly PauseTipSpec[] = [
       { key: "B" },
       " for Wonderboy bat knockback & ",
       { key: "F" },
-      " for vehicle EMP!",
+      " for vehicle EMP.",
     ],
   },
 ];
 
 const CLASS_ICON_PATHS: Readonly<Record<CommandoClassId, string>> = {
   strike:
-    "M14 3c1.8 4.2 6.5 6.8 6.5 12.2A6.5 6.5 0 0 1 14 21.8a6.5 6.5 0 0 1-6.5-6.6c0-2.5 1.3-4.9 3-6.7.2 2.1 1.4 3.4 2.7 3.8-.8-3.2-.4-6.3.8-9.3Z",
+    "M14 2.5 16.4 9l5.8-2.6-3.2 5.4L24.5 14l-6 1.8 2.8 5.2-5.4-3-1.9 6.5-1.9-6.5-5.4 3 2.8-5.2-6-1.8 5.5-2.2-3.2-5.4L11.6 9 14 2.5Z",
   operator:
     "M4 8h6l2 2h4l2-2h6v3h-5l-1 4 3 3-2 2-3-3h-4l-3 3-2-2 3-3-1-4H4V8Zm10 3a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z",
   medic: "M11 4h6v7h7v6h-7v7h-6v-7H4v-6h7V4Z",
@@ -191,8 +194,30 @@ const CLASS_ICON_PATHS: Readonly<Record<CommandoClassId, string>> = {
     "M14 3 23 7v6.5c0 5.4-3.8 9.9-9 11.5-5.2-1.6-9-6.1-9-11.5V7l9-4Zm0 5-4 6h3.5l-1 5 4.5-6.5h-3.4L14 8Z",
 };
 
+const WEAPON_SILHOUETTE_PATHS: Readonly<Record<WeaponId, string>> = {
+  "assault-rifle":
+    "M4 13h10l3-4h16v-2h5v2h10l2 2h14v2H50l-2 1h-8l1 6h-4l-1.5-5h-7l-2.5 5h-3.5l1.5-5h-8L7 19H4v-6Z",
+  "holo-shotgun": "M3 14h11l3-3h10v-2h6v2h31v2.5H45v2.5H31v-2h-7l-5 5.5h-4.5l3-4.5H3v-1Z",
+  flamethrower:
+    "M5 12h13l2-3h18l3 2h14l4-2 3 2-3 2.5-4-1.5H42v4H26v3h-4v-3h-6l-4 3H5v-7Zm23 2h10v-2H28v2Z",
+};
+
 const HUD_STYLES = `
 .tc-hud-root {
+  --tc-bg-obsidian: rgba(5, 5, 8, 0.92);
+  --tc-surface-dark: rgba(12, 13, 17, 0.88);
+  --tc-crimson-accent: #dc2626;
+  --tc-crimson-bar: #b91c1c;
+  --tc-crimson-fill: linear-gradient(90deg, rgba(118, 16, 22, 0.94) 0%, rgba(42, 7, 11, 0.82) 100%);
+  --tc-focus-white: #ffffff;
+  --tc-hairline: rgba(255, 255, 255, 0.16);
+  --tc-hairline-strong: rgba(255, 255, 255, 0.48);
+  --tc-hp-mint: #2ce66d;
+  --tc-obj-gold: #e8c938;
+  --tc-cobalt-tech: #3b82f6;
+  --tc-text-primary: #f5f7fa;
+  --tc-text-muted: #9ca3af;
+  --tc-hud-shadow: 0 1px 4px rgba(0, 0, 0, 0.96), 0 0 11px rgba(0, 0, 0, 0.72);
   position: fixed;
   left: 50%;
   top: 50%;
@@ -202,7 +227,7 @@ const HUD_STYLES = `
   pointer-events: none;
   z-index: 4;
   font-family: "Bahnschrift", "Segoe UI", "Trebuchet MS", system-ui, -apple-system, sans-serif;
-  color: #f1f5f9;
+  color: var(--tc-text-primary);
   user-select: none;
   box-sizing: border-box;
   overflow: hidden;
@@ -210,39 +235,40 @@ const HUD_STYLES = `
 .tc-hud-root * {
   box-sizing: border-box;
 }
-.tc-panel {
-  background: rgba(11, 16, 23, 0.92);
-  border: 1.5px solid rgba(92, 255, 59, 0.34);
-  border-radius: 10px;
-  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.58);
+.tc-condensed {
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", "Segoe UI", sans-serif;
 }
+
+/* ---- Flat Tactical PC Keycaps & Razor-White Focus ---- */
 .tc-keycap {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 24px;
-  padding: 2px 7px;
-  border-radius: 5px;
-  background: #17202c;
-  border: 1.5px solid #3de8ff;
-  color: #f8fafc;
-  font-family: inherit;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 2px;
+  background: rgba(10, 12, 14, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.62);
+  color: #f5f7fa;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
   font-size: 11px;
-  font-weight: 900;
+  font-weight: 800;
   letter-spacing: 0.45px;
-  line-height: 1.2;
-  box-shadow: 0 2px 0 rgba(0, 0, 0, 0.65);
+  line-height: 1;
+  text-shadow: none;
   white-space: nowrap;
 }
 .tc-keycap.inline {
-  padding: 1px 5px;
+  height: 18px;
+  min-width: 19px;
+  padding: 0 5px;
   font-size: 10.5px;
   margin: 0 2px;
 }
 .tc-focus-ring {
-  outline: 3px solid #5cff3b;
-  outline-offset: 2px;
-  box-shadow: 0 0 0 2px rgba(11, 16, 23, 0.96), 0 0 22px rgba(92, 255, 59, 0.58);
+  outline: 2px solid #ffffff;
+  outline-offset: -1px;
 }
 
 /* ---- Vignettes & Screen-Edge Blood Spatter ---- */
@@ -256,10 +282,10 @@ const HUD_STYLES = `
   z-index: 1;
 }
 .tc-vignette.damage {
-  background: radial-gradient(circle at center, rgba(255, 30, 38, 0) 48%, rgba(255, 30, 38, 0.72) 100%);
+  background: radial-gradient(circle at center, rgba(220, 38, 38, 0) 48%, rgba(185, 20, 28, 0.74) 100%);
 }
 .tc-vignette.sludge {
-  background: radial-gradient(circle at center, rgba(92, 255, 59, 0) 58%, rgba(50, 217, 78, 0.48) 100%);
+  background: radial-gradient(circle at center, rgba(44, 230, 109, 0) 58%, rgba(34, 180, 82, 0.46) 100%);
 }
 .tc-blood-spatter {
   position: absolute;
@@ -293,282 +319,99 @@ const HUD_STYLES = `
   display: block;
 }
 
-/* ---- Top-Left Score, Spare Parts & Radio ---- */
+/* ---- Top-Left: Box-Free Floating Tactical Objectives & Radio ---- */
 .tc-top-left {
   position: absolute;
-  top: 28px;
+  top: 22px;
   left: 28px;
-  width: 348px;
+  width: 400px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  contain: layout style;
-}
-.tc-score-strip {
-  padding: 8px 13px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  border-left: 4px solid #ff2e88;
-  contain: layout style paint;
-}
-.tc-score-strip.hidden {
-  display: none;
-}
-.tc-stat-mini {
-  display: flex;
-  flex-direction: column;
-  line-height: 1.05;
-}
-.tc-stat-mini-lbl {
-  font-size: 9.5px;
-  font-weight: 900;
-  letter-spacing: 1.2px;
-  text-transform: uppercase;
-  color: #94a3b8;
-}
-.tc-stat-mini-val {
-  font-size: 18px;
-  font-weight: 900;
-  font-variant-numeric: tabular-nums;
-  color: #ffffff;
-}
-.tc-stat-mini-val.score {
-  color: #5cff3b;
-}
-.tc-stat-mini-val.horde {
-  color: #ff7a14;
-}
-.tc-spare-parts-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 6px 12px;
-  border-radius: 8px;
-  background: rgba(14, 22, 30, 0.94);
-  border: 1.5px solid rgba(245, 158, 32, 0.55);
-  border-left: 4px solid #f59e20;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
-  contain: layout style paint;
-}
-.tc-spare-parts-badge.hidden {
-  display: none;
-}
-.tc-spare-parts-badge.empty {
-  border-color: rgba(148, 163, 184, 0.34);
-  border-left-color: #64748b;
-}
-.tc-spare-parts-main {
-  font-size: 12.5px;
-  font-weight: 900;
-  letter-spacing: 1.1px;
-  text-transform: uppercase;
-  color: #ffd24d;
-  font-variant-numeric: tabular-nums;
-}
-.tc-spare-parts-badge.empty .tc-spare-parts-main {
-  color: #94a3b8;
-}
-.tc-spare-parts-sub {
-  font-size: 10px;
-  font-weight: 900;
-  letter-spacing: 1px;
-  text-transform: uppercase;
-  color: #3de8ff;
-}
-.tc-radio-banner {
-  display: none;
-  padding: 9px 13px;
-  border-left: 4px solid #5cff3b;
-  border-color: rgba(92, 255, 59, 0.62);
-  background: rgba(10, 18, 16, 0.93);
-  contain: layout style paint;
-}
-.tc-radio-banner.visible {
-  display: block;
-}
-.tc-radio-head {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  margin-bottom: 3px;
-}
-.tc-radio-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #5cff3b;
-  box-shadow: 0 0 8px #5cff3b;
-}
-.tc-radio-speaker {
-  font-size: 11px;
-  font-weight: 900;
-  letter-spacing: 1.5px;
-  text-transform: uppercase;
-  color: #5cff3b;
-}
-.tc-radio-text {
-  font-size: 13px;
-  font-weight: 700;
-  line-height: 1.28;
-  color: #e2e8f0;
-}
-
-/* ---- Top-Center Outpost Hub Banner, Objective, Compass, Boss & Extraction ---- */
-.tc-top-center {
-  position: absolute;
-  top: 26px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 520px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
   gap: 8px;
   contain: layout style;
 }
 .tc-hub-banner {
   display: none;
-  width: 100%;
-  padding: 9px 16px;
   flex-direction: column;
-  gap: 4px;
-  background: rgba(10, 17, 22, 0.93);
-  border: 1.5px solid rgba(245, 158, 32, 0.56);
-  border-top: 3px solid #f59e20;
-  border-radius: 10px;
-  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.58);
+  gap: 5px;
+  padding: 2px 6px 6px 0;
+  background: linear-gradient(90deg, rgba(0, 0, 0, 0.42) 0%, rgba(0, 0, 0, 0) 100%);
   contain: layout style paint;
 }
 .tc-hub-banner.visible {
   display: flex;
 }
-.tc-hub-banner-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
 .tc-hub-title {
-  font-size: 15px;
-  font-weight: 900;
-  letter-spacing: 1.8px;
-  text-transform: uppercase;
-  color: #ffd24d;
-}
-.tc-hub-op-chip {
-  padding: 2px 9px;
-  border-radius: 999px;
-  background: rgba(18, 30, 42, 0.96);
-  border: 1px solid rgba(61, 232, 255, 0.6);
-  font-size: 10.5px;
-  font-weight: 900;
-  letter-spacing: 1px;
-  text-transform: uppercase;
-  color: #3de8ff;
-  white-space: nowrap;
-}
-.tc-hub-guidance {
-  font-size: 11.5px;
-  font-weight: 800;
-  letter-spacing: 0.9px;
-  text-transform: uppercase;
-  color: #e2e8f0;
-}
-.tc-range-badge {
-  display: none;
-  align-items: center;
-  gap: 10px;
-  padding: 5px 14px;
-  border-radius: 999px;
-  background: rgba(12, 22, 18, 0.94);
-  border: 1.5px solid #5cff3b;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
-}
-.tc-range-badge.visible {
-  display: inline-flex;
-}
-.tc-range-tag {
-  font-size: 10.5px;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 18px;
   font-weight: 900;
   letter-spacing: 1.4px;
   text-transform: uppercase;
-  color: #f59e20;
+  color: #f5f7fa;
+  text-shadow: var(--tc-hud-shadow);
+  line-height: 1.05;
 }
-.tc-range-stats {
-  font-size: 12.5px;
-  font-weight: 900;
-  letter-spacing: 0.9px;
-  text-transform: uppercase;
-  color: #5cff3b;
-  font-variant-numeric: tabular-nums;
+.tc-obj-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  color: #f5f7fa;
+  text-shadow: var(--tc-hud-shadow);
+  line-height: 1.25;
+}
+.tc-obj-line.secondary {
+  font-size: 12px;
+  color: rgba(245, 247, 250, 0.8);
+}
+.tc-diamond-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.92));
 }
 .tc-objective-card {
-  width: 100%;
-  padding: 9px 16px;
-  border-top: 3px solid #3de8ff;
-  border-color: rgba(61, 232, 255, 0.48);
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
+  padding: 2px 8px 6px 0;
+  background: linear-gradient(90deg, rgba(0, 0, 0, 0.44) 0%, rgba(0, 0, 0, 0) 100%);
   contain: layout style paint;
 }
 .tc-objective-card.hidden {
   display: none;
 }
-.tc-obj-top-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
 .tc-stage-tag {
-  font-size: 10.5px;
-  font-weight: 900;
-  letter-spacing: 1.5px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 1.6px;
   text-transform: uppercase;
-  color: #3de8ff;
-}
-.tc-compass-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 9px;
-  border-radius: 999px;
-  background: rgba(20, 32, 46, 0.95);
-  border: 1px solid rgba(61, 232, 255, 0.55);
-  font-size: 11.5px;
-  font-weight: 900;
-  color: #e0f2fe;
-  font-variant-numeric: tabular-nums;
-}
-.tc-compass-arrow {
-  display: inline-block;
-  font-size: 13px;
-  line-height: 1;
-  color: #5cff3b;
-  will-change: transform;
-  contain: layout style;
+  color: rgba(245, 247, 250, 0.72);
+  text-shadow: var(--tc-hud-shadow);
 }
 .tc-obj-title {
-  font-size: 18px;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 19px;
   font-weight: 900;
-  letter-spacing: 0.7px;
+  letter-spacing: 1.2px;
   text-transform: uppercase;
   color: #ffffff;
-  line-height: 1.1;
+  text-shadow: var(--tc-hud-shadow);
+  line-height: 1.08;
 }
 .tc-obj-detail {
   font-size: 12.5px;
   font-weight: 700;
-  color: #cbd5e1;
+  color: #f5f7fa;
+  text-shadow: var(--tc-hud-shadow);
 }
 .tc-gate-progress {
   display: none;
-  width: 100%;
-  margin-top: 4px;
+  width: 280px;
+  margin-top: 2px;
 }
 .tc-gate-progress.visible {
   display: block;
@@ -578,16 +421,17 @@ const HUD_STYLES = `
   justify-content: space-between;
   font-size: 10.5px;
   font-weight: 900;
-  letter-spacing: 1px;
-  color: #ff7a14;
+  letter-spacing: 1.1px;
+  color: #e8c938;
+  text-shadow: var(--tc-hud-shadow);
   margin-bottom: 3px;
 }
 .tc-bar-track {
   width: 100%;
-  height: 9px;
-  border-radius: 999px;
-  background: rgba(20, 27, 38, 0.96);
-  border: 1px solid rgba(148, 163, 184, 0.34);
+  height: 6px;
+  border-radius: 0;
+  background: rgba(10, 12, 15, 0.8);
+  border: 1px solid rgba(255, 255, 255, 0.24);
   overflow: hidden;
 }
 .tc-bar-fill {
@@ -599,16 +443,189 @@ const HUD_STYLES = `
   contain: layout style;
 }
 .tc-bar-fill.gate {
-  background: linear-gradient(90deg, #ff7a14, #ffd24d);
+  background: linear-gradient(90deg, #ca8a04, #e8c938);
 }
+.tc-radio-banner {
+  display: none;
+  padding: 6px 10px;
+  border-left: 2px solid #dc2626;
+  background: linear-gradient(90deg, rgba(6, 7, 10, 0.82) 0%, rgba(6, 7, 10, 0.22) 100%);
+  contain: layout style paint;
+}
+.tc-radio-banner.visible {
+  display: block;
+}
+.tc-radio-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+.tc-radio-dot {
+  width: 6px;
+  height: 6px;
+  background: #dc2626;
+}
+.tc-radio-speaker {
+  font-size: 10.5px;
+  font-weight: 900;
+  letter-spacing: 1.5px;
+  text-transform: uppercase;
+  color: #e8c938;
+  text-shadow: var(--tc-hud-shadow);
+}
+.tc-radio-text {
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.28;
+  color: #f5f7fa;
+  text-shadow: var(--tc-hud-shadow);
+}
+
+/* ---- Top-Center: Razor-Thin Hairline Compass, Compact Boss Bar & Extraction ---- */
+.tc-top-center {
+  position: absolute;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 440px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  contain: layout style;
+}
+.tc-compass-strip {
+  position: relative;
+  width: 380px;
+  height: 36px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  contain: layout style paint;
+}
+.tc-compass-pin-row {
+  position: relative;
+  width: 100%;
+  height: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.tc-compass-pin {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  margin-left: -46px;
+  width: 92px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  will-change: transform;
+  contain: layout style;
+}
+.tc-compass-chev {
+  font-size: 11px;
+  font-weight: 900;
+  color: #e8c938;
+  text-shadow: var(--tc-hud-shadow);
+  opacity: 0;
+  line-height: 1;
+}
+.tc-compass-chev.visible {
+  opacity: 1;
+}
+.tc-compass-arrow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  will-change: transform;
+  contain: layout style;
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.94));
+}
+.tc-compass-dist {
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.5px;
+  color: #f5f7fa;
+  text-shadow: var(--tc-hud-shadow);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.tc-compass-rail {
+  position: relative;
+  width: 100%;
+  height: 1px;
+  margin-top: 2px;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.48) 18%,
+    rgba(255, 255, 255, 0.58) 50%,
+    rgba(255, 255, 255, 0.48) 82%,
+    rgba(255, 255, 255, 0) 100%
+  );
+}
+.tc-compass-center-notch {
+  position: absolute;
+  left: 50%;
+  top: -2px;
+  width: 1px;
+  height: 6px;
+  background: rgba(255, 255, 255, 0.85);
+}
+.tc-compass-ticks {
+  width: 310px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  margin-top: 2px;
+}
+.tc-compass-tick {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.6px;
+  color: rgba(245, 247, 250, 0.66);
+  text-shadow: var(--tc-hud-shadow);
+}
+.tc-compass-tick::before {
+  content: "";
+  display: block;
+  width: 1px;
+  height: 4px;
+  background: rgba(255, 255, 255, 0.42);
+}
+.tc-compass-tick.cardinal {
+  color: rgba(245, 247, 250, 0.9);
+}
+.tc-compass-tick.cardinal::before {
+  height: 6px;
+  background: rgba(255, 255, 255, 0.72);
+}
+
+/* ---- Sleek Compact Crimson Boss Bar & Telegraph ---- */
 .tc-boss-bar {
   display: none;
-  width: 100%;
-  padding: 9px 15px;
-  background: rgba(28, 8, 16, 0.94);
-  border: 2px solid #ff2e88;
-  border-radius: 10px;
-  box-shadow: 0 0 24px rgba(255, 30, 38, 0.42);
+  width: 440px;
+  padding: 5px 10px 4px;
+  background: linear-gradient(
+    90deg,
+    rgba(8, 6, 8, 0.25) 0%,
+    rgba(12, 6, 8, 0.86) 15%,
+    rgba(12, 6, 8, 0.86) 85%,
+    rgba(8, 6, 8, 0.25) 100%
+  );
+  border-top: 1px solid rgba(220, 38, 38, 0.55);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.14);
   contain: layout style paint;
 }
 .tc-boss-bar.visible {
@@ -619,45 +636,50 @@ const HUD_STYLES = `
   align-items: baseline;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 5px;
+  margin-bottom: 3px;
 }
 .tc-boss-name {
-  font-size: 15px;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 14px;
   font-weight: 900;
-  letter-spacing: 1.5px;
+  letter-spacing: 1.8px;
   text-transform: uppercase;
-  color: #ff2e88;
+  color: #f5f7fa;
+  text-shadow: var(--tc-hud-shadow);
 }
 .tc-boss-hp {
-  font-size: 13.5px;
-  font-weight: 900;
-  color: #ffe4e6;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 13px;
+  font-weight: 800;
+  color: #fca5a5;
   font-variant-numeric: tabular-nums;
+  text-shadow: var(--tc-hud-shadow);
 }
 .tc-boss-track {
-  height: 13px;
-  border-radius: 999px;
-  background: rgba(15, 10, 18, 0.96);
-  border: 1.5px solid rgba(255, 46, 136, 0.65);
+  height: 9px;
+  border-radius: 0;
+  background: rgba(14, 6, 8, 0.9);
+  border: 1px solid rgba(220, 38, 38, 0.65);
   overflow: hidden;
 }
 .tc-boss-fill {
   height: 100%;
   width: 100%;
-  background: linear-gradient(90deg, #ff1e26, #ff2e88);
+  background: linear-gradient(90deg, #991b1b 0%, #dc2626 78%, #ef4444 100%);
   transform-origin: left center;
   transform: scaleX(1);
   will-change: transform;
   contain: layout style;
 }
 .tc-boss-hint {
-  margin-top: 4px;
-  font-size: 11px;
+  margin-top: 3px;
+  font-size: 10px;
   font-weight: 800;
-  letter-spacing: 0.9px;
+  letter-spacing: 1.1px;
   text-transform: uppercase;
-  color: #fda4af;
+  color: rgba(252, 165, 165, 0.88);
   text-align: center;
+  text-shadow: var(--tc-hud-shadow);
 }
 @keyframes tc-telegraph-pulse {
   0%, 100% {
@@ -665,22 +687,25 @@ const HUD_STYLES = `
     transform: scale(1);
   }
   50% {
-    opacity: 0.78;
+    opacity: 0.74;
     transform: scale(1.015);
   }
 }
 .tc-boss-telegraph {
   display: none;
-  width: 100%;
-  padding: 7px 16px;
-  border-radius: 9px;
-  background: rgba(74, 8, 18, 0.96);
-  border: 2px solid #ff2e4c;
-  box-shadow: 0 0 24px rgba(255, 30, 48, 0.72);
+  width: 440px;
+  padding: 5px 14px;
+  border-radius: 0;
+  background: rgba(58, 7, 12, 0.92);
+  border-top: 1px solid rgba(220, 38, 38, 0.7);
+  border-bottom: 1px solid rgba(220, 38, 38, 0.7);
+  border-left: 3px solid #dc2626;
+  border-right: 3px solid #dc2626;
   color: #fff1f2;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
   font-size: 14px;
   font-weight: 900;
-  letter-spacing: 1.8px;
+  letter-spacing: 2px;
   text-transform: uppercase;
   text-align: center;
   will-change: transform, opacity;
@@ -689,14 +714,15 @@ const HUD_STYLES = `
 .tc-boss-telegraph.visible {
   display: block;
 }
+
+/* ---- Sleek Sharp Extraction Bar ---- */
 .tc-extract-bar {
   display: none;
-  width: 100%;
-  padding: 9px 15px;
-  background: rgba(10, 22, 28, 0.94);
-  border: 2px solid #3de8ff;
-  border-radius: 10px;
-  box-shadow: 0 0 22px rgba(61, 232, 255, 0.34);
+  width: 440px;
+  padding: 5px 10px 6px;
+  background: rgba(6, 8, 11, 0.82);
+  border-top: 2px solid #e8c938;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.16);
   contain: layout style paint;
 }
 .tc-extract-bar.visible {
@@ -707,104 +733,212 @@ const HUD_STYLES = `
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 5px;
+  margin-bottom: 4px;
 }
 .tc-extract-title {
-  font-size: 13.5px;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 14px;
   font-weight: 900;
-  letter-spacing: 1.3px;
+  letter-spacing: 1.5px;
   text-transform: uppercase;
-  color: #3de8ff;
+  color: #f5f7fa;
+  text-shadow: var(--tc-hud-shadow);
 }
 .tc-extract-status {
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 10.5px;
+  padding: 1px 7px;
+  border-radius: 0;
+  font-size: 10px;
   font-weight: 900;
-  letter-spacing: 0.9px;
+  letter-spacing: 1px;
   text-transform: uppercase;
-  background: rgba(255, 122, 20, 0.24);
-  border: 1px solid #ff7a14;
-  color: #fed7aa;
+  background: rgba(120, 18, 24, 0.85);
+  border: 1px solid #dc2626;
+  color: #fecaca;
 }
 .tc-extract-status.inside {
-  background: rgba(92, 255, 59, 0.22);
-  border-color: #5cff3b;
+  background: rgba(12, 54, 28, 0.88);
+  border-color: #2ce66d;
   color: #bbf7d0;
 }
 .tc-extract-fill {
   height: 100%;
   width: 100%;
-  background: linear-gradient(90deg, #3de8ff, #5cff3b);
+  background: linear-gradient(90deg, #e8c938, #2ce66d);
   transform-origin: left center;
   transform: scaleX(0);
   will-change: transform;
   contain: layout style;
 }
 
-/* ---- Center Crosshair, Hitmarker & Context Prompt ---- */
+/* ---- Top-Right: Borderless Compact Telemetry & Hub Range Status ---- */
+.tc-top-right {
+  position: absolute;
+  top: 22px;
+  right: 28px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  contain: layout style;
+}
+.tc-score-strip {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 2px 0 4px 12px;
+  background: linear-gradient(270deg, rgba(0, 0, 0, 0.42) 0%, rgba(0, 0, 0, 0) 100%);
+  contain: layout style paint;
+}
+.tc-score-strip.hidden {
+  display: none;
+}
+.tc-stat-mini {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  line-height: 1.05;
+  padding-left: 12px;
+  border-left: 1px solid rgba(255, 255, 255, 0.18);
+}
+.tc-stat-mini:first-child {
+  padding-left: 0;
+  border-left: none;
+}
+.tc-stat-mini-lbl {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 1.3px;
+  text-transform: uppercase;
+  color: rgba(245, 247, 250, 0.66);
+  text-shadow: var(--tc-hud-shadow);
+}
+.tc-stat-mini-val {
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 19px;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+  color: #f5f7fa;
+  text-shadow: var(--tc-hud-shadow);
+}
+.tc-stat-mini-val.score {
+  color: #e8c938;
+}
+.tc-stat-mini-val.horde {
+  color: #ef4444;
+}
+.tc-hub-status-wrap {
+  display: none;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+  contain: layout style paint;
+}
+.tc-hub-status-wrap.visible {
+  display: flex;
+}
+.tc-hub-op-chip {
+  padding: 2px 0 2px 10px;
+  border-left: 2px solid #dc2626;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 14px;
+  font-weight: 900;
+  letter-spacing: 1.4px;
+  text-transform: uppercase;
+  color: #f5f7fa;
+  text-shadow: var(--tc-hud-shadow);
+  white-space: nowrap;
+}
+.tc-range-badge {
+  display: none;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0 2px 10px;
+  border-left: 2px solid #2ce66d;
+  background: linear-gradient(270deg, rgba(0, 0, 0, 0.4) 0%, rgba(0, 0, 0, 0) 100%);
+}
+.tc-range-badge.visible {
+  display: inline-flex;
+}
+.tc-range-tag {
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 1.4px;
+  text-transform: uppercase;
+  color: #e8c938;
+  text-shadow: var(--tc-hud-shadow);
+}
+.tc-range-stats {
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 14px;
+  font-weight: 900;
+  letter-spacing: 0.9px;
+  text-transform: uppercase;
+  color: #2ce66d;
+  font-variant-numeric: tabular-nums;
+  text-shadow: var(--tc-hud-shadow);
+}
+
+/* ---- Center Crosshair, Hitmarker & Tactical Context Prompt ---- */
 .tc-crosshair {
   position: absolute;
   left: 50%;
   top: 50%;
-  width: 44px;
-  height: 44px;
-  margin-left: -22px;
-  margin-top: -22px;
+  width: 40px;
+  height: 40px;
+  margin-left: -20px;
+  margin-top: -20px;
   pointer-events: none;
   will-change: transform;
   contain: layout style;
 }
 .tc-ch-arm {
   position: absolute;
-  background: rgba(248, 250, 252, 0.94);
-  box-shadow: 0 0 4px rgba(0, 0, 0, 0.95);
-  border-radius: 1px;
+  background: rgba(248, 250, 252, 0.9);
+  box-shadow: 0 0 3px rgba(0, 0, 0, 0.95);
 }
 .tc-ch-top {
-  left: 21px;
-  top: 4px;
-  width: 2px;
-  height: 10px;
+  left: 19.25px;
+  top: 5px;
+  width: 1.5px;
+  height: 8px;
 }
 .tc-ch-bottom {
-  left: 21px;
-  bottom: 4px;
-  width: 2px;
-  height: 10px;
+  left: 19.25px;
+  bottom: 5px;
+  width: 1.5px;
+  height: 8px;
 }
 .tc-ch-left {
-  top: 21px;
-  left: 4px;
-  width: 10px;
-  height: 2px;
+  top: 19.25px;
+  left: 5px;
+  width: 8px;
+  height: 1.5px;
 }
 .tc-ch-right {
-  top: 21px;
-  right: 4px;
-  width: 10px;
-  height: 2px;
+  top: 19.25px;
+  right: 5px;
+  width: 8px;
+  height: 1.5px;
 }
 .tc-ch-dot {
   position: absolute;
-  left: 20px;
-  top: 20px;
-  width: 4px;
-  height: 4px;
+  left: 19px;
+  top: 19px;
+  width: 2px;
+  height: 2px;
   border-radius: 50%;
-  background: #5cff3b;
-  box-shadow: 0 0 6px #5cff3b;
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 0 2px rgba(0, 0, 0, 0.95);
 }
 .tc-crosshair.ads .tc-ch-arm {
   opacity: 0;
 }
 .tc-crosshair.ads .tc-ch-dot {
-  opacity: 0.22;
-  background: #ff2e88;
-  box-shadow: 0 0 6px #ff2e88;
+  opacity: 0.45;
+  background: #dc2626;
 }
 .tc-crosshair.vehicle .tc-ch-arm {
-  background: #3de8ff;
+  background: rgba(232, 201, 56, 0.92);
 }
 .tc-hitmarker {
   position: absolute;
@@ -823,14 +957,15 @@ const HUD_STYLES = `
 .tc-hitmarker-crit-tag {
   position: absolute;
   left: 50%;
-  top: -18px;
+  top: -17px;
   transform: translateX(-50%);
   display: none;
-  font-size: 11px;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 12px;
   font-weight: 900;
-  letter-spacing: 1.2px;
-  color: #ff2e88;
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95);
+  letter-spacing: 1.3px;
+  color: #dc2626;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.96);
   white-space: nowrap;
 }
 .tc-hitmarker.crit .tc-hitmarker-crit-tag {
@@ -839,104 +974,258 @@ const HUD_STYLES = `
 .tc-prompt-pill {
   position: absolute;
   left: 50%;
-  bottom: 34px;
+  bottom: 72px;
   transform: translateX(-50%);
   display: none;
   align-items: center;
   gap: 9px;
-  padding: 8px 18px;
-  border-radius: 999px;
-  background: rgba(11, 16, 23, 0.95);
-  border: 2px solid #5cff3b;
-  color: #ffffff;
+  padding: 6px 14px;
+  border-radius: 0;
+  background: rgba(7, 8, 11, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-left: 3px solid #f5f7fa;
+  color: #f5f7fa;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
   font-size: 14px;
   font-weight: 900;
-  letter-spacing: 0.9px;
+  letter-spacing: 1.1px;
   text-transform: uppercase;
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.65);
   white-space: nowrap;
 }
 .tc-prompt-pill.visible {
   display: inline-flex;
 }
 .tc-prompt-pill.winch {
-  border-color: #ff7a14;
-  color: #ffedd5;
-}
-.tc-prompt-pill.hub {
-  border-color: #f59e20;
+  border-left-color: #e8c938;
   color: #fef3c7;
 }
+.tc-prompt-pill.hub {
+  border-left-color: #e8c938;
+  color: #f5f7fa;
+}
 .tc-prompt-pill.fortification {
-  border-color: #3de8ff;
-  color: #e0f2fe;
+  border-left-color: #3b82f6;
+  color: #dbeafe;
 }
 
-/* ---- Bottom-Left Vitals & Vehicle HUD ---- */
+/* ---- Bottom-Left: Box-Free Floating Player Vitals & Diamond Class Skill ---- */
 .tc-bottom-left {
   position: absolute;
   left: 28px;
-  bottom: 28px;
-  width: 372px;
-  padding: 12px 15px;
+  bottom: 24px;
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  border-left: 4px solid #5cff3b;
+  gap: 6px;
+  padding: 4px 12px 2px 0;
+  background: linear-gradient(90deg, rgba(0, 0, 0, 0.38) 0%, rgba(0, 0, 0, 0) 100%);
   contain: layout style paint;
 }
-.tc-vitals-head {
+.tc-vitals-main-row {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
+  align-items: flex-end;
   gap: 10px;
 }
+.tc-vitals-emblem {
+  width: 34px;
+  height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(8, 10, 13, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  border-radius: 0;
+  flex-shrink: 0;
+}
+.tc-vitals-bars-col {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 152px;
+}
 .tc-class-tag {
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
   font-size: 12px;
-  font-weight: 900;
-  letter-spacing: 1.3px;
+  font-weight: 800;
+  letter-spacing: 1.2px;
   text-transform: uppercase;
-  color: #5cff3b;
-}
-.tc-hp-readout {
-  font-size: 24px;
-  font-weight: 900;
+  color: rgba(245, 247, 250, 0.92);
+  text-shadow: var(--tc-hud-shadow);
   line-height: 1;
-  font-variant-numeric: tabular-nums;
-  color: #ffffff;
-}
-.tc-hp-readout.mid {
-  color: #fbbf24;
-}
-.tc-hp-readout.low {
-  color: #ff3b1f;
 }
 .tc-hp-track {
-  height: 12px;
-  border-radius: 999px;
-  background: rgba(20, 27, 38, 0.96);
-  border: 1px solid rgba(148, 163, 184, 0.35);
+  height: 10px;
+  border-radius: 0;
+  background: rgba(8, 12, 10, 0.78);
+  border-right: 1px solid rgba(255, 255, 255, 0.65);
   overflow: hidden;
 }
 .tc-hp-fill {
   height: 100%;
   width: 100%;
-  background: linear-gradient(90deg, #22c55e, #5cff3b);
+  background: #2ce66d;
   transform-origin: left center;
   transform: scaleX(1);
   will-change: transform;
   contain: layout style;
 }
 .tc-hp-fill.mid {
-  background: linear-gradient(90deg, #f59e0b, #fbbf24);
+  background: #e8c938;
 }
 .tc-hp-fill.low {
-  background: linear-gradient(90deg, #dc2626, #ff3b1f);
+  background: #dc2626;
+}
+.tc-stamina-track {
+  height: 2px;
+  width: 100%;
+  background: rgba(255, 255, 255, 0.16);
+}
+.tc-stamina-fill {
+  height: 100%;
+  width: 100%;
+  background: rgba(245, 247, 250, 0.68);
+}
+.tc-hp-readout {
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 34px;
+  font-weight: 900;
+  line-height: 0.84;
+  letter-spacing: -0.5px;
+  font-variant-numeric: tabular-nums;
+  color: #f5f7fa;
+  text-shadow: var(--tc-hud-shadow);
+  min-width: 44px;
+}
+.tc-hp-readout.mid {
+  color: #e8c938;
+}
+.tc-hp-readout.low {
+  color: #dc2626;
+}
+.tc-onfoot-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: 4px;
+}
+.tc-onfoot-row.hidden {
+  display: none;
+}
+.tc-skill-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+.tc-skill-diamond-wrap {
+  position: relative;
+  width: 36px;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.tc-skill-diamond {
+  position: absolute;
+  width: 26px;
+  height: 26px;
+  transform: rotate(45deg);
+  background: rgba(8, 12, 18, 0.82);
+  border: 1.5px solid rgba(255, 255, 255, 0.82);
+}
+.tc-skill-pill.active .tc-skill-diamond {
+  border-color: #2ce66d;
+  background: rgba(14, 58, 30, 0.86);
+}
+.tc-skill-pill.cooldown .tc-skill-diamond {
+  border-color: rgba(255, 255, 255, 0.34);
+  background: rgba(8, 10, 14, 0.72);
+}
+.tc-skill-emblem {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.9));
+}
+.tc-skill-pill.cooldown .tc-skill-emblem {
+  opacity: 0.45;
+}
+.tc-skill-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  line-height: 1.05;
+}
+.tc-skill-top-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.tc-skill-name {
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.8px;
+  text-transform: uppercase;
+  color: rgba(245, 247, 250, 0.92);
+  text-shadow: var(--tc-hud-shadow);
+  white-space: nowrap;
+}
+.tc-skill-status {
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 11.5px;
+  font-weight: 900;
+  letter-spacing: 0.8px;
+  color: #2ce66d;
+  font-variant-numeric: tabular-nums;
+  text-shadow: var(--tc-hud-shadow);
+}
+.tc-skill-pill.cooldown .tc-skill-status {
+  color: #9ca3af;
+}
+.tc-vitals-sub-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding-left: 2px;
+}
+.tc-spare-parts-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  contain: layout style paint;
+}
+.tc-spare-parts-badge.hidden {
+  display: none;
+}
+.tc-spare-parts-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.92));
+}
+.tc-spare-parts-main {
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 0.9px;
+  text-transform: uppercase;
+  color: #e8c938;
+  font-variant-numeric: tabular-nums;
+  text-shadow: var(--tc-hud-shadow);
+}
+.tc-spare-parts-badge.empty .tc-spare-parts-main {
+  color: rgba(245, 247, 250, 0.54);
+}
+.tc-spare-parts-badge.empty .tc-spare-parts-icon {
+  opacity: 0.45;
 }
 .tc-sludge-row {
   display: none;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
+  width: 204px;
 }
 .tc-sludge-row.visible {
   display: flex;
@@ -944,352 +1233,444 @@ const HUD_STYLES = `
 .tc-sludge-head {
   display: flex;
   justify-content: space-between;
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 900;
-  letter-spacing: 1px;
-  color: #5cff3b;
+  letter-spacing: 1.1px;
+  color: #2ce66d;
+  text-shadow: var(--tc-hud-shadow);
 }
 .tc-sludge-fill {
   height: 100%;
   width: 100%;
-  background: linear-gradient(90deg, #32d94e, #a3e635);
+  background: linear-gradient(90deg, #16a34a, #2ce66d);
   transform-origin: left center;
   transform: scaleX(0);
   will-change: transform;
   contain: layout style;
 }
-.tc-onfoot-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.tc-onfoot-row.hidden {
-  display: none;
-}
-.tc-skill-pill {
-  flex: 1;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
-  border-radius: 8px;
-  background: rgba(18, 28, 38, 0.95);
-  border: 1.5px solid #3de8ff;
-  min-width: 0;
-}
-.tc-skill-pill.active {
-  border-color: #5cff3b;
-  background: rgba(20, 48, 28, 0.95);
-}
-.tc-skill-pill.cooldown {
-  border-color: rgba(148, 163, 184, 0.35);
-}
-.tc-skill-meta {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  line-height: 1.1;
-}
-.tc-skill-name {
-  font-size: 11px;
-  font-weight: 900;
-  letter-spacing: 0.6px;
-  text-transform: uppercase;
-  color: #f8fafc;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.tc-skill-status {
-  font-size: 11px;
-  font-weight: 900;
-  color: #5cff3b;
-  font-variant-numeric: tabular-nums;
-}
-.tc-skill-pill.cooldown .tc-skill-status {
-  color: #94a3b8;
-}
-.tc-grenade-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 6px 10px;
-  border-radius: 8px;
-  background: rgba(24, 24, 34, 0.95);
-  border: 1.5px solid #ff7a14;
-  color: #ffedd5;
-  font-size: 14px;
-  font-weight: 900;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-.tc-grenade-pill.empty {
-  border-color: rgba(148, 163, 184, 0.32);
-  color: #64748b;
-}
 .tc-vehicle-recover-badge {
   display: none;
-  padding: 4px 10px;
-  border-radius: 6px;
-  background: rgba(48, 22, 10, 0.94);
-  border: 1px solid #ff7a14;
-  color: #fed7aa;
-  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 0;
+  background: rgba(12, 10, 8, 0.82);
+  border-left: 2px solid #e8c938;
+  color: #fde68a;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 11.5px;
   font-weight: 900;
-  letter-spacing: 0.8px;
+  letter-spacing: 1px;
   text-transform: uppercase;
+  width: fit-content;
 }
 .tc-vehicle-recover-badge.visible {
   display: block;
 }
 
-/* ---- Maverick 4x4 Vehicle Telemetry ---- */
-.tc-vehicle-hud {
+/* ---- Bottom-Center Floating Maverick Control Strip & Mud Alert ---- */
+.tc-veh-bottom-center {
+  position: absolute;
+  left: 50%;
+  bottom: 20px;
+  transform: translateX(-50%);
   display: none;
   flex-direction: column;
-  gap: 8px;
-  padding-top: 6px;
-  border-top: 1px solid rgba(148, 163, 184, 0.24);
-}
-.tc-vehicle-hud.visible {
-  display: flex;
-}
-.tc-veh-header {
-  display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
+  contain: layout style;
 }
-.tc-veh-title {
-  font-size: 12px;
-  font-weight: 900;
-  letter-spacing: 1.3px;
-  text-transform: uppercase;
-  color: #ff7a14;
-}
-.tc-veh-speed {
-  font-size: 22px;
-  font-weight: 900;
-  line-height: 1;
-  color: #3de8ff;
-  font-variant-numeric: tabular-nums;
-}
-.tc-veh-bars {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-}
-.tc-veh-bar-col {
+.tc-veh-bottom-center.visible {
   display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-.tc-veh-bar-head {
-  display: flex;
-  justify-content: space-between;
-  font-size: 10.5px;
-  font-weight: 900;
-  letter-spacing: 0.8px;
-  color: #cbd5e1;
-  font-variant-numeric: tabular-nums;
-}
-.tc-bar-fill.armor {
-  background: linear-gradient(90deg, #38bdf8, #3de8ff);
-}
-.tc-bar-fill.fuel {
-  background: linear-gradient(90deg, #f59e0b, #ff7a14);
-}
-.tc-veh-badges {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
 }
 .tc-mud-badge {
   display: none;
-  padding: 3px 9px;
-  border-radius: 6px;
-  background: rgba(120, 35, 10, 0.95);
-  border: 1.5px solid #ff7a14;
+  padding: 3px 12px;
+  border-radius: 0;
+  background: rgba(58, 12, 10, 0.88);
+  border-left: 3px solid #e8c938;
+  border-right: 3px solid #e8c938;
   color: #fef08a;
-  font-size: 11px;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 12.5px;
   font-weight: 900;
-  letter-spacing: 1px;
+  letter-spacing: 1.6px;
   text-transform: uppercase;
 }
 .tc-mud-badge.visible {
   display: inline-block;
 }
-.tc-veh-pill {
+.tc-veh-control-strip {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 3px 9px;
-  border-radius: 6px;
-  background: rgba(20, 30, 42, 0.94);
-  border: 1.5px solid rgba(148, 163, 184, 0.4);
-  font-size: 11px;
-  font-weight: 900;
-  letter-spacing: 0.6px;
-  color: #cbd5e1;
-  font-variant-numeric: tabular-nums;
-}
-.tc-veh-pill.ready {
-  border-color: #5cff3b;
-  color: #bbf7d0;
-}
-.tc-veh-pill.active {
-  border-color: #ff7a14;
-  background: rgba(88, 34, 12, 0.95);
-  color: #ffedd5;
-}
-.tc-veh-pill-icon {
-  display: inline-flex;
-  align-items: center;
-}
-
-/* ---- Bottom-Right Weapons & Turret ---- */
-.tc-bottom-right {
-  position: absolute;
-  right: 28px;
-  bottom: 28px;
-  width: 356px;
-  padding: 12px 15px;
-  border-right: 4px solid #ff7a14;
-  contain: layout style paint;
-}
-.tc-onfoot-weapons {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.tc-onfoot-weapons.hidden {
-  display: none;
-}
-.tc-weapon-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-}
-.tc-weapon-name {
-  font-size: 13px;
-  font-weight: 900;
-  letter-spacing: 1.2px;
+  gap: 16px;
+  padding: 3px 14px;
+  background: linear-gradient(
+    90deg,
+    rgba(0, 0, 0, 0) 0%,
+    rgba(0, 0, 0, 0.44) 15%,
+    rgba(0, 0, 0, 0.44) 85%,
+    rgba(0, 0, 0, 0) 100%
+  );
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: 0.8px;
   text-transform: uppercase;
-  color: #ff7a14;
-}
-.tc-ammo-counter {
-  display: flex;
-  align-items: baseline;
-  gap: 5px;
-  font-variant-numeric: tabular-nums;
-  line-height: 1;
-}
-.tc-ammo-mag {
-  font-size: 34px;
-  font-weight: 900;
-  color: #ffffff;
-}
-.tc-ammo-mag.low {
-  color: #ff3b1f;
-}
-.tc-ammo-sep {
-  font-size: 18px;
-  font-weight: 800;
-  color: #64748b;
-}
-.tc-ammo-res {
-  font-size: 19px;
-  font-weight: 800;
-  color: #94a3b8;
-}
-.tc-reload-wrap {
-  display: none;
-  flex-direction: column;
-  gap: 3px;
-}
-.tc-reload-wrap.visible {
-  display: flex;
-}
-.tc-reload-label {
-  font-size: 10.5px;
-  font-weight: 900;
-  letter-spacing: 1.1px;
-  color: #3de8ff;
-}
-.tc-bar-fill.reload {
-  background: linear-gradient(90deg, #3de8ff, #5cff3b);
-}
-.tc-weapon-slots {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 6px;
-}
-.tc-wslot {
-  padding: 5px 6px;
-  border-radius: 7px;
-  background: rgba(18, 25, 36, 0.92);
-  border: 1.5px solid rgba(148, 163, 184, 0.28);
-  text-align: center;
-  font-size: 11px;
-  font-weight: 900;
-  letter-spacing: 0.6px;
-  color: #94a3b8;
-}
-.tc-wslot.active {
-  border-color: #5cff3b;
-  background: rgba(24, 46, 30, 0.94);
-  color: #ffffff;
-}
-.tc-melee-hint {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding-top: 4px;
-  border-top: 1px solid rgba(148, 163, 184, 0.22);
-  font-size: 11.5px;
-  font-weight: 800;
-  color: #cbd5e1;
+  color: #f5f7fa;
+  text-shadow: var(--tc-hud-shadow);
+  white-space: nowrap;
 }
 .tc-hint-inline {
   display: inline-flex;
   align-items: center;
   gap: 5px;
 }
-.tc-turret-panel {
+
+/* ---- Bottom-Right: Box-Free Weapon Stack & Authentic Maverick Cluster ---- */
+.tc-bottom-right {
+  position: absolute;
+  right: 28px;
+  bottom: 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  contain: layout style paint;
+}
+.tc-onfoot-weapons {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+  padding: 4px 0 2px 14px;
+  background: linear-gradient(270deg, rgba(0, 0, 0, 0.4) 0%, rgba(0, 0, 0, 0) 100%);
+}
+.tc-onfoot-weapons.hidden {
+  display: none;
+}
+.tc-weapon-slots {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+.tc-wslot {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: rgba(245, 247, 250, 0.36);
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.9px;
+  text-transform: uppercase;
+  text-shadow: var(--tc-hud-shadow);
+}
+.tc-wslot-svg {
+  display: inline-flex;
+  align-items: center;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.9));
+}
+.tc-wslot-key {
+  font-size: 10px;
+  opacity: 0.72;
+  min-width: 12px;
+  text-align: right;
+}
+.tc-wslot.active {
+  color: #2ce66d;
+}
+.tc-wslot.active .tc-wslot-svg {
+  filter: drop-shadow(0 0 6px rgba(44, 230, 109, 0.4));
+}
+.tc-weapon-meta-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 10px;
+}
+.tc-weapon-name {
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+  color: rgba(245, 247, 250, 0.8);
+  text-shadow: var(--tc-hud-shadow);
+}
+.tc-ammo-counter {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+.tc-ammo-mag {
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 38px;
+  font-weight: 900;
+  color: #ffffff;
+  text-shadow: var(--tc-hud-shadow);
+  line-height: 0.86;
+}
+.tc-ammo-mag.low {
+  color: #dc2626;
+}
+.tc-ammo-sep {
+  width: 1.5px;
+  height: 26px;
+  background: rgba(255, 255, 255, 0.84);
+}
+.tc-ammo-res {
+  min-width: 48px;
+  padding: 3px 8px;
+  border-radius: 0;
+  border: 1px solid rgba(255, 255, 255, 0.45);
+  background: rgba(8, 10, 13, 0.56);
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 20px;
+  font-weight: 800;
+  color: #f5f7fa;
+  text-align: center;
+  line-height: 1;
+}
+.tc-reload-wrap {
   display: none;
   flex-direction: column;
-  gap: 9px;
+  align-items: flex-end;
+  gap: 2px;
+  width: 170px;
+}
+.tc-reload-wrap.visible {
+  display: flex;
+}
+.tc-reload-label {
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 1.3px;
+  color: #e8c938;
+  text-shadow: var(--tc-hud-shadow);
+}
+.tc-bar-fill.reload {
+  background: #e8c938;
+}
+.tc-weapons-sub-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 14px;
+  margin-top: 2px;
+}
+.tc-grenade-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #f5f7fa;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 13px;
+  font-weight: 900;
+  letter-spacing: 0.6px;
+  font-variant-numeric: tabular-nums;
+  text-shadow: var(--tc-hud-shadow);
+  white-space: nowrap;
+}
+.tc-grenade-pill.empty {
+  color: rgba(245, 247, 250, 0.42);
+}
+.tc-melee-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.7px;
+  color: rgba(245, 247, 250, 0.88);
+  text-shadow: var(--tc-hud-shadow);
+}
+
+/* ---- Maverick 4x4 Authentic Bottom-Right Cluster (Winch + EMP Diamond + 3 Circular SVG Gauges) ---- */
+.tc-vehicle-hud {
+  display: none;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  contain: layout style paint;
+}
+.tc-vehicle-hud.visible {
+  display: flex;
+}
+.tc-veh-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-end;
+  gap: 10px;
+}
+.tc-veh-title {
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 1.4px;
+  text-transform: uppercase;
+  color: rgba(245, 247, 250, 0.78);
+  text-shadow: var(--tc-hud-shadow);
+}
+.tc-veh-speed {
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 24px;
+  font-weight: 900;
+  line-height: 0.9;
+  color: #f5f7fa;
+  font-variant-numeric: tabular-nums;
+  text-shadow: var(--tc-hud-shadow);
+}
+.tc-turret-panel {
+  display: none;
+  align-items: flex-end;
+  gap: 18px;
 }
 .tc-turret-panel.visible {
   display: flex;
 }
-.tc-turret-title {
-  font-size: 15px;
-  font-weight: 900;
-  letter-spacing: 1.2px;
-  text-transform: uppercase;
-  color: #3de8ff;
-}
-.tc-turret-sub {
-  font-size: 24px;
-  font-weight: 900;
-  color: #5cff3b;
-  letter-spacing: 0.8px;
-}
-.tc-turret-hints {
+.tc-veh-winch-col {
   display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  font-size: 11.5px;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+}
+.tc-veh-winch-circle {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  background: rgba(10, 12, 16, 0.72);
+  border: 1.5px solid rgba(255, 255, 255, 0.34);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(245, 247, 250, 0.56);
+}
+.tc-veh-winch-col.ready .tc-veh-winch-circle {
+  border-color: #2ce66d;
+  color: #2ce66d;
+}
+.tc-veh-winch-col.active .tc-veh-winch-circle {
+  border-color: #e8c938;
+  background: rgba(74, 52, 10, 0.78);
+  color: #e8c938;
+}
+.tc-veh-sub-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.8px;
+  text-transform: uppercase;
+  color: rgba(245, 247, 250, 0.86);
+  text-shadow: var(--tc-hud-shadow);
+  white-space: nowrap;
+}
+.tc-veh-emp-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+.tc-emp-diamond-box {
+  position: relative;
+  width: 60px;
+  height: 60px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.tc-emp-diamond-shape {
+  position: absolute;
+  width: 44px;
+  height: 44px;
+  transform: rotate(45deg);
+  background: rgba(10, 12, 16, 0.78);
+  border: 1.5px solid rgba(255, 255, 255, 0.42);
+}
+.tc-veh-emp-col.ready .tc-emp-diamond-shape {
+  border-color: #ffffff;
+  background: rgba(14, 16, 22, 0.82);
+}
+.tc-emp-diamond-icon {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(245, 247, 250, 0.42);
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.92));
+}
+.tc-veh-emp-col.ready .tc-emp-diamond-icon {
+  color: #ffffff;
+}
+.tc-veh-gauges-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+}
+.tc-veh-gauge-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.tc-veh-gauge-val {
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 11px;
   font-weight: 800;
-  color: #cbd5e1;
+  letter-spacing: 0.5px;
+  color: rgba(245, 247, 250, 0.82);
+  font-variant-numeric: tabular-nums;
+  text-shadow: var(--tc-hud-shadow);
+  min-width: 34px;
+  text-align: right;
+}
+.tc-veh-gauge-ring {
+  position: relative;
+  width: 34px;
+  height: 34px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.tc-veh-gauge-ring svg {
+  display: block;
+  width: 34px;
+  height: 34px;
+}
+.tc-ring-bg {
+  fill: rgba(8, 10, 14, 0.74);
+  stroke: rgba(255, 255, 255, 0.22);
+  stroke-width: 2.4;
+}
+.tc-ring-fg {
+  fill: none;
+  stroke-width: 2.6;
+  stroke-linecap: butt;
+  transform: rotate(-90deg);
+  transform-origin: 17px 17px;
+}
+.tc-ring-fg.turret {
+  stroke: #e8c938;
+}
+.tc-ring-fg.armor {
+  stroke: #f5f7fa;
+}
+.tc-ring-fg.armor.low {
+  stroke: #dc2626;
+}
+.tc-ring-fg.fuel {
+  stroke: #e8c938;
+}
+.tc-ring-fg.fuel.low {
+  stroke: #dc2626;
 }
 
-/* ---- Shared Modal Overlay Base ---- */
+/* ---- Shared Obsidian + Blood Crimson Modal Base ---- */
 .tc-overlay {
   position: absolute;
   inset: 0;
@@ -1297,7 +1678,7 @@ const HUD_STYLES = `
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 24px 32px;
+  padding: 24px 36px;
   pointer-events: auto;
   z-index: 5;
 }
@@ -1305,128 +1686,133 @@ const HUD_STYLES = `
   display: flex;
 }
 .tc-kicker {
-  font-size: 12.5px;
-  font-weight: 900;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 12px;
+  font-weight: 800;
   letter-spacing: 3.4px;
   text-transform: uppercase;
-  color: #ff2e88;
-  text-shadow: 0 0 12px rgba(255, 46, 136, 0.58);
+  color: #dc2626;
 }
 .tc-title-sub {
   margin-top: 4px;
-  font-size: 13px;
-  font-weight: 800;
-  letter-spacing: 1.8px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 2px;
   text-transform: uppercase;
-  color: #3de8ff;
+  color: #9ca3af;
 }
 .tc-best-badge {
-  padding: 8px 14px;
-  border-radius: 9px;
-  background: rgba(12, 22, 26, 0.96);
-  border: 1.5px solid rgba(92, 255, 59, 0.48);
+  padding: 6px 12px;
+  border-radius: 0;
+  background: rgba(12, 13, 17, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.22);
   display: flex;
   flex-direction: column;
   align-items: flex-end;
   gap: 2px;
-  min-width: 240px;
+  min-width: 224px;
 }
 .tc-best-top {
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
   font-size: 14px;
   font-weight: 900;
   letter-spacing: 1px;
-  color: #5cff3b;
+  color: #e8c938;
   font-variant-numeric: tabular-nums;
 }
 .tc-best-sub {
-  font-size: 11px;
-  font-weight: 800;
+  font-size: 10.5px;
+  font-weight: 700;
   letter-spacing: 0.9px;
-  color: #cbd5e1;
+  color: #9ca3af;
   font-variant-numeric: tabular-nums;
 }
 .tc-close-btn {
-  padding: 8px 14px;
-  border-radius: 8px;
-  border: 1.5px solid rgba(148, 163, 184, 0.45);
-  background: rgba(18, 28, 36, 0.95);
-  color: #e2e8f0;
-  font-family: inherit;
-  font-size: 12px;
-  font-weight: 900;
-  letter-spacing: 1.2px;
+  padding: 7px 14px;
+  border-radius: 0;
+  border: 1px solid rgba(255, 255, 255, 0.34);
+  background: rgba(12, 13, 17, 0.9);
+  color: #f5f7fa;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 1.4px;
   text-transform: uppercase;
   cursor: pointer;
 }
 .tc-close-btn:hover {
-  border-color: #ff7a14;
-  color: #ffffff;
+  border-color: #ffffff;
+  background: rgba(110, 16, 22, 0.65);
 }
 .tc-btn {
-  min-width: 224px;
-  padding: 12px 22px;
-  border-radius: 10px;
-  font-family: inherit;
-  font-size: 16px;
-  font-weight: 900;
-  letter-spacing: 1.3px;
+  min-width: 210px;
+  padding: 11px 20px;
+  border-radius: 0;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 17px;
+  font-weight: 800;
+  letter-spacing: 1.6px;
   text-transform: uppercase;
   cursor: pointer;
-  border: 2px solid rgba(148, 163, 184, 0.45);
-  background: rgba(18, 26, 38, 0.95);
-  color: #f8fafc;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(14, 15, 19, 0.86);
+  color: #f5f7fa;
 }
 .tc-btn.primary {
-  background: linear-gradient(180deg, #32d94e, #1a9c32);
-  border-color: #5cff3b;
-  color: #061208;
-  box-shadow: 0 6px 20px rgba(92, 255, 59, 0.32);
+  background: linear-gradient(180deg, #b91c1c 0%, #7f1d1d 100%);
+  border-color: #ef4444;
+  color: #ffffff;
 }
 .tc-btn.selected {
-  border-color: #5cff3b;
-  background: rgba(22, 42, 34, 0.98);
+  background: var(--tc-crimson-fill);
+  border-color: #ffffff;
   color: #ffffff;
 }
 .tc-btn.primary.selected {
-  background: linear-gradient(180deg, #5cff3b, #28b43e);
-  color: #041006;
-  box-shadow: 0 0 28px rgba(92, 255, 59, 0.52);
+  background: linear-gradient(180deg, #dc2626 0%, #991b1b 100%);
+  border-color: #ffffff;
+  color: #ffffff;
 }
 .tc-hints-footer {
-  display: inline-flex;
+  width: 100%;
+  max-width: 1208px;
+  display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   flex-wrap: wrap;
   gap: 14px;
-  padding: 6px 18px;
-  border-radius: 999px;
-  background: rgba(11, 16, 23, 0.94);
-  border: 1px solid rgba(148, 163, 184, 0.32);
-  font-size: 12.5px;
-  font-weight: 800;
-  color: #cbd5e1;
+  padding: 4px 0 0;
+  border-radius: 0;
+  background: transparent;
+  border: none;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.6px;
+  color: rgba(245, 247, 250, 0.84);
 }
 
-/* ---- Barracks // OPS Mission Terminal Overlay ---- */
+/* ---- Barracks // OPS Mission Terminal Overlay (Obsidian + Blood Crimson + Razor White) ---- */
 .tc-barracks-overlay {
-  background: rgba(7, 13, 18, 0.94);
+  background:
+    radial-gradient(ellipse at 0% 50%, rgba(118, 14, 20, 0.28) 0%, rgba(5, 5, 7, 0) 46%),
+    rgba(5, 5, 7, 0.96);
   justify-content: space-between;
   gap: 10px;
-  padding: 18px 30px;
+  padding: 20px 36px 18px;
 }
 .tc-barracks-frame {
   width: 100%;
-  max-width: 1200px;
+  max-width: 1208px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 11px;
   flex: 1;
   min-height: 0;
-  padding: 14px 18px;
-  border-radius: 12px;
-  background: linear-gradient(180deg, rgba(10, 20, 22, 0.96) 0%, rgba(7, 14, 19, 0.98) 100%);
-  border: 2px solid rgba(92, 255, 59, 0.44);
-  box-shadow: inset 0 0 36px rgba(92, 255, 59, 0.06), 0 14px 36px rgba(0, 0, 0, 0.72);
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  border: none;
 }
 .tc-barracks-header {
   display: flex;
@@ -1434,59 +1820,84 @@ const HUD_STYLES = `
   justify-content: space-between;
   gap: 16px;
   padding-bottom: 10px;
-  border-bottom: 2px solid rgba(245, 158, 32, 0.52);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.16);
 }
 .tc-barracks-title-wrap {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
 }
 .tc-barracks-kicker {
-  font-size: 11px;
-  font-weight: 900;
-  letter-spacing: 2.8px;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 2.6px;
   text-transform: uppercase;
-  color: #f59e20;
+  color: #9ca3af;
 }
 .tc-barracks-title {
   margin: 0;
-  font-size: 28px;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 30px;
   font-weight: 900;
-  letter-spacing: 2px;
+  letter-spacing: 2.2px;
   text-transform: uppercase;
-  color: #5cff3b;
-  text-shadow: 0 0 18px rgba(92, 255, 59, 0.36);
+  color: #ffffff;
+  line-height: 1;
+}
+.tc-camp-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+.tc-camp-tab {
+  padding: 3px 10px;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: 1.5px;
+  text-transform: uppercase;
+  color: #9ca3af;
+  border-bottom: 2px solid transparent;
+}
+.tc-camp-tab.active {
+  color: #ffffff;
+  background: linear-gradient(180deg, rgba(125, 16, 22, 0.56) 0%, rgba(125, 16, 22, 0.88) 100%);
+  border-bottom-color: #dc2626;
 }
 .tc-barracks-header-right {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
 }
 .tc-terminal-section {
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  padding: 9px 12px;
-  border-radius: 10px;
-  background: rgba(11, 18, 25, 0.92);
-  border: 1.5px solid rgba(148, 163, 184, 0.25);
+  gap: 8px;
+  padding: 8px 0 8px 12px;
+  border-radius: 0;
+  background: transparent;
+  border-left: 2px solid rgba(255, 255, 255, 0.14);
 }
 .tc-terminal-section.focused {
-  border-color: #5cff3b;
-  box-shadow: 0 0 18px rgba(92, 255, 59, 0.24);
+  border-left-color: #dc2626;
 }
 .tc-section-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 11.5px;
-  font-weight: 900;
+  padding-bottom: 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 13px;
+  font-weight: 800;
   letter-spacing: 1.8px;
   text-transform: uppercase;
-  color: #94a3b8;
+  color: #9ca3af;
 }
 .tc-terminal-section.focused .tc-section-head {
-  color: #e2e8f0;
+  color: #f5f7fa;
+  border-bottom-color: rgba(220, 38, 38, 0.55);
 }
 .tc-op-grid {
   display: grid;
@@ -1499,21 +1910,24 @@ const HUD_STYLES = `
   justify-content: space-between;
   gap: 6px;
   padding: 10px 12px;
-  border-radius: 9px;
-  background: rgba(14, 23, 32, 0.96);
-  border: 2px solid rgba(148, 163, 184, 0.28);
-  color: #f8fafc;
+  border-radius: 0;
+  background: rgba(13, 14, 18, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #f5f7fa;
   font-family: inherit;
   text-align: left;
   cursor: pointer;
-  min-height: 122px;
+  min-height: 118px;
 }
 .tc-op-card:hover {
-  border-color: rgba(248, 250, 252, 0.6);
+  border-color: rgba(255, 255, 255, 0.55);
 }
 .tc-op-card.selected {
-  background: rgba(18, 32, 42, 0.98);
-  box-shadow: 0 0 18px rgba(61, 232, 255, 0.2);
+  background: linear-gradient(90deg, rgba(110, 16, 22, 0.72) 0%, rgba(28, 6, 10, 0.88) 100%);
+  border-color: #dc2626;
+}
+.tc-op-card.tc-focus-ring {
+  border-color: #ffffff;
 }
 .tc-op-top {
   display: flex;
@@ -1522,9 +1936,10 @@ const HUD_STYLES = `
   gap: 8px;
 }
 .tc-op-code-name {
-  font-size: 15px;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 16.5px;
   font-weight: 900;
-  letter-spacing: 0.7px;
+  letter-spacing: 0.9px;
   text-transform: uppercase;
   color: #ffffff;
 }
@@ -1535,37 +1950,39 @@ const HUD_STYLES = `
   flex-wrap: wrap;
 }
 .tc-op-tag {
-  padding: 2px 7px;
-  border-radius: 999px;
-  font-size: 10px;
-  font-weight: 900;
-  letter-spacing: 0.9px;
+  padding: 1px 6px;
+  border-radius: 0;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 1px;
   text-transform: uppercase;
-  background: rgba(10, 16, 24, 0.95);
-  border: 1px solid rgba(148, 163, 184, 0.45);
+  background: rgba(8, 9, 12, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.34);
+  color: #f5f7fa;
 }
 .tc-op-mult {
-  padding: 2px 7px;
-  border-radius: 999px;
-  font-size: 10px;
-  font-weight: 900;
-  letter-spacing: 0.8px;
-  background: rgba(22, 42, 28, 0.94);
-  border: 1px solid rgba(92, 255, 59, 0.55);
-  color: #5cff3b;
+  padding: 1px 6px;
+  border-radius: 0;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.9px;
+  background: rgba(14, 24, 18, 0.9);
+  border: 1px solid rgba(44, 230, 109, 0.55);
+  color: #2ce66d;
 }
 .tc-op-tagline {
   font-size: 11.5px;
-  font-weight: 600;
-  line-height: 1.3;
+  font-weight: 500;
+  line-height: 1.32;
   color: #cbd5e1;
 }
 .tc-op-meta {
-  font-size: 10.5px;
-  font-weight: 900;
-  letter-spacing: 0.8px;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 1px;
   text-transform: uppercase;
-  color: #ffd24d;
+  color: #e8c938;
 }
 .tc-class-grid {
   display: grid;
@@ -1580,48 +1997,51 @@ const HUD_STYLES = `
   justify-content: space-between;
   gap: 8px;
   padding: 10px 12px;
-  border-radius: 9px;
-  background: rgba(16, 23, 33, 0.95);
-  border: 2px solid rgba(148, 163, 184, 0.28);
-  color: #f8fafc;
+  border-radius: 0;
+  background: rgba(13, 14, 18, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  color: #f5f7fa;
   font-family: inherit;
   text-align: left;
   cursor: pointer;
 }
 .tc-class-card.compact {
-  min-height: 186px;
+  min-height: 184px;
 }
 .tc-class-card.locker {
-  min-height: 290px;
-  padding: 14px 15px;
-  gap: 10px;
+  min-height: 312px;
+  padding: 14px 16px;
+  gap: 12px;
 }
 .tc-class-card:hover {
-  border-color: rgba(248, 250, 252, 0.65);
+  border-color: rgba(255, 255, 255, 0.58);
 }
 .tc-class-card.selected {
-  background: rgba(20, 33, 46, 0.98);
-  box-shadow: 0 0 20px rgba(92, 255, 59, 0.22);
+  background: linear-gradient(90deg, rgba(110, 16, 22, 0.78) 0%, rgba(28, 6, 10, 0.9) 100%);
+  border-color: #dc2626;
+}
+.tc-class-card.tc-focus-ring {
+  border-color: #ffffff;
 }
 .tc-class-accent-bar {
-  height: 4px;
+  height: 2px;
   width: 100%;
-  border-radius: 999px;
+  border-radius: 0;
 }
 .tc-class-card-top {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 10px;
 }
 .tc-class-icon-box {
   width: 36px;
   height: 36px;
-  border-radius: 8px;
+  border-radius: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(11, 16, 23, 0.92);
-  border: 1.5px solid rgba(255, 255, 255, 0.25);
+  background: rgba(6, 7, 10, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.28);
   flex-shrink: 0;
 }
 .tc-class-card.locker .tc-class-icon-box {
@@ -1636,38 +2056,40 @@ const HUD_STYLES = `
   flex: 1;
 }
 .tc-class-name {
-  font-size: 16px;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 18px;
   font-weight: 900;
-  letter-spacing: 0.8px;
+  letter-spacing: 1px;
   text-transform: uppercase;
   color: #ffffff;
 }
 .tc-class-card.locker .tc-class-name {
-  font-size: 20px;
+  font-size: 22px;
 }
 .tc-class-merc {
   font-size: 11px;
-  font-weight: 800;
+  font-weight: 700;
   letter-spacing: 0.9px;
   text-transform: uppercase;
-  color: #94a3b8;
+  color: #9ca3af;
 }
 .tc-class-role {
-  font-size: 10px;
-  font-weight: 900;
-  letter-spacing: 1px;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 1.1px;
   text-transform: uppercase;
+  color: #e8c938;
 }
 .tc-equipped-pill {
   display: none;
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: rgba(24, 62, 32, 0.96);
-  border: 1px solid #5cff3b;
-  color: #5cff3b;
+  padding: 2px 6px;
+  border-radius: 0;
+  background: rgba(14, 48, 26, 0.92);
+  border: 1px solid #2ce66d;
+  color: #2ce66d;
   font-size: 9.5px;
   font-weight: 900;
-  letter-spacing: 0.9px;
+  letter-spacing: 1px;
   text-transform: uppercase;
   white-space: nowrap;
 }
@@ -1676,9 +2098,10 @@ const HUD_STYLES = `
 }
 .tc-class-skill-box {
   padding: 7px 9px;
-  border-radius: 7px;
-  background: rgba(10, 15, 22, 0.94);
-  border: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: 0;
+  background: linear-gradient(135deg, rgba(11, 37, 94, 0.48) 0%, rgba(10, 15, 26, 0.88) 100%);
+  border: 1px solid rgba(59, 130, 246, 0.36);
+  border-left: 2px solid #3b82f6;
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -1691,72 +2114,75 @@ const HUD_STYLES = `
   gap: 6px;
 }
 .tc-class-skill-name {
-  font-size: 11.5px;
-  font-weight: 900;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 12.5px;
+  font-weight: 800;
   text-transform: uppercase;
-  letter-spacing: 0.5px;
+  letter-spacing: 0.8px;
   color: #ffffff;
 }
 .tc-class-skill-cd {
-  font-size: 10.5px;
-  font-weight: 900;
-  color: #3de8ff;
+  font-size: 10px;
+  font-weight: 800;
+  color: #93c5fd;
   white-space: nowrap;
 }
 .tc-class-skill-desc {
   font-size: 11px;
-  font-weight: 600;
-  line-height: 1.28;
-  color: #cbd5e1;
+  font-weight: 500;
+  line-height: 1.3;
+  color: #d1d5db;
 }
 .tc-class-card.locker .tc-class-skill-desc {
   font-size: 12.5px;
-  line-height: 1.36;
+  line-height: 1.38;
 }
 .tc-class-stats {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 6px;
 }
 .tc-stat-chip {
   padding: 2px 7px;
-  border-radius: 999px;
-  background: rgba(25, 35, 48, 0.95);
-  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 0;
+  background: rgba(8, 9, 12, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.26);
   font-size: 10px;
-  font-weight: 900;
-  letter-spacing: 0.5px;
-  color: #e2e8f0;
+  font-weight: 800;
+  letter-spacing: 0.7px;
+  color: #f5f7fa;
 }
 .tc-barracks-deploy-row {
   display: flex;
   align-items: center;
-  justify-content: center;
-  padding-top: 2px;
+  justify-content: flex-end;
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.14);
 }
 .tc-deploy-btn {
-  min-width: 360px;
-  padding: 13px 34px;
+  min-width: 320px;
+  padding: 11px 30px;
   font-size: 18px;
-  letter-spacing: 2px;
+  letter-spacing: 2.2px;
 }
 
 /* ---- Armory // Class Locker Overlay ---- */
 .tc-locker-overlay {
-  background: rgba(7, 13, 18, 0.93);
+  background:
+    radial-gradient(ellipse at 0% 50%, rgba(118, 14, 20, 0.28) 0%, rgba(5, 5, 7, 0) 46%),
+    rgba(5, 5, 7, 0.96);
+  justify-content: space-between;
   gap: 16px;
+  padding: 28px 36px 22px;
 }
 .tc-locker-frame {
   width: 100%;
-  max-width: 1160px;
+  max-width: 1208px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  padding: 20px 24px;
-  border-radius: 12px;
-  background: rgba(11, 18, 26, 0.97);
-  border: 2px solid rgba(61, 232, 255, 0.55);
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.72), 0 0 26px rgba(61, 232, 255, 0.14);
+  gap: 18px;
+  flex: 1;
+  justify-content: center;
 }
 .tc-locker-header {
   display: flex;
@@ -1764,75 +2190,149 @@ const HUD_STYLES = `
   justify-content: space-between;
   gap: 16px;
   padding-bottom: 12px;
-  border-bottom: 2px solid rgba(61, 232, 255, 0.42);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.18);
 }
 .tc-locker-title {
   margin: 0;
-  font-size: 32px;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 34px;
   font-weight: 900;
   letter-spacing: 2.4px;
   text-transform: uppercase;
-  color: #3de8ff;
+  color: #ffffff;
 }
 .tc-locker-sub {
-  margin-top: 3px;
-  font-size: 12px;
-  font-weight: 800;
+  margin-top: 4px;
+  font-size: 11.5px;
+  font-weight: 700;
   letter-spacing: 1.4px;
   text-transform: uppercase;
-  color: #94a3b8;
+  color: #9ca3af;
 }
 
-/* ---- Pause Overlay ---- */
+/* ---- Pause Overlay (Obsidian + Vertical Command Stack + Hairline Split Reference Panel) ---- */
 .tc-pause-overlay {
-  background: rgba(7, 10, 16, 0.9);
+  background:
+    radial-gradient(ellipse at 0% 50%, rgba(110, 12, 18, 0.26) 0%, rgba(5, 5, 8, 0) 48%),
+    rgba(5, 5, 8, 0.91);
   justify-content: space-between;
-  gap: 14px;
+  gap: 16px;
+  padding: 24px 36px 20px;
 }
 .tc-pause-header {
-  text-align: center;
+  width: 100%;
+  max-width: 1208px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.18);
+}
+.tc-pause-title-col {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 .tc-pause-title {
   margin: 0;
-  font-size: 34px;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 36px;
   font-weight: 900;
   letter-spacing: 3px;
   text-transform: uppercase;
-  color: #5cff3b;
-  text-shadow: 0 0 18px rgba(92, 255, 59, 0.4);
+  color: #ffffff;
+  line-height: 1;
+}
+.tc-pause-accent-bar {
+  width: 68px;
+  height: 3px;
+  background: #dc2626;
 }
 .tc-pause-sub {
-  margin-top: 3px;
-  font-size: 13px;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 13.5px;
   font-weight: 800;
-  letter-spacing: 1.6px;
+  letter-spacing: 1.5px;
   text-transform: uppercase;
-  color: #3de8ff;
+  color: #9ca3af;
+  text-align: right;
+}
+.tc-pause-body {
+  width: 100%;
+  max-width: 1208px;
+  display: grid;
+  grid-template-columns: 310px 1px 1fr;
+  gap: 24px;
+  flex: 1;
+  min-height: 0;
+  align-items: stretch;
+}
+.tc-pause-divider-v {
+  width: 1px;
+  background: rgba(255, 255, 255, 0.16);
+}
+.tc-pause-actions {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0;
+}
+.tc-pause-actions .tc-btn {
+  width: 100%;
+  min-width: 0;
+  padding: 15px 18px;
+  text-align: left;
+  font-size: 17px;
+  letter-spacing: 1.8px;
+  border: none;
+  border-top: 1px solid rgba(255, 255, 255, 0.16);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.16);
+  margin-top: -1px;
+  background: rgba(10, 11, 14, 0.54);
+  color: #d1d5db;
+}
+.tc-pause-actions .tc-btn.primary {
+  background: rgba(16, 17, 21, 0.72);
+  color: #ffffff;
+}
+.tc-pause-actions .tc-btn.selected {
+  position: relative;
+  z-index: 2;
+  background: var(--tc-crimson-fill);
+  color: #ffffff;
+  border-left: 3px solid #dc2626;
 }
 .tc-pause-cards {
-  width: 100%;
-  max-width: 1180px;
   display: grid;
-  grid-template-columns: 1.24fr 1fr;
-  gap: 18px;
-  flex: 1;
+  grid-template-columns: 1.18fr 1fr;
+  gap: 22px;
   min-height: 0;
 }
 .tc-guide-card {
-  padding: 14px 18px;
+  padding: 4px 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
   min-height: 0;
 }
 .tc-guide-title {
+  display: inline-block;
+  align-self: flex-start;
+  padding: 4px 12px;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
   font-size: 14px;
   font-weight: 900;
   letter-spacing: 1.8px;
   text-transform: uppercase;
-  color: #ff2e88;
-  padding-bottom: 6px;
-  border-bottom: 1.5px solid rgba(255, 46, 136, 0.42);
+  color: #ffffff;
+  background: linear-gradient(180deg, rgba(125, 16, 22, 0.52) 0%, rgba(125, 16, 22, 0.88) 100%);
+  border-bottom: 2px solid #dc2626;
+}
+.tc-guide-title.secondary {
+  background: transparent;
+  border-bottom: 2px solid rgba(255, 255, 255, 0.28);
+  padding-left: 0;
 }
 .tc-ctrl-list {
   display: flex;
@@ -1841,14 +2341,17 @@ const HUD_STYLES = `
 }
 .tc-ctrl-subhead {
   margin-top: 4px;
-  font-size: 11px;
+  padding-bottom: 3px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.14);
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 11.5px;
   font-weight: 900;
-  letter-spacing: 1.5px;
+  letter-spacing: 1.6px;
   text-transform: uppercase;
-  color: #5cff3b;
+  color: #e8c938;
 }
 .tc-ctrl-subhead.vehicle {
-  color: #ff7a14;
+  color: #f5f7fa;
   margin-top: 8px;
 }
 .tc-ctrl-row {
@@ -1860,13 +2363,13 @@ const HUD_STYLES = `
 }
 .tc-ctrl-action {
   font-size: 12.5px;
-  font-weight: 700;
-  color: #e2e8f0;
+  font-weight: 600;
+  color: #e5e7eb;
   white-space: nowrap;
 }
 .tc-ctrl-dots {
   flex: 1;
-  border-bottom: 1px dotted rgba(148, 163, 184, 0.35);
+  border-bottom: 1px dotted rgba(255, 255, 255, 0.18);
   height: 1px;
 }
 .tc-ctrl-keys {
@@ -1874,140 +2377,151 @@ const HUD_STYLES = `
   align-items: center;
   gap: 4px;
   font-size: 12px;
-  font-weight: 800;
-  color: #94a3b8;
+  font-weight: 700;
+  color: #9ca3af;
 }
 .tc-tip-list {
   display: flex;
   flex-direction: column;
-  gap: 11px;
+  gap: 10px;
 }
 .tc-tip-item {
-  padding: 9px 11px;
-  border-radius: 8px;
-  background: rgba(16, 23, 33, 0.92);
-  border-left: 3.5px solid #5cff3b;
+  padding: 8px 10px;
+  border-radius: 0;
+  background: rgba(14, 15, 19, 0.72);
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  border-left: 2px solid #dc2626;
 }
 .tc-tip-title {
-  font-size: 12px;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 13px;
   font-weight: 900;
-  letter-spacing: 1px;
+  letter-spacing: 1.1px;
   text-transform: uppercase;
-  margin-bottom: 4px;
+  margin-bottom: 3px;
 }
 .tc-tip-body {
-  font-size: 12.5px;
-  font-weight: 600;
-  line-height: 1.36;
-  color: #cbd5e1;
-}
-.tc-pause-actions {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 14px;
-}
-.tc-pause-actions .tc-btn {
-  min-width: 215px;
-  padding: 11px 18px;
-  font-size: 15px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.38;
+  color: #d1d5db;
 }
 
-/* ---- Victory / Defeat Overlay ---- */
+/* ---- Victory / Defeat Overlay (Obsidian Debrief + Diamond Rank) ---- */
 .tc-gameover-overlay {
-  background: rgba(7, 10, 16, 0.91);
-  gap: 14px;
+  background:
+    radial-gradient(ellipse at 0% 50%, rgba(118, 14, 20, 0.26) 0%, rgba(5, 5, 7, 0) 48%),
+    rgba(5, 5, 8, 0.94);
+  justify-content: space-between;
+  gap: 16px;
+  padding: 36px 36px 22px;
 }
 .tc-gameover-card {
   width: 100%;
-  max-width: 880px;
-  padding: 22px 28px;
+  max-width: 920px;
+  margin: auto 0;
+  padding: 24px 30px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  border: 2px solid rgba(92, 255, 59, 0.55);
+  gap: 18px;
+  border-radius: 0;
+  background: rgba(10, 11, 15, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-top: 3px solid #2ce66d;
 }
 .tc-gameover-card.defeat {
-  border-color: rgba(255, 46, 136, 0.72);
+  border-top-color: #dc2626;
 }
 .tc-go-header {
-  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.14);
 }
 .tc-go-title {
   margin: 0;
-  font-size: 42px;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 44px;
   font-weight: 900;
   letter-spacing: 3px;
   text-transform: uppercase;
-  color: #5cff3b;
+  color: #ffffff;
+  line-height: 0.98;
 }
 .tc-gameover-card.defeat .tc-go-title {
-  color: #ff2e88;
+  color: #ef4444;
 }
 .tc-go-sub {
-  margin-top: 4px;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
   font-size: 13.5px;
   font-weight: 800;
-  letter-spacing: 1.3px;
+  letter-spacing: 1.5px;
   text-transform: uppercase;
-  color: #cbd5e1;
+  color: #9ca3af;
 }
 .tc-go-hero {
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 28px;
-  padding: 14px 18px;
-  border-radius: 10px;
-  background: rgba(14, 21, 31, 0.95);
-  border: 1.5px solid rgba(148, 163, 184, 0.25);
+  gap: 32px;
+  padding: 14px 20px;
+  border-radius: 0;
+  background: rgba(14, 15, 20, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.14);
 }
-.tc-rank-badge {
-  width: 96px;
-  height: 96px;
-  border-radius: 16px;
+.tc-rank-stage {
+  position: relative;
+  width: 88px;
+  height: 88px;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 56px;
+  flex-shrink: 0;
+}
+.tc-rank-diamond {
+  position: absolute;
+  width: 64px;
+  height: 64px;
+  transform: rotate(45deg);
+  background: rgba(8, 9, 12, 0.96);
+  border: 2px solid #e8c938;
+}
+.tc-rank-badge {
+  position: relative;
+  z-index: 1;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 48px;
   font-weight: 900;
   line-height: 1;
-  background: rgba(11, 16, 23, 0.96);
-  border: 3px solid #5cff3b;
-  color: #5cff3b;
-  box-shadow: 0 0 24px rgba(92, 255, 59, 0.35);
+  color: #e8c938;
 }
 .tc-rank-badge.rank-S {
-  border-color: #ff2e88;
-  color: #ffd24d;
-  box-shadow: 0 0 28px rgba(255, 46, 136, 0.55);
+  color: #e8c938;
 }
 .tc-rank-badge.rank-A {
-  border-color: #5cff3b;
-  color: #5cff3b;
+  color: #2ce66d;
 }
 .tc-rank-badge.rank-B {
-  border-color: #3de8ff;
-  color: #3de8ff;
+  color: #3b82f6;
 }
 .tc-rank-badge.rank-C {
-  border-color: #ff7a14;
-  color: #ff7a14;
+  color: #e59430;
 }
 .tc-go-score-col {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
 }
 .tc-go-score-lbl {
-  font-size: 12px;
-  font-weight: 900;
-  letter-spacing: 1.6px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 1.8px;
   text-transform: uppercase;
-  color: #94a3b8;
+  color: #9ca3af;
 }
 .tc-go-score-val {
-  font-size: 40px;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 42px;
   font-weight: 900;
   line-height: 1;
   color: #ffffff;
@@ -2017,21 +2531,23 @@ const HUD_STYLES = `
   display: flex;
   align-items: center;
   gap: 10px;
-  font-size: 13px;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 13.5px;
   font-weight: 800;
-  color: #3de8ff;
+  letter-spacing: 0.9px;
+  color: #e8c938;
   font-variant-numeric: tabular-nums;
 }
 .tc-new-best-pill {
   display: none;
-  padding: 2px 9px;
-  border-radius: 999px;
-  background: rgba(255, 46, 136, 0.24);
-  border: 1px solid #ff2e88;
-  color: #ffd24d;
-  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 0;
+  background: rgba(125, 16, 22, 0.85);
+  border: 1px solid #dc2626;
+  color: #ffffff;
+  font-size: 10.5px;
   font-weight: 900;
-  letter-spacing: 1px;
+  letter-spacing: 1.2px;
 }
 .tc-new-best-pill.visible {
   display: inline-block;
@@ -2043,46 +2559,48 @@ const HUD_STYLES = `
 }
 .tc-go-stat-box {
   padding: 10px 14px;
-  border-radius: 8px;
-  background: rgba(15, 22, 32, 0.94);
-  border: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: 0;
+  background: rgba(14, 15, 20, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   display: flex;
   flex-direction: column;
   gap: 3px;
 }
 .tc-go-stat-lbl {
-  font-size: 10.5px;
-  font-weight: 900;
-  letter-spacing: 1.2px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 1.3px;
   text-transform: uppercase;
-  color: #94a3b8;
+  color: #9ca3af;
 }
 .tc-go-stat-val {
-  font-size: 22px;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 24px;
   font-weight: 900;
-  color: #f8fafc;
+  color: #f5f7fa;
   font-variant-numeric: tabular-nums;
 }
 .tc-go-actions {
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 14px;
+  justify-content: flex-start;
+  gap: 12px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.14);
 }
 .tc-go-actions .tc-btn {
-  min-width: 230px;
-  padding: 12px 18px;
-  font-size: 15px;
+  min-width: 218px;
+  padding: 11px 18px;
+  font-size: 16px;
 }
 
-/* ---- Dedicated Loading Screen Overlay ---- */
+/* ---- Dedicated Loading Screen Overlay (Pitch Obsidian + Crimson Horizon) ---- */
 .tc-loading-overlay {
   background:
-    radial-gradient(circle at 50% 28%, rgba(92, 255, 59, 0.12) 0%, rgba(11, 18, 26, 0) 56%),
-    radial-gradient(circle at 50% 82%, rgba(255, 46, 136, 0.14) 0%, rgba(10, 12, 20, 0) 54%),
-    linear-gradient(180deg, #070b11 0%, #0b131b 52%, #110b16 100%);
+    radial-gradient(ellipse at 50% 88%, rgba(125, 16, 22, 0.26) 0%, rgba(5, 5, 7, 0) 56%),
+    #050507;
   justify-content: space-between;
-  padding: 56px 72px 40px;
+  padding: 64px 72px 32px;
   z-index: 6;
 }
 .tc-loading-header {
@@ -2096,40 +2614,32 @@ const HUD_STYLES = `
 }
 .tc-loading-title {
   margin: 0;
-  font-size: 62px;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 68px;
   font-weight: 900;
-  letter-spacing: 3.5px;
-  line-height: 0.96;
+  letter-spacing: 4px;
+  line-height: 0.94;
   text-transform: uppercase;
-  color: #5cff3b;
-  text-shadow: 0 4px 0 #08120c, 0 0 28px rgba(92, 255, 59, 0.48);
+  color: #f5f7fa;
 }
 .tc-loading-accent {
   width: 100%;
-  max-width: 540px;
-  height: 3px;
+  max-width: 480px;
+  height: 2px;
   margin-top: 10px;
-  border-radius: 999px;
-  background: linear-gradient(
-    90deg,
-    rgba(92, 255, 59, 0) 0%,
-    #5cff3b 28%,
-    #ff2e88 72%,
-    rgba(255, 46, 136, 0) 100%
-  );
-  box-shadow: 0 0 14px rgba(255, 46, 136, 0.45);
+  background: linear-gradient(90deg, transparent 0%, #dc2626 22%, #dc2626 78%, transparent 100%);
 }
 .tc-loading-card {
   width: 100%;
   max-width: 740px;
-  padding: 26px 32px;
+  padding: 20px 26px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  background: rgba(11, 16, 24, 0.96);
-  border: 2px solid rgba(92, 255, 59, 0.5);
-  border-top: 3px solid #ff2e88;
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.72), 0 0 28px rgba(92, 255, 59, 0.14);
+  gap: 12px;
+  border-radius: 0;
+  background: rgba(11, 12, 16, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-top: 2px solid #dc2626;
 }
 .tc-loading-head {
   display: flex;
@@ -2138,44 +2648,43 @@ const HUD_STYLES = `
   gap: 16px;
 }
 .tc-loading-stage {
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
   font-size: 18px;
   font-weight: 900;
   letter-spacing: 2px;
   text-transform: uppercase;
-  color: #f8fafc;
+  color: #f5f7fa;
 }
 .tc-loading-pct {
-  font-size: 28px;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 26px;
   font-weight: 900;
   letter-spacing: 1px;
-  color: #5cff3b;
+  color: #dc2626;
   font-variant-numeric: tabular-nums;
-  text-shadow: 0 0 14px rgba(92, 255, 59, 0.45);
 }
 .tc-loading-track {
   width: 100%;
-  height: 16px;
-  border-radius: 999px;
-  background: #101824;
-  border: 1.5px solid rgba(61, 232, 255, 0.45);
+  height: 6px;
+  border-radius: 0;
+  background: rgba(255, 255, 255, 0.12);
   overflow: hidden;
-  box-shadow: inset 0 2px 6px rgba(0, 0, 0, 0.75);
 }
 .tc-loading-bar {
   width: 100%;
   height: 100%;
-  background: linear-gradient(90deg, #32d94e 0%, #5cff3b 62%, #ff2e88 100%);
+  background: linear-gradient(90deg, #991b1b 0%, #dc2626 72%, #f5f7fa 100%);
   transform-origin: left center;
   transform: scaleX(0);
   will-change: transform;
   contain: layout style;
 }
 .tc-loading-detail {
-  font-size: 14px;
-  font-weight: 700;
+  font-size: 13px;
+  font-weight: 600;
   letter-spacing: 0.6px;
-  color: #94a3b8;
-  min-height: 20px;
+  color: #9ca3af;
+  min-height: 18px;
 }
 `;
 
@@ -2230,12 +2739,190 @@ function createKeycap(doc: Document, label: string, inline = false): HTMLElement
 
 function createSvgElement(
   doc: Document,
-  tag: "svg" | "g" | "path" | "line" | "circle" | "ellipse",
+  tag: "svg" | "g" | "path" | "line" | "circle" | "ellipse" | "rect" | "polygon",
 ): Element {
   if (typeof doc.createElementNS === "function") {
     return doc.createElementNS(SVG_NS, tag);
   }
   return doc.createElement("span");
+}
+
+function buildObjectiveDiamondSvg(doc: Document, primary: boolean, size = 14): Element {
+  const svg = createSvgElement(doc, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("aria-hidden", "true");
+
+  const outer = createSvgElement(doc, "polygon");
+  outer.setAttribute("points", "8,1.2 14.8,8 8,14.8 1.2,8");
+  outer.setAttribute("fill", primary ? "rgba(232,201,56,0.12)" : "none");
+  outer.setAttribute("stroke", primary ? "#E8C938" : "rgba(245,247,250,0.72)");
+  outer.setAttribute("stroke-width", primary ? "1.6" : "1.3");
+  svg.appendChild(outer);
+
+  const inner = createSvgElement(doc, "polygon");
+  inner.setAttribute("points", "8,5.2 10.8,8 8,10.8 5.2,8");
+  inner.setAttribute("fill", primary ? "#E8C938" : "rgba(245,247,250,0.68)");
+  svg.appendChild(inner);
+
+  return svg;
+}
+
+function buildGearSvg(doc: Document, size = 14): Element {
+  const svg = createSvgElement(doc, "svg");
+  svg.setAttribute("viewBox", "0 0 20 20");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("aria-hidden", "true");
+
+  const path = createSvgElement(doc, "path");
+  path.setAttribute(
+    "d",
+    "M8.4 2h3.2l.5 2.1c.6.2 1.1.4 1.6.8l1.9-1.1 2.2 2.2-1.1 1.9c.3.5.6 1 .8 1.6l2.1.5v3.2l-2.1.5c-.2.6-.4 1.1-.8 1.6l1.1 1.9-2.2 2.2-1.9-1.1c-.5.3-1 .6-1.6.8L11.6 18H8.4l-.5-2.1c-.6-.2-1.1-.4-1.6-.8l-1.9 1.1-2.2-2.2 1.1-1.9c-.3-.5-.6-1-.8-1.6L.4 10V6.8l2.1-.5c.2-.6.4-1.1.8-1.6L2.2 2.8 4.4.6l1.9 1.1c.5-.3 1-.6 1.6-.8L8.4 2ZM10 7a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z",
+  );
+  path.setAttribute("fill", "#E8C938");
+  svg.appendChild(path);
+  return svg;
+}
+
+function buildWeaponSilhouetteSvg(doc: Document, weaponId: WeaponId): Element {
+  const svg = createSvgElement(doc, "svg");
+  svg.setAttribute("viewBox", "0 0 68 22");
+  svg.setAttribute("width", "66");
+  svg.setAttribute("height", "21");
+  svg.setAttribute("aria-hidden", "true");
+
+  const path = createSvgElement(doc, "path");
+  path.setAttribute("d", WEAPON_SILHOUETTE_PATHS[weaponId]);
+  path.setAttribute("fill", "currentColor");
+  svg.appendChild(path);
+  return svg;
+}
+
+function buildGrenadeSvg(doc: Document): Element {
+  const svg = createSvgElement(doc, "svg");
+  svg.setAttribute("viewBox", "0 0 18 18");
+  svg.setAttribute("width", "15");
+  svg.setAttribute("height", "15");
+  svg.setAttribute("aria-hidden", "true");
+
+  const path = createSvgElement(doc, "path");
+  path.setAttribute(
+    "d",
+    "M7 2h4v2h1.5l1.5 2-1.2 1.1-.8-.9V7c1.8.8 3 2.6 3 4.6 0 2.9-2.2 5-6 5s-6-2.1-6-5c0-2 1.2-3.8 3-4.6V4h1V2Zm-1.6 8h7.2M5.4 13h7.2",
+  );
+  path.setAttribute("fill", "currentColor");
+  svg.appendChild(path);
+  return svg;
+}
+
+function buildBatSvg(doc: Document): Element {
+  const svg = createSvgElement(doc, "svg");
+  svg.setAttribute("viewBox", "0 0 34 12");
+  svg.setAttribute("width", "28");
+  svg.setAttribute("height", "10");
+  svg.setAttribute("aria-hidden", "true");
+
+  const path = createSvgElement(doc, "path");
+  path.setAttribute(
+    "d",
+    "M2 5.2h9l4-1.6 15-1.2c1.2 0 2 .9 2 3.6s-.8 3.6-2 3.6l-15-1.2-4-1.6H2V5.2Z",
+  );
+  path.setAttribute("fill", "currentColor");
+  svg.appendChild(path);
+  return svg;
+}
+
+function buildWinchHookSvg(doc: Document): Element {
+  const svg = createSvgElement(doc, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "22");
+  svg.setAttribute("height", "22");
+  svg.setAttribute("aria-hidden", "true");
+
+  const path = createSvgElement(doc, "path");
+  path.setAttribute(
+    "d",
+    "M3 19 14.2 7.8M11 4.5l8.5 8.5M14.5 3.5l6 1-1 6-2-2-3.5 3.5-1.5-1.5 3.5-3.5-1.5-3.5Z",
+  );
+  path.setAttribute("fill", "none");
+  path.setAttribute("stroke", "currentColor");
+  path.setAttribute("stroke-width", "1.9");
+  path.setAttribute("stroke-linecap", "square");
+  svg.appendChild(path);
+  return svg;
+}
+
+function buildEmpBurstSvg(doc: Document): Element {
+  const svg = createSvgElement(doc, "svg");
+  svg.setAttribute("viewBox", "0 0 28 28");
+  svg.setAttribute("width", "26");
+  svg.setAttribute("height", "26");
+  svg.setAttribute("aria-hidden", "true");
+
+  const path = createSvgElement(doc, "path");
+  path.setAttribute(
+    "d",
+    "M15.2 3 7.5 14.5h5.7L11.8 25l8.7-12.2h-5.6L15.2 3ZM4 9.5l3 2m17-2-3 2M4 18.5l3-2m17 2-3-2",
+  );
+  path.setAttribute("fill", "currentColor");
+  path.setAttribute("stroke", "currentColor");
+  path.setAttribute("stroke-width", "1.2");
+  path.setAttribute("stroke-linejoin", "miter");
+  svg.appendChild(path);
+  return svg;
+}
+
+function buildCircularGauge(
+  doc: Document,
+  kind: "turret" | "armor" | "fuel",
+  iconPath: string,
+): { readonly item: HTMLDivElement; readonly val: HTMLSpanElement; readonly fgCircle: Element } {
+  const item = doc.createElement("div");
+  item.className = "tc-veh-gauge-item";
+  item.dataset["vehicleGauge"] = kind;
+
+  const val = doc.createElement("span");
+  val.className = "tc-veh-gauge-val";
+  val.textContent = kind === "turret" ? "∞" : "100%";
+
+  const ringWrap = doc.createElement("div");
+  ringWrap.className = "tc-veh-gauge-ring";
+
+  const svg = createSvgElement(doc, "svg");
+  svg.setAttribute("viewBox", "0 0 34 34");
+  svg.setAttribute("width", "34");
+  svg.setAttribute("height", "34");
+  svg.setAttribute("aria-hidden", "true");
+
+  const bgCircle = createSvgElement(doc, "circle");
+  bgCircle.setAttribute("class", "tc-ring-bg");
+  bgCircle.setAttribute("cx", "17");
+  bgCircle.setAttribute("cy", "17");
+  bgCircle.setAttribute("r", String(GAUGE_RADIUS));
+
+  const fgCircle = createSvgElement(doc, "circle");
+  fgCircle.setAttribute("class", `tc-ring-fg ${kind}`);
+  fgCircle.setAttribute("data-gauge-ring", kind);
+  fgCircle.setAttribute("cx", "17");
+  fgCircle.setAttribute("cy", "17");
+  fgCircle.setAttribute("r", String(GAUGE_RADIUS));
+  fgCircle.setAttribute("stroke-dasharray", String(GAUGE_CIRCUMFERENCE));
+  fgCircle.setAttribute("stroke-dashoffset", "0");
+
+  const icon = createSvgElement(doc, "path");
+  icon.setAttribute("d", iconPath);
+  icon.setAttribute("fill", kind === "armor" ? "#F5F7FA" : "#E8C938");
+
+  svg.appendChild(bgCircle);
+  svg.appendChild(fgCircle);
+  svg.appendChild(icon);
+  ringWrap.appendChild(svg);
+
+  item.appendChild(val);
+  item.appendChild(ringWrap);
+  return { item, val, fgCircle };
 }
 
 interface BloodClusterSpec {
@@ -2458,15 +3145,16 @@ function buildBloodSpatterOverlay(doc: Document): {
   return { root, clusters };
 }
 
-function buildClassIconSvg(doc: Document, spec: ClassSpec): Element {
+function buildClassIconSvg(doc: Document, classId: CommandoClassId, size = 22): Element {
   const svg = createSvgElement(doc, "svg");
   svg.setAttribute("viewBox", "0 0 28 28");
-  svg.setAttribute("width", "24");
-  svg.setAttribute("height", "24");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("aria-hidden", "true");
 
   const path = createSvgElement(doc, "path");
-  path.setAttribute("d", CLASS_ICON_PATHS[spec.id]);
-  path.setAttribute("fill", spec.accentHex);
+  path.setAttribute("d", CLASS_ICON_PATHS[classId]);
+  path.setAttribute("fill", "#F5F7FA");
   svg.appendChild(path);
   return svg;
 }
@@ -2482,8 +3170,8 @@ function buildHitmarkerSvg(doc: Document): Element {
     const p = createSvgElement(doc, "path");
     p.setAttribute("d", d);
     p.setAttribute("stroke", "currentColor");
-    p.setAttribute("stroke-width", "2.6");
-    p.setAttribute("stroke-linecap", "round");
+    p.setAttribute("stroke-width", "2.4");
+    p.setAttribute("stroke-linecap", "square");
     svg.appendChild(p);
   }
   return svg;
@@ -2495,7 +3183,7 @@ function appendBindingBadge(
   useXbox: boolean,
   glyph: XboxGlyphId,
   keyLabel: string,
-  sizePx = 20,
+  sizePx = 18,
 ): void {
   if (useXbox) {
     parent.appendChild(createXboxGlyphElement(doc, glyph, { sizePx }));
@@ -2574,19 +3262,23 @@ export class ToxicCommandoHud {
   private readonly radioSpeakerEl: HTMLSpanElement | null = null;
   private readonly radioTextEl: HTMLDivElement | null = null;
 
-  // Top-center Hub Banner & Range Counter
+  // Top-Left Hub Objectives & Top-Right Hub Operation / Firing Range Status
   private readonly hubBannerEl: HTMLDivElement | null = null;
+  private readonly hubStatusWrapEl: HTMLDivElement | null = null;
   private readonly hubOpChipEl: HTMLSpanElement | null = null;
   private readonly rangeBadgeEl: HTMLDivElement | null = null;
   private readonly rangeStatsEl: HTMLSpanElement | null = null;
 
-  // Top-center Mission Objective, Compass, Gate, Boss, Telegraph & Extraction
+  // Top-Left Mission Objectives & Top-Center Hairline Compass, Boss, Telegraph & Extraction
   private readonly objCardEl: HTMLDivElement | null = null;
   private readonly stageTagEl: HTMLSpanElement | null = null;
+  private readonly compassPinEl: HTMLDivElement | null = null;
+  private readonly compassChevLeftEl: HTMLSpanElement | null = null;
+  private readonly compassChevRightEl: HTMLSpanElement | null = null;
   private readonly compassArrowEl: HTMLSpanElement | null = null;
   private readonly compassDistEl: HTMLSpanElement | null = null;
   private readonly objTitleEl: HTMLDivElement | null = null;
-  private readonly objDetailEl: HTMLDivElement | null = null;
+  private readonly objDetailEl: HTMLSpanElement | null = null;
   private readonly gateProgressEl: HTMLDivElement | null = null;
   private readonly gatePctEl: HTMLSpanElement | null = null;
   private readonly gateFillEl: HTMLDivElement | null = null;
@@ -2604,8 +3296,8 @@ export class ToxicCommandoHud {
   private readonly hitmarkerEl: HTMLDivElement | null = null;
   private readonly promptPillEl: HTMLDivElement | null = null;
 
-  // Bottom-left vitals & vehicle telemetry
-  private readonly vitalsCardEl: HTMLDivElement | null = null;
+  // Bottom-Left compact vitals
+  private readonly vitalsEmblemEl: HTMLDivElement | null = null;
   private readonly classTagEl: HTMLSpanElement | null = null;
   private readonly hpReadoutEl: HTMLSpanElement | null = null;
   private readonly hpFillEl: HTMLDivElement | null = null;
@@ -2614,28 +3306,18 @@ export class ToxicCommandoHud {
   private readonly sludgeFillEl: HTMLDivElement | null = null;
   private readonly onFootRowEl: HTMLDivElement | null = null;
   private readonly skillPillEl: HTMLDivElement | null = null;
+  private readonly skillEmblemEl: HTMLSpanElement | null = null;
   private readonly skillIconSlotEl: HTMLSpanElement | null = null;
   private readonly skillNameEl: HTMLSpanElement | null = null;
   private readonly skillStatusEl: HTMLSpanElement | null = null;
-  private readonly grenadePillEl: HTMLDivElement | null = null;
-  private readonly grenadeIconSlotEl: HTMLSpanElement | null = null;
-  private readonly grenadeCountEl: HTMLSpanElement | null = null;
   private readonly vehicleRecoverBadgeEl: HTMLDivElement | null = null;
-  private readonly vehicleHudEl: HTMLDivElement | null = null;
-  private readonly vehicleSpeedEl: HTMLSpanElement | null = null;
-  private readonly vehicleArmorValEl: HTMLSpanElement | null = null;
-  private readonly vehicleArmorFillEl: HTMLDivElement | null = null;
-  private readonly vehicleFuelValEl: HTMLSpanElement | null = null;
-  private readonly vehicleFuelFillEl: HTMLDivElement | null = null;
-  private readonly mudBadgeEl: HTMLSpanElement | null = null;
-  private readonly winchPillEl: HTMLSpanElement | null = null;
-  private readonly winchIconSlotEl: HTMLSpanElement | null = null;
-  private readonly winchLabelEl: HTMLSpanElement | null = null;
-  private readonly empPillEl: HTMLSpanElement | null = null;
-  private readonly empIconSlotEl: HTMLSpanElement | null = null;
-  private readonly empLabelEl: HTMLSpanElement | null = null;
 
-  // Bottom-right weapons & turret
+  // Bottom-Center Vehicle Control Strip & Mud Alert
+  private readonly vehBottomCenterEl: HTMLDivElement | null = null;
+  private readonly mudBadgeEl: HTMLSpanElement | null = null;
+  private readonly vehControlStripEl: HTMLDivElement | null = null;
+
+  // Bottom-Right Weapons Stack & Maverick Cluster (Winch + EMP Diamond + 3 Circular SVG Gauges)
   private readonly onFootWeaponsEl: HTMLDivElement | null = null;
   private readonly weaponNameEl: HTMLSpanElement | null = null;
   private readonly ammoMagEl: HTMLSpanElement | null = null;
@@ -2643,9 +3325,24 @@ export class ToxicCommandoHud {
   private readonly reloadWrapEl: HTMLDivElement | null = null;
   private readonly reloadFillEl: HTMLDivElement | null = null;
   private readonly weaponSlotEls = new Map<WeaponId, HTMLDivElement>();
+  private readonly grenadePillEl: HTMLDivElement | null = null;
+  private readonly grenadeIconSlotEl: HTMLSpanElement | null = null;
+  private readonly grenadeCountEl: HTMLSpanElement | null = null;
   private readonly meleeHintEl: HTMLDivElement | null = null;
+
+  private readonly vehicleHudEl: HTMLDivElement | null = null;
+  private readonly vehicleSpeedEl: HTMLSpanElement | null = null;
   private readonly turretPanelEl: HTMLDivElement | null = null;
-  private readonly turretHintsEl: HTMLDivElement | null = null;
+  private readonly winchPillEl: HTMLDivElement | null = null;
+  private readonly winchIconSlotEl: HTMLSpanElement | null = null;
+  private readonly winchLabelEl: HTMLSpanElement | null = null;
+  private readonly empPillEl: HTMLDivElement | null = null;
+  private readonly empIconSlotEl: HTMLSpanElement | null = null;
+  private readonly empLabelEl: HTMLSpanElement | null = null;
+  private readonly vehicleArmorValEl: HTMLSpanElement | null = null;
+  private readonly vehicleArmorRingEl: Element | null = null;
+  private readonly vehicleFuelValEl: HTMLSpanElement | null = null;
+  private readonly vehicleFuelRingEl: Element | null = null;
 
   // Loading overlay
   private readonly loadingOverlayEl: HTMLDivElement | null = null;
@@ -2659,6 +3356,7 @@ export class ToxicCommandoHud {
   private readonly barracksOverlayEl: HTMLDivElement | null = null;
   private readonly barracksBestTopEl: HTMLDivElement | null = null;
   private readonly barracksBestSubEl: HTMLDivElement | null = null;
+  private readonly barracksTabEls = new Map<BarracksFocusSection, HTMLSpanElement>();
   private readonly barracksOpSectionEl: HTMLDivElement | null = null;
   private readonly barracksClassSectionEl: HTMLDivElement | null = null;
   private readonly barracksOpCards = new Map<OperationId, HTMLButtonElement>();
@@ -2679,12 +3377,14 @@ export class ToxicCommandoHud {
   private readonly pauseCtrlListEl: HTMLDivElement | null = null;
   private readonly pauseTipListEl: HTMLDivElement | null = null;
   private readonly pauseButtons: HTMLButtonElement[] = [];
+  private readonly pauseHintsEl: HTMLDivElement | null = null;
 
   // Victory / Defeat overlay
   private readonly gameOverOverlayEl: HTMLDivElement | null = null;
   private readonly gameOverCardEl: HTMLDivElement | null = null;
   private readonly gameOverTitleEl: HTMLHeadingElement | null = null;
   private readonly gameOverSubEl: HTMLDivElement | null = null;
+  private readonly gameOverRankDiamondEl: HTMLDivElement | null = null;
   private readonly gameOverRankEl: HTMLDivElement | null = null;
   private readonly gameOverScoreEl: HTMLDivElement | null = null;
   private readonly gameOverBestEl: HTMLSpanElement | null = null;
@@ -2790,8 +3490,10 @@ export class ToxicCommandoHud {
   private lastVehSpeedKph = Number.NaN;
   private lastVehArmor = -1;
   private lastVehMaxArmor = -1;
+  private lastVehArmorLow: boolean | null = null;
   private lastVehFuel = -1;
   private lastVehMaxFuel = -1;
+  private lastVehFuelLow: boolean | null = null;
   private lastVehInMud: boolean | null = null;
   private lastVehIconMode: InputDisplayMode | null = null;
   private lastVehWinchState: -1 | 0 | 1 | 2 = -1;
@@ -2902,11 +3604,15 @@ export class ToxicCommandoHud {
     this.radioSpeakerEl = playing.radioSpeaker;
     this.radioTextEl = playing.radioText;
     this.hubBannerEl = playing.hubBanner;
+    this.hubStatusWrapEl = playing.hubStatusWrap;
     this.hubOpChipEl = playing.hubOpChip;
     this.rangeBadgeEl = playing.rangeBadge;
     this.rangeStatsEl = playing.rangeStats;
     this.objCardEl = playing.objCard;
     this.stageTagEl = playing.stageTag;
+    this.compassPinEl = playing.compassPin;
+    this.compassChevLeftEl = playing.compassChevLeft;
+    this.compassChevRightEl = playing.compassChevRight;
     this.compassArrowEl = playing.compassArrow;
     this.compassDistEl = playing.compassDist;
     this.objTitleEl = playing.objTitle;
@@ -2925,7 +3631,7 @@ export class ToxicCommandoHud {
     this.crosshairEl = playing.crosshair;
     this.hitmarkerEl = playing.hitmarker;
     this.promptPillEl = playing.promptPill;
-    this.vitalsCardEl = playing.vitalsCard;
+    this.vitalsEmblemEl = playing.vitalsEmblem;
     this.classTagEl = playing.classTag;
     this.hpReadoutEl = playing.hpReadout;
     this.hpFillEl = playing.hpFill;
@@ -2934,35 +3640,37 @@ export class ToxicCommandoHud {
     this.sludgeFillEl = playing.sludgeFill;
     this.onFootRowEl = playing.onFootRow;
     this.skillPillEl = playing.skillPill;
+    this.skillEmblemEl = playing.skillEmblem;
     this.skillIconSlotEl = playing.skillIconSlot;
     this.skillNameEl = playing.skillName;
     this.skillStatusEl = playing.skillStatus;
-    this.grenadePillEl = playing.grenadePill;
-    this.grenadeIconSlotEl = playing.grenadeIconSlot;
-    this.grenadeCountEl = playing.grenadeCount;
     this.vehicleRecoverBadgeEl = playing.vehicleRecoverBadge;
-    this.vehicleHudEl = playing.vehicleHud;
-    this.vehicleSpeedEl = playing.vehicleSpeed;
-    this.vehicleArmorValEl = playing.vehicleArmorVal;
-    this.vehicleArmorFillEl = playing.vehicleArmorFill;
-    this.vehicleFuelValEl = playing.vehicleFuelVal;
-    this.vehicleFuelFillEl = playing.vehicleFuelFill;
+    this.vehBottomCenterEl = playing.vehBottomCenter;
     this.mudBadgeEl = playing.mudBadge;
-    this.winchPillEl = playing.winchPill;
-    this.winchIconSlotEl = playing.winchIconSlot;
-    this.winchLabelEl = playing.winchLabel;
-    this.empPillEl = playing.empPill;
-    this.empIconSlotEl = playing.empIconSlot;
-    this.empLabelEl = playing.empLabel;
+    this.vehControlStripEl = playing.vehControlStrip;
     this.onFootWeaponsEl = playing.onFootWeapons;
     this.weaponNameEl = playing.weaponName;
     this.ammoMagEl = playing.ammoMag;
     this.ammoResEl = playing.ammoRes;
     this.reloadWrapEl = playing.reloadWrap;
     this.reloadFillEl = playing.reloadFill;
+    this.grenadePillEl = playing.grenadePill;
+    this.grenadeIconSlotEl = playing.grenadeIconSlot;
+    this.grenadeCountEl = playing.grenadeCount;
     this.meleeHintEl = playing.meleeHint;
+    this.vehicleHudEl = playing.vehicleHud;
+    this.vehicleSpeedEl = playing.vehicleSpeed;
     this.turretPanelEl = playing.turretPanel;
-    this.turretHintsEl = playing.turretHints;
+    this.winchPillEl = playing.winchPill;
+    this.winchIconSlotEl = playing.winchIconSlot;
+    this.winchLabelEl = playing.winchLabel;
+    this.empPillEl = playing.empPill;
+    this.empIconSlotEl = playing.empIconSlot;
+    this.empLabelEl = playing.empLabel;
+    this.vehicleArmorValEl = playing.vehicleArmorVal;
+    this.vehicleArmorRingEl = playing.vehicleArmorRing;
+    this.vehicleFuelValEl = playing.vehicleFuelVal;
+    this.vehicleFuelRingEl = playing.vehicleFuelRing;
 
     // Build Loading Overlay
     const loading = this.buildLoadingOverlay(doc);
@@ -2999,6 +3707,7 @@ export class ToxicCommandoHud {
     this.pauseSubEl = pause.sub;
     this.pauseCtrlListEl = pause.ctrlList;
     this.pauseTipListEl = pause.tipList;
+    this.pauseHintsEl = pause.hints;
 
     // Build Victory / Defeat Overlay
     const gameOver = this.buildGameOverOverlay(doc);
@@ -3007,6 +3716,7 @@ export class ToxicCommandoHud {
     this.gameOverCardEl = gameOver.card;
     this.gameOverTitleEl = gameOver.title;
     this.gameOverSubEl = gameOver.sub;
+    this.gameOverRankDiamondEl = gameOver.rankDiamond;
     this.gameOverRankEl = gameOver.rank;
     this.gameOverScoreEl = gameOver.score;
     this.gameOverBestEl = gameOver.best;
@@ -3090,133 +3800,63 @@ export class ToxicCommandoHud {
     root.className = "tc-playing-hud";
     root.dataset["hudRoot"] = "playing";
 
-    // Top-Left: Score Strip + Spare Parts Badge + Radio Banner
+    // Top-Left: Box-Free Floating Objectives (Hub OR Mission) + Radio Comms
     const topLeft = doc.createElement("div");
     topLeft.className = "tc-top-left";
 
-    const scoreStrip = doc.createElement("div");
-    scoreStrip.className = "tc-panel tc-score-strip";
-    scoreStrip.dataset["hudField"] = "score-strip";
-
-    const makeMiniStat = (label: string, valClass = ""): HTMLSpanElement => {
-      const box = doc.createElement("div");
-      box.className = "tc-stat-mini";
-      const lbl = doc.createElement("span");
-      lbl.className = "tc-stat-mini-lbl";
-      lbl.textContent = label;
-      const val = doc.createElement("span");
-      val.className = valClass ? `tc-stat-mini-val ${valClass}` : "tc-stat-mini-val";
-      val.textContent = "0";
-      box.appendChild(lbl);
-      box.appendChild(val);
-      scoreStrip.appendChild(box);
-      return val;
-    };
-
-    const scoreVal = makeMiniStat("SCORE", "score");
-    const killsVal = makeMiniStat("KILLS");
-    const hordeVal = makeMiniStat("HORDE", "horde");
-    const timeVal = makeMiniStat("TIME");
-    timeVal.textContent = "00:00";
-    topLeft.appendChild(scoreStrip);
-
-    const sparePartsBadge = doc.createElement("div");
-    sparePartsBadge.className = "tc-spare-parts-badge";
-    sparePartsBadge.dataset["hudField"] = "spare-parts";
-    const sparePartsVal = doc.createElement("span");
-    sparePartsVal.className = "tc-spare-parts-main";
-    sparePartsVal.textContent = "SPARE PARTS: 0";
-    const sparePartsSub = doc.createElement("span");
-    sparePartsSub.className = "tc-spare-parts-sub";
-    sparePartsSub.textContent = "FORTIFICATIONS";
-    sparePartsBadge.appendChild(sparePartsVal);
-    sparePartsBadge.appendChild(sparePartsSub);
-    topLeft.appendChild(sparePartsBadge);
-
-    const radioBanner = doc.createElement("div");
-    radioBanner.className = "tc-panel tc-radio-banner";
-    radioBanner.dataset["hudField"] = "radio";
-    const radioHead = doc.createElement("div");
-    radioHead.className = "tc-radio-head";
-    const radioDot = doc.createElement("span");
-    radioDot.className = "tc-radio-dot";
-    const radioSpeaker = doc.createElement("span");
-    radioSpeaker.className = "tc-radio-speaker";
-    radioHead.appendChild(radioDot);
-    radioHead.appendChild(radioSpeaker);
-    const radioText = doc.createElement("div");
-    radioText.className = "tc-radio-text";
-    radioBanner.appendChild(radioHead);
-    radioBanner.appendChild(radioText);
-    topLeft.appendChild(radioBanner);
-    root.appendChild(topLeft);
-
-    // Top-Center: Hub Banner + Range Counter | Mission Objective + Boss + Telegraph + Extraction
-    const topCenter = doc.createElement("div");
-    topCenter.className = "tc-top-center";
-
-    // Outpost Hub Banner
+    // Outpost Hub Borderless Objective Lines
     const hubBanner = doc.createElement("div");
     hubBanner.className = "tc-hub-banner";
     hubBanner.dataset["hudField"] = "hub-banner";
-    const hubHead = doc.createElement("div");
-    hubHead.className = "tc-hub-banner-head";
-    const hubTitle = doc.createElement("span");
+    const hubTitle = doc.createElement("div");
     hubTitle.className = "tc-hub-title";
     hubTitle.textContent = "OUTPOST HUB • LEON'S RIDGE";
-    const hubOpChip = doc.createElement("span");
-    hubOpChip.className = "tc-hub-op-chip";
-    hubOpChip.dataset["hudField"] = "hub-op-chip";
-    hubHead.appendChild(hubTitle);
-    hubHead.appendChild(hubOpChip);
-    const hubGuidance = doc.createElement("div");
-    hubGuidance.className = "tc-hub-guidance";
-    hubGuidance.textContent = "TEST WEAPONS ON RANGE • ENTER BARRACKS TERMINAL TO DEPLOY";
-    hubBanner.appendChild(hubHead);
-    hubBanner.appendChild(hubGuidance);
-    topCenter.appendChild(hubBanner);
 
-    // Firing Range Counter Badge
-    const rangeBadge = doc.createElement("div");
-    rangeBadge.className = "tc-range-badge";
-    rangeBadge.dataset["hudField"] = "range-badge";
-    const rangeTag = doc.createElement("span");
-    rangeTag.className = "tc-range-tag";
-    rangeTag.textContent = "FIRING RANGE";
-    const rangeStats = doc.createElement("span");
-    rangeStats.className = "tc-range-stats";
-    rangeStats.dataset["hudField"] = "range-stats";
-    rangeStats.textContent = "HITS: 0 • HEADSHOTS: 0";
-    rangeBadge.appendChild(rangeTag);
-    rangeBadge.appendChild(rangeStats);
-    topCenter.appendChild(rangeBadge);
+    const hubLine1 = doc.createElement("div");
+    hubLine1.className = "tc-obj-line";
+    const hubDiamond1 = doc.createElement("span");
+    hubDiamond1.className = "tc-diamond-icon";
+    hubDiamond1.appendChild(buildObjectiveDiamondSvg(doc, true, 14));
+    const hubText1 = doc.createElement("span");
+    hubText1.textContent = "VISIT BARRACKS TERMINAL TO DEPLOY";
+    hubLine1.appendChild(hubDiamond1);
+    hubLine1.appendChild(hubText1);
 
-    // Mission Objective Card
+    const hubLine2 = doc.createElement("div");
+    hubLine2.className = "tc-obj-line secondary";
+    const hubDiamond2 = doc.createElement("span");
+    hubDiamond2.className = "tc-diamond-icon";
+    hubDiamond2.appendChild(buildObjectiveDiamondSvg(doc, false, 12));
+    const hubText2 = doc.createElement("span");
+    hubText2.textContent = "TEST WEAPONS AT FIRING RANGE / CLASS LOCKER";
+    hubLine2.appendChild(hubDiamond2);
+    hubLine2.appendChild(hubText2);
+
+    hubBanner.appendChild(hubTitle);
+    hubBanner.appendChild(hubLine1);
+    hubBanner.appendChild(hubLine2);
+    topLeft.appendChild(hubBanner);
+
+    // Mission Floating Objectives
     const objCard = doc.createElement("div");
-    objCard.className = "tc-panel tc-objective-card";
+    objCard.className = "tc-objective-card";
     objCard.dataset["hudField"] = "objective";
 
-    const objTopRow = doc.createElement("div");
-    objTopRow.className = "tc-obj-top-row";
     const stageTag = doc.createElement("span");
     stageTag.className = "tc-stage-tag";
-    const compassChip = doc.createElement("span");
-    compassChip.className = "tc-compass-chip";
-    compassChip.dataset["hudField"] = "compass";
-    const compassArrow = doc.createElement("span");
-    compassArrow.className = "tc-compass-arrow";
-    compassArrow.textContent = "▲";
-    const compassDist = doc.createElement("span");
-    compassDist.textContent = "0m AHEAD";
-    compassChip.appendChild(compassArrow);
-    compassChip.appendChild(compassDist);
-    objTopRow.appendChild(stageTag);
-    objTopRow.appendChild(compassChip);
 
     const objTitle = doc.createElement("div");
     objTitle.className = "tc-obj-title";
-    const objDetail = doc.createElement("div");
+
+    const objDetailRow = doc.createElement("div");
+    objDetailRow.className = "tc-obj-line";
+    const objDiamond = doc.createElement("span");
+    objDiamond.className = "tc-diamond-icon";
+    objDiamond.appendChild(buildObjectiveDiamondSvg(doc, true, 14));
+    const objDetail = doc.createElement("span");
     objDetail.className = "tc-obj-detail";
+    objDetailRow.appendChild(objDiamond);
+    objDetailRow.appendChild(objDetail);
 
     const gateProgress = doc.createElement("div");
     gateProgress.className = "tc-gate-progress";
@@ -3237,13 +3877,92 @@ export class ToxicCommandoHud {
     gateProgress.appendChild(gateLabel);
     gateProgress.appendChild(gateTrack);
 
-    objCard.appendChild(objTopRow);
+    objCard.appendChild(stageTag);
     objCard.appendChild(objTitle);
-    objCard.appendChild(objDetail);
+    objCard.appendChild(objDetailRow);
     objCard.appendChild(gateProgress);
-    topCenter.appendChild(objCard);
+    topLeft.appendChild(objCard);
 
-    // Slob Boss Health Bar
+    // Tactical Radio Comms Strip
+    const radioBanner = doc.createElement("div");
+    radioBanner.className = "tc-radio-banner";
+    radioBanner.dataset["hudField"] = "radio";
+    const radioHead = doc.createElement("div");
+    radioHead.className = "tc-radio-head";
+    const radioDot = doc.createElement("span");
+    radioDot.className = "tc-radio-dot";
+    const radioSpeaker = doc.createElement("span");
+    radioSpeaker.className = "tc-radio-speaker";
+    radioHead.appendChild(radioDot);
+    radioHead.appendChild(radioSpeaker);
+    const radioText = doc.createElement("div");
+    radioText.className = "tc-radio-text";
+    radioBanner.appendChild(radioHead);
+    radioBanner.appendChild(radioText);
+    topLeft.appendChild(radioBanner);
+    root.appendChild(topLeft);
+
+    // Top-Center: Razor-Thin Hairline Compass + Sleek Crimson Boss Bar + Telegraph + Extraction
+    const topCenter = doc.createElement("div");
+    topCenter.className = "tc-top-center";
+
+    const compassStrip = doc.createElement("div");
+    compassStrip.className = "tc-compass-strip";
+    compassStrip.dataset["hudField"] = "compass";
+
+    const compassPinRow = doc.createElement("div");
+    compassPinRow.className = "tc-compass-pin-row";
+    const compassPin = doc.createElement("div");
+    compassPin.className = "tc-compass-pin";
+    compassPin.dataset["hudField"] = "compass-pin";
+    const compassChevLeft = doc.createElement("span");
+    compassChevLeft.className = "tc-compass-chev";
+    compassChevLeft.textContent = "‹";
+    const compassArrow = doc.createElement("span");
+    compassArrow.className = "tc-compass-arrow";
+    compassArrow.appendChild(buildObjectiveDiamondSvg(doc, true, 13));
+    const compassDist = doc.createElement("span");
+    compassDist.className = "tc-compass-dist";
+    compassDist.textContent = "0m AHEAD";
+    const compassChevRight = doc.createElement("span");
+    compassChevRight.className = "tc-compass-chev";
+    compassChevRight.textContent = "›";
+    compassPin.appendChild(compassChevLeft);
+    compassPin.appendChild(compassArrow);
+    compassPin.appendChild(compassDist);
+    compassPin.appendChild(compassChevRight);
+    compassPinRow.appendChild(compassPin);
+
+    const compassRail = doc.createElement("div");
+    compassRail.className = "tc-compass-rail";
+    const compassCenterNotch = doc.createElement("span");
+    compassCenterNotch.className = "tc-compass-center-notch";
+    compassRail.appendChild(compassCenterNotch);
+
+    const compassTicks = doc.createElement("div");
+    compassTicks.className = "tc-compass-ticks";
+    const tickDefs: readonly { readonly label: string; readonly cardinal?: boolean }[] = [
+      { label: "W", cardinal: true },
+      { label: "300" },
+      { label: "330" },
+      { label: "N", cardinal: true },
+      { label: "030" },
+      { label: "060" },
+      { label: "E", cardinal: true },
+    ];
+    for (const def of tickDefs) {
+      const t = doc.createElement("span");
+      t.className = def.cardinal ? "tc-compass-tick cardinal" : "tc-compass-tick";
+      t.textContent = def.label;
+      compassTicks.appendChild(t);
+    }
+
+    compassStrip.appendChild(compassPinRow);
+    compassStrip.appendChild(compassRail);
+    compassStrip.appendChild(compassTicks);
+    topCenter.appendChild(compassStrip);
+
+    // Compact Crimson Slob Boss Health Bar
     const bossBar = doc.createElement("div");
     bossBar.className = "tc-boss-bar";
     bossBar.dataset["hudField"] = "boss-bar";
@@ -3299,7 +4018,61 @@ export class ToxicCommandoHud {
 
     root.appendChild(topCenter);
 
-    // Center Crosshair, Hitmarker & Context Prompt
+    // Top-Right: Compact Borderless Telemetry (Mission) & Operation/Range Readout (Hub)
+    const topRight = doc.createElement("div");
+    topRight.className = "tc-top-right";
+
+    const scoreStrip = doc.createElement("div");
+    scoreStrip.className = "tc-score-strip";
+    scoreStrip.dataset["hudField"] = "score-strip";
+
+    const makeMiniStat = (label: string, valClass = ""): HTMLSpanElement => {
+      const box = doc.createElement("div");
+      box.className = "tc-stat-mini";
+      const lbl = doc.createElement("span");
+      lbl.className = "tc-stat-mini-lbl";
+      lbl.textContent = label;
+      const val = doc.createElement("span");
+      val.className = valClass ? `tc-stat-mini-val ${valClass}` : "tc-stat-mini-val";
+      val.textContent = "0";
+      box.appendChild(lbl);
+      box.appendChild(val);
+      scoreStrip.appendChild(box);
+      return val;
+    };
+
+    const scoreVal = makeMiniStat("SCORE", "score");
+    const killsVal = makeMiniStat("KILLS");
+    const hordeVal = makeMiniStat("HORDE", "horde");
+    const timeVal = makeMiniStat("TIME");
+    timeVal.textContent = "00:00";
+    topRight.appendChild(scoreStrip);
+
+    const hubStatusWrap = doc.createElement("div");
+    hubStatusWrap.className = "tc-hub-status-wrap";
+    const hubOpChip = doc.createElement("span");
+    hubOpChip.className = "tc-hub-op-chip";
+    hubOpChip.dataset["hudField"] = "hub-op-chip";
+
+    const rangeBadge = doc.createElement("div");
+    rangeBadge.className = "tc-range-badge";
+    rangeBadge.dataset["hudField"] = "range-badge";
+    const rangeTag = doc.createElement("span");
+    rangeTag.className = "tc-range-tag";
+    rangeTag.textContent = "FIRING RANGE";
+    const rangeStats = doc.createElement("span");
+    rangeStats.className = "tc-range-stats";
+    rangeStats.dataset["hudField"] = "range-stats";
+    rangeStats.textContent = "HITS: 0 • HEADSHOTS: 0";
+    rangeBadge.appendChild(rangeTag);
+    rangeBadge.appendChild(rangeStats);
+
+    hubStatusWrap.appendChild(hubOpChip);
+    hubStatusWrap.appendChild(rangeBadge);
+    topRight.appendChild(hubStatusWrap);
+    root.appendChild(topRight);
+
+    // Center Crosshair, Hitmarker & Tactical Context Prompt
     const crosshair = doc.createElement("div");
     crosshair.className = "tc-crosshair";
     crosshair.dataset["hudField"] = "crosshair";
@@ -3331,25 +4104,94 @@ export class ToxicCommandoHud {
     promptPill.dataset["hudField"] = "prompt";
     root.appendChild(promptPill);
 
-    // Bottom-Left: Vitals & Vehicle Telemetry
+    // Bottom-Left: Compact Borderless Player Vitals + Diamond Class Skill + Spare Parts
     const vitalsCard = doc.createElement("div");
-    vitalsCard.className = "tc-panel tc-bottom-left";
+    vitalsCard.className = "tc-bottom-left";
     vitalsCard.dataset["hudField"] = "vitals";
 
-    const vitalsHead = doc.createElement("div");
-    vitalsHead.className = "tc-vitals-head";
+    const vitalsMainRow = doc.createElement("div");
+    vitalsMainRow.className = "tc-vitals-main-row";
+
+    const vitalsEmblem = doc.createElement("div");
+    vitalsEmblem.className = "tc-vitals-emblem";
+
+    const vitalsBarsCol = doc.createElement("div");
+    vitalsBarsCol.className = "tc-vitals-bars-col";
     const classTag = doc.createElement("span");
     classTag.className = "tc-class-tag";
-    const hpReadout = doc.createElement("span");
-    hpReadout.className = "tc-hp-readout";
-    vitalsHead.appendChild(classTag);
-    vitalsHead.appendChild(hpReadout);
-
     const hpTrack = doc.createElement("div");
     hpTrack.className = "tc-hp-track";
     const hpFill = doc.createElement("div");
     hpFill.className = "tc-hp-fill";
     hpTrack.appendChild(hpFill);
+    const staminaTrack = doc.createElement("div");
+    staminaTrack.className = "tc-stamina-track";
+    const staminaFill = doc.createElement("div");
+    staminaFill.className = "tc-stamina-fill";
+    staminaTrack.appendChild(staminaFill);
+    vitalsBarsCol.appendChild(classTag);
+    vitalsBarsCol.appendChild(hpTrack);
+    vitalsBarsCol.appendChild(staminaTrack);
+
+    const hpReadout = doc.createElement("span");
+    hpReadout.className = "tc-hp-readout";
+
+    // On-Foot 45°-Rotated Diamond Class Skill Badge
+    const onFootRow = doc.createElement("div");
+    onFootRow.className = "tc-onfoot-row";
+    onFootRow.dataset["hudField"] = "onfoot-vitals";
+
+    const skillPill = doc.createElement("div");
+    skillPill.className = "tc-skill-pill";
+    skillPill.dataset["hudField"] = "skill-pill";
+    const skillDiamondWrap = doc.createElement("div");
+    skillDiamondWrap.className = "tc-skill-diamond-wrap";
+    const skillDiamond = doc.createElement("span");
+    skillDiamond.className = "tc-skill-diamond";
+    const skillEmblem = doc.createElement("span");
+    skillEmblem.className = "tc-skill-emblem";
+    skillDiamondWrap.appendChild(skillDiamond);
+    skillDiamondWrap.appendChild(skillEmblem);
+
+    const skillMeta = doc.createElement("div");
+    skillMeta.className = "tc-skill-meta";
+    const skillTopLine = doc.createElement("div");
+    skillTopLine.className = "tc-skill-top-line";
+    const skillIconSlot = doc.createElement("span");
+    const skillName = doc.createElement("span");
+    skillName.className = "tc-skill-name";
+    skillTopLine.appendChild(skillIconSlot);
+    skillTopLine.appendChild(skillName);
+    const skillStatus = doc.createElement("span");
+    skillStatus.className = "tc-skill-status";
+    skillMeta.appendChild(skillTopLine);
+    skillMeta.appendChild(skillStatus);
+
+    skillPill.appendChild(skillDiamondWrap);
+    skillPill.appendChild(skillMeta);
+    onFootRow.appendChild(skillPill);
+
+    vitalsMainRow.appendChild(vitalsEmblem);
+    vitalsMainRow.appendChild(vitalsBarsCol);
+    vitalsMainRow.appendChild(hpReadout);
+    vitalsMainRow.appendChild(onFootRow);
+
+    // Bottom-Left Sub-Row: Inline Spare Parts Gear & Count
+    const vitalsSubRow = doc.createElement("div");
+    vitalsSubRow.className = "tc-vitals-sub-row";
+
+    const sparePartsBadge = doc.createElement("div");
+    sparePartsBadge.className = "tc-spare-parts-badge";
+    sparePartsBadge.dataset["hudField"] = "spare-parts";
+    const sparePartsIcon = doc.createElement("span");
+    sparePartsIcon.className = "tc-spare-parts-icon";
+    sparePartsIcon.appendChild(buildGearSvg(doc, 14));
+    const sparePartsVal = doc.createElement("span");
+    sparePartsVal.className = "tc-spare-parts-main";
+    sparePartsVal.textContent = "SPARE PARTS: 0";
+    sparePartsBadge.appendChild(sparePartsIcon);
+    sparePartsBadge.appendChild(sparePartsVal);
+    vitalsSubRow.appendChild(sparePartsBadge);
 
     const sludgeRow = doc.createElement("div");
     sludgeRow.className = "tc-sludge-row";
@@ -3369,164 +4211,87 @@ export class ToxicCommandoHud {
     sludgeRow.appendChild(sludgeHead);
     sludgeRow.appendChild(sludgeTrack);
 
-    // On-Foot Skill & Grenade Strip
-    const onFootRow = doc.createElement("div");
-    onFootRow.className = "tc-onfoot-row";
-    onFootRow.dataset["hudField"] = "onfoot-vitals";
-
-    const skillPill = doc.createElement("div");
-    skillPill.className = "tc-skill-pill";
-    skillPill.dataset["hudField"] = "skill-pill";
-    const skillIconSlot = doc.createElement("span");
-    const skillMeta = doc.createElement("div");
-    skillMeta.className = "tc-skill-meta";
-    const skillName = doc.createElement("span");
-    skillName.className = "tc-skill-name";
-    const skillStatus = doc.createElement("span");
-    skillStatus.className = "tc-skill-status";
-    skillMeta.appendChild(skillName);
-    skillMeta.appendChild(skillStatus);
-    skillPill.appendChild(skillIconSlot);
-    skillPill.appendChild(skillMeta);
-
-    const grenadePill = doc.createElement("div");
-    grenadePill.className = "tc-grenade-pill";
-    grenadePill.dataset["hudField"] = "grenades";
-    const grenadeIconSlot = doc.createElement("span");
-    const grenadeCount = doc.createElement("span");
-    grenadePill.appendChild(grenadeIconSlot);
-    grenadePill.appendChild(grenadeCount);
-
-    onFootRow.appendChild(skillPill);
-    onFootRow.appendChild(grenadePill);
-
     const vehicleRecoverBadge = doc.createElement("div");
     vehicleRecoverBadge.className = "tc-vehicle-recover-badge";
     vehicleRecoverBadge.dataset["hudField"] = "vehicle-recover";
 
-    // In-Vehicle Maverick 4x4 Telemetry
-    const vehicleHud = doc.createElement("div");
-    vehicleHud.className = "tc-vehicle-hud";
-    vehicleHud.dataset["hudField"] = "vehicle-hud";
+    vitalsCard.appendChild(vitalsMainRow);
+    vitalsCard.appendChild(vitalsSubRow);
+    vitalsCard.appendChild(sludgeRow);
+    vitalsCard.appendChild(vehicleRecoverBadge);
+    root.appendChild(vitalsCard);
 
-    const vehHeader = doc.createElement("div");
-    vehHeader.className = "tc-veh-header";
-    const vehTitle = doc.createElement("span");
-    vehTitle.className = "tc-veh-title";
-    vehTitle.textContent = "MAVERICK 4x4 ARMORED";
-    const vehicleSpeed = doc.createElement("span");
-    vehicleSpeed.className = "tc-veh-speed";
-    vehicleSpeed.dataset["hudField"] = "vehicle-speed";
-    vehHeader.appendChild(vehTitle);
-    vehHeader.appendChild(vehicleSpeed);
+    // Bottom-Center: Single-Line Maverick Control Strip & Mud Warning
+    const vehBottomCenter = doc.createElement("div");
+    vehBottomCenter.className = "tc-veh-bottom-center";
+    vehBottomCenter.dataset["hudField"] = "vehicle-controls";
 
-    const vehBars = doc.createElement("div");
-    vehBars.className = "tc-veh-bars";
-
-    const armorCol = doc.createElement("div");
-    armorCol.className = "tc-veh-bar-col";
-    const armorHead = doc.createElement("div");
-    armorHead.className = "tc-veh-bar-head";
-    const armorLbl = doc.createElement("span");
-    armorLbl.textContent = "HULL ARMOR";
-    const vehicleArmorVal = doc.createElement("span");
-    armorHead.appendChild(armorLbl);
-    armorHead.appendChild(vehicleArmorVal);
-    const armorTrack = doc.createElement("div");
-    armorTrack.className = "tc-bar-track";
-    const vehicleArmorFill = doc.createElement("div");
-    vehicleArmorFill.className = "tc-bar-fill armor";
-    armorTrack.appendChild(vehicleArmorFill);
-    armorCol.appendChild(armorHead);
-    armorCol.appendChild(armorTrack);
-
-    const fuelCol = doc.createElement("div");
-    fuelCol.className = "tc-veh-bar-col";
-    const fuelHead = doc.createElement("div");
-    fuelHead.className = "tc-veh-bar-head";
-    const fuelLbl = doc.createElement("span");
-    fuelLbl.textContent = "FUEL";
-    const vehicleFuelVal = doc.createElement("span");
-    fuelHead.appendChild(fuelLbl);
-    fuelHead.appendChild(vehicleFuelVal);
-    const fuelTrack = doc.createElement("div");
-    fuelTrack.className = "tc-bar-track";
-    const vehicleFuelFill = doc.createElement("div");
-    vehicleFuelFill.className = "tc-bar-fill fuel";
-    fuelTrack.appendChild(vehicleFuelFill);
-    fuelCol.appendChild(fuelHead);
-    fuelCol.appendChild(fuelTrack);
-
-    vehBars.appendChild(armorCol);
-    vehBars.appendChild(fuelCol);
-
-    const vehBadges = doc.createElement("div");
-    vehBadges.className = "tc-veh-badges";
     const mudBadge = doc.createElement("span");
     mudBadge.className = "tc-mud-badge";
     mudBadge.dataset["hudField"] = "mud-badge";
     mudBadge.textContent = "MUD BOGGED!";
-    const winchPill = doc.createElement("span");
-    winchPill.className = "tc-veh-pill";
-    winchPill.dataset["hudField"] = "winch-pill";
-    const winchIconSlot = doc.createElement("span");
-    winchIconSlot.className = "tc-veh-pill-icon";
-    const winchLabel = doc.createElement("span");
-    winchPill.appendChild(winchIconSlot);
-    winchPill.appendChild(winchLabel);
 
-    const empPill = doc.createElement("span");
-    empPill.className = "tc-veh-pill";
-    empPill.dataset["hudField"] = "emp-pill";
-    const empIconSlot = doc.createElement("span");
-    empIconSlot.className = "tc-veh-pill-icon";
-    const empLabel = doc.createElement("span");
-    empPill.appendChild(empIconSlot);
-    empPill.appendChild(empLabel);
+    const vehControlStrip = doc.createElement("div");
+    vehControlStrip.className = "tc-veh-control-strip";
 
-    vehBadges.appendChild(mudBadge);
-    vehBadges.appendChild(winchPill);
-    vehBadges.appendChild(empPill);
+    vehBottomCenter.appendChild(mudBadge);
+    vehBottomCenter.appendChild(vehControlStrip);
+    root.appendChild(vehBottomCenter);
 
-    vehicleHud.appendChild(vehHeader);
-    vehicleHud.appendChild(vehBars);
-    vehicleHud.appendChild(vehBadges);
-
-    vitalsCard.appendChild(vitalsHead);
-    vitalsCard.appendChild(hpTrack);
-    vitalsCard.appendChild(sludgeRow);
-    vitalsCard.appendChild(onFootRow);
-    vitalsCard.appendChild(vehicleRecoverBadge);
-    vitalsCard.appendChild(vehicleHud);
-    root.appendChild(vitalsCard);
-
-    // Bottom-Right: Weapons / Turret Panel
+    // Bottom-Right: Box-Free Weapon Stack (On-Foot) OR Authentic Maverick Cluster (In-Vehicle)
     const weaponsCard = doc.createElement("div");
-    weaponsCard.className = "tc-panel tc-bottom-right";
+    weaponsCard.className = "tc-bottom-right";
     weaponsCard.dataset["hudField"] = "weapons";
 
     const onFootWeapons = doc.createElement("div");
     onFootWeapons.className = "tc-onfoot-weapons";
     onFootWeapons.dataset["hudField"] = "onfoot-weapons";
 
-    const weaponHead = doc.createElement("div");
-    weaponHead.className = "tc-weapon-head";
+    const weaponSlots = doc.createElement("div");
+    weaponSlots.className = "tc-weapon-slots";
+    for (let i = 0; i < WEAPON_ORDER.length; i += 1) {
+      const weaponId = WEAPON_ORDER[i];
+      if (!weaponId) continue;
+      const spec = WEAPON_SPECS[weaponId];
+      const slotEl = doc.createElement("div");
+      slotEl.className = "tc-wslot";
+      slotEl.dataset["weaponSlot"] = weaponId;
+
+      const slotName = doc.createElement("span");
+      slotName.textContent = spec.shortName;
+      const slotSvg = doc.createElement("span");
+      slotSvg.className = "tc-wslot-svg";
+      slotSvg.appendChild(buildWeaponSilhouetteSvg(doc, weaponId));
+      const slotKey = doc.createElement("span");
+      slotKey.className = "tc-wslot-key";
+      slotKey.textContent = String(i + 1);
+
+      slotEl.appendChild(slotName);
+      slotEl.appendChild(slotSvg);
+      slotEl.appendChild(slotKey);
+      weaponSlots.appendChild(slotEl);
+      this.weaponSlotEls.set(weaponId, slotEl);
+    }
+
+    const weaponMetaRow = doc.createElement("div");
+    weaponMetaRow.className = "tc-weapon-meta-row";
     const weaponName = doc.createElement("span");
     weaponName.className = "tc-weapon-name";
+
     const ammoCounter = doc.createElement("div");
     ammoCounter.className = "tc-ammo-counter";
     const ammoMag = doc.createElement("span");
     ammoMag.className = "tc-ammo-mag";
     const ammoSep = doc.createElement("span");
     ammoSep.className = "tc-ammo-sep";
-    ammoSep.textContent = "/";
     const ammoRes = doc.createElement("span");
     ammoRes.className = "tc-ammo-res";
     ammoCounter.appendChild(ammoMag);
     ammoCounter.appendChild(ammoSep);
     ammoCounter.appendChild(ammoRes);
-    weaponHead.appendChild(weaponName);
-    weaponHead.appendChild(ammoCounter);
+
+    weaponMetaRow.appendChild(weaponName);
+    weaponMetaRow.appendChild(ammoCounter);
 
     const reloadWrap = doc.createElement("div");
     reloadWrap.className = "tc-reload-wrap";
@@ -3542,46 +4307,122 @@ export class ToxicCommandoHud {
     reloadWrap.appendChild(reloadLabel);
     reloadWrap.appendChild(reloadTrack);
 
-    const weaponSlots = doc.createElement("div");
-    weaponSlots.className = "tc-weapon-slots";
-    for (let i = 0; i < WEAPON_ORDER.length; i += 1) {
-      const weaponId = WEAPON_ORDER[i];
-      if (!weaponId) continue;
-      const spec = WEAPON_SPECS[weaponId];
-      const slotEl = doc.createElement("div");
-      slotEl.className = "tc-wslot";
-      slotEl.dataset["weaponSlot"] = weaponId;
-      slotEl.textContent = `${String(i + 1)} • ${spec.shortName}`;
-      weaponSlots.appendChild(slotEl);
-      this.weaponSlotEls.set(weaponId, slotEl);
-    }
+    const weaponsSubRow = doc.createElement("div");
+    weaponsSubRow.className = "tc-weapons-sub-row";
+
+    const grenadePill = doc.createElement("div");
+    grenadePill.className = "tc-grenade-pill";
+    grenadePill.dataset["hudField"] = "grenades";
+    const grenadeIconSlot = doc.createElement("span");
+    const grenadeSvg = doc.createElement("span");
+    grenadeSvg.appendChild(buildGrenadeSvg(doc));
+    const grenadeCount = doc.createElement("span");
+    grenadePill.appendChild(grenadeIconSlot);
+    grenadePill.appendChild(grenadeSvg);
+    grenadePill.appendChild(grenadeCount);
 
     const meleeHint = doc.createElement("div");
     meleeHint.className = "tc-melee-hint";
 
-    onFootWeapons.appendChild(weaponHead);
-    onFootWeapons.appendChild(reloadWrap);
-    onFootWeapons.appendChild(weaponSlots);
-    onFootWeapons.appendChild(meleeHint);
+    weaponsSubRow.appendChild(grenadePill);
+    weaponsSubRow.appendChild(meleeHint);
 
-    // Turret Panel (In-Vehicle)
+    onFootWeapons.appendChild(weaponSlots);
+    onFootWeapons.appendChild(weaponMetaRow);
+    onFootWeapons.appendChild(reloadWrap);
+    onFootWeapons.appendChild(weaponsSubRow);
+
+    // Authentic Maverick 4x4 Bottom-Right Cluster: Winch + 45° EMP Diamond + 3 Circular SVG Gauges
+    const vehicleHud = doc.createElement("div");
+    vehicleHud.className = "tc-vehicle-hud";
+    vehicleHud.dataset["hudField"] = "vehicle-hud";
+
+    const vehHeader = doc.createElement("div");
+    vehHeader.className = "tc-veh-header";
+    const vehTitle = doc.createElement("span");
+    vehTitle.className = "tc-veh-title";
+    vehTitle.textContent = "MAVERICK 4x4";
+    const vehicleSpeed = doc.createElement("span");
+    vehicleSpeed.className = "tc-veh-speed";
+    vehicleSpeed.dataset["hudField"] = "vehicle-speed";
+    vehHeader.appendChild(vehTitle);
+    vehHeader.appendChild(vehicleSpeed);
+
     const turretPanel = doc.createElement("div");
     turretPanel.className = "tc-turret-panel";
     turretPanel.dataset["hudField"] = "turret-panel";
-    const turretTitle = doc.createElement("div");
-    turretTitle.className = "tc-turret-title";
-    turretTitle.textContent = "ROOF-MOUNTED TWIN HMG TURRET";
-    const turretSub = doc.createElement("div");
-    turretSub.className = "tc-turret-sub";
-    turretSub.textContent = "∞ BELT-FED";
-    const turretHints = doc.createElement("div");
-    turretHints.className = "tc-turret-hints";
-    turretPanel.appendChild(turretTitle);
-    turretPanel.appendChild(turretSub);
-    turretPanel.appendChild(turretHints);
+
+    // Left: Winch Grapple Module
+    const winchPill = doc.createElement("div");
+    winchPill.className = "tc-veh-winch-col";
+    winchPill.dataset["hudField"] = "winch-pill";
+    const winchCircle = doc.createElement("div");
+    winchCircle.className = "tc-veh-winch-circle";
+    winchCircle.appendChild(buildWinchHookSvg(doc));
+    const winchSub = doc.createElement("div");
+    winchSub.className = "tc-veh-sub-pill";
+    const winchIconSlot = doc.createElement("span");
+    const winchLabel = doc.createElement("span");
+    winchSub.appendChild(winchIconSlot);
+    winchSub.appendChild(winchLabel);
+    winchPill.appendChild(winchCircle);
+    winchPill.appendChild(winchSub);
+
+    // Center: Prominent 45°-Rotated White EMP Diamond
+    const empPill = doc.createElement("div");
+    empPill.className = "tc-veh-emp-col";
+    empPill.dataset["hudField"] = "emp-pill";
+    const empDiamondBox = doc.createElement("div");
+    empDiamondBox.className = "tc-emp-diamond-box";
+    const empDiamondShape = doc.createElement("span");
+    empDiamondShape.className = "tc-emp-diamond-shape";
+    const empDiamondIcon = doc.createElement("span");
+    empDiamondIcon.className = "tc-emp-diamond-icon";
+    empDiamondIcon.appendChild(buildEmpBurstSvg(doc));
+    empDiamondBox.appendChild(empDiamondShape);
+    empDiamondBox.appendChild(empDiamondIcon);
+    const empSub = doc.createElement("div");
+    empSub.className = "tc-veh-sub-pill";
+    const empIconSlot = doc.createElement("span");
+    const empLabel = doc.createElement("span");
+    empSub.appendChild(empIconSlot);
+    empSub.appendChild(empLabel);
+    empPill.appendChild(empDiamondBox);
+    empPill.appendChild(empSub);
+
+    // Far-Right: 3 Vertical Circular SVG Radial-Progress Gauges (Turret HMG, Hull Armor, Fuel)
+    const gaugesStack = doc.createElement("div");
+    gaugesStack.className = "tc-veh-gauges-stack";
+
+    const turretGauge = buildCircularGauge(
+      doc,
+      "turret",
+      "M12 12h10v2.5h-4V22h-2v-7.5h-4V12Zm2.5-2h5v1.5h-5V10Z",
+    );
+    const armorGauge = buildCircularGauge(
+      doc,
+      "armor",
+      "M17 10.5 22.5 13v4c0 3.2-2.2 5.7-5.5 6.8-3.3-1.1-5.5-3.6-5.5-6.8v-4l5.5-2.5Z",
+    );
+    const fuelGauge = buildCircularGauge(
+      doc,
+      "fuel",
+      "M13 11.5h6.5l2 2v8.5h-8.5v-10.5Zm1.5 2v2.5h4v-2.5h-4Z",
+    );
+
+    gaugesStack.appendChild(turretGauge.item);
+    gaugesStack.appendChild(armorGauge.item);
+    gaugesStack.appendChild(fuelGauge.item);
+
+    turretPanel.appendChild(winchPill);
+    turretPanel.appendChild(empPill);
+    turretPanel.appendChild(gaugesStack);
+
+    vehicleHud.appendChild(vehHeader);
+    vehicleHud.appendChild(turretPanel);
 
     weaponsCard.appendChild(onFootWeapons);
-    weaponsCard.appendChild(turretPanel);
+    weaponsCard.appendChild(vehicleHud);
     root.appendChild(weaponsCard);
 
     return {
@@ -3597,11 +4438,15 @@ export class ToxicCommandoHud {
       radioSpeaker,
       radioText,
       hubBanner,
+      hubStatusWrap,
       hubOpChip,
       rangeBadge,
       rangeStats,
       objCard,
       stageTag,
+      compassPin,
+      compassChevLeft,
+      compassChevRight,
       compassArrow,
       compassDist,
       objTitle,
@@ -3620,7 +4465,7 @@ export class ToxicCommandoHud {
       crosshair,
       hitmarker,
       promptPill,
-      vitalsCard,
+      vitalsEmblem,
       classTag,
       hpReadout,
       hpFill,
@@ -3629,35 +4474,37 @@ export class ToxicCommandoHud {
       sludgeFill,
       onFootRow,
       skillPill,
+      skillEmblem,
       skillIconSlot,
       skillName,
       skillStatus,
-      grenadePill,
-      grenadeIconSlot,
-      grenadeCount,
       vehicleRecoverBadge,
-      vehicleHud,
-      vehicleSpeed,
-      vehicleArmorVal,
-      vehicleArmorFill,
-      vehicleFuelVal,
-      vehicleFuelFill,
+      vehBottomCenter,
       mudBadge,
-      winchPill,
-      winchIconSlot,
-      winchLabel,
-      empPill,
-      empIconSlot,
-      empLabel,
+      vehControlStrip,
       onFootWeapons,
       weaponName,
       ammoMag,
       ammoRes,
       reloadWrap,
       reloadFill,
+      grenadePill,
+      grenadeIconSlot,
+      grenadeCount,
       meleeHint,
+      vehicleHud,
+      vehicleSpeed,
       turretPanel,
-      turretHints,
+      winchPill,
+      winchIconSlot,
+      winchLabel,
+      empPill,
+      empIconSlot,
+      empLabel,
+      vehicleArmorVal: armorGauge.val,
+      vehicleArmorRing: armorGauge.fgCircle,
+      vehicleFuelVal: fuelGauge.val,
+      vehicleFuelRing: fuelGauge.fgCircle,
     };
   }
 
@@ -3690,7 +4537,7 @@ export class ToxicCommandoHud {
     header.appendChild(accent);
 
     const card = doc.createElement("div");
-    card.className = "tc-panel tc-loading-card";
+    card.className = "tc-loading-card";
 
     const headRow = doc.createElement("div");
     headRow.className = "tc-loading-head";
@@ -3754,8 +4601,7 @@ export class ToxicCommandoHud {
     topRow.className = "tc-class-card-top";
     const iconBox = doc.createElement("div");
     iconBox.className = "tc-class-icon-box";
-    iconBox.style.borderColor = spec.accentHex;
-    iconBox.appendChild(buildClassIconSvg(doc, spec));
+    iconBox.appendChild(buildClassIconSvg(doc, spec.id, variant === "locker" ? 26 : 22));
 
     const names = doc.createElement("div");
     names.className = "tc-class-names";
@@ -3767,7 +4613,6 @@ export class ToxicCommandoHud {
     mercEl.textContent = spec.mercName;
     const roleEl = doc.createElement("span");
     roleEl.className = "tc-class-role";
-    roleEl.style.color = spec.accentHex;
     roleEl.textContent = spec.roleTag;
     names.appendChild(nameEl);
     names.appendChild(mercEl);
@@ -3832,7 +4677,7 @@ export class ToxicCommandoHud {
     const frame = doc.createElement("div");
     frame.className = "tc-barracks-frame";
 
-    // Header + Best Score Stamp + Close
+    // Top Camp Navigation / Header Bar
     const header = doc.createElement("div");
     header.className = "tc-barracks-header";
 
@@ -3844,8 +4689,26 @@ export class ToxicCommandoHud {
     const title = doc.createElement("h2");
     title.className = "tc-barracks-title";
     title.textContent = "BARRACKS // OPS MISSION TERMINAL";
+
+    const tabs = doc.createElement("div");
+    tabs.className = "tc-camp-tabs";
+    const tabDefs: readonly { readonly id: BarracksFocusSection; readonly label: string }[] = [
+      { id: "operation", label: "01 OPERATIONS" },
+      { id: "class", label: "02 CLASS LOADOUT" },
+      { id: "deploy", label: "03 DEPLOY" },
+    ];
+    for (const def of tabDefs) {
+      const tab = doc.createElement("span");
+      tab.className = "tc-camp-tab";
+      tab.dataset["barracksTab"] = def.id;
+      tab.textContent = def.label;
+      tabs.appendChild(tab);
+      this.barracksTabEls.set(def.id, tab);
+    }
+
     titleWrap.appendChild(kicker);
     titleWrap.appendChild(title);
+    titleWrap.appendChild(tabs);
 
     const headerRight = doc.createElement("div");
     headerRight.className = "tc-barracks-header-right";
@@ -3876,7 +4739,7 @@ export class ToxicCommandoHud {
     header.appendChild(headerRight);
     frame.appendChild(header);
 
-    // Row 1: Select Operation (3 Interactive Cards)
+    // Row 1: Select Operation (3 Interactive Sharp Cards)
     const opSection = doc.createElement("div");
     opSection.className = "tc-terminal-section";
     opSection.dataset["barracksSection"] = "operation";
@@ -3915,8 +4778,6 @@ export class ToxicCommandoHud {
       badges.className = "tc-op-badges";
       const diffTag = doc.createElement("span");
       diffTag.className = "tc-op-tag";
-      diffTag.style.borderColor = spec.accentHex;
-      diffTag.style.color = spec.accentHex;
       diffTag.textContent = spec.difficultyTag;
       const multTag = doc.createElement("span");
       multTag.className = "tc-op-mult";
@@ -3949,7 +4810,7 @@ export class ToxicCommandoHud {
     opSection.appendChild(opGrid);
     frame.appendChild(opSection);
 
-    // Row 2: Select Commando Class (4 Compact Interactive Cards)
+    // Row 2: Select Commando Class (4 Sharp Obsidian Cards)
     const classSection = doc.createElement("div");
     classSection.className = "tc-terminal-section";
     classSection.dataset["barracksSection"] = "class";
@@ -3974,7 +4835,7 @@ export class ToxicCommandoHud {
     classSection.appendChild(classGrid);
     frame.appendChild(classSection);
 
-    // Row 3: Primary Deploy CTA Button
+    // Row 3: Crimson Deploy CTA Button
     const deployRow = doc.createElement("div");
     deployRow.className = "tc-barracks-deploy-row";
     const deployBtn = doc.createElement("button");
@@ -4067,47 +4928,27 @@ export class ToxicCommandoHud {
 
     const header = doc.createElement("div");
     header.className = "tc-pause-header";
+    const titleCol = doc.createElement("div");
+    titleCol.className = "tc-pause-title-col";
     const title = doc.createElement("h2");
     title.className = "tc-pause-title";
     title.textContent = "MISSION PAUSED";
+    const accentBar = doc.createElement("div");
+    accentBar.className = "tc-pause-accent-bar";
+    titleCol.appendChild(title);
+    titleCol.appendChild(accentBar);
     const sub = doc.createElement("div");
     sub.className = "tc-pause-sub";
-    header.appendChild(title);
+    header.appendChild(titleCol);
     header.appendChild(sub);
     overlay.appendChild(header);
 
-    const cards = doc.createElement("div");
-    cards.className = "tc-pause-cards";
+    // Authentic 2-Column Split: Left Vertical Command Stack | 1px Rule | Right Controls & Field Briefing
+    const body = doc.createElement("div");
+    body.className = "tc-pause-body";
 
-    const ctrlCard = doc.createElement("div");
-    ctrlCard.className = "tc-panel tc-guide-card";
-    ctrlCard.dataset["pauseControlsCard"] = "true";
-    const ctrlTitle = doc.createElement("div");
-    ctrlTitle.className = "tc-guide-title";
-    ctrlTitle.textContent = "TACTICAL CONTROLS • ON-FOOT & MAVERICK 4x4";
-    const ctrlList = doc.createElement("div");
-    ctrlList.className = "tc-ctrl-list";
-    ctrlList.dataset["inputMode"] = "keyboard-mouse";
-    ctrlCard.appendChild(ctrlTitle);
-    ctrlCard.appendChild(ctrlList);
-
-    const tipCard = doc.createElement("div");
-    tipCard.className = "tc-panel tc-guide-card";
-    tipCard.dataset["pauseTipsCard"] = "true";
-    const tipTitle = doc.createElement("div");
-    tipTitle.className = "tc-guide-title";
-    tipTitle.textContent = "FIELD SURVIVAL TIPS";
-    const tipList = doc.createElement("div");
-    tipList.className = "tc-tip-list";
-    tipCard.appendChild(tipTitle);
-    tipCard.appendChild(tipList);
-
-    cards.appendChild(ctrlCard);
-    cards.appendChild(tipCard);
-    overlay.appendChild(cards);
-
-    const actionsRow = doc.createElement("div");
-    actionsRow.className = "tc-pause-actions";
+    const actionsCol = doc.createElement("div");
+    actionsCol.className = "tc-pause-actions";
     const pauseDefs: readonly {
       readonly action: "resume" | "restart" | "hub" | "launcher";
       readonly label: string;
@@ -4153,12 +4994,53 @@ export class ToxicCommandoHud {
       btn.dataset["pauseAction"] = def.action;
       btn.textContent = def.label;
       this.bindClick(btn, def.fn);
-      actionsRow.appendChild(btn);
+      actionsCol.appendChild(btn);
       this.pauseButtons.push(btn);
     }
-    overlay.appendChild(actionsRow);
 
-    return { overlay, title, sub, ctrlList, tipList };
+    const divider = doc.createElement("div");
+    divider.className = "tc-pause-divider-v";
+
+    const cards = doc.createElement("div");
+    cards.className = "tc-pause-cards";
+
+    const ctrlCard = doc.createElement("div");
+    ctrlCard.className = "tc-guide-card";
+    ctrlCard.dataset["pauseControlsCard"] = "true";
+    const ctrlTitle = doc.createElement("div");
+    ctrlTitle.className = "tc-guide-title";
+    ctrlTitle.textContent = "CONTROLS • ON-FOOT & MAVERICK 4x4";
+    const ctrlList = doc.createElement("div");
+    ctrlList.className = "tc-ctrl-list";
+    ctrlList.dataset["inputMode"] = "keyboard-mouse";
+    ctrlCard.appendChild(ctrlTitle);
+    ctrlCard.appendChild(ctrlList);
+
+    const tipCard = doc.createElement("div");
+    tipCard.className = "tc-guide-card";
+    tipCard.dataset["pauseTipsCard"] = "true";
+    const tipTitle = doc.createElement("div");
+    tipTitle.className = "tc-guide-title secondary";
+    tipTitle.textContent = "FIELD BRIEFING & LOADOUT";
+    const tipList = doc.createElement("div");
+    tipList.className = "tc-tip-list";
+    tipCard.appendChild(tipTitle);
+    tipCard.appendChild(tipList);
+
+    cards.appendChild(ctrlCard);
+    cards.appendChild(tipCard);
+
+    body.appendChild(actionsCol);
+    body.appendChild(divider);
+    body.appendChild(cards);
+    overlay.appendChild(body);
+
+    const hints = doc.createElement("div");
+    hints.className = "tc-hints-footer";
+    hints.dataset["pauseField"] = "hints";
+    overlay.appendChild(hints);
+
+    return { overlay, title, sub, ctrlList, tipList, hints };
   }
 
   private buildGameOverOverlay(doc: Document) {
@@ -4167,7 +5049,7 @@ export class ToxicCommandoHud {
     overlay.dataset["overlay"] = "gameover";
 
     const card = doc.createElement("div");
-    card.className = "tc-panel tc-gameover-card";
+    card.className = "tc-gameover-card";
 
     const header = doc.createElement("div");
     header.className = "tc-go-header";
@@ -4180,10 +5062,16 @@ export class ToxicCommandoHud {
 
     const hero = doc.createElement("div");
     hero.className = "tc-go-hero";
+    const rankStage = doc.createElement("div");
+    rankStage.className = "tc-rank-stage";
+    const rankDiamond = doc.createElement("div");
+    rankDiamond.className = "tc-rank-diamond";
     const rank = doc.createElement("div");
     rank.className = "tc-rank-badge";
     rank.dataset["gameoverField"] = "rank";
     rank.textContent = "C";
+    rankStage.appendChild(rankDiamond);
+    rankStage.appendChild(rank);
 
     const scoreCol = doc.createElement("div");
     scoreCol.className = "tc-go-score-col";
@@ -4206,7 +5094,7 @@ export class ToxicCommandoHud {
     scoreCol.appendChild(score);
     scoreCol.appendChild(bestRow);
 
-    hero.appendChild(rank);
+    hero.appendChild(rankStage);
     hero.appendChild(scoreCol);
 
     const statsGrid = doc.createElement("div");
@@ -4294,6 +5182,7 @@ export class ToxicCommandoHud {
       card,
       title,
       sub,
+      rankDiamond,
       rank,
       score,
       best,
@@ -4407,8 +5296,9 @@ export class ToxicCommandoHud {
     this.pauseOverlayEl?.classList.toggle("visible", showPaused);
     this.gameOverOverlayEl?.classList.toggle("visible", showGameOver);
 
-    // Toggle Hub vs Mission top-chrome cards cleanly
+    // Toggle Hub vs Mission top-chrome cleanly
     this.hubBannerEl?.classList.toggle("visible", isHubLive);
+    this.hubStatusWrapEl?.classList.toggle("visible", isHubLive);
     if (!isHubLive) {
       this.rangeBadgeEl?.classList.toggle("visible", false);
       this.lastRangeHits = -1;
@@ -4534,14 +5424,39 @@ export class ToxicCommandoHud {
     }
   }
 
+  private updateCompass(bearingDeg: number, distanceM: number): void {
+    const safeBearing = Number.isFinite(bearingDeg) ? bearingDeg : 0;
+    const quantizedBearing = Math.round(safeBearing / 2) * 2 || 0;
+    if (quantizedBearing !== this.lastCompassBearing) {
+      this.lastCompassBearing = quantizedBearing;
+      const clampedDeg = Math.max(-90, Math.min(90, quantizedBearing));
+      const offsetPx = Math.round((clampedDeg / 90) * COMPASS_HALF_TRAVEL_PX);
+      if (this.compassPinEl) {
+        this.compassPinEl.style.transform = `translateX(${String(offsetPx)}px)`;
+      }
+      if (this.compassArrowEl) {
+        this.compassArrowEl.style.transform = `rotate(${String(quantizedBearing)}deg)`;
+      }
+      this.compassChevLeftEl?.classList.toggle("visible", quantizedBearing < -68);
+      this.compassChevRightEl?.classList.toggle("visible", quantizedBearing > 68);
+    }
+
+    const bearingLabel = formatBearingLabel(bearingDeg);
+    if (distanceM !== this.lastCompassDist || bearingLabel !== this.lastCompassLabel) {
+      this.lastCompassDist = distanceM;
+      this.lastCompassLabel = bearingLabel;
+      if (this.compassDistEl) {
+        this.compassDistEl.textContent = `${String(distanceM)}m ${bearingLabel}`;
+      }
+    }
+  }
+
   private updateHubLiveHud(snapshot: ToxicHudSnapshot, useXbox: boolean): void {
     if (snapshot.operationId !== this.lastHubOpId) {
       this.lastHubOpId = snapshot.operationId;
       const opSpec = OPERATION_SPECS[snapshot.operationId];
       if (this.hubOpChipEl) {
         this.hubOpChipEl.textContent = `${opSpec.code}: ${opSpec.name}`;
-        this.hubOpChipEl.style.borderColor = opSpec.accentHex;
-        this.hubOpChipEl.style.color = opSpec.accentHex;
       }
     }
 
@@ -4562,6 +5477,7 @@ export class ToxicCommandoHud {
       }
     }
 
+    this.updateCompass(snapshot.objectiveBearingDeg, snapshot.objectiveDistanceM);
     this.updateLiveHudCommon(snapshot, useXbox);
   }
 
@@ -4601,6 +5517,10 @@ export class ToxicCommandoHud {
       const isClassSection = snapshot.barracksFocusSection === "class";
       const isDeploySection = snapshot.barracksFocusSection === "deploy";
 
+      for (const [sec, tabEl] of this.barracksTabEls) {
+        tabEl.classList.toggle("active", sec === snapshot.barracksFocusSection);
+      }
+
       this.barracksOpSectionEl?.classList.toggle("focused", isOpSection);
       this.barracksClassSectionEl?.classList.toggle("focused", isClassSection);
 
@@ -4610,11 +5530,9 @@ export class ToxicCommandoHud {
         if (!opId) continue;
         const btn = this.barracksOpCards.get(opId);
         if (!btn) continue;
-        const spec = OPERATION_SPECS[opId];
         const isSelected = opId === snapshot.operationId;
         const isFocused = isOpSection && i === focusedOpIdx;
         btn.classList.toggle("selected", isSelected);
-        btn.style.borderColor = isSelected ? spec.accentHex : "";
         btn.classList.toggle("tc-focus-ring", isFocused);
       }
 
@@ -4624,11 +5542,9 @@ export class ToxicCommandoHud {
         if (!classId) continue;
         const btn = this.barracksClassCards.get(classId);
         if (!btn) continue;
-        const spec = CLASS_SPECS[classId];
         const isSelected = classId === snapshot.classId;
         const isFocused = isClassSection && i === focusedClassIdx;
         btn.classList.toggle("selected", isSelected);
-        btn.style.borderColor = isSelected ? spec.accentHex : "";
         btn.classList.toggle("tc-focus-ring", isFocused);
       }
 
@@ -4650,9 +5566,9 @@ export class ToxicCommandoHud {
             { glyph: "LS" },
             " / ",
             { glyph: "DPAD" },
-            " Navigate   •   ",
+            " Navigate   ",
             { glyph: "A" },
-            " Select / Deploy   •   ",
+            " Select / Deploy   ",
             { glyph: "B" },
             " Close Terminal",
           ],
@@ -4663,11 +5579,11 @@ export class ToxicCommandoHud {
           { key: "W A S D" },
           " / ",
           { key: "Arrows" },
-          " Navigate   •   ",
+          " Navigate   ",
           { key: "Enter" },
           " / ",
           { key: "Click" },
-          " Select / Deploy   •   ",
+          " Select / Deploy   ",
           { key: "Esc" },
           " Close Terminal",
         ]);
@@ -4689,12 +5605,10 @@ export class ToxicCommandoHud {
         if (!classId) continue;
         const btn = this.lockerClassCards.get(classId);
         const equipped = this.lockerEquippedPills.get(classId);
-        const spec = CLASS_SPECS[classId];
         const isSelected = classId === snapshot.classId;
         const isFocused = i === focusedIdx;
         if (btn) {
           btn.classList.toggle("selected", isSelected);
-          btn.style.borderColor = isSelected ? spec.accentHex : "";
           btn.classList.toggle("tc-focus-ring", isFocused);
         }
         equipped?.classList.toggle("visible", isSelected);
@@ -4713,9 +5627,9 @@ export class ToxicCommandoHud {
             { glyph: "LS" },
             " / ",
             { glyph: "DPAD" },
-            " Pick Class   •   ",
+            " Pick Class   ",
             { glyph: "A" },
-            " Equip & Close   •   ",
+            " Equip & Close   ",
             { glyph: "B" },
             " Back to Outpost",
           ],
@@ -4726,11 +5640,11 @@ export class ToxicCommandoHud {
           { key: "A / D" },
           " / ",
           { key: "Arrows" },
-          " Pick Class   •   ",
+          " Pick Class   ",
           { key: "Enter" },
           " / ",
           { key: "Click" },
-          " Equip & Close   •   ",
+          " Equip & Close   ",
           { key: "Esc" },
           " Back to Outpost",
         ]);
@@ -4739,7 +5653,7 @@ export class ToxicCommandoHud {
   }
 
   private updatePlayingHud(snapshot: ToxicHudSnapshot, useXbox: boolean): void {
-    // Top-Left Score Strip
+    // Top-Right Compact Telemetry
     const elapsedFloor = Math.floor(Math.max(0, snapshot.stats.elapsedSec));
     if (snapshot.score !== this.lastScore) {
       this.lastScore = snapshot.score;
@@ -4758,7 +5672,7 @@ export class ToxicCommandoHud {
       if (this.timeValEl) this.timeValEl.textContent = formatMissionTime(elapsedFloor);
     }
 
-    // Spare Parts Badge
+    // Bottom-Left Inline Spare Parts
     const safeParts = Math.max(
       0,
       Math.floor(Number.isFinite(snapshot.spareParts) ? snapshot.spareParts : 0),
@@ -4771,7 +5685,7 @@ export class ToxicCommandoHud {
       this.sparePartsBadgeEl?.classList.toggle("empty", safeParts <= 0);
     }
 
-    // Top-Center Objective & Stage (decoupled from compass bearing so mouse look never rewrites text)
+    // Top-Left Floating Objectives (decoupled from compass bearing so mouse look never rewrites text)
     if (snapshot.stage !== this.lastStage) {
       this.lastStage = snapshot.stage;
       if (this.stageTagEl) {
@@ -4791,28 +5705,8 @@ export class ToxicCommandoHud {
       }
     }
 
-    // Compass Chip (updates independently during camera turns and movement; quantized to 2 deg steps)
-    const safeBearing = Number.isFinite(snapshot.objectiveBearingDeg)
-      ? snapshot.objectiveBearingDeg
-      : 0;
-    const quantizedBearing = Math.round(safeBearing / 2) * 2 || 0;
-    if (quantizedBearing !== this.lastCompassBearing) {
-      this.lastCompassBearing = quantizedBearing;
-      if (this.compassArrowEl) {
-        this.compassArrowEl.style.transform = `rotate(${String(quantizedBearing)}deg)`;
-      }
-    }
-    const bearingLabel = formatBearingLabel(snapshot.objectiveBearingDeg);
-    if (
-      snapshot.objectiveDistanceM !== this.lastCompassDist ||
-      bearingLabel !== this.lastCompassLabel
-    ) {
-      this.lastCompassDist = snapshot.objectiveDistanceM;
-      this.lastCompassLabel = bearingLabel;
-      if (this.compassDistEl) {
-        this.compassDistEl.textContent = `${String(snapshot.objectiveDistanceM)}m ${bearingLabel}`;
-      }
-    }
+    // Top-Center Razor-Thin Hairline Compass
+    this.updateCompass(snapshot.objectiveBearingDeg, snapshot.objectiveDistanceM);
 
     // Blast Gate Pull Progress
     const gatePct = Math.round(Math.max(0, Math.min(1, snapshot.blastGatePullRatio)) * 100);
@@ -4831,7 +5725,7 @@ export class ToxicCommandoHud {
       }
     }
 
-    // Slob Boss Health Bar
+    // Compact Crimson Slob Boss Health Bar
     if (
       snapshot.bossVisible !== this.lastBossVisible ||
       (snapshot.bossVisible &&
@@ -5047,11 +5941,11 @@ export class ToxicCommandoHud {
       if (this.hitmarkerEl) {
         this.hitmarkerEl.classList.toggle("visible", hitState !== 0);
         this.hitmarkerEl.classList.toggle("crit", hitState === 2);
-        this.hitmarkerEl.style.color = hitState === 2 ? "#FF2E88" : "#FFFFFF";
+        this.hitmarkerEl.style.color = hitState === 2 ? "#DC2626" : "#FFFFFF";
       }
     }
 
-    // Context Prompt Pill
+    // Tactical Context Prompt Bar
     const promptKind = snapshot.prompt ? snapshot.prompt.kind : null;
     const promptLabel = snapshot.prompt ? snapshot.prompt.label : "";
     if (
@@ -5071,7 +5965,7 @@ export class ToxicCommandoHud {
           this.promptPillEl.classList.toggle("hub", binding.variant === "hub");
           this.promptPillEl.classList.toggle("fortification", binding.variant === "fortification");
           const doc = this.promptPillEl.ownerDocument;
-          appendBindingBadge(doc, this.promptPillEl, useXbox, binding.glyph, binding.keyLabel, 20);
+          appendBindingBadge(doc, this.promptPillEl, useXbox, binding.glyph, binding.keyLabel, 18);
           const lbl = doc.createElement("span");
           lbl.textContent = snapshot.prompt.label;
           this.promptPillEl.appendChild(lbl);
@@ -5083,31 +5977,37 @@ export class ToxicCommandoHud {
       }
     }
 
-    // Bottom-Left Vitals & On-Foot / Vehicle Telemetry
+    // Bottom-Left Compact Vitals & Maverick Vehicle Telemetry
     this.updateVitalsAndVehicle(snapshot, useXbox);
 
-    // Bottom-Right Weapons / Roof Turret
+    // Bottom-Right Weapons Stack & Vehicle Controls
     this.updateWeaponsPanel(snapshot, useXbox);
   }
 
   private updateVitalsAndVehicle(snapshot: ToxicHudSnapshot, useXbox: boolean): void {
-    // Class accent, tag & tactical skill name
+    // Class emblem, tag & tactical skill name
     if (snapshot.classId !== this.lastVitalsClassId) {
       this.lastVitalsClassId = snapshot.classId;
       const classSpec = CLASS_SPECS[snapshot.classId];
-      if (this.vitalsCardEl) {
-        this.vitalsCardEl.style.borderLeftColor = classSpec.accentHex;
+      if (this.vitalsEmblemEl) {
+        const doc = this.vitalsEmblemEl.ownerDocument;
+        this.vitalsEmblemEl.textContent = "";
+        this.vitalsEmblemEl.appendChild(buildClassIconSvg(doc, snapshot.classId, 20));
+      }
+      if (this.skillEmblemEl) {
+        const doc = this.skillEmblemEl.ownerDocument;
+        this.skillEmblemEl.textContent = "";
+        this.skillEmblemEl.appendChild(buildClassIconSvg(doc, snapshot.classId, 16));
       }
       if (this.classTagEl) {
         this.classTagEl.textContent = `${classSpec.mercName} • ${classSpec.name}`;
-        this.classTagEl.style.color = classSpec.accentHex;
       }
       if (this.skillNameEl) {
         this.skillNameEl.textContent = classSpec.skillName;
       }
     }
 
-    // HP readout & fill bar
+    // HP readout & sharp flat fill bar
     if (snapshot.hp !== this.lastVitalsHp || snapshot.maxHp !== this.lastVitalsMaxHp) {
       this.lastVitalsHp = snapshot.hp;
       this.lastVitalsMaxHp = snapshot.maxHp;
@@ -5116,7 +6016,7 @@ export class ToxicCommandoHud {
       const hpTier: "high" | "mid" | "low" =
         hpRatio <= 0.3 ? "low" : hpRatio <= 0.6 ? "mid" : "high";
       if (this.hpReadoutEl) {
-        this.hpReadoutEl.textContent = `${String(snapshot.hp)} / ${String(snapshot.maxHp)}`;
+        this.hpReadoutEl.textContent = String(snapshot.hp);
       }
       if (this.hpFillEl) {
         this.hpFillEl.style.transform = `scaleX(${hpRatio.toFixed(3)})`;
@@ -5153,7 +6053,7 @@ export class ToxicCommandoHud {
       }
     }
 
-    // On-foot strip visibility
+    // On-foot skill badge visibility (hidden when driving so bottom-left stays compact)
     if (snapshot.inVehicle !== this.lastVitalsInVehicle) {
       this.lastVitalsInVehicle = snapshot.inVehicle;
       this.onFootRowEl?.classList.toggle("hidden", snapshot.inVehicle);
@@ -5165,12 +6065,12 @@ export class ToxicCommandoHud {
       if (this.skillIconSlotEl) {
         const doc = this.skillIconSlotEl.ownerDocument;
         this.skillIconSlotEl.textContent = "";
-        appendBindingBadge(doc, this.skillIconSlotEl, useXbox, "RB", "F", 18);
+        appendBindingBadge(doc, this.skillIconSlotEl, useXbox, "RB", "F", 16);
       }
       if (this.grenadeIconSlotEl) {
         const doc = this.grenadeIconSlotEl.ownerDocument;
         this.grenadeIconSlotEl.textContent = "";
-        appendBindingBadge(doc, this.grenadeIconSlotEl, useXbox, "LB", "G", 18);
+        appendBindingBadge(doc, this.grenadeIconSlotEl, useXbox, "LB", "G", 16);
       }
     }
 
@@ -5201,7 +6101,7 @@ export class ToxicCommandoHud {
       }
     }
 
-    // Grenades
+    // Grenades (bottom-right sub-row)
     if (snapshot.grenades !== this.lastVitalsGrenades) {
       this.lastVitalsGrenades = snapshot.grenades;
       this.grenadePillEl?.classList.toggle("empty", snapshot.grenades <= 0);
@@ -5227,10 +6127,11 @@ export class ToxicCommandoHud {
       }
     }
 
-    // Maverick 4x4 Vehicle Telemetry (decoupled per-field updates so speed ticks never recreate DOM nodes)
+    // Maverick 4x4 Vehicle Telemetry (bottom-right cluster + bottom-center control strip)
     if (snapshot.inVehicle !== this.lastVehVisible) {
       this.lastVehVisible = snapshot.inVehicle;
       this.vehicleHudEl?.classList.toggle("visible", snapshot.inVehicle);
+      this.vehBottomCenterEl?.classList.toggle("visible", snapshot.inVehicle);
     }
 
     if (!snapshot.inVehicle) {
@@ -5244,6 +6145,7 @@ export class ToxicCommandoHud {
       }
     }
 
+    // Circular SVG Radial-Progress Gauge: Hull Armor
     if (
       snapshot.vehicleArmor !== this.lastVehArmor ||
       snapshot.vehicleMaxArmor !== this.lastVehMaxArmor
@@ -5254,14 +6156,22 @@ export class ToxicCommandoHud {
         snapshot.vehicleMaxArmor > 0
           ? Math.max(0, Math.min(1, snapshot.vehicleArmor / snapshot.vehicleMaxArmor))
           : 0;
+      const armorPct = Math.round(armorRatio * 100);
       if (this.vehicleArmorValEl) {
-        this.vehicleArmorValEl.textContent = `${String(snapshot.vehicleArmor)}/${String(snapshot.vehicleMaxArmor)}`;
+        this.vehicleArmorValEl.textContent = `${String(armorPct)}%`;
       }
-      if (this.vehicleArmorFillEl) {
-        this.vehicleArmorFillEl.style.transform = `scaleX(${armorRatio.toFixed(3)})`;
+      if (this.vehicleArmorRingEl) {
+        const dashOffset = (GAUGE_CIRCUMFERENCE * (1 - armorRatio)).toFixed(1);
+        this.vehicleArmorRingEl.setAttribute("stroke-dashoffset", dashOffset);
+      }
+      const isArmorLow = armorRatio <= 0.35;
+      if (isArmorLow !== this.lastVehArmorLow) {
+        this.lastVehArmorLow = isArmorLow;
+        this.vehicleArmorRingEl?.classList.toggle("low", isArmorLow);
       }
     }
 
+    // Circular SVG Radial-Progress Gauge: Fuel
     if (
       snapshot.vehicleFuel !== this.lastVehFuel ||
       snapshot.vehicleMaxFuel !== this.lastVehMaxFuel
@@ -5275,8 +6185,14 @@ export class ToxicCommandoHud {
       if (this.vehicleFuelValEl) {
         this.vehicleFuelValEl.textContent = `${String(snapshot.vehicleFuel)}%`;
       }
-      if (this.vehicleFuelFillEl) {
-        this.vehicleFuelFillEl.style.transform = `scaleX(${fuelRatio.toFixed(3)})`;
+      if (this.vehicleFuelRingEl) {
+        const dashOffset = (GAUGE_CIRCUMFERENCE * (1 - fuelRatio)).toFixed(1);
+        this.vehicleFuelRingEl.setAttribute("stroke-dashoffset", dashOffset);
+      }
+      const isFuelLow = fuelRatio <= 0.2;
+      if (isFuelLow !== this.lastVehFuelLow) {
+        this.lastVehFuelLow = isFuelLow;
+        this.vehicleFuelRingEl?.classList.toggle("low", isFuelLow);
       }
     }
 
@@ -5336,7 +6252,7 @@ export class ToxicCommandoHud {
     }
 
     if (!snapshot.inVehicle) {
-      // Active weapon name & slot highlights
+      // Active weapon name & SVG silhouette highlights
       if (snapshot.activeWeapon !== this.lastWepActive) {
         this.lastWepActive = snapshot.activeWeapon;
         const spec = WEAPON_SPECS[snapshot.activeWeapon];
@@ -5391,10 +6307,8 @@ export class ToxicCommandoHud {
 
         const meleeGroup = doc.createElement("span");
         meleeGroup.className = "tc-hint-inline";
+        meleeGroup.appendChild(buildBatSvg(doc));
         appendBindingBadge(doc, meleeGroup, useXbox, "B", "B", 16);
-        const meleeLbl = doc.createElement("span");
-        meleeLbl.textContent = '"WONDERBOY" BAT';
-        meleeGroup.appendChild(meleeLbl);
 
         const swapGroup = doc.createElement("span");
         swapGroup.className = "tc-hint-inline";
@@ -5407,15 +6321,16 @@ export class ToxicCommandoHud {
         this.meleeHintEl.appendChild(swapGroup);
       }
 
-      if (this.turretHintsEl) {
-        const doc = this.turretHintsEl.ownerDocument;
-        this.turretHintsEl.textContent = "";
+      if (this.vehControlStripEl) {
+        const doc = this.vehControlStripEl.ownerDocument;
+        this.vehControlStripEl.textContent = "";
         const items: readonly {
           readonly g: XboxGlyphId;
           readonly k: string;
           readonly label: string;
         }[] = [
-          { g: "RT", k: "LMB", label: "Fire HMG" },
+          { g: "LS", k: "W A S D", label: "Drive" },
+          { g: "RT", k: "LMB", label: "Roof HMG" },
           { g: "LT", k: "RMB", label: "Winch" },
           { g: "RB", k: "F", label: "EMP" },
           { g: "X", k: "R", label: "Exit" },
@@ -5427,7 +6342,7 @@ export class ToxicCommandoHud {
           const lbl = doc.createElement("span");
           lbl.textContent = item.label;
           grp.appendChild(lbl);
-          this.turretHintsEl.appendChild(grp);
+          this.vehControlStripEl.appendChild(grp);
         }
       }
     }
@@ -5533,11 +6448,11 @@ export class ToxicCommandoHud {
     for (const tip of PAUSE_TIPS) {
       const item = doc.createElement("div");
       item.className = "tc-tip-item";
-      item.style.borderLeftColor = tip.colorHex;
+      item.style.borderLeftColor = tip.accentHex;
 
       const titleEl = doc.createElement("div");
       titleEl.className = "tc-tip-title";
-      titleEl.style.color = tip.colorHex;
+      titleEl.style.color = tip.accentHex;
       titleEl.textContent = tip.title;
       item.appendChild(titleEl);
 
@@ -5550,6 +6465,36 @@ export class ToxicCommandoHud {
       }
       item.appendChild(bodyEl);
       this.pauseTipListEl.appendChild(item);
+    }
+
+    if (this.pauseHintsEl) {
+      this.pauseHintsEl.textContent = "";
+      if (useXbox) {
+        appendInlineHintElements(
+          doc,
+          this.pauseHintsEl,
+          [
+            { glyph: "B" },
+            " Resume   ",
+            { glyph: "LS" },
+            " Navigate   ",
+            { glyph: "A" },
+            " Select",
+          ],
+          { sizePx: 18, inline: true },
+        );
+      } else {
+        this.appendKeyboardHintParts(doc, this.pauseHintsEl, [
+          { key: "Esc" },
+          " Resume   ",
+          { key: "W / S" },
+          " / ",
+          { key: "A / D" },
+          " Navigate   ",
+          { key: "Enter" },
+          " Select",
+        ]);
+      }
     }
   }
 
@@ -5599,10 +6544,20 @@ export class ToxicCommandoHud {
           ? `${opSpec.code}: ${opSpec.name} • EXTRACTION SUCCESSFUL • ${spec.mercName.toUpperCase()} (${spec.name.toUpperCase()})`
           : `${opSpec.code}: ${opSpec.name} • THE SLUDGE HORDE PREVAILED • REDEPLOY FROM OUTPOST`;
       }
+      const rank: MissionRank = snapshot.rank;
       if (this.gameOverRankEl) {
-        const rank: MissionRank = snapshot.rank;
         this.gameOverRankEl.textContent = rank;
         this.gameOverRankEl.className = `tc-rank-badge rank-${rank}`;
+      }
+      if (this.gameOverRankDiamondEl) {
+        this.gameOverRankDiamondEl.style.borderColor =
+          rank === "S"
+            ? "#E8C938"
+            : rank === "A"
+              ? "#2CE66D"
+              : rank === "B"
+                ? "#3B82F6"
+                : "#E59430";
       }
       if (this.gameOverScoreEl) {
         this.gameOverScoreEl.textContent = `${String(snapshot.score)} PTS`;
@@ -5650,9 +6605,9 @@ export class ToxicCommandoHud {
             { glyph: "DPAD" },
             " / ",
             { glyph: "LS" },
-            " Choose Option   •   ",
+            " Choose Option   ",
             { glyph: "A" },
-            " Confirm   •   ",
+            " Confirm   ",
             { glyph: "B" },
             " Outpost Hub",
           ],
@@ -5661,11 +6616,11 @@ export class ToxicCommandoHud {
       } else {
         this.appendKeyboardHintParts(doc, this.gameOverHintsEl, [
           { key: "A / D" },
-          " Choose Option   •   ",
+          " Choose Option   ",
           { key: "Enter" },
           " / ",
           { key: "Click" },
-          " Confirm   •   ",
+          " Confirm   ",
           { key: "Esc" },
           " Outpost Hub",
         ]);

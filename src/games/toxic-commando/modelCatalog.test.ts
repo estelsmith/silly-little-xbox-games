@@ -10,9 +10,14 @@ import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
 import { describe, expect, it, vi } from "vitest";
 import { ToxicEntitiesRenderer } from "./entities3d.ts";
-import { HORDE_AND_PROP_IDS, TOXIC_MODEL_IDS, ToxicModelCatalog } from "./modelCatalog.ts";
+import {
+  HORDE_AND_PROP_IDS,
+  TOXIC_MODEL_IDS,
+  ToxicModelCatalog,
+  type CatalogModelId,
+} from "./modelCatalog.ts";
 import { ToxicCommandoSimulation } from "./simulation.ts";
-import type { SimInputFrame, ToxicModelId } from "./types.ts";
+import type { SimInputFrame } from "./types.ts";
 import { ToxicViewmodelRenderer } from "./viewmodels.ts";
 import { ToxicWorldRenderer } from "./worldBuilder.ts";
 
@@ -135,7 +140,7 @@ function createMockAssetLoader(
   });
 }
 
-const EXPECTED_LIGHT_BUDGETS: Readonly<Record<ToxicModelId, number>> = {
+const EXPECTED_LIGHT_BUDGETS: Readonly<Record<CatalogModelId, number>> = {
   "maverick-truck": 4,
   "assault-rifle": 4,
   "holo-shotgun": 4,
@@ -158,6 +163,7 @@ const EXPECTED_LIGHT_BUDGETS: Readonly<Record<ToxicModelId, number>> = {
   "sandbag-bunker": 2,
   "barracks-terminal": 4,
   "range-target": 2,
+  "frag-grenade": 2,
 };
 
 describe("ToxicModelCatalog", () => {
@@ -166,8 +172,8 @@ describe("ToxicModelCatalog", () => {
     const scene = new Scene(engine);
     const catalog = new ToxicModelCatalog(scene);
 
-    expect(TOXIC_MODEL_IDS).toHaveLength(22);
-    expect(catalog.getTotalModelCount()).toBe(22);
+    expect(TOXIC_MODEL_IDS).toHaveLength(23);
+    expect(catalog.getTotalModelCount()).toBe(23);
     expect(catalog.areModelsReady()).toBe(true);
     expect(catalog.getLoadedModelCount()).toBe(0);
 
@@ -184,6 +190,7 @@ describe("ToxicModelCatalog", () => {
       "sandbag-bunker",
       "barracks-terminal",
       "range-target",
+      "frag-grenade",
     ] as const) {
       expect(TOXIC_MODEL_IDS).toContain(id);
     }
@@ -204,7 +211,7 @@ describe("ToxicModelCatalog", () => {
     engine.dispose();
   });
 
-  it("loads all 22 models with a mock loader, converts horde/prop PBR to frozen 2-light StandardMaterial, keeps hero PBR at 4 lights, and instantiates cleanly", async () => {
+  it("loads all 23 models with a mock loader, converts horde/prop PBR to frozen 2-light StandardMaterial, keeps hero PBR at 4 lights, and instantiates cleanly", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const onAllLoaded = vi.fn();
@@ -217,7 +224,7 @@ describe("ToxicModelCatalog", () => {
       expect(catalog.areModelsReady()).toBe(true);
     });
 
-    expect(catalog.getLoadedModelCount()).toBe(22);
+    expect(catalog.getLoadedModelCount()).toBe(23);
     expect(onAllLoaded).toHaveBeenCalledOnce();
 
     for (const id of TOXIC_MODEL_IDS) {
@@ -368,8 +375,9 @@ describe("ToxicModelCatalog", () => {
       "vm-muzzle-mat",
       "vm-muzzle-plume-mat",
       "vm-muzzle-hot-mat",
-      "vm-flame-mat",
-      "vm-flame-inner-mat",
+      "vm-flame-nozzle-mat",
+      "vm-flame-puff-mat-0",
+      "vm-flame-spark-mat",
     ]) {
       const mat = scene.getMaterialByName(flashMatName) as StandardMaterial | null;
       expect(mat).not.toBeNull();
@@ -400,14 +408,14 @@ describe("ToxicModelCatalog", () => {
       expect(mesh.isPickable).toBe(false);
     }
 
-    // Verify additive crossed-plane gunfire flash & layered flame plume meshes live in viewmodel rendering group
+    // Verify additive crossed-plane gunfire flash & volumetric nozzle flare meshes live in viewmodel rendering group
     for (const flashMeshName of [
       "vm-muzzle-star",
       "vm-muzzle-plume-h",
       "vm-muzzle-plume-v",
       "vm-muzzle-core-glow",
-      "vm-flame-cone",
-      "vm-flame-inner-cone",
+      "vm-flame-nozzle-flare",
+      "vm-flame-nozzle-jet",
     ]) {
       const m = scene.getMeshByName(flashMeshName);
       expect(m).not.toBeNull();
@@ -491,14 +499,14 @@ describe("ToxicModelCatalog", () => {
 
     // Verify M5 viewmodel setEnabled caching avoids redundant calls across steady-state frames
     const muzzleNode = scene.getTransformNodeByName("vm-muzzle-node");
-    const flameConeForSpy = scene.getMeshByName("vm-flame-cone");
+    const flameFlareForSpy = scene.getMeshByName("vm-flame-nozzle-flare");
     expect(muzzleNode).not.toBeNull();
-    expect(flameConeForSpy).not.toBeNull();
-    if (muzzleNode && flameConeForSpy) {
+    expect(flameFlareForSpy).not.toBeNull();
+    if (muzzleNode && flameFlareForSpy) {
       sim.startMission("operator");
       viewmodels.sync(sim, 1 / 60);
       const muzzleSpy = vi.spyOn(muzzleNode, "setEnabled");
-      const flameSpy = vi.spyOn(flameConeForSpy, "setEnabled");
+      const flameSpy = vi.spyOn(flameFlareForSpy, "setEnabled");
       viewmodels.sync(sim, 1 / 60);
       viewmodels.sync(sim, 1 / 60);
       expect(muzzleSpy).not.toHaveBeenCalled();
@@ -507,7 +515,7 @@ describe("ToxicModelCatalog", () => {
       flameSpy.mockRestore();
     }
 
-    // Active mission: on-foot AR firing shows additive crossed-plane flash (hiding flame cones) & compact ADS scale
+    // Active mission: on-foot AR firing shows additive crossed-plane flash (hiding flame nozzle) & compact ADS scale
     sim.startMission("operator");
     sim.player.adsBlend = 0;
     sim.player.recoilKick = 0.65;
@@ -518,8 +526,8 @@ describe("ToxicModelCatalog", () => {
     expect(scene.getMeshByName("vm-muzzle-plume-h")?.isEnabled()).toBe(true);
     expect(scene.getMeshByName("vm-muzzle-plume-v")?.isEnabled()).toBe(true);
     expect(scene.getMeshByName("vm-muzzle-core-glow")?.isEnabled()).toBe(true);
-    expect(scene.getMeshByName("vm-flame-cone")?.isEnabled()).toBe(false);
-    expect(scene.getMeshByName("vm-flame-inner-cone")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("vm-flame-nozzle-flare")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("vm-flame-nozzle-jet")?.isEnabled()).toBe(false);
 
     sim.player.adsBlend = 1;
     sim.player.recoilKick = 0.65;
@@ -534,21 +542,22 @@ describe("ToxicModelCatalog", () => {
     expect(scene.getMeshByName("vm-muzzle-plume-h")?.isEnabled()).toBe(true);
     expect(scene.getMeshByName("vm-muzzle-plume-v")?.isEnabled()).toBe(true);
     expect(scene.getMeshByName("vm-muzzle-core-glow")?.isEnabled()).toBe(true);
-    expect(scene.getMeshByName("vm-flame-cone")?.isEnabled()).toBe(false);
-    expect(scene.getMeshByName("vm-flame-inner-cone")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("vm-flame-nozzle-flare")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("vm-flame-nozzle-jet")?.isEnabled()).toBe(false);
 
-    // Switch to flamethrower & fire: both outer orange & bright yellow inner flame cones must enable
+    // Switch to flamethrower & fire: volumetric nozzle flare/jet + world-space fire puffs must enable
     sim.step(1 / 60, { ...NEUTRAL_INPUT, grenadePressed: true, selectWeapon: "flamethrower" });
+    sim.player.weaponSwapTimerSec = 0;
     sim.player.fireCooldownSec = 0;
     sim.step(1 / 60, { ...NEUTRAL_INPUT, fireHeld: true });
     world.sync(sim);
     entities.sync(sim, 1 / 60);
     viewmodels.sync(sim, 1 / 60);
     expect(world.getActiveLightCount()).toBeLessThanOrEqual(4);
-    const flameCone = scene.getMeshByName("vm-flame-cone");
-    const flameInnerCone = scene.getMeshByName("vm-flame-inner-cone");
-    expect(flameCone?.isEnabled()).toBe(true);
-    expect(flameInnerCone?.isEnabled()).toBe(true);
+    const flameFlare = scene.getMeshByName("vm-flame-nozzle-flare");
+    const flameJet = scene.getMeshByName("vm-flame-nozzle-jet");
+    expect(flameFlare?.isEnabled()).toBe(true);
+    expect(flameJet?.isEnabled()).toBe(true);
     expect(scene.getMeshByName("vm-muzzle-star")?.isEnabled()).toBe(false);
     expect(scene.getMeshByName("vm-muzzle-plume-h")?.isEnabled()).toBe(false);
     expect(scene.getMeshByName("vm-muzzle-plume-v")?.isEnabled()).toBe(false);
@@ -646,9 +655,13 @@ describe("ToxicModelCatalog", () => {
     sim.setInVehicle(false);
     sim.player.meleeSwingSec = 0;
     sim.player.reloadingSec = 0;
+    sim.player.weaponSwapTimerSec = 0;
+    sim.player.grenadeThrowTimerSec = 0;
     sim.setActiveWeapon("assault-rifle");
     sim.player.adsBlend = 1;
-    viewmodels.sync(sim, 1);
+    for (let settle = 0; settle < 6; settle += 1) {
+      viewmodels.sync(sim, 0.1);
+    }
     const gunPivot = scene.getTransformNodeByName("toxic-vm-gun-pivot");
     expect(gunPivot?.position.x).toBeCloseTo(0, 2);
     expect(gunPivot?.position.y).toBeCloseTo(-0.13, 1);
@@ -697,13 +710,14 @@ describe("ToxicModelCatalog", () => {
     expect(scene.getMeshByName("vm-muzzle-plume-h")).toBeNull();
     expect(scene.getMeshByName("vm-muzzle-plume-v")).toBeNull();
     expect(scene.getMeshByName("vm-muzzle-core-glow")).toBeNull();
-    expect(scene.getMeshByName("vm-flame-cone")).toBeNull();
-    expect(scene.getMeshByName("vm-flame-inner-cone")).toBeNull();
+    expect(scene.getMeshByName("vm-flame-nozzle-flare")).toBeNull();
+    expect(scene.getMeshByName("vm-flame-nozzle-jet")).toBeNull();
+    expect(scene.getMeshByName("vm-flame-puff-0")).toBeNull();
     expect(scene.getMaterialByName("vm-muzzle-mat")).toBeNull();
     expect(scene.getMaterialByName("vm-muzzle-plume-mat")).toBeNull();
     expect(scene.getMaterialByName("vm-muzzle-hot-mat")).toBeNull();
-    expect(scene.getMaterialByName("vm-flame-mat")).toBeNull();
-    expect(scene.getMaterialByName("vm-flame-inner-mat")).toBeNull();
+    expect(scene.getMaterialByName("vm-flame-nozzle-mat")).toBeNull();
+    expect(scene.getMaterialByName("vm-flame-puff-mat-0")).toBeNull();
     expect(scene.getMaterialByName("vm-fb-glove")).toBeNull();
 
     entities.dispose();
@@ -792,7 +806,7 @@ describe("ToxicModelCatalog", () => {
     }
 
     // 2. Load .glb models and swap Maverick: fallbacks disposed, .glb front pivots negate steerAngle & wheels keep +spin
-    await catalog.loadProgressive({ batchSize: 22 });
+    await catalog.loadProgressive({ batchSize: 23 });
     entities.rebuildHeroModels();
 
     expect(scene.getTransformNodeByName("fb-mav-wheel-fl-pivot")).toBeNull();
@@ -1052,7 +1066,7 @@ describe("ToxicModelCatalog", () => {
     expect(catalog.getLoadedModelCount()).toBe(0);
     expect(mockLoader).not.toHaveBeenCalled();
 
-    const progressLog: Array<{ loaded: number; total: number; id: ToxicModelId }> = [];
+    const progressLog: Array<{ loaded: number; total: number; id: CatalogModelId }> = [];
     const yieldFrame = vi.fn(() => Promise.resolve());
 
     const completed = await catalog.loadProgressive({
@@ -1065,13 +1079,13 @@ describe("ToxicModelCatalog", () => {
 
     expect(completed).toBe(true);
     expect(catalog.areModelsReady()).toBe(true);
-    expect(catalog.getLoadedModelCount()).toBe(22);
+    expect(catalog.getLoadedModelCount()).toBe(23);
     expect(onAllLoaded).toHaveBeenCalledOnce();
-    expect(progressLog).toHaveLength(22);
+    expect(progressLog).toHaveLength(23);
     expect(progressLog[0]?.loaded).toBe(1);
-    expect(progressLog[21]?.loaded).toBe(22);
-    expect(progressLog.every((p) => p.total === 22)).toBe(true);
-    // 22 models in batches of 3 -> 8 batches -> 7 inter-batch yields
+    expect(progressLog[22]?.loaded).toBe(23);
+    expect(progressLog.every((p) => p.total === 23)).toBe(true);
+    // 23 models in batches of 3 -> 8 batches -> 7 inter-batch yields
     expect(yieldFrame).toHaveBeenCalledTimes(7);
 
     catalog.dispose();
@@ -1154,11 +1168,13 @@ describe("ToxicModelCatalog", () => {
 
     await catalog.loadProgressive({ batchSize: 6 });
 
-    // Staggered hero + per-kind zombie pool staging
+    // Staggered hero + frag grenade + per-kind zombie pool staging
     entities.rebuildHeroModels();
     expect(scene.getTransformNodeByName("glb-maverick_root")).not.toBeNull();
     expect(scene.getTransformNodeByName("glb-slob-boss_root")).not.toBeNull();
     expect(scene.getTransformNodeByName("glb-operator-drone_root")).not.toBeNull();
+    expect(scene.getTransformNodeByName("glb-frag-grenade-0_root")).not.toBeNull();
+    expect(scene.getMeshByName("proj-grenade-proto")).toBeNull();
 
     entities.buildZombieModelPoolForKind("roamer");
     entities.buildZombieModelPoolForKind("sprinter");
@@ -1302,27 +1318,55 @@ describe("ToxicModelCatalog", () => {
     expect(moltenDecal?.isEnabled()).toBe(true);
     expect(moltenDecal?.scaling.x ?? 99).toBeLessThan(2.8);
 
-    const grenadeMesh = scene.getMeshByName("proj-grenade-0");
-    const fireballMesh = scene.getMeshByName("proj-fireball-0");
-    const acidMesh = scene.getMeshByName("proj-acid-spit-0");
-    expect(grenadeMesh?.isEnabled()).toBe(true);
-    expect(grenadeMesh?.position.z).toBeCloseTo(-45, 3);
-    expect(fireballMesh?.isEnabled()).toBe(true);
-    expect(fireballMesh?.position.x).toBeCloseTo(2, 3);
-    expect(acidMesh?.isEnabled()).toBe(true);
-    expect(acidMesh?.position.x).toBeCloseTo(-2, 3);
+    const grenadeSlot = scene.getTransformNodeByName("proj-grenade-slot-0");
+    const grenadeSpin = scene.getTransformNodeByName("proj-grenade-spin-0");
+    const fireballSlot = scene.getTransformNodeByName("proj-fireball-slot-0");
+    const acidSlot = scene.getTransformNodeByName("proj-acid-spit-slot-0");
+    expect(grenadeSlot?.isEnabled()).toBe(true);
+    expect(grenadeSlot?.position.z).toBeCloseTo(-45, 3);
+    expect(grenadeSpin?.scaling.x).toBeCloseTo(1.75, 2);
+    expect(scene.getMeshByName("proj-grenade-trail-0-0")?.isEnabled()).toBe(true);
+    expect(fireballSlot?.isEnabled()).toBe(true);
+    expect(fireballSlot?.position.x).toBeCloseTo(2, 3);
+    expect(scene.getMeshByName("proj-fireball-shell-in-0")).not.toBeNull();
+    expect(scene.getMeshByName("proj-fireball-ring-0")).not.toBeNull();
+    expect(acidSlot?.isEnabled()).toBe(true);
+    expect(acidSlot?.position.x).toBeCloseTo(-2, 3);
+    expect(scene.getMeshByName("proj-acid-sat-0-0")).not.toBeNull();
+    expect(scene.getMeshByName("proj-acid-halo-0")).not.toBeNull();
+    expect(scene.getMeshByName("proj-acid-fleck-0-0")?.isEnabled()).toBe(true);
 
-    // World revision reset parks all instanced decals & projectiles cleanly
+    // Multi-stage explosion VFX (core flash, 6 fire plumes, 5 smoke plumes, 12 spark streaks, shockwave ring, persistent ground scorch)
+    sim.explosions.push({
+      id: 301,
+      x: 4,
+      y: 1.0,
+      z: -42,
+      radius: 8.5,
+      colorHex: "#FF7A14",
+      ttlSec: 1.25,
+      maxTtlSec: 1.55,
+    });
+    entities.sync(sim, 1 / 60);
+    expect(scene.getTransformNodeByName("explosion-slot-0")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("explosion-fire-0-5")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("explosion-smoke-0-4")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("explosion-spark-0-11")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("blast-scorch-0")?.isEnabled()).toBe(true);
+
+    // World revision reset parks all instanced decals, scorch marks & projectiles cleanly
     sim.worldRevision += 1;
     sim.bloodDecals.length = 0;
     sim.projectiles.length = 0;
+    sim.explosions.length = 0;
     entities.sync(sim, 1 / 60);
     expect(crimsonDecal?.isEnabled()).toBe(false);
     expect(toxicDecal?.isEnabled()).toBe(false);
     expect(moltenDecal?.isEnabled()).toBe(false);
-    expect(grenadeMesh?.isEnabled()).toBe(false);
-    expect(fireballMesh?.isEnabled()).toBe(false);
-    expect(acidMesh?.isEnabled()).toBe(false);
+    expect(grenadeSlot?.isEnabled()).toBe(false);
+    expect(fireballSlot?.isEnabled()).toBe(false);
+    expect(acidSlot?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("blast-scorch-0")?.isEnabled()).toBe(false);
 
     // Leak-free dispose
     entities.dispose();
@@ -1330,7 +1374,9 @@ describe("ToxicModelCatalog", () => {
     expect(scene.getMeshByName("blood-decal-crimson-proto")).toBeNull();
     expect(scene.getMeshByName("blood-decal-crimson-0")).toBeNull();
     expect(scene.getMeshByName("proj-grenade-proto")).toBeNull();
-    expect(scene.getMeshByName("proj-grenade-0")).toBeNull();
+    expect(scene.getTransformNodeByName("proj-grenade-slot-0")).toBeNull();
+    expect(scene.getTransformNodeByName("glb-frag-grenade-0_root")).toBeNull();
+    expect(scene.getMeshByName("blast-scorch-0")).toBeNull();
     expect(scene.getTransformNodeByName("glb-maverick_root")).toBeNull();
     expect(scene.getTransformNodeByName("glb-zombie-roamer-0_root")).toBeNull();
     expect(scene.getTransformNodeByName("toxic-entities-root")).toBeNull();
@@ -1352,7 +1398,7 @@ describe("ToxicModelCatalog", () => {
     });
     const entities = new ToxicEntitiesRenderer(scene, catalog);
 
-    await catalog.loadProgressive({ batchSize: 22 });
+    await catalog.loadProgressive({ batchSize: 23 });
     entities.rebuildFromModels();
 
     // Activate shader warmup: 1 representative slot of each zombie archetype, boss, drone, tracer, explosion, mist, puddle
@@ -1365,6 +1411,10 @@ describe("ToxicModelCatalog", () => {
     expect(scene.getTransformNodeByName("operator-drone-root")?.isEnabled()).toBe(true);
     expect(scene.getMeshByName("tracer-slot-0")?.isEnabled()).toBe(true);
     expect(scene.getTransformNodeByName("explosion-slot-0")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("blast-scorch-0")?.isEnabled()).toBe(true);
+    expect(scene.getTransformNodeByName("proj-grenade-slot-0")?.isEnabled()).toBe(true);
+    expect(scene.getTransformNodeByName("proj-acid-spit-slot-0")?.isEnabled()).toBe(true);
+    expect(scene.getTransformNodeByName("proj-fireball-slot-0")?.isEnabled()).toBe(true);
     expect(scene.getMeshByName("blood-mist-crimson-0")?.isEnabled()).toBe(true);
     expect(scene.getMeshByName("acid-puddle-slot-0")?.isEnabled()).toBe(true);
 
@@ -1383,6 +1433,10 @@ describe("ToxicModelCatalog", () => {
     expect(scene.getTransformNodeByName("operator-drone-root")?.isEnabled()).toBe(false);
     expect(scene.getMeshByName("tracer-slot-0")?.isEnabled()).toBe(false);
     expect(scene.getTransformNodeByName("explosion-slot-0")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("blast-scorch-0")?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("proj-grenade-slot-0")?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("proj-acid-spit-slot-0")?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("proj-fireball-slot-0")?.isEnabled()).toBe(false);
     expect(scene.getMeshByName("blood-mist-crimson-0")?.isEnabled()).toBe(false);
     expect(scene.getMeshByName("acid-puddle-slot-0")?.isEnabled()).toBe(false);
 
@@ -1416,7 +1470,7 @@ describe("ToxicModelCatalog", () => {
       shadowCasterRegistrar: mockRegistrar,
     });
 
-    await catalog.loadProgressive({ batchSize: 22 });
+    await catalog.loadProgressive({ batchSize: 23 });
     entities.rebuildFromModels();
 
     // Zero zombies, drone, or range targets registered as shadow casters (only Maverick, Boss, Fortifications)

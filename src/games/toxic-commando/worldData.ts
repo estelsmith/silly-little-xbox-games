@@ -16,6 +16,9 @@ import type {
 
 const ARENA_HALF_EXTENT = 92;
 const HUB_TERRACE_Y = 2.4;
+export const MARSH_WATER_LEVEL_Y = -0.46;
+const WALKABLE_STEP_UP_HEIGHT = 0.55;
+export const WALKABLE_PASS_MARGIN = 0.42;
 const PLAYER_SPAWN = { x: 0, y: HUB_TERRACE_Y, z: -68 } as const;
 const MAVERICK_SPAWN = { x: 5.5, z: -56, yaw: -0.22 } as const;
 const HUB_SPAWN = { x: 0, z: -78, yaw: 0 } as const;
@@ -249,7 +252,7 @@ const COLLIDERS: readonly BoxColliderDef[] = [
     height: 4.0,
     kind: "blast-gate",
   },
-  // Zone 1 Outpost bunker & north exit barriers
+  // Zone 1 Outpost bunker, Hub structures & north exit barriers
   {
     id: "outpost-bunker-w",
     minX: -24,
@@ -259,6 +262,83 @@ const COLLIDERS: readonly BoxColliderDef[] = [
     height: 4.4,
     kind: "building",
   },
+  // Open-Bay Barracks // OPS War Room walls, corner columns & Mission Terminal
+  // (West bay x=10.5 z in [-75.56, -67.44] & SW front bay z=-76 x in [10.94, 16.29] stay open)
+  {
+    id: "hub-barracks-wall-e",
+    minX: 19.14,
+    maxX: 19.5,
+    minZ: -76.0,
+    maxZ: -67.0,
+    height: 4.0,
+    kind: "structure",
+  },
+  {
+    id: "hub-barracks-wall-n",
+    minX: 10.5,
+    maxX: 19.5,
+    minZ: -67.36,
+    maxZ: -67.0,
+    height: 4.0,
+    kind: "structure",
+  },
+  {
+    id: "hub-barracks-wall-s",
+    minX: 16.29,
+    maxX: 19.5,
+    minZ: -76.0,
+    maxZ: -75.56,
+    height: 4.0,
+    kind: "structure",
+  },
+  {
+    id: "hub-barracks-col-sw",
+    minX: 10.5,
+    maxX: 10.94,
+    minZ: -76.0,
+    maxZ: -75.56,
+    height: 4.2,
+    kind: "structure",
+  },
+  {
+    id: "hub-barracks-col-nw",
+    minX: 10.5,
+    maxX: 10.94,
+    minZ: -67.44,
+    maxZ: -67.0,
+    height: 4.2,
+    kind: "structure",
+  },
+  {
+    id: "hub-barracks-terminal",
+    minX: 13.3,
+    maxX: 14.3,
+    minZ: -72.58,
+    maxZ: -70.42,
+    height: 1.55,
+    kind: "structure",
+  },
+  // Class Locker cabinets & adjacent Range Ammo Bench (table next to Class Locker)
+  {
+    id: "hub-class-locker",
+    minX: -14.05,
+    maxX: -13.05,
+    minZ: -75.85,
+    maxZ: -72.15,
+    height: 2.75,
+    kind: "structure",
+  },
+  {
+    id: "hub-ammo-bench",
+    minX: -10.75,
+    maxX: -8.25,
+    minZ: -71.96,
+    maxZ: -71.04,
+    height: 0.99,
+    topY: HUB_TERRACE_Y + 0.99,
+    walkable: true,
+    kind: "structure",
+  },
   {
     id: "outpost-barrier-w",
     minX: -11,
@@ -266,6 +346,7 @@ const COLLIDERS: readonly BoxColliderDef[] = [
     minZ: -49,
     maxZ: -47.4,
     height: 1.3,
+    walkable: true,
     kind: "barrier",
   },
   {
@@ -275,6 +356,7 @@ const COLLIDERS: readonly BoxColliderDef[] = [
     minZ: -49,
     maxZ: -47.4,
     height: 1.3,
+    walkable: true,
     kind: "barrier",
   },
   // Zone 3 Drill Site industrial foundations
@@ -304,6 +386,7 @@ const COLLIDERS: readonly BoxColliderDef[] = [
     minZ: 72,
     maxZ: 73.5,
     height: 1.3,
+    walkable: true,
     kind: "barrier",
   },
   {
@@ -313,6 +396,7 @@ const COLLIDERS: readonly BoxColliderDef[] = [
     minZ: 72,
     maxZ: 73.5,
     height: 1.3,
+    walkable: true,
     kind: "barrier",
   },
 ];
@@ -1091,6 +1175,8 @@ interface IndexedBoxObstacle {
   readonly maxX: number;
   readonly minZ: number;
   readonly maxZ: number;
+  readonly topY: number;
+  readonly walkable: boolean;
   stamp: number;
 }
 
@@ -1099,6 +1185,8 @@ interface IndexedCircleObstacle {
   readonly x: number;
   readonly z: number;
   readonly radius: number;
+  readonly topY: number;
+  readonly walkable: boolean;
   stamp: number;
 }
 
@@ -1111,6 +1199,8 @@ interface IndexedObbObstacle {
   readonly cosY: number;
   readonly sinY: number;
   readonly boundRadius: number;
+  readonly topY: number;
+  readonly walkable: boolean;
   stamp: number;
 }
 
@@ -1181,6 +1271,9 @@ function buildWorldCollisionIndex(layout: WorldLayout): WorldCollisionIndex {
   };
 
   for (const box of layout.colliders) {
+    const cx = (box.minX + box.maxX) * 0.5;
+    const cz = (box.minZ + box.maxZ) * 0.5;
+    const topY = box.topY ?? sampleTerrainHeight(cx, cz) + box.height;
     insert(
       {
         kind: 0,
@@ -1189,6 +1282,8 @@ function buildWorldCollisionIndex(layout: WorldLayout): WorldCollisionIndex {
         maxX: box.maxX,
         minZ: box.minZ,
         maxZ: box.maxZ,
+        topY,
+        walkable: box.walkable === true,
         stamp: 0,
       },
       box.minX,
@@ -1204,7 +1299,15 @@ function buildWorldCollisionIndex(layout: WorldLayout): WorldCollisionIndex {
     }
     const r = 0.62;
     insert(
-      { kind: 1, x: anchor.x, z: anchor.z, radius: r, stamp: 0 },
+      {
+        kind: 1,
+        x: anchor.x,
+        z: anchor.z,
+        radius: r,
+        topY: sampleTerrainHeight(anchor.x, anchor.z) + 2.6,
+        walkable: false,
+        stamp: 0,
+      },
       anchor.x - r,
       anchor.x + r,
       anchor.z - r,
@@ -1213,17 +1316,59 @@ function buildWorldCollisionIndex(layout: WorldLayout): WorldCollisionIndex {
   }
 
   for (const prop of layout.props) {
+    if (prop.kind === "pier") {
+      // Solid wooden dock deck + pilings: blocks walking/driving through sides from deeper water,
+      // while its flat top plank deck (pierY + 0.62) is walkable from shore or by jumping up!
+      const halfW = 1.72 * prop.scale;
+      const halfL = 5.75 * prop.scale;
+      const cosY = Math.cos(prop.yaw);
+      const sinY = Math.sin(prop.yaw);
+      const boundRadius = Math.sqrt(halfW * halfW + halfL * halfL);
+      const ex = Math.abs(cosY) * halfW + Math.abs(sinY) * halfL;
+      const ez = Math.abs(sinY) * halfW + Math.abs(cosY) * halfL;
+      const pierY = Math.max(sampleTerrainHeight(prop.x, prop.z), MARSH_WATER_LEVEL_Y + 0.04);
+      insert(
+        {
+          kind: 2,
+          x: prop.x,
+          z: prop.z,
+          halfW,
+          halfL,
+          cosY,
+          sinY,
+          boundRadius,
+          topY: pierY + 0.62,
+          walkable: true,
+          stamp: 0,
+        },
+        prop.x - ex,
+        prop.x + ex,
+        prop.z - ez,
+        prop.z + ez,
+      );
+      continue;
+    }
+
     const r =
       prop.kind === "dead-pine"
         ? 0.48 * prop.scale
         : prop.kind === "floodlight"
-          ? 0.38 * prop.scale
+          ? 0.42 * prop.scale
           : 0;
     if (r <= 0) {
       continue;
     }
     insert(
-      { kind: 1, x: prop.x, z: prop.z, radius: r, stamp: 0 },
+      {
+        kind: 1,
+        x: prop.x,
+        z: prop.z,
+        radius: r,
+        topY:
+          sampleTerrainHeight(prop.x, prop.z) + (prop.kind === "dead-pine" ? 8 : 6) * prop.scale,
+        walkable: false,
+        stamp: 0,
+      },
       prop.x - r,
       prop.x + r,
       prop.z - r,
@@ -1234,7 +1379,15 @@ function buildWorldCollisionIndex(layout: WorldLayout): WorldCollisionIndex {
   for (const footing of layout.tendrilArchFootings) {
     const r = footing.radius;
     insert(
-      { kind: 1, x: footing.x, z: footing.z, radius: r, stamp: 0 },
+      {
+        kind: 1,
+        x: footing.x,
+        z: footing.z,
+        radius: r,
+        topY: sampleTerrainHeight(footing.x, footing.z) + 5.0,
+        walkable: false,
+        stamp: 0,
+      },
       footing.x - r,
       footing.x + r,
       footing.z - r,
@@ -1244,8 +1397,18 @@ function buildWorldCollisionIndex(layout: WorldLayout): WorldCollisionIndex {
 
   for (const boulder of layout.boulders) {
     const r = boulder.colliderRadius;
+    const by = sampleTerrainHeight(boulder.x, boulder.z);
+    const topY = by + boulder.scaleY * (boulder.variant === 0 ? 0.9 : 0.85);
     insert(
-      { kind: 1, x: boulder.x, z: boulder.z, radius: r, stamp: 0 },
+      {
+        kind: 1,
+        x: boulder.x,
+        z: boulder.z,
+        radius: r,
+        topY,
+        walkable: true,
+        stamp: 0,
+      },
       boulder.x - r,
       boulder.x + r,
       boulder.z - r,
@@ -1261,6 +1424,7 @@ function buildWorldCollisionIndex(layout: WorldLayout): WorldCollisionIndex {
     const boundRadius = Math.sqrt(halfW * halfW + halfL * halfL);
     const ex = Math.abs(cosY) * halfW + Math.abs(sinY) * halfL;
     const ez = Math.abs(sinY) * halfW + Math.abs(cosY) * halfL;
+    const wy = sampleTerrainHeight(wreck.x, wreck.z);
     insert(
       {
         kind: 2,
@@ -1271,6 +1435,8 @@ function buildWorldCollisionIndex(layout: WorldLayout): WorldCollisionIndex {
         cosY,
         sinY,
         boundRadius,
+        topY: wy + 1.25 * wreck.scale,
+        walkable: true,
         stamp: 0,
       },
       wreck.x - ex,
@@ -1288,6 +1454,7 @@ function buildWorldCollisionIndex(layout: WorldLayout): WorldCollisionIndex {
     const boundRadius = Math.sqrt(halfW * halfW + halfL * halfL);
     const ex = Math.abs(cosY) * halfW + Math.abs(sinY) * halfL;
     const ez = Math.abs(sinY) * halfW + Math.abs(cosY) * halfL;
+    const by = sampleTerrainHeight(bunker.x, bunker.z);
     insert(
       {
         kind: 2,
@@ -1298,6 +1465,8 @@ function buildWorldCollisionIndex(layout: WorldLayout): WorldCollisionIndex {
         cosY,
         sinY,
         boundRadius,
+        topY: by + 1.12 * bunker.scale,
+        walkable: true,
         stamp: 0,
       },
       bunker.x - ex,
@@ -1326,10 +1495,135 @@ function getWorldCollisionIndex(layout: WorldLayout): WorldCollisionIndex {
 }
 
 /**
- * Resolves a 2D circle against arena bounds, solid world box colliders, pylons, props,
- * tendril footings, boulders, wrecked vehicles, and sandbag bunkers using a 16×16 spatial grid.
+ * Zero-allocation 3D walkable support surface height at `(x, z)` for an entity of `radius`
+ * at current vertical elevation `currentY`.
+ * Returns `Math.max(sampleTerrainHeight(x, z), highestWalkableColliderTopY)` among overlapping
+ * walkable colliders (boulders, piers/docks, low tables/benches, sandbags, wrecked cars, barriers)
+ * whose `topY <= currentY + stepUpHeight`.
+ */
+export function sampleSupportHeight(
+  layout: WorldLayout,
+  blastGateOpen: boolean,
+  x: number,
+  z: number,
+  currentY: number,
+  radius = 0.55,
+  stepUpHeight = WALKABLE_STEP_UP_HEIGHT,
+): number {
+  let supportY = sampleTerrainHeight(x, z);
+  if (!Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(currentY)) {
+    return supportY;
+  }
+
+  const safeRadius = Math.max(0.05, Number.isFinite(radius) ? radius : 0.55);
+  const supportRadius = safeRadius * 0.75;
+  const supportRadiusSq = supportRadius * supportRadius;
+  const safeStepUp = Number.isFinite(stepUpHeight)
+    ? Math.max(0, stepUpHeight)
+    : WALKABLE_STEP_UP_HEIGHT;
+  const maxReachableY = currentY + safeStepUp;
+
+  const index = getWorldCollisionIndex(layout);
+  index.queryStamp += 1;
+  if (index.queryStamp >= 0x7fffffff) {
+    for (let k = 0; k < index.obstacles.length; k += 1) {
+      const obs = index.obstacles[k];
+      if (obs) obs.stamp = 0;
+    }
+    index.queryStamp = 1;
+  }
+  const stamp = index.queryStamp;
+
+  const minCoord = index.minCoord;
+  const invCellSize = index.invCellSize;
+  const cells = index.cells;
+  const queryMargin = supportRadius + COLLISION_GRID_PADDING;
+
+  const cMinX = Math.max(
+    0,
+    Math.min(COLLISION_GRID_DIM - 1, Math.floor((x - queryMargin - minCoord) * invCellSize)),
+  );
+  const cMaxX = Math.max(
+    0,
+    Math.min(COLLISION_GRID_DIM - 1, Math.floor((x + queryMargin - minCoord) * invCellSize)),
+  );
+  const cMinZ = Math.max(
+    0,
+    Math.min(COLLISION_GRID_DIM - 1, Math.floor((z - queryMargin - minCoord) * invCellSize)),
+  );
+  const cMaxZ = Math.max(
+    0,
+    Math.min(COLLISION_GRID_DIM - 1, Math.floor((z + queryMargin - minCoord) * invCellSize)),
+  );
+
+  for (let cellZ = cMinZ; cellZ <= cMaxZ; cellZ += 1) {
+    const rowOffset = cellZ * COLLISION_GRID_DIM;
+    for (let cellX = cMinX; cellX <= cMaxX; cellX += 1) {
+      const bucket = cells[rowOffset + cellX];
+      if (!bucket || bucket.length === 0) {
+        continue;
+      }
+      for (let i = 0; i < bucket.length; i += 1) {
+        const obs = bucket[i];
+        if (!obs || obs.stamp === stamp) {
+          continue;
+        }
+        obs.stamp = stamp;
+
+        if (!obs.walkable || obs.topY <= supportY || obs.topY > maxReachableY) {
+          continue;
+        }
+
+        if (obs.kind === 0) {
+          if (blastGateOpen && obs.isBlastGate) {
+            continue;
+          }
+          const closestX = Math.max(obs.minX, Math.min(x, obs.maxX));
+          const closestZ = Math.max(obs.minZ, Math.min(z, obs.maxZ));
+          const dx = x - closestX;
+          const dz = z - closestZ;
+          if (dx * dx + dz * dz <= supportRadiusSq) {
+            supportY = obs.topY;
+          }
+        } else if (obs.kind === 1) {
+          const dx = x - obs.x;
+          const dz = z - obs.z;
+          const hitR = obs.radius + supportRadius;
+          if (dx * dx + dz * dz <= hitR * hitR) {
+            supportY = obs.topY;
+          }
+        } else {
+          const relX = x - obs.x;
+          const relZ = z - obs.z;
+          const maxR = obs.boundRadius + supportRadius;
+          if (relX * relX + relZ * relZ > maxR * maxR) {
+            continue;
+          }
+          const localX = relX * obs.cosY - relZ * obs.sinY;
+          const localZ = relX * obs.sinY + relZ * obs.cosY;
+          const clampedX = Math.max(-obs.halfW, Math.min(obs.halfW, localX));
+          const clampedZ = Math.max(-obs.halfL, Math.min(obs.halfL, localZ));
+          const dx = localX - clampedX;
+          const dz = localZ - clampedZ;
+          if (dx * dx + dz * dz <= supportRadiusSq) {
+            supportY = obs.topY;
+          }
+        }
+      }
+    }
+  }
+
+  return supportY;
+}
+
+/**
+ * Resolves a 2D circle against arena bounds, solid world box colliders, Hub structures,
+ * docks/piers, pylons, props, tendril footings, boulders, wrecked vehicles, and sandbag bunkers
+ * using a 16×16 spatial grid.
  * When `blastGateOpen` is `true`, the Reinforced Steel Blast Gate collider is ignored.
  * When `hubContained` is `true`, clamps `z` to stay inside the Outpost Hub terrace (`z <= hubBarrierZ - radius`).
+ * When `entityFootY` is provided, walkable colliders with `entityFootY >= obs.topY - WALKABLE_PASS_MARGIN`
+ * skip horizontal push-out so entities can jump onto and traverse rocks, docks, tables, and low cover.
  * Pass a reusable `out` object on hot loops to avoid per-call allocations.
  */
 export function resolveCircleWorldCollisions(
@@ -1340,11 +1634,14 @@ export function resolveCircleWorldCollisions(
   radius: number,
   out?: CircleCollisionResult,
   hubContained = false,
+  entityFootY?: number,
 ): CircleCollisionResult {
   const safeRadius = Math.max(0.1, Number.isFinite(radius) ? radius : 0.1);
   const safeRadiusSq = safeRadius * safeRadius;
   const limit = Math.max(1, layout.arenaHalfExtent - safeRadius);
   const maxZ = hubContained ? Math.min(limit, layout.hubBarrierZ - safeRadius) : limit;
+  const hasFootY = entityFootY !== undefined && Number.isFinite(entityFootY);
+  const footY = hasFootY ? entityFootY : 0;
 
   let cx = Number.isFinite(x) ? x : 0;
   let cz = Number.isFinite(z) ? z : 0;
@@ -1412,6 +1709,10 @@ export function resolveCircleWorldCollisions(
             continue;
           }
           obs.stamp = stamp;
+
+          if (hasFootY && obs.walkable && footY >= obs.topY - WALKABLE_PASS_MARGIN) {
+            continue;
+          }
 
           if (obs.kind === 0) {
             if (blastGateOpen && obs.isBlastGate) {

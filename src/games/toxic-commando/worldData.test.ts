@@ -5,14 +5,17 @@ import {
   createToxicWorldLayout,
   findBestWinchAnchor,
   getTendrilArchFootings,
+  MARSH_WATER_LEVEL_Y,
   raycastTerrain,
   resolveCircleVsCircle,
   resolveCircleVsObb,
   resolveCircleWorldCollisions,
   sampleMudFactor,
+  sampleSupportHeight,
   sampleTerrainHeight,
   sampleTerrainHeightAnalytical,
   sampleTerrainNormal,
+  WALKABLE_PASS_MARGIN,
 } from "./worldData.ts";
 
 describe("worldData", () => {
@@ -620,12 +623,23 @@ describe("worldData", () => {
       ).collided,
     ).toBe(false);
 
-    // Hub stations are collision-free for player approach
+    // Hub station furniture centers are solid colliders, while player approach positions in front of them stay clear
     expect(
       resolveCircleWorldCollisions(
         layout,
         false,
         layout.hubStations.barracks.x,
+        layout.hubStations.barracks.z,
+        0.55,
+        undefined,
+        true,
+      ).collided,
+    ).toBe(true);
+    expect(
+      resolveCircleWorldCollisions(
+        layout,
+        false,
+        layout.hubStations.barracks.x - 1.5,
         layout.hubStations.barracks.z,
         0.55,
         undefined,
@@ -642,12 +656,34 @@ describe("worldData", () => {
         undefined,
         true,
       ).collided,
+    ).toBe(true);
+    expect(
+      resolveCircleWorldCollisions(
+        layout,
+        false,
+        layout.hubStations.ammo.x,
+        layout.hubStations.ammo.z - 1.5,
+        0.55,
+        undefined,
+        true,
+      ).collided,
     ).toBe(false);
     expect(
       resolveCircleWorldCollisions(
         layout,
         false,
         layout.hubStations.locker.x,
+        layout.hubStations.locker.z,
+        0.55,
+        undefined,
+        true,
+      ).collided,
+    ).toBe(true);
+    expect(
+      resolveCircleWorldCollisions(
+        layout,
+        false,
+        layout.hubStations.locker.x + 1.5,
         layout.hubStations.locker.z,
         0.55,
         undefined,
@@ -827,5 +863,195 @@ describe("worldData", () => {
       );
       expect(check.collided).toBe(false);
     }
+  });
+
+  it("blocks movement through Hub Barracks walls, terminal, Class Locker, and ammo bench while keeping Barracks open bays walkable", () => {
+    const layout = createToxicWorldLayout();
+    const terraceY = sampleTerrainHeight(0, -72);
+
+    // Solid non-walkable Barracks East, North, and South-East wing walls + corner stanchions
+    for (const [x, z] of [
+      [19.3, -71.5], // East back wall
+      [15.0, -67.2], // North wall
+      [18.0, -75.8], // South-East structural wing wall
+      [10.72, -75.78], // SW corner stanchion
+      [10.72, -67.22], // NW corner stanchion
+      [13.8, -71.5], // Barracks Mission Terminal
+      [-13.55, -74.0], // Class Locker cabinets
+    ] as const) {
+      const hitGround = resolveCircleWorldCollisions(
+        layout,
+        false,
+        x,
+        z,
+        0.55,
+        undefined,
+        true,
+        terraceY,
+      );
+      expect(hitGround.collided).toBe(true);
+      // Tall/non-walkable structures still block even when jumping high
+      const hitHigh = resolveCircleWorldCollisions(
+        layout,
+        false,
+        x,
+        z,
+        0.55,
+        undefined,
+        true,
+        terraceY + 1.5,
+      );
+      expect(hitHigh.collided).toBe(true);
+    }
+
+    // Open West bay & South-West front bay doorways into Barracks stay completely walkable
+    for (const [x, z] of [
+      [10.5, -71.5], // West bay center doorway
+      [12.3, -71.5], // Standing in front of Barracks terminal
+      [13.5, -76.0], // South-West open bay doorway
+      [15.2, -74.0], // Interior room walkway
+      [-11.7, -74.0], // Standing in front of Class Locker
+      [-9.5, -73.0], // Standing in front of Range Ammo Bench
+    ] as const) {
+      const open = resolveCircleWorldCollisions(
+        layout,
+        false,
+        x,
+        z,
+        0.55,
+        undefined,
+        true,
+        terraceY,
+      );
+      expect(open.collided).toBe(false);
+    }
+
+    // Table next to Class Locker (Range Ammo Bench): blocks walking through at ground level, walkable when jumping on top
+    const benchBlocked = resolveCircleWorldCollisions(
+      layout,
+      false,
+      -9.5,
+      -71.5,
+      0.55,
+      undefined,
+      true,
+      terraceY,
+    );
+    expect(benchBlocked.collided).toBe(true);
+
+    const benchTopY = terraceY + 0.99;
+    const benchOnTop = resolveCircleWorldCollisions(
+      layout,
+      false,
+      -9.5,
+      -71.5,
+      0.55,
+      undefined,
+      true,
+      benchTopY - 0.1,
+    );
+    expect(benchOnTop.collided).toBe(false);
+    expect(sampleSupportHeight(layout, false, -9.5, -71.5, benchTopY, 0.55)).toBeCloseTo(
+      benchTopY,
+      3,
+    );
+  });
+
+  it("enforces 3D height-aware collisions and walkable support surfaces for marsh-pier-1 dock and boulders", () => {
+    const layout = createToxicWorldLayout();
+    const pier = layout.props.find((p) => p.id === "marsh-pier-1");
+    expect(pier).toBeDefined();
+    if (pier) {
+      const pierY = Math.max(sampleTerrainHeight(pier.x, pier.z), MARSH_WATER_LEVEL_Y + 0.04);
+      const deckTopY = pierY + 0.62;
+
+      // 1. Legacy 2D (vehicle/zombie) and low marsh-water player are blocked from walking through the pier
+      expect(resolveCircleWorldCollisions(layout, true, pier.x, pier.z, 2.0).collided).toBe(true);
+      const lowWaterY = sampleTerrainHeight(-24.25, -18);
+      expect(lowWaterY).toBeLessThan(deckTopY - WALKABLE_PASS_MARGIN);
+      const sideBlocked = resolveCircleWorldCollisions(
+        layout,
+        true,
+        -24.8,
+        -18,
+        0.55,
+        undefined,
+        false,
+        lowWaterY,
+      );
+      expect(sideBlocked.collided).toBe(true);
+
+      // 2. From west shoreline (flush with deck) or after jumping up, player passes onto dock deck and stands on deckTopY
+      const westShoreY = sampleTerrainHeight(-35.75, -18);
+      expect(westShoreY).toBeGreaterThanOrEqual(deckTopY - WALKABLE_PASS_MARGIN);
+      const onDeck = resolveCircleWorldCollisions(
+        layout,
+        true,
+        pier.x,
+        pier.z,
+        0.55,
+        undefined,
+        false,
+        deckTopY,
+      );
+      expect(onDeck.collided).toBe(false);
+      expect(sampleSupportHeight(layout, true, pier.x, pier.z, deckTopY, 0.55)).toBeCloseTo(
+        deckTopY,
+        4,
+      );
+      // Walking from west shore can step smoothly onto the pier deck without jumping
+      expect(sampleSupportHeight(layout, true, -35.2, -18, westShoreY, 0.55)).toBeCloseTo(
+        deckTopY,
+        4,
+      );
+    }
+
+    // 3. Tall boulders block at ground level, allow horizontal traversal when elevated, and support player on topY
+    const tallBoulder = layout.boulders.find(
+      (b) => b.scaleY * (b.variant === 0 ? 0.9 : 0.85) > 0.75,
+    );
+    expect(tallBoulder).toBeDefined();
+    if (tallBoulder) {
+      const baseY = sampleTerrainHeight(tallBoulder.x, tallBoulder.z);
+      const topY = baseY + tallBoulder.scaleY * (tallBoulder.variant === 0 ? 0.9 : 0.85);
+
+      // Ground-level player cannot walk through boulder side
+      const groundHit = resolveCircleWorldCollisions(
+        layout,
+        true,
+        tallBoulder.x + 0.1,
+        tallBoulder.z,
+        0.55,
+        undefined,
+        false,
+        baseY,
+      );
+      expect(groundHit.collided).toBe(true);
+
+      // Elevated player clears boulder side horizontally and lands cleanly on topY
+      const elevated = resolveCircleWorldCollisions(
+        layout,
+        true,
+        tallBoulder.x + 0.1,
+        tallBoulder.z,
+        0.55,
+        undefined,
+        false,
+        topY,
+      );
+      expect(elevated.collided).toBe(false);
+      expect(
+        sampleSupportHeight(layout, true, tallBoulder.x, tallBoulder.z, topY, 0.55),
+      ).toBeCloseTo(topY, 4);
+
+      // Standing at baseY cannot step directly onto a >0.75m tall boulder without jumping
+      expect(
+        sampleSupportHeight(layout, true, tallBoulder.x, tallBoulder.z, baseY, 0.55),
+      ).toBeCloseTo(baseY, 4);
+    }
+
+    // NaN/Infinity safety on sampleSupportHeight
+    expect(sampleSupportHeight(layout, true, Number.NaN, 0, 0, 0.55)).toBe(0);
+    expect(sampleSupportHeight(layout, true, 0, -70, Number.NaN, 0.55)).toBeCloseTo(2.4, 4);
   });
 });

@@ -44,7 +44,12 @@ import type {
   WorldLayout,
   WreckPlacementDef,
 } from "./types.ts";
-import { getTendrilArchFootings, sampleTerrainHeight, sampleTerrainNormal } from "./worldData.ts";
+import {
+  getTendrilArchFootings,
+  MARSH_WATER_LEVEL_Y,
+  sampleTerrainHeight,
+  sampleTerrainNormal,
+} from "./worldData.ts";
 import {
   canCreateProceduralTexture,
   createToxicWorldTextures,
@@ -293,7 +298,6 @@ const SHADOW_CULL_RECHECK_SQ = 9;
 const STATIC_MODEL_SHADOW_EXCLUDE_RE = /(lamp|beacon|light|glow|screen|display|bolt|trim|glass)/i;
 const PINE_BOUGH_SHADOW_EXCLUDE_RE = /(bough|twig|branch|leaf|needle|canopy|foliage)/i;
 const HUB_INTERIOR_CULL_Z = -18;
-const MARSH_WATER_LEVEL_Y = -0.46;
 const RAIN_STREAK_COUNT = 90;
 const EMBER_MOTE_COUNT = 28;
 
@@ -968,26 +972,47 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       Math.max(4, Math.round(height * 0.06)),
     );
 
-    // Crisp stencil typography (guarded for mock Canvas2D test harnesses)
+    // Crisp stencil typography with auto-fit horizontal margin (guarded for mock Canvas2D harnesses)
     const rawCtx = ctx as unknown as {
       font?: string;
       textAlign?: string;
       textBaseline?: string;
-      fillText?: (text: string, x: number, y: number) => void;
+      measureText?: (text: string) => { width: number };
+      fillText?: (text: string, x: number, y: number, maxWidth?: number) => void;
     };
     if (typeof rawCtx.fillText === "function") {
       rawCtx.textAlign = "center";
       rawCtx.textBaseline = "middle";
-      const titlePx = Math.round(height * (subtitle.length > 0 ? 0.36 : 0.44));
+      const maxTextW = Math.max(40, width - Math.max(36, Math.round(width * 0.14)));
+      let titlePx = Math.round(height * (subtitle.length > 0 ? 0.34 : 0.42));
       rawCtx.font = `900 ${String(titlePx)}px Impact, "Arial Black", sans-serif`;
+      if (typeof rawCtx.measureText === "function") {
+        const measured = rawCtx.measureText(title).width;
+        if (measured > maxTextW && measured > 0) {
+          titlePx = Math.max(12, Math.floor(titlePx * (maxTextW / measured)));
+          rawCtx.font = `900 ${String(titlePx)}px Impact, "Arial Black", sans-serif`;
+        }
+      }
       ctx.fillStyle = accentHex;
-      rawCtx.fillText(title, width * 0.5, subtitle.length > 0 ? height * 0.44 : height * 0.52);
+      rawCtx.fillText(
+        title,
+        width * 0.5,
+        subtitle.length > 0 ? height * 0.43 : height * 0.52,
+        maxTextW,
+      );
 
       if (subtitle.length > 0) {
-        const subPx = Math.round(height * 0.18);
+        let subPx = Math.round(height * 0.17);
         rawCtx.font = `700 ${String(subPx)}px "Courier New", monospace`;
+        if (typeof rawCtx.measureText === "function") {
+          const measuredSub = rawCtx.measureText(subtitle).width;
+          if (measuredSub > maxTextW && measuredSub > 0) {
+            subPx = Math.max(10, Math.floor(subPx * (maxTextW / measuredSub)));
+            rawCtx.font = `700 ${String(subPx)}px "Courier New", monospace`;
+          }
+        }
         ctx.fillStyle = "#E8EEF4";
-        rawCtx.fillText(subtitle, width * 0.5, height * 0.74);
+        rawCtx.fillText(subtitle, width * 0.5, height * 0.74, maxTextW);
       }
     }
 
@@ -2207,7 +2232,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     const beaconAmberMeshes: Mesh[] = [];
 
     for (const box of this.layout.colliders) {
-      if (box.kind === "blast-gate") {
+      if (box.kind === "blast-gate" || box.kind === "structure") {
         continue;
       }
       const w = box.maxX - box.minX;
@@ -2867,8 +2892,8 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
 
     const lockerSignTex = this.createBacklitSignTexture(
       "toxic-tex-sign-locker",
-      256,
-      96,
+      512,
+      128,
       "CLASS LOCKER",
       "ARMORY // LOADOUT",
       "#3DE8FF",
@@ -2877,9 +2902,18 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     const lockerSignMat = this.makeEmissiveMat("hub-locker-sign-mat", "#3DE8FF", {
       emissiveTexture: lockerSignTex,
     });
+    const lockerSignBack = CreateBox(
+      "hub-locker-sign-housing",
+      { width: 0.22, height: 1.02, depth: 3.8 },
+      this.scene,
+    );
+    lockerSignBack.parent = this.worldRoot;
+    lockerSignBack.position.set(lx + 1.1, ly + 2.95, lz);
+    darkMeshes.push(lockerSignBack);
+
     const lockerSignFace = CreatePlane(
       "hub-locker-sign-face",
-      { width: 2.8, height: 0.82 },
+      { width: 3.6, height: 0.9 },
       this.scene,
     );
     lockerSignFace.parent = hubInteriorRoot;
@@ -3846,6 +3880,17 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       freezeMesh(plank);
       this.ownedMeshes.push(plank);
     }
+
+    // Grounded timber shore-entry ramp plank connecting the west bank cleanly onto the dock deck
+    const shoreRamp = CreateBox(
+      `pier-shore-ramp-${prop.id}`,
+      { width: 3.35, height: 0.14, depth: 1.15 },
+      this.scene,
+    );
+    shoreRamp.parent = root;
+    shoreRamp.position.set(0, 0.44, -6.12);
+    shoreRamp.rotation.x = -0.18;
+    woodDarkMeshes.push(shoreRamp);
 
     // Sturdy vertical pilings reaching deep into the sunken marsh bed + diagonal sway-braces
     const postProto = CreateCylinder(

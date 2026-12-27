@@ -22,6 +22,7 @@
 // @source-hash sandbag-bunker:a5c242207aee4d7d
 // @source-hash barracks-terminal:ef8132a0df19a3bc
 // @source-hash range-target:0610b9ab668ce4c0
+// @source-hash frag-grenade:d3697f0da5413881
 
 import type { CompiledModelAsset } from "../../../shared/modelAssets.ts";
 import maverickTruckModelUrl from "./maverick-truck.glb";
@@ -46,6 +47,7 @@ import wreckedCarModelUrl from "./wrecked-car.glb";
 import sandbagBunkerModelUrl from "./sandbag-bunker.glb";
 import barracksTerminalModelUrl from "./barracks-terminal.glb";
 import rangeTargetModelUrl from "./range-target.glb";
+import fragGrenadeModelUrl from "./frag-grenade.glb";
 
 export const MAVERICK_TRUCK_MODEL: CompiledModelAsset = {
   id: "maverick-truck",
@@ -373,6 +375,21 @@ export const RANGE_TARGET_MODEL: CompiledModelAsset = {
     depth: 0.72,
   },
   triangles: 1500,
+  materials: 5,
+  animations: [],
+};
+
+export const FRAG_GRENADE_MODEL: CompiledModelAsset = {
+  id: "frag-grenade",
+  url: fragGrenadeModelUrl,
+  kind: "prop",
+  pivot: "center",
+  bounds: {
+    width: 0.173,
+    height: 0.24,
+    depth: 0.139,
+  },
+  triangles: 1406,
   materials: 5,
   animations: [],
 };

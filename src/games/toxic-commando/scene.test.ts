@@ -564,7 +564,7 @@ describe("mountToxicCommando headless NullEngine integration", () => {
     expect(initialState?.["mode"]).toBe("hub");
     expect(initialState?.["hubModal"]).toBe("none");
     expect(initialState?.["operationId"]).toBe("sludge-valley");
-    expect(initialState?.["totalModels"]).toBe(22);
+    expect(initialState?.["totalModels"]).toBe(23);
     expect(initialState?.["totalModels"]).toBe(TOXIC_MODEL_IDS.length);
     expect(initialState?.["modelsReady"]).toBe(true);
     expect(Number(initialState?.["activeLights"])).toBeLessThanOrEqual(4);
@@ -823,7 +823,7 @@ describe("mountToxicCommando headless NullEngine integration", () => {
     await vi.waitFor(() => {
       expect(debug.getState()?.["modelsReady"]).toBe(true);
     });
-    expect(debug.getState()?.["loadedModels"]).toBe(22);
+    expect(debug.getState()?.["loadedModels"]).toBe(23);
     expect(debug.getState()?.["totalModels"]).toBe(TOXIC_MODEL_IDS.length);
 
     const active = debug.getActive();
@@ -1465,7 +1465,7 @@ describe("mountToxicCommando headless NullEngine integration", () => {
     expect(debug.getState()?.["loading"]).toBe(false);
     expect(debug.getState()?.["loadingProgress"]).toBe(1);
     expect(debug.getState()?.["modelsReady"]).toBe(true);
-    expect(debug.getState()?.["loadedModels"]).toBe(22);
+    expect(debug.getState()?.["loadedModels"]).toBe(23);
     expect(debug.getState()?.["loadedModels"]).toBe(TOXIC_MODEL_IDS.length);
     expect(debug.getState()?.["mode"]).toBe("hub");
     expect(loadingOverlay?.classList.contains("visible")).toBe(false);
@@ -2180,15 +2180,13 @@ describe("mountToxicCommando headless NullEngine integration", () => {
       expect(debug.getState()?.["classId"]).toBe("operator");
       expect(debug.getState()?.["hubModal"]).toBe("none");
 
-      // 4. Walk to Maverick Bay & rev engine + Ammo Bench refill
+      // 4. Maverick Bay is non-interactable in Outpost Hub (no rev prompt/timer) + Ammo Bench refill
       debug.invoke("stepFrame");
       actions?.["setPlayerPose"]?.(7.5, -62.5, 0, 0);
       inputCtrl.setJustPressed({ actionSecondary: true });
       debug.invoke("stepFrame");
       inputCtrl.setJustPressed({});
-      expect(
-        (debug.getState()?.["vehicle"] as { revTimerSec: number }).revTimerSec,
-      ).toBeGreaterThan(0);
+      expect((debug.getState()?.["vehicle"] as { revTimerSec: number }).revTimerSec).toBe(0);
 
       actions?.["setPlayerPose"]?.(-9.5, -71.5, 0, 0);
       inputCtrl.setJustPressed({ actionSecondary: true });
@@ -2407,5 +2405,112 @@ describe("mountToxicCommando headless NullEngine integration", () => {
       entitiesSyncSpy.mockRestore();
       vmSyncSpy.mockRestore();
     }
+  });
+
+  it("drives dynamic blast flash light on existing toxic-fx-flash (<=4 lights) with rapid 0.32s decay and supports swap/grenade/flamethrower/explosion debug hooks", () => {
+    const { container } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+    const engineRef: { current: NullEngine | null } = { current: null };
+
+    const handle = mountToxicCommando(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => {
+          const engine = new NullEngine();
+          engineRef.current = engine;
+          return engine;
+        },
+        storage: createMemoryStorage(),
+        startInTitle: false,
+      },
+    );
+
+    const scene = engineRef.current?.scenes[0];
+    expect(scene).toBeDefined();
+    const initialLightCount = scene?.lights.length ?? 0;
+    const actions = debug.getActive()?.actions;
+
+    // 1. Trigger nearby explosion -> drives existing toxic-fx-flash bright warm-orange without adding a 5th light
+    actions?.["spawnExplosion"]?.();
+    expect(scene?.lights.length).toBe(initialLightCount);
+    expect(Number(debug.getState()?.["activeLights"])).toBeLessThanOrEqual(4);
+    const peakBlastIntensity = Number(debug.getState()?.["blastLightIntensity"] ?? 0);
+    expect(peakBlastIntensity).toBeGreaterThan(6);
+
+    // Advance 0.16s -> intensity drops rapidly (quadratic decay over 0.32s)
+    for (let i = 0; i < 10; i += 1) {
+      actions?.["stepFrame"]?.(1 / 60);
+    }
+    const midBlastIntensity = Number(debug.getState()?.["blastLightIntensity"] ?? 0);
+    expect(midBlastIntensity).toBeLessThan(peakBlastIntensity * 0.55);
+
+    // Advance past 0.32s -> transient flash decays cleanly
+    for (let i = 0; i < 16; i += 1) {
+      actions?.["stepFrame"]?.(1 / 60);
+    }
+    expect(Number(debug.getState()?.["blastLightIntensity"] ?? 0)).toBeLessThan(midBlastIntensity);
+
+    // 2. Debug swapWeapon scrubs mid-swap cleanly & exposes swap state
+    actions?.["setWeapon"]?.("assault-rifle");
+    actions?.["swapWeapon"]?.("holo-shotgun", 0.25);
+    const swapPlayer = debug.getState()?.["player"] as {
+      activeWeapon: string;
+      weaponSwapFrom: string;
+      weaponSwapTimerSec: number;
+    };
+    expect(swapPlayer.activeWeapon).toBe("holo-shotgun");
+    expect(swapPlayer.weaponSwapFrom).toBe("assault-rifle");
+    expect(swapPlayer.weaponSwapTimerSec).toBeGreaterThan(0.3);
+
+    // 3. Debug throwGrenade triggers throw animation timer cleanly
+    actions?.["throwGrenade"]?.(0.3);
+    expect(
+      (debug.getState()?.["player"] as { grenadeThrowTimerSec: number }).grenadeThrowTimerSec,
+    ).toBeCloseTo(0.35, 2);
+
+    // 4. Debug fireFlamethrower emits world-space flame puffs with zero cones
+    actions?.["fireFlamethrower"]?.(10);
+    expect(scene?.getMeshByName("vm-flame-cone")).toBeNull();
+    const activePuffs =
+      scene?.meshes.filter((m) => m.name.startsWith("vm-flame-puff-") && m.isEnabled()) ?? [];
+    expect(activePuffs.length).toBeGreaterThan(4);
+
+    // 5. Frozen debug mode: fireFlamethrower & stepFrame still advance visualDt cleanly (no dt=0 starvation)
+    actions?.["resetRun"]?.();
+    actions?.["freezeSim"]?.(true);
+    expect(debug.getState()?.["frozen"]).toBe(true);
+
+    actions?.["fireFlamethrower"]?.(16);
+    const frozenPuffs =
+      scene?.meshes.filter((m) => m.name.startsWith("vm-flame-puff-") && m.isEnabled()) ?? [];
+    expect(frozenPuffs.length).toBeGreaterThan(8);
+    // World-space puffs actually travel & expand forward instead of stacking at age=0
+    const maxFrozenPuffScale = frozenPuffs.reduce((acc, m) => Math.max(acc, m.scaling.x), 0);
+    expect(maxFrozenPuffScale).toBeGreaterThan(0.45);
+    const zMin = frozenPuffs.reduce((acc, m) => Math.min(acc, m.position.z), Infinity);
+    const zMax = frozenPuffs.reduce((acc, m) => Math.max(acc, m.position.z), -Infinity);
+    expect(zMax - zMin).toBeGreaterThan(1.2);
+
+    // Frozen explosion light flash decays deterministically across stepFrame while staying frozen
+    actions?.["spawnExplosion"]?.();
+    const frozenPeakBlast = Number(debug.getState()?.["blastLightIntensity"] ?? 0);
+    expect(frozenPeakBlast).toBeGreaterThan(6);
+    for (let i = 0; i < 10; i += 1) {
+      actions?.["stepFrame"]?.(1 / 60);
+    }
+    expect(debug.getState()?.["frozen"]).toBe(true);
+    expect(Number(debug.getState()?.["blastLightIntensity"] ?? 0)).toBeLessThan(
+      frozenPeakBlast * 0.55,
+    );
+
+    handle.dispose();
   });
 });

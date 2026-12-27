@@ -194,7 +194,9 @@ export interface BoxColliderDef {
   readonly minZ: number;
   readonly maxZ: number;
   readonly height: number;
-  readonly kind: "wall" | "building" | "barrier" | "blast-gate";
+  readonly kind: "wall" | "building" | "barrier" | "blast-gate" | "structure";
+  readonly walkable?: boolean;
+  readonly topY?: number;
 }
 
 export interface PropPlacementDef {
@@ -279,6 +281,9 @@ export interface PlayerSimState {
   inMud: boolean;
   inVehicle: boolean;
   activeWeapon: WeaponId;
+  weaponSwapTimerSec: number;
+  weaponSwapDurationSec: number;
+  weaponSwapFrom: WeaponId;
   ammo: Record<WeaponId, WeaponAmmoState>;
   reloadingSec: number;
   reloadDurationSec: number;
@@ -293,6 +298,7 @@ export interface PlayerSimState {
   grenades: number;
   maxGrenades: number;
   grenadeCooldownSec: number;
+  grenadeThrowTimerSec: number;
   skillCooldownSec: number;
   skillActiveSec: number;
   adsBlend: number;

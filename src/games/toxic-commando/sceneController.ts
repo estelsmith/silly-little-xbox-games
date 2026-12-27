@@ -1,4 +1,6 @@
 import { UniversalCamera } from "@babylonjs/core/Cameras/universalCamera";
+import { PointLight } from "@babylonjs/core/Lights/pointLight";
+import { Color3 } from "@babylonjs/core/Maths/math.color";
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { SubMesh } from "@babylonjs/core/Meshes/subMesh";
 import type { Scene } from "@babylonjs/core/scene";
@@ -253,6 +255,18 @@ export class ToxicCommandoSceneController {
   private currentFov = BASE_FPS_FOV;
   private shakeTime = 0;
   private shakeIntensity = 0;
+  private cachedFxPointLight: PointLight | null = null;
+  private readonly blastLightColor = Color3.FromHexString("#FF9933");
+  private blastLightTimerSec = 0;
+  private blastLightDurationSec = 0.32;
+  private blastLightPeakIntensity = 0;
+  private blastLightRange = 24;
+  private blastLightX = 0;
+  private blastLightY = 0;
+  private blastLightZ = 0;
+  private lastSeenExplosionId = -1;
+  private blastFovKickSec = 0;
+  private blastFovKickPeak = 0;
   private lastWorldRevision = -1;
   private wasPlayerAirborne = false;
   private staticVisualsSynced = false;
@@ -279,6 +293,8 @@ export class ToxicCommandoSceneController {
     engineRevBoost: 0,
     rainActive: false,
     rainDampened: false,
+    listenerX: 0,
+    listenerZ: 0,
   };
   private readonly rumbleScratch = {
     durationMs: 0,
@@ -994,6 +1010,7 @@ export class ToxicCommandoSceneController {
     this.pendingMousePitch = 0;
     this.shakeTime = 0;
     this.shakeIntensity = 0;
+    this.resetBlastFlashState();
     this.wasPlayerAirborne = false;
     this.resetVmMotionScratch();
     this.sim.startMission(this.sim.classId, this.sim.operationId);
@@ -1019,6 +1036,7 @@ export class ToxicCommandoSceneController {
     this.pendingMousePitch = 0;
     this.shakeTime = 0;
     this.shakeIntensity = 0;
+    this.resetBlastFlashState();
     this.wasPlayerAirborne = false;
     this.resetVmMotionScratch();
     this.releasePointerLock();
@@ -1068,6 +1086,92 @@ export class ToxicCommandoSceneController {
   private addCameraShake(intensity: number, durationSec: number): void {
     this.shakeIntensity = Math.max(this.shakeIntensity, intensity);
     this.shakeTime = Math.max(this.shakeTime, durationSec);
+  }
+
+  private resetBlastFlashState(): void {
+    this.blastLightTimerSec = 0;
+    this.blastLightPeakIntensity = 0;
+    this.blastFovKickSec = 0;
+    this.blastFovKickPeak = 0;
+    this.lastSeenExplosionId = -1;
+  }
+
+  private getFxPointLight(): PointLight | null {
+    if (this.cachedFxPointLight) {
+      return this.cachedFxPointLight;
+    }
+    const found = this.scene.getLightByName("toxic-fx-flash");
+    if (found instanceof PointLight) {
+      this.cachedFxPointLight = found;
+      return found;
+    }
+    return null;
+  }
+
+  private triggerBlastLightFlash(
+    x: number,
+    y: number,
+    z: number,
+    heavy: boolean,
+    radius = 8,
+  ): void {
+    this.blastLightX = x;
+    this.blastLightY = y + 1.4;
+    this.blastLightZ = z;
+    this.blastLightDurationSec = 0.32;
+    this.blastLightTimerSec = 0.32;
+    this.blastLightPeakIntensity = heavy ? 8.5 : 6.8;
+    this.blastLightRange = Math.max(20, radius * 2.8);
+  }
+
+  private syncBlastLightFlash(dtSec: number): void {
+    const refX = this.sim.player.inVehicle ? this.sim.vehicle.x : this.sim.player.x;
+    const refZ = this.sim.player.inVehicle ? this.sim.vehicle.z : this.sim.player.z;
+    const maxDistSq = 28 * 28;
+    const explosions = this.sim.explosions;
+
+    for (let i = explosions.length - 1; i >= 0; i -= 1) {
+      const ex = explosions[i];
+      if (!ex) {
+        continue;
+      }
+      const dx = ex.x - refX;
+      const dz = ex.z - refZ;
+      if (dx * dx + dz * dz > maxDistSq) {
+        continue;
+      }
+      const age = Math.max(0, ex.maxTtlSec - ex.ttlSec);
+      if (ex.id > this.lastSeenExplosionId) {
+        this.lastSeenExplosionId = ex.id;
+        if (age < 0.32) {
+          this.triggerBlastLightFlash(ex.x, ex.y, ex.z, ex.radius >= 8.2, ex.radius);
+          this.blastLightTimerSec = Math.max(0.01, 0.32 - age);
+        }
+        break;
+      }
+      if (this.blastLightTimerSec <= 0 && age < 0.32) {
+        this.triggerBlastLightFlash(ex.x, ex.y, ex.z, ex.radius >= 8.2, ex.radius);
+        this.blastLightTimerSec = Math.max(0.01, 0.32 - age);
+        break;
+      }
+    }
+
+    if (this.blastLightTimerSec <= 0) {
+      return;
+    }
+
+    const u = clamp(this.blastLightTimerSec / Math.max(0.01, this.blastLightDurationSec), 0, 1);
+    const falloff = u * u;
+    const fxLight = this.getFxPointLight();
+    if (fxLight) {
+      fxLight.position.set(this.blastLightX, this.blastLightY, this.blastLightZ);
+      fxLight.diffuse.copyFrom(this.blastLightColor);
+      fxLight.intensity = this.blastLightPeakIntensity * falloff;
+      fxLight.range = this.blastLightRange;
+    }
+    if (dtSec > 0) {
+      this.blastLightTimerSec = Math.max(0, this.blastLightTimerSec - dtSec);
+    }
   }
 
   private handleBarracksInput(input: InputSnapshot): boolean {
@@ -1444,6 +1548,9 @@ export class ToxicCommandoSceneController {
       return;
     }
 
+    const listenerX = this.sim.player.inVehicle ? this.sim.vehicle.x : this.sim.player.x;
+    const listenerZ = this.sim.player.inVehicle ? this.sim.vehicle.z : this.sim.player.z;
+    this.audio.setListenerPosition(listenerX, listenerZ);
     this.audio.handleEvents(events);
     const canRumble = this.context.input.getSnapshot().gamepadConnected;
     this.rumbleScratch.durationMs = 0;
@@ -1497,7 +1604,16 @@ export class ToxicCommandoSceneController {
         }
         case "explosion": {
           const heavy = ev.kind === "gate" || ev.kind === "nest" || ev.kind === "barrel";
-          this.addCameraShake(heavy ? 0.075 : 0.048, heavy ? 0.38 : 0.26);
+          const dist = Math.hypot(ev.x - listenerX, ev.z - listenerZ);
+          const distFactor = clamp(1 - dist / 30, 0.2, 1);
+          this.addCameraShake((heavy ? 0.16 : 0.11) * distFactor, heavy ? 0.45 : 0.34);
+          if (dist <= 16) {
+            this.blastFovKickSec = 0.08;
+            this.blastFovKickPeak = (heavy ? 0.036 : 0.024) * clamp(1 - dist / 16, 0.35, 1);
+          }
+          if (dist <= 28) {
+            this.triggerBlastLightFlash(ev.x, ev.y, ev.z, heavy, heavy ? 9.0 : 8.0);
+          }
           this.queueRumble(canRumble, heavy ? 340 : 220, heavy ? 0.9 : 0.68, heavy ? 1.0 : 0.78);
           break;
         }
@@ -1665,6 +1781,10 @@ export class ToxicCommandoSceneController {
   }
 
   private syncAudioState(): void {
+    const listenerX = this.sim.player.inVehicle ? this.sim.vehicle.x : this.sim.player.x;
+    const listenerZ = this.sim.player.inVehicle ? this.sim.vehicle.z : this.sim.player.z;
+    this.audio.setListenerPosition(listenerX, listenerZ);
+
     const musicState = this.computeMusicIntensityState();
     let engineActive = false;
     let speedNorm = 0;
@@ -1721,6 +1841,8 @@ export class ToxicCommandoSceneController {
     payload.engineRevBoost = winchBoost;
     payload.rainActive = rainActive;
     payload.rainDampened = rainDampened;
+    payload.listenerX = listenerX;
+    payload.listenerZ = listenerZ;
     this.audio.syncContinuous(payload);
   }
 
@@ -1752,16 +1874,25 @@ export class ToxicCommandoSceneController {
     // Camera shake decay (pitch & yaw only — zero roll prevents horizon lean or TargetCamera upVector drift)
     let shakePitch = 0;
     let shakeYaw = 0;
-    if (this.shakeTime > 0 && !this.frozen && !this.isPaused && this.isLiveFirstPersonActive()) {
+    const liveFirstPerson = !this.frozen && !this.isPaused && this.isLiveFirstPersonActive();
+    const simShake = liveFirstPerson ? this.sim.cameraShake : 0;
+    if (liveFirstPerson && (this.shakeTime > 0 || simShake > 0.001)) {
       this.shakeTime = Math.max(0, this.shakeTime - dt);
-      const decay =
+      const localDecay =
         this.shakeIntensity * (this.shakeTime > 0 ? Math.min(1, this.shakeTime * 5.5) : 0);
-      const t = this.shakeTime * 52;
-      shakePitch = Math.sin(t * 1.3) * decay;
-      shakeYaw = Math.cos(t * 1.7) * decay * 0.72;
+      const combinedShake = Math.max(localDecay, simShake);
+      const t = (this.shakeTime > 0 ? this.shakeTime : this.sim.visualTimeSec) * 52;
+      shakePitch = Math.sin(t * 1.3) * combinedShake;
+      shakeYaw = Math.cos(t * 1.7) * combinedShake * 0.72;
       if (this.shakeTime === 0) {
         this.shakeIntensity = 0;
       }
+    }
+
+    let blastFovKick = 0;
+    if (liveFirstPerson && this.blastFovKickSec > 0) {
+      blastFovKick = this.blastFovKickPeak * clamp(this.blastFovKickSec / 0.08, 0, 1);
+      this.blastFovKickSec = Math.max(0, this.blastFovKickSec - dt);
     }
 
     if (this.sim.player.inVehicle) {
@@ -1783,7 +1914,7 @@ export class ToxicCommandoSceneController {
       const targetFov = VEHICLE_CHASE_FOV;
       this.currentFov =
         dt <= 0 ? targetFov : this.currentFov + (targetFov - this.currentFov) * Math.min(1, dt * 8);
-      this.camera.fov = this.currentFov;
+      this.camera.fov = this.currentFov + blastFovKick;
       return;
     }
 
@@ -1813,7 +1944,8 @@ export class ToxicCommandoSceneController {
       player.yaw + shakeYaw + warmupYawOffset,
       0,
     );
-    this.camera.fov = this.shaderWarmupPass > 0 ? SHADER_WARMUP_FOV : this.currentFov;
+    this.camera.fov =
+      this.shaderWarmupPass > 0 ? SHADER_WARMUP_FOV : this.currentFov + blastFovKick;
   }
 
   private syncStaticShadowPause(paused: boolean): void {
@@ -1875,6 +2007,7 @@ export class ToxicCommandoSceneController {
       this.gamepadSprintLatched = false;
       this.shakeTime = 0;
       this.shakeIntensity = 0;
+      this.resetBlastFlashState();
       this.wasPlayerAirborne = false;
       this.resetVmMotionScratch();
       needsVisualSync = true;
@@ -1893,12 +2026,13 @@ export class ToxicCommandoSceneController {
       return;
     }
 
-    const visualDt = isStaticFrame ? 0 : dtSec;
+    const visualDt = isStaticFrame && !forceVisualSync ? 0 : dtSec;
     if (visualDt <= 0 || !this.isLiveFirstPersonActive() || this.sim.player.inVehicle) {
       this.resetVmMotionScratch();
     }
     this.syncCamera(visualDt);
     this.worldRenderer.sync(this.sim);
+    this.syncBlastLightFlash(visualDt);
     this.entitiesRenderer.sync(this.sim, visualDt);
     const vmMotion: ViewmodelMotionInput = this.vmMotionScratch;
     this.viewmodelRenderer.sync(this.sim, visualDt, vmMotion);
@@ -1907,6 +2041,10 @@ export class ToxicCommandoSceneController {
   }
 
   public update(dtSeconds: number): void {
+    this.stepUpdate(dtSeconds, false);
+  }
+
+  private stepUpdate(dtSeconds: number, forceVisualSync: boolean): void {
     if (this.disposed) {
       return;
     }
@@ -2002,7 +2140,7 @@ export class ToxicCommandoSceneController {
     }
 
     if (!this.returnedToLauncher) {
-      this.syncVisualsAndHud(dt, false);
+      this.syncVisualsAndHud(dt, forceVisualSync);
     }
   }
 
@@ -2076,7 +2214,7 @@ export class ToxicCommandoSceneController {
     this.debugPanelPaused = false;
     this.suppressContinuousAudio = prevFrozen || prevDebugPaused;
     try {
-      this.update(dtSec);
+      this.stepUpdate(dtSec, !this.isPaused);
     } finally {
       if (!this.isDisposed()) {
         this.suppressContinuousAudio = false;
@@ -2314,6 +2452,84 @@ export class ToxicCommandoSceneController {
             this.syncVisualsAndHud(0);
           }
         },
+        swapWeapon: (weaponId: unknown, progress?: unknown) => {
+          if (!isWeaponId(weaponId)) {
+            return;
+          }
+          this.ensureLivePlayable();
+          if (this.sim.player.inVehicle) {
+            this.sim.setInVehicle(false);
+          }
+          const fromWeapon = this.sim.player.activeWeapon;
+          const duration = weaponId === "flamethrower" ? 0.52 : 0.46;
+          const frac =
+            typeof progress === "number" && Number.isFinite(progress) ? clamp(progress, 0, 1) : 0;
+          this.sim.player.weaponSwapFrom = fromWeapon;
+          this.sim.player.activeWeapon = weaponId;
+          this.sim.player.weaponSwapDurationSec = duration;
+          this.sim.player.weaponSwapTimerSec = duration * (1 - frac);
+          this.sim.player.reloadingSec = 0;
+          this.sim.player.reloadDurationSec = 0;
+          this.sim.player.adsBlend = 0;
+          this.syncVisualsAndHud(0);
+        },
+        throwGrenade: (progress?: unknown) => {
+          this.ensureLivePlayable();
+          if (this.sim.player.inVehicle) {
+            this.sim.setInVehicle(false);
+          }
+          this.sim.player.grenades = Math.max(1, this.sim.player.grenades);
+          this.sim.player.grenadeCooldownSec = 0;
+          if (typeof progress === "number" && Number.isFinite(progress)) {
+            this.sim.player.grenadeThrowTimerSec = 0.5 * (1 - clamp(progress, 0, 1));
+            this.syncVisualsAndHud(0);
+            return;
+          }
+          const events = this.sim.step(FIXED_DT, { ...this.emptySimInput, grenadePressed: true });
+          this.handleSimEvents(events, false);
+          this.syncVisualsAndHud(FIXED_DT);
+        },
+        fireFlamethrower: (frames?: unknown) => {
+          this.ensureLivePlayable();
+          if (this.sim.player.inVehicle) {
+            this.sim.setInVehicle(false);
+          }
+          this.sim.setActiveWeapon("flamethrower");
+          const count =
+            typeof frames === "number" && Number.isFinite(frames)
+              ? Math.round(clamp(frames, 1, 45))
+              : 14;
+          for (let i = 0; i < count; i += 1) {
+            const events = this.sim.step(FIXED_DT, { ...this.emptySimInput, fireHeld: true });
+            this.handleSimEvents(events, false);
+            this.syncVisualsAndHud(FIXED_DT, true);
+          }
+        },
+        spawnExplosion: (x?: unknown, z?: unknown, radius?: unknown) => {
+          this.ensureLivePlayable();
+          const px = this.sim.player.inVehicle ? this.sim.vehicle.x : this.sim.player.x;
+          const pz = this.sim.player.inVehicle ? this.sim.vehicle.z : this.sim.player.z;
+          const yaw = this.sim.player.inVehicle ? this.sim.vehicle.yaw : this.sim.player.yaw;
+          const ex = typeof x === "number" && Number.isFinite(x) ? x : px + Math.sin(yaw) * 8;
+          const ez = typeof z === "number" && Number.isFinite(z) ? z : pz + Math.cos(yaw) * 8;
+          const ey = sampleTerrainHeight(ex, ez) + 0.6;
+          const rad =
+            typeof radius === "number" && Number.isFinite(radius) ? clamp(radius, 3, 18) : 9;
+          const nextId =
+            (this.sim.explosions.reduce((maxId, item) => Math.max(maxId, item.id), 0) || 0) + 1;
+          this.sim.explosions.push({
+            id: nextId,
+            x: ex,
+            y: ey,
+            z: ez,
+            radius: rad,
+            colorHex: "#FF8424",
+            ttlSec: 1.55,
+            maxTtlSec: 1.55,
+          });
+          this.triggerBlastLightFlash(ex, ey, ez, true, rad);
+          this.syncVisualsAndHud(0, true);
+        },
         triggerSkill: () => {
           this.ensureLivePlayable();
           this.sim.triggerClassSkill();
@@ -2500,6 +2716,7 @@ export class ToxicCommandoSceneController {
         resetVisualPhase: () => {
           this.shakeTime = 0;
           this.shakeIntensity = 0;
+          this.resetBlastFlashState();
           this.sim.resetVisualPhase();
           this.syncVisualsAndHud(0);
         },
@@ -2553,6 +2770,7 @@ export class ToxicCommandoSceneController {
           loadedModels: this.catalog.getLoadedModelCount(),
           totalModels: this.catalog.getTotalModelCount(),
           activeLights: this.worldRenderer.getActiveLightCount(),
+          blastLightIntensity: Number((this.getFxPointLight()?.intensity ?? 0).toFixed(2)),
           pointerLocked: this.isPointerLocked(),
           inputMode: this.getActiveInputMode(),
           inVehicle: this.sim.player.inVehicle,
@@ -2568,6 +2786,9 @@ export class ToxicCommandoSceneController {
             pitch: Number(this.sim.player.pitch.toFixed(3)),
             hp: snap.hp,
             activeWeapon: this.sim.player.activeWeapon,
+            weaponSwapFrom: this.sim.player.weaponSwapFrom,
+            weaponSwapTimerSec: Number(this.sim.player.weaponSwapTimerSec.toFixed(3)),
+            grenadeThrowTimerSec: Number(this.sim.player.grenadeThrowTimerSec.toFixed(3)),
             mag: snap.mag,
             reserve: snap.reserve,
             grenades: this.sim.player.grenades,
@@ -2625,6 +2846,8 @@ export class ToxicCommandoSceneController {
     this.shadowMapsPaused = false;
     this.savedShadowRefreshRates.clear();
     this.lastAudioSynced = false;
+    this.cachedFxPointLight = null;
+    this.resetBlastFlashState();
 
     if (typeof this.canvas.removeEventListener === "function") {
       this.canvas.removeEventListener("pointerdown", this.handleCanvasPointerDown);

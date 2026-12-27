@@ -17,6 +17,13 @@ export interface ContinuousAudioState {
   readonly engineRevBoost?: number;
   readonly rainActive?: boolean;
   readonly rainDampened?: boolean;
+  readonly listenerX?: number;
+  readonly listenerZ?: number;
+}
+
+export interface AudioListenerPosition {
+  readonly x: number;
+  readonly z: number;
 }
 
 export interface ToxicCommandoAudioOptions {
@@ -27,6 +34,9 @@ const UI_MASTER_GAIN_LEVEL = 0.45;
 const THUNDER_INTERVAL_MS = 22000;
 const FLAMER_HOLD_MS = 190;
 const ZOMBIE_VOCAL_COOLDOWN_SEC = 0.9;
+const EXPLOSION_NEAR_DIST_M = 8;
+const EXPLOSION_FAR_DIST_M = 58;
+const EXPLOSION_MIN_ATTENUATION = 0.28;
 
 const MUSIC_CLIP_BY_STATE: Readonly<Record<Exclude<MusicIntensityState, "silent">, string>> = {
   hub: "music-hub",
@@ -58,9 +68,10 @@ function clamp(value: number, min: number, max: number): number {
 /**
  * Sample-based Web Audio Engine for John Carpenter's Toxic Commando.
  *
- * Uses the shared `SoundBank` runtime (`src/shared/soundAssets.ts`) to play 48 mastered MP3 clips
+ * Uses the shared `SoundBank` runtime (`src/shared/soundAssets.ts`) to play 50 mastered MP3 clips
  * compiled from `assets-src/toxic-commando/audio.json`:
- * - Round-robin TangoFlux firearms, metallic reload stages, gore/impacts, explosions, and vocals
+ * - Round-robin TangoFlux firearms, pitched-down M4 mounted MG, metallic reload stages, gore/impacts,
+ *   warm concussive grenade & fuel-barrel explosions, and undead vocals
  * - Seamless stereo V8 engine, mud-churn, and Pacific Northwest rain loops + thunder claps
  * - 4-state ACE-Step 1.5 MLX John Carpenter 116 BPM D-minor adaptive soundtrack with crossfading
  * - Built-in subtle convolution reverb, master dynamics compressor, and music ducking on heavy hits
@@ -100,6 +111,7 @@ export class ToxicCommandoAudio {
   private flamerStopTimer: ReturnType<typeof setTimeout> | null = null;
 
   private lastZombieVocalTimeSec = -999;
+  private listenerPos: AudioListenerPosition | null = null;
 
   constructor(
     getSharedContext?: () => AudioContext | null,
@@ -213,6 +225,14 @@ export class ToxicCommandoAudio {
    * and storm rain ambience) from the scene controller.
    */
   syncContinuous(state: ContinuousAudioState): void {
+    if (
+      state.listenerX !== undefined &&
+      state.listenerZ !== undefined &&
+      Number.isFinite(state.listenerX) &&
+      Number.isFinite(state.listenerZ)
+    ) {
+      this.listenerPos = { x: state.listenerX, z: state.listenerZ };
+    }
     const rainActive = state.rainActive ?? state.music !== "silent";
     const rainDampened = state.rainDampened ?? (state.music === "hub" || state.engineActive);
     this.setRainAmbience(rainActive, rainDampened);
@@ -248,7 +268,16 @@ export class ToxicCommandoAudio {
     this.syncEngineLayers();
   }
 
-  handleEvents(events: readonly SimEvent[]): void {
+  setListenerPosition(x: number, z: number): void {
+    if (Number.isFinite(x) && Number.isFinite(z)) {
+      this.listenerPos = { x, z };
+    }
+  }
+
+  handleEvents(events: readonly SimEvent[], listenerPos?: AudioListenerPosition): void {
+    if (listenerPos && Number.isFinite(listenerPos.x) && Number.isFinite(listenerPos.z)) {
+      this.listenerPos = listenerPos;
+    }
     // Deduplicate simultaneous stacked hits/kills/explosions in a single tick (e.g. 6-pellet shotgun / AoE)
     let hitNormalPlayed = false;
     let hitCritPlayed = false;
@@ -397,7 +426,7 @@ export class ToxicCommandoAudio {
         this.playEnemyKilled(event.roadkill);
         break;
       case "explosion":
-        this.playExplosion(event.kind);
+        this.playExplosion(event.kind, event.x, event.z);
         break;
       case "emp-blast":
         this.playEmpBlast();
@@ -468,9 +497,12 @@ export class ToxicCommandoAudio {
     const ctx = this.getRunningContext();
     if (!ctx) return;
     this.ensureAudioGraphReady(ctx);
+    // Reuse the M4 rifle sample group pitched down for a chunkier, heavier-caliber mounted MG.
     if (
-      !this.soundBank.playClip("turret-shot", {
-        rateJitter: 0.03,
+      !this.soundBank.playGroup("ar-shot", {
+        gain: 0.92,
+        rate: 0.74,
+        rateJitter: 0.025,
         sendToReverb: 0.08,
         cooldownSec: 0.06,
         maxConcurrent: 2,
@@ -760,23 +792,69 @@ export class ToxicCommandoAudio {
     }
   }
 
-  private playExplosion(kind: "barrel" | "grenade" | "fireball" | "nuker" | "nest" | "gate"): void {
+  private computeExplosionAttenuation(x: number, z: number): number {
+    const listener = this.listenerPos;
+    if (!listener || !Number.isFinite(x) || !Number.isFinite(z)) {
+      return 1;
+    }
+    const dist = Math.hypot(x - listener.x, z - listener.z);
+    if (dist <= EXPLOSION_NEAR_DIST_M) {
+      return 1;
+    }
+    const t = clamp(
+      (dist - EXPLOSION_NEAR_DIST_M) / (EXPLOSION_FAR_DIST_M - EXPLOSION_NEAR_DIST_M),
+      0,
+      1,
+    );
+    // Smooth cosine roll-off so distant blasts sit warmly in the valley without disappearing abruptly.
+    const smooth = 0.5 * (1 + Math.cos(Math.PI * t));
+    return EXPLOSION_MIN_ATTENUATION + (1 - EXPLOSION_MIN_ATTENUATION) * smooth;
+  }
+
+  private playExplosion(
+    kind: "barrel" | "grenade" | "fireball" | "nuker" | "nest" | "gate",
+    x: number,
+    z: number,
+  ): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
     this.ensureAudioGraphReady(ctx);
 
-    const heavy = kind === "gate" || kind === "nest" || kind === "barrel";
+    const attenuation = this.computeExplosionAttenuation(x, z);
+    const useHeavyGroup = kind === "barrel" || kind === "gate" || kind === "nest";
+
+    if (useHeavyGroup) {
+      if (
+        !this.soundBank.playGroup("explosion-heavy", {
+          gain: 0.92 * attenuation,
+          rate: kind === "gate" ? 0.92 : 0.96,
+          rateJitter: 0.05,
+          sendToReverb: 0.26,
+          duckMusic: 0.24 * attenuation,
+          maxConcurrent: 3,
+        })
+      ) {
+        this.scheduleUiTone(ctx, 112, 30, 0.42, 0.24 * attenuation, "sawtooth", 0);
+      }
+      return;
+    }
+
+    const isFireball = kind === "fireball";
+    const baseGain = isFireball ? 0.78 : kind === "nuker" ? 0.86 : 0.88;
+    const baseRate = isFireball ? 1.08 : kind === "nuker" ? 0.92 : 1.0;
+    const baseDuck = isFireball ? 0.14 : 0.18;
+
     if (
-      !this.soundBank.playGroup("explosion-heavy", {
-        gain: heavy ? 1.1 : 0.9,
-        rate: heavy ? 0.95 : 1.05,
-        rateJitter: 0.06,
-        sendToReverb: 0.28,
-        duckMusic: heavy ? 0.34 : 0.22,
+      !this.soundBank.playGroup("grenade-explosion", {
+        gain: baseGain * attenuation,
+        rate: baseRate,
+        rateJitter: 0.05,
+        sendToReverb: isFireball ? 0.2 : 0.22,
+        duckMusic: baseDuck * attenuation,
         maxConcurrent: 3,
       })
     ) {
-      this.scheduleUiTone(ctx, heavy ? 112 : 135, 30, heavy ? 0.42 : 0.28, 0.28, "sawtooth", 0);
+      this.scheduleUiTone(ctx, 135, 30, 0.28, 0.22 * attenuation, "sawtooth", 0);
     }
   }
 

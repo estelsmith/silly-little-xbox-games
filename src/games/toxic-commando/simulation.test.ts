@@ -160,16 +160,23 @@ describe("ToxicCommandoSimulation", () => {
     stepFrames(sim, 120, emptyInput());
     expect(sim.player.ammo["assault-rifle"].mag).toBe(30);
 
-    // Shotgun burst
+    // Shotgun burst (blocked during initial holster window, fires cleanly once drawn)
     sim.step(FIXED_DT, emptyInput({ selectWeapon: "holo-shotgun" }));
+    expect(sim.player.weaponSwapFrom).toBe("assault-rifle");
+    expect(sim.player.weaponSwapDurationSec).toBeCloseTo(0.46, 3);
+    expect(sim.player.weaponSwapTimerSec).toBeGreaterThan(0);
+    const earlySgEvents = sim.step(FIXED_DT, emptyInput({ fireHeld: true }));
+    expect(earlySgEvents.some((e) => e.type === "weapon-fire")).toBe(false);
+    stepFrames(sim, 16, emptyInput());
     const sgEvents = sim.step(FIXED_DT, emptyInput({ fireHeld: true }));
     expect(sgEvents.some((e) => e.type === "weapon-fire" && e.weapon === "holo-shotgun")).toBe(
       true,
     );
 
-    // Flamethrower ignites close zombie
+    // Flamethrower ignites close zombie (heavier 0.52s swap completes cleanly)
     sim.step(FIXED_DT, emptyInput({ selectWeapon: "flamethrower" }));
-    stepFrames(sim, 10, emptyInput());
+    expect(sim.player.weaponSwapDurationSec).toBeCloseTo(0.52, 3);
+    stepFrames(sim, 20, emptyInput());
     sim.spawnHordeAround(0, -54, 1, false);
     const burnTarget = sim.enemies[sim.enemies.length - 1];
     if (burnTarget) {
@@ -1743,14 +1750,12 @@ describe("ToxicCommandoSimulation", () => {
     expect(sim.player.grenades).toBe(sim.player.maxGrenades);
     expect(sim.player.skillCooldownSec).toBe(0);
 
-    // Parked Maverick Inspection revs V8
+    // Parked Maverick is completely non-interactable in Hub mode (no prompt, no revving, solid collider)
     sim.setPlayerPose(sim.vehicle.x - 2.5, sim.vehicle.z, Math.PI * 0.5, 0);
-    expect(sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).prompt?.kind).toBe(
-      "hub-maverick",
-    );
+    expect(sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).prompt).toBeNull();
     const mavEvents = sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true }));
-    expect(mavEvents.some((e) => e.type === "hub-interact" && e.station === "maverick")).toBe(true);
-    expect(sim.vehicle.revTimerSec).toBeCloseTo(1.4, 2);
+    expect(mavEvents.some((e) => e.type === "hub-interact")).toBe(false);
+    expect(sim.vehicle.revTimerSec).toBe(0);
     expect(sim.player.inVehicle).toBe(false);
 
     // Away from stations in Hub, interact reloads cleanly
@@ -2177,6 +2182,212 @@ describe("ToxicCommandoSimulation", () => {
       expect(corpse.z).toBe(8.5);
       expect(corpse.vx).toBe(0);
       expect(corpse.vz).toBe(0);
+    }
+  });
+
+  it("blocks walking through Hub Class Locker, ammo bench, Barracks terminal, and Barracks walls while keeping doorways & interactions accessible", () => {
+    const sim = new ToxicCommandoSimulation("strike", 301);
+    expect(sim.mode).toBe("hub");
+
+    // 1. Walking west into Class Locker stops at locker front face (x >= -13.05 + 0.55 = -12.50)
+    sim.setPlayerPose(-11.5, -74.0, -Math.PI * 0.5, 0);
+    stepFrames(sim, 40, emptyInput({ moveY: -1 }));
+    expect(sim.player.x).toBeGreaterThanOrEqual(-12.52);
+    // And Class Locker interaction is cleanly reachable right at the front face
+    expect(sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).prompt?.kind).toBe(
+      "hub-locker",
+    );
+
+    // 2. Walking north into Range Ammo Bench (table next to locker) stops cleanly before z = -71.96 - 0.55
+    sim.setPlayerPose(-9.5, -73.2, 0, 0);
+    stepFrames(sim, 30, emptyInput({ moveY: -1 }));
+    expect(sim.player.z).toBeLessThanOrEqual(-72.49);
+    expect(sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).prompt?.kind).toBe(
+      "hub-ammo",
+    );
+
+    // 3. Walking east through open Barracks West doorway reaches Barracks terminal and stops at terminal desk
+    sim.setPlayerPose(9.5, -71.5, Math.PI * 0.5, 0);
+    stepFrames(sim, 45, emptyInput({ moveY: -1 }));
+    expect(sim.player.x).toBeGreaterThan(11.5);
+    expect(sim.player.x).toBeLessThanOrEqual(12.78);
+    expect(sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).prompt?.kind).toBe(
+      "hub-barracks",
+    );
+
+    // 4. Walking east into Barracks back wall (x = 19.14) stops cleanly inside the room
+    sim.setPlayerPose(16.0, -71.5, Math.PI * 0.5, 0);
+    stepFrames(sim, 45, emptyInput({ moveY: -1 }));
+    expect(sim.player.x).toBeLessThanOrEqual(18.61);
+
+    // 5. Walking north into Barracks North wall (z = -67.36) stops cleanly inside the room
+    sim.setPlayerPose(15.5, -69.5, 0, 0);
+    stepFrames(sim, 40, emptyInput({ moveY: -1 }));
+    expect(sim.player.z).toBeLessThanOrEqual(-67.89);
+
+    // 6. Walking south into Barracks South-East wing wall (x = 18.0, z = -75.56) is blocked
+    sim.setPlayerPose(18.0, -74.0, Math.PI, 0);
+    stepFrames(sim, 40, emptyInput({ moveY: -1 }));
+    expect(sim.player.z).toBeGreaterThanOrEqual(-75.03);
+  });
+
+  it("allows jumping onto boulders and standing on topY, plus blocking pier sides while walking onto marsh-pier-1 deck", () => {
+    const sim = new ToxicCommandoSimulation("strike", 302);
+    sim.startMission();
+    sim.enemies = [];
+    sim.godMode = true;
+
+    // 1. Pick a solid tall boulder (height > 0.75m above terrain)
+    const boulder = sim.world.boulders.find(
+      (b) => b.scaleY * (b.variant === 0 ? 0.9 : 0.85) > 0.75,
+    );
+    expect(boulder).toBeDefined();
+    if (boulder) {
+      const baseY = sampleTerrainHeight(boulder.x, boulder.z);
+      const topY = baseY + boulder.scaleY * (boulder.variant === 0 ? 0.9 : 0.85);
+      const startDist = boulder.colliderRadius + 0.95;
+
+      // Walking straight into boulder at ground level is blocked horizontally
+      sim.setPlayerPose(boulder.x, boulder.z - startDist, 0, 0);
+      stepFrames(sim, 25, emptyInput({ moveY: -1 }));
+      expect(Math.hypot(sim.player.x - boulder.x, sim.player.z - boulder.z)).toBeGreaterThanOrEqual(
+        boulder.colliderRadius + 0.53,
+      );
+
+      // Jumping while moving toward boulder lands cleanly on top of the rock at topY
+      sim.setPlayerPose(boulder.x, boulder.z - startDist, 0, 0);
+      sim.step(FIXED_DT, emptyInput({ moveY: -1, jumpPressed: true }));
+      // Move forward during jump arc until centered over boulder, then stop to settle on top
+      for (let i = 0; i < 45; i += 1) {
+        const distToCenter = Math.hypot(sim.player.x - boulder.x, sim.player.z - boulder.z);
+        sim.step(FIXED_DT, emptyInput({ moveY: distToCenter > 0.2 ? -1 : 0 }));
+      }
+      expect(Math.hypot(sim.player.x - boulder.x, sim.player.z - boulder.z)).toBeLessThan(
+        boulder.colliderRadius,
+      );
+      expect(sim.player.vy).toBe(0);
+      expect(sim.player.y).toBeCloseTo(topY, 2);
+
+      // Remaining idle on top of boulder keeps the player perched cleanly (not pushed off)
+      stepFrames(sim, 15, emptyInput());
+      expect(sim.player.y).toBeCloseTo(topY, 2);
+    }
+
+    // 2. Marsh Pier: blocked from deep east water side, walkable straight from west shore with dry boots
+    const pier = sim.world.props.find((p) => p.id === "marsh-pier-1");
+    expect(pier).toBeDefined();
+    if (pier) {
+      const pierY = Math.max(sampleTerrainHeight(pier.x, pier.z), -0.46 + 0.04);
+      const deckTopY = pierY + 0.62;
+
+      // Approaching east end from sunken marsh bed (-22.5, -18) walking west (-X) is blocked by pier edge
+      sim.setPlayerPose(-22.5, -18, -Math.PI * 0.5, 0);
+      stepFrames(sim, 40, emptyInput({ moveY: -1 }));
+      expect(sim.player.x).toBeGreaterThanOrEqual(-23.75);
+
+      // Walking east (+X) from west shoreline (-36.8, -18) steps smoothly onto the wooden pier deck
+      sim.setPlayerPose(-36.8, -18, Math.PI * 0.5, 0);
+      stepFrames(sim, 55, emptyInput({ moveY: -1 }));
+      expect(sim.player.x).toBeGreaterThan(-33.5);
+      expect(sim.player.x).toBeLessThan(-26.5);
+      expect(sim.player.y).toBeCloseTo(deckTopY, 2);
+      expect(sim.player.inMud).toBe(false);
+    }
+  });
+
+  it("tracks weapon swap & grenade throw timers, enforces firing gate, and produces 1.55s explosions with distance-scaled cameraShake & gore launches", () => {
+    const sim = new ToxicCommandoSimulation("strike", 303);
+    sim.startMission();
+    sim.enemies = [];
+    sim.setPlayerPose(0, -60, 0, 0);
+
+    // 1. Weapon swap state & firing gate (AR -> Shotgun = 0.46s, Shotgun -> Flamethrower = 0.52s)
+    expect(sim.player.weaponSwapTimerSec).toBe(0);
+    expect(sim.player.weaponSwapDurationSec).toBe(0);
+
+    sim.step(FIXED_DT, emptyInput({ selectWeapon: "holo-shotgun" }));
+    expect(sim.player.activeWeapon).toBe("holo-shotgun");
+    expect(sim.player.weaponSwapFrom).toBe("assault-rifle");
+    expect(sim.player.weaponSwapDurationSec).toBeCloseTo(0.46, 3);
+    expect(sim.player.weaponSwapTimerSec).toBeCloseTo(0.46, 2);
+
+    // Firing is blocked during holster + cutover window (timer > 0.46 * 0.45 = 0.207s)
+    const blockedShot = sim.step(FIXED_DT, emptyInput({ fireHeld: true }));
+    expect(blockedShot.some((e) => e.type === "weapon-fire")).toBe(false);
+
+    // After ticking past holster/cutover (~0.27s), weapon fires cleanly
+    stepFrames(sim, 16, emptyInput());
+    const allowedShot = sim.step(FIXED_DT, emptyInput({ fireHeld: true }));
+    expect(allowedShot.some((e) => e.type === "weapon-fire" && e.weapon === "holo-shotgun")).toBe(
+      true,
+    );
+
+    // Ticking out remainder returns swap state to idle (0)
+    stepFrames(sim, 20, emptyInput());
+    expect(sim.player.weaponSwapTimerSec).toBe(0);
+    expect(sim.player.weaponSwapDurationSec).toBe(0);
+
+    // Switching to flamethrower uses heavier 0.52s swap duration
+    sim.step(FIXED_DT, emptyInput({ selectWeapon: "flamethrower" }));
+    expect(sim.player.weaponSwapFrom).toBe("holo-shotgun");
+    expect(sim.player.weaponSwapDurationSec).toBeCloseTo(0.52, 3);
+
+    // 2. Grenade throw timer (0.50s ticking down to 0)
+    expect(sim.player.grenadeThrowTimerSec).toBe(0);
+    sim.step(FIXED_DT, emptyInput({ grenadePressed: true }));
+    expect(sim.player.grenadeThrowTimerSec).toBeCloseTo(0.5, 2);
+    stepFrames(sim, 35, emptyInput());
+    expect(sim.player.grenadeThrowTimerSec).toBe(0);
+
+    // 3. Barrel explosion: 1.55s VFX TTL, distance-attenuated cameraShake within 24m, zombie launch + gore burst
+    sim.setActiveWeapon("assault-rifle");
+    const barrel = sim.barrels.find((b) => b.id === "barrel-1");
+    expect(barrel).toBeDefined();
+    if (barrel) {
+      // Spawn a Roamer right next to barrel-1 and aim from 10m away
+      sim.spawnHordeAround(barrel.x, barrel.z, 1, false);
+      const victim = sim.enemies[sim.enemies.length - 1];
+      if (victim) {
+        victim.x = barrel.x + 1.5;
+        victim.z = barrel.z;
+        victim.hp = 120;
+      }
+
+      sim.setPlayerPose(barrel.x, barrel.z - 10, 0, 0.06);
+      sim.cameraShake = 0;
+      sim.explosions = [];
+      sim.bloodBursts = [];
+      sim.step(FIXED_DT, emptyInput({ fireHeld: true, adsHeld: true }));
+
+      expect(barrel.exploded).toBe(true);
+      const vfx = sim.explosions[sim.explosions.length - 1];
+      expect(vfx).toBeDefined();
+      expect(vfx?.maxTtlSec).toBeCloseTo(1.55, 3);
+      expect(vfx?.radius).toBeCloseTo(9.5, 2);
+      // 10m distance from 24m shake range -> ~0.28 * (14/24) ≈ 0.163
+      expect(sim.cameraShake).toBeGreaterThan(0.14);
+      expect(sim.cameraShake).toBeLessThanOrEqual(0.28);
+      expect(victim?.alive).toBe(false);
+      expect(victim?.deathStyle).toBe("launch");
+      expect(sim.bloodBursts.length).toBeGreaterThanOrEqual(2);
+
+      // Far explosion beyond 24m adds zero cameraShake
+      sim.cameraShake = 0;
+      const farBarrel = sim.barrels.find((b) => b.id === "barrel-5");
+      if (farBarrel) {
+        const distZ = 28;
+        const px = farBarrel.x;
+        const pz = farBarrel.z - distZ;
+        const eyeY = sampleTerrainHeight(px, pz) + 1.68;
+        const targetY = sampleTerrainHeight(farBarrel.x, farBarrel.z) + 0.65;
+        const pitch = Math.atan2(eyeY - targetY, distZ);
+        sim.setPlayerPose(px, pz, 0, pitch);
+        sim.player.adsBlend = 1;
+        sim.player.fireCooldownSec = 0;
+        sim.step(FIXED_DT, emptyInput({ fireHeld: true, adsHeld: true }));
+        expect(farBarrel.exploded).toBe(true);
+        expect(sim.cameraShake).toBe(0);
+      }
     }
   });
 });

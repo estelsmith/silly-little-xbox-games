@@ -354,6 +354,22 @@
         "texVersion": 2
       },
       "styleNotes": "Reactive hinged steel firing-range commando silhouette facing -Y with articulated hierarchy: bolted BaseFrame at z=0 and hinged TargetPlate pivoting around exact local origin (0, 0, 0.25) with weathered charcoal steel, bright safety-orange torso bullseye ring, and crisp white/orange headshot disc."
+    },
+    {
+      "id": "frag-grenade",
+      "kind": "prop",
+      "source": "models/frag_grenade.py",
+      "pivot": "center",
+      "targetMaxExtent": 0.24,
+      "flatShading": false,
+      "maxTriangles": 1800,
+      "maxBytes": 120000,
+      "maxMaterials": 5,
+      "params": {
+        "variant": "frag-grenade",
+        "texVersion": 1
+      },
+      "styleNotes": "High-detail PS3-era UV-PBR M67/Mk2 hybrid tactical frag grenade matching Toxic Commando reference with center pivot for smooth mid-air tumbling: faceted cast-iron olive-drab segmented body with metallic edge-wear scratches, high-visibility yellow-lime upper-shoulder caution band with stencil dashes, signature bright crimson (#D92820) curved spring-steel safety spoon lever, machined brushed-steel fuze hex collar and large steel pull-pin ring, and glowing #FF3B1F crimson fuse indicator LED collar and top diode."
     }
   ]
 }

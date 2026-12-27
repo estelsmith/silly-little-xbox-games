@@ -459,6 +459,83 @@ describe("ToxicCommandoAudio", () => {
     audio.dispose();
   });
 
+  it("routes grenade and fireball explosions to grenade-explosion group, barrel and gate to explosion-heavy, and attenuates by distance", async () => {
+    const fake = createFakeAudioContext("running");
+    const loader = createImmediateMockLoader();
+    const audio = new ToxicCommandoAudio(() => fake.ctx, { loader });
+
+    audio.unlock();
+    await flushMicrotasks();
+
+    audio.setListenerPosition(0, 0);
+
+    const beforeGrenade = fake.bufferSources.length;
+    audio.handleEvents([{ type: "explosion", x: 3, y: 1, z: 0, kind: "grenade" }]);
+    const grenadeSrc = fake.bufferSources[beforeGrenade];
+    const grenadeUrl = (grenadeSrc?.buffer as MockAudioBuffer | null)?.__url ?? "";
+    expect(grenadeUrl).toMatch(/grenade-explosion-[12]\.mp3/);
+
+    const beforeFireball = fake.bufferSources.length;
+    audio.handleEvents([{ type: "explosion", x: 3, y: 1, z: 0, kind: "fireball" }]);
+    const fireballSrc = fake.bufferSources[beforeFireball];
+    const fireballUrl = (fireballSrc?.buffer as MockAudioBuffer | null)?.__url ?? "";
+    expect(fireballUrl).toMatch(/grenade-explosion-[12]\.mp3/);
+    expect(fireballSrc?.playbackRate.value ?? 0).toBeGreaterThan(1.0);
+
+    const beforeBarrel = fake.bufferSources.length;
+    audio.handleEvents([{ type: "explosion", x: 3, y: 1, z: 0, kind: "barrel" }]);
+    const barrelSrc = fake.bufferSources[beforeBarrel];
+    const barrelUrl = (barrelSrc?.buffer as MockAudioBuffer | null)?.__url ?? "";
+    expect(barrelUrl).toMatch(/explosion-heavy-[12]\.mp3/);
+
+    const beforeGate = fake.bufferSources.length;
+    audio.handleEvents([{ type: "explosion", x: 3, y: 1, z: 0, kind: "gate" }]);
+    const gateSrc = fake.bufferSources[beforeGate];
+    const gateUrl = (gateSrc?.buffer as MockAudioBuffer | null)?.__url ?? "";
+    expect(gateUrl).toMatch(/explosion-heavy-[12]\.mp3/);
+
+    // Release active voices and compare close vs distant explosion voice gains
+    for (const src of fake.bufferSources) {
+      src.onended?.({} as Event);
+    }
+
+    const gainsBeforeClose = fake.gains.length;
+    audio.handleEvents([{ type: "explosion", x: 2, y: 1, z: 0, kind: "grenade" }], { x: 0, z: 0 });
+    const closeGainNode = fake.gains[gainsBeforeClose];
+    const closeGain = closeGainNode?.gain.value ?? 0;
+
+    const gainsBeforeFar = fake.gains.length;
+    audio.handleEvents([{ type: "explosion", x: 48, y: 1, z: 0, kind: "grenade" }], { x: 0, z: 0 });
+    const farGainNode = fake.gains[gainsBeforeFar];
+    const farGain = farGainNode?.gain.value ?? 0;
+
+    expect(closeGain).toBeGreaterThan(farGain);
+    expect(farGain).toBeGreaterThan(0);
+
+    audio.dispose();
+  });
+
+  it("plays the M4 ar-shot group pitched down for truck and auto-turret machine gun fire", async () => {
+    const fake = createFakeAudioContext("running");
+    const loader = createImmediateMockLoader();
+    const audio = new ToxicCommandoAudio(() => fake.ctx, { loader });
+
+    audio.unlock();
+    await flushMicrotasks();
+
+    const before = fake.bufferSources.length;
+    audio.handleEvents([{ type: "turret-fire" }]);
+    const turretSrc = fake.bufferSources[before];
+    const turretUrl = (turretSrc?.buffer as MockAudioBuffer | null)?.__url ?? "";
+    const turretRate = turretSrc?.playbackRate.value ?? 0;
+
+    expect(turretUrl).toMatch(/ar-shot-[123]\.mp3/);
+    expect(turretRate).toBeGreaterThan(0.65);
+    expect(turretRate).toBeLessThan(0.85);
+
+    audio.dispose();
+  });
+
   it("scales Firing Range headshot steel TING! playbackRate upward with streak", async () => {
     const fake = createFakeAudioContext("running");
     const loader = createImmediateMockLoader();

@@ -624,7 +624,7 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     const { scene } = createBrowserLikeScene();
     const pack = createGoreTexturePack(scene);
     expect(pack.enabled).toBe(true);
-    expect(scene.textures).toHaveLength(7);
+    expect(scene.textures).toHaveLength(11);
 
     for (const key of ["crimson", "toxic", "molten"] as const) {
       const tex = pack[key];

@@ -336,6 +336,12 @@ describe("ToxicCommandoHud headless, pointer guards & lifecycle safety", () => {
     const styleEl = doc.head.children[0];
     expect(styleEl).toBeDefined();
     expect(styleEl?.textContent).not.toContain("backdrop-filter");
+    expect(styleEl?.textContent).not.toContain("border-radius: 10px");
+    expect(styleEl?.textContent).not.toContain("border-radius: 999px");
+    expect(styleEl?.textContent).toContain("--tc-crimson-accent: #dc2626");
+    expect(styleEl?.textContent).toContain("--tc-hp-mint: #2ce66d");
+    expect(styleEl?.textContent).toContain("--tc-obj-gold: #e8c938");
+    expect(styleEl?.textContent).toContain("outline: 2px solid #ffffff");
 
     // Static title overlay is completely removed in favor of playable Outpost Hub
     expect(root.findAll((el) => el.dataset["overlay"] === "title")).toHaveLength(0);
@@ -439,11 +445,16 @@ describe("ToxicCommandoHud Playable Outpost Hub, Barracks Terminal & Class Locke
     expect(playingRoot?.classList.contains("hub-mode")).toBe(true);
     expect(hubBanner?.classList.contains("visible")).toBe(true);
     expect(hubBanner?.textContent).toContain("OUTPOST HUB • LEON'S RIDGE");
-    expect(hubBanner?.textContent).toContain(
-      "TEST WEAPONS ON RANGE • ENTER BARRACKS TERMINAL TO DEPLOY",
-    );
+    expect(hubBanner?.textContent).toContain("VISIT BARRACKS TERMINAL TO DEPLOY");
+    expect(hubBanner?.textContent).toContain("TEST WEAPONS AT FIRING RANGE / CLASS LOCKER");
+    expect(hubBanner?.findAll((el) => el.tagName === "SVG").length).toBeGreaterThanOrEqual(2);
     expect(hubOpChip?.textContent).toBe("OP 02: RED TIDE NIGHTMARE");
     expect(rangeBadge?.classList.contains("visible")).toBe(false);
+
+    // Hairline compass is active even in Outpost Hub mode
+    const compassStrip = root.findAll((el) => el.dataset["hudField"] === "compass")[0];
+    expect(compassStrip).toBeDefined();
+    expect(compassStrip?.textContent).toContain("42m AHEAD");
 
     // Mission-only chrome stays hidden in Hub mode; live gunplay HUD & prompt remain visible
     expect(scoreStrip?.classList.contains("hidden")).toBe(true);
@@ -452,6 +463,7 @@ describe("ToxicCommandoHud Playable Outpost Hub, Barracks Terminal & Class Locke
     expect(crosshair?.style["display"]).toBe("block");
     expect(vitalsCard?.textContent).toContain("Ruby • Operator");
     expect(weaponsCard?.textContent).toContain("M4-Tactical AR");
+    expect(weaponsCard?.findAll((el) => el.tagName === "SVG").length).toBeGreaterThanOrEqual(5);
     expect(promptPill?.classList.contains("visible")).toBe(true);
     expect(promptPill?.classList.contains("hub")).toBe(true);
     expect(promptPill?.textContent).toContain("OPEN BARRACKS MISSION TERMINAL");
@@ -528,6 +540,12 @@ describe("ToxicCommandoHud Playable Outpost Hub, Barracks Terminal & Class Locke
     const classSection = barracksOverlay?.findAll(
       (el) => el.dataset["barracksSection"] === "class",
     )[0];
+    const opTab = barracksOverlay?.findAll((el) => el.dataset["barracksTab"] === "operation")[0];
+    const classTab = barracksOverlay?.findAll((el) => el.dataset["barracksTab"] === "class")[0];
+    const deployTab = barracksOverlay?.findAll((el) => el.dataset["barracksTab"] === "deploy")[0];
+    expect(opTab?.classList.contains("active")).toBe(true);
+    expect(classTab?.classList.contains("active")).toBe(false);
+    expect(deployTab?.classList.contains("active")).toBe(false);
     expect(opSection?.classList.contains("focused")).toBe(true);
     expect(classSection?.classList.contains("focused")).toBe(false);
     expect(opCards[0]?.classList.contains("selected")).toBe(true);
@@ -574,6 +592,8 @@ describe("ToxicCommandoHud Playable Outpost Hub, Barracks Terminal & Class Locke
       classId: "medic",
       focusIndex: 2,
     });
+    expect(opTab?.classList.contains("active")).toBe(false);
+    expect(classTab?.classList.contains("active")).toBe(true);
     expect(opSection?.classList.contains("focused")).toBe(false);
     expect(classSection?.classList.contains("focused")).toBe(true);
     expect(classCards[2]?.classList.contains("selected")).toBe(true);
@@ -588,6 +608,7 @@ describe("ToxicCommandoHud Playable Outpost Hub, Barracks Terminal & Class Locke
       focusIndex: 0,
       inputMode: "xbox",
     });
+    expect(deployTab?.classList.contains("active")).toBe(true);
     expect(classSection?.classList.contains("focused")).toBe(false);
     expect(deployBtn?.classList.contains("selected")).toBe(true);
     expect(deployBtn?.classList.contains("tc-focus-ring")).toBe(true);
@@ -799,15 +820,22 @@ describe("ToxicCommandoHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause 
 
     const onFootVitals = root.findAll((el) => el.dataset["hudField"] === "onfoot-vitals")[0];
     const vehicleHud = root.findAll((el) => el.dataset["hudField"] === "vehicle-hud")[0];
+    const vehicleControls = root.findAll((el) => el.dataset["hudField"] === "vehicle-controls")[0];
     const onFootWeapons = root.findAll((el) => el.dataset["hudField"] === "onfoot-weapons")[0];
     const turretPanel = root.findAll((el) => el.dataset["hudField"] === "turret-panel")[0];
     const speedEl = root.findAll((el) => el.dataset["hudField"] === "vehicle-speed")[0];
     const mudBadge = root.findAll((el) => el.dataset["hudField"] === "mud-badge")[0];
     const winchPill = root.findAll((el) => el.dataset["hudField"] === "winch-pill")[0];
     const empPill = root.findAll((el) => el.dataset["hudField"] === "emp-pill")[0];
+    const armorGauge = root.findAll((el) => el.dataset["vehicleGauge"] === "armor")[0];
+    const fuelGauge = root.findAll((el) => el.dataset["vehicleGauge"] === "fuel")[0];
+    const turretGauge = root.findAll((el) => el.dataset["vehicleGauge"] === "turret")[0];
+    const armorRing = root.findAll((el) => el.getAttribute("data-gauge-ring") === "armor")[0];
+    const fuelRing = root.findAll((el) => el.getAttribute("data-gauge-ring") === "fuel")[0];
 
     expect(onFootVitals?.classList.contains("hidden")).toBe(true);
     expect(vehicleHud?.classList.contains("visible")).toBe(true);
+    expect(vehicleControls?.classList.contains("visible")).toBe(true);
     expect(onFootWeapons?.classList.contains("hidden")).toBe(true);
     expect(turretPanel?.classList.contains("visible")).toBe(true);
     expect(speedEl?.textContent).toBe("54 KPH");
@@ -816,35 +844,51 @@ describe("ToxicCommandoHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause 
     expect(winchPill?.textContent).toContain("WINCHING");
     expect(winchPill?.findAll((el) => el.dataset["xboxGlyph"] === "LT")).toHaveLength(1);
     expect(empPill?.textContent).toContain("EMP 5s");
+    expect(empPill?.findAll((el) => el.classList.contains("tc-emp-diamond-shape"))).toHaveLength(1);
+    expect(turretGauge?.textContent).toContain("∞");
+    expect(armorGauge?.textContent).toContain("66%");
+    expect(fuelGauge?.textContent).toContain("68%");
+    expect(Number(armorRing?.getAttribute("stroke-dashoffset"))).toBeGreaterThan(0);
+    expect(Number(fuelRing?.getAttribute("stroke-dashoffset"))).toBeGreaterThan(0);
+    expect(armorRing?.classList.contains("low")).toBe(false);
+    expect(fuelRing?.classList.contains("low")).toBe(false);
 
-    // Speed ticks preserve winch/emp icon nodes
-    const winchIconNode = winchPill?.children[0]?.children[0];
-    const empIconNode = empPill?.children[0]?.children[0];
+    // Speed ticks preserve winch/emp icon nodes (zero DOM recreation)
+    const winchIconNode = winchPill?.findAll((el) => el.dataset["xboxGlyph"] === "LT")[0];
+    const empIconNode = empPill?.findAll((el) => el.dataset["xboxGlyph"] === "RB")[0];
     for (const kph of [24, 39, 52, 64]) {
       hud.update({ ...drivingSnap, vehicleSpeedKph: kph });
     }
     expect(speedEl?.textContent).toBe("64 KPH");
-    expect(winchPill?.children[0]?.children[0]).toBe(winchIconNode);
-    expect(empPill?.children[0]?.children[0]).toBe(empIconNode);
+    expect(winchPill?.findAll((el) => el.dataset["xboxGlyph"] === "LT")[0]).toBe(winchIconNode);
+    expect(empPill?.findAll((el) => el.dataset["xboxGlyph"] === "RB")[0]).toBe(empIconNode);
 
-    // Compass turns never rewrite static objective title/detail/stage
+    // Low armor and fuel trigger circular gauge critical tier
+    hud.update({ ...drivingSnap, vehicleArmor: 20, vehicleFuel: 12 });
+    expect(armorRing?.classList.contains("low")).toBe(true);
+    expect(fuelRing?.classList.contains("low")).toBe(true);
+
+    // Hairline compass turns slide pin + rotate arrow + show edge chevrons without rewriting objective text
     const objCard = root.findAll((el) => el.dataset["hudField"] === "objective")[0];
     const stageTagEl = objCard?.findAll((el) => el.classList.contains("tc-stage-tag"))[0];
     const objTitleEl = objCard?.findAll((el) => el.classList.contains("tc-obj-title"))[0];
     const objDetailEl = objCard?.findAll((el) => el.classList.contains("tc-obj-detail"))[0];
-    const compassEl = root.findAll((el) => el.dataset["hudField"] === "compass")[0];
+    const compassPinEl = root.findAll((el) => el.dataset["hudField"] === "compass-pin")[0];
+    const compassArrowEl = root.findAll((el) => el.classList.contains("tc-compass-arrow"))[0];
+    const compassDistEl = root.findAll((el) => el.classList.contains("tc-compass-dist"))[0];
     if (stageTagEl) stageTagEl.textContent = "SENTINEL_STAGE";
     if (objTitleEl) objTitleEl.textContent = "SENTINEL_TITLE";
     if (objDetailEl) objDetailEl.textContent = "SENTINEL_DETAIL";
 
     hud.update({ ...drivingSnap, objectiveBearingDeg: -170, objectiveDistanceM: 31 });
-    expect(compassEl?.children[0]?.style["transform"]).toBe("rotate(-170deg)");
-    expect(compassEl?.children[1]?.textContent).toBe("31m BEHIND");
+    expect(compassPinEl?.style["transform"]).toBe("translateX(-152px)");
+    expect(compassArrowEl?.style["transform"]).toBe("rotate(-170deg)");
+    expect(compassDistEl?.textContent).toBe("31m BEHIND");
     expect(stageTagEl?.textContent).toBe("SENTINEL_STAGE");
     expect(objTitleEl?.textContent).toBe("SENTINEL_TITLE");
     expect(objDetailEl?.textContent).toBe("SENTINEL_DETAIL");
 
-    // Exit mud, release winch, EMP ready, KBM mode
+    // Exit mud, release winch, EMP ready, KBM mode (vehicle control strip switches to PC keycaps)
     hud.update({
       ...drivingSnap,
       inputMode: "keyboard-mouse",
@@ -859,6 +903,10 @@ describe("ToxicCommandoHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause 
     expect(winchPill?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(1);
     expect(empPill?.classList.contains("ready")).toBe(true);
     expect(empPill?.textContent).toContain("EMP READY");
+    expect(
+      vehicleControls?.findAll((el) => el.dataset["keycap"] === "true").length,
+    ).toBeGreaterThanOrEqual(5);
+    expect(vehicleControls?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)).toHaveLength(0);
 
     hud.dispose();
   });
@@ -949,6 +997,9 @@ describe("ToxicCommandoHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause 
     expect(tipsCard?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)).toHaveLength(0);
     expect(tipsCard?.textContent).toContain("FORTIFICATIONS");
     expect(tipsCard?.textContent).toContain("BARRACKS");
+    const pauseHints = root.findAll((el) => el.dataset["pauseField"] === "hints")[0];
+    expect(pauseHints?.findAll((el) => el.dataset["keycap"] === "true").length).toBeGreaterThan(0);
+    expect(pauseHints?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)).toHaveLength(0);
 
     // Switch to Xbox mode: zero keycaps, many Xbox glyphs
     hud.update({ ...pausedKbm, inputMode: "xbox", focusIndex: 2 });
@@ -962,6 +1013,8 @@ describe("ToxicCommandoHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause 
       3,
     );
     expect(tipsCard?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(0);
+    expect(pauseHints?.findAll((el) => el.dataset["xboxGlyph"] !== undefined)).toHaveLength(3);
+    expect(pauseHints?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(0);
 
     const resumeBtn = root.findAll((el) => el.dataset["pauseAction"] === "resume")[0];
     const restartBtn = root.findAll((el) => el.dataset["pauseAction"] === "restart")[0];
@@ -1374,7 +1427,7 @@ describe("ToxicCommandoHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause 
     const skillNameEl = root.findAll((el) => el.classList.contains("tc-skill-name"))[0];
     const skillStatusEl = root.findAll((el) => el.classList.contains("tc-skill-status"))[0];
     const grenadeEl = root.findAll((el) => el.dataset["hudField"] === "grenades")[0];
-    const grenadeCountEl = grenadeEl?.children[1];
+    const grenadeCountEl = grenadeEl?.children[2];
 
     if (classTagEl) classTagEl.textContent = "SENTINEL_CLASS";
     if (hpReadoutEl) hpReadoutEl.textContent = "SENTINEL_HP";

@@ -5,7 +5,8 @@ import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { DynamicTexture } from "@babylonjs/core/Materials/Textures/dynamicTexture";
 import { Texture } from "@babylonjs/core/Materials/Textures/texture";
 import { Color3 } from "@babylonjs/core/Maths/math.color";
-import { Vector3, Vector4 } from "@babylonjs/core/Maths/math.vector";
+import { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
+import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
 import { CreateCylinder } from "@babylonjs/core/Meshes/Builders/cylinderBuilder";
 import { CreatePlane } from "@babylonjs/core/Meshes/Builders/planeBuilder";
@@ -92,8 +93,23 @@ const WEAPON_POSE_CONFIGS: Readonly<Record<WeaponId, WeaponPoseConfig>> = {
 const VIEWMODEL_RENDERING_GROUP = 1;
 const WORLD_RENDERING_GROUP = 0;
 const MELEE_TOTAL_DURATION_SEC = 0.32;
+const WEAPON_SWAP_CUTOVER = 0.44;
+const GRENADE_THROW_DURATION_SEC = 0.5;
+const OFFHAND_GRENADE_RELEASE_T = 0.06;
 const FLASH_TEX_SIZE = 128;
 const GOLDEN_ANGLE_RAD = 2.399963229728653;
+
+const FLAME_PUFF_POOL_SIZE = 44;
+const FLAME_SPARK_POOL_SIZE = 26;
+const FLAME_SMOKE_POOL_SIZE = 14;
+const FLAME_PUFF_EMIT_INTERVAL_SEC = 1 / 55;
+const FLAME_SPARK_EMIT_INTERVAL_SEC = 1 / 30;
+const FLAME_SMOKE_EMIT_INTERVAL_SEC = 1 / 16;
+const FLAME_AIR_DRAG = 3.1;
+const FLAME_SPARK_DRAG = 1.45;
+const FLAME_SMOKE_DRAG = 3.2;
+const FLAME_BUOYANCY = 2.8;
+const FLAME_GROUND_CLEARANCE = 0.22;
 
 const AR_SHELL_POOL_SIZE = 24;
 const SG_SHELL_POOL_SIZE = 12;
@@ -108,8 +124,57 @@ const LOCAL_RIGHT = new Vector3(1, 0, 0);
 const LOCAL_UP = new Vector3(0, 1, 0);
 const LOCAL_FORWARD = new Vector3(0, 0, 1);
 
-const EMPTY_CAP_UV = new Vector4(0, 0, 0, 0);
-const FULL_SIDE_UV = new Vector4(0, 0, 1, 1);
+interface FlamePuffSlot {
+  readonly mesh: Mesh;
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  ageSec: number;
+  maxAgeSec: number;
+  roll: number;
+  spin: number;
+  sizeScale: number;
+  turbPhase: number;
+  turbAxisX: number;
+  turbAxisZ: number;
+  matTier: number;
+}
+
+interface FlameSparkSlot {
+  readonly mesh: Mesh;
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  ageSec: number;
+  maxAgeSec: number;
+  roll: number;
+  width: number;
+  height: number;
+}
+
+interface FlameSmokeSlot {
+  readonly mesh: Mesh;
+  active: boolean;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  ageSec: number;
+  maxAgeSec: number;
+  roll: number;
+  spin: number;
+  sizeScale: number;
+}
 
 interface SpringAxis {
   value: number;
@@ -510,22 +575,34 @@ function createMuzzlePlumeTexture(scene: Scene): DynamicTexture {
   return tex;
 }
 
-function createFlameJetTexture(scene: Scene): DynamicTexture {
+function createFlamePuffTexture(scene: Scene): DynamicTexture {
   const size = FLASH_TEX_SIZE;
-  const tex = new DynamicTexture("vm-tex-flame-jet", { width: size, height: size }, scene, false);
+  const half = size * 0.5;
+  const invHalf = 1 / half;
+  const tex = new DynamicTexture("vm-tex-flame-puff", { width: size, height: size }, scene, false);
   const ctx = tex.getContext();
   const img = ctx.getImageData(0, 0, size, size);
   const data = img.data;
 
-  for (let y = 0; y < size; y += 1) {
-    // Canvas y = size-1 maps to cylinder v = 0 (nozzle origin); y = 0 maps to v = 1 (far tip)
-    const vFromNozzle = 1 - y / (size - 1);
-    const nozzleFade = smoothstep(0.02, 0.14, vFromNozzle);
-    const edgeGuard = y <= 2 || y >= size - 2 ? 0 : 1;
+  // 5 asymmetric organic fireball lobes so puffs never read as smooth circles
+  const lobes: ReadonlyArray<{
+    readonly cx: number;
+    readonly cy: number;
+    readonly rad: number;
+    readonly weight: number;
+  }> = [
+    { cx: 0.0, cy: 0.02, rad: 0.54, weight: 0.92 },
+    { cx: -0.22, cy: -0.14, rad: 0.42, weight: 0.72 },
+    { cx: 0.24, cy: -0.1, rad: 0.4, weight: 0.68 },
+    { cx: -0.1, cy: 0.24, rad: 0.38, weight: 0.64 },
+    { cx: 0.16, cy: 0.2, rad: 0.36, weight: 0.58 },
+  ];
 
+  for (let y = 0; y < size; y += 1) {
+    const ny = (y + 0.5 - half) * invHalf;
     for (let x = 0; x < size; x += 1) {
       const idx = (y * size + x) * 4;
-      if (edgeGuard === 0 || nozzleFade <= 0) {
+      if (x <= 2 || x >= size - 3 || y <= 2 || y >= size - 3) {
         data[idx] = 0;
         data[idx + 1] = 0;
         data[idx + 2] = 0;
@@ -533,22 +610,56 @@ function createFlameJetTexture(scene: Scene): DynamicTexture {
         continue;
       }
 
-      // Seamless periodic cylindrical turbulence along u in [0, 1]
-      const u = x / size;
-      const tau = u * Math.PI * 2;
-      const waveA = 0.5 + 0.5 * Math.sin(tau * 3 + vFromNozzle * 5.2);
-      const waveB = 0.5 + 0.5 * Math.cos(tau * 5 - vFromNozzle * 8.4 + 1.1);
-      const waveC = 0.5 + 0.5 * Math.sin(tau * 8 + vFromNozzle * 12.6 + 2.3);
-      const turb = waveA * 0.5 + waveB * 0.32 + waveC * 0.18;
+      const nx = (x + 0.5 - half) * invHalf;
+      const dist = Math.hypot(nx, ny);
+      if (dist >= 0.92) {
+        data[idx] = 0;
+        data[idx + 1] = 0;
+        data[idx + 2] = 0;
+        data[idx + 3] = 0;
+        continue;
+      }
 
-      const tipFade = 1 - smoothstep(0.42 + turb * 0.44, 0.94, vFromNozzle);
-      const intensity = nozzleFade * tipFade * (0.45 + 0.55 * turb);
+      // Multi-octave domain warp for ragged billowing flame tongues
+      const warpX =
+        Math.sin(ny * 5.2 + nx * 2.4 + 0.7) * 0.11 + Math.cos(ny * 9.8 - nx * 6.3) * 0.055;
+      const warpY =
+        Math.cos(nx * 5.6 - ny * 2.7 + 1.3) * 0.11 + Math.sin(nx * 10.4 + ny * 5.9) * 0.055;
+      const wx = nx + warpX;
+      const wy = ny + warpY;
 
-      const heat = clamp01(1 - vFromNozzle * 0.85 + turb * 0.25);
-      const r = Math.round(clamp01(intensity * 1.35) * 255);
-      const g = Math.round(clamp01(intensity * (0.35 + heat * 0.85)) * 255);
-      const b = Math.round(clamp01(intensity * Math.max(0, heat - 0.55) * 1.4) * 255);
-      const a = Math.round(clamp01(intensity * 1.15) * 255);
+      let field = 0;
+      for (let i = 0; i < lobes.length; i += 1) {
+        const lobe = lobes[i];
+        if (!lobe) continue;
+        const dx = wx - lobe.cx;
+        const dy = wy - lobe.cy;
+        const d = Math.hypot(dx, dy) / lobe.rad;
+        if (d < 1) {
+          const falloff = 1 - d * d;
+          field = Math.max(field, falloff * falloff * lobe.weight);
+        }
+      }
+
+      const detail =
+        0.5 + 0.3 * Math.sin(wx * 8.4 + wy * 6.2) + 0.2 * Math.cos(wx * 14.5 - wy * 12.1 + 0.9);
+      const borderFade = 1 - smoothstep(0.62, 0.9, dist);
+      const density = clamp01(field * (0.65 + 0.55 * detail) * borderFade);
+
+      if (density <= 0.01) {
+        data[idx] = 0;
+        data[idx + 1] = 0;
+        data[idx + 2] = 0;
+        data[idx + 3] = 0;
+        continue;
+      }
+
+      // White-hot core -> bright orange-gold mid -> deep fiery red edge
+      const heat = clamp01(density * 1.18);
+      const r = Math.round(clamp01(0.75 + heat * 0.45) * 255);
+      const g = Math.round(clamp01(Math.pow(heat, 1.35) * 1.05) * 255);
+      const b = Math.round(clamp01(Math.max(0, heat - 0.52) * 1.9) * 255);
+      const a = Math.round(clamp01(Math.pow(density, 0.85) * 1.1) * 255);
 
       data[idx] = r;
       data[idx + 1] = g;
@@ -560,7 +671,121 @@ function createFlameJetTexture(scene: Scene): DynamicTexture {
   ctx.putImageData(img, 0, 0);
   tex.update(true);
   tex.hasAlpha = true;
-  tex.wrapU = Texture.WRAP_ADDRESSMODE;
+  tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+  tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+  return tex;
+}
+
+function createSmokeWispTexture(scene: Scene): DynamicTexture {
+  const size = FLASH_TEX_SIZE;
+  const half = size * 0.5;
+  const invHalf = 1 / half;
+  const tex = new DynamicTexture("vm-tex-smoke-wisp", { width: size, height: size }, scene, false);
+  const ctx = tex.getContext();
+  const img = ctx.getImageData(0, 0, size, size);
+  const data = img.data;
+
+  const lobes: ReadonlyArray<{
+    readonly cx: number;
+    readonly cy: number;
+    readonly rad: number;
+    readonly weight: number;
+  }> = [
+    { cx: -0.08, cy: 0.04, rad: 0.56, weight: 0.85 },
+    { cx: 0.2, cy: -0.12, rad: 0.46, weight: 0.72 },
+    { cx: -0.22, cy: -0.18, rad: 0.42, weight: 0.64 },
+    { cx: 0.1, cy: 0.22, rad: 0.44, weight: 0.68 },
+  ];
+
+  for (let y = 0; y < size; y += 1) {
+    const ny = (y + 0.5 - half) * invHalf;
+    for (let x = 0; x < size; x += 1) {
+      const idx = (y * size + x) * 4;
+      if (x <= 2 || x >= size - 3 || y <= 2 || y >= size - 3) {
+        data[idx] = 0;
+        data[idx + 1] = 0;
+        data[idx + 2] = 0;
+        data[idx + 3] = 0;
+        continue;
+      }
+
+      const nx = (x + 0.5 - half) * invHalf;
+      const dist = Math.hypot(nx, ny);
+      if (dist >= 0.92) {
+        data[idx] = 0;
+        data[idx + 1] = 0;
+        data[idx + 2] = 0;
+        data[idx + 3] = 0;
+        continue;
+      }
+
+      const wx = nx + Math.sin(ny * 4.4 + 0.5) * 0.12;
+      const wy = ny + Math.cos(nx * 4.8 - 0.8) * 0.12;
+      let field = 0;
+      for (let i = 0; i < lobes.length; i += 1) {
+        const lobe = lobes[i];
+        if (!lobe) continue;
+        const d = Math.hypot(wx - lobe.cx, wy - lobe.cy) / lobe.rad;
+        if (d < 1) {
+          const f = 1 - d * d;
+          field = Math.max(field, f * f * lobe.weight);
+        }
+      }
+
+      const curl = 0.62 + 0.38 * Math.sin(wx * 6.5 - wy * 5.3 + 1.2);
+      const borderFade = 1 - smoothstep(0.55, 0.9, dist);
+      const alpha = clamp01(field * curl * borderFade);
+
+      const shade = Math.round(32 + alpha * 18);
+      data[idx] = shade + 4;
+      data[idx + 1] = shade + 1;
+      data[idx + 2] = shade;
+      data[idx + 3] = Math.round(alpha * 255);
+    }
+  }
+
+  ctx.putImageData(img, 0, 0);
+  tex.update(true);
+  tex.hasAlpha = true;
+  tex.wrapU = Texture.CLAMP_ADDRESSMODE;
+  tex.wrapV = Texture.CLAMP_ADDRESSMODE;
+  return tex;
+}
+
+function createEmberSparkTexture(scene: Scene): DynamicTexture {
+  const size = FLASH_TEX_SIZE;
+  const half = size * 0.5;
+  const tex = new DynamicTexture("vm-tex-ember-spark", { width: size, height: size }, scene, false);
+  const ctx = tex.getContext();
+  ctx.clearRect(0, 0, size, size);
+
+  // Elongated fiery ember streak with incandescent white-gold head & warm orange tail
+  const grad = ctx.createLinearGradient(half, 10, half, size - 10);
+  grad.addColorStop(0.0, "rgba(0, 0, 0, 0)");
+  grad.addColorStop(0.18, "rgba(255, 250, 214, 1.0)");
+  grad.addColorStop(0.45, "rgba(255, 174, 48, 0.88)");
+  grad.addColorStop(0.8, "rgba(224, 72, 12, 0.32)");
+  grad.addColorStop(1.0, "rgba(0, 0, 0, 0)");
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.moveTo(half, 10);
+  ctx.quadraticCurveTo(half + 16, size * 0.32, half, size - 10);
+  ctx.quadraticCurveTo(half - 16, size * 0.32, half, 10);
+  ctx.closePath();
+  ctx.fill();
+
+  const core = ctx.createRadialGradient(half, size * 0.28, 1, half, size * 0.28, 16);
+  core.addColorStop(0.0, "rgba(255, 255, 248, 1.0)");
+  core.addColorStop(0.48, "rgba(255, 224, 128, 0.72)");
+  core.addColorStop(1.0, "rgba(0, 0, 0, 0)");
+  ctx.fillStyle = core;
+  ctx.beginPath();
+  ctx.arc(half, size * 0.28, 16, 0, Math.PI * 2);
+  ctx.fill();
+
+  tex.update(true);
+  tex.hasAlpha = true;
+  tex.wrapU = Texture.CLAMP_ADDRESSMODE;
   tex.wrapV = Texture.CLAMP_ADDRESSMODE;
   return tex;
 }
@@ -573,6 +798,8 @@ export class ToxicViewmodelRenderer {
   private readonly viewmodelRoot: TransformNode;
   private readonly gunRigPivot: TransformNode;
   private readonly batRigPivot: TransformNode;
+  private readonly offhandThrowRoot: TransformNode;
+  private readonly offhandGrenadeRoot: TransformNode;
   private readonly handsRoot: TransformNode;
   private readonly muzzleFlashNode: TransformNode;
   private readonly muzzleStarPlane: Mesh;
@@ -580,8 +807,26 @@ export class ToxicViewmodelRenderer {
   private readonly muzzlePlumeV: Mesh;
   private readonly muzzleCoreGlow: Mesh;
   private readonly gunFlashMeshes: readonly Mesh[];
-  private readonly flameConeMesh: Mesh;
-  private readonly flameInnerConeMesh: Mesh;
+  private readonly flameNozzleFlare: Mesh;
+  private readonly flameNozzleJet: Mesh;
+  private readonly flameNozzleMeshes: readonly Mesh[];
+
+  // World-space billowing flamethrower stream pools (outside camera hierarchy, renderingGroupId = 0)
+  private readonly flameStreamRoot: TransformNode;
+  private readonly flamePuffMats: readonly StandardMaterial[];
+  private readonly flameSparkMat: StandardMaterial;
+  private readonly flameSmokeMat: StandardMaterial;
+  private readonly flamePuffPool: FlamePuffSlot[] = [];
+  private readonly flameSparkPool: FlameSparkSlot[] = [];
+  private readonly flameSmokePool: FlameSmokeSlot[] = [];
+  private flamePuffCursor = 0;
+  private flameSparkCursor = 0;
+  private flameSmokeCursor = 0;
+  private activeFlameParticleCount = 0;
+  private flamePuffEmitAccum = 0;
+  private flameSparkEmitAccum = 0;
+  private flameSmokeEmitAccum = 0;
+  private wasFlamingThisStream = false;
 
   // World-space ballistic shell casing & dropped magazine pools (outside camera hierarchy)
   private readonly ballisticsRoot: TransformNode;
@@ -613,6 +858,10 @@ export class ToxicViewmodelRenderer {
   private readonly handsFallbackMaterials: StandardMaterial[] = [];
   private handsInstance: ModelInstance | null = null;
   private handsUsingModel = false;
+  private readonly offhandGrenadeFallbacks: Mesh[] = [];
+  private readonly offhandGrenadeFallbackMaterials: StandardMaterial[] = [];
+  private offhandGrenadeInstance: ModelInstance | null = null;
+  private offhandGrenadeUsingModel = false;
 
   // Cached animated weapon & tactical-hand sub-parts captured on rebuildFromModels()
   private arMagazine: AnimatedSubPart | null = null;
@@ -633,10 +882,9 @@ export class ToxicViewmodelRenderer {
   private readonly muzzleFlashMat: StandardMaterial;
   private readonly muzzlePlumeMat: StandardMaterial;
   private readonly muzzleHotMat: StandardMaterial;
-  private readonly flameConeMat: StandardMaterial;
-  private readonly flameInnerMat: StandardMaterial;
+  private readonly flameNozzleMat: StandardMaterial;
 
-  // Reusable zero-alloc scratch pose for reload & post-shot pump choreography
+  // Reusable zero-alloc scratch pose for reload, weapon swap, grenade throw & post-shot pump choreography
   private readonly rigOffsetScratch: RigPoseOffset = {
     posX: 0,
     posY: 0,
@@ -655,6 +903,8 @@ export class ToxicViewmodelRenderer {
   private visibleCached: boolean | null = null;
   private activeGunCached: WeaponId | null = null;
   private meleeActiveCached: boolean | null = null;
+  private offhandThrowEnabledCached = false;
+  private offhandGrenadeEnabledCached = false;
   private muzzleFlashEnabledCached = false;
   private flameModeCached = false;
   private shaderWarmupActive = false;
@@ -672,6 +922,7 @@ export class ToxicViewmodelRenderer {
     this.viewmodelRoot.parent = camera;
 
     this.ballisticsRoot = new TransformNode("toxic-vm-ballistics-root", scene);
+    this.flameStreamRoot = new TransformNode("toxic-vm-flame-stream-root", scene);
 
     this.gunRigPivot = new TransformNode("toxic-vm-gun-pivot", scene);
     this.gunRigPivot.parent = this.viewmodelRoot;
@@ -679,6 +930,14 @@ export class ToxicViewmodelRenderer {
     this.batRigPivot = new TransformNode("toxic-vm-bat-pivot", scene);
     this.batRigPivot.parent = this.viewmodelRoot;
     this.batRigPivot.setEnabled(false);
+
+    this.offhandThrowRoot = new TransformNode("toxic-vm-offhand-throw-root", scene);
+    this.offhandThrowRoot.parent = this.viewmodelRoot;
+    this.offhandThrowRoot.setEnabled(false);
+
+    this.offhandGrenadeRoot = new TransformNode("toxic-vm-offhand-grenade-root", scene);
+    this.offhandGrenadeRoot.parent = this.offhandThrowRoot;
+    this.offhandGrenadeRoot.setEnabled(false);
 
     // Shared procedural fallback materials (high-contrast 10-foot silhouettes)
     const matDark = this.makeMat("vm-fb-dark", "#212529", 0.35, 4, this.fallbackMaterials);
@@ -721,6 +980,191 @@ export class ToxicViewmodelRenderer {
     batGlove.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
     this.ownedMeshes.push(batGlove);
 
+    // Slim contoured offhand tactical fingerless glove + olive-camo sleeve rig (~55% bulk)
+    const matOffhandSleeve = this.makeMat(
+      "vm-offhand-sleeve-mat",
+      "#2B3426",
+      0.1,
+      4,
+      this.ownedMaterials,
+    );
+    const matOffhandCuff = this.makeMat(
+      "vm-offhand-cuff-mat",
+      "#22291F",
+      0.14,
+      4,
+      this.ownedMaterials,
+    );
+    const matOffhandSkin = this.makeMat(
+      "vm-offhand-skin-mat",
+      "#B48464",
+      0.08,
+      4,
+      this.ownedMaterials,
+    );
+    const matOffhandGlove = this.makeMat(
+      "vm-offhand-glove-mat",
+      "#1E2228",
+      0.12,
+      4,
+      this.ownedMaterials,
+    );
+    const matOffhandKnuckle = this.makeMat(
+      "vm-offhand-knuckle-mat",
+      "#2B3038",
+      0.22,
+      4,
+      this.ownedMaterials,
+    );
+    const matGrenadeOlive = this.makeMat(
+      "vm-offhand-grenade-olive",
+      "#3F4D34",
+      0.22,
+      4,
+      this.offhandGrenadeFallbackMaterials,
+    );
+    const matGrenadeSpoon = this.makeMat(
+      "vm-offhand-grenade-spoon",
+      "#C83226",
+      0.34,
+      4,
+      this.offhandGrenadeFallbackMaterials,
+    );
+    const matGrenadeSteel = this.makeMat(
+      "vm-offhand-grenade-steel",
+      "#707B86",
+      0.55,
+      4,
+      this.offhandGrenadeFallbackMaterials,
+    );
+
+    const offhandForearm = CreateCylinder(
+      "vm-offhand-forearm",
+      { height: 0.24, diameterBottom: 0.064, diameterTop: 0.05, tessellation: 10 },
+      scene,
+    );
+    offhandForearm.parent = this.offhandThrowRoot;
+    offhandForearm.position.set(-0.028, -0.034, -0.155);
+    offhandForearm.rotation.set(Math.PI * 0.5 + 0.18, 0.18, -0.08);
+    offhandForearm.material = matOffhandSleeve;
+    offhandForearm.isPickable = false;
+    offhandForearm.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    this.ownedMeshes.push(offhandForearm);
+
+    const offhandCuff = CreateCylinder(
+      "vm-offhand-cuff",
+      { height: 0.026, diameterBottom: 0.056, diameterTop: 0.052, tessellation: 10 },
+      scene,
+    );
+    offhandCuff.parent = this.offhandThrowRoot;
+    offhandCuff.position.set(-0.011, -0.014, -0.052);
+    offhandCuff.rotation.set(Math.PI * 0.5 + 0.14, 0.14, -0.06);
+    offhandCuff.material = matOffhandCuff;
+    offhandCuff.isPickable = false;
+    offhandCuff.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    this.ownedMeshes.push(offhandCuff);
+
+    const offhandWrist = CreateCylinder(
+      "vm-offhand-wrist",
+      { height: 0.04, diameterBottom: 0.044, diameterTop: 0.042, tessellation: 10 },
+      scene,
+    );
+    offhandWrist.parent = this.offhandThrowRoot;
+    offhandWrist.position.set(-0.004, -0.006, -0.026);
+    offhandWrist.rotation.set(Math.PI * 0.5 + 0.1, 0.08, -0.04);
+    offhandWrist.material = matOffhandSkin;
+    offhandWrist.isPickable = false;
+    offhandWrist.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    this.ownedMeshes.push(offhandWrist);
+
+    const offhandGlove = CreateBox(
+      "vm-offhand-glove",
+      { width: 0.048, height: 0.036, depth: 0.062 },
+      scene,
+    );
+    offhandGlove.parent = this.offhandThrowRoot;
+    offhandGlove.position.set(0, 0, 0.012);
+    offhandGlove.material = matOffhandGlove;
+    offhandGlove.isPickable = false;
+    offhandGlove.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    this.ownedMeshes.push(offhandGlove);
+
+    const offhandKnuckles = CreateBox(
+      "vm-offhand-knuckles",
+      { width: 0.046, height: 0.012, depth: 0.022 },
+      scene,
+    );
+    offhandKnuckles.parent = this.offhandThrowRoot;
+    offhandKnuckles.position.set(0, 0.018, 0.026);
+    offhandKnuckles.material = matOffhandKnuckle;
+    offhandKnuckles.isPickable = false;
+    offhandKnuckles.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    this.ownedMeshes.push(offhandKnuckles);
+
+    const offhandFingers = CreateBox(
+      "vm-offhand-fingers",
+      { width: 0.042, height: 0.02, depth: 0.032 },
+      scene,
+    );
+    offhandFingers.parent = this.offhandThrowRoot;
+    offhandFingers.position.set(0, -0.004, 0.052);
+    offhandFingers.rotation.set(0.28, 0, 0);
+    offhandFingers.material = matOffhandSkin;
+    offhandFingers.isPickable = false;
+    offhandFingers.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    this.ownedMeshes.push(offhandFingers);
+
+    const offhandThumb = CreateBox(
+      "vm-offhand-thumb",
+      { width: 0.014, height: 0.016, depth: 0.034 },
+      scene,
+    );
+    offhandThumb.parent = this.offhandThrowRoot;
+    offhandThumb.position.set(0.026, -0.002, 0.028);
+    offhandThumb.rotation.set(0.12, 0.36, -0.2);
+    offhandThumb.material = matOffhandSkin;
+    offhandThumb.isPickable = false;
+    offhandThumb.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    this.ownedMeshes.push(offhandThumb);
+
+    // Compact rounded grenade fallback (swapped to sculpted frag-grenade.glb when loaded)
+    this.offhandGrenadeRoot.position.set(0.006, 0.016, 0.044);
+    const grenadeHull = CreateCylinder(
+      "vm-offhand-grenade-body",
+      { height: 0.056, diameterTop: 0.034, diameterBottom: 0.038, tessellation: 10 },
+      scene,
+    );
+    grenadeHull.parent = this.offhandGrenadeRoot;
+    grenadeHull.material = matGrenadeOlive;
+    grenadeHull.isPickable = false;
+    grenadeHull.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    this.offhandGrenadeFallbacks.push(grenadeHull);
+
+    const grenadeSpoon = CreateBox(
+      "vm-offhand-grenade-spoon",
+      { width: 0.008, height: 0.042, depth: 0.008 },
+      scene,
+    );
+    grenadeSpoon.parent = this.offhandGrenadeRoot;
+    grenadeSpoon.position.set(0.019, 0.006, 0.004);
+    grenadeSpoon.rotation.z = -0.16;
+    grenadeSpoon.material = matGrenadeSpoon;
+    grenadeSpoon.isPickable = false;
+    grenadeSpoon.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    this.offhandGrenadeFallbacks.push(grenadeSpoon);
+
+    const grenadeFuse = CreateCylinder(
+      "vm-offhand-grenade-cap",
+      { height: 0.016, diameterTop: 0.018, diameterBottom: 0.02, tessellation: 8 },
+      scene,
+    );
+    grenadeFuse.parent = this.offhandGrenadeRoot;
+    grenadeFuse.position.set(0, 0.034, 0);
+    grenadeFuse.material = matGrenadeSteel;
+    grenadeFuse.isPickable = false;
+    grenadeFuse.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    this.offhandGrenadeFallbacks.push(grenadeFuse);
+
     // Build all 4 weapon slots with open-sight procedural fallbacks ready immediately
     const arSlot = this.createWeaponSlot("assault-rifle", this.gunRigPivot, [
       this.makeFallbackBox("vm-ar-body", 0.055, 0.09, 0.44, 0, 0.05, 0.16, matDark),
@@ -759,16 +1203,20 @@ export class ToxicViewmodelRenderer {
       "wonderboy-bat": batSlot,
     };
 
-    // Lightweight 128x128 procedural Canvas 2D additive flash & flame jet textures (headless-safe)
+    // Lightweight 128x128 procedural Canvas 2D additive flash & billowing world-space fire textures (headless-safe)
     const hasFlashTextures = canCreateFlashTexture(scene);
     const muzzleStarTex = hasFlashTextures ? createMuzzleStarTexture(scene) : null;
     const muzzlePlumeTex = hasFlashTextures ? createMuzzlePlumeTexture(scene) : null;
-    const flameJetTex = hasFlashTextures ? createFlameJetTexture(scene) : null;
+    const flamePuffTex = hasFlashTextures ? createFlamePuffTexture(scene) : null;
+    const smokeWispTex = hasFlashTextures ? createSmokeWispTexture(scene) : null;
+    const emberSparkTex = hasFlashTextures ? createEmberSparkTexture(scene) : null;
     if (muzzleStarTex) this.ownedTextures.push(muzzleStarTex);
     if (muzzlePlumeTex) this.ownedTextures.push(muzzlePlumeTex);
-    if (flameJetTex) this.ownedTextures.push(flameJetTex);
+    if (flamePuffTex) this.ownedTextures.push(flamePuffTex);
+    if (smokeWispTex) this.ownedTextures.push(smokeWispTex);
+    if (emberSparkTex) this.ownedTextures.push(emberSparkTex);
 
-    // Translucent, additive, depth-tested (no depth write) muzzle flash & flamethrower materials
+    // Translucent, additive, depth-tested (no depth write) muzzle flash & nozzle ignition materials
     this.muzzleFlashMat = this.makeAdditiveFlashMat(
       "vm-muzzle-mat",
       muzzleStarTex ? "#FFD070" : "#FFAE2B",
@@ -787,17 +1235,31 @@ export class ToxicViewmodelRenderer {
       0.66,
       muzzleStarTex,
     );
-    this.flameConeMat = this.makeAdditiveFlashMat(
-      "vm-flame-mat",
-      flameJetTex ? "#FF9E44" : "#FF6A14",
-      0.58,
-      flameJetTex,
+    this.flameNozzleMat = this.makeAdditiveFlashMat(
+      "vm-flame-nozzle-mat",
+      flamePuffTex ? "#FFF4B0" : "#FFD464",
+      0.86,
+      flamePuffTex ?? muzzleStarTex,
     );
-    this.flameInnerMat = this.makeAdditiveFlashMat(
-      "vm-flame-inner-mat",
-      flameJetTex ? "#FFF2B8" : "#FFE44D",
-      0.68,
-      flameJetTex,
+
+    // 4 temperature-stage frozen additive materials for world-space billowing flame puffs (zero per-frame alloc)
+    this.flamePuffMats = [
+      this.makeAdditiveFlashMat("vm-flame-puff-mat-0", "#FFF4B0", 0.92, flamePuffTex),
+      this.makeAdditiveFlashMat("vm-flame-puff-mat-1", "#FF9C1E", 0.86, flamePuffTex),
+      this.makeAdditiveFlashMat("vm-flame-puff-mat-2", "#EB4E0C", 0.78, flamePuffTex),
+      this.makeAdditiveFlashMat("vm-flame-puff-mat-3", "#B82208", 0.66, flamePuffTex),
+    ];
+    this.flameSparkMat = this.makeAdditiveFlashMat(
+      "vm-flame-spark-mat",
+      "#FFE07A",
+      0.92,
+      emberSparkTex,
+    );
+    this.flameSmokeMat = this.makeAlphaSmokeMat(
+      "vm-flame-smoke-mat",
+      "#26211F",
+      0.44,
+      smokeWispTex,
     );
 
     this.muzzleFlashNode = new TransformNode("vm-muzzle-node", scene);
@@ -853,49 +1315,121 @@ export class ToxicViewmodelRenderer {
       this.muzzleCoreGlow,
     ];
 
-    // Translucent additive outer & inner flamethrower plasma cones (caps mapped to transparent corner)
-    this.flameConeMesh = CreateCylinder(
-      "vm-flame-cone",
-      {
-        height: 1.35,
-        diameterTop: 0.48,
-        diameterBottom: 0.06,
-        tessellation: 10,
-        faceUV: [EMPTY_CAP_UV, FULL_SIDE_UV, EMPTY_CAP_UV],
-      },
+    // Tight glowing flamethrower pilot/ignition flash strictly at nozzle tip (NO geometric cones!)
+    this.flameNozzleFlare = CreatePlane(
+      "vm-flame-nozzle-flare",
+      { width: 0.15, height: 0.15 },
       scene,
     );
-    this.flameConeMesh.parent = this.muzzleFlashNode;
-    this.flameConeMesh.rotation.x = Math.PI * 0.5;
-    this.flameConeMesh.position.z = 0.69;
-    this.flameConeMesh.material = this.flameConeMat;
-    this.flameConeMesh.isPickable = false;
-    this.flameConeMesh.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
-    this.flameConeMesh.setEnabled(false);
-    this.ownedMeshes.push(this.flameConeMesh);
+    this.flameNozzleFlare.parent = this.muzzleFlashNode;
+    this.flameNozzleFlare.position.set(0, 0, 0.032);
+    this.flameNozzleFlare.material = this.flameNozzleMat;
+    this.flameNozzleFlare.isPickable = false;
+    this.flameNozzleFlare.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    this.flameNozzleFlare.setEnabled(false);
+    this.ownedMeshes.push(this.flameNozzleFlare);
 
-    this.flameInnerConeMesh = CreateCylinder(
-      "vm-flame-inner-cone",
-      {
-        height: 0.92,
-        diameterTop: 0.22,
-        diameterBottom: 0.04,
-        tessellation: 10,
-        faceUV: [EMPTY_CAP_UV, FULL_SIDE_UV, EMPTY_CAP_UV],
-      },
-      scene,
-    );
-    this.flameInnerConeMesh.parent = this.muzzleFlashNode;
-    this.flameInnerConeMesh.rotation.x = Math.PI * 0.5;
-    this.flameInnerConeMesh.position.z = 0.48;
-    this.flameInnerConeMesh.material = this.flameInnerMat;
-    this.flameInnerConeMesh.isPickable = false;
-    this.flameInnerConeMesh.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
-    this.flameInnerConeMesh.setEnabled(false);
-    this.ownedMeshes.push(this.flameInnerConeMesh);
+    this.flameNozzleJet = CreatePlane("vm-flame-nozzle-jet", { width: 0.18, height: 0.11 }, scene);
+    this.flameNozzleJet.parent = this.muzzleFlashNode;
+    this.flameNozzleJet.position.set(0, 0, 0.095);
+    this.flameNozzleJet.rotation.set(0, -Math.PI * 0.5, 0);
+    this.flameNozzleJet.material = this.muzzlePlumeMat;
+    this.flameNozzleJet.isPickable = false;
+    this.flameNozzleJet.renderingGroupId = VIEWMODEL_RENDERING_GROUP;
+    this.flameNozzleJet.setEnabled(false);
+    this.ownedMeshes.push(this.flameNozzleJet);
 
+    this.flameNozzleMeshes = [this.flameNozzleFlare, this.flameNozzleJet];
+
+    this.buildFlameStreamPools();
     this.buildBallisticPools();
     this.rebuildFromModels();
+  }
+
+  private buildFlameStreamPools(): void {
+    const initialPuffMat = this.flamePuffMats[0];
+    if (!initialPuffMat) {
+      return;
+    }
+
+    for (let i = 0; i < FLAME_PUFF_POOL_SIZE; i += 1) {
+      const mesh = CreatePlane(`vm-flame-puff-${String(i)}`, { size: 1 }, this.scene);
+      mesh.parent = this.flameStreamRoot;
+      mesh.billboardMode = AbstractMesh.BILLBOARDMODE_ALL;
+      mesh.material = initialPuffMat;
+      mesh.isPickable = false;
+      mesh.renderingGroupId = WORLD_RENDERING_GROUP;
+      mesh.setEnabled(false);
+      this.flamePuffPool.push({
+        mesh,
+        active: false,
+        x: 0,
+        y: 0,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        ageSec: 0,
+        maxAgeSec: 0.5,
+        roll: 0,
+        spin: 0,
+        sizeScale: 1,
+        turbPhase: 0,
+        turbAxisX: 1,
+        turbAxisZ: 0,
+        matTier: 0,
+      });
+    }
+
+    for (let i = 0; i < FLAME_SPARK_POOL_SIZE; i += 1) {
+      const mesh = CreatePlane(`vm-flame-spark-${String(i)}`, { size: 1 }, this.scene);
+      mesh.parent = this.flameStreamRoot;
+      mesh.billboardMode = AbstractMesh.BILLBOARDMODE_ALL;
+      mesh.material = this.flameSparkMat;
+      mesh.isPickable = false;
+      mesh.renderingGroupId = WORLD_RENDERING_GROUP;
+      mesh.setEnabled(false);
+      this.flameSparkPool.push({
+        mesh,
+        active: false,
+        x: 0,
+        y: 0,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        ageSec: 0,
+        maxAgeSec: 0.45,
+        roll: 0,
+        width: 0.12,
+        height: 0.3,
+      });
+    }
+
+    for (let i = 0; i < FLAME_SMOKE_POOL_SIZE; i += 1) {
+      const mesh = CreatePlane(`vm-flame-smoke-${String(i)}`, { size: 1 }, this.scene);
+      mesh.parent = this.flameStreamRoot;
+      mesh.billboardMode = AbstractMesh.BILLBOARDMODE_ALL;
+      mesh.material = this.flameSmokeMat;
+      mesh.isPickable = false;
+      mesh.renderingGroupId = WORLD_RENDERING_GROUP;
+      mesh.setEnabled(false);
+      this.flameSmokePool.push({
+        mesh,
+        active: false,
+        x: 0,
+        y: 0,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        ageSec: 0,
+        maxAgeSec: 0.7,
+        roll: 0,
+        spin: 0,
+        sizeScale: 1,
+      });
+    }
   }
 
   private buildBallisticPools(): void {
@@ -1324,6 +1858,8 @@ export class ToxicViewmodelRenderer {
   ): StandardMaterial {
     const mat = new StandardMaterial(name, this.scene);
     mat.disableLighting = true;
+    mat.needDepthPrePass = false;
+    mat.maxSimultaneousLights = 0;
     mat.fogEnabled = false;
     mat.alphaMode = Constants.ALPHA_ADD;
     mat.disableDepthWrite = true;
@@ -1345,6 +1881,30 @@ export class ToxicViewmodelRenderer {
     return mat;
   }
 
+  private makeAlphaSmokeMat(
+    name: string,
+    emissiveHex: string,
+    alpha: number,
+    tex: DynamicTexture | null,
+  ): StandardMaterial {
+    const mat = new StandardMaterial(name, this.scene);
+    mat.disableLighting = true;
+    mat.needDepthPrePass = false;
+    mat.maxSimultaneousLights = 0;
+    mat.fogEnabled = true;
+    mat.alphaMode = Constants.ALPHA_COMBINE;
+    mat.disableDepthWrite = true;
+    mat.backFaceCulling = false;
+    mat.alpha = alpha;
+    mat.emissiveColor = Color3.FromHexString(emissiveHex);
+    if (tex) {
+      mat.opacityTexture = tex;
+    }
+    mat.freeze();
+    this.ownedMaterials.push(mat);
+    return mat;
+  }
+
   private setMuzzleFlashEnabled(enabled: boolean): void {
     if (this.muzzleFlashEnabledCached !== enabled) {
       this.muzzleFlashEnabledCached = enabled;
@@ -1352,14 +1912,397 @@ export class ToxicViewmodelRenderer {
     }
   }
 
+  private setOffhandThrowEnabled(enabled: boolean): void {
+    if (this.offhandThrowEnabledCached !== enabled) {
+      this.offhandThrowEnabledCached = enabled;
+      this.offhandThrowRoot.setEnabled(enabled);
+    }
+  }
+
+  private setOffhandGrenadeEnabled(enabled: boolean): void {
+    if (this.offhandGrenadeEnabledCached !== enabled) {
+      this.offhandGrenadeEnabledCached = enabled;
+      this.offhandGrenadeRoot.setEnabled(enabled);
+    }
+  }
+
   private setFlameMode(isFlamer: boolean): void {
     if (this.flameModeCached !== isFlamer) {
       this.flameModeCached = isFlamer;
-      this.flameConeMesh.setEnabled(isFlamer);
-      this.flameInnerConeMesh.setEnabled(isFlamer);
+      for (const mesh of this.flameNozzleMeshes) {
+        mesh.setEnabled(isFlamer);
+      }
       for (const mesh of this.gunFlashMeshes) {
         mesh.setEnabled(!isFlamer);
       }
+    }
+  }
+
+  private clearFlameStream(): void {
+    for (let i = 0; i < this.flamePuffPool.length; i += 1) {
+      const slot = this.flamePuffPool[i];
+      if (slot && slot.active) {
+        slot.active = false;
+        slot.mesh.setEnabled(false);
+      }
+    }
+    for (let i = 0; i < this.flameSparkPool.length; i += 1) {
+      const slot = this.flameSparkPool[i];
+      if (slot && slot.active) {
+        slot.active = false;
+        slot.mesh.setEnabled(false);
+      }
+    }
+    for (let i = 0; i < this.flameSmokePool.length; i += 1) {
+      const slot = this.flameSmokePool[i];
+      if (slot && slot.active) {
+        slot.active = false;
+        slot.mesh.setEnabled(false);
+      }
+    }
+    this.flamePuffCursor = 0;
+    this.flameSparkCursor = 0;
+    this.flameSmokeCursor = 0;
+    this.activeFlameParticleCount = 0;
+    this.flamePuffEmitAccum = 0;
+    this.flameSparkEmitAccum = 0;
+    this.flameSmokeEmitAccum = 0;
+    this.wasFlamingThisStream = false;
+  }
+
+  private spawnFlamePuff(nozzleX: number, nozzleY: number, nozzleZ: number): void {
+    const slot = this.flamePuffPool[this.flamePuffCursor];
+    this.flamePuffCursor = (this.flamePuffCursor + 1) % this.flamePuffPool.length;
+    if (!slot) {
+      return;
+    }
+
+    const right = this.camRightScratch;
+    const up = this.camUpScratch;
+    const fwd = this.camForwardScratch;
+
+    const jitterR = this.nextBallisticSigned() * 0.035;
+    const jitterU = this.nextBallisticSigned() * 0.035;
+    const jitterF = this.nextBallisticRandom() * 0.09;
+    slot.x = nozzleX + right.x * jitterR + up.x * jitterU + fwd.x * jitterF;
+    slot.y = nozzleY + right.y * jitterR + up.y * jitterU + fwd.y * jitterF;
+    slot.z = nozzleZ + right.z * jitterR + up.z * jitterU + fwd.z * jitterF;
+
+    const speed = 17.0 + this.nextBallisticRandom() * 4.0;
+    const spreadR = this.nextBallisticSigned() * 0.085;
+    const spreadU = this.nextBallisticSigned() * 0.085;
+    slot.vx = (fwd.x + right.x * spreadR + up.x * spreadU) * speed;
+    slot.vy = (fwd.y + right.y * spreadR + up.y * spreadU) * speed;
+    slot.vz = (fwd.z + right.z * spreadR + up.z * spreadU) * speed;
+
+    slot.ageSec = 0;
+    slot.maxAgeSec = 0.42 + this.nextBallisticRandom() * 0.16;
+    slot.roll = this.nextBallisticRandom() * Math.PI * 2;
+    slot.spin = this.nextBallisticSigned() * 3.4;
+    slot.sizeScale = 0.85 + this.nextBallisticRandom() * 0.34;
+    slot.turbPhase = this.nextBallisticRandom() * Math.PI * 2;
+    slot.turbAxisX = right.x;
+    slot.turbAxisZ = right.z;
+
+    if (slot.matTier !== 0) {
+      const mat0 = this.flamePuffMats[0];
+      if (mat0) {
+        slot.mesh.material = mat0;
+      }
+      slot.matTier = 0;
+    }
+
+    if (!slot.active) {
+      slot.active = true;
+      this.activeFlameParticleCount += 1;
+    }
+
+    const startSize = 0.18 * slot.sizeScale;
+    slot.mesh.position.set(slot.x, slot.y, slot.z);
+    slot.mesh.rotation.z = slot.roll;
+    slot.mesh.scaling.set(startSize, startSize, 1);
+    slot.mesh.visibility = 0.85;
+    slot.mesh.setEnabled(true);
+  }
+
+  private spawnFlameSpark(nozzleX: number, nozzleY: number, nozzleZ: number): void {
+    const slot = this.flameSparkPool[this.flameSparkCursor];
+    this.flameSparkCursor = (this.flameSparkCursor + 1) % this.flameSparkPool.length;
+    if (!slot) {
+      return;
+    }
+
+    const right = this.camRightScratch;
+    const up = this.camUpScratch;
+    const fwd = this.camForwardScratch;
+
+    const jitterF = 0.08 + this.nextBallisticRandom() * 0.18;
+    slot.x = nozzleX + fwd.x * jitterF;
+    slot.y = nozzleY + fwd.y * jitterF;
+    slot.z = nozzleZ + fwd.z * jitterF;
+
+    const speed = 20.0 + this.nextBallisticRandom() * 6.5;
+    const spreadR = this.nextBallisticSigned() * 0.2;
+    const spreadU = this.nextBallisticSigned() * 0.18 + 0.04;
+    slot.vx = (fwd.x + right.x * spreadR + up.x * spreadU) * speed;
+    slot.vy = (fwd.y + right.y * spreadR + up.y * spreadU) * speed;
+    slot.vz = (fwd.z + right.z * spreadR + up.z * spreadU) * speed;
+
+    slot.ageSec = 0;
+    slot.maxAgeSec = 0.36 + this.nextBallisticRandom() * 0.24;
+    slot.roll = this.nextBallisticSigned() * 0.85;
+    slot.width = 0.09 + this.nextBallisticRandom() * 0.06;
+    slot.height = 0.24 + this.nextBallisticRandom() * 0.18;
+
+    if (!slot.active) {
+      slot.active = true;
+      this.activeFlameParticleCount += 1;
+    }
+
+    slot.mesh.position.set(slot.x, slot.y, slot.z);
+    slot.mesh.rotation.z = slot.roll;
+    slot.mesh.scaling.set(slot.width, slot.height, 1);
+    slot.mesh.visibility = 1;
+    slot.mesh.setEnabled(true);
+  }
+
+  private spawnFlameSmoke(nozzleX: number, nozzleY: number, nozzleZ: number): void {
+    const slot = this.flameSmokePool[this.flameSmokeCursor];
+    this.flameSmokeCursor = (this.flameSmokeCursor + 1) % this.flameSmokePool.length;
+    if (!slot) {
+      return;
+    }
+
+    const right = this.camRightScratch;
+    const up = this.camUpScratch;
+    const fwd = this.camForwardScratch;
+
+    // Seed curling dark smoke slightly ahead along the cooling tail of the fire stream
+    const ahead = 1.1 + this.nextBallisticRandom() * 1.4;
+    const offR = this.nextBallisticSigned() * 0.28;
+    const offU = 0.1 + this.nextBallisticRandom() * 0.24;
+    slot.x = nozzleX + fwd.x * ahead + right.x * offR + up.x * offU;
+    slot.y = nozzleY + fwd.y * ahead + right.y * offR + up.y * offU;
+    slot.z = nozzleZ + fwd.z * ahead + right.z * offR + up.z * offU;
+
+    const speed = 9.5 + this.nextBallisticRandom() * 4.0;
+    const spreadR = this.nextBallisticSigned() * 0.18;
+    const spreadU = 0.08 + this.nextBallisticRandom() * 0.12;
+    slot.vx = (fwd.x + right.x * spreadR + up.x * spreadU) * speed;
+    slot.vy = (fwd.y + right.y * spreadR + up.y * spreadU) * speed;
+    slot.vz = (fwd.z + right.z * spreadR + up.z * spreadU) * speed;
+
+    slot.ageSec = 0;
+    slot.maxAgeSec = 0.55 + this.nextBallisticRandom() * 0.3;
+    slot.roll = this.nextBallisticRandom() * Math.PI * 2;
+    slot.spin = this.nextBallisticSigned() * 1.4;
+    slot.sizeScale = 0.85 + this.nextBallisticRandom() * 0.4;
+
+    if (!slot.active) {
+      slot.active = true;
+      this.activeFlameParticleCount += 1;
+    }
+
+    const startSize = 0.48 * slot.sizeScale;
+    slot.mesh.position.set(slot.x, slot.y, slot.z);
+    slot.mesh.rotation.z = slot.roll;
+    slot.mesh.scaling.set(startSize, startSize, 1);
+    slot.mesh.visibility = 0.18;
+    slot.mesh.setEnabled(true);
+  }
+
+  private emitFlameStream(
+    dt: number,
+    localNozzleX: number,
+    localNozzleY: number,
+    localNozzleZ: number,
+  ): void {
+    this.refreshCameraBasis();
+    const camPos = this.camera.position;
+    const right = this.camRightScratch;
+    const up = this.camUpScratch;
+    const fwd = this.camForwardScratch;
+
+    const nozzleX = camPos.x + right.x * localNozzleX + up.x * localNozzleY + fwd.x * localNozzleZ;
+    const nozzleY = camPos.y + right.y * localNozzleX + up.y * localNozzleY + fwd.y * localNozzleZ;
+    const nozzleZ = camPos.z + right.z * localNozzleX + up.z * localNozzleY + fwd.z * localNozzleZ;
+
+    if (!this.wasFlamingThisStream) {
+      this.wasFlamingThisStream = true;
+      this.spawnFlamePuff(nozzleX, nozzleY, nozzleZ);
+      this.spawnFlameSpark(nozzleX, nozzleY, nozzleZ);
+      if (dt <= 0) {
+        this.spawnFlameSmoke(nozzleX, nozzleY, nozzleZ);
+      }
+    }
+
+    if (dt <= 0) {
+      return;
+    }
+
+    this.flamePuffEmitAccum += dt;
+    let puffEmits = 0;
+    while (this.flamePuffEmitAccum >= FLAME_PUFF_EMIT_INTERVAL_SEC && puffEmits < 4) {
+      this.flamePuffEmitAccum -= FLAME_PUFF_EMIT_INTERVAL_SEC;
+      this.spawnFlamePuff(nozzleX, nozzleY, nozzleZ);
+      puffEmits += 1;
+    }
+
+    this.flameSparkEmitAccum += dt;
+    let sparkEmits = 0;
+    while (this.flameSparkEmitAccum >= FLAME_SPARK_EMIT_INTERVAL_SEC && sparkEmits < 3) {
+      this.flameSparkEmitAccum -= FLAME_SPARK_EMIT_INTERVAL_SEC;
+      this.spawnFlameSpark(nozzleX, nozzleY, nozzleZ);
+      sparkEmits += 1;
+    }
+
+    this.flameSmokeEmitAccum += dt;
+    let smokeEmits = 0;
+    while (this.flameSmokeEmitAccum >= FLAME_SMOKE_EMIT_INTERVAL_SEC && smokeEmits < 2) {
+      this.flameSmokeEmitAccum -= FLAME_SMOKE_EMIT_INTERVAL_SEC;
+      this.spawnFlameSmoke(nozzleX, nozzleY, nozzleZ);
+      smokeEmits += 1;
+    }
+  }
+
+  private stepFlameStream(dt: number): void {
+    if (dt <= 0 || this.activeFlameParticleCount === 0) {
+      return;
+    }
+
+    const puffDrag = Math.exp(-FLAME_AIR_DRAG * dt);
+    for (let i = 0; i < this.flamePuffPool.length; i += 1) {
+      const slot = this.flamePuffPool[i];
+      if (!slot || !slot.active) {
+        continue;
+      }
+
+      slot.ageSec += dt;
+      if (slot.ageSec >= slot.maxAgeSec) {
+        slot.active = false;
+        this.activeFlameParticleCount = Math.max(0, this.activeFlameParticleCount - 1);
+        slot.mesh.setEnabled(false);
+        continue;
+      }
+
+      const ageRatio = slot.ageSec / slot.maxAgeSec;
+      slot.vx *= puffDrag;
+      slot.vy = slot.vy * puffDrag + FLAME_BUOYANCY * dt;
+      slot.vz *= puffDrag;
+
+      // Lateral turbulent billow swirl so the stream boils organically in world space
+      slot.turbPhase += dt * 7.8;
+      const swirl = Math.sin(slot.turbPhase) * (0.65 + ageRatio * 1.45) * dt;
+      slot.x += slot.vx * dt + slot.turbAxisX * swirl;
+      slot.y += slot.vy * dt;
+      slot.z += slot.vz * dt + slot.turbAxisZ * swirl;
+
+      // Skim/roll across mud & terrain surfaces when aiming low
+      const groundY = sampleTerrainHeight(slot.x, slot.z) + FLAME_GROUND_CLEARANCE;
+      if (slot.y < groundY) {
+        slot.y = groundY;
+        slot.vy = Math.max(0.45, Math.abs(slot.vy) * 0.28);
+        slot.vx *= 0.92;
+        slot.vz *= 0.92;
+      }
+
+      slot.roll += slot.spin * dt;
+      const expand = Math.pow(ageRatio, 0.64);
+      const size = lerp(0.18, 1.35, expand) * slot.sizeScale;
+      const fadeIn = smoothstep(0, 0.08, ageRatio);
+      const fadeOut = 1 - smoothstep(0.64, 1.0, ageRatio);
+
+      const nextTier = ageRatio < 0.18 ? 0 : ageRatio < 0.48 ? 1 : ageRatio < 0.76 ? 2 : 3;
+      if (slot.matTier !== nextTier) {
+        const nextMat = this.flamePuffMats[nextTier];
+        if (nextMat) {
+          slot.mesh.material = nextMat;
+        }
+        slot.matTier = nextTier;
+      }
+
+      slot.mesh.position.set(slot.x, slot.y, slot.z);
+      slot.mesh.rotation.z = slot.roll;
+      slot.mesh.scaling.set(size, size, 1);
+      slot.mesh.visibility = fadeIn * fadeOut;
+    }
+
+    const sparkDrag = Math.exp(-FLAME_SPARK_DRAG * dt);
+    for (let i = 0; i < this.flameSparkPool.length; i += 1) {
+      const slot = this.flameSparkPool[i];
+      if (!slot || !slot.active) {
+        continue;
+      }
+
+      slot.ageSec += dt;
+      if (slot.ageSec >= slot.maxAgeSec) {
+        slot.active = false;
+        this.activeFlameParticleCount = Math.max(0, this.activeFlameParticleCount - 1);
+        slot.mesh.setEnabled(false);
+        continue;
+      }
+
+      const ageRatio = slot.ageSec / slot.maxAgeSec;
+      slot.vx *= sparkDrag;
+      slot.vy = slot.vy * sparkDrag + (1.8 - 5.2 * ageRatio) * dt;
+      slot.vz *= sparkDrag;
+      slot.x += slot.vx * dt;
+      slot.y += slot.vy * dt;
+      slot.z += slot.vz * dt;
+
+      const groundY = sampleTerrainHeight(slot.x, slot.z) + 0.08;
+      if (slot.y < groundY) {
+        slot.y = groundY;
+        slot.vy = Math.abs(slot.vy) * 0.42 + 0.8;
+        slot.vx *= 0.72;
+        slot.vz *= 0.72;
+      }
+
+      const scaleDecay = lerp(1.0, 0.45, ageRatio);
+      slot.mesh.position.set(slot.x, slot.y, slot.z);
+      slot.mesh.rotation.z = slot.roll + ageRatio * 0.4;
+      slot.mesh.scaling.set(slot.width * scaleDecay, slot.height * scaleDecay, 1);
+      slot.mesh.visibility = 1 - smoothstep(0.58, 1.0, ageRatio);
+    }
+
+    const smokeDrag = Math.exp(-FLAME_SMOKE_DRAG * dt);
+    for (let i = 0; i < this.flameSmokePool.length; i += 1) {
+      const slot = this.flameSmokePool[i];
+      if (!slot || !slot.active) {
+        continue;
+      }
+
+      slot.ageSec += dt;
+      if (slot.ageSec >= slot.maxAgeSec) {
+        slot.active = false;
+        this.activeFlameParticleCount = Math.max(0, this.activeFlameParticleCount - 1);
+        slot.mesh.setEnabled(false);
+        continue;
+      }
+
+      const ageRatio = slot.ageSec / slot.maxAgeSec;
+      slot.vx *= smokeDrag;
+      slot.vy = slot.vy * smokeDrag + 2.35 * dt;
+      slot.vz *= smokeDrag;
+      slot.x += slot.vx * dt;
+      slot.y += slot.vy * dt;
+      slot.z += slot.vz * dt;
+
+      const groundY = sampleTerrainHeight(slot.x, slot.z) + 0.3;
+      if (slot.y < groundY) {
+        slot.y = groundY;
+        slot.vy = Math.max(0.6, slot.vy);
+      }
+
+      slot.roll += slot.spin * dt;
+      const size = lerp(0.48, 1.65, Math.pow(ageRatio, 0.75)) * slot.sizeScale;
+      const fadeIn = smoothstep(0, 0.22, ageRatio);
+      const fadeOut = 1 - smoothstep(0.52, 1.0, ageRatio);
+
+      slot.mesh.position.set(slot.x, slot.y, slot.z);
+      slot.mesh.rotation.z = slot.roll;
+      slot.mesh.scaling.set(size, size, 1);
+      slot.mesh.visibility = fadeIn * fadeOut;
     }
   }
 
@@ -1708,6 +2651,91 @@ export class ToxicViewmodelRenderer {
     rig.rotZ = (0.085 * rack - 0.032 * lockSnap) * adsDamp;
   }
 
+  private animateWeaponSwap(swapProgress: number, rig: RigPoseOffset): void {
+    if (swapProgress < WEAPON_SWAP_CUTOVER) {
+      // Phase 1 — Holster drop (t^2 accelerate-out cleanly below the bottom viewport edge)
+      const u = clamp01(swapProgress / WEAPON_SWAP_CUTOVER);
+      const ease = u * u;
+      rig.posX += 0.08 * ease;
+      rig.posY -= 0.36 * ease;
+      rig.posZ -= 0.09 * ease;
+      rig.rotX += 0.58 * ease;
+      rig.rotY += 0.16 * ease;
+      rig.rotZ -= 0.28 * ease;
+      return;
+    }
+
+    // Phase 2 — Draw rise from below with crisp mechanical overshoot settle (+0.014 snap)
+    const v = clamp01((swapProgress - WEAPON_SWAP_CUTOVER) / (1 - WEAPON_SWAP_CUTOVER));
+    const rise = overshootEase(v, 1.05);
+    const inv = 1 - rise;
+    rig.posX += 0.08 * inv;
+    rig.posY -= 0.36 * inv;
+    rig.posZ -= 0.09 * inv;
+    rig.rotX += 0.48 * inv;
+    rig.rotY -= 0.22 * inv;
+    rig.rotZ += 0.22 * inv;
+  }
+
+  private animateGrenadeThrow(throwT: number, rig: RigPoseOffset): void {
+    // Dip right-hand firearm down-right while offhand tactical glove whips the frag grenade forward
+    const dipIn = throwT < 0.24 ? easeInOutCubic(throwT / 0.24) : 1;
+    const dipOut = throwT > 0.56 ? 1 - overshootEase((throwT - 0.56) / 0.44, 0.7) : 1;
+    const dipArc = Math.max(0, dipIn * dipOut);
+
+    rig.posX += 0.07 * dipArc;
+    rig.posY -= 0.16 * dipArc;
+    rig.posZ -= 0.03 * dipArc;
+    rig.rotX += 0.22 * dipArc;
+    rig.rotZ -= 0.25 * dipArc;
+
+    // Hide the gun-attached left hand while the slim offhand throw rig follows through in lower-left
+    setSubPartEnabled(this.handLeft, false);
+    this.setOffhandThrowEnabled(true);
+    // Simulation spawns the live 3D frag-grenade immediately at throwT = 0; hide held prop right on release
+    this.setOffhandGrenadeEnabled(throwT < OFFHAND_GRENADE_RELEASE_T);
+
+    let ox: number;
+    let oy: number;
+    let oz: number;
+    let orx: number;
+    let ory: number;
+    let orz: number;
+
+    if (throwT < 0.24) {
+      // Snappy forward release thrust confined to lower-left quadrant
+      const u = easeInOutCubic(throwT / 0.24);
+      ox = lerp(-0.38, -0.26, u);
+      oy = lerp(-0.34, -0.18, u);
+      oz = lerp(0.3, 0.44, u);
+      orx = lerp(0.34, -0.1, u);
+      ory = lerp(0.28, 0.1, u);
+      orz = lerp(-0.22, -0.06, u);
+    } else if (throwT < 0.56) {
+      // Open-hand follow-through flick strictly in lower-left quadrant (oy <= -0.14, never crosses crosshair)
+      const u = easeInOutCubic((throwT - 0.24) / 0.32);
+      const whipArc = Math.sin(u * Math.PI);
+      ox = lerp(-0.26, -0.22, u);
+      oy = lerp(-0.18, -0.17, u) + whipArc * 0.025;
+      oz = lerp(0.44, 0.52, u);
+      orx = lerp(-0.1, -0.52, u);
+      ory = lerp(0.1, -0.12, u);
+      orz = lerp(-0.06, 0.14, u);
+    } else {
+      // Clean retract back down-left below viewport
+      const u = easeInOutCubic((throwT - 0.56) / 0.44);
+      ox = lerp(-0.22, -0.42, u);
+      oy = lerp(-0.17, -0.46, u);
+      oz = lerp(0.52, 0.28, u);
+      orx = lerp(-0.52, 0.36, u);
+      ory = lerp(-0.12, 0.3, u);
+      orz = lerp(0.14, -0.24, u);
+    }
+
+    this.offhandThrowRoot.position.set(ox, oy, oz);
+    this.offhandThrowRoot.rotation.set(orx, ory, orz);
+  }
+
   rebuildFromModels(): void {
     if (this.disposed) {
       return;
@@ -1785,11 +2813,40 @@ export class ToxicViewmodelRenderer {
         this.handsFallbackMaterials.length = 0;
       }
     }
+
+    // Swap procedural offhand grenade fallback for the real sculpted frag-grenade .glb when available
+    if (!this.offhandGrenadeUsingModel && this.catalog.isLoaded("frag-grenade")) {
+      const inst = this.catalog.instantiate("frag-grenade", {
+        namePrefix: "vm-offhand-frag",
+        freezeWorldMatrix: false,
+        doNotInstantiate: true,
+      });
+      if (inst) {
+        inst.root.parent = this.offhandGrenadeRoot;
+        inst.root.position.set(0, 0, 0);
+        inst.root.rotation.set(0, 0, 0);
+        inst.root.scaling.setAll(0.32);
+        assignViewmodelRenderingGroup(inst.root);
+        this.offhandGrenadeInstance = inst;
+        this.offhandGrenadeUsingModel = true;
+
+        for (const fb of this.offhandGrenadeFallbacks) {
+          fb.dispose();
+        }
+        this.offhandGrenadeFallbacks.length = 0;
+
+        for (const mat of this.offhandGrenadeFallbackMaterials) {
+          mat.dispose();
+        }
+        this.offhandGrenadeFallbackMaterials.length = 0;
+      }
+    }
   }
 
   /**
-   * Temporarily enables all weapon viewmodels, muzzle flash planes, flame cones, and 1 slot of each
-   * ballistic casing/mag pool behind the loading overlay so WebGL compiles their shaders during Stage 5.
+   * Temporarily enables all weapon viewmodels, muzzle flash planes, offhand throw rig, world-space
+   * billowing fire stream materials, and 1 slot of each ballistic pool behind the loading overlay so
+   * WebGL compiles their shaders during Stage 5.
    */
   public setShaderWarmupActive(active: boolean): void {
     if (this.disposed) {
@@ -1800,15 +2857,29 @@ export class ToxicViewmodelRenderer {
       this.viewmodelRoot.setEnabled(true);
       this.gunRigPivot.setEnabled(true);
       this.batRigPivot.setEnabled(true);
+      this.offhandThrowRoot.setEnabled(true);
+      this.offhandGrenadeRoot.setEnabled(true);
       this.slots["assault-rifle"].root.setEnabled(true);
       this.slots["holo-shotgun"].root.setEnabled(true);
       this.slots.flamethrower.root.setEnabled(true);
       this.muzzleFlashNode.setEnabled(true);
-      this.flameConeMesh.setEnabled(true);
-      this.flameInnerConeMesh.setEnabled(true);
+      for (const m of this.flameNozzleMeshes) {
+        m.setEnabled(true);
+      }
       for (const m of this.gunFlashMeshes) {
         m.setEnabled(true);
       }
+      for (let i = 0; i < this.flamePuffMats.length; i += 1) {
+        const slot = this.flamePuffPool[i];
+        const mat = this.flamePuffMats[i];
+        if (slot && mat) {
+          slot.mesh.material = mat;
+          slot.matTier = i;
+          slot.mesh.setEnabled(true);
+        }
+      }
+      this.flameSparkPool[0]?.mesh.setEnabled(true);
+      this.flameSmokePool[0]?.mesh.setEnabled(true);
       this.arShellPool[0]?.mesh.setEnabled(true);
       this.sgShellPool[0]?.mesh.setEnabled(true);
       this.droppedMagPool[0]?.mesh.setEnabled(true);
@@ -1818,16 +2889,30 @@ export class ToxicViewmodelRenderer {
 
     this.muzzleFlashEnabledCached = false;
     this.flameModeCached = false;
+    this.offhandThrowEnabledCached = false;
+    this.offhandGrenadeEnabledCached = false;
     this.visibleCached = null;
     this.activeGunCached = null;
     this.meleeActiveCached = null;
     this.muzzleFlashNode.setEnabled(false);
-    this.flameConeMesh.setEnabled(false);
-    this.flameInnerConeMesh.setEnabled(false);
+    this.offhandThrowRoot.setEnabled(false);
+    this.offhandGrenadeRoot.setEnabled(false);
+    for (const m of this.flameNozzleMeshes) {
+      m.setEnabled(false);
+    }
     for (const m of this.gunFlashMeshes) {
       m.setEnabled(true);
     }
     this.batRigPivot.setEnabled(false);
+    this.clearFlameStream();
+    for (let i = 0; i < this.flamePuffMats.length; i += 1) {
+      const slot = this.flamePuffPool[i];
+      if (slot) {
+        slot.mesh.setEnabled(false);
+      }
+    }
+    this.flameSparkPool[0]?.mesh.setEnabled(false);
+    this.flameSmokePool[0]?.mesh.setEnabled(false);
     this.clearAllBallistics();
     if (this.arShellPool[0]) this.arShellPool[0].mesh.setEnabled(false);
     if (this.sgShellPool[0]) this.sgShellPool[0].mesh.setEnabled(false);
@@ -1853,10 +2938,13 @@ export class ToxicViewmodelRenderer {
       this.resetAllSubParts();
       this.resetAllSprings();
       this.clearAllBallistics();
+      this.clearFlameStream();
+      this.setOffhandThrowEnabled(false);
     }
 
-    // Always advance active world-space ejected shells & dropped magazines
+    // Always advance active world-space ejected shells, dropped magazines, and billowing fire clouds
     this.stepBallistics(dt);
+    this.stepFlameStream(dt);
 
     const hubModal = sim.hubModal ?? "none";
     const shouldShow =
@@ -1867,6 +2955,8 @@ export class ToxicViewmodelRenderer {
       this.viewmodelRoot.setEnabled(shouldShow);
     }
     if (!shouldShow) {
+      this.wasFlamingThisStream = false;
+      this.setOffhandThrowEnabled(false);
       return;
     }
 
@@ -1882,7 +2972,9 @@ export class ToxicViewmodelRenderer {
     }
 
     if (meleeActive) {
+      this.wasFlamingThisStream = false;
       this.setMuzzleFlashEnabled(false);
+      this.setOffhandThrowEnabled(false);
       // Dramatic Ref 07 diagonal slash swing across center screen with the WONDERBOY studded bat
       const progress = clamp01(1 - player.meleeSwingSec / MELEE_TOTAL_DURATION_SEC);
       const swingCurve = Math.sin(progress * Math.PI);
@@ -1898,23 +2990,35 @@ export class ToxicViewmodelRenderer {
       return;
     }
 
+    // Smooth 2-phase weapon swap: keep outgoing weapon visible during holster drop (< 0.44),
+    // then switch displayed mesh slot cleanly at the off-screen nadir (>= 0.44)
+    const swapActive = player.weaponSwapTimerSec > 0 && player.weaponSwapDurationSec > 0;
+    const swapProgress = swapActive
+      ? clamp01(1 - player.weaponSwapTimerSec / player.weaponSwapDurationSec)
+      : 1;
+    const displayWeapon: WeaponId =
+      swapActive && swapProgress < WEAPON_SWAP_CUTOVER
+        ? player.weaponSwapFrom
+        : player.activeWeapon;
+
     // Active firearm slot visibility & static weapon pose scale
-    const activeWeapon = player.activeWeapon;
-    const pose = WEAPON_POSE_CONFIGS[activeWeapon];
-    if (this.activeGunCached !== activeWeapon) {
-      this.activeGunCached = activeWeapon;
-      this.slots["assault-rifle"].root.setEnabled(activeWeapon === "assault-rifle");
-      this.slots["holo-shotgun"].root.setEnabled(activeWeapon === "holo-shotgun");
-      this.slots.flamethrower.root.setEnabled(activeWeapon === "flamethrower");
+    const pose = WEAPON_POSE_CONFIGS[displayWeapon];
+    if (this.activeGunCached !== displayWeapon) {
+      this.activeGunCached = displayWeapon;
+      this.slots["assault-rifle"].root.setEnabled(displayWeapon === "assault-rifle");
+      this.slots["holo-shotgun"].root.setEnabled(displayWeapon === "holo-shotgun");
+      this.slots.flamethrower.root.setEnabled(displayWeapon === "flamethrower");
       this.gunRigPivot.scaling.set(pose.scale, pose.scale, pose.scale);
       this.resetAllSubParts();
     }
-    // Smooth ADS-to-reload un-blend so reloading from ADS glides cleanly into the reload cant
-    const adsTarget = player.reloadingSec > 0 ? 0 : player.adsBlend;
+
+    const grenadeActive = player.grenadeThrowTimerSec > 0;
+    // Smooth ADS-to-reload/swap/grenade un-blend so transitions glide cleanly
+    const adsTarget = player.reloadingSec > 0 || swapActive || grenadeActive ? 0 : player.adsBlend;
     const blendRate = Math.min(1, dt * 18);
     this.smoothAds = lerp(this.smoothAds, adsTarget, blendRate || 1);
 
-    // Multi-stage weapon reload choreography & post-shot shotgun pump action
+    // Multi-stage weapon reload, post-shot pump, 2-phase swap, & offhand grenade throw choreography
     const rig = this.rigOffsetScratch;
     rig.posX = 0;
     rig.posY = 0;
@@ -1923,27 +3027,43 @@ export class ToxicViewmodelRenderer {
     rig.rotY = 0;
     rig.rotZ = 0;
 
-    if (player.reloadingSec > 0) {
+    if (!grenadeActive) {
+      this.setOffhandThrowEnabled(false);
+      this.setOffhandGrenadeEnabled(false);
+    }
+
+    if (player.reloadingSec > 0 && !swapActive) {
       const reloadProgress = clamp01(
         1 - player.reloadingSec / Math.max(0.01, player.reloadDurationSec),
       );
       this.subPartsDirty = true;
-      if (activeWeapon === "assault-rifle") {
+      if (displayWeapon === "assault-rifle") {
         this.animateAssaultRifleReload(reloadProgress, rig);
-      } else if (activeWeapon === "holo-shotgun") {
+      } else if (displayWeapon === "holo-shotgun") {
         this.animateShotgunReload(player, reloadProgress, rig);
       } else {
         this.animateFlamethrowerReload(reloadProgress, rig);
       }
     } else if (
-      activeWeapon === "holo-shotgun" &&
+      !swapActive &&
+      displayWeapon === "holo-shotgun" &&
       player.fireCooldownSec > 0.1 &&
       player.fireCooldownSec < 0.56
     ) {
       this.subPartsDirty = true;
       this.animateShotgunPostShotPump(player.fireCooldownSec, rig);
-    } else if (this.subPartsDirty) {
+    } else if (this.subPartsDirty && !grenadeActive) {
       this.resetAllSubParts();
+    }
+
+    if (swapActive) {
+      this.animateWeaponSwap(swapProgress, rig);
+    }
+
+    if (grenadeActive) {
+      this.subPartsDirty = true;
+      const throwT = clamp01(1 - player.grenadeThrowTimerSec / GRENADE_THROW_DURATION_SEC);
+      this.animateGrenadeThrow(throwT, rig);
     }
 
     // 2nd-order critically damped spring weapon feel (zero allocations)
@@ -1989,6 +3109,8 @@ export class ToxicViewmodelRenderer {
       player.sprinting &&
       player.adsBlend < 0.15 &&
       player.reloadingSec <= 0 &&
+      !swapActive &&
+      !grenadeActive &&
       (!motion || forwardVel >= -0.5);
     const sprintCantVal = stepSpring(this.sprintCantSpring, sprintAllow ? 1 : 0, 10.5, 0.94, dt);
 
@@ -1996,14 +3118,14 @@ export class ToxicViewmodelRenderer {
     const verticalVal = stepSpring(this.verticalSpring, jumpTarget, 13.0, 0.78, dt);
 
     const recoil = player.recoilKick;
-    const isFlamer = activeWeapon === "flamethrower";
+    const isFlamer = displayWeapon === "flamethrower";
     const newShotSpike = recoil > this.prevRecoilKick + 0.05;
     if (newShotSpike) {
       const spikeDelta = Math.min(1.0, recoil - this.prevRecoilKick);
       const weaponKickMult =
-        activeWeapon === "holo-shotgun" ? 1.5 : activeWeapon === "flamethrower" ? 0.32 : 0.95;
+        displayWeapon === "holo-shotgun" ? 1.5 : displayWeapon === "flamethrower" ? 0.32 : 0.95;
       const weaponClimbMult =
-        activeWeapon === "holo-shotgun" ? 1.4 : activeWeapon === "flamethrower" ? 0.22 : 0.85;
+        displayWeapon === "holo-shotgun" ? 1.4 : displayWeapon === "flamethrower" ? 0.22 : 0.85;
       const rattleSign = this.nextBallisticSigned();
       this.recoilKickSpring.velocity += spikeDelta * 6.8 * weaponKickMult;
       this.recoilClimbSpring.velocity += spikeDelta * 6.0 * weaponClimbMult;
@@ -2063,13 +3185,15 @@ export class ToxicViewmodelRenderer {
         rattleRotZ,
     );
 
-    // Translucent additive muzzle flash / flamethrower jet strictly forward of barrel tip
+    // Translucent additive muzzle flash (guns) / tight nozzle ignition + world-space billowing fire stream (flamethrower)
+    const swapBlocksFire = swapActive && swapProgress < 0.82;
     const firingFlash =
+      !swapBlocksFire &&
       player.reloadingSec <= 0 &&
       (isFlamer
         ? player.fireCooldownSec > 0 || recoil > 0.04
         : recoil > 0.42 ||
-          (activeWeapon === "assault-rifle" && player.fireCooldownSec > 0.068 && recoil > 0.18));
+          (displayWeapon === "assault-rifle" && player.fireCooldownSec > 0.068 && recoil > 0.18));
 
     if (firingFlash) {
       const wasOff = !this.muzzleFlashEnabledCached;
@@ -2083,19 +3207,19 @@ export class ToxicViewmodelRenderer {
       this.setFlameMode(isFlamer);
 
       if (isFlamer) {
-        this.muzzleFlashNode.rotation.z = sim.visualTimeSec * 9.5;
-        const pulse = 0.86 + Math.sin(sim.visualTimeSec * 38) * 0.18;
-        const innerPulse = 0.9 + Math.cos(sim.visualTimeSec * 47) * 0.2;
-        const outerLenScale = 1.0 + recoil * 0.35;
-        const innerLenScale = 1.0 + recoil * 0.42;
-        this.flameConeMesh.scaling.set(pulse, outerLenScale, pulse);
-        this.flameConeMesh.position.z = 0.015 + 0.675 * outerLenScale;
-        this.flameInnerConeMesh.scaling.set(innerPulse, innerLenScale, innerPulse);
-        this.flameInnerConeMesh.position.z = 0.02 + 0.46 * innerLenScale;
+        // Compact glowing nozzle ignition pilot right at the tip + world-space billowing fire puffs/sparks/smoke
+        const pulse = 0.88 + Math.sin(sim.visualTimeSec * 42) * 0.2;
+        const jetPulse = 0.92 + Math.cos(sim.visualTimeSec * 53) * 0.22;
+        this.muzzleFlashNode.rotation.z = sim.visualTimeSec * 11.5;
+        this.flameNozzleFlare.scaling.set(pulse, pulse, 1);
+        this.flameNozzleJet.scaling.set(jetPulse * (1 + recoil * 0.28), pulse, 1);
+
+        this.emitFlameStream(dt, gx + pose.muzzleX, gy + pose.muzzleY, gz + pose.muzzleZ + 0.06);
       } else {
+        this.wasFlamingThisStream = false;
         // Scale flash compactly during ADS so hollow optic sight line stays 100% unobstructed
         const adsFlashScale = lerp(1.0, 0.46, this.smoothAds);
-        const weaponScale = activeWeapon === "holo-shotgun" ? 1.28 : 1.0;
+        const weaponScale = displayWeapon === "holo-shotgun" ? 1.28 : 1.0;
         const intensity = 0.72 + recoil * 0.42;
         const starScale = weaponScale * adsFlashScale * intensity;
         const plumeLenScale = weaponScale * adsFlashScale * (0.78 + recoil * 0.45);
@@ -2114,6 +3238,10 @@ export class ToxicViewmodelRenderer {
         this.muzzlePlumeV.position.z = plumeCenterZ;
       }
     } else {
+      this.wasFlamingThisStream = false;
+      this.flamePuffEmitAccum = 0;
+      this.flameSparkEmitAccum = 0;
+      this.flameSmokeEmitAccum = 0;
       this.setMuzzleFlashEnabled(false);
     }
 
@@ -2157,6 +3285,31 @@ export class ToxicViewmodelRenderer {
     }
     this.handsFallbackMaterials.length = 0;
 
+    this.offhandGrenadeInstance?.dispose();
+    this.offhandGrenadeInstance = null;
+    for (const fb of this.offhandGrenadeFallbacks) {
+      fb.dispose();
+    }
+    this.offhandGrenadeFallbacks.length = 0;
+    for (const mat of this.offhandGrenadeFallbackMaterials) {
+      mat.dispose();
+    }
+    this.offhandGrenadeFallbackMaterials.length = 0;
+
+    for (const slot of this.flamePuffPool) {
+      slot.mesh.dispose();
+    }
+    this.flamePuffPool.length = 0;
+    for (const slot of this.flameSparkPool) {
+      slot.mesh.dispose();
+    }
+    this.flameSparkPool.length = 0;
+    for (const slot of this.flameSmokePool) {
+      slot.mesh.dispose();
+    }
+    this.flameSmokePool.length = 0;
+    this.activeFlameParticleCount = 0;
+
     for (const pool of [this.arShellPool, this.sgShellPool, this.droppedMagPool]) {
       for (const slot of pool) {
         slot.mesh.dispose();
@@ -2189,9 +3342,12 @@ export class ToxicViewmodelRenderer {
     }
     this.ownedTextures.length = 0;
 
+    this.flameStreamRoot.dispose();
     this.ballisticsRoot.dispose();
     this.handsRoot.dispose();
     this.muzzleFlashNode.dispose();
+    this.offhandGrenadeRoot.dispose();
+    this.offhandThrowRoot.dispose();
     this.batRigPivot.dispose();
     this.gunRigPivot.dispose();
     this.viewmodelRoot.dispose();

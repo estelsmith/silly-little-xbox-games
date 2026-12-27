@@ -18,6 +18,7 @@ import {
   DEAD_PINE_MODEL,
   EXPLOSIVE_BARREL_MODEL,
   FLAMETHROWER_MODEL,
+  FRAG_GRENADE_MODEL,
   HOLO_SHOTGUN_MODEL,
   MAVERICK_TRUCK_MODEL,
   OPERATOR_DRONE_MODEL,
@@ -38,8 +39,10 @@ import {
 } from "./assets/models.generated.ts";
 import type { ToxicModelId } from "./types.ts";
 
+export type CatalogModelId = ToxicModelId | "frag-grenade";
+
 interface CatalogEntrySpec {
-  readonly id: ToxicModelId;
+  readonly id: CatalogModelId;
   readonly asset: CompiledModelAsset;
   readonly maxSimultaneousLights: number;
 }
@@ -70,11 +73,13 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
   { id: "sandbag-bunker", asset: SANDBAG_BUNKER_MODEL, maxSimultaneousLights: 2 },
   { id: "barracks-terminal", asset: BARRACKS_TERMINAL_MODEL, maxSimultaneousLights: 4 },
   { id: "range-target", asset: RANGE_TARGET_MODEL, maxSimultaneousLights: 2 },
+  // Thrown / viewmodel ordnance prop (lean 2-light shader budget)
+  { id: "frag-grenade", asset: FRAG_GRENADE_MODEL, maxSimultaneousLights: 2 },
 ];
 
-export const TOXIC_MODEL_IDS: readonly ToxicModelId[] = CATALOG_SPECS.map((spec) => spec.id);
+export const TOXIC_MODEL_IDS: readonly CatalogModelId[] = CATALOG_SPECS.map((spec) => spec.id);
 
-export const HORDE_AND_PROP_IDS: ReadonlySet<ToxicModelId> = new Set<ToxicModelId>([
+export const HORDE_AND_PROP_IDS: ReadonlySet<CatalogModelId> = new Set<CatalogModelId>([
   "zombie-roamer",
   "zombie-sprinter",
   "zombie-nuker",
@@ -87,6 +92,7 @@ export const HORDE_AND_PROP_IDS: ReadonlySet<ToxicModelId> = new Set<ToxicModelI
   "sandbag-bunker",
   "tendril-arch",
   "range-target",
+  "frag-grenade",
 ]);
 
 interface PbrLikeMaterial extends Material {
@@ -199,7 +205,8 @@ function convertHordeOrPropPbrToStandard(
   const maxAlbedo = Math.max(albedoLinear.r, albedoLinear.g, albedoLinear.b);
   const isUnlit = Boolean(pbr.unlit);
   const pureEmissive = !albedoTex && hasEmissive && maxAlbedo < 0.05;
-  if (isUnlit || pureEmissive) {
+  const brightEmissiveBeacon = !albedoTex && hasEmissive && emissiveIntensity >= 1.5;
+  if (isUnlit || pureEmissive || brightEmissiveBeacon) {
     std.disableLighting = true;
     if (isUnlit && !hasEmissive && !albedoTex) {
       std.emissiveColor = albedoSrgb.clone();
@@ -250,15 +257,15 @@ export interface ToxicModelCatalogOptions {
 export interface ProgressiveModelLoadOptions {
   readonly batchSize?: number;
   readonly yieldFrame?: () => Promise<void>;
-  readonly onModelLoaded?: (loaded: number, total: number, id: ToxicModelId) => void;
+  readonly onModelLoaded?: (loaded: number, total: number, id: CatalogModelId) => void;
 }
 
 export class ToxicModelCatalog {
   private readonly scene: Scene;
-  private readonly assets = new Map<ToxicModelId, ManagedModelAsset>();
-  private readonly specById = new Map<ToxicModelId, CatalogEntrySpec>();
+  private readonly assets = new Map<CatalogModelId, ManagedModelAsset>();
+  private readonly specById = new Map<CatalogModelId, CatalogEntrySpec>();
   private readonly convertedMaterials: StandardMaterial[] = [];
-  private readonly loadedIds = new Set<ToxicModelId>();
+  private readonly loadedIds = new Set<CatalogModelId>();
   private readonly onAllLoaded: (() => void) | undefined;
   private readonly skipNetworkLoad: boolean;
   private disposed = false;
@@ -311,11 +318,11 @@ export class ToxicModelCatalog {
     return this.assets.size;
   }
 
-  isLoaded(id: ToxicModelId): boolean {
+  isLoaded(id: CatalogModelId): boolean {
     return this.assets.get(id)?.isLoaded() ?? false;
   }
 
-  getAssetSpec(id: ToxicModelId): CompiledModelAsset | undefined {
+  getAssetSpec(id: CatalogModelId): CompiledModelAsset | undefined {
     return this.assets.get(id)?.asset;
   }
 
@@ -323,7 +330,7 @@ export class ToxicModelCatalog {
     return this.disposed || this.scene.isDisposed;
   }
 
-  instantiate(id: ToxicModelId, options: ModelInstanceOptions = {}): ModelInstance | null {
+  instantiate(id: CatalogModelId, options: ModelInstanceOptions = {}): ModelInstance | null {
     if (this.isAborted()) {
       return null;
     }
@@ -402,7 +409,7 @@ export class ToxicModelCatalog {
   }
 
   private optimizeContainerMaterials(
-    id: ToxicModelId,
+    id: CatalogModelId,
     container: AssetContainer,
     maxLights: number,
   ): void {
@@ -471,7 +478,7 @@ export class ToxicModelCatalog {
     }
   }
 
-  private async loadSingleModel(id: ToxicModelId): Promise<boolean> {
+  private async loadSingleModel(id: CatalogModelId): Promise<boolean> {
     const managed = this.assets.get(id);
     if (!managed) {
       return false;

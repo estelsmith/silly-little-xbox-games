@@ -39,6 +39,9 @@ function createTestSim(overrides?: Partial<MutableTestSim>): MutableTestSim {
       inMud: false,
       inVehicle: false,
       activeWeapon: "assault-rifle",
+      weaponSwapTimerSec: 0,
+      weaponSwapDurationSec: 0,
+      weaponSwapFrom: "assault-rifle",
       ammo: {
         "assault-rifle": { mag: 32, reserve: 160 },
         "holo-shotgun": { mag: 6, reserve: 36 },
@@ -57,6 +60,7 @@ function createTestSim(overrides?: Partial<MutableTestSim>): MutableTestSim {
       grenades: 3,
       maxGrenades: 4,
       grenadeCooldownSec: 0,
+      grenadeThrowTimerSec: 0,
       skillCooldownSec: 0,
       skillActiveSec: 0,
       adsBlend: 0,
@@ -117,6 +121,8 @@ function createMockSubPartContainer(scene: Scene, url: string): AssetContainer {
   } else if (url.includes("tactical-hands")) {
     addPart("HandRight");
     addPart("HandLeft", true);
+  } else if (url.includes("frag-grenade")) {
+    addPart("FragGrenadeBody");
   } else {
     addPart("WonderboyBat");
   }
@@ -371,20 +377,22 @@ describe("ToxicViewmodelRenderer", () => {
     expect(Number.isFinite(gunPivot?.position.z ?? Number.NaN)).toBe(true);
     expect(Number.isFinite(gunPivot?.rotation.x ?? Number.NaN)).toBe(true);
 
-    // Muzzle flash toggles for flamethrower & shotgun
+    // Muzzle flash toggles for flamethrower (tight nozzle pilot, zero cones!) & shotgun
     sim.player.activeWeapon = "flamethrower";
     sim.player.fireCooldownSec = 0.08;
     sim.player.recoilKick = 0.25;
     sim.visualTimeSec = 1.2;
     renderer.sync(sim, 1 / 60);
     expect(scene.getTransformNodeByName("vm-muzzle-node")?.isEnabled()).toBe(true);
-    expect(scene.getMeshByName("vm-flame-cone")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("vm-flame-cone")).toBeNull();
+    expect(scene.getMeshByName("vm-flame-inner-cone")).toBeNull();
+    expect(scene.getMeshByName("vm-flame-nozzle-flare")?.isEnabled()).toBe(true);
 
     sim.player.activeWeapon = "holo-shotgun";
     sim.player.recoilKick = 0.9;
     sim.player.fireCooldownSec = 0.6;
     renderer.sync(sim, 1 / 60);
-    expect(scene.getMeshByName("vm-flame-cone")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("vm-flame-nozzle-flare")?.isEnabled()).toBe(false);
     expect(scene.getMeshByName("vm-muzzle-star")?.isEnabled()).toBe(true);
   });
 
@@ -729,7 +737,7 @@ describe("ToxicViewmodelRenderer", () => {
     const baseNodes = scene.transformNodes.length;
 
     const renderer = new ToxicViewmodelRenderer(scene, camera, catalog);
-    expect(scene.textures.length).toBe(baseTextures + 3);
+    expect(scene.textures.length).toBe(baseTextures + 5);
 
     const weapons: readonly WeaponId[] = ["assault-rifle", "holo-shotgun", "flamethrower"];
     const sim = createTestSim();
@@ -787,17 +795,246 @@ describe("ToxicViewmodelRenderer", () => {
       scaleSpy.mockRestore();
     }
 
-    // Shader warmup enables flash/flame/ballistic pools & preserves them during sync, then cleans up on false
+    // Shader warmup enables flash/nozzle/flame-stream/offhand/ballistic pools & preserves them during sync, then cleans up on false
     renderer.setShaderWarmupActive(true);
     expect(scene.getTransformNodeByName("vm-muzzle-node")?.isEnabled()).toBe(true);
-    expect(scene.getMeshByName("vm-flame-cone")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("vm-flame-nozzle-flare")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("vm-flame-puff-0")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("vm-flame-spark-0")?.isEnabled()).toBe(true);
+    expect(scene.getMeshByName("vm-flame-smoke-0")?.isEnabled()).toBe(true);
+    expect(scene.getTransformNodeByName("toxic-vm-offhand-throw-root")?.isEnabled()).toBe(true);
     expect(scene.getMeshByName("vm-shell-ar-0")?.isEnabled()).toBe(true);
     renderer.sync(sim, 1 / 60);
     expect(scene.getTransformNodeByName("vm-muzzle-node")?.isEnabled()).toBe(true);
 
     renderer.setShaderWarmupActive(false);
     expect(scene.getTransformNodeByName("vm-muzzle-node")?.isEnabled()).toBe(false);
-    expect(scene.getMeshByName("vm-flame-cone")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("vm-flame-nozzle-flare")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("vm-flame-puff-0")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("vm-flame-spark-0")?.isEnabled()).toBe(false);
+    expect(scene.getMeshByName("vm-flame-smoke-0")?.isEnabled()).toBe(false);
+    expect(scene.getTransformNodeByName("toxic-vm-offhand-throw-root")?.isEnabled()).toBe(false);
     expect(scene.getMeshByName("vm-shell-ar-0")?.isEnabled()).toBe(false);
+  });
+
+  it("animates smooth 2-phase weapon swaps: holds weaponSwapFrom during holster drop (<0.44), dips deep at trough, and draws target weapon (>=0.44)", () => {
+    const { engine, scene, catalog, renderer } = createRig();
+    cleanups.push(() => {
+      renderer.dispose();
+      catalog.dispose();
+      scene.dispose();
+      engine.dispose();
+    });
+
+    const gunPivot = scene.getTransformNodeByName("toxic-vm-gun-pivot");
+    const arRoot = scene.getTransformNodeByName("vm-slot-assault-rifle");
+    const sgRoot = scene.getTransformNodeByName("vm-slot-holo-shotgun");
+    expect(gunPivot).not.toBeNull();
+    expect(arRoot).not.toBeNull();
+    expect(sgRoot).not.toBeNull();
+
+    const sim = createTestSim({ mode: "playing" });
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    const restY = gunPivot?.position.y ?? 0;
+    expect(arRoot?.isEnabled()).toBe(true);
+    expect(sgRoot?.isEnabled()).toBe(false);
+
+    // Initiate swap from Assault Rifle -> Holo Shotgun (0.46s)
+    sim.player.weaponSwapFrom = "assault-rifle";
+    sim.player.activeWeapon = "holo-shotgun";
+    sim.player.weaponSwapDurationSec = 0.46;
+
+    // Phase 1 Holster Drop (progress = 0.25): outgoing AR stays visible and drops downward
+    sim.player.weaponSwapTimerSec = 0.46 * (1 - 0.25);
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(arRoot?.isEnabled()).toBe(true);
+    expect(sgRoot?.isEnabled()).toBe(false);
+    expect(gunPivot?.position.y ?? 0).toBeLessThan(restY - 0.08);
+
+    // Approaching nadir (progress = 0.42): outgoing AR is deeply tucked off bottom edge
+    sim.player.weaponSwapTimerSec = 0.46 * (1 - 0.42);
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(arRoot?.isEnabled()).toBe(true);
+    expect(sgRoot?.isEnabled()).toBe(false);
+    const troughY = gunPivot?.position.y ?? 0;
+    expect(troughY).toBeLessThan(restY - 0.28);
+
+    // Phase 2 Draw Rise right after cutover (progress = 0.46): target Shotgun swaps in while offscreen
+    sim.player.weaponSwapTimerSec = 0.46 * (1 - 0.46);
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(arRoot?.isEnabled()).toBe(false);
+    expect(sgRoot?.isEnabled()).toBe(true);
+    expect(gunPivot?.position.y ?? 0).toBeLessThan(restY - 0.25);
+
+    // Mid-draw rise (progress = 0.78): climbs smoothly back toward hip pose
+    sim.player.weaponSwapTimerSec = 0.46 * (1 - 0.78);
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(sgRoot?.isEnabled()).toBe(true);
+    expect(gunPivot?.position.y ?? 0).toBeGreaterThan(troughY + 0.2);
+
+    // Complete swap (timer = 0): cleanly settled on target weapon hip pose
+    sim.player.weaponSwapTimerSec = 0;
+    sim.player.weaponSwapDurationSec = 0;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(sgRoot?.isEnabled()).toBe(true);
+    expect(Math.abs((gunPivot?.position.y ?? 0) - -0.23)).toBeLessThan(0.02);
+  });
+
+  it("smoothly dips firearm, swaps offhand frag-grenade model, hides held grenade on release (>=0.06), and keeps throw arc strictly in lower-left quadrant", async () => {
+    const { engine, scene, catalog, renderer } = createRig({ withMockModels: true });
+    cleanups.push(() => {
+      renderer.dispose();
+      catalog.dispose();
+      scene.dispose();
+      engine.dispose();
+    });
+
+    await catalog.loadProgressive();
+    renderer.rebuildFromModels();
+
+    const gunPivot = scene.getTransformNodeByName("toxic-vm-gun-pivot");
+    const offhandRoot = scene.getTransformNodeByName("toxic-vm-offhand-throw-root");
+    const offhandGrenade = scene.getTransformNodeByName("toxic-vm-offhand-grenade-root");
+    const handLeftMesh = scene.meshes.find((m) => m.name.endsWith("_HandLeft"));
+    expect(offhandRoot?.isEnabled()).toBe(false);
+    expect(offhandGrenade?.isEnabled()).toBe(false);
+    // Real frag-grenade model replaced the procedural fallback meshes
+    expect(scene.getMeshByName("vm-offhand-grenade-body")).toBeNull();
+    expect(scene.meshes.some((m) => m.name.startsWith("vm-offhand-frag_"))).toBe(true);
+
+    const sim = createTestSim({ mode: "playing" });
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    const restX = gunPivot?.position.x ?? 0;
+    const restY = gunPivot?.position.y ?? 0;
+    const restRotZ = gunPivot?.rotation.z ?? 0;
+
+    // Brief release window (throwT = 0.02 < 0.06): offhand + real frag-grenade briefly visible, gun HandLeft hidden
+    sim.player.grenadeThrowTimerSec = 0.5 * (1 - 0.02);
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(offhandRoot?.isEnabled()).toBe(true);
+    expect(offhandGrenade?.isEnabled()).toBe(true);
+    expect(handLeftMesh?.isEnabled()).toBe(false);
+
+    // Immediately after release (throwT = 0.08 >= 0.06): held grenade hides so zero duplicate grenade appears
+    sim.player.grenadeThrowTimerSec = 0.5 * (1 - 0.08);
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(offhandRoot?.isEnabled()).toBe(true);
+    expect(offhandGrenade?.isEnabled()).toBe(false);
+
+    // Mid-throw follow-through (throwT = 0.28): gun dips down-right, offhand stays open-handed
+    sim.player.grenadeThrowTimerSec = 0.5 * (1 - 0.28);
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(gunPivot?.position.y ?? 0).toBeLessThan(restY - 0.12);
+    expect(gunPivot?.position.x ?? 0).toBeGreaterThan(restX + 0.04);
+    expect(gunPivot?.rotation.z ?? 0).toBeLessThan(restRotZ - 0.16);
+    expect(offhandRoot?.isEnabled()).toBe(true);
+    expect(offhandGrenade?.isEnabled()).toBe(false);
+    expect(handLeftMesh?.isEnabled()).toBe(false);
+
+    // Sweep the full throw arc and verify offhand stays strictly in lower-left quadrant (never crossing crosshair)
+    for (let step = 0; step < 50; step += 1) {
+      const throwT = step * 0.02;
+      sim.player.grenadeThrowTimerSec = Math.max(0.001, 0.5 * (1 - throwT));
+      renderer.sync(sim, 1 / 60, createZeroMotion());
+      expect(offhandRoot?.position.x ?? 0).toBeLessThanOrEqual(-0.21);
+      expect(offhandRoot?.position.x ?? 0).toBeGreaterThanOrEqual(-0.43);
+      expect(offhandRoot?.position.y ?? 0).toBeLessThanOrEqual(-0.14);
+      expect(offhandGrenade?.isEnabled()).toBe(throwT < 0.06);
+    }
+
+    // Idle (timer = 0): offhand hides cleanly and gun HandLeft restores
+    sim.player.grenadeThrowTimerSec = 0;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(offhandRoot?.isEnabled()).toBe(false);
+    expect(offhandGrenade?.isEnabled()).toBe(false);
+    expect(handLeftMesh?.isEnabled()).toBe(true);
+    expect(Math.abs((gunPivot?.position.y ?? 0) - restY)).toBeLessThan(0.015);
+  });
+
+  it("emits world-space billowing flamethrower puffs, sparks, and smoke with zero cone geometry, terrain skimming, and clean lifecycle expiry", () => {
+    const { engine, scene, camera, catalog, renderer } = createRig();
+    cleanups.push(() => {
+      renderer.dispose();
+      catalog.dispose();
+      scene.dispose();
+      engine.dispose();
+    });
+
+    // Zero geometric cone meshes exist anywhere in the scene
+    expect(scene.getMeshByName("vm-flame-cone")).toBeNull();
+    expect(scene.getMeshByName("vm-flame-inner-cone")).toBeNull();
+
+    const flameRoot = scene.getTransformNodeByName("toxic-vm-flame-stream-root");
+    expect(flameRoot).not.toBeNull();
+    expect(flameRoot?.parent).toBeNull();
+
+    const groundY = sampleTerrainHeight(0, -70);
+    camera.position.set(0, groundY + 1.65, -70);
+    camera.rotation.set(0.32, 0, 0); // Aim slightly downward toward terrain so puffs skim mud!
+
+    const sim = createTestSim({ mode: "playing" });
+    sim.player.activeWeapon = "flamethrower";
+    sim.player.fireCooldownSec = 0.08;
+    sim.player.recoilKick = 0.25;
+
+    // Fire for 24 frames (~0.4s) while sweeping yaw left->right to create a curving world-space fire ribbon
+    for (let i = 0; i < 24; i += 1) {
+      camera.rotation.y = (i - 12) * 0.03;
+      sim.visualTimeSec += 1 / 60;
+      renderer.sync(sim, 1 / 60, createZeroMotion());
+    }
+
+    const activePuffs = getEnabledMeshesByPrefix(scene, "vm-flame-puff-");
+    const activeSparks = getEnabledMeshesByPrefix(scene, "vm-flame-spark-");
+    const activeSmoke = getEnabledMeshesByPrefix(scene, "vm-flame-smoke-");
+
+    expect(activePuffs.length).toBeGreaterThanOrEqual(12);
+    expect(activePuffs.length).toBeLessThanOrEqual(44);
+    expect(activeSparks.length).toBeGreaterThanOrEqual(6);
+    expect(activeSparks.length).toBeLessThanOrEqual(26);
+    expect(activeSmoke.length).toBeGreaterThanOrEqual(3);
+    expect(activeSmoke.length).toBeLessThanOrEqual(14);
+
+    // Verify all world-space stream meshes render in group 0 (non-pickable) and stay above terrain
+    let maxPuffScale = 0;
+    const seenMaterials = new Set<string>();
+    for (const puff of activePuffs) {
+      expect(puff.renderingGroupId).toBe(0);
+      expect(puff.isPickable).toBe(false);
+      maxPuffScale = Math.max(maxPuffScale, puff.scaling.x);
+      if (puff.material) {
+        seenMaterials.add(puff.material.name);
+      }
+      const floor = sampleTerrainHeight(puff.position.x, puff.position.z);
+      expect(puff.position.y).toBeGreaterThanOrEqual(floor + 0.2);
+    }
+    // Older puffs expand as they billow and cool across multiple temperature tiers
+    expect(maxPuffScale).toBeGreaterThan(0.5);
+    expect(seenMaterials.size).toBeGreaterThanOrEqual(2);
+
+    // Stop firing and advance 1.1s -> all world-space puffs/sparks/smoke cool and recycle to 0
+    sim.player.fireCooldownSec = 0;
+    sim.player.recoilKick = 0;
+    for (let i = 0; i < 70; i += 1) {
+      sim.visualTimeSec += 1 / 60;
+      renderer.sync(sim, 1 / 60, createZeroMotion());
+    }
+    expect(getEnabledMeshesByPrefix(scene, "vm-flame-puff-")).toHaveLength(0);
+    expect(getEnabledMeshesByPrefix(scene, "vm-flame-spark-")).toHaveLength(0);
+    expect(getEnabledMeshesByPrefix(scene, "vm-flame-smoke-")).toHaveLength(0);
+
+    // Emit again and verify worldRevision bump clears active flame stream immediately
+    sim.player.fireCooldownSec = 0.08;
+    sim.player.recoilKick = 0.25;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(getEnabledMeshesByPrefix(scene, "vm-flame-puff-").length).toBeGreaterThan(0);
+
+    sim.player.fireCooldownSec = 0;
+    sim.player.recoilKick = 0;
+    sim.worldRevision += 1;
+    renderer.sync(sim, 1 / 60, createZeroMotion());
+    expect(getEnabledMeshesByPrefix(scene, "vm-flame-puff-")).toHaveLength(0);
+    expect(getEnabledMeshesByPrefix(scene, "vm-flame-spark-")).toHaveLength(0);
+    expect(getEnabledMeshesByPrefix(scene, "vm-flame-smoke-")).toHaveLength(0);
   });
 });

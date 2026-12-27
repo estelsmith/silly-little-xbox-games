@@ -5,7 +5,6 @@
 // @source-hash ar-shot-3:6607da266a4d38af
 // @source-hash shotgun-shot-1:dbc63ac9e602961c
 // @source-hash shotgun-shot-2:dff0736cf6209edb
-// @source-hash turret-shot:2f5cf8f5532653f7
 // @source-hash drone-shot:241047b8894a8786
 // @source-hash flamethrower-loop:1ed126c0ab8a9e3b
 // @source-hash reload-mag-out:7d130646a52d8343
@@ -30,8 +29,10 @@
 // @source-hash zombie-death:9f3afdc36a1931a7
 // @source-hash boss-roar:63eba7985f4dff2c
 // @source-hash boss-slam:628f87f974fe7642
-// @source-hash explosion-heavy-1:d28bd0489de6f696
-// @source-hash explosion-heavy-2:66992db39e443cbb
+// @source-hash grenade-explosion-1:400dfdb295e1d706
+// @source-hash grenade-explosion-2:4abf8b570b6bb1eb
+// @source-hash explosion-heavy-1:acd3b242a662af14
+// @source-hash explosion-heavy-2:3497333cb0103ee5
 // @source-hash emp-blast:ac59a6ba8e07b411
 // @source-hash winch-ratchet:9890db26c3970d55
 // @source-hash vehicle-door:4c862ec0c4566b4d
@@ -56,7 +57,6 @@ import arShot2AudioUrl from "./audio/ar-shot-2.mp3";
 import arShot3AudioUrl from "./audio/ar-shot-3.mp3";
 import shotgunShot1AudioUrl from "./audio/shotgun-shot-1.mp3";
 import shotgunShot2AudioUrl from "./audio/shotgun-shot-2.mp3";
-import turretShotAudioUrl from "./audio/turret-shot.mp3";
 import droneShotAudioUrl from "./audio/drone-shot.mp3";
 import flamethrowerLoopAudioUrl from "./audio/flamethrower-loop.mp3";
 import reloadMagOutAudioUrl from "./audio/reload-mag-out.mp3";
@@ -81,6 +81,8 @@ import spitterGurgleAudioUrl from "./audio/spitter-gurgle.mp3";
 import zombieDeathAudioUrl from "./audio/zombie-death.mp3";
 import bossRoarAudioUrl from "./audio/boss-roar.mp3";
 import bossSlamAudioUrl from "./audio/boss-slam.mp3";
+import grenadeExplosion1AudioUrl from "./audio/grenade-explosion-1.mp3";
+import grenadeExplosion2AudioUrl from "./audio/grenade-explosion-2.mp3";
 import explosionHeavy1AudioUrl from "./audio/explosion-heavy-1.mp3";
 import explosionHeavy2AudioUrl from "./audio/explosion-heavy-2.mp3";
 import empBlastAudioUrl from "./audio/emp-blast.mp3";
@@ -164,18 +166,6 @@ const SHOTGUN_SHOT_2_AUDIO: CompiledAudioAsset = {
   loop: false,
   gain: 1.12,
   group: "shotgun-shot",
-};
-
-const TURRET_SHOT_AUDIO: CompiledAudioAsset = {
-  id: "turret-shot",
-  url: turretShotAudioUrl,
-  kind: "sfx",
-  durationSec: 0.287,
-  sampleRate: 44100,
-  channels: 1,
-  bytes: 3806,
-  loop: false,
-  gain: 1,
 };
 
 const DRONE_SHOT_AUDIO: CompiledAudioAsset = {
@@ -473,16 +463,42 @@ const BOSS_SLAM_AUDIO: CompiledAudioAsset = {
   gain: 1.18,
 };
 
+const GRENADE_EXPLOSION_1_AUDIO: CompiledAudioAsset = {
+  id: "grenade-explosion-1",
+  url: grenadeExplosion1AudioUrl,
+  kind: "sfx",
+  durationSec: 2.168,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 26376,
+  loop: false,
+  gain: 0.85,
+  group: "grenade-explosion",
+};
+
+const GRENADE_EXPLOSION_2_AUDIO: CompiledAudioAsset = {
+  id: "grenade-explosion-2",
+  url: grenadeExplosion2AudioUrl,
+  kind: "sfx",
+  durationSec: 2.168,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 26376,
+  loop: false,
+  gain: 0.85,
+  group: "grenade-explosion",
+};
+
 const EXPLOSION_HEAVY_1_AUDIO: CompiledAudioAsset = {
   id: "explosion-heavy-1",
   url: explosionHeavy1AudioUrl,
   kind: "sfx",
-  durationSec: 2.377,
+  durationSec: 2.482,
   sampleRate: 44100,
   channels: 1,
-  bytes: 28884,
+  bytes: 30138,
   loop: false,
-  gain: 1.15,
+  gain: 0.88,
   group: "explosion-heavy",
 };
 
@@ -490,12 +506,12 @@ const EXPLOSION_HEAVY_2_AUDIO: CompiledAudioAsset = {
   id: "explosion-heavy-2",
   url: explosionHeavy2AudioUrl,
   kind: "sfx",
-  durationSec: 1.437,
+  durationSec: 2.168,
   sampleRate: 44100,
   channels: 1,
-  bytes: 17599,
+  bytes: 26376,
   loop: false,
-  gain: 1.15,
+  gain: 0.88,
   group: "explosion-heavy",
 };
 
@@ -709,7 +725,6 @@ export const AUDIO_ASSET_LIST: readonly CompiledAudioAsset[] = [
   AR_SHOT_3_AUDIO,
   SHOTGUN_SHOT_1_AUDIO,
   SHOTGUN_SHOT_2_AUDIO,
-  TURRET_SHOT_AUDIO,
   DRONE_SHOT_AUDIO,
   FLAMETHROWER_LOOP_AUDIO,
   RELOAD_MAG_OUT_AUDIO,
@@ -734,6 +749,8 @@ export const AUDIO_ASSET_LIST: readonly CompiledAudioAsset[] = [
   ZOMBIE_DEATH_AUDIO,
   BOSS_ROAR_AUDIO,
   BOSS_SLAM_AUDIO,
+  GRENADE_EXPLOSION_1_AUDIO,
+  GRENADE_EXPLOSION_2_AUDIO,
   EXPLOSION_HEAVY_1_AUDIO,
   EXPLOSION_HEAVY_2_AUDIO,
   EMP_BLAST_AUDIO,

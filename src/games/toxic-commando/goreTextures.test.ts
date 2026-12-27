@@ -163,6 +163,10 @@ const ALL_GORE_KEYS = [
   "bloodPoolAtlas",
   "acidPuddle",
   "mudClod",
+  "fireballCloud",
+  "smokePlume",
+  "sparkStreak",
+  "blastScorch",
 ] as const satisfies readonly (keyof Omit<GoreTexturePack, "enabled" | "dispose">)[];
 
 const PIXEL_GORE_KEYS = [
@@ -170,6 +174,10 @@ const PIXEL_GORE_KEYS = [
   "bloodPoolAtlas",
   "acidPuddle",
   "mudClod",
+  "fireballCloud",
+  "smokePlume",
+  "sparkStreak",
+  "blastScorch",
 ] as const satisfies readonly (typeof ALL_GORE_KEYS)[number][];
 
 const VECTOR_GORE_KEYS = [
@@ -272,7 +280,7 @@ describe("goreTextures PS3 gore & combat VFX texture pack", () => {
     expect(scene.textures).toHaveLength(0);
   });
 
-  it("generates all 7 gore & VFX textures with expected sizes, alpha pixels, clean margins, and zero leaks on dispose", () => {
+  it("generates all 11 gore & combat VFX textures with expected sizes, alpha pixels, clean margins, and zero leaks on dispose", () => {
     const { scene } = createBrowserLikeScene();
     const pack = createGoreTexturePack(scene);
 
@@ -288,7 +296,7 @@ describe("goreTextures PS3 gore & combat VFX texture pack", () => {
       expect(tex?.anisotropicFilteringLevel).toBe(4);
     }
 
-    // Verify exact resolutions for all 7 textures
+    // Verify exact resolutions for all 11 textures
     expect(pack.crimson?.getSize()).toEqual({ width: 256, height: 256 });
     expect(pack.toxic?.getSize()).toEqual({ width: 256, height: 256 });
     expect(pack.molten?.getSize()).toEqual({ width: 256, height: 256 });
@@ -296,6 +304,10 @@ describe("goreTextures PS3 gore & combat VFX texture pack", () => {
     expect(pack.bloodPoolAtlas?.getSize()).toEqual({ width: 512, height: 512 });
     expect(pack.acidPuddle?.getSize()).toEqual({ width: 256, height: 256 });
     expect(pack.mudClod?.getSize()).toEqual({ width: 128, height: 128 });
+    expect(pack.fireballCloud?.getSize()).toEqual({ width: 128, height: 128 });
+    expect(pack.smokePlume?.getSize()).toEqual({ width: 128, height: 128 });
+    expect(pack.sparkStreak?.getSize()).toEqual({ width: 64, height: 128 });
+    expect(pack.blastScorch?.getSize()).toEqual({ width: 256, height: 256 });
 
     // Backwards-compatible vector gore splatters execute draw calls cleanly
     for (const key of VECTOR_GORE_KEYS) {
