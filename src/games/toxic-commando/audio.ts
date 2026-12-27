@@ -25,6 +25,7 @@ export interface ToxicCommandoAudioOptions {
 
 const UI_MASTER_GAIN_LEVEL = 0.45;
 const THUNDER_INTERVAL_MS = 22000;
+const FLAMER_HOLD_MS = 190;
 const ZOMBIE_VOCAL_COOLDOWN_SEC = 0.9;
 
 const MUSIC_CLIP_BY_STATE: Readonly<Record<Exclude<MusicIntensityState, "silent">, string>> = {
@@ -95,6 +96,9 @@ export class ToxicCommandoAudio {
   private engineInMud = false;
   private engineRevBoost = 0;
 
+  private flamerActive = false;
+  private flamerStopTimer: ReturnType<typeof setTimeout> | null = null;
+
   private lastZombieVocalTimeSec = -999;
 
   constructor(
@@ -116,6 +120,7 @@ export class ToxicCommandoAudio {
       this.soundBank.setSuspended(hidden);
       if (hidden) {
         this.stopThunderTimer();
+        this.stopFlamerLoop(0.05);
       } else {
         this.syncActiveContinuousLayers();
       }
@@ -151,6 +156,7 @@ export class ToxicCommandoAudio {
 
     if (state === "silent" || this.pageHidden || this.disposed) {
       this.soundBank.setMusicTrack(null, 0.55);
+      this.stopFlamerLoop(0.08);
       if (!this.rainWanted || this.pageHidden || this.disposed) {
         this.syncRainLayer();
       }
@@ -319,6 +325,7 @@ export class ToxicCommandoAudio {
     this.engineWanted = false;
     this.rainWanted = false;
     this.stopThunderTimer();
+    this.stopFlamerLoop(0.02);
     this.unsubscribeVisibility();
 
     this.soundBank.dispose();
@@ -427,10 +434,9 @@ export class ToxicCommandoAudio {
     if (weapon === "assault-rifle") {
       if (
         !this.soundBank.playGroup("ar-shot", {
-          rateJitter: 0.045,
-          sendToReverb: 0.16,
-          duckMusic: 0.08,
-          maxConcurrent: 4,
+          rateJitter: 0.024,
+          sendToReverb: 0.05,
+          maxConcurrent: 2,
         })
       ) {
         this.scheduleUiTone(ctx, 130, 44, 0.075, 0.22, "triangle", 0);
@@ -441,10 +447,10 @@ export class ToxicCommandoAudio {
     if (weapon === "holo-shotgun") {
       if (
         !this.soundBank.playGroup("shotgun-shot", {
-          rateJitter: 0.04,
-          sendToReverb: 0.24,
+          rateJitter: 0.03,
+          sendToReverb: 0.16,
           duckMusic: 0.22,
-          maxConcurrent: 3,
+          maxConcurrent: 2,
         })
       ) {
         this.scheduleUiTone(ctx, 96, 32, 0.18, 0.3, "sawtooth", 0);
@@ -452,16 +458,7 @@ export class ToxicCommandoAudio {
       return;
     }
 
-    if (
-      !this.soundBank.playClip("flamethrower-burst", {
-        rateJitter: 0.06,
-        sendToReverb: 0.08,
-        cooldownSec: 0.14,
-        maxConcurrent: 2,
-      })
-    ) {
-      this.scheduleUiTone(ctx, 84, 58, 0.12, 0.14, "sawtooth", 0);
-    }
+    this.pulseFlamerLoop(ctx);
   }
 
   private playTurretFire(): void {
@@ -470,10 +467,10 @@ export class ToxicCommandoAudio {
     this.ensureAudioGraphReady(ctx);
     if (
       !this.soundBank.playClip("turret-shot", {
-        rateJitter: 0.05,
-        sendToReverb: 0.14,
+        rateJitter: 0.03,
+        sendToReverb: 0.06,
         cooldownSec: 0.06,
-        maxConcurrent: 3,
+        maxConcurrent: 2,
       })
     ) {
       this.scheduleUiTone(ctx, 118, 38, 0.09, 0.2, "sawtooth", 0);
@@ -993,6 +990,15 @@ export class ToxicCommandoAudio {
     if ((clipId === "v8-engine-loop" || clipId === "mud-churn-loop") && this.engineWanted) {
       this.syncEngineLayers();
     }
+    if (clipId === "flamethrower-loop" && this.flamerActive) {
+      this.soundBank.syncLoop("flamethrower-loop", {
+        active: true,
+        gain: 0.85,
+        playbackRate: 1.0,
+        lowpassHz: 6200,
+        fadeSec: 0.05,
+      });
+    }
   }
 
   private syncActiveContinuousLayers(): void {
@@ -1058,6 +1064,40 @@ export class ToxicCommandoAudio {
       clearInterval(this.thunderTimer);
       this.thunderTimer = null;
     }
+  }
+
+  private pulseFlamerLoop(ctx: AudioContext): void {
+    this.flamerActive = true;
+    const playing = this.soundBank.syncLoop("flamethrower-loop", {
+      active: true,
+      gain: 0.85,
+      playbackRate: 1.0,
+      lowpassHz: 6200,
+      fadeSec: 0.05,
+    });
+    if (!playing) {
+      this.scheduleUiTone(ctx, 84, 58, 0.12, 0.14, "sawtooth", 0);
+    }
+    if (this.flamerStopTimer !== null) {
+      clearTimeout(this.flamerStopTimer);
+    }
+    this.flamerStopTimer = setTimeout(() => {
+      this.flamerStopTimer = null;
+      this.flamerActive = false;
+      this.soundBank.syncLoop("flamethrower-loop", { active: false, gain: 0, fadeSec: 0.14 });
+    }, FLAMER_HOLD_MS);
+  }
+
+  private stopFlamerLoop(fadeSec: number): void {
+    if (this.flamerStopTimer !== null) {
+      clearTimeout(this.flamerStopTimer);
+      this.flamerStopTimer = null;
+    }
+    if (!this.flamerActive) {
+      return;
+    }
+    this.flamerActive = false;
+    this.soundBank.syncLoop("flamethrower-loop", { active: false, gain: 0, fadeSec });
   }
 
   private syncEngineLayers(): void {

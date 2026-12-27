@@ -541,6 +541,31 @@ describe("ToxicCommandoAudio", () => {
     audio.dispose();
   });
 
+  it("drives the flamethrower as a seamless continuous loop while firing and fades cleanly on release", async () => {
+    vi.useFakeTimers();
+    const fake = createFakeAudioContext("running");
+    const loader = createImmediateMockLoader();
+    const audio = new ToxicCommandoAudio(() => fake.ctx, { loader });
+
+    audio.unlock();
+    await flushMicrotasks();
+
+    const before = fake.bufferSources.length;
+    audio.handleEvents([{ type: "weapon-fire", weapon: "flamethrower" }]);
+    // Second rapid tick while trigger is held reuses the active loop without spawning a second voice
+    vi.advanceTimersByTime(70);
+    audio.handleEvents([{ type: "weapon-fire", weapon: "flamethrower" }]);
+
+    const flamerLoops = fake.bufferSources.slice(before).filter((src) => src.loop);
+    expect(flamerLoops.length).toBe(1);
+
+    // Releasing trigger fades out and stops the flamethrower loop after the hold window
+    vi.advanceTimersByTime(400);
+    expect(flamerLoops[0]?.stop).toHaveBeenCalled();
+
+    audio.dispose();
+  });
+
   it("suspends SoundBank on document visibilitychange hide and resumes cleanly on show", async () => {
     let visibilityListener: () => void = () => {};
     const fakeDocument = {

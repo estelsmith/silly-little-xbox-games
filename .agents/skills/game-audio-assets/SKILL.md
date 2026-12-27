@@ -45,6 +45,12 @@ rejects any audio file not declared in `assets-src/<game-id>/audio.json`.
     or voices into your SFX. Describe strictly what you _want_ to hear in pure physical foley terms.
   - For rapid-fire or frequent SFX (footsteps, gunshots, zombie growls), generate **2–3 variations**
     sharing a `"group"` (different `seed`s) so `SoundBank.playGroup(...)` cycles naturally.
+  - **Video-Game Rapid-Fire Weapon Rule:** Never use long (`0.6s+`), shrill outdoor rifle cracks
+    for automatic weapons. Shape automatic weapon shots to **0ms transient onset**, **tight
+    `0.18s–0.24s` decay**, warm low-pass roll-off (`3.5–4.6 kHz`), bass-forward recoil thud +
+    consistent gunpowder punch across round-robin takes, minimal reverb send (`≤0.06`), and **no
+    `duckMusic`** on rapid fire. Use continuous `kind: "loop"` assets for beam/flamethrower weapons,
+    and always audition a simulated rapid-fire burst at the actual in-game fire rate!
   - For continuous loops (`kind: "loop"` or `"ambience"`), prompt for steady-state texture without
     sudden starts/stops (e.g., `"steady idling V8 truck engine running smoothly at constant RPM, continuous deep mechanical diesel exhaust rumble"`)
     and generate slightly longer than needed (`6–12s`) so `seamlessLoop: true` has clean material to
