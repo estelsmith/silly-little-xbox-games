@@ -2296,6 +2296,45 @@ describe("ToxicModelCatalog", () => {
     expect(brakeMat?.alpha ?? 0).toBeCloseTo(0.22, 2);
     expect(brakeMesh0?.scaling.x ?? 0).toBeCloseTo(0.55, 2);
 
+    // 7. Taillight billboard blooms follow chassis yaw/pitch/roll onto the recessed rear bumper lenses
+    const maverickChassis = scene.getTransformNodeByName("maverick-chassis");
+    const brakeBloomL = scene.getMeshByName("maverick-brake-bloom-l");
+    const brakeBloomR = scene.getMeshByName("maverick-brake-bloom-r");
+    expect(maverickChassis).not.toBeNull();
+    expect(brakeBloomL).not.toBeNull();
+    expect(brakeBloomR).not.toBeNull();
+    expect(brakeBloomL?.position.length() ?? 1).toBeCloseTo(0, 5);
+    expect(brakeBloomR?.position.length() ?? 1).toBeCloseTo(0, 5);
+
+    sim.vehicle.x = 12;
+    sim.vehicle.y = 1.5;
+    sim.vehicle.z = -34;
+    sim.vehicle.mudDepth = 0;
+    sim.vehicle.braking = true;
+    for (const [yaw, pitch, roll] of [
+      [0, 0, 0],
+      [Math.PI / 2, 0.08, -0.06],
+      [Math.PI, -0.05, 0.07],
+      [-2.15, 0.04, 0.05],
+    ] as const) {
+      sim.vehicle.yaw = yaw;
+      sim.vehicle.pitchTilt = pitch;
+      sim.vehicle.rollTilt = roll;
+      entities.sync(sim, 1 / 60);
+      maverickChassis?.computeWorldMatrix(true);
+      brakeBloomL?.computeWorldMatrix(true);
+      brakeBloomR?.computeWorldMatrix(true);
+
+      const chassisWorld = maverickChassis?.getWorldMatrix();
+      expect(chassisWorld).toBeDefined();
+      if (chassisWorld && brakeBloomL && brakeBloomR) {
+        const expectedL = Vector3.TransformCoordinates(new Vector3(-0.9, 0.8, -2.56), chassisWorld);
+        const expectedR = Vector3.TransformCoordinates(new Vector3(0.9, 0.8, -2.56), chassisWorld);
+        expect(Vector3.Distance(brakeBloomL.getAbsolutePosition(), expectedL)).toBeLessThan(0.005);
+        expect(Vector3.Distance(brakeBloomR.getAbsolutePosition(), expectedR)).toBeLessThan(0.005);
+      }
+    }
+
     entities.dispose();
     catalog.dispose();
     camera.dispose();

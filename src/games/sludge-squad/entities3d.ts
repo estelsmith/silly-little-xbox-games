@@ -2086,12 +2086,19 @@ export class ToxicEntitiesRenderer {
       this.brakeBloomMat.opacityTexture = this.explosionCoreTex;
     }
     for (const [sideName, sx] of [
-      ["l", -0.78],
-      ["r", 0.78],
+      ["l", -0.9],
+      ["r", 0.9],
     ] as const) {
+      // Non-billboarded anchor inherits full chassis yaw/pitch/roll so the local-(0,0,0)
+      // billboard bloom stays locked onto the recessed bumper taillight lens (±0.90, 0.80, -2.51).
+      const anchor = new TransformNode(`maverick-brake-anchor-${sideName}`, scene);
+      anchor.parent = this.brakeLightRoot;
+      anchor.position.set(sx, 0.8, -2.56);
+      this.ownedNodes.push(anchor);
+
       const bloom = CreatePlane(`maverick-brake-bloom-${sideName}`, { size: 1.0 }, scene);
-      bloom.parent = this.brakeLightRoot;
-      bloom.position.set(sx, 1.02, -2.38);
+      bloom.parent = anchor;
+      bloom.position.set(0, 0, 0);
       bloom.billboardMode = AbstractMesh.BILLBOARDMODE_ALL;
       bloom.material = this.brakeBloomMat;
       bloom.scaling.set(0.55, 0.55, 0.55);
