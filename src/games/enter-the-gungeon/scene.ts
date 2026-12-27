@@ -1,10 +1,11 @@
 import { FontCache, Scene, type Engine, type SceneActivationContext } from "excalibur";
+import type { RumbleOptions } from "../../shared/input.ts";
 import { detachNonLabelGraphics, flushSceneQueries } from "../../shared/poolable.ts";
 import type { GameContext } from "../../shared/types.ts";
 import { clearCachedUiFonts } from "../../shared/ui.ts";
 import { clearGungeonArtCaches, GungeonSpriteAtlas } from "./art.ts";
 import { GungeonAudio, type GungeonMusicMood } from "./audio.ts";
-import { createGungeonDebugHandle } from "./debugHandle.ts";
+import { createGungeonDebugHandle, type GungeonTelemetrySnapshot } from "./debugHandle.ts";
 import { GungeonEntityRenderer } from "./entityRenderer.ts";
 import { GungeonFxOverlay } from "./fxOverlay.ts";
 import { GungeonHud } from "./hud.ts";
@@ -15,6 +16,7 @@ import type {
   GamePhase,
   GungeoneerId,
   GungeonRecords,
+  InteractPrompt,
   RoomKind,
   SimEvent,
   SimInput,
@@ -27,10 +29,73 @@ const POINTER_MOVE_THRESHOLD_PX = 1.5;
 const AIM_STICK_DEADZONE = 0.05;
 const GAMEPAD_RETICLE_DISTANCE = 112;
 const MAX_STEP_DT_SEC = 0.05;
-const CAMERA_LEAD_X = 24;
-const CAMERA_LEAD_Y = 18;
-const CAMERA_MAX_OFFSET_X = 36;
-const CAMERA_MAX_OFFSET_Y = 24;
+
+const CAMERA_ZOOM_STANDARD = 0.96;
+const CAMERA_ZOOM_BOSS = 0.86;
+const CAMERA_ZOOM_LERP_RATE = 8;
+const CAMERA_LEAD_X = 16;
+const CAMERA_LEAD_Y = 12;
+const CAMERA_MAX_OFFSET_X = 18;
+const CAMERA_MAX_OFFSET_Y = 14;
+const CAMERA_BOSS_MAX_OFFSET_X = 12;
+const CAMERA_BOSS_MAX_OFFSET_Y = 10;
+const CAMERA_BOSS_BIAS_Y = 30;
+
+// Hoisted static rumble presets (zero per-event object allocation)
+const RUMBLE_BLANK_BLAST: RumbleOptions = {
+  durationMs: 220,
+  strongMagnitude: 0.8,
+  weakMagnitude: 0.6,
+};
+const RUMBLE_ACTIVE_ITEM: RumbleOptions = {
+  durationMs: 85,
+  strongMagnitude: 0.3,
+  weakMagnitude: 0.4,
+};
+const RUMBLE_PLAYER_HIT: RumbleOptions = {
+  durationMs: 180,
+  strongMagnitude: 0.75,
+  weakMagnitude: 0.5,
+};
+const RUMBLE_PLAYER_ARMOR_BREAK: RumbleOptions = {
+  durationMs: 230,
+  strongMagnitude: 0.85,
+  weakMagnitude: 0.65,
+};
+const RUMBLE_EXPLOSION: RumbleOptions = {
+  durationMs: 140,
+  strongMagnitude: 0.65,
+  weakMagnitude: 0.45,
+};
+const RUMBLE_BOSS_KILL: RumbleOptions = {
+  durationMs: 280,
+  strongMagnitude: 0.9,
+  weakMagnitude: 0.7,
+};
+const RUMBLE_TABLE_FLIP: RumbleOptions = {
+  durationMs: 65,
+  strongMagnitude: 0.2,
+  weakMagnitude: 0.32,
+};
+const RUMBLE_SECRET_SYNERGY: RumbleOptions = {
+  durationMs: 120,
+  strongMagnitude: 0.35,
+  weakMagnitude: 0.55,
+};
+
+interface MutableSimInput {
+  moveX: number;
+  moveY: number;
+  aimAngle: number;
+  fireHeld: boolean;
+  fireJustPressed: boolean;
+  dodgeJustPressed: boolean;
+  interactJustPressed: boolean;
+  reloadJustPressed: boolean;
+  blankJustPressed: boolean;
+  activeItemJustPressed: boolean;
+  swapWeaponDelta: -1 | 0 | 1;
+}
 
 type AimMode = "gamepad" | "mouse";
 
@@ -64,9 +129,64 @@ export class EnterTheGungeonScene extends Scene {
   private mouseAimWorldX = 0;
   private mouseAimWorldY = 0;
 
+  private cameraZoom = CAMERA_ZOOM_STANDARD;
+  private lastCameraRoomId = -1;
+
   private viewWidth = LOGICAL_WIDTH;
   private viewHeight = LOGICAL_HEIGHT;
   private lastEngine: Engine | null = null;
+  private lastCursor: "none" | "default" | null = null;
+
+  private atlasRefreshDirty = false;
+  private atlasMicrotaskQueued = false;
+
+  private audioSyncInitialized = false;
+  private lastAudioFrozen = false;
+  private lastAudioPhase: GamePhase | null = null;
+  private lastAudioRoomId = -1;
+  private lastAudioRoomKind: RoomKind | null = null;
+  private lastAudioRoomLocked = false;
+  private lastAudioBossAlive = false;
+
+  private readonly scratchSimInput: MutableSimInput = {
+    moveX: 0,
+    moveY: 0,
+    aimAngle: 0,
+    fireHeld: false,
+    fireJustPressed: false,
+    dodgeJustPressed: false,
+    interactJustPressed: false,
+    reloadJustPressed: false,
+    blankJustPressed: false,
+    activeItemJustPressed: false,
+    swapWeaponDelta: 0,
+  };
+
+  private readonly idleDebugInput: MutableSimInput = {
+    moveX: 0,
+    moveY: 0,
+    aimAngle: 0,
+    fireHeld: false,
+    fireJustPressed: false,
+    dodgeJustPressed: false,
+    interactJustPressed: false,
+    reloadJustPressed: false,
+    blankJustPressed: false,
+    activeItemJustPressed: false,
+    swapWeaponDelta: 0,
+  };
+
+  private readonly scratchGunRumble: {
+    durationMs: number;
+    weakMagnitude: number;
+    strongMagnitude: number;
+  } = {
+    durationMs: 48,
+    weakMagnitude: 0.2,
+    strongMagnitude: 0.08,
+  };
+
+  private readonly frameEvents: SimEvent[] = [];
 
   constructor(private readonly context: GameContext) {
     super();
@@ -89,8 +209,15 @@ export class EnterTheGungeonScene extends Scene {
     this.aimAngle = 0;
     this.lastPointerX = null;
     this.lastPointerY = null;
+    this.cameraZoom = CAMERA_ZOOM_STANDARD;
+    this.lastCameraRoomId = -1;
     this.runOutcomeRecorded = false;
     this.runStarted = false;
+    this.lastCursor = null;
+    this.atlasRefreshDirty = false;
+    this.atlasMicrotaskQueued = false;
+    this.audioSyncInitialized = false;
+    this.frameEvents.length = 0;
 
     if (activeEngine) {
       this.ensureSceneBuilt(activeEngine);
@@ -118,6 +245,7 @@ export class EnterTheGungeonScene extends Scene {
           }
           this.syncCanvasCursor();
           this.syncAudioPlayback();
+          this.syncAllVisuals(0);
         },
         areSpritesLoaded: () => this.atlas?.isAllLoaded() ?? false,
         stepSimulationFrame: (dtMs = 16) => {
@@ -170,14 +298,54 @@ export class EnterTheGungeonScene extends Scene {
           this.sim.debugGivePassive(passiveId);
           this.syncAllVisuals(0);
         },
+        giveActiveItem: (itemId) => {
+          this.sim.debugGiveActiveItem(itemId);
+          this.syncAllVisuals(0);
+        },
+        useActiveItem: () => {
+          const events = this.sim.debugUseActiveItem();
+          this.dispatchSimEvents(events);
+          this.syncAllVisuals(0);
+        },
         spawnEnemy: (kind, x, y) => {
           this.sim.debugSpawnEnemy(kind, x, y);
           this.syncAllVisuals(0);
         },
         spawnBoss: () => {
           this.sim.debugSpawnBoss();
+          this.syncAudioPlayback();
           this.syncAllVisuals(0);
         },
+        triggerBossIntro: (bossKind) => {
+          const events = this.sim.debugTriggerBossIntro(bossKind);
+          this.dispatchSimEvents(events);
+          this.syncCanvasCursor();
+          this.syncAudioPlayback();
+          this.syncAllVisuals(0);
+        },
+        spawnBreakable: (kind, x, y) => {
+          this.sim.debugSpawnBreakable(kind, x, y);
+          this.syncAllVisuals(0);
+        },
+        spawnHazard: (kind, x, y, radius) => {
+          this.sim.debugSpawnHazard(kind, x, y, radius);
+          this.syncAllVisuals(0);
+        },
+        triggerBelloStrike: () => {
+          const events = this.sim.debugTriggerBelloStrike();
+          this.dispatchSimEvents(events);
+          this.syncAllVisuals(0);
+        },
+        setSavedHearts: (halfHearts) => {
+          this.sim.debugSetSavedHearts(halfHearts);
+          this.syncAllVisuals(0);
+        },
+        openSecretWall: () => {
+          const events = this.sim.debugOpenSecretWall();
+          this.dispatchSimEvents(events);
+          this.syncAllVisuals(0);
+        },
+        getTelemetry: () => this.collectTelemetry(),
         triggerBlank: () => {
           const events = this.sim.debugTriggerBlank();
           this.dispatchSimEvents(events);
@@ -190,6 +358,7 @@ export class EnterTheGungeonScene extends Scene {
         },
         clearRoom: () => {
           this.sim.debugClearRoom();
+          this.syncAudioPlayback();
           this.syncAllVisuals(0);
         },
         clearBullets: () => {
@@ -211,6 +380,7 @@ export class EnterTheGungeonScene extends Scene {
           this.syncAllVisuals(0);
         },
         syncVisualsNow: () => {
+          this.flushAtlasRefreshIfDirty(false);
           this.syncAllVisuals(0);
         },
       }),
@@ -264,12 +434,26 @@ export class EnterTheGungeonScene extends Scene {
     this.aimAngle = 0;
     this.lastPointerX = null;
     this.lastPointerY = null;
+    this.cameraZoom = CAMERA_ZOOM_STANDARD;
+    this.lastCameraRoomId = -1;
     this.runOutcomeRecorded = false;
     this.runStarted = false;
+    this.lastCursor = null;
+    this.atlasRefreshDirty = false;
+    this.atlasMicrotaskQueued = false;
+    this.audioSyncInitialized = false;
+    this.frameEvents.length = 0;
 
+    this.atlasRefreshDirty = false;
+    this.atlasMicrotaskQueued = false;
+    this.audioSyncInitialized = false;
+    this.frameEvents.length = 0;
     this.camera.clearAllStrategies();
+    this.camera.zoom = 1;
     this.camera.pos.setTo(LOGICAL_WIDTH / 2, LOGICAL_HEIGHT / 2);
     this.setCanvasCursor("default");
+    this.lastCursor = null;
+    this.lastEngine = null;
   }
 
   override onPreUpdate(engine: Engine, deltaMs: number): void {
@@ -281,6 +465,8 @@ export class EnterTheGungeonScene extends Scene {
       this.ensureSceneBuilt(engine);
     }
 
+    const atlasFlushed = this.flushAtlasRefreshIfDirty(false);
+
     const input = this.context.input;
     const snapshot = input.getSnapshot();
 
@@ -289,7 +475,9 @@ export class EnterTheGungeonScene extends Scene {
       snapshot.justPressed.triggerRight ||
       snapshot.justPressed.triggerLeft ||
       snapshot.justPressed.actionSecondary ||
-      snapshot.justPressed.actionTertiary
+      snapshot.justPressed.actionTertiary ||
+      snapshot.justPressed.dpadLeft ||
+      snapshot.justPressed.stickLeft
     ) {
       this.audio.unlock();
     }
@@ -297,8 +485,15 @@ export class EnterTheGungeonScene extends Scene {
     if (this.isDebugPanelPaused) {
       this.syncCanvasCursor();
       this.syncAudioPlayback();
-      this.syncAllVisuals(0);
+      if (atlasFlushed) {
+        this.syncAllVisuals(0);
+      }
       return;
+    }
+
+    const guarded = this.postTransitionInputGuardFrames > 0;
+    if (guarded) {
+      this.postTransitionInputGuardFrames -= 1;
     }
 
     const phase = this.sim.phase;
@@ -309,29 +504,52 @@ export class EnterTheGungeonScene extends Scene {
       phase === "gameover" ||
       phase === "victory"
     ) {
-      this.overlays?.handleInput(this.sim, input, this.context.uiSounds);
+      if (!guarded) {
+        this.overlays?.handleInput(this.sim, input, this.context.uiSounds);
+      }
       this.syncCanvasCursor();
       this.syncAudioPlayback();
-      this.syncAllVisuals(0);
+      if (atlasFlushed) {
+        this.syncAllVisuals(0);
+      } else {
+        const postPhase = this.sim.phase;
+        if (
+          postPhase === "select" ||
+          postPhase === "map" ||
+          postPhase === "paused" ||
+          postPhase === "gameover" ||
+          postPhase === "victory"
+        ) {
+          this.overlays?.sync(this.sim, this.records, this.getEffectiveGamepadConnected());
+        }
+      }
       return;
     }
 
-    // Playing or Boss Intro
-    if (snapshot.justPressed.pause) {
+    // Playing (during boss-intro, Esc/Start skips cleanly via buildSimInput instead of pausing over the Title Card)
+    if (!guarded && phase === "playing" && snapshot.justPressed.pause) {
       this.context.uiSounds?.playMove();
       this.setPaused(true);
       return;
     }
 
-    if (phase === "playing" && (snapshot.justPressed.dpadUp || snapshot.justPressed.dpadDown)) {
-      this.context.uiSounds?.playMove();
-      this.setMapOpen(true);
-      return;
-    }
-
-    const guarded = this.postTransitionInputGuardFrames > 0;
-    if (guarded) {
-      this.postTransitionInputGuardFrames -= 1;
+    if (!guarded && phase === "playing") {
+      if (snapshot.justPressed.dpadUp) {
+        this.context.uiSounds?.playMove();
+        this.setMapOpen(true);
+        return;
+      }
+      if (snapshot.justPressed.dpadDown) {
+        const liveActives = this.countLiveActiveItems();
+        if (liveActives > 1 && this.sim.cycleActiveItem()) {
+          this.context.uiSounds?.playMove();
+          this.syncAllVisuals(0);
+          return;
+        }
+        this.context.uiSounds?.playMove();
+        this.setMapOpen(true);
+        return;
+      }
     }
 
     this.updateAimFromInputs(engine, snapshot.aimX, snapshot.aimY);
@@ -342,7 +560,7 @@ export class EnterTheGungeonScene extends Scene {
     if (!this.isSimFrozen) {
       const simInput = this.buildSimInput(snapshot, guarded);
       const prevPhase: GamePhase = this.sim.phase;
-      const events = this.sim.step(dtSec, simInput);
+      const events = this.sim.stepInto(dtSec, simInput, this.frameEvents);
       this.dispatchSimEvents(events);
       this.handlePhaseTransitionAfterStep(prevPhase);
     }
@@ -409,14 +627,60 @@ export class EnterTheGungeonScene extends Scene {
     });
 
     this.atlasUnsub = atlas.onAnyLoaded(() => {
-      if (!this.sceneBuilt || this.atlas !== atlas) {
+      if (!this.isActive || !this.sceneBuilt || this.atlas !== atlas) {
         return;
       }
-      this.entityRenderer?.forceRefreshSprites();
-      this.hud?.forceRefreshSprites();
-      this.overlays?.forceRefreshSprites();
+      this.atlasRefreshDirty = true;
+      if (atlas.isAllLoaded() && !this.atlasMicrotaskQueued) {
+        this.atlasMicrotaskQueued = true;
+        queueMicrotask(() => {
+          this.atlasMicrotaskQueued = false;
+          if (!this.isActive || !this.sceneBuilt || this.atlas !== atlas) {
+            return;
+          }
+          this.flushAtlasRefreshIfDirty(true);
+        });
+      }
     });
     void atlas.ensureLoaded().catch(() => {});
+  }
+
+  private flushAtlasRefreshIfDirty(syncVisuals: boolean): boolean {
+    if (!this.atlasRefreshDirty) {
+      return false;
+    }
+    this.atlasRefreshDirty = false;
+    if (this.atlas?.isAllLoaded()) {
+      this.atlas.clearFallbackCache();
+    }
+    this.entityRenderer?.forceRefreshSprites();
+    this.hud?.forceRefreshSprites();
+    this.overlays?.forceRefreshSprites();
+    if (syncVisuals) {
+      this.syncAllVisuals(0);
+    }
+    return true;
+  }
+
+  private countLiveActiveItems(): number {
+    let count = 0;
+    for (const slot of this.sim.player.activeItems) {
+      if (!slot.consumed) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  private collectTelemetry(): GungeonTelemetrySnapshot {
+    return {
+      activeActors: this.actors.length,
+      decalsCount: this.sim.getCurrentRoom().decals.length,
+      summonSigilCount: this.sim.summonSigils.length,
+      roomRedraws: this.worldRenderer?.redrawCount ?? 0,
+      audioLoadedClips: this.audio.loadedClipCount,
+      audioTotalClips: this.audio.totalClipCount,
+    };
   }
 
   private selectGungeoneer(id: GungeoneerId): void {
@@ -433,6 +697,7 @@ export class EnterTheGungeonScene extends Scene {
     this.aimAngle = this.sim.player.aimAngle;
     this.lastPointerX = null;
     this.lastPointerY = null;
+    this.lastCameraRoomId = -1;
     this.fxOverlay?.clear();
     this.overlays?.resetPointers();
     this.syncCanvasCursor();
@@ -544,6 +809,7 @@ export class EnterTheGungeonScene extends Scene {
       this.runOutcomeRecorded = false;
     }
     this.sim.debugSetChamber(chamber);
+    this.lastCameraRoomId = -1;
     this.fxOverlay?.clear();
     this.overlays?.resetPointers();
     this.syncCanvasCursor();
@@ -554,18 +820,8 @@ export class EnterTheGungeonScene extends Scene {
   private stepDebugFrame(dtMs: number): void {
     const dtSec = Number.isFinite(dtMs) ? Math.min(Math.max(dtMs / 1000, 0), MAX_STEP_DT_SEC) : 0;
     const prevPhase: GamePhase = this.sim.phase;
-    const idleInput: SimInput = {
-      moveX: 0,
-      moveY: 0,
-      aimAngle: this.aimAngle,
-      fireHeld: false,
-      dodgeJustPressed: false,
-      interactJustPressed: false,
-      reloadJustPressed: false,
-      blankJustPressed: false,
-      swapWeaponDelta: 0,
-    };
-    const events = this.sim.step(dtSec, idleInput);
+    this.idleDebugInput.aimAngle = this.aimAngle;
+    const events = this.sim.stepInto(dtSec, this.idleDebugInput, this.frameEvents);
     this.dispatchSimEvents(events);
     this.handlePhaseTransitionAfterStep(prevPhase);
     this.syncAllVisuals(dtSec);
@@ -624,7 +880,7 @@ export class EnterTheGungeonScene extends Scene {
     snapshot: ReturnType<GameContext["input"]["getSnapshot"]>,
     guarded: boolean,
   ): SimInput {
-    // Exclude D-Pad from digital movement fallback so Xbox D-Pad weapon-swap / map inputs never twitch movement
+    // Exclude D-Pad from digital movement fallback so Xbox D-Pad weapon-swap / active / map inputs never twitch movement
     const digitalX =
       (snapshot.held.right && !snapshot.held.dpadRight ? 1 : 0) -
       (snapshot.held.left && !snapshot.held.dpadLeft ? 1 : 0);
@@ -640,25 +896,34 @@ export class EnterTheGungeonScene extends Scene {
     if (!guarded) {
       if (snapshot.justPressed.bumperRight || snapshot.justPressed.dpadRight) {
         swapWeaponDelta = 1;
-      } else if (snapshot.justPressed.bumperLeft || snapshot.justPressed.dpadLeft) {
+      } else if (snapshot.justPressed.bumperLeft) {
         swapWeaponDelta = -1;
       }
     }
 
-    return {
-      moveX,
-      moveY,
-      aimAngle: this.aimAngle,
-      fireHeld: !guarded && snapshot.held.triggerRight,
-      dodgeJustPressed:
-        !guarded &&
-        (snapshot.justPressed.triggerLeft ||
-          (snapshot.justPressed.cancel && !snapshot.justPressed.pause)),
-      interactJustPressed: !guarded && snapshot.justPressed.confirm,
-      reloadJustPressed: !guarded && snapshot.justPressed.actionSecondary,
-      blankJustPressed: !guarded && snapshot.justPressed.actionTertiary,
-      swapWeaponDelta,
-    };
+    const skipBossIntro =
+      this.sim.phase === "boss-intro" &&
+      (snapshot.justPressed.confirm || snapshot.justPressed.cancel || snapshot.justPressed.pause);
+
+    const out = this.scratchSimInput;
+    out.moveX = moveX;
+    out.moveY = moveY;
+    out.aimAngle = this.aimAngle;
+    out.fireHeld = !guarded && snapshot.held.triggerRight;
+    out.fireJustPressed = !guarded && snapshot.justPressed.triggerRight;
+    out.dodgeJustPressed =
+      !guarded &&
+      (snapshot.justPressed.triggerLeft ||
+        (snapshot.justPressed.cancel && !snapshot.justPressed.pause));
+    out.interactJustPressed = !guarded && (snapshot.justPressed.confirm || skipBossIntro);
+    out.reloadJustPressed = !guarded && snapshot.justPressed.actionSecondary;
+    out.blankJustPressed = !guarded && snapshot.justPressed.actionTertiary;
+    out.activeItemJustPressed =
+      !guarded &&
+      (snapshot.justPressed.dpadLeft ||
+        (snapshot.justPressed.stickLeft && !snapshot.justPressed.bumperLeft));
+    out.swapWeaponDelta = swapWeaponDelta;
+    return out;
   }
 
   private dispatchSimEvents(events: readonly SimEvent[]): void {
@@ -679,37 +944,36 @@ export class EnterTheGungeonScene extends Scene {
       switch (ev.type) {
         case "gun-fire": {
           const heavy = ev.shake >= 4;
-          this.context.input.rumble({
-            durationMs: heavy ? 90 : 48,
-            weakMagnitude: Math.min(0.6, 0.14 + ev.shake * 0.06),
-            strongMagnitude: heavy ? 0.35 : 0.08,
-          });
+          const gunRumble = this.scratchGunRumble;
+          gunRumble.durationMs = heavy ? 90 : 48;
+          gunRumble.weakMagnitude = Math.min(0.6, 0.14 + ev.shake * 0.06);
+          gunRumble.strongMagnitude = heavy ? 0.35 : 0.08;
+          this.context.input.rumble(gunRumble);
           break;
         }
         case "blank-blast":
-          this.context.input.rumble({ durationMs: 220, strongMagnitude: 0.8, weakMagnitude: 0.6 });
+          this.context.input.rumble(RUMBLE_BLANK_BLAST);
+          break;
+        case "active-item-use":
+          this.context.input.rumble(RUMBLE_ACTIVE_ITEM);
           break;
         case "player-hit":
-          this.context.input.rumble({ durationMs: 180, strongMagnitude: 0.75, weakMagnitude: 0.5 });
+          this.context.input.rumble(ev.armorBroken ? RUMBLE_PLAYER_ARMOR_BREAK : RUMBLE_PLAYER_HIT);
           break;
         case "explosion":
-          this.context.input.rumble({
-            durationMs: 140,
-            strongMagnitude: 0.65,
-            weakMagnitude: 0.45,
-          });
+          this.context.input.rumble(RUMBLE_EXPLOSION);
           break;
         case "enemy-kill":
           if (ev.isBoss) {
-            this.context.input.rumble({
-              durationMs: 280,
-              strongMagnitude: 0.9,
-              weakMagnitude: 0.7,
-            });
+            this.context.input.rumble(RUMBLE_BOSS_KILL);
           }
           break;
         case "table-flip":
-          this.context.input.rumble({ durationMs: 65, strongMagnitude: 0.2, weakMagnitude: 0.32 });
+          this.context.input.rumble(RUMBLE_TABLE_FLIP);
+          break;
+        case "secret-open":
+        case "synergy-unlock":
+          this.context.input.rumble(RUMBLE_SECRET_SYNERGY);
           break;
         default:
           break;
@@ -722,6 +986,10 @@ export class EnterTheGungeonScene extends Scene {
     if (prevPhase === nextPhase) {
       return;
     }
+    if (prevPhase === "boss-intro" && nextPhase === "playing") {
+      this.postTransitionInputGuardFrames = 1;
+      return;
+    }
     if (nextPhase === "gameover") {
       this.onEnterTerminalPhase(false);
     } else if (nextPhase === "victory") {
@@ -731,6 +999,7 @@ export class EnterTheGungeonScene extends Scene {
 
   private onEnterTerminalPhase(won: boolean): void {
     this.persistRunOutcome(won);
+    this.audio.playStinger(won ? "victory" : "death");
     this.overlays?.resetPointers();
     this.syncCanvasCursor();
     this.syncAudioPlayback();
@@ -752,9 +1021,20 @@ export class EnterTheGungeonScene extends Scene {
 
   private syncAllVisuals(dtSec: number): void {
     const gamepadConnected = this.getEffectiveGamepadConnected();
-    this.updateCamera();
+    if (this.sim.phase === "select") {
+      // Keep dungeon room canvas unbaked & hidden behind opaque Breach Select (saves 17.2 MB VRAM)
+      this.worldRenderer?.setVisible(false);
+      this.hud?.setVisible(false);
+      this.overlays?.sync(this.sim, this.records, gamepadConnected);
+      return;
+    }
+
+    const prompt: InteractPrompt | null =
+      this.sim.phase === "playing" ? this.sim.getNearestInteractPrompt() : null;
+
+    this.updateCamera(dtSec);
     this.worldRenderer?.sync(this.sim);
-    this.entityRenderer?.sync(this.sim);
+    this.entityRenderer?.sync(this.sim, prompt);
 
     const showReticle = this.sim.phase === "playing" && !this.isDebugPanelPaused;
     const usingGamepadReticle = this.aimMode === "gamepad";
@@ -766,28 +1046,44 @@ export class EnterTheGungeonScene extends Scene {
       : this.mouseAimWorldY;
 
     this.fxOverlay?.setAimState(reticleX, reticleY, usingGamepadReticle, showReticle);
-    this.fxOverlay?.sync(this.sim, dtSec, gamepadConnected);
+    this.fxOverlay?.sync(this.sim, dtSec, gamepadConnected, prompt);
 
-    this.hud?.setVisible(this.sim.phase !== "select");
-    this.hud?.sync(this.sim, gamepadConnected);
+    this.hud?.setVisible(true);
+    this.hud?.sync(this.sim, gamepadConnected, dtSec);
     this.overlays?.sync(this.sim, this.records, gamepadConnected);
   }
 
-  private updateCamera(): void {
+  private updateCamera(dtSec: number): void {
     const room = this.sim.getCurrentRoom();
+    const isBossRoom = room.kind === "boss";
+    const targetZoom = isBossRoom ? CAMERA_ZOOM_BOSS : CAMERA_ZOOM_STANDARD;
+
+    if (dtSec <= 0 || room.id !== this.lastCameraRoomId) {
+      this.cameraZoom = targetZoom;
+      this.lastCameraRoomId = room.id;
+    } else {
+      const t = Math.min(1, dtSec * CAMERA_ZOOM_LERP_RATE);
+      this.cameraZoom += (targetZoom - this.cameraZoom) * t;
+    }
+    if (this.camera.zoom !== this.cameraZoom) {
+      this.camera.zoom = this.cameraZoom;
+    }
+
     const centerX = room.width * 0.5;
     const centerY = room.height * 0.5;
+    const maxOffsetX = isBossRoom ? CAMERA_BOSS_MAX_OFFSET_X : CAMERA_MAX_OFFSET_X;
+    const maxOffsetY = isBossRoom ? CAMERA_BOSS_MAX_OFFSET_Y : CAMERA_MAX_OFFSET_Y;
 
     let targetX = centerX;
-    let targetY = centerY;
+    let targetY = centerY + (isBossRoom ? CAMERA_BOSS_BIAS_Y : 0);
 
     if (this.sim.phase === "playing" || this.sim.phase === "boss-intro") {
       const rawLeadX =
         Math.cos(this.aimAngle) * CAMERA_LEAD_X + (this.sim.player.x - centerX) * 0.08;
       const rawLeadY =
         Math.sin(this.aimAngle) * CAMERA_LEAD_Y + (this.sim.player.y - centerY) * 0.08;
-      targetX += Math.max(-CAMERA_MAX_OFFSET_X, Math.min(CAMERA_MAX_OFFSET_X, rawLeadX));
-      targetY += Math.max(-CAMERA_MAX_OFFSET_Y, Math.min(CAMERA_MAX_OFFSET_Y, rawLeadY));
+      targetX += Math.max(-maxOffsetX, Math.min(maxOffsetX, rawLeadX));
+      targetY += Math.max(-maxOffsetY, Math.min(maxOffsetY, rawLeadY));
 
       if (this.sim.screenShake > 0.1 && !this.isSimFrozen && !this.isDebugPanelPaused) {
         const mag = Math.min(14, this.sim.screenShake);
@@ -797,6 +1093,7 @@ export class EnterTheGungeonScene extends Scene {
     }
 
     this.camera.pos.setTo(targetX, targetY);
+    this.audio.setListenerX(targetX);
   }
 
   private getEffectiveGamepadConnected(): boolean {
@@ -807,16 +1104,42 @@ export class EnterTheGungeonScene extends Scene {
   }
 
   private syncAudioPlayback(): void {
-    const phase = this.sim.phase;
-    const shouldPlay =
-      this.isActive &&
-      !this.isDebugPanelPaused &&
-      !this.isSimFrozen &&
-      (phase === "playing" || phase === "boss-intro");
+    const frozen = !this.isActive || this.isDebugPanelPaused || this.isSimFrozen;
+    if (frozen) {
+      if (!this.audioSyncInitialized || !this.lastAudioFrozen) {
+        this.audioSyncInitialized = true;
+        this.lastAudioFrozen = true;
+        this.audio.stopMusic();
+      }
+      return;
+    }
 
-    if (shouldPlay) {
-      const room = this.sim.getCurrentRoom();
-      let bossAlive = false;
+    const phase = this.sim.phase;
+    if (phase === "gameover" || phase === "victory" || phase === "paused") {
+      if (!this.audioSyncInitialized || this.lastAudioFrozen || this.lastAudioPhase !== phase) {
+        this.audioSyncInitialized = true;
+        this.lastAudioFrozen = false;
+        this.lastAudioPhase = phase;
+        this.audio.setMood("silent");
+        this.audio.stopMusic();
+      }
+      return;
+    }
+
+    if (phase === "select") {
+      if (!this.audioSyncInitialized || this.lastAudioFrozen || this.lastAudioPhase !== phase) {
+        this.audioSyncInitialized = true;
+        this.lastAudioFrozen = false;
+        this.lastAudioPhase = phase;
+        this.audio.setMood("title");
+        this.audio.startMusic();
+      }
+      return;
+    }
+
+    const room = this.sim.getCurrentRoom();
+    let bossAlive = false;
+    if (room.kind === "boss") {
       const enemies = this.sim.enemies;
       for (let i = 0; i < enemies.length; i += 1) {
         const enemy = enemies[i];
@@ -825,17 +1148,38 @@ export class EnterTheGungeonScene extends Scene {
           break;
         }
       }
-      const mood: GungeonMusicMood =
-        room.kind === "boss" && (phase === "boss-intro" || bossAlive)
-          ? "boss"
-          : room.kind === "shop"
-            ? "shop"
-            : "dungeon";
-      this.audio.setMood(mood);
-      this.audio.startMusic();
-    } else {
-      this.audio.stopMusic();
     }
+
+    if (
+      this.audioSyncInitialized &&
+      !this.lastAudioFrozen &&
+      this.lastAudioPhase === phase &&
+      this.lastAudioRoomId === room.id &&
+      this.lastAudioRoomKind === room.kind &&
+      this.lastAudioRoomLocked === room.locked &&
+      this.lastAudioBossAlive === bossAlive
+    ) {
+      return;
+    }
+
+    this.audioSyncInitialized = true;
+    this.lastAudioFrozen = false;
+    this.lastAudioPhase = phase;
+    this.lastAudioRoomId = room.id;
+    this.lastAudioRoomKind = room.kind;
+    this.lastAudioRoomLocked = room.locked;
+    this.lastAudioBossAlive = bossAlive;
+
+    const mood: GungeonMusicMood =
+      room.kind === "boss" && (phase === "boss-intro" || bossAlive || room.locked)
+        ? "boss"
+        : room.kind === "shop"
+          ? "shop"
+          : room.kind === "entry" || (room.kind === "boss" && !bossAlive && !room.locked)
+            ? "breach"
+            : "dungeon";
+    this.audio.setMood(mood);
+    this.audio.startMusic();
   }
 
   private syncCanvasCursor(): void {
@@ -850,9 +1194,13 @@ export class EnterTheGungeonScene extends Scene {
   }
 
   private setCanvasCursor(cursor: "none" | "default"): void {
+    if (cursor === this.lastCursor) {
+      return;
+    }
     const engine = this.lastEngine ?? (this.engine as Engine | undefined);
     if (engine) {
       engine.canvas.style.cursor = cursor;
+      this.lastCursor = cursor;
     }
   }
 }

@@ -2,28 +2,38 @@ import { describe, expect, it, vi } from "vitest";
 import type { StorageLike } from "../../shared/storage.ts";
 import { GungeonAudio } from "./audio.ts";
 import {
+  ACTIVE_ITEMS,
   BOSSES,
   ENEMIES,
   GUNGEONEER_IDS,
   GUNGEONEERS,
   GUNS,
+  LOOT_ACTIVE_IDS,
   LOOT_GUN_IDS,
   LOOT_PASSIVE_IDS,
   PASSIVES,
+  SYNERGIES,
   pickChestRarity,
+  pickLootActive,
   pickLootGun,
   pickLootPassive,
 } from "./catalog.ts";
 import {
   BLANK_RADIUS,
+  BOSS_DPS_CAP_BY_CHAMBER,
   CHAMBER_NAMES,
   MAX_ACTIVE_ENEMIES,
   MAX_ACTIVE_HAZARDS,
   MAX_ACTIVE_PROJECTILES,
+  MAX_ROOM_DECALS,
   MAX_ROOM_PICKUPS,
+  MAX_SUMMON_SIGILS,
+  ROLL_CONTACT_DAMAGE,
+  SUMMON_SIGIL_DURATION_SEC,
+  TABLE_FLIP_IFRAME_SEC,
   TILE_SIZE,
 } from "./constants.ts";
-import { createGungeonDebugHandle } from "./debugHandle.ts";
+import { createGungeonDebugHandle, type GungeonDebugSceneBridge } from "./debugHandle.ts";
 import {
   circleIntersectsBox,
   clampToRoomInterior,
@@ -36,7 +46,7 @@ import {
   isPointInBox,
   oppositeDirection,
 } from "./dungeonGen.ts";
-import { GungeonSimulation } from "./simulation.ts";
+import { GungeonSimulation, getHeartDispenserPosition } from "./simulation.ts";
 import {
   DEFAULT_GUNGEON_RECORDS,
   loadGungeonRecords,
@@ -180,12 +190,14 @@ function createMockAudioContext(
 }
 
 describe("catalog & constants", () => {
-  it("defines all 4 gungeoneers, 12 guns, 13 passives, 9 enemies, and 4 bosses", () => {
+  it("defines all 4 gungeoneers, 12 guns, 13 passives, 6 actives, 4 synergies, 10 enemies, and 4 bosses", () => {
     expect(GUNGEONEER_IDS).toHaveLength(4);
     expect(Object.keys(GUNGEONEERS)).toHaveLength(4);
     expect(Object.keys(GUNS)).toHaveLength(12);
     expect(Object.keys(PASSIVES)).toHaveLength(13);
-    expect(Object.keys(ENEMIES)).toHaveLength(9);
+    expect(Object.keys(ACTIVE_ITEMS)).toHaveLength(6);
+    expect(SYNERGIES).toHaveLength(4);
+    expect(Object.keys(ENEMIES)).toHaveLength(10);
     expect(Object.keys(BOSSES)).toHaveLength(4);
     expect(CHAMBER_NAMES[1]).toBe("Keep of the Lead Lord");
     expect(CHAMBER_NAMES[2]).toBe("Gungeon Proper");
@@ -202,7 +214,7 @@ describe("catalog & constants", () => {
     }
   });
 
-  it("picks chest rarities, unowned loot guns, and unowned loot passives deterministically", () => {
+  it("picks chest rarities, unowned loot guns, passives, and active items deterministically", () => {
     const rng = createRng(42);
     const rarities = new Set<string>();
     for (let i = 0; i < 60; i += 1) {
@@ -225,6 +237,13 @@ describe("catalog & constants", () => {
     expect(pickedPassive).not.toBe("heart-holster");
     const fallbackPassive = pickLootPassive("red", LOOT_PASSIVE_IDS, createRng(9));
     expect(LOOT_PASSIVE_IDS).toContain(fallbackPassive);
+
+    // Avoids owned active items until all are owned
+    const pickedActive = pickLootActive("blue", ["medkit", "bomb"], createRng(11));
+    expect(pickedActive).not.toBe("medkit");
+    expect(pickedActive).not.toBe("bomb");
+    const fallbackActive = pickLootActive("green", LOOT_ACTIVE_IDS, createRng(11));
+    expect(LOOT_ACTIVE_IDS).toContain(fallbackActive);
   });
 });
 
@@ -291,13 +310,14 @@ describe("dungeonGen", () => {
     }
   });
 
-  it("applies Pilot 20% discount to Bello shop prices and validates geometry helpers", () => {
+  it("applies Pilot 15% discount to Bello shop prices and validates geometry helpers", () => {
     const regular = generateChamberFloor(1, 777, false);
     const pilot = generateChamberFloor(1, 777, true);
     const regShop = regular.rooms[regular.shopRoomId];
     const pilotShop = pilot.rooms[pilot.shopRoomId];
-    expect(regShop?.shopItems).toHaveLength(4);
-    expect(pilotShop?.shopItems).toHaveLength(4);
+    expect(regShop?.shopItems.length).toBeGreaterThanOrEqual(4);
+    expect(regShop?.shopItems.length).toBeLessThanOrEqual(5);
+    expect(pilotShop?.shopItems.length).toBe(regShop?.shopItems.length);
     expect(pilotShop?.shopItems[0]?.price).toBeLessThan(regShop?.shopItems[0]?.price ?? 99);
 
     const entry = regular.rooms[0];
@@ -403,16 +423,22 @@ describe("GungeonSimulation", () => {
     expect(sim.player.armor).toBe(1);
     expect(sim.player.keys).toBe(1);
     expect(sim.player.passives).toContain("military-training");
+    expect(sim.getActiveItemSlot()?.itemId).toBe("supply-drop");
+    expect(sim.companion).toBeNull();
 
     sim.startRun("hunter", 101);
     expect(sim.player.weapons.map((w) => w.gunId)).toEqual(["rusty-sidearm", "crossbow"]);
+    expect(sim.getActiveItemSlot()).toBeNull();
+    expect(sim.companion?.kind).toBe("dog");
 
     sim.startRun("convict", 101);
     expect(sim.player.weapons.map((w) => w.gunId)).toEqual(["budget-revolver", "sawed-off"]);
+    expect(sim.getActiveItemSlot()?.itemId).toBe("molotov");
 
     sim.startRun("pilot", 101);
-    expect(sim.player.keys).toBe(2);
+    expect(sim.player.keys).toBe(1);
     expect(sim.player.passives).toContain("disarming-personality");
+    expect(sim.getActiveItemSlot()?.itemId).toBe("trusty-lockpicks");
   });
 
   it("handles weapon firing, reloading, weapon cycling, holster reload, and empty-reserve fallback", () => {
@@ -495,6 +521,7 @@ describe("GungeonSimulation", () => {
       vy: 0,
       radius: 8,
       damage: 1,
+      knockback: 0,
       visual: "enemy-red",
       pierceLeft: 0,
       bouncesLeft: 0,
@@ -565,6 +592,7 @@ describe("GungeonSimulation", () => {
       vy: 60,
       radius: 6,
       damage: 1,
+      knockback: 0,
       visual: "enemy-red",
       pierceLeft: 0,
       bouncesLeft: 0,
@@ -603,6 +631,7 @@ describe("GungeonSimulation", () => {
       vy: 0,
       radius: 6,
       damage: 1,
+      knockback: 0,
       visual: "enemy-red",
       pierceLeft: 0,
       bouncesLeft: 0,
@@ -667,7 +696,7 @@ describe("GungeonSimulation", () => {
     const openEv = sim.step(0.016, idleInput({ interactJustPressed: true }));
     expect(openEv.some((e) => e.type === "chest-open")).toBe(true);
     expect(chest1.opened).toBe(true);
-    expect(sim.player.keys).toBe(1);
+    expect(sim.player.keys).toBe(0);
     expect(gunChestRoom.pickups.some((p) => p.kind === "gun-drop")).toBe(true);
 
     // Pick up gun drop via interact
@@ -700,7 +729,8 @@ describe("GungeonSimulation", () => {
     sim.startRun("pilot", 616);
     expect(sim.debugTeleportToKind("shop")).toBe(true);
     const shop = sim.getCurrentRoom();
-    expect(shop.shopItems).toHaveLength(4);
+    expect(shop.shopItems.length).toBeGreaterThanOrEqual(4);
+    expect(shop.shopItems.length).toBeLessThanOrEqual(5);
 
     // Unaffordable purchase rejected
     const keyItem = shop.shopItems[0];
@@ -711,8 +741,13 @@ describe("GungeonSimulation", () => {
     sim.step(0.016, idleInput({ interactJustPressed: true }));
     expect(keyItem.purchased).toBe(false);
 
-    // Buy all 4 items with casings
-    sim.player.casings = 200;
+    // Buy all shop items with casings (give a finite gun with missing reserve if ammo is stocked)
+    sim.debugGiveWeapon("ak-47");
+    const akSlot = sim.player.weapons.find((w) => w.gunId === "ak-47");
+    if (akSlot) {
+      akSlot.reserve = 10;
+    }
+    sim.player.casings = 300;
     sim.player.halfHearts = 2;
     for (const item of shop.shopItems) {
       sim.debugSetPlayerPos(item.x, item.y + 20);
@@ -720,9 +755,8 @@ describe("GungeonSimulation", () => {
       expect(buyEv.some((e) => e.type === "shop-buy")).toBe(true);
       expect(item.purchased).toBe(true);
     }
-    expect(sim.player.keys).toBe(3);
-    expect(sim.player.halfHearts).toBe(4);
-    expect(sim.player.blanks).toBe(3);
+    expect(sim.player.keys).toBe(2);
+    expect(sim.player.halfHearts).toBeGreaterThanOrEqual(3);
 
     // Passives & special weapons: Bouncy Bullets, Fat Bullets, Omega Bullets, Scope, Scrambler, RPG, Heart Holster, Armor Vest
     sim.debugGivePassive("heart-holster");
@@ -785,7 +819,15 @@ describe("GungeonSimulation", () => {
       expect(enemy).toBeDefined();
       if (!enemy) return;
       enemy.attackCooldown = 0.01;
+      // Enters telegraph windup first before firing
       sim.step(0.05, idleInput());
+      expect(enemy.telegraphSec).toBeGreaterThan(0);
+      for (let t = 0; t < 16; t += 1) {
+        sim.step(0.05, idleInput());
+        if (sim.projectiles.some((p) => p.owner === "enemy")) {
+          break;
+        }
+      }
       expect(sim.projectiles.some((p) => p.owner === "enemy")).toBe(true);
     }
 
@@ -865,7 +907,7 @@ describe("GungeonSimulation", () => {
     sim.step(0.016, idleInput({ interactJustPressed: true }));
     expect(sim.phase).toBe("playing");
 
-    // Cycle all 4 Bullet King patterns
+    // Cycle all 4 Bullet King patterns (stepping through telegraph windup)
     const king = sim.enemies[0];
     expect(king).toBeDefined();
     if (!king) return;
@@ -873,7 +915,12 @@ describe("GungeonSimulation", () => {
     sim.godMode = true;
     for (let p = 0; p < 4; p += 1) {
       king.attackCooldown = 0.01;
-      sim.step(0.05, idleInput());
+      for (let t = 0; t < 10; t += 1) {
+        sim.step(0.05, idleInput());
+        if (king.attackIndex > p) {
+          break;
+        }
+      }
     }
     expect(sim.hazards.some((h) => h.kind === "fire")).toBe(true);
 
@@ -955,7 +1002,12 @@ describe("GungeonSimulation", () => {
     expect(gull.kind).toBe("gatling-gull");
     for (let p = 0; p < 3; p += 1) {
       gull.attackCooldown = 0.01;
-      sim.step(0.05, idleInput());
+      for (let t = 0; t < 10; t += 1) {
+        sim.step(0.05, idleInput());
+        if (gull.attackIndex > p) {
+          break;
+        }
+      }
     }
     expect(sim.hazards.some((h) => h.kind === "missile-target")).toBe(true);
     // Let missiles detonate
@@ -984,6 +1036,7 @@ describe("GungeonSimulation", () => {
       vy: 0,
       radius: 8,
       damage: 1,
+      knockback: 0,
       visual: "enemy-red",
       pierceLeft: 0,
       bouncesLeft: 0,
@@ -1010,6 +1063,7 @@ describe("GungeonSimulation", () => {
       vy: 0,
       radius: 8,
       damage: 1,
+      knockback: 0,
       visual: "enemy-red",
       pierceLeft: 0,
       bouncesLeft: 0,
@@ -1187,6 +1241,7 @@ describe("GungeonSimulation", () => {
       vy: 0,
       value: 1,
       collected: false,
+      magnetized: false,
       ageSec: 0,
     });
     sim.step(0.016, idleInput());
@@ -1322,6 +1377,8 @@ describe("GungeonSimulation", () => {
       for (let i = 0; i < 12; i += 1) {
         gull.attackIndex = 1; // 4 missile targets per cycle -> 48 total attempted
         gull.attackCooldown = 0.001;
+        gull.telegraphSec = 0.001;
+        gull.telegraphDurationSec = 0.35;
         sim.step(0.01, idleInput());
         expect(sim.hazards.length).toBeLessThanOrEqual(MAX_ACTIVE_HAZARDS);
       }
@@ -1441,6 +1498,7 @@ describe("GungeonSimulation", () => {
       vy: 0,
       radius: 8,
       damage: 1,
+      knockback: 0,
       visual: "enemy-red",
       pierceLeft: 0,
       bouncesLeft: 0,
@@ -1466,6 +1524,7 @@ describe("GungeonSimulation", () => {
       vy: 0,
       radius: 6,
       damage: 1,
+      knockback: 0,
       visual: "enemy-red",
       pierceLeft: 0,
       bouncesLeft: 0,
@@ -1497,8 +1556,24 @@ describe("GungeonSimulation", () => {
       setAimAngle: () => {},
       giveWeapon: () => {},
       givePassive: () => {},
+      giveActiveItem: () => {},
+      useActiveItem: () => {},
+      triggerBossIntro: () => {},
       spawnEnemy: () => {},
       spawnBoss: () => {},
+      spawnBreakable: () => {},
+      spawnHazard: () => {},
+      triggerBelloStrike: () => {},
+      setSavedHearts: () => {},
+      openSecretWall: () => {},
+      getTelemetry: () => ({
+        activeActors: 120,
+        decalsCount: sim.getCurrentRoom().decals.length,
+        summonSigilCount: sim.summonSigils.length,
+        roomRedraws: 2,
+        audioLoadedClips: 42,
+        audioTotalClips: 42,
+      }),
       triggerBlank: () => {},
       flipNearestTable: () => {},
       clearRoom: () => {},
@@ -1604,7 +1679,7 @@ describe("GungeonSimulation", () => {
     expect(sim.getNearestInteractPrompt()).toBeNull();
   });
 
-  it("discounts shop prices exactly once (20%, not 36%) for non-Pilot holding Disarming Personality across chambers", () => {
+  it("discounts shop prices exactly once (15%, not double) for non-Pilot holding Disarming Personality across chambers", () => {
     const sim = new GungeonSimulation(2468);
     sim.startRun("marine", 2468);
 
@@ -1616,11 +1691,11 @@ describe("GungeonSimulation", () => {
     if (!ch1Key) return;
     expect(sim.getEffectiveShopPrice(ch1Key)).toBe(25);
 
-    // Grant Disarming Personality mid-Chamber 1 -> dynamically discounted 20% (25 -> 20)
+    // Grant Disarming Personality mid-Chamber 1 -> dynamically discounted 15% (25 -> 21)
     sim.debugGivePassive("disarming-personality");
-    expect(sim.getEffectiveShopPrice(ch1Key)).toBe(20);
+    expect(sim.getEffectiveShopPrice(ch1Key)).toBe(21);
 
-    // Advance to Chamber 2 -> floor bakes 20% discount AND sets shopDiscountApplied = true
+    // Advance to Chamber 2 -> floor bakes 15% discount on Chamber 2 price (25 * 1.2 = 30 -> 26) AND sets shopDiscountApplied = true
     sim.advanceToNextChamber();
     expect(sim.floor.chamber).toBe(2);
     expect(sim.floor.shopDiscountApplied).toBe(true);
@@ -1628,9 +1703,1684 @@ describe("GungeonSimulation", () => {
     const ch2Key = sim.getCurrentRoom().shopItems.find((i) => i.kind === "key");
     expect(ch2Key).toBeDefined();
     if (!ch2Key) return;
-    expect(ch2Key.price).toBe(20);
-    // Must stay 20 (single 20% discount), NOT 16 (double 36% discount)
-    expect(sim.getEffectiveShopPrice(ch2Key)).toBe(20);
+    expect(ch2Key.price).toBe(26);
+    // Must stay 26 (single 15% discount), NOT 22 (double discount)
+    expect(sim.getEffectiveShopPrice(ch2Key)).toBe(26);
+  });
+
+  it("preserves reload across dodge rolls, deals roll contact damage, smashes breakables, and slides tables (G1)", () => {
+    const sim = new GungeonSimulation(3101);
+    sim.startRun("marine", 3101);
+    expect(sim.debugTeleportToKind("combat")).toBe(true);
+    sim.debugClearRoom();
+
+    // 1. Active reload persists through dodge roll and completes cleanly
+    const slot = sim.getActiveWeaponSlot();
+    slot.clip = 2;
+    sim.step(0.016, idleInput({ reloadJustPressed: true }));
+    expect(sim.player.isReloading).toBe(true);
+    sim.step(0.016, idleInput({ moveX: 1, dodgeJustPressed: true }));
+    expect(sim.player.isRolling).toBe(true);
+    expect(sim.player.isReloading).toBe(true);
+    for (let i = 0; i < 30; i += 1) {
+      sim.step(0.05, idleInput());
+    }
+    expect(sim.player.isReloading).toBe(false);
+    expect(slot.clip).toBe(GUNS["marine-sidearm"].clipSize);
+
+    // 2. Roll contact damage (4 dmg once per enemy per roll) & mini-blobulon stomp kill
+    const room = sim.getCurrentRoom();
+    sim.debugSetPlayerPos(room.width * 0.35, room.height * 0.5);
+    sim.debugSpawnEnemy("bullet-kin", sim.player.x + 28, sim.player.y);
+    sim.debugSpawnEnemy("mini-blobulon", sim.player.x + 56, sim.player.y);
+    const kin = sim.enemies[0];
+    const mini = sim.enemies[1];
+    expect(kin).toBeDefined();
+    expect(mini).toBeDefined();
+    if (!kin || !mini) return;
+    const kinStartHp = kin.hp;
+    sim.step(0.016, idleInput({ moveX: 1, dodgeJustPressed: true }));
+    for (let i = 0; i < 16; i += 1) {
+      sim.step(0.05, idleInput({ moveX: 1 }));
+    }
+    expect(kinStartHp - kin.hp).toBe(ROLL_CONTACT_DAMAGE);
+    expect(mini.alive).toBe(false);
+
+    // 3. Roll-smash breakables & table-slide across unflipped tables (3 slides break table)
+    sim.debugClearRoom();
+    sim.debugSetPlayerPos(room.width * 0.35, room.height * 0.5);
+    sim.debugSpawnBreakable("crate", sim.player.x + 24, sim.player.y);
+    const crate = room.breakables[room.breakables.length - 1];
+    expect(crate).toBeDefined();
+    sim.step(0.016, idleInput({ moveX: 1, dodgeJustPressed: true }));
+    for (let i = 0; i < 16; i += 1) {
+      sim.step(0.05, idleInput());
+    }
+    expect(crate?.broken).toBe(true);
+
+    const table = room.tables.find((t) => !t.flipped && !t.broken);
+    expect(table).toBeDefined();
+    if (!table) return;
+    let sawSliding = false;
+    for (let slide = 0; slide < 3; slide += 1) {
+      sim.debugSetPlayerPos(table.x, table.y + 30);
+      sim.step(0.016, idleInput({ moveY: -1, dodgeJustPressed: true }));
+      if (sim.player.tableSliding) {
+        sawSliding = true;
+      }
+      for (let i = 0; i < 16; i += 1) {
+        sim.step(0.05, idleInput());
+        if (sim.player.tableSliding) {
+          sawSliding = true;
+        }
+      }
+    }
+    expect(sawSliding).toBe(true);
+    expect(table.broken).toBe(true);
+    expect(room.decals.some((d) => d.kind === "splinters")).toBe(true);
+  });
+
+  it("handles room-wide Blanks, Armor-break full Blank, and Secret Wall reveal/open (G2 & G8)", () => {
+    const sim = new GungeonSimulation(3102);
+    sim.startRun("marine", 3102); // starts with 1 armor
+
+    // Find the room with the generated secretWall
+    const secretRoom = sim.floor.rooms.find((r) => r.secretWall !== null);
+    expect(secretRoom).toBeDefined();
+    if (!secretRoom || !secretRoom.secretWall) return;
+    const wall = secretRoom.secretWall;
+    sim.currentRoomId = secretRoom.id;
+    secretRoom.visited = true;
+
+    // Shooting near secret wall cracks & reveals it without opening it yet
+    const dirOffsets: Record<string, readonly [number, number, number]> = {
+      north: [0, 44, -Math.PI / 2],
+      south: [0, -44, Math.PI / 2],
+      west: [44, 0, Math.PI],
+      east: [-44, 0, 0],
+    };
+    const [ox, oy, aim] = dirOffsets[wall.dir] ?? [0, 44, -Math.PI / 2];
+    sim.debugSetPlayerPos(wall.x + ox, wall.y + oy);
+    sim.step(0.016, idleInput({ fireHeld: true, fireJustPressed: true, aimAngle: aim }));
+    for (let i = 0; i < 12; i += 1) {
+      sim.step(0.02, idleInput());
+    }
+    expect(wall.revealed).toBe(true);
+    expect(wall.opened).toBe(false);
+
+    // Full room Blank clears distant corner bullets, missiles, fire, enemy telegraph, and opens secret wall
+    sim.debugSetPlayerPos(secretRoom.width * 0.5, secretRoom.height * 0.5);
+    sim.debugSpawnEnemy("bullet-kin", secretRoom.width - 80, secretRoom.height - 80);
+    const farEnemy = sim.enemies[0];
+    if (farEnemy) {
+      farEnemy.telegraphSec = 0.35;
+    }
+    sim.projectiles.push({
+      id: 91001,
+      owner: "enemy",
+      x: secretRoom.width - 60,
+      y: secretRoom.height - 60,
+      vx: -40,
+      vy: 0,
+      radius: 6,
+      damage: 1,
+      knockback: 0,
+      visual: "enemy-red",
+      pierceLeft: 0,
+      bouncesLeft: 0,
+      homingStrength: 0,
+      explosiveRadius: 0,
+      splitOnImpact: false,
+      ageSec: 0,
+      maxAgeSec: 3,
+      alive: true,
+    });
+    sim.debugSpawnHazard("missile-target", secretRoom.width - 70, 90);
+    sim.debugSpawnHazard("fire", 90, secretRoom.height - 70);
+
+    const blankEvs = sim.step(0.016, idleInput({ blankJustPressed: true }));
+    expect(blankEvs.some((e) => e.type === "blank-blast")).toBe(true);
+    expect(blankEvs.some((e) => e.type === "secret-open")).toBe(true);
+    expect(wall.opened).toBe(true);
+    expect(sim.projectiles).toHaveLength(0);
+    expect(sim.hazards).toHaveLength(0);
+    expect(farEnemy?.telegraphSec).toBe(0);
+    expect(secretRoom.pickups.some((pk) => pk.kind === "armor")).toBe(true);
+
+    // Armor break in Boss Room triggers FULL room Blank, emits armorBroken: true, AND voids Master Round
+    expect(sim.debugTeleportToKind("boss")).toBe(true);
+    sim.player.armor = 1;
+    sim.player.invulnSec = 0;
+    sim.projectiles.push(
+      {
+        id: 91002,
+        owner: "enemy",
+        x: sim.player.x,
+        y: sim.player.y,
+        vx: 0,
+        vy: 0,
+        radius: 8,
+        damage: 1,
+        knockback: 0,
+        visual: "enemy-red",
+        pierceLeft: 0,
+        bouncesLeft: 0,
+        homingStrength: 0,
+        explosiveRadius: 0,
+        splitOnImpact: false,
+        ageSec: 0,
+        maxAgeSec: 3,
+        alive: true,
+      },
+      {
+        id: 91003,
+        owner: "enemy",
+        x: sim.getCurrentRoom().width - 60,
+        y: 80,
+        vx: 0,
+        vy: 0,
+        radius: 8,
+        damage: 1,
+        knockback: 0,
+        visual: "enemy-red",
+        pierceLeft: 0,
+        bouncesLeft: 0,
+        homingStrength: 0,
+        explosiveRadius: 0,
+        splitOnImpact: false,
+        ageSec: 0,
+        maxAgeSec: 3,
+        alive: true,
+      },
+    );
+    const armorEvs = sim.step(0.016, idleInput());
+    expect(sim.player.armor).toBe(0);
+    expect(armorEvs.some((e) => e.type === "player-hit" && e.armorBroken === true)).toBe(true);
+    expect(armorEvs.some((e) => e.type === "blank-blast")).toBe(true);
+    expect(sim.blankWaves[sim.blankWaves.length - 1]?.maxRadius).toBe(BLANK_RADIUS);
+    expect(sim.projectiles).toHaveLength(0);
+    expect(sim.bossTookHit).toBe(true);
+  });
+
+  it("supports directional one-way table cover, flip i-frames, and pushing flipped tables (G3)", () => {
+    const sim = new GungeonSimulation(3103);
+    sim.startRun("marine", 3103);
+    expect(sim.debugTeleportToKind("combat")).toBe(true);
+    sim.debugClearRoom();
+
+    const room = sim.getCurrentRoom();
+    const table = room.tables[0];
+    expect(table).toBeDefined();
+    if (!table) return;
+
+    // Stand south of table and flip north -> flipDir = "north" & grants TABLE_FLIP_IFRAME_SEC i-frames
+    sim.debugSetPlayerPos(table.x, table.y + 38);
+    sim.player.invulnSec = 0;
+    sim.step(0.016, idleInput({ interactJustPressed: true }));
+    expect(table.flipped).toBe(true);
+    expect(table.flipDir).toBe("north");
+    expect(sim.player.invulnSec).toBeGreaterThanOrEqual(TABLE_FLIP_IFRAME_SEC - 0.02);
+
+    // Enemy bullet coming from BEHIND (moving north, same dir as flipDir) passes over!
+    sim.projectiles.push({
+      id: 92001,
+      owner: "enemy",
+      x: table.x,
+      y: table.y,
+      vx: 0,
+      vy: -80,
+      radius: 6,
+      damage: 1,
+      knockback: 0,
+      visual: "enemy-red",
+      pierceLeft: 0,
+      bouncesLeft: 0,
+      homingStrength: 0,
+      explosiveRadius: 0,
+      splitOnImpact: false,
+      ageSec: 0,
+      maxAgeSec: 2,
+      alive: true,
+    });
+    const hpBeforeBehind = table.hp;
+    sim.step(0.016, idleInput());
+    expect(table.hp).toBe(hpBeforeBehind);
+
+    // Enemy bullet coming from FRONT (moving south into north-facing table) is blocked & deals 9 dmg
+    sim.debugClearBullets();
+    sim.projectiles.push({
+      id: 92002,
+      owner: "enemy",
+      x: table.x,
+      y: table.y,
+      vx: 0,
+      vy: 80,
+      radius: 6,
+      damage: 1,
+      knockback: 0,
+      visual: "enemy-red",
+      pierceLeft: 0,
+      bouncesLeft: 0,
+      homingStrength: 0,
+      explosiveRadius: 0,
+      splitOnImpact: false,
+      ageSec: 0,
+      maxAgeSec: 2,
+      alive: true,
+    });
+    sim.step(0.016, idleInput());
+    expect(table.hp).toBe(hpBeforeBehind - 9);
+    expect(sim.projectiles).toHaveLength(0);
+
+    // Walking into flipped table pushes it smoothly north
+    const tableYBefore = table.y;
+    sim.debugSetPlayerPos(table.x, table.box.y + table.box.h + 12);
+    for (let i = 0; i < 8; i += 1) {
+      sim.step(0.03, idleInput({ moveY: -1 }));
+    }
+    expect(table.y).toBeLessThan(tableYBefore);
+  });
+
+  it("exercises all 6 Active Items, Pilot 2-slot cycling, damage recharge, and Junior II companion (G4)", () => {
+    const sim = new GungeonSimulation(3104);
+
+    // 1. Marine: Supply Drop spawns ammo-box & marks consumed
+    sim.startRun("marine", 3104);
+    expect(sim.getActiveItemSlot()?.itemId).toBe("supply-drop");
+    const sdEvs = sim.step(0.016, idleInput({ activeItemJustPressed: true }));
+    expect(sdEvs.some((e) => e.type === "active-item-use" && e.itemId === "supply-drop")).toBe(
+      true,
+    );
+    expect(sim.getCurrentRoom().pickups.some((pk) => pk.kind === "ammo-box")).toBe(true);
+    expect(sim.getActiveItemSlot()).toBeNull();
+
+    // 2. Medkit: refuses at full HP, heals +4 half-hearts when hurt & consumes
+    sim.debugGiveActiveItem("medkit");
+    const fullMedEvs = sim.debugUseActiveItem();
+    expect(fullMedEvs.some((e) => e.type === "shop-error")).toBe(true);
+    expect(sim.getActiveItemSlot()?.itemId).toBe("medkit");
+    sim.player.halfHearts = 1;
+    const healEvs = sim.debugUseActiveItem();
+    expect(healEvs.some((e) => e.type === "active-item-use" && e.itemId === "medkit")).toBe(true);
+    expect(sim.player.halfHearts).toBe(5);
+    expect(sim.getActiveItemSlot()).toBeNull();
+
+    // 3. Molotov: throws burning fire goop pool & recharges via enemy damage
+    sim.debugGiveActiveItem("molotov");
+    const molEvs = sim.debugUseActiveItem();
+    expect(molEvs.some((e) => e.type === "active-item-use" && e.itemId === "molotov")).toBe(true);
+    expect(sim.hazards.some((h) => h.kind === "fire")).toBe(true);
+    const molSlot = sim.getActiveItemSlot();
+    expect(molSlot?.chargeCurrent).toBe(0);
+    sim.debugSpawnEnemy("gun-nut", sim.player.x + 80, sim.player.y);
+    sim.debugGiveWeapon("ak-47");
+    sim.step(0.016, idleInput({ fireHeld: true, fireJustPressed: true, aimAngle: 0 }));
+    for (let i = 0; i < 8; i += 1) {
+      sim.step(0.02, idleInput());
+    }
+    expect(molSlot?.chargeCurrent ?? 0).toBeGreaterThan(0);
+
+    // 4. Potion of Lead Skin: invulnerable & reflects enemy bullets back as player bullets!
+    sim.debugClearRoom();
+    sim.debugGiveActiveItem("potion-of-lead-skin");
+    sim.debugUseActiveItem();
+    expect(sim.player.leadSkinSec).toBeGreaterThan(3);
+    sim.player.armor = 0;
+    sim.player.halfHearts = 6;
+    sim.projectiles.push({
+      id: 93001,
+      owner: "enemy",
+      x: sim.player.x,
+      y: sim.player.y,
+      vx: -120,
+      vy: 0,
+      radius: 6,
+      damage: 1,
+      knockback: 0,
+      visual: "enemy-red",
+      pierceLeft: 0,
+      bouncesLeft: 0,
+      homingStrength: 0,
+      explosiveRadius: 0,
+      splitOnImpact: false,
+      ageSec: 0,
+      maxAgeSec: 2,
+      alive: true,
+    });
+    const refEvs = sim.step(0.016, idleInput());
+    expect(sim.player.halfHearts).toBe(6);
+    expect(refEvs.some((e) => e.type === "bullet-ricochet")).toBe(true);
+    expect(sim.projectiles.some((p) => p.owner === "player" && p.vx > 0)).toBe(true);
+
+    // 5. Bomb: detonates enemies & opens secret walls
+    sim.debugGiveActiveItem("bomb");
+    const bombEvs = sim.debugUseActiveItem();
+    expect(bombEvs.some((e) => e.type === "active-item-use" && e.itemId === "bomb")).toBe(true);
+    expect(bombEvs.some((e) => e.type === "explosion")).toBe(true);
+
+    // 6. Pilot: 2 active slots + Trusty Lockpicks (unlock or jam) + cycling
+    sim.startRun("pilot", 3104);
+    expect(sim.player.activeItems).toHaveLength(1);
+    sim.debugGiveActiveItem("bomb");
+    expect(sim.player.activeItems).toHaveLength(2);
+    expect(sim.cycleActiveItem()).toBe(true);
+    expect(sim.getActiveItemSlot()?.itemId).toBe("trusty-lockpicks");
+
+    // Try Lockpicks on chests across seeds to verify both unlock AND jam paths
+    let sawUnlock = false;
+    let sawJam = false;
+    for (let s = 1; s <= 20 && (!sawUnlock || !sawJam); s += 1) {
+      const lpSim = new GungeonSimulation(s * 97);
+      lpSim.startRun("pilot", s * 97);
+      lpSim.debugTeleportToKind("chest");
+      const chest = lpSim.getCurrentRoom().chests[0];
+      if (!chest) continue;
+      lpSim.debugSetPlayerPos(chest.x, chest.y + 38);
+      lpSim.debugUseActiveItem();
+      if (chest.opened) {
+        sawUnlock = true;
+      } else if (chest.jammed) {
+        sawJam = true;
+        // Jammed chest refuses key opening
+        expect(lpSim.getNearestInteractPrompt()?.label).toBe("LOCK JAMMED");
+        const errEvs = lpSim.step(0.016, idleInput({ interactJustPressed: true }));
+        expect(errEvs.some((e) => e.type === "shop-error")).toBe(true);
+        expect(chest.opened).toBe(false);
+      }
+    }
+    expect(sawUnlock).toBe(true);
+    expect(sawJam).toBe(true);
+
+    // 7. Hunter: Junior II Corgi follows player and digs loot on room clear
+    sim.startRun("hunter", 3104);
+    expect(sim.companion?.kind).toBe("dog");
+    const dogStartX = sim.companion?.x ?? 0;
+    for (let i = 0; i < 20; i += 1) {
+      sim.step(0.05, idleInput({ moveX: 1 }));
+    }
+    expect(sim.companion?.x ?? 0).toBeGreaterThan(dogStartX);
+  });
+
+  it("fixes phantom extra shot, emits dry-fire, applies knockback pit kills, laser bursts, and all 4 Synergies (G5)", () => {
+    const sim = new GungeonSimulation(3105);
+    sim.startRun("marine", 3105);
+
+    // 1. Phantom shot fix: holding fire then releasing does NOT fire a second shot after cooldown
+    const slot = sim.getActiveWeaponSlot();
+    const initialClip = slot.clip;
+    sim.step(0.016, idleInput({ fireHeld: true, fireJustPressed: true, aimAngle: 0 }));
+    expect(slot.clip).toBe(initialClip - 1);
+    // Hold fire for 1 frame during cooldown, then release
+    sim.step(0.016, idleInput({ fireHeld: true, fireJustPressed: false, aimAngle: 0 }));
+    for (let i = 0; i < 20; i += 1) {
+      sim.step(0.02, idleInput({ fireHeld: false, fireJustPressed: false, aimAngle: 0 }));
+    }
+    expect(slot.clip).toBe(initialClip - 1);
+
+    // 2. Dry-fire event when firing empty finite gun before switching to starter
+    sim.debugGiveWeapon("crossbow");
+    const cbSlot = sim.getActiveWeaponSlot();
+    cbSlot.clip = 0;
+    cbSlot.reserve = 0;
+    const dryEvs = sim.step(0.016, idleInput({ fireHeld: true, fireJustPressed: true }));
+    expect(dryEvs.some((e) => e.type === "dry-fire")).toBe(true);
+    expect(dryEvs.some((e) => e.type === "weapon-swap")).toBe(true);
+    expect(sim.player.activeWeaponIndex).toBe(0);
+
+    // 3. Laser Rifle 3-round rapid burst cadence
+    sim.debugGiveWeapon("laser-rifle");
+    const laserSlot = sim.getActiveWeaponSlot();
+    const laserClipBefore = laserSlot.clip;
+    sim.step(0.016, idleInput({ fireHeld: false, fireJustPressed: true, aimAngle: 0 }));
+    for (let i = 0; i < 10; i += 1) {
+      sim.step(0.02, idleInput({ fireHeld: false }));
+    }
+    expect(laserClipBefore - laserSlot.clip).toBe(3);
+
+    // 4. Knockback pushes grounded enemy into a pit for instant pitfall kill
+    const pitRoom = sim.floor.rooms.find((r) => r.pitBoxes.length > 0);
+    expect(pitRoom).toBeDefined();
+    if (pitRoom && pitRoom.pitBoxes[0]) {
+      const pit = pitRoom.pitBoxes[0];
+      sim.currentRoomId = pitRoom.id;
+      pitRoom.cleared = true;
+      sim.debugClearRoom();
+      sim.debugGiveWeapon("hexagun"); // knockback 180
+      sim.debugSpawnEnemy("bullet-kin", pit.x - 10, pit.y + pit.h * 0.5);
+      const kin = sim.enemies[0];
+      if (kin) {
+        kin.hp = 200; // high HP so ONLY pitfall kills it
+        sim.player.fireCooldownSec = 0;
+        sim.debugSetPlayerPos(pit.x - 64, pit.y + pit.h * 0.5);
+        sim.step(0.016, idleInput({ fireHeld: true, fireJustPressed: true, aimAngle: 0 }));
+        for (let i = 0; i < 10; i += 1) {
+          sim.step(0.02, idleInput());
+        }
+        expect(kin.alive).toBe(false);
+      }
+    }
+
+    // 5. All 4 Synergies unlock & apply buffs
+    sim.startRun("marine", 3105);
+    sim.debugGiveWeapon("ak-47");
+    sim.debugGivePassive("scope");
+    const synEvs1 = sim.step(0.016, idleInput());
+    expect(sim.player.activeSynergies).toContain("kalibers-grip");
+    expect(
+      synEvs1.some((e) => e.type === "synergy-unlock" && e.synergyId === "kalibers-grip"),
+    ).toBe(true);
+
+    sim.debugGiveWeapon("rpg-launcher");
+    sim.debugGivePassive("fat-bullets");
+    sim.step(0.016, idleInput());
+    expect(sim.player.activeSynergies).toContain("heavy-artillery");
+    sim.step(0.016, idleInput({ fireHeld: true, fireJustPressed: true, aimAngle: 0 }));
+    const rocket = sim.projectiles.find((p) => p.visual === "player-rocket");
+    expect(rocket?.explosiveRadius).toBeGreaterThan(GUNS["rpg-launcher"].explosiveRadius);
+
+    sim.debugGivePassive("table-tech-blank");
+    sim.debugGivePassive("armor-vest");
+    sim.step(0.016, idleInput());
+    expect(sim.player.activeSynergies).toContain("table-flipper");
+
+    sim.debugGiveWeapon("shotgun-full");
+    sim.debugGivePassive("shotgun-coffee");
+    sim.step(0.016, idleInput());
+    expect(sim.player.activeSynergies).toContain("lead-storm");
+  });
+
+  it("spawns 2-wave combat rooms via Summoning Sigils and exercises distinct AI, Chancellor, and Boss DPS cap (G6 & G7)", () => {
+    const sim = new GungeonSimulation(3106);
+    sim.startRun("marine", 3106);
+    sim.godMode = true;
+
+    // 1. Entering combat room spawns Wave 1 via Summoning Sigils, then Wave 2 when <= 1 enemy left
+    expect(sim.debugTeleportToKind("combat")).toBe(true);
+    const combatRoom = sim.getCurrentRoom();
+    expect(combatRoom.waveIndex).toBe(1);
+    expect(combatRoom.waveCount).toBe(2);
+    expect(sim.summonSigils.length).toBeGreaterThan(0);
+    expect(sim.summonSigils.length).toBeLessThanOrEqual(MAX_SUMMON_SIGILS);
+    expect(sim.enemies).toHaveLength(0);
+
+    // Step past SUMMON_SIGIL_DURATION_SEC so Wave 1 materializes
+    for (let i = 0; i < 20; i += 1) {
+      sim.step(0.05, idleInput());
+    }
+    expect(sim.summonSigils).toHaveLength(0);
+    expect(sim.enemies.length).toBeGreaterThanOrEqual(3);
+
+    // Kill Wave 1 enemies -> triggers Wave 2 summoning sigils (room stays locked!)
+    for (const enemy of sim.enemies) {
+      enemy.alive = false;
+      enemy.hp = 0;
+    }
+    sim.step(0.016, idleInput());
+    expect(combatRoom.waveIndex).toBe(2);
+    expect(sim.summonSigils.length).toBeGreaterThan(0);
+    expect(combatRoom.cleared).toBe(false);
+
+    // Materialize Wave 2 and clear -> room clears & emits door-open + room-clear
+    for (let i = 0; i < 20; i += 1) {
+      sim.step(0.05, idleInput());
+    }
+    for (const enemy of sim.enemies) {
+      enemy.alive = false;
+      enemy.hp = 0;
+    }
+    const clearEvs = sim.step(0.016, idleInput());
+    expect(combatRoom.cleared).toBe(true);
+    expect(clearEvs.some((e) => e.type === "room-clear")).toBe(true);
+    expect(clearEvs.some((e) => e.type === "door-open")).toBe(true);
+
+    // 2. Gun Nut fires 15-bullet 90-degree crescent wave; Red Shotgun Kin emits 6-bullet death burst
+    sim.debugSpawnEnemy("gun-nut", sim.player.x + 150, sim.player.y);
+    const nut = sim.enemies[0];
+    expect(nut).toBeDefined();
+    if (nut) {
+      nut.attackCooldown = 0.01;
+      for (let i = 0; i < 20; i += 1) {
+        sim.step(0.05, idleInput());
+        if (sim.projectiles.some((p) => p.owner === "enemy")) {
+          break;
+        }
+      }
+      expect(sim.projectiles.filter((p) => p.owner === "enemy")).toHaveLength(15);
+    }
+
+    sim.debugClearRoom();
+    sim.debugSpawnEnemy("red-shotgun", sim.player.x + 80, sim.player.y);
+    const redShot = sim.enemies[0];
+    if (redShot) {
+      redShot.hp = 1;
+      sim.debugGiveWeapon("ak-47");
+      sim.step(0.016, idleInput({ fireHeld: true, fireJustPressed: true, aimAngle: 0 }));
+      for (let i = 0; i < 10; i += 1) {
+        sim.step(0.02, idleInput());
+      }
+      expect(sim.projectiles.filter((p) => p.owner === "enemy").length).toBeGreaterThanOrEqual(6);
+    }
+
+    // 3. Gun Cultist reactively dodge-rolls incoming player bullet
+    sim.debugClearRoom();
+    sim.debugSpawnEnemy("gun-cultist", sim.player.x + 60, sim.player.y);
+    const cultist = sim.enemies[0];
+    if (cultist) {
+      cultist.stateTimer = 2.0;
+      sim.projectiles.push({
+        id: 94001,
+        owner: "player",
+        x: cultist.x - 45,
+        y: cultist.y,
+        vx: 300,
+        vy: 0,
+        radius: 5,
+        damage: 6,
+        knockback: 70,
+        visual: "player-brass",
+        pierceLeft: 0,
+        bouncesLeft: 0,
+        homingStrength: 0,
+        explosiveRadius: 0,
+        splitOnImpact: false,
+        ageSec: 0,
+        maxAgeSec: 2,
+        alive: true,
+      });
+      sim.step(0.016, idleInput());
+      expect(cultist.dodgeRollSec).toBeGreaterThan(0);
+    }
+
+    // 4. Bullet King spawns passive Chancellor + Boss DPS cap soft-scales sustained burst damage
+    sim.startRun("marine", 3106);
+    expect(sim.debugTeleportToKind("boss")).toBe(true);
+    const king = sim.enemies.find((e) => e.kind === "bullet-king");
+    const chancellor = sim.enemies.find((e) => e.kind === "chancellor");
+    expect(king).toBeDefined();
+    expect(chancellor).toBeDefined();
+    expect(chancellor?.hostile).toBe(false);
+
+    // Shooting passive Chancellor provokes him
+    if (chancellor) {
+      sim.debugSetPlayerPos(chancellor.x - 60, chancellor.y);
+      sim.step(0.016, idleInput({ fireHeld: true, fireJustPressed: true, aimAngle: 0 }));
+      for (let i = 0; i < 10; i += 1) {
+        sim.step(0.02, idleInput());
+      }
+      expect(chancellor.hostile).toBe(true);
+    }
+
+    // Boss DPS Cap: sustained damage over Chamber 1 cap (25/s) is soft-scaled
+    if (king) {
+      const cap1 = BOSS_DPS_CAP_BY_CHAMBER[1];
+      sim.debugGiveWeapon("rpg-launcher"); // 42 direct + 31.5 splash = 73.5 raw in 1 frame
+      const hpBefore = king.hp;
+      sim.debugSetPlayerPos(king.x - 75, king.y);
+      sim.player.fireCooldownSec = 0;
+      sim.step(0.016, idleInput({ fireHeld: true, fireJustPressed: true, aimAngle: 0 }));
+      for (let i = 0; i < 12; i += 1) {
+        sim.step(0.02, idleInput());
+      }
+      const dealt = hpBefore - king.hp;
+      expect(dealt).toBeGreaterThan(cap1);
+      expect(dealt).toBeLessThan(73.5);
+    }
+
+    // debugSpawnBoss resets bossTookHit = false
+    sim.debugClearRoom();
+    sim.bossTookHit = true;
+    sim.debugSpawnBoss();
+    expect(sim.bossTookHit).toBe(false);
+    expect(SUMMON_SIGIL_DURATION_SEC).toBeGreaterThan(0);
+  });
+
+  it("handles typed barrels, Heart Dispenser, Bello 3-strike retaliation, Junk, decals cap, and debugHandle actions (G8)", () => {
+    const sim = new GungeonSimulation(3107);
+    sim.startRun("marine", 3107);
+
+    // 1. Typed breakables: explosive barrel -> fire + scorch; water barrel extinguishes fire; poison barrel poisons
+    sim.debugSpawnBreakable("barrel-explosive", sim.player.x + 70, sim.player.y);
+    sim.debugSpawnBreakable("barrel-water", sim.player.x + 120, sim.player.y);
+    sim.debugSpawnBreakable("barrel-poison", sim.player.x + 180, sim.player.y);
+    const room = sim.getCurrentRoom();
+    const expBarrel = room.breakables.find((b) => b.kind === "barrel-explosive");
+    expect(expBarrel).toBeDefined();
+    if (expBarrel) {
+      expBarrel.hp = 1;
+      sim.step(0.016, idleInput({ fireHeld: true, fireJustPressed: true, aimAngle: 0 }));
+      for (let i = 0; i < 12; i += 1) {
+        sim.step(0.02, idleInput());
+      }
+      expect(expBarrel.broken).toBe(true);
+      expect(room.decals.some((d) => d.kind === "scorch")).toBe(true);
+    }
+
+    // Water barrel extinguishes overlapping fire hazard
+    sim.hazards.length = 0;
+    sim.debugSpawnHazard("fire", sim.player.x + 120, sim.player.y, 40);
+    sim.debugSpawnBreakable("barrel-water", sim.player.x + 120, sim.player.y);
+    const waterBarrel = room.breakables[room.breakables.length - 1];
+    if (waterBarrel) {
+      waterBarrel.hp = 1;
+      sim.debugGiveWeapon("ak-47");
+      sim.step(0.016, idleInput({ fireHeld: true, fireJustPressed: true, aimAngle: 0 }));
+      for (let i = 0; i < 12; i += 1) {
+        sim.step(0.02, idleInput());
+      }
+      expect(sim.hazards.some((h) => h.kind === "water")).toBe(true);
+      expect(sim.hazards.some((h) => h.kind === "fire")).toBe(false);
+    }
+
+    // Poison goop poisons enemies & damages them over time (clear prior water pool first)
+    sim.hazards.length = 0;
+    sim.debugSpawnEnemy("bullet-kin", sim.player.x + 180, sim.player.y);
+    sim.debugSpawnHazard("poison", sim.player.x + 180, sim.player.y, 50);
+    const poisonedKin = sim.enemies[sim.enemies.length - 1];
+    if (poisonedKin) {
+      const preHp = poisonedKin.hp;
+      for (let i = 0; i < 15; i += 1) {
+        sim.step(0.05, idleInput());
+      }
+      expect(poisonedKin.poisonSec).toBeGreaterThan(0);
+      expect(poisonedKin.hp).toBeLessThan(preHp);
+    }
+
+    // 2. Heart Dispenser banks excess floor hearts & dispenses on interact in Shop
+    expect(sim.debugTeleportToKind("shop")).toBe(true);
+    const shop = sim.getCurrentRoom();
+    sim.player.halfHearts = sim.player.maxHalfHearts;
+    shop.pickups.push({
+      id: 95001,
+      kind: "heart-full",
+      x: sim.player.x,
+      y: sim.player.y,
+      vx: 0,
+      vy: 0,
+      value: 2,
+      collected: false,
+      magnetized: false,
+      ageSec: 0,
+    });
+    sim.step(0.016, idleInput());
+    expect(sim.savedHalfHearts).toBe(2);
+
+    sim.player.halfHearts = 3;
+    const dispPos = getHeartDispenserPosition(shop);
+    sim.debugSetPlayerPos(dispPos.x, dispPos.y + 20);
+    expect(sim.getNearestInteractPrompt()?.kind).toBe("heart-dispenser");
+    sim.step(0.016, idleInput({ interactJustPressed: true }));
+    expect(sim.player.halfHearts).toBe(5);
+    expect(sim.savedHalfHearts).toBe(0);
+
+    // 3. Bello 3-Strike Retaliation (Warn -> 2x Prices -> Shotgun Storm & Shop Closed)
+    const firstItem = shop.shopItems[0];
+    expect(firstItem).toBeDefined();
+    const basePrice = firstItem ? sim.getEffectiveShopPrice(firstItem) : 25;
+
+    const s1 = sim.debugTriggerBelloStrike();
+    expect(sim.belloStrikes).toBe(1);
+    expect(s1.some((e) => e.type === "bello-speak" && e.angry)).toBe(true);
+
+    const s2 = sim.debugTriggerBelloStrike();
+    expect(sim.belloStrikes).toBe(2);
+    expect(s2.some((e) => e.type === "bello-speak" && e.angry)).toBe(true);
+    if (firstItem) {
+      expect(sim.getEffectiveShopPrice(firstItem)).toBe(basePrice * 2);
+    }
+
+    const s3 = sim.debugTriggerBelloStrike();
+    expect(sim.belloStrikes).toBe(3);
+    expect(sim.belloShopClosed).toBe(true);
+    expect(s3.some((e) => e.type === "enemy-fire")).toBe(true);
+    expect(sim.projectiles.some((p) => p.owner === "enemy")).toBe(true);
+
+    // 4. Smashing unopened chest drops Junk (+5% damage bonus)
+    expect(sim.debugTeleportToKind("chest")).toBe(true);
+    const chestRoom = sim.getCurrentRoom();
+    const chest = chestRoom.chests[0];
+    if (chest) {
+      chest.hp = 1;
+      sim.debugSetPlayerPos(chest.x - 60, chest.y);
+      sim.step(0.016, idleInput({ fireHeld: true, fireJustPressed: true, aimAngle: 0 }));
+      for (let i = 0; i < 10; i += 1) {
+        sim.step(0.02, idleInput());
+      }
+      expect(chest.broken).toBe(true);
+      const junk = chestRoom.pickups.find((p) => p.kind === "junk");
+      expect(junk).toBeDefined();
+      if (junk) {
+        sim.debugSetPlayerPos(junk.x, junk.y);
+        sim.step(0.016, idleInput());
+        expect(sim.player.junkCount).toBe(1);
+      }
+    }
+
+    // 5. Floor decals strictly capped at MAX_ROOM_DECALS (96)
+    for (let i = 0; i < MAX_ROOM_DECALS + 15; i += 1) {
+      sim.debugSpawnBreakable("pot", 200 + (i % 10) * 30, 200 + Math.floor(i / 10) * 15);
+    }
+    for (const brk of chestRoom.breakables) {
+      brk.hp = 1;
+    }
+    sim.debugGiveActiveItem("bomb");
+    sim.debugUseActiveItem();
+    expect(chestRoom.decals.length).toBeLessThanOrEqual(MAX_ROOM_DECALS);
+
+    // 6. Extended DebugHandle actions & getState telemetry
+    const calls: string[] = [];
+    const bridge: GungeonDebugSceneBridge = {
+      sim,
+      isSimFrozen: () => false,
+      setSimFrozen: () => {},
+      isDebugPanelPaused: () => false,
+      setDebugPanelPaused: () => {},
+      areSpritesLoaded: () => true,
+      stepSimulationFrame: () => {},
+      selectGungeoneer: () => {},
+      startRun: () => {},
+      resetRun: () => {},
+      setPaused: () => {},
+      togglePause: () => {},
+      openMap: () => {},
+      teleportToKind: () => true,
+      teleportToRoom: () => true,
+      setChamber: () => {},
+      setPlayerPos: () => {},
+      setAimAngle: () => {},
+      giveWeapon: () => {},
+      givePassive: () => {},
+      giveActiveItem: (id) => {
+        calls.push(`giveActiveItem:${id}`);
+        sim.debugGiveActiveItem(id);
+      },
+      useActiveItem: () => {
+        calls.push("useActiveItem");
+        sim.debugUseActiveItem();
+      },
+      triggerBossIntro: (kind) => {
+        calls.push(`triggerBossIntro:${kind ?? "default"}`);
+        sim.debugTriggerBossIntro(kind);
+      },
+      spawnEnemy: () => {},
+      spawnBoss: () => {},
+      spawnBreakable: (kind, x, y) => {
+        calls.push(`spawnBreakable:${kind}`);
+        sim.debugSpawnBreakable(kind, x, y);
+      },
+      spawnHazard: (kind, x, y, r) => {
+        calls.push(`spawnHazard:${kind}`);
+        sim.debugSpawnHazard(kind, x, y, r);
+      },
+      triggerBelloStrike: () => {
+        calls.push("triggerBelloStrike");
+        sim.debugTriggerBelloStrike();
+      },
+      setSavedHearts: (n) => {
+        calls.push(`setSavedHearts:${String(n)}`);
+        sim.debugSetSavedHearts(n);
+      },
+      openSecretWall: () => {
+        calls.push("openSecretWall");
+        sim.debugOpenSecretWall();
+      },
+      getTelemetry: () => ({
+        activeActors: 128,
+        decalsCount: sim.getCurrentRoom().decals.length,
+        summonSigilCount: sim.summonSigils.length,
+        roomRedraws: 3,
+        audioLoadedClips: 42,
+        audioTotalClips: 42,
+      }),
+      triggerBlank: () => {},
+      flipNearestTable: () => {},
+      clearRoom: () => {},
+      clearBullets: () => {},
+      triggerGameOver: () => {},
+      triggerVictory: () => {},
+      setGamepadMode: () => {},
+      syncVisualsNow: () => {},
+    };
+    const handle = createGungeonDebugHandle(bridge);
+    handle.actions?.["giveActiveItem"]?.("molotov");
+    handle.actions?.["useActiveItem"]?.();
+    handle.actions?.["triggerBossIntro"]?.("gatling-gull");
+    expect(sim.phase).toBe("boss-intro");
+    expect(sim.bossIntroKind).toBe("gatling-gull");
+    expect(sim.bossIntroSubtitle).toBe("RAPID FIRE RAPTOR");
+    handle.actions?.["spawnBreakable"]?.("barrel-explosive", 300, 300);
+    handle.actions?.["spawnHazard"]?.("poison", 320, 320, 50);
+    handle.actions?.["setSavedHearts"]?.(4);
+    handle.actions?.["openSecretWall"]?.();
+    const telem = handle.actions?.["getTelemetry"]?.();
+    expect(telem).toMatchObject({ activeActors: 128, audioTotalClips: 42 });
+
+    const state = handle.getState();
+    expect(state["activeItem"]).toBe("molotov");
+    expect(state["savedHalfHearts"]).toBe(4);
+    expect(state["audioLoadedClips"]).toBe(42);
+    expect(state["activeActorCount"]).toBe(128);
+    expect(calls).toContain("giveActiveItem:molotov");
+    expect(calls).toContain("triggerBossIntro:gatling-gull");
+    expect(calls).toContain("openSecretWall");
+
+    // 7. Exercise all debugHandle controls, remaining actions, resetToBreach, and spread-ammo/active-drop pickups
+    handle.onPanelOpenChange?.(true);
+    for (const ctrl of handle.controls) {
+      if (ctrl.kind === "toggle") {
+        ctrl.get();
+        ctrl.set(true);
+        ctrl.set(false);
+      } else if (ctrl.kind === "number") {
+        ctrl.get();
+        ctrl.set(1);
+        ctrl.set(2);
+        ctrl.set(3);
+        ctrl.set(Number.NaN);
+      } else if (ctrl.kind === "action") {
+        ctrl.run();
+      }
+    }
+    handle.actions?.["startGame"]?.("hunter", 123);
+    handle.actions?.["startRun"]?.("convict", 456);
+    handle.actions?.["selectGungeoneer"]?.("pilot");
+    handle.actions?.["freezeSim"]?.(true);
+    handle.actions?.["freezeSim"]?.();
+    handle.actions?.["stepFrame"]?.(16);
+    handle.actions?.["setGamepadMode"]?.(true);
+    handle.actions?.["setGamepadMode"]?.("auto");
+    handle.actions?.["setInputMode"]?.("gamepad");
+    handle.actions?.["setInputMode"]?.("keyboard");
+    handle.actions?.["setInputMode"]?.("auto");
+    handle.actions?.["teleportToKind"]?.("shop");
+    handle.actions?.["teleportToKind"]?.("invalid");
+    handle.actions?.["teleportToRoom"]?.("chest");
+    handle.actions?.["teleportToRoom"]?.(0);
+    handle.actions?.["teleportToRoom"]?.("bad");
+    handle.actions?.["enterCombatRoom"]?.();
+    handle.actions?.["enterChestRoom"]?.();
+    handle.actions?.["enterShopRoom"]?.();
+    handle.actions?.["enterBossRoom"]?.();
+    handle.actions?.["setChamber"]?.(2);
+    handle.actions?.["setPlayerPos"]?.(200, 200);
+    handle.actions?.["setAimAngle"]?.(0.5);
+    handle.actions?.["giveWeapon"]?.("ak-47");
+    handle.actions?.["givePassive"]?.("scope");
+    handle.actions?.["spawnEnemy"]?.("bullet-kin", 300, 300);
+    handle.actions?.["spawnBoss"]?.();
+    handle.actions?.["triggerBelloStrike"]?.();
+    handle.actions?.["triggerBlank"]?.();
+    handle.actions?.["flipNearestTable"]?.();
+    handle.actions?.["openMap"]?.(true);
+    handle.actions?.["openMap"]?.();
+    handle.actions?.["clearRoom"]?.();
+    handle.actions?.["clearBullets"]?.();
+    handle.actions?.["setPaused"]?.(true);
+    handle.actions?.["togglePause"]?.();
+    handle.actions?.["triggerGameOver"]?.("Bullet Kin");
+    handle.actions?.["triggerVictory"]?.();
+    handle.actions?.["resetRun"]?.("marine", 999);
+    handle.actions?.["setResources"]?.({
+      halfHearts: 4,
+      armor: 2,
+      blanks: 3,
+      keys: 2,
+      casings: 50,
+    });
+    handle.actions?.["setResources"]?.(null);
+
+    // Spread ammo & active-drop pickups + resetToBreach
+    sim.startRun("marine", 3107);
+    sim.debugGiveWeapon("ak-47");
+    const ak = sim.player.weapons.find((w) => w.gunId === "ak-47");
+    if (ak) {
+      ak.reserve = 10;
+    }
+    const entryRoom = sim.getCurrentRoom();
+    entryRoom.pickups.push({
+      id: 96001,
+      kind: "spread-ammo-box",
+      x: sim.player.x,
+      y: sim.player.y,
+      vx: 0,
+      vy: 0,
+      value: 1,
+      collected: false,
+      magnetized: false,
+      ageSec: 0,
+    });
+    sim.step(0.016, idleInput());
+    expect(ak?.reserve ?? 0).toBeGreaterThan(10);
+
+    // Replacing active item drops previous active as interactable active-drop
+    sim.debugGiveActiveItem("molotov");
+    sim.debugGiveActiveItem("bomb");
+    const droppedActive = entryRoom.pickups.find(
+      (pk) => pk.kind === "active-drop" && pk.activeItemId === "molotov",
+    );
+    expect(droppedActive?.activeItemId).toBe("molotov");
+    if (droppedActive) {
+      sim.debugSetPlayerPos(droppedActive.x, droppedActive.y);
+      sim.step(0.016, idleInput({ interactJustPressed: true }));
+      expect(sim.getActiveItemSlot()?.itemId).toBe("molotov");
+    }
+
+    sim.resetToBreach();
+    expect(sim.phase).toBe("select");
+    expect(sim.companion).toBeNull();
+  });
+
+  it("keeps Boss and Shop room breakables and props clear of the Heart Dispenser, doors, and spawns across all chambers", () => {
+    const minClearDist = 2.5 * TILE_SIZE;
+    const seeds = [101, 1337, 4242, 9999, 77777];
+    const chambers: readonly (1 | 2 | 3)[] = [1, 2, 3];
+
+    for (const chamber of chambers) {
+      for (const seed of seeds) {
+        const floor = generateChamberFloor(chamber, seed);
+        for (const room of floor.rooms) {
+          if (!room.hasHeartDispenser) {
+            continue;
+          }
+          const disp = getHeartDispenserPosition(room);
+          for (const pillar of room.pillarBoxes) {
+            expect(circleIntersectsBox(disp.x, disp.y, 20, pillar)).toBe(false);
+          }
+          if (room.shopCounterBox) {
+            expect(circleIntersectsBox(disp.x, disp.y, 20, room.shopCounterBox)).toBe(false);
+          }
+          for (const item of room.shopItems) {
+            expect(Math.hypot(item.x - disp.x, item.y - disp.y)).toBeGreaterThanOrEqual(
+              2 * TILE_SIZE,
+            );
+          }
+          for (const brk of room.breakables) {
+            expect(Math.hypot(brk.x - disp.x, brk.y - disp.y)).toBeGreaterThanOrEqual(minClearDist);
+            for (const pillar of room.pillarBoxes) {
+              expect(circleIntersectsBox(brk.x, brk.y, 15, pillar)).toBe(false);
+            }
+            for (const door of room.doors) {
+              const doorPos = getRoomDoorPosition(room, door.dir);
+              const spawnPos = getRoomSpawnAfterDoor(room, door.dir);
+              expect(Math.hypot(brk.x - doorPos.x, brk.y - doorPos.y)).toBeGreaterThanOrEqual(
+                minClearDist,
+              );
+              expect(Math.hypot(brk.x - spawnPos.x, brk.y - spawnPos.y)).toBeGreaterThanOrEqual(
+                minClearDist,
+              );
+            }
+          }
+        }
+      }
+    }
+  });
+
+  it("applies authentic green ammo-box (100% primary) vs spread-ammo-box (50% primary + 20% others) refill rules", () => {
+    const sim = new GungeonSimulation(7711);
+    sim.startRun("marine", 7711);
+    sim.debugGiveWeapon("ak-47");
+    sim.debugGiveWeapon("shotgun-full");
+
+    const ak = sim.player.weapons.find((w) => w.gunId === "ak-47");
+    const sg = sim.player.weapons.find((w) => w.gunId === "shotgun-full");
+    expect(ak).toBeDefined();
+    expect(sg).toBeDefined();
+    if (!ak || !sg) {
+      return;
+    }
+
+    const akMax = GUNS["ak-47"].maxReserve;
+    const sgMax = GUNS["shotgun-full"].maxReserve;
+    const room = sim.getCurrentRoom();
+
+    const dropAmmo = (id: number, kind: "ammo-box" | "spread-ammo-box"): void => {
+      room.pickups.push({
+        id,
+        kind,
+        x: sim.player.x,
+        y: sim.player.y,
+        vx: 0,
+        vy: 0,
+        value: 1,
+        collected: false,
+        magnetized: false,
+        ageSec: 0,
+      });
+      sim.step(0.016, idleInput());
+    };
+
+    // 1. Green ammo-box while holding non-infinite AK-47 refills AK-47 to 100%, leaves Shotgun unchanged
+    sim.player.activeWeaponIndex = sim.player.weapons.indexOf(ak);
+    ak.reserve = 40;
+    sg.reserve = 10;
+    dropAmmo(97001, "ammo-box");
+    expect(ak.reserve).toBe(akMax);
+    expect(sg.reserve).toBe(10);
+
+    // 2. Green ammo-box while holding full AK-47 falls back to depleted Shotgun instead of wasting pickup
+    dropAmmo(97002, "ammo-box");
+    expect(ak.reserve).toBe(akMax);
+    expect(sg.reserve).toBe(sgMax);
+
+    // 3. Green ammo-box while holding infinite Marine Sidearm refills most-depleted non-infinite gun
+    sim.player.activeWeaponIndex = 0;
+    ak.reserve = Math.round(akMax * 0.5);
+    sg.reserve = Math.round(sgMax * 0.2);
+    dropAmmo(97003, "ammo-box");
+    expect(sg.reserve).toBe(sgMax);
+    expect(ak.reserve).toBe(Math.round(akMax * 0.5));
+
+    // 4. Spread ammo-box while holding non-infinite AK-47 grants +50% to AK-47 and +20% to Shotgun
+    sim.player.activeWeaponIndex = sim.player.weapons.indexOf(ak);
+    ak.reserve = 40;
+    sg.reserve = 10;
+    dropAmmo(97004, "spread-ammo-box");
+    expect(ak.reserve).toBe(40 + Math.ceil(akMax * 0.5));
+    expect(sg.reserve).toBe(10 + Math.ceil(sgMax * 0.2));
+
+    // 5. Spread ammo-box while holding infinite starter grants +50% to most-depleted gun and +20% to others
+    sim.player.activeWeaponIndex = 0;
+    ak.reserve = Math.round(akMax * 0.5);
+    sg.reserve = Math.round(sgMax * 0.2);
+    dropAmmo(97005, "spread-ammo-box");
+    expect(sg.reserve).toBe(Math.round(sgMax * 0.2) + Math.ceil(sgMax * 0.5));
+    expect(ak.reserve).toBe(Math.round(akMax * 0.5) + Math.ceil(akMax * 0.2));
+  });
+
+  it("defers hazard compaction when Armor breaks on fire or missile inside stepHazards without skipping trailing hazards", () => {
+    const sim = new GungeonSimulation(8812);
+    sim.startRun("marine", 8812);
+    sim.player.armor = 1;
+    sim.player.halfHearts = 6;
+    sim.player.invulnSec = 0;
+
+    // Place an enemy on fire far from player, standing inside a trailing water hazard
+    const waterX = sim.player.x + 180;
+    const waterY = sim.player.y;
+    sim.debugSpawnEnemy("bullet-kin", waterX, waterY);
+    const enemy = sim.enemies[0];
+    expect(enemy).toBeDefined();
+    if (enemy) {
+      enemy.burnSec = 2.0;
+    }
+
+    sim.hazards = [
+      {
+        id: 98001,
+        kind: "fire",
+        x: sim.player.x,
+        y: sim.player.y,
+        radius: 36,
+        timerSec: 0.5,
+        durationSec: 5.0,
+        alive: true,
+      },
+      {
+        id: 98002,
+        kind: "fire",
+        x: sim.player.x + 60,
+        y: sim.player.y,
+        radius: 30,
+        timerSec: 0.1,
+        durationSec: 5.0,
+        alive: true,
+      },
+      {
+        id: 98003,
+        kind: "water",
+        x: waterX,
+        y: waterY,
+        radius: 48,
+        timerSec: 0,
+        durationSec: 5.0,
+        alive: true,
+      },
+    ];
+
+    const events = sim.step(0.05, idleInput());
+    expect(sim.player.armor).toBe(0);
+    expect(events.some((e) => e.type === "player-hit" && e.armorBroken === true)).toBe(true);
+    expect(events.some((e) => e.type === "blank-blast")).toBe(true);
+    // Both fires cleared & compacted after stepHazards finished; trailing water hazard was NOT skipped!
+    expect(sim.hazards).toHaveLength(1);
+    expect(sim.hazards[0]?.id).toBe(98003);
+    expect(sim.hazards[0]?.timerSec).toBeCloseTo(0.05, 5);
+    expect(enemy?.burnSec).toBe(0);
+
+    // Repeat for missile-target detonation breaking Armor with a trailing water hazard
+    sim.player.armor = 1;
+    sim.player.invulnSec = 0;
+    if (enemy) {
+      enemy.x = waterX;
+      enemy.y = waterY;
+      enemy.poisonSec = 2.0;
+    }
+    sim.hazards = [
+      {
+        id: 98004,
+        kind: "missile-target",
+        x: sim.player.x,
+        y: sim.player.y,
+        radius: 38,
+        timerSec: 1.03,
+        durationSec: 1.05,
+        alive: true,
+      },
+      {
+        id: 98005,
+        kind: "water",
+        x: waterX,
+        y: waterY,
+        radius: 48,
+        timerSec: 0,
+        durationSec: 5.0,
+        alive: true,
+      },
+    ];
+    const missileEvents = sim.step(0.05, idleInput());
+    expect(sim.player.armor).toBe(0);
+    expect(missileEvents.some((e) => e.type === "blank-blast")).toBe(true);
+    expect(sim.hazards).toHaveLength(1);
+    expect(sim.hazards[0]?.id).toBe(98005);
+    expect(sim.hazards[0]?.timerSec).toBeCloseTo(0.05, 5);
+    expect(enemy?.poisonSec).toBe(0);
+  });
+
+  it("attributes fire hazard deaths accurately to Molotov Fire, Explosive Barrel, and Bullet King's Fire", () => {
+    // 1. Molotov Fire
+    const sim = new GungeonSimulation(9101);
+    sim.startRun("convict", 9101);
+    sim.step(0.016, idleInput({ activeItemJustPressed: true, aimAngle: 0 }));
+    const molotovFire = sim.hazards.find((h) => h.kind === "fire");
+    expect(molotovFire).toBeDefined();
+    if (molotovFire) {
+      sim.debugSetPlayerPos(molotovFire.x, molotovFire.y);
+      sim.player.armor = 0;
+      sim.player.halfHearts = 1;
+      sim.player.invulnSec = 0;
+      for (let i = 0; i < 12 && sim.phase === "playing"; i += 1) {
+        sim.step(0.05, idleInput());
+      }
+    }
+    expect(sim.phase).toBe("gameover");
+    expect(sim.killedBy).toBe("Molotov Fire");
+
+    // 2. Explosive Barrel
+    sim.startRun("marine", 9102);
+    const room = sim.getCurrentRoom();
+    const barrelX = sim.player.x + 80;
+    const barrelY = sim.player.y;
+    room.breakables.push({
+      id: 99101,
+      kind: "barrel-explosive",
+      x: barrelX,
+      y: barrelY,
+      hp: 1,
+      broken: false,
+    });
+    sim.step(0.016, idleInput({ fireHeld: true, fireJustPressed: true, aimAngle: 0 }));
+    for (let i = 0; i < 20 && !sim.hazards.some((h) => h.kind === "fire"); i += 1) {
+      sim.step(0.02, idleInput());
+    }
+    const barrelFire = sim.hazards.find((h) => h.kind === "fire");
+    expect(barrelFire).toBeDefined();
+    if (barrelFire) {
+      sim.debugSetPlayerPos(barrelFire.x, barrelFire.y);
+      sim.player.armor = 0;
+      sim.player.halfHearts = 1;
+      sim.player.invulnSec = 0;
+      for (let i = 0; i < 12 && sim.phase === "playing"; i += 1) {
+        sim.step(0.05, idleInput());
+      }
+    }
+    expect(sim.phase).toBe("gameover");
+    expect(sim.killedBy).toBe("Explosive Barrel");
+
+    // 3. Bullet King's Fire
+    sim.startRun("marine", 9103);
+    sim.debugTeleportToKind("boss");
+    const king = sim.enemies.find((e) => e.kind === "bullet-king");
+    expect(king).toBeDefined();
+    if (king) {
+      king.attackIndex = 3;
+      king.attackCooldown = 0.01;
+      for (let i = 0; i < 30 && !sim.hazards.some((h) => h.kind === "fire"); i += 1) {
+        sim.step(0.03, idleInput());
+      }
+      king.stunSec = 10;
+      king.attackCooldown = 10;
+    }
+    const kingFire = sim.hazards.find((h) => h.kind === "fire");
+    expect(kingFire).toBeDefined();
+    if (kingFire) {
+      sim.projectiles = [];
+      sim.debugSetPlayerPos(kingFire.x, kingFire.y);
+      sim.player.armor = 0;
+      sim.player.halfHearts = 1;
+      sim.player.invulnSec = 0;
+      for (let i = 0; i < 12 && sim.phase === "playing"; i += 1) {
+        sim.step(0.05, idleInput());
+      }
+    }
+    expect(sim.phase).toBe("gameover");
+    expect(sim.killedBy).toBe("Bullet King's Fire");
+  });
+
+  it("preserves activeCharge on dropped active items to prevent infinite floor-swap recharge (P1-1)", () => {
+    const sim = new GungeonSimulation(4101);
+    sim.startRun("convict", 4101); // starts with 1-slot Molotov
+    const room = sim.getCurrentRoom();
+
+    // Spend Molotov so chargeCurrent drops to 0
+    sim.debugUseActiveItem();
+    expect(sim.getActiveItemSlot()?.itemId).toBe("molotov");
+    expect(sim.getActiveItemSlot()?.chargeCurrent).toBe(0);
+
+    // Swap with a fresh Bomb on the floor -> dropped Molotov must carry activeCharge: 0
+    room.pickups.push({
+      id: 99201,
+      kind: "active-drop",
+      x: sim.player.x,
+      y: sim.player.y,
+      vx: 0,
+      vy: 0,
+      value: 1,
+      activeItemId: "bomb",
+      label: "Bomb",
+      collected: false,
+      magnetized: false,
+      ageSec: 0,
+    });
+    sim.step(0.016, idleInput({ interactJustPressed: true }));
+    expect(sim.getActiveItemSlot()?.itemId).toBe("bomb");
+    expect(sim.getActiveItemSlot()?.chargeCurrent).toBe(ACTIVE_ITEMS.bomb.chargeMax);
+
+    const droppedMolotov = room.pickups.find(
+      (pk) => !pk.collected && pk.kind === "active-drop" && pk.activeItemId === "molotov",
+    );
+    expect(droppedMolotov?.activeCharge).toBe(0);
+
+    // Pick Molotov back up -> charge stays 0 (no free recharge!)
+    expect(droppedMolotov).toBeDefined();
+    if (droppedMolotov) {
+      sim.debugSetPlayerPos(droppedMolotov.x, droppedMolotov.y);
+      sim.step(0.016, idleInput({ interactJustPressed: true }));
+    }
+    expect(sim.getActiveItemSlot()?.itemId).toBe("molotov");
+    expect(sim.getActiveItemSlot()?.chargeCurrent).toBe(0);
+
+    // Partial charge (45) is also preserved faithfully across floor drop & re-pick
+    const molSlot = sim.getActiveItemSlot();
+    if (molSlot) {
+      molSlot.chargeCurrent = 45;
+    }
+    const droppedBomb = room.pickups.find(
+      (pk) => !pk.collected && pk.kind === "active-drop" && pk.activeItemId === "bomb",
+    );
+    expect(droppedBomb).toBeDefined();
+    if (droppedBomb) {
+      sim.debugSetPlayerPos(droppedBomb.x, droppedBomb.y);
+      sim.step(0.016, idleInput({ interactJustPressed: true }));
+    }
+    const partialMolotov = room.pickups.find(
+      (pk) => !pk.collected && pk.kind === "active-drop" && pk.activeItemId === "molotov",
+    );
+    expect(partialMolotov?.activeCharge).toBe(45);
+    if (partialMolotov) {
+      sim.debugSetPlayerPos(partialMolotov.x, partialMolotov.y);
+      sim.step(0.016, idleInput({ interactJustPressed: true }));
+    }
+    expect(sim.getActiveItemSlot()?.chargeCurrent).toBe(45);
+  });
+
+  it("blocks buying already-owned guns and active items in Bello's Shop (P1-2)", () => {
+    const sim = new GungeonSimulation(4102);
+    sim.startRun("pilot", 4102);
+    expect(sim.debugTeleportToKind("shop")).toBe(true);
+    const shop = sim.getCurrentRoom();
+    sim.player.casings = 500;
+    sim.debugGiveWeapon("ak-47");
+    sim.debugGiveActiveItem("medkit");
+
+    shop.shopItems = [
+      {
+        id: 99301,
+        x: 320,
+        y: 300,
+        kind: "gun",
+        label: "AK-47",
+        price: 45,
+        gunId: "ak-47",
+        purchased: false,
+      },
+      {
+        id: 99302,
+        x: 440,
+        y: 300,
+        kind: "active",
+        label: "Medkit",
+        price: 38,
+        activeItemId: "medkit",
+        purchased: false,
+      },
+    ];
+
+    // Owned gun is marked OWNED and rejected without charging casings
+    sim.debugSetPlayerPos(320, 316);
+    const gunPrompt = sim.getNearestInteractPrompt();
+    expect(gunPrompt?.label).toBe("OWNED");
+    expect(gunPrompt?.affordable).toBe(false);
+    const gunBuyEvs = sim.step(0.016, idleInput({ interactJustPressed: true }));
+    expect(gunBuyEvs.some((e) => e.type === "shop-error")).toBe(true);
+    expect(gunBuyEvs.some((e) => e.type === "shop-buy")).toBe(false);
+    expect(shop.shopItems[0]?.purchased).toBe(false);
+    expect(sim.player.casings).toBe(500);
+
+    // Owned active item is marked OWNED and rejected without charging casings or destroying it
+    sim.debugSetPlayerPos(440, 316);
+    const actPrompt = sim.getNearestInteractPrompt();
+    expect(actPrompt?.label).toBe("OWNED");
+    expect(actPrompt?.affordable).toBe(false);
+    const actBuyEvs = sim.step(0.016, idleInput({ interactJustPressed: true }));
+    expect(actBuyEvs.some((e) => e.type === "shop-error")).toBe(true);
+    expect(actBuyEvs.some((e) => e.type === "shop-buy")).toBe(false);
+    expect(shop.shopItems[1]?.purchased).toBe(false);
+    expect(sim.player.casings).toBe(500);
+
+    // Once single-use Medkit is consumed, the shop Medkit becomes purchasable again
+    sim.player.halfHearts = 2;
+    sim.debugUseActiveItem();
+    expect(sim.getNearestInteractPrompt()?.affordable).toBe(true);
+    const buyAfterConsume = sim.step(0.016, idleInput({ interactJustPressed: true }));
+    expect(buyAfterConsume.some((e) => e.type === "shop-buy")).toBe(true);
+    expect(shop.shopItems[1]?.purchased).toBe(true);
+  });
+
+  it("only smart-switches Pilot 2-slot active items when an executable alternate slot exists (P1-3)", () => {
+    const sim = new GungeonSimulation(4103);
+    sim.startRun("pilot", 4103); // slot 0: trusty-lockpicks
+
+    // Case 1: [trusty-lockpicks (charging), medkit] at full HP -> keeps activeItemIndex === 0
+    sim.debugGiveActiveItem("medkit"); // slot 1: medkit
+    sim.player.activeItemIndex = 0;
+    const lockpickSlot = sim.player.activeItems[0];
+    expect(lockpickSlot).toBeDefined();
+    if (lockpickSlot) {
+      lockpickSlot.chargeCurrent = 0;
+    }
+    const failEvs = sim.debugUseActiveItem();
+    expect(failEvs.some((e) => e.type === "shop-error")).toBe(true);
+    expect(sim.player.activeItemIndex).toBe(0);
+    expect(sim.player.activeItems[1]?.consumed).toBe(false);
+
+    // Case 2: [medkit, molotov (ready)] at full HP -> smart-switches to molotov and fires it!
+    sim.startRun("pilot", 4103);
+    sim.player.activeItems = [
+      {
+        itemId: "medkit",
+        chargeCurrent: 0,
+        chargeMax: 0,
+        singleUse: true,
+        consumed: false,
+      },
+      {
+        itemId: "molotov",
+        chargeCurrent: ACTIVE_ITEMS.molotov.chargeMax,
+        chargeMax: ACTIVE_ITEMS.molotov.chargeMax,
+        singleUse: false,
+        consumed: false,
+      },
+    ];
+    sim.player.activeItemIndex = 0;
+    const molEvs = sim.debugUseActiveItem();
+    expect(molEvs.some((e) => e.type === "active-item-use" && e.itemId === "molotov")).toBe(true);
+    expect(sim.player.activeItemIndex).toBe(1);
+    expect(sim.hazards.some((h) => h.kind === "fire")).toBe(true);
+    expect(sim.player.activeItems[0]?.consumed).toBe(false);
+
+    // Case 3: [trusty-lockpicks (ready, no chest nearby), bomb (ready)] -> smart-switches to bomb
+    sim.startRun("pilot", 4103);
+    sim.debugGiveActiveItem("bomb");
+    sim.player.activeItemIndex = 0;
+    const bombEvs = sim.debugUseActiveItem();
+    expect(bombEvs.some((e) => e.type === "active-item-use" && e.itemId === "bomb")).toBe(true);
+    expect(sim.player.activeItemIndex).toBe(1);
+  });
+
+  it("snapshots roll contact enemy count (P2-1) and uses post-movement distance for enemy contact (P2-2)", () => {
+    const sim = new GungeonSimulation(4104);
+    sim.startRun("marine", 4104);
+    const room = sim.getCurrentRoom();
+
+    // P2-1: Rolling into a 4-HP Blobulon kills it, and newborn mini-blobulons survive their birth frame
+    sim.debugSetPlayerPos(room.width * 0.4, room.height * 0.5);
+    sim.debugSpawnEnemy("blobulon", sim.player.x + 18, sim.player.y);
+    const blob = sim.enemies[0];
+    expect(blob).toBeDefined();
+    if (blob) {
+      blob.hp = ROLL_CONTACT_DAMAGE;
+    }
+    sim.step(0.016, idleInput({ moveX: 1, dodgeJustPressed: true }));
+    expect(blob?.alive).toBe(false);
+    const minis = sim.enemies.filter((e) => e.alive && e.kind === "mini-blobulon");
+    expect(minis).toHaveLength(2);
+    expect(minis.every((m) => m.hp === m.maxHp)).toBe(true);
+
+    // P2-2: Fast-charging Bullat moving into contact range deals damage on THAT same frame
+    sim.startRun("marine", 4104);
+    const p22Room = sim.getCurrentRoom();
+    sim.player.armor = 0;
+    sim.player.halfHearts = 6;
+    sim.player.invulnSec = 0;
+    sim.debugSetPlayerPos(p22Room.width * 0.5, p22Room.height * 0.5);
+    // Spawn just outside contact radius (radius + PLAYER_RADIUS - 2) charging left at 2.4x speed
+    sim.debugSpawnEnemy("bullet-bat", sim.player.x + 28, sim.player.y);
+    const bat = sim.enemies[0];
+    expect(bat).toBeDefined();
+    if (bat) {
+      bat.dodgeRollSec = 0.2;
+      bat.chargeDirX = -1;
+      bat.chargeDirY = 0;
+    }
+    const contactEvs = sim.step(0.05, idleInput());
+    expect(contactEvs.some((e) => e.type === "player-hit")).toBe(true);
+    expect(sim.player.halfHearts).toBe(5);
+
+    // And a Bullat initially overlapping the edge that charges AWAY does NOT deal a phantom stale hit
+    sim.debugClearRoom();
+    sim.player.halfHearts = 6;
+    sim.player.invulnSec = 0;
+    sim.debugSpawnEnemy("bullet-bat", sim.player.x + 18, sim.player.y);
+    const fleeingBat = sim.enemies[0];
+    if (fleeingBat) {
+      fleeingBat.dodgeRollSec = 0.2;
+      fleeingBat.chargeDirX = 1;
+      fleeingBat.chargeDirY = 0;
+    }
+    const fleeEvs = sim.step(0.05, idleInput());
+    expect(fleeEvs.some((e) => e.type === "player-hit")).toBe(false);
+    expect(sim.player.halfHearts).toBe(6);
+  });
+
+  it("strips roll i-frames while tableSliding (P2-3) and allows initiating reload mid-roll (P2-4)", () => {
+    const sim = new GungeonSimulation(4105);
+    sim.startRun("marine", 4105);
+    expect(sim.debugTeleportToKind("combat")).toBe(true);
+    sim.debugClearRoom();
+    const room = sim.getCurrentRoom();
+
+    // P2-4: Start a dodge roll, then initiate reload mid-roll
+    const slot = sim.getActiveWeaponSlot();
+    slot.clip = 3;
+    sim.step(0.016, idleInput({ moveX: 1, dodgeJustPressed: true }));
+    expect(sim.player.isRolling).toBe(true);
+    expect(sim.player.isReloading).toBe(false);
+    const reloadEvs = sim.step(0.016, idleInput({ reloadJustPressed: true }));
+    expect(sim.player.isRolling).toBe(true);
+    expect(sim.player.isReloading).toBe(true);
+    expect(reloadEvs.some((e) => e.type === "reload-start")).toBe(true);
+
+    // Finish roll
+    for (let i = 0; i < 15; i += 1) {
+      sim.step(0.05, idleInput());
+    }
+    expect(sim.player.isRolling).toBe(false);
+
+    // P2-3: Rolling across an unflipped table sets tableSliding = true and strips roll i-frames
+    const table = room.tables.find((t) => !t.flipped && !t.broken);
+    expect(table).toBeDefined();
+    if (!table) return;
+    sim.player.armor = 0;
+    sim.player.halfHearts = 6;
+    sim.player.invulnSec = 0;
+    sim.debugSetPlayerPos(table.x, table.y + 24);
+    sim.step(0.016, idleInput({ moveY: -1, dodgeJustPressed: true }));
+    // Step until player is sliding across the table while still inside roll i-frame window
+    for (let i = 0; i < 6 && !sim.player.tableSliding; i += 1) {
+      sim.step(0.016, idleInput({ moveY: -1 }));
+    }
+    expect(sim.player.isRolling).toBe(true);
+    expect(sim.player.tableSliding).toBe(true);
+    sim.projectiles.push({
+      id: 99401,
+      owner: "enemy",
+      x: sim.player.x,
+      y: sim.player.y,
+      vx: 0,
+      vy: 0,
+      radius: 8,
+      damage: 1,
+      knockback: 0,
+      visual: "enemy-red",
+      pierceLeft: 0,
+      bouncesLeft: 0,
+      homingStrength: 0,
+      explosiveRadius: 0,
+      splitOnImpact: false,
+      ageSec: 0,
+      maxAgeSec: 2,
+      alive: true,
+    });
+    const slideHitEvs = sim.step(0.016, idleInput({ moveY: -1 }));
+    expect(slideHitEvs.some((e) => e.type === "player-hit")).toBe(true);
+    expect(sim.player.halfHearts).toBe(5);
+  });
+
+  it("banks partial full-heart overflow, resets savedHalfHearts per chamber, and persists Strike-3 Bello lockout (P2-5)", () => {
+    const sim = new GungeonSimulation(4106);
+    sim.startRun("marine", 4106);
+    const room = sim.getCurrentRoom();
+
+    // Missing 1 half-heart (5/6): picking up heart-full heals to 6/6 AND banks +1 to savedHalfHearts
+    sim.player.halfHearts = sim.player.maxHalfHearts - 1;
+    room.pickups.push({
+      id: 99501,
+      kind: "heart-full",
+      x: sim.player.x,
+      y: sim.player.y,
+      vx: 0,
+      vy: 0,
+      value: 2,
+      collected: false,
+      magnetized: false,
+      ageSec: 0,
+    });
+    const overflowEvs = sim.step(0.016, idleInput());
+    expect(sim.player.halfHearts).toBe(sim.player.maxHalfHearts);
+    expect(sim.savedHalfHearts).toBe(1);
+    expect(
+      overflowEvs.some((e) => e.type === "world-popup" && e.text === "SAVED +1 TO DISPENSER"),
+    ).toBe(true);
+
+    // Strike 1 & 2 (shop not closed) reset strikes on Chamber descent while emptying Heart Dispenser
+    sim.debugTriggerBelloStrike();
+    sim.debugTriggerBelloStrike();
+    expect(sim.belloStrikes).toBe(2);
+    expect(sim.belloShopClosed).toBe(false);
+    sim.advanceToNextChamber();
+    expect(sim.floor.chamber).toBe(2);
+    expect(sim.savedHalfHearts).toBe(0);
+    expect(sim.belloStrikes).toBe(0);
+    expect(sim.belloShopClosed).toBe(false);
+
+    // Strike 3 permanently closes Bello's Shop across Chambers, and still resets savedHalfHearts
+    sim.debugSetSavedHearts(4);
+    sim.debugTriggerBelloStrike();
+    sim.debugTriggerBelloStrike();
+    sim.debugTriggerBelloStrike();
+    expect(sim.belloShopClosed).toBe(true);
+    sim.advanceToNextChamber();
+    expect(sim.floor.chamber).toBe(3);
+    expect(sim.savedHalfHearts).toBe(0);
+    expect(sim.belloShopClosed).toBe(true);
+    expect(sim.belloStrikes).toBe(3);
+  });
+
+  it("allows Hexagun's 3rd pierced target to trigger HEXED (P3-1) and caches zero-alloc stepInto/queries", () => {
+    const sim = new GungeonSimulation(4107);
+    sim.startRun("marine", 4107);
+    sim.godMode = true;
+    const room = sim.getCurrentRoom();
+    sim.debugSetPlayerPos(160, room.height * 0.5);
+    sim.debugGiveWeapon("hexagun"); // damage 34, pierceCount 2 -> hits 3 enemies
+
+    // Spawn 3 gun-nuts in a horizontal line so 1 bolt pierces 1st, 2nd, and 3rd targets
+    for (let i = 0; i < 3; i += 1) {
+      sim.debugSpawnEnemy("gun-nut", sim.player.x + 60 + i * 55, sim.player.y);
+      const nut = sim.enemies[i];
+      if (nut) {
+        nut.hp = 45; // 45 - 34 = 11 <= maxHp * 0.45 -> survives & hexes!
+        nut.stunSec = 0;
+      }
+    }
+    const scratchOut: SimEvent[] = [];
+    const fireOut = sim.stepInto(
+      0.016,
+      idleInput({ fireHeld: true, fireJustPressed: true, aimAngle: 0 }),
+      scratchOut,
+    );
+    expect(fireOut).toBe(scratchOut);
+    expect(fireOut.some((e) => e.type === "gun-fire" && e.gunId === "hexagun")).toBe(true);
+
+    let hexPopups = 0;
+    for (let i = 0; i < 18; i += 1) {
+      const evs = sim.stepInto(0.016, idleInput(), scratchOut);
+      expect(evs).toBe(scratchOut);
+      for (const ev of evs) {
+        if (ev.type === "world-popup" && ev.text === "HEXED!") {
+          hexPopups += 1;
+        }
+      }
+    }
+    expect(hexPopups).toBe(3);
+    expect(sim.enemies.every((e) => e.stunSec > 0 && e.hp <= 6)).toBe(true);
+
+    // Cached getNearestInteractPrompt & getTeleportableRooms return stable refs and refresh on mutation
+    const tele1 = sim.getTeleportableRooms();
+    const tele2 = sim.getTeleportableRooms();
+    expect(tele2).toBe(tele1);
+    const anotherRoom = sim.floor.rooms.find((r) => !r.visited && r.hasTeleporter);
+    if (anotherRoom) {
+      const prevLen = tele1.length;
+      anotherRoom.visited = true;
+      anotherRoom.cleared = true;
+      expect(sim.getTeleportableRooms().length).toBe(prevLen + 1);
+    }
+
+    expect(sim.debugTeleportToKind("shop")).toBe(true);
+    const shop = sim.getCurrentRoom();
+    const firstShopItem = shop.shopItems[0];
+    expect(firstShopItem).toBeDefined();
+    if (firstShopItem) {
+      sim.debugSetPlayerPos(firstShopItem.x, firstShopItem.y + 18);
+      const p1 = sim.getNearestInteractPrompt();
+      const p2 = sim.getNearestInteractPrompt();
+      expect(p1).not.toBeNull();
+      expect(p2).toBe(p1);
+      sim.player.casings = 999;
+      const p3 = sim.getNearestInteractPrompt();
+      expect(p3).not.toBe(p1);
+      expect(p3?.affordable).toBe(true);
+    }
   });
 });
 
@@ -1736,9 +3486,9 @@ describe("GungeonAudio", () => {
     let state: AudioContextState = "suspended";
     const resumeResolvers: (() => void)[] = [];
     let oscillatorsCreated = 0;
-    const masterGainParam = createMockParam(1);
+    const destination = {} as AudioDestinationNode;
+    const destinationGainParams: ReturnType<typeof createMockParam>[] = [];
     const filterFreqParam = createMockParam(3600);
-    let gainCallCount = 0;
 
     const resumeSpy = vi.fn(
       () =>
@@ -1755,14 +3505,18 @@ describe("GungeonAudio", () => {
         return state;
       },
       currentTime: 5,
-      destination: {} as AudioDestinationNode,
+      destination,
       resume: resumeSpy,
       close: vi.fn(() => Promise.resolve()),
       createGain: vi.fn(() => {
-        gainCallCount += 1;
+        const gain = createMockParam(1);
         return {
-          gain: gainCallCount === 1 ? masterGainParam : createMockParam(1),
-          connect: vi.fn(),
+          gain,
+          connect: vi.fn((target: unknown) => {
+            if (target === destination) {
+              destinationGainParams.push(gain);
+            }
+          }),
           disconnect: vi.fn(),
         };
       }),
@@ -1793,11 +3547,13 @@ describe("GungeonAudio", () => {
       audio.startMusic();
       expect(resumeSpy).toHaveBeenCalledTimes(1);
       expect(setIntervalSpy).not.toHaveBeenCalled();
+      // Only SoundBank's master bus attaches up front; fallback bus stays lazy until needed
+      expect(destinationGainParams).toHaveLength(1);
 
       // Mood and mute changes while suspended should be deferred without ramping yet
       audio.setMood("shop");
       audio.setMuted(true);
-      expect(masterGainParam.linearRampToValueAtTime).not.toHaveBeenCalled();
+      expect(destinationGainParams[0]?.linearRampToValueAtTime).not.toHaveBeenCalled();
       expect(filterFreqParam.linearRampToValueAtTime).not.toHaveBeenCalled();
 
       // Rate-limited SFX triggered while suspended must NOT poison cooldown timestamps
@@ -1814,13 +3570,21 @@ describe("GungeonAudio", () => {
       await Promise.resolve();
       await Promise.resolve();
 
-      // Scheduler starts and deferred mute/mood ramps apply once running
+      // Scheduler starts, SoundBank master bus ramps muted, and lazy fallback bus initializes muted/shop-filtered
       expect(setIntervalSpy).toHaveBeenCalledTimes(1);
-      expect(masterGainParam.linearRampToValueAtTime).toHaveBeenCalledWith(0.0001, 5.04);
-      expect(filterFreqParam.linearRampToValueAtTime).toHaveBeenCalledWith(720, 5.18);
+      expect(destinationGainParams[0]?.linearRampToValueAtTime).toHaveBeenCalledWith(0, 5.03);
+      expect(destinationGainParams).toHaveLength(2);
+      expect(destinationGainParams[1]?.value).toBe(0.0001);
+      expect(filterFreqParam.value).toBe(720);
 
-      // Unmute at the exact same currentTime (5): previously suppressed SFX must play immediately
+      // Unmute and change mood while running: both master buses and the active fallback filter ramp smoothly
       audio.setMuted(false);
+      audio.setMood("boss");
+      expect(destinationGainParams[0]?.linearRampToValueAtTime).toHaveBeenCalledWith(1, 5.03);
+      expect(destinationGainParams[1]?.linearRampToValueAtTime).toHaveBeenCalledWith(1, 5.04);
+      expect(filterFreqParam.linearRampToValueAtTime).toHaveBeenCalledWith(5200, 5.18);
+
+      // At the exact same currentTime (5): previously suppressed rate-limited SFX must play immediately
       const beforeRunningSfx = oscillatorsCreated;
       audio.playEvent({ type: "enemy-hit", x: 0, y: 0, colorHex: "#fff" });
       audio.playEvent({ type: "pickup", kind: "key", x: 0, y: 0 });

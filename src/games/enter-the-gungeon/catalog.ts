@@ -1,4 +1,6 @@
 import type {
+  ActiveItemDef,
+  ActiveItemId,
   BossKind,
   ChestRarity,
   EnemyKind,
@@ -8,6 +10,7 @@ import type {
   GungeoneerId,
   PassiveDef,
   PassiveId,
+  SynergyDef,
 } from "./types.ts";
 
 export interface EnemyDef {
@@ -49,7 +52,8 @@ export const GUNGEONEERS: Readonly<Record<GungeoneerId, GungeoneerDef>> = {
     startingKeys: 1,
     startingGuns: ["marine-sidearm"],
     startingPassive: "military-training",
-    summary: "3 Hearts + 1 Armor • Faster Reload & Tighter Spread",
+    startingActive: "supply-drop",
+    summary: "3 Hearts + 1 Armor • Supply Drop • Faster Reload & Tighter Spread",
   },
   hunter: {
     id: "hunter",
@@ -61,7 +65,8 @@ export const GUNGEONEERS: Readonly<Record<GungeoneerId, GungeoneerDef>> = {
     startingKeys: 1,
     startingGuns: ["rusty-sidearm", "crossbow"],
     startingPassive: "dog-sense",
-    summary: "3 Hearts • Starts w/ Crossbow • Extra Room Drops",
+    startingActive: null,
+    summary: "3 Hearts • Crossbow & Junior II Corgi • Digs Up Extra Drops",
   },
   convict: {
     id: "convict",
@@ -73,7 +78,8 @@ export const GUNGEONEERS: Readonly<Record<GungeoneerId, GungeoneerDef>> = {
     startingKeys: 1,
     startingGuns: ["budget-revolver", "sawed-off"],
     startingPassive: "enraging-photo",
-    summary: "3 Hearts • Starts w/ Sawed-Off • 2x Rage Damage on Hit",
+    startingActive: "molotov",
+    summary: "3 Hearts • Sawed-Off & Molotov • 2x Rage Damage on Hit",
   },
   pilot: {
     id: "pilot",
@@ -82,10 +88,11 @@ export const GUNGEONEERS: Readonly<Record<GungeoneerId, GungeoneerDef>> = {
     accentHex: "#F59E0B",
     maxHalfHearts: 6,
     startingArmor: 0,
-    startingKeys: 2,
+    startingKeys: 1,
     startingGuns: ["rogue-special"],
     startingPassive: "disarming-personality",
-    summary: "3 Hearts + 2 Keys • 20% Shop Discount & +10% Ammo",
+    startingActive: "trusty-lockpicks",
+    summary: "3 Hearts • Trusty Lockpicks • 15% Shop Discount & 2 Active Slots",
   },
 };
 
@@ -310,6 +317,7 @@ export const GUNS: Readonly<Record<GunId, GunDef>> = {
     homingStrength: 0,
     explosiveRadius: 0,
     splitOnImpact: false,
+    burstCount: 3,
     bulletVisual: "player-cyan",
     casingKind: "blue",
     shakeAmount: 2.0,
@@ -428,7 +436,7 @@ export const PASSIVES: Readonly<Record<PassiveId, PassiveDef>> = {
   "disarming-personality": {
     id: "disarming-personality",
     name: "Disarming Personality",
-    subtitle: "20% off at Bello's Shop & +10% ammo",
+    subtitle: "15% off at Bello's Shop & +10% ammo",
     colorHex: "#F59E0B",
     tier: "brown",
   },
@@ -506,6 +514,102 @@ export const LOOT_PASSIVE_IDS: readonly PassiveId[] = [
   "table-tech-blank",
   "armor-vest",
   "omega-bullets",
+];
+
+export const ACTIVE_ITEMS: Readonly<Record<ActiveItemId, ActiveItemDef>> = {
+  "supply-drop": {
+    id: "supply-drop",
+    name: "Supply Drop",
+    subtitle: "Calls down an Ammo Box (single-use)",
+    colorHex: "#3B82F6",
+    tier: "brown",
+    chargeMax: 0,
+    singleUse: true,
+  },
+  "trusty-lockpicks": {
+    id: "trusty-lockpicks",
+    name: "Trusty Lockpicks",
+    subtitle: "50% chance to unlock a chest for free",
+    colorHex: "#F59E0B",
+    tier: "brown",
+    chargeMax: 220,
+    singleUse: false,
+  },
+  molotov: {
+    id: "molotov",
+    name: "Molotov",
+    subtitle: "Tosses a burning bottle of napalm",
+    colorHex: "#F97316",
+    tier: "brown",
+    chargeMax: 220,
+    singleUse: false,
+  },
+  medkit: {
+    id: "medkit",
+    name: "Medkit",
+    subtitle: "Restores 2 Full Hearts (single-use)",
+    colorHex: "#EF4444",
+    tier: "blue",
+    chargeMax: 0,
+    singleUse: true,
+  },
+  "potion-of-lead-skin": {
+    id: "potion-of-lead-skin",
+    name: "Potion of Lead Skin",
+    subtitle: "Brief invulnerability & bullet reflection",
+    colorHex: "#94A3B8",
+    tier: "green",
+    chargeMax: 260,
+    singleUse: false,
+  },
+  bomb: {
+    id: "bomb",
+    name: "Bomb",
+    subtitle: "Detonates enemies, bullets & secret walls",
+    colorHex: "#A855F7",
+    tier: "blue",
+    chargeMax: 180,
+    singleUse: false,
+  },
+};
+
+export const LOOT_ACTIVE_IDS: readonly ActiveItemId[] = [
+  "supply-drop",
+  "trusty-lockpicks",
+  "molotov",
+  "medkit",
+  "bomb",
+  "potion-of-lead-skin",
+];
+
+export const SYNERGIES: readonly SynergyDef[] = [
+  {
+    id: "kalibers-grip",
+    name: "Kaliber's Grip",
+    subtitle: "+20% bullet damage & tighter accuracy",
+    requiredGun: "ak-47",
+    requiredPassives: ["scope"],
+  },
+  {
+    id: "heavy-artillery",
+    name: "Heavy Artillery",
+    subtitle: "+35% RPG explosion blast radius",
+    requiredGun: "rpg-launcher",
+    requiredPassives: ["fat-bullets"],
+  },
+  {
+    id: "table-flipper",
+    name: "Table Flipper",
+    subtitle: "+50% flipped table HP & wider Table Blank",
+    requiredPassives: ["table-tech-blank", "armor-vest"],
+  },
+  {
+    id: "lead-storm",
+    name: "Lead Storm",
+    subtitle: "+25% shotgun pellet speed & fire rate",
+    requiredGun: "shotgun-full",
+    requiredPassives: ["shotgun-coffee"],
+  },
 ];
 
 export const ENEMIES: Readonly<Record<EnemyKind, EnemyDef>> = {
@@ -626,13 +730,26 @@ export const ENEMIES: Readonly<Record<EnemyKind, EnemyDef>> = {
     casingMax: 4,
     hitColorHex: "#C084FC",
   },
+  chancellor: {
+    kind: "chancellor",
+    name: "Bullet Kin Chancellor",
+    maxHp: 24,
+    speed: 130,
+    radius: 12,
+    preferredRange: 40,
+    attackCooldown: 1.4,
+    score: 80,
+    casingMin: 2,
+    casingMax: 4,
+    hitColorHex: "#FACC15",
+  },
 };
 
 export const BOSSES: Readonly<Record<BossKind, BossDef>> = {
   "bullet-king": {
     kind: "bullet-king",
     name: "BULLET KING",
-    subtitle: "Lord of the Lead",
+    subtitle: "IN THE LEAD THRONE",
     maxHp: 340,
     speed: 62,
     radius: 30,
@@ -643,7 +760,7 @@ export const BOSSES: Readonly<Record<BossKind, BossDef>> = {
   "trigger-smiley": {
     kind: "trigger-smiley",
     name: "SMILEY",
-    subtitle: "Trigger Twins",
+    subtitle: "DOUBLE TAP",
     maxHp: 220,
     speed: 82,
     radius: 26,
@@ -654,7 +771,7 @@ export const BOSSES: Readonly<Record<BossKind, BossDef>> = {
   "trigger-shades": {
     kind: "trigger-shades",
     name: "SHADES",
-    subtitle: "Trigger Twins",
+    subtitle: "DOUBLE TAP",
     maxHp: 220,
     speed: 76,
     radius: 26,
@@ -665,7 +782,7 @@ export const BOSSES: Readonly<Record<BossKind, BossDef>> = {
   "gatling-gull": {
     kind: "gatling-gull",
     name: "GATLING GULL",
-    subtitle: "The Avian Arsenal",
+    subtitle: "RAPID FIRE RAPTOR",
     maxHp: 480,
     speed: 74,
     radius: 32,
@@ -740,4 +857,21 @@ export function pickLootPassive(
   const candidates = nearTier.length > 0 ? nearTier : pool;
   const idx = Math.floor(rng() * candidates.length);
   return candidates[idx] ?? "fat-bullets";
+}
+
+export function pickLootActive(
+  rarity: ChestRarity,
+  ownedActives: readonly ActiveItemId[],
+  rng: () => number,
+): ActiveItemId {
+  const owned = new Set<ActiveItemId>(ownedActives);
+  const targetRank = rarityRank(rarity);
+  const unowned = LOOT_ACTIVE_IDS.filter((id) => !owned.has(id));
+  const pool = unowned.length > 0 ? unowned : LOOT_ACTIVE_IDS;
+  const nearTier = pool.filter(
+    (id) => Math.abs(rarityRank(ACTIVE_ITEMS[id].tier) - targetRank) <= 1,
+  );
+  const candidates = nearTier.length > 0 ? nearTier : pool;
+  const idx = Math.floor(rng() * candidates.length);
+  return candidates[idx] ?? "medkit";
 }

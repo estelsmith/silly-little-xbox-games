@@ -17,6 +17,7 @@ import {
   type RumbleOptions,
 } from "../../shared/input.ts";
 import type { UiSoundEffects } from "../../shared/types.ts";
+import { GungeonAudio } from "./audio.ts";
 import {
   MAX_ACTIVE_ENEMIES,
   MAX_ACTIVE_PROJECTILES,
@@ -237,6 +238,10 @@ describe("EnterTheGungeonScene integration & lifecycle", () => {
     expect(debug.getState()?.gungeoneer).toBe("marine");
     expect(canvasStyle.cursor).toBe("default");
 
+    // Advance past 1-frame onActivate post-transition guard
+    input.setState({ held: {}, justPressed: {} });
+    scene.onPreUpdate(engine, 16);
+
     // Cycle right -> hunter, left -> marine, left -> pilot
     input.setState({ justPressed: { right: true } });
     scene.onPreUpdate(engine, 16);
@@ -345,6 +350,10 @@ describe("EnterTheGungeonScene integration & lifecycle", () => {
     actions?.startRun?.("marine", 4242);
     expect(debug.getState()?.phase).toBe("playing");
 
+    // Advance past 1-frame post-start guard
+    input.setState({ held: {}, justPressed: {} });
+    scene.onPreUpdate(engine, 16);
+
     // Open Full Map via D-Pad Up -> cursor restores to default
     input.setState({ justPressed: { dpadUp: true } });
     scene.onPreUpdate(engine, 16);
@@ -358,6 +367,10 @@ describe("EnterTheGungeonScene integration & lifecycle", () => {
     scene.onPreUpdate(engine, 16);
     expect(debug.getState()?.phase).toBe("playing");
     expect(canvasStyle.cursor).toBe("none");
+
+    // Advance past 1-frame post-map-close guard
+    input.setState({ held: {}, justPressed: {} });
+    scene.onPreUpdate(engine, 16);
 
     // Pause via Menu/Esc -> cursor visible -> Resume via confirm
     input.setState({ justPressed: { pause: true } });
@@ -384,6 +397,10 @@ describe("EnterTheGungeonScene integration & lifecycle", () => {
     debug.getActive()?.onPanelOpenChange?.(false);
     expect(debug.getState()?.isDebugPanelPaused).toBe(false);
 
+    // Advance past 1-frame post-resetRun guard
+    input.setState({ held: {}, justPressed: {} });
+    scene.onPreUpdate(engine, 16);
+
     // Pause -> ArrowRight + Enter returns to launcher
     input.setState({ justPressed: { pause: true } });
     scene.onPreUpdate(engine, 16);
@@ -400,6 +417,10 @@ describe("EnterTheGungeonScene integration & lifecycle", () => {
     input.setState({ justPressed: { confirm: true } });
     scene.onPreUpdate(engine, 16);
     expect(debug.getState()?.phase).toBe("playing");
+
+    // Advance past 1-frame post-restart guard before triggering Victory
+    input.setState({ held: {}, justPressed: {} });
+    scene.onPreUpdate(engine, 16);
 
     // Victory -> confirm restarts run
     actions?.triggerVictory?.();
@@ -543,6 +564,10 @@ describe("EnterTheGungeonScene integration & lifecycle", () => {
     const { scene, engine, input, debug, returnToLauncher, uiSounds } = mountScene();
     const actions = debug.getActive()?.actions;
 
+    // Advance past 1-frame onActivate guard
+    input.setState({ held: {}, justPressed: {} });
+    scene.onPreUpdate(engine, 16);
+
     // Breach: pressing cancel returns to launcher WITHOUT duplicating uiSounds.playBack()
     input.setState({ justPressed: { cancel: true } });
     scene.onPreUpdate(engine, 16);
@@ -592,6 +617,10 @@ describe("EnterTheGungeonScene integration & lifecycle", () => {
     scene.onPreUpdate(engine, 16);
     expect(debug.getState()?.phase).toBe("playing");
 
+    // Advance past 1-frame post-unpause guard
+    input.setState({ held: {}, justPressed: {} });
+    scene.onPreUpdate(engine, 16);
+
     // Full Map in Entry (only 1 visited room): confirm closes cleanly instead of self-warping
     input.setState({ held: {}, justPressed: { dpadUp: true } });
     scene.onPreUpdate(engine, 16);
@@ -599,6 +628,10 @@ describe("EnterTheGungeonScene integration & lifecycle", () => {
     input.setState({ held: {}, justPressed: { confirm: true } });
     scene.onPreUpdate(engine, 16);
     expect(debug.getState()?.phase).toBe("playing");
+
+    // Advance past 1-frame post-map-close guard before triggering Victory
+    input.setState({ held: {}, justPressed: {} });
+    scene.onPreUpdate(engine, 16);
 
     // Victory: cancel returns to launcher WITHOUT duplicate uiSounds.playBack()
     const playBackBeforeVictory = uiSounds.playBackSpy.mock.calls.length;
@@ -984,5 +1017,649 @@ describe("EnterTheGungeonScene integration & lifecycle", () => {
     expect(drawnPrices).toEqual(expectedPrices);
 
     scene.onDeactivate({ engine } as SceneActivationContext);
+  });
+
+  it("wires Active Item inputs (dpadLeft, stickLeft vs Shift, Pilot dpadDown cycling), new debug actions, and telemetry", () => {
+    const { scene, engine, input, debug } = mountScene();
+    const actions = debug.getActive()?.actions;
+    const ctx2d = createMock2DContext();
+
+    // Start as Pilot (starts with trusty-lockpicks and 2 active item slots)
+    actions?.startRun?.("pilot", 1337);
+    expect(debug.getState()?.activeItem).toBe("trusty-lockpicks");
+
+    // Advance past 1-frame start guard
+    input.setState({ held: {}, justPressed: {} });
+    scene.onPreUpdate(engine, 16);
+
+    // Give a second active item (molotov) and weapon so we can test Pilot 2-slot cycling & Shift isolation
+    actions?.giveWeapon?.("ak-47");
+    actions?.giveActiveItem?.("molotov");
+    expect(debug.getState()?.activeItem).toBe("molotov");
+
+    // D-Pad Down cycles Pilot's 2 active item slots instead of opening map
+    input.setState({ held: {}, justPressed: { dpadDown: true } });
+    scene.onPreUpdate(engine, 16);
+    expect(debug.getState()?.phase).toBe("playing");
+    expect(debug.getState()?.activeItem).toBe("trusty-lockpicks");
+
+    // Cycle back to molotov
+    input.setState({ held: {}, justPressed: { dpadDown: true } });
+    scene.onPreUpdate(engine, 16);
+    expect(debug.getState()?.activeItem).toBe("molotov");
+
+    // KBM Shift sets BOTH bumperLeft + stickLeft -> must swap weapon, NOT trigger active item
+    const gunBeforeShift = debug.getState()?.activeGun;
+    input.setState({ held: {}, justPressed: { bumperLeft: true, stickLeft: true } });
+    scene.onPreUpdate(engine, 16);
+    expect(debug.getState()?.activeGun).not.toBe(gunBeforeShift);
+    expect(debug.getState()?.activeItemCharge).toBe(debug.getState()?.activeItemMaxCharge);
+
+    // D-Pad Left triggers Active Item (molotov drains charge and emits rumble)
+    input.rumbleSpy.mockClear();
+    input.setState({ held: {}, justPressed: { dpadLeft: true } });
+    scene.onPreUpdate(engine, 16);
+    expect(Number(debug.getState()?.activeItemCharge)).toBe(0);
+    expect(input.rumbleSpy).toHaveBeenCalled();
+
+    // Xbox L3 (stickLeft alone without bumperLeft) also triggers Active Item
+    actions?.giveActiveItem?.("potion-of-lead-skin");
+    actions?.useActiveItem?.();
+    input.setState({ held: {}, justPressed: { stickLeft: true } });
+    scene.onPreUpdate(engine, 16);
+
+    // Debug actions: triggerBossIntro (all 3 boss kinds), hide boss HUD during intro, skip via pause/Esc/cancel, spawnBreakable, spawnHazard, Bello strike, savedHearts, secretWall
+    actions?.enterBossRoom?.();
+    const bossNameActor = scene.actors.find((a) => a.name === "gungeon-hud-boss-name");
+    const bossFrameActor = scene.actors.find((a) => a.name === "gungeon-hud-boss-frame");
+    const bossFillActor = scene.actors.find((a) => a.name === "gungeon-hud-boss-fill");
+    expect(bossNameActor?.graphics.isVisible).toBe(true);
+    expect(bossFrameActor?.graphics.isVisible).toBe(true);
+    expect(bossFillActor?.graphics.isVisible).toBe(true);
+    expect(bossNameActor?.graphics.current).toBeInstanceOf(Canvas);
+    (bossNameActor?.graphics.current as Canvas).execute(ctx2d);
+
+    actions?.triggerBossIntro?.("bullet-king");
+    expect(debug.getState()?.phase).toBe("boss-intro");
+    expect(bossNameActor?.graphics.isVisible).toBe(false);
+    expect(bossFrameActor?.graphics.isVisible).toBe(false);
+    expect(bossFillActor?.graphics.isVisible).toBe(false);
+    const bossRibbon = scene.actors.find((a) => a.name === "gungeon-boss-intro-ribbon");
+    expect(bossRibbon?.graphics.current).toBeInstanceOf(Canvas);
+    (bossRibbon?.graphics.current as Canvas).execute(ctx2d);
+
+    // Pressing Esc (pause + cancel) skips Boss Intro cleanly instead of opening Pause
+    input.setState({ held: {}, justPressed: { pause: true, cancel: true } });
+    scene.onPreUpdate(engine, 16);
+    expect(debug.getState()?.phase).toBe("playing");
+    expect(bossNameActor?.graphics.isVisible).toBe(true);
+    expect(bossFrameActor?.graphics.isVisible).toBe(true);
+
+    // Advance past 1-frame skip guard, then verify Xbox Start (pause alone) also skips Boss Intro
+    input.setState({ held: {}, justPressed: {} });
+    scene.onPreUpdate(engine, 16);
+    actions?.setGamepadMode?.(true);
+    actions?.triggerBossIntro?.("trigger-smiley");
+    (bossRibbon?.graphics.current as Canvas).execute(ctx2d);
+    input.setState({ held: {}, justPressed: { pause: true } });
+    scene.onPreUpdate(engine, 16);
+    expect(debug.getState()?.phase).toBe("playing");
+
+    input.setState({ held: {}, justPressed: {} });
+    scene.onPreUpdate(engine, 16);
+    actions?.triggerBossIntro?.("gatling-gull");
+    (bossRibbon?.graphics.current as Canvas).execute(ctx2d);
+
+    // Cancel skips Boss Intro cleanly
+    input.setState({ held: {}, justPressed: { cancel: true } });
+    scene.onPreUpdate(engine, 16);
+    expect(debug.getState()?.phase).toBe("playing");
+
+    actions?.spawnBreakable?.("barrel-explosive", 320, 260);
+    actions?.spawnBreakable?.("barrel-water", 380, 260);
+    actions?.spawnBreakable?.("barrel-poison", 440, 260);
+    actions?.spawnBreakable?.("crate", 500, 260);
+    actions?.spawnBreakable?.("pot", 560, 260);
+    actions?.spawnHazard?.("fire", 320, 300, 60);
+    actions?.spawnHazard?.("water", 400, 300, 54);
+    actions?.spawnHazard?.("poison", 480, 300, 54);
+    actions?.spawnHazard?.("missile-target", 560, 300, 40);
+    actions?.setSavedHearts?.(4);
+    expect(debug.getState()?.savedHalfHearts).toBe(4);
+
+    actions?.openSecretWall?.();
+    actions?.enterShopRoom?.();
+    actions?.triggerBelloStrike?.();
+    expect(Number(debug.getState()?.belloStrikes)).toBeGreaterThanOrEqual(1);
+
+    const telemetry = actions?.getTelemetry?.() as {
+      readonly activeActors: number;
+      readonly decalsCount: number;
+      readonly summonSigilCount: number;
+      readonly roomRedraws: number;
+      readonly audioLoadedClips: number;
+      readonly audioTotalClips: number;
+    };
+    expect(telemetry.activeActors).toBeGreaterThan(0);
+    expect(telemetry.roomRedraws).toBeGreaterThanOrEqual(1);
+    expect(telemetry.audioTotalClips).toBe(42);
+    expect(Number(debug.getState()?.audioTotalClips)).toBe(42);
+
+    scene.onDeactivate({ engine } as SceneActivationContext);
+  });
+
+  it("applies dynamic camera zoom (0.96 standard / 0.86 boss with upward framing bias / 1 on deactivate) and full adaptive audio mood transitions", () => {
+    const { scene, engine, debug } = mountScene();
+    const actions = debug.getActive()?.actions;
+
+    const getAudioMood = (): string =>
+      (scene as unknown as { readonly audio: { readonly currentMood: string } }).audio.currentMood;
+
+    // Breach select -> title mood
+    expect(getAudioMood()).toBe("title");
+
+    // Start run in Entry room -> 0.96 zoom & breach mood
+    actions?.startRun?.("marine", 1337);
+    expect(scene.camera.zoom).toBeCloseTo(0.96, 2);
+    expect(getAudioMood()).toBe("breach");
+
+    // Combat room -> 0.96 zoom & dungeon mood
+    actions?.enterCombatRoom?.();
+    expect(scene.camera.zoom).toBeCloseTo(0.96, 2);
+    expect(getAudioMood()).toBe("dungeon");
+
+    // Shop room -> 0.96 zoom & shop mood
+    actions?.enterShopRoom?.();
+    expect(scene.camera.zoom).toBeCloseTo(0.96, 2);
+    expect(getAudioMood()).toBe("shop");
+
+    // Boss room -> 0.86 zoom, positive world-Y camera bias (room framed upward above Boss HUD) & boss mood
+    actions?.enterBossRoom?.();
+    expect(scene.camera.zoom).toBeCloseTo(0.86, 2);
+    expect(scene.camera.pos.y).toBeGreaterThan(330);
+    expect(getAudioMood()).toBe("boss");
+
+    // Clearing boss room transitions music back to calm breach mood
+    actions?.clearRoom?.();
+    expect(getAudioMood()).toBe("breach");
+
+    // Pause / Game Over / Victory -> silent mood
+    actions?.setPaused?.(true);
+    expect(getAudioMood()).toBe("silent");
+    actions?.setPaused?.(false);
+
+    actions?.triggerGameOver?.("Bullet King");
+    expect(getAudioMood()).toBe("silent");
+
+    actions?.triggerVictory?.();
+    expect(getAudioMood()).toBe("silent");
+
+    // Deactivate resets camera zoom to 1
+    scene.onDeactivate({ engine } as SceneActivationContext);
+    expect(scene.camera.zoom).toBe(1);
+  });
+
+  it("lazily allocates and releases mode-aware KBM/Xbox Pause cards, Ammonomicon scrolls, and renders all HUD & Chamber 1-3 visual states cleanly", () => {
+    const { scene, engine, input, debug } = mountScene();
+    const actions = debug.getActive()?.actions;
+    const ctx2d = createMock2DContext();
+    const exCtx = createMockGraphicsContext();
+
+    const executeAllSceneGraphics = (): void => {
+      for (const actor of scene.actors) {
+        const graphic = actor.graphics.current;
+        if (graphic instanceof Canvas) {
+          expect(() => {
+            graphic.execute(ctx2d);
+          }).not.toThrow();
+        }
+        if (actor.graphics.onPostDraw) {
+          expect(() => {
+            actor.graphics.onPostDraw?.(exCtx, 16);
+          }).not.toThrow();
+        }
+      }
+    };
+
+    const findActor = (name: string) => {
+      const found = scene.actors.find((actor) => actor.name === name);
+      if (!found) {
+        throw new Error(`Expected actor ${name} to exist`);
+      }
+      return found;
+    };
+
+    // Execute Breach torchlit courtyard backdrop + cards in both KBM & Xbox modes
+    actions?.setGamepadMode?.(false);
+    executeAllSceneGraphics();
+    const hunterCardCanvas = findActor("gungeon-select-card-hunter").graphics.current;
+    expect(hunterCardCanvas).toBeInstanceOf(Canvas);
+    const hunterCardTexts: string[] = [];
+    (hunterCardCanvas as Canvas).execute(
+      new Proxy<Record<string, unknown>>(
+        {},
+        {
+          get: (_target, prop) => {
+            if (prop === "fillText") {
+              return (text: string) => {
+                hunterCardTexts.push(text);
+              };
+            }
+            if (prop === "measureText") {
+              return (text: string) => ({
+                width: text.length * 8,
+                actualBoundingBoxAscent: 10,
+                actualBoundingBoxDescent: 3,
+              });
+            }
+            if (prop === "createLinearGradient" || prop === "createRadialGradient") {
+              return () => ({ addColorStop: () => {} });
+            }
+            return () => {};
+          },
+        },
+      ) as unknown as CanvasRenderingContext2D,
+    );
+    expect(hunterCardTexts).toContain("Buddy: Junior II Corgi");
+    expect(hunterCardTexts).toContain("Dog Sense");
+    expect(hunterCardTexts).not.toContain("Junior II");
+    actions?.setGamepadMode?.(true);
+    executeAllSceneGraphics();
+
+    // Start as Hunter (spawns Junior II Corgi companion!)
+    actions?.startRun?.("hunter", 2026);
+    expect(findActor("gungeon-select-backdrop").graphics.current).toBeUndefined();
+    expect(findActor("pause-controls-card").graphics.current).toBeUndefined();
+    expect(findActor("pause-tips-card").graphics.current).toBeUndefined();
+    expect(findActor("gungeon-ammonomicon-scroll").graphics.current).toBeUndefined();
+
+    // Pause in KBM mode -> cards lazily built -> toggle Xbox mode -> cards rebuilt -> resume -> cards detached
+    actions?.setGamepadMode?.(false);
+    actions?.setPaused?.(true);
+    const kbmControls = findActor("pause-controls-card").graphics.current;
+    const kbmTips = findActor("pause-tips-card").graphics.current;
+    expect(kbmControls).toBeInstanceOf(Canvas);
+    expect(kbmTips).toBeInstanceOf(Canvas);
+    (kbmControls as Canvas).execute(ctx2d);
+    (kbmTips as Canvas).execute(ctx2d);
+
+    actions?.setGamepadMode?.(true);
+    const xboxControls = findActor("pause-controls-card").graphics.current;
+    const xboxTips = findActor("pause-tips-card").graphics.current;
+    expect(xboxControls).toBeInstanceOf(Canvas);
+    expect(xboxControls).not.toBe(kbmControls);
+    (xboxControls as Canvas).execute(ctx2d);
+    (xboxTips as Canvas).execute(ctx2d);
+
+    actions?.setPaused?.(false);
+    expect(findActor("pause-controls-card").graphics.current).toBeUndefined();
+    expect(findActor("pause-tips-card").graphics.current).toBeUndefined();
+
+    // Rich HUD stress: 7+ passives (overflow), extra guns (stacked tabs), junk, blanks overflow, active item, boss HP lag
+    actions?.giveWeapon?.("ak-47");
+    actions?.giveWeapon?.("rpg-launcher");
+    actions?.giveWeapon?.("shotgun-full");
+    actions?.givePassive?.("scope");
+    actions?.givePassive?.("fat-bullets");
+    actions?.givePassive?.("shotgun-coffee");
+    actions?.givePassive?.("bouncy-bullets");
+    actions?.givePassive?.("table-tech-blank");
+    actions?.givePassive?.("armor-vest");
+    actions?.givePassive?.("omega-bullets");
+    actions?.giveActiveItem?.("potion-of-lead-skin");
+    actions?.setResources?.({ halfHearts: 5, armor: 3, blanks: 8, keys: 5, casings: 145 });
+
+    // Chamber 1 Chest, Shop (with Bello strikes), Combat (with hazards/breakables/enemies), Boss (with damage lag)
+    actions?.enterChestRoom?.();
+    executeAllSceneGraphics();
+
+    actions?.enterShopRoom?.();
+    actions?.triggerBelloStrike?.();
+    executeAllSceneGraphics();
+
+    actions?.enterCombatRoom?.();
+    actions?.spawnBreakable?.("barrel-explosive", 340, 260);
+    actions?.spawnHazard?.("fire", 380, 260, 56);
+    actions?.spawnHazard?.("poison", 440, 260, 56);
+    actions?.spawnHazard?.("water", 500, 260, 56);
+    actions?.spawnHazard?.("missile-target", 560, 260, 42);
+    actions?.openSecretWall?.();
+    actions?.triggerBlank?.();
+    actions?.stepFrame?.(16);
+    executeAllSceneGraphics();
+
+    actions?.enterBossRoom?.();
+    actions?.stepFrame?.(32);
+    executeAllSceneGraphics();
+
+    // Chamber 2 & Chamber 3 room rendering + Full Map canvas execution
+    actions?.setChamber?.(2);
+    actions?.enterCombatRoom?.();
+    executeAllSceneGraphics();
+    actions?.enterBossRoom?.();
+    actions?.clearRoom?.();
+    executeAllSceneGraphics();
+
+    actions?.openMap?.(true);
+    executeAllSceneGraphics();
+    actions?.openMap?.(false);
+
+    actions?.setChamber?.(3);
+    actions?.enterCombatRoom?.();
+    executeAllSceneGraphics();
+    actions?.enterBossRoom?.();
+    executeAllSceneGraphics();
+
+    // Ammonomicon Game Over & Victory Scrolls lazily built with concise chamber labels and cleanly released
+    const captureTexts = (canvas: Canvas): string[] => {
+      const drawn: string[] = [];
+      const noop = (): void => {};
+      const fakeGrad = { addColorStop: noop };
+      const trackingCtx = new Proxy<Record<string, unknown>>(
+        {},
+        {
+          get: (_target, prop) => {
+            if (prop === "fillText") {
+              return (text: string) => {
+                drawn.push(text);
+              };
+            }
+            if (prop === "measureText") {
+              return (text: string) => ({
+                width: text.length * 8,
+                actualBoundingBoxAscent: 10,
+                actualBoundingBoxDescent: 3,
+              });
+            }
+            if (prop === "createLinearGradient" || prop === "createRadialGradient") {
+              return () => fakeGrad;
+            }
+            return noop;
+          },
+        },
+      ) as unknown as CanvasRenderingContext2D;
+      canvas.execute(trackingCtx);
+      return drawn;
+    };
+
+    actions?.triggerGameOver?.("Gatling Gull");
+    const deathScroll = findActor("gungeon-ammonomicon-scroll").graphics.current;
+    expect(deathScroll).toBeInstanceOf(Canvas);
+    const deathTexts = captureTexts(deathScroll as Canvas);
+    expect(deathTexts).toContain("CH III · FORGE");
+    expect(findActor("gungeon-hud-banner").graphics.isVisible).toBe(false);
+
+    input.setState({ held: {}, justPressed: { right: true } });
+    scene.onPreUpdate(engine, 16);
+    input.setState({ held: {}, justPressed: { left: true } });
+    scene.onPreUpdate(engine, 16);
+
+    actions?.triggerVictory?.();
+    const victoryScroll = findActor("gungeon-ammonomicon-scroll").graphics.current;
+    expect(victoryScroll).toBeInstanceOf(Canvas);
+    const victoryTexts = captureTexts(victoryScroll as Canvas);
+    expect(victoryTexts).toContain("CH III · FORGE");
+    expect(findActor("gungeon-hud-banner").graphics.isVisible).toBe(false);
+
+    actions?.resetRun?.("marine", 1337);
+    expect(findActor("gungeon-ammonomicon-scroll").graphics.current).toBeUndefined();
+
+    scene.onDeactivate({ engine } as SceneActivationContext);
+  });
+
+  it("enforces postTransitionInputGuardFrames before modal input & pause/map hotkeys, defers Breach world baking, and keeps Boss music active while room is locked (P2-6, P3-4, P1-3, P1-10)", () => {
+    const { scene, engine, input, debug, returnToLauncher } = mountScene();
+    const actions = debug.getActive()?.actions;
+
+    // Breach lazy world deferral: room canvas stays unbaked on "select" (saves 17.2 MB VRAM)
+    const roomActor = scene.actors.find((actor) => actor.name === "gungeon-world-room");
+    expect(roomActor).toBeDefined();
+    expect(roomActor?.graphics.current).toBeUndefined();
+    const initialTelemetry = actions?.getTelemetry?.() as { readonly roomRedraws: number };
+    expect(initialTelemetry.roomRedraws).toBe(0);
+
+    // Breach backdrop uses quality: 1 (-22.1 MB VRAM)
+    const backdropActor = scene.actors.find((actor) => actor.name === "gungeon-select-backdrop");
+    expect(backdropActor?.graphics.current).toBeInstanceOf(Canvas);
+    expect((backdropActor?.graphics.current as Canvas).quality).toBe(1);
+
+    // P2-6: Frame 1 onActivate guard blocks Breach modal confirm/cancel/cycle
+    input.setState({ justPressed: { confirm: true, cancel: true, right: true } });
+    scene.onPreUpdate(engine, 16);
+    expect(debug.getState()?.phase).toBe("select");
+    expect(debug.getState()?.gungeoneer).toBe("marine");
+    expect(returnToLauncher).not.toHaveBeenCalled();
+
+    // Frame 2: Breach confirm now starts run and lazily bakes the Entry room canvas
+    input.setState({ justPressed: { confirm: true } });
+    scene.onPreUpdate(engine, 16);
+    expect(debug.getState()?.phase).toBe("playing");
+    expect(roomActor?.graphics.current).toBeInstanceOf(Canvas);
+
+    // P2-6: Frame 1 after startRun suppresses pause & dpadUp hotkeys
+    input.setState({ justPressed: { pause: true, dpadUp: true } });
+    scene.onPreUpdate(engine, 16);
+    expect(debug.getState()?.phase).toBe("playing");
+
+    // Frame 2: pause opens cleanly -> resume -> Frame 1 after unpause suppresses immediate re-pause
+    input.setState({ justPressed: { pause: true } });
+    scene.onPreUpdate(engine, 16);
+    expect(debug.getState()?.phase).toBe("paused");
+
+    input.setState({ justPressed: { confirm: true } });
+    scene.onPreUpdate(engine, 16);
+    expect(debug.getState()?.phase).toBe("playing");
+
+    input.setState({ justPressed: { pause: true } });
+    scene.onPreUpdate(engine, 16);
+    expect(debug.getState()?.phase).toBe("playing");
+
+    // Frame 2: map opens cleanly -> close -> Frame 1 after close suppresses immediate re-open
+    input.setState({ justPressed: { dpadUp: true } });
+    scene.onPreUpdate(engine, 16);
+    expect(debug.getState()?.phase).toBe("map");
+
+    input.setState({ justPressed: { cancel: true } });
+    scene.onPreUpdate(engine, 16);
+    expect(debug.getState()?.phase).toBe("playing");
+
+    input.setState({ justPressed: { dpadUp: true } });
+    scene.onPreUpdate(engine, 16);
+    expect(debug.getState()?.phase).toBe("playing");
+
+    // P3-4: Boss room music remains "boss" after boss dies if a minion/provoked Chancellor still keeps room.locked === true
+    const getAudioMood = (): string =>
+      (scene as unknown as { readonly audio: { readonly currentMood: string } }).audio.currentMood;
+    actions?.enterBossRoom?.();
+    expect(getAudioMood()).toBe("boss");
+
+    const sim = (
+      scene as unknown as {
+        readonly sim: {
+          readonly enemies: { alive: boolean; isBoss: boolean }[];
+          readonly getCurrentRoom: () => { locked: boolean };
+        };
+      }
+    ).sim;
+    for (const enemy of sim.enemies) {
+      if (enemy.isBoss) {
+        enemy.alive = false;
+      }
+    }
+    sim.getCurrentRoom().locked = true;
+    input.setState({ held: {}, justPressed: {} });
+    scene.onPreUpdate(engine, 16);
+    expect(getAudioMood()).toBe("boss");
+
+    // Once room unlocks (Chancellor / summons defeated), music transitions to calm "breach"
+    sim.getCurrentRoom().locked = false;
+    scene.onPreUpdate(engine, 16);
+    expect(getAudioMood()).toBe("breach");
+
+    scene.onDeactivate({ engine } as SceneActivationContext);
+  });
+
+  it("fast-paths idempotent GungeonAudio.unlock(), avoids duplicate armor-break blank fallback, lazily detaches musicFilter, and guards requestResume context identity (P1-11, P2-4, P2-7, P3-3)", async () => {
+    const createMockAudioContext = (initialState: AudioContextState = "running") => {
+      let state: AudioContextState = initialState;
+      const linearRampSpy = vi.fn();
+      const filterDisconnectSpy = vi.fn();
+      const createBiquadFilterSpy = vi.fn(() => ({
+        type: "lowpass",
+        frequency: {
+          value: 3200,
+          cancelScheduledValues: vi.fn(),
+          setValueAtTime: vi.fn(),
+          linearRampToValueAtTime: linearRampSpy,
+        },
+        connect: vi.fn(),
+        disconnect: filterDisconnectSpy,
+      }));
+      const oscillators: { type: OscillatorType; startHz: number; endHz: number }[] = [];
+      const createOscillatorSpy = vi.fn(() => {
+        const record = { type: "sine" as OscillatorType, startHz: 0, endHz: 0 };
+        oscillators.push(record);
+        return {
+          get type() {
+            return record.type;
+          },
+          set type(val: OscillatorType) {
+            record.type = val;
+          },
+          frequency: {
+            setValueAtTime: vi.fn((hz: number) => {
+              record.startHz = hz;
+            }),
+            exponentialRampToValueAtTime: vi.fn((hz: number) => {
+              record.endHz = hz;
+            }),
+          },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+          start: vi.fn(),
+          stop: vi.fn(),
+          onended: null,
+        };
+      });
+      const closeSpy = vi.fn(() => Promise.resolve());
+      let resolveResume: (() => void) | null = null;
+      const resumeSpy = vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveResume = () => {
+              state = "running";
+              resolve();
+            };
+          }),
+      );
+      const ctx = {
+        get state() {
+          return state;
+        },
+        currentTime: 1,
+        destination: {},
+        createGain: vi.fn(() => ({
+          gain: {
+            value: 1,
+            cancelScheduledValues: vi.fn(),
+            setValueAtTime: vi.fn(),
+            linearRampToValueAtTime: linearRampSpy,
+            exponentialRampToValueAtTime: vi.fn(),
+          },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+        })),
+        createBiquadFilter: createBiquadFilterSpy,
+        createOscillator: createOscillatorSpy,
+        createDynamicsCompressor: vi.fn(() => ({
+          threshold: { value: 0 },
+          knee: { value: 0 },
+          ratio: { value: 1 },
+          attack: { value: 0 },
+          release: { value: 0 },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+        })),
+        createConvolver: vi.fn(() => ({
+          buffer: null,
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+        })),
+        resume: resumeSpy,
+        close: closeSpy,
+      } as unknown as AudioContext;
+      return {
+        ctx,
+        linearRampSpy,
+        createBiquadFilterSpy,
+        filterDisconnectSpy,
+        oscillators,
+        closeSpy,
+        resumeSpy,
+        finishResume: () => resolveResume?.(),
+      };
+    };
+
+    const shared = createMockAudioContext("running");
+    const audio = new GungeonAudio(() => shared.ctx);
+
+    // First unlock attaches context (WITHOUT eagerly creating fallback musicFilter!)
+    audio.unlock();
+    expect(shared.createBiquadFilterSpy).not.toHaveBeenCalled();
+
+    // Subsequent unlock() calls while running are fast-path no-ops (0 redundant Web Audio ramps)
+    shared.linearRampSpy.mockClear();
+    audio.unlock();
+    audio.unlock();
+    audio.unlock();
+    expect(shared.linearRampSpy).not.toHaveBeenCalled();
+
+    // P2-7: blank-blast + player-hit(armorBroken: true) emits only ONE blank sweep (from blank-blast, NOT a second sine sweep in player-hit)
+    shared.oscillators.length = 0;
+    audio.playEvents([
+      { type: "blank-blast", x: 100, y: 100 },
+      { type: "player-hit", x: 100, y: 100, armorBroken: true },
+    ]);
+    const sineSweeps = shared.oscillators.filter((osc) => osc.type === "sine");
+    expect(sineSweeps).toHaveLength(1);
+    expect(sineSweeps[0]?.startHz).toBe(620);
+
+    // Lazy fallback musicFilter attaches only when starting fallback music, and disconnects cleanly on stopMusic() & dispose()
+    audio.startMusic();
+    expect(shared.createBiquadFilterSpy).toHaveBeenCalledTimes(1);
+    audio.stopMusic();
+    expect(shared.filterDisconnectSpy).toHaveBeenCalledTimes(1);
+    // Repeated stopMusic() is a clean no-op
+    audio.stopMusic();
+    expect(shared.filterDisconnectSpy).toHaveBeenCalledTimes(1);
+
+    audio.dispose();
+    // Shared AudioContext must never be closed
+    expect(shared.closeSpy).not.toHaveBeenCalled();
+
+    // P3-3: Disposing while an old suspended context resume is in-flight does not clobber a new context's resumePending flag
+    const oldSuspended = createMockAudioContext("suspended");
+    const newSuspended = createMockAudioContext("suspended");
+    let activeCtx: AudioContext = oldSuspended.ctx;
+    const swapAudio = new GungeonAudio(() => activeCtx);
+    swapAudio.unlock();
+    expect(oldSuspended.resumeSpy).toHaveBeenCalledTimes(1);
+
+    swapAudio.dispose();
+    activeCtx = newSuspended.ctx;
+    swapAudio.unlock();
+    expect(newSuspended.resumeSpy).toHaveBeenCalledTimes(1);
+
+    // Resolving the stale old context must NOT clear newSuspended's resumePending
+    oldSuspended.finishResume();
+    await Promise.resolve();
+    await Promise.resolve();
+    swapAudio.unlock();
+    expect(newSuspended.resumeSpy).toHaveBeenCalledTimes(1);
+
+    newSuspended.finishResume();
+    await Promise.resolve();
+    await Promise.resolve();
+    swapAudio.dispose();
   });
 });

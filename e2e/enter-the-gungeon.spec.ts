@@ -21,7 +21,7 @@ test.describe("Enter the Gungeon Visual Regression", () => {
     // Card index 10 in src/games/registry.ts (row 3, col 1 in 3-column scrollable grid)
     await launchLauncherCard(page, 10, "enter-the-gungeon", 3);
 
-    // Wait for all 6 compiled PNG sprite sheets to finish decoding
+    // Wait for all 7 compiled PNG sprite sheets to finish decoding
     await page.waitForFunction(
       () => window.__GAME_DEBUG__?.getState()?.["spritesLoaded"] === true,
       undefined,
@@ -171,23 +171,45 @@ test.describe("Enter the Gungeon Visual Regression", () => {
       };
     });
     expect(combatSnapshot.state?.["roomKind"]).toBe("combat");
+    expect(combatSnapshot.state?.["activeItem"]).toBe("supply-drop");
+    expect(combatSnapshot.state?.["audioTotalClips"]).toBe(42);
     expect(combatSnapshot.cursor).toBe("none");
     expect(Number(combatSnapshot.state?.["enemyCount"])).toBeGreaterThanOrEqual(4);
     expect(Number(combatSnapshot.state?.["bulletCount"])).toBeGreaterThan(0);
+    const combatActorCount = Number(combatSnapshot.state?.["activeActorCount"] ?? 0);
+    expect(combatActorCount).toBeGreaterThan(0);
     await waitForAnimationFrames(page, 3);
     await expect(page).toHaveScreenshot("02-keep-combat-bullets-and-table.png");
 
-    // Verify Blank shockwave clears bullets and decrements blank count
-    const afterBlank = await page.evaluate(() => {
+    // Verify Blank shockwave clears bullets and decrements blank count, and Active Item use consumes charge
+    const afterBlankAndActive = await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
       if (!dbg) throw new Error("Debug bridge missing");
       const actions = dbg.getActive()?.actions;
       actions?.["triggerBlank"]?.();
       actions?.["stepFrame"]?.(32);
-      return dbg.getState();
+      const afterBlankState = dbg.getState();
+
+      actions?.["giveActiveItem"]?.("molotov");
+      const beforeUseState = dbg.getState();
+      actions?.["useActiveItem"]?.();
+      actions?.["stepFrame"]?.(32);
+      const afterUseState = dbg.getState();
+
+      // Expire the Molotov pickup banner cleanly before framing Chest/Shop/Boss rooms
+      for (let i = 0; i < 80; i += 1) {
+        actions?.["stepFrame"]?.(50);
+      }
+
+      return { afterBlankState, beforeUseState, afterUseState };
     });
-    expect(afterBlank?.["blanks"]).toBe(1);
-    expect(afterBlank?.["bulletCount"]).toBe(0);
+    expect(afterBlankAndActive.afterBlankState?.["blanks"]).toBe(1);
+    expect(afterBlankAndActive.afterBlankState?.["bulletCount"]).toBe(0);
+    expect(afterBlankAndActive.beforeUseState?.["activeItem"]).toBe("molotov");
+    expect(Number(afterBlankAndActive.beforeUseState?.["activeItemCharge"])).toBe(
+      Number(afterBlankAndActive.beforeUseState?.["activeItemMaxCharge"]),
+    );
+    expect(Number(afterBlankAndActive.afterUseState?.["activeItemCharge"])).toBe(0);
 
     // 3. Chest Room (glowing chest + volumetric spotlight + contextual prompt + KBM HUD hints)
     const chestSnapshot = await page.evaluate(() => {
@@ -235,7 +257,7 @@ test.describe("Enter the Gungeon Visual Regression", () => {
     await waitForAnimationFrames(page, 3);
     await expect(page).toHaveScreenshot("04-bello-shop.png");
 
-    // 5. Chamber 1 Boss Fight (Bullet King + top-center Boss HP bar + radial bullet rings)
+    // 5. Chamber 1 Boss Fight (Bullet King + Chancellor + bottom-center ornate Boss HP bar + radial bullet rings)
     const bossSnapshot = await page.evaluate(() => {
       const dbg = window.__GAME_DEBUG__;
       if (!dbg) throw new Error("Debug bridge missing");
@@ -252,16 +274,59 @@ test.describe("Enter the Gungeon Visual Regression", () => {
         actions["stepFrame"]?.(40);
       }
 
+      const telemetry = actions["getTelemetry"]?.() as
+        | {
+            activeActors?: number;
+            roomRedraws?: number;
+            audioLoadedClips?: number;
+            audioTotalClips?: number;
+          }
+        | undefined;
+
       return {
         state: dbg.getState(),
+        telemetry: telemetry ?? null,
         cursor: document.querySelector("canvas")?.style.cursor ?? null,
       };
     });
     expect(bossSnapshot.state?.["roomKind"]).toBe("boss");
     expect(bossSnapshot.state?.["bossAlive"]).toBe(true);
     expect(Number(bossSnapshot.state?.["bulletCount"])).toBeGreaterThan(0);
+    expect(bossSnapshot.telemetry?.audioTotalClips).toBe(42);
+    expect(bossSnapshot.telemetry?.activeActors).toBe(combatActorCount);
+    expect(bossSnapshot.telemetry?.roomRedraws ?? 999).toBeLessThanOrEqual(20);
     await waitForAnimationFrames(page, 3);
     await expect(page).toHaveScreenshot("05-chamber-boss-bullet-king.png");
+
+    // 5b. Boss Intro Title Card (comic diagonal splash + Bullet King portrait + subtitle)
+    const bossIntroSnapshot = await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      if (!dbg) throw new Error("Debug bridge missing");
+      const actions = dbg.getActive()?.actions;
+      if (!actions) throw new Error("Game debug actions missing");
+
+      actions["triggerBossIntro"]?.("bullet-king");
+      return {
+        state: dbg.getState(),
+        cursor: document.querySelector("canvas")?.style.cursor ?? null,
+      };
+    });
+    expect(bossIntroSnapshot.state?.["phase"]).toBe("boss-intro");
+    expect(bossIntroSnapshot.cursor).toBe("none");
+    await waitForAnimationFrames(page, 3);
+    await expect(page).toHaveScreenshot("10-boss-intro-title-card.png");
+
+    // Verify Boss Intro skips/completes cleanly back into active playing state
+    const afterBossIntro = await page.evaluate(() => {
+      const dbg = window.__GAME_DEBUG__;
+      if (!dbg) throw new Error("Debug bridge missing");
+      const actions = dbg.getActive()?.actions;
+      for (let i = 0; i < 40; i += 1) {
+        actions?.["stepFrame"]?.(50);
+      }
+      return dbg.getState();
+    });
+    expect(afterBossIntro?.["phase"]).toBe("playing");
 
     // 6. Full Dungeon Map / Teleporter Modal (discovered rooms + Xbox teleporter hints)
     const mapSnapshot = await page.evaluate(() => {

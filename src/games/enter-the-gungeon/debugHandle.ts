@@ -1,7 +1,26 @@
 import type { GameDebugHandle } from "../../shared/debug.ts";
-import { ENEMIES, GUNGEONEERS, GUNS, PASSIVES } from "./catalog.ts";
+import { ACTIVE_ITEMS, BOSSES, ENEMIES, GUNGEONEERS, GUNS, PASSIVES } from "./catalog.ts";
 import type { GungeonSimulation } from "./simulation.ts";
-import type { EnemyKind, GunId, GungeoneerId, PassiveId, RoomKind } from "./types.ts";
+import type {
+  ActiveItemId,
+  BossKind,
+  BreakableKind,
+  EnemyKind,
+  GunId,
+  GungeoneerId,
+  HazardState,
+  PassiveId,
+  RoomKind,
+} from "./types.ts";
+
+export interface GungeonTelemetrySnapshot {
+  readonly activeActors: number;
+  readonly decalsCount: number;
+  readonly summonSigilCount: number;
+  readonly roomRedraws: number;
+  readonly audioLoadedClips: number;
+  readonly audioTotalClips: number;
+}
 
 export interface GungeonDebugSceneBridge {
   readonly sim: GungeonSimulation;
@@ -34,6 +53,15 @@ export interface GungeonDebugSceneBridge {
   triggerVictory(): void;
   setGamepadMode(enabled: boolean | null): void;
   syncVisualsNow(): void;
+  giveActiveItem(itemId: ActiveItemId): void;
+  useActiveItem(): void;
+  triggerBossIntro(bossKind?: BossKind): void;
+  spawnBreakable(kind: BreakableKind, x: number, y: number): void;
+  spawnHazard(kind: HazardState["kind"], x: number, y: number, radius?: number): void;
+  triggerBelloStrike(): void;
+  setSavedHearts(halfHearts: number): void;
+  openSecretWall(): void;
+  getTelemetry(): GungeonTelemetrySnapshot;
 }
 
 function isFiniteNumber(value: unknown): value is number {
@@ -52,8 +80,31 @@ function isPassiveId(value: unknown): value is PassiveId {
   return typeof value === "string" && Object.prototype.hasOwnProperty.call(PASSIVES, value);
 }
 
+function isActiveItemId(value: unknown): value is ActiveItemId {
+  return typeof value === "string" && Object.prototype.hasOwnProperty.call(ACTIVE_ITEMS, value);
+}
+
 function isEnemyKind(value: unknown): value is EnemyKind {
   return typeof value === "string" && Object.prototype.hasOwnProperty.call(ENEMIES, value);
+}
+
+function isBossKind(value: unknown): value is BossKind {
+  return typeof value === "string" && Object.prototype.hasOwnProperty.call(BOSSES, value);
+}
+
+function isBreakableKind(value: unknown): value is BreakableKind {
+  return (
+    value === "barrel" ||
+    value === "barrel-explosive" ||
+    value === "barrel-water" ||
+    value === "barrel-poison" ||
+    value === "crate" ||
+    value === "pot"
+  );
+}
+
+function isHazardKind(value: unknown): value is HazardState["kind"] {
+  return value === "fire" || value === "water" || value === "poison" || value === "missile-target";
 }
 
 function isRoomKind(value: unknown): value is RoomKind {
@@ -88,6 +139,9 @@ export function createGungeonDebugHandle(bridge: GungeonDebugSceneBridge): GameD
     getState: () => {
       const room = sim.getCurrentRoom();
       const activeSlot = sim.getActiveWeaponSlot();
+      const activeItemSlot = sim.getActiveItemSlot();
+      const telemetry = bridge.getTelemetry();
+
       let enemyCount = 0;
       let bossAlive = false;
       for (const enemy of sim.enemies) {
@@ -124,6 +178,18 @@ export function createGungeonDebugHandle(bridge: GungeonDebugSceneBridge): GameD
         activeGun: activeSlot.gunId,
         clip: activeSlot.clip,
         reserve: Number.isFinite(activeSlot.reserve) ? activeSlot.reserve : "inf",
+        activeItem: activeItemSlot?.itemId ?? null,
+        activeItemCharge: activeItemSlot ? Math.round(activeItemSlot.chargeCurrent) : 0,
+        activeItemMaxCharge: activeItemSlot?.chargeMax ?? 0,
+        synergyCount: sim.player.activeSynergies.length,
+        belloStrikes: sim.belloStrikes,
+        belloShopClosed: sim.belloShopClosed,
+        savedHalfHearts: sim.savedHalfHearts,
+        decalsCount: room.decals.length,
+        summonSigilCount: sim.summonSigils.length,
+        audioLoadedClips: telemetry.audioLoadedClips,
+        audioTotalClips: telemetry.audioTotalClips,
+        activeActorCount: telemetry.activeActors,
         isReloading: sim.player.isReloading,
         isRolling: sim.player.isRolling,
         enemyCount,
@@ -226,6 +292,22 @@ export function createGungeonDebugHandle(bridge: GungeonDebugSceneBridge): GameD
       },
       {
         kind: "action",
+        id: "triggerBossIntro",
+        label: "Trigger Boss Intro Card",
+        run: () => {
+          bridge.triggerBossIntro();
+        },
+      },
+      {
+        kind: "action",
+        id: "useActiveItem",
+        label: "Use Active Item",
+        run: () => {
+          bridge.useActiveItem();
+        },
+      },
+      {
+        kind: "action",
         id: "triggerBlank",
         label: "Trigger Blank Shockwave",
         run: () => {
@@ -238,6 +320,22 @@ export function createGungeonDebugHandle(bridge: GungeonDebugSceneBridge): GameD
         label: "Flip Nearest Table",
         run: () => {
           bridge.flipNearestTable();
+        },
+      },
+      {
+        kind: "action",
+        id: "triggerBelloStrike",
+        label: "Trigger Bello Strike",
+        run: () => {
+          bridge.triggerBelloStrike();
+        },
+      },
+      {
+        kind: "action",
+        id: "openSecretWall",
+        label: "Reveal & Open Secret Wall",
+        run: () => {
+          bridge.openSecretWall();
         },
       },
       {
@@ -382,6 +480,14 @@ export function createGungeonDebugHandle(bridge: GungeonDebugSceneBridge): GameD
           bridge.givePassive(passiveId);
         }
       },
+      giveActiveItem: (itemId: unknown) => {
+        if (isActiveItemId(itemId)) {
+          bridge.giveActiveItem(itemId);
+        }
+      },
+      useActiveItem: () => {
+        bridge.useActiveItem();
+      },
       spawnEnemy: (kind: unknown, x: unknown, y: unknown) => {
         if (isEnemyKind(kind) && isFiniteNumber(x) && isFiniteNumber(y)) {
           bridge.spawnEnemy(kind, x, y);
@@ -390,6 +496,31 @@ export function createGungeonDebugHandle(bridge: GungeonDebugSceneBridge): GameD
       spawnBoss: () => {
         bridge.spawnBoss();
       },
+      triggerBossIntro: (bossKind?: unknown) => {
+        bridge.triggerBossIntro(isBossKind(bossKind) ? bossKind : undefined);
+      },
+      spawnBreakable: (kind: unknown, x: unknown, y: unknown) => {
+        if (isBreakableKind(kind) && isFiniteNumber(x) && isFiniteNumber(y)) {
+          bridge.spawnBreakable(kind, x, y);
+        }
+      },
+      spawnHazard: (kind: unknown, x: unknown, y: unknown, radius?: unknown) => {
+        if (isHazardKind(kind) && isFiniteNumber(x) && isFiniteNumber(y)) {
+          bridge.spawnHazard(kind, x, y, isFiniteNumber(radius) ? radius : undefined);
+        }
+      },
+      triggerBelloStrike: () => {
+        bridge.triggerBelloStrike();
+      },
+      setSavedHearts: (halfHearts: unknown) => {
+        if (isFiniteNumber(halfHearts)) {
+          bridge.setSavedHearts(Math.max(0, Math.round(halfHearts)));
+        }
+      },
+      openSecretWall: () => {
+        bridge.openSecretWall();
+      },
+      getTelemetry: () => bridge.getTelemetry(),
       triggerBlank: () => {
         bridge.triggerBlank();
       },

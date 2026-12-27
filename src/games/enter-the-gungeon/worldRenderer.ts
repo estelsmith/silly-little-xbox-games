@@ -4,26 +4,37 @@ import { createCrispCanvas } from "../../shared/ui.ts";
 import { drawRoomCanvas, type RoomRenderDescriptor } from "./art.ts";
 import { TILE_SIZE } from "./constants.ts";
 import type { GungeonSimulation } from "./simulation.ts";
+import type { ChamberFloor, Direction } from "./types.ts";
+
+interface MutableDoorDescriptor {
+  dir: Direction;
+  locked: boolean;
+  isBossDoor: boolean;
+}
 
 /**
- * Renders the active Chamber room floor, 3/4 stone walls, pits, pillars, torches,
- * teleporter pad, elevator, and doorways onto a single cached Excalibur actor.
- * Reuses a persistent room `Canvas` across room transitions and state updates
- * whenever room dimensions match, only reallocating if pixel dimensions change.
+ * Renders the active Chamber room floor, 2.5D stone walls, pits, pillars, banners,
+ * teleporter pad, elevator, secret walls, and doorways onto a single cached Excalibur
+ * actor. Reuses a persistent room `Canvas` across same-sized room transitions and
+ * architectural state updates, only reallocating when pixel dimensions change.
  */
 export class GungeonWorldRenderer {
   private readonly scene: Scene;
   private readonly roomActor: Actor;
+  private readonly doorDescriptors: MutableDoorDescriptor[] = [];
   private currentCanvas: Canvas | null = null;
   private activeDescriptor: RoomRenderDescriptor | null = null;
   private currentWidth = 0;
   private currentHeight = 0;
-  private lastRevision = -1;
-  private lastChamber = -1;
+  private lastFloor: ChamberFloor | null = null;
   private lastRoomId = -1;
   private lastLocked = false;
   private lastCleared = false;
+  private lastTeleporterActive = false;
   private lastElevatorOpen = false;
+  private lastSecretRevealed = false;
+  private lastSecretOpened = false;
+  private _redrawCount = 0;
   private disposed = false;
 
   constructor(scene: Scene) {
@@ -36,33 +47,84 @@ export class GungeonWorldRenderer {
       collisionType: CollisionType.PreventCollision,
     });
     optimizeStaticActor(this.roomActor, { forceOnScreen: true });
+    this.roomActor.graphics.isVisible = false;
     this.scene.add(this.roomActor);
+  }
+
+  get redrawCount(): number {
+    return this._redrawCount;
+  }
+
+  setVisible(visible: boolean): void {
+    if (this.disposed) {
+      return;
+    }
+    if (this.roomActor.graphics.isVisible !== visible) {
+      this.roomActor.graphics.isVisible = visible;
+    }
   }
 
   sync(sim: GungeonSimulation): void {
     if (this.disposed) {
       return;
     }
-    const room = sim.getCurrentRoom();
-    const chamber = sim.floor.chamber;
-    if (
-      this.currentCanvas !== null &&
-      this.lastRevision === sim.roomRevision &&
-      this.lastChamber === chamber &&
-      this.lastRoomId === room.id &&
-      this.lastLocked === room.locked &&
-      this.lastCleared === room.cleared &&
-      this.lastElevatorOpen === room.elevatorOpen
-    ) {
+    if (sim.phase === "select") {
+      this.setVisible(false);
       return;
     }
 
-    this.lastRevision = sim.roomRevision;
-    this.lastChamber = chamber;
+    const room = sim.getCurrentRoom();
+    const chamber = sim.floor.chamber;
+    const teleporterActive = room.hasTeleporter && room.visited && room.cleared;
+    const secretRevealed = room.secretWall?.revealed ?? false;
+    const secretOpened = room.secretWall?.opened ?? false;
+
+    if (
+      this.currentCanvas !== null &&
+      this.lastFloor === sim.floor &&
+      this.lastRoomId === room.id &&
+      this.lastLocked === room.locked &&
+      this.lastCleared === room.cleared &&
+      this.lastTeleporterActive === teleporterActive &&
+      this.lastElevatorOpen === room.elevatorOpen &&
+      this.lastSecretRevealed === secretRevealed &&
+      this.lastSecretOpened === secretOpened
+    ) {
+      if (!this.roomActor.graphics.isVisible) {
+        this.roomActor.graphics.isVisible = true;
+      }
+      return;
+    }
+
+    this.lastFloor = sim.floor;
     this.lastRoomId = room.id;
     this.lastLocked = room.locked;
     this.lastCleared = room.cleared;
+    this.lastTeleporterActive = teleporterActive;
     this.lastElevatorOpen = room.elevatorOpen;
+    this.lastSecretRevealed = secretRevealed;
+    this.lastSecretOpened = secretOpened;
+
+    const doorCount = room.doors.length;
+    this.doorDescriptors.length = doorCount;
+    for (let i = 0; i < doorCount; i += 1) {
+      const door = room.doors[i];
+      if (!door) {
+        continue;
+      }
+      const existing = this.doorDescriptors[i];
+      if (existing) {
+        existing.dir = door.dir;
+        existing.locked = room.locked;
+        existing.isBossDoor = door.isBossDoor;
+      } else {
+        this.doorDescriptors[i] = {
+          dir: door.dir,
+          locked: room.locked,
+          isBossDoor: door.isBossDoor,
+        };
+      }
+    }
 
     this.activeDescriptor = {
       chamber,
@@ -72,16 +134,21 @@ export class GungeonWorldRenderer {
       tileSize: TILE_SIZE,
       pits: room.pits,
       pillars: room.pillars,
-      doors: room.doors.map((door) => ({
-        dir: door.dir,
-        locked: room.locked,
-        isBossDoor: door.isBossDoor,
-      })),
+      doors: this.doorDescriptors,
       hasTeleporter: room.hasTeleporter,
-      teleporterActive: room.hasTeleporter && room.visited && room.cleared,
+      teleporterActive,
       hasElevator: room.kind === "boss",
       elevatorOpen: room.elevatorOpen,
       seed: room.seed,
+      secretWall: room.secretWall
+        ? {
+            dir: room.secretWall.dir,
+            revealed: room.secretWall.revealed,
+            opened: room.secretWall.opened,
+          }
+        : null,
+      hasHeartDispenser: room.hasHeartDispenser,
+      shopCounterBox: room.shopCounterBox,
     };
 
     const width = room.cols * TILE_SIZE;
@@ -91,11 +158,16 @@ export class GungeonWorldRenderer {
       this.currentWidth !== width ||
       this.currentHeight !== height
     ) {
+      if (this.currentCanvas !== null) {
+        this.roomActor.graphics.remove("default");
+        this.currentCanvas = null;
+      }
       this.currentWidth = width;
       this.currentHeight = height;
       const nextCanvas = createCrispCanvas({
         width,
         height,
+        quality: 1.5,
         cache: true,
         draw: (ctx: CanvasRenderingContext2D) => {
           if (this.activeDescriptor) {
@@ -114,6 +186,7 @@ export class GungeonWorldRenderer {
     } else {
       this.currentCanvas.flagDirty();
     }
+    this._redrawCount += 1;
     this.roomActor.graphics.isVisible = true;
   }
 
@@ -124,11 +197,17 @@ export class GungeonWorldRenderer {
     this.disposed = true;
     this.currentCanvas = null;
     this.activeDescriptor = null;
+    this.doorDescriptors.length = 0;
     this.currentWidth = 0;
     this.currentHeight = 0;
-    this.lastRevision = -1;
-    this.lastChamber = -1;
+    this.lastFloor = null;
     this.lastRoomId = -1;
+    this.lastLocked = false;
+    this.lastCleared = false;
+    this.lastTeleporterActive = false;
+    this.lastElevatorOpen = false;
+    this.lastSecretRevealed = false;
+    this.lastSecretOpened = false;
     detachNonLabelGraphics([this.roomActor]);
     if (!this.roomActor.isKilled) {
       this.scene.remove(this.roomActor);

@@ -1,4 +1,12 @@
-import { GUNS, PASSIVES, pickChestRarity, pickLootGun, pickLootPassive } from "./catalog.ts";
+import {
+  ACTIVE_ITEMS,
+  GUNS,
+  PASSIVES,
+  pickChestRarity,
+  pickLootActive,
+  pickLootGun,
+  pickLootPassive,
+} from "./catalog.ts";
 import {
   BOSS_ROOM_COLS,
   BOSS_ROOM_ROWS,
@@ -19,6 +27,8 @@ import {
   WALL_MARGIN_X,
 } from "./constants.ts";
 import type {
+  ActiveItemId,
+  BreakableKind,
   BreakableState,
   ChamberFloor,
   ChestState,
@@ -29,10 +39,20 @@ import type {
   RectBox,
   RoomData,
   RoomKind,
+  SecretWallState,
   ShopItemState,
   TableState,
   TileRect,
 } from "./types.ts";
+
+const CHAMBER_SHOP_PRICE_SCALE: Readonly<Record<1 | 2 | 3, number>> = {
+  1: 1.0,
+  2: 1.2,
+  3: 1.35,
+};
+
+const SECRET_WALL_HP = 30;
+const SHOP_ITEM_HALF_SPAN = 150;
 
 export function createRng(seed: number): () => number {
   let state = seed >>> 0;
@@ -202,6 +222,18 @@ function tileRectToBox(rect: TileRect): RectBox {
   };
 }
 
+function shuffleInPlace(items: unknown[], rng: () => number): void {
+  for (let i = items.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = items[i];
+    const swap = items[j];
+    if (tmp !== undefined && swap !== undefined) {
+      items[i] = swap;
+      items[j] = tmp;
+    }
+  }
+}
+
 function buildFloorTree(rng: () => number, roomCount: number): GraphNode[] {
   const nodes: GraphNode[] = [{ id: 0, gridX: 0, gridY: 0, neighbors: [] }];
   const occupied = new Map<string, number>([["0,0", 0]]);
@@ -217,15 +249,7 @@ function buildFloorTree(rng: () => number, roomCount: number): GraphNode[] {
       continue;
     }
     const dirOrder = [...DIRECTIONS];
-    for (let i = dirOrder.length - 1; i > 0; i -= 1) {
-      const j = Math.floor(rng() * (i + 1));
-      const tmp = dirOrder[i];
-      const swap = dirOrder[j];
-      if (tmp && swap) {
-        dirOrder[i] = swap;
-        dirOrder[j] = tmp;
-      }
-    }
+    shuffleInPlace(dirOrder, rng);
 
     for (const step of dirOrder) {
       const nx = parent.gridX + step.dx;
@@ -275,6 +299,75 @@ function computeDistances(nodes: readonly GraphNode[], startId: number): number[
     }
   }
   return dist;
+}
+
+function addLoopShortcuts(
+  nodes: readonly GraphNode[],
+  bossRoomId: number,
+  rng: () => number,
+  maxShortcuts: number,
+): void {
+  const coordToId = new Map<string, number>();
+  for (const node of nodes) {
+    coordToId.set(`${String(node.gridX)},${String(node.gridY)}`, node.id);
+  }
+
+  interface LoopCandidate {
+    readonly aId: number;
+    readonly bId: number;
+    readonly dirFromA: Direction;
+  }
+
+  const candidates: LoopCandidate[] = [];
+  for (const node of nodes) {
+    if (node.id === bossRoomId) {
+      continue;
+    }
+    for (const step of DIRECTIONS) {
+      const neighborId = coordToId.get(
+        `${String(node.gridX + step.dx)},${String(node.gridY + step.dy)}`,
+      );
+      if (neighborId === undefined || neighborId <= node.id || neighborId === bossRoomId) {
+        continue;
+      }
+      const alreadyConnected = node.neighbors.some((edge) => edge.targetId === neighborId);
+      if (!alreadyConnected) {
+        candidates.push({ aId: node.id, bId: neighborId, dirFromA: step.dir });
+      }
+    }
+  }
+
+  shuffleInPlace(candidates, rng);
+  let added = 0;
+  for (const cand of candidates) {
+    if (added >= maxShortcuts) {
+      break;
+    }
+    const nodeA = nodes[cand.aId];
+    const nodeB = nodes[cand.bId];
+    if (!nodeA || !nodeB) {
+      continue;
+    }
+
+    nodeA.neighbors.push({ dir: cand.dirFromA, targetId: cand.bId });
+    nodeB.neighbors.push({ dir: oppositeDirection(cand.dirFromA), targetId: cand.aId });
+
+    const testDist = computeDistances(nodes, 0);
+    const bossDist = testDist[bossRoomId] ?? 0;
+    let maxDist = 0;
+    for (const d of testDist) {
+      if (d > maxDist) {
+        maxDist = d;
+      }
+    }
+
+    if (bossDist === maxDist && bossDist >= 2) {
+      added += 1;
+    } else {
+      nodeA.neighbors.pop();
+      nodeB.neighbors.pop();
+    }
+  }
 }
 
 function computePathToRoot(
@@ -343,12 +436,30 @@ function createTableState(
     flipDir,
     hp: TABLE_MAX_HP,
     maxHp: TABLE_MAX_HP,
+    slideWear: 0,
+    broken: false,
+  };
+}
+
+function createBreakableState(
+  id: number,
+  kind: BreakableKind,
+  x: number,
+  y: number,
+): BreakableState {
+  const hp = kind === "pot" ? 8 : BREAKABLE_HP;
+  return {
+    id,
+    kind,
+    x,
+    y,
+    hp,
     broken: false,
   };
 }
 
 function buildCombatTemplate(templateIndex: number, nextId: () => number): CombatTemplateResult {
-  switch (templateIndex % 4) {
+  switch (((templateIndex % 8) + 8) % 8) {
     case 0: {
       // 4-pillar arena with two flanking wooden tables
       const pillars: TileRect[] = [
@@ -362,10 +473,10 @@ function buildCombatTemplate(templateIndex: number, nextId: () => number): Comba
         createTableState(nextId(), 12 * TILE_SIZE, 9.5 * TILE_SIZE, "horizontal", "north"),
       ];
       const breakables: BreakableState[] = [
-        { id: nextId(), x: 3.5 * TILE_SIZE, y: 3.5 * TILE_SIZE, hp: BREAKABLE_HP, broken: false },
-        { id: nextId(), x: 20.5 * TILE_SIZE, y: 3.5 * TILE_SIZE, hp: BREAKABLE_HP, broken: false },
-        { id: nextId(), x: 3.5 * TILE_SIZE, y: 10.5 * TILE_SIZE, hp: BREAKABLE_HP, broken: false },
-        { id: nextId(), x: 20.5 * TILE_SIZE, y: 10.5 * TILE_SIZE, hp: BREAKABLE_HP, broken: false },
+        createBreakableState(nextId(), "barrel-explosive", 3.5 * TILE_SIZE, 3.5 * TILE_SIZE),
+        createBreakableState(nextId(), "crate", 20.5 * TILE_SIZE, 3.5 * TILE_SIZE),
+        createBreakableState(nextId(), "pot", 3.5 * TILE_SIZE, 10.5 * TILE_SIZE),
+        createBreakableState(nextId(), "barrel-water", 20.5 * TILE_SIZE, 10.5 * TILE_SIZE),
       ];
       return { pits: [], pillars, tables, breakables };
     }
@@ -381,8 +492,9 @@ function buildCombatTemplate(templateIndex: number, nextId: () => number): Comba
         createTableState(nextId(), 12 * TILE_SIZE, 5.5 * TILE_SIZE, "horizontal", "south"),
       ];
       const breakables: BreakableState[] = [
-        { id: nextId(), x: 7 * TILE_SIZE, y: 3.8 * TILE_SIZE, hp: BREAKABLE_HP, broken: false },
-        { id: nextId(), x: 17 * TILE_SIZE, y: 10.2 * TILE_SIZE, hp: BREAKABLE_HP, broken: false },
+        createBreakableState(nextId(), "barrel-explosive", 7 * TILE_SIZE, 3.8 * TILE_SIZE),
+        createBreakableState(nextId(), "crate", 17 * TILE_SIZE, 10.2 * TILE_SIZE),
+        createBreakableState(nextId(), "pot", 7 * TILE_SIZE, 10.2 * TILE_SIZE),
       ];
       return { pits: [], pillars, tables, breakables };
     }
@@ -397,12 +509,14 @@ function buildCombatTemplate(templateIndex: number, nextId: () => number): Comba
         createTableState(nextId(), 12 * TILE_SIZE, 9.2 * TILE_SIZE, "horizontal", "north"),
       ];
       const breakables: BreakableState[] = [
-        { id: nextId(), x: 3 * TILE_SIZE, y: 3.5 * TILE_SIZE, hp: BREAKABLE_HP, broken: false },
-        { id: nextId(), x: 21 * TILE_SIZE, y: 10.5 * TILE_SIZE, hp: BREAKABLE_HP, broken: false },
+        createBreakableState(nextId(), "barrel-water", 3 * TILE_SIZE, 3.5 * TILE_SIZE),
+        createBreakableState(nextId(), "barrel-poison", 21 * TILE_SIZE, 10.5 * TILE_SIZE),
+        createBreakableState(nextId(), "pot", 21 * TILE_SIZE, 3.5 * TILE_SIZE),
+        createBreakableState(nextId(), "crate", 3 * TILE_SIZE, 10.5 * TILE_SIZE),
       ];
       return { pits, pillars: [], tables, breakables };
     }
-    default: {
+    case 3: {
       // Library cover hall
       const pillars: TileRect[] = [
         { col: 7, row: 4, w: 1, h: 2 },
@@ -415,95 +529,333 @@ function buildCombatTemplate(templateIndex: number, nextId: () => number): Comba
         createTableState(nextId(), 4.5 * TILE_SIZE, 7 * TILE_SIZE, "vertical", "east"),
       ];
       const breakables: BreakableState[] = [
-        { id: nextId(), x: 19.5 * TILE_SIZE, y: 4 * TILE_SIZE, hp: BREAKABLE_HP, broken: false },
-        { id: nextId(), x: 19.5 * TILE_SIZE, y: 10 * TILE_SIZE, hp: BREAKABLE_HP, broken: false },
-        { id: nextId(), x: 4.5 * TILE_SIZE, y: 4 * TILE_SIZE, hp: BREAKABLE_HP, broken: false },
+        createBreakableState(nextId(), "crate", 19.5 * TILE_SIZE, 4 * TILE_SIZE),
+        createBreakableState(nextId(), "pot", 19.5 * TILE_SIZE, 10 * TILE_SIZE),
+        createBreakableState(nextId(), "barrel-explosive", 4.5 * TILE_SIZE, 4 * TILE_SIZE),
+        createBreakableState(nextId(), "barrel", 4.5 * TILE_SIZE, 10 * TILE_SIZE),
       ];
       return { pits: [], pillars, tables, breakables };
+    }
+    case 4: {
+      // Cross-pillar ambush
+      const pillars: TileRect[] = [
+        { col: 7, row: 3, w: 2, h: 2 },
+        { col: 15, row: 3, w: 2, h: 2 },
+        { col: 7, row: 9, w: 2, h: 2 },
+        { col: 15, row: 9, w: 2, h: 2 },
+      ];
+      const tables: TableState[] = [
+        createTableState(nextId(), 5 * TILE_SIZE, 7 * TILE_SIZE, "vertical", "east"),
+        createTableState(nextId(), 19 * TILE_SIZE, 7 * TILE_SIZE, "vertical", "west"),
+      ];
+      const breakables: BreakableState[] = [
+        createBreakableState(nextId(), "barrel-explosive", 10.5 * TILE_SIZE, 5.5 * TILE_SIZE),
+        createBreakableState(nextId(), "barrel-poison", 13.5 * TILE_SIZE, 8.8 * TILE_SIZE),
+        createBreakableState(nextId(), "crate", 3.5 * TILE_SIZE, 3.8 * TILE_SIZE),
+        createBreakableState(nextId(), "pot", 20.5 * TILE_SIZE, 10.2 * TILE_SIZE),
+      ];
+      return { pits: [], pillars, tables, breakables };
+    }
+    case 5: {
+      // Twin explosive-barrel trench (2-tile-tall pits easily vaulted vertically, clear of door lanes)
+      const pits: TileRect[] = [
+        { col: 5, row: 4, w: 4, h: 2 },
+        { col: 15, row: 8, w: 4, h: 2 },
+      ];
+      const tables: TableState[] = [
+        createTableState(nextId(), 17 * TILE_SIZE, 5 * TILE_SIZE, "horizontal", "south"),
+        createTableState(nextId(), 7 * TILE_SIZE, 9 * TILE_SIZE, "horizontal", "north"),
+      ];
+      const breakables: BreakableState[] = [
+        createBreakableState(nextId(), "barrel-explosive", 11 * TILE_SIZE, 5 * TILE_SIZE),
+        createBreakableState(nextId(), "barrel-explosive", 13 * TILE_SIZE, 9.2 * TILE_SIZE),
+        createBreakableState(nextId(), "barrel-water", 13.2 * TILE_SIZE, 5 * TILE_SIZE),
+        createBreakableState(nextId(), "crate", 3.5 * TILE_SIZE, 10.5 * TILE_SIZE),
+      ];
+      return { pits, pillars: [], tables, breakables };
+    }
+    case 6: {
+      // Four-table courtyard
+      const pillars: TileRect[] = [
+        { col: 4, row: 3, w: 1, h: 2 },
+        { col: 19, row: 9, w: 1, h: 2 },
+      ];
+      const tables: TableState[] = [
+        createTableState(nextId(), 12 * TILE_SIZE, 4.6 * TILE_SIZE, "horizontal", "south"),
+        createTableState(nextId(), 12 * TILE_SIZE, 9.6 * TILE_SIZE, "horizontal", "north"),
+        createTableState(nextId(), 7.5 * TILE_SIZE, 7.1 * TILE_SIZE, "vertical", "east"),
+        createTableState(nextId(), 16.5 * TILE_SIZE, 7.1 * TILE_SIZE, "vertical", "west"),
+      ];
+      const breakables: BreakableState[] = [
+        createBreakableState(nextId(), "pot", 20 * TILE_SIZE, 3.8 * TILE_SIZE),
+        createBreakableState(nextId(), "barrel-poison", 4.2 * TILE_SIZE, 10.4 * TILE_SIZE),
+        createBreakableState(nextId(), "barrel-explosive", 19.5 * TILE_SIZE, 6.2 * TILE_SIZE),
+        createBreakableState(nextId(), "crate", 5.5 * TILE_SIZE, 4 * TILE_SIZE),
+      ];
+      return { pits: [], pillars, tables, breakables };
+    }
+    default: {
+      // Pit-bridge bottleneck (2-tile-wide corner moats framing a wide center cross-bridge)
+      const pits: TileRect[] = [
+        { col: 7, row: 3, w: 2, h: 3 },
+        { col: 7, row: 8, w: 2, h: 3 },
+        { col: 15, row: 3, w: 2, h: 3 },
+        { col: 15, row: 8, w: 2, h: 3 },
+      ];
+      const tables: TableState[] = [
+        createTableState(nextId(), 12 * TILE_SIZE, 5.4 * TILE_SIZE, "horizontal", "south"),
+        createTableState(nextId(), 12 * TILE_SIZE, 9.0 * TILE_SIZE, "horizontal", "north"),
+      ];
+      const breakables: BreakableState[] = [
+        createBreakableState(nextId(), "barrel-explosive", 4 * TILE_SIZE, 4 * TILE_SIZE),
+        createBreakableState(nextId(), "barrel-water", 20 * TILE_SIZE, 4 * TILE_SIZE),
+        createBreakableState(nextId(), "barrel-poison", 20 * TILE_SIZE, 10.2 * TILE_SIZE),
+        createBreakableState(nextId(), "barrel", 4 * TILE_SIZE, 10.2 * TILE_SIZE),
+      ];
+      return { pits, pillars: [], tables, breakables };
     }
   }
 }
 
+interface BossArenaLayout {
+  readonly pillars: readonly TileRect[];
+  readonly breakables: BreakableState[];
+}
+
+function buildBossArenaLayout(chamber: 1 | 2 | 3, nextId: () => number): BossArenaLayout {
+  switch (chamber) {
+    case 1: {
+      // Bullet King: regal throne colonnade with flanking throne-alcove urns & lower barrels
+      return {
+        pillars: [
+          { col: 6, row: 4, w: 2, h: 2 },
+          { col: 20, row: 4, w: 2, h: 2 },
+          { col: 6, row: 10, w: 2, h: 2 },
+          { col: 20, row: 10, w: 2, h: 2 },
+        ],
+        breakables: [
+          createBreakableState(nextId(), "pot", 10.5 * TILE_SIZE, 3.8 * TILE_SIZE),
+          createBreakableState(nextId(), "pot", 17.5 * TILE_SIZE, 3.8 * TILE_SIZE),
+          createBreakableState(nextId(), "barrel", 4 * TILE_SIZE, 12.2 * TILE_SIZE),
+          createBreakableState(nextId(), "barrel", 24 * TILE_SIZE, 12.2 * TILE_SIZE),
+        ],
+      };
+    }
+    case 2: {
+      // Trigger Twins: open dueling court with 4 symmetrical pillars & lower corner cover crates
+      // (upper-left stays completely clear of the Boss Room Heart Dispenser at ~3.2, 3.4)
+      return {
+        pillars: [
+          { col: 5, row: 4, w: 2, h: 2 },
+          { col: 21, row: 4, w: 2, h: 2 },
+          { col: 5, row: 10, w: 2, h: 2 },
+          { col: 21, row: 10, w: 2, h: 2 },
+        ],
+        breakables: [
+          createBreakableState(nextId(), "crate", 3.5 * TILE_SIZE, 12.2 * TILE_SIZE),
+          createBreakableState(nextId(), "crate", 24.5 * TILE_SIZE, 12.2 * TILE_SIZE),
+        ],
+      };
+    }
+    case 3: {
+      // Gatling Gull: iconic 6-pillar arena providing rich line-of-sight cover vs minigun spray
+      return {
+        pillars: [
+          { col: 5, row: 4, w: 2, h: 2 },
+          { col: 5, row: 10, w: 2, h: 2 },
+          { col: 10, row: 7, w: 2, h: 2 },
+          { col: 16, row: 7, w: 2, h: 2 },
+          { col: 21, row: 4, w: 2, h: 2 },
+          { col: 21, row: 10, w: 2, h: 2 },
+        ],
+        breakables: [
+          createBreakableState(nextId(), "barrel-explosive", 8.5 * TILE_SIZE, 4.5 * TILE_SIZE),
+          createBreakableState(nextId(), "barrel-water", 19.5 * TILE_SIZE, 11.5 * TILE_SIZE),
+        ],
+      };
+    }
+  }
+}
+
+interface ShopItemDraft {
+  readonly kind: ShopItemState["kind"];
+  readonly label: string;
+  readonly price: number;
+  readonly gunId?: GunId;
+  readonly passiveId?: PassiveId;
+  readonly activeItemId?: ActiveItemId;
+}
+
 function buildShopItems(
+  roomWidth: number,
   chamber: 1 | 2 | 3,
   hasShopDiscount: boolean,
   rng: () => number,
   nextId: () => number,
   ownedGuns: readonly GunId[] = [],
   ownedPassives: readonly PassiveId[] = [],
+  ownedActives: readonly ActiveItemId[] = [],
 ): ShopItemState[] {
-  const applyPrice = (base: number): number =>
-    hasShopDiscount ? Math.max(1, Math.round(base * PILOT_SHOP_DISCOUNT)) : base;
+  const chamberScale = CHAMBER_SHOP_PRICE_SCALE[chamber];
+  const applyPrice = (base: number): number => {
+    const scaled = Math.round(base * chamberScale);
+    return hasShopDiscount ? Math.max(1, Math.round(scaled * PILOT_SHOP_DISCOUNT)) : scaled;
+  };
 
-  const specialRoll = rng();
-  const baseY = 8.4 * TILE_SIZE;
-  const items: ShopItemState[] = [
+  const drafts: ShopItemDraft[] = [
     {
-      id: nextId(),
-      x: 6.5 * TILE_SIZE,
-      y: baseY,
       kind: "key",
       label: "Key",
       price: applyPrice(25),
-      purchased: false,
-    },
-    {
-      id: nextId(),
-      x: 10 * TILE_SIZE,
-      y: baseY,
-      kind: "heart",
-      label: "Full Heart",
-      price: applyPrice(20),
-      purchased: false,
-    },
-    {
-      id: nextId(),
-      x: 13.5 * TILE_SIZE,
-      y: baseY,
-      kind: "blank",
-      label: "Blank",
-      price: applyPrice(15),
-      purchased: false,
     },
   ];
 
-  if (specialRoll < 0.45) {
+  // Heart or Half Heart
+  if (rng() < 0.72) {
+    drafts.push({
+      kind: "heart",
+      label: "Full Heart",
+      price: applyPrice(20),
+    });
+  } else {
+    drafts.push({
+      kind: "heart-half",
+      label: "Half Heart",
+      price: applyPrice(12),
+    });
+  }
+
+  // Blank or Armor
+  const stockedBlank = rng() < 0.6;
+  if (stockedBlank) {
+    drafts.push({
+      kind: "blank",
+      label: "Blank",
+      price: applyPrice(15),
+    });
+  } else {
+    drafts.push({
+      kind: "armor",
+      label: "Armor",
+      price: applyPrice(28),
+    });
+  }
+
+  // Featured Gun, Passive, Active Item, or Ammo Box (filtering already owned items)
+  const specialRoll = rng();
+  let stockedAmmo = false;
+  if (specialRoll < 0.38) {
     const gunId = pickLootGun(pickChestRarity(chamber, rng), ownedGuns, rng);
-    items.push({
-      id: nextId(),
-      x: 17 * TILE_SIZE,
-      y: baseY,
+    drafts.push({
       kind: "gun",
       label: GUNS[gunId].name,
       price: applyPrice(40),
       gunId,
-      purchased: false,
     });
-  } else if (specialRoll < 0.8) {
+  } else if (specialRoll < 0.68) {
     const passiveId = pickLootPassive(pickChestRarity(chamber, rng), ownedPassives, rng);
-    items.push({
-      id: nextId(),
-      x: 17 * TILE_SIZE,
-      y: baseY,
+    drafts.push({
       kind: "passive",
       label: PASSIVES[passiveId].name,
       price: applyPrice(40),
       passiveId,
-      purchased: false,
+    });
+  } else if (specialRoll < 0.9) {
+    const activeItemId = pickLootActive(pickChestRarity(chamber, rng), ownedActives, rng);
+    drafts.push({
+      kind: "active",
+      label: ACTIVE_ITEMS[activeItemId].name,
+      price: applyPrice(35),
+      activeItemId,
     });
   } else {
-    items.push({
-      id: nextId(),
-      x: 17 * TILE_SIZE,
-      y: baseY,
+    stockedAmmo = true;
+    drafts.push({
       kind: "ammo",
       label: "Ammo Box",
       price: applyPrice(35),
-      purchased: false,
     });
   }
 
-  return items;
+  // Optional 5th shelf slot (4-5 items total), cleanly centered on Bello's red carpet
+  if (rng() < 0.55) {
+    if (!stockedAmmo && rng() < 0.45) {
+      drafts.push({
+        kind: "ammo",
+        label: "Ammo Box",
+        price: applyPrice(35),
+      });
+    } else if (stockedBlank) {
+      drafts.push({
+        kind: "armor",
+        label: "Armor",
+        price: applyPrice(28),
+      });
+    } else {
+      drafts.push({
+        kind: "blank",
+        label: "Blank",
+        price: applyPrice(15),
+      });
+    }
+  }
+
+  const baseY = 8.4 * TILE_SIZE;
+  const leftX = roomWidth * 0.5 - SHOP_ITEM_HALF_SPAN;
+  const rightX = roomWidth * 0.5 + SHOP_ITEM_HALF_SPAN;
+  const stepX = drafts.length > 1 ? (rightX - leftX) / (drafts.length - 1) : 0;
+
+  return drafts.map((draft, index): ShopItemState => {
+    const x = Math.round(leftX + stepX * index);
+    return {
+      id: nextId(),
+      x,
+      y: baseY,
+      kind: draft.kind,
+      label: draft.label,
+      price: draft.price,
+      ...(draft.gunId !== undefined ? { gunId: draft.gunId } : {}),
+      ...(draft.passiveId !== undefined ? { passiveId: draft.passiveId } : {}),
+      ...(draft.activeItemId !== undefined ? { activeItemId: draft.activeItemId } : {}),
+      purchased: false,
+    };
+  });
+}
+
+function assignSecretWallToFloor(rooms: readonly RoomData[], rng: () => number): void {
+  const chestRooms = rooms.filter((r) => r.kind === "chest");
+  const shopRooms = rooms.filter((r) => r.kind === "shop");
+  const fallbackCombatRooms = rooms.filter((r) => r.kind === "combat");
+
+  const primaryCandidates = [...chestRooms, ...shopRooms];
+  shuffleInPlace(primaryCandidates, rng);
+  const orderedCandidates = [...primaryCandidates, ...fallbackCombatRooms];
+
+  for (const room of orderedCandidates) {
+    const doorDirs = new Set<Direction>(room.doors.map((d) => d.dir));
+    // Avoid north wall in Bello's Shop so the secret alcove never clips Bello's counter/shelves
+    const allowedDirs: Direction[] =
+      room.kind === "shop" ? ["east", "west", "south"] : ["north", "east", "west", "south"];
+    const freeDirs = allowedDirs.filter((dir) => !doorDirs.has(dir));
+    if (freeDirs.length === 0) {
+      continue;
+    }
+    const chosenDir = freeDirs[Math.floor(rng() * freeDirs.length)] ?? freeDirs[0];
+    if (!chosenDir) {
+      continue;
+    }
+    const pos = getRoomDoorPosition(room, chosenDir);
+    const wall: SecretWallState = {
+      dir: chosenDir,
+      x: pos.x,
+      y: pos.y,
+      hp: SECRET_WALL_HP,
+      revealed: false,
+      opened: false,
+    };
+    room.secretWall = wall;
+    return;
+  }
 }
 
 export function generateChamberFloor(
@@ -512,22 +864,27 @@ export function generateChamberFloor(
   hasShopDiscount = false,
   ownedGuns: readonly GunId[] = [],
   ownedPassives: readonly PassiveId[] = [],
+  ownedActives: readonly ActiveItemId[] = [],
 ): ChamberFloor {
   const rng = createRng(seed ^ (chamber * 0x9e3779b1));
   const nodes = buildFloorTree(rng, 9);
-  const distances = computeDistances(nodes, 0);
+  const initialDistances = computeDistances(nodes, 0);
 
   // Pick boss node at maximum graph distance from entry (in a tree, max-distance node is always a leaf)
   let bossRoomId = nodes.length - 1;
   let maxDist = -1;
   for (const node of nodes) {
-    const d = distances[node.id] ?? 0;
+    const d = initialDistances[node.id] ?? 0;
     if (node.id !== 0 && d > maxDist) {
       maxDist = d;
       bossRoomId = node.id;
     }
   }
 
+  // Add 1-2 loop shortcut corridors between adjacent non-boss grid rooms while preserving boss max-distance
+  addLoopShortcuts(nodes, bossRoomId, rng, 2);
+
+  const distances = computeDistances(nodes, 0);
   const mainPath = new Set<number>(computePathToRoot(nodes, 0, bossRoomId));
   const remaining = nodes.filter((n) => n.id !== 0 && n.id !== bossRoomId);
 
@@ -601,7 +958,7 @@ export function generateChamberFloor(
     const chestRewardKind = chestKindById.get(node.id);
 
     if (kind === "combat") {
-      const tpl = buildCombatTemplate(combatCounter + chamber - 1, nextPropId);
+      const tpl = buildCombatTemplate(combatCounter + (chamber - 1) * 2, nextPropId);
       combatCounter += 1;
       pits = tpl.pits;
       pillars = tpl.pillars;
@@ -617,25 +974,30 @@ export function generateChamberFloor(
         rewardKind: chestRewardKind ?? "gun",
         opened: false,
         broken: false,
+        jammed: false,
         hp: CHEST_BREAK_HP,
       });
     } else if (kind === "shop") {
       shopItems = buildShopItems(
+        width,
         chamber,
         hasShopDiscount,
         roomRng,
         nextPropId,
         ownedGuns,
         ownedPassives,
+        ownedActives,
       );
-    } else if (kind === "boss") {
-      // Four wide corner pillars for boss arena cover (clear of center & doors)
-      pillars = [
-        { col: 5, row: 4, w: 2, h: 2 },
-        { col: 21, row: 4, w: 2, h: 2 },
-        { col: 5, row: 10, w: 2, h: 2 },
-        { col: 21, row: 10, w: 2, h: 2 },
+      // Shop decor: corner barrels/crates/pots clear of doors, teleporter pad, and red carpet
+      breakables = [
+        createBreakableState(nextPropId(), "barrel", 3.2 * TILE_SIZE, 10.6 * TILE_SIZE),
+        createBreakableState(nextPropId(), "crate", 20.8 * TILE_SIZE, 10.6 * TILE_SIZE),
+        createBreakableState(nextPropId(), "pot", 20.8 * TILE_SIZE, 3.6 * TILE_SIZE),
       ];
+    } else if (kind === "boss") {
+      const layout = buildBossArenaLayout(chamber, nextPropId);
+      pillars = layout.pillars;
+      breakables = layout.breakables;
     }
 
     const pillarBoxes = pillars.map(tileRectToBox);
@@ -658,20 +1020,27 @@ export function generateChamberFloor(
       shopCounterBox,
       doors,
       hasTeleporter: kind !== "boss",
+      hasHeartDispenser: kind === "shop" || kind === "boss",
       chestRewardKind,
       seed: roomSeed,
       visited: node.id === 0,
       cleared: kind === "entry" || kind === "chest" || kind === "shop",
       locked: false,
       enemiesSpawned: false,
+      waveIndex: 0,
+      waveCount: kind === "combat" ? 2 : 0,
       tables,
       chests,
       shopItems,
       breakables,
       pickups: [],
+      decals: [],
+      secretWall: null,
       elevatorOpen: false,
     };
   });
+
+  assignSecretWallToFloor(rooms, rng);
 
   const shopRoomId = shopNode ? shopNode.id : 0;
 

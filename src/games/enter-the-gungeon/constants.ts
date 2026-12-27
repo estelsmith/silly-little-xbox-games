@@ -10,10 +10,11 @@ export const WALL_MARGIN_BOTTOM = 40;
 
 export const PLAYER_SPEED = 225;
 export const PLAYER_RADIUS = 13;
-export const ROLL_DURATION_SEC = 0.54;
-export const ROLL_IFRAME_SEC = 0.32;
+export const ROLL_DURATION_SEC = 0.66;
+export const ROLL_IFRAME_SEC = 0.34;
 export const PIT_ROLL_GRACE_SEC = 0.04;
-export const ROLL_SPEED = 370;
+export const ROLL_SPEED = 350;
+export const ROLL_CONTACT_DAMAGE = 4;
 export const ROLL_BUFFER_SEC = 0.1;
 export const FIRE_BUFFER_SEC = 0.1;
 export const HOLSTER_RELOAD_SEC = 1.8;
@@ -22,10 +23,12 @@ export const PLAYER_HIT_INVULN_SEC = 1.0;
 export const PIT_INVULN_SEC = 1.0;
 export const FIRE_IGNITE_DELAY_SEC = 0.45;
 export const ENRAGING_PHOTO_DURATION_SEC = 4.0;
+export const LEAD_SKIN_DURATION_SEC = 3.5;
 
-export const BLANK_RADIUS = 560;
+export const BLANK_RADIUS = 1350;
 export const BLANK_DURATION_SEC = 0.42;
-export const BLANK_STUN_SEC = 0.6;
+export const BLANK_STUN_SEC = 0.8;
+export const TABLE_FLIP_IFRAME_SEC = 0.26;
 export const TABLE_FLIP_CLEAR_RADIUS = 96;
 export const TABLE_TECH_BLANK_RADIUS = 260;
 
@@ -46,15 +49,25 @@ export const PICKUP_COLLECT_RADIUS = 26;
 export const CASING_MAGNET_RADIUS = 110;
 export const DOOR_TRIGGER_HALF_WIDTH = 44;
 export const DOOR_TRIGGER_DEPTH = 30;
+export const DOOR_TRANSITION_COOLDOWN_SEC = 0.35;
 export const MAX_FLOOR_CASINGS = 48;
 export const MAX_ACTIVE_PROJECTILES = 160;
 export const MAX_ACTIVE_ENEMIES = 24;
 export const MAX_ACTIVE_HAZARDS = 24;
 export const MAX_ROOM_PICKUPS = 32;
+export const MAX_ROOM_DECALS = 96;
+export const MAX_SUMMON_SIGILS = 12;
+export const SUMMON_SIGIL_DURATION_SEC = 0.75;
 
-export const BOSS_INTRO_DURATION_SEC = 1.1;
+export const BOSS_INTRO_DURATION_SEC = 1.6;
 export const BANNER_DURATION_SEC = 2.6;
-export const PILOT_SHOP_DISCOUNT = 0.8;
+export const PILOT_SHOP_DISCOUNT = 0.85;
+
+export const BOSS_DPS_CAP_BY_CHAMBER: Readonly<Record<1 | 2 | 3, number>> = {
+  1: 25,
+  2: 35,
+  3: 45,
+};
 
 export const CHAMBER_NAMES: Readonly<Record<1 | 2 | 3, string>> = {
   1: "Keep of the Lead Lord",

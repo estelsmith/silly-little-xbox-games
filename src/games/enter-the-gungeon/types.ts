@@ -26,6 +26,9 @@ export type PassiveId =
   | "bouncy-bullets"
   | "armor-vest"
   | "master-round";
+export type ActiveItemId =
+  "supply-drop" | "trusty-lockpicks" | "molotov" | "medkit" | "potion-of-lead-skin" | "bomb";
+export type SynergyId = "kalibers-grip" | "heavy-artillery" | "table-flipper" | "lead-storm";
 export type EnemyKind =
   | "bullet-kin"
   | "red-shotgun"
@@ -35,13 +38,17 @@ export type EnemyKind =
   | "blobulon"
   | "mini-blobulon"
   | "gun-nut"
-  | "gun-cultist";
+  | "gun-cultist"
+  | "chancellor";
 export type BossKind = "bullet-king" | "trigger-smiley" | "trigger-shades" | "gatling-gull";
 export type ChestRarity = "brown" | "blue" | "green" | "red" | "black";
 export type RoomKind = "entry" | "combat" | "chest" | "shop" | "boss";
 export type Direction = "north" | "south" | "east" | "west";
 export type GamePhase =
   "select" | "playing" | "boss-intro" | "map" | "paused" | "gameover" | "victory";
+export type BreakableKind =
+  "barrel" | "barrel-explosive" | "barrel-water" | "barrel-poison" | "crate" | "pot";
+export type FloorDecalKind = "scorch" | "splinters" | "pot-shards" | "slime" | "brass-stain";
 
 export interface RectBox {
   readonly x: number;
@@ -77,6 +84,7 @@ export interface GunDef {
   readonly homingStrength: number;
   readonly explosiveRadius: number;
   readonly splitOnImpact: boolean;
+  readonly burstCount?: number;
   readonly bulletVisual:
     "player-brass" | "player-cyan" | "player-magenta" | "player-rocket" | "player-bolt";
   readonly casingKind: "brass" | "red" | "blue";
@@ -92,6 +100,24 @@ export interface PassiveDef {
   readonly tier: ChestRarity;
 }
 
+export interface ActiveItemDef {
+  readonly id: ActiveItemId;
+  readonly name: string;
+  readonly subtitle: string;
+  readonly colorHex: string;
+  readonly tier: ChestRarity;
+  readonly chargeMax: number;
+  readonly singleUse: boolean;
+}
+
+export interface SynergyDef {
+  readonly id: SynergyId;
+  readonly name: string;
+  readonly subtitle: string;
+  readonly requiredGun?: GunId;
+  readonly requiredPassives: readonly PassiveId[];
+}
+
 export interface GungeoneerDef {
   readonly id: GungeoneerId;
   readonly name: string;
@@ -102,6 +128,7 @@ export interface GungeoneerDef {
   readonly startingKeys: number;
   readonly startingGuns: readonly GunId[];
   readonly startingPassive: PassiveId;
+  readonly startingActive: ActiveItemId | null;
   readonly summary: string;
 }
 
@@ -112,16 +139,25 @@ export interface WeaponSlotState {
   holsterTimerSec: number;
 }
 
+export interface ActiveItemSlotState {
+  readonly itemId: ActiveItemId;
+  chargeCurrent: number;
+  readonly chargeMax: number;
+  readonly singleUse: boolean;
+  consumed: boolean;
+}
+
 export interface TableState {
   readonly id: number;
-  readonly x: number;
-  readonly y: number;
+  x: number;
+  y: number;
   readonly orientation: "horizontal" | "vertical";
-  readonly box: RectBox;
+  box: RectBox;
   flipped: boolean;
   flipDir: Direction;
   hp: number;
   readonly maxHp: number;
+  slideWear: number;
   broken: boolean;
 }
 
@@ -133,6 +169,7 @@ export interface ChestState {
   readonly rewardKind: "gun" | "passive";
   opened: boolean;
   broken: boolean;
+  jammed: boolean;
   hp: number;
 }
 
@@ -140,16 +177,19 @@ export interface ShopItemState {
   readonly id: number;
   readonly x: number;
   readonly y: number;
-  readonly kind: "key" | "heart" | "blank" | "ammo" | "gun" | "passive";
+  readonly kind:
+    "key" | "heart" | "heart-half" | "armor" | "blank" | "ammo" | "gun" | "passive" | "active";
   readonly label: string;
   readonly price: number;
   readonly gunId?: GunId;
   readonly passiveId?: PassiveId;
+  readonly activeItemId?: ActiveItemId;
   purchased: boolean;
 }
 
 export interface BreakableState {
   readonly id: number;
+  readonly kind: BreakableKind;
   readonly x: number;
   readonly y: number;
   hp: number;
@@ -166,9 +206,12 @@ export interface PickupState {
     | "key"
     | "casing"
     | "ammo-box"
+    | "spread-ammo-box"
     | "master-round"
     | "gun-drop"
-    | "passive-drop";
+    | "passive-drop"
+    | "active-drop"
+    | "junk";
   x: number;
   y: number;
   vx: number;
@@ -176,8 +219,11 @@ export interface PickupState {
   value: number;
   readonly gunId?: GunId;
   readonly passiveId?: PassiveId;
+  readonly activeItemId?: ActiveItemId;
+  readonly activeCharge?: number;
   readonly label?: string;
   collected: boolean;
+  magnetized: boolean;
   ageSec: number;
 }
 
@@ -197,6 +243,16 @@ export interface EnemyState {
   stateTimer: number;
   attackCooldown: number;
   attackIndex: number;
+  telegraphSec: number;
+  telegraphDurationSec: number;
+  chargeDirX: number;
+  chargeDirY: number;
+  dodgeRollSec: number;
+  dodgeDirX: number;
+  dodgeDirY: number;
+  burnSec: number;
+  poisonSec: number;
+  hostile: boolean;
   hitFlashSec: number;
   stunSec: number;
   enraged: boolean;
@@ -213,6 +269,7 @@ export interface ProjectileState {
   vy: number;
   readonly radius: number;
   readonly damage: number;
+  readonly knockback: number;
   readonly visual:
     | "enemy-red"
     | "enemy-orange"
@@ -229,6 +286,7 @@ export interface ProjectileState {
   readonly explosiveRadius: number;
   readonly splitOnImpact: boolean;
   readonly splitIntoEnemyRing?: boolean;
+  readonly canHex?: boolean;
   ageSec: number;
   readonly maxAgeSec: number;
   alive: boolean;
@@ -236,13 +294,51 @@ export interface ProjectileState {
 
 export interface HazardState {
   readonly id: number;
-  readonly kind: "fire" | "missile-target";
+  readonly kind: "fire" | "water" | "poison" | "missile-target";
   readonly x: number;
   readonly y: number;
   readonly radius: number;
   timerSec: number;
   readonly durationSec: number;
   alive: boolean;
+}
+
+export interface SummonSigilState {
+  readonly id: number;
+  readonly kind: EnemyKind;
+  readonly x: number;
+  readonly y: number;
+  timerSec: number;
+  readonly durationSec: number;
+  alive: boolean;
+}
+
+export interface FloorDecalState {
+  readonly id: number;
+  readonly kind: FloorDecalKind;
+  readonly x: number;
+  readonly y: number;
+  readonly rotation: number;
+  readonly scale: number;
+}
+
+export interface SecretWallState {
+  readonly dir: Direction;
+  readonly x: number;
+  readonly y: number;
+  hp: number;
+  revealed: boolean;
+  opened: boolean;
+}
+
+export interface CompanionState {
+  readonly kind: "dog";
+  x: number;
+  y: number;
+  facingX: number;
+  animTime: number;
+  barkTimerSec: number;
+  digging: boolean;
 }
 
 export interface ShellCasingState {
@@ -279,17 +375,22 @@ export interface RoomData {
   readonly shopCounterBox: RectBox | null;
   readonly doors: readonly DoorConnection[];
   readonly hasTeleporter: boolean;
+  readonly hasHeartDispenser: boolean;
   readonly chestRewardKind?: "gun" | "passive";
   readonly seed: number;
   visited: boolean;
   cleared: boolean;
   locked: boolean;
   enemiesSpawned: boolean;
+  waveIndex: number;
+  waveCount: number;
   tables: TableState[];
   chests: ChestState[];
   shopItems: ShopItemState[];
   breakables: BreakableState[];
   pickups: PickupState[];
+  decals: FloorDecalState[];
+  secretWall: SecretWallState | null;
   elevatorOpen: boolean;
 }
 
@@ -323,6 +424,10 @@ export interface PlayerState {
   weapons: WeaponSlotState[];
   activeWeaponIndex: number;
   passives: PassiveId[];
+  activeItems: ActiveItemSlotState[];
+  activeItemIndex: number;
+  activeSynergies: SynergyId[];
+  junkCount: number;
   fireCooldownSec: number;
   isReloading: boolean;
   reloadElapsedSec: number;
@@ -335,15 +440,18 @@ export interface PlayerState {
   fireBufferSec: number;
   invulnSec: number;
   rageSec: number;
+  leadSkinSec: number;
+  tableSliding: boolean;
   hitFlashSec: number;
   animTime: number;
+  footstepTimerSec: number;
 }
 
 export interface InteractPrompt {
   readonly x: number;
   readonly y: number;
   readonly label: string;
-  readonly kind: "table" | "chest" | "shop" | "elevator" | "pickup";
+  readonly kind: "table" | "chest" | "shop" | "elevator" | "pickup" | "heart-dispenser";
   readonly targetId: number;
   readonly affordable: boolean;
 }
@@ -370,10 +478,12 @@ export interface SimInput {
   readonly moveY: number;
   readonly aimAngle: number;
   readonly fireHeld: boolean;
+  readonly fireJustPressed?: boolean;
   readonly dodgeJustPressed: boolean;
   readonly interactJustPressed: boolean;
   readonly reloadJustPressed: boolean;
   readonly blankJustPressed: boolean;
+  readonly activeItemJustPressed?: boolean;
   readonly swapWeaponDelta: -1 | 0 | 1;
 }
 
@@ -384,12 +494,22 @@ export type SimEvent =
       readonly x: number;
       readonly y: number;
       readonly shake: number;
+      readonly aimAngle?: number;
     }
+  | { readonly type: "dry-fire"; readonly x: number; readonly y: number }
+  | { readonly type: "weapon-swap"; readonly gunId: GunId }
   | { readonly type: "reload-start" }
   | { readonly type: "reload-complete" }
   | { readonly type: "dodge-start"; readonly x: number; readonly y: number }
   | { readonly type: "dodge-land"; readonly x: number; readonly y: number }
+  | { readonly type: "footstep"; readonly x: number; readonly y: number }
   | { readonly type: "blank-blast"; readonly x: number; readonly y: number }
+  | {
+      readonly type: "active-item-use";
+      readonly itemId: ActiveItemId;
+      readonly x: number;
+      readonly y: number;
+    }
   | { readonly type: "table-flip"; readonly x: number; readonly y: number }
   | { readonly type: "table-break"; readonly x: number; readonly y: number }
   | {
@@ -399,12 +519,23 @@ export type SimEvent =
       readonly colorHex: string;
     }
   | {
+      readonly type: "enemy-fire";
+      readonly x: number;
+      readonly y: number;
+      readonly aimAngle: number;
+    }
+  | {
       readonly type: "enemy-kill";
       readonly x: number;
       readonly y: number;
       readonly isBoss: boolean;
     }
-  | { readonly type: "player-hit"; readonly x: number; readonly y: number }
+  | {
+      readonly type: "player-hit";
+      readonly x: number;
+      readonly y: number;
+      readonly armorBroken?: boolean;
+    }
   | {
       readonly type: "pickup";
       readonly kind: PickupState["kind"];
@@ -413,8 +544,22 @@ export type SimEvent =
     }
   | { readonly type: "chest-open"; readonly x: number; readonly y: number }
   | { readonly type: "shop-buy"; readonly x: number; readonly y: number }
+  | { readonly type: "shop-error"; readonly x: number; readonly y: number }
+  | { readonly type: "bello-speak"; readonly text: string; readonly angry: boolean }
+  | { readonly type: "bullet-ricochet"; readonly x: number; readonly y: number }
   | { readonly type: "room-lock" }
   | { readonly type: "room-clear" }
+  | { readonly type: "door-open" }
+  | { readonly type: "teleporter-warp"; readonly x: number; readonly y: number }
+  | { readonly type: "secret-open"; readonly x: number; readonly y: number }
+  | { readonly type: "synergy-unlock"; readonly synergyId: SynergyId; readonly name: string }
+  | {
+      readonly type: "world-popup";
+      readonly text: string;
+      readonly x: number;
+      readonly y: number;
+      readonly colorHex: string;
+    }
   | { readonly type: "boss-intro"; readonly title: string; readonly subtitle: string }
   | { readonly type: "boss-defeated"; readonly flawless: boolean }
   | { readonly type: "explosion"; readonly x: number; readonly y: number; readonly radius: number }
