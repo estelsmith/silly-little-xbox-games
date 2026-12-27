@@ -1,11 +1,18 @@
 import type { AssetContainer } from "@babylonjs/core/assetContainer";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
+import { PointLight } from "@babylonjs/core/Lights/pointLight";
 import { PBRMaterial } from "@babylonjs/core/Materials/PBR/pbrMaterial";
+import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
+import { Color3 } from "@babylonjs/core/Maths/math.color";
+import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { TransformNode } from "@babylonjs/core/Meshes/transformNode";
 import { Scene } from "@babylonjs/core/scene";
 import { describe, expect, it, vi } from "vitest";
 import { ARK_MODEL_IDS, ArkModelCatalog } from "./modelCatalog.ts";
+import type { ArkModelId } from "./types.ts";
+
+const METALLIC_LANDMARKS: ReadonlySet<ArkModelId> = new Set(["alien-obelisk", "supply-beacon"]);
 
 describe("ArkModelCatalog", () => {
   it("stays ready synchronously on NullEngine without a loader", () => {
@@ -13,8 +20,8 @@ describe("ArkModelCatalog", () => {
     const scene = new Scene(engine);
     const catalog = new ArkModelCatalog(scene);
 
-    expect(ARK_MODEL_IDS).toHaveLength(12);
-    expect(catalog.getTotalCount()).toBe(12);
+    expect(ARK_MODEL_IDS).toHaveLength(23);
+    expect(catalog.getTotalCount()).toBe(23);
     expect(catalog.areModelsReady()).toBe(true);
     expect(catalog.getLoadedCount()).toBe(0);
 
@@ -34,24 +41,35 @@ describe("ArkModelCatalog", () => {
     engine.dispose();
   });
 
-  it("loads all 12 models with a mock loader, enforces 4/2 light budgets, and instantiates cleanly", async () => {
+  it("loads all 23 models with a mock loader, enforces 4-light budgets, lifts landmark PBR metallic response, and instantiates cleanly", async () => {
     const engine = new NullEngine();
     const scene = new Scene(engine);
     const onAllLoaded = vi.fn();
     const materialBySource = new Map<string, PBRMaterial>();
+    const emissiveBySource = new Map<string, PBRMaterial>();
 
     const mockLoader = vi.fn((source: string | ArrayBufferView, targetScene: Scene) => {
       const mat = new PBRMaterial("mock-pbr", targetScene);
       mat.usePhysicalLightFalloff = true;
+      mat.metallic = 0.85;
+      mat.roughness = 0.18;
+      mat.albedoColor = new Color3(0.03, 0.04, 0.05);
+      mat.ambientColor = new Color3(0, 0, 0);
+      const emissiveMat = new PBRMaterial("mock-emissive", targetScene);
+      emissiveMat.emissiveColor = new Color3(0.2, 0.95, 0.75);
+      emissiveMat.metallic = 0.1;
+      emissiveMat.roughness = 0.15;
+
       const srcStr = typeof source === "string" ? source : "buf";
       materialBySource.set(srcStr, mat);
+      emissiveBySource.set(srcStr, emissiveMat);
 
       const mesh = new Mesh("mock-mesh", targetScene);
       mesh.material = mat;
       mesh.isPickable = true;
 
       const container = {
-        materials: [mat],
+        materials: [mat, emissiveMat],
         meshes: [mesh],
         instantiateModelsToScene: (nameFn: (n: string) => string) => {
           const rootNode = new TransformNode(nameFn("Root"), targetScene);
@@ -70,6 +88,7 @@ describe("ArkModelCatalog", () => {
         dispose: () => {
           mesh.dispose();
           mat.dispose();
+          emissiveMat.dispose();
         },
       } as unknown as AssetContainer;
       return Promise.resolve(container);
@@ -80,16 +99,34 @@ describe("ArkModelCatalog", () => {
       expect(catalog.areModelsReady()).toBe(true);
     });
 
-    expect(catalog.getLoadedCount()).toBe(12);
+    expect(catalog.getLoadedCount()).toBe(23);
     expect(onAllLoaded).toHaveBeenCalledOnce();
 
     for (const id of ARK_MODEL_IDS) {
       expect(catalog.isLoaded(id)).toBe(true);
       const spec = catalog.getAssetSpec(id);
       const mat = spec ? materialBySource.get(spec.url) : undefined;
+      const emMat = spec ? emissiveBySource.get(spec.url) : undefined;
       expect(mat?.usePhysicalLightFalloff).toBe(false);
-      const expectedLights = id === "palm-tree" ? 2 : 4;
-      expect(mat?.maxSimultaneousLights).toBe(expectedLights);
+      expect(mat?.maxSimultaneousLights).toBe(4);
+      expect(mat?.isFrozen).toBe(false);
+
+      if (id === "island-boulder") {
+        // Sunlit coastal boulders keep high roughness so limestone facets never blow out neon-yellow
+        expect(mat?.roughness).toBeGreaterThanOrEqual(0.88);
+      }
+
+      if (METALLIC_LANDMARKS.has(id)) {
+        // Alien Obelisk & Supply Beacon dark gunmetal ribs get capped metallic, floored roughness & albedo lift
+        expect(mat?.metallic).toBeLessThanOrEqual(0.36);
+        expect(mat?.roughness).toBeGreaterThanOrEqual(0.36);
+        expect(mat?.albedoColor.r).toBeGreaterThanOrEqual(0.11);
+        expect(mat?.albedoColor.g).toBeGreaterThanOrEqual(0.14);
+        expect(mat?.albedoColor.b).toBeGreaterThanOrEqual(0.19);
+        expect(mat?.environmentIntensity).toBeGreaterThanOrEqual(1.25);
+        // Pure emissive crystal/plasma materials stay untouched
+        expect(emMat?.roughness).toBeCloseTo(0.15, 5);
+      }
     }
 
     const inst = catalog.instantiate("trex", { namePrefix: "test-rex" });
@@ -98,6 +135,10 @@ describe("ArkModelCatalog", () => {
       expect(mesh.isPickable).toBe(false);
     }
     inst?.dispose();
+
+    const toolInst = catalog.instantiate("torch-item", { namePrefix: "test-torch" });
+    expect(toolInst).not.toBeNull();
+    toolInst?.dispose();
 
     // Idempotent disposal blocks further instantiation
     catalog.dispose();
@@ -155,7 +196,7 @@ describe("ArkModelCatalog", () => {
 
     const catalog = new ArkModelCatalog(scene, { loader: mockLoader, onAllLoaded });
     expect(catalog.areModelsReady()).toBe(false);
-    expect(resolvers).toHaveLength(12);
+    expect(resolvers).toHaveLength(23);
 
     // Resolve one model before scene disposal, then dispose the scene directly (without catalog.dispose())
     const firstDispose = vi.fn();
@@ -213,6 +254,108 @@ describe("ArkModelCatalog", () => {
     expect(catalog.getLoadedCount()).toBe(0);
 
     catalog.dispose();
+    engine.dispose();
+  });
+
+  it("unfreezes thatch-hut materials, softens island-boulder StandardMaterial specular, and resyncs dynamic point lights onto AssetContainer source meshes", async () => {
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+
+    const campfireLight = new PointLight("test-campfire-light", new Vector3(0, 2, 0), scene);
+    campfireLight.setEnabled(false);
+
+    const sourceMeshesByUrl = new Map<string, Mesh>();
+    const matsByUrl = new Map<string, StandardMaterial>();
+
+    const mockLoader = vi.fn((source: string | ArrayBufferView, targetScene: Scene) => {
+      const stdMat = new StandardMaterial("mock-std", targetScene);
+      stdMat.diffuseColor = new Color3(0.8, 0.72, 0.5);
+      stdMat.specularColor = new Color3(0.35, 0.35, 0.35);
+      stdMat.specularPower = 32;
+      stdMat.maxSimultaneousLights = 2;
+      stdMat.freeze();
+
+      const mesh = new Mesh("mock-source", targetScene);
+      mesh.material = stdMat;
+      // Simulate AssetContainer removing source mesh from scene.meshes
+      targetScene.removeMesh(mesh);
+
+      const srcStr = typeof source === "string" ? source : "buf";
+      sourceMeshesByUrl.set(srcStr, mesh);
+      matsByUrl.set(srcStr, stdMat);
+
+      const container = {
+        materials: [stdMat],
+        meshes: [mesh],
+        instantiateModelsToScene: (nameFn: (n: string) => string) => {
+          const rootNode = new TransformNode(nameFn("Root"), targetScene);
+          const inst = mesh.createInstance(nameFn("Inst"));
+          inst.parent = rootNode;
+          return {
+            rootNodes: [rootNode],
+            animationGroups: [],
+            dispose: () => {
+              inst.dispose();
+              rootNode.dispose();
+            },
+          };
+        },
+        dispose: () => {
+          mesh.dispose();
+          stdMat.dispose();
+        },
+      } as unknown as AssetContainer;
+      return Promise.resolve(container);
+    });
+
+    const catalog = new ArkModelCatalog(scene, { loader: mockLoader });
+    await vi.waitFor(() => {
+      expect(catalog.areModelsReady()).toBe(true);
+    });
+
+    const hutSpec = catalog.getAssetSpec("thatch-hut");
+    const boulderSpec = catalog.getAssetSpec("island-boulder");
+    const hutMat = hutSpec ? matsByUrl.get(hutSpec.url) : undefined;
+    const boulderMat = boulderSpec ? matsByUrl.get(boulderSpec.url) : undefined;
+    const hutSourceMesh = hutSpec ? sourceMeshesByUrl.get(hutSpec.url) : undefined;
+
+    // Thatch hut materials are never frozen and always support 4 simultaneous lights
+    expect(hutMat?.isFrozen).toBe(false);
+    expect(hutMat?.maxSimultaneousLights).toBe(4);
+
+    // Island boulder StandardMaterial specular is softened to prevent yellow daylight blowout
+    expect(boulderMat?.isFrozen).toBe(false);
+    expect(boulderMat?.maxSimultaneousLights).toBe(4);
+    expect(boulderMat?.specularColor.r).toBeLessThanOrEqual(0.05);
+    expect(boulderMat?.specularPower).toBe(12);
+
+    // Instantiate thatch-hut while campfireLight is disabled -> source mesh lacks campfireLight
+    const hutInst = catalog.instantiate("thatch-hut", { namePrefix: "hut-1" });
+    expect(hutInst).not.toBeNull();
+    expect(hutSourceMesh?.lightSources).not.toContain(campfireLight);
+
+    // Enabling campfireLight alone skips AssetContainer meshes -> resyncContainerLights adds it cleanly
+    campfireLight.setEnabled(true);
+    expect(hutSourceMesh?.lightSources).not.toContain(campfireLight);
+    catalog.resyncContainerLights(campfireLight);
+    expect(hutSourceMesh?.lightSources).toContain(campfireLight);
+
+    // Disabling campfireLight + resyncContainerLights removes it cleanly
+    campfireLight.setEnabled(false);
+    catalog.resyncContainerLights(campfireLight);
+    expect(hutSourceMesh?.lightSources).not.toContain(campfireLight);
+
+    // Full resync (no light arg) also picks up enabled lights
+    campfireLight.setEnabled(true);
+    catalog.resyncContainerLights();
+    expect(hutSourceMesh?.lightSources).toContain(campfireLight);
+
+    hutInst?.dispose();
+    catalog.dispose();
+    // Post-dispose resync is a safe no-op
+    catalog.resyncContainerLights(campfireLight);
+    campfireLight.dispose();
+    scene.dispose();
     engine.dispose();
   });
 });

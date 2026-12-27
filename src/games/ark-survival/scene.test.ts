@@ -1062,4 +1062,444 @@ describe("mountArkSurvival headless NullEngine integration", () => {
     scene.dispose();
     engine.dispose();
   });
+
+  it("wires Xbox LS sprint, 7-slot hotbar, 1P/3P camera toggle, placement rotation, spatial audio loops, mute, and extended debug telemetry", () => {
+    const { doc, container } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const canvas = doc.createElement("canvas") as unknown as HTMLCanvasElement;
+
+    const controller = new ArkSceneController({
+      scene,
+      canvas,
+      container,
+      context: {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      fittedWidth: 1280,
+      fittedHeight: 720,
+      storage: createMemoryStorage(),
+      startInMenu: false,
+    });
+
+    const syncEnvSpy = vi.spyOn(controller.audio, "syncEnvironmentLoops");
+    const actions = debug.getActive()?.actions;
+    expect(actions).toBeDefined();
+
+    // Extended 3D & audio telemetry keys exist with valid values
+    const state0 = debug.getState();
+    expect(state0?.["weather"]).toBe("clear");
+    expect(state0?.["cameraView"]).toBe("first-person");
+    expect(state0?.["audioMuted"]).toBe(false);
+    expect(typeof state0?.["drawCalls"]).toBe("number");
+    expect(typeof state0?.["activeMeshCount"]).toBe("number");
+    expect(Number(state0?.["activeMeshCount"])).toBeGreaterThan(0);
+    expect(Number(state0?.["meshCount"])).toBeGreaterThan(0);
+    expect(Number(state0?.["materialCount"])).toBeGreaterThan(0);
+    expect(Number(state0?.["audioTotalClips"])).toBeGreaterThanOrEqual(45);
+    expect(state0?.["bossActive"]).toBe(false);
+    expect(state0?.["bossDefeated"]).toBe(false);
+
+    // Clear 2-frame transition guard
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+
+    // 1. Xbox LS (stickLeft) sprint moves player and drains stamina
+    const staminaBefore = (debug.getState()?.["player"] as { stamina: number }).stamina;
+    inputCtrl.setAxes({ moveY: -1 });
+    inputCtrl.setHeld({ stickLeft: true });
+    for (let i = 0; i < 12; i += 1) {
+      controller.update(1 / 60);
+    }
+    const staminaAfter = (debug.getState()?.["player"] as { stamina: number }).stamina;
+    expect(staminaAfter).toBeLessThan(staminaBefore);
+    inputCtrl.setAxes({});
+    inputCtrl.setHeld({});
+
+    // 2. Active audio environment loop receives beach/jungle/campfire/obelisk data
+    expect(syncEnvSpy).toHaveBeenCalled();
+    const lastEnvArg = syncEnvSpy.mock.calls[syncEnvSpy.mock.calls.length - 1]?.[0];
+    expect(lastEnvArg?.active).toBe(true);
+    expect(lastEnvArg?.beachWeight).toBeGreaterThan(0.5);
+    expect(Number.isFinite(lastEnvArg?.obeliskDistance)).toBe(true);
+
+    // 3. 7-slot hotbar cycling wraps across 0..6 via selectSlot and wheel
+    expect(actions?.["selectSlot"]?.(6)).toBe(true);
+    expect(debug.getState()?.["selectedSlot"]).toBe(6);
+    expect(actions?.["selectSlot"]?.("invalid")).toBe(false);
+    (canvas as unknown as FakeElement).dispatch("wheel", { deltaY: 120 });
+    expect(debug.getState()?.["selectedSlot"]).toBe(0);
+
+    // 4. 1st/3rd-person camera toggle via debug action & LB+DpadDown chord
+    expect(actions?.["setCameraView"]?.("third-person")).toBe(true);
+    expect(debug.getState()?.["cameraView"]).toBe("third-person");
+    expect(controller.entities3d.isViewmodelVisible()).toBe(false);
+    expect(controller.entities3d.isThirdPersonSurvivorVisible()).toBe(true);
+
+    const tpCam = debug.getState()?.["camera"] as { x: number; y: number; z: number };
+    expect(tpCam.y).toBeGreaterThanOrEqual(sampleTerrainHeight(tpCam.x, tpCam.z) + 0.5);
+
+    expect(actions?.["setCameraView"]?.("invalid")).toBe(false);
+    expect(actions?.["toggleCameraView"]?.()).toBe("first-person");
+    expect(debug.getState()?.["cameraView"]).toBe("first-person");
+    expect(controller.entities3d.isViewmodelVisible()).toBe(true);
+
+    // Chord LB + DpadDown toggles 3rd-person cleanly
+    inputCtrl.setHeld({ bumperLeft: true });
+    inputCtrl.setJustPressed({ dpadDown: true });
+    controller.update(1 / 60);
+    inputCtrl.setHeld({});
+    inputCtrl.setJustPressed({});
+    expect(debug.getState()?.["cameraView"]).toBe("third-person");
+    actions?.["setCameraView"]?.("first-person");
+
+    // 5. Weather, stat allocation, dino stance, boss summon & audio mute debug actions
+    expect(actions?.["setWeather"]?.("rain")).toBe(true);
+    expect(debug.getState()?.["weather"]).toBe("rain");
+    expect(actions?.["setWeather"]?.("fog")).toBe(true);
+    expect(debug.getState()?.["weather"]).toBe("fog");
+    expect(actions?.["setWeather"]?.("tornado")).toBe(false);
+
+    actions?.["grantStarterKit"]?.();
+    const statResult = actions?.["allocateStat"]?.("health");
+    expect(typeof statResult).toBe("boolean");
+    expect(actions?.["allocateStat"]?.("invalid")).toBe(false);
+
+    const tamedId = String(actions?.["spawnDino"]?.("parasaur", 0, -52, false, true));
+    expect(actions?.["setDinoStance"]?.(tamedId, "aggressive")).toBe(true);
+    expect(actions?.["setDinoStance"]?.(tamedId, "invalid")).toBe(false);
+
+    // Implant dinos tab follow/stay & stance cycle use cached snapshot (strictly 1 getSnapshot per frame!)
+    actions?.["openImplant"]?.("dinos");
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+    const snapSpy = vi.spyOn(controller.sim, "getSnapshot");
+    inputCtrl.setJustPressed({ confirm: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({ actionSecondary: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    expect(snapSpy).toHaveBeenCalledTimes(2);
+    snapSpy.mockRestore();
+    actions?.["closeImplant"]?.();
+
+    // Placement rotation via wheel and dpadRight/bumperLeft
+    controller.sim.craftRecipe("campfire");
+    const yawBeforeRot = controller.sim.getSnapshot().player.placementYawOffset;
+    (canvas as unknown as FakeElement).dispatch("wheel", { deltaY: 120 });
+    expect(controller.sim.getSnapshot().player.placementYawOffset).not.toBe(yawBeforeRot);
+    inputCtrl.setJustPressed({ dpadRight: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({ bumperLeft: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    controller.sim.cancelPlacement();
+
+    // Summon Alpha Rex Guardian boss
+    expect(actions?.["summonBoss"]?.()).toBe(true);
+    expect(debug.getState()?.["bossActive"]).toBe(true);
+
+    // Audio mute toggle via debug actions & Pause actionSecondary
+    expect(actions?.["toggleAudioMute"]?.()).toBe(true);
+    expect(debug.getState()?.["audioMuted"]).toBe(true);
+    expect(actions?.["setAudioMuted"]?.(false)).toBe(false);
+    expect(debug.getState()?.["audioMuted"]).toBe(false);
+
+    actions?.["setPause"]?.(true);
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({ actionSecondary: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    expect(debug.getState()?.["audioMuted"]).toBe(true);
+
+    controller.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("dispatches spatial pan & camera shake across new sim events, handles frozen hotbar/rotate/camera inputs, and wires HUD stat/stance/mute callbacks", () => {
+    const { doc, container, rawContainer } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const canvas = doc.createElement("canvas") as unknown as HTMLCanvasElement;
+
+    const controller = new ArkSceneController({
+      scene,
+      canvas,
+      container,
+      context: {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      fittedWidth: 1280,
+      fittedHeight: 720,
+      storage: createMemoryStorage(),
+      startInMenu: false,
+    });
+
+    const handleEventSpy = vi.spyOn(controller.audio, "handleEvent");
+    const actions = debug.getActive()?.actions;
+    actions?.["grantStarterKit"]?.();
+    controller.sim.placeStructureDirect("campfire", 3, -64, 0);
+
+    // Spawn an off-center Dilophosaur and Boss so spatial panning computes non-zero stereo pan
+    controller.sim.spawnOrFocusDino("dilophosaur", { x: 10, z: -66 });
+    actions?.["summonBoss"]?.();
+
+    // Inject synthetic drained events once to verify spatial pan & rumble across all new event variants
+    handleEventSpy.mockClear();
+    const drainSpy = vi.spyOn(controller.sim, "drainEvents").mockReturnValueOnce([
+      { type: "carcass-harvest", species: "dodo", depleted: true },
+      { type: "bola-trap", species: "dilophosaur" },
+      { type: "dino-died", species: "parasaur", tamed: true, name: "Scout" },
+      { type: "boss-summon", name: "Alpha Rex Guardian" },
+      { type: "boss-defeated", name: "Alpha Rex Guardian" },
+      { type: "fall-damage", amount: 14 },
+      { type: "beacon-descend", tier: "gold" },
+      { type: "projectile-fire", kind: "venom" },
+    ]);
+    controller.update(1 / 60);
+    drainSpy.mockRestore();
+
+    expect(handleEventSpy).toHaveBeenCalledTimes(8);
+    expect(inputCtrl.rumble).toHaveBeenCalled();
+
+    // Exercise Debug Panel toggleCameraView control
+    const camCtrl = debug.getActive()?.controls.find((c) => c.id === "toggleCameraView");
+    expect(camCtrl?.kind).toBe("action");
+    if (camCtrl?.kind === "action") {
+      camCtrl.run();
+      expect(debug.getState()?.["cameraView"]).toBe("third-person");
+      camCtrl.run();
+      expect(debug.getState()?.["cameraView"]).toBe("first-person");
+    }
+
+    // Exercise frozen-mode hotbar cycle, placement rotate & camera view chord
+    debug.invoke("freezeSim", true);
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({ bumperRight: true });
+    controller.update(1 / 60);
+    inputCtrl.setHeld({ bumperLeft: true });
+    inputCtrl.setJustPressed({ dpadDown: true });
+    controller.update(1 / 60);
+    inputCtrl.setHeld({});
+    inputCtrl.setJustPressed({});
+    expect(debug.getState()?.["cameraView"]).toBe("third-person");
+
+    controller.sim.craftRecipe("campfire");
+    inputCtrl.setJustPressed({ dpadRight: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    controller.sim.cancelPlacement();
+    debug.invoke("freezeSim", false);
+
+    // Exercise HUD Pause Audio Mute button if present
+    actions?.["setPause"]?.(true);
+    const muteBtn = rawContainer.findOne(
+      (el) => el.dataset["pauseAction"] === "toggle-mute" || el.dataset["audioMute"] !== undefined,
+    );
+    if (muteBtn) {
+      muteBtn.dispatch("click");
+      expect(debug.getState()?.["audioMuted"]).toBe(true);
+    }
+
+    controller.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
+
+  it("gates demolish off near tames, rotates placement with Q/E, wires Xbox/KBM Implant stat allocation with 1 snapshot/frame, and exposes real GPU drawCalls & activeMeshCount", () => {
+    const { doc, container, rawContainer } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createControllableInput();
+    const engine = new NullEngine();
+    const scene = new Scene(engine);
+    const canvas = doc.createElement("canvas") as unknown as HTMLCanvasElement;
+
+    const controller = new ArkSceneController({
+      scene,
+      canvas,
+      container,
+      context: {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      fittedWidth: 1280,
+      fittedHeight: 720,
+      storage: createMemoryStorage(),
+      startInMenu: false,
+    });
+
+    const actions = debug.getActive()?.actions;
+    actions?.["grantStarterKit"]?.();
+
+    // Clear 2-frame transition guard
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+
+    // 1. Real GPU drawCalls telemetry reads engine._drawCalls.current separately from activeMeshCount
+    const engineWithCalls = engine as unknown as {
+      _drawCalls?: { addCount(v: number, f: boolean): void };
+    };
+    engineWithCalls._drawCalls?.addCount(42, false);
+    const telemetry = debug.getState();
+    expect(telemetry?.["drawCalls"]).toBe(42);
+    expect(Number(telemetry?.["activeMeshCount"])).toBeGreaterThan(0);
+    expect(telemetry?.["activeMeshCount"]).not.toBe(42);
+
+    // 2. Demolish is strictly gated off when facing a tame/unconscious dino (Y/Q never destroys nearby base!)
+    controller.sim.setPlayerPose(0, null, -58, 0, 0);
+    controller.sim.placeStructureDirect("thatch-hut", 1.8, -56.5, 0);
+    const mountId = controller.sim.spawnOrFocusDino("parasaur", {
+      x: 0,
+      z: -55.2,
+      tamed: true,
+      saddled: true,
+    });
+    controller.update(1 / 60);
+    const structuresBeforeMount = controller.sim.getSnapshot().structures.length;
+    expect(controller.sim.getSnapshot().prompt.kind).toBe("mount-dino");
+
+    inputCtrl.setJustPressed({ actionTertiary: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    // Mounted the parasaur AND did NOT demolish the nearby thatch hut!
+    expect(controller.sim.getSnapshot().player.mountedDinoId).toBe(mountId);
+    expect(controller.sim.getSnapshot().structures.length).toBe(structuresBeforeMount);
+
+    // Dismount, park mount away, then stand near a thatch-hut so prompt.kind === "demolish-structure" -> Y/Q demolishes cleanly
+    controller.sim.dismountDino();
+    controller.sim.commandDino(mountId, "stay");
+    controller.sim.placeStructureDirect("thatch-hut", 14, -58, 0);
+    controller.sim.setPlayerPose(12.2, null, -58, Math.PI * 0.5, 0);
+    controller.update(1 / 60);
+    const structuresBeforeDemolish = controller.sim.getSnapshot().structures.length;
+    expect(controller.sim.getSnapshot().prompt.kind).toBe("demolish-structure");
+    inputCtrl.setJustPressed({ actionTertiary: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    expect(controller.sim.getSnapshot().structures.length).toBe(structuresBeforeDemolish - 1);
+
+    // Storage Box + nearby unfaced saddled mount: prompt shows "Ride ..." and Y/Q mounts instead of dropping or demolishing
+    controller.sim.placeStructureDirect("storage-box", 11.2, -58, 0);
+    controller.sim.spawnOrFocusDino("parasaur", {
+      x: 15.2,
+      z: -58,
+      tamed: true,
+      saddled: true,
+    });
+    // Face west toward the storage box (mount sits behind the survivor within 6.4m)
+    controller.sim.setPlayerPose(12.2, null, -58, -Math.PI * 0.5, 0);
+    controller.update(1 / 60);
+    const storagePrompt = controller.sim.getSnapshot().prompt;
+    const structuresBeforeStorageMount = controller.sim.getSnapshot().structures.length;
+    expect(storagePrompt.kind).toBe("storage-box");
+    expect(storagePrompt.secondaryLabel).toContain("Ride");
+
+    inputCtrl.setJustPressed({ actionTertiary: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+    expect(controller.sim.getSnapshot().player.mountedDinoId).toBe(mountId);
+    expect(controller.sim.getSnapshot().structures.length).toBe(structuresBeforeStorageMount);
+    controller.sim.dismountDino();
+    controller.sim.commandDino(mountId, "stay");
+
+    // 3. Q (actionTertiary) & E (triggerLeft / actionSecondary) rotate placement while placing
+    expect(controller.sim.craftRecipe("campfire")).toBe(true);
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+    const yaw0 = controller.sim.getSnapshot().player.placementYawOffset;
+
+    inputCtrl.setJustPressed({ triggerLeft: true }); // E -> +1
+    controller.update(1 / 60);
+    const yawAfterE = controller.sim.getSnapshot().player.placementYawOffset;
+    expect(yawAfterE).toBeGreaterThan(yaw0);
+
+    inputCtrl.setJustPressed({ actionTertiary: true }); // Q -> -1
+    controller.update(1 / 60);
+    const yawAfterQ = controller.sim.getSnapshot().player.placementYawOffset;
+    expect(yawAfterQ).toBeCloseTo(yaw0, 5);
+
+    inputCtrl.setJustPressed({ actionSecondary: true }); // R/X -> +1
+    controller.update(1 / 60);
+    const yawAfterSecondary = controller.sim.getSnapshot().player.placementYawOffset;
+    expect(yawAfterSecondary).toBeGreaterThan(yaw0);
+
+    inputCtrl.setJustPressed({});
+    controller.sim.cancelPlacement();
+
+    // 4. Xbox Gamepad & Keyboard Implant Stat Point cycle (actionTertiary) & allocate (triggerLeft / actionSecondary)
+    //    with strictly 1 getSnapshot() call per frame (and triggerRight / MouseLeft NEVER auto-spends)!
+    // Level up via taming multiple wild dinos so the survivor earns >= 2 unspent statPoints
+    for (const d of controller.sim.getSnapshot().dinos) {
+      if (!d.tamed && d.aiState !== "dead" && controller.sim.getSnapshot().player.statPoints < 3) {
+        controller.sim.tameDino(d.id);
+      }
+    }
+
+    actions?.["openImplant"]?.("craft");
+    controller.update(1 / 60);
+    controller.update(1 / 60);
+
+    const ptsBefore = controller.sim.getSnapshot().player.statPoints;
+    const staminaMaxBefore = controller.sim.getSnapshot().player.maxStamina;
+    const weightMaxBefore = controller.sim.getSnapshot().player.maxWeight;
+    expect(ptsBefore).toBeGreaterThanOrEqual(2);
+
+    const snapSpy = vi.spyOn(controller.sim, "getSnapshot");
+
+    // Cycle focus 0 (health) -> 1 (stamina) via actionTertiary (Y / Q)
+    inputCtrl.setJustPressed({ actionTertiary: true });
+    controller.update(1 / 60);
+    // Regression C-R2-1: triggerRight (MouseLeft) must NOT auto-spend a stat point inside Implant
+    inputCtrl.setJustPressed({ triggerRight: true });
+    controller.update(1 / 60);
+    // Allocate stamina via triggerLeft (LT / E)
+    inputCtrl.setJustPressed({ triggerLeft: true });
+    controller.update(1 / 60);
+    // Cycle focus 1 (stamina) -> 2 (weight) via actionTertiary
+    inputCtrl.setJustPressed({ actionTertiary: true });
+    controller.update(1 / 60);
+    // Allocate weight via actionSecondary (X / R) while on craft tab
+    inputCtrl.setJustPressed({ actionSecondary: true });
+    controller.update(1 / 60);
+    inputCtrl.setJustPressed({});
+
+    // Strictly 1 sim.getSnapshot() per update frame (5 frames -> 5 calls)
+    expect(snapSpy).toHaveBeenCalledTimes(5);
+    snapSpy.mockRestore();
+
+    const afterAlloc = controller.sim.getSnapshot().player;
+    expect(afterAlloc.statPoints).toBe(ptsBefore - 2);
+    expect(afterAlloc.maxStamina).toBeGreaterThan(staminaMaxBefore);
+    expect(afterAlloc.maxWeight).toBeGreaterThan(weightMaxBefore);
+
+    // Focused attribute button in HUD reflects index 2 (weight) while stat points remain
+    const statBtns = rawContainer.findAll((el) => el.dataset["statKey"] !== undefined);
+    if (afterAlloc.statPoints > 0 && statBtns.length >= 3) {
+      expect(statBtns[2]?.dataset["focused"]).toBe("true");
+    }
+
+    // Clean disposal detaches SceneInstrumentation & observers without throwing
+    controller.dispose();
+    controller.dispose();
+    scene.dispose();
+    engine.dispose();
+  });
 });

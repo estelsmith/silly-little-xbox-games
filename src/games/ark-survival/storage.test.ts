@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { StorageLike } from "../../shared/storage.ts";
-import { ISLAND_BOUNDARY_RADIUS, SAVE_STORAGE_KEY } from "./constants.ts";
+import {
+  HOTBAR_SLOT_COUNT,
+  ISLAND_BOUNDARY_RADIUS,
+  MAX_WATERSKIN_CHARGES,
+  SAVE_STORAGE_KEY,
+} from "./constants.ts";
 import { clearSavedRun, hasSavedRun, loadSavedRun, saveRun, type ArkSaveData } from "./storage.ts";
 
 function createMemoryStorage(): StorageLike {
@@ -34,18 +39,23 @@ function makeSampleSave(): ArkSaveData {
       level: 4,
       xp: 35,
       engramPoints: 7,
+      statPoints: 2,
+      statLevels: { health: 2, stamina: 1, weight: 1, melee: 0 },
       hasHideArmor: true,
       hasParasaurSaddle: true,
       hasApexSaddle: false,
-      selectedSlot: 2,
+      selectedSlot: 6,
       hasPick: true,
       hasHatchet: true,
       hasTorch: true,
       hasClub: true,
       hasSlingshot: false,
       hasTranqBow: false,
+      hasWaterskin: true,
+      waterskinCharges: 2,
       spearCount: 3,
       tranqArrowCount: 4,
+      bolaCount: 2,
     },
     resources: {
       thatch: 14,
@@ -61,10 +71,20 @@ function makeSampleSave(): ArkSaveData {
       narcotic: 2,
       artifact: 1,
     },
-    unlockedEngrams: ["stone-pick", "campfire", "parasaur-saddle"],
+    unlockedEngrams: [
+      "stone-pick",
+      "campfire",
+      "waterskin",
+      "bola",
+      "storage-box",
+      "parasaur-saddle",
+      "wood-shelter",
+    ],
     structures: [
       { id: "struct-1", kind: "campfire", x: 3, y: 1.85, z: -61, yaw: 0, lit: true },
       { id: "struct-2", kind: "thatch-hut", x: -6, y: 1.85, z: -60, yaw: 1.2, lit: false },
+      { id: "struct-3", kind: "storage-box", x: 1, y: 1.85, z: -58, yaw: 0.5, lit: false },
+      { id: "struct-4", kind: "wood-shelter", x: -10, y: 2.1, z: -55, yaw: -0.4, lit: false },
     ],
     tamedDinos: [
       {
@@ -80,11 +100,14 @@ function makeSampleSave(): ArkSaveData {
         stamina: 120,
         saddled: true,
         whistleOrder: "stay",
+        stance: "passive",
       },
     ],
     lootedBeaconIds: ["beacon-pad-1"],
     whistleMode: "stay",
     sandboxContinued: false,
+    bossDefeated: true,
+    weather: "rain",
     stats: {
       dinosTamed: 1,
       dinosDefeated: 2,
@@ -168,7 +191,7 @@ describe("ark-survival storage", () => {
     expect(loaded?.player.z).toBeLessThan(0);
     expect(loaded?.player.hp).toBe(1);
     expect(loaded?.player.level).toBe(1);
-    expect(loaded?.player.selectedSlot).toBe(5);
+    expect(loaded?.player.selectedSlot).toBe(HOTBAR_SLOT_COUNT - 1);
     expect(loaded?.resources.wood).toBe(0);
     expect(loaded?.resources.flint).toBe(9999);
     expect(loaded?.unlockedEngrams).toEqual(["stone-pick"]);
@@ -259,6 +282,153 @@ describe("ark-survival storage", () => {
     expect(
       Math.hypot(loaded.deathBeacon?.x ?? 999, loaded.deathBeacon?.z ?? 999),
     ).toBeLessThanOrEqual(ISLAND_BOUNDARY_RADIUS + 1e-4);
+  });
+
+  it("hydrates legacy v1 saves with safe defaults and clamps new fields cleanly", () => {
+    const store = createMemoryStorage();
+    // Legacy v1 JSON lacking all new parity fields
+    store.setItem(
+      SAVE_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        day: 2,
+        timeMinutes: 615,
+        player: {
+          x: 4,
+          y: 1.9,
+          z: -62,
+          yaw: 0.2,
+          pitch: 0,
+          hp: 95,
+          stamina: 90,
+          food: 80,
+          water: 70,
+          level: 3,
+          xp: 20,
+          engramPoints: 4,
+          hasHideArmor: false,
+          hasParasaurSaddle: false,
+          hasApexSaddle: false,
+          selectedSlot: 1,
+          hasPick: true,
+          hasHatchet: false,
+          hasTorch: true,
+          hasClub: false,
+          hasSlingshot: false,
+          hasTranqBow: false,
+          spearCount: 2,
+          tranqArrowCount: 0,
+        },
+        resources: { wood: 5 },
+        unlockedEngrams: ["stone-pick", "torch"],
+        structures: [
+          { id: "legacy-fire", kind: "campfire", x: 5, y: 1.85, z: -60, yaw: 0, lit: true },
+        ],
+        tamedDinos: [
+          {
+            id: "legacy-dodo",
+            species: "dodo",
+            name: "Dodo",
+            level: 4,
+            colorVariant: 0,
+            x: 3,
+            z: -59,
+            yaw: 0,
+            hp: 50,
+            stamina: 50,
+            saddled: false,
+            whistleOrder: "follow",
+          },
+        ],
+        lootedBeaconIds: [],
+        whistleMode: "follow",
+        sandboxContinued: false,
+        stats: { dinosTamed: 1, dinosDefeated: 0, structuresBuilt: 1, beaconsLooted: 0, deaths: 0 },
+      }),
+    );
+
+    const legacy = loadSavedRun(store);
+    expect(legacy).not.toBeNull();
+    expect(legacy?.player.statPoints).toBe(0);
+    expect(legacy?.player.statLevels).toEqual({ health: 0, stamina: 0, weight: 0, melee: 0 });
+    expect(legacy?.player.hasWaterskin).toBe(false);
+    expect(legacy?.player.waterskinCharges).toBe(0);
+    expect(legacy?.player.bolaCount).toBe(0);
+    expect(legacy?.tamedDinos[0]?.stance).toBe("neutral");
+    expect(legacy?.bossDefeated).toBe(false);
+    expect(legacy?.weather).toBe("clear");
+
+    // Edge clamping for new fields, structures, stances, weather, and stat-boosted vitals
+    store.setItem(
+      SAVE_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        day: 4,
+        timeMinutes: 800,
+        player: {
+          x: 0,
+          y: 2,
+          z: -60,
+          yaw: 0,
+          pitch: 0,
+          hp: 340,
+          stamina: 260,
+          food: 100,
+          water: 100,
+          level: 12,
+          statPoints: 999,
+          statLevels: { health: -3, stamina: 88, weight: "invalid", melee: 4 },
+          hasWaterskin: false,
+          waterskinCharges: 3,
+          bolaCount: 500,
+          selectedSlot: 6,
+        },
+        structures: [
+          { id: "box-1", kind: "storage-box", x: 1, y: 2, z: -59, yaw: 0, lit: true },
+          { id: "cabin-1", kind: "wood-shelter", x: -4, y: 2, z: -58, yaw: 1.5, lit: true },
+        ],
+        tamedDinos: [
+          { id: "t1", species: "raptor", name: "Claw", stance: "aggressive" },
+          { id: "t2", species: "dodo", name: "Peck", stance: "bogus-stance" },
+        ],
+        deathBeacon: { x: 2, y: 2, z: -50, dropped: { wood: 0 } },
+        bossDefeated: true,
+        weather: "fog",
+      }),
+    );
+
+    const clamped = loadSavedRun(store);
+    expect(clamped?.player.hp).toBe(340);
+    expect(clamped?.player.stamina).toBe(260);
+    expect(clamped?.player.statPoints).toBe(50);
+    expect(clamped?.player.statLevels).toEqual({ health: 0, stamina: 50, weight: 0, melee: 4 });
+    expect(clamped?.player.hasWaterskin).toBe(false);
+    expect(clamped?.player.waterskinCharges).toBe(0);
+    expect(clamped?.player.bolaCount).toBe(99);
+    expect(clamped?.player.selectedSlot).toBe(6);
+    expect(clamped?.structures).toEqual([
+      { id: "box-1", kind: "storage-box", x: 1, y: 2, z: -59, yaw: 0, lit: false },
+      { id: "cabin-1", kind: "wood-shelter", x: -4, y: 2, z: -58, yaw: 1.5, lit: false },
+    ]);
+    expect(clamped?.tamedDinos[0]?.stance).toBe("aggressive");
+    expect(clamped?.tamedDinos[1]?.stance).toBe("neutral");
+    expect(clamped?.deathBeacon).toBeUndefined();
+    expect(clamped?.bossDefeated).toBe(true);
+    expect(clamped?.weather).toBe("fog");
+
+    // Waterskin charges clamp to MAX_WATERSKIN_CHARGES when owned, and invalid weather defaults to clear
+    store.setItem(
+      SAVE_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        player: { hasWaterskin: true, waterskinCharges: 99 },
+        weather: "blizzard",
+      }),
+    );
+    const waterskinClamped = loadSavedRun(store);
+    expect(waterskinClamped?.player.hasWaterskin).toBe(true);
+    expect(waterskinClamped?.player.waterskinCharges).toBe(MAX_WATERSKIN_CHARGES);
+    expect(waterskinClamped?.weather).toBe("clear");
   });
 
   it("handles null and throwing storage implementations safely", () => {

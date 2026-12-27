@@ -8,16 +8,27 @@ import {
 import {
   ALL_DINO_SPECIES,
   ALL_ENGRAM_IDS,
+  ALL_PLAYER_STATS,
   ALL_RESOURCE_IDS,
   DAY_MINUTES,
   HOTBAR_SLOT_COUNT,
   INITIAL_TIME_MINUTES,
   MAX_PITCH_RAD,
+  MAX_WATERSKIN_CHARGES,
   MIN_PITCH_RAD,
   PLAYER_SPAWN,
   SAVE_STORAGE_KEY,
 } from "./constants.ts";
-import type { DinoSpeciesId, EngramId, ResourceId, StructureKind, WhistleOrder } from "./types.ts";
+import type {
+  DinoSpeciesId,
+  DinoStance,
+  EngramId,
+  PlayerStatKey,
+  ResourceId,
+  StructureKind,
+  WeatherKind,
+  WhistleOrder,
+} from "./types.ts";
 import { computeIslandBoundaryPush } from "./worldData.ts";
 
 export interface SavedStructureRecord {
@@ -43,6 +54,7 @@ export interface SavedTamedDinoRecord {
   readonly stamina: number;
   readonly saddled: boolean;
   readonly whistleOrder: WhistleOrder;
+  readonly stance?: DinoStance;
 }
 
 interface SavedDeathBeaconRecord {
@@ -69,6 +81,8 @@ export interface ArkSaveData {
     readonly level: number;
     readonly xp: number;
     readonly engramPoints: number;
+    readonly statPoints?: number;
+    readonly statLevels?: Readonly<Record<PlayerStatKey, number>>;
     readonly hasHideArmor: boolean;
     readonly hasParasaurSaddle: boolean;
     readonly hasApexSaddle: boolean;
@@ -79,8 +93,11 @@ export interface ArkSaveData {
     readonly hasClub: boolean;
     readonly hasSlingshot: boolean;
     readonly hasTranqBow: boolean;
+    readonly hasWaterskin?: boolean;
+    readonly waterskinCharges?: number;
     readonly spearCount: number;
     readonly tranqArrowCount: number;
+    readonly bolaCount?: number;
   };
   readonly resources: Readonly<Record<ResourceId, number>>;
   readonly unlockedEngrams: readonly EngramId[];
@@ -90,6 +107,8 @@ export interface ArkSaveData {
   readonly deathBeacon?: SavedDeathBeaconRecord | null;
   readonly whistleMode: WhistleOrder;
   readonly sandboxContinued: boolean;
+  readonly bossDefeated?: boolean;
+  readonly weather?: WeatherKind;
   readonly stats: {
     readonly dinosTamed: number;
     readonly dinosDefeated: number;
@@ -128,13 +147,52 @@ function clampWorldXZ(
   return { x: pushed.x, z: pushed.z };
 }
 
+function parseStructureKind(raw: unknown): StructureKind | null {
+  if (
+    raw === "campfire" ||
+    raw === "thatch-hut" ||
+    raw === "storage-box" ||
+    raw === "wood-shelter"
+  ) {
+    return raw;
+  }
+  return null;
+}
+
+function parseDinoStance(raw: unknown): DinoStance {
+  if (raw === "passive" || raw === "neutral" || raw === "aggressive") {
+    return raw;
+  }
+  return "neutral";
+}
+
+function parseWeatherKind(raw: unknown): WeatherKind {
+  if (raw === "clear" || raw === "rain" || raw === "fog") {
+    return raw;
+  }
+  return "clear";
+}
+
+function sanitizeStatLevels(raw: unknown): Readonly<Record<PlayerStatKey, number>> {
+  const rec = isRecord(raw) ? raw : {};
+  const result: Record<PlayerStatKey, number> = {
+    health: 0,
+    stamina: 0,
+    weight: 0,
+    melee: 0,
+  };
+  for (const key of ALL_PLAYER_STATS) {
+    result[key] = Math.min(50, sanitizeMinInt(rec[key], 0));
+  }
+  return result;
+}
+
 function sanitizeStructure(raw: unknown): SavedStructureRecord | null {
   if (!isRecord(raw)) {
     return null;
   }
   const id = typeof raw.id === "string" && raw.id.length > 0 ? raw.id : null;
-  const kind: StructureKind | null =
-    raw.kind === "campfire" || raw.kind === "thatch-hut" ? raw.kind : null;
+  const kind = parseStructureKind(raw.kind);
   if (!id || !kind) {
     return null;
   }
@@ -164,6 +222,7 @@ function sanitizeTamedDino(raw: unknown): SavedTamedDinoRecord | null {
     return null;
   }
   const whistleOrder: WhistleOrder = raw.whistleOrder === "stay" ? "stay" : "follow";
+  const stance = parseDinoStance(raw.stance);
   const pos = clampWorldXZ(raw.x, raw.z, PLAYER_SPAWN.x, PLAYER_SPAWN.z);
   return {
     id,
@@ -178,6 +237,7 @@ function sanitizeTamedDino(raw: unknown): SavedTamedDinoRecord | null {
     stamina: clampFloat(raw.stamina, 0, 500, 100),
     saddled: Boolean(raw.saddled),
     whistleOrder,
+    stance,
   };
 }
 
@@ -302,6 +362,11 @@ export function loadSavedRun(storage?: StorageLike | null): ArkSaveData | null {
   }
 
   const playerPos = clampWorldXZ(rawPlayer.x, rawPlayer.z, PLAYER_SPAWN.x, PLAYER_SPAWN.z);
+  const statLevels = sanitizeStatLevels(rawPlayer.statLevels);
+  const hasWaterskin = Boolean(rawPlayer.hasWaterskin);
+  const waterskinCharges = hasWaterskin
+    ? Math.min(MAX_WATERSKIN_CHARGES, sanitizeMinInt(rawPlayer.waterskinCharges, 0))
+    : 0;
 
   return {
     version: 1,
@@ -313,13 +378,15 @@ export function loadSavedRun(storage?: StorageLike | null): ArkSaveData | null {
       z: playerPos.z,
       yaw: clampFloat(rawPlayer.yaw, -Math.PI * 2, Math.PI * 2, 0),
       pitch: clampFloat(rawPlayer.pitch, MIN_PITCH_RAD, MAX_PITCH_RAD, 0),
-      hp: clampFloat(rawPlayer.hp, 1, 200, 100),
-      stamina: clampFloat(rawPlayer.stamina, 0, 200, 100),
+      hp: clampFloat(rawPlayer.hp, 1, 1200, 100),
+      stamina: clampFloat(rawPlayer.stamina, 0, 1200, 100),
       food: clampFloat(rawPlayer.food, 0, 100, 100),
       water: clampFloat(rawPlayer.water, 0, 100, 100),
       level: Math.min(50, sanitizeMinInt(rawPlayer.level, 1)),
       xp: Math.min(999999, sanitizeMinInt(rawPlayer.xp, 0)),
       engramPoints: Math.min(500, sanitizeMinInt(rawPlayer.engramPoints, 0)),
+      statPoints: Math.min(50, sanitizeMinInt(rawPlayer.statPoints, 0)),
+      statLevels,
       hasHideArmor: Boolean(rawPlayer.hasHideArmor),
       hasParasaurSaddle: Boolean(rawPlayer.hasParasaurSaddle),
       hasApexSaddle: Boolean(rawPlayer.hasApexSaddle),
@@ -330,8 +397,11 @@ export function loadSavedRun(storage?: StorageLike | null): ArkSaveData | null {
       hasClub: Boolean(rawPlayer.hasClub),
       hasSlingshot: Boolean(rawPlayer.hasSlingshot),
       hasTranqBow: Boolean(rawPlayer.hasTranqBow),
+      hasWaterskin,
+      waterskinCharges,
       spearCount: Math.min(99, sanitizeMinInt(rawPlayer.spearCount, 0)),
       tranqArrowCount: Math.min(999, sanitizeMinInt(rawPlayer.tranqArrowCount, 0)),
+      bolaCount: Math.min(99, sanitizeMinInt(rawPlayer.bolaCount, 0)),
     },
     resources,
     unlockedEngrams: [...unlockedSet],
@@ -341,6 +411,8 @@ export function loadSavedRun(storage?: StorageLike | null): ArkSaveData | null {
     ...(deathBeacon ? { deathBeacon } : {}),
     whistleMode,
     sandboxContinued: Boolean(parsed.sandboxContinued),
+    bossDefeated: Boolean(parsed.bossDefeated),
+    weather: parseWeatherKind(parsed.weather),
     stats: {
       dinosTamed: Math.min(999, sanitizeMinInt(rawStats.dinosTamed, 0)),
       dinosDefeated: Math.min(999, sanitizeMinInt(rawStats.dinosDefeated, 0)),

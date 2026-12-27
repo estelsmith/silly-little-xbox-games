@@ -7,6 +7,7 @@ import type {
   DinoSpeciesSpec,
   EngramId,
   EngramSpec,
+  PlayerStatKey,
   ResourceId,
 } from "./types.ts";
 
@@ -30,7 +31,8 @@ export const PLAYER_EYE_HEIGHT = 1.65;
 export const MIN_PITCH_RAD = -1.18;
 export const MAX_PITCH_RAD = 1.22;
 export const ARTIFACTS_REQUIRED = 3;
-export const HOTBAR_SLOT_COUNT = 6;
+export const HOTBAR_SLOT_COUNT = 7;
+export const MAX_WATERSKIN_CHARGES = 3;
 export const NODE_RESPAWN_SECONDS = 75;
 
 export const ALL_RESOURCE_IDS: readonly ResourceId[] = [
@@ -53,15 +55,36 @@ export const ALL_ENGRAM_IDS: readonly EngramId[] = [
   "torch",
   "campfire",
   "stone-hatchet",
+  "waterskin",
   "wooden-spear",
   "wooden-club",
+  "bola",
   "thatch-hut",
+  "storage-box",
   "hide-armor",
   "slingshot",
   "parasaur-saddle",
+  "wood-shelter",
   "tranq-bow",
   "apex-saddle",
 ];
+
+export const ALL_PLAYER_STATS: readonly PlayerStatKey[] = ["health", "stamina", "weight", "melee"];
+
+export const RESOURCE_WEIGHTS: Readonly<Record<ResourceId, number>> = {
+  thatch: 0.3,
+  wood: 1.0,
+  stone: 1.5,
+  flint: 0.5,
+  fiber: 0.2,
+  mejoberry: 0.15,
+  narcoberry: 0.15,
+  rawMeat: 0.4,
+  cookedMeat: 0.35,
+  hide: 0.5,
+  narcotic: 0.25,
+  artifact: 2.0,
+};
 
 export const ALL_DINO_SPECIES: readonly DinoSpeciesId[] = [
   "dodo",
@@ -106,7 +129,7 @@ export const ENGRAM_SPECS: readonly EngramSpec[] = [
   },
   {
     id: "torch",
-    label: "Standing Torch",
+    label: "Torch",
     description: "Lights dark nights and warms you by +14°C.",
     minLevel: 1,
     epCost: 1,
@@ -126,6 +149,13 @@ export const ENGRAM_SPECS: readonly EngramSpec[] = [
     epCost: 2,
   },
   {
+    id: "waterskin",
+    label: "Waterskin",
+    description: "Holds 3 water sips; refills in water or rain.",
+    minLevel: 1,
+    epCost: 1,
+  },
+  {
     id: "wooden-spear",
     label: "Wooden Spear",
     description: "Reach melee poke or secondary ranged throw.",
@@ -140,11 +170,25 @@ export const ENGRAM_SPECS: readonly EngramSpec[] = [
     epCost: 2,
   },
   {
+    id: "bola",
+    label: "Bola",
+    description: "Weighted rope that snares agile dinos for 20s.",
+    minLevel: 2,
+    epCost: 2,
+  },
+  {
     id: "thatch-hut",
     label: "Thatch Hut",
     description: "Sheltered beach cabin & island respawn bed.",
     minLevel: 2,
     epCost: 3,
+  },
+  {
+    id: "storage-box",
+    label: "Storage Box",
+    description: "Wooden crate that adds +80 carry weight capacity.",
+    minLevel: 2,
+    epCost: 2,
   },
   {
     id: "hide-armor",
@@ -164,6 +208,13 @@ export const ENGRAM_SPECS: readonly EngramSpec[] = [
     id: "parasaur-saddle",
     label: "Parasaur Saddle",
     description: "Equips tamed Parasaurs for swift riding & sonar ping.",
+    minLevel: 3,
+    epCost: 3,
+  },
+  {
+    id: "wood-shelter",
+    label: "Wood Shelter",
+    description: "Sturdy timber cabin: +11°C warmth & respawn bed.",
     minLevel: 3,
     epCost: 3,
   },
@@ -209,6 +260,14 @@ export const CRAFT_RECIPES: readonly CraftRecipeSpec[] = [
     category: "tool",
   },
   {
+    id: "waterskin",
+    label: "Waterskin",
+    description: "Leather canteen holding 3 sips of fresh water.",
+    requiresEngram: "waterskin",
+    costs: { hide: 4, fiber: 6 },
+    category: "gear",
+  },
+  {
     id: "campfire",
     label: "Campfire",
     description: "Place a crackling fire to cook meat & stay warm.",
@@ -233,11 +292,27 @@ export const CRAFT_RECIPES: readonly CraftRecipeSpec[] = [
     category: "tool",
   },
   {
+    id: "bola",
+    label: "Bola (×2)",
+    description: "Crafts 2 weighted ropes for slot 7 to snare fast dinos.",
+    requiresEngram: "bola",
+    costs: { thatch: 6, stone: 3, fiber: 8, hide: 2 },
+    category: "tool",
+  },
+  {
     id: "thatch-hut",
     label: "Thatch Hut",
     description: "Place a sheltered hut that acts as your respawn bed.",
     requiresEngram: "thatch-hut",
     costs: { thatch: 12, wood: 8, fiber: 6 },
+    category: "structure",
+  },
+  {
+    id: "storage-box",
+    label: "Storage Box",
+    description: "Place a wooden crate that adds +80 carry weight capacity.",
+    requiresEngram: "storage-box",
+    costs: { wood: 8, thatch: 6, fiber: 4 },
     category: "structure",
   },
   {
@@ -263,6 +338,14 @@ export const CRAFT_RECIPES: readonly CraftRecipeSpec[] = [
     requiresEngram: "parasaur-saddle",
     costs: { hide: 6, fiber: 6, wood: 3 },
     category: "gear",
+  },
+  {
+    id: "wood-shelter",
+    label: "Wood Shelter",
+    description: "Place a sturdy timber cabin (+11°C warmth & respawn bed).",
+    requiresEngram: "wood-shelter",
+    costs: { wood: 16, thatch: 10, fiber: 8 },
+    category: "structure",
   },
   {
     id: "narcotic",

@@ -205,11 +205,11 @@ OCT_PROFILE = [
 # ---------------------------------------------------------------------------
 def build_raptor(bpy: Any) -> None:
     """Sleek horizontal ARK Utahraptor facing -Y with sunset-orange feathers & sickle claws."""
-    mat_body = make_material(bpy, "RaptorHideCrimson", "#6B2D3A", roughness=0.72)
-    mat_belly = make_material(bpy, "RaptorBellySand", "#CBB39B", roughness=0.78)
-    mat_feather = make_material(bpy, "RaptorFeatherOrange", "#F58A2A", roughness=0.62)
-    mat_stripe = make_material(bpy, "RaptorSlateStripe", "#2C2E38", roughness=0.74)
-    mat_claw = make_material(bpy, "RaptorClawIvory", "#F0E5C8", roughness=0.40)
+    mat_body = make_material(bpy, "RaptorHideCrimson", "#7C3644", roughness=0.66)
+    mat_belly = make_material(bpy, "RaptorBellySand", "#D2BA9F", roughness=0.74)
+    mat_feather = make_material(bpy, "RaptorFeatherOrange", "#FA922E", roughness=0.58)
+    mat_stripe = make_material(bpy, "RaptorSlateStripe", "#3A3D4A", roughness=0.68)
+    mat_claw = make_material(bpy, "RaptorClawIvory", "#F2E8CC", roughness=0.38)
     mat_eye = make_material(bpy, "RaptorEyeGold", "#FFCC22", roughness=0.18, emission_hex="#FFCC22", emission_strength=0.45)
 
     # --- Dino_Body ---
@@ -228,9 +228,27 @@ def build_raptor(bpy: Any) -> None:
     )
     # Sand underbelly tucked smoothly along torso underside
     body.add_taper(mat_belly, (0.0, -0.54, 1.01), (0.0, 0.36, 0.99), 0.16, 0.11, segments=7, scale_x=0.88)
-    # Dark slate tiger stripes across back
-    for sy in (-0.42, -0.14, 0.14, 0.42):
-        body.add_box(mat_stripe, (0.48, 0.12, 0.10), (0.0, sy, 1.38))
+    # Sleek flush contoured dorsal tiger-stripe saddle ridges hugging the back profile
+    body.add_loft(
+        mat_stripe,
+        [
+            (-0.58, 1.38, 0.12, 0.032),
+            (-0.22, 1.42, 0.17, 0.038),
+            (0.14, 1.41, 0.17, 0.036),
+            (0.50, 1.37, 0.13, 0.030),
+        ],
+        OCT_PROFILE,
+    )
+    for sy, rx_s, sz_s in ((-0.32, 0.25, 1.32), (0.04, 0.27, 1.31), (0.38, 0.24, 1.29)):
+        for sx in (-1.0, 1.0):
+            body.add_taper(
+                mat_stripe,
+                (sx * 0.10, sy - 0.04, sz_s + 0.08),
+                (sx * rx_s, sy + 0.06, sz_s - 0.05),
+                0.038,
+                0.022,
+                segments=5,
+            )
 
     # Feathered grasping forelimbs with long curved claws
     for sx in (-1.0, 1.0):
@@ -308,9 +326,8 @@ def build_raptor(bpy: Any) -> None:
         p0, r0 = t_pts[i]
         p1, r1 = t_pts[i + 1]
         tail.add_taper(mat_body, p0, p1, r0, r1, segments=7)
-    # Dark stripes on upper tail
-    for sy in (1.00, 1.38, 1.74):
-        tail.add_box(mat_stripe, (0.18, 0.10, 0.06), (0.0, sy, 1.26))
+    # Sleek flush dark dorsal stripe tapering cleanly along upper tail
+    tail.add_taper(mat_stripe, (0.0, 0.78, 1.27), (0.0, 1.98, 1.26), 0.075, 0.025, segments=6, scale_x=0.72)
     # Wide iconic sunset-orange feathered tail fan at tip
     for sx in (-1.0, 1.0):
         for k in range(4):
@@ -357,12 +374,12 @@ def build_raptor(bpy: Any) -> None:
 # ---------------------------------------------------------------------------
 def build_trex(bpy: Any) -> None:
     """Towering ARK Apex T-Rex facing -Y (grounded in Steam Ref #01 & #08)."""
-    mat_hide = make_material(bpy, "RexHideMossOlive", "#334828", roughness=0.78)
-    mat_belly = make_material(bpy, "RexBellySage", "#6E7B55", roughness=0.80)
-    mat_plates = make_material(bpy, "RexOsteodermsTan", "#7A6955", roughness=0.72)
-    mat_teeth = make_material(bpy, "RexTeethIvory", "#DDD2AE", roughness=0.42)
-    mat_mouth = make_material(bpy, "RexMouthCrimson", "#6E2824", roughness=0.58)
-    mat_eye = make_material(bpy, "RexEyeFieryAmber", "#FF9E22", roughness=0.18, emission_hex="#FF9E22", emission_strength=0.65)
+    mat_hide = make_material(bpy, "RexHideMossOlive", "#3D5630", roughness=0.68)
+    mat_belly = make_material(bpy, "RexBellySage", "#7D8B62", roughness=0.72)
+    mat_plates = make_material(bpy, "RexOsteodermsTan", "#8A775E", roughness=0.66)
+    mat_teeth = make_material(bpy, "RexTeethIvory", "#E6DCB8", roughness=0.40)
+    mat_mouth = make_material(bpy, "RexMouthCrimson", "#7C2E28", roughness=0.54)
+    mat_eye = make_material(bpy, "RexEyeFieryAmber", "#FFA628", roughness=0.18, emission_hex="#FFA628", emission_strength=0.70)
 
     # --- Dino_Body (massive muscular barrel torso + dorsal tan osteoderms + tiny 2-finger arms) ---
     body = PartBuilder("Dino_Body", (0.0, 0.0, 2.75))
@@ -388,17 +405,22 @@ def build_trex(bpy: Any) -> None:
         ],
         OCT_PROFILE,
     )
-    # Iconic ARK tan dorsal & lateral osteoderm nodules along back & hips (Ref #01!)
-    for idx, sy in enumerate((-1.55, -1.10, -0.65, -0.20, 0.25, 0.70, 1.15, 1.50)):
-        sz = 3.82 - idx * 0.055
-        body.add_box(mat_plates, (0.34, 0.28, 0.20), (0.0, sy, sz))
-        # Flanking armored nodules
-        if 1 <= idx <= 6:
+    # Iconic ARK tan dorsal & lateral osteoderm ridges hugging back & hips smoothly
+    for idx, sy in enumerate((-1.52, -1.08, -0.62, -0.16, 0.30, 0.76, 1.20)):
+        sz = 3.80 - idx * 0.055
+        body.add_blob(
+            mat_plates,
+            (0.0, sy, sz),
+            (0.20, 0.22, 0.11),
+            rot=(0.14, 0.0, 0.0),
+            subdivisions=1,
+        )
+        if 1 <= idx <= 5:
             for sx in (-1.0, 1.0):
                 body.add_blob(
                     mat_plates,
-                    (sx * (0.72 if idx <= 4 else 0.58), sy + 0.06, sz - 0.38),
-                    (0.14, 0.18, 0.11),
+                    (sx * (0.72 if idx <= 3 else 0.60), sy + 0.06, sz - 0.36),
+                    (0.11, 0.18, 0.10),
                     subdivisions=1,
                 )
 
@@ -502,9 +524,9 @@ def build_trex(bpy: Any) -> None:
         p0, r0 = t_pts[i]
         p1, r1 = t_pts[i + 1]
         tail.add_taper(mat_hide, p0, p1, r0, r1, segments=8, scale_x=0.84)
-    # Tail dorsal osteoderms
-    for sy, sz, sc in ((2.05, 3.34, 1.0), (2.75, 3.34, 0.85), (3.45, 3.28, 0.72), (4.20, 3.22, 0.56)):
-        tail.add_box(mat_plates, (0.24 * sc, 0.26 * sc, 0.16 * sc), (0.0, sy, sz))
+    # Tail dorsal osteoderms (low-profile tapered scutes)
+    for sy, sz, sc in ((2.05, 3.30, 1.0), (2.75, 3.30, 0.85), (3.45, 3.24, 0.72), (4.20, 3.18, 0.56)):
+        tail.add_blob(mat_plates, (0.0, sy, sz), (0.14 * sc, 0.20 * sc, 0.09 * sc), subdivisions=1)
     tail.finish(bpy)
 
     # --- Dino_LegL / Dino_LegR (massive muscular theropod thighs & 3-toed clawed feet flush on z=0) ---

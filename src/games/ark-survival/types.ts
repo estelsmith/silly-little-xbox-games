@@ -10,7 +10,23 @@ export type ArkModelId =
   | "campfire"
   | "thatch-hut"
   | "palm-tree"
-  | "stone-pick";
+  | "jungle-tree"
+  | "island-boulder"
+  | "berry-bush"
+  | "storage-box"
+  | "stone-pick"
+  | "stone-hatchet"
+  | "wooden-spear"
+  | "wooden-club"
+  | "slingshot"
+  | "tranq-bow"
+  | "torch-item"
+  | "bola-item";
+
+export type WeatherKind = "clear" | "rain" | "fog";
+export type PlayerStatKey = "health" | "stamina" | "weight" | "melee";
+export type DinoStance = "passive" | "neutral" | "aggressive";
+export type CameraViewMode = "first-person" | "third-person";
 
 export type GameMode = "title" | "playing" | "paused" | "dead" | "ascended";
 export type ActiveOverlay = "none" | "implant";
@@ -42,21 +58,26 @@ export type ToolTierId =
   | "slingshot"
   | "tranq-bow"
   | "torch"
-  | "food";
+  | "food"
+  | "bola";
 
-type HotbarSlotRole = "pick" | "hatchet" | "spear" | "knockout" | "torch" | "food";
+type HotbarSlotRole = "pick" | "hatchet" | "spear" | "knockout" | "torch" | "food" | "bola";
 
 export type EngramId =
   | "stone-pick"
   | "torch"
   | "campfire"
   | "stone-hatchet"
+  | "waterskin"
   | "wooden-spear"
   | "wooden-club"
+  | "bola"
   | "thatch-hut"
+  | "storage-box"
   | "hide-armor"
   | "slingshot"
   | "parasaur-saddle"
+  | "wood-shelter"
   | "tranq-bow"
   | "apex-saddle";
 
@@ -78,9 +99,9 @@ export type DinoAiState =
 export type WhistleOrder = "follow" | "stay";
 
 export type ResourceNodeKind = "palm-tree" | "boulder" | "berry-bush" | "beach-stone";
-export type StructureKind = "campfire" | "thatch-hut";
+export type StructureKind = "campfire" | "thatch-hut" | "storage-box" | "wood-shelter";
 export type BeaconTier = "white" | "green" | "blue" | "gold";
-export type ProjectileKind = "spear" | "stone" | "tranq-arrow" | "venom";
+export type ProjectileKind = "spear" | "stone" | "tranq-arrow" | "venom" | "bola";
 
 export interface Vec3State {
   readonly x: number;
@@ -140,6 +161,19 @@ interface PlayerSnapshot {
   readonly placementKind: StructureKind | null;
   readonly placementPos: Vec3State | null;
   readonly placementValid: boolean;
+  readonly statPoints: number;
+  readonly statLevels: Readonly<Record<PlayerStatKey, number>>;
+  readonly weight: number;
+  readonly maxWeight: number;
+  readonly isEncumbered: boolean;
+  readonly isHot: boolean;
+  readonly isInjured: boolean;
+  readonly hasWaterskin: boolean;
+  readonly waterskinCharges: number;
+  readonly hasBola: boolean;
+  readonly bolaCount: number;
+  readonly placementYawOffset: number;
+  readonly cameraView: CameraViewMode;
 }
 
 export interface DinoSnapshot {
@@ -169,6 +203,12 @@ export interface DinoSnapshot {
   readonly attackTimer: number;
   readonly roarPulse: number;
   readonly feedCooldown: number;
+  readonly stance: DinoStance;
+  readonly tameEffectiveness: number;
+  readonly hungerProgress: number;
+  readonly bolaTimer: number;
+  readonly carcassRemaining: number;
+  readonly isBoss: boolean;
 }
 
 export interface ResourceNodeSnapshot {
@@ -236,7 +276,12 @@ export interface ContextPromptSnapshot {
     | "supply-beacon"
     | "obelisk"
     | "death-beacon"
-    | "placement";
+    | "placement"
+    | "harvest-carcass"
+    | "storage-box"
+    | "demolish-structure"
+    | "summon-guardian"
+    | "drink-waterskin";
   readonly title: string;
   readonly primaryLabel: string;
   readonly secondaryLabel: string | null;
@@ -254,6 +299,22 @@ export interface ToastSnapshot {
   readonly text: string;
   readonly tone: "info" | "gain" | "warn" | "tame" | "level";
   readonly remaining: number;
+}
+
+export interface HarvestFeedItem {
+  readonly id: number;
+  readonly text: string;
+  readonly color: string;
+  readonly remaining: number;
+}
+
+interface BossEncounterSnapshot {
+  readonly active: boolean;
+  readonly guardianDinoId: string | null;
+  readonly name: string;
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly defeated: boolean;
 }
 
 export interface ArkSnapshot {
@@ -294,6 +355,9 @@ export interface ArkSnapshot {
   readonly inCombat: boolean;
   readonly nearObelisk: boolean;
   readonly hasSavedRun: boolean;
+  readonly weather: WeatherKind;
+  readonly harvestFeed: readonly HarvestFeedItem[];
+  readonly boss: BossEncounterSnapshot;
 }
 
 /**
@@ -318,6 +382,9 @@ export interface SimInputFrame {
   readonly mountOrNarcoticPressed: boolean;
   readonly hotbarDelta: number;
   readonly whistlePressed: boolean;
+  readonly rotatePlacementDelta?: number;
+  readonly demolishPressed?: boolean;
+  readonly toggleCameraPressed?: boolean;
 }
 
 export type SimEvent =
@@ -341,7 +408,27 @@ export type SimEvent =
   | { readonly type: "whistle"; readonly order: WhistleOrder }
   | { readonly type: "beacon-descend"; readonly tier: BeaconTier }
   | { readonly type: "beacon-loot" }
-  | { readonly type: "ascension" };
+  | { readonly type: "ascension" }
+  | {
+      readonly type: "carcass-harvest";
+      readonly species: DinoSpeciesId;
+      readonly depleted: boolean;
+    }
+  | { readonly type: "bola-trap"; readonly species: DinoSpeciesId }
+  | {
+      readonly type: "dino-died";
+      readonly species: DinoSpeciesId;
+      readonly tamed: boolean;
+      readonly name: string;
+    }
+  | { readonly type: "boss-summon"; readonly name: string }
+  | { readonly type: "boss-defeated"; readonly name: string }
+  | { readonly type: "fall-damage"; readonly amount: number }
+  | {
+      readonly type: "footstep";
+      readonly surface: "sand" | "dirt" | "water";
+      readonly mounted: boolean;
+    };
 
 export interface HudActions {
   readonly onStartNew: () => void;
@@ -358,6 +445,9 @@ export interface HudActions {
   readonly onRespawn: () => void;
   readonly onContinueSandbox: () => void;
   readonly onSelectHotbarSlot: (index: number) => void;
+  readonly onAllocateStat: (stat: PlayerStatKey) => void;
+  readonly onSetDinoStance: (dinoId: string, stance: DinoStance) => void;
+  readonly onToggleAudioMute: () => void;
 }
 
 export interface EngramSpec {

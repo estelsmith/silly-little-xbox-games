@@ -206,10 +206,10 @@ OCT_PROFILE = [
 # ---------------------------------------------------------------------------
 def build_dodo(bpy: Any) -> None:
     """Plump iconic ARK Dodo facing -Y with hooked amber beak, stubby wings & webbed feet."""
-    mat_body = make_material(bpy, "DodoFeathers", "#4A6B78", roughness=0.78)
-    mat_belly = make_material(bpy, "DodoBellyCream", "#D9D2BE", roughness=0.80)
-    mat_beak = make_material(bpy, "DodoBeakAmber", "#E8B838", roughness=0.45)
-    mat_feet = make_material(bpy, "DodoFeetOrange", "#DF7E2A", roughness=0.68)
+    mat_body = make_material(bpy, "DodoFeathers", "#547886", roughness=0.70)
+    mat_belly = make_material(bpy, "DodoBellyCream", "#DFD8C4", roughness=0.74)
+    mat_beak = make_material(bpy, "DodoBeakAmber", "#EEBE3C", roughness=0.44)
+    mat_feet = make_material(bpy, "DodoFeetOrange", "#E68630", roughness=0.64)
     mat_eye = make_material(bpy, "DodoEyeDark", "#1A1E24", roughness=0.18)
 
     # --- Dino_Body ---
@@ -328,12 +328,12 @@ def build_dodo(bpy: Any) -> None:
 # ---------------------------------------------------------------------------
 def build_dilophosaur(bpy: Any) -> None:
     """Agile emerald-teal ARK Dilophosaur facing -Y with twin red crests & flared neck frill."""
-    mat_hide = make_material(bpy, "DiloHideEmerald", "#2F6E54", roughness=0.72)
-    mat_belly = make_material(bpy, "DiloBellyPale", "#B8C79B", roughness=0.76)
-    mat_crest = make_material(bpy, "DiloCrestCrimson", "#D94B2B", roughness=0.58)
-    mat_frill = make_material(bpy, "DiloFrillLime", "#B6E83A", roughness=0.54)
-    mat_teeth = make_material(bpy, "DiloTeethIvory", "#F0E7CC", roughness=0.40)
-    mat_eye = make_material(bpy, "DiloEyeAmber", "#FFB822", roughness=0.22, emission_hex="#FFB822", emission_strength=0.35)
+    mat_hide = make_material(bpy, "DiloHideEmerald", "#367C5E", roughness=0.66)
+    mat_belly = make_material(bpy, "DiloBellyPale", "#C2D0A4", roughness=0.72)
+    mat_crest = make_material(bpy, "DiloCrestCrimson", "#E25230", roughness=0.54)
+    mat_frill = make_material(bpy, "DiloFrillLime", "#BEEE3E", roughness=0.50)
+    mat_teeth = make_material(bpy, "DiloTeethIvory", "#F2E9CE", roughness=0.38)
+    mat_eye = make_material(bpy, "DiloEyeAmber", "#FFB822", roughness=0.20, emission_hex="#FFB822", emission_strength=0.40)
 
     # --- Dino_Body ---
     body = PartBuilder("Dino_Body", (0.0, 0.0, 0.72))

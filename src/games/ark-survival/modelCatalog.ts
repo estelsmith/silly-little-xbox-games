@@ -1,4 +1,7 @@
+import type { Light } from "@babylonjs/core/Lights/light";
 import type { Material } from "@babylonjs/core/Materials/material";
+import type { Color3 } from "@babylonjs/core/Maths/math.color";
+import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import type { Scene } from "@babylonjs/core/scene";
 import {
   createManagedModelAsset,
@@ -10,17 +13,28 @@ import {
 } from "../../shared/modelAssets.ts";
 import {
   ALIEN_OBELISK_MODEL,
+  BERRY_BUSH_MODEL,
+  BOLA_ITEM_MODEL,
   CAMPFIRE_MODEL,
   DILOPHOSAUR_MODEL,
   DODO_MODEL,
+  ISLAND_BOULDER_MODEL,
+  JUNGLE_TREE_MODEL,
   PALM_TREE_MODEL,
   PARASAUR_MODEL,
   RAPTOR_MODEL,
+  SLINGSHOT_MODEL,
+  STONE_HATCHET_MODEL,
   STONE_PICK_MODEL,
+  STORAGE_BOX_MODEL,
   SUPPLY_BEACON_MODEL,
   THATCH_HUT_MODEL,
+  TORCH_ITEM_MODEL,
+  TRANQ_BOW_MODEL,
   TREX_MODEL,
   TRIKE_MODEL,
+  WOODEN_CLUB_MODEL,
+  WOODEN_SPEAR_MODEL,
 } from "./assets/models.generated.ts";
 import type { ArkModelId } from "./types.ts";
 
@@ -28,6 +42,7 @@ interface CatalogEntrySpec {
   readonly id: ArkModelId;
   readonly asset: CompiledModelAsset;
   readonly maxSimultaneousLights: number;
+  readonly preservePbr?: boolean;
 }
 
 const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
@@ -38,28 +53,127 @@ const CATALOG_SPECS: readonly CatalogEntrySpec[] = [
   { id: "trike", asset: TRIKE_MODEL, maxSimultaneousLights: 4 },
   { id: "raptor", asset: RAPTOR_MODEL, maxSimultaneousLights: 4 },
   { id: "trex", asset: TREX_MODEL, maxSimultaneousLights: 4 },
-  // Iconic landmarks, placed structures & first-person tool (4-light budget)
-  { id: "alien-obelisk", asset: ALIEN_OBELISK_MODEL, maxSimultaneousLights: 4 },
-  { id: "supply-beacon", asset: SUPPLY_BEACON_MODEL, maxSimultaneousLights: 4 },
+  // Iconic landmarks & placed structures (4-light budget; metallic landmarks preserve PBR IBL)
+  { id: "alien-obelisk", asset: ALIEN_OBELISK_MODEL, maxSimultaneousLights: 4, preservePbr: true },
+  { id: "supply-beacon", asset: SUPPLY_BEACON_MODEL, maxSimultaneousLights: 4, preservePbr: true },
   { id: "campfire", asset: CAMPFIRE_MODEL, maxSimultaneousLights: 4 },
   { id: "thatch-hut", asset: THATCH_HUT_MODEL, maxSimultaneousLights: 4 },
+  { id: "storage-box", asset: STORAGE_BOX_MODEL, maxSimultaneousLights: 4 },
+  // ThinInstance-batched tropical foliage & rocks (4-light budget so boulders/palms/bushes catch warm campfire & torch light)
+  { id: "palm-tree", asset: PALM_TREE_MODEL, maxSimultaneousLights: 4 },
+  { id: "jungle-tree", asset: JUNGLE_TREE_MODEL, maxSimultaneousLights: 4 },
+  { id: "island-boulder", asset: ISLAND_BOULDER_MODEL, maxSimultaneousLights: 4 },
+  { id: "berry-bush", asset: BERRY_BUSH_MODEL, maxSimultaneousLights: 4 },
+  // First-person primitive survival tools (4-light budget)
   { id: "stone-pick", asset: STONE_PICK_MODEL, maxSimultaneousLights: 4 },
-  // Repeated tropical foliage (lean 2-light shader cap)
-  { id: "palm-tree", asset: PALM_TREE_MODEL, maxSimultaneousLights: 2 },
+  { id: "stone-hatchet", asset: STONE_HATCHET_MODEL, maxSimultaneousLights: 4 },
+  { id: "wooden-spear", asset: WOODEN_SPEAR_MODEL, maxSimultaneousLights: 4 },
+  { id: "wooden-club", asset: WOODEN_CLUB_MODEL, maxSimultaneousLights: 4 },
+  { id: "slingshot", asset: SLINGSHOT_MODEL, maxSimultaneousLights: 4 },
+  { id: "tranq-bow", asset: TRANQ_BOW_MODEL, maxSimultaneousLights: 4 },
+  { id: "torch-item", asset: TORCH_ITEM_MODEL, maxSimultaneousLights: 4 },
+  { id: "bola-item", asset: BOLA_ITEM_MODEL, maxSimultaneousLights: 4 },
 ];
 
 export const ARK_MODEL_IDS: readonly ArkModelId[] = CATALOG_SPECS.map((spec) => spec.id);
 
+const METALLIC_LANDMARK_IDS: ReadonlySet<ArkModelId> = new Set(["alien-obelisk", "supply-beacon"]);
+
 interface PbrLikeMaterial extends Material {
   usePhysicalLightFalloff?: boolean;
   disableLighting?: boolean;
+  maxSimultaneousLights?: number;
+  metallic?: number | null;
+  roughness?: number | null;
+  albedoColor?: Color3;
+  diffuseColor?: Color3;
+  specularColor?: Color3;
+  specularPower?: number;
+  ambientColor?: Color3;
+  emissiveColor?: Color3;
+  environmentIntensity?: number;
 }
 
-function normalizeMaterialForScene(material: Material): void {
+function isPureEmissive(mat: PbrLikeMaterial): boolean {
+  if (mat.disableLighting === true) {
+    return true;
+  }
+  const em = mat.emissiveColor;
+  return Boolean(em && Math.max(em.r, em.g, em.b) > 0.35);
+}
+
+function normalizeMaterialForScene(material: Material, id: ArkModelId): void {
   const mat = material as PbrLikeMaterial;
+  const emissiveOnly = isPureEmissive(mat);
   if ("usePhysicalLightFalloff" in mat) {
     mat.usePhysicalLightFalloff = false;
   }
+
+  // Keep lit 4-light model materials (including thatch-hut, campfire, foliage, dinos) unfrozen
+  // so dynamic campfire/torch point lights always compile and bind cleanly at night.
+  if (!emissiveOnly) {
+    if (material.isFrozen) {
+      material.unfreeze();
+    }
+    if (typeof mat.maxSimultaneousLights === "number" && mat.maxSimultaneousLights < 4) {
+      mat.maxSimultaneousLights = 4;
+    }
+  }
+
+  // Keep island boulders matte so sunlit coastal limestone facets never blow out neon-yellow
+  if (id === "island-boulder" && !emissiveOnly) {
+    if (typeof mat.roughness === "number" && mat.roughness < 0.88) {
+      mat.roughness = 0.88;
+    }
+    if (mat.specularColor) {
+      mat.specularColor.set(0.04, 0.04, 0.04);
+    }
+    if (typeof mat.specularPower === "number") {
+      mat.specularPower = 12;
+    }
+  }
+
+  // Lift dark gunmetal PBR/Standard response on Alien Obelisk & Supply Beacon so architectural ribbing
+  // reads crisply against day, fog, and night skies instead of crushing near-black.
+  if (METALLIC_LANDMARK_IDS.has(id) && !emissiveOnly) {
+    if (typeof mat.metallic === "number" && mat.metallic > 0.36) {
+      mat.metallic = 0.36;
+    }
+    if (typeof mat.roughness === "number" && mat.roughness < 0.36) {
+      mat.roughness = 0.36;
+    }
+    if (mat.albedoColor) {
+      const maxCh = Math.max(mat.albedoColor.r, mat.albedoColor.g, mat.albedoColor.b);
+      if (maxCh < 0.32) {
+        mat.albedoColor.set(
+          Math.max(mat.albedoColor.r, 0.115),
+          Math.max(mat.albedoColor.g, 0.15),
+          Math.max(mat.albedoColor.b, 0.195),
+        );
+      }
+    }
+    if (mat.diffuseColor) {
+      const maxCh = Math.max(mat.diffuseColor.r, mat.diffuseColor.g, mat.diffuseColor.b);
+      if (maxCh < 0.55) {
+        mat.diffuseColor.set(
+          Math.max(mat.diffuseColor.r, 0.34),
+          Math.max(mat.diffuseColor.g, 0.41),
+          Math.max(mat.diffuseColor.b, 0.48),
+        );
+      }
+    }
+    if (mat.ambientColor) {
+      mat.ambientColor.set(
+        Math.max(mat.ambientColor.r, 0.14),
+        Math.max(mat.ambientColor.g, 0.18),
+        Math.max(mat.ambientColor.b, 0.22),
+      );
+    }
+    if (typeof mat.environmentIntensity === "number") {
+      mat.environmentIntensity = Math.max(mat.environmentIntensity, 1.25);
+    }
+  }
+
   if ("disableLighting" in mat && mat.disableLighting === true && !material.isFrozen) {
     material.freeze();
   }
@@ -71,7 +185,7 @@ export interface ArkModelCatalogOptions {
 }
 
 /**
- * Manages asynchronous loading, light-budget capping, and instancing for all 12
+ * Manages asynchronous loading, light-budget capping, and instancing for all 23
  * compiled `.glb` models in `ark-survival`.
  */
 export class ArkModelCatalog {
@@ -95,6 +209,7 @@ export class ArkModelCatalog {
         spec.id,
         createManagedModelAsset(spec.asset, scene, {
           maxSimultaneousLights: spec.maxSimultaneousLights,
+          ...(spec.preservePbr ? { optimizeTexturelessPbr: false } : {}),
           ...(options.loader ? { loader: options.loader } : {}),
         }),
       );
@@ -151,6 +266,42 @@ export class ArkModelCatalog {
     return inst;
   }
 
+  /**
+   * Resynchronizes `_lightSources` on every loaded `AssetContainer` source mesh.
+   * Babylon `InstancedMesh` delegates `lightSources` to its `_sourceMesh`, which lives
+   * inside the `AssetContainer` (outside `scene.meshes`) and is therefore skipped by
+   * `Light._resyncMeshes()` whenever dynamic point lights toggle enabled/disabled.
+   */
+  resyncContainerLights(light?: Light): void {
+    if (this.isInactive()) {
+      return;
+    }
+    const disposeOnDisable = light ? !light.isEnabled() : true;
+    for (const managed of this.assets.values()) {
+      const container = managed.getContainer();
+      if (!container) {
+        continue;
+      }
+      for (const mesh of container.meshes) {
+        if (light) {
+          if (typeof mesh._resyncLightSource === "function") {
+            mesh._resyncLightSource(light);
+          }
+        } else if (typeof mesh._resyncLightSources === "function") {
+          mesh._resyncLightSources();
+        }
+        if (mesh instanceof Mesh && mesh.instances.length > 0) {
+          for (let i = 0; i < mesh.instances.length; i += 1) {
+            const inst = mesh.instances[i];
+            if (inst && typeof inst._markSubMeshesAsLightDirty === "function") {
+              inst._markSubMeshesAsLightDirty(disposeOnDisable);
+            }
+          }
+        }
+      }
+    }
+  }
+
   private async loadAll(): Promise<void> {
     if (this.isInactive()) {
       return;
@@ -172,10 +323,13 @@ export class ArkModelCatalog {
         const container = managed.getContainer();
         if (container) {
           for (const mat of container.materials) {
-            normalizeMaterialForScene(mat);
+            normalizeMaterialForScene(mat, id);
           }
           for (const mesh of container.meshes) {
             mesh.isPickable = false;
+            if (typeof mesh._resyncLightSources === "function") {
+              mesh._resyncLightSources();
+            }
           }
         }
         this.loadedIds.add(id);

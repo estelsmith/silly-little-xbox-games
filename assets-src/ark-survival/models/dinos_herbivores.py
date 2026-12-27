@@ -197,11 +197,11 @@ OCT_PROFILE = [
 # ---------------------------------------------------------------------------
 def build_parasaur(bpy: Any) -> None:
     """Iconic swept-crest Parasaurolophus facing -Y in olive-jade with ochre dorsal stripe."""
-    mat_hide = make_material(bpy, "ParasaurHideJade", "#4F7846", roughness=0.75)
-    mat_stripe = make_material(bpy, "ParasaurStripeOchre", "#D4A438", roughness=0.68)
-    mat_belly = make_material(bpy, "ParasaurBellyCream", "#D8CEA8", roughness=0.80)
-    mat_crest = make_material(bpy, "ParasaurCrestAccent", "#A85630", roughness=0.62)
-    mat_hoof = make_material(bpy, "ParasaurHoofDark", "#332E28", roughness=0.76)
+    mat_hide = make_material(bpy, "ParasaurHideJade", "#56824C", roughness=0.68)
+    mat_stripe = make_material(bpy, "ParasaurStripeOchre", "#DDA93A", roughness=0.64)
+    mat_belly = make_material(bpy, "ParasaurBellyCream", "#DED4AE", roughness=0.74)
+    mat_crest = make_material(bpy, "ParasaurCrestAccent", "#B55E34", roughness=0.58)
+    mat_hoof = make_material(bpy, "ParasaurHoofDark", "#3E3832", roughness=0.72)
     mat_eye = make_material(bpy, "ParasaurEyeDark", "#1D1B17", roughness=0.18)
 
     # --- Dino_Body ---
@@ -229,9 +229,18 @@ def build_parasaur(bpy: Any) -> None:
         ],
         OCT_PROFILE,
     )
-    # Warm ochre-gold dorsal stripe running from shoulders to hips
-    for sy, sz, bw in ((-0.74, 1.66, 0.22), (-0.36, 1.77, 0.30), (0.04, 1.79, 0.32), (0.44, 1.73, 0.28), (0.80, 1.56, 0.20)):
-        body.add_box(mat_stripe, (bw, 0.34, 0.09), (0.0, sy, sz))
+    # Flush contoured warm ochre-gold dorsal ridge hugging the back silhouette cleanly
+    body.add_loft(
+        mat_stripe,
+        [
+            (-0.84, 1.63, 0.12, 0.045),
+            (-0.46, 1.77, 0.21, 0.055),
+            (0.04, 1.79, 0.23, 0.055),
+            (0.54, 1.71, 0.19, 0.050),
+            (0.90, 1.54, 0.11, 0.040),
+        ],
+        OCT_PROFILE,
+    )
 
     # Slender forelegs touching down/poised forward (semi-bipedal/quadrupedal Parasaur stance)
     for sx in (-1.0, 1.0):
@@ -319,12 +328,12 @@ def build_parasaur(bpy: Any) -> None:
 # ---------------------------------------------------------------------------
 def build_trike(bpy: Any) -> None:
     """Armored stocky Triceratops facing -Y with wide scalloped frill, 3 horns & 4 pillar legs."""
-    mat_hide = make_material(bpy, "TrikeHideTerracotta", "#8F5134", roughness=0.78)
-    mat_belly = make_material(bpy, "TrikeBellyTan", "#C79A6B", roughness=0.80)
-    mat_ridge = make_material(bpy, "TrikeArmorSlate", "#484F54", roughness=0.74)
-    mat_horn = make_material(bpy, "TrikeHornIvory", "#EFE4C6", roughness=0.46)
-    mat_frill_paint = make_material(bpy, "TrikeFrillAccent", "#B86B35", roughness=0.68)
-    mat_eye = make_material(bpy, "TrikeEyeAmber", "#E09A28", roughness=0.20)
+    mat_hide = make_material(bpy, "TrikeHideTerracotta", "#9A5A3A", roughness=0.70)
+    mat_belly = make_material(bpy, "TrikeBellyTan", "#CFA272", roughness=0.74)
+    mat_ridge = make_material(bpy, "TrikeArmorSlate", "#545C62", roughness=0.68)
+    mat_horn = make_material(bpy, "TrikeHornIvory", "#F2E8CC", roughness=0.44)
+    mat_frill_paint = make_material(bpy, "TrikeFrillAccent", "#C4743A", roughness=0.62)
+    mat_eye = make_material(bpy, "TrikeEyeAmber", "#E8A22C", roughness=0.20)
 
     # --- Dino_Body (barrel-chested armored body + front legs) ---
     body = PartBuilder("Dino_Body", (0.0, 0.0, 1.38))
@@ -350,19 +359,30 @@ def build_trike(bpy: Any) -> None:
         ],
         OCT_PROFILE,
     )
-    # Dark slate armored dorsal ridge plates along spine
-    for idx, sy in enumerate((-0.78, -0.44, -0.10, 0.24, 0.58, 0.90)):
-        plate_h = 0.18 if 1 <= idx <= 3 else 0.13
-        plate_z = 2.02 + (0.14 if 1 <= idx <= 3 else -0.06)
-        body.add_box(mat_ridge, (0.30, 0.26, plate_h), (0.0, sy, plate_z))
-        # Lateral armor scutes on flanks
+    # Flush sloped armored dorsal ridge crest & sleek low-profile flank osteoderm scutes
+    body.add_loft(
+        mat_ridge,
+        [
+            (-0.92, 1.84, 0.16, 0.055),
+            (-0.46, 2.13, 0.23, 0.075),
+            (0.10, 2.21, 0.25, 0.080),
+            (0.68, 2.07, 0.20, 0.068),
+            (1.10, 1.75, 0.12, 0.048),
+        ],
+        OCT_PROFILE,
+    )
+    for idx, (sy, sz, rx_f) in enumerate(
+        ((-0.56, 1.62, 0.65), (-0.12, 1.68, 0.70), (0.34, 1.66, 0.67), (0.76, 1.56, 0.60))
+    ):
         for sx in (-1.0, 1.0):
-            body.add_box(
+            body.add_blob(
                 mat_ridge,
-                (0.10, 0.22, 0.14),
-                (sx * 0.64, sy, 1.66),
-                (0.0, sx * 0.28, 0.0),
+                (sx * rx_f, sy, sz),
+                (0.065, 0.16, 0.085),
+                rot=(0.0, sx * 0.22, 0.0),
+                subdivisions=1,
             )
+        _ = idx
     body.finish(bpy)
 
     # --- Dino_Head (massive scalloped frill + 2 long brow horns + 1 nasal horn + parrot beak) ---
@@ -452,8 +472,7 @@ def build_trike(bpy: Any) -> None:
         p0, r0 = tail_pts[i]
         p1, r1 = tail_pts[i + 1]
         tail.add_taper(mat_hide, p0, p1, r0, r1, segments=7)
-    for sy, sz in ((1.36, 1.56), (1.76, 1.42), (2.14, 1.28)):
-        tail.add_box(mat_ridge, (0.14, 0.20, 0.10), (0.0, sy, sz))
+    tail.add_taper(mat_ridge, (0.0, 1.18, 1.66), (0.0, 2.38, 1.24), 0.11, 0.035, segments=6, scale_x=0.65)
     tail.finish(bpy)
 
     # --- 4 Stout Pillar Legs (Dino_LegL & Dino_LegR each group a side or hind/front so walk animation works cleanly!) ---

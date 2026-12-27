@@ -1,9 +1,13 @@
-"""Procedural Blender generators for ARK survival structures & island foliage.
+"""Procedural Blender generators for ARK survival structures & island foliage/props.
 
 Variants (via params["variant"]):
-  - "campfire"   : Stone-ring beach campfire with crossed charred logs, ember bed & layered flames
-  - "thatch-hut" : Raised timber-and-thatch beach shelter with open -Y doorway, side window & bedroll
-  - "palm-tree"  : Gently curved segmented tropical palm trunk, 3 coconuts & 7 arching serrated fronds
+  - "campfire"       : Stone-ring beach campfire with crossed charred logs, embers & layered flames
+  - "thatch-hut"     : Raised timber-and-thatch beach shelter with shaggy overhanging roof eaves
+  - "palm-tree"      : Curved segmented tropical palm trunk, 3 coconuts & 9 arching serrated fronds
+  - "jungle-tree"    : Twisted mossy tropical trunk with buttress roots & multi-tier emerald canopy
+  - "island-boulder" : Faceted weathered coastal slate rock boulder with flint/ochre strata
+  - "berry-bush"     : Layered dark/sunlit tropical shrub foliage studded with colorful berry clusters
+  - "storage-box"    : Notched wooden plank storage chest with forged iron straps & brass clasp
 """
 
 from __future__ import annotations
@@ -32,7 +36,7 @@ def make_material(
     name: str,
     hex_str: str,
     *,
-    roughness: float = 0.78,
+    roughness: float = 0.76,
     metallic: float = 0.0,
     emission_hex: str | None = None,
     emission_strength: float = 0.0,
@@ -102,6 +106,7 @@ def add_blob(
     scale: tuple[float, float, float],
     rot: tuple[float, float, float] = (0.0, 0.0, 0.0),
     subdivisions: int = 1,
+    flatten_bottom_z: float | None = None,
 ) -> None:
     tmp = bmesh.new()
     bmesh.ops.create_icosphere(tmp, subdivisions=subdivisions, radius=1.0)
@@ -110,6 +115,10 @@ def add_blob(
     )
     xform = Matrix.Translation(Vector(loc)) @ Euler(rot, "XYZ").to_matrix().to_4x4()
     bmesh.ops.transform(tmp, matrix=xform, verts=tmp.verts)
+    if flatten_bottom_z is not None:
+        for v in tmp.verts:
+            if v.co.z < flatten_bottom_z:
+                v.co.z = flatten_bottom_z
     merge_tmp(bm, tmp)
 
 
@@ -149,31 +158,31 @@ def add_cylinder_between(
 # ---------------------------------------------------------------------------
 def build_campfire(bpy: Any) -> None:
     """Ring of 10 rugged beach stones, crossed charred timber logs, glowing embers & layered flames."""
-    mat_stone = make_material(bpy, "CampfireStone", "#5B6268", roughness=0.88)
-    mat_log = make_material(bpy, "CampfireLogChar", "#4A3322", roughness=0.86)
+    mat_stone = make_material(bpy, "CampfireStone", "#6C757D", roughness=0.80)
+    mat_log = make_material(bpy, "CampfireLogChar", "#5A3E2B", roughness=0.82)
     mat_ember = make_material(
         bpy,
         "CampfireEmbers",
-        "#C83210",
-        roughness=0.55,
-        emission_hex="#D93B12",
-        emission_strength=1.1,
+        "#D43A12",
+        roughness=0.52,
+        emission_hex="#E04014",
+        emission_strength=1.25,
     )
     mat_flame_outer = make_material(
         bpy,
         "CampfireFlameOrange",
-        "#F55E0B",
-        roughness=0.35,
-        emission_hex="#F5620A",
-        emission_strength=1.35,
+        "#FA640D",
+        roughness=0.30,
+        emission_hex="#FA680C",
+        emission_strength=1.6,
     )
     mat_flame_inner = make_material(
         bpy,
         "CampfireFlameGold",
-        "#FFE047",
-        roughness=0.22,
-        emission_hex="#FFE255",
-        emission_strength=2.1,
+        "#FFE452",
+        roughness=0.20,
+        emission_hex="#FFE65E",
+        emission_strength=2.4,
     )
 
     bm_stone = bmesh.new()
@@ -195,13 +204,19 @@ def build_campfire(bpy: Any) -> None:
             (sx, sy, sz),
             rot=(0.08 * math.sin(i), 0.08 * math.cos(i), ang + 0.4),
             subdivisions=1,
+            flatten_bottom_z=0.0,
         )
 
     # Glowing coal & ember mound at base
     add_cylinder_between(bm_ember, (0.0, 0.0, 0.0), (0.0, 0.0, 0.10), 0.35, 0.25, segments=9)
     for i in range(6):
         ang = (i / 6.0) * math.tau + 0.3
-        add_blob(bm_ember, (math.cos(ang) * 0.16, math.sin(ang) * 0.16, 0.09), (0.06, 0.05, 0.045), subdivisions=1)
+        add_blob(
+            bm_ember,
+            (math.cos(ang) * 0.16, math.sin(ang) * 0.16, 0.09),
+            (0.06, 0.05, 0.045),
+            subdivisions=1,
+        )
 
     # 5 crossed teepee-stacked timber logs resting over the stone ring
     for i in range(5):
@@ -216,8 +231,7 @@ def build_campfire(bpy: Any) -> None:
             segments=6,
         )
 
-    # Stylized layered flame tongues (vivid fiery orange outer petals + bright golden-yellow inner tongues)
-    # 4 outer fiery orange flame tongues arranged slightly outward
+    # Stylized layered flame tongues (exact mesh names CampfireFlameOuter / CampfireFlameInner)
     for i in range(4):
         ang = (i / 4.0) * math.tau + 0.35
         tip_h = 0.64 if i % 2 == 0 else 0.52
@@ -229,7 +243,6 @@ def build_campfire(bpy: Any) -> None:
             0.012,
             segments=5,
         )
-    # Central tall golden-yellow flame spire + 3 staggered gold tongues peeking clearly between outer petals
     add_cylinder_between(bm_inner, (0.0, 0.0, 0.14), (0.01, -0.01, 0.72), 0.12, 0.014, segments=6)
     for i in range(3):
         ang = (i / 3.0) * math.tau + 0.95
@@ -253,12 +266,12 @@ def build_campfire(bpy: Any) -> None:
 # 2. THATCH HUT (pivot: bottom-center, targetHeight: 3.3, maxTri: 2000, maxMat: 5)
 # ---------------------------------------------------------------------------
 def build_thatch_hut(bpy: Any) -> None:
-    """Classic ARK beach shelter: timber foundation, thatch walls, open -Y door, pitched roof & bedroll."""
-    mat_timber = make_material(bpy, "HutTimberFrame", "#6E4B2F", roughness=0.84)
-    mat_thatch = make_material(bpy, "HutThatchGold", "#D8C382", roughness=0.90)
-    mat_thatch_dark = make_material(bpy, "HutThatchTrim", "#B39652", roughness=0.92)
-    mat_lash = make_material(bpy, "HutFiberLash", "#8C6D46", roughness=0.88)
-    mat_bedroll = make_material(bpy, "HutBedrollHide", "#A8563A", roughness=0.82)
+    """Classic ARK beach shelter with bright warm straw thatch, shaggy layered eaves & timber frame."""
+    mat_timber = make_material(bpy, "HutTimberFrame", "#7E5636", roughness=0.78)
+    mat_thatch = make_material(bpy, "HutThatchGold", "#D8BE7B", roughness=0.78)
+    mat_thatch_dark = make_material(bpy, "HutThatchTrim", "#BC9E58", roughness=0.80)
+    mat_lash = make_material(bpy, "HutFiberLash", "#A6865A", roughness=0.82)
+    mat_bedroll = make_material(bpy, "HutBedrollHide", "#C26546", roughness=0.76)
 
     bm_timber = bmesh.new()
     bm_thatch = bmesh.new()
@@ -266,124 +279,159 @@ def build_thatch_hut(bpy: Any) -> None:
     bm_lash = bmesh.new()
     bm_bed = bmesh.new()
 
-    # Dimensions: 3.0m wide (X), 3.0m deep (Y), ~3.3m tall (Z)
-    hw = 1.48  # half-width
-    hd = 1.48  # half-depth
+    hw = 1.48
+    hd = 1.48
     floor_z = 0.28
     wall_top = 2.18
-    ridge_z = 3.28
+    ridge_z = 3.30
 
     # 1. Raised Lashed Timber Foundation resting flush at z=0
-    # 4 corner foundation pilings + 2 mid supports
     for px in (-hw + 0.10, 0.0, hw - 0.10):
         for py in (-hd + 0.10, hd - 0.10):
-            add_cylinder_between(bm_timber, (px, py, 0.0), (px, py, floor_z + 0.02), 0.12, 0.11, segments=6)
-    # Foundation deck planks
-    add_box(bm_timber, (hw * 2.04, hd * 2.04, 0.14), (0.0, 0.0, floor_z - 0.05))
-    # Subtle plank ribbing across floor
+            add_cylinder_between(
+                bm_timber, (px, py, 0.0), (px, py, floor_z + 0.02), 0.125, 0.115, segments=6
+            )
+    add_box(bm_timber, (hw * 2.06, hd * 2.06, 0.14), (0.0, 0.0, floor_z - 0.05))
     for k in range(-3, 4):
         add_box(bm_dark, (hw * 1.94, 0.34, 0.04), (0.0, k * 0.40, floor_z + 0.02))
     # Front doorstep log facing -Y
-    add_cylinder_between(bm_timber, (-0.65, -hd - 0.18, 0.10), (0.65, -hd - 0.18, 0.10), 0.10, 0.10, segments=7)
+    add_cylinder_between(
+        bm_timber, (-0.70, -hd - 0.20, 0.10), (0.70, -hd - 0.20, 0.10), 0.105, 0.105, segments=7
+    )
 
-    # 2. Sturdy Corner & Doorway Timber Posts + Fiber Lashings
+    # 2. Stout Timber Corner Beams, Doorway Jambs, Cross-Braces & Fiber Lashings
     posts = [
-        (-hw + 0.10, -hd + 0.10),
-        (hw - 0.10, -hd + 0.10),
-        (-hw + 0.10, hd - 0.10),
-        (hw - 0.10, hd - 0.10),
-        (-0.56, -hd + 0.10),  # Left door jamb
-        (0.56, -hd + 0.10),   # Right door jamb
+        (-hw + 0.08, -hd + 0.08),
+        (hw - 0.08, -hd + 0.08),
+        (-hw + 0.08, hd - 0.08),
+        (hw - 0.08, hd - 0.08),
+        (-0.56, -hd + 0.08),
+        (0.56, -hd + 0.08),
     ]
     for px, py in posts:
-        add_cylinder_between(bm_timber, (px, py, floor_z), (px, py, wall_top + 0.08), 0.095, 0.085, segments=6)
-        add_cylinder_between(bm_lash, (px, py, wall_top - 0.12), (px, py, wall_top + 0.04), 0.108, 0.108, segments=6)
+        add_cylinder_between(
+            bm_timber, (px, py, floor_z), (px, py, wall_top + 0.10), 0.105, 0.095, segments=6
+        )
+        add_cylinder_between(
+            bm_lash, (px, py, wall_top - 0.14), (px, py, wall_top + 0.04), 0.118, 0.118, segments=6
+        )
+
+    # Diagonal corner timber braces on front eaves for sturdy silhouette
+    for sx in (-1.0, 1.0):
+        add_cylinder_between(
+            bm_timber,
+            (sx * (hw - 0.08), -hd + 0.08, wall_top - 0.48),
+            (sx * (hw - 0.56), -hd + 0.08, wall_top - 0.02),
+            0.055,
+            0.055,
+            segments=5,
+        )
 
     # Horizontal top timber wall plates & doorway lintel
-    add_cylinder_between(bm_timber, (-hw - 0.06, -hd + 0.10, wall_top), (hw + 0.06, -hd + 0.10, wall_top), 0.085, 0.085, segments=6)
-    add_cylinder_between(bm_timber, (-hw - 0.06, hd - 0.10, wall_top), (hw + 0.06, hd - 0.10, wall_top), 0.085, 0.085, segments=6)
-    add_cylinder_between(bm_timber, (-hw + 0.10, -hd - 0.06, wall_top), (-hw + 0.10, hd + 0.06, wall_top), 0.085, 0.085, segments=6)
-    add_cylinder_between(bm_timber, (hw - 0.10, -hd - 0.06, wall_top), (hw - 0.10, hd + 0.06, wall_top), 0.085, 0.085, segments=6)
-    # Doorway lintel at z=1.92
-    add_cylinder_between(bm_timber, (-0.62, -hd + 0.10, 1.92), (0.62, -hd + 0.10, 1.92), 0.075, 0.075, segments=6)
+    add_cylinder_between(
+        bm_timber, (-hw - 0.10, -hd + 0.08, wall_top), (hw + 0.10, -hd + 0.08, wall_top), 0.09, 0.09, segments=6
+    )
+    add_cylinder_between(
+        bm_timber, (-hw - 0.10, hd - 0.08, wall_top), (hw + 0.10, hd - 0.08, wall_top), 0.09, 0.09, segments=6
+    )
+    add_cylinder_between(
+        bm_timber, (-hw + 0.08, -hd - 0.10, wall_top), (-hw + 0.08, hd + 0.10, wall_top), 0.09, 0.09, segments=6
+    )
+    add_cylinder_between(
+        bm_timber, (hw - 0.08, -hd - 0.10, wall_top), (hw - 0.08, hd + 0.10, wall_top), 0.09, 0.09, segments=6
+    )
+    add_cylinder_between(
+        bm_timber, (-0.64, -hd + 0.08, 1.92), (0.64, -hd + 0.08, 1.92), 0.08, 0.08, segments=6
+    )
 
     # 3. Woven Straw-Gold Thatch Walls
     wall_h = wall_top - floor_z
     wall_cz = floor_z + wall_h * 0.5
-    # Back wall (+Y)
     add_box(bm_thatch, (hw * 1.90, 0.14, wall_h), (0.0, hd - 0.10, wall_cz))
-    # Left wall (-X, solid with bamboo slats)
     add_box(bm_thatch, (0.14, hd * 1.90, wall_h), (-hw + 0.10, 0.0, wall_cz))
-    # Right wall (+X) with open side window!
+    # Right wall (+X) with open side window
     add_box(bm_thatch, (0.14, 0.90, wall_h), (hw - 0.10, -0.96, wall_cz))
     add_box(bm_thatch, (0.14, 0.90, wall_h), (hw - 0.10, 0.96, wall_cz))
     add_box(bm_thatch, (0.14, 1.10, 0.72), (hw - 0.10, 0.0, floor_z + 0.36))
     add_box(bm_thatch, (0.14, 1.10, 0.42), (hw - 0.10, 0.0, wall_top - 0.21))
-    # Window timber sill & header
-    add_box(bm_timber, (0.20, 1.10, 0.08), (hw - 0.10, 0.0, floor_z + 0.74))
-    add_box(bm_timber, (0.20, 1.10, 0.08), (hw - 0.10, 0.0, wall_top - 0.44))
+    add_box(bm_timber, (0.20, 1.12, 0.08), (hw - 0.10, 0.0, floor_z + 0.74))
+    add_box(bm_timber, (0.20, 1.12, 0.08), (hw - 0.10, 0.0, wall_top - 0.44))
 
-    # Front wall (-Y) flanking the open doorway (doorway X in [-0.54, +0.54], Z up to 1.92)
+    # Front wall (-Y) flanking open doorway
     add_box(bm_thatch, (0.86, 0.14, wall_h), (-0.99, -hd + 0.10, wall_cz))
     add_box(bm_thatch, (0.86, 0.14, wall_h), (0.99, -hd + 0.10, wall_cz))
     add_box(bm_thatch, (1.16, 0.14, 0.28), (0.0, -hd + 0.10, wall_top - 0.14))
 
-    # Horizontal woven reed trim bands across exterior walls
-    for tz in (floor_z + 0.55, floor_z + 1.25):
-        add_box(bm_dark, (hw * 1.96, 0.17, 0.08), (0.0, hd - 0.10, tz))
-        add_box(bm_dark, (0.17, hd * 1.96, 0.08), (-hw + 0.10, 0.0, tz))
+    # Horizontal woven reed lash bands across exterior walls
+    for tz in (floor_z + 0.58, floor_z + 1.28):
+        add_box(bm_lash, (hw * 1.96, 0.17, 0.075), (0.0, hd - 0.10, tz))
+        add_box(bm_lash, (0.17, hd * 1.96, 0.075), (-hw + 0.10, 0.0, tz))
 
     # Front & Back triangular gable infill walls under pitched roof
     for gy in (-hd + 0.10, hd - 0.10):
-        # Stepped triangular gable fill
-        add_box(bm_thatch, (2.30, 0.13, 0.34), (0.0, gy, wall_top + 0.17))
-        add_box(bm_thatch, (1.50, 0.13, 0.34), (0.0, gy, wall_top + 0.50))
-        add_box(bm_thatch, (0.72, 0.13, 0.30), (0.0, gy, wall_top + 0.80))
+        add_box(bm_thatch, (2.34, 0.13, 0.36), (0.0, gy, wall_top + 0.18))
+        add_box(bm_thatch, (1.52, 0.13, 0.34), (0.0, gy, wall_top + 0.52))
+        add_box(bm_thatch, (0.74, 0.13, 0.30), (0.0, gy, wall_top + 0.82))
 
-    # 4. Pitched Overhanging Layered Thatch Roof + Ridge Pole
-    slope_angle = math.atan2(ridge_z - wall_top, hw + 0.28)
-    slope_len = math.hypot(ridge_z - wall_top, hw + 0.36)
-    roof_depth = hd * 2.0 + 0.68
+    # 4. Layered Overhanging Shaggy Thatch Roof Eaves + Exposed Rafters
+    slope_angle = math.atan2(ridge_z - wall_top, hw + 0.34)
+    slope_len = math.hypot(ridge_z - wall_top, hw + 0.46)
+    roof_depth = hd * 2.0 + 0.78
     for sx in (-1.0, 1.0):
-        cx = sx * (hw * 0.52 + 0.10)
-        cz = (wall_top + ridge_z) * 0.5 - 0.04
-        # Main thick thatch roof slab
+        cx = sx * (hw * 0.54 + 0.12)
+        cz = (wall_top + ridge_z) * 0.5 - 0.05
+        # Main thick woven thatch roof deck
         add_box(
             bm_thatch,
             (slope_len, roof_depth, 0.18),
             (cx, 0.0, cz),
             (0.0, sx * slope_angle, 0.0),
         )
-        # Stepped thatched eave shingles layers proud of main roof for crisp layered straw silhouette
-        add_box(
-            bm_dark,
-            (slope_len * 0.34, roof_depth + 0.06, 0.10),
-            (sx * (hw * 0.84 + 0.14), 0.0, wall_top + 0.22),
-            (0.0, sx * slope_angle, 0.0),
-        )
-        add_box(
-            bm_dark,
-            (slope_len * 0.28, roof_depth + 0.04, 0.09),
-            (sx * (hw * 0.48 + 0.08), 0.0, (wall_top + ridge_z) * 0.5 + 0.14),
-            (0.0, sx * slope_angle, 0.0),
-        )
+        # 3 overlapping stepped thatch shingle courses for rich layered roof volume
+        courses = [
+            (0.86, wall_top + 0.16, 0.36, 0.11, bm_dark),
+            (0.56, wall_top + 0.54, 0.34, 0.10, bm_thatch),
+            (0.26, wall_top + 0.90, 0.32, 0.10, bm_dark),
+        ]
+        for x_frac, cz_c, len_frac, thick_c, bm_c in courses:
+            add_box(
+                bm_c,
+                (slope_len * len_frac, roof_depth + 0.08, thick_c),
+                (sx * (hw * x_frac + 0.18), 0.0, cz_c),
+                (0.0, sx * (slope_angle + 0.05), 0.0),
+            )
+        # Shaggy overhanging thatch eave fringe tufts along the lower roof drip-edge
+        for k in range(7):
+            fy = -roof_depth * 0.42 + k * (roof_depth * 0.84 / 6.0)
+            tuft_len = 0.32 + (0.08 if k % 2 == 0 else -0.04)
+            add_box(
+                bm_thatch if k % 2 == 0 else bm_dark,
+                (tuft_len, 0.42, 0.09),
+                (sx * (hw + 0.42), fy, wall_top - 0.09 - (0.02 if k % 2 == 0 else 0.0)),
+                (0.0, sx * (slope_angle + 0.14), 0.0),
+            )
         # Exposed front & back roof rafters
-        for ry in (-hd - 0.22, hd + 0.22):
+        for ry in (-hd - 0.24, hd + 0.24):
             add_cylinder_between(
                 bm_timber,
                 (0.0, ry, ridge_z - 0.08),
-                (sx * (hw + 0.32), ry, wall_top - 0.14),
-                0.068,
-                0.068,
+                (sx * (hw + 0.38), ry, wall_top - 0.16),
+                0.072,
+                0.072,
                 segments=6,
             )
-    # Ridge pole & woven ridge cap
-    add_cylinder_between(bm_timber, (0.0, -hd - 0.42, ridge_z - 0.04), (0.0, hd + 0.42, ridge_z - 0.04), 0.095, 0.095, segments=7)
-    add_box(bm_dark, (0.36, roof_depth + 0.08, 0.15), (0.0, 0.0, ridge_z + 0.04))
 
-    # 5. Cozy Hide Bedroll + Rolled Pillow inside on the floor!
+    # Ridge pole & overhanging woven thatch ridge cap
+    add_cylinder_between(
+        bm_timber, (0.0, -hd - 0.48, ridge_z - 0.04), (0.0, hd + 0.48, ridge_z - 0.04), 0.095, 0.095, segments=7
+    )
+    add_box(bm_dark, (0.40, roof_depth + 0.12, 0.16), (0.0, 0.0, ridge_z + 0.05))
+
+    # 5. Cozy Hide Bedroll + Rolled Pillow inside on the floor
     add_box(bm_bed, (0.76, 1.48, 0.10), (-0.56, 0.42, floor_z + 0.09))
-    add_cylinder_between(bm_lash, (-0.88, 1.02, floor_z + 0.16), (-0.24, 1.02, floor_z + 0.16), 0.11, 0.11, segments=7)
+    add_cylinder_between(
+        bm_lash, (-0.88, 1.02, floor_z + 0.16), (-0.24, 1.02, floor_z + 0.16), 0.11, 0.11, segments=7
+    )
 
     new_mesh_object(bpy, "HutTimber", bm_timber, mat_timber)
     new_mesh_object(bpy, "HutThatch", bm_thatch, mat_thatch)
@@ -393,82 +441,88 @@ def build_thatch_hut(bpy: Any) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 3. PALM TREE (pivot: bottom-center, targetHeight: 7.4, maxTri: 1100, maxMat: 4)
+# 3. PALM TREE (pivot: bottom-center, targetHeight: 7.4, maxTri: 1200, maxMat: 4)
 # ---------------------------------------------------------------------------
 def build_palm_tree(bpy: Any) -> None:
-    """Curved segmented tropical palm trunk, 3 coconuts & 7 arching solid serrated emerald fronds."""
-    mat_trunk = make_material(bpy, "PalmTrunkWarm", "#7B5838", roughness=0.86)
-    mat_coconut = make_material(bpy, "PalmCoconutBrown", "#523522", roughness=0.78)
-    mat_frond_dark = make_material(bpy, "PalmFrondDeep", "#36752A", roughness=0.72)
-    mat_frond_light = make_material(bpy, "PalmFrondSunlit", "#4E9438", roughness=0.68)
+    """Curved segmented tropical palm trunk, 3 coconuts & 9 arching serrated emerald fronds."""
+    mat_trunk = make_material(bpy, "PalmTrunkWarm", "#8A6340", roughness=0.78)
+    mat_coconut = make_material(bpy, "PalmCoconutBrown", "#5E3E28", roughness=0.72)
+    mat_frond_dark = make_material(bpy, "PalmFrondDeep", "#3D8430", roughness=0.66)
+    mat_frond_light = make_material(bpy, "PalmFrondSunlit", "#5AA642", roughness=0.62)
 
     bm_trunk = bmesh.new()
     bm_coconut = bmesh.new()
     bm_dark = bmesh.new()
     bm_light = bmesh.new()
 
-    # 1. Gently curved 9-segment tapered palm trunk (resting flush at z=0)
+    # 1. Gently curved 8-segment ringed tropical trunk (resting flush at z=0)
     trunk_pts = [
-        (0.00, 0.00, 0.00, 0.34),
-        (0.05, -0.04, 0.72, 0.27),
-        (0.14, -0.09, 1.50, 0.24),
-        (0.24, -0.14, 2.30, 0.22),
-        (0.34, -0.18, 3.12, 0.20),
-        (0.41, -0.20, 3.96, 0.185),
-        (0.45, -0.19, 4.80, 0.17),
-        (0.44, -0.16, 5.62, 0.155),
-        (0.39, -0.12, 6.38, 0.145),
+        (0.00, 0.00, 0.00, 0.35),
+        (0.06, -0.04, 0.80, 0.27),
+        (0.16, -0.10, 1.66, 0.24),
+        (0.28, -0.15, 2.54, 0.215),
+        (0.38, -0.19, 3.44, 0.195),
+        (0.44, -0.19, 4.38, 0.18),
+        (0.44, -0.16, 5.34, 0.16),
+        (0.39, -0.12, 6.26, 0.145),
     ]
     for i in range(len(trunk_pts) - 1):
         x0, y0, z0, r0 = trunk_pts[i]
         x1, y1, z1, r1 = trunk_pts[i + 1]
-        # Slight flared ring lip at top of each segment for authentic ringed palm bark
-        add_cylinder_between(bm_trunk, (x0, y0, z0), (x1, y1, z1), r0, r1 * 1.07, segments=7)
+        add_cylinder_between(bm_trunk, (x0, y0, z0), (x1, y1, z1), r0, r1 * 1.09, segments=6)
 
-    crown = Vector((0.39, -0.12, 6.40))
-    # Crown heart hub
+    crown = Vector((0.39, -0.12, 6.28))
     add_blob(bm_trunk, (crown.x, crown.y, crown.z), (0.22, 0.22, 0.22), subdivisions=1)
 
-    # 2. Three chunky coconuts clustered beneath the palm crown
+    # 2. Three chunky coconuts clustered cleanly beneath the palm crown
     for i in range(3):
         ang = (i / 3.0) * math.tau + 0.5
         add_blob(
             bm_coconut,
-            (crown.x + math.cos(ang) * 0.22, crown.y + math.sin(ang) * 0.22, crown.z - 0.24),
+            (crown.x + math.cos(ang) * 0.21, crown.y + math.sin(ang) * 0.21, crown.z - 0.22),
             (0.14, 0.14, 0.16),
             subdivisions=1,
         )
 
-    # 3. Seven arching solid serrated tropical palm fronds radiating from crown
-    num_fronds = 7
-    for idx in range(num_fronds):
-        az = (idx / num_fronds) * math.tau + 0.2
-        bm_leaf = bm_light if idx % 2 == 0 else bm_dark
+    # 3. Nine arching serrated tropical fronds (5 upper sunlit + 4 lower deep-emerald tier)
+    frond_specs = [
+        # (azimuth_deg, length, arch_lift, droop_end, is_light)
+        (12, 2.75, 1.05, -0.25, True),
+        (84, 2.65, 0.98, -0.30, True),
+        (156, 2.78, 1.08, -0.22, True),
+        (228, 2.68, 0.96, -0.28, True),
+        (300, 2.72, 1.02, -0.24, True),
+        (48, 2.55, 0.58, -0.68, False),
+        (138, 2.48, 0.52, -0.72, False),
+        (228 + 36, 2.58, 0.56, -0.70, False),
+        (342, 2.46, 0.54, -0.66, False),
+    ]
+    for az_deg, frond_len, arch_lift, droop_end, is_light in frond_specs:
+        az = math.radians(az_deg)
+        bm_leaf = bm_light if is_light else bm_dark
         ca, sa = math.cos(az), math.sin(az)
-        # Arch profile: rise up to z+0.95 then droop gracefully out to r=2.65
-        frond_len = 2.55 + (0.20 if idx % 2 == 0 else -0.12)
-        arch_lift = 0.88 if idx % 2 == 0 else 0.56
+        px_dir, py_dir = -sa, ca
+        # Serrated alternating wide/narrow stations along the frond spine for notched palm silhouette
         steps = [
-            (0.00, 0.02, 0.14, 0.06),
-            (0.24, arch_lift * 0.76, 0.36, 0.065),
-            (0.52, arch_lift * 0.96, 0.44, 0.060),
-            (0.78, arch_lift * 0.48, 0.34, 0.050),
-            (1.00, -0.34, 0.05, 0.032),
+            (0.00, 0.02, 0.10, 0.055),
+            (0.18, arch_lift * 0.68, 0.36, 0.060),
+            (0.30, arch_lift * 0.88, 0.22, 0.055),
+            (0.46, arch_lift * 0.98, 0.48, 0.058),
+            (0.58, arch_lift * 0.86, 0.26, 0.052),
+            (0.74, arch_lift * 0.45, 0.40, 0.048),
+            (0.86, arch_lift * 0.05, 0.18, 0.040),
+            (1.00, droop_end, 0.04, 0.028),
         ]
-        # Build each frond as a closed 3D V-ribbed solid leaf blade (4 cross-section verts per station)
         tmp = bmesh.new()
         rings: list[list[Any]] = []
-        # Tangent perpendicular in XY
-        px_dir, py_dir = -sa, ca
         for t, dz, hw_leaf, thick in steps:
             r_dist = t * frond_len
             cx = crown.x + ca * r_dist
             cy = crown.y + sa * r_dist
             cz = crown.z + dz
-            # Diamond/V cross-section so frond has real 3D thickness (solid for backface culling!)
             v_top = tmp.verts.new((cx, cy, cz + thick * 0.65))
             v_right = tmp.verts.new((cx + px_dir * hw_leaf, cy + py_dir * hw_leaf, cz - thick * 0.55))
-            v_bot = tmp.verts.new((cx, cy, cz - thick * 0.85))
+            v_bot = tmp.verts.new((cx, cy, cz - thick * 0.80))
             v_left = tmp.verts.new((cx - px_dir * hw_leaf, cy - py_dir * hw_leaf, cz - thick * 0.55))
             rings.append([v_top, v_right, v_bot, v_left])
         for s in range(len(rings) - 1):
@@ -486,6 +540,331 @@ def build_palm_tree(bpy: Any) -> None:
     new_mesh_object(bpy, "PalmFrondsLight", bm_light, mat_frond_light)
 
 
+# ---------------------------------------------------------------------------
+# 4. JUNGLE TREE (pivot: bottom-center, targetHeight: 9.2, maxTri: 1200, maxMat: 4)
+# ---------------------------------------------------------------------------
+def build_jungle_tree(bpy: Any) -> None:
+    """Twisted mossy tropical jungle tree with buttress roots & lush multi-tier emerald canopy."""
+    mat_bark = make_material(bpy, "JungleBarkMossy", "#6B523B", roughness=0.80)
+    mat_deep = make_material(bpy, "JungleCanopyDeep", "#2B622D", roughness=0.72)
+    mat_mid = make_material(bpy, "JungleCanopyMid", "#3F8436", roughness=0.68)
+    mat_sun = make_material(bpy, "JungleCanopySun", "#5EA645", roughness=0.64)
+
+    bm_bark = bmesh.new()
+    bm_deep = bmesh.new()
+    bm_mid = bmesh.new()
+    bm_sun = bmesh.new()
+
+    # 1. Flared tropical buttress roots merging seamlessly into a thick grounded trunk base at z=0
+    add_cylinder_between(bm_bark, (0.0, 0.0, 0.0), (0.0, 0.0, 1.35), 0.84, 0.56, segments=6)
+    for i in range(4):
+        ang = (i / 4.0) * math.tau + 0.35
+        ca, sa = math.cos(ang), math.sin(ang)
+        add_cylinder_between(
+            bm_bark,
+            (ca * 1.12, sa * 1.12, 0.0),
+            (ca * 0.22, sa * 0.22, 1.55),
+            0.34,
+            0.24,
+            segments=5,
+        )
+
+    # 2. Twisted organic gnarled main trunk
+    trunk_pts = [
+        (0.00, 0.00, 1.20, 0.56),
+        (0.12, -0.08, 2.25, 0.46),
+        (-0.08, 0.10, 3.45, 0.39),
+        (0.10, 0.14, 4.65, 0.33),
+        (0.04, 0.06, 5.75, 0.24),
+    ]
+    for i in range(len(trunk_pts) - 1):
+        x0, y0, z0, r0 = trunk_pts[i]
+        x1, y1, z1, r1 = trunk_pts[i + 1]
+        add_cylinder_between(bm_bark, (x0, y0, z0), (x1, y1, z1), r0, r1, segments=6)
+
+    # 3. Four spreading upper boughs supporting broad canopy tiers
+    boughs = [
+        ((0.08, 0.12, 4.35), (1.75, -0.95, 6.25), 0.25, 0.12),
+        ((0.08, 0.12, 4.50), (-1.85, -0.65, 6.45), 0.24, 0.11),
+        ((0.06, 0.10, 4.65), (-0.45, 1.85, 6.65), 0.24, 0.11),
+        ((0.06, 0.08, 5.10), (1.15, 1.35, 7.20), 0.20, 0.10),
+    ]
+    for p0, p1, r0, r1 in boughs:
+        add_cylinder_between(bm_bark, p0, p1, r0, r1, segments=5)
+
+    # 4. Lush multi-tier broadleaf emerald canopy mounds (faceted icospheres, subd=1)
+    # Lower deep-green shaded canopy ring
+    deep_mounds = [
+        ((1.85, -1.05, 6.15), (1.75, 1.55, 1.05), (0.1, 0.15, 0.4)),
+        ((-1.95, -0.70, 6.25), (1.70, 1.50, 1.05), (-0.1, 0.12, 1.2)),
+        ((-0.55, 1.95, 6.45), (1.80, 1.55, 1.08), (0.12, -0.1, 2.1)),
+        ((1.25, 1.45, 6.85), (1.60, 1.45, 1.00), (-0.08, -0.12, 0.7)),
+    ]
+    for loc, sc, rot in deep_mounds:
+        add_blob(bm_deep, loc, sc, rot=rot, subdivisions=1)
+
+    # Mid-tier vibrant emerald canopy volume
+    mid_mounds = [
+        ((0.15, -1.35, 7.15), (1.85, 1.65, 1.15), (0.05, 0.08, 0.9)),
+        ((-1.25, 0.75, 7.35), (1.75, 1.60, 1.15), (-0.06, 0.10, 1.8)),
+        ((1.35, 0.35, 7.45), (1.70, 1.55, 1.12), (0.08, -0.05, 2.5)),
+        ((0.05, 0.25, 7.65), (1.95, 1.85, 1.25), (0.0, 0.0, 0.3)),
+    ]
+    for loc, sc, rot in mid_mounds:
+        add_blob(bm_mid, loc, sc, rot=rot, subdivisions=1)
+
+    # Upper sunlit emerald crown clusters peaking at z=9.2
+    sun_mounds = [
+        ((0.45, -0.45, 8.25), (1.45, 1.35, 0.95), (0.1, -0.08, 0.5)),
+        ((-0.75, 0.45, 8.35), (1.35, 1.25, 0.90), (-0.08, 0.1, 1.6)),
+        ((0.05, 0.05, 8.62), (1.15, 1.08, 0.65), (0.04, 0.06, 2.2)),
+    ]
+    for loc, sc, rot in sun_mounds:
+        add_blob(bm_sun, loc, sc, rot=rot, subdivisions=1)
+
+    new_mesh_object(bpy, "JungleTreeTrunk", bm_bark, mat_bark)
+    new_mesh_object(bpy, "JungleCanopyDeep", bm_deep, mat_deep)
+    new_mesh_object(bpy, "JungleCanopyMid", bm_mid, mat_mid)
+    new_mesh_object(bpy, "JungleCanopySun", bm_sun, mat_sun)
+
+
+# ---------------------------------------------------------------------------
+# 5. ISLAND BOULDER (pivot: bottom-center, targetHeight: 2.1, maxTri: 900, maxMat: 3)
+# ---------------------------------------------------------------------------
+def build_island_boulder(bpy: Any) -> None:
+    """Chunky faceted weathered coastal slate rock boulder with limestone & ochre flint strata."""
+    mat_slate = make_material(bpy, "BoulderSlateMain", "#6B747C", roughness=0.78)
+    mat_light = make_material(bpy, "BoulderLimestone", "#929082", roughness=0.76)
+    mat_ochre = make_material(bpy, "BoulderOchreStrata", "#9C7E5A", roughness=0.74)
+
+    bm_slate = bmesh.new()
+    bm_light = bmesh.new()
+    bm_ochre = bmesh.new()
+
+    # Primary interlocking craggy coastal boulder seated solidly at z=0
+    add_blob(
+        bm_slate,
+        (0.0, 0.0, 0.90),
+        (1.38, 1.16, 1.12),
+        rot=(0.12, -0.16, 0.30),
+        subdivisions=2,
+        flatten_bottom_z=0.0,
+    )
+    # Interlocking slate shoulder crags hugging the main mass
+    add_blob(
+        bm_slate,
+        (-0.82, -0.36, 0.58),
+        (0.84, 0.78, 0.72),
+        rot=(-0.14, 0.22, 1.10),
+        subdivisions=1,
+        flatten_bottom_z=0.0,
+    )
+    add_blob(
+        bm_slate,
+        (0.76, 0.42, 0.52),
+        (0.82, 0.76, 0.66),
+        rot=(0.18, 0.14, 2.20),
+        subdivisions=1,
+        flatten_bottom_z=0.0,
+    )
+
+    # Bold weathered lighter limestone crown cap & side shelf cleanly emerging above the slate
+    add_blob(
+        bm_light,
+        (0.24, -0.18, 1.38),
+        (0.92, 0.78, 0.72),
+        rot=(-0.10, 0.22, 0.72),
+        subdivisions=1,
+        flatten_bottom_z=0.0,
+    )
+    add_blob(
+        bm_light,
+        (-0.56, 0.36, 0.96),
+        (0.74, 0.68, 0.62),
+        rot=(0.16, -0.18, 1.85),
+        subdivisions=1,
+        flatten_bottom_z=0.0,
+    )
+
+    # Embedded warm flint-ochre mineral ledges integrated into the lower boulder flanks
+    add_blob(
+        bm_ochre,
+        (0.62, -0.44, 0.48),
+        (0.74, 0.62, 0.54),
+        rot=(0.14, -0.20, 0.50),
+        subdivisions=1,
+        flatten_bottom_z=0.0,
+    )
+    add_blob(
+        bm_ochre,
+        (-0.58, 0.48, 0.42),
+        (0.66, 0.58, 0.48),
+        rot=(-0.16, 0.18, 2.65),
+        subdivisions=1,
+        flatten_bottom_z=0.0,
+    )
+
+    new_mesh_object(bpy, "BoulderSlate", bm_slate, mat_slate)
+    new_mesh_object(bpy, "BoulderLimestone", bm_light, mat_light)
+    new_mesh_object(bpy, "BoulderOchreStrata", bm_ochre, mat_ochre)
+
+
+# ---------------------------------------------------------------------------
+# 6. BERRY BUSH (pivot: bottom-center, targetHeight: 1.15, maxTri: 1100, maxMat: 5)
+# ---------------------------------------------------------------------------
+def build_berry_bush(bpy: Any) -> None:
+    """Lush layered tropical island shrub studded with crisp Tintoberry & Azulberry clusters."""
+    mat_stem = make_material(bpy, "BushWoodyStem", "#5E452F", roughness=0.82)
+    mat_dark = make_material(bpy, "BushLeafDeep", "#2D6B2C", roughness=0.70)
+    mat_light = make_material(bpy, "BushLeafSunlit", "#4C963A", roughness=0.66)
+    mat_red = make_material(bpy, "BushTintoberry", "#E03A4A", roughness=0.36)
+    mat_blue = make_material(bpy, "BushAzulberry", "#4A6DF0", roughness=0.36)
+
+    bm_stem = bmesh.new()
+    bm_dark = bmesh.new()
+    bm_light = bmesh.new()
+    bm_red = bmesh.new()
+    bm_blue = bmesh.new()
+
+    # 1. Short gnarled woody shrub base stems rooted flush at z=0
+    add_cylinder_between(bm_stem, (0.0, 0.0, 0.0), (0.0, 0.0, 0.34), 0.14, 0.09, segments=5)
+    for i in range(4):
+        ang = (i / 4.0) * math.tau + 0.4
+        add_cylinder_between(
+            bm_stem,
+            (0.0, 0.0, 0.06),
+            (math.cos(ang) * 0.34, math.sin(ang) * 0.34, 0.38),
+            0.065,
+            0.035,
+            segments=5,
+        )
+
+    # 2. Lower deep-green dense shrub foliage lobes seated cleanly near ground
+    lower_lobes = [
+        ((0.44, 0.12, 0.38), (0.48, 0.42, 0.36), (0.12, -0.15, 0.2)),
+        ((-0.42, 0.20, 0.36), (0.46, 0.42, 0.34), (-0.10, 0.18, 1.3)),
+        ((0.06, -0.44, 0.36), (0.46, 0.40, 0.34), (0.16, 0.08, 2.1)),
+        ((-0.10, 0.44, 0.40), (0.48, 0.42, 0.36), (-0.14, -0.10, 0.8)),
+        ((0.0, 0.0, 0.56), (0.52, 0.50, 0.46), (0.05, 0.04, 0.5)),
+    ]
+    for loc, sc, rot in lower_lobes:
+        add_blob(bm_dark, loc, sc, rot=rot, subdivisions=1, flatten_bottom_z=0.04)
+
+    # 3. Upper sunlit fern/broadleaf crown clusters
+    upper_lobes = [
+        ((0.30, -0.26, 0.66), (0.38, 0.34, 0.30), (0.14, -0.18, 0.6)),
+        ((-0.32, -0.22, 0.64), (0.36, 0.34, 0.29), (-0.12, 0.16, 1.7)),
+        ((0.24, 0.30, 0.70), (0.36, 0.34, 0.30), (-0.10, -0.14, 2.4)),
+        ((-0.24, 0.26, 0.72), (0.36, 0.32, 0.29), (0.12, 0.12, 0.9)),
+        ((0.02, -0.02, 0.88), (0.38, 0.36, 0.27), (0.06, -0.05, 1.2)),
+    ]
+    for loc, sc, rot in upper_lobes:
+        add_blob(bm_light, loc, sc, rot=rot, subdivisions=1)
+
+    # 4. Crisp small multi-color berry clusters nestled visibly on outer foliage surfaces (zero floating!)
+    red_clusters = [
+        (0.56, -0.34, 0.70),
+        (0.64, -0.24, 0.62),
+        (-0.56, 0.18, 0.68),
+        (-0.52, 0.28, 0.74),
+        (0.18, -0.62, 0.58),
+        (0.08, -0.64, 0.50),
+        (0.22, 0.16, 1.07),
+        (0.30, 0.08, 1.01),
+        (-0.42, -0.46, 0.64),
+        (0.68, 0.16, 0.56),
+    ]
+    for bx, by, bz in red_clusters:
+        add_blob(bm_red, (bx, by, bz), (0.064, 0.064, 0.064), subdivisions=1)
+
+    blue_clusters = [
+        (-0.36, -0.50, 0.72),
+        (-0.26, -0.54, 0.64),
+        (0.40, 0.50, 0.72),
+        (0.30, 0.56, 0.64),
+        (-0.20, 0.10, 1.08),
+        (-0.28, 0.18, 1.01),
+        (0.58, 0.34, 0.66),
+        (-0.62, -0.14, 0.56),
+    ]
+    for bx, by, bz in blue_clusters:
+        add_blob(bm_blue, (bx, by, bz), (0.062, 0.062, 0.062), subdivisions=1)
+
+    new_mesh_object(bpy, "BushStems", bm_stem, mat_stem)
+    new_mesh_object(bpy, "BushLeavesDark", bm_dark, mat_dark)
+    new_mesh_object(bpy, "BushLeavesLight", bm_light, mat_light)
+    new_mesh_object(bpy, "BushRedBerries", bm_red, mat_red)
+    new_mesh_object(bpy, "BushBlueBerries", bm_blue, mat_blue)
+
+
+# ---------------------------------------------------------------------------
+# 7. STORAGE BOX (pivot: bottom-center, targetHeight: 0.85, maxTri: 1100, maxMat: 4)
+# ---------------------------------------------------------------------------
+def build_storage_box(bpy: Any) -> None:
+    """Notched ARK wooden plank storage chest with dark forged iron straps & brass clasp facing -Y."""
+    mat_plank = make_material(bpy, "BoxTimberPlank", "#926740", roughness=0.76)
+    mat_frame = make_material(bpy, "BoxTimberFrame", "#6B4628", roughness=0.78)
+    mat_iron = make_material(bpy, "BoxForgedIron", "#3F4852", roughness=0.44, metallic=0.46)
+    mat_clasp = make_material(bpy, "BoxBrassClasp", "#D6AE4A", roughness=0.36, metallic=0.48)
+
+    bm_plank = bmesh.new()
+    bm_frame = bmesh.new()
+    bm_iron = bmesh.new()
+    bm_clasp = bmesh.new()
+
+    # Dimensions: 1.24m wide (X), 0.78m deep (Y), 0.85m tall (Z)
+    # 1. Two sturdy timber skid feet resting flush at z=0
+    for sx in (-0.48, 0.48):
+        add_box(bm_frame, (0.16, 0.74, 0.09), (sx, 0.0, 0.045))
+
+    # 2. Main plank chest body (z=0.09 .. 0.64)
+    add_box(bm_plank, (1.14, 0.68, 0.54), (0.0, 0.0, 0.36))
+    # Horizontal plank groove relief bands on front, back & sides
+    for pz in (0.20, 0.36, 0.52):
+        add_box(bm_plank, (1.17, 0.70, 0.125), (0.0, 0.0, pz))
+
+    # 4 notched timber corner posts & top/bottom frame rails
+    for sx in (-0.56, 0.56):
+        for sy in (-0.33, 0.33):
+            add_box(bm_frame, (0.11, 0.11, 0.56), (sx, sy, 0.37))
+    add_box(bm_frame, (1.22, 0.74, 0.07), (0.0, 0.0, 0.12))
+    add_box(bm_frame, (1.22, 0.74, 0.07), (0.0, 0.0, 0.62))
+
+    # 3. Overhanging slightly crowned plank lid (z=0.65 .. 0.85)
+    add_box(bm_plank, (1.24, 0.78, 0.13), (0.0, 0.0, 0.72))
+    add_box(bm_plank, (1.18, 0.64, 0.07), (0.0, 0.0, 0.815))
+    # Lid end-cap timber trim ribs
+    for sx in (-0.59, 0.59):
+        add_box(bm_frame, (0.08, 0.80, 0.16), (sx, 0.0, 0.73))
+
+    # 4. Dark forged iron straps wrapping chest body & lid + rear hinges
+    for sx in (-0.36, 0.36):
+        # Vertical front & back body straps
+        add_box(bm_iron, (0.075, 0.76, 0.54), (sx, 0.0, 0.37))
+        # Over-the-lid iron arch strap
+        add_box(bm_iron, (0.08, 0.81, 0.14), (sx, 0.0, 0.73))
+        add_box(bm_iron, (0.08, 0.68, 0.08), (sx, 0.0, 0.82))
+        # Rear hinge barrel (+Y)
+        add_cylinder_between(
+            bm_iron, (sx - 0.05, 0.39, 0.65), (sx + 0.05, 0.39, 0.65), 0.032, 0.032, segments=6
+        )
+
+    # Forged iron side carry handles (±X)
+    for sx in (-1.0, 1.0):
+        add_box(bm_iron, (0.04, 0.24, 0.05), (sx * 0.61, 0.0, 0.45))
+        add_box(bm_iron, (0.07, 0.18, 0.04), (sx * 0.635, 0.0, 0.40))
+
+    # 5. Front brass/iron lock plate, hasp & ring facing -Y
+    add_box(bm_iron, (0.20, 0.05, 0.22), (0.0, -0.375, 0.58))
+    add_box(bm_clasp, (0.11, 0.06, 0.18), (0.0, -0.395, 0.61))
+    add_box(bm_clasp, (0.08, 0.07, 0.07), (0.0, -0.41, 0.54))
+
+    new_mesh_object(bpy, "StorageBoxPlanks", bm_plank, mat_plank)
+    new_mesh_object(bpy, "StorageBoxFrame", bm_frame, mat_frame)
+    new_mesh_object(bpy, "StorageBoxIron", bm_iron, mat_iron)
+    new_mesh_object(bpy, "StorageBoxClasp", bm_clasp, mat_clasp)
+
+
 def build_model(bpy: Any, params: dict[str, Any] | None = None) -> None:
     variant = (params or {}).get("variant", "campfire")
     if variant == "campfire":
@@ -494,5 +873,13 @@ def build_model(bpy: Any, params: dict[str, Any] | None = None) -> None:
         build_thatch_hut(bpy)
     elif variant == "palm-tree":
         build_palm_tree(bpy)
+    elif variant == "jungle-tree":
+        build_jungle_tree(bpy)
+    elif variant == "island-boulder":
+        build_island_boulder(bpy)
+    elif variant == "berry-bush":
+        build_berry_bush(bpy)
+    elif variant == "storage-box":
+        build_storage_box(bpy)
     else:
         raise ValueError(f"Unknown structures variant: {variant!r}")

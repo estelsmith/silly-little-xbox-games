@@ -1,21 +1,32 @@
 import { describe, expect, it } from "vitest";
 import {
+  ALL_ENGRAM_IDS,
+  ALL_PLAYER_STATS,
+  ALL_RESOURCE_IDS,
+  CRAFT_RECIPES,
+  ENGRAM_SPECS,
+  HOTBAR_SLOT_COUNT,
   ISLAND_BOUNDARY_RADIUS,
+  MAX_WATERSKIN_CHARGES,
   OBELISK_PLATEAU_Y,
   OBELISK_POS,
   PLAYER_SPAWN,
+  RESOURCE_WEIGHTS,
   REX_CLEARING_POS,
   formatClockTime,
   getDayPhase,
   getXpToNextLevel,
 } from "./constants.ts";
 import {
+  DISTANT_OBELISKS,
+  ISLAND_MAP_BOUNDS,
   SUPPLY_BEACON_PADS,
   computeIslandBoundaryPush,
   generateInitialDinos,
   generateInitialResourceNodes,
   isWaterAt,
   sampleBiome,
+  sampleCoastRadius,
   sampleRiverCenterZ,
   sampleTerrainHeight,
   sampleTerrainSlope,
@@ -36,6 +47,73 @@ describe("ark-survival constants & worldData", () => {
     expect(formatClockTime(1350)).toBe("10:30 PM");
     expect(getXpToNextLevel(1)).toBe(60);
     expect(getXpToNextLevel(4)).toBe(195);
+  });
+
+  it("exposes valid 7-slot hotbar, 16 engrams, 19 recipes, player stats, and resource weights", () => {
+    expect(HOTBAR_SLOT_COUNT).toBe(7);
+    expect(MAX_WATERSKIN_CHARGES).toBe(3);
+    expect(ALL_PLAYER_STATS).toEqual(["health", "stamina", "weight", "melee"]);
+
+    expect(ALL_ENGRAM_IDS.length).toBe(16);
+    expect(ENGRAM_SPECS.length).toBe(16);
+    expect(ENGRAM_SPECS.map((spec) => spec.id)).toEqual(ALL_ENGRAM_IDS);
+
+    const torchSpec = ENGRAM_SPECS.find((spec) => spec.id === "torch");
+    expect(torchSpec?.label).toBe("Torch");
+    expect(ENGRAM_SPECS.find((spec) => spec.id === "waterskin")).toMatchObject({
+      minLevel: 1,
+      epCost: 1,
+    });
+    expect(ENGRAM_SPECS.find((spec) => spec.id === "bola")).toMatchObject({
+      minLevel: 2,
+      epCost: 2,
+    });
+    expect(ENGRAM_SPECS.find((spec) => spec.id === "storage-box")).toMatchObject({
+      minLevel: 2,
+      epCost: 2,
+    });
+    expect(ENGRAM_SPECS.find((spec) => spec.id === "wood-shelter")).toMatchObject({
+      minLevel: 3,
+      epCost: 3,
+    });
+
+    expect(CRAFT_RECIPES.length).toBe(19);
+    const recipeIds = new Set(CRAFT_RECIPES.map((recipe) => recipe.id));
+    expect(recipeIds.size).toBe(19);
+    for (const engramId of ALL_ENGRAM_IDS) {
+      expect(recipeIds.has(engramId)).toBe(true);
+    }
+    expect(recipeIds.has("narcotic")).toBe(true);
+    expect(recipeIds.has("tranq-arrows")).toBe(true);
+    expect(recipeIds.has("cook-meat")).toBe(true);
+    expect(CRAFT_RECIPES.find((recipe) => recipe.id === "bola")?.label).toContain("×2");
+
+    for (const resourceId of ALL_RESOURCE_IDS) {
+      const weight = RESOURCE_WEIGHTS[resourceId];
+      expect(Number.isFinite(weight)).toBe(true);
+      expect(weight).toBeGreaterThan(0);
+    }
+    expect(RESOURCE_WEIGHTS.stone).toBeGreaterThan(RESOURCE_WEIGHTS.wood);
+    expect(RESOURCE_WEIGHTS.wood).toBeGreaterThan(RESOURCE_WEIGHTS.thatch);
+  });
+
+  it("exports organic coastline sampling, distant horizon obelisks, and island map bounds", () => {
+    const radii: number[] = [];
+    for (let i = 0; i < 16; i += 1) {
+      const angle = (i / 16) * Math.PI * 2;
+      const radius = sampleCoastRadius(Math.cos(angle) * 50, Math.sin(angle) * 50);
+      expect(radius).toBeGreaterThanOrEqual(84);
+      expect(radius).toBeLessThanOrEqual(100);
+      radii.push(radius);
+    }
+    // Organic coastline is non-circular
+    expect(Math.max(...radii) - Math.min(...radii)).toBeGreaterThan(4);
+
+    expect(DISTANT_OBELISKS).toEqual([
+      { id: "red", x: -148, y: 8, z: -112, colorHex: "#FF4A42" },
+      { id: "blue", x: -136, y: 12, z: 126, colorHex: "#4FE8FF" },
+    ]);
+    expect(ISLAND_MAP_BOUNDS).toEqual({ min: -110, max: 110 });
   });
 
   it("produces continuous, climbable terrain with flat spawn cove, shallow river, and Obelisk plateau", () => {

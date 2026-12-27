@@ -20,6 +20,19 @@ export const SUPPLY_BEACON_PADS: readonly SupplyBeaconPadSpec[] = [
   { id: "beacon-pad-3", x: 38, z: 36, tier: "gold" },
 ];
 
+export const DISTANT_OBELISKS: readonly {
+  readonly id: "red" | "blue";
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly colorHex: string;
+}[] = [
+  { id: "red", x: -148, y: 8, z: -112, colorHex: "#FF4A42" },
+  { id: "blue", x: -136, y: 12, z: 126, colorHex: "#4FE8FF" },
+];
+
+export const ISLAND_MAP_BOUNDS = { min: -110, max: 110 } as const;
+
 function clamp01(value: number): number {
   return Math.max(0, Math.min(1, value));
 }
@@ -39,7 +52,7 @@ export function sampleRiverCenterZ(x: number): number {
 /**
  * Organic island coastline radius (meters from origin) for a given polar angle.
  */
-function sampleCoastRadius(x: number, z: number): number {
+export function sampleCoastRadius(x: number, z: number): number {
   const angle = Math.atan2(z, x);
   return 92 + 4.8 * Math.sin(angle * 3 + 0.4) + 3.2 * Math.cos(angle * 5 - 0.7);
 }
