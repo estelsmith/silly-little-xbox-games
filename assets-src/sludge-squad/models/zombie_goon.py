@@ -51,11 +51,17 @@ def srgb_to_linear(c: float) -> float:
     return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
 
 
-def hex_color(hex_str: str) -> tuple[float, float, float]:
+def hex_srgb(hex_str: str) -> tuple[float, float, float]:
     h = hex_str.lstrip("#")
-    r = int(h[0:2], 16) / 255.0
-    g = int(h[2:4], 16) / 255.0
-    b = int(h[4:6], 16) / 255.0
+    return (
+        int(h[0:2], 16) / 255.0,
+        int(h[2:4], 16) / 255.0,
+        int(h[4:6], 16) / 255.0,
+    )
+
+
+def hex_color(hex_str: str) -> tuple[float, float, float]:
+    r, g, b = hex_srgb(hex_str)
     return (srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b))
 
 
@@ -164,23 +170,23 @@ def _gen_crystal_maps(
     ridge = 1.0 - np.abs(2.0 * n_streaks - 1.0)
 
     if is_crown:
-        # Deep ruby-crimson root -> fiery volcanic crimson-orange -> hot molten amber-gold crest
-        c_base = np.array([0.48, 0.04, 0.03], dtype=np.float32)[None, None, :]
-        c_mid = np.array([0.92, 0.20, 0.04], dtype=np.float32)[None, None, :]
-        c_tip = np.array([1.00, 0.58, 0.12], dtype=np.float32)[None, None, :]
+        # Deep jagged obsidian-crimson root (#9A001F) -> arterial crimson (#EB1618) -> molten amber tips
+        c_base = np.array([0.24, 0.02, 0.04], dtype=np.float32)[None, None, :]
+        c_mid = np.array([0.78, 0.05, 0.09], dtype=np.float32)[None, None, :]
+        c_tip = np.array([0.96, 0.24, 0.09], dtype=np.float32)[None, None, :]
     else:
-        # Dark obsidian-red root -> fiery ember orange-crimson tip (reads crisply against dark armor!)
-        c_base = np.array([0.24, 0.05, 0.04], dtype=np.float32)[None, None, :]
-        c_mid = np.array([0.86, 0.18, 0.04], dtype=np.float32)[None, None, :]
-        c_tip = np.array([1.00, 0.52, 0.10], dtype=np.float32)[None, None, :]
+        # Dark jagged obsidian-crimson shard (#180408 -> #9A001F -> #EB1618 glowing vein crests)
+        c_base = np.array([0.10, 0.025, 0.04], dtype=np.float32)[None, None, :]
+        c_mid = np.array([0.60, 0.01, 0.12], dtype=np.float32)[None, None, :]
+        c_tip = np.array([0.92, 0.09, 0.10], dtype=np.float32)[None, None, :]
 
-    albedo = c_base + (c_mid - c_base) * _smoothstep_np(0.18, 0.64, heat)[..., None]
-    hot = _smoothstep_np(0.58, 0.92, heat * 0.72 + ridge * 0.36)[..., None]
-    albedo = albedo * (1.0 - hot * 0.80) + c_tip * (hot * 0.80)
+    albedo = c_base + (c_mid - c_base) * _smoothstep_np(0.20, 0.66, heat)[..., None]
+    hot = _smoothstep_np(0.60, 0.94, heat * 0.68 + ridge * 0.38)[..., None]
+    albedo = albedo * (1.0 - hot * 0.78) + c_tip * (hot * 0.78)
 
-    # Dark volcanic glass inclusion striations for crystalline depth
-    vein_dark = _smoothstep_np(0.78, 0.94, (1.0 - n_streaks) * 0.65 + (1.0 - yv) * 0.45) * 0.48
-    root_col = np.array([0.12, 0.02, 0.02], dtype=np.float32)[None, None, :]
+    # Dark volcanic obsidian glass striations for sharp crystalline depth
+    vein_dark = _smoothstep_np(0.74, 0.92, (1.0 - n_streaks) * 0.68 + (1.0 - yv) * 0.48) * 0.58
+    root_col = np.array([0.07, 0.015, 0.025], dtype=np.float32)[None, None, :]
     albedo = albedo * (1.0 - vein_dark[..., None]) + root_col * vein_dark[..., None]
 
     bump = np.clip(0.32 + ridge * 0.54 + (n_facet - 0.5) * 0.18, 0.0, 1.0).astype(np.float32)
@@ -188,8 +194,123 @@ def _gen_crystal_maps(
 
 
 # ---------------------------------------------------------------------------
-# Deterministic Organic Noise & Multi-Material BMesh Builder
+# Deterministic Organic Noise & UV-Atlas Single-Mesh Bone Builder
 # ---------------------------------------------------------------------------
+#
+# GoonBodyAtlas (512x512 2x2 POT UV atlas — Albedo + ORM + Normal + Emissive):
+#   [  0:256,   0:256] -> "obsidian"  (charcoal volcanic carapace armor)
+#   [  0:256, 256:512] -> "muscle"    (charred crimson-umber mutant flesh)
+#   [256:512,   0:256] -> "claws"     (dark obsidian claws, fangs, foot sole)
+#   [256:512, 256:512] -> "ember_pip" (emissive arterial-crimson body crystal pips)
+#
+# GoonCrystalGlow (256x128 2-tile POT Emissive PBR — Albedo + ORM + Normal + Emissive):
+#   [  0:128,   0:128] -> "crown_crystal" (jagged glowing crimson-amber CrystalCrown)
+#   [  0:128, 128:256] -> "eye_glow"      (blazing molten amber EyeL / EyeR)
+
+_BODY_ATLAS_RECTS: dict[str, tuple[float, float, float, float]] = {
+    "obsidian": (0.020, 0.020, 0.480, 0.480),
+    "muscle": (0.520, 0.020, 0.980, 0.480),
+    "claws": (0.040, 0.540, 0.460, 0.960),
+    "ember_pip": (0.520, 0.520, 0.980, 0.980),
+}
+
+_CRYSTAL_ATLAS_RECTS: dict[str, tuple[float, float, float, float]] = {
+    "crown_crystal": (0.025, 0.040, 0.475, 0.960),
+    "eye_glow": (0.560, 0.080, 0.940, 0.920),
+}
+
+
+def _feather_bump_border(bump: np.ndarray, margin: int = 3) -> np.ndarray:
+    """Blend outer border pixels of a height tile toward 0.5 to prevent Sobel edge bleed."""
+    out = np.array(bump, dtype=np.float32, copy=True)
+    h, w = out.shape
+    for i in range(margin):
+        alpha = float(i) / float(max(1, margin))
+        out[i, :] = 0.5 + (out[i, :] - 0.5) * alpha
+        out[h - 1 - i, :] = 0.5 + (out[h - 1 - i, :] - 0.5) * alpha
+        out[:, i] = 0.5 + (out[:, i] - 0.5) * alpha
+        out[:, w - 1 - i] = 0.5 + (out[:, w - 1 - i] - 0.5) * alpha
+    return out
+
+
+def _attach_emissive_map(
+    mat: Any,
+    tex_name: str,
+    emissive_srgb: np.ndarray,
+    *,
+    strength: float,
+    jpeg_quality: int = 74,
+) -> None:
+    """Attach an sRGB emissive texture + emission strength to a Principled BSDF material."""
+    nt = mat.node_tree
+    bsdf = nt.nodes.get("Principled BSDF")
+    if bsdf is None or "Emission Color" not in bsdf.inputs:
+        return
+    emit_img = pbr.pack_numpy_texture(
+        tex_name,
+        emissive_srgb,
+        jpeg_quality=jpeg_quality,
+        colorspace="sRGB",
+    )
+    emit_node = nt.nodes.new("ShaderNodeTexImage")
+    emit_node.image = emit_img
+    emit_node.location = (-520, -600)
+    nt.links.new(emit_node.outputs["Color"], bsdf.inputs["Emission Color"])
+    if "Emission Strength" in bsdf.inputs:
+        bsdf.inputs["Emission Strength"].default_value = float(strength)
+
+
+def _apply_unit_uvs(tmp: bmesh.types.BMesh, *, smooth: bool) -> None:
+    """Assign strictly [0..1]x[0..1] UVs to a closed primitive with zero wrap-seam spillover."""
+    uv_layer = tmp.loops.layers.uv.verify()
+    if len(tmp.verts) == 0 or len(tmp.faces) == 0:
+        return
+
+    zs = [v.co.z for v in tmp.verts]
+    z_min = min(zs)
+    z_max = max(zs)
+    z_span = z_max - z_min
+
+    if smooth and z_span > 0.03:
+        inv_n = 1.0 / float(len(tmp.verts))
+        cx = sum(v.co.x for v in tmp.verts) * inv_n
+        cy = sum(v.co.y for v in tmp.verts) * inv_n
+        inv_pi = 1.0 / math.pi
+        inv_z = 1.0 / max(1e-5, z_span)
+        for face in tmp.faces:
+            for loop in face.loops:
+                co = loop.vert.co
+                u = abs(math.atan2(co.y - cy, co.x - cx)) * inv_pi
+                v = (co.z - z_min) * inv_z
+                loop[uv_layer].uv = (max(0.0, min(1.0, u)), max(0.0, min(1.0, v)))
+        return
+
+    pbr.apply_box_uvs(tmp, scale=1.0)
+    u_min = float("inf")
+    u_max = float("-inf")
+    v_min = float("inf")
+    v_max = float("-inf")
+    for face in tmp.faces:
+        for loop in face.loops:
+            u, v = loop[uv_layer].uv
+            if u < u_min:
+                u_min = u
+            if u > u_max:
+                u_max = u
+            if v < v_min:
+                v_min = v
+            if v > v_max:
+                v_max = v
+    span = max(1e-5, u_max - u_min, v_max - v_min)
+    inv_span = 1.0 / span
+    u_pad = 0.5 * (1.0 - (u_max - u_min) * inv_span)
+    v_pad = 0.5 * (1.0 - (v_max - v_min) * inv_span)
+    for face in tmp.faces:
+        for loop in face.loops:
+            u, v = loop[uv_layer].uv
+            nu = (u - u_min) * inv_span + u_pad
+            nv = (v - v_min) * inv_span + v_pad
+            loop[uv_layer].uv = (max(0.0, min(1.0, nu)), max(0.0, min(1.0, nv)))
 
 
 def organic_hash(x: float, y: float, z: float, seed: float = 0.0) -> float:
@@ -200,52 +321,60 @@ def organic_hash(x: float, y: float, z: float, seed: float = 0.0) -> float:
 
 
 class MultiMatBMesh:
-    """Accumulates closed smooth/faceted sub-meshes with per-face materials."""
+    """Packs all primitives of an articulated bone into ONE single-material UV-atlas mesh."""
 
-    def __init__(self) -> None:
-        self.bm: bmesh.types.BMesh = bmesh.new()
-        self.materials: list[Any] = []
-        self._mat_map: dict[int, int] = {}
-
-    def mat_index(self, mat: Any) -> int:
-        key = id(mat)
-        idx = self._mat_map.get(key)
-        if idx is None:
-            idx = len(self.materials)
-            self.materials.append(mat)
-            self._mat_map[key] = idx
-        return idx
+    def __init__(self, *, use_crystal_atlas: bool = False) -> None:
+        self._use_crystal_atlas = use_crystal_atlas
+        self._bm = bmesh.new()
+        self._uv = self._bm.loops.layers.uv.verify()
 
     def merge_closed(self, tmp: bmesh.types.BMesh, mat: Any, *, smooth: bool = True) -> None:
+        slot = str(mat)
+        bmesh.ops.remove_doubles(tmp, verts=tmp.verts, dist=1e-4)
         bmesh.ops.recalc_face_normals(tmp, faces=tmp.faces)
-        m_idx = self.mat_index(mat)
+
+        _apply_unit_uvs(tmp, smooth=smooth)
+        tmp_uv = tmp.loops.layers.uv.verify()
+
+        if self._use_crystal_atlas:
+            u0, v0, u1, v1 = _CRYSTAL_ATLAS_RECTS.get(slot, _CRYSTAL_ATLAS_RECTS["crown_crystal"])
+        else:
+            u0, v0, u1, v1 = _BODY_ATLAS_RECTS.get(slot, _BODY_ATLAS_RECTS["obsidian"])
+
+        du = u1 - u0
+        dv = v1 - v0
         tmp.verts.index_update()
-        vert_map = {v.index: self.bm.verts.new(v.co) for v in tmp.verts}
+        vert_map = {v.index: self._bm.verts.new(v.co) for v in tmp.verts}
         for f in tmp.faces:
             try:
-                nf = self.bm.faces.new([vert_map[v.index] for v in f.verts])
-                nf.material_index = m_idx
+                nf = self._bm.faces.new([vert_map[v.index] for v in f.verts])
                 nf.smooth = smooth
+                for src_loop, dst_loop in zip(f.loops, nf.loops):
+                    su, sv = src_loop[tmp_uv].uv
+                    dst_loop[self._uv].uv = (u0 + su * du, v0 + sv * dv)
             except ValueError:
                 pass
         tmp.free()
+
+    def build_mesh(self, bpy: Any, mesh_name: str, mats: dict[str, Any]) -> Any:
+        mesh = bpy.data.meshes.new(mesh_name)
+        self._bm.to_mesh(mesh)
+        self._bm.free()
+        mat = mats["_crystal_mat"] if self._use_crystal_atlas else mats["_body_mat"]
+        mesh.materials.append(mat)
+        mesh.update()
+        return mesh
 
     def build_object(
         self,
         bpy: Any,
         name: str,
+        mats: dict[str, Any],
         *,
         location: tuple[float, float, float] = (0.0, 0.0, 0.0),
         parent: Any = None,
-        uv_scale: float = 1.4,
     ) -> Any:
-        pbr.apply_box_uvs(self.bm, scale=uv_scale)
-        mesh = bpy.data.meshes.new(name)
-        self.bm.to_mesh(mesh)
-        self.bm.free()
-        for mat in self.materials:
-            mesh.materials.append(mat)
-        mesh.update()
+        mesh = self.build_mesh(bpy, name, mats)
         obj = bpy.data.objects.new(name, mesh)
         bpy.context.scene.collection.objects.link(obj)
         if parent is not None:
@@ -479,73 +608,109 @@ def add_crystal_shard(
 
 
 # ---------------------------------------------------------------------------
-# Material Palette (Strictly 6 PBR Materials)
+# Material Palette (Strictly 2 UV-Atlas PBR Materials: GoonBodyAtlas + GoonCrystalGlow)
 # ---------------------------------------------------------------------------
 
 
-def build_goon_palette(bpy: Any) -> dict[str, Any]:
+def build_goon_palette(_bpy: Any) -> dict[str, Any]:
     obs_a, obs_b = _gen_goon_obsidian_carapace_maps(size=256, seed=307)
     mus_a, mus_b = _gen_goon_muscle_maps(size=256, seed=313)
     pip_a, pip_b = _gen_crystal_maps(size=256, seed=317, is_crown=False)
-    crn_a, crn_b = _gen_crystal_maps(size=256, seed=331, is_crown=True)
+    crn_a, crn_b = _gen_crystal_maps(size=128, seed=331, is_crown=True)
+
+    # 1. GoonBodyAtlas (512x512 2x2 UV atlas for obsidian, muscle, claws, and emissive body ember_pips)
+    body_albedo = np.zeros((512, 512, 3), dtype=np.float32)
+    body_rough = np.full((512, 512), 0.35, dtype=np.float32)
+    body_metal = np.zeros((512, 512), dtype=np.float32)
+    body_bump = np.full((512, 512), 0.5, dtype=np.float32)
+    body_emit = np.zeros((512, 512, 3), dtype=np.float32)
+
+    # Bottom-left: obsidian carapace
+    body_albedo[0:256, 0:256, :] = obs_a
+    body_rough[0:256, 0:256] = 0.26
+    body_metal[0:256, 0:256] = 0.20
+    body_bump[0:256, 0:256] = _feather_bump_border(obs_b, margin=3)
+
+    # Bottom-right: muscular under-flesh
+    body_albedo[0:256, 256:512, :] = mus_a
+    body_rough[0:256, 256:512] = 0.46
+    body_metal[0:256, 256:512] = 0.06
+    body_bump[0:256, 256:512] = _feather_bump_border(mus_b, margin=3)
+
+    # Top-left: obsidian claws / fangs / foot sole
+    body_albedo[256:512, 0:256, :] = np.array(hex_srgb("#3B3230"), dtype=np.float32)[None, None, :]
+    body_rough[256:512, 0:256] = 0.30
+    body_metal[256:512, 0:256] = 0.36
+
+    # Top-right: glowing crimson ember crystal pips
+    body_albedo[256:512, 256:512, :] = pip_a
+    body_rough[256:512, 256:512] = 0.16
+    body_metal[256:512, 256:512] = 0.14
+    body_bump[256:512, 256:512] = _feather_bump_border(pip_b, margin=3)
+    pip_heat = np.clip(0.84 + 0.16 * pip_a[:, :, 0:1], 0.0, 1.0)
+    body_emit[256:512, 256:512, :] = np.clip(
+        np.array([0.80, 0.07, 0.10], dtype=np.float32)[None, None, :] * pip_heat,
+        0.0,
+        1.0,
+    )
+
+    body_mat = pbr.make_pbr_textured_material(
+        "GoonBodyAtlas",
+        body_albedo,
+        roughness_map=body_rough,
+        metallic=body_metal,
+        bump_map=body_bump,
+        bump_strength=0.42,
+        jpeg_quality=76,
+    )
+    _attach_emissive_map(body_mat, "GoonBodyAtlas_emit", body_emit, strength=1.10, jpeg_quality=72)
+
+    # 2. GoonCrystalGlow (256x128 2-tile emissive PBR for CrystalCrown + EyeL/EyeR)
+    crys_albedo = np.zeros((128, 256, 3), dtype=np.float32)
+    crys_rough = np.full((128, 256), 0.12, dtype=np.float32)
+    crys_metal = np.zeros((128, 256), dtype=np.float32)
+    crys_bump = np.full((128, 256), 0.5, dtype=np.float32)
+    crys_emit = np.zeros((128, 256, 3), dtype=np.float32)
+
+    # Left half [0:128, 0:128]: fiery arterial-crimson CrystalCrown
+    crys_albedo[:, 0:128, :] = crn_a
+    crys_rough[:, 0:128] = 0.12
+    crys_metal[:, 0:128] = 0.10
+    crys_bump[:, 0:128] = _feather_bump_border(crn_b, margin=3)
+    crn_heat = np.clip(0.82 + 0.24 * crn_a[:, :, 0:1], 0.0, 1.0)
+    # Encoded for Emission Strength = 6.5 so crown glows at ~1.45 effective linear radiance
+    crys_emit[:, 0:128, :] = np.clip(
+        np.array([0.49, 0.045, 0.045], dtype=np.float32)[None, None, :] * crn_heat,
+        0.0,
+        1.0,
+    )
+
+    # Right half [0:128, 128:256]: blazing molten amber EyeL / EyeR
+    crys_albedo[:, 128:256, :] = np.array(hex_srgb("#FFAA18"), dtype=np.float32)[None, None, :]
+    crys_rough[:, 128:256] = 0.10
+    crys_metal[:, 128:256] = 0.0
+    crys_emit[:, 128:256, :] = np.array(hex_srgb("#FF6E08"), dtype=np.float32)[None, None, :]
+
+    crystal_mat = pbr.make_pbr_textured_material(
+        "GoonCrystalGlow",
+        crys_albedo,
+        roughness_map=crys_rough,
+        metallic=crys_metal,
+        bump_map=crys_bump,
+        bump_strength=0.38,
+        jpeg_quality=76,
+    )
+    _attach_emissive_map(crystal_mat, "GoonCrystalGlow_emit", crys_emit, strength=6.5, jpeg_quality=74)
 
     return {
-        "obsidian": pbr.make_pbr_textured_material(
-            "GoonObsidianCarapace",
-            obs_a,
-            bump_map=obs_b,
-            bump_strength=0.44,
-            metallic=0.20,
-            roughness=0.26,
-            jpeg_quality=78,
-        ),
-        "muscle": pbr.make_pbr_textured_material(
-            "GoonMuscularFlesh",
-            mus_a,
-            bump_map=mus_b,
-            bump_strength=0.38,
-            metallic=0.06,
-            roughness=0.46,
-            jpeg_quality=76,
-        ),
-        "ember_pip": pbr.make_pbr_textured_material(
-            "GoonEmberCrystal",
-            pip_a,
-            bump_map=pip_b,
-            bump_strength=0.36,
-            metallic=0.10,
-            roughness=0.16,
-            emission_color=(0.94, 0.16, 0.03),
-            emission_strength=1.15,
-            jpeg_quality=78,
-        ),
-        "crown_crystal": pbr.make_pbr_textured_material(
-            "GoonCrownCrystal",
-            crn_a,
-            bump_map=crn_b,
-            bump_strength=0.38,
-            metallic=0.08,
-            roughness=0.12,
-            emission_color=(0.96, 0.18, 0.03),
-            emission_strength=1.48,
-            jpeg_quality=78,
-        ),
-        "eye_glow": make_solid_material(
-            bpy,
-            "GoonMoltenEyes",
-            "#FFAA18",
-            roughness=0.10,
-            metallic=0.0,
-            emission_hex="#FF6E08",
-            emission_strength=6.5,
-        ),
-        "claws": make_solid_material(
-            bpy,
-            "GoonObsidianClaws",
-            "#3B3230",
-            roughness=0.30,
-            metallic=0.36,
-        ),
+        "_body_mat": body_mat,
+        "_crystal_mat": crystal_mat,
+        "obsidian": "obsidian",
+        "muscle": "muscle",
+        "claws": "claws",
+        "ember_pip": "ember_pip",
+        "crown_crystal": "crown_crystal",
+        "eye_glow": "eye_glow",
     }
 
 
@@ -744,7 +909,7 @@ def build_torso(bpy: Any, body_pivot: Any, mats: dict[str, Any]) -> Any:
             seed=92.0 + idx * 4.3,
         )
 
-    return tb.build_object(bpy, "Torso", location=(0.0, 0.0, 0.0), parent=body_pivot, uv_scale=1.35)
+    return tb.build_object(bpy, "Torso", mats, location=(0.0, 0.0, 0.0), parent=body_pivot)
 
 
 def build_head_and_crown(
@@ -866,30 +1031,37 @@ def build_head_and_crown(
         )
 
     head_obj = hb.build_object(
-        bpy, "Head", location=head_pivot_local, parent=body_pivot, uv_scale=2.2
+        bpy, "Head", mats, location=head_pivot_local, parent=body_pivot
     )
 
-    # Blazing Molten Amber Eyes recessed beneath the heavy obsidian brow
+    # Blazing Molten Amber Eyes sharing 1 single GoonEyeMesh datablock (batches EyeL+EyeR into 1 draw!)
+    eb = MultiMatBMesh(use_crystal_atlas=True)
+    add_sculpted_plate(
+        eb,
+        (0.0, 0.0, 0.0),
+        (0.026, 0.022, 0.019),
+        mats["eye_glow"],
+        seg_u=6,
+        seg_v=4,
+        noise_amp=0.0,
+        smooth=True,
+    )
+    eye_mesh = eb.build_mesh(bpy, "GoonEyeMesh", mats)
+
     def make_eye(name: str, pos: tuple[float, float, float]) -> Any:
-        eb = MultiMatBMesh()
-        add_sculpted_plate(
-            eb,
-            (0.0, 0.0, 0.0),
-            (0.026, 0.022, 0.019),
-            mats["eye_glow"],
-            seg_u=6,
-            seg_v=4,
-            noise_amp=0.0,
-            smooth=True,
-        )
-        return eb.build_object(bpy, name, location=pos, parent=head_obj, uv_scale=3.0)
+        eye_obj = bpy.data.objects.new(name, eye_mesh)
+        bpy.context.scene.collection.objects.link(eye_obj)
+        eye_obj.parent = head_obj
+        eye_obj.matrix_parent_inverse = Matrix.Identity(4)
+        eye_obj.location = Vector(pos)
+        return eye_obj
 
     eye_l = make_eye("EyeL", (-0.050, -0.136, 0.158))
     eye_r = make_eye("EyeR", (0.050, -0.136, 0.158))
 
     # Signature Towering Jagged Glowing Crimson-Amber CrystalCrown (Weak Spot child of Head!)
     # Matches Panel 4: fierce flame-crest volcanic crystal spires sweeping up & slightly back!
-    cb = MultiMatBMesh()
+    cb = MultiMatBMesh(use_crystal_atlas=True)
     add_sculpted_plate(
         cb,
         (0.0, 0.005, 0.035),
@@ -938,7 +1110,7 @@ def build_head_and_crown(
         )
 
     crown_obj = cb.build_object(
-        bpy, "CrystalCrown", location=(0.0, 0.01, 0.16), parent=head_obj, uv_scale=2.2
+        bpy, "CrystalCrown", mats, location=(0.0, 0.01, 0.16), parent=head_obj
     )
     return head_obj, crown_obj, eye_l, eye_r
 
@@ -1070,7 +1242,7 @@ def build_arm(
             seed=270.0 + f_idx,
         )
 
-    return ab.build_object(bpy, name, location=shoulder_pivot, parent=body_pivot, uv_scale=1.5)
+    return ab.build_object(bpy, name, mats, location=shoulder_pivot, parent=body_pivot)
 
 
 def build_leg(
@@ -1207,7 +1379,7 @@ def build_leg(
         tmp_s.faces.new((bot_v[i], bot_v[ni], top_v[ni], top_v[i]))
     lb.merge_closed(tmp_s, mats["claws"], smooth=False)
 
-    return lb.build_object(bpy, name, location=hip_pivot, parent=None, uv_scale=1.35)
+    return lb.build_object(bpy, name, mats, location=hip_pivot, parent=None)
 
 
 # ---------------------------------------------------------------------------

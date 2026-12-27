@@ -1087,6 +1087,9 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     const catalog = new ToxicModelCatalog(scene);
     const renderer = new ToxicWorldRenderer(scene, sim.world, catalog);
 
+    // Hub interior root starts enabled before first sync() so Hub shader warmup compiles its materials
+    expect(scene.getTransformNodeByName("hub-interior-root")?.isEnabled()).toBe(true);
+
     // 1. Sky-dome whiteout bug fix: emissiveColor MUST be Black when emissiveTexture is attached
     const skyMat = scene.getMaterialByName("toxic-sky-dome-mat") as StandardMaterial | null;
     expect(skyMat).not.toBeNull();
@@ -1145,6 +1148,11 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(puddleMat?.isFrozen).toBe(true);
     expect(puddleMat?.disableDepthWrite).toBe(true);
     expect(puddleMat?.alpha).toBeCloseTo(0.58, 2);
+    if (puddleMat?.reflectionFresnelParameters) {
+      expect(puddleMat.reflectionFresnelParameters.bias).toBeLessThanOrEqual(0.08);
+      expect(puddleMat.reflectionFresnelParameters.power).toBeGreaterThanOrEqual(3.2);
+      expect(puddleMat.reflectionFresnelParameters.rightColor.b).toBeLessThan(0.1);
+    }
     expect(scene.getMeshByName("static-mud-puddles")?.receiveShadows).toBe(false);
 
     // 4 varied asymmetric distant PNW conifer silhouette prototypes batched via ThinInstances
@@ -1216,7 +1224,12 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
 
     // 6. ShadowCasterRegistrar, setShadowsPaused/setStaticPaused, infiniteDistance skyDome & Hub interior culling
     const skyDome = scene.getMeshByName("toxic-sky-dome");
+    expect(skyDome).not.toBeNull();
     expect(skyDome?.infiniteDistance).toBe(true);
+    const skyExtents = skyDome?.getBoundingInfo().boundingBox.extendSize;
+    const skyRadius = skyExtents ? Math.max(skyExtents.x, skyExtents.y, skyExtents.z) : Infinity;
+    expect(skyRadius).toBeGreaterThan(0);
+    expect(skyRadius).toBeLessThan(220);
 
     const hubInterior = scene.getTransformNodeByName("hub-interior-root");
     expect(hubInterior).not.toBeNull();
@@ -1225,6 +1238,7 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     renderer.sync(sim);
     expect(hubInterior?.isEnabled()).toBe(true);
 
+    // Disabled throughout active mission mode even when positioned near/inside the Outpost terrace
     sim.mode = "playing";
     sim.player.inVehicle = false;
     sim.player.z = 10;
@@ -1232,6 +1246,19 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     expect(hubInterior?.isEnabled()).toBe(false);
 
     sim.player.z = -30;
+    renderer.sync(sim);
+    expect(hubInterior?.isEnabled()).toBe(false);
+
+    sim.player.z = -54;
+    renderer.sync(sim);
+    expect(hubInterior?.isEnabled()).toBe(false);
+
+    sim.player.z = -72;
+    renderer.sync(sim);
+    expect(hubInterior?.isEnabled()).toBe(false);
+
+    // Re-enabled immediately on returning to Hub mode
+    sim.mode = "hub";
     renderer.sync(sim);
     expect(hubInterior?.isEnabled()).toBe(true);
 
@@ -1654,6 +1681,107 @@ describe("worldTextures procedural texture & normal-map pipeline", () => {
     renderer.setAtmospherePreset("red-tide");
     expect(vignetteSetSpy).toHaveBeenCalledTimes(1);
     expect(scene.imageProcessingConfiguration.vignetteColor).toBe(initialVignetteRef);
+
+    renderer.dispose();
+    catalog.dispose();
+    expect(scene.meshes).toHaveLength(0);
+    expect(scene.materials).toHaveLength(0);
+    expect(scene.textures).toHaveLength(0);
+    expect(scene.lights).toHaveLength(0);
+  });
+
+  it("distance-culls far fog-hidden valley prop rigs (> 92m) while keeping near props, skyline/nests, and warmup props enabled", () => {
+    const { scene } = createBrowserLikeScene();
+    const sim = new SludgeSquadSimulation("strike");
+    const catalog = new ToxicModelCatalog(scene);
+    const renderer = new ToxicWorldRenderer(scene, sim.world, catalog);
+
+    sim.startMission();
+    sim.stage = "extraction";
+    sim.player.inVehicle = false;
+    sim.player.x = 0;
+    sim.player.z = -70;
+
+    // Props located > 95m north of (0, -70)
+    const farWreck = scene.getTransformNodeByName("wreck-root-wreck-drill-east"); // (14.5, 39.5) -> ~110.5m
+    const farSandbag = scene.getTransformNodeByName("sandbag-root-sandbag-helipad-ne"); // (7.5, 76) -> ~146.2m
+    const farBarrier = scene.getTransformNodeByName("barrier-root-extract-barrier-w"); // (-15, 72.75) -> ~143.5m
+    const farPylon = scene.getTransformNodeByName("pylon-root-pylon-pit-w"); // (-22, 64) -> ~135.8m
+    const farBarrel = scene.getTransformNodeByName("barrel-root-barrel-10"); // (8, 66) -> ~136.2m
+    const farCrate = scene.getTransformNodeByName("crate-root-crate-4"); // (24, 68) -> ~140.1m
+    const farFlare = scene.getTransformNodeByName("extraction-flare-root-0"); // near helipad z ~ 74 -> ~144m
+
+    // Near prop (< 85m) and non-culled skyline/nest landmarks
+    const nearWreck = scene.getTransformNodeByName("wreck-root-wreck-ramp-east"); // (13.5, -38.5) -> ~34.3m
+    const skyline = scene.getMeshByName("toxic-skyline-landmarks");
+    const farNest = scene.getTransformNodeByName("nest-alive-nest-3"); // (0, 56) -> 126m (must NEVER cull!)
+
+    expect(farWreck).not.toBeNull();
+    expect(farSandbag).not.toBeNull();
+    expect(farBarrier).not.toBeNull();
+    expect(farPylon).not.toBeNull();
+    expect(farBarrel).not.toBeNull();
+    expect(farCrate).not.toBeNull();
+    expect(farFlare).not.toBeNull();
+    expect(nearWreck).not.toBeNull();
+    expect(skyline).not.toBeNull();
+    expect(farNest).not.toBeNull();
+
+    // 1. Far props (> 95m) cull cleanly; near props, skyline, and far active Nests remain enabled
+    renderer.sync(sim);
+    expect(farWreck?.isEnabled()).toBe(false);
+    expect(farSandbag?.isEnabled()).toBe(false);
+    expect(farBarrier?.isEnabled()).toBe(false);
+    expect(farPylon?.isEnabled()).toBe(false);
+    expect(farBarrel?.isEnabled()).toBe(false);
+    expect(farCrate?.isEnabled()).toBe(false);
+    expect(farFlare?.isEnabled()).toBe(false);
+    expect(nearWreck?.isEnabled()).toBe(true);
+    expect(skyline?.isEnabled()).toBe(true);
+    expect(farNest?.isEnabled()).toBe(true);
+
+    // 2. Cached culled flag prevents redundant per-frame setEnabled() churn
+    const wreckSetSpy = farWreck ? vi.spyOn(farWreck, "setEnabled") : null;
+    const pylonSetSpy = farPylon ? vi.spyOn(farPylon, "setEnabled") : null;
+    renderer.sync(sim);
+    expect(wreckSetSpy).not.toHaveBeenCalled();
+    expect(pylonSetSpy).not.toHaveBeenCalled();
+
+    // 3. Shader warmup keeps all live prop roots enabled even when > 95m away
+    renderer.setShaderWarmupActive(true);
+    renderer.sync(sim);
+    expect(farWreck?.isEnabled()).toBe(true);
+    expect(farSandbag?.isEnabled()).toBe(true);
+    expect(farBarrier?.isEnabled()).toBe(true);
+    expect(farPylon?.isEnabled()).toBe(true);
+    expect(farBarrel?.isEnabled()).toBe(true);
+    expect(farCrate?.isEnabled()).toBe(true);
+    expect(farFlare?.isEnabled()).toBe(true);
+
+    // Ending warmup re-culls far props on next sync()
+    renderer.setShaderWarmupActive(false);
+    renderer.sync(sim);
+    expect(farWreck?.isEnabled()).toBe(false);
+    expect(farSandbag?.isEnabled()).toBe(false);
+    expect(farBarrier?.isEnabled()).toBe(false);
+    expect(farPylon?.isEnabled()).toBe(false);
+    expect(farBarrel?.isEnabled()).toBe(false);
+    expect(farCrate?.isEnabled()).toBe(false);
+    expect(farFlare?.isEnabled()).toBe(false);
+
+    // 4. Moving focus within < 85m re-enables all far props cleanly (while respecting exploded/unavailable state)
+    const barrel10 = sim.barrels.find((b) => b.id === "barrel-10");
+    if (barrel10) barrel10.exploded = true;
+    sim.player.x = 0;
+    sim.player.z = 50;
+    renderer.sync(sim);
+    expect(farWreck?.isEnabled()).toBe(true);
+    expect(farSandbag?.isEnabled()).toBe(true);
+    expect(farBarrier?.isEnabled()).toBe(true);
+    expect(farPylon?.isEnabled()).toBe(true);
+    expect(farBarrel?.isEnabled()).toBe(false); // exploded barrel stays disabled
+    expect(farCrate?.isEnabled()).toBe(true);
+    expect(farFlare?.isEnabled()).toBe(true);
 
     renderer.dispose();
     catalog.dispose();

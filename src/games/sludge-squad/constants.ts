@@ -247,3 +247,45 @@ export const RANGE_TARGET_POPUP_SEC = 3.0;
 export const HUB_BARREL_RESPAWN_SEC = 5.0;
 export const ACID_PUDDLE_DURATION_SEC = 7.0;
 export const MAX_ACID_PUDDLES = 12;
+
+export const COMMANDO_MODEL_BY_CLASS: Readonly<
+  Record<CommandoClassId, "commando-walter" | "commando-ruby" | "commando-cato" | "commando-astrid">
+> = {
+  strike: "commando-walter",
+  operator: "commando-ruby",
+  medic: "commando-astrid",
+  defender: "commando-cato",
+};
+
+export const PLAYER_MAX_HEARTS = 4;
+export const PLAYER_DOWNED_BLEEDOUT_SEC = 20;
+export const PLAYER_DOWNED_EYE_HEIGHT = 0.55;
+export const PLAYER_DOWNED_CRAWL_SPEED = 1.65;
+export const PLAYER_REVIVE_HOLD_SEC = 2.2;
+export const PLAYER_REVIVE_RADIUS = 3.2;
+export const PLAYER_OVERHEAL_CAP = 150;
+export const PLAYER_OVERHEAL_DECAY_PER_SEC = 2.5;
+export const MEDKIT_MAX_CARRY = 2;
+export const MEDKIT_STARTING_COUNT = 1;
+export const MEDKIT_HEAL_AMOUNT = 85;
+export const SLUDGE_SEED_BONUS_SCORE = 500;
+export const SLUDGE_SEED_INTERACT_RADIUS = 3.0;
+export const PING_TTL_SEC = 12.0;
+export const PING_MAX_RANGE = 90;
+export const HIT_INDICATOR_DURATION_SEC = 1.15;
+export const VEHICLE_HORN_COOLDOWN_SEC = 1.0;
+
+export const BOT_MAX_HP = 120;
+export const BOT_TELEPORT_DIST = 36;
+export const BOT_FOLLOW_SPEED = 6.2;
+export const BOT_FIRE_RANGE = 26;
+export const BOT_FIRE_INTERVAL_SEC = 0.42;
+export const BOT_DAMAGE = 14;
+export const BOT_REVIVE_TIME_SEC = 2.2;
+
+export const FORTIFICATION_MAX_HP: Readonly<Record<FortificationKind, number>> = {
+  "barbed-wire": 260,
+  "shock-coil": 320,
+  "auto-turret": 300,
+  "floodlight-generator": 280,
+};

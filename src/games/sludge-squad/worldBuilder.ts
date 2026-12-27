@@ -7,6 +7,7 @@ import { DirectionalLight } from "@babylonjs/core/Lights/directionalLight";
 import { HemisphericLight } from "@babylonjs/core/Lights/hemisphericLight";
 import { PointLight } from "@babylonjs/core/Lights/pointLight";
 import { ShadowGenerator } from "@babylonjs/core/Lights/Shadows/shadowGenerator";
+import { FresnelParameters } from "@babylonjs/core/Materials/fresnelParameters";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import type { BaseTexture } from "@babylonjs/core/Materials/Textures/baseTexture";
 import { DynamicTexture } from "@babylonjs/core/Materials/Textures/dynamicTexture";
@@ -75,6 +76,7 @@ interface PylonRig {
   readonly fallbacks: AbstractMesh[];
   instance: ModelInstance | null;
   usingModel: boolean;
+  culled: boolean;
 }
 
 interface NestRig {
@@ -126,21 +128,27 @@ interface WreckFireSlot {
 
 interface BarrelRig {
   readonly id: string;
+  readonly x: number;
+  readonly z: number;
   readonly root: TransformNode;
   readonly fallbacks: AbstractMesh[];
   instance: ModelInstance | null;
   usingModel: boolean;
   lastExploded: boolean | null;
+  culled: boolean;
 }
 
 interface CrateRig {
   readonly id: string;
+  readonly x: number;
+  readonly z: number;
   readonly root: TransformNode;
   readonly beaconRing: InstancedMesh;
   readonly fallbacks: AbstractMesh[];
   instance: ModelInstance | null;
   usingModel: boolean;
   lastAvailable: boolean | null;
+  culled: boolean;
 }
 
 interface TendrilArchRig {
@@ -157,6 +165,7 @@ interface WreckRig {
   readonly fallbacks: AbstractMesh[];
   instance: ModelInstance | null;
   usingModel: boolean;
+  culled: boolean;
 }
 
 interface SandbagRig {
@@ -165,6 +174,7 @@ interface SandbagRig {
   readonly fallbacks: AbstractMesh[];
   instance: ModelInstance | null;
   usingModel: boolean;
+  culled: boolean;
 }
 
 interface BarracksTerminalRig {
@@ -190,6 +200,22 @@ interface HubAmmoCrateRig {
   usingModel: boolean;
 }
 
+interface LeonNpcRig {
+  readonly root: TransformNode;
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly baseYaw: number;
+  readonly fallbacks: AbstractMesh[];
+  instance: ModelInstance | null;
+  usingModel: boolean;
+  bodyPivot: TransformNode | null;
+  head: TransformNode | null;
+  armLeft: TransformNode | null;
+  armRight: TransformNode | null;
+  visibleCached: boolean | null;
+}
+
 interface BarrierRig {
   readonly id: string;
   readonly x: number;
@@ -198,15 +224,19 @@ interface BarrierRig {
   readonly fallbacks: AbstractMesh[];
   instance: ModelInstance | null;
   usingModel: boolean;
+  culled: boolean;
 }
 
 interface ExtractionFlareRig {
   readonly index: number;
+  readonly worldX: number;
+  readonly worldZ: number;
   readonly root: TransformNode;
   readonly flameMesh: InstancedMesh;
   readonly fallbacks: AbstractMesh[];
   instance: ModelInstance | null;
   usingModel: boolean;
+  culled: boolean;
 }
 
 interface FlareSmokeSlot {
@@ -428,9 +458,10 @@ const SHADOW_TEXEL_WORLD = SHADOW_FRUSTUM_SIZE / SHADOW_MAP_SIZE;
 const SHADOW_CULL_RADIUS = 34;
 const SHADOW_CULL_RADIUS_SQ = SHADOW_CULL_RADIUS * SHADOW_CULL_RADIUS;
 const SHADOW_CULL_RECHECK_SQ = 9;
+const PROP_CULL_DIST = 92;
+const PROP_CULL_DIST_SQ = PROP_CULL_DIST * PROP_CULL_DIST;
 const STATIC_MODEL_SHADOW_EXCLUDE_RE = /(lamp|beacon|light|glow|screen|display|bolt|trim|glass)/i;
 const PINE_BOUGH_SHADOW_EXCLUDE_RE = /(bough|twig|branch|leaf|needle|canopy|foliage)/i;
-const HUB_INTERIOR_CULL_Z = -18;
 const RAIN_STREAK_COUNT = 90;
 const EMBER_MOTE_COUNT = 28;
 const SLUDGE_BLISTER_COUNT = 18;
@@ -567,6 +598,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
   private lastShadowCullX = Number.NaN;
   private lastShadowCullZ = Number.NaN;
   private shadowsPaused = false;
+  private shaderWarmupActive = false;
   private hubInteriorRoot: TransformNode | null = null;
   private hubInteriorVisible: boolean | null = null;
   private floodlightProtos: FloodlightPrototypes | null = null;
@@ -587,6 +619,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
   private readonly sandbagFallbackProtos: Mesh[] = [];
   private readonly sandbagFallbackMaterials: StandardMaterial[] = [];
   private readonly barracksTerminalFallbackMaterials: StandardMaterial[] = [];
+  private readonly leonFallbackMaterials: StandardMaterial[] = [];
   private readonly classLockerFallbackMaterials: StandardMaterial[] = [];
   private readonly hubAmmoFallbackMaterials: StandardMaterial[] = [];
   private readonly barrierFallbackMaterials: StandardMaterial[] = [];
@@ -609,6 +642,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
   private readonly sandbagRigs: SandbagRig[] = [];
   private readonly barrierRigs: BarrierRig[] = [];
   private barracksTerminalRig: BarracksTerminalRig | null = null;
+  private leonNpcRig: LeonNpcRig | null = null;
   private classLockerRig: ClassLockerRig | null = null;
   private hubAmmoCrateRig: HubAmmoCrateRig | null = null;
   private boulderBatchInstance: ModelInstance | null = null;
@@ -624,6 +658,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
   private readonly groundMistSlots: GroundMistSlot[] = [];
   private readonly wreckFireSlots: WreckFireSlot[] = [];
   private mudSludgeMat: StandardMaterial | null = null;
+  private puddleMat: StandardMaterial | null = null;
   private nestCoreMat: StandardMaterial | null = null;
   private corruptionApronProto: Mesh | null = null;
   private horizonMistBandTex: DynamicTexture | null = null;
@@ -787,6 +822,72 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
 
   public setStaticPaused(paused: boolean): void {
     this.setShadowsPaused(paused);
+  }
+
+  public setShaderWarmupActive(active: boolean): void {
+    if (this.disposed || this.shaderWarmupActive === active) {
+      return;
+    }
+    this.shaderWarmupActive = active;
+    if (!active || !this.built) {
+      return;
+    }
+    for (let i = 0; i < this.wreckRigs.length; i += 1) {
+      const rig = this.wreckRigs[i];
+      if (rig?.culled) {
+        rig.culled = false;
+        rig.root.setEnabled(true);
+      }
+    }
+    for (let i = 0; i < this.sandbagRigs.length; i += 1) {
+      const rig = this.sandbagRigs[i];
+      if (rig?.culled) {
+        rig.culled = false;
+        rig.root.setEnabled(true);
+      }
+    }
+    for (let i = 0; i < this.barrierRigs.length; i += 1) {
+      const rig = this.barrierRigs[i];
+      if (rig?.culled) {
+        rig.culled = false;
+        rig.root.setEnabled(true);
+      }
+    }
+    for (let i = 0; i < this.pylonRigs.length; i += 1) {
+      const rig = this.pylonRigs[i];
+      if (rig?.culled) {
+        rig.culled = false;
+        rig.root.setEnabled(true);
+      }
+    }
+    for (let i = 0; i < this.barrelRigs.length; i += 1) {
+      const rig = this.barrelRigs[i];
+      if (rig?.culled) {
+        rig.culled = false;
+        if (rig.lastExploded !== true && !rig.root.isEnabled()) {
+          rig.root.setEnabled(true);
+        }
+      }
+    }
+    for (let i = 0; i < this.crateRigs.length; i += 1) {
+      const rig = this.crateRigs[i];
+      if (rig?.culled) {
+        rig.culled = false;
+        if (rig.lastAvailable === true && !rig.root.isEnabled()) {
+          rig.root.setEnabled(true);
+        }
+      }
+    }
+    if (this.extraction) {
+      const flareRigs = this.extraction.flareRigs;
+      for (let i = 0; i < flareRigs.length; i += 1) {
+        const rig = flareRigs[i];
+        if (rig?.culled) {
+          rig.culled = false;
+          rig.root.setEnabled(true);
+        }
+      }
+    }
   }
 
   private addStaticShadowCaster(mesh: AbstractMesh, x: number, z: number): void {
@@ -2471,12 +2572,12 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
 
   private buildSkyAndTerrain(): void {
     // Inverted stormy twilight sky dome (emissiveColor = Black when emissiveTexture is attached!)
-    // infiniteDistance = true (unparented, unfrozen) centers the 200m dome on the camera so reduced camera.maxZ never clips the sky
+    // infiniteDistance = true (unparented, unfrozen) centers the 180m-radius dome on the camera so camera.maxZ = 225 never clips the sky
     const skyMat = this.makeEmissiveMat("toxic-sky-dome-mat", "#162230", {
       emissiveTexture: this.textures?.skyDiffuse ?? null,
       backFaceCulling: false,
     });
-    const skyDome = CreateSphere("toxic-sky-dome", { diameter: 400, segments: 20 }, this.scene);
+    const skyDome = CreateSphere("toxic-sky-dome", { diameter: 360, segments: 20 }, this.scene);
     skyDome.material = skyMat;
     skyDome.applyFog = false;
     skyDome.isPickable = false;
@@ -2728,17 +2829,40 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       maxLights: 3,
       freeze: false,
     });
+    if (this.scene.environmentTexture) {
+      mudSludgeMat.reflectionTexture = this.scene.environmentTexture;
+      const sludgeFresnel = new FresnelParameters();
+      sludgeFresnel.isEnabled = true;
+      sludgeFresnel.bias = 0.08;
+      sludgeFresnel.power = 3.4;
+      sludgeFresnel.leftColor = Color3.FromHexString("#4A7288");
+      sludgeFresnel.rightColor = Color3.FromHexString("#060A0E");
+      mudSludgeMat.reflectionFresnelParameters = sludgeFresnel;
+    }
     this.mudSludgeMat = mudSludgeMat;
     const waterShoreMask = this.createWaterShorelineMaskTexture();
-    const puddleMat = this.makeLitMat("toxic-mud-puddle-mat", "#070E12", {
+    const puddleMat = this.makeLitMat("toxic-mud-puddle-mat", "#050A0D", {
       opacityTexture: waterShoreMask,
-      specularHex: "#82B2C8",
-      specularPower: 76,
-      emissiveHex: "#030709",
+      specularHex: "#76A8BE",
+      specularPower: 112,
+      emissiveHex: "#020507",
       alpha: 0.58,
       disableDepthWrite: true,
       maxLights: 2,
+      freeze: false,
     });
+    if (this.scene.environmentTexture) {
+      puddleMat.reflectionTexture = this.scene.environmentTexture;
+      const puddleFresnel = new FresnelParameters();
+      puddleFresnel.isEnabled = true;
+      puddleFresnel.bias = 0.05;
+      puddleFresnel.power = 3.6;
+      puddleFresnel.leftColor = Color3.FromHexString("#5C879C");
+      puddleFresnel.rightColor = Color3.FromHexString("#04080B");
+      puddleMat.reflectionFresnelParameters = puddleFresnel;
+    }
+    puddleMat.freeze();
+    this.puddleMat = puddleMat;
 
     const mudBankMeshes: Mesh[] = [];
     const mudSludgeMeshes: Mesh[] = [];
@@ -3949,6 +4073,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
           fallbacks: [fbBody, fbStrip],
           instance: null,
           usingModel: false,
+          culled: false,
         });
       }
     }
@@ -4053,7 +4178,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       bucket: this.hubAmmoFallbackMaterials,
     });
 
-    // Cullable Zone 1 Hub interior group (hidden when player advances into Valley Zones 2-4, z > -18)
+    // Cullable Zone 1 Hub interior group (enabled only in Hub mode & during Hub shader warmup)
     const hubInteriorRoot = new TransformNode("hub-interior-root", this.scene);
     hubInteriorRoot.parent = this.worldRoot;
     this.hubInteriorRoot = hubInteriorRoot;
@@ -4366,6 +4491,74 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       fallbacks: [fbDesk, fbScreen],
       instance: null,
       usingModel: false,
+    };
+
+    // --- 1b. Scientist NPC Leon Dorsey at layout.hubStations.leonPos (swaps cleanly to npc-leon.glb) ---
+    const leonDef = this.layout.hubStations.leonPos;
+    const leonY = sampleTerrainHeight(leonDef.x, leonDef.z) + 0.05;
+    const leonRoot = new TransformNode("hub-leon-npc-root", this.scene);
+    leonRoot.parent = hubInteriorRoot;
+    leonRoot.position.set(leonDef.x, leonY, leonDef.z);
+    leonRoot.rotation.y = leonDef.yaw;
+    this.ownedNodes.push(leonRoot);
+
+    const fbLeonCoatMat = this.makeLitMat("fb-leon-coat-mat", "#CBD1CE", {
+      specular: 0.16,
+      maxLights: 2,
+      bucket: this.leonFallbackMaterials,
+    });
+    const fbLeonSkinMat = this.makeLitMat("fb-leon-skin-mat", "#D2A386", {
+      specular: 0.14,
+      maxLights: 2,
+      bucket: this.leonFallbackMaterials,
+    });
+    const fbLeonPadMat = this.makeEmissiveMat("fb-leon-datapad-mat", "#F59E0B", {
+      bucket: this.leonFallbackMaterials,
+    });
+
+    const fbLeonBody = CreateCylinder(
+      "fb-leon-body",
+      { height: 1.42, diameterTop: 0.42, diameterBottom: 0.48, tessellation: 10 },
+      this.scene,
+    );
+    fbLeonBody.parent = leonRoot;
+    fbLeonBody.position.set(0, 0.71, 0);
+    fbLeonBody.material = fbLeonCoatMat;
+    fbLeonBody.isPickable = false;
+    this.addStaticShadowCaster(fbLeonBody, leonDef.x, leonDef.z);
+
+    const fbLeonHead = CreateSphere("fb-leon-head", { diameter: 0.28, segments: 10 }, this.scene);
+    fbLeonHead.parent = leonRoot;
+    fbLeonHead.position.set(0, 1.6, 0);
+    fbLeonHead.material = fbLeonSkinMat;
+    fbLeonHead.isPickable = false;
+
+    const fbLeonPad = CreateBox(
+      "fb-leon-datapad",
+      { width: 0.24, height: 0.04, depth: 0.3 },
+      this.scene,
+    );
+    fbLeonPad.parent = leonRoot;
+    fbLeonPad.position.set(-0.24, 1.12, 0.28);
+    fbLeonPad.rotation.x = -0.38;
+    fbLeonPad.material = fbLeonPadMat;
+    fbLeonPad.isPickable = false;
+    this.includeInGlow(fbLeonPad);
+
+    this.leonNpcRig = {
+      root: leonRoot,
+      x: leonDef.x,
+      y: leonY,
+      z: leonDef.z,
+      baseYaw: leonDef.yaw,
+      fallbacks: [fbLeonBody, fbLeonHead, fbLeonPad],
+      instance: null,
+      usingModel: false,
+      bodyPivot: null,
+      head: null,
+      armLeft: null,
+      armRight: null,
+      visibleCached: null,
     };
 
     // --- 2. Class Locker & Armory Alcove at (-13.2, +2.40, -74.0) facing East (+X) ---
@@ -4721,6 +4914,148 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       wallMeshes.push(cornerPost);
     }
 
+    // --- 3c. Lived-In Outpost Hub Clutter (Barracks shelves, coiled power cables, tarped crates, bench ammo boxes) ---
+    // Placed strictly clear of colliders, walking lanes & hub-outpost.png sightlines; merged into static batches!
+    const tarpMat = this.makeLitMat("hub-clutter-tarp-mat", "#46523C", {
+      specular: 0.22,
+      specularPower: 28,
+      maxLights: 2,
+    });
+    const tarpMeshes: Mesh[] = [];
+
+    // Barracks East-Wall Tactical Shelving & Storage Crates (x = 18.42, z in [-73.8, -69.2])
+    const shelfX = 18.42;
+    const shelfBaseY = by + 0.05;
+    for (const sz of [-73.8, -71.5, -69.2]) {
+      for (const sxOff of [-0.42, 0.42]) {
+        const post = CreateBox(
+          `hub-shelf-post-${String(sz)}-${String(sxOff)}`,
+          { width: 0.07, height: 2.25, depth: 0.07 },
+          this.scene,
+        );
+        post.parent = this.worldRoot;
+        post.position.set(shelfX + sxOff, shelfBaseY + 1.125, sz);
+        darkMeshes.push(post);
+      }
+    }
+    for (const tierY of [0.22, 1.05, 1.88]) {
+      const plank = CreateBox(
+        `hub-shelf-tier-${String(tierY)}`,
+        { width: 0.92, height: 0.07, depth: 4.75 },
+        this.scene,
+      );
+      plank.parent = this.worldRoot;
+      plank.position.set(shelfX, shelfBaseY + tierY, -71.5);
+      wallMeshes.push(plank);
+    }
+    const shelfCrateSpecs: readonly [number, number, number, number, number, number, number][] = [
+      [18.38, 0.52, -73.0, 0.68, 0.52, 0.92, 0.04],
+      [18.42, 0.48, -71.4, 0.62, 0.44, 0.84, -0.06],
+      [18.36, 0.54, -69.9, 0.72, 0.56, 0.88, 0.03],
+      [18.4, 1.32, -72.5, 0.64, 0.46, 0.76, 0.08],
+      [18.38, 1.28, -70.4, 0.58, 0.38, 0.96, -0.04],
+      [18.42, 2.12, -71.6, 0.66, 0.42, 0.88, 0.05],
+    ];
+    for (let c = 0; c < shelfCrateSpecs.length; c += 1) {
+      const spec = shelfCrateSpecs[c];
+      if (!spec) continue;
+      const crate = CreateBox(
+        `hub-shelf-crate-${String(c)}`,
+        { width: spec[3], height: spec[4], depth: spec[5] },
+        this.scene,
+      );
+      crate.parent = this.worldRoot;
+      crate.position.set(spec[0], shelfBaseY + spec[1], spec[2]);
+      crate.rotation.y = spec[6];
+      (c % 2 === 0 ? tarpMeshes : darkMeshes).push(crate);
+    }
+
+    // Barracks NE Corner Coiled Power Cables & Conduit Trunk (x = 17.35, z = -68.1)
+    for (let ring = 0; ring < 3; ring += 1) {
+      const cableCoil = CreateTorus(
+        `hub-barracks-cable-coil-${String(ring)}`,
+        { diameter: 0.84 - ring * 0.14, thickness: 0.065, tessellation: 14 },
+        this.scene,
+      );
+      cableCoil.parent = this.worldRoot;
+      cableCoil.position.set(17.35, shelfBaseY + 0.035 + ring * 0.052, -68.15);
+      darkMeshes.push(cableCoil);
+    }
+    const conduitRun = CreateCylinder(
+      "hub-barracks-power-conduit",
+      { height: 4.8, diameter: 0.08, tessellation: 8 },
+      this.scene,
+    );
+    conduitRun.parent = this.worldRoot;
+    conduitRun.position.set(18.85, shelfBaseY + 0.05, -70.6);
+    conduitRun.rotation.x = Math.PI * 0.5;
+    darkMeshes.push(conduitRun);
+
+    // Class Locker South Flank Tarped Equipment Pallet (x = -13.6, z = -77.6; clear of locker & walkway)
+    const palX = -13.6;
+    const palZ = -77.6;
+    const palY = sampleTerrainHeight(palX, palZ);
+    const palletBase = CreateBox(
+      "hub-clutter-pallet-base",
+      { width: 1.85, height: 0.16, depth: 1.45 },
+      this.scene,
+    );
+    palletBase.parent = this.worldRoot;
+    palletBase.position.set(palX, palY + 0.08, palZ);
+    palletBase.rotation.y = 0.08;
+    concreteMeshes.push(palletBase);
+
+    const palletTarpStack = CreateBox(
+      "hub-clutter-pallet-tarp",
+      { width: 1.62, height: 0.92, depth: 1.22 },
+      this.scene,
+    );
+    palletTarpStack.parent = this.worldRoot;
+    palletTarpStack.position.set(palX, palY + 0.62, palZ);
+    palletTarpStack.rotation.y = 0.08;
+    tarpMeshes.push(palletTarpStack);
+
+    const lockerCableCoil = CreateTorus(
+      "hub-locker-cable-coil",
+      { diameter: 0.72, thickness: 0.06, tessellation: 14 },
+      this.scene,
+    );
+    lockerCableCoil.parent = this.worldRoot;
+    lockerCableCoil.position.set(-12.35, palY + 0.04, -77.15);
+    darkMeshes.push(lockerCableCoil);
+
+    // Range Ammo Bench Undershelf Tactical Ammo Cans (tucked cleanly inside existing hub-ammo-bench footprint!)
+    const benchUnderSpecs: readonly [number, number, number, number][] = [
+      [-0.68, 0.56, 0.02, 0.12],
+      [-0.12, 0.56, -0.04, -0.08],
+      [0.48, 0.56, 0.05, 0.16],
+    ];
+    for (let u = 0; u < benchUnderSpecs.length; u += 1) {
+      const us = benchUnderSpecs[u];
+      if (!us) continue;
+      const can = CreateBox(
+        `hub-ammo-under-can-${String(u)}`,
+        { width: 0.42, height: 0.28, depth: 0.28 },
+        this.scene,
+      );
+      can.parent = this.worldRoot;
+      can.position.set(ax + us[0], ay + us[1], az + us[2]);
+      can.rotation.y = us[3];
+      (u === 1 ? darkMeshes : tarpMeshes).push(can);
+    }
+
+    // Exterior North Barracks Tarped Gear Crate (x = 16.6, z = -66.15; tucked flush against north wall)
+    const extCrateY = sampleTerrainHeight(16.6, -66.15);
+    const extCrate = CreateBox(
+      "hub-barracks-north-tarp-crate",
+      { width: 1.55, height: 0.86, depth: 1.05 },
+      this.scene,
+    );
+    extCrate.parent = this.worldRoot;
+    extCrate.position.set(16.6, extCrateY + 0.43, -66.15);
+    extCrate.rotation.y = -0.05;
+    tarpMeshes.push(extCrate);
+
     // Merge Barracks & Hub structural groups cleanly (distance-culled shadow casters around Hub)
     this.mergeStaticGroup("hub-barracks-walls", wallMeshes, steelWallMat, {
       castShadows: true,
@@ -4731,6 +5066,11 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       shadowCenter: { x: bx, z: bz },
     });
     this.mergeStaticGroup("hub-barracks-concrete", concreteMeshes, concreteMat);
+    this.mergeStaticGroup("hub-clutter-tarp", tarpMeshes, tarpMat, {
+      castShadows: true,
+      shadowCenter: { x: bx, z: bz },
+      parent: hubInteriorRoot,
+    });
     const mergedWarmStrips = this.mergeStaticGroup(
       "hub-barracks-warm-strips",
       warmMeshes,
@@ -5032,6 +5372,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
         fallbacks: [chassis, cab],
         instance: null,
         usingModel: false,
+        culled: false,
       });
     }
 
@@ -5112,7 +5453,10 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     for (const bunker of this.layout.sandbagBunkers) {
       const by = sampleTerrainHeight(bunker.x, bunker.z);
       const root = new TransformNode(`sandbag-root-${bunker.id}`, this.scene);
-      root.parent = this.worldRoot;
+      root.parent =
+        bunker.z < this.layout.hubBarrierZ && this.hubInteriorRoot
+          ? this.hubInteriorRoot
+          : this.worldRoot;
       root.position.set(bunker.x, by - 0.05, bunker.z);
       root.rotation.y = bunker.yaw;
       root.scaling.set(bunker.scale, bunker.scale, bunker.scale);
@@ -5137,6 +5481,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
         fallbacks: [low, hi],
         instance: null,
         usingModel: false,
+        culled: false,
       });
     }
   }
@@ -5390,6 +5735,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
         fallbacks: [body, band],
         instance: null,
         usingModel: false,
+        culled: false,
       });
     }
   }
@@ -7034,11 +7380,14 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
 
       this.barrelRigs.push({
         id: spawn.id,
+        x: spawn.x,
+        z: spawn.z,
         root,
         fallbacks: [body, band],
         instance: null,
         usingModel: false,
         lastExploded: null,
+        culled: false,
       });
     }
   }
@@ -7143,12 +7492,15 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
 
       this.crateRigs.push({
         id: spawn.id,
+        x: spawn.x,
+        z: spawn.z,
         root,
         beaconRing,
         fallbacks: [body, lid],
         instance: null,
         usingModel: false,
         lastAvailable: null,
+        culled: false,
       });
     }
   }
@@ -7331,11 +7683,14 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
 
       flareRigs.push({
         index: i,
+        worldX: ex + fx,
+        worldZ: ez + fz,
         root: flareRoot,
         flameMesh: flare,
         fallbacks: [fbCanister],
         instance: null,
         usingModel: false,
+        culled: false,
       });
     }
 
@@ -8052,6 +8407,55 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
         }
       }
     }
+
+    // 17. Outpost Hub Scientist NPC Leon Dorsey (npc-leon.glb w/ articulated BodyPivot, Head, ArmL, ArmR)
+    if (this.leonNpcRig && !this.leonNpcRig.usingModel && this.catalog.isLoaded("npc-leon")) {
+      const rig = this.leonNpcRig;
+      const inst = this.catalog.instantiate("npc-leon", {
+        namePrefix: "glb-npc-leon",
+        freezeWorldMatrix: false,
+      });
+      if (inst) {
+        inst.root.parent = rig.root;
+        inst.root.position.set(0, 0, 0);
+        inst.root.rotation.set(0, 0, 0);
+
+        const childNodes = inst.root.getChildTransformNodes(false);
+        const childMeshes = inst.root.getChildMeshes(false);
+        const findAndDetach = (partName: string): TransformNode | null => {
+          const suffix = `_${partName}`;
+          const found =
+            childNodes.find((n) => n.name === partName || n.name.endsWith(suffix)) ??
+            childMeshes.find((m) => m.name === partName || m.name.endsWith(suffix)) ??
+            null;
+          if (found?.rotationQuaternion) {
+            found.rotationQuaternion.toEulerAnglesToRef(found.rotation);
+            found.rotationQuaternion = null;
+          }
+          return found;
+        };
+
+        rig.bodyPivot = findAndDetach("BodyPivot");
+        rig.head = findAndDetach("Head");
+        rig.armLeft = findAndDetach("ArmL");
+        rig.armRight = findAndDetach("ArmR");
+
+        for (const child of childMeshes) {
+          const matName = child.material?.name ?? "";
+          if (/LeonDatapadGlow|datapad|glow/i.test(matName) || /datapad|glow/i.test(child.name)) {
+            this.includeInGlow(child);
+          }
+        }
+        this.registerModelInstanceShadows(inst, rig.x, rig.z);
+
+        rig.instance = inst;
+        rig.usingModel = true;
+        this.unregisterAndDisposeFallbacks(rig.fallbacks);
+        if (this.leonFallbackMaterials.length > 0) {
+          this.disposeFallbackResources([], this.leonFallbackMaterials);
+        }
+      }
+    }
   }
 
   sync(sim: SludgeSquadSimulation): void {
@@ -8073,6 +8477,10 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       if (this.hubGate) {
         this.hubGate.lastClosed = null;
         this.hubGate.lastSlideFactor = -1;
+      }
+      this.hubInteriorVisible = null;
+      if (this.leonNpcRig) {
+        this.leonNpcRig.visibleCached = null;
       }
       for (const nest of this.nestRigs) nest.lastDestroyed = null;
       for (const barrel of this.barrelRigs) barrel.lastExploded = null;
@@ -8127,12 +8535,82 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     const focusYaw = sim.player.inVehicle ? veh.yaw : sim.player.yaw;
     this.updateShadowFrustum(focusX, focusY, focusZ, focusYaw);
 
-    // 0b. Cull Zone 1 Hub interior props (Barracks terminal, lockers, ammo bench, signs) when deep in Valley Zones 2-4
+    const activeCamPos = this.scene.activeCamera?.position;
+    const cullX = activeCamPos ? activeCamPos.x : focusX;
+    const cullZ = activeCamPos ? activeCamPos.z : focusZ;
+    const warmup = this.shaderWarmupActive;
+
+    // 0a2. Distance-cull far fog-occluded individual valley .glb prop rigs beyond 92m (always enabled during warmup)
+    for (let i = 0; i < this.wreckRigs.length; i += 1) {
+      const rig = this.wreckRigs[i];
+      if (!rig) continue;
+      const dx = rig.def.x - cullX;
+      const dz = rig.def.z - cullZ;
+      const tooFar = !warmup && dx * dx + dz * dz > PROP_CULL_DIST_SQ;
+      if (rig.culled !== tooFar) {
+        rig.culled = tooFar;
+        rig.root.setEnabled(!tooFar);
+      }
+    }
+    for (let i = 0; i < this.sandbagRigs.length; i += 1) {
+      const rig = this.sandbagRigs[i];
+      if (!rig) continue;
+      const dx = rig.def.x - cullX;
+      const dz = rig.def.z - cullZ;
+      const tooFar = !warmup && dx * dx + dz * dz > PROP_CULL_DIST_SQ;
+      if (rig.culled !== tooFar) {
+        rig.culled = tooFar;
+        rig.root.setEnabled(!tooFar);
+      }
+    }
+    for (let i = 0; i < this.barrierRigs.length; i += 1) {
+      const rig = this.barrierRigs[i];
+      if (!rig) continue;
+      const dx = rig.x - cullX;
+      const dz = rig.z - cullZ;
+      const tooFar = !warmup && dx * dx + dz * dz > PROP_CULL_DIST_SQ;
+      if (rig.culled !== tooFar) {
+        rig.culled = tooFar;
+        rig.root.setEnabled(!tooFar);
+      }
+    }
+
+    // 0b. Cull Zone 1 Hub interior props (Barracks terminal, CRT screen, lockers, ammo bench, signs, clutter, Leon NPC, Hub sandbags)
+    // whenever outside Hub mode (stays enabled in Hub mode and during Hub shader warmup; exterior walls, gates, and floodlights stay visible)
     if (this.hubInteriorRoot) {
-      const showHubInterior = sim.mode === "hub" || focusZ <= HUB_INTERIOR_CULL_Z;
+      const showHubInterior = sim.mode === "hub";
       if (this.hubInteriorVisible !== showHubInterior) {
         this.hubInteriorVisible = showHubInterior;
         this.hubInteriorRoot.setEnabled(showHubInterior);
+      }
+    }
+
+    // 0c. Scientist NPC Leon Dorsey (visible in Outpost Hub only, subtle idle breathing & datapad nod)
+    if (this.leonNpcRig) {
+      const showLeon = sim.mode === "hub";
+      if (this.leonNpcRig.visibleCached !== showLeon) {
+        this.leonNpcRig.visibleCached = showLeon;
+        this.leonNpcRig.root.setEnabled(showLeon);
+      }
+      if (showLeon) {
+        const breath = Math.sin(t * 1.65);
+        const glance = Math.sin(t * 0.65);
+        if (this.leonNpcRig.bodyPivot) {
+          this.leonNpcRig.bodyPivot.rotation.set(breath * 0.024, 0, Math.sin(t * 0.85) * 0.016);
+        }
+        if (this.leonNpcRig.head) {
+          this.leonNpcRig.head.rotation.set(
+            0.04 + Math.sin(t * 1.15) * 0.055,
+            glance * 0.14,
+            Math.sin(t * 0.72) * 0.025,
+          );
+        }
+        if (this.leonNpcRig.armLeft) {
+          this.leonNpcRig.armLeft.rotation.set(-0.14 + Math.sin(t * 1.3) * 0.04, 0, 0);
+        }
+        if (this.leonNpcRig.armRight) {
+          this.leonNpcRig.armRight.rotation.set(Math.sin(t * 1.1 + 1.2) * 0.035, 0, 0);
+        }
       }
     }
 
@@ -8244,10 +8722,18 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       }
     }
 
-    // 4. Winch Pylon internal strobe-cage flare pulse (highlights active winch anchor!)
+    // 4. Winch Pylon internal strobe-cage flare pulse (distance-culled beyond 92m; highlights active winch anchor!)
     for (let i = 0; i < this.pylonRigs.length; i += 1) {
       const pylon = this.pylonRigs[i];
       if (!pylon) continue;
+      const dx = pylon.anchor.x - cullX;
+      const dz = pylon.anchor.z - cullZ;
+      const tooFar = !warmup && dx * dx + dz * dz > PROP_CULL_DIST_SQ;
+      if (pylon.culled !== tooFar) {
+        pylon.culled = tooFar;
+        pylon.root.setEnabled(!tooFar);
+      }
+      if (tooFar) continue;
       const locked = veh.winchActive && veh.winchAnchorId === pylon.anchor.id;
       const pulse = locked
         ? 1.35 + Math.sin(t * 16) * 0.25
@@ -8349,27 +8835,41 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       );
     }
 
-    // 6. Explosive Red Barrels
+    // 6. Explosive Red Barrels (distance-culled beyond 92m when alive)
     for (let i = 0; i < this.barrelRigs.length; i += 1) {
       const rig = this.barrelRigs[i];
       const state = sim.barrels[i];
       if (!rig || !state) continue;
-      if (rig.lastExploded !== state.exploded) {
+      const dx = rig.x - cullX;
+      const dz = rig.z - cullZ;
+      const tooFar = !warmup && dx * dx + dz * dz > PROP_CULL_DIST_SQ;
+      const shouldShow = !state.exploded && !tooFar;
+      if (rig.lastExploded !== state.exploded || rig.culled !== tooFar) {
         rig.lastExploded = state.exploded;
-        rig.root.setEnabled(!state.exploded);
+        rig.culled = tooFar;
+        if (rig.root.isEnabled() !== shouldShow) {
+          rig.root.setEnabled(shouldShow);
+        }
       }
     }
 
-    // 7. Supply Crates (hidden in Hub so crate-1 never blocks or clutters the Firing Range)
+    // 7. Supply Crates (hidden in Hub so crate-1 never blocks or clutters the Firing Range; distance-culled beyond 92m)
     const inHub = sim.mode === "hub";
     for (let i = 0; i < this.crateRigs.length; i += 1) {
       const rig = this.crateRigs[i];
       const state = sim.crates[i];
       if (!rig || !state) continue;
-      const showCrate = !inHub && state.available;
-      if (rig.lastAvailable !== showCrate) {
-        rig.lastAvailable = showCrate;
-        rig.root.setEnabled(showCrate);
+      const dx = rig.x - cullX;
+      const dz = rig.z - cullZ;
+      const tooFar = !warmup && dx * dx + dz * dz > PROP_CULL_DIST_SQ;
+      const baseShow = !inHub && state.available;
+      const showCrate = baseShow && !tooFar;
+      if (rig.lastAvailable !== baseShow || rig.culled !== tooFar) {
+        rig.lastAvailable = baseShow;
+        rig.culled = tooFar;
+        if (rig.root.isEnabled() !== showCrate) {
+          rig.root.setEnabled(showCrate);
+        }
       }
       if (showCrate) {
         const ledPulse = 0.84 + 0.26 * (0.5 + 0.5 * Math.sin(t * 4.2 + i * 1.5));
@@ -8378,6 +8878,18 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     }
 
     // 8. Extraction Helipad Stencil Ring, Corner Road Flares + Smoke, Feathered Sky-Beam & Descending Chopper
+    for (let i = 0; i < extraction.flareRigs.length; i += 1) {
+      const flareRig = extraction.flareRigs[i];
+      if (!flareRig) continue;
+      const dx = flareRig.worldX - cullX;
+      const dz = flareRig.worldZ - cullZ;
+      const tooFar = !warmup && dx * dx + dz * dz > PROP_CULL_DIST_SQ;
+      if (flareRig.culled !== tooFar) {
+        flareRig.culled = tooFar;
+        flareRig.root.setEnabled(!tooFar);
+      }
+    }
+
     const showExtraction = sim.stage === "extraction" || sim.mode === "victory";
     if (extraction.lastVisible !== showExtraction) {
       extraction.lastVisible = showExtraction;
@@ -8393,12 +8905,12 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       const beamPulse = 0.9 + Math.sin(t * 4.8) * 0.1;
       extraction.beamMesh.scaling.set(beamPulse, 1, beamPulse);
 
-      for (let i = 0; i < extraction.flareMeshes.length; i += 1) {
-        const flare = extraction.flareMeshes[i];
-        if (!flare) continue;
+      for (let i = 0; i < extraction.flareRigs.length; i += 1) {
+        const flareRig = extraction.flareRigs[i];
+        if (!flareRig || flareRig.culled) continue;
         const fx = 0.88 + Math.sin(t * 14.5 + i * 2.1) * 0.12;
         const fy = 0.84 + Math.sin(t * 19.2 + i * 1.9) * 0.22 + Math.cos(t * 31.4 + i) * 0.08;
-        flare.scaling.set(fx, fy, fx);
+        flareRig.flameMesh.scaling.set(fx, fy, fx);
       }
 
       for (let i = 0; i < extraction.flareSmokeSlots.length; i += 1) {
@@ -8633,6 +9145,17 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
       this.barracksTerminalRig = null;
     }
 
+    if (this.leonNpcRig) {
+      this.leonNpcRig.instance?.dispose();
+      this.leonNpcRig.instance = null;
+      this.leonNpcRig.bodyPivot = null;
+      this.leonNpcRig.head = null;
+      this.leonNpcRig.armLeft = null;
+      this.leonNpcRig.armRight = null;
+      this.unregisterAndDisposeFallbacks(this.leonNpcRig.fallbacks);
+      this.leonNpcRig = null;
+    }
+
     if (this.classLockerRig) {
       this.classLockerRig.instance?.dispose();
       this.classLockerRig.instance = null;
@@ -8684,7 +9207,14 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     this.sludgeBlisters.length = 0;
     this.groundMistSlots.length = 0;
     this.wreckFireSlots.length = 0;
-    this.mudSludgeMat = null;
+    if (this.mudSludgeMat) {
+      this.mudSludgeMat.reflectionTexture = null;
+      this.mudSludgeMat = null;
+    }
+    if (this.puddleMat) {
+      this.puddleMat.reflectionTexture = null;
+      this.puddleMat = null;
+    }
     this.nestCoreMat = null;
     this.corruptionApronProto = null;
     this.horizonMistBandTex = null;
@@ -8701,6 +9231,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     this.disposeFallbackResources(this.wreckFallbackProtos, this.wreckFallbackMaterials);
     this.disposeFallbackResources(this.sandbagFallbackProtos, this.sandbagFallbackMaterials);
     this.disposeFallbackResources([], this.barracksTerminalFallbackMaterials);
+    this.disposeFallbackResources([], this.leonFallbackMaterials);
     this.disposeFallbackResources([], this.classLockerFallbackMaterials);
     this.disposeFallbackResources([], this.hubAmmoFallbackMaterials);
     this.disposeFallbackResources([], this.barrierFallbackMaterials);
@@ -8733,6 +9264,7 @@ export class ToxicWorldRenderer implements ShadowCasterRegistrar {
     this.hubInteriorRoot = null;
     this.hubInteriorVisible = null;
     this.shadowsPaused = false;
+    this.shaderWarmupActive = false;
     this.floodlightProtos = null;
     this.fxPointLight.includedOnlyMeshes.length = 0;
     this.scene.autoClear = true;

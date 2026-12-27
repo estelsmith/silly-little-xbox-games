@@ -33,6 +33,7 @@ const HUB_STATIONS: HubStationDef = {
   locker: { x: -13.2, y: HUB_TERRACE_Y, z: -74.0 },
   ammo: { x: -9.5, y: HUB_TERRACE_Y, z: -71.5 },
   maverick: { x: 7.5, z: -60.5, yaw: -0.42 },
+  leonPos: { x: 11.4, z: -72.0, yaw: -0.95 },
 };
 
 const HUB_RANGE_TARGETS: readonly RangeTargetDef[] = [
@@ -733,6 +734,11 @@ const TOXIC_WORLD_LAYOUT: WorldLayout = {
   props: PROPS,
   boulders: BOULDERS,
   tendrilArchFootings: TENDRIL_ARCH_FOOTINGS,
+  sludgeSeedSpawn: {
+    x: -12.5,
+    y: sampleTerrainHeightAnalytical(-12.5, -2.0),
+    z: -2.0,
+  },
 };
 
 export function createToxicWorldLayout(): WorldLayout {

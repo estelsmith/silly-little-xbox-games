@@ -484,13 +484,13 @@ describe("SludgeSquadHud Playable Outpost Hub, Barracks Terminal & Class Locker"
       hitMarkerSec: 0.1,
       hitMarkerCrit: true,
       inputMode: "xbox",
-      prompt: { kind: "hub-maverick", label: "INSPECT / REV MAVERICK 4x4" },
+      prompt: { kind: "hub-ammo", label: "REFILL AMMO & GRENADES" },
     });
     expect(rangeBadge?.classList.contains("visible")).toBe(true);
     const rangeStats = root.findAll((el) => el.dataset["hudField"] === "range-stats")[0];
     expect(rangeStats?.textContent).toBe("HITS: 7 • HEADSHOTS: 4");
     expect(promptPill?.findAll((el) => el.dataset["xboxGlyph"] === "X")).toHaveLength(1);
-    expect(promptPill?.textContent).toContain("INSPECT / REV MAVERICK 4x4");
+    expect(promptPill?.textContent).toContain("REFILL AMMO & GRENADES");
 
     if (rangeStats) rangeStats.textContent = "SENTINEL";
     hud.update({ ...hubSnap, rangeHits: 7, rangeHeadshots: 4, inputMode: "xbox" });
@@ -671,6 +671,269 @@ describe("SludgeSquadHud Playable Outpost Hub, Barracks Terminal & Class Locker"
       2,
     );
     expect(hintsEl?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(0);
+
+    hud.dispose();
+  });
+
+  it("renders 3-row squad vitals, downed slate-blue ECG banner, world revive/ping markers, 4 hearts, #38BDF8 overheal, crimson empty reserve, hit-arc, adaptive reticles, radio portrait & 1px gold phase banner with zero backdrop-filter or DOM churn", () => {
+    const { doc, root, hud } = createHarness();
+    const styleText = doc.head.children[0]?.textContent ?? "";
+    expect(styleText).not.toContain("backdrop-filter");
+    expect(styleText).not.toContain("border-radius: 999px");
+    expect(styleText).toContain("#38bdf8");
+    expect(styleText).toContain("#dc2626");
+    expect(styleText).toContain("#e8c938");
+
+    const squadmates = [
+      {
+        index: 0 as const,
+        classId: "operator" as const,
+        mercName: "Ruby",
+        hp: 110,
+        maxHp: 120,
+        downed: false,
+        bleedoutSec: 0,
+        reviveProgress: 0,
+        spareParts: 3,
+        medkits: 1,
+        skillReady: true,
+        distanceM: 12,
+        bearingDeg: 15,
+      },
+      {
+        index: 1 as const,
+        classId: "medic" as const,
+        mercName: "Astrid",
+        hp: 0,
+        maxHp: 120,
+        downed: true,
+        bleedoutSec: 16.4,
+        reviveProgress: 0,
+        spareParts: 2,
+        medkits: 1,
+        skillReady: false,
+        distanceM: 87,
+        bearingDeg: -22,
+      },
+      {
+        index: 2 as const,
+        classId: "defender" as const,
+        mercName: "Cato",
+        hp: 40,
+        maxHp: 120,
+        downed: false,
+        bleedoutSec: 0,
+        reviveProgress: 0,
+        spareParts: 1,
+        medkits: 0,
+        skillReady: false,
+        distanceM: 18,
+        bearingDeg: 30,
+      },
+    ];
+
+    const combatSnap = createSnapshot({
+      mode: "playing",
+      inputMode: "keyboard-mouse",
+      activeWeapon: "holo-shotgun",
+      hp: 140,
+      maxHp: 100,
+      hearts: 3,
+      maxHearts: 4,
+      medkits: 2,
+      maxMedkits: 2,
+      hasSludgeSeed: true,
+      reserve: 0,
+      meleeSwingActive: true,
+      squadmates,
+      activePing: { kind: "fortification", label: "SHOCK COIL", distanceM: 21, bearingDeg: 12 },
+      screenPingMarker: {
+        visible: true,
+        screenX: 0.55,
+        screenY: 0.42,
+        distanceM: 21,
+        bearingDeg: 12,
+        label: "SHOCK COIL",
+        kind: "ping",
+      },
+      screenReviveMarkers: [
+        {
+          visible: true,
+          screenX: 0.48,
+          screenY: 0.44,
+          distanceM: 87,
+          bearingDeg: -22,
+          label: "Astrid",
+          kind: "revive",
+          squadIndex: 1,
+        },
+      ],
+      hitIndicator: { bearingDeg: 90, intensity: 0.85 },
+      radio: { speaker: "LEON DORSEY", text: "Hold the perimeter!", remainingSec: 4 },
+      phaseBanner: { title: "NEST PURGED", subtitle: "2 SLUDGE NESTS REMAIN", remainingSec: 3 },
+    });
+
+    hud.update(combatSnap);
+
+    // 1. 3-row squad vitals + downed slate-blue ECG banner
+    const squadStrip = root.findAll((el) => el.dataset["hudField"] === "squad-vitals")[0];
+    const sqRows = squadStrip?.findAll((el) => el.dataset["squadRow"] !== undefined) ?? [];
+    expect(squadStrip?.classList.contains("visible")).toBe(true);
+    expect(sqRows).toHaveLength(3);
+    expect(sqRows[0]?.classList.contains("visible")).toBe(true);
+    expect(sqRows[0]?.classList.contains("downed")).toBe(false);
+    expect(sqRows[0]?.textContent).toContain("Ruby");
+    expect(sqRows[0]?.findAll((el) => el.dataset["squadSkillReady"] === "true")).toHaveLength(1);
+    expect(sqRows[1]?.classList.contains("downed")).toBe(true);
+    expect(sqRows[1]?.textContent).toContain("Astrid");
+    expect(sqRows[1]?.textContent).toContain("17s");
+    expect(sqRows[1]?.findAll((el) => el.dataset["squadEcg"] === "true")).toHaveLength(1);
+
+    // 2. 4-heart counter, #38BDF8 overheal, Medkit slot, Sludge Seed & crimson empty reserve
+    const heartsRow = root.findAll((el) => el.dataset["hudField"] === "hearts")[0];
+    const filledHearts = heartsRow?.findAll((el) => el.classList.contains("filled")) ?? [];
+    expect(heartsRow?.dataset["hearts"]).toBe("3");
+    expect(filledHearts).toHaveLength(3);
+
+    const hpReadout = root.findAll((el) => el.classList.contains("tc-hp-readout"))[0];
+    const hpFill = root.findAll((el) => el.classList.contains("tc-hp-fill"))[0];
+    expect(hpReadout?.textContent).toBe("140");
+    expect(hpReadout?.classList.contains("overheal")).toBe(true);
+    expect(hpFill?.classList.contains("overheal")).toBe(true);
+
+    const medkitSlot = root.findAll((el) => el.dataset["hudField"] === "medkit-slot")[0];
+    expect(medkitSlot?.textContent).toContain("MED ×2");
+    const medkitKeycaps = medkitSlot?.findAll((el) => el.dataset["keycap"] === "true") ?? [];
+    expect(medkitKeycaps).toHaveLength(1);
+    expect(medkitKeycaps[0]?.textContent).toBe("RMB+G");
+    const seedBadge = root.findAll((el) => el.dataset["hudField"] === "sludge-seed")[0];
+    expect(seedBadge?.classList.contains("visible")).toBe(true);
+
+    const ammoRes = root.findAll((el) => el.classList.contains("tc-ammo-res"))[0];
+    expect(ammoRes?.classList.contains("empty-reserve")).toBe(true);
+
+    // 3. Directional red hit-arc, world ping (21m ▼), world revive diamond (87m), compass pins
+    const hitArc = root.findAll((el) => el.dataset["hudField"] === "hit-arc")[0];
+    expect(hitArc?.style["display"]).toBe("block");
+    expect(hitArc?.style["transform"]).toBe("rotate(90deg)");
+    expect(Number(hitArc?.style["opacity"])).toBeGreaterThan(0.8);
+
+    const worldPing = root.findAll((el) => el.dataset["hudField"] === "world-ping")[0];
+    expect(worldPing?.classList.contains("visible")).toBe(true);
+    expect(worldPing?.textContent).toContain("21m ▼");
+
+    const worldRevives = root.findAll((el) => el.dataset["hudField"] === "world-revive");
+    expect(worldRevives[0]?.classList.contains("visible")).toBe(true);
+    expect(worldRevives[0]?.textContent).toContain("87m");
+
+    const compassPing = root.findAll((el) => el.dataset["hudField"] === "compass-ping-pin")[0];
+    const compassRevive = root.findAll((el) => el.dataset["hudField"] === "compass-revive-pin")[0];
+    expect(compassPing?.classList.contains("visible")).toBe(true);
+    expect(compassRevive?.classList.contains("visible")).toBe(true);
+
+    // 4. Shotgun 4-corner bracket reticle + melee flash + radio speaker portrait + 1px gold phase banner
+    const crosshair = root.findAll((el) => el.dataset["hudField"] === "crosshair")[0];
+    expect(crosshair?.dataset["reticle"]).toBe("shotgun");
+    expect(crosshair?.classList.contains("reticle-shotgun")).toBe(true);
+    expect(crosshair?.classList.contains("melee-active")).toBe(true);
+
+    const radioPortrait = root.findAll((el) => el.dataset["hudField"] === "radio-portrait")[0];
+    expect(radioPortrait?.dataset["portrait"]).toBe("leon");
+    expect(radioPortrait?.findAll((el) => el.tagName === "SVG")).toHaveLength(1);
+
+    const phaseBanner = root.findAll((el) => el.dataset["hudField"] === "phase-banner")[0];
+    expect(phaseBanner?.classList.contains("visible")).toBe(true);
+    expect(phaseBanner?.textContent).toContain("NEST PURGED");
+
+    // 5. Player downed bleedout overlay (Sludge Seed prompt stays visible alongside BOT INCOMING & SQUAD REVIVING) + Xbox mode purity
+    hud.update({
+      ...combatSnap,
+      inputMode: "keyboard-mouse",
+      downed: true,
+      bleedoutSec: 12.2,
+      hp: 0,
+      hasSludgeSeed: true,
+      reviveProgress: 0,
+    });
+    const downedOverlay = root.findAll((el) => el.dataset["hudField"] === "downed-overlay")[0];
+    const downedPrompt = root.findAll((el) => el.dataset["hudField"] === "downed-prompt")[0];
+    expect(downedOverlay?.classList.contains("visible")).toBe(true);
+    expect(downedOverlay?.textContent).toContain("13s");
+    expect(downedPrompt?.textContent).toContain("BOT INCOMING");
+    expect(downedPrompt?.textContent).toContain("SLUDGE SEED SELF-REVIVE:");
+    expect(downedPrompt?.findAll((el) => el.dataset["keycap"] === "true")[0]?.textContent).toBe(
+      "Space",
+    );
+
+    // While a squadmate is actively reviving, Sludge Seed self-revive hint remains visible alongside revive %
+    hud.update({
+      ...combatSnap,
+      inputMode: "keyboard-mouse",
+      downed: true,
+      bleedoutSec: 12.2,
+      hp: 0,
+      hasSludgeSeed: true,
+      reviveProgress: 0.45,
+    });
+    expect(downedPrompt?.textContent).toContain("SQUAD REVIVING — 45%");
+    expect(downedPrompt?.textContent).toContain("SLUDGE SEED SELF-REVIVE:");
+    expect(downedPrompt?.findAll((el) => el.dataset["keycap"] === "true")[0]?.textContent).toBe(
+      "Space",
+    );
+
+    // In-vehicle KBM medkit badge aligns with sceneController.ts dpadLeft (G)
+    hud.update({
+      ...combatSnap,
+      inputMode: "keyboard-mouse",
+      inVehicle: true,
+      downed: false,
+    });
+    expect(medkitSlot?.findAll((el) => el.dataset["keycap"] === "true")[0]?.textContent).toBe("G");
+
+    // Without Sludge Seed, downed prompt shows clean inbound / reviving text with zero self-revive badge
+    hud.update({
+      ...combatSnap,
+      inputMode: "keyboard-mouse",
+      downed: true,
+      bleedoutSec: 12.2,
+      hp: 0,
+      hasSludgeSeed: false,
+      reviveProgress: 0,
+    });
+    expect(downedPrompt?.textContent).toBe("BOT INCOMING — CRAWL TO COVER");
+    expect(downedPrompt?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(0);
+
+    hud.update({
+      ...combatSnap,
+      inputMode: "xbox",
+      downed: true,
+      bleedoutSec: 12.2,
+      hp: 0,
+      hasSludgeSeed: true,
+      reviveProgress: 0.45,
+    });
+    expect(downedOverlay?.classList.contains("visible")).toBe(true);
+    expect(downedOverlay?.textContent).toContain("13s");
+    expect(downedPrompt?.textContent).toContain("SQUAD REVIVING — 45%");
+    expect(downedPrompt?.textContent).toContain("SLUDGE SEED SELF-REVIVE:");
+    expect(downedOverlay?.findAll((el) => el.dataset["xboxGlyph"] === "A")).toHaveLength(1);
+    expect(medkitSlot?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(0);
+    expect(medkitSlot?.findAll((el) => el.dataset["xboxGlyph"] === "DPAD")).toHaveLength(0);
+
+    // Zero DOM churn on steady repeat frame
+    if (hitArc) hitArc.style["transform"] = "SENTINEL_ARC";
+    if (worldPing) worldPing.style["transform"] = "SENTINEL_PING";
+    hud.update({
+      ...combatSnap,
+      inputMode: "xbox",
+      downed: true,
+      bleedoutSec: 12.2,
+      hp: 0,
+      hasSludgeSeed: true,
+      reviveProgress: 0.45,
+    });
+    expect(hitArc?.style["transform"]).toBe("SENTINEL_ARC");
+    expect(worldPing?.style["transform"]).toBe("SENTINEL_PING");
 
     hud.dispose();
   });
@@ -1975,6 +2238,365 @@ describe("SludgeSquadHud Playing Mission HUD, Vehicle, Boss Telegraphs, Pause & 
     for (const row of rows) {
       expect(row.style["display"]).toBe("none");
     }
+
+    hud.dispose();
+  });
+
+  it("renders 3-row squad vitals, downed slate-blue ECG banner, world revive/ping markers, 4 hearts, #38BDF8 overheal, crimson empty reserve, hit-arc, adaptive reticles, radio portrait & 1px gold phase banner with zero backdrop-filter or DOM churn", () => {
+    const { doc, root, hud } = createHarness();
+    const styleText = doc.head.children[0]?.textContent ?? "";
+    expect(styleText).not.toContain("backdrop-filter");
+    expect(styleText).not.toContain("border-radius: 999px");
+    expect(styleText).toContain("#38bdf8");
+    expect(styleText).toContain("#dc2626");
+    expect(styleText).toContain("#e8c938");
+
+    const squadmates = [
+      {
+        index: 0 as const,
+        classId: "operator" as const,
+        mercName: "Ruby",
+        hp: 110,
+        maxHp: 120,
+        downed: false,
+        bleedoutSec: 0,
+        reviveProgress: 0,
+        spareParts: 3,
+        medkits: 1,
+        skillReady: true,
+        distanceM: 12,
+        bearingDeg: 15,
+      },
+      {
+        index: 1 as const,
+        classId: "medic" as const,
+        mercName: "Astrid",
+        hp: 0,
+        maxHp: 120,
+        downed: true,
+        bleedoutSec: 16.4,
+        reviveProgress: 0,
+        spareParts: 2,
+        medkits: 1,
+        skillReady: false,
+        distanceM: 87,
+        bearingDeg: -22,
+      },
+      {
+        index: 2 as const,
+        classId: "defender" as const,
+        mercName: "Cato",
+        hp: 40,
+        maxHp: 120,
+        downed: false,
+        bleedoutSec: 0,
+        reviveProgress: 0,
+        spareParts: 1,
+        medkits: 0,
+        skillReady: false,
+        distanceM: 18,
+        bearingDeg: 30,
+      },
+    ];
+
+    const combatSnap = createSnapshot({
+      mode: "playing",
+      inputMode: "keyboard-mouse",
+      activeWeapon: "holo-shotgun",
+      hp: 140,
+      maxHp: 100,
+      hearts: 3,
+      maxHearts: 4,
+      medkits: 2,
+      maxMedkits: 2,
+      hasSludgeSeed: true,
+      reserve: 0,
+      meleeSwingActive: true,
+      squadmates,
+      activePing: { kind: "fortification", label: "SHOCK COIL", distanceM: 21, bearingDeg: 12 },
+      screenPingMarker: {
+        visible: true,
+        screenX: 0.55,
+        screenY: 0.42,
+        distanceM: 21,
+        bearingDeg: 12,
+        label: "SHOCK COIL",
+        kind: "ping",
+      },
+      screenReviveMarkers: [
+        {
+          visible: true,
+          screenX: 0.48,
+          screenY: 0.44,
+          distanceM: 87,
+          bearingDeg: -22,
+          label: "Astrid",
+          kind: "revive",
+          squadIndex: 1,
+        },
+      ],
+      hitIndicator: { bearingDeg: 90, intensity: 0.85 },
+      radio: { speaker: "LEON DORSEY", text: "Hold the perimeter!", remainingSec: 4 },
+      phaseBanner: { title: "NEST PURGED", subtitle: "2 SLUDGE NESTS REMAIN", remainingSec: 3 },
+    });
+
+    hud.update(combatSnap);
+
+    // 1. 3-row squad vitals + downed slate-blue ECG banner
+    const squadStrip = root.findAll((el) => el.dataset["hudField"] === "squad-vitals")[0];
+    const sqRows = squadStrip?.findAll((el) => el.dataset["squadRow"] !== undefined) ?? [];
+    expect(squadStrip?.classList.contains("visible")).toBe(true);
+    expect(sqRows).toHaveLength(3);
+    expect(sqRows[0]?.classList.contains("visible")).toBe(true);
+    expect(sqRows[0]?.classList.contains("downed")).toBe(false);
+    expect(sqRows[0]?.textContent).toContain("Ruby");
+    expect(sqRows[0]?.findAll((el) => el.dataset["squadSkillReady"] === "true")).toHaveLength(1);
+    expect(sqRows[1]?.classList.contains("downed")).toBe(true);
+    expect(sqRows[1]?.textContent).toContain("Astrid");
+    expect(sqRows[1]?.textContent).toContain("17s");
+    expect(sqRows[1]?.findAll((el) => el.dataset["squadEcg"] === "true")).toHaveLength(1);
+
+    // 2. 4-heart counter, #38BDF8 overheal, Medkit slot, Sludge Seed & crimson empty reserve
+    const heartsRow = root.findAll((el) => el.dataset["hudField"] === "hearts")[0];
+    const filledHearts = heartsRow?.findAll((el) => el.classList.contains("filled")) ?? [];
+    expect(heartsRow?.dataset["hearts"]).toBe("3");
+    expect(filledHearts).toHaveLength(3);
+
+    const hpReadout = root.findAll((el) => el.classList.contains("tc-hp-readout"))[0];
+    const hpFill = root.findAll((el) => el.classList.contains("tc-hp-fill"))[0];
+    expect(hpReadout?.textContent).toBe("140");
+    expect(hpReadout?.classList.contains("overheal")).toBe(true);
+    expect(hpFill?.classList.contains("overheal")).toBe(true);
+
+    const medkitSlot = root.findAll((el) => el.dataset["hudField"] === "medkit-slot")[0];
+    expect(medkitSlot?.textContent).toContain("MED ×2");
+    const medkitKeycaps = medkitSlot?.findAll((el) => el.dataset["keycap"] === "true") ?? [];
+    expect(medkitKeycaps).toHaveLength(1);
+    expect(medkitKeycaps[0]?.textContent).toBe("RMB+G");
+    const seedBadge = root.findAll((el) => el.dataset["hudField"] === "sludge-seed")[0];
+    expect(seedBadge?.classList.contains("visible")).toBe(true);
+
+    const ammoRes = root.findAll((el) => el.classList.contains("tc-ammo-res"))[0];
+    expect(ammoRes?.classList.contains("empty-reserve")).toBe(true);
+
+    // 3. Directional red hit-arc, world ping (21m ▼), world revive diamond (87m), compass pins
+    const hitArc = root.findAll((el) => el.dataset["hudField"] === "hit-arc")[0];
+    expect(hitArc?.style["display"]).toBe("block");
+    expect(hitArc?.style["transform"]).toBe("rotate(90deg)");
+    expect(Number(hitArc?.style["opacity"])).toBeGreaterThan(0.8);
+
+    const worldPing = root.findAll((el) => el.dataset["hudField"] === "world-ping")[0];
+    expect(worldPing?.classList.contains("visible")).toBe(true);
+    expect(worldPing?.textContent).toContain("21m ▼");
+
+    const worldRevives = root.findAll((el) => el.dataset["hudField"] === "world-revive");
+    expect(worldRevives[0]?.classList.contains("visible")).toBe(true);
+    expect(worldRevives[0]?.textContent).toContain("87m");
+
+    const compassPing = root.findAll((el) => el.dataset["hudField"] === "compass-ping-pin")[0];
+    const compassRevive = root.findAll((el) => el.dataset["hudField"] === "compass-revive-pin")[0];
+    expect(compassPing?.classList.contains("visible")).toBe(true);
+    expect(compassRevive?.classList.contains("visible")).toBe(true);
+
+    // 4. Shotgun 4-corner bracket reticle + melee flash + radio speaker portrait + 1px gold phase banner
+    const crosshair = root.findAll((el) => el.dataset["hudField"] === "crosshair")[0];
+    expect(crosshair?.dataset["reticle"]).toBe("shotgun");
+    expect(crosshair?.classList.contains("reticle-shotgun")).toBe(true);
+    expect(crosshair?.classList.contains("melee-active")).toBe(true);
+
+    const radioPortrait = root.findAll((el) => el.dataset["hudField"] === "radio-portrait")[0];
+    expect(radioPortrait?.dataset["portrait"]).toBe("leon");
+    expect(radioPortrait?.findAll((el) => el.tagName === "SVG")).toHaveLength(1);
+
+    const phaseBanner = root.findAll((el) => el.dataset["hudField"] === "phase-banner")[0];
+    expect(phaseBanner?.classList.contains("visible")).toBe(true);
+    expect(phaseBanner?.textContent).toContain("NEST PURGED");
+
+    // 5. Player downed bleedout overlay (Sludge Seed prompt stays visible alongside BOT INCOMING & SQUAD REVIVING) + Xbox mode purity
+    hud.update({
+      ...combatSnap,
+      inputMode: "keyboard-mouse",
+      downed: true,
+      bleedoutSec: 12.2,
+      hp: 0,
+      hasSludgeSeed: true,
+      reviveProgress: 0,
+    });
+    const downedOverlay = root.findAll((el) => el.dataset["hudField"] === "downed-overlay")[0];
+    const downedPrompt = root.findAll((el) => el.dataset["hudField"] === "downed-prompt")[0];
+    expect(downedOverlay?.classList.contains("visible")).toBe(true);
+    expect(downedOverlay?.textContent).toContain("13s");
+    expect(downedPrompt?.textContent).toContain("BOT INCOMING");
+    expect(downedPrompt?.textContent).toContain("SLUDGE SEED SELF-REVIVE:");
+    expect(downedPrompt?.findAll((el) => el.dataset["keycap"] === "true")[0]?.textContent).toBe(
+      "Space",
+    );
+
+    // While a squadmate is actively reviving, Sludge Seed self-revive hint remains visible alongside revive %
+    hud.update({
+      ...combatSnap,
+      inputMode: "keyboard-mouse",
+      downed: true,
+      bleedoutSec: 12.2,
+      hp: 0,
+      hasSludgeSeed: true,
+      reviveProgress: 0.45,
+    });
+    expect(downedPrompt?.textContent).toContain("SQUAD REVIVING — 45%");
+    expect(downedPrompt?.textContent).toContain("SLUDGE SEED SELF-REVIVE:");
+    expect(downedPrompt?.findAll((el) => el.dataset["keycap"] === "true")[0]?.textContent).toBe(
+      "Space",
+    );
+
+    // In-vehicle KBM medkit badge aligns with sceneController.ts dpadLeft (G)
+    hud.update({
+      ...combatSnap,
+      inputMode: "keyboard-mouse",
+      inVehicle: true,
+      downed: false,
+    });
+    expect(medkitSlot?.findAll((el) => el.dataset["keycap"] === "true")[0]?.textContent).toBe("G");
+
+    // Without Sludge Seed, downed prompt shows clean inbound / reviving text with zero self-revive badge
+    hud.update({
+      ...combatSnap,
+      inputMode: "keyboard-mouse",
+      downed: true,
+      bleedoutSec: 12.2,
+      hp: 0,
+      hasSludgeSeed: false,
+      reviveProgress: 0,
+    });
+    expect(downedPrompt?.textContent).toBe("BOT INCOMING — CRAWL TO COVER");
+    expect(downedPrompt?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(0);
+
+    hud.update({
+      ...combatSnap,
+      inputMode: "xbox",
+      downed: true,
+      bleedoutSec: 12.2,
+      hp: 0,
+      hasSludgeSeed: true,
+      reviveProgress: 0.45,
+    });
+    expect(downedOverlay?.classList.contains("visible")).toBe(true);
+    expect(downedOverlay?.textContent).toContain("13s");
+    expect(downedPrompt?.textContent).toContain("SQUAD REVIVING — 45%");
+    expect(downedPrompt?.textContent).toContain("SLUDGE SEED SELF-REVIVE:");
+    expect(downedOverlay?.findAll((el) => el.dataset["xboxGlyph"] === "A")).toHaveLength(1);
+    expect(medkitSlot?.findAll((el) => el.dataset["keycap"] === "true")).toHaveLength(0);
+    expect(medkitSlot?.findAll((el) => el.dataset["xboxGlyph"] === "DPAD")).toHaveLength(0);
+
+    // Zero DOM churn on steady repeat frame
+    if (hitArc) hitArc.style["transform"] = "SENTINEL_ARC";
+    if (worldPing) worldPing.style["transform"] = "SENTINEL_PING";
+    hud.update({
+      ...combatSnap,
+      inputMode: "xbox",
+      downed: true,
+      bleedoutSec: 12.2,
+      hp: 0,
+      hasSludgeSeed: true,
+      reviveProgress: 0.45,
+    });
+    expect(hitArc?.style["transform"]).toBe("SENTINEL_ARC");
+    expect(worldPing?.style["transform"]).toBe("SENTINEL_PING");
+
+    hud.dispose();
+  });
+
+  it("places compass aux pins on a dedicated lower track (top: 24px) and clamps projected world ping clear of the top-center boss bar", () => {
+    const { doc, root, hud } = createHarness();
+    const styleText = doc.head.children[0]?.textContent ?? "";
+
+    // 1. Auxiliary compass pins (ping & revive skull) sit on a dedicated lower track at top: 24px
+    const auxPinBlock = /\.tc-compass-aux-pin\s*\{[^}]*\}/.exec(styleText)?.[0] ?? "";
+    expect(auxPinBlock).toContain("top: 24px");
+    const mainPinBlock = /\.tc-compass-pin\s*\{[^}]*\}/.exec(styleText)?.[0] ?? "";
+    expect(mainPinBlock).toContain("top: 0");
+    const topCenterBlock = /\.tc-top-center\s*\{[^}]*\}/.exec(styleText)?.[0] ?? "";
+    expect(topCenterBlock).toContain("z-index: 4");
+
+    const basePing = {
+      visible: true,
+      screenX: 0.5, // px = 640 (inside [360..920] boss-bar safe zone)
+      screenY: 0.16, // raw py = 115 (would collide with boss bar)
+      distanceM: 28,
+      bearingDeg: 0,
+      label: "SLOB BOSS",
+      kind: "ping" as const,
+    };
+
+    // 2. Boss bar visible alone -> clamps worldPingEl cleanly below boss bar (>= 170px, visual top >= 124px)
+    hud.update(
+      createSnapshot({
+        mode: "playing",
+        stage: "boss",
+        bossVisible: true,
+        bossHp: 1800,
+        bossMaxHp: 1800,
+        bossTelegraph: "none",
+        phaseBanner: null,
+        screenPingMarker: basePing,
+      }),
+    );
+    const worldPing = root.findAll((el) => el.dataset["hudField"] === "world-ping")[0];
+    expect(worldPing?.classList.contains("visible")).toBe(true);
+    const bossOnlyMatch = /translate3d\((\d+)px,\s*(\d+)px,\s*0\)/.exec(
+      worldPing?.style["transform"] ?? "",
+    );
+    expect(Number(bossOnlyMatch?.[1])).toBe(640);
+    expect(Number(bossOnlyMatch?.[2])).toBeGreaterThanOrEqual(170);
+
+    // 3. Boss bar + simultaneous phase banner (boss reveal) -> pushes ping further below stacked boss bar (>= 236px)
+    hud.update(
+      createSnapshot({
+        mode: "playing",
+        stage: "boss",
+        bossVisible: true,
+        bossHp: 1800,
+        bossMaxHp: 1800,
+        bossTelegraph: "none",
+        phaseBanner: {
+          title: "SLOB ABOMINATION",
+          subtitle: "SHOOT THE GLOWING CRIMSON SHOULDER PUSTULES",
+          remainingSec: 3.5,
+        },
+        screenPingMarker: { ...basePing, screenY: 0.28 }, // raw py = 202 (collided with WEAK SPOT line)
+      }),
+    );
+    const stackedMatch = /translate3d\((\d+)px,\s*(\d+)px,\s*0\)/.exec(
+      worldPing?.style["transform"] ?? "",
+    );
+    expect(Number(stackedMatch?.[1])).toBe(640);
+    expect(Number(stackedMatch?.[2])).toBeGreaterThanOrEqual(236);
+
+    // 4. Ping horizontally outside the boss-bar safe zone (px < 360) keeps its raw screenY
+    hud.update(
+      createSnapshot({
+        mode: "playing",
+        stage: "boss",
+        bossVisible: true,
+        bossHp: 1800,
+        bossMaxHp: 1800,
+        bossTelegraph: "none",
+        phaseBanner: null,
+        screenPingMarker: { ...basePing, screenX: 0.15, screenY: 0.16 }, // px = 192, py = 115
+      }),
+    );
+    expect(worldPing?.style["transform"]).toBe("translate3d(192px, 115px, 0)");
+
+    // 5. Boss bar hidden & no phase banner -> center ping keeps its raw screenY
+    hud.update(
+      createSnapshot({
+        mode: "playing",
+        stage: "nests",
+        bossVisible: false,
+        phaseBanner: null,
+        screenPingMarker: basePing,
+      }),
+    );
+    expect(worldPing?.style["transform"]).toBe("translate3d(640px, 115px, 0)");
 
     hud.dispose();
   });

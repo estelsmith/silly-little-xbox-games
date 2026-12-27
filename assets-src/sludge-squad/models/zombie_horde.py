@@ -52,11 +52,17 @@ def srgb_to_linear(c: float) -> float:
     return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
 
 
-def hex_color(hex_str: str) -> tuple[float, float, float]:
+def hex_srgb(hex_str: str) -> tuple[float, float, float]:
     h = hex_str.lstrip("#")
-    r = int(h[0:2], 16) / 255.0
-    g = int(h[2:4], 16) / 255.0
-    b = int(h[4:6], 16) / 255.0
+    return (
+        int(h[0:2], 16) / 255.0,
+        int(h[2:4], 16) / 255.0,
+        int(h[4:6], 16) / 255.0,
+    )
+
+
+def hex_color(hex_str: str) -> tuple[float, float, float]:
+    r, g, b = hex_srgb(hex_str)
     return (srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b))
 
 
@@ -200,9 +206,9 @@ def _gen_crimson_bio_orb_maps(size: int = 256, seed: int = 81) -> tuple[np.ndarr
     n_vein1 = 1.0 - np.abs(2.0 * pbr.gen_fbm(size, seed + 1, octaves=4, base_freq=7) - 1.0)
     n_vein2 = 1.0 - np.abs(2.0 * pbr.gen_fbm(size, seed + 2, octaves=3, base_freq=14) - 1.0)
 
-    c_deep = np.array([0.52, 0.06, 0.09], dtype=np.float32)[None, None, :]
-    c_mid = np.array([0.843, 0.208, 0.212], dtype=np.float32)[None, None, :]  # #D73536
-    c_hot = np.array([0.925, 0.710, 0.690], dtype=np.float32)[None, None, :]  # #E4AEA7 lifted
+    c_deep = np.array([0.40, 0.03, 0.06], dtype=np.float32)[None, None, :]
+    c_mid = np.array([0.82, 0.12, 0.14], dtype=np.float32)[None, None, :]  # deep arterial crimson
+    c_hot = np.array([0.94, 0.40, 0.36], dtype=np.float32)[None, None, :]  # taut glowing crimson core
 
     albedo = c_deep + (c_mid - c_deep) * _smoothstep_np(0.18, 0.62, n_core)[..., None]
     hot_mask = _smoothstep_np(0.56, 0.88, n_core)[..., None]
@@ -250,24 +256,229 @@ def organic_hash(x: float, y: float, z: float, seed: float = 0.0) -> float:
 
 
 # ---------------------------------------------------------------------------
-# Multi-Material Organic BMesh Builder
+# UV-Atlas Packing Helpers & Single-Mesh Multi-Tile BMesh Builder
 # ---------------------------------------------------------------------------
 
 
-class MultiMatBMesh:
-    """Accumulates closed smooth/faceted sub-meshes with per-face materials."""
+def _feather_bump_border(bump: np.ndarray, margin: int = 4) -> np.ndarray:
+    """Blend outer border pixels of a height tile toward 0.5 to prevent Sobel edge bleed."""
+    out = np.array(bump, dtype=np.float32, copy=True)
+    h, w = out.shape
+    for i in range(margin):
+        alpha = float(i) / float(max(1, margin))
+        out[i, :] = 0.5 + (out[i, :] - 0.5) * alpha
+        out[h - 1 - i, :] = 0.5 + (out[h - 1 - i, :] - 0.5) * alpha
+        out[:, i] = 0.5 + (out[:, i] - 0.5) * alpha
+        out[:, w - 1 - i] = 0.5 + (out[:, w - 1 - i] - 0.5) * alpha
+    return out
 
-    def __init__(self) -> None:
+
+def _pad_emissive_tile(emit_rgb: np.ndarray, margin: int = 4) -> np.ndarray:
+    """Zero outer pixels of an emissive tile so JPEG 8x8 DCT blocks never bleed glow across seams."""
+    out = np.array(emit_rgb, dtype=np.float32, copy=True)
+    if margin <= 0:
+        return out
+    out[:margin, :, :] = 0.0
+    out[-margin:, :, :] = 0.0
+    out[:, :margin, :] = 0.0
+    out[:, -margin:, :] = 0.0
+    return out
+
+
+def _downsample_2x(arr: np.ndarray) -> np.ndarray:
+    """Box-filter 2x downsample for matching high-res & atlas-tile textures cleanly."""
+    h, w = arr.shape[0], arr.shape[1]
+    h2, w2 = h // 2, w // 2
+    if arr.ndim == 3:
+        return arr[: h2 * 2, : w2 * 2, :].reshape(h2, 2, w2, 2, arr.shape[2]).mean(axis=(1, 3)).astype(np.float32)
+    return arr[: h2 * 2, : w2 * 2].reshape(h2, 2, w2, 2).mean(axis=(1, 3)).astype(np.float32)
+
+
+def _attach_emissive_map(
+    mat: Any,
+    tex_name: str,
+    emissive_srgb: np.ndarray,
+    *,
+    strength: float,
+    jpeg_quality: int = 72,
+) -> None:
+    """Attach an sRGB emissive texture + emission strength to a Principled BSDF material."""
+    nt = mat.node_tree
+    bsdf = nt.nodes.get("Principled BSDF")
+    if bsdf is None or "Emission Color" not in bsdf.inputs:
+        return
+    emit_img = pbr.pack_numpy_texture(
+        tex_name,
+        emissive_srgb,
+        jpeg_quality=jpeg_quality,
+        colorspace="sRGB",
+    )
+    emit_node = nt.nodes.new("ShaderNodeTexImage")
+    emit_node.image = emit_img
+    emit_node.location = (-520, -600)
+    nt.links.new(emit_node.outputs["Color"], bsdf.inputs["Emission Color"])
+    if "Emission Strength" in bsdf.inputs:
+        bsdf.inputs["Emission Strength"].default_value = float(strength)
+
+
+class AtlasBuilder:
+    """Packs multiple procedural PBR + emissive tiles into one POT UV atlas material."""
+
+    def __init__(self, width: int, height: int) -> None:
+        self.width = width
+        self.height = height
+        self.albedo = np.zeros((height, width, 3), dtype=np.float32)
+        self.rough = np.full((height, width), 0.60, dtype=np.float32)
+        self.metal = np.zeros((height, width), dtype=np.float32)
+        self.bump = np.full((height, width), 0.5, dtype=np.float32)
+        self.emit = np.zeros((height, width, 3), dtype=np.float32)
+        self.rects: dict[str, tuple[float, float, float, float]] = {}
+
+    def place_tile(
+        self,
+        slot: str,
+        y0: int,
+        x0: int,
+        h: int,
+        w: int,
+        albedo: np.ndarray | tuple[float, float, float],
+        *,
+        roughness: float | np.ndarray = 0.60,
+        metallic: float | np.ndarray = 0.0,
+        bump: np.ndarray | None = None,
+        emit: np.ndarray | tuple[float, float, float] | None = None,
+        pad_px: int = 8,
+    ) -> None:
+        if isinstance(albedo, tuple):
+            tile_a = np.broadcast_to(
+                np.array(albedo, dtype=np.float32)[None, None, :], (h, w, 3)
+            )
+        else:
+            tile_a = np.asarray(albedo, dtype=np.float32)
+        self.albedo[y0 : y0 + h, x0 : x0 + w, :] = tile_a
+        self.rough[y0 : y0 + h, x0 : x0 + w] = roughness
+        self.metal[y0 : y0 + h, x0 : x0 + w] = metallic
+        if bump is not None:
+            self.bump[y0 : y0 + h, x0 : x0 + w] = _feather_bump_border(bump, margin=4)
+        if emit is not None:
+            if isinstance(emit, tuple):
+                tile_e = np.broadcast_to(
+                    np.array(emit, dtype=np.float32)[None, None, :], (h, w, 3)
+                )
+            else:
+                tile_e = np.asarray(emit, dtype=np.float32)
+            self.emit[y0 : y0 + h, x0 : x0 + w, :] = _pad_emissive_tile(tile_e, margin=4)
+        self.rects[slot] = (
+            (x0 + pad_px) / float(self.width),
+            (y0 + pad_px) / float(self.height),
+            (x0 + w - pad_px) / float(self.width),
+            (y0 + h - pad_px) / float(self.height),
+        )
+
+    def alias(self, new_slot: str, existing_slot: str) -> None:
+        self.rects[new_slot] = self.rects[existing_slot]
+
+    def build(
+        self,
+        name: str,
+        *,
+        bump_strength: float = 0.38,
+        emit_strength: float = 0.0,
+        jpeg_quality: int = 76,
+    ) -> tuple[Any, dict[str, tuple[float, float, float, float]]]:
+        mat = pbr.make_pbr_textured_material(
+            name,
+            self.albedo,
+            roughness_map=self.rough,
+            metallic=self.metal,
+            bump_map=self.bump,
+            bump_strength=bump_strength,
+            jpeg_quality=jpeg_quality,
+        )
+        if emit_strength > 0.0 and bool(np.any(self.emit > 0.001)):
+            _attach_emissive_map(mat, f"{name}_emit", self.emit, strength=emit_strength, jpeg_quality=72)
+        return mat, dict(self.rects)
+
+
+def _apply_unit_uvs(tmp: bmesh.types.BMesh, *, smooth: bool) -> None:
+    """Assign strictly [0..1]x[0..1] UVs to a closed primitive with zero wrap-seam spillover."""
+    uv_layer = tmp.loops.layers.uv.verify()
+    if len(tmp.verts) == 0 or len(tmp.faces) == 0:
+        return
+
+    zs = [v.co.z for v in tmp.verts]
+    z_min = min(zs)
+    z_max = max(zs)
+    z_span = z_max - z_min
+
+    if smooth and z_span > 0.03:
+        inv_n = 1.0 / float(len(tmp.verts))
+        cx = sum(v.co.x for v in tmp.verts) * inv_n
+        cy = sum(v.co.y for v in tmp.verts) * inv_n
+        inv_pi = 1.0 / math.pi
+        inv_z = 1.0 / max(1e-5, z_span)
+        for face in tmp.faces:
+            for loop in face.loops:
+                co = loop.vert.co
+                u = abs(math.atan2(co.y - cy, co.x - cx)) * inv_pi
+                v = (co.z - z_min) * inv_z
+                loop[uv_layer].uv = (max(0.0, min(1.0, u)), max(0.0, min(1.0, v)))
+        return
+
+    pbr.apply_box_uvs(tmp, scale=1.0)
+    u_min = float("inf")
+    u_max = float("-inf")
+    v_min = float("inf")
+    v_max = float("-inf")
+    for face in tmp.faces:
+        for loop in face.loops:
+            u, v = loop[uv_layer].uv
+            if u < u_min:
+                u_min = u
+            if u > u_max:
+                u_max = u
+            if v < v_min:
+                v_min = v
+            if v > v_max:
+                v_max = v
+    span = max(1e-5, u_max - u_min, v_max - v_min)
+    inv_span = 1.0 / span
+    u_pad = 0.5 * (1.0 - (u_max - u_min) * inv_span)
+    v_pad = 0.5 * (1.0 - (v_max - v_min) * inv_span)
+    for face in tmp.faces:
+        for loop in face.loops:
+            u, v = loop[uv_layer].uv
+            nu = (u - u_min) * inv_span + u_pad
+            nv = (v - v_min) * inv_span + v_pad
+            loop[uv_layer].uv = (max(0.0, min(1.0, nu)), max(0.0, min(1.0, nv)))
+
+
+class MultiMatBMesh:
+    """Packs primitives into UV-atlas material slots (+ optional dedicated tiling material)."""
+
+    def __init__(
+        self,
+        mats: dict[str, Any],
+        *,
+        atlas: str = "body",
+        tiling_uv_scale: float = 1.65,
+    ) -> None:
         self.bm: bmesh.types.BMesh = bmesh.new()
+        self._uv = self.bm.loops.layers.uv.verify()
+        self._atlas_mat: Any = mats["_glow_mat"] if atlas == "glow" else mats["_body_mat"]
+        self._rects: dict[str, tuple[float, float, float, float]] = (
+            mats["_glow_rects"] if atlas == "glow" else mats["_body_rects"]
+        )
+        self._tiling_uv_scale = float(tiling_uv_scale)
         self.materials: list[Any] = []
         self._mat_map: dict[int, int] = {}
 
-    def mat_index(self, mat: Any) -> int:
-        key = id(mat)
+    def _mat_index(self, mat_obj: Any) -> int:
+        key = id(mat_obj)
         idx = self._mat_map.get(key)
         if idx is None:
             idx = len(self.materials)
-            self.materials.append(mat)
+            self.materials.append(mat_obj)
             self._mat_map[key] = idx
         return idx
 
@@ -278,19 +489,58 @@ class MultiMatBMesh:
         *,
         smooth: bool = True,
     ) -> None:
-        """Recalculate outward normals on `tmp`, tag material & shading, and merge."""
+        """Recalculate outward normals on `tmp`, map UVs to atlas tile or tiling mat, and merge."""
+        bmesh.ops.remove_doubles(tmp, verts=tmp.verts, dist=1e-4)
         bmesh.ops.recalc_face_normals(tmp, faces=tmp.faces)
-        m_idx = self.mat_index(mat)
-        tmp.verts.index_update()
-        vert_map = {v.index: self.bm.verts.new(v.co) for v in tmp.verts}
-        for f in tmp.faces:
-            try:
-                nf = self.bm.faces.new([vert_map[v.index] for v in f.verts])
-                nf.material_index = m_idx
-                nf.smooth = smooth
-            except ValueError:
-                pass
+
+        if isinstance(mat, str):
+            _apply_unit_uvs(tmp, smooth=smooth)
+            tmp_uv = tmp.loops.layers.uv.verify()
+            rect = self._rects.get(mat)
+            if rect is None:
+                rect = next(iter(self._rects.values()), (0.02, 0.02, 0.98, 0.98))
+            u0, v0, u1, v1 = rect
+            du = u1 - u0
+            dv = v1 - v0
+            m_idx = self._mat_index(self._atlas_mat)
+            tmp.verts.index_update()
+            vert_map = {v.index: self.bm.verts.new(v.co) for v in tmp.verts}
+            for f in tmp.faces:
+                try:
+                    nf = self.bm.faces.new([vert_map[v.index] for v in f.verts])
+                    nf.material_index = m_idx
+                    nf.smooth = smooth
+                    for src_loop, dst_loop in zip(f.loops, nf.loops):
+                        su, sv = src_loop[tmp_uv].uv
+                        dst_loop[self._uv].uv = (u0 + su * du, v0 + sv * dv)
+                except ValueError:
+                    pass
+        else:
+            pbr.apply_box_uvs(tmp, scale=self._tiling_uv_scale)
+            tmp_uv = tmp.loops.layers.uv.verify()
+            m_idx = self._mat_index(mat)
+            tmp.verts.index_update()
+            vert_map = {v.index: self.bm.verts.new(v.co) for v in tmp.verts}
+            for f in tmp.faces:
+                try:
+                    nf = self.bm.faces.new([vert_map[v.index] for v in f.verts])
+                    nf.material_index = m_idx
+                    nf.smooth = smooth
+                    for src_loop, dst_loop in zip(f.loops, nf.loops):
+                        su, sv = src_loop[tmp_uv].uv
+                        dst_loop[self._uv].uv = (su, sv)
+                except ValueError:
+                    pass
         tmp.free()
+
+    def build_mesh(self, bpy: Any, mesh_name: str) -> Any:
+        mesh = bpy.data.meshes.new(mesh_name)
+        self.bm.to_mesh(mesh)
+        self.bm.free()
+        for mat in self.materials:
+            mesh.materials.append(mat)
+        mesh.update()
+        return mesh
 
     def build_object(
         self,
@@ -299,23 +549,8 @@ class MultiMatBMesh:
         *,
         location: tuple[float, float, float] = (0.0, 0.0, 0.0),
         parent: Any = None,
-        uv_scale: float = 1.65,
-        uv_z_offset: float = 0.0,
     ) -> Any:
-        pbr.apply_box_uvs(self.bm, scale=uv_scale)
-        if abs(uv_z_offset) > 1e-5:
-            uv_layer = self.bm.loops.layers.uv.verify()
-            for face in self.bm.faces:
-                if abs(face.normal.z) < max(abs(face.normal.x), abs(face.normal.y)):
-                    for loop in face.loops:
-                        u, v = loop[uv_layer].uv
-                        loop[uv_layer].uv = (u, v + uv_z_offset)
-        mesh = bpy.data.meshes.new(name)
-        self.bm.to_mesh(mesh)
-        self.bm.free()
-        for mat in self.materials:
-            mesh.materials.append(mat)
-        mesh.update()
+        mesh = self.build_mesh(bpy, name)
         obj = bpy.data.objects.new(name, mesh)
         bpy.context.scene.collection.objects.link(obj)
         if parent is not None:
@@ -625,7 +860,7 @@ def build_head_assembly(
     Local origin `(0, 0, 0)` is the neck joint pivot.
     Returns `(head_obj, eye_l_obj, eye_r_obj, spitter_sac_obj)`.
     """
-    hb = MultiMatBMesh()
+    hb = MultiMatBMesh(mats)
     sx, sy, sz = head_scale
     pitch_m = Euler((head_pitch, head_roll, 0.0), "XYZ").to_matrix()
 
@@ -1059,26 +1294,34 @@ def build_head_assembly(
             ]
             add_lofted_tube(hb, vein_pts, mats["flesh"], segments=4, smooth=True)
 
-    head_obj = hb.build_object(bpy, "Head", location=head_pivot_local, parent=body_pivot, uv_scale=2.5)
+    head_obj = hb.build_object(bpy, "Head", location=head_pivot_local, parent=body_pivot)
 
-    # 4. Blazing Molten Amber Emissive EyeL (-X) & EyeR (+X) recessed inside dark eye sockets
+    # 4. Blazing Molten Amber Emissive EyeL (-X) & EyeR (+X) sharing 1 EyeMesh datablock!
     eye_r = 0.0168 if variant != "zombie-spitter" else 0.0176
     eye_l_pos = xf(Vector((-0.035, -0.090, 0.152)))
     eye_r_pos = xf(Vector((0.035, -0.090, 0.152)))
 
+    eb = MultiMatBMesh(mats, atlas="glow")
+    add_smooth_lobe(
+        eb,
+        (0.0, 0.0, 0.0),
+        (eye_r * sx, eye_r * 0.85 * sy, eye_r * 0.92 * sz),
+        mats["eye_glow"],
+        seg_u=6,
+        seg_v=4,
+        noise_amp=0.0,
+        smooth=True,
+    )
+    eye_mesh_name = f"{variant.split('-')[-1].capitalize()}EyeMesh"
+    eye_mesh = eb.build_mesh(bpy, eye_mesh_name)
+
     def make_eye(name: str, pos: Vector) -> Any:
-        eb = MultiMatBMesh()
-        add_smooth_lobe(
-            eb,
-            (0.0, 0.0, 0.0),
-            (eye_r * sx, eye_r * 0.85 * sy, eye_r * 0.92 * sz),
-            mats["eye_glow"],
-            seg_u=6,
-            seg_v=4,
-            noise_amp=0.0,
-            smooth=True,
-        )
-        return eb.build_object(bpy, name, location=tuple(pos), parent=head_obj)
+        eye_obj = bpy.data.objects.new(name, eye_mesh)
+        bpy.context.scene.collection.objects.link(eye_obj)
+        eye_obj.parent = head_obj
+        eye_obj.matrix_parent_inverse = Matrix.Identity(4)
+        eye_obj.location = pos
+        return eye_obj
 
     eye_l_obj = make_eye("EyeL", eye_l_pos)
     eye_r_obj = make_eye("EyeR", eye_r_pos)
@@ -1086,7 +1329,7 @@ def build_head_assembly(
     # 5. SpitterSac (parented to Head — distended swollen red-orange acid/gas throat & chest sac!)
     spitter_sac_obj = None
     if variant == "zombie-spitter":
-        sb = MultiMatBMesh()
+        sb = MultiMatBMesh(mats, atlas="glow")
         lobes = [
             ((0.0, -0.034, -0.048), (0.092, 0.092, 0.102), 1.1),
             ((-0.056, -0.018, -0.028), (0.062, 0.062, 0.068), 2.3),
@@ -1101,7 +1344,7 @@ def build_head_assembly(
                 sb,
                 loc_l,
                 sc_l,
-                mats["acid_sac"],
+                mats["acid_sac_glow"],
                 seg_u=6,
                 seg_v=4,
                 noise_amp=0.14,
@@ -1109,9 +1352,7 @@ def build_head_assembly(
                 smooth=True,
             )
         sac_pivot = tuple(xf(Vector((0.0, -0.052, 0.014))))
-        spitter_sac_obj = sb.build_object(
-            bpy, "SpitterSac", location=sac_pivot, parent=head_obj, uv_scale=2.8
-        )
+        spitter_sac_obj = sb.build_object(bpy, "SpitterSac", location=sac_pivot, parent=head_obj)
 
     return head_obj, eye_l_obj, eye_r_obj, spitter_sac_obj
 
@@ -1142,7 +1383,7 @@ def build_arm_object(
     Local origin `(0, 0, 0)` is the exact shoulder joint pivot.
     `side = -1.0` for `ArmL`, `+1.0` for `ArmR`.
     """
-    ab = MultiMatBMesh()
+    ab = MultiMatBMesh(mats)
 
     upper_len = arm_length * 0.48
     fore_len = arm_length * 0.43
@@ -1399,7 +1640,7 @@ def build_arm_object(
         ref_hint=palm_in,
     )
 
-    return ab.build_object(bpy, name, location=shoulder_pivot, parent=body_pivot, uv_scale=1.8)
+    return ab.build_object(bpy, name, location=shoulder_pivot, parent=body_pivot)
 
 
 # ---------------------------------------------------------------------------
@@ -1421,7 +1662,7 @@ def build_leg_object(
     torn_knee: bool = False,
 ) -> Any:
     """Build contoured thigh, knee, calf, frayed trouser cuff, and heavy grounded boot at z=0."""
-    lb = MultiMatBMesh()
+    lb = MultiMatBMesh(mats)
     hip_z = hip_pivot[2]
     sole_z = -hip_z
 
@@ -1568,8 +1809,6 @@ def build_leg_object(
         name,
         location=hip_pivot,
         parent=None,
-        uv_scale=1.18,
-        uv_z_offset=hip_z * 1.18,
     )
 
 
@@ -1596,7 +1835,7 @@ def build_torso_object(
 
     Local origin `(0, 0, 0)` is `BodyPivot` (pelvis/hip center).
     """
-    tb = MultiMatBMesh()
+    tb = MultiMatBMesh(mats, tiling_uv_scale=1.65)
 
     def torso_y(t: float) -> float:
         return -hunch_fwd * (t ** 1.45)
@@ -1643,7 +1882,8 @@ def build_torso_object(
             mx += 0.06 * abs(ct)
         return (mx, my)
 
-    torso_base_mat = mats["flesh"] if variant == "zombie-nuker" else mats["cloth"]
+    torso_cloth_mat = mats.get("cloth_torso", mats.get("cloth", mats["flesh"]))
+    torso_base_mat = mats["flesh"] if variant == "zombie-nuker" else torso_cloth_mat
     add_lofted_tube(
         tb,
         shirt_rings,
@@ -1678,7 +1918,7 @@ def build_torso_object(
             (Vector((0.118, collar_y - 0.052, collar_z - 0.018)), 0.034, 0.028),
         ]
         add_lofted_tube(
-            tb, hood_pts, mats["cloth"], segments=6, smooth=True, ref_hint=Vector((0.0, 0.0, 1.0))
+            tb, hood_pts, torso_cloth_mat, segments=6, smooth=True, ref_hint=Vector((0.0, 0.0, 1.0))
         )
     elif variant in ("zombie-roamer", "zombie-spitter"):
         collar_pts = [
@@ -1689,7 +1929,7 @@ def build_torso_object(
             (Vector((0.104, collar_y - 0.058, collar_z - 0.012)), 0.026, 0.018),
         ]
         add_lofted_tube(
-            tb, collar_pts, mats["cloth"], segments=6, smooth=True, ref_hint=Vector((0.0, 0.0, 1.0))
+            tb, collar_pts, torso_cloth_mat, segments=6, smooth=True, ref_hint=Vector((0.0, 0.0, 1.0))
         )
 
     if variant != "zombie-nuker":
@@ -1711,7 +1951,7 @@ def build_torso_object(
                     0.013,
                 ),
             ]
-            add_lofted_tube(tb, lapel_pts, mats["cloth"], segments=5, smooth=True)
+            add_lofted_tube(tb, lapel_pts, torso_cloth_mat, segments=5, smooth=True)
 
     # 3. Signature Glowing Arterial Crimson Collar / Clavicle Sludge Veins (ALL 4 ARCHETYPES!)
     #    Matches ref-horde-specials.png Panel 6 bright red V-neck/collar arterial glow!
@@ -2025,7 +2265,7 @@ def build_torso_object(
             smooth=True,
         )
 
-    return tb.build_object(bpy, "Torso", location=(0.0, 0.0, 0.0), parent=body_pivot, uv_scale=1.65)
+    return tb.build_object(bpy, "Torso", location=(0.0, 0.0, 0.0), parent=body_pivot)
 
 
 # ---------------------------------------------------------------------------
@@ -2048,17 +2288,17 @@ def build_nuker_sac(
       2. A bulging secondary ruptured chest bio-orb erupting through the front ribcage.
       3. Glossy obsidian-black curved tendril cage ribs & thorny filaments gripping both orbs!
     """
-    nb = MultiMatBMesh()
+    nb = MultiMatBMesh(mats, atlas="glow")
 
-    # 1. Massive towering spherical crimson/pink-white bio-orb behind/over hunched shoulders
-    #    In BodyPivot: (0, -0.18, 0.34) + (-0.04, 0.28, 0.42) = (-0.04, 0.10, 0.76) -> world z = 1.62
-    #    Radius ~0.30 -> peaks at world z = 1.92m (keeps targetHeight: 1.88 body scale full size!)
-    hero_c = Vector((-0.03, 0.27, 0.41))
-    hero_r = 0.295
+    # 1. Proportionally refined glowing crimson bio-orb nestled over hunched shoulders/upper-back
+    #    Trimmed from hero_r = 0.295 down to 0.215 so the Nuker's hunched head, jaw, and broken
+    #    ribcage read menacingly alongside the tendril-caged bio-orb (Ref Panel 2!)
+    hero_c = Vector((-0.02, 0.22, 0.34))
+    hero_r = 0.215
     add_smooth_lobe(
         nb,
         tuple(hero_c),
-        (hero_r * 1.06, hero_r * 0.98, hero_r * 1.02),
+        (hero_r * 1.05, hero_r * 0.98, hero_r * 1.02),
         mats["magma_sac"],
         seg_u=14,
         seg_v=10,
@@ -2066,12 +2306,12 @@ def build_nuker_sac(
         noise_seed=1.7,
         smooth=True,
     )
-    # Subsidiary volatile blister lobes bulging around hero bio-orb equator
+    # Subsidiary volatile blister lobes hugging the refined bio-orb equator
     for dx, dy, dz, sr, sd in (
-        (-0.20, -0.06, 0.08, 0.115, 2.4),
-        (0.21, -0.05, 0.06, 0.110, 3.8),
-        (0.02, 0.19, 0.04, 0.125, 5.1),
-        (-0.12, 0.16, -0.12, 0.100, 6.5),
+        (-0.145, -0.045, 0.058, 0.084, 2.4),
+        (0.152, -0.038, 0.044, 0.080, 3.8),
+        (0.015, 0.138, 0.030, 0.090, 5.1),
+        (-0.088, 0.116, -0.088, 0.074, 6.5),
     ):
         add_smooth_lobe(
             nb,
@@ -2085,12 +2325,12 @@ def build_nuker_sac(
             smooth=True,
         )
 
-    # 2. Prominent front chest bio-orb erupting forward between broken ribs!
-    chest_c = Vector((0.0, -0.062, 0.018))
+    # 2. Refined (~0.82x) front chest bio-orb erupting forward between broken ribs!
+    chest_c = Vector((0.0, -0.050, 0.016))
     add_smooth_lobe(
         nb,
         tuple(chest_c),
-        (0.175, 0.145, 0.172),
+        (0.144, 0.118, 0.140),
         mats["magma_sac"],
         seg_u=10,
         seg_v=7,
@@ -2099,9 +2339,9 @@ def build_nuker_sac(
         smooth=True,
     )
     for loc_l, sc_l, sd_l in (
-        ((-0.110, -0.036, 0.070), (0.092, 0.084, 0.094), 11.1),
-        ((0.112, -0.038, 0.068), (0.094, 0.086, 0.096), 12.7),
-        ((0.0, -0.098, -0.088), (0.105, 0.092, 0.088), 14.3),
+        ((-0.090, -0.030, 0.056), (0.075, 0.068, 0.076), 11.1),
+        ((0.092, -0.032, 0.055), (0.076, 0.070, 0.078), 12.7),
+        ((0.0, -0.080, -0.072), (0.086, 0.075, 0.072), 14.3),
     ):
         add_smooth_lobe(
             nb,
@@ -2135,15 +2375,15 @@ def build_nuker_sac(
             phi = -0.36 * math.pi + u * (0.78 * math.pi)  # bottom anchor -> crest crown
             ang = az + math.sin(u * math.pi) * skew
             rad = hero_r * (1.035 + 0.025 * math.sin(u * math.pi * 2.0 + idx_r))
-            px = hero_c.x + rad * math.cos(phi) * math.cos(ang) * 1.06
+            px = hero_c.x + rad * math.cos(phi) * math.cos(ang) * 1.05
             py = hero_c.y + rad * math.cos(phi) * math.sin(ang) * 0.98
             pz = hero_c.z + rad * math.sin(phi) * 1.02
-            thick = 0.020 * (1.15 - 0.50 * abs(u - 0.45))
+            thick = 0.016 * (1.15 - 0.50 * abs(u - 0.45))
             pts.append((Vector((px, py, pz)), thick, thick * 0.78))
         add_lofted_tube(
             nb,
             pts,
-            mats["obsidian"],
+            mats["obsidian_glow"],
             segments=4,
             cap_start=True,
             cap_end=True,
@@ -2158,15 +2398,15 @@ def build_nuker_sac(
                 nb,
                 tuple(mid_pt),
                 tuple(out_dir),
-                0.088,
-                0.015,
-                mats["obsidian"],
+                0.068,
+                0.012,
+                mats["obsidian_glow"],
                 sides=4,
                 seed=150.0 + idx_r * 2.3,
             )
 
     # 2 oblique equatorial obsidian tendril bands strapping the towering bio-orb
-    for tilt_x, tilt_y, z_off in ((0.28, -0.22, 0.04), (-0.24, 0.30, -0.05)):
+    for tilt_x, tilt_y, z_off in ((0.28, -0.22, 0.03), (-0.24, 0.30, -0.04)):
         band_rot = Euler((tilt_x, tilt_y, 0.0), "XYZ").to_matrix()
         band_pts: list[tuple[Vector, float, float]] = []
         n_seg = 10
@@ -2174,18 +2414,18 @@ def build_nuker_sac(
             th = (2.0 * math.pi * k) / n_seg
             local_p = Vector(
                 (
-                    math.cos(th) * hero_r * 1.07,
+                    math.cos(th) * hero_r * 1.06,
                     math.sin(th) * hero_r * 1.01,
-                    z_off + 0.022 * math.sin(th * 3.0),
+                    z_off + 0.016 * math.sin(th * 3.0),
                 )
             )
             world_p = hero_c + (band_rot @ local_p)
-            thick = 0.017 + 0.004 * math.sin(th * 2.0)
+            thick = 0.014 + 0.003 * math.sin(th * 2.0)
             band_pts.append((world_p, thick, thick * 0.80))
         add_lofted_tube(
             nb,
             band_pts,
-            mats["obsidian"],
+            mats["obsidian_glow"],
             segments=4,
             cap_start=False,
             cap_end=False,
@@ -2193,18 +2433,18 @@ def build_nuker_sac(
             ref_hint=Vector((0.0, 0.0, 1.0)),
         )
 
-    # 3 curving obsidian cage tendrils clasping the front chest bio-orb
+    # 3 curving obsidian cage tendrils clasping the refined front chest bio-orb
     for side in (-1.0, 0.0, 1.0):
         c_pts = [
-            (Vector((side * 0.14, 0.02, -0.14)), 0.016, 0.013),
-            (Vector((side * 0.10, -0.185, -0.02)), 0.018, 0.014),
-            (Vector((side * 0.08, -0.165, 0.12)), 0.015, 0.012),
-            (Vector((side * 0.05, -0.02, 0.18)), 0.013, 0.011),
+            (Vector((side * 0.115, 0.015, -0.115)), 0.014, 0.011),
+            (Vector((side * 0.082, -0.152, -0.016)), 0.015, 0.012),
+            (Vector((side * 0.066, -0.136, 0.098)), 0.013, 0.010),
+            (Vector((side * 0.042, -0.016, 0.148)), 0.011, 0.009),
         ]
         add_lofted_tube(
             nb,
             c_pts,
-            mats["obsidian"],
+            mats["obsidian_glow"],
             segments=4,
             cap_start=True,
             cap_end=True,
@@ -2212,33 +2452,27 @@ def build_nuker_sac(
             ref_hint=Vector((0.0, -1.0, 0.0)),
         )
 
-    return nb.build_object(bpy, "NukerSac", location=sac_pivot, parent=body_pivot, uv_scale=2.6)
+    return nb.build_object(bpy, "NukerSac", location=sac_pivot, parent=body_pivot)
 
 
 # ---------------------------------------------------------------------------
-# Variant Material Palettes (<= 10 Principled BSDF materials per variant)
+# Variant Material Palettes (2-3 UV-Atlas PBR Materials per Species!)
 # ---------------------------------------------------------------------------
 
 
 def build_palette(bpy: Any, variant: str) -> dict[str, Any]:
-    """Create twilight-readable (+35% lifted) UV-mapped PBR materials per zombie archetype."""
-    # Shared glowing arterial crimson collar vein material & blazing molten amber eye material
-    collar_vein_mat = make_material(
-        bpy,
-        "ArterialCollarVeins",
-        "#E61E2A",
-        roughness=0.18,
-        metallic=0.0,
-        emission_hex="#E61E2A",
-        emission_strength=3.8,
-    )
+    """Pack each zombie archetype into 1 crisp UV-atlas PBR material + 1 emissive glow material.
+
+    `zombie-roamer` additionally preserves its dedicated tiling `TatteredFlannel` material on
+    `Torso` so `entities3d.ts` can swap olive/crimson/denim plaid shirts with zero visual bleed.
+    """
+    vein_srgb = hex_srgb("#E61E2A")
 
     if variant == "zombie-roamer":
-        # 9 materials (strictly <= 10)
+        # 3 materials: RoamerAtlas (512x512), TatteredFlannel (256x256 Torso), RoamerGlow (Eyes)
         skin_a, _skin_r, skin_b = pbr.gen_zombie_skin_maps(size=256, seed=11, blood_amount=0.44)
         skin_a = _lift_albedo(_tint_rgb(skin_a, (1.04, 1.00, 0.96)), gain=1.36, lift=0.05)
 
-        # Faded weathered mustard-olive / dirty plaid work shirt (Ref Panel 1!)
         flannel_a, _flannel_r, flannel_b = pbr.gen_plaid_flannel_maps(
             size=256,
             seed=21,
@@ -2248,17 +2482,15 @@ def build_palette(bpy: Any, variant: str) -> dict[str, Any]:
         )
         flannel_a = _lift_albedo(flannel_a, gain=1.32, lift=0.04)
 
-        # Washed blood-splattered blue denim jeans (Ref Panel 1!)
-        denim_a, _denim_r, _denim_b = pbr.gen_fabric_denim_maps(
+        denim_a, _denim_r, denim_b = pbr.gen_fabric_denim_maps(
             size=256, seed=31, base=(0.32, 0.44, 0.58), mud=0.44
         )
         denim_a = _lift_albedo(denim_a, gain=1.34, lift=0.04)
         denim_a = _overlay_blood_or_slime(denim_a, 32, (0.52, 0.05, 0.06), 0.34)
 
-        bone_a, _bone_r, _bone_b = pbr.gen_stained_bone_maps(size=256, seed=71, blood=0.42)
+        obs_a, obs_b = _gen_wet_obsidian_sludge_maps(size=128, seed=61, vein_color=(0.86, 0.10, 0.14))
+        bone_a, _bone_r, _bone_b = pbr.gen_stained_bone_maps(size=128, seed=71, blood=0.42)
         bone_a = _lift_albedo(bone_a, gain=1.18, lift=0.04)
-
-        obs_a, obs_b = _gen_wet_obsidian_sludge_maps(size=256, seed=61, vein_color=(0.86, 0.10, 0.14))
         gore_a, _gore_r, _gore_b = pbr.gen_organic_pustule_maps(
             size=128, seed=87, core=(0.74, 0.06, 0.08), dark=(0.20, 0.02, 0.025)
         )
@@ -2267,52 +2499,69 @@ def build_palette(bpy: Any, variant: str) -> dict[str, Any]:
         )
         boot_a = _lift_albedo(boot_a, gain=1.30, lift=0.03)
 
+        atlas = AtlasBuilder(512, 512)
+        atlas.place_tile("flesh", 0, 0, 256, 256, skin_a, roughness=0.58, bump=skin_b, pad_px=10)
+        atlas.place_tile("pants", 0, 256, 256, 256, denim_a, roughness=0.84, bump=denim_b, pad_px=10)
+        atlas.place_tile(
+            "cloth",
+            256,
+            0,
+            128,
+            128,
+            _downsample_2x(flannel_a),
+            roughness=0.82,
+            bump=_downsample_2x(flannel_b),
+            pad_px=8,
+        )
+        atlas.place_tile(
+            "obsidian", 256, 128, 128, 128, obs_a, roughness=0.16, metallic=0.12, bump=obs_b, pad_px=8
+        )
+        atlas.place_tile("bone", 384, 0, 128, 128, bone_a, roughness=0.44, pad_px=8)
+        atlas.place_tile("leather", 384, 128, 128, 128, boot_a, roughness=0.68, pad_px=8)
+        atlas.place_tile("gore_wet", 256, 256, 128, 128, gore_a, roughness=0.14, pad_px=8)
+        atlas.place_tile(
+            "collar_vein", 256, 384, 128, 128, vein_srgb, roughness=0.18, emit=vein_srgb, pad_px=10
+        )
+
+        body_mat, body_rects = atlas.build(
+            "RoamerAtlas", bump_strength=0.38, emit_strength=2.6, jpeg_quality=76
+        )
+        torso_flannel_mat = pbr.make_pbr_textured_material(
+            "TatteredFlannel",
+            flannel_a,
+            bump_map=flannel_b,
+            bump_strength=0.35,
+            roughness=0.82,
+            jpeg_quality=78,
+        )
+        glow_mat = make_material(
+            bpy,
+            "RoamerGlow",
+            "#F9AB06",
+            roughness=0.10,
+            emission_hex="#FF7A00",
+            emission_strength=6.5,
+        )
+
         return {
-            "flesh": pbr.make_pbr_textured_material(
-                "ZombieFlesh", skin_a, bump_map=skin_b, bump_strength=0.42, roughness=0.58, jpeg_quality=78
-            ),
-            "gore_wet": pbr.make_pbr_textured_material(
-                "WetCrimsonGore", gore_a, roughness=0.14, jpeg_quality=76
-            ),
-            "bone": pbr.make_pbr_textured_material(
-                "DirtyBone", bone_a, roughness=0.44, jpeg_quality=76
-            ),
-            "cloth": pbr.make_pbr_textured_material(
-                "TatteredFlannel",
-                flannel_a,
-                bump_map=flannel_b,
-                bump_strength=0.35,
-                roughness=0.82,
-                jpeg_quality=78,
-            ),
-            "pants": pbr.make_pbr_textured_material(
-                "MuddyDenim", denim_a, roughness=0.84, jpeg_quality=76
-            ),
-            "leather": pbr.make_pbr_textured_material(
-                "MuddyBoots", boot_a, roughness=0.68, jpeg_quality=74
-            ),
-            "obsidian": pbr.make_pbr_textured_material(
-                "ObsidianSludge",
-                obs_a,
-                bump_map=obs_b,
-                bump_strength=0.38,
-                roughness=0.16,
-                metallic=0.12,
-                jpeg_quality=76,
-            ),
-            "collar_vein": collar_vein_mat,
-            "eye_glow": make_material(
-                bpy,
-                "EmberEyes",
-                "#F9AB06",
-                roughness=0.10,
-                emission_hex="#FF7A00",
-                emission_strength=6.5,
-            ),
+            "_body_mat": body_mat,
+            "_body_rects": body_rects,
+            "_glow_mat": glow_mat,
+            "_glow_rects": {},
+            "flesh": "flesh",
+            "gore_wet": "gore_wet",
+            "bone": "bone",
+            "cloth": "cloth",
+            "cloth_torso": torso_flannel_mat,
+            "pants": "pants",
+            "leather": "leather",
+            "obsidian": "obsidian",
+            "collar_vein": "collar_vein",
+            "eye_glow": glow_mat,
         }
 
     if variant == "zombie-sprinter":
-        # 9 materials (strictly <= 10)
+        # 2 materials: SprinterAtlas (512x512), SprinterGlow (Eyes)
         skin_a, _skin_r, skin_b = pbr.gen_zombie_skin_maps(size=256, seed=13, blood_amount=0.60)
         skin_a = _lift_albedo(_tint_rgb(skin_a, (1.02, 0.94, 0.92)), gain=1.38, lift=0.05)
 
@@ -2323,14 +2572,13 @@ def build_palette(bpy: Any, variant: str) -> dict[str, Any]:
         hoodie_a = _overlay_blood_or_slime(hoodie_a, 34, (0.62, 0.05, 0.07), 0.54)
 
         pants_a, _pants_r, _pants_b = pbr.gen_fabric_denim_maps(
-            size=256, seed=35, base=(0.24, 0.27, 0.32), mud=0.44
+            size=128, seed=35, base=(0.24, 0.27, 0.32), mud=0.44
         )
         pants_a = _lift_albedo(pants_a, gain=1.34, lift=0.035)
 
-        bone_a, _bone_r, _bone_b = pbr.gen_stained_bone_maps(size=256, seed=73, blood=0.50)
+        obs_a, obs_b = _gen_wet_obsidian_sludge_maps(size=128, seed=63, vein_color=(0.90, 0.12, 0.14))
+        bone_a, _bone_r, _bone_b = pbr.gen_stained_bone_maps(size=128, seed=73, blood=0.50)
         bone_a = _lift_albedo(bone_a, gain=1.18, lift=0.04)
-
-        obs_a, obs_b = _gen_wet_obsidian_sludge_maps(size=256, seed=63, vein_color=(0.90, 0.12, 0.14))
         gore_a, _gore_r, _gore_b = pbr.gen_organic_pustule_maps(
             size=128, seed=88, core=(0.78, 0.06, 0.08), dark=(0.22, 0.02, 0.025)
         )
@@ -2339,52 +2587,50 @@ def build_palette(bpy: Any, variant: str) -> dict[str, Any]:
         )
         boot_a = _lift_albedo(boot_a, gain=1.28, lift=0.03)
 
+        atlas = AtlasBuilder(512, 512)
+        atlas.place_tile("flesh", 0, 0, 256, 256, skin_a, roughness=0.54, bump=skin_b, pad_px=10)
+        atlas.place_tile("cloth", 0, 256, 256, 256, hoodie_a, roughness=0.78, bump=hoodie_b, pad_px=10)
+        atlas.place_tile("pants", 256, 0, 128, 128, pants_a, roughness=0.84, pad_px=8)
+        atlas.place_tile(
+            "obsidian", 256, 128, 128, 128, obs_a, roughness=0.15, metallic=0.14, bump=obs_b, pad_px=8
+        )
+        atlas.place_tile("bone", 384, 0, 128, 128, bone_a, roughness=0.44, pad_px=8)
+        atlas.place_tile("leather", 384, 128, 128, 128, boot_a, roughness=0.68, pad_px=8)
+        atlas.place_tile("gore_wet", 256, 256, 128, 128, gore_a, roughness=0.14, pad_px=8)
+        atlas.place_tile(
+            "collar_vein", 256, 384, 128, 128, vein_srgb, roughness=0.18, emit=vein_srgb, pad_px=10
+        )
+
+        body_mat, body_rects = atlas.build(
+            "SprinterAtlas", bump_strength=0.38, emit_strength=2.6, jpeg_quality=76
+        )
+        glow_mat = make_material(
+            bpy,
+            "SprinterGlow",
+            "#F9AB06",
+            roughness=0.10,
+            emission_hex="#FF5A0A",
+            emission_strength=6.8,
+        )
+
         return {
-            "flesh": pbr.make_pbr_textured_material(
-                "SprinterFlesh", skin_a, bump_map=skin_b, bump_strength=0.42, roughness=0.54, jpeg_quality=78
-            ),
-            "gore_wet": pbr.make_pbr_textured_material(
-                "WetCrimsonGore", gore_a, roughness=0.14, jpeg_quality=76
-            ),
-            "bone": pbr.make_pbr_textured_material(
-                "DirtyBone", bone_a, roughness=0.44, jpeg_quality=76
-            ),
-            "cloth": pbr.make_pbr_textured_material(
-                "ShreddedHoodie",
-                hoodie_a,
-                bump_map=hoodie_b,
-                bump_strength=0.32,
-                roughness=0.78,
-                jpeg_quality=78,
-            ),
-            "pants": pbr.make_pbr_textured_material(
-                "DarkRags", pants_a, roughness=0.84, jpeg_quality=76
-            ),
-            "leather": pbr.make_pbr_textured_material(
-                "CharredBoots", boot_a, roughness=0.68, jpeg_quality=74
-            ),
-            "obsidian": pbr.make_pbr_textured_material(
-                "ObsidianSludge",
-                obs_a,
-                bump_map=obs_b,
-                bump_strength=0.38,
-                roughness=0.15,
-                metallic=0.14,
-                jpeg_quality=76,
-            ),
-            "collar_vein": collar_vein_mat,
-            "eye_glow": make_material(
-                bpy,
-                "FieryEyes",
-                "#F9AB06",
-                roughness=0.10,
-                emission_hex="#FF5A0A",
-                emission_strength=6.8,
-            ),
+            "_body_mat": body_mat,
+            "_body_rects": body_rects,
+            "_glow_mat": glow_mat,
+            "_glow_rects": {},
+            "flesh": "flesh",
+            "gore_wet": "gore_wet",
+            "bone": "bone",
+            "cloth": "cloth",
+            "pants": "pants",
+            "leather": "leather",
+            "obsidian": "obsidian",
+            "collar_vein": "collar_vein",
+            "eye_glow": glow_mat,
         }
 
     if variant == "zombie-nuker":
-        # 9 materials (strictly <= 10)
+        # 2 materials: NukerAtlas (512x512 body), NukerGlow (512x256 NukerSac + Eyes)
         skin_a, _skin_r, skin_b = pbr.gen_zombie_skin_maps(size=256, seed=15, blood_amount=0.56)
         skin_a = _lift_albedo(_tint_rgb(skin_a, (1.02, 0.90, 0.88)), gain=1.38, lift=0.05)
 
@@ -2393,10 +2639,9 @@ def build_palette(bpy: Any, variant: str) -> dict[str, Any]:
         )
         pants_a = _lift_albedo(pants_a, gain=1.34, lift=0.035)
 
-        bone_a, _bone_r, _bone_b = pbr.gen_stained_bone_maps(size=256, seed=75, blood=0.48)
-        bone_a = _lift_albedo(bone_a, gain=1.18, lift=0.04)
-
         obs_a, obs_b = _gen_wet_obsidian_sludge_maps(size=256, seed=65, vein_color=(0.90, 0.12, 0.16))
+        bone_a, _bone_r, _bone_b = pbr.gen_stained_bone_maps(size=128, seed=75, blood=0.48)
+        bone_a = _lift_albedo(bone_a, gain=1.18, lift=0.04)
         gore_a, _gore_r, _gore_b = pbr.gen_organic_pustule_maps(
             size=128, seed=89, core=(0.74, 0.06, 0.08), dark=(0.20, 0.02, 0.025)
         )
@@ -2405,72 +2650,96 @@ def build_palette(bpy: Any, variant: str) -> dict[str, Any]:
         )
         boot_a = _lift_albedo(boot_a, gain=1.28, lift=0.03)
 
+        body_atlas = AtlasBuilder(512, 512)
+        body_atlas.place_tile("flesh", 0, 0, 256, 256, skin_a, roughness=0.56, bump=skin_b, pad_px=10)
+        body_atlas.place_tile("pants", 0, 256, 256, 256, pants_a, roughness=0.84, pad_px=10)
+        body_atlas.place_tile(
+            "obsidian", 256, 0, 256, 256, obs_a, roughness=0.16, metallic=0.14, bump=obs_b, pad_px=10
+        )
+        body_atlas.place_tile("bone", 256, 256, 128, 128, bone_a, roughness=0.46, pad_px=8)
+        body_atlas.place_tile("gore_wet", 256, 384, 128, 128, gore_a, roughness=0.14, pad_px=8)
+        body_atlas.place_tile("leather", 384, 256, 128, 128, boot_a, roughness=0.68, pad_px=8)
+        body_atlas.place_tile(
+            "collar_vein", 384, 384, 128, 128, vein_srgb, roughness=0.18, emit=vein_srgb, pad_px=10
+        )
+        body_mat, body_rects = body_atlas.build(
+            "NukerAtlas", bump_strength=0.40, emit_strength=2.6, jpeg_quality=76
+        )
+
         sac_a, sac_b = _gen_crimson_bio_orb_maps(size=256, seed=81)
+        obs_128_a = _downsample_2x(obs_a)
+        obs_128_b = _downsample_2x(obs_b)
+        sac_heat = np.clip(0.35 + 0.65 * sac_a[:, :, 0:1], 0.0, 1.0)
+        sac_emit = np.clip(
+            np.array([0.78, 0.10, 0.11], dtype=np.float32)[None, None, :] * sac_heat,
+            0.0,
+            1.0,
+        )
+
+        glow_atlas = AtlasBuilder(512, 256)
+        glow_atlas.place_tile(
+            "magma_sac", 0, 0, 256, 256, sac_a, roughness=0.14, bump=sac_b, emit=sac_emit, pad_px=10
+        )
+        glow_atlas.place_tile(
+            "obsidian",
+            0,
+            256,
+            128,
+            128,
+            obs_128_a,
+            roughness=0.16,
+            metallic=0.14,
+            bump=obs_128_b,
+            pad_px=8,
+        )
+        # Mirror dark obsidian tile into [0:128, 384:512] so bottom-right stays uniformly dark
+        glow_atlas.albedo[0:128, 384:512, :] = obs_128_a
+        glow_atlas.rough[0:128, 384:512] = 0.16
+        glow_atlas.metal[0:128, 384:512] = 0.14
+        glow_atlas.place_tile(
+            "eye_glow",
+            128,
+            256,
+            128,
+            256,
+            hex_srgb("#F9AB06"),
+            roughness=0.10,
+            emit=hex_srgb("#FF6A08"),
+            pad_px=12,
+        )
+        glow_mat, glow_rects = glow_atlas.build(
+            "NukerGlow", bump_strength=0.38, emit_strength=2.8, jpeg_quality=76
+        )
 
         return {
-            "flesh": pbr.make_pbr_textured_material(
-                "NukerFlesh", skin_a, bump_map=skin_b, bump_strength=0.44, roughness=0.56, jpeg_quality=78
-            ),
-            "gore_wet": pbr.make_pbr_textured_material(
-                "WetCrimsonGore", gore_a, roughness=0.14, jpeg_quality=76
-            ),
-            "bone": pbr.make_pbr_textured_material(
-                "CharredBone", bone_a, roughness=0.46, jpeg_quality=76
-            ),
-            "pants": pbr.make_pbr_textured_material(
-                "CharredPants", pants_a, roughness=0.84, jpeg_quality=76
-            ),
-            "leather": pbr.make_pbr_textured_material(
-                "HeavyBoots", boot_a, roughness=0.68, jpeg_quality=74
-            ),
-            "obsidian": pbr.make_pbr_textured_material(
-                "CharredObsidian",
-                obs_a,
-                bump_map=obs_b,
-                bump_strength=0.38,
-                roughness=0.16,
-                metallic=0.14,
-                jpeg_quality=76,
-            ),
-            "collar_vein": collar_vein_mat,
-            "eye_glow": make_material(
-                bpy,
-                "MoltenEyes",
-                "#F9AB06",
-                roughness=0.10,
-                emission_hex="#FF6A08",
-                emission_strength=6.5,
-            ),
-            "magma_sac": pbr.make_pbr_textured_material(
-                "MagmaPustule",
-                sac_a,
-                bump_map=sac_b,
-                bump_strength=0.40,
-                roughness=0.14,
-                emission_color=(0.94, 0.16, 0.22),
-                emission_strength=1.28,
-                jpeg_quality=78,
-            ),
+            "_body_mat": body_mat,
+            "_body_rects": body_rects,
+            "_glow_mat": glow_mat,
+            "_glow_rects": glow_rects,
+            "flesh": "flesh",
+            "gore_wet": "gore_wet",
+            "bone": "bone",
+            "pants": "pants",
+            "leather": "leather",
+            "obsidian": "obsidian",
+            "collar_vein": "collar_vein",
+            "magma_sac": "magma_sac",
+            "obsidian_glow": "obsidian",
+            "eye_glow": "eye_glow",
         }
 
-    # "zombie-spitter" — Skunk-inspired hazard-yellow hazmat suit + twin canisters + glowing red-orange sac
-    # 10 materials total (strictly <= 10; one-piece hazmat suit shares `cloth` across torso/arms/legs!)
+    # "zombie-spitter" — 2 materials: SpitterAtlas (512x512 body), SpitterGlow (256x128 SpitterSac + Eyes)
     skin_a, _skin_r, skin_b = pbr.gen_zombie_skin_maps(size=256, seed=19, blood_amount=0.32)
     skin_a = _lift_albedo(_tint_rgb(skin_a, (1.00, 1.04, 0.90)), gain=1.36, lift=0.05)
 
     hazmat_a, hazmat_b = _gen_hazmat_suit_maps(size=256, seed=43)
-    hazmat_mat = pbr.make_pbr_textured_material(
-        "HazmatYellowSuit",
-        hazmat_a,
-        bump_map=hazmat_b,
-        bump_strength=0.36,
-        roughness=0.58,
-        jpeg_quality=78,
+    can_a, _can_r, _can_b = pbr.gen_brushed_metal_maps(
+        size=128, seed=57, base=(0.22, 0.26, 0.24), wear=0.42, rust=0.14
     )
-
-    bone_a, _bone_r, _bone_b = pbr.gen_stained_bone_maps(size=256, seed=79, blood=0.34)
+    can_a = _lift_albedo(can_a, gain=1.22, lift=0.025)
+    obs_a, obs_b = _gen_wet_obsidian_sludge_maps(size=128, seed=67, vein_color=(0.86, 0.14, 0.12))
+    bone_a, _bone_r, _bone_b = pbr.gen_stained_bone_maps(size=128, seed=79, blood=0.34)
     bone_a = _lift_albedo(bone_a, gain=1.18, lift=0.04)
-
     gore_a, _gore_r, _gore_b = pbr.gen_organic_pustule_maps(
         size=128, seed=90, core=(0.72, 0.12, 0.08), dark=(0.20, 0.03, 0.02)
     )
@@ -2478,61 +2747,71 @@ def build_palette(bpy: Any, variant: str) -> dict[str, Any]:
         size=128, seed=52, base=(0.22, 0.23, 0.22), mud=0.46
     )
     boot_a = _lift_albedo(boot_a, gain=1.26, lift=0.03)
-
-    can_a, _can_r, _can_b = pbr.gen_brushed_metal_maps(
-        size=128, seed=57, base=(0.22, 0.26, 0.24), wear=0.42, rust=0.14
+    sac_a, sac_b = _gen_spitter_sac_maps(size=128, seed=83)
+    sac_heat = np.clip(0.45 + 0.55 * sac_a[:, :, 0:1], 0.0, 1.0)
+    sac_emit = np.clip(
+        np.array([0.86, 0.26, 0.09], dtype=np.float32)[None, None, :] * sac_heat,
+        0.0,
+        1.0,
     )
-    can_a = _lift_albedo(can_a, gain=1.22, lift=0.025)
 
-    obs_a, obs_b = _gen_wet_obsidian_sludge_maps(size=256, seed=67, vein_color=(0.86, 0.14, 0.12))
-    sac_a, sac_b = _gen_spitter_sac_maps(size=256, seed=83)
+    body_atlas = AtlasBuilder(512, 512)
+    body_atlas.place_tile("cloth", 0, 0, 256, 256, hazmat_a, roughness=0.58, bump=hazmat_b, pad_px=10)
+    body_atlas.alias("pants", "cloth")
+    body_atlas.place_tile("flesh", 0, 256, 256, 256, skin_a, roughness=0.52, bump=skin_b, pad_px=10)
+    body_atlas.place_tile("canister", 256, 0, 128, 128, can_a, roughness=0.38, metallic=0.55, pad_px=8)
+    body_atlas.place_tile(
+        "obsidian", 256, 128, 128, 128, obs_a, roughness=0.16, metallic=0.12, bump=obs_b, pad_px=8
+    )
+    body_atlas.place_tile("leather", 384, 0, 128, 128, boot_a, roughness=0.52, pad_px=8)
+    body_atlas.place_tile("bone", 384, 128, 128, 128, bone_a, roughness=0.48, pad_px=8)
+    body_atlas.place_tile("gore_wet", 256, 256, 128, 128, gore_a, roughness=0.16, pad_px=8)
+    body_atlas.place_tile(
+        "collar_vein", 256, 384, 128, 128, vein_srgb, roughness=0.18, emit=vein_srgb, pad_px=10
+    )
+    body_atlas.place_tile(
+        "acid_sac", 384, 256, 128, 128, sac_a, roughness=0.14, bump=sac_b, emit=sac_emit, pad_px=8
+    )
+    body_mat, body_rects = body_atlas.build(
+        "SpitterAtlas", bump_strength=0.38, emit_strength=2.4, jpeg_quality=76
+    )
+
+    glow_atlas = AtlasBuilder(256, 128)
+    glow_atlas.place_tile(
+        "acid_sac", 0, 0, 128, 128, sac_a, roughness=0.14, bump=sac_b, emit=sac_emit, pad_px=8
+    )
+    glow_atlas.place_tile(
+        "eye_glow",
+        0,
+        128,
+        128,
+        128,
+        hex_srgb("#F9AB06"),
+        roughness=0.10,
+        emit=hex_srgb("#FF7A00"),
+        pad_px=10,
+    )
+    glow_mat, glow_rects = glow_atlas.build(
+        "SpitterGlow", bump_strength=0.40, emit_strength=2.6, jpeg_quality=76
+    )
 
     return {
-        "flesh": pbr.make_pbr_textured_material(
-            "SpitterFlesh", skin_a, bump_map=skin_b, bump_strength=0.42, roughness=0.52, jpeg_quality=78
-        ),
-        "gore_wet": pbr.make_pbr_textured_material(
-            "AcidSlimeWet", gore_a, roughness=0.16, jpeg_quality=76
-        ),
-        "bone": pbr.make_pbr_textured_material(
-            "StainedBone", bone_a, roughness=0.48, jpeg_quality=76
-        ),
-        "cloth": hazmat_mat,
-        "pants": hazmat_mat,  # One-piece weathered hazard-yellow hazmat coverall (saves 1 mat & ~20KB!)
-        "leather": pbr.make_pbr_textured_material(
-            "HazmatRubberBoots", boot_a, roughness=0.52, jpeg_quality=74
-        ),
-        "canister": pbr.make_pbr_textured_material(
-            "HazmatCanisters", can_a, roughness=0.38, metallic=0.55, jpeg_quality=76
-        ),
-        "obsidian": pbr.make_pbr_textured_material(
-            "ObsidianSludge",
-            obs_a,
-            bump_map=obs_b,
-            bump_strength=0.36,
-            roughness=0.16,
-            metallic=0.12,
-            jpeg_quality=76,
-        ),
-        "collar_vein": collar_vein_mat,
-        "eye_glow": make_material(
-            bpy,
-            "AcidEyes",
-            "#F9AB06",
-            roughness=0.10,
-            emission_hex="#FF7A00",
-            emission_strength=6.5,
-        ),
-        "acid_sac": pbr.make_pbr_textured_material(
-            "AcidPustule",
-            sac_a,
-            bump_map=sac_b,
-            bump_strength=0.42,
-            roughness=0.14,
-            emission_color=(0.98, 0.26, 0.08),
-            emission_strength=1.18,
-            jpeg_quality=78,
-        ),
+        "_body_mat": body_mat,
+        "_body_rects": body_rects,
+        "_glow_mat": glow_mat,
+        "_glow_rects": glow_rects,
+        "flesh": "flesh",
+        "gore_wet": "gore_wet",
+        "bone": "bone",
+        "cloth": "cloth",
+        "pants": "pants",
+        "leather": "leather",
+        "canister": "canister",
+        "obsidian": "obsidian",
+        "collar_vein": "collar_vein",
+        "acid_sac": "acid_sac",
+        "acid_sac_glow": "acid_sac",
+        "eye_glow": "eye_glow",
     }
 
 

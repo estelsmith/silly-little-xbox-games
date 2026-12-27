@@ -29,7 +29,7 @@ test.describe("Sludge Squad (3D Babylon.js)", () => {
     expect(box?.width).toBe(1280);
     expect(box?.height).toBe(720);
 
-    // Wait for progressive startup (textures, 3D terrain, 36 PBR .glb models & shader warmup) to finish
+    // Wait for progressive startup (textures, 3D terrain, 41 PBR .glb models & shader warmup) to finish
     await page.waitForFunction(
       () => {
         const state = window.__GAME_DEBUG__?.getState();
@@ -51,8 +51,8 @@ test.describe("Sludge Squad (3D Babylon.js)", () => {
       };
     });
     expect(initialMetrics.loading).toBe(false);
-    expect(initialMetrics.loadedModels).toBe(36);
-    expect(initialMetrics.totalModels).toBe(36);
+    expect(initialMetrics.loadedModels).toBe(41);
+    expect(initialMetrics.totalModels).toBe(41);
     expect(initialMetrics.activeLights).toBeLessThanOrEqual(4);
     expect(initialMetrics.mode).toBe("hub");
     expect(initialMetrics.hubModal).toBe("none");
@@ -87,6 +87,7 @@ test.describe("Sludge Squad (3D Babylon.js)", () => {
     await expect(page.locator('[data-hud-field="hub-banner"]')).toBeVisible();
     await expect(page.locator('[data-hud-field="range-badge"]')).toBeVisible();
     await expect(page.locator('[data-hud-field="vitals"]')).toBeVisible();
+    await expect(page.locator('[data-hud-field="hearts"]')).toBeVisible();
     await expect(page.locator('[data-hud-field="weapons"]')).toBeVisible();
     await expect(page.locator('[data-hud-field="melee-stamina"]')).toBeVisible();
     await expect(page.locator('[data-hud-field="melee-stamina"] .tc-melee-pip')).toHaveCount(3);
@@ -221,6 +222,9 @@ test.describe("Sludge Squad (3D Babylon.js)", () => {
     await expect(page.locator('[data-hud-field="objective"]')).toBeVisible();
     await expect(page.locator('[data-hud-field="spare-parts"]')).toBeVisible();
     await expect(page.locator('[data-hud-field="vitals"]')).toBeVisible();
+    await expect(page.locator('[data-hud-field="hearts"]')).toBeVisible();
+    await expect(page.locator('[data-hud-field="squad-vitals"]')).toBeVisible();
+    await expect(page.locator('[data-hud-field="squad-vitals"] .tc-sq-row')).toHaveCount(3);
     await expect(page.locator('[data-hud-field="weapons"]')).toBeVisible();
     await expect(page.locator('[data-hud-field="melee-stamina"]')).toBeVisible();
     await expect(page.locator('[data-hud-field="melee-stamina"] .tc-melee-pip')).toHaveCount(3);
@@ -421,8 +425,8 @@ test.describe("Sludge Squad (3D Babylon.js)", () => {
       return stats ?? null;
     });
     expect(perfStats).not.toBeNull();
-    expect(perfStats?.loadedModels).toBe(36);
-    expect(perfStats?.totalModels).toBe(36);
+    expect(perfStats?.loadedModels).toBe(41);
+    expect(perfStats?.totalModels).toBe(41);
     expect(perfStats?.activeLights ?? 99).toBeLessThanOrEqual(4);
     expect(perfStats?.explosionFireInstances ?? 0).toBeGreaterThan(0);
     expect(perfStats?.explosionSmokeInstances ?? 0).toBeGreaterThan(0);

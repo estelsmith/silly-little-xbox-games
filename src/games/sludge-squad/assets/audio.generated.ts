@@ -71,6 +71,21 @@
 // @source-hash skill-barricade:1ab8a9a8be5bbe6c
 // @source-hash goon-roar:de7eaa03ee2ebd03
 // @source-hash artillery-launch:962c04a1e7d9a2bf
+// @source-hash radio-squelch-in:aa6a704c77d82bcf
+// @source-hash radio-squelch-out:9ea6db2a9fb2e3a2
+// @source-hash radio-callout-alert:9ce91fa433f2e109
+// @source-hash stinger-horror-alert:0c02c7012729666a
+// @source-hash nuker-fuse-shriek:36834dfddb3aef74
+// @source-hash horde-swarm-roar:e425391214e1f0c3
+// @source-hash heartbeat-low-hp:7fb6d40b18f870d2
+// @source-hash player-revive:26d73c37c30fd75e
+// @source-hash medkit-use:9007effda1a08057
+// @source-hash ping-chime:d804f667eede1d13
+// @source-hash vehicle-horn:d419b658d4a8cc7e
+// @source-hash vehicle-hull-hit:2d5540fc82ed7650
+// @source-hash weapon-dry-fire:e901db48240d66e8
+// @source-hash grenade-pin-bounce:e06be54f91c3a955
+// @source-hash shock-coil-zap:c7d821e0411c5441
 
 import type { CompiledAudioAsset } from "../../../shared/soundAssets.ts";
 import arShot1AudioUrl from "./audio/ar-shot-1.mp3";
@@ -144,6 +159,21 @@ import skillHealDomeAudioUrl from "./audio/skill-heal-dome.mp3";
 import skillBarricadeAudioUrl from "./audio/skill-barricade.mp3";
 import goonRoarAudioUrl from "./audio/goon-roar.mp3";
 import artilleryLaunchAudioUrl from "./audio/artillery-launch.mp3";
+import radioSquelchInAudioUrl from "./audio/radio-squelch-in.mp3";
+import radioSquelchOutAudioUrl from "./audio/radio-squelch-out.mp3";
+import radioCalloutAlertAudioUrl from "./audio/radio-callout-alert.mp3";
+import stingerHorrorAlertAudioUrl from "./audio/stinger-horror-alert.mp3";
+import nukerFuseShriekAudioUrl from "./audio/nuker-fuse-shriek.mp3";
+import hordeSwarmRoarAudioUrl from "./audio/horde-swarm-roar.mp3";
+import heartbeatLowHpAudioUrl from "./audio/heartbeat-low-hp.mp3";
+import playerReviveAudioUrl from "./audio/player-revive.mp3";
+import medkitUseAudioUrl from "./audio/medkit-use.mp3";
+import pingChimeAudioUrl from "./audio/ping-chime.mp3";
+import vehicleHornAudioUrl from "./audio/vehicle-horn.mp3";
+import vehicleHullHitAudioUrl from "./audio/vehicle-hull-hit.mp3";
+import weaponDryFireAudioUrl from "./audio/weapon-dry-fire.mp3";
+import grenadePinBounceAudioUrl from "./audio/grenade-pin-bounce.mp3";
+import shockCoilZapAudioUrl from "./audio/shock-coil-zap.mp3";
 
 const AR_SHOT_1_AUDIO: CompiledAudioAsset = {
   id: "ar-shot-1",
@@ -1019,6 +1049,186 @@ const ARTILLERY_LAUNCH_AUDIO: CompiledAudioAsset = {
   gain: 1.08,
 };
 
+const RADIO_SQUELCH_IN_AUDIO: CompiledAudioAsset = {
+  id: "radio-squelch-in",
+  url: radioSquelchInAudioUrl,
+  kind: "sfx",
+  durationSec: 0.287,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 3806,
+  loop: false,
+  gain: 0.94,
+};
+
+const RADIO_SQUELCH_OUT_AUDIO: CompiledAudioAsset = {
+  id: "radio-squelch-out",
+  url: radioSquelchOutAudioUrl,
+  kind: "sfx",
+  durationSec: 0.209,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 2866,
+  loop: false,
+  gain: 0.88,
+};
+
+const RADIO_CALLOUT_ALERT_AUDIO: CompiledAudioAsset = {
+  id: "radio-callout-alert",
+  url: radioCalloutAlertAudioUrl,
+  kind: "sfx",
+  durationSec: 0.47,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 6000,
+  loop: false,
+  gain: 0.86,
+};
+
+const STINGER_HORROR_ALERT_AUDIO: CompiledAudioAsset = {
+  id: "stinger-horror-alert",
+  url: stingerHorrorAlertAudioUrl,
+  kind: "sfx",
+  durationSec: 2.247,
+  sampleRate: 44100,
+  channels: 2,
+  bytes: 36406,
+  loop: false,
+  gain: 0.96,
+};
+
+const NUKER_FUSE_SHRIEK_AUDIO: CompiledAudioAsset = {
+  id: "nuker-fuse-shriek",
+  url: nukerFuseShriekAudioUrl,
+  kind: "sfx",
+  durationSec: 1.384,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 16972,
+  loop: false,
+  gain: 1.06,
+};
+
+const HORDE_SWARM_ROAR_AUDIO: CompiledAudioAsset = {
+  id: "horde-swarm-roar",
+  url: hordeSwarmRoarAudioUrl,
+  kind: "sfx",
+  durationSec: 2.429,
+  sampleRate: 44100,
+  channels: 2,
+  bytes: 39332,
+  loop: false,
+  gain: 1.02,
+};
+
+const HEARTBEAT_LOW_HP_AUDIO: CompiledAudioAsset = {
+  id: "heartbeat-low-hp",
+  url: heartbeatLowHpAudioUrl,
+  kind: "loop",
+  durationSec: 0.993,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 12270,
+  loop: true,
+  gain: 0.9,
+};
+
+const PLAYER_REVIVE_AUDIO: CompiledAudioAsset = {
+  id: "player-revive",
+  url: playerReviveAudioUrl,
+  kind: "sfx",
+  durationSec: 1.202,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 14778,
+  loop: false,
+  gain: 1.02,
+};
+
+const MEDKIT_USE_AUDIO: CompiledAudioAsset = {
+  id: "medkit-use",
+  url: medkitUseAudioUrl,
+  kind: "sfx",
+  durationSec: 0.914,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 11329,
+  loop: false,
+  gain: 0.96,
+};
+
+const PING_CHIME_AUDIO: CompiledAudioAsset = {
+  id: "ping-chime",
+  url: pingChimeAudioUrl,
+  kind: "sfx",
+  durationSec: 0.313,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 4120,
+  loop: false,
+  gain: 0.78,
+};
+
+const VEHICLE_HORN_AUDIO: CompiledAudioAsset = {
+  id: "vehicle-horn",
+  url: vehicleHornAudioUrl,
+  kind: "sfx",
+  durationSec: 0.862,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 10703,
+  loop: false,
+  gain: 0.96,
+};
+
+const VEHICLE_HULL_HIT_AUDIO: CompiledAudioAsset = {
+  id: "vehicle-hull-hit",
+  url: vehicleHullHitAudioUrl,
+  kind: "sfx",
+  durationSec: 0.862,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 10703,
+  loop: false,
+  gain: 1.08,
+};
+
+const WEAPON_DRY_FIRE_AUDIO: CompiledAudioAsset = {
+  id: "weapon-dry-fire",
+  url: weaponDryFireAudioUrl,
+  kind: "sfx",
+  durationSec: 0.209,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 2866,
+  loop: false,
+  gain: 1.25,
+};
+
+const GRENADE_PIN_BOUNCE_AUDIO: CompiledAudioAsset = {
+  id: "grenade-pin-bounce",
+  url: grenadePinBounceAudioUrl,
+  kind: "sfx",
+  durationSec: 0.862,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 10703,
+  loop: false,
+  gain: 1,
+};
+
+const SHOCK_COIL_ZAP_AUDIO: CompiledAudioAsset = {
+  id: "shock-coil-zap",
+  url: shockCoilZapAudioUrl,
+  kind: "sfx",
+  durationSec: 0.888,
+  sampleRate: 44100,
+  channels: 1,
+  bytes: 11016,
+  loop: false,
+  gain: 1.02,
+};
+
 export const AUDIO_ASSET_LIST: readonly CompiledAudioAsset[] = [
   AR_SHOT_1_AUDIO,
   AR_SHOT_2_AUDIO,
@@ -1091,4 +1301,19 @@ export const AUDIO_ASSET_LIST: readonly CompiledAudioAsset[] = [
   SKILL_BARRICADE_AUDIO,
   GOON_ROAR_AUDIO,
   ARTILLERY_LAUNCH_AUDIO,
+  RADIO_SQUELCH_IN_AUDIO,
+  RADIO_SQUELCH_OUT_AUDIO,
+  RADIO_CALLOUT_ALERT_AUDIO,
+  STINGER_HORROR_ALERT_AUDIO,
+  NUKER_FUSE_SHRIEK_AUDIO,
+  HORDE_SWARM_ROAR_AUDIO,
+  HEARTBEAT_LOW_HP_AUDIO,
+  PLAYER_REVIVE_AUDIO,
+  MEDKIT_USE_AUDIO,
+  PING_CHIME_AUDIO,
+  VEHICLE_HORN_AUDIO,
+  VEHICLE_HULL_HIT_AUDIO,
+  WEAPON_DRY_FIRE_AUDIO,
+  GRENADE_PIN_BOUNCE_AUDIO,
+  SHOCK_COIL_ZAP_AUDIO,
 ];

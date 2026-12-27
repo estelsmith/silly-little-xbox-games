@@ -12,6 +12,11 @@ export type ToxicModelId =
   | "zombie-nuker"
   | "zombie-spitter"
   | "zombie-goon"
+  | "commando-walter"
+  | "commando-ruby"
+  | "commando-cato"
+  | "commando-astrid"
+  | "npc-leon"
   | "sludge-nest"
   | "winch-pylon"
   | "dead-pine"
@@ -103,6 +108,8 @@ export interface FortificationSlotState {
   readonly yaw: number;
   readonly cost: number;
   built: boolean;
+  hp: number;
+  maxHp: number;
   activeSec: number;
   fireCooldownSec: number;
   turretYaw: number;
@@ -215,6 +222,101 @@ export interface HubStationDef {
   readonly locker: Vec3Like;
   readonly ammo: Vec3Like;
   readonly maverick: { readonly x: number; readonly z: number; readonly yaw: number };
+  readonly leonPos: { readonly x: number; readonly z: number; readonly yaw: number };
+}
+
+type SquadmateOrderKind =
+  "follow" | "engage" | "revive-player" | "revive-mate" | "build-fort" | "focus-ping" | "vehicle";
+
+export interface SquadmateSimState {
+  readonly index: 0 | 1 | 2;
+  readonly classId: CommandoClassId;
+  readonly mercName: string;
+  readonly modelId: "commando-walter" | "commando-ruby" | "commando-cato" | "commando-astrid";
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  hp: number;
+  maxHp: number;
+  downed: boolean;
+  bleedoutSec: number;
+  reviveProgress: number;
+  revivingTarget: "none" | "player" | number;
+  spareParts: number;
+  medkits: number;
+  skillCooldownSec: number;
+  skillReady: boolean;
+  fireCooldownSec: number;
+  fireFlashSec: number;
+  hitFlashSec: number;
+  walkPhase: number;
+  inVehicle: boolean;
+  order: SquadmateOrderKind;
+  targetEnemyId: number | null;
+  targetFortId: string | null;
+}
+
+export type PingTargetKind = "enemy" | "fortification" | "supply" | "move";
+
+export interface PingSimState {
+  readonly id: number;
+  readonly kind: PingTargetKind;
+  readonly label: string;
+  x: number;
+  y: number;
+  z: number;
+  ttlSec: number;
+  readonly maxTtlSec: number;
+  readonly targetEnemyId: number | null;
+  readonly targetFortId: string | null;
+}
+
+export interface SludgeSeedState {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  collected: boolean;
+  consumedForRevive: boolean;
+}
+
+interface HitIndicatorState {
+  bearingDeg: number;
+  ttlSec: number;
+  intensity: number;
+}
+
+export interface ProjectedScreenMarker {
+  readonly visible: boolean;
+  readonly screenX: number;
+  readonly screenY: number;
+  readonly distanceM: number;
+  readonly bearingDeg: number;
+  readonly label: string;
+  readonly kind: "ping" | "revive";
+  readonly squadIndex?: number;
+}
+
+export interface SquadmateHudEntry {
+  readonly index: 0 | 1 | 2;
+  readonly classId: CommandoClassId;
+  readonly mercName: string;
+  readonly hp: number;
+  readonly maxHp: number;
+  readonly downed: boolean;
+  readonly bleedoutSec: number;
+  readonly reviveProgress: number;
+  readonly spareParts: number;
+  readonly medkits: number;
+  readonly skillReady: boolean;
+  readonly distanceM: number;
+  readonly bearingDeg: number;
+}
+
+export interface PhaseBannerState {
+  readonly title: string;
+  readonly subtitle: string;
+  remainingSec: number;
 }
 
 export interface WreckPlacementDef {
@@ -362,6 +464,7 @@ export interface WorldLayout {
   readonly props: readonly PropPlacementDef[];
   readonly boulders: readonly BoulderPlacementDef[];
   readonly tendrilArchFootings: readonly CircleColliderDef[];
+  readonly sludgeSeedSpawn: Vec3Like;
 }
 
 export interface WeaponAmmoState {
@@ -420,6 +523,15 @@ export interface PlayerSimState {
   screenBloodSec: number;
   screenBloodIntensity: number;
   screenBloodSeed: number;
+  hearts: number;
+  maxHearts: number;
+  downed: boolean;
+  bleedoutSec: number;
+  reviveProgress: number;
+  medkits: number;
+  maxMedkits: number;
+  hasSludgeSeed: boolean;
+  hitIndicator: HitIndicatorState;
 }
 
 export interface VehicleSimState {
@@ -455,7 +567,7 @@ export interface VehicleSimState {
   ammoBoxCooldownSec: number;
   hoodGoreLevel: number;
   wheelSlip: number;
-  revTimerSec: number;
+  hornCooldownSec: number;
   turretRecoilLeft: number;
   turretRecoilRight: number;
   braking: boolean;
@@ -660,6 +772,9 @@ export interface SimInputFrame {
   readonly grenadePressed: boolean;
   readonly skillPressed: boolean;
   readonly empPressed: boolean;
+  readonly pingPressed?: boolean;
+  readonly medkitPressed?: boolean;
+  readonly hornPressed?: boolean;
 }
 
 export type SimEvent =
@@ -676,7 +791,7 @@ export type SimEvent =
   | { readonly type: "range-target-hit"; readonly headshot: boolean; readonly streak: number }
   | {
       readonly type: "hub-interact";
-      readonly station: "barracks" | "locker" | "ammo" | "maverick";
+      readonly station: "barracks" | "locker" | "ammo";
     }
   | { readonly type: "fortification-built"; readonly kind: FortificationKind }
   | {
@@ -715,7 +830,12 @@ export type SimEvent =
   | { readonly type: "vehicle-toggle"; readonly entered: boolean }
   | { readonly type: "pickup-crate" }
   | { readonly type: "skill-used"; readonly classId: CommandoClassId }
-  | { readonly type: "player-hurt"; readonly amount: number }
+  | {
+      readonly type: "player-hurt";
+      readonly amount: number;
+      readonly attackerX?: number;
+      readonly attackerZ?: number;
+    }
   | { readonly type: "boss-spawned" }
   | { readonly type: "extraction-started" }
   | {
@@ -723,7 +843,25 @@ export type SimEvent =
       readonly victory: boolean;
       readonly rank: MissionRank;
       readonly score: number;
-    };
+    }
+  | { readonly type: "radio-transmission"; readonly speaker: string; readonly urgent?: boolean }
+  | {
+      readonly type: "squad-ping";
+      readonly kind: PingTargetKind;
+      readonly x: number;
+      readonly z: number;
+    }
+  | { readonly type: "player-downed" }
+  | { readonly type: "player-revived"; readonly selfRevive: boolean }
+  | { readonly type: "medkit-used" }
+  | { readonly type: "vehicle-horn" }
+  | { readonly type: "vehicle-hull-hit"; readonly x?: number; readonly z?: number }
+  | { readonly type: "dry-fire" }
+  | { readonly type: "grenade-bounce"; readonly x: number; readonly z: number }
+  | { readonly type: "nuker-tell"; readonly x: number; readonly z: number }
+  | { readonly type: "horde-roar"; readonly x: number; readonly z: number }
+  | { readonly type: "horror-stinger" }
+  | { readonly type: "shock-zap"; readonly x: number; readonly z: number };
 
 export type ContextPromptKind =
   | "enter-vehicle"
@@ -736,8 +874,10 @@ export type ContextPromptKind =
   | "hub-barracks"
   | "hub-locker"
   | "hub-ammo"
-  | "hub-maverick"
-  | "build-fortification";
+  | "build-fortification"
+  | "revive-squadmate"
+  | "pickup-sludge-seed"
+  | "repair-fortification";
 
 export interface ContextPrompt {
   readonly kind: ContextPromptKind;
@@ -835,6 +975,26 @@ export interface ToxicHudSnapshot {
   readonly invertY?: boolean;
   readonly barracksFocusSection: "operation" | "class" | "deploy";
   readonly loading?: ToxicLoadingState | null;
+  readonly hearts?: number;
+  readonly maxHearts?: number;
+  readonly downed?: boolean;
+  readonly bleedoutSec?: number;
+  readonly reviveProgress?: number;
+  readonly medkits?: number;
+  readonly maxMedkits?: number;
+  readonly hasSludgeSeed?: boolean;
+  readonly meleeSwingActive?: boolean;
+  readonly squadmates?: readonly SquadmateHudEntry[];
+  readonly activePing?: {
+    readonly kind: PingTargetKind;
+    readonly label: string;
+    readonly distanceM: number;
+    readonly bearingDeg: number;
+  } | null;
+  readonly screenPingMarker?: ProjectedScreenMarker | null;
+  readonly screenReviveMarkers?: readonly ProjectedScreenMarker[];
+  readonly hitIndicator?: { readonly bearingDeg: number; readonly intensity: number } | null;
+  readonly phaseBanner?: PhaseBannerState | null;
 }
 
 export interface ToxicHudActions {

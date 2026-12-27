@@ -8,10 +8,10 @@
 // @source-hash tactical-hands:0aa2f18dcaabce30
 // @source-hash operator-drone:67818f9fd34ee678
 // @source-hash slob-boss:3f300046553726f3
-// @source-hash zombie-roamer:1ecf33b101f31f35
-// @source-hash zombie-sprinter:7c242503f3575be4
-// @source-hash zombie-nuker:a1a2bc8b30372f0f
-// @source-hash zombie-spitter:2cf6a83119f5a79c
+// @source-hash zombie-roamer:51451843960244e9
+// @source-hash zombie-sprinter:d66f2d8c53c2efcd
+// @source-hash zombie-nuker:05096cdfad6e4183
+// @source-hash zombie-spitter:8e97f43dc94fa34b
 // @source-hash sludge-nest:b389c3217b68fa12
 // @source-hash winch-pylon:099d55ae08c064e2
 // @source-hash dead-pine:6da5e582b1502781
@@ -34,8 +34,13 @@
 // @source-hash sludge-nest-crater:6fd83317ba81d687
 // @source-hash mossy-boulder:ece5ad7c3b1dea09
 // @source-hash fallen-log:2f964e9430eb70be
-// @source-hash zombie-goon:32704f5338981d1e
+// @source-hash zombie-goon:1a6ddd410f3c3eb6
 // @source-hash fort-floodlight:96a790afba6de268
+// @source-hash commando-walter:e201ed87125abf02
+// @source-hash commando-ruby:499ee1ab23e9ae1f
+// @source-hash commando-cato:15da91eae112fb29
+// @source-hash commando-astrid:32b687fbfed1ac85
+// @source-hash npc-leon:d45418bf476b66a8
 
 import type { CompiledModelAsset } from "../../../shared/modelAssets.ts";
 import maverickTruckModelUrl from "./maverick-truck.glb";
@@ -74,6 +79,11 @@ import mossyBoulderModelUrl from "./mossy-boulder.glb";
 import fallenLogModelUrl from "./fallen-log.glb";
 import zombieGoonModelUrl from "./zombie-goon.glb";
 import fortFloodlightModelUrl from "./fort-floodlight.glb";
+import commandoWalterModelUrl from "./commando-walter.glb";
+import commandoRubyModelUrl from "./commando-ruby.glb";
+import commandoCatoModelUrl from "./commando-cato.glb";
+import commandoAstridModelUrl from "./commando-astrid.glb";
+import npcLeonModelUrl from "./npc-leon.glb";
 
 export const MAVERICK_TRUCK_MODEL: CompiledModelAsset = {
   id: "maverick-truck",
@@ -205,8 +215,8 @@ export const ZOMBIE_ROAMER_MODEL: CompiledModelAsset = {
     height: 1.76,
     depth: 0.554,
   },
-  triangles: 2984,
-  materials: 9,
+  triangles: 2948,
+  materials: 3,
   animations: [],
 };
 
@@ -220,8 +230,8 @@ export const ZOMBIE_SPRINTER_MODEL: CompiledModelAsset = {
     height: 1.68,
     depth: 0.698,
   },
-  triangles: 2930,
-  materials: 9,
+  triangles: 2894,
+  materials: 2,
   animations: [],
 };
 
@@ -231,12 +241,12 @@ export const ZOMBIE_NUKER_MODEL: CompiledModelAsset = {
   kind: "character",
   pivot: "bottom-center",
   bounds: {
-    width: 0.917,
+    width: 0.99,
     height: 1.88,
-    depth: 0.857,
+    depth: 0.776,
   },
-  triangles: 4104,
-  materials: 9,
+  triangles: 4068,
+  materials: 2,
   animations: [],
 };
 
@@ -250,8 +260,8 @@ export const ZOMBIE_SPITTER_MODEL: CompiledModelAsset = {
     height: 1.74,
     depth: 0.651,
   },
-  triangles: 3592,
-  materials: 10,
+  triangles: 3556,
+  materials: 2,
   animations: [],
 };
 
@@ -595,8 +605,8 @@ export const ZOMBIE_GOON_MODEL: CompiledModelAsset = {
     height: 2.35,
     depth: 0.8,
   },
-  triangles: 3314,
-  materials: 6,
+  triangles: 3278,
+  materials: 2,
   animations: [],
 };
 
@@ -612,5 +622,80 @@ export const FORT_FLOODLIGHT_MODEL: CompiledModelAsset = {
   },
   triangles: 2224,
   materials: 6,
+  animations: [],
+};
+
+export const COMMANDO_WALTER_MODEL: CompiledModelAsset = {
+  id: "commando-walter",
+  url: commandoWalterModelUrl,
+  kind: "character",
+  pivot: "bottom-center",
+  bounds: {
+    width: 0.663,
+    height: 1.82,
+    depth: 1.083,
+  },
+  triangles: 2726,
+  materials: 2,
+  animations: [],
+};
+
+export const COMMANDO_RUBY_MODEL: CompiledModelAsset = {
+  id: "commando-ruby",
+  url: commandoRubyModelUrl,
+  kind: "character",
+  pivot: "bottom-center",
+  bounds: {
+    width: 0.573,
+    height: 1.74,
+    depth: 0.906,
+  },
+  triangles: 2484,
+  materials: 2,
+  animations: [],
+};
+
+export const COMMANDO_CATO_MODEL: CompiledModelAsset = {
+  id: "commando-cato",
+  url: commandoCatoModelUrl,
+  kind: "character",
+  pivot: "bottom-center",
+  bounds: {
+    width: 0.735,
+    height: 1.86,
+    depth: 1.157,
+  },
+  triangles: 2692,
+  materials: 2,
+  animations: [],
+};
+
+export const COMMANDO_ASTRID_MODEL: CompiledModelAsset = {
+  id: "commando-astrid",
+  url: commandoAstridModelUrl,
+  kind: "character",
+  pivot: "bottom-center",
+  bounds: {
+    width: 0.574,
+    height: 1.72,
+    depth: 1.042,
+  },
+  triangles: 2548,
+  materials: 2,
+  animations: [],
+};
+
+export const NPC_LEON_MODEL: CompiledModelAsset = {
+  id: "npc-leon",
+  url: npcLeonModelUrl,
+  kind: "character",
+  pivot: "bottom-center",
+  bounds: {
+    width: 0.574,
+    height: 1.78,
+    depth: 0.595,
+  },
+  triangles: 1956,
+  materials: 2,
   animations: [],
 };

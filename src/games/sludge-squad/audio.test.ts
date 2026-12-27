@@ -243,7 +243,7 @@ describe("SludgeSquadAudio", () => {
     await flushMicrotasks();
 
     expect(loader).toHaveBeenCalledTimes(AUDIO_ASSET_LIST.length);
-    expect(AUDIO_ASSET_LIST.length).toBe(71);
+    expect(AUDIO_ASSET_LIST.length).toBe(86);
     expect(fake.convolvers.length).toBe(1);
     expect(fake.compressors.length).toBe(1);
 
@@ -408,7 +408,6 @@ describe("SludgeSquadAudio", () => {
       { type: "hub-interact", station: "barracks" },
       { type: "hub-interact", station: "locker" },
       { type: "hub-interact", station: "ammo" },
-      { type: "hub-interact", station: "maverick" },
       { type: "fortification-built", kind: "barbed-wire" },
       { type: "fortification-built", kind: "shock-coil" },
       { type: "fortification-built", kind: "auto-turret" },
@@ -642,7 +641,6 @@ describe("SludgeSquadAudio", () => {
       { type: "hub-interact", station: "barracks" },
       { type: "hub-interact", station: "locker" },
       { type: "hub-interact", station: "ammo" },
-      { type: "hub-interact", station: "maverick" },
       { type: "fortification-built", kind: "auto-turret" },
       { type: "explosion", x: 0, y: 0, z: 0, kind: "barrel" },
       { type: "emp-blast" },
@@ -655,7 +653,7 @@ describe("SludgeSquadAudio", () => {
     audio.playUiConfirm();
     audio.playUiBack();
 
-    expect(fake.oscillators.length).toBeGreaterThanOrEqual(24);
+    expect(fake.oscillators.length).toBeGreaterThanOrEqual(23);
     const firstOsc = fake.oscillators[0];
     firstOsc?.onended?.();
     expect(firstOsc?.disconnect).toHaveBeenCalledTimes(1);
@@ -1172,5 +1170,194 @@ describe("SludgeSquadAudio", () => {
     expect(setMusicSpy).not.toHaveBeenCalled();
 
     audio.dispose();
+  });
+
+  it("wires all 15 new clips (radio squelches, horror stinger, Nuker cooldown bypass, horde roar, heartbeat loop, revive, medkit, ping, horn, hull hit, dry-fire, bounce, shock-zap)", async () => {
+    vi.useFakeTimers();
+    const fake = createFakeAudioContext("running");
+    const loader = createImmediateMockLoader();
+    const audio = new SludgeSquadAudio(() => fake.ctx, { loader });
+
+    const expected15Ids = [
+      "radio-squelch-in",
+      "radio-squelch-out",
+      "radio-callout-alert",
+      "stinger-horror-alert",
+      "nuker-fuse-shriek",
+      "horde-swarm-roar",
+      "heartbeat-low-hp",
+      "player-revive",
+      "medkit-use",
+      "ping-chime",
+      "vehicle-horn",
+      "vehicle-hull-hit",
+      "weapon-dry-fire",
+      "grenade-pin-bounce",
+      "shock-coil-zap",
+    ];
+    const assetIds = AUDIO_ASSET_LIST.map((a) => a.id);
+    for (const id of expected15Ids) {
+      expect(assetIds).toContain(id);
+    }
+
+    audio.unlock();
+    await flushMicrotasks();
+    audio.setListenerPosition(0, 0, 0);
+
+    const recordUrls = (fn: () => void): string[] => {
+      const before = fake.bufferSources.length;
+      fn();
+      return fake.bufferSources
+        .slice(before)
+        .map((s) => (s.buffer as MockAudioBuffer | null)?.__url ?? "");
+    };
+
+    // 1. Radio transmission: squelch-in + urgent callout alert + scheduled squelch-out tail
+    const urgentRadioUrls = recordUrls(() => {
+      audio.handleEvents([{ type: "radio-transmission", speaker: "WALTER", urgent: true }]);
+    });
+    expect(urgentRadioUrls.some((u) => /radio-squelch-in\.mp3/.test(u))).toBe(true);
+    expect(urgentRadioUrls.some((u) => /radio-callout-alert\.mp3/.test(u))).toBe(true);
+    const tailUrls = recordUrls(() => {
+      vi.advanceTimersByTime(1900);
+    });
+    expect(tailUrls.some((u) => /radio-squelch-out\.mp3/.test(u))).toBe(true);
+
+    // Release completed mock voices before testing next radio transmission
+    for (const src of fake.bufferSources) {
+      src.onended?.({} as Event);
+    }
+
+    // Non-urgent radio does not play callout alert; setMuted(true) cancels pending squelch-out timer cleanly
+    const normalRadioUrls = recordUrls(() => {
+      audio.playRadioTransmission(false);
+    });
+    expect(normalRadioUrls.some((u) => /radio-squelch-in\.mp3/.test(u))).toBe(true);
+    expect(normalRadioUrls.some((u) => /radio-callout-alert\.mp3/.test(u))).toBe(false);
+    audio.setMuted(true);
+    const mutedTail = recordUrls(() => {
+      vi.advanceTimersByTime(2500);
+    });
+    expect(mutedTail).toHaveLength(0);
+    audio.setMuted(false);
+
+    // 2. Nuker fuse-shriek MUST bypass ZOMBIE_VOCAL_COOLDOWN_SEC (0.9s) immediately after a Roamer growl!
+    const vocalBurst = recordUrls(() => {
+      audio.handleEvents([
+        { type: "zombie-vocal", kind: "roamer", x: -8, z: 0 },
+        { type: "zombie-vocal", kind: "nuker", x: 10, z: 0 },
+      ]);
+    });
+    expect(vocalBurst.some((u) => /zombie-growl-[123]\.mp3/.test(u))).toBe(true);
+    expect(vocalBurst.some((u) => /nuker-fuse-shriek\.mp3/.test(u))).toBe(true);
+
+    // Direct nuker-tell event also routes to nuker-fuse-shriek with stereo pan
+    const mutableCtx = fake.ctx as unknown as { currentTime: number };
+    mutableCtx.currentTime += 1.0;
+    const pannersBeforeNuker = fake.panners.length;
+    const nukerTellUrls = recordUrls(() => {
+      audio.handleEvents([{ type: "nuker-tell", x: -12, z: 0 }]);
+    });
+    expect(nukerTellUrls.some((u) => /nuker-fuse-shriek\.mp3/.test(u))).toBe(true);
+    expect(fake.panners[pannersBeforeNuker]?.pan.value).toBeCloseTo(-0.85, 2);
+
+    // 3. Remaining 11 new SFX events
+    expect(
+      recordUrls(() => {
+        audio.handleEvents([{ type: "horror-stinger" }]);
+      }).some((u) => /stinger-horror-alert\.mp3/.test(u)),
+    ).toBe(true);
+    for (const src of fake.bufferSources) {
+      src.onended?.({} as Event);
+    }
+    expect(
+      recordUrls(() => {
+        audio.handleEvents([{ type: "player-downed" }]);
+      }).some((u) => /stinger-horror-alert\.mp3/.test(u)),
+    ).toBe(true);
+    expect(
+      recordUrls(() => {
+        audio.handleEvents([{ type: "horde-roar", x: 12, z: 4 }]);
+      }).some((u) => /horde-swarm-roar\.mp3/.test(u)),
+    ).toBe(true);
+    expect(
+      recordUrls(() => {
+        audio.handleEvents([{ type: "player-revived", selfRevive: false }]);
+      }).some((u) => /player-revive\.mp3/.test(u)),
+    ).toBe(true);
+    expect(
+      recordUrls(() => {
+        audio.handleEvents([{ type: "medkit-used" }]);
+      }).some((u) => /medkit-use\.mp3/.test(u)),
+    ).toBe(true);
+    expect(
+      recordUrls(() => {
+        audio.handleEvents([{ type: "squad-ping", kind: "fortification", x: 4, z: 6 }]);
+      }).some((u) => /ping-chime\.mp3/.test(u)),
+    ).toBe(true);
+    expect(
+      recordUrls(() => {
+        audio.handleEvents([{ type: "vehicle-horn" }]);
+      }).some((u) => /vehicle-horn\.mp3/.test(u)),
+    ).toBe(true);
+    expect(
+      recordUrls(() => {
+        audio.handleEvents([{ type: "vehicle-hull-hit", x: 5, z: 0 }]);
+      }).some((u) => /vehicle-hull-hit\.mp3/.test(u)),
+    ).toBe(true);
+    expect(
+      recordUrls(() => {
+        audio.handleEvents([{ type: "dry-fire" }]);
+      }).some((u) => /weapon-dry-fire\.mp3/.test(u)),
+    ).toBe(true);
+    expect(
+      recordUrls(() => {
+        audio.handleEvents([{ type: "grenade-bounce", x: 6, z: 2 }]);
+      }).some((u) => /grenade-pin-bounce\.mp3/.test(u)),
+    ).toBe(true);
+    expect(
+      recordUrls(() => {
+        audio.handleEvents([{ type: "shock-zap", x: -6, z: 2 }]);
+      }).some((u) => /shock-coil-zap\.mp3/.test(u)),
+    ).toBe(true);
+
+    // 4. Seamless heartbeat-low-hp loop: starts cleanly, zero steady-state churn, stops cleanly on off/dispose
+    const hbBefore = fake.bufferSources.length;
+    audio.setLowHpHeartbeat(true, 0.85);
+    const hbLoopSrc = fake.bufferSources
+      .slice(hbBefore)
+      .find((s) => /heartbeat-low-hp\.mp3/.test((s.buffer as MockAudioBuffer | null)?.__url ?? ""));
+    expect(hbLoopSrc).toBeDefined();
+    expect(hbLoopSrc?.loop).toBe(true);
+
+    const syncSpy = vi.spyOn(SoundBank.prototype, "syncLoop");
+    for (let i = 0; i < 15; i += 1) {
+      audio.setLowHpHeartbeat(true, 0.85);
+    }
+    expect(syncSpy).not.toHaveBeenCalled();
+
+    audio.setLowHpHeartbeat(false);
+    expect(syncSpy).toHaveBeenCalledWith(
+      "heartbeat-low-hp",
+      expect.objectContaining({ active: false }),
+    );
+
+    // Pending radio squelch-out timer is cancelled on setMusicIntensity("silent") (Pause / leaving gameplay)
+    audio.setMusicIntensity("horde");
+    audio.playRadioTransmission(false);
+    audio.setMusicIntensity("silent");
+    const afterSilentUrls = recordUrls(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(afterSilentUrls.some((u) => /radio-squelch-out\.mp3/.test(u))).toBe(false);
+
+    // Pending radio squelch-out timer is cancelled on dispose()
+    audio.setMusicIntensity("horde");
+    audio.playRadioTransmission(false);
+    audio.dispose();
+    const afterDisposeUrls = recordUrls(() => {
+      vi.advanceTimersByTime(5000);
+    });
+    expect(afterDisposeUrls).toHaveLength(0);
   });
 });

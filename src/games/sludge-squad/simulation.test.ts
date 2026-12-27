@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   ACID_PUDDLE_DURATION_SEC,
+  BOT_MAX_HP,
+  BOT_REVIVE_TIME_SEC,
+  BOT_TELEPORT_DIST,
   CORPSE_LIFETIME_SEC,
   CRATE_RESPAWN_SEC,
   EXTRACTION_DURATION_SEC,
@@ -8,6 +11,7 @@ import {
   FLOODLIGHT_CRIT_AMP_MULT,
   FLOODLIGHT_DAMAGE_MULT,
   FLOODLIGHT_RADIUS,
+  FORTIFICATION_MAX_HP,
   GOON_BODY_ARMOR_MULT,
   GOON_CROWN_CRIT_MULT,
   GOON_MAX_HP,
@@ -16,17 +20,28 @@ import {
   MAX_ACTIVE_GOONS,
   MAX_ACTIVE_ZOMBIES,
   MAX_ZOMBIE_CORPSES,
+  MEDKIT_HEAL_AMOUNT,
+  MEDKIT_MAX_CARRY,
+  MEDKIT_STARTING_COUNT,
   MELEE_COOLDOWN_EXHAUSTED_SEC,
   MELEE_COOLDOWN_FRESH_SEC,
   MELEE_MAX_STAMINA,
   MELEE_STAMINA_REGEN_DELAY_SEC,
   OPERATION_SPECS,
+  PING_TTL_SEC,
+  PLAYER_DOWNED_BLEEDOUT_SEC,
   PLAYER_EYE_HEIGHT,
+  PLAYER_MAX_HEARTS,
+  PLAYER_OVERHEAL_CAP,
+  PLAYER_OVERHEAL_DECAY_PER_SEC,
+  PLAYER_REVIVE_HOLD_SEC,
   RANGE_TARGET_POPUP_SEC,
   SHOTGUN_RELOAD_ENTER_SEC,
   SHOTGUN_RELOAD_PUMP_SEC,
   SHOTGUN_RELOAD_SHELL_SEC,
+  SLUDGE_SEED_BONUS_SCORE,
   VEHICLE_AMMO_BOX_COOLDOWN_SEC,
+  VEHICLE_HORN_COOLDOWN_SEC,
   WEAPON_SPECS,
   WINCH_GATE_PULL_SEC,
 } from "./constants.ts";
@@ -564,7 +579,8 @@ describe("SludgeSquadSimulation", () => {
     expect(events.some((e) => e.type === "explosion" && e.kind === "nuker")).toBe(true);
     expect(events.some((e) => e.type === "player-hurt")).toBe(true);
 
-    // Low HP combat defeat
+    // Low HP combat defeat on final heart
+    sim.player.hearts = 1;
     sim.player.hp = 1;
     stepFrames(sim, 120, emptyInput());
     expect(sim.mode).toBe("defeat");
@@ -739,6 +755,7 @@ describe("SludgeSquadSimulation", () => {
 
     // 2. Shock Barricade DoT reduces HP and emits enemy-killed on lethal tick without emitting enemy-hit or clobbering crit hitmarker
     sim.enemies = [];
+    sim.squadmates = [];
     sim.step(FIXED_DT, emptyInput({ skillPressed: true }));
     expect(sim.barricade.active).toBe(true);
     sim.spawnHordeAround(sim.barricade.x, sim.barricade.z + 1, 1, false);
@@ -1817,7 +1834,7 @@ describe("SludgeSquadSimulation", () => {
     expect(sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).prompt).toBeNull();
     const mavEvents = sim.step(FIXED_DT, emptyInput({ interactOrReloadPressed: true }));
     expect(mavEvents.some((e) => e.type === "hub-interact")).toBe(false);
-    expect(sim.vehicle.revTimerSec).toBe(0);
+    expect(sim.vehicle.hornCooldownSec).toBe(0);
     expect(sim.player.inVehicle).toBe(false);
 
     // Away from stations in Hub, interact reloads cleanly
@@ -1925,6 +1942,7 @@ describe("SludgeSquadSimulation", () => {
     expect(spitter).toBeDefined();
     if (!spitter) return;
     sim.enemies = [spitter];
+    sim.squadmates = [];
     spitter.x = 0;
     spitter.z = -50;
     spitter.y = sampleTerrainHeight(0, -50);
@@ -3164,6 +3182,7 @@ describe("SludgeSquadSimulation", () => {
 
     // 2. Armored body shot (0.78x) vs glowing Crystal Crown weak-spot headshot crit (2.4x)
     sim.enemies = [];
+    sim.squadmates = [];
     const goon = sim.spawnGoonAt(0, -52);
     goon.x = 0;
     goon.z = -52;
@@ -3420,6 +3439,7 @@ describe("SludgeSquadSimulation", () => {
 
     // Outside radius (unlit)
     sim.enemies = [];
+    sim.squadmates = [];
     sim.spawnHordeAround(floodSlot.x + 20, floodSlot.z, 1, false);
     const unlit = sim.enemies[0];
     expect(unlit).toBeDefined();
@@ -3652,6 +3672,7 @@ describe("SludgeSquadSimulation", () => {
     expect(hpBefore - goon.hp).toBe(130);
 
     // After the 0.5s ram invulnerability window expires, a fresh ram deals another single impact
+    sim.squadmates = [];
     stepFrames(sim, 32, emptyInput());
     sim.setVehiclePose(0, -42, 0, 16);
     goon.x = 0;
@@ -3710,6 +3731,7 @@ describe("SludgeSquadSimulation", () => {
     const ex = sim.world.extractionCenter.x;
     const ez = sim.world.extractionCenter.z;
     sim.setPlayerPose(ex, ez, 0, 0);
+    sim.player.hearts = 1;
     sim.player.hp = 1;
     sim.extractionRemainingSec = FIXED_DT * 0.5;
 
@@ -3815,5 +3837,482 @@ describe("SludgeSquadSimulation", () => {
       expect(fortHud.prompt?.kind).toBe("build-fortification");
       expect(fortHud.prompt?.label).toContain(fort.label.toUpperCase());
     }
+  });
+
+  it("spawns 3 AI bot squadmates covering unpicked classes, handles follow/teleport catch-up, combat tracers, class skills, Maverick riding, and bot revives (G5)", () => {
+    const sim = new SludgeSquadSimulation("strike", 801);
+    expect(sim.squadmates).toHaveLength(0);
+
+    sim.startMission("strike");
+    expect(sim.squadmates).toHaveLength(3);
+    const botClasses = sim.squadmates.map((m) => m.classId).sort();
+    expect(botClasses).toEqual(["defender", "medic", "operator"]);
+    for (const mate of sim.squadmates) {
+      expect(mate.hp).toBe(BOT_MAX_HP);
+      expect(mate.maxHp).toBe(BOT_MAX_HP);
+      expect(mate.spareParts).toBe(1);
+      expect(mate.medkits).toBe(1);
+      expect(mate.skillReady).toBe(true);
+      expect(mate.downed).toBe(false);
+    }
+
+    // Teleport catch-up when player jumps > BOT_TELEPORT_DIST (36m) away
+    sim.enemies = [];
+    sim.openBlastGate();
+    sim.setPlayerPose(0, 40, 0, 0);
+    sim.step(FIXED_DT, emptyInput());
+    for (const mate of sim.squadmates) {
+      expect(Math.hypot(mate.x - sim.player.x, mate.z - sim.player.z)).toBeLessThan(
+        BOT_TELEPORT_DIST,
+      );
+    }
+
+    // Bots engage nearby zombies with tracers & cast class utilities without hijacking player hitmarkers
+    sim.spawnHordeAround(0, 46, 3, false);
+    const target = sim.enemies[0];
+    expect(target).toBeDefined();
+    if (target) {
+      target.x = 0;
+      target.z = 46;
+      target.hp = 200;
+      target.maxHp = 200;
+    }
+    sim.player.hp = 40; // injured in combat -> Medic bot Astrid heals +15
+    sim.tracers = [];
+    let sawBotTracer = false;
+    let peakHpDuringCombat = sim.player.hp;
+    const combatEvents = [];
+    for (let i = 0; i < 45; i += 1) {
+      combatEvents.push(...sim.step(FIXED_DT, emptyInput()));
+      if (sim.tracers.length > 0) {
+        sawBotTracer = true;
+      }
+      if (sim.player.hp > peakHpDuringCombat) {
+        peakHpDuringCombat = sim.player.hp;
+      }
+    }
+    expect(sawBotTracer).toBe(true);
+    expect(peakHpDuringCombat).toBeGreaterThanOrEqual(55);
+    expect(target ? target.hp < 200 : false).toBe(true);
+    expect(combatEvents.some((e) => e.type === "enemy-hit")).toBe(false);
+
+    // Bots automatically board Maverick seats when player drives and fire covering tracers
+    sim.setInVehicle(true);
+    sim.setVehiclePose(0, 40, 0, 0);
+    sim.enemies = [];
+    sim.spawnHordeAround(0, 50, 1, false);
+    const roadEnemy = sim.enemies[0];
+    if (roadEnemy) {
+      roadEnemy.x = 0;
+      roadEnemy.z = 50;
+      roadEnemy.hp = 200;
+    }
+    stepFrames(sim, 40, emptyInput());
+    for (const mate of sim.squadmates) {
+      expect(mate.inVehicle).toBe(true);
+      expect(mate.order).toBe("vehicle");
+    }
+    expect(roadEnemy ? roadEnemy.hp < 200 : false).toBe(true);
+
+    // Exit Maverick, down a bot, and verify player hold-interact revives the downed bot!
+    sim.setInVehicle(false);
+    sim.enemies = [];
+    expect(sim.setSquadmateDowned(0, true)).toBe(true);
+    expect(sim.setSquadmateDowned(9, true)).toBe(false);
+    const downedBot = sim.squadmates[0];
+    expect(downedBot?.downed).toBe(true);
+    if (downedBot) {
+      // Keep peer bots downed & spaced apart so player revives bot 0 specifically
+      sim.setSquadmateDowned(1, true);
+      sim.setSquadmateDowned(2, true);
+      const b1 = sim.squadmates[1];
+      const b2 = sim.squadmates[2];
+      if (b1) {
+        b1.x = downedBot.x + 8;
+        b1.z = downedBot.z;
+      }
+      if (b2) {
+        b2.x = downedBot.x + 12;
+        b2.z = downedBot.z;
+      }
+      sim.setPlayerPose(downedBot.x, downedBot.z - 1.5, 0, 0);
+      const revHud = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+      expect(revHud.prompt?.kind).toBe("revive-squadmate");
+      expect(revHud.interactHoldDurationSec).toBeCloseTo(PLAYER_REVIVE_HOLD_SEC, 2);
+      const revEvents = holdInteract(sim, PLAYER_REVIVE_HOLD_SEC);
+      expect(downedBot.downed).toBe(false);
+      expect(downedBot.hp).toBe(Math.round(BOT_MAX_HP * 0.8));
+      expect(revEvents.some((e) => e.type === "player-revived" && !e.selfRevive)).toBe(true);
+    }
+
+    // Alive peer bot automatically revives another downed bot!
+    const peerDown = sim.squadmates[1];
+    if (peerDown && downedBot) {
+      downedBot.x = peerDown.x + 1.5;
+      downedBot.z = peerDown.z;
+      sim.setPlayerPose(peerDown.x + 15, peerDown.z, 0, 0);
+      stepFrames(sim, Math.ceil((BOT_REVIVE_TIME_SEC + 1.0) / FIXED_DT), emptyInput());
+      expect(peerDown.downed).toBe(false);
+    }
+  });
+
+  it("supports Tactical Ping on enemies (focus fire), fortifications (bot spends own Spare Parts to build), supplies, and terrain with 12s TTL (G5)", () => {
+    const sim = new SludgeSquadSimulation("operator", 802);
+    sim.startMission("operator");
+    sim.enemies = [];
+    sim.openBlastGate();
+
+    // 1. Ping an unbuilt Helipad fortification -> closest bot walks over & spends its own Spare Parts to build!
+    const fort = sim.fortifications.find((f) => f.kind === "barbed-wire");
+    expect(fort).toBeDefined();
+    if (fort) {
+      sim.setPlayerPose(fort.x, fort.z - 8, 0, 0.08);
+      // Place bots close to the fortification so one reaches it quickly
+      for (const mate of sim.squadmates) {
+        mate.x = fort.x - 2.5;
+        mate.z = fort.z - 2.5;
+      }
+      const pingEvents = sim.step(FIXED_DT, emptyInput({ pingPressed: true }));
+      expect(sim.activePing?.kind).toBe("fortification");
+      expect(sim.activePing?.targetFortId).toBe(fort.id);
+      expect(pingEvents.some((e) => e.type === "squad-ping" && e.kind === "fortification")).toBe(
+        true,
+      );
+
+      const hudWithPing = sim.getHudSnapshot(false, "xbox", DEFAULT_PROGRESS, 0);
+      expect(hudWithPing.activePing?.kind).toBe("fortification");
+      expect(hudWithPing.squadmates).toHaveLength(3);
+
+      const buildEvents = stepFrames(sim, 90, emptyInput());
+      expect(fort.built).toBe(true);
+      expect(
+        buildEvents.some((e) => e.type === "fortification-built" && e.kind === fort.kind),
+      ).toBe(true);
+      expect(sim.squadmates.some((m) => m.spareParts === 0)).toBe(true);
+      expect(sim.activePing).toBeNull();
+    }
+
+    // 2. Ping an enemy -> bots focus-fire it!
+    sim.setPlayerPose(0, -60, 0, 0);
+    sim.spawnHordeAround(0, -48, 1, false);
+    const enemy = sim.enemies[0];
+    expect(enemy).toBeDefined();
+    if (enemy) {
+      enemy.x = 0;
+      enemy.z = -48;
+      enemy.hp = 400;
+      enemy.maxHp = 400;
+      expect(sim.triggerPing()).toBe(true);
+      expect(sim.activePing?.kind).toBe("enemy");
+      expect(sim.activePing?.targetEnemyId).toBe(enemy.id);
+      stepFrames(sim, 40, emptyInput());
+      expect(enemy.hp).toBeLessThan(400);
+      expect(sim.squadmates.some((m) => m.order === "focus-ping")).toBe(true);
+    }
+
+    // 3. Terrain ping expires cleanly after PING_TTL_SEC (12s)
+    sim.enemies = [];
+    sim.setPlayerPose(0, -60, Math.PI, 0.25);
+    expect(sim.triggerPingAtAim()).toBe(true);
+    expect(sim.activePing?.kind).toBe("move");
+    stepFrames(sim, Math.ceil((PING_TTL_SEC + 0.5) / FIXED_DT), emptyInput());
+    expect(sim.activePing).toBeNull();
+  });
+
+  it("enforces zero passive HP regen, 4-heart downed bleedout & bot rescue, Medkit overheal + 2.5/s decay, and Sludge Seed pickup/self-revive/+500 bonus (G6)", () => {
+    const sim = new SludgeSquadSimulation("strike", 803);
+    sim.startMission("strike");
+    sim.enemies = [];
+
+    // Zero passive HP regen below maxHp
+    sim.setPlayerHp(50);
+    stepFrames(sim, 120, emptyInput());
+    expect(sim.player.hp).toBe(50);
+
+    // Carryable Medkit starts at 1, heals +85 up to 150 overheal, purges sludge, and decays at 2.5/s above maxHp
+    expect(sim.player.medkits).toBe(MEDKIT_STARTING_COUNT);
+    expect(sim.player.maxMedkits).toBe(MEDKIT_MAX_CARRY);
+    sim.setPlayerHp(90);
+    sim.player.sludgeContamination = 60;
+    const medEvents = sim.step(FIXED_DT, emptyInput({ medkitPressed: true }));
+    expect(medEvents.some((e) => e.type === "medkit-used")).toBe(true);
+    expect(sim.player.medkits).toBe(0);
+    expect(sim.player.sludgeContamination).toBe(0);
+    expect(sim.player.hp).toBe(Math.min(PLAYER_OVERHEAL_CAP, 90 + MEDKIT_HEAL_AMOUNT));
+
+    // Overheal decays smoothly at 2.5/s above maxHp and stops cleanly at maxHp
+    const overhealStart = sim.player.hp;
+    stepFrames(sim, 60, emptyInput()); // 1 second
+    expect(overhealStart - sim.player.hp).toBeCloseTo(PLAYER_OVERHEAL_DECAY_PER_SEC, 1);
+    stepFrames(sim, Math.ceil(25 / FIXED_DT), emptyInput());
+    expect(sim.player.hp).toBe(sim.player.maxHp);
+
+    // Supply crate restocks +1 medkit up to maxMedkits (2)
+    sim.giveMedkit(1);
+    expect(sim.player.medkits).toBe(1);
+    const crate = sim.crates[0];
+    if (crate) {
+      sim.setPlayerPose(crate.x, crate.z - 1.6, 0, 0);
+      holdInteract(sim, 0.8);
+      expect(sim.player.medkits).toBe(MEDKIT_MAX_CARRY);
+    }
+
+    // Reaching 0 HP enters 20s downed bleedout, costs 1 of 4 hearts, allows slow crawl, and nearest bot rushes to revive in 2.2s
+    expect(sim.player.hearts).toBe(PLAYER_MAX_HEARTS);
+    sim.enemies = [];
+    sim.setPlayerPose(0, -60, 0, 0);
+    for (const mate of sim.squadmates) {
+      mate.x = 1.5;
+      mate.z = -60;
+    }
+    sim.player.hp = 1;
+    sim.triggerPlayerHurtFrom(0, -56, 20);
+    const downEvents = sim.step(FIXED_DT, emptyInput());
+    expect(downEvents.some((e) => e.type === "player-downed")).toBe(true);
+    expect(sim.player.downed).toBe(true);
+    expect(sim.player.hearts).toBe(PLAYER_MAX_HEARTS - 1);
+    expect(sim.player.bleedoutSec).toBeCloseTo(PLAYER_DOWNED_BLEEDOUT_SEC, 0);
+
+    // While downed, cannot fire or jump, but can crawl slowly
+    const crawlStartZ = sim.player.z;
+    const downedInputEvents = stepFrames(
+      sim,
+      10,
+      emptyInput({ moveY: -1, fireHeld: true, jumpPressed: true }),
+    );
+    expect(downedInputEvents.some((e) => e.type === "weapon-fire")).toBe(false);
+    expect(sim.player.z).toBeGreaterThan(crawlStartZ + 0.1);
+
+    // Bot finishes reviving player in ~2.2s -> 55% maxHp + player-revived event
+    const reviveEvents = stepFrames(
+      sim,
+      Math.ceil((BOT_REVIVE_TIME_SEC + 1.0) / FIXED_DT),
+      emptyInput(),
+    );
+    expect(sim.player.downed).toBe(false);
+    expect(sim.player.hp).toBe(Math.round(sim.player.maxHp * 0.55));
+    expect(reviveEvents.some((e) => e.type === "player-revived" && !e.selfRevive)).toBe(true);
+
+    // Collectible blue Sludge Seed: hold-interact picks up; grants emergency self-revive when downed!
+    sim.setPlayerPose(sim.sludgeSeed.x, sim.sludgeSeed.z - 1.5, 0, 0);
+    expect(sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).prompt?.kind).toBe(
+      "pickup-sludge-seed",
+    );
+    holdInteract(sim, 0.55);
+    expect(sim.sludgeSeed.collected).toBe(true);
+    expect(sim.player.hasSludgeSeed).toBe(true);
+
+    // Down all bots & player -> Sludge Seed manual self-revive on jumpPressed rescues from wipe!
+    sim.setSquadmateDowned(0, true);
+    sim.setSquadmateDowned(1, true);
+    sim.setSquadmateDowned(2, true);
+    sim.setPlayerDowned(true);
+    expect(sim.player.downed).toBe(true);
+    const selfRevEvents = sim.step(FIXED_DT, emptyInput({ jumpPressed: true }));
+    expect(selfRevEvents.some((e) => e.type === "player-revived" && e.selfRevive)).toBe(true);
+    expect(sim.player.downed).toBe(false);
+    expect(sim.player.hasSludgeSeed).toBe(false);
+    expect(sim.sludgeSeed.consumedForRevive).toBe(true);
+    expect(sim.player.hp).toBe(Math.round(sim.player.maxHp * 0.75));
+
+    // Holding Sludge Seed at Victory adds +500 SLUDGE_SEED_BONUS_SCORE!
+    const scoreSim = new SludgeSquadSimulation("strike", 804);
+    scoreSim.startMission("strike");
+    scoreSim.triggerVictory();
+    const baseWinScore = scoreSim.computeScoreAndRank().score;
+
+    const seedWinSim = new SludgeSquadSimulation("strike", 804);
+    seedWinSim.startMission("strike");
+    expect(seedWinSim.pickupSludgeSeed()).toBe(true);
+    expect(seedWinSim.pickupSludgeSeed()).toBe(false);
+    seedWinSim.triggerVictory();
+    const seedWinScore = seedWinSim.computeScoreAndRank().score;
+    expect(seedWinScore - baseWinScore).toBe(SLUDGE_SEED_BONUS_SCORE);
+  });
+
+  it("simulates destructible & repairable Helipad fortifications, directional hit indicators, vehicle horn, dry-fire, grenade-bounce, nuker-tell, horde-roar, horror-stinger, shock-zap, radio-transmission, and gold phase banners (G1/G4/G9/U5/A2-A7)", () => {
+    const sim = new SludgeSquadSimulation("defender", 805);
+    sim.startMission("defender");
+    sim.enemies = [];
+    sim.squadmates = [];
+    sim.openBlastGate();
+
+    // 1. Fortifications initialize with FORTIFICATION_MAX_HP, take enemy melee wear, breach at 0 HP, and support repair-fortification!
+    const coil = sim.fortifications.find((f) => f.kind === "shock-coil");
+    expect(coil).toBeDefined();
+    if (coil) {
+      expect(coil.hp).toBe(FORTIFICATION_MAX_HP["shock-coil"]);
+      expect(coil.maxHp).toBe(FORTIFICATION_MAX_HP["shock-coil"]);
+      expect(sim.buildFortification(coil.id)).toBe(true);
+      expect(coil.built).toBe(true);
+
+      // Shock coil zap emits shock-zap event & enemy chips fortification HP
+      sim.spawnHordeAround(coil.x, coil.z, 1, false);
+      const chipEnemy = sim.enemies[0];
+      if (chipEnemy) {
+        chipEnemy.x = coil.x + 1.0;
+        chipEnemy.z = coil.z;
+        chipEnemy.hp = 500;
+      }
+      const fortEvents = stepFrames(sim, 30, emptyInput());
+      expect(fortEvents.some((e) => e.type === "shock-zap")).toBe(true);
+      expect(coil.hp).toBeLessThan(coil.maxHp);
+
+      // Damaged built fortification shows repair-fortification prompt & hold-repair restores 100% HP
+      sim.enemies = [];
+      sim.setPlayerPose(coil.x, coil.z - 1.5, 0, 0);
+      expect(sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0).prompt?.kind).toBe(
+        "repair-fortification",
+      );
+      holdInteract(sim, 0.7);
+      expect(coil.hp).toBe(coil.maxHp);
+
+      // Debug damageFortification breaches it at 0 HP -> rebuildable!
+      expect(sim.damageFortification(coil.id, coil.maxHp)).toBe(true);
+      expect(coil.built).toBe(false);
+      expect(coil.hp).toBe(0);
+      expect(sim.damageFortification(coil.id, 10)).toBe(false);
+    }
+
+    // 2. Directional hit indicator + player-hurt attacker coords
+    sim.setPlayerPose(0, -60, 0, 0); // facing +Z
+    sim.triggerPlayerHurtFrom(5, -60, 15); // attacker directly to East (+90 deg)
+    const hitHud = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+    expect(hitHud.hitIndicator).not.toBeNull();
+    expect(hitHud.hitIndicator?.bearingDeg).toBe(90);
+    expect(hitHud.hitIndicator?.intensity).toBeGreaterThan(0.5);
+
+    // 3. Dry-fire when mag=0 and reserve=0 (rate-limited)
+    sim.player.ammo["assault-rifle"].mag = 0;
+    sim.player.ammo["assault-rifle"].reserve = 0;
+    const dry1 = sim.step(FIXED_DT, emptyInput({ fireHeld: true }));
+    expect(dry1.some((e) => e.type === "dry-fire")).toBe(true);
+    const dry2 = sim.step(FIXED_DT, emptyInput({ fireHeld: true }));
+    expect(dry2.some((e) => e.type === "dry-fire")).toBe(false);
+
+    // 4. Grenade throw & bounce emit grenade-bounce
+    const throwEv = sim.step(FIXED_DT, emptyInput({ grenadePressed: true }));
+    expect(throwEv.some((e) => e.type === "grenade-bounce")).toBe(true);
+    const bounceEv = stepFrames(sim, 60, emptyInput());
+    expect(bounceEv.some((e) => e.type === "grenade-bounce")).toBe(true);
+
+    // 5. Vehicle Horn (1s cooldown, emits vehicle-horn & alerts zombies within 30m) + vehicle-hull-hit
+    sim.setInVehicle(true);
+    sim.setVehiclePose(0, -50, 0, 0);
+    sim.spawnHordeAround(0, -40, 1, false);
+    const hornEv = sim.step(FIXED_DT, emptyInput({ hornPressed: true }));
+    expect(hornEv.some((e) => e.type === "vehicle-horn")).toBe(true);
+    expect(hornEv.some((e) => e.type === "zombie-vocal")).toBe(true);
+    expect(sim.vehicle.hornCooldownSec).toBeGreaterThan(VEHICLE_HORN_COOLDOWN_SEC * 0.9);
+    const hornSpamEv = sim.step(FIXED_DT, emptyInput({ hornPressed: true }));
+    expect(hornSpamEv.some((e) => e.type === "vehicle-horn")).toBe(false);
+
+    // Vehicle hull hit when enemy strikes Maverick
+    const hullAttacker = sim.enemies[0];
+    if (hullAttacker) {
+      hullAttacker.x = sim.vehicle.x;
+      hullAttacker.z = sim.vehicle.z + 2.2;
+      hullAttacker.attackCooldownSec = 0;
+      const hullEv = sim.step(FIXED_DT, emptyInput());
+      expect(hullEv.some((e) => e.type === "vehicle-hull-hit")).toBe(true);
+    }
+    sim.setInVehicle(false);
+
+    // 6. Nuker tell when closing within 18m + horror-stinger on Goon/Boss/Extraction + horde-roar + radio-transmission + phaseBanner
+    sim.enemies = [];
+    sim.setPlayerPose(0, -60, 0, 0);
+    sim.spawnHordeAround(0, -48, 12, true);
+    const nuker = sim.enemies.find((e) => e.kind === "nuker");
+    if (nuker) {
+      nuker.x = 0;
+      nuker.z = -50;
+      const nukerEv = sim.step(FIXED_DT, emptyInput());
+      expect(nukerEv.some((e) => e.type === "nuker-tell")).toBe(true);
+      const nukerEv2 = sim.step(FIXED_DT, emptyInput());
+      expect(nukerEv2.some((e) => e.type === "nuker-tell")).toBe(false);
+    }
+
+    // Nest wave emits horde-roar
+    sim.enemies = [];
+    const nest1 = sim.nests[0];
+    if (nest1) {
+      sim.setPlayerPose(nest1.x, nest1.z - 10, 0, 0);
+      nest1.spawnTimerSec = 0.01;
+      const waveEv = sim.step(FIXED_DT, emptyInput());
+      expect(waveEv.some((e) => e.type === "horde-roar")).toBe(true);
+    }
+
+    // Extraction start emits horror-stinger + radio-transmission + gold phaseBanner (expires in 3.5s)
+    sim.triggerExtractionPhase();
+    expect(sim.phaseBanner?.title).toBe("EXTRACTION INBOUND");
+    const bannerHud = sim.getHudSnapshot(false, "keyboard-mouse", DEFAULT_PROGRESS, 0);
+    expect(bannerHud.phaseBanner?.title).toBe("EXTRACTION INBOUND");
+    stepFrames(sim, Math.ceil(3.7 / FIXED_DT), emptyInput());
+    expect(sim.phaseBanner).toBeNull();
+  });
+
+  it("guards damagePlayer() while downed, decrements hearts on setPlayerDowned(true), supports Sludge Seed self-revive mid-bot-revive, and steps squadmates cleanly", () => {
+    const sim = new SludgeSquadSimulation("strike", 806);
+    sim.startMission("strike");
+    sim.enemies = [];
+
+    // 1. setPlayerDowned(true) decrements hearts once on standing -> downed transition (clamped >= 1)
+    expect(sim.player.hearts).toBe(4);
+    sim.setPlayerDowned(true);
+    expect(sim.player.downed).toBe(true);
+    expect(sim.player.hearts).toBe(3);
+    // Repeated setPlayerDowned(true) while already downed does not double-decrement hearts
+    sim.setPlayerDowned(true);
+    expect(sim.player.hearts).toBe(3);
+
+    // 2. Downed player is immune to damagePlayer() spam (no damageTaken inflation, no hit-indicator reset, no player-hurt event)
+    sim.stats.damageTaken = 0;
+    sim.player.hitIndicator.ttlSec = 0;
+    sim.triggerPlayerHurtFrom(5, sim.player.z, 25);
+    expect(sim.stats.damageTaken).toBe(0);
+    expect(sim.player.hitIndicator.ttlSec).toBe(0);
+    sim.spawnHordeAround(sim.player.x, sim.player.z, 1, false);
+    const meleeZombie = sim.enemies[0];
+    if (meleeZombie) {
+      meleeZombie.x = sim.player.x + 0.5;
+      meleeZombie.z = sim.player.z;
+      meleeZombie.attackCooldownSec = 0;
+    }
+    const downedEvents = sim.step(FIXED_DT, emptyInput());
+    expect(downedEvents.some((e) => e.type === "player-hurt")).toBe(false);
+    expect(sim.stats.damageTaken).toBe(0);
+    expect(sim.player.hitIndicator.ttlSec).toBe(0);
+
+    // 3. Sludge Seed self-revive remains accessible even while a squadmate is actively reviving the player
+    sim.enemies = [];
+    expect(sim.pickupSludgeSeed()).toBe(true);
+    const rescuer = sim.squadmates[0];
+    if (rescuer) {
+      rescuer.x = sim.player.x + 1.0;
+      rescuer.z = sim.player.z;
+    }
+    stepFrames(sim, 15, emptyInput());
+    expect(sim.player.reviveProgress).toBeGreaterThan(0);
+    expect(rescuer?.revivingTarget).toBe("player");
+
+    const selfRevEvents = sim.step(FIXED_DT, emptyInput({ jumpPressed: true }));
+    expect(selfRevEvents.some((e) => e.type === "player-revived" && e.selfRevive)).toBe(true);
+    expect(sim.player.downed).toBe(false);
+    expect(sim.player.hasSludgeSeed).toBe(false);
+    expect(rescuer?.revivingTarget).toBe("none");
+
+    // 4. Squadmate stepping in follow formation and vehicle seats uses module-scope offsets cleanly
+    sim.setPlayerPose(0, -60, 0, 0);
+    stepFrames(sim, 10, emptyInput());
+    expect(
+      sim.squadmates.every((m) => !m.inVehicle && Number.isFinite(m.x) && Number.isFinite(m.z)),
+    ).toBe(true);
+
+    sim.setInVehicle(true);
+    sim.setVehiclePose(0, -56, 0.25, 0);
+    stepFrames(sim, 5, emptyInput());
+    expect(sim.squadmates.every((m) => m.inVehicle && m.order === "vehicle")).toBe(true);
+    const seatXs = sim.squadmates.map((m) => m.x);
+    expect(new Set(seatXs.map((v) => Math.round(v * 100))).size).toBeGreaterThanOrEqual(2);
   });
 });

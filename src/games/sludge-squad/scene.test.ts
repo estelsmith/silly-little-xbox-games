@@ -20,6 +20,7 @@ import {
 } from "../../shared/input.ts";
 import type { ModelContainerLoader } from "../../shared/modelAssets.ts";
 import type { StorageLike } from "../../shared/storage.ts";
+import { SludgeSquadAudio } from "./audio.ts";
 import { GAME_ID, PLAYER_EYE_HEIGHT } from "./constants.ts";
 import { ToxicEntitiesRenderer } from "./entities3d.ts";
 import { mountSludgeSquad } from "./index.ts";
@@ -563,14 +564,14 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
 
     const scene = engineRef.current?.scenes[0];
     expect(scene?.shadowsEnabled).toBe(false);
-    expect(scene?.activeCamera?.maxZ).toBe(295);
+    expect(scene?.activeCamera?.maxZ).toBe(225);
 
     const initialState = debug.getState();
     expect(initialState?.["runtime"]).toBe("babylon");
     expect(initialState?.["mode"]).toBe("hub");
     expect(initialState?.["hubModal"]).toBe("none");
     expect(initialState?.["operationId"]).toBe("sludge-valley");
-    expect(initialState?.["totalModels"]).toBe(36);
+    expect(initialState?.["totalModels"]).toBe(41);
     expect(initialState?.["totalModels"]).toBe(TOXIC_MODEL_IDS.length);
     expect(initialState?.["modelsReady"]).toBe(true);
     expect(Number(initialState?.["activeLights"])).toBeLessThanOrEqual(4);
@@ -829,7 +830,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     await vi.waitFor(() => {
       expect(debug.getState()?.["modelsReady"]).toBe(true);
     });
-    expect(debug.getState()?.["loadedModels"]).toBe(36);
+    expect(debug.getState()?.["loadedModels"]).toBe(41);
     expect(debug.getState()?.["totalModels"]).toBe(TOXIC_MODEL_IDS.length);
 
     const active = debug.getActive();
@@ -1475,7 +1476,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     expect(debug.getState()?.["loading"]).toBe(false);
     expect(debug.getState()?.["loadingProgress"]).toBe(1);
     expect(debug.getState()?.["modelsReady"]).toBe(true);
-    expect(debug.getState()?.["loadedModels"]).toBe(36);
+    expect(debug.getState()?.["loadedModels"]).toBe(41);
     expect(debug.getState()?.["loadedModels"]).toBe(TOXIC_MODEL_IDS.length);
     expect(debug.getState()?.["mode"]).toBe("hub");
     expect(loadingOverlay?.classList.contains("visible")).toBe(false);
@@ -2190,13 +2191,15 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
       expect(debug.getState()?.["classId"]).toBe("operator");
       expect(debug.getState()?.["hubModal"]).toBe("none");
 
-      // 4. Maverick Bay is non-interactable in Outpost Hub (no rev prompt/timer) + Ammo Bench refill
+      // 4. Maverick Bay is non-interactable in Outpost Hub + Ammo Bench refill
       debug.invoke("stepFrame");
       actions?.["setPlayerPose"]?.(7.5, -62.5, 0, 0);
       inputCtrl.setJustPressed({ actionSecondary: true });
       debug.invoke("stepFrame");
       inputCtrl.setJustPressed({});
-      expect((debug.getState()?.["vehicle"] as { revTimerSec: number }).revTimerSec).toBe(0);
+      expect((debug.getState()?.["vehicle"] as { hornCooldownSec: number }).hornCooldownSec).toBe(
+        0,
+      );
 
       actions?.["setPlayerPose"]?.(-9.5, -71.5, 0, 0);
       inputCtrl.setJustPressed({ actionSecondary: true });
@@ -2866,7 +2869,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     );
 
     const actions1 = debug.getActive()?.actions;
-    expect(debug.getState()?.["totalModels"]).toBe(36);
+    expect(debug.getState()?.["totalModels"]).toBe(41);
     expect(debug.getState()?.["audioMuted"]).toBe(false);
     expect(debug.getState()?.["lookSensitivity"]).toBe("medium");
     expect(debug.getState()?.["invertY"]).toBe(false);
@@ -2955,7 +2958,7 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
           explosionSmokeInstances: number;
         }
       | undefined;
-    expect(renderStats?.totalModels).toBe(36);
+    expect(renderStats?.totalModels).toBe(41);
     expect(renderStats?.activeLights).toBeLessThanOrEqual(4);
     expect(typeof renderStats?.activeMeshes).toBe("number");
     expect(typeof renderStats?.drawCalls).toBe("number");
@@ -3351,5 +3354,142 @@ describe("mountSludgeSquad headless NullEngine integration", () => {
     } finally {
       rebuildFailSpy.mockRestore();
     }
+  });
+
+  it("wires SharedInput Tactical Ping, Medkit, Vehicle Horn, downed 0.55m eye height, projected markers & new debug actions", () => {
+    const { container, rawContainer } = installDomHarness();
+    const debug = new DebugRegistry();
+    const inputCtrl = createChannelAwareInput();
+
+    const handle = mountSludgeSquad(
+      container,
+      {
+        input: inputCtrl.reader,
+        pollInput: () => inputCtrl.reader.getSnapshot(),
+        returnToLauncher: vi.fn(),
+        debug,
+        getAudioContext: () => null,
+      },
+      {
+        engineFactory: () => new NullEngine(),
+        storage: createMemoryStorage(),
+        startInTitle: false,
+      },
+    );
+
+    const actions = debug.getActive()?.actions;
+    // Clear initial postTransitionGuardFrames
+    debug.invoke("stepFrame");
+
+    // 1. 3 AI bot squadmates exist in mission state
+    const initialSquad = debug.getState()?.["squadmates"] as { index: number; downed: boolean }[];
+    expect(initialSquad).toHaveLength(3);
+
+    // 2. Gamepad D-Pad Up triggers Tactical Ping cleanly without changing weapons
+    inputCtrl.setGamepad({ held: { dpadUp: true }, justPressed: { dpadUp: true } });
+    debug.invoke("stepFrame");
+    inputCtrl.setGamepad({});
+    expect(debug.getState()?.["activePing"]).not.toBeNull();
+    expect((debug.getState()?.["player"] as { activeWeapon: string }).activeWeapon).toBe(
+      "assault-rifle",
+    );
+
+    // 3. Gamepad D-Pad Right uses Medkit for overheal (> maxHp) without throwing grenades
+    actions?.["setPlayerHp"]?.(70);
+    inputCtrl.setGamepad({ held: { dpadRight: true }, justPressed: { dpadRight: true } });
+    debug.invoke("stepFrame");
+    inputCtrl.setGamepad({});
+    expect((debug.getState()?.["player"] as { hp: number }).hp).toBe(150);
+    expect(debug.getState()?.["medkits"]).toBe(0);
+
+    // 4. KBM RMB+Q pings without cycling weapon; RMB+G uses medkit without throwing grenade
+    actions?.["giveMedkit"]?.(1);
+    actions?.["setPlayerHp"]?.(80);
+    const grenadesBefore = (debug.getState()?.["player"] as { grenades: number }).grenades;
+    inputCtrl.setKeyboard({
+      held: { triggerLeft: true, actionTertiary: true },
+      justPressed: { actionTertiary: true },
+    });
+    debug.invoke("stepFrame");
+    expect((debug.getState()?.["player"] as { activeWeapon: string }).activeWeapon).toBe(
+      "assault-rifle",
+    );
+    inputCtrl.setKeyboard({
+      held: { triggerLeft: true, dpadLeft: true },
+      justPressed: { dpadLeft: true },
+    });
+    debug.invoke("stepFrame");
+    inputCtrl.setKeyboard({});
+    expect((debug.getState()?.["player"] as { grenades: number }).grenades).toBe(grenadesBefore);
+    expect((debug.getState()?.["player"] as { hp: number }).hp).toBe(150);
+
+    // 5. Vehicle Horn via B (cancel) while driving sets hornCooldownSec > 0
+    actions?.["enterVehicle"]?.();
+    debug.invoke("stepFrame");
+    inputCtrl.setKeyboard({ held: { cancel: true }, justPressed: { cancel: true } });
+    debug.invoke("stepFrame");
+    inputCtrl.setKeyboard({});
+    expect(
+      (debug.getState()?.["vehicle"] as { hornCooldownSec: number }).hornCooldownSec,
+    ).toBeGreaterThan(0);
+
+    // 6. Downed player lowers eye height cleanly to PLAYER_DOWNED_EYE_HEIGHT (0.55m)
+    actions?.["exitVehicle"]?.();
+    actions?.["setPlayerDowned"]?.(true);
+    const pDown = debug.getState()?.["player"] as { y: number; downed: boolean };
+    const camDown = debug.getState()?.["camera"] as { y: number };
+    expect(pDown.downed).toBe(true);
+    expect(camDown.y).toBeCloseTo(pDown.y + 0.55, 1);
+
+    // 7. New deterministic debug actions (setSquadmateDowned, triggerPlayerHurtFrom, pickupSludgeSeed, damageFortification, setRadioBanner)
+    actions?.["setPlayerDowned"]?.(false);
+    expect(actions?.["setSquadmateDowned"]?.(0, true)).toBe(true);
+    const squadAfterDown = debug.getState()?.["squadmates"] as { downed: boolean }[];
+    expect(squadAfterDown[0]?.downed).toBe(true);
+
+    actions?.["triggerPlayerHurtFrom"]?.(20, 0, 15);
+    const hitArcEl = rawContainer.findOne((el) => el.dataset["hudField"] === "hit-arc");
+    expect(hitArcEl?.style["display"]).toBe("block");
+
+    expect(actions?.["pickupSludgeSeed"]?.()).toBe(true);
+    expect(debug.getState()?.["hasSludgeSeed"]).toBe(true);
+
+    actions?.["buildFortification"]?.(0);
+    expect(actions?.["damageFortification"]?.(0, 80)).toBe(true);
+
+    actions?.["setRadioBanner"]?.("ASTRID", "Patching up the squad!", 4);
+    const radioPortrait = rawContainer.findOne((el) => el.dataset["hudField"] === "radio-portrait");
+    expect(radioPortrait?.dataset["portrait"]).toBe("astrid");
+
+    // 8. Low-HP heartbeat intensity dirty-check updates syncContinuous as HP drops and on downed transition
+    const syncSpy = vi.spyOn(SludgeSquadAudio.prototype, "syncContinuous");
+    actions?.["setPlayerHp"]?.(22);
+    debug.invoke("stepFrame");
+    const callAt22 = syncSpy.mock.calls.at(-1)?.[0];
+    expect(callAt22?.lowHpActive).toBe(true);
+    const intensityAt22 = callAt22?.lowHpIntensity ?? 0;
+    expect(intensityAt22).toBeGreaterThan(0.5);
+    expect(intensityAt22).toBeLessThan(0.8);
+
+    // Steady frame at identical HP skips redundant syncContinuous calls
+    const countAfter22 = syncSpy.mock.calls.length;
+    debug.invoke("stepFrame");
+    expect(syncSpy.mock.calls.length).toBe(countAfter22);
+
+    // Dropping HP deeper (<10%) and transitioning to downed immediately re-syncs higher lowHpIntensity
+    actions?.["setPlayerHp"]?.(5);
+    debug.invoke("stepFrame");
+    const callAt5 = syncSpy.mock.calls.at(-1)?.[0];
+    expect(callAt5?.lowHpActive).toBe(true);
+    expect(callAt5?.lowHpIntensity ?? 0).toBeGreaterThan(intensityAt22);
+
+    actions?.["setPlayerDowned"]?.(true);
+    debug.invoke("stepFrame");
+    const callAtDowned = syncSpy.mock.calls.at(-1)?.[0];
+    expect(callAtDowned?.lowHpActive).toBe(true);
+    expect(callAtDowned?.lowHpIntensity).toBe(1);
+    syncSpy.mockRestore();
+
+    handle.dispose();
   });
 });

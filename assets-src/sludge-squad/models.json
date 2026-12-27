@@ -578,6 +578,86 @@
         "texVersion": 1
       },
       "styleNotes": "Rugged 3.1m portable military Floodlight Generator fortification facing -Y grounded at z=0: heavy steel sled skids with twin mobility wheels, weathered olive-drab armored diesel generator housing with yellow/black hazard stripe band, ribbed exhaust stack, front control panel with amber LED, telescoping galvanized steel tripod mast with cross-braces, twin angled hooded industrial LED floodlight heads with cold-white #BDE5F5 glowing emitter lenses and wire cages, and top amber warning strobe beacon."
+    },
+    {
+      "id": "commando-walter",
+      "kind": "character",
+      "source": "models/commandos.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.82,
+      "flatShading": false,
+      "maxTriangles": 3000,
+      "maxBytes": 240000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "commando-walter",
+        "texVersion": 1
+      },
+      "styleNotes": "Articulated 1.82m UV-PBR Strike Commando Walter facing -Y grounded at z=0 with BodyPivot, Torso, Head, ArmL, ArmR, LegL, and LegR: olive tactical plate carrier, rolled camo sleeves, coyote rigging & pouches, striker pauldrons, rugged beard + comms headset, glowing electric-cyan #32F5C8 Sludge-Core chest medallion, and compact tactical M4 carbine mounted on ArmR."
+    },
+    {
+      "id": "commando-ruby",
+      "kind": "character",
+      "source": "models/commandos.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.74,
+      "flatShading": false,
+      "maxTriangles": 3000,
+      "maxBytes": 240000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "commando-ruby",
+        "texVersion": 1
+      },
+      "styleNotes": "Articulated 1.74m UV-PBR Operator Commando Ruby facing -Y grounded at z=0 with BodyPivot, Torso, Head, ArmL, ArmR, LegL, and LegR: crimson-accent cropped bomber jacket, dark tactical trousers, operator tech backpack with amber accent panel & dual antennae, glowing electric-cyan #32F5C8 Sludge-Core chest medallion, and compact tactical SMG mounted on ArmR."
+    },
+    {
+      "id": "commando-cato",
+      "kind": "character",
+      "source": "models/commandos.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.86,
+      "flatShading": false,
+      "maxTriangles": 3000,
+      "maxBytes": 240000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "commando-cato",
+        "texVersion": 1
+      },
+      "styleNotes": "Articulated 1.86m UV-PBR Defender Commando Cato facing -Y grounded at z=0 with BodyPivot, Torso, Head, ArmL, ArmR, LegL, and LegR: broad heavy slate-blue breacher armor plates & pauldrons, enclosed combat helmet with reflective ballistic visor, glowing electric-cyan #32F5C8 Sludge-Core chest medallion, and heavy breacher shotgun mounted on ArmR."
+    },
+    {
+      "id": "commando-astrid",
+      "kind": "character",
+      "source": "models/commandos.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.72,
+      "flatShading": false,
+      "maxTriangles": 3000,
+      "maxBytes": 240000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "commando-astrid",
+        "texVersion": 1
+      },
+      "styleNotes": "Articulated 1.72m UV-PBR Medic Commando Astrid facing -Y grounded at z=0 with BodyPivot, Torso, Head, ArmL, ArmR, LegL, and LegR: weathered arctic-white & tactical-teal field parka, back-mounted trauma med-pack with bold 3D crimson red cross emblem, hair bun + headset, glowing electric-cyan #32F5C8 Sludge-Core chest medallion, and compact field carbine mounted on ArmR."
+    },
+    {
+      "id": "npc-leon",
+      "kind": "character",
+      "source": "models/commandos.py",
+      "pivot": "bottom-center",
+      "targetHeight": 1.78,
+      "flatShading": false,
+      "maxTriangles": 3000,
+      "maxBytes": 240000,
+      "maxMaterials": 6,
+      "params": {
+        "variant": "npc-leon",
+        "texVersion": 1
+      },
+      "styleNotes": "Articulated 1.78m UV-PBR Obsidian Group scientist Leon facing -Y grounded at z=0 with BodyPivot, Torso, Head, ArmL, ArmR, LegL, and LegR: weathered white-grey open lab coat over charcoal slacks & dark tie, salt-and-pepper hair & glasses, rugged comms datapad/clipboard with glowing amber screen held in ArmL, and no Sludge-Core medallion."
     }
   ]
 }

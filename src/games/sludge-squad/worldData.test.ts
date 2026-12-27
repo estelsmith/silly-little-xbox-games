@@ -1218,4 +1218,42 @@ describe("worldData", () => {
       expect(maverickHit.x).toBeGreaterThanOrEqual(spec.maxX);
     }
   });
+
+  it("places Leon Dorsey cleanly beside the Barracks terminal and spawns the valley Sludge Seed clear of colliders", () => {
+    const layout = createToxicWorldLayout();
+
+    // Leon NPC stands on the flat +2.40m Outpost Terrace beside the Barracks terminal bay
+    expect(layout.hubStations.leonPos).toEqual({ x: 11.4, z: -72.0, yaw: -0.95 });
+    expect(
+      sampleTerrainHeight(layout.hubStations.leonPos.x, layout.hubStations.leonPos.z),
+    ).toBeCloseTo(2.4, 5);
+    expect(
+      resolveCircleWorldCollisions(
+        layout,
+        false,
+        layout.hubStations.leonPos.x,
+        layout.hubStations.leonPos.z,
+        0.45,
+        undefined,
+        true,
+      ).collided,
+    ).toBe(false);
+
+    // Valley Sludge Seed rests directly on terrain clear of all colliders and boulders
+    expect(layout.sludgeSeedSpawn.x).toBe(-12.5);
+    expect(layout.sludgeSeedSpawn.z).toBe(-2.0);
+    expect(layout.sludgeSeedSpawn.y).toBeCloseTo(
+      sampleTerrainHeight(layout.sludgeSeedSpawn.x, layout.sludgeSeedSpawn.z),
+      5,
+    );
+    expect(
+      resolveCircleWorldCollisions(
+        layout,
+        false,
+        layout.sludgeSeedSpawn.x,
+        layout.sludgeSeedSpawn.z,
+        0.55,
+      ).collided,
+    ).toBe(false);
+  });
 });

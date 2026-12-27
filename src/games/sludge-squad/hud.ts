@@ -10,6 +10,8 @@ import {
   GAME_TITLE,
   OPERATION_ORDER,
   OPERATION_SPECS,
+  PLAYER_DOWNED_BLEEDOUT_SEC,
+  PLAYER_MAX_HEARTS,
   WEAPON_ORDER,
   WEAPON_SPECS,
 } from "./constants.ts";
@@ -25,6 +27,8 @@ import type {
   MissionRank,
   MissionStage,
   OperationId,
+  ProjectedScreenMarker,
+  SquadmateHudEntry,
   ToxicHudActions,
   ToxicHudSnapshot,
   ToxicLoadingState,
@@ -39,9 +43,14 @@ const GAUGE_RADIUS = 14.5;
 const GAUGE_CIRCUMFERENCE = Number((2 * Math.PI * GAUGE_RADIUS).toFixed(2));
 const PROMPT_RING_RADIUS = 19;
 const PROMPT_RING_CIRCUMFERENCE = Number((2 * Math.PI * PROMPT_RING_RADIUS).toFixed(2));
+const DOWNED_RING_RADIUS = 30;
+const DOWNED_RING_CIRCUMFERENCE = Number((2 * Math.PI * DOWNED_RING_RADIUS).toFixed(2));
 const MAX_KILLFEED_ROWS = 3;
+const MAX_SQUAD_ROWS = 3;
 const KILLFEED_FADE_SEC = 0.8;
 const EMPTY_KILL_FEED: readonly KillFeedEntry[] = [];
+const EMPTY_SQUADMATES: readonly SquadmateHudEntry[] = [];
+const EMPTY_REVIVE_MARKERS: readonly ProjectedScreenMarker[] = [];
 
 type TextOrKeyPart = string | { readonly key: string };
 type BarracksFocusSection = ToxicHudSnapshot["barracksFocusSection"];
@@ -98,6 +107,11 @@ const ON_FOOT_CONTROL_ROWS: readonly PauseControlRow[] = [
     xboxTokens: [{ glyph: "RB" }],
     keyboardKeys: ["F"],
   },
+  {
+    action: "Tactical Ping / Medkit",
+    xboxTokens: ["D-Pad ↑ / D-Pad →"],
+    keyboardKeys: ["RMB+Q", "RMB+G"],
+  },
 ];
 
 const VEHICLE_CONTROL_ROWS: readonly PauseControlRow[] = [
@@ -116,6 +130,11 @@ const VEHICLE_CONTROL_ROWS: readonly PauseControlRow[] = [
     action: "EMP Shockwave Blast",
     xboxTokens: [{ glyph: "RB" }, " / ", { glyph: "A" }],
     keyboardKeys: ["F", "Space"],
+  },
+  {
+    action: "Vehicle Horn / Tactical Ping",
+    xboxTokens: [{ glyph: "B" }, " / ", { glyph: "Y" }],
+    keyboardKeys: ["B", "Q"],
   },
   {
     action: "Exit Maverick / Pause",
@@ -488,13 +507,31 @@ const HUD_STYLES = `
 }
 .tc-radio-banner {
   display: none;
+  align-items: center;
+  gap: 8px;
   padding: 6px 10px;
   border-left: 2px solid #dc2626;
-  background: linear-gradient(90deg, rgba(6, 7, 10, 0.82) 0%, rgba(6, 7, 10, 0.22) 100%);
+  background: linear-gradient(90deg, rgba(6, 7, 10, 0.84) 0%, rgba(6, 7, 10, 0.22) 100%);
   contain: layout style paint;
 }
 .tc-radio-banner.visible {
-  display: block;
+  display: flex;
+}
+.tc-radio-portrait {
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(12, 16, 22, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.34);
+  overflow: hidden;
+}
+.tc-radio-body {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
 }
 .tc-radio-head {
   display: flex;
@@ -535,6 +572,7 @@ const HUD_STYLES = `
   align-items: center;
   gap: 8px;
   contain: layout style;
+  z-index: 4;
 }
 .tc-compass-strip {
   position: relative;
@@ -543,7 +581,7 @@ const HUD_STYLES = `
   display: flex;
   flex-direction: column;
   align-items: center;
-  contain: layout style paint;
+  contain: layout style;
 }
 .tc-compass-pin-row {
   position: relative;
@@ -651,6 +689,87 @@ const HUD_STYLES = `
 .tc-compass-tick.cardinal::before {
   height: 6px;
   background: rgba(255, 255, 255, 0.72);
+}
+.tc-compass-aux-pin {
+  position: absolute;
+  left: 50%;
+  top: 24px;
+  margin-left: -34px;
+  width: 68px;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  padding: 0 3px;
+  background: rgba(6, 10, 16, 0.72);
+  will-change: transform;
+  contain: layout style;
+  z-index: 2;
+}
+.tc-compass-aux-pin.visible {
+  display: flex;
+}
+.tc-compass-aux-pin.ping {
+  color: #19b8ff;
+}
+.tc-compass-aux-pin.revive {
+  color: #f8fafc;
+}
+.tc-compass-aux-dist {
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 10.5px;
+  font-weight: 900;
+  letter-spacing: 0.4px;
+  font-variant-numeric: tabular-nums;
+  text-shadow: var(--tc-hud-shadow);
+  white-space: nowrap;
+}
+
+/* ---- Box-Free 1px Gold Hairline Phase / Objective Transition Banner ---- */
+.tc-phase-banner {
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  width: 420px;
+  padding: 6px 14px 7px;
+  background: transparent;
+  contain: layout style paint;
+}
+.tc-phase-banner.visible {
+  display: flex;
+}
+.tc-phase-hairline {
+  width: 100%;
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    rgba(232, 201, 56, 0) 0%,
+    #e8c938 22%,
+    #e8c938 78%,
+    rgba(232, 201, 56, 0) 100%
+  );
+}
+.tc-phase-title {
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 20px;
+  font-weight: 900;
+  letter-spacing: 2.6px;
+  text-transform: uppercase;
+  color: #e8c938;
+  text-shadow: var(--tc-hud-shadow);
+  line-height: 1.05;
+  text-align: center;
+}
+.tc-phase-sub {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 1.4px;
+  text-transform: uppercase;
+  color: #f5f7fa;
+  text-shadow: var(--tc-hud-shadow);
+  line-height: 1.15;
+  text-align: center;
 }
 
 /* ---- Sleek Compact Crimson Boss Bar & Telegraph ---- */
@@ -1033,6 +1152,236 @@ const HUD_STYLES = `
 .tc-crosshair.vehicle .tc-ch-arm {
   background: rgba(232, 201, 56, 0.92);
 }
+.tc-ch-bracket {
+  position: absolute;
+  display: none;
+  width: 8px;
+  height: 8px;
+  border-color: rgba(248, 250, 252, 0.92);
+  border-style: solid;
+  border-width: 0;
+  filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.95));
+}
+.tc-ch-bracket.tl {
+  left: 4px;
+  top: 4px;
+  border-top-width: 2px;
+  border-left-width: 2px;
+}
+.tc-ch-bracket.tr {
+  right: 4px;
+  top: 4px;
+  border-top-width: 2px;
+  border-right-width: 2px;
+}
+.tc-ch-bracket.bl {
+  left: 4px;
+  bottom: 4px;
+  border-bottom-width: 2px;
+  border-left-width: 2px;
+}
+.tc-ch-bracket.br {
+  right: 4px;
+  bottom: 4px;
+  border-bottom-width: 2px;
+  border-right-width: 2px;
+}
+.tc-crosshair.reticle-shotgun .tc-ch-arm {
+  display: none;
+}
+.tc-crosshair.reticle-shotgun .tc-ch-bracket {
+  display: block;
+}
+.tc-crosshair.ads.reticle-shotgun .tc-ch-bracket {
+  opacity: 0;
+}
+.tc-ch-flame-ring {
+  position: absolute;
+  left: 4px;
+  top: 4px;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1.5px dashed rgba(251, 146, 60, 0.9);
+  display: none;
+  filter: drop-shadow(0 0 3px rgba(0, 0, 0, 0.92));
+}
+.tc-crosshair.reticle-flamer .tc-ch-arm {
+  opacity: 0.45;
+}
+.tc-crosshair.reticle-flamer .tc-ch-flame-ring {
+  display: block;
+}
+.tc-crosshair.ads.reticle-flamer .tc-ch-flame-ring {
+  opacity: 0.25;
+}
+.tc-ch-melee-flash {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: none;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 18px;
+  font-weight: 900;
+  letter-spacing: 3px;
+  color: #fef08a;
+  text-shadow: 0 0 6px rgba(239, 68, 68, 0.9), 0 1px 3px rgba(0, 0, 0, 0.96);
+  white-space: nowrap;
+}
+.tc-crosshair.melee-active .tc-ch-melee-flash {
+  display: block;
+}
+
+/* ---- Directional Red Damage Hit-Arc ---- */
+.tc-hit-arc {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 148px;
+  height: 148px;
+  margin-left: -74px;
+  margin-top: -74px;
+  display: none;
+  opacity: 0;
+  pointer-events: none;
+  will-change: transform, opacity;
+  z-index: 3;
+}
+.tc-hit-arc svg {
+  display: block;
+  width: 148px;
+  height: 148px;
+  filter: drop-shadow(0 0 6px rgba(220, 38, 38, 0.85));
+}
+
+/* ---- Projected World-Space Ping & Revive Markers ---- */
+.tc-world-ping {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  margin-left: -34px;
+  margin-top: -46px;
+  width: 68px;
+  pointer-events: none;
+  will-change: transform;
+  z-index: 3;
+}
+.tc-world-ping.visible {
+  display: flex;
+}
+.tc-world-ping-dist {
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 0.6px;
+  color: #e0f2fe;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.96), 0 0 8px rgba(25, 184, 255, 0.72);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.tc-world-ping-needle {
+  width: 1.5px;
+  height: 18px;
+  background: linear-gradient(180deg, #19b8ff 0%, rgba(25, 184, 255, 0.15) 100%);
+  box-shadow: 0 0 6px rgba(25, 184, 255, 0.85);
+}
+.tc-world-revive {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  margin-left: -26px;
+  margin-top: -32px;
+  width: 52px;
+  pointer-events: none;
+  will-change: transform;
+  z-index: 3;
+}
+.tc-world-revive.visible {
+  display: flex;
+}
+.tc-world-revive-dist {
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 11.5px;
+  font-weight: 900;
+  letter-spacing: 0.5px;
+  color: #f8fafc;
+  text-shadow: var(--tc-hud-shadow);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* ---- Player Downed Bleedout Overlay ---- */
+.tc-downed-overlay {
+  position: absolute;
+  inset: 0;
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  padding-bottom: 132px;
+  background: radial-gradient(circle at center, rgba(120, 12, 18, 0) 44%, rgba(127, 15, 22, 0.62) 100%);
+  pointer-events: none;
+  z-index: 3;
+  contain: layout style;
+}
+.tc-downed-overlay.visible {
+  display: flex;
+}
+.tc-downed-ring-wrap {
+  position: relative;
+  width: 72px;
+  height: 72px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 6px;
+}
+.tc-downed-ring-wrap svg {
+  position: absolute;
+  inset: 0;
+  width: 72px;
+  height: 72px;
+}
+.tc-downed-sec {
+  position: relative;
+  z-index: 1;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 22px;
+  font-weight: 900;
+  color: #ffffff;
+  font-variant-numeric: tabular-nums;
+  text-shadow: var(--tc-hud-shadow);
+}
+.tc-downed-title {
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 18px;
+  font-weight: 900;
+  letter-spacing: 2.2px;
+  text-transform: uppercase;
+  color: #fecaca;
+  text-shadow: var(--tc-hud-shadow);
+}
+.tc-downed-prompt {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 13.5px;
+  font-weight: 900;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  color: #38bdf8;
+  text-shadow: var(--tc-hud-shadow);
+}
 .tc-hitmarker {
   position: absolute;
   left: 50%;
@@ -1246,7 +1595,7 @@ const HUD_STYLES = `
   color: #eff6ff;
 }
 
-/* ---- Bottom-Left: Box-Free Floating Player Vitals & Diamond Class Skill ---- */
+/* ---- Bottom-Left: 3-Row Squad Vitals Strip + Box-Free Self Vitals & Diamond Class Skill ---- */
 .tc-bottom-left {
   position: absolute;
   left: 28px;
@@ -1257,6 +1606,229 @@ const HUD_STYLES = `
   padding: 4px 12px 2px 0;
   background: linear-gradient(90deg, rgba(0, 0, 0, 0.38) 0%, rgba(0, 0, 0, 0) 100%);
   contain: layout style paint;
+}
+@keyframes tc-ecg-pulse {
+  0%, 100% {
+    opacity: 0.72;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+.tc-squad-vitals {
+  display: none;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 4px;
+  contain: layout style;
+}
+.tc-squad-vitals.visible {
+  display: flex;
+}
+.tc-sq-row {
+  display: none;
+  align-items: center;
+  gap: 7px;
+  width: 224px;
+  padding: 2px 8px 2px 3px;
+  background: linear-gradient(90deg, rgba(8, 11, 16, 0.56) 0%, rgba(8, 11, 16, 0.08) 100%);
+  border-left: 2px solid rgba(255, 255, 255, 0.22);
+  contain: layout style paint;
+}
+.tc-sq-row.visible {
+  display: flex;
+}
+.tc-sq-row.downed {
+  background: linear-gradient(
+    90deg,
+    rgba(32, 74, 118, 0.84) 0%,
+    rgba(28, 66, 108, 0.7) 68%,
+    rgba(28, 66, 108, 0.08) 100%
+  );
+  border-left: 2px solid #38bdf8;
+}
+.tc-sq-avatar-wrap {
+  position: relative;
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(10, 14, 20, 0.84);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+}
+.tc-sq-row.downed .tc-sq-avatar-wrap {
+  background: transparent;
+  border-color: transparent;
+}
+.tc-sq-portrait {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+}
+.tc-sq-row.downed .tc-sq-portrait {
+  display: none;
+}
+.tc-sq-mini-emblem {
+  position: absolute;
+  left: -3px;
+  bottom: -3px;
+  width: 13px;
+  height: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(7, 10, 14, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.45);
+}
+.tc-sq-row.downed .tc-sq-mini-emblem {
+  display: none;
+}
+.tc-sq-downed-skull {
+  display: none;
+  align-items: center;
+  justify-content: center;
+}
+.tc-sq-row.downed .tc-sq-downed-skull {
+  display: flex;
+}
+.tc-sq-mid {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.tc-sq-name-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+.tc-sq-name {
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.7px;
+  color: #f5f7fa;
+  text-shadow: var(--tc-hud-shadow);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1;
+}
+.tc-sq-name-diamond {
+  color: #38bdf8;
+  margin-right: 3px;
+  font-size: 9px;
+}
+.tc-sq-downed-tag {
+  display: none;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 10.5px;
+  font-weight: 900;
+  letter-spacing: 0.6px;
+  color: #bae6fd;
+  font-variant-numeric: tabular-nums;
+  text-shadow: var(--tc-hud-shadow);
+  white-space: nowrap;
+}
+.tc-sq-row.downed .tc-sq-downed-tag {
+  display: inline;
+}
+.tc-sq-hp-track {
+  height: 4px;
+  width: 100%;
+  background: rgba(8, 12, 14, 0.84);
+  overflow: hidden;
+}
+.tc-sq-row.downed .tc-sq-hp-track {
+  display: none;
+}
+.tc-sq-hp-fill {
+  height: 100%;
+  width: 100%;
+  background: #2ce66d;
+  transform-origin: left center;
+  transform: scaleX(1);
+  will-change: transform;
+}
+.tc-sq-hp-fill.mid {
+  background: #e8c938;
+}
+.tc-sq-hp-fill.low {
+  background: #dc2626;
+}
+.tc-sq-ecg-wrap {
+  display: none;
+  width: 100%;
+  height: 12px;
+  align-items: center;
+  will-change: opacity;
+  animation: tc-ecg-pulse 1.1s ease-in-out infinite;
+}
+.tc-sq-row.downed .tc-sq-ecg-wrap {
+  display: flex;
+}
+.tc-sq-micro-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 10px;
+  font-weight: 800;
+  color: rgba(245, 247, 250, 0.84);
+  font-variant-numeric: tabular-nums;
+  text-shadow: var(--tc-hud-shadow);
+  line-height: 1;
+}
+.tc-sq-row.downed .tc-sq-micro-row {
+  display: none;
+}
+.tc-sq-micro-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.tc-sq-micro-item.parts {
+  color: #e8c938;
+}
+.tc-sq-skill-diamond {
+  width: 11px;
+  height: 11px;
+  flex-shrink: 0;
+  transform: rotate(45deg);
+  border: 1.5px solid rgba(148, 163, 184, 0.48);
+  background: rgba(12, 18, 26, 0.72);
+  margin-left: 2px;
+}
+.tc-sq-skill-diamond.ready {
+  border-color: #32f5c8;
+  background: rgba(50, 245, 200, 0.35);
+  box-shadow: 0 0 7px rgba(50, 245, 200, 0.85);
+}
+.tc-sq-row.downed .tc-sq-skill-diamond {
+  display: none;
+}
+
+.tc-hearts-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 12px;
+}
+.tc-heart-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(148, 163, 184, 0.32);
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.92));
+}
+.tc-heart-icon.filled {
+  color: #2ce66d;
 }
 .tc-vitals-main-row {
   display: flex;
@@ -1312,6 +1884,9 @@ const HUD_STYLES = `
 .tc-hp-fill.low {
   background: #dc2626;
 }
+.tc-hp-fill.overheal {
+  background: #38bdf8;
+}
 .tc-stamina-track {
   height: 2px;
   width: 100%;
@@ -1329,7 +1904,7 @@ const HUD_STYLES = `
   line-height: 0.84;
   letter-spacing: -0.5px;
   font-variant-numeric: tabular-nums;
-  color: #f5f7fa;
+  color: #ffffff;
   text-shadow: var(--tc-hud-shadow);
   min-width: 44px;
 }
@@ -1337,7 +1912,10 @@ const HUD_STYLES = `
   color: #e8c938;
 }
 .tc-hp-readout.low {
-  color: #dc2626;
+  color: #ef4444;
+}
+.tc-hp-readout.overheal {
+  color: #38bdf8;
 }
 .tc-onfoot-row {
   display: inline-flex;
@@ -1458,6 +2036,58 @@ const HUD_STYLES = `
 }
 .tc-spare-parts-badge.empty .tc-spare-parts-icon {
   opacity: 0.45;
+}
+.tc-medkit-slot {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 12.5px;
+  font-weight: 900;
+  letter-spacing: 0.7px;
+  color: #f5f7fa;
+  font-variant-numeric: tabular-nums;
+  text-shadow: var(--tc-hud-shadow);
+  white-space: nowrap;
+}
+.tc-medkit-slot.empty {
+  color: rgba(245, 247, 250, 0.45);
+}
+.tc-dpad-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 2px;
+  background: rgba(15, 23, 42, 0.86);
+  border: 1px solid rgba(148, 163, 184, 0.65);
+  color: #f8fafc;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.4px;
+  line-height: 1;
+  text-shadow: none;
+}
+.tc-sludge-seed-badge {
+  display: none;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  background: rgba(12, 36, 58, 0.84);
+  border: 1px solid #38bdf8;
+  color: #bae6fd;
+  font-family: "Bahnschrift Condensed", "DIN Condensed", "Arial Narrow", "Bahnschrift", sans-serif;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.9px;
+  text-transform: uppercase;
+  text-shadow: var(--tc-hud-shadow);
+  white-space: nowrap;
+}
+.tc-sludge-seed-badge.visible {
+  display: inline-flex;
 }
 .tc-sludge-row {
   display: none;
@@ -1669,6 +2299,11 @@ const HUD_STYLES = `
   color: #f5f7fa;
   text-align: center;
   line-height: 1;
+}
+.tc-ammo-res.empty-reserve {
+  background: #dc2626;
+  border-color: #fca5a5;
+  color: #ffffff;
 }
 .tc-reload-wrap {
   display: none;
@@ -3738,6 +4373,315 @@ function buildClassIconSvg(doc: Document, classId: CommandoClassId, size = 22): 
   return svg;
 }
 
+type PortraitKey = "walter" | "ruby" | "cato" | "astrid" | "leon" | "radio";
+
+function resolveSpeakerPortraitKey(speaker: string): PortraitKey {
+  const upper = speaker.toUpperCase();
+  if (upper.includes("LEON")) return "leon";
+  if (upper.includes("WALTER") || upper.includes("STRIKE")) return "walter";
+  if (upper.includes("RUBY") || upper.includes("OPERATOR")) return "ruby";
+  if (upper.includes("CATO") || upper.includes("DEFENDER")) return "cato";
+  if (upper.includes("ASTRID") || upper.includes("MEDIC")) return "astrid";
+  return "radio";
+}
+
+function classIdToPortraitKey(classId: CommandoClassId): PortraitKey {
+  switch (classId) {
+    case "strike":
+      return "walter";
+    case "operator":
+      return "ruby";
+    case "defender":
+      return "cato";
+    case "medic":
+      return "astrid";
+  }
+}
+
+const PORTRAIT_PALETTE: Readonly<
+  Record<
+    PortraitKey,
+    { readonly bg: string; readonly accent: string; readonly hair: string; readonly skin: string }
+  >
+> = {
+  walter: { bg: "#1c241d", accent: "#d94a22", hair: "#4a3222", skin: "#d9a982" },
+  ruby: { bg: "#27171d", accent: "#f59e20", hair: "#26181c", skin: "#e0b394" },
+  cato: { bg: "#15212c", accent: "#3de8ff", hair: "#334155", skin: "#c99672" },
+  astrid: { bg: "#142725", accent: "#32d94e", hair: "#d4b46a", skin: "#ebd0b8" },
+  leon: { bg: "#1a202c", accent: "#e8c938", hair: "#94a3b8", skin: "#d6a988" },
+  radio: { bg: "#161922", accent: "#38bdf8", hair: "#475569", skin: "#94a3b8" },
+};
+
+function buildMercPortraitSvg(doc: Document, key: PortraitKey, size = 26): Element {
+  const pal = PORTRAIT_PALETTE[key];
+  const svg = createSvgElement(doc, "svg");
+  svg.setAttribute("viewBox", "0 0 28 28");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("aria-hidden", "true");
+
+  const bg = createSvgElement(doc, "rect");
+  bg.setAttribute("width", "28");
+  bg.setAttribute("height", "28");
+  bg.setAttribute("fill", pal.bg);
+  svg.appendChild(bg);
+
+  if (key === "radio") {
+    const wave = createSvgElement(doc, "path");
+    wave.setAttribute("d", "M4 16h4l2-6 3 11 3-8 2 3h6");
+    wave.setAttribute("fill", "none");
+    wave.setAttribute("stroke", pal.accent);
+    wave.setAttribute("stroke-width", "2");
+    wave.setAttribute("stroke-linecap", "square");
+    svg.appendChild(wave);
+    return svg;
+  }
+
+  // Shoulders / tactical vest
+  const shoulders = createSvgElement(doc, "path");
+  shoulders.setAttribute("d", "M3 28c1-6 5-8.5 11-8.5S24 22 25 28H3Z");
+  shoulders.setAttribute("fill", key === "leon" ? "#cbd5e1" : "#27313d");
+  svg.appendChild(shoulders);
+
+  // Glowing cyan Sludge-Core medallion on commandos (amber lapel on Leon)
+  const core = createSvgElement(doc, "circle");
+  core.setAttribute("cx", "14");
+  core.setAttribute("cy", "23.5");
+  core.setAttribute("r", "2.1");
+  core.setAttribute("fill", key === "leon" ? "#e8c938" : "#32f5c8");
+  svg.appendChild(core);
+
+  // Head
+  const head = createSvgElement(doc, "circle");
+  head.setAttribute("cx", "14");
+  head.setAttribute("cy", "11.5");
+  head.setAttribute("r", "5.5");
+  head.setAttribute("fill", pal.skin);
+  svg.appendChild(head);
+
+  // Hair / helmet / glasses distinguishing silhouette
+  const headgear = createSvgElement(doc, "path");
+  if (key === "cato") {
+    headgear.setAttribute("d", "M8 11c0-4 2.7-6.5 6-6.5s6 2.5 6 6.5H8Z");
+    headgear.setAttribute("fill", "#3b4c63");
+  } else if (key === "leon") {
+    headgear.setAttribute("d", "M8.5 10c.5-3.4 2.6-5.2 5.5-5.2s5 1.8 5.5 5.2c-2-1.2-9-1.2-11 0Z");
+    headgear.setAttribute("fill", pal.hair);
+  } else {
+    headgear.setAttribute(
+      "d",
+      "M8.4 10.6c.4-3.8 2.7-5.8 5.6-5.8s5.2 2 5.6 5.8c-1.8-1.4-9.4-1.4-11.2 0Z",
+    );
+    headgear.setAttribute("fill", pal.hair);
+  }
+  svg.appendChild(headgear);
+
+  // Accent stripe
+  const stripe = createSvgElement(doc, "rect");
+  stripe.setAttribute("x", "0");
+  stripe.setAttribute("y", "0");
+  stripe.setAttribute("width", "28");
+  stripe.setAttribute("height", "2.2");
+  stripe.setAttribute("fill", pal.accent);
+  svg.appendChild(stripe);
+
+  return svg;
+}
+
+function buildSkullDiamondSvg(doc: Document, size = 24): Element {
+  const svg = createSvgElement(doc, "svg");
+  svg.setAttribute("viewBox", "0 0 28 28");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("aria-hidden", "true");
+
+  const diamond = createSvgElement(doc, "polygon");
+  diamond.setAttribute("points", "14,1.5 26.5,14 14,26.5 1.5,14");
+  diamond.setAttribute("fill", "rgba(15, 29, 46, 0.92)");
+  diamond.setAttribute("stroke", "#FFFFFF");
+  diamond.setAttribute("stroke-width", "1.8");
+  svg.appendChild(diamond);
+
+  const cranium = createSvgElement(doc, "path");
+  cranium.setAttribute(
+    "d",
+    "M14 7.5c-3.1 0-5.4 2.2-5.4 5 0 1.8.9 3.2 2.2 4v2.3h6.4v-2.3c1.3-.8 2.2-2.2 2.2-4 0-2.8-2.3-5-5.4-5Z",
+  );
+  cranium.setAttribute("fill", "#FFFFFF");
+  svg.appendChild(cranium);
+
+  const eyeL = createSvgElement(doc, "circle");
+  eyeL.setAttribute("cx", "12.1");
+  eyeL.setAttribute("cy", "12.8");
+  eyeL.setAttribute("r", "1.2");
+  eyeL.setAttribute("fill", "#0F1D2E");
+  svg.appendChild(eyeL);
+
+  const eyeR = createSvgElement(doc, "circle");
+  eyeR.setAttribute("cx", "15.9");
+  eyeR.setAttribute("cy", "12.8");
+  eyeR.setAttribute("r", "1.2");
+  eyeR.setAttribute("fill", "#0F1D2E");
+  svg.appendChild(eyeR);
+
+  return svg;
+}
+
+function buildEcgFlatlineSvg(doc: Document): Element {
+  const svg = createSvgElement(doc, "svg");
+  svg.setAttribute("viewBox", "0 0 140 16");
+  svg.setAttribute("width", "100%");
+  svg.setAttribute("height", "12");
+  svg.setAttribute("aria-hidden", "true");
+
+  const line = createSvgElement(doc, "path");
+  line.setAttribute("d", "M0 9 H24 L29 3 L34 14 L39 7 L43 9 H140");
+  line.setAttribute("fill", "none");
+  line.setAttribute("stroke", "#38BDF8");
+  line.setAttribute("stroke-width", "1.6");
+  line.setAttribute("stroke-linecap", "round");
+  line.setAttribute("stroke-linejoin", "round");
+  svg.appendChild(line);
+  return svg;
+}
+
+function buildHeartSvg(doc: Document): Element {
+  const svg = createSvgElement(doc, "svg");
+  svg.setAttribute("viewBox", "0 0 16 14");
+  svg.setAttribute("width", "12");
+  svg.setAttribute("height", "11");
+  svg.setAttribute("aria-hidden", "true");
+
+  const path = createSvgElement(doc, "path");
+  path.setAttribute(
+    "d",
+    "M8 13 1.8 7.2C.4 5.8.4 3.4 1.9 2c1.4-1.3 3.6-1.2 4.9.2L8 3.5l1.2-1.3c1.3-1.4 3.5-1.5 4.9-.2 1.5 1.4 1.5 3.8.1 5.2L8 13Z",
+  );
+  path.setAttribute("fill", "currentColor");
+  svg.appendChild(path);
+  return svg;
+}
+
+function buildMedkitCrossSvg(doc: Document, size = 12): Element {
+  const svg = createSvgElement(doc, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("aria-hidden", "true");
+
+  const box = createSvgElement(doc, "rect");
+  box.setAttribute("x", "1.5");
+  box.setAttribute("y", "2.5");
+  box.setAttribute("width", "13");
+  box.setAttribute("height", "11");
+  box.setAttribute("fill", "rgba(14, 24, 34, 0.85)");
+  box.setAttribute("stroke", "#38BDF8");
+  box.setAttribute("stroke-width", "1.2");
+  svg.appendChild(box);
+
+  const cross = createSvgElement(doc, "path");
+  cross.setAttribute("d", "M7 4.8h2v2.2h2.2v2H9v2.2H7V9H4.8V7H7V4.8Z");
+  cross.setAttribute("fill", "#2CE66D");
+  svg.appendChild(cross);
+  return svg;
+}
+
+function buildSludgeSeedSvg(doc: Document, size = 12): Element {
+  const svg = createSvgElement(doc, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("aria-hidden", "true");
+
+  const crystal = createSvgElement(doc, "polygon");
+  crystal.setAttribute("points", "8,1 13.5,6.5 8,15 2.5,6.5");
+  crystal.setAttribute("fill", "#38BDF8");
+  crystal.setAttribute("stroke", "#E0F2FE");
+  crystal.setAttribute("stroke-width", "1.1");
+  svg.appendChild(crystal);
+  return svg;
+}
+
+function buildPingDiamondSvg(doc: Document, size = 14): Element {
+  const svg = createSvgElement(doc, "svg");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("aria-hidden", "true");
+
+  const outer = createSvgElement(doc, "polygon");
+  outer.setAttribute("points", "8,1 15,8 8,15 1,8");
+  outer.setAttribute("fill", "rgba(25, 184, 255, 0.28)");
+  outer.setAttribute("stroke", "#19B8FF");
+  outer.setAttribute("stroke-width", "1.6");
+  svg.appendChild(outer);
+
+  const inner = createSvgElement(doc, "polygon");
+  inner.setAttribute("points", "8,4.6 11.4,8 8,11.4 4.6,8");
+  inner.setAttribute("fill", "#E0F2FE");
+  svg.appendChild(inner);
+  return svg;
+}
+
+function buildHitArcSvg(doc: Document): Element {
+  const svg = createSvgElement(doc, "svg");
+  svg.setAttribute("viewBox", "0 0 148 148");
+  svg.setAttribute("width", "148");
+  svg.setAttribute("height", "148");
+  svg.setAttribute("aria-hidden", "true");
+
+  const outerArc = createSvgElement(doc, "path");
+  outerArc.setAttribute("d", "M 42 20 A 60 60 0 0 1 106 20");
+  outerArc.setAttribute("fill", "none");
+  outerArc.setAttribute("stroke", "#DC2626");
+  outerArc.setAttribute("stroke-width", "6");
+  outerArc.setAttribute("stroke-linecap", "round");
+  svg.appendChild(outerArc);
+
+  const innerArc = createSvgElement(doc, "path");
+  innerArc.setAttribute("d", "M 50 23 A 54 54 0 0 1 98 23");
+  innerArc.setAttribute("fill", "none");
+  innerArc.setAttribute("stroke", "#FCA5A5");
+  innerArc.setAttribute("stroke-width", "2.2");
+  innerArc.setAttribute("stroke-linecap", "round");
+  svg.appendChild(innerArc);
+  return svg;
+}
+
+function buildDownedCountdownRingSvg(doc: Document): {
+  readonly svg: Element;
+  readonly arc: Element;
+} {
+  const svg = createSvgElement(doc, "svg");
+  svg.setAttribute("viewBox", "0 0 72 72");
+  svg.setAttribute("width", "72");
+  svg.setAttribute("height", "72");
+  svg.setAttribute("aria-hidden", "true");
+
+  const bg = createSvgElement(doc, "circle");
+  bg.setAttribute("cx", "36");
+  bg.setAttribute("cy", "36");
+  bg.setAttribute("r", String(DOWNED_RING_RADIUS));
+  bg.setAttribute("fill", "rgba(18, 6, 10, 0.72)");
+  bg.setAttribute("stroke", "rgba(255, 255, 255, 0.22)");
+  bg.setAttribute("stroke-width", "4");
+  svg.appendChild(bg);
+
+  const arc = createSvgElement(doc, "circle");
+  arc.setAttribute("cx", "36");
+  arc.setAttribute("cy", "36");
+  arc.setAttribute("r", String(DOWNED_RING_RADIUS));
+  arc.setAttribute("fill", "none");
+  arc.setAttribute("stroke", "#EF4444");
+  arc.setAttribute("stroke-width", "4");
+  arc.setAttribute("stroke-dasharray", String(DOWNED_RING_CIRCUMFERENCE));
+  arc.setAttribute("stroke-dashoffset", "0");
+  arc.setAttribute("transform", "rotate(-90 36 36)");
+  svg.appendChild(arc);
+
+  return { svg, arc };
+}
+
 function buildHitmarkerSvg(doc: Document): Element {
   const svg = createSvgElement(doc, "svg");
   svg.setAttribute("viewBox", "0 0 34 34");
@@ -3797,15 +4741,15 @@ function getPromptBinding(kind: ContextPrompt["kind"]): {
   if (kind === "winch-gate" || kind === "winch-mud") {
     return { glyph: "LT", keyLabel: "RMB", variant: "winch" };
   }
-  if (
-    kind === "hub-barracks" ||
-    kind === "hub-locker" ||
-    kind === "hub-ammo" ||
-    kind === "hub-maverick"
-  ) {
+  if (kind === "hub-barracks" || kind === "hub-locker" || kind === "hub-ammo") {
     return { glyph: "X", keyLabel: "X", variant: "hub" };
   }
-  if (kind === "build-fortification") {
+  if (
+    kind === "build-fortification" ||
+    kind === "repair-fortification" ||
+    kind === "revive-squadmate" ||
+    kind === "pickup-sludge-seed"
+  ) {
     return { glyph: "X", keyLabel: "X", variant: "fortification" };
   }
   return { glyph: "X", keyLabel: "X", variant: "default" };
@@ -3864,6 +4808,37 @@ interface KillFeedRowSlot {
   lastOpacityBucket: number;
 }
 
+interface SquadRowSlot {
+  readonly rowEl: HTMLDivElement;
+  readonly portraitEl: HTMLSpanElement;
+  readonly miniEmblemEl: HTMLSpanElement;
+  readonly nameTextEl: HTMLSpanElement;
+  readonly downedTagEl: HTMLSpanElement;
+  readonly hpFillEl: HTMLDivElement;
+  readonly partsValEl: HTMLSpanElement;
+  readonly medkitsValEl: HTMLSpanElement;
+  readonly skillDiamondEl: HTMLSpanElement;
+  lastVisible: boolean | null;
+  lastClassId: CommandoClassId | null;
+  lastMercName: string;
+  lastHpRatioStep: number;
+  lastHpTier: "high" | "mid" | "low" | null;
+  lastDowned: boolean | null;
+  lastDownedLabel: string;
+  lastSpareParts: number;
+  lastMedkits: number;
+  lastSkillReady: boolean | null;
+}
+
+interface WorldReviveSlot {
+  readonly el: HTMLDivElement;
+  readonly distEl: HTMLSpanElement;
+  lastVisible: boolean | null;
+  lastX: number;
+  lastY: number;
+  lastDist: number;
+}
+
 export class SludgeSquadHud {
   private readonly actions: ToxicHudActions;
   private readonly styleEl: HTMLStyleElement | null;
@@ -3888,6 +4863,7 @@ export class SludgeSquadHud {
   private readonly sparePartsBadgeEl: HTMLDivElement | null = null;
   private readonly sparePartsValEl: HTMLSpanElement | null = null;
   private readonly radioBannerEl: HTMLDivElement | null = null;
+  private readonly radioPortraitEl: HTMLDivElement | null = null;
   private readonly radioSpeakerEl: HTMLSpanElement | null = null;
   private readonly radioTextEl: HTMLDivElement | null = null;
 
@@ -3902,10 +4878,17 @@ export class SludgeSquadHud {
   private readonly objCardEl: HTMLDivElement | null = null;
   private readonly stageTagEl: HTMLSpanElement | null = null;
   private readonly compassPinEl: HTMLDivElement | null = null;
+  private readonly compassPingPinEl: HTMLDivElement | null = null;
+  private readonly compassPingDistEl: HTMLSpanElement | null = null;
+  private readonly compassRevivePinEl: HTMLDivElement | null = null;
+  private readonly compassReviveDistEl: HTMLSpanElement | null = null;
   private readonly compassChevLeftEl: HTMLSpanElement | null = null;
   private readonly compassChevRightEl: HTMLSpanElement | null = null;
   private readonly compassArrowEl: HTMLSpanElement | null = null;
   private readonly compassDistEl: HTMLSpanElement | null = null;
+  private readonly phaseBannerEl: HTMLDivElement | null = null;
+  private readonly phaseTitleEl: HTMLDivElement | null = null;
+  private readonly phaseSubEl: HTMLDivElement | null = null;
   private readonly objTitleEl: HTMLDivElement | null = null;
   private readonly objDetailEl: HTMLSpanElement | null = null;
   private readonly gateProgressEl: HTMLDivElement | null = null;
@@ -3920,9 +4903,17 @@ export class SludgeSquadHud {
   private readonly extractStatusEl: HTMLSpanElement | null = null;
   private readonly extractFillEl: HTMLDivElement | null = null;
 
-  // Center reticle, hitmarker, grenade proximity hazard & circular hold-to-interact prompt
+  // Center reticle, hitmarker, hit-arc, world ping/revive markers, downed overlay & prompt
   private readonly crosshairEl: HTMLDivElement | null = null;
   private readonly hitmarkerEl: HTMLDivElement | null = null;
+  private readonly hitArcEl: HTMLDivElement | null = null;
+  private readonly worldPingEl: HTMLDivElement | null = null;
+  private readonly worldPingDistEl: HTMLSpanElement | null = null;
+  private readonly worldReviveSlots: readonly WorldReviveSlot[] = [];
+  private readonly downedOverlayEl: HTMLDivElement | null = null;
+  private readonly downedRingArcEl: Element | null = null;
+  private readonly downedSecEl: HTMLSpanElement | null = null;
+  private readonly downedPromptEl: HTMLDivElement | null = null;
   private readonly grenadeHazardEl: HTMLDivElement | null = null;
   private readonly grenadeHazardDirEl: HTMLSpanElement | null = null;
   private readonly grenadeHazardDistEl: HTMLSpanElement | null = null;
@@ -3932,7 +4923,15 @@ export class SludgeSquadHud {
   private readonly promptBadgeSlotEl: HTMLSpanElement | null = null;
   private readonly promptLabelEl: HTMLSpanElement | null = null;
 
-  // Bottom-Left compact vitals
+  // Bottom-Left squad vitals strip + compact self vitals
+  private readonly squadVitalsEl: HTMLDivElement | null = null;
+  private readonly squadRows: readonly SquadRowSlot[] = [];
+  private readonly heartsRowEl: HTMLDivElement | null = null;
+  private readonly heartIconEls: readonly HTMLSpanElement[] = [];
+  private readonly medkitSlotEl: HTMLDivElement | null = null;
+  private readonly medkitKeySlotEl: HTMLSpanElement | null = null;
+  private readonly medkitValEl: HTMLSpanElement | null = null;
+  private readonly sludgeSeedBadgeEl: HTMLDivElement | null = null;
   private readonly vitalsEmblemEl: HTMLDivElement | null = null;
   private readonly classTagEl: HTMLSpanElement | null = null;
   private readonly hpReadoutEl: HTMLSpanElement | null = null;
@@ -4077,6 +5076,7 @@ export class SludgeSquadHud {
 
   private lastRadioPresent: boolean | null = null;
   private lastRadioSpeaker = "";
+  private lastRadioPortraitKey: PortraitKey | null = null;
   private lastRadioText = "";
 
   private lastStage: MissionStage | null = null;
@@ -4085,6 +5085,15 @@ export class SludgeSquadHud {
   private lastCompassBearing = Number.NaN;
   private lastCompassDist = -1;
   private lastCompassLabel = "";
+  private lastCompassPingVisible: boolean | null = null;
+  private lastCompassPingBearing = Number.NaN;
+  private lastCompassPingDist = -1;
+  private lastCompassReviveVisible: boolean | null = null;
+  private lastCompassReviveBearing = Number.NaN;
+  private lastCompassReviveDist = -1;
+  private lastPhaseBannerVisible: boolean | null = null;
+  private lastPhaseTitle = "";
+  private lastPhaseSub = "";
   private lastGateVisible: boolean | null = null;
   private lastGatePct = -1;
 
@@ -4101,7 +5110,27 @@ export class SludgeSquadHud {
   private lastChInVehicle: boolean | null = null;
   private lastChWeapon: WeaponId | null = null;
   private lastChAdsBucket = -1;
+  private lastChMeleeActive: boolean | null = null;
   private lastHitState: -1 | 0 | 1 | 2 | 3 | 4 = -1;
+  private lastHitArcVisible: boolean | null = null;
+  private lastHitArcBearing = Number.NaN;
+  private lastHitArcOpacityBucket = -1;
+  private lastWorldPingVisible: boolean | null = null;
+  private lastWorldPingX = Number.NaN;
+  private lastWorldPingY = Number.NaN;
+  private lastWorldPingDist = -1;
+  private lastDownedOverlayVisible: boolean | null = null;
+  private lastDownedSecCeil = -1;
+  private lastDownedRingStep = -1;
+  private lastDownedPromptKey = "";
+
+  private lastSquadStripVisible: boolean | null = null;
+  private lastHeartsCount = -1;
+  private lastMedkitsCount = -1;
+  private lastMedkitInputMode: InputDisplayMode | null = null;
+  private lastMedkitInVehicle: boolean | null = null;
+  private lastSludgeSeedVisible: boolean | null = null;
+  private lastWepReserveEmpty: boolean | null = null;
 
   private lastDamageBucket = -1;
   private lastSludgeBucket = -1;
@@ -4126,7 +5155,7 @@ export class SludgeSquadHud {
   private lastVitalsClassId: CommandoClassId | null = null;
   private lastVitalsHp = -1;
   private lastVitalsMaxHp = -1;
-  private lastVitalsHpTier: "high" | "mid" | "low" | null = null;
+  private lastVitalsHpTier: "overheal" | "high" | "mid" | "low" | null = null;
   private lastVitalsSludge = -1;
   private lastVitalsSludgeVisible: boolean | null = null;
   private lastVitalsInVehicle: boolean | null = null;
@@ -4262,6 +5291,7 @@ export class SludgeSquadHud {
     this.sparePartsBadgeEl = playing.sparePartsBadge;
     this.sparePartsValEl = playing.sparePartsVal;
     this.radioBannerEl = playing.radioBanner;
+    this.radioPortraitEl = playing.radioPortrait;
     this.radioSpeakerEl = playing.radioSpeaker;
     this.radioTextEl = playing.radioText;
     this.hubBannerEl = playing.hubBanner;
@@ -4272,10 +5302,17 @@ export class SludgeSquadHud {
     this.objCardEl = playing.objCard;
     this.stageTagEl = playing.stageTag;
     this.compassPinEl = playing.compassPin;
+    this.compassPingPinEl = playing.compassPingPin;
+    this.compassPingDistEl = playing.compassPingDist;
+    this.compassRevivePinEl = playing.compassRevivePin;
+    this.compassReviveDistEl = playing.compassReviveDist;
     this.compassChevLeftEl = playing.compassChevLeft;
     this.compassChevRightEl = playing.compassChevRight;
     this.compassArrowEl = playing.compassArrow;
     this.compassDistEl = playing.compassDist;
+    this.phaseBannerEl = playing.phaseBanner;
+    this.phaseTitleEl = playing.phaseTitle;
+    this.phaseSubEl = playing.phaseSub;
     this.objTitleEl = playing.objTitle;
     this.objDetailEl = playing.objDetail;
     this.gateProgressEl = playing.gateProgress;
@@ -4291,6 +5328,14 @@ export class SludgeSquadHud {
     this.extractFillEl = playing.extractFill;
     this.crosshairEl = playing.crosshair;
     this.hitmarkerEl = playing.hitmarker;
+    this.hitArcEl = playing.hitArc;
+    this.worldPingEl = playing.worldPing;
+    this.worldPingDistEl = playing.worldPingDist;
+    this.worldReviveSlots = playing.worldReviveSlots;
+    this.downedOverlayEl = playing.downedOverlay;
+    this.downedRingArcEl = playing.downedRingArc;
+    this.downedSecEl = playing.downedSec;
+    this.downedPromptEl = playing.downedPrompt;
     this.grenadeHazardEl = playing.grenadeHazard;
     this.grenadeHazardDirEl = playing.grenadeHazardDir;
     this.grenadeHazardDistEl = playing.grenadeHazardDist;
@@ -4299,6 +5344,14 @@ export class SludgeSquadHud {
     this.promptHoldArcEl = playing.promptHoldArc;
     this.promptBadgeSlotEl = playing.promptBadgeSlot;
     this.promptLabelEl = playing.promptLabel;
+    this.squadVitalsEl = playing.squadVitals;
+    this.squadRows = playing.squadRows;
+    this.heartsRowEl = playing.heartsRow;
+    this.heartIconEls = playing.heartIcons;
+    this.medkitSlotEl = playing.medkitSlot;
+    this.medkitKeySlotEl = playing.medkitKeySlot;
+    this.medkitValEl = playing.medkitVal;
+    this.sludgeSeedBadgeEl = playing.sludgeSeedBadge;
     this.vitalsEmblemEl = playing.vitalsEmblem;
     this.classTagEl = playing.classTag;
     this.hpReadoutEl = playing.hpReadout;
@@ -4556,10 +5609,15 @@ export class SludgeSquadHud {
     objCard.appendChild(gateProgress);
     topLeft.appendChild(objCard);
 
-    // Tactical Radio Comms Strip
+    // Tactical Radio Comms Strip with compact SVG speaker portrait
     const radioBanner = doc.createElement("div");
     radioBanner.className = "tc-radio-banner";
     radioBanner.dataset["hudField"] = "radio";
+    const radioPortrait = doc.createElement("div");
+    radioPortrait.className = "tc-radio-portrait";
+    radioPortrait.dataset["hudField"] = "radio-portrait";
+    const radioBody = doc.createElement("div");
+    radioBody.className = "tc-radio-body";
     const radioHead = doc.createElement("div");
     radioHead.className = "tc-radio-head";
     const radioDot = doc.createElement("span");
@@ -4570,8 +5628,10 @@ export class SludgeSquadHud {
     radioHead.appendChild(radioSpeaker);
     const radioText = doc.createElement("div");
     radioText.className = "tc-radio-text";
-    radioBanner.appendChild(radioHead);
-    radioBanner.appendChild(radioText);
+    radioBody.appendChild(radioHead);
+    radioBody.appendChild(radioText);
+    radioBanner.appendChild(radioPortrait);
+    radioBanner.appendChild(radioBody);
     topLeft.appendChild(radioBanner);
     root.appendChild(topLeft);
 
@@ -4606,6 +5666,27 @@ export class SludgeSquadHud {
     compassPin.appendChild(compassChevRight);
     compassPinRow.appendChild(compassPin);
 
+    // Sliding Cyan Ping & White Skull Revive compass pins
+    const compassPingPin = doc.createElement("div");
+    compassPingPin.className = "tc-compass-aux-pin ping";
+    compassPingPin.dataset["hudField"] = "compass-ping-pin";
+    compassPingPin.appendChild(buildPingDiamondSvg(doc, 12));
+    const compassPingDist = doc.createElement("span");
+    compassPingDist.className = "tc-compass-aux-dist";
+    compassPingDist.textContent = "0m";
+    compassPingPin.appendChild(compassPingDist);
+    compassPinRow.appendChild(compassPingPin);
+
+    const compassRevivePin = doc.createElement("div");
+    compassRevivePin.className = "tc-compass-aux-pin revive";
+    compassRevivePin.dataset["hudField"] = "compass-revive-pin";
+    compassRevivePin.appendChild(buildSkullDiamondSvg(doc, 14));
+    const compassReviveDist = doc.createElement("span");
+    compassReviveDist.className = "tc-compass-aux-dist";
+    compassReviveDist.textContent = "0m";
+    compassRevivePin.appendChild(compassReviveDist);
+    compassPinRow.appendChild(compassRevivePin);
+
     const compassRail = doc.createElement("div");
     compassRail.className = "tc-compass-rail";
     const compassCenterNotch = doc.createElement("span");
@@ -4634,6 +5715,24 @@ export class SludgeSquadHud {
     compassStrip.appendChild(compassRail);
     compassStrip.appendChild(compassTicks);
     topCenter.appendChild(compassStrip);
+
+    // Centered Box-Free 1px Gold Hairline Phase / Objective Transition Banner
+    const phaseBanner = doc.createElement("div");
+    phaseBanner.className = "tc-phase-banner";
+    phaseBanner.dataset["hudField"] = "phase-banner";
+    const phaseTopLine = doc.createElement("div");
+    phaseTopLine.className = "tc-phase-hairline";
+    const phaseTitle = doc.createElement("div");
+    phaseTitle.className = "tc-phase-title";
+    const phaseSub = doc.createElement("div");
+    phaseSub.className = "tc-phase-sub";
+    const phaseBotLine = doc.createElement("div");
+    phaseBotLine.className = "tc-phase-hairline";
+    phaseBanner.appendChild(phaseTopLine);
+    phaseBanner.appendChild(phaseTitle);
+    phaseBanner.appendChild(phaseSub);
+    phaseBanner.appendChild(phaseBotLine);
+    topCenter.appendChild(phaseBanner);
 
     // Compact Crimson Slob Boss Health Bar
     const bossBar = doc.createElement("div");
@@ -4786,21 +5885,31 @@ export class SludgeSquadHud {
     topRight.appendChild(killFeedWrap);
     root.appendChild(topRight);
 
-    // Center Crosshair, Hitmarker & Tactical Context Prompt
+    // Center Crosshair (adaptive rifle / 4-corner shotgun / flame ring / melee flash), Hitmarker & Hit-Arc
     const crosshair = doc.createElement("div");
     crosshair.className = "tc-crosshair";
     crosshair.dataset["hudField"] = "crosshair";
+    crosshair.dataset["reticle"] = "rifle";
     for (const cls of [
       "tc-ch-arm tc-ch-top",
       "tc-ch-arm tc-ch-bottom",
       "tc-ch-arm tc-ch-left",
       "tc-ch-arm tc-ch-right",
+      "tc-ch-bracket tl",
+      "tc-ch-bracket tr",
+      "tc-ch-bracket bl",
+      "tc-ch-bracket br",
+      "tc-ch-flame-ring",
       "tc-ch-dot",
     ]) {
       const part = doc.createElement("span");
       part.className = cls;
       crosshair.appendChild(part);
     }
+    const meleeFlash = doc.createElement("span");
+    meleeFlash.className = "tc-ch-melee-flash";
+    meleeFlash.textContent = "< × >";
+    crosshair.appendChild(meleeFlash);
     root.appendChild(crosshair);
 
     const hitmarker = doc.createElement("div");
@@ -4812,6 +5921,73 @@ export class SludgeSquadHud {
     critTag.textContent = "CRIT!";
     hitmarker.appendChild(critTag);
     root.appendChild(hitmarker);
+
+    // Curved red directional damage hit-arc around center crosshair
+    const hitArc = doc.createElement("div");
+    hitArc.className = "tc-hit-arc";
+    hitArc.dataset["hudField"] = "hit-arc";
+    hitArc.appendChild(buildHitArcSvg(doc));
+    root.appendChild(hitArc);
+
+    // Projected World-Space Vertical Cyan Ping Marker (21m ▼)
+    const worldPing = doc.createElement("div");
+    worldPing.className = "tc-world-ping";
+    worldPing.dataset["hudField"] = "world-ping";
+    const worldPingDist = doc.createElement("span");
+    worldPingDist.className = "tc-world-ping-dist";
+    worldPingDist.textContent = "0m ▼";
+    worldPing.appendChild(worldPingDist);
+    worldPing.appendChild(buildPingDiamondSvg(doc, 16));
+    const worldPingNeedle = doc.createElement("span");
+    worldPingNeedle.className = "tc-world-ping-needle";
+    worldPing.appendChild(worldPingNeedle);
+    root.appendChild(worldPing);
+
+    // 3 Pre-Allocated World-Space White Skull Revive Diamonds (87m)
+    const worldReviveSlots: WorldReviveSlot[] = [];
+    for (let i = 0; i < MAX_SQUAD_ROWS; i += 1) {
+      const el = doc.createElement("div");
+      el.className = "tc-world-revive";
+      el.dataset["hudField"] = "world-revive";
+      el.dataset["reviveSlot"] = String(i);
+      el.appendChild(buildSkullDiamondSvg(doc, 26));
+      const distEl = doc.createElement("span");
+      distEl.className = "tc-world-revive-dist";
+      distEl.textContent = "0m";
+      el.appendChild(distEl);
+      root.appendChild(el);
+      worldReviveSlots.push({
+        el,
+        distEl,
+        lastVisible: null,
+        lastX: Number.NaN,
+        lastY: Number.NaN,
+        lastDist: -1,
+      });
+    }
+
+    // Player Downed Bleedout Countdown Overlay
+    const downedOverlay = doc.createElement("div");
+    downedOverlay.className = "tc-downed-overlay";
+    downedOverlay.dataset["hudField"] = "downed-overlay";
+    const downedRingWrap = doc.createElement("div");
+    downedRingWrap.className = "tc-downed-ring-wrap";
+    const downedRing = buildDownedCountdownRingSvg(doc);
+    const downedSec = doc.createElement("span");
+    downedSec.className = "tc-downed-sec";
+    downedSec.textContent = `${String(PLAYER_DOWNED_BLEEDOUT_SEC)}s`;
+    downedRingWrap.appendChild(downedRing.svg);
+    downedRingWrap.appendChild(downedSec);
+    const downedTitle = doc.createElement("div");
+    downedTitle.className = "tc-downed-title";
+    downedTitle.textContent = "DOWNED — BLEEDING OUT";
+    const downedPrompt = doc.createElement("div");
+    downedPrompt.className = "tc-downed-prompt";
+    downedPrompt.dataset["hudField"] = "downed-prompt";
+    downedOverlay.appendChild(downedRingWrap);
+    downedOverlay.appendChild(downedTitle);
+    downedOverlay.appendChild(downedPrompt);
+    root.appendChild(downedOverlay);
 
     const grenadeHazard = doc.createElement("div");
     grenadeHazard.className = "tc-grenade-hazard";
@@ -4853,10 +6029,116 @@ export class SludgeSquadHud {
     promptPill.appendChild(promptLabel);
     root.appendChild(promptPill);
 
-    // Bottom-Left: Compact Borderless Player Vitals + Diamond Class Skill + Spare Parts
+    // Bottom-Left: 3-Row Squad Vitals Strip + Compact Borderless Self Vitals + 4 Hearts + Medkit + Seed
     const vitalsCard = doc.createElement("div");
     vitalsCard.className = "tc-bottom-left";
     vitalsCard.dataset["hudField"] = "vitals";
+
+    const squadVitals = doc.createElement("div");
+    squadVitals.className = "tc-squad-vitals";
+    squadVitals.dataset["hudField"] = "squad-vitals";
+    const squadRows: SquadRowSlot[] = [];
+    for (let i = 0; i < MAX_SQUAD_ROWS; i += 1) {
+      const rowEl = doc.createElement("div");
+      rowEl.className = "tc-sq-row";
+      rowEl.dataset["squadRow"] = String(i);
+
+      const avatarWrap = doc.createElement("div");
+      avatarWrap.className = "tc-sq-avatar-wrap";
+      const portraitEl = doc.createElement("span");
+      portraitEl.className = "tc-sq-portrait";
+      const miniEmblemEl = doc.createElement("span");
+      miniEmblemEl.className = "tc-sq-mini-emblem";
+      const downedSkull = doc.createElement("span");
+      downedSkull.className = "tc-sq-downed-skull";
+      downedSkull.appendChild(buildSkullDiamondSvg(doc, 26));
+      avatarWrap.appendChild(portraitEl);
+      avatarWrap.appendChild(miniEmblemEl);
+      avatarWrap.appendChild(downedSkull);
+
+      const mid = doc.createElement("div");
+      mid.className = "tc-sq-mid";
+
+      const nameRow = doc.createElement("div");
+      nameRow.className = "tc-sq-name-row";
+      const nameWrap = doc.createElement("span");
+      nameWrap.className = "tc-sq-name";
+      const nameDiamond = doc.createElement("span");
+      nameDiamond.className = "tc-sq-name-diamond";
+      nameDiamond.textContent = "◆";
+      const nameTextEl = doc.createElement("span");
+      nameWrap.appendChild(nameDiamond);
+      nameWrap.appendChild(nameTextEl);
+      const downedTagEl = doc.createElement("span");
+      downedTagEl.className = "tc-sq-downed-tag";
+      nameRow.appendChild(nameWrap);
+      nameRow.appendChild(downedTagEl);
+
+      const sqHpTrack = doc.createElement("div");
+      sqHpTrack.className = "tc-sq-hp-track";
+      const hpFillEl = doc.createElement("div");
+      hpFillEl.className = "tc-sq-hp-fill";
+      sqHpTrack.appendChild(hpFillEl);
+
+      const ecgWrap = doc.createElement("div");
+      ecgWrap.className = "tc-sq-ecg-wrap";
+      ecgWrap.dataset["squadEcg"] = "true";
+      ecgWrap.appendChild(buildEcgFlatlineSvg(doc));
+
+      const microRow = doc.createElement("div");
+      microRow.className = "tc-sq-micro-row";
+      const partsItem = doc.createElement("span");
+      partsItem.className = "tc-sq-micro-item parts";
+      partsItem.appendChild(buildGearSvg(doc, 10));
+      const partsValEl = doc.createElement("span");
+      partsValEl.textContent = "0";
+      partsItem.appendChild(partsValEl);
+      const medItem = doc.createElement("span");
+      medItem.className = "tc-sq-micro-item";
+      medItem.appendChild(buildMedkitCrossSvg(doc, 10));
+      const medkitsValEl = doc.createElement("span");
+      medkitsValEl.textContent = "0";
+      medItem.appendChild(medkitsValEl);
+      microRow.appendChild(partsItem);
+      microRow.appendChild(medItem);
+
+      mid.appendChild(nameRow);
+      mid.appendChild(sqHpTrack);
+      mid.appendChild(ecgWrap);
+      mid.appendChild(microRow);
+
+      const skillDiamondEl = doc.createElement("span");
+      skillDiamondEl.className = "tc-sq-skill-diamond";
+      skillDiamondEl.dataset["squadSkillReady"] = "false";
+
+      rowEl.appendChild(avatarWrap);
+      rowEl.appendChild(mid);
+      rowEl.appendChild(skillDiamondEl);
+      squadVitals.appendChild(rowEl);
+
+      squadRows.push({
+        rowEl,
+        portraitEl,
+        miniEmblemEl,
+        nameTextEl,
+        downedTagEl,
+        hpFillEl,
+        partsValEl,
+        medkitsValEl,
+        skillDiamondEl,
+        lastVisible: null,
+        lastClassId: null,
+        lastMercName: "",
+        lastHpRatioStep: -1,
+        lastHpTier: null,
+        lastDowned: null,
+        lastDownedLabel: "",
+        lastSpareParts: -1,
+        lastMedkits: -1,
+        lastSkillReady: null,
+      });
+    }
+    vitalsCard.appendChild(squadVitals);
 
     const vitalsMainRow = doc.createElement("div");
     vitalsMainRow.className = "tc-vitals-main-row";
@@ -4866,6 +6148,21 @@ export class SludgeSquadHud {
 
     const vitalsBarsCol = doc.createElement("div");
     vitalsBarsCol.className = "tc-vitals-bars-col";
+
+    const heartsRow = doc.createElement("div");
+    heartsRow.className = "tc-hearts-row";
+    heartsRow.dataset["hudField"] = "hearts";
+    heartsRow.dataset["hearts"] = String(PLAYER_MAX_HEARTS);
+    const heartIcons: HTMLSpanElement[] = [];
+    for (let i = 0; i < PLAYER_MAX_HEARTS; i += 1) {
+      const heart = doc.createElement("span");
+      heart.className = "tc-heart-icon filled";
+      heart.dataset["heartIndex"] = String(i);
+      heart.appendChild(buildHeartSvg(doc));
+      heartsRow.appendChild(heart);
+      heartIcons.push(heart);
+    }
+
     const classTag = doc.createElement("span");
     classTag.className = "tc-class-tag";
     const hpTrack = doc.createElement("div");
@@ -4878,6 +6175,7 @@ export class SludgeSquadHud {
     const staminaFill = doc.createElement("div");
     staminaFill.className = "tc-stamina-fill";
     staminaTrack.appendChild(staminaFill);
+    vitalsBarsCol.appendChild(heartsRow);
     vitalsBarsCol.appendChild(classTag);
     vitalsBarsCol.appendChild(hpTrack);
     vitalsBarsCol.appendChild(staminaTrack);
@@ -4941,6 +6239,26 @@ export class SludgeSquadHud {
     sparePartsBadge.appendChild(sparePartsIcon);
     sparePartsBadge.appendChild(sparePartsVal);
     vitalsSubRow.appendChild(sparePartsBadge);
+
+    const medkitSlot = doc.createElement("div");
+    medkitSlot.className = "tc-medkit-slot";
+    medkitSlot.dataset["hudField"] = "medkit-slot";
+    const medkitKeySlot = doc.createElement("span");
+    medkitSlot.appendChild(medkitKeySlot);
+    medkitSlot.appendChild(buildMedkitCrossSvg(doc, 13));
+    const medkitVal = doc.createElement("span");
+    medkitVal.textContent = "MED ×1";
+    medkitSlot.appendChild(medkitVal);
+    vitalsSubRow.appendChild(medkitSlot);
+
+    const sludgeSeedBadge = doc.createElement("div");
+    sludgeSeedBadge.className = "tc-sludge-seed-badge";
+    sludgeSeedBadge.dataset["hudField"] = "sludge-seed";
+    sludgeSeedBadge.appendChild(buildSludgeSeedSvg(doc, 12));
+    const seedLabel = doc.createElement("span");
+    seedLabel.textContent = "SLUDGE SEED";
+    sludgeSeedBadge.appendChild(seedLabel);
+    vitalsSubRow.appendChild(sludgeSeedBadge);
 
     const sludgeRow = doc.createElement("div");
     sludgeRow.className = "tc-sludge-row";
@@ -5199,6 +6517,7 @@ export class SludgeSquadHud {
       sparePartsBadge,
       sparePartsVal,
       radioBanner,
+      radioPortrait,
       radioSpeaker,
       radioText,
       hubBanner,
@@ -5209,10 +6528,17 @@ export class SludgeSquadHud {
       objCard,
       stageTag,
       compassPin,
+      compassPingPin,
+      compassPingDist,
+      compassRevivePin,
+      compassReviveDist,
       compassChevLeft,
       compassChevRight,
       compassArrow,
       compassDist,
+      phaseBanner,
+      phaseTitle,
+      phaseSub,
       objTitle,
       objDetail,
       gateProgress,
@@ -5228,6 +6554,14 @@ export class SludgeSquadHud {
       extractFill,
       crosshair,
       hitmarker,
+      hitArc,
+      worldPing,
+      worldPingDist,
+      worldReviveSlots,
+      downedOverlay,
+      downedRingArc: downedRing.arc,
+      downedSec,
+      downedPrompt,
       grenadeHazard,
       grenadeHazardDir,
       grenadeHazardDist,
@@ -5236,6 +6570,14 @@ export class SludgeSquadHud {
       promptHoldArc: promptHoldRing.holdArc,
       promptBadgeSlot,
       promptLabel,
+      squadVitals,
+      squadRows,
+      heartsRow,
+      heartIcons,
+      medkitSlot,
+      medkitKeySlot,
+      medkitVal,
+      sludgeSeedBadge,
       vitalsEmblem,
       classTag,
       hpReadout,
@@ -6175,6 +7517,28 @@ export class SludgeSquadHud {
       this.lastExtractVisible = false;
       this.extractBarEl?.classList.toggle("visible", false);
     }
+    if (this.lastPhaseBannerVisible !== false) {
+      this.lastPhaseBannerVisible = false;
+      this.phaseBannerEl?.classList.toggle("visible", false);
+    }
+    if (this.lastSquadStripVisible !== false) {
+      this.lastSquadStripVisible = false;
+      this.squadVitalsEl?.classList.toggle("visible", false);
+    }
+    if (this.lastCompassReviveVisible !== false) {
+      this.lastCompassReviveVisible = false;
+      this.compassRevivePinEl?.classList.toggle("visible", false);
+    }
+    if (this.lastDownedOverlayVisible !== false) {
+      this.lastDownedOverlayVisible = false;
+      this.downedOverlayEl?.classList.toggle("visible", false);
+    }
+    for (const slot of this.worldReviveSlots) {
+      if (slot.lastVisible !== false) {
+        slot.lastVisible = false;
+        slot.el.classList.toggle("visible", false);
+      }
+    }
     this.clearKillFeed();
   }
 
@@ -6274,6 +7638,40 @@ export class SludgeSquadHud {
       this.lastGrenadeHazardFuseStep = -1;
       this.lastGrenadeHazardUrgent = null;
       this.grenadeHazardEl?.classList.toggle("visible", false);
+    }
+    if (this.lastHitArcVisible !== false) {
+      this.lastHitArcVisible = false;
+      this.lastHitArcOpacityBucket = 0;
+      if (this.hitArcEl) {
+        this.hitArcEl.style.display = "none";
+        this.hitArcEl.style.opacity = "0";
+      }
+    }
+    if (this.lastWorldPingVisible !== false) {
+      this.lastWorldPingVisible = false;
+      this.worldPingEl?.classList.toggle("visible", false);
+    }
+    if (this.lastCompassPingVisible !== false) {
+      this.lastCompassPingVisible = false;
+      this.compassPingPinEl?.classList.toggle("visible", false);
+    }
+    if (this.lastCompassReviveVisible !== false) {
+      this.lastCompassReviveVisible = false;
+      this.compassRevivePinEl?.classList.toggle("visible", false);
+    }
+    if (this.lastDownedOverlayVisible !== false) {
+      this.lastDownedOverlayVisible = false;
+      this.downedOverlayEl?.classList.toggle("visible", false);
+    }
+    if (this.lastPhaseBannerVisible !== false) {
+      this.lastPhaseBannerVisible = false;
+      this.phaseBannerEl?.classList.toggle("visible", false);
+    }
+    for (const slot of this.worldReviveSlots) {
+      if (slot.lastVisible !== false) {
+        slot.lastVisible = false;
+        slot.el.classList.toggle("visible", false);
+      }
     }
     this.clearKillFeed();
   }
@@ -6634,6 +8032,30 @@ export class SludgeSquadHud {
     // Top-Center Razor-Thin Hairline Compass
     this.updateCompass(snapshot.objectiveBearingDeg, snapshot.objectiveDistanceM);
 
+    // Centered Box-Free 1px Gold Hairline Phase Banner
+    const phaseBanner = snapshot.phaseBanner ?? null;
+    const showPhaseBanner = phaseBanner !== null && phaseBanner.remainingSec > 0;
+    if (showPhaseBanner !== this.lastPhaseBannerVisible) {
+      this.lastPhaseBannerVisible = showPhaseBanner;
+      this.phaseBannerEl?.classList.toggle("visible", showPhaseBanner);
+    }
+    if (showPhaseBanner) {
+      if (phaseBanner.title !== this.lastPhaseTitle) {
+        this.lastPhaseTitle = phaseBanner.title;
+        if (this.phaseTitleEl) this.phaseTitleEl.textContent = phaseBanner.title;
+      }
+      if (phaseBanner.subtitle !== this.lastPhaseSub) {
+        this.lastPhaseSub = phaseBanner.subtitle;
+        if (this.phaseSubEl) this.phaseSubEl.textContent = phaseBanner.subtitle;
+      }
+    }
+
+    // 3-Row Squad Vitals Strip + Downed ECG Banner + Compass Revive Pin
+    this.updateSquadVitals(snapshot.squadmates);
+
+    // Player Downed Bleedout Countdown Overlay
+    this.updatePlayerDownedOverlay(snapshot, useXbox);
+
     // Blast Gate Pull Progress
     const gatePct = Math.round(Math.max(0, Math.min(1, snapshot.blastGatePullRatio)) * 100);
     const showGateBar = !snapshot.blastGateOpen && gatePct > 0;
@@ -6832,7 +8254,7 @@ export class SludgeSquadHud {
       }
     }
 
-    // Radio / Toast Banner (cleanly cleared when null)
+    // Radio / Toast Banner (cleanly cleared when null) + compact speaker portrait SVG
     const hasRadio = snapshot.radio !== null;
     const radioSpeaker = snapshot.radio ? snapshot.radio.speaker : "";
     const radioText = snapshot.radio ? snapshot.radio.text : "";
@@ -6847,32 +8269,58 @@ export class SludgeSquadHud {
       if (this.radioBannerEl) {
         this.radioBannerEl.classList.toggle("visible", hasRadio);
       }
+      if (hasRadio && this.radioPortraitEl) {
+        const portraitKey = resolveSpeakerPortraitKey(radioSpeaker);
+        if (portraitKey !== this.lastRadioPortraitKey) {
+          this.lastRadioPortraitKey = portraitKey;
+          this.radioPortraitEl.dataset["portrait"] = portraitKey;
+          this.radioPortraitEl.textContent = "";
+          this.radioPortraitEl.appendChild(
+            buildMercPortraitSvg(this.radioPortraitEl.ownerDocument, portraitKey, 28),
+          );
+        }
+      }
       if (this.radioSpeakerEl) this.radioSpeakerEl.textContent = radioSpeaker;
       if (this.radioTextEl) this.radioTextEl.textContent = radioText;
     }
 
-    // Center Crosshair & Hitmarker
+    // Sliding Cyan Ping Compass Pin + Projected Vertical Cyan World Ping Marker + World Revive Diamonds
+    this.updatePingAndWorldMarkers(snapshot);
+
+    // Directional Red Damage Hit-Arc around center crosshair
+    this.updateHitArc(snapshot.hitIndicator);
+
+    // Center Crosshair (adaptive weapon reticle + melee flash) & Hitmarker
     const adsBucket = Math.round(Math.max(0, Math.min(1, snapshot.adsBlend)) * 10);
+    const meleeActive = !snapshot.inVehicle && snapshot.meleeSwingActive === true;
     if (
       snapshot.inVehicle !== this.lastChInVehicle ||
       (!snapshot.inVehicle && snapshot.activeWeapon !== this.lastChWeapon) ||
-      adsBucket !== this.lastChAdsBucket
+      adsBucket !== this.lastChAdsBucket ||
+      meleeActive !== this.lastChMeleeActive
     ) {
       this.lastChInVehicle = snapshot.inVehicle;
       this.lastChWeapon = snapshot.activeWeapon;
       this.lastChAdsBucket = adsBucket;
+      this.lastChMeleeActive = meleeActive;
       if (this.crosshairEl) {
-        const baseScale = snapshot.inVehicle
-          ? 1.15
-          : snapshot.activeWeapon === "holo-shotgun"
-            ? 1.25
-            : snapshot.activeWeapon === "flamethrower"
-              ? 1.35
-              : 1;
+        const isShotgun = !snapshot.inVehicle && snapshot.activeWeapon === "holo-shotgun";
+        const isFlamer = !snapshot.inVehicle && snapshot.activeWeapon === "flamethrower";
+        const baseScale = snapshot.inVehicle ? 1.15 : isShotgun ? 1.25 : isFlamer ? 1.35 : 1;
         const scale = Math.max(0.55, baseScale * (1 - (adsBucket / 10) * 0.42));
         this.crosshairEl.style.transform = `scale(${scale.toFixed(2)})`;
         this.crosshairEl.classList.toggle("ads", !snapshot.inVehicle && adsBucket >= 4);
         this.crosshairEl.classList.toggle("vehicle", snapshot.inVehicle);
+        this.crosshairEl.classList.toggle("reticle-shotgun", isShotgun);
+        this.crosshairEl.classList.toggle("reticle-flamer", isFlamer);
+        this.crosshairEl.classList.toggle("melee-active", meleeActive);
+        this.crosshairEl.dataset["reticle"] = snapshot.inVehicle
+          ? "vehicle"
+          : isShotgun
+            ? "shotgun"
+            : isFlamer
+              ? "flamer"
+              : "rifle";
       }
     }
 
@@ -7042,7 +8490,333 @@ export class SludgeSquadHud {
     this.updateWeaponsPanel(snapshot, useXbox);
   }
 
+  private updateSquadVitals(squadmates: readonly SquadmateHudEntry[] | undefined): void {
+    const list = squadmates ?? EMPTY_SQUADMATES;
+    const showStrip = list.length > 0;
+    if (showStrip !== this.lastSquadStripVisible) {
+      this.lastSquadStripVisible = showStrip;
+      this.squadVitalsEl?.classList.toggle("visible", showStrip);
+    }
+
+    let nearestDowned: SquadmateHudEntry | null = null;
+    for (let i = 0; i < this.squadRows.length; i += 1) {
+      const slot = this.squadRows[i];
+      if (!slot) continue;
+      const mate = i < list.length ? list[i] : undefined;
+      const visible = mate !== undefined;
+      if (visible !== slot.lastVisible) {
+        slot.lastVisible = visible;
+        slot.rowEl.classList.toggle("visible", visible);
+      }
+      if (!mate) continue;
+
+      if (mate.downed && (!nearestDowned || mate.distanceM < nearestDowned.distanceM)) {
+        nearestDowned = mate;
+      }
+
+      if (mate.classId !== slot.lastClassId) {
+        slot.lastClassId = mate.classId;
+        const doc = slot.rowEl.ownerDocument;
+        slot.portraitEl.textContent = "";
+        slot.portraitEl.appendChild(
+          buildMercPortraitSvg(doc, classIdToPortraitKey(mate.classId), 26),
+        );
+        slot.miniEmblemEl.textContent = "";
+        slot.miniEmblemEl.appendChild(buildClassIconSvg(doc, mate.classId, 10));
+      }
+
+      if (mate.mercName !== slot.lastMercName) {
+        slot.lastMercName = mate.mercName;
+        slot.nameTextEl.textContent = mate.mercName;
+      }
+
+      if (mate.downed !== slot.lastDowned) {
+        slot.lastDowned = mate.downed;
+        slot.rowEl.classList.toggle("downed", mate.downed);
+        slot.rowEl.dataset["squadDowned"] = mate.downed ? "true" : "false";
+      }
+
+      if (mate.downed) {
+        const revPct = Math.round(Math.max(0, Math.min(1, mate.reviveProgress)) * 100);
+        const bleedCeil = Math.ceil(Math.max(0, mate.bleedoutSec));
+        const downedLabel = revPct > 0 ? `REV ${String(revPct)}%` : `${String(bleedCeil)}s`;
+        if (downedLabel !== slot.lastDownedLabel) {
+          slot.lastDownedLabel = downedLabel;
+          slot.downedTagEl.textContent = downedLabel;
+        }
+      } else {
+        const hpRatio = mate.maxHp > 0 ? Math.max(0, Math.min(1, mate.hp / mate.maxHp)) : 0;
+        const hpStep = Math.round(hpRatio * 100);
+        if (hpStep !== slot.lastHpRatioStep) {
+          slot.lastHpRatioStep = hpStep;
+          slot.hpFillEl.style.transform = `scaleX(${(hpStep / 100).toFixed(2)})`;
+        }
+        const hpTier: "high" | "mid" | "low" =
+          hpRatio <= 0.25 ? "low" : hpRatio <= 0.6 ? "mid" : "high";
+        if (hpTier !== slot.lastHpTier) {
+          slot.lastHpTier = hpTier;
+          slot.hpFillEl.classList.toggle("mid", hpTier === "mid");
+          slot.hpFillEl.classList.toggle("low", hpTier === "low");
+        }
+        if (mate.spareParts !== slot.lastSpareParts) {
+          slot.lastSpareParts = mate.spareParts;
+          slot.partsValEl.textContent = String(mate.spareParts);
+        }
+        if (mate.medkits !== slot.lastMedkits) {
+          slot.lastMedkits = mate.medkits;
+          slot.medkitsValEl.textContent = String(mate.medkits);
+        }
+        if (mate.skillReady !== slot.lastSkillReady) {
+          slot.lastSkillReady = mate.skillReady;
+          slot.skillDiamondEl.classList.toggle("ready", mate.skillReady);
+          slot.skillDiamondEl.dataset["squadSkillReady"] = mate.skillReady ? "true" : "false";
+        }
+      }
+    }
+
+    // Sliding White Skull Revive Pin on top-center hairline compass
+    const showCompassRevive = nearestDowned !== null;
+    if (showCompassRevive !== this.lastCompassReviveVisible) {
+      this.lastCompassReviveVisible = showCompassRevive;
+      this.compassRevivePinEl?.classList.toggle("visible", showCompassRevive);
+    }
+    if (nearestDowned) {
+      const safeBearing = Number.isFinite(nearestDowned.bearingDeg) ? nearestDowned.bearingDeg : 0;
+      const quantized = Math.round(safeBearing / 2) * 2 || 0;
+      if (quantized !== this.lastCompassReviveBearing) {
+        this.lastCompassReviveBearing = quantized;
+        const clamped = Math.max(-90, Math.min(90, quantized));
+        const offsetPx = Math.round((clamped / 90) * COMPASS_HALF_TRAVEL_PX);
+        if (this.compassRevivePinEl) {
+          this.compassRevivePinEl.style.transform = `translateX(${String(offsetPx)}px)`;
+        }
+      }
+      const dist = Math.max(0, Math.round(nearestDowned.distanceM));
+      if (dist !== this.lastCompassReviveDist) {
+        this.lastCompassReviveDist = dist;
+        if (this.compassReviveDistEl) {
+          this.compassReviveDistEl.textContent = `${String(dist)}m`;
+        }
+      }
+    }
+  }
+
+  private updatePingAndWorldMarkers(snapshot: ToxicHudSnapshot): void {
+    // 1. Sliding Cyan ◆ Ping pin on top-center hairline compass
+    const ping = snapshot.activePing ?? null;
+    const showCompassPing = ping !== null;
+    if (showCompassPing !== this.lastCompassPingVisible) {
+      this.lastCompassPingVisible = showCompassPing;
+      this.compassPingPinEl?.classList.toggle("visible", showCompassPing);
+    }
+    if (ping) {
+      const safeBearing = Number.isFinite(ping.bearingDeg) ? ping.bearingDeg : 0;
+      const quantized = Math.round(safeBearing / 2) * 2 || 0;
+      if (quantized !== this.lastCompassPingBearing) {
+        this.lastCompassPingBearing = quantized;
+        const clamped = Math.max(-90, Math.min(90, quantized));
+        const offsetPx = Math.round((clamped / 90) * COMPASS_HALF_TRAVEL_PX);
+        if (this.compassPingPinEl) {
+          this.compassPingPinEl.style.transform = `translateX(${String(offsetPx)}px)`;
+        }
+      }
+      const dist = Math.max(0, Math.round(ping.distanceM));
+      if (dist !== this.lastCompassPingDist) {
+        this.lastCompassPingDist = dist;
+        if (this.compassPingDistEl) {
+          this.compassPingDistEl.textContent = `${String(dist)}m`;
+        }
+      }
+    }
+
+    // 2. Projected Vertical Cyan World Ping Marker (21m ▼)
+    const screenPing = snapshot.screenPingMarker ?? null;
+    const showWorldPing = screenPing !== null && screenPing.visible;
+    if (showWorldPing !== this.lastWorldPingVisible) {
+      this.lastWorldPingVisible = showWorldPing;
+      this.worldPingEl?.classList.toggle("visible", showWorldPing);
+    }
+    if (showWorldPing) {
+      const px = Math.round(Math.max(0.04, Math.min(0.96, screenPing.screenX)) * LOGICAL_W);
+      let py = Math.round(Math.max(0.08, Math.min(0.88, screenPing.screenY)) * LOGICAL_H);
+      // Keep projected world ping cleanly clear of top-center boss/phase/extraction banners
+      // (.tc-world-ping uses margin-top: -46px, so its top text edge sits at py - 46)
+      if (px >= 360 && px <= 920) {
+        const hasPhaseBanner =
+          snapshot.phaseBanner !== null &&
+          snapshot.phaseBanner !== undefined &&
+          snapshot.phaseBanner.remainingSec > 0;
+        const hasBossBar = snapshot.bossVisible;
+        const hasBossTelegraph = hasBossBar && snapshot.bossTelegraph !== "none";
+        const hasExtractBar = snapshot.stage === "extraction";
+        if (hasBossBar || hasPhaseBanner || hasExtractBar) {
+          let topCenterBottom = 52;
+          if (hasPhaseBanner) topCenterBottom += 66;
+          if (hasBossBar) topCenterBottom += 66;
+          if (hasBossTelegraph) topCenterBottom += 38;
+          if (hasExtractBar) topCenterBottom += 60;
+          const minClearPy = Math.max(146, topCenterBottom + 52);
+          if (py < minClearPy) {
+            py = minClearPy;
+          }
+        }
+      }
+      if (px !== this.lastWorldPingX || py !== this.lastWorldPingY) {
+        this.lastWorldPingX = px;
+        this.lastWorldPingY = py;
+        if (this.worldPingEl) {
+          this.worldPingEl.style.transform = `translate3d(${String(px)}px, ${String(py)}px, 0)`;
+        }
+      }
+      const dist = Math.max(0, Math.round(screenPing.distanceM));
+      if (dist !== this.lastWorldPingDist) {
+        this.lastWorldPingDist = dist;
+        if (this.worldPingDistEl) {
+          this.worldPingDistEl.textContent = `${String(dist)}m ▼`;
+        }
+      }
+    }
+
+    // 3. Projected World-Space Revive Diamonds (87m)
+    const revMarkers = snapshot.screenReviveMarkers ?? EMPTY_REVIVE_MARKERS;
+    for (let i = 0; i < this.worldReviveSlots.length; i += 1) {
+      const slot = this.worldReviveSlots[i];
+      if (!slot) continue;
+      const marker = i < revMarkers.length ? revMarkers[i] : undefined;
+      const visible = marker !== undefined && marker.visible;
+      if (visible !== slot.lastVisible) {
+        slot.lastVisible = visible;
+        slot.el.classList.toggle("visible", visible);
+      }
+      if (!visible) continue;
+      const px = Math.round(Math.max(0.04, Math.min(0.96, marker.screenX)) * LOGICAL_W);
+      const py = Math.round(Math.max(0.08, Math.min(0.88, marker.screenY)) * LOGICAL_H);
+      if (px !== slot.lastX || py !== slot.lastY) {
+        slot.lastX = px;
+        slot.lastY = py;
+        slot.el.style.transform = `translate3d(${String(px)}px, ${String(py)}px, 0)`;
+      }
+      const dist = Math.max(0, Math.round(marker.distanceM));
+      if (dist !== slot.lastDist) {
+        slot.lastDist = dist;
+        slot.distEl.textContent = `${String(dist)}m`;
+      }
+    }
+  }
+
+  private updateHitArc(hitIndicator: ToxicHudSnapshot["hitIndicator"]): void {
+    const rawIntensity = hitIndicator?.intensity ?? 0;
+    const safeIntensity = Number.isFinite(rawIntensity)
+      ? Math.max(0, Math.min(1, rawIntensity))
+      : 0;
+    const opacityBucket = Math.round(safeIntensity * 20);
+    const visible = hitIndicator !== null && hitIndicator !== undefined && opacityBucket > 0;
+
+    if (visible !== this.lastHitArcVisible) {
+      this.lastHitArcVisible = visible;
+      if (this.hitArcEl) {
+        this.hitArcEl.style.display = visible ? "block" : "none";
+        if (!visible) {
+          this.hitArcEl.style.opacity = "0";
+          this.lastHitArcOpacityBucket = 0;
+        }
+      }
+    }
+    if (!visible || !this.hitArcEl) {
+      return;
+    }
+
+    if (opacityBucket !== this.lastHitArcOpacityBucket) {
+      this.lastHitArcOpacityBucket = opacityBucket;
+      this.hitArcEl.style.opacity = (opacityBucket / 20).toFixed(2);
+    }
+
+    const safeBearing = Number.isFinite(hitIndicator.bearingDeg) ? hitIndicator.bearingDeg : 0;
+    const quantizedDeg = Math.round(safeBearing / 3) * 3 || 0;
+    if (quantizedDeg !== this.lastHitArcBearing) {
+      this.lastHitArcBearing = quantizedDeg;
+      this.hitArcEl.style.transform = `rotate(${String(quantizedDeg)}deg)`;
+      this.hitArcEl.dataset["bearingDeg"] = String(quantizedDeg);
+    }
+  }
+
+  private updatePlayerDownedOverlay(snapshot: ToxicHudSnapshot, useXbox: boolean): void {
+    const showDowned = snapshot.downed === true && snapshot.mode === "playing";
+    if (showDowned !== this.lastDownedOverlayVisible) {
+      this.lastDownedOverlayVisible = showDowned;
+      this.downedOverlayEl?.classList.toggle("visible", showDowned);
+    }
+    if (!showDowned) {
+      return;
+    }
+
+    const rawBleed = snapshot.bleedoutSec ?? PLAYER_DOWNED_BLEEDOUT_SEC;
+    const clampedBleed = Number.isFinite(rawBleed)
+      ? Math.max(0, Math.min(PLAYER_DOWNED_BLEEDOUT_SEC, rawBleed))
+      : 0;
+    const secCeil = Math.ceil(clampedBleed);
+    if (secCeil !== this.lastDownedSecCeil) {
+      this.lastDownedSecCeil = secCeil;
+      if (this.downedSecEl) {
+        this.downedSecEl.textContent = `${String(secCeil)}s`;
+      }
+    }
+
+    const ringStep = Math.round((clampedBleed / Math.max(1, PLAYER_DOWNED_BLEEDOUT_SEC)) * 100);
+    if (ringStep !== this.lastDownedRingStep) {
+      this.lastDownedRingStep = ringStep;
+      if (this.downedRingArcEl) {
+        const dashOffset = (DOWNED_RING_CIRCUMFERENCE * (1 - ringStep / 100)).toFixed(2);
+        this.downedRingArcEl.setAttribute("stroke-dashoffset", dashOffset);
+      }
+    }
+
+    const revPct = Math.round(Math.max(0, Math.min(1, snapshot.reviveProgress ?? 0)) * 100);
+    const hasSeed = snapshot.hasSludgeSeed === true;
+    const promptKey = `${revPct > 0 ? `rev:${String(revPct)}` : "inbound"}|${hasSeed ? `seed:${snapshot.inputMode}` : "noseed"}`;
+    if (promptKey !== this.lastDownedPromptKey && this.downedPromptEl) {
+      this.lastDownedPromptKey = promptKey;
+      const doc = this.downedPromptEl.ownerDocument;
+      this.downedPromptEl.textContent = "";
+      if (hasSeed) {
+        const status = doc.createElement("span");
+        status.textContent =
+          revPct > 0
+            ? `SQUAD REVIVING — ${String(revPct)}% • SLUDGE SEED SELF-REVIVE:`
+            : "BOT INCOMING • SLUDGE SEED SELF-REVIVE:";
+        this.downedPromptEl.appendChild(status);
+        appendBindingBadge(doc, this.downedPromptEl, useXbox, "A", "Space", 18);
+      } else if (revPct > 0) {
+        this.downedPromptEl.textContent = `SQUAD REVIVING — ${String(revPct)}%`;
+      } else {
+        this.downedPromptEl.textContent = "BOT INCOMING — CRAWL TO COVER";
+      }
+    }
+  }
+
   private updateVitalsAndVehicle(snapshot: ToxicHudSnapshot, useXbox: boolean): void {
+    // 4-Heart down counter above self HP bar
+    const hearts = Math.max(
+      0,
+      Math.min(
+        PLAYER_MAX_HEARTS,
+        Math.floor(
+          Number.isFinite(snapshot.hearts)
+            ? (snapshot.hearts ?? PLAYER_MAX_HEARTS)
+            : PLAYER_MAX_HEARTS,
+        ),
+      ),
+    );
+    if (hearts !== this.lastHeartsCount) {
+      this.lastHeartsCount = hearts;
+      if (this.heartsRowEl) {
+        this.heartsRowEl.dataset["hearts"] = String(hearts);
+      }
+      for (let i = 0; i < this.heartIconEls.length; i += 1) {
+        this.heartIconEls[i]?.classList.toggle("filled", i < hearts);
+      }
+    }
+
     // Class emblem, tag & tactical skill name
     if (snapshot.classId !== this.lastVitalsClassId) {
       this.lastVitalsClassId = snapshot.classId;
@@ -7065,14 +8839,20 @@ export class SludgeSquadHud {
       }
     }
 
-    // HP readout & sharp flat fill bar
+    // HP readout & sharp flat fill bar (#FFFFFF -> #E8C938 <60 -> #EF4444 <25; #38BDF8 overheal > maxHp)
     if (snapshot.hp !== this.lastVitalsHp || snapshot.maxHp !== this.lastVitalsMaxHp) {
       this.lastVitalsHp = snapshot.hp;
       this.lastVitalsMaxHp = snapshot.maxHp;
+      const isOverheal = snapshot.maxHp > 0 && snapshot.hp > snapshot.maxHp;
       const hpRatio =
         snapshot.maxHp > 0 ? Math.max(0, Math.min(1, snapshot.hp / snapshot.maxHp)) : 0;
-      const hpTier: "high" | "mid" | "low" =
-        hpRatio <= 0.3 ? "low" : hpRatio <= 0.6 ? "mid" : "high";
+      const hpTier: "overheal" | "high" | "mid" | "low" = isOverheal
+        ? "overheal"
+        : snapshot.hp < 25 || hpRatio <= 0.25
+          ? "low"
+          : snapshot.hp < 60 || hpRatio <= 0.6
+            ? "mid"
+            : "high";
       if (this.hpReadoutEl) {
         this.hpReadoutEl.textContent = String(snapshot.hp);
       }
@@ -7082,14 +8862,54 @@ export class SludgeSquadHud {
       if (hpTier !== this.lastVitalsHpTier) {
         this.lastVitalsHpTier = hpTier;
         if (this.hpReadoutEl) {
+          this.hpReadoutEl.classList.toggle("overheal", hpTier === "overheal");
           this.hpReadoutEl.classList.toggle("mid", hpTier === "mid");
           this.hpReadoutEl.classList.toggle("low", hpTier === "low");
         }
         if (this.hpFillEl) {
+          this.hpFillEl.classList.toggle("overheal", hpTier === "overheal");
           this.hpFillEl.classList.toggle("mid", hpTier === "mid");
           this.hpFillEl.classList.toggle("low", hpTier === "low");
         }
       }
+    }
+
+    // Medkit counter & binding cue + Sludge Seed badge
+    const medkits = Math.max(
+      0,
+      Math.floor(Number.isFinite(snapshot.medkits) ? (snapshot.medkits ?? 1) : 1),
+    );
+    if (medkits !== this.lastMedkitsCount) {
+      this.lastMedkitsCount = medkits;
+      if (this.medkitValEl) {
+        this.medkitValEl.textContent = `MED ×${String(medkits)}`;
+      }
+      this.medkitSlotEl?.classList.toggle("empty", medkits <= 0);
+    }
+    if (
+      snapshot.inputMode !== this.lastMedkitInputMode ||
+      snapshot.inVehicle !== this.lastMedkitInVehicle
+    ) {
+      this.lastMedkitInputMode = snapshot.inputMode;
+      this.lastMedkitInVehicle = snapshot.inVehicle;
+      if (this.medkitKeySlotEl) {
+        const doc = this.medkitKeySlotEl.ownerDocument;
+        this.medkitKeySlotEl.textContent = "";
+        if (useXbox) {
+          const pill = doc.createElement("span");
+          pill.className = "tc-dpad-pill";
+          pill.textContent = "D-PAD →";
+          this.medkitKeySlotEl.appendChild(pill);
+        } else {
+          this.medkitKeySlotEl.appendChild(createKeycap(doc, snapshot.inVehicle ? "G" : "RMB+G"));
+        }
+      }
+    }
+
+    const hasSeed = snapshot.hasSludgeSeed === true;
+    if (hasSeed !== this.lastSludgeSeedVisible) {
+      this.lastSludgeSeedVisible = hasSeed;
+      this.sludgeSeedBadgeEl?.classList.toggle("visible", hasSeed);
     }
 
     // Sludge contamination meter
@@ -7334,12 +9154,17 @@ export class SludgeSquadHud {
         }
       }
 
-      // Reserve ammo count
+      // Reserve ammo count + solid crimson #DC2626 frame when reserve hits 0
       if (snapshot.reserve !== this.lastWepReserve) {
         this.lastWepReserve = snapshot.reserve;
         if (this.ammoResEl) {
           this.ammoResEl.textContent = String(snapshot.reserve);
         }
+      }
+      const reserveEmpty = snapshot.reserve <= 0;
+      if (reserveEmpty !== this.lastWepReserveEmpty) {
+        this.lastWepReserveEmpty = reserveEmpty;
+        this.ammoResEl?.classList.toggle("empty-reserve", reserveEmpty);
       }
 
       // Reload progress bar

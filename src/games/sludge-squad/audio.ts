@@ -28,6 +28,8 @@ export interface ContinuousAudioState {
   readonly engineRevBoost?: number;
   readonly rainActive?: boolean;
   readonly rainDampened?: boolean;
+  readonly lowHpActive?: boolean;
+  readonly lowHpIntensity?: number;
   readonly listenerX?: number;
   readonly listenerZ?: number;
   readonly listenerYaw?: number;
@@ -47,6 +49,7 @@ const MASTER_GAIN_LEVEL = 0.94;
 const UI_MASTER_GAIN_LEVEL = 0.45;
 const THUNDER_INTERVAL_MS = 22000;
 const FLAMER_HOLD_MS = 190;
+const RADIO_SQUELCH_OUT_DELAY_MS = 1800;
 const ZOMBIE_VOCAL_COOLDOWN_SEC = 0.9;
 const EXPLOSION_NEAR_DIST_M = 8;
 const EXPLOSION_FAR_DIST_M = 58;
@@ -58,6 +61,7 @@ const ENGINE_LOWPASS_EPSILON = 2;
 const V8_OFF_OPTS: SyncLoopOptions = { active: false, gain: 0, fadeSec: 0.12 };
 const MUD_OFF_OPTS: SyncLoopOptions = { active: false, gain: 0, fadeSec: 0.14 };
 const RAIN_OFF_OPTS: SyncLoopOptions = { active: false, gain: 0, fadeSec: 0.25 };
+const HEARTBEAT_OFF_OPTS: SyncLoopOptions = { active: false, gain: 0, fadeSec: 0.2 };
 const RAIN_ON_OPEN_OPTS: SyncLoopOptions = {
   active: true,
   gain: 0.46,
@@ -150,13 +154,15 @@ export function computeStereoPan(
 /**
  * Sample-based Web Audio Engine for Sludge Squad.
  *
- * Uses the shared `SoundBank` runtime (`src/shared/soundAssets.ts`) to play 71 mastered MP3 clips
+ * Uses the shared `SoundBank` runtime (`src/shared/soundAssets.ts`) to play 86 mastered MP3 clips
  * compiled from `assets-src/sludge-squad/audio.json`:
  * - Round-robin TangoFlux firearms, dedicated .50-cal HMG turret, metallic reload stages, foley
  *   (mud/concrete footsteps, weapon swap, sludge emergence), per-class skills, gore/impacts,
- *   crisp concussive frag grenade & heavy fuel-barrel explosions, V8 ignition/shutoff, undead & Goon
- *   vocals, boss artillery/slam/charge cues, and compiled UI & victory/defeat stingers
- * - Seamless stereo V8 engine, mud-churn, and Pacific Northwest rain loops + thunder claps
+ *   crisp concussive frag grenade & heavy fuel-barrel explosions, V8 ignition/shutoff, vehicle horn
+ *   & hull impacts, radio PTT squelches & callout alerts, Nuker fuse-shriek tells, horde roars,
+ *   Carpenter horror stingers, medkit/revive/ping/shock-coil cues, undead & Goon vocals, boss
+ *   artillery/slam/charge cues, and compiled UI & victory/defeat stingers
+ * - Seamless stereo V8 engine, mud-churn, low-HP heartbeat, and Pacific Northwest rain loops + thunder claps
  * - 4-state ACE-Step 1.5 MLX 80s horror D-minor adaptive soundtrack with crossfading
  * - Built-in subtle convolution reverb, master dynamics compressor, 3D stereo panning, and music ducking
  *
@@ -222,9 +228,22 @@ export class SludgeSquadAudio {
     gain: 0,
     fadeSec: 0.05,
   };
+  private readonly heartbeatLoopScratch = {
+    active: true,
+    gain: 0.72,
+    playbackRate: 1,
+    fadeSec: 0.18,
+  };
 
   private flamerActive = false;
   private flamerStopTimer: ReturnType<typeof setTimeout> | null = null;
+  private radioSquelchOutTimer: ReturnType<typeof setTimeout> | null = null;
+
+  private heartbeatWanted = false;
+  private heartbeatLoopWasActive = false;
+  private heartbeatIntensity = 1;
+  private lastAppliedHeartbeatGain = Number.NaN;
+  private lastAppliedHeartbeatRate = Number.NaN;
 
   private lastZombieVocalTimeSec = -999;
   private hasListenerPos = false;
@@ -248,7 +267,9 @@ export class SludgeSquadAudio {
       this.applyMuteState();
       if (hidden) {
         this.stopThunderTimer();
+        this.stopRadioSquelchTimer();
         this.stopFlamerLoop(0.05);
+        this.stopHeartbeatLoopIfActive();
       } else {
         this.syncActiveContinuousLayers();
       }
@@ -260,7 +281,9 @@ export class SludgeSquadAudio {
     this.applyMuteState();
     if (muted) {
       this.stopThunderTimer();
+      this.stopRadioSquelchTimer();
       this.stopFlamerLoop(0.05);
+      this.stopHeartbeatLoopIfActive();
     } else if (!this.pageHidden) {
       this.syncActiveContinuousLayers();
     }
@@ -304,6 +327,7 @@ export class SludgeSquadAudio {
         this.soundBank.setMusicTrack(null, 0.55);
       }
       this.stopFlamerLoop(0.08);
+      this.stopRadioSquelchTimer();
       if (!this.rainWanted || this.pageHidden || this.muted || this.disposed) {
         this.syncRainLayer();
       }
@@ -392,6 +416,27 @@ export class SludgeSquadAudio {
       state.engineInMud,
       state.engineRevBoost ?? 0,
     );
+    this.setLowHpHeartbeat(state.lowHpActive === true, state.lowHpIntensity ?? 1);
+  }
+
+  /**
+   * Controls the seamless low-HP / downed cardiac heartbeat loop (`heartbeat-low-hp`).
+   */
+  setLowHpHeartbeat(active: boolean, intensity = 1): void {
+    this.heartbeatWanted = active;
+    this.heartbeatIntensity = clamp(intensity, 0, 1);
+
+    if (!active || this.pageHidden || this.muted || this.disposed) {
+      this.stopHeartbeatLoopIfActive();
+      return;
+    }
+
+    const ctx = this.getRunningContext();
+    if (!ctx) {
+      return;
+    }
+    this.ensureAudioGraphReady(ctx);
+    this.syncHeartbeatLayer();
   }
 
   /**
@@ -581,6 +626,170 @@ export class SludgeSquadAudio {
     });
   }
 
+  playRadioTransmission(urgent = false): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) return;
+    this.ensureAudioGraphReady(ctx);
+    this.stopRadioSquelchTimer();
+    this.soundBank.playClip("radio-squelch-in", {
+      rateJitter: 0.03,
+      maxConcurrent: 2,
+    });
+    if (urgent) {
+      this.soundBank.playClip("radio-callout-alert", {
+        rateJitter: 0.02,
+        maxConcurrent: 2,
+      });
+    }
+    this.radioSquelchOutTimer = setTimeout(() => {
+      this.radioSquelchOutTimer = null;
+      if (
+        this.disposed ||
+        this.pageHidden ||
+        this.muted ||
+        !this.ctx ||
+        this.ctx.state !== "running"
+      ) {
+        return;
+      }
+      this.soundBank.playClip("radio-squelch-out", {
+        rateJitter: 0.03,
+        maxConcurrent: 2,
+      });
+    }, RADIO_SQUELCH_OUT_DELAY_MS);
+  }
+
+  playHorrorStinger(): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) return;
+    this.ensureAudioGraphReady(ctx);
+    this.soundBank.playClip("stinger-horror-alert", {
+      sendToReverb: 0.24,
+      duckMusic: 0.3,
+      maxConcurrent: 1,
+    });
+  }
+
+  playNukerTell(pan = 0): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) return;
+    this.ensureAudioGraphReady(ctx);
+    this.soundBank.playClip("nuker-fuse-shriek", {
+      pan: clamp(pan, -0.85, 0.85),
+      rateJitter: 0.04,
+      sendToReverb: 0.18,
+      duckMusic: 0.14,
+      cooldownSec: 0.35,
+      maxConcurrent: 2,
+    });
+  }
+
+  playHordeRoar(pan = 0): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) return;
+    this.ensureAudioGraphReady(ctx);
+    this.soundBank.playClip("horde-swarm-roar", {
+      pan: clamp(pan, -0.85, 0.85),
+      rateJitter: 0.04,
+      sendToReverb: 0.28,
+      duckMusic: 0.24,
+      maxConcurrent: 1,
+    });
+  }
+
+  playPlayerRevive(): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) return;
+    this.ensureAudioGraphReady(ctx);
+    this.soundBank.playClip("player-revive", {
+      rateJitter: 0.02,
+      sendToReverb: 0.18,
+      duckMusic: 0.16,
+      maxConcurrent: 1,
+    });
+  }
+
+  playMedkitUse(): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) return;
+    this.ensureAudioGraphReady(ctx);
+    this.soundBank.playClip("medkit-use", {
+      rateJitter: 0.03,
+      sendToReverb: 0.12,
+      maxConcurrent: 1,
+    });
+  }
+
+  playPingChime(): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) return;
+    this.ensureAudioGraphReady(ctx);
+    this.soundBank.playClip("ping-chime", {
+      rateJitter: 0.02,
+      maxConcurrent: 2,
+    });
+  }
+
+  playVehicleHorn(): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) return;
+    this.ensureAudioGraphReady(ctx);
+    this.soundBank.playClip("vehicle-horn", {
+      rateJitter: 0.02,
+      sendToReverb: 0.18,
+      maxConcurrent: 1,
+    });
+  }
+
+  playVehicleHullHit(pan = 0): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) return;
+    this.ensureAudioGraphReady(ctx);
+    this.soundBank.playClip("vehicle-hull-hit", {
+      pan: clamp(pan, -0.85, 0.85),
+      rateJitter: 0.06,
+      sendToReverb: 0.12,
+      cooldownSec: 0.14,
+      maxConcurrent: 2,
+    });
+  }
+
+  playDryFire(): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) return;
+    this.ensureAudioGraphReady(ctx);
+    this.soundBank.playClip("weapon-dry-fire", {
+      rateJitter: 0.04,
+      cooldownSec: 0.12,
+      maxConcurrent: 2,
+    });
+  }
+
+  playGrenadeBounce(pan = 0): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) return;
+    this.ensureAudioGraphReady(ctx);
+    this.soundBank.playClip("grenade-pin-bounce", {
+      pan: clamp(pan, -0.85, 0.85),
+      rateJitter: 0.05,
+      sendToReverb: 0.14,
+      maxConcurrent: 2,
+    });
+  }
+
+  playShockCoilZap(pan = 0): void {
+    const ctx = this.getRunningContext();
+    if (!ctx) return;
+    this.ensureAudioGraphReady(ctx);
+    this.soundBank.playClip("shock-coil-zap", {
+      pan: clamp(pan, -0.85, 0.85),
+      rateJitter: 0.06,
+      sendToReverb: 0.14,
+      cooldownSec: 0.12,
+      maxConcurrent: 2,
+    });
+  }
+
   dispose(): void {
     if (this.disposed) {
       return;
@@ -599,10 +808,15 @@ export class SludgeSquadAudio {
     this.lastAppliedMudGain = Number.NaN;
     this.lastAppliedMudRate = Number.NaN;
     this.lastAppliedMudCutoff = Number.NaN;
+    this.heartbeatWanted = false;
+    this.heartbeatLoopWasActive = false;
+    this.lastAppliedHeartbeatGain = Number.NaN;
+    this.lastAppliedHeartbeatRate = Number.NaN;
     this.rainWanted = false;
     this.rainLoopAppliedActive = false;
     this.rainLoopAppliedDampened = false;
     this.stopThunderTimer();
+    this.stopRadioSquelchTimer();
     this.stopFlamerLoop(0.02);
     this.unsubscribeVisibility();
 
@@ -712,6 +926,45 @@ export class SludgeSquadAudio {
         break;
       case "mission-end":
         this.playMissionEnd(event.victory);
+        break;
+      case "radio-transmission":
+        this.playRadioTransmission(event.urgent === true);
+        break;
+      case "squad-ping":
+        this.playPingChime();
+        break;
+      case "player-downed":
+        this.playHorrorStinger();
+        break;
+      case "player-revived":
+        this.playPlayerRevive();
+        break;
+      case "medkit-used":
+        this.playMedkitUse();
+        break;
+      case "vehicle-horn":
+        this.playVehicleHorn();
+        break;
+      case "vehicle-hull-hit":
+        this.playVehicleHullHit(this.computePan(event.x, event.z));
+        break;
+      case "dry-fire":
+        this.playDryFire();
+        break;
+      case "grenade-bounce":
+        this.playGrenadeBounce(this.computePan(event.x, event.z));
+        break;
+      case "nuker-tell":
+        this.playNukerTell(this.computePan(event.x, event.z));
+        break;
+      case "horde-roar":
+        this.playHordeRoar(this.computePan(event.x, event.z));
+        break;
+      case "horror-stinger":
+        this.playHorrorStinger();
+        break;
+      case "shock-zap":
+        this.playShockCoilZap(this.computePan(event.x, event.z));
         break;
     }
   }
@@ -857,7 +1110,7 @@ export class SludgeSquadAudio {
     }
   }
 
-  private playHubInteract(station: "barracks" | "locker" | "ammo" | "maverick"): void {
+  private playHubInteract(station: "barracks" | "locker" | "ammo"): void {
     const ctx = this.getRunningContext();
     if (!ctx) return;
     this.ensureAudioGraphReady(ctx);
@@ -883,16 +1136,6 @@ export class SludgeSquadAudio {
       case "ammo":
         if (!this.soundBank.playClip("pickup-crate", { rate: 1.05, maxConcurrent: 2 })) {
           this.scheduleUiTone(ctx, 660, 990, 0.09, 0.14, "triangle", 0);
-        }
-        break;
-      case "maverick":
-        if (
-          !this.soundBank.playClip("maverick-rev", {
-            sendToReverb: 0.16,
-            maxConcurrent: 1,
-          })
-        ) {
-          this.scheduleUiTone(ctx, 56, 134, 0.24, 0.18, "sawtooth", 0);
         }
         break;
     }
@@ -990,6 +1233,12 @@ export class SludgeSquadAudio {
     const now = ctx.currentTime;
     const pan = this.computePan(x, z);
 
+    // Nuker fuse-shriek tells MUST bypass ZOMBIE_VOCAL_COOLDOWN_SEC so suicidal threats are always heard
+    if (kind === "nuker") {
+      this.playNukerTell(pan);
+      return;
+    }
+
     // Rate-limit horde vocalizations so swarms sound terrifying without voice spam
     if (
       kind !== "slob-boss" &&
@@ -1038,7 +1287,7 @@ export class SludgeSquadAudio {
 
     this.soundBank.playGroup("zombie-growl", {
       pan,
-      rate: kind === "nuker" ? 0.85 : 1.0,
+      rate: 1.0,
       rateJitter: 0.07,
       sendToReverb: 0.16,
       maxConcurrent: 2,
@@ -1471,6 +1720,9 @@ export class SludgeSquadAudio {
     if ((clipId === "v8-engine-loop" || clipId === "mud-churn-loop") && this.engineWanted) {
       this.syncEngineLayers();
     }
+    if (clipId === "heartbeat-low-hp" && this.heartbeatWanted) {
+      this.syncHeartbeatLayer();
+    }
     if (clipId === "flamethrower-loop" && this.flamerActive) {
       this.soundBank.syncLoop("flamethrower-loop", FLAMER_ON_OPTS);
     }
@@ -1500,6 +1752,9 @@ export class SludgeSquadAudio {
     this.syncRainLayer();
     if (this.engineWanted) {
       this.syncEngineLayers();
+    }
+    if (this.heartbeatWanted) {
+      this.syncHeartbeatLayer();
     }
   }
 
@@ -1558,6 +1813,53 @@ export class SludgeSquadAudio {
     if (this.thunderTimer !== null) {
       clearInterval(this.thunderTimer);
       this.thunderTimer = null;
+    }
+  }
+
+  private stopRadioSquelchTimer(): void {
+    if (this.radioSquelchOutTimer !== null) {
+      clearTimeout(this.radioSquelchOutTimer);
+      this.radioSquelchOutTimer = null;
+    }
+  }
+
+  private stopHeartbeatLoopIfActive(): void {
+    if (this.heartbeatLoopWasActive) {
+      this.heartbeatLoopWasActive = false;
+      this.lastAppliedHeartbeatGain = Number.NaN;
+      this.lastAppliedHeartbeatRate = Number.NaN;
+      this.soundBank.syncLoop("heartbeat-low-hp", HEARTBEAT_OFF_OPTS);
+    }
+  }
+
+  private syncHeartbeatLayer(): void {
+    if (
+      this.disposed ||
+      this.pageHidden ||
+      this.muted ||
+      !this.ctx ||
+      this.ctx.state !== "running"
+    ) {
+      return;
+    }
+    const gain = 0.52 + this.heartbeatIntensity * 0.36;
+    const rate = 0.92 + this.heartbeatIntensity * 0.24;
+    if (
+      !this.heartbeatLoopWasActive ||
+      !(Math.abs(gain - this.lastAppliedHeartbeatGain) < ENGINE_GAIN_EPSILON) ||
+      !(Math.abs(rate - this.lastAppliedHeartbeatRate) < ENGINE_RATE_EPSILON)
+    ) {
+      const opts = this.heartbeatLoopScratch;
+      opts.active = true;
+      opts.gain = gain;
+      opts.playbackRate = rate;
+      opts.fadeSec = this.heartbeatLoopWasActive ? 0.14 : 0.22;
+      const started = this.soundBank.syncLoop("heartbeat-low-hp", opts);
+      if (started) {
+        this.heartbeatLoopWasActive = true;
+        this.lastAppliedHeartbeatGain = gain;
+        this.lastAppliedHeartbeatRate = rate;
+      }
     }
   }
 
