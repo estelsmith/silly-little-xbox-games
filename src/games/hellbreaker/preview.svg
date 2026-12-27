@@ -1,0 +1,304 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" width="320" height="180">
+  <defs>
+    <!-- Storm-Ash Dark Medieval Sky -->
+    <linearGradient id="hbSky" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#171C22" />
+      <stop offset="46%" stop-color="#3A414A" />
+      <stop offset="82%" stop-color="#282324" />
+      <stop offset="100%" stop-color="#181414" />
+    </linearGradient>
+
+    <!-- Blazing Hell Rift Atmospheric Glow -->
+    <radialGradient id="hbRiftGlow" cx="67%" cy="32%" r="44%">
+      <stop offset="0%" stop-color="#FFE17D" stop-opacity="0.96" />
+      <stop offset="22%" stop-color="#FF5A1A" stop-opacity="0.72" />
+      <stop offset="56%" stop-color="#7D1111" stop-opacity="0.34" />
+      <stop offset="100%" stop-color="#181414" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Emerald Hell Surge Parry Halo -->
+    <radialGradient id="hbParryGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#7CFF9E" stop-opacity="0.72" />
+      <stop offset="48%" stop-color="#22E85E" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#22E85E" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Weathered Olive-Iron Shield Dome -->
+    <radialGradient id="hbShieldPlate" cx="38%" cy="32%" r="68%">
+      <stop offset="0%" stop-color="#6B7847" />
+      <stop offset="48%" stop-color="#4A542F" />
+      <stop offset="86%" stop-color="#2B321C" />
+      <stop offset="100%" stop-color="#1B2012" />
+    </radialGradient>
+
+    <!-- Forged Bronze Shield Rim -->
+    <linearGradient id="hbBronzeRim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#A67A52" />
+      <stop offset="50%" stop-color="#6E4B32" />
+      <stop offset="100%" stop-color="#382518" />
+    </linearGradient>
+
+    <!-- Wet Basalt Ground Reflection -->
+    <linearGradient id="hbBasalt" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#2B2624" />
+      <stop offset="45%" stop-color="#1F1C1B" />
+      <stop offset="100%" stop-color="#0D0C0C" />
+    </linearGradient>
+
+    <!-- Left & Bottom UI Readability Vignette -->
+    <linearGradient id="hbVignette" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#070D0E" stop-opacity="0.92" />
+      <stop offset="44%" stop-color="#070D0E" stop-opacity="0.62" />
+      <stop offset="72%" stop-color="#070D0E" stop-opacity="0.12" />
+      <stop offset="100%" stop-color="#070D0E" stop-opacity="0.25" />
+    </linearGradient>
+
+    <!-- Forged Ember Sword-Bar Gradient -->
+    <linearGradient id="hbEmberBar" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#FFE17D" />
+      <stop offset="22%" stop-color="#E86A24" />
+      <stop offset="76%" stop-color="#8A2B12" stop-opacity="0.85" />
+      <stop offset="100%" stop-color="#E86A24" stop-opacity="0" />
+    </linearGradient>
+
+    <!-- Incised Iron Metallic Title Fill -->
+    <linearGradient id="hbTitleMetal" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#F2ECE1" />
+      <stop offset="52%" stop-color="#C8BFA8" />
+      <stop offset="100%" stop-color="#7B6A58" />
+    </linearGradient>
+  </defs>
+
+  <!-- Storm Sky & Hell Rift Backdrop -->
+  <rect x="0" y="0" width="320" height="180" fill="url(#hbSky)" />
+  <rect x="0" y="0" width="320" height="180" fill="url(#hbRiftGlow)" />
+
+  <!-- Subtle Storm Cloud Bands -->
+  <g fill="#222830" opacity="0.52">
+    <path d="M0,26 Q62,14 128,28 T256,22 L320,16 L320,0 L0,0 Z" />
+    <path d="M0,56 Q80,44 156,56 T320,42 L320,66 Q240,74 158,64 T0,72 Z" opacity="0.65" />
+  </g>
+
+  <!-- Blazing Hell Rift Pentagram Sigil in Sky -->
+  <g transform="translate(216, 54)" opacity="0.74">
+    <circle cx="0" cy="0" r="34" fill="none" stroke="#FF5A1A" stroke-width="1.4" opacity="0.7" />
+    <circle cx="0" cy="0" r="29" fill="none" stroke="#FFE17D" stroke-width="0.8" opacity="0.65" />
+    <polygon
+      points="0,-29 17.1,23.5 -27.6,-9 27.6,-9 -17.1,23.5"
+      fill="none"
+      stroke="#FF8C3B"
+      stroke-width="1.35"
+      stroke-linejoin="miter"
+    />
+    <!-- Vertical Jagged Hell Rift Tear -->
+    <polygon
+      points="0,-42 4,-18 2,-4 6,16 1,38 -3,18 -1,2 -5,-16"
+      fill="#FFE17D"
+      opacity="0.9"
+    />
+    <polygon
+      points="0,-36 2,-14 1,14 -2,28 -1,-10"
+      fill="#FFF8D6"
+    />
+  </g>
+
+  <!-- Distant Sentinel Keep Spires & Pointed Gothic Viaduct -->
+  <g fill="#23262B">
+    <!-- Far Left Keep Tower -->
+    <polygon points="10,126 16,58 22,42 28,58 34,126" />
+    <rect x="6" y="76" width="32" height="50" />
+    <rect x="6" y="71" width="6" height="6" />
+    <rect x="16" y="71" width="6" height="6" />
+    <rect x="26" y="71" width="6" height="6" />
+    <!-- Gothic Pointed Viaduct Arches -->
+    <path
+      d="M34,88 L156,88 L156,126 L142,126 L142,108 Q133,96 124,108 L124,126 L108,126 L108,108 Q99,96 90,108 L90,126 L74,126 L74,108 Q65,96 56,108 L56,126 L34,126 Z"
+    />
+    <!-- Far Right Citadel Horned Keep -->
+    <polygon points="266,126 270,56 275,32 282,56 296,52 304,28 310,56 320,64 320,126" />
+    <rect x="272" y="62" width="44" height="64" />
+  </g>
+
+  <!-- Midground Wet Basalt Battlement & Tattered Crimson War Banners -->
+  <g fill="#191B1F">
+    <path
+      d="M0,118 L48,118 L54,104 L68,104 L74,118 L142,118 L148,108 L168,108 L174,118 L320,118 L320,136 L0,136 Z"
+    />
+  </g>
+  <!-- Tattered War Banners -->
+  <g fill="#7D201A" opacity="0.88">
+    <polygon points="56,104 65,104 64,126 60.5,121 57,128" />
+    <polygon points="153,108 162,108 161,128 157.5,123 154,130" />
+  </g>
+
+  <!-- Wet Basalt Courtyard Foreground -->
+  <rect x="0" y="126" width="320" height="54" fill="url(#hbBasalt)" />
+  <!-- Firelight Specular Sheen Across Wet Basalt Stones -->
+  <g opacity="0.34">
+    <ellipse cx="222" cy="146" rx="54" ry="8" fill="#FF5A1A" />
+    <ellipse cx="222" cy="146" rx="30" ry="4" fill="#22E85E" opacity="0.65" />
+    <line x1="0" y1="142" x2="320" y2="142" stroke="#3C3A38" stroke-width="1" />
+    <line x1="0" y1="158" x2="320" y2="158" stroke="#34302E" stroke-width="1" />
+  </g>
+
+  <!-- Diagonal Siege Rain & Rising Hell Embers -->
+  <g stroke="#9BB0C1" stroke-width="0.65" opacity="0.22">
+    <line x1="42" y1="12" x2="34" y2="34" />
+    <line x1="96" y1="8" x2="88" y2="32" />
+    <line x1="148" y1="18" x2="140" y2="42" />
+    <line x1="264" y1="14" x2="256" y2="38" />
+    <line x1="302" y1="26" x2="294" y2="50" />
+  </g>
+  <g fill="#FF8A38" opacity="0.85">
+    <circle cx="144" cy="132" r="1.3" />
+    <circle cx="164" cy="112" r="1.1" />
+    <circle cx="288" cy="138" r="1.4" />
+    <circle cx="298" cy="114" r="1.0" />
+    <circle cx="182" cy="148" r="1.2" fill="#FFE17D" />
+  </g>
+
+  <!-- Left Readability Vignette -->
+  <rect x="0" y="0" width="320" height="180" fill="url(#hbVignette)" />
+
+  <!-- HERO CENTERPIECE: Olive-Iron Shield Saw + Glowing Emerald Parry Ring -->
+  <g transform="translate(228, 94)">
+    <!-- Emerald Parry Energy Aura -->
+    <circle cx="0" cy="0" r="62" fill="url(#hbParryGlow)" />
+    <!-- Crisp Glowing Emerald Parry Ring -->
+    <circle cx="0" cy="0" r="49" fill="none" stroke="#22E85E" stroke-width="2.6" opacity="0.92" />
+    <circle
+      cx="0"
+      cy="0"
+      r="49"
+      fill="none"
+      stroke="#7CFF9E"
+      stroke-width="1.2"
+      stroke-dasharray="28 10 14 8"
+    />
+    <!-- Radiating Emerald Parry Sparks -->
+    <g stroke="#7CFF9E" stroke-width="1.6" stroke-linecap="round">
+      <line x1="-54" y1="-20" x2="-63" y2="-24" />
+      <line x1="-42" y1="-39" x2="-50" y2="-46" />
+      <line x1="44" y1="-36" x2="53" y2="-43" />
+      <line x1="55" y1="14" x2="64" y2="17" />
+      <line x1="-46" y1="34" x2="-54" y2="41" />
+    </g>
+
+    <!-- 12 Serrated Steel Saw-Teeth Ring -->
+    <g fill="#B8C4CE" stroke="#262C31" stroke-width="1">
+      <polygon points="-5,-38 2,-49 8,-38" transform="rotate(0)" />
+      <polygon points="-5,-38 2,-49 8,-38" transform="rotate(30)" />
+      <polygon points="-5,-38 2,-49 8,-38" transform="rotate(60)" />
+      <polygon points="-5,-38 2,-49 8,-38" transform="rotate(90)" />
+      <polygon points="-5,-38 2,-49 8,-38" transform="rotate(120)" />
+      <polygon points="-5,-38 2,-49 8,-38" transform="rotate(150)" />
+      <polygon points="-5,-38 2,-49 8,-38" transform="rotate(180)" />
+      <polygon points="-5,-38 2,-49 8,-38" transform="rotate(210)" />
+      <polygon points="-5,-38 2,-49 8,-38" transform="rotate(240)" />
+      <polygon points="-5,-38 2,-49 8,-38" transform="rotate(270)" />
+      <polygon points="-5,-38 2,-49 8,-38" transform="rotate(300)" />
+      <polygon points="-5,-38 2,-49 8,-38" transform="rotate(330)" />
+    </g>
+
+    <!-- Outer Steel Gear Track & Forged Bronze Rim -->
+    <circle cx="0" cy="0" r="39" fill="#34393D" stroke="#14181B" stroke-width="1.6" />
+    <circle cx="0" cy="0" r="35" fill="url(#hbBronzeRim)" stroke="#231710" stroke-width="1.2" />
+
+    <!-- Domed Olive-Iron Shield Face -->
+    <circle cx="0" cy="0" r="29.5" fill="url(#hbShieldPlate)" stroke="#222816" stroke-width="1.2" />
+    <!-- Subtle Inner Rim Rivets -->
+    <g fill="#C29B70">
+      <circle cx="0" cy="-32.3" r="1.3" />
+      <circle cx="22.8" cy="-22.8" r="1.3" />
+      <circle cx="32.3" cy="0" r="1.3" />
+      <circle cx="22.8" cy="22.8" r="1.3" />
+      <circle cx="0" cy="32.3" r="1.3" />
+      <circle cx="-22.8" cy="22.8" r="1.3" />
+      <circle cx="-32.3" cy="0" r="1.3" />
+      <circle cx="-22.8" cy="-22.8" r="1.3" />
+    </g>
+
+    <!-- Crimson Slayer's Mark Sigil -->
+    <g fill="none" stroke="#9B231B" stroke-width="2.6" stroke-linecap="square" stroke-linejoin="miter">
+      <!-- Vertical Spine & Crown Bar -->
+      <line x1="0" y1="-17" x2="0" y2="18" />
+      <line x1="-11" y1="-9" x2="11" y2="-9" />
+      <!-- Upper Horn Flanks -->
+      <polyline points="-13,-3 -7,-15 0,-12 7,-15 13,-3" />
+      <!-- Lower Blade Chevron -->
+      <polyline points="-9,1 0,13 9,1" />
+      <!-- Bottom Crosshatch -->
+      <line x1="-6" y1="14" x2="6" y2="14" stroke-width="2" />
+    </g>
+    <g fill="none" stroke="#D93829" stroke-width="1" opacity="0.75">
+      <line x1="0" y1="-16" x2="0" y2="17" />
+      <line x1="-10" y1="-9" x2="10" y2="-9" />
+      <polyline points="-8,1 0,12 8,1" />
+    </g>
+  </g>
+
+  <!-- Left-Aligned Dark-Medieval Branding & Sword-Bar Accent -->
+  <g>
+    <!-- Eyebrow Tag -->
+    <rect x="16" y="42" width="112" height="14" rx="1.5" fill="#0B1517" stroke="#22E85E" stroke-width="0.9" opacity="0.92" />
+    <text
+      x="72"
+      y="52"
+      text-anchor="middle"
+      font-family="Cinzel, Georgia, Times New Roman, serif"
+      font-size="7.2"
+      font-weight="700"
+      letter-spacing="1.4"
+      fill="#7CFF9E"
+    >
+      DARK MEDIEVAL FPS
+    </text>
+
+    <!-- Incised HELLBREAKER Wordmark (Shadow + Metallic Fill) -->
+    <text
+      x="17"
+      y="96"
+      font-family="Cinzel, Georgia, Times New Roman, serif"
+      font-size="25"
+      font-weight="900"
+      letter-spacing="1.4"
+      fill="#070A0C"
+    >
+      HELLBREAKER
+    </text>
+    <text
+      x="16"
+      y="94.5"
+      font-family="Cinzel, Georgia, Times New Roman, serif"
+      font-size="25"
+      font-weight="900"
+      letter-spacing="1.4"
+      fill="url(#hbTitleMetal)"
+      stroke="#2D1D14"
+      stroke-width="0.6"
+    >
+      HELLBREAKER
+    </text>
+
+    <!-- Forged Ember-Orange Tapered Sword-Bar Focus Divider -->
+    <polygon points="14,107 20,104 166,105.5 174,107 166,108.5 20,110" fill="url(#hbEmberBar)" />
+    <polygon points="15,107 19,105 23,107 19,109" fill="#FFE17D" />
+
+    <!-- Subtitle -->
+    <text
+      x="16"
+      y="124"
+      font-family="Bahnschrift, Segoe UI, sans-serif"
+      font-size="8.6"
+      font-weight="700"
+      letter-spacing="1.35"
+      fill="#7EE6F2"
+    >
+      SHIELD SAW • GREEN PARRY • SIEGE
+    </text>
+
+    <!-- Bottom Crimson-Ember Trim -->
+    <rect x="0" y="176" width="320" height="4" fill="#E86A24" />
+    <rect x="0" y="176" width="96" height="4" fill="#7D201A" />
+  </g>
+</svg>

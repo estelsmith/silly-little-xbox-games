@@ -1,6 +1,7 @@
 import type { CustomGameContext, GameContext, GameModule } from "../shared/types.ts";
 import arkSurvivalPreviewUrl from "./ark-survival/preview.svg";
 import enterTheGungeonPreviewUrl from "./enter-the-gungeon/preview.svg";
+import hellbreakerPreviewUrl from "./hellbreaker/preview.svg";
 import highwayInterceptorPreviewUrl from "./highway-interceptor/preview.svg";
 import hoppersCrossingPreviewUrl from "./hoppers-crossing/preview.svg";
 import imDigginYourHolePreviewUrl from "./im-diggin-your-hole/preview.svg";
@@ -176,6 +177,18 @@ export const games: readonly GameModule[] = [
     async createScene(context: GameContext) {
       const { createTidewrackRascalsScene } = await import("./tidewrack-rascals/index.ts");
       return createTidewrackRascalsScene(context);
+    },
+  },
+  {
+    id: "hellbreaker",
+    title: "Hellbreaker",
+    description:
+      "3D dark-medieval first-person siege shooter. Wield the serrated Shield Saw to parry Green Hell Surges and stun Hell Knights, blast demons with the Combat Shotgun, and crush waves with the Power Gauntlet.",
+    previewImage: hellbreakerPreviewUrl,
+    runtime: "babylon",
+    async mount(container: HTMLElement, context: CustomGameContext) {
+      const { mountHellbreaker } = await import("./hellbreaker/index.ts");
+      return mountHellbreaker(container, context);
     },
   },
 ];
